@@ -227,8 +227,8 @@ shasum -a 256 target/aarch64-apple-darwin/release/inkpoint-gpui
 
 | 运行 | 结果 | 日志 |
 |---|---|---|
-| 第 1 次 | **11/11** | `docs/agent/status/evidence/g004-a-runs/run-sha8f18befb-1.log` |
-| 第 2 次 | **11/11** | `docs/agent/status/evidence/g004-a-runs/run-sha8f18befb-2.log` |
+| 第 1 次 | **11/11** | `docs/agent/status/evidence/g004-a-runs/run-sha8f18befb-1.txt` |
+| 第 2 次 | **11/11** | `docs/agent/status/evidence/g004-a-runs/run-sha8f18befb-2.txt` |
 
 真实数据目录文件数 `58 -> 58`，未被触碰。
 
