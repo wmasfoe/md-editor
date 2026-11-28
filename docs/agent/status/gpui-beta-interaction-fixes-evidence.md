@@ -236,6 +236,11 @@ shasum -a 256 target/aarch64-apple-darwin/release/inkpoint-gpui
 真实数据目录文件数 `58 -> 58`，未被触碰。上一轮 `sha8f18befb` 的两份日志保留在
 `g004-a-runs/` 里，用于对照，但它们对应的代码已经不是 HEAD。
 
+**规则也有「不必重跑」的时候，同样靠哈希判定。** 之后 `44a4c2f0` 只往
+`apps/desktop/tests/image_assets.rs` 加了测试，实测产物哈希仍是 `f213305e…`，与
+`sha4328bd27` 时期**逐字节相同**，因此 A 类证据继续有效，不需要第三次重打包。
+这条规则的价值就在这里：该重跑时一定重跑（上面连续两次），不该重跑时也不白跑。
+
 **注意目标目录的选择**：`target/release/` 与 `target/aarch64-apple-darwin/release/` 构建同一份源码会得到
 **不同**的哈希（实测 `7e982503…` 与 `699830cf…`），因为构建路径被编进二进制。要证明「打包产物未变」，
 必须在打包所用的那个 target 目录里比对；拿 `target/release` 的结果去和候选包比会得出错误的「已失效」。
