@@ -135,10 +135,27 @@ open -a "target/gpui-preview/Inkpoint GPUI Preview.app" "$ROOT/docs/unreadable.m
 
 | 路径 | 结果 |
 |---|---|
-| `screencapture -x` 截图 | PNG 尺寸正常但**内容全黑** —— 无屏幕录制权限 |
+| `screencapture -x` 截图 | PNG 尺寸正常（3024×1964）但**内容全黑** —— 见下方成因 |
 | 辅助功能 API（`System Events` 读 `static text`） | `count of windows` 为 **0**，唯一可见元素是 `AXMenuBar` —— GPUI 未暴露辅助功能树 |
 
 两条都因环境限制失败，不是应用缺陷。
+
+**黑帧的成因是屏幕锁定，不是权限**（2026-11-28 复测纠正）：
+
+```bash
+# 前台是 loginwindow 而非应用
+lsappinfo info -only name $(lsappinfo front)   # => "loginwindow"
+# 直接读会话字典确认
+swiftc -O - <<'EOF' -o /tmp/lockchk && /tmp/lockchk
+import CoreGraphics; import Foundation
+if let d = CGSessionCopyCurrentDictionary() as? [String: Any] {
+    print(d["CGSSessionScreenIsLocked"] ?? "absent", d["kCGSSessionOnConsoleKey"] ?? "absent")
+}
+EOF
+# => 1 1   （CGSSessionScreenIsLocked = 1）
+```
+
+这点必须写清：若按「无屏幕录制权限」去系统设置授权，**锁屏状态下授权完照样是黑帧**，会白花时间并误判成应用缺陷。执行本节任何一项前先确认 `CGSSessionScreenIsLocked` 为 0（即人已解锁并在机器前）。
 
 ## 记录结果
 
