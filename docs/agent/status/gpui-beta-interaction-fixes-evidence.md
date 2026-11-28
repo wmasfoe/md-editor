@@ -206,7 +206,7 @@ cargo test --release --locked -p inkpoint-editor-gpui --lib \
 
 ## macOS 实机验收
 
-候选包：`0.23.4-beta.sha351da410`（HEAD `351da410`），ad-hoc 签名，`aarch64-apple-darwin`，Bundle ID `com.inkpoint.gpui-preview`，Apple M1 Pro / macOS 27.0。
+候选包：`0.23.4-beta.shaaf456964`（HEAD `af456964`），ad-hoc 签名，`aarch64-apple-darwin`，Bundle ID `com.inkpoint.gpui-preview`，Apple M1 Pro / macOS 27.0。
 
 上一轮的 `0.23.4-beta.sha07e93c` 证据已作废：其后 `10a0b664` 改了两处**生产代码**（`editor-core` 新增 `blocks_and_inline_marks`、`editor-typeset` 改用它），会编进二进制。作废与重跑的规则写在 `.omx/ultragoal/G004-native-acceptance.md`，这次照规则执行了重跑，而不是沿用旧记录。
 
@@ -252,7 +252,18 @@ shasum -a 256 target/aarch64-apple-darwin/release/inkpoint-gpui
 真实数据目录文件数 `58 -> 58`，未被触碰。`sha4328bd27` 与 `sha8f18befb` 的日志保留在
 `g004-a-runs/` 里用于对照，但它们对应的代码已经不是 HEAD。
 
-这条规则的价值就在这里：该重跑时一定重跑（已经连续三次），不该重跑时也不白跑。
+**第四次作废**：`af456964` 修掉 `reference_for` 把目录里的反斜杠改写成 `/` 的缺陷
+（macOS 上反斜杠是合法文件名字符，`./a\b` 曾被写成 `./a/b/...`，指向另一个目录）。这是生产代码，
+哈希从 `a8fb01ba…` 变为 `b98fc3d7…`。重新打包为 `shaaf456964` 后从**空白 root** 连跑两次：
+
+| 运行 | 结果 | 日志 |
+|---|---|---|
+| 第 1 次 | **11/11** | `docs/agent/status/evidence/g004-a-runs/run-shaaf456964-1.txt` |
+| 第 2 次 | **11/11** | `docs/agent/status/evidence/g004-a-runs/run-shaaf456964-2.txt` |
+
+真实数据目录文件数 `58 -> 58`，未被触碰。
+
+这条规则的价值就在这里：该重跑时一定重跑（已经连续四次），不该重跑时也不白跑。
 
 **注意目标目录的选择**：`target/release/` 与 `target/aarch64-apple-darwin/release/` 构建同一份源码会得到
 **不同**的哈希（实测 `7e982503…` 与 `699830cf…`），因为构建路径被编进二进制。要证明「打包产物未变」，
