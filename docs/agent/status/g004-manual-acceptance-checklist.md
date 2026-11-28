@@ -47,7 +47,16 @@ ps eww -p "$pid" | tr ' ' '\n' | grep -qx "INKPOINT_DATA_ROOT=$ROOT/data" \
 
 **再做一次**：滚动文档（滚轮），让光标移到屏幕另一处，再输入 `nihao`，候选窗是否跟到新位置。
 
-**判据**：两次候选窗都贴着光标。测试只能证明我们提供了正确的锚点矩形（`bounds_for_range`），不能证明系统窗口真的画在那里。
+**判据**：两次候选窗都贴着光标。
+
+**已由测试锁定的部分**（不必再查，实测均通过）：
+- `bounds_for_range_returns_a_rectangle`：组字区间能拿到锚点矩形，不是 `None`
+- `ime_anchor_and_hit_test_follow_scrolled_text`：滚动 96 px 后矩形 `origin.y` 恰好平移 `-96`，
+  且用新矩形反查 `character_index_for_point` 仍得到**同一字符索引**（矩形跟着文字走，不是固定坐标）
+- `character_index_for_point_resolves_through_the_clicked_leaf`：点击能解析到正确文档偏移
+
+**只剩**：系统候选窗本身画在哪里。锚点矩形正确是必要条件，不是充分条件——窗口位置由 macOS 决定，
+测试进程里没有真实输入法，无法断言。
 
 ## B5 真实剪贴板图片粘贴
 
