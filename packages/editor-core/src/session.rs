@@ -107,6 +107,39 @@ pub fn normalize_offset(source: &str, offset: usize, forward: bool) -> usize {
         cursor.prev_boundary(source, 0).ok().flatten().unwrap_or(0)
     }
 }
+/// Escapes `text` so every character in `specials` is taken literally.
+///
+/// Borrows when nothing needs escaping, so the common case (an ordinary URL)
+/// does not allocate.
+fn escape_markdown<'a>(text: &'a str, specials: &[char]) -> Cow<'a, str> {
+    if !text.contains(specials) {
+        return Cow::Borrowed(text);
+    }
+    let mut escaped = String::with_capacity(text.len() + 4);
+    for ch in text.chars() {
+        if specials.contains(&ch) {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    Cow::Owned(escaped)
+}
+
+/// Characters that would end or restructure the *text* of a link.
+///
+/// Only `\`, `[` and `]`. A `]` closes the text early and a `[` opens a second
+/// one; a `\` has to be doubled or it would escape whatever follows. Everything
+/// else is legal there, and escaping more would put backslashes into the visible
+/// text for no reason.
+const LINK_TEXT_SPECIALS: &[char] = &['\\', '[', ']'];
+
+/// Characters that would end or restructure the *destination* of a link.
+///
+/// `)` ends the destination, `(` starts a nested one, `<` and `>` would make it
+/// look angle-bracketed, and `\` has to be doubled or it would escape the next
+/// character.
+const LINK_DESTINATION_SPECIALS: &[char] = &['\\', '(', ')', '<', '>'];
+
 use crate::{EditError, MarkdownDocument, SourceEdit};
 
 /// Why an edit did not apply.
@@ -1398,6 +1431,23 @@ impl EditorSession {
     }
 
     /// Pastes `url` as a Markdown link `[selected](url)` if a non-empty selection exists.
+    ///
+    /// Both halves are escaped. Without it the produced link does not mean what
+    /// the user asked for, and the damage is silent — the text is inserted, it
+    /// just points somewhere else:
+    ///
+    /// * a `]` in the selection closes the link text early, so selecting `a]b`
+    ///   produced `[a]b](https://…)`, whose link text is `a` and whose `b]` became
+    ///   ordinary text;
+    /// * a `)` in the URL closes the destination early, so
+    ///   `https://example.com/a)` produced `[plain](https://example.com/a))`,
+    ///   which parses back as `https://example.com/a` — a different address.
+    ///
+    /// A backslash escapes both, and it is the only escape that works here:
+    /// percent-encoding the destination would change which URL is opened rather
+    /// than how it is written down. Measured: `\(`, `\)`, `\<`, `\>` and `\\`
+    /// in the destination, and `\[`, `\]`, `\\` in the text, all parse back
+    /// exactly.
     pub fn paste_smart_link(&mut self, url: &str) -> Result<bool, SessionError> {
         if self.readonly {
             return Err(SessionError::ReadOnly);
@@ -1406,7 +1456,11 @@ impl EditorSession {
             return Ok(false);
         }
         let selected = self.selected_text().to_string();
-        let markdown_link = format!("[{selected}]({})", url.trim());
+        let markdown_link = format!(
+            "[{}]({})",
+            escape_markdown(&selected, LINK_TEXT_SPECIALS),
+            escape_markdown(url.trim(), LINK_DESTINATION_SPECIALS)
+        );
         let range = self.selection.range();
         let end = range.start + markdown_link.len();
         self.apply_recording(SourceEdit {
@@ -1954,6 +2008,144 @@ mod tests {
         editor.replace_source("short");
         assert_eq!(editor.source(), "short");
         assert_eq!(editor.selection().head(), 5);
+    }
+
+    /// A pasted link must parse back to the text and URL the user selected.
+    ///
+    /// Both halves used to be interpolated raw, and the damage was silent: the
+    /// text was inserted, it just did not mean what was asked for. Selecting
+    /// `a]b` produced `[a]b](url)` whose link text is `a`, and a URL ending in
+    /// `)` produced `[plain](url))` which parses back without the `)`.
+    #[test]
+    fn a_pasted_link_round_trips_through_the_parser() {
+        // (selection, url, expected link text, expected destination)
+        let cases = [
+            (
+                "plain",
+                "https://example.com/x",
+                "plain",
+                "https://example.com/x",
+            ),
+            (
+                "a]b",
+                "https://example.com/x",
+                "a]b",
+                "https://example.com/x",
+            ),
+            (
+                "a[b",
+                "https://example.com/x",
+                "a[b",
+                "https://example.com/x",
+            ),
+            (
+                "a]b[c",
+                "https://example.com/x",
+                "a]b[c",
+                "https://example.com/x",
+            ),
+            (
+                "a\\b",
+                "https://example.com/x",
+                "a\\b",
+                "https://example.com/x",
+            ),
+            (
+                "plain",
+                "https://example.com/a)b",
+                "plain",
+                "https://example.com/a)b",
+            ),
+            (
+                "plain",
+                "https://example.com/a(b",
+                "plain",
+                "https://example.com/a(b",
+            ),
+            (
+                "plain",
+                "https://example.com/a(b)c",
+                "plain",
+                "https://example.com/a(b)c",
+            ),
+            (
+                "plain",
+                "https://example.com/a<b",
+                "plain",
+                "https://example.com/a<b",
+            ),
+            (
+                "plain",
+                "https://example.com/a>b",
+                "plain",
+                "https://example.com/a>b",
+            ),
+            (
+                "plain",
+                "https://example.com/a\\b",
+                "plain",
+                "https://example.com/a\\b",
+            ),
+            // Ordinary URLs must come out untouched: escaping them would be a
+            // visible change for no reason.
+            (
+                "plain",
+                "https://example.com/x#frag",
+                "plain",
+                "https://example.com/x#frag",
+            ),
+            (
+                "plain",
+                "https://example.com/x?a=1",
+                "plain",
+                "https://example.com/x?a=1",
+            ),
+        ];
+        for (selection, url, want_text, want_destination) in cases {
+            assert!(crate::is_valid_url(url), "{url:?} must be a valid URL");
+            let mut editor = EditorSession::new(format!("{selection} tail"));
+            editor.set_selection(0, selection.len());
+            assert!(editor.paste_smart_link(url).unwrap(), "{url:?} must paste");
+
+            let document = MarkdownDocument::new(editor.source());
+            let marks = document.inline_marks().expect("the link must parse");
+            let link = marks
+                .iter()
+                .find_map(|mark| match &mark.kind {
+                    crate::InlineMarkKind::Link { destination } => Some(destination.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{url:?} produced no link: {:?}", editor.source()));
+            assert_eq!(link, want_destination, "{url:?} must keep its destination");
+
+            // The text is the source between the brackets, so check it directly
+            // rather than through a rendering step.
+            let source = editor.source();
+            let text = source
+                .strip_prefix('[')
+                .and_then(|rest| rest.split_once("]("))
+                .map(|(text, _)| text)
+                .unwrap_or_else(|| panic!("{source:?} is not a link"));
+            let unescaped = text
+                .replace("\\]", "]")
+                .replace("\\[", "[")
+                .replace("\\\\", "\\");
+            assert_eq!(unescaped, want_text, "{url:?} must keep its link text");
+        }
+    }
+
+    /// A collapsed selection is not a link request, and an invalid URL is not a
+    /// link either: both must leave the document alone.
+    #[test]
+    fn a_pasted_link_is_skipped_without_a_selection_or_a_valid_url() {
+        let mut editor = EditorSession::new("plain text");
+        editor.set_caret(0);
+        assert!(!editor.paste_smart_link("https://example.com/x").unwrap());
+        assert_eq!(editor.source(), "plain text");
+
+        editor.set_selection(0, 5);
+        assert!(!editor.paste_smart_link("not a url").unwrap());
+        assert_eq!(editor.source(), "plain text");
     }
 }
 
