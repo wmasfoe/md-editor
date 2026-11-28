@@ -183,11 +183,16 @@ pub(crate) fn store_image_in(
     Ok(reference_for(&relative, name, path.starts_with(&parent)))
 }
 
-/// Builds the Markdown reference with forward slashes.
+/// Builds the Markdown reference, keeping path separators as `/`.
 ///
 /// `relative` is the path from the document's folder when `inside_document_folder`
 /// holds; otherwise the absolute directory is used, because a reference cannot
 /// climb out of an unrelated tree.
+///
+/// A literal backslash inside a name is *not* a separator on the platforms this
+/// app builds for, so it is kept as part of the name (escaped, see below) rather
+/// than rewritten. Rewriting it would silently redirect the reference to a
+/// different directory.
 ///
 /// A destination holding a character that would end it early is wrapped in angle
 /// brackets. Without that, a directory named `My Images` produced
@@ -343,10 +348,34 @@ mod tests {
     }
 
     #[test]
-    fn references_use_forward_slashes() {
+    fn references_use_forward_slashes_for_separators() {
         let reference = reference_for(Path::new("assets/image-1.png"), "image-1.png", true);
         assert_eq!(reference, "./assets/image-1.png");
-        assert!(!reference.contains('\\'));
+    }
+
+    /// A backslash in a folder name is part of the name, not a separator.
+    ///
+    /// This used to be asserted as `!reference.contains('\\')`, which only held
+    /// because no case had a backslash in it — the code was rewriting the name to
+    /// `/` and the test agreed with the rewrite. Now the name is kept, so the
+    /// property is that it survives: the reference must parse back to the folder
+    /// the file is actually in.
+    #[test]
+    fn a_folder_name_with_a_backslash_is_escaped_not_rewritten() {
+        let reference = reference_for(Path::new("a\\b/image-1.png"), "image-1.png", true);
+        assert_eq!(reference, "<./a\\\\b/image-1.png>");
+
+        let document =
+            inkpoint_editor_core::MarkdownDocument::new(format!("![image]({reference})").as_str());
+        let parsed = document
+            .inline_marks()
+            .expect("the reference must parse")
+            .iter()
+            .find_map(|mark| match &mark.kind {
+                inkpoint_editor_core::InlineMarkKind::Image { source, .. } => Some(source.clone()),
+                _ => None,
+            });
+        assert_eq!(parsed.as_deref(), Some("./a\\b/image-1.png"));
     }
 
     #[test]
