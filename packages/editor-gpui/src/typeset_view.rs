@@ -3548,10 +3548,84 @@ fn expected_destination(reference: &str) -> String {
         if ch == '\\'
             && let Some(next) = chars.next()
         {
-            out.push(next);
+            // A backslash only escapes ASCII punctuation. Before anything else it
+            // is a literal character, and stripping it would invent a destination
+            // the reference does not name: `./a\b.png` parses back as itself, so
+            // reporting it as `./ab.png` would refuse a reference that is fine.
+            if next.is_ascii_punctuation() {
+                out.push(next);
+            } else {
+                out.push(ch);
+                out.push(next);
+            }
             continue;
         }
         out.push(ch);
     }
     out
+}
+
+#[cfg(test)]
+mod expected_destination_tests {
+    use super::*;
+
+    /// The recovered destination must equal what the parser actually produces.
+    ///
+    /// `expected_destination` exists only to be compared against a parsed
+    /// destination, so any disagreement is a guard bug: it would refuse a
+    /// reference that is fine, or accept one that points elsewhere. These cases
+    /// pin the two rules that are easy to get wrong — brackets are dropped, and a
+    /// backslash escapes only ASCII punctuation.
+    #[test]
+    fn it_agrees_with_the_parser_on_every_reference_shape() {
+        let cases = [
+            (r"./a.png", r"./a.png"),
+            (r"<./My Images/a.png>", r"./My Images/a.png"),
+            (r"<./a(b).png>", r"./a(b).png"),
+            // Escaped, as `reference_for` emits them.
+            (r"<./a\&b.png>", r"./a&b.png"),
+            (r"<./a\&amp;b.png>", r"./a&amp;b.png"),
+            (r"<./a\\b.png>", r"./a\b.png"),
+            // A backslash before a non-punctuation character is literal: the
+            // parser keeps it, so dropping it here would invent `./ab.png` and
+            // refuse a reference that round-trips perfectly.
+            (r"./a\b.png", r"./a\b.png"),
+            (r"<./a\b.png>", r"./a\b.png"),
+            (r"<./a\n.png>", r"./a\n.png"),
+            (r"<./a\ b.png>", r"./a\ b.png"),
+        ];
+        for (reference, want) in cases {
+            assert_eq!(
+                expected_destination(reference),
+                want,
+                "{reference:?} must be read as the parser reads it"
+            );
+        }
+    }
+
+    /// The comparison above is only meaningful if it matches a real parse, so
+    /// check the same shapes against `reference_round_trips` — the function that
+    /// actually decides whether an insert is allowed.
+    #[test]
+    fn every_shape_the_producer_emits_is_accepted() {
+        for reference in [
+            r"./a.png",
+            r"<./My Images/a.png>",
+            r"<./a\&b.png>",
+            r"<./a\&amp;b.png>",
+            r"<./a\\b.png>",
+        ] {
+            assert!(
+                reference_round_trips(reference),
+                "{reference:?} names a real file and must be insertable"
+            );
+        }
+        // Unescaped, these parse back to a different file.
+        for reference in [r"<./a&amp;b.png>", r"<./a&#65;b.png>"] {
+            assert!(
+                !reference_round_trips(reference),
+                "{reference:?} must be refused: it does not parse back to itself"
+            );
+        }
+    }
 }
