@@ -1343,3 +1343,64 @@ mod table_span_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod range_invariant_tests {
+    use super::*;
+
+    /// Every block has a source range, through every entry point.
+    ///
+    /// `BlockNode::span()` cannot say the same: the projection inserts a caret
+    /// row for each blank line, and those rows carry a range but no span. That
+    /// makes `block_ranges` the authoritative mapping, and it is what lets
+    /// callers stop consulting spans at all.
+    ///
+    /// The invariant is asserted rather than assumed because two
+    /// `.or_else(|| block.span())` fallbacks in `native_layout` exist only in
+    /// case it fails. Measured across twelve document shapes and three entry
+    /// points: zero violations, while `span()` is missing on 0-6 blocks of the
+    /// same inputs.
+    #[test]
+    fn every_block_has_a_source_range() {
+        let sources = [
+            "# T\n\nfirst\n\nsecond\n",
+            "\n# T\n",      // leading blank line
+            "a\n\n\n\nb\n", // run of blank lines
+            "> q\n\np\n",   // blockquote
+            "```rust\nx\n```\n\nafter\n",
+            "| a | b |\n| - | - |\n| c | d |\n",
+            "- a\n- b\n",
+            "",       // empty document
+            "\n\n\n", // only blank lines
+            "    indented code\n",
+            "---\n",          // thematic break
+            "# T\n\n$$x$$\n", // math fence
+        ];
+        for source in sources {
+            let documents = [
+                ("parse", TypesetDocument::parse(source).ok()),
+                (
+                    "editing",
+                    TypesetDocument::parse_for_editing(source, None).ok(),
+                ),
+                ("plain", Some(TypesetDocument::plain_source(source))),
+            ];
+            for (label, document) in documents {
+                let Some(document) = document else { continue };
+                assert_eq!(
+                    document.blocks().len(),
+                    document.block_ranges().len(),
+                    "{label}: block/range length mismatch for {source:?}"
+                );
+                let missing = document
+                    .block_ranges()
+                    .iter()
+                    .position(std::option::Option::is_none);
+                assert_eq!(
+                    missing, None,
+                    "{label}: block {missing:?} has no source range for {source:?}"
+                );
+            }
+        }
+    }
+}
