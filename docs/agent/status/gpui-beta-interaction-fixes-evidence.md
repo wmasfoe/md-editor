@@ -511,9 +511,10 @@ EOF
 **两边是同一个 crate、同一个版本、同一个入口**，而反斜杠转义与字符引用的解码都发生在该 crate
 内部，所以两条路径得到的目标串必然相同。这条风险不成立。
 
-仍未逐行确认的只剩更窄的一环：`with_image_source` 回调收到的 URI 是否就是 mdast 里那个目标字段
-未经改写。这一环与本轮修的转义无关（不涉及任何转义处理），若将来要确认，可用
-`context.with_image_source` 把收到的 URI 打出来。
+最后一环也读到了：`gpui-base-0.10.0/src/text/node.rs:2841-2846` 的
+`fn image_source(&self, image: &ImageNode)` 直接 `resolve(&image.url)` —— 传给回调的就是
+`ImageNode` 的 `url` 字段本身，中间没有任何改写。所以「解析器 → 回调」整条链都验完了，这条风险
+完全关闭。
 
 ### 2,000 段性能达标
 
