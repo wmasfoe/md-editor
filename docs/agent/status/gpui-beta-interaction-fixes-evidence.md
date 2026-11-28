@@ -495,21 +495,25 @@ EOF
 
 ## 未实现
 
-### 待确认：渲染侧解析器是否也消费图片引用里的反斜杠转义
+### 已解决：渲染侧解析器与 editor-core 是同一个实现
 
-`351da410` 起，`reference_for` 对含 `&` 或 `\` 的图片目标做反斜杠转义（`<./a\&b.png>`），
-理由是 editor-core 的解析器会消费这个转义，把目标还原成 `./a&b.png`。**这一半已实测**：
-`MarkdownDocument::new` 解析出的 `InlineMarkKind::Image { source }` 正是 `./a&b.png`。
+原先记为「待确认」的风险是：`reference_for` 对含 `&` 的图片目标做反斜杠转义（`<./a\&b.png>`），
+如果渲染器用的解析器不消费该转义，查找会拿到 `./a\&b.png` 而磁盘上是 `./a&b.png`，图片变成破图。
 
-**没验证的另一半**：渲染器把 URI 交给 `local_image_path` 时，用的是 gpui-base 自己的
-Markdown 解析器，与 editor-core 是两个不同实现。如果 gpui-base 不消费该转义，查找会拿到
-`./a\&b.png`，而磁盘上的文件是 `./a&b.png`——图片变成破图，恰好是本轮要修的那类「静默指错」。
+**读代码即可判定，不需要屏幕**：
 
-写这条是因为它是个**真实风险**，不是理论洁癖：本轮已多次出现「一处修好、另一条读取路径没跟上」
-（守卫过度解转义、代码段解包按固定分隔符剥离，都是我自己引入的回归）。当前无法在锁屏状态下
-用肉眼确认渲染结果，因此**标记为待确认**，而不是当作已解决。验证方法：解锁后在图片目录名含
-`&` 的文档里粘贴图片，看是否渲染；或用 `context.with_image_source` 的回调把收到的 URI 打出来。
+| 事实 | 位置 |
+|---|---|
+| gpui-base 依赖 `markdown = "1.0.0"` | `gpui-base-0.10.0/Cargo.toml:129-131` |
+| gpui-base 的 `parse_markdown` 直接调 `markdown::parse(source, &mut cx)` | `gpui-base-0.10.0/src/text/editor_host.rs:51-57` |
+| editor-core 依赖 `markdown = "1.0"` | `packages/editor-core/Cargo.toml:11` |
 
+**两边是同一个 crate、同一个版本、同一个入口**，而反斜杠转义与字符引用的解码都发生在该 crate
+内部，所以两条路径得到的目标串必然相同。这条风险不成立。
+
+仍未逐行确认的只剩更窄的一环：`with_image_source` 回调收到的 URI 是否就是 mdast 里那个目标字段
+未经改写。这一环与本轮修的转义无关（不涉及任何转义处理），若将来要确认，可用
+`context.with_image_source` 把收到的 URI 打出来。
 
 ### 2,000 段性能达标
 
