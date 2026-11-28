@@ -188,24 +188,31 @@ pub(crate) fn store_image_in(
 /// `relative` is the path from the document's folder when `inside_document_folder`
 /// holds; otherwise the absolute directory is used, because a reference cannot
 /// climb out of an unrelated tree.
+///
+/// A destination holding a space (or any character that would end the
+/// destination early) is wrapped in angle brackets. Without that, a directory
+/// named `My Images` produced `![图](./My Images/image-1.png)`, which is not a
+/// link at all: the parser stops at the space and the image silently never
+/// renders. Measured before the fix as zero image marks for the spaced path and
+/// one for the clean path.
 fn reference_for(relative: &Path, name: &str, inside_document_folder: bool) -> String {
-    if !inside_document_folder {
-        let directory = relative
-            .parent()
-            .map(|parent| parent.to_string_lossy().replace('\\', "/"))
-            .unwrap_or_default();
-        return format!("{directory}/{name}");
-    }
     let directory = relative
         .parent()
         .map(|parent| parent.to_string_lossy().replace('\\', "/"))
         .unwrap_or_default();
-    if directory.is_empty() {
+    let destination = if !inside_document_folder {
+        format!("{directory}/{name}")
+    } else if directory.is_empty() {
         format!("./{name}")
     } else if directory.starts_with('.') {
         format!("{directory}/{name}")
     } else {
         format!("./{directory}/{name}")
+    };
+    if destination.contains([' ', '\t']) {
+        format!("<{destination}>")
+    } else {
+        destination
     }
 }
 
@@ -314,5 +321,63 @@ mod tests {
             false,
         );
         assert_eq!(reference, "/Users/example/images/image-1.png");
+    }
+}
+
+#[cfg(test)]
+mod reference_escaping_tests {
+    use super::*;
+
+    /// A destination holding a space must still parse as a link.
+    ///
+    /// Without angle brackets the parser stops at the space: a directory named
+    /// `My Images` produced `![图](./My Images/image-1.png)`, which is not a link
+    /// at all, so every image pasted into that folder silently never rendered.
+    /// Measured before the fix as zero image marks for the spaced path and one
+    /// for the clean path.
+    #[test]
+    fn a_destination_with_a_space_is_angle_bracketed() {
+        for (relative, inside, expected) in [
+            ("My Images/image-1.png", true, "<./My Images/image-1.png>"),
+            ("assets/image-1.png", true, "./assets/image-1.png"),
+            ("image-1.png", true, "./image-1.png"),
+        ] {
+            let reference = reference_for(Path::new(relative), "image-1.png", inside);
+            assert_eq!(reference, expected, "reference for {relative:?}");
+        }
+        // The absolute branch, used when the image lands outside the document.
+        let absolute = reference_for(
+            Path::new("/Users/example/My Documents/pics/image-1.png"),
+            "image-1.png",
+            false,
+        );
+        assert_eq!(absolute, "</Users/example/My Documents/pics/image-1.png>");
+    }
+
+    /// A bracketed destination round-trips through the parser.
+    ///
+    /// The escaping is only correct if the Markdown parser strips the brackets
+    /// and yields the path that was meant, so this asserts on the parsed value
+    /// rather than on the generated string alone.
+    #[test]
+    fn a_bracketed_destination_parses_back_to_the_same_path() {
+        for path in [
+            "./My Images/image-1.png",
+            "/Users/example/My Documents/a.png",
+        ] {
+            let source = format!("![图](<{path}>)");
+            let marks = inkpoint_editor_core::MarkdownDocument::new(&source)
+                .inline_marks()
+                .expect("the document parses");
+            let parsed = marks.iter().find_map(|mark| match &mark.kind {
+                inkpoint_editor_core::InlineMarkKind::Image { source, .. } => Some(source.clone()),
+                _ => None,
+            });
+            assert_eq!(
+                parsed.as_deref(),
+                Some(path),
+                "the parser must recover {path:?} from {source:?}"
+            );
+        }
     }
 }
