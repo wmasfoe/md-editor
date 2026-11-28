@@ -59,6 +59,15 @@ pub(crate) struct NativeLayoutState {
     list: ListState,
     signatures: Vec<BlockSignature>,
     blocks: Rc<Vec<BlockNode>>,
+    /// Authoritative source range per block, in block order.
+    ///
+    /// Kept because `BlockNode::span()` is not a substitute: the projection
+    /// inserts caret rows for blank lines, and those rows carry a range but no
+    /// span. Reading spans instead made `top_source_offset` return `None`
+    /// whenever the viewport top happened to be a blank line, so a mode switch
+    /// fell back to the caret and yanked the viewport away from where the reader
+    /// was — the defect VIEW-01 exists to prevent.
+    block_ranges: Rc<Vec<Option<Range<usize>>>>,
     flows: Rc<Vec<FlowPosition>>,
     ids: Rc<Vec<u64>>,
     revision: Option<u64>,
@@ -82,6 +91,7 @@ impl NativeLayoutState {
             list: ListState::new(0, ListAlignment::Top, px(480.)),
             signatures: Vec::new(),
             blocks: Rc::new(Vec::new()),
+            block_ranges: Rc::new(Vec::new()),
             flows: Rc::new(Vec::new()),
             ids: Rc::new(Vec::new()),
             revision: None,
@@ -160,10 +170,19 @@ impl NativeLayoutState {
     /// but a source offset means the same thing in both projections.
     pub fn top_source_offset(&self) -> Option<usize> {
         let index = self.list.logical_scroll_top().item_ix;
-        self.blocks
+        // Prefer the projection's own range: a blank line's caret row has a
+        // range but no span, and a reader scrolled to a blank line is still a
+        // reader with a position.
+        self.block_range_at(index).map(|range| range.start)
+    }
+
+    /// The source range of block `index`, preferring the projection's mapping.
+    fn block_range_at(&self, index: usize) -> Option<Range<usize>> {
+        self.block_ranges
             .get(index)
-            .and_then(|block| block.span())
-            .map(|span| span.start)
+            .cloned()
+            .flatten()
+            .or_else(|| self.blocks.get(index)?.span().map(|s| s.start..s.end))
     }
 
     /// Scrolls so the block containing `offset` sits at the top.
@@ -172,11 +191,9 @@ impl NativeLayoutState {
     /// next layout like a caret reveal, because the new block tree has not been
     /// measured yet.
     pub fn restore_top_offset(&self, offset: usize) {
-        let index = self
-            .blocks
-            .iter()
-            .position(|block| {
-                block.span().is_some_and(|span| {
+        let index = (0..self.blocks.len())
+            .find(|index| {
+                self.block_range_at(*index).is_some_and(|span| {
                     span.start <= offset && offset < span.end.max(span.start + 1)
                 })
             })
@@ -229,6 +246,7 @@ impl NativeLayoutState {
         }
 
         self.blocks = Rc::new(blocks.to_vec());
+        self.block_ranges = Rc::new(block_ranges.to_vec());
         self.flows = Rc::new(block_flows(&self.blocks));
         self.ids = Rc::new(stable_block_ids(&signatures));
         self.signatures = signatures;
