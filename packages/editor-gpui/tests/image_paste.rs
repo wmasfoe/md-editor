@@ -154,8 +154,26 @@ fn image_reference_accepts_every_representable_destination(cx: &mut TestAppConte
         );
     }
 
-    // A scheme must still be refused: this is the case the guard exists for.
-    for reference in ["javascript:alert(1)", "https://example.com/a.png"] {
+    // A scheme or an injection must still be refused: this is the case the guard
+    // exists for. Each of these, if written into the document, would either load
+    // remote content or close the destination and inject Markdown of its own.
+    // Measured: every one of them is rejected, by the scheme check or by the
+    // round-trip check (the destination does not parse back to itself).
+    let refused = [
+        "javascript:alert(1)",
+        "JavaScript:alert(1)",
+        "data:image/png;base64,AAAA",
+        "vbscript:x",
+        "file:///etc/passwd",
+        "https://example.com/a.png",
+        "./a.png) <script>",
+        "./a.png)[x](javascript:alert(1))",
+        "./a.png)![y](javascript:alert(1))",
+        "./a.png\n\n![y](javascript:alert(1))",
+        "<./a.png> extra",
+        "./a.png\" onerror=\"alert(1)",
+    ];
+    for reference in refused {
         let (view, vcx) = cx.add_window_view(|window, cx| TypesetView::new(window, cx, "abc"));
         for _ in 0..2 {
             vcx.update(|window, cx| {
@@ -172,7 +190,8 @@ fn image_reference_accepts_every_representable_destination(cx: &mut TestAppConte
         });
         assert!(
             result.is_err(),
-            "{reference:?} carries a scheme and must not be written into the document"
+            "{reference:?} must not be written into the document: it either carries a \
+             scheme or would not parse back to itself"
         );
     }
 }
