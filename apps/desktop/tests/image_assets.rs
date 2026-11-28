@@ -179,6 +179,10 @@ fn every_written_reference_resolves_to_the_written_file() {
         ("${filename}", "./notes/"),
         ("./My Images", "<./My Images/"),
         ("./a(b)", "<./a(b)/"),
+        // A `&` would be decoded as a character reference, so the producer escapes
+        // it; `\&amp;` must survive as the literal directory name `&amp;`.
+        ("./A & B", "<./A \\& B/"),
+        ("./A &amp; B", "<./A \\&amp; B/"),
     ];
     let image = Image::from_bytes(ImageFormat::Png, vec![0x89, 0x50, 0x4e, 0x47]);
 
@@ -195,28 +199,57 @@ fn every_written_reference_resolves_to_the_written_file() {
             "{setting:?} produced {reference:?}, expected prefix {expected_prefix:?}"
         );
 
-        // The file exists where the reference says it does. A bracketed
-        // reference wraps the path in `<...>`, and a relative one starts `./`.
-        let bare = reference
-            .strip_prefix('<')
-            .and_then(|inner| inner.strip_suffix('>'))
-            .unwrap_or(&reference);
-        let written = root.path().join(bare.strip_prefix("./").unwrap_or(bare));
-        assert_eq!(
-            fs::read(&written).unwrap(),
-            image.bytes,
-            "{setting:?}: {reference:?} must name the file that was written"
-        );
+        // Ground truth: the single file that actually landed in the destination
+        // directory. Taking it from the filesystem rather than rebuilding the path
+        // from the reference string keeps the test honest — rebuilding it means
+        // re-implementing the encoder here, and an encoder bug would then be
+        // reproduced in the assertion instead of caught by it.
+        let written = {
+            let mut entries: Vec<_> = fs::read_dir(&destination.directory)
+                .unwrap_or_else(|error| panic!("{setting:?}: cannot list destination: {error}"))
+                .map(|entry| entry.expect("directory entry").path())
+                .collect();
+            assert_eq!(
+                entries.len(),
+                1,
+                "{setting:?}: exactly one file was written"
+            );
+            let path = entries.pop().expect("the written file");
+            assert_eq!(
+                fs::read(&path).unwrap(),
+                image.bytes,
+                "{setting:?}: the written file holds the pasted bytes"
+            );
+            path
+        };
 
-        // And the document's own resolver agrees, which is what the renderer uses.
-        // The renderer receives the *parsed* destination, so an angle-bracketed
-        // reference arrives without its brackets; passing the raw string would
-        // test a path the renderer never sees.
-        let resolved = local_image_path(bare, Some(root.path()))
-            .unwrap_or_else(|| panic!("{setting:?}: {bare:?} must resolve to a local path"));
+        // And the whole chain agrees: the reference goes into a document, the
+        // document's parser reads a destination back out, and the renderer
+        // resolves that. Going through the parser matters — an earlier version of
+        // this test stripped the angle brackets itself and called the resolver
+        // directly, which skips the step that actually rewrites the text. The
+        // parser does more than unwrap `<...>`: it also decodes character
+        // references, so `A &amp; B` comes back as `A & B` and names a different
+        // file. Only parsing proves the round trip.
+        let document =
+            inkpoint_editor_core::MarkdownDocument::new(format!("![image]({reference})").as_str());
+        let marks = document
+            .inline_marks()
+            .unwrap_or_else(|error| panic!("{setting:?}: {reference:?} must parse: {error}"));
+        let parsed = marks
+            .iter()
+            .find_map(|mark| match &mark.kind {
+                inkpoint_editor_core::InlineMarkKind::Image { source, .. } => Some(source.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{setting:?}: {reference:?} must parse as an image"));
+
+        let resolved = local_image_path(&parsed, Some(root.path())).unwrap_or_else(|| {
+            panic!("{setting:?}: the parser produced {parsed:?}, which must resolve locally")
+        });
         assert_eq!(
             resolved, written,
-            "{setting:?}: the renderer must resolve {reference:?} to the written file"
+            "{setting:?}: the parsed destination {parsed:?} must resolve to the written file"
         );
     }
 }

@@ -3514,18 +3514,44 @@ fn reference_round_trips(reference: &str) -> bool {
     let Ok(marks) = document.inline_marks() else {
         return false;
     };
-    // The parser strips the angle brackets that make a spaced or parenthesised
-    // destination legal, so compare against the unwrapped form. Comparing against
-    // the bracketed text would reject exactly the references `image_assets`
-    // produces for those paths.
-    let expected = reference
-        .strip_prefix('<')
-        .and_then(|inner| inner.strip_suffix('>'))
-        .unwrap_or(reference);
+    // Compare against what the producer *meant*, which is not the raw text: the
+    // parser strips the angle brackets that make a spaced, parenthesised or
+    // ampersand-bearing destination legal, and it also consumes the backslash
+    // escapes the producer adds so a `&` is not decoded as a character reference.
+    // Comparing against the raw text would reject exactly the references
+    // `image_assets` produces for those paths — measured: with brackets but no
+    // unescaping, `<./a\&amp;b.png>` and `<./a\\b.png>` were both refused even
+    // though the file was already on disk.
+    let expected = expected_destination(reference);
     marks.iter().any(|mark| {
         matches!(
             &mark.kind,
-            inkpoint_editor_core::InlineMarkKind::Image { source, .. } if source == expected
+            inkpoint_editor_core::InlineMarkKind::Image { source, .. } if source == &expected
         )
     })
+}
+
+/// The destination text the producer intended, recovered from its reference.
+///
+/// Mirrors the encoding in `image_assets::reference_for`: angle brackets around a
+/// destination that needs them, and a backslash before `&` or `\` inside those
+/// brackets. Both are undone here so the comparison is against intent rather than
+/// spelling.
+fn expected_destination(reference: &str) -> String {
+    let inner = reference
+        .strip_prefix('<')
+        .and_then(|inner| inner.strip_suffix('>'))
+        .unwrap_or(reference);
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\'
+            && let Some(next) = chars.next()
+        {
+            out.push(next);
+            continue;
+        }
+        out.push(ch);
+    }
+    out
 }

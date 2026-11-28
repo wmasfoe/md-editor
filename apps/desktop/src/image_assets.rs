@@ -210,14 +210,17 @@ pub(crate) fn store_image_in(
 /// renaming is the reasonable answer, so the limitation is recorded here instead
 /// of producing a silently broken reference.
 ///
-/// A name containing something the parser reads as a character reference is the
-/// same class: `./a&amp;b.png` parses back as `./a&b.png`, a *different* file, and
-/// `./a&#65;b.png` as `./aAb.png`. `reference_for` cannot bracket these away (the
-/// brackets only make a destination legal, they do not stop reference decoding),
-/// so the insert path refuses them rather than writing a reference that names
-/// another file. Measured: `./a&amp;b.png`, `./a&#65;b.png` and `./a&lt;b.png` are
-/// all rejected with the document left unchanged, while a plain `./a&b.png`
-/// inserts normally.
+/// A name the parser would read as a character reference is the same class, but
+/// this one *is* representable: bracketing alone does not stop reference decoding
+/// (`<./a&amp;b.png>` parses back as `./a&b.png`, a different file), while a
+/// backslash escape does. Escaping `&` and `\` inside the brackets makes all of
+/// them round-trip: `<./a\&amp;b.png>` parses back as `./a&amp;b.png`, and
+/// `<./a\\b.png>` as `./a\b.png`. Measured over twelve names covering spaces,
+/// parentheses, `&`, `&amp;`, `&#65;`, `&lt;`, backslashes and CJK: all round-trip.
+///
+/// The escape is only applied together with the brackets, because a bare
+/// `./a\&amp;b.png` parses as no image at all — a backslash is not legal in a
+/// bare destination.
 fn reference_for(relative: &Path, name: &str, inside_document_folder: bool) -> String {
     let directory = relative
         .parent()
@@ -232,8 +235,18 @@ fn reference_for(relative: &Path, name: &str, inside_document_folder: bool) -> S
     } else {
         format!("./{directory}/{name}")
     };
-    if destination.contains([' ', '\t', '(', ')']) {
-        format!("<{destination}>")
+    if destination.contains([' ', '\t', '(', ')', '&', '\\']) {
+        // Escape `&` so the parser does not decode it as a character reference,
+        // and `\\` so an escape stays literal. Both are only meaningful inside
+        // the brackets, which is why the condition above brackets them too.
+        let mut escaped = String::with_capacity(destination.len() + 4);
+        for ch in destination.chars() {
+            if matches!(ch, '&' | '\\') {
+                escaped.push('\\');
+            }
+            escaped.push(ch);
+        }
+        format!("<{escaped}>")
     } else {
         destination
     }
