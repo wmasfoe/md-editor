@@ -187,9 +187,20 @@ cargo test --release --locked -p inkpoint-editor-gpui --lib \
 
 门槛 p95 ≤45 ms 是**用户亲自确定的验收标准**（需求记录标记 `[from-user]`：第 2 轮检验「42 ms 是否可以交付」后定为 45 ms），不是 33 ms 的机械外推，因此不能靠复核门槛关闭。
 
-根因（CPU 采样证据）：每次按键触发**两次完整 Markdown 解析**——渲染树 21.4 ms + `inline_marks` 18.6 ms（2,000 段）。非空闲样本几乎全部落在 `markdown` crate 的 tokenizer，绘制路径未进前 10。
+根因（CPU 采样证据）：每次按键触发**多次完整 Markdown 解析**——渲染树 21.4 ms + `inline_marks` 18.6 ms（2,000 段），含标题或表格的文档还有第三次（已在 `10a0b664` 消除）。非空闲样本几乎全部落在 `markdown` crate 的 tokenizer，绘制路径未进前 10。
 
 A/B 实测：去掉第二次解析后 2,000 段 p50 从 65.11 降到 45.57 ms，仍贴线。所以达标必须同时消除两次解析。
+
+**决定性测量：把 editor-core 侧解析完全归零，2,000 段仍不达标。** 把 `blocks_and_inline_marks()` 整体 stub 成两个空 `Vec`（渲染树之外的解析成本全部消失），同一台 Mac、同一 harness、标题+段落 fixture：
+
+| 规模 | p50 | p95 | 门槛 | 结论 |
+|---|---|---|---|---|
+| 1,000 段 | **19.80 ms** | **20.08 ms** | 33 | 大幅达标 |
+| 2,000 段 | **44.66 ms** | **47.18 ms** | 45 | **仍不达标** |
+
+这条测量否掉了一个原以为可行的方案：**vendor + patch `gpui-kit` 暴露 `InlineNode::source_segments`，从渲染树推导 inline marks，删掉第二次解析**。它消掉的正是这里已归零的部分，而该部分归零后 2,000 段仍越过门槛。剩余成本是 `gpui-base::parse_markdown` 渲染树解析本身加 GPUI 布局绘制，两者都不在 editor-core 侧。
+
+因此增量解析若要成立，**必须让渲染树解析也走块级缓存**（未变化块复用上一次的 `BlockNode`），不能只做 editor-core 侧。这是对原方案的重要修正。
 
 方案（**未实现**）：增量解析四阶段——变更定位 → 结构安全判定（表格/列表/引用/围栏/链接与脚注定义一律回退全文）→ 局部重解析含 leaf key 平移 → 绘制侧签名比对自动收敛。验收要求：随机 200 步编辑后 `blocks`/`block_ranges`/`leaf_spans`/`inline_marks` 与全文解析逐字段相等；止损判据是若走增量的编辑占比 <50% 则停止并记录结论。
 
