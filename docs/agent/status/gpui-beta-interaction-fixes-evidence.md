@@ -154,13 +154,17 @@ cargo test --release --locked -p inkpoint-editor-gpui --lib \
 
 ## macOS 实机验收
 
-候选包：`0.23.4-beta.sha0bfcdc3e`（HEAD），ad-hoc 签名，`aarch64-apple-darwin`，Bundle ID `com.inkpoint.gpui-preview`，Apple M1 Pro / macOS 27.0。
+候选包：`0.23.4-beta.shafcfdbb47`（HEAD），ad-hoc 签名，`aarch64-apple-darwin`，Bundle ID `com.inkpoint.gpui-preview`，Apple M1 Pro / macOS 27.0。
 
 上一轮的 `0.23.4-beta.sha07e93c` 证据已作废：其后 `10a0b664` 改了两处**生产代码**（`editor-core` 新增 `blocks_and_inline_marks`、`editor-typeset` 改用它），会编进二进制。作废与重跑的规则写在 `.omx/ultragoal/G004-native-acceptance.md`，这次照规则执行了重跑，而不是沿用旧记录。
 
 隔离环境 `INKPOINT_DATA_ROOT` + `INKPOINT_OPEN_INGRESS_LOG`，真实 `~/Library/Application Support/md-editor` mtime 全程未变。
 
-可自动化部分（`scripts/acceptance/g004-macos.sh`，在 `sha0bfcdc3e` 上连跑三次 **10/10**，每轮之间退出应用使「冷启动」条件真实成立）：
+可自动化部分（`scripts/acceptance/g004-macos.sh`，在 `shafcfdbb47` 上连跑，每轮之间退出应用使「冷启动」条件真实成立）：
+
+**一处必须说明的取证缺口**：在 `shafcfdbb47` 上第 1 次运行是 **9/10**，而**失败项未能确认**——当时输出被 `tail -8` 截断，脚本又不写日志文件，失败行丢失。随后 3 次都是 10/10，无法复现。
+
+「重跑都过」只能证明「无法复现」，不能证明「那次是噪声」。所以此处记录的是：**该次失败的性质未知**。根因已修（脚本现在把每行 `tee` 进 `$ROOT/logs/run-<时间戳>.log`，摘要里给出文件路径），下次失败一定可定位。
 
 | 项 | 结果 |
 |---|---|
