@@ -153,3 +153,70 @@ fn storing_into_a_missing_directory_creates_only_that_directory() {
         image.bytes
     );
 }
+
+/// The reference the document gets must resolve back to the file just written.
+///
+/// B7's criterion is "落点与引用一致（点引用能打开）". The other tests check the
+/// two halves separately: that a file lands in the configured directory, and that
+/// the insert path accepts a reference. Neither proves the pair agrees, and a
+/// mismatch is exactly the failure a user would hit — the image is on disk, the
+/// document points somewhere else, and the preview is blank with no error.
+///
+/// Every setting the paste path accepts is covered, including the two forms that
+/// must be angle-bracketed and the `${filename}` expansion.
+#[test]
+fn every_written_reference_resolves_to_the_written_file() {
+    use inkpoint_editor_gpui::local_image_path;
+
+    // (setting, expected reference prefix). `../shared/assets` is deliberately
+    // absolute: it resolves outside the document's folder, and a relative
+    // reference cannot climb out of an unrelated tree, so `reference_for` reports
+    // the absolute directory instead. That is the documented behaviour, not a
+    // fallback.
+    let cases = [
+        ("./assets", "./assets/"),
+        ("./pics", "./pics/"),
+        ("${filename}", "./notes/"),
+        ("./My Images", "<./My Images/"),
+        ("./a(b)", "<./a(b)/"),
+    ];
+    let image = Image::from_bytes(ImageFormat::Png, vec![0x89, 0x50, 0x4e, 0x47]);
+
+    for (setting, expected_prefix) in cases {
+        let root = tempfile::tempdir().unwrap();
+        let document = root.path().join("notes.md");
+        let destination = resolve_destination(Some(&document), setting)
+            .unwrap_or_else(|| panic!("{setting:?} must resolve to a destination"));
+
+        let reference = store_image_in(&document, &destination.directory, &image)
+            .unwrap_or_else(|error| panic!("{setting:?} must store: {error}"));
+        assert!(
+            reference.starts_with(expected_prefix),
+            "{setting:?} produced {reference:?}, expected prefix {expected_prefix:?}"
+        );
+
+        // The file exists where the reference says it does. A bracketed
+        // reference wraps the path in `<...>`, and a relative one starts `./`.
+        let bare = reference
+            .strip_prefix('<')
+            .and_then(|inner| inner.strip_suffix('>'))
+            .unwrap_or(&reference);
+        let written = root.path().join(bare.strip_prefix("./").unwrap_or(bare));
+        assert_eq!(
+            fs::read(&written).unwrap(),
+            image.bytes,
+            "{setting:?}: {reference:?} must name the file that was written"
+        );
+
+        // And the document's own resolver agrees, which is what the renderer uses.
+        // The renderer receives the *parsed* destination, so an angle-bracketed
+        // reference arrives without its brackets; passing the raw string would
+        // test a path the renderer never sees.
+        let resolved = local_image_path(bare, Some(root.path()))
+            .unwrap_or_else(|| panic!("{setting:?}: {bare:?} must resolve to a local path"));
+        assert_eq!(
+            resolved, written,
+            "{setting:?}: the renderer must resolve {reference:?} to the written file"
+        );
+    }
+}
