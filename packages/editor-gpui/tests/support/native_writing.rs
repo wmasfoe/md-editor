@@ -444,38 +444,75 @@ fn reset_before_sample(
     draw(vcx);
 }
 
-/// Measures `SAMPLE_COUNT` input-to-paint samples for one document size.
+/// Measures `SAMPLE_COUNT` input-to-paint samples across `carets`.
+///
+/// Sampling one position 35 times measures the jitter of that position, not
+/// the latency a user experiences while typing through a document. A build
+/// that is fast in one place and slow elsewhere would pass. The samples are
+/// therefore spread over every caret, and each position is warmed up first so
+/// a cold position cannot inflate the series.
 fn measure_input_to_paint(
     view: &Entity<TypesetView>,
     vcx: &mut VisualTestContext,
     source: &str,
-    caret: usize,
+    carets: &[usize],
 ) -> Vec<Duration> {
-    // Fixed warm-up so the first timed sample is not paying one-time setup.
-    for _ in 0..WARM_UP_COUNT {
-        reset_before_sample(view, vcx, source, caret);
-        vcx.update(|window, cx| {
-            view.update(cx, |view, cx| {
-                view.replace_text_in_range(None, "中", window, cx)
+    let per_caret = SAMPLE_COUNT.div_ceil(carets.len()).max(1);
+    for caret in carets {
+        // Fixed warm-up so the first timed sample is not paying one-time setup.
+        for _ in 0..WARM_UP_COUNT {
+            reset_before_sample(view, vcx, source, *caret);
+            vcx.update(|window, cx| {
+                view.update(cx, |view, cx| {
+                    view.replace_text_in_range(None, "中", window, cx)
+                });
+                window.draw(cx).clear(cx);
             });
-            window.draw(cx).clear(cx);
-        });
+        }
     }
     let mut samples = Vec::with_capacity(SAMPLE_COUNT);
-    for _ in 0..SAMPLE_COUNT {
-        reset_before_sample(view, vcx, source, caret);
-        // Timed section: production text-input entry, then through to GPUI draw.
-        let elapsed = vcx.update(|window, cx| {
-            let start = Instant::now();
-            view.update(cx, |view, cx| {
-                view.replace_text_in_range(None, "中", window, cx)
+    // Round-robin rather than one block per caret: if a position is slower,
+    // grouping would bunch those samples together and the percentile would
+    // depend on caret order instead of on the latency distribution.
+    for _ in 0..per_caret {
+        for caret in carets {
+            if samples.len() == SAMPLE_COUNT {
+                break;
+            }
+            reset_before_sample(view, vcx, source, *caret);
+            // Timed section: production text-input entry, then through to GPUI draw.
+            let elapsed = vcx.update(|window, cx| {
+                let start = Instant::now();
+                view.update(cx, |view, cx| {
+                    view.replace_text_in_range(None, "中", window, cx)
+                });
+                window.draw(cx).clear(cx);
+                start.elapsed()
             });
-            window.draw(cx).clear(cx);
-            start.elapsed()
-        });
-        samples.push(elapsed);
+            samples.push(elapsed);
+        }
     }
     samples
+}
+
+/// Caret positions spread through the document, as a person types.
+///
+/// Fractions rather than fixed offsets so the same code serves both fixture
+/// sizes. Each is snapped forward to a character boundary: an offset inside a
+/// multi-byte character is not a position a user can put a caret at, and
+/// `set_caret` would be asked to do something the real input path never does.
+fn spread_carets(source: &str, count: usize) -> Vec<usize> {
+    let mut carets = Vec::with_capacity(count);
+    for step in 1..=count {
+        // Skip the very start and end: typing at EOF appends a block, which is
+        // a different code path from editing between existing blocks.
+        let mut caret = source.len() * step / (count + 1);
+        while caret < source.len() && !source.is_char_boundary(caret) {
+            caret += 1;
+        }
+        carets.push(caret);
+    }
+    carets
 }
 
 /// Prints every duration plus the percentiles the acceptance gate uses.
@@ -510,6 +547,13 @@ fn report_latency(label: &str, source: &str, samples: &[Duration], gate: Duratio
 const SAMPLE_COUNT: usize = 35;
 const WARM_UP_COUNT: usize = 5;
 
+/// Caret positions the gate samples, spread through the document.
+///
+/// Five positions with seven samples each. Raising this spreads the percentile
+/// thinner; lowering it back toward one position is the defect this exists to
+/// prevent.
+const CARET_COUNT: usize = 5;
+
 /// Long-document input latency gate: 1,000 blocks p95 <= 33 ms, 2,000 <= 45 ms.
 ///
 /// The timed section runs through the production text-input entry and stops at
@@ -523,18 +567,17 @@ fn native_long_document_input_to_paint(cx: &mut TestAppContext) {
     cx.update(TypesetView::bind_keys);
     for (blocks, gate_ms) in [(1000usize, 33u64), (2000, 45)] {
         let source = long_document_fixture(blocks);
-        // Type mid-document: the realistic hot path is one block relaid out
-        // between neighbours, not an append at EOF.
-        let mut caret = source.len() / 2;
-        while !source.is_char_boundary(caret) {
-            caret += 1;
-        }
+        // Type at several places in the document, not one. The realistic hot
+        // path is one block relaid out between neighbours; measuring a single
+        // mid-document caret cannot distinguish a uniformly fast build from one
+        // that is fast at exactly that offset.
+        let carets = spread_carets(&source, CARET_COUNT);
         let (view, vcx) =
             cx.add_window_view(|window, cx| TypesetView::new(window, cx, source.as_str()));
         vcx.update(|window, cx| view.update(cx, |view, cx| view.focus(window, cx)));
         draw(vcx);
         draw(vcx);
-        let samples = measure_input_to_paint(&view, vcx, source.as_str(), caret);
+        let samples = measure_input_to_paint(&view, vcx, source.as_str(), &carets);
         let gate = Duration::from_millis(gate_ms);
         let p95 = report_latency(&format!("{blocks} blocks"), source.as_str(), &samples, gate);
         assert!(
