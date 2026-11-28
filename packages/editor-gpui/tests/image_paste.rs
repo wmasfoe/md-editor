@@ -127,6 +127,13 @@ fn image_reference_accepts_every_representable_destination(cx: &mut TestAppConte
         "<./My Images/image-1.png>",
         "<./a(b).png>",
         "./图片/截图.png",
+        // `reference_for` escapes `&` and `\` inside the brackets so the parser
+        // does not decode a character reference or eat an escape. These are the
+        // forms it actually emits, so they must be insertable.
+        "<./a\\&b.png>",
+        "<./a\\&amp;b.png>",
+        "<./a\\\\b.png>",
+        "<./A \\& B/image-1.png>",
     ];
     for reference in accepted {
         let (view, vcx) = cx.add_window_view(|window, cx| TypesetView::new(window, cx, "abc"));
@@ -172,6 +179,10 @@ fn image_reference_accepts_every_representable_destination(cx: &mut TestAppConte
         "./a.png\n\n![y](javascript:alert(1))",
         "<./a.png> extra",
         "./a.png\" onerror=\"alert(1)",
+        // Unescaped: the parser decodes the reference and names a different file,
+        // so writing it would point the document at something else.
+        "<./a&amp;b.png>",
+        "<./a&#65;b.png>",
     ];
     for reference in refused {
         let (view, vcx) = cx.add_window_view(|window, cx| TypesetView::new(window, cx, "abc"));
