@@ -93,3 +93,121 @@ fn image_paste_obeys_host_capability_and_editing_state(cx: &mut TestAppContext) 
         view.last_error().unwrap().contains("composition")
     }));
 }
+
+/// A configured image directory must not be silently unusable.
+///
+/// `insert_image_if_unchanged` used to accept only a literal `./assets/` prefix
+/// made of ASCII bytes. Every other legitimate configuration — `./pics`,
+/// `${filename}` folders, absolute paths, a directory with a space, a CJK
+/// directory name — wrote the image to disk and then refused the reference, so
+/// the document never changed and the user saw "The image path is not a safe
+/// relative assets path." for a file that was already saved.
+///
+/// The guard's real job is narrower: keep a host bug from writing a scheme into
+/// the document, and make sure what lands parses back as the same image. Each
+/// case gets a fresh view so no undo is needed to reset the document.
+#[gpui_kit::test]
+fn image_reference_accepts_every_representable_destination(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.update(TypesetView::bind_keys);
+
+    // Every form `image_assets::reference_for` can produce, including the two it
+    // angle-brackets. All of them name a real file, so all must be insertable.
+    let accepted = [
+        "./assets/image-1.png",
+        "./pics/image-1.png",
+        "./image-1.png",
+        "/Users/example/images/image-1.png",
+        "<./My Images/image-1.png>",
+        "<./a(b).png>",
+        "./图片/截图.png",
+        "${filename}",
+    ];
+    for reference in accepted {
+        let (view, vcx) = cx.add_window_view(|window, cx| TypesetView::new(window, cx, "abc"));
+        for _ in 0..2 {
+            vcx.update(|window, cx| {
+                view.update(cx, |view, cx| view.focus(window, cx));
+                window.draw(cx).clear(cx);
+            });
+            vcx.run_until_parked();
+        }
+        let target = paste_target(&view, vcx);
+        let result = vcx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.insert_image_if_unchanged(&target, reference, cx)
+            })
+        });
+        assert!(
+            result.is_ok(),
+            "a representable destination must be insertable, {reference:?} failed: {result:?}"
+        );
+        let markdown = view.read_with(&*vcx, |view, _| view.markdown().to_string());
+        assert!(
+            markdown.contains(reference),
+            "the reference must land in the document: {markdown:?}"
+        );
+    }
+
+    // A scheme must still be refused: this is the case the guard exists for.
+    for reference in ["javascript:alert(1)", "https://example.com/a.png"] {
+        let (view, vcx) = cx.add_window_view(|window, cx| TypesetView::new(window, cx, "abc"));
+        for _ in 0..2 {
+            vcx.update(|window, cx| {
+                view.update(cx, |view, cx| view.focus(window, cx));
+                window.draw(cx).clear(cx);
+            });
+            vcx.run_until_parked();
+        }
+        let target = paste_target(&view, vcx);
+        let result = vcx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.insert_image_if_unchanged(&target, reference, cx)
+            })
+        });
+        assert!(
+            result.is_err(),
+            "{reference:?} carries a scheme and must not be written into the document"
+        );
+    }
+}
+
+/// Drives one real image paste and returns the target it captured.
+///
+/// The insert path only runs against a target taken from an actual paste, so the
+/// test uses the same clipboard → keystroke route the user does rather than
+/// fabricating a `PasteTarget`.
+fn paste_target(
+    view: &gpui_kit::Entity<TypesetView>,
+    vcx: &mut gpui_kit::VisualTestContext,
+) -> inkpoint_editor_gpui::PasteTarget {
+    use std::{cell::RefCell, rc::Rc};
+
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let captured = events.clone();
+    let (subscription, paste_key) = vcx.update(|_, cx| {
+        let subscription = cx.subscribe(view, move |_, event: &ImagePaste, _| {
+            captured.borrow_mut().push(event.clone())
+        });
+        let key = if cx.platform_info().os == OperatingSystem::Mac {
+            "cmd-v"
+        } else {
+            "ctrl-v"
+        };
+        (subscription, key)
+    });
+    let _subscription = subscription;
+    vcx.run_until_parked();
+    let image = Image::from_bytes(ImageFormat::Png, vec![1, 2, 3]);
+    vcx.update(|_, cx| {
+        cx.write_to_clipboard(ClipboardItem {
+            entries: vec![ClipboardEntry::Image(image.clone())],
+        });
+        view.update(cx, |view, cx| {
+            view.set_image_paste_enabled(true);
+            view.set_caret(2, cx);
+        });
+    });
+    vcx.simulate_keystrokes(paste_key);
+    events.borrow()[0].target.clone()
+}

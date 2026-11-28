@@ -48,7 +48,7 @@ pub fn local_image_path(uri: &str, document_directory: Option<&Path>) -> Option<
 }
 
 /// Whether the URI is remote or inline, i.e. not a local file reference.
-fn has_remote_or_inline_scheme(uri: &str) -> bool {
+pub(crate) fn has_remote_or_inline_scheme(uri: &str) -> bool {
     let Some(colon) = uri.find(':') else {
         return false;
     };

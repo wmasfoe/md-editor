@@ -1876,20 +1876,32 @@ impl TypesetView {
 
     /// Inserts an image reference only if the paste target still matches.
     ///
-    /// The path check keeps a host bug from writing `](javascript:…)` into the
-    /// document: only relative `./assets/` paths are accepted.
+    /// Two checks, both about what the document ends up containing:
+    ///
+    /// * the destination must not carry a scheme, so a host bug cannot write
+    ///   `](javascript:…)` into the document;
+    /// * the reference must parse back to itself, so what is inserted is the
+    ///   image the user's file actually is.
+    ///
+    /// The earlier version required a literal `./assets/` prefix and ASCII-only
+    /// bytes. That blocked the dangerous case, but it also blocked every
+    /// legitimate configuration: `./pics`, `${filename}` folders, absolute
+    /// paths, and any directory with a space or a CJK name. The image was
+    /// written to disk and the reference was refused, so the user saw
+    /// "Image saved at … The image path is not a safe relative assets path."
+    /// and the document never changed. Measured before the fix: `./pics/a.png`
+    /// and `./图片/截图.png` both errored while `./assets/a.png` succeeded.
     pub fn insert_image_if_unchanged(
         &mut self,
         target: &PasteTarget,
         reference: &str,
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
-        if !reference.starts_with("./assets/")
-            || !reference.bytes().all(|byte| {
-                byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'/' | b'_' | b'-')
-            })
+        if reference.is_empty()
+            || crate::image_source::has_remote_or_inline_scheme(reference)
+            || !reference_round_trips(reference)
         {
-            return Err("The image path is not a safe relative assets path.");
+            return Err("The image path would not survive the document's own parser.");
         }
         let markdown = format!("![image]({reference})");
         self.insert_if_unchanged(
@@ -3486,3 +3498,34 @@ mod native_task_hit_tests;
 #[cfg(test)]
 #[path = "../tests/support/audit_view.rs"]
 mod audit_view_tests;
+
+/// Whether `reference` parses back as an image pointing at exactly itself.
+///
+/// Round-tripping is the honest test: the reference is only useful if the
+/// document, once rendered, resolves to the same file. A destination holding an
+/// unbalanced `)` fails here (`./a)b.png` parses as `./a`, a different file that
+/// may well exist), and so does one with a bare space (`./My Images/a.png` parses
+/// as no image at all). Both are representable when angle-bracketed, and the
+/// producer in `image_assets` already brackets them, so this rejects only what
+/// cannot be written correctly at all.
+fn reference_round_trips(reference: &str) -> bool {
+    let markdown = format!("![image]({reference})");
+    let document = inkpoint_editor_core::MarkdownDocument::new(markdown.as_str());
+    let Ok(marks) = document.inline_marks() else {
+        return false;
+    };
+    // The parser strips the angle brackets that make a spaced or parenthesised
+    // destination legal, so compare against the unwrapped form. Comparing against
+    // the bracketed text would reject exactly the references `image_assets`
+    // produces for those paths.
+    let expected = reference
+        .strip_prefix('<')
+        .and_then(|inner| inner.strip_suffix('>'))
+        .unwrap_or(reference);
+    marks.iter().any(|mark| {
+        matches!(
+            &mark.kind,
+            inkpoint_editor_core::InlineMarkKind::Image { source, .. } if source == expected
+        )
+    })
+}
