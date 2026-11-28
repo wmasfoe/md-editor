@@ -199,6 +199,24 @@ cargo test --release --locked -p inkpoint-editor-gpui --lib \
 
 上一轮的 `0.23.4-beta.sha07e93c` 证据已作废：其后 `10a0b664` 改了两处**生产代码**（`editor-core` 新增 `blocks_and_inline_marks`、`editor-typeset` 改用它），会编进二进制。作废与重跑的规则写在 `.omx/ultragoal/G004-native-acceptance.md`，这次照规则执行了重跑，而不是沿用旧记录。
 
+**`shabcffdbfc` 在 HEAD 上仍然有效，已用哈希实测确认。** `bcffdbfc..HEAD` 触及三个非文档文件：
+`settings/preferences.rs`、`editor-typeset/src/lib.rs`（两处都只在 `#[cfg(test)]` 模块内追加测试）
+和 `scripts/acceptance/g004-macos.sh`（不进二进制）。按规则不能只看 diff，要在**打包实际使用的
+target 目录**里比对构建产物：
+
+```bash
+CARGO_BUILD_TARGET=aarch64-apple-darwin cargo build --release --locked -p inkpoint-gpui
+shasum -a 256 target/aarch64-apple-darwin/release/inkpoint-gpui
+# HEAD:      699830cf0158b4430018c4ddc610eb1c8539d52d28a010dab7a8c60a89c3c55e
+# bcffdbfc:  699830cf0158b4430018c4ddc610eb1c8539d52d28a010dab7a8c60a89c3c55e
+```
+
+两者逐字节相同，因此不需要重新打包，也不需要重跑 A 类。
+
+**注意目标目录的选择**：`target/release/` 与 `target/aarch64-apple-darwin/release/` 构建同一份源码会得到
+**不同**的哈希（实测 `7e982503…` 与 `699830cf…`），因为构建路径被编进二进制。要证明「打包产物未变」，
+必须在打包所用的那个 target 目录里比对；拿 `target/release` 的结果去和候选包比会得出错误的「已失效」。
+
 隔离环境 `INKPOINT_DATA_ROOT` + `INKPOINT_OPEN_INGRESS_LOG`，真实 `~/Library/Application Support/md-editor` mtime 全程未变。
 
 可自动化部分（`scripts/acceptance/g004-macos.sh`，**11/11**：从完全空白的 root 连跑两次全通过，每轮之间退出应用使「冷启动」条件真实成立，每轮 PASS/FAIL 都留了独立日志可核对）：
