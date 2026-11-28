@@ -11,7 +11,7 @@
 | 门禁 | `cargo fmt --all --check`、`cargo clippy --workspace --all-targets --locked -D warnings`（0 警告）、`cargo test --workspace --locked`（**374 项通过，0 失败**）、`cargo build --workspace --locked` |
 | 1,000 段性能 | p50 **28.2–30.1 ms**，p95 **28.5–33.2 ms**，门槛 33 ms ⚠️ 多数通过、偶发超出 |
 | 2,000 段性能 | p50 **63.1–66.7 ms**，p95 **63.4–74.5 ms**，门槛 45 ms ❌ 确定性不达标 |
-| macOS 实机验收 | 可自动化部分 10/10 通过；**7 项人工验收未执行** |
+| macOS 实机验收 | 可自动化部分 **11/11** 通过；**7 项人工验收未执行** |
 
 性能数据是同一台 Apple M1 Pro、同一 release 配置、同一 harness 与 fixture 多次复测的**区间**。判断是否退化看 **p50**。
 
