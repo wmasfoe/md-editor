@@ -544,7 +544,6 @@ fn spread_carets(source: &str, count: usize) -> Vec<usize> {
 }
 
 /// Prints every duration plus the percentiles the acceptance gate uses.
-/// Prints every duration plus the percentiles the acceptance gate uses.
 ///
 /// `p99` and `max` are printed next to the gate's `p95` because the gate's
 /// percentile is narrow: with 35 samples nearest-rank `p95` is the *second
