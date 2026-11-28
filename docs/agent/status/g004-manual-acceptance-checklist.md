@@ -1,0 +1,143 @@
+# G004 实机验收：B 类人工清单
+
+G004 的 A 类（可自动化）已在候选包 `0.23.4-beta.sha0bfcdc3e` 上连跑三次 10/10。剩下 7 项判据是「屏幕上看到的结果对不对」，代理无法代替。
+
+这份清单的目的：把「需要人工」变成「照着做 15 分钟」，并把每项的**预期文本**从源码取出写在这里，这样执行者不必读代码，也不必凭印象判断「大概对」。
+
+## 准备
+
+```bash
+# 候选包（对应 HEAD 0bfcdc3e 之后仅文档/测试改动，二进制仍有效）
+open "target/gpui-preview/Inkpoint GPUI Preview.app"
+
+# 隔离数据根，避免污染真实配置
+ROOT=$(mktemp -d /tmp/g004-manual.XXXXXX)
+mkdir -p "$ROOT/data" "$ROOT/docs"
+printf '# 测试文档\n\n第一段。\n\n第二段，用于测试输入。\n' > "$ROOT/docs/t.md"
+open -a "target/gpui-preview/Inkpoint GPUI Preview.app" \
+  --env "INKPOINT_DATA_ROOT=$ROOT/data" "$ROOT/docs/t.md"
+```
+
+设置文件在 `$ROOT/data/settings.json`，图片目录键名是 `imageDirectory`，默认 `./assets`。
+
+---
+
+## B1 拼音候选窗贴近光标
+
+**操作**：在正文段落中间，用系统简体拼音输入 `nihao`，先不要选字。
+
+**看什么**：候选窗是否出现在**光标正下方**，不是窗口角落、不是上一行位置。
+
+**再做一次**：滚动文档（滚轮），让光标移到屏幕另一处，再输入 `nihao`，候选窗是否跟到新位置。
+
+**判据**：两次候选窗都贴着光标。测试只能证明我们提供了正确的锚点矩形（`bounds_for_range`），不能证明系统窗口真的画在那里。
+
+## B5 真实剪贴板图片粘贴
+
+**操作**：
+1. 截图到剪贴板（`cmd+ctrl+shift+4`）或复制任意图片
+2. 在编辑器里 `cmd+v`
+
+**看什么**：
+- 文档里出现 `![](./assets/xxx.png)` 或类似引用
+- `$ROOT/docs/assets/` 下真的多了一个文件
+- 图片在编辑器里**可见**（不是空白框）
+
+**判据**：三样都对。测试只能模拟事件，不能证明 PNG 真的落盘且渲染。
+
+## B6 图片目录确认对话框
+
+**操作**：先删掉 `$ROOT/docs/assets`（如果存在），然后粘贴图片。
+
+**预期文本**（源码 `workspace.rs:749`）：
+
+```
+标题：Create the image folder?
+正文：The image would be copied to <路径>, which does not exist yet. Create it?
+按钮：Create Folder / Cancel
+```
+
+**看什么**：
+1. 弹出对话框，文案与上面一致，`<路径>` 指向 `$ROOT/docs/assets`
+2. 点 **Cancel** → 文档内容**没有变化**，磁盘上**没有**创建 `assets` 目录
+
+**判据**：文案可读且路径正确；取消后文档与磁盘都无副作用（源码注释承诺「Cancelling leaves the document and the filesystem exactly as they were」）。
+
+## B7 自定义目录与 `${filename}`
+
+**操作**（两次，各粘贴一张图）：
+1. 设置里把 `imageDirectory` 改成 `./pics`，粘贴 → 看落点是否为 `$ROOT/docs/pics/`
+2. 改回 `${filename}`（无扩展名的文档名展开），粘贴 → 看落点是否为以文档名命名的目录
+
+**看什么**：两次落点都符合预期，引用路径与实际文件位置一致（点引用能打开）。
+
+**判据**：11 项单测已覆盖展开逻辑，这里只看「设置界面改完真的生效」。
+
+## B8 脏文档时从 Finder 打开另一文件
+
+**操作**：
+1. 打开 `$ROOT/docs/t.md`，改几个字**不要保存**
+2. 从 Finder 双击另一个 `.md` 文件（或 `open -a` 投递）
+
+**预期文本**（源码 `workspace.rs:367`）：
+
+```
+标题：Keep your changes?
+正文：Save this document before continuing, or discard the unsaved edits.
+按钮：Save / Discard Changes / Cancel
+```
+
+**看什么**：分别试 **Cancel** 和 **Discard Changes** 两次：
+- Cancel → 仍停在原文档，改动还在
+- Discard Changes → 切到新文档，原文档磁盘内容**未变**（改动被丢弃而非写入）
+
+**判据**：两个分支的最终状态都对。这是唯一无法从代码完全预判的交互之一。
+
+## B12 长文手感
+
+**操作**：打开一份长文档（可用 `cargo test --release -p inkpoint-editor-gpui --lib native_long_document_input_to_paint -- --ignored` 的 fixture，或自己造 500+ 段），连续打字、滚动、选词。
+
+**看什么**：打字是否跟手（无明显迟滞感）；滚动是否流畅；选词拖拽是否跟得上。
+
+**已知量化事实**（供参照，不是判据）：
+- 1,000 段：p50 约 28.3 ms，p95 九次复测 8 次在 28.6–29.4 ms、1 次 34.8 ms（门槛 33）
+- 2,000 段：p50 约 63–64 ms，**确定性超过 45 ms 门槛**
+- 所以 2,000 段文档打字**会**有可感迟滞，这是已记录的未达标项（G005），不是新缺陷
+
+**判据**：主观是否可接受。若明显卡顿，记录具体段落数与操作类型。
+
+## B13 不可读文件的用户可见反馈
+
+**操作**：
+
+```bash
+printf '# secret\n' > "$ROOT/docs/unreadable.md"
+chmod 000 "$ROOT/docs/unreadable.md"
+open -a "target/gpui-preview/Inkpoint GPUI Preview.app" "$ROOT/docs/unreadable.md"
+```
+
+**看什么**：窗口底部状态栏是否出现 `Open failed: <错误原因>` 且**清晰可读**。
+
+**已由代码确认的部分**（不必再查）：
+- 投递→消费链路正常（ingress 记录 `delivery:N urlCount:1` → `consumed N:0`）
+- `load_document` 的 `Err` 分支产生 `Open failed: {error}`
+- `chrome.rs:911` 的渲染条件是 `!matches!(status, "Ready" | "Saved" | "Opened folder")`，`Open failed:` 不在这三个值里，**一定会渲染**
+
+**只剩**：这条消息在屏幕上是否清晰可读（字号 `text_xs`、颜色 `palette.muted` 是否太淡）。
+
+**清理**：`chmod 644 "$ROOT/docs/unreadable.md"`。
+
+---
+
+## 两条已试过、不要重复的自动取证路径
+
+| 路径 | 结果 |
+|---|---|
+| `screencapture -x` 截图 | PNG 尺寸正常但**内容全黑** —— 无屏幕录制权限 |
+| 辅助功能 API（`System Events` 读 `static text`） | `count of windows` 为 **0**，唯一可见元素是 `AXMenuBar` —— GPUI 未暴露辅助功能树 |
+
+两条都因环境限制失败，不是应用缺陷。
+
+## 记录结果
+
+按 brief 第 4 检查点「实机证据缺项时保持待交付」，G004 在 B 类完成前不标记完成。执行完把每项结果（通过 / 不通过 / 现象）记到 `.omx/ultragoal/G004-native-acceptance.md` 的 B 类表格，然后 checkpoint G004。
