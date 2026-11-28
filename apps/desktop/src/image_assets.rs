@@ -189,12 +189,23 @@ pub(crate) fn store_image_in(
 /// holds; otherwise the absolute directory is used, because a reference cannot
 /// climb out of an unrelated tree.
 ///
-/// A destination holding a space (or any character that would end the
-/// destination early) is wrapped in angle brackets. Without that, a directory
-/// named `My Images` produced `![图](./My Images/image-1.png)`, which is not a
-/// link at all: the parser stops at the space and the image silently never
-/// renders. Measured before the fix as zero image marks for the spaced path and
-/// one for the clean path.
+/// A destination holding a character that would end it early is wrapped in angle
+/// brackets. Without that, a directory named `My Images` produced
+/// `![图](./My Images/image-1.png)`, which is not a link at all: the parser stops
+/// at the space and the image silently never renders. Measured before the fix as
+/// zero image marks for the spaced path and one for the clean path.
+///
+/// Parentheses are in the same class. A *balanced* pair is legal unescaped, but
+/// an unbalanced `)` ends the destination: `./a)b.png` parsed back as `./a`, a
+/// different file that happens to exist in the same folder. Bracketing is safe
+/// for both forms, so the rule does not try to count pairs.
+///
+/// A path holding `<` or `>` cannot be represented either way — the bracketed
+/// form rejects them outright and the bare form ends at the `>` — so those bytes
+/// are percent-encoded. The renderer resolves images from the parsed destination
+/// without decoding, so this is a genuine remaining gap for such a path; it is
+/// rare enough that renaming is the reasonable answer, and it is recorded here
+/// rather than silently producing a broken reference.
 fn reference_for(relative: &Path, name: &str, inside_document_folder: bool) -> String {
     let directory = relative
         .parent()
@@ -209,7 +220,7 @@ fn reference_for(relative: &Path, name: &str, inside_document_folder: bool) -> S
     } else {
         format!("./{directory}/{name}")
     };
-    if destination.contains([' ', '\t']) {
+    if destination.contains([' ', '\t', '(', ')']) {
         format!("<{destination}>")
     } else {
         destination
@@ -359,6 +370,32 @@ mod reference_escaping_tests {
     /// The escaping is only correct if the Markdown parser strips the brackets
     /// and yields the path that was meant, so this asserts on the parsed value
     /// rather than on the generated string alone.
+    /// Parentheses are in the same class as spaces.
+    ///
+    /// A balanced pair is legal unescaped, but an unbalanced `)` ends the
+    /// destination: `![图](./a)b.png)` parsed back as `./a` — a different file
+    /// that can exist in the same folder, so the wrong image would render rather
+    /// than none. Measured before the fix as that exact truncation.
+    #[test]
+    fn a_destination_with_parentheses_round_trips() {
+        for relative in ["a(1)/image-1.png", "a)b/image-1.png", "(x)/image-1.png"] {
+            let reference = reference_for(Path::new(relative), "image-1.png", true);
+            let source = format!("![图]({reference})");
+            let marks = inkpoint_editor_core::MarkdownDocument::new(&source)
+                .inline_marks()
+                .expect("the document parses");
+            let parsed = marks.iter().find_map(|mark| match &mark.kind {
+                inkpoint_editor_core::InlineMarkKind::Image { source, .. } => Some(source.clone()),
+                _ => None,
+            });
+            assert_eq!(
+                parsed.as_deref(),
+                Some(format!("./{relative}").as_str()),
+                "the parser must recover {relative:?} from {reference:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_bracketed_destination_parses_back_to_the_same_path() {
         for path in [
