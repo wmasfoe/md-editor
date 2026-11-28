@@ -18,7 +18,7 @@ open -a "target/gpui-preview/Inkpoint GPUI Preview.app" \
   --env "INKPOINT_DATA_ROOT=$ROOT/data" "$ROOT/docs/t.md"
 ```
 
-设置文件在 `$ROOT/data/settings.json`（由 `app_data::data_root()` + `data_path(.., "settings.json")` 决定），图片目录键名是 `imageDirectory`，默认 `./assets`。
+设置文件在 `$ROOT/data/settings.json`（由 `app_data::data_root()` + `data_path(.., "settings.json")` 决定）。图片目录的键是 **`editor` 段下的 `imageDirectory`**，即 `{"editor":{"imageDirectory":"./assets"}}`，默认 `./assets`；写在顶层会被静默忽略（见 B7）。
 
 **`INKPOINT_DATA_ROOT` 必须是绝对路径**（源码 `app_data.rs:39`）：相对路径会被静默忽略并打印 `Ignoring INKPOINT_DATA_ROOT: ... is not an absolute path.`，然后回落到真实的 `~/Library/Application Support/md-editor`——也就是说验收会污染你自己的草稿和设置。上面用 `mktemp -d` 得到的是绝对路径，照抄即可；**不要**改成 `./tmp` 之类。
 
@@ -67,13 +67,32 @@ open -a "target/gpui-preview/Inkpoint GPUI Preview.app" \
 
 ## B7 自定义目录与 `${filename}`
 
-**操作**（两次，各粘贴一张图）：
-1. 设置里把 `imageDirectory` 改成 `./pics`，粘贴 → 看落点是否为 `$ROOT/docs/pics/`
-2. 改回 `${filename}`（无扩展名的文档名展开），粘贴 → 看落点是否为以文档名命名的目录
+**先说清楚：设置界面没有图片目录控件。** 全仓 `image_directory` 只出现在
+`settings/preferences.rs`（读写）和 `workspace.rs`（使用）里，`settings/view.rs`
+暴露的编辑器字段只有 `wysiwyg_font_size`、`prose_font_family`、`code_font_family`。
+所以这一项**必须手改 `settings.json`**，没有别的入口。
+
+**键的位置是嵌套的，写错层级会被静默忽略。** `load` 只读 `settings["editor"]`
+（`preferences.rs:68`），不是顶层键：
+
+```json
+{ "editor": { "imageDirectory": "./pics" } }
+```
+
+写在顶层 `{"imageDirectory":"./pics"}` 不会报错，只会回落到 `./assets`，
+于是这一项会因为「目录不对」被判不通过，而真正的原因是键放错了层。
+两个方向都已由单测钉住（`image_directory_is_read_from_the_editor_section_only`、
+`image_directory_round_trips_through_save`）。
+
+**操作**（两次，各粘贴一张图；改完 `settings.json` 需重启应用生效）：
+1. 把 `"editor"` 段里的 `imageDirectory` 设为 `"./pics"`，重启，粘贴 →
+   看落点是否为 `$ROOT/docs/pics/`
+2. 改成 `"${filename}"`（展开为无扩展名的文档名），重启，粘贴 →
+   看落点是否为以文档名命名的目录
 
 **看什么**：两次落点都符合预期，引用路径与实际文件位置一致（点引用能打开）。
 
-**判据**：11 项单测已覆盖展开逻辑，这里只看「设置界面改完真的生效」。
+**判据**：11 项单测已覆盖展开逻辑，这里只看「改完配置真的生效」。
 
 ## B8 脏文档时从 Finder 打开另一文件
 

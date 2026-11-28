@@ -149,3 +149,51 @@ fn merge_section(settings: &mut Map<String, Value>, name: &str, fields: Value) {
         *section = fields;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `imageDirectory` lives under the `editor` section, and nothing warns when
+    /// it is written at the top level.
+    ///
+    /// The acceptance checklist told a reader to set "the key `imageDirectory`",
+    /// which reads like a top-level key. Writing it there is silently ignored:
+    /// `load` only reads `settings["editor"]`, so the app keeps pasting into
+    /// `./assets` and the check fails for a reason that has nothing to do with
+    /// image handling. Pinning both halves keeps the contract visible, since a
+    /// wrong nesting produces no error to notice.
+    #[test]
+    fn image_directory_is_read_from_the_editor_section_only() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let defaults = EditorPreferences::default();
+
+        let nested = dir.path().join("nested.json");
+        fs::write(&nested, r#"{"editor":{"imageDirectory":"./pics"}}"#).expect("write");
+        let loaded = Preferences::load(&nested).expect("load");
+        assert_eq!(loaded.editor.image_directory, "./pics");
+
+        let flat = dir.path().join("flat.json");
+        fs::write(&flat, r#"{"imageDirectory":"./pics"}"#).expect("write");
+        let loaded = Preferences::load(&flat).expect("load");
+        assert_eq!(
+            loaded.editor.image_directory, defaults.image_directory,
+            "a top-level key is ignored, not an error, so it must not be treated as configured"
+        );
+    }
+
+    /// Saving writes the directory back under `editor`, so a value set at runtime
+    /// survives a reload instead of being lost on the next save.
+    #[test]
+    fn image_directory_round_trips_through_save() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let path = dir.path().join("settings.json");
+
+        let mut preferences = Preferences::default();
+        preferences.editor.image_directory = "./pics".to_owned();
+        preferences.save(&path).expect("save");
+
+        let reloaded = Preferences::load(&path).expect("load");
+        assert_eq!(reloaded.editor.image_directory, "./pics");
+    }
+}
