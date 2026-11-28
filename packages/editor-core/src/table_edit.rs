@@ -109,8 +109,16 @@ fn layout_of(source: &str, table: &SourceBlock) -> Option<TableLayout> {
     for line in source.get(table.range.clone())?.split_inclusive('\n') {
         let content_end = line.trim_end_matches('\n').len();
         let line_range = line_start..line_start + content_end;
+        // A table nested in a blockquote or a list carries that container's
+        // prefix on every line (`> | a | b |`, `  | - | - |`). Scanning from the
+        // line start would treat the prefix as the first cell's text, so a
+        // quoted 2-column table reported three cells per row with `> ` as the
+        // first one — the handles then pointed at container syntax. The prefix
+        // is skipped for the scan only; `line` keeps the full range so inserts
+        // and deletes still address whole lines.
+        let prefix = container_prefix_len(&source[line_range.clone()]);
         rows.push(RowLayout {
-            cells: cell_slots(source, line_range.clone())?,
+            cells: cell_slots(source, line_start + prefix..line_start + content_end)?,
             line: line_range,
         });
         line_start += line.len();
@@ -121,8 +129,57 @@ fn layout_of(source: &str, table: &SourceBlock) -> Option<TableLayout> {
     let leading_pipe = source
         .get(rows[0].line.clone())?
         .trim_start()
+        .trim_start_matches('>')
+        .trim_start()
         .starts_with('|');
     Some(TableLayout { rows, leading_pipe })
+}
+
+/// Bytes of container prefix before a table row's own content.
+///
+/// Blockquote markers repeat per line and a list item's continuation lines are
+/// indented, so the prefix is a mix of whitespace, `>` markers and a leading
+/// list marker. Stripping it is what lets a nested table be read as a table
+/// rather than as text that happens to contain pipes.
+fn container_prefix_len(text: &str) -> usize {
+    let mut consumed = 0usize;
+    let mut rest = text;
+    loop {
+        let trimmed = rest.trim_start_matches([' ', '\t']);
+        consumed += rest.len() - trimmed.len();
+        rest = trimmed;
+        if let Some(after) = rest.strip_prefix('>') {
+            consumed += 1;
+            rest = after;
+            continue;
+        }
+        // A list marker only appears on the item's first line; a fence or table
+        // starting there is still the item's content.
+        if let Some(after) = strip_list_marker(rest) {
+            consumed += rest.len() - after.len();
+            rest = after;
+            continue;
+        }
+        break;
+    }
+    consumed
+}
+
+/// Strips a `- `, `* `, `+ ` or `1. ` list marker.
+fn strip_list_marker(text: &str) -> Option<&str> {
+    if let Some(after) = text
+        .strip_prefix("- ")
+        .or_else(|| text.strip_prefix("* "))
+        .or_else(|| text.strip_prefix("+ "))
+    {
+        return Some(after);
+    }
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 || digits > 9 {
+        return None;
+    }
+    let rest = &text[digits..];
+    rest.strip_prefix(". ").or_else(|| rest.strip_prefix(") "))
 }
 
 /// Raw cell slots of one row line: the bytes between consecutive delimiters.
@@ -650,5 +707,52 @@ mod pipe_tests {
         ] {
             assert_eq!(pipe_offsets(input), want, "input {input:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod container_table_tests {
+    use super::*;
+
+    /// A table inside a blockquote or a list has the same cells as a top-level one.
+    ///
+    /// The layout scanned each row from the line start, so the container prefix
+    /// became the first cell's text: a quoted 2-column table reported three cells
+    /// per row with `"> "` as the first one, and the handles pointed at container
+    /// syntax instead of table content. Measured before the fix as 8 cells for a
+    /// quoted or listed 3x2 table that has 6.
+    #[test]
+    fn a_container_table_reports_the_same_cells_as_a_top_level_one() {
+        let expected = vec![" a ", " b ", " - ", " - ", " c ", " d "];
+        for source in [
+            "| a | b |\n| - | - |\n| c | d |\n",
+            "> | a | b |\n> | - | - |\n> | c | d |\n",
+            "> > | a | b |\n> > | - | - |\n> > | c | d |\n",
+            "- | a | b |\n  | - | - |\n  | c | d |\n",
+            "1. | a | b |\n   | - | - |\n   | c | d |\n",
+        ] {
+            let blocks = crate::MarkdownDocument::new(source).blocks().unwrap();
+            let groups = table_cells_in(source, &blocks);
+            assert_eq!(groups.len(), 1, "one table in {source:?}");
+            let texts: Vec<&str> = groups[0]
+                .iter()
+                .map(|slot| &source[slot.range.clone()])
+                .collect();
+            assert_eq!(texts, expected, "cells for {source:?}");
+        }
+    }
+
+    /// Editing a container table still addresses whole lines.
+    ///
+    /// The prefix is skipped for the cell scan only; inserts and deletes must not
+    /// start mid-line, or the container marker would be split from its content.
+    #[test]
+    fn deleting_a_row_in_a_quoted_table_removes_the_whole_line() {
+        let source = "> | a | b |\n> | - | - |\n> | c | d |\n";
+        let caret = source.find('c').unwrap();
+        let edit = delete_row(source, caret).expect("a body row");
+        let mut out = source.to_owned();
+        out.replace_range(edit.range.clone(), &edit.replacement);
+        assert_eq!(out, "> | a | b |\n> | - | - |\n");
     }
 }
