@@ -206,7 +206,7 @@ cargo test --release --locked -p inkpoint-editor-gpui --lib \
 
 ## macOS 实机验收
 
-候选包：`0.23.4-beta.shaaf456964`（HEAD `af456964`），ad-hoc 签名，`aarch64-apple-darwin`，Bundle ID `com.inkpoint.gpui-preview`，Apple M1 Pro / macOS 27.0。
+候选包：`0.23.4-beta.shaa1fa0a8d`（HEAD `a1fa0a8d`），ad-hoc 签名，`aarch64-apple-darwin`，Bundle ID `com.inkpoint.gpui-preview`，Apple M1 Pro / macOS 27.0。
 
 上一轮的 `0.23.4-beta.sha07e93c` 证据已作废：其后 `10a0b664` 改了两处**生产代码**（`editor-core` 新增 `blocks_and_inline_marks`、`editor-typeset` 改用它），会编进二进制。作废与重跑的规则写在 `.omx/ultragoal/G004-native-acceptance.md`，这次照规则执行了重跑，而不是沿用旧记录。
 
@@ -263,7 +263,20 @@ shasum -a 256 target/aarch64-apple-darwin/release/inkpoint-gpui
 
 真实数据目录文件数 `58 -> 58`，未被触碰。
 
-这条规则的价值就在这里：该重跑时一定重跑（已经连续四次），不该重跑时也不白跑。
+**第五次作废**：`a1fa0a8d` 修掉守卫的过度解转义 —— `expected_destination` 会把任意字符前的
+反斜杠都剥掉，而解析器只对 ASCII 标点解转义，于是 `./a\b.png` 被误读成 `./ab.png` 而拒插。
+**这一条用户当前触发不到**（`reference_for` 总会把含 `\` 的目标加括号并转义，裸形式不会产出），
+它修的是守卫自己写明的契约「只拒绝无法正确写入的引用」。哈希从 `b98fc3d7…` 变为 `e282eea1…`，
+重新打包为 `shaa1fa0a8d` 后从**空白 root** 连跑两次：
+
+| 运行 | 结果 | 日志 |
+|---|---|---|
+| 第 1 次 | **11/11** | `docs/agent/status/evidence/g004-a-runs/run-shaa1fa0a8d-1.txt` |
+| 第 2 次 | **11/11** | `docs/agent/status/evidence/g004-a-runs/run-shaa1fa0a8d-2.txt` |
+
+真实数据目录文件数 `58 -> 58`，未被触碰。
+
+这条规则的价值就在这里：该重跑时一定重跑（已经连续五次），不该重跑时也不白跑。
 
 **注意目标目录的选择**：`target/release/` 与 `target/aarch64-apple-darwin/release/` 构建同一份源码会得到
 **不同**的哈希（实测 `7e982503…` 与 `699830cf…`），因为构建路径被编进二进制。要证明「打包产物未变」，
