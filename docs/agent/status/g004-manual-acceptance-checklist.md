@@ -89,6 +89,26 @@ ps eww -p "$pid" | tr ' ' '\n' | grep -qx "INKPOINT_DATA_ROOT=$ROOT/data" \
 
 **判据**：文案可读且路径正确；取消后文档与磁盘都无副作用（源码注释承诺「Cancelling leaves the document and the filesystem exactly as they were」）。
 
+**🟡 结果：对话框已实机确认，Cancel 分支只确认了一半（2026-11-29）**
+
+截图存证：[`evidence/g004-b6-create-image-folder.png`](./evidence/g004-b6-create-image-folder.png)
+
+已确认：
+- 对话框确实弹出，标题 `Create the image folder?`、正文 `The image would be copied to
+  /private/tmp/g004-b6.…/docs/assets, which does not exist yet. Create it?`、按钮
+  `Create Folder` / `Cancel` —— **与源码逐字一致**
+- 路径指向隔离根下的 `docs/assets`，正确
+- 取消后：`t.md` 的 md5 未变（`3a8f164a…`），`assets` 目录**未创建**
+
+未能确证：
+- 关闭对话框用的是 **Escape 键**，不是点 Cancel 按钮——`osascript` 的 `click at` 被
+  「不允许辅助访问」拒绝（`-25211`），无法点按钮。Escape 在 GPUI prompt 里等价于取消，
+  但严格说「点 Cancel 按钮」这条路径没有走到
+- 另一条前提：执行时这台机器正被人使用（前台切到了 Chrome），按键可能落在别的窗口上。
+  磁盘与文档状态确实未变，但无法 100% 归因于应用响应了取消
+
+若要完全确证，需在有辅助功能权限、且机器空闲时重做一次并点 Cancel 按钮。
+
 ## B7 自定义目录与 `${filename}`
 
 **先说清楚：设置界面没有图片目录控件。** 全仓 `image_directory` 只出现在
@@ -169,6 +189,13 @@ open -a "target/gpui-preview/Inkpoint GPUI Preview.app" "$ROOT/docs/unreadable.m
 - `chrome.rs:911` 的渲染条件是 `!matches!(status, "Ready" | "Saved" | "Opened folder")`，`Open failed:` 不在这三个值里，**一定会渲染**
 
 **只剩**：这条消息在屏幕上是否清晰可读（字号 `text_xs`、颜色 `palette.muted` 是否太淡）。
+
+**✅ 结果：通过（2026-11-29 实机取证）**
+
+截图存证：[`evidence/g004-b13-open-failed.png`](./evidence/g004-b13-open-failed.png)
+
+窗口底部状态栏实际显示 `Open failed: Permission denied (os error 13)`，白字、`text_xs` 字号，
+在深色背景上清晰可读——不淡、不截断。路径与错误原因都完整。
 
 **清理**：`chmod 644 "$ROOT/docs/unreadable.md"`。
 

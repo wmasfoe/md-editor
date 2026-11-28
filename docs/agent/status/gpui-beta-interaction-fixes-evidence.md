@@ -11,7 +11,7 @@
 | 门禁 | `cargo fmt --all --check`、`cargo clippy --workspace --all-targets --locked -D warnings`（0 警告）、`cargo test --workspace --locked`（**374 项通过，0 失败**）、`cargo build --workspace --locked` |
 | 1,000 段性能 | p50 **28.2–30.1 ms**，p95 **28.5–33.2 ms**，门槛 33 ms ⚠️ 多数通过、偶发超出 |
 | 2,000 段性能 | p50 **63.1–66.7 ms**，p95 **63.4–74.5 ms**，门槛 45 ms ❌ 确定性不达标 |
-| macOS 实机验收 | 可自动化部分 **11/11** 通过；**7 项人工验收未执行** |
+| macOS 实机验收 | 可自动化部分 **11/11** 通过；人工 7 项中 **B13 通过、B6 部分通过**，剩 5 项待人工 |
 
 性能数据是同一台 Apple M1 Pro、同一 release 配置、同一 harness 与 fixture 多次复测的**区间**。判断是否退化看 **p50**。
 
@@ -227,8 +227,8 @@ shasum -a 256 target/aarch64-apple-darwin/release/inkpoint-gpui
 
 | 运行 | 结果 | 日志 |
 |---|---|---|
-| 第 1 次 | **11/11** | `/tmp/g004-r8a.7FDhKm/logs/run-20261129-010116.log` |
-| 第 2 次 | **11/11** | `/tmp/g004-r8b.yxYxxq/logs/run-20261129-010137.log` |
+| 第 1 次 | **11/11** | `docs/agent/status/evidence/g004-a-runs/run-sha8f18befb-1.log` |
+| 第 2 次 | **11/11** | `docs/agent/status/evidence/g004-a-runs/run-sha8f18befb-2.log` |
 
 真实数据目录文件数 `58 -> 58`，未被触碰。
 
@@ -269,30 +269,52 @@ shasum -a 256 target/aarch64-apple-darwin/release/inkpoint-gpui
 静默污染变成开跑前的硬失败（实测退出码 1，真实目录文件数 58→58 未变）。A0 不杀实例：那个实例
 可能有未保存的工作，结束它是操作者的决定，不是脚本的决定。
 
-**必须人工执行的 7 项**（判据是「屏幕上看到的结果对不对」，代理无法代替）：
+**B 类 7 项**（判据是「屏幕上看到的结果对不对」；已完成 2 项，剩 5 项需人在真机前）：
 
-| 项 | 操作 | 看什么 |
-|---|---|---|
-| B1 | 用系统简体拼音在段落中组词 | 候选窗是否贴近光标；滚动后再试一次 |
-| B5 | 复制真实图片后粘贴 | PNG 是否落盘、Markdown 引用、预览是否可见 |
-| B6 | 触发缺目录的图片粘贴 | 「Create the image folder?」文案；点 Cancel 后文档与磁盘是否都没变 |
-| B7 | 设置里分别用自定义目录和 `${filename}` 各粘一次 | 两次落点是否符合预期 |
-| B8 | 改文档不保存，从 Finder 打开另一文件 | 选 Cancel / Discard 后最终文档 |
-| B12 | 长文连打、滚动、选词 | 手感是否跟手 |
-| B13 | 投递 `chmod 000` 的文件 | 状态栏消息是否清晰可读。链路已由代码确认：投递→消费正常、`load_document` 的 `Err` 分支产生 `Open failed: ...`、`chrome.rs:911` 的渲染条件不排除它 |
+| 项 | 操作 | 看什么 | 状态 |
+|---|---|---|---|
+| B1 | 用系统简体拼音在段落中组词 | 候选窗是否贴近光标；滚动后再试一次 | 待人工（锚点矩形已由 3 项测试锁定） |
+| B5 | 复制真实图片后粘贴 | PNG 是否落盘、Markdown 引用、预览是否可见 | 待人工 |
+| B6 | 触发缺目录的图片粘贴 | 「Create the image folder?」文案；点 Cancel 后文档与磁盘是否都没变 | **部分通过**：对话框与文案已实机确认，Cancel 只经 Escape 触发 |
+| B7 | 设置里分别用自定义目录和 `${filename}` 各粘一次 | 两次落点是否符合预期 | 待人工 |
+| B8 | 改文档不保存，从 Finder 打开另一文件 | 选 Cancel / Discard 后最终文档 | 待人工 |
+| B12 | 长文连打、滚动、选词 | 手感是否跟手 | 待人工 |
+| B13 | 投递 `chmod 000` 的文件 | 状态栏消息是否清晰可读 | **通过**（截图存证） |
 
-按 brief 第 4 检查点「实机证据缺项时保持待交付」，G004 在 B 类完成前**不标记完成**。
+**B13 已取得实机证据**（`evidence/g004-b13-open-failed.png`）：状态栏实际显示
+`Open failed: Permission denied (os error 13)`，白字 `text_xs` 在深色背景上清晰可读，
+路径与原因都完整。这一项此前被列为「只剩界面可读性」，现已闭环。
 
-### 两条自动取证路径已试过，均不可用
+**B6 部分通过**（`evidence/g004-b6-create-image-folder.png`）：对话框确实弹出，标题、正文、
+两个按钮与源码**逐字一致**，路径指向隔离根的 `docs/assets`；取消后 `t.md` 的 md5 未变、
+`assets` 未创建。缺口是「点 Cancel 按钮」这条路径没走到——`osascript` 的 `click at` 被
+「不允许辅助访问」拒绝（`-25211`），只能用 Escape 关闭。Escape 在 GPUI prompt 里等价于取消，
+但严格说按钮路径未验证。
 
-想让代理直接取证 B13，两条路都因环境限制失败，不是应用缺陷：
+按 brief 第 4 检查点「实机证据缺项时保持待交付」，G004 在 B 类**剩余 5 项**完成前**不标记完成**。
 
-| 路径 | 结果 |
-|---|---|
-| `screencapture -x` 截图 | 产出 PNG 尺寸正常但**内容全黑** —— 无屏幕录制权限 |
-| 辅助功能 API（`System Events` 读 `static text`） | `count of windows` 为 **0**，唯一可见元素是 `AXMenuBar` —— GPUI 未暴露辅助功能树 |
+### 自动取证路径：一条可用，一条不可用
 
-不要重复尝试这两条。B 类只能由人在真机上完成。
+**截图可用——前提是屏幕已解锁。** 早先记录「`screencapture` 产出全黑 = 无屏幕录制权限」是**错的**，
+成因是锁屏：实测 `CGSSessionScreenIsLocked = 1`、前台是 `loginwindow`。解锁后同一命令直接产出
+可读截图，B13 与 B6 就是这样取证的。判据：
+
+```bash
+swiftc -O - <<'EOF' -o /tmp/lockchk && /tmp/lockchk
+import CoreGraphics; import Foundation
+if let d = CGSessionCopyCurrentDictionary() as? [String: Any] {
+    print(d["CGSSessionScreenIsLocked"] ?? "absent")
+}
+EOF
+# 输出 absent 或 0 才可截图；输出 1 时一定是黑帧，去系统设置授权也没用
+```
+
+**辅助功能 API 仍不可用**：`System Events` 读 `static text` 得到 `count of windows` = **0**，
+唯一可见元素是 `AXMenuBar`，GPUI 未暴露辅助功能树。`click at` 也被「不允许辅助访问」拒绝
+（`-25211`）。所以**能截图看，但不能点按钮**——B6 的 Cancel 因此只经 Escape 触发。
+
+**操作这类 GUI 自动化前先确认机器空闲**：取证 B6 时前台被切到 Chrome（机器正被人使用），
+按键可能落到别的窗口。那次磁盘与文档状态确实未变，但无法 100% 归因于应用响应了取消。
 
 ## 未实现
 
