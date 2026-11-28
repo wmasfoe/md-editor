@@ -516,11 +516,20 @@ fn spread_carets(source: &str, count: usize) -> Vec<usize> {
 }
 
 /// Prints every duration plus the percentiles the acceptance gate uses.
+/// Prints every duration plus the percentiles the acceptance gate uses.
+///
+/// `p99` and `max` are printed next to the gate's `p95` because the gate's
+/// percentile is narrow: with 35 samples nearest-rank `p95` is the *second
+/// largest* value, so one slow sample decides pass or fail. Reporting the tail
+/// beyond it makes that visible instead of leaving a reader to wonder whether a
+/// failed run was uniformly slow or had a single outlier.
 fn report_latency(label: &str, source: &str, samples: &[Duration], gate: Duration) -> Duration {
     let mut sorted = samples.to_vec();
     sorted.sort_unstable();
     let p50 = nearest_rank(&sorted, 50);
     let p95 = nearest_rank(&sorted, 95);
+    let p99 = nearest_rank(&sorted, 99);
+    let max = *sorted.last().unwrap_or(&p95);
     let durations = sorted
         .iter()
         .map(|sample| format!("{:.2}", sample.as_secs_f64() * 1000.0))
@@ -535,9 +544,11 @@ fn report_latency(label: &str, source: &str, samples: &[Duration], gate: Duratio
     );
     eprintln!("[{label}] samples_ms=[{durations}]");
     eprintln!(
-        "[{label}] p50={:.2}ms p95={:.2}ms gate={:.0}ms samples={}",
+        "[{label}] p50={:.2}ms p95={:.2}ms p99={:.2}ms max={:.2}ms gate={:.0}ms samples={}",
         p50.as_secs_f64() * 1000.0,
         p95.as_secs_f64() * 1000.0,
+        p99.as_secs_f64() * 1000.0,
+        max.as_secs_f64() * 1000.0,
         gate.as_secs_f64() * 1000.0,
         sorted.len()
     );
