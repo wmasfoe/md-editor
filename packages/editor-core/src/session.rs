@@ -133,12 +133,18 @@ fn escape_markdown<'a>(text: &'a str, specials: &[char]) -> Cow<'a, str> {
 /// text for no reason.
 const LINK_TEXT_SPECIALS: &[char] = &['\\', '[', ']'];
 
-/// Characters that would end or restructure the *destination* of a link.
+/// Characters that would end, restructure, or *re-decode* the destination.
 ///
 /// `)` ends the destination, `(` starts a nested one, `<` and `>` would make it
 /// look angle-bracketed, and `\` has to be doubled or it would escape the next
 /// character.
-const LINK_DESTINATION_SPECIALS: &[char] = &['\\', '(', ')', '<', '>'];
+///
+/// `&` belongs here for a different reason: an unescaped `&` starts a character
+/// reference, so the parser rewrites the destination. Measured:
+/// `https://example.com/?a=1&amp;b=2` parsed back as `...?a=1&b=2`, `...?q=x&lt;y`
+/// as `...?q=x<y`, and `...?q=&#65;` as `...?q=A` — three different URLs than the
+/// one the user copied. Escaping the `&` makes all three round-trip.
+const LINK_DESTINATION_SPECIALS: &[char] = &['\\', '(', ')', '<', '>', '&'];
 
 use crate::{EditError, MarkdownDocument, SourceEdit};
 
@@ -2085,6 +2091,34 @@ mod tests {
                 "https://example.com/a\\b",
                 "plain",
                 "https://example.com/a\\b",
+            ),
+            // `&` starts a character reference, so an unescaped one rewrites the
+            // destination: `?a=1&amp;b=2` parsed back as `?a=1&b=2`, `?q=x&lt;y`
+            // as `?q=x<y`, and `?q=&#65;` as `?q=A` — three URLs other than the
+            // one the user copied.
+            (
+                "plain",
+                "https://example.com/?a=1&b=2",
+                "plain",
+                "https://example.com/?a=1&b=2",
+            ),
+            (
+                "plain",
+                "https://example.com/?a=1&amp;b=2",
+                "plain",
+                "https://example.com/?a=1&amp;b=2",
+            ),
+            (
+                "plain",
+                "https://example.com/?q=x&lt;y",
+                "plain",
+                "https://example.com/?q=x&lt;y",
+            ),
+            (
+                "plain",
+                "https://example.com/?q=&#65;",
+                "plain",
+                "https://example.com/?q=&#65;",
             ),
             // Ordinary URLs must come out untouched: escaping them would be a
             // visible change for no reason.
