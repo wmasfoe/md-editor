@@ -297,6 +297,20 @@ draw 是固定成本，解析侧优化动不了；但它也没大到让方案失
 
 所以结论是**两条路都必须走，但都走通后余量充足**：只消除 editor-core 侧得 44.66 ms（贴线不达标），两侧都消除得约 24.78 ms（达标且有余量）。这不是勉强贴线的方案。
 
+**阶段三有一个已核实的设计障碍，方案不能直接开工。** 增量解析需要把「切片解析出来的块」放到它在全文里的绝对位置，而 `gpui-base` 的公开 API 不允许：
+
+| 类型 | `span` 字段可见性 | 能否从外部写 |
+|---|---|---|
+| `Paragraph.span`（绝大多数块是 Paragraph） | `pub(super)` | ❌ |
+| `Table.span` / `CodeBlock.span` | `pub` | ✅ |
+| 其余变体（Root/Heading/Blockquote/List/…） | 私有 | ❌ |
+
+`parse_markdown(source, extensions)` 也没有 offset 参数，总是从 0 计偏移。实测：切片 `"second"` 单独解析得 `Span { start: 0, end: 6 }`，全文里同一块是 `Span { start: 12, end: 18 }`，而 `Paragraph` 的 `span` 写不进去。
+
+三条替代路都不通：给切片补 offset 长度的前导填充（2k 文档末尾块要分配约 140 KB，比全量解析更贵）；自己维护偏移表（`block_ranges` 可以，但任何读 `block.span()` 的代码仍会拿到相对偏移）；patch `gpui-base`（即已被否掉的 vendor 路线）。
+
+所以准确的表述是：**G005 的四阶段方案在设计上成立，但阶段三需要先解决「块级偏移如何落到 BlockNode 上」这个设计问题，不是「已写好待实现」。** 上一轮把 `top_source_offset` 改成读 `block_ranges` 正是这个方向的准备工作，但 `block_signatures` 里还留着一处 `.or_else(|| block.span()...)` 兜底。
+
 方案（**未实现**，按需求记录只要求「整理方案、标记待实现」，未授权实现）：增量解析四阶段——变更定位 → 结构安全判定（表格/列表/引用/围栏/链接与脚注定义一律回退全文）→ 局部重解析含 leaf key 平移 → 绘制侧签名比对自动收敛。验收要求：随机 200 步编辑后 `blocks`/`block_ranges`/`leaf_spans`/`inline_marks` 与全文解析逐字段相等。
 
 方案落地前先做了两项低成本的可行性验证，两项都写在下面，因为它们决定方案是否值得做：
