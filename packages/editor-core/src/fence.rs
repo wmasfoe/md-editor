@@ -70,6 +70,14 @@ pub fn at_code_body_start(source: &str, caret: usize) -> bool {
 /// Both conditions are necessary, so `false` is conclusive and `true` only means
 /// the parser still has to decide. Keeping it textual avoids parsing for the
 /// common case: typing mid-line, or backspacing inside a paragraph.
+///
+/// This must stay **loose**: a wrong `false` silently disables the guard, which
+/// destroys a fence rather than merely costing a parse. An earlier version read
+/// the opening line after `trim_start()` alone and so answered `false` for every
+/// fence nested in a blockquote — the line is `> ```rust`, which starts with `>`.
+/// Backspace at such a fence's body start then merged the code into the info
+/// string (`> ```rust> fn main() {}`), the exact corruption this guard exists to
+/// prevent. Container prefixes are therefore stripped before the check.
 fn could_be_a_fence_boundary(source: &str, caret: usize) -> bool {
     let Some(before) = caret.checked_sub(1) else {
         return false;
@@ -78,11 +86,35 @@ fn could_be_a_fence_boundary(source: &str, caret: usize) -> bool {
     if source.as_bytes().get(before) != Some(&b'\n') {
         return false;
     }
-    // The line ending at that newline is the candidate opening fence, and a fence
-    // line begins with three backticks or three tildes after any indentation.
+    // The line ending at that newline is the candidate opening fence.
     let line_start = source[..before].rfind('\n').map_or(0, |at| at + 1);
-    let line = source[line_start..before].trim_start();
+    let mut line = source[line_start..before].trim_start();
+    // Strip container prefixes: blockquote markers repeat on every line, so a
+    // fenced block inside a quote opens with `>` rather than a backtick.
+    loop {
+        let stripped = line
+            .strip_prefix('>')
+            .or_else(|| line.strip_prefix("- "))
+            .or_else(|| line.strip_prefix("* "))
+            .or_else(|| line.strip_prefix("+ "))
+            .or_else(|| strip_ordered_marker(line));
+        match stripped {
+            Some(rest) => line = rest.trim_start(),
+            None => break,
+        }
+    }
     line.starts_with("```") || line.starts_with("~~~")
+}
+
+/// Strips an ordered-list marker (`1. `, `12) `) so a fence indented under a
+/// numbered item still passes the pre-filter.
+fn strip_ordered_marker(line: &str) -> Option<&str> {
+    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 || digits > 9 {
+        return None;
+    }
+    let rest = &line[digits..];
+    rest.strip_prefix(". ").or_else(|| rest.strip_prefix(") "))
 }
 
 fn block_contains_body_start(source: &str, block: &SourceBlock, caret: usize) -> bool {
@@ -100,12 +132,22 @@ mod tests {
     use super::*;
 
     fn code_block(source: &str) -> SourceBlock {
-        crate::MarkdownDocument::new(source)
-            .blocks()
-            .unwrap()
-            .into_iter()
-            .find(|block| matches!(block.kind, BlockKind::Code { .. }))
-            .expect("a code block")
+        // A fence inside a blockquote or a list is a child, not a top-level
+        // block, so the search has to descend. Looking only at the top level is
+        // what made the container test fail before this was fixed.
+        fn find(blocks: &[SourceBlock]) -> Option<SourceBlock> {
+            for block in blocks {
+                if matches!(block.kind, BlockKind::Code { .. }) {
+                    return Some(block.clone());
+                }
+                if let Some(found) = find(&block.children) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        let blocks = crate::MarkdownDocument::new(source).blocks().unwrap();
+        find(&blocks).expect("a code block")
     }
 
     #[test]
@@ -184,6 +226,58 @@ mod tests {
         assert!(!could_be_a_fence_boundary("plain text\n", 0));
         // A line that merely contains backticks later on is not a fence opener.
         assert!(!could_be_a_fence_boundary("text ```inline\nbody", 15));
+    }
+
+    /// A fence inside a container still reaches the parser.
+    ///
+    /// The pre-filter judges the candidate opening line from the text. Reading it
+    /// after `trim_start()` alone answers `false` for every fence nested in a
+    /// blockquote or a list, because the line is `> ```rust` rather than
+    /// ``` ```rust ```. Backspace at such a body start then deleted the fence's
+    /// newline and merged the code into the info string
+    /// (`> ```rust> fn main() {}`), destroying the block. Measured before the
+    /// fix: the top-level form was preserved, all five container forms were not.
+    #[test]
+    fn the_prefilter_accepts_a_fence_inside_a_container() {
+        for source in [
+            "> ```rust\n> fn main() {}\n> ```\n",
+            "> > ```rust\n> > fn main() {}\n> > ```\n",
+            "- ```rust\n  fn main() {}\n  ```\n",
+            "* ```rust\n  fn main() {}\n  ```\n",
+            "+ ```rust\n  fn main() {}\n  ```\n",
+            "1. ```rust\n   fn main() {}\n   ```\n",
+            "1) ~~~rust\n   fn main() {}\n   ~~~\n",
+            "> - ```rust\n>   fn main() {}\n>   ```\n",
+        ] {
+            let body_start = code_body_start(source, &code_block(source))
+                .unwrap_or_else(|| panic!("no body start for {source:?}"));
+            assert!(
+                could_be_a_fence_boundary(source, body_start),
+                "the pre-filter rejected a container fence in {source:?}"
+            );
+            assert!(
+                at_code_body_start(source, body_start),
+                "the full check disagrees for {source:?}"
+            );
+        }
+    }
+
+    /// The guard actually protects a blockquoted fence from Backspace.
+    ///
+    /// This is the user-visible consequence of the pre-filter: with the defect,
+    /// the deletion went through and the source became `> ```rust> fn main() {}`.
+    #[test]
+    fn backspace_at_a_blockquoted_fence_body_start_is_refused() {
+        let source = "> ```rust\n> fn main() {}\n> ```\n";
+        let mut session = crate::session::EditorSession::new(source);
+        // The caret right after the opening line's newline, before the `>` that
+        // starts the body line: deleting backwards here would eat the newline.
+        let caret = source.find('\n').expect("an opening line") + 1;
+        session.set_selection(caret, caret);
+        session
+            .delete_backward()
+            .expect("the guard refuses, not errors");
+        assert_eq!(session.source(), source, "the fence must be untouched");
     }
 
     #[test]
