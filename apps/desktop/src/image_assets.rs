@@ -222,9 +222,15 @@ pub(crate) fn store_image_in(
 /// `./a\&amp;b.png` parses as no image at all — a backslash is not legal in a
 /// bare destination.
 fn reference_for(relative: &Path, name: &str, inside_document_folder: bool) -> String {
+    // The parent is rendered as-is: on the platforms this app builds for, a
+    // backslash is an ordinary filename character, not a separator. Rewriting it
+    // to `/` would turn a folder literally named `a\b` into a reference to `a/b`,
+    // i.e. point at a different file — measured: `./a\b` came out as
+    // `./a/b/image-QV0k8G.png` while the file sat in `./a\b/`. The escaping
+    // branch below is what makes such a name survivable.
     let directory = relative
         .parent()
-        .map(|parent| parent.to_string_lossy().replace('\\', "/"))
+        .map(|parent| parent.to_string_lossy().into_owned())
         .unwrap_or_default();
     let destination = if !inside_document_folder {
         format!("{directory}/{name}")

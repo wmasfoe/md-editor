@@ -183,6 +183,10 @@ fn every_written_reference_resolves_to_the_written_file() {
         // it; `\&amp;` must survive as the literal directory name `&amp;`.
         ("./A & B", "<./A \\& B/"),
         ("./A &amp; B", "<./A \\&amp; B/"),
+        // A literal backslash is legal in a macOS filename, and it has to be
+        // escaped too or the parser would eat it as an escape.
+        ("./a\\b", "<./a\\\\b/"),
+        ("./a\\&b", "<./a\\\\\\&b/"),
     ];
     let image = Image::from_bytes(ImageFormat::Png, vec![0x89, 0x50, 0x4e, 0x47]);
 
