@@ -209,6 +209,15 @@ pub(crate) fn store_image_in(
 /// name genuinely contains `%`. A path with angle brackets is rare enough that
 /// renaming is the reasonable answer, so the limitation is recorded here instead
 /// of producing a silently broken reference.
+///
+/// A name containing something the parser reads as a character reference is the
+/// same class: `./a&amp;b.png` parses back as `./a&b.png`, a *different* file, and
+/// `./a&#65;b.png` as `./aAb.png`. `reference_for` cannot bracket these away (the
+/// brackets only make a destination legal, they do not stop reference decoding),
+/// so the insert path refuses them rather than writing a reference that names
+/// another file. Measured: `./a&amp;b.png`, `./a&#65;b.png` and `./a&lt;b.png` are
+/// all rejected with the document left unchanged, while a plain `./a&b.png`
+/// inserts normally.
 fn reference_for(relative: &Path, name: &str, inside_document_folder: bool) -> String {
     let directory = relative
         .parent()
