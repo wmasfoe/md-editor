@@ -200,12 +200,15 @@ pub(crate) fn store_image_in(
 /// different file that happens to exist in the same folder. Bracketing is safe
 /// for both forms, so the rule does not try to count pairs.
 ///
-/// A path holding `<` or `>` cannot be represented either way — the bracketed
-/// form rejects them outright and the bare form ends at the `>` — so those bytes
-/// are percent-encoded. The renderer resolves images from the parsed destination
-/// without decoding, so this is a genuine remaining gap for such a path; it is
-/// rare enough that renaming is the reasonable answer, and it is recorded here
-/// rather than silently producing a broken reference.
+/// A path holding `<` or `>` cannot be represented either way: the bracketed
+/// form rejects them outright and the bare form ends at the `>`. Percent-encoding
+/// them would not help either — verified by probe, `local_image_path` resolves
+/// `a%20b.png` to a file literally named `a%20b.png`, so an encoded reference
+/// would point at a path that does not exist. Closing that gap would mean adding
+/// percent-decoding to the image resolver, which would in turn break a file whose
+/// name genuinely contains `%`. A path with angle brackets is rare enough that
+/// renaming is the reasonable answer, so the limitation is recorded here instead
+/// of producing a silently broken reference.
 fn reference_for(relative: &Path, name: &str, inside_document_folder: bool) -> String {
     let directory = relative
         .parent()
