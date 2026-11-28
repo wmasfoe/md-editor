@@ -269,6 +269,71 @@ fn inline_format_toggle_round_trips_a_utf8_selection_and_empty_caret() {
     }
 }
 
+/// Applying an inline format must cover the *whole* selection, even when the
+/// selected text contains the delimiter.
+///
+/// Interpolating the body raw silently truncated it: selecting `a**b` and
+/// applying bold produced `**a**b**`, whose bold span is only `a` and whose
+/// `b**` became literal text. A code span could not be fixed with a backslash at
+/// all (escapes are literal inside code), so it lengthens the fence instead.
+#[test]
+fn inline_format_covers_a_selection_that_contains_the_delimiter() {
+    // (selection, format, expected source)
+    let cases = [
+        ("a**b", InlineFormat::Bold, "**a\\**b** tail"),
+        ("a*b", InlineFormat::Bold, "**a*b** tail"),
+        ("a~~b", InlineFormat::Strikethrough, "~~a\\~~b~~ tail"),
+        ("a*b*c", InlineFormat::Italic, "*a\\*b\\*c* tail"),
+        // A code span uses a longer fence, not a backslash: inside code a
+        // backslash is a literal character.
+        ("a`b", InlineFormat::Code, "``a`b`` tail"),
+        ("a``b", InlineFormat::Code, "```a``b``` tail"),
+    ];
+    for (text, format, want) in cases {
+        let document = MarkdownDocument::new(format!("{text} tail"));
+        let edit = document
+            .toggle_inline_mark(0..text.len(), format)
+            .expect("format applies");
+        assert_eq!(
+            document.apply(&edit).unwrap().source(),
+            want,
+            "{text:?} must be fully covered"
+        );
+    }
+}
+
+/// Wrapping and then unwrapping restores the source byte for byte.
+///
+/// This is the half that keeps the escape from leaking: removing a mark has to
+/// undo the escaping too, or `**a\*\*b**` unwraps to `a\*\*b` instead of the
+/// `a**b` the user started with. It also covers `selection_after`, which has to
+/// span the *escaped* body — computing it from the original length left the
+/// selection short, and a second toggle then wrapped a fragment a second time
+/// (`****a\\\\****b**`).
+#[test]
+fn inline_format_toggle_restores_a_selection_containing_the_delimiter() {
+    for text in ["plain", "a**b", "a*b", "a~~b", "a_b", "a*b*c"] {
+        for format in [
+            InlineFormat::Bold,
+            InlineFormat::Italic,
+            InlineFormat::Strikethrough,
+        ] {
+            let original = format!("{text} tail");
+            let document = MarkdownDocument::new(original.clone());
+            let edit = document.toggle_inline_mark(0..text.len(), format).unwrap();
+            let wrapped = document.apply(&edit).unwrap();
+            let undo = wrapped
+                .toggle_inline_mark(edit.selection_after, format)
+                .unwrap();
+            assert_eq!(
+                wrapped.apply(&undo).unwrap().source(),
+                original,
+                "{text:?} must survive a wrap/unwrap cycle"
+            );
+        }
+    }
+}
+
 #[test]
 fn inline_format_toggle_preserves_nested_inner_marks() {
     let document = MarkdownDocument::new("**bold _emphasis_**");

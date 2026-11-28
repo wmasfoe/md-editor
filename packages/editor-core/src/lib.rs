@@ -261,7 +261,7 @@ impl MarkdownDocument {
                 .into_iter()
                 .find(|mark| mark.kind == kind && mark.syntax_range.contains(&pos))
             {
-                let content = self.source[mark.range.clone()].to_string();
+                let content = unwrap_inline_body(&self.source[mark.range.clone()], delimiter);
                 let start = mark.syntax_range.start;
                 let end = start + content.len();
                 return Ok(SourceEdit {
@@ -270,7 +270,14 @@ impl MarkdownDocument {
                     selection_after: start..end,
                 });
             }
-            return self.wrap_selection(selection, delimiter, delimiter);
+            let (replacement, body_span) =
+                wrap_inline_body(&self.source[selection.clone()], delimiter);
+            let caret = selection.start + body_span.start;
+            return Ok(SourceEdit {
+                range: selection.clone(),
+                replacement,
+                selection_after: caret..caret,
+            });
         }
 
         // 2. Non-collapsed selection handling
@@ -280,7 +287,7 @@ impl MarkdownDocument {
             && self.source[..selection.start].ends_with(delimiter)
             && self.source[selection.end..].starts_with(delimiter)
         {
-            let selected = self.source[selection.clone()].to_string();
+            let selected = unwrap_inline_body(&self.source[selection.clone()], delimiter);
             let start = selection.start - d_len;
             return Ok(SourceEdit {
                 range: start..selection.end + d_len,
@@ -295,11 +302,14 @@ impl MarkdownDocument {
             && selected_text.starts_with(delimiter)
             && selected_text.ends_with(delimiter)
         {
-            let inner = &selected_text[d_len..selected_text.len() - d_len];
+            let inner = unwrap_inline_body(
+                &selected_text[d_len..selected_text.len() - d_len],
+                delimiter,
+            );
             return Ok(SourceEdit {
                 range: selection.clone(),
-                replacement: inner.to_string(),
                 selection_after: selection.start..selection.start + inner.len(),
+                replacement: inner,
             });
         }
 
@@ -312,7 +322,7 @@ impl MarkdownDocument {
                 mark.kind == kind && (mark.range == selection || mark.syntax_range == selection)
             })
         {
-            let content = self.source[mark.range.clone()].to_string();
+            let content = unwrap_inline_body(&self.source[mark.range.clone()], delimiter);
             let start = mark.syntax_range.start;
             let end = start + content.len();
             return Ok(SourceEdit {
@@ -336,17 +346,26 @@ impl MarkdownDocument {
             .sum::<usize>();
         if leading_spaces > 0 || trailing_spaces > 0 {
             if leading_spaces >= selected_text.len() {
-                // Whole selection is spaces
-                return self.wrap_selection(selection, delimiter, delimiter);
+                // Whole selection is spaces, so there is nothing to escape.
+                let (replacement, body_span) =
+                    wrap_inline_body(&self.source[selection.clone()], delimiter);
+                return Ok(SourceEdit {
+                    range: selection.clone(),
+                    replacement,
+                    selection_after: selection.start + body_span.start
+                        ..selection.start + body_span.end,
+                });
             }
             let inner_start = selection.start + leading_spaces;
             let inner_end = selection.end - trailing_spaces;
             let body = &self.source[inner_start..inner_end];
             let leading = &selected_text[..leading_spaces];
             let trailing = &selected_text[selected_text.len() - trailing_spaces..];
-            let replacement = format!("{leading}{delimiter}{body}{delimiter}{trailing}");
-            let sel_start = selection.start + leading_spaces + d_len;
-            let sel_end = sel_start + body.len();
+            let (wrapped, body_span) = wrap_inline_body(body, delimiter);
+            let replacement = format!("{leading}{wrapped}{trailing}");
+            let base = selection.start + leading_spaces;
+            let sel_start = base + body_span.start;
+            let sel_end = base + body_span.end;
             return Ok(SourceEdit {
                 range: selection,
                 replacement,
@@ -354,7 +373,12 @@ impl MarkdownDocument {
             });
         }
 
-        self.wrap_selection(selection, delimiter, delimiter)
+        let (replacement, body_span) = wrap_inline_body(selected_text, delimiter);
+        Ok(SourceEdit {
+            range: selection.clone(),
+            replacement,
+            selection_after: selection.start + body_span.start..selection.start + body_span.end,
+        })
     }
 
     pub fn set_heading(&self, selection: Range<usize>, level: u8) -> Result<SourceEdit, EditError> {
@@ -437,6 +461,59 @@ impl MarkdownDocument {
 ///
 /// Inline marks are consumed as a sorted list with prefix maxima, so the order
 /// is part of the contract rather than a presentation detail.
+/// Wraps `body` in `delimiter` so the parser reads back exactly `body`.
+///
+/// Interpolating the body raw silently truncates it: selecting `a**b` and
+/// applying bold produced `**a**b**`, whose bold span is only `a` and whose
+/// `b**` became literal text. Measured for all three delimiter formats.
+///
+/// A code span is the exception that needs a different mechanism: a backslash is
+/// literal inside code, so the fence has to be longer than any backtick run in
+/// the body instead. Measured: ``a`b`` parses as `a`b`, and ```a``b``` as `a``b`.
+///
+/// Returns the wrapped text and the span the body occupies inside it.
+///
+/// The span is not `delimiter.len()..+body.len()`: escaping makes the body
+/// longer, so a caller that computes the span from the original length ends up
+/// with a selection that stops short of the end. Measured consequence of getting
+/// this wrong: wrapping `a**b` in bold produced `**a\**b**` but selected
+/// `a\**`, and toggling again wrapped that fragment a second time.
+fn wrap_inline_body(body: &str, delimiter: &str) -> (String, Range<usize>) {
+    if delimiter == "`" {
+        let longest_run = body.split(|ch| ch != '`').map(str::len).max().unwrap_or(0);
+        let fence = "`".repeat(longest_run + 1);
+        // A fence must be padded when the body itself starts or ends with a
+        // backtick, or the fence would merge with it.
+        let pad = usize::from(body.starts_with('`') || body.ends_with('`'));
+        let start = fence.len() + pad;
+        let wrapped = if pad == 1 {
+            format!("{fence} {body} {fence}")
+        } else {
+            format!("{fence}{body}{fence}")
+        };
+        (wrapped, start..start + body.len())
+    } else {
+        let escaped = body.replace(delimiter, &format!("\\{delimiter}"));
+        let start = delimiter.len();
+        let end = start + escaped.len();
+        (format!("{delimiter}{escaped}{delimiter}"), start..end)
+    }
+}
+
+/// Reverses [`wrap_inline_body`] for the content a mark covers.
+///
+/// Without this, removing a mark that was added around text containing the
+/// delimiter would leave the backslashes behind: `**a\*\*b**` unwraps to
+/// `a\*\*b` instead of the `a**b` the user started with.
+fn unwrap_inline_body(body: &str, delimiter: &str) -> String {
+    if delimiter == "`" {
+        // Backslashes are literal in code, so there is nothing to undo.
+        body.to_string()
+    } else {
+        body.replace(&format!("\\{delimiter}"), delimiter)
+    }
+}
+
 fn sort_inline_marks(marks: &mut [InlineMark]) {
     marks.sort_by(|left, right| {
         left.syntax_range
