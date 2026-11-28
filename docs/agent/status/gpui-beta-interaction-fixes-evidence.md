@@ -309,7 +309,18 @@ draw 是固定成本，解析侧优化动不了；但它也没大到让方案失
 
 三条替代路都不通：给切片补 offset 长度的前导填充（2k 文档末尾块要分配约 140 KB，比全量解析更贵）；自己维护偏移表（`block_ranges` 可以，但任何读 `block.span()` 的代码仍会拿到相对偏移）；patch `gpui-base`（即已被否掉的 vendor 路线）。
 
-所以准确的表述是：**G005 的四阶段方案在设计上成立，但阶段三需要先解决「块级偏移如何落到 BlockNode 上」这个设计问题，不是「已写好待实现」。** 上一轮把 `top_source_offset` 改成读 `block_ranges` 正是这个方向的准备工作，但 `block_signatures` 里还留着一处 `.or_else(|| block.span()...)` 兜底。
+**但这个障碍比看上去窄。** 实测 `block_ranges` 在**所有解析入口、所有文档形状**下都没有空值：
+
+| 用例 | `parse` | `parse_for_editing` | `plain_source` |
+|---|---|---|---|
+| `# T\n\nfirst\n` | 0 空 | 0 空 | 0 空 |
+| `\n# T\n`（首行空行） | 0 空 | 0 空 | 0 空 |
+| `a\n\n\n\nb\n`（连续空行） | 0 空 | 0 空 | 0 空 |
+| `""` | 0 空 | 0 空 | 0 空 |
+
+同一批用例里 `BlockNode::span()` 缺失的块有 0–6 个。也就是说 **`block_ranges` 已经是完整且权威的偏移来源**，缺的只是让读取方改用它。生产代码里还剩 4 处读 `block.span()`（`native_layout.rs` 两处兜底、`editor-typeset/src/lib.rs` 两处），其中两处本来就是 `.or_else(|| block.span()...)` 的兜底，删掉即可。
+
+所以准确的表述是：**阶段三不是「无法实现」，而是「需要先把 4 处 `block.span()` 读取方改为 `block_ranges`」**。这是一项有明确范围的重构，不是设计死结。上一轮把 `top_source_offset` / `restore_top_offset` 改成读 `block_ranges` 并补了回归测试，正是这条路上的第一步。
 
 方案（**未实现**，按需求记录只要求「整理方案、标记待实现」，未授权实现）：增量解析四阶段——变更定位 → 结构安全判定（表格/列表/引用/围栏/链接与脚注定义一律回退全文）→ 局部重解析含 leaf key 平移 → 绘制侧签名比对自动收敛。验收要求：随机 200 步编辑后 `blocks`/`block_ranges`/`leaf_spans`/`inline_marks` 与全文解析逐字段相等。
 
