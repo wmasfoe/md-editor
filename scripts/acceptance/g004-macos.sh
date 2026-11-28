@@ -25,6 +25,23 @@ fail=0
 # can always be identified after the fact.
 RUN_LOG="$LOGS/run-$(date +%Y%m%d-%H%M%S).log"
 mkdir -p "$LOGS"
+
+# The documents every delivery step opens.
+#
+# These used to be assumed present: the script launched `$DOCS/plain.md` and
+# `$DOCS/含 空格#井号 中文.md` without ever writing them. A root that did not
+# already contain them made `open` deliver nothing, so A2-A5 each burned their
+# 30 s wait and reported "no ingress" -- four failures that look like delivery
+# bugs and are actually missing fixtures. Creating them here makes a run from a
+# bare `mktemp -d` root behave the same as one where someone prepared the files
+# by hand.
+#
+# The names are load-bearing, not decoration: the space, the `#` and the CJK
+# characters are what A4/A5 exercise, so they must not be simplified.
+mkdir -p "$DOCS"
+printf '# plain\n\nA paragraph.\n' > "$DOCS/plain.md"
+printf '# 含 空格#井号 中文\n\n| 列一 | 列二 |\n| --- | --- |\n| a | b |\n\n中文 **强调** 文本。\n' \
+  > "$DOCS/含 空格#井号 中文.md"
 note() { printf '%s\n' "$*" | tee -a "$RUN_LOG"; }
 ok()   { note "PASS  $*"; pass=$((pass + 1)); }
 bad()  { note "FAIL  $*"; fail=$((fail + 1)); }
@@ -75,6 +92,26 @@ wait_for_ingress() {
 }
 
 real_before="$(stat -f %m "$REAL" 2>/dev/null || echo missing)"
+
+# --- A0: refuse to run when an instance is already up -----------------------
+# `open -a ... --env` sets the environment only for a *newly launched* process.
+# When the app is already running, `open` prints "was already running and so the
+# additional environment variables could not be set." and **still exits 0**. Every
+# launch below would then run without INKPOINT_DATA_ROOT, write into the real
+# ~/Library/Application Support/md-editor, and the run would otherwise look fine:
+# A7 would report the missing variable, but only after five steps had already
+# touched real state. Failing here converts silent pollution into a loud, early
+# stop. It deliberately does not kill the instance: that app may hold unsaved
+# work, and ending it is the operator's decision, not this script's.
+existing="$(pgrep -f "Inkpoint GPUI Preview" | head -1)"
+if [ -n "$existing" ]; then
+  note "FAIL  A0 an instance is already running (pid $existing)"
+  note "      open -a --env cannot set INKPOINT_DATA_ROOT for an already-running process,"
+  note "      so every step would write to the real data directory. Quit the app and re-run."
+  note "log: $RUN_LOG"
+  exit 1
+fi
+ok "A0 no pre-existing instance"
 
 # --- A1: bundle identity -----------------------------------------------------
 plist="$APP/Contents/Info.plist"

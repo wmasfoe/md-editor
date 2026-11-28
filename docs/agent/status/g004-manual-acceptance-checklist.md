@@ -1,22 +1,37 @@
 # G004 实机验收：B 类人工清单
 
-G004 的 A 类（可自动化）已在候选包 `0.23.4-beta.shabcffdbfc` 上连跑三次 10/10，每轮日志可核对。剩下 7 项判据是「屏幕上看到的结果对不对」，代理无法代替。
+G004 的 A 类（可自动化）现在是 **11/11**：从完全空白的 root 连跑两次全通过，每轮日志可核对。（此前记录的「三次 10/10」是在我手工准备好 fixture 的前提下跑出来的——脚本本身不创建 `plain.md` 等文件，空 root 会得到 4 个假失败，已修。）剩下 7 项判据是「屏幕上看到的结果对不对」，代理无法代替。
 
 这份清单的目的：把「需要人工」变成「照着做 15 分钟」，并把每项的**预期文本**从源码取出写在这里，这样执行者不必读代码，也不必凭印象判断「大概对」。
 
 ## 准备
 
 ```bash
-# 候选包（对应 HEAD 0bfcdc3e 之后仅文档/测试改动，二进制仍有效）
-open "target/gpui-preview/Inkpoint GPUI Preview.app"
+# 0) 关键：先确认没有正在运行的实例。
+#
+# `open -a ... --env` 只在**进程启动**时设置环境变量。应用已在运行时 open
+# 会打印 "was already running and so the additional environment variables
+# could not be set."，但**退出码仍是 0**，于是隔离根不生效、回落到真实的
+# ~/Library/Application Support/md-editor —— 后面每一项验收都在污染你自己的
+# 草稿和设置，而且不会有任何报错。这一步不能省。
+pkill -f "Inkpoint GPUI Preview"; sleep 2
 
-# 隔离数据根，避免污染真实配置
+# 候选包（对应 HEAD 0bfcdc3e 之后仅文档/测试改动，二进制仍有效）
 ROOT=$(mktemp -d /tmp/g004-manual.XXXXXX)
 mkdir -p "$ROOT/data" "$ROOT/docs"
 printf '# 测试文档\n\n第一段。\n\n第二段，用于测试输入。\n' > "$ROOT/docs/t.md"
+
+# 1) 用隔离根启动，并立刻验证隔离真的生效（不要跳过验证）
 open -a "target/gpui-preview/Inkpoint GPUI Preview.app" \
   --env "INKPOINT_DATA_ROOT=$ROOT/data" "$ROOT/docs/t.md"
+sleep 5
+pid=$(pgrep -f "Inkpoint GPUI Preview" | head -1)
+ps eww -p "$pid" | tr ' ' '\n' | grep -qx "INKPOINT_DATA_ROOT=$ROOT/data" \
+  && echo "OK 隔离生效: $ROOT/data" \
+  || echo "FAIL 隔离未生效，停下，不要继续（会污染真实目录）"
 ```
+
+**为什么要显式验证**：上面那条 `grep -qx` 是唯一能区分「真的隔离」和「静默回落」的检查。已实测两种失败形态——(a) 应用已在运行时 `--env` 被拒绝、退出码仍 0；(b) 先不带 `--env` 启动再补 `--env`，同样被拒绝。两种情况下 `INKPOINT_DATA_ROOT` 都不在进程环境里，而应用照常工作，看不出任何异常。
 
 设置文件在 `$ROOT/data/settings.json`（由 `app_data::data_root()` + `data_path(.., "settings.json")` 决定）。图片目录的键是 **`editor` 段下的 `imageDirectory`**，即 `{"editor":{"imageDirectory":"./assets"}}`，默认 `./assets`；写在顶层会被静默忽略（见 B7）。
 

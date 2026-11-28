@@ -197,7 +197,9 @@ cargo test --release --locked -p inkpoint-editor-gpui --lib \
 
 隔离环境 `INKPOINT_DATA_ROOT` + `INKPOINT_OPEN_INGRESS_LOG`，真实 `~/Library/Application Support/md-editor` mtime 全程未变。
 
-可自动化部分（`scripts/acceptance/g004-macos.sh`，在 `shabcffdbfc` 上连跑三次 **10/10**，每轮之间退出应用使「冷启动」条件真实成立，每轮 PASS/FAIL 都留了独立日志可核对）：
+可自动化部分（`scripts/acceptance/g004-macos.sh`，**11/11**：从完全空白的 root 连跑两次全通过，每轮之间退出应用使「冷启动」条件真实成立，每轮 PASS/FAIL 都留了独立日志可核对）：
+
+**此前记录的「三次 10/10」有一个取证缺口，已修**：脚本启动 `$DOCS/plain.md` 与 `$DOCS/含 空格#井号 中文.md`，却从不创建它们。那三次之所以通过，是因为我先手工准备好了这些文件；从一个空的 `mktemp -d` 根跑，`open` 无物可投递，A2–A5 各自烧掉 30 s 等待后报 "no ingress"，得到 **7/4**——四个看起来像投递缺陷、实际是 fixture 缺失的假失败。现在脚本自己创建 fixture，空 root 即可复现 11/11。
 
 **一处必须说明的取证缺口**：在 `shafcfdbb47` 上第 1 次运行是 **9/10**，而**失败项未能确认**——当时输出被 `tail -8` 截断，脚本又不写日志文件，失败行丢失。随后 3 次都是 10/10，无法复现。
 
@@ -205,6 +207,7 @@ cargo test --release --locked -p inkpoint-editor-gpui --lib \
 
 | 项 | 结果 |
 |---|---|
+| A0 启动前无残留实例 | 通过（新增；`open -a --env` 对已运行实例静默失效且退出码仍 0，见下） |
 | A1 包身份与架构 | 通过 |
 | A2 冷启动投递文件 | 通过，ingress 记录 `delivery:0 urlCount:1` |
 | A3 应用已开时再投递 | 通过 |
@@ -213,6 +216,17 @@ cargo test --release --locked -p inkpoint-editor-gpui --lib \
 | A6 不可读文件仍产生投递记录 | 通过（未验证界面提示，见下） |
 | A7 隔离 data root 注入进程 | 通过（`ps eww` 确认） |
 | A8 真实数据目录未被写入 | 通过 |
+
+**A0 为什么必须存在**：`open -a ... --env` 只在**进程启动**时设置环境变量。应用已在运行时会打印
+`Application ... was already running and so the additional environment variables could not be set.`，
+但**退出码仍是 0**，于是 `INKPOINT_DATA_ROOT` 不生效、回落到真实的
+`~/Library/Application Support/md-editor`，而应用照常工作，看不出任何异常。已实测两种形态：
+(a) 应用已运行时 `--env` 被拒绝；(b) 先不带 `--env` 启动再补 `--env`，同样被拒绝——两种情况下
+`ps eww` 里都没有 `INKPOINT_DATA_ROOT`。
+
+原脚本在 5 次 `launch` 之后才由 A7 校验进程环境，也就是说前 6 项会先在真实目录里跑完。A0 把这种
+静默污染变成开跑前的硬失败（实测退出码 1，真实目录文件数 58→58 未变）。A0 不杀实例：那个实例
+可能有未保存的工作，结束它是操作者的决定，不是脚本的决定。
 
 **必须人工执行的 7 项**（判据是「屏幕上看到的结果对不对」，代理无法代替）：
 
