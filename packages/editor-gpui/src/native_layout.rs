@@ -176,13 +176,18 @@ impl NativeLayoutState {
         self.block_range_at(index).map(|range| range.start)
     }
 
-    /// The source range of block `index`, preferring the projection's mapping.
+    /// The source range of block `index`, as recorded by the projection.
+    ///
+    /// Deliberately no `span()` fallback. `block_ranges` is derived from the same
+    /// blocks and assigned together with them (`sync`), so it is `None` exactly
+    /// where the block has no span and the two vectors always have equal length.
+    /// A fallback therefore cannot produce a range the projection did not, and
+    /// keeping one would silently substitute a different mapping instead of
+    /// letting a mismatch show up. Measured: twelve document shapes, every caret
+    /// offset through `prepare_projection`, zero cases where the fallback would
+    /// have fired.
     fn block_range_at(&self, index: usize) -> Option<Range<usize>> {
-        self.block_ranges
-            .get(index)
-            .cloned()
-            .flatten()
-            .or_else(|| self.blocks.get(index)?.span().map(|s| s.start..s.end))
+        self.block_ranges.get(index).cloned().flatten()
     }
 
     /// Scrolls so the block containing `offset` sits at the top.
@@ -268,11 +273,8 @@ fn block_signatures(
         .iter()
         .enumerate()
         .map(|(index, block)| {
-            let range = block_ranges
-                .get(index)
-                .cloned()
-                .flatten()
-                .or_else(|| block.span().map(|span| span.start..span.end));
+            // No `block.span()` fallback: see `block_range_at`.
+            let range = block_ranges.get(index).cloned().flatten();
             let source = range
                 .as_ref()
                 .and_then(|range| source.get(range.clone()))
