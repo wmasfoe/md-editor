@@ -206,23 +206,31 @@ cargo test --release --locked -p inkpoint-editor-gpui --lib \
 
 ## macOS 实机验收
 
-候选包：`0.23.4-beta.shabcffdbfc`（HEAD），ad-hoc 签名，`aarch64-apple-darwin`，Bundle ID `com.inkpoint.gpui-preview`，Apple M1 Pro / macOS 27.0。
+候选包：`0.23.4-beta.sha8f18befb`（HEAD `8f18befb`），ad-hoc 签名，`aarch64-apple-darwin`，Bundle ID `com.inkpoint.gpui-preview`，Apple M1 Pro / macOS 27.0。
 
 上一轮的 `0.23.4-beta.sha07e93c` 证据已作废：其后 `10a0b664` 改了两处**生产代码**（`editor-core` 新增 `blocks_and_inline_marks`、`editor-typeset` 改用它），会编进二进制。作废与重跑的规则写在 `.omx/ultragoal/G004-native-acceptance.md`，这次照规则执行了重跑，而不是沿用旧记录。
 
-**`shabcffdbfc` 在 HEAD 上仍然有效，已用哈希实测确认。** `bcffdbfc..HEAD` 触及三个非文档文件：
-`settings/preferences.rs`、`editor-typeset/src/lib.rs`（两处都只在 `#[cfg(test)]` 模块内追加测试）
-和 `scripts/acceptance/g004-macos.sh`（不进二进制）。按规则不能只看 diff，要在**打包实际使用的
-target 目录**里比对构建产物：
+**`shabcffdbfc` 已作废，作废判据是哈希而非目视 diff。** `bcffdbfc..HEAD` 先只有三个非文档文件
+（两处只在 `#[cfg(test)]` 内追加测试、一处是 shell 脚本），此时实测产物哈希与 `bcffdbfc` 逐字节相同
+（都是 `699830cf…`），证据仍然有效。随后 `8f18befb` 删掉了 `native_layout` 里两处不可达的
+`block.span()` 回退——这是**生产代码**，哈希随之改变：
 
 ```bash
 CARGO_BUILD_TARGET=aarch64-apple-darwin cargo build --release --locked -p inkpoint-gpui
 shasum -a 256 target/aarch64-apple-darwin/release/inkpoint-gpui
-# HEAD:      699830cf0158b4430018c4ddc610eb1c8539d52d28a010dab7a8c60a89c3c55e
-# bcffdbfc:  699830cf0158b4430018c4ddc610eb1c8539d52d28a010dab7a8c60a89c3c55e
+# 8f18befb 之前: 699830cf0158b4430018c4ddc610eb1c8539d52d28a010dab7a8c60a89c3c55e
+# 8f18befb:       ef059471acd09462b20b866a481d7bc00f2d8c6b1074d51885950009ec58ed82
 ```
 
-两者逐字节相同，因此不需要重新打包，也不需要重跑 A 类。
+哈希变了，所以 `shabcffdbfc` 的 A 类记录不再描述这份代码。已重新打包为 `sha8f18befb`，
+从**空白 root** 连跑两次：
+
+| 运行 | 结果 | 日志 |
+|---|---|---|
+| 第 1 次 | **11/11** | `/tmp/g004-r8a.7FDhKm/logs/run-20261129-010116.log` |
+| 第 2 次 | **11/11** | `/tmp/g004-r8b.yxYxxq/logs/run-20261129-010137.log` |
+
+真实数据目录文件数 `58 -> 58`，未被触碰。
 
 **注意目标目录的选择**：`target/release/` 与 `target/aarch64-apple-darwin/release/` 构建同一份源码会得到
 **不同**的哈希（实测 `7e982503…` 与 `699830cf…`），因为构建路径被编进二进制。要证明「打包产物未变」，
