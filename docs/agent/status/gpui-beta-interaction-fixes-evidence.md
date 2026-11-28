@@ -8,7 +8,7 @@
 
 | 项 | 结果 |
 |---|---|
-| 门禁 | `cargo fmt --all --check`、`cargo clippy --workspace --all-targets --locked -D warnings`（0 警告）、`cargo test --workspace --locked`（**353 项通过，0 失败**）、`cargo build --workspace --locked` |
+| 门禁 | `cargo fmt --all --check`、`cargo clippy --workspace --all-targets --locked -D warnings`（0 警告）、`cargo test --workspace --locked`（**354 项通过，0 失败**）、`cargo build --workspace --locked` |
 | 1,000 段性能 | p50 29.8–29.9 ms，p95 **30.0–31.5 ms**，门槛 33 ms ✅ |
 | 2,000 段性能 | p50 66.2–66.7 ms，p95 **67–74 ms**，门槛 45 ms ❌ |
 | macOS 实机验收 | 可自动化部分 10/10 通过；**7 项人工验收未执行** |
