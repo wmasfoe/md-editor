@@ -20,7 +20,7 @@ open -a "target/gpui-preview/Inkpoint GPUI Preview.app" \
 
 设置文件在 `$ROOT/data/settings.json`（由 `app_data::data_root()` + `data_path(.., "settings.json")` 决定）。图片目录的键是 **`editor` 段下的 `imageDirectory`**，即 `{"editor":{"imageDirectory":"./assets"}}`，默认 `./assets`；写在顶层会被静默忽略（见 B7）。
 
-**`INKPOINT_DATA_ROOT` 必须是绝对路径**（源码 `app_data.rs:39`）：相对路径会被静默忽略并打印 `Ignoring INKPOINT_DATA_ROOT: ... is not an absolute path.`，然后回落到真实的 `~/Library/Application Support/md-editor`——也就是说验收会污染你自己的草稿和设置。上面用 `mktemp -d` 得到的是绝对路径，照抄即可；**不要**改成 `./tmp` 之类。
+**`INKPOINT_DATA_ROOT` 必须是绝对路径**（源码 `app_data.rs:40`）：相对路径会被静默忽略并打印 `Ignoring INKPOINT_DATA_ROOT: ... is not an absolute path.`，然后回落到真实的 `~/Library/Application Support/md-editor`——也就是说验收会污染你自己的草稿和设置。上面用 `mktemp -d` 得到的是绝对路径，照抄即可；**不要**改成 `./tmp` 之类。
 
 ---
 
@@ -51,7 +51,7 @@ open -a "target/gpui-preview/Inkpoint GPUI Preview.app" \
 
 **操作**：先删掉 `$ROOT/docs/assets`（如果存在），然后粘贴图片。
 
-**预期文本**（源码 `workspace.rs:749`）：
+**预期文本**（源码 `workspace.rs:751`）：
 
 ```
 标题：Create the image folder?
@@ -100,7 +100,7 @@ open -a "target/gpui-preview/Inkpoint GPUI Preview.app" \
 1. 打开 `$ROOT/docs/t.md`，改几个字**不要保存**
 2. 从 Finder 双击另一个 `.md` 文件（或 `open -a` 投递）
 
-**预期文本**（源码 `workspace.rs:367`）：
+**预期文本**（源码 `workspace.rs:368`）：
 
 ```
 标题：Keep your changes?
