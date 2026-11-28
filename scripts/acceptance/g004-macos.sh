@@ -16,7 +16,16 @@ REAL="$HOME/Library/Application Support/md-editor"
 
 pass=0
 fail=0
-note() { printf '%s\n' "$*"; }
+
+# Every line also lands in a run log.
+#
+# A run whose output is only printed is a run that can be lost: piping through
+# `tail` once discarded a failing line and left a 9/10 result with no way to
+# find out which check failed. The log is written unconditionally so a failure
+# can always be identified after the fact.
+RUN_LOG="$LOGS/run-$(date +%Y%m%d-%H%M%S).log"
+mkdir -p "$LOGS"
+note() { printf '%s\n' "$*" | tee -a "$RUN_LOG"; }
 ok()   { note "PASS  $*"; pass=$((pass + 1)); }
 bad()  { note "FAIL  $*"; fail=$((fail + 1)); }
 
@@ -160,4 +169,5 @@ fi
 note ""
 note "----"
 note "passed=$pass failed=$fail"
+note "log=$RUN_LOG"
 [ "$fail" -eq 0 ]
