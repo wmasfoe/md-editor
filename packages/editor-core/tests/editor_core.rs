@@ -393,3 +393,47 @@ fn shared_parse_matches_the_individual_products() {
         );
     }
 }
+
+/// A link destination with CJK punctuation keeps the user's bytes.
+///
+/// The destination is parsed from the CJK-rewritten text, so `文件「甲」.md`
+/// arrives as `文件一甲一.md`. Publishing that verbatim made the opener look for
+/// a file that does not exist — measured before the fix as exactly that
+/// substitution for both links and images, while a plain ASCII path was fine.
+#[test]
+fn a_link_destination_with_cjk_punctuation_keeps_the_source_bytes() {
+    for (source, expected) in [
+        ("见 [文档](文件「甲」.md) 结束", "文件「甲」.md"),
+        ("见 [文档](a「b」c.md) 结束", "a「b」c.md"),
+        ("见 [文档](<文件「甲」.md>) 结束", "文件「甲」.md"),
+        // No CJK punctuation: unchanged, so the fix cannot be "always rewrite".
+        ("见 [文档](plain.md) 结束", "plain.md"),
+        // Percent-encoding is not punctuation and must survive as written.
+        ("见 [文档](a%20b.md) 结束", "a%20b.md"),
+    ] {
+        let marks = MarkdownDocument::new(source).inline_marks().unwrap();
+        let destination = marks
+            .iter()
+            .find_map(|mark| match &mark.kind {
+                InlineMarkKind::Link { destination } => Some(destination.as_str()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no link mark for {source:?}"));
+        assert_eq!(destination, expected, "destination for {source:?}");
+    }
+}
+
+/// An image source with CJK punctuation keeps the user's bytes.
+#[test]
+fn an_image_source_with_cjk_punctuation_keeps_the_source_bytes() {
+    let source = "![图](pic「x」.png)";
+    let marks = MarkdownDocument::new(source).inline_marks().unwrap();
+    let image = marks
+        .iter()
+        .find_map(|mark| match &mark.kind {
+            InlineMarkKind::Image { source, .. } => Some(source.as_str()),
+            _ => None,
+        })
+        .expect("an image mark");
+    assert_eq!(image, "pic「x」.png");
+}

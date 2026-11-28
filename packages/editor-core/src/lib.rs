@@ -759,11 +759,16 @@ fn collect_inline_marks(node: &Node, source: &str, marks: &mut Vec<InlineMark>) 
             &value.value,
         ),
         Node::Link(value) => {
+            // The destination is parsed from the CJK-rewritten text, so a path
+            // holding `「甲」` arrives as `一甲一`. Reporting that verbatim sends
+            // the opener to a file that does not exist, so recover the user's
+            // bytes before publishing it.
+            let destination =
+                original_parsed_value(source, &self::position(&value.position), &value.url)
+                    .unwrap_or_else(|| value.url.clone());
             add_mark(
                 marks,
-                InlineMarkKind::Link {
-                    destination: value.url.clone(),
-                },
+                InlineMarkKind::Link { destination },
                 &value.position,
                 child_range(&value.children),
             );
@@ -772,7 +777,8 @@ fn collect_inline_marks(node: &Node, source: &str, marks: &mut Vec<InlineMark>) 
         Node::Image(value) => add_mark(
             marks,
             InlineMarkKind::Image {
-                source: value.url.clone(),
+                source: original_parsed_value(source, &self::position(&value.position), &value.url)
+                    .unwrap_or_else(|| value.url.clone()),
                 alt: value.alt.clone(),
             },
             &value.position,
@@ -873,6 +879,38 @@ fn literal_range(source: &str, syntax_range: &Range<usize>, value: &str) -> Opti
     }
     let relative_start = find_parsed_value(literal, value)?;
     Some(syntax_range.start + relative_start..syntax_range.start + relative_start + value.len())
+}
+
+/// The user's own bytes for a value the parser reported from the CJK rewrite.
+///
+/// A link destination or image source parsed from the rewritten text carries the
+/// stand-in letter where the source has punctuation: `文件「甲」.md` arrives as
+/// `文件一甲一.md`. Returning that verbatim makes the opener look for a file that
+/// does not exist, so the rewritten value is mapped back through the source.
+///
+/// The rewrite preserves byte length, so a match in the rewritten slice is a
+/// same-length span in the source and can be sliced directly. A value that does
+/// not appear (an angle-bracket destination, a percent-encoded path) is returned
+/// unchanged rather than guessed at.
+fn original_parsed_value(
+    source: &str,
+    syntax_range: &Option<Range<usize>>,
+    value: &str,
+) -> Option<String> {
+    let rewritten = crate::cjk::with_cjk_friendly_flanking(source);
+    if rewritten == source {
+        return None;
+    }
+    // Search the whole document when the syntax range is unavailable, otherwise
+    // narrow to it: a value can legitimately repeat, and the one belonging to
+    // this node is the one inside its own syntax.
+    let (haystack, offset) = match syntax_range {
+        Some(range) => (rewritten.get(range.clone())?, range.start),
+        None => (rewritten.as_str(), 0),
+    };
+    let relative = haystack.find(value)?;
+    let start = offset + relative;
+    source.get(start..start + value.len()).map(str::to_owned)
 }
 
 fn image_alt_range(

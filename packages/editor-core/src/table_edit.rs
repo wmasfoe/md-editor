@@ -341,10 +341,13 @@ fn insert_body_row_at(
     let empty: Vec<&str> = vec![" "; columns];
     let row_text = serialize(&empty, layout.leading_pipe);
 
-    let anchor = match layout.rows.get(row_index) {
-        Some(row) => row,
-        // Past the last body row: append after the final line.
-        None => layout.rows.last()?,
+    // `above` only means something when there is a row at `row_index`. Past the
+    // last row it is a request to append, not to insert before the final line:
+    // honouring it there put the new row *above the delimiter*, which split a
+    // header-only table into a paragraph and a table.
+    let (anchor, above) = match layout.rows.get(row_index) {
+        Some(row) => (row, above),
+        None => (layout.rows.last()?, false),
     };
     let has_newline = source.get(anchor.line.end..anchor.line.end + 1) == Some("\n");
     let offset = if above {
@@ -584,6 +587,42 @@ mod tests {
         let layout = layout_at(source, 0).expect("a layout");
         assert_eq!(layout.rows.len(), 3, "header, delimiter and one body row");
         assert_eq!(layout.columns(), 2);
+    }
+
+    /// Inserting into a header-only table keeps it a table.
+    ///
+    /// With no body rows, `insert_row_above` asked for row 2 and fell through to
+    /// "append after the last line" while still carrying `above = true`, so the
+    /// new row landed between the header and the delimiter. Measured before the
+    /// fix: `| a | b |\n|   |   |\n| - | - |\n` parsed as a paragraph plus a
+    /// table — the header line detached from the table it belonged to.
+    #[test]
+    fn inserting_into_a_header_only_table_keeps_one_table() {
+        for (label, caret) in [("header", 2), ("delimiter", 12)] {
+            for insert in [insert_row_above as fn(&str, usize) -> _, insert_row_below] {
+                let source = "| a | b |\n| - | - |\n";
+                let edit = insert(source, caret).expect("a header-only table inserts");
+                let mut out = source.to_owned();
+                out.replace_range(edit.range.clone(), &edit.replacement);
+                let blocks = crate::MarkdownDocument::new(&out).blocks().unwrap();
+                let tables: Vec<&crate::SourceBlock> = blocks
+                    .iter()
+                    .filter(|b| b.kind == crate::BlockKind::Table)
+                    .collect();
+                assert_eq!(
+                    tables.len(),
+                    1,
+                    "{label}: expected one table, got {:?} from {out:?}",
+                    blocks.iter().map(|b| &b.kind).collect::<Vec<_>>()
+                );
+                // The delimiter must still be the line right after the header.
+                let delimiter_line = out.lines().nth(1).expect("a second line");
+                assert!(
+                    delimiter_line.contains('-'),
+                    "{label}: the delimiter moved, output is {out:?}"
+                );
+            }
+        }
     }
 }
 
