@@ -71,6 +71,20 @@ ps eww -p "$pid" | tr ' ' '\n' | grep -qx "INKPOINT_DATA_ROOT=$ROOT/data" \
 
 **判据**：三样都对。测试只能模拟事件，不能证明 PNG 真的落盘且渲染。
 
+**✅ 结果：通过（2026-11-29 实机取证）**
+
+截图存证：[`evidence/g004-b5-image-pasted.png`](./evidence/g004-b5-image-pasted.png)
+
+三样逐一核对：
+1. **落盘**：`$ROOT/docs/assets/image-AwzR7L.png`，178 字节，与剪贴板里那张 PNG 的大小一致
+2. **引用**：保存后磁盘上的 `t.md` 首行是 `![image](./assets/image-AwzR7L.png)`
+3. **可见**：编辑器里渲染出红色图片（截图里标题上方那块），状态栏显示 `Image inserted`
+
+**这次取证还顺带暴露了一个真实缺陷**（已在 `4328bd27` 修掉）：`insert_image_if_unchanged`
+原本硬编码只接受 `./assets/` 前缀且要求全 ASCII，所以只要把 `imageDirectory` 配成
+`./pics`、`${filename}`、绝对路径或含空格/中文的目录，**图片会写盘成功但引用永远插不进文档**。
+B5 用的是默认目录，因此没踩到；B7 正好踩到这条路径。
+
 ## B6 图片目录确认对话框
 
 **操作**：先删掉 `$ROOT/docs/assets`（如果存在），然后粘贴图片。

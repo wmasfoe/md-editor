@@ -11,7 +11,7 @@
 | 门禁 | `cargo fmt --all --check`、`cargo clippy --workspace --all-targets --locked -D warnings`（0 警告）、`cargo test --workspace --locked`（**374 项通过，0 失败**）、`cargo build --workspace --locked` |
 | 1,000 段性能 | p50 **28.2–30.1 ms**，p95 **28.5–33.2 ms**，门槛 33 ms ⚠️ 多数通过、偶发超出 |
 | 2,000 段性能 | p50 **63.1–66.7 ms**，p95 **63.4–74.5 ms**，门槛 45 ms ❌ 确定性不达标 |
-| macOS 实机验收 | 可自动化部分 **11/11** 通过；人工 7 项中 **B13 通过、B6 部分通过**，剩 5 项待人工 |
+| macOS 实机验收 | 可自动化部分 **11/11** 通过；人工 7 项中 **B5、B13 通过，B6 部分通过**，剩 4 项待人工 |
 
 性能数据是同一台 Apple M1 Pro、同一 release 配置、同一 harness 与 fixture 多次复测的**区间**。判断是否退化看 **p50**。
 
@@ -273,17 +273,28 @@ shasum -a 256 target/aarch64-apple-darwin/release/inkpoint-gpui
 静默污染变成开跑前的硬失败（实测退出码 1，真实目录文件数 58→58 未变）。A0 不杀实例：那个实例
 可能有未保存的工作，结束它是操作者的决定，不是脚本的决定。
 
-**B 类 7 项**（判据是「屏幕上看到的结果对不对」；已完成 2 项，剩 5 项需人在真机前）：
+**B 类 7 项**（判据是「屏幕上看到的结果对不对」；已完成 3 项，剩 4 项需人在真机前）：
 
 | 项 | 操作 | 看什么 | 状态 |
 |---|---|---|---|
 | B1 | 用系统简体拼音在段落中组词 | 候选窗是否贴近光标；滚动后再试一次 | 待人工（锚点矩形已由 3 项测试锁定） |
-| B5 | 复制真实图片后粘贴 | PNG 是否落盘、Markdown 引用、预览是否可见 | 待人工 |
+| B5 | 复制真实图片后粘贴 | PNG 是否落盘、Markdown 引用、预览是否可见 | **通过**（截图存证） |
 | B6 | 触发缺目录的图片粘贴 | 「Create the image folder?」文案；点 Cancel 后文档与磁盘是否都没变 | **部分通过**：对话框与文案已实机确认，Cancel 只经 Escape 触发 |
 | B7 | 设置里分别用自定义目录和 `${filename}` 各粘一次 | 两次落点是否符合预期 | 待人工 |
 | B8 | 改文档不保存，从 Finder 打开另一文件 | 选 Cancel / Discard 后最终文档 | 待人工 |
 | B12 | 长文连打、滚动、选词 | 手感是否跟手 | 待人工 |
 | B13 | 投递 `chmod 000` 的文件 | 状态栏消息是否清晰可读 | **通过**（截图存证） |
+
+**B5 已取得实机证据**（`evidence/g004-b5-image-pasted.png`）：真实剪贴板里的 PNG 经 ⌘V 后，
+`assets/image-AwzR7L.png` 落盘（178 字节），保存后磁盘上的 `t.md` 首行是
+`![image](./assets/image-AwzR7L.png)`，编辑器里图片实际渲染出来，状态栏显示 `Image inserted`。
+三样判据逐一核对通过。
+
+**这次取证顺带暴露了一个真实缺陷，已在 `4328bd27` 修掉**：`insert_image_if_unchanged` 原本硬编码
+只接受 `./assets/` 前缀且要求全 ASCII，所以把 `imageDirectory` 配成 `./pics`、`${filename}`、
+绝对路径或含空格/中文的目录时，**图片会写盘成功但引用永远插不进文档**，用户只看到
+"The image path is not a safe relative assets path."。B5 用默认目录所以没踩到，B7 正好走这条路径。
+修法是按真实意图判断：拒绝带 scheme 的目标，其余要求「能被解析器原样读回」。
 
 **B13 已取得实机证据**（`evidence/g004-b13-open-failed.png`）：状态栏实际显示
 `Open failed: Permission denied (os error 13)`，白字 `text_xs` 在深色背景上清晰可读，
@@ -303,7 +314,7 @@ shasum -a 256 target/aarch64-apple-darwin/release/inkpoint-gpui
 仍存的前提限制：取证时机器正被人使用（前台切到 Chrome），按键可能落在别的窗口。磁盘与文档
 状态确实未变，但「应用确实收到了这次取消」这一点无法 100% 归因；要绝对证据需在机器空闲时重做。
 
-按 brief 第 4 检查点「实机证据缺项时保持待交付」，G004 在 B 类**剩余 5 项**完成前**不标记完成**。
+按 brief 第 4 检查点「实机证据缺项时保持待交付」，G004 在 B 类**剩余 4 项**（B1、B7、B8、B12）完成前**不标记完成**。
 
 ### 自动取证路径：一条可用，一条不可用
 
