@@ -113,6 +113,12 @@ fn image_reference_accepts_every_representable_destination(cx: &mut TestAppConte
 
     // Every form `image_assets::reference_for` can produce, including the two it
     // angle-brackets. All of them name a real file, so all must be insertable.
+    //
+    // `${filename}` is deliberately absent: it is a *setting*, expanded by
+    // `expand_filename` before any reference exists, so a reference never
+    // contains it. Measured: the setting produces `./notes/image-….png`, never
+    // the literal variable. The `${filename}` setting is covered end-to-end in
+    // `apps/desktop/tests/image_assets.rs`.
     let accepted = [
         "./assets/image-1.png",
         "./pics/image-1.png",
@@ -121,7 +127,6 @@ fn image_reference_accepts_every_representable_destination(cx: &mut TestAppConte
         "<./My Images/image-1.png>",
         "<./a(b).png>",
         "./图片/截图.png",
-        "${filename}",
     ];
     for reference in accepted {
         let (view, vcx) = cx.add_window_view(|window, cx| TypesetView::new(window, cx, "abc"));
