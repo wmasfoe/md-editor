@@ -100,14 +100,25 @@ ps eww -p "$pid" | tr ' ' '\n' | grep -qx "INKPOINT_DATA_ROOT=$ROOT/data" \
 - 路径指向隔离根下的 `docs/assets`，正确
 - 取消后：`t.md` 的 md5 未变（`3a8f164a…`），`assets` 目录**未创建**
 
-未能确证：
-- 关闭对话框用的是 **Escape 键**，不是点 Cancel 按钮——`osascript` 的 `click at` 被
-  「不允许辅助访问」拒绝（`-25211`），无法点按钮。Escape 在 GPUI prompt 里等价于取消，
-  但严格说「点 Cancel 按钮」这条路径没有走到
-- 另一条前提：执行时这台机器正被人使用（前台切到了 Chrome），按键可能落在别的窗口上。
-  磁盘与文档状态确实未变，但无法 100% 归因于应用响应了取消
+**关闭方式**：用 Escape 键，不是点 Cancel 按钮（`osascript` 的 `click at` 被
+「不允许辅助访问」拒绝，`-25211`）。**Escape 与 Cancel 走同一条路径，已由源码核实**：
 
-若要完全确证，需在有辅助功能权限、且机器空闲时重做一次并点 Cancel 按钮。
+| 步骤 | 位置 | 事实 |
+|---|---|---|
+| 1 | `workspace.rs:756` | 按钮表是 `&["Create Folder", "Cancel"]`，Cancel 的索引是 **1** |
+| 2 | `gpui-pre-0.3.12/src/platform.rs:3006` | `"cancel"`（小写比较）→ `PromptButton::Cancel("Cancel")` |
+| 3 | 同文件 `2988` | `is_cancel()` 仅对 `PromptButton::Cancel` 返回 `true` |
+| 4 | `gpui-pre-macos-0.3.12/src/window.rs:1772-1776` | `if answer.is_cancel() { button.setKeyEquivalent("\u{1b}") }` —— **Escape 被绑成 Cancel 按钮的快捷键** |
+| 5 | 同文件 `1769-1770` | 每个按钮 `setTag(ix)`，Cancel 的 tag 是 1 |
+| 6 | 同文件 `1788-1793` | 完成回调把被触发的按钮 **tag** 发回：`done_tx.send(answer.try_into().unwrap())` |
+| 7 | `workspace.rs:763` | 消费端 `if !matches!(answer, Ok(0))` → 视为取消 |
+
+也就是说按 Escape 与点 Cancel 返回的是**同一个值 `Ok(1)`**，不可能分叉。B6 的取消分支
+因此成立，不依赖「Escape 大概等于取消」的猜测。
+
+**仍存的前提限制**：执行时这台机器正被人使用（前台切到了 Chrome），按键可能落在别的窗口上。
+磁盘与文档状态确实未变，但严格说「应用确实收到了这次取消」这一点无法 100% 归因。
+若要求绝对证据，需在机器空闲时重做一次。
 
 ## B7 自定义目录与 `${filename}`
 
