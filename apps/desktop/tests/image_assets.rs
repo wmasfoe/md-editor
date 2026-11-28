@@ -104,21 +104,45 @@ fn filename_variable_places_the_image_in_a_per_document_folder() {
 /// and produces a reference that does not pretend to be inside that folder.
 #[test]
 fn an_absolute_directory_outside_the_document_folder_is_referenced_absolutely() {
+    use inkpoint_editor_gpui::local_image_path;
+
     let root = tempfile::tempdir().unwrap();
     let external = tempfile::tempdir().unwrap();
+    // A space in the external folder, because such a path has to be bracketed:
+    // an assertion that just compares against the plain path would either miss
+    // that or fail for the wrong reason. `tempdir()` names are all alphanumeric,
+    // so without this the case could not tell the two apart.
+    let destination = external.path().join("My Images");
     let document = root.path().join("note.md");
     let image = Image::from_bytes(ImageFormat::Png, vec![0x89, 0x50, 0x4e, 0x47]);
-    let reference = store_image_in(&document, external.path(), &image).unwrap();
+    let reference = store_image_in(&document, &destination, &image).unwrap();
+
+    // Parse the reference back rather than rebuilding the expected text here:
+    // rebuilding it means re-implementing the encoder inside the assertion, so
+    // an encoder bug would be copied into the expectation instead of caught.
+    let document =
+        inkpoint_editor_core::MarkdownDocument::new(format!("![image]({reference})").as_str());
+    let parsed = document
+        .inline_marks()
+        .expect("the reference must parse")
+        .iter()
+        .find_map(|mark| match &mark.kind {
+            inkpoint_editor_core::InlineMarkKind::Image { source, .. } => Some(source.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{reference:?} must parse as an image"));
 
     // The reference is built from the canonicalized destination, so compare
     // against that rather than the raw tempdir path (`/var` is a symlink to
     // `/private/var` on macOS).
-    let canonical = external.path().canonicalize().unwrap();
+    let canonical = destination.canonicalize().unwrap();
+    let resolved = local_image_path(&parsed, Some(root.path()))
+        .unwrap_or_else(|| panic!("{parsed:?} must resolve"));
     assert!(
-        reference.starts_with(&canonical.to_string_lossy().replace('\\', "/")),
-        "an out-of-tree destination is referenced absolutely: {reference}"
+        resolved.starts_with(&canonical),
+        "{reference:?} must name a file under {canonical:?}, got {resolved:?}"
     );
-    assert_eq!(fs::read(&reference).unwrap(), image.bytes);
+    assert_eq!(fs::read(&resolved).unwrap(), image.bytes);
 }
 
 /// The confirmation flow creates the directory only when the user agreed, and
