@@ -365,6 +365,34 @@ fn long_document_fixture(blocks: usize) -> String {
     source
 }
 
+/// The latency fixture must keep exercising the source-block parse path.
+///
+/// A paragraph-only fixture never makes the renderer look up a content range, so
+/// the gate measured a document shape the app rarely sees and could not see the
+/// third full parse behind it. One heading was worth 7.7 ms of a 33 ms budget.
+/// This asserts the property rather than trusting the comment above
+/// `long_document_fixture` to survive the next edit.
+#[test]
+fn the_latency_fixture_exercises_a_heading() {
+    for blocks in [1usize, 10] {
+        let source = long_document_fixture(blocks);
+        let blocks = inkpoint_editor_core::MarkdownDocument::new(&source)
+            .blocks()
+            .expect("the fixture parses");
+        assert!(
+            blocks
+                .iter()
+                .any(|block| matches!(block.kind, inkpoint_editor_core::BlockKind::Heading { .. })),
+            "the latency fixture lost its heading, so the gate stops covering the \
+             content-range path that hid a third parse: {source:?}"
+        );
+        assert!(
+            source.lines().count() > blocks.len() / 2,
+            "the fixture should stay mostly paragraphs, not become one giant block"
+        );
+    }
+}
+
 /// FNV-1a over the fixture bytes.
 ///
 /// A stable, dependency-free digest is enough here: the point is proving two
