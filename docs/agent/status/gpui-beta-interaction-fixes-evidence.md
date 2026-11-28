@@ -287,9 +287,17 @@ shasum -a 256 target/aarch64-apple-darwin/release/inkpoint-gpui
 
 **B6 部分通过**（`evidence/g004-b6-create-image-folder.png`）：对话框确实弹出，标题、正文、
 两个按钮与源码**逐字一致**，路径指向隔离根的 `docs/assets`；取消后 `t.md` 的 md5 未变、
-`assets` 未创建。缺口是「点 Cancel 按钮」这条路径没走到——`osascript` 的 `click at` 被
-「不允许辅助访问」拒绝（`-25211`），只能用 Escape 关闭。Escape 在 GPUI prompt 里等价于取消，
-但严格说按钮路径未验证。
+`assets` 未创建。
+
+关闭用的是 Escape（`osascript` 的 `click at` 被「不允许辅助访问」拒绝，`-25211`），
+但 **Escape 与点 Cancel 返回同一个值，已逐层核实**，不是推断：macOS 后端建的是原生 `NSAlert`，
+每个按钮 `setTag(ix)`；`"Cancel"` 经小写比较映射为 `PromptButton::Cancel`，`is_cancel()` 只匹配
+这一变体，于是 Escape 被设成该按钮的 key equivalent；完成回调把被触发按钮的 **tag** 发回。
+所以两条路径都得到 `Ok(1)`，调用方 `!matches!(answer, Ok(0))` 一律视为取消，不可能分叉。
+逐行位置见 `g004-manual-acceptance-checklist.md` 的 B6 表。
+
+仍存的前提限制：取证时机器正被人使用（前台切到 Chrome），按键可能落在别的窗口。磁盘与文档
+状态确实未变，但「应用确实收到了这次取消」这一点无法 100% 归因；要绝对证据需在机器空闲时重做。
 
 按 brief 第 4 检查点「实机证据缺项时保持待交付」，G004 在 B 类**剩余 5 项**完成前**不标记完成**。
 
