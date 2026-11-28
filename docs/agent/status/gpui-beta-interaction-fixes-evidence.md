@@ -359,6 +359,9 @@ shasum -a 256 target/aarch64-apple-darwin/release/inkpoint-gpui
 | 第 1 次 | **11/11** | `docs/agent/status/evidence/g004-a-runs/run-sha28cd7fd0-1.txt` |
 | 第 2 次 | **11/11** | `docs/agent/status/evidence/g004-a-runs/run-sha28cd7fd0-2.txt` |
 
+**这次不需要第十次重打包，同样靠哈希判定。** `sha28cd7fd0` 之后又有两个提交（`cd24a298`、`b91292d4`），
+都是纯文档：实测产物哈希仍是 `a39985e3…`，与 `sha28cd7fd0` 时期逐字节相同，因此 A 类证据继续有效。
+
 这条规则的价值就在这里：该重跑时一定重跑（已经连续九次），不该重跑时也不白跑。
 
 **注意目标目录的选择**：`target/release/` 与 `target/aarch64-apple-darwin/release/` 构建同一份源码会得到
