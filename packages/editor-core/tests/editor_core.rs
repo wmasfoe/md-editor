@@ -334,6 +334,43 @@ fn inline_format_toggle_restores_a_selection_containing_the_delimiter() {
     }
 }
 
+/// Unwrapping a code span must undo the *actual* fence, not a fixed one.
+///
+/// A code span's fence length depends on its body, and it carries a padding space
+/// when the body starts or ends with a backtick. Case 2b used to strip a fixed
+/// `delimiter.len()` from each side, so selecting the whole of `` `` `b `` `` and
+/// toggling code produced `` ` `b ` `` — the padding stayed behind and the fence
+/// shrank to one backtick. The result looked like a code span around ` `b `, not
+/// the `b with a backtick the user had.
+#[test]
+fn unwrapping_a_code_span_undoes_its_own_fence() {
+    // (wrapped source, format, expected source after toggling the whole syntax)
+    let cases = [
+        ("`` `b `` tail", InlineFormat::Code, "`b tail"),
+        ("``a`b`` tail", InlineFormat::Code, "a`b tail"),
+        ("`ab` tail", InlineFormat::Code, "ab tail"),
+        ("`` a`b `` tail", InlineFormat::Code, "a`b tail"),
+        ("**ab** tail", InlineFormat::Bold, "ab tail"),
+        ("**a\\**b** tail", InlineFormat::Bold, "a**b tail"),
+        ("*a\\*b* tail", InlineFormat::Italic, "a*b tail"),
+        ("~~a\\~~b~~ tail", InlineFormat::Strikethrough, "a~~b tail"),
+    ];
+    for (source, format, want) in cases {
+        // The selection is the whole syntax, computed from the suffix rather than
+        // hand-counted.
+        let syntax_len = source.len() - " tail".len();
+        let document = MarkdownDocument::new(source);
+        let edit = document
+            .toggle_inline_mark(0..syntax_len, format)
+            .unwrap_or_else(|error| panic!("{source:?} must toggle: {error:?}"));
+        assert_eq!(
+            document.apply(&edit).unwrap().source(),
+            want,
+            "{source:?} must unwrap to its content"
+        );
+    }
+}
+
 #[test]
 fn inline_format_toggle_preserves_nested_inner_marks() {
     let document = MarkdownDocument::new("**bold _emphasis_**");

@@ -298,14 +298,7 @@ impl MarkdownDocument {
 
         // Case 2b: Delimiters are inside selection: [**hello**] -> unwrap!
         let selected_text = &self.source[selection.clone()];
-        if selected_text.len() >= 2 * d_len
-            && selected_text.starts_with(delimiter)
-            && selected_text.ends_with(delimiter)
-        {
-            let inner = unwrap_inline_body(
-                &selected_text[d_len..selected_text.len() - d_len],
-                delimiter,
-            );
+        if let Some(inner) = unwrap_inline_syntax(selected_text, delimiter) {
             return Ok(SourceEdit {
                 range: selection.clone(),
                 selection_after: selection.start..selection.start + inner.len(),
@@ -512,6 +505,33 @@ fn unwrap_inline_body(body: &str, delimiter: &str) -> String {
     } else {
         body.replace(&format!("\\{delimiter}"), delimiter)
     }
+}
+
+/// Reverses [`wrap_inline_body`] given the full syntax text, delimiters included.
+///
+/// Case 2b used to strip a fixed `delimiter.len()` from each side, which is wrong
+/// for a code span: its fence is as long as the body requires, and it may carry a
+/// padding space. Measured consequence: selecting the whole of `` `` `b `` `` and
+/// toggling code produced `` ` `b ` `` instead of `` `b `` — the padding stayed
+/// and the fence shrank.
+fn unwrap_inline_syntax(syntax: &str, delimiter: &str) -> Option<String> {
+    if delimiter != "`" {
+        let inner = syntax.strip_prefix(delimiter)?.strip_suffix(delimiter)?;
+        return Some(unwrap_inline_body(inner, delimiter));
+    }
+    let fence_len = syntax.bytes().take_while(|byte| *byte == b'`').count();
+    if fence_len == 0 {
+        return None;
+    }
+    let fence = &syntax[..fence_len];
+    let rest = syntax[fence_len..].strip_suffix(fence)?;
+    // A padded fence (` `` x `` `) carries one space on each side that is not
+    // part of the content.
+    let body = rest
+        .strip_prefix(' ')
+        .and_then(|inner| inner.strip_suffix(' '))
+        .unwrap_or(rest);
+    Some(unwrap_inline_body(body, delimiter))
 }
 
 fn sort_inline_marks(marks: &mut [InlineMark]) {
