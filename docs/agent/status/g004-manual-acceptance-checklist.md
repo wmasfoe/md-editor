@@ -18,7 +18,9 @@ open -a "target/gpui-preview/Inkpoint GPUI Preview.app" \
   --env "INKPOINT_DATA_ROOT=$ROOT/data" "$ROOT/docs/t.md"
 ```
 
-设置文件在 `$ROOT/data/settings.json`，图片目录键名是 `imageDirectory`，默认 `./assets`。
+设置文件在 `$ROOT/data/settings.json`（由 `app_data::data_root()` + `data_path(.., "settings.json")` 决定），图片目录键名是 `imageDirectory`，默认 `./assets`。
+
+**`INKPOINT_DATA_ROOT` 必须是绝对路径**（源码 `app_data.rs:39`）：相对路径会被静默忽略并打印 `Ignoring INKPOINT_DATA_ROOT: ... is not an absolute path.`，然后回落到真实的 `~/Library/Application Support/md-editor`——也就是说验收会污染你自己的草稿和设置。上面用 `mktemp -d` 得到的是绝对路径，照抄即可；**不要**改成 `./tmp` 之类。
 
 ---
 
