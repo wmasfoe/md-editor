@@ -667,6 +667,25 @@ assertion failed: index <= view.geometry.get(key).unwrap().len()
 `gpui-base` 的 span），或者放弃「块相对解析」这条路。**上一版方案里我写的替代路线已被实测推翻，
 不应再按它实施。**
 
+**「传基偏移进去」这条路也查过了，不存在。** `MarkdownExtensions`
+（`gpui-base-0.10.0/src/text/markdown_ext.rs:249-260`）只有这些字段：`enable_mdx` /
+`enable_frontmatter` / `disable_raw_html` / `block_parsers` / `block_renderers` /
+`inline_parsers` / `inline_renderers` / `block_surfaces` / `revision` / `parser_revision`。
+**没有 base offset**，所以 `parse_markdown(source, extensions)` 无法被告知「这段源码从文档的第 N 字节开始」。
+`block_parsers` 是给自定义块类型用的钩子，不是给标准块加偏移的。
+
+### 因此门槛的决策被简化为一个算术问题
+
+| 做法 | 2k p95 预估 | 是否达 45 ms |
+|---|---|---|
+| 只做渲染树逐块缓存（需 fork gpui-base） | ≈46.2 ms | **否** |
+| 只做 editor-core 增量（不需 fork） | ≈48.7 ms | **否** |
+| 两者都做（fork + 增量） | ≈27.8 ms | 是 |
+
+结论：**fork 依赖单独并不足以达标**。要真正过门槛必须「fork + editor-core 增量」一起做，
+即一次同时触碰依赖层和核心解析层的大改动。若不愿承担长期维护依赖补丁，那么唯一现实的出路是
+**重新界定门槛的测量方式**（这本来就是需求方提出过的待办项）。
+
 **停止条件**：缓存命中率低于 50% 时本方案收益不足，改走「只解析视口」而不是继续调命中率。
 
 ### 已解决：渲染侧解析器与 editor-core 是同一个实现
