@@ -10,6 +10,10 @@
 //! puts the IME composing region in the wrong place, or makes a caret land
 //! mid-character where the source cannot be sliced.
 
+use std::ops::Range;
+
+use unicode_segmentation::GraphemeCursor;
+
 /// Converts a UTF-8 byte offset to a UTF-16 code-unit offset.
 ///
 /// Offsets past the end clamp to the string length, so a stale offset from a
@@ -36,6 +40,53 @@ pub fn byte_offset(text: &str, utf16: usize) -> usize {
         }
     }
     text.len()
+}
+
+/// Move an offset to a safe grapheme boundary. `forward` selects the trailing
+/// boundary when the offset falls inside a cluster.
+///
+/// Every offset a platform event reports is snapped through this before it
+/// reaches the document, so an edit range can always slice the source. Keeping
+/// it here rather than in the session means word and line navigation share the
+/// same definition of a cluster boundary.
+pub fn normalize_offset(source: &str, offset: usize, forward: bool) -> usize {
+    let offset = offset.min(source.len());
+    let boundary = if forward {
+        source.ceil_char_boundary(offset)
+    } else {
+        source.floor_char_boundary(offset)
+    };
+    let mut cursor = GraphemeCursor::new(boundary, source.len(), true);
+    if cursor.is_boundary(source, 0) == Ok(true) {
+        return boundary;
+    }
+    // The entire source is available to the cursor, so any contextual lookup
+    // stays in this chunk even for clusters made of several Unicode scalars.
+    if forward {
+        cursor
+            .next_boundary(source, 0)
+            .ok()
+            .flatten()
+            .unwrap_or(source.len())
+    } else {
+        cursor.prev_boundary(source, 0).ok().flatten().unwrap_or(0)
+    }
+}
+
+/// The range of the line containing `offset`, including its trailing newline.
+///
+/// Triple-click selects a whole line, so the trailing newline is part of the
+/// range: copying a line and pasting it must leave the document on its own
+/// line rather than join the next one.
+pub fn line_range_at(text: &str, offset: usize) -> Range<usize> {
+    let len = text.len();
+    if len == 0 {
+        return 0..0;
+    }
+    let offset = normalize_offset(text, offset, false);
+    let start = text[..offset].rfind('\n').map_or(0, |i| i + 1);
+    let end = text[offset..].find('\n').map_or(len, |i| offset + i + 1);
+    start..end
 }
 
 /// The byte offset where `line` starts, counting from one.

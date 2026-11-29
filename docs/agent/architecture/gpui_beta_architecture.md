@@ -7,11 +7,13 @@
 | 路径 | 职责 |
 | --- | --- |
 | `packages/editor-core` | Markdown 源文档、编辑会话、选区、撤销/重做、输入事务与命令语义。 |
-| `packages/editor-typeset` | Markdown 排版投影、源文本与显示文本的偏移映射、叶节点几何与图表/公式渲染。 |
-| `packages/editor-gpui` | `TypesetView`、GPUI 绘制、原生键盘/IME 接入和视图交互。 |
+| `packages/editor-typeset` | Markdown 排版投影、源文本与显示文本的偏移映射、叶节点几何与垂直光标移动。 |
+| `packages/editor-gpui` | `TypesetView`、GPUI 绘制、原生键盘/IME 接入、视图交互，以及 mermaid/公式的栅格化适配。 |
 | `apps/desktop` | GPUI 应用窗口、文档与目录操作、图片资源、设置和本地 llama.cpp 调用。 |
 
-crate 依赖以各自 `Cargo.toml` 为准：排版 crate 使用编辑核心，GPUI 视图使用核心和排版 crate，桌面应用将视图接入原生窗口与文件系统。
+crate 依赖以各自 `Cargo.toml` 为准：排版 crate 使用编辑核心，GPUI 视图使用核心和排版 crate，桌面应用将视图接入原生窗口与文件系统。图表与公式的渲染后端属于 GPUI 接入层，排版 crate 只通过 `BlockDecorator` trait 请求装饰，不依赖 `latex-rust`、`mermaid-rs-renderer` 或 `image`。
+
+视图内部按职责拆分为 `keymap`、`editing`、`cursor`、`pointer`、`render`、`input` 等模块，全部作用在同一个 `TypesetView` 实体上；会话内部同理由 `command`、`selection`、`history`、`composition`、`editing`、`format`、`list`、`table` 组成。拆分依据见[整洁架构清理记录](./clean_architecture_cleanup.md)。
 
 ## 编辑与排版边界
 
@@ -25,6 +27,7 @@ GPUI 的 `editor_host` 将源文档交给排版树，并为文本叶返回命中
 | 段内排版与文本整形 | `gpui-base` 的 `TextView` 渲染器 |
 | 文本叶位置、行高与命中区域 | `gpui-base::editor_host::collect_leaf_geometry` |
 | 源码标记展开及源码/显示偏移映射 | `editor-typeset::TypesetDocument` |
+| 图表与公式的栅格化 | `editor-gpui` 的 `diagram` 模块（通过 `editor-typeset::BlockDecorator` 注入） |
 | 垂直光标导航 | `editor-typeset` 的几何与编辑辅助能力 |
 | UTF-16 / UTF-8 转换和 IME 接线 | `editor-core::text` 与 `editor-gpui` 的 `EntityInputHandler` |
 

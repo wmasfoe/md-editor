@@ -1,0 +1,144 @@
+//! The window frame: title bar, sidebar, status bar and modals.
+
+use inkpoint_editor_gpui::HostCommand;
+
+use gpui_kit::{
+    component::{Sizable, button::Button},
+    prelude::FluentBuilder as _,
+    *,
+};
+
+use crate::appearance::Palette;
+use crate::workspace::{
+    CloseDocument, ContinueWithLocalAi, FileAction, NewDocument, OpenDocument, OpenFolder, SaveAs,
+    SaveDocument, Workspace,
+};
+
+use super::host_command::host_command;
+
+impl Render for Workspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = Palette::for_app(cx);
+        let sidebar_width = self.sidebar_visible.then(|| {
+            let width = window.viewport_size().width.as_f32() * 0.32;
+            px(width.clamp(200., 272.))
+        });
+        let title_bar = self.title_bar(sidebar_width, palette, window, cx);
+        let sidebar = sidebar_width.map(|width| self.sidebar(width, palette, cx));
+        let banner = self.draft_recovery_banner(palette, cx);
+        let preview_modal = self.draft_preview_modal(palette, cx);
+        let content = if self.has_active_document {
+            div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .children(banner)
+                .child(self.editor.clone().into_any_element())
+                .into_any_element()
+        } else {
+            // The native child view is only mounted once a document is ready to edit.
+            self.welcome(palette, cx).into_any_element()
+        };
+
+        let suggestion = self.suggestion.as_ref().map(|suggestion| {
+            div()
+                .id("suggestion")
+                .flex()
+                .flex_col()
+                .gap_2()
+                .px_4()
+                .py_3()
+                .max_h(px(200.))
+                .overflow_y_scroll()
+                .border_t_1()
+                .border_color(palette.border)
+                .child(suggestion.text.clone())
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(Button::new("accept").small().label("Insert").on_click(
+                            cx.listener(|this, _, window, cx| this.accept_completion(window, cx)),
+                        ))
+                        .child(Button::new("dismiss").small().label("Dismiss").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.suggestion = None;
+                                this.message("Suggestion dismissed", cx);
+                            }),
+                        )),
+                )
+        });
+
+        div()
+            .key_context("Inkpoint")
+            .track_focus(&self.welcome_focus)
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(palette.surface)
+            .text_color(palette.text)
+            .on_action(cx.listener(|this, _: &NewDocument, window, cx| {
+                this.file_action(FileAction::New, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &OpenDocument, window, cx| {
+                this.file_action(FileAction::Open, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &OpenFolder, window, cx| this.open_folder(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &SaveDocument, window, cx| {
+                    this.save(false, None, window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &SaveAs, window, cx| this.save(true, None, window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &CloseDocument, window, cx| {
+                this.file_action(FileAction::Close, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ContinueWithLocalAi, window, cx| {
+                this.request_completion(window, cx)
+            }))
+            .on_action(cx.listener(|this, command: &HostCommand, window, cx| {
+                if *command == HostCommand::ToggleOutline {
+                    this.show_outline(cx);
+                } else if this.has_active_document
+                    && let Some(mapped) = host_command(*command)
+                {
+                    this.editor
+                        .update(cx, |editor, cx| editor.execute_command(mapped, window, cx));
+                    // A rejected command used to fail silently: the menu click did
+                    // nothing and the user had no way to know why.
+                    let error = this.editor.read(cx).last_error().map(ToString::to_string);
+                    if let Some(error) = error {
+                        this.message(error, cx);
+                    }
+                }
+            }))
+            .child(title_bar)
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .children(sidebar)
+                    .child(div().flex_1().min_w_0().h_full().child(content)),
+            )
+            .children(suggestion)
+            .children(preview_modal)
+            .when(
+                !matches!(self.status.as_ref(), "Ready" | "Saved" | "Opened folder"),
+                |this| {
+                    this.child(
+                        div()
+                            .px_4()
+                            .py_1()
+                            .border_t_1()
+                            .border_color(palette.border)
+                            .text_xs()
+                            .text_color(palette.muted)
+                            .child(self.status.clone()),
+                    )
+                },
+            )
+    }
+}

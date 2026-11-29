@@ -1,5 +1,7 @@
 use gpui_kit::{Context, SharedString};
-use inkpoint_editor_typeset::{DiagramRenderer, TypesetDocument};
+use inkpoint_editor_typeset::{BlockDecorator, TypesetDocument};
+
+use crate::diagram::DiagramRenderer;
 
 use super::TypesetView;
 
@@ -13,7 +15,7 @@ pub(super) fn parse_document(
         return (TypesetDocument::plain_source(source), None);
     }
 
-    match TypesetDocument::parse_for_editing(source, Some(diagrams)) {
+    match TypesetDocument::parse_for_editing(source, Some(diagrams as &dyn BlockDecorator)) {
         Ok(document) => (document, None),
         Err(error) => (TypesetDocument::plain_source(source), Some(error)),
     }
