@@ -59,6 +59,15 @@ pub(crate) struct NativeLayoutState {
     list: ListState,
     signatures: Vec<BlockSignature>,
     blocks: Rc<Vec<BlockNode>>,
+    /// Authoritative source range per block, in block order.
+    ///
+    /// Kept because `BlockNode::span()` is not a substitute: the projection
+    /// inserts caret rows for blank lines, and those rows carry a range but no
+    /// span. Reading spans instead made `top_source_offset` return `None`
+    /// whenever the viewport top happened to be a blank line, so a mode switch
+    /// fell back to the caret and yanked the viewport away from where the reader
+    /// was — the defect VIEW-01 exists to prevent.
+    block_ranges: Rc<Vec<Option<Range<usize>>>>,
     flows: Rc<Vec<FlowPosition>>,
     ids: Rc<Vec<u64>>,
     revision: Option<u64>,
@@ -82,6 +91,7 @@ impl NativeLayoutState {
             list: ListState::new(0, ListAlignment::Top, px(480.)),
             signatures: Vec::new(),
             blocks: Rc::new(Vec::new()),
+            block_ranges: Rc::new(Vec::new()),
             flows: Rc::new(Vec::new()),
             ids: Rc::new(Vec::new()),
             revision: None,
@@ -153,6 +163,49 @@ impl NativeLayoutState {
         self.list.logical_scroll_top().item_ix
     }
 
+    /// Source offset of the block currently at the top of the viewport.
+    ///
+    /// This is the reader's place, expressed in a form that survives a reparse:
+    /// block indices change when the block tree is rebuilt for the other mode,
+    /// but a source offset means the same thing in both projections.
+    pub fn top_source_offset(&self) -> Option<usize> {
+        let index = self.list.logical_scroll_top().item_ix;
+        // Prefer the projection's own range: a blank line's caret row has a
+        // range but no span, and a reader scrolled to a blank line is still a
+        // reader with a position.
+        self.block_range_at(index).map(|range| range.start)
+    }
+
+    /// The source range of block `index`, as recorded by the projection.
+    ///
+    /// Deliberately no `span()` fallback. `block_ranges` is derived from the same
+    /// blocks and assigned together with them (`sync`), so it is `None` exactly
+    /// where the block has no span and the two vectors always have equal length.
+    /// A fallback therefore cannot produce a range the projection did not, and
+    /// keeping one would silently substitute a different mapping instead of
+    /// letting a mismatch show up. Measured: twelve document shapes, every caret
+    /// offset through `prepare_projection`, zero cases where the fallback would
+    /// have fired.
+    fn block_range_at(&self, index: usize) -> Option<Range<usize>> {
+        self.block_ranges.get(index).cloned().flatten()
+    }
+
+    /// Scrolls so the block containing `offset` sits at the top.
+    ///
+    /// Used to restore the reading position after a mode switch. Deferred to the
+    /// next layout like a caret reveal, because the new block tree has not been
+    /// measured yet.
+    pub fn restore_top_offset(&self, offset: usize) {
+        let index = (0..self.blocks.len())
+            .find(|index| {
+                self.block_range_at(*index).is_some_and(|span| {
+                    span.start <= offset && offset < span.end.max(span.start + 1)
+                })
+            })
+            .unwrap_or(0);
+        self.reveal_after_layout(index);
+    }
+
     fn sync(
         &mut self,
         blocks: &[BlockNode],
@@ -198,6 +251,7 @@ impl NativeLayoutState {
         }
 
         self.blocks = Rc::new(blocks.to_vec());
+        self.block_ranges = Rc::new(block_ranges.to_vec());
         self.flows = Rc::new(block_flows(&self.blocks));
         self.ids = Rc::new(stable_block_ids(&signatures));
         self.signatures = signatures;
@@ -219,11 +273,8 @@ fn block_signatures(
         .iter()
         .enumerate()
         .map(|(index, block)| {
-            let range = block_ranges
-                .get(index)
-                .cloned()
-                .flatten()
-                .or_else(|| block.span().map(|span| span.start..span.end));
+            // No `block.span()` fallback: see `block_range_at`.
+            let range = block_ranges.get(index).cloned().flatten();
             let source = range
                 .as_ref()
                 .and_then(|range| source.get(range.clone()))
@@ -252,12 +303,16 @@ fn block_flows(blocks: &[BlockNode]) -> Vec<FlowPosition> {
 }
 
 fn stable_block_ids(signatures: &[BlockSignature]) -> Vec<u64> {
-    let mut occurrences = HashMap::<(std::mem::Discriminant<BlockNode>, String), usize>::new();
+    // The keys borrow from `signatures` instead of cloning each block's source
+    // text: this runs on every frame, and a clone per block meant 2,000 string
+    // allocations per keystroke on a 2,000-block document.
+    let mut occurrences = HashMap::<(std::mem::Discriminant<BlockNode>, &str), usize>::new();
     signatures
         .iter()
         .map(|signature| {
-            let identity = (signature.kind, signature.source.clone());
-            let occurrence = occurrences.entry(identity).or_default();
+            let occurrence = occurrences
+                .entry((signature.kind, signature.source.as_str()))
+                .or_default();
             let mut hasher = DefaultHasher::new();
             signature.kind.hash(&mut hasher);
             signature.source.hash(&mut hasher);

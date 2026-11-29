@@ -1,0 +1,16 @@
+PASS  A0 no pre-existing instance
+PASS  A1 binary present
+PASS  A1 bundle id com.inkpoint.gpui-preview
+PASS  A1 binary is arm64
+PASS  A2 cold start recorded ingress
+PASS  A3 delivery while running recorded
+PASS  A4 single delivery carried two urls
+PASS  A5 path with space, # and CJK delivered intact
+PASS  A6 unreadable file still produced an ingress record (app decides the message)
+PASS  A7 process 91738 launched with INKPOINT_DATA_ROOT=/tmp/g004-r24a.wS4LxQ/data
+FAIL  A9 minimised window not restored on Finder open: AXMinimized=true title=含 空格#井号 中文.md — Inkpoint
+PASS  A8 real data dir untouched (58 file rows identical)
+
+----
+passed=11 failed=1
+log=/tmp/g004-r24a.wS4LxQ/logs/run-20261129-184812.log

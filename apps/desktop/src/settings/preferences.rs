@@ -24,7 +24,19 @@ pub(crate) struct EditorPreferences {
     pub(crate) show_code_block_line_numbers: bool,
     pub(crate) show_inline_style_markers: bool,
     pub(crate) enable_markdown_lint: bool,
+    /// Where pasted images are written.
+    ///
+    /// Relative to the document (`./assets`, `../assets`), absolute, or
+    /// containing `${filename}`. Resolved by
+    /// [`crate::image_assets::resolve_destination`].
+    pub(crate) image_directory: String,
 }
+
+/// Default image directory for a document that has never configured one.
+///
+/// Owned here because it is the *setting's* default; the image module takes an
+/// explicit destination and has no opinion about where it comes from.
+pub(crate) const DEFAULT_IMAGE_DIRECTORY: &str = "./assets";
 
 impl Default for EditorPreferences {
     fn default() -> Self {
@@ -35,6 +47,7 @@ impl Default for EditorPreferences {
             show_code_block_line_numbers: false,
             show_inline_style_markers: false,
             enable_markdown_lint: true,
+            image_directory: DEFAULT_IMAGE_DIRECTORY.to_owned(),
         }
     }
 }
@@ -88,6 +101,14 @@ impl Preferences {
                 enable_markdown_lint: editor["enableMarkdownLint"]
                     .as_bool()
                     .unwrap_or(defaults.enable_markdown_lint),
+                // An empty stored value means "never configured", so the default
+                // applies rather than an empty directory that resolves to nothing.
+                image_directory: editor["imageDirectory"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or(&defaults.image_directory)
+                    .to_owned(),
             },
         })
     }
@@ -126,5 +147,53 @@ fn merge_section(settings: &mut Map<String, Value>, name: &str, fields: Value) {
         current.extend(fields.clone());
     } else {
         *section = fields;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `imageDirectory` lives under the `editor` section, and nothing warns when
+    /// it is written at the top level.
+    ///
+    /// The acceptance checklist told a reader to set "the key `imageDirectory`",
+    /// which reads like a top-level key. Writing it there is silently ignored:
+    /// `load` only reads `settings["editor"]`, so the app keeps pasting into
+    /// `./assets` and the check fails for a reason that has nothing to do with
+    /// image handling. Pinning both halves keeps the contract visible, since a
+    /// wrong nesting produces no error to notice.
+    #[test]
+    fn image_directory_is_read_from_the_editor_section_only() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let defaults = EditorPreferences::default();
+
+        let nested = dir.path().join("nested.json");
+        fs::write(&nested, r#"{"editor":{"imageDirectory":"./pics"}}"#).expect("write");
+        let loaded = Preferences::load(&nested).expect("load");
+        assert_eq!(loaded.editor.image_directory, "./pics");
+
+        let flat = dir.path().join("flat.json");
+        fs::write(&flat, r#"{"imageDirectory":"./pics"}"#).expect("write");
+        let loaded = Preferences::load(&flat).expect("load");
+        assert_eq!(
+            loaded.editor.image_directory, defaults.image_directory,
+            "a top-level key is ignored, not an error, so it must not be treated as configured"
+        );
+    }
+
+    /// Saving writes the directory back under `editor`, so a value set at runtime
+    /// survives a reload instead of being lost on the next save.
+    #[test]
+    fn image_directory_round_trips_through_save() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let path = dir.path().join("settings.json");
+
+        let mut preferences = Preferences::default();
+        preferences.editor.image_directory = "./pics".to_owned();
+        preferences.save(&path).expect("save");
+
+        let reloaded = Preferences::load(&path).expect("load");
+        assert_eq!(reloaded.editor.image_directory, "./pics");
     }
 }

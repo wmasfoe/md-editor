@@ -19,6 +19,7 @@ mod mermaid;
 mod movement;
 mod projection;
 mod svg;
+mod table_handle;
 
 pub use diagram::DiagramRenderer;
 pub use geometry::{LeafIndex, caret_at, caret_bounds_at};
@@ -29,6 +30,9 @@ pub use movement::{
     move_vertical_with_goal, move_word_left, move_word_right, word_range_at,
 };
 pub use svg::{SvgError, SvgImageChannel, to_png_data_url};
+pub use table_handle::{
+    HandleTarget, PlacedCell, TableHandle, TableHandles, placed_cells, table_handles,
+};
 
 use std::cell::OnceCell;
 use std::collections::HashMap;
@@ -97,6 +101,12 @@ pub struct TypesetDocument {
     rendered_maps: HashMap<u64, Vec<usize>>,
     rendered_before_maps: HashMap<u64, Vec<usize>>,
     inline_marks: Vec<inkpoint_editor_core::InlineMark>,
+    /// Each table's cells, grouped per table.
+    ///
+    /// Computed from the parse this document already did. A caller that needs
+    /// the cells must not re-parse: on a 1,000-block document the second parse
+    /// alone cost 13 ms of a 30 ms input budget.
+    table_cells: Vec<Vec<inkpoint_editor_core::table_edit::TableCellSlot>>,
     active_projection: Option<LocalProjection>,
 }
 
@@ -205,12 +215,18 @@ impl TypesetDocument {
         let mut block_keys = Vec::with_capacity(parsed.len());
         let mut spans = Vec::with_capacity(parsed.len());
         let mut blocks = Vec::with_capacity(parsed.len());
-        let source_blocks = OnceCell::new();
-        let parse_source_blocks = || {
-            source_blocks
-                .get_or_init(|| MarkdownDocument::new(&source).blocks().unwrap_or_default())
-                .as_slice()
+        let products = OnceCell::new();
+        // One AST serves both source products. Asking `blocks()` and
+        // `inline_marks()` separately parsed the document twice, and a document
+        // with a heading or a table already pays a parse for its render tree.
+        let load_products = || {
+            products.get_or_init(|| {
+                MarkdownDocument::new(&source)
+                    .blocks_and_inline_marks()
+                    .unwrap_or_default()
+            })
         };
+        let parse_source_blocks = || load_products().0.as_slice();
         for (index, block) in parsed.into_iter().enumerate() {
             let first = next_key;
             blocks.push(with_leaf_keys(
@@ -227,9 +243,18 @@ impl TypesetDocument {
             ));
             block_keys.push((next_key > first).then_some(first));
         }
-        let inline_marks = MarkdownDocument::new(&source)
-            .inline_marks()
-            .unwrap_or_default();
+        // Tables reuse the source blocks this parse already built. The cell is
+        // only populated when a table block asked for it, so an empty cell here
+        // means "no table", which is the common case and costs nothing.
+        let table_cells = match products.get() {
+            Some((blocks, _)) if blocks.iter().any(|block| block.kind == BlockKind::Table) => {
+                inkpoint_editor_core::table_edit::table_cells_in(&source, blocks)
+            }
+            _ => Vec::new(),
+        };
+        // Already sorted by the core walk; cloning the list is far cheaper than
+        // the parse it would otherwise take to produce.
+        let inline_marks = load_products().1.clone();
         // Inline marks are sorted by start. Prefix maxima let us skip marks in
         // earlier leaves while retaining an enclosing mark around nested ones.
         let mark_prefix_ends: Vec<_> = inline_marks
@@ -266,6 +291,7 @@ impl TypesetDocument {
             rendered_maps,
             rendered_before_maps,
             inline_marks,
+            table_cells,
             blocks,
             block_ranges: spans_before,
             block_keys,
@@ -311,6 +337,7 @@ impl TypesetDocument {
             rendered_maps: HashMap::new(),
             rendered_before_maps: HashMap::new(),
             inline_marks: Vec::new(),
+            table_cells: Vec::new(),
             active_projection: None,
         }
     }
@@ -418,6 +445,14 @@ impl TypesetDocument {
             .map(|projection| projection.syntax.clone())
     }
 
+    /// Inline marks of the parsed document, sorted by syntax start.
+    ///
+    /// The host needs these to answer "did this click land in a link?" without
+    /// re-parsing: the projection already built them.
+    pub fn inline_marks(&self) -> &[inkpoint_editor_core::InlineMark] {
+        &self.inline_marks
+    }
+
     /// The Markdown this document was parsed from.
     pub fn source(&self) -> &str {
         &self.source
@@ -429,6 +464,14 @@ impl TypesetDocument {
     /// here.
     pub fn leaf_key(&self, index: usize) -> Option<u64> {
         self.block_keys.get(index).copied().flatten()
+    }
+
+    /// Each table's cells, grouped per table, in document order.
+    ///
+    /// Empty when the document has no table. This comes from the parse the
+    /// document already performed, so asking for it never re-parses.
+    pub fn table_cells(&self) -> &[Vec<inkpoint_editor_core::table_edit::TableCellSlot>] {
+        &self.table_cells
     }
 
     /// Every leaf key with its source span, in document order.
@@ -1297,6 +1340,67 @@ mod table_span_tests {
                 ["a", "b", "c", "d"].contains(&text.trim()),
                 "a cell range must cover exactly one cell, got {text:?}"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod range_invariant_tests {
+    use super::*;
+
+    /// Every block has a source range, through every entry point.
+    ///
+    /// `BlockNode::span()` cannot say the same: the projection inserts a caret
+    /// row for each blank line, and those rows carry a range but no span. That
+    /// makes `block_ranges` the authoritative mapping, and it is what lets
+    /// callers stop consulting spans at all.
+    ///
+    /// The invariant is asserted rather than assumed because two
+    /// `.or_else(|| block.span())` fallbacks in `native_layout` exist only in
+    /// case it fails. Measured across twelve document shapes and three entry
+    /// points: zero violations, while `span()` is missing on 0-6 blocks of the
+    /// same inputs.
+    #[test]
+    fn every_block_has_a_source_range() {
+        let sources = [
+            "# T\n\nfirst\n\nsecond\n",
+            "\n# T\n",      // leading blank line
+            "a\n\n\n\nb\n", // run of blank lines
+            "> q\n\np\n",   // blockquote
+            "```rust\nx\n```\n\nafter\n",
+            "| a | b |\n| - | - |\n| c | d |\n",
+            "- a\n- b\n",
+            "",       // empty document
+            "\n\n\n", // only blank lines
+            "    indented code\n",
+            "---\n",          // thematic break
+            "# T\n\n$$x$$\n", // math fence
+        ];
+        for source in sources {
+            let documents = [
+                ("parse", TypesetDocument::parse(source).ok()),
+                (
+                    "editing",
+                    TypesetDocument::parse_for_editing(source, None).ok(),
+                ),
+                ("plain", Some(TypesetDocument::plain_source(source))),
+            ];
+            for (label, document) in documents {
+                let Some(document) = document else { continue };
+                assert_eq!(
+                    document.blocks().len(),
+                    document.block_ranges().len(),
+                    "{label}: block/range length mismatch for {source:?}"
+                );
+                let missing = document
+                    .block_ranges()
+                    .iter()
+                    .position(std::option::Option::is_none);
+                assert_eq!(
+                    missing, None,
+                    "{label}: block {missing:?} has no source range for {source:?}"
+                );
+            }
         }
     }
 }

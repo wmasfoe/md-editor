@@ -200,3 +200,44 @@ fn page_configuration_keeps_the_desktop_reading_measure(cx: &mut gpui_kit::TestA
     assert_eq!(config.body_font_size, 17.0);
     assert_eq!(config.line_height, 1.65);
 }
+
+/// A blank line at the viewport top still has a reading position.
+///
+/// The projection inserts a caret row for every blank line; that row carries a
+/// source range but no `BlockNode::span()`. `top_source_offset` read spans, so
+/// whenever the viewport top happened to be a blank line it returned `None` and
+/// a mode switch fell back to scrolling to the caret — moving the reader away
+/// from where they were, which is exactly what VIEW-01 exists to prevent.
+///
+/// Measured before the fix: this document's first block has `span() == None`
+/// and `block_ranges()[0] == Some(0..0)`, and `top_source_offset()` was `None`.
+#[test]
+fn a_blank_line_at_the_viewport_top_still_reports_an_offset() {
+    let source = "\n# T\n";
+    let document = TypesetDocument::parse_for_editing(source, None).expect("Markdown parses");
+    assert_eq!(
+        document.blocks()[0].span(),
+        None,
+        "the caret row for the leading blank line carries no span"
+    );
+    assert_eq!(
+        document.block_ranges()[0],
+        Some(0..0),
+        "but the projection still records its range"
+    );
+
+    let mut state = NativeLayoutState::new(NativeLayoutConfig::default());
+    state.sync(
+        document.blocks(),
+        document.block_ranges(),
+        document.source(),
+        1,
+        None,
+        NativeLayoutConfig::default(),
+    );
+    assert_eq!(
+        state.top_source_offset(),
+        Some(0),
+        "a reader scrolled to a blank line is still a reader with a position"
+    );
+}
