@@ -213,7 +213,34 @@ impl Workspace {
     ) {
         match action {
             FileAction::New => self.install_document(Document::default(), window, cx),
-            FileAction::Close => window.remove_window(),
+            FileAction::Close => {
+                // Closing the window is the last chance to keep this document: a
+                // dirty buffer must be named before it is dropped, or the edit is
+                // lost without a word.
+                if !self.dirty(cx) {
+                    window.remove_window();
+                    return;
+                }
+                let name = self.document_name().into_owned();
+                let answer = window.prompt(
+                    PromptLevel::Warning,
+                    "Discard unsaved changes?",
+                    Some(&format!(
+                        "{name} has unsaved changes. Closing discards them."
+                    )),
+                    &["Discard", "Cancel"],
+                    cx,
+                );
+                cx.spawn_in(window, async move |workspace, cx| {
+                    let answer = answer.await;
+                    let _ = workspace.update_in(cx, |_, window, _| {
+                        if matches!(answer, Ok(0)) {
+                            window.remove_window();
+                        }
+                    });
+                })
+                .detach();
+            }
             FileAction::OpenPath(path) => self.load_document(path, window, cx),
             FileAction::PasteImage(image, target) => self.paste_image(image, target, window, cx),
             FileAction::Open => {
