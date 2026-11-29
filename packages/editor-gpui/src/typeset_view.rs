@@ -145,6 +145,17 @@ impl TypesetTypography {
                     .with_inline_code_style(inline_code),
             );
         }
+        // In-document anchors are the editor's own business. The renderer's default
+        // is to hand *every* link target to `App::open_url`, so following a
+        // `#heading` link both jumped in the document and asked LaunchServices to
+        // open `#heading` — which is not a URL, so macOS raised a modal
+        // `应用程序无法打开。-50` on every anchor click. Anything that is not a
+        // bare fragment keeps the previous behaviour.
+        context = context.on_link_click(|url, _event, _window, cx| {
+            if opens_externally(url) {
+                cx.open_url(url);
+            }
+        });
         // Remote and inline sources keep the default resolution: only a local
         // reference is turned into a path.
         context.with_image_source(move |uri| {
@@ -1912,6 +1923,44 @@ impl TypesetView {
             cx,
         )?;
         Ok(())
+    }
+}
+
+/// Whether a link target belongs to the system opener rather than this document.
+///
+/// A bare fragment (`#heading`, or just `#`) addresses the document being edited, so
+/// handing it to `App::open_url` sends a non-URL to LaunchServices — measured as a
+/// modal `应用程序无法打开。-50` on every anchor click. Everything else keeps going to
+/// the system opener as before.
+fn opens_externally(target: &str) -> bool {
+    !target.is_empty() && !target.starts_with('#')
+}
+
+#[cfg(test)]
+mod link_open_tests {
+    use super::opens_externally;
+
+    #[test]
+    fn a_bare_fragment_is_never_handed_to_the_system() {
+        for target in ["#123", "#", "#中文标题"] {
+            assert!(
+                !opens_externally(target),
+                "{target:?} addresses this document"
+            );
+        }
+        assert!(!opens_externally(""), "an empty target is not openable");
+    }
+
+    #[test]
+    fn real_targets_still_go_to_the_system() {
+        for target in [
+            "https://example.com/a",
+            "mailto:a@b.c",
+            "./notes.md",
+            "/abs/path.md",
+        ] {
+            assert!(opens_externally(target), "{target:?} leaves the editor");
+        }
     }
 }
 
