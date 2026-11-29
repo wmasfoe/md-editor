@@ -1,15 +1,16 @@
 //! Document find and replace state and UI, styled with Apple Liquid Glass aesthetics.
-use super::*;
-use gpui_kit::{
-    Subscription,
-    base::input::{InputEvent, InputState},
-    component::{
-        Sizable,
-        button::{Button, ButtonVariants},
-        input::Input,
-    },
+use std::ops::Range;
+
+use gpui_kit::base::input::{InputEvent, InputState};
+use gpui_kit::component::{
+    Sizable,
+    button::{Button, ButtonVariants},
+    input::Input,
 };
+use gpui_kit::{Context, Entity, IntoElement, Subscription, Window, actions, div, prelude::*, px};
 use inkpoint_editor_core::FindOptions;
+
+use super::TypesetView;
 
 actions!(
     inkpoint_find,
@@ -473,6 +474,7 @@ impl TypesetView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::typeset_view::keymap::CommandKeys;
     use gpui_kit::TestAppContext;
 
     #[gpui_kit::test]

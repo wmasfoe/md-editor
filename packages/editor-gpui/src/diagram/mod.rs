@@ -15,7 +15,7 @@
 
 mod math;
 mod mermaid;
-mod svg;
+pub(crate) mod svg;
 
 use std::sync::Arc;
 

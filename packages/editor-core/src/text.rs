@@ -85,9 +85,7 @@ pub fn line_range_at(text: &str, offset: usize) -> Range<usize> {
     }
     let offset = normalize_offset(text, offset, false);
     let start = text[..offset].rfind('\n').map_or(0, |i| i + 1);
-    let end = text[offset..]
-        .find('\n')
-        .map_or(len, |i| offset + i + 1);
+    let end = text[offset..].find('\n').map_or(len, |i| offset + i + 1);
     start..end
 }
 
