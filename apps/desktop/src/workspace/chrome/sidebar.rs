@@ -13,6 +13,7 @@ use gpui_kit::{
 };
 
 use crate::appearance::Palette;
+use crate::folder::EntryKind;
 use crate::workspace::{FileAction, SidebarTab, Workspace};
 
 use super::title_bar::{icon_button, open_folder_button};
@@ -197,10 +198,20 @@ impl Workspace {
             row.on_click(move |_, window, cx| {
                 if let Some(workspace) = owner.upgrade() {
                     workspace.update(cx, |this, cx| {
-                        if let Some(path) = this.folder_files.get(&id).cloned()
-                            && this.document.path.as_ref() != Some(&path)
-                        {
-                            this.open_path(path, window, cx);
+                        let Some((path, kind)) = this.folder_rows.get(&id).cloned() else {
+                            return;
+                        };
+                        match kind {
+                            // A document replaces whatever is open.
+                            EntryKind::Markdown => {
+                                if this.document.path.as_ref() != Some(&path) {
+                                    this.open_path(path, window, cx);
+                                }
+                            }
+                            // Anything else is not ours to edit; showing it in
+                            // Finder is what the row can usefully do.
+                            EntryKind::Other => this.reveal_entry(&path, cx),
+                            EntryKind::Directory => {}
                         }
                     });
                 }

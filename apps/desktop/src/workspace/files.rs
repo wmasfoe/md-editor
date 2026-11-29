@@ -123,10 +123,11 @@ impl Workspace {
                 this.file_busy = false;
                 match folder {
                     Some(Ok(folder)) => {
-                        let (root, files) = folder.into_tree();
+                        let tree = folder.into_tree();
                         this.folder
-                            .update(cx, |tree, cx| tree.set_items(vec![root], cx));
-                        this.folder_files = files;
+                            .update(cx, |state, cx| state.set_items(vec![tree.root], cx));
+                        this.folder_root = Some(tree.path);
+                        this.folder_rows = tree.rows;
                         this.folder_loaded = true;
                         this.sidebar_visible = true;
                         this.sidebar_tab = SidebarTab::Files;
@@ -246,5 +247,116 @@ impl Workspace {
                 cx.notify();
             }
         }
+    }
+}
+
+impl Workspace {
+    /// Rebuilds the tree from disk, keeping `focus` visible when it still exists.
+    ///
+    /// Every file operation ends here: the tree is a view of the folder, so the
+    /// cheapest correct answer to "what does the folder look like now" is to
+    /// scan it again rather than patch rows.
+    pub(super) fn reload_folder(
+        &mut self,
+        root: PathBuf,
+        focus: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn_in(window, async move |workspace, cx| {
+            // The executor is borrowed from the context, so take it inside the
+            // task; holding it across `spawn` would tie the future to the caller.
+            let executor = cx.background_executor();
+            let scanned = executor.spawn(async move { FolderEntry::scan(root) }).await;
+            let _ = workspace.update_in(cx, |this, _, cx| match scanned {
+                Ok(entry) => {
+                    let tree = entry.into_tree();
+                    if let Some(focus) = focus {
+                        let id: SharedString = focus.to_string_lossy().into_owned().into();
+                        if let Some(ancestors) = tree.root.ancestors(&id) {
+                            for ancestor in ancestors {
+                                ancestor.expanded(true);
+                            }
+                        }
+                    }
+                    this.folder
+                        .update(cx, |state, cx| state.set_items(vec![tree.root], cx));
+                    this.folder_root = Some(tree.path);
+                    this.folder_rows = tree.rows;
+                    this.folder_loaded = true;
+                    cx.notify();
+                }
+                Err(error) => this.message(format!("Refresh failed: {error}"), cx),
+            });
+        })
+        .detach();
+    }
+
+    /// The path of the selected tree row, when a folder is open.
+    pub(super) fn selected_folder_path(&self, cx: &App) -> Option<PathBuf> {
+        let id = self.folder.read(cx).selected_item()?.id.clone();
+        self.folder_rows.get(&id).map(|(path, _)| path.clone())
+    }
+
+    /// Re-scans the open folder.
+    pub(super) fn refresh_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.folder_root.clone() else {
+            return;
+        };
+        self.reload_folder(root, self.document.path.clone(), window, cx);
+    }
+
+    /// Selects `path` in Finder.
+    pub(super) fn reveal_entry(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        let name = crate::file_ops::current_name(path);
+        match crate::file_ops::reveal(path) {
+            Ok(()) => self.message(format!("Revealed {name} in Finder"), cx),
+            Err(error) => self.message(format!("Could not reveal {name}: {error}"), cx),
+        }
+    }
+
+    /// Asks before moving `path` to the Trash, then does it.
+    ///
+    /// Deleting is the one operation here that the app cannot undo, so it always
+    /// goes through a confirmation that names the entry.
+    pub(super) fn request_delete(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.file_busy {
+            return;
+        }
+        let name = crate::file_ops::current_name(&path);
+        self.file_busy = true;
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Move to Trash?",
+            Some(&format!("{name} will be moved to the Trash.")),
+            &["Move to Trash", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |workspace, cx| {
+            let answer = answer.await;
+            let _ = workspace.update_in(cx, |this, window, cx| {
+                this.file_busy = false;
+                if !matches!(answer, Ok(0)) {
+                    return;
+                }
+                match crate::file_ops::delete(&path) {
+                    Ok(()) => {
+                        // A document that no longer exists must not stay open.
+                        if this.document.path.as_deref() == Some(path.as_path()) {
+                            this.file_action(FileAction::Close, window, cx);
+                        }
+                        this.message(format!("Moved {name} to the Trash"), cx);
+                        this.refresh_folder(window, cx);
+                    }
+                    Err(error) => this.message(error.message(), cx),
+                }
+            });
+        })
+        .detach();
     }
 }

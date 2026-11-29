@@ -22,7 +22,7 @@ use gpui_kit::{component::tree::TreeState, *};
 
 use self::ai::local_ai_service;
 use self::chrome::OutlineEntry;
-use crate::{APP_NAME, document::Document, local_ai::LocalAiService, settings};
+use crate::{APP_NAME, document::Document, folder::EntryKind, local_ai::LocalAiService, settings};
 use inkpoint_editor_gpui::{
     ImagePaste, LinkActivated, PasteTarget, TypesetTypography, TypesetView as DesktopEditor,
 };
@@ -36,7 +36,10 @@ actions!(
         SaveDocument,
         SaveAs,
         CloseDocument,
-        ContinueWithLocalAi
+        ContinueWithLocalAi,
+        RefreshFolder,
+        RevealInFinder,
+        MoveToTrash
     ]
 );
 
@@ -73,7 +76,10 @@ pub(crate) struct Workspace {
     document_generation: u64,
     welcome_focus: FocusHandle,
     folder: Entity<TreeState>,
-    folder_files: HashMap<SharedString, PathBuf>,
+    /// Where each tree row points, keyed by row id.
+    folder_rows: HashMap<SharedString, (PathBuf, EntryKind)>,
+    /// The folder the tree shows, for refresh and for new entries.
+    folder_root: Option<PathBuf>,
     folder_loaded: bool,
     sidebar_visible: bool,
     sidebar_tab: SidebarTab,
@@ -223,7 +229,8 @@ impl Workspace {
             document_generation: 0,
             welcome_focus: cx.focus_handle(),
             folder: cx.new(|cx| TreeState::new(cx)),
-            folder_files: HashMap::new(),
+            folder_rows: HashMap::new(),
+            folder_root: None,
             folder_loaded: false,
             sidebar_visible: true,
             sidebar_tab: SidebarTab::Files,

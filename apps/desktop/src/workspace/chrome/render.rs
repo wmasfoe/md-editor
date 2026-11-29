@@ -10,8 +10,8 @@ use gpui_kit::{
 
 use crate::appearance::Palette;
 use crate::workspace::{
-    CloseDocument, ContinueWithLocalAi, FileAction, NewDocument, OpenDocument, OpenFolder, SaveAs,
-    SaveDocument, Workspace,
+    CloseDocument, ContinueWithLocalAi, FileAction, MoveToTrash, NewDocument, OpenDocument,
+    OpenFolder, RefreshFolder, RevealInFinder, SaveAs, SaveDocument, Workspace,
 };
 
 use super::host_command::host_command;
@@ -97,6 +97,19 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &ContinueWithLocalAi, window, cx| {
                 this.request_completion(window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &RefreshFolder, window, cx| this.refresh_folder(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &RevealInFinder, _, cx| {
+                if let Some(path) = this.selected_folder_path(cx) {
+                    this.reveal_entry(&path, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &MoveToTrash, window, cx| {
+                if let Some(path) = this.selected_folder_path(cx) {
+                    this.request_delete(path, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, command: &HostCommand, window, cx| {
                 if *command == HostCommand::ToggleOutline {

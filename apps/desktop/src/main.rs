@@ -1,6 +1,7 @@
 mod app_data;
 mod appearance;
 mod document;
+mod file_ops;
 mod folder;
 mod image_assets;
 mod link_target;
@@ -19,8 +20,8 @@ use inkpoint_editor_gpui::{
 use settings::OpenSettings;
 use std::path::PathBuf;
 use workspace::{
-    CloseDocument, ContinueWithLocalAi, NewDocument, OpenDocument, OpenFolder, SaveAs,
-    SaveDocument, Workspace,
+    CloseDocument, ContinueWithLocalAi, MoveToTrash, NewDocument, OpenDocument, OpenFolder,
+    RefreshFolder, RevealInFinder, SaveAs, SaveDocument, Workspace,
 };
 
 // Host bindings are also used to build the settings shortcut list.
@@ -155,6 +156,10 @@ fn main() {
                 MenuItem::action("Save", SaveDocument),
                 MenuItem::action("Save As…", SaveAs),
                 MenuItem::action("Close", CloseDocument),
+                MenuItem::separator(),
+                MenuItem::action("Refresh Folder", RefreshFolder),
+                MenuItem::action("Reveal in Finder", RevealInFinder),
+                MenuItem::action("Move to Trash", MoveToTrash),
             ]),
             Menu::new("Edit").items([
                 MenuItem::action("Cut", Cut),
