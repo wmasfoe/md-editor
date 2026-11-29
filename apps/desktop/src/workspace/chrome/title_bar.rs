@@ -62,7 +62,7 @@ impl Workspace {
         };
         let dirty = self.has_active_document && self.dirty(cx);
         let metric_button = self.has_active_document.then(|| {
-            let markdown = self.editor.read(cx).markdown();
+            let markdown = self.editor().read(cx).markdown();
             let metrics = inkpoint_editor_core::calculate_document_metrics(markdown);
             let label = match self.metric_kind {
                 DocumentMetricKind::Words => format!("{} 词", metrics.words),
@@ -215,7 +215,7 @@ impl Workspace {
     }
 
     pub(super) fn mode_button(&self, palette: Palette, cx: &mut Context<Self>) -> Button {
-        let source_mode = self.editor.read(cx).source_mode();
+        let source_mode = self.editor().read(cx).source_mode();
         let (icon, label, mode) = if source_mode {
             (
                 IconName::FileCode,
@@ -228,7 +228,7 @@ impl Workspace {
 
         let button = icon_button("editor-mode-toggle", icon, label, palette, cx).on_click(
             cx.listener(|this, _, window, cx| {
-                this.editor.update(cx, |editor, cx| {
+                this.editor().update(cx, |editor, cx| {
                     editor.toggle_source_mode(cx);
                     editor.focus(window, cx);
                 });

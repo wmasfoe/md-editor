@@ -134,7 +134,7 @@ impl Workspace {
 
     pub(super) fn folder_tree(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let owner = cx.weak_entity();
-        let active_path = self.document.path.clone();
+        let active_path = self.document().path.clone();
         tree(&self.folder, move |index, entry, _, _, _| {
             let item = entry.item();
             let is_folder = entry.is_folder() || entry.is_root();
@@ -204,7 +204,7 @@ impl Workspace {
                         match kind {
                             // A document replaces whatever is open.
                             EntryKind::Markdown => {
-                                if this.document.path.as_ref() != Some(&path) {
+                                if this.document().path.as_ref() != Some(&path) {
                                     this.open_path(path, window, cx);
                                 }
                             }
@@ -294,7 +294,7 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let editor = self.editor.read(cx);
+        let editor = self.editor().read(cx);
         let revision = editor.revision();
         if self
             .outline

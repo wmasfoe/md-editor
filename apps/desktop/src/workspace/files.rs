@@ -39,7 +39,7 @@ impl Workspace {
         if self.file_busy {
             return;
         }
-        if self.editor.read(cx).composing() {
+        if self.editor().read(cx).composing() {
             self.message("Finish the current text composition before continuing.", cx);
             return;
         }
@@ -150,7 +150,7 @@ impl Workspace {
     /// an already-consumed item would simply vanish (OPEN-03). The consumer asks
     /// this before dequeuing.
     pub(crate) fn can_accept_open(&self, cx: &App) -> bool {
-        !self.file_busy && !self.editor.read(cx).composing()
+        !self.file_busy && !self.editor().read(cx).composing()
     }
 
     pub(crate) fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -180,8 +180,10 @@ impl Workspace {
                 // relative link is relative to the document's folder, an absolute
                 // one ignores it, and a `?query`/`#fragment` suffix is not part of
                 // the name.
-                match crate::link_target::resolve_local_link(self.document.path.as_deref(), &target)
-                {
+                match crate::link_target::resolve_local_link(
+                    self.document().path.as_deref(),
+                    &target,
+                ) {
                     crate::link_target::LocalLink::Document(path) => {
                         self.open_path(path, window, cx);
                     }
@@ -331,7 +333,7 @@ impl Workspace {
         let Some(root) = self.folder_root.clone() else {
             return;
         };
-        self.reload_folder(root, self.document.path.clone(), window, cx);
+        self.reload_folder(root, self.document().path.clone(), window, cx);
     }
 
     /// Selects `path` in Finder.
@@ -375,7 +377,7 @@ impl Workspace {
                 match crate::file_ops::delete(&path) {
                     Ok(()) => {
                         // A document that no longer exists must not stay open.
-                        if this.document.path.as_deref() == Some(path.as_path()) {
+                        if this.document().path.as_deref() == Some(path.as_path()) {
                             this.file_action(FileAction::Close, window, cx);
                         }
                         this.message(format!("Moved {name} to the Trash"), cx);

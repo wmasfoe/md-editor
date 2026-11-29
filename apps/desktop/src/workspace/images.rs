@@ -27,7 +27,7 @@ impl Workspace {
             );
             return;
         }
-        let Some(path) = self.document.path.clone() else {
+        let Some(path) = self.document().path.clone() else {
             self.save(
                 false,
                 Some(FileAction::PasteImage(image, target)),
@@ -134,7 +134,7 @@ impl Workspace {
                 };
                 // A newly opened document can have the same revision and selection.
                 if this.document_generation != generation
-                    || this.document.path.as_ref() != Some(&image_path)
+                    || this.document().path.as_ref() != Some(&image_path)
                 {
                     this.message(
                         format!("Image saved at {reference}; the document changed."),
@@ -142,7 +142,7 @@ impl Workspace {
                     );
                     return;
                 }
-                let inserted = this.editor.update(cx, |editor, cx| {
+                let inserted = this.editor().update(cx, |editor, cx| {
                     editor.insert_image_if_unchanged(&target, &reference, cx)
                 });
                 match inserted {

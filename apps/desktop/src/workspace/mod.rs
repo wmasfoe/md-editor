@@ -136,7 +136,7 @@ impl Workspace {
             // which includes the mode switch, so this is where a stale
             // suggestion disappears from the UI (AI-01).
             if this.suggestion.as_ref().is_some_and(|suggestion| {
-                let editor = this.editor.read(cx);
+                let editor = this.editor().read(cx);
                 editor.revision() != suggestion.revision
                     || editor.mode_generation() != suggestion.mode_generation
             }) {
@@ -145,7 +145,7 @@ impl Workspace {
             // A rejected edit — typing into a read-only document, or past a
             // boundary — used to be silent. Report it once, when it appears,
             // rather than leaving the user with a key that does nothing.
-            let error = this.editor.read(cx).last_error().map(ToString::to_string);
+            let error = this.editor().read(cx).last_error().map(ToString::to_string);
             let has_error = error.is_some();
             match error {
                 Some(error) => {
@@ -190,7 +190,7 @@ impl Workspace {
                     if this.file_busy {
                         return false;
                     }
-                    if this.editor.read(cx).composing() {
+                    if this.editor().read(cx).composing() {
                         this.message("Finish the current text composition before closing.", cx);
                         return false;
                     }
@@ -263,8 +263,22 @@ impl Workspace {
         view
     }
 
+    /// The document the editor is currently showing.
+    ///
+    /// Reads go through this seam rather than the field so that a second open
+    /// document can become a tab without every call site learning about the tab
+    /// strip.
+    pub(super) fn document(&self) -> &Arc<Document> {
+        &self.document
+    }
+
+    /// The editor entity that shows the active document.
+    pub(super) fn editor(&self) -> &Entity<DesktopEditor> {
+        &self.editor
+    }
+
     pub(super) fn dirty(&self, cx: &App) -> bool {
-        self.editor.read(cx).markdown() != self.document.markdown
+        self.editor().read(cx).markdown() != self.document().markdown
     }
 
     pub(super) fn document_name(&self) -> std::borrow::Cow<'_, str> {

@@ -30,7 +30,7 @@ impl Workspace {
             .as_ref()
             .and_then(|path| path.parent())
             .map(|parent| parent.to_path_buf());
-        self.editor.update(cx, |editor, cx| {
+        self.editor().update(cx, |editor, cx| {
             editor.set_document_directory(document_directory, cx);
             editor.replace_markdown(&document.markdown, cx);
             editor.focus(window, cx);
@@ -39,8 +39,8 @@ impl Workspace {
         self.suggestion = None;
         self.draft_preview_open = false;
         self.pending_draft = crate::session::check_pending_draft(
-            self.document.path.as_deref(),
-            &self.document.markdown,
+            self.document().path.as_deref(),
+            &self.document().markdown,
         );
         // Copy the draft into its own file. Autosave rewrites the hot-exit
         // session on every edit, so a draft left only there would be destroyed by
@@ -53,7 +53,11 @@ impl Workspace {
         self.update_title(window, cx);
         // A file the parser cannot structure still opens, so the user keeps
         // their buffer, but saying so beats an unexplained empty page.
-        let parse_error = self.editor.read(cx).parse_error().map(ToString::to_string);
+        let parse_error = self
+            .editor()
+            .read(cx)
+            .parse_error()
+            .map(ToString::to_string);
         match parse_error {
             Some(error) => self.message(
                 format!("Opened, but the Markdown did not parse: {error}"),
@@ -119,11 +123,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !save_as && let Some(path) = &self.document.path {
+        if !save_as && let Some(path) = &self.document().path {
             self.write_document(path.clone(), next, window, cx);
             return;
         }
-        let current = self.document.path.as_deref();
+        let current = self.document().path.as_deref();
         let directory = current
             .and_then(std::path::Path::parent)
             .map(ToOwned::to_owned)
@@ -162,8 +166,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let markdown = self.editor.read(cx).markdown().to_string();
-        let document = self.document.clone();
+        let markdown = self.editor().read(cx).markdown().to_string();
+        let document = self.document().clone();
         self.file_busy = true;
         self.message("Saving document…", cx);
         let job = cx

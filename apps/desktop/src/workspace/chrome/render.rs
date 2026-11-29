@@ -35,7 +35,7 @@ impl Render for Workspace {
                 .flex_col()
                 .size_full()
                 .children(banner)
-                .child(self.editor.clone().into_any_element())
+                .child(self.editor().clone().into_any_element())
                 .into_any_element()
         } else {
             // The native child view is only mounted once a document is ready to edit.
@@ -150,7 +150,7 @@ impl Render for Workspace {
                         .update(cx, |editor, cx| editor.execute_command(mapped, window, cx));
                     // A rejected command used to fail silently: the menu click did
                     // nothing and the user had no way to know why.
-                    let error = this.editor.read(cx).last_error().map(ToString::to_string);
+                    let error = this.editor().read(cx).last_error().map(ToString::to_string);
                     if let Some(error) = error {
                         this.message(error, cx);
                     }
