@@ -894,7 +894,7 @@ G004 的 B 类 7 项全部有结论（B1、B5、B6、B7、B8、B13 完整通过�
 | B5 | 240×160、763 B 棋盘图 → `docs/assets/image-8E4N27.png`，引用 `./assets/image-8E4N27.png`，文档内可见预览 | `g004-b5-image-pasted.png`（23:42） |
 | B6 | Create Folder：建出目录并写入图片；Cancel：`assets` 未创建、md5 `28e83229…` 前后一致 | `g004-b6-create-image-folder.png`、`g004-b6-create-folder-clicked.png`（23:42）、`g004-b6-cancel-stayed.png`（23:43） |
 | B7 | `./pics` → `docs/pics/image-jidn6J.png`（引用同路径）；`${filename}` → `docs/note/image-IcdA14.png`（引用 `./note/…`）；步1 产物另存 `docs/step1/` | `g004-b7-step1-pics.png`（23:43）、`g004-b7-step2-filename.png`（23:44） |
-| B8 | Cancel：仍停 `t.md •`、md5 `f00b9d8e…` 未变；Save：md5 → `94bb74be…`、窗口切 `u.md`；Discard：md5 未变、窗口切 `u.md` | `g004-b8-cancel-stayed.png`、`g004-b8-save-wrote.png`、`g004-b8-discard-changes.png`（23:46） |
+| B8 | Cancel：仍停 `t.md •`、md5 `f00b9d8e…` 未变；Save：md5 → `94bb74be…`、窗口切 `u.md`；Discard：md5 未变、窗口切 `u.md`。**在含热退出与标记保护两处修复的包（`1e121609`）上重验于 00:02**，因为热退出改的 `file_action_from_snapshot` 正是这条路径 | `g004-b8-cancel-stayed.png`、`g004-b8-save-wrote.png`、`g004-b8-discard-changes.png`（00:02） |
 | B12 | 600 段打开渲染正常；连打记录取得（`abcdefghij` 确认落盘） | `g004-b12-long-document-opens.png`（23:44） |
 | B13 | 状态栏 `Open failed: Permission denied (os error 13)` | `g004-b13-open-failed.png`（23:40） |
 
