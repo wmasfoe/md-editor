@@ -103,8 +103,18 @@ fn is_refused_scheme(scheme: &str) -> bool {
 /// One ATX heading and its anchor candidates.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Heading {
-    /// Byte offset of the heading line's start.
+    /// Byte offset of the heading line's start (the `#`).
     pub offset: usize,
+    /// Byte offset of the heading *text*, i.e. just past `#` and its space.
+    ///
+    /// This is the offset a fragment jump places the caret at. The line start is
+    /// the wrong target: in the rendered view, the block-start offset resolves to
+    /// the caret row of the empty line *before* the heading, so following a link
+    /// left the caret one line above the text while the source view — which draws
+    /// the marker as a character — looked correct. Measured on a real click into
+    /// `# 123`: rendered view put the caret on the blank line above, source view
+    /// put it on the heading.
+    pub caret_offset: usize,
     /// Visible text with inline syntax removed.
     pub text: String,
     /// GitHub-compatible slug.
@@ -156,6 +166,7 @@ fn collect_headings(blocks: &[SourceBlock], source: &str, out: &mut Vec<Heading>
             let text = visible_text(raw);
             out.push(Heading {
                 offset: block.range.start,
+                caret_offset: block.content_range.start,
                 slug: heading_slug(&text),
                 text,
             });
@@ -293,7 +304,7 @@ pub fn resolve_anchor(source: &str, fragment: &str) -> Option<usize> {
 
     // 1. Exact slug.
     if let Some(heading) = headings.iter().find(|heading| heading.slug == wanted) {
-        return Some(heading.offset);
+        return Some(heading.caret_offset);
     }
 
     // 2. Exact match against a de-duplicated slug (`title-1`, `title-2`). A
@@ -306,7 +317,7 @@ pub fn resolve_anchor(source: &str, fragment: &str) -> Option<usize> {
                 .strip_prefix(&format!("{wanted}-"))
                 .is_some_and(|suffix| suffix.chars().all(|ch| ch.is_ascii_digit()))
     }) {
-        return Some(heading.offset);
+        return Some(heading.caret_offset);
     }
 
     // 3. Loose key, whole document, first hit.
@@ -317,7 +328,7 @@ pub fn resolve_anchor(source: &str, fragment: &str) -> Option<usize> {
     headings
         .iter()
         .find(|heading| loose_key(&heading.slug) == wanted_key)
-        .map(|heading| heading.offset)
+        .map(|heading| heading.caret_offset)
 }
 
 /// Normalises a fragment for comparison.
@@ -380,7 +391,9 @@ mod tests {
 
     #[test]
     fn a_fragment_resolves_to_its_heading() {
-        assert_eq!(resolve_anchor(DOC, "target"), Some(0));
+        // The heading is `# target`, so the caret goes just past `# ` (offset 2),
+        // not to the line start — see `Heading::caret_offset`.
+        assert_eq!(resolve_anchor(DOC, "target"), Some(2));
     }
 
     #[test]
@@ -416,10 +429,37 @@ mod tests {
         );
     }
 
+    /// A fragment jump must land inside the heading text, not on the marker.
+    ///
+    /// Reported from a real click: in the rendered view the caret appeared on the
+    /// empty line *above* the heading, while the source view looked right. The
+    /// resolved offset was the heading's line start (the `#`), and the rendered
+    /// projection maps that block-start offset to the preceding blank caret row. The
+    /// offset is now the heading's content start, which is inside the text in both
+    /// views.
+    #[test]
+    fn a_fragment_jump_lands_inside_the_heading_text() {
+        let source = "# A\n\n# 123\n\n正文。\n";
+        let offset = resolve_anchor(source, "123").expect("the heading resolves");
+        // In `# A` + blank + `# 123...` the second marker is at byte 5, so its
+        // content starts at 7.
+        assert_eq!(offset, 7, "just past `# ` of the second heading");
+        assert_eq!(
+            &source[offset..offset + 3],
+            "123",
+            "the caret sits on the text"
+        );
+        // The marker sits immediately before the caret: `#`, a space, then the text.
+        // An earlier version of this assertion asked for the prefix *not* to end in
+        // `#`, which is wrong by construction here.
+        assert_eq!(&source[offset - 2..offset], "# ");
+        assert_eq!(source.as_bytes()[offset - 2], b'#');
+    }
+
     #[test]
     fn a_malformed_percent_sequence_is_compared_literally() {
         // `#100%` is legitimate text, not a broken escape.
-        assert_eq!(resolve_anchor("# 100%\n", "100%"), Some(0));
+        assert_eq!(resolve_anchor("# 100%\n", "100%"), Some(2));
     }
 
     #[test]
@@ -456,7 +496,7 @@ mod tests {
 
     #[test]
     fn classify_routes_each_kind_of_destination() {
-        assert_eq!(classify(DOC, "#target"), LinkTarget::Anchor { offset: 0 });
+        assert_eq!(classify(DOC, "#target"), LinkTarget::Anchor { offset: 2 });
         assert_eq!(classify(DOC, "#"), LinkTarget::DocumentTop);
         assert_eq!(
             classify(DOC, "https://example.com"),
