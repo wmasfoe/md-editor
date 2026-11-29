@@ -8,6 +8,7 @@
 //! and `chrome` the title bar, sidebar, status bar and modals.
 
 mod ai;
+mod autosave;
 mod chrome;
 mod documents;
 mod files;
@@ -80,6 +81,8 @@ enum SidebarTab {
 pub(crate) struct Workspace {
     /// Every open document, in strip order, with the editor showing it.
     tabs: TabSet<Tab>,
+    /// Bumped on every edit, so a superseded autosave timer does nothing.
+    autosave_generation: u64,
     has_active_document: bool,
     document_generation: u64,
     welcome_focus: FocusHandle,
@@ -192,6 +195,8 @@ fn follow_editor(
             None => {}
         }
         this.editor_error_shown = has_error;
+        // Every edit re-arms the autosave timer; only the newest one writes.
+        this.schedule_autosave(window, cx);
         cx.notify();
     });
     let image_paste_subscription =
@@ -274,6 +279,7 @@ impl Workspace {
         });
         let view = Self {
             tabs: TabSet::new(Tab::new(Arc::default(), editor)),
+            autosave_generation: 0,
             has_active_document: false,
             document_generation: 0,
             welcome_focus: cx.focus_handle(),

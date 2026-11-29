@@ -552,3 +552,40 @@ impl Workspace {
         cx.notify();
     }
 }
+
+impl Workspace {
+    /// Writes the document back once the typing stops, when autosave is on.
+    ///
+    /// The timer is armed on every edit and identified by a generation counter:
+    /// only the newest one writes, so a long typing run produces one save after
+    /// the user pauses rather than one per keystroke.
+    pub(super) fn schedule_autosave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let enabled = crate::settings::current(cx).read(cx).editor.auto_save;
+        let due = super::autosave::is_due(
+            enabled,
+            self.document().path.is_some(),
+            self.dirty(cx),
+            self.editor().read(cx).composing(),
+        );
+        if !due {
+            return;
+        }
+        self.autosave_generation = self.autosave_generation.wrapping_add(1);
+        let generation = self.autosave_generation;
+        cx.spawn_in(window, async move |workspace, cx| {
+            cx.background_executor()
+                .timer(super::autosave::IDLE_DELAY)
+                .await;
+            let _ = workspace.update_in(cx, |this, window, cx| {
+                // A newer edit, or a manual save in flight, supersedes this one.
+                if this.autosave_generation != generation || this.file_busy {
+                    return;
+                }
+                if let Some(path) = this.document().path.clone() {
+                    this.write_document(path, None, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+}
