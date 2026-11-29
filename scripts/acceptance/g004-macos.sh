@@ -91,6 +91,34 @@ wait_for_ingress() {
   return 1
 }
 
+# Counts lines containing `$1` in the ingress log, without the `grep -c` trap of
+# printing `0` and exiting 1 on an empty file.
+ingress_count() {
+  awk -v pat="$1" 'index($0, pat) { n++ } END { printf "%d\n", n + 0 }' "${INGRESS:-/dev/null}" 2>/dev/null
+}
+
+# Waits until every delivery recorded so far has been consumed.
+#
+# Delivery while a request is still queued is a re-open of the same path, and the
+# queue deliberately drops those as repeats of the in-flight item (see
+# `system_open`'s identity note). A script that fires the next delivery before the
+# previous one is handled therefore looks like a delivery failure: A5 re-opens the
+# file A4 just delivered, got dropped as a repeat, and left both A5 and A9 waiting
+# on a queue that never drained. Real usage does not re-open a file within
+# milliseconds, so waiting here is the honest model.
+wait_for_queue_drain() {
+  local tries=0
+  while [ "$tries" -lt 40 ]; do
+    local delivered consumed
+    delivered="$(ingress_count '"event":"delivered"')"
+    consumed="$(ingress_count '"event":"consumed"')"
+    [ "${delivered:-0}" -le "${consumed:-0}" ] && return 0
+    sleep 0.25
+    tries=$((tries + 1))
+  done
+  return 1
+}
+
 # A manifest, not just the directory's mtime. A directory mtime changes when an
 # entry is added or removed, so a directory-only check cannot see the failure A0
 # exists to prevent: the app falling back to the real root and rewriting an
@@ -181,6 +209,7 @@ else
 fi
 
 # --- A5: awkward path ------------------------------------------------------
+wait_for_queue_drain || bad "A5 queue did not drain before the next delivery"
 mark_ingress
 launch "$DOCS/含 空格#井号 中文.md" >/dev/null 2>&1
 if wait_for_ingress 1; then
@@ -238,6 +267,7 @@ minimised() {
 window_title() {
   osascript -e 'tell application "System Events" to tell process "Inkpoint GPUI Preview" to get name of every window' 2>/dev/null | tr -d '\n'
 }
+wait_for_queue_drain || bad "A9 queue did not drain before the minimise check"
 mark_ingress
 launch "$DOCS/plain.md" >/dev/null 2>&1
 sleep 4
