@@ -886,17 +886,17 @@ G004 的 B 类 7 项全部有结论（B1、B5、B6、B7、B8、B13 完整通过�
 
 **每项证据对应哪个候选包，必须分开看**，因为生产代码改过多次：
 
-七项**全部在同一个候选包上重新跑过**（包内二进制 `a3f51103`，含热退出修复；证据时间 23:40–23:46）：
+七项**全部落在同一个构建上**：包内二进制 `1e121609`（含热退出与标记保护两处修复），证据时间 00:02–00:08。
 
-| 项 | 观测值 | 证据（均为本次重拍） |
+| 项 | 观测值 | 证据 |
 |---|---|---|
-| B1 | 拼音组字 `ni hao` 贴光标；下移 8 次后停在第 3 行，候选窗随之 | `g004-b1-pinyin-candidate.png`、`g004-b1-candidate-follows-caret.png`（23:41） |
-| B5 | 240×160、763 B 棋盘图 → `docs/assets/image-8E4N27.png`，引用 `./assets/image-8E4N27.png`，文档内可见预览 | `g004-b5-image-pasted.png`（23:42） |
-| B6 | Create Folder：建出目录并写入图片；Cancel：`assets` 未创建、md5 `28e83229…` 前后一致 | `g004-b6-create-image-folder.png`、`g004-b6-create-folder-clicked.png`（23:42）、`g004-b6-cancel-stayed.png`（23:43） |
-| B7 | `./pics` → `docs/pics/image-jidn6J.png`（引用同路径）；`${filename}` → `docs/note/image-IcdA14.png`（引用 `./note/…`）；步1 产物另存 `docs/step1/` | `g004-b7-step1-pics.png`（23:43）、`g004-b7-step2-filename.png`（23:44） |
-| B8 | Cancel：仍停 `t.md •`、md5 `f00b9d8e…` 未变；Save：md5 → `94bb74be…`、窗口切 `u.md`；Discard：md5 未变、窗口切 `u.md`。**在含热退出与标记保护两处修复的包（`1e121609`）上重验于 00:02**，因为热退出改的 `file_action_from_snapshot` 正是这条路径 | `g004-b8-cancel-stayed.png`、`g004-b8-save-wrote.png`、`g004-b8-discard-changes.png`（00:02） |
-| B12 | 600 段打开渲染正常；连打记录取得（`abcdefghij` 确认落盘） | `g004-b12-long-document-opens.png`（23:44） |
-| B13 | 状态栏 `Open failed: Permission denied (os error 13)` | `g004-b13-open-failed.png`（23:40） |
+| B1 | 拼音组字 `ni hao` 贴光标；下移 8 次后停在第 3 行，候选窗随之 | `g004-b1-pinyin-candidate.png`、`g004-b1-candidate-follows-caret.png`（00:04） |
+| B5 | 240×160、763 B 棋盘图 → `docs/assets/image-zDQIuf.png`，引用 `./assets/image-zDQIuf.png`，文档内可见预览 | `g004-b5-image-pasted.png`（00:06） |
+| B6 | Create Folder：建出目录并写入图片；Cancel：`assets` 未创建、md5 `28e83229…` 前后一致 | `g004-b6-create-image-folder.png`、`g004-b6-create-folder-clicked.png`、`g004-b6-cancel-stayed.png`（00:06） |
+| B7 | `./pics` → `docs/pics/image-sVhGkz.png`（引用同路径）；`${filename}` → `docs/note/image-DjvvlD.png`（引用 `./note/…`）；步1 产物另存 `docs/step1/` | `g004-b7-step1-pics.png`、`g004-b7-step2-filename.png`（00:07） |
+| B8 | Cancel：仍停 `t.md •`、md5 `f00b9d8e…` 未变；Save：md5 → `94bb74be…`、窗口切 `u.md`；Discard：md5 未变、窗口切 `u.md`。热退出改动触及这条路径，故在本构建上重验 | `g004-b8-cancel-stayed.png`、`g004-b8-save-wrote.png`、`g004-b8-discard-changes.png`（00:02） |
+| B12 | 600 段打开渲染正常；连打记录取得（`abcdefghij` 确认落盘） | `g004-b12-long-document-opens.png`（00:08） |
+| B13 | 状态栏 `Open failed: Permission denied (os error 13)` | `g004-b13-open-failed.png`（00:04） |
 
 **证据强度的诚实说明（逐项说清，不粉饰）**：
 - B5 与 **B7 现在都用 240×160、763 字节的棋盘图**，文档内可见完整预览，因此「预览」这一半有了真实视觉证据（B7 两步各有截图，第 1 步的文档与图片另存 `docs/step1/`）。
