@@ -628,6 +628,26 @@ EOF
 若想避开它，方案 D（fork gpui-base 放开 span 可写）是等价代价的另一条路；两者都需要专门的一个
 预算窗口，不适合在收尾阶段快改。
 
+**试过一次，被测试挡住了，失败方式值得记下来。** 我实现了上面那条替代路线的「朴素版」：把
+editor-core `blocks()` 的 `range` 直接按下标传给 `with_leaf_keys`，并把 `own_range.as_ref().or(fallback)`
+翻成 `fallback.or(own_range)`。编译通过，但**三个光标测试立刻变红**：
+
+| 失败测试 | 断言差异 |
+|---|---|
+| `blank_lines_between_structured_blocks_keep_distinct_caret_rows` | 实得 `77..77`，期望 `48..48` |
+| `active_format_reflows_without_moving_the_source_caret` | 同类偏移错误 |
+| `native_layout_reveals_offscreen_caret_and_keeps_idle_scroll_position` | 同类偏移错误 |
+
+**根因是下标对齐不成立**：`parsed`（渲染树 `Vec<BlockNode>`）与 editor-core 的 `blocks()` **不是一一对应**。
+表格在源里是 `Table` + 若干 `TableRow` + `TableCell` 多个块，渲染树里只合成一个 `Table`；所以按
+`enumerate()` 的下标去取文档范围，从第一张表之后就开始错位——这也解释了为什么错误是「整体偏移」而不是
+「某处 None」。
+
+所以那一步真正要解的是**渲染块 ↔ 源块的包含关系映射**（按 `range` 包含/重叠匹配，而不是下标），
+这恰恰是方案 B 里最需要仔细写、也最容易被误当成机械工作的一块。
+
+已回退该尝试，工作树干净、**389 tests passed**，没有留下半成品代码。
+
 **停止条件**：缓存命中率低于 50% 时本方案收益不足，改走「只解析视口」而不是继续调命中率。
 
 ### 已解决：渲染侧解析器与 editor-core 是同一个实现
