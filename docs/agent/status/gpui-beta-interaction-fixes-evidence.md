@@ -147,7 +147,7 @@ cargo test --release --locked -p inkpoint-editor-gpui --lib \
 | IMAGE-02/03 | `${filename}`/`./`/`../`/绝对目录、正斜杠引用、符号链接逃逸拒绝、缺目录先确认（取消无副作用） | `apps/desktop/src/image_assets.rs` |
 | AI-01 | 切模式后旧建议仍可接受。新增 mode generation，suggestion 与 paste target 均携带 | `editor-core/src/session.rs` |
 | DRAFT-01..04 | 恢复改为一步可撤销；pending draft 与 hot-exit session 拆成两个持久 owner；原文件消失的具名草稿可恢复；未命名中文草稿 caret 往返 | `apps/desktop/src/session.rs` |
-| OPEN-01..04 | 单次回调只取第一个路径、队列项无身份。改为全部 URL 入队 + delivery/index 身份去重 + FIFO + ingress 日志；忙时等待而非静默消费丢弃 | `apps/desktop/src/system_open.rs` |
+| OPEN-01..04 | 单次回调只取第一个路径、队列项无身份。改为全部 URL 入队 + **内容派生的 identity**（`路径:批内序号`）+ 在途重复按 identity 丢弃 + FIFO + ingress 日志；忙时等待而非静默消费丢弃。identity 早期嵌了每次回调自增的 delivery 号，导致去重永不命中；时间窗方案经实测会丢弃合法重开（A5 失败）已否决，去重范围限定为「仍在队列中的重复」，并写明超出该范围不可区分 | `apps/desktop/src/system_open.rs` |
 
 ## 判别力证据（在基线 `beta@2e5f5d47` 上实跑）
 
@@ -300,16 +300,31 @@ cargo test --release --locked -p inkpoint-editor-gpui --lib \
 
 | 项 | 值 |
 |---|---|
-| 候选包 | `0.23.4-beta.sha20632c90` |
-| 打包前构建产物哈希 | `164d8460…`（旧记录 `21a2d8b4…` 已作废） |
-| 包内二进制哈希 | `8ea24ea5…`（旧包 `6957a709…`） |
-| A 类 | **11/11 × 2**，日志 `run-sha20632c90-1.txt` / `-2.txt` |
+| 候选包 | `0.23.4-beta.sha9c44db2f`（HEAD `9c44db2f`） |
+| 打包前构建产物哈希 | `335d01e4…`（更早的 `164d8460…`、`21a2d8b4…` 均已作废） |
+| 包内二进制哈希 | `5a5d3ff9…`（更早的 `8ea24ea5…`、`6957a709…`） |
+| A 类 | **11/11 × 2**，日志 `run-sha9c44db2f-1.txt` / `-2.txt`；A4（单次投递两个 URL）与 A5（含空格/`#`/CJK 的路径）均通过 |
 | B8（受 `system_open` 改动影响） | 在最终构建上重跑通过：对话框按钮 `Save / Discard Changes / Cancel`，点 Discard 后 `t.md` md5 仍为 `14e08bef…`、磁盘内容未变、窗口切到 `u.md` |
 | 性能（最终 HEAD） | 1k p50 29.73 / **p95 30.66**（阻断线 50 通过，追踪 33 达成）；2k p50 66.30 / **p95 67.60**（阻断线 100 通过，追踪 45 差 22.60） |
 
 `system_open` 的时间窗去重被**实测否决**：750 ms 窗口会把「用户重开同一文件」当成重复唤醒丢弃，
 A5 因此失败（A3/A4 只是碰巧只检查投递记录）。已撤回，改为不去重并把原因与后果写在模块注释里 ——
 宁可留一条有记录的局限，也不把窗口调到「刚好让测试变绿」。
+
+## OPEN-02（重复唤醒去重）的实现与取舍（2026-11-29）
+
+审计指出最初的处理是**删掉需求**而不是实现它，这条成立。根因不在去重逻辑，而在 identity：
+它嵌了每次 `on_open_urls` 回调自增的 delivery 号，于是重发的回调永远得到新 identity，
+无论 `consumed` 集合还是队列内检查都不可能命中。**测试当年靠手工重建 identity 制造重复，所以一直绿。**
+
+改法是让 identity 内容派生（`路径:批内序号`），重发的回调因此复现同一个 identity，重复在入队时被丢弃。
+
+**去重覆盖范围如实限定**：只覆盖「原件仍在队列中」的重复。原件交给工作区之后，同一 URL 列表与
+「用户主动重开」在数据上不可区分 —— 验收步骤 A3、A5 正是后者，必须继续工作 —— 因此其后的重复按新请求处理。
+时间窗方案先实现过并被实测否决：750 ms 会把合法重开丢掉，A5 失败（A3/A4 只因只检查投递记录而未暴露）。
+`consumed` 集合已删除：配合「排空即清空」它不会比队列内检查多覆盖任何情况。
+
+实测：新候选包 `sha9c44db2f` 上 A 类 **11/11 两次**，A4、A5 均通过。
 
 ## 性能门槛的定义变更（2026-11-29，需求方确认）
 
