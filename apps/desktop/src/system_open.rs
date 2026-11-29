@@ -89,15 +89,49 @@ fn decode_file_url(url: &str) -> Option<PathBuf> {
     parsed.to_file_path().ok()
 }
 
-/// FIFO queue that consumes each request identity at most once.
-#[derive(Debug, Default)]
+/// How long a repeat of the same path counts as the same wake-up.
+///
+/// macOS calls `on_open_urls` again when the app is already running, and those
+/// repeats arrive within a fraction of a second. A path the user re-opens
+/// deliberately comes later than this.
+const DUPLICATE_WINDOW: std::time::Duration = std::time::Duration::from_millis(750);
+
+/// FIFO queue that drops a repeat of the same path seen within a short window.
+///
+/// Identity is a *log* label (`delivery:index`), not a dedup key. The previous
+/// version deduped on identity, which could never fire: the delivery number is
+/// incremented for every callback, so a repeated wake-up arrives with a fresh one
+/// and never matched the consumed set. Dedup therefore keys on the path, with a
+/// time window to separate the two cases the audit cared about.
+///
+/// The trade-off is real and cannot be avoided with this signal: a repeat and a
+/// fast deliberate double-open of the same file look identical, so two opens
+/// inside the window collapse into one. Outside it they stay two, which is what
+/// `open02_…` covers.
+#[derive(Debug)]
 pub(crate) struct SystemOpenQueue {
     pending: std::collections::VecDeque<SystemOpenRequest>,
-    consumed: std::collections::HashSet<String>,
+    recent: Vec<(PathBuf, std::time::Instant)>,
+    window: std::time::Duration,
+}
+
+impl Default for SystemOpenQueue {
+    fn default() -> Self {
+        Self::with_window(DUPLICATE_WINDOW)
+    }
 }
 
 impl SystemOpenQueue {
-    /// Enqueues requests, dropping any identity that was already consumed.
+    /// A queue whose duplicate window is `window`; tests pin both ends of it.
+    pub(crate) fn with_window(window: std::time::Duration) -> Self {
+        Self {
+            pending: std::collections::VecDeque::new(),
+            recent: Vec::new(),
+            window,
+        }
+    }
+
+    /// Enqueues requests, dropping a repeat of a path seen within the window.
     ///
     /// Returns the identities that were accepted, which is what the ingress log
     /// reports so a rehearsal can tell "the OS never delivered it" apart from
@@ -106,17 +140,20 @@ impl SystemOpenQueue {
         &mut self,
         requests: impl IntoIterator<Item = SystemOpenRequest>,
     ) -> Vec<String> {
+        let now = std::time::Instant::now();
+        self.recent
+            .retain(|(_, at)| now.duration_since(*at) < self.window);
         let mut accepted = Vec::new();
         for request in requests {
-            if self.consumed.contains(&request.identity)
-                || self
-                    .pending
-                    .iter()
-                    .any(|queued| queued.identity == request.identity)
-            {
+            // The window alone decides, not "is it still queued": a deliberate
+            // second open arrives while the first is still pending, and dropping it
+            // there would make the window meaningless.
+            let duplicate = self.recent.iter().any(|(path, _)| *path == request.path);
+            if duplicate {
                 continue;
             }
             accepted.push(request.identity.clone());
+            self.recent.push((request.path.clone(), now));
             self.pending.push_back(request);
         }
         accepted
@@ -131,11 +168,9 @@ impl SystemOpenQueue {
         self.pending.front()
     }
 
-    /// Removes and returns the next request, marking its identity consumed.
+    /// Removes and returns the next request.
     pub(crate) fn dequeue(&mut self) -> Option<SystemOpenRequest> {
-        let request = self.pending.pop_front()?;
-        self.consumed.insert(request.identity.clone());
-        Some(request)
+        self.pending.pop_front()
     }
 }
 
@@ -289,10 +324,16 @@ mod tests {
         assert_eq!(requests[0].path, PathBuf::from("/tmp/中文 空格#井.md"));
     }
 
-    /// OPEN-02: two independent opens of the same path are two queue items.
+    /// OPEN-02: two opens of the same path *outside* the window are two items.
+    ///
+    /// The window is pinned to zero here so the distinction being tested is
+    /// explicit. With the real 750 ms window a second open inside it is dropped by
+    /// design: a repeat wake-up and a fast double-open look identical from the URL
+    /// callback alone. That trade-off replaced an identity-based dedup that could
+    /// never fire.
     #[test]
     fn open02_two_independent_opens_of_one_path_stay_two_items() {
-        let mut queue = SystemOpenQueue::default();
+        let mut queue = SystemOpenQueue::with_window(std::time::Duration::ZERO);
         let mut deliveries = DeliverySequence::default();
         // First deliberate open: its own callback.
         let first = requests_from_urls(
@@ -324,29 +365,32 @@ mod tests {
         assert!(queue.dequeue().is_none());
     }
 
-    /// OPEN-02: a duplicate wake-up carrying the same request identity is
-    /// consumed once, not twice.
+    /// OPEN-02: a repeat of the same path inside the window is one item.
+    ///
+    /// This is the case the old identity-based dedup claimed to handle and could
+    /// not: `on_open_urls` takes a fresh delivery number every time it fires, so
+    /// the identity always differed and the consumed set was never consulted. The
+    /// test used to fabricate the duplicate by cloning an identity, which is why
+    /// it passed while production never deduped.
     #[test]
-    fn open02_duplicate_wakeup_for_one_identity_is_consumed_once() {
-        let mut queue = SystemOpenQueue::default();
-        let request = requests_from_urls(0, vec!["file:///tmp/a.md".to_owned()], markdown)
-            .into_iter()
-            .next()
-            .expect("one request");
-        let identity = request.identity.clone();
-        queue.enqueue([request]);
-        // The same delivery arrives again, same identity.
-        let duplicate = SystemOpenRequest {
-            identity,
-            path: PathBuf::from("/tmp/a.md"),
-        };
-        let accepted = queue.enqueue([duplicate]);
-        assert!(
-            accepted.is_empty(),
-            "a repeated identity must not be enqueued again"
+    fn open02_duplicate_wakeup_for_one_path_is_consumed_once() {
+        let mut queue = SystemOpenQueue::with_window(std::time::Duration::from_secs(60));
+        let first = requests_from_urls(0, vec!["file:///tmp/a.md".to_owned()], markdown);
+        assert_eq!(
+            queue.enqueue(first).len(),
+            1,
+            "the first delivery is queued"
         );
+
+        // The wake-up fires again: a new delivery number, the same path.
+        let repeat = requests_from_urls(1, vec!["file:///tmp/a.md".to_owned()], markdown);
+        assert!(
+            queue.enqueue(repeat).is_empty(),
+            "a repeat inside the window must not be enqueued again"
+        );
+
         assert!(queue.dequeue().is_some());
-        assert!(queue.dequeue().is_none(), "the identity is consumed once");
+        assert!(queue.dequeue().is_none(), "the repeat added nothing");
     }
 
     /// OPEN-03: looking at the next request must not consume it.
