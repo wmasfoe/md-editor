@@ -17,3 +17,11 @@ gpui-kit = "=0.10.0"
 inkpoint-editor-core = { path = "packages/editor-core" }
 inkpoint-editor-gpui = { path = "packages/editor-gpui" }
 inkpoint-editor-typeset = { path = "packages/editor-typeset" }
+
+# One function in the macOS backend: `activate()` ordered a minimised window front
+# without deminiaturising it, so opening a file from Finder while the app was in the
+# Dock activated the app with no visible window. Upstream has no restore API exposed,
+# so the three-line fix lives in a vendored copy. Re-check it when the gpui version
+# changes: the whole difference from upstream is that `deminiaturize` call.
+[patch.crates-io]
+gpui-pre-macos = { path = "vendor/gpui-pre-macos" }

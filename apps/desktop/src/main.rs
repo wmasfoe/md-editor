@@ -270,6 +270,12 @@ fn main() {
                         workspace.update(cx, |workspace, cx| {
                             workspace.open_path(request.path, window, cx)
                         });
+                        // Bring the window itself forward, not just the app: a window
+                        // left in the Dock stays there, so the user sees the app
+                        // activate with no document. `activate_window` reaches the
+                        // platform backend, which deminiaturises first (see the
+                        // vendored `gpui-pre-macos` patch).
+                        window.activate_window();
                     });
                     // The open just started may itself be busy; the next iteration
                     // waits for it rather than dropping the following item.

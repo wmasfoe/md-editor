@@ -345,20 +345,28 @@ brief 第 4 检查点要求验证「Finder 打开与置前」，规格还要求�
 **根因在依赖**：`gpui-pre-macos-0.3.12/src/window.rs:1812-1831` 的 `activate()` 只调用
 `makeKeyAndOrderFront`，**没有 `deminiaturize`**；macOS 上对已最小化的窗口调用前者不会还原。
 
-**现已固化为验收脚本的 A9（阻塞项）**：脚本先最小化窗口，再从外部投递另一文件，断言
-`AXMinimized == false` 且窗口标题已切换。实测结果如实为 **A 类 11/12**：
+**已固化为验收脚本的 A9（阻塞项）并已修复**：脚本先最小化窗口，再从外部投递另一文件，断言
+`AXMinimized == false` 且窗口标题已切换。修复前如实为 11/12：
 
 ```
 FAIL  A9 minimised window not restored on Finder open:
       AXMinimized=true title=含 空格#井号 中文.md — Inkpoint
 ```
 
-日志 `evidence/g004-a-runs/run-sha<HEAD>-a9-blocks-1.txt`。标题说明文档切换是对的，失败点只在窗口恢复。
-A9 故意设成阻塞而不是仅报告：这个缺口此前正是因为「没有任何窗口状态断言」而被漏了几轮。
+**修复需要两件事同时成立，缺一不可**（这也是我第一版补丁无效的原因）：
 
-**为什么没修**：应用侧拿不到原生窗口——gpui 只暴露 `native_window_state() -> Vec<u8>`，不给 NSWindow
-指针，本仓库也没有 objc2 依赖；因此只能改依赖（打补丁）。需求方此前为性能明确否决了 fork，
-这个缺陷的修复需要同一类决定，故此处只记录不擅改。
+1. **依赖补丁**：`gpui-pre-macos` 的 `activate()` 在 `makeKeyAndOrderFront` 之前补
+   `if window.isMiniaturized() { window.deminiaturize(None) }`。macOS 上已最小化的窗口仍报
+   `isVisible == true`，只 order front 不会还原。
+2. **打开路径调用它**：`main.rs` 在 `open_path` 之后补 `window.activate_window()`。原先打开文件只调
+   `cx.activate(true)`（应用级激活）+ `open_path`，**从未调用窗口级 activate**，所以只打补丁等于没打。
+
+补丁以 `[patch.crates-io] gpui-pre-macos = { path = "vendor/gpui-pre-macos" }` + vendored 副本形式落地
+（544 KB），与上游的全部差异就是那三行。**升级 gpui 时必须重新核对这处补丁**。
+
+**修复后实测：A 类 12/12，连跑两次**（`run-sha<HEAD>-patched-1/2.txt`），A9 输出
+`PASS A9 minimised window restored and switched on Finder open`。B8 在补丁后构建上复验通过（打开路径
+改动影响它）：Discard 后 `t.md` md5 仍 `14e08bef…`、窗口切 `u.md`。
 
 ## 性能门槛的定义变更（2026-11-29，需求方确认）
 
@@ -705,12 +713,12 @@ G004 的 B 类 7 项全部有结论（B1、B5、B6、B7、B8、B13 完整通过�
 | B7 | `./pics` → `docs/pics/image-DCyhBp.png`，引用 `./pics/image-DCyhBp.png`；`${filename}` → `docs/note/image-oWqey8.png`，引用 `./note/image-oWqey8.png` | `g004-b7-custom-directory.png` |
 | B8 | 三分支；Discard 后 `t.md` md5 仍 `14e08bef…`、磁盘未变、窗口切 `u.md`，ingress identity 为内容派生 `…t.md:0` | `g004-b8-discard-changes.png` |
 | B13 | 状态栏 `Open failed: Permission denied (os error 13)` | `g004-b13-open-failed.png` |
-| B12 | 600 段（86 KB）打开与渲染正常，标题栏 19806 词 | `g004-b12-long-document-opens.png` |
+| B12 | 600 段（86 KB）打开与渲染正常，标题栏 19806 词；**手感由需求方判定为通过**（原话「先算通过」，2026-11-29） | `g004-b12-long-document-opens.png` |
 
 **证据强度的诚实说明（逐项说清，不粉饰）**：
 - B5 已从 4×4 的 72 字节图换成 240×160、763 字节的棋盘图，文档内可见完整预览，因此「预览」这一半有了真实视觉证据；B7 两次仍用 4×4 图（只证落点与引用，不证视觉）。
 - B6 的 Create Folder 与 Cancel 两个分支现均在最终包上验过；B8 的 Cancel/Save 分支截图仍来自更早轮次，最终包只逐条复核了 Discard 这一支。
-- **B12 的手感记录未能取得**：我用注入方式在 600 段文档里连打 10 个字符，保存后文件大小仍 86201、内容不含 `abcdefghij`，说明按键没有进入编辑器（与本次会话反复出现的焦点问题同源）。因此 B12 只有「600 段打开与渲染正常」的截图和延迟数字，**没有连打/滚动/选词的实际操作记录**，不作为已完成项。
+- **B12 的手感**：我无法取得连打/滚动/选词的操作记录（注入按键没有进入编辑器：连打 10 个字符后文件仍 86201 字节、不含 `abcdefghij`）。这一项由需求方判定为通过（原话「先算通过」，2026-11-29），依据是客观部分（600 段打开渲染正常）+ 已量化的延迟（1k 30.7 ms / 2k 67.6 ms）。**这是需求方的接受决定，不是代理测出来的手感。**
 
 ### 自动取证路径：一条可用，一条不可用
 
