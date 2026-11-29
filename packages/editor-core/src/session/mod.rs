@@ -105,10 +105,10 @@ pub struct EditorSession {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct Composition {
-    pub(super) range: Range<usize>,
-    pub(super) text: String,
-    pub(super) selected: Range<usize>,
+struct Composition {
+    range: Range<usize>,
+    text: String,
+    selected: Range<usize>,
 }
 
 impl EditorSession {
@@ -303,7 +303,7 @@ impl EditorSession {
     }
 
     /// Applies `edit` and moves the caret to the edit's own selection.
-    pub(super) fn apply(&mut self, edit: SourceEdit) -> Result<(), SessionError> {
+    fn apply(&mut self, edit: SourceEdit) -> Result<(), SessionError> {
         let selection_after = edit.selection_after.clone();
         self.document = self.document.apply(&edit)?;
         self.selection = Selection::new(

@@ -274,7 +274,7 @@ impl TypesetView {
         self.focus.focus(window, cx);
     }
 
-    pub(super) fn reparse(&mut self) {
+    fn reparse(&mut self) {
         // Every successful edit ends with a re-parse, so this is the one place
         // that can clear a stale rejection.
         self.last_error = None;
@@ -297,7 +297,7 @@ impl TypesetView {
     /// A rejected edit is recorded rather than dropped: typing into a read-only
     /// document or past a boundary would otherwise do nothing with no
     /// explanation, which reads as a broken key.
-    pub(super) fn apply(&mut self, edit: Result<(), SessionError>, cx: &mut Context<Self>) {
+    fn apply(&mut self, edit: Result<(), SessionError>, cx: &mut Context<Self>) {
         self.goal_x = None;
         match edit {
             Ok(()) => {
@@ -313,7 +313,7 @@ impl TypesetView {
         }
     }
 
-    pub(super) fn block_index_for_offset(&self, offset: usize) -> Option<usize> {
+    fn block_index_for_offset(&self, offset: usize) -> Option<usize> {
         let ranges = self.document.block_ranges();
         ranges
             .iter()

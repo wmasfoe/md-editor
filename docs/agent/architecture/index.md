@@ -6,6 +6,7 @@
 
 - [GPUI Beta 架构](./gpui_beta_architecture.md)：原生桌面画布、输入/排版分工、源码映射和本地开发命令。
 - [GPUI 原生编辑器 ADR](./adr_gpui_native_editor.md)：从 WebView 桌面编辑器迁移至 GPUI 的决策背景。
+- [整洁架构清理记录](./clean_architecture_cleanup.md)：2025-12 的分层与模块拆分结果、审计证据和后续技术债。
 - [能力边界设计原则](./capability_boundary_design_principles.md)：稳定能力归属核心领域，宿主负责平台接入。
 - [Rust workspace 结构](./repo_structure_and_naming_conventions.md)：Beta 应用、crate 与测试的目录职责。
 - [macOS 窗口 Chrome 规范](./macos_window_chrome_guidelines.md)：桌面窗口视觉与交互原则。
