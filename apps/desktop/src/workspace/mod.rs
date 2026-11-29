@@ -101,13 +101,91 @@ pub(crate) struct Workspace {
     pub(crate) pending_draft: Option<crate::session::PendingDraftInfo>,
     pub(crate) draft_preview_open: bool,
     pub(crate) metric_kind: DocumentMetricKind,
-    _editor_observer: Subscription,
-    _image_paste_subscription: Subscription,
-    _link_activated_subscription: Subscription,
+    /// Tied to the active document's editor; rebuilt when the tab changes.
+    _editor_wiring: EditorWiring,
     _appearance_observer: Subscription,
     _settings_observer: Subscription,
     _ai_shutdown: Subscription,
     _session_quit: Subscription,
+}
+
+/// The subscriptions that tie the workspace to one editor entity.
+///
+/// A window can show more than one document, each with its own editor, so these
+/// are rebuilt when the active document changes; dropping the old value is what
+/// unsubscribes from the old editor.
+struct EditorWiring {
+    _observer: Subscription,
+    _image_paste: Subscription,
+    _link_activated: Subscription,
+}
+
+/// Binds the workspace's editor-facing behaviour to `editor`.
+///
+/// The workspace follows whichever document is in front: its title, its
+/// rejected-edit message, the suggestion it may still be holding, and the two
+/// events the host has to act on (image paste, link activation).
+fn follow_editor(
+    editor: &Entity<DesktopEditor>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> EditorWiring {
+    let _editor_observer = cx.observe_in(editor, window, |this, _, window, cx| {
+        this.update_title(window, cx);
+        // Drop the suggestion when the document moved on *or* the
+        // presentation changed. The observer fires on editor changes,
+        // which includes the mode switch, so this is where a stale
+        // suggestion disappears from the UI (AI-01).
+        if this.suggestion.as_ref().is_some_and(|suggestion| {
+            let editor = this.editor().read(cx);
+            editor.revision() != suggestion.revision
+                || editor.mode_generation() != suggestion.mode_generation
+        }) {
+            this.suggestion = None;
+        }
+        // A rejected edit — typing into a read-only document, or past a
+        // boundary — used to be silent. Report it once, when it appears,
+        // rather than leaving the user with a key that does nothing.
+        let error = this.editor().read(cx).last_error().map(ToString::to_string);
+        let has_error = error.is_some();
+        match error {
+            Some(error) => {
+                if this.status.as_ref() != error {
+                    this.message(error, cx);
+                }
+            }
+            None if this.editor_error_shown => {
+                // The rejection was resolved by a later successful edit,
+                // so the stale message goes away instead of sitting there.
+                this.message("Ready", cx);
+            }
+            None => {}
+        }
+        this.editor_error_shown = has_error;
+        cx.notify();
+    });
+    let image_paste_subscription =
+        cx.subscribe_in(editor, window, |this, _, event: &ImagePaste, window, cx| {
+            if this.has_active_document {
+                this.paste_image(event.image.clone(), event.target.clone(), window, cx);
+            }
+        });
+    // Following a link is a host decision: the editor classifies the target,
+    // the host opens it. A fragment never reaches here because the editor
+    // resolves those itself.
+    let link_activated_subscription = cx.subscribe_in(
+        editor,
+        window,
+        |this, _, event: &LinkActivated, window, cx| {
+            this.follow_link(event.action.clone(), window, cx);
+        },
+    );
+
+    EditorWiring {
+        _observer: _editor_observer,
+        _image_paste: image_paste_subscription,
+        _link_activated: link_activated_subscription,
+    }
 }
 
 impl Workspace {
@@ -131,59 +209,7 @@ impl Workspace {
         let _settings_observer = cx.observe(&settings_entity, move |this, _, cx| {
             apply_typography(&this.editor, cx);
         });
-        let _editor_observer = cx.observe_in(&editor, window, |this, _, window, cx| {
-            this.update_title(window, cx);
-            // Drop the suggestion when the document moved on *or* the
-            // presentation changed. The observer fires on editor changes,
-            // which includes the mode switch, so this is where a stale
-            // suggestion disappears from the UI (AI-01).
-            if this.suggestion.as_ref().is_some_and(|suggestion| {
-                let editor = this.editor().read(cx);
-                editor.revision() != suggestion.revision
-                    || editor.mode_generation() != suggestion.mode_generation
-            }) {
-                this.suggestion = None;
-            }
-            // A rejected edit — typing into a read-only document, or past a
-            // boundary — used to be silent. Report it once, when it appears,
-            // rather than leaving the user with a key that does nothing.
-            let error = this.editor().read(cx).last_error().map(ToString::to_string);
-            let has_error = error.is_some();
-            match error {
-                Some(error) => {
-                    if this.status.as_ref() != error {
-                        this.message(error, cx);
-                    }
-                }
-                None if this.editor_error_shown => {
-                    // The rejection was resolved by a later successful edit,
-                    // so the stale message goes away instead of sitting there.
-                    this.message("Ready", cx);
-                }
-                None => {}
-            }
-            this.editor_error_shown = has_error;
-            cx.notify();
-        });
-        let image_paste_subscription = cx.subscribe_in(
-            &editor,
-            window,
-            |this, _, event: &ImagePaste, window, cx| {
-                if this.has_active_document {
-                    this.paste_image(event.image.clone(), event.target.clone(), window, cx);
-                }
-            },
-        );
-        // Following a link is a host decision: the editor classifies the target,
-        // the host opens it. A fragment never reaches here because the editor
-        // resolves those itself.
-        let link_activated_subscription = cx.subscribe_in(
-            &editor,
-            window,
-            |this, _, event: &LinkActivated, window, cx| {
-                this.follow_link(event.action.clone(), window, cx);
-            },
-        );
+        let editor_wiring = follow_editor(&editor, window, cx);
         let appearance_observer = window.observe_window_appearance(settings::sync_system_theme);
         let owner = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
@@ -252,9 +278,7 @@ impl Workspace {
             pending_draft: None,
             draft_preview_open: false,
             metric_kind: DocumentMetricKind::Words,
-            _editor_observer,
-            _image_paste_subscription: image_paste_subscription,
-            _link_activated_subscription: link_activated_subscription,
+            _editor_wiring: editor_wiring,
             _appearance_observer: appearance_observer,
             _settings_observer,
             _ai_shutdown: ai_shutdown,
