@@ -11,7 +11,10 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
+use unicode_segmentation::UnicodeSegmentation;
+
+use crate::text::normalize_offset;
+use crate::word::{word_left, word_right};
 
 pub fn previous_grapheme(source: &str, offset: usize) -> usize {
     let offset = normalize_offset(source, offset, false);
@@ -29,84 +32,6 @@ pub fn next_grapheme(source: &str, offset: usize) -> usize {
         .map_or(source.len(), |g| offset + g.len())
 }
 
-fn word_left(source: &str, offset: usize) -> usize {
-    let offset = normalize_offset(source, offset, false);
-    let mut chars: Vec<_> = source[..offset].char_indices().collect();
-    while let Some((_, ch)) = chars.last() {
-        if ch.is_whitespace() && *ch != '\n' {
-            chars.pop();
-        } else {
-            break;
-        }
-    }
-    let class = chars.last().map(|(_, ch)| word_class(*ch));
-    while chars
-        .last()
-        .is_some_and(|(_, ch)| Some(word_class(*ch)) == class)
-    {
-        chars.pop();
-    }
-    chars.last().map_or(0, |(i, ch)| i + ch.len_utf8())
-}
-
-fn word_right(source: &str, offset: usize) -> usize {
-    let offset = normalize_offset(source, offset, true);
-    let mut iter = source[offset..].char_indices().peekable();
-    while let Some((i, ch)) = iter.peek().copied() {
-        if ch.is_whitespace() {
-            iter.next();
-            if ch == '\n' {
-                return offset + i + 1;
-            }
-        } else {
-            break;
-        }
-    }
-    let Some((_, first)) = iter.peek().copied() else {
-        return source.len();
-    };
-    let class = word_class(first);
-    while iter.peek().is_some_and(|(_, ch)| word_class(*ch) == class) {
-        iter.next();
-    }
-    iter.peek().map_or(source.len(), |(i, _)| offset + *i)
-}
-
-fn word_class(ch: char) -> u8 {
-    if ch.is_whitespace() {
-        0
-    } else if ch.is_alphanumeric() || ch == '_' {
-        1
-    } else {
-        2
-    }
-}
-
-/// Move an offset to a safe grapheme boundary. `forward` selects the trailing
-/// boundary when the offset falls inside a cluster.
-pub fn normalize_offset(source: &str, offset: usize, forward: bool) -> usize {
-    let offset = offset.min(source.len());
-    let boundary = if forward {
-        source.ceil_char_boundary(offset)
-    } else {
-        source.floor_char_boundary(offset)
-    };
-    let mut cursor = GraphemeCursor::new(boundary, source.len(), true);
-    if cursor.is_boundary(source, 0) == Ok(true) {
-        return boundary;
-    }
-    // The entire source is available to the cursor, so any contextual lookup
-    // stays in this chunk even for clusters made of several Unicode scalars.
-    if forward {
-        cursor
-            .next_boundary(source, 0)
-            .ok()
-            .flatten()
-            .unwrap_or(source.len())
-    } else {
-        cursor.prev_boundary(source, 0).ok().flatten().unwrap_or(0)
-    }
-}
 /// Escapes `text` so every character in `specials` is taken literally.
 ///
 /// Borrows when nothing needs escaping, so the common case (an ordinary URL)

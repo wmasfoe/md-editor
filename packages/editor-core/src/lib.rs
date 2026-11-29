@@ -9,6 +9,7 @@ pub mod session;
 pub mod table_edit;
 pub mod table_navigation;
 pub mod text;
+pub mod word;
 
 use std::ops::Range;
 
@@ -195,26 +196,6 @@ pub fn is_valid_url(text: &str) -> bool {
     }
     let rest = &trimmed[scheme_end + 3..];
     !rest.is_empty() && rest.contains('.')
-}
-
-#[allow(dead_code)]
-fn word_range_at(source: &str, offset: usize) -> Range<usize> {
-    if source.is_empty() {
-        return 0..0;
-    }
-    let offset = offset.min(source.len());
-    let before = &source[..offset];
-    let after = &source[offset..];
-    let start = before
-        .rfind(|c: char| !c.is_alphanumeric() && c != '_')
-        .map_or(0, |i| {
-            let ch_len = before[i..].chars().next().map_or(1, char::len_utf8);
-            i + ch_len
-        });
-    let end = after
-        .find(|c: char| !c.is_alphanumeric() && c != '_')
-        .map_or(source.len(), |i| offset + i);
-    start..end
 }
 
 impl MarkdownDocument {
