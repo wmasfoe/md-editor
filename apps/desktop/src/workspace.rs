@@ -362,6 +362,16 @@ impl Workspace {
             return;
         }
 
+        // Persist the unsaved edits *before* asking what to do with them.
+        //
+        // The hot-exit session used to be written only from `on_window_should_close`
+        // and `on_app_quit`, and this prompt is reached through the file-action path
+        // without either running — so a dirty document could sit behind the prompt
+        // with nothing on disk. Measured: three quit routes (AppleScript quit, Cmd-Q,
+        // Cmd-W) each showed the prompt and wrote no `session.json`, while
+        // `session::save_to` does write for a dirty path-ful document.
+        self.save_hot_exit_session(cx);
+
         self.file_busy = true;
         let answer = window.prompt(
             PromptLevel::Warning,
@@ -376,7 +386,12 @@ impl Workspace {
                 this.file_busy = false;
                 match answer {
                     Ok(0) => this.save(false, Some(action), window, cx),
-                    Ok(1) => this.run_file_action(action, window, cx),
+                    Ok(1) => {
+                        // Discarded on purpose, so the hot-exit copy must not be
+                        // offered again on the next launch.
+                        let _ = crate::session::HotExitSession::clear();
+                        this.run_file_action(action, window, cx)
+                    }
                     _ => cx.notify(),
                 }
             });
