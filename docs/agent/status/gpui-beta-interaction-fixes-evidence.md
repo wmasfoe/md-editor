@@ -364,9 +364,18 @@ FAIL  A9 minimised window not restored on Finder open:
 补丁以 `[patch.crates-io] gpui-pre-macos = { path = "vendor/gpui-pre-macos" }` + vendored 副本形式落地
 （544 KB），与上游的全部差异就是那三行。**升级 gpui 时必须重新核对这处补丁**。
 
-**修复后实测：A 类 12/12，连跑两次**（`run-sha<HEAD>-patched-1/2.txt`），A9 输出
-`PASS A9 minimised window restored and switched on Finder open`。B8 在补丁后构建上复验通过（打开路径
-改动影响它）：Discard 后 `t.md` md5 仍 `14e08bef…`、窗口切 `u.md`。
+**修复后实测：A 类 12/12，连跑两次**，且是从干净的 HEAD 打的包：
+
+| 项 | 值 |
+|---|---|
+| HEAD | `11aecc9b` |
+| 候选包 | `0.23.4-beta.sha11aecc9b` |
+| 打包前构建产物 | `874b5c6e…` |
+| 包内二进制（ad-hoc 签名后） | `28b56570…` |
+| 日志 | `run-sha11aecc9b-1.txt` / `-2.txt`，各 `passed=12 failed=0` |
+| A9 输出 | `PASS A9 minimised window restored and switched on Finder open` |
+
+B8 在补丁后构建上复验通过（打开路径改动影响它）：Discard 后 `t.md` md5 仍 `14e08bef…`、窗口切 `u.md`。
 
 ## 性能门槛的定义变更（2026-11-29，需求方确认）
 
