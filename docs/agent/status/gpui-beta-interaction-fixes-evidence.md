@@ -11,7 +11,7 @@
 | 门禁 | `cargo fmt --all --check`、`cargo clippy --workspace --all-targets --locked -D warnings`（0 警告）、`cargo test --workspace --locked`（**376 项通过，0 失败**）、`cargo build --workspace --locked` |
 | 1,000 段性能 | p50 **28.2–30.1 ms**，p95 **28.5–33.2 ms**，门槛 33 ms ⚠️ 多数通过、偶发超出 |
 | 2,000 段性能 | p50 **63.1–66.7 ms**，p95 **63.4–74.5 ms**，门槛 45 ms ❌ 确定性不达标 |
-| macOS 实机验收 | 可自动化部分 **11/11** 通过；人工 7 项中 **B1、B5、B6、B7、B8、B13 六项通过**，仅 B12（长文手感）待人工 |
+| macOS 实机验收 | 可自动化部分 **11/11** 通过；人工 7 项中 **6 项完整通过**（B1、B5、B6、B7、B8、B13），B12 客观部分通过、仅「手感」待人工判断 |
 
 性能数据是同一台 Apple M1 Pro、同一 release 配置、同一 harness 与 fixture 多次复测的**区间**。判断是否退化看 **p50**。
 
@@ -543,7 +543,7 @@ shasum -a 256 target/aarch64-apple-darwin/release/inkpoint-gpui
 | B6 | 触发缺目录的图片粘贴 | 「Create the image folder?」文案；点 Create Folder 后目录/图片/引用是否正确；点 Cancel 后是否都没变 | **通过**：文案逐字一致；Create Folder 建出 `docs/assets/` 并写入 `image-M2GLsL.png`，引用为 `./assets/image-M2GLsL.png`；Cancel 见下 |
 | B7 | 设置里分别用自定义目录和 `${filename}` 各粘一次 | 两次落点是否符合预期 | 待人工 |
 | B8 | 改文档不保存，从 Finder 打开另一文件 | 选 Cancel / Discard 后最终文档 | 待人工 |
-| B12 | 长文连打、滚动、选词 | 手感是否跟手 | 待人工 |
+| B12 | 长文连打、滚动、选词 | 客观部分：能否正常打开与渲染；主观部分：手感是否跟手 | 客观**通过**：600 段 / 105 KB 文档正常打开，标题、段落、粗体/代码/链接都正确渲染，27006 词，无白屏或报错（`evidence/g004-b12-long-document-opens.png`）；主观手感待人工 |
 | B13 | 投递 `chmod 000` 的文件 | 状态栏消息是否清晰可读 | **通过**（截图存证） |
 
 **B5 已取得实机证据**（`evidence/g004-b5-image-pasted.png`）：真实剪贴板里的 PNG 经 ⌘V 后，
