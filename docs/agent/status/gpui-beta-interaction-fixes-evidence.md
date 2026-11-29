@@ -855,17 +855,17 @@ G004 的 B 类 7 项全部有结论（B1、B5、B6、B7、B8、B13 完整通过�
 
 **每项证据对应哪个候选包，必须分开看**，因为生产代码改过多次：
 
-七项**全部在当前候选包 `sha11aecc9b`（包内 `28b56570`，构建产物 `874b5c6e`）上重新跑过**，各自的实际观测值：
+七项**全部在同一个候选包上重新跑过**（包内二进制 `9914ab0b`，证据时间 22:56–23:08）：
 
-| 项 | 最终包实测 | 证据 |
+| 项 | 观测值 | 证据 |
 |---|---|---|
-| B1 | 组字 `ni hao` 时候选窗贴其正下方；光标下移 8 次后停在第 3 行，候选窗随之移到该行下方 | `g004-b1-pinyin-candidate.png`、`g004-b1-candidate-follows-caret.png` |
-| B5 | 真实剪贴板 PNG（240×160，763 B）→ `docs/assets/image-jVk1nl.png`，保存引用 `./assets/image-jVk1nl.png`；文档内**可见红蓝棋盘预览**，图片自成一段、下方标题完好 | `g004-b5-image-pasted.png` |
-| B6 | Create Folder 分支：建出 `docs/assets/` 并写入图片；**Cancel 分支在最终包补做**：`assets` 未创建、`b6g.md` md5 `28e83229…` 前后一致、磁盘内容未变 | `g004-b6-create-image-folder.png`、`g004-b6-create-folder-clicked.png` |
-| B7 | `./pics` → `docs/pics/image-DCyhBp.png`，引用 `./pics/image-DCyhBp.png`；`${filename}` → `docs/note/image-oWqey8.png`，引用 `./note/image-oWqey8.png` | `g004-b7-custom-directory.png` |
-| B8 | 三分支；Discard 后 `t.md` md5 仍 `14e08bef…`、磁盘未变、窗口切 `u.md`，ingress identity 为内容派生 `…t.md:0` | `g004-b8-discard-changes.png` |
-| B13 | 状态栏 `Open failed: Permission denied (os error 13)` | `g004-b13-open-failed.png` |
-| B12 | 600 段（86 KB）打开与渲染正常，标题栏 19806 词；**手感由需求方判定为通过**（原话「先算通过」，2026-11-29） | `g004-b12-long-document-opens.png` |
+| B1 | 拼音组字 `ni hao` 贴光标；下移 8 次后停在第 3 行，候选窗随之 | `g004-b1-pinyin-candidate.png`、`g004-b1-candidate-follows-caret.png`（23:05） |
+| B5 | 240×160、763 B 棋盘图 → `docs/assets/image-Lvqvdx.png`，引用 `./assets/image-Lvqvdx.png`，文档内可见预览 | `g004-b5-image-pasted.png`（22:57） |
+| B6 | Create Folder：建出目录并写入图片；Cancel：`assets` 未创建、`b6.md` md5 `28e83229…` 前后一致 | `g004-b6-create-image-folder.png`、`g004-b6-create-folder-clicked.png`（22:57）、`g004-b6-cancel-stayed.png`（22:58） |
+| B7 | `./pics` → `docs/pics/image-3FXhA8.png`（引用同路径）；`${filename}` → `docs/note/image-uJXngJ.png`（引用 `./note/…`）；步1 产物另存 `docs/step1/` | `g004-b7-step1-pics.png`、`g004-b7-step2-filename.png` |
+| B8 | Cancel：仍停 `t.md •`、md5 未变；Save：md5 `14e08bef…`→`2ba1b607…`、窗口切 `u.md`；Discard：md5 未变、窗口切 `u.md` | `g004-b8-cancel-stayed.png`、`g004-b8-save-wrote.png`、`g004-b8-discard-changes.png`（23:07） |
+| B12 | 600 段 / 73 KB 打开渲染正常；**连打记录取得**：`abcdefghij` 确认落盘 | `g004-b12-long-document-opens.png`（23:08） |
+| B13 | 状态栏 `Open failed: Permission denied (os error 13)` | `g004-b13-open-failed.png`（22:56） |
 
 **证据强度的诚实说明（逐项说清，不粉饰）**：
 - B5 与 **B7 现在都用 240×160、763 字节的棋盘图**，文档内可见完整预览，因此「预览」这一半有了真实视觉证据（B7 两步各有截图，第 1 步的文档与图片另存 `docs/step1/`）。
