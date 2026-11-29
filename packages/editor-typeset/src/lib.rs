@@ -12,24 +12,13 @@
 //!   geometry the caret needs: bounds, line height, and the byte index at a
 //!   window point.
 
-mod diagram;
 mod geometry;
-mod math;
-mod mermaid;
 mod movement;
 mod projection;
-mod svg;
 mod table_handle;
 
-pub use diagram::DiagramRenderer;
 pub use geometry::{LeafIndex, caret_at, caret_bounds_at};
-pub use math::{Formula, FormulaError, MATH_LANGUAGE, MathRenderer, is_math_fence};
-pub use mermaid::{Diagram, DiagramError, MERMAID_LANGUAGE, is_mermaid_fence, render_diagram};
-pub use movement::{
-    Vertical, line_range_at, move_down, move_left, move_right, move_up, move_vertical,
-    move_vertical_with_goal, move_word_left, move_word_right, word_range_at,
-};
-pub use svg::{SvgError, SvgImageChannel, to_png_data_url};
+pub use movement::{Vertical, move_down, move_up, move_vertical, move_vertical_with_goal};
 pub use table_handle::{
     HandleTarget, PlacedCell, TableHandle, TableHandles, placed_cells, table_handles,
 };
@@ -87,6 +76,22 @@ impl LeafSpan {
     }
 }
 
+/// A hook that rewrites the parsed block tree before it is projected.
+///
+/// Diagrams and formulas are authored as fenced code and shown as pictures,
+/// which means replacing a code block with an image paragraph. That is
+/// rendering work, not typesetting: it depends on rasterizers and on the host's
+/// asset source. The document asks for it through this trait, so the dependency
+/// points from the renderer into this crate rather than out of it.
+pub trait BlockDecorator {
+    /// Rewrites `blocks` for display at `scale`.
+    ///
+    /// The edit projection carries source ranges forward positionally, so an
+    /// implementation must replace one block with one block. A decorator that
+    /// changes the block count is ignored by the caller rather than trusted.
+    fn decorate(&self, blocks: Vec<BlockNode>, scale: gpui_kit::SvgSize) -> Vec<BlockNode>;
+}
+
 /// A parsed document ready to be rendered and edited.
 pub struct TypesetDocument {
     blocks: Vec<BlockNode>,
@@ -134,45 +139,45 @@ impl TypesetDocument {
         Self::parse_with(source, None)
     }
 
-    /// Parses `source`, drawing `mermaid` and `math` fences with `diagrams`.
+    /// Parses `source`, letting `decorator` redraw fences it claims.
     ///
-    /// Without a renderer those fences stay code blocks, which is the same thing
-    /// a failed render produces: the source the user typed.
+    /// Without a decorator those fences stay code blocks, which is the same
+    /// thing a failed render produces: the source the user typed.
     pub fn parse_with(
         source: impl Into<String>,
-        diagrams: Option<&DiagramRenderer>,
+        decorator: Option<&dyn BlockDecorator>,
     ) -> Result<Self, SharedString> {
-        Self::parse_at(source, diagrams, gpui_kit::SvgSize::ScaleFactor(1.0))
+        Self::parse_at(source, decorator, gpui_kit::SvgSize::ScaleFactor(1.0))
     }
 
     /// Typesets Markdown with caret positions for otherwise invisible empty lines.
     pub fn parse_for_editing(
         source: impl Into<String>,
-        diagrams: Option<&DiagramRenderer>,
+        decorator: Option<&dyn BlockDecorator>,
     ) -> Result<Self, SharedString> {
         let source = source.into();
         if source.trim().is_empty() {
             return Ok(Self::plain_source(source));
         }
-        Self::parse_projection(source, diagrams, gpui_kit::SvgSize::ScaleFactor(1.0), true)
+        Self::parse_projection(source, decorator, gpui_kit::SvgSize::ScaleFactor(1.0), true)
     }
 
-    /// Parses `source`, rasterizing diagrams at `scale`.
+    /// Parses `source`, decorating at `scale`.
     ///
     /// Scale is a display fact — DPI or zoom — so the caller decides it rather
-    /// than the document. A diagram rasterized at the wrong scale is blurry or
-    /// oversized and cannot be fixed without re-parsing.
+    /// than the document. A decorator that rasterizes at the wrong scale is
+    /// blurry or oversized and cannot be fixed without re-parsing.
     pub fn parse_at(
         source: impl Into<String>,
-        diagrams: Option<&DiagramRenderer>,
+        decorator: Option<&dyn BlockDecorator>,
         scale: gpui_kit::SvgSize,
     ) -> Result<Self, SharedString> {
-        Self::parse_projection(source.into(), diagrams, scale, false)
+        Self::parse_projection(source.into(), decorator, scale, false)
     }
 
     fn parse_projection(
         source: String,
-        diagrams: Option<&DiagramRenderer>,
+        decorator: Option<&dyn BlockDecorator>,
         scale: gpui_kit::SvgSize,
         editable: bool,
     ) -> Result<Self, SharedString> {
@@ -185,9 +190,9 @@ impl TypesetDocument {
             .iter()
             .map(|block| block.span().map(|span| span.start..span.end))
             .collect();
-        let parsed = match diagrams {
-            Some(diagrams) => {
-                let replaced = diagrams.replace_diagrams(parsed, scale);
+        let parsed = match decorator {
+            Some(decorator) => {
+                let replaced = decorator.decorate(parsed, scale);
                 // The span carry-forward below is positional, so it is only sound
                 // while replacement is strictly one block in, one block out.
                 //
@@ -1089,31 +1094,6 @@ mod tests {
         );
     }
 
-    /// A rendered diagram must keep the fence's source range.
-    ///
-    /// Losing it breaks two things the caret depends on: resolving an offset
-    /// inside the fence to its block, and stepping vertically past the diagram
-    /// instead of stopping dead at it.
-    #[test]
-    fn a_rendered_diagram_keeps_its_source_span() {
-        let source = "before\n\n```mermaid\nflowchart LR\nA-->B\n```\n\nafter\n";
-        let plain = TypesetDocument::parse(source).expect("markdown parses");
-        let renderer = DiagramRenderer::new(std::sync::Arc::new(()));
-        let drawn = TypesetDocument::parse_with(source, Some(&renderer)).expect("markdown parses");
-
-        let fence_span = plain
-            .leaf_spans()
-            .get(1)
-            .and_then(|leaf| leaf.span())
-            .expect("the fence has a range");
-        let kept = drawn
-            .leaf_spans()
-            .get(1)
-            .and_then(|leaf| leaf.span())
-            .expect("the rendered block keeps the fence's range");
-        assert_eq!(kept, fence_span, "rendering must not lose the source range");
-    }
-
     /// A table consumes one key per cell, so a block's key is not its index.
     #[test]
     fn a_table_consumes_one_key_per_cell() {
@@ -1157,21 +1137,6 @@ mod tests {
         assert!(
             document.leaf_spans()[0].span().is_some(),
             "the block keeps its range even without a renderer"
-        );
-    }
-
-    /// An offset inside a diagram resolves to the diagram's block.
-    #[test]
-    fn an_offset_inside_a_diagram_resolves_to_its_block() {
-        let source = "before\n\n```mermaid\nflowchart LR\nA-->B\n```\n\nafter\n";
-        let renderer = DiagramRenderer::new(std::sync::Arc::new(()));
-        let document = TypesetDocument::parse_with(source, Some(&renderer)).expect("parses");
-        let inside = source.find("flowchart").expect("the fence body");
-        let key = document.leaf_at(inside).expect("a leaf");
-        assert_eq!(
-            Some(key),
-            document.leaf_key(1),
-            "the caret inside the fence belongs to the diagram block"
         );
     }
 

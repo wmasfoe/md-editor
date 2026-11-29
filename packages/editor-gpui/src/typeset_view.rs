@@ -366,7 +366,7 @@ pub struct TypesetView {
     image_paste_enabled: bool,
     /// Draws `mermaid` and `math` fences. Kept across re-parses because it owns
     /// a font database and a parsed math face.
-    diagrams: inkpoint_editor_typeset::DiagramRenderer,
+    diagrams: crate::diagram::DiagramRenderer,
     /// Why the last command was rejected, when it was.
     last_error: Option<String>,
     /// Where a mouse drag started, while the button is held.
@@ -397,7 +397,7 @@ impl TypesetView {
         let editor = EditorSession::new(source);
         // Preserve the source and current geometry even when the parser
         // cannot structure the file.
-        let diagrams = inkpoint_editor_typeset::DiagramRenderer::new(cx.asset_source().clone());
+        let diagrams = crate::diagram::DiagramRenderer::new(cx.asset_source().clone());
         let (document, parse_error) =
             source_mode::parse_document(editor.source(), false, &diagrams);
         let focus = cx.focus_handle();
@@ -1102,11 +1102,10 @@ impl TypesetView {
         }
         self.goal_x = None;
         let head = self.editor.selection().head();
-        let caret = gpui_kit::base::text::editor_host::Caret::new(head);
         let moved = if forward {
-            inkpoint_editor_typeset::move_word_right(self.editor.source(), caret).index
+            inkpoint_editor_core::word::word_right(self.editor.source(), head)
         } else {
-            inkpoint_editor_typeset::move_word_left(self.editor.source(), caret).index
+            inkpoint_editor_core::word::word_left(self.editor.source(), head)
         };
         let anchor = if shift {
             self.editor.selection().anchor()
@@ -2143,12 +2142,12 @@ impl TypesetView {
             self.drag_anchor = Some(anchor);
             self.drag_mode = DragMode::Char;
         } else if event.click_count == 2 {
-            let range = inkpoint_editor_typeset::word_range_at(self.markdown(), offset);
+            let range = inkpoint_editor_core::word::word_range_at(self.markdown(), offset);
             self.editor.set_selection(range.start, range.end);
             self.drag_anchor = Some(range.start);
             self.drag_mode = DragMode::Word(range);
         } else if event.click_count >= 3 {
-            let range = inkpoint_editor_typeset::line_range_at(self.markdown(), offset);
+            let range = inkpoint_editor_core::text::line_range_at(self.markdown(), offset);
             self.editor.set_selection(range.start, range.end);
             self.drag_anchor = Some(range.start);
             self.drag_mode = DragMode::Line(range);
@@ -2299,7 +2298,7 @@ impl TypesetView {
         };
         match self.drag_mode {
             DragMode::Word(ref initial_word) => {
-                let cur_word = inkpoint_editor_typeset::word_range_at(self.markdown(), head);
+                let cur_word = inkpoint_editor_core::word::word_range_at(self.markdown(), head);
                 let (sel_anchor, sel_head) = if head >= initial_word.start {
                     (initial_word.start, cur_word.end)
                 } else {
@@ -2308,7 +2307,7 @@ impl TypesetView {
                 self.editor.set_selection(sel_anchor, sel_head);
             }
             DragMode::Line(ref initial_line) => {
-                let cur_line = inkpoint_editor_typeset::line_range_at(self.markdown(), head);
+                let cur_line = inkpoint_editor_core::text::line_range_at(self.markdown(), head);
                 let (sel_anchor, sel_head) = if head >= initial_line.start {
                     (initial_line.start, cur_line.end)
                 } else {

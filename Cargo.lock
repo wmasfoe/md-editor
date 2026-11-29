@@ -3683,8 +3683,11 @@ name = "inkpoint-editor-gpui"
 version = "0.1.0"
 dependencies = [
  "gpui-kit",
+ "image",
  "inkpoint-editor-core",
  "inkpoint-editor-typeset",
+ "latex-rust",
+ "mermaid-rs-renderer",
 ]
 
 [[package]]
@@ -3692,10 +3695,7 @@ name = "inkpoint-editor-typeset"
 version = "0.1.0"
 dependencies = [
  "gpui-kit",
- "image",
  "inkpoint-editor-core",
- "latex-rust",
- "mermaid-rs-renderer",
 ]
 
 [[package]]

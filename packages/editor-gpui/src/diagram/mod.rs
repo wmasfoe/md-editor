@@ -13,14 +13,20 @@
 //! an image by URI, and its decoder cannot read SVG. Encoding is therefore part
 //! of the cost of showing a diagram, and it happens once per render.
 
+mod math;
+mod mermaid;
+mod svg;
+
 use std::sync::Arc;
 
 use gpui_kit::base::text::editor_host::{BlockNode, ImageNode, InlineNode, Paragraph};
 use gpui_kit::{AssetSource, SharedString, SharedUri, SvgSize};
 
-use crate::math::{Formula, MathRenderer, is_math_fence};
-use crate::mermaid::{Diagram, is_mermaid_fence, render_diagram};
-use crate::svg::{SvgImageChannel, to_png_data_url};
+use inkpoint_editor_typeset::BlockDecorator;
+
+use crate::diagram::math::{MathRenderer, is_math_fence};
+use crate::diagram::mermaid::{is_mermaid_fence, render_diagram};
+use crate::diagram::svg::{SvgImageChannel, to_png_data_url};
 
 /// Renders `mermaid` and `math` fences into images for a document.
 ///
@@ -45,12 +51,7 @@ impl DiagramRenderer {
     ///
     /// Blocks that are not diagram fences, and fences whose rendering failed,
     /// pass through unchanged so they render as the source the user typed.
-    pub fn replace_diagrams(
-        &self,
-        blocks: Vec<BlockNode>,
-        size: impl Into<SvgSize> + Copy,
-    ) -> Vec<BlockNode> {
-        let size = size.into();
+    fn replace_diagrams(&self, blocks: Vec<BlockNode>, size: SvgSize) -> Vec<BlockNode> {
         blocks
             .into_iter()
             .map(|block| self.replace_one(block, size))
@@ -68,16 +69,10 @@ impl DiagramRenderer {
         }
         let source = code.code().to_string();
         let image = if is_mermaid_fence(language) {
-            match render_diagram(&self.channel, &source, size) {
-                Diagram::Rendered(image) => Some(image),
-                Diagram::Source { .. } => None,
-            }
+            render_diagram(&self.channel, &source, size)
         } else {
             // A fenced formula is display style: it stands on its own line.
-            match self.math.render(&source, true, size) {
-                Formula::Rendered(image) => Some(image),
-                Formula::Source { .. } => None,
-            }
+            self.math.render(&source, true, size)
         };
         let Some(image) = image else {
             // Rendering failed: keep the code block so the source stays visible.
@@ -90,6 +85,12 @@ impl DiagramRenderer {
             return block;
         };
         BlockNode::Paragraph(image_paragraph(url))
+    }
+}
+
+impl BlockDecorator for DiagramRenderer {
+    fn decorate(&self, blocks: Vec<BlockNode>, scale: SvgSize) -> Vec<BlockNode> {
+        self.replace_diagrams(blocks, scale)
     }
 }
 
@@ -130,7 +131,7 @@ mod tests {
 
     #[test]
     fn a_mermaid_fence_becomes_a_png_data_url() {
-        let document = renderer().replace_diagrams(
+        let document = renderer().decorate(
             blocks("```mermaid\nflowchart LR\nA-->B\n```\n"),
             SvgSize::ScaleFactor(1.0),
         );
@@ -143,7 +144,7 @@ mod tests {
 
     #[test]
     fn a_math_fence_becomes_a_png_data_url() {
-        let document = renderer().replace_diagrams(
+        let document = renderer().decorate(
             blocks("```math\n\\frac{a}{b}\n```\n"),
             SvgSize::ScaleFactor(1.0),
         );
@@ -153,7 +154,7 @@ mod tests {
 
     #[test]
     fn an_ordinary_code_block_is_left_alone() {
-        let document = renderer().replace_diagrams(
+        let document = renderer().decorate(
             blocks("```rust\nfn main() {}\n```\n"),
             SvgSize::ScaleFactor(1.0),
         );
@@ -166,7 +167,7 @@ mod tests {
     #[test]
     fn a_fence_that_fails_to_render_keeps_its_source() {
         // Not a valid diagram, so it must stay a code block rather than vanish.
-        let document = renderer().replace_diagrams(
+        let document = renderer().decorate(
             blocks("```mermaid\nnot a diagram\n```\n"),
             SvgSize::ScaleFactor(1.0),
         );
