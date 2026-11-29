@@ -13,6 +13,8 @@
 
 use std::ops::Range;
 
+use unicode_segmentation::UnicodeSegmentation;
+
 use crate::text::normalize_offset;
 
 /// How a character classifies for word movement.
@@ -91,45 +93,38 @@ pub fn word_right(text: &str, offset: usize) -> usize {
     iter.peek().map_or(text.len(), |(i, _)| offset + *i)
 }
 
-/// The range of the class run containing `offset`, for double-click selection.
+/// The range of the word containing `offset`, for double-click selection.
 ///
-/// Unlike [`word_left`] this never treats a newline specially: a double-click on
-/// whitespace selects that whitespace run, which is what lets a user replace the
-/// gap between two words without selecting either.
+/// Double-click uses Unicode word boundaries (UAX #29) rather than the class
+/// runs above, because "a word" means a different thing to a reader than to
+/// keyboard movement. Two cases where they differ, both deliberate:
+///
+/// * Scripts that do not separate words with spaces — Chinese, Japanese — are
+///   segmented per ideograph, so double-clicking 中 in 中文 selects that one
+///   character instead of the whole run to the next punctuation mark.
+/// * Joins that a reader sees as one word stay one word: `a.b` and `hello_world`
+///   are single selections here while keyboard movement stops at the `.` and
+///   the `_`.
+///
+/// Whitespace and punctuation are selected as their own run, so a double-click
+/// between two words selects the gap without swallowing either word.
 pub fn word_range_at(text: &str, offset: usize) -> Range<usize> {
     if text.is_empty() {
         return 0..0;
     }
-    // The caret may sit at the end of the document, where there is no character
-    // to its right. Selecting the last character's run is what a reader expects
-    // from double-clicking past the final word.
-    let anchor = if normalize_offset(text, offset, false) == text.len() {
-        text.char_indices().next_back().map_or(0, |(i, _)| i)
-    } else {
-        normalize_offset(text, offset, false)
-    };
-    let Some(target) = text[anchor..].chars().next() else {
-        return text.len()..text.len();
-    };
-    let class = word_class(target);
-
-    let mut start = anchor;
-    for (index, ch) in text[..anchor].char_indices().rev() {
-        if word_class(ch) != class {
-            break;
+    let offset = normalize_offset(text, offset, false).min(text.len());
+    // The caret may sit exactly at a boundary, where `offset < end` fails for
+    // the segment before it. Tracking the last segment answers the end-of-text
+    // case without a second pass.
+    let mut last = text.len()..text.len();
+    for (index, segment) in text.split_word_bound_indices() {
+        let end = index + segment.len();
+        if index <= offset && offset < end {
+            return index..end;
         }
-        start = index;
+        last = index..end;
     }
-
-    let tail = anchor + target.len_utf8();
-    let mut end = tail;
-    for (index, ch) in text[tail..].char_indices() {
-        if word_class(ch) != class {
-            break;
-        }
-        end = tail + index + ch.len_utf8();
-    }
-    start..end
+    last
 }
 
 #[cfg(test)]
@@ -170,13 +165,24 @@ mod tests {
         // sliceable boundary.
         assert_eq!(word_left(text, 7), 0);
         assert_eq!(word_right(text, 0), 6);
-        // A run of ideographs is one word-character run, so the selected range
-        // covers it whole and still slices on both ends.
-        assert_eq!(word_range_at(text, 4), 0..6);
+        // Unicode word boundaries segment CJK per ideograph, so a double-click
+        // selects one character rather than the whole run.
+        assert_eq!(word_range_at(text, 4), 3..6);
+        assert_eq!(word_range_at(text, 1), 0..3);
     }
 
     #[test]
-    fn a_double_click_selects_the_run_under_the_pointer() {
+    fn a_double_click_keeps_a_reader_visible_word_whole() {
+        // A dot and an underscore join letters in UAX #29 word segmentation,
+        // even though keyboard movement stops at them.
+        assert_eq!(word_range_at("a.b c", 1), 0..3);
+        assert_eq!(word_range_at("hello_world x", 2), 0..11);
+        // The gap between two words is its own run.
+        assert_eq!(word_range_at("a.b c", 3), 3..4);
+    }
+
+    #[test]
+    fn a_double_click_selects_the_word_under_the_pointer() {
         let text = "hello world\nsecond line";
         assert_eq!(word_range_at(text, 1), 0..5);
         assert_eq!(word_range_at(text, 7), 6..11);
