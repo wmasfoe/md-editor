@@ -91,7 +91,23 @@ wait_for_ingress() {
   return 1
 }
 
-real_before="$(stat -f %m "$REAL" 2>/dev/null || echo missing)"
+# A manifest, not just the directory's mtime. A directory mtime changes when an
+# entry is added or removed, so a directory-only check cannot see the failure A0
+# exists to prevent: the app falling back to the real root and rewriting an
+# existing settings or draft file in place. Listing every file with its size and
+# mtime catches both.
+snapshot_real() {
+  if [ ! -d "$REAL" ]; then
+    printf 'absent\n'
+    return
+  fi
+  find "$REAL" -type f 2>/dev/null | LC_ALL=C sort | while IFS= read -r file; do
+    printf '%s\t%s\t%s\n' "$file" \
+      "$(stat -f %z "$file" 2>/dev/null || echo '?')" \
+      "$(stat -f %m "$file" 2>/dev/null || echo '?')"
+  done
+}
+real_before="$(snapshot_real)"
 
 # --- A0: refuse to run when an instance is already up -----------------------
 # `open -a ... --env` sets the environment only for a *newly launched* process.
@@ -196,11 +212,17 @@ else
 fi
 
 # --- A8: the real data directory was not touched ---------------------------
-real_after="$(stat -f %m "$REAL" 2>/dev/null || echo missing)"
+real_after="$(snapshot_real)"
 if [ "$real_before" = "$real_after" ]; then
-  ok "A8 real data dir untouched (mtime $real_after)"
+  ok "A8 real data dir untouched ($(printf '%s' "$real_after" | grep -c . ) file rows identical)"
 else
-  bad "A8 real data dir changed: $real_before -> $real_after"
+  bad "A8 real data dir changed"
+  note "      before: $(printf '%s' "$real_before" | grep -c .) file rows"
+  note "      after : $(printf '%s' "$real_after" | grep -c .) file rows"
+  note "      first differences:"
+  diff <(printf '%s\n' "$real_before") <(printf '%s\n' "$real_after") 2>/dev/null | head -6 | while IFS= read -r line; do
+    note "      $line"
+  done
 fi
 
 note ""
