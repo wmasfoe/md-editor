@@ -813,8 +813,16 @@ mod ime_geometry_tests {
 mod typography_view_tests;
 
 #[cfg(test)]
+#[path = "../../tests/support/native_harness.rs"]
+mod native_harness;
+
+#[cfg(test)]
 #[path = "../../tests/support/native_writing.rs"]
 mod native_writing_tests;
+
+#[cfg(test)]
+#[path = "../../tests/support/native_perf.rs"]
+mod native_perf_tests;
 
 #[cfg(test)]
 #[path = "../../tests/support/native_task_hit.rs"]
