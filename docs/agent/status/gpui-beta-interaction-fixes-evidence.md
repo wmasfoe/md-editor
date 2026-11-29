@@ -269,6 +269,40 @@ cargo test --release --locked -p inkpoint-editor-gpui --lib \
 
 ## macOS 实机验收
 
+### B7 第一步通过（屏幕解锁期间完成，2026-11-29 11:20）
+
+屏幕在此期间首次解锁（`CGSSessionScreenIsLocked = absent`，前台不是 `loginwindow`），截屏可用，
+因此能真正做目视验收。
+
+**B7 第 1 步（自定义目录 `./pics`）通过**：
+
+| 检查 | 结果 |
+|---|---|
+| 图片落点 | `$ROOT/docs/pics/image-71oeSc.png` ✅ |
+| 保存的引用 | `![image](./pics/image-71oeSc.png)` ✅ 与落点一致 |
+| 是否误建 `docs/assets` | 未创建 ✅ |
+
+**同时发现清单里的路径写错了。** 第一次尝试把 `settings.json` 放在 `$ROOT/data/settings.json`（照清单），
+结果对话框显示目标是 `docs/assets`——默认值。读到 `resolve_data_root()`（`app_data.rs:36-48`）
+才确认：覆盖路径是绝对路径时它**直接返回该路径本身**，不再拼 `data`。把文件挪到
+`$ROOT/settings.json` 后，同一个设置立刻生效。清单已修正（`3aee941f`）。
+
+### 实机验收发现的产品缺陷：粘贴图片吃掉块标记（已修，`c80a1867`）
+
+同一轮里，对新打开的 `# 标题\n\n正文。` 直接按 ⌘V，保存的源文件变成：
+
+```
+![image](./pics/image-Ojyd8q.png)# 标题
+```
+
+解析结果为 `["para","para"]`——**h1 标题被静默销毁**。这是一个只要「打开文档、粘一张图」就会触发的
+静默结构破坏，单测没有覆盖到，是实机验收发现的。修法是：仅当插入点恰好是某个**非段落块的起点**
+时，把引用作为独立段落放到它前面；其余位置保持内联（无条件加空行会把 `# 标题` 拆成空的 `# ` 行）。
+
+**这一条修复尚未重打包**：`c80a1867` 改了生产代码，候选包 `sha28cd7fd0` 的二进制哈希
+（`a39985e3…`）已不再对应当前 HEAD，因此 A 类 11/11 的证据需要重新打包后重跑（第十次）。
+在当前状态下**不要引用 `sha28cd7fd0` 作为 HEAD 的验收证据**。
+
 候选包：`0.23.4-beta.sha28cd7fd0`（HEAD `28cd7fd0`），ad-hoc 签名，`aarch64-apple-darwin`，Bundle ID `com.inkpoint.gpui-preview`，Apple M1 Pro / macOS 27.0。
 
 上一轮的 `0.23.4-beta.sha07e93c` 证据已作废：其后 `10a0b664` 改了两处**生产代码**（`editor-core` 新增 `blocks_and_inline_marks`、`editor-typeset` 改用它），会编进二进制。作废与重跑的规则写在 `.omx/ultragoal/G004-native-acceptance.md`，这次照规则执行了重跑，而不是沿用旧记录。
