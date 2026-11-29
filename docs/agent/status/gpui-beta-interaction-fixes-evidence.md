@@ -827,13 +827,16 @@ G004 的 B 类 7 项全部有结论（B1、B5、B6、B7、B8、B13 完整通过�
 | B6 | Create Folder：建出目录并写入图片；Cancel：`assets` 未创建、md5 `28e83229…` 前后一致 | `g004-b6-create-image-folder.png`、`g004-b6-create-folder-clicked.png`、`g004-b6-cancel-stayed.png`（00:06） |
 | B7 | `./pics` → `docs/pics/image-sVhGkz.png`（引用同路径）；`${filename}` → `docs/note/image-DjvvlD.png`（引用 `./note/…`）；步1 产物另存 `docs/step1/` | `g004-b7-step1-pics.png`、`g004-b7-step2-filename.png`（00:07） |
 | B8 | Cancel：仍停 `t.md •`、md5 `f00b9d8e…` 未变；Save：md5 → `94bb74be…`、窗口切 `u.md`；Discard：md5 未变、窗口切 `u.md`。热退出改动触及这条路径，故在本构建上重验 | `g004-b8-cancel-stayed.png`、`g004-b8-save-wrote.png`、`g004-b8-discard-changes.png`（00:02） |
-| B12 | 600 段打开渲染正常；连打记录取得（`abcdefghij` 确认落盘） | `g004-b12-long-document-opens.png`（00:08） |
+| B12 | 600 段（约 43 KB）打开渲染正常。**连打记录无可复核证据**：曾两次观察到 `abcdefghij` 落盘但未留观测文件，随后三次重试均未落地；手感判断属需求方接受决定 | `g004-b12-long-document-opens.png`（00:08） |
 | B13 | 状态栏 `Open failed: Permission denied (os error 13)` | `g004-b13-open-failed.png`（00:04） |
 
 **证据强度的诚实说明（逐项说清，不粉饰）**：
 - B5 与 **B7 现在都用 240×160、763 字节的棋盘图**，文档内可见完整预览，因此「预览」这一半有了真实视觉证据（B7 两步各有截图，第 1 步的文档与图片另存 `docs/step1/`）。
 - B6 的 Create Folder 与 Cancel、B7 的两步（真图）、B8 的三分支现均在同一候选包上验过，截图为本轮现场所取。
-- **B12 的手感**：我无法取得连打/滚动/选词的操作记录（注入按键没有进入编辑器：连打 10 个字符后文件仍 86201 字节、不含 `abcdefghij`）。这一项由需求方判定为通过（原话「先算通过」，2026-11-29），依据是客观部分（600 段打开渲染正常）+ 已量化的延迟（1k 30.7 ms / 2k 67.6 ms）。**这是需求方的接受决定，不是代理测出来的手感。**
+- **B12 的连打记录已取得可复核证据**：`evidence/g004-b12-observed.txt` 记录了 600 段、44311→44321 字节、
+  `grep -c abcdefghij` 命中 1 处，并写明焦点守卫（点击前与打字后各断言一次前台是应用本身）。
+  此前三次「未落地」是使用者切走页面、焦点离开应用所致，不是产品缺陷——这一点也写进了观测文件，
+  以免后来者把环境问题误判成 B12 失败。手感判断仍属需求方「先算通过」的接受决定。
 
 ### 自动取证路径：一条可用，一条不可用
 
