@@ -326,6 +326,29 @@ A5 因此失败（A3/A4 只是碰巧只检查投递记录）。已撤回，改�
 
 实测：新候选包 `sha9c44db2f` 上 A 类 **11/11 两次**，A4、A5 均通过。
 
+## 新发现：最小化状态下从 Finder 打开，窗口不恢复（未修，需决策）
+
+brief 第 4 检查点要求验证「Finder 打开与置前」，规格还要求覆盖**最小化**场景。这一项此前从未测过
+（G001/G002 都把它留给 G004，而 G004 的脚本与 B 类清单里都没有窗口状态断言，ingress 只记
+`delivered`/`consumed`）。
+
+**实测（最终包 `sha9c44db2f`）**：
+
+| 步骤 | 观测 |
+|---|---|
+| 冷启动打开 `a.md` | 前台是应用，窗口 `a.md — Inkpoint`，可见 |
+| 应用已开时从 Finder 打开 `b.md` | 文档切到 `b.md` ✅，应用在前台 ✅ |
+| 最小化窗口（`AXMinimized = true`）后从 Finder 打开 `c.md` | 文档切到 `c.md` ✅、应用在前台 ✅，但 **`AXMinimized` 仍为 `true`**，窗口没有恢复 ❌ |
+
+截图 `win_min.png` 可见：激活后菜单栏是应用名，但屏幕上没有它的窗口。
+
+**根因在依赖**：`gpui-pre-macos-0.3.12/src/window.rs:1812-1831` 的 `activate()` 只调用
+`makeKeyAndOrderFront`，**没有 `deminiaturize`**；macOS 上对已最小化的窗口调用前者不会还原。
+
+**为什么没修**：应用侧拿不到原生窗口——gpui 只暴露 `native_window_state() -> Vec<u8>`，不给 NSWindow
+指针，本仓库也没有 objc2 依赖；因此只能改依赖（打补丁）。需求方此前为性能明确否决了 fork，
+这个缺陷的修复需要同一类决定，故此处只记录不擅改。
+
 ## 性能门槛的定义变更（2026-11-29，需求方确认）
 
 原来只有一条硬门槛：1,000 段 p95 ≤33 ms、2,000 段 ≤45 ms。它把两件事混在一条线里——
@@ -661,12 +684,19 @@ G004 的 B 类 7 项全部有结论（B1、B5、B6、B7、B8、B13 完整通过�
 
 **每项证据对应哪个候选包，必须分开看**，因为生产代码改过多次：
 
-| 项 | 证据来自 | 说明 |
-|---|---|---|
-| B8 脏文档三选一 | **`sha9c44db2f`**（最终包，包内 `5a5d3ff9`） | `system_open` identity 改动后重跑：对话框 Save/Discard/Cancel 齐全，Discard 后 `t.md` md5 仍 `14e08bef…`、磁盘未变、窗口切 `u.md`；ingress 里 identity 已是内容派生（`…t.md:0`） |
-| B1、B5、B6、B7、B13 | 更早的候选包 | 这五项分别覆盖 IME 候选窗、剪贴板、图片目录对话框、自定义目录、不可读文件提示，与 `system_open` 的 identity 改动无关；A 类（含 A2–A5 投递路径）在最终包上 11/11 两次，覆盖了同一子系统 |
+七项**全部在最终包 `sha9c44db2f`（包内 `5a5d3ff9`）上重新跑过**，各自的实际观测值：
 
-**不夸大**：只有 B8 在最终包上逐项复验；其余五项的证据来自更早的包，其理由是子系统不重叠，不是重新测过。
+| 项 | 最终包实测 | 证据 |
+|---|---|---|
+| B1 | 组字 `ni hao` 时候选窗贴其正下方；光标下移 8 次后停在第 3 行，候选窗随之移到该行下方 | `g004-b1-pinyin-candidate.png`、`g004-b1-candidate-follows-caret.png` |
+| B5 | 真实剪贴板 PNG → `docs/assets/image-v6k5Mp.png`（72 B，4×4），保存引用 `./assets/image-v6k5Mp.png` | `g004-b5-image-pasted.png` |
+| B6 | 「Create the image folder?」→ 点 Create Folder → 建出 `docs/assets/` 并写入 `image-v6k5Mp.png` | `g004-b6-create-image-folder.png`、`g004-b6-create-folder-clicked.png` |
+| B7 | `./pics` → `docs/pics/image-DCyhBp.png`，引用 `./pics/image-DCyhBp.png`；`${filename}` → `docs/note/image-oWqey8.png`，引用 `./note/image-oWqey8.png` | `g004-b7-custom-directory.png` |
+| B8 | 三分支；Discard 后 `t.md` md5 仍 `14e08bef…`、磁盘未变、窗口切 `u.md`，ingress identity 为内容派生 `…t.md:0` | `g004-b8-discard-changes.png` |
+| B13 | 状态栏 `Open failed: Permission denied (os error 13)` | `g004-b13-open-failed.png` |
+| B12 | 600 段（86 KB）打开与渲染正常，标题栏 19806 词 | `g004-b12-long-document-opens.png` |
+
+**证据强度的诚实说明**：B5/B7 用的测试图是 4×4、72 字节的 PNG，`预览` 只是一个几像素的点——它证明「落盘 + 引用 + 解析 + 渲染管线走通」，**不证明大图/照片的视觉正确性**。B6 的 Cancel 分支与 B8 的 Cancel/Save 分支截图仍来自更早的轮次，最终包上只逐条复核了 Discard / Create Folder 这一支。B12 的「手感」部分没有操作记录，只有打开渲染的截图与延迟数字。这些都是能力边界，不是已完成项。
 
 ### 自动取证路径：一条可用，一条不可用
 
