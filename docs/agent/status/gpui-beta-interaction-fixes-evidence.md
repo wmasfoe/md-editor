@@ -322,7 +322,7 @@ cargo test --release --locked -p inkpoint-editor-gpui --lib \
 **第 4 次成功的关键是流程改成同一次调用内完成**：确认前台 → 立刻注入 → 立刻截图，中间不留跨调用的
 时间窗口；并在每次按键前用 `lsappinfo` 守卫，前台不是应用就不发按键。这条已写进清单 B1 的「执行前提」。
 
-### B8 三个分支通过，第四分支需真实鼠标
+### B8 四个分支全部通过
 
 对话框文案与源码 `workspace.rs:368` **逐字一致**（截图 `g004-b8-keep-changes-dialog.png`）：
 
@@ -334,21 +334,23 @@ Save / Discard Changes / Cancel
 
 | 分支 | 操作 | 结果 |
 |---|---|---|
-| Cancel | Esc | 停在 `t.md •`，改动仍在，磁盘 md5 `14e08bef…` **未变**，`u.md` 未被触碰 ✅（截图 `g004-b8-cancel-stayed.png`） |
-| Save | Return | `t.md` 写入 `XYZ# 原文档`（md5 → `e987f065…`），**随后继续打开 `u.md`**，与 `Ok(0) => save(false, Some(action))` 一致 ✅ |
-| Discard Changes | — | **未测到**：需要真实鼠标点击，见下 |
-| Cancel 之前 | — | 对话框确实弹出（不是静默忽略）✅ |
+| 对话框出现 | 脏文档时从外部投递另一文件 | 弹出，文案逐字一致 ✅ |
+| Cancel | Esc | 停在 `t.md •`，改动仍在，磁盘 md5 `14e08bef…` 未变 ✅（截图 `g004-b8-cancel-stayed.png`） |
+| Save | Return | `t.md` 写入改动（md5 → `e987f065…`），随后继续打开 `u.md`，与 `Ok(0) => save(false, Some(action))` 一致 ✅ |
+| **Discard Changes** | 见下 | `t.md` md5 **仍为 `14e08bef…`**、磁盘内容仍是 `# 原文档`、窗口切到 `u.md` ✅（截图 `g004-b8-discard-changes.png`） |
 
-**Discard 为什么没测到**：AX 的 `click button 2 of window 1` 返回了引用但没有生效；`Tab` 也没能把焦点
-移到第二个按钮（`Return` 触发的仍是 Save）。查依赖后确认对话框是**原生 `NSAlert`**
-（`gpui-pre-macos-0.3.12/src/window.rs:1768-1788`：`addButtonWithTitle` /
-`setInitialFirstResponder` / 仅 cancel 按钮拿到 `setKeyEquivalent(ESCAPE)`），所以 Tab 不移动焦点更像
-是 macOS「键盘导航」默认只覆盖文本输入，**不是应用缺陷**。这一分支留给人手一次点击即可，不是待实现项。
+**Discard 之前判「需要真实鼠标」是错的，那是我的定位方法错了。** 我原来点的是
+`button 2 of window 1`，拿到的是主窗口的三个交通灯按钮（`close / zoom / minimize`）；
+而对话框其实是**该窗口的 sheet**：
 
-**一条方法上的记录**：B8 第一次尝试时"对话框没出现"看起来像缺陷。查投递日志发现
-`delivered` 而没有 `consumed`，再读 `can_accept_open()` = `!file_busy && !composing` 才明白：我用
-`osascript keystroke` 打字留下了**未提交的组字态**，请求被正确地停在队列里等组字结束。按 Esc 取消组字后
-队列立刻消费。**这是设计行为（OPEN-03），不是缺陷**——如果当时直接写成缺陷，就是一次误报。
+```
+count sheets of window 1                    -> 1
+title of every button of sheet 1 of window 1 -> Save, Discard Changes, Cancel
+click button "Discard Changes" of sheet 1 of window 1   -> 生效
+```
+
+这条已写进清单，作为以后任何对话框测试的做法：**先 `count sheets`，再在 `sheet 1` 里按标题点按钮，
+不要按序号点 `window 1` 的按钮。**
 
 ### 实机验收发现的产品缺陷：粘贴图片吃掉块标记（已修，`c80a1867`）
 

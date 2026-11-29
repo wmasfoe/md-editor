@@ -7,10 +7,22 @@
 部分通过：**B1**（候选窗在位，滚动跟随待确认）、**B6**（对话框确认，取消分支已证）、**B8**（Cancel/Save 已过）。
 未开始：**B12**。
 
-### 1. B8 的 Discard Changes（一次鼠标点击）
+### 1. ~~B8 的 Discard Changes~~ 已通过（自动化可做，方法记在下面）
 
-打开任一 `.md`，改几个字，再从 Finder 双击另一个 `.md`。对话框出现后**点 Discard Changes**。
-预期：切到新文件，且原文件磁盘内容**未变**（命令行核对 `md5 -q <原文件>`）。
+已在实机验过：`t.md` 的 md5 前后都是 `14e08bef…`、磁盘内容未变、窗口切到 `u.md`。
+
+**以后测任何对话框，不要按序号点 `window 1` 的按钮**——那三个是交通灯（close/zoom/minimize）。
+对话框是窗口的 **sheet**：
+
+```bash
+osascript -e 'tell application "System Events" to tell process "Inkpoint GPUI Preview" to count sheets of window 1'
+# 1
+osascript -e 'tell application "System Events" to tell process "Inkpoint GPUI Preview" to get title of every button of sheet 1 of window 1'
+# Save, Discard Changes, Cancel
+osascript -e 'tell application "System Events" to tell process "Inkpoint GPUI Preview" to click button "Discard Changes" of sheet 1 of window 1'
+```
+
+这样就不需要真实鼠标，也不需要辅助功能权限（`click at` 那套会被拒 `-25211`）。
 
 ### 2. B1 的第二半（滚动后候选窗跟随）
 
