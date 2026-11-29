@@ -282,15 +282,36 @@ impl MarkdownDocument {
 
         // 2. Non-collapsed selection handling
         // Case 2a: Delimiters are immediately outside selection: **[hello]** -> unwrap!
-        if selection.start >= d_len
-            && selection.end + d_len <= self.source.len()
-            && self.source[..selection.start].ends_with(delimiter)
+        //
+        // A code span's fence is as long as its body needs, so the bytes to strip
+        // are whatever run actually sits outside the selection, not one
+        // `delimiter.len()`. Stripping a fixed one left the rest behind and a
+        // shorter fence around them: measured, unwrapping ``a`b`` produced
+        // "`a`b`" — the span corrupted instead of removed.
+        let strip = if delimiter == "`" {
+            let before = self.source[..selection.start]
+                .bytes()
+                .rev()
+                .take_while(|byte| *byte == b'`')
+                .count();
+            let after = self.source[selection.end..]
+                .bytes()
+                .take_while(|byte| *byte == b'`')
+                .count();
+            before.min(after)
+        } else if self.source[..selection.start].ends_with(delimiter)
             && self.source[selection.end..].starts_with(delimiter)
         {
+            d_len
+        } else {
+            0
+        };
+        if strip >= d_len && selection.start >= strip && selection.end + strip <= self.source.len()
+        {
             let selected = unwrap_inline_body(&self.source[selection.clone()], delimiter);
-            let start = selection.start - d_len;
+            let start = selection.start - strip;
             return Ok(SourceEdit {
-                range: start..selection.end + d_len,
+                range: start..selection.end + strip,
                 replacement: selected.clone(),
                 selection_after: start..start + selected.len(),
             });

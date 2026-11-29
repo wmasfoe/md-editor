@@ -342,6 +342,36 @@ fn inline_format_toggle_restores_a_selection_containing_the_delimiter() {
 /// toggling code produced `` ` `b ` `` — the padding stayed behind and the fence
 /// shrank to one backtick. The result looked like a code span around ` `b `, not
 /// the `b with a backtick the user had.
+/// Unwrapping a code span whose fence is longer than one backtick.
+///
+/// Case 2a ("delimiters are immediately outside the selection") stripped a fixed
+/// one byte per side, which is only right for a single-backtick fence. Measured
+/// before the fix: unwrapping ``a`b`` with its content selected produced
+/// "`a`b`" -- one backtick removed from each side, so the span was corrupted
+/// rather than removed, and the visible text changed.
+#[test]
+fn unwrapping_a_multi_backtick_span_strips_its_own_fence() {
+    // (source, selection of the content, expected source after toggling code)
+    let cases = [
+        ("``a`b`` tail", 2..5, "a`b tail"),
+        ("```a``b``` tail", 3..7, "a``b tail"),
+        ("`ab` tail", 1..3, "ab tail"),
+        // A padded fence: the padding is part of the syntax, not the content.
+        ("`` a`b `` tail", 3..6, "a`b tail"),
+    ];
+    for (source, selection, want) in cases {
+        let document = MarkdownDocument::new(source);
+        let edit = document
+            .toggle_inline_mark(selection, InlineFormat::Code)
+            .unwrap_or_else(|error| panic!("{source:?} must toggle: {error:?}"));
+        assert_eq!(
+            document.apply(&edit).unwrap().source(),
+            want,
+            "{source:?} must lose exactly its own fence"
+        );
+    }
+}
+
 #[test]
 fn unwrapping_a_code_span_undoes_its_own_fence() {
     // (wrapped source, format, expected source after toggling the whole syntax)

@@ -397,3 +397,45 @@ fn table_handle01_a_document_without_tables_has_no_groups() {
     assert!(groups("just a paragraph\n").is_empty());
     assert!(groups("").is_empty());
 }
+
+/// A table may legally have no trailing pipe; adding a column must still work.
+///
+/// The surgical path anchors on an existing pipe, and the layout only tracked a
+/// *leading* one, so appending to `| a | b` put the new delimiter where no pipe
+/// preceded it: measured, the header became `| a | b  |` and the delimiter row
+/// `| - | - --- |` — stray bytes in both rows and no new column. Requiring a
+/// trailing pipe sends such rows through the rebuild path instead.
+#[test]
+fn inserting_a_column_works_without_a_trailing_pipe() {
+    // Both spellings of the same table must end up with the same third column.
+    let with_trailing = "| a | b |\n| - | - |\n| 1 | 2 |\n";
+    let without_trailing = "| a | b\n| - | -\n| 1 | 2\n";
+    let mut outputs = Vec::new();
+    for source in [with_trailing, without_trailing] {
+        let document = MarkdownDocument::new(source);
+        let caret = source.rfind('2').expect("the last cell");
+        let edit = insert_column_right(source, caret)
+            .unwrap_or_else(|| panic!("{source:?} must accept a new column"));
+        outputs.push(document.apply(&edit).unwrap().source().to_string());
+    }
+    assert_eq!(
+        outputs[0], outputs[1],
+        "a missing trailing pipe must not change the result"
+    );
+    assert_eq!(outputs[0], "| a | b |  |\n| - | - | --- |\n| 1 | 2 |  |\n");
+
+    // And the rows really have three cells now, not stray bytes.
+    let blocks = MarkdownDocument::new(outputs[0].as_str()).blocks().unwrap();
+    let cells = table_cells_in(outputs[0].as_str(), &blocks);
+    // Three rows (header, delimiter, body) of three cells each.
+    assert_eq!(cells[0].len(), 9, "three rows of three cells");
+    let texts: Vec<&str> = cells[0]
+        .iter()
+        .map(|slot| outputs[0][slot.range.clone()].trim())
+        .collect();
+    assert_eq!(
+        texts,
+        vec!["a", "b", "", "-", "-", "---", "1", "2", ""],
+        "the new column is empty in the header and body, a marker in the delimiter row"
+    );
+}

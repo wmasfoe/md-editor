@@ -67,6 +67,14 @@ struct TableLayout {
     /// `rows[0]` is the header, `rows[1]` the delimiter, `rows[2..]` the body.
     rows: Vec<RowLayout>,
     leading_pipe: bool,
+    /// Whether the header line ends with a pipe.
+    ///
+    /// GFM allows a table with no trailing pipe, and the surgical column insert
+    /// anchors on an existing pipe. Without this, appending to such a row put the
+    /// new delimiter where no pipe preceded it: measured, `| a | b` became
+    /// `| a | b  |` and the delimiter row `| - | -` became `| - | - --- |`, so
+    /// the row grew stray bytes and no column appeared.
+    trailing_pipe: bool,
 }
 
 impl TableLayout {
@@ -126,13 +134,18 @@ fn layout_of(source: &str, table: &SourceBlock) -> Option<TableLayout> {
     if rows.len() < 2 {
         return None;
     }
-    let leading_pipe = source
-        .get(rows[0].line.clone())?
+    let header_text = source.get(rows[0].line.clone())?;
+    let leading_pipe = header_text
         .trim_start()
         .trim_start_matches('>')
         .trim_start()
         .starts_with('|');
-    Some(TableLayout { rows, leading_pipe })
+    let trailing_pipe = header_text.trim_end().ends_with('|');
+    Some(TableLayout {
+        rows,
+        leading_pipe,
+        trailing_pipe,
+    })
 }
 
 /// Bytes of container prefix before a table row's own content.
@@ -494,7 +507,8 @@ fn insert_column(source: &str, layout: &TableLayout, column: usize) -> Option<So
         // "<new cell> | <existing cell>".
         let insert = if index == 1 { " --- |" } else { "  |" };
         let full_row = row.cells.len() == columns;
-        if layout.leading_pipe && full_row {
+        // Anchoring on an existing pipe needs both ends of the row to have one.
+        if layout.leading_pipe && layout.trailing_pipe && full_row {
             // Insert before the target cell, or after the final pipe when
             // appending past the last column.
             let offset = row
