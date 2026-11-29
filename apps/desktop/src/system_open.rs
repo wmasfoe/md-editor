@@ -38,11 +38,11 @@ pub(crate) struct SystemOpenRequest {
     /// delivery number, which made it unique *per callback* — so a re-sent
     /// callback never reproduced a previous identity and the consumed set could
     /// never match. Composing it from the path (plus the index inside one batch,
-    /// which separates two different files when both are unsupported-equal) is
-    /// what lets a duplicate wake-up collapse onto the identity already consumed.
+    /// which separates two different files when both are supported) is what lets a
+    /// repeat collapse onto the request **still queued**.
     ///
-    /// Two deliberate opens of the same path are told apart by *when* they
-    /// arrive, not by this string: see the module note and `SystemOpenQueue`.
+    /// Two deliberate opens of the same path are told apart by *when* they arrive,
+    /// not by this string: see the module note and `SystemOpenQueue`.
     pub(crate) identity: String,
     pub(crate) path: PathBuf,
 }
@@ -103,11 +103,11 @@ fn decode_file_url(url: &str) -> Option<PathBuf> {
     parsed.to_file_path().ok()
 }
 
-/// FIFO queue that consumes each request identity at most once per flow.
+/// FIFO queue that drops a repeat of a request still in flight.
 ///
-/// The consumed set empties when the queue drains, which is what separates a
-/// duplicate wake-up (arrives during a flow) from a deliberate re-open (issued
-/// after one). See the module note.
+/// Deduplication lives entirely in `enqueue`'s queued-identity check; there is no
+/// consumed set. Once an item has been handed over, a repeat is indistinguishable
+/// from a deliberate re-open and is kept -- see the module note.
 #[derive(Debug, Default)]
 pub(crate) struct SystemOpenQueue {
     pending: std::collections::VecDeque<SystemOpenRequest>,
@@ -146,17 +146,16 @@ impl SystemOpenQueue {
     /// The next request, without consuming it.
     ///
     /// The consumer waits on this rather than dequeuing eagerly. Dequeuing first
-    /// and then finding the workspace busy loses the item: it is already marked
-    /// consumed, so nothing retries it and the file never opens (OPEN-03).
+    /// and then finding the workspace busy loses the item: it has left the queue,
+    /// so nothing retries it and the file never opens (OPEN-03).
     pub(crate) fn front(&self) -> Option<&SystemOpenRequest> {
         self.pending.front()
     }
 
-    /// Removes and returns the next request, marking its identity consumed.
+    /// Removes and returns the next request.
     ///
-    /// When that empties the queue the consumed set is cleared too: the flow is
-    /// over, so the next open of the same path is a deliberate one rather than a
-    /// repeat of this delivery.
+    /// Nothing is recorded here: dedup only looks at what is still queued, so a
+    /// later delivery of the same path is treated as a new request.
     pub(crate) fn dequeue(&mut self) -> Option<SystemOpenRequest> {
         self.pending.pop_front()
     }
@@ -352,15 +351,14 @@ mod tests {
         assert!(queue.dequeue().is_none());
     }
 
-    /// OPEN-02: a repeat of the same request is enqueued again, deliberately.
+    /// OPEN-02: a repeat that is still in flight is dropped.
     ///
-    /// The audit asked for the opposite -- a duplicate wake-up consumed once while
-    /// a deliberate re-open stayed two items -- which needs a signal the callback
-    /// does not carry: both arrive as the same URL list. A path-plus-time-window
-    /// attempt was implemented and measured on the packaged app, and it dropped
-    /// legitimate re-opens: acceptance step A5 could not consume a second open of
-    /// the same document. The queue therefore keeps every delivery, and the
-    /// consequence is recorded at the module level rather than hidden here.
+    /// This is the half the identity can decide: a re-sent callback reproduces the
+    /// content-derived identity of the request still queued, so the repeat collapses
+    /// onto it. The other half -- a deliberate re-open after the first was handed
+    /// over -- is covered by the next test; it cannot be told apart from a repeat by
+    /// anything in the callback, and a 750 ms window that tried to approximate it was
+    /// measured to drop those re-opens (acceptance A5 failed) and was reverted.
     #[test]
     fn open02_a_repeat_while_in_flight_is_dropped() {
         let mut queue = SystemOpenQueue::default();
