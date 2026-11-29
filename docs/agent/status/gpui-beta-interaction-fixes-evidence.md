@@ -609,6 +609,25 @@ EOF
 （`editor-typeset/src/lib.rs:179`）并让 `spans_before`（186 行）读平移后的 span → 随机 200 步编辑后
 四个产物与整篇解析**逐字段相同**（硬门槛）→ 2k p95 ≤45 ms。
 
+**「平移」这一步做不到，方案 B 的成本因此比原估大得多。** `Paragraph.span` 是 `pub(super)`、
+`set_span` 是 `pub(crate)`（`gpui-base-0.10.0/src/text/node.rs:1619-1620`、`2387`），外部**无法改写**
+块相对 span；而 `BlockNode::span()` 对 `Paragraph` 返回的就是那个内部字段（`node.rs:487`）。所以
+「解析后把 span 加上偏移」在依赖外不可能实现。
+
+唯一可行的替代是**不信任树里的 span，改由我们已知的文档范围当家**：`with_leaf_keys` 已经收一个
+`fallback: Option<&Range<usize>>`，但当前传的是 `spans_before[index]`（`lib.rs:232-234`），而
+`spans_before` 本身正是从 `block.span()` 得来的（`lib.rs:186`）——**同一个来源，不是独立依据**。
+要改成传 editor-core `blocks()` 的文档范围，并让 `with_leaf_keys` 优先用它而不是 `block.span()`
+（`lib.rs:720-721` 现在是 `own_range.as_ref().or(fallback)`，即树里的 span 优先）。
+
+这已经不是机械平移，而是**换掉光标映射的依据**：它同时作用在现有的整篇解析路径上，而那条路径
+刚在 `bcffdbfc` 修过阅读位置缺陷（`top_source_offset` 依赖块范围）。因此这一步必须整篇等价性
+门禁先跑通再谈性能，不能边改边测。
+
+**结论**：方案 B 仍然可行，但不是「六步小改」，而是一次**影响光标映射权威来源**的重构。
+若想避开它，方案 D（fork gpui-base 放开 span 可写）是等价代价的另一条路；两者都需要专门的一个
+预算窗口，不适合在收尾阶段快改。
+
 **停止条件**：缓存命中率低于 50% 时本方案收益不足，改走「只解析视口」而不是继续调命中率。
 
 ### 已解决：渲染侧解析器与 editor-core 是同一个实现
