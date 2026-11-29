@@ -12,6 +12,7 @@ inkpoint-editor-typeset.workspace = true
 image = { version = "0.25", default-features = false, features = ["png"] }
 latex-rust = { version = "3.0.3", default-features = false }
 mermaid-rs-renderer = { version = "0.3.1", default-features = false }
+syntect = { version = "5.3.0", default-features = false, features = ["default-fancy"] }
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }

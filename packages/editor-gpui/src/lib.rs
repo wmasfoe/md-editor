@@ -5,6 +5,7 @@
 
 mod commands;
 mod diagram;
+mod highlight;
 mod image_source;
 mod native_layout;
 mod typeset_view;

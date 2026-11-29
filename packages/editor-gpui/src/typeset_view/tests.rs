@@ -34,6 +34,49 @@ fn open<'a>(
     (view, vcx)
 }
 
+/// A highlighted code block keeps every byte of its source.
+///
+/// Highlighting decorates the fence with ranges and colours; it never rewrites
+/// the text. This guards that seam end to end: the view opens the document,
+/// paints it with the highlighter installed, then types inside the fence, and
+/// the Markdown must still be what the user wrote plus the keystroke.
+#[gpui_kit::test]
+fn a_highlighted_code_block_keeps_its_source(cx: &mut TestAppContext) {
+    let source = "```rust\nfn main() {\n    println!(\"中文\");\n}\n```\n\nAfter.\n";
+    let (view, vcx) = open(cx, source);
+    assert_eq!(
+        markdown(&view, vcx),
+        source,
+        "the fence round-trips unchanged"
+    );
+
+    let caret = view.read_with(&*vcx, |view, _| {
+        view.markdown().find("main").expect("the function name") + "main".len()
+    });
+    vcx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.focus(window, cx);
+            view.set_caret(caret, cx);
+        });
+    });
+    vcx.simulate_input("_x");
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let edited = markdown(&view, vcx);
+    assert!(
+        edited.contains("fn main_x()"),
+        "the keystroke landed inside the fence and everything else survived: {edited:?}"
+    );
+    assert!(
+        edited.contains("println!(\"中文\")"),
+        "highlighting left the CJK literal intact: {edited:?}"
+    );
+    assert!(
+        edited.ends_with("```\n\nAfter.\n"),
+        "the fence still closes: {edited:?}"
+    );
+}
+
 /// The test the whole wiring exists for: a keystroke reaches the view and
 /// changes the document.
 ///
