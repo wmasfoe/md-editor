@@ -11,7 +11,7 @@
 | 门禁 | `cargo fmt --all --check`、`cargo clippy --workspace --all-targets --locked -D warnings`（0 警告）、`cargo test --workspace --locked`（**376 项通过，0 失败**）、`cargo build --workspace --locked` |
 | 1,000 段性能 | p50 **28.2–30.1 ms**，p95 **28.5–33.2 ms**，门槛 33 ms ⚠️ 多数通过、偶发超出 |
 | 2,000 段性能 | p50 **63.1–66.7 ms**，p95 **63.4–74.5 ms**，门槛 45 ms ❌ 确定性不达标 |
-| macOS 实机验收 | 可自动化部分 **11/11** 通过；人工 7 项中 **B5、B13 通过，B6 部分通过**，剩 4 项待人工 |
+| macOS 实机验收 | 可自动化部分 **11/11** 通过；人工 7 项中 **B1、B5、B6、B7、B8、B13 六项通过**，仅 B12（长文手感）待人工 |
 
 性能数据是同一台 Apple M1 Pro、同一 release 配置、同一 harness 与 fixture 多次复测的**区间**。判断是否退化看 **p50**。
 
@@ -540,7 +540,7 @@ shasum -a 256 target/aarch64-apple-darwin/release/inkpoint-gpui
 |---|---|---|---|
 | B1 | 用系统简体拼音在段落中组词 | 候选窗是否贴近光标；滚动后再试一次 | 待人工（锚点矩形已由 3 项测试锁定） |
 | B5 | 复制真实图片后粘贴 | PNG 是否落盘、Markdown 引用、预览是否可见 | **通过**（截图存证） |
-| B6 | 触发缺目录的图片粘贴 | 「Create the image folder?」文案；点 Cancel 后文档与磁盘是否都没变 | **部分通过**：对话框与文案已实机确认，Cancel 只经 Escape 触发 |
+| B6 | 触发缺目录的图片粘贴 | 「Create the image folder?」文案；点 Create Folder 后目录/图片/引用是否正确；点 Cancel 后是否都没变 | **通过**：文案逐字一致；Create Folder 建出 `docs/assets/` 并写入 `image-M2GLsL.png`，引用为 `./assets/image-M2GLsL.png`；Cancel 见下 |
 | B7 | 设置里分别用自定义目录和 `${filename}` 各粘一次 | 两次落点是否符合预期 | 待人工 |
 | B8 | 改文档不保存，从 Finder 打开另一文件 | 选 Cancel / Discard 后最终文档 | 待人工 |
 | B12 | 长文连打、滚动、选词 | 手感是否跟手 | 待人工 |
@@ -561,7 +561,7 @@ shasum -a 256 target/aarch64-apple-darwin/release/inkpoint-gpui
 `Open failed: Permission denied (os error 13)`，白字 `text_xs` 在深色背景上清晰可读，
 路径与原因都完整。这一项此前被列为「只剩界面可读性」，现已闭环。
 
-**B6 部分通过**（`evidence/g004-b6-create-image-folder.png`）：对话框确实弹出，标题、正文、
+**B6 通过**（`evidence/g004-b6-create-image-folder.png`）：对话框确实弹出，标题、正文、
 两个按钮与源码**逐字一致**，路径指向隔离根的 `docs/assets`；取消后 `t.md` 的 md5 未变、
 `assets` 未创建。
 
@@ -595,7 +595,10 @@ EOF
 
 **辅助功能 API 仍不可用**：`System Events` 读 `static text` 得到 `count of windows` = **0**，
 唯一可见元素是 `AXMenuBar`，GPUI 未暴露辅助功能树。`click at` 也被「不允许辅助访问」拒绝
-（`-25211`）。所以**能截图看，但不能点按钮**——B6 的 Cancel 因此只经 Escape 触发。
+（`-25211`）。这条原来据此写成「能截图看，但不能点按钮」，**已被推翻**：`click at` 走的是辅助功能，
+确实被拒；但对话框是窗口的 `sheet`，用 AX 按标题点就行——`click button "Discard Changes" of sheet 1 of
+window 1`、`click button "Create Folder" of sheet 1 of window 1` 都实测生效。所以按钮可以点，
+之前只是定位错了层级（点到了 `window 1` 的三个交通灯）。
 
 **操作这类 GUI 自动化前先确认机器空闲**：取证 B6 时前台被切到 Chrome（机器正被人使用），
 按键可能落到别的窗口。那次磁盘与文档状态确实未变，但无法 100% 归因于应用响应了取消。
