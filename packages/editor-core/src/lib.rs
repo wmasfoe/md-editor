@@ -110,6 +110,43 @@ pub struct SourceEdit {
 }
 
 /// Checks if text is a valid standalone URL (http, https, ftp).
+/// Byte offset just past a list marker at the start of `text`.
+///
+/// `- item` -> 2, `1. item` -> 3, `- [ ] task` -> 6. `None` when the text does not
+/// begin with a marker, so callers can fall back to the block range.
+fn marker_end(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while matches!(bytes.get(i), Some(b' ') | Some(b'\t')) {
+        i += 1;
+    }
+    match bytes.get(i) {
+        Some(b'-') | Some(b'*') | Some(b'+') => i += 1,
+        Some(byte) if byte.is_ascii_digit() => {
+            while matches!(bytes.get(i), Some(byte) if byte.is_ascii_digit()) {
+                i += 1;
+            }
+            match bytes.get(i) {
+                Some(b'.') | Some(b')') => i += 1,
+                _ => return None,
+            }
+        }
+        _ => return None,
+    }
+    if bytes.get(i) != Some(&b' ') {
+        return None;
+    }
+    i += 1;
+    // A task item carries its own marker before the text.
+    if bytes.get(i) == Some(&b'[')
+        && matches!(bytes.get(i + 2), Some(b']'))
+        && bytes.get(i + 3) == Some(&b' ')
+    {
+        i += 4;
+    }
+    Some(i)
+}
+
 /// The source text to write when inserting a block-shaped piece of Markdown.
 ///
 /// An image reference is a block of its own, but its Markdown is plain text, so
@@ -258,6 +295,29 @@ impl MarkdownDocument {
 
     /// Toggle one inline mark around a selected source range or word.
     /// An exact matching content range removes only that mark's syntax.
+    /// The content start of a non-paragraph block that begins exactly at `at`.
+    ///
+    /// Used to keep a collapsed-caret insert from landing in front of a block
+    /// marker, which would turn `# 标题` into `****# 标题` — the marker has to stay
+    /// first or the block stops existing.
+    fn block_content_start(&self, at: usize) -> Option<usize> {
+        let blocks = self.blocks().ok()?;
+        let block = blocks
+            .iter()
+            .find(|block| block.range.start == at && !matches!(block.kind, BlockKind::Paragraph))?;
+        if block.content_range.start > at {
+            return Some(block.content_range.start);
+        }
+        // A list reports its content as the whole block, marker included, so the
+        // marker has to be skipped by hand: `- item` must become `- **item**`, not
+        // `**- item**`.
+        if matches!(block.kind, BlockKind::List { .. }) {
+            let rest = self.source.get(at..block.range.end)?;
+            return marker_end(rest).map(|offset| at + offset);
+        }
+        None
+    }
+
     pub fn toggle_inline_mark(
         &self,
         selection: Range<usize>,
@@ -274,6 +334,20 @@ impl MarkdownDocument {
 
         // 1. Collapsed selection handling
         if selection.is_empty() {
+            // A caret at the very start of a heading, list item or quote would put
+            // the delimiters *before* the block marker and destroy the block.
+            // Measured: Bold at offset 0 of `# 修复验证` produced `****# 修复验证`,
+            // and the heading stopped being a heading. Same rule as the image
+            // insert: when the caret sits on a block's start, write into the block's
+            // content instead of in front of its marker.
+            //
+            // The whole selection is shifted, not just `pos`: the wrap at the end of
+            // this branch uses `selection`, so correcting only `pos` changed the
+            // lookups and not where the text landed.
+            let content_start = self
+                .block_content_start(selection.start)
+                .unwrap_or(selection.start);
+            let selection = content_start..content_start;
             let pos = selection.start;
             // Case 1a: Exactly between delimiters: **|**
             if self.source[..pos].ends_with(delimiter) && self.source[pos..].starts_with(delimiter)

@@ -618,3 +618,38 @@ fn block_insert_at_a_paragraph_start_needs_no_separator() {
         "![image](./a.png)"
     );
 }
+
+/// A collapsed-caret format must not land in front of a block marker.
+///
+/// Measured on the packaged app: Bold with the caret at offset 0 of `# 修复验证`
+/// produced `****# 修复验证`, and the heading stopped being a heading — the same
+/// class of damage as pasting an image at the document start. The caret is moved to
+/// the block's content start instead, so the marker stays first.
+#[test]
+fn a_collapsed_caret_at_a_block_start_keeps_the_marker_first() {
+    let cases = [
+        ("# 标题\n\n正文。\n", "## **标题**"),
+        ("- 项目\n", "- **项目**"),
+        ("> 引用\n", "> **引用**"),
+    ];
+    for (source, expected_start) in cases {
+        let document = MarkdownDocument::new(source);
+        let edit = document
+            .toggle_inline_mark(0..0, InlineFormat::Bold)
+            .expect("the format applies");
+        let out = document.apply(&edit).unwrap().source().to_string();
+        // The marker must still be first: the delimiters go inside the block.
+        assert!(
+            !out.starts_with("**"),
+            "{source:?} lost its marker: {out:?}"
+        );
+        assert!(
+            out.starts_with(&expected_start[..1]),
+            "{source:?} must still start with its marker: {out:?}"
+        );
+        assert!(
+            out.contains("**"),
+            "{source:?} must gain the delimiters: {out:?}"
+        );
+    }
+}
