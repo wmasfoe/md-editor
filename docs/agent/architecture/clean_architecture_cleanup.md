@@ -68,7 +68,13 @@ apps/desktop ──> editor-gpui ──> editor-typeset ──> editor-core
 | `typography.rs` / `image_paste.rs` / `links.rs` | 字体、图片粘贴事务、链接动作 |
 | `tests.rs` | 仍然通过真实窗口上下文驱动的交互测试 |
 
-### 4. `editor-core` 按关注点拆分
+### 4. 双击选词改用 Unicode 词边界
+
+- `word_range_at` 改用 UAX #29 词边界（`unicode-segmentation` 的 `split_word_bound_indices`），不再复用键盘移动的字符类运行。
+- 中文/日文按单个表意文字切分，双击 中 只选中这一个字；`a.b`、`hello_world` 这类读者视为一个词的连接保持整体选中。
+- 键盘按词移动与删除词仍使用字符类运行（它们要在换行、标点处停下），两套语义的分工写在 `editor-core::word` 的模块文档里。
+
+### 5. `editor-core` 按关注点拆分
 
 - `document.rs`：`MarkdownDocument`、块与行内标记、范围校验的编辑、`block_insert_markdown`。
 - `parse.rs`：Markdown → 流块与行内标记（mdast 是依赖边，不是 API）。
@@ -77,12 +83,29 @@ apps/desktop ──> editor-gpui ──> editor-typeset ──> editor-core
 - `session/`：`command`（命令与错误词表）、`selection`、`history`、`composition`（IME 投影）、`editing`、`format`、`list`、`table`、`tests`。
 - 历史的“是否可并入上一步”记账从直接写字段改为 `History::end_join()`，让光标移动成为一个具名边界。
 
-## 四、后续技术债（尚未处理）
+### 6. 排版投影、桌面组合根和测试脚手架拆分
 
-- `packages/editor-typeset/src/lib.rs` 仍有 1,371 行：`TypesetDocument` 的投影、叶 key 分配与测试混在一个文件，可再拆 `projection` / `keys` / `tests`。
-- `apps/desktop/src/workspace.rs`（1,061 行）与 `workspace/chrome.rs`（961 行）：文档生命周期、文件动作、AI 建议、图片粘贴、侧边栏与状态栏仍集中在两个文件。
-- `packages/editor-gpui/tests/support/native_writing.rs`（788 行）是跨用例的测试脚手架，后续新增交互时容易继续膨胀。
-- 中文双击选词目前选择整段汉字（`WordClass::Word` 的连续运行）。UAX #29 的词边界可以只选一个词，但这属于行为变更，不在本次“仅搬家”的范围内。
+- `editor-typeset/src/lib.rs`（1,371 行）拆成 `document/{mod,parse,reveal,mapping,render}` 与 `tests`：投影构建、局部揭示、偏移查询、元素生成四类职责分开。
+- `apps/desktop/src/workspace.rs`（1,061 行）拆成 `workspace/{documents,files,images,ai,hot_exit}`；`workspace/chrome.rs`（961 行）拆成 `chrome/{title_bar,sidebar,drafts,render,host_command}`。
+- `editor-gpui/tests/support/native_writing.rs`（788 行）拆成 `native_harness`（两个共享助手）、`native_writing`（行为测试）与 `native_perf`（夹具与延迟测量）。
+
+## 四、后续技术债
+
+当前没有已知的结构性债务阻塞功能开发。新增代码时按下面的归属放，就不会重新长回巨型文件：
+
+| 要加的东西 | 放哪里 |
+| --- | --- |
+| 新的编辑命令语义（Markdown 规则、事务） | `editor-core/src/session/` 对应命令组 + `editor-core/src/document.rs` |
+| 新的排版投影规则、源/显示偏移 | `editor-typeset/src/document/` |
+| 新的视图交互、鼠标语义、键位 | `editor-gpui/src/typeset_view/` 对应模块（`pointer`/`cursor`/`editing`/`keymap`） |
+| 新的渲染后端（图表、公式、图片格式） | `editor-gpui/src/diagram/`，通过 `BlockDecorator` 注入 |
+| 新的桌面能力（文件、设置、AI、会话） | `apps/desktop/src/workspace/` 对应文件 |
+| 新的窗口表面（面板、弹窗） | `apps/desktop/src/workspace/chrome/` |
+
+仍然值得留意的点：
+
+- `editor-core/src/table_edit.rs`（772 行）是单一职责模块，但表格结构命令继续增长时应再拆。
+- `editor-typeset/src/projection.rs`（648 行）与 `document/mapping.rs` 的边界是“投影构建 vs 查询”，新增映射规则时先判断属于哪一侧。
 
 ## 五、验证
 
@@ -94,7 +117,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-清理后的结果：三条命令全部通过，`cargo test --workspace --locked` 共 395 个测试通过（含 1 个 ignored）。拆分过程只移动代码，没有改写逻辑；对比拆分前后原文件的函数名集合，未发现丢失。
+清理后的结果：三条命令全部通过，`cargo test --workspace --locked` 共 396 个测试通过（含 1 个 ignored）。拆分过程只移动代码，没有改写逻辑；对比拆分前后原文件的函数名集合，未发现丢失。
 
 对应提交：
 
@@ -102,3 +125,6 @@ cargo test --workspace --locked
 - `refactor(editor-typeset): invert the diagram decoration dependency`
 - `refactor(editor-gpui): split the editor view by responsibility`
 - `refactor(editor-core): split the document model and the session by concern`
+- `refactor(desktop): split the workspace and its window chrome by surface`
+- `test(editor-gpui): split the native writing harness by purpose`
+- `refactor(editor-core): use Unicode word boundaries for double-click selection`
