@@ -103,8 +103,13 @@ impl TableHandles {
         region.contains(&point)
     }
 
-    /// The handle whose target equals `target`, for tests and for repainting a
-    /// hovered handle after the pointer leaves the gutter.
+    /// The handle whose target equals `target`.
+    ///
+    /// Test-only: production looks handles up by geometry (`hit_at`) or takes the
+    /// visible set wholesale, never by target. It used to be `pub` with a
+    /// docstring claiming a repaint use that does not exist, which is the same
+    /// "public API without a caller" this branch removed elsewhere.
+    #[cfg(test)]
     pub fn find(&self, target: HandleTarget) -> Option<TableHandle> {
         self.handles
             .iter()
