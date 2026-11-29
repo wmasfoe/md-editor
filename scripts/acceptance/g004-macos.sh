@@ -267,6 +267,16 @@ minimised() {
 window_title() {
   osascript -e 'tell application "System Events" to tell process "Inkpoint GPUI Preview" to get name of every window' 2>/dev/null | tr -d '\n'
 }
+# Whether the app itself owns the front-most slot. `activate_window` ordering a window
+# front is not the same claim: a restored window in a non-frontmost app is still not
+# "置前", which is the half of the brief this check exists for.
+app_frontmost() {
+  lsappinfo info -only name "$(lsappinfo front)" 2>/dev/null | grep -q 'Inkpoint GPUI Preview'
+}
+# Whether window 1 is the key window (the one receiving keys).
+window_key() {
+  osascript -e 'tell application "System Events" to tell process "Inkpoint GPUI Preview" to get value of attribute "AXMain" of window 1' 2>/dev/null | tr -d '\n'
+}
 wait_for_queue_drain || bad "A9 queue did not drain before the minimise check"
 mark_ingress
 launch "$DOCS/plain.md" >/dev/null 2>&1
@@ -278,10 +288,15 @@ if [ "$(minimised)" = "true" ]; then
   sleep 5
   title="$(window_title)"
   state="$(minimised)"
-  if [ "$state" = "false" ] && [ "${title#*中文}" != "$title" ]; then
-    ok "A9 minimised window restored and switched on Finder open ($title)"
+  key="$(window_key)"
+  front="no"; app_frontmost && front="yes"
+  # Four independent claims, because each has failed on its own at some point:
+  # restored, frontmost, key window, and the delivered document actually on screen.
+  if [ "$state" = "false" ] && [ "$front" = "yes" ] && [ "$key" = "true" ] \
+     && [ "${title#*中文}" != "$title" ]; then
+    ok "A9 restored, frontmost, key and on the delivered file (minimized=$state front=$front key=$key title=$title)"
   else
-    bad "A9 minimised window not restored on Finder open: AXMinimized=$state title=$title"
+    bad "A9 incomplete on Finder open: minimized=$state front=$front key=$key title=$title"
   fi
 else
   bad "A9 could not minimise the window to set up the check (AXMinimized=$(minimised))"
