@@ -33,7 +33,7 @@ ps eww -p "$pid" | tr ' ' '\n' | grep -qx "INKPOINT_DATA_ROOT=$ROOT/data" \
 
 **为什么要显式验证**：上面那条 `grep -qx` 是唯一能区分「真的隔离」和「静默回落」的检查。已实测两种失败形态——(a) 应用已在运行时 `--env` 被拒绝、退出码仍 0；(b) 先不带 `--env` 启动再补 `--env`，同样被拒绝。两种情况下 `INKPOINT_DATA_ROOT` 都不在进程环境里，而应用照常工作，看不出任何异常。
 
-设置文件在 `$ROOT/data/settings.json`（由 `app_data::data_root()` + `data_path(.., "settings.json")` 决定）。图片目录的键是 **`editor` 段下的 `imageDirectory`**，即 `{"editor":{"imageDirectory":"./assets"}}`，默认 `./assets`；写在顶层会被静默忽略（见 B7）。
+设置文件在 **`$ROOT/settings.json`**，**不是** `$ROOT/data/settings.json`。`resolve_data_root()`（`app_data.rs:36-48`）在覆盖路径是绝对路径时**直接返回该路径本身**，不再拼接 `data`；`data_path(root, "settings.json")` 就是 `root.join("settings.json")`。助记：`$ROOT/data/` 只用于 `session.json` 这类文档状态，`settings.json` 在根上。图片目录的键是 **`editor` 段下的 `imageDirectory`**，即 `{"editor":{"imageDirectory":"./assets"}}`，默认 `./assets`；写在顶层会被静默忽略（见 B7）。
 
 **`INKPOINT_DATA_ROOT` 必须是绝对路径**（源码 `app_data.rs:40`）：相对路径会被静默忽略并打印 `Ignoring INKPOINT_DATA_ROOT: ... is not an absolute path.`，然后回落到真实的 `~/Library/Application Support/md-editor`——也就是说验收会污染你自己的草稿和设置。上面用 `mktemp -d` 得到的是绝对路径，照抄即可；**不要**改成 `./tmp` 之类。
 
