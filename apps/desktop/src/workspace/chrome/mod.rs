@@ -10,6 +10,7 @@ mod host_command;
 mod name_prompt;
 mod render;
 mod sidebar;
+mod tab_strip;
 mod title_bar;
 
 use std::sync::{Arc, LazyLock};

@@ -1,9 +1,37 @@
 //! The open documents a window shows, and which one is in front.
 //!
+//! A tab pairs a document with the editor entity that renders it: the editing
+//! session, undo history and scroll position all live in that entity, so two tabs
+//! are independent by construction rather than by copying state around.
+//!
 //! The ordering rules are the part that is easy to get wrong — which tab becomes
 //! active after a close, and what happens when the last one goes — so the set is
-//! generic over what a tab holds and tested without a window. Wiring it to the
-//! editor entities is the next step; until then it is compiled for tests only.
+//! generic over what a tab holds and tested without a window.
+
+use std::sync::Arc;
+
+use gpui_kit::Entity;
+use inkpoint_editor_gpui::TypesetView as DesktopEditor;
+
+use crate::document::Document;
+
+/// One open document and the editor that shows it.
+pub(crate) struct Tab {
+    pub(crate) document: Arc<Document>,
+    pub(crate) editor: Entity<DesktopEditor>,
+}
+
+impl Tab {
+    /// Wraps a document and its editor.
+    pub(crate) fn new(document: Arc<Document>, editor: Entity<DesktopEditor>) -> Self {
+        Self { document, editor }
+    }
+
+    /// Whether the buffer differs from what is on disk.
+    pub(crate) fn is_dirty(&self, cx: &gpui_kit::App) -> bool {
+        self.editor.read(cx).markdown() != self.document.markdown
+    }
+}
 
 /// Ordered tabs with one in front.
 pub(crate) struct TabSet<T> {
@@ -105,6 +133,49 @@ impl<T> TabSet<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::AppContext as _;
+
+    /// Two open documents keep their own history and dirty state.
+    ///
+    /// This is the whole point of a tab owning its editor entity: undo in one
+    /// document must not reach into another, and a document that differs from
+    /// disk must not make its neighbour look unsaved.
+    #[gpui_kit::test]
+    fn two_tabs_keep_their_own_history_and_dirty_state(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(gpui_kit::init);
+        // One window holds both editors: what is being tested is that they are
+        // separate entities, not that they are in separate windows.
+        let (first, vcx) = cx.add_window_view(|window, cx| DesktopEditor::new(window, cx, ""));
+        let second = vcx.update(|window, cx| cx.new(|cx| DesktopEditor::new(window, cx, "")));
+        let mut set = TabSet::new(Tab::new(Arc::new(Document::default()), first.clone()));
+        set.push(Tab::new(Arc::new(Document::default()), second.clone()));
+
+        // An edited document has something to undo; the untouched one does not.
+        first.update(cx, |editor, cx| {
+            editor
+                .replace_markdown_undoable("edited", None, cx)
+                .expect("the edit applies");
+        });
+        cx.update(|cx| {
+            assert!(first.read(cx).can_undo(), "the edited tab can undo");
+            assert!(
+                !second.read(cx).can_undo(),
+                "the untouched tab has its own, empty history"
+            );
+        });
+
+        // Dirty follows the buffer, so only the edited tab is unsaved.
+        cx.update(|cx| {
+            assert!(set.tabs()[0].is_dirty(cx));
+            assert!(!set.tabs()[1].is_dirty(cx));
+        });
+
+        // Opening a document in the second tab does not touch the first.
+        cx.update(|cx| {
+            assert_eq!(first.read(cx).markdown(), "edited");
+            assert_eq!(second.read(cx).markdown(), "");
+        });
+    }
 
     fn set() -> TabSet<&'static str> {
         TabSet::new("first")

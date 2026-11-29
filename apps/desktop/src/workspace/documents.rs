@@ -30,12 +30,16 @@ impl Workspace {
             .as_ref()
             .and_then(|path| path.parent())
             .map(|parent| parent.to_path_buf());
-        self.editor().update(cx, |editor, cx| {
+        let editor = super::build_editor(&document.markdown, window, cx);
+        super::apply_typography(&editor, cx);
+        editor.update(cx, |editor, cx| {
             editor.set_document_directory(document_directory, cx);
-            editor.replace_markdown(&document.markdown, cx);
             editor.focus(window, cx);
         });
-        self.document = Arc::new(document);
+        let wiring = super::follow_editor(&editor, window, cx);
+        self.tabs
+            .push(super::tabs::Tab::new(Arc::new(document), editor));
+        self._editor_wiring = wiring;
         self.suggestion = None;
         self.draft_preview_open = false;
         self.pending_draft = crate::session::check_pending_draft(
@@ -74,12 +78,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if !is_markdown(&path) {
-            self.editor
+            self.editor()
                 .update(cx, |editor, cx| editor.set_readonly(false, cx));
             self.message("Choose a Markdown or MDX file.", cx);
             return;
         }
-        self.editor
+        self.editor()
             .update(cx, |editor, cx| editor.set_readonly(true, cx));
         self.file_busy = true;
         self.message("Opening document…", cx);
@@ -90,7 +94,7 @@ impl Workspace {
             let result = job.await;
             let _ = workspace.update_in(cx, |this, window, cx| {
                 this.file_busy = false;
-                this.editor
+                this.editor()
                     .update(cx, |editor, cx| editor.set_readonly(false, cx));
                 match result {
                     Ok(document) => this.install_document(document, window, cx),
@@ -179,7 +183,7 @@ impl Workspace {
                 this.file_busy = false;
                 match result {
                     Ok(saved) => {
-                        this.document = Arc::new(saved);
+                        this.set_document(Arc::new(saved));
                         this.update_title(window, cx);
                         if !this.dirty(cx) {
                             // The document matches disk, so there is nothing to

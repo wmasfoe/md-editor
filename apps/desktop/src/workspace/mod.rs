@@ -13,7 +13,6 @@ mod documents;
 mod files;
 mod hot_exit;
 mod images;
-#[cfg(test)]
 mod tabs;
 
 pub(crate) use self::chrome::DocumentMetricKind;
@@ -24,6 +23,7 @@ use gpui_kit::{component::tree::TreeState, *};
 
 use self::ai::local_ai_service;
 use self::chrome::{NamePrompt, NamePromptKind, OutlineEntry};
+use self::tabs::{Tab, TabSet};
 use crate::{APP_NAME, document::Document, folder::EntryKind, local_ai::LocalAiService, settings};
 use inkpoint_editor_gpui::{
     ImagePaste, LinkActivated, PasteTarget, TypesetTypography, TypesetView as DesktopEditor,
@@ -44,7 +44,10 @@ actions!(
         MoveToTrash,
         NewDocumentHere,
         NewFolderHere,
-        RenameEntry
+        RenameEntry,
+        CloseTab,
+        NextTab,
+        PreviousTab
     ]
 );
 
@@ -75,8 +78,8 @@ enum SidebarTab {
 }
 
 pub(crate) struct Workspace {
-    editor: Entity<DesktopEditor>,
-    document: Arc<Document>,
+    /// Every open document, in strip order, with the editor showing it.
+    tabs: TabSet<Tab>,
     has_active_document: bool,
     document_generation: u64,
     welcome_focus: FocusHandle,
@@ -107,6 +110,33 @@ pub(crate) struct Workspace {
     _settings_observer: Subscription,
     _ai_shutdown: Subscription,
     _session_quit: Subscription,
+}
+
+/// Creates an editor for a document, with the host behaviour it expects.
+///
+/// Each open document gets its own entity: that is what makes its undo history,
+/// caret and scroll independent of the other tabs.
+pub(super) fn build_editor(
+    markdown: &str,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Entity<DesktopEditor> {
+    cx.new(|cx| {
+        let mut editor = DesktopEditor::new(window, cx, markdown);
+        editor.set_image_paste_enabled(true);
+        editor
+    })
+}
+
+/// Applies the current typography preferences to `editor`.
+pub(super) fn apply_typography(editor: &Entity<DesktopEditor>, cx: &mut App) {
+    let preferences = &settings::current(cx).read(cx).editor;
+    let typography = TypesetTypography {
+        body_font_size: f32::from(preferences.wysiwyg_font_size),
+        prose_font_family: preferences.prose_font_family.clone(),
+        code_font_family: preferences.code_font_family.clone(),
+    };
+    editor.update(cx, |editor, cx| editor.set_typography(typography, cx));
 }
 
 /// The subscriptions that tie the workspace to one editor entity.
@@ -190,24 +220,11 @@ fn follow_editor(
 
 impl Workspace {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let editor = cx.new(|cx| {
-            let mut editor = DesktopEditor::new(window, cx, "");
-            editor.set_image_paste_enabled(true);
-            editor
-        });
-        let apply_typography = |editor: &Entity<DesktopEditor>, cx: &mut App| {
-            let preferences = &settings::current(cx).read(cx).editor;
-            let typography = TypesetTypography {
-                body_font_size: f32::from(preferences.wysiwyg_font_size),
-                prose_font_family: preferences.prose_font_family.clone(),
-                code_font_family: preferences.code_font_family.clone(),
-            };
-            editor.update(cx, |editor, cx| editor.set_typography(typography, cx));
-        };
+        let editor = build_editor("", window, cx);
         apply_typography(&editor, cx);
         let settings_entity = settings::current(cx).clone();
         let _settings_observer = cx.observe(&settings_entity, move |this, _, cx| {
-            apply_typography(&this.editor, cx);
+            apply_typography(this.editor(), cx);
         });
         let editor_wiring = follow_editor(&editor, window, cx);
         let appearance_observer = window.observe_window_appearance(settings::sync_system_theme);
@@ -256,8 +273,7 @@ impl Workspace {
             }
         });
         let view = Self {
-            editor,
-            document: Arc::default(),
+            tabs: TabSet::new(Tab::new(Arc::default(), editor)),
             has_active_document: false,
             document_generation: 0,
             welcome_focus: cx.focus_handle(),
@@ -295,12 +311,33 @@ impl Workspace {
     /// document can become a tab without every call site learning about the tab
     /// strip.
     pub(super) fn document(&self) -> &Arc<Document> {
-        &self.document
+        &self.tabs.active().document
+    }
+
+    /// Replaces the document the active tab shows, keeping its editor and
+    /// history: saving is not a reason to lose undo.
+    pub(super) fn set_document(&mut self, document: Arc<Document>) {
+        self.tabs.active_mut().document = document;
     }
 
     /// The editor entity that shows the active document.
     pub(super) fn editor(&self) -> &Entity<DesktopEditor> {
-        &self.editor
+        &self.tabs.active().editor
+    }
+
+    /// Every open document, in strip order.
+    pub(super) fn open_tabs(&self) -> &[Tab] {
+        self.tabs.tabs()
+    }
+
+    /// How many documents are open.
+    pub(super) fn tab_count(&self) -> usize {
+        self.tabs.len()
+    }
+
+    /// Where the document in front sits in the strip.
+    pub(super) fn active_tab(&self) -> usize {
+        self.tabs.active_index()
     }
 
     pub(super) fn dirty(&self, cx: &App) -> bool {
@@ -308,7 +345,7 @@ impl Workspace {
     }
 
     pub(super) fn document_name(&self) -> std::borrow::Cow<'_, str> {
-        self.document
+        self.document()
             .path
             .as_ref()
             .and_then(|path| path.file_name())

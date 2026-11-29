@@ -252,7 +252,7 @@ impl Workspace {
                     multiple: false,
                     prompt: Some("Open Markdown".into()),
                 });
-                self.editor
+                self.editor()
                     .update(cx, |editor, cx| editor.set_readonly(true, cx));
                 self.file_busy = true;
                 cx.spawn_in(window, async move |workspace, cx| {
@@ -267,7 +267,7 @@ impl Workspace {
                         if let Some(path) = path {
                             this.load_document(path, window, cx);
                         } else {
-                            this.editor
+                            this.editor()
                                 .update(cx, |editor, cx| editor.set_readonly(false, cx));
                             cx.notify();
                         }
@@ -465,5 +465,90 @@ impl Workspace {
                 cx.notify();
             }
         }
+    }
+}
+
+impl Workspace {
+    /// Puts the tab at `index` in front.
+    pub(super) fn activate_tab(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tabs.activate(index) {
+            self.follow_active_tab(window, cx);
+        }
+    }
+
+    /// Cycles to the next or previous tab.
+    pub(super) fn cycle_tab(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.activate_next(forward) {
+            self.follow_active_tab(window, cx);
+        }
+    }
+
+    /// Closes the document in front, asking first when it has unsaved changes.
+    pub(super) fn close_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.dirty(cx) {
+            self.detach_active_tab(window, cx);
+            return;
+        }
+        let name = self.document_name().into_owned();
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Discard unsaved changes?",
+            Some(&format!(
+                "{name} has unsaved changes. Closing the tab discards them."
+            )),
+            &["Discard", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |workspace, cx| {
+            let answer = answer.await;
+            let _ = workspace.update_in(cx, |this, window, cx| {
+                if matches!(answer, Ok(0)) {
+                    this.detach_active_tab(window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Drops the active tab and puts its neighbour in front.
+    fn detach_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let index = self.tabs.active_index();
+        self.tabs.close(index);
+        self.suggestion = None;
+        if self.tabs.is_empty() {
+            // Nothing left: an empty document keeps the window and the document
+            // accessors valid while the welcome screen is what the user sees.
+            self.install_document(crate::document::Document::default(), window, cx);
+            self.has_active_document = false;
+            self.update_title(window, cx);
+        } else {
+            self.follow_active_tab(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Points the window's behaviour at the tab that is now in front.
+    fn follow_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = self.tabs.active().editor.clone();
+        super::apply_typography(&editor, cx);
+        self._editor_wiring = super::follow_editor(&editor, window, cx);
+        let directory = self
+            .document()
+            .path
+            .as_ref()
+            .and_then(|path| path.parent())
+            .map(|parent| parent.to_path_buf());
+        editor.update(cx, |editor, cx| {
+            editor.set_document_directory(directory, cx);
+            editor.focus(window, cx);
+        });
+        self.has_active_document = true;
+        self.update_title(window, cx);
+        cx.notify();
     }
 }

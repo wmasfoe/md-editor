@@ -10,9 +10,9 @@ use gpui_kit::{
 
 use crate::appearance::Palette;
 use crate::workspace::{
-    CloseDocument, ContinueWithLocalAi, FileAction, MoveToTrash, NewDocument, NewDocumentHere,
-    NewFolderHere, OpenDocument, OpenFolder, RefreshFolder, RenameEntry, RevealInFinder, SaveAs,
-    SaveDocument, Workspace,
+    CloseDocument, CloseTab, ContinueWithLocalAi, FileAction, MoveToTrash, NewDocument,
+    NewDocumentHere, NewFolderHere, NextTab, OpenDocument, OpenFolder, PreviousTab, RefreshFolder,
+    RenameEntry, RevealInFinder, SaveAs, SaveDocument, Workspace,
 };
 
 use super::host_command::host_command;
@@ -29,6 +29,7 @@ impl Render for Workspace {
         let banner = self.draft_recovery_banner(palette, cx);
         let preview_modal = self.draft_preview_modal(palette, cx);
         let name_overlay = super::name_prompt::overlay(self, palette, cx);
+        let tab_strip = super::tab_strip::tab_strip(self, palette, cx);
         let content = if self.has_active_document {
             div()
                 .flex()
@@ -128,6 +129,15 @@ impl Render for Workspace {
                 }
             }))
             .on_action(
+                cx.listener(|this, _: &CloseTab, window, cx| this.close_active_tab(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &NextTab, window, cx| this.cycle_tab(true, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &PreviousTab, window, cx| this.cycle_tab(false, window, cx)),
+            )
+            .on_action(
                 cx.listener(|this, _: &RefreshFolder, window, cx| this.refresh_folder(window, cx)),
             )
             .on_action(cx.listener(|this, _: &RevealInFinder, _, cx| {
@@ -146,7 +156,7 @@ impl Render for Workspace {
                 } else if this.has_active_document
                     && let Some(mapped) = host_command(*command)
                 {
-                    this.editor
+                    this.editor()
                         .update(cx, |editor, cx| editor.execute_command(mapped, window, cx));
                     // A rejected command used to fail silently: the menu click did
                     // nothing and the user had no way to know why.
@@ -157,6 +167,7 @@ impl Render for Workspace {
                 }
             }))
             .child(title_bar)
+            .children(tab_strip)
             .child(
                 div()
                     .flex()

@@ -345,7 +345,7 @@ impl Workspace {
                     .accessibility_label(entry.title.clone())
                     .child(div().truncate().text_sm().child(entry.title.clone()))
                     .on_click(cx.listener(move |this, _, _window, cx| {
-                        this.editor
+                        this.editor()
                             .update(cx, |editor, cx| editor.seek_line(line, cx));
                     }))
             }))
