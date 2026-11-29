@@ -1,14 +1,15 @@
-B7 观测记录（当前候选包 sha11aecc9b，包内二进制 28b56570）
-生成时间：2026-11-29 19:24:39
+B7 观测（候选包 0.23.4-beta.sha11aecc9b，包内二进制 28b56570；图片为 240x160、763 字节的棋盘图）
+时间：2026-11-29 19:37:00
 
-第 1 步 settings.json: {"editor":{"imageDirectory":"./pics"}}
-  落点文件：docs/pics/image-sKfnsd.png
-  保存的引用：![image](./pics/image-sKfnsd.png)
-  文档：docs/note.md（该引用随后被第 2 步覆盖，故在此留档）
+第 1 步 settings: {"editor":{"imageDirectory":"./pics"}}
+  落点：docs/pics/image-gpGoXI.png
+  引用：![image](./pics/image-gpGoXI.png)
+  第 1 步的文档与图片另存于 docs/step1/（避免被第 2 步覆写）
+  截图：g004-b7-step1-pics.png
 
-第 2 步 settings.json: {"editor":{"imageDirectory":"${filename}"}}
-  落点文件：docs/note/image-hrdApl.png
-  保存的引用：![image](./note/image-hrdApl.png)
-  文档：docs/note.md
+第 2 步 settings: {"editor":{"imageDirectory":"${filename}"}}
+  落点：docs/note/image-ThtJO1.png
+  引用：![image](./note/image-ThtJO1.png)
+  截图：g004-b7-step2-filename.png
 
-两次落点均未误建 docs/assets。图片为 240x160、763 字节的棋盘图。
+两次落点均未误建 docs/assets。两次都使用真实尺寸图片，故“预览可见”也成立。

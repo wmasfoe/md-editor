@@ -677,8 +677,8 @@ shasum -a 256 target/aarch64-apple-darwin/release/inkpoint-gpui
 | B1 | 用系统简体拼音在段落中组词 | 候选窗是否贴近光标；光标移位后再试一次 | **通过**（当前包）：组字 `ni hao` 时候选窗贴其正下方；下移 8 次后光标停在第 3 行，候选窗随之移到该行下方。截图 `g004-b1-pinyin-candidate.png`、`g004-b1-candidate-follows-caret.png` |
 | B5 | 复制真实图片后粘贴 | PNG 是否落盘、Markdown 引用、预览是否可见 | **通过**（当前包）：240×160、763 B PNG → `docs/assets/image-RQzjdg.png`，引用 `./assets/image-RQzjdg.png`，**文档内可见棋盘预览**。截图 `g004-b5-image-pasted.png` |
 | B6 | 触发缺目录的图片粘贴 | 「Create the image folder?」文案；Create Folder 与 Cancel 两分支 | **通过**（当前包，两分支都验）：Create Folder → 建出 `docs/assets/` 并写入图片、引用正确；Cancel → `assets` 未创建、`b6.md` md5 `28e83229…` 前后一致、磁盘未变 |
-| B7 | 设置里分别用自定义目录和 `${filename}` 各粘一次 | 两次落点是否符合预期 | **通过**（当前包）：`./pics` → `docs/pics/image-sKfnsd.png`（引用同路径）；`${filename}` → `docs/note/image-hrdApl.png`（引用 `./note/image-hrdApl.png`）；均未误建 `assets`。两次观测另存 `evidence/g004-b7-observed.txt`（第 1 步引用会被第 2 步覆写），截图 `g004-b7-custom-directory.png`。两次都用 4×4 图，只证落点与引用、不证视觉 |
-| B8 | 改文档不保存，从 Finder 打开另一文件 | 选 Cancel / Discard 后最终文档 | **通过**：三分支逐一验过；Discard 在补丁后构建上复核——`t.md` md5 仍 `14e08bef…`、磁盘未变、窗口切 `u.md`。Cancel/Save 截图来自更早构建，未在补丁后重取 |
+| B7 | 设置里分别用自定义目录和 `${filename}` 各粘一次 | 两次落点是否符合预期 | **通过**（当前包，**真图重做**）：`./pics` → `docs/pics/image-gpGoXI.png`（引用同路径，截图 `g004-b7-step1-pics.png`）；`${filename}` → `docs/note/image-ThtJO1.png`（引用 `./note/image-ThtJO1.png`，截图 `g004-b7-step2-filename.png`）；均未误建 `assets`。两次都用 **240×160、763 B** 的真图，因此「预览可见」也成立；第 1 步的文档与图片另存 `docs/step1/`，不再被第 2 步覆写，观测记录在 `evidence/g004-b7-observed.txt` |
+| B8 | 改文档不保存，从 Finder 打开另一文件 | 选 Cancel / Discard 后最终文档 | **通过**（当前包，**三分支全部重做**）：Cancel → 仍停 `t.md •`、磁盘 md5 未变（`g004-b8-cancel-stayed.png`）；Save → 磁盘 md5 由 `14e08bef…` 变 `b3a09ceb…`、内容写入 `SAVED# 原文档`、窗口切 `u.md`（`g004-b8-save-wrote.png`）；Discard → md5 仍 `14e08bef…`、磁盘未变、窗口切 `u.md`（`g004-b8-discard-changes.png`） |
 | B12 | 长文连打、滚动、选词 | 客观部分：能否正常打开与渲染；主观部分：手感是否跟手 | 客观**通过**（当前包）：600 段 / **86 KB** 文档正常打开，标题、段落、粗体/代码/链接均正确渲染，**19806 词**，无白屏报错（`g004-b12-long-document-opens.png`）。**手感由需求方判定为通过**（原话「先算通过」，2026-11-29）——这是需求方的接受决定，不是代理测出的手感 |
 | B13 | 投递 `chmod 000` 的文件 | 状态栏消息是否清晰可读 | **通过**（截图存证） |
 
@@ -730,7 +730,7 @@ G004 的 B 类 7 项全部有结论（B1、B5、B6、B7、B8、B13 完整通过�
 
 **证据强度的诚实说明（逐项说清，不粉饰）**：
 - B5 已从 4×4 的 72 字节图换成 240×160、763 字节的棋盘图，文档内可见完整预览，因此「预览」这一半有了真实视觉证据；B7 两次仍用 4×4 图（只证落点与引用，不证视觉）。
-- B6 的 Create Folder 与 Cancel 两个分支现均在最终包上验过；B8 的 Cancel/Save 分支截图仍来自更早轮次，最终包只逐条复核了 Discard 这一支。
+- B6 的 Create Folder 与 Cancel、B7 的两步（真图）、B8 的三分支现均在同一候选包上验过，截图为本轮现场所取。
 - **B12 的手感**：我无法取得连打/滚动/选词的操作记录（注入按键没有进入编辑器：连打 10 个字符后文件仍 86201 字节、不含 `abcdefghij`）。这一项由需求方判定为通过（原话「先算通过」，2026-11-29），依据是客观部分（600 段打开渲染正常）+ 已量化的延迟（1k 30.7 ms / 2k 67.6 ms）。**这是需求方的接受决定，不是代理测出来的手感。**
 
 ### 自动取证路径：一条可用，一条不可用
