@@ -589,3 +589,76 @@ impl Workspace {
         .detach();
     }
 }
+
+impl Workspace {
+    /// Carries out a drop of files from outside the window.
+    pub(super) fn handle_external_drop(
+        &mut self,
+        paths: &gpui_kit::ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match super::drop_target::classify(paths.paths()) {
+            super::drop_target::DropAction::OpenDocument(path) => {
+                self.open_path(path, window, cx);
+            }
+            super::drop_target::DropAction::InsertImages(paths) => {
+                self.insert_dropped_images(&paths, window, cx);
+            }
+            super::drop_target::DropAction::Ignore => {
+                self.message("Drop a Markdown document or a picture to use it here.", cx);
+            }
+        }
+    }
+
+    /// Copies dropped pictures into the assets folder and inserts each one.
+    ///
+    /// The write, naming, duplicate handling and insertion are the same as a
+    /// pasted image: a dropped file is only a different way to arrive at the same
+    /// picture.
+    fn insert_dropped_images(
+        &mut self,
+        paths: &[PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for path in paths {
+            let bytes = match std::fs::read(path) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    self.message(
+                        format!(
+                            "Could not read {}: {error}",
+                            crate::file_ops::file_name(path)
+                        ),
+                        cx,
+                    );
+                    continue;
+                }
+            };
+            let format = match image_format(path) {
+                Some(format) => format,
+                None => continue,
+            };
+            let target = self.editor().read(cx).paste_target();
+            self.paste_image(
+                gpui_kit::Image::from_bytes(format, bytes),
+                target,
+                window,
+                cx,
+            );
+        }
+    }
+}
+
+/// The renderer's decoder for a dropped picture.
+fn image_format(path: &std::path::Path) -> Option<gpui_kit::ImageFormat> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    match extension.as_str() {
+        "png" => Some(gpui_kit::ImageFormat::Png),
+        "jpg" | "jpeg" => Some(gpui_kit::ImageFormat::Jpeg),
+        "gif" => Some(gpui_kit::ImageFormat::Gif),
+        "webp" => Some(gpui_kit::ImageFormat::Webp),
+        _ => None,
+    }
+}

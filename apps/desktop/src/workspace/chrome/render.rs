@@ -179,6 +179,13 @@ impl Render for Workspace {
             .children(suggestion)
             .children(preview_modal)
             .children(name_overlay)
+            // External files arrive as a gpui drag of `ExternalPaths`; the root
+            // element is the whole window, so a drop anywhere lands here.
+            .on_drop(
+                cx.listener(|this, paths: &gpui_kit::ExternalPaths, window, cx| {
+                    this.handle_external_drop(paths, window, cx);
+                }),
+            )
             .when(
                 !matches!(self.status.as_ref(), "Ready" | "Saved" | "Opened folder"),
                 |this| {

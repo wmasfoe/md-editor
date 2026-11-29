@@ -11,6 +11,7 @@ mod ai;
 mod autosave;
 mod chrome;
 mod documents;
+mod drop_target;
 mod files;
 mod hot_exit;
 mod images;
