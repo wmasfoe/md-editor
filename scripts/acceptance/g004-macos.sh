@@ -211,6 +211,43 @@ else
   bad "A7 process $pid does not carry INKPOINT_DATA_ROOT=$DATA"
 fi
 
+# --- A9: opening from Finder while minimised restores the window -----------
+#
+# The brief asks for "Finder 打开与置前" and the spec adds the minimised case. G001
+# and G002 both deferred this to G004, and until this check existed nothing in the
+# suite asserted window state at all: ingress only records delivered/consumed, so a
+# document can switch while the window stays in the Dock and every other check still
+# passes.
+#
+# `activate()` in gpui-pre-macos calls makeKeyAndOrderFront without deminiaturize, and
+# macOS does not restore a minimised window from the former, so this is expected to
+# fail until the dependency is patched. It is a blocking check on purpose: the point is
+# that the gap cannot be forgotten again.
+minimised() {
+  osascript -e 'tell application "System Events" to tell process "Inkpoint GPUI Preview" to get value of attribute "AXMinimized" of window 1' 2>/dev/null | tr -d '\n'
+}
+window_title() {
+  osascript -e 'tell application "System Events" to tell process "Inkpoint GPUI Preview" to get name of every window' 2>/dev/null | tr -d '\n'
+}
+mark_ingress
+launch "$DOCS/plain.md" >/dev/null 2>&1
+sleep 4
+osascript -e 'tell application "System Events" to tell process "Inkpoint GPUI Preview" to set value of attribute "AXMinimized" of window 1 to true' >/dev/null 2>&1
+sleep 2
+if [ "$(minimised)" = "true" ]; then
+  launch "$DOCS/含 空格#井号 中文.md" >/dev/null 2>&1
+  sleep 5
+  title="$(window_title)"
+  state="$(minimised)"
+  if [ "$state" = "false" ] && [ "${title#*中文}" != "$title" ]; then
+    ok "A9 minimised window restored and switched on Finder open ($title)"
+  else
+    bad "A9 minimised window not restored on Finder open: AXMinimized=$state title=$title"
+  fi
+else
+  bad "A9 could not minimise the window to set up the check (AXMinimized=$(minimised))"
+fi
+
 # --- A8: the real data directory was not touched ---------------------------
 real_after="$(snapshot_real)"
 if [ "$real_before" = "$real_after" ]; then

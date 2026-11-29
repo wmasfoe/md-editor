@@ -345,6 +345,17 @@ brief 第 4 检查点要求验证「Finder 打开与置前」，规格还要求�
 **根因在依赖**：`gpui-pre-macos-0.3.12/src/window.rs:1812-1831` 的 `activate()` 只调用
 `makeKeyAndOrderFront`，**没有 `deminiaturize`**；macOS 上对已最小化的窗口调用前者不会还原。
 
+**现已固化为验收脚本的 A9（阻塞项）**：脚本先最小化窗口，再从外部投递另一文件，断言
+`AXMinimized == false` 且窗口标题已切换。实测结果如实为 **A 类 11/12**：
+
+```
+FAIL  A9 minimised window not restored on Finder open:
+      AXMinimized=true title=含 空格#井号 中文.md — Inkpoint
+```
+
+日志 `evidence/g004-a-runs/run-sha<HEAD>-a9-blocks-1.txt`。标题说明文档切换是对的，失败点只在窗口恢复。
+A9 故意设成阻塞而不是仅报告：这个缺口此前正是因为「没有任何窗口状态断言」而被漏了几轮。
+
 **为什么没修**：应用侧拿不到原生窗口——gpui 只暴露 `native_window_state() -> Vec<u8>`，不给 NSWindow
 指针，本仓库也没有 objc2 依赖；因此只能改依赖（打补丁）。需求方此前为性能明确否决了 fork，
 这个缺陷的修复需要同一类决定，故此处只记录不擅改。
