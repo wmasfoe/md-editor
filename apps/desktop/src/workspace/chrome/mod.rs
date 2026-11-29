@@ -7,12 +7,14 @@
 
 mod drafts;
 mod host_command;
+mod name_prompt;
 mod render;
 mod sidebar;
 mod title_bar;
 
 use std::sync::{Arc, LazyLock};
 
+pub(super) use self::name_prompt::{NamePrompt, NamePromptKind};
 use gpui_kit::*;
 
 const TITLE_BAR_HEIGHT: Pixels = px(36.);

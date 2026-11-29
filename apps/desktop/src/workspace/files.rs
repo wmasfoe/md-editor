@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 use gpui_kit::*;
 
+use super::chrome::{NamePrompt, NamePromptKind};
 use super::{FileAction, SidebarTab, Workspace};
 
 use inkpoint_editor_gpui::LinkAction;
@@ -358,5 +359,82 @@ impl Workspace {
             });
         })
         .detach();
+    }
+}
+
+impl Workspace {
+    /// The folder a new entry belongs in.
+    ///
+    /// A selected directory is the answer; a selected file means its folder; with
+    /// nothing selected, the open folder is.
+    pub(super) fn target_directory(&self, cx: &App) -> Option<PathBuf> {
+        if let Some(path) = self.selected_folder_path(cx) {
+            return if path.is_dir() {
+                Some(path)
+            } else {
+                path.parent().map(|parent| parent.to_path_buf())
+            };
+        }
+        self.folder_root.clone()
+    }
+
+    /// Opens the name dialog for a new entry or a rename.
+    pub(super) fn begin_name_prompt(
+        &mut self,
+        kind: NamePromptKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.folder_root.is_none() {
+            self.message("Open a folder first.", cx);
+            return;
+        }
+        self.name_prompt = Some(NamePrompt::new(kind, window, cx));
+        cx.notify();
+    }
+
+    /// Closes the dialog without doing anything.
+    pub(super) fn cancel_name_prompt(&mut self, cx: &mut Context<Self>) {
+        if self.name_prompt.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Applies the typed name, or keeps the dialog open with the reason it failed.
+    pub(super) fn commit_name_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mut prompt) = self.name_prompt.take() else {
+            return;
+        };
+        let name = prompt.input.read(cx).value().to_string();
+        let result = match &prompt.kind {
+            NamePromptKind::NewDocument { directory } => {
+                crate::file_ops::create_document(directory, &name)
+            }
+            NamePromptKind::NewDirectory { directory } => {
+                crate::file_ops::create_directory(directory, &name)
+            }
+            NamePromptKind::Rename { path } => crate::file_ops::rename(path, &name),
+        };
+        match result {
+            Ok(path) => {
+                let is_document = matches!(prompt.kind, NamePromptKind::NewDocument { .. });
+                self.message(
+                    format!("{} ready", crate::file_ops::current_name(&path)),
+                    cx,
+                );
+                let Some(root) = self.folder_root.clone() else {
+                    return;
+                };
+                self.reload_folder(root, Some(path.clone()), window, cx);
+                if is_document && crate::document::is_markdown(&path) {
+                    self.open_path(path, window, cx);
+                }
+            }
+            Err(error) => {
+                prompt.error = Some(error.message().into());
+                self.name_prompt = Some(prompt);
+                cx.notify();
+            }
+        }
     }
 }

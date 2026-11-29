@@ -10,8 +10,9 @@ use gpui_kit::{
 
 use crate::appearance::Palette;
 use crate::workspace::{
-    CloseDocument, ContinueWithLocalAi, FileAction, MoveToTrash, NewDocument, OpenDocument,
-    OpenFolder, RefreshFolder, RevealInFinder, SaveAs, SaveDocument, Workspace,
+    CloseDocument, ContinueWithLocalAi, FileAction, MoveToTrash, NewDocument, NewDocumentHere,
+    NewFolderHere, OpenDocument, OpenFolder, RefreshFolder, RenameEntry, RevealInFinder, SaveAs,
+    SaveDocument, Workspace,
 };
 
 use super::host_command::host_command;
@@ -27,6 +28,7 @@ impl Render for Workspace {
         let sidebar = sidebar_width.map(|width| self.sidebar(width, palette, cx));
         let banner = self.draft_recovery_banner(palette, cx);
         let preview_modal = self.draft_preview_modal(palette, cx);
+        let name_overlay = super::name_prompt::overlay(self, palette, cx);
         let content = if self.has_active_document {
             div()
                 .flex()
@@ -98,6 +100,33 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ContinueWithLocalAi, window, cx| {
                 this.request_completion(window, cx)
             }))
+            .on_action(cx.listener(|this, _: &NewDocumentHere, window, cx| {
+                if let Some(directory) = this.target_directory(cx) {
+                    this.begin_name_prompt(
+                        crate::workspace::NamePromptKind::NewDocument { directory },
+                        window,
+                        cx,
+                    );
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NewFolderHere, window, cx| {
+                if let Some(directory) = this.target_directory(cx) {
+                    this.begin_name_prompt(
+                        crate::workspace::NamePromptKind::NewDirectory { directory },
+                        window,
+                        cx,
+                    );
+                }
+            }))
+            .on_action(cx.listener(|this, _: &RenameEntry, window, cx| {
+                if let Some(path) = this.selected_folder_path(cx) {
+                    this.begin_name_prompt(
+                        crate::workspace::NamePromptKind::Rename { path },
+                        window,
+                        cx,
+                    );
+                }
+            }))
             .on_action(
                 cx.listener(|this, _: &RefreshFolder, window, cx| this.refresh_folder(window, cx)),
             )
@@ -138,6 +167,7 @@ impl Render for Workspace {
             )
             .children(suggestion)
             .children(preview_modal)
+            .children(name_overlay)
             .when(
                 !matches!(self.status.as_ref(), "Ready" | "Saved" | "Opened folder"),
                 |this| {

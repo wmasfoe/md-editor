@@ -20,8 +20,9 @@ use inkpoint_editor_gpui::{
 use settings::OpenSettings;
 use std::path::PathBuf;
 use workspace::{
-    CloseDocument, ContinueWithLocalAi, MoveToTrash, NewDocument, OpenDocument, OpenFolder,
-    RefreshFolder, RevealInFinder, SaveAs, SaveDocument, Workspace,
+    CloseDocument, ContinueWithLocalAi, MoveToTrash, NewDocument, NewDocumentHere, NewFolderHere,
+    OpenDocument, OpenFolder, RefreshFolder, RenameEntry, RevealInFinder, SaveAs, SaveDocument,
+    Workspace,
 };
 
 // Host bindings are also used to build the settings shortcut list.
@@ -156,6 +157,10 @@ fn main() {
                 MenuItem::action("Save", SaveDocument),
                 MenuItem::action("Save As…", SaveAs),
                 MenuItem::action("Close", CloseDocument),
+                MenuItem::separator(),
+                MenuItem::action("New Document Here…", NewDocumentHere),
+                MenuItem::action("New Folder Here…", NewFolderHere),
+                MenuItem::action("Rename…", RenameEntry),
                 MenuItem::separator(),
                 MenuItem::action("Refresh Folder", RefreshFolder),
                 MenuItem::action("Reveal in Finder", RevealInFinder),
