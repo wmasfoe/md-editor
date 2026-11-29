@@ -299,11 +299,19 @@ cargo test --release --locked -p inkpoint-editor-gpui --lib \
 静默结构破坏，单测没有覆盖到，是实机验收发现的。修法是：仅当插入点恰好是某个**非段落块的起点**
 时，把引用作为独立段落放到它前面；其余位置保持内联（无条件加空行会把 `# 标题` 拆成空的 `# ` 行）。
 
-**这一条修复尚未重打包**：`c80a1867` 改了生产代码，候选包 `sha28cd7fd0` 的二进制哈希
-（`a39985e3…`）已不再对应当前 HEAD，因此 A 类 11/11 的证据需要重新打包后重跑（第十次）。
-在当前状态下**不要引用 `sha28cd7fd0` 作为 HEAD 的验收证据**。
+**这一条修复已重打包**（第十次）：`c80a1867` 改的是生产代码，哈希从 `a39985e3…` 变为
+`21a2d8b4…`，候选包 `sha28cd7fd0` 因此作废。重新打包为 `sha2d9fa647` 后从**空白 root** 连跑两次
+A 类验收，均 **11/11**，真实数据目录 `58 -> 58` 未被触碰：
 
-候选包：`0.23.4-beta.sha28cd7fd0`（HEAD `28cd7fd0`），ad-hoc 签名，`aarch64-apple-darwin`，Bundle ID `com.inkpoint.gpui-preview`，Apple M1 Pro / macOS 27.0。
+| 运行 | 结果 | 日志 |
+|---|---|---|
+| 第 1 次 | **11/11** | `docs/agent/status/evidence/g004-a-runs/run-sha2d9fa647-1.txt` |
+| 第 2 次 | **11/11** | `docs/agent/status/evidence/g004-a-runs/run-sha2d9fa647-2.txt` |
+
+这条重打包**不需要屏幕**：A 类判据是数据目录的副作用（投递、草稿、图片落盘），不是目视，
+所以锁屏期间也能完成并闭合上面的证据缺口。
+
+候选包：`0.23.4-beta.sha2d9fa647`（HEAD `2d9fa647`），ad-hoc 签名，`aarch64-apple-darwin`，Bundle ID `com.inkpoint.gpui-preview`，Apple M1 Pro / macOS 27.0。
 
 上一轮的 `0.23.4-beta.sha07e93c` 证据已作废：其后 `10a0b664` 改了两处**生产代码**（`editor-core` 新增 `blocks_and_inline_marks`、`editor-typeset` 改用它），会编进二进制。作废与重跑的规则写在 `.omx/ultragoal/G004-native-acceptance.md`，这次照规则执行了重跑，而不是沿用旧记录。
 
