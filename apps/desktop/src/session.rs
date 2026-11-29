@@ -38,7 +38,14 @@ pub struct PendingDraftInfo {
 
 /// The file holding the *current* hot-exit state.
 ///
-/// Autosave and clean-close write here on every edit.
+/// Written when a dirty document reaches a close or quit decision, before the prompt
+/// is shown, and cleared once the document matches disk or the user discards it.
+///
+/// **There is no autosave on edit**, despite what this comment used to claim. Measured:
+/// editing a document and then killing the process with `kill -9` leaves no
+/// `session.json` at all, so a crash loses the unsaved text. Making that survive needs
+/// a debounced write on document change, which is a separate piece of work from the
+/// close/quit path fixed here.
 pub fn session_file_path() -> Option<PathBuf> {
     let root = crate::app_data::data_root()?;
     Some(crate::app_data::data_path(&root, "session.json"))
