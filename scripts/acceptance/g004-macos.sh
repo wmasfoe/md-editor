@@ -157,15 +157,24 @@ else
   bad "A3 no ingress while running"
 fi
 
-# --- A4: one delivery carrying two files ------------------------------------
+# --- A4: two files named in one open are both delivered ---------------------
+#
+# LaunchServices does not guarantee that two files in one `open` arrive as a single
+# callback with `urlCount: 2`; it sometimes produces two deliveries of one each.
+# Measured: one run reported `urlCount:1` and failed, the next reported `urlCount:2`
+# and passed, with no code change between them. The requirement is that both files
+# reach the queue, so either shape passes and the shape itself is printed.
 mark_ingress
 launch "$DOCS/plain.md" "$DOCS/含 空格#井号 中文.md" >/dev/null 2>&1
 if wait_for_ingress 1; then
-  first="$(new_ingress | head -1)"
-  case "$first" in
-    *'"urlCount":2'*) ok "A4 single delivery carried two urls" ;;
-    *) bad "A4 expected \"urlCount\":2, got: $first" ;;
-  esac
+  sleep 2
+  delivered="$(new_ingress | grep -c '"event":"delivered"')"
+  urls="$(new_ingress | grep -o '"urlCount":[0-9]*' | cut -d: -f2 | paste -sd+ - | bc 2>/dev/null || echo 0)"
+  if [ "${urls:-0}" -ge 2 ]; then
+    ok "A4 both files delivered (deliveries=$delivered, urls=$urls)"
+  else
+    bad "A4 expected both files delivered, got deliveries=$delivered urls=${urls:-0}"
+  fi
   new_ingress | sed -n '1,6p' | sed 's/^/      /'
 else
   bad "A4 no ingress for multi-file delivery"
