@@ -312,3 +312,18 @@ EOF
 ## 记录结果
 
 按 brief 第 4 检查点「实机证据缺项时保持待交付」，G004 在 B 类完成前不标记完成。执行完把每项结果（通过 / 不通过 / 现象）记到 `.omx/ultragoal/G004-native-acceptance.md` 的 B 类表格，然后 checkpoint G004。
+
+## 证据作废判据（A 类实机证据什么时候必须重跑）
+
+判据是**未签名构建产物的哈希**，不是看 diff 猜。规则：
+
+1. 基准哈希必须在**打包目标目录**取：`CARGO_BUILD_TARGET=aarch64-apple-darwin cargo build --release -p inkpoint-gpui`
+   之后对 `target/aarch64-apple-darwin/release/inkpoint-gpui` 取 sha256。
+   `target/release/` 与 `target/aarch64-apple-darwin/release/` 编译同一份源码会得到**不同**哈希，
+   因为构建路径被编进二进制（实测 `7e982503…` vs `699830cf…`）。
+2. 打包出来的 `.app`/`.dmg` 里那个二进制**永不**等于新鲜构建的哈希（ad-hoc 签名会改字节），
+   所以比对的是「打包前那次构建的哈希」，不是包内文件。
+3. 只改测试或文档 → 哈希不变 → **A 类证据继续有效，不必重跑**。
+4. 任何会进二进制的改动（生产代码）→ 哈希变化 → 旧候选包作废，必须重新打包并重新连跑两次。
+
+这条规则在本分支上两个方向都触发过：**10 次**因为生产代码改动而重新打包（`docs/agent/status/evidence/g004-a-runs/` 下正好 10 个不同候选包、每包两次运行、共 20 份日志），另有多次因为只有测试或文档改动而**正确地没有**重跑（哈希实测不变）。

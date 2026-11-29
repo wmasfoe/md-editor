@@ -400,7 +400,7 @@ A 类验收，均 **11/11**，真实数据目录 `58 -> 58` 未被触碰：
 
 候选包：`0.23.4-beta.sha2d9fa647`（HEAD `2d9fa647`），ad-hoc 签名，`aarch64-apple-darwin`，Bundle ID `com.inkpoint.gpui-preview`，Apple M1 Pro / macOS 27.0。
 
-上一轮的 `0.23.4-beta.sha07e93c` 证据已作废：其后 `10a0b664` 改了两处**生产代码**（`editor-core` 新增 `blocks_and_inline_marks`、`editor-typeset` 改用它），会编进二进制。作废与重跑的规则写在 `.omx/ultragoal/G004-native-acceptance.md`，这次照规则执行了重跑，而不是沿用旧记录。
+上一轮的 `0.23.4-beta.sha07e93c` 证据已作废：其后 `10a0b664` 改了两处**生产代码**（`editor-core` 新增 `blocks_and_inline_marks`、`editor-typeset` 改用它），会编进二进制。作废与重跑的规则写在 `docs/agent/status/g004-manual-acceptance-checklist.md` 的「证据作废判据」一节（早期版本引用的是 `.omx/ultragoal/G004-native-acceptance.md`，而 `.omx/` 被 `.gitignore` 排除，换台机器就看不到，故改为引用受版本管理的文档）。这次照规则执行了重跑，而不是沿用旧记录。
 
 **`shabcffdbfc` 已作废，作废判据是哈希而非目视 diff。** `bcffdbfc..HEAD` 先只有三个非文档文件
 （两处只在 `#[cfg(test)]` 内追加测试、一处是 shell 脚本），此时实测产物哈希与 `bcffdbfc` 逐字节相同

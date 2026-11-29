@@ -77,9 +77,16 @@ pub(crate) fn resolve_local_link(document_path: Option<&Path>, target: &str) -> 
 
 /// Drops a `?query` or `#fragment` suffix.
 ///
-/// A Markdown link may carry either even for a local file; neither is part of the
-/// path. Splitting on the first occurrence is correct for filesystem paths, where
-/// `?` and `#` are not valid name characters on the platforms this app targets.
+/// A Markdown link may carry either even for a local file, and neither is part of
+/// the path, so splitting on the first occurrence is what a URL means.
+///
+/// The cost is that a name *containing* `#` or `?` cannot be reached from a
+/// document link, even though such names are legal here — the acceptance fixture
+/// is literally `含 空格#井号 中文.md`. Opening that file by OS handoff works, so
+/// the two paths disagree. An earlier version of this comment claimed `?` and `#`
+/// were invalid name characters on the target platforms; that was false, and the
+/// fixture is what disproves it. Telling a fragment from a name would need more
+/// than a bare `#`, which is why the asymmetry is recorded rather than fixed.
 fn strip_query_and_fragment(target: &str) -> &str {
     let end = target.find(['?', '#']).unwrap_or(target.len());
     &target[..end]
