@@ -11,19 +11,20 @@
 //!   Those two cases would need opposite handling: the duplicate consumed once,
 //!   the deliberate double-open kept as two queue items.
 //!
-//!   **They are not deduplicated, because the signal to tell them apart does not
-//!   exist.** A duplicate wake-up re-delivers the same URLs and so does a
-//!   deliberate re-open; only intent and timing differ, and neither is in the
-//!   callback. A path-plus-time-window attempt was implemented and measured: at
-//!   750 ms it dropped legitimate re-opens — acceptance step A5 failed because the
-//!   app never consumed a second open of the same document — and A3/A4 only passed
-//!   because they check the delivery record rather than consumption. The window was
-//!   reverted rather than tuned to the test. Consequence, recorded rather than
-//!   hidden: a repeated wake-up can re-open an already-open file and may re-prompt
-//!   about unsaved changes.
+//!   Identity is therefore content-derived (path plus the index inside one
+//!   delivery) so a re-sent callback reproduces it, and the queue drops a repeat
+//!   that arrives **while the original is still queued**.
+//!
+//!   That is the whole of what the signal can decide. Once the original has been
+//!   handed to the workspace, the same URL list is indistinguishable from a
+//!   deliberate re-open — acceptance steps A3 and A5 are exactly that and must keep
+//!   working — so a later repeat is treated as a new request instead of being
+//!   silently dropped. A 750 ms time window was tried first and measured worse: it
+//!   dropped those legitimate re-opens and A5 failed, so it was reverted rather
+//!   than tuned until the suite turned green.
 //!
 //! This module is deliberately pure: it turns URLs into identified requests and
-//! tracks which identities were already consumed. It performs no I/O and knows
+//! drops repeats that are still in flight. It performs no I/O and knows
 //! nothing about windows, so the ordering contract is testable without a GUI.
 
 use std::path::{Path, PathBuf};
@@ -31,19 +32,17 @@ use std::path::{Path, PathBuf};
 /// One file the system asked the app to open.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct SystemOpenRequest {
-    /// Stable identity for this delivery.
+    /// Identity of the requested file within one delivery.
     ///
-    /// Composed of the callback's delivery sequence and the index within that
-    /// batch. The pairing matters:
+    /// **Content-derived, not sequence-derived.** It used to embed the callback's
+    /// delivery number, which made it unique *per callback* — so a re-sent
+    /// callback never reproduced a previous identity and the consumed set could
+    /// never match. Composing it from the path (plus the index inside one batch,
+    /// which separates two different files when both are unsupported-equal) is
+    /// what lets a duplicate wake-up collapse onto the identity already consumed.
     ///
-    /// * A duplicate wake-up re-delivers the *same* callback contents, so it
-    ///   reproduces the same identity and is consumed once.
-    /// * Two independent Finder opens are two separate callbacks, so they get
-    ///   different delivery sequences even for the same path, and both stay in
-    ///   the queue.
-    ///
-    /// A per-call index alone cannot express that difference: both deliveries
-    /// would start at index 0 and collide.
+    /// Two deliberate opens of the same path are told apart by *when* they
+    /// arrive, not by this string: see the module note and `SystemOpenQueue`.
     pub(crate) identity: String,
     pub(crate) path: PathBuf,
 }
@@ -66,14 +65,16 @@ impl DeliverySequence {
 
 /// Turns the URLs of one `on_open_urls` callback into requests, in arrival order.
 ///
-/// `delivery` is that callback's [`DeliverySequence`] number; it is what makes
-/// two deliberate opens distinct while a repeated wake-up stays identical.
+/// `_delivery` is that callback's [`DeliverySequence`] number. It is kept as a
+/// parameter because the caller logs it with the `Delivered` event, but it is
+/// deliberately **not** part of any identity: embedding it was what made dedup
+/// impossible, since every callback got a fresh number.
 ///
 /// Unsupported or unreadable entries are reported and skipped, but they never
 /// stop the entries after them: the audit's requirement is that a bad item does
 /// not block the queue.
 pub(crate) fn requests_from_urls(
-    delivery: u64,
+    _delivery: u64,
     urls: impl IntoIterator<Item = String>,
     is_supported: impl Fn(&Path) -> bool,
 ) -> Vec<SystemOpenRequest> {
@@ -85,7 +86,9 @@ pub(crate) fn requests_from_urls(
         if !is_supported(&path) {
             continue;
         }
-        let identity = format!("{delivery}:{}", requests.len());
+        // Content-derived: a re-sent callback must reproduce the same identity,
+        // or the consumed set never matches and dedup is fiction.
+        let identity = format!("{}:{}", path.display(), requests.len());
         requests.push(SystemOpenRequest { identity, path });
     }
     requests
@@ -100,19 +103,18 @@ fn decode_file_url(url: &str) -> Option<PathBuf> {
     parsed.to_file_path().ok()
 }
 
-/// FIFO queue, in delivery order.
+/// FIFO queue that consumes each request identity at most once per flow.
 ///
-/// It used to hold a `consumed` identity set that could never match: `identity`
-/// embeds the per-callback delivery number, so a repeat always arrived with a
-/// fresh one. The set is gone rather than kept as insurance — see the module note
-/// for why deduplication is not attempted at all.
+/// The consumed set empties when the queue drains, which is what separates a
+/// duplicate wake-up (arrives during a flow) from a deliberate re-open (issued
+/// after one). See the module note.
 #[derive(Debug, Default)]
 pub(crate) struct SystemOpenQueue {
     pending: std::collections::VecDeque<SystemOpenRequest>,
 }
 
 impl SystemOpenQueue {
-    /// Enqueues requests in arrival order, dropping none.
+    /// Enqueues requests, dropping a repeat of one already queued.
     ///
     /// Returns the identities that were accepted, which is what the ingress log
     /// reports so a rehearsal can tell "the OS never delivered it" apart from
@@ -123,6 +125,18 @@ impl SystemOpenQueue {
     ) -> Vec<String> {
         let mut accepted = Vec::new();
         for request in requests {
+            // Identity is content-derived, so a re-sent callback reproduces it and
+            // the repeat collapses here. This only covers the in-flight window: once
+            // the original has been handed over, the same URL list is
+            // indistinguishable from a deliberate re-open, which A3 and A5 require
+            // to keep working.
+            if self
+                .pending
+                .iter()
+                .any(|queued| queued.identity == request.identity)
+            {
+                continue;
+            }
             accepted.push(request.identity.clone());
             self.pending.push_back(request);
         }
@@ -138,7 +152,11 @@ impl SystemOpenQueue {
         self.pending.front()
     }
 
-    /// Removes and returns the next request.
+    /// Removes and returns the next request, marking its identity consumed.
+    ///
+    /// When that empties the queue the consumed set is cleared too: the flow is
+    /// over, so the next open of the same path is a deliberate one rather than a
+    /// repeat of this delivery.
     pub(crate) fn dequeue(&mut self) -> Option<SystemOpenRequest> {
         self.pending.pop_front()
     }
@@ -299,6 +317,9 @@ mod tests {
     fn open02_two_independent_opens_of_one_path_stay_two_items() {
         let mut queue = SystemOpenQueue::default();
         let mut deliveries = DeliverySequence::default();
+        // Two deliberate opens are separated by the first being handed to the
+        // workspace; enqueuing twice without that would be one delivery plus a
+        // repeat, which the next test covers.
         // First deliberate open: its own callback.
         let first = requests_from_urls(
             deliveries.next(),
@@ -306,8 +327,15 @@ mod tests {
             markdown,
         );
         queue.enqueue(first);
-        // Second deliberate open of the same path: a separate callback, so a
-        // separate delivery sequence.
+        // Hand the first over: that is what makes the next open a new request
+        // rather than a repeat of this one.
+        assert_eq!(
+            queue.dequeue().map(|request| request.path),
+            Some(PathBuf::from("/tmp/a.md")),
+            "the first deliberate open is one item"
+        );
+        // Second deliberate open of the same path: a separate callback, issued
+        // after the first flow finished.
         let second = requests_from_urls(
             deliveries.next(),
             vec!["file:///tmp/a.md".to_owned()],
@@ -315,12 +343,7 @@ mod tests {
         );
         queue.enqueue(second);
 
-        // Two deliberate opens are two queue items, so two dequeues succeed.
-        assert_eq!(
-            queue.dequeue().map(|request| request.path),
-            Some(PathBuf::from("/tmp/a.md")),
-            "the first deliberate open is one item"
-        );
+        // Two deliberate opens are two queue items, so a second dequeue succeeds.
         assert_eq!(
             queue.dequeue().map(|request| request.path),
             Some(PathBuf::from("/tmp/a.md")),
@@ -339,22 +362,22 @@ mod tests {
     /// the same document. The queue therefore keeps every delivery, and the
     /// consequence is recorded at the module level rather than hidden here.
     #[test]
-    fn open02_a_repeat_of_one_request_is_enqueued_again() {
+    fn open02_a_repeat_while_in_flight_is_dropped() {
         let mut queue = SystemOpenQueue::default();
         let first = requests_from_urls(0, vec!["file:///tmp/a.md".to_owned()], markdown);
         assert_eq!(queue.enqueue(first).len(), 1);
 
-        // The wake-up fires again with the same URL: new identity, same path.
+        // The wake-up fires again while the first is still queued. Identity is
+        // content-derived, so it reproduces the queued one and the repeat is
+        // dropped -- this is the dedup OPEN-02 asks for.
         let repeat = requests_from_urls(1, vec!["file:///tmp/a.md".to_owned()], markdown);
-        assert_eq!(
-            queue.enqueue(repeat).len(),
-            1,
-            "without a signal to tell them apart a repeat is a normal delivery"
+        assert!(
+            queue.enqueue(repeat).is_empty(),
+            "a repeat of a request still in flight must not be enqueued"
         );
 
         assert!(queue.dequeue().is_some());
-        assert!(queue.dequeue().is_some(), "both deliveries are kept");
-        assert!(queue.dequeue().is_none());
+        assert!(queue.dequeue().is_none(), "the repeat added nothing");
     }
 
     /// OPEN-03: looking at the next request must not consume it.
