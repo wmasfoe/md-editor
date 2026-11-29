@@ -287,6 +287,45 @@ cargo test --release --locked -p inkpoint-editor-gpui --lib \
 才确认：覆盖路径是绝对路径时它**直接返回该路径本身**，不再拼 `data`。把文件挪到
 `$ROOT/settings.json` 后，同一个设置立刻生效。清单已修正（`3aee941f`）。
 
+### B7 完整通过（两步都过）
+
+| 步 | 配置 | 图片落点 | 保存的引用 |
+|---|---|---|---|
+| 1 | `./pics` | `docs/pics/image-71oeSc.png` | `./pics/image-71oeSc.png` |
+| 2 | `${filename}` | `docs/note/image-2S0Pog.png`（展开为文档名 `note`） | `./note/image-2S0Pog.png` |
+
+两次都未误建 `docs/assets`。第 2 步的产物同时顺带复验了 `c80a1867`：源文件是
+`![image](./note/image-2S0Pog.png)\n\n# B7 第二步`，图片自成一段、**标题完好**——同一位置在修复前会把
+标题吞掉。
+
+### B8 三个分支通过，第四分支需真实鼠标
+
+对话框文案与源码 `workspace.rs:368` **逐字一致**（截图 `g004-b8-keep-changes-dialog.png`）：
+
+```
+Keep your changes?
+Save this document before continuing, or discard the unsaved edits.
+Save / Discard Changes / Cancel
+```
+
+| 分支 | 操作 | 结果 |
+|---|---|---|
+| Cancel | Esc | 停在 `t.md •`，改动仍在，磁盘 md5 `14e08bef…` **未变**，`u.md` 未被触碰 ✅（截图 `g004-b8-cancel-stayed.png`） |
+| Save | Return | `t.md` 写入 `XYZ# 原文档`（md5 → `e987f065…`），**随后继续打开 `u.md`**，与 `Ok(0) => save(false, Some(action))` 一致 ✅ |
+| Discard Changes | — | **未测到**：需要真实鼠标点击，见下 |
+| Cancel 之前 | — | 对话框确实弹出（不是静默忽略）✅ |
+
+**Discard 为什么没测到**：AX 的 `click button 2 of window 1` 返回了引用但没有生效；`Tab` 也没能把焦点
+移到第二个按钮（`Return` 触发的仍是 Save）。查依赖后确认对话框是**原生 `NSAlert`**
+（`gpui-pre-macos-0.3.12/src/window.rs:1768-1788`：`addButtonWithTitle` /
+`setInitialFirstResponder` / 仅 cancel 按钮拿到 `setKeyEquivalent(ESCAPE)`），所以 Tab 不移动焦点更像
+是 macOS「键盘导航」默认只覆盖文本输入，**不是应用缺陷**。这一分支留给人手一次点击即可，不是待实现项。
+
+**一条方法上的记录**：B8 第一次尝试时"对话框没出现"看起来像缺陷。查投递日志发现
+`delivered` 而没有 `consumed`，再读 `can_accept_open()` = `!file_busy && !composing` 才明白：我用
+`osascript keystroke` 打字留下了**未提交的组字态**，请求被正确地停在队列里等组字结束。按 Esc 取消组字后
+队列立刻消费。**这是设计行为（OPEN-03），不是缺陷**——如果当时直接写成缺陷，就是一次误报。
+
 ### 实机验收发现的产品缺陷：粘贴图片吃掉块标记（已修，`c80a1867`）
 
 同一轮里，对新打开的 `# 标题\n\n正文。` 直接按 ⌘V，保存的源文件变成：
