@@ -40,7 +40,7 @@ osascript -e 'tell application "System Events" to tell process "Inkpoint GPUI Pr
 
 ### 3. B12 长文手感
 
-先造 fixture（600 段，约 105 KB）：
+先造 fixture（600 段，约 86 KB、19806 词）：
 
 ```bash
 python3 -c "
