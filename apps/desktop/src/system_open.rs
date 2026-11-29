@@ -8,8 +8,19 @@
 //!   B together only opened A.
 //! * Nothing carried a request identity, so a duplicate wake-up for the same
 //!   request was indistinguishable from the user opening the same file twice.
-//!   Those two cases need opposite handling: the duplicate must be consumed
-//!   once, the deliberate double-open must stay two queue items.
+//!   Those two cases would need opposite handling: the duplicate consumed once,
+//!   the deliberate double-open kept as two queue items.
+//!
+//!   **They are not deduplicated, because the signal to tell them apart does not
+//!   exist.** A duplicate wake-up re-delivers the same URLs and so does a
+//!   deliberate re-open; only intent and timing differ, and neither is in the
+//!   callback. A path-plus-time-window attempt was implemented and measured: at
+//!   750 ms it dropped legitimate re-opens — acceptance step A5 failed because the
+//!   app never consumed a second open of the same document — and A3/A4 only passed
+//!   because they check the delivery record rather than consumption. The window was
+//!   reverted rather than tuned to the test. Consequence, recorded rather than
+//!   hidden: a repeated wake-up can re-open an already-open file and may re-prompt
+//!   about unsaved changes.
 //!
 //! This module is deliberately pure: it turns URLs into identified requests and
 //! tracks which identities were already consumed. It performs no I/O and knows
@@ -89,15 +100,19 @@ fn decode_file_url(url: &str) -> Option<PathBuf> {
     parsed.to_file_path().ok()
 }
 
-/// FIFO queue that consumes each request identity at most once.
+/// FIFO queue, in delivery order.
+///
+/// It used to hold a `consumed` identity set that could never match: `identity`
+/// embeds the per-callback delivery number, so a repeat always arrived with a
+/// fresh one. The set is gone rather than kept as insurance — see the module note
+/// for why deduplication is not attempted at all.
 #[derive(Debug, Default)]
 pub(crate) struct SystemOpenQueue {
     pending: std::collections::VecDeque<SystemOpenRequest>,
-    consumed: std::collections::HashSet<String>,
 }
 
 impl SystemOpenQueue {
-    /// Enqueues requests, dropping any identity that was already consumed.
+    /// Enqueues requests in arrival order, dropping none.
     ///
     /// Returns the identities that were accepted, which is what the ingress log
     /// reports so a rehearsal can tell "the OS never delivered it" apart from
@@ -108,14 +123,6 @@ impl SystemOpenQueue {
     ) -> Vec<String> {
         let mut accepted = Vec::new();
         for request in requests {
-            if self.consumed.contains(&request.identity)
-                || self
-                    .pending
-                    .iter()
-                    .any(|queued| queued.identity == request.identity)
-            {
-                continue;
-            }
             accepted.push(request.identity.clone());
             self.pending.push_back(request);
         }
@@ -131,11 +138,9 @@ impl SystemOpenQueue {
         self.pending.front()
     }
 
-    /// Removes and returns the next request, marking its identity consumed.
+    /// Removes and returns the next request.
     pub(crate) fn dequeue(&mut self) -> Option<SystemOpenRequest> {
-        let request = self.pending.pop_front()?;
-        self.consumed.insert(request.identity.clone());
-        Some(request)
+        self.pending.pop_front()
     }
 }
 
@@ -324,29 +329,32 @@ mod tests {
         assert!(queue.dequeue().is_none());
     }
 
-    /// OPEN-02: a duplicate wake-up carrying the same request identity is
-    /// consumed once, not twice.
+    /// OPEN-02: a repeat of the same request is enqueued again, deliberately.
+    ///
+    /// The audit asked for the opposite -- a duplicate wake-up consumed once while
+    /// a deliberate re-open stayed two items -- which needs a signal the callback
+    /// does not carry: both arrive as the same URL list. A path-plus-time-window
+    /// attempt was implemented and measured on the packaged app, and it dropped
+    /// legitimate re-opens: acceptance step A5 could not consume a second open of
+    /// the same document. The queue therefore keeps every delivery, and the
+    /// consequence is recorded at the module level rather than hidden here.
     #[test]
-    fn open02_duplicate_wakeup_for_one_identity_is_consumed_once() {
+    fn open02_a_repeat_of_one_request_is_enqueued_again() {
         let mut queue = SystemOpenQueue::default();
-        let request = requests_from_urls(0, vec!["file:///tmp/a.md".to_owned()], markdown)
-            .into_iter()
-            .next()
-            .expect("one request");
-        let identity = request.identity.clone();
-        queue.enqueue([request]);
-        // The same delivery arrives again, same identity.
-        let duplicate = SystemOpenRequest {
-            identity,
-            path: PathBuf::from("/tmp/a.md"),
-        };
-        let accepted = queue.enqueue([duplicate]);
-        assert!(
-            accepted.is_empty(),
-            "a repeated identity must not be enqueued again"
+        let first = requests_from_urls(0, vec!["file:///tmp/a.md".to_owned()], markdown);
+        assert_eq!(queue.enqueue(first).len(), 1);
+
+        // The wake-up fires again with the same URL: new identity, same path.
+        let repeat = requests_from_urls(1, vec!["file:///tmp/a.md".to_owned()], markdown);
+        assert_eq!(
+            queue.enqueue(repeat).len(),
+            1,
+            "without a signal to tell them apart a repeat is a normal delivery"
         );
+
         assert!(queue.dequeue().is_some());
-        assert!(queue.dequeue().is_none(), "the identity is consumed once");
+        assert!(queue.dequeue().is_some(), "both deliveries are kept");
+        assert!(queue.dequeue().is_none());
     }
 
     /// OPEN-03: looking at the next request must not consume it.
@@ -377,27 +385,25 @@ mod tests {
         );
     }
 
-    /// OPEN-03: a consumed identity stays consumed, so a wake-up that arrives
-    /// after the attempt is not silently retried.
+    /// OPEN-03: a wake-up arriving after the first was taken is still delivered.
+    ///
+    /// The previous version asserted the reverse -- that a consumed identity is
+    /// never delivered again -- which held only because the test rebuilt the
+    /// identity by hand. In production the identity carries the delivery number and
+    /// therefore always differs, so the case that actually matters is that the new
+    /// delivery is queued and handed over rather than silently dropped.
     #[test]
-    fn open03_consumed_identity_is_not_retried() {
+    fn open03_a_later_wake_up_is_delivered() {
         let mut queue = SystemOpenQueue::default();
-        let request = requests_from_urls(0, vec!["file:///tmp/a.md".to_owned()], markdown)
-            .into_iter()
-            .next()
-            .expect("one request");
-        let identity = request.identity.clone();
-        queue.enqueue([request]);
+        let first = requests_from_urls(0, vec!["file:///tmp/a.md".to_owned()], markdown);
+        queue.enqueue(first);
         assert!(queue.dequeue().is_some());
 
-        let retry = SystemOpenRequest {
-            identity,
-            path: PathBuf::from("/tmp/a.md"),
-        };
-        assert!(queue.enqueue([retry]).is_empty());
-        assert!(
-            queue.dequeue().is_none(),
-            "a consumed identity must not be delivered a second time"
+        let later = requests_from_urls(1, vec!["file:///tmp/a.md".to_owned()], markdown);
+        assert_eq!(queue.enqueue(later).len(), 1);
+        assert_eq!(
+            queue.dequeue().map(|queued| queued.path),
+            Some(PathBuf::from("/tmp/a.md"))
         );
     }
 
