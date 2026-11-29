@@ -1828,6 +1828,38 @@ pub struct PasteTarget {
     pub selection: Range<usize>,
 }
 
+/// The Markdown an image insert should write at `at`.
+///
+/// An image is a block of its own, but the reference is plain text, so inserting
+/// it at the very start of a document splices it in front of the first line — and
+/// that line usually carries a block marker. Measured on a real paste into
+/// `# 标题\n\n正文。` with the caret at the document start, the saved source became
+/// `![image](./pics/a.png)# 标题`, which parses as two paragraphs: **the heading is
+/// silently gone**.
+///
+/// Only that position needs the treatment, and the document's own block model
+/// answers the question — looking for `#` in the text would miss every other
+/// marker and misfire inside code. If a non-paragraph block starts exactly at
+/// `at`, the reference goes before it as its own paragraph. Anywhere else it is
+/// inserted inline, which is what an image in running text should do; adding a
+/// blank line there instead would split `# 标题` into an empty marker plus text.
+fn image_insert_markdown(source: &str, at: usize, reference: &str) -> String {
+    let at = at.min(source.len());
+    let starts_a_block = inkpoint_editor_core::MarkdownDocument::new(source)
+        .blocks()
+        .unwrap_or_default()
+        .iter()
+        .any(|block| {
+            block.range.start == at
+                && !matches!(block.kind, inkpoint_editor_core::BlockKind::Paragraph)
+        });
+    if starts_a_block {
+        format!("![image]({reference})\n\n")
+    } else {
+        format!("![image]({reference})")
+    }
+}
+
 impl TypesetView {
     /// Inserts `text` only when the document and selection still match.
     ///
@@ -1903,7 +1935,7 @@ impl TypesetView {
         {
             return Err("The image path would not survive the document's own parser.");
         }
-        let markdown = format!("![image]({reference})");
+        let markdown = self.image_block_markdown(&target.selection, reference);
         self.insert_if_unchanged(
             target.revision,
             target.mode_generation,
@@ -1916,6 +1948,14 @@ impl TypesetView {
 }
 
 impl TypesetView {
+    /// The image reference, separated from a block marker it would otherwise eat.
+    ///
+    /// Delegates to [`image_insert_markdown`] so the decision is a pure function
+    /// that can be tested at offsets the view will not let a test place a caret.
+    fn image_block_markdown(&self, selection: &Range<usize>, reference: &str) -> String {
+        image_insert_markdown(self.editor.source(), selection.start, reference)
+    }
+
     fn reset_drag(&mut self) {
         self.drag_anchor = None;
         self.drag_start_point = None;
@@ -3627,5 +3667,57 @@ mod expected_destination_tests {
                 "{reference:?} must be refused: it does not parse back to itself"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod image_insert_tests {
+    use super::*;
+
+    /// The insert must not push text in front of a line-leading block marker.
+    ///
+    /// Reproduces the real-machine result: pasting into a freshly opened document
+    /// put the reference at offset 0, ahead of `#`, and the saved source
+    /// `![image](./pics/a.png)# 标题` parses as two paragraphs. The caret cannot be
+    /// placed at 0 through the view — `set_caret(0)` snaps to the start of the
+    /// heading's text — which is why this checks the pure function instead.
+    #[test]
+    fn a_block_marker_at_the_insert_point_keeps_its_own_line() {
+        let source = "# 标题\n\n正文。\n";
+        assert_eq!(
+            image_insert_markdown(source, 0, "./pics/a.png"),
+            "![image](./pics/a.png)\n\n",
+            "the heading must keep its marker on its own line"
+        );
+    }
+
+    /// Inside a block's text the reference stays inline.
+    ///
+    /// The first version of this fix added a blank line on both sides
+    /// unconditionally, which turned `# 标题` into an empty `# ` marker plus a
+    /// paragraph. Measured by this test failing with
+    /// `"# \n\n![image](./pics/a.png)\n\n标题\n\n正文。\n"`.
+    #[test]
+    fn an_insert_inside_block_text_stays_inline() {
+        let source = "# 标题\n\n正文。\n";
+        assert_eq!(
+            image_insert_markdown(source, 2, "./pics/a.png"),
+            "![image](./pics/a.png)",
+            "text after the marker is not a block boundary"
+        );
+        // And a list item's text is the same case, not a boundary.
+        assert_eq!(
+            image_insert_markdown("- 项目\n", 2, "./a.png"),
+            "![image](./a.png)"
+        );
+    }
+
+    /// A paragraph start is not a marker, so no separator is added there either.
+    #[test]
+    fn a_paragraph_start_needs_no_separator() {
+        assert_eq!(
+            image_insert_markdown("正文。\n", 0, "./a.png"),
+            "![image](./a.png)"
+        );
     }
 }

@@ -207,6 +207,62 @@ fn image_reference_accepts_every_representable_destination(cx: &mut TestAppConte
     }
 }
 
+/// Pasting an image at the start of a document must not destroy the first block.
+///
+/// An image is a block of its own, but the reference is plain text: inserting it
+/// at offset 0 of `# 标题\n\n正文。` spliced it onto the heading marker and the
+/// saved source became `![image](./pics/a.png)# 标题`. Measured on a real paste
+/// in the packaged app, and that source parses as two paragraphs — the heading is
+/// silently gone. Found by the real-machine acceptance pass, not by a unit test.
+///
+/// The reference therefore carries the blank line its own block needs, on
+/// whichever side the adjacent text would otherwise merge with it.
+/// An image pasted into a heading's text stays inline and keeps the heading.
+///
+/// The offset-0 case — pasting into a freshly opened document, ahead of a leading
+/// `#` — cannot be driven from here because `set_caret(0)` snaps to the start of
+/// the heading's text. That decision is covered as a pure function in
+/// `typeset_view::image_insert_tests`; this checks the view path really applies
+/// it and that the block survives.
+#[gpui_kit::test]
+fn an_image_pasted_into_a_heading_keeps_the_heading(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.update(TypesetView::bind_keys);
+
+    let document = "# 标题\n\n正文。\n";
+    let (view, vcx) = cx.add_window_view(|window, cx| TypesetView::new(window, cx, document));
+    vcx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.focus(window, cx);
+            view.set_caret(2, cx);
+        });
+        window.draw(cx).clear(cx);
+    });
+    vcx.run_until_parked();
+
+    let target = paste_target(&view, vcx);
+    let result = vcx.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            view.insert_image_if_unchanged(&target, "./pics/a.png", cx)
+        })
+    });
+    assert!(result.is_ok(), "the insert must be accepted: {result:?}");
+
+    let markdown = view.read_with(&*vcx, |view, _| view.markdown().to_string());
+    assert_eq!(markdown, "# ![image](./pics/a.png)标题\n\n正文。\n");
+
+    let blocks = inkpoint_editor_core::MarkdownDocument::new(&markdown)
+        .blocks()
+        .expect("the result must parse");
+    assert!(
+        blocks.iter().any(|block| matches!(
+            block.kind,
+            inkpoint_editor_core::BlockKind::Heading { level: 1 }
+        )),
+        "the heading must survive: {markdown:?}"
+    );
+}
+
 /// Drives one real image paste and returns the target it captured.
 ///
 /// The insert path only runs against a target taken from an actual paste, so the
