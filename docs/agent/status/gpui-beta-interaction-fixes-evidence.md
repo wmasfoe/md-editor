@@ -700,14 +700,17 @@ G004 的 B 类 7 项全部有结论（B1、B5、B6、B7、B8、B13 完整通过�
 | 项 | 最终包实测 | 证据 |
 |---|---|---|
 | B1 | 组字 `ni hao` 时候选窗贴其正下方；光标下移 8 次后停在第 3 行，候选窗随之移到该行下方 | `g004-b1-pinyin-candidate.png`、`g004-b1-candidate-follows-caret.png` |
-| B5 | 真实剪贴板 PNG → `docs/assets/image-v6k5Mp.png`（72 B，4×4），保存引用 `./assets/image-v6k5Mp.png` | `g004-b5-image-pasted.png` |
-| B6 | 「Create the image folder?」→ 点 Create Folder → 建出 `docs/assets/` 并写入 `image-v6k5Mp.png` | `g004-b6-create-image-folder.png`、`g004-b6-create-folder-clicked.png` |
+| B5 | 真实剪贴板 PNG（240×160，763 B）→ `docs/assets/image-jVk1nl.png`，保存引用 `./assets/image-jVk1nl.png`；文档内**可见红蓝棋盘预览**，图片自成一段、下方标题完好 | `g004-b5-image-pasted.png` |
+| B6 | Create Folder 分支：建出 `docs/assets/` 并写入图片；**Cancel 分支在最终包补做**：`assets` 未创建、`b6g.md` md5 `28e83229…` 前后一致、磁盘内容未变 | `g004-b6-create-image-folder.png`、`g004-b6-create-folder-clicked.png` |
 | B7 | `./pics` → `docs/pics/image-DCyhBp.png`，引用 `./pics/image-DCyhBp.png`；`${filename}` → `docs/note/image-oWqey8.png`，引用 `./note/image-oWqey8.png` | `g004-b7-custom-directory.png` |
 | B8 | 三分支；Discard 后 `t.md` md5 仍 `14e08bef…`、磁盘未变、窗口切 `u.md`，ingress identity 为内容派生 `…t.md:0` | `g004-b8-discard-changes.png` |
 | B13 | 状态栏 `Open failed: Permission denied (os error 13)` | `g004-b13-open-failed.png` |
 | B12 | 600 段（86 KB）打开与渲染正常，标题栏 19806 词 | `g004-b12-long-document-opens.png` |
 
-**证据强度的诚实说明**：B5/B7 用的测试图是 4×4、72 字节的 PNG，`预览` 只是一个几像素的点——它证明「落盘 + 引用 + 解析 + 渲染管线走通」，**不证明大图/照片的视觉正确性**。B6 的 Cancel 分支与 B8 的 Cancel/Save 分支截图仍来自更早的轮次，最终包上只逐条复核了 Discard / Create Folder 这一支。B12 的「手感」部分没有操作记录，只有打开渲染的截图与延迟数字。这些都是能力边界，不是已完成项。
+**证据强度的诚实说明（逐项说清，不粉饰）**：
+- B5 已从 4×4 的 72 字节图换成 240×160、763 字节的棋盘图，文档内可见完整预览，因此「预览」这一半有了真实视觉证据；B7 两次仍用 4×4 图（只证落点与引用，不证视觉）。
+- B6 的 Create Folder 与 Cancel 两个分支现均在最终包上验过；B8 的 Cancel/Save 分支截图仍来自更早轮次，最终包只逐条复核了 Discard 这一支。
+- **B12 的手感记录未能取得**：我用注入方式在 600 段文档里连打 10 个字符，保存后文件大小仍 86201、内容不含 `abcdefghij`，说明按键没有进入编辑器（与本次会话反复出现的焦点问题同源）。因此 B12 只有「600 段打开与渲染正常」的截图和延迟数字，**没有连打/滚动/选词的实际操作记录**，不作为已完成项。
 
 ### 自动取证路径：一条可用，一条不可用
 
