@@ -86,8 +86,8 @@ pub(crate) fn requests_from_urls(
         if !is_supported(&path) {
             continue;
         }
-        // Content-derived: a re-sent callback must reproduce the same identity,
-        // or the consumed set never matches and dedup is fiction.
+        // Content-derived: a re-sent callback must reproduce the same identity, or
+        // the queued-identity check never matches and dedup is fiction.
         let identity = format!("{}:{}", path.display(), requests.len());
         requests.push(SystemOpenRequest { identity, path });
     }
@@ -408,11 +408,11 @@ mod tests {
 
     /// OPEN-03: a wake-up arriving after the first was taken is still delivered.
     ///
-    /// The previous version asserted the reverse -- that a consumed identity is
-    /// never delivered again -- which held only because the test rebuilt the
-    /// identity by hand. In production the identity carries the delivery number and
-    /// therefore always differs, so the case that actually matters is that the new
-    /// delivery is queued and handed over rather than silently dropped.
+    /// An earlier version of this test asserted the reverse -- that an identity is
+    /// never delivered twice -- and passed only because it rebuilt the identity by
+    /// hand. With the delivery number embedded in the identity that assertion was
+    /// about a string no production call could produce. What matters is that a later
+    /// wake-up is queued and handed over rather than silently dropped.
     #[test]
     fn open03_a_later_wake_up_is_delivered() {
         let mut queue = SystemOpenQueue::default();
