@@ -1,0 +1,17 @@
+PASS  A0 no pre-existing instance
+PASS  A1 binary present
+PASS  A1 bundle id com.inkpoint.gpui-preview
+PASS  A1 binary is arm64
+PASS  A2 cold start recorded ingress
+PASS  A3 delivery while running recorded
+PASS  A4 both files delivered (deliveries=1, urls=2)
+PASS  A5 path with space, # and CJK delivered intact
+PASS  A6 unreadable file still produced an ingress record (app decides the message)
+PASS  A7 process 33906 launched with INKPOINT_DATA_ROOT=/tmp/g004-r33b.dXoV8M/data
+PASS  A9 restored, frontmost, key and on the delivered file (minimized=false front=yes key=true title=含 空格#井号 中文.md — Inkpoint)
+PASS  A10 consecutive opens consumed in order, second on screen (front=yes key=true title=含 空格#井号 中文.md — Inkpoint)
+PASS  A8 real data dir untouched (58 file rows identical)
+
+----
+passed=13 failed=0
+log=/tmp/g004-r33b.dXoV8M/logs/run-20261129-231513.log

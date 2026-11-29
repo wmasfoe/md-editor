@@ -302,6 +302,32 @@ else
   bad "A9 could not minimise the window to set up the check (AXMinimized=$(minimised))"
 fi
 
+# --- A10: consecutive opens from outside ------------------------------------
+#
+# The spec lists "Finder 连续打开" separately from a single open: two files named one
+# after another must both be consumed, in order, and the second must be what is on
+# screen with the app frontmost and the window key. This also guards the in-flight
+# dedup: it must not mistake a *different* path for a repeat.
+wait_for_queue_drain || bad "A10 queue did not drain before the consecutive opens"
+mark_ingress
+launch "$DOCS/plain.md" >/dev/null 2>&1
+sleep 2
+launch "$DOCS/含 空格#井号 中文.md" >/dev/null 2>&1
+sleep 5
+wait_for_queue_drain || true
+consumed_paths="$(new_ingress | grep '"event":"consumed"' | sed 's/.*"path":"//; s/"}$//')"
+first_path="$(printf '%s\n' "$consumed_paths" | sed -n '1p')"
+last_path="$(printf '%s\n' "$consumed_paths" | sed -n '$p')"
+title="$(window_title)"; state="$(minimised)"; key="$(window_key)"
+front="no"; app_frontmost && front="yes"
+if [ "${first_path##*/}" = "plain.md" ] && [ "${last_path#*中文}" != "$last_path" ] \
+   && [ "$state" = "false" ] && [ "$front" = "yes" ] && [ "$key" = "true" ] \
+   && [ "${title#*中文}" != "$title" ]; then
+  ok "A10 consecutive opens consumed in order, second on screen (front=$front key=$key title=$title)"
+else
+  bad "A10 consecutive opens wrong: first=${first_path##*/} last=${last_path##*/} front=$front key=$key minimized=$state title=$title"
+fi
+
 # --- A8: the real data directory was not touched ---------------------------
 real_after="$(snapshot_real)"
 if [ "$real_before" = "$real_after" ]; then
