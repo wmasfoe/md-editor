@@ -1,0 +1,214 @@
+//! Document lifecycle: installing, loading, saving and writing.
+//!
+//! The editor owns the Markdown buffer; this module owns what happens around it:
+//! which document is active, when it is dirty, and how a save turns the live
+//! buffer into bytes on disk.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use gpui_kit::*;
+
+use super::{FileAction, Workspace};
+
+use crate::document::{Document, is_markdown};
+
+impl Workspace {
+    pub(super) fn install_document(
+        &mut self,
+        document: Document,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.has_active_document = true;
+        self.document_generation = self.document_generation.wrapping_add(1);
+        // Relative image references resolve against this document's folder. Set
+        // before the first parse so the very first frame can load local images
+        // instead of fetching them over HTTP (IMAGE-01).
+        let document_directory = document
+            .path
+            .as_ref()
+            .and_then(|path| path.parent())
+            .map(|parent| parent.to_path_buf());
+        self.editor.update(cx, |editor, cx| {
+            editor.set_document_directory(document_directory, cx);
+            editor.replace_markdown(&document.markdown, cx);
+            editor.focus(window, cx);
+        });
+        self.document = Arc::new(document);
+        self.suggestion = None;
+        self.draft_preview_open = false;
+        self.pending_draft = crate::session::check_pending_draft(
+            self.document.path.as_deref(),
+            &self.document.markdown,
+        );
+        // Copy the draft into its own file. Autosave rewrites the hot-exit
+        // session on every edit, so a draft left only there would be destroyed by
+        // the next keystroke (DRAFT-02).
+        if let Some(draft) = self.pending_draft.as_ref()
+            && let Err(error) = crate::session::store_pending_draft(draft)
+        {
+            eprintln!("Could not persist the pending draft: {error}");
+        }
+        self.update_title(window, cx);
+        // A file the parser cannot structure still opens, so the user keeps
+        // their buffer, but saying so beats an unexplained empty page.
+        let parse_error = self.editor.read(cx).parse_error().map(ToString::to_string);
+        match parse_error {
+            Some(error) => self.message(
+                format!("Opened, but the Markdown did not parse: {error}"),
+                cx,
+            ),
+            None => self.message("Ready", cx),
+        }
+    }
+
+    pub(crate) fn load_document(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !is_markdown(&path) {
+            self.editor
+                .update(cx, |editor, cx| editor.set_readonly(false, cx));
+            self.message("Choose a Markdown or MDX file.", cx);
+            return;
+        }
+        self.editor
+            .update(cx, |editor, cx| editor.set_readonly(true, cx));
+        self.file_busy = true;
+        self.message("Opening document…", cx);
+        let job = cx
+            .background_executor()
+            .spawn(async move { Document::open(path) });
+        cx.spawn_in(window, async move |workspace, cx| {
+            let result = job.await;
+            let _ = workspace.update_in(cx, |this, window, cx| {
+                this.file_busy = false;
+                this.editor
+                    .update(cx, |editor, cx| editor.set_readonly(false, cx));
+                match result {
+                    Ok(document) => this.install_document(document, window, cx),
+                    Err(error) => this.message(format!("Open failed: {error}"), cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn save(
+        &mut self,
+        save_as: bool,
+        next: Option<FileAction>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.has_active_document {
+            return;
+        }
+        self.with_committed_editor(window, cx, move |this, window, cx| {
+            this.save_snapshot(save_as, next, window, cx);
+        });
+    }
+
+    pub(super) fn save_snapshot(
+        &mut self,
+        save_as: bool,
+        next: Option<FileAction>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !save_as && let Some(path) = &self.document.path {
+            self.write_document(path.clone(), next, window, cx);
+            return;
+        }
+        let current = self.document.path.as_deref();
+        let directory = current
+            .and_then(std::path::Path::parent)
+            .map(ToOwned::to_owned)
+            .or_else(dirs::document_dir)
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| ".".into());
+        let name = current
+            .and_then(std::path::Path::file_name)
+            .and_then(|name| name.to_str())
+            .unwrap_or("Untitled.md");
+        let response = cx.prompt_for_new_path(&directory, Some(name));
+        self.file_busy = true;
+        cx.spawn_in(window, async move |workspace, cx| {
+            let response = response.await;
+            let _ = workspace.update_in(cx, |this, window, cx| {
+                this.file_busy = false;
+                match response {
+                    Ok(Ok(Some(path))) => {
+                        this.with_committed_editor(window, cx, move |this, window, cx| {
+                            this.write_document(path, next, window, cx);
+                        })
+                    }
+                    Ok(Err(error)) => this.message(format!("Save failed: {error}"), cx),
+                    _ => cx.notify(),
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn write_document(
+        &mut self,
+        path: PathBuf,
+        next: Option<FileAction>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let markdown = self.editor.read(cx).markdown().to_string();
+        let document = self.document.clone();
+        self.file_busy = true;
+        self.message("Saving document…", cx);
+        let job = cx
+            .background_executor()
+            .spawn(async move { document.save(path, markdown) });
+        cx.spawn_in(window, async move |workspace, cx| {
+            let result = job.await;
+            let _ = workspace.update_in(cx, |this, window, cx| {
+                this.file_busy = false;
+                match result {
+                    Ok(saved) => {
+                        this.document = Arc::new(saved);
+                        this.update_title(window, cx);
+                        if !this.dirty(cx) {
+                            // The document matches disk, so there is nothing to
+                            // hot-exit. The pending draft is a separate owner and
+                            // is left alone: saving current edits must not decide
+                            // what happens to older text.
+                            let _ = crate::session::HotExitSession::clear();
+                        }
+                        if let Some(next) = next {
+                            this.with_committed_editor(window, cx, move |this, window, cx| {
+                                if this.dirty(cx) {
+                                    this.message(
+                                        "Saved a snapshot. Newer edits are still unsaved.",
+                                        cx,
+                                    );
+                                } else {
+                                    this.message("Saved", cx);
+                                    this.run_file_action(next, window, cx);
+                                }
+                            });
+                        } else {
+                            let status = if this.dirty(cx) {
+                                "Saved a snapshot. Newer edits are still unsaved."
+                            } else {
+                                "Saved"
+                            };
+                            this.message(status, cx);
+                        }
+                    }
+                    Err(error) => this.message(format!("Save failed: {error}"), cx),
+                }
+            });
+        })
+        .detach();
+    }
+}

@@ -1,0 +1,290 @@
+//! The application window: document, files, suggestions and the editor view.
+//!
+//! `Workspace` owns the entities that outlive a document switch — the editor
+//! view, the folder tree, the local model service — and the small amount of
+//! state that describes what the user is looking at. The work is split next to
+//! this file: `documents` is the document lifecycle, `files` opening and links,
+//! `images` pasted assets, `ai` local suggestions, `hot_exit` session recovery,
+//! and `chrome` the title bar, sidebar, status bar and modals.
+
+mod ai;
+mod chrome;
+mod documents;
+mod files;
+mod hot_exit;
+mod images;
+
+pub(crate) use self::chrome::DocumentMetricKind;
+
+use std::{collections::HashMap, ops::Range, path::PathBuf, sync::Arc};
+
+use gpui_kit::{component::tree::TreeState, *};
+
+use self::ai::local_ai_service;
+use self::chrome::OutlineEntry;
+use crate::{APP_NAME, document::Document, local_ai::LocalAiService, settings};
+use inkpoint_editor_gpui::{
+    ImagePaste, LinkActivated, PasteTarget, TypesetTypography, TypesetView as DesktopEditor,
+};
+
+actions!(
+    inkpoint,
+    [
+        NewDocument,
+        OpenDocument,
+        OpenFolder,
+        SaveDocument,
+        SaveAs,
+        CloseDocument,
+        ContinueWithLocalAi
+    ]
+);
+
+enum FileAction {
+    New,
+    Open,
+    OpenPath(PathBuf),
+    Close,
+    PasteImage(Image, PasteTarget),
+}
+
+struct Suggestion {
+    revision: u64,
+    /// The presentation generation the suggestion was computed in.
+    ///
+    /// A mode switch changes what these byte offsets mean, and it does not
+    /// change the revision, so the revision check alone would let a suggestion
+    /// from the other mode be accepted (AI-01).
+    mode_generation: u64,
+    selection: Range<usize>,
+    text: String,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum SidebarTab {
+    Files,
+    Outline,
+}
+
+pub(crate) struct Workspace {
+    editor: Entity<DesktopEditor>,
+    document: Arc<Document>,
+    has_active_document: bool,
+    document_generation: u64,
+    welcome_focus: FocusHandle,
+    folder: Entity<TreeState>,
+    folder_files: HashMap<SharedString, PathBuf>,
+    folder_loaded: bool,
+    sidebar_visible: bool,
+    sidebar_tab: SidebarTab,
+    outline: Option<(u64, Vec<OutlineEntry>)>,
+    file_busy: bool,
+    status: SharedString,
+    /// Whether the status bar is currently showing an editor rejection.
+    editor_error_shown: bool,
+    ai: Option<Arc<LocalAiService>>,
+    ai_busy: bool,
+    suggestion: Option<Suggestion>,
+    pub(crate) pending_draft: Option<crate::session::PendingDraftInfo>,
+    pub(crate) draft_preview_open: bool,
+    pub(crate) metric_kind: DocumentMetricKind,
+    _editor_observer: Subscription,
+    _image_paste_subscription: Subscription,
+    _link_activated_subscription: Subscription,
+    _appearance_observer: Subscription,
+    _settings_observer: Subscription,
+    _ai_shutdown: Subscription,
+    _session_quit: Subscription,
+}
+
+impl Workspace {
+    pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let editor = cx.new(|cx| {
+            let mut editor = DesktopEditor::new(window, cx, "");
+            editor.set_image_paste_enabled(true);
+            editor
+        });
+        let apply_typography = |editor: &Entity<DesktopEditor>, cx: &mut App| {
+            let preferences = &settings::current(cx).read(cx).editor;
+            let typography = TypesetTypography {
+                body_font_size: f32::from(preferences.wysiwyg_font_size),
+                prose_font_family: preferences.prose_font_family.clone(),
+                code_font_family: preferences.code_font_family.clone(),
+            };
+            editor.update(cx, |editor, cx| editor.set_typography(typography, cx));
+        };
+        apply_typography(&editor, cx);
+        let settings_entity = settings::current(cx).clone();
+        let _settings_observer = cx.observe(&settings_entity, move |this, _, cx| {
+            apply_typography(&this.editor, cx);
+        });
+        let _editor_observer = cx.observe_in(&editor, window, |this, _, window, cx| {
+            this.update_title(window, cx);
+            // Drop the suggestion when the document moved on *or* the
+            // presentation changed. The observer fires on editor changes,
+            // which includes the mode switch, so this is where a stale
+            // suggestion disappears from the UI (AI-01).
+            if this.suggestion.as_ref().is_some_and(|suggestion| {
+                let editor = this.editor.read(cx);
+                editor.revision() != suggestion.revision
+                    || editor.mode_generation() != suggestion.mode_generation
+            }) {
+                this.suggestion = None;
+            }
+            // A rejected edit — typing into a read-only document, or past a
+            // boundary — used to be silent. Report it once, when it appears,
+            // rather than leaving the user with a key that does nothing.
+            let error = this.editor.read(cx).last_error().map(ToString::to_string);
+            let has_error = error.is_some();
+            match error {
+                Some(error) => {
+                    if this.status.as_ref() != error {
+                        this.message(error, cx);
+                    }
+                }
+                None if this.editor_error_shown => {
+                    // The rejection was resolved by a later successful edit,
+                    // so the stale message goes away instead of sitting there.
+                    this.message("Ready", cx);
+                }
+                None => {}
+            }
+            this.editor_error_shown = has_error;
+            cx.notify();
+        });
+        let image_paste_subscription = cx.subscribe_in(
+            &editor,
+            window,
+            |this, _, event: &ImagePaste, window, cx| {
+                if this.has_active_document {
+                    this.paste_image(event.image.clone(), event.target.clone(), window, cx);
+                }
+            },
+        );
+        // Following a link is a host decision: the editor classifies the target,
+        // the host opens it. A fragment never reaches here because the editor
+        // resolves those itself.
+        let link_activated_subscription = cx.subscribe_in(
+            &editor,
+            window,
+            |this, _, event: &LinkActivated, window, cx| {
+                this.follow_link(event.action.clone(), window, cx);
+            },
+        );
+        let appearance_observer = window.observe_window_appearance(settings::sync_system_theme);
+        let owner = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            if let Some(entity) = owner.upgrade() {
+                return entity.update(cx, |this, cx| {
+                    if this.file_busy {
+                        return false;
+                    }
+                    if this.editor.read(cx).composing() {
+                        this.message("Finish the current text composition before closing.", cx);
+                        return false;
+                    }
+                    if this.dirty(cx) {
+                        this.save_hot_exit_session(cx);
+                        this.file_action(FileAction::Close, window, cx);
+                        return false;
+                    }
+                    true
+                });
+            }
+            true
+        });
+        let owner_quit = cx.weak_entity();
+        let session_quit = cx.on_app_quit(move |_, cx| {
+            if let Some(entity) = owner_quit.upgrade() {
+                entity.update(cx, |this, cx| {
+                    if this.dirty(cx) {
+                        this.save_hot_exit_session(cx);
+                    }
+                });
+            }
+            async move {}
+        });
+        let ai = local_ai_service().map(Arc::new);
+        let ai_shutdown = cx.on_app_quit({
+            let ai = ai.clone();
+            move |_, _| {
+                let ai = ai.clone();
+                async move {
+                    if let Some(ai) = ai {
+                        ai.shutdown();
+                    }
+                }
+            }
+        });
+        let view = Self {
+            editor,
+            document: Arc::default(),
+            has_active_document: false,
+            document_generation: 0,
+            welcome_focus: cx.focus_handle(),
+            folder: cx.new(|cx| TreeState::new(cx)),
+            folder_files: HashMap::new(),
+            folder_loaded: false,
+            sidebar_visible: true,
+            sidebar_tab: SidebarTab::Files,
+            outline: None,
+            file_busy: false,
+            status: "Ready".into(),
+            editor_error_shown: false,
+            ai,
+            ai_busy: false,
+            suggestion: None,
+            pending_draft: None,
+            draft_preview_open: false,
+            metric_kind: DocumentMetricKind::Words,
+            _editor_observer,
+            _image_paste_subscription: image_paste_subscription,
+            _link_activated_subscription: link_activated_subscription,
+            _appearance_observer: appearance_observer,
+            _settings_observer,
+            _ai_shutdown: ai_shutdown,
+            _session_quit: session_quit,
+        };
+        view.welcome_focus.focus(window, cx);
+        view.update_title(window, cx);
+        view
+    }
+
+    pub(super) fn dirty(&self, cx: &App) -> bool {
+        self.editor.read(cx).markdown() != self.document.markdown
+    }
+
+    pub(super) fn document_name(&self) -> std::borrow::Cow<'_, str> {
+        self.document
+            .path
+            .as_ref()
+            .and_then(|path| path.file_name())
+            .map(|name| name.to_string_lossy())
+            .unwrap_or_else(|| "Untitled".into())
+    }
+
+    pub(super) fn update_title(&self, window: &mut Window, cx: &App) {
+        if !self.has_active_document {
+            window.set_window_title(APP_NAME);
+            return;
+        }
+        let name = self.document_name();
+        let marker = if self.dirty(cx) { " •" } else { "" };
+        window.set_window_title(&format!("{name}{marker} — {APP_NAME}"));
+    }
+
+    pub(super) fn message(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.status = message.into();
+        cx.notify();
+    }
+
+    pub(super) fn show_outline(&mut self, cx: &mut Context<Self>) {
+        if self.sidebar_visible && self.sidebar_tab == SidebarTab::Outline {
+            self.sidebar_visible = false;
+        } else {
+            self.sidebar_visible = true;
+            self.sidebar_tab = SidebarTab::Outline;
+        }
+        cx.notify();
+    }
+}
