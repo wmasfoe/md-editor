@@ -92,6 +92,28 @@ impl BlockDecorator for DiagramRenderer {
     fn decorate(&self, blocks: Vec<BlockNode>, scale: SvgSize) -> Vec<BlockNode> {
         self.replace_diagrams(blocks, scale)
     }
+
+    fn inline_image(&self, source: &str, scale: SvgSize) -> Option<ImageNode> {
+        // An inline formula is set inline: display style would center it and
+        // grow it past the line it belongs to.
+        let image = self.math.render(source, false, scale)?;
+        let gpui_kit::ImageSource::Render(rendered) = image else {
+            return None;
+        };
+        let url = to_png_data_url(&rendered).ok()?;
+        Some(inline_image_node(url))
+    }
+}
+
+/// An inline object holding nothing but an image.
+///
+/// An inline formula rides the same object-replacement character an inline image
+/// does, so the existing source mapping covers it without a second mechanism.
+fn inline_image_node(url: String) -> ImageNode {
+    let mut image = ImageNode::default();
+    image.url = SharedUri::from(url);
+    image.alt = Some(SharedString::from("Formula"));
+    image
 }
 
 /// A paragraph holding nothing but an image.
@@ -150,6 +172,24 @@ mod tests {
         );
         let url = image_url(&document[0]).expect("the formula became an image");
         assert!(url.starts_with("data:image/png;base64,"));
+    }
+
+    #[test]
+    fn an_inline_formula_becomes_a_png_data_url() {
+        let image = renderer()
+            .inline_image(r"\frac{a}{b}", SvgSize::ScaleFactor(1.0))
+            .expect("a fraction renders");
+        assert!(image.url.to_string().starts_with("data:image/png;base64,"));
+    }
+
+    #[test]
+    fn an_unsupported_inline_formula_draws_nothing() {
+        assert!(
+            renderer()
+                .inline_image(r"\thisIsNotACommand{x}", SvgSize::ScaleFactor(1.0))
+                .is_none(),
+            "the caller keeps the source when the formula cannot be drawn"
+        );
     }
 
     #[test]
