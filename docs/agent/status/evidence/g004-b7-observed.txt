@@ -1,0 +1,14 @@
+B7 观测记录（当前候选包 sha11aecc9b，包内二进制 28b56570）
+生成时间：2026-11-29 19:24:39
+
+第 1 步 settings.json: {"editor":{"imageDirectory":"./pics"}}
+  落点文件：docs/pics/image-sKfnsd.png
+  保存的引用：![image](./pics/image-sKfnsd.png)
+  文档：docs/note.md（该引用随后被第 2 步覆盖，故在此留档）
+
+第 2 步 settings.json: {"editor":{"imageDirectory":"${filename}"}}
+  落点文件：docs/note/image-hrdApl.png
+  保存的引用：![image](./note/image-hrdApl.png)
+  文档：docs/note.md
+
+两次落点均未误建 docs/assets。图片为 240x160、763 字节的棋盘图。

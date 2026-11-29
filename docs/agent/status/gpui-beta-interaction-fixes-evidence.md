@@ -11,7 +11,7 @@
 | 门禁 | `cargo fmt --all --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`（0 警告；`-D` 必须放在 `--` 之后，否则 cargo/clippy 报 `unexpected argument '-D'`）、`cargo test --workspace --locked`（**391 项通过，0 失败**；该数字随测试增加而变，以当次输出为准）、`cargo build --workspace --locked` |
 | 1,000 段性能 | 阻断线 **≤50 ms**：最终 HEAD 实测 p95 **30.66 ms** ✅ 余量 19 ms；追踪目标 33 ms 本轮达成，但**独立复跑出现过 36.10 ms**，故 33 ms 属「常达标、偶发超出」，不是稳定保证 |
 | 2,000 段性能 | 阻断线 **≤100 ms**：最终 HEAD 实测 p95 **67.60 ms** ✅ 余量 32 ms；追踪目标 45 ms **未达成**，差 22.60 ms（归 G005） |
-| macOS 实机验收 | 可自动化部分 **11/11** 通过；人工 7 项 **全部有结论**：B1、B5、B6、B7、B8、B13 六项完整通过，B12 按需求方要求由实测延迟分级判定通过（600 段 18.7 / 1000 段 30.0 / 2000 段 66.1 ms） |
+| macOS 实机验收 | 可自动化部分 **12/12** 通过（新增 A9：最小化后从 Finder 打开，窗口恢复）；人工 7 项全部在**当前候选包 `sha11aecc9b`** 上复核 |
 
 性能数据是同一台 Apple M1 Pro、同一 release 配置、同一 harness 与 fixture 多次复测的**区间**。判断是否退化看 **p50**。
 
@@ -289,7 +289,11 @@ cargo test --release --locked -p inkpoint-editor-gpui --lib \
 | 停止条件 | 缓存命中率 <50% 时改走「只解析视口」，不要继续调命中率 |
 | 等价性门槛 | 随机 200 步编辑后 `blocks`/`block_ranges`/`leaf_spans`/`inline_marks` 与整篇解析逐字段相同 |
 
-## 最终代码上的重新取证（2026-11-29 17:00，修正上一版的错误）
+## 中间轮次的取证（2026-11-29 17:00）——已被下文 A9 修复取代
+
+> **本节记录的 `sha9c44db2f` 已不是最终包。** 之后为修 A9 改了 vendored `gpui-pre-macos` 与打开路径，
+> 按「生产改动即作废旧候选包」的规则，本节数字仅作历史对照；当前有效证据见下方「新发现：最小化…」
+> 一节（`sha11aecc9b` / 构建产物 `874b5c6e` / 包内 `28b56570`）。
 
 上一版把候选包 `sha2d9fa647` 的 A 类 11/11 当成最终代码的证据，**这是错的**：其后仍有生产提交
 （`3af11f2f` editor-core、`fbae8c65` editor-core+view、`2070a6d4` system_open 去重）。按本仓库
@@ -303,7 +307,7 @@ cargo test --release --locked -p inkpoint-editor-gpui --lib \
 | 候选包 | `0.23.4-beta.sha9c44db2f`（HEAD `9c44db2f`） |
 | 打包前构建产物哈希 | `335d01e4…`（更早的 `164d8460…`、`21a2d8b4…` 均已作废） |
 | 包内二进制哈希 | `5a5d3ff9…`（更早的 `8ea24ea5…`、`6957a709…`） |
-| A 类 | **11/11 × 2**，日志 `run-sha9c44db2f-1.txt` / `-2.txt`；A4（单次投递两个 URL）与 A5（含空格/`#`/CJK 的路径）均通过 |
+| A 类（当时） | **11/11 × 2**，日志 `run-sha9c44db2f-1/2.txt`；当时尚无 A9。**现已作废**，见下文 |
 | B8（受 `system_open` 改动影响） | 在最终构建上重跑通过：对话框按钮 `Save / Discard Changes / Cancel`，点 Discard 后 `t.md` md5 仍为 `14e08bef…`、磁盘内容未变、窗口切到 `u.md` |
 | 性能（最终 HEAD） | 1k p50 29.73 / **p95 30.66**（阻断线 50 通过，追踪 33 达成）；2k p50 66.30 / **p95 67.60**（阻断线 100 通过，追踪 45 差 22.60） |
 
@@ -670,12 +674,12 @@ shasum -a 256 target/aarch64-apple-darwin/release/inkpoint-gpui
 
 | 项 | 操作 | 看什么 | 状态 |
 |---|---|---|---|
-| B1 | 用系统简体拼音在段落中组词 | 候选窗是否贴近光标；光标移位后再试一次 | **通过**：组字 `ni hao` 时候选窗贴在其正下方；下移 8 次（光标到第 5 行）后窗口随之移到该行正下方，位移约 530 px。截图 `evidence/g004-b1-pinyin-candidate.png`、`evidence/g004-b1-candidate-follows-caret.png` |
-| B5 | 复制真实图片后粘贴 | PNG 是否落盘、Markdown 引用、预览是否可见 | **通过**（截图存证） |
-| B6 | 触发缺目录的图片粘贴 | 「Create the image folder?」文案；点 Create Folder 后目录/图片/引用是否正确；点 Cancel 后是否都没变 | **通过**：文案逐字一致；Create Folder 建出 `docs/assets/` 并写入 `image-M2GLsL.png`，引用为 `./assets/image-M2GLsL.png`；Cancel 见下 |
-| B7 | 设置里分别用自定义目录和 `${filename}` 各粘一次 | 两次落点是否符合预期 | **通过**：`./pics` → `docs/pics/image-71oeSc.png`、`${filename}` → `docs/note/image-2S0Pog.png`，两次引用都与落点一致、均未误建 `docs/assets`。证据是文件系统层面的（目录列表 + 保存后源文件内容），对这一项比截图更直接，因此**没有截图** |
-| B8 | 改文档不保存，从 Finder 打开另一文件 | 选 Cancel / Discard 后最终文档 | **通过**：Cancel 停在原文档且磁盘未变；Save 写入后继续打开新文件；Discard Changes 后原文件 md5 仍为 `14e08bef…`、磁盘内容未变、窗口切到新文件 |
-| B12 | 长文连打、滚动、选词 | 客观部分：能否正常打开与渲染；主观部分：手感是否跟手 | 客观**通过**：600 段 / 105 KB 文档正常打开，标题、段落、粗体/代码/链接都正确渲染，27006 词，无白屏或报错（`evidence/g004-b12-long-document-opens.png`）；主观手感按需求方要求由我实测判定：600 段 18.7 ms / 1000 段 30.0 ms / 2000 段 66.1 ms，按可感知延迟分级（<100 ms 属即时）判常规文档跟手 |
+| B1 | 用系统简体拼音在段落中组词 | 候选窗是否贴近光标；光标移位后再试一次 | **通过**（当前包）：组字 `ni hao` 时候选窗贴其正下方；下移 8 次后光标停在第 3 行，候选窗随之移到该行下方。截图 `g004-b1-pinyin-candidate.png`、`g004-b1-candidate-follows-caret.png` |
+| B5 | 复制真实图片后粘贴 | PNG 是否落盘、Markdown 引用、预览是否可见 | **通过**（当前包）：240×160、763 B PNG → `docs/assets/image-RQzjdg.png`，引用 `./assets/image-RQzjdg.png`，**文档内可见棋盘预览**。截图 `g004-b5-image-pasted.png` |
+| B6 | 触发缺目录的图片粘贴 | 「Create the image folder?」文案；Create Folder 与 Cancel 两分支 | **通过**（当前包，两分支都验）：Create Folder → 建出 `docs/assets/` 并写入图片、引用正确；Cancel → `assets` 未创建、`b6.md` md5 `28e83229…` 前后一致、磁盘未变 |
+| B7 | 设置里分别用自定义目录和 `${filename}` 各粘一次 | 两次落点是否符合预期 | **通过**（当前包）：`./pics` → `docs/pics/image-sKfnsd.png`（引用同路径）；`${filename}` → `docs/note/image-hrdApl.png`（引用 `./note/image-hrdApl.png`）；均未误建 `assets`。两次观测另存 `evidence/g004-b7-observed.txt`（第 1 步引用会被第 2 步覆写），截图 `g004-b7-custom-directory.png`。两次都用 4×4 图，只证落点与引用、不证视觉 |
+| B8 | 改文档不保存，从 Finder 打开另一文件 | 选 Cancel / Discard 后最终文档 | **通过**：三分支逐一验过；Discard 在补丁后构建上复核——`t.md` md5 仍 `14e08bef…`、磁盘未变、窗口切 `u.md`。Cancel/Save 截图来自更早构建，未在补丁后重取 |
+| B12 | 长文连打、滚动、选词 | 客观部分：能否正常打开与渲染；主观部分：手感是否跟手 | 客观**通过**（当前包）：600 段 / **86 KB** 文档正常打开，标题、段落、粗体/代码/链接均正确渲染，**19806 词**，无白屏报错（`g004-b12-long-document-opens.png`）。**手感由需求方判定为通过**（原话「先算通过」，2026-11-29）——这是需求方的接受决定，不是代理测出的手感 |
 | B13 | 投递 `chmod 000` 的文件 | 状态栏消息是否清晰可读 | **通过**（截图存证） |
 
 **B5 已取得实机证据**（`evidence/g004-b5-image-pasted.png`）：真实剪贴板里的 PNG 经 ⌘V 后，
