@@ -311,7 +311,7 @@ EOF
 
 ## 记录结果
 
-按 brief 第 4 检查点「实机证据缺项时保持待交付」，G004 在 B 类完成前不标记完成。执行完把每项结果（通过 / 不通过 / 现象）记到 `.omx/ultragoal/G004-native-acceptance.md` 的 B 类表格，然后 checkpoint G004。
+按 brief 第 4 检查点「实机证据缺项时保持待交付」，G004 在 B 类完成前不标记完成。执行完把每项结果（通过 / 不通过 / 现象）记到 `docs/agent/status/gpui-beta-interaction-fixes-evidence.md` 的 B 类表格（**不要**记到 `.omx/` 下——它被 `.gitignore` 排除，换台机器就看不到），然后 checkpoint G004。
 
 ## 证据作废判据（A 类实机证据什么时候必须重跑）
 
