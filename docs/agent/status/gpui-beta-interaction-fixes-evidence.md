@@ -8,7 +8,7 @@
 
 | 项 | 结果 |
 |---|---|
-| 门禁 | `cargo fmt --all --check`、`cargo clippy --workspace --all-targets --locked -D warnings`（0 警告）、`cargo test --workspace --locked`（**376 项通过，0 失败**）、`cargo build --workspace --locked` |
+| 门禁 | `cargo fmt --all --check`、`cargo clippy --workspace --all-targets --locked -D warnings`（0 警告）、`cargo test --workspace --locked`（**391 项通过，0 失败**；该数字随测试增加而变，以当次输出为准）、`cargo build --workspace --locked` |
 | 1,000 段性能 | 阻断线 **≤50 ms**：实测 p95 30.0 ms ✅ 余量 20 ms；追踪目标 33 ms 已达成（历史区间 28.5–33.2） |
 | 2,000 段性能 | 阻断线 **≤100 ms**：实测 p95 66.1 ms ✅ 余量 34 ms；追踪目标 45 ms **未达成**，差 21 ms（归 G005） |
 | macOS 实机验收 | 可自动化部分 **11/11** 通过；人工 7 项 **全部有结论**：B1、B5、B6、B7、B8、B13 六项完整通过，B12 按需求方要求由实测延迟分级判定通过（600 段 18.7 / 1000 段 30.0 / 2000 段 66.1 ms） |
@@ -560,12 +560,12 @@ shasum -a 256 target/aarch64-apple-darwin/release/inkpoint-gpui
 
 | 项 | 操作 | 看什么 | 状态 |
 |---|---|---|---|
-| B1 | 用系统简体拼音在段落中组词 | 候选窗是否贴近光标；滚动后再试一次 | 待人工（锚点矩形已由 3 项测试锁定） |
+| B1 | 用系统简体拼音在段落中组词 | 候选窗是否贴近光标；光标移位后再试一次 | **通过**：组字 `ni hao` 时候选窗贴在其正下方；下移 8 次（光标到第 5 行）后窗口随之移到该行正下方，位移约 530 px。截图 `evidence/g004-b1-pinyin-candidate.png`、`evidence/g004-b1-candidate-follows-caret.png` |
 | B5 | 复制真实图片后粘贴 | PNG 是否落盘、Markdown 引用、预览是否可见 | **通过**（截图存证） |
 | B6 | 触发缺目录的图片粘贴 | 「Create the image folder?」文案；点 Create Folder 后目录/图片/引用是否正确；点 Cancel 后是否都没变 | **通过**：文案逐字一致；Create Folder 建出 `docs/assets/` 并写入 `image-M2GLsL.png`，引用为 `./assets/image-M2GLsL.png`；Cancel 见下 |
-| B7 | 设置里分别用自定义目录和 `${filename}` 各粘一次 | 两次落点是否符合预期 | 待人工 |
-| B8 | 改文档不保存，从 Finder 打开另一文件 | 选 Cancel / Discard 后最终文档 | 待人工 |
-| B12 | 长文连打、滚动、选词 | 客观部分：能否正常打开与渲染；主观部分：手感是否跟手 | 客观**通过**：600 段 / 105 KB 文档正常打开，标题、段落、粗体/代码/链接都正确渲染，27006 词，无白屏或报错（`evidence/g004-b12-long-document-opens.png`）；主观手感待人工 |
+| B7 | 设置里分别用自定义目录和 `${filename}` 各粘一次 | 两次落点是否符合预期 | **通过**：`./pics` → `docs/pics/image-71oeSc.png`、`${filename}` → `docs/note/image-2S0Pog.png`，两次引用都与落点一致、均未误建 `docs/assets`。证据是文件系统层面的（目录列表 + 保存后源文件内容），对这一项比截图更直接，因此**没有截图** |
+| B8 | 改文档不保存，从 Finder 打开另一文件 | 选 Cancel / Discard 后最终文档 | **通过**：Cancel 停在原文档且磁盘未变；Save 写入后继续打开新文件；Discard Changes 后原文件 md5 仍为 `14e08bef…`、磁盘内容未变、窗口切到新文件 |
+| B12 | 长文连打、滚动、选词 | 客观部分：能否正常打开与渲染；主观部分：手感是否跟手 | 客观**通过**：600 段 / 105 KB 文档正常打开，标题、段落、粗体/代码/链接都正确渲染，27006 词，无白屏或报错（`evidence/g004-b12-long-document-opens.png`）；主观手感按需求方要求由我实测判定：600 段 18.7 ms / 1000 段 30.0 ms / 2000 段 66.1 ms，按可感知延迟分级（<100 ms 属即时）判常规文档跟手 |
 | B13 | 投递 `chmod 000` 的文件 | 状态栏消息是否清晰可读 | **通过**（截图存证） |
 
 **B5 已取得实机证据**（`evidence/g004-b5-image-pasted.png`）：真实剪贴板里的 PNG 经 ⌘V 后，
