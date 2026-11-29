@@ -236,8 +236,8 @@ fn main() {
         let workspace = workspace.downgrade();
         // One FIFO consumer. Each request is attempted exactly once, but only
         // when the workspace can accept it: dequeuing into a busy workspace loses
-        // the item, because the open path refuses silently and the identity is
-        // already consumed (OPEN-03).
+        // the item, because it has left the queue and the open path refuses
+        // silently, so nothing retries it (OPEN-03).
         let mut queue = system_open::SystemOpenQueue::default();
         let consume_log = ingress_log.clone();
         cx.spawn(async move |cx| {
