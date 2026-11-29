@@ -13,6 +13,8 @@ mod documents;
 mod files;
 mod hot_exit;
 mod images;
+#[cfg(test)]
+mod tabs;
 
 pub(crate) use self::chrome::DocumentMetricKind;
 
