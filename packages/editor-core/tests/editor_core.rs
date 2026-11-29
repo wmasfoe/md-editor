@@ -1,4 +1,6 @@
-use inkpoint_editor_core::{BlockKind, InlineFormat, InlineMarkKind, MarkdownDocument};
+use inkpoint_editor_core::{
+    BlockKind, InlineFormat, InlineMarkKind, MarkdownDocument, block_insert_markdown,
+};
 
 #[test]
 fn block_ranges_use_utf8_bytes_and_slice_original_source() {
@@ -568,4 +570,51 @@ fn an_image_source_with_cjk_punctuation_keeps_the_source_bytes() {
         })
         .expect("an image mark");
     assert_eq!(image, "pic「x」.png");
+}
+
+/// Inserting a block-shaped piece of Markdown at a block boundary.
+///
+/// Reproduces the real-machine result: pasting an image into a freshly opened
+/// document put the reference at offset 0, ahead of `#`, and the saved source
+/// `![image](./pics/a.png)# 标题` parses as two paragraphs. The caret cannot be
+/// placed at 0 through the view — `set_caret(0)` snaps into the heading's text —
+/// which is why the rule is a pure function tested here.
+#[test]
+fn block_insert_before_a_marker_keeps_its_own_line() {
+    let source = "# 标题\n\n正文。\n";
+    assert_eq!(
+        block_insert_markdown(source, 0, "![image](./pics/a.png)"),
+        "![image](./pics/a.png)\n\n",
+        "the heading must keep its marker on its own line"
+    );
+}
+
+/// Inside a block's text the insert stays inline.
+///
+/// The first version of this fix added a blank line on both sides
+/// unconditionally, which turned `# 标题` into an empty `# ` marker plus a
+/// paragraph. Measured by that test failing with
+/// `"# \n\n![image](./pics/a.png)\n\n标题\n\n正文。\n"`.
+#[test]
+fn block_insert_inside_block_text_stays_inline() {
+    let source = "# 标题\n\n正文。\n";
+    assert_eq!(
+        block_insert_markdown(source, 2, "![image](./pics/a.png)"),
+        "![image](./pics/a.png)",
+        "text after the marker is not a block boundary"
+    );
+    // A list item's text is the same case, not a boundary.
+    assert_eq!(
+        block_insert_markdown("- 项目\n", 2, "![image](./a.png)"),
+        "![image](./a.png)"
+    );
+}
+
+/// A paragraph start is not a marker, so no separator is added there either.
+#[test]
+fn block_insert_at_a_paragraph_start_needs_no_separator() {
+    assert_eq!(
+        block_insert_markdown("正文。\n", 0, "![image](./a.png)"),
+        "![image](./a.png)"
+    );
 }

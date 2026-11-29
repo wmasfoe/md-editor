@@ -110,6 +110,37 @@ pub struct SourceEdit {
 }
 
 /// Checks if text is a valid standalone URL (http, https, ftp).
+/// The source text to write when inserting a block-shaped piece of Markdown.
+///
+/// An image reference is a block of its own, but its Markdown is plain text, so
+/// inserting it at the very start of a document splices it in front of the first
+/// line — and that line usually carries a block marker. Measured: pasting an
+/// image into `# 标题\n\n正文。` at offset 0 saved
+/// `![image](./pics/a.png)# 标题`, which parses as two paragraphs, so **the
+/// heading was silently destroyed**.
+///
+/// Only that position needs treatment, and the document's own block model answers
+/// the question — looking for `#` in the text would miss every other marker and
+/// misfire inside code. If a non-paragraph block starts exactly at `at`, the
+/// inserted text carries the blank line its own paragraph needs; anywhere else it
+/// goes in as written, which is what an image in running text should do.
+///
+/// Lives here rather than in a view so every `EditorSession` host gets the same
+/// rule; the table commands were moved to this crate for the same reason.
+pub fn block_insert_markdown(source: &str, at: usize, markdown: &str) -> String {
+    let at = at.min(source.len());
+    let starts_a_block = MarkdownDocument::new(source)
+        .blocks()
+        .unwrap_or_default()
+        .iter()
+        .any(|block| block.range.start == at && !matches!(block.kind, BlockKind::Paragraph));
+    if starts_a_block {
+        format!("{markdown}\n\n")
+    } else {
+        markdown.to_string()
+    }
+}
+
 pub fn is_valid_url(text: &str) -> bool {
     let trimmed = text.trim();
     if trimmed.is_empty() || trimmed.contains(char::is_whitespace) {
