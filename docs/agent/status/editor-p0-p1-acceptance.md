@@ -23,7 +23,7 @@
 | 10 | 缩放 | Cmd+= / Cmd+- 逐档缩放，Cmd+0 回到默认；重启后仍是上次的字号 | `workspace::zoom` 4 项、`a_zoom_step_round_trips_through_save` |
 | 11 | 跨文件搜索 | 选中一个词，Cmd+Shift+F → 弹出结果列表（文件:行 + 该行文本）；点一条 → 打开该文件并定位到那一行 | `file_search` 7 项 |
 | 12 | 文案统一 | 菜单、设置、状态栏、提示、修订横幅全部英文，无中英混排 | `tests/ui_copy.rs` 扫源码断言 |
-| 13 | 表格 | Table 菜单：Move Row Up/Down、Move Column Left/Right（对齐随列一起移动）、Break Inside Cell（单元格内插入 `<br>`，行列数不变） | `tests/table_reorder.rs` 6 项 |
+| 13 | 表格 | 拖动表格左侧行手柄上下移动整行、拖动顶部列手柄左右移动整列（对齐随列一起移动，一次拖动算一步撤销）；单击手柄仍是插入行/列；Table 菜单也提供 Move Row Up/Down、Move Column Left/Right 与 Break Inside Cell（单元格内插入 `<br>`，行列数不变） | `tests/table_reorder.rs` 10 项（单步/多步移动、两端边界、列带对齐、软换行）、`table_handles` 3 项落点测试 |
 
 ## 主动放弃的部分（不是遗漏）
 
