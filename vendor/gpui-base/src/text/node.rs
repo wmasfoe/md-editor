@@ -2421,6 +2421,20 @@ impl Paragraph {
         self.invalidate_render_cache();
     }
 
+    /// Replaces the inline runs in place.
+    ///
+    /// A decorator that draws an inline object — a formula as a picture — has to
+    /// rebuild the runs around it. `push` covers building a paragraph from
+    /// nothing; this covers rewriting one that already carries a span, link
+    /// references and possibly a leaf key.
+    ///
+    /// Second and last addition in this vendored copy; see the `[patch]` note in
+    /// the workspace `Cargo.toml`.
+    pub fn set_children(&mut self, children: Vec<InlineNode>) {
+        self.children = children;
+        self.invalidate_render_cache();
+    }
+
     /// The inline runs.
     pub fn children(&self) -> &[InlineNode] {
         &self.children
