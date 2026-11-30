@@ -20,9 +20,9 @@ use settings::OpenSettings;
 use std::path::PathBuf;
 use workspace::{
     CloseDocument, CloseTab, ContinueWithLocalAi, EditFrontmatter, FindInFiles, MoveToTrash,
-    NewDocument, NewDocumentHere, NewFolderHere, NextTab, OpenDocument, OpenFolder, PreviousTab,
-    RefreshFolder, RenameEntry, RevealInFinder, SaveAs, SaveDocument, ToggleHtmlPreview, Workspace,
-    ZoomIn, ZoomOut, ZoomReset,
+    NewDocument, NewDocumentHere, NewFolderHere, NextTab, OpenDocument, OpenFolder, OpenMostRecent,
+    PreviousTab, RefreshFolder, RenameEntry, RevealInFinder, SaveAs, SaveDocument,
+    ToggleHtmlPreview, Workspace, ZoomIn, ZoomOut, ZoomReset,
 };
 
 // Host bindings are also used to build the settings shortcut list.
@@ -159,6 +159,7 @@ fn main() {
                 MenuItem::action("New", NewDocument),
                 MenuItem::action("Open…", OpenDocument),
                 MenuItem::action("Open Folder…", OpenFolder),
+                MenuItem::action("Open Most Recent", OpenMostRecent),
                 MenuItem::action("Save", SaveDocument),
                 MenuItem::action("Save As…", SaveAs),
                 MenuItem::action("Close", CloseDocument),

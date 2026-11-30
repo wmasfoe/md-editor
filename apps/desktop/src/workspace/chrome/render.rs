@@ -12,7 +12,7 @@ use crate::appearance::Palette;
 use crate::workspace::{
     CloseDocument, CloseTab, ContinueWithLocalAi, EditFrontmatter, FileAction, FindInFiles,
     MoveToTrash, NewDocument, NewDocumentHere, NewFolderHere, NextTab, OpenDocument, OpenFolder,
-    PreviousTab, RefreshFolder, RenameEntry, RevealInFinder, SaveAs, SaveDocument,
+    OpenMostRecent, PreviousTab, RefreshFolder, RenameEntry, RevealInFinder, SaveAs, SaveDocument,
     ToggleHtmlPreview, Workspace, ZoomIn, ZoomOut, ZoomReset,
 };
 
@@ -133,6 +133,12 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &EditFrontmatter, window, cx| {
                 this.edit_frontmatter(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &OpenMostRecent, window, cx| {
+                match this.recent_documents().first().cloned() {
+                    Some(path) => this.open_path(path, window, cx),
+                    None => this.message("No documents have been opened yet.", cx),
+                }
             }))
             .on_action(cx.listener(|this, _: &ToggleHtmlPreview, _, cx| {
                 this.editor().update(cx, |editor, cx| {

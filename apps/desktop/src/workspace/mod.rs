@@ -60,7 +60,8 @@ actions!(
         ZoomReset,
         FindInFiles,
         EditFrontmatter,
-        ToggleHtmlPreview
+        ToggleHtmlPreview,
+        OpenMostRecent
     ]
 );
 
