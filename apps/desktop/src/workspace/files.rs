@@ -800,16 +800,29 @@ impl Workspace {
     ///
     /// Best effort: a list that cannot be written is a convenience lost, not an
     /// edit lost, so it never blocks opening the document.
-    pub(super) fn remember_document(&mut self, path: PathBuf) {
-        // Drop entries whose file has gone before adding this one, so a document
-        // deleted while the app is running does not linger until the next launch.
-        self.recent.prune_missing();
+    pub(super) fn remember_document(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.recent.record(path);
-        if let Some(file) = crate::workspace::recent_files::recent_files_path()
-            && let Err(error) = self.recent.save(&file)
-        {
-            eprintln!("Could not persist the recent documents: {error}");
-        }
+        // Recording is a list operation; everything after it is disk work. It runs
+        // off the main thread because this is called from the frame that installs a
+        // freshly opened document, and `prune_missing` alone stats every remembered
+        // path — on a slow or network volume that is time the window spends frozen
+        // right after a document switch.
+        let mut recent = self.recent.clone();
+        let Some(file) = crate::workspace::recent_files::recent_files_path() else {
+            return;
+        };
+        cx.background_executor()
+            .spawn(async move {
+                // Drop entries whose file has gone before writing, so a document
+                // deleted while the app is running does not linger until the next
+                // launch.
+                recent.prune_missing();
+                if let Err(error) = recent.save(&file) {
+                    eprintln!("Could not persist the recent documents: {error}");
+                }
+                recent
+            })
+            .detach();
     }
 
     /// Points every tab that has `from` open at `to`.

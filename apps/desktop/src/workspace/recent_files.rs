@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 pub(crate) const LIMIT: usize = 10;
 
 /// A bounded, most-recent-first list of document paths.
-#[derive(Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct RecentFiles {
     paths: Vec<PathBuf>,
 }
