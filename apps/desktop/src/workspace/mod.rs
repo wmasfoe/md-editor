@@ -391,15 +391,6 @@ impl Workspace {
         self.tabs.tabs().iter().any(|tab| tab.is_dirty(cx))
     }
 
-    /// How many open documents have unsaved changes.
-    pub(super) fn dirty_tab_count(&self, cx: &App) -> usize {
-        self.tabs
-            .tabs()
-            .iter()
-            .filter(|tab| tab.is_dirty(cx))
-            .count()
-    }
-
     pub(super) fn dirty(&self, cx: &App) -> bool {
         self.editor().read(cx).markdown() != self.document().markdown
     }

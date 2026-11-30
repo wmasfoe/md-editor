@@ -16,6 +16,15 @@ pub(crate) struct Document {
 }
 
 impl Document {
+    /// The name to show for this document: its file name, or `Untitled`.
+    pub(crate) fn display_name(&self) -> String {
+        self.path
+            .as_ref()
+            .and_then(|path| path.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Untitled".to_owned())
+    }
+
     /// The same document under a new path.
     ///
     /// Used when a file is renamed underneath an open tab: without it the tab

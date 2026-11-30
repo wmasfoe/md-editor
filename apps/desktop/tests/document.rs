@@ -81,3 +81,14 @@ fn retargeting_moves_a_document_to_its_new_name() {
     assert_eq!(moved.path, Some(new));
     assert_eq!(moved.markdown, "body\n", "the content travels with it");
 }
+
+/// A document is named by its file, or `Untitled` before it has one.
+#[test]
+fn a_document_reports_the_name_a_user_recognises() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("notes.md");
+    fs::write(&path, "# notes\n").unwrap();
+
+    assert_eq!(Document::open(path).unwrap().display_name(), "notes.md");
+    assert_eq!(Document::default().display_name(), "Untitled");
+}

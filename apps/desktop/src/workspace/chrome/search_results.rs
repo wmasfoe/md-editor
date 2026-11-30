@@ -76,9 +76,17 @@ pub(super) fn overlay(
             .justify_center()
             .pt(px(96.))
             .bg(gpui_kit::black().opacity(0.18))
+            .on_mouse_down(
+                gpui_kit::MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.clear_search_results(cx)),
+            )
             .child(
                 div()
                     .w(px(560.))
+                    .on_mouse_down(
+                        gpui_kit::MouseButton::Left,
+                        cx.listener(|_, _, _, cx| cx.stop_propagation()),
+                    )
                     .max_h(px(440.))
                     .p_3()
                     .rounded_lg()
@@ -90,11 +98,24 @@ pub(super) fn overlay(
                     .gap_1()
                     .child(
                         div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
                             .px_3()
                             .pb_2()
-                            .text_size(px(12.))
-                            .text_color(palette.muted)
-                            .child(format!("{count} matches in {files} files")),
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(palette.muted)
+                                    .child(format!("{count} matches in {files} files")),
+                            )
+                            .child(
+                                gpui_kit::component::button::Button::new("results-close")
+                                    .label("Close")
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.clear_search_results(cx)),
+                                    ),
+                            ),
                     )
                     .children(hits),
             )

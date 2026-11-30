@@ -599,10 +599,6 @@ pub fn delete_column(source: &str, caret: usize) -> Option<SourceEdit> {
     })
 }
 
-/// Sets the alignment of the column containing `caret`.
-///
-/// Only the delimiter cell for that column changes; content rows and the other
-/// delimiter cells keep their bytes.
 /// Moves the body row containing `caret` one row up or down.
 ///
 /// The header and the delimiter are structure rather than content, so a caret in
@@ -793,6 +789,10 @@ pub fn soft_break_in_cell(source: &str, caret: usize) -> Option<SourceEdit> {
     })
 }
 
+/// Sets the alignment of the column containing `caret`.
+///
+/// Only the delimiter cell for that column changes; content rows and the other
+/// delimiter cells keep their bytes.
 pub fn set_column_alignment(
     source: &str,
     caret: usize,

@@ -11,6 +11,24 @@ use super::TypesetView;
 use super::links::{LinkAction, LinkActivated};
 use super::table_handles;
 
+/// What a finished table gesture should do.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum TableGesture {
+    /// A press that did not travel: insert, as a click always did.
+    Insert,
+    /// A press that travelled: move the row or column.
+    Move,
+}
+
+/// Whether a finished gesture was a click or a drag.
+pub(super) fn gesture_outcome(drag: &TableDrag) -> TableGesture {
+    if drag.moved {
+        TableGesture::Move
+    } else {
+        TableGesture::Insert
+    }
+}
+
 /// A table handle being dragged.
 ///
 /// A click on a handle inserts; a drag moves the row or column the handle belongs
@@ -480,7 +498,7 @@ impl TypesetView {
         let Some(drag) = self.table_drag.take() else {
             return;
         };
-        if !drag.moved {
+        if gesture_outcome(&drag) == TableGesture::Insert {
             self.click_table_handle(drag.target, cx);
             return;
         }
@@ -543,7 +561,7 @@ pub(super) fn is_drag(origin: Point<Pixels>, point: Point<Pixels>) -> bool {
 
 #[cfg(test)]
 mod gesture_tests {
-    use super::is_drag;
+    use super::{TableDrag, TableGesture, gesture_outcome, is_drag};
     use gpui_kit::{Point, px};
 
     fn point(x: f32, y: f32) -> Point<gpui_kit::Pixels> {
@@ -553,6 +571,32 @@ mod gesture_tests {
     #[test]
     fn a_shaky_click_is_not_a_drag() {
         assert!(!is_drag(point(10., 10.), point(12., 11.)));
+    }
+
+    fn drag(moved: bool) -> TableDrag {
+        TableDrag {
+            target: inkpoint_editor_typeset::HandleTarget::RowAbove(
+                inkpoint_editor_core::table_edit::TableCell {
+                    row: 2,
+                    column: 0,
+                    rows: 4,
+                    columns: 2,
+                    offset: 10,
+                },
+            ),
+            origin: point(0., 0.),
+            moved,
+        }
+    }
+
+    #[test]
+    fn an_untravelled_press_still_inserts() {
+        assert_eq!(gesture_outcome(&drag(false)), TableGesture::Insert);
+    }
+
+    #[test]
+    fn a_travelled_press_moves() {
+        assert_eq!(gesture_outcome(&drag(true)), TableGesture::Move);
     }
 
     #[test]

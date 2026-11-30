@@ -6,6 +6,7 @@
 //! cannot be split by a second action.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use gpui_kit::*;
 
@@ -219,20 +220,19 @@ impl Workspace {
                 // Closing the window is the last chance to keep this document: a
                 // dirty buffer must be named before it is dropped, or the edit is
                 // lost without a word.
-                if !self.any_dirty(cx) {
+                // Every open tab is dropped with the window, so the question names
+                // what is actually dirty — not the document in front, which may be
+                // a clean one the user never touched.
+                let dirty: Vec<String> = self
+                    .tabs
+                    .tabs()
+                    .iter()
+                    .filter(|tab| tab.is_dirty(cx))
+                    .map(|tab| tab.document.display_name())
+                    .collect();
+                let Some(detail) = close_warning(&dirty) else {
                     window.remove_window();
                     return;
-                }
-                let name = self.document_name().into_owned();
-                let dirty = self.dirty_tab_count(cx);
-                // Every open tab is dropped with the window, so the question is
-                // about all of them, not just the one in front.
-                let detail = if dirty > 1 {
-                    format!(
-                        "{dirty} documents have unsaved changes, including {name}. Closing discards them."
-                    )
-                } else {
-                    format!("{name} has unsaved changes. Closing discards them.")
                 };
                 let answer = window.prompt(
                     PromptLevel::Warning,
@@ -582,6 +582,12 @@ impl Workspace {
         if !due {
             return;
         }
+        // The target is fixed now, not when the timer fires: a user who switches
+        // tabs inside the idle window must not have the *new* tab written while the
+        // edited one keeps its unsaved bytes.
+        let Some(target) = self.document().path.clone() else {
+            return;
+        };
         self.autosave_generation = self.autosave_generation.wrapping_add(1);
         let generation = self.autosave_generation;
         cx.spawn_in(window, async move |workspace, cx| {
@@ -593,9 +599,7 @@ impl Workspace {
                 if this.autosave_generation != generation || this.file_busy {
                     return;
                 }
-                if let Some(path) = this.document().path.clone() {
-                    this.write_document(path, None, window, cx);
-                }
+                this.autosave_tab(target, window, cx);
             });
         })
         .detach();
@@ -778,6 +782,14 @@ impl Workspace {
         .detach();
     }
 
+    /// Closes the cross-file results without opening anything.
+    pub(super) fn clear_search_results(&mut self, cx: &mut Context<Self>) {
+        if !self.search_results.is_empty() {
+            self.search_results.clear();
+            cx.notify();
+        }
+    }
+
     /// The matches of the last cross-file search.
     pub(super) fn search_results(&self) -> &[crate::workspace::file_search::Hit] {
         &self.search_results
@@ -810,6 +822,23 @@ impl Workspace {
         self.pending_seek = Some(line);
         self.open_path(path, window, cx);
         cx.notify();
+    }
+}
+
+/// What closing the window would discard, named.
+///
+/// The decision is about every open tab, so the sentence has to be too: naming the
+/// document in front told a user their untouched file had unsaved changes, which
+/// invites them to discard the one that did.
+fn close_warning(dirty: &[String]) -> Option<String> {
+    match dirty {
+        [] => None,
+        [one] => Some(format!("{one} has unsaved changes. Closing discards them.")),
+        [first, rest @ ..] => Some(format!(
+            "{first} and {} other document{} have unsaved changes. Closing discards them.",
+            rest.len(),
+            if rest.len() == 1 { "" } else { "s" }
+        )),
     }
 }
 
@@ -863,5 +892,86 @@ impl Workspace {
         if self.frontmatter_panel.take().is_some() {
             cx.notify();
         }
+    }
+}
+
+impl Workspace {
+    /// Writes the tab showing `path`, whether or not it is the one in front.
+    ///
+    /// The autosave timer is armed by an edit in one document; by the time it
+    /// fires the user may have moved to another. Writing "the active document"
+    /// there would save the wrong file and leave the edited one unsaved.
+    fn autosave_tab(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self
+            .tabs
+            .tabs()
+            .iter()
+            .position(|tab| tab.document.path.as_deref() == Some(path.as_path()))
+        else {
+            return;
+        };
+        let tab = &self.tabs.tabs()[index];
+        let markdown = tab.editor.read(cx).markdown().to_string();
+        if markdown == tab.document.markdown {
+            return;
+        }
+        let document = tab.document.clone();
+        let target = path.clone();
+        self.file_busy = true;
+        let job = cx
+            .background_executor()
+            .spawn(async move { document.save(target.clone(), markdown) });
+        cx.spawn_in(window, async move |workspace, cx| {
+            let result = job.await;
+            let _ = workspace.update_in(cx, |this, window, cx| {
+                this.file_busy = false;
+                match result {
+                    Ok(saved) => {
+                        if let Some(tab) = this
+                            .tabs
+                            .iter_mut()
+                            .find(|tab| tab.document.path.as_deref() == Some(path.as_path()))
+                        {
+                            tab.document = Arc::new(saved);
+                        }
+                        this.update_title(window, cx);
+                    }
+                    Err(error) => this.message(format!("Autosave failed: {error}"), cx),
+                }
+            });
+        })
+        .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::close_warning;
+
+    #[test]
+    fn a_clean_window_says_nothing() {
+        assert_eq!(close_warning(&[]), None);
+    }
+
+    #[test]
+    fn one_dirty_document_is_named() {
+        assert_eq!(
+            close_warning(&["notes.md".to_owned()]).as_deref(),
+            Some("notes.md has unsaved changes. Closing discards them.")
+        );
+    }
+
+    #[test]
+    fn several_dirty_documents_are_counted_from_the_first() {
+        let dirty = vec!["a.md".to_owned(), "b.md".to_owned(), "c.md".to_owned()];
+        assert_eq!(
+            close_warning(&dirty).as_deref(),
+            Some("a.md and 2 other documents have unsaved changes. Closing discards them.")
+        );
+        let two = vec!["a.md".to_owned(), "b.md".to_owned()];
+        assert_eq!(
+            close_warning(&two).as_deref(),
+            Some("a.md and 1 other document have unsaved changes. Closing discards them.")
+        );
     }
 }

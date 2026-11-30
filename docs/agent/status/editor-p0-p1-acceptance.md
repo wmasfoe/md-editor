@@ -4,7 +4,7 @@
 
 ## 自动化证据
 
-- `cargo fmt --all --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo test --workspace --locked` 全绿，507 个测试通过。
+- `cargo fmt --all --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo test --workspace --locked` 全绿，514 个测试通过。
 - 每个功能都带测试，位置见下表“自动化覆盖”一列。
 
 ## 手工验收
@@ -13,15 +13,15 @@
 | --- | --- | --- | --- |
 | 1 | 代码块高亮 | 打开含 ` ```rust `、` ```js `、` ```mermaid ` 的文档：正文按语言着色；把语言改成 `nonsense` 后回退等宽纯文本；在代码块里打字，其他字节不变 | `editor-gpui` highlight 单元测试、`typeset_view::tests::a_highlighted_code_block_keeps_its_source` |
 | 2 | 文件树操作 | File → New Document Here…/New Folder Here…/Rename… 各试一次；右键路径用 Move to Trash（会先确认）；Reveal in Finder；Refresh Folder；确认 `assets/` 等非 Markdown 条目可见、空目录不被隐藏 | `file_ops`（名称规则/冲突/删除校验）、`folder`（扫描与行类型） |
-| 3 | 多标签 | 连开两个文件：标题栏下出现标签条；各自输入后 Cmd+Z 只影响当前标签；关掉有改动的标签会先问 Discard/Cancel | `workspace::tabs`（排序/关闭 10 项）、`two_tabs_keep_their_own_history_and_dirty_state` |
-| 4 | 自动保存 | 默认关闭；Settings → Editor 打开 Auto save；改一处后停手约 2 秒，状态栏显示已保存；把文件设为只读后编辑，原文件不被破坏 | `workspace::autosave::is_due` 5 项、`tests/document.rs::a_failed_write_leaves_the_original_file_intact`（写盘失败时原文件不变） |
+| 3 | 多标签 | 连开两个文件：标题栏下出现标签条；各自输入后 Cmd+Z 只影响当前标签；关掉有改动的标签会先问 Discard/Cancel；**编辑 A 后打开干净的 B 再关窗**，对话框应点名 A（而不是前台的 B），多个脏文档时写成“A 与其余 N 个” | `workspace::tabs`（排序/关闭 10 项）、`two_tabs_keep_their_own_history_and_dirty_state`、`close_warning` 3 项、`a_document_reports_the_name_a_user_recognises` |
+| 4 | 自动保存 | 默认关闭；Settings → Editor 打开 Auto save；改一处后停手约 2 秒，状态栏显示已保存；**在 2 秒内切到另一个标签**，被编辑的仍是原来那个文档（不会写成新前台文档）；把文件设为只读后编辑，原文件不被破坏 | `workspace::autosave::is_due` 5 项、`tests/document.rs::a_failed_write_leaves_the_original_file_intact`（写盘失败时原文件不变） |
 | 5 | 拖放 | 从 Finder 拖一个 `.md` 到窗口 → 打开；拖一张图片 → 复制进 assets 并在光标处插入；拖 `.zip` → 状态栏提示只接受文档或图片 | `workspace::drop_target` 6 项 |
 | 6 | 行内公式 | 在正文写 `$x^2$` → 显示为公式；写 `$\\thisIsNotACommand{x}$` → 保留源码；光标落在公式内的任意位置，选区覆盖整段 `$...$` | `typeset::tests` 三个 inline_formula 测试、`diagram` 两个 inline 测试 |
 | 7 | Frontmatter | File → Edit Frontmatter… 打开面板：预填当前 YAML，改完 Save 后围栏与正文逐字节不变、且整次修改算一步撤销；Cancel 不改文档；没有 frontmatter 的文档会给出提示。另：正文里的 YAML 块仍可就地编辑，Cmd+/ 源码模式仍是原始 YAML | `frontmatter` 单元测试（定位 `---`/`+++`、拒绝正文分割线与未闭合围栏、rebuild 只替换该块）、`frontmatter_renders_as_one_yaml_block`、`source_mode_shows_the_frontmatter_verbatim`、`editing_the_frontmatter_keeps_its_fences` |
 | 8 | HTML 块 | 默认显示为 `html` 源码块（标签逐字保留、可直接编辑）；View → Toggle HTML Preview 后，`<b>/<i>/<code>/<s>/<br>` 变成对应文字样式，未知标签仍原样显示；两种模式来回切换后文档内容逐字节不变；源码模式始终逐行原样 | `html_runs` 5 项、`raw_html_renders_as_its_own_block`、`source_mode_keeps_raw_html_verbatim`、`toggling_the_html_preview_keeps_the_source` |
 | 9 | 最近文件 | 打开几个文档后关闭窗口再打开 → 欢迎页列出最近文件（含目录），点击可打开；把其中一个文件移走并重启 → 该条消失 | `recent_files` 6 项 |
 | 10 | 缩放 | Cmd+= / Cmd+- 逐档缩放，Cmd+0 回到默认；重启后仍是上次的字号 | `workspace::zoom` 4 项、`a_zoom_step_round_trips_through_save` |
-| 11 | 跨文件搜索 | 选中一个词，Cmd+Shift+F → 弹出结果列表（文件:行 + 该行文本）；点一条 → 打开该文件并定位到那一行 | `file_search` 7 项 |
+| 11 | 跨文件搜索 | 选中一个词，Cmd+Shift+F → 弹出结果列表（文件:行 + 该行文本）；点一条 → 打开该文件并定位到那一行；面板右上 Close 或点击面板外可关闭结果 | `file_search` 7 项 |
 | 12 | 文案统一 | 菜单、设置、状态栏、提示、修订横幅全部英文，无中英混排 | `tests/ui_copy.rs` 扫源码断言 |
 | 13 | 表格 | 拖动表格左侧行手柄上下移动整行、拖动顶部列手柄左右移动整列（对齐随列一起移动，一次拖动算一步撤销）；单击手柄仍是插入行/列；Table 菜单也提供 Move Row Up/Down、Move Column Left/Right 与 Break Inside Cell（单元格内插入 `<br>`，行列数不变） | `tests/table_reorder.rs` 10 项（单步/多步移动、两端边界、列带对齐、软换行）、`table_handles` 3 项落点测试 |
 
