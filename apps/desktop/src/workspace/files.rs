@@ -648,6 +648,49 @@ impl Workspace {
 }
 
 impl Workspace {
+    /// Runs a context-menu action against one row's path.
+    ///
+    /// The path comes from the row, not from the selection: the menu belongs to the
+    /// row it was opened on, and the selection may be somewhere else entirely by the
+    /// time a menu item is clicked.
+    pub(super) fn run_entry_action(
+        &mut self,
+        action: super::file_menu::EntryAction,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use super::file_menu::EntryAction;
+        match action {
+            EntryAction::Open => {
+                if crate::document::is_markdown(&path) {
+                    self.open_path(path, window, cx);
+                }
+            }
+            EntryAction::NewDocument | EntryAction::NewFolder => {
+                let directory = if path.is_dir() {
+                    path
+                } else {
+                    match path.parent() {
+                        Some(parent) => parent.to_path_buf(),
+                        None => return,
+                    }
+                };
+                let kind = if action == EntryAction::NewDocument {
+                    NamePromptKind::NewDocument { directory }
+                } else {
+                    NamePromptKind::NewDirectory { directory }
+                };
+                self.begin_name_prompt(kind, window, cx);
+            }
+            EntryAction::Rename => {
+                self.begin_name_prompt(NamePromptKind::Rename { path }, window, cx)
+            }
+            EntryAction::Reveal => self.reveal_entry(&path, cx),
+            EntryAction::Trash => self.request_delete(path, window, cx),
+        }
+    }
+
     /// Shows, while files are held over the window, what letting go would do.
     ///
     /// A drag with no feedback makes the user guess whether the window takes it

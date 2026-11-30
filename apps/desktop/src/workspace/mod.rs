@@ -12,6 +12,7 @@ mod autosave;
 mod chrome;
 mod documents;
 mod drop_target;
+mod file_menu;
 mod file_ops;
 mod file_search;
 mod files;

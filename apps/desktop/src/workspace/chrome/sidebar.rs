@@ -14,6 +14,7 @@ use gpui_kit::{
 
 use crate::appearance::Palette;
 use crate::folder::EntryKind;
+use crate::workspace::file_menu;
 use crate::workspace::{FileAction, SidebarTab, Workspace};
 
 use super::title_bar::{icon_button, open_folder_button};
@@ -135,6 +136,8 @@ impl Workspace {
     pub(super) fn folder_tree(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let owner = cx.weak_entity();
         let active_path = self.document().path.clone();
+        let menu_owner = cx.weak_entity();
+        let menu_rows = self.folder_rows.clone();
         tree(&self.folder, move |index, entry, _, _, _| {
             let item = entry.item();
             let is_folder = entry.is_folder() || entry.is_root();
@@ -216,6 +219,36 @@ impl Workspace {
                     });
                 }
             })
+        })
+        // The context menu acts on the row under the pointer. The File menu acts on
+        // the selected row, which is not the same thing once the pointer has left
+        // to reach the menu bar.
+        .context_menu(move |_, entry, menu, _, _| {
+            let id = entry.item().id.clone();
+            let Some((path, kind)) = menu_rows.get(&id).cloned() else {
+                return menu;
+            };
+            let is_root = entry.is_root();
+            let mut menu = menu;
+            for action in file_menu::actions_for(kind, is_root) {
+                if file_menu::separator_before(action) {
+                    menu = menu.separator();
+                }
+                let path = path.clone();
+                let owner = menu_owner.clone();
+                menu = menu.item(
+                    gpui_kit::component::menu::PopupMenuItem::new(file_menu::label(action))
+                        .on_click(move |_, window, cx| {
+                            if let Some(workspace) = owner.upgrade() {
+                                let path = path.clone();
+                                workspace.update(cx, |this, cx| {
+                                    this.run_entry_action(action, path, window, cx)
+                                });
+                            }
+                        }),
+                );
+            }
+            menu
         })
         .p_2()
     }
