@@ -12,12 +12,27 @@ pub(super) fn parse_document(
     html_preview: bool,
     diagrams: &DiagramRenderer,
 ) -> (TypesetDocument, Option<SharedString>) {
+    parse_document_owned(source.to_owned(), source_mode, html_preview, diagrams)
+}
+
+/// The same parse, for a source the caller can give away.
+///
+/// Taking the string by value is what lets this run on a worker thread: a parse
+/// that borrowed its input would have to hand it back before the caller could drop
+/// it, and the point of moving the work off the main thread is that the main thread
+/// does not wait for it.
+pub(super) fn parse_document_owned(
+    source: String,
+    source_mode: bool,
+    html_preview: bool,
+    diagrams: &DiagramRenderer,
+) -> (TypesetDocument, Option<SharedString>) {
     if source_mode {
         return (TypesetDocument::plain_source(source), None);
     }
 
     match TypesetDocument::parse_for_editing_with_preview(
-        source,
+        source.as_str(),
         Some(diagrams as &dyn BlockDecorator),
         html_preview,
     ) {
@@ -44,8 +59,17 @@ impl TypesetView {
         self.source_mode = source_mode;
         // A mode switch invalidates every in-flight suggestion and paste target.
         self.mode_generation = self.mode_generation.wrapping_add(1);
-        self.document_revision = None;
-        self.reparse(cx);
+        // Rebuilding the whole tree for a new mode is the same cost as opening the
+        // document, so it goes to a worker; the literal source stands in until it
+        // lands, which is what source mode shows anyway.
+        //
+        // The revision is deliberately left as it was: the worker reports back with
+        // the revision it parsed, and `reparse` has to stay a no-op for the frame in
+        // which the literal source is on screen — otherwise the render path would
+        // see a "current" revision next to a tree that is not the typeset one.
+        let revision = self.editor.revision();
+        self.refresh_find(cx);
+        self.typeset_in_background(revision, cx);
         if let Some(offset) = reading_position {
             self.native_layout.restore_top_offset(offset);
             cx.notify();

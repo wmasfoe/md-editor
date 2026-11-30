@@ -195,6 +195,16 @@ impl NativeLayoutState {
     /// Used to restore the reading position after a mode switch. Deferred to the
     /// next layout like a caret reveal, because the new block tree has not been
     /// measured yet.
+    /// Forgets what the layout was built from.
+    ///
+    /// The cache is keyed on the document revision, so a tree that arrives for a
+    /// revision this layout has already accepted would be skipped entirely: the
+    /// typeset document would be on screen while the laid-out blocks were still the
+    /// literal source. Clearing the key makes the next frame rebuild.
+    pub fn invalidate(&mut self) {
+        self.revision = None;
+    }
+
     pub fn restore_top_offset(&self, offset: usize) {
         let index = (0..self.blocks.len())
             .find(|index| {

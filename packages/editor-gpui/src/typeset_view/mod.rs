@@ -79,7 +79,7 @@ pub struct TypesetView {
     html_preview: bool,
     /// Draws `mermaid` and `math` fences. Kept across re-parses because it owns
     /// a font database and a parsed math face.
-    diagrams: crate::diagram::DiagramRenderer,
+    diagrams: std::sync::Arc<crate::diagram::DiagramRenderer>,
     /// Why the last command was rejected, when it was.
     last_error: Option<String>,
     /// A table handle being dragged, when one is.
@@ -96,6 +96,11 @@ pub struct TypesetView {
     /// for editing, but the host has to be able to say so instead of showing an
     /// empty page with no explanation.
     parse_error: Option<SharedString>,
+    /// The revision a parse is currently being prepared for, if one is.
+    ///
+    /// A result whose revision no longer matches is dropped: it describes text the
+    /// user has already typed over.
+    pending_parse: Option<u64>,
     /// Every table's cells, cached per parse.
     ///
     /// Handles need this on the pointer-move path, which runs many times per
@@ -113,16 +118,21 @@ impl TypesetView {
         let editor = EditorSession::new(source);
         // Preserve the source and current geometry even when the parser
         // cannot structure the file.
-        let diagrams = crate::diagram::DiagramRenderer::new(cx.asset_source().clone());
-        let (document, parse_error) =
-            source_mode::parse_document(editor.source(), false, false, &diagrams);
+        let diagrams = std::sync::Arc::new(crate::diagram::DiagramRenderer::new(
+            cx.asset_source().clone(),
+        ));
+        // A freshly opened document is the one parse nobody is typing through, so
+        // it is the one that must not happen on the main thread: 268 ms of frozen
+        // window at 800 blocks, 1.3 s at 2,000. The literal source is drawn first
+        // and the styled tree replaces it when the worker is done.
+        let document = TypesetDocument::plain_source(editor.source());
+        let parse_error = None;
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let find = find::FindState::new(window, cx);
-        let document_revision = Some(editor.revision());
-        // The revision is already known, so `reparse` will short-circuit on the
-        // first call. Table handles need their cells now, or a freshly opened
-        // document would grow handles only after its first edit.
+        // Not the revision: the tree in hand is the literal source, not the
+        // typeset one, so the first parse still has to happen.
+        let document_revision = None;
         let table_slots = document.table_cells().to_vec();
         Self {
             find,
@@ -152,10 +162,25 @@ impl TypesetView {
             drag_start_point: None,
             goal_x: None,
             parse_error,
+            pending_parse: None,
             table_slots,
             table_handles: table_handles::TableHandleState::default(),
             drop_band: None,
         }
+    }
+
+    /// Typesets the freshly installed document off the main thread.
+    ///
+    /// The constructor draws the literal source because a parse costs hundreds of
+    /// milliseconds and it cannot spawn from inside `new`. The host calls this once
+    /// the view exists, which is the earliest point a worker can report back.
+    pub fn typeset_now(&mut self, cx: &mut Context<Self>) {
+        let revision = self.editor.revision();
+        if self.document_revision == Some(revision) && !self.typeset_pending() {
+            return;
+        }
+        self.document_revision = Some(revision);
+        self.typeset_in_background(revision, cx);
     }
 
     /// Enables image paste events when the host can persist clipboard images.
@@ -315,17 +340,77 @@ impl TypesetView {
         // ranges point into whatever is there now. Every successful edit lands
         // here, which makes it the one place that keeps the washes on real text.
         self.refresh_find(cx);
+        self.typeset(cx);
+    }
+
+    /// Builds the block tree for the current source.
+    ///
+    /// A keystroke re-typesets the whole document — measured at 7 ms for 50 blocks,
+    /// 28 ms for 200, 172 ms for 800 and 726 ms for 2,000 — and it has to be
+    /// finished before the next frame, because the caret, the selection and the
+    /// hit test all read the tree that was just built. So the editing path stays
+    /// synchronous, and only the parses that are *not* on the typing path go to a
+    /// worker: opening a document and switching between source and rendered mode.
+    fn typeset(&mut self, cx: &mut Context<Self>) {
         (self.document, self.parse_error) = source_mode::parse_document(
             self.editor.source(),
             self.source_mode,
             self.html_preview,
             &self.diagrams,
         );
-        // The projection already parsed the source, and it reports its tables'
-        // cells. Re-parsing here would double the cost of every keystroke: on a
-        // 1,000-block document that second parse alone was 13 ms of a 30 ms
-        // budget. Source mode renders literal lines, so it reports none.
         self.table_slots = self.document.table_cells().to_vec();
+        cx.notify();
+    }
+
+    /// Typesets off the main thread, showing the literal source until it lands.
+    ///
+    /// Used where the result is not needed to place a caret: a freshly opened
+    /// document and a mode switch both rebuild the tree from scratch, and a
+    /// document of a few hundred blocks otherwise freezes the window for a moment
+    /// before the first frame. The literal source is a real rendering of the same
+    /// bytes, so nothing is lost while the styled version is prepared — it just
+    /// shows the Markdown as written for a frame or two.
+    fn typeset_in_background(&mut self, revision: u64, cx: &mut Context<Self>) {
+        let source = self.editor.source().to_owned();
+        let source_mode = self.source_mode;
+        let html_preview = self.html_preview;
+        let diagrams = self.diagrams.clone();
+        self.pending_parse = Some(revision);
+        // Literal lines now, so the first frame has something true to draw.
+        self.document = TypesetDocument::plain_source(source.clone());
+        self.parse_error = None;
+        self.table_slots.clear();
+        cx.spawn(async move |view, cx| {
+            let parsed = cx
+                .background_executor()
+                .spawn(async move {
+                    source_mode::parse_document_owned(source, source_mode, html_preview, &diagrams)
+                })
+                .await;
+            let _ = view.update(cx, |this, cx| {
+                if this.pending_parse != Some(revision) {
+                    return;
+                }
+                this.pending_parse = None;
+                (this.document, this.parse_error) = parsed;
+                this.table_slots = this.document.table_cells().to_vec();
+                // The layout caches on the revision, and it already accepted this
+                // one while the literal source was on screen. Clearing it is what
+                // makes the new tree actually get laid out.
+                this.document_revision = Some(revision);
+                this.native_layout.invalidate();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Whether a background typeset is still running.
+    ///
+    /// The visible consequence is that the document arrives a frame or two after it
+    /// was opened; tests read it to wait for the styled tree.
+    pub fn typeset_pending(&self) -> bool {
+        self.pending_parse.is_some()
     }
 
     /// Applies an edit, then re-parses and notifies.

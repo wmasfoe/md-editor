@@ -8,6 +8,17 @@
 use super::*;
 use gpui_kit::{TestAppContext, VisualTestContext};
 
+/// Draws frames until no typeset is in flight.
+pub(crate) fn settle(vcx: &mut VisualTestContext, view: &Entity<TypesetView>) {
+    for _ in 0..64 {
+        draw(vcx);
+        if !view.read_with(&*vcx, |view, _| view.typeset_pending()) {
+            return;
+        }
+    }
+    panic!("the typeset never finished");
+}
+
 fn draw(vcx: &mut VisualTestContext) {
     vcx.update(|window, cx| window.draw(cx).clear(cx));
     vcx.run_until_parked();
@@ -20,9 +31,15 @@ fn open_focused<'a>(
     cx.update(gpui_kit::init);
     cx.update(TypesetView::bind_keys);
     let (view, vcx) = cx.add_window_view(|window, cx| TypesetView::new(window, cx, source));
-    vcx.update(|window, cx| view.update(cx, |view, cx| view.focus(window, cx)));
-    draw(vcx);
-    draw(vcx);
+    vcx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            // The app typesets the document after installing it; a test that skipped
+            // this would be reading the literal source the constructor draws.
+            view.typeset_now(cx);
+            view.focus(window, cx);
+        })
+    });
+    settle(vcx, &view);
     (view, vcx)
 }
 
