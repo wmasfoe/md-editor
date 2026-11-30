@@ -163,6 +163,11 @@ impl Element for InputSurface {
         if let Some(caret) = caret {
             window.paint_quad(gpui_kit::fill(caret, self.caret_color));
         }
+        // A row or column being dragged is washed where it would land, under the
+        // handles so the gutter controls stay readable on top of it.
+        if let Some(band) = self.view.read(cx).drop_band() {
+            window.paint_quad(gpui_kit::fill(band.bounds, drop_band_color(cx)));
+        }
         // Table handles float in the gutters beside a table, so they are painted
         // after the text: a control that the text can cover is a control the
         // user cannot click.
@@ -204,4 +209,14 @@ impl Element for InputSurface {
             cx,
         );
     }
+}
+
+/// The wash behind a row or column that is being dragged.
+///
+/// The accent colour at low alpha: strong enough to read as "this is where it
+/// goes", faint enough that the text inside the band stays legible — the band is
+/// often over the row's own words.
+fn drop_band_color(cx: &gpui_kit::App) -> gpui_kit::Hsla {
+    let theme = gpui_kit::component::theme::Theme::global(cx);
+    theme.colors.primary.alpha(0.14)
 }
