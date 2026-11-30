@@ -44,6 +44,11 @@ pub(super) fn tab_strip(
                 .py_1()
                 .rounded_md()
                 .when(index == active, |tab| tab.bg(palette.active))
+                // The inactive tabs answer the pointer, so the strip reads as
+                // clickable rather than as a row of labels.
+                .when(index != active, |tab| {
+                    tab.hover(|tab| tab.bg(palette.hover))
+                })
                 .text_size(px(12.))
                 .text_color(palette.text)
                 .cursor_pointer()
@@ -51,9 +56,18 @@ pub(super) fn tab_strip(
                     this.activate_tab(index, window, cx);
                 }))
                 .child(label)
-                .when(dirty, |tab| {
-                    tab.child(div().text_color(palette.muted).child("\u{2022}"))
-                })
+                // The dot keeps its slot whether or not it is there: reserving the
+                // space means saving a document does not shift every label in the
+                // strip sideways under the pointer.
+                .child(
+                    div()
+                        .w(px(10.))
+                        .flex()
+                        .justify_center()
+                        .text_color(palette.muted)
+                        .when(dirty, |slot| slot.child("\u{2022}"))
+                        .into_any_element(),
+                )
                 .into_any_element()
         })
         .collect();
