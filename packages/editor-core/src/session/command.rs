@@ -101,6 +101,11 @@ pub enum EditorCommand {
     TableInsertColumnRight,
     /// Delete the caret's column.
     TableDeleteColumn,
+    TableMoveRowUp,
+    TableMoveRowDown,
+    TableMoveColumnLeft,
+    TableMoveColumnRight,
+    TableSoftBreak,
     /// Set the caret column's alignment.
     TableSetAlignment(crate::table_edit::TableAlignment),
 }

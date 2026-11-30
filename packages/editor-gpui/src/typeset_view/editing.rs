@@ -403,6 +403,26 @@ impl TypesetView {
             // core returns `None` when the request is not representable (no
             // table, last column, header row), which is reported rather than
             // applied as a partial edit.
+            EditorCommand::TableMoveRowUp => self.apply_table_edit(
+                |source, caret| inkpoint_editor_core::table_edit::move_row(source, caret, true),
+                "This row cannot move up.",
+            ),
+            EditorCommand::TableMoveRowDown => self.apply_table_edit(
+                |source, caret| inkpoint_editor_core::table_edit::move_row(source, caret, false),
+                "This row cannot move down.",
+            ),
+            EditorCommand::TableMoveColumnLeft => self.apply_table_edit(
+                |source, caret| inkpoint_editor_core::table_edit::move_column(source, caret, true),
+                "This column cannot move left.",
+            ),
+            EditorCommand::TableMoveColumnRight => self.apply_table_edit(
+                |source, caret| inkpoint_editor_core::table_edit::move_column(source, caret, false),
+                "This column cannot move right.",
+            ),
+            EditorCommand::TableSoftBreak => self.apply_table_edit(
+                inkpoint_editor_core::table_edit::soft_break_in_cell,
+                "Put the caret inside a table cell to break the line.",
+            ),
             EditorCommand::TableInsertRowAbove => self.apply_table_edit(
                 inkpoint_editor_core::table_edit::insert_row_above,
                 "No table row to insert above here.",

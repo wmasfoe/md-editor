@@ -54,6 +54,11 @@ pub enum TableCommand {
     InsertColumnLeft,
     InsertColumnRight,
     DeleteColumn,
+    MoveRowUp,
+    MoveRowDown,
+    MoveColumnLeft,
+    MoveColumnRight,
+    SoftBreak,
     SetAlignment(AlignmentChoice),
 }
 

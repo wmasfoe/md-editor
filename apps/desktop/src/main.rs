@@ -209,6 +209,12 @@ fn main() {
                 ),
                 MenuItem::action("Delete Column", Table(TableCommand::DeleteColumn)),
                 MenuItem::separator(),
+                MenuItem::action("Move Row Up", Table(TableCommand::MoveRowUp)),
+                MenuItem::action("Move Row Down", Table(TableCommand::MoveRowDown)),
+                MenuItem::action("Move Column Left", Table(TableCommand::MoveColumnLeft)),
+                MenuItem::action("Move Column Right", Table(TableCommand::MoveColumnRight)),
+                MenuItem::action("Break Inside Cell", Table(TableCommand::SoftBreak)),
+                MenuItem::separator(),
                 MenuItem::action(
                     "Align Default",
                     Table(TableCommand::SetAlignment(AlignmentChoice::Default)),

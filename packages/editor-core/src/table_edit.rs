@@ -603,6 +603,109 @@ pub fn delete_column(source: &str, caret: usize) -> Option<SourceEdit> {
 ///
 /// Only the delimiter cell for that column changes; content rows and the other
 /// delimiter cells keep their bytes.
+/// Moves the body row containing `caret` one row up or down.
+///
+/// The header and the delimiter are structure rather than content, so a caret in
+/// either one moves the first body row: those two lines cannot change places with
+/// a body row without ceasing to be a table.
+pub fn move_row(source: &str, caret: usize, up: bool) -> Option<SourceEdit> {
+    let layout = layout_at(source, caret)?;
+    let row = layout.row_at(caret)?;
+    let moved = if row < 2 { 2 } else { row };
+    if moved >= layout.rows.len() {
+        return None;
+    }
+    let target = if up { moved.checked_sub(1)? } else { moved + 1 };
+    // Both ends of the body are as far as a row can go.
+    if target < 2 || target >= layout.rows.len() {
+        return None;
+    }
+    let (first, second) = if up { (target, moved) } else { (moved, target) };
+    let first_row = layout.rows[first].line.clone();
+    let second_row = layout.rows[second].line.clone();
+    let range = first_row.start..second_row.end;
+    // A row's range stops before the line ending, so the separator between the two
+    // has to be carried over explicitly; joining the texts directly welded the rows
+    // together and broke the table.
+    let separator = &source[first_row.end..second_row.start];
+    let replacement = format!(
+        "{}{separator}{}",
+        &source[second_row.clone()],
+        &source[first_row.clone()]
+    );
+    // The caret stays in the row that moved, at the same offset inside it.
+    let offset = caret.saturating_sub(layout.rows[moved].line.start);
+    let start = first_row.start
+        + if up {
+            0
+        } else {
+            second_row.len() + separator.len()
+        };
+    let caret_after = (start + offset).min(range.end);
+    Some(SourceEdit {
+        range,
+        replacement,
+        selection_after: caret_after..caret_after,
+    })
+}
+
+/// Moves the column containing `caret` one column left or right.
+///
+/// Every row is rewritten, the delimiter row included: it holds the alignment of
+/// each column, so leaving it behind would move the text without moving the
+/// alignment that belongs to it.
+pub fn move_column(source: &str, caret: usize, left: bool) -> Option<SourceEdit> {
+    let layout = layout_at(source, caret)?;
+    let row = layout.row_at(caret)?;
+    let column = layout.rows[row].cell_at(caret)?;
+    let columns = layout.columns();
+    let target = if left {
+        column.checked_sub(1)?
+    } else {
+        column + 1
+    };
+    if target >= columns {
+        return None;
+    }
+    let start = layout.rows.first()?.line.start;
+    let end = layout.rows.last()?.line.end;
+    let mut replacement = String::with_capacity(end - start);
+    let mut cursor = start;
+    for table_row in &layout.rows {
+        // Copy whatever separated the previous row from this one, so a table using
+        // CRLF keeps using it.
+        replacement.push_str(&source[cursor..table_row.line.start]);
+        let mut cells = padded_cells(source, table_row, columns);
+        if column < cells.len() && target < cells.len() {
+            cells.swap(column, target);
+        }
+        replacement.push_str(&serialize(&cells, layout.leading_pipe));
+        cursor = table_row.line.end;
+    }
+    Some(SourceEdit {
+        range: start..end,
+        replacement,
+        selection_after: caret..caret,
+    })
+}
+
+/// Inserts a soft break inside the table cell containing `caret`.
+///
+/// A cell cannot hold a raw newline — that ends the row and the table with it — so
+/// the break is written as `<br>`, which is what GFM renders as a line break inside
+/// the cell.
+pub fn soft_break_in_cell(source: &str, caret: usize) -> Option<SourceEdit> {
+    let layout = layout_at(source, caret)?;
+    let row = layout.row_at(caret)?;
+    layout.rows[row].cell_at(caret)?;
+    let caret_after = caret + "<br>".len();
+    Some(SourceEdit {
+        range: caret..caret,
+        replacement: "<br>".to_owned(),
+        selection_after: caret_after..caret_after,
+    })
+}
+
 pub fn set_column_alignment(
     source: &str,
     caret: usize,

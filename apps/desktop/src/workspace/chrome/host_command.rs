@@ -29,6 +29,11 @@ pub(super) fn host_command(
             TableCommand::InsertColumnLeft => Typeset::TableInsertColumnLeft,
             TableCommand::InsertColumnRight => Typeset::TableInsertColumnRight,
             TableCommand::DeleteColumn => Typeset::TableDeleteColumn,
+            TableCommand::MoveRowUp => Typeset::TableMoveRowUp,
+            TableCommand::MoveRowDown => Typeset::TableMoveRowDown,
+            TableCommand::MoveColumnLeft => Typeset::TableMoveColumnLeft,
+            TableCommand::MoveColumnRight => Typeset::TableMoveColumnRight,
+            TableCommand::SoftBreak => Typeset::TableSoftBreak,
             TableCommand::SetAlignment(alignment) => Typeset::TableSetAlignment(match alignment {
                 AlignmentChoice::Default => TableAlignment::Default,
                 AlignmentChoice::Left => TableAlignment::Left,
