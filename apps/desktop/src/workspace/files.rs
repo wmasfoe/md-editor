@@ -648,6 +648,36 @@ impl Workspace {
 }
 
 impl Workspace {
+    /// Shows, while files are held over the window, what letting go would do.
+    ///
+    /// A drag with no feedback makes the user guess whether the window takes it
+    /// at all, and guessing wrong costs the gesture. The banner is derived from
+    /// the same classification the drop uses, so it cannot promise something the
+    /// drop then refuses.
+    pub(super) fn track_drop_hint(
+        &mut self,
+        paths: &gpui_kit::ExternalPaths,
+        cx: &mut Context<Self>,
+    ) {
+        let hint = super::drop_target::hint(paths.paths());
+        if self.drop_hint.as_ref() != Some(&hint) {
+            self.drop_hint = Some(hint);
+            cx.notify();
+        }
+    }
+
+    /// Drops the banner when the drag leaves or ends.
+    pub(super) fn clear_drop_hint(&mut self, cx: &mut Context<Self>) {
+        if self.drop_hint.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// What the banner should show, while a drag is in flight.
+    pub(super) fn drop_hint(&self) -> Option<&super::drop_target::DropHint> {
+        self.drop_hint.as_ref()
+    }
+
     /// Carries out a drop of files from outside the window.
     pub(super) fn handle_external_drop(
         &mut self,
@@ -655,6 +685,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The gesture is over, so the banner has nothing left to describe.
+        self.clear_drop_hint(cx);
         match super::drop_target::classify(paths.paths()) {
             super::drop_target::DropAction::OpenDocument(path) => {
                 self.open_path(path, window, cx);

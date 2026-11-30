@@ -28,6 +28,7 @@ impl Render for Workspace {
         let title_bar = self.title_bar(sidebar_width, palette, window, cx);
         let sidebar = sidebar_width.map(|width| self.sidebar(width, palette, cx));
         let banner = self.draft_recovery_banner(palette, cx);
+        let drop_banner = super::drop_banner::banner(self, palette);
         let preview_modal = self.draft_preview_modal(palette, cx);
         let name_overlay = super::name_prompt::overlay(self, palette, cx);
         let tab_strip = super::tab_strip::tab_strip(self, palette, cx);
@@ -39,6 +40,7 @@ impl Render for Workspace {
                 .flex_col()
                 .size_full()
                 .children(banner)
+                .children(drop_banner)
                 .child(self.editor().clone().into_any_element())
                 .into_any_element()
         } else {
@@ -207,7 +209,18 @@ impl Render for Workspace {
             .children(search_overlay)
             .children(frontmatter_overlay)
             // External files arrive as a gpui drag of `ExternalPaths`; the root
-            // element is the whole window, so a drop anywhere lands here.
+            // element is the whole window, so a drop anywhere lands here. The
+            // hover events are the same drag before the user commits, which is
+            // what lets the window say what it would do.
+            .on_drag_move(cx.listener(
+                |this, event: &gpui_kit::DragMoveEvent<gpui_kit::ExternalPaths>, _, cx| {
+                    // Copied out first: the drag lives in `cx`, and the update
+                    // below needs it mutably.
+                    let paths = event.drag(cx).clone();
+                    this.track_drop_hint(&paths, cx);
+                },
+            ))
+            .on_file_drop_exit(cx.listener(|this, _, _, cx| this.clear_drop_hint(cx)))
             .on_drop(
                 cx.listener(|this, paths: &gpui_kit::ExternalPaths, window, cx| {
                     this.handle_external_drop(paths, window, cx);

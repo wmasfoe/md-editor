@@ -100,6 +100,9 @@ pub(crate) struct Workspace {
     recent: crate::workspace::recent_files::RecentFiles,
     /// The frontmatter editor, while it is open.
     frontmatter_panel: Option<FrontmatterPanel>,
+    /// What a drag of external files over the window would do, while one is in
+    /// flight.
+    drop_hint: Option<drop_target::DropHint>,
     /// Matches from the last cross-file search, empty when there are none.
     search_results: Vec<crate::workspace::file_search::Hit>,
     /// A line to move to once the document being opened has arrived.
@@ -314,6 +317,7 @@ impl Workspace {
             tabs: TabSet::new(Tab::new(Arc::default(), editor)),
             recent,
             frontmatter_panel: None,
+            drop_hint: None,
             search_results: Vec::new(),
             pending_seek: None,
             has_active_document: false,

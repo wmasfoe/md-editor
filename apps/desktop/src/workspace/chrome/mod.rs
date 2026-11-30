@@ -6,6 +6,7 @@
 //! `host_command`.
 
 mod drafts;
+mod drop_banner;
 mod frontmatter_panel;
 mod host_command;
 mod name_prompt;
