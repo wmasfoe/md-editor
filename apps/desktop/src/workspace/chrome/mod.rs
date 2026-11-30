@@ -6,6 +6,7 @@
 //! `host_command`.
 
 mod drafts;
+mod frontmatter_panel;
 mod host_command;
 mod name_prompt;
 mod render;
@@ -16,6 +17,7 @@ mod title_bar;
 
 use std::sync::{Arc, LazyLock};
 
+pub(super) use self::frontmatter_panel::FrontmatterPanel;
 pub(super) use self::name_prompt::{NamePrompt, NamePromptKind};
 use gpui_kit::*;
 

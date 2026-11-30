@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use gpui_kit::*;
 
-use super::chrome::{NamePrompt, NamePromptKind};
+use super::chrome::{FrontmatterPanel, NamePrompt, NamePromptKind};
 use super::{FileAction, SidebarTab, Workspace};
 
 use inkpoint_editor_gpui::LinkAction;
@@ -778,5 +778,58 @@ impl Workspace {
         self.pending_seek = Some(line);
         self.open_path(path, window, cx);
         cx.notify();
+    }
+}
+
+impl Workspace {
+    /// The frontmatter editor, while it is open.
+    pub(super) fn frontmatter_panel(&self) -> Option<&FrontmatterPanel> {
+        self.frontmatter_panel.as_ref()
+    }
+
+    /// Opens the frontmatter editor, or says why there is nothing to edit.
+    pub(super) fn edit_frontmatter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let markdown = self.editor().read(cx).markdown().to_string();
+        let Some(at) = crate::frontmatter::locate(&markdown) else {
+            self.message("This document has no frontmatter at the top.", cx);
+            return;
+        };
+        self.frontmatter_panel = Some(FrontmatterPanel::new(&at.yaml, window, cx));
+        cx.notify();
+    }
+
+    /// Writes the edited YAML back into the document as one undoable step.
+    pub(super) fn commit_frontmatter_panel(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = self.frontmatter_panel.take() else {
+            return;
+        };
+        let yaml = panel.state.read(cx).value().to_string();
+        let markdown = self.editor().read(cx).markdown().to_string();
+        // Located again rather than remembered: the document may have been edited
+        // while the panel was open, and the old range would then cut the wrong bytes.
+        let Some(at) = crate::frontmatter::locate(&markdown) else {
+            self.message(
+                "The frontmatter is no longer at the top of this document.",
+                cx,
+            );
+            return;
+        };
+        let updated = crate::frontmatter::rebuild(&markdown, &at, &yaml);
+        let caret = at.range.start.min(updated.len());
+        let result = self.editor().update(cx, |editor, cx| {
+            editor.replace_markdown_undoable(updated, Some(caret), cx)
+        });
+        match result {
+            Ok(()) => self.message("Frontmatter updated", cx),
+            Err(error) => self.message(error, cx),
+        }
+        cx.notify();
+    }
+
+    /// Closes the panel without touching the document.
+    pub(super) fn cancel_frontmatter_panel(&mut self, cx: &mut Context<Self>) {
+        if self.frontmatter_panel.take().is_some() {
+            cx.notify();
+        }
     }
 }

@@ -4,6 +4,7 @@ mod document;
 mod file_ops;
 mod file_search;
 mod folder;
+mod frontmatter;
 mod image_assets;
 mod link_target;
 mod local_ai;
@@ -22,9 +23,10 @@ use inkpoint_editor_gpui::{
 use settings::OpenSettings;
 use std::path::PathBuf;
 use workspace::{
-    CloseDocument, CloseTab, ContinueWithLocalAi, FindInFiles, MoveToTrash, NewDocument,
-    NewDocumentHere, NewFolderHere, NextTab, OpenDocument, OpenFolder, PreviousTab, RefreshFolder,
-    RenameEntry, RevealInFinder, SaveAs, SaveDocument, Workspace, ZoomIn, ZoomOut, ZoomReset,
+    CloseDocument, CloseTab, ContinueWithLocalAi, EditFrontmatter, FindInFiles, MoveToTrash,
+    NewDocument, NewDocumentHere, NewFolderHere, NextTab, OpenDocument, OpenFolder, PreviousTab,
+    RefreshFolder, RenameEntry, RevealInFinder, SaveAs, SaveDocument, Workspace, ZoomIn, ZoomOut,
+    ZoomReset,
 };
 
 // Host bindings are also used to build the settings shortcut list.
@@ -171,6 +173,8 @@ fn main() {
                 MenuItem::action("New Document Here…", NewDocumentHere),
                 MenuItem::action("New Folder Here…", NewFolderHere),
                 MenuItem::action("Rename…", RenameEntry),
+                MenuItem::separator(),
+                MenuItem::action("Edit Frontmatter…", EditFrontmatter),
                 MenuItem::separator(),
                 MenuItem::action("Refresh Folder", RefreshFolder),
                 MenuItem::action("Reveal in Finder", RevealInFinder),

@@ -25,7 +25,7 @@ use std::{collections::HashMap, ops::Range, path::PathBuf, sync::Arc};
 use gpui_kit::{component::tree::TreeState, *};
 
 use self::ai::local_ai_service;
-use self::chrome::{NamePrompt, NamePromptKind, OutlineEntry};
+use self::chrome::{FrontmatterPanel, NamePrompt, NamePromptKind, OutlineEntry};
 use self::tabs::{Tab, TabSet};
 use crate::{APP_NAME, document::Document, folder::EntryKind, local_ai::LocalAiService, settings};
 use inkpoint_editor_gpui::{
@@ -54,7 +54,8 @@ actions!(
         ZoomIn,
         ZoomOut,
         ZoomReset,
-        FindInFiles
+        FindInFiles,
+        EditFrontmatter
     ]
 );
 
@@ -91,6 +92,8 @@ pub(crate) struct Workspace {
     autosave_generation: u64,
     /// Documents opened recently, most recent first.
     recent: crate::recent_files::RecentFiles,
+    /// The frontmatter editor, while it is open.
+    frontmatter_panel: Option<FrontmatterPanel>,
     /// Matches from the last cross-file search, empty when there are none.
     search_results: Vec<crate::file_search::Hit>,
     /// A line to move to once the document being opened has arrived.
@@ -303,6 +306,7 @@ impl Workspace {
             tabs: TabSet::new(Tab::new(Arc::default(), editor)),
             autosave_generation: 0,
             recent,
+            frontmatter_panel: None,
             search_results: Vec::new(),
             pending_seek: None,
             has_active_document: false,

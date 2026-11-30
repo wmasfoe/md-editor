@@ -10,10 +10,10 @@ use gpui_kit::{
 
 use crate::appearance::Palette;
 use crate::workspace::{
-    CloseDocument, CloseTab, ContinueWithLocalAi, FileAction, FindInFiles, MoveToTrash,
-    NewDocument, NewDocumentHere, NewFolderHere, NextTab, OpenDocument, OpenFolder, PreviousTab,
-    RefreshFolder, RenameEntry, RevealInFinder, SaveAs, SaveDocument, Workspace, ZoomIn, ZoomOut,
-    ZoomReset,
+    CloseDocument, CloseTab, ContinueWithLocalAi, EditFrontmatter, FileAction, FindInFiles,
+    MoveToTrash, NewDocument, NewDocumentHere, NewFolderHere, NextTab, OpenDocument, OpenFolder,
+    PreviousTab, RefreshFolder, RenameEntry, RevealInFinder, SaveAs, SaveDocument, Workspace,
+    ZoomIn, ZoomOut, ZoomReset,
 };
 
 use super::host_command::host_command;
@@ -32,6 +32,7 @@ impl Render for Workspace {
         let name_overlay = super::name_prompt::overlay(self, palette, cx);
         let tab_strip = super::tab_strip::tab_strip(self, palette, cx);
         let search_overlay = super::search_results::overlay(self, palette, cx);
+        let frontmatter_overlay = super::frontmatter_panel::overlay(self, palette, cx);
         let content = if self.has_active_document {
             div()
                 .flex()
@@ -130,6 +131,9 @@ impl Render for Workspace {
                     );
                 }
             }))
+            .on_action(cx.listener(|this, _: &EditFrontmatter, window, cx| {
+                this.edit_frontmatter(window, cx)
+            }))
             .on_action(
                 cx.listener(|this, _: &FindInFiles, window, cx| this.find_in_files(window, cx)),
             )
@@ -188,6 +192,7 @@ impl Render for Workspace {
             .children(preview_modal)
             .children(name_overlay)
             .children(search_overlay)
+            .children(frontmatter_overlay)
             // External files arrive as a gpui drag of `ExternalPaths`; the root
             // element is the whole window, so a drop anywhere lands here.
             .on_drop(
