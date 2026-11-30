@@ -110,6 +110,11 @@ impl<T> TabSet<T> {
         self.active
     }
 
+    /// The index of the first tab `matches` accepts.
+    pub(crate) fn position(&self, matches: impl Fn(&T) -> bool) -> Option<usize> {
+        self.tabs.iter().position(matches)
+    }
+
     /// Applies `change` to the first tab `matches` accepts.
     ///
     /// Both save paths need "the tab that owns this document", which is not the
@@ -364,6 +369,38 @@ mod tests {
         assert!(
             !set.update_by_id(id + 999, |_| panic!("no such tab")),
             "a closed tab takes no result"
+        );
+    }
+
+    /// A document already open is found again by its path.
+    ///
+    /// Opening the same file twice used to push a second tab with its own editor,
+    /// its own parse and its own undo history: every visit to a file the user had
+    /// already opened paid the full open cost again and left another copy of the
+    /// document behind.
+    #[gpui_kit::test]
+    fn an_open_document_is_found_by_its_path(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (first, vcx) = cx.add_window_view(|window, cx| DesktopEditor::new(window, cx, "a"));
+        let second = vcx.update(|window, cx| cx.new(|cx| DesktopEditor::new(window, cx, "b")));
+        let mut a = Document::default();
+        a.path = Some("/tmp/a.md".into());
+        let mut b = Document::default();
+        b.path = Some("/tmp/b.md".into());
+        let mut set = TabSet::new(Tab::new(Arc::new(a), first.clone()));
+        set.push(Tab::new(Arc::new(b), second.clone()));
+
+        assert_eq!(
+            set.position(
+                |tab| tab.document.path.as_deref() == Some(std::path::Path::new("/tmp/b.md"))
+            ),
+            Some(1)
+        );
+        assert_eq!(
+            set.position(
+                |tab| tab.document.path.as_deref() == Some(std::path::Path::new("/tmp/none.md"))
+            ),
+            None
         );
     }
 

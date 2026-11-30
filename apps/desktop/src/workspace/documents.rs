@@ -41,22 +41,45 @@ impl Workspace {
             .push(super::tabs::Tab::new(Arc::new(document), editor));
         self._editor_wiring = wiring;
         if let Some(path) = self.document().path.clone() {
-            self.remember_document(path);
+            self.remember_document(path, cx);
         }
         self.suggestion = None;
         self.draft_preview_open = false;
-        self.pending_draft = crate::session::check_pending_draft(
-            self.document().path.as_deref(),
-            &self.document().markdown,
-        );
-        // Copy the draft into its own file. Autosave rewrites the hot-exit
-        // session on every edit, so a draft left only there would be destroyed by
-        // the next keystroke (DRAFT-02).
-        if let Some(draft) = self.pending_draft.as_ref()
-            && let Err(error) = crate::session::store_pending_draft(draft)
-        {
-            eprintln!("Could not persist the pending draft: {error}");
-        }
+        // Checking for a draft reads the hot-exit session and may rewrite it, so it
+        // runs off this frame; the answer arrives a moment later and only matters if
+        // the user is still looking at the document it belongs to.
+        let path = self.document().path.clone();
+        let markdown = self.document().markdown.clone();
+        let generation = self.document_generation;
+        self.pending_draft = None;
+        cx.spawn(async move |workspace, cx| {
+            let draft = cx
+                .background_executor()
+                .spawn(async move {
+                    let draft = crate::session::check_pending_draft(path.as_deref(), &markdown);
+                    // Copy the draft into its own file. Autosave rewrites the
+                    // hot-exit session on every edit, so a draft left only there
+                    // would be destroyed by the next keystroke (DRAFT-02).
+                    if let Some(draft) = draft.as_ref()
+                        && let Err(error) = crate::session::store_pending_draft(draft)
+                    {
+                        eprintln!("Could not persist the pending draft: {error}");
+                    }
+                    draft
+                })
+                .await;
+            let _ = workspace.update(cx, |this, cx| {
+                // A document opened while the check was running owns the banner.
+                if this.document_generation != generation {
+                    return;
+                }
+                if draft.is_some() {
+                    this.pending_draft = draft;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
         self.update_title(window, cx);
         // A file the parser cannot structure still opens, so the user keeps
         // their buffer, but saying so beats an unexplained empty page.
@@ -87,6 +110,20 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Already open: show that tab instead of parsing the file again.
+        //
+        // Reading and parsing cost hundreds of milliseconds on a long document, and
+        // the second copy came with its own undo history, so a document the user had
+        // already opened was effectively opened twice. Switching tabs is the
+        // operation they asked for.
+        if let Some(index) = self
+            .tabs
+            .position(|tab| tab.document.path.as_deref() == Some(path.as_path()))
+        {
+            self.activate_tab(index, window, cx);
+            self.message("Ready", cx);
+            return;
+        }
         if !is_markdown(&path) {
             self.editor()
                 .update(cx, |editor, cx| editor.set_readonly(false, cx));
