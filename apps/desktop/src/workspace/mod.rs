@@ -354,18 +354,6 @@ impl Workspace {
         &self.tabs.active().document
     }
 
-    /// Puts a saved document on the tab that owns `path`.
-    ///
-    /// The write happens off the main thread, so the user may have switched tabs
-    /// by the time it finishes. Installing the result on whatever is in front
-    /// would give that tab another document's path and dirty state.
-    pub(super) fn replace_document_at(&mut self, path: &std::path::Path, saved: Document) {
-        self.tabs.update_where(
-            |tab| tab.document.path.as_deref() == Some(path),
-            |tab| tab.document = Arc::new(saved),
-        );
-    }
-
     /// The editor entity that shows the active document.
     pub(super) fn editor(&self) -> &Entity<DesktopEditor> {
         &self.tabs.active().editor

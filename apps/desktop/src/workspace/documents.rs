@@ -182,9 +182,11 @@ impl Workspace {
     ) {
         let markdown = self.editor().read(cx).markdown().to_string();
         let document = self.document().clone();
-        // Kept past the move into the job: the finished write has to be applied to
-        // the tab that owns this path, not to whichever tab is in front by then.
-        let target = path.clone();
+        // Which tab this write belongs to, decided before it starts. The path
+        // cannot stand in for it: Save As and a first save write a path the tab has
+        // never had, and matching on it afterwards would drop the result. Nor can
+        // "the active tab": the user may switch while the write runs.
+        let tab = self.tabs.active().id;
         self.file_busy = true;
         self.message("Saving document…", cx);
         let job = cx
@@ -196,8 +198,16 @@ impl Workspace {
                 this.file_busy = false;
                 match result {
                     Ok(saved) => {
-                        this.replace_document_at(&target, saved);
+                        let installed = this
+                            .tabs
+                            .update_by_id(tab, |tab| tab.document = Arc::new(saved));
                         this.update_title(window, cx);
+                        if !installed {
+                            // Closed while the write ran: the file is on disk, but
+                            // there is no tab left to update and nothing to act on.
+                            this.message("Saved", cx);
+                            return;
+                        }
                         if !this.dirty(cx) {
                             // The document matches disk, so there is nothing to
                             // hot-exit. The pending draft is a separate owner and
@@ -207,6 +217,13 @@ impl Workspace {
                         }
                         if let Some(next) = next {
                             this.with_committed_editor(window, cx, move |this, window, cx| {
+                                if this.tabs.active().id != tab {
+                                    // The follow-up belongs to the document that was
+                                    // saved. Acting now would close or edit whichever
+                                    // tab the user moved to.
+                                    this.message("Saved", cx);
+                                    return;
+                                }
                                 if this.dirty(cx) {
                                     this.message(
                                         "Saved a snapshot. Newer edits are still unsaved.",

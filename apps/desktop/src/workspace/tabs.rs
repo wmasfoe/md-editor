@@ -16,7 +16,21 @@ use inkpoint_editor_gpui::TypesetView as DesktopEditor;
 use crate::document::Document;
 
 /// One open document and the editor that shows it.
+/// Identity of an open tab.
+///
+/// Stable across saves: Save As and a first save both change the path, so the
+/// path cannot be what a finished write is matched against.
+pub(crate) type TabId = u64;
+
+static NEXT_TAB_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Anything a tab set can find again by identity.
+pub(crate) trait Identified {
+    fn tab_id(&self) -> TabId;
+}
+
 pub(crate) struct Tab {
+    pub(crate) id: TabId,
     pub(crate) document: Arc<Document>,
     pub(crate) editor: Entity<DesktopEditor>,
     /// Bumped on every edit to *this* document.
@@ -31,6 +45,7 @@ impl Tab {
     /// Wraps a document and its editor.
     pub(crate) fn new(document: Arc<Document>, editor: Entity<DesktopEditor>) -> Self {
         Self {
+            id: NEXT_TAB_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             document,
             editor,
             autosave_generation: 0,
@@ -155,6 +170,20 @@ impl<T> TabSet<T> {
             self.active = self.tabs.len() - 1;
         }
         Some(closed)
+    }
+}
+
+impl Identified for Tab {
+    fn tab_id(&self) -> TabId {
+        self.id
+    }
+}
+
+/// Installing a result by identity, for sets of identified tabs.
+impl<T: Identified> TabSet<T> {
+    /// Applies `change` to the tab with `id`, reporting whether it is still open.
+    pub(crate) fn update_by_id(&mut self, id: TabId, change: impl FnOnce(&mut T)) -> bool {
+        self.update_where(|tab| tab.tab_id() == id, change)
     }
 }
 
@@ -297,6 +326,45 @@ mod tests {
         assert!(!set.activate(9));
         assert!(set.close(9).is_none());
         assert_eq!(set.len(), 1);
+    }
+
+    /// A save is matched by identity, not by path.
+    ///
+    /// Save As and the first save of an untitled document both write a path the
+    /// tab has never had, so a path-keyed lookup would drop the result and leave
+    /// that tab on its old path, still dirty.
+    #[gpui_kit::test]
+    fn a_saved_document_lands_on_the_tab_that_started_the_save(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (first, vcx) = cx.add_window_view(|window, cx| DesktopEditor::new(window, cx, ""));
+        let second = vcx.update(|window, cx| cx.new(|cx| DesktopEditor::new(window, cx, "")));
+        let mut set = TabSet::new(Tab::new(Arc::new(Document::default()), first.clone()));
+        set.push(Tab::new(Arc::new(Document::default()), second.clone()));
+
+        let id = set.tabs()[0].tab_id();
+        // The user switched to the other tab while the write was running.
+        set.activate(1);
+
+        // Built field by field: the other fields (encoding, line endings) are the
+        // document's own business, not something a test should invent.
+        let mut saved = Document::default();
+        saved.path = Some("/tmp/first-save.md".into());
+        saved.markdown = "written".into();
+        assert!(set.update_by_id(id, |tab| tab.document = Arc::new(saved)));
+
+        assert_eq!(
+            set.tabs()[0].document.path.as_deref(),
+            Some(std::path::Path::new("/tmp/first-save.md")),
+            "the saving tab took the new path"
+        );
+        assert!(
+            set.tabs()[1].document.path.is_none(),
+            "the front tab is untouched"
+        );
+        assert!(
+            !set.update_by_id(id + 999, |_| panic!("no such tab")),
+            "a closed tab takes no result"
+        );
     }
 
     #[test]

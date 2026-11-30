@@ -4,7 +4,7 @@
 
 ## 自动化证据
 
-- `cargo fmt --all --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo test --workspace --locked` 全绿，520 个测试通过。
+- `cargo fmt --all --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo test --workspace --locked` 全绿，521 个测试通过。
 - 每个功能都带测试，位置见下表“自动化覆盖”一列。
 
 ## 手工验收
@@ -13,9 +13,9 @@
 | --- | --- | --- | --- |
 | 1 | 代码块高亮 | 打开含 ` ```rust `、` ```js `、` ```mermaid ` 的文档：正文按语言着色；把语言改成 `nonsense` 后回退等宽纯文本；在代码块里打字，其他字节不变 | `editor-gpui` highlight 单元测试、`typeset_view::tests::a_highlighted_code_block_keeps_its_source` |
 | 2 | 文件树操作 | File → New Document Here…/New Folder Here…/Rename… 各试一次；右键路径用 Move to Trash（会先确认）；Reveal in Finder；Refresh Folder；确认 `assets/` 等非 Markdown 条目可见、空目录不被隐藏 | `file_ops`（名称规则/冲突/删除校验）、`folder`（扫描与行类型） |
-| 3 | 多标签 | 连开两个文件：标题栏下出现标签条；各自输入后 Cmd+Z 只影响当前标签；关掉有改动的标签会先问 Discard/Cancel；**编辑 A 后打开干净的 B 再关窗**，对话框应点名 A（而不是前台的 B），多个脏文档时写成“A 与其余 N 个” | `workspace::tabs`（排序/关闭 10 项）、`two_tabs_keep_their_own_history_and_dirty_state`、`close_warning` 3 项、`a_document_reports_the_name_a_user_recognises` |
+| 3 | 多标签 | 连开两个文件：标题栏下出现标签条；各自输入后 Cmd+Z 只影响当前标签；关掉有改动的标签会先问 Discard/Cancel；**编辑 A 后打开干净的 B 再关窗**，对话框应点名 A（而不是前台的 B），多个脏文档时写成“A 与其余 N 个”；**另开一个标签后对新标签 Save As**，保存完成后新路径落在**发起保存的那个标签**上（标题随之更新、dirty 转干净），前台标签不受影响；**File → New（Undated）后首次 Cmd+S**，标签由 Untitled 变成所选文件名 | `workspace::tabs`（排序/关闭 10 项）、`two_tabs_keep_their_own_history_and_dirty_state`、`a_saved_document_lands_on_the_tab_that_started_the_save`（按标签身份而不是路径匹配保存结果）、`close_warning` 3 项、`a_document_reports_the_name_a_user_recognises` |
 | 4 | 自动保存 | 默认关闭；Settings → Editor 打开 Auto save；改一处后停手约 2 秒，状态栏出现 **Autosaved**；**在 2 秒内切到另一个标签并在那里打字**，先前那个文档仍会被写盘（它的计时器属于它自己）；把文件设为只读后编辑，原文件不被破坏 | `workspace::autosave::is_due` 5 项 + `step` 4 项（写/重排/作废的判决）、`TabSet::update_where` 2 项（保存结果落回拥有该路径的标签）、`tests/document.rs::a_failed_write_leaves_the_original_file_intact` |
-| 5 | 拖放 | 从 Finder 拖一个 `.md` 到窗口 → 打开；拖一张图片 → 复制进 assets 并在光标处插入；拖 `.zip` → 状态栏提示只接受文档或图片 | `workspace::drop_target` 6 项 |
+| 5 | 拖放 | 从 Finder 拖一个 `.md` 到窗口 → 打开；拖一张图片 → 复制进 assets 并在光标处插入；**未命名文档拖入图片** → 先弹保存对话框，存好后插入照常发生（保存结果不会丢）；拖 `.zip` → 状态栏提示只接受文档或图片 | `workspace::drop_target` 6 项 |
 | 6 | 行内公式 | 在正文写 `$x^2$` → 显示为公式；写 `$\\thisIsNotACommand{x}$` → 保留源码；光标落在公式内的任意位置，选区覆盖整段 `$...$` | `typeset::tests` 三个 inline_formula 测试、`diagram` 两个 inline 测试 |
 | 7 | Frontmatter | File → Edit Frontmatter… 打开面板：预填当前 YAML，改完 Save 后围栏与正文逐字节不变、且整次修改算一步撤销；Cancel 不改文档；没有 frontmatter 的文档会给出提示。另：正文里的 YAML 块仍可就地编辑，Cmd+/ 源码模式仍是原始 YAML | `frontmatter` 单元测试（定位 `---`/`+++`、拒绝正文分割线与未闭合围栏、rebuild 只替换该块）、`frontmatter_renders_as_one_yaml_block`、`source_mode_shows_the_frontmatter_verbatim`、`editing_the_frontmatter_keeps_its_fences` |
 | 8 | HTML 块 | 默认显示为 `html` 源码块（标签逐字保留、可直接编辑）；View → Toggle HTML Preview 后，`<b>/<i>/<code>/<s>/<br>` 变成对应文字样式，未知标签仍原样显示；两种模式来回切换后文档内容逐字节不变；源码模式始终逐行原样 | `html_runs` 5 项、`raw_html_renders_as_its_own_block`、`source_mode_keeps_raw_html_verbatim`、`toggling_the_html_preview_keeps_the_source` |
