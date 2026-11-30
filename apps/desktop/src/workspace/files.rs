@@ -537,6 +537,9 @@ impl Workspace {
             // accessors valid while the welcome screen is what the user sees.
             self.install_document(crate::document::Document::default(), window, cx);
             self.has_active_document = false;
+            // The welcome screen lists these, so a file deleted while the app was
+            // running should not be offered as recently opened.
+            self.recent.prune_missing();
             self.update_title(window, cx);
         } else {
             self.follow_active_tab(window, cx);

@@ -556,6 +556,63 @@ fn a_caret_over_an_inline_formula_maps_to_the_whole_range() {
     assert_eq!(document.source_offset_before(key, 5), Some(7));
 }
 
+/// How many table cells hold a drawn inline object.
+fn drawn_cells(document: &TypesetDocument) -> usize {
+    use gpui_kit::base::text::editor_host::BlockNode;
+    document
+        .blocks()
+        .iter()
+        .filter_map(|block| match block {
+            BlockNode::Table(table) => Some(
+                table
+                    .rows()
+                    .flatten()
+                    .filter(|cell| cell.children().iter().any(|run| run.as_image().is_some()))
+                    .count(),
+            ),
+            _ => None,
+        })
+        .sum()
+}
+
+/// The text of the table cell that mentions `needle`.
+fn cell_text(document: &TypesetDocument, needle: &str) -> Option<String> {
+    use gpui_kit::base::text::editor_host::BlockNode;
+    document.blocks().iter().find_map(|block| match block {
+        BlockNode::Table(table) => table.rows().flatten().find_map(|cell| {
+            let text: String = cell.children().iter().map(|run| run.text()).collect();
+            text.contains(needle).then_some(text)
+        }),
+        _ => None,
+    })
+}
+
+/// A formula written in a table cell is drawn like one in a paragraph.
+#[test]
+fn an_inline_formula_in_a_table_cell_becomes_an_object() {
+    let source = "| a | b |\n| --- | --- |\n| $x^2$ | c |\n";
+    let document =
+        TypesetDocument::parse_with(source, Some(&StubDecorator { draws: true })).expect("parses");
+
+    assert_eq!(drawn_cells(&document), 1, "the cell's formula was drawn");
+    assert_eq!(document.source(), source, "the source is untouched");
+}
+
+/// A decorator that cannot draw leaves the cell showing its source.
+#[test]
+fn an_undrawable_inline_formula_in_a_table_cell_keeps_its_source() {
+    let source = "| a | b |\n| --- | --- |\n| $x^2$ | c |\n";
+    let document =
+        TypesetDocument::parse_with(source, Some(&StubDecorator { draws: false })).expect("parses");
+
+    assert_eq!(drawn_cells(&document), 0, "nothing was drawn");
+    assert_eq!(
+        cell_text(&document, "$x^2$").as_deref(),
+        Some("$x^2$"),
+        "the cell still shows what was written"
+    );
+}
+
 /// Frontmatter is metadata, not a rule and a paragraph.
 #[test]
 fn frontmatter_renders_as_one_yaml_block() {

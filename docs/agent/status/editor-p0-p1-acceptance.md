@@ -4,7 +4,7 @@
 
 ## 自动化证据
 
-- `cargo fmt --all --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo test --workspace --locked` 全绿，521 个测试通过。
+- `cargo fmt --all --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo test --workspace --locked` 全绿，523 个测试通过。
 - 每个功能都带测试，位置见下表“自动化覆盖”一列。
 
 ## 手工验收
@@ -29,9 +29,8 @@
 
 - **表格列宽拖拽**：Markdown 表格没有列宽语法，宽度只能存在文档之外，改表格或换机器就会失配。功能未做，原因记录在此。
 - **HTML 完整渲染**（浏览器级）：没有浏览器引擎，`Toggle HTML Preview` 只把白名单内联标签映射到已有文字样式，块级结构与属性仍按源码显示。
-- **行内公式在表格单元格内**：`Table` 的行没有对外可写入口，单元格里的公式仍显示源码。
 
 ## 结构性约束（后续改动前先读）
 
-- `vendor/gpui-base` 有两处补丁：`InlineNode::with_source_replacement`（内联对象声明它替换的源码区间）与 `Paragraph::set_children`（原地重写段落的 run）。维护约定写在根 `Cargo.toml` 的 `[patch.crates-io]` 注释里。
+- `vendor/gpui-base` 有三处补丁：`InlineNode::with_source_replacement`（内联对象声明它替换的源码区间）、`Paragraph::set_children`（原地重写段落的 run）、`Table::rows_mut`（解析后仍能改写单元格里的 run，公式在单元格内也成立）。维护约定写在根 `Cargo.toml` 的 `[patch.crates-io]` 注释里。
 - 新增功能的位置约定见[整洁架构清理记录](../architecture/clean_architecture_cleanup.md)。

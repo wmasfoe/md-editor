@@ -717,8 +717,12 @@ fn decorate_inline_formulas(
                 decorate_inline_formulas(child, formulas, decorator, scale);
             }
         }
-        // A table's rows have no mutable accessor outside the renderer, so a
-        // formula in a cell keeps its source.
+        BlockNode::Table(table) => {
+            for cell in table.rows_mut() {
+                decorate_paragraph(cell, formulas, decorator, scale);
+            }
+        }
+        // Nothing else carries inline runs.
         _ => {}
     }
 }

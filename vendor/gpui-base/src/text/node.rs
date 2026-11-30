@@ -2264,6 +2264,22 @@ impl Table {
             .map(|row| row.children.iter().map(|cell| &cell.children))
     }
 
+    /// The cells, mutably, row by row.
+    ///
+    /// Inline objects are drawn after parsing, so a formula written in a cell has
+    /// to be rewritten there the way one in a paragraph is. [`Table::rows`] reads
+    /// the cells; this is the only way in. A cell's text feeds the derived table
+    /// data, so that cache is dropped.
+    ///
+    /// Third addition in this vendored copy; see the `[patch]` note in the
+    /// workspace `Cargo.toml`.
+    pub fn rows_mut(&mut self) -> impl Iterator<Item = &mut Paragraph> {
+        self.table_data_cache = TableDataCache::default();
+        self.children
+            .iter_mut()
+            .flat_map(|row| row.children.iter_mut().map(|cell| &mut cell.children))
+    }
+
     /// The alignment of each column.
     pub fn column_aligns(&self) -> &[ColumnumnAlign] {
         &self.column_aligns
