@@ -270,6 +270,10 @@ pub(super) fn map_display_to_source(
                         && matches!(
                             mark.kind,
                             inkpoint_editor_core::InlineMarkKind::Image { .. }
+                                // A formula drawn as one object stands for the whole
+                                // `$...$`, so a caret anywhere inside it belongs to
+                                // that range rather than to the end of the leaf.
+                                | inkpoint_editor_core::InlineMarkKind::InlineMath
                         )
                 })
                 .map(|mark| mark.syntax_range.end)
@@ -645,4 +649,134 @@ fn slice_inline_text(
         })
         .collect();
     gpui_kit::base::text::editor_host::InlineNode::new(&run_display_text(run)[range]).marks(marks)
+}
+
+/// Replaces inline formulas with the object the decorator draws for them.
+///
+/// `$...$` survives the Markdown render verbatim, so the mark the core parsed is
+/// what locates it: the literal source text is found in the paragraph's own runs,
+/// which avoids inverting the display-to-source map. A formula the decorator
+/// cannot draw is left exactly as written, the same degradation a fenced formula
+/// gets.
+pub(crate) fn replace_inline_math(
+    blocks: &mut [gpui_kit::base::text::editor_host::BlockNode],
+    marks: &[inkpoint_editor_core::InlineMark],
+    source: &str,
+    decorator: &dyn crate::BlockDecorator,
+    scale: gpui_kit::SvgSize,
+) {
+    let mut formulas: Vec<(String, Range<usize>)> = Vec::new();
+    for mark in marks {
+        if mark.kind != inkpoint_editor_core::InlineMarkKind::InlineMath {
+            continue;
+        }
+        let Some(literal) = source.get(mark.syntax_range.clone()) else {
+            continue;
+        };
+        let Some(inner) = literal
+            .strip_prefix('$')
+            .and_then(|rest| rest.strip_suffix('$'))
+        else {
+            continue;
+        };
+        if inner.trim().is_empty() {
+            continue;
+        }
+        formulas.push((literal.to_owned(), mark.syntax_range.clone()));
+    }
+    if formulas.is_empty() {
+        return;
+    }
+    for block in blocks.iter_mut() {
+        decorate_inline_formulas(block, &formulas, decorator, scale);
+    }
+}
+
+/// Replaces inline formulas inside one block, recursing into containers.
+fn decorate_inline_formulas(
+    block: &mut gpui_kit::base::text::editor_host::BlockNode,
+    formulas: &[(String, Range<usize>)],
+    decorator: &dyn crate::BlockDecorator,
+    scale: gpui_kit::SvgSize,
+) {
+    use gpui_kit::base::text::editor_host::BlockNode;
+
+    match block {
+        BlockNode::Paragraph(paragraph) => {
+            decorate_paragraph(paragraph, formulas, decorator, scale)
+        }
+        BlockNode::Heading { children, .. } => {
+            decorate_paragraph(children, formulas, decorator, scale)
+        }
+        BlockNode::Root { children, .. }
+        | BlockNode::Blockquote { children, .. }
+        | BlockNode::Surface { children, .. }
+        | BlockNode::List { children, .. }
+        | BlockNode::ListItem { children, .. } => {
+            for child in children {
+                decorate_inline_formulas(child, formulas, decorator, scale);
+            }
+        }
+        // A table's rows have no mutable accessor outside the renderer, so a
+        // formula in a cell keeps its source.
+        _ => {}
+    }
+}
+
+/// Rewrites one paragraph's runs around the formulas they contain.
+fn decorate_paragraph(
+    paragraph: &mut gpui_kit::base::text::editor_host::Paragraph,
+    formulas: &[(String, Range<usize>)],
+    decorator: &dyn crate::BlockDecorator,
+    scale: gpui_kit::SvgSize,
+) {
+    use gpui_kit::base::text::editor_host::InlineNode;
+
+    let mut rebuilt: Vec<InlineNode> = Vec::new();
+    let mut changed = false;
+    for run in paragraph.children() {
+        let text = run.text();
+        let mut cursor = 0;
+        let mut pieces: Vec<InlineNode> = Vec::new();
+        while let Some((start, literal, range)) = next_formula(text, cursor, formulas) {
+            let Some(image) = decorator.inline_image(&literal[1..literal.len() - 1], scale) else {
+                // Not drawable: keep looking past it and leave the text alone.
+                cursor = start + literal.len();
+                continue;
+            };
+            if start > cursor {
+                pieces.push(slice_inline_text(run, cursor..start));
+            }
+            pieces.push(InlineNode::image(image).with_source_replacement(range));
+            cursor = start + literal.len();
+            changed = true;
+        }
+        if pieces.is_empty() {
+            rebuilt.push(run.clone());
+            continue;
+        }
+        if cursor < text.len() {
+            pieces.push(slice_inline_text(run, cursor..text.len()));
+        }
+        rebuilt.extend(pieces);
+    }
+    if changed {
+        paragraph.set_children(rebuilt);
+    }
+}
+
+/// The earliest formula at or after `cursor` in `text`.
+fn next_formula<'a>(
+    text: &str,
+    cursor: usize,
+    formulas: &'a [(String, Range<usize>)],
+) -> Option<(usize, &'a String, Range<usize>)> {
+    formulas
+        .iter()
+        .filter_map(|(literal, range)| {
+            text.get(cursor..)?
+                .find(literal.as_str())
+                .map(|offset| (cursor + offset, literal, range.clone()))
+        })
+        .min_by_key(|(start, _, _)| *start)
 }

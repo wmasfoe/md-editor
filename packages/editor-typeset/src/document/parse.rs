@@ -84,7 +84,17 @@ impl TypesetDocument {
             .iter()
             .map(|block| block.span().map(|span| span.start..span.end))
             .collect();
-        let parsed = match decorator {
+        // The core's blocks and inline marks are needed before the walk below, for
+        // inline formulas; one parse serves both.
+        let products = OnceCell::new();
+        let load_products = || {
+            products.get_or_init(|| {
+                MarkdownDocument::new(&source)
+                    .blocks_and_inline_marks()
+                    .unwrap_or_default()
+            })
+        };
+        let mut parsed = match decorator {
             Some(decorator) => {
                 let replaced = decorator.decorate(parsed, scale);
                 // The span carry-forward below is positional, so it is only sound
@@ -103,6 +113,15 @@ impl TypesetDocument {
             }
             None => parsed,
         };
+        if let Some(decorator) = decorator {
+            crate::projection::replace_inline_math(
+                &mut parsed,
+                load_products().1.as_slice(),
+                &source,
+                decorator,
+                scale,
+            );
+        }
         let (parsed, spans_before) = if editable {
             retain_empty_lines(parsed, spans_before, &source)
         } else {
@@ -114,17 +133,7 @@ impl TypesetDocument {
         let mut block_keys = Vec::with_capacity(parsed.len());
         let mut spans = Vec::with_capacity(parsed.len());
         let mut blocks = Vec::with_capacity(parsed.len());
-        let products = OnceCell::new();
-        // One AST serves both source products. Asking `blocks()` and
-        // `inline_marks()` separately parsed the document twice, and a document
-        // with a heading or a table already pays a parse for its render tree.
-        let load_products = || {
-            products.get_or_init(|| {
-                MarkdownDocument::new(&source)
-                    .blocks_and_inline_marks()
-                    .unwrap_or_default()
-            })
-        };
+        // One AST serves both source products; see the hoisted parse above.
         let parse_source_blocks = || load_products().0.as_slice();
         for (index, block) in parsed.into_iter().enumerate() {
             let first = next_key;

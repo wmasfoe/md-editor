@@ -476,3 +476,82 @@ mod range_invariant_tests {
         }
     }
 }
+
+/// A decorator that draws every inline formula, or none of them.
+struct StubDecorator {
+    draws: bool,
+}
+
+impl crate::BlockDecorator for StubDecorator {
+    fn decorate(
+        &self,
+        blocks: Vec<gpui_kit::base::text::editor_host::BlockNode>,
+        _scale: gpui_kit::SvgSize,
+    ) -> Vec<gpui_kit::base::text::editor_host::BlockNode> {
+        blocks
+    }
+
+    fn inline_image(
+        &self,
+        _source: &str,
+        _scale: gpui_kit::SvgSize,
+    ) -> Option<gpui_kit::base::text::editor_host::ImageNode> {
+        self.draws.then(|| {
+            let mut image = gpui_kit::base::text::editor_host::ImageNode::default();
+            image.url = gpui_kit::SharedUri::from("data:image/png;base64,AA==");
+            image.alt = Some(gpui_kit::SharedString::from("Formula"));
+            image
+        })
+    }
+}
+
+/// Whether the document renders an inline object anywhere.
+fn renders_an_object(document: &TypesetDocument) -> bool {
+    use gpui_kit::base::text::editor_host::BlockNode;
+    document.blocks().iter().any(|block| match block {
+        BlockNode::Paragraph(paragraph) => paragraph
+            .children()
+            .iter()
+            .any(|run| run.as_image().is_some()),
+        _ => false,
+    })
+}
+
+/// A formula the decorator can draw becomes an object in place.
+#[test]
+fn an_inline_formula_becomes_an_object() {
+    let source = "a $x^2$ b";
+    let document =
+        TypesetDocument::parse_with(source, Some(&StubDecorator { draws: true })).expect("parses");
+    assert!(renders_an_object(&document), "the formula was drawn");
+}
+
+/// A decorator that cannot draw leaves the formula exactly as written.
+#[test]
+fn an_undrawable_inline_formula_keeps_its_source() {
+    let source = "a $x^2$ b";
+    let document =
+        TypesetDocument::parse_with(source, Some(&StubDecorator { draws: false })).expect("parses");
+    assert!(!renders_an_object(&document), "nothing was drawn");
+    let key = document.leaf_key(0).expect("a leaf");
+    assert_eq!(
+        document.source_offset(key, 3),
+        Some(3),
+        "the text is unchanged"
+    );
+}
+
+/// The caret crosses the object as one source range, not as one character.
+#[test]
+fn a_caret_over_an_inline_formula_maps_to_the_whole_range() {
+    // `a ` then `$x^2$` (2..7) then ` b`.
+    let source = "a $x^2$ b";
+    let document =
+        TypesetDocument::parse_with(source, Some(&StubDecorator { draws: true })).expect("parses");
+    let key = document.leaf_key(0).expect("a leaf");
+
+    // The object occupies display bytes 2..5; its start is the formula's start and
+    // its end is the formula's end, so a caret inside it belongs to the formula.
+    assert_eq!(document.source_offset(key, 2), Some(2));
+    assert_eq!(document.source_offset_before(key, 5), Some(7));
+}
