@@ -268,7 +268,9 @@ impl Workspace {
                         this.message("Finish the current text composition before closing.", cx);
                         return false;
                     }
-                    if this.dirty(cx) {
+                    if this.any_dirty(cx) {
+                        // Hot exit keeps the document in front; the confirmation
+                        // below names how many others would go with it.
                         this.save_hot_exit_session(cx);
                         this.file_action(FileAction::Close, window, cx);
                         return false;
@@ -282,7 +284,7 @@ impl Workspace {
         let session_quit = cx.on_app_quit(move |_, cx| {
             if let Some(entity) = owner_quit.upgrade() {
                 entity.update(cx, |this, cx| {
-                    if this.dirty(cx) {
+                    if this.any_dirty(cx) {
                         this.save_hot_exit_session(cx);
                     }
                 });
@@ -379,6 +381,23 @@ impl Workspace {
     /// Where the document in front sits in the strip.
     pub(super) fn active_tab(&self) -> usize {
         self.tabs.active_index()
+    }
+
+    /// Whether any open document has unsaved changes.
+    ///
+    /// `dirty` answers for the document in front; closing the window drops every
+    /// tab, so the question at that point is about all of them.
+    pub(super) fn any_dirty(&self, cx: &App) -> bool {
+        self.tabs.tabs().iter().any(|tab| tab.is_dirty(cx))
+    }
+
+    /// How many open documents have unsaved changes.
+    pub(super) fn dirty_tab_count(&self, cx: &App) -> usize {
+        self.tabs
+            .tabs()
+            .iter()
+            .filter(|tab| tab.is_dirty(cx))
+            .count()
     }
 
     pub(super) fn dirty(&self, cx: &App) -> bool {

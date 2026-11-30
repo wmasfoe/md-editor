@@ -132,6 +132,9 @@ impl TypesetView {
             return;
         }
         self.goal_x = None;
+        // A press that did not land on a handle ends any gesture a previous press
+        // left behind.
+        self.table_drag = None;
         if let Some((_, caret)) = self.geometry.caret_and_key_for_point(event.position) {
             self.visual_affinity = caret.affinity;
         }
@@ -517,10 +520,39 @@ impl TypesetView {
         let Some(drag) = self.table_drag.as_mut() else {
             return;
         };
-        let dx = f32::from(point.x - drag.origin.x).abs();
-        let dy = f32::from(point.y - drag.origin.y).abs();
-        if dx > 4.0 || dy > 4.0 {
+        if is_drag(drag.origin, point) {
             drag.moved = true;
         }
+    }
+}
+
+/// Whether the pointer travelled far enough to be a drag rather than a click.
+///
+/// A few pixels of shake come with every press; treating that as a drag would turn
+/// an intended insert into an unintended move.
+pub(super) fn is_drag(origin: Point<Pixels>, point: Point<Pixels>) -> bool {
+    const THRESHOLD: f32 = 4.0;
+    f32::from(point.x - origin.x).abs() > THRESHOLD
+        || f32::from(point.y - origin.y).abs() > THRESHOLD
+}
+
+#[cfg(test)]
+mod gesture_tests {
+    use super::is_drag;
+    use gpui_kit::{Point, px};
+
+    fn point(x: f32, y: f32) -> Point<gpui_kit::Pixels> {
+        Point { x: px(x), y: px(y) }
+    }
+
+    #[test]
+    fn a_shaky_click_is_not_a_drag() {
+        assert!(!is_drag(point(10., 10.), point(12., 11.)));
+    }
+
+    #[test]
+    fn a_move_past_the_threshold_is_a_drag() {
+        assert!(is_drag(point(10., 10.), point(10., 30.)));
+        assert!(is_drag(point(10., 10.), point(40., 10.)));
     }
 }

@@ -4,7 +4,7 @@
 
 ## 自动化证据
 
-- `cargo fmt --all --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo test --workspace --locked` 全绿，485 个测试通过。
+- `cargo fmt --all --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo test --workspace --locked` 全绿，507 个测试通过。
 - 每个功能都带测试，位置见下表“自动化覆盖”一列。
 
 ## 手工验收
@@ -14,7 +14,7 @@
 | 1 | 代码块高亮 | 打开含 ` ```rust `、` ```js `、` ```mermaid ` 的文档：正文按语言着色；把语言改成 `nonsense` 后回退等宽纯文本；在代码块里打字，其他字节不变 | `editor-gpui` highlight 单元测试、`typeset_view::tests::a_highlighted_code_block_keeps_its_source` |
 | 2 | 文件树操作 | File → New Document Here…/New Folder Here…/Rename… 各试一次；右键路径用 Move to Trash（会先确认）；Reveal in Finder；Refresh Folder；确认 `assets/` 等非 Markdown 条目可见、空目录不被隐藏 | `file_ops`（名称规则/冲突/删除校验）、`folder`（扫描与行类型） |
 | 3 | 多标签 | 连开两个文件：标题栏下出现标签条；各自输入后 Cmd+Z 只影响当前标签；关掉有改动的标签会先问 Discard/Cancel | `workspace::tabs`（排序/关闭 10 项）、`two_tabs_keep_their_own_history_and_dirty_state` |
-| 4 | 自动保存 | 默认关闭；Settings → Editor 打开 Auto save；改一处后停手约 2 秒，状态栏显示已保存；把文件设为只读后编辑，原文件不被破坏 | `workspace::autosave::is_due` 5 项、`tests/document.rs` 已覆盖写盘失败保留原文件 |
+| 4 | 自动保存 | 默认关闭；Settings → Editor 打开 Auto save；改一处后停手约 2 秒，状态栏显示已保存；把文件设为只读后编辑，原文件不被破坏 | `workspace::autosave::is_due` 5 项、`tests/document.rs::a_failed_write_leaves_the_original_file_intact`（写盘失败时原文件不变） |
 | 5 | 拖放 | 从 Finder 拖一个 `.md` 到窗口 → 打开；拖一张图片 → 复制进 assets 并在光标处插入；拖 `.zip` → 状态栏提示只接受文档或图片 | `workspace::drop_target` 6 项 |
 | 6 | 行内公式 | 在正文写 `$x^2$` → 显示为公式；写 `$\\thisIsNotACommand{x}$` → 保留源码；光标落在公式内的任意位置，选区覆盖整段 `$...$` | `typeset::tests` 三个 inline_formula 测试、`diagram` 两个 inline 测试 |
 | 7 | Frontmatter | File → Edit Frontmatter… 打开面板：预填当前 YAML，改完 Save 后围栏与正文逐字节不变、且整次修改算一步撤销；Cancel 不改文档；没有 frontmatter 的文档会给出提示。另：正文里的 YAML 块仍可就地编辑，Cmd+/ 源码模式仍是原始 YAML | `frontmatter` 单元测试（定位 `---`/`+++`、拒绝正文分割线与未闭合围栏、rebuild 只替换该块）、`frontmatter_renders_as_one_yaml_block`、`source_mode_shows_the_frontmatter_verbatim`、`editing_the_frontmatter_keeps_its_fences` |

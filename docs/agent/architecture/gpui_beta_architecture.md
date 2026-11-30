@@ -70,6 +70,7 @@ P0/P1 功能落地后，视图与桌面层的职责细分如下（位置按 crat
 | `apps/desktop::workspace::tabs` | 打开的文档集合与激活规则，每个标签持有独立编辑器实体 |
 | `apps/desktop::workspace::{autosave, zoom}` | 自动保存的判定与空闲延迟；正文字号的步进规则 |
 | `apps/desktop::workspace::{drop_target, file_search}` | 拖放路径分流；跨文件搜索与结果定位 |
-| `apps/desktop::{file_ops, recent_files}` | 文件操作规则（名称、冲突、废纸篓、Finder 定位）与最近文件列表 |
+| `apps/desktop::workspace::{file_ops, recent_files}` | 文件操作规则（名称、冲突、废纸篓、Finder 定位）与最近文件列表 |
+| `apps/desktop::workspace::frontmatter` | frontmatter 的定位与重建，供编辑面板写回源文本 |
 
 细节与验收步骤见[编辑器 P0/P1 交付与手工验收清单](../status/editor-p0-p1-acceptance.md)。

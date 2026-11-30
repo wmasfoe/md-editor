@@ -73,6 +73,11 @@ impl<T> TabSet<T> {
         self.active
     }
 
+    /// Every tab, mutably, for a change that applies to all of them.
+    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = &mut T> {
+        self.tabs.iter_mut()
+    }
+
     /// Every tab, in strip order.
     pub(crate) fn tabs(&self) -> &[T] {
         &self.tabs

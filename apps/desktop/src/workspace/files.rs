@@ -219,17 +219,25 @@ impl Workspace {
                 // Closing the window is the last chance to keep this document: a
                 // dirty buffer must be named before it is dropped, or the edit is
                 // lost without a word.
-                if !self.dirty(cx) {
+                if !self.any_dirty(cx) {
                     window.remove_window();
                     return;
                 }
                 let name = self.document_name().into_owned();
+                let dirty = self.dirty_tab_count(cx);
+                // Every open tab is dropped with the window, so the question is
+                // about all of them, not just the one in front.
+                let detail = if dirty > 1 {
+                    format!(
+                        "{dirty} documents have unsaved changes, including {name}. Closing discards them."
+                    )
+                } else {
+                    format!("{name} has unsaved changes. Closing discards them.")
+                };
                 let answer = window.prompt(
                     PromptLevel::Warning,
                     "Discard unsaved changes?",
-                    Some(&format!(
-                        "{name} has unsaved changes. Closing discards them."
-                    )),
+                    Some(&detail),
                     &["Discard", "Cancel"],
                     cx,
                 );
@@ -447,6 +455,10 @@ impl Workspace {
         match result {
             Ok(path) => {
                 let is_document = matches!(prompt.kind, NamePromptKind::NewDocument { .. });
+                // A rename of an open document has to move the tab with it.
+                if let NamePromptKind::Rename { path: previous } = &prompt.kind {
+                    self.retarget_open_document(previous, &path);
+                }
                 self.message(
                     format!("{} ready", crate::workspace::file_ops::current_name(&path)),
                     cx,
@@ -677,6 +689,19 @@ impl Workspace {
             && let Err(error) = self.recent.save(&file)
         {
             eprintln!("Could not persist the recent documents: {error}");
+        }
+    }
+
+    /// Points every tab that has `from` open at `to`.
+    ///
+    /// A rename on disk is not a change to the document, but the tab has to follow
+    /// it: otherwise the next save writes to the old name and recreates the file
+    /// the user just renamed.
+    fn retarget_open_document(&mut self, from: &std::path::Path, to: &std::path::Path) {
+        for tab in self.tabs.iter_mut() {
+            if tab.document.path.as_deref() == Some(from) {
+                tab.document = std::sync::Arc::new(tab.document.retargeted(to.to_path_buf()));
+            }
         }
     }
 

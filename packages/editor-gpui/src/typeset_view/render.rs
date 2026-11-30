@@ -408,7 +408,9 @@ impl Render for TypesetView {
             .on_mouse_up_out(
                 gpui_kit::MouseButton::Left,
                 cx.listener(|this, _: &gpui_kit::MouseUpEvent, _, cx| {
-                    if this.drag_anchor.is_some() {
+                    // Always: a table handle drag has to end here too, or a release
+                    // outside the window would leave it armed for the next press.
+                    if this.drag_anchor.is_some() || this.table_drag.is_some() {
                         this.reset_drag();
                         cx.notify();
                     }

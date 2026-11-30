@@ -6,7 +6,7 @@ use std::{
 
 pub(crate) const EXTENSIONS: &[&str] = &["md", "markdown", "mdx", "mdown", "mkd", "mkdn"];
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Document {
     pub(crate) path: Option<PathBuf>,
     pub(crate) markdown: String,
@@ -16,6 +16,16 @@ pub(crate) struct Document {
 }
 
 impl Document {
+    /// The same document under a new path.
+    ///
+    /// Used when a file is renamed underneath an open tab: without it the tab
+    /// keeps writing to the old name and recreates the file the user renamed.
+    pub(crate) fn retargeted(&self, path: PathBuf) -> Self {
+        let mut next = self.clone();
+        next.path = Some(path);
+        next
+    }
+
     pub(crate) fn open(path: PathBuf) -> io::Result<Self> {
         let path = path.canonicalize()?;
         let source = fs::read(&path)?;
