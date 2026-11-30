@@ -733,18 +733,50 @@ impl Workspace {
                 })
                 .await;
             let _ = workspace.update_in(cx, |this, _, cx| {
-                if found.is_empty() {
+                this.search_results = found;
+                let count = this.search_results.len();
+                if count == 0 {
                     this.message("No other file has that text.", cx);
-                    return;
+                } else {
+                    this.message(format!("{count} matches"), cx);
                 }
-                let files: std::collections::HashSet<&std::path::Path> =
-                    found.iter().map(|hit| hit.path.as_path()).collect();
-                this.message(
-                    format!("{} matches in {} files", found.len(), files.len()),
-                    cx,
-                );
+                cx.notify();
             });
         })
         .detach();
+    }
+
+    /// The matches of the last cross-file search.
+    pub(super) fn search_results(&self) -> &[crate::file_search::Hit] {
+        &self.search_results
+    }
+
+    /// How many distinct files those matches are in.
+    pub(super) fn search_file_count(&self) -> usize {
+        let mut files: Vec<&std::path::Path> = self
+            .search_results
+            .iter()
+            .map(|hit| hit.path.as_path())
+            .collect();
+        files.sort_unstable();
+        files.dedup();
+        files.len()
+    }
+
+    /// Opens the file a match is in and puts the caret on its line.
+    pub(super) fn open_hit(
+        &mut self,
+        path: PathBuf,
+        line: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.search_results.clear();
+        // The read happens off the main thread, so the caret moves when the
+        // document arrives, not now: seeking here would move it in the document
+        // that is still open.
+        self.pending_seek = Some(line);
+        self.open_path(path, window, cx);
+        cx.notify();
     }
 }

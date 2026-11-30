@@ -9,6 +9,7 @@ mod drafts;
 mod host_command;
 mod name_prompt;
 mod render;
+mod search_results;
 mod sidebar;
 mod tab_strip;
 mod title_bar;

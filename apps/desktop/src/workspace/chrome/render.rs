@@ -31,6 +31,7 @@ impl Render for Workspace {
         let preview_modal = self.draft_preview_modal(palette, cx);
         let name_overlay = super::name_prompt::overlay(self, palette, cx);
         let tab_strip = super::tab_strip::tab_strip(self, palette, cx);
+        let search_overlay = super::search_results::overlay(self, palette, cx);
         let content = if self.has_active_document {
             div()
                 .flex()
@@ -186,6 +187,7 @@ impl Render for Workspace {
             .children(suggestion)
             .children(preview_modal)
             .children(name_overlay)
+            .children(search_overlay)
             // External files arrive as a gpui drag of `ExternalPaths`; the root
             // element is the whole window, so a drop anywhere lands here.
             .on_drop(

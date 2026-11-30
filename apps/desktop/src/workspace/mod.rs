@@ -91,6 +91,13 @@ pub(crate) struct Workspace {
     autosave_generation: u64,
     /// Documents opened recently, most recent first.
     recent: crate::recent_files::RecentFiles,
+    /// Matches from the last cross-file search, empty when there are none.
+    search_results: Vec<crate::file_search::Hit>,
+    /// A line to move to once the document being opened has arrived.
+    ///
+    /// Reading a file happens off the main thread, so a search hit cannot seek
+    /// immediately: it would move the caret in the document that is still open.
+    pending_seek: Option<usize>,
     has_active_document: bool,
     document_generation: u64,
     welcome_focus: FocusHandle,
@@ -296,6 +303,8 @@ impl Workspace {
             tabs: TabSet::new(Tab::new(Arc::default(), editor)),
             autosave_generation: 0,
             recent,
+            search_results: Vec::new(),
+            pending_seek: None,
             has_active_document: false,
             document_generation: 0,
             welcome_focus: cx.focus_handle(),
