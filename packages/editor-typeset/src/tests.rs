@@ -613,6 +613,28 @@ fn an_undrawable_inline_formula_in_a_table_cell_keeps_its_source() {
     );
 }
 
+/// A cell's formula is one source range to the caret, like a paragraph's.
+#[test]
+fn a_caret_over_a_table_cell_formula_maps_to_the_whole_range() {
+    let source = "| a | b |\n| --- | --- |\n| $x^2$ | c |\n";
+    let document =
+        TypesetDocument::parse_with(source, Some(&StubDecorator { draws: true })).expect("parses");
+    let start = source.find("$x^2$").expect("the formula is in the source");
+
+    // The cell renders under its own key, and that key starts where the formula
+    // does — cells carry their own source span, not the table's.
+    let key = document
+        .leaf_spans()
+        .iter()
+        .find(|leaf| leaf.contains(start))
+        .map(|leaf| leaf.key())
+        .expect("the cell holds the formula");
+    assert_eq!(document.source_offset(key, 0), Some(start));
+    // The object occupies three display bytes but covers the whole `$x^2$`, so a
+    // caret leaving it lands after the closing dollar, not mid-formula.
+    assert_eq!(document.source_offset_before(key, 3), Some(start + 5));
+}
+
 /// Frontmatter is metadata, not a rule and a paragraph.
 #[test]
 fn frontmatter_renders_as_one_yaml_block() {

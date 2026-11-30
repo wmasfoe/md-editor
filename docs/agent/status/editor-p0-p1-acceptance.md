@@ -4,7 +4,7 @@
 
 ## 自动化证据
 
-- `cargo fmt --all --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo test --workspace --locked` 全绿，523 个测试通过。
+- `cargo fmt --all --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo test --workspace --locked` 全绿，524 个测试通过。
 - 每个功能都带测试，位置见下表“自动化覆盖”一列。
 
 ## 手工验收
