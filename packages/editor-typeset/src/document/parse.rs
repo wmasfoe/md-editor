@@ -44,6 +44,29 @@ impl TypesetDocument {
         Self::parse_at(source, decorator, gpui_kit::SvgSize::ScaleFactor(1.0))
     }
 
+    /// Typesets Markdown for editing, drawing HTML blocks as styled text when
+    /// `html_preview` is set.
+    ///
+    /// The block's source is untouched either way; this only chooses how it is
+    /// shown, so switching the flag never rewrites a document.
+    pub fn parse_for_editing_with_preview(
+        source: impl Into<String>,
+        decorator: Option<&dyn BlockDecorator>,
+        html_preview: bool,
+    ) -> Result<Self, SharedString> {
+        let source = source.into();
+        if source.trim().is_empty() {
+            return Ok(Self::plain_source(source));
+        }
+        Self::parse_projection(
+            source,
+            decorator,
+            gpui_kit::SvgSize::ScaleFactor(1.0),
+            true,
+            html_preview,
+        )
+    }
+
     /// Typesets Markdown with caret positions for otherwise invisible empty lines.
     pub fn parse_for_editing(
         source: impl Into<String>,
@@ -53,7 +76,13 @@ impl TypesetDocument {
         if source.trim().is_empty() {
             return Ok(Self::plain_source(source));
         }
-        Self::parse_projection(source, decorator, gpui_kit::SvgSize::ScaleFactor(1.0), true)
+        Self::parse_projection(
+            source,
+            decorator,
+            gpui_kit::SvgSize::ScaleFactor(1.0),
+            true,
+            false,
+        )
     }
 
     /// Parses `source`, decorating at `scale`.
@@ -66,7 +95,7 @@ impl TypesetDocument {
         decorator: Option<&dyn BlockDecorator>,
         scale: gpui_kit::SvgSize,
     ) -> Result<Self, SharedString> {
-        Self::parse_projection(source.into(), decorator, scale, false)
+        Self::parse_projection(source.into(), decorator, scale, false, false)
     }
 
     pub(super) fn parse_projection(
@@ -74,6 +103,7 @@ impl TypesetDocument {
         decorator: Option<&dyn BlockDecorator>,
         scale: gpui_kit::SvgSize,
         editable: bool,
+        html_preview: bool,
     ) -> Result<Self, SharedString> {
         let parsed = parse_markdown(&source, Default::default())?;
         // Record each block's source range before any rendering replaces it. A
@@ -174,7 +204,16 @@ impl TypesetDocument {
             let Some(html) = source.get(range.clone()) else {
                 continue;
             };
-            replace_range_with_code_block(&mut parsed, &mut spans_before, range, html, "html");
+            if html_preview {
+                replace_range_with_paragraph(
+                    &mut parsed,
+                    &mut spans_before,
+                    range,
+                    crate::projection::html_runs(html),
+                );
+            } else {
+                replace_range_with_code_block(&mut parsed, &mut spans_before, range, html, "html");
+            }
         }
         let (parsed, spans_before) = if editable {
             retain_empty_lines(parsed, spans_before, &source)
@@ -553,6 +592,42 @@ fn replace_range_with_code_block(
                 end: range.end,
             }),
         ))),
+    );
+    spans_before.splice(first..first + overlapping, std::iter::once(Some(range)));
+}
+
+/// Replaces the parsed blocks covering `range` with one paragraph of `runs`.
+///
+/// Used for the HTML preview: the block's source range is kept, so the caret still
+/// resolves into it and editing falls back to the same bytes.
+fn replace_range_with_paragraph(
+    parsed: &mut Vec<BlockNode>,
+    spans_before: &mut Vec<Option<Range<usize>>>,
+    range: Range<usize>,
+    runs: Vec<gpui_kit::base::text::editor_host::InlineNode>,
+) {
+    let Some(first) = parsed.iter().position(|block| {
+        block
+            .span()
+            .is_some_and(|span| span.start < range.end && span.end > range.start)
+    }) else {
+        return;
+    };
+    let overlapping = parsed[first..]
+        .iter()
+        .take_while(|block| {
+            block
+                .span()
+                .is_some_and(|span| span.start < range.end && span.end > range.start)
+        })
+        .count();
+    let mut paragraph = Paragraph::default();
+    for run in runs {
+        paragraph.push(run);
+    }
+    parsed.splice(
+        first..first + overlapping,
+        std::iter::once(BlockNode::Paragraph(paragraph)),
     );
     spans_before.splice(first..first + overlapping, std::iter::once(Some(range)));
 }
