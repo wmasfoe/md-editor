@@ -18,7 +18,7 @@
 | 5 | 拖放 | 从 Finder 拖一个 `.md` 到窗口 → 打开；拖一张图片 → 复制进 assets 并在光标处插入；拖 `.zip` → 状态栏提示只接受文档或图片 | `workspace::drop_target` 6 项 |
 | 6 | 行内公式 | 在正文写 `$x^2$` → 显示为公式；写 `$\\thisIsNotACommand{x}$` → 保留源码；光标落在公式内的任意位置，选区覆盖整段 `$...$` | `typeset::tests` 三个 inline_formula 测试、`diagram` 两个 inline 测试 |
 | 7 | Frontmatter | File → Edit Frontmatter… 打开面板：预填当前 YAML，改完 Save 后围栏与正文逐字节不变、且整次修改算一步撤销；Cancel 不改文档；没有 frontmatter 的文档会给出提示。另：正文里的 YAML 块仍可就地编辑，Cmd+/ 源码模式仍是原始 YAML | `frontmatter` 单元测试（定位 `---`/`+++`、拒绝正文分割线与未闭合围栏、rebuild 只替换该块）、`frontmatter_renders_as_one_yaml_block`、`source_mode_shows_the_frontmatter_verbatim`、`editing_the_frontmatter_keeps_its_fences` |
-| 8 | HTML 块 | 写一段 `<div>…</div>` → 显示为一个 `html` 代码块，标签逐字保留且可直接编辑；源码模式逐行原样 | `raw_html_renders_as_its_own_block`、`source_mode_keeps_raw_html_verbatim` |
+| 8 | HTML 块 | 默认显示为 `html` 源码块（标签逐字保留、可直接编辑）；View → Toggle HTML Preview 后，`<b>/<i>/<code>/<s>/<br>` 变成对应文字样式，未知标签仍原样显示；两种模式来回切换后文档内容逐字节不变；源码模式始终逐行原样 | `html_runs` 5 项、`raw_html_renders_as_its_own_block`、`source_mode_keeps_raw_html_verbatim`、`toggling_the_html_preview_keeps_the_source` |
 | 9 | 最近文件 | 打开几个文档后关闭窗口再打开 → 欢迎页列出最近文件（含目录），点击可打开；把其中一个文件移走并重启 → 该条消失 | `recent_files` 6 项 |
 | 10 | 缩放 | Cmd+= / Cmd+- 逐档缩放，Cmd+0 回到默认；重启后仍是上次的字号 | `workspace::zoom` 4 项、`a_zoom_step_round_trips_through_save` |
 | 11 | 跨文件搜索 | 选中一个词，Cmd+Shift+F → 弹出结果列表（文件:行 + 该行文本）；点一条 → 打开该文件并定位到那一行 | `file_search` 7 项 |
@@ -28,7 +28,7 @@
 ## 主动放弃的部分（不是遗漏）
 
 - **表格列宽拖拽**：Markdown 表格没有列宽语法，宽度只能存在文档之外，改表格或换机器就会失配。功能未做，原因记录在此。
-- **HTML 预览**：这个应用没有浏览器引擎，“预览”等于内置一个渲染器；当前把 HTML 作为源码块显示，保真且可编辑。
+- **HTML 完整渲染**（浏览器级）：没有浏览器引擎，`Toggle HTML Preview` 只把白名单内联标签映射到已有文字样式，块级结构与属性仍按源码显示。
 - **行内公式在表格单元格内**：`Table` 的行没有对外可写入口，单元格里的公式仍显示源码。
 
 ## 结构性约束（后续改动前先读）
