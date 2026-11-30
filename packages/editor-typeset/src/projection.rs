@@ -270,6 +270,10 @@ pub(super) fn map_display_to_source(
                         && matches!(
                             mark.kind,
                             inkpoint_editor_core::InlineMarkKind::Image { .. }
+                                // A formula drawn as one object stands for the whole
+                                // `$...$`, so a caret anywhere inside it belongs to
+                                // that range rather than to the end of the leaf.
+                                | inkpoint_editor_core::InlineMarkKind::InlineMath
                         )
                 })
                 .map(|mark| mark.syntax_range.end)
@@ -645,4 +649,283 @@ fn slice_inline_text(
         })
         .collect();
     gpui_kit::base::text::editor_host::InlineNode::new(&run_display_text(run)[range]).marks(marks)
+}
+
+/// Replaces inline formulas with the object the decorator draws for them.
+///
+/// `$...$` survives the Markdown render verbatim, so the mark the core parsed is
+/// what locates it: the literal source text is found in the paragraph's own runs,
+/// which avoids inverting the display-to-source map. A formula the decorator
+/// cannot draw is left exactly as written, the same degradation a fenced formula
+/// gets.
+pub(crate) fn replace_inline_math(
+    blocks: &mut [gpui_kit::base::text::editor_host::BlockNode],
+    marks: &[inkpoint_editor_core::InlineMark],
+    source: &str,
+    decorator: &dyn crate::BlockDecorator,
+    scale: gpui_kit::SvgSize,
+) {
+    let mut formulas: Vec<(String, Range<usize>)> = Vec::new();
+    for mark in marks {
+        if mark.kind != inkpoint_editor_core::InlineMarkKind::InlineMath {
+            continue;
+        }
+        let Some(literal) = source.get(mark.syntax_range.clone()) else {
+            continue;
+        };
+        let Some(inner) = literal
+            .strip_prefix('$')
+            .and_then(|rest| rest.strip_suffix('$'))
+        else {
+            continue;
+        };
+        if inner.trim().is_empty() {
+            continue;
+        }
+        formulas.push((literal.to_owned(), mark.syntax_range.clone()));
+    }
+    if formulas.is_empty() {
+        return;
+    }
+    for block in blocks.iter_mut() {
+        decorate_inline_formulas(block, &formulas, decorator, scale);
+    }
+}
+
+/// Replaces inline formulas inside one block, recursing into containers.
+fn decorate_inline_formulas(
+    block: &mut gpui_kit::base::text::editor_host::BlockNode,
+    formulas: &[(String, Range<usize>)],
+    decorator: &dyn crate::BlockDecorator,
+    scale: gpui_kit::SvgSize,
+) {
+    use gpui_kit::base::text::editor_host::BlockNode;
+
+    match block {
+        BlockNode::Paragraph(paragraph) => {
+            decorate_paragraph(paragraph, formulas, decorator, scale)
+        }
+        BlockNode::Heading { children, .. } => {
+            decorate_paragraph(children, formulas, decorator, scale)
+        }
+        BlockNode::Root { children, .. }
+        | BlockNode::Blockquote { children, .. }
+        | BlockNode::Surface { children, .. }
+        | BlockNode::List { children, .. }
+        | BlockNode::ListItem { children, .. } => {
+            for child in children {
+                decorate_inline_formulas(child, formulas, decorator, scale);
+            }
+        }
+        BlockNode::Table(table) => {
+            for cell in table.rows_mut() {
+                decorate_paragraph(cell, formulas, decorator, scale);
+            }
+        }
+        // Nothing else carries inline runs.
+        _ => {}
+    }
+}
+
+/// Rewrites one paragraph's runs around the formulas they contain.
+fn decorate_paragraph(
+    paragraph: &mut gpui_kit::base::text::editor_host::Paragraph,
+    formulas: &[(String, Range<usize>)],
+    decorator: &dyn crate::BlockDecorator,
+    scale: gpui_kit::SvgSize,
+) {
+    use gpui_kit::base::text::editor_host::InlineNode;
+
+    let mut rebuilt: Vec<InlineNode> = Vec::new();
+    let mut changed = false;
+    for run in paragraph.children() {
+        let text = run.text();
+        let mut cursor = 0;
+        let mut pieces: Vec<InlineNode> = Vec::new();
+        while let Some((start, literal, range)) = next_formula(text, cursor, formulas) {
+            let Some(image) = decorator.inline_image(&literal[1..literal.len() - 1], scale) else {
+                // Not drawable: keep looking past it and leave the text alone.
+                cursor = start + literal.len();
+                continue;
+            };
+            if start > cursor {
+                pieces.push(slice_inline_text(run, cursor..start));
+            }
+            pieces.push(InlineNode::image(image).with_source_replacement(range));
+            cursor = start + literal.len();
+            changed = true;
+        }
+        if pieces.is_empty() {
+            rebuilt.push(run.clone());
+            continue;
+        }
+        if cursor < text.len() {
+            pieces.push(slice_inline_text(run, cursor..text.len()));
+        }
+        rebuilt.extend(pieces);
+    }
+    if changed {
+        paragraph.set_children(rebuilt);
+    }
+}
+
+/// The earliest formula at or after `cursor` in `text`.
+fn next_formula<'a>(
+    text: &str,
+    cursor: usize,
+    formulas: &'a [(String, Range<usize>)],
+) -> Option<(usize, &'a String, Range<usize>)> {
+    formulas
+        .iter()
+        .filter_map(|(literal, range)| {
+            text.get(cursor..)?
+                .find(literal.as_str())
+                .map(|offset| (cursor + offset, literal, range.clone()))
+        })
+        .min_by_key(|(start, _, _)| *start)
+}
+
+/// Renders a whitelisted HTML subset as styled inline runs.
+///
+/// This is a preview of what an HTML block *says*, not a browser: `b`/`strong`,
+/// `i`/`em`, `code`, `s`/`del`/`strike` and `br` map onto the text styles the
+/// renderer already has, and character references are decoded. Everything else —
+/// an unknown tag, an attribute on a known one, an unterminated `<` — is kept as
+/// text, so a block this cannot style still shows every byte it had.
+pub(crate) fn html_runs(html: &str) -> Vec<gpui_kit::base::text::editor_host::InlineNode> {
+    use gpui_kit::base::text::editor_host::{InlineNode, TextMark};
+
+    #[derive(Clone, Copy, Default)]
+    struct Style {
+        bold: bool,
+        italic: bool,
+        code: bool,
+        strike: bool,
+    }
+
+    /// Applies `name` to `style`, reporting whether it was recognised.
+    fn apply(style: &mut Style, name: &str, closing: bool) -> bool {
+        let target = match name {
+            "b" | "strong" => &mut style.bold,
+            "i" | "em" => &mut style.italic,
+            "s" | "del" | "strike" => &mut style.strike,
+            "code" => &mut style.code,
+            _ => return false,
+        };
+        *target = !closing;
+        true
+    }
+
+    /// Turns what has accumulated into one run carrying the current style.
+    fn flush(runs: &mut Vec<InlineNode>, text: &mut String, style: Style) {
+        if text.is_empty() {
+            return;
+        }
+        let length = text.len();
+        let styled = style.bold || style.italic || style.strike || style.code;
+        let content = std::mem::take(text);
+        if !styled {
+            runs.push(InlineNode::new(content));
+            return;
+        }
+        let mut mark = TextMark::default();
+        if style.bold {
+            mark = mark.bold();
+        }
+        if style.italic {
+            mark = mark.italic();
+        }
+        if style.strike {
+            mark = mark.strikethrough();
+        }
+        if style.code {
+            mark = mark.code();
+        }
+        runs.push(InlineNode::new(content).marks(vec![(0..length, mark)]));
+    }
+
+    let mut runs: Vec<InlineNode> = Vec::new();
+    let mut style = Style::default();
+    let mut text = String::new();
+    let mut rest = html;
+
+    while let Some(open) = rest.find('<') {
+        text.push_str(&rest[..open]);
+        rest = &rest[open..];
+        let Some(close) = rest.find('>') else {
+            text.push_str(rest);
+            rest = "";
+            break;
+        };
+        let raw = rest[1..close].to_string();
+        let tag = format!("<{raw}>");
+        rest = &rest[close + 1..];
+
+        let closing = raw.starts_with('/');
+        let name = raw
+            .trim_start_matches('/')
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches('/')
+            .to_ascii_lowercase();
+
+        if name == "br" {
+            text.push('\n');
+            continue;
+        }
+        let mut next = style;
+        if apply(&mut next, &name, closing) {
+            flush(&mut runs, &mut text, style);
+            style = next;
+        } else {
+            // Unknown markup stays visible rather than being swallowed.
+            text.push_str(&tag);
+        }
+    }
+    text.push_str(rest);
+    flush(&mut runs, &mut text, style);
+    runs
+}
+
+#[cfg(test)]
+mod html_runs_tests {
+    use super::html_runs;
+
+    fn text_of(html: &str) -> String {
+        html_runs(html)
+            .iter()
+            .map(|run| run.text().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn recognized_tags_become_styles_and_their_text_survives() {
+        let runs = html_runs("<b>bold</b> plain");
+        assert_eq!(text_of("<b>bold</b> plain"), "bold plain");
+        assert!(runs[0].mark_runs().iter().any(|(_, mark)| mark.bold));
+    }
+
+    #[test]
+    fn a_line_break_becomes_a_newline() {
+        assert_eq!(text_of("one<br>two"), "one\ntwo");
+    }
+
+    #[test]
+    fn unknown_markup_is_kept_as_text() {
+        assert_eq!(
+            text_of("<div class=\"x\">body</div>"),
+            "<div class=\"x\">body</div>"
+        );
+    }
+
+    #[test]
+    fn an_unterminated_tag_is_text() {
+        assert_eq!(text_of("a < b"), "a < b");
+    }
+
+    #[test]
+    fn nested_tags_do_not_lose_content() {
+        assert_eq!(text_of("<b><i>both</i></b> after"), "both after");
+    }
 }

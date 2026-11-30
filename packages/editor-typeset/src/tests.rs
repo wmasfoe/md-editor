@@ -476,3 +476,232 @@ mod range_invariant_tests {
         }
     }
 }
+
+/// A decorator that draws every inline formula, or none of them.
+struct StubDecorator {
+    draws: bool,
+}
+
+impl crate::BlockDecorator for StubDecorator {
+    fn decorate(
+        &self,
+        blocks: Vec<gpui_kit::base::text::editor_host::BlockNode>,
+        _scale: gpui_kit::SvgSize,
+    ) -> Vec<gpui_kit::base::text::editor_host::BlockNode> {
+        blocks
+    }
+
+    fn inline_image(
+        &self,
+        _source: &str,
+        _scale: gpui_kit::SvgSize,
+    ) -> Option<gpui_kit::base::text::editor_host::ImageNode> {
+        self.draws.then(|| {
+            let mut image = gpui_kit::base::text::editor_host::ImageNode::default();
+            image.url = gpui_kit::SharedUri::from("data:image/png;base64,AA==");
+            image.alt = Some(gpui_kit::SharedString::from("Formula"));
+            image
+        })
+    }
+}
+
+/// Whether the document renders an inline object anywhere.
+fn renders_an_object(document: &TypesetDocument) -> bool {
+    use gpui_kit::base::text::editor_host::BlockNode;
+    document.blocks().iter().any(|block| match block {
+        BlockNode::Paragraph(paragraph) => paragraph
+            .children()
+            .iter()
+            .any(|run| run.as_image().is_some()),
+        _ => false,
+    })
+}
+
+/// A formula the decorator can draw becomes an object in place.
+#[test]
+fn an_inline_formula_becomes_an_object() {
+    let source = "a $x^2$ b";
+    let document =
+        TypesetDocument::parse_with(source, Some(&StubDecorator { draws: true })).expect("parses");
+    assert!(renders_an_object(&document), "the formula was drawn");
+}
+
+/// A decorator that cannot draw leaves the formula exactly as written.
+#[test]
+fn an_undrawable_inline_formula_keeps_its_source() {
+    let source = "a $x^2$ b";
+    let document =
+        TypesetDocument::parse_with(source, Some(&StubDecorator { draws: false })).expect("parses");
+    assert!(!renders_an_object(&document), "nothing was drawn");
+    let key = document.leaf_key(0).expect("a leaf");
+    assert_eq!(
+        document.source_offset(key, 3),
+        Some(3),
+        "the text is unchanged"
+    );
+}
+
+/// The caret crosses the object as one source range, not as one character.
+#[test]
+fn a_caret_over_an_inline_formula_maps_to_the_whole_range() {
+    // `a ` then `$x^2$` (2..7) then ` b`.
+    let source = "a $x^2$ b";
+    let document =
+        TypesetDocument::parse_with(source, Some(&StubDecorator { draws: true })).expect("parses");
+    let key = document.leaf_key(0).expect("a leaf");
+
+    // The object occupies display bytes 2..5; its start is the formula's start and
+    // its end is the formula's end, so a caret inside it belongs to the formula.
+    assert_eq!(document.source_offset(key, 2), Some(2));
+    assert_eq!(document.source_offset_before(key, 5), Some(7));
+}
+
+/// How many table cells hold a drawn inline object.
+fn drawn_cells(document: &TypesetDocument) -> usize {
+    use gpui_kit::base::text::editor_host::BlockNode;
+    document
+        .blocks()
+        .iter()
+        .filter_map(|block| match block {
+            BlockNode::Table(table) => Some(
+                table
+                    .rows()
+                    .flatten()
+                    .filter(|cell| cell.children().iter().any(|run| run.as_image().is_some()))
+                    .count(),
+            ),
+            _ => None,
+        })
+        .sum()
+}
+
+/// The text of the table cell that mentions `needle`.
+fn cell_text(document: &TypesetDocument, needle: &str) -> Option<String> {
+    use gpui_kit::base::text::editor_host::BlockNode;
+    document.blocks().iter().find_map(|block| match block {
+        BlockNode::Table(table) => table.rows().flatten().find_map(|cell| {
+            let text: String = cell.children().iter().map(|run| run.text()).collect();
+            text.contains(needle).then_some(text)
+        }),
+        _ => None,
+    })
+}
+
+/// A formula written in a table cell is drawn like one in a paragraph.
+#[test]
+fn an_inline_formula_in_a_table_cell_becomes_an_object() {
+    let source = "| a | b |\n| --- | --- |\n| $x^2$ | c |\n";
+    let document =
+        TypesetDocument::parse_with(source, Some(&StubDecorator { draws: true })).expect("parses");
+
+    assert_eq!(drawn_cells(&document), 1, "the cell's formula was drawn");
+    assert_eq!(document.source(), source, "the source is untouched");
+}
+
+/// A decorator that cannot draw leaves the cell showing its source.
+#[test]
+fn an_undrawable_inline_formula_in_a_table_cell_keeps_its_source() {
+    let source = "| a | b |\n| --- | --- |\n| $x^2$ | c |\n";
+    let document =
+        TypesetDocument::parse_with(source, Some(&StubDecorator { draws: false })).expect("parses");
+
+    assert_eq!(drawn_cells(&document), 0, "nothing was drawn");
+    assert_eq!(
+        cell_text(&document, "$x^2$").as_deref(),
+        Some("$x^2$"),
+        "the cell still shows what was written"
+    );
+}
+
+/// A cell's formula is one source range to the caret, like a paragraph's.
+#[test]
+fn a_caret_over_a_table_cell_formula_maps_to_the_whole_range() {
+    let source = "| a | b |\n| --- | --- |\n| $x^2$ | c |\n";
+    let document =
+        TypesetDocument::parse_with(source, Some(&StubDecorator { draws: true })).expect("parses");
+    let start = source.find("$x^2$").expect("the formula is in the source");
+
+    // The cell renders under its own key, and that key starts where the formula
+    // does — cells carry their own source span, not the table's.
+    let key = document
+        .leaf_spans()
+        .iter()
+        .find(|leaf| leaf.contains(start))
+        .map(|leaf| leaf.key())
+        .expect("the cell holds the formula");
+    assert_eq!(document.source_offset(key, 0), Some(start));
+    // The object occupies three display bytes but covers the whole `$x^2$`, so a
+    // caret leaving it lands after the closing dollar, not mid-formula.
+    assert_eq!(document.source_offset_before(key, 3), Some(start + 5));
+}
+
+/// Frontmatter is metadata, not a rule and a paragraph.
+#[test]
+fn frontmatter_renders_as_one_yaml_block() {
+    let source = "---\ntitle: Notes\ncount: 3\n---\n\nBody\n";
+    let document = TypesetDocument::parse_for_editing(source, None).expect("parses");
+    match document.blocks().first().expect("a first block") {
+        BlockNode::CodeBlock(code) => {
+            assert_eq!(code.lang().as_deref(), Some("yaml"));
+            assert_eq!(code.code().as_ref(), "title: Notes\ncount: 3\n");
+        }
+        other => panic!("expected a code block, got {other:?}"),
+    }
+    // The block still owns the frontmatter's source range, so the caret resolves.
+    let key = document.leaf_key(0).expect("a leaf");
+    let span = document.span_of(key).expect("a span");
+    assert_eq!(span.start, 0);
+    assert_eq!(span.end, source.find("\n\nBody").expect("the body"));
+}
+
+/// Source mode keeps the delimiters and the YAML exactly as written.
+#[test]
+fn source_mode_shows_the_frontmatter_verbatim() {
+    let source = "---\ntitle: Notes\n---\n\nBody\n";
+    let document = TypesetDocument::plain_source(source);
+    assert_eq!(
+        document.blocks().len(),
+        source.lines().count() + 1,
+        "the trailing newline keeps a row for the caret"
+    );
+    assert!(matches!(
+        document.blocks().first(),
+        Some(BlockNode::Paragraph(_))
+    ));
+}
+
+/// Raw HTML has no renderer here, so it becomes a block of its own.
+///
+/// Before this it was whatever the Markdown parser made of it — tags inside a
+/// paragraph, or nothing at all — which is how hand-written HTML gets lost in a
+/// WYSIWYG editor.
+#[test]
+fn raw_html_renders_as_its_own_block() {
+    let source = "<div class=\"note\">\nhand written\n</div>\n\nBody\n";
+    let document = TypesetDocument::parse_for_editing(source, None).expect("parses");
+    match document.blocks().first().expect("a first block") {
+        BlockNode::CodeBlock(code) => {
+            assert_eq!(code.lang().as_deref(), Some("html"));
+            assert_eq!(
+                code.code().trim_end(),
+                "<div class=\"note\">\nhand written\n</div>",
+                "the tags are kept verbatim"
+            );
+        }
+        other => panic!("expected a code block, got {other:?}"),
+    }
+}
+
+/// Source mode shows raw HTML exactly as written.
+#[test]
+fn source_mode_keeps_raw_html_verbatim() {
+    let source = "<div>\nraw\n</div>\n";
+    let document = TypesetDocument::plain_source(source);
+    assert!(
+        document
+            .blocks()
+            .iter()
+            .all(|block| matches!(block, BlockNode::Paragraph(_))),
+        "source mode does not interpret the tags"
+    );
+}

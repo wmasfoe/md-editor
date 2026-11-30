@@ -17,7 +17,7 @@ impl Workspace {
         // A draft restore replaces the document's content, not its identity, so
         // it must be one undoable step. Restoring used to clear history, which
         // made the edits the user had just made unrecoverable (DRAFT-01).
-        let result = self.editor.update(cx, |editor, cx| {
+        let result = self.editor().update(cx, |editor, cx| {
             let result =
                 editor.replace_markdown_undoable(&draft.draft_content, draft.cursor_offset, cx);
             editor.focus(window, cx);
@@ -53,9 +53,9 @@ impl Workspace {
             return;
         }
         let is_dirty = self.dirty(cx);
-        let markdown = self.editor.read(cx).markdown();
-        let cursor_offset = Some(self.editor.read(cx).selected_range().start);
-        let file_path = self.document.path.as_deref();
+        let markdown = self.editor().read(cx).markdown();
+        let cursor_offset = Some(self.editor().read(cx).selected_range().start);
+        let file_path = self.document().path.as_deref();
         let _ = crate::session::HotExitSession::save(file_path, markdown, cursor_offset, is_dirty);
     }
 

@@ -75,11 +75,15 @@ pub struct TypesetView {
     /// Revision associated with the parsed tree. Preedit uses a temporary tree.
     document_revision: Option<u64>,
     image_paste_enabled: bool,
+    /// Whether HTML blocks are drawn as styled text instead of source.
+    html_preview: bool,
     /// Draws `mermaid` and `math` fences. Kept across re-parses because it owns
     /// a font database and a parsed math face.
     diagrams: crate::diagram::DiagramRenderer,
     /// Why the last command was rejected, when it was.
     last_error: Option<String>,
+    /// A table handle being dragged, when one is.
+    table_drag: Option<pointer::TableDrag>,
     /// Where a mouse drag started, while the button is held.
     drag_anchor: Option<usize>,
     drag_mode: DragMode,
@@ -109,7 +113,7 @@ impl TypesetView {
         // cannot structure the file.
         let diagrams = crate::diagram::DiagramRenderer::new(cx.asset_source().clone());
         let (document, parse_error) =
-            source_mode::parse_document(editor.source(), false, &diagrams);
+            source_mode::parse_document(editor.source(), false, false, &diagrams);
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let find = find::FindState::new(window, cx);
@@ -137,8 +141,10 @@ impl TypesetView {
             caret_leaf: None,
             document_revision,
             image_paste_enabled: false,
+            html_preview: false,
             diagrams,
             last_error: None,
+            table_drag: None,
             drag_anchor: None,
             drag_mode: DragMode::Char,
             drag_start_point: None,
@@ -250,6 +256,25 @@ impl TypesetView {
         result
     }
 
+    /// Whether HTML blocks are drawn as styled text.
+    pub fn html_preview(&self) -> bool {
+        self.html_preview
+    }
+
+    /// Shows HTML blocks as styled text, or as their source.
+    ///
+    /// Only the presentation changes: the document is re-parsed from the same
+    /// bytes, so nothing the user wrote is touched.
+    pub fn set_html_preview(&mut self, preview: bool, cx: &mut Context<Self>) {
+        if self.html_preview == preview {
+            return;
+        }
+        self.html_preview = preview;
+        self.document_revision = None;
+        self.reparse();
+        cx.notify();
+    }
+
     /// Sets whether the view rejects edits.
     pub fn set_readonly(&mut self, readonly: bool, cx: &mut Context<Self>) {
         if readonly && self.composing() {
@@ -283,8 +308,12 @@ impl TypesetView {
             return;
         }
         self.document_revision = Some(revision);
-        (self.document, self.parse_error) =
-            source_mode::parse_document(self.editor.source(), self.source_mode, &self.diagrams);
+        (self.document, self.parse_error) = source_mode::parse_document(
+            self.editor.source(),
+            self.source_mode,
+            self.html_preview,
+            &self.diagrams,
+        );
         // The projection already parsed the source, and it reports its tables'
         // cells. Re-parsing here would double the cost of every keystroke: on a
         // 1,000-block document that second parse alone was 13 ms of a 30 ms

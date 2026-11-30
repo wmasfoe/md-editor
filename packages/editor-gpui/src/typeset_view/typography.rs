@@ -64,6 +64,12 @@ impl TypesetTypography {
                 cx.open_url(url);
             }
         });
+        // Code blocks are coloured from a theme that follows the window
+        // appearance, so the highlighter is told which one to use rather than
+        // discovering it per block.
+        let dark = gpui_kit::component::theme::Theme::global(cx).is_dark();
+        context =
+            context.with_code_block_highlighter(move |block| crate::highlight::styles(block, dark));
         // Remote and inline sources keep the default resolution: only a local
         // reference is turned into a path.
         context.with_image_source(move |uri| {

@@ -29,6 +29,19 @@ pub struct PasteTarget {
 }
 
 impl TypesetView {
+    /// What an insert right now would be checked against.
+    ///
+    /// The host needs this when the content did not come from the clipboard — a
+    /// file dropped on the window, for instance — but still has to be inserted
+    /// against the document as it stands.
+    pub fn paste_target(&self) -> PasteTarget {
+        PasteTarget {
+            revision: self.revision(),
+            mode_generation: self.mode_generation(),
+            selection: self.editor.selection().range(),
+        }
+    }
+
     /// Inserts `text` only when the document and selection still match.
     ///
     /// An AI reply or an image write takes time; by the time it lands the user

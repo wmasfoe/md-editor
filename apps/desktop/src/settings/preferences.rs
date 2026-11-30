@@ -24,6 +24,9 @@ pub(crate) struct EditorPreferences {
     pub(crate) show_code_block_line_numbers: bool,
     pub(crate) show_inline_style_markers: bool,
     pub(crate) enable_markdown_lint: bool,
+    /// Write the document back after the typing stops. Off by default: a file
+    /// that rewrites itself is a surprise unless it was asked for.
+    pub(crate) auto_save: bool,
     /// Where pasted images are written.
     ///
     /// Relative to the document (`./assets`, `../assets`), absolute, or
@@ -47,6 +50,7 @@ impl Default for EditorPreferences {
             show_code_block_line_numbers: false,
             show_inline_style_markers: false,
             enable_markdown_lint: true,
+            auto_save: false,
             image_directory: DEFAULT_IMAGE_DIRECTORY.to_owned(),
         }
     }
@@ -101,6 +105,7 @@ impl Preferences {
                 enable_markdown_lint: editor["enableMarkdownLint"]
                     .as_bool()
                     .unwrap_or(defaults.enable_markdown_lint),
+                auto_save: editor["autoSave"].as_bool().unwrap_or(defaults.auto_save),
                 // An empty stored value means "never configured", so the default
                 // applies rather than an empty directory that resolves to nothing.
                 image_directory: editor["imageDirectory"]
@@ -184,6 +189,22 @@ mod tests {
 
     /// Saving writes the directory back under `editor`, so a value set at runtime
     /// survives a reload instead of being lost on the next save.
+    #[test]
+    fn a_zoom_step_round_trips_through_save() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let path = dir.path().join("settings.json");
+
+        let mut preferences = Preferences::default();
+        preferences.editor.wysiwyg_font_size = 22;
+        preferences.save(&path).expect("save");
+
+        let reloaded = Preferences::load(&path).expect("load");
+        assert_eq!(
+            reloaded.editor.wysiwyg_font_size, 22,
+            "the size a zoom shortcut wrote is the size the next launch reads"
+        );
+    }
+
     #[test]
     fn image_directory_round_trips_through_save() {
         let dir = tempfile::tempdir().expect("a temporary directory");

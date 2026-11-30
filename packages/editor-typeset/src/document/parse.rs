@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use gpui_kit::SharedString;
-use gpui_kit::base::text::editor_host::{BlockNode, Paragraph, parse_markdown};
+use gpui_kit::base::text::editor_host::{BlockNode, CodeBlock, Paragraph, Span, parse_markdown};
 use inkpoint_editor_core::{BlockKind, MarkdownDocument, SourceBlock};
 
 use super::{BlockDecorator, LeafSpan, TypesetDocument};
@@ -44,6 +44,29 @@ impl TypesetDocument {
         Self::parse_at(source, decorator, gpui_kit::SvgSize::ScaleFactor(1.0))
     }
 
+    /// Typesets Markdown for editing, drawing HTML blocks as styled text when
+    /// `html_preview` is set.
+    ///
+    /// The block's source is untouched either way; this only chooses how it is
+    /// shown, so switching the flag never rewrites a document.
+    pub fn parse_for_editing_with_preview(
+        source: impl Into<String>,
+        decorator: Option<&dyn BlockDecorator>,
+        html_preview: bool,
+    ) -> Result<Self, SharedString> {
+        let source = source.into();
+        if source.trim().is_empty() {
+            return Ok(Self::plain_source(source));
+        }
+        Self::parse_projection(
+            source,
+            decorator,
+            gpui_kit::SvgSize::ScaleFactor(1.0),
+            true,
+            html_preview,
+        )
+    }
+
     /// Typesets Markdown with caret positions for otherwise invisible empty lines.
     pub fn parse_for_editing(
         source: impl Into<String>,
@@ -53,7 +76,13 @@ impl TypesetDocument {
         if source.trim().is_empty() {
             return Ok(Self::plain_source(source));
         }
-        Self::parse_projection(source, decorator, gpui_kit::SvgSize::ScaleFactor(1.0), true)
+        Self::parse_projection(
+            source,
+            decorator,
+            gpui_kit::SvgSize::ScaleFactor(1.0),
+            true,
+            false,
+        )
     }
 
     /// Parses `source`, decorating at `scale`.
@@ -66,7 +95,7 @@ impl TypesetDocument {
         decorator: Option<&dyn BlockDecorator>,
         scale: gpui_kit::SvgSize,
     ) -> Result<Self, SharedString> {
-        Self::parse_projection(source.into(), decorator, scale, false)
+        Self::parse_projection(source.into(), decorator, scale, false, false)
     }
 
     pub(super) fn parse_projection(
@@ -74,6 +103,7 @@ impl TypesetDocument {
         decorator: Option<&dyn BlockDecorator>,
         scale: gpui_kit::SvgSize,
         editable: bool,
+        html_preview: bool,
     ) -> Result<Self, SharedString> {
         let parsed = parse_markdown(&source, Default::default())?;
         // Record each block's source range before any rendering replaces it. A
@@ -84,7 +114,17 @@ impl TypesetDocument {
             .iter()
             .map(|block| block.span().map(|span| span.start..span.end))
             .collect();
-        let parsed = match decorator {
+        // The core's blocks and inline marks are needed before the walk below, for
+        // inline formulas; one parse serves both.
+        let products = OnceCell::new();
+        let load_products = || {
+            products.get_or_init(|| {
+                MarkdownDocument::new(&source)
+                    .blocks_and_inline_marks()
+                    .unwrap_or_default()
+            })
+        };
+        let mut parsed = match decorator {
             Some(decorator) => {
                 let replaced = decorator.decorate(parsed, scale);
                 // The span carry-forward below is positional, so it is only sound
@@ -103,6 +143,78 @@ impl TypesetDocument {
             }
             None => parsed,
         };
+        if let Some(decorator) = decorator {
+            crate::projection::replace_inline_math(
+                &mut parsed,
+                load_products().1.as_slice(),
+                &source,
+                decorator,
+                scale,
+            );
+        }
+        // Frontmatter is metadata, not body text. Left to the Markdown parser it
+        // becomes a rule and a paragraph, so the `---` lines show up as page
+        // furniture. One YAML block is what it is, and the code renderer already
+        // knows how to draw and edit that.
+        let mut spans_before = spans_before;
+        if let Some(frontmatter) = frontmatter_block(load_products().0.as_slice()) {
+            let range = frontmatter.range.clone();
+            let yaml = frontmatter_yaml(&source[range.clone()]);
+            let overlapping = parsed
+                .iter()
+                .zip(spans_before.iter())
+                .filter(|(_, span)| {
+                    span.as_ref()
+                        .is_some_and(|span| span.start < range.end && span.end > range.start)
+                })
+                .count();
+            if overlapping > 0 {
+                let first = parsed
+                    .iter()
+                    .position(|block| {
+                        block
+                            .span()
+                            .is_some_and(|span| span.start < range.end && span.end > range.start)
+                    })
+                    .unwrap_or(0);
+                parsed.splice(
+                    first..first + overlapping,
+                    std::iter::once(BlockNode::CodeBlock(CodeBlock::new(
+                        yaml.into(),
+                        Some("yaml".into()),
+                        Some(Span {
+                            start: range.start,
+                            end: range.end,
+                        }),
+                    ))),
+                );
+                spans_before.splice(first..first + overlapping, std::iter::once(Some(range)));
+            }
+        }
+        // Raw HTML has no renderer in this app — there is no browser engine to
+        // show it — so the honest presentation is the source itself, as a block the
+        // user can read and edit rather than tags lost inside a paragraph.
+        let html_blocks: Vec<Range<usize>> = load_products()
+            .0
+            .iter()
+            .filter(|block| block.kind == BlockKind::Html)
+            .map(|block| block.range.clone())
+            .collect();
+        for range in html_blocks.into_iter().rev() {
+            let Some(html) = source.get(range.clone()) else {
+                continue;
+            };
+            if html_preview {
+                replace_range_with_paragraph(
+                    &mut parsed,
+                    &mut spans_before,
+                    range,
+                    crate::projection::html_runs(html),
+                );
+            } else {
+                replace_range_with_code_block(&mut parsed, &mut spans_before, range, html, "html");
+            }
+        }
         let (parsed, spans_before) = if editable {
             retain_empty_lines(parsed, spans_before, &source)
         } else {
@@ -114,17 +226,7 @@ impl TypesetDocument {
         let mut block_keys = Vec::with_capacity(parsed.len());
         let mut spans = Vec::with_capacity(parsed.len());
         let mut blocks = Vec::with_capacity(parsed.len());
-        let products = OnceCell::new();
-        // One AST serves both source products. Asking `blocks()` and
-        // `inline_marks()` separately parsed the document twice, and a document
-        // with a heading or a table already pays a parse for its render tree.
-        let load_products = || {
-            products.get_or_init(|| {
-                MarkdownDocument::new(&source)
-                    .blocks_and_inline_marks()
-                    .unwrap_or_default()
-            })
-        };
+        // One AST serves both source products; see the hoisted parse above.
         let parse_source_blocks = || load_products().0.as_slice();
         for (index, block) in parsed.into_iter().enumerate() {
             let first = next_key;
@@ -422,4 +524,110 @@ pub(super) fn gather_cells(blocks: &[SourceBlock], out: &mut Vec<Range<usize>>) 
         }
         gather_cells(&block.children, out);
     }
+}
+
+/// The document's leading frontmatter block, when it has one.
+fn frontmatter_block(blocks: &[SourceBlock]) -> Option<&SourceBlock> {
+    blocks
+        .first()
+        .filter(|block| block.kind == BlockKind::Frontmatter)
+}
+
+/// The YAML inside a frontmatter block, without its delimiter lines.
+fn frontmatter_yaml(text: &str) -> String {
+    fn is_fence(line: &str) -> bool {
+        let trimmed = line.trim();
+        trimmed == "---" || trimmed == "+++"
+    }
+
+    let mut lines: Vec<&str> = text.lines().collect();
+    if lines.first().copied().is_some_and(is_fence) {
+        lines.remove(0);
+    }
+    if lines.last().copied().is_some_and(is_fence) {
+        lines.pop();
+    }
+    let mut yaml = lines.join("\n");
+    if !yaml.is_empty() {
+        yaml.push('\n');
+    }
+    yaml
+}
+
+/// Replaces the parsed blocks covering `range` with one code block.
+///
+/// Used for content the Markdown parser does not model as body text: frontmatter
+/// and raw HTML. The replacement keeps the original source range, so the caret
+/// still resolves into it and the edit projection stays aligned with the source.
+fn replace_range_with_code_block(
+    parsed: &mut Vec<BlockNode>,
+    spans_before: &mut Vec<Option<Range<usize>>>,
+    range: Range<usize>,
+    code: &str,
+    lang: &str,
+) {
+    let first = parsed.iter().position(|block| {
+        block
+            .span()
+            .is_some_and(|span| span.start < range.end && span.end > range.start)
+    });
+    let Some(first) = first else {
+        return;
+    };
+    let overlapping = parsed[first..]
+        .iter()
+        .take_while(|block| {
+            block
+                .span()
+                .is_some_and(|span| span.start < range.end && span.end > range.start)
+        })
+        .count();
+    parsed.splice(
+        first..first + overlapping,
+        std::iter::once(BlockNode::CodeBlock(CodeBlock::new(
+            code.into(),
+            Some(lang.into()),
+            Some(Span {
+                start: range.start,
+                end: range.end,
+            }),
+        ))),
+    );
+    spans_before.splice(first..first + overlapping, std::iter::once(Some(range)));
+}
+
+/// Replaces the parsed blocks covering `range` with one paragraph of `runs`.
+///
+/// Used for the HTML preview: the block's source range is kept, so the caret still
+/// resolves into it and editing falls back to the same bytes.
+fn replace_range_with_paragraph(
+    parsed: &mut Vec<BlockNode>,
+    spans_before: &mut Vec<Option<Range<usize>>>,
+    range: Range<usize>,
+    runs: Vec<gpui_kit::base::text::editor_host::InlineNode>,
+) {
+    let Some(first) = parsed.iter().position(|block| {
+        block
+            .span()
+            .is_some_and(|span| span.start < range.end && span.end > range.start)
+    }) else {
+        return;
+    };
+    let overlapping = parsed[first..]
+        .iter()
+        .take_while(|block| {
+            block
+                .span()
+                .is_some_and(|span| span.start < range.end && span.end > range.start)
+        })
+        .count();
+    let mut paragraph = Paragraph::default();
+    for run in runs {
+        paragraph.push(run);
+    }
+    parsed.splice(
+        first..first + overlapping,
+        std::iter::once(BlockNode::Paragraph(paragraph)),
+    );
+    spans_before.splice(first..first + overlapping, std::iter::once(Some(range)));
 }

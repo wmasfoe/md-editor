@@ -85,7 +85,11 @@ pub(crate) fn open(cx: &mut App) {
     });
 }
 
-fn save(draft: Preferences, cx: &mut App) -> Result<(), String> {
+/// Writes `draft` and re-applies whatever it changes.
+///
+/// Shared with the zoom shortcuts so both reach the same file and the same
+/// observers.
+pub(crate) fn save(draft: Preferences, cx: &mut App) -> Result<(), String> {
     let settings = cx.global::<Settings>();
     let preferences = settings.preferences.clone();
     if preferences.read(cx) == &draft {

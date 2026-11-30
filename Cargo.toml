@@ -24,4 +24,12 @@ inkpoint-editor-typeset = { path = "packages/editor-typeset" }
 # so the three-line fix lives in a vendored copy. Re-check it when the gpui version
 # changes: the whole difference from upstream is that `deminiaturize` call.
 [patch.crates-io]
+# Inline objects — a formula drawn as a picture — need to say which source range
+# they replace, otherwise a caret inside one maps to the end of its leaf
+# (`InlineNode::with_source_replacement`); a decorator has to rewrite the runs of
+# a paragraph that already exists (`Paragraph::set_children`); and a formula in a
+# table cell has to be reachable after parsing (`Table::rows_mut`). Those three are
+# the whole of the difference from upstream: re-check them when gpui-base changes,
+# and drop this when they land upstream.
+gpui-base = { path = "vendor/gpui-base" }
 gpui-pre-macos = { path = "vendor/gpui-pre-macos" }

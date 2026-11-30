@@ -11,6 +11,35 @@ use super::TypesetView;
 use super::links::{LinkAction, LinkActivated};
 use super::table_handles;
 
+/// What a finished table gesture should do.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum TableGesture {
+    /// A press that did not travel: insert, as a click always did.
+    Insert,
+    /// A press that travelled: move the row or column.
+    Move,
+}
+
+/// Whether a finished gesture was a click or a drag.
+pub(super) fn gesture_outcome(drag: &TableDrag) -> TableGesture {
+    if drag.moved {
+        TableGesture::Move
+    } else {
+        TableGesture::Insert
+    }
+}
+
+/// A table handle being dragged.
+///
+/// A click on a handle inserts; a drag moves the row or column the handle belongs
+/// to. Both start the same way, which is why the gesture is recorded here and only
+/// decided when the button comes back up.
+pub(super) struct TableDrag {
+    target: inkpoint_editor_typeset::HandleTarget,
+    origin: Point<Pixels>,
+    moved: bool,
+}
+
 /// What a drag selects: characters, or a whole word or line it started in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum DragMode {
@@ -20,6 +49,9 @@ pub(super) enum DragMode {
 }
 impl TypesetView {
     pub(super) fn reset_drag(&mut self) {
+        // The table gesture is a drag too: a release outside the window, or any
+        // other end of a press, must not leave it armed for the next click.
+        self.table_drag = None;
         self.drag_anchor = None;
         self.drag_start_point = None;
         self.drag_mode = DragMode::Char;
@@ -56,6 +88,8 @@ impl TypesetView {
     /// standing: the handles stayed lit beside a table the user is no longer
     /// pointing at.
     pub(super) fn clear_pointer(&mut self, cx: &mut Context<Self>) {
+        // The pointer is no longer over a handle, so there is nothing to drop onto.
+        self.table_drag = None;
         if self.table_handles.pointer().is_none() {
             return;
         }
@@ -111,10 +145,19 @@ impl TypesetView {
         if event.click_count == 1
             && let Some(handle) = self.table_handles.hit_at(event.position)
         {
-            self.click_table_handle(handle.target, cx);
+            // A handle can be clicked or dragged; which one it was is only known
+            // when the button comes back up.
+            self.table_drag = Some(TableDrag {
+                target: handle.target,
+                origin: event.position,
+                moved: false,
+            });
             return;
         }
         self.goal_x = None;
+        // A press that did not land on a handle ends any gesture a previous press
+        // left behind.
+        self.table_drag = None;
         if let Some((_, caret)) = self.geometry.caret_and_key_for_point(event.position) {
             self.visual_affinity = caret.affinity;
         }
@@ -254,7 +297,7 @@ impl TypesetView {
             }
             inkpoint_editor_core::links::LinkTarget::MissingAnchor(fragment) => {
                 // Report without moving the caret or touching the document.
-                self.last_error = Some(format!("没有找到标题 #{fragment}"));
+                self.last_error = Some(format!("No heading matches #{fragment}"));
                 cx.notify();
             }
         }
@@ -446,5 +489,119 @@ impl TypesetView {
                 line,
             ));
         cx.notify();
+    }
+}
+
+impl TypesetView {
+    /// Finishes a table handle gesture: a click inserts, a drag moves.
+    pub(super) fn finish_table_drag(&mut self, point: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(drag) = self.table_drag.take() else {
+            return;
+        };
+        if gesture_outcome(&drag) == TableGesture::Insert {
+            self.click_table_handle(drag.target, cx);
+            return;
+        }
+        let source = self.editor.source().to_owned();
+        let Some(handles) = self.table_handles.visible() else {
+            return;
+        };
+        let edit = match drag.target {
+            inkpoint_editor_typeset::HandleTarget::RowAbove(cell) => {
+                let Some(target) = super::table_handles::drop_row(handles, point.y) else {
+                    return;
+                };
+                if target == cell.row {
+                    return;
+                }
+                inkpoint_editor_core::table_edit::move_row_to(&source, cell.offset, target)
+            }
+            inkpoint_editor_typeset::HandleTarget::ColumnLeft(cell) => {
+                let Some(target) = super::table_handles::drop_column(handles, point.x) else {
+                    return;
+                };
+                if target == cell.column {
+                    return;
+                }
+                inkpoint_editor_core::table_edit::move_column_to(&source, cell.offset, target)
+            }
+        };
+        match edit {
+            Some(edit) => {
+                let result = self.editor.apply_edit(edit);
+                self.apply(result, cx);
+            }
+            None => {
+                self.last_error = Some("That move is not representable here.".to_owned());
+                cx.notify();
+            }
+        }
+    }
+
+    /// Records how far a table handle has been dragged.
+    pub(super) fn track_table_drag(&mut self, point: Point<Pixels>) {
+        let Some(drag) = self.table_drag.as_mut() else {
+            return;
+        };
+        if is_drag(drag.origin, point) {
+            drag.moved = true;
+        }
+    }
+}
+
+/// Whether the pointer travelled far enough to be a drag rather than a click.
+///
+/// A few pixels of shake come with every press; treating that as a drag would turn
+/// an intended insert into an unintended move.
+pub(super) fn is_drag(origin: Point<Pixels>, point: Point<Pixels>) -> bool {
+    const THRESHOLD: f32 = 4.0;
+    f32::from(point.x - origin.x).abs() > THRESHOLD
+        || f32::from(point.y - origin.y).abs() > THRESHOLD
+}
+
+#[cfg(test)]
+mod gesture_tests {
+    use super::{TableDrag, TableGesture, gesture_outcome, is_drag};
+    use gpui_kit::{Point, px};
+
+    fn point(x: f32, y: f32) -> Point<gpui_kit::Pixels> {
+        Point { x: px(x), y: px(y) }
+    }
+
+    #[test]
+    fn a_shaky_click_is_not_a_drag() {
+        assert!(!is_drag(point(10., 10.), point(12., 11.)));
+    }
+
+    fn drag(moved: bool) -> TableDrag {
+        TableDrag {
+            target: inkpoint_editor_typeset::HandleTarget::RowAbove(
+                inkpoint_editor_core::table_edit::TableCell {
+                    row: 2,
+                    column: 0,
+                    rows: 4,
+                    columns: 2,
+                    offset: 10,
+                },
+            ),
+            origin: point(0., 0.),
+            moved,
+        }
+    }
+
+    #[test]
+    fn an_untravelled_press_still_inserts() {
+        assert_eq!(gesture_outcome(&drag(false)), TableGesture::Insert);
+    }
+
+    #[test]
+    fn a_travelled_press_moves() {
+        assert_eq!(gesture_outcome(&drag(true)), TableGesture::Move);
+    }
+
+    #[test]
+    fn a_move_past_the_threshold_is_a_drag() {
+        assert!(is_drag(point(10., 10.), point(10., 30.)));
+        assert!(is_drag(point(10., 10.), point(40., 10.)));
     }
 }

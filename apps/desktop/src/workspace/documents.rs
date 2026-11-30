@@ -30,17 +30,24 @@ impl Workspace {
             .as_ref()
             .and_then(|path| path.parent())
             .map(|parent| parent.to_path_buf());
-        self.editor.update(cx, |editor, cx| {
+        let editor = super::build_editor(&document.markdown, window, cx);
+        super::apply_typography(&editor, cx);
+        editor.update(cx, |editor, cx| {
             editor.set_document_directory(document_directory, cx);
-            editor.replace_markdown(&document.markdown, cx);
             editor.focus(window, cx);
         });
-        self.document = Arc::new(document);
+        let wiring = super::follow_editor(&editor, window, cx);
+        self.tabs
+            .push(super::tabs::Tab::new(Arc::new(document), editor));
+        self._editor_wiring = wiring;
+        if let Some(path) = self.document().path.clone() {
+            self.remember_document(path);
+        }
         self.suggestion = None;
         self.draft_preview_open = false;
         self.pending_draft = crate::session::check_pending_draft(
-            self.document.path.as_deref(),
-            &self.document.markdown,
+            self.document().path.as_deref(),
+            &self.document().markdown,
         );
         // Copy the draft into its own file. Autosave rewrites the hot-exit
         // session on every edit, so a draft left only there would be destroyed by
@@ -53,13 +60,24 @@ impl Workspace {
         self.update_title(window, cx);
         // A file the parser cannot structure still opens, so the user keeps
         // their buffer, but saying so beats an unexplained empty page.
-        let parse_error = self.editor.read(cx).parse_error().map(ToString::to_string);
+        let parse_error = self
+            .editor()
+            .read(cx)
+            .parse_error()
+            .map(ToString::to_string);
         match parse_error {
             Some(error) => self.message(
                 format!("Opened, but the Markdown did not parse: {error}"),
                 cx,
             ),
             None => self.message("Ready", cx),
+        }
+        // A cross-file search hit asked for a line. It is applied here rather than
+        // at the click because the file is read off the main thread: seeking then
+        // would have moved the caret in the document that was still open.
+        if let Some(line) = self.pending_seek.take() {
+            self.editor()
+                .update(cx, |editor, cx| editor.seek_line(line, cx));
         }
     }
 
@@ -70,12 +88,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if !is_markdown(&path) {
-            self.editor
+            self.editor()
                 .update(cx, |editor, cx| editor.set_readonly(false, cx));
             self.message("Choose a Markdown or MDX file.", cx);
             return;
         }
-        self.editor
+        self.editor()
             .update(cx, |editor, cx| editor.set_readonly(true, cx));
         self.file_busy = true;
         self.message("Opening document…", cx);
@@ -86,7 +104,7 @@ impl Workspace {
             let result = job.await;
             let _ = workspace.update_in(cx, |this, window, cx| {
                 this.file_busy = false;
-                this.editor
+                this.editor()
                     .update(cx, |editor, cx| editor.set_readonly(false, cx));
                 match result {
                     Ok(document) => this.install_document(document, window, cx),
@@ -119,11 +137,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !save_as && let Some(path) = &self.document.path {
+        if !save_as && let Some(path) = &self.document().path {
             self.write_document(path.clone(), next, window, cx);
             return;
         }
-        let current = self.document.path.as_deref();
+        let current = self.document().path.as_deref();
         let directory = current
             .and_then(std::path::Path::parent)
             .map(ToOwned::to_owned)
@@ -162,8 +180,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let markdown = self.editor.read(cx).markdown().to_string();
-        let document = self.document.clone();
+        let markdown = self.editor().read(cx).markdown().to_string();
+        let document = self.document().clone();
+        // Which tab this write belongs to, decided before it starts. The path
+        // cannot stand in for it: Save As and a first save write a path the tab has
+        // never had, and matching on it afterwards would drop the result. Nor can
+        // "the active tab": the user may switch while the write runs.
+        let tab = self.tabs.active().id;
         self.file_busy = true;
         self.message("Saving document…", cx);
         let job = cx
@@ -175,8 +198,16 @@ impl Workspace {
                 this.file_busy = false;
                 match result {
                     Ok(saved) => {
-                        this.document = Arc::new(saved);
+                        let installed = this
+                            .tabs
+                            .update_by_id(tab, |tab| tab.document = Arc::new(saved));
                         this.update_title(window, cx);
+                        if !installed {
+                            // Closed while the write ran: the file is on disk, but
+                            // there is no tab left to update and nothing to act on.
+                            this.message("Saved", cx);
+                            return;
+                        }
                         if !this.dirty(cx) {
                             // The document matches disk, so there is nothing to
                             // hot-exit. The pending draft is a separate owner and
@@ -186,6 +217,13 @@ impl Workspace {
                         }
                         if let Some(next) = next {
                             this.with_committed_editor(window, cx, move |this, window, cx| {
+                                if this.tabs.active().id != tab {
+                                    // The follow-up belongs to the document that was
+                                    // saved. Acting now would close or edit whichever
+                                    // tab the user moved to.
+                                    this.message("Saved", cx);
+                                    return;
+                                }
                                 if this.dirty(cx) {
                                     this.message(
                                         "Saved a snapshot. Newer edits are still unsaved.",

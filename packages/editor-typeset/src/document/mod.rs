@@ -62,6 +62,20 @@ pub trait BlockDecorator {
     /// implementation must replace one block with one block. A decorator that
     /// changes the block count is ignored by the caller rather than trusted.
     fn decorate(&self, blocks: Vec<BlockNode>, scale: gpui_kit::SvgSize) -> Vec<BlockNode>;
+
+    /// Draws an inline formula as an object, or `None` to leave its source.
+    ///
+    /// `source` is the formula without its delimiters. `None` is the honest
+    /// answer both for a decorator that cannot draw formulas and for one that
+    /// tried and failed: the source stays visible either way, which is the same
+    /// degradation a fenced formula gets.
+    fn inline_image(
+        &self,
+        _source: &str,
+        _scale: gpui_kit::SvgSize,
+    ) -> Option<gpui_kit::base::text::editor_host::ImageNode> {
+        None
+    }
 }
 
 /// A parsed document ready to be rendered and edited.

@@ -218,6 +218,30 @@ impl SettingsView {
                     .child(Input::new(&self.code_font).w_full()),
             )
             .child(section_title("Display", palette))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(field_title(
+                        "Auto save",
+                        "Write the document two seconds after typing stops",
+                        palette,
+                    ))
+                    .child(
+                        Button::new("auto-save")
+                            .label(if self.draft.editor.auto_save {
+                                "On"
+                            } else {
+                                "Off"
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.draft.editor.auto_save = !this.draft.editor.auto_save;
+                                cx.notify();
+                            })),
+                    ),
+            )
             .child(field_title(
                 "Code block line numbers",
                 "Unavailable in this editor",

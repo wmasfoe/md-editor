@@ -6,7 +6,7 @@ use std::{
 
 pub(crate) const EXTENSIONS: &[&str] = &["md", "markdown", "mdx", "mdown", "mkd", "mkdn"];
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Document {
     pub(crate) path: Option<PathBuf>,
     pub(crate) markdown: String,
@@ -16,6 +16,25 @@ pub(crate) struct Document {
 }
 
 impl Document {
+    /// The name to show for this document: its file name, or `Untitled`.
+    pub(crate) fn display_name(&self) -> String {
+        self.path
+            .as_ref()
+            .and_then(|path| path.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Untitled".to_owned())
+    }
+
+    /// The same document under a new path.
+    ///
+    /// Used when a file is renamed underneath an open tab: without it the tab
+    /// keeps writing to the old name and recreates the file the user renamed.
+    pub(crate) fn retargeted(&self, path: PathBuf) -> Self {
+        let mut next = self.clone();
+        next.path = Some(path);
+        next
+    }
+
     pub(crate) fn open(path: PathBuf) -> io::Result<Self> {
         let path = path.canonicalize()?;
         let source = fs::read(&path)?;

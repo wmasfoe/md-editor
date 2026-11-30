@@ -34,6 +34,49 @@ fn open<'a>(
     (view, vcx)
 }
 
+/// A highlighted code block keeps every byte of its source.
+///
+/// Highlighting decorates the fence with ranges and colours; it never rewrites
+/// the text. This guards that seam end to end: the view opens the document,
+/// paints it with the highlighter installed, then types inside the fence, and
+/// the Markdown must still be what the user wrote plus the keystroke.
+#[gpui_kit::test]
+fn a_highlighted_code_block_keeps_its_source(cx: &mut TestAppContext) {
+    let source = "```rust\nfn main() {\n    println!(\"中文\");\n}\n```\n\nAfter.\n";
+    let (view, vcx) = open(cx, source);
+    assert_eq!(
+        markdown(&view, vcx),
+        source,
+        "the fence round-trips unchanged"
+    );
+
+    let caret = view.read_with(&*vcx, |view, _| {
+        view.markdown().find("main").expect("the function name") + "main".len()
+    });
+    vcx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.focus(window, cx);
+            view.set_caret(caret, cx);
+        });
+    });
+    vcx.simulate_input("_x");
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let edited = markdown(&view, vcx);
+    assert!(
+        edited.contains("fn main_x()"),
+        "the keystroke landed inside the fence and everything else survived: {edited:?}"
+    );
+    assert!(
+        edited.contains("println!(\"中文\")"),
+        "highlighting left the CJK literal intact: {edited:?}"
+    );
+    assert!(
+        edited.ends_with("```\n\nAfter.\n"),
+        "the fence still closes: {edited:?}"
+    );
+}
+
 /// The test the whole wiring exists for: a keystroke reaches the view and
 /// changes the document.
 ///
@@ -894,4 +937,74 @@ mod expected_destination_tests {
             );
         }
     }
+}
+
+/// Editing the frontmatter writes back to the source, fences included.
+///
+/// The frontmatter is projected as one YAML block, so it is edited the way any
+/// code block is edited: in place. That is what makes the panel unnecessary —
+/// what the user types lands in the `---` section itself, and the delimiters and
+/// the body around it stay exactly as they were.
+#[gpui_kit::test]
+fn editing_the_frontmatter_keeps_its_fences(cx: &mut TestAppContext) {
+    let source = "---\ntitle: Notes\n---\n\nBody\n";
+    let (view, vcx) = open(cx, source);
+    assert_eq!(
+        markdown(&view, vcx),
+        source,
+        "the frontmatter opens unchanged"
+    );
+
+    let caret = view.read_with(&*vcx, |view, _| {
+        view.markdown().find("Notes").expect("the title") + "Notes".len()
+    });
+    vcx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.focus(window, cx);
+            view.set_caret(caret, cx);
+        });
+    });
+    vcx.simulate_input("!");
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let edited = markdown(&view, vcx);
+    assert!(
+        edited.contains("title: Notes!"),
+        "the keystroke landed in the YAML: {edited:?}"
+    );
+    assert!(
+        edited.starts_with("---\n"),
+        "the opening fence survives: {edited:?}"
+    );
+    assert!(
+        edited.ends_with("---\n\nBody\n"),
+        "the closing fence and the body survive: {edited:?}"
+    );
+}
+
+/// The HTML preview changes what is drawn, never what is stored.
+#[gpui_kit::test]
+fn toggling_the_html_preview_keeps_the_source(cx: &mut TestAppContext) {
+    let source = "<div>\n<b>bold</b>\n</div>\n\nAfter.\n";
+    let (view, vcx) = open(cx, source);
+    assert_eq!(markdown(&view, vcx), source, "the document opens unchanged");
+
+    view.read_with(&*vcx, |view, _| {
+        assert!(!view.html_preview(), "the preview is off by default");
+    });
+    vcx.update(|_, cx| {
+        view.update(cx, |view, cx| view.set_html_preview(true, cx));
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(
+        markdown(&view, vcx),
+        source,
+        "showing the block as text does not rewrite it"
+    );
+
+    vcx.update(|_, cx| {
+        view.update(cx, |view, cx| view.set_html_preview(false, cx));
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(markdown(&view, vcx), source, "nor does switching back");
 }

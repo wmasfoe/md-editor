@@ -25,7 +25,8 @@ impl Workspace {
             let hours = (secs / 3600) % 24;
             format!("{hours:02}:{mins:02}")
         };
-        let message = format!("检测到该文档存在上次未保存的本地草稿（记录于 {time_str}）。");
+        let message =
+            format!("An unsaved local draft of this document was found (saved {time_str}).");
         let is_dark = gpui_kit::component::theme::Theme::global(cx).is_dark();
         let (banner_bg, banner_border) = if is_dark {
             (rgb(0x2d1f04), rgb(0x523405))
@@ -67,7 +68,7 @@ impl Workspace {
                             Button::new("preview-draft")
                                 .ghost()
                                 .small()
-                                .label("查看草稿预览")
+                                .label("Preview draft")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.draft_preview_open = true;
                                     cx.notify();
@@ -77,7 +78,7 @@ impl Workspace {
                             Button::new("discard-draft")
                                 .ghost()
                                 .small()
-                                .label("放弃草稿")
+                                .label("Discard draft")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.discard_pending_draft(cx);
                                 })),
@@ -86,7 +87,7 @@ impl Workspace {
                             Button::new("restore-draft")
                                 .primary()
                                 .small()
-                                .label("恢复草稿")
+                                .label("Restore draft")
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.restore_pending_draft(window, cx);
                                 })),
@@ -143,7 +144,7 @@ impl Workspace {
                                         .text_sm()
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(palette.text)
-                                        .child("未保存草稿预览"),
+                                        .child("Unsaved draft preview"),
                                 )
                                 .child(
                                     Button::new("close-draft-preview-x")
@@ -184,7 +185,7 @@ impl Workspace {
                                     Button::new("close-draft-preview")
                                         .ghost()
                                         .small()
-                                        .label("关闭")
+                                        .label("Close")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.draft_preview_open = false;
                                             cx.notify();
@@ -194,7 +195,7 @@ impl Workspace {
                                     Button::new("restore-draft-modal")
                                         .primary()
                                         .small()
-                                        .label("恢复此草稿")
+                                        .label("Restore this draft")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.restore_pending_draft(window, cx);
                                         })),

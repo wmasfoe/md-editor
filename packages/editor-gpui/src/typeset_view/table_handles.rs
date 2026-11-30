@@ -404,3 +404,113 @@ mod tests {
         assert_eq!(state.hit_at(Point::default()), None);
     }
 }
+
+/// The row a row-handle drag should land on.
+pub(crate) fn drop_row(
+    handles: &inkpoint_editor_typeset::TableHandles,
+    y: gpui_kit::Pixels,
+) -> Option<usize> {
+    nearest(
+        handles
+            .all()
+            .iter()
+            .filter_map(|handle| match handle.target {
+                inkpoint_editor_typeset::HandleTarget::RowAbove(cell) => {
+                    Some((handle.bounds, cell.row))
+                }
+                _ => None,
+            }),
+        y,
+        |bounds| (bounds.origin.y, bounds.origin.y + bounds.size.height),
+    )
+}
+
+/// The column a column-handle drag should land on.
+pub(crate) fn drop_column(
+    handles: &inkpoint_editor_typeset::TableHandles,
+    x: gpui_kit::Pixels,
+) -> Option<usize> {
+    nearest(
+        handles
+            .all()
+            .iter()
+            .filter_map(|handle| match handle.target {
+                inkpoint_editor_typeset::HandleTarget::ColumnLeft(cell) => {
+                    Some((handle.bounds, cell.column))
+                }
+                _ => None,
+            }),
+        x,
+        |bounds| (bounds.origin.x, bounds.origin.x + bounds.size.width),
+    )
+}
+
+/// The index whose span contains `value`, or the nearest one.
+fn nearest(
+    candidates: impl Iterator<Item = (gpui_kit::Bounds<gpui_kit::Pixels>, usize)>,
+    value: gpui_kit::Pixels,
+    span: impl Fn(&gpui_kit::Bounds<gpui_kit::Pixels>) -> (gpui_kit::Pixels, gpui_kit::Pixels),
+) -> Option<usize> {
+    let mut best: Option<(f32, usize)> = None;
+    for (bounds, index) in candidates {
+        let (start, end) = span(&bounds);
+        let distance = if value < start {
+            f32::from(start - value)
+        } else if value > end {
+            f32::from(value - end)
+        } else {
+            0.0
+        };
+        if best.is_none_or(|(closest, _)| distance < closest) {
+            best = Some((distance, index));
+        }
+    }
+    best.map(|(_, index)| index)
+}
+
+#[cfg(test)]
+mod drop_tests {
+    use super::nearest;
+    use gpui_kit::{Bounds, Point, px, size};
+
+    fn bounds(x: f32, y: f32, w: f32, h: f32) -> Bounds<gpui_kit::Pixels> {
+        Bounds {
+            origin: Point { x: px(x), y: px(y) },
+            size: size(px(w), px(h)),
+        }
+    }
+
+    #[test]
+    fn a_pointer_inside_a_span_lands_on_that_span() {
+        let spans = vec![
+            (bounds(0., 0., 10., 10.), 2),
+            (bounds(0., 10., 10., 10.), 3),
+        ];
+        let landed = nearest(spans.into_iter(), px(15.), |bounds| {
+            (bounds.origin.y, bounds.origin.y + bounds.size.height)
+        });
+        assert_eq!(landed, Some(3));
+    }
+
+    #[test]
+    fn a_pointer_past_the_end_lands_on_the_nearest_span() {
+        let spans = vec![
+            (bounds(0., 0., 10., 10.), 2),
+            (bounds(0., 10., 10., 10.), 3),
+        ];
+        let landed = nearest(spans.into_iter(), px(400.), |bounds| {
+            (bounds.origin.y, bounds.origin.y + bounds.size.height)
+        });
+        assert_eq!(landed, Some(3));
+    }
+
+    #[test]
+    fn no_handles_means_nowhere_to_land() {
+        let landed = nearest(
+            std::iter::empty(),
+            px(1.),
+            |bounds: &Bounds<gpui_kit::Pixels>| (bounds.origin.y, bounds.origin.y),
+        );
+        assert!(landed.is_none());
+    }
+}

@@ -10,8 +10,10 @@ use gpui_kit::{
 
 use crate::appearance::Palette;
 use crate::workspace::{
-    CloseDocument, ContinueWithLocalAi, FileAction, NewDocument, OpenDocument, OpenFolder, SaveAs,
-    SaveDocument, Workspace,
+    CloseDocument, CloseTab, ContinueWithLocalAi, EditFrontmatter, FileAction, FindInFiles,
+    MoveToTrash, NewDocument, NewDocumentHere, NewFolderHere, NextTab, OpenDocument, OpenFolder,
+    OpenMostRecent, PreviousTab, RefreshFolder, RenameEntry, RevealInFinder, SaveAs, SaveDocument,
+    ToggleHtmlPreview, Workspace, ZoomIn, ZoomOut, ZoomReset,
 };
 
 use super::host_command::host_command;
@@ -27,13 +29,17 @@ impl Render for Workspace {
         let sidebar = sidebar_width.map(|width| self.sidebar(width, palette, cx));
         let banner = self.draft_recovery_banner(palette, cx);
         let preview_modal = self.draft_preview_modal(palette, cx);
+        let name_overlay = super::name_prompt::overlay(self, palette, cx);
+        let tab_strip = super::tab_strip::tab_strip(self, palette, cx);
+        let search_overlay = super::search_results::overlay(self, palette, cx);
+        let frontmatter_overlay = super::frontmatter_panel::overlay(self, palette, cx);
         let content = if self.has_active_document {
             div()
                 .flex()
                 .flex_col()
                 .size_full()
                 .children(banner)
-                .child(self.editor.clone().into_any_element())
+                .child(self.editor().clone().into_any_element())
                 .into_any_element()
         } else {
             // The native child view is only mounted once a document is ready to edit.
@@ -98,23 +104,94 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ContinueWithLocalAi, window, cx| {
                 this.request_completion(window, cx)
             }))
+            .on_action(cx.listener(|this, _: &NewDocumentHere, window, cx| {
+                if let Some(directory) = this.target_directory(cx) {
+                    this.begin_name_prompt(
+                        crate::workspace::NamePromptKind::NewDocument { directory },
+                        window,
+                        cx,
+                    );
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NewFolderHere, window, cx| {
+                if let Some(directory) = this.target_directory(cx) {
+                    this.begin_name_prompt(
+                        crate::workspace::NamePromptKind::NewDirectory { directory },
+                        window,
+                        cx,
+                    );
+                }
+            }))
+            .on_action(cx.listener(|this, _: &RenameEntry, window, cx| {
+                if let Some(path) = this.selected_folder_path(cx) {
+                    this.begin_name_prompt(
+                        crate::workspace::NamePromptKind::Rename { path },
+                        window,
+                        cx,
+                    );
+                }
+            }))
+            .on_action(cx.listener(|this, _: &EditFrontmatter, window, cx| {
+                this.edit_frontmatter(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &OpenMostRecent, window, cx| {
+                match this.recent_documents().first().cloned() {
+                    Some(path) => this.open_path(path, window, cx),
+                    None => this.message("No documents have been opened yet.", cx),
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleHtmlPreview, _, cx| {
+                this.editor().update(cx, |editor, cx| {
+                    let next = !editor.html_preview();
+                    editor.set_html_preview(next, cx);
+                });
+            }))
+            .on_action(
+                cx.listener(|this, _: &FindInFiles, window, cx| this.find_in_files(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom(Some(true), cx)))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom(Some(false), cx)))
+            .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.zoom(None, cx)))
+            .on_action(
+                cx.listener(|this, _: &CloseTab, window, cx| this.close_active_tab(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &NextTab, window, cx| this.cycle_tab(true, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &PreviousTab, window, cx| this.cycle_tab(false, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &RefreshFolder, window, cx| this.refresh_folder(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &RevealInFinder, _, cx| {
+                if let Some(path) = this.selected_folder_path(cx) {
+                    this.reveal_entry(&path, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &MoveToTrash, window, cx| {
+                if let Some(path) = this.selected_folder_path(cx) {
+                    this.request_delete(path, window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, command: &HostCommand, window, cx| {
                 if *command == HostCommand::ToggleOutline {
                     this.show_outline(cx);
                 } else if this.has_active_document
                     && let Some(mapped) = host_command(*command)
                 {
-                    this.editor
+                    this.editor()
                         .update(cx, |editor, cx| editor.execute_command(mapped, window, cx));
                     // A rejected command used to fail silently: the menu click did
                     // nothing and the user had no way to know why.
-                    let error = this.editor.read(cx).last_error().map(ToString::to_string);
+                    let error = this.editor().read(cx).last_error().map(ToString::to_string);
                     if let Some(error) = error {
                         this.message(error, cx);
                     }
                 }
             }))
             .child(title_bar)
+            .children(tab_strip)
             .child(
                 div()
                     .flex()
@@ -125,6 +202,16 @@ impl Render for Workspace {
             )
             .children(suggestion)
             .children(preview_modal)
+            .children(name_overlay)
+            .children(search_overlay)
+            .children(frontmatter_overlay)
+            // External files arrive as a gpui drag of `ExternalPaths`; the root
+            // element is the whole window, so a drop anywhere lands here.
+            .on_drop(
+                cx.listener(|this, paths: &gpui_kit::ExternalPaths, window, cx| {
+                    this.handle_external_drop(paths, window, cx);
+                }),
+            )
             .when(
                 !matches!(self.status.as_ref(), "Ready" | "Saved" | "Opened folder"),
                 |this| {

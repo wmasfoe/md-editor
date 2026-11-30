@@ -6,13 +6,19 @@
 //! `host_command`.
 
 mod drafts;
+mod frontmatter_panel;
 mod host_command;
+mod name_prompt;
 mod render;
+mod search_results;
 mod sidebar;
+mod tab_strip;
 mod title_bar;
 
 use std::sync::{Arc, LazyLock};
 
+pub(super) use self::frontmatter_panel::FrontmatterPanel;
+pub(super) use self::name_prompt::{NamePrompt, NamePromptKind};
 use gpui_kit::*;
 
 const TITLE_BAR_HEIGHT: Pixels = px(36.);

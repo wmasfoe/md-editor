@@ -13,6 +13,7 @@ use gpui_kit::{
 };
 
 use crate::appearance::Palette;
+use crate::folder::EntryKind;
 use crate::workspace::{FileAction, SidebarTab, Workspace};
 
 use super::title_bar::{icon_button, open_folder_button};
@@ -133,7 +134,7 @@ impl Workspace {
 
     pub(super) fn folder_tree(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let owner = cx.weak_entity();
-        let active_path = self.document.path.clone();
+        let active_path = self.document().path.clone();
         tree(&self.folder, move |index, entry, _, _, _| {
             let item = entry.item();
             let is_folder = entry.is_folder() || entry.is_root();
@@ -197,10 +198,20 @@ impl Workspace {
             row.on_click(move |_, window, cx| {
                 if let Some(workspace) = owner.upgrade() {
                     workspace.update(cx, |this, cx| {
-                        if let Some(path) = this.folder_files.get(&id).cloned()
-                            && this.document.path.as_ref() != Some(&path)
-                        {
-                            this.open_path(path, window, cx);
+                        let Some((path, kind)) = this.folder_rows.get(&id).cloned() else {
+                            return;
+                        };
+                        match kind {
+                            // A document replaces whatever is open.
+                            EntryKind::Markdown => {
+                                if this.document().path.as_ref() != Some(&path) {
+                                    this.open_path(path, window, cx);
+                                }
+                            }
+                            // Anything else is not ours to edit; showing it in
+                            // Finder is what the row can usefully do.
+                            EntryKind::Other => this.reveal_entry(&path, cx),
+                            EntryKind::Directory => {}
                         }
                     });
                 }
@@ -274,7 +285,76 @@ impl Workspace {
                                 open_folder_button("welcome-open-folder", cx)
                                     .disabled(self.file_busy),
                             ),
-                    ),
+                    )
+                    .when(!self.recent_documents().is_empty(), |column| {
+                        column.child(self.recent_list(palette, cx))
+                    }),
+            )
+    }
+
+    /// The documents opened lately, newest first.
+    ///
+    /// Offered on the welcome screen because that is where a user with nothing
+    /// open is deciding what to work on.
+    fn recent_list(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let owner = cx.weak_entity();
+        div()
+            .mt_6()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(palette.muted)
+                    .child("Recent"),
+            )
+            .children(
+                self.recent_documents()
+                    .iter()
+                    .enumerate()
+                    .map(|(index, path)| {
+                        let label = path
+                            .file_name()
+                            .map(|name| name.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| path.to_string_lossy().into_owned());
+                        let folder = path
+                            .parent()
+                            .map(|parent| parent.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        let path = path.clone();
+                        let owner = owner.clone();
+                        div()
+                            .id(("recent", index))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(|row| row.bg(palette.hover))
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .text_color(palette.text)
+                                    .child(label),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(11.))
+                                    .text_color(palette.muted)
+                                    .child(folder),
+                            )
+                            .on_click(move |_, window, cx| {
+                                if let Some(workspace) = owner.upgrade() {
+                                    let path = path.clone();
+                                    workspace
+                                        .update(cx, |this, cx| this.open_path(path, window, cx));
+                                }
+                            })
+                    }),
             )
     }
 
@@ -283,7 +363,7 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let editor = self.editor.read(cx);
+        let editor = self.editor().read(cx);
         let revision = editor.revision();
         if self
             .outline
@@ -334,7 +414,7 @@ impl Workspace {
                     .accessibility_label(entry.title.clone())
                     .child(div().truncate().text_sm().child(entry.title.clone()))
                     .on_click(cx.listener(move |this, _, _window, cx| {
-                        this.editor
+                        this.editor()
                             .update(cx, |editor, cx| editor.seek_line(line, cx));
                     }))
             }))

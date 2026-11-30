@@ -26,7 +26,7 @@ impl Workspace {
             self.message("The local AI runtime is unavailable in this build.", cx);
             return;
         };
-        let editor = self.editor.read(cx);
+        let editor = self.editor().read(cx);
         let markdown = editor.markdown().to_string();
         let revision = editor.revision();
         let mode_generation = editor.mode_generation();
@@ -62,7 +62,7 @@ impl Workspace {
             let response = job.await;
             let _ = workspace.update_in(cx, |this, _, cx| {
                 this.ai_busy = false;
-                let editor = this.editor.read(cx);
+                let editor = this.editor().read(cx);
                 let unstable = editor.composing();
                 if unstable
                     || editor.revision() != revision
@@ -97,7 +97,7 @@ impl Workspace {
         let Some(suggestion) = self.suggestion.take() else {
             return;
         };
-        let result = self.editor.update(cx, |editor, cx| {
+        let result = self.editor().update(cx, |editor, cx| {
             editor.insert_if_unchanged(
                 suggestion.revision,
                 suggestion.mode_generation,

@@ -19,8 +19,10 @@ use inkpoint_editor_gpui::{
 use settings::OpenSettings;
 use std::path::PathBuf;
 use workspace::{
-    CloseDocument, ContinueWithLocalAi, NewDocument, OpenDocument, OpenFolder, SaveAs,
-    SaveDocument, Workspace,
+    CloseDocument, CloseTab, ContinueWithLocalAi, EditFrontmatter, FindInFiles, MoveToTrash,
+    NewDocument, NewDocumentHere, NewFolderHere, NextTab, OpenDocument, OpenFolder, OpenMostRecent,
+    PreviousTab, RefreshFolder, RenameEntry, RevealInFinder, SaveAs, SaveDocument,
+    ToggleHtmlPreview, Workspace, ZoomIn, ZoomOut, ZoomReset,
 };
 
 // Host bindings are also used to build the settings shortcut list.
@@ -129,6 +131,11 @@ fn main() {
                 Some("Inkpoint"),
             ),
             KeyBinding::new(shortcuts::key(shortcuts::SAVE_AS), SaveAs, Some("Inkpoint")),
+            KeyBinding::new("secondary-=", ZoomIn, Some("Inkpoint")),
+            KeyBinding::new("secondary-+", ZoomIn, Some("Inkpoint")),
+            KeyBinding::new("secondary--", ZoomOut, Some("Inkpoint")),
+            KeyBinding::new("secondary-0", ZoomReset, Some("Inkpoint")),
+            KeyBinding::new("secondary-shift-f", FindInFiles, Some("Inkpoint")),
             KeyBinding::new(
                 shortcuts::key(shortcuts::CLOSE),
                 CloseDocument,
@@ -152,9 +159,23 @@ fn main() {
                 MenuItem::action("New", NewDocument),
                 MenuItem::action("Open…", OpenDocument),
                 MenuItem::action("Open Folder…", OpenFolder),
+                MenuItem::action("Open Most Recent", OpenMostRecent),
                 MenuItem::action("Save", SaveDocument),
                 MenuItem::action("Save As…", SaveAs),
                 MenuItem::action("Close", CloseDocument),
+                MenuItem::action("Close Tab", CloseTab),
+                MenuItem::action("Next Tab", NextTab),
+                MenuItem::action("Previous Tab", PreviousTab),
+                MenuItem::separator(),
+                MenuItem::action("New Document Here…", NewDocumentHere),
+                MenuItem::action("New Folder Here…", NewFolderHere),
+                MenuItem::action("Rename…", RenameEntry),
+                MenuItem::separator(),
+                MenuItem::action("Edit Frontmatter…", EditFrontmatter),
+                MenuItem::separator(),
+                MenuItem::action("Refresh Folder", RefreshFolder),
+                MenuItem::action("Reveal in Finder", RevealInFinder),
+                MenuItem::action("Move to Trash", MoveToTrash),
             ]),
             Menu::new("Edit").items([
                 MenuItem::action("Cut", Cut),
@@ -164,6 +185,7 @@ fn main() {
             Menu::new("View").items([
                 MenuItem::action("Toggle Outline", ToggleOutline),
                 MenuItem::action("Toggle Markdown Source", ToggleSourceMode),
+                MenuItem::action("Toggle HTML Preview", ToggleHtmlPreview),
             ]),
             Menu::new("Format").items([
                 MenuItem::action("Bold", FormatInline(InlineFormat::Bold)),
@@ -188,6 +210,12 @@ fn main() {
                     Table(TableCommand::InsertColumnRight),
                 ),
                 MenuItem::action("Delete Column", Table(TableCommand::DeleteColumn)),
+                MenuItem::separator(),
+                MenuItem::action("Move Row Up", Table(TableCommand::MoveRowUp)),
+                MenuItem::action("Move Row Down", Table(TableCommand::MoveRowDown)),
+                MenuItem::action("Move Column Left", Table(TableCommand::MoveColumnLeft)),
+                MenuItem::action("Move Column Right", Table(TableCommand::MoveColumnRight)),
+                MenuItem::action("Break Inside Cell", Table(TableCommand::SoftBreak)),
                 MenuItem::separator(),
                 MenuItem::action(
                     "Align Default",
