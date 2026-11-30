@@ -62,10 +62,10 @@ impl LocalAiService {
     /// Generates a Markdown continuation from the local model.
     pub(crate) fn complete(&self, before: &str, after: &str) -> Result<String, String> {
         if before.trim().is_empty() && after.trim().is_empty() {
-            return Err("请先输入一些内容，再使用本地 AI 续写。".to_string());
+            return Err("Write something before asking the local model to continue.".to_string());
         }
         if self.shutdown.load(Ordering::Acquire) {
-            return Err("本地 AI runtime 已关闭。".to_string());
+            return Err("The local AI runtime is not running.".to_string());
         }
 
         let model = self.find_model()?;
@@ -73,7 +73,7 @@ impl LocalAiService {
             let mut runtime = self
                 .runtime
                 .lock()
-                .map_err(|_| "本地推理 runtime 状态锁已损坏。".to_string())?;
+                .map_err(|_| "The local runtime state lock is poisoned.".to_string())?;
             runtime.ensure_ready(&self.sidecar_path, &model, &self.shutdown)?
         };
 
@@ -91,7 +91,7 @@ impl LocalAiService {
                 &format!("http://127.0.0.1:{port}/completion"),
                 &request,
             )
-            .map_err(|error| format!("本地模型生成失败：{error}"))?
+            .map_err(|error| format!("The local model failed: {error}"))?
         } else {
             let request = build_request(
                 &model.id,
@@ -103,11 +103,11 @@ impl LocalAiService {
                 &format!("http://127.0.0.1:{port}/v1/chat/completions"),
                 &request,
             )
-            .map_err(|error| format!("本地模型生成失败：{error}"))?
+            .map_err(|error| format!("The local model failed: {error}"))?
         };
         let body = response
             .into_string()
-            .map_err(|error| format!("读取本地模型响应失败：{error}"))?;
+            .map_err(|error| format!("Could not read the local model response: {error}"))?;
         extract_completion(&body)
     }
 
@@ -146,7 +146,7 @@ impl LocalAiService {
             });
         }
 
-        Err("本地模型尚未下载。请在 Inkpoint 桌面版中先下载 Lite 或 Standard 模型。".to_string())
+        Err("The local model is not downloaded. Download the Lite or Standard model in Inkpoint Desktop first.".to_string())
     }
 }
 
@@ -186,7 +186,7 @@ impl Runtime {
         shutdown: &AtomicBool,
     ) -> Result<u16, String> {
         if shutdown.load(Ordering::Acquire) {
-            return Err("本地 AI runtime 已关闭。".to_string());
+            return Err("The local AI runtime is not running.".to_string());
         }
         if let Some(process) = self.process.as_mut() {
             if process.model_id == model.id && process.child.try_wait().ok().flatten().is_none() {
@@ -196,7 +196,10 @@ impl Runtime {
         }
 
         if !sidecar.is_file() {
-            return Err(format!("本地推理 runtime 未打包：{}", sidecar.display()));
+            return Err(format!(
+                "The local runtime is not bundled: {}",
+                sidecar.display()
+            ));
         }
 
         let port = available_port()?;
@@ -239,7 +242,7 @@ impl Runtime {
 
         let mut child = command
             .spawn()
-            .map_err(|error| format!("启动本地推理 runtime 失败：{error}"))?;
+            .map_err(|error| format!("Could not start the local runtime: {error}"))?;
         if let Err(error) = wait_until_ready(&mut child, port, shutdown) {
             let _ = child.kill();
             let _ = child.wait();
@@ -270,11 +273,11 @@ impl Drop for Runtime {
 
 fn available_port() -> Result<u16, String> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .map_err(|error| format!("无法分配本地推理端口：{error}"))?;
+        .map_err(|error| format!("Could not allocate a port for the local runtime: {error}"))?;
     listener
         .local_addr()
         .map(|address| address.port())
-        .map_err(|error| format!("无法读取本地推理端口：{error}"))
+        .map_err(|error| format!("Could not read the local runtime port: {error}"))
 }
 
 fn wait_until_ready(child: &mut Child, port: u16, shutdown: &AtomicBool) -> Result<(), String> {
@@ -285,13 +288,13 @@ fn wait_until_ready(child: &mut Child, port: u16, shutdown: &AtomicBool) -> Resu
     let deadline = Instant::now() + STARTUP_TIMEOUT;
     loop {
         if shutdown.load(Ordering::Acquire) {
-            return Err("本地 AI runtime 已关闭。".to_string());
+            return Err("The local AI runtime is not running.".to_string());
         }
         if let Some(status) = child
             .try_wait()
-            .map_err(|error| format!("检查本地推理 runtime 状态失败：{error}"))?
+            .map_err(|error| format!("Could not check the local runtime: {error}"))?
         {
-            return Err(format!("本地推理 runtime 启动失败：{status}"));
+            return Err(format!("The local runtime exited: {status}"));
         }
         if agent
             .get(&format!("http://127.0.0.1:{port}/v1/models"))
@@ -301,7 +304,7 @@ fn wait_until_ready(child: &mut Child, port: u16, shutdown: &AtomicBool) -> Resu
             return Ok(());
         }
         if Instant::now() >= deadline {
-            return Err("本地模型加载超时，请稍后重试。".to_string());
+            return Err("The local model took too long to load. Try again.".to_string());
         }
         thread::sleep(Duration::from_millis(250));
     }
@@ -322,11 +325,11 @@ fn activate_completion_adapter(agent: &ureq::Agent, port: u16) -> Result<(), Str
     let response = agent
         .get(&url)
         .call()
-        .map_err(|error| format!("读取本地模型适配器失败：{error}"))?
+        .map_err(|error| format!("Could not read the local model adapter: {error}"))?
         .into_string()
-        .map_err(|error| format!("读取本地模型适配器失败：{error}"))?;
+        .map_err(|error| format!("Could not read the local model adapter: {error}"))?;
     let adapters = serde_json::from_str::<Vec<Value>>(&response)
-        .map_err(|error| format!("解析本地模型适配器失败：{error}"))?;
+        .map_err(|error| format!("Could not parse the local model adapter: {error}"))?;
     let settings = adapters
         .iter()
         .filter_map(|adapter| {
@@ -339,10 +342,12 @@ fn activate_completion_adapter(agent: &ureq::Agent, port: u16) -> Result<(), Str
         })
         .collect::<Vec<_>>();
     if settings.is_empty() {
-        return Err("本地模型已加载 LoRA，但服务未返回适配器。".to_string());
+        return Err(
+            "The local model loaded a LoRA but the service returned no adapter.".to_string(),
+        );
     }
     send_json(agent, &url, &json!(settings))
-        .map_err(|error| format!("启用本地续写适配器失败：{error}"))?;
+        .map_err(|error| format!("Could not enable the continuation adapter: {error}"))?;
     Ok(())
 }
 
@@ -408,13 +413,13 @@ fn build_lite_request(before: &str, after: &str) -> Value {
 
 fn extract_completion(response: &str) -> Result<String, String> {
     let value = serde_json::from_str::<Value>(response)
-        .map_err(|error| format!("解析本地模型响应失败：{error}"))?;
+        .map_err(|error| format!("Could not parse the local model response: {error}"))?;
     if let Some(message) = value
         .pointer("/error/message")
         .and_then(Value::as_str)
         .or_else(|| value.pointer("/message").and_then(Value::as_str))
     {
-        return Err(format!("本地模型生成失败：{message}"));
+        return Err(format!("The local model failed: {message}"));
     }
     value
         .pointer("/choices/0/message/content")
@@ -423,7 +428,7 @@ fn extract_completion(response: &str) -> Result<String, String> {
         .or_else(|| value.pointer("/choices/0/text").and_then(Value::as_str))
         .map(|content| content.trim_end().to_string())
         .filter(|content| !content.is_empty())
-        .ok_or_else(|| "本地模型没有返回可用的续写内容。".to_string())
+        .ok_or_else(|| "The local model returned no continuation.".to_string())
 }
 
 #[cfg(test)]

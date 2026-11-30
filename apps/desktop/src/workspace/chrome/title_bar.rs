@@ -65,9 +65,9 @@ impl Workspace {
             let markdown = self.editor().read(cx).markdown();
             let metrics = inkpoint_editor_core::calculate_document_metrics(markdown);
             let label = match self.metric_kind {
-                DocumentMetricKind::Words => format!("{} 词", metrics.words),
-                DocumentMetricKind::Lines => format!("{} 行", metrics.lines),
-                DocumentMetricKind::Characters => format!("{} 字符", metrics.characters),
+                DocumentMetricKind::Words => format!("{} words", metrics.words),
+                DocumentMetricKind::Lines => format!("{} lines", metrics.lines),
+                DocumentMetricKind::Characters => format!("{} chars", metrics.characters),
             };
             Button::new("document-metric")
                 .custom(
@@ -82,7 +82,7 @@ impl Workspace {
                 .px_2()
                 .text_size(px(12.))
                 .label(label)
-                .tooltip("点击切换统计维度（词数 / 行数 / 字符数）")
+                .tooltip("Switch between words, lines and characters")
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.metric_kind = match this.metric_kind {
                         DocumentMetricKind::Words => DocumentMetricKind::Lines,
