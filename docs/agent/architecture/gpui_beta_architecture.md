@@ -55,3 +55,21 @@ cargo test --locked --workspace
 ```
 
 macOS Beta DMG 打包流程见[桌面应用开发说明](../../../apps/desktop/README.md)和[发布指南](../../human/release.md)。
+
+## 2025-12 新增模块
+
+P0/P1 功能落地后，视图与桌面层的职责细分如下（位置按 crate 归口）：
+
+| 模块 | 职责 |
+| --- | --- |
+| `editor-gpui::highlight` | 代码块语法高亮：syntect 语法与主题、按外观缓存、未知语言回退纯文本 |
+| `editor-gpui::diagram` | mermaid/公式栅格化，并实现 `BlockDecorator` 的块级与内联两个钩子 |
+| `editor-typeset::document` | 投影：frontmatter 与 HTML 作为独立代码块、行内公式替换为对象并参与源映射 |
+| `editor-core::word` / `text` | 词边界与偏移算术；双击用 UAX #29，键盘移动用字符类运行 |
+| `editor-core::table_edit` | 表格结构：插入/删除行列、对齐、行列移动、单元格内软换行 |
+| `apps/desktop::workspace::tabs` | 打开的文档集合与激活规则，每个标签持有独立编辑器实体 |
+| `apps/desktop::workspace::{autosave, zoom}` | 自动保存的判定与空闲延迟；正文字号的步进规则 |
+| `apps/desktop::workspace::{drop_target, file_search}` | 拖放路径分流；跨文件搜索与结果定位 |
+| `apps/desktop::{file_ops, recent_files}` | 文件操作规则（名称、冲突、废纸篓、Finder 定位）与最近文件列表 |
+
+细节与验收步骤见[编辑器 P0/P1 交付与手工验收清单](../status/editor-p0-p1-acceptance.md)。

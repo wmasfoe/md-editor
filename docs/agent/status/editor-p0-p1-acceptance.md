@@ -1,0 +1,38 @@
+# 编辑器 P0/P1 交付与手工验收清单
+
+用途：记录 2025-12 P0（日用门槛）与 P1（写得顺手）两档功能的落地范围、自动化证据，以及必须人工过一遍的步骤。方案里主动放弃的部分单列在文末，不当作已完成。
+
+## 自动化证据
+
+- `cargo fmt --all --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo test --workspace --locked` 全绿，485 个测试通过。
+- 每个功能都带测试，位置见下表“自动化覆盖”一列。
+
+## 手工验收
+
+| # | 功能 | 手工步骤 | 自动化覆盖 |
+| --- | --- | --- | --- |
+| 1 | 代码块高亮 | 打开含 ` ```rust `、` ```js `、` ```mermaid ` 的文档：正文按语言着色；把语言改成 `nonsense` 后回退等宽纯文本；在代码块里打字，其他字节不变 | `editor-gpui` highlight 单元测试、`typeset_view::tests::a_highlighted_code_block_keeps_its_source` |
+| 2 | 文件树操作 | File → New Document Here…/New Folder Here…/Rename… 各试一次；右键路径用 Move to Trash（会先确认）；Reveal in Finder；Refresh Folder；确认 `assets/` 等非 Markdown 条目可见、空目录不被隐藏 | `file_ops`（名称规则/冲突/删除校验）、`folder`（扫描与行类型） |
+| 3 | 多标签 | 连开两个文件：标题栏下出现标签条；各自输入后 Cmd+Z 只影响当前标签；关掉有改动的标签会先问 Discard/Cancel | `workspace::tabs`（排序/关闭 10 项）、`two_tabs_keep_their_own_history_and_dirty_state` |
+| 4 | 自动保存 | 默认关闭；Settings → Editor 打开 Auto save；改一处后停手约 2 秒，状态栏显示已保存；把文件设为只读后编辑，原文件不被破坏 | `workspace::autosave::is_due` 5 项、`tests/document.rs` 已覆盖写盘失败保留原文件 |
+| 5 | 拖放 | 从 Finder 拖一个 `.md` 到窗口 → 打开；拖一张图片 → 复制进 assets 并在光标处插入；拖 `.zip` → 状态栏提示只接受文档或图片 | `workspace::drop_target` 6 项 |
+| 6 | 行内公式 | 在正文写 `$x^2$` → 显示为公式；写 `$\\thisIsNotACommand{x}$` → 保留源码；光标落在公式内的任意位置，选区覆盖整段 `$...$` | `typeset::tests` 三个 inline_formula 测试、`diagram` 两个 inline 测试 |
+| 7 | Frontmatter | 文档以 `---` 开头 → 显示为一个 YAML 块（围栏不显示）；点进去改 `title:` 能写回源文件且围栏与正文不变；Cmd+/ 切到源码模式仍是原始 YAML | `frontmatter_renders_as_one_yaml_block`、`source_mode_shows_the_frontmatter_verbatim`、`editing_the_frontmatter_keeps_its_fences` |
+| 8 | HTML 块 | 写一段 `<div>…</div>` → 显示为一个 `html` 代码块，标签逐字保留且可直接编辑；源码模式逐行原样 | `raw_html_renders_as_its_own_block`、`source_mode_keeps_raw_html_verbatim` |
+| 9 | 最近文件 | 打开几个文档后关闭窗口再打开 → 欢迎页列出最近文件（含目录），点击可打开；把其中一个文件移走并重启 → 该条消失 | `recent_files` 6 项 |
+| 10 | 缩放 | Cmd+= / Cmd+- 逐档缩放，Cmd+0 回到默认；重启后仍是上次的字号 | `workspace::zoom` 4 项、`a_zoom_step_round_trips_through_save` |
+| 11 | 跨文件搜索 | 选中一个词，Cmd+Shift+F → 弹出结果列表（文件:行 + 该行文本）；点一条 → 打开该文件并定位到那一行 | `file_search` 7 项 |
+| 12 | 文案统一 | 菜单、设置、状态栏、提示、修订横幅全部英文，无中英混排 | `tests/ui_copy.rs` 扫源码断言 |
+| 13 | 表格 | Table 菜单：Move Row Up/Down、Move Column Left/Right（对齐随列一起移动）、Break Inside Cell（单元格内插入 `<br>`，行列数不变） | `tests/table_reorder.rs` 6 项 |
+
+## 主动放弃的部分（不是遗漏）
+
+- **表格列宽拖拽**：Markdown 表格没有列宽语法，宽度只能存在文档之外，改表格或换机器就会失配。功能未做，原因记录在此。
+- **独立的 Frontmatter 面板**：frontmatter 现在渲染成只含 YAML 的块（围栏隐藏）并可直接编辑，写回走同一条编辑事务。单独对话框需要引入多行输入组件，收益不足以抵消依赖面，故以“就地编辑”代替。
+- **HTML 预览**：这个应用没有浏览器引擎，“预览”等于内置一个渲染器；当前把 HTML 作为源码块显示，保真且可编辑。
+- **行内公式在表格单元格内**：`Table` 的行没有对外可写入口，单元格里的公式仍显示源码。
+
+## 结构性约束（后续改动前先读）
+
+- `vendor/gpui-base` 有两处补丁：`InlineNode::with_source_replacement`（内联对象声明它替换的源码区间）与 `Paragraph::set_children`（原地重写段落的 run）。维护约定写在根 `Cargo.toml` 的 `[patch.crates-io]` 注释里。
+- 新增功能的位置约定见[整洁架构清理记录](../architecture/clean_architecture_cleanup.md)。
