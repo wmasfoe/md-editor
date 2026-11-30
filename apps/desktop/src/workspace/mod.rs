@@ -18,6 +18,7 @@ mod files;
 mod frontmatter;
 mod hot_exit;
 mod images;
+mod overlays;
 mod recent_files;
 mod tabs;
 mod zoom;
@@ -61,7 +62,8 @@ actions!(
         FindInFiles,
         EditFrontmatter,
         ToggleHtmlPreview,
-        OpenMostRecent
+        OpenMostRecent,
+        DismissOverlay
     ]
 );
 
