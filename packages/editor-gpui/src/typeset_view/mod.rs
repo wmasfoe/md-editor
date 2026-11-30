@@ -82,6 +82,8 @@ pub struct TypesetView {
     diagrams: crate::diagram::DiagramRenderer,
     /// Why the last command was rejected, when it was.
     last_error: Option<String>,
+    /// A table handle being dragged, when one is.
+    table_drag: Option<pointer::TableDrag>,
     /// Where a mouse drag started, while the button is held.
     drag_anchor: Option<usize>,
     drag_mode: DragMode,
@@ -142,6 +144,7 @@ impl TypesetView {
             html_preview: false,
             diagrams,
             last_error: None,
+            table_drag: None,
             drag_anchor: None,
             drag_mode: DragMode::Char,
             drag_start_point: None,

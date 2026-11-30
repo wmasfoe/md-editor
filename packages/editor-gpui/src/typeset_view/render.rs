@@ -387,6 +387,7 @@ impl Render for TypesetView {
                     // Hover is tracked on every move: it decides whether the
                     // table handles are showing.
                     this.track_pointer(event.position, cx);
+                    this.track_table_drag(event.position);
                     // Only while a button is held: a bare hover must not move the
                     // caret.
                     if event.pressed_button != Some(gpui_kit::MouseButton::Left) {
@@ -398,7 +399,8 @@ impl Render for TypesetView {
             )
             .on_mouse_up(
                 gpui_kit::MouseButton::Left,
-                cx.listener(|this, _: &gpui_kit::MouseUpEvent, _, cx| {
+                cx.listener(|this, event: &gpui_kit::MouseUpEvent, _, cx| {
+                    this.finish_table_drag(event.position, cx);
                     this.reset_drag();
                     cx.notify();
                 }),

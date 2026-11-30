@@ -11,6 +11,17 @@ use super::TypesetView;
 use super::links::{LinkAction, LinkActivated};
 use super::table_handles;
 
+/// A table handle being dragged.
+///
+/// A click on a handle inserts; a drag moves the row or column the handle belongs
+/// to. Both start the same way, which is why the gesture is recorded here and only
+/// decided when the button comes back up.
+pub(super) struct TableDrag {
+    target: inkpoint_editor_typeset::HandleTarget,
+    origin: Point<Pixels>,
+    moved: bool,
+}
+
 /// What a drag selects: characters, or a whole word or line it started in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum DragMode {
@@ -111,7 +122,13 @@ impl TypesetView {
         if event.click_count == 1
             && let Some(handle) = self.table_handles.hit_at(event.position)
         {
-            self.click_table_handle(handle.target, cx);
+            // A handle can be clicked or dragged; which one it was is only known
+            // when the button comes back up.
+            self.table_drag = Some(TableDrag {
+                target: handle.target,
+                origin: event.position,
+                moved: false,
+            });
             return;
         }
         self.goal_x = None;
@@ -446,5 +463,64 @@ impl TypesetView {
                 line,
             ));
         cx.notify();
+    }
+}
+
+impl TypesetView {
+    /// Finishes a table handle gesture: a click inserts, a drag moves.
+    pub(super) fn finish_table_drag(&mut self, point: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(drag) = self.table_drag.take() else {
+            return;
+        };
+        if !drag.moved {
+            self.click_table_handle(drag.target, cx);
+            return;
+        }
+        let source = self.editor.source().to_owned();
+        let Some(handles) = self.table_handles.visible() else {
+            return;
+        };
+        let edit = match drag.target {
+            inkpoint_editor_typeset::HandleTarget::RowAbove(cell) => {
+                let Some(target) = super::table_handles::drop_row(handles, point.y) else {
+                    return;
+                };
+                if target == cell.row {
+                    return;
+                }
+                inkpoint_editor_core::table_edit::move_row_to(&source, cell.offset, target)
+            }
+            inkpoint_editor_typeset::HandleTarget::ColumnLeft(cell) => {
+                let Some(target) = super::table_handles::drop_column(handles, point.x) else {
+                    return;
+                };
+                if target == cell.column {
+                    return;
+                }
+                inkpoint_editor_core::table_edit::move_column_to(&source, cell.offset, target)
+            }
+        };
+        match edit {
+            Some(edit) => {
+                let result = self.editor.apply_edit(edit);
+                self.apply(result, cx);
+            }
+            None => {
+                self.last_error = Some("That move is not representable here.".to_owned());
+                cx.notify();
+            }
+        }
+    }
+
+    /// Records how far a table handle has been dragged.
+    pub(super) fn track_table_drag(&mut self, point: Point<Pixels>) {
+        let Some(drag) = self.table_drag.as_mut() else {
+            return;
+        };
+        let dx = f32::from(point.x - drag.origin.x).abs();
+        let dy = f32::from(point.y - drag.origin.y).abs();
+        if dx > 4.0 || dy > 4.0 {
+            drag.moved = true;
+        }
     }
 }
