@@ -689,6 +689,93 @@ pub fn move_column(source: &str, caret: usize, left: bool) -> Option<SourceEdit>
     })
 }
 
+/// Moves the body row containing `caret` to the layout row `target`.
+///
+/// One edit, however far the row travels: a drag that lands three rows down is the
+/// same gesture as one that lands next door, and it should cost one undoing.
+pub fn move_row_to(source: &str, caret: usize, target: usize) -> Option<SourceEdit> {
+    let layout = layout_at(source, caret)?;
+    let row = layout.row_at(caret)?;
+    let moved = if row < 2 { 2 } else { row };
+    let last = layout.rows.len().checked_sub(1)?;
+    if moved > last || target < 2 || target > last || target == moved {
+        return None;
+    }
+
+    // The order the rows are written in, then the same order applied to the source.
+    let mut order: Vec<usize> = (0..layout.rows.len()).collect();
+    let item = order.remove(moved);
+    order.insert(target, item);
+
+    let start = layout.rows.first()?.line.start;
+    let end = layout.rows.last()?.line.end;
+    // The line ending is taken from the table itself rather than assumed, so a
+    // CRLF table keeps using CRLF. It cannot be copied position by position: the
+    // rows are reordered, so the row that follows a given one changes.
+    let separator = layout
+        .rows
+        .get(1)
+        .map(|row| source[layout.rows[0].line.end..row.line.start].to_owned())
+        .unwrap_or_default();
+    let mut replacement = String::with_capacity(end - start);
+    let mut moved_at = None;
+    for (position, &index) in order.iter().enumerate() {
+        if position > 0 {
+            replacement.push_str(&separator);
+        }
+        if index == moved {
+            moved_at = Some(replacement.len());
+        }
+        replacement.push_str(&source[layout.rows[index].line.clone()]);
+    }
+
+    let offset = caret.saturating_sub(layout.rows[moved].line.start);
+    let caret_after = moved_at.map_or(caret, |base| start + base + offset);
+    Some(SourceEdit {
+        range: start..end,
+        replacement,
+        selection_after: caret_after..caret_after,
+    })
+}
+
+/// Moves the column containing `caret` to `target`.
+///
+/// Every row is rewritten, the delimiter row included, so the alignment travels
+/// with the column instead of staying behind at the old index.
+pub fn move_column_to(source: &str, caret: usize, target: usize) -> Option<SourceEdit> {
+    let layout = layout_at(source, caret)?;
+    let row = layout.row_at(caret)?;
+    let column = layout.rows[row].cell_at(caret)?;
+    let columns = layout.columns();
+    if target >= columns || target == column {
+        return None;
+    }
+
+    let mut order: Vec<usize> = (0..columns).collect();
+    let item = order.remove(column);
+    order.insert(target, item);
+
+    let start = layout.rows.first()?.line.start;
+    let end = layout.rows.last()?.line.end;
+    let mut replacement = String::with_capacity(end - start);
+    let mut cursor = start;
+    for table_row in &layout.rows {
+        replacement.push_str(&source[cursor..table_row.line.start]);
+        let cells = padded_cells(source, table_row, columns);
+        let reordered: Vec<&str> = order
+            .iter()
+            .map(|&index| cells.get(index).copied().unwrap_or_default())
+            .collect();
+        replacement.push_str(&serialize(&reordered, layout.leading_pipe));
+        cursor = table_row.line.end;
+    }
+    Some(SourceEdit {
+        range: start..end,
+        replacement,
+        selection_after: caret..caret,
+    })
+}
+
 /// Inserts a soft break inside the table cell containing `caret`.
 ///
 /// A cell cannot hold a raw newline — that ends the row and the table with it — so
