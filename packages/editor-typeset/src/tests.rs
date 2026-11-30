@@ -590,3 +590,39 @@ fn source_mode_shows_the_frontmatter_verbatim() {
         Some(BlockNode::Paragraph(_))
     ));
 }
+
+/// Raw HTML has no renderer here, so it becomes a block of its own.
+///
+/// Before this it was whatever the Markdown parser made of it — tags inside a
+/// paragraph, or nothing at all — which is how hand-written HTML gets lost in a
+/// WYSIWYG editor.
+#[test]
+fn raw_html_renders_as_its_own_block() {
+    let source = "<div class=\"note\">\nhand written\n</div>\n\nBody\n";
+    let document = TypesetDocument::parse_for_editing(source, None).expect("parses");
+    match document.blocks().first().expect("a first block") {
+        BlockNode::CodeBlock(code) => {
+            assert_eq!(code.lang().as_deref(), Some("html"));
+            assert_eq!(
+                code.code().trim_end(),
+                "<div class=\"note\">\nhand written\n</div>",
+                "the tags are kept verbatim"
+            );
+        }
+        other => panic!("expected a code block, got {other:?}"),
+    }
+}
+
+/// Source mode shows raw HTML exactly as written.
+#[test]
+fn source_mode_keeps_raw_html_verbatim() {
+    let source = "<div>\nraw\n</div>\n";
+    let document = TypesetDocument::plain_source(source);
+    assert!(
+        document
+            .blocks()
+            .iter()
+            .all(|block| matches!(block, BlockNode::Paragraph(_))),
+        "source mode does not interpret the tags"
+    );
+}

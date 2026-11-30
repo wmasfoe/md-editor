@@ -161,6 +161,21 @@ impl TypesetDocument {
                 spans_before.splice(first..first + overlapping, std::iter::once(Some(range)));
             }
         }
+        // Raw HTML has no renderer in this app — there is no browser engine to
+        // show it — so the honest presentation is the source itself, as a block the
+        // user can read and edit rather than tags lost inside a paragraph.
+        let html_blocks: Vec<Range<usize>> = load_products()
+            .0
+            .iter()
+            .filter(|block| block.kind == BlockKind::Html)
+            .map(|block| block.range.clone())
+            .collect();
+        for range in html_blocks.into_iter().rev() {
+            let Some(html) = source.get(range.clone()) else {
+                continue;
+            };
+            replace_range_with_code_block(&mut parsed, &mut spans_before, range, html, "html");
+        }
         let (parsed, spans_before) = if editable {
             retain_empty_lines(parsed, spans_before, &source)
         } else {
@@ -498,4 +513,46 @@ fn frontmatter_yaml(text: &str) -> String {
         yaml.push('\n');
     }
     yaml
+}
+
+/// Replaces the parsed blocks covering `range` with one code block.
+///
+/// Used for content the Markdown parser does not model as body text: frontmatter
+/// and raw HTML. The replacement keeps the original source range, so the caret
+/// still resolves into it and the edit projection stays aligned with the source.
+fn replace_range_with_code_block(
+    parsed: &mut Vec<BlockNode>,
+    spans_before: &mut Vec<Option<Range<usize>>>,
+    range: Range<usize>,
+    code: &str,
+    lang: &str,
+) {
+    let first = parsed.iter().position(|block| {
+        block
+            .span()
+            .is_some_and(|span| span.start < range.end && span.end > range.start)
+    });
+    let Some(first) = first else {
+        return;
+    };
+    let overlapping = parsed[first..]
+        .iter()
+        .take_while(|block| {
+            block
+                .span()
+                .is_some_and(|span| span.start < range.end && span.end > range.start)
+        })
+        .count();
+    parsed.splice(
+        first..first + overlapping,
+        std::iter::once(BlockNode::CodeBlock(CodeBlock::new(
+            code.into(),
+            Some(lang.into()),
+            Some(Span {
+                start: range.start,
+                end: range.end,
+            }),
+        ))),
+    );
+    spans_before.splice(first..first + overlapping, std::iter::once(Some(range)));
 }
