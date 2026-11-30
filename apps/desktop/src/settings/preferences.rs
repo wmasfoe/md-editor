@@ -190,6 +190,22 @@ mod tests {
     /// Saving writes the directory back under `editor`, so a value set at runtime
     /// survives a reload instead of being lost on the next save.
     #[test]
+    fn a_zoom_step_round_trips_through_save() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let path = dir.path().join("settings.json");
+
+        let mut preferences = Preferences::default();
+        preferences.editor.wysiwyg_font_size = 22;
+        preferences.save(&path).expect("save");
+
+        let reloaded = Preferences::load(&path).expect("load");
+        assert_eq!(
+            reloaded.editor.wysiwyg_font_size, 22,
+            "the size a zoom shortcut wrote is the size the next launch reads"
+        );
+    }
+
+    #[test]
     fn image_directory_round_trips_through_save() {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let path = dir.path().join("settings.json");

@@ -682,3 +682,25 @@ impl Workspace {
         self.recent.paths()
     }
 }
+
+impl Workspace {
+    /// Steps the body size, or restores it, and applies it at once.
+    ///
+    /// `larger` is `None` for "actual size". The preference is written through the
+    /// same path the settings window uses, so the size survives a restart and the
+    /// typography observer re-applies it to the document in front.
+    pub(super) fn zoom(&mut self, larger: Option<bool>, cx: &mut Context<Self>) {
+        let mut draft = crate::settings::current(cx).read(cx).clone();
+        let current = draft.editor.wysiwyg_font_size;
+        draft.editor.wysiwyg_font_size = match larger {
+            Some(larger) => super::zoom::step(current, larger),
+            None => super::zoom::DEFAULT,
+        };
+        if draft.editor.wysiwyg_font_size == current {
+            return;
+        }
+        if let Err(error) = crate::settings::save(draft, cx) {
+            self.message(error, cx);
+        }
+    }
+}

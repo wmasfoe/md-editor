@@ -23,7 +23,7 @@ use std::path::PathBuf;
 use workspace::{
     CloseDocument, CloseTab, ContinueWithLocalAi, MoveToTrash, NewDocument, NewDocumentHere,
     NewFolderHere, NextTab, OpenDocument, OpenFolder, PreviousTab, RefreshFolder, RenameEntry,
-    RevealInFinder, SaveAs, SaveDocument, Workspace,
+    RevealInFinder, SaveAs, SaveDocument, Workspace, ZoomIn, ZoomOut, ZoomReset,
 };
 
 // Host bindings are also used to build the settings shortcut list.
@@ -132,6 +132,10 @@ fn main() {
                 Some("Inkpoint"),
             ),
             KeyBinding::new(shortcuts::key(shortcuts::SAVE_AS), SaveAs, Some("Inkpoint")),
+            KeyBinding::new("secondary-=", ZoomIn, Some("Inkpoint")),
+            KeyBinding::new("secondary-+", ZoomIn, Some("Inkpoint")),
+            KeyBinding::new("secondary--", ZoomOut, Some("Inkpoint")),
+            KeyBinding::new("secondary-0", ZoomReset, Some("Inkpoint")),
             KeyBinding::new(
                 shortcuts::key(shortcuts::CLOSE),
                 CloseDocument,

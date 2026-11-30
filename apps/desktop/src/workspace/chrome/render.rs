@@ -12,7 +12,7 @@ use crate::appearance::Palette;
 use crate::workspace::{
     CloseDocument, CloseTab, ContinueWithLocalAi, FileAction, MoveToTrash, NewDocument,
     NewDocumentHere, NewFolderHere, NextTab, OpenDocument, OpenFolder, PreviousTab, RefreshFolder,
-    RenameEntry, RevealInFinder, SaveAs, SaveDocument, Workspace,
+    RenameEntry, RevealInFinder, SaveAs, SaveDocument, Workspace, ZoomIn, ZoomOut, ZoomReset,
 };
 
 use super::host_command::host_command;
@@ -128,6 +128,9 @@ impl Render for Workspace {
                     );
                 }
             }))
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom(Some(true), cx)))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom(Some(false), cx)))
+            .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.zoom(None, cx)))
             .on_action(
                 cx.listener(|this, _: &CloseTab, window, cx| this.close_active_tab(window, cx)),
             )

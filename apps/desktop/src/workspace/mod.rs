@@ -16,6 +16,7 @@ mod files;
 mod hot_exit;
 mod images;
 mod tabs;
+mod zoom;
 
 pub(crate) use self::chrome::DocumentMetricKind;
 
@@ -49,7 +50,10 @@ actions!(
         RenameEntry,
         CloseTab,
         NextTab,
-        PreviousTab
+        PreviousTab,
+        ZoomIn,
+        ZoomOut,
+        ZoomReset
     ]
 );
 
