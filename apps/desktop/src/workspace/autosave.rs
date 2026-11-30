@@ -23,9 +23,54 @@ pub(crate) fn is_due(enabled: bool, has_path: bool, dirty: bool, composing: bool
     enabled && has_path && dirty && !composing
 }
 
+/// What a firing autosave timer should do.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum AutosaveStep {
+    /// The document still owes this write.
+    Write,
+    /// Another write is in flight; ask again after another quiet window.
+    /// Dropping it here would leave the document dirty with nothing scheduled.
+    Rearm,
+    /// A newer edit superseded this timer, or the document was closed.
+    Cancel,
+}
+
+/// Decides a timer's fate against the tab that owns the document.
+///
+/// `armed` is the generation captured when the timer was set, `current` the same
+/// tab's generation now (`None` when that document is no longer open).
+pub(crate) fn step(armed: u64, current: Option<u64>, busy: bool) -> AutosaveStep {
+    match current {
+        Some(current) if current != armed => AutosaveStep::Cancel,
+        Some(_) if busy => AutosaveStep::Rearm,
+        Some(_) => AutosaveStep::Write,
+        None => AutosaveStep::Cancel,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_timer_writes_while_its_document_has_not_been_edited_again() {
+        assert_eq!(step(3, Some(3), false), AutosaveStep::Write);
+    }
+
+    #[test]
+    fn a_newer_edit_cancels_the_older_timer() {
+        assert_eq!(step(3, Some(4), false), AutosaveStep::Cancel);
+    }
+
+    #[test]
+    fn a_closed_document_cancels_its_timer() {
+        assert_eq!(step(3, None, false), AutosaveStep::Cancel);
+    }
+
+    #[test]
+    fn a_busy_window_re_arms_instead_of_losing_the_save() {
+        assert_eq!(step(3, Some(3), true), AutosaveStep::Rearm);
+    }
 
     #[test]
     fn autosave_is_off_unless_it_is_turned_on() {

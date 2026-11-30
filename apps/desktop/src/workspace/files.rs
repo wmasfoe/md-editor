@@ -625,22 +625,19 @@ impl Workspace {
                 .timer(super::autosave::IDLE_DELAY)
                 .await;
             let _ = workspace.update_in(cx, |this, window, cx| {
-                if this.file_busy {
-                    // Another write is in flight; try again after another quiet
-                    // window rather than losing the save.
-                    this.schedule_autosave_for(path, window, cx);
-                    return;
-                }
                 let current = this
                     .tabs
                     .tabs()
                     .iter()
                     .find(|tab| tab.document.path.as_deref() == Some(path.as_path()))
                     .map(|tab| tab.autosave_generation);
-                if current != Some(generation) {
-                    return;
+                match super::autosave::step(generation, current, this.file_busy) {
+                    super::autosave::AutosaveStep::Write => this.autosave_tab(path, window, cx),
+                    super::autosave::AutosaveStep::Rearm => {
+                        this.schedule_autosave_for(path, window, cx)
+                    }
+                    super::autosave::AutosaveStep::Cancel => {}
                 }
-                this.autosave_tab(path, window, cx);
             });
         })
         .detach();
