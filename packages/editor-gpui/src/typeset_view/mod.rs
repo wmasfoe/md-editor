@@ -219,7 +219,7 @@ impl TypesetView {
         }
         self.editor.replace_source(source);
         self.last_error = None;
-        self.reparse();
+        self.reparse(cx);
         cx.notify();
     }
 
@@ -250,7 +250,7 @@ impl TypesetView {
                 });
         if result.is_ok() {
             self.last_error = None;
-            self.reparse();
+            self.reparse(cx);
             cx.notify();
         }
         result
@@ -271,7 +271,7 @@ impl TypesetView {
         }
         self.html_preview = preview;
         self.document_revision = None;
-        self.reparse();
+        self.reparse(cx);
         cx.notify();
     }
 
@@ -279,7 +279,7 @@ impl TypesetView {
     pub fn set_readonly(&mut self, readonly: bool, cx: &mut Context<Self>) {
         if readonly && self.composing() {
             self.editor.cancel_composition();
-            self.reparse();
+            self.reparse(cx);
         }
         self.editor.set_readonly(readonly);
         self.last_error = None;
@@ -299,7 +299,7 @@ impl TypesetView {
         self.focus.focus(window, cx);
     }
 
-    fn reparse(&mut self) {
+    fn reparse(&mut self, cx: &mut Context<Self>) {
         // Every successful edit ends with a re-parse, so this is the one place
         // that can clear a stale rejection.
         self.last_error = None;
@@ -308,6 +308,10 @@ impl TypesetView {
             return;
         }
         self.document_revision = Some(revision);
+        // Matches were found in the text as it was before this edit, so their
+        // ranges point into whatever is there now. Every successful edit lands
+        // here, which makes it the one place that keeps the washes on real text.
+        self.refresh_find(cx);
         (self.document, self.parse_error) = source_mode::parse_document(
             self.editor.source(),
             self.source_mode,
@@ -331,7 +335,7 @@ impl TypesetView {
         match edit {
             Ok(()) => {
                 self.last_error = None;
-                self.reparse();
+                self.reparse(cx);
                 self.scroll_caret_into_view();
                 cx.notify();
             }

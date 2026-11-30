@@ -11,8 +11,8 @@ use gpui_kit::base::input::InputState;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::Input;
 use gpui_kit::{
-    AnyElement, Context, Entity, FontWeight, Hsla, IntoElement, ParentElement, SharedString,
-    Styled, Window, div, prelude::*, px,
+    AnyElement, Context, Entity, FontWeight, IntoElement, ParentElement, SharedString, Styled,
+    Window, div, prelude::*, px,
 };
 
 use crate::appearance::Palette;
@@ -152,7 +152,7 @@ pub(crate) fn render(
             dialog.child(
                 div()
                     .text_size(px(12.))
-                    .text_color(Hsla::from(gpui_kit::rgb(0xcf222e)))
+                    .text_color(palette.danger)
                     .child(error),
             )
         })

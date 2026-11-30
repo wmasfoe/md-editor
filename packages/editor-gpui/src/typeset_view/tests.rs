@@ -425,7 +425,7 @@ mod ime_tests {
                 assert_eq!(view.editor.source(), "");
                 assert_eq!(view.editor.display_source(), "中");
                 assert!(view.composing());
-                view.finish_composition();
+                view.finish_composition(cx);
                 view.execute_command(EditorCommand::ToggleBold, window, cx);
                 assert_eq!(view.editor.source(), "中****");
             });
@@ -1007,4 +1007,88 @@ fn toggling_the_html_preview_keeps_the_source(cx: &mut TestAppContext) {
     });
     vcx.update(|window, cx| window.draw(cx).clear(cx));
     assert_eq!(markdown(&view, vcx), source, "nor does switching back");
+}
+
+/// Every search match is highlighted, and the one in front reads differently.
+///
+/// The panel used to report "1/3" while the body showed nothing at all, which
+/// makes next/previous a guess. This walks the real view: three matches, then one
+/// step forward, and the decorations the document would paint must cover all
+/// three with exactly one of them in the current colour.
+#[gpui_kit::test]
+fn a_search_highlights_every_match_and_marks_the_current_one(cx: &mut TestAppContext) {
+    let (view, vcx) = open(cx, "one two one\n\nthree one\n");
+    vcx.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            view.find.open = true;
+            view.find_match("one", false);
+            cx.notify();
+        });
+    });
+    vcx.run_until_parked();
+
+    let (quiet, loud) = super::render::find_match_colors(false);
+    let (painted, current) = vcx.update(|_, cx| {
+        view.read_with(cx, |view, _| {
+            let decorations = view.document.find_decorations(
+                &view.find.matches,
+                view.find.current.as_ref(),
+                quiet,
+                loud,
+            );
+            let total: usize = decorations.values().map(|ranges| ranges.len()).sum();
+            let current = decorations
+                .values()
+                .flatten()
+                .filter(|(_, color)| *color == loud)
+                .count();
+            (total, current)
+        })
+    });
+
+    assert_eq!(view.read_with(vcx, |view, _| view.find.matches.len()), 3);
+    assert_eq!(painted, 4, "three matches, the current one painted twice");
+    assert_eq!(current, 1, "exactly one match is the current one");
+}
+
+/// Typing with the panel open keeps the washes on real text.
+///
+/// The ranges were found in the text as it was; after an edit they point into
+/// whatever is there now. Without a re-find the panel says "3/3" over text that no
+/// longer contains the query, and "replace" would write over an unrelated range.
+#[gpui_kit::test]
+fn editing_with_the_panel_open_re_finds_the_matches(cx: &mut TestAppContext) {
+    let (view, vcx) = open(cx, "one two\n");
+    vcx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.find.open = true;
+            // The query lives in the panel's input, which is what a re-find reads.
+            view.find
+                .input
+                .update(cx, |input, cx| input.set_value("one", window, cx));
+            view.find_match("one", false);
+            cx.notify();
+        });
+    });
+    vcx.run_until_parked();
+    assert_eq!(
+        view.read_with(vcx, |view, _| view.find.matches.clone()),
+        vec![0..3]
+    );
+
+    // Prepend a word: the match is still there, three bytes further along.
+    vcx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.focus(window, cx);
+            view.replace_markdown_undoable("alpha one two\n", None, cx)
+                .expect("the edit applies");
+        });
+    });
+    vcx.run_until_parked();
+
+    assert_eq!(
+        view.read_with(vcx, |view, _| view.find.matches.clone()),
+        vec![6..9],
+        "the match moved with the text instead of pointing at stale bytes"
+    );
 }

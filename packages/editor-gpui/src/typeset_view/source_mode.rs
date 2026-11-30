@@ -45,7 +45,7 @@ impl TypesetView {
         // A mode switch invalidates every in-flight suggestion and paste target.
         self.mode_generation = self.mode_generation.wrapping_add(1);
         self.document_revision = None;
-        self.reparse();
+        self.reparse(cx);
         if let Some(offset) = reading_position {
             self.native_layout.restore_top_offset(offset);
             cx.notify();

@@ -116,11 +116,57 @@ impl TypesetView {
                 input.select_all(window, cx);
             });
             self.find_match(&sel_string, false);
+        } else {
+            // Reopening keeps the query, but the document may have changed while
+            // the panel was closed: the old match ranges are stale, and a stale
+            // range is what a replace would write over.
+            let query = self.find.input.read(cx).value().to_string();
+            if !query.is_empty() {
+                self.find_match(&query, false);
+            }
         }
         self.find
             .input
             .update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
+    }
+
+    /// Re-runs the open panel's query against the edited document.
+    ///
+    /// Deliberately *not* `find_match`: that one moves the caret and scrolls,
+    /// which would fight the user while they type. Here only the ranges are
+    /// refreshed, and the current match is re-pointed at the same place in the
+    /// text when it is still a match.
+    pub(super) fn refresh_find(&mut self, cx: &mut Context<Self>) {
+        if !self.find.open {
+            return;
+        }
+        let query = self.find.input.read(cx).value().to_string();
+        if query.is_empty() {
+            self.find.matches.clear();
+            self.find.current = None;
+            self.find.count = 0;
+            self.find.current_query.clear();
+            return;
+        }
+        let previous = self.find.current.clone();
+        let matches =
+            inkpoint_editor_core::find_matches(self.editor.source(), &query, &self.find.options);
+        self.find.count = matches.len();
+        self.find.matches = matches;
+        self.find.current = previous.and_then(|previous| {
+            self.find
+                .matches
+                .iter()
+                .find(|range| range.contains(&previous.start) || range.start >= previous.start)
+                .cloned()
+                .or_else(|| self.find.matches.first().cloned())
+        });
+        self.find.current_query = if self.find.current.is_some() {
+            query
+        } else {
+            String::new()
+        };
     }
 
     pub(super) fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -262,6 +308,10 @@ impl TypesetView {
             format!("{}/{}", current_idx, self.find.matches.len())
         };
 
+        // The bar is part of the editor surface, so it takes the same theme as the
+        // text: a fixed light colour here turns into a bright strip in the dark.
+        let theme = gpui_kit::component::theme::Theme::global(cx);
+
         let case_active = self.find.options.case_sensitive;
         let word_active = self.find.options.whole_word;
         let regex_active = self.find.options.regex;
@@ -275,8 +325,8 @@ impl TypesetView {
             .px_3()
             .py_2()
             .border_b_1()
-            .border_color(gpui_kit::rgb(0xe2e8f0))
-            .bg(gpui_kit::rgba(0xf8fa_fcf0))
+            .border_color(theme.border)
+            .bg(theme.muted)
             .shadow_sm()
             .on_action(cx.listener(|this, _: &CloseFind, window, cx| {
                 this.find.open = false;
@@ -338,9 +388,9 @@ impl TypesetView {
                                 .rounded_sm()
                                 .text_xs()
                                 .text_color(if self.find.matches.is_empty() {
-                                    gpui_kit::rgb(0xef4444)
+                                    theme.danger
                                 } else {
-                                    gpui_kit::rgb(0x64748b)
+                                    theme.muted_foreground
                                 })
                                 .child(badge_text),
                         )
@@ -369,7 +419,7 @@ impl TypesetView {
                                 cx.notify();
                             })),
                     )
-                    .child(div().w(px(1.)).h(px(16.)).bg(gpui_kit::rgb(0xcbd5e1)))
+                    .child(div().w(px(1.)).h(px(16.)).bg(theme.border))
                     .child(
                         Button::new("case-btn")
                             .small()

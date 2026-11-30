@@ -635,6 +635,60 @@ fn a_caret_over_a_table_cell_formula_maps_to_the_whole_range() {
     assert_eq!(document.source_offset_before(key, 3), Some(start + 5));
 }
 
+/// Every match is washed quietly, and the one in front wears the loud colour.
+#[test]
+fn find_matches_become_per_leaf_decorations() {
+    let document = TypesetDocument::parse("one two one\n").expect("parses");
+    let quiet: gpui_kit::Hsla = gpui_kit::rgba(0x1111_1111u32).into();
+    let loud: gpui_kit::Hsla = gpui_kit::rgba(0x2222_2222u32).into();
+    let matches = vec![0..3, 8..11];
+
+    let decorations = document.find_decorations(&matches, Some(&matches[1]), quiet, loud);
+    let key = document.leaf_spans()[0].key();
+
+    assert_eq!(
+        decorations.get(&key),
+        Some(&vec![(0..3, quiet), (8..11, quiet), (8..11, loud)]),
+        "both matches, the current one pushed last so it paints on top"
+    );
+}
+
+/// A match that crosses a block boundary is split at the leaf edge.
+#[test]
+fn a_find_match_across_leaves_is_split() {
+    let source = "alpha\n\nalpha\n";
+    let document = TypesetDocument::parse(source).expect("parses");
+    let color: gpui_kit::Hsla = gpui_kit::rgba(0x1111_1111u32).into();
+
+    let everything = 0..source.len();
+    let decorations = document.find_decorations(&[everything], None, color, color);
+
+    let decorated = document
+        .leaf_spans()
+        .iter()
+        .filter(|leaf| decorations.contains_key(&leaf.key()))
+        .count();
+    assert_eq!(decorated, 2, "each paragraph carries its own piece");
+}
+
+/// Nothing to highlight means nothing painted.
+#[test]
+fn no_matches_or_no_selection_paint_nothing() {
+    let document = TypesetDocument::parse("text\n").expect("parses");
+    let color: gpui_kit::Hsla = gpui_kit::rgba(0x1111_1111u32).into();
+
+    assert!(
+        document
+            .find_decorations(&[], None, color, color)
+            .is_empty()
+    );
+    assert!(document.selection_decorations(None, color).is_empty());
+    assert!(
+        document.selection_decorations(Some(2..2), color).is_empty(),
+        "a bare caret is not a selection"
+    );
+}
+
 /// Frontmatter is metadata, not a rule and a paragraph.
 #[test]
 fn frontmatter_renders_as_one_yaml_block() {

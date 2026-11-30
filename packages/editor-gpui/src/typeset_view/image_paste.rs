@@ -82,7 +82,7 @@ impl TypesetView {
                 SessionError::StaleMatch => "The document changed while the insert was pending.",
             });
         }
-        self.reparse();
+        self.reparse(cx);
         cx.notify();
         Ok(self.editor.revision())
     }

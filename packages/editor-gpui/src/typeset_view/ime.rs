@@ -31,7 +31,7 @@ impl TypesetView {
             self.document_revision = None;
             self.scroll_offset_into_view(self.editor.display_selection().end);
         } else {
-            self.reparse();
+            self.reparse(cx);
         }
         cx.notify();
     }
@@ -59,9 +59,9 @@ impl TypesetView {
         map(range.start, false)..map(range.end, true)
     }
 
-    pub(super) fn finish_composition(&mut self) {
+    pub(super) fn finish_composition(&mut self, cx: &mut Context<Self>) {
         self.editor.commit_composition();
-        self.reparse();
+        self.reparse(cx);
     }
 }
 
@@ -102,7 +102,7 @@ impl EntityInputHandler for TypesetView {
     }
 
     fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        self.finish_composition();
+        self.finish_composition(cx);
         cx.notify();
     }
 
@@ -126,7 +126,7 @@ impl EntityInputHandler for TypesetView {
                 }
             }
             self.editor.commit_composition_with(text);
-            self.reparse();
+            self.reparse(cx);
             self.scroll_caret_into_view();
             cx.notify();
         } else if let Some(range) = range {

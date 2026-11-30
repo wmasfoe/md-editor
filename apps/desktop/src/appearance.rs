@@ -10,6 +10,8 @@ pub(crate) struct Palette {
     pub(crate) hover: Hsla,
     pub(crate) active: Hsla,
     pub(crate) primary_fill: Hsla,
+    /// Text that reports a failure, on either appearance.
+    pub(crate) danger: Hsla,
 }
 
 impl Palette {
@@ -25,6 +27,7 @@ impl Palette {
                 hover: rgb(0x1c222b).into(),
                 active: rgb(0x252d38).into(),
                 primary_fill: rgb(0x4774ca).into(),
+                danger: rgb(0xf85149).into(),
             }
         } else {
             Self {
@@ -36,6 +39,7 @@ impl Palette {
                 hover: rgb(0xf3f4f6).into(),
                 active: rgb(0xeaeef2).into(),
                 primary_fill: rgb(0x0969da).into(),
+                danger: rgb(0xcf222e).into(),
             }
         }
     }
