@@ -104,6 +104,8 @@ pub struct TypesetView {
     table_slots: Vec<Vec<inkpoint_editor_core::table_edit::TableCellSlot>>,
     /// Row and column handles for the current frame.
     table_handles: table_handles::TableHandleState,
+    /// Where a table row or column drag would land, while one is in flight.
+    drop_band: Option<inkpoint_editor_typeset::DropBand>,
 }
 impl TypesetView {
     /// Opens `source` in a new view.
@@ -152,6 +154,7 @@ impl TypesetView {
             parse_error,
             table_slots,
             table_handles: table_handles::TableHandleState::default(),
+            drop_band: None,
         }
     }
 

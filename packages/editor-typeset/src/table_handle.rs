@@ -118,6 +118,144 @@ impl TableHandles {
     }
 }
 
+/// The band a dragged row or column would land on.
+///
+/// A drop needs a target the user can see before letting go: the nearest handle
+/// says *which* row or column will move, but not *where* it will end up. This is
+/// the row's own horizontal band (or the column's vertical one), so the answer is
+/// a rectangle the view can wash while the drag is in flight.
+///
+/// `index` is the row for a row drag and the column for a column drag, counted the
+/// way the table commands count them.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DropBand {
+    /// The row or column the move would land on.
+    pub index: usize,
+    /// Where to paint the band, in the caller's coordinate space.
+    pub bounds: Bounds<Pixels>,
+}
+
+impl TableHandles {
+    /// The band a row drag would land on for a pointer at `y`.
+    ///
+    /// The band spans the table's full width: a row is one horizontal slice of it,
+    /// and a band that only covered one column would read as a cell being moved.
+    pub fn row_band(&self, y: Pixels) -> Option<DropBand> {
+        let index = self.nearest_row(y)?;
+        let rows: Vec<Bounds<Pixels>> = self
+            .handles
+            .iter()
+            .filter_map(|handle| match handle.target {
+                HandleTarget::RowAbove(cell) if cell.row == index => Some(handle.bounds),
+                _ => None,
+            })
+            .collect();
+        if rows.is_empty() {
+            return None;
+        }
+        let top = rows
+            .iter()
+            .map(|bounds| bounds.origin.y)
+            .fold(rows[0].origin.y, Pixels::min);
+        let height = rows[0].size.height;
+        Some(DropBand {
+            index,
+            bounds: Bounds {
+                origin: Point {
+                    x: self.anchor.origin.x,
+                    y: top,
+                },
+                size: size(self.anchor.size.width, height),
+            },
+        })
+    }
+
+    /// The band a column drag would land on for a pointer at `x`.
+    pub fn column_band(&self, x: Pixels) -> Option<DropBand> {
+        let index = self.nearest_column(x)?;
+        let columns: Vec<Bounds<Pixels>> = self
+            .handles
+            .iter()
+            .filter_map(|handle| match handle.target {
+                HandleTarget::ColumnLeft(cell) if cell.column == index => Some(handle.bounds),
+                _ => None,
+            })
+            .collect();
+        if columns.is_empty() {
+            return None;
+        }
+        let left = columns
+            .iter()
+            .map(|bounds| bounds.origin.x)
+            .fold(columns[0].origin.x, Pixels::min);
+        let width = columns[0].size.width;
+        Some(DropBand {
+            index,
+            bounds: Bounds {
+                origin: Point {
+                    x: left,
+                    y: self.anchor.origin.y,
+                },
+                size: size(width, self.anchor.size.height),
+            },
+        })
+    }
+
+    /// The row whose handle span contains `y`, or the nearest one.
+    ///
+    /// Shares its answer with the drop itself: the band the user sees and the row
+    /// the command moves have to be the same choice, or the highlight lies.
+    pub fn nearest_row(&self, y: Pixels) -> Option<usize> {
+        nearest(
+            self.handles
+                .iter()
+                .filter_map(|handle| match handle.target {
+                    HandleTarget::RowAbove(cell) => Some((handle.bounds, cell.row)),
+                    _ => None,
+                }),
+            y,
+            |bounds| (bounds.origin.y, bounds.origin.y + bounds.size.height),
+        )
+    }
+
+    /// The column whose handle span contains `x`, or the nearest one.
+    pub fn nearest_column(&self, x: Pixels) -> Option<usize> {
+        nearest(
+            self.handles
+                .iter()
+                .filter_map(|handle| match handle.target {
+                    HandleTarget::ColumnLeft(cell) => Some((handle.bounds, cell.column)),
+                    _ => None,
+                }),
+            x,
+            |bounds| (bounds.origin.x, bounds.origin.x + bounds.size.width),
+        )
+    }
+}
+
+/// The index whose span contains `value`, or the nearest one.
+fn nearest(
+    candidates: impl Iterator<Item = (Bounds<Pixels>, usize)>,
+    value: Pixels,
+    span: impl Fn(&Bounds<Pixels>) -> (Pixels, Pixels),
+) -> Option<usize> {
+    let mut best: Option<(f32, usize)> = None;
+    for (bounds, index) in candidates {
+        let (start, end) = span(&bounds);
+        let distance = if value < start {
+            f32::from(start - value)
+        } else if value > end {
+            f32::from(value - end)
+        } else {
+            0.0
+        };
+        if best.is_none_or(|(closest, _)| distance < closest) {
+            best = Some((distance, index));
+        }
+    }
+    best.map(|(_, index)| index)
+}
+
 /// Pairs each cell slot with the rectangle of the leaf that renders it.
 ///
 /// A slot is the cell's raw byte range, padding included; a leaf span is the

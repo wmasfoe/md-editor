@@ -52,6 +52,7 @@ impl TypesetView {
         // The table gesture is a drag too: a release outside the window, or any
         // other end of a press, must not leave it armed for the next click.
         self.table_drag = None;
+        self.drop_band = None;
         self.drag_anchor = None;
         self.drag_start_point = None;
         self.drag_mode = DragMode::Char;
@@ -90,6 +91,7 @@ impl TypesetView {
     pub(super) fn clear_pointer(&mut self, cx: &mut Context<Self>) {
         // The pointer is no longer over a handle, so there is nothing to drop onto.
         self.table_drag = None;
+        self.drop_band = None;
         if self.table_handles.pointer().is_none() {
             return;
         }
@@ -498,6 +500,8 @@ impl TypesetView {
         let Some(drag) = self.table_drag.take() else {
             return;
         };
+        // The gesture is decided now, so the preview has done its job.
+        self.drop_band = None;
         if gesture_outcome(&drag) == TableGesture::Insert {
             self.click_table_handle(drag.target, cx);
             return;
@@ -538,14 +542,34 @@ impl TypesetView {
         }
     }
 
-    /// Records how far a table handle has been dragged.
-    pub(super) fn track_table_drag(&mut self, point: Point<Pixels>) {
+    /// Records how far a table handle has been dragged, and where it would land.
+    ///
+    /// The band is what makes a drag legible: without it the user is moving a row
+    /// with no sign of where it will end up, and a drop that lands somewhere else
+    /// than expected reads as a bug.
+    pub(super) fn track_table_drag(&mut self, point: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(drag) = self.table_drag.as_mut() else {
             return;
         };
         if is_drag(drag.origin, point) {
             drag.moved = true;
         }
+        if !drag.moved {
+            return;
+        }
+        let band = self
+            .table_handles
+            .visible()
+            .and_then(|handles| table_handles::drag_band(handles, drag.target, point));
+        if self.drop_band != band {
+            self.drop_band = band;
+            cx.notify();
+        }
+    }
+
+    /// The band a row or column drag would land on, while one is in flight.
+    pub fn drop_band(&self) -> Option<inkpoint_editor_typeset::DropBand> {
+        self.drop_band
     }
 }
 

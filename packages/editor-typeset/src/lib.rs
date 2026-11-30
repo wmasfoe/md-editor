@@ -29,7 +29,7 @@ pub use document::{BlockDecorator, LeafSpan, TypesetDocument};
 pub use geometry::{LeafIndex, caret_at, caret_bounds_at};
 pub use movement::{Vertical, move_down, move_up, move_vertical, move_vertical_with_goal};
 pub use table_handle::{
-    HandleTarget, PlacedCell, TableHandle, TableHandles, placed_cells, table_handles,
+    DropBand, HandleTarget, PlacedCell, TableHandle, TableHandles, placed_cells, table_handles,
 };
 
 use std::collections::HashMap;

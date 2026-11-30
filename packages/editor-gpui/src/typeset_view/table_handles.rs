@@ -120,6 +120,21 @@ impl TableHandleState {
     }
 }
 
+/// The band to wash while a row or column is being dragged.
+///
+/// Resolved against the group the drag started in, so the highlight follows the
+/// pointer over *that* table even if another one is nearer the pointer by then.
+pub(crate) fn drag_band(
+    handles: &inkpoint_editor_typeset::TableHandles,
+    target: inkpoint_editor_typeset::HandleTarget,
+    point: gpui_kit::Point<gpui_kit::Pixels>,
+) -> Option<inkpoint_editor_typeset::DropBand> {
+    match target {
+        inkpoint_editor_typeset::HandleTarget::RowAbove(_) => handles.row_band(point.y),
+        inkpoint_editor_typeset::HandleTarget::ColumnLeft(_) => handles.column_band(point.x),
+    }
+}
+
 /// The core command for a handle target.
 ///
 /// The target carries a byte offset inside the cell, and the core commands
@@ -406,23 +421,14 @@ mod tests {
 }
 
 /// The row a row-handle drag should land on.
+///
+/// The geometry lives in `editor-typeset` beside the handles themselves, so the
+/// band the view paints and the row the command moves cannot disagree.
 pub(crate) fn drop_row(
     handles: &inkpoint_editor_typeset::TableHandles,
     y: gpui_kit::Pixels,
 ) -> Option<usize> {
-    nearest(
-        handles
-            .all()
-            .iter()
-            .filter_map(|handle| match handle.target {
-                inkpoint_editor_typeset::HandleTarget::RowAbove(cell) => {
-                    Some((handle.bounds, cell.row))
-                }
-                _ => None,
-            }),
-        y,
-        |bounds| (bounds.origin.y, bounds.origin.y + bounds.size.height),
-    )
+    handles.nearest_row(y)
 }
 
 /// The column a column-handle drag should land on.
@@ -430,48 +436,14 @@ pub(crate) fn drop_column(
     handles: &inkpoint_editor_typeset::TableHandles,
     x: gpui_kit::Pixels,
 ) -> Option<usize> {
-    nearest(
-        handles
-            .all()
-            .iter()
-            .filter_map(|handle| match handle.target {
-                inkpoint_editor_typeset::HandleTarget::ColumnLeft(cell) => {
-                    Some((handle.bounds, cell.column))
-                }
-                _ => None,
-            }),
-        x,
-        |bounds| (bounds.origin.x, bounds.origin.x + bounds.size.width),
-    )
-}
-
-/// The index whose span contains `value`, or the nearest one.
-fn nearest(
-    candidates: impl Iterator<Item = (gpui_kit::Bounds<gpui_kit::Pixels>, usize)>,
-    value: gpui_kit::Pixels,
-    span: impl Fn(&gpui_kit::Bounds<gpui_kit::Pixels>) -> (gpui_kit::Pixels, gpui_kit::Pixels),
-) -> Option<usize> {
-    let mut best: Option<(f32, usize)> = None;
-    for (bounds, index) in candidates {
-        let (start, end) = span(&bounds);
-        let distance = if value < start {
-            f32::from(start - value)
-        } else if value > end {
-            f32::from(value - end)
-        } else {
-            0.0
-        };
-        if best.is_none_or(|(closest, _)| distance < closest) {
-            best = Some((distance, index));
-        }
-    }
-    best.map(|(_, index)| index)
+    handles.nearest_column(x)
 }
 
 #[cfg(test)]
 mod drop_tests {
-    use super::nearest;
     use gpui_kit::{Bounds, Point, px, size};
+    use inkpoint_editor_core::table_edit::TableCell;
+    use inkpoint_editor_typeset::{PlacedCell, TableHandles, table_handles};
 
     fn bounds(x: f32, y: f32, w: f32, h: f32) -> Bounds<gpui_kit::Pixels> {
         Bounds {
@@ -480,37 +452,77 @@ mod drop_tests {
         }
     }
 
+    /// A laid-out 4×2 table: rows 20px tall, columns 50px wide.
+    ///
+    /// Built from the cells the renderer would report, so the handles come from the
+    /// real placement function rather than from a fixture that could drift from it.
+    fn group() -> TableHandles {
+        let mut cells = Vec::new();
+        for row in 0..4 {
+            for column in 0..2 {
+                cells.push(PlacedCell {
+                    cell: TableCell {
+                        row,
+                        column,
+                        rows: 4,
+                        columns: 2,
+                        offset: 0,
+                    },
+                    bounds: bounds(column as f32 * 50., row as f32 * 20., 50., 20.),
+                });
+            }
+        }
+        table_handles(&cells)
+    }
+
     #[test]
     fn a_pointer_inside_a_span_lands_on_that_span() {
-        let spans = vec![
-            (bounds(0., 0., 10., 10.), 2),
-            (bounds(0., 10., 10., 10.), 3),
-        ];
-        let landed = nearest(spans.into_iter(), px(15.), |bounds| {
-            (bounds.origin.y, bounds.origin.y + bounds.size.height)
-        });
-        assert_eq!(landed, Some(3));
+        // Row 3's handle occupies y 63..77.
+        assert_eq!(group().nearest_row(px(65.)), Some(3));
     }
 
     #[test]
     fn a_pointer_past_the_end_lands_on_the_nearest_span() {
-        let spans = vec![
-            (bounds(0., 0., 10., 10.), 2),
-            (bounds(0., 10., 10., 10.), 3),
-        ];
-        let landed = nearest(spans.into_iter(), px(400.), |bounds| {
-            (bounds.origin.y, bounds.origin.y + bounds.size.height)
-        });
-        assert_eq!(landed, Some(3));
+        assert_eq!(group().nearest_row(px(400.)), Some(3));
+        assert_eq!(group().nearest_column(px(400.)), Some(1));
     }
 
     #[test]
     fn no_handles_means_nowhere_to_land() {
-        let landed = nearest(
-            std::iter::empty(),
-            px(1.),
-            |bounds: &Bounds<gpui_kit::Pixels>| (bounds.origin.y, bounds.origin.y),
-        );
-        assert!(landed.is_none());
+        let empty = TableHandles::default();
+        assert_eq!(empty.nearest_row(px(1.)), None);
+        assert_eq!(empty.nearest_column(px(1.)), None);
+    }
+
+    /// The band a row drag shows covers the table's width and that row's height.
+    #[test]
+    fn a_row_band_spans_the_table_at_the_landing_row() {
+        let band = group().row_band(px(65.)).expect("a row to land on");
+        assert_eq!(band.index, 3);
+        assert_eq!(band.bounds.origin.x, px(0.));
+        assert_eq!(band.bounds.size.width, px(100.), "the whole table width");
+        assert_eq!(band.bounds.size.height, px(14.), "one row tall");
+    }
+
+    /// The band a column drag shows covers the table's height and that column.
+    #[test]
+    fn a_column_band_spans_the_table_at_the_landing_column() {
+        let band = group().column_band(px(75.)).expect("a column to land on");
+        assert_eq!(band.index, 1);
+        assert_eq!(band.bounds.origin.y, px(0.));
+        assert_eq!(band.bounds.size.height, px(80.), "the whole table height");
+    }
+
+    /// The band and the command agree: both read the same nearest span.
+    #[test]
+    fn the_band_names_the_row_the_move_will_use() {
+        let handles = group();
+        for y in [px(0.), px(65.), px(400.)] {
+            assert_eq!(
+                handles.row_band(y).map(|band| band.index),
+                handles.nearest_row(y),
+                "the highlight must name the row the move uses at {y:?}"
+            );
+        }
     }
 }
