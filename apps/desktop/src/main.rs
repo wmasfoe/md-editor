@@ -6,6 +6,7 @@ mod folder;
 mod image_assets;
 mod link_target;
 mod local_ai;
+mod recent_files;
 pub(crate) mod session;
 mod settings;
 mod system_open;

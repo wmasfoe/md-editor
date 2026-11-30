@@ -285,7 +285,76 @@ impl Workspace {
                                 open_folder_button("welcome-open-folder", cx)
                                     .disabled(self.file_busy),
                             ),
-                    ),
+                    )
+                    .when(!self.recent_documents().is_empty(), |column| {
+                        column.child(self.recent_list(palette, cx))
+                    }),
+            )
+    }
+
+    /// The documents opened lately, newest first.
+    ///
+    /// Offered on the welcome screen because that is where a user with nothing
+    /// open is deciding what to work on.
+    fn recent_list(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let owner = cx.weak_entity();
+        div()
+            .mt_6()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(palette.muted)
+                    .child("Recent"),
+            )
+            .children(
+                self.recent_documents()
+                    .iter()
+                    .enumerate()
+                    .map(|(index, path)| {
+                        let label = path
+                            .file_name()
+                            .map(|name| name.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| path.to_string_lossy().into_owned());
+                        let folder = path
+                            .parent()
+                            .map(|parent| parent.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        let path = path.clone();
+                        let owner = owner.clone();
+                        div()
+                            .id(("recent", index))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(|row| row.bg(palette.hover))
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .text_color(palette.text)
+                                    .child(label),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(11.))
+                                    .text_color(palette.muted)
+                                    .child(folder),
+                            )
+                            .on_click(move |_, window, cx| {
+                                if let Some(workspace) = owner.upgrade() {
+                                    let path = path.clone();
+                                    workspace
+                                        .update(cx, |this, cx| this.open_path(path, window, cx));
+                                }
+                            })
+                    }),
             )
     }
 

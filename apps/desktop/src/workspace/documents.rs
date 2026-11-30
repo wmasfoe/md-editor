@@ -40,6 +40,9 @@ impl Workspace {
         self.tabs
             .push(super::tabs::Tab::new(Arc::new(document), editor));
         self._editor_wiring = wiring;
+        if let Some(path) = self.document().path.clone() {
+            self.remember_document(path);
+        }
         self.suggestion = None;
         self.draft_preview_open = false;
         self.pending_draft = crate::session::check_pending_draft(

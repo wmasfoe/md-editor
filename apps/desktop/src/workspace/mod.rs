@@ -84,6 +84,8 @@ pub(crate) struct Workspace {
     tabs: TabSet<Tab>,
     /// Bumped on every edit, so a superseded autosave timer does nothing.
     autosave_generation: u64,
+    /// Documents opened recently, most recent first.
+    recent: crate::recent_files::RecentFiles,
     has_active_document: bool,
     document_generation: u64,
     welcome_focus: FocusHandle,
@@ -266,6 +268,13 @@ impl Workspace {
             }
             async move {}
         });
+        let mut recent = crate::recent_files::recent_files_path()
+            .as_deref()
+            .map(crate::recent_files::RecentFiles::load)
+            .unwrap_or_default();
+        // A document that was moved or deleted must not be offered on the welcome
+        // screen and then fail when clicked.
+        recent.prune_missing();
         let ai = local_ai_service().map(Arc::new);
         let ai_shutdown = cx.on_app_quit({
             let ai = ai.clone();
@@ -281,6 +290,7 @@ impl Workspace {
         let view = Self {
             tabs: TabSet::new(Tab::new(Arc::default(), editor)),
             autosave_generation: 0,
+            recent,
             has_active_document: false,
             document_generation: 0,
             welcome_focus: cx.focus_handle(),

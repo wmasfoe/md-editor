@@ -662,3 +662,23 @@ fn image_format(path: &std::path::Path) -> Option<gpui_kit::ImageFormat> {
         _ => None,
     }
 }
+
+impl Workspace {
+    /// Records `path` as recently opened and persists the list.
+    ///
+    /// Best effort: a list that cannot be written is a convenience lost, not an
+    /// edit lost, so it never blocks opening the document.
+    pub(super) fn remember_document(&mut self, path: PathBuf) {
+        self.recent.record(path);
+        if let Some(file) = crate::recent_files::recent_files_path()
+            && let Err(error) = self.recent.save(&file)
+        {
+            eprintln!("Could not persist the recent documents: {error}");
+        }
+    }
+
+    /// The documents offered on the welcome screen.
+    pub(super) fn recent_documents(&self) -> &[PathBuf] {
+        self.recent.paths()
+    }
+}
