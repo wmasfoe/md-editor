@@ -45,59 +45,69 @@ impl TypesetDocument {
         )
     }
 
-    /// Renders the document, painting `selection` behind the selected text.
+    /// Splits document-wide source ranges into per-leaf decorations.
     ///
-    /// `selection` is a document-wide byte range. It is split per leaf here
-    /// because the decoration API works in leaf-local bytes; a caller that had
-    /// to do that itself would need the same span bookkeeping the caret does.
-    /// Builds the element and the decorations, without collecting geometry.
-    ///
-    /// Geometry can only be collected while the element is being **prepainted**;
-    /// a scope opened here, during element construction, always yields an empty
-    /// map. The host therefore opens the scope around its own prepaint and calls
-    /// this to build the tree.
-    pub fn render_with_selection(
-        &self,
-        body_font_size: Pixels,
-        context: RenderContext,
-        window: &mut Window,
-        cx: &mut App,
-        selection: Option<Range<usize>>,
-    ) -> (impl IntoElement, Decorations) {
-        let decorations = self.selection_decorations(selection);
-        let element = self.render_blocks(body_font_size, context, window, cx);
-        (element, decorations)
+    /// Each leaf gets the part of each range that falls inside its span, rebased
+    /// to leaf-local bytes. Ranges are pushed in the order given, so a caller that
+    /// wants one to sit on top passes it last.
+    pub fn decorations_for(&self, ranges: &[(Range<usize>, gpui_kit::Hsla)]) -> Decorations {
+        let mut decorations: Decorations = HashMap::new();
+        for (range, color) in ranges {
+            if range.start >= range.end {
+                continue;
+            }
+            for leaf in &self.spans {
+                let Some(span) = leaf.span.as_ref() else {
+                    continue;
+                };
+                let start = range.start.max(span.start);
+                let end = range.end.min(span.end);
+                if start >= end {
+                    continue;
+                }
+                decorations.entry(leaf.key).or_default().push((
+                    self.rendered_offset(leaf.key, start).unwrap_or(0)
+                        ..self.rendered_offset(leaf.key, end).unwrap_or(0),
+                    *color,
+                ));
+            }
+        }
+        decorations
     }
 
     /// Splits a document-wide selection into per-leaf decorations.
     ///
-    /// Each leaf gets the part of the selection that falls inside its span,
-    /// rebased to leaf-local bytes. An empty selection paints nothing, which is
-    /// why a bare caret needs no decoration of its own.
-    pub fn selection_decorations(&self, selection: Option<Range<usize>>) -> Decorations {
-        let Some(selection) = selection else {
-            return HashMap::new();
-        };
-        if selection.start >= selection.end {
-            return HashMap::new();
-        }
-        let color: gpui_kit::Hsla = gpui_kit::rgba(0x3b82f640).into();
-        let mut decorations: Decorations = HashMap::new();
-        for leaf in &self.spans {
-            let Some(span) = leaf.span.as_ref() else {
-                continue;
-            };
-            let start = selection.start.max(span.start);
-            let end = selection.end.min(span.end);
-            if start >= end {
-                continue;
+    /// An empty selection paints nothing, which is why a bare caret needs no
+    /// decoration of its own.
+    pub fn selection_decorations(
+        &self,
+        selection: Option<Range<usize>>,
+        color: gpui_kit::Hsla,
+    ) -> Decorations {
+        match selection {
+            Some(selection) if selection.start < selection.end => {
+                self.decorations_for(&[(selection, color)])
             }
-            decorations.entry(leaf.key).or_default().push((
-                self.rendered_offset(leaf.key, start).unwrap_or(0)
-                    ..self.rendered_offset(leaf.key, end).unwrap_or(0),
-                color,
-            ));
+            _ => HashMap::new(),
         }
-        decorations
+    }
+
+    /// Highlights search matches: every match quietly, the one in front strongly.
+    ///
+    /// The current match is pushed last so it paints over the quieter wash where
+    /// the two overlap.
+    pub fn find_decorations(
+        &self,
+        matches: &[Range<usize>],
+        current: Option<&Range<usize>>,
+        quiet: gpui_kit::Hsla,
+        loud: gpui_kit::Hsla,
+    ) -> Decorations {
+        let mut ranges: Vec<(Range<usize>, gpui_kit::Hsla)> =
+            matches.iter().map(|range| (range.clone(), quiet)).collect();
+        if let Some(current) = current {
+            ranges.push((current.clone(), loud));
+        }
+        self.decorations_for(&ranges)
     }
 }

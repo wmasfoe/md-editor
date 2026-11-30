@@ -405,7 +405,7 @@ impl Render for SettingsView {
                 div()
                     .px_5()
                     .py_2()
-                    .text_color(rgb(0xb42318))
+                    .text_color(palette.danger)
                     .child(error.clone()),
             );
         }

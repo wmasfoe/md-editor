@@ -287,7 +287,26 @@ impl Render for TypesetView {
             )
         };
 
-        let decorations = self.document.selection_decorations(highlight);
+        // Both washes come from the active theme: a selection or a search match
+        // painted in fixed colours reads as a bug in the other appearance.
+        let theme = gpui_kit::component::theme::Theme::global(cx);
+        let mut decorations = inkpoint_editor_typeset::Decorations::default();
+        if self.find.open {
+            let (quiet, loud) = find_match_colors(theme.is_dark());
+            decorations = self.document.find_decorations(
+                &self.find.matches,
+                self.find.current.as_ref(),
+                quiet,
+                loud,
+            );
+        }
+        // The selection is extended last so it paints over a match under it.
+        for (key, ranges) in self
+            .document
+            .selection_decorations(highlight, theme.selection)
+        {
+            decorations.entry(key).or_default().extend(ranges);
+        }
         // The document scrolls: without this a document taller than the window
         // has no way to reach its lower half.
         let scrollable = div()
@@ -422,7 +441,7 @@ impl Render for TypesetView {
             view: cx.entity(),
             focus: self.focus.clone(),
             child: surface,
-            caret_color: gpui_kit::component::theme::Theme::global(cx).foreground,
+            caret_color: theme.foreground,
             decorations,
         };
         div()
@@ -431,5 +450,24 @@ impl Render for TypesetView {
             .flex_col()
             .when(self.find.open, |div| div.child(self.find_bar(cx)))
             .child(input_surface)
+    }
+}
+
+/// The two washes a search match gets: every match, and the one in front.
+///
+/// Amber rather than the accent colour: the accent is what links and buttons use,
+/// and a match has to read as "found", not as "clickable". Both are translucent,
+/// so the text under them keeps its contrast in either appearance.
+pub(super) fn find_match_colors(dark: bool) -> (gpui_kit::Hsla, gpui_kit::Hsla) {
+    if dark {
+        (
+            gpui_kit::rgba(0xfbbf_2440_u32).into(),
+            gpui_kit::rgba(0xfbbf_2499_u32).into(),
+        )
+    } else {
+        (
+            gpui_kit::rgba(0xf59e_0b33_u32).into(),
+            gpui_kit::rgba(0xf59e_0b8c_u32).into(),
+        )
     }
 }

@@ -160,7 +160,7 @@ impl TypesetView {
         }
         if self.editor.undo() {
             self.last_error = None;
-            self.reparse();
+            self.reparse(cx);
             cx.notify();
         }
     }
@@ -178,7 +178,7 @@ impl TypesetView {
         }
         if self.editor.redo() {
             self.last_error = None;
-            self.reparse();
+            self.reparse(cx);
             cx.notify();
         }
     }
@@ -469,7 +469,7 @@ impl TypesetView {
         match result {
             Ok(()) => {
                 self.last_error = None;
-                self.reparse();
+                self.reparse(cx);
             }
             Err(message) => self.last_error = Some(message),
         }
