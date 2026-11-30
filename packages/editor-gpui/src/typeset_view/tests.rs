@@ -981,3 +981,30 @@ fn editing_the_frontmatter_keeps_its_fences(cx: &mut TestAppContext) {
         "the closing fence and the body survive: {edited:?}"
     );
 }
+
+/// The HTML preview changes what is drawn, never what is stored.
+#[gpui_kit::test]
+fn toggling_the_html_preview_keeps_the_source(cx: &mut TestAppContext) {
+    let source = "<div>\n<b>bold</b>\n</div>\n\nAfter.\n";
+    let (view, vcx) = open(cx, source);
+    assert_eq!(markdown(&view, vcx), source, "the document opens unchanged");
+
+    view.read_with(&*vcx, |view, _| {
+        assert!(!view.html_preview(), "the preview is off by default");
+    });
+    vcx.update(|_, cx| {
+        view.update(cx, |view, cx| view.set_html_preview(true, cx));
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(
+        markdown(&view, vcx),
+        source,
+        "showing the block as text does not rewrite it"
+    );
+
+    vcx.update(|_, cx| {
+        view.update(cx, |view, cx| view.set_html_preview(false, cx));
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(markdown(&view, vcx), source, "nor does switching back");
+}

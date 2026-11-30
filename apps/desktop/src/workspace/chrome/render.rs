@@ -12,8 +12,8 @@ use crate::appearance::Palette;
 use crate::workspace::{
     CloseDocument, CloseTab, ContinueWithLocalAi, EditFrontmatter, FileAction, FindInFiles,
     MoveToTrash, NewDocument, NewDocumentHere, NewFolderHere, NextTab, OpenDocument, OpenFolder,
-    PreviousTab, RefreshFolder, RenameEntry, RevealInFinder, SaveAs, SaveDocument, Workspace,
-    ZoomIn, ZoomOut, ZoomReset,
+    PreviousTab, RefreshFolder, RenameEntry, RevealInFinder, SaveAs, SaveDocument,
+    ToggleHtmlPreview, Workspace, ZoomIn, ZoomOut, ZoomReset,
 };
 
 use super::host_command::host_command;
@@ -133,6 +133,12 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &EditFrontmatter, window, cx| {
                 this.edit_frontmatter(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleHtmlPreview, _, cx| {
+                this.editor().update(cx, |editor, cx| {
+                    let next = !editor.html_preview();
+                    editor.set_html_preview(next, cx);
+                });
             }))
             .on_action(
                 cx.listener(|this, _: &FindInFiles, window, cx| this.find_in_files(window, cx)),

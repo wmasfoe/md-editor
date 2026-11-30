@@ -24,6 +24,7 @@ impl TypesetView {
             self.document = super::source_mode::parse_document(
                 source.as_ref(),
                 self.source_mode,
+                self.html_preview,
                 &self.diagrams,
             )
             .0;

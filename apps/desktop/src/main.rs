@@ -25,8 +25,8 @@ use std::path::PathBuf;
 use workspace::{
     CloseDocument, CloseTab, ContinueWithLocalAi, EditFrontmatter, FindInFiles, MoveToTrash,
     NewDocument, NewDocumentHere, NewFolderHere, NextTab, OpenDocument, OpenFolder, PreviousTab,
-    RefreshFolder, RenameEntry, RevealInFinder, SaveAs, SaveDocument, Workspace, ZoomIn, ZoomOut,
-    ZoomReset,
+    RefreshFolder, RenameEntry, RevealInFinder, SaveAs, SaveDocument, ToggleHtmlPreview, Workspace,
+    ZoomIn, ZoomOut, ZoomReset,
 };
 
 // Host bindings are also used to build the settings shortcut list.
@@ -188,6 +188,7 @@ fn main() {
             Menu::new("View").items([
                 MenuItem::action("Toggle Outline", ToggleOutline),
                 MenuItem::action("Toggle Markdown Source", ToggleSourceMode),
+                MenuItem::action("Toggle HTML Preview", ToggleHtmlPreview),
             ]),
             Menu::new("Format").items([
                 MenuItem::action("Bold", FormatInline(InlineFormat::Bold)),

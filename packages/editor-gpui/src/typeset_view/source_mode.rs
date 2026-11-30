@@ -9,13 +9,18 @@ use super::TypesetView;
 pub(super) fn parse_document(
     source: &str,
     source_mode: bool,
+    html_preview: bool,
     diagrams: &DiagramRenderer,
 ) -> (TypesetDocument, Option<SharedString>) {
     if source_mode {
         return (TypesetDocument::plain_source(source), None);
     }
 
-    match TypesetDocument::parse_for_editing(source, Some(diagrams as &dyn BlockDecorator)) {
+    match TypesetDocument::parse_for_editing_with_preview(
+        source,
+        Some(diagrams as &dyn BlockDecorator),
+        html_preview,
+    ) {
         Ok(document) => (document, None),
         Err(error) => (TypesetDocument::plain_source(source), Some(error)),
     }

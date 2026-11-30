@@ -55,7 +55,8 @@ actions!(
         ZoomOut,
         ZoomReset,
         FindInFiles,
-        EditFrontmatter
+        EditFrontmatter,
+        ToggleHtmlPreview
     ]
 );
 
