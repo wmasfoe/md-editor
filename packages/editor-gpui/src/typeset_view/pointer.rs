@@ -31,6 +31,9 @@ pub(super) enum DragMode {
 }
 impl TypesetView {
     pub(super) fn reset_drag(&mut self) {
+        // The table gesture is a drag too: a release outside the window, or any
+        // other end of a press, must not leave it armed for the next click.
+        self.table_drag = None;
         self.drag_anchor = None;
         self.drag_start_point = None;
         self.drag_mode = DragMode::Char;
@@ -67,6 +70,8 @@ impl TypesetView {
     /// standing: the handles stayed lit beside a table the user is no longer
     /// pointing at.
     pub(super) fn clear_pointer(&mut self, cx: &mut Context<Self>) {
+        // The pointer is no longer over a handle, so there is nothing to drop onto.
+        self.table_drag = None;
         if self.table_handles.pointer().is_none() {
             return;
         }
