@@ -938,3 +938,46 @@ mod expected_destination_tests {
         }
     }
 }
+
+/// Editing the frontmatter writes back to the source, fences included.
+///
+/// The frontmatter is projected as one YAML block, so it is edited the way any
+/// code block is edited: in place. That is what makes the panel unnecessary —
+/// what the user types lands in the `---` section itself, and the delimiters and
+/// the body around it stay exactly as they were.
+#[gpui_kit::test]
+fn editing_the_frontmatter_keeps_its_fences(cx: &mut TestAppContext) {
+    let source = "---\ntitle: Notes\n---\n\nBody\n";
+    let (view, vcx) = open(cx, source);
+    assert_eq!(
+        markdown(&view, vcx),
+        source,
+        "the frontmatter opens unchanged"
+    );
+
+    let caret = view.read_with(&*vcx, |view, _| {
+        view.markdown().find("Notes").expect("the title") + "Notes".len()
+    });
+    vcx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.focus(window, cx);
+            view.set_caret(caret, cx);
+        });
+    });
+    vcx.simulate_input("!");
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let edited = markdown(&view, vcx);
+    assert!(
+        edited.contains("title: Notes!"),
+        "the keystroke landed in the YAML: {edited:?}"
+    );
+    assert!(
+        edited.starts_with("---\n"),
+        "the opening fence survives: {edited:?}"
+    );
+    assert!(
+        edited.ends_with("---\n\nBody\n"),
+        "the closing fence and the body survive: {edited:?}"
+    );
+}
