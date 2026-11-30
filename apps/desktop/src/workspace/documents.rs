@@ -182,6 +182,9 @@ impl Workspace {
     ) {
         let markdown = self.editor().read(cx).markdown().to_string();
         let document = self.document().clone();
+        // Kept past the move into the job: the finished write has to be applied to
+        // the tab that owns this path, not to whichever tab is in front by then.
+        let target = path.clone();
         self.file_busy = true;
         self.message("Saving document…", cx);
         let job = cx
@@ -193,7 +196,7 @@ impl Workspace {
                 this.file_busy = false;
                 match result {
                     Ok(saved) => {
-                        this.set_document(Arc::new(saved));
+                        this.replace_document_at(&target, saved);
                         this.update_title(window, cx);
                         if !this.dirty(cx) {
                             // The document matches disk, so there is nothing to

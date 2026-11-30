@@ -94,8 +94,6 @@ enum SidebarTab {
 pub(crate) struct Workspace {
     /// Every open document, in strip order, with the editor showing it.
     tabs: TabSet<Tab>,
-    /// Bumped on every edit, so a superseded autosave timer does nothing.
-    autosave_generation: u64,
     /// Documents opened recently, most recent first.
     recent: crate::workspace::recent_files::RecentFiles,
     /// The frontmatter editor, while it is open.
@@ -312,7 +310,6 @@ impl Workspace {
         });
         let view = Self {
             tabs: TabSet::new(Tab::new(Arc::default(), editor)),
-            autosave_generation: 0,
             recent,
             frontmatter_panel: None,
             search_results: Vec::new(),
@@ -357,10 +354,16 @@ impl Workspace {
         &self.tabs.active().document
     }
 
-    /// Replaces the document the active tab shows, keeping its editor and
-    /// history: saving is not a reason to lose undo.
-    pub(super) fn set_document(&mut self, document: Arc<Document>) {
-        self.tabs.active_mut().document = document;
+    /// Puts a saved document on the tab that owns `path`.
+    ///
+    /// The write happens off the main thread, so the user may have switched tabs
+    /// by the time it finishes. Installing the result on whatever is in front
+    /// would give that tab another document's path and dirty state.
+    pub(super) fn replace_document_at(&mut self, path: &std::path::Path, saved: Document) {
+        self.tabs.update_where(
+            |tab| tab.document.path.as_deref() == Some(path),
+            |tab| tab.document = Arc::new(saved),
+        );
     }
 
     /// The editor entity that shows the active document.

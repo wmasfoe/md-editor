@@ -19,12 +19,22 @@ use crate::document::Document;
 pub(crate) struct Tab {
     pub(crate) document: Arc<Document>,
     pub(crate) editor: Entity<DesktopEditor>,
+    /// Bumped on every edit to *this* document.
+    ///
+    /// It is per tab on purpose: a pending autosave has to survive the user typing
+    /// in another document, or switching tabs within the idle window would silently
+    /// cancel it.
+    pub(crate) autosave_generation: u64,
 }
 
 impl Tab {
     /// Wraps a document and its editor.
     pub(crate) fn new(document: Arc<Document>, editor: Entity<DesktopEditor>) -> Self {
-        Self { document, editor }
+        Self {
+            document,
+            editor,
+            autosave_generation: 0,
+        }
     }
 
     /// Whether the buffer differs from what is on disk.
@@ -63,11 +73,6 @@ impl<T> TabSet<T> {
         &self.tabs[self.active]
     }
 
-    /// The tab in front, mutably.
-    pub(crate) fn active_mut(&mut self) -> &mut T {
-        &mut self.tabs[self.active]
-    }
-
     /// Where the active tab sits in the strip.
     pub(crate) fn active_index(&self) -> usize {
         self.active
@@ -88,6 +93,24 @@ impl<T> TabSet<T> {
         self.tabs.push(tab);
         self.active = self.tabs.len() - 1;
         self.active
+    }
+
+    /// Applies `change` to the first tab `matches` accepts.
+    ///
+    /// Both save paths need "the tab that owns this document", which is not the
+    /// tab in front once the write has been running in the background. Returns
+    /// whether a tab was found, so a caller can tell "applied" from "the document
+    /// was closed meanwhile".
+    pub(crate) fn update_where(
+        &mut self,
+        matches: impl Fn(&T) -> bool,
+        change: impl FnOnce(&mut T),
+    ) -> bool {
+        let Some(index) = self.tabs.iter().position(matches) else {
+            return false;
+        };
+        change(&mut self.tabs[index]);
+        true
     }
 
     /// Puts the tab at `index` in front, if there is one.
@@ -277,10 +300,25 @@ mod tests {
     }
 
     #[test]
+    fn an_update_lands_on_the_matching_tab_only() {
+        let mut set = set();
+        set.push("second");
+        assert!(set.update_where(|tab| *tab == "second", |tab| *tab = "renamed"));
+        assert_eq!(set.tabs(), ["first", "renamed"]);
+    }
+
+    #[test]
+    fn an_update_with_no_match_changes_nothing() {
+        let mut set = set();
+        assert!(!set.update_where(|tab| *tab == "absent", |tab| *tab = "x"));
+        assert_eq!(set.tabs(), ["first"]);
+    }
+
+    #[test]
     fn the_active_tab_can_be_edited_through_the_set() {
         let mut set = set();
         set.push("second");
-        *set.active_mut() = "renamed";
+        set.update_where(|tab| *tab == "second", |tab| *tab = "renamed");
         assert_eq!(*set.active(), "renamed");
         assert_eq!(set.tabs(), ["first", "renamed"]);
     }

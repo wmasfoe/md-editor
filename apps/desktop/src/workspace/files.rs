@@ -572,34 +572,75 @@ impl Workspace {
     /// only the newest one writes, so a long typing run produces one save after
     /// the user pauses rather than one per keystroke.
     pub(super) fn schedule_autosave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.document().path.clone() else {
+            return;
+        };
+        self.schedule_autosave_for(path, window, cx);
+    }
+
+    /// Arms the idle timer for one document.
+    ///
+    /// The timer belongs to that document, so an edit in another tab neither
+    /// cancels it nor writes the wrong file. A save that finds the window busy
+    /// re-arms instead of dropping: dropping would leave the document dirty with
+    /// nothing scheduled.
+    fn schedule_autosave_for(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let enabled = crate::settings::current(cx).read(cx).editor.auto_save;
-        let due = super::autosave::is_due(
-            enabled,
-            self.document().path.is_some(),
-            self.dirty(cx),
-            self.editor().read(cx).composing(),
-        );
+        let Some(index) = self
+            .tabs
+            .tabs()
+            .iter()
+            .position(|tab| tab.document.path.as_deref() == Some(path.as_path()))
+        else {
+            return;
+        };
+        let due = {
+            let tab = &self.tabs.tabs()[index];
+            super::autosave::is_due(
+                enabled,
+                true,
+                tab.is_dirty(cx),
+                tab.editor.read(cx).composing(),
+            )
+        };
         if !due {
             return;
         }
-        // The target is fixed now, not when the timer fires: a user who switches
-        // tabs inside the idle window must not have the *new* tab written while the
-        // edited one keeps its unsaved bytes.
-        let Some(target) = self.document().path.clone() else {
-            return;
+        let generation = {
+            let tab = self
+                .tabs
+                .iter_mut()
+                .nth(index)
+                .expect("the index came from this list");
+            tab.autosave_generation = tab.autosave_generation.wrapping_add(1);
+            tab.autosave_generation
         };
-        self.autosave_generation = self.autosave_generation.wrapping_add(1);
-        let generation = self.autosave_generation;
         cx.spawn_in(window, async move |workspace, cx| {
             cx.background_executor()
                 .timer(super::autosave::IDLE_DELAY)
                 .await;
             let _ = workspace.update_in(cx, |this, window, cx| {
-                // A newer edit, or a manual save in flight, supersedes this one.
-                if this.autosave_generation != generation || this.file_busy {
+                if this.file_busy {
+                    // Another write is in flight; try again after another quiet
+                    // window rather than losing the save.
+                    this.schedule_autosave_for(path, window, cx);
                     return;
                 }
-                this.autosave_tab(target, window, cx);
+                let current = this
+                    .tabs
+                    .tabs()
+                    .iter()
+                    .find(|tab| tab.document.path.as_deref() == Some(path.as_path()))
+                    .map(|tab| tab.autosave_generation);
+                if current != Some(generation) {
+                    return;
+                }
+                this.autosave_tab(path, window, cx);
             });
         })
         .detach();
@@ -927,14 +968,12 @@ impl Workspace {
                 this.file_busy = false;
                 match result {
                     Ok(saved) => {
-                        if let Some(tab) = this
-                            .tabs
-                            .iter_mut()
-                            .find(|tab| tab.document.path.as_deref() == Some(path.as_path()))
-                        {
-                            tab.document = Arc::new(saved);
-                        }
+                        this.tabs.update_where(
+                            |tab| tab.document.path.as_deref() == Some(path.as_path()),
+                            |tab| tab.document = Arc::new(saved),
+                        );
                         this.update_title(window, cx);
+                        this.message("Autosaved", cx);
                     }
                     Err(error) => this.message(format!("Autosave failed: {error}"), cx),
                 }
