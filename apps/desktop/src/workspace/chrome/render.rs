@@ -10,10 +10,10 @@ use gpui_kit::{
 
 use crate::appearance::Palette;
 use crate::workspace::{
-    CloseDocument, CloseTab, ContinueWithLocalAi, EditFrontmatter, FileAction, FindInFiles,
-    MoveToTrash, NewDocument, NewDocumentHere, NewFolderHere, NextTab, OpenDocument, OpenFolder,
-    OpenMostRecent, PreviousTab, RefreshFolder, RenameEntry, RevealInFinder, SaveAs, SaveDocument,
-    ToggleHtmlPreview, Workspace, ZoomIn, ZoomOut, ZoomReset,
+    CloseDocument, CloseTab, ContinueWithLocalAi, DismissOverlay, EditFrontmatter, FileAction,
+    FindInFiles, MoveToTrash, NewDocument, NewDocumentHere, NewFolderHere, NextTab, OpenDocument,
+    OpenFolder, OpenMostRecent, PreviousTab, RefreshFolder, RenameEntry, RevealInFinder, SaveAs,
+    SaveDocument, ToggleHtmlPreview, Workspace, ZoomIn, ZoomOut, ZoomReset,
 };
 
 use super::host_command::host_command;
@@ -149,6 +149,7 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &FindInFiles, window, cx| this.find_in_files(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &DismissOverlay, _, cx| this.dismiss_overlay(cx)))
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom(Some(true), cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom(Some(false), cx)))
             .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.zoom(None, cx)))

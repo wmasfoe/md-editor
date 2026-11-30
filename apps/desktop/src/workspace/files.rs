@@ -823,6 +823,25 @@ impl Workspace {
         .detach();
     }
 
+    /// Closes whatever is drawn over the document, topmost first.
+    ///
+    /// Escape is the key people press to get out of a dialog, and every overlay
+    /// here had only a button. The order matches the paint order, so the surface
+    /// the user can see is the one that goes.
+    pub(super) fn dismiss_overlay(&mut self, cx: &mut Context<Self>) {
+        let open = super::overlays::OpenOverlays {
+            frontmatter: self.frontmatter_panel.is_some(),
+            search_results: !self.search_results.is_empty(),
+            name_prompt: self.name_prompt.is_some(),
+        };
+        match super::overlays::next_to_dismiss(open) {
+            Some(super::overlays::Overlay::Frontmatter) => self.cancel_frontmatter_panel(cx),
+            Some(super::overlays::Overlay::SearchResults) => self.clear_search_results(cx),
+            Some(super::overlays::Overlay::NamePrompt) => self.cancel_name_prompt(cx),
+            None => {}
+        }
+    }
+
     /// Closes the cross-file results without opening anything.
     pub(super) fn clear_search_results(&mut self, cx: &mut Context<Self>) {
         if !self.search_results.is_empty() {

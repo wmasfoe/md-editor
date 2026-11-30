@@ -19,9 +19,9 @@ use inkpoint_editor_gpui::{
 use settings::OpenSettings;
 use std::path::PathBuf;
 use workspace::{
-    CloseDocument, CloseTab, ContinueWithLocalAi, EditFrontmatter, FindInFiles, MoveToTrash,
-    NewDocument, NewDocumentHere, NewFolderHere, NextTab, OpenDocument, OpenFolder, OpenMostRecent,
-    PreviousTab, RefreshFolder, RenameEntry, RevealInFinder, SaveAs, SaveDocument,
+    CloseDocument, CloseTab, ContinueWithLocalAi, DismissOverlay, EditFrontmatter, FindInFiles,
+    MoveToTrash, NewDocument, NewDocumentHere, NewFolderHere, NextTab, OpenDocument, OpenFolder,
+    OpenMostRecent, PreviousTab, RefreshFolder, RenameEntry, RevealInFinder, SaveAs, SaveDocument,
     ToggleHtmlPreview, Workspace, ZoomIn, ZoomOut, ZoomReset,
 };
 
@@ -136,6 +136,9 @@ fn main() {
             KeyBinding::new("secondary--", ZoomOut, Some("Inkpoint")),
             KeyBinding::new("secondary-0", ZoomReset, Some("Inkpoint")),
             KeyBinding::new("secondary-shift-f", FindInFiles, Some("Inkpoint")),
+            // Escape leaves an overlay. The text fields inside them bind Escape
+            // themselves (the dialog's input stops it), so typing is unaffected.
+            KeyBinding::new("escape", DismissOverlay, Some("Inkpoint")),
             KeyBinding::new(
                 shortcuts::key(shortcuts::CLOSE),
                 CloseDocument,
