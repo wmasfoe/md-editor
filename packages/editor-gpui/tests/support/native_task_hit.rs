@@ -6,7 +6,15 @@ fn only_a_click_on_the_checkbox_toggles_a_task(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let source = "- [ ] 中英文 task";
     let (view, vcx) = cx.add_window_view(|window, cx| TypesetView::new(window, cx, source));
-    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    // The app typesets after installing; without this the test would hit-test the
+    // literal source the constructor draws.
+    vcx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.typeset_now(cx);
+            let _ = window;
+        })
+    });
+    super::native_harness::settle(vcx, &view);
     vcx.update(|window, cx| {
         view.update(cx, |view, cx| {
             let key = view.document.leaf_at(source.find('中').unwrap()).unwrap();

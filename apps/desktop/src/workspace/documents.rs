@@ -34,6 +34,10 @@ impl Workspace {
         super::apply_typography(&editor, cx);
         editor.update(cx, |editor, cx| {
             editor.set_document_directory(document_directory, cx);
+            // Typesetting a long document costs hundreds of milliseconds; the view
+            // drew the literal source, and this is what replaces it with the styled
+            // tree once a worker is done.
+            editor.typeset_now(cx);
             editor.focus(window, cx);
         });
         let wiring = super::follow_editor(&editor, window, cx);

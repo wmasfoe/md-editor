@@ -173,11 +173,11 @@ fn switching_to_source_invalidates_the_native_layout(cx: &mut TestAppContext) {
     assert_eq!(view.read_with(&*vcx, visible_len), "中文标题".len());
 
     vcx.simulate_keystrokes("cmd-/");
-    draw(vcx);
+    super::native_harness::settle(vcx, &view);
     assert_eq!(view.read_with(&*vcx, visible_len), source.len());
 
     vcx.simulate_keystrokes("cmd-/");
-    draw(vcx);
+    super::native_harness::settle(vcx, &view);
     assert_eq!(view.read_with(&*vcx, visible_len), "中文标题".len());
 }
 
@@ -185,7 +185,8 @@ fn switching_to_source_invalidates_the_native_layout(cx: &mut TestAppContext) {
 fn active_format_reflows_without_moving_the_source_caret(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let (view, vcx) = cx.add_window_view(|window, cx| TypesetView::new(window, cx, ARTICLE));
-    draw(vcx);
+    vcx.update(|_, cx| view.update(cx, |view, cx| view.typeset_now(cx)));
+    super::native_harness::settle(vcx, &view);
     let target = ARTICLE.find("加粗").unwrap() + "加".len();
     let local = |view: &TypesetView| {
         let key = view.document.leaf_at(target).unwrap();
