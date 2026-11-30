@@ -338,8 +338,8 @@ impl Workspace {
 
     /// Selects `path` in Finder.
     pub(super) fn reveal_entry(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
-        let name = crate::file_ops::current_name(path);
-        match crate::file_ops::reveal(path) {
+        let name = crate::workspace::file_ops::current_name(path);
+        match crate::workspace::file_ops::reveal(path) {
             Ok(()) => self.message(format!("Revealed {name} in Finder"), cx),
             Err(error) => self.message(format!("Could not reveal {name}: {error}"), cx),
         }
@@ -358,7 +358,7 @@ impl Workspace {
         if self.file_busy {
             return;
         }
-        let name = crate::file_ops::current_name(&path);
+        let name = crate::workspace::file_ops::current_name(&path);
         self.file_busy = true;
         let answer = window.prompt(
             PromptLevel::Warning,
@@ -374,7 +374,7 @@ impl Workspace {
                 if !matches!(answer, Ok(0)) {
                     return;
                 }
-                match crate::file_ops::delete(&path) {
+                match crate::workspace::file_ops::delete(&path) {
                     Ok(()) => {
                         // A document that no longer exists must not stay open.
                         if this.document().path.as_deref() == Some(path.as_path()) {
@@ -437,18 +437,18 @@ impl Workspace {
         let name = prompt.input.read(cx).value().to_string();
         let result = match &prompt.kind {
             NamePromptKind::NewDocument { directory } => {
-                crate::file_ops::create_document(directory, &name)
+                crate::workspace::file_ops::create_document(directory, &name)
             }
             NamePromptKind::NewDirectory { directory } => {
-                crate::file_ops::create_directory(directory, &name)
+                crate::workspace::file_ops::create_directory(directory, &name)
             }
-            NamePromptKind::Rename { path } => crate::file_ops::rename(path, &name),
+            NamePromptKind::Rename { path } => crate::workspace::file_ops::rename(path, &name),
         };
         match result {
             Ok(path) => {
                 let is_document = matches!(prompt.kind, NamePromptKind::NewDocument { .. });
                 self.message(
-                    format!("{} ready", crate::file_ops::current_name(&path)),
+                    format!("{} ready", crate::workspace::file_ops::current_name(&path)),
                     cx,
                 );
                 let Some(root) = self.folder_root.clone() else {
@@ -629,7 +629,7 @@ impl Workspace {
                     self.message(
                         format!(
                             "Could not read {}: {error}",
-                            crate::file_ops::file_name(path)
+                            crate::workspace::file_ops::file_name(path)
                         ),
                         cx,
                     );
@@ -670,7 +670,7 @@ impl Workspace {
     /// edit lost, so it never blocks opening the document.
     pub(super) fn remember_document(&mut self, path: PathBuf) {
         self.recent.record(path);
-        if let Some(file) = crate::recent_files::recent_files_path()
+        if let Some(file) = crate::workspace::recent_files::recent_files_path()
             && let Err(error) = self.recent.save(&file)
         {
             eprintln!("Could not persist the recent documents: {error}");
@@ -729,7 +729,11 @@ impl Workspace {
             let executor = cx.background_executor();
             let found = executor
                 .spawn(async move {
-                    crate::file_search::search(&root, &query, crate::file_search::MAX_HITS)
+                    crate::workspace::file_search::search(
+                        &root,
+                        &query,
+                        crate::workspace::file_search::MAX_HITS,
+                    )
                 })
                 .await;
             let _ = workspace.update_in(cx, |this, _, cx| {
@@ -747,7 +751,7 @@ impl Workspace {
     }
 
     /// The matches of the last cross-file search.
-    pub(super) fn search_results(&self) -> &[crate::file_search::Hit] {
+    pub(super) fn search_results(&self) -> &[crate::workspace::file_search::Hit] {
         &self.search_results
     }
 
@@ -790,7 +794,7 @@ impl Workspace {
     /// Opens the frontmatter editor, or says why there is nothing to edit.
     pub(super) fn edit_frontmatter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let markdown = self.editor().read(cx).markdown().to_string();
-        let Some(at) = crate::frontmatter::locate(&markdown) else {
+        let Some(at) = crate::workspace::frontmatter::locate(&markdown) else {
             self.message("This document has no frontmatter at the top.", cx);
             return;
         };
@@ -807,14 +811,14 @@ impl Workspace {
         let markdown = self.editor().read(cx).markdown().to_string();
         // Located again rather than remembered: the document may have been edited
         // while the panel was open, and the old range would then cut the wrong bytes.
-        let Some(at) = crate::frontmatter::locate(&markdown) else {
+        let Some(at) = crate::workspace::frontmatter::locate(&markdown) else {
             self.message(
                 "The frontmatter is no longer at the top of this document.",
                 cx,
             );
             return;
         };
-        let updated = crate::frontmatter::rebuild(&markdown, &at, &yaml);
+        let updated = crate::workspace::frontmatter::rebuild(&markdown, &at, &yaml);
         let caret = at.range.start.min(updated.len());
         let result = self.editor().update(cx, |editor, cx| {
             editor.replace_markdown_undoable(updated, Some(caret), cx)

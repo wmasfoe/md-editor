@@ -72,6 +72,13 @@ impl Workspace {
             ),
             None => self.message("Ready", cx),
         }
+        // A cross-file search hit asked for a line. It is applied here rather than
+        // at the click because the file is read off the main thread: seeking then
+        // would have moved the caret in the document that was still open.
+        if let Some(line) = self.pending_seek.take() {
+            self.editor()
+                .update(cx, |editor, cx| editor.seek_line(line, cx));
+        }
     }
 
     pub(crate) fn load_document(

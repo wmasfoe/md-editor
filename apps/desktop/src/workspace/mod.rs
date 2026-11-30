@@ -12,9 +12,13 @@ mod autosave;
 mod chrome;
 mod documents;
 mod drop_target;
+mod file_ops;
+mod file_search;
 mod files;
+mod frontmatter;
 mod hot_exit;
 mod images;
+mod recent_files;
 mod tabs;
 mod zoom;
 
@@ -92,11 +96,11 @@ pub(crate) struct Workspace {
     /// Bumped on every edit, so a superseded autosave timer does nothing.
     autosave_generation: u64,
     /// Documents opened recently, most recent first.
-    recent: crate::recent_files::RecentFiles,
+    recent: crate::workspace::recent_files::RecentFiles,
     /// The frontmatter editor, while it is open.
     frontmatter_panel: Option<FrontmatterPanel>,
     /// Matches from the last cross-file search, empty when there are none.
-    search_results: Vec<crate::file_search::Hit>,
+    search_results: Vec<crate::workspace::file_search::Hit>,
     /// A line to move to once the document being opened has arrived.
     ///
     /// Reading a file happens off the main thread, so a search hit cannot seek
@@ -284,9 +288,9 @@ impl Workspace {
             }
             async move {}
         });
-        let mut recent = crate::recent_files::recent_files_path()
+        let mut recent = crate::workspace::recent_files::recent_files_path()
             .as_deref()
-            .map(crate::recent_files::RecentFiles::load)
+            .map(crate::workspace::recent_files::RecentFiles::load)
             .unwrap_or_default();
         // A document that was moved or deleted must not be offered on the welcome
         // screen and then fail when clicked.

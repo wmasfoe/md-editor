@@ -254,7 +254,7 @@ impl TypesetView {
             }
             inkpoint_editor_core::links::LinkTarget::MissingAnchor(fragment) => {
                 // Report without moving the caret or touching the document.
-                self.last_error = Some(format!("没有找到标题 #{fragment}"));
+                self.last_error = Some(format!("No heading matches #{fragment}"));
                 cx.notify();
             }
         }

@@ -49,10 +49,12 @@ pub(super) struct FindState {
 
 impl FindState {
     pub(super) fn new(window: &mut Window, cx: &mut Context<TypesetView>) -> Self {
-        let input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("在文档中查找... (Enter 下一个)"));
-        let replace_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("替换为... (Enter 替换当前)"));
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Find in document… (Enter for next)")
+        });
+        let replace_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Replace with… (Enter replaces the match)")
+        });
 
         let query_subscription = cx.subscribe_in(
             &input,
@@ -248,7 +250,7 @@ impl TypesetView {
         let badge_text = if query.is_empty() {
             String::new()
         } else if self.find.matches.is_empty() {
-            "无结果".to_string()
+            "No results".to_string()
         } else {
             let current_idx = self
                 .find
@@ -348,7 +350,7 @@ impl TypesetView {
                             .small()
                             .ghost()
                             .label("↑")
-                            .tooltip("上一个 (Shift+Enter)")
+                            .tooltip("Previous (Shift+Enter)")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let query = this.find.input.read(cx).value().to_string();
                                 this.find_match(&query, true);
@@ -360,7 +362,7 @@ impl TypesetView {
                             .small()
                             .ghost()
                             .label("↓")
-                            .tooltip("下一个 (Enter)")
+                            .tooltip("Next (Enter)")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let query = this.find.input.read(cx).value().to_string();
                                 this.find_match(&query, false);
@@ -374,7 +376,7 @@ impl TypesetView {
                             .when(case_active, |b| b.primary())
                             .when(!case_active, |b| b.ghost())
                             .label("Aa")
-                            .tooltip("区分大小写 (Alt+⌘+C)")
+                            .tooltip("Match case (Alt+Cmd+C)")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.find.options.case_sensitive =
                                     !this.find.options.case_sensitive;
@@ -389,7 +391,7 @@ impl TypesetView {
                             .when(word_active, |b| b.primary())
                             .when(!word_active, |b| b.ghost())
                             .label("\\b")
-                            .tooltip("全词匹配 (Alt+⌘+W)")
+                            .tooltip("Whole word (Alt+Cmd+W)")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.find.options.whole_word = !this.find.options.whole_word;
                                 let query = this.find.input.read(cx).value().to_string();
@@ -403,7 +405,7 @@ impl TypesetView {
                             .when(regex_active, |b| b.primary())
                             .when(!regex_active, |b| b.ghost())
                             .label(".*")
-                            .tooltip("正则表达式 (Alt+⌘+R)")
+                            .tooltip("Regular expression (Alt+Cmd+R)")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.find.options.regex = !this.find.options.regex;
                                 let query = this.find.input.read(cx).value().to_string();
@@ -417,7 +419,7 @@ impl TypesetView {
                             .when(self.find.show_replace, |b| b.primary())
                             .when(!self.find.show_replace, |b| b.ghost())
                             .label("⇄")
-                            .tooltip("展开/折叠替换 (⌘H)")
+                            .tooltip("Show or hide replace (Cmd+H)")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.find.show_replace = !this.find.show_replace;
                                 cx.notify();
@@ -428,7 +430,7 @@ impl TypesetView {
                             .small()
                             .ghost()
                             .label("✕")
-                            .tooltip("关闭 (Esc)")
+                            .tooltip("Close (Esc)")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.find.open = false;
                                 this.focus.focus(window, cx);
@@ -448,8 +450,8 @@ impl TypesetView {
                             Button::new("replace-one-btn")
                                 .small()
                                 .ghost()
-                                .label("替换")
-                                .tooltip("替换当前 (Enter)")
+                                .label("Replace")
+                                .tooltip("Replace this match (Enter)")
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.replace_current(window, cx);
                                     cx.notify();
@@ -459,8 +461,8 @@ impl TypesetView {
                             Button::new("replace-all-btn")
                                 .small()
                                 .primary()
-                                .label("全部替换")
-                                .tooltip("替换所有匹配项")
+                                .label("Replace all")
+                                .tooltip("Replace every match")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.replace_all(cx);
                                     cx.notify();

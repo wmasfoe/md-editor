@@ -44,7 +44,7 @@ impl NamePromptKind {
         match self {
             Self::NewDocument { .. } => "Untitled.md".to_owned(),
             Self::NewDirectory { .. } => "New Folder".to_owned(),
-            Self::Rename { path } => crate::file_ops::current_name(path),
+            Self::Rename { path } => crate::workspace::file_ops::current_name(path),
         }
     }
 

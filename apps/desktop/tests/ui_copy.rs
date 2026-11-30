@@ -26,16 +26,29 @@ fn sources(directory: &Path, found: &mut Vec<PathBuf>) {
         if path.is_dir() {
             sources(&path, found);
         } else if path.extension().and_then(|extension| extension.to_str()) == Some("rs") {
-            found.push(path);
+            // A `tests.rs` is Chinese content in fixtures, not copy: the whole file
+            // is the test module, so cutting at `#[cfg(test)]` cannot exclude it.
+            if path.file_name().and_then(|name| name.to_str()) != Some("tests.rs") {
+                found.push(path);
+            }
         }
     }
 }
 
 #[test]
 fn no_user_facing_copy_is_chinese() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    // The window's copy lives in two crates: the desktop host and the editor view
+    // that draws the find bar. Scanning only the host is what let the search panel
+    // stay Chinese while the rest of the window was English.
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let roots = [
+        manifest.join("src"),
+        manifest.join("../../packages/editor-gpui/src"),
+    ];
     let mut files = Vec::new();
-    sources(&root, &mut files);
+    for root in roots {
+        sources(&root, &mut files);
+    }
     assert!(!files.is_empty(), "the scan found no sources");
 
     let mut offenders = Vec::new();
