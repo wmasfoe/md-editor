@@ -669,6 +669,9 @@ impl Workspace {
     /// Best effort: a list that cannot be written is a convenience lost, not an
     /// edit lost, so it never blocks opening the document.
     pub(super) fn remember_document(&mut self, path: PathBuf) {
+        // Drop entries whose file has gone before adding this one, so a document
+        // deleted while the app is running does not linger until the next launch.
+        self.recent.prune_missing();
         self.recent.record(path);
         if let Some(file) = crate::workspace::recent_files::recent_files_path()
             && let Err(error) = self.recent.save(&file)
