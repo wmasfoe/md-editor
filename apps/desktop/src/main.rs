@@ -37,8 +37,13 @@ mod shortcuts {
     pub const QUIT: Shortcut = ("Quit", "cmd-q", "ctrl-q");
     pub const OUTLINE: Shortcut = ("Show outline", "cmd-shift-b", "ctrl-shift-b");
     pub const SOURCE_MODE: Shortcut = ("Toggle Markdown source", "cmd-/", "ctrl-/");
+    pub const ZOOM_IN: Shortcut = ("Zoom in", "cmd-=", "ctrl-=");
+    pub const ZOOM_IN_SHIFTED: Shortcut = ("Zoom in", "cmd-+", "ctrl-+");
+    pub const ZOOM_OUT: Shortcut = ("Zoom out", "cmd--", "ctrl--");
+    pub const ZOOM_RESET: Shortcut = ("Actual size", "cmd-0", "ctrl-0");
+    pub const FIND_IN_FILES: Shortcut = ("Find in files", "cmd-shift-f", "ctrl-shift-f");
     pub const SETTINGS: Shortcut = ("Settings", "cmd-,", "ctrl-,");
-    pub const ALL: [Shortcut; 9] = [
+    pub const ALL: [Shortcut; 10] = [
         NEW,
         OPEN,
         OPEN_FOLDER,
@@ -48,6 +53,7 @@ mod shortcuts {
         OUTLINE,
         SOURCE_MODE,
         SETTINGS,
+        FIND_IN_FILES,
     ];
 
     pub fn key(shortcut: Shortcut) -> &'static str {
@@ -131,11 +137,30 @@ fn main() {
                 Some("Inkpoint"),
             ),
             KeyBinding::new(shortcuts::key(shortcuts::SAVE_AS), SaveAs, Some("Inkpoint")),
-            KeyBinding::new("secondary-=", ZoomIn, Some("Inkpoint")),
-            KeyBinding::new("secondary-+", ZoomIn, Some("Inkpoint")),
-            KeyBinding::new("secondary--", ZoomOut, Some("Inkpoint")),
-            KeyBinding::new("secondary-0", ZoomReset, Some("Inkpoint")),
-            KeyBinding::new("secondary-shift-f", FindInFiles, Some("Inkpoint")),
+            KeyBinding::new(shortcuts::key(shortcuts::ZOOM_IN), ZoomIn, Some("Inkpoint")),
+            // `cmd-=` is what the "=" key reports with the modifier held, so the
+            // plain "=" spelling is the one that fires; "+" is bound too because
+            // that is what the key is labelled.
+            KeyBinding::new(
+                shortcuts::key(shortcuts::ZOOM_IN_SHIFTED),
+                ZoomIn,
+                Some("Inkpoint"),
+            ),
+            KeyBinding::new(
+                shortcuts::key(shortcuts::ZOOM_OUT),
+                ZoomOut,
+                Some("Inkpoint"),
+            ),
+            KeyBinding::new(
+                shortcuts::key(shortcuts::ZOOM_RESET),
+                ZoomReset,
+                Some("Inkpoint"),
+            ),
+            KeyBinding::new(
+                shortcuts::key(shortcuts::FIND_IN_FILES),
+                FindInFiles,
+                Some("Inkpoint"),
+            ),
             // Escape leaves an overlay. The text fields inside them bind Escape
             // themselves (the dialog's input stops it), so typing is unaffected.
             KeyBinding::new("escape", DismissOverlay, Some("Inkpoint")),
