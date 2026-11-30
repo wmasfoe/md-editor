@@ -53,7 +53,8 @@ actions!(
         PreviousTab,
         ZoomIn,
         ZoomOut,
-        ZoomReset
+        ZoomReset,
+        FindInFiles
     ]
 );
 

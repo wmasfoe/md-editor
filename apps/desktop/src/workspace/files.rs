@@ -704,3 +704,47 @@ impl Workspace {
         }
     }
 }
+
+impl Workspace {
+    /// Searches the open folder for the text selected in the document.
+    ///
+    /// The selection is the query because that is the gesture available without a
+    /// second text field: select a phrase, ask where else it appears.
+    pub(super) fn find_in_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.folder_root.clone() else {
+            self.message("Open a folder to search across files.", cx);
+            return;
+        };
+        let (range, markdown) = {
+            let editor = self.editor().read(cx);
+            (editor.selected_range(), editor.markdown().to_string())
+        };
+        let query = markdown.get(range).unwrap_or_default().trim().to_owned();
+        if query.is_empty() {
+            self.message("Select the text to look for in other files.", cx);
+            return;
+        }
+        self.message(format!("Searching for \u{201c}{query}\u{201d}\u{2026}"), cx);
+        cx.spawn_in(window, async move |workspace, cx| {
+            let executor = cx.background_executor();
+            let found = executor
+                .spawn(async move {
+                    crate::file_search::search(&root, &query, crate::file_search::MAX_HITS)
+                })
+                .await;
+            let _ = workspace.update_in(cx, |this, _, cx| {
+                if found.is_empty() {
+                    this.message("No other file has that text.", cx);
+                    return;
+                }
+                let files: std::collections::HashSet<&std::path::Path> =
+                    found.iter().map(|hit| hit.path.as_path()).collect();
+                this.message(
+                    format!("{} matches in {} files", found.len(), files.len()),
+                    cx,
+                );
+            });
+        })
+        .detach();
+    }
+}

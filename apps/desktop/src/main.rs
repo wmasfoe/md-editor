@@ -2,6 +2,7 @@ mod app_data;
 mod appearance;
 mod document;
 mod file_ops;
+mod file_search;
 mod folder;
 mod image_assets;
 mod link_target;
@@ -21,9 +22,9 @@ use inkpoint_editor_gpui::{
 use settings::OpenSettings;
 use std::path::PathBuf;
 use workspace::{
-    CloseDocument, CloseTab, ContinueWithLocalAi, MoveToTrash, NewDocument, NewDocumentHere,
-    NewFolderHere, NextTab, OpenDocument, OpenFolder, PreviousTab, RefreshFolder, RenameEntry,
-    RevealInFinder, SaveAs, SaveDocument, Workspace, ZoomIn, ZoomOut, ZoomReset,
+    CloseDocument, CloseTab, ContinueWithLocalAi, FindInFiles, MoveToTrash, NewDocument,
+    NewDocumentHere, NewFolderHere, NextTab, OpenDocument, OpenFolder, PreviousTab, RefreshFolder,
+    RenameEntry, RevealInFinder, SaveAs, SaveDocument, Workspace, ZoomIn, ZoomOut, ZoomReset,
 };
 
 // Host bindings are also used to build the settings shortcut list.
@@ -136,6 +137,7 @@ fn main() {
             KeyBinding::new("secondary-+", ZoomIn, Some("Inkpoint")),
             KeyBinding::new("secondary--", ZoomOut, Some("Inkpoint")),
             KeyBinding::new("secondary-0", ZoomReset, Some("Inkpoint")),
+            KeyBinding::new("secondary-shift-f", FindInFiles, Some("Inkpoint")),
             KeyBinding::new(
                 shortcuts::key(shortcuts::CLOSE),
                 CloseDocument,
