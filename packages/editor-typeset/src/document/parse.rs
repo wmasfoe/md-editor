@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use gpui_kit::SharedString;
-use gpui_kit::base::text::editor_host::{BlockNode, Paragraph, parse_markdown};
+use gpui_kit::base::text::editor_host::{BlockNode, CodeBlock, Paragraph, Span, parse_markdown};
 use inkpoint_editor_core::{BlockKind, MarkdownDocument, SourceBlock};
 
 use super::{BlockDecorator, LeafSpan, TypesetDocument};
@@ -121,6 +121,45 @@ impl TypesetDocument {
                 decorator,
                 scale,
             );
+        }
+        // Frontmatter is metadata, not body text. Left to the Markdown parser it
+        // becomes a rule and a paragraph, so the `---` lines show up as page
+        // furniture. One YAML block is what it is, and the code renderer already
+        // knows how to draw and edit that.
+        let mut spans_before = spans_before;
+        if let Some(frontmatter) = frontmatter_block(load_products().0.as_slice()) {
+            let range = frontmatter.range.clone();
+            let yaml = frontmatter_yaml(&source[range.clone()]);
+            let overlapping = parsed
+                .iter()
+                .zip(spans_before.iter())
+                .filter(|(_, span)| {
+                    span.as_ref()
+                        .is_some_and(|span| span.start < range.end && span.end > range.start)
+                })
+                .count();
+            if overlapping > 0 {
+                let first = parsed
+                    .iter()
+                    .position(|block| {
+                        block
+                            .span()
+                            .is_some_and(|span| span.start < range.end && span.end > range.start)
+                    })
+                    .unwrap_or(0);
+                parsed.splice(
+                    first..first + overlapping,
+                    std::iter::once(BlockNode::CodeBlock(CodeBlock::new(
+                        yaml.into(),
+                        Some("yaml".into()),
+                        Some(Span {
+                            start: range.start,
+                            end: range.end,
+                        }),
+                    ))),
+                );
+                spans_before.splice(first..first + overlapping, std::iter::once(Some(range)));
+            }
         }
         let (parsed, spans_before) = if editable {
             retain_empty_lines(parsed, spans_before, &source)
@@ -431,4 +470,32 @@ pub(super) fn gather_cells(blocks: &[SourceBlock], out: &mut Vec<Range<usize>>) 
         }
         gather_cells(&block.children, out);
     }
+}
+
+/// The document's leading frontmatter block, when it has one.
+fn frontmatter_block(blocks: &[SourceBlock]) -> Option<&SourceBlock> {
+    blocks
+        .first()
+        .filter(|block| block.kind == BlockKind::Frontmatter)
+}
+
+/// The YAML inside a frontmatter block, without its delimiter lines.
+fn frontmatter_yaml(text: &str) -> String {
+    fn is_fence(line: &str) -> bool {
+        let trimmed = line.trim();
+        trimmed == "---" || trimmed == "+++"
+    }
+
+    let mut lines: Vec<&str> = text.lines().collect();
+    if lines.first().copied().is_some_and(is_fence) {
+        lines.remove(0);
+    }
+    if lines.last().copied().is_some_and(is_fence) {
+        lines.pop();
+    }
+    let mut yaml = lines.join("\n");
+    if !yaml.is_empty() {
+        yaml.push('\n');
+    }
+    yaml
 }

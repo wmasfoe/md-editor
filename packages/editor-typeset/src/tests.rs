@@ -555,3 +555,38 @@ fn a_caret_over_an_inline_formula_maps_to_the_whole_range() {
     assert_eq!(document.source_offset(key, 2), Some(2));
     assert_eq!(document.source_offset_before(key, 5), Some(7));
 }
+
+/// Frontmatter is metadata, not a rule and a paragraph.
+#[test]
+fn frontmatter_renders_as_one_yaml_block() {
+    let source = "---\ntitle: Notes\ncount: 3\n---\n\nBody\n";
+    let document = TypesetDocument::parse_for_editing(source, None).expect("parses");
+    match document.blocks().first().expect("a first block") {
+        BlockNode::CodeBlock(code) => {
+            assert_eq!(code.lang().as_deref(), Some("yaml"));
+            assert_eq!(code.code().as_ref(), "title: Notes\ncount: 3\n");
+        }
+        other => panic!("expected a code block, got {other:?}"),
+    }
+    // The block still owns the frontmatter's source range, so the caret resolves.
+    let key = document.leaf_key(0).expect("a leaf");
+    let span = document.span_of(key).expect("a span");
+    assert_eq!(span.start, 0);
+    assert_eq!(span.end, source.find("\n\nBody").expect("the body"));
+}
+
+/// Source mode keeps the delimiters and the YAML exactly as written.
+#[test]
+fn source_mode_shows_the_frontmatter_verbatim() {
+    let source = "---\ntitle: Notes\n---\n\nBody\n";
+    let document = TypesetDocument::plain_source(source);
+    assert_eq!(
+        document.blocks().len(),
+        source.lines().count() + 1,
+        "the trailing newline keeps a row for the caret"
+    );
+    assert!(matches!(
+        document.blocks().first(),
+        Some(BlockNode::Paragraph(_))
+    ));
+}
