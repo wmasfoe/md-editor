@@ -168,9 +168,6 @@ pnpm dev:utools
 # 6. 运行官网
 pnpm dev:site
 
-# 7. 运行分发 Worker
-pnpm dev:worker
-
 # 8. 测试与检查
 pnpm test        # 单元测试
 pnpm typecheck   # TypeScript 类型检查
@@ -197,8 +194,10 @@ pnpm build:site
 pnpm release:desktop   # 升版本号，写中英文 Changelog，打 v* 标签
 pnpm release:web       # 本地构建并部署到 Vercel
 pnpm release:site      # 部署官网
-pnpm deploy:worker     # 部署 Cloudflare Worker
 ```
+
+下载中心（Cloudflare Worker + R2）已独立到 [wmasfoe/downloads](https://github.com/wmasfoe/downloads)，
+本仓通过它的 GitHub Action 发布产物。
 
 ---
 
@@ -213,8 +212,6 @@ md-editor/
 │   ├── utools/                  # uTools 插件
 │   ├── web/                     # Web Playground (Vite + React 19)
 │   └── site/                    # 官网与下载中心 (Next.js)
-├── infra/
-│   └── distribution-worker/     # Cloudflare Worker 下载网关 (R2，带兜底)
 ├── packages/
 │   ├── core/                    # 文档状态、命令、快捷键与无头运行时
 │   ├── editor/                  # 框架无关的浏览器编辑器：CodeMirror 6、事务与交互

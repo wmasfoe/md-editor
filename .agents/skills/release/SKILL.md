@@ -30,7 +30,6 @@ This skill guides agents through the end-to-end lifecycle for versioning, change
 | **Desktop App** | `pnpm release:desktop` | `pnpm release:desktop:version` | `v*` (e.g. `v0.12.1`) | `.github/workflows/release-desktop.yml` | `apps/desktop/package.json`<br>`src-tauri/tauri.conf.json`<br>`src-tauri/Cargo.toml`<br>`apps/desktop/CHANGELOG*.md` | Cloudflare R2 (`/inkpoint/desktop/`)<br>Homebrew Tap<br>GitHub Releases |
 | **Web Playground** | `pnpm release:web` | `pnpm release:web:version`<br>`pnpm release:web:publish` | `web-v*` (archival tag only) | `.github/workflows/release-web.yml` | `apps/web/package.json`<br>`apps/web/CHANGELOG*.md` | Vercel Production (`editor.jiaqi.im/playground`) |
 | **Official Site** | `pnpm release:site` | N/A | Triggered on release or manual | Vercel CLI Prebuilt Deploy | Sourced from Desktop & Web changelogs | Vercel Production (`editor.jiaqi.im`) |
-| **Distribution Worker** | `pnpm deploy:worker` | N/A | Manual / Infrastructure deploy | Cloudflare Worker CLI | `infra/distribution-worker` | Cloudflare Edge (`download.jiaqi.im`) |
 | **uTools Plugin** | Manual Review | `apps/utools/package.json` | `utools-v*` | `.github/workflows/release-utools.yml` | `apps/utools/package.json`<br>`apps/utools/CHANGELOG*.md` | uTools Developer Center (manual submission) |
 | **Public NPM Packages** | `pnpm release:packages` | `pnpm changeset:version` | `<pkg>@<version>` | `.github/workflows/release-npm-packages.yml` | `packages/*/package.json`<br>`packages/*/CHANGELOG.md` | npm registry (`https://registry.npmjs.org`) |
 
@@ -86,12 +85,11 @@ pnpm build:ios       # dist-mobile/Inkpoint-<version>-unsigned.ipa (needs macOS 
    - Reads `apps/desktop/CHANGELOG.md` and `apps/web/CHANGELOG.md`.
    - `/changelog` route uses Next.js ISR (`export const revalidate = 300`) for high-performance edge caching.
 
-### 3.5 Distribution Worker Deployment (`infra/distribution-worker`)
-1. **Deploy Worker**:
-   ```bash
-   pnpm deploy:worker
-   ```
-2. Deploys updated Cloudflare Worker handling download redirects, device directories, and release API metadata.
+### 3.5 Download Center (separate repository)
+The Cloudflare Worker, the publish API and the publish action live in
+[wmasfoe/downloads](https://github.com/wmasfoe/downloads). This repository only uploads artifacts to
+it: `release-desktop.yml` stages `dist-download/` and calls `wmasfoe/downloads@v1`.
+There is nothing to deploy here — merge a PR there and its `Deploy worker` workflow ships it.
 
 ### 3.6 Public NPM Packages Release (`packages/*`)
 1. **Prerequisite**: Ensure `NPM_TOKEN` is configured in GitHub Repository Secrets (**Settings -> Secrets and variables -> Actions**).
