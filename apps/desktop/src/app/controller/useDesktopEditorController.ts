@@ -16,7 +16,8 @@ import { bindRecentFileMenuEvents } from "../events/recent-file-events";
 import { bindBrowserDirtyDocumentGuard, bindTauriCloseGuard } from "../events/window-guards";
 import { inspectLinkedFileTarget, openExternalTarget } from "../../desktop/link-service";
 import { openAboutWindowWithToast } from "../../desktop/about-window";
-import { listenToFolderChanged } from "../../desktop/folder-watcher-events";
+import { listenToFolderChanged, listenToFolderMissing } from "../../desktop/folder-watcher-events";
+import { unwatchFolder } from "../../desktop/file-adapter";
 import { listenToDesktopFileOpens } from "../../desktop/file-open-events";
 import { APP_DISPLAY_NAME } from "../../lib/app-name";
 import {
@@ -47,6 +48,7 @@ import { useDocumentUiStore } from "../stores/document-ui-store";
 import { recordModeMenuChecked } from "../stores/mode-menu-store";
 import { useFileActionStore } from "../stores/file-action-store";
 import { useFileTreeStore } from "../stores/file-tree-store";
+import { createFolderWatchReactions } from "./folder-watch-reactions";
 import { useSidebarStore } from "../stores/sidebar-store";
 import { isUpdateActionBusy, shouldShowEditorUpdateAction } from "../updates/update-status";
 import { listenUpdateCommands } from "../updates/update-bridge";
@@ -845,10 +847,28 @@ export function useDesktopEditorController({
   );
 
   useEffect(() => {
-    return listenToFolderChanged(() => {
-      void useFileTreeStore.getState().refreshOpenedFolder(fileService);
+    // 监听触发的后台刷新失败不能冒成全局 unhandledrejection：工作区被删除/改名时
+    // 这类拒绝会稳定地变成 Sentry 告警，而用户什么也看不到。策略见
+    // `folder-watch-reactions.ts`（停止监听 + 只提示一次 + 根目录消失时清空状态）。
+    const reactions = createFolderWatchReactions({
+      refreshFolder: () => useFileTreeStore.getState().refreshOpenedFolder(fileService),
+      clearFolder: () => useFileTreeStore.getState().clearFolder(),
+      stopWatching: () => {
+        void unwatchFolder();
+      },
+      notify: (notice) => {
+        showToast(
+          t(notice === "folder-missing" ? "toasts.folderMissing" : "toasts.folderRefreshFailed"),
+        );
+      },
     });
-  }, [fileService]);
+    const disposeChanged = listenToFolderChanged(reactions.onFolderChanged);
+    const disposeMissing = listenToFolderMissing(reactions.onFolderMissing);
+    return () => {
+      disposeChanged?.();
+      disposeMissing?.();
+    };
+  }, [fileService, showToast, t]);
 
   useEffect(() => {
     const media = window.matchMedia("(max-width: 959px)");

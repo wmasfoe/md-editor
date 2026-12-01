@@ -761,6 +761,8 @@ export const zh = {
     copyFailed: "复制失败，请手动选择复制",
     updateCheckError: "检查更新失败",
     recentFilesFailed: "最近文件保存失败。",
+    folderMissing: "已打开的文件夹已不存在，已停止同步。",
+    folderRefreshFailed: "刷新文件夹失败，已停止自动同步。",
     editorNotReady: "编辑器尚未准备好，无法应用这次修改。",
     editorApplyFailed: "编辑器未能应用修改：{{status}}。",
     switchModeFailed: "编辑器尚未准备好，无法切换模式。",

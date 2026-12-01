@@ -2,7 +2,8 @@
  * @fileoverview Sentry 错误上报初始化模块
  *
  * 根据用户在设置中启用的错误上报开关，延迟初始化 Sentry SDK。
- * 仅收集生产环境下的 JS 异常与未处理 Promise rejection，不采集用户文档内容或个人数据。
+ * 仅收集生产环境下的 JS 异常与未处理 Promise rejection，不采集用户文档内容或个人数据；
+ * 事件文案中的绝对路径与文件名在上报前统一抹除（见 `scrubPaths`）。
  * 设备信息（OS、版本、架构）由 Sentry 自动采集。
  *
  * 开发环境（包括 dev、test、e2e）严格不上报任何异常与告警，避免无谓消耗配额与干扰开发调试。
@@ -72,14 +73,14 @@ export function sanitizeBreadcrumbs<T extends { category?: string; level?: strin
 /**
  * Sentry beforeSend 钩子处理函数。
  * 1. 若处于开发环境，或者用户未开启错误上报，直接返回 null 丢弃事件；
- * 2. 移除包含敏感文本信息的 console breadcrumbs。
+ * 2. 移除包含敏感文本信息的 console breadcrumbs；
+ * 3. 抹掉事件文案里的绝对路径与文件名（见 `scrubPaths`）。
  */
 export function handleBeforeSend<
   T extends {
     breadcrumbs?: Array<{ category?: string; level?: string }>;
     message?: string;
     exception?: { values?: Array<{ value?: string }> };
-    tags?: Record<string, unknown>;
   },
 >(event: T, options: { isDev?: boolean; isEnabled?: boolean } = {}): T | null {
   const isDev = options.isDev ?? isDevelopmentEnvironment();
@@ -92,32 +93,11 @@ export function handleBeforeSend<
   if (event.breadcrumbs) {
     event.breadcrumbs = sanitizeBreadcrumbs(event.breadcrumbs);
   }
-  if (isStyleLearningEvent(event)) {
-    scrubPaths(event);
-  }
+  // 全部事件都抹路径，不只是风格学习：文件系统错误天然带工作区路径。
+  // 不抹会泄漏用户的目录结构，而且同一个 bug 会因路径不同被 Sentry 拆成多个 issue。
+  scrubPaths(event);
 
   return event;
-}
-
-/**
- * 风格学习相关的事件：错误信息里可能带工作区路径与文件名。
- * 学习相关代码在上报前会设置 `feature: "style-learning"` 标签；消息匹配只作为兜底。
- */
-export function isStyleLearningEvent(event: {
-  readonly message?: string;
-  readonly tags?: Record<string, unknown>;
-  readonly exception?: { values?: Array<{ value?: string }> };
-}): boolean {
-  const tag = event.tags?.feature ?? event.tags?.module;
-  if (tag === "style-learning") return true;
-  const texts = [event.message ?? "", ...(event.exception?.values ?? []).map((v) => v.value ?? "")];
-  return texts.some(
-    (text) =>
-      text.includes("style-learning") ||
-      text.includes("风格学习") ||
-      text.includes("风格样本") ||
-      text.includes("读取样本失败"),
-  );
 }
 
 /** 路径片段允许中文、字母数字与内部空格（`我的 笔记.md`） */
@@ -295,8 +275,8 @@ export async function ensureSentryInitialized(): Promise<void> {
 }
 
 /**
- * 上报风格学习失败。学习本身对用户保持静默，但错误上报需要带
- * `feature: "style-learning"` 标签，`beforeSend` 才会去掉其中的工作区路径与文件名（O-3）。
+ * 上报风格学习失败。学习本身对用户保持静默；`feature: "style-learning"` 标签保留下来，
+ * 便于在 Sentry 里只看这类事件（路径与文件名由 `beforeSend` 统一抹除）。
  */
 export async function captureStyleLearningError(error: unknown): Promise<void> {
   if (isDevelopmentEnvironment() || !isErrorReportingEnabled) return;

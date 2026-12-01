@@ -33,12 +33,36 @@ test.describe("B-4 查找与替换面板", () => {
       .toBe(true);
   });
 
-  test("openReplace 打开替换面板", async ({ page }) => {
+  test("openReplace 打开替换面板并展开替换行", async ({ page }) => {
     await openHarness(page);
     await page.locator(".cm-content").click();
 
     expect(await page.evaluate(() => window.__CODEMIRROR_EDITOR_E2E__!.openReplace())).toBe(true);
     await expect(page.locator(".cm-search-liquid-panel")).toBeVisible();
+    // 替换行默认折叠；「替换」命令不展开它，用户会以为替换没生效。
+    await expect(page.locator(".cm-replace-row")).toBeVisible();
+  });
+
+  test("面板已打开时再次 openFind 不抛错，焦点仍在面板内", async ({ page }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+
+    await openHarness(page);
+    await page.locator(".cm-content").click();
+
+    expect(await page.evaluate(() => window.__CODEMIRROR_EDITOR_E2E__!.openFind())).toBe(true);
+    await expect(page.locator(".cm-search-liquid-panel")).toBeVisible();
+
+    // INKPOINT-K：适配器被当成 EditorView 传给 openSearchPanel，第二次打开会走
+    // `getPanel(view)` → `view.plugin(...)` 并抛 `t.plugin is not a function`。
+    expect(await page.evaluate(() => window.__CODEMIRROR_EDITOR_E2E__!.openFind())).toBe(true);
+    await expect(page.locator(".cm-search-liquid-panel")).toBeVisible();
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.__CODEMIRROR_EDITOR_E2E__!.getSearchPanelState().focusedInside),
+      )
+      .toBe(true);
+    expect(pageErrors).toEqual([]);
   });
 
   test("Escape 关闭面板且正文恢复可编辑", async ({ page }) => {

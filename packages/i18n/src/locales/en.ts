@@ -775,6 +775,8 @@ export const en: TranslationSchema = {
     copyFailed: "Failed to copy, please copy manually",
     updateCheckError: "Failed to check for updates",
     recentFilesFailed: "Failed to save recent file.",
+    folderMissing: "The opened folder no longer exists. Folder syncing has stopped.",
+    folderRefreshFailed: "Failed to refresh the folder. Automatic syncing has stopped.",
     editorNotReady: "Editor is not ready to apply this modification.",
     editorApplyFailed: "Editor failed to apply modification: {{status}}.",
     switchModeFailed: "Editor is not ready to switch mode.",

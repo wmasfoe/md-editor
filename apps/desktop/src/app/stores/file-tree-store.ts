@@ -37,6 +37,8 @@ export interface FileTreeStore {
   ) => Promise<void>;
   refreshOpenedFolder: (fileService: RuntimeFileService, documentPath?: string) => Promise<void>;
   showOpenedFolder: (folder: MarkdownFolder) => void;
+  /** 清空当前工作区（监听根目录已消失时调用）。 */
+  clearFolder: () => void;
   createTreeItem: (
     fileService: RuntimeFileService,
     parentPath: string,
@@ -123,6 +125,9 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
     sidebar.setSidebarMode("files");
     sidebar.setIsSidebarVisible(true);
     void watchFolder(folder.rootPath);
+  },
+  clearFolder: () => {
+    set({ folder: null });
   },
   createTreeItem: async (fileService, parentPath, kind, name) => {
     const folder = get().folder;

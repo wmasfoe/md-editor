@@ -779,6 +779,8 @@ export const ja: TranslationSchema = {
     copyFailed: "コピーに失敗しました。手動で選択してコピーしてください",
     updateCheckError: "アップデートの確認に失敗しました",
     recentFilesFailed: "最近使ったファイルの保存に失敗しました。",
+    folderMissing: "開いているフォルダーは存在しません。同期を停止しました。",
+    folderRefreshFailed: "フォルダーの更新に失敗しました。自動同期を停止しました。",
     editorNotReady: "エディタの準備が完了していないため、変更を適用できません。",
     editorApplyFailed: "エディタに変更を適用できませんでした: {{status}}。",
     switchModeFailed: "エディタの準備が完了していないため、モードを切り替えられません。",

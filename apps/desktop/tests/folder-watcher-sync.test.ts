@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { useFileTreeStore } from "../src/app/stores/file-tree-store";
-import { listenToFolderChanged, FOLDER_CHANGED_EVENT } from "../src/desktop/folder-watcher-events";
+import {
+  listenToFolderChanged,
+  listenToFolderMissing,
+  FOLDER_CHANGED_EVENT,
+  FOLDER_MISSING_EVENT,
+} from "../src/desktop/folder-watcher-events";
 import { watchFolder, unwatchFolder } from "../src/desktop/file-adapter";
 import type { RuntimeFileService, MarkdownFolder } from "@md-editor/file-system";
 
@@ -10,23 +15,25 @@ describe("folder watcher and tree sync", () => {
     await expect(unwatchFolder()).resolves.toBeUndefined();
   });
 
-  it("returns undefined for listenToFolderChanged outside Tauri", () => {
+  it("returns undefined for folder listeners outside Tauri", () => {
     const cleanup = listenToFolderChanged(() => {});
     expect(cleanup).toBeUndefined();
+    expect(listenToFolderMissing(() => {})).toBeUndefined();
     expect(FOLDER_CHANGED_EVENT).toBe("md-editor-folder-changed");
+    // Rust 侧先判根目录是否还在，前端据这个事件走「工作区消失」分支。
+    expect(FOLDER_MISSING_EVENT).toBe("md-editor-folder-missing");
+  });
+
+  it("clears the opened folder when the watched root disappears", () => {
+    useFileTreeStore.setState({ folder: fixtureFolder() });
+
+    useFileTreeStore.getState().clearFolder();
+
+    expect(useFileTreeStore.getState().folder).toBeNull();
   });
 
   it("refreshes opened folder even without active document", async () => {
-    const mockFolder: MarkdownFolder = {
-      rootName: "notes",
-      rootPath: "/workspace/notes",
-      tree: {
-        name: "notes",
-        path: "/workspace/notes",
-        kind: "directory",
-        children: [{ name: "intro.md", path: "/workspace/notes/intro.md", kind: "markdown" }],
-      },
-    };
+    const mockFolder: MarkdownFolder = fixtureFolder();
 
     const refreshedFolder: MarkdownFolder = {
       ...mockFolder,
@@ -51,3 +58,16 @@ describe("folder watcher and tree sync", () => {
     expect(useFileTreeStore.getState().folder?.tree.children?.length).toBe(2);
   });
 });
+
+function fixtureFolder(): MarkdownFolder {
+  return {
+    rootName: "notes",
+    rootPath: "/workspace/notes",
+    tree: {
+      name: "notes",
+      path: "/workspace/notes",
+      kind: "directory",
+      children: [{ name: "intro.md", path: "/workspace/notes/intro.md", kind: "markdown" }],
+    },
+  };
+}

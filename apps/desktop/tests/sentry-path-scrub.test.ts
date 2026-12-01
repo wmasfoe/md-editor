@@ -1,17 +1,14 @@
+/**
+ * 上报前路径脱敏：事件文案里的绝对路径与文件名统一替换成占位符。
+ *
+ * 背景（INKPOINT-F/G/H/J/M/N）：文件系统错误天然带工作区路径。旧实现只对风格学习事件
+ * 抹路径，于是「打开着的文件夹被删掉」这类事件会把用户的完整目录结构送上去；
+ * 同时同一个 bug 因路径不同被 Sentry 拆成多个 issue，告警噪音被放大。
+ */
 import { describe, expect, it } from "vitest";
-import {
-  handleBeforeSend,
-  isStyleLearningEvent,
-  scrubPaths,
-} from "../src/app/error-reporting/sentry";
+import { handleBeforeSend, scrubPaths } from "../src/app/error-reporting/sentry";
 
-describe("O-3: style-learning events are scrubbed of paths", () => {
-  it("recognises style-learning events by tag or message", () => {
-    expect(isStyleLearningEvent({ tags: { feature: "style-learning" } })).toBe(true);
-    expect(isStyleLearningEvent({ message: "风格学习失败" })).toBe(true);
-    expect(isStyleLearningEvent({ message: "unrelated failure" })).toBe(false);
-  });
-
+describe("事件文案脱敏", () => {
   it("removes absolute paths and file names but keeps the error description", () => {
     const event = {
       message: "读取样本失败：/Users/me/notes/diary/private.md 无法读取",
@@ -26,18 +23,25 @@ describe("O-3: style-learning events are scrubbed of paths", () => {
     expect(scrubbed.exception.values[0]!.value).not.toContain("C:\\Users");
   });
 
-  it("only scrubs style-learning events in beforeSend", () => {
+  it("scrubs every event in beforeSend, not only style-learning ones", () => {
     const style = handleBeforeSend(
       { message: "风格学习失败：/Users/me/notes/a.md", tags: { feature: "style-learning" } },
       { isDev: false, isEnabled: true },
     );
     expect(style?.message).not.toContain("/Users/me");
 
-    const other = handleBeforeSend(
-      { message: "保存失败：/Users/me/notes/a.md" },
+    // 文件系统错误的真实形状：Rust 侧把路径拼进错误串。
+    const fsEvent = handleBeforeSend(
+      {
+        message:
+          "Failed to resolve root folder /home/user/rb-author/build/test-work/inkpoint/cases/button-new-seed: No such file or directory (os error 2)",
+      },
       { isDev: false, isEnabled: true },
     );
-    expect(other?.message).toContain("/Users/me");
+    expect(fsEvent?.message).toBe(
+      "Failed to resolve root folder [path]: No such file or directory (os error 2)",
+    );
+    expect(fsEvent?.message).not.toContain("/home/user");
   });
 
   it("keeps numbers, versions and ordinary text intact", () => {
@@ -55,12 +59,11 @@ describe("O-3: style-learning events are scrubbed of paths", () => {
       const scrubbed = scrubPaths({ message });
       expect(scrubbed.message).not.toContain("private.md");
       expect(scrubbed.message).not.toContain("a.md");
-      expect(isStyleLearningEvent({ message })).toBe(true);
     }
   });
 });
 
-describe("O-3: CJK paths and engine failures", () => {
+describe("CJK paths and engine failures", () => {
   it("strips Chinese file paths and bare Chinese file names", () => {
     expect(scrubPaths({ message: "该文件不能作为风格样本：日记/2024/私人.md" }).message).toBe(
       "该文件不能作为风格样本：[path]",
@@ -71,7 +74,7 @@ describe("O-3: CJK paths and engine failures", () => {
   });
 });
 
-describe("O-3: uppercase extensions and spaced names", () => {
+describe("uppercase extensions and spaced names", () => {
   it("strips uppercase extensions and file names containing spaces", () => {
     expect(scrubPaths({ message: "该文件不能作为风格样本：合同.MD" }).message).toBe(
       "该文件不能作为风格样本：[file]",
@@ -85,7 +88,7 @@ describe("O-3: uppercase extensions and spaced names", () => {
   });
 });
 
-describe("O-3: spaced directory names", () => {
+describe("spaced directory names", () => {
   it("strips paths whose folders contain spaces", () => {
     expect(scrubPaths({ message: "该文件不能作为风格样本：客户A/我的 笔记.md" }).message).toBe(
       "该文件不能作为风格样本：[path]",
@@ -96,7 +99,7 @@ describe("O-3: spaced directory names", () => {
   });
 });
 
-describe("O-3: whitespace handling", () => {
+describe("whitespace handling", () => {
   it("joins spaced segments but never merges across a newline", () => {
     expect(scrubPaths({ message: "该文件不能作为风格样本：我的\t笔记.md" }).message).toBe(
       "该文件不能作为风格样本：[file]",
@@ -106,7 +109,7 @@ describe("O-3: whitespace handling", () => {
   });
 });
 
-describe("O-3: extensionless absolute directories", () => {
+describe("extensionless absolute directories", () => {
   it("strips workspace and app-data directory paths", () => {
     const message =
       "无法创建风格学习数据目录：/Users/ikun/Library/Application Support/md-editor/style-learning (os error 13)";
