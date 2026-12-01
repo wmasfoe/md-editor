@@ -763,6 +763,8 @@ export const zhHant: TranslationSchema = {
     copyFailed: "複製失敗，請手動選取複製",
     updateCheckError: "檢查更新失敗",
     recentFilesFailed: "最近檔案儲存失敗。",
+    folderMissing: "已開啟的資料夾已不存在，已停止同步。",
+    folderRefreshFailed: "重新整理資料夾失敗，已停止自動同步。",
     editorNotReady: "編輯器尚未準備就緒，無法套用這次修改。",
     editorApplyFailed: "編輯器未能套用修改：{{status}}。",
     switchModeFailed: "編輯器尚未準備就緒，無法切換模式。",

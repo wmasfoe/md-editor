@@ -6,6 +6,18 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 
 pub const FOLDER_CHANGED_EVENT: &str = "md-editor-folder-changed";
+/// 监听根目录本身消失（被删除、改名或移走）时发出。
+///
+/// 与 `FOLDER_CHANGED_EVENT` 分开是契约问题：前端拿到变化事件后要调
+/// `refresh_markdown_folder`，而根目录已经不存在时那次调用必定失败。让 Rust 先判根，
+/// 前端才能直接走「工作区消失」的清理分支，而不是把一次必然失败的刷新
+/// 抛成未捕获 rejection 打进 Sentry。
+pub const FOLDER_MISSING_EVENT: &str = "md-editor-folder-missing";
+
+/// 监听根目录是否已经不可用（被删除、改名，或不再是目录）。
+pub fn is_watch_root_missing(root: &Path) -> bool {
+    !root.is_dir()
+}
 
 pub struct FolderWatcherState {
     debouncer: Mutex<Option<Debouncer<RecommendedWatcher>>>,
@@ -73,9 +85,15 @@ pub(crate) fn watch_folder(
     *debouncer_lock = None;
 
     let app_clone = app.clone();
+    let watched_root = canonical.clone();
     let mut debouncer = new_debouncer(
         Duration::from_millis(300),
         move |res: DebounceEventResult| {
+            // 根目录消失后 notify 只会送来残余事件；先判根，让前端走缺失分支。
+            if is_watch_root_missing(&watched_root) {
+                let _ = app_clone.emit(FOLDER_MISSING_EVENT, ());
+                return;
+            }
             if let Ok(events) = res {
                 let has_relevant = events.iter().any(|event| !is_ignored_path(&event.path));
                 if has_relevant {
@@ -116,6 +134,14 @@ pub(crate) fn unwatch_folder(state: tauri::State<'_, FolderWatcherState>) -> Res
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn detects_missing_watch_root() {
+        assert!(is_watch_root_missing(Path::new(
+            "/this/path/should/not/exist/inkpoint-watch-root"
+        )));
+        assert!(!is_watch_root_missing(&std::env::temp_dir()));
+    }
 
     #[test]
     fn ignores_git_internal_files() {
