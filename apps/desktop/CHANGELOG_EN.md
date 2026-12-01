@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.3 - 2026-12-01
+
+- Fix a crash when reopening the find panel, reveal the replace row, and stop repeated errors after the opened folder is deleted. Error reports no longer include workspace paths.
+
 ## 0.25.2 - 2026-11-23 (#298)
 
 - Shortcut defaults are now derived from the single @md-editor/core keymap table (fixing case drift between the settings panel and the core registry), and formatting chords reach the editor through resolveKeymaps so remapping, unbinding and backup aliases behave consistently.
