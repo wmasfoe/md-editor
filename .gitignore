@@ -102,3 +102,6 @@ dist-mobile/
 **/src-tauri/binaries/*.dll
 **/src-tauri/binaries/*.dylib
 style-eval-out/
+
+# 下载中心发布暂存目录（由 release-desktop.yml 在 CI 内创建）
+dist-download/
