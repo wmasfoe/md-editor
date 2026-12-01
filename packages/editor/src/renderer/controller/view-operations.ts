@@ -252,9 +252,24 @@ export function executeViewFormatting(view: RendererViewAdapter, commandId: stri
   return executeFormattingCommand(cmView, commandId);
 }
 
+/**
+ * 取底层真实 `EditorView`。
+ *
+ * `RendererViewAdapter` 只是控制器的窄接口：它有 `state` / `dispatch`，但没有 CodeMirror
+ * 的 `plugin` 与 `dom`。把适配器直接 cast 成 `EditorView` 传给 `openSearchPanel`，第一次
+ * 打开面板能走通（只用到 `state` / `dispatch`），但「面板已打开」那条分支要走
+ * `getPanel(view)` → `view.plugin(...)`，于是抛 `t.plugin is not a function`（INKPOINT-K），
+ * 并且在 keydown 捕获阶段冒成未捕获的 Promise rejection。
+ *
+ * 依赖真实视图的视图轴操作一律经这里取，不要再用 `as unknown as EditorView`。
+ */
+function resolveEditorView(view: RendererViewAdapter): EditorView | null {
+  return view.editorView ?? null;
+}
+
 /** 打开文档内查找面板 */
 export function openViewFind(view: RendererViewAdapter): boolean {
-  const cmView = view as unknown as EditorView | null;
+  const cmView = resolveEditorView(view);
   if (!cmView) {
     return false;
   }
@@ -268,15 +283,14 @@ export function openViewFind(view: RendererViewAdapter): boolean {
  * 面板 mount 会同步聚焦查找框，微任务和下一帧再聚焦一次，避免被那次聚焦盖掉。
  */
 export function openViewReplace(view: RendererViewAdapter): boolean {
-  const cmView = view as unknown as EditorView | null;
+  const cmView = resolveEditorView(view);
   if (!cmView) {
     return false;
   }
   const opened = openSearchPanel(cmView);
+  // 替换行是面板 DOM 里的一行，只有真实视图才有 `dom`；拿适配器时这里曾恒为 undefined，
+  // 「替换」于是永远停在折叠态。
   const root = cmView.dom;
-  if (!root?.querySelector) {
-    return opened;
-  }
   const revealed = revealReplaceInput(root);
   const refocus = () => {
     revealReplaceInput(root);
