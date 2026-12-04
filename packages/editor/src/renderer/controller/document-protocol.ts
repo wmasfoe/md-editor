@@ -9,15 +9,16 @@ import {
   Transaction,
   type StateEffect,
 } from "@codemirror/state";
-import type {
-  DocumentSnapshot,
-  DocumentStateEvent,
-  EditorMode,
-  ModePortResult,
-  ModeReceipt,
-  ModeRequest,
-  RendererExternalEditReceipt,
-  RendererSyncResult,
+import {
+  diffMarkdownChanges,
+  type DocumentSnapshot,
+  type DocumentStateEvent,
+  type EditorMode,
+  type ModePortResult,
+  type ModeReceipt,
+  type ModeRequest,
+  type RendererExternalEditReceipt,
+  type RendererSyncResult,
 } from "@md-editor/core";
 import { normalizeLineEndings } from "@md-editor/shared";
 
@@ -208,6 +209,38 @@ export function sync(
       context.pendingModeReceipt = null;
       break;
     }
+    case "external-reconcile": {
+      if (snapshot.mode !== currentMode) {
+        return context.reconcileRequired(snapshot.stateRevision);
+      }
+      const contentChanged = eventMarkdown !== currentMarkdown;
+      if (
+        snapshot.contentRevision !==
+        (contentChanged ? context.contentRevision + 1 : context.contentRevision)
+      ) {
+        return context.reconcileRequired(snapshot.stateRevision);
+      }
+      if (!contentChanged) {
+        // 只有磁盘基线（savedMarkdown）前进：视图不需要任何事务，脏标记由快照接管。
+        break;
+      }
+      if (
+        context.compositionActive ||
+        context.view.isComposing ||
+        context.pendingLocalSequences.length > 0 ||
+        context.pendingExternalEdit !== null ||
+        context.pendingModeReceipt !== null
+      ) {
+        // 组合输入中改写文档会打断上屏；有待确认事务时也不该替它猜次序。
+        // 两者都交给 `reconcile` 兜底（同样不写入历史，只是粒度更粗）。
+        return context.reconcileRequired(snapshot.stateRevision);
+      }
+      if (!applyReconciledContent(context, currentMarkdown, eventMarkdown)) {
+        return context.reconcileRequired(snapshot.stateRevision);
+      }
+      context.acceptSnapshotBookkeeping(snapshot);
+      return context.recordSyncResult({ status: "applied", transactionCount: 1 });
+    }
     case "metadata":
     case "save-settled":
     case "save-verification-required": {
@@ -224,6 +257,44 @@ export function sync(
 
   context.acceptSnapshotBookkeeping(snapshot);
   return context.recordSyncResult({ status: "acknowledged", transactionCount: 0 });
+}
+
+/**
+ * 把同一篇文档的外部核对结果落成**局部**事务。
+ *
+ * 关键约束：这次改动**不进本地历史**（`addToHistory: false`），只作为一次视图事务
+ * 参与 CodeMirror 的撤销栈映射 —— 用户按一次撤销仍然只回退自己刚打的字，外部改动
+ * 原样留在文档里。整篇替换做不到这件事：它把已有历史事件的位置映射到已经被覆盖的
+ * 区间上，撤销反而丢内容。这也是不重建 `EditorState` 的原因：重建会直接清空历史。
+ *
+ * @returns 视图最终文本是否已等于目标文本
+ */
+function applyReconciledContent(
+  context: DocumentProtocolContext,
+  currentMarkdown: string,
+  markdown: string,
+): boolean {
+  try {
+    context.view.dispatch({
+      changes: diffMarkdownChanges(currentMarkdown, markdown),
+      annotations: [
+        Transaction.addToHistory.of(false),
+        authorizeWysiwygProtectedChange.of(true),
+        rendererTransactionOrigin.of({ kind: "external-reconcile" }),
+      ],
+    });
+  } catch (error) {
+    console.error("[external-reconcile dispatch failed]", error);
+    context.lastErrorCode = "EXTERNAL_RECONCILE_DISPATCH_FAILED";
+    return false;
+  }
+  if (context.view.state.doc.toString() !== markdown) {
+    // 变更过滤器（受保护区 / WYSIWYG 投影）吃掉了改动：如实报告失配，
+    // 由 `reconcile` 用整篇对齐兜底，绝不让视图与文档模型静默漂移。
+    context.lastErrorCode = "EXTERNAL_RECONCILE_MISMATCH";
+    return false;
+  }
+  return true;
 }
 
 export function reconcile(

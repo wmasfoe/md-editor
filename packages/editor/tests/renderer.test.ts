@@ -581,6 +581,7 @@ describe("CodeMirror renderer lifecycle and protocol", () => {
         status: "succeeded",
         commit: "committed",
         filePath: "/alpha.md",
+        version: "sha256:alpha",
         warnings: [],
       }).status,
     ).toBe("applied");
@@ -1146,5 +1147,160 @@ describe("CodeMirror renderer selection handling", () => {
     expect(probe.selectionAnchor).toBe(0);
     expect(probe.selectionHead).toBe(30);
     expect(probe.selectionRangeCount).toBe(1);
+  });
+});
+
+/** 外部核对：代际不变，正文与磁盘基线一起前进（core 侧见 `reconcileExternalContent`）。 */
+function reconcileFromDisk(
+  setup: RendererSetup,
+  markdown: string,
+  savedMarkdown: string,
+): DocumentStateEvent {
+  const before = setup.document.getSnapshot();
+  const result = setup.document.reconcileExternalContent(
+    {
+      markdown,
+      savedMarkdown,
+      expectedGeneration: before.documentGeneration,
+      expectedContentRevision: before.contentRevision,
+    },
+    { kind: "command", commandId: "file.externalChange" },
+  );
+  if (result.status !== "applied") {
+    throw new Error(`Expected an applied external reconciliation, received ${result.status}.`);
+  }
+  return result.event;
+}
+
+describe("same-document external reconciliation", () => {
+  it("R22 applies a disjoint disk edit without ending the generation or the undo stack", () => {
+    const setup = createSetup({ markdown: "# Post\n\nalpha\n\nbeta\n" });
+    setup.harness.typeAsUser(8, 13, "alpha (draft)");
+    setup.harness.setScrollTop(120);
+    const before = setup.harness.probe();
+    expect(before.undoDepth).toBe(1);
+
+    const merged = "# Post\n\nalpha (draft)\n\nbeta (disk)\n";
+    const event = reconcileFromDisk(setup, merged, "# Post\n\nalpha\n\nbeta (disk)\n");
+
+    // 事件被认作「已应用」，且**没有**重建 EditorState（代际/stateEpoch 不变）。
+    expect(setup.syncResults.at(-1)).toEqual({ status: "applied", transactionCount: 1 });
+    expect(setup.events.at(-1)).toBe(event);
+    const after = setup.harness.probe();
+    expect(after.markdown).toBe(merged);
+    expect(after.documentGeneration).toBe(before.documentGeneration);
+    expect(after.stateEpochId).toBe(before.stateEpochId);
+    expect(after.stateReplacementCount).toBe(before.stateReplacementCount);
+    expect(after.explicitStateCreationCount).toBe(before.explicitStateCreationCount);
+    expect(after.undoDepth).toBe(1);
+    expect(after.scrollTop).toBe(120);
+    // 外部改动不进本地历史。
+    expect(after.reconciliationTransactionCount).toBe(1);
+
+    // 撤销只回退用户自己打的字，磁盘改动原样保留。
+    expect(setup.harness.undo()).toBe(true);
+    expect(setup.harness.probe().markdown).toBe("# Post\n\nalpha\n\nbeta (disk)\n");
+    expect(setup.harness.redo()).toBe(true);
+    expect(setup.harness.probe().markdown).toBe(merged);
+  });
+
+  it("R23 keeps the user edit correct when the disk edit shifts its position", () => {
+    const setup = createSetup({ markdown: "alpha\n\nmiddle\n\nbeta\n" });
+    setup.harness.typeAsUser(7, 13, "middle (draft)");
+    const merged = "alpha\n\ninserted by disk\n\nmiddle (draft)\n\nbeta (disk)\n";
+
+    reconcileFromDisk(setup, merged, "alpha\n\ninserted by disk\n\nmiddle\n\nbeta (disk)\n");
+
+    expect(setup.harness.probe().markdown).toBe(merged);
+    // 撤销：局部编辑的位置已被外部插入挤后，撤销仍必须只回退那段编辑。
+    expect(setup.harness.undo()).toBe(true);
+    expect(setup.harness.probe().markdown).toBe(
+      "alpha\n\ninserted by disk\n\nmiddle\n\nbeta (disk)\n",
+    );
+    expect(setup.harness.redo()).toBe(true);
+    expect(setup.harness.probe().markdown).toBe(merged);
+  });
+
+  it("R23a applies several disk hunks as one non-history transaction", () => {
+    const base = "one\ntwo\nthree\nfour\n";
+    const setup = createSetup({ markdown: base });
+    // 局部编辑落在末尾一行：磁盘改动同时动了开头与中间，位置整体后移。
+    const at = base.indexOf("four");
+    setup.harness.typeAsUser(at, at + "four".length, "four (draft)");
+    const merged = "zero\none\ntwo\nthree and a half\nfour (draft)\n";
+
+    reconcileFromDisk(setup, merged, "zero\none\ntwo\nthree and a half\nfour\n");
+
+    const probe = setup.harness.probe();
+    expect(probe.markdown).toBe(merged);
+    expect(probe.undoDepth).toBe(1);
+    expect(probe.documentTransactionCount).toBe(2);
+    expect(setup.harness.undo()).toBe(true);
+    expect(setup.harness.probe().markdown).toBe("zero\none\ntwo\nthree and a half\nfour\n");
+    expect(setup.harness.redo()).toBe(true);
+    expect(setup.harness.probe().markdown).toBe(merged);
+  });
+
+  it("R24 acknowledges a baseline-only reconciliation without any view transaction", () => {
+    const setup = createSetup({ markdown: "value\n", savedMarkdown: "older\n" });
+    const before = setup.harness.probe();
+
+    const event = reconcileFromDisk(setup, "value\n", "value\n");
+
+    expect(setup.events.at(-1)).toBe(event);
+    expect(setup.syncResults.at(-1)).toEqual({ status: "acknowledged", transactionCount: 0 });
+    expect(setup.harness.probe()).toMatchObject({
+      markdown: "value\n",
+      documentTransactionCount: before.documentTransactionCount,
+      undoDepth: before.undoDepth,
+      persistenceStatus: "verified",
+    });
+  });
+
+  it("R25 defers a reconciled change while an IME composition is active", () => {
+    const setup = createSetup({ markdown: "alpha\n" });
+    setup.harness.typeAsUser(0, 5, "draft");
+    setup.harness.startComposition();
+
+    reconcileFromDisk(setup, "draft\nbeta\n", "beta\n");
+
+    // 组合输入中不派发任何事务（会打断上屏）：交给 `synchronizeRendererEvent` 的对齐兜底，
+    // 它同样不写历史。
+    expect(setup.syncResults.at(-1)).toMatchObject({ status: "reconcile-required" });
+    expect(setup.harness.probe().markdown).toBe("draft\n");
+    expect(setup.harness.probe().reconciliationTransactionCount).toBe(0);
+
+    setup.harness.renderer.reconcile(setup.document.getSnapshot());
+    expect(setup.harness.probe()).toMatchObject({
+      markdown: "draft\nbeta\n",
+      undoDepth: 1,
+      reconciliationTransactionCount: 1,
+    });
+  });
+
+  it("R26 rejects a reconciliation whose content revision does not match its text", () => {
+    const setup = createSetup(
+      { markdown: "alpha\n" },
+      { wireTransitions: false, commitLocalChanges: false },
+    );
+    const base = setup.document.getSnapshot();
+    const inconsistent = cloneSnapshot(base, {
+      markdown: "alpha\nbeta\n",
+      stateRevision: base.stateRevision + 1,
+      // 文本变了，内容版本却没前进
+      contentRevision: base.contentRevision,
+      savedMarkdown: "beta\n",
+    });
+
+    expect(
+      setup.harness.renderer.sync({
+        snapshot: inconsistent,
+        transition: {
+          kind: "external-reconcile",
+          origin: { kind: "command", commandId: "file.externalChange" },
+        },
+      }),
+    ).toMatchObject({ status: "reconcile-required" });
+    expect(setup.harness.probe().markdown).toBe("alpha\n");
   });
 });
