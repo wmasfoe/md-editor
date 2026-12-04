@@ -752,6 +752,19 @@ export const zh = {
     saveUnconfirmedDesc: "上一次保存结果无法确认。请再次保存并确认成功，或明确放弃后再继续。",
     saveDiscardDesc: "继续后将切换到其他文档。你可以先保存，或放弃尚未保存的更改。",
   },
+  externalConflict: {
+    title: "文件已在磁盘上被外部修改",
+    description:
+      "“{{name}}”在你编辑期间被其他程序改动，当前草稿与磁盘版本存在无法自动合并的差异。草稿没有被写入该文件。",
+    missingDescription: "“{{name}}”已不在原位置。当前草稿仍完整保留在编辑器中。",
+    unknownDescription:
+      "“{{name}}”的保存已被阻止：磁盘上的文件已变化，且暂时无法确认它的当前内容。草稿仍完整保留在编辑器中，没有被写入该文件。",
+    diffTitle: "磁盘版本（−）↔ 当前草稿（+）",
+    truncated: "仅显示前 {{count}} 行差异",
+    loadDisk: "载入磁盘版本",
+    keepDraft: "保留草稿",
+    saveAs: "另存为…",
+  },
   toasts: {
     saveSuccess: "保存成功",
     saveError: "保存失败: {{message}}",
@@ -769,6 +782,10 @@ export const zh = {
     noRecentFiles: "没有最近打开的文件",
     chooseFromRecentMenu: "请从“最近文件”菜单中选择要打开的文件。",
     saveUncertain: "无法确认保存是否完成。请验证磁盘文件后再次保存。",
+    externalChangeMerged: "磁盘上的文件已被外部修改，已自动合并；剩余草稿仍未保存。",
+    externalChangeRefreshed: "磁盘上的文件已被外部修改，已载入最新内容。",
+    externalChangeLoadFailed: "无法载入磁盘版本，草稿保持不变。",
+    externalChangeReviewExpired: "这份差异审阅属于此前的那篇文档，已失效；当前文档没有改动。",
     saveWarning: "已保存。附加操作警告：{{warning}}",
     saved: "已保存。",
     docSavedToStorage: "文档已保存至本地存储",

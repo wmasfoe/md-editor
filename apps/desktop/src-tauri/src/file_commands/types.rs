@@ -12,6 +12,8 @@ pub(crate) const FILE_TREE_MENU_PREFIX: &str = "md-editor:file-tree:";
 pub(crate) struct MarkdownDocumentFile {
     pub(crate) file_path: String,
     pub(crate) markdown: String,
+    /// 打开时观测到的磁盘内容版本令牌，作为「期望基线」交给前端保存保护使用
+    pub(crate) version: String,
 }
 
 /// 打开的工作区/目录根节点及其完整树结构。

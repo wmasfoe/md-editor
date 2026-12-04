@@ -770,6 +770,20 @@ export const ja: TranslationSchema = {
     saveDiscardDesc:
       "続行すると他のドキュメントに切り替わります。先に保存するか、未保存の変更を破棄してください。",
   },
+  externalConflict: {
+    title: "ファイルがディスク上で変更されました",
+    description:
+      "編集中に別のプログラムが「{{name}}」を変更しました。下書きとディスク上の内容は自動で統合できない差異があります。下書きはこのファイルに書き込まれていません。",
+    missingDescription:
+      "「{{name}}」は元の場所に存在しません。下書きはエディター内にそのまま残っています。",
+    unknownDescription:
+      "「{{name}}」の保存はブロックされました：ディスク上のファイルが変更され、現在の内容を確認できませんでした。下書きはエディター内にそのまま残っており、このファイルには書き込まれていません。",
+    diffTitle: "ディスク上の内容（−）↔ 現在の下書き（+）",
+    truncated: "差分の先頭 {{count}} 行のみ表示しています",
+    loadDisk: "ディスク上の内容を読み込む",
+    keepDraft: "下書きを保持",
+    saveAs: "名前を付けて保存…",
+  },
   toasts: {
     saveSuccess: "保存しました",
     saveError: "保存に失敗しました: {{message}}",
@@ -788,6 +802,13 @@ export const ja: TranslationSchema = {
     chooseFromRecentMenu: "「最近使ったファイル」メニューから開くファイルを選択してください。",
     saveUncertain:
       "保存が完了したか確認できません。ディスク上のファイルを確認後、再度保存してください。",
+    externalChangeMerged:
+      "ファイルがディスク上で変更されました。変更は自動的に統合され、未保存の編集は残っています。",
+    externalChangeRefreshed: "ファイルがディスク上で変更されたため、最新の内容を読み込みました。",
+    externalChangeLoadFailed:
+      "ディスク上の内容を読み込めませんでした。下書きは変更されていません。",
+    externalChangeReviewExpired:
+      "この差分レビューは別のドキュメントのものなので無効になりました。現在のドキュメントは変更されていません。",
     saveWarning: "保存しました。追加操作の警告: {{warning}}",
     saved: "保存しました。",
     docSavedToStorage: "ドキュメントをローカルストレージに保存しました",

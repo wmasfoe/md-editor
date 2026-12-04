@@ -2,6 +2,8 @@ use tauri::{Emitter, Manager};
 
 mod about_window;
 mod app_menu;
+mod document_sync;
+mod document_watcher;
 mod file_commands;
 mod file_open;
 mod folder_watcher;
@@ -34,6 +36,8 @@ use app_menu::{
     update_recent_files_menu, ModeMenuState,
 };
 use app_menu::{MENU_ACTION_EVENT, SELECT_ALL_MENU_EVENT, SELECT_ALL_MENU_ITEM};
+use document_sync::read_markdown_document_version;
+use document_watcher::{unwatch_markdown_document, watch_markdown_document, DocumentWatcherState};
 use file_commands::{
     allow_asset_path, attach_save_runtime, check_path_exists, copy_file_tree_path,
     create_markdown_tree_item, delete_markdown_tree_item, export_html_to_pdf, inspect_linked_file,
@@ -119,6 +123,7 @@ pub fn run() {
         .manage(SaveCommitGate::default())
         .manage(file_open::PendingFileOpens::default())
         .manage(FolderWatcherState::default())
+        .manage(DocumentWatcherState::default())
         .manage(StyleLearningScope::default())
         .manage(local_ai_runtime::LocalAiRuntimeState::default())
         // D-2：View 菜单勾选态镜像状态（app_menu::set_mode_menu_checked 写入，build_app_menu 读取）
@@ -150,6 +155,9 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             history_diff::diff_history_lines,
+            read_markdown_document_version,
+            watch_markdown_document,
+            unwatch_markdown_document,
             open_markdown_document,
             open_markdown_document_at_path,
             file_open::take_pending_file_open,

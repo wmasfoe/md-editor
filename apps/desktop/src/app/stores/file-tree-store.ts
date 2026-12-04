@@ -14,6 +14,7 @@ import { useConfirmationStore } from "./confirmation-store";
 import { useFileActionStore } from "./file-action-store";
 import { useSidebarStore } from "./sidebar-store";
 import { watchFolder } from "../../desktop/file-adapter";
+import { clearDocumentDiskBaseline, followDocumentPath } from "../controller/document-disk-sync";
 import { syncStyleLearningRename } from "../ai/style-learning/style-exclusions";
 import { workspaceRelativePath } from "../ai/style-learning/paths";
 import { useStyleLearningStore } from "../ai/style-learning/style-learning-store";
@@ -69,6 +70,8 @@ export function applyFileTreeMutation(
       origin: { kind: "command", commandId: "file-tree.rename" },
     });
     assertDocumentMutationApplied(coreResult.status, "rename the open document");
+    // 重命名/移动仍是同一份磁盘内容：让期望基线跟随新路径，保存保护不因此失效。
+    followDocumentPath(mutation.filePath);
     return;
   }
 
@@ -81,6 +84,8 @@ export function applyFileTreeMutation(
     { kind: "command", commandId: "file-tree.delete" },
   );
   assertDocumentMutationApplied(coreResult.status, "replace the deleted open document");
+  // 文档已不再关联任何磁盘文件，旧基线必须失效，否则下一次保存会拿别的文件版本比对。
+  clearDocumentDiskBaseline();
 }
 
 function assertDocumentMutationApplied(status: string, operation: string): void {
