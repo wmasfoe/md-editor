@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.26.0 - 2026-12-04 (#316, #318)
+
+- Follow external edits to the current Markdown file. Clean documents refresh automatically, compatible edits merge while preserving undo history, and conflicts open for review. Inkpoint checks the disk version before saving to protect changes from other tools.
+- Preview Chinese typography changes to spacing and common punctuation in the current selection. Apply or undo them in one step while preserving code, links, and metadata.
+
 ## 0.25.3 - 2026-12-01
 
 - Fix a crash when reopening the find panel, reveal the replace row, and stop repeated errors after the opened folder is deleted. Error reports no longer include workspace paths.
