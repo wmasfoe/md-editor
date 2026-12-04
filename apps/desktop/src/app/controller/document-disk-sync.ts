@@ -33,10 +33,19 @@ export interface DocumentDiskBaseline {
   readonly version: string;
 }
 
+/**
+ * 打开审阅的原因。
+ *
+ * `disk-unknown` 是宿主独占的一种：原生守卫拒绝了写入，但三向裁决既没读到可比较的磁盘内容
+ * （权限/IO 失败、保存进行中），也没读出一处变更（磁盘与基线一致）。这时连差异都展示不了，
+ * 审阅只能如实说明「草稿还在、磁盘状态未知」，并保留「保留草稿 / 另存为」两条可操作路径。
+ */
+export type ExternalConflictReviewReason = ExternalConflictReason | "disk-unknown";
+
 /** 需要人工审阅的外部变更（本地化差异审阅的输入） */
 export interface ExternalConflictReview {
   readonly filePath: string;
-  readonly reason: ExternalConflictReason;
+  readonly reason: ExternalConflictReviewReason;
   /** 当前磁盘内容；`null` 表示文件已不在磁盘上 */
   readonly disk: DiskDocumentState | null;
   readonly draftMarkdown: string;
@@ -82,6 +91,14 @@ let reviewing: { readonly key: string } | null = null;
 let savesInFlight = 0;
 
 /**
+ * 有一份外部变更在让路时被丢弃、还没重新裁决。
+ *
+ * 保存进行中、文档忙碌、磁盘读取失败这三种让路都不改动任何状态，但也不能就此永久丢弃：
+ * 否则编辑器会一直显示改动前的内容，直到下一次外部写入。结算后必须再判一次。
+ */
+let unappliedExternalChange = false;
+
+/**
  * 标记一次保存开始/结束。
  *
  * 保存「进行中」时外部变更裁决必须让路：此时磁盘内容即将被本次提交改写，
@@ -91,8 +108,20 @@ export function beginDocumentSave(): void {
   savesInFlight += 1;
 }
 
-export function endDocumentSave(): void {
+/**
+ * 结束一次保存，返回「保存期间有外部变更被丢弃，结算后必须重新裁决」。
+ *
+ * 保存期间到达的监听事件会因为 `save-in-flight` / `document-busy` / `read-failed` 让路，
+ * 那一整个回合什么都没落地。调用方拿到 `true` 时要在基线推进之后补跑一轮裁决，否则
+ * 编辑器会一直停在改动前的内容上，直到下一次外部写入。
+ */
+export function endDocumentSave(): boolean {
   savesInFlight = Math.max(0, savesInFlight - 1);
+  if (savesInFlight > 0 || !unappliedExternalChange) {
+    return false;
+  }
+  unappliedExternalChange = false;
+  return true;
 }
 
 export function isDocumentSaveInFlight(): boolean {
@@ -106,6 +135,7 @@ export function resetDocumentDiskSyncState(): void {
   rerunRequested = false;
   reviewing = null;
   savesInFlight = 0;
+  unappliedExternalChange = false;
 }
 
 /** 打开文档后登记基线。 */
@@ -242,6 +272,41 @@ export function dismissConflictReview(): void {
   reviewing = null;
 }
 
+/**
+ * 原生守卫拒绝写入后的兜底审阅。
+ *
+ * 三向裁决只有在**读到磁盘状态**时才可能打开审阅：读取失败、保存抢先、文档忙碌都只返回
+ * `skipped`，而磁盘与基线一致时返回 `unchanged`。若就此收尾，用户按下的 Cmd+S 会变成零反馈
+ * 的空操作（既不写盘、也不提示），「每次被拒绝的写入都收在一个可操作的界面里」的承诺就落空了。
+ * 这里补一次「磁盘状态未知」的审阅：载入磁盘版本不可用，但保留草稿与另存为仍然可用。
+ *
+ * @param event 被拒绝的那次裁决结果
+ * @param filePath 被拒绝的保存目标（不是当前快照路径：裁决期间可能已切换文档）
+ * @returns 是否补开了审阅
+ */
+export function openRejectedSaveReview(
+  ports: DocumentDiskSyncPorts,
+  event: DocumentDiskSyncResult,
+  filePath: string,
+): boolean {
+  if (event.kind !== "skipped" && event.kind !== "unchanged") {
+    return false;
+  }
+  const snapshot = ports.document.getSnapshot();
+  if (snapshot.filePath !== filePath) {
+    // 前台已经换成另一篇文档：此时弹这篇的审阅，窗口里三个动作都会作用在别的文档上，
+    // 宁可不弹（用户已经离开这篇，也就没有「看着它却毫无反应」的问题）。
+    return false;
+  }
+  openReviewOnce(ports, {
+    filePath,
+    reason: "disk-unknown",
+    disk: null,
+    draftMarkdown: snapshot.markdown,
+  });
+  return true;
+}
+
 async function reconcileOnce(ports: DocumentDiskSyncPorts): Promise<DocumentDiskSyncResult> {
   const snapshot = ports.document.getSnapshot();
   const filePath = snapshot.filePath;
@@ -250,11 +315,20 @@ async function reconcileOnce(ports: DocumentDiskSyncPorts): Promise<DocumentDisk
   if (!current || current.filePath !== filePath) {
     return { kind: "skipped", reason: "no-baseline" };
   }
-  if (ports.isSaveInFlight()) return { kind: "skipped", reason: "save-in-flight" };
+  if (ports.isSaveInFlight()) {
+    // 磁盘马上会被本次提交改写，此刻读到的内容没有参考价值；但事件不能丢，
+    // 记下来让保存结算后的那一轮裁决补上。
+    unappliedExternalChange = true;
+    return { kind: "skipped", reason: "save-in-flight" };
+  }
 
   const observedVersion = current.version;
   const disk = await readDiskSafely(ports, filePath);
-  if (disk === undefined) return { kind: "skipped", reason: "read-failed" };
+  if (disk === undefined) {
+    // 权限/瞬时 IO 失败：这一轮什么都判不出来，同样留到结算后再判。
+    unappliedExternalChange = true;
+    return { kind: "skipped", reason: "read-failed" };
+  }
 
   // 读取是异步的：期间可能已经切文档、输入、或有一次保存推进了基线。
   // 这些都是「本次读取已过期」的信号，必须整轮放弃，绝不用过期快照覆盖新内容。
@@ -294,6 +368,8 @@ async function reconcileOnce(ports: DocumentDiskSyncPorts): Promise<DocumentDisk
     // 缓冲区干净时「基线」也要在文档状态机里前进（savedMarkdown = 磁盘文本），
     // 否则刷新后仍会被算成 dirty。
     if (!applyDocumentContent(ports.document, after, diskMarkdown, diskMarkdown)) {
+      // 文档状态机此刻不接（组合输入/预留操作）：内容没落地，事件要留着重判。
+      unappliedExternalChange = true;
       return { kind: "skipped", reason: "document-busy" };
     }
     adoptCommittedSave({ filePath, markdown: diskMarkdown, version: decision.disk.version });
@@ -302,6 +378,7 @@ async function reconcileOnce(ports: DocumentDiskSyncPorts): Promise<DocumentDisk
 
   const mergedMarkdown = normalizeLineEndings(decision.markdown);
   if (!applyDocumentContent(ports.document, after, mergedMarkdown, diskMarkdown)) {
+    unappliedExternalChange = true;
     return { kind: "skipped", reason: "document-busy" };
   }
   // 基线推进到磁盘文本：剩下的 `merged !== disk` 部分仍是未保存草稿。

@@ -37,7 +37,12 @@ import { findFirstMarkdownPath } from "../files/file-tree-mutations";
 import { runtime } from "../runtime/editor-runtime";
 import { recentFilesStore } from "./recent-files-store";
 import { shouldRefreshFolderAfterSave } from "./save-folder-refresh";
-import { createDesktopSavePort, getSaveFeedback, type CommittedSaveRecord } from "./document-save";
+import {
+  createDesktopSavePort,
+  getSaveFeedback,
+  resolveSettledBaseline,
+  type CommittedSaveRecord,
+} from "./document-save";
 import {
   adoptCommittedSave,
   adoptOpenedDocument,
@@ -45,6 +50,7 @@ import {
   clearDocumentDiskBaseline,
   endDocumentSave,
   expectedVersionFor,
+  openRejectedSaveReview,
   reconcileExternalDiskChange,
   type DocumentDiskSyncResult,
 } from "./document-disk-sync";
@@ -265,40 +271,17 @@ export function useDocumentActionsController({
   /**
    * 保存结算后推进磁盘基线。
    *
-   * - `applied`：本次提交即权威版本，直接用它的令牌；
-   * - `promoted`：权威版本来自另一份检查点，用记录里那份的令牌；
-   * - `deferred`：等更高序号的保存结算，这里不动；
-   * - 其余（失败/取消/被抢占/陈旧代际）：本次没有成为权威版本，丢弃记录。
+   * 权威版本的判定与记录清理都在 `resolveSettledBaseline`（见那里的三条不变量）：
+   * 这里只把结论落到基线模块上。
    */
   const adoptSettlementBaseline = useCallback((execution: DocumentSaveExecution) => {
-    const { checkpoint, outcome, settlement } = execution;
-    const commits = committedSavesRef.current;
-
-    if (outcome.status === "succeeded" && settlement.status === "applied") {
-      const record = commits.get(checkpoint.id);
-      commits.delete(checkpoint.id);
-      if (record) {
-        adoptCommittedSave(record);
-        return;
-      }
-      clearDocumentDiskBaseline();
+    const disposition = resolveSettledBaseline(committedSavesRef.current, execution);
+    if (disposition.kind === "adopt") {
+      adoptCommittedSave(disposition.record);
       return;
     }
-
-    if (settlement.status === "promoted") {
-      const record = commits.get(settlement.authoritativeCheckpointId);
-      commits.delete(settlement.authoritativeCheckpointId);
-      commits.delete(checkpoint.id);
-      if (record) {
-        adoptCommittedSave(record);
-        return;
-      }
+    if (disposition.kind === "unobservable") {
       clearDocumentDiskBaseline();
-      return;
-    }
-
-    if (settlement.status !== "deferred") {
-      commits.delete(checkpoint.id);
     }
   }, []);
 
@@ -336,6 +319,7 @@ export function useDocumentActionsController({
         async () => {
           beginDocumentSave();
           let execution: DocumentSaveExecution;
+          let externalChangeDropped = false;
           try {
             execution = await executeDocumentSave(
               runtime.document,
@@ -348,7 +332,9 @@ export function useDocumentActionsController({
               forceDialog,
             );
           } finally {
-            endDocumentSave();
+            // 保存期间到达的外部变更事件会因为 `save-in-flight` 让路：结算后必须重判一次，
+            // 否则编辑器会一直停在改动前的内容上，直到下一次外部写入。
+            externalChangeDropped = endDocumentSave();
           }
           const { checkpoint, outcome, previousPath, settlement } = execution;
           adoptSettlementBaseline(execution);
@@ -365,6 +351,12 @@ export function useDocumentActionsController({
             }
             const sync = await reconcileExternalDiskChange(desktopDiskSyncPorts);
             notifyDiskSyncResult(sync);
+            // 写入已经被拒绝：裁决如果又让路（读不到磁盘 / 保存抢先 / 文档忙碌），
+            // 也必须落在一条可操作的审阅上 —— 按了 Cmd+S 却什么都没发生是不可接受的。
+            openRejectedSaveReview(desktopDiskSyncPorts, sync, outcome.filePath);
+          } else if (externalChangeDropped) {
+            // 保存期间被丢弃的外部变更：基线已推进，现在按最新磁盘状态再判一次。
+            notifyDiskSyncResult(await reconcileExternalDiskChange(desktopDiskSyncPorts));
           }
 
           const latest = runtime.document.getSnapshot();

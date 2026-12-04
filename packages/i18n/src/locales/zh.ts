@@ -801,6 +801,8 @@ export const zh = {
     description:
       "“{{name}}”在你编辑期间被其他程序改动，当前草稿与磁盘版本存在无法自动合并的差异。草稿没有被写入该文件。",
     missingDescription: "“{{name}}”已不在原位置。当前草稿仍完整保留在编辑器中。",
+    unknownDescription:
+      "“{{name}}”的保存已被阻止：磁盘上的文件已变化，且暂时无法确认它的当前内容。草稿仍完整保留在编辑器中，没有被写入该文件。",
     diffTitle: "磁盘版本（−）↔ 当前草稿（+）",
     truncated: "仅显示前 {{count}} 行差异",
     loadDisk: "载入磁盘版本",

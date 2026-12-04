@@ -14,7 +14,7 @@
  * 1. **只改选区内部**：任何编辑的 `from/to` 都落在选区源码范围内；选区外的正文、标记与空白
  *    一个字符都不动（补空格要求两侧字符都在选区内，避免把空格插到选区外）。
  * 2. **受保护范围一律跳过**：代码、行内代码、链接目标/标题、裸 URL、YAML、HTML、MDX 标签属性
- *    属于「原样保留」的源码，绝不参与改写。
+ *    与 MDX 表达式（`{…}`）属于「原样保留」的源码，绝不参与改写。
  * 3. **完整语法覆盖才出计划**：范围索引不是 `complete` 时无法判定受保护范围，直接拒绝出计划
  *    （fail-closed），不拿半棵树猜。
  *
@@ -26,7 +26,7 @@ import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import type { EditorState, ChangeSpec } from "@codemirror/state";
 import type { SyntaxNodeRef, Tree } from "@lezer/common";
 import type { MarkdownSyntaxKind, SourceRange } from "@md-editor/plugin-sdk/syntax";
-import { markdownRangeIndexField } from "../markdown/range-index.ts";
+import { markdownRangeIndexField, mdxModeFacet } from "../markdown/range-index.ts";
 import { fingerprintSource } from "../markdown/range-types.ts";
 
 /** 一条待应用的排版编辑：`[from, to)` 的原文 `source` 被替换为 `insert`。 */
@@ -258,11 +258,75 @@ function pushMdxTagRanges(
 }
 
 /**
+ * MDX 表达式（`{…}`）的受保护范围。
+ *
+ * MDX 的流式与行内表达式不在任何现成的语法面里：`lang-markdown` 不认识 MDX，范围索引只
+ * 产出 `mdx-jsx` 元素记录（带表达式属性/children 的元素还会整段降级丢弃）。而花括号里是
+ * JavaScript 正身，补一个空格就会破坏代码（`{fmt("中文abc")}` → `{fmt("中文 abc")}`）。
+ * 因此这里按源码扫描补齐这一段。
+ *
+ * 扫描刻意保守：支持嵌套花括号与字符串字面量（`"` / `'` / `` ` `` 内的花括号不是边界），
+ * 未闭合的花括号不产生范围（那不是表达式，只是正文里的一个字符）。宁可多保护一段，
+ * 也不改到代码。
+ */
+export function collectMdxExpressionRanges(source: string): readonly SourceRange[] {
+  const ranges: SourceRange[] = [];
+  let cursor = 0;
+  while (cursor < source.length) {
+    if (source[cursor] !== "{") {
+      cursor += 1;
+      continue;
+    }
+    const end = findMdxExpressionEnd(source, cursor);
+    if (end === -1) {
+      cursor += 1;
+      continue;
+    }
+    ranges.push({ from: cursor, to: end });
+    cursor = end;
+  }
+  return ranges;
+}
+
+/** 从 `start` 处的 `{` 找到配对 `}` 之后的下标；找不到（未闭合）返回 -1。 */
+function findMdxExpressionEnd(source: string, start: number): number {
+  let depth = 0;
+  let quote: string | null = null;
+  for (let index = start; index < source.length; index += 1) {
+    const character = source[index] ?? "";
+    if (quote !== null) {
+      if (character === "\\") {
+        index += 1;
+        continue;
+      }
+      if (character === quote) quote = null;
+      continue;
+    }
+    if (character === '"' || character === "'" || character === "`") {
+      quote = character;
+      continue;
+    }
+    if (character === "{") {
+      depth += 1;
+      continue;
+    }
+    if (character === "}") {
+      depth -= 1;
+      if (depth === 0) return index + 1;
+    }
+  }
+  return -1;
+}
+
+/**
  * 收集全文的受保护源码范围（已排序、已合并）。
  *
  * 两个来源缺一不可：
  * - 范围索引记录：frontmatter（语法树里根本没有 YAML 节点）、MDX 元素、代码块与行内代码；
  * - 语法树节点：链接目标/标题、裸 URL、HTML 标签与注释、转义与实体。
+ *
+ * MDX 文档额外扫描 `{…}` 表达式（见 `collectMdxExpressionRanges`）：它既不在记录里、
+ * 也不在语法树里。普通 Markdown 里的花括号只是正文，不参与保护。
  */
 export function collectCjkTypographyProtectedRanges(
   state: EditorState,
@@ -294,6 +358,10 @@ export function collectCjkTypographyProtectedRanges(
       }
     },
   });
+
+  if (state.facet(mdxModeFacet)) {
+    ranges.push(...collectMdxExpressionRanges(state.doc.toString()));
+  }
 
   return mergeSourceRanges(ranges);
 }

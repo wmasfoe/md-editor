@@ -805,6 +805,8 @@ export const zhHant: TranslationSchema = {
     description:
       "「{{name}}」在您編輯期間被其他程式變更，目前草稿與磁碟版本存在無法自動合併的差異。草稿並未寫入該檔案。",
     missingDescription: "「{{name}}」已不在原位置。目前草稿仍完整保留在編輯器中。",
+    unknownDescription:
+      "「{{name}}」的儲存已被阻止：磁碟上的檔案已變更，且暫時無法確認它目前的內容。草稿仍完整保留在編輯器中，並未寫入該檔案。",
     diffTitle: "磁碟版本（−）↔ 目前草稿（+）",
     truncated: "僅顯示前 {{count}} 行差異",
     loadDisk: "載入磁碟版本",

@@ -76,7 +76,8 @@ Codex (MCP client)
 | 审批预算（45s）内无人响应 | 读取返回 `authorization-timeout` 并关闭对话框；提交返回 `pending-review`，**评审窗口保持打开** |
 | 审批期间用户改了文档/选区 | 读取返回 `stale`，不建立授权 |
 | 读取后用户打字（`contentRevision` 变化） | 提交返回 `authorization-invalid`（要求重新读取） |
-| 读取后用户换文档 | 授权随 `document-replace` 清空；提交返回 `authorization-invalid` |
+| 读取后用户换文档 | 授权随 `document-replace`（`replaceIntent: "different"`）清空；提交返回 `authorization-invalid` |
+| 同一篇文档被外部重装载（外部变更刷新/合并、载入磁盘版本） | **不清空会话**：旧授权因代际/内容版本变化自然失效，打开中的评审不被关掉（接受时由编辑器端口复核） |
 | 接受前文档/原文变化 | 编辑器端口返回 `stale`，不落地 |
 | IME 组合输入中接受 | 返回 `composing`，不落地（不打断拼音上屏） |
 | 客户端等超时后用户才接受 | 仍然落地（对话框不是假按钮），但客户端已收到 `pending-review` |

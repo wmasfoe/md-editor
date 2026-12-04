@@ -29,6 +29,12 @@ const MAX_PREVIEW_LINES = 200;
 export function ExternalConflictDialog({ review, onChoose }: ExternalConflictDialogProps) {
   const { t } = useTranslation();
   const fileName = review ? basename(review.filePath) : "";
+  const description =
+    review?.reason === "disk-missing"
+      ? t("externalConflict.missingDescription", { name: fileName })
+      : review?.reason === "disk-unknown"
+        ? t("externalConflict.unknownDescription", { name: fileName })
+        : t("externalConflict.description", { name: fileName });
   const previewLines = review?.disk
     ? computeLineDiff(review.disk.markdown, review.draftMarkdown).lines
     : [];
@@ -48,9 +54,7 @@ export function ExternalConflictDialog({ review, onChoose }: ExternalConflictDia
             {t("externalConflict.title")}
           </DialogTitle>
           <p className="mb-3 mt-2 text-[13px] leading-[1.55] text-[var(--theme-muted)]">
-            {review?.reason === "disk-missing"
-              ? t("externalConflict.missingDescription", { name: fileName })
-              : t("externalConflict.description", { name: fileName })}
+            {description}
           </p>
 
           {review?.disk ? (

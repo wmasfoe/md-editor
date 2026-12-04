@@ -1,5 +1,6 @@
 /** Desktop save adapter and presentation of the platform-independent result. */
 import type {
+  DocumentSaveExecution,
   DocumentSavePort,
   SaveDestination,
   SaveOutcome,
@@ -88,10 +89,58 @@ function withExpectedVersion(
 }
 
 /**
+ * 结算后「磁盘期望基线」的处置方式。
+ *
+ * - `adopt`：本次结算确定了权威提交，用它携带的版本令牌推进基线；
+ * - `unobservable`：本次结算本该确定权威版本，却找不到那份记录，基线只能退化为不可保护；
+ * - `keep`：本次结算没有决定权（等待更高序号），基线保持不动。
+ */
+export type SettledBaselineDisposition =
+  | { readonly kind: "adopt"; readonly record: CommittedSaveRecord }
+  | { readonly kind: "unobservable" }
+  | { readonly kind: "keep" };
+
+/**
+ * 结算后推进基线的处置。
+ *
+ * 三件事必须一起做，分开写就会漏账：
+ * 1. `applied`：本次提交即权威版本，且没有更高序号在等待 —— 其余记录都不可能再被提升
+ *    （提升只对「更高序号失败后回落」的更早提交发生），因此整张表必须清空。留着它们
+ *    就会每出现一次 `deferred` 结算漏一条永久记录。
+ * 2. `promoted`：权威版本来自另一份更早的检查点，用那份记录的令牌，并丢弃它的记录。
+ * 3. `deferred`：更高序号还在等待，记录必须留着（之后可能由它接管基线）。
+ *
+ * @param commits 已提交记录（按检查点 id 索引），本函数会就地清理不再需要的条目
+ * @param execution 一次保存的检查点、落盘裁决与结算结果
+ */
+export function resolveSettledBaseline(
+  commits: Map<string, CommittedSaveRecord>,
+  execution: DocumentSaveExecution,
+): SettledBaselineDisposition {
+  const { checkpoint, outcome, settlement } = execution;
+  if (outcome.status === "succeeded" && settlement.status === "applied") {
+    const record = commits.get(checkpoint.id);
+    commits.clear();
+    return record ? { kind: "adopt", record } : { kind: "unobservable" };
+  }
+  if (settlement.status === "promoted") {
+    const record = commits.get(settlement.authoritativeCheckpointId);
+    commits.delete(settlement.authoritativeCheckpointId);
+    commits.delete(checkpoint.id);
+    return record ? { kind: "adopt", record } : { kind: "unobservable" };
+  }
+  if (settlement.status !== "deferred") {
+    commits.delete(checkpoint.id);
+  }
+  return { kind: "keep" };
+}
+
+/**
  * 将保存结果转化为国际化 Toast 提示文案。
  *
  * `conflict` 不在这里提示：它是「磁盘已被外部改动」的信号，由外部变更的三向裁决
- * 打开本地化差异审阅，用一条能操作的任务型界面替代一句 toast。
+ * 打开本地化差异审阅，用一条能操作的任务型界面替代一句 toast（裁决本身让路时，
+ * 由 `openRejectedSaveReview` 补上一次「磁盘状态未知」的审阅）。
  *
  * @param outcome 底层落盘裁决
  * @param settlement 状态机结算结果

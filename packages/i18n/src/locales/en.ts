@@ -821,6 +821,8 @@ export const en: TranslationSchema = {
       '"{{name}}" was modified by another program while you were editing. Your draft and the disk version conflict and cannot be merged automatically. Your draft has not been written to that file.',
     missingDescription:
       '"{{name}}" is no longer at its original location. Your draft is still intact in the editor.',
+    unknownDescription:
+      'Saving "{{name}}" was blocked because the file changed on disk and its current state could not be confirmed. Your draft is still intact in the editor and has not been written to that file.',
     diffTitle: "Disk version (−) ↔ current draft (+)",
     truncated: "Showing the first {{count}} differing lines only",
     loadDisk: "Load Disk Version",

@@ -2,11 +2,18 @@ import {
   createDocumentState,
   executeDocumentSave,
   isDiscardProtectionRequired,
+  type DocumentSaveCheckpoint,
+  type DocumentSaveExecution,
   type SaveOutcome,
 } from "@md-editor/core";
 import { FileSaveInvariantError, type FileSaveJob } from "@md-editor/file-system";
 import { describe, expect, it, vi } from "vitest";
-import { createDesktopSavePort, getSaveFeedback } from "../src/app/controller/document-save";
+import {
+  createDesktopSavePort,
+  getSaveFeedback,
+  resolveSettledBaseline,
+  type CommittedSaveRecord,
+} from "../src/app/controller/document-save";
 
 describe("desktop document save orchestration", () => {
   it("enqueues synchronously after beginSave and settles the exact checkpoint once", async () => {
@@ -286,3 +293,165 @@ function committed(filePath: string): SaveOutcome {
     warnings: [],
   };
 }
+
+function committedRecord(
+  checkpoint: DocumentSaveCheckpoint,
+  filePath: string,
+): CommittedSaveRecord {
+  return {
+    checkpointId: checkpoint.id,
+    filePath,
+    version: `sha256:${checkpoint.sequence}`,
+    markdown: checkpoint.markdownLf,
+  };
+}
+
+describe("settled save baseline ledger", () => {
+  it("forgets the deferred record once a higher save becomes authoritative", async () => {
+    // 两个保存都落盘、都被记录；低序号先结算为 deferred（被高序号阻塞）。
+    const document = createDocumentState({
+      markdown: "A\n",
+      savedMarkdown: "before\n",
+      filePath: "/doc.md",
+    });
+    const lower = document.beginSave({ kind: "current-path", path: "/doc.md" });
+    document.applyEditorChange("B\n", {
+      kind: "renderer",
+      clientId: "save-ledger-test",
+      sequence: 1,
+    });
+    const higher = document.beginSave({ kind: "current-path", path: "/doc.md" });
+    const commits = new Map<string, CommittedSaveRecord>([
+      [lower.id, committedRecord(lower, "/doc.md")],
+      [higher.id, committedRecord(higher, "/doc.md")],
+    ]);
+
+    const lowerExecution: DocumentSaveExecution = {
+      checkpoint: lower,
+      previousPath: "/doc.md",
+      outcome: committed("/doc.md"),
+      settlement: document.settleSave(lower, committed("/doc.md")),
+    };
+    expect(lowerExecution.settlement).toMatchObject({ status: "deferred" });
+    expect(resolveSettledBaseline(commits, lowerExecution)).toEqual({ kind: "keep" });
+    // deferred 必须留着记录：它之后可能成为权威版本。
+    expect(commits.size).toBe(2);
+
+    const higherExecution: DocumentSaveExecution = {
+      checkpoint: higher,
+      previousPath: "/doc.md",
+      outcome: committed("/doc.md"),
+      settlement: document.settleSave(higher, committed("/doc.md")),
+    };
+    expect(resolveSettledBaseline(commits, higherExecution)).toMatchObject({
+      kind: "adopt",
+      record: { checkpointId: higher.id },
+    });
+    // 高序号已经 applied：其余记录不可能再被提升，一条都不能留（否则每次 deferred 漏一条）。
+    expect(commits.size).toBe(0);
+  });
+
+  it("adopts the authoritative record and drops both entries when a save is promoted", () => {
+    const document = createDocumentState({
+      markdown: "A\n",
+      savedMarkdown: "before\n",
+      filePath: "/doc.md",
+    });
+    const lower = document.beginSave({ kind: "current-path", path: "/doc.md" });
+    document.applyEditorChange("B\n", {
+      kind: "renderer",
+      clientId: "save-ledger-test",
+      sequence: 1,
+    });
+    const higher = document.beginSave({ kind: "current-path", path: "/doc.md" });
+    const commits = new Map<string, CommittedSaveRecord>([
+      [lower.id, committedRecord(lower, "/doc.md")],
+      [higher.id, committedRecord(higher, "/doc.md")],
+    ]);
+
+    document.settleSave(lower, committed("/doc.md"));
+    const higherExecution: DocumentSaveExecution = {
+      checkpoint: higher,
+      previousPath: "/doc.md",
+      outcome: {
+        status: "failed",
+        commit: "not-committed",
+        phase: "rename",
+        errorCode: "rename-failed",
+      },
+      settlement: document.settleSave(higher, {
+        status: "failed",
+        commit: "not-committed",
+        phase: "rename",
+        errorCode: "rename-failed",
+      }),
+    };
+    expect(higherExecution.settlement).toMatchObject({
+      status: "promoted",
+      authoritativeCheckpointId: lower.id,
+    });
+
+    expect(resolveSettledBaseline(commits, higherExecution)).toMatchObject({
+      kind: "adopt",
+      record: { checkpointId: lower.id, markdown: "A\n" },
+    });
+    expect(commits.size).toBe(0);
+  });
+
+  it("reports an unobservable baseline when the authoritative record is missing", async () => {
+    const document = createDocumentState({
+      markdown: "next\n",
+      savedMarkdown: "before\n",
+      filePath: "/doc.md",
+    });
+    const checkpoint = document.beginSave({ kind: "current-path", path: "/doc.md" });
+    const execution: DocumentSaveExecution = {
+      checkpoint,
+      previousPath: "/doc.md",
+      outcome: committed("/doc.md"),
+      settlement: document.settleSave(checkpoint, committed("/doc.md")),
+    };
+    expect(execution.settlement).toMatchObject({ status: "applied" });
+
+    expect(resolveSettledBaseline(new Map(), execution)).toEqual({ kind: "unobservable" });
+  });
+
+  it("drops only the failed checkpoint's own record and keeps pending siblings", () => {
+    const document = createDocumentState({
+      markdown: "A\n",
+      savedMarkdown: "before\n",
+      filePath: "/doc.md",
+    });
+    const lower = document.beginSave({ kind: "current-path", path: "/doc.md" });
+    document.applyEditorChange("B\n", {
+      kind: "renderer",
+      clientId: "save-ledger-test",
+      sequence: 1,
+    });
+    const higher = document.beginSave({ kind: "current-path", path: "/doc.md" });
+    const commits = new Map<string, CommittedSaveRecord>([
+      [lower.id, committedRecord(lower, "/doc.md")],
+    ]);
+
+    const higherExecution: DocumentSaveExecution = {
+      checkpoint: higher,
+      previousPath: "/doc.md",
+      outcome: {
+        status: "cancelled",
+        commit: "not-committed",
+        phase: "dialog",
+        reason: "dialog-cancelled",
+      },
+      settlement: document.settleSave(higher, {
+        status: "cancelled",
+        commit: "not-committed",
+        phase: "dialog",
+        reason: "dialog-cancelled",
+      }),
+    };
+
+    expect(resolveSettledBaseline(commits, higherExecution)).toEqual({ kind: "keep" });
+    // 低序号记录仍可能被提升，不能跟着高序号一起丢掉。
+    expect(commits.has(lower.id)).toBe(true);
+  });
+});

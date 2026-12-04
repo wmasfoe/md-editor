@@ -12,6 +12,7 @@ import {
   followDocumentPath,
   isDocumentSaveInFlight,
   loadDiskVersion,
+  openRejectedSaveReview,
   reconcileExternalDiskChange,
   resetDocumentDiskSyncState,
   type DocumentDiskSyncPorts,
@@ -386,5 +387,98 @@ describe("loading the disk version after a conflict", () => {
     } finally {
       endDocumentSave();
     }
+  });
+});
+
+describe("rejected saves and dropped watcher events", () => {
+  it("turns a rejected save into an actionable review when the disk cannot be read", async () => {
+    adoptOpenedDocument({ filePath: FILE, markdown: BASELINE, version: "sha256:open" });
+    const test = harness(diskSnapshot("disk\n"), { markdown: "draft\n" });
+    const ports: DocumentDiskSyncPorts = {
+      ...test.ports,
+      readDisk: async () => {
+        throw new Error("permission denied");
+      },
+    };
+
+    const sync = await reconcileExternalDiskChange(ports);
+
+    expect(sync).toEqual({ kind: "skipped", reason: "read-failed" });
+    expect(test.reviews).toHaveLength(0);
+    // 原生守卫已经拒绝了这次写入：读不到磁盘也必须给一个可操作的出口，
+    // 否则 Cmd+S 就是一次零反馈的空操作。
+    expect(openRejectedSaveReview(ports, sync, FILE)).toBe(true);
+    expect(test.reviews).toEqual([
+      { filePath: FILE, reason: "disk-unknown", disk: null, draftMarkdown: "draft\n" },
+    ]);
+  });
+
+  it("does not stack a second review when the decision already showed one", async () => {
+    adoptOpenedDocument({ filePath: FILE, markdown: "value = 1\n", version: "sha256:open" });
+    const test = harness(diskSnapshot("value = 2\n"), {
+      markdown: "value = 3\n",
+      savedMarkdown: "value = 1\n",
+    });
+
+    const sync = await reconcileExternalDiskChange(test.ports);
+
+    expect(sync.kind).toBe("conflict");
+    expect(openRejectedSaveReview(test.ports, sync, FILE)).toBe(false);
+    expect(test.reviews).toHaveLength(1);
+    expect(test.reviews[0]).toMatchObject({ reason: "overlapping-edits" });
+  });
+
+  it("leaves a rejected save for another document alone", () => {
+    adoptOpenedDocument({ filePath: FILE, markdown: BASELINE, version: "sha256:open" });
+    const test = harness(diskSnapshot("disk\n"));
+    test.document.replaceDocument(
+      { markdown: "next\n", savedMarkdown: "next\n", filePath: "/notes/next.md" },
+      { kind: "command", commandId: "file.open" },
+    );
+
+    // 审阅窗口里的三个动作都作用在当前文档上，前台已经换成另一篇时不能弹这篇的审阅。
+    expect(
+      openRejectedSaveReview(test.ports, { kind: "skipped", reason: "read-failed" }, FILE),
+    ).toBe(false);
+    expect(test.reviews).toHaveLength(0);
+  });
+
+  it("re-checks the disk after a save settles when an event was dropped meanwhile", async () => {
+    adoptOpenedDocument({ filePath: FILE, markdown: BASELINE, version: "sha256:open" });
+    const test = harness(diskSnapshot("# Post\n\nalpha (disk)\n"));
+
+    beginDocumentSave();
+    expect(await reconcileExternalDiskChange(test.ports)).toEqual({
+      kind: "skipped",
+      reason: "save-in-flight",
+    });
+    // 保存结算：基线推进到刚写下的版本，并报告「有一份外部变更被丢弃」。
+    adoptCommittedSave({ filePath: FILE, markdown: BASELINE, version: "sha256:saved" });
+    expect(endDocumentSave()).toBe(true);
+
+    // 结算后的补判把被丢弃的那次外部变更真正落下来。
+    expect(await reconcileExternalDiskChange(test.ports)).toEqual({
+      kind: "refreshed",
+      filePath: FILE,
+    });
+    expect(test.document.getSnapshot().markdown).toBe("# Post\n\nalpha (disk)\n");
+  });
+
+  it("reports nothing to re-check when no event was dropped during the save", () => {
+    adoptOpenedDocument({ filePath: FILE, markdown: BASELINE, version: "sha256:open" });
+    beginDocumentSave();
+    expect(endDocumentSave()).toBe(false);
+  });
+
+  it("keeps the re-check pending while another save is still in flight", async () => {
+    adoptOpenedDocument({ filePath: FILE, markdown: BASELINE, version: "sha256:open" });
+    const test = harness(diskSnapshot("# Post\n\nalpha (disk)\n"));
+    beginDocumentSave();
+    beginDocumentSave();
+    await reconcileExternalDiskChange(test.ports);
+
+    // 还有一个保存没结算：基线可能再次被改写，此刻不能提前重判。
+    expect(endDocumentSave()).toBe(false);
+    expect(endDocumentSave()).toBe(true);
   });
 });

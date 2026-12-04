@@ -8,6 +8,7 @@ import {
   buildCjkTypographyPlan,
   collectCjkTypographyEdits,
   collectCjkTypographyProtectedRanges,
+  collectMdxExpressionRanges,
   inspectCjkTypographyPlan,
   type CjkTypographyPlan,
 } from "../../src/typography/cjk-typography.ts";
@@ -165,6 +166,42 @@ describe("CJK typography: protected source spans", () => {
 
     expect(updated).toContain('title="中文Title"');
     expect(updated).toContain("中文 body");
+  });
+
+  it("skips MDX flow and inline expressions instead of spacing inside them", () => {
+    const doc = '正文abc\n\n{fmt("中文abc")}\n\n行内文字{fmt("中文def")}结尾';
+    const plan = expectPlanned(planWholeDocument(doc, { mdxMode: true }));
+    const updated = applyEditsToDocument(doc, plan);
+
+    // 花括号里是 JavaScript：补空格会把表达式改成另一个字符串。
+    expect(updated).toContain('{fmt("中文abc")}');
+    expect(updated).toContain('{fmt("中文def")}');
+    // 表达式外的正文照常排版。
+    expect(updated).toContain("正文 abc");
+    expect(updated).toContain("行内文字");
+  });
+
+  it("keeps braces in a plain Markdown document as prose", () => {
+    const doc = '{fmt("中文abc")}';
+    const state = createState(doc);
+
+    // 非 MDX 文档里花括号没有语法含义，不应把它们当成受保护范围。
+    expect(collectMdxExpressionRanges(doc)).toEqual([{ from: 0, to: doc.length }]);
+    expect(
+      collectCjkTypographyProtectedRanges(state).some(
+        (range) => range.from === 0 && range.to === doc.length,
+      ),
+    ).toBe(false);
+  });
+
+  it("scans expressions with nested braces, string literals and no closing brace", () => {
+    const source = '{fmt({ text: "a}b中文c" })} 中文abc {unclosed 中文abc';
+    const ranges = collectMdxExpressionRanges(source);
+
+    // 字符串字面量里的 `}` 不算边界，嵌套花括号要一层层配对；未闭合的 `{` 不产生范围。
+    const expression = '{fmt({ text: "a}b中文c" })}';
+    expect(ranges).toEqual([{ from: 0, to: expression.length }]);
+    expect(source.slice(0, expression.length)).toBe(expression);
   });
 
   it("reports every protected span as a real source range", () => {
