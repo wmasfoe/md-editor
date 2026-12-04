@@ -850,6 +850,8 @@ export const en: TranslationSchema = {
       "The file was changed on disk. Your edits were merged automatically; unsaved changes remain.",
     externalChangeRefreshed: "The file changed on disk; the latest content has been loaded.",
     externalChangeLoadFailed: "Could not load the disk version. Your draft is unchanged.",
+    externalChangeReviewExpired:
+      "That conflict review belonged to a different document, so it is no longer valid. This document is unchanged.",
     saveWarning: "Saved. Additional operation warning: {{warning}}",
     saved: "Saved.",
     docSavedToStorage: "Document saved to local storage",

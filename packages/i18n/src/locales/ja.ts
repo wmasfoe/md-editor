@@ -855,6 +855,8 @@ export const ja: TranslationSchema = {
     externalChangeRefreshed: "ファイルがディスク上で変更されたため、最新の内容を読み込みました。",
     externalChangeLoadFailed:
       "ディスク上の内容を読み込めませんでした。下書きは変更されていません。",
+    externalChangeReviewExpired:
+      "この差分レビューは別のドキュメントのものなので無効になりました。現在のドキュメントは変更されていません。",
     saveWarning: "保存しました。追加操作の警告: {{warning}}",
     saved: "保存しました。",
     docSavedToStorage: "ドキュメントをローカルストレージに保存しました",

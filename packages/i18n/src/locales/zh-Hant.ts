@@ -833,6 +833,7 @@ export const zhHant: TranslationSchema = {
     externalChangeMerged: "磁碟上的檔案已被外部修改，已自動合併；剩餘草稿仍未儲存。",
     externalChangeRefreshed: "磁碟上的檔案已被外部修改，已載入最新內容。",
     externalChangeLoadFailed: "無法載入磁碟版本，草稿保持不變。",
+    externalChangeReviewExpired: "這份差異審閱屬於先前的那篇文件，已失效；目前文件沒有變動。",
     saveWarning: "已儲存。附加操作警告：{{warning}}",
     saved: "已儲存。",
     docSavedToStorage: "文件已儲存至本機儲存空間",

@@ -49,6 +49,19 @@ export interface ExternalConflictReview {
   /** 当前磁盘内容；`null` 表示文件已不在磁盘上 */
   readonly disk: DiskDocumentState | null;
   readonly draftMarkdown: string;
+  /**
+   * 打开这份审阅时的文档代际**身份绑定**。
+   *
+   * 审阅窗口比文档活得久：换文件、新建、整篇替换同一路径（重开）都会推进代际，
+   * 而窗口仍可能留在界面上。三个动作只能作用于「发起审阅的那一篇」，代际不符即作废。
+   */
+  readonly documentGeneration: number;
+}
+
+/** 一次显式「载入磁盘版本」的目标：发起该动作的那份审阅所代表的文档。 */
+export interface DiskVersionLoadTarget {
+  readonly filePath: string;
+  readonly documentGeneration: number;
 }
 
 /** 外部同步失败/让路的细分原因（便于测试断言「为什么没动」） */
@@ -57,6 +70,8 @@ export type DocumentDiskSyncSkipReason =
   | "no-baseline"
   | "save-in-flight"
   | "stale-read"
+  /** 审阅代表的已经不是当前这篇文档（路径或代际不符），动作整轮作废 */
+  | "stale-review"
   | "read-failed"
   | "document-busy"
   | "reconciling";
@@ -82,6 +97,8 @@ export interface DocumentDiskSyncPorts {
   isSaveInFlight(): boolean;
   /** 打开本地化差异审阅（只展示，不写盘） */
   openConflictReview(review: ExternalConflictReview): void;
+  /** 关闭审阅窗口（审阅随文档边界失效时由宿主调用） */
+  closeConflictReview(): void;
   /**
    * 此刻**真正开着**的审阅窗口；`null` 表示窗口已关闭。
    *
@@ -251,18 +268,30 @@ export async function reconcileExternalDiskChange(
   }
 }
 
-/** 用户选择「载入磁盘版本」：丢弃草稿并采用磁盘当前内容与版本。 */
+/**
+ * 用户选择「载入磁盘版本」：丢弃草稿并采用磁盘当前内容与版本。
+ *
+ * @param target 发起这份审阅的文档身份。载入只能落在**这一篇**上：界面上的旧弹窗可能在
+ * 文档边界之后仍然可见，这条校验与「文档边界后关窗」彼此独立，任何一方缺席都不会误改文档。
+ */
 export async function loadDiskVersion(
   ports: DocumentDiskSyncPorts,
+  target: DiskVersionLoadTarget,
 ): Promise<DocumentDiskSyncResult> {
   const snapshot = ports.document.getSnapshot();
-  const filePath = snapshot.filePath;
-  if (!filePath) return { kind: "skipped", reason: "untitled" };
+  if (
+    snapshot.filePath !== target.filePath ||
+    snapshot.documentGeneration !== target.documentGeneration
+  ) {
+    return { kind: "skipped", reason: "stale-review" };
+  }
   if (ports.isSaveInFlight()) return { kind: "skipped", reason: "save-in-flight" };
 
-  const disk = await readDiskSafely(ports, filePath);
+  const disk = await readDiskSafely(ports, target.filePath);
   if (disk === undefined) return { kind: "skipped", reason: "read-failed" };
-  if (disk === null) return { kind: "conflict", filePath, reason: "disk-missing" };
+  if (disk === null) {
+    return { kind: "conflict", filePath: target.filePath, reason: "disk-missing" };
+  }
   // 读取期间又开始了保存：磁盘马上会被本次提交改写，此刻读到的文本不能落地。
   // 事件不丢：标记后由保存结算补判（与监听事件走同一条让路约定）。
   if (ports.isSaveInFlight()) {
@@ -272,15 +301,49 @@ export async function loadDiskVersion(
 
   // 读取期间切换了文档：这份磁盘内容属于上一篇，绝不能落到当前缓冲区里。
   const after = ports.document.getSnapshot();
-  if (after.filePath !== filePath || after.documentGeneration !== snapshot.documentGeneration) {
+  if (
+    after.filePath !== target.filePath ||
+    after.documentGeneration !== target.documentGeneration
+  ) {
     return { kind: "skipped", reason: "stale-read" };
   }
 
   const diskMarkdown = normalizeLineEndings(disk.markdown);
-  const applied = applyDocumentContent(ports.document, after, diskMarkdown, diskMarkdown);
+  // 乐观令牌必须是**用户确认那一刻**的快照：读取磁盘期间新打的字不在这次授权范围内。
+  // 若改用 await 之后的版本号，状态机就会把「已经变过」的正文当成已核对的内容，
+  // 于是用户点完按钮后又敲的字被静默丢弃。
+  const applied = applyDocumentContent(ports.document, snapshot, diskMarkdown, diskMarkdown);
   if (applied !== "applied") return { kind: "skipped", reason: skipReasonFor(applied) };
-  adoptCommittedSave({ filePath, markdown: disk.markdown, version: disk.version });
-  return { kind: "refreshed", filePath };
+  adoptCommittedSave({
+    filePath: target.filePath,
+    markdown: disk.markdown,
+    version: disk.version,
+  });
+  return { kind: "refreshed", filePath: target.filePath };
+}
+
+/** 审阅是否仍代表当前这篇文档（同一路径 + 同一代际）。 */
+export function conflictReviewTargetsDocument(
+  review: ExternalConflictReview,
+  snapshot: DocumentSnapshot,
+): boolean {
+  return (
+    review.filePath === snapshot.filePath &&
+    review.documentGeneration === snapshot.documentGeneration
+  );
+}
+
+/**
+ * 文档边界后立刻作废还开着的审阅。
+ *
+ * 窗口属于发起它的那篇文档：换文件、新建、整篇替换（含重开同一路径）之后，三个动作已经没有
+ * 作用对象。宿主在文档身份变化时调用这里，用户就不会对着一个「点了会改别的文件」的窗口。
+ */
+export function closeInvalidatedConflictReview(ports: DocumentDiskSyncPorts): void {
+  const review = ports.currentConflictReview();
+  if (!review) return;
+  if (conflictReviewTargetsDocument(review, ports.document.getSnapshot())) return;
+  ports.closeConflictReview();
 }
 
 /**
@@ -320,6 +383,7 @@ export function openRejectedSaveReview(
     reason: "disk-unknown",
     disk: null,
     draftMarkdown: snapshot.markdown,
+    documentGeneration: snapshot.documentGeneration,
   });
   return true;
 }
@@ -382,6 +446,7 @@ async function reconcileOnce(ports: DocumentDiskSyncPorts): Promise<DocumentDisk
       reason: decision.reason,
       disk: decision.disk,
       draftMarkdown: after.markdown,
+      documentGeneration: after.documentGeneration,
     });
     return { kind: "conflict", filePath, reason: decision.reason };
   }
@@ -458,7 +523,8 @@ function applyDocumentContent(
  * 磁盘内容一变（新版本）就是新的一件事。
  */
 function reviewKey(review: ExternalConflictReview): string {
-  return `${review.filePath}\u0000${review.reason}\u0000${review.disk?.version ?? "missing"}`;
+  // 代际也是身份的一部分：同一路径重新打开是另一篇文档，旧审阅不得抑制它的新审阅。
+  return `${review.filePath}\u0000${review.documentGeneration}\u0000${review.reason}\u0000${review.disk?.version ?? "missing"}`;
 }
 
 /**

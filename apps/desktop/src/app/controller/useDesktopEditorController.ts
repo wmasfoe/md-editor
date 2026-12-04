@@ -56,7 +56,12 @@ import { recordModeMenuChecked } from "../stores/mode-menu-store";
 import { useFileActionStore } from "../stores/file-action-store";
 import { useFileTreeStore } from "../stores/file-tree-store";
 import { createFolderWatchReactions } from "./folder-watch-reactions";
-import { loadDiskVersion, reconcileExternalDiskChange } from "./document-disk-sync";
+import {
+  closeInvalidatedConflictReview,
+  conflictReviewTargetsDocument,
+  loadDiskVersion,
+  reconcileExternalDiskChange,
+} from "./document-disk-sync";
 import { desktopDiskSyncPorts } from "./desktop-disk-sync-ports";
 import { useExternalConflictStore } from "../stores/external-conflict-store";
 import { useSidebarStore } from "../stores/sidebar-store";
@@ -1128,15 +1133,26 @@ export function useDesktopEditorController({
   }, [getRendererPorts]);
 
   // --- resolveExternalConflict ---
+  // 审阅属于发起它的那篇文档：文档边界之后的窗口已无作用对象，身份一变就关窗。
+  useEffect(() => {
+    closeInvalidatedConflictReview(desktopDiskSyncPorts);
+  }, [snapshot.filePath, snapshot.documentGeneration]);
+
   // 差异审阅窗口的三个动作。全部作用于文档状态机与原生落盘，UI 不直接改文档。
   const resolveExternalConflict = useCallback(
     async (choice: "load-disk" | "keep-draft" | "save-as") => {
       const review = useExternalConflictStore.getState().review;
       useExternalConflictStore.getState().closeReview();
       if (!review) return;
+      // 派发时独立复核：旧弹窗（换文件、或同一路径的新会话）的回调绝不能作用于当前文档。
+      if (!conflictReviewTargetsDocument(review, runtime.document.getSnapshot())) {
+        showToast(t("toasts.externalChangeReviewExpired"));
+        return;
+      }
 
       if (choice === "load-disk") {
-        const result = await loadDiskVersion(desktopDiskSyncPorts);
+        // 载入目标就是这份审阅绑定的文档；`loadDiskVersion` 会再校验一次身份。
+        const result = await loadDiskVersion(desktopDiskSyncPorts, review);
         if (result.kind !== "refreshed") {
           showToast(t("toasts.externalChangeLoadFailed"));
         }

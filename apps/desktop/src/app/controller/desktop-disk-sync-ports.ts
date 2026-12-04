@@ -19,5 +19,6 @@ export const desktopDiskSyncPorts: DocumentDiskSyncPorts = {
   readDisk: readDocumentDiskSnapshot,
   isSaveInFlight: isDocumentSaveInFlight,
   openConflictReview: (review) => useExternalConflictStore.getState().openReview(review),
+  closeConflictReview: () => useExternalConflictStore.getState().closeReview(),
   currentConflictReview: () => useExternalConflictStore.getState().review,
 };

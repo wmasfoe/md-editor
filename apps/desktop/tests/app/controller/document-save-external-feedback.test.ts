@@ -60,6 +60,7 @@ vi.mock("../../../src/app/controller/desktop-disk-sync-ports", async () => {
         mocks.reviews.push(review);
         useExternalConflictStore.getState().openReview(review as never);
       },
+      closeConflictReview: () => useExternalConflictStore.getState().closeReview(),
       currentConflictReview: () => useExternalConflictStore.getState().review,
     },
   };
@@ -158,7 +159,13 @@ describe("document save after a rejected write", () => {
     });
 
     expect(mocks.reviews).toEqual([
-      { filePath: FILE, reason: "disk-unknown", disk: null, draftMarkdown: "draft\n" },
+      {
+        filePath: FILE,
+        reason: "disk-unknown",
+        disk: null,
+        draftMarkdown: "draft\n",
+        documentGeneration: mocks.document.getSnapshot().documentGeneration,
+      },
     ]);
   });
 

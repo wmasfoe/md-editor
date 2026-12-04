@@ -61,6 +61,7 @@ function harness(
         reviews.push(review);
         useExternalConflictStore.getState().openReview(review);
       },
+      closeConflictReview: () => useExternalConflictStore.getState().closeReview(),
       currentConflictReview: () => useExternalConflictStore.getState().review,
     },
   };
@@ -68,6 +69,15 @@ function harness(
 
 function diskSnapshot(markdown: string, version = DISK_VERSION): DocumentDiskSnapshot {
   return { filePath: FILE, markdown, version };
+}
+
+/**
+ * 「载入磁盘版本」的目标身份 = 发起这份审阅的那篇文档（生产控制器把审阅原样传进来）。
+ *
+ * 必须在切换文档**之前**取样：动作绑定的是用户看到的那份审阅，不是派发那一刻的前台文档。
+ */
+function loadTarget(document: DocumentState, filePath = FILE) {
+  return { filePath, documentGeneration: document.getSnapshot().documentGeneration };
 }
 
 beforeEach(() => {
@@ -296,6 +306,7 @@ describe("external disk change reconciliation", () => {
         readDisk: async () => null,
         isSaveInFlight: () => false,
         openConflictReview: () => {},
+        closeConflictReview: () => {},
         currentConflictReview: () => null,
       }),
     ).toEqual({ kind: "skipped", reason: "untitled" });
@@ -345,7 +356,7 @@ describe("loading the disk version after a conflict", () => {
     // 用户点「载入磁盘版本」：控制器先关窗，再执行载入。
     useExternalConflictStore.getState().closeReview();
 
-    const result = await loadDiskVersion(test.ports);
+    const result = await loadDiskVersion(test.ports, loadTarget(test.document));
 
     expect(result).toEqual({ kind: "refreshed", filePath: FILE });
     expect(test.document.getSnapshot()).toMatchObject({
@@ -360,7 +371,7 @@ describe("loading the disk version after a conflict", () => {
     adoptOpenedDocument({ filePath: FILE, markdown: BASELINE, version: "sha256:open" });
     const test = harness(null, { markdown: "draft\n" });
 
-    expect(await loadDiskVersion(test.ports)).toEqual({
+    expect(await loadDiskVersion(test.ports, loadTarget(test.document))).toEqual({
       kind: "conflict",
       filePath: FILE,
       reason: "disk-missing",
@@ -382,8 +393,30 @@ describe("loading the disk version after a conflict", () => {
       },
     };
 
-    expect(await loadDiskVersion(ports)).toEqual({ kind: "skipped", reason: "stale-read" });
+    expect(await loadDiskVersion(ports, loadTarget(test.document))).toEqual({
+      kind: "skipped",
+      reason: "stale-read",
+    });
     expect(test.document.getSnapshot().markdown).toBe("other file\n");
+  });
+
+  it("refuses to load for a review that belongs to another document session", async () => {
+    adoptOpenedDocument({ filePath: FILE, markdown: BASELINE, version: "sha256:open" });
+    const test = harness(diskSnapshot("disk\n"));
+    const staleTarget = loadTarget(test.document);
+    // 同一路径重新打开：路径一样，代际不同 —— 旧审阅已经不属于这篇文档。
+    test.document.replaceDocument(
+      { markdown: "reopened\n", savedMarkdown: "reopened\n", filePath: FILE },
+      { kind: "command", commandId: "file.open" },
+    );
+
+    expect(await loadDiskVersion(test.ports, staleTarget)).toEqual({
+      kind: "skipped",
+      reason: "stale-review",
+    });
+    expect(test.document.getSnapshot().markdown).toBe("reopened\n");
+    // 连读盘都不必发生：身份不符在任何副作用之前就整轮作废。
+    expect(test.readPaths).toHaveLength(0);
   });
 
   it("refuses to load while a save is in flight", async () => {
@@ -391,7 +424,7 @@ describe("loading the disk version after a conflict", () => {
     const test = harness(diskSnapshot("disk\n"));
     beginDocumentSave();
     try {
-      expect(await loadDiskVersion(test.ports)).toEqual({
+      expect(await loadDiskVersion(test.ports, loadTarget(test.document))).toEqual({
         kind: "skipped",
         reason: "save-in-flight",
       });
@@ -420,7 +453,13 @@ describe("rejected saves and dropped watcher events", () => {
     // 否则 Cmd+S 就是一次零反馈的空操作。
     expect(openRejectedSaveReview(ports, sync, FILE)).toBe(true);
     expect(test.reviews).toEqual([
-      { filePath: FILE, reason: "disk-unknown", disk: null, draftMarkdown: "draft\n" },
+      {
+        filePath: FILE,
+        reason: "disk-unknown",
+        disk: null,
+        draftMarkdown: "draft\n",
+        documentGeneration: test.document.getSnapshot().documentGeneration,
+      },
     ]);
   });
 

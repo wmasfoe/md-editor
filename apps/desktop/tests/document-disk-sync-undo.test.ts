@@ -91,6 +91,9 @@ function harness(
       },
       // 这里只关心撤销栈；审阅窗口的关闭/重开语义由
       // tests/app/controller/external-conflict-review-lifecycle.test.ts 覆盖。
+      closeConflictReview: () => {
+        openReview = null;
+      },
       currentConflictReview: () => openReview,
     },
   };

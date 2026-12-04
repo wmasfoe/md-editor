@@ -829,6 +829,7 @@ export const zh = {
     externalChangeMerged: "磁盘上的文件已被外部修改，已自动合并；剩余草稿仍未保存。",
     externalChangeRefreshed: "磁盘上的文件已被外部修改，已载入最新内容。",
     externalChangeLoadFailed: "无法载入磁盘版本，草稿保持不变。",
+    externalChangeReviewExpired: "这份差异审阅属于此前的那篇文档，已失效；当前文档没有改动。",
     saveWarning: "已保存。附加操作警告：{{warning}}",
     saved: "已保存。",
     docSavedToStorage: "文档已保存至本地存储",

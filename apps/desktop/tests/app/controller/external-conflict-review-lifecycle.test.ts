@@ -31,15 +31,28 @@ const mocks = vi.hoisted(() => ({
   outcome: null as SaveOutcome | null,
   showToast: vi.fn(),
   documentChangedListener: null as ((changedPath: string) => void) | null,
+  /** 原生「打开文件」监听回调（快捷键/双击文件都投递到这里）。 */
+  openFromSystem: null as ((filePath: string) => void) | null,
+  /** 每次真实读盘的路径（顺序 = 读取次数）。 */
+  readPaths: [] as string[],
+  /** 每次真实请求保存的次数（另存为也要过一次）。 */
+  saveRequests: 0,
+  /** 为 `true` 时下一次读盘挂起，直到测试调用 `releaseDiskRead()`（模拟慢盘）。 */
+  holdDiskReads: false,
+  releaseDiskRead: null as (() => void) | null,
   disposeDocumentChanged: vi.fn(),
   jumpToMarkdownFragment: vi.fn(),
 }));
 
 /** 被测文档路径必须写成字面量：`vi.mock` 的工厂先于顶层 `const` 求值。 */
 const FILE = "/notes/post.md";
+const OTHER_FILE = "/notes/other.md";
 const OPENED_TEXT = "value = 1\n";
 const DRAFT_TEXT = "value = 3\n";
 const EXTERNAL_TEXT = "value = 2\n";
+const LATER_TEXT = "value = 3 (typed later)\n";
+const REOPENED_TEXT = "value = 9\n";
+const OTHER_TEXT = "other = 0\n";
 const OPENED_VERSION = "sha256:opened";
 
 vi.mock("../../../src/app/runtime/editor-runtime", async () => {
@@ -59,6 +72,13 @@ vi.mock("../../../src/app/controller/desktop-disk-sync-ports", async () => {
         return mocks.document;
       },
       readDisk: async (filePath: string) => {
+        mocks.readPaths.push(filePath);
+        if (mocks.holdDiskReads) {
+          mocks.holdDiskReads = false;
+          await new Promise<void>((resolve) => {
+            mocks.releaseDiskRead = resolve;
+          });
+        }
         if (mocks.disk === null) throw new Error("permission denied");
         return { filePath, markdown: mocks.disk, version: "sha256:external" };
       },
@@ -67,6 +87,7 @@ vi.mock("../../../src/app/controller/desktop-disk-sync-ports", async () => {
         mocks.reviews.push(review);
         useExternalConflictStore.getState().openReview(review as never);
       },
+      closeConflictReview: () => useExternalConflictStore.getState().closeReview(),
       currentConflictReview: () => useExternalConflictStore.getState().review,
     },
   };
@@ -134,7 +155,10 @@ vi.mock("../../../src/desktop/folder-watcher-events", () => ({
   listenToFolderMissing: vi.fn(),
 }));
 vi.mock("../../../src/desktop/file-open-events", () => ({
-  listenToDesktopFileOpens: vi.fn(),
+  listenToDesktopFileOpens: (listener: (filePath: string) => void) => {
+    mocks.openFromSystem = listener;
+    return () => undefined;
+  },
 }));
 vi.mock("../../../src/app/updates/update-bridge", () => ({ listenUpdateCommands: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => false, invoke: vi.fn() }));
@@ -148,6 +172,7 @@ import {
 import { desktopDiskSyncPorts } from "../../../src/app/controller/desktop-disk-sync-ports";
 import { useDesktopEditorController } from "../../../src/app/controller/useDesktopEditorController";
 import { useDocumentActionsController } from "../../../src/app/controller/useDocumentActionsController";
+import { useConfirmationStore } from "../../../src/app/stores/confirmation-store";
 import { useExternalConflictStore } from "../../../src/app/stores/external-conflict-store";
 
 let root: Root;
@@ -155,7 +180,16 @@ let controller: ReturnType<typeof useDesktopEditorController> | null = null;
 let saveDocument: ((forceDialog?: boolean) => Promise<boolean>) | null = null;
 
 const fileService = {
-  enqueueSaveJob: async () => mocks.outcome!,
+  enqueueSaveJob: async () => {
+    mocks.saveRequests += 1;
+    return mocks.outcome!;
+  },
+  openDocumentAtPath: async (filePath: string) => ({ filePath, markdown: OTHER_TEXT }),
+  refreshFolder: async (rootPath: string) => ({
+    rootPath,
+    rootName: "notes",
+    tree: { name: "notes", path: rootPath, kind: "directory" as const, children: [] },
+  }),
 } as unknown as RuntimeFileService;
 
 const runFileAction = async (_label: unknown, action: () => Promise<void>) => {
@@ -194,6 +228,23 @@ async function notifyExternalWrite(): Promise<void> {
   });
 }
 
+/**
+ * 原生「打开文件」加速键：真实监听回调 → 真实 `openRecentFile` → 真实文档替换。
+ *
+ * 草稿是脏的，所以中途会过未保存确认闸门；这里选「不保存」，与用户点「不保存并继续」等价。
+ */
+async function openViaSystemAccelerator(filePath: string): Promise<void> {
+  await act(async () => {
+    mocks.openFromSystem?.(filePath);
+    await settle();
+  });
+  await act(async () => {
+    useConfirmationStore.getState().resolveConfirmation("secondary");
+    await settle();
+    await settle();
+  });
+}
+
 /** 当前展示中的审阅（窗口关了就是 `null`）。 */
 function openReview(): { readonly filePath: string; readonly reason: string } | null {
   return useExternalConflictStore.getState().review;
@@ -203,6 +254,10 @@ beforeEach(async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.clearAllMocks();
   mocks.reviews = [];
+  mocks.readPaths = [];
+  mocks.saveRequests = 0;
+  mocks.holdDiskReads = false;
+  mocks.releaseDiskRead = null;
   mocks.disk = EXTERNAL_TEXT;
   mocks.outcome = null;
   resetDocumentDiskSyncState();
@@ -328,5 +383,152 @@ describe("external conflict review lifecycle", () => {
     expect(await reconcileExternalDiskChange(desktopDiskSyncPorts)).toMatchObject({
       kind: "conflict",
     });
+  });
+});
+
+/**
+ * 审阅窗口属于**发起它的那篇文档**（路径 + 代际）。
+ *
+ * 回归的真实事件序列：审阅还开着，用户用原生打开加速键换了文件（或重开同一路径的新会话），
+ * 然后点到那个还没消失的旧弹窗。旧行为会把这个动作落到**当前**文档上：把另一篇文件的磁盘内容
+ * 载进来，或者给另一篇文件开「另存为」。
+ */
+describe("external conflict review identity", () => {
+  it("closes the review when the open accelerator switches to another file", async () => {
+    await notifyExternalWrite();
+    expect(openReview()).toMatchObject({ filePath: FILE, reason: "overlapping-edits" });
+
+    await openViaSystemAccelerator(OTHER_FILE);
+
+    expect(mocks.document.getSnapshot()).toMatchObject({
+      filePath: OTHER_FILE,
+      markdown: OTHER_TEXT,
+    });
+    // 文档边界一到就关窗：界面上不会留着一个「点了会改别的文件」的审阅。
+    expect(openReview()).toBeNull();
+  });
+
+  it("never loads another file's disk version from a review left over from the previous file", async () => {
+    await notifyExternalWrite();
+    const readsBeforeDispatch = mocks.readPaths.length;
+
+    await act(async () => {
+      // 换文件与旧弹窗上的点击落在同一次任务里：关窗 effect 还没跑，旧审阅仍在 store 中。
+      mocks.document.replaceDocument(
+        { markdown: OTHER_TEXT, savedMarkdown: OTHER_TEXT, filePath: OTHER_FILE },
+        { kind: "command", commandId: "file.open" },
+      );
+      await controller!.resolveExternalConflict("load-disk");
+    });
+
+    // 派发时独立校验，而不是指望 effect 已经关过窗：动作属于上一篇，整轮作废。
+    expect(mocks.showToast).toHaveBeenCalledWith(t("toasts.externalChangeReviewExpired"));
+    expect(mocks.document.getSnapshot()).toMatchObject({
+      filePath: OTHER_FILE,
+      markdown: OTHER_TEXT,
+    });
+    // 连读盘都没有发生：新文档的磁盘内容没有被这次旧动作拖进来。
+    expect(mocks.readPaths).toHaveLength(readsBeforeDispatch);
+    expect(mocks.readPaths).not.toContain(OTHER_FILE);
+  });
+
+  it("never starts a Save As for the new document from a stale review", async () => {
+    await notifyExternalWrite();
+
+    await act(async () => {
+      mocks.document.replaceDocument(
+        { markdown: OTHER_TEXT, savedMarkdown: OTHER_TEXT, filePath: OTHER_FILE },
+        { kind: "command", commandId: "file.open" },
+      );
+      await controller!.resolveExternalConflict("save-as");
+    });
+
+    expect(mocks.saveRequests).toBe(0);
+    expect(mocks.showToast).toHaveBeenCalledWith(t("toasts.externalChangeReviewExpired"));
+    expect(mocks.document.getSnapshot()).toMatchObject({ filePath: OTHER_FILE });
+  });
+
+  it("never acts on a reopened session of the same path", async () => {
+    await notifyExternalWrite();
+    const readsBeforeDispatch = mocks.readPaths.length;
+
+    await act(async () => {
+      // 同一路径重新打开 = 新一次会话：路径字符串完全一样，只有代际能区分。
+      mocks.document.replaceDocument(
+        { markdown: REOPENED_TEXT, savedMarkdown: REOPENED_TEXT, filePath: FILE },
+        { kind: "command", commandId: "file.open" },
+      );
+      await controller!.resolveExternalConflict("load-disk");
+    });
+
+    expect(mocks.showToast).toHaveBeenCalledWith(t("toasts.externalChangeReviewExpired"));
+    expect(mocks.document.getSnapshot()).toMatchObject({
+      filePath: FILE,
+      markdown: REOPENED_TEXT,
+    });
+    expect(mocks.readPaths).toHaveLength(readsBeforeDispatch);
+  });
+});
+
+/**
+ * 「载入磁盘版本」是异步的：读盘期间用户可能又敲了字。
+ *
+ * 这次载入只对**用户点按钮那一刻**的草稿有效。旧行为用 await 之后的版本号做乐观令牌，
+ * 于是状态机把「已经变过」的正文当成核对过的内容，静默丢弃了用户点完之后打的字。
+ */
+describe("loading the disk version across an awaited read", () => {
+  /** 挂起读盘的「载入磁盘版本」，返回放行函数。 */
+  async function startHeldLoad(): Promise<() => Promise<void>> {
+    mocks.holdDiskReads = true;
+    let pending: Promise<void> | null = null;
+    await act(async () => {
+      pending = controller!.resolveExternalConflict("load-disk");
+    });
+    expect(mocks.releaseDiskRead).not.toBeNull();
+    return async () => {
+      await act(async () => {
+        mocks.releaseDiskRead?.();
+        await pending;
+      });
+    };
+  }
+
+  it("keeps the edits typed after the choice and refuses to discard them", async () => {
+    await notifyExternalWrite();
+    expect(openReview()).not.toBeNull();
+
+    const finish = await startHeldLoad();
+    // 用户点完「载入磁盘版本」、磁盘还没读完时又敲了字。
+    await act(async () => {
+      mocks.document.applyEditorChange(LATER_TEXT, {
+        kind: "renderer",
+        clientId: "test-editor",
+        sequence: 1,
+      });
+    });
+    await finish();
+
+    // 新打的字属于「没被这次确认覆盖」的草稿：一个字都不能丢，基线也不能前进。
+    expect(mocks.document.getSnapshot()).toMatchObject({
+      markdown: LATER_TEXT,
+      savedMarkdown: OPENED_TEXT,
+    });
+    expect(documentDiskBaseline()).toMatchObject({ filePath: FILE, version: OPENED_VERSION });
+    expect(mocks.showToast).toHaveBeenCalledWith(t("toasts.externalChangeLoadFailed"));
+  });
+
+  it("does load the disk version when nothing changed during the read (inverse proof)", async () => {
+    await notifyExternalWrite();
+    const finish = await startHeldLoad();
+    await finish();
+
+    expect(mocks.document.getSnapshot()).toMatchObject({
+      markdown: EXTERNAL_TEXT,
+      savedMarkdown: EXTERNAL_TEXT,
+      isDirty: false,
+    });
+    expect(documentDiskBaseline()).toMatchObject({ filePath: FILE, version: "sha256:external" });
+    expect(mocks.showToast).not.toHaveBeenCalledWith(t("toasts.externalChangeLoadFailed"));
+    expect(mocks.showToast).not.toHaveBeenCalledWith(t("toasts.externalChangeReviewExpired"));
   });
 });

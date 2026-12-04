@@ -49,6 +49,7 @@ describe("ExternalConflictDialog copy", () => {
       reason: "overlapping-edits",
       disk: { markdown: "disk\n", version: "sha256:disk" },
       draftMarkdown: "draft\n",
+      documentGeneration: 1,
     });
 
     expect(panel().textContent).toContain(
@@ -60,7 +61,13 @@ describe("ExternalConflictDialog copy", () => {
   });
 
   it("says the file is gone when the review reason is disk-missing", async () => {
-    await render({ filePath: FILE, reason: "disk-missing", disk: null, draftMarkdown: "draft\n" });
+    await render({
+      filePath: FILE,
+      reason: "disk-missing",
+      disk: null,
+      draftMarkdown: "draft\n",
+      documentGeneration: 1,
+    });
 
     expect(panel().textContent).toContain(
       t("externalConflict.missingDescription", { name: NAME }).slice(0, 20),
@@ -68,7 +75,13 @@ describe("ExternalConflictDialog copy", () => {
   });
 
   it("admits the disk state is unknown and still offers keep-draft and save-as", async () => {
-    await render({ filePath: FILE, reason: "disk-unknown", disk: null, draftMarkdown: "draft\n" });
+    await render({
+      filePath: FILE,
+      reason: "disk-unknown",
+      disk: null,
+      draftMarkdown: "draft\n",
+      documentGeneration: 1,
+    });
 
     expect(panel().textContent).toContain(
       t("externalConflict.unknownDescription", { name: NAME }).slice(0, 20),
