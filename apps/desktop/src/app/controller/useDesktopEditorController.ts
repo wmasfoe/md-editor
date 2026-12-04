@@ -40,6 +40,12 @@ import {
   resolveExportStyling,
 } from "./export-controller";
 import { useDocumentActionsController } from "./useDocumentActionsController";
+import {
+  cjkTypographyNoticeKey,
+  confirmCjkTypographyPreview,
+  requestCjkTypographyPreview,
+} from "../typography/cjk-typography";
+import { useCjkTypographyStore } from "../stores/cjk-typography-store";
 import { useEditorUiActions } from "@md-editor/app-ui";
 import { type CodeMirrorEditorPorts } from "@md-editor/editor";
 import type { MdxComponentPlugin } from "@md-editor/shared/mdx";
@@ -370,6 +376,19 @@ export function useDesktopEditorController({
           },
           openInsertTableDialog: async () => {
             useDocumentUiStore.getState().openInsertTableDialog();
+          },
+          // 中文排版规范化：先向编辑器要计划（受保护范围由语法侧判定），再由对话框展示 diff。
+          // 这里不直接改文档：确认走 `applyCjkTypography`，过期预览不会落地。
+          openCjkTypography: async () => {
+            const portsAccess = getRendererPorts();
+            const request = requestCjkTypographyPreview(
+              portsAccess.status === "available" ? portsAccess.ports : null,
+            );
+            if (request.kind === "ready") {
+              useCjkTypographyStore.getState().showPlan(request.plan);
+              return;
+            }
+            showToast(t(cjkTypographyNoticeKey(request.notice)));
           },
           continueAiWriting: async () => {
             const portsAccess = getRendererPorts();
@@ -995,6 +1014,30 @@ export function useDesktopEditorController({
     [getRendererPorts, setHasActiveDocument, setOpenedAsset, showToast],
   );
 
+  // --- applyCjkTypography ---
+  // 预览对话框「应用」的唯一入口。过期校验用**当前**文档版本与选区原文：任一项不符就只提示、
+  // 不改文档（端口内部还会再校验一次做二次防御）。
+  const applyCjkTypography = useCallback(() => {
+    const plan = useCjkTypographyStore.getState().plan;
+    if (!plan) return;
+    useCjkTypographyStore.getState().clearPlan();
+    const portsAccess = getRendererPorts();
+    const ports = portsAccess.status === "available" ? portsAccess.ports : null;
+    const current = runtime.document.getSnapshot();
+    const selection = ports?.getSelectionSnapshot() ?? null;
+    const result = confirmCjkTypographyPreview(ports, plan, {
+      documentGeneration: current.documentGeneration,
+      contentRevision: current.contentRevision,
+      selection: selection && { from: selection.from, to: selection.to, text: selection.text },
+    });
+    if (result.kind === "applied") {
+      ports?.focus();
+      showToast(t("cjkTypography.applied", { count: result.appliedCount }));
+      return;
+    }
+    showToast(t(cjkTypographyNoticeKey(result.notice)));
+  }, [getRendererPorts, showToast, t]);
+
   // --- insertTable ---
   const insertTable = useCallback(
     (cols: number, rows: number) => {
@@ -1121,6 +1164,7 @@ export function useDesktopEditorController({
     runEditorUpdateAction,
     insertMdxComponent,
     insertTable,
+    applyCjkTypography,
     refreshFolderForDocumentPath,
     openAbout,
     resolveExternalConflict,

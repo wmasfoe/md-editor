@@ -3,6 +3,7 @@ import { ConfirmActionDialog } from "@md-editor/app-ui";
 import { CommandPalette } from "./CommandPalette";
 import { MdxComponentMenu } from "./MdxComponentMenu";
 import { InsertTableDialog } from "./InsertTableDialog";
+import { CjkTypographyDialog } from "./CjkTypographyDialog";
 import { ExternalConflictDialog } from "./ExternalConflictDialog";
 import { UpdateNoticeDialog } from "./updates/UpdateNoticeDialog";
 import { isMacPlatform } from "../app/AppWindowChrome";
@@ -11,6 +12,7 @@ import { runtime } from "../app/runtime/editor-runtime";
 import { useConfirmationStore } from "../app/stores/confirmation-store";
 import { useDocumentUiStore } from "../app/stores/document-ui-store";
 import { useExternalConflictStore } from "../app/stores/external-conflict-store";
+import { useCjkTypographyStore } from "../app/stores/cjk-typography-store";
 import { useToastStore } from "../app/stores/toast-store";
 import { useAppSettings } from "../app/settings-context";
 
@@ -45,7 +47,8 @@ function findCommandShortcut(
  * 2. CommandPalette: 命令面板，支持 Cmd/Ctrl+K 全局快捷键唤起，动作经由 dispatchCommand 分发；
  * 3. MdxComponentMenu: MDX 自定义组件插入菜单；
  * 4. InsertTableDialog: 插入表格行数列数配置对话框；
- * 5. UpdateNoticeDialog: 检测到新版本后的「本次更新内容」提示（同版本只提示一次）。
+ * 5. CjkTypographyDialog: 中文排版规范化的确认前 diff 预览；
+ * 6. UpdateNoticeDialog: 检测到新版本后的「本次更新内容」提示（同版本只提示一次）。
  */
 export function DesktopModals() {
   const { confirmation, resolveConfirmation } = useConfirmationStore();
@@ -58,8 +61,15 @@ export function DesktopModals() {
     closeHistoryDrawer,
   } = useDocumentUiStore();
   const { showToast } = useToastStore();
-  const { dispatchCommand, insertMdxComponent, insertTable, resolveExternalConflict } =
-    useDesktopEditorActions();
+  const {
+    dispatchCommand,
+    insertMdxComponent,
+    insertTable,
+    applyCjkTypography,
+    resolveExternalConflict,
+  } = useDesktopEditorActions();
+  const cjkTypographyPlan = useCjkTypographyStore((state) => state.plan);
+  const clearCjkTypographyPlan = useCjkTypographyStore((state) => state.clearPlan);
   const externalConflictReview = useExternalConflictStore((state) => state.review);
   const { settings, updateNotice, resolveUpdateNotice } = useAppSettings();
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
@@ -103,6 +113,13 @@ export function DesktopModals() {
         open={isInsertTableDialogOpen}
         onClose={closeInsertTableDialog}
         onConfirm={insertTable}
+      />
+
+      {/* 中文排版规范化：确认前先看选区 diff，应用时才单事务落地 */}
+      <CjkTypographyDialog
+        plan={cjkTypographyPlan}
+        onCancel={clearCjkTypographyPlan}
+        onConfirm={applyCjkTypography}
       />
 
       {/* 新版本提示：展示本次更新内容，关闭后同版本不再自动出现 */}

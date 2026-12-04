@@ -314,6 +314,12 @@ pub(crate) fn build_app_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri
         AppMenuLocale::Ja => "テーブルを挿入...",
         AppMenuLocale::En => "Insert Table...",
     };
+    let cjk_typography_title = match locale {
+        AppMenuLocale::Zh => "中文排版规范化...",
+        AppMenuLocale::ZhHant => "中文排版規範化...",
+        AppMenuLocale::Ja => "中国語タイポグラフィの整形...",
+        AppMenuLocale::En => "Normalize CJK Typography...",
+    };
     let edit_menu = SubmenuBuilder::new(app, edit_title)
         .undo()
         .redo()
@@ -336,6 +342,12 @@ pub(crate) fn build_app_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri
             insert_table_title,
             &shortcut_accelerator("table.insert"),
         )?)
+        // 中文排版规范化：本批不绑默认加速键（与块操作同一范式），
+        // 因此用无 accelerator 的构造，避免占用一个没有 keymap 与之对应的快捷键。
+        .item(
+            &MenuItemBuilder::with_id("md-editor:cjk-typography", cjk_typography_title)
+                .build(app)?,
+        )
         .build()?;
 
     let view_title = match locale {
