@@ -5,6 +5,7 @@ const committed: SaveOutcome = {
   status: "succeeded",
   commit: "committed",
   filePath: "/doc.md",
+  version: "sha256:committed",
   warnings: [],
 };
 
