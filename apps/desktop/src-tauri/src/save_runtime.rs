@@ -56,8 +56,17 @@ pub(crate) struct NativeSaveOrderingToken {
     rename_all_fields = "camelCase"
 )]
 pub(crate) enum NativeSaveDestination {
-    CurrentPath { path: String },
-    Prompt { suggested_path: Option<String> },
+    CurrentPath {
+        path: String,
+        /// 发起保存时观测到的磁盘内容版本令牌。
+        ///
+        /// 提供后，原生层会在原子 rename 之前与磁盘现状比对：内容已变或文件消失时不写入。
+        #[serde(default)]
+        expected_version: Option<String>,
+    },
+    Prompt {
+        suggested_path: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -77,7 +86,15 @@ pub(crate) enum NativeSaveResult {
     Committed {
         runtime_sequence: u64,
         file_path: String,
+        /// 已提交内容的磁盘版本令牌，供宿主同步推进期望基线
+        version: String,
         warnings: Vec<SaveWarning>,
+    },
+    /// 保护性冲突：目标路径已不是期望基线，未写入任何字节
+    Conflict {
+        runtime_sequence: u64,
+        reason: &'static str,
+        file_path: String,
     },
     NotCommitted {
         disposition: &'static str,
@@ -118,7 +135,11 @@ pub(crate) enum AttachSaveRuntimeResult {
 }
 
 pub(crate) enum SavePathResolution {
-    Selected(PathBuf),
+    Selected {
+        path: PathBuf,
+        /// 期望的磁盘内容版本（仅当前路径保存会带）
+        expected_version: Option<String>,
+    },
     Cancelled,
     Failed {
         phase: &'static str,
@@ -129,7 +150,13 @@ pub(crate) enum SavePathResolution {
 pub(crate) enum SaveCommitResult {
     Committed {
         file_path: String,
+        version: String,
         warnings: Vec<SaveWarning>,
+    },
+    /// 落盘前基线比对失败：目标已被外部改动或已消失
+    Conflict {
+        file_path: String,
+        reason: &'static str,
     },
     Failed {
         phase: &'static str,
@@ -202,7 +229,7 @@ impl SaveCommitGate {
     ) -> NativeSaveResult
     where
         ResolvePath: FnOnce() -> SavePathResolution,
-        Commit: FnOnce(&PathBuf, &[u8]) -> SaveCommitResult,
+        Commit: FnOnce(&PathBuf, Option<&str>, &[u8]) -> SaveCommitResult,
     {
         let mut state = self.lock_recovering_poison();
         run_save_job_with_state(
@@ -280,7 +307,7 @@ fn run_save_job_with_state<ResolvePath, Commit>(
 ) -> NativeSaveResult
 where
     ResolvePath: FnOnce() -> SavePathResolution,
-    Commit: FnOnce(&PathBuf, &[u8]) -> SaveCommitResult,
+    Commit: FnOnce(&PathBuf, Option<&str>, &[u8]) -> SaveCommitResult,
 {
     if ordering_token.runtime_sequence == 0 {
         return not_committed(
@@ -323,8 +350,11 @@ where
     state.highest_admitted_sequence = ordering_token.runtime_sequence;
     mark_critical_job_started(state);
     let result = (|| {
-        let path = match resolve_path() {
-            SavePathResolution::Selected(path) => path,
+        let (path, expected_version) = match resolve_path() {
+            SavePathResolution::Selected {
+                path,
+                expected_version,
+            } => (path, expected_version),
             SavePathResolution::Cancelled => {
                 return NativeSaveResult::NotCommitted {
                     disposition: "cancelled",
@@ -338,18 +368,25 @@ where
             }
         };
 
-        match commit(&path, markdown_lf.as_bytes()) {
+        match commit(&path, expected_version.as_deref(), markdown_lf.as_bytes()) {
             SaveCommitResult::Committed {
                 file_path,
+                version,
                 warnings,
             } => {
                 state.highest_committed_sequence = ordering_token.runtime_sequence;
                 NativeSaveResult::Committed {
                     runtime_sequence: ordering_token.runtime_sequence,
                     file_path,
+                    version,
                     warnings,
                 }
             }
+            SaveCommitResult::Conflict { file_path, reason } => NativeSaveResult::Conflict {
+                runtime_sequence: ordering_token.runtime_sequence,
+                reason,
+                file_path,
+            },
             SaveCommitResult::Failed { phase, error_code } => {
                 not_committed(ordering_token.runtime_sequence, phase, error_code)
             }
@@ -454,9 +491,12 @@ mod tests {
             "B\n",
             || {
                 *observed.lock().unwrap() = true;
-                SavePathResolution::Selected(PathBuf::from("/tmp/b.md"))
+                SavePathResolution::Selected {
+                    path: PathBuf::from("/tmp/b.md"),
+                    expected_version: None,
+                }
             },
-            |path, _| committed(path),
+            |path, _expected, _| committed(path),
         );
 
         assert!(matches!(
@@ -483,8 +523,11 @@ mod tests {
             worker_gate.run_save_job(
                 token(1, 1, 1),
                 "B\n",
-                || SavePathResolution::Selected(PathBuf::from("/tmp/b.md")),
-                |path, _| {
+                || SavePathResolution::Selected {
+                    path: PathBuf::from("/tmp/b.md"),
+                    expected_version: None,
+                },
+                |path, _, _| {
                     worker_entered.wait();
                     worker_release.wait();
                     committed(path)
@@ -518,8 +561,11 @@ mod tests {
             gate.run_save_job(
                 token(1, 1, 1),
                 "panic\n",
-                || SavePathResolution::Selected(PathBuf::from("/tmp/panic.md")),
-                |_, _| panic!("simulated helper panic"),
+                || SavePathResolution::Selected {
+                    path: PathBuf::from("/tmp/panic.md"),
+                    expected_version: None,
+                },
+                |_, _, _| panic!("simulated helper panic"),
             );
         }));
         assert!(panic.is_err());
@@ -543,9 +589,12 @@ mod tests {
             "bad\r\n",
             || {
                 *observed.lock().unwrap() = true;
-                SavePathResolution::Selected(PathBuf::from("/tmp/crlf.md"))
+                SavePathResolution::Selected {
+                    path: PathBuf::from("/tmp/crlf.md"),
+                    expected_version: None,
+                }
             },
-            |path, _| committed(path),
+            |path, _expected, _| committed(path),
         );
         assert!(matches!(
             crlf,
@@ -560,7 +609,7 @@ mod tests {
             token(1, 1, 2),
             "cancel\n",
             || SavePathResolution::Cancelled,
-            |path, _| committed(path),
+            |path, _expected, _| committed(path),
         );
         assert!(matches!(
             cancelled,
@@ -574,8 +623,11 @@ mod tests {
         let failed = gate.run_save_job(
             token(1, 1, 3),
             "fail\n",
-            || SavePathResolution::Selected(PathBuf::from("/tmp/fail.md")),
-            |_, _| SaveCommitResult::Failed {
+            || SavePathResolution::Selected {
+                path: PathBuf::from("/tmp/fail.md"),
+                expected_version: None,
+            },
+            |_, _, _| SaveCommitResult::Failed {
                 phase: "rename",
                 error_code: "rename-failed".to_string(),
             },
@@ -592,9 +644,13 @@ mod tests {
         let warned = gate.run_save_job(
             token(1, 1, 4),
             "warn\n",
-            || SavePathResolution::Selected(PathBuf::from("/tmp/warn.md")),
-            |path, _| SaveCommitResult::Committed {
+            || SavePathResolution::Selected {
+                path: PathBuf::from("/tmp/warn.md"),
+                expected_version: None,
+            },
+            |path, _expected, _| SaveCommitResult::Committed {
                 file_path: path.to_string_lossy().into_owned(),
+                version: "sha256:warn".to_string(),
                 warnings: vec![SaveWarning {
                     code: "asset-directory-registration-failed",
                     message: "scope failed".to_string(),
@@ -606,6 +662,49 @@ mod tests {
             NativeSaveResult::Committed { warnings, .. } if warnings.len() == 1
         ));
         assert_eq!(gate.snapshot().highest_committed_sequence, 4);
+    }
+
+    #[test]
+    fn conflict_keeps_the_commit_watermark_and_never_writes() {
+        let gate = SaveCommitGate::new(0);
+        let _ = gate.attach_blocking();
+        let before = gate.snapshot();
+        let observed_expected = Arc::new(Mutex::new(None::<String>));
+        let observed = Arc::clone(&observed_expected);
+
+        let conflicted = gate.run_save_job(
+            token(1, 1, 1),
+            "draft\n",
+            || SavePathResolution::Selected {
+                path: PathBuf::from("/tmp/conflicted.md"),
+                expected_version: Some("sha256:baseline".to_string()),
+            },
+            move |path, expected, _| {
+                *observed.lock().unwrap() = expected.map(str::to_string);
+                SaveCommitResult::Conflict {
+                    file_path: path.to_string_lossy().into_owned(),
+                    reason: "target-changed",
+                }
+            },
+        );
+
+        assert_eq!(
+            *observed_expected.lock().unwrap(),
+            Some("sha256:baseline".to_string())
+        );
+        assert!(matches!(
+            conflicted,
+            NativeSaveResult::Conflict {
+                reason: "target-changed",
+                ..
+            }
+        ));
+        // 冲突没有写入，因此提交水位线必须保持原样：否则后续成功保存会被误当作乱序而丢弃。
+        assert_eq!(
+            gate.snapshot().highest_committed_sequence,
+            before.highest_committed_sequence
+        );
+        assert_eq!(gate.snapshot().highest_admitted_sequence, 1);
     }
 
     #[test]
@@ -664,6 +763,7 @@ mod tests {
         let committed = serde_json::to_value(NativeSaveResult::Committed {
             runtime_sequence: 4,
             file_path: "/chosen/post.md".to_string(),
+            version: "sha256:committed".to_string(),
             warnings: vec![SaveWarning {
                 code: "asset-directory-registration-failed",
                 message: "scope failed".to_string(),
@@ -673,6 +773,45 @@ mod tests {
         assert_eq!(committed["status"], "committed");
         assert_eq!(committed["runtimeSequence"], 4);
         assert_eq!(committed["filePath"], "/chosen/post.md");
+        assert_eq!(committed["version"], "sha256:committed");
+
+        let conflict = serde_json::to_value(NativeSaveResult::Conflict {
+            runtime_sequence: 5,
+            reason: "target-missing",
+            file_path: "/chosen/gone.md".to_string(),
+        })
+        .unwrap();
+        assert_eq!(conflict["status"], "conflict");
+        assert_eq!(conflict["reason"], "target-missing");
+        assert_eq!(conflict["filePath"], "/chosen/gone.md");
+
+        let guarded: NativeSaveDestination = serde_json::from_value(serde_json::json!({
+            "kind": "current-path",
+            "path": "/notes/post.md",
+            "expectedVersion": "sha256:baseline"
+        }))
+        .unwrap();
+        assert_eq!(
+            guarded,
+            NativeSaveDestination::CurrentPath {
+                path: "/notes/post.md".to_string(),
+                expected_version: Some("sha256:baseline".to_string())
+            }
+        );
+
+        // 老调用方不带期望版本时按「无基线保护」处理，不能因为缺字段而拒绝保存。
+        let unguarded: NativeSaveDestination = serde_json::from_value(serde_json::json!({
+            "kind": "current-path",
+            "path": "/notes/post.md"
+        }))
+        .unwrap();
+        assert_eq!(
+            unguarded,
+            NativeSaveDestination::CurrentPath {
+                path: "/notes/post.md".to_string(),
+                expected_version: None
+            }
+        );
 
         let destination: NativeSaveDestination = serde_json::from_value(serde_json::json!({
             "kind": "prompt",
@@ -695,14 +834,18 @@ mod tests {
         gate.run_save_job(
             ordering_token,
             "markdown\n",
-            || SavePathResolution::Selected(PathBuf::from(path)),
-            |path, _| committed(path),
+            || SavePathResolution::Selected {
+                path: PathBuf::from(path),
+                expected_version: None,
+            },
+            |path, _expected, _| committed(path),
         )
     }
 
     fn committed(path: &Path) -> SaveCommitResult {
         SaveCommitResult::Committed {
             file_path: path.to_string_lossy().into_owned(),
+            version: "sha256:committed".to_string(),
             warnings: vec![],
         }
     }

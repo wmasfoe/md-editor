@@ -9,11 +9,18 @@ import { useDesktopEditorActions } from "../app/context/DesktopEditorActionsCont
 import { runtime } from "../app/runtime/editor-runtime";
 import { useConfirmationStore } from "../app/stores/confirmation-store";
 import { useDocumentUiStore } from "../app/stores/document-ui-store";
+import { useExternalConflictStore } from "../app/stores/external-conflict-store";
 import { useToastStore } from "../app/stores/toast-store";
 import { useAppSettings } from "../app/settings-context";
 
 const HistoryDrawer = lazy(() =>
   import("./history/HistoryDrawer").then((m) => ({ default: m.HistoryDrawer })),
+);
+
+// 外部变更审阅只在真的发生冲突时出现：按需加载，连同它与版本历史抽屉共用的行级 diff
+// 实现一起，不把这部分代码压在启动包体里。
+const ExternalConflictDialog = lazy(() =>
+  import("./ExternalConflictDialog").then((m) => ({ default: m.ExternalConflictDialog })),
 );
 
 /**
@@ -43,7 +50,8 @@ function findCommandShortcut(
  * 2. CommandPalette: 命令面板，支持 Cmd/Ctrl+K 全局快捷键唤起，动作经由 dispatchCommand 分发；
  * 3. MdxComponentMenu: MDX 自定义组件插入菜单；
  * 4. InsertTableDialog: 插入表格行数列数配置对话框；
- * 5. UpdateNoticeDialog: 检测到新版本后的「本次更新内容」提示（同版本只提示一次）。
+ * 5. UpdateNoticeDialog: 检测到新版本后的「本次更新内容」提示（同版本只提示一次）；
+ * 6. ExternalConflictDialog: 外部变更差异审阅（只有真冲突才出现，按需加载）。
  */
 export function DesktopModals() {
   const { confirmation, resolveConfirmation } = useConfirmationStore();
@@ -56,7 +64,9 @@ export function DesktopModals() {
     closeHistoryDrawer,
   } = useDocumentUiStore();
   const { showToast } = useToastStore();
-  const { dispatchCommand, insertMdxComponent, insertTable } = useDesktopEditorActions();
+  const { dispatchCommand, insertMdxComponent, insertTable, resolveExternalConflict } =
+    useDesktopEditorActions();
+  const externalConflictReview = useExternalConflictStore((state) => state.review);
   const { settings, updateNotice, resolveUpdateNotice } = useAppSettings();
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
 
@@ -110,6 +120,15 @@ export function DesktopModals() {
           void resolveUpdateNotice(choice, updateNotice.version);
         }}
       />
+      {/* 外部变更差异审阅：只有真冲突才出现，三个动作都不静默覆盖磁盘文件 */}
+      {externalConflictReview ? (
+        <Suspense fallback={null}>
+          <ExternalConflictDialog
+            review={externalConflictReview}
+            onChoose={(choice) => void resolveExternalConflict(choice)}
+          />
+        </Suspense>
+      ) : null}
       {/* 历史版本快照抽屉 */}
       {isHistoryDrawerOpen && (
         <Suspense fallback={null}>

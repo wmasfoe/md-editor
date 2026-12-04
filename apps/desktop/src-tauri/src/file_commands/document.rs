@@ -11,6 +11,7 @@ use std::{
 use tauri::{Manager, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
+use crate::document_sync::{content_version, verify_expected_version, DiskGuardVerdict};
 use crate::save_runtime::{
     reject_non_main_attach, reject_non_main_save, AttachSaveRuntimeResult, NativeSaveDestination,
     NativeSaveOrderingToken, NativeSaveResult, SaveCommitGate, SaveCommitResult,
@@ -51,6 +52,7 @@ pub(crate) async fn open_markdown_document(
     let _ = allow_asset_directory_for_file(&app, &path);
 
     Ok(Some(MarkdownDocumentFile {
+        version: content_version(markdown.as_bytes()),
         file_path: path_to_string(&path),
         markdown,
     }))
@@ -69,6 +71,7 @@ pub(crate) async fn open_markdown_document_at_path(
     let _ = allow_asset_directory_for_file(&app, &path_buf);
 
     Ok(MarkdownDocumentFile {
+        version: content_version(markdown.as_bytes()),
         file_path: path_to_string(&path_buf),
         markdown,
     })
@@ -115,7 +118,9 @@ pub(crate) async fn save_markdown_document_ordered(
             ordering_token,
             &markdown_lf,
             move || resolve_native_save_destination(&resolver_app, destination),
-            move |path, bytes| commit_markdown_save(&app, path, bytes),
+            move |path, expected_version, bytes| {
+                commit_markdown_save(&app, path, expected_version, bytes)
+            },
         )
     })
     .await
@@ -133,18 +138,29 @@ pub(crate) fn resolve_native_save_destination(
     destination: NativeSaveDestination,
 ) -> SavePathResolution {
     match destination {
-        NativeSaveDestination::CurrentPath { path } => {
+        NativeSaveDestination::CurrentPath {
+            path,
+            expected_version,
+        } => {
             if path.trim().is_empty() {
                 return SavePathResolution::Failed {
                     phase: "validation",
                     error_code: "empty-current-path".to_string(),
                 };
             }
-            SavePathResolution::Selected(ensure_markdown_extension(PathBuf::from(path)))
+            SavePathResolution::Selected {
+                path: ensure_markdown_extension(PathBuf::from(path)),
+                expected_version,
+            }
         }
         NativeSaveDestination::Prompt { suggested_path } => {
             match choose_save_path(app, suggested_path.as_deref()) {
-                Ok(Some(path)) => SavePathResolution::Selected(ensure_markdown_extension(path)),
+                // 另存为对话框的「覆盖」是用户当面确认过的目标，因此不带基线保护：
+                // 期望基线只约束「写回当前已打开路径」这条隐式覆盖路径。
+                Ok(Some(path)) => SavePathResolution::Selected {
+                    path: ensure_markdown_extension(path),
+                    expected_version: None,
+                },
                 Ok(None) => SavePathResolution::Cancelled,
                 Err(error) => SavePathResolution::Failed {
                     phase: "dialog",
@@ -158,10 +174,12 @@ pub(crate) fn resolve_native_save_destination(
 pub(crate) fn commit_markdown_save(
     app: &tauri::AppHandle,
     path: &Path,
+    expected_version: Option<&str>,
     bytes: &[u8],
 ) -> SaveCommitResult {
     commit_markdown_save_with(
         path,
+        expected_version,
         bytes,
         |file| file.sync_all(),
         |temporary_path, target_path| fs::rename(temporary_path, target_path),
@@ -171,6 +189,7 @@ pub(crate) fn commit_markdown_save(
 
 pub(crate) fn commit_markdown_save_with<Sync, Rename, Allow>(
     path: &Path,
+    expected_version: Option<&str>,
     bytes: &[u8],
     sync: Sync,
     rename: Rename,
@@ -220,6 +239,25 @@ where
             error_code: format!("temp-sync-failed:{error}"),
         })?;
         drop(temporary_file);
+        // 基线比对放在 rename **紧前面**：文件系统层面这是最后一次能看到「将被覆盖的内容」的时机，
+        // 之前任何一次比对都可能被外部写入抢先。
+        if let Some(expected) = expected_version {
+            match verify_expected_version(path, expected) {
+                DiskGuardVerdict::Matches => {}
+                DiskGuardVerdict::Changed => {
+                    return Err(SaveCommitResult::Conflict {
+                        file_path: path_to_string(path),
+                        reason: "target-changed",
+                    })
+                }
+                DiskGuardVerdict::Missing => {
+                    return Err(SaveCommitResult::Conflict {
+                        file_path: path_to_string(path),
+                        reason: "target-missing",
+                    })
+                }
+            }
+        }
         rename(&temporary_path, path).map_err(|error| SaveCommitResult::Failed {
             phase: "rename",
             error_code: format!("atomic-rename-failed:{error}"),
@@ -241,6 +279,7 @@ where
     };
     SaveCommitResult::Committed {
         file_path: path_to_string(path),
+        version: content_version(bytes),
         warnings,
     }
 }

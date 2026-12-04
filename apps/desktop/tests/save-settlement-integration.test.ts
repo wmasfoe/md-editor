@@ -133,6 +133,7 @@ function memoryAdapter(
         status: "committed",
         runtimeSequence,
         filePath,
+        version: `sha256:${filePath}`,
         warnings:
           runtimeSequence === 2
             ? [

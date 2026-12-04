@@ -8,6 +8,7 @@ import { MARKDOWN_FORMATTING_KEYMAPS } from "./keymap.ts";
 export * from "./content.ts";
 export * from "./document-state.ts";
 export * from "./document-save.ts";
+export * from "./external-sync.ts";
 export * from "./document-identity.ts";
 export * from "./keymap.ts";
 export * from "./markdown.ts";

@@ -19,6 +19,13 @@ export * from "./link/index.ts";
 export interface MarkdownDocumentFile {
   readonly filePath: string;
   readonly markdown: string;
+  /**
+   * 打开时观测到的磁盘内容版本令牌。
+   *
+   * 宿主把它记为「期望基线」：后续写回同一路径时交给原生层在 rename 前比对，
+   * 避免静默覆盖磁盘上的外部改动。无法观测版本的宿主可以不提供。
+   */
+  readonly version?: string;
 }
 
 export interface MarkdownFileTreeNode {
@@ -164,6 +171,7 @@ function normalizeRequiredDocumentFile(document: MarkdownDocumentFile): Markdown
   return Object.freeze({
     filePath: document.filePath,
     markdown: normalizeLineEndings(document.markdown),
+    ...(document.version === undefined ? {} : { version: document.version }),
   });
 }
 

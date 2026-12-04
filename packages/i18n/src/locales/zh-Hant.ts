@@ -754,6 +754,23 @@ export const zhHant: TranslationSchema = {
     saveUnconfirmedDesc: "上一次儲存結果無法確認。請再次儲存並確認成功，或明確放棄後再繼續。",
     saveDiscardDesc: "繼續後將切換至其他文件。您可以先儲存，或放棄尚未儲存的變更。",
   },
+  externalConflict: {
+    title: "檔案已在磁碟上被外部修改",
+    description:
+      "「{{name}}」在您編輯期間被其他程式變更，目前草稿與磁碟版本存在無法自動合併的差異。草稿並未寫入該檔案。",
+    missingDescription: "「{{name}}」已不在原位置。目前草稿仍完整保留在編輯器中。",
+    unknownDescription:
+      "「{{name}}」的儲存已被阻止：磁碟上的檔案已變更，且暫時無法確認它目前的內容。草稿仍完整保留在編輯器中，並未寫入該檔案。",
+    diffTitle: "磁碟版本（−）↔ 目前草稿（+）",
+    truncated: "還有 {{count}} 行差異未顯示",
+    previewPending: "正在計算差異…",
+    previewTooLarge:
+      "兩側文字過大，無法在這裡預覽差異（磁碟 {{diskLines}} 行 / 草稿 {{draftLines}} 行）。下方三個動作仍可使用，磁碟檔案沒有被寫入。",
+    previewUnavailable: "差異無法計算。下方三個動作仍可使用，磁碟檔案沒有被寫入。",
+    loadDisk: "載入磁碟版本",
+    keepDraft: "保留草稿",
+    saveAs: "另存新檔…",
+  },
   toasts: {
     saveSuccess: "儲存成功",
     saveError: "儲存失敗: {{message}}",
@@ -771,6 +788,12 @@ export const zhHant: TranslationSchema = {
     noRecentFiles: "沒有最近開啟的檔案",
     chooseFromRecentMenu: "請從「最近檔案」選單中選擇要開啟的檔案。",
     saveUncertain: "無法確認儲存是否完成。請驗證磁碟檔案後再次儲存。",
+    externalChangeMerged: "磁碟上的檔案已被外部修改，已自動合併；剩餘草稿仍未儲存。",
+    externalChangeRefreshed: "磁碟上的檔案已被外部修改，已載入最新內容。",
+    externalChangeLoadFailed: "無法載入磁碟版本，草稿保持不變。",
+    externalChangeUnreadable:
+      "偵測到磁碟上的變更，但暫時無法讀出目前內容。草稿未變動，儲存仍受保護。",
+    externalChangeReviewExpired: "這份差異審閱屬於先前的那篇文件，已失效；目前文件沒有變動。",
     saveWarning: "已儲存。附加操作警告：{{warning}}",
     saved: "已儲存。",
     docSavedToStorage: "文件已儲存至本機儲存空間",
