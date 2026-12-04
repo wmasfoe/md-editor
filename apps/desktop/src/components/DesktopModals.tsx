@@ -9,11 +9,18 @@ import { useDesktopEditorActions } from "../app/context/DesktopEditorActionsCont
 import { runtime } from "../app/runtime/editor-runtime";
 import { useConfirmationStore } from "../app/stores/confirmation-store";
 import { useDocumentUiStore } from "../app/stores/document-ui-store";
+import { useCjkTypographyStore } from "../app/stores/cjk-typography-store";
 import { useToastStore } from "../app/stores/toast-store";
 import { useAppSettings } from "../app/settings-context";
 
 const HistoryDrawer = lazy(() =>
   import("./history/HistoryDrawer").then((m) => ({ default: m.HistoryDrawer })),
+);
+
+// 中文排版预览是低频窗口：只有在真的要审阅 diff 时才加载，
+// 连同它用的行级 diff 实现一起，避免把预览代码压进首屏包体。
+const CjkTypographyDialog = lazy(() =>
+  import("./CjkTypographyDialog").then((m) => ({ default: m.CjkTypographyDialog })),
 );
 
 /**
@@ -43,7 +50,12 @@ function findCommandShortcut(
  * 2. CommandPalette: 命令面板，支持 Cmd/Ctrl+K 全局快捷键唤起，动作经由 dispatchCommand 分发；
  * 3. MdxComponentMenu: MDX 自定义组件插入菜单；
  * 4. InsertTableDialog: 插入表格行数列数配置对话框；
- * 5. UpdateNoticeDialog: 检测到新版本后的「本次更新内容」提示（同版本只提示一次）。
+ * 5. CjkTypographyDialog: 中文排版规范化的确认前 diff 预览；
+ * 6. UpdateNoticeDialog: 检测到新版本后的「本次更新内容」提示（同版本只提示一次）。
+ *
+ * 除操作确认与命令面板（随时可能被唤起）外，其余窗口都只在对应状态出现时才挂载，
+ * 因此可按需加载：它们的代码（尤其行级 diff 渲染）不该压在首屏包体里。
+ * 懒加载只推迟 chunk 拉取，不改变触发时机：计划一就绪就渲染预览。
  */
 export function DesktopModals() {
   const { confirmation, resolveConfirmation } = useConfirmationStore();
@@ -56,7 +68,10 @@ export function DesktopModals() {
     closeHistoryDrawer,
   } = useDocumentUiStore();
   const { showToast } = useToastStore();
-  const { dispatchCommand, insertMdxComponent, insertTable } = useDesktopEditorActions();
+  const { dispatchCommand, insertMdxComponent, insertTable, applyCjkTypography } =
+    useDesktopEditorActions();
+  const cjkTypographyPlan = useCjkTypographyStore((state) => state.plan);
+  const clearCjkTypographyPlan = useCjkTypographyStore((state) => state.clearPlan);
   const { settings, updateNotice, resolveUpdateNotice } = useAppSettings();
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
 
@@ -100,6 +115,17 @@ export function DesktopModals() {
         onClose={closeInsertTableDialog}
         onConfirm={insertTable}
       />
+
+      {/* 中文排版规范化：确认前先看选区 diff，应用时才单事务落地 */}
+      {cjkTypographyPlan ? (
+        <Suspense fallback={null}>
+          <CjkTypographyDialog
+            plan={cjkTypographyPlan}
+            onCancel={clearCjkTypographyPlan}
+            onConfirm={applyCjkTypography}
+          />
+        </Suspense>
+      ) : null}
 
       {/* 新版本提示：展示本次更新内容，关闭后同版本不再自动出现 */}
       <UpdateNoticeDialog

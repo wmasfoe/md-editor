@@ -446,7 +446,7 @@
     },
     "@md-editor/editor": {
       "budget": {
-        "total": 55,
+        "total": 58,
         "values": 9
       },
       "exports": [
@@ -477,6 +477,18 @@
         {
           "name": "calculateDocumentMetrics",
           "kind": "value"
+        },
+        {
+          "name": "CjkTypographyApplyResult",
+          "kind": "type"
+        },
+        {
+          "name": "CjkTypographyPlan",
+          "kind": "type"
+        },
+        {
+          "name": "CjkTypographyPlanResult",
+          "kind": "type"
         },
         {
           "name": "CODE_BLOCK_LANGUAGES",

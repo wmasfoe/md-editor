@@ -9,6 +9,12 @@ export interface DesktopEditorActions {
   readonly runEditorUpdateAction: () => Promise<void>;
   readonly insertMdxComponent: (plugin: MdxComponentPlugin) => void;
   readonly insertTable: (cols: number, rows: number) => void;
+  /**
+   * 应用待确认的中文排版计划（对话框「应用」按钮）。
+   *
+   * 过期预览（文档版本 / 选区 / 原文任一不符）只提示、不改文档。
+   */
+  readonly applyCjkTypography: () => void;
   readonly refreshFolderForDocumentPath: (documentPath: string) => Promise<void>;
   readonly openAbout: () => Promise<void>;
 }

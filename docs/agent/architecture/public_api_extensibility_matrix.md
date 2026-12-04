@@ -242,6 +242,7 @@
 | 2026-11-21 | `@md-editor/shared` | 11 → 12 | 7 → 7 | `Disposable`。跨包通用最小协议；放在 shared 后 `core` 不必为一个 3 行类型依赖契约包（契约包带 CodeMirror peer）。 |
 | 2026-11-21 | `@md-editor/editor` | 132 → **51** | 77 → **9** | P4 收口完成：主入口只保留 9 个值导出与全部类型；71 个内部件移入 `/internals`。**预算已下调到实际值**，任何重新膨胀都会直接失败。 |
 | 2026-11-21 | `@md-editor/editor` | 51 → 55 | 9 → 9 | lint 引擎端口类型：`MarkdownLintEngine` / `MarkdownLintRequest` / `MarkdownLintIssue` / `MarkdownLintResult`。宿主必须能标注自己注入的引擎形状；`markdownlint` 本身已降为可选 peer，不再是 editor 的静态依赖。 |
+| 2026-12-04 | `@md-editor/editor` | 55 → 58 | 9 → 9 | 中文排版规范化的端口契约：`CjkTypographyPlan` / `CjkTypographyPlanResult` / `CjkTypographyApplyResult`（均为类型，`CodeMirrorEditorPorts` 上新增 `planCjkTypography` / `applyCjkTypographyPlan` 两个方法）。必须留在主入口：宿主需要「先预览、确认后再单事务落地」的完整契约（计划自带文档版本与原文，过期即拒绝），下沉到 `/internals` 等于让 desktop / web 各自复述过期校验。规则与受保护范围仍在编辑器内部；只导出宿主真正消费的三个类型，`CjkTypographyEdit` / `CjkTypographyRange` 不对外。 |
 
 ## 已知例外：destroyed 后的只读端口
 

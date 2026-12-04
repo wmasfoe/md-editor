@@ -57,6 +57,7 @@ export const RENDERER_CLUSTER_MEMBERS = {
     "root-extensions.ts",
     "selection.ts",
     "transaction-ledger.ts",
+    "typography-ports.ts",
     "validation.ts",
     "view-operations.ts",
   ],
