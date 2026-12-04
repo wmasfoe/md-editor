@@ -749,11 +749,17 @@ export const en: TranslationSchema = {
     summary:
       "Adjust {{spacing}} Han–Latin spacing(s) and {{punctuation}} punctuation mark(s) in the selection.",
     previewTitle: "Selection preview (− before / + after)",
-    truncated: "Showing the first {{count}} changed lines",
+    previewChangedLines: "{{count}} changed line(s)",
+    previewUnavailable:
+      "The selection preview cannot be shown because the changes no longer match the selected text. Run the command again.",
+    pageLabel: "Page {{page}} / {{pages}}",
+    previousPage: "Previous",
+    nextPage: "Next",
     apply: "Apply changes",
     noSelection: "Select the text you want to typeset first.",
     coverageIncomplete: "The document is still being parsed. Please try again shortly.",
     noChanges: "The selection has no Han–Latin spacing or punctuation to adjust.",
+    composing: "The input method is still composing. Finish the current input and try again.",
     editorUnavailable: "The editor is not ready yet.",
     stale: "The document or selection changed, so nothing was applied. Please run it again.",
     applied: "Adjusted {{count}} typography detail(s).",

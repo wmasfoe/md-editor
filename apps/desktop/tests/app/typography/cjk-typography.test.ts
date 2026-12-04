@@ -73,6 +73,11 @@ describe("requestCjkTypographyPreview", () => {
         createPorts({ planCjkTypography: () => ({ status: "unavailable" }) }),
       ),
     ).toEqual({ kind: "notice", notice: "editor-unavailable" });
+    expect(
+      requestCjkTypographyPreview(
+        createPorts({ planCjkTypography: () => ({ status: "composing" }) }),
+      ),
+    ).toEqual({ kind: "notice", notice: "composing" });
   });
 
   it("returns the editor plan so the dialog can render its diff", () => {
@@ -170,6 +175,15 @@ describe("confirmCjkTypographyPreview", () => {
     });
   });
 
+  it("reports the composer instead of applying over an active IME composition", () => {
+    const ports = createPorts({ applyCjkTypographyPlan: () => ({ status: "composing" }) });
+
+    expect(confirmCjkTypographyPreview(ports, createPlan(), createDocumentState())).toEqual({
+      kind: "notice",
+      notice: "composing",
+    });
+  });
+
   it("never applies when the editor port disappeared", () => {
     expect(confirmCjkTypographyPreview(null, createPlan(), createDocumentState())).toEqual({
       kind: "notice",
@@ -185,6 +199,7 @@ describe("cjkTypographyNoticeKey", () => {
     expect(cjkTypographyNoticeKey("no-selection")).toBe("cjkTypography.noSelection");
     expect(cjkTypographyNoticeKey("coverage-incomplete")).toBe("cjkTypography.coverageIncomplete");
     expect(cjkTypographyNoticeKey("no-changes")).toBe("cjkTypography.noChanges");
+    expect(cjkTypographyNoticeKey("composing")).toBe("cjkTypography.composing");
     expect(cjkTypographyNoticeKey("stale")).toBe("cjkTypography.stale");
   });
 });

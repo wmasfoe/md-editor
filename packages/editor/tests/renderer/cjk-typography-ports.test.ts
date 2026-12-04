@@ -1,3 +1,4 @@
+import { history, undo } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
 import { EditorSelection, EditorState, Transaction } from "@codemirror/state";
 import { describe, expect, it } from "vitest";
@@ -13,19 +14,28 @@ import type { CjkTypographyPlan } from "../../src/typography/cjk-typography.ts";
 const VERSIONS = { documentGeneration: 1, contentRevision: 1 };
 
 /** 状态级视图适配器：只保留控制器真正用到的 `state` / `dispatch`。 */
-function createAdapter(doc: string, anchor = 0, head = doc.length) {
+function createAdapter(
+  doc: string,
+  anchor = 0,
+  head = doc.length,
+  options: { readonly composing?: boolean } = {},
+) {
   let state = EditorState.create({
     doc,
     selection: EditorSelection.single(anchor, head),
     extensions: [
       markdown({ extensions: M1_MARKDOWN_EXTENSIONS, addKeymap: false }),
       markdownRangeIndexField,
+      history(),
     ],
   });
   const dispatched: Transaction[] = [];
   const view = {
     get state() {
       return state;
+    },
+    get isComposing() {
+      return options.composing ?? false;
     },
     dispatch(spec: Parameters<EditorState["update"]>[0] | ReturnType<EditorState["update"]>) {
       const transaction = "state" in spec && spec.state ? spec : state.update(spec as never);
@@ -37,6 +47,7 @@ function createAdapter(doc: string, anchor = 0, head = doc.length) {
     get view() {
       return view;
     },
+    compositionActive: false,
     documentGeneration: VERSIONS.documentGeneration,
     contentRevision: VERSIONS.contentRevision,
     destroyed: false,
@@ -110,5 +121,57 @@ describe("renderer CJK typography port", () => {
   it("reports an empty selection instead of guessing a target", () => {
     const { adapter } = createAdapter("中文English", 2, 2);
     expect(planCjkTypography(adapter)).toEqual({ status: "no-selection" });
+  });
+
+  it("keeps edits in source order and applies each one exactly once", () => {
+    const doc = "中文a中文b中文";
+    const { adapter, dispatched, getState } = createAdapter(doc);
+    const plan = planThrough(adapter);
+
+    const froms = plan.edits.map((edit) => edit.from);
+    expect(froms).toEqual(froms.toSorted((left, right) => left - right));
+    expect(plan.edits).toHaveLength(4);
+
+    applyCjkTypography(adapter, plan);
+    // 计划自带的 updated 就是权威结果：单事务应用后全文必须与它逐字一致。
+    expect(getState().doc.toString()).toBe(plan.updated);
+    expect(dispatched).toHaveLength(1);
+  });
+
+  it("undoes every applied edit in a single step", () => {
+    const doc = "中文English混排,测试";
+    const { adapter, getState } = createAdapter(doc);
+    const plan = planThrough(adapter);
+    applyCjkTypography(adapter, plan);
+    expect(getState().doc.toString()).toBe("中文 English 混排，测试");
+
+    expect(
+      undo({ state: getState(), dispatch: (transaction) => adapter.view.dispatch(transaction) }),
+    ).toBe(true);
+    expect(getState().doc.toString()).toBe(doc);
+  });
+
+  it("refuses to plan while an IME composition is in progress", () => {
+    const { adapter } = createAdapter("中文English", 0, 7, { composing: true });
+    expect(planCjkTypography(adapter)).toEqual({ status: "composing" });
+  });
+
+  it("also refuses to plan when only the controller flags the composition", () => {
+    const { adapter } = createAdapter("中文English");
+    expect(planCjkTypography({ ...adapter, compositionActive: true })).toEqual({
+      status: "composing",
+    });
+  });
+
+  it("refuses to apply while composing and leaves the document untouched", () => {
+    const doc = "中文English";
+    const plan = planThrough(createAdapter(doc).adapter);
+    const { adapter, dispatched, getState } = createAdapter(doc, 0, doc.length, {
+      composing: true,
+    });
+
+    expect(applyCjkTypography(adapter, plan)).toEqual({ status: "composing" });
+    expect(getState().doc.toString()).toBe(doc);
+    expect(dispatched).toHaveLength(0);
   });
 });

@@ -12,7 +12,12 @@ import type { CodeMirrorEditorPorts, CjkTypographyPlan } from "@md-editor/editor
 
 /** 除「已就绪」之外的每一种结局都对应一条本地化提示。 */
 export type CjkTypographyNotice =
-  "editor-unavailable" | "no-selection" | "coverage-incomplete" | "no-changes" | "stale";
+  | "editor-unavailable"
+  | "no-selection"
+  | "coverage-incomplete"
+  | "no-changes"
+  | "composing"
+  | "stale";
 
 /**
  * 提示 → i18n key 的**唯一**映射。
@@ -24,6 +29,7 @@ const NOTICE_KEYS = {
   "no-selection": "cjkTypography.noSelection",
   "coverage-incomplete": "cjkTypography.coverageIncomplete",
   "no-changes": "cjkTypography.noChanges",
+  composing: "cjkTypography.composing",
   stale: "cjkTypography.stale",
 } as const satisfies Record<CjkTypographyNotice, string>;
 
@@ -46,13 +52,21 @@ export function requestCjkTypographyPreview(
     return { kind: "notice", notice: "editor-unavailable" };
   }
   const result = ports.planCjkTypography();
-  if (result.status === "planned") {
-    return { kind: "ready", plan: result.plan };
+  // 穷举 switch：端口新增一个状态时，这里必须跟着决定对应的宿主提示（不靠默认分支猜）。
+  switch (result.status) {
+    case "planned":
+      return { kind: "ready", plan: result.plan };
+    case "unavailable":
+      return { kind: "notice", notice: "editor-unavailable" };
+    case "no-selection":
+      return { kind: "notice", notice: "no-selection" };
+    case "coverage-incomplete":
+      return { kind: "notice", notice: "coverage-incomplete" };
+    case "no-changes":
+      return { kind: "notice", notice: "no-changes" };
+    case "composing":
+      return { kind: "notice", notice: "composing" };
   }
-  return {
-    kind: "notice",
-    notice: result.status === "unavailable" ? "editor-unavailable" : result.status,
-  };
 }
 
 /** 确认时用于过期校验的当前宿主状态。 */
@@ -117,5 +131,7 @@ export function confirmCjkTypographyPreview(
       return { kind: "notice", notice: "stale" };
     case "destroyed":
       return { kind: "notice", notice: "editor-unavailable" };
+    case "composing":
+      return { kind: "notice", notice: "composing" };
   }
 }

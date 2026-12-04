@@ -753,11 +753,17 @@ export const ja: TranslationSchema = {
     summary:
       "選択範囲内の日中英文間の空白 {{spacing}} か所と約物 {{punctuation}} か所を調整します。",
     previewTitle: "選択範囲のプレビュー（− 変更前 / + 変更後）",
-    truncated: "差分の先頭 {{count}} 行のみ表示",
+    previewChangedLines: "{{count}} 行の変更",
+    previewUnavailable:
+      "選択範囲のプレビューを表示できません（変更内容が選択範囲の原文と一致しません）。もう一度実行してください。",
+    pageLabel: "{{page}} / {{pages}} ページ",
+    previousPage: "前へ",
+    nextPage: "次へ",
     apply: "調整を適用",
     noSelection: "先に整形したいテキストを選択してください。",
     coverageIncomplete: "文書をまだ解析中です。しばらくしてから再試行してください。",
     noChanges: "選択範囲に調整が必要な英数字間の空白や約物はありません。",
+    composing: "入力メソッドの変換中です。入力を確定してから再試行してください。",
     editorUnavailable: "エディターはまだ準備できていません。",
     stale: "文書または選択範囲が変わったため、適用しませんでした。もう一度実行してください。",
     applied: "{{count}} か所のタイポグラフィを調整しました。",

@@ -19,16 +19,29 @@ import {
 } from "../../typography/cjk-typography.ts";
 import type { DocumentProtocolContext } from "./document-protocol.ts";
 
-/** 排版端口只需要协议上下文里的视图、文档版本与生命周期。 */
+/** 排版端口只需要协议上下文里的视图、文档版本、组合状态与生命周期。 */
 export type TypographyPortContext = Pick<
   DocumentProtocolContext,
-  "view" | "documentGeneration" | "contentRevision" | "destroyed"
+  "view" | "compositionActive" | "documentGeneration" | "contentRevision" | "destroyed"
 >;
+
+/**
+ * 组合输入（IME）是否进行中。
+ *
+ * 与 `document-protocol.ts` 的外部编辑入口同一判据：控制器记的 `compositionActive` 与
+ * CodeMirror 视图的 `isComposing` 取或 —— 两边各自可能领先一拍，只看一边会泄。
+ */
+function isComposing(context: TypographyPortContext): boolean {
+  return context.compositionActive || context.view.isComposing;
+}
 
 /** 按当前选区出计划；选区为空时返回 `no-selection`（不猜目标范围）。 */
 export function planCjkTypography(context: TypographyPortContext): CjkTypographyPlanResult {
   if (context.destroyed) {
     return { status: "unavailable" };
+  }
+  if (isComposing(context)) {
+    return { status: "composing" };
   }
   const selection = context.view.state.selection.main;
   return buildCjkTypographyPlan({
@@ -50,6 +63,11 @@ export function applyCjkTypography(
 ): CjkTypographyApplyResult {
   if (context.destroyed) {
     return { status: "destroyed" };
+  }
+  // 组合中输入法正在接管 DOM：此时 dispatch 会打断/打乱组合（CM6 的 `#compositionActive`
+  // 投影守卫也是为这件事），所以一律不落地，让宿主提示用户先完成输入。
+  if (isComposing(context)) {
+    return { status: "composing" };
   }
   const selection = context.view.state.selection.main;
   const inspection = inspectCjkTypographyPlan(

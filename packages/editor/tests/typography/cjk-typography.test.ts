@@ -6,6 +6,7 @@ import { M1_MARKDOWN_EXTENSIONS } from "../../src/markdown/extensions.ts";
 import { mdxModeFacet, markdownRangeIndexField } from "../../src/markdown/range-index.ts";
 import {
   buildCjkTypographyPlan,
+  collectBareUrlRanges,
   collectCjkTypographyEdits,
   collectCjkTypographyProtectedRanges,
   collectMdxExpressionRanges,
@@ -141,6 +142,40 @@ describe("CJK typography: protected source spans", () => {
     expect(updated).toContain("https://e.com/b裸链接");
   });
 
+  it("keeps bare URLs with non-ASCII hosts intact, exactly like ASCII hosts", () => {
+    // 语法树只给 ASCII 主机名产生 `URL` 节点；非 ASCII 主机由源码扫描兜底。
+    // 两种主机名必须得到同一个结论：一个空格都不插进链接里。
+    const cjkHost = "见https://例子.com/x中文abc结束";
+    const asciiHost = "见https://example.com/x中文abc结束";
+
+    expect(planWholeDocument(cjkHost)).toEqual({ status: "no-changes" });
+    expect(planWholeDocument(asciiHost)).toEqual({ status: "no-changes" });
+    expect(collectBareUrlRanges(cjkHost)).toEqual([
+      { from: cjkHost.indexOf("https"), to: cjkHost.length },
+    ]);
+  });
+
+  it("protects www- and ftp-style bare URLs whose host is not ASCII", () => {
+    for (const doc of ["见www.例子.com/a中文abc结束", "见ftp://例子.com/a中文abc结束"]) {
+      expect(planWholeDocument(doc)).toEqual({ status: "no-changes" });
+    }
+  });
+
+  it("does not extend URL protection past a link destination the syntax already covers", () => {
+    // 语法层已认得这段目的地（连非 ASCII 主机也认得），边界比源码扫描更准：`)` 之后的正文仍是正文。
+    const doc = "见[说明](https://例子.com/a中文)与后面abc";
+    const plan = expectPlanned(planWholeDocument(doc));
+
+    expect(applyEditsToDocument(doc, plan)).toBe("见[说明](https://例子.com/a中文)与后面 abc");
+  });
+
+  it("still typesets prose on the lines after a protected bare URL", () => {
+    const doc = "见https://例子.com/x中文abc结束\n\n正文abc";
+    const plan = expectPlanned(planWholeDocument(doc));
+
+    expect(applyEditsToDocument(doc, plan)).toBe("见https://例子.com/x中文abc结束\n\n正文 abc");
+  });
+
   it("skips YAML frontmatter", () => {
     const doc = "---\ntitle: 中文Title\n---\n\n正文abc";
     const plan = expectPlanned(planWholeDocument(doc));
@@ -261,6 +296,27 @@ describe("CJK typography: selected source ranges only", () => {
         target: { from: 2, to: 2 },
       }),
     ).toEqual({ status: "no-selection" });
+  });
+});
+
+describe("CJK typography: incomplete syntax coverage", () => {
+  const versions = { documentGeneration: 1, contentRevision: 1 };
+  const DOC = "中文abc";
+
+  it("refuses to plan when the range index is missing", () => {
+    // 没有范围索引 = frontmatter / 代码块 / MDX 元素都无从得知，不能出计划。
+    const state = EditorState.create({ doc: DOC });
+    expect(
+      buildCjkTypographyPlan({ state, ...versions, target: { from: 0, to: state.doc.length } }),
+    ).toEqual({ status: "coverage-incomplete" });
+  });
+
+  it("refuses to plan when the syntax tree has not covered the document yet", () => {
+    // 有索引字段但没有解析器：树长 0 < 文档长 ⇒ 覆盖不完整，不拿半棵树猜受保护范围。
+    const state = EditorState.create({ doc: DOC, extensions: [markdownRangeIndexField] });
+    expect(
+      buildCjkTypographyPlan({ state, ...versions, target: { from: 0, to: state.doc.length } }),
+    ).toEqual({ status: "coverage-incomplete" });
   });
 });
 

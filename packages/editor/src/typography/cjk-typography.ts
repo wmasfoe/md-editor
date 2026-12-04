@@ -14,9 +14,12 @@
  * 1. **只改选区内部**：任何编辑的 `from/to` 都落在选区源码范围内；选区外的正文、标记与空白
  *    一个字符都不动（补空格要求两侧字符都在选区内，避免把空格插到选区外）。
  * 2. **受保护范围一律跳过**：代码、行内代码、链接目标/标题、裸 URL、YAML、HTML、MDX 标签属性
- *    与 MDX 表达式（`{…}`）属于「原样保留」的源码，绝不参与改写。
+ *    与 MDX 表达式（`{…}`）属于「原样保留」的源码，绝不参与改写。裸 URL 与 MDX 表达式
+ *    在语法树里覆盖不全，另按源码扫描兜底（见 `collectBareUrlRanges`）。
  * 3. **完整语法覆盖才出计划**：范围索引不是 `complete` 时无法判定受保护范围，直接拒绝出计划
  *    （fail-closed），不拿半棵树猜。
+ * 4. **组合输入期间拒绝**：IME 组字未上屏时选区与文档都不是稳定事实，规划与应用都直接拒绝
+ *    （见 `CjkTypographyPlanResult` / `CjkTypographyApplyResult` 的 `composing`）。
  *
  * 规则刻意保守：只做**插入空格**与**半角→全角**两个方向，从不删除或改写标点以外字符，
  * 因此版本号（`v1.2.3`）、小数（`3.14`）、省略号（`...`）与文件扩展名（`a.md`）保持原样。
@@ -78,12 +81,21 @@ export type CjkTypographyPlanResult =
   /** 选区里没有需要调整的边界（已符合规则，或全部落在受保护范围内）。 */
   | { readonly status: "no-changes" }
   /** 编辑器已销毁/不可用（宿主据此提示「编辑器未就绪」）。 */
-  | { readonly status: "unavailable" };
+  | { readonly status: "unavailable" }
+  /**
+   * 输入法组字未结束：选区里可能只有未上屏的拼音草稿，此时出的计划不可信。
+   *
+   * 与 `undo()` / `getDocumentMetrics()` 同一条既有约定（`controller.ts` 的 `isComposing`）：
+   * 组字期间不读状态、不改文档 —— 否则预览可能展示拼音草稿，dispatch 还会打断输入法。
+   */
+  | { readonly status: "composing" };
 
 export type CjkTypographyApplyResult =
   | { readonly status: "applied"; readonly appliedCount: number }
   | { readonly status: "stale"; readonly reason: "document" | "selection" }
-  | { readonly status: "destroyed" };
+  | { readonly status: "destroyed" }
+  /** 组字进行中：此时 `dispatch` 会打断/打乱 IME 组合，一律不落地。 */
+  | { readonly status: "composing" };
 
 /**
  * 这些记录类型的整段源码都必须原样保留，不参与排版改写。
@@ -319,19 +331,94 @@ function findMdxExpressionEnd(source: string, start: number): number {
 }
 
 /**
+ * 裸 URL 的开头形态：带 scheme（`http` / `https` / `ftp`）或 `www.`。
+ *
+ * 与 `wysiwyg/input/bracket-escape.ts` 的裸 URL 切片同一约定：吃符直到空白或
+ * `<`、`"`、`'`。不要求词边界（`xhttps://…` 也算 URL）：宁可多保护一段，
+ * 也不能把空格插进链接。
+ */
+const BARE_URL_PATTERN = /(?:(?:https?|ftp):\/\/|www\.)[^\s<>"']+/gi;
+
+/**
+ * 裸 URL 的受保护范围（源码扫描兜底）。
+ *
+ * 为什么不能只靠语法树：`@codemirror/lang-markdown` 的 GFM 自动链接只认 **ASCII 主机名**。
+ * `见https://例子.com/x中文abc结束` 在语法树里只有 `Paragraph`、没有 `URL` 节点，
+ * 整段链接于是落进正文规则，被插上空格（`https://例子.com/x 中文 abc 结束`）—— 链接直接废了。
+ * 这与 `collectMdxExpressionRanges` 同一取径：语法面不提供的范围，按源码补齐。
+ *
+ * 边界刻意与 GFM 自动链接同形：一路吃到行尾（所以 `见https://e.com/b,结束`
+ * 的 `,结束` 也在 ASCII 主机对应的 `URL` 节点内）。因此补扫**不会缩小**既有保护，
+ * 只是把非 ASCII 主机补上。
+ */
+export function collectBareUrlRanges(source: string): readonly SourceRange[] {
+  const ranges: SourceRange[] = [];
+  for (const match of source.matchAll(BARE_URL_PATTERN)) {
+    const from = match.index;
+    if (from === undefined) {
+      continue;
+    }
+    ranges.push({ from, to: from + match[0].length });
+  }
+  return ranges;
+}
+
+/**
+ * 把补扫到的裸 URL 加进 `out`，但**只补语法层没认出来的那些**。
+ *
+ * 语法树已经认得的 URL（`URL` 节点 / 链接目标）边界比源码扫描更准，例如链接目的地遇 `)`
+ * 而止：`见[说明](https://例子.com/a中文)与后面abc` 里 `)` 之后的正文仍是正文，
+ * 不能因为扫描段“顺路”把它包进去。所以：扫描段起点已被既有保护覆盖时直接跳过（语法层说了算）；
+ * 否则（非 ASCII 主机名等语法树没认出的情况）整段补上。
+ */
+function pushBareUrlRanges(
+  source: string,
+  existing: readonly SourceRange[],
+  out: SourceRange[],
+): void {
+  for (const range of collectBareUrlRanges(source)) {
+    if (findEnclosingRange(existing, range.from) === null) {
+      out.push(range);
+    }
+  }
+}
+
+/** 在已排序、已合并的范围表里找出覆盖 `position` 的那一段（没有则 null）。 */
+function findEnclosingRange(sorted: readonly SourceRange[], position: number): SourceRange | null {
+  let low = 0;
+  let high = sorted.length - 1;
+  while (low <= high) {
+    const middle = (low + high) >> 1;
+    const range = sorted[middle]!;
+    if (position < range.from) {
+      high = middle - 1;
+      continue;
+    }
+    if (position >= range.to) {
+      low = middle + 1;
+      continue;
+    }
+    return range;
+  }
+  return null;
+}
+
+/**
  * 收集全文的受保护源码范围（已排序、已合并）。
  *
- * 两个来源缺一不可：
+ * 三个来源缺一不可：
  * - 范围索引记录：frontmatter（语法树里根本没有 YAML 节点）、MDX 元素、代码块与行内代码；
- * - 语法树节点：链接目标/标题、裸 URL、HTML 标签与注释、转义与实体。
+ * - 语法树节点：链接目标/标题、裸 URL、HTML 标签与注释、转义与实体；
+ * - 源码扫描：MDX 的 `{…}` 表达式（仅 MDX 文档，见 `collectMdxExpressionRanges`）与
+ *   语法树认不出的裸 URL（见 `collectBareUrlRanges`）。
  *
- * MDX 文档额外扫描 `{…}` 表达式（见 `collectMdxExpressionRanges`）：它既不在记录里、
- * 也不在语法树里。普通 Markdown 里的花括号只是正文，不参与保护。
+ * 普通 Markdown 里的花括号只是正文，不参与保护。
  */
 export function collectCjkTypographyProtectedRanges(
   state: EditorState,
   tree?: Tree,
 ): readonly SourceRange[] {
+  const source = state.doc.toString();
   const ranges: SourceRange[] = [];
   const index = state.field(markdownRangeIndexField, false);
   if (index) {
@@ -350,7 +437,7 @@ export function collectCjkTypographyProtectedRanges(
     }
   }
 
-  const syntax = tree ?? ensureSyntaxTree(state, state.doc.length, 1_000) ?? syntaxTree(state);
+  const syntax = tree ?? ensureSyntaxTree(state, source.length, 1_000) ?? syntaxTree(state);
   syntax.iterate({
     enter(node: SyntaxNodeRef) {
       if (PROTECTED_NODE_NAMES.has(node.name)) {
@@ -360,8 +447,11 @@ export function collectCjkTypographyProtectedRanges(
   });
 
   if (state.facet(mdxModeFacet)) {
-    ranges.push(...collectMdxExpressionRanges(state.doc.toString()));
+    ranges.push(...collectMdxExpressionRanges(source));
   }
+
+  // 裸 URL 补扫：语法树只认 ASCII 主机名（见 `collectBareUrlRanges`）。
+  pushBareUrlRanges(source, mergeSourceRanges(ranges), ranges);
 
   return mergeSourceRanges(ranges);
 }
