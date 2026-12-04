@@ -22,7 +22,6 @@ import { useSettingsController } from "../app/controller/useSettingsController";
 import { useToast } from "../app/controller/useToast";
 import { EditorToast } from "../app/AppWindowChrome";
 import { ExternalPluginSettings } from "./settings/ExternalPluginSettings";
-import { AiSettingsPanel } from "./settings/AiSettingsPanel";
 import { StyleLearningSettings } from "./settings/style-learning/StyleLearningSettings";
 import { STANDARD_LOCAL_MODEL_ID } from "@md-editor/ai";
 import { UpdateSettingsPanel } from "./settings/UpdateSettingsPanel";
@@ -35,6 +34,11 @@ import { safeUnlisten } from "../desktop/safe-unlisten";
 
 const McpBridgeSettings = lazy(() =>
   import("./settings/McpBridgeSettings").then((m) => ({ default: m.McpBridgeSettings })),
+);
+
+// AI 设置页只在切到该标签时渲染：静态入图会让所有用户在首屏就为它付包体。
+const AiSettingsPanel = lazy(() =>
+  import("./settings/AiSettingsPanel").then((m) => ({ default: m.AiSettingsPanel })),
 );
 
 interface SettingsPageProps {
@@ -246,18 +250,20 @@ export function SettingsPage({
         description: t("settings.tabs.aiDesc"),
         panel: (
           <>
-            <AiSettingsPanel
-              aiSettingsDraft={ctrl.aiSettingsDraft}
-              isLocalModelActionPending={ctrl.isLocalModelActionPending}
-              allModelStatuses={ctrl.allModelStatuses}
-              systemSpecs={ctrl.systemSpecs}
-              isCheckingModelUpdates={ctrl.isCheckingModelUpdates}
-              onChangeAiSettings={ctrl.setAiSettingsDraft}
-              onDownloadLocalModel={ctrl.downloadLocalModel}
-              onCancelLocalModelDownload={ctrl.cancelLocalModelDownload}
-              onDeleteLocalModel={ctrl.deleteLocalModel}
-              onCheckModelUpdates={ctrl.checkLocalModelUpdates}
-            />
+            <Suspense fallback={null}>
+              <AiSettingsPanel
+                aiSettingsDraft={ctrl.aiSettingsDraft}
+                isLocalModelActionPending={ctrl.isLocalModelActionPending}
+                allModelStatuses={ctrl.allModelStatuses}
+                systemSpecs={ctrl.systemSpecs}
+                isCheckingModelUpdates={ctrl.isCheckingModelUpdates}
+                onChangeAiSettings={ctrl.setAiSettingsDraft}
+                onDownloadLocalModel={ctrl.downloadLocalModel}
+                onCancelLocalModelDownload={ctrl.cancelLocalModelDownload}
+                onDeleteLocalModel={ctrl.deleteLocalModel}
+                onCheckModelUpdates={ctrl.checkLocalModelUpdates}
+              />
+            </Suspense>
             <StyleLearningSettings
               aiSettingsDraft={ctrl.aiSettingsDraft}
               onChangeAiSettings={ctrl.setAiSettingsDraft}

@@ -1,12 +1,6 @@
 import { Suspense, lazy, useEffect, useState } from "react";
 import { ConfirmActionDialog } from "@md-editor/app-ui";
 import { CommandPalette } from "./CommandPalette";
-import { MdxComponentMenu } from "./MdxComponentMenu";
-import { InsertTableDialog } from "./InsertTableDialog";
-import { CjkTypographyDialog } from "./CjkTypographyDialog";
-
-import { ExternalConflictDialog } from "./ExternalConflictDialog";
-import { UpdateNoticeDialog } from "./updates/UpdateNoticeDialog";
 import { isMacPlatform } from "../app/AppWindowChrome";
 import { useDesktopEditorActions } from "../app/context/DesktopEditorActionsContext";
 import { runtime } from "../app/runtime/editor-runtime";
@@ -24,6 +18,28 @@ const HistoryDrawer = lazy(() =>
 // 本地 MCP 桥默认关闭：对话框只在开关打开后才按需加载，不占启动包体。
 const McpBridgeDialogs = lazy(() =>
   import("./mcp/McpBridgeDialogs").then((m) => ({ default: m.McpBridgeDialogs })),
+);
+
+// 中文排版预览与外部变更审阅都是低频窗口：只有在真的要审阅 diff 时才加载，
+// 连同它们共用的行级 diff 实现一起，避免把评审代码压进首屏包体。
+const CjkTypographyDialog = lazy(() =>
+  import("./CjkTypographyDialog").then((m) => ({ default: m.CjkTypographyDialog })),
+);
+const ExternalConflictDialog = lazy(() =>
+  import("./ExternalConflictDialog").then((m) => ({ default: m.ExternalConflictDialog })),
+);
+
+// 插入类窗口同属「用户主动唤起才存在」的一类：静态入图只会拖首屏，不会更快。
+const MdxComponentMenu = lazy(() =>
+  import("./MdxComponentMenu").then((m) => ({ default: m.MdxComponentMenu })),
+);
+const InsertTableDialog = lazy(() =>
+  import("./InsertTableDialog").then((m) => ({ default: m.InsertTableDialog })),
+);
+
+// 新版本提示由异步更新检查驱动，检测不到就没有任何界面：同样按需加载。
+const UpdateNoticeDialog = lazy(() =>
+  import("./updates/UpdateNoticeDialog").then((m) => ({ default: m.UpdateNoticeDialog })),
 );
 
 /**
@@ -55,7 +71,12 @@ function findCommandShortcut(
  * 4. InsertTableDialog: 插入表格行数列数配置对话框；
  * 5. CjkTypographyDialog: 中文排版规范化的确认前 diff 预览；
  * 6. UpdateNoticeDialog: 检测到新版本后的「本次更新内容」提示（同版本只提示一次）；
- * 7. McpBridgeDialogs: 本地 MCP 客户端的选区读取审批与替换评审（diff 预览 + 接受/放弃）。
+ * 7. McpBridgeDialogs: 本地 MCP 客户端的选区读取审批与替换评审（diff 预览 + 接受/放弃）；
+ * 8. ExternalConflictDialog: 外部变更差异审阅。
+ *
+ * 除操作确认与命令面板（随时可能被唤起）外，其余窗口都只在对应状态 / 开关 / 异步检查结果
+ * 出现时才挂载，因此一律按需加载：它们的代码（尤其行级 diff 渲染）不该压在首屏包体里。
+ * 懒加载只推迟 chunk 拉取，不改变触发时机：上下文一到（计划就绪、真冲突、有待审提案）就渲染。
  */
 export function DesktopModals() {
   const { confirmation, resolveConfirmation } = useConfirmationStore();
@@ -108,26 +129,38 @@ export function DesktopModals() {
       />
 
       {/* MDX 组件插入面板 */}
-      <MdxComponentMenu
-        open={isMdxComponentMenuOpen}
-        plugins={runtime.mdxComponents.listInsertable()}
-        onClose={closeMdxComponentMenu}
-        onInsert={insertMdxComponent}
-      />
+      {isMdxComponentMenuOpen ? (
+        <Suspense fallback={null}>
+          <MdxComponentMenu
+            open={isMdxComponentMenuOpen}
+            plugins={runtime.mdxComponents.listInsertable()}
+            onClose={closeMdxComponentMenu}
+            onInsert={insertMdxComponent}
+          />
+        </Suspense>
+      ) : null}
 
       {/* 插入表格对话框 */}
-      <InsertTableDialog
-        open={isInsertTableDialogOpen}
-        onClose={closeInsertTableDialog}
-        onConfirm={insertTable}
-      />
+      {isInsertTableDialogOpen ? (
+        <Suspense fallback={null}>
+          <InsertTableDialog
+            open={isInsertTableDialogOpen}
+            onClose={closeInsertTableDialog}
+            onConfirm={insertTable}
+          />
+        </Suspense>
+      ) : null}
 
       {/* 中文排版规范化：确认前先看选区 diff，应用时才单事务落地 */}
-      <CjkTypographyDialog
-        plan={cjkTypographyPlan}
-        onCancel={clearCjkTypographyPlan}
-        onConfirm={applyCjkTypography}
-      />
+      {cjkTypographyPlan ? (
+        <Suspense fallback={null}>
+          <CjkTypographyDialog
+            plan={cjkTypographyPlan}
+            onCancel={clearCjkTypographyPlan}
+            onConfirm={applyCjkTypography}
+          />
+        </Suspense>
+      ) : null}
 
       {/* 本地 MCP 桥：读取审批与替换评审（评审前绝不改文档） */}
       {settings.mcpBridge.enabled ? (
@@ -137,19 +170,26 @@ export function DesktopModals() {
       ) : null}
 
       {/* 新版本提示：展示本次更新内容，关闭后同版本不再自动出现 */}
-      <UpdateNoticeDialog
-        version={updateNotice?.version ?? null}
-        entry={updateNotice?.entry ?? null}
-        onResolve={(choice) => {
-          if (!updateNotice) return;
-          void resolveUpdateNotice(choice, updateNotice.version);
-        }}
-      />
+      {updateNotice ? (
+        <Suspense fallback={null}>
+          <UpdateNoticeDialog
+            version={updateNotice.version}
+            entry={updateNotice.entry}
+            onResolve={(choice) => {
+              void resolveUpdateNotice(choice, updateNotice.version);
+            }}
+          />
+        </Suspense>
+      ) : null}
       {/* 外部变更差异审阅：只有真冲突才出现，三个动作都不静默覆盖磁盘文件 */}
-      <ExternalConflictDialog
-        review={externalConflictReview}
-        onChoose={(choice) => void resolveExternalConflict(choice)}
-      />
+      {externalConflictReview ? (
+        <Suspense fallback={null}>
+          <ExternalConflictDialog
+            review={externalConflictReview}
+            onChoose={(choice) => void resolveExternalConflict(choice)}
+          />
+        </Suspense>
+      ) : null}
 
       {/* 历史版本快照抽屉 */}
       {isHistoryDrawerOpen && (
