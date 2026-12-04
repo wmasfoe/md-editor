@@ -16,6 +16,11 @@ const HistoryDrawer = lazy(() =>
   import("./history/HistoryDrawer").then((m) => ({ default: m.HistoryDrawer })),
 );
 
+// 本地 MCP 桥默认关闭：对话框只在开关打开后才按需加载，不占启动包体。
+const McpBridgeDialogs = lazy(() =>
+  import("./mcp/McpBridgeDialogs").then((m) => ({ default: m.McpBridgeDialogs })),
+);
+
 /**
  * 查询命令当前生效的快捷键:用户在设置里的自定义覆盖优先,其次是内置 keymap。
  * 覆盖项的 id 与内置 keymap id 一致(见 command-bindings.ts),按 keymap id 合并。
@@ -43,7 +48,8 @@ function findCommandShortcut(
  * 2. CommandPalette: 命令面板，支持 Cmd/Ctrl+K 全局快捷键唤起，动作经由 dispatchCommand 分发；
  * 3. MdxComponentMenu: MDX 自定义组件插入菜单；
  * 4. InsertTableDialog: 插入表格行数列数配置对话框；
- * 5. UpdateNoticeDialog: 检测到新版本后的「本次更新内容」提示（同版本只提示一次）。
+ * 5. McpBridgeDialogs: 本地 MCP 客户端的选区读取审批与替换评审（diff 预览 + 接受/放弃）；
+ * 6. UpdateNoticeDialog: 检测到新版本后的「本次更新内容」提示（同版本只提示一次）。
  */
 export function DesktopModals() {
   const { confirmation, resolveConfirmation } = useConfirmationStore();
@@ -100,6 +106,13 @@ export function DesktopModals() {
         onClose={closeInsertTableDialog}
         onConfirm={insertTable}
       />
+
+      {/* 本地 MCP 桥：读取审批与替换评审（评审前绝不改文档） */}
+      {settings.mcpBridge.enabled ? (
+        <Suspense fallback={null}>
+          <McpBridgeDialogs />
+        </Suspense>
+      ) : null}
 
       {/* 新版本提示：展示本次更新内容，关闭后同版本不再自动出现 */}
       <UpdateNoticeDialog

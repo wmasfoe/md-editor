@@ -160,6 +160,8 @@ export const zhHant: TranslationSchema = {
       appearanceDesc: "主題模式與自訂樣式",
       plugins: "外掛模組",
       pluginsDesc: "Markdown 與 MDX 擴充功能",
+      integrations: "本機連線",
+      integrationsDesc: "MCP 用戶端與外部工具",
       ai: "AI 設定",
       aiDesc: "續寫、修復與模型",
       shortcuts: "快捷鍵設定",
@@ -731,6 +733,36 @@ export const zhHant: TranslationSchema = {
       "lint.run": "切換 Markdown 規範檢查",
       "lint.fixAll": "一鍵修復全部規範問題",
       "lint.clear": "清除 Markdown 規範檢查狀態",
+    },
+  },
+  mcp: {
+    access: {
+      title: "本機 MCP 用戶端請求讀取選取範圍",
+      body: "「{{title}}」中選取的 {{count}} 個字元將傳送給你正在使用的 MCP 用戶端。",
+      scope:
+        "只分享這一次選取範圍：換文件、改動文字或更換選取範圍後授權立即失效，授權本身 10 分鐘後過期。",
+      allow: "允許讀取",
+      deny: "拒絕",
+    },
+    review: {
+      title: "MCP 用戶端提議替換選取範圍",
+      body: "「{{title}}」：以下差異尚未寫入文件。",
+      previewTitle: "選取範圍預覽（− 原文 / + 提議）",
+      truncated: "僅顯示前 {{count}} 行差異",
+      undoHint: "接受後可用一次復原回退；儲存仍走既有儲存流程。",
+      accept: "接受替換",
+      discard: "放棄",
+    },
+    settings: {
+      enable: "允許本機 MCP 用戶端連線 Inkpoint",
+      enableHint: "開啟後只監聽 127.0.0.1 並要求 Bearer 權杖；每次讀取選取範圍都必須由你親自允許。",
+      connection: "連線資訊",
+      codexHint: "貼到 Codex 的 config.toml",
+      copy: "複製設定片段",
+      copied: "已複製",
+      stopped: "本機連線尚未啟動（儲存設定後生效）。",
+      scopeHint:
+        "用戶端只能讀取你明確授權的那一段選取範圍並提交替換提議；沒有檔案系統或整篇文件存取。",
     },
   },
   commandPalette: {

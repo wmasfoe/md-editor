@@ -20,6 +20,10 @@ pub(crate) struct AppSettings {
     pub(crate) plugins: Option<Value>,
     #[serde(default, deserialize_with = "deserialize_object_settings")]
     pub(crate) error_reporting: Option<Value>,
+    /// 本地 MCP 桥的 opt-in 开关。结构由前端 `settings/mcp` 定义并规范化，这里原样保留，
+    /// 否则保存一次设置就会把用户的开关复位成「关闭」。
+    #[serde(default, deserialize_with = "deserialize_object_settings")]
+    pub(crate) mcp_bridge: Option<Value>,
     pub(crate) language: Option<String>,
 }
 
@@ -202,6 +206,7 @@ fn default_settings() -> AppSettings {
         update: None,
         plugins: None,
         error_reporting: None,
+        mcp_bridge: None,
         language: None,
     }
 }
@@ -320,12 +325,27 @@ mod tests {
             error_reporting: Some(serde_json::json!({
                 "enabled": true
             })),
+            mcp_bridge: Some(serde_json::json!({ "enabled": true })),
             language: Some("zh".to_string()),
         };
 
         write_settings(&path, &settings).unwrap();
         assert_eq!(read_settings(&path), Some(settings));
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn mcp_bridge_opt_in_survives_rust_round_trip() {
+        let raw = r#"{"mcpBridge":{"enabled":true}}"#;
+        let settings: AppSettings = serde_json::from_str(raw).unwrap();
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["mcpBridge"]["enabled"], true);
+
+        // 旧配置没有该字段时不得凭空写入一个「已开启」：与 plugins/errorReporting 一致，
+        // 缺失存成 null，前端 normalize 后回落为「关闭」。
+        let legacy: AppSettings = serde_json::from_str(r#"{"language":"zh"}"#).unwrap();
+        let legacy_json = serde_json::to_value(&legacy).unwrap();
+        assert!(legacy_json["mcpBridge"].is_null());
     }
 
     #[test]
@@ -443,6 +463,7 @@ mod tests {
             update: None,
             plugins: None,
             error_reporting: None,
+            mcp_bridge: None,
             language: None,
         };
 

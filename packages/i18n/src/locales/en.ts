@@ -160,6 +160,8 @@ export const en: TranslationSchema = {
       appearanceDesc: "Theme modes & custom CSS",
       plugins: "Plugins",
       pluginsDesc: "Markdown & MDX extensions",
+      integrations: "Local connections",
+      integrationsDesc: "MCP clients and external tools",
       ai: "AI Settings",
       aiDesc: "Continuation, fixing & models",
       shortcuts: "Keyboard Shortcuts",
@@ -741,6 +743,38 @@ export const en: TranslationSchema = {
       "lint.run": "Toggle Markdown Lint",
       "lint.fixAll": "Fix All Markdown Lint Issues",
       "lint.clear": "Clear Markdown Lint Diagnostics",
+    },
+  },
+  mcp: {
+    access: {
+      title: "Local MCP client wants to read your selection",
+      body: "The {{count}} selected character(s) in \u201c{{title}}\u201d will be shared with the MCP client you are using.",
+      scope:
+        "Only this selection is shared: switching documents, editing the text or changing the selection voids the authorization immediately, and the authorization itself expires after 10 minutes.",
+      allow: "Allow",
+      deny: "Deny",
+    },
+    review: {
+      title: "MCP client proposes a replacement",
+      body: "\u201c{{title}}\u201d: the differences below have not been written to the document yet.",
+      previewTitle: "Selection preview (− original / + proposal)",
+      truncated: "Showing the first {{count}} changed lines",
+      undoHint:
+        "After accepting, one undo reverts the replacement; saving still follows the normal save path.",
+      accept: "Accept replacement",
+      discard: "Discard",
+    },
+    settings: {
+      enable: "Allow local MCP clients to connect to Inkpoint",
+      enableHint:
+        "Listens on 127.0.0.1 only and requires a bearer token; every selection read still needs your explicit approval.",
+      connection: "Connection",
+      codexHint: "Paste into Codex's config.toml",
+      copy: "Copy config snippet",
+      copied: "Copied",
+      stopped: "The local bridge is not running yet (it starts after settings are saved).",
+      scopeHint:
+        "Clients can only read the selection you explicitly authorize and submit replacement proposals; there is no filesystem or whole-document access.",
     },
   },
   commandPalette: {
