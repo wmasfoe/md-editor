@@ -106,6 +106,7 @@ export type BuiltInCommandId =
   | "app.about"
   | "mdx.openComponentMenu"
   | "table.insert"
+  | "edit.cjkTypography"
   | "view.toggleSource"
   | "view.showWysiwyg"
   | "view.toggleSidebarPrimary"
@@ -159,6 +160,11 @@ export interface EditorActionHandlers {
   readonly openAbout?: () => void | Promise<void>;
   readonly openMdxComponentMenu?: () => void | Promise<void>;
   readonly openInsertTableDialog?: () => void | Promise<void>;
+  /**
+   * 打开「中文排版规范化」预览：宿主向编辑器索取计划（含受保护源码范围），
+   * 先展示 diff，确认后才单事务落地。
+   */
+  readonly openCjkTypography?: () => void | Promise<void>;
   readonly toggleSourceMode?: () => void | Promise<void>;
   readonly showWysiwygMode?: () => void | Promise<void>;
   /** D-2 专注模式开关（同步切换，菜单勾选态在 host action 里镜像） */
@@ -448,6 +454,29 @@ export function createBuiltInEditorFeature(): FeatureDescriptor {
         "Insert Table",
         "openInsertTableDialog",
         { group: "插入", keywords: ["表格", "table", "insert"] },
+      );
+      // 中文排版规范化：只处理选区内的 Han/Latin 间距与常见标点宽度，语法保护归编辑器。
+      // 与块操作同一范式：本批**不绑默认快捷键**，只注册命令（命令面板可搜、可自行配置）。
+      registerActionCommand(
+        context.commands,
+        "edit.cjkTypography",
+        "Normalize CJK Typography",
+        "openCjkTypography",
+        {
+          group: "编辑",
+          keywords: [
+            "排版",
+            "中文",
+            "中英文",
+            "空格",
+            "间距",
+            "标点",
+            "cjk",
+            "typography",
+            "spacing",
+            "punctuation",
+          ],
+        },
       );
       registerActionCommand(
         context.commands,

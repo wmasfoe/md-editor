@@ -15,6 +15,8 @@ import type {
 } from "@md-editor/core";
 import type { MarkdownSyntaxPlugin } from "@md-editor/plugin-sdk/syntax";
 import type { AiSuggestionInput, AiSuggestionLabels } from "../wysiwyg/view/suggestion-model.ts";
+import type { CjkTypographyPlan } from "../typography/cjk-typography.ts";
+import { applyCjkTypography, planCjkTypography } from "./controller/typography-ports.ts";
 import { CodeMirrorRendererController } from "./controller.ts";
 import { DomRendererViewAdapter, controllerByRenderer } from "./view-adapter.ts";
 import type {
@@ -89,6 +91,9 @@ function createRendererFacade(controller: CodeMirrorRendererController): CodeMir
       snapshot: Pick<DocumentSnapshot, "documentGeneration" | "contentRevision">,
     ) => controller.getDocumentMetrics(snapshot),
     getSelectionSnapshot: () => controller.getSelectionSnapshot(),
+    planCjkTypography: () => planCjkTypography(controller.portContext()),
+    applyCjkTypographyPlan: (plan: CjkTypographyPlan) =>
+      applyCjkTypography(controller.portContext(), plan),
     undo: () => controller.undo(),
     get isComposing(): boolean {
       return controller.isComposing;

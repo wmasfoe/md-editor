@@ -35,6 +35,11 @@ import type {
   AiSuggestionAcceptedEvent,
 } from "./wysiwyg/view/suggestion-model.ts";
 import type {
+  CjkTypographyApplyResult,
+  CjkTypographyPlan,
+  CjkTypographyPlanResult,
+} from "./typography/cjk-typography.ts";
+import type {
   EditorMessageTranslator,
   MarkdownSyntaxPlugin,
   SyntaxPluginHostPorts,
@@ -102,6 +107,16 @@ export interface CodeMirrorEditorPorts {
     readonly head: number;
     readonly anchor: number;
   };
+  /**
+   * 中文排版规范化：用编辑器自己的语法覆盖度 + 当前选区产出可预览的编辑计划。
+   *
+   * 受保护范围（代码、链接目标、裸 URL、YAML、HTML、MDX 属性）由语法侧判定，
+   * 宿主不需要也不应该重复解析 Markdown。返回的 plan 自带文档版本与原文，
+   * 展示 diff 后经 {@link applyCjkTypographyPlan} 确认落地。
+   */
+  planCjkTypography(): CjkTypographyPlanResult;
+  /** 确认应用：版本/选区/原文任一不符即 `stale`（不改文档），否则单事务写入并可一次撤销。 */
+  applyCjkTypographyPlan(plan: CjkTypographyPlan): CjkTypographyApplyResult;
   undo(): boolean;
   /** D-3 块操作：上移块 */
   moveBlockUp(): boolean;
@@ -433,6 +448,8 @@ export function createCodeMirrorEditorBridge(
       snapshot: Pick<DocumentSnapshot, "documentGeneration" | "contentRevision">,
     ) => renderer.getDocumentMetrics?.(snapshot) ?? null,
     getSelectionSnapshot: () => renderer.getSelectionSnapshot(),
+    planCjkTypography: () => renderer.planCjkTypography(),
+    applyCjkTypographyPlan: (plan: CjkTypographyPlan) => renderer.applyCjkTypographyPlan(plan),
     undo: () => renderer.undo(),
     focus: () => renderer.focus(),
     setSelection: (from: number, to: number) => renderer.setSelection(from, to),

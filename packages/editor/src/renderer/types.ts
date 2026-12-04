@@ -39,6 +39,11 @@ import type {
 import type { DocumentLinterOptions } from "../lint/types.ts";
 import type { MarkdownLintEngine } from "../lint/engine.ts";
 import type { DocumentMetrics } from "../markdown/document-metrics.ts";
+import type {
+  CjkTypographyApplyResult,
+  CjkTypographyPlan,
+  CjkTypographyPlanResult,
+} from "../typography/cjk-typography.ts";
 export type { DocumentLinterOptions };
 
 export interface CodeMirrorRendererOptions {
@@ -232,6 +237,15 @@ export interface CodeMirrorRenderer {
     readonly head: number;
     readonly anchor: number;
   };
+  /**
+   * 中文排版规范化：按当前选区与**完整语法覆盖**产出可预览的计划。
+   *
+   * 语法与受保护范围（代码/链接目标/裸 URL/YAML/HTML/MDX 属性）由编辑器判定，
+   * 宿主只负责展示 diff 与确认；确认后经 {@link applyCjkTypographyPlan} 单事务落地。
+   */
+  planCjkTypography(): CjkTypographyPlanResult;
+  /** 应用已确认的排版计划；版本/选区/原文任一不符即返回 `stale` 且不改文档。 */
+  applyCjkTypographyPlan(plan: CjkTypographyPlan): CjkTypographyApplyResult;
   undo(): boolean;
   focus(): void;
   setSelection(from: number, to: number): void;

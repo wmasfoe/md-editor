@@ -388,6 +388,7 @@ describe("built-in feature registry", () => {
       "app.about",
       "mdx.openComponentMenu",
       "table.insert",
+      "edit.cjkTypography",
       "view.toggleSource",
       "view.toggleFocusMode",
       "view.toggleTypewriterMode",
