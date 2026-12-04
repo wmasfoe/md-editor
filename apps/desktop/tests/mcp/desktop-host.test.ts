@@ -1,0 +1,377 @@
+/**
+ * @file desktop-host.test.ts
+ * @description 本地 MCP 桥的**产品契约测试**：授权来自人、评审前不改文档、过期不落地。
+ *
+ * 每个用例都对应一条用户可见的承诺，而不是实现细节：
+ * - 用户不点「允许」就一个字都不外泄；
+ * - 用户不点「接受」就一个字符都不写入；
+ * - 文档/版本/选区/原文变了，旧的授权与提议一律作废；
+ * - 接受落地时把「依据」原样交给编辑器端口（复核在编辑器内部完成）。
+ */
+import { describe, expect, it, vi } from "vitest";
+import type { DocumentSnapshot } from "@md-editor/core";
+import type { CodeMirrorEditorPorts, SelectionReplacementRequest } from "@md-editor/editor";
+import { createSelectionAuthorizations } from "../../src/mcp/authorization";
+import { createDesktopInkpointMcpHost } from "../../src/mcp/desktop-host";
+import { createMcpDialogBroker } from "../../src/mcp/dialog-broker";
+
+interface HarnessState {
+  markdown: string;
+  filePath: string | null;
+  documentGeneration: number;
+  contentRevision: number;
+  selection: { from: number; to: number; text: string };
+}
+
+interface Harness {
+  readonly host: ReturnType<typeof createDesktopInkpointMcpHost>;
+  readonly dialogs: ReturnType<typeof createMcpDialogBroker>;
+  readonly authorizations: ReturnType<typeof createSelectionAuthorizations>;
+  readonly applySelectionReplacement: ReturnType<typeof vi.fn>;
+  readonly flushPendingEdits: ReturnType<typeof vi.fn>;
+  readonly setDocument: (patch: Partial<HarnessState>) => void;
+  readonly setReplacementResult: (result: unknown) => void;
+}
+
+/** 让公式里的 45s 只在这里出现一次：测试用极短预算，产品用 45s。 */
+const DECISION_TIMEOUT_MS = 5;
+
+function createHarness(initial: Partial<HarnessState> = {}): Harness {
+  const state: HarnessState = {
+    markdown: "# Title\n\noriginal paragraph\n",
+    filePath: "/Users/someone/Notes/draft.md",
+    documentGeneration: 2,
+    contentRevision: 7,
+    selection: { from: 9, to: 17, text: "original" },
+    ...initial,
+  };
+  const applySelectionReplacement = vi.fn(() => ({
+    status: "applied",
+    from: state.selection.from,
+    to: state.selection.to,
+  }));
+  const flushPendingEdits = vi.fn(() => true);
+  const ports = {
+    flushPendingEdits,
+    getSelectionSnapshot: () => ({
+      from: state.selection.from,
+      to: state.selection.to,
+      text: state.selection.text,
+      head: state.selection.to,
+      anchor: state.selection.from,
+    }),
+    applySelectionReplacement: (request: SelectionReplacementRequest) =>
+      applySelectionReplacement(request),
+  } as unknown as CodeMirrorEditorPorts;
+
+  const snapshot = (): DocumentSnapshot =>
+    ({
+      markdown: state.markdown,
+      savedMarkdown: state.markdown,
+      filePath: state.filePath,
+      mode: "wysiwyg",
+      isDirty: false,
+      documentGeneration: state.documentGeneration,
+      replaceIntent: "different",
+      stateRevision: 1,
+      contentRevision: state.contentRevision,
+      persistenceStatus: { kind: "verified", checkpointId: null, sequence: null },
+    }) as DocumentSnapshot;
+
+  const dialogs = createMcpDialogBroker();
+  const authorizations = createSelectionAuthorizations();
+  let issued = 0;
+  const host = createDesktopInkpointMcpHost({
+    getSnapshot: snapshot,
+    getEditorPorts: () => ({ status: "available", ports }),
+    dialogs,
+    authorizations,
+    decisionTimeoutMs: DECISION_TIMEOUT_MS,
+    now: () => 1_000,
+    newId: () => `auth-${++issued}`,
+  });
+
+  return {
+    host,
+    dialogs,
+    authorizations,
+    applySelectionReplacement,
+    flushPendingEdits,
+    setDocument: (patch) => {
+      Object.assign(state, patch);
+    },
+    setReplacementResult: (result) => {
+      applySelectionReplacement.mockReturnValue(result as never);
+    },
+  };
+}
+
+/** 让「超时后迟到接受」等 fire-and-forget 分支跑完。 */
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+async function authorize(harness: Harness): Promise<string> {
+  const reading = harness.host.readAuthorizedSelection();
+  await flush();
+  harness.dialogs.decide("allowed");
+  const outcome = await reading;
+  if (outcome.status !== "authorized") {
+    throw new Error(`expected an authorized read, got ${outcome.status}`);
+  }
+  return outcome.authorizationId;
+}
+
+describe("read_active_selection", () => {
+  it("空选区时不弹审批、不返回任何文本", async () => {
+    const harness = createHarness({ selection: { from: 5, to: 5, text: "" } });
+    const outcome = await harness.host.readAuthorizedSelection();
+    expect(outcome.status).toBe("no-selection");
+    expect(harness.dialogs.getSnapshot().request).toBeNull();
+    expect(harness.authorizations.size()).toBe(0);
+  });
+
+  it("用户拒绝时返回 declined 且不建立授权", async () => {
+    const harness = createHarness();
+    const reading = harness.host.readAuthorizedSelection();
+    expect(harness.dialogs.getSnapshot().request).toMatchObject({
+      kind: "selection-access",
+      request: { selectionLength: 8, documentTitle: "draft.md" },
+    });
+    await flush();
+    harness.dialogs.decide("denied");
+    const outcome = await reading;
+    expect(outcome.status).toBe("authorization-declined");
+    expect(harness.authorizations.size()).toBe(0);
+    expect(harness.dialogs.getSnapshot().request).toBeNull();
+  });
+
+  it("用户允许后返回选区文本与文档/版本上下文，且不泄露文件路径", async () => {
+    const harness = createHarness();
+    const authorizationId = await authorize(harness);
+    expect(authorizationId).toBe("auth-1");
+
+    const reading = harness.host.readAuthorizedSelection();
+    await flush();
+    harness.dialogs.decide("allowed");
+    const outcome = await reading;
+    if (outcome.status !== "authorized") throw new Error("expected authorized");
+    expect(outcome.context.selection.text).toBe("original");
+    expect(outcome.context.documentTitle).toBe("draft.md");
+    expect(outcome.context.documentGeneration).toBe(2);
+    expect(outcome.context.contentRevision).toBe(7);
+    expect(outcome.context.documentId).toMatch(/^file:[0-9a-f]{8}$/u);
+    expect(JSON.stringify(outcome.context)).not.toContain("/Users/someone");
+  });
+
+  it("审批期间文档被改动时不给授权（要求重新读取）", async () => {
+    const harness = createHarness();
+    const reading = harness.host.readAuthorizedSelection();
+    await flush();
+    harness.setDocument({ contentRevision: 8 });
+    harness.dialogs.decide("allowed");
+    const outcome = await reading;
+    expect(outcome.status).toBe("stale");
+    expect(harness.authorizations.size()).toBe(0);
+  });
+
+  it("无人回应时返回 authorization-timeout 并关闭对话框", async () => {
+    const harness = createHarness();
+    const outcome = await harness.host.readAuthorizedSelection();
+    expect(outcome.status).toBe("authorization-timeout");
+    expect(harness.dialogs.getSnapshot().request).toBeNull();
+  });
+
+  it("已有审批在进行时第二个读取得到 busy", async () => {
+    const harness = createHarness();
+    const first = harness.host.readAuthorizedSelection();
+    await flush();
+    const second = await harness.host.readAuthorizedSelection();
+    expect(second.status).toBe("busy");
+    harness.dialogs.decide("denied");
+    await first;
+  });
+});
+
+describe("submit_selection_replacement", () => {
+  it("未知授权 id 被拒绝", async () => {
+    const harness = createHarness();
+    const outcome = await harness.host.submitReplacement({
+      authorizationId: "auth-does-not-exist",
+      replacement: "rewritten",
+    });
+    expect(outcome.status).toBe("authorization-invalid");
+    expect(harness.dialogs.getSnapshot().request).toBeNull();
+  });
+
+  it("授权后文档又变了（打字竞争）就拒绝，不弹评审", async () => {
+    const harness = createHarness();
+    const authorizationId = await authorize(harness);
+    harness.setDocument({ contentRevision: 8 });
+    const outcome = await harness.host.submitReplacement({
+      authorizationId,
+      replacement: "rewritten",
+    });
+    expect(outcome.status).toBe("authorization-invalid");
+    expect(harness.dialogs.getSnapshot().request).toBeNull();
+  });
+
+  it("授权后选区变了也拒绝", async () => {
+    const harness = createHarness();
+    const authorizationId = await authorize(harness);
+    harness.setDocument({ selection: { from: 9, to: 18, text: "original " } });
+    const outcome = await harness.host.submitReplacement({
+      authorizationId,
+      replacement: "rewritten",
+    });
+    expect(outcome.status).toBe("authorization-invalid");
+  });
+
+  it("提议与原文相同则不弹评审", async () => {
+    const harness = createHarness();
+    const authorizationId = await authorize(harness);
+    const outcome = await harness.host.submitReplacement({
+      authorizationId,
+      replacement: "original",
+    });
+    expect(outcome.status).toBe("no-changes");
+    expect(harness.dialogs.getSnapshot().request).toBeNull();
+  });
+
+  it("提议只打开评审：用户接受之前文档一个字符都不改", async () => {
+    const harness = createHarness();
+    const authorizationId = await authorize(harness);
+    const submitting = harness.host.submitReplacement({
+      authorizationId,
+      replacement: "rewritten",
+    });
+    await flush();
+
+    const review = harness.dialogs.getSnapshot().request;
+    expect(review).toMatchObject({
+      kind: "replacement-review",
+      request: { documentTitle: "draft.md", original: "original", replacement: "rewritten" },
+    });
+    expect(harness.applySelectionReplacement).not.toHaveBeenCalled();
+
+    const outcome = await submitting;
+    expect(outcome.status).toBe("pending-review");
+    expect(harness.applySelectionReplacement).not.toHaveBeenCalled();
+  });
+
+  it("接受后单次落地，并把完整依据交给编辑器端口", async () => {
+    const harness = createHarness();
+    const authorizationId = await authorize(harness);
+    const submitting = harness.host.submitReplacement({
+      authorizationId,
+      replacement: "rewritten",
+    });
+    await flush();
+    harness.dialogs.decide("accepted");
+    const outcome = await submitting;
+
+    expect(outcome.status).toBe("accepted");
+    expect(harness.applySelectionReplacement).toHaveBeenCalledTimes(1);
+    expect(harness.applySelectionReplacement).toHaveBeenCalledWith({
+      documentGeneration: 2,
+      contentRevision: 7,
+      from: 9,
+      to: 17,
+      originalText: "original",
+      replacement: "rewritten",
+    });
+  });
+
+  it("放弃评审不改文档", async () => {
+    const harness = createHarness();
+    const authorizationId = await authorize(harness);
+    const submitting = harness.host.submitReplacement({
+      authorizationId,
+      replacement: "rewritten",
+    });
+    await flush();
+    harness.dialogs.decide("discarded");
+    const outcome = await submitting;
+    expect(outcome.status).toBe("rejected");
+    expect(harness.applySelectionReplacement).not.toHaveBeenCalled();
+  });
+
+  it("编辑器判定过期时不落地（第二层复核）", async () => {
+    const harness = createHarness();
+    harness.setReplacementResult({ status: "stale", reason: "original-text" });
+    const authorizationId = await authorize(harness);
+    const submitting = harness.host.submitReplacement({
+      authorizationId,
+      replacement: "rewritten",
+    });
+    await flush();
+    harness.dialogs.decide("accepted");
+    const outcome = await submitting;
+    expect(outcome.status).toBe("stale");
+    expect(harness.applySelectionReplacement).toHaveBeenCalledTimes(1);
+  });
+
+  it("编辑器处于 IME 组合态时返回 composing", async () => {
+    const harness = createHarness();
+    harness.setReplacementResult({ status: "composing" });
+    const authorizationId = await authorize(harness);
+    const submitting = harness.host.submitReplacement({
+      authorizationId,
+      replacement: "rewritten",
+    });
+    await flush();
+    harness.dialogs.decide("accepted");
+    const outcome = await submitting;
+    expect(outcome.status).toBe("composing");
+  });
+
+  it("客户端等超时后用户才接受：仍然落地（对话框不是假按钮）", async () => {
+    const harness = createHarness();
+    const authorizationId = await authorize(harness);
+    const outcome = await harness.host.submitReplacement({
+      authorizationId,
+      replacement: "rewritten",
+    });
+    expect(outcome.status).toBe("pending-review");
+    expect(harness.applySelectionReplacement).not.toHaveBeenCalled();
+
+    harness.dialogs.decide("accepted");
+    await flush();
+    expect(harness.applySelectionReplacement).toHaveBeenCalledTimes(1);
+    expect(harness.dialogs.getSnapshot().request).toBeNull();
+  });
+
+  it("授权一次性：同一 authorizationId 不能提交两次", async () => {
+    const harness = createHarness();
+    const authorizationId = await authorize(harness);
+    const first = await harness.host.submitReplacement({
+      authorizationId,
+      replacement: "rewritten",
+    });
+    expect(first.status).toBe("pending-review");
+    harness.dialogs.decide("discarded");
+    await flush();
+
+    const second = await harness.host.submitReplacement({
+      authorizationId,
+      replacement: "rewritten again",
+    });
+    expect(second.status).toBe("authorization-invalid");
+  });
+
+  it("读取与提交前都会先刷新 WYSIWYG 里未提交的投影编辑", async () => {
+    const harness = createHarness();
+    const authorizationId = await authorize(harness);
+    // 读取入口 + 审批通过后的复核各刷新一次（表格单元格等投影编辑必须先落进文档，
+    // 否则读到的是落后一步的选区/文本）。
+    expect(harness.flushPendingEdits).toHaveBeenCalledTimes(2);
+
+    const submitting = harness.host.submitReplacement({
+      authorizationId,
+      replacement: "rewritten",
+    });
+    await flush();
+    harness.dialogs.decide("accepted");
+    await submitting;
+    // 再加上提交入口与接受落地各一次。
+    expect(harness.flushPendingEdits).toHaveBeenCalledTimes(4);
+  });
+});

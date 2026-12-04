@@ -32,6 +32,7 @@ import {
   type EditorDisplaySettings,
   type AppThemeSettings,
   type AppUpdateSettings,
+  type McpBridgeSettings,
   type PluginSettings,
   type ShortcutSetting,
 } from "../settings/app-settings";
@@ -101,6 +102,7 @@ export function useSettingsController({
     loadedSettings.update,
   );
   const [pluginsDraft, setPluginsDraft] = useState<PluginSettings>(loadedSettings.plugins);
+  const [mcpBridgeDraft, setMcpBridgeDraft] = useState<McpBridgeSettings>(loadedSettings.mcpBridge);
   const [languageDraft, setLanguageDraft] = useState<AppSettings["language"]>(
     loadedSettings.language,
   );
@@ -145,6 +147,7 @@ export function useSettingsController({
     setAiSettingsDraft(next.ai);
     setUpdateSettingsDraft(next.update);
     setPluginsDraft(next.plugins);
+    setMcpBridgeDraft(next.mcpBridge);
     setLanguageDraft(next.language);
     setErrorReportingDraft(next.errorReporting);
   }, []);
@@ -376,6 +379,7 @@ export function useSettingsController({
         plugins: pluginsDraft,
         language: languageDraft,
         errorReporting: errorReportingDraft,
+        mcpBridge: mcpBridgeDraft,
       });
       await Promise.all([themePreviewSession.publish(null), editorPreviewSession.publish(null)]);
       if (surface === "settings-window") {
@@ -407,6 +411,7 @@ export function useSettingsController({
     errorReportingDraft,
     languageDraft,
     loadedSettings.shortcuts,
+    mcpBridgeDraft,
     pluginsDraft,
     shortcutDrafts,
     showToast,
@@ -568,6 +573,7 @@ export function useSettingsController({
     aiSettingsDraft,
     updateSettingsDraft,
     pluginsDraft,
+    mcpBridgeDraft,
     languageDraft,
     errorReportingDraft,
     isLocalModelActionPending,
@@ -582,6 +588,7 @@ export function useSettingsController({
     setAiSettingsDraft,
     setUpdateSettingsDraft,
     setPluginsDraft,
+    setMcpBridgeDraft,
     setLanguageDraft: changeLanguageDraft,
     setErrorReportingDraft,
     togglePluginDraft,

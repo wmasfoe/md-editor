@@ -7,9 +7,6 @@
  * **一次事务**提交；规则与受保护范围全在 `../../typography/cjk-typography.ts`。
  */
 
-import { isolateHistory } from "@codemirror/commands";
-import { Transaction } from "@codemirror/state";
-import { authorizeWysiwygProtectedChange } from "../../wysiwyg/state/change-authorization.ts";
 import {
   buildCjkTypographyPlan,
   inspectCjkTypographyPlan,
@@ -18,6 +15,7 @@ import {
   type CjkTypographyPlanResult,
 } from "../../typography/cjk-typography.ts";
 import type { DocumentProtocolContext } from "./document-protocol.ts";
+import { commitIsolatedViewEdit } from "./isolated-edit-commit.ts";
 
 /** 排版端口只需要协议上下文里的视图、文档版本与生命周期。 */
 export type TypographyPortContext = Pick<
@@ -68,14 +66,9 @@ export function applyCjkTypography(
     };
   }
 
-  context.view.dispatch({
+  commitIsolatedViewEdit(context.view, {
     changes: inspection.changes,
     userEvent: "edit.cjkTypography",
-    annotations: [
-      Transaction.addToHistory.of(true),
-      isolateHistory.of("full"),
-      authorizeWysiwygProtectedChange.of(true),
-    ],
   });
   return { status: "applied", appliedCount: plan.edits.length };
 }

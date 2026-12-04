@@ -1,5 +1,5 @@
 import { useTranslation } from "@md-editor/i18n";
-import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
@@ -32,6 +32,10 @@ import { APP_CHANGELOG_URL, APP_RELEASES_URL } from "../lib/app-links";
 import { openAboutWindowWithToast } from "../desktop/about-window";
 import { APP_DISPLAY_NAME } from "../lib/app-name";
 import { safeUnlisten } from "../desktop/safe-unlisten";
+
+const McpBridgeSettings = lazy(() =>
+  import("./settings/McpBridgeSettings").then((m) => ({ default: m.McpBridgeSettings })),
+);
 
 interface SettingsPageProps {
   // "main" = 主窗口内嵌降级，"settings-window" = 独立设置窗口
@@ -224,6 +228,16 @@ export function SettingsPage({
           <PluginSettingsPanel plugins={ctrl.pluginsDraft} onTogglePlugin={ctrl.togglePluginDraft}>
             <ExternalPluginSettings />
           </PluginSettingsPanel>
+        ),
+      },
+      {
+        id: "integrations",
+        label: t("settings.tabs.integrations"),
+        description: t("settings.tabs.integrationsDesc"),
+        panel: (
+          <Suspense fallback={null}>
+            <McpBridgeSettings settings={ctrl.mcpBridgeDraft} onChange={ctrl.setMcpBridgeDraft} />
+          </Suspense>
         ),
       },
       {

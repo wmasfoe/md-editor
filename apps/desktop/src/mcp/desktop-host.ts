@@ -1,0 +1,378 @@
+/**
+ * @file desktop-host.ts
+ * @description MCP 工具语义的桌面实现：把「读选区 / 提交替换」翻译成 Inkpoint 的
+ * 授权账本、人类审批对话框与编辑器端口。
+ *
+ * 三条产品不变量在这里被真正兑现：
+ * 1. **授权来自人**：读取必须先由用户在 Inkpoint 内允许；授权绑定窗口/文档/版本/选区原文，
+ *    并会过期；
+ * 2. **评审前不改文档**：提交只打开 diff 评审，唯一写入口是用户点「接受」后的
+ *    `applySelectionReplacement`（单事务 + 独立历史 = 一步撤销）；
+ * 3. **不接受过期依据**：授权建立时复核一次、提交入口复核一次、接受落地时由编辑器端口
+ *    再复核一次（文档代际 + 内容版本 + 范围 + 原文 + IME 组合态）。
+ *
+ * 保存路径完全不动：替换落地后文档变脏，仍由既有自动保存/手动保存链路处理。
+ */
+
+import type { DocumentSnapshot } from "@md-editor/core";
+import type { CodeMirrorEditorPorts } from "@md-editor/editor";
+import type {
+  SelectionAuthorization,
+  SelectionAuthorizations,
+  SelectionAuthorizationScope,
+} from "./authorization";
+import type { McpDialogBroker } from "./dialog-broker";
+import {
+  MAX_REPLACEMENT_LENGTH,
+  type InkpointMcpHost,
+  type InkpointSelectionContext,
+  type InkpointToolOutcome,
+} from "./tools";
+
+/** 只有主窗口拥有编辑器权威（与 Rust 侧 `MAIN_WINDOW_LABEL` 对齐）。 */
+export const MCP_EDITOR_WINDOW_LABEL = "main";
+
+/**
+ * 等待人类决定的预算。必须**明显小于** Rust 传输层的 55s 预算：
+ * 传输层先超时的话，客户端收到的会是 HTTP 504 而不是可读的工具结局。
+ */
+export const HUMAN_DECISION_TIMEOUT_MS = 45_000;
+
+export interface InkpointEditorAccess {
+  readonly status: "available" | "unavailable";
+  readonly ports: CodeMirrorEditorPorts | null;
+}
+
+export interface DesktopInkpointMcpHostDeps {
+  readonly getSnapshot: () => DocumentSnapshot;
+  readonly getEditorPorts: () => InkpointEditorAccess;
+  readonly dialogs: McpDialogBroker;
+  readonly authorizations: SelectionAuthorizations;
+  readonly now?: () => number;
+  readonly newId?: () => string;
+  readonly decisionTimeoutMs?: number;
+}
+
+function messageForSelectionRejection(
+  reason: "unknown" | "expired" | "document" | "selection",
+): string {
+  switch (reason) {
+    case "expired":
+      return "This selection authorization expired. Call read_active_selection again to ask the user for a fresh approval.";
+    case "document":
+      return "The document or its revision changed since the selection was authorized. Call read_active_selection again.";
+    case "selection":
+      return "The authorized selection range or its text changed. Call read_active_selection again.";
+    default:
+      return "This selection authorization is unknown or was already used. Call read_active_selection again.";
+  }
+}
+
+/**
+ * 稳定文档身份：已保存文档用路径的**不可逆摘要**，未命名文档用文档代际。
+ *
+ * 目的只是让客户端能判断「还是同一篇吗」，因此路径本身永不出现在工具结果里
+ * （避免把本地文件系统布局泄露给 MCP 客户端）。这不是密码学边界。
+ */
+function documentIdentity(snapshot: DocumentSnapshot): string {
+  if (snapshot.filePath === null) {
+    return `untitled:${snapshot.documentGeneration}`;
+  }
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < snapshot.filePath.length; index += 1) {
+    hash ^= snapshot.filePath.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return `file:${hash.toString(16).padStart(8, "0")}`;
+}
+
+function documentTitle(snapshot: DocumentSnapshot): string {
+  if (snapshot.filePath === null) return "Untitled";
+  const segments = snapshot.filePath.split(/[\\/]/u);
+  return segments[segments.length - 1] || "Untitled";
+}
+
+function buildScope(
+  snapshot: DocumentSnapshot,
+  selection: { readonly from: number; readonly to: number; readonly text: string },
+): SelectionAuthorizationScope {
+  return {
+    windowLabel: MCP_EDITOR_WINDOW_LABEL,
+    documentId: documentIdentity(snapshot),
+    documentGeneration: snapshot.documentGeneration,
+    contentRevision: snapshot.contentRevision,
+    from: selection.from,
+    to: selection.to,
+    originalText: selection.text,
+  };
+}
+
+function sameScope(left: SelectionAuthorizationScope, right: SelectionAuthorizationScope): boolean {
+  return (
+    left.windowLabel === right.windowLabel &&
+    left.documentId === right.documentId &&
+    left.documentGeneration === right.documentGeneration &&
+    left.contentRevision === right.contentRevision &&
+    left.from === right.from &&
+    left.to === right.to &&
+    left.originalText === right.originalText
+  );
+}
+
+const EDITOR_UNAVAILABLE_MESSAGE =
+  "Inkpoint has no editor window ready right now. Ask the user to open Inkpoint with a document and try again.";
+
+function editorUnavailable(): InkpointToolOutcome {
+  return { status: "editor-unavailable", message: EDITOR_UNAVAILABLE_MESSAGE };
+}
+
+function noSelection(): InkpointToolOutcome {
+  return {
+    status: "no-selection",
+    message:
+      "The user has no non-empty selection in Inkpoint right now. Ask them to select the text to work on, then call read_active_selection again.",
+  };
+}
+
+function staleAfterApproval(): InkpointToolOutcome {
+  return {
+    status: "stale",
+    message:
+      "The document or selection changed while the approval was being reviewed, so nothing was returned or authorized. Call read_active_selection again.",
+  };
+}
+
+interface DecisionDeferred<T> {
+  readonly promise: Promise<T>;
+  settle: (value: T) => void;
+}
+
+function defer<T>(): DecisionDeferred<T> {
+  let settled = false;
+  let resolver!: (value: T) => void;
+  const promise = new Promise<T>((resolve) => {
+    resolver = resolve;
+  });
+  return {
+    promise,
+    settle(value) {
+      if (settled) return;
+      settled = true;
+      resolver(value);
+    },
+  };
+}
+
+/** 创建桌面宿主。所有依赖显式注入，测试可以用假端口与假时钟。 */
+export function createDesktopInkpointMcpHost(deps: DesktopInkpointMcpHostDeps): InkpointMcpHost {
+  const now = deps.now ?? (() => Date.now());
+  const newId = deps.newId ?? (() => globalThis.crypto.randomUUID());
+  const decisionTimeoutMs = deps.decisionTimeoutMs ?? HUMAN_DECISION_TIMEOUT_MS;
+
+  function flushEditor(): InkpointEditorAccess {
+    const access = deps.getEditorPorts();
+    if (access.status === "available" && access.ports) {
+      // 与既有命令入口一致：先把 WYSIWYG 里未提交的投影编辑（表格单元格等）刷进文档，
+      // 否则读到的会是落后一步的选区/文本。
+      access.ports.flushPendingEdits?.();
+    }
+    return access;
+  }
+
+  async function applyAcceptedReplacement(
+    authorization: SelectionAuthorization,
+    replacement: string,
+  ): Promise<InkpointToolOutcome> {
+    const access = flushEditor();
+    if (access.status !== "available" || !access.ports) {
+      return editorUnavailable();
+    }
+    const result = access.ports.applySelectionReplacement({
+      documentGeneration: authorization.documentGeneration,
+      contentRevision: authorization.contentRevision,
+      from: authorization.from,
+      to: authorization.to,
+      originalText: authorization.originalText,
+      replacement,
+    });
+    switch (result.status) {
+      case "applied":
+        return { status: "accepted", message: "accepted" };
+      case "stale":
+        return {
+          status: "stale",
+          message:
+            "The document, revision or original text changed before the user accepted, so the replacement was not applied. Call read_active_selection again.",
+        };
+      case "composing":
+        return {
+          status: "composing",
+          message:
+            "The editor is in the middle of an IME composition, so the replacement was not applied. Let the user finish typing, then propose again.",
+        };
+      default:
+        return editorUnavailable();
+    }
+  }
+
+  return {
+    async readAuthorizedSelection(): Promise<InkpointToolOutcome> {
+      const access = flushEditor();
+      if (access.status !== "available" || !access.ports) {
+        return editorUnavailable();
+      }
+      const snapshot = deps.getSnapshot();
+      const selection = access.ports.getSelectionSnapshot();
+      if (selection.text.length === 0) {
+        return noSelection();
+      }
+      const requestedScope = buildScope(snapshot, selection);
+
+      const opened = deps.dialogs.open<"allowed" | "denied">({
+        request: {
+          kind: "selection-access",
+          request: {
+            id: `${now()}`,
+            documentTitle: documentTitle(snapshot),
+            selectionLength: selection.text.length,
+          },
+        },
+        deadlineMs: decisionTimeoutMs,
+        // 读取的授权只在「期限内被允许」时才成立；迟到决定没有意义（此刻客户端已放弃），
+        // 超时时会显式 dismissAll，因此这里不需要额外副作用。
+        onDecision: () => {},
+      });
+      if (opened.status === "busy") {
+        return {
+          status: "busy",
+          message:
+            "Another Inkpoint approval or review is already open. Ask the user to finish it first.",
+        };
+      }
+
+      const decision = await opened.outcome;
+      if (decision === "timeout") {
+        deps.dialogs.dismissAll();
+        return {
+          status: "authorization-timeout",
+          message:
+            "The user did not approve the selection read in time, so nothing was read. Ask them to approve in Inkpoint and call read_active_selection again.",
+        };
+      }
+      if (decision === "denied") {
+        return {
+          status: "authorization-declined",
+          message:
+            "The user declined to share the current selection. Do not retry on your own; ask them how they want to proceed.",
+        };
+      }
+
+      // 审批期间用户可能已经改文档或换选区：只授权「此刻仍然一致」的那一份。
+      const approvedAccess = flushEditor();
+      if (approvedAccess.status !== "available" || !approvedAccess.ports) {
+        return editorUnavailable();
+      }
+      const approvedSnapshot = deps.getSnapshot();
+      const approvedSelection = approvedAccess.ports.getSelectionSnapshot();
+      const approvedScope = buildScope(approvedSnapshot, approvedSelection);
+      if (!sameScope(requestedScope, approvedScope) || approvedSelection.text.length === 0) {
+        return staleAfterApproval();
+      }
+
+      const authorizationId = newId();
+      deps.authorizations.grant(approvedScope, { id: authorizationId, now: now() });
+      const context: InkpointSelectionContext = {
+        documentId: approvedScope.documentId,
+        documentTitle: documentTitle(approvedSnapshot),
+        isDirty: approvedSnapshot.isDirty,
+        documentGeneration: approvedSnapshot.documentGeneration,
+        contentRevision: approvedSnapshot.contentRevision,
+        selection: {
+          from: approvedScope.from,
+          to: approvedScope.to,
+          length: approvedSelection.text.length,
+          text: approvedSelection.text,
+        },
+      };
+      return { status: "authorized", authorizationId, context };
+    },
+
+    async submitReplacement(input): Promise<InkpointToolOutcome> {
+      const access = flushEditor();
+      if (access.status !== "available" || !access.ports) {
+        return editorUnavailable();
+      }
+      if (input.replacement.length > MAX_REPLACEMENT_LENGTH) {
+        return {
+          status: "replacement-too-large",
+          message: `Replacement text exceeds the ${MAX_REPLACEMENT_LENGTH} character limit.`,
+        };
+      }
+
+      // 入口复核（第一层）：授权必须与此刻的文档版本 + 选区原文一致。
+      const snapshot = deps.getSnapshot();
+      const selection = access.ports.getSelectionSnapshot();
+      const currentScope = buildScope(snapshot, selection);
+      const check = deps.authorizations.consume(input.authorizationId, currentScope, now());
+      if (!check.ok) {
+        return {
+          status: "authorization-invalid",
+          message: messageForSelectionRejection(check.reason),
+        };
+      }
+      const authorization = check.authorization;
+      if (input.replacement === authorization.originalText) {
+        return {
+          status: "no-changes",
+          message:
+            "The proposed replacement is identical to the authorized selection, so there is nothing to review.",
+        };
+      }
+
+      const answer = defer<InkpointToolOutcome>();
+      const opened = deps.dialogs.open<"accepted" | "discarded">({
+        request: {
+          kind: "replacement-review",
+          request: {
+            id: authorization.id,
+            documentTitle: documentTitle(snapshot),
+            original: authorization.originalText,
+            replacement: input.replacement,
+          },
+        },
+        deadlineMs: decisionTimeoutMs,
+        onDecision: (decision) => {
+          // 期限内与迟到的决定都走这里：迟到接受也必须真的落地（对话框还开着）。
+          if (decision === "discarded") {
+            answer.settle({
+              status: "rejected",
+              message: "The user discarded the proposal in Inkpoint. Nothing was written.",
+            });
+            return;
+          }
+          void applyAcceptedReplacement(authorization, input.replacement).then((outcome) => {
+            answer.settle(outcome);
+          });
+        },
+      });
+      if (opened.status === "busy") {
+        return {
+          status: "busy",
+          message:
+            "Another Inkpoint approval or review is already open. Ask the user to finish it first.",
+        };
+      }
+
+      const outcome = await opened.outcome;
+      if (outcome === "timeout") {
+        // 评审窗口保持打开：用户之后仍可接受或放弃，提案不会因为客户端超时而消失。
+        return {
+          status: "pending-review",
+          message:
+            "The user has not accepted the proposal yet; Inkpoint keeps the diff review open. Nothing is written until they accept.",
+        };
+      }
+      return answer.promise;
+    },
+  };
+}

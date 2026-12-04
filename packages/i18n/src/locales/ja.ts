@@ -161,6 +161,8 @@ export const ja: TranslationSchema = {
       appearanceDesc: "テーマモードとカスタム CSS",
       plugins: "プラグイン",
       pluginsDesc: "Markdown・MDX 拡張機能",
+      integrations: "ローカル接続",
+      integrationsDesc: "MCP クライアントと外部ツール",
       ai: "AI 設定",
       aiDesc: "続きの生成・校正・モデル",
       shortcuts: "ショートカット設定",
@@ -761,6 +763,37 @@ export const ja: TranslationSchema = {
     editorUnavailable: "エディターはまだ準備できていません。",
     stale: "文書または選択範囲が変わったため、適用しませんでした。もう一度実行してください。",
     applied: "{{count}} か所のタイポグラフィを調整しました。",
+  },
+  mcp: {
+    access: {
+      title: "ローカル MCP クライアントが選択範囲の読み取りを要求しています",
+      body: "「{{title}}」で選択中の {{count}} 文字が、使用中の MCP クライアントに送信されます。",
+      scope:
+        "共有されるのはこの選択範囲だけです。文書の切り替え・テキストの変更・選択範囲の変更で承認は即座に無効になり、承認自体も 10 分で失効します。",
+      allow: "読み取りを許可",
+      deny: "拒否",
+    },
+    review: {
+      title: "MCP クライアントが置換を提案しています",
+      body: "「{{title}}」: 以下の差分はまだ文書に書き込まれていません。",
+      previewTitle: "選択範囲のプレビュー（− 元 / + 提案）",
+      truncated: "先頭 {{count}} 行の差分のみ表示",
+      undoHint: "許可すると 1 回の取り消しで元に戻せます。保存は従来の保存経路のままです。",
+      accept: "置換を許可",
+      discard: "破棄",
+    },
+    settings: {
+      enable: "ローカル MCP クライアントに Inkpoint への接続を許可",
+      enableHint:
+        "有効にすると 127.0.0.1 のみで待ち受け、Bearer トークンを要求します。選択範囲の読み取りは毎回あなたの許可が必要です。",
+      connection: "接続情報",
+      codexHint: "Codex の config.toml に貼り付け",
+      copy: "設定スニペットをコピー",
+      copied: "コピーしました",
+      stopped: "ローカル接続はまだ起動していません（設定保存後に有効になります）。",
+      scopeHint:
+        "クライアントは明示的に許可した選択範囲の読み取りと置換提案のみ可能です。ファイルシステムや文書全体へのアクセスはありません。",
+    },
   },
   commandPalette: {
     placeholder: "コマンドまたはキーワードを入力...",

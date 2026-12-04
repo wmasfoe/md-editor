@@ -4,6 +4,7 @@ import { CommandPalette } from "./CommandPalette";
 import { MdxComponentMenu } from "./MdxComponentMenu";
 import { InsertTableDialog } from "./InsertTableDialog";
 import { CjkTypographyDialog } from "./CjkTypographyDialog";
+
 import { ExternalConflictDialog } from "./ExternalConflictDialog";
 import { UpdateNoticeDialog } from "./updates/UpdateNoticeDialog";
 import { isMacPlatform } from "../app/AppWindowChrome";
@@ -18,6 +19,11 @@ import { useAppSettings } from "../app/settings-context";
 
 const HistoryDrawer = lazy(() =>
   import("./history/HistoryDrawer").then((m) => ({ default: m.HistoryDrawer })),
+);
+
+// 本地 MCP 桥默认关闭：对话框只在开关打开后才按需加载，不占启动包体。
+const McpBridgeDialogs = lazy(() =>
+  import("./mcp/McpBridgeDialogs").then((m) => ({ default: m.McpBridgeDialogs })),
 );
 
 /**
@@ -48,7 +54,8 @@ function findCommandShortcut(
  * 3. MdxComponentMenu: MDX 自定义组件插入菜单；
  * 4. InsertTableDialog: 插入表格行数列数配置对话框；
  * 5. CjkTypographyDialog: 中文排版规范化的确认前 diff 预览；
- * 6. UpdateNoticeDialog: 检测到新版本后的「本次更新内容」提示（同版本只提示一次）。
+ * 6. UpdateNoticeDialog: 检测到新版本后的「本次更新内容」提示（同版本只提示一次）；
+ * 7. McpBridgeDialogs: 本地 MCP 客户端的选区读取审批与替换评审（diff 预览 + 接受/放弃）。
  */
 export function DesktopModals() {
   const { confirmation, resolveConfirmation } = useConfirmationStore();
@@ -121,6 +128,13 @@ export function DesktopModals() {
         onCancel={clearCjkTypographyPlan}
         onConfirm={applyCjkTypography}
       />
+
+      {/* 本地 MCP 桥：读取审批与替换评审（评审前绝不改文档） */}
+      {settings.mcpBridge.enabled ? (
+        <Suspense fallback={null}>
+          <McpBridgeDialogs />
+        </Suspense>
+      ) : null}
 
       {/* 新版本提示：展示本次更新内容，关闭后同版本不再自动出现 */}
       <UpdateNoticeDialog

@@ -16,7 +16,9 @@ import type {
 import type { MarkdownSyntaxPlugin } from "@md-editor/plugin-sdk/syntax";
 import type { AiSuggestionInput, AiSuggestionLabels } from "../wysiwyg/view/suggestion-model.ts";
 import type { CjkTypographyPlan } from "../typography/cjk-typography.ts";
+import type { SelectionReplacementRequest } from "./controller/selection-replacement.ts";
 import { applyCjkTypography, planCjkTypography } from "./controller/typography-ports.ts";
+import { applySelectionReplacement } from "./controller/selection-replacement.ts";
 import { CodeMirrorRendererController } from "./controller.ts";
 import { DomRendererViewAdapter, controllerByRenderer } from "./view-adapter.ts";
 import type {
@@ -29,6 +31,11 @@ import type {
   DocumentLinterOptions,
   MarkdownLintTarget,
 } from "./types.ts";
+
+export type {
+  SelectionReplacementRequest,
+  SelectionReplacementResult,
+} from "./controller/selection-replacement.ts";
 
 export type {
   CodeBlockLineNumberPortResult,
@@ -94,6 +101,8 @@ function createRendererFacade(controller: CodeMirrorRendererController): CodeMir
     planCjkTypography: () => planCjkTypography(controller.portContext()),
     applyCjkTypographyPlan: (plan: CjkTypographyPlan) =>
       applyCjkTypography(controller.portContext(), plan),
+    applySelectionReplacement: (request: SelectionReplacementRequest) =>
+      applySelectionReplacement(controller.portContext(), request),
     undo: () => controller.undo(),
     get isComposing(): boolean {
       return controller.isComposing;

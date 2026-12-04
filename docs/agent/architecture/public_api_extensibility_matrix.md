@@ -245,6 +245,7 @@
 | 2026-11-21 | `@md-editor/editor` | 51 → 55 | 9 → 9 | lint 引擎端口类型：`MarkdownLintEngine` / `MarkdownLintRequest` / `MarkdownLintIssue` / `MarkdownLintResult`。宿主必须能标注自己注入的引擎形状；`markdownlint` 本身已降为可选 peer，不再是 editor 的静态依赖。 |
 | 2026-11-28 | `@md-editor/core` | 108 → 115 | 38 → 40 | 外部磁盘变更的三向裁决：`decideExternalDiskChange` + `mergeMarkdownVersions`（值），`DiskDocumentState` / `ExternalDiskDecision` / `ExternalConflictReason` / `ThreeWayMergeResult`（类型）与 `SaveConflictReason`。必须留在主入口而不是 `/internals`：这是宿主通用的编辑语义契约（刷新 / 安全合并 / 冲突），任何实现了「打开—保存」的宿主都要用同一份判定，否则 web / uTools / 移动端会各自写一份漂移的实现。磁盘 IO、版本令牌、落盘守卫仍留在宿主层（`packages/file-system` + 各端原生适配器）。 |
 | 2026-12-04 | `@md-editor/editor` | 55 → 58 | 9 → 9 | 中文排版规范化的端口契约：`CjkTypographyPlan` / `CjkTypographyPlanResult` / `CjkTypographyApplyResult`（均为类型，`CodeMirrorEditorPorts` 上新增 `planCjkTypography` / `applyCjkTypographyPlan` 两个方法）。必须留在主入口：宿主需要「先预览、确认后再单事务落地」的完整契约（计划自带文档版本与原文，过期即拒绝），下沉到 `/internals` 等于让 desktop / web 各自复述过期校验。规则与受保护范围仍在编辑器内部；只导出宿主真正消费的三个类型，`CjkTypographyEdit` / `CjkTypographyRange` 不对外。 |
+| 2026-12-04 | `@md-editor/editor` | 58 → 60 | 9 → 9 | 本地 MCP 桥的落地契约：`SelectionReplacementRequest` / `SelectionReplacementResult`（均为类型，`CodeMirrorEditorPorts` 上新增 `applySelectionReplacement` 方法）。必须留在主入口：外部接入层（MCP 桥、AI 建议、插件）只应提供「版本 + 范围 + 原文 + 新文本」的意图，由编辑器自己校验过期、处理 IME 组合态并做单事务 + 独立历史落地；下沉到 `/internals` 会让每个接入层各自拼 `view.dispatch`，重新引入「过期写入」与「多步撤销」。版本/范围/原文校验与历史隔离仍留在 `renderer/controller/selection-replacement.ts`。 |
 
 ## 已知例外：destroyed 后的只读端口
 

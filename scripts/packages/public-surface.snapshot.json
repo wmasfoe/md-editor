@@ -474,7 +474,7 @@
     },
     "@md-editor/editor": {
       "budget": {
-        "total": 58,
+        "total": 60,
         "values": 9
       },
       "exports": [
@@ -684,6 +684,14 @@
         },
         {
           "name": "MediaViewerZoomPan",
+          "kind": "type"
+        },
+        {
+          "name": "SelectionReplacementRequest",
+          "kind": "type"
+        },
+        {
+          "name": "SelectionReplacementResult",
           "kind": "type"
         },
         {
