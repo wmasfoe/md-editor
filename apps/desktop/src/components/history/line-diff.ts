@@ -70,11 +70,36 @@ export function materializeLineDiff(
   };
 }
 
+/**
+ * 剥离公共前后缀之后仍需比较的中间行数。
+ *
+ * 调用方靠它估计 LCS 矩阵规模（`中间行数之积`），在不进主线程矩阵的前提下决定
+ * 「先算」还是「只能说明太大」。
+ */
+function middleLineCounts(
+  currentText: string,
+  snapshotText: string,
+): { readonly currentMiddle: number; readonly snapshotMiddle: number } {
+  const aLines = splitDiffLines(currentText);
+  const bLines = splitDiffLines(snapshotText);
+  const { prefixCount, suffixCount } = commonLineBounds(aLines, bLines);
+  return {
+    currentMiddle: aLines.length - prefixCount - suffixCount,
+    snapshotMiddle: bLines.length - prefixCount - suffixCount,
+  };
+}
+
+/** LCS 回退矩阵的单元格数（剥离公共前后缀之后，与 `computeLineDiff` 的实际计算量一致）。 */
+export function lineDiffMatrixCells(currentText: string, snapshotText: string): number {
+  const { currentMiddle, snapshotMiddle } = middleLineCounts(currentText, snapshotText);
+  return currentMiddle * snapshotMiddle;
+}
+
 /** Keep browser previews and Vite E2E output as precise as the historical native-independent diff. */
 export function computeLineDiff(currentText: string, snapshotText: string): DiffResult {
   const charDelta = snapshotText.length - currentText.length;
-  const aLines = currentText ? currentText.split(/\r?\n/) : [];
-  const bLines = snapshotText ? snapshotText.split(/\r?\n/) : [];
+  const aLines = splitDiffLines(currentText);
+  const bLines = splitDiffLines(snapshotText);
   if (currentText === snapshotText) {
     return {
       lines: aLines.map((text, index) => ({
@@ -90,22 +115,7 @@ export function computeLineDiff(currentText: string, snapshotText: string): Diff
     };
   }
 
-  let prefixCount = 0;
-  while (
-    prefixCount < aLines.length &&
-    prefixCount < bLines.length &&
-    aLines[prefixCount] === bLines[prefixCount]
-  ) {
-    prefixCount++;
-  }
-  let suffixCount = 0;
-  while (
-    suffixCount < aLines.length - prefixCount &&
-    suffixCount < bLines.length - prefixCount &&
-    aLines[aLines.length - 1 - suffixCount] === bLines[bLines.length - 1 - suffixCount]
-  ) {
-    suffixCount++;
-  }
+  const { prefixCount, suffixCount } = commonLineBounds(aLines, bLines);
 
   const midA = aLines.slice(prefixCount, aLines.length - suffixCount);
   const midB = bLines.slice(prefixCount, bLines.length - suffixCount);
@@ -182,4 +192,32 @@ export function computeLineDiff(currentText: string, snapshotText: string): Diff
     charDelta,
     hasChanges: additions > 0 || deletions > 0,
   };
+}
+
+function splitDiffLines(text: string): string[] {
+  return text ? text.split(/\r?\n/) : [];
+}
+
+/** 公共前缀/后缀行数；中间（`[prefix, length - suffix)`）才是 LCS 真正要比较的区间。 */
+function commonLineBounds(
+  aLines: readonly string[],
+  bLines: readonly string[],
+): { readonly prefixCount: number; readonly suffixCount: number } {
+  let prefixCount = 0;
+  while (
+    prefixCount < aLines.length &&
+    prefixCount < bLines.length &&
+    aLines[prefixCount] === bLines[prefixCount]
+  ) {
+    prefixCount++;
+  }
+  let suffixCount = 0;
+  while (
+    suffixCount < aLines.length - prefixCount &&
+    suffixCount < bLines.length - prefixCount &&
+    aLines[aLines.length - 1 - suffixCount] === bLines[bLines.length - 1 - suffixCount]
+  ) {
+    suffixCount++;
+  }
+  return { prefixCount, suffixCount };
 }

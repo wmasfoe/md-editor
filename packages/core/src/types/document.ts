@@ -10,6 +10,7 @@ import type { CommitModeInput } from "./mode.ts";
 import type {
   DocumentMutationOrigin,
   DocumentMutationResult,
+  ReconcileExternalContentInput,
   RendererMutationOrigin,
   ReplaceDocumentInput,
   SetDocumentPathInput,
@@ -106,6 +107,21 @@ export interface DocumentState {
    */
   replaceDocument(
     input: ReplaceDocumentInput,
+    origin: DocumentMutationOrigin,
+  ): DocumentMutationResult;
+
+  /**
+   * 落地「同一篇文档」的外部内容核对结果
+   *
+   * 与 {@link replaceDocument} 不同，它**不递增** `documentGeneration`：正文与磁盘基线
+   * 在同一个快照里前进，文档身份、渲染层状态（选区/视口/撤销栈）与未完成的检查点
+   * 都不作废。渲染层收到 `external-reconcile` 跃迁后只把差异落成局部事务。
+   *
+   * 返回值里的 `stale` 表示读取磁盘期间文档已变（本地输入、换文档、另一次核对）：
+   * 调用方应丢弃这一轮结果，而不是覆盖当前缓冲区。
+   */
+  reconcileExternalContent(
+    input: ReconcileExternalContentInput,
     origin: DocumentMutationOrigin,
   ): DocumentMutationResult;
 

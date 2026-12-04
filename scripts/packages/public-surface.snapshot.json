@@ -6,8 +6,8 @@
   "entries": {
     "@md-editor/core": {
       "budget": {
-        "total": 108,
-        "values": 38
+        "total": 118,
+        "values": 41
       },
       "exports": [
         {
@@ -107,6 +107,18 @@
           "kind": "value"
         },
         {
+          "name": "decideExternalDiskChange",
+          "kind": "value"
+        },
+        {
+          "name": "diffMarkdownChanges",
+          "kind": "value"
+        },
+        {
+          "name": "DiskDocumentState",
+          "kind": "type"
+        },
+        {
           "name": "DocumentListenerErrorContext",
           "kind": "type"
         },
@@ -183,6 +195,14 @@
           "kind": "value"
         },
         {
+          "name": "ExternalConflictReason",
+          "kind": "type"
+        },
+        {
+          "name": "ExternalDiskDecision",
+          "kind": "type"
+        },
+        {
           "name": "ExternalEditFinalizeReceipt",
           "kind": "type"
         },
@@ -251,7 +271,15 @@
           "kind": "type"
         },
         {
+          "name": "MarkdownTextChange",
+          "kind": "type"
+        },
+        {
           "name": "markSaved",
+          "kind": "value"
+        },
+        {
+          "name": "mergeMarkdownVersions",
           "kind": "value"
         },
         {
@@ -335,6 +363,10 @@
           "kind": "both"
         },
         {
+          "name": "ReconcileExternalContentInput",
+          "kind": "type"
+        },
+        {
           "name": "RendererExternalEditReceipt",
           "kind": "type"
         },
@@ -383,6 +415,10 @@
           "kind": "value"
         },
         {
+          "name": "SaveConflictReason",
+          "kind": "type"
+        },
+        {
           "name": "SaveDestination",
           "kind": "type"
         },
@@ -425,6 +461,10 @@
         {
           "name": "synchronizeRendererEvent",
           "kind": "value"
+        },
+        {
+          "name": "ThreeWayMergeResult",
+          "kind": "type"
         },
         {
           "name": "TOGGLE_SOURCE_SHORTCUT",

@@ -50,6 +50,7 @@ export class TransactionLedger {
         this.#externalEditTransactionCount += 1;
         break;
       case "reconcile":
+      case "external-reconcile":
         this.#reconciliationTransactionCount += 1;
         break;
       case "mode":

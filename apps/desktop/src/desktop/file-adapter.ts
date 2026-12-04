@@ -18,7 +18,7 @@ import type {
   MarkdownFolder,
   NativeSaveAdapter,
 } from "@md-editor/file-system";
-import type { PastedImageFile } from "../types";
+import type { PastedImageFile, DocumentDiskSnapshot } from "../types";
 
 /**
  * 创建用于 Tauri 桌面端的文件系统操作适配器。
@@ -162,6 +162,45 @@ export async function unwatchFolder(): Promise<void> {
     await invoke("unwatch_folder");
   } catch (error) {
     console.warn("Failed to unwatch folder:", error);
+  }
+}
+
+/**
+ * 读取目标路径的磁盘内容与内容版本令牌。
+ *
+ * 返回 `null` 表示文件确实不存在（原生层已跨过原子替换的瞬时缺失窗口）。
+ * 外部变更跟随与保存保护都只信任这条读取路径，不从监听事件里推断内容。
+ */
+export async function readDocumentDiskSnapshot(path: string): Promise<DocumentDiskSnapshot | null> {
+  assertDesktopRuntime();
+  return invoke<DocumentDiskSnapshot | null>("read_markdown_document_version", { path });
+}
+
+/**
+ * 监听当前打开文档的磁盘变更（独立文档与工作区文件同一机制）。
+ */
+export async function watchDocument(path: string): Promise<void> {
+  if (!isTauri()) {
+    return;
+  }
+  try {
+    await invoke("watch_markdown_document", { path });
+  } catch (error) {
+    console.debug("Failed to watch document:", path, error);
+  }
+}
+
+/**
+ * 停止监听当前文档。
+ */
+export async function unwatchDocument(): Promise<void> {
+  if (!isTauri()) {
+    return;
+  }
+  try {
+    await invoke("unwatch_markdown_document");
+  } catch (error) {
+    console.debug("Failed to unwatch document:", error);
   }
 }
 

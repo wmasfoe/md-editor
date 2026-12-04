@@ -25,6 +25,13 @@ export type FileSaveDestination =
       readonly kind: "current-path";
       /** 目标文件系统绝对路径 */
       readonly path: string;
+      /**
+       * 保存发起时观测到的磁盘内容版本令牌（可选）。
+       *
+       * 提供后，原生层会在原子 rename **之前**把磁盘当前内容与它比对：不一致或文件已消失
+       * 时拒绝写入并返回 `conflict`，不静默覆盖外部改动。
+       */
+      readonly expectedVersion?: string;
     }
   | {
       /** 弹出原生系统的“另存为”对话框 */
@@ -65,8 +72,26 @@ export type FileSaveOutcome =
       readonly commit: "committed" | "committed-with-warning";
       /** 实际落盘的文件绝对路径 */
       readonly filePath: string;
+      /**
+       * 已提交内容的磁盘版本令牌，供宿主同步推进「期望基线」。
+       *
+       * 无法观测内容版本的宿主（如 uTools bridge）省略该字段。
+       */
+      readonly version?: string;
       /** 非致命警告列表 */
       readonly warnings: readonly FileSaveWarning[];
+    }
+  | {
+      /**
+       * 保护性冲突：目标路径已不是期望基线（内容已变或文件消失）。
+       *
+       * 原生层在 rename 之前就完成了比对，因此**没有写入任何字节**。
+       */
+      readonly status: "conflict";
+      readonly commit: "not-committed";
+      readonly reason: FileSaveConflictReason;
+      /** 本次尝试写入的目标路径 */
+      readonly filePath: string;
     }
   | {
       /** 保存明确失败 */
@@ -113,6 +138,11 @@ export type FileSaveOutcome =
       /** 抢占此任务的更高序号 */
       readonly supersededByRuntimeSequence: number;
     };
+
+/**
+ * 目标路径磁盘状态与期望基线不一致的原因。
+ */
+export type FileSaveConflictReason = "target-changed" | "target-missing";
 
 /**
  * 原生保存运行时注册凭证（由后端 `attach_save_runtime` 授予）。
@@ -170,7 +200,15 @@ export type NativeSaveResult =
       readonly status: "committed";
       readonly runtimeSequence: number;
       readonly filePath: string;
+      /** 已提交内容的版本令牌；宿主无法观测时可缺省 */
+      readonly version?: string;
       readonly warnings: readonly FileSaveWarning[];
+    }
+  | {
+      readonly status: "conflict";
+      readonly runtimeSequence: number;
+      readonly reason: FileSaveConflictReason;
+      readonly filePath: string;
     }
   | {
       readonly status: "not-committed";
@@ -389,13 +427,30 @@ function classifyNativeSaveResult(payload: unknown, job: NativeFileSaveJob): Fil
     payload.status === "committed" &&
     typeof payload.filePath === "string" &&
     payload.filePath.length > 0 &&
+    (payload.version === undefined ||
+      (typeof payload.version === "string" && payload.version.length > 0)) &&
     isSaveWarnings(payload.warnings)
   ) {
     return {
       status: "succeeded",
       commit: payload.warnings.length === 0 ? "committed" : "committed-with-warning",
       filePath: payload.filePath,
+      ...(payload.version === undefined ? {} : { version: payload.version }),
       warnings: payload.warnings,
+    };
+  }
+
+  if (
+    payload.status === "conflict" &&
+    (payload.reason === "target-changed" || payload.reason === "target-missing") &&
+    typeof payload.filePath === "string" &&
+    payload.filePath.length > 0
+  ) {
+    return {
+      status: "conflict",
+      commit: "not-committed",
+      reason: payload.reason,
+      filePath: payload.filePath,
     };
   }
 
@@ -494,7 +549,10 @@ function validateRegistration(registration: NativeSaveRuntimeRegistration): void
  */
 function validateSaveJob(job: FileSaveJob): void {
   const destinationIsValid =
-    (job.destination.kind === "current-path" && job.destination.path.length > 0) ||
+    (job.destination.kind === "current-path" &&
+      job.destination.path.length > 0 &&
+      (job.destination.expectedVersion === undefined ||
+        job.destination.expectedVersion.length > 0)) ||
     (job.destination.kind === "prompt" &&
       (job.destination.suggestedPath === undefined || job.destination.suggestedPath.length > 0));
   if (

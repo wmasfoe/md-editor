@@ -4,6 +4,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use crate::document_sync::content_version;
 use crate::save_runtime::{SaveCommitResult, SaveWarning};
 
 use super::{
@@ -264,6 +265,7 @@ fn markdown_commit_renames_synced_bytes_before_reporting_scope_warning() {
 
     let result = commit_markdown_save_with(
         &path,
+        None,
         b"new\n",
         |file| file.sync_all(),
         |temporary, target| fs::rename(temporary, target),
@@ -291,6 +293,7 @@ fn markdown_temp_sync_failure_preserves_existing_target_bytes() {
 
     let result = commit_markdown_save_with(
         &path,
+        None,
         b"new\n",
         |_| Err(std::io::Error::other("sync failed")),
         |temporary, target| fs::rename(temporary, target),
@@ -317,6 +320,7 @@ fn markdown_rename_failure_preserves_existing_target_bytes() {
 
     let result = commit_markdown_save_with(
         &path,
+        None,
         b"new\n",
         |file| file.sync_all(),
         |_, _| Err(std::io::Error::other("rename failed")),
@@ -344,6 +348,7 @@ fn markdown_temp_write_failure_preserves_existing_target_bytes() {
 
     let result = commit_markdown_save_with(
         &path,
+        None,
         b"new\n",
         |file| file.sync_all(),
         |temporary, target| fs::rename(temporary, target),
@@ -359,6 +364,100 @@ fn markdown_temp_write_failure_preserves_existing_target_bytes() {
     ));
     assert_eq!(fs::read_to_string(&parent_file).unwrap(), "parent");
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn markdown_commit_refuses_to_overwrite_a_changed_target() {
+    let root = unique_test_directory("ordered-markdown-conflict-changed");
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("post.md");
+    fs::write(&path, "external edit\n").unwrap();
+    let baseline = content_version(b"observed baseline\n");
+
+    let result = commit_markdown_save_with(
+        &path,
+        Some(&baseline),
+        b"draft\n",
+        |file| file.sync_all(),
+        |temporary, target| fs::rename(temporary, target),
+        |_| Ok(()),
+    );
+
+    // 外部改动必须完整保留：冲突路径下不写任何字节，也不留下临时文件。
+    assert_eq!(fs::read_to_string(&path).unwrap(), "external edit\n");
+    assert!(matches!(
+        result,
+        SaveCommitResult::Conflict {
+            reason: "target-changed",
+            ..
+        }
+    ));
+    assert_no_temporary_files(&root);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn markdown_commit_refuses_to_recreate_a_deleted_target() {
+    let root = unique_test_directory("ordered-markdown-conflict-missing");
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("post.md");
+
+    let result = commit_markdown_save_with(
+        &path,
+        Some(&content_version(b"observed baseline\n")),
+        b"draft\n",
+        |file| file.sync_all(),
+        |temporary, target| fs::rename(temporary, target),
+        |_| Ok(()),
+    );
+
+    assert!(!path.exists());
+    assert!(matches!(
+        result,
+        SaveCommitResult::Conflict {
+            reason: "target-missing",
+            ..
+        }
+    ));
+    assert_no_temporary_files(&root);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn markdown_commit_writes_and_reports_the_committed_version_when_the_baseline_matches() {
+    let root = unique_test_directory("ordered-markdown-guard-match");
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("post.md");
+    fs::write(&path, "baseline\n").unwrap();
+
+    let result = commit_markdown_save_with(
+        &path,
+        Some(&content_version(b"baseline\n")),
+        b"next\n",
+        |file| file.sync_all(),
+        |temporary, target| fs::rename(temporary, target),
+        |_| Ok(()),
+    );
+
+    assert_eq!(fs::read_to_string(&path).unwrap(), "next\n");
+    assert!(matches!(
+        result,
+        SaveCommitResult::Committed { ref version, .. } if version == &content_version(b"next\n")
+    ));
+    fs::remove_dir_all(root).unwrap();
+}
+
+fn assert_no_temporary_files(root: &Path) {
+    let leftovers = fs::read_dir(root)
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains(".tmp-"))
+        .collect::<Vec<_>>();
+    assert!(
+        leftovers.is_empty(),
+        "temporary files left behind: {leftovers:?}"
+    );
 }
 
 fn unique_test_directory(label: &str) -> PathBuf {
