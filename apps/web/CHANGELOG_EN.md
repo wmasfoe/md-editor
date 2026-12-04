@@ -1,5 +1,10 @@
 # Changelog - Web Playground
 
+## 0.5.1 - 2026-12-04 (#300, #311)
+
+- Fix a crash when reopening the document find panel and reveal the replacement field when opening Replace.
+- Use Cmd+/ or Ctrl+/ while the editor is focused to switch between Source and WYSIWYG while preserving pending input.
+
 ## 0.5.0 - 2026-11-23 (#298)
 
 - Shortcuts now come from the single @md-editor/core keymap table: Cmd+B is bold again and the sidebar is Cmd+Shift+B (Cmd+B used to toggle the sidebar, which disagreed with the desktop app). The cheat sheet and the dispatcher read the same table instead of hard-coded chords.
