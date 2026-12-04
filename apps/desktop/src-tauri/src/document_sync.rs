@@ -224,6 +224,37 @@ mod tests {
     }
 
     #[test]
+    fn crlf_files_keep_raw_text_and_a_byte_exact_version() {
+        let dir = fixture_dir("crlf");
+        let path = dir.join("post.md");
+        fs::write(&path, b"# Title\r\n\r\nbody\r\n").unwrap();
+
+        let snapshot = read_disk_document(&path.to_string_lossy())
+            .unwrap()
+            .expect("the CRLF file exists");
+
+        // 文本按原始字节解码：换行归一属于前端缓冲区语义，读取层不擅自改写文件内容。
+        // 版本令牌必须同样是**原始字节**的摘要 —— 若先归一再算版本，令牌永远对不上磁盘
+        // 上的 CRLF 文件，每次保存都会被守卫判成 `conflict`（用户看到的是「保存永远失败」）。
+        assert_eq!(snapshot.markdown, "# Title\r\n\r\nbody\r\n");
+        assert_eq!(
+            snapshot.version,
+            content_version(b"# Title\r\n\r\nbody\r\n")
+        );
+        assert_ne!(snapshot.version, content_version(b"# Title\n\nbody\n"));
+        assert_eq!(
+            verify_expected_version(&path, &snapshot.version),
+            DiskGuardVerdict::Matches
+        );
+        // 换行风格变了（CRLF -> LF）就是真的内容变化：守卫必须拒绝这次覆盖。
+        assert_eq!(
+            verify_expected_version(&path, &content_version(b"# Title\n\nbody\n")),
+            DiskGuardVerdict::Changed
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn serde_contract_matches_the_typescript_reader_payload() {
         let snapshot = DiskDocumentSnapshot {
             file_path: "/notes/post.md".to_string(),

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   decideExternalDiskChange,
+  diffMarkdownChanges,
   mergeMarkdownVersions,
   type DiskDocumentState,
 } from "../src/index.ts";
@@ -172,3 +173,62 @@ describe("external disk change decision", () => {
     });
   });
 });
+
+describe("localized text changes", () => {
+  it("reports nothing when the text is already equal after line-ending normalization", () => {
+    expect(diffMarkdownChanges("a\nb\n", "a\nb\n")).toEqual([]);
+    expect(diffMarkdownChanges("a\r\nb\r\n", "a\nb\n")).toEqual([]);
+  });
+
+  it("reports one hunk per changed line, in base coordinates", () => {
+    const base = "# Post\n\nalpha\n\nbeta\n";
+    const next = "# Post (disk)\n\nalpha\n\nbeta (disk)\n";
+
+    expect(diffMarkdownChanges(base, next)).toEqual([
+      { from: 0, to: 7, insert: "# Post (disk)\n" },
+      { from: 15, to: 20, insert: "beta (disk)\n" },
+    ]);
+    // 把改动拼回 base 必须逐字符得到 next —— 字符偏移一旦错位，编辑器就会改错地方。
+    expect(applyChanges(base, diffMarkdownChanges(base, next))).toBe(next);
+  });
+
+  it("separates insertions, deletions and appends instead of replacing everything", () => {
+    const base = "one\ntwo\nthree\n";
+    const next = "zero\none\nthree\nfour\n";
+
+    const changes = diffMarkdownChanges(base, next);
+
+    expect(changes.length).toBeGreaterThan(1);
+    expect(applyChanges(base, changes)).toBe(next);
+    // 未改动的 "one\n" 不应落进任何改动块（否则撤销栈会被无谓地映射一遍）。
+    expect(changes.some((change) => change.insert.includes("one\n"))).toBe(false);
+    expect(changes.some((change) => base.slice(change.from, change.to).includes("one\n"))).toBe(
+      false,
+    );
+  });
+
+  it("keeps a document without a trailing newline exact", () => {
+    const base = "alpha\nbeta";
+    const next = "alpha\ngamma";
+
+    const changes = diffMarkdownChanges(base, next);
+
+    expect(applyChanges(base, changes)).toBe(next);
+    expect(changes).toEqual([{ from: 6, to: 10, insert: "gamma" }]);
+  });
+
+  it("falls back to one whole-document change when base is empty", () => {
+    expect(diffMarkdownChanges("", "# New\n")).toEqual([{ from: 0, to: 0, insert: "# New\n" }]);
+  });
+});
+
+/** 按改动块拼接文本：与编辑器里一次事务的语义一致（块之间互不重叠、按 from 升序）。 */
+function applyChanges(base: string, changes: ReturnType<typeof diffMarkdownChanges>): string {
+  let cursor = 0;
+  let result = "";
+  for (const change of changes) {
+    result += base.slice(cursor, change.from) + change.insert;
+    cursor = change.to;
+  }
+  return result + base.slice(cursor);
+}

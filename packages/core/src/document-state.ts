@@ -87,7 +87,7 @@ function freezeTransition(transition: DocumentTransition): DocumentTransition {
   if (transition.kind === "content" || transition.kind === "mode") {
     return Object.freeze({ ...transition, origin: freezeOrigin(transition.origin) });
   }
-  if (transition.kind === "document-replace") {
+  if (transition.kind === "document-replace" || transition.kind === "external-reconcile") {
     return Object.freeze({ ...transition, origin: freezeOrigin(transition.origin) });
   }
   if (transition.kind === "metadata") {
@@ -533,6 +533,45 @@ export function createDocumentState(
       });
       const event = commit(nextSnapshot, {
         kind: "document-replace",
+        origin,
+      });
+      return { status: "applied", snapshot: nextSnapshot, event };
+    },
+    reconcileExternalContent(reconcileInput, origin) {
+      const blocked = blockedMutation();
+      if (blocked) {
+        return blocked;
+      }
+      // 读取磁盘是异步的：调用方拿到的观测值就是这次核对的依据，不符即整轮作废。
+      if (
+        reconcileInput.expectedGeneration !== currentSnapshot.documentGeneration ||
+        reconcileInput.expectedContentRevision !== currentSnapshot.contentRevision
+      ) {
+        return staleMutation();
+      }
+      const markdownLf = normalizeLineEndings(reconcileInput.markdown);
+      const savedMarkdownLf = normalizeLineEndings(reconcileInput.savedMarkdown ?? markdownLf);
+      if (
+        markdownLf === currentSnapshot.markdown &&
+        savedMarkdownLf === currentSnapshot.savedMarkdown
+      ) {
+        return { status: "noop", snapshot: currentSnapshot };
+      }
+      const contentChanged = markdownLf !== currentSnapshot.markdown;
+      const nextSnapshot = createSnapshot({
+        ...currentSnapshot,
+        markdown: markdownLf,
+        savedMarkdown: savedMarkdownLf,
+        stateRevision: currentSnapshot.stateRevision + 1,
+        // 代际**不**前进：这是同一篇文档，检查点、授权与渲染层状态都不作废。
+        // 正文真的变了才推进内容版本，否则「只推进磁盘基线」也会让 AI/MCP 的授权
+        // 无谓失效（文本与选区一点没变）。
+        contentRevision: contentChanged
+          ? currentSnapshot.contentRevision + 1
+          : currentSnapshot.contentRevision,
+      });
+      const event = commit(nextSnapshot, {
+        kind: "external-reconcile",
         origin,
       });
       return { status: "applied", snapshot: nextSnapshot, event };

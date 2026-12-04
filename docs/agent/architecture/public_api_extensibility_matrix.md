@@ -14,7 +14,7 @@
 | 运行时操作编辑器 | `ports.*` | — | — |
 | 接入 Markdown lint | 创建期 `markdownlint={{ lint }}` + `enableMarkdownLint` | `ports.setMarkdownLintEngine(engine)`（引擎晚到时补注，不重建视图） | — |
 | 只做无头渲染（Node / QuickLook） | `@md-editor/compiler` 的 `renderStaticHtml` | — | `compileToTokens` 自行消费 |
-| 跟随磁盘上的外部改动 / 保存保护 | `@md-editor/core`：`decideExternalDiskChange` + `mergeMarkdownVersions`（裁决与行级三向合并，纯函数）+ `SaveOutcome` 的 `conflict` / `version` 字段 | —（宿主自己负责磁盘读取与监听） | 宿主自行实现合并 |
+| 跟随磁盘上的外部改动 / 保存保护 | `@md-editor/core`：`decideExternalDiskChange` + `mergeMarkdownVersions`（裁决与行级三向合并，纯函数）+ `diffMarkdownChanges`（把核对结果导成局部改动）+ `DocumentState.reconcileExternalContent`（同一篇文档落地，代际不变、撤销栈保留）+ `SaveOutcome` 的 `conflict` / `version` 字段 | —（宿主自己负责磁盘读取与监听） | 宿主自行实现合并 |
 | 工具栏、大纲、状态栏、AI 面板 | **不在 editor 包内**，宿主自建 | — | `@md-editor/app-ui`（私有）作为参考实现 |
 | 改默认快捷键 / 换一套键位方案 | `@md-editor/core`：`MARKDOWN_FORMATTING_KEYMAPS`（默认表）+ `createBuiltInKeymaps()`（整表）+ `resolveKeymaps()`（默认值×用户覆盖）+ `TOGGLE_SOURCE_SHORTCUT`（内置命令 chord 常量） | 同左（都是纯数据与纯函数） | 直接把合并结果交给 `ports.setKeymaps` |
 

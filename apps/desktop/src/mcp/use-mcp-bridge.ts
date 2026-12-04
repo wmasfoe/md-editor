@@ -99,7 +99,8 @@ export function useMcpBridgeActivation(enabled: boolean): void {
   // 文档边界：换文档即作废旧授权与打开中的对话框。
   //
   // 同一篇文档的重装载（外部变更刷新 / 安全合并、载入磁盘版本）**不是**文档边界：它的
-  // `replaceIntent` 是 `same`。那些跃迁已经会让旧授权因文档代际/内容版本变化而失效，
+  // `replaceIntent` 是 `same`（且外部核对现在根本不发 `document-replace`，只发 `external-reconcile`）。
+  // 那些跃迁已经会让旧授权因文档代际/内容版本变化而失效，
   // 也会让评审里的依据在接受时被编辑器端口复核拦住；但如果在这里清空会话，一次外部写入
   // 就会悄悄关掉正在评审的提案，客户端拿到的 `pending-review`（「评审仍然开着」）也因此变成假话。
   useEffect(

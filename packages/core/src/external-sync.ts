@@ -59,6 +59,13 @@ export type ExternalDiskDecision =
       readonly reason: ExternalConflictReason;
     };
 
+/** 一段按字符坐标给出的文本改动（把 `[from, to)` 换成 `insert`）。 */
+export interface MarkdownTextChange {
+  readonly from: number;
+  readonly to: number;
+  readonly insert: string;
+}
+
 /** 三向合并结果 */
 export type ThreeWayMergeResult =
   | { readonly status: "merged"; readonly markdown: Markdown }
@@ -180,6 +187,35 @@ export function mergeMarkdownVersions(input: {
 }
 
 /**
+ * 计算把 `base` 变成 `next` 的最小**行级**改动（字符坐标基于 `base`）。
+ *
+ * 宿主采用外部文本时必须把它落成局部改动，而不是整篇替换：整篇替换会让编辑器
+ * 已有的撤销栈映射到错位的内容上 —— 用户撤销自己刚打的字，反而把外部改动覆盖掉。
+ * 行级粒度与三向合并的粒度一致，因此合并结果相对草稿的差异永远落在磁盘改过的整行上，
+ * 绝不会横切用户自己的编辑。
+ *
+ * @returns 按 `from` 升序、互不重叠的改动；文本相同返回空数组
+ */
+export function diffMarkdownChanges(base: Markdown, next: Markdown): readonly MarkdownTextChange[] {
+  const baseLf = normalizeLineEndings(base);
+  const nextLf = normalizeLineEndings(next);
+  if (baseLf === nextLf) return [];
+  const baseLines = splitLinesKeepingBreaks(baseLf);
+  const nextLines = splitLinesKeepingBreaks(nextLf);
+  const hunks = collectLineHunks(baseLines, nextLines);
+  if (hunks === null) {
+    // 超出安全阈值：LCS 矩阵会阻塞 UI。退化成一整段改动（仍是一份正确的内容）。
+    return [{ from: 0, to: baseLf.length, insert: nextLf }];
+  }
+  const offsets = lineStartOffsets(baseLines);
+  return hunks.map((hunk) => ({
+    from: offsets[hunk.start]!,
+    to: offsets[hunk.end]!,
+    insert: hunk.lines.join(""),
+  }));
+}
+
+/**
  * 计算 `variant` 相对于 `base` 的改动块（基线坐标）。
  *
  * @returns 改动块列表；改动规模超出安全阈值时返回 `null`
@@ -298,6 +334,39 @@ function isOverlappingHunk(left: LineHunk, right: LineHunk): boolean {
 
 function splitLines(text: Markdown): string[] {
   return text.length === 0 ? [] : text.split("\n");
+}
+
+/**
+ * 按行切分但**保留换行符**。
+ *
+ * `diffMarkdownChanges` 需要把改动块拼回原文，字符偏移也不能在末尾换行处错位，
+ * 因此这里的「行」自带终止符（末行可能没有）。
+ */
+function splitLinesKeepingBreaks(text: Markdown): string[] {
+  const lines: string[] = [];
+  let start = 0;
+  while (start < text.length) {
+    const breakIndex = text.indexOf("\n", start);
+    if (breakIndex === -1) {
+      lines.push(text.slice(start));
+      break;
+    }
+    lines.push(text.slice(start, breakIndex + 1));
+    start = breakIndex + 1;
+  }
+  return lines;
+}
+
+/** 每行起始处的字符偏移（末尾多一格 = 全文长度）。 */
+function lineStartOffsets(lines: readonly string[]): readonly number[] {
+  const offsets: number[] = Array.from({ length: lines.length + 1 }, () => 0);
+  let offset = 0;
+  for (let index = 0; index < lines.length; index += 1) {
+    offsets[index] = offset;
+    offset += lines[index]!.length;
+  }
+  offsets[lines.length] = offset;
+  return offsets;
 }
 
 function joinLines(lines: readonly string[]): Markdown {

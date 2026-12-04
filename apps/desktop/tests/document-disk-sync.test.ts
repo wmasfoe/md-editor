@@ -93,9 +93,10 @@ describe("document disk baseline", () => {
 });
 
 describe("external disk change reconciliation", () => {
-  it("refreshes a clean document from disk and preserves the same-document viewport intent", async () => {
+  it("refreshes a clean document from disk without ending the document generation", async () => {
     adoptOpenedDocument({ filePath: FILE, markdown: BASELINE, version: "sha256:open" });
     const test = harness(diskSnapshot("# Post\n\nalpha (disk)\n\nbeta\n"));
+    const before = test.document.getSnapshot();
 
     const result = await reconcileExternalDiskChange(test.ports);
 
@@ -104,8 +105,10 @@ describe("external disk change reconciliation", () => {
     expect(snapshot.markdown).toBe("# Post\n\nalpha (disk)\n\nbeta\n");
     expect(snapshot.savedMarkdown).toBe("# Post\n\nalpha (disk)\n\nbeta\n");
     expect(snapshot.isDirty).toBe(false);
-    // 同一篇文档的重装载：渲染层据此保留选区与视口。
-    expect(snapshot.replaceIntent).toBe("same");
+    // 同一篇文档：代际不变，渲染层据此保留选区/视口/**撤销栈**（见 document-disk-sync-undo.test.ts）。
+    expect(snapshot.documentGeneration).toBe(before.documentGeneration);
+    // 正文变了：内容版本前进，基于内容版本的 AI/MCP 依据随之失效。
+    expect(snapshot.contentRevision).toBe(before.contentRevision + 1);
     expect(documentDiskBaseline()).toMatchObject({ version: DISK_VERSION });
   });
 
@@ -468,6 +471,61 @@ describe("rejected saves and dropped watcher events", () => {
     adoptOpenedDocument({ filePath: FILE, markdown: BASELINE, version: "sha256:open" });
     beginDocumentSave();
     expect(endDocumentSave()).toBe(false);
+  });
+
+  it("gives way when a save starts during the awaited disk read", async () => {
+    adoptOpenedDocument({ filePath: FILE, markdown: BASELINE, version: "sha256:open" });
+    const test = harness(diskSnapshot("# Post\n\nalpha (disk)\n"));
+    const ports: DocumentDiskSyncPorts = {
+      ...test.ports,
+      readDisk: async () => {
+        // 读取在途时用户按下 Cmd+S：磁盘马上会被这次提交改写，读到的旧内容不能落地。
+        beginDocumentSave();
+        return diskSnapshot("# Post\n\nalpha (disk)\n");
+      },
+    };
+
+    expect(await reconcileExternalDiskChange(ports)).toEqual({
+      kind: "skipped",
+      reason: "save-in-flight",
+    });
+    // 内容一个字符都没动，且事件被记成「待补判」。
+    expect(test.document.getSnapshot().markdown).toBe(BASELINE);
+    adoptCommittedSave({ filePath: FILE, markdown: BASELINE, version: "sha256:saved" });
+    expect(endDocumentSave()).toBe(true);
+  });
+
+  it("does not call a settlement-deferred skip an unknown disk state", async () => {
+    adoptOpenedDocument({ filePath: FILE, markdown: BASELINE, version: "sha256:open" });
+    const test = harness(diskSnapshot("# Post\n\nalpha (disk)\n"));
+    beginDocumentSave();
+    try {
+      const deferred = await reconcileExternalDiskChange(test.ports);
+      expect(deferred).toEqual({ kind: "skipped", reason: "save-in-flight" });
+      // 保存结算后就会自动补判一次（endDocumentSave），此刻开「磁盘状态未知」审阅
+      // 会把一次正常的让路说成未知状态。
+      expect(openRejectedSaveReview(test.ports, deferred, FILE)).toBe(false);
+      expect(test.reviews).toHaveLength(0);
+    } finally {
+      endDocumentSave();
+    }
+  });
+
+  it("leaves a rejected write to the reconciliation already in flight", async () => {
+    adoptOpenedDocument({ filePath: FILE, markdown: BASELINE, version: "sha256:open" });
+    const test = harness(diskSnapshot("# Post\n\nalpha (disk)\n"));
+
+    const inFlight = reconcileExternalDiskChange(test.ports);
+    expect(await reconcileExternalDiskChange(test.ports)).toEqual({
+      kind: "skipped",
+      reason: "reconciling",
+    });
+    expect(
+      openRejectedSaveReview(test.ports, { kind: "skipped", reason: "reconciling" }, FILE),
+    ).toBe(false);
+    expect(test.reviews).toHaveLength(0);
+    // 在途那一轮会给出真答案（这里是一次刷新），不需要额外审阅。
+    expect(await inFlight).toEqual({ kind: "refreshed", filePath: FILE });
   });
 
   it("keeps the re-check pending while another save is still in flight", async () => {

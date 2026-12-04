@@ -12,7 +12,7 @@ import {
   MCP_PROTOCOL_VERSION,
   MCP_SERVER_INSTRUCTIONS,
 } from "../../src/mcp/protocol";
-import { MCP_TOOL_DEFINITIONS } from "../../src/mcp/tools";
+import { MCP_TOOL_DEFINITIONS, SUBMIT_REPLACEMENT_TOOL_NAME } from "../../src/mcp/tools";
 
 function createServer(callTool = vi.fn(async () => ({ content: [] }))) {
   const server = createMcpServer({
@@ -83,6 +83,15 @@ describe("MCP initialize", () => {
       ),
     );
     expect((unknown.result as Record<string, unknown>).protocolVersion).toBe(MCP_PROTOCOL_VERSION);
+  });
+
+  it("文案如实描述显式保存：Inkpoint 没有自动保存", () => {
+    // MCP 客户端会依据这段文案决定「还要不要提醒用户保存」：说成 autosave 会让模型
+    // 以为替换落地就已经写盘，而实际上只有用户按 Cmd+S 才会落盘。
+    expect(MCP_SERVER_INSTRUCTIONS).toContain("does not autosave");
+    expect(MCP_SERVER_INSTRUCTIONS).toContain("saves the document explicitly");
+    const submit = MCP_TOOL_DEFINITIONS.find((tool) => tool.name === SUBMIT_REPLACEMENT_TOOL_NAME);
+    expect(submit?.description).toContain("does not autosave");
   });
 
   it("instructions 的前 512 字符自包含（Codex 会先只读这一段）", () => {

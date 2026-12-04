@@ -60,6 +60,13 @@ export interface OpenMcpDialogInput<TDecision> {
 export interface McpDialogBroker {
   subscribe(listener: () => void): () => void;
   getSnapshot(): McpDialogSnapshot;
+  /**
+   * 当前是否已有一个对话框在等人类决定。
+   *
+   * `open` 的 `busy` 判定与它同一事实源。调用方在**产生不可逆副作用之前**（例如消费
+   * 一次性授权）先问一声，否则被拒的 `open` 会白白烧掉那张凭证。
+   */
+  isBusy(): boolean;
   open<TDecision>(input: OpenMcpDialogInput<TDecision>): McpDialogOpenResult<TDecision>;
   /** UI 调用：把用户在对话框里的决定交给打开方。 */
   decide<TDecision>(decision: TDecision): boolean;
@@ -110,6 +117,9 @@ export function createMcpDialogBroker(): McpDialogBroker {
     },
     getSnapshot() {
       return snapshot;
+    },
+    isBusy() {
+      return pending !== null;
     },
     open<TDecision>(input: OpenMcpDialogInput<TDecision>): McpDialogOpenResult<TDecision> {
       if (pending) {

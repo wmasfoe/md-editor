@@ -514,6 +514,116 @@ describe("DocumentState S1 protocol", () => {
     expect(document.getSnapshot()).toBe(unchanged);
   });
 
+  it("C20 reconciles external content without ending the document generation", () => {
+    const document = createDocumentState({
+      markdown: "# Post\n\nA\n\nB\n",
+      savedMarkdown: "# Post\n\nA\n\nB\n",
+      filePath: "/notes/post.md",
+    });
+    document.applyEditorChange("# Post\n\ndraft\n\nB\n", rendererOrigin());
+    const before = document.getSnapshot();
+    const events: DocumentStateEvent[] = [];
+    document.subscribeTransitions((event) => events.push(event));
+
+    const result = requireApplied(
+      document.reconcileExternalContent(
+        {
+          markdown: "# Post\n\ndraft\n\nB (disk)\n",
+          savedMarkdown: "# Post\n\nA\n\nB (disk)\n",
+          expectedGeneration: before.documentGeneration,
+          expectedContentRevision: before.contentRevision,
+        },
+        commandOrigin,
+      ),
+    );
+
+    expect(result.snapshot).toMatchObject({
+      markdown: "# Post\n\ndraft\n\nB (disk)\n",
+      savedMarkdown: "# Post\n\nA\n\nB (disk)\n",
+      isDirty: true,
+      filePath: "/notes/post.md",
+      // 同一篇文档：代际不变，只有内容与状态版本前进。
+      documentGeneration: before.documentGeneration,
+      stateRevision: before.stateRevision + 1,
+      contentRevision: before.contentRevision + 1,
+    });
+    expect(events).toHaveLength(1);
+    expect(events[0]?.transition).toMatchObject({ kind: "external-reconcile" });
+  });
+
+  it("C21 advances only the disk baseline when the reconciled text is unchanged", () => {
+    const document = createDocumentState({
+      markdown: "value\n",
+      savedMarkdown: "older\n",
+      filePath: "/notes/value.md",
+    });
+    const before = document.getSnapshot();
+
+    // 草稿已经等于磁盘内容（等价编辑）：只有基线前进，脏标记随之清除。
+    const result = requireApplied(
+      document.reconcileExternalContent(
+        {
+          markdown: "value\n",
+          savedMarkdown: "value\n",
+          expectedGeneration: 1,
+          expectedContentRevision: before.contentRevision,
+        },
+        commandOrigin,
+      ),
+    );
+
+    expect(result.snapshot).toMatchObject({
+      markdown: "value\n",
+      savedMarkdown: "value\n",
+      isDirty: false,
+      stateRevision: before.stateRevision + 1,
+      // 文本没变：内容版本不动，AI/MCP 基于内容版本的授权不会无谓失效。
+      contentRevision: before.contentRevision,
+    });
+    const unchanged = document.getSnapshot();
+    expect(
+      document.reconcileExternalContent(
+        {
+          markdown: "value\r\n",
+          savedMarkdown: "value\r\n",
+          expectedGeneration: 1,
+          expectedContentRevision: before.contentRevision,
+        },
+        commandOrigin,
+      ).status,
+    ).toBe("noop");
+    expect(document.getSnapshot()).toBe(unchanged);
+  });
+
+  it("C22 rejects a stale external reconciliation instead of overwriting the buffer", () => {
+    const document = createDocumentState({ markdown: "base\n", savedMarkdown: "base\n" });
+    document.applyEditorChange("typed\n", rendererOrigin());
+
+    expect(
+      document.reconcileExternalContent(
+        // 读盘时看到的还是上一个内容版本
+        { markdown: "disk\n", expectedGeneration: 1, expectedContentRevision: 0 },
+        commandOrigin,
+      ),
+    ).toEqual({
+      status: "stale",
+      actualGeneration: 1,
+      actualStateRevision: 1,
+      actualContentRevision: 1,
+    });
+    expect(document.getSnapshot()).toMatchObject({ markdown: "typed\n", savedMarkdown: "base\n" });
+
+    const reserved = reserve(document, "external:during-reconcile");
+    expect(
+      document.reconcileExternalContent(
+        { markdown: "disk\n", expectedGeneration: 1, expectedContentRevision: 1 },
+        commandOrigin,
+      ),
+    ).toMatchObject({ status: "busy", activeOperationId: "external:during-reconcile" });
+    document.releaseExternalEdit(reserved, "cancelled");
+    expect(document.getSnapshot().markdown).toBe("typed\n");
+  });
+
   it("C13 changes only path metadata", () => {
     const document = createDocumentState({ markdown: "Dirty", savedMarkdown: "Saved" });
     const before = document.getSnapshot();

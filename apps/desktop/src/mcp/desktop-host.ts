@@ -11,7 +11,7 @@
  * 3. **不接受过期依据**：授权建立时复核一次、提交入口复核一次、接受落地时由编辑器端口
  *    再复核一次（文档代际 + 内容版本 + 范围 + 原文 + IME 组合态）。
  *
- * 保存路径完全不动：替换落地后文档变脏，仍由既有自动保存/手动保存链路处理。
+ * 保存路径完全不动：替换落地后文档变脏，仍由既有的手动保存链路处理（没有自动保存）。
  */
 
 import type { DocumentSnapshot } from "@md-editor/core";
@@ -142,6 +142,15 @@ function staleAfterApproval(): InkpointToolOutcome {
   };
 }
 
+/** 桥一次只处理一个对话框：第二个请求得到 `busy`，而不是排队堆积出没人看的弹窗。 */
+function busyReview(): InkpointToolOutcome {
+  return {
+    status: "busy",
+    message:
+      "Another Inkpoint approval or review is already open. Ask the user to finish it first.",
+  };
+}
+
 interface DecisionDeferred<T> {
   readonly promise: Promise<T>;
   settle: (value: T) => void;
@@ -243,11 +252,7 @@ export function createDesktopInkpointMcpHost(deps: DesktopInkpointMcpHostDeps): 
         onDecision: () => {},
       });
       if (opened.status === "busy") {
-        return {
-          status: "busy",
-          message:
-            "Another Inkpoint approval or review is already open. Ask the user to finish it first.",
-        };
+        return busyReview();
       }
 
       const decision = await opened.outcome;
@@ -309,6 +314,15 @@ export function createDesktopInkpointMcpHost(deps: DesktopInkpointMcpHostDeps): 
         };
       }
 
+      // 先确认评审真的能开，再校验/消费一次性授权。
+      //
+      // 授权账本是**一次性**的：先 `consume` 再发现对话框被占用，用户关掉另一个审批之后
+      // 就必须重新申请一遍读取授权 —— 而 `busy` 的文案恰好是「先完成那个再重试」。
+      // 在这里就返回也不会留下一个没人读的 deferred。
+      if (deps.dialogs.isBusy()) {
+        return busyReview();
+      }
+
       // 入口复核（第一层）：授权必须与此刻的文档版本 + 选区原文一致。
       const snapshot = deps.getSnapshot();
       const selection = access.ports.getSelectionSnapshot();
@@ -356,11 +370,10 @@ export function createDesktopInkpointMcpHost(deps: DesktopInkpointMcpHostDeps): 
         },
       });
       if (opened.status === "busy") {
-        return {
-          status: "busy",
-          message:
-            "Another Inkpoint approval or review is already open. Ask the user to finish it first.",
-        };
+        // 防御：与上面的 `isBusy()` 之间没有 await，正常不可达；即使到达也不留下未结算的 deferred。
+        const busy = busyReview();
+        answer.settle(busy);
+        return busy;
       }
 
       const outcome = await opened.outcome;

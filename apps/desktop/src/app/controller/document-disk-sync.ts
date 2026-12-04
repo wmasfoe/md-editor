@@ -128,6 +128,18 @@ export function isDocumentSaveInFlight(): boolean {
   return savesInFlight > 0;
 }
 
+/**
+ * 「稍后就有答案」的让路原因：不打开「磁盘状态未知」审阅。
+ *
+ * - `save-in-flight`：保存正在结算，磁盘即将被改写；`endDocumentSave()` 会报告被丢弃的
+ *   那一轮，由保存流水线在基线推进后补判；
+ * - `reconciling`：另一轮核对已经在读磁盘，它的结论就是这次要的答案。
+ */
+const DEFERRED_SKIP_REASONS: ReadonlySet<DocumentDiskSyncSkipReason> = new Set([
+  "save-in-flight",
+  "reconciling",
+]);
+
 /** 清空本模块的全部进程内状态（测试与「关闭文档」使用）。 */
 export function resetDocumentDiskSyncState(): void {
   baseline = null;
@@ -249,6 +261,12 @@ export async function loadDiskVersion(
   const disk = await readDiskSafely(ports, filePath);
   if (disk === undefined) return { kind: "skipped", reason: "read-failed" };
   if (disk === null) return { kind: "conflict", filePath, reason: "disk-missing" };
+  // 读取期间又开始了保存：磁盘马上会被本次提交改写，此刻读到的文本不能落地。
+  // 事件不丢：标记后由保存结算补判（与监听事件走同一条让路约定）。
+  if (ports.isSaveInFlight()) {
+    unappliedExternalChange = true;
+    return { kind: "skipped", reason: "save-in-flight" };
+  }
 
   // 读取期间切换了文档：这份磁盘内容属于上一篇，绝不能落到当前缓冲区里。
   const after = ports.document.getSnapshot();
@@ -256,13 +274,9 @@ export async function loadDiskVersion(
     return { kind: "skipped", reason: "stale-read" };
   }
 
-  const applied = applyDocumentContent(
-    ports.document,
-    after,
-    normalizeLineEndings(disk.markdown),
-    normalizeLineEndings(disk.markdown),
-  );
-  if (!applied) return { kind: "skipped", reason: "document-busy" };
+  const diskMarkdown = normalizeLineEndings(disk.markdown);
+  const applied = applyDocumentContent(ports.document, after, diskMarkdown, diskMarkdown);
+  if (applied !== "applied") return { kind: "skipped", reason: skipReasonFor(applied) };
   adoptCommittedSave({ filePath, markdown: disk.markdown, version: disk.version });
   return { kind: "refreshed", filePath };
 }
@@ -275,10 +289,12 @@ export function dismissConflictReview(): void {
 /**
  * 原生守卫拒绝写入后的兜底审阅。
  *
- * 三向裁决只有在**读到磁盘状态**时才可能打开审阅：读取失败、保存抢先、文档忙碌都只返回
+ * 三向裁决只有在**读到磁盘状态**时才可能打开审阅：读取失败、文档忙碌都只返回
  * `skipped`，而磁盘与基线一致时返回 `unchanged`。若就此收尾，用户按下的 Cmd+S 会变成零反馈
  * 的空操作（既不写盘、也不提示），「每次被拒绝的写入都收在一个可操作的界面里」的承诺就落空了。
  * 这里补一次「磁盘状态未知」的审阅：载入磁盘版本不可用，但保留草稿与另存为仍然可用。
+ *
+ * 例外是「答案已在路上」的两类让路（见 `DEFERRED_SKIP_REASONS`）：它们不该被说成未知状态。
  *
  * @param event 被拒绝的那次裁决结果
  * @param filePath 被拒绝的保存目标（不是当前快照路径：裁决期间可能已切换文档）
@@ -290,6 +306,10 @@ export function openRejectedSaveReview(
   filePath: string,
 ): boolean {
   if (event.kind !== "skipped" && event.kind !== "unchanged") {
+    return false;
+  }
+  if (event.kind === "skipped" && DEFERRED_SKIP_REASONS.has(event.reason)) {
+    // 这两种让路都有确定答案在路上，不是「磁盘状态未知」。
     return false;
   }
   const snapshot = ports.document.getSnapshot();
@@ -330,8 +350,14 @@ async function reconcileOnce(ports: DocumentDiskSyncPorts): Promise<DocumentDisk
     return { kind: "skipped", reason: "read-failed" };
   }
 
-  // 读取是异步的：期间可能已经切文档、输入、或有一次保存推进了基线。
+  // 读取是异步的：期间可能已经切文档、输入、开始了一次保存、或有一次保存推进了基线。
   // 这些都是「本次读取已过期」的信号，必须整轮放弃，绝不用过期快照覆盖新内容。
+  if (ports.isSaveInFlight()) {
+    // 保存开始于读取期间：磁盘马上会被本次提交改写，此刻读到的内容没有参考价值。
+    // 不是「磁盘状态未知」（结算后就知道了），所以记下来交给结算补判，不弹审阅。
+    unappliedExternalChange = true;
+    return { kind: "skipped", reason: "save-in-flight" };
+  }
   const after = ports.document.getSnapshot();
   if (
     after.filePath !== filePath ||
@@ -367,54 +393,65 @@ async function reconcileOnce(ports: DocumentDiskSyncPorts): Promise<DocumentDisk
   if (decision.kind === "refresh") {
     // 缓冲区干净时「基线」也要在文档状态机里前进（savedMarkdown = 磁盘文本），
     // 否则刷新后仍会被算成 dirty。
-    if (!applyDocumentContent(ports.document, after, diskMarkdown, diskMarkdown)) {
-      // 文档状态机此刻不接（组合输入/预留操作）：内容没落地，事件要留着重判。
+    const applied = applyDocumentContent(ports.document, after, diskMarkdown, diskMarkdown);
+    if (applied !== "applied") {
+      // 文档状态机此刻不接（组合输入/预留操作）或文档已被改：内容没落地，
+      // 事件要留着重判。
       unappliedExternalChange = true;
-      return { kind: "skipped", reason: "document-busy" };
+      return { kind: "skipped", reason: skipReasonFor(applied) };
     }
     adoptCommittedSave({ filePath, markdown: diskMarkdown, version: decision.disk.version });
     return { kind: "refreshed", filePath };
   }
 
   const mergedMarkdown = normalizeLineEndings(decision.markdown);
-  if (!applyDocumentContent(ports.document, after, mergedMarkdown, diskMarkdown)) {
+  const applied = applyDocumentContent(ports.document, after, mergedMarkdown, diskMarkdown);
+  if (applied !== "applied") {
     unappliedExternalChange = true;
-    return { kind: "skipped", reason: "document-busy" };
+    return { kind: "skipped", reason: skipReasonFor(applied) };
   }
   // 基线推进到磁盘文本：剩下的 `merged !== disk` 部分仍是未保存草稿。
   adoptCommittedSave({ filePath, markdown: diskMarkdown, version: decision.disk.version });
   return { kind: "merged", filePath };
 }
 
+/** 内容落地失败（文档状态机不接 / 文档已变）对应的让路原因。 */
+function skipReasonFor(outcome: "document-busy" | "stale"): DocumentDiskSyncSkipReason {
+  return outcome === "stale" ? "stale-read" : "document-busy";
+}
+
 /**
- * 用 `replaceDocument` 落地外部内容。
+ * 把外部内容落成「同一篇文档」的核对结果。
  *
- * 复用宿主的「同一篇文档重装载」声明（`replaceIntent: "same"`），因此渲染层会保留
- * 选区/视口；`savedMarkdown` 单独给出，才能在合并后继续把未保存草稿标记为 dirty。
+ * 关键契约在 core 一侧（`reconcileExternalContent`）：**不递增 documentGeneration**，
+ * 正文与磁盘基线在同一个快照里前进。于是渲染层能把差异落成一次局部事务，选区、视口
+ * 与已有撤销栈全部保留 —— 整篇重装载（旧做法）会重建 CodeMirror 的 EditorState，
+ * 用户按 Cmd+Z 再也回不到自己刚打的字。
+ *
+ * `savedMarkdown` 单独给出，才能在合并后继续把未保存草稿标记为 dirty；它与 `markdown`
+ * 同属一次提交，因此「内容已核对」与「磁盘基线已对齐」不会出现中间态。
+ *
+ * @returns `"applied"` 已落地；`"stale"` 文档在读取磁盘后已变；`"document-busy"` 状态机此刻不接
  */
 function applyDocumentContent(
   document: DocumentState,
   current: DocumentSnapshot,
   markdown: string,
   savedMarkdown: string,
-): boolean {
-  if (
-    normalizeLineEndings(current.markdown) === markdown &&
-    normalizeLineEndings(current.savedMarkdown) === savedMarkdown
-  ) {
-    return true;
-  }
-  const result = document.replaceDocument(
+): "applied" | "stale" | "document-busy" {
+  const result = document.reconcileExternalContent(
     {
       markdown,
       savedMarkdown,
-      filePath: current.filePath,
-      mode: current.mode,
-      replaceIntent: "same",
+      expectedGeneration: current.documentGeneration,
+      expectedContentRevision: current.contentRevision,
     },
     { kind: "command", commandId: "file.externalChange" },
   );
-  return result.status === "applied" || result.status === "noop";
+  if (result.status === "applied" || result.status === "noop") {
+    return "applied";
+  }
+  return result.status === "stale" ? "stale" : "document-busy";
 }
 
 function openReviewOnce(ports: DocumentDiskSyncPorts, review: ExternalConflictReview): void {

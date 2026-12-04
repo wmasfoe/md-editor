@@ -339,6 +339,42 @@ describe("submit_selection_replacement", () => {
     expect(harness.dialogs.getSnapshot().request).toBeNull();
   });
 
+  it("评审占线时返回 busy，但那次一次性授权仍然可用", async () => {
+    const harness = createHarness();
+    const firstId = await authorize(harness);
+    const secondId = await authorize(harness);
+    expect(harness.authorizations.size()).toBe(2);
+
+    const reviewing = harness.host.submitReplacement({
+      authorizationId: firstId,
+      replacement: "first rewrite",
+    });
+    await flush();
+    // 提交入口会消费 firstId，评审窗口现在开着。
+    expect(harness.authorizations.size()).toBe(1);
+
+    const busy = await harness.host.submitReplacement({
+      authorizationId: secondId,
+      replacement: "second rewrite",
+    });
+    expect(busy.status).toBe("busy");
+    // 一次 `busy` 不能烧掉用户的授权：关掉另一个评审之后，同一个 id 还能用。
+    expect(harness.authorizations.size()).toBe(1);
+    expect(harness.dialogs.getSnapshot().request?.kind).toBe("replacement-review");
+
+    harness.dialogs.decide("discarded");
+    expect((await reviewing).status).toBe("rejected");
+
+    const retried = harness.host.submitReplacement({
+      authorizationId: secondId,
+      replacement: "second rewrite",
+    });
+    await flush();
+    expect(harness.authorizations.size()).toBe(0);
+    harness.dialogs.decide("discarded");
+    expect((await retried).status).toBe("rejected");
+  });
+
   it("授权一次性：同一 authorizationId 不能提交两次", async () => {
     const harness = createHarness();
     const authorizationId = await authorize(harness);

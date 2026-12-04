@@ -127,6 +127,13 @@ class StateBackedViewAdapter implements RendererViewAdapter {
     });
   }
 
+  typeAsUser(from: number, to: number, insert: string): void {
+    this.dispatch({
+      changes: { from, to, insert },
+      userEvent: "input.type",
+    });
+  }
+
   setSelection(anchor: number, head = anchor): void {
     this.dispatch({
       selection: EditorSelection.single(anchor, head),
@@ -165,6 +172,8 @@ export interface RendererTestHarness {
   readonly renderer: CodeMirrorRenderer;
   probe(): RendererTestingProbeInternal;
   replaceAsUser(markdown: Markdown): void;
+  /** 在指定范围敲入文本：一次真实的输入事务（进历史，`userEvent: input.type`）。 */
+  typeAsUser(from: number, to: number, insert: string): void;
   setSelection(anchor: number, head?: number): void;
   setSelections(ranges: readonly { readonly anchor: number; readonly head: number }[]): void;
   setScrollTop(value: number): void;
@@ -204,6 +213,8 @@ export function createRendererTestHarness(
     renderer,
     probe: () => inspectRendererForTesting(renderer),
     replaceAsUser: (markdown: Markdown) => requireView().replaceAsUser(markdown),
+    typeAsUser: (from: number, to: number, insert: string) =>
+      requireView().typeAsUser(from, to, insert),
     setSelection: (anchor: number, head?: number) => requireView().setSelection(anchor, head),
     setSelections: (ranges: readonly { readonly anchor: number; readonly head: number }[]) =>
       requireView().setSelections(ranges),

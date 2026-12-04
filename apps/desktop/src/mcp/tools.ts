@@ -115,7 +115,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = Object.freeze(
     title: "Propose a replacement for the authorized Inkpoint selection",
     description: [
       "Submit proposed replacement text for the selection that a previous read_active_selection call was authorized for. Pass the authorizationId that call returned.",
-      "This is review-only: Inkpoint opens a diff review and nothing is written until the user explicitly accepts it there. On acceptance the replacement becomes a single undoable edit and saving follows Inkpoint's normal path.",
+      "This is review-only: Inkpoint opens a diff review and nothing is written until the user explicitly accepts it there. On acceptance the replacement becomes a single undoable edit and stays a dirty draft until the user saves the document explicitly; Inkpoint does not autosave.",
       "Returns status=rejected when the user declines, status=pending-review when the review is still open at the deadline (do not resubmit the same proposal), status=stale when the document, revision or original text changed, and status=authorization-invalid when the authorization expired or no longer matches.",
     ].join(" "),
     inputSchema: {

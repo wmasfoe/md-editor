@@ -24,6 +24,16 @@ export type DocumentTransition =
       readonly origin: DocumentMutationOrigin;
     }
   | {
+      /**
+       * 同一篇文档的外部内容核对落地：代际不变，正文与磁盘基线一起前进。
+       *
+       * 与 `content` 的区别是**渲染层尚未应用**：它必须把 `markdown` 相对当前视图的
+       * 局部改动落成一个不进入本地历史的事务（保住选区、视口与已有撤销栈）。
+       */
+      readonly kind: "external-reconcile";
+      readonly origin: DocumentMutationOrigin;
+    }
+  | {
       readonly kind: "mode";
       readonly origin: DocumentMutationOrigin;
       readonly operationId: string;

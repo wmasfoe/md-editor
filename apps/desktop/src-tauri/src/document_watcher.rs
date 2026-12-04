@@ -32,8 +32,19 @@ const DOCUMENT_DEBOUNCE: Duration = Duration::from_millis(200);
 
 #[derive(Default)]
 pub(crate) struct DocumentWatcherState {
-    debouncer: Mutex<Option<Debouncer<RecommendedWatcher>>>,
-    watched_file: Mutex<Option<PathBuf>>,
+    /// 监听器与它监视的文件**必须同生同死**，所以放在同一把锁里（一个属主）。
+    ///
+    /// 拆成两把锁时，`watch` 与 `unwatch` 只能各自选一个获取顺序，两者相反就是经典的
+    /// ABBA 死锁（前端切文档时 watch 新文档与 unwatch 旧文档可能并发）。合并不只是
+    /// 「统一顺序」，而是让「换成另一份监听」变成一个原子状态替换。
+    current: Mutex<Option<ActiveWatch>>,
+}
+
+/// 当前生效的监听：去抖器 + 它监视的目标文件。
+struct ActiveWatch {
+    path: PathBuf,
+    /// 只为了在替换/停止监听时被 Drop（Drop 即停止内核监听）；自身从不被读取。
+    _debouncer: Debouncer<RecommendedWatcher>,
 }
 
 /// 事件是否属于被监听的文档文件。
@@ -63,19 +74,15 @@ pub(crate) fn watch_markdown_document(
         return Err(format!("Cannot resolve the parent directory of {path}"));
     };
 
-    let mut watched_lock = state
-        .watched_file
+    let mut current = state
+        .current
         .lock()
         .map_err(|_| "DocumentWatcher lock poisoned".to_string())?;
-    if watched_lock.as_ref() == Some(&watched) {
+    if current.as_ref().map(|active| &active.path) == Some(&watched) {
         return Ok(());
     }
-
-    let mut debouncer_lock = state
-        .debouncer
-        .lock()
-        .map_err(|_| "DocumentWatcher lock poisoned".to_string())?;
-    *debouncer_lock = None;
+    // 先释放上一份监听（换成另一个文档），再建新的。
+    *current = None;
 
     let app_handle = app.clone();
     let event_file_name: OsString = watched
@@ -106,8 +113,10 @@ pub(crate) fn watch_markdown_document(
             )
         })?;
 
-    *debouncer_lock = Some(debouncer);
-    *watched_lock = Some(watched);
+    *current = Some(ActiveWatch {
+        path: watched,
+        _debouncer: debouncer,
+    });
     Ok(())
 }
 
@@ -116,16 +125,11 @@ pub(crate) fn watch_markdown_document(
 pub(crate) fn unwatch_markdown_document(
     state: tauri::State<'_, DocumentWatcherState>,
 ) -> Result<(), String> {
-    let mut debouncer_lock = state
-        .debouncer
+    let mut current = state
+        .current
         .lock()
         .map_err(|_| "DocumentWatcher lock poisoned".to_string())?;
-    *debouncer_lock = None;
-    let mut watched_lock = state
-        .watched_file
-        .lock()
-        .map_err(|_| "DocumentWatcher lock poisoned".to_string())?;
-    *watched_lock = None;
+    *current = None;
     Ok(())
 }
 

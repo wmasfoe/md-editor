@@ -30,7 +30,7 @@ export const MCP_SERVER_INSTRUCTIONS = [
   "Inkpoint is a local Markdown editor. This server bridges exactly one MCP client to the Inkpoint window the user has open.",
   "Only two operations exist: read_active_selection returns the user's current non-empty selection together with a stable document/version context, and submit_selection_replacement proposes a replacement for that same selection.",
   "Reading requires the user to approve the request inside Inkpoint; approval is scoped to the current window, document and selection, and expires.",
-  "Submitting is review-only: nothing changes until the user accepts the proposal in Inkpoint's diff review, which applies the replacement as a single undoable edit. Saving still follows Inkpoint's normal dirty/autosave path.",
+  "Submitting is review-only: nothing changes until the user accepts the proposal in Inkpoint's diff review, which applies the replacement as a single undoable edit. Inkpoint does not autosave: the edit stays a dirty draft until the user saves the document explicitly (Cmd+S / Save).",
   "There is no filesystem, folder, or whole-document access. Call read_active_selection again after any document switch or edit; stale authorization ids are rejected instead of being applied.",
 ].join(" ");
 
