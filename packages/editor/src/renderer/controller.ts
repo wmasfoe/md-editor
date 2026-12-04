@@ -357,9 +357,7 @@ export class CodeMirrorRendererController {
   }
 
   setAiSuggestionLabels(labels: AiSuggestionLabels): void {
-    if (this.#destroyed) {
-      return;
-    }
+    if (this.#destroyed) return;
     this.#aiSuggestionLabels = labels;
     this.#view.dispatch({
       effects: this.#aiSuggestionLabelsCompartment.reconfigure(aiSuggestionLabelsFacet.of(labels)),
@@ -456,9 +454,8 @@ export class CodeMirrorRendererController {
     return measureEditorText(this.#view.state.doc);
   }
   getSelectionSnapshot() {
-    return this.#destroyed
-      ? { from: 0, to: 0, text: "", head: 0, anchor: 0 }
-      : readSelectionSnapshot(this.#view);
+    if (this.#destroyed) return { from: 0, to: 0, text: "", head: 0, anchor: 0 };
+    return readSelectionSnapshot(this.#view);
   }
   undo(): boolean {
     return !this.#destroyed && !this.isComposing && undoViewEdit(this.#view);
@@ -517,9 +514,7 @@ export class CodeMirrorRendererController {
   }
 
   destroy(): void {
-    if (this.#destroyed) {
-      return;
-    }
+    if (this.#destroyed) return;
     const notifyQueuedCancellation = this.#queuedExternalEdit !== null;
     this.#queuedExternalEdit = null;
     this.#compositionActive = false;
@@ -592,6 +587,11 @@ export class CodeMirrorRendererController {
 
   #clampedSelection(documentLength: number): EditorSelection {
     return clampSelection(this.#view.state.selection, documentLength);
+  }
+
+  /** 端口协作者（如选区替换）装配用的窄上下文：视图 + 文档版本 + 生命周期 + 组合输入态。 */
+  portContext(): DocumentProtocolContext {
+    return this.#documentProtocolContext();
   }
 
   /** Helpers receive only protocol inputs; all mutable storage stays in this controller. */

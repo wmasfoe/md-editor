@@ -39,6 +39,10 @@ import type {
 import type { DocumentLinterOptions } from "../lint/types.ts";
 import type { MarkdownLintEngine } from "../lint/engine.ts";
 import type { DocumentMetrics } from "../markdown/document-metrics.ts";
+import type {
+  SelectionReplacementRequest,
+  SelectionReplacementResult,
+} from "./controller/selection-replacement.ts";
 export type { DocumentLinterOptions };
 
 export interface CodeMirrorRendererOptions {
@@ -232,6 +236,13 @@ export interface CodeMirrorRenderer {
     readonly head: number;
     readonly anchor: number;
   };
+  /**
+   * 落地宿主已获用户授权的**选区替换**（AI 建议、外部桥接等）。
+   *
+   * 版本/范围/原文任一不符即 `stale` 且不改文档；组合输入中返回 `composing`；
+   * 成功时是单事务 + 独立历史，用户一次撤销即可整体回退。
+   */
+  applySelectionReplacement(request: SelectionReplacementRequest): SelectionReplacementResult;
   undo(): boolean;
   focus(): void;
   setSelection(from: number, to: number): void;

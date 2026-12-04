@@ -242,6 +242,7 @@
 | 2026-11-21 | `@md-editor/shared` | 11 → 12 | 7 → 7 | `Disposable`。跨包通用最小协议；放在 shared 后 `core` 不必为一个 3 行类型依赖契约包（契约包带 CodeMirror peer）。 |
 | 2026-11-21 | `@md-editor/editor` | 132 → **51** | 77 → **9** | P4 收口完成：主入口只保留 9 个值导出与全部类型；71 个内部件移入 `/internals`。**预算已下调到实际值**，任何重新膨胀都会直接失败。 |
 | 2026-11-21 | `@md-editor/editor` | 51 → 55 | 9 → 9 | lint 引擎端口类型：`MarkdownLintEngine` / `MarkdownLintRequest` / `MarkdownLintIssue` / `MarkdownLintResult`。宿主必须能标注自己注入的引擎形状；`markdownlint` 本身已降为可选 peer，不再是 editor 的静态依赖。 |
+| 2026-12-04 | `@md-editor/editor` | 55 → 57 | 9 → 9 | 本地 MCP 桥的落地契约：`SelectionReplacementRequest` / `SelectionReplacementResult`（均为类型，`CodeMirrorEditorPorts` 上新增 `applySelectionReplacement` 方法）。必须留在主入口：外部接入层（MCP 桥、AI 建议、插件）只应提供「版本 + 范围 + 原文 + 新文本」的意图，由编辑器自己校验过期、处理 IME 组合态并做单事务 + 独立历史落地；下沉到 `/internals` 会让每个接入层各自拼 `view.dispatch`，重新引入「过期写入」与「多步撤销」。版本/范围/原文校验与历史隔离仍留在 `renderer/controller/selection-replacement.ts`。 |
 
 ## 已知例外：destroyed 后的只读端口
 
