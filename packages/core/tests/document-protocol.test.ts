@@ -66,6 +66,7 @@ function committed(filePath: string, withWarning = false): SaveOutcome {
     status: "succeeded",
     commit: withWarning ? "committed-with-warning" : "committed",
     filePath,
+    version: `sha256:${filePath}`,
     warnings: withWarning
       ? [{ code: "asset-directory-registration-failed", message: "asset warning" }]
       : [],

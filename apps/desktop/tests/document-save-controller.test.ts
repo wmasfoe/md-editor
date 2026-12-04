@@ -147,6 +147,91 @@ describe("desktop document save orchestration", () => {
     expect((await executeDocumentSave(document, port)).outcome.status).toBe("indeterminate");
   });
 
+  it("guards current-path saves with the expected disk version and reports the committed one", async () => {
+    const document = createDocumentState({
+      markdown: "next\n",
+      savedMarkdown: "baseline\n",
+      filePath: "/doc.md",
+    });
+    const jobs: FileSaveJob[] = [];
+    const committedRecords: unknown[] = [];
+    const port = createDesktopSavePort(
+      {
+        enqueueSaveJob(job: FileSaveJob) {
+          jobs.push(job);
+          return Promise.resolve(committed("/doc.md"));
+        },
+      },
+      {
+        expectedVersionFor: (filePath) => (filePath === "/doc.md" ? "sha256:baseline" : undefined),
+        onCommitted: (record) => committedRecords.push(record),
+      },
+    );
+
+    const execution = await executeDocumentSave(document, port);
+
+    expect(jobs[0]?.destination).toEqual({
+      kind: "current-path",
+      path: "/doc.md",
+      expectedVersion: "sha256:baseline",
+    });
+    expect(committedRecords).toEqual([
+      {
+        checkpointId: execution.checkpoint.id,
+        filePath: "/doc.md",
+        version: "sha256:/doc.md",
+        markdown: "next\n",
+      },
+    ]);
+  });
+
+  it("leaves save-as destinations unguarded because the dialog confirms the target", async () => {
+    const document = createDocumentState({ markdown: "next\n", filePath: "/doc.md" });
+    const jobs: FileSaveJob[] = [];
+    const port = createDesktopSavePort(
+      {
+        enqueueSaveJob(job: FileSaveJob) {
+          jobs.push(job);
+          return Promise.resolve(committed("/chosen/post.md"));
+        },
+      },
+      { expectedVersionFor: () => "sha256:baseline" },
+    );
+
+    await executeDocumentSave(document, port, true);
+
+    expect(jobs[0]?.destination).toEqual({ kind: "prompt", suggestedPath: "/doc.md" });
+  });
+
+  it("settles a native conflict without touching the baseline or the dirty flag", async () => {
+    const document = createDocumentState({
+      markdown: "draft\n",
+      savedMarkdown: "baseline\n",
+      filePath: "/doc.md",
+    });
+    const execution = await executeDocumentSave(
+      document,
+      async () => ({
+        status: "conflict",
+        commit: "not-committed",
+        reason: "target-changed",
+        filePath: "/doc.md",
+      }),
+      false,
+    );
+
+    expect(execution.outcome.status).toBe("conflict");
+    // 冲突不进入「待确认落盘」的保护区：没有写入，也就没有不确定的后果。
+    expect(execution.settlement).toEqual({ status: "settled-no-state-change" });
+    expect(document.getSnapshot()).toMatchObject({
+      markdown: "draft\n",
+      savedMarkdown: "baseline\n",
+      isDirty: true,
+      persistenceStatus: { kind: "verified" },
+    });
+    expect(getSaveFeedback(execution.outcome, execution.settlement)).toBeNull();
+  });
+
   it("classifies success, warning, failure, and cancellation feedback", () => {
     const applied = { status: "applied", authoritativeCheckpointId: "save:1" } as const;
     expect(getSaveFeedback(committed("/doc.md"), applied)).toBeNull();
@@ -156,6 +241,7 @@ describe("desktop document save orchestration", () => {
           status: "succeeded",
           commit: "committed-with-warning",
           filePath: "/doc.md",
+          version: "sha256:warned",
           warnings: [
             {
               code: "asset-directory-registration-failed",
@@ -196,6 +282,7 @@ function committed(filePath: string): SaveOutcome {
     status: "succeeded",
     commit: "committed",
     filePath,
+    version: `sha256:${filePath}`,
     warnings: [],
   };
 }

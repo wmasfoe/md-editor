@@ -17,6 +17,7 @@ import {
   isDiscardProtectionRequired,
   resolveReplaceIntent,
   switchEditorModeSafely,
+  type DocumentSaveExecution,
   type EditorMode,
 } from "@md-editor/core";
 import type {
@@ -36,7 +37,18 @@ import { findFirstMarkdownPath } from "../files/file-tree-mutations";
 import { runtime } from "../runtime/editor-runtime";
 import { recentFilesStore } from "./recent-files-store";
 import { shouldRefreshFolderAfterSave } from "./save-folder-refresh";
-import { createDesktopSavePort, getSaveFeedback } from "./document-save";
+import { createDesktopSavePort, getSaveFeedback, type CommittedSaveRecord } from "./document-save";
+import {
+  adoptCommittedSave,
+  adoptOpenedDocument,
+  beginDocumentSave,
+  clearDocumentDiskBaseline,
+  endDocumentSave,
+  expectedVersionFor,
+  reconcileExternalDiskChange,
+  type DocumentDiskSyncResult,
+} from "./document-disk-sync";
+import { desktopDiskSyncPorts } from "./desktop-disk-sync-ports";
 import { checkPendingDraft, recordDocumentHistory, sessionStore } from "./session-controller";
 import { checkDocumentLinksAndLint } from "./export-controller";
 import { useDocumentUiStore } from "../stores/document-ui-store";
@@ -190,7 +202,7 @@ export function useDocumentActionsController({
       }
 
       const currentFilePath = runtime.document.getSnapshot().filePath;
-      runtime.document.replaceDocument(
+      const replaced = runtime.document.replaceDocument(
         {
           markdown: document.markdown,
           savedMarkdown: document.markdown,
@@ -202,6 +214,15 @@ export function useDocumentActionsController({
         },
         { kind: "command", commandId: "file.open" },
       );
+      // 打开即观测：原生读到的文本与内容版本一起成为「期望基线」。
+      // 只在替换真正落地时登记，否则基线会指向一份根本没被装载的内容。
+      if (replaced.status === "applied" || replaced.status === "noop") {
+        adoptOpenedDocument({
+          filePath: document.filePath,
+          markdown: document.markdown,
+          ...(document.version === undefined ? {} : { version: document.version }),
+        });
+      }
       showToast(null);
       setOpenedAsset(null);
       setHasActiveDocument(true);
@@ -223,6 +244,7 @@ export function useDocumentActionsController({
       { markdown: "", savedMarkdown: "", filePath: null },
       { kind: "command", commandId: "file.new" },
     );
+    clearDocumentDiskBaseline();
     showToast(null);
     setOpenedAsset(null);
     setHasActiveDocument(true);
@@ -231,6 +253,70 @@ export function useDocumentActionsController({
       useDocumentUiStore.getState().setPendingDraft(draft);
     });
   }, [setHasActiveDocument, setOpenedAsset, showToast]);
+
+  /**
+   * 已落盘提交的版本令牌（按检查点 ID 索引）。
+   *
+   * 结算可能把权威版本判给**另一份**更早的检查点（`promoted`），那时调用方手里只有本次
+   * 检查点的结果。把每次真实落盘的版本记录下来，才能在提升后仍把基线推进到正确的版本。
+   */
+  const committedSavesRef = useRef(new Map<string, CommittedSaveRecord>());
+
+  /**
+   * 保存结算后推进磁盘基线。
+   *
+   * - `applied`：本次提交即权威版本，直接用它的令牌；
+   * - `promoted`：权威版本来自另一份检查点，用记录里那份的令牌；
+   * - `deferred`：等更高序号的保存结算，这里不动；
+   * - 其余（失败/取消/被抢占/陈旧代际）：本次没有成为权威版本，丢弃记录。
+   */
+  const adoptSettlementBaseline = useCallback((execution: DocumentSaveExecution) => {
+    const { checkpoint, outcome, settlement } = execution;
+    const commits = committedSavesRef.current;
+
+    if (outcome.status === "succeeded" && settlement.status === "applied") {
+      const record = commits.get(checkpoint.id);
+      commits.delete(checkpoint.id);
+      if (record) {
+        adoptCommittedSave(record);
+        return;
+      }
+      clearDocumentDiskBaseline();
+      return;
+    }
+
+    if (settlement.status === "promoted") {
+      const record = commits.get(settlement.authoritativeCheckpointId);
+      commits.delete(settlement.authoritativeCheckpointId);
+      commits.delete(checkpoint.id);
+      if (record) {
+        adoptCommittedSave(record);
+        return;
+      }
+      clearDocumentDiskBaseline();
+      return;
+    }
+
+    if (settlement.status !== "deferred") {
+      commits.delete(checkpoint.id);
+    }
+  }, []);
+
+  /**
+   * 把外部变更裁决的结果告知用户（冲突由差异审阅窗口承接，不再重复提示）。
+   */
+  const notifyDiskSyncResult = useCallback(
+    (result: DocumentDiskSyncResult) => {
+      if (result.kind === "merged") {
+        showToast(t("toasts.externalChangeMerged"));
+        return;
+      }
+      if (result.kind === "refreshed") {
+        showToast(t("toasts.externalChangeRefreshed"));
+      }
+    },
+    [showToast],
+  );
 
   /**
    * 执行当前文档的保存或另存为流水线。
@@ -248,15 +334,37 @@ export function useDocumentActionsController({
       await runFileAction(
         forceDialog ? "正在另存为" : "正在保存",
         async () => {
-          const execution = await executeDocumentSave(
-            runtime.document,
-            createDesktopSavePort(fileService),
-            forceDialog,
-          );
+          beginDocumentSave();
+          let execution: DocumentSaveExecution;
+          try {
+            execution = await executeDocumentSave(
+              runtime.document,
+              createDesktopSavePort(fileService, {
+                expectedVersionFor,
+                onCommitted: (record) => {
+                  committedSavesRef.current.set(record.checkpointId, record);
+                },
+              }),
+              forceDialog,
+            );
+          } finally {
+            endDocumentSave();
+          }
           const { checkpoint, outcome, previousPath, settlement } = execution;
+          adoptSettlementBaseline(execution);
           const feedback = getSaveFeedback(outcome, settlement);
           if (feedback) {
             showToast(feedback);
+          }
+
+          if (outcome.status === "conflict") {
+            // 落盘前发现磁盘已被外部改动：不用旧草稿覆盖它，改为走同一套三向裁决。
+            const renderer = getRendererPorts();
+            if (renderer.status === "available") {
+              renderer.ports.flushPendingEdits?.();
+            }
+            const sync = await reconcileExternalDiskChange(desktopDiskSyncPorts);
+            notifyDiskSyncResult(sync);
           }
 
           const latest = runtime.document.getSnapshot();
@@ -293,8 +401,10 @@ export function useDocumentActionsController({
       return savedCurrentDocument;
     },
     [
+      adoptSettlementBaseline,
       fileService,
       getRendererPorts,
+      notifyDiskSyncResult,
       refreshFolderForDocumentPath,
       rememberRecentPath,
       runFileAction,
@@ -367,6 +477,7 @@ export function useDocumentActionsController({
       },
       { kind: "command", commandId: "file.new" },
     );
+    clearDocumentDiskBaseline();
     showToast(null);
     setOpenedAsset(null);
     setHasActiveDocument(true);

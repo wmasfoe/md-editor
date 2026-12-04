@@ -36,6 +36,7 @@ describe("DocumentState", () => {
         status: "succeeded",
         commit: "committed",
         filePath: "/tmp/two.md",
+        version: "sha256:two",
         warnings: [],
       }),
     ).toMatchObject({ status: "applied" });
@@ -64,6 +65,7 @@ describe("DocumentState", () => {
     document.settleSave(checkpoint, {
       status: "succeeded",
       commit: "committed",
+      version: "sha256:one",
       filePath: "/tmp/post.md",
       warnings: [],
     });

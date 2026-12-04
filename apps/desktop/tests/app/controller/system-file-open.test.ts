@@ -295,5 +295,11 @@ describe("system file open integration", () => {
 });
 
 function committed(filePath: string): SaveOutcome {
-  return { status: "succeeded", commit: "committed", filePath, warnings: [] };
+  return {
+    status: "succeeded",
+    commit: "committed",
+    filePath,
+    version: `sha256:${filePath}`,
+    warnings: [],
+  };
 }

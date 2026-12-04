@@ -3,12 +3,14 @@ import { ConfirmActionDialog } from "@md-editor/app-ui";
 import { CommandPalette } from "./CommandPalette";
 import { MdxComponentMenu } from "./MdxComponentMenu";
 import { InsertTableDialog } from "./InsertTableDialog";
+import { ExternalConflictDialog } from "./ExternalConflictDialog";
 import { UpdateNoticeDialog } from "./updates/UpdateNoticeDialog";
 import { isMacPlatform } from "../app/AppWindowChrome";
 import { useDesktopEditorActions } from "../app/context/DesktopEditorActionsContext";
 import { runtime } from "../app/runtime/editor-runtime";
 import { useConfirmationStore } from "../app/stores/confirmation-store";
 import { useDocumentUiStore } from "../app/stores/document-ui-store";
+import { useExternalConflictStore } from "../app/stores/external-conflict-store";
 import { useToastStore } from "../app/stores/toast-store";
 import { useAppSettings } from "../app/settings-context";
 
@@ -56,7 +58,9 @@ export function DesktopModals() {
     closeHistoryDrawer,
   } = useDocumentUiStore();
   const { showToast } = useToastStore();
-  const { dispatchCommand, insertMdxComponent, insertTable } = useDesktopEditorActions();
+  const { dispatchCommand, insertMdxComponent, insertTable, resolveExternalConflict } =
+    useDesktopEditorActions();
+  const externalConflictReview = useExternalConflictStore((state) => state.review);
   const { settings, updateNotice, resolveUpdateNotice } = useAppSettings();
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
 
@@ -110,6 +114,12 @@ export function DesktopModals() {
           void resolveUpdateNotice(choice, updateNotice.version);
         }}
       />
+      {/* 外部变更差异审阅：只有真冲突才出现，三个动作都不静默覆盖磁盘文件 */}
+      <ExternalConflictDialog
+        review={externalConflictReview}
+        onChoose={(choice) => void resolveExternalConflict(choice)}
+      />
+
       {/* 历史版本快照抽屉 */}
       {isHistoryDrawerOpen && (
         <Suspense fallback={null}>

@@ -6,8 +6,8 @@
   "entries": {
     "@md-editor/core": {
       "budget": {
-        "total": 108,
-        "values": 38
+        "total": 115,
+        "values": 40
       },
       "exports": [
         {
@@ -107,6 +107,14 @@
           "kind": "value"
         },
         {
+          "name": "decideExternalDiskChange",
+          "kind": "value"
+        },
+        {
+          "name": "DiskDocumentState",
+          "kind": "type"
+        },
+        {
           "name": "DocumentListenerErrorContext",
           "kind": "type"
         },
@@ -183,6 +191,14 @@
           "kind": "value"
         },
         {
+          "name": "ExternalConflictReason",
+          "kind": "type"
+        },
+        {
+          "name": "ExternalDiskDecision",
+          "kind": "type"
+        },
+        {
           "name": "ExternalEditFinalizeReceipt",
           "kind": "type"
         },
@@ -252,6 +268,10 @@
         },
         {
           "name": "markSaved",
+          "kind": "value"
+        },
+        {
+          "name": "mergeMarkdownVersions",
           "kind": "value"
         },
         {
@@ -383,6 +403,10 @@
           "kind": "value"
         },
         {
+          "name": "SaveConflictReason",
+          "kind": "type"
+        },
+        {
           "name": "SaveDestination",
           "kind": "type"
         },
@@ -425,6 +449,10 @@
         {
           "name": "synchronizeRendererEvent",
           "kind": "value"
+        },
+        {
+          "name": "ThreeWayMergeResult",
+          "kind": "type"
         },
         {
           "name": "TOGGLE_SOURCE_SHORTCUT",

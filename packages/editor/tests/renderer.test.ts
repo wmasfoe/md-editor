@@ -581,6 +581,7 @@ describe("CodeMirror renderer lifecycle and protocol", () => {
         status: "succeeded",
         commit: "committed",
         filePath: "/alpha.md",
+        version: "sha256:alpha",
         warnings: [],
       }).status,
     ).toBe("applied");

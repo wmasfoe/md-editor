@@ -51,6 +51,7 @@ describe("desktop save runtime boundary", () => {
       status: "committed",
       runtimeSequence: 4,
       filePath: "/chosen/post.md",
+      version: "sha256:committed",
       warnings: [],
     });
     const adapter = createDesktopNativeSaveAdapter();

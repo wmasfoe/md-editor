@@ -275,6 +275,7 @@ function committed(
     status: "committed",
     runtimeSequence: job.orderingToken.runtimeSequence,
     filePath,
+    version: `sha256:${filePath}`,
     warnings,
   } as const;
 }
