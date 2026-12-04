@@ -737,7 +737,7 @@ export const zhHant: TranslationSchema = {
   cjkTypography: {
     title: "中文排版規範化",
     summary: "將在選取範圍內調整 {{spacing}} 處中英文間距、{{punctuation}} 處標點符號。",
-    previewTitle: "選取範囲預覽（− 原文 / + 調整後）",
+    previewTitle: "選取範圍預覽（− 原文 / + 調整後）",
     previewChangedLines: "共 {{count}} 行變更",
     previewUnavailable: "無法產生選取範圍預覽（變更與選取範圍原文不一致），請重新執行指令。",
     pageLabel: "第 {{page}} / {{pages}} 頁",
