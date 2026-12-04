@@ -25,6 +25,8 @@ export type InkpointToolStatus =
   | "authorization-declined"
   /** 用户在审批预算内没有回应；授权未建立，文档未被读取。 */
   | "authorization-timeout"
+  /** Inkpoint 在用户决定前撤销了审批/评审（换文档、关桥、窗口销毁）：需要重新发起。 */
+  | "voided"
   /** 当前选区为空（本功能只作用于明确的非空选区）。 */
   | "no-selection"
   /** 编辑器尚未就绪 / 窗口已销毁。 */
@@ -39,7 +41,7 @@ export type InkpointToolStatus =
   | "rejected"
   /** 用户已在 Inkpoint 接受，替换已作为一个可撤销编辑落地。 */
   | "accepted"
-  /** 评审仍在进行中：文档未改动，用户稍后仍可在 Inkpoint 内接受或放弃。 */
+  /** 评审仍在进行中（仅指真正的客户端超时）：文档未改动，用户稍后仍可在 Inkpoint 内接受或放弃。 */
   | "pending-review"
   /** 接受前复核发现文档/版本/原文已变化：不落地，需重新读取。 */
   | "stale"
@@ -52,7 +54,10 @@ export type InkpointToolStatus =
 
 /** 读取成功时返回给客户端的稳定文档/版本上下文。 */
 export interface InkpointSelectionContext {
-  /** 稳定文档身份：已保存文档为文件路径的不可逆摘要，未命名文档为代际标识。 */
+  /**
+   * 稳定文档身份：本次会话内随机分配、与路径无可推导关系；同一篇文档在会话内不变。
+   * 只用于判断「还是同一篇吗」，不是安全边界。
+   */
   readonly documentId: string;
   /** 展示用文档名（不含目录，避免暴露文件系统布局）。 */
   readonly documentTitle: string;
@@ -100,7 +105,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = Object.freeze(
     description: [
       "Return the user's current non-empty selection in the Inkpoint window that is open right now, together with a stable document identity and document/version context.",
       "The user must approve the read inside Inkpoint; approval is scoped to the current window, document and selection, and expires.",
-      "Returns status=no-selection when nothing is selected, status=authorization-declined when the user refuses, and status=authorization-timeout when nobody answers in time. Call it again after any document switch or edit instead of reusing an old authorizationId.",
+      "Returns status=no-selection when nothing is selected, status=authorization-declined when the user refuses, status=authorization-timeout when nobody answers in time, and status=voided when Inkpoint closed the approval itself (document switched, bridge turned off, window closed). Call it again after any document switch or edit instead of reusing an old authorizationId.",
     ].join(" "),
     inputSchema: {
       type: "object",
@@ -116,7 +121,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = Object.freeze(
     description: [
       "Submit proposed replacement text for the selection that a previous read_active_selection call was authorized for. Pass the authorizationId that call returned.",
       "This is review-only: Inkpoint opens a diff review and nothing is written until the user explicitly accepts it there. On acceptance the replacement becomes a single undoable edit and stays a dirty draft until the user saves the document explicitly; Inkpoint does not autosave.",
-      "Returns status=rejected when the user declines, status=pending-review when the review is still open at the deadline (do not resubmit the same proposal), status=stale when the document, revision or original text changed, and status=authorization-invalid when the authorization expired or no longer matches.",
+      "Returns status=rejected when the user declines, status=pending-review when the review is still open at the deadline (do not resubmit the same proposal), status=voided when Inkpoint closed the review before the user decided (document switched, bridge turned off, window closed), status=stale when the document, revision or original text changed, and status=authorization-invalid when the authorization expired or no longer matches.",
     ].join(" "),
     inputSchema: {
       type: "object",

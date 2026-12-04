@@ -17,7 +17,7 @@ import {
 } from "../../src/mcp/tools";
 
 const context: InkpointSelectionContext = {
-  documentId: "file:0badc0de",
+  documentId: "doc:4b1f3d2e-0a5c-4f7b-9d61-8f2c6a0b7e91",
   documentTitle: "draft.md",
   isDirty: true,
   documentGeneration: 2,
@@ -71,6 +71,7 @@ describe("toMcpToolResult", () => {
       { status: "stale", message: "changed" },
       { status: "authorization-invalid", message: "expired" },
       { status: "composing", message: "ime" },
+      { status: "voided", message: "closed" },
     ] as const) {
       const result = toMcpToolResult(outcome);
       expect(result.isError).toBe(true);

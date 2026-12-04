@@ -25,7 +25,10 @@
 4. **保存路径不变**：替换落地后文档变脏，仍由既有的手动保存链路处理（Inkpoint 没有自动保存，
    用户按 Cmd+S 才落盘）；桥不碰磁盘。
 5. **没有文件系统与整篇文档通道**：工具清单只有上面两个；工具结果里只有文档**文件名**和
-   路径的 8 位摘要（`documentId`），从不出现目录或全文。
+   会话内随机分配的 `documentId`，从不出现目录、路径或全文。
+6. **评审必须可读、可操作**：评审窗口打开时异步计算 diff（原生 Patience 跑在 UI 线程外，
+   浏览器兜底有硬上限），按差异块分页，**所有改动页都能翻到**；预览算不出 / 无法忠实还原
+   提议 / 超出有界预览能力时，「接受」保持禁用，「放弃」永远可用。
 
 ## 2. 分层与职责
 
@@ -42,6 +45,7 @@ Codex (MCP client)
    ▼
 [TS 工具层]    apps/desktop/src/mcp/tools.ts + desktop-host.ts
    │  授权账本（authorization.ts）· 人类审批/评审（dialog-broker.ts）
+   │  文档身份（document-identity.ts）· 评审预览（proposal-preview.ts）
    ▼
 [编辑器端口]   packages/editor `applySelectionReplacement`
       单事务 + isolateHistory（一次撤销）+ 受保护区授权 + IME 门控
@@ -52,6 +56,10 @@ Codex (MCP client)
 - **TS 不碰网络**：回环监听、鉴权与端口生命周期都在 Rust；TS 侧只有事件与命令。
 - **编辑器不改文案**：落地只接受「意图 + 依据」，不接收「替换后的整篇文本」，避免调用方
   自行计算偏移。
+- **预览算在渲染之外**：评审 diff 由 `proposal-preview.ts` 计算（有原生能力时走 Rust 的
+  `diff_history_lines`），组件只负责分页展示与「能不能接受」的门槛，渲染期不做 diff。
+- **提示属于接入层**：宿主只报告「因为什么没落地」（`InkpointUserNotice`），文案与提示通道
+  在 `session.ts`（toast + i18n），不把 React 依赖带进工具语义。
 
 ## 3. 协议契约（与客户端对齐）
 
@@ -66,15 +74,23 @@ Codex (MCP client)
   协议级错误（未知方法/未知工具/缺参/未初始化）走 JSON-RPC `error`。
 
 工具结局词汇（`tools.ts` 的 `InkpointToolStatus`）：`authorized` / `authorization-declined` /
-`authorization-timeout` / `no-selection` / `editor-unavailable` / `authorization-invalid` /
+`authorization-timeout` / `voided` / `no-selection` / `editor-unavailable` / `authorization-invalid` /
 `no-changes` / `replacement-too-large` / `rejected` / `accepted` / `pending-review` / `stale` /
 `composing` / `busy` / `internal-error`。
+
+`authorization-timeout` / `pending-review` 只描述**真正的客户端等待超时**（用户当时没回应）；
+`voided` 描述**对话框已被 Inkpoint 撤销**（换文档、关掉开关、窗口销毁）——此时用户不再可能
+做决定，客户端收到的必须是一句「重新发起」而不是「稍后用户就会接受」。
 
 ## 4. 时序与竞争
 
 | 场景 | 行为 |
 | --- | --- |
-| 审批预算（45s）内无人响应 | 读取返回 `authorization-timeout` 并关闭对话框；提交返回 `pending-review`，**评审窗口保持打开** |
+| 审批预算（45s）内无人响应 | 读取返回 `authorization-timeout` 并关闭对话框；提交返回 `pending-review`，**评审窗口保持打开**（只有这种真正的客户端超时才是 `pending-review`） |
+| 对话框开着时换文档 / 关掉开关 / 窗口销毁 | Inkpoint 撤销对话框并返回 `voided`（读取：什么也没读；提交：什么也没写），客户端应重新发起 |
+| 评审打开时计算 diff | 原生 Patience diff 跑在 UI 线程外；浏览器兜底按 DP 规模设上限；预览按差异块分页，200 行之后的改动也能翻到 |
+| diff 算不出 / 区间不忠实 / 超出有界预览能力 | 「接受」保持禁用（不给盲接受），「放弃」仍可用 |
+| 接受没落地（`stale` / `composing` / 编辑器不可用） | 工具结果照常返回，同时 Inkpoint 内弹提示说明为何没改；成功落地不额外提示（文档本身已变） |
 | 审批期间用户改了文档/选区 | 读取返回 `stale`，不建立授权 |
 | 读取后用户打字（`contentRevision` 变化） | 提交返回 `authorization-invalid`（要求重新读取） |
 | 读取后用户换文档 | 授权随 `document-replace`（`replaceIntent: "different"`）清空；提交返回 `authorization-invalid` |
@@ -94,7 +110,7 @@ Codex (MCP client)
 
 1. Inkpoint → 设置 → **本地连接**：打开「允许本地 MCP 客户端连接 Inkpoint」并保存。
    面板会显示本次运行的回环端点与可直接粘贴的配置片段（令牌存放在
-   `~/Library/Application Support/md-editor/mcp-bridge/token`，权限 0600，跨启动复用）。
+   `~/Library/Application Support/md-editor/mcp-bridge/token`，**创建时即为 0600**，跨启动复用）。
 2. 把下面这段加入 `~/.codex/config.toml`（或项目级 `.codex/config.toml`）：
 
    ```toml
@@ -111,17 +127,29 @@ Codex (MCP client)
 `codex mcp add inkpoint --url <endpoint>` 等价，但会写入用户的全局配置；文档只作为参考，
 默认引导用户手动粘贴，避免替用户改配置。
 
+令牌文件的生命周期（与隐私相关，别随口改）：
+
+- 首次创建用 `O_CREAT|O_EXCL` + `0o600` 一次完成，**没有先按 umask（常见 0644）创建再收紧**的窗口；
+- 已有可用令牌一律复用（关掉开关也不轮换），但启动前会先确认/收紧到 0600；收紧失败则
+  直接报错，桥不会带着放宽的权限启动；
+- 内容不可用的旧文件先删除再重建，不原地覆盖（否则会继承它原本的权限）；
+- Windows 的机密性由用户目录 ACL 决定，代码路径与行为不变。
+
 ## 6. 验证记录
 
 已完成（可在本机复现）：
 
-- `cargo test --locked --lib mcp_bridge`：12 项传输层单测，含**真实回环 TCP** 的
-  401 / 200 / 411 三态（客户端显式 `Connection: close` + 读写超时 + 读到 EOF，不会挂住套件）。
+- `cargo test --locked --lib mcp_bridge`：15 项传输层单测，含**真实回环 TCP** 的
+  401 / 200 / 411 三态（客户端显式 `Connection: close` + 读写超时 + 读到 EOF，不会挂住套件）、
+  以及三项**真实临时文件**上的令牌文件测试（创建即 0600、复用已有令牌并收紧 0644、
+  替换不可用旧文件时不继承它的权限）。
 - `cargo test --locked --lib settings::`：`mcpBridge` 开关在 Rust 往返后不丢、旧配置回落为关闭。
-- `apps/desktop/tests/mcp/**`（56 项）：协议握手/能力/错误、授权账本（只读 `validate` 不消费、
+- `apps/desktop/tests/mcp/**`（74 项）：协议握手/能力/错误、授权账本（只读 `validate` 不消费、
   过期/换文档/换选区/一次性）、宿主契约（未授权不读、评审前不写、接受时把完整依据交给端口、
-  迟到接受仍落地、busy、IME、stale、空提议不烧掉一次性授权）、工具清单与结果映射、
-  以及 `node:http` + `fetch` 的真实 HTTP 线缆契约。
+  迟到接受仍落地、`voided` 与 `pending-review` 区分开、落地失败有应用内提示、busy、IME、stale、
+  空提议不烧掉一次性授权）、文档身份（会话内稳定 / 换文档即换 / 不可从路径推导）、
+  评审预览（原生 diff 优先、不忠实区间拒收、浏览器兜底有界、超出预算拒收、200 行之后的改动可翻到）、
+  工具清单与结果映射，以及 `node:http` + `fetch` 的真实 HTTP 线缆契约。
 - `packages/editor/tests/renderer/selection-replacement.test.ts`（6 项）：真实渲染器端口上的
   版本/原文/范围拒绝、组合输入拒绝、以及**一次撤销只回退替换本身**（相邻用户输入不受影响）。
 - **原生应用启动 + 真实 HTTP**（隔离环境：dev 构建跑在临时 HOME 下，预置
@@ -164,8 +192,10 @@ Codex (MCP client)
 ## 7. 已知边界与后续
 
 - 单客户端、单主窗口：不做多会话、不做服务端推送、不做 OAuth。
-- `documentId` 是路径的 8 位 FNV 摘要，仅用于「还是同一篇吗」的相关性判断，不是安全边界；
-  路径本身永不出现在工具结果里。
-- 令牌长期复用的代价：能读到令牌的本机进程可以连上端点。缓解是「每次读取仍需人工允许 +
-  授权范围绑定 + 10 分钟过期」；后续若要收紧，可在设置里加「重新生成令牌」而不是引入 OAuth。
+- `documentId` 是会话内随机分配的稳定身份（`doc:<uuid>`），仅用于「还是同一篇吗」的相关性判断：
+  它与路径之间没有可推导关系，因此客户端无法用已知路径离线枚举验证；路径本身永不出现在
+  工具结果里，展示只用文件名。它不是授权依据（授权另绑代际/版本/范围/原文）。
+- 令牌长期复用的代价：能读到令牌的本机进程可以连上端点，且关掉开关也不会轮换令牌。缓解是
+  「每次读取仍需人工允许 + 授权范围绑定 + 10 分钟过期」；后续若要收紧，可在设置里加
+  「重新生成令牌」而不是引入 OAuth。
 - 明确不在本批次范围：块级 Source Peek、内置 AI 改写命令、批量/多文档操作。

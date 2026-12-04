@@ -6,14 +6,18 @@
  * - 这个窗口本身就是「评审前不落地」的可见证据，关闭/放弃都不改文档；
  * - 「接受」不在对话框里直接改文本，而是交回宿主，由编辑器端口复核文档版本、
  *   范围与选中原文后单事务落地（一次撤销即可回退）。
+ *
+ * 预览是异步算的（`proposal-preview.ts`：原生 diff 跑在 UI 线程外），并且**只在预览
+ * 真的能忠实呈现提议时才允许接受**：加载中、算不出、或超出有界预览能力时，「接受」按钮
+ * 保持禁用，用户仍然可以随时放弃。差异按差异块分页，200 行之后的改动不会被藏起来。
  */
 
-import { useMemo } from "react";
+import { useEffect, useState } from "react";
 import { Dialog, DialogBackdrop, DialogPanel, DialogTitle } from "@headlessui/react";
 import { useTranslation } from "@md-editor/i18n";
 import { dialogButtonClassName, primaryDialogButtonClassName } from "@md-editor/app-ui";
 import type { SelectionReplacementReviewRequest } from "../../mcp/dialog-broker";
-import { computeLineDiff } from "../history/line-diff";
+import { computeProposalPreview, type ProposalPreview } from "../../mcp/proposal-preview";
 
 export interface McpProposalReviewDialogProps {
   /** 待评审提议；null 表示关闭。 */
@@ -21,9 +25,6 @@ export interface McpProposalReviewDialogProps {
   readonly onAccept: () => void;
   readonly onDiscard: () => void;
 }
-
-/** 预览最多渲染的 diff 行数：选区可能很大，逐行渲染没有额外信息量。 */
-const MAX_PREVIEW_LINES = 200;
 
 function diffLineClassName(kind: "added" | "removed" | "unchanged"): string {
   switch (kind) {
@@ -42,12 +43,32 @@ export function McpProposalReviewDialog({
   onDiscard,
 }: McpProposalReviewDialogProps) {
   const { t } = useTranslation();
-  const diff = useMemo(
-    () => (request ? computeLineDiff(request.original, request.replacement) : null),
-    [request],
-  );
-  const shownLines = diff ? diff.lines.slice(0, MAX_PREVIEW_LINES) : [];
-  const hiddenCount = diff ? diff.lines.length - shownLines.length : 0;
+  // null = 预览还没算好。
+  const [preview, setPreview] = useState<ProposalPreview | null>(null);
+  const [pageIndex, setPageIndex] = useState(0);
+
+  useEffect(() => {
+    setPageIndex(0);
+    setPreview(null);
+    if (!request) return;
+    let active = true;
+    // 迟到的结果必须丢掉：换了一个提议之后，旧预览不能再决定新提议「能不能接受」。
+    void computeProposalPreview({ original: request.original, replacement: request.replacement })
+      .catch((): ProposalPreview => ({ status: "failed" }))
+      .then((result) => {
+        if (active) setPreview(result);
+      });
+    return () => {
+      active = false;
+    };
+  }, [request]);
+
+  const ready = preview?.status === "ready" ? preview : null;
+  // 页数在预览重新计算时可能变少：夹住页码，不让「接受」因为一个越界 index 被误禁用。
+  const pageTotal = ready?.pages.length ?? 0;
+  const activeIndex = pageTotal === 0 ? 0 : Math.min(pageIndex, pageTotal - 1);
+  const page = pageTotal === 0 ? null : (ready?.pages[activeIndex] ?? null);
+  const canAccept = page !== null;
 
   return (
     <Dialog open={request !== null} onClose={onDiscard} className="fixed inset-0 z-[80]">
@@ -66,24 +87,66 @@ export function McpProposalReviewDialog({
           <div className="mb-3 text-[12px] font-medium text-[var(--theme-muted)]">
             {t("mcp.review.previewTitle")}
           </div>
-          <div className="mb-4 max-h-[46vh] overflow-auto rounded-lg border border-[var(--theme-border)] bg-[var(--theme-input-bg,var(--theme-surface))] py-1 font-mono text-[12px] leading-[1.5]">
-            {shownLines.map((line, index) => (
-              <div
-                key={`${index}-${line.type}`}
-                className={diffLineClassName(line.type)}
-                data-diff-kind={line.type}
-              >
-                <span className="mr-2 inline-block w-3 select-none opacity-60">
-                  {line.type === "added" ? "+" : line.type === "removed" ? "−" : " "}
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[12px] text-[var(--theme-muted)]">
+            {page ? (
+              <>
+                <span>
+                  {t("mcp.review.changeSummary", {
+                    additions: ready?.additions ?? 0,
+                    deletions: ready?.deletions ?? 0,
+                  })}
                 </span>
-                {line.text ?? " "}
-              </div>
-            ))}
-            {hiddenCount > 0 ? (
-              <div className="px-2 py-1 text-[12px] text-[var(--theme-muted)]">
-                {t("mcp.review.truncated", { count: hiddenCount })}
-              </div>
+                <span className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    className={dialogButtonClassName}
+                    onClick={() => setPageIndex(Math.max(0, activeIndex - 1))}
+                    disabled={activeIndex === 0}
+                  >
+                    {t("mcp.review.previous")}
+                  </button>
+                  <span data-testid="mcp-proposal-page">
+                    {t("mcp.review.pageRange", {
+                      from: page.startLine,
+                      to: page.endLine,
+                      total: ready?.totalLines ?? 0,
+                    })}
+                  </span>
+                  <button
+                    type="button"
+                    className={dialogButtonClassName}
+                    onClick={() => setPageIndex(Math.min(pageTotal - 1, activeIndex + 1))}
+                    disabled={activeIndex >= pageTotal - 1}
+                  >
+                    {t("mcp.review.next")}
+                  </button>
+                </span>
+              </>
             ) : null}
+          </div>
+          <div className="mb-4 max-h-[46vh] overflow-auto rounded-lg border border-[var(--theme-border)] bg-[var(--theme-input-bg,var(--theme-surface))] py-1 font-mono text-[12px] leading-[1.5]">
+            {page ? (
+              page.lines.map((line, index) => (
+                <div
+                  key={`${index}-${line.type}`}
+                  className={diffLineClassName(line.type)}
+                  data-diff-kind={line.type}
+                >
+                  <span className="mr-2 inline-block w-3 select-none opacity-60">
+                    {line.type === "added" ? "+" : line.type === "removed" ? "−" : " "}
+                  </span>
+                  {line.text ?? " "}
+                </div>
+              ))
+            ) : (
+              <div className="px-2 py-1 text-[12px] text-[var(--theme-muted)]">
+                {preview?.status === "too-large"
+                  ? t("mcp.review.previewTooLarge")
+                  : preview?.status === "failed"
+                    ? t("mcp.review.previewFailed")
+                    : t("mcp.review.previewLoading")}
+              </div>
+            )}
           </div>
           <p className="mb-4 text-[12px] leading-[1.5] text-[var(--theme-muted)]">
             {t("mcp.review.undoHint")}
@@ -96,6 +159,7 @@ export function McpProposalReviewDialog({
               type="button"
               className={primaryDialogButtonClassName}
               onClick={onAccept}
+              disabled={!canAccept}
               data-testid="mcp-proposal-accept"
             >
               {t("mcp.review.accept")}

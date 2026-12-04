@@ -9,7 +9,9 @@
  * 2. **评审前不改文档**：提交只打开 diff 评审，唯一写入口是用户点「接受」后的
  *    `applySelectionReplacement`（单事务 + 独立历史 = 一步撤销）；
  * 3. **不接受过期依据**：授权建立时复核一次、提交入口复核一次、接受落地时由编辑器端口
- *    再复核一次（文档代际 + 内容版本 + 范围 + 原文 + IME 组合态）。
+ *    再复核一次（文档代际 + 内容版本 + 范围 + 原文 + IME 组合态）；
+ * 4. **决定可见**：用户点了「接受」却没落地（stale / composing / 编辑器不可用）时，必须用
+ *    应用内提示告知原因——客户端可能早已超时走了，而对话框已经从用户眼前关上。
  *
  * 保存路径完全不动：替换落地后文档变脏，仍由既有的手动保存链路处理（没有自动保存）。
  */
@@ -21,6 +23,7 @@ import type {
   SelectionAuthorizations,
   SelectionAuthorizationScope,
 } from "./authorization";
+import { createDocumentIdentities, type DocumentIdentities } from "./document-identity";
 import type { McpDialogBroker } from "./dialog-broker";
 import {
   MAX_REPLACEMENT_LENGTH,
@@ -38,6 +41,13 @@ export const MCP_EDITOR_WINDOW_LABEL = "main";
  */
 export const HUMAN_DECISION_TIMEOUT_MS = 45_000;
 
+/** 用户在 Inkpoint 里做出的决定没能落地时必须让他知道（不论客户端是否还在等）。 */
+export type InkpointUserNotice = {
+  readonly kind: "replacement-not-applied";
+  /** 与工具结局同名，界面据此给出具体原因。 */
+  readonly reason: "stale" | "composing" | "editor-unavailable";
+};
+
 export interface InkpointEditorAccess {
   readonly status: "available" | "unavailable";
   readonly ports: CodeMirrorEditorPorts | null;
@@ -48,6 +58,10 @@ export interface DesktopInkpointMcpHostDeps {
   readonly getEditorPorts: () => InkpointEditorAccess;
   readonly dialogs: McpDialogBroker;
   readonly authorizations: SelectionAuthorizations;
+  /** 稳定文档身份：默认按本次会话随机分配（见 `document-identity.ts`）。 */
+  readonly documentIdentities?: DocumentIdentities;
+  /** 应用内提示入口（宿主不依赖 React/i18n，具体文案由接入层提供）。 */
+  readonly notifyUser?: (notice: InkpointUserNotice) => void;
   readonly now?: () => number;
   readonly newId?: () => string;
   readonly decisionTimeoutMs?: number;
@@ -69,23 +83,10 @@ function messageForSelectionRejection(
 }
 
 /**
- * 稳定文档身份：已保存文档用路径的**不可逆摘要**，未命名文档用文档代际。
+ * 展示用文档名：只有文件名，目录永不出现在工具结果里。
  *
- * 目的只是让客户端能判断「还是同一篇吗」，因此路径本身永不出现在工具结果里
- * （避免把本地文件系统布局泄露给 MCP 客户端）。这不是密码学边界。
+ * 相关性用的稳定身份由 `document-identity.ts` 提供，与这里的展示名分开。
  */
-function documentIdentity(snapshot: DocumentSnapshot): string {
-  if (snapshot.filePath === null) {
-    return `untitled:${snapshot.documentGeneration}`;
-  }
-  let hash = 0x811c9dc5;
-  for (let index = 0; index < snapshot.filePath.length; index += 1) {
-    hash ^= snapshot.filePath.charCodeAt(index);
-    hash = Math.imul(hash, 0x01000193) >>> 0;
-  }
-  return `file:${hash.toString(16).padStart(8, "0")}`;
-}
-
 function documentTitle(snapshot: DocumentSnapshot): string {
   if (snapshot.filePath === null) return "Untitled";
   const segments = snapshot.filePath.split(/[\\/]/u);
@@ -93,12 +94,13 @@ function documentTitle(snapshot: DocumentSnapshot): string {
 }
 
 function buildScope(
+  documentId: string,
   snapshot: DocumentSnapshot,
   selection: { readonly from: number; readonly to: number; readonly text: string },
 ): SelectionAuthorizationScope {
   return {
     windowLabel: MCP_EDITOR_WINDOW_LABEL,
-    documentId: documentIdentity(snapshot),
+    documentId,
     documentGeneration: snapshot.documentGeneration,
     contentRevision: snapshot.contentRevision,
     from: selection.from,
@@ -142,6 +144,28 @@ function staleAfterApproval(): InkpointToolOutcome {
   };
 }
 
+/**
+ * 对话框被 Inkpoint 主动撤销（换文档 / 关桥 / 窗口销毁）。
+ *
+ * 必须与「用户没来得及回应」的 `timeout` 分开：这里的对话框已经关了，用户不再可能决定，
+ * 客户端拿到的不能说成「等等用户就会批准/接受」。
+ */
+function voidedApproval(): InkpointToolOutcome {
+  return {
+    status: "voided",
+    message:
+      "Inkpoint closed the approval before the user decided (the document was switched, the local bridge was turned off, or the window was closed). Nothing was read or authorized; call read_active_selection again to start over.",
+  };
+}
+
+function voidedReview(): InkpointToolOutcome {
+  return {
+    status: "voided",
+    message:
+      "Inkpoint closed the review before the user decided (the document was switched, the local bridge was turned off, or the window was closed). Nothing was written; call read_active_selection again to start over.",
+  };
+}
+
 /** 桥一次只处理一个对话框：第二个请求得到 `busy`，而不是排队堆积出没人看的弹窗。 */
 function busyReview(): InkpointToolOutcome {
   return {
@@ -177,6 +201,17 @@ export function createDesktopInkpointMcpHost(deps: DesktopInkpointMcpHostDeps): 
   const now = deps.now ?? (() => Date.now());
   const newId = deps.newId ?? (() => globalThis.crypto.randomUUID());
   const decisionTimeoutMs = deps.decisionTimeoutMs ?? HUMAN_DECISION_TIMEOUT_MS;
+  const documentIdentities = deps.documentIdentities ?? createDocumentIdentities();
+
+  function documentIdFor(snapshot: DocumentSnapshot): string {
+    return documentIdentities.idFor(snapshot);
+  }
+
+  /** 接受没落地时给用户一条应用内提示（客户端可能早已超时，用户却已看到对话框关闭）。 */
+  function notifyNotApplied(status: InkpointToolOutcome["status"]): void {
+    if (status !== "stale" && status !== "composing" && status !== "editor-unavailable") return;
+    deps.notifyUser?.({ kind: "replacement-not-applied", reason: status });
+  }
 
   function flushEditor(): InkpointEditorAccess {
     const access = deps.getEditorPorts();
@@ -235,7 +270,7 @@ export function createDesktopInkpointMcpHost(deps: DesktopInkpointMcpHostDeps): 
       if (selection.text.length === 0) {
         return noSelection();
       }
-      const requestedScope = buildScope(snapshot, selection);
+      const requestedScope = buildScope(documentIdFor(snapshot), snapshot, selection);
 
       const opened = deps.dialogs.open<"allowed" | "denied">({
         request: {
@@ -264,6 +299,10 @@ export function createDesktopInkpointMcpHost(deps: DesktopInkpointMcpHostDeps): 
             "The user did not approve the selection read in time, so nothing was read. Ask them to approve in Inkpoint and call read_active_selection again.",
         };
       }
+      if (decision === "dismissed") {
+        // 对话框已被 Inkpoint 关掉（换文档/关桥/窗口销毁）：用户的决定不会再来了。
+        return voidedApproval();
+      }
       if (decision === "denied") {
         return {
           status: "authorization-declined",
@@ -279,7 +318,11 @@ export function createDesktopInkpointMcpHost(deps: DesktopInkpointMcpHostDeps): 
       }
       const approvedSnapshot = deps.getSnapshot();
       const approvedSelection = approvedAccess.ports.getSelectionSnapshot();
-      const approvedScope = buildScope(approvedSnapshot, approvedSelection);
+      const approvedScope = buildScope(
+        documentIdFor(approvedSnapshot),
+        approvedSnapshot,
+        approvedSelection,
+      );
       if (!sameScope(requestedScope, approvedScope) || approvedSelection.text.length === 0) {
         return staleAfterApproval();
       }
@@ -330,7 +373,7 @@ export function createDesktopInkpointMcpHost(deps: DesktopInkpointMcpHostDeps): 
       // 一个真提议时只能重新走一遍读取审批。
       const snapshot = deps.getSnapshot();
       const selection = access.ports.getSelectionSnapshot();
-      const currentScope = buildScope(snapshot, selection);
+      const currentScope = buildScope(documentIdFor(snapshot), snapshot, selection);
       const check = deps.authorizations.validate(input.authorizationId, currentScope, now());
       if (!check.ok) {
         return {
@@ -377,6 +420,9 @@ export function createDesktopInkpointMcpHost(deps: DesktopInkpointMcpHostDeps): 
             return;
           }
           void applyAcceptedReplacement(authorization, input.replacement).then((outcome) => {
+            // 落地失败（stale / composing / editor-unavailable）必须回到用户眼前：
+            // 客户端可能已经超时走了，但对话框是用户点的「接受」，不能静默。
+            notifyNotApplied(outcome.status);
             answer.settle(outcome);
           });
         },
@@ -390,12 +436,16 @@ export function createDesktopInkpointMcpHost(deps: DesktopInkpointMcpHostDeps): 
 
       const outcome = await opened.outcome;
       if (outcome === "timeout") {
-        // 评审窗口保持打开：用户之后仍可接受或放弃，提案不会因为客户端超时而消失。
+        // 真正的客户端超时：评审窗口保持打开，用户之后仍可接受或放弃，提案不会消失。
         return {
           status: "pending-review",
           message:
             "The user has not accepted the proposal yet; Inkpoint keeps the diff review open. Nothing is written until they accept.",
         };
+      }
+      if (outcome === "dismissed") {
+        // 评审已被关闭（换文档/关桥/窗口销毁）：这里绝不能再说「评审仍然开着」。
+        return voidedReview();
       }
       return answer.promise;
     },

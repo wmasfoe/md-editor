@@ -748,8 +748,20 @@ export const zhHant: TranslationSchema = {
       title: "MCP 用戶端提議替換選取範圍",
       body: "「{{title}}」：以下差異尚未寫入文件。",
       previewTitle: "選取範圍預覽（− 原文 / + 提議）",
-      truncated: "僅顯示前 {{count}} 行差異",
+      changeSummary: "新增 {{additions}} 行 / 刪除 {{deletions}} 行",
+      pageRange: "顯示差異第 {{from}}–{{to}} 行（共 {{total}} 行）",
+      previous: "上一頁",
+      next: "下一頁",
+      previewLoading: "正在準備差異預覽…",
+      previewTooLarge:
+        "這則提議過大，無法在這裡預覽，因此不能接受。請放棄它，並要求用戶端給出更小的改動。",
+      previewFailed: "差異預覽無法計算，因此不能接受這則提議。請放棄它，並要求用戶端重試。",
       undoHint: "接受後可用一次復原回退；儲存仍走既有儲存流程。",
+      notAppliedStale: "替換沒有落地：文件或選取範圍已經變更。請讓 MCP 用戶端重新讀取選取範圍。",
+      notAppliedComposing:
+        "替換沒有落地：編輯器正在輸入法組字中。請先完成輸入，再讓用戶端重新提議。",
+      notAppliedUnavailable:
+        "替換沒有落地：目前沒有可用的編輯器視窗。請開啟文件後再讓用戶端重新提議。",
       accept: "接受替換",
       discard: "放棄",
     },

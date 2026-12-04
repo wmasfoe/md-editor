@@ -745,8 +745,20 @@ export const zh = {
       title: "MCP 客户端提议替换选区",
       body: "「{{title}}」：以下差异尚未写入文档。",
       previewTitle: "选区预览（− 原文 / + 提议）",
-      truncated: "仅显示前 {{count}} 行差异",
+      changeSummary: "新增 {{additions}} 行 / 删除 {{deletions}} 行",
+      pageRange: "显示差异第 {{from}}–{{to}} 行（共 {{total}} 行）",
+      previous: "上一页",
+      next: "下一页",
+      previewLoading: "正在准备差异预览…",
+      previewTooLarge:
+        "这条提议过大，无法在这里预览，因此不能接受。请放弃它，并要求客户端给出更小的改动。",
+      previewFailed: "差异预览未能计算出来，因此不能接受这条提议。请放弃它，并要求客户端重试。",
       undoHint: "接受后可用一次撤销回退；保存仍走既有保存流程。",
+      notAppliedStale: "替换没有落地：文档或选区已经变化。请让 MCP 客户端重新读取选区。",
+      notAppliedComposing:
+        "替换没有落地：编辑器正在输入法组合中。请先完成输入，再让客户端重新提议。",
+      notAppliedUnavailable:
+        "替换没有落地：当前没有可用的编辑器窗口。请打开文档后再让客户端重新提议。",
       accept: "接受替换",
       discard: "放弃",
     },

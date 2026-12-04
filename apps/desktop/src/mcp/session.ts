@@ -7,12 +7,15 @@
  * → 本文件（装配）。这里不碰 Tauri：`transport.ts` 才负责事件与 invoke。
  */
 
+import { t } from "@md-editor/i18n";
 import { runtime } from "../app/runtime/editor-runtime";
+import { useToastStore } from "../app/stores/toast-store";
 import { createSelectionAuthorizations } from "./authorization";
 import {
   createDesktopInkpointMcpHost,
   type DesktopInkpointMcpHostDeps,
   type InkpointEditorAccess,
+  type InkpointUserNotice,
 } from "./desktop-host";
 import { createMcpDialogBroker } from "./dialog-broker";
 import { createMcpServer, type McpServer } from "./protocol";
@@ -42,8 +45,24 @@ export function createAppMcpHost(
     getEditorPorts: getEditorAccess,
     dialogs: mcpDialogBroker,
     authorizations: mcpAuthorizations,
+    notifyUser: notifyUserOfReplacement,
     ...overrides,
   });
+}
+
+/**
+ * 接受没落地时的应用内提示。
+ *
+ * 文案在这里（而不是宿主里）：宿主只报告「什么原因没落地」，本地化与提示通道属于接入层。
+ */
+function notifyUserOfReplacement(notice: InkpointUserNotice): void {
+  const message =
+    notice.reason === "stale"
+      ? t("mcp.review.notAppliedStale")
+      : notice.reason === "composing"
+        ? t("mcp.review.notAppliedComposing")
+        : t("mcp.review.notAppliedUnavailable");
+  useToastStore.getState().showToast(message);
 }
 
 function internalError(error: unknown): InkpointToolOutcome {

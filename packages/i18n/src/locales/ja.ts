@@ -762,8 +762,22 @@ export const ja: TranslationSchema = {
       title: "MCP クライアントが置換を提案しています",
       body: "「{{title}}」: 以下の差分はまだ文書に書き込まれていません。",
       previewTitle: "選択範囲のプレビュー（− 元 / + 提案）",
-      truncated: "先頭 {{count}} 行の差分のみ表示",
+      changeSummary: "追加 {{additions}} 行 / 削除 {{deletions}} 行",
+      pageRange: "差分 {{from}}–{{to}} 行目を表示（全 {{total}} 行）",
+      previous: "前へ",
+      next: "次へ",
+      previewLoading: "差分プレビューを準備しています…",
+      previewTooLarge:
+        "この提案は大きすぎてプレビューできないため、許可できません。破棄して、クライアントにもっと小さい変更を依頼してください。",
+      previewFailed:
+        "差分プレビューを計算できなかったため、この提案は許可できません。破棄して、クライアントに再試行を依頼してください。",
       undoHint: "許可すると 1 回の取り消しで元に戻せます。保存は従来の保存経路のままです。",
+      notAppliedStale:
+        "置換は適用されませんでした。文書または選択範囲が変更されています。MCP クライアントに選択範囲の再読み取りを依頼してください。",
+      notAppliedComposing:
+        "置換は適用されませんでした。IME の変換中です。入力を終えてから、クライアントに再提案を依頼してください。",
+      notAppliedUnavailable:
+        "置換は適用されませんでした。編集ウィンドウがありません。文書を開いてから、クライアントに再提案を依頼してください。",
       accept: "置換を許可",
       discard: "破棄",
     },

@@ -21,6 +21,7 @@ use std::{
     collections::HashMap,
     io::{ErrorKind, Read, Write},
     net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream},
+    path::Path,
     sync::{
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         mpsc, Arc, Mutex,
@@ -390,30 +391,88 @@ pub(crate) fn endpoint_url(port: u16) -> String {
     format!("http://127.0.0.1:{port}{MCP_BRIDGE_PATH}")
 }
 
-/// 生成/复用稳定的 Bearer 令牌（0600，权限收紧失败只记录一次警告）。
+/// 生成/复用稳定的 Bearer 令牌（令牌文件从创建那一刻就是私有的）。
 fn load_or_create_token() -> Result<String, String> {
     let directory = crate::settings::app_data_dir()
         .ok_or_else(|| "Cannot resolve app data directory".to_string())?
         .join("mcp-bridge");
-    std::fs::create_dir_all(&directory)
+    load_or_create_token_in(&directory)
+}
+
+/// 令牌文件内容是否是一个可用令牌（32 字节点随机数的十六进制表示）。
+fn is_valid_token(value: &str) -> bool {
+    let trimmed = value.trim();
+    trimmed.len() >= 32
+        && trimmed
+            .chars()
+            .all(|character| character.is_ascii_hexdigit())
+}
+
+/// 以「创建即私有」的方式打开令牌文件。
+///
+/// 刻意不用 `fs::write` + `set_permissions`：那会先按 umask（常见 0644）创建文件，再收紧权限，
+/// 中间留了一个可被同机其他进程读走令牌的窗口——而令牌就是端点唯一的机密。
+#[cfg(unix)]
+fn create_token_file(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+}
+
+/// Windows 的机密性由用户目录 ACL 决定，行为与之前一致（不引入新的平台分支）。
+#[cfg(not(unix))]
+fn create_token_file(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+}
+
+/// 收紧已有令牌文件的权限；失败就返回错误，绝不带着放宽的权限继续启动桥。
+#[cfg(unix)]
+fn tighten_token_permissions(path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+        .map_err(|error| format!("Cannot restrict permissions of {path:?}: {error}"))
+}
+
+#[cfg(not(unix))]
+fn tighten_token_permissions(_path: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+/// 在指定目录里读回或生成令牌（可单独测试，不依赖真实应用数据目录）。
+fn load_or_create_token_in(directory: &Path) -> Result<String, String> {
+    std::fs::create_dir_all(directory)
         .map_err(|error| format!("Cannot create {directory:?}: {error}"))?;
     let path = directory.join("token");
-    if let Ok(existing) = std::fs::read_to_string(&path) {
-        let trimmed = existing.trim();
-        if trimmed.len() >= 32 && trimmed.chars().all(|value| value.is_ascii_hexdigit()) {
-            return Ok(trimmed.to_string());
+    match std::fs::read_to_string(&path) {
+        // 已有可用令牌：复用（用户已把它写进客户端配置），但先确认权限是私有的。
+        Ok(existing) if is_valid_token(&existing) => {
+            tighten_token_permissions(&path)?;
+            Ok(existing.trim().to_string())
         }
+        // 内容不可用（旧版本残留/被截断）：先删掉再以 0600 重建。
+        // 原地覆盖会继承它原本（可能宽松）的权限。
+        Ok(_) => {
+            std::fs::remove_file(&path)
+                .map_err(|error| format!("Cannot replace {path:?}: {error}"))?;
+            write_new_token(&path)
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => write_new_token(&path),
+        Err(error) => Err(format!("Cannot read {path:?}: {error}")),
     }
+}
+
+fn write_new_token(path: &Path) -> Result<String, String> {
     let token = generate_token();
-    std::fs::write(&path, &token).map_err(|error| format!("Cannot write {path:?}: {error}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Err(error) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
-        {
-            eprintln!("[MCP] Warning: cannot tighten token permissions: {error}");
-        }
-    }
+    let mut file = create_token_file(path)
+        .map_err(|error| format!("Cannot create {path:?} with private permissions: {error}"))?;
+    file.write_all(token.as_bytes())
+        .map_err(|error| format!("Cannot write {path:?}: {error}"))?;
     Ok(token)
 }
 
@@ -969,6 +1028,85 @@ mod tests {
         assert_eq!(first.len(), 64);
         assert!(first.chars().all(|value| value.is_ascii_hexdigit()));
         assert_ne!(first, second);
+    }
+
+    /// 每个用例独占一个临时目录：令牌文件的行为（创建/复用/权限）都在真实文件系统上验证。
+    fn temp_token_dir(name: &str) -> std::path::PathBuf {
+        let directory =
+            std::env::temp_dir().join(format!("md-editor-mcp-token-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        directory
+    }
+
+    #[cfg(unix)]
+    fn token_mode(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777
+    }
+
+    #[test]
+    fn creates_token_file_with_private_permissions() {
+        let directory = temp_token_dir("create");
+        let token = load_or_create_token_in(&directory).expect("token");
+        assert!(is_valid_token(&token));
+        let path = directory.join("token");
+        assert_eq!(std::fs::read_to_string(&path).expect("token file"), token);
+        #[cfg(unix)]
+        assert_eq!(token_mode(&path), 0o600, "token must be created private");
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn reuses_existing_token_and_tightens_loose_permissions() {
+        let directory = temp_token_dir("reuse");
+        std::fs::create_dir_all(&directory).expect("directory");
+        let path = directory.join("token");
+        let existing = "a".repeat(64);
+        std::fs::write(&path, &existing).expect("token file");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))
+                .expect("widen for the fixture");
+        }
+
+        // 令牌跨启动复用（用户已把它写进客户端配置），但权限必须先收回来。
+        assert_eq!(
+            load_or_create_token_in(&directory).expect("token"),
+            existing
+        );
+        #[cfg(unix)]
+        assert_eq!(token_mode(&path), 0o600);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn replaces_unusable_token_file_instead_of_inheriting_its_permissions() {
+        let directory = temp_token_dir("replace");
+        std::fs::create_dir_all(&directory).expect("directory");
+        let path = directory.join("token");
+        std::fs::write(&path, "not-a-token").expect("token file");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))
+                .expect("widen for the fixture");
+        }
+
+        let token = load_or_create_token_in(&directory).expect("token");
+        assert!(is_valid_token(&token));
+        assert_eq!(std::fs::read_to_string(&path).expect("token file"), token);
+        #[cfg(unix)]
+        assert_eq!(
+            token_mode(&path),
+            0o600,
+            "rewritten token must not inherit 0644"
+        );
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]

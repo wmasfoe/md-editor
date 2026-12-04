@@ -29,6 +29,7 @@ interface Harness {
   readonly authorizations: ReturnType<typeof createSelectionAuthorizations>;
   readonly applySelectionReplacement: ReturnType<typeof vi.fn>;
   readonly flushPendingEdits: ReturnType<typeof vi.fn>;
+  readonly notifyUser: ReturnType<typeof vi.fn>;
   readonly setDocument: (patch: Partial<HarnessState>) => void;
   readonly setReplacementResult: (result: unknown) => void;
 }
@@ -56,6 +57,7 @@ function createHarness(initial: Partial<HarnessState> = {}): Harness {
     to: state.selection.to,
   }));
   const flushPendingEdits = vi.fn(() => true);
+  const notifyUser = vi.fn();
   const ports = {
     flushPendingEdits,
     getSelectionSnapshot: () => ({
@@ -94,6 +96,7 @@ function createHarness(initial: Partial<HarnessState> = {}): Harness {
     decisionTimeoutMs: DECISION_TIMEOUT_MS,
     now: () => 1_000,
     newId: () => `auth-${++issued}`,
+    notifyUser,
   });
 
   return {
@@ -102,6 +105,7 @@ function createHarness(initial: Partial<HarnessState> = {}): Harness {
     authorizations,
     applySelectionReplacement,
     flushPendingEdits,
+    notifyUser,
     setDocument: (patch) => {
       Object.assign(state, patch);
     },
@@ -163,8 +167,35 @@ describe("read_active_selection", () => {
     expect(outcome.context.documentTitle).toBe("draft.md");
     expect(outcome.context.documentGeneration).toBe(2);
     expect(outcome.context.contentRevision).toBe(7);
-    expect(outcome.context.documentId).toMatch(/^file:[0-9a-f]{8}$/u);
+    expect(outcome.context.documentId).toMatch(/^doc:[0-9a-f-]{36}$/u);
     expect(JSON.stringify(outcome.context)).not.toContain("/Users/someone");
+  });
+
+  it("同一篇文档保持同一个 documentId，换文档才换身份", async () => {
+    const harness = createHarness();
+    const readOnce = async () => {
+      const reading = harness.host.readAuthorizedSelection();
+      await flush();
+      harness.dialogs.decide("allowed");
+      const outcome = await reading;
+      if (outcome.status !== "authorized") throw new Error("expected authorized");
+      return outcome.context.documentId;
+    };
+
+    const first = await readOnce();
+    const second = await readOnce();
+    expect(second).toBe(first);
+
+    // 同一路径被重新载入仍是同一篇文档；路径变了才是另一篇。
+    harness.setDocument({ documentGeneration: 3, contentRevision: 9 });
+    expect(await readOnce()).toBe(first);
+
+    harness.setDocument({
+      filePath: "/Users/someone/Notes/other.md",
+      documentGeneration: 4,
+      contentRevision: 10,
+    });
+    expect(await readOnce()).not.toBe(first);
   });
 
   it("审批期间文档被改动时不给授权（要求重新读取）", async () => {
@@ -183,6 +214,18 @@ describe("read_active_selection", () => {
     const outcome = await harness.host.readAuthorizedSelection();
     expect(outcome.status).toBe("authorization-timeout");
     expect(harness.dialogs.getSnapshot().request).toBeNull();
+  });
+
+  it("审批被 Inkpoint 撤销时返回 voided，不把作废说成用户没批准", async () => {
+    const harness = createHarness();
+    const reading = harness.host.readAuthorizedSelection();
+    await flush();
+
+    harness.dialogs.dismissAll();
+    const outcome = await reading;
+    expect(outcome.status).toBe("voided");
+    expect(outcome.status === "voided" ? outcome.message : "").toContain("closed the approval");
+    expect(harness.authorizations.size()).toBe(0);
   });
 
   it("已有审批在进行时第二个读取得到 busy", async () => {
@@ -384,6 +427,61 @@ describe("submit_selection_replacement", () => {
     await flush();
     expect(harness.applySelectionReplacement).toHaveBeenCalledTimes(1);
     expect(harness.dialogs.getSnapshot().request).toBeNull();
+    // 成功落地不需要额外提示：文档本身已经给出了结果。
+    expect(harness.notifyUser).not.toHaveBeenCalled();
+  });
+
+  it("评审被 Inkpoint 撤销时返回 voided，而不是声称评审还开着", async () => {
+    const harness = createHarness();
+    const authorizationId = await authorize(harness);
+    const submitting = harness.host.submitReplacement({
+      authorizationId,
+      replacement: "rewritten",
+    });
+    await flush();
+
+    // 换文档 / 关桥 / 窗口销毁：对话框已被关掉，用户不再可能接受。
+    harness.dialogs.dismissAll();
+    const outcome = await submitting;
+    expect(outcome.status).toBe("voided");
+    expect(outcome.status === "voided" ? outcome.message : "").toContain("closed the review");
+    expect(harness.applySelectionReplacement).not.toHaveBeenCalled();
+  });
+
+  it("接受没落地时给用户一条应用内提示（即使客户端早已超时）", async () => {
+    const harness = createHarness();
+    harness.setReplacementResult({ status: "stale", reason: "original-text" });
+    const authorizationId = await authorize(harness);
+    // 客户端先等到超时：它不会再收到结局，但用户仍然点了「接受」。
+    const outcome = await harness.host.submitReplacement({
+      authorizationId,
+      replacement: "rewritten",
+    });
+    expect(outcome.status).toBe("pending-review");
+
+    harness.dialogs.decide("accepted");
+    await flush();
+    expect(harness.notifyUser).toHaveBeenCalledWith({
+      kind: "replacement-not-applied",
+      reason: "stale",
+    });
+  });
+
+  it("IME 组合态拒绝落地时也提示用户", async () => {
+    const harness = createHarness();
+    harness.setReplacementResult({ status: "composing" });
+    const authorizationId = await authorize(harness);
+    const submitting = harness.host.submitReplacement({
+      authorizationId,
+      replacement: "rewritten",
+    });
+    await flush();
+    harness.dialogs.decide("accepted");
+    expect((await submitting).status).toBe("composing");
+    expect(harness.notifyUser).toHaveBeenCalledWith({
+      kind: "replacement-not-applied",
+      reason: "composing",
+    });
   });
 
   it("评审占线时返回 busy，但那次一次性授权仍然可用", async () => {
