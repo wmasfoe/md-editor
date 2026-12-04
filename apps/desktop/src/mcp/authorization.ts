@@ -54,6 +54,8 @@ export interface SelectionAuthorizations {
       readonly now: number;
     },
   ): SelectionAuthorization;
+  /** 校验但不消费：用于判断「这一步需不需要真正的一次性动作」。 */
+  validate(id: string, current: SelectionAuthorizationScope, now: number): AuthorizationCheck;
   /** 校验并消费（一次性）：无论成功与否都不再保留该记录。 */
   consume(id: string, current: SelectionAuthorizationScope, now: number): AuthorizationCheck;
   /** 清空全部授权（桥关闭、窗口销毁时调用）。 */
@@ -83,8 +85,8 @@ function sameSelection(
 /**
  * 创建授权账本。
  *
- * 刻意把「校验」和「消费」合成 `consume`：过期与不匹配的授权不该有任何残留机会，
- * 拆分只会让调用方多一个「忘记删除」的分支。
+ * 一次性由 `consume` 独立兜住：`validate` 只回答「此刻这份依据还成立吗」，绝不删除记录，
+ * 所以任何「判断要不要真的动手」的分支都可以放心先问一次，不会把授权白白烧掉。
  */
 export function createSelectionAuthorizations(
   options: { readonly ttlMs?: number } = {},
@@ -98,6 +100,29 @@ export function createSelectionAuthorizations(
     }
   }
 
+  /** 只读校验：先取出记录再清理，过期的授权才能明确回报 `expired`。 */
+  function validate(
+    id: string,
+    current: SelectionAuthorizationScope,
+    now: number,
+  ): AuthorizationCheck {
+    const authorization = records.get(id);
+    pruneExpired(now);
+    if (!authorization) {
+      return { ok: false, reason: "unknown" };
+    }
+    if (now - authorization.grantedAt >= ttlMs) {
+      return { ok: false, reason: "expired" };
+    }
+    if (!sameScope(authorization, current)) {
+      return { ok: false, reason: "document" };
+    }
+    if (!sameSelection(authorization, current)) {
+      return { ok: false, reason: "selection" };
+    }
+    return { ok: true, authorization };
+  }
+
   return {
     grant(scope, grantOptions) {
       pruneExpired(grantOptions.now);
@@ -109,25 +134,12 @@ export function createSelectionAuthorizations(
       records.set(authorization.id, authorization);
       return authorization;
     },
+    validate,
     consume(id, current, now) {
-      // 先取出再清理：过期的授权要能明确回报 `expired`（客户端据此知道该重新申请），
-      // 而不是和「从未授权」混成一个 unknown。
-      const authorization = records.get(id);
-      pruneExpired(now);
-      if (!authorization) {
-        return { ok: false, reason: "unknown" };
-      }
+      // 失败也删：过期与不匹配的授权不该有任何残留机会。
+      const check = validate(id, current, now);
       records.delete(id);
-      if (now - authorization.grantedAt >= ttlMs) {
-        return { ok: false, reason: "expired" };
-      }
-      if (!sameScope(authorization, current)) {
-        return { ok: false, reason: "document" };
-      }
-      if (!sameSelection(authorization, current)) {
-        return { ok: false, reason: "selection" };
-      }
-      return { ok: true, authorization };
+      return check;
     },
     clear() {
       records.clear();

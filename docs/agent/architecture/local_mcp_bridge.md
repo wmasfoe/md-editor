@@ -17,7 +17,7 @@
 
 1. **授权来自人**：未点「允许」前，选区文本一个字符都不会离开 webview。授权绑定
    `窗口 + 文档身份 + documentGeneration + contentRevision + 选区范围 + 选中原文`，10 分钟后过期，
-   且**一次性**（提交时消费）。
+   且**一次性**（真正打开 diff 评审时消费；与原文完全相同的空提议不消费）。
 2. **评审前不改文档**：提交只打开评审窗口。唯一写入口是用户点「接受」后的
    `CodeMirrorEditorPorts.applySelectionReplacement`。
 3. **不接受过期依据**：授权建立后复核、提交入口复核、落地时由编辑器端口再复核（版本 + 范围 +
@@ -118,24 +118,41 @@ Codex (MCP client)
 - `cargo test --locked --lib mcp_bridge`：12 项传输层单测，含**真实回环 TCP** 的
   401 / 200 / 411 三态（客户端显式 `Connection: close` + 读写超时 + 读到 EOF，不会挂住套件）。
 - `cargo test --locked --lib settings::`：`mcpBridge` 开关在 Rust 往返后不丢、旧配置回落为关闭。
-- `apps/desktop/tests/mcp/**`（49 项）：协议握手/能力/错误、授权账本（过期/换文档/换选区/一次性）、
-  宿主契约（未授权不读、评审前不写、接受时把完整依据交给端口、迟到接受仍落地、busy、IME、stale）、
-  工具清单与结果映射、以及 `node:http` + `fetch` 的真实 HTTP 线缆契约。
+- `apps/desktop/tests/mcp/**`（56 项）：协议握手/能力/错误、授权账本（只读 `validate` 不消费、
+  过期/换文档/换选区/一次性）、宿主契约（未授权不读、评审前不写、接受时把完整依据交给端口、
+  迟到接受仍落地、busy、IME、stale、空提议不烧掉一次性授权）、工具清单与结果映射、
+  以及 `node:http` + `fetch` 的真实 HTTP 线缆契约。
 - `packages/editor/tests/renderer/selection-replacement.test.ts`（6 项）：真实渲染器端口上的
   版本/原文/范围拒绝、组合输入拒绝、以及**一次撤销只回退替换本身**（相邻用户输入不受影响）。
-- **真实客户端联调**（临时配置，未改用户 `config.toml`）：用 `codex app-server` 的
-  `-c mcp_servers.inkpoint.url=... -c mcp_servers.inkpoint.bearer_token_env_var=...` 指向一个
-  仅复用本仓库 `protocol.ts` + `tools.ts` 的临时端点替身（合成内容）。实测：客户端
-  `initialize`（`clientInfo.name=codex-mcp-client`，协议 `2025-06-18`）→ `notifications/initialized`
-  → `tools/list` → 拿到两个工具 → `mcpServer/tool/call` 成功取回 `structuredContent`
-  （`status=authorized`、`documentTitle=synthetic.md`、选区文本），`authStatus=bearerToken`。
+- **原生应用启动 + 真实 HTTP**（隔离环境：dev 构建跑在临时 HOME 下，预置
+  `{"mcpBridge":{"enabled":true}}`；令牌只落在那个隔离 HOME 的 `mcp-bridge/token`，
+  用户真实的 `~/Library/Application Support/md-editor` 与 `~/.codex/config.toml` 未被改动）：
+  打开开关后 Rust 侧确实在 `127.0.0.1:<临时端口>` 上监听（`lsof` 实测，进程为
+  `target/debug/md-editor`）。对该端点的真实 HTTP 请求：无 Bearer → 401；浏览器 `Origin` → 403；
+  `Transfer-Encoding: chunked` → 411；`initialize` → 200 且 `serverInfo.name=inkpoint`、
+  版本与本机应用一致、`instructions` 含「不会自动保存」；`notifications/initialized` → 202 空正文；
+  `tools/list` → 两个工具；未打开文档时 `read_active_selection`、未知授权的
+  `submit_selection_replacement` 都是 `isError` + `status=editor-unavailable`；
+  `resources/list` → `-32601`。
+- **真实 Codex 客户端 → 正在运行的原生应用**（临时配置 + 隔离 `CODEX_HOME`，不写用户配置）：
+  `codex app-server` 的 `initialize` 成功；`mcpServerStatus/list`（`detail: "toolsAndAuthOnly"`）
+  对原生应用完成了一次真实的 `tools/list` 往返，返回两台工具、`capabilities.tools.listChanged=false`
+  以及含「不会自动保存」的工具描述，`httpOrigin` 指向该次运行的回环端点。
+- **stand-in 端点上的工具调用**：仅复用本仓库 `protocol.ts` + `tools.ts` 的临时端点替身
+  （合成内容）时，`mcpServer/tool/call` 成功取回 `structuredContent`
+  （`status=authorized`、合成文档名与选区文本），客户端 `authStatus=bearerToken`。
+  这条链路只证明协议/工具层对真实客户端的形状正确，**不**代表原生 webview 路径已打通（见下）。
 
 **尚未验证（如实记录）**：
 
-- **打包/安装后的真实应用连接**：本机未启动 Tauri 应用并驱动 UI，因此
-  「Rust 回环端点 + webview 往返 + 审批/评审对话框」这一段只在单测与契约测试层面被覆盖，
-  未做端到端实机点击。需要一次 `pnpm tauri dev`（或安装包）后的手工联通：打开开关 → 复制片段 →
-  在 Codex 里 `read_active_selection` → 在 Inkpoint 点「允许」 → 提交替换 → 点「接受」→ ⌘Z 一步回退。
+- **原生应用上的「审批 → 评审 → 接受」人工闭环**：本轮 macOS 未给自动化 shell 授权辅助功能
+  （`osascript … 'UI elements enabled'` 为 `false`），无法在窗口里点击「允许」/「接受」；
+  同时 `codex app-server` 的 `mcpServer/tool/call` 需要已认证的会话线程（本机没有），
+  因此「真实客户端调用工具 → Inkpoint 弹审批 → 允许 → 提交替换 → 评审 → 接受 → ⌘Z 一步回退」
+  没有端到端跑过一遍。需要一次有辅助功能授权或人工操作的环境来补：打开开关 → 复制片段 →
+  在 Codex 里 `read_active_selection` → 点「允许」→ 提交替换 → 点「接受」→ ⌘Z 回退。
+- **安装包（而非 dev 构建）**：上述原生验证用的是 `tauri dev` 的调试应用；打包/签名/公证后的
+  应用未做同样的联通（两者只差资源加载方式，Rust 侧代码相同）。
 - **Windows / Linux**：传输层代码只用 `std::net` 与 `std::fs`，构建路径无平台分支
   （`cargo check --locked --all-targets` 通过），但未在 Windows/Linux 上实机联通。
   `Cloudflare`/远程场景刻意不支持：桥只监听 `127.0.0.1`。

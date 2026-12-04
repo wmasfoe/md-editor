@@ -59,6 +59,7 @@ function harness(
     filePath: FILE,
   });
   const reviews: ExternalConflictReview[] = [];
+  let openReview: ExternalConflictReview | null = null;
   let renderer: CodeMirrorRenderer | null = null;
   document.subscribeTransitions((event) => {
     if (renderer === null) {
@@ -84,7 +85,13 @@ function harness(
       document,
       readDisk: readDisk ?? (async () => disk),
       isSaveInFlight: () => false,
-      openConflictReview: (review) => reviews.push(review),
+      openConflictReview: (review) => {
+        reviews.push(review);
+        openReview = review;
+      },
+      // 这里只关心撤销栈；审阅窗口的关闭/重开语义由
+      // tests/app/controller/external-conflict-review-lifecycle.test.ts 覆盖。
+      currentConflictReview: () => openReview,
     },
   };
 }

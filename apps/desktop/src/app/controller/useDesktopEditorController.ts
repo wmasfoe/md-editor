@@ -56,11 +56,7 @@ import { recordModeMenuChecked } from "../stores/mode-menu-store";
 import { useFileActionStore } from "../stores/file-action-store";
 import { useFileTreeStore } from "../stores/file-tree-store";
 import { createFolderWatchReactions } from "./folder-watch-reactions";
-import {
-  dismissConflictReview,
-  loadDiskVersion,
-  reconcileExternalDiskChange,
-} from "./document-disk-sync";
+import { loadDiskVersion, reconcileExternalDiskChange } from "./document-disk-sync";
 import { desktopDiskSyncPorts } from "./desktop-disk-sync-ports";
 import { useExternalConflictStore } from "../stores/external-conflict-store";
 import { useSidebarStore } from "../stores/sidebar-store";
@@ -1150,8 +1146,8 @@ export function useDesktopEditorController({
         await saveDocument(true);
         return;
       }
-      // 保留草稿：不写盘、不改文档；下一次保存仍会被基线保护拦住，不会静默覆盖。
-      dismissConflictReview();
+      // 保留草稿：审阅窗口已经在上面关掉了，这里不写盘、不改文档。基线也没有前进，
+      // 所以下一次保存仍会被原生守卫拦住并重新弹出审阅，绝不静默覆盖磁盘上的新内容。
     },
     [saveDocument, showToast, t],
   );

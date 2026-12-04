@@ -42,6 +42,8 @@ vi.mock("../../../src/app/runtime/editor-runtime", async () => {
 // 端口全部注入：磁盘读取、保存进行中判定与审阅落地都在测试里观察。
 vi.mock("../../../src/app/controller/desktop-disk-sync-ports", async () => {
   const { isDocumentSaveInFlight } = await import("../../../src/app/controller/document-disk-sync");
+  const { useExternalConflictStore } =
+    await import("../../../src/app/stores/external-conflict-store");
   return {
     desktopDiskSyncPorts: {
       get document() {
@@ -53,7 +55,12 @@ vi.mock("../../../src/app/controller/desktop-disk-sync-ports", async () => {
         return mocks.disk;
       },
       isSaveInFlight: isDocumentSaveInFlight,
-      openConflictReview: (review: unknown) => mocks.reviews.push(review),
+      // 与生产端口一致：审阅窗口的开关落在真实 store 上（去重读的就是它）。
+      openConflictReview: (review: unknown) => {
+        mocks.reviews.push(review);
+        useExternalConflictStore.getState().openReview(review as never);
+      },
+      currentConflictReview: () => useExternalConflictStore.getState().review,
     },
   };
 });
@@ -81,6 +88,7 @@ import {
   resetDocumentDiskSyncState,
 } from "../../../src/app/controller/document-disk-sync";
 import { desktopDiskSyncPorts } from "../../../src/app/controller/desktop-disk-sync-ports";
+import { useExternalConflictStore } from "../../../src/app/stores/external-conflict-store";
 import { useDocumentActionsController } from "../../../src/app/controller/useDocumentActionsController";
 
 let root: Root;
@@ -121,6 +129,7 @@ beforeEach(async () => {
   mocks.duringSave = null;
   mocks.outcome = null;
   resetDocumentDiskSyncState();
+  useExternalConflictStore.getState().closeReview();
   // 文档状态机是模块单例：每个用例都从同一份初始文档开始。
   mocks.document.replaceDocument(
     { markdown: "draft\n", savedMarkdown: "disk\n", filePath: FILE },

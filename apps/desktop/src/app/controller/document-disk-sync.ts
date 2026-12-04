@@ -82,12 +82,18 @@ export interface DocumentDiskSyncPorts {
   isSaveInFlight(): boolean;
   /** 打开本地化差异审阅（只展示，不写盘） */
   openConflictReview(review: ExternalConflictReview): void;
+  /**
+   * 此刻**真正开着**的审阅窗口；`null` 表示窗口已关闭。
+   *
+   * 去重只认这份实际状态：窗口以任何方式关掉（三个动作中的任意一个、载入失败、另存为被取消），
+   * 之后的同版本冲突都必须能重新弹出审阅。
+   */
+  currentConflictReview(): ExternalConflictReview | null;
 }
 
 let baseline: DocumentDiskBaseline | null = null;
 let reconciling = false;
 let rerunRequested = false;
-let reviewing: { readonly key: string } | null = null;
 let savesInFlight = 0;
 
 /**
@@ -145,7 +151,6 @@ export function resetDocumentDiskSyncState(): void {
   baseline = null;
   reconciling = false;
   rerunRequested = false;
-  reviewing = null;
   savesInFlight = 0;
   unappliedExternalChange = false;
 }
@@ -164,7 +169,6 @@ export function adoptOpenedDocument(input: {
           markdown: normalizeLineEndings(input.markdown),
           version: input.version,
         };
-  reviewing = null;
 }
 
 /**
@@ -186,7 +190,6 @@ export function adoptCommittedSave(input: {
           markdown: normalizeLineEndings(input.markdown),
           version: input.version,
         };
-  reviewing = null;
 }
 
 /** 文档被重命名/移动时让基线跟随同一份内容。 */
@@ -202,7 +205,6 @@ export function followDocumentPath(filePath: string | null): void {
 /** 丢弃基线（新建文档、关闭文档或无法确定基线时）。 */
 export function clearDocumentDiskBaseline(): void {
   baseline = null;
-  reviewing = null;
 }
 
 /** 当前基线（只读副本；测试与诊断用）。 */
@@ -279,11 +281,6 @@ export async function loadDiskVersion(
   if (applied !== "applied") return { kind: "skipped", reason: skipReasonFor(applied) };
   adoptCommittedSave({ filePath, markdown: disk.markdown, version: disk.version });
   return { kind: "refreshed", filePath };
-}
-
-/** 用户选择「保留草稿」：什么都不写，仅结束本次审阅。 */
-export function dismissConflictReview(): void {
-  reviewing = null;
 }
 
 /**
@@ -454,10 +451,27 @@ function applyDocumentContent(
   return result.status === "stale" ? "stale" : "document-busy";
 }
 
+/**
+ * 同一份外部版本的审阅键。
+ *
+ * 只由「文件 + 原因 + 磁盘内容版本」构成：同一版本反复到来的监听事件是同一件事，
+ * 磁盘内容一变（新版本）就是新的一件事。
+ */
+function reviewKey(review: ExternalConflictReview): string {
+  return `${review.filePath}\u0000${review.reason}\u0000${review.disk?.version ?? "missing"}`;
+}
+
+/**
+ * 打开审阅，但同一个外部版本不重复弹窗。
+ *
+ * 去重依据是**审阅窗口此刻真的开着**（`currentConflictReview()`），而不是模块内部记住的
+ * 上一次弹窗：窗口一旦关掉，去重条件就不成立。这样「载入磁盘版本」失败（读盘失败、文件已消失、
+ * 保存抢先）或「另存为」被取消之后，下一次被拒绝的写入仍会重新弹出审阅 —— 否则一次失败的
+ * 解决动作会让之后每次 Cmd+S 都变成零反馈的空操作；而窗口还开着时，重复的监听事件照旧被抑制。
+ */
 function openReviewOnce(ports: DocumentDiskSyncPorts, review: ExternalConflictReview): void {
-  const key = `${review.filePath}\u0000${review.reason}\u0000${review.disk?.version ?? "missing"}`;
-  if (reviewing?.key === key) return;
-  reviewing = { key };
+  const open = ports.currentConflictReview();
+  if (open !== null && reviewKey(open) === reviewKey(review)) return;
   ports.openConflictReview(review);
 }
 

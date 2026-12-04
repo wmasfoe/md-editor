@@ -5,7 +5,6 @@ import {
   adoptOpenedDocument,
   beginDocumentSave,
   clearDocumentDiskBaseline,
-  dismissConflictReview,
   documentDiskBaseline,
   endDocumentSave,
   expectedVersionFor,
@@ -18,6 +17,7 @@ import {
   type DocumentDiskSyncPorts,
   type ExternalConflictReview,
 } from "../src/app/controller/document-disk-sync";
+import { useExternalConflictStore } from "../src/app/stores/external-conflict-store";
 import type { DocumentDiskSnapshot } from "../src/types";
 
 const FILE = "/notes/post.md";
@@ -56,7 +56,12 @@ function harness(
         return disk;
       },
       isSaveInFlight: isDocumentSaveInFlight,
-      openConflictReview: (review) => reviews.push(review),
+      // 与生产端口一致：审阅的开关落在真实 store 上，去重读的是「窗口此刻是否真的开着」。
+      openConflictReview: (review) => {
+        reviews.push(review);
+        useExternalConflictStore.getState().openReview(review);
+      },
+      currentConflictReview: () => useExternalConflictStore.getState().review,
     },
   };
 }
@@ -67,6 +72,7 @@ function diskSnapshot(markdown: string, version = DISK_VERSION): DocumentDiskSna
 
 beforeEach(() => {
   resetDocumentDiskSyncState();
+  useExternalConflictStore.getState().closeReview();
 });
 
 describe("document disk baseline", () => {
@@ -290,6 +296,7 @@ describe("external disk change reconciliation", () => {
         readDisk: async () => null,
         isSaveInFlight: () => false,
         openConflictReview: () => {},
+        currentConflictReview: () => null,
       }),
     ).toEqual({ kind: "skipped", reason: "untitled" });
 
@@ -335,7 +342,8 @@ describe("loading the disk version after a conflict", () => {
       savedMarkdown: "value = 1\n",
     });
     await reconcileExternalDiskChange(test.ports);
-    dismissConflictReview();
+    // 用户点「载入磁盘版本」：控制器先关窗，再执行载入。
+    useExternalConflictStore.getState().closeReview();
 
     const result = await loadDiskVersion(test.ports);
 

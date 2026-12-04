@@ -324,24 +324,36 @@ export function createDesktopInkpointMcpHost(deps: DesktopInkpointMcpHostDeps): 
       }
 
       // 入口复核（第一层）：授权必须与此刻的文档版本 + 选区原文一致。
+      //
+      // 这一步只读（validate）：一次性授权只在**真正打开评审**时才消费。与原文完全相同的
+      // 空提议没有任何可评审的内容，不该把用户的那次授权烧掉 —— 否则客户端随后提交
+      // 一个真提议时只能重新走一遍读取审批。
       const snapshot = deps.getSnapshot();
       const selection = access.ports.getSelectionSnapshot();
       const currentScope = buildScope(snapshot, selection);
-      const check = deps.authorizations.consume(input.authorizationId, currentScope, now());
+      const check = deps.authorizations.validate(input.authorizationId, currentScope, now());
       if (!check.ok) {
         return {
           status: "authorization-invalid",
           message: messageForSelectionRejection(check.reason),
         };
       }
-      const authorization = check.authorization;
-      if (input.replacement === authorization.originalText) {
+      if (input.replacement === check.authorization.originalText) {
         return {
           status: "no-changes",
           message:
-            "The proposed replacement is identical to the authorized selection, so there is nothing to review.",
+            "The proposed replacement is identical to the authorized selection, so there is nothing to review. Nothing was written; the same authorization still works for a different replacement.",
         };
       }
+
+      const consumed = deps.authorizations.consume(input.authorizationId, currentScope, now());
+      if (!consumed.ok) {
+        return {
+          status: "authorization-invalid",
+          message: messageForSelectionRejection(consumed.reason),
+        };
+      }
+      const authorization = consumed.authorization;
 
       const answer = defer<InkpointToolOutcome>();
       const opened = deps.dialogs.open<"accepted" | "discarded">({

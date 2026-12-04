@@ -33,8 +33,13 @@ interface Harness {
   readonly setReplacementResult: (result: unknown) => void;
 }
 
-/** 让公式里的 45s 只在这里出现一次：测试用极短预算，产品用 45s。 */
-const DECISION_TIMEOUT_MS = 5;
+/**
+ * 让公式里的 45s 只在这里出现一次：测试用极短预算，产品用 45s。
+ *
+ * 但预算必须比「模拟人点一下」的那个宏任务宽松得多（`flush()` 是一次 `setTimeout(0)`）：
+ * 两者只差几毫秒时，并行跑满套件造成的定时器抖动会先把读取判成超时。
+ */
+const DECISION_TIMEOUT_MS = 50;
 
 function createHarness(initial: Partial<HarnessState> = {}): Harness {
   const state: HarnessState = {
@@ -233,6 +238,48 @@ describe("submit_selection_replacement", () => {
       replacement: "original",
     });
     expect(outcome.status).toBe("no-changes");
+    expect(harness.dialogs.getSnapshot().request).toBeNull();
+  });
+
+  it("空提议不烧掉一次性授权：之后的真提议仍能评审", async () => {
+    const harness = createHarness();
+    const authorizationId = await authorize(harness);
+
+    const noop = await harness.host.submitReplacement({
+      authorizationId,
+      replacement: "original",
+    });
+    expect(noop.status).toBe("no-changes");
+    // 没有任何可评审的内容，用户的那次授权必须还在。
+    expect(harness.authorizations.size()).toBe(1);
+
+    const submitting = harness.host.submitReplacement({
+      authorizationId,
+      replacement: "rewritten",
+    });
+    await flush();
+    expect(harness.dialogs.getSnapshot().request).toMatchObject({
+      kind: "replacement-review",
+      request: { original: "original", replacement: "rewritten" },
+    });
+    // 真正打开评审的这一刻才消费。
+    expect(harness.authorizations.size()).toBe(0);
+
+    harness.dialogs.decide("discarded");
+    expect((await submitting).status).toBe("rejected");
+  });
+
+  it("空提议也要先过依据复核：文档已变时报失效而不是 no-changes", async () => {
+    const harness = createHarness();
+    const authorizationId = await authorize(harness);
+    harness.setDocument({ contentRevision: 8 });
+
+    const outcome = await harness.host.submitReplacement({
+      authorizationId,
+      replacement: "original",
+    });
+
+    expect(outcome.status).toBe("authorization-invalid");
     expect(harness.dialogs.getSnapshot().request).toBeNull();
   });
 

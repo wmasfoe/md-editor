@@ -76,6 +76,23 @@ describe("selection authorizations", () => {
     expect(store.size()).toBe(0);
   });
 
+  it("validate 只校验不消费：同一份依据可以先问再动手", () => {
+    const store = createSelectionAuthorizations();
+    store.grant(scope(), { id: "auth-1", now: 1_000 });
+
+    expect(store.validate("auth-1", scope(), 1_100)).toMatchObject({ ok: true });
+    expect(store.size()).toBe(1);
+    // 依据不成立时也照旧给出明确原因，且记录仍然保留（判断交给调用方）。
+    expect(store.validate("auth-1", scope({ to: 19 }), 1_100)).toEqual({
+      ok: false,
+      reason: "selection",
+    });
+    expect(store.size()).toBe(1);
+    // 真正动手时再用 consume：一次性语义仍只由它兜住。
+    expect(store.consume("auth-1", scope(), 1_100)).toMatchObject({ ok: true });
+    expect(store.size()).toBe(0);
+  });
+
   it("clear 之后所有授权失效（桥关闭 / 窗口销毁）", () => {
     const store = createSelectionAuthorizations();
     store.grant(scope(), { id: "auth-1", now: 1_000 });

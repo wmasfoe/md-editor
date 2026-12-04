@@ -79,7 +79,7 @@ describe("ExternalConflictDialog copy", () => {
       t("externalConflict.keepDraft"),
       t("externalConflict.saveAs"),
     ]);
-    // 没有磁盘内容就没有「载入磁盘版本」这个动作。
+    // 没有磁盘内容就不知道该载入什么：「载入磁盘版本」按钮仍然在，但是被禁用。
     expect(buttons[0]!.hasAttribute("disabled")).toBe(true);
   });
 });
