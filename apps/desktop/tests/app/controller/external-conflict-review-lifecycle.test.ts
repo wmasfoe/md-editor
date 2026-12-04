@@ -42,6 +42,11 @@ const mocks = vi.hoisted(() => ({
   releaseDiskRead: null as (() => void) | null,
   disposeDocumentChanged: vi.fn(),
   jumpToMarkdownFragment: vi.fn(),
+  /** 原生文档监听切换的真实调用顺序（`watch:<path>` / `unwatch`）。 */
+  watcherCalls: [] as string[],
+  /** 为 `true` 时下一次 `watchDocument` 挂起，直到测试调用 `releaseWatch()`。 */
+  holdWatch: false,
+  releaseWatch: null as (() => void) | null,
 }));
 
 /** 被测文档路径必须写成字面量：`vi.mock` 的工厂先于顶层 `const` 求值。 */
@@ -99,6 +104,25 @@ vi.mock("../../../src/desktop/document-watcher-events", () => ({
     mocks.documentChangedListener = listener;
     return mocks.disposeDocumentChanged;
   },
+}));
+
+// 原生文档监听的切换走假适配器：测试要断言切文件/关文档/卸载时的**调用顺序**。
+vi.mock("../../../src/desktop/file-adapter", () => ({
+  watchDocument: (path: string) => {
+    mocks.watcherCalls.push(`watch:${path}`);
+    if (!mocks.holdWatch) return Promise.resolve();
+    mocks.holdWatch = false;
+    return new Promise<void>((resolve) => {
+      mocks.releaseWatch = resolve;
+    });
+  },
+  unwatchDocument: () => {
+    mocks.watcherCalls.push("unwatch");
+    return Promise.resolve();
+  },
+  watchFolder: async () => undefined,
+  unwatchFolder: async () => undefined,
+  readDocumentDiskSnapshot: async () => null,
 }));
 
 vi.mock("../../../src/app/settings-context", () => ({
@@ -176,6 +200,7 @@ import { useConfirmationStore } from "../../../src/app/stores/confirmation-store
 import { useExternalConflictStore } from "../../../src/app/stores/external-conflict-store";
 
 let root: Root;
+let mounted = true;
 let controller: ReturnType<typeof useDesktopEditorController> | null = null;
 let saveDocument: ((forceDialog?: boolean) => Promise<boolean>) | null = null;
 
@@ -258,6 +283,10 @@ beforeEach(async () => {
   mocks.saveRequests = 0;
   mocks.holdDiskReads = false;
   mocks.releaseDiskRead = null;
+  mocks.watcherCalls = [];
+  mocks.holdWatch = false;
+  mocks.releaseWatch = null;
+  mounted = true;
   mocks.disk = EXTERNAL_TEXT;
   mocks.outcome = null;
   resetDocumentDiskSyncState();
@@ -276,7 +305,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
-  act(() => root.unmount());
+  if (mounted) act(() => root.unmount());
   vi.unstubAllGlobals();
 });
 
@@ -530,5 +559,136 @@ describe("loading the disk version across an awaited read", () => {
     expect(documentDiskBaseline()).toMatchObject({ filePath: FILE, version: "sha256:external" });
     expect(mocks.showToast).not.toHaveBeenCalledWith(t("toasts.externalChangeLoadFailed"));
     expect(mocks.showToast).not.toHaveBeenCalledWith(t("toasts.externalChangeReviewExpired"));
+  });
+});
+
+/**
+ * 读盘失败（权限 / 非 UTF-8）的旧行为是「死路」：编辑器停在旧内容上、用户零提示，
+ * 只有下一次保存结算时那个标记才被取走。
+ *
+ * 现在宿主要如实提示一次，但**不能**：
+ * - 把读失败包装成一份差异或「磁盘状态未知」的审阅（草稿并没有被证明和谁冲突）；
+ * - 对同一篇文档的重复事件反复提示；
+ * - 把读盘期间换掉的那篇文档的失败，提示到当前文档头上。
+ */
+describe("external change read failures", () => {
+  it("notifies once per document when the disk content cannot be read", async () => {
+    mocks.disk = null;
+    await notifyExternalWrite();
+
+    expect(mocks.showToast).toHaveBeenCalledWith(t("toasts.externalChangeUnreadable"));
+    // 草稿、基线、窗口都没有被这次失败改动；也没有伪造出任何差异。
+    expect(openReview()).toBeNull();
+    expect(mocks.document.getSnapshot()).toMatchObject({ markdown: DRAFT_TEXT });
+    expect(documentDiskBaseline()).toMatchObject({ version: OPENED_VERSION });
+
+    mocks.showToast.mockClear();
+    await notifyExternalWrite();
+    await notifyExternalWrite();
+    expect(mocks.showToast).not.toHaveBeenCalledWith(t("toasts.externalChangeUnreadable"));
+  });
+
+  it("notifies again for another document identity", async () => {
+    mocks.disk = null;
+    await notifyExternalWrite();
+    mocks.showToast.mockClear();
+
+    await act(async () => {
+      mocks.document.replaceDocument(
+        { markdown: OTHER_TEXT, savedMarkdown: OTHER_TEXT, filePath: OTHER_FILE },
+        { kind: "command", commandId: "file.open" },
+      );
+    });
+    adoptOpenedDocument({ filePath: OTHER_FILE, markdown: OTHER_TEXT, version: "sha256:other" });
+
+    await act(async () => {
+      mocks.documentChangedListener?.(OTHER_FILE);
+      await settle();
+    });
+
+    expect(mocks.showToast).toHaveBeenCalledWith(t("toasts.externalChangeUnreadable"));
+  });
+
+  it("never reports a read failure that belongs to the document it replaced", async () => {
+    mocks.holdDiskReads = true;
+    mocks.disk = null;
+    await act(async () => {
+      mocks.documentChangedListener?.(FILE);
+      await Promise.resolve();
+    });
+    expect(mocks.releaseDiskRead).not.toBeNull();
+
+    // 读盘还挂着时换了文件：这次失败属于上一篇。
+    await act(async () => {
+      mocks.document.replaceDocument(
+        { markdown: OTHER_TEXT, savedMarkdown: OTHER_TEXT, filePath: OTHER_FILE },
+        { kind: "command", commandId: "file.open" },
+      );
+    });
+    await act(async () => {
+      mocks.releaseDiskRead?.();
+      await settle();
+    });
+
+    expect(mocks.showToast).not.toHaveBeenCalledWith(t("toasts.externalChangeUnreadable"));
+  });
+});
+
+/**
+ * 原生 `DocumentWatcherState` 是进程级状态：切文档要换监听，关闭/卸载要摘掉监听，
+ * 而 `watchDocument` / `unwatchDocument` 都是异步 IPC —— 晚到的 watch 不能盖掉后一次 unwatch。
+ */
+describe("active document watcher lifecycle", () => {
+  it("watches the opened document and stops watching when it is closed", async () => {
+    expect(mocks.watcherCalls).toEqual([`watch:${FILE}`]);
+
+    await act(async () => {
+      mocks.document.replaceDocument(
+        { markdown: "", savedMarkdown: "", filePath: null },
+        { kind: "command", commandId: "file.new" },
+      );
+      await settle();
+    });
+
+    expect(mocks.watcherCalls).toEqual([`watch:${FILE}`, "unwatch"]);
+  });
+
+  it("queues the unwatch behind an in-flight watch so a late watch cannot win", async () => {
+    mocks.holdWatch = true;
+    await act(async () => {
+      mocks.document.replaceDocument(
+        { markdown: OTHER_TEXT, savedMarkdown: OTHER_TEXT, filePath: OTHER_FILE },
+        { kind: "command", commandId: "file.open" },
+      );
+      await settle();
+    });
+    expect(mocks.watcherCalls).toEqual([`watch:${FILE}`, `watch:${OTHER_FILE}`]);
+    expect(mocks.releaseWatch).not.toBeNull();
+
+    // watch(B) 还没落地就关闭文档：unwatch 必须排在它后面，而不是先发出去再被它盖掉。
+    await act(async () => {
+      mocks.document.replaceDocument(
+        { markdown: "", savedMarkdown: "", filePath: null },
+        { kind: "command", commandId: "file.new" },
+      );
+      await settle();
+    });
+    expect(mocks.watcherCalls).not.toContain("unwatch");
+
+    await act(async () => {
+      mocks.releaseWatch?.();
+      await settle();
+    });
+    expect(mocks.watcherCalls).toEqual([`watch:${FILE}`, `watch:${OTHER_FILE}`, "unwatch"]);
+  });
+
+  it("removes the native watcher on unmount", async () => {
+    await act(async () => {
+      root.unmount();
+      await settle();
+    });
+    mounted = false;
+
+    expect(mocks.watcherCalls).toEqual([`watch:${FILE}`, "unwatch"]);
   });
 });

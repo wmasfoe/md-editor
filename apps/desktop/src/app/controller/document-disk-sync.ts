@@ -406,7 +406,11 @@ async function reconcileOnce(ports: DocumentDiskSyncPorts): Promise<DocumentDisk
   const observedVersion = current.version;
   const disk = await readDiskSafely(ports, filePath);
   if (disk === undefined) {
-    // 权限/瞬时 IO 失败：这一轮什么都判不出来，同样留到结算后再判。
+    // 权限/瞬时 IO 失败：这一轮什么都判不出来。标记留到保存结算后再判一次，
+    // 同时由宿主播报一条轻提示（见 `use-document-watcher.ts` 的监听回调）——
+    // 编辑器停在旧内容上而用户零提示，才是真正的「死路」。
+    // 不做 JS 侧重试：原生读取已对瞬时 NotFound 做过重试，其余错误只回字符串，
+    // 前端无法区分瞬时与永久，盲目重试只会把持续失败变成反复读盘。
     unappliedExternalChange = true;
     return { kind: "skipped", reason: "read-failed" };
   }

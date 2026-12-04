@@ -90,6 +90,80 @@ describe("FileService save scheduler", () => {
     expect(outcomes[5]).toMatchObject({ errorCode: "native-save-invalid-payload" });
   });
 
+  it("F2b: maps both native conflict reasons to a non-committed conflict outcome", async () => {
+    const scheduler = createFileSaveScheduler(
+      nativeAdapter(async (job) => ({
+        status: "conflict",
+        runtimeSequence: job.orderingToken.runtimeSequence,
+        reason: job.orderingToken.runtimeSequence === 1 ? "target-changed" : "target-missing",
+        filePath: job.destination.kind === "current-path" ? job.destination.path : "",
+      })),
+      registration(),
+    );
+
+    const changed = await scheduler.enqueueSaveJob(saveJob(1));
+    const missing = await scheduler.enqueueSaveJob(saveJob(2));
+
+    // 原生 "conflict" 是「不覆盖外部改动」这一层保护的最后一个跳转：翻译丢了就退化成
+    // 「保存结果不确定」，这里逐字段钉住 reason 与 filePath。
+    expect(changed).toStrictEqual({
+      status: "conflict",
+      commit: "not-committed",
+      reason: "target-changed",
+      filePath: "/docs/post.md",
+    });
+    expect(missing).toStrictEqual({
+      status: "conflict",
+      commit: "not-committed",
+      reason: "target-missing",
+      filePath: "/docs/post.md",
+    });
+  });
+
+  it("F2c: fails closed to indeterminate when a conflict payload is malformed", async () => {
+    const scheduler = createFileSaveScheduler(
+      nativeAdapter(async (job) => {
+        const runtimeSequence = job.orderingToken.runtimeSequence;
+        switch (runtimeSequence) {
+          case 1:
+            // reason 大小写不符（原生用 kebab-case 小写枚举）
+            return {
+              status: "conflict",
+              runtimeSequence,
+              reason: "Target-Changed",
+              filePath: "/docs/post.md",
+            };
+          case 2:
+            // 缺少 reason
+            return { status: "conflict", runtimeSequence, filePath: "/docs/post.md" };
+          case 3:
+            // 缺少 filePath
+            return { status: "conflict", runtimeSequence, reason: "target-changed" };
+          default:
+            // 空 filePath：不是一项可指认的目标
+            return { status: "conflict", runtimeSequence, reason: "target-changed", filePath: "" };
+        }
+      }),
+      registration(),
+    );
+
+    const outcomes = await Promise.all([
+      scheduler.enqueueSaveJob(saveJob(1)),
+      scheduler.enqueueSaveJob(saveJob(2)),
+      scheduler.enqueueSaveJob(saveJob(3)),
+      scheduler.enqueueSaveJob(saveJob(4)),
+    ]);
+
+    for (const outcome of outcomes) {
+      expect(outcome).toMatchObject({
+        status: "indeterminate",
+        commit: "unknown",
+        errorCode: "native-save-invalid-payload",
+        verificationRequired: true,
+      });
+    }
+  });
+
   it("F3: preserves increasing same-path bytes and never claims an unknown result", async () => {
     const bytes = new Map<string, string>();
     const scheduler = createFileSaveScheduler(

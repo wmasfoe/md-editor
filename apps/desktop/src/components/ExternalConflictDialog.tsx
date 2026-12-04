@@ -10,11 +10,12 @@
  * - 另存为：把草稿写到新路径，原文件继续保留外部改动。
  */
 
+import { useMemo } from "react";
 import { Dialog, DialogBackdrop, DialogPanel, DialogTitle } from "@headlessui/react";
 import { useTranslation } from "@md-editor/i18n";
 import { dialogButtonClassName, primaryDialogButtonClassName } from "@md-editor/app-ui";
-import { computeLineDiff } from "./history/line-diff";
 import type { ExternalConflictReview } from "../app/controller/document-disk-sync";
+import { useConflictDiffPreview } from "./use-conflict-diff-preview";
 
 export type ExternalConflictChoice = "load-disk" | "keep-draft" | "save-as";
 
@@ -22,9 +23,6 @@ export interface ExternalConflictDialogProps {
   readonly review: ExternalConflictReview | null;
   readonly onChoose: (choice: ExternalConflictChoice) => void;
 }
-
-/** 差异预览最多渲染的行数：超出部分只需要用户知道「还有很多」，不需要逐行读。 */
-const MAX_PREVIEW_LINES = 200;
 
 export function ExternalConflictDialog({ review, onChoose }: ExternalConflictDialogProps) {
   const { t } = useTranslation();
@@ -35,11 +33,20 @@ export function ExternalConflictDialog({ review, onChoose }: ExternalConflictDia
       : review?.reason === "disk-unknown"
         ? t("externalConflict.unknownDescription", { name: fileName })
         : t("externalConflict.description", { name: fileName });
-  const previewLines = review?.disk
-    ? computeLineDiff(review.disk.markdown, review.draftMarkdown).lines
-    : [];
-  const shownLines = previewLines.slice(0, MAX_PREVIEW_LINES);
-  const hiddenCount = previewLines.length - shownLines.length;
+  // 预览输入按审阅对象记忆：`DesktopModals` 的任何一次重渲染都不会重算差异。
+  const previewInput = useMemo(
+    () =>
+      review?.disk
+        ? {
+            filePath: review.filePath,
+            documentGeneration: review.documentGeneration,
+            diskMarkdown: review.disk.markdown,
+            draftMarkdown: review.draftMarkdown,
+          }
+        : null,
+    [review],
+  );
+  const preview = useConflictDiffPreview(previewInput);
 
   return (
     <Dialog
@@ -62,24 +69,44 @@ export function ExternalConflictDialog({ review, onChoose }: ExternalConflictDia
               <div className="mb-1 text-[12px] font-medium text-[var(--theme-muted)]">
                 {t("externalConflict.diffTitle")}
               </div>
-              <div className="max-h-[46vh] overflow-auto rounded-lg border border-[var(--theme-border)] bg-[var(--theme-input-bg,var(--theme-surface))] py-1 font-mono text-[12px] leading-[1.5]">
-                {shownLines.map((line, index) => (
-                  <div
-                    key={`${index}-${line.type}`}
-                    className={diffLineClassName(line.type)}
-                    data-diff-kind={line.type}
-                  >
-                    <span className="mr-2 inline-block w-3 select-none opacity-60">
-                      {line.type === "added" ? "+" : line.type === "removed" ? "−" : " "}
-                    </span>
-                    {line.text ?? " "}
+              <div
+                className="max-h-[46vh] overflow-auto rounded-lg border border-[var(--theme-border)] bg-[var(--theme-input-bg,var(--theme-surface))] py-1 font-mono text-[12px] leading-[1.5]"
+                data-preview-status={preview.status}
+              >
+                {preview.status === "ready" ? (
+                  <>
+                    {preview.preview.lines.map((line, index) => (
+                      <div
+                        key={`${index}-${line.type}`}
+                        className={diffLineClassName(line.type)}
+                        data-diff-kind={line.type}
+                      >
+                        <span className="mr-2 inline-block w-3 select-none opacity-60">
+                          {line.type === "added" ? "+" : line.type === "removed" ? "−" : " "}
+                        </span>
+                        {line.text ?? " "}
+                      </div>
+                    ))}
+                    {preview.preview.hiddenChangedLines > 0 ? (
+                      <div className="px-2 py-1 text-[12px] text-[var(--theme-muted)]">
+                        {t("externalConflict.truncated", {
+                          count: preview.preview.hiddenChangedLines,
+                        })}
+                      </div>
+                    ) : null}
+                  </>
+                ) : (
+                  <div className="px-2 py-2 text-[12px] text-[var(--theme-muted)]">
+                    {preview.status === "too-large"
+                      ? t("externalConflict.previewTooLarge", {
+                          diskLines: preview.diskLines,
+                          draftLines: preview.draftLines,
+                        })
+                      : preview.status === "failed"
+                        ? t("externalConflict.previewUnavailable")
+                        : t("externalConflict.previewPending")}
                   </div>
-                ))}
-                {hiddenCount > 0 ? (
-                  <div className="px-2 py-1 text-[12px] text-[var(--theme-muted)]">
-                    {t("externalConflict.truncated", { count: hiddenCount })}
-                  </div>
-                ) : null}
+                )}
               </div>
             </div>
           ) : null}

@@ -17,8 +17,7 @@ import { bindBrowserDirtyDocumentGuard, bindTauriCloseGuard } from "../events/wi
 import { inspectLinkedFileTarget, openExternalTarget } from "../../desktop/link-service";
 import { openAboutWindowWithToast } from "../../desktop/about-window";
 import { listenToFolderChanged, listenToFolderMissing } from "../../desktop/folder-watcher-events";
-import { listenToDocumentChanged } from "../../desktop/document-watcher-events";
-import { unwatchDocument, unwatchFolder, watchDocument } from "../../desktop/file-adapter";
+import { unwatchFolder } from "../../desktop/file-adapter";
 import { listenToDesktopFileOpens } from "../../desktop/file-open-events";
 import { APP_DISPLAY_NAME } from "../../lib/app-name";
 import {
@@ -54,9 +53,9 @@ import {
   closeInvalidatedConflictReview,
   conflictReviewTargetsDocument,
   loadDiskVersion,
-  reconcileExternalDiskChange,
 } from "./document-disk-sync";
 import { desktopDiskSyncPorts } from "./desktop-disk-sync-ports";
+import { useDocumentWatcher } from "./use-document-watcher";
 import { useExternalConflictStore } from "../stores/external-conflict-store";
 import { useSidebarStore } from "../stores/sidebar-store";
 import { isUpdateActionBusy, shouldShowEditorUpdateAction } from "../updates/update-status";
@@ -1052,42 +1051,14 @@ export function useDesktopEditorController({
 
   // --- 外部磁盘变更：监听当前文档并落地三向裁决 ---
   //
-  // 只有「当前打开的那一篇」被监听：独立文档与工作区文件走同一机制。
-  // 目录树刷新仍由 folder watcher 负责，两者的分工写在 `document_watcher.rs` 与
-  // `folder_watcher.rs` 的模块注释里。
-  const watchedDocumentPath = useRef<string | null>(null);
-  useEffect(() => {
-    const path = snapshot.filePath;
-    if (path === watchedDocumentPath.current) {
-      return;
-    }
-    watchedDocumentPath.current = path;
-    if (path) {
-      // 原生侧切换监听时自带鼎等：同一路径重复调用不会重建 debouncer。
-      void watchDocument(path);
-      return;
-    }
-    void unwatchDocument();
-  }, [snapshot.filePath]);
-
-  useEffect(() => {
-    return listenToDocumentChanged((changedPath) => {
-      // 事件可能属于刚刚被替换掉的上一份文档；基线不匹配时裁决会自行让路。
-      const current = runtime.document.getSnapshot().filePath;
-      if (!current || current !== changedPath) {
-        return;
-      }
-      // 与保存/打开同一约定：整篇重装载前先把编辑器里缓冲中的输入（含输入法提交、
-      // 表格单元格编辑）落进文档模型，否则裁决后的重装载会把它一起替换掉。
-      const access = getRendererPorts();
-      if (access.status === "available") {
-        access.ports.flushPendingEdits?.();
-      }
-      void reconcileExternalDiskChange(desktopDiskSyncPorts).catch((error: unknown) => {
-        console.warn("外部变更裁决失败", error);
-      });
-    });
-  }, [getRendererPorts]);
+  // 原生的 watch 切换、监听回调与「读不出磁盘内容」的轻提示都收敛在
+  // `useDocumentWatcher`：它们共享同一套生命周期与身份校验。
+  useDocumentWatcher({
+    filePath: snapshot.filePath,
+    getRendererPorts,
+    showToast,
+    unreadableNotice: t("toasts.externalChangeUnreadable"),
+  });
 
   // --- resolveExternalConflict ---
   // 审阅属于发起它的那篇文档：文档边界之后的窗口已无作用对象，身份一变就关窗。

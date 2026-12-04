@@ -775,7 +775,12 @@ export const en: TranslationSchema = {
     unknownDescription:
       'Saving "{{name}}" was blocked because the file changed on disk and its current state could not be confirmed. Your draft is still intact in the editor and has not been written to that file.',
     diffTitle: "Disk version (−) ↔ current draft (+)",
-    truncated: "Showing the first {{count}} differing lines only",
+    truncated: "{{count}} more differing lines are not shown",
+    previewPending: "Calculating differences…",
+    previewTooLarge:
+      "The two versions are too large to preview here ({{diskLines}} vs {{draftLines}} lines). The actions below still work; nothing has been written to the file.",
+    previewUnavailable:
+      "The differences could not be calculated. The actions below still work; nothing has been written to the file.",
     loadDisk: "Load Disk Version",
     keepDraft: "Keep Draft",
     saveAs: "Save As…",
@@ -801,6 +806,8 @@ export const en: TranslationSchema = {
       "The file was changed on disk. Your edits were merged automatically; unsaved changes remain.",
     externalChangeRefreshed: "The file changed on disk; the latest content has been loaded.",
     externalChangeLoadFailed: "Could not load the disk version. Your draft is unchanged.",
+    externalChangeUnreadable:
+      "A change on disk was detected but its current content could not be read. Your draft is unchanged; saving stays guarded.",
     externalChangeReviewExpired:
       "That conflict review belonged to a different document, so it is no longer valid. This document is unchanged.",
     saveWarning: "Saved. Additional operation warning: {{warning}}",
