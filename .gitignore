@@ -11,7 +11,6 @@ build/
 *.tsbuildinfo
 .vite/
 .turbo/
-infra/distribution-worker/public/
 # Vercel CLI link：只允许 monorepo 根 .vercel/（不要 apps/site/.vercel）
 .vercel/*
 !.vercel/project.json
@@ -103,3 +102,6 @@ dist-mobile/
 **/src-tauri/binaries/*.dll
 **/src-tauri/binaries/*.dylib
 style-eval-out/
+
+# 下载中心发布暂存目录（由 release-desktop.yml 在 CI 内创建）
+dist-download/
