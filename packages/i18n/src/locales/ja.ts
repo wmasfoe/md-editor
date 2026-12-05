@@ -569,6 +569,7 @@ export const ja: TranslationSchema = {
       showSidebar: "サイドバーを表示",
       hideSidebar: "サイドバーを非表示",
       updateAvailable: "新しいバージョンがあります",
+      updateAvailableShort: "更新あり",
       updateDownloading: "アップデートをダウンロード中...",
       updateReady: "アップデートをインストール",
       updateRelaunch: "アプリを再起動",

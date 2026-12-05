@@ -172,6 +172,19 @@ export function editorUpdateActionLabel(updateStatus: UpdateStatus): string {
   }
 }
 
+/**
+ * 标题栏更新入口在宽窗口下展示的短标签。
+ *
+ * 只有「有可用更新」这一稳定状态用短标签（它要长期占位，长文案会挤掉文件名）；
+ * 下载中/安装中/待重启是短命的进度反馈，继续用 `editorUpdateActionLabel`，
+ * 让用户能读到当前正在做什么。
+ */
+export function editorUpdateShortLabel(updateStatus: UpdateStatus): string {
+  return updateStatus.state === "available"
+    ? t("editor.titleBar.updateAvailableShort")
+    : editorUpdateActionLabel(updateStatus);
+}
+
 export function readAiProvider(input: string): AiSettings["provider"] {
   return normalizeAiProvider(input);
 }

@@ -557,6 +557,7 @@ export const zh = {
       showSidebar: "显示侧栏",
       hideSidebar: "隐藏侧栏",
       updateAvailable: "发现新版本",
+      updateAvailableShort: "有更新",
       updateDownloading: "下载更新中...",
       updateReady: "安装更新",
       updateRelaunch: "重启应用",

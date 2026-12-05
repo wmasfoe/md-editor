@@ -24,6 +24,27 @@
 - 动态设置窗口：`apps/desktop/src-tauri/src/settings_window.rs` 的 `APP_MAIN_TRAFFIC_LIGHT_LEFT`、`APP_MAIN_TRAFFIC_LIGHT_VERTICAL_INSET`、`SETTINGS_TRAFFIC_LIGHT_HORIZONTAL_COMPENSATION` 和 `SETTINGS_TRAFFIC_LIGHT_VERTICAL_COMPENSATION`。
 - 一致性保护：`settings_window.rs` 里的 `dynamic_settings_window_tracks_main_window_traffic_light_baseline` 测试会校验动态窗口仍以主窗口配置为基线。
 
+## 标题栏内部布局契约（标题 vs 控制区）
+
+`AppTitleBar` 是「标题 + 右侧控制区」的唯一实现，二者必须在**同一条 flex 行**里各占一条轨道：
+
+- 标题区 `flex-1 min-w-0`，用剩余空间；控制区 `shrink-0`，宽度由内容决定，**不允许**改回
+  `absolute right-2` 这类覆盖式定位。绝对定位的控制区不会挤占标题空间，长文件名会被画到按钮
+  下面（真实缺陷：更新入口「发现新版本」盖住 `latex_and_mermaid_demo.md` 的尾部）。
+- 顶栏根节点是 `@container`：控制区按**标题栏自身宽度**（而不是窗口宽度）选紧凑形态，
+  因为侧栏展开会让标题栏比窗口窄约 272px。容器查询的量是内容盒宽度（已扣掉左右内边距）。
+- 没有控制区时（设置窗口、关于窗口）右侧保留 76px 对称内边距，标题仍然视觉居中；
+  有控制区时右侧内边距由控制区自带，标题在剩余空间里居中。
+- 文件名省略用 CSS：主名 `text-overflow: ellipsis`，保留扩展名（`.md` / `.mdx` / `.markdown` / `.txt`）
+  `shrink-0` 完整显示，拆分规则在 `apps/desktop/src/lib/file-display-name.ts`；完整名挂在
+  `title` 上，被省略时主名获得 `tabIndex=0` 以便键盘聚焦。未保存标记 `*` 放在省略元素之外。
+- 更新入口（`EditorTitleBarControls`）占控制区里的第一条轨道，位于词数微件左侧：标题栏
+  可用宽度 ≥ 560px 显示短标签「有更新」，更窄降为图标；两种形态的 `title` / `aria-label`
+  都是完整状态文案，点击统一走 `runEditorUpdateAction`。
+
+几何回归：`apps/desktop/e2e/titlebar-update-overlap.spec.ts`（真实 App 渲染 + 注入更新状态）；
+结构回归：`apps/desktop/tests/app/app-title-bar.test.ts`。
+
 ## 新增窗口时
 
 1. 如果窗口使用系统默认标题栏，不需要套用本规范。
