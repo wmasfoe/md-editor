@@ -14,7 +14,9 @@
 import { expect, test } from "@playwright/test";
 
 const SETTINGS_URL = "/?window=settings";
-const AI_TAB = "AI 设置";
+// 导航标签简化为「AI」，分区标题仍是「AI 设置」（与设置页分组一致）。
+const AI_TAB = "AI";
+const AI_SECTION_TITLE = "AI 设置";
 const MCP_SECTION_TITLE = "本地 MCP 连接";
 const MCP_STOPPED_HINT = "本地 MCP 连接尚未启动";
 
@@ -31,9 +33,9 @@ test.describe("settings: local MCP connection inside AI settings", () => {
     await expect(page.getByRole("tab", { name: "本地连接", exact: true })).toHaveCount(0);
     await expect(page.getByText("本地连接", { exact: true })).toHaveCount(0);
 
-    await page.getByRole("tab", { name: AI_TAB }).click();
+    await page.getByRole("tab", { name: AI_TAB, exact: true }).click();
     // AI 选项与 MCP 小节在同一个标签页里同时可见可用。
-    await expect(page.getByRole("heading", { name: AI_TAB, exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: AI_SECTION_TITLE, exact: true })).toBeVisible();
     await expect(page.getByRole("heading", { name: MCP_SECTION_TITLE, exact: true })).toBeVisible();
     await expect(page.getByText("语法、标点修复", { exact: true })).toBeVisible();
     const aiToggle = page.getByRole("checkbox", { name: "语法、标点修复" });
@@ -59,7 +61,7 @@ test.describe("settings: local MCP connection inside AI settings", () => {
     page,
   }) => {
     await page.goto(SETTINGS_URL);
-    await page.getByRole("tab", { name: AI_TAB }).click();
+    await page.getByRole("tab", { name: AI_TAB, exact: true }).click();
 
     const aiToggle = page.getByRole("checkbox", { name: "语法、标点修复" });
     const mcpToggle = page.getByTestId("mcp-bridge-toggle");
@@ -72,7 +74,7 @@ test.describe("settings: local MCP connection inside AI settings", () => {
 
     await page.reload();
     await expect(page.getByRole("heading", { name: "设置", exact: true })).toBeVisible();
-    await page.getByRole("tab", { name: AI_TAB }).click();
+    await page.getByRole("tab", { name: AI_TAB, exact: true }).click();
 
     await expect(page.getByTestId("mcp-bridge-toggle")).toBeChecked();
     await expect(page.getByTestId("mcp-bridge-connection-status")).toContainText(MCP_STOPPED_HINT);

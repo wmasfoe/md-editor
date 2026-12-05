@@ -1,13 +1,7 @@
 import { useEffect } from "react";
 import { useTranslation } from "@md-editor/i18n";
 import { SettingsPage } from "../components/SettingsDialog";
-import {
-  AppTitleBar,
-  EditorToast,
-  isMacPlatform,
-  startTitleBarDrag,
-  type AppToast,
-} from "./AppWindowChrome";
+import { AppTitleBar, EditorToast, isMacPlatform, type AppToast } from "./AppWindowChrome";
 import { AppSettingsProvider, useAppSettings } from "./settings-context";
 import { useToast } from "./controller/useToast";
 
@@ -40,7 +34,7 @@ function SettingsWindowContent({ toast }: { readonly toast: AppToast | null }) {
       <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
         <EditorToast toast={toast} />
         {hasLoadedSettings ? (
-          <SettingsPage surface="settings-window" onStartWindowDrag={startTitleBarDrag} />
+          <SettingsPage surface="settings-window" showTitleHeader={false} />
         ) : null}
       </div>
     </main>

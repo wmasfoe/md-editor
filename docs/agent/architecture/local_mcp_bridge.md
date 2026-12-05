@@ -108,7 +108,7 @@ Codex (MCP client)
 
 ## 5. 最小连接步骤（Codex）
 
-1. Inkpoint → 设置 → **AI 设置** → 「本地 MCP 连接」小节：打开「允许本地 MCP 客户端连接 Inkpoint」并保存。
+1. Inkpoint → 设置 → **AI**（分区标题「AI 设置」）→ 「本地 MCP 连接」小节：打开「允许本地 MCP 客户端连接 Inkpoint」并保存。
    这个入口就在 AI 设置页内、紧跟在 AI 提供商模块之后，但它不依赖 AI 提供商 / API key /
    内置 AI 开关 / 联网状态，关掉 AI 也能同样使用。面板会显示本次运行的回环端点与可直接粘贴的配置片段（令牌存放在
    `~/Library/Application Support/md-editor/mcp-bridge/token`，**创建时即为 0600**，跨启动复用）。

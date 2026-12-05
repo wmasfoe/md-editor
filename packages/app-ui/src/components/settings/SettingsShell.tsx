@@ -3,14 +3,20 @@
  */
 
 import { Tab, TabGroup, TabList, TabPanel, TabPanels } from "@headlessui/react";
-import { useEffect, type MouseEvent, type ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { dialogButtonClassName, primaryDialogButtonClassName } from "../ConfirmActionDialog";
 import { settingsDescriptionClassName } from "./settings-styles";
 
 export interface SettingsTabItem {
   readonly id: string;
   readonly label: string;
-  readonly description: string;
+  /**
+   * 导航项第二行的补充说明（可选）。
+   *
+   * 桌面设置窗口刻意不传：标签本身已是自解释的短名，第二行只会重复标签含义、
+   * 把 7 项导航撑成两倍高度。Web / uTools 弹窗没有宿主导航，可按需保留。
+   */
+  readonly description?: string;
   readonly panel: ReactNode;
 }
 
@@ -19,10 +25,21 @@ export interface SettingsShellProps {
   readonly variant?: "page" | "modal";
   /** 模态框是否可见（仅 variant="modal" 时有效） */
   readonly open?: boolean;
-  /** 设置窗口大标题（默认：设置） */
+  /**
+   * 设置页标题：既作为可见大标题（自绘标题区时），也作为导航与页面区域的无障碍名称。
+   */
   readonly title?: string;
-  /** 设置窗口副标题（可选，不传则仅展示单行标题） */
+  /** 设置窗口副标题（可选，仅自绘标题区时展示） */
   readonly subtitle?: string;
+  /**
+   * 是否由骨架自绘顶部标题区。
+   *
+   * 默认 `variant === "modal"`：弹窗没有宿主窗口标题栏，大标题必须由骨架提供；
+   * 桌面 page 形态的上方已经有原生窗口标题栏（以及 macOS 自绘的 `AppTitleBar`），
+   * 再画一条「设置」就是重复标题 + 54px 占位。此时只保留屏幕阅读器可用的标题，
+   * 可见标题由宿主标题栏承担。
+   */
+  readonly showTitleHeader?: boolean;
   /** 标签页清单 */
   readonly tabs: readonly SettingsTabItem[];
   /** 当前激活的标签页索引 */
@@ -37,9 +54,7 @@ export interface SettingsShellProps {
   readonly isSaving?: boolean;
   /** 错误信息提示横幅 */
   readonly errorMessage?: string | null;
-  /** 拖拽窗口事件回调（供 Tauri 原生窗体拖拽） */
-  readonly onStartWindowDrag?: (event: MouseEvent<HTMLElement>) => void;
-  /** 顶栏右侧额外操作区（例如 uTools 的右上角关闭图标） */
+  /** 顶栏右侧额外操作区（仅自绘标题区时展示，例如 uTools 的右上角关闭图标） */
   readonly headerExtra?: ReactNode;
   /** 底栏左侧额外操作区 */
   readonly footerExtra?: ReactNode;
@@ -48,11 +63,14 @@ export interface SettingsShellProps {
   readonly loadingText?: string;
 }
 
+const SETTINGS_TITLE_ID = "settings-shell-title";
+
 export function SettingsShell({
   variant = "page",
   open = true,
   title = "设置",
   subtitle,
+  showTitleHeader,
   tabs,
   selectedTabIndex,
   onSelectTab,
@@ -60,7 +78,6 @@ export function SettingsShell({
   onSave,
   isSaving = false,
   errorMessage,
-  onStartWindowDrag,
   headerExtra,
   footerExtra,
   cancelText = "取消",
@@ -91,6 +108,8 @@ export function SettingsShell({
     return null;
   }
 
+  const hasTitleHeader = showTitleHeader ?? variant === "modal";
+
   const content = (
     <section
       className={`flex h-full min-h-0 w-full flex-col bg-[var(--theme-surface)] text-[var(--theme-text)] ${
@@ -98,24 +117,28 @@ export function SettingsShell({
           ? "h-[min(640px,calc(100vh-32px))] w-[min(880px,calc(100vw-32px))] overflow-hidden rounded-xl border border-[var(--theme-border)] shadow-[var(--theme-shadow)] select-none"
           : ""
       }`}
-      aria-labelledby="settings-shell-title"
+      aria-labelledby={SETTINGS_TITLE_ID}
     >
-      <header
-        data-tauri-drag-region={onStartWindowDrag ? true : undefined}
-        className="flex min-h-[54px] shrink-0 items-center justify-between gap-4 border-b border-[var(--theme-border)] bg-[var(--theme-chrome)] px-5"
-        onMouseDown={onStartWindowDrag}
-      >
-        <div data-tauri-drag-region={onStartWindowDrag ? true : undefined} className="min-w-0">
-          <h1
-            id="settings-shell-title"
-            className="m-0 text-[17px] font-medium leading-[1.35] text-[var(--theme-title)]"
-          >
-            {title}
-          </h1>
-          {subtitle ? <p className={settingsDescriptionClassName}>{subtitle}</p> : null}
-        </div>
-        {headerExtra ? <div className="shrink-0">{headerExtra}</div> : null}
-      </header>
+      {hasTitleHeader ? (
+        <header className="flex min-h-[54px] shrink-0 items-center justify-between gap-4 border-b border-[var(--theme-border)] bg-[var(--theme-chrome)] px-5">
+          <div className="min-w-0">
+            <h1
+              id={SETTINGS_TITLE_ID}
+              className="m-0 text-[17px] font-medium leading-[1.35] text-[var(--theme-title)]"
+            >
+              {title}
+            </h1>
+            {subtitle ? <p className={settingsDescriptionClassName}>{subtitle}</p> : null}
+          </div>
+          {headerExtra ? <div className="shrink-0">{headerExtra}</div> : null}
+        </header>
+      ) : (
+        // 可见标题由宿主标题栏承担；保留一个仅供辅助技术读取的 h1，
+        // 让 `<section aria-labelledby>` 与标题导航在没有重复视觉标题的前提下仍然成立。
+        <h1 id={SETTINGS_TITLE_ID} className="sr-only">
+          {title}
+        </h1>
+      )}
 
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         <TabGroup
@@ -134,7 +157,8 @@ export function SettingsShell({
                   key={tab.id}
                   className={({ selected }) =>
                     [
-                      "grid min-h-12 w-full min-w-0 grid-cols-1 rounded-lg border-0 px-3 py-2 text-left outline-none transition-colors max-[720px]:min-w-[132px]",
+                      "flex w-full min-w-0 flex-col justify-center rounded-lg border-0 px-3 text-left outline-none transition-colors max-[720px]:min-w-[92px]",
+                      tab.description ? "min-h-12 py-2" : "min-h-9 py-1.5",
                       selected
                         ? "bg-[var(--theme-control-active)] text-[var(--theme-title)]"
                         : "bg-transparent text-[var(--theme-control-text)] hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)]",
@@ -145,9 +169,11 @@ export function SettingsShell({
                   <span className="overflow-hidden text-ellipsis whitespace-nowrap text-[13px] font-medium leading-[1.3]">
                     {tab.label}
                   </span>
-                  <span className="overflow-hidden text-ellipsis whitespace-nowrap text-[11px] leading-[1.35] text-[var(--theme-muted)]">
-                    {tab.description}
-                  </span>
+                  {tab.description ? (
+                    <span className="overflow-hidden text-ellipsis whitespace-nowrap text-[11px] leading-[1.35] text-[var(--theme-muted)]">
+                      {tab.description}
+                    </span>
+                  ) : null}
                 </Tab>
               ))}
             </TabList>

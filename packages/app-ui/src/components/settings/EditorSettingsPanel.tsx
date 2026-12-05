@@ -1,5 +1,8 @@
 /**
  * @fileoverview 跨端统一编辑器配置面板组件 (Editor Settings Panel)
+ *
+ * 分组顺序按使用频率排：排版（含字号）→ 显示 → 规范检查 → 图片资源。
+ * 低频的规范与资源放在底部独立小组里，组标题直接说明内容，不再用大段泛化说明占位。
  */
 
 import { useTranslation } from "@md-editor/i18n";
@@ -9,6 +12,7 @@ import {
   WYSIWYG_FONT_SIZE_MAX,
   WYSIWYG_FONT_SIZE_MIN,
 } from "../../themes/editor-fonts";
+import { SettingsNumberField } from "./SettingsNumberField";
 import {
   settingsDescriptionClassName,
   settingsFieldLabelClassName,
@@ -54,6 +58,10 @@ export interface EditorSettingsPanelProps {
   };
 }
 
+const FONT_SIZE_INPUT_ID = "editor-font-size-input";
+const ASSETS_INPUT_ID = "editor-assets-directory-input";
+const ASSETS_HINT_ID = "editor-assets-directory-hint";
+
 export function EditorSettingsPanel({
   fontSize,
   proseFont,
@@ -74,16 +82,35 @@ export function EditorSettingsPanel({
 
   return (
     <div className="grid gap-5">
-      {/* 模块 1：字体与排版 */}
-      <section className={settingsModuleClassName} aria-labelledby="editor-font-title">
-        <div className="mb-3">
-          <h2 id="editor-font-title" className={settingsSectionTitleClassName}>
-            {t("settings.appearance.fontTitle")}
-          </h2>
-          <p className={settingsDescriptionClassName}>{t("settings.appearance.fontDesc")}</p>
-        </div>
+      {/* 模块 1：排版（常用首位：字号最常被微调） */}
+      <section className={settingsModuleClassName} aria-labelledby="editor-typography-title">
+        <h2 id="editor-typography-title" className={settingsSectionTitleClassName}>
+          {t("settings.editor.typographyTitle", { defaultValue: "排版" })}
+        </h2>
 
-        <div className="grid gap-3">
+        <div className="mt-3 grid gap-3">
+          <div className="grid grid-cols-[minmax(120px,160px)_minmax(0,1fr)] items-center gap-3 max-[760px]:grid-cols-1">
+            <label htmlFor={FONT_SIZE_INPUT_ID} className={settingsFieldLabelClassName}>
+              {t("settings.appearance.fontSize")}
+            </label>
+            <SettingsNumberField
+              inputId={FONT_SIZE_INPUT_ID}
+              value={fontSize.value}
+              min={WYSIWYG_FONT_SIZE_MIN}
+              max={WYSIWYG_FONT_SIZE_MAX}
+              step={1}
+              unit="px"
+              label={t("settings.appearance.fontSize")}
+              decreaseLabel={t("settings.appearance.fontSizeDecrease", {
+                defaultValue: "减小字号",
+              })}
+              increaseLabel={t("settings.appearance.fontSizeIncrease", {
+                defaultValue: "增大字号",
+              })}
+              onChange={fontSize.onChange}
+            />
+          </div>
+
           {editorMode ? (
             <label className="grid grid-cols-[minmax(120px,160px)_minmax(0,1fr)] items-center gap-3 max-[760px]:grid-cols-1">
               <span className={settingsFieldLabelClassName}>
@@ -183,40 +210,16 @@ export function EditorSettingsPanel({
               ) : null}
             </>
           ) : null}
-
-          <label className="grid grid-cols-[minmax(120px,160px)_minmax(0,1fr)_44px] items-center gap-3 text-[13px] text-[var(--theme-text)] max-[760px]:grid-cols-[minmax(0,1fr)_44px]">
-            <span className={settingsFieldLabelClassName}>{t("settings.appearance.fontSize")}</span>
-            <input
-              type="range"
-              min={WYSIWYG_FONT_SIZE_MIN}
-              max={WYSIWYG_FONT_SIZE_MAX}
-              step={1}
-              value={fontSize.value}
-              aria-label={t("settings.appearance.fontSize")}
-              onChange={(event) => fontSize.onChange(Number.parseInt(event.target.value, 10))}
-              className="accent-[var(--theme-primary)]"
-            />
-            <output className="text-right text-[13px] tabular-nums text-[var(--theme-control-text)]">
-              {fontSize.value}px
-            </output>
-          </label>
         </div>
       </section>
 
-      {/* 模块 2：显示与标记 */}
+      {/* 模块 2：显示 */}
       <section className={settingsModuleClassName} aria-labelledby="editor-display-title">
-        <div className="mb-3">
-          <h2 id="editor-display-title" className={settingsSectionTitleClassName}>
-            {t("settings.editor.displayTitle", { defaultValue: "编辑显示与标记" })}
-          </h2>
-          <p className={settingsDescriptionClassName}>
-            {t("settings.editor.displayDesc", {
-              defaultValue: "控制行号、行内格式标记符号及交互细节。",
-            })}
-          </p>
-        </div>
+        <h2 id="editor-display-title" className={settingsSectionTitleClassName}>
+          {t("settings.editor.displayTitle", { defaultValue: "显示" })}
+        </h2>
 
-        <div className="grid gap-3">
+        <div className="mt-3 grid gap-2">
           <label className="flex min-h-8 items-center gap-2 text-[13px] text-[var(--theme-text)]">
             <input
               type="checkbox"
@@ -239,55 +242,64 @@ export function EditorSettingsPanel({
         </div>
       </section>
 
-      {/* 模块 3：Markdown 规范与排版校验 */}
+      {/* 模块 3：规范检查（低频） */}
       <section className={settingsModuleClassName} aria-labelledby="editor-lint-title">
-        <div className="mb-3">
-          <h2 id="editor-lint-title" className={settingsSectionTitleClassName}>
-            {t("settings.editor.lintTitle", { defaultValue: "语法与排版规范检查" })}
-          </h2>
+        <h2 id="editor-lint-title" className={settingsSectionTitleClassName}>
+          {t("settings.editor.lintTitle", { defaultValue: "规范检查" })}
+        </h2>
+
+        <div className="mt-3">
+          <label className="flex min-h-8 items-center gap-2 text-[13px] text-[var(--theme-text)]">
+            <input
+              type="checkbox"
+              className="size-4 rounded border-[var(--theme-border)] accent-[var(--theme-primary)]"
+              checked={enableMarkdownLint.checked}
+              onChange={(event) => enableMarkdownLint.onChange(event.target.checked)}
+            />
+            <span>{t("settings.editor.enableMarkdownLint")}</span>
+          </label>
           <p className={settingsDescriptionClassName}>
-            {t("settings.editor.lintDesc", {
-              defaultValue:
-                "基于行业通用规范（markdownlint）提供实时原位波浪线与规范诊断，保障文档排版质量。",
+            {t("settings.editor.lintHint", {
+              defaultValue: "基于 markdownlint 的实时规范诊断与波浪线提示。",
             })}
           </p>
         </div>
-
-        <label className="flex min-h-8 items-center gap-2 text-[13px] text-[var(--theme-text)]">
-          <input
-            type="checkbox"
-            className="size-4 rounded border-[var(--theme-border)] accent-[var(--theme-primary)]"
-            checked={enableMarkdownLint.checked}
-            onChange={(event) => enableMarkdownLint.onChange(event.target.checked)}
-          />
-          <span>
-            {t("settings.editor.enableMarkdownLint", {
-              defaultValue: "开启 Markdown 实时语法与格式规范检查",
-            })}
-          </span>
-        </label>
       </section>
 
-      {/* 模块 4：图片静态资源目录（仅 Desktop 传入） */}
+      {/* 模块 4：图片资源（低频，仅 Desktop 传入） */}
       {assetsDirectory ? (
         <section className={settingsModuleClassName} aria-labelledby="editor-assets-title">
-          <div className="mb-3">
-            <h2 id="editor-assets-title" className={settingsSectionTitleClassName}>
-              {t("settings.general.assetsTitle")}
-            </h2>
-            <p className={settingsDescriptionClassName}>{t("settings.general.assetsDesc")}</p>
+          <h2 id="editor-assets-title" className={settingsSectionTitleClassName}>
+            {t("settings.editor.assetsTitle", { defaultValue: "图片资源" })}
+          </h2>
+
+          <div className="mt-3 grid gap-2">
+            <label
+              htmlFor={ASSETS_INPUT_ID}
+              className="grid grid-cols-[minmax(120px,160px)_minmax(0,1fr)] items-center gap-3 max-[760px]:grid-cols-1"
+            >
+              <span className={settingsFieldLabelClassName}>
+                {t("settings.editor.assetsField", { defaultValue: "图片资源目录" })}
+              </span>
+              <input
+                id={ASSETS_INPUT_ID}
+                type="text"
+                className={settingsInputClassName}
+                value={assetsDirectory.value}
+                onChange={(event) => assetsDirectory.onChange(event.target.value)}
+                placeholder={t("settings.editor.assetsPlaceholder", {
+                  defaultValue: "./assets 或 ${filename}.assets",
+                })}
+                spellCheck={false}
+                aria-describedby={ASSETS_HINT_ID}
+              />
+            </label>
+            <p id={ASSETS_HINT_ID} className={settingsDescriptionClassName}>
+              {t("settings.editor.assetsHint", {
+                defaultValue: "相对路径，支持 ./ 或 ../ 开头，可用 ${filename} 代表当前文档名。",
+              })}
+            </p>
           </div>
-          <label className="grid grid-cols-[minmax(120px,160px)_minmax(0,1fr)] items-center gap-3 max-[760px]:grid-cols-1">
-            <span className={settingsFieldLabelClassName}>{t("settings.general.assetsField")}</span>
-            <input
-              type="text"
-              className={settingsInputClassName}
-              value={assetsDirectory.value}
-              onChange={(event) => assetsDirectory.onChange(event.target.value)}
-              placeholder="assets"
-              spellCheck={false}
-            />
-          </label>
         </section>
       ) : null}
     </div>

@@ -18,6 +18,17 @@ export const settingsInputClassName =
 export const settingsSmallButtonClassName =
   "h-[30px] px-2.5 rounded-[5px] border border-[var(--theme-border-strong)] bg-[var(--theme-surface)] text-xs text-[var(--theme-control-text)] hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] disabled:opacity-55 shrink-0 whitespace-nowrap";
 
+/** 数值步进控件的输入框：固定宽度、居中、等宽数字，避免步进时宽度跳动。 */
+export const settingsNumberInputClassName =
+  "h-[30px] w-[56px] shrink-0 rounded-[5px] border border-[var(--theme-border-strong)] bg-[var(--theme-surface)] px-1 text-center text-[13px] leading-none tabular-nums text-[var(--theme-text)] outline-none focus:border-[var(--theme-primary)] focus:shadow-[0_0_0_2px_var(--theme-primary-soft)]";
+
+/** 数值步进控件的减/加按钮：与输入框同高的方形次按钮。 */
+export const settingsStepperButtonClassName =
+  "grid size-[30px] shrink-0 place-items-center rounded-[5px] border border-[var(--theme-border-strong)] bg-[var(--theme-surface)] text-[15px] leading-none text-[var(--theme-control-text)] transition-colors hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-[var(--theme-surface)]";
+
+/** 数值步进控件的单位后缀（仅视觉展示）。 */
+export const settingsNumberUnitClassName = "text-[12px] leading-none text-[var(--theme-muted)]";
+
 /** 插件卡片标签行：语法提示等等宽代码标签。 */
 export const pluginCodeChipClassName =
   "rounded border border-[var(--theme-border)] bg-[var(--theme-chrome)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--theme-control-text)]";
