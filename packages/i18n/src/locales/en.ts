@@ -160,10 +160,8 @@ export const en: TranslationSchema = {
       appearanceDesc: "Theme modes & custom CSS",
       plugins: "Plugins",
       pluginsDesc: "Markdown & MDX extensions",
-      integrations: "Local connections",
-      integrationsDesc: "MCP clients and external tools",
       ai: "AI Settings",
-      aiDesc: "Continuation, fixing & models",
+      aiDesc: "Continuation, fixing, models & local MCP",
       shortcuts: "Keyboard Shortcuts",
       shortcutsDesc: "Command keybindings",
       updates: "Software Update",
@@ -780,6 +778,9 @@ export const en: TranslationSchema = {
       discard: "Discard",
     },
     settings: {
+      title: "Local MCP connection",
+      description:
+        "Let a local MCP client such as Codex read the selection you explicitly authorize and propose replacements. Independent of the AI provider settings above.",
       enable: "Allow local MCP clients to connect to Inkpoint",
       enableHint:
         "Listens on 127.0.0.1 only and requires a bearer token; every selection read still needs your explicit approval.",

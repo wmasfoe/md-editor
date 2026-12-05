@@ -161,10 +161,8 @@ export const ja: TranslationSchema = {
       appearanceDesc: "テーマモードとカスタム CSS",
       plugins: "プラグイン",
       pluginsDesc: "Markdown・MDX 拡張機能",
-      integrations: "ローカル接続",
-      integrationsDesc: "MCP クライアントと外部ツール",
       ai: "AI 設定",
-      aiDesc: "続きの生成・校正・モデル",
+      aiDesc: "続きの生成・校正・モデル・ローカル MCP",
       shortcuts: "ショートカット設定",
       shortcutsDesc: "コマンドキー割り当て",
       updates: "アップデート",
@@ -783,6 +781,9 @@ export const ja: TranslationSchema = {
       discard: "破棄",
     },
     settings: {
+      title: "ローカル MCP 接続",
+      description:
+        "Codex などのローカル MCP クライアントが、明示的に許可した選択範囲を読み取り、置換案を送信できます。上記の AI プロバイダー設定とは独立しています。",
       enable: "ローカル MCP クライアントに Inkpoint への接続を許可",
       enableHint:
         "有効にすると 127.0.0.1 のみで待ち受け、Bearer トークンを要求します。選択範囲の読み取りは毎回あなたの許可が必要です。",
@@ -790,7 +791,7 @@ export const ja: TranslationSchema = {
       codexHint: "Codex の config.toml に貼り付け",
       copy: "設定スニペットをコピー",
       copied: "コピーしました",
-      stopped: "ローカル接続はまだ起動していません（設定保存後に有効になります）。",
+      stopped: "ローカル MCP 接続はまだ起動していません（設定保存後に有効になります）。",
       scopeHint:
         "クライアントは明示的に許可した選択範囲の読み取りと置換提案のみ可能です。ファイルシステムや文書全体へのアクセスはありません。",
     },
