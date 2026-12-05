@@ -20,6 +20,8 @@
 - Desktop Store 与 Controller 边界规范： [desktop_store_controller_boundary.md](./desktop_store_controller_boundary.md)
 - Hooks 迁移到 React-facing 层与 core 平台依赖清理手册： [hooks-migration-to-core.md](./hooks-migration-to-core.md)
 - macOS 窗口 Chrome 规范： [macos_window_chrome_guidelines.md](./macos_window_chrome_guidelines.md)
+- 设置窗口信息结构与字号契约（标题归属、分区/分组顺序、字号跨模式生效与数值步进控件）： [settings_window_information_architecture.md](./settings_window_information_architecture.md)
+  记录「设置」标题只由宿主标题栏绘制、骨架仅保留 sr-only 标题；编辑器分区按「排版 → 显示 → 规范检查 → 图片资源」排序；字号复用 `editor.wysiwygFontSize`（13–22，默认 17）并在两种编辑模式、即时预览与持久化链路上保持一致。
 - MDX 官方组件分层方案： [mdx_component_plugin_architecture.md](./mdx_component_plugin_architecture.md)
 - 本地小模型接入方案（含 macOS runtime 动态库布局、ad-hoc 签名例外与验证方式）： [local_ai_model_integration_plan.md](./local_ai_model_integration_plan.md)
 - 端侧专属小模型 (SLM) 紧凑协议与客户端对接规范： [slm_compact_protocol_and_client_integration.md](./slm_compact_protocol_and_client_integration.md)

@@ -1,13 +1,9 @@
 import { useEffect } from "react";
+import { isTauri } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useTranslation } from "@md-editor/i18n";
 import { SettingsPage } from "../components/SettingsDialog";
-import {
-  AppTitleBar,
-  EditorToast,
-  isMacPlatform,
-  startTitleBarDrag,
-  type AppToast,
-} from "./AppWindowChrome";
+import { AppTitleBar, EditorToast, isMacPlatform, type AppToast } from "./AppWindowChrome";
 import { AppSettingsProvider, useAppSettings } from "./settings-context";
 import { useToast } from "./controller/useToast";
 
@@ -26,7 +22,16 @@ function SettingsWindowContent({ toast }: { readonly toast: AppToast | null }) {
   const shouldShowOverlayTitleBar = isMacPlatform();
 
   useEffect(() => {
-    document.title = t("settings.title");
+    const title = t("settings.title");
+    // document.title 不会同步到原生窗口标题栏；Windows/Linux 的可见标题只来自窗口自身，
+    // 所以跟随界面语言设一次（macOS 是 overlay + hidden title，设置也无副作用）。
+    document.title = title;
+    if (!isTauri()) return;
+    void getCurrentWindow()
+      .setTitle(title)
+      .catch((error: unknown) => {
+        console.warn("设置窗口标题同步失败", error);
+      });
   }, [t]);
 
   return (
@@ -40,7 +45,7 @@ function SettingsWindowContent({ toast }: { readonly toast: AppToast | null }) {
       <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
         <EditorToast toast={toast} />
         {hasLoadedSettings ? (
-          <SettingsPage surface="settings-window" onStartWindowDrag={startTitleBarDrag} />
+          <SettingsPage surface="settings-window" showTitleHeader={false} />
         ) : null}
       </div>
     </main>
