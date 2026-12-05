@@ -671,7 +671,12 @@ export function createEditorRuntime(input: EditorRuntimeInput): EditorRuntime {
 }
 
 /**
- * 内建能力的完整键位表（默认 chord + 归属）。
+ * **域内**默认键位表（默认 chord + 归属）。
+ *
+ * 只含 Markdown 编辑领域内的命令（格式化、块操作、查找替换、lint、视图轴、表格、MDX 插入）。
+ * 宿主自有命令（新建/打开/保存、设置、关于、侧栏、AI 写作）的 chord 由应用层拥有，
+ * **不在这张表里** —— 拿它当"完整默认表"去做快捷键速查表会漏掉 ⌘S / ⌘N / ⌘O 等整行。
+ * 本仓库三端用的是 `@md-editor/app-ui` 的 `mergedBuiltInKeymaps()`（域内表 + 宿主表）。
  *
  * 供"只想知道默认 chord 是什么、不想自己装配 Feature Registry"的调用方使用：
  * web 的快捷键派发与速查表就是这种场景（此前它们在 if-chain 里硬编码了 10 个 chord，

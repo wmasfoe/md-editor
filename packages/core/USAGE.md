@@ -328,7 +328,7 @@ Everything below is exported from `@md-editor/core`.
 | `createFeatureRegistry()` | Group commands + keymaps behind one `setup()` call. |
 | `createEditorRuntime(input)` | Bundles document + commands + keymaps + features + MDX registry. |
 | `createBuiltInEditorFeature()`, `createMarkdownFormattingFeature()`, `createEditorSearchFeature()`, `createBlockCommandsFeature()` | Domain feature descriptors. Host-owned commands (new/open/save, settings, about, sidebar, AI writing) are registered by the application, not here. |
-| `createBuiltInKeymaps()` | Full default keymap table (no runtime required). |
+| `createBuiltInKeymaps()` | Domain default keymap table only (no runtime required). Host-owned chords are not included — see the host-registration example above. |
 | `MARKDOWN_FORMATTING_KEYMAPS` | Formatting defaults (`KeymapDescriptor & { title }`). |
 | `resolveKeymaps(base, overrides)` | Merge defaults with user overrides (`null`/blank = unbind). |
 | `validateKeymapKey(key)` | Validate a chord string before storing it. |

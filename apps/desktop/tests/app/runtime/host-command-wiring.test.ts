@@ -60,6 +60,29 @@ describe("desktop host command wiring", () => {
     expect(seen).toEqual([beforeDoc, afterDoc]);
   });
 
+  it("菜单命令 id 全部已注册：漏装一个 feature 会让菜单项静默失效", () => {
+    // `apps/desktop/src/app/events/command-bindings.ts` 的 MENU_COMMANDS 覆盖域内 + 宿主两侧；
+    // dispatch 对未注册 id 返回 false 且不抛错，所以这里逐个确认「菜单能按下的 id 都注册了」。
+    const menuCommandIds = [
+      "file.new",
+      "file.open",
+      "file.openRecent",
+      "file.openFolder",
+      "file.save",
+      "file.saveAs",
+      "settings.open",
+      "view.toggleSource",
+      "view.toggleSidebarPrimary",
+      "view.toggleFocusMode",
+      "view.toggleTypewriterMode",
+      "table.insert",
+      "edit.cjkTypography",
+    ];
+    const registered = new Set(runtime.commands.list().map((command) => command.id));
+    const missing = menuCommandIds.filter((id) => !registered.has(id));
+    expect(missing, "菜单项指向了未注册的命令").toEqual([]);
+  });
+
   it("空 context 不会回落到上一次的处理器", async () => {
     const handler = vi.fn();
     await runtime.commands.dispatch("app.about", {

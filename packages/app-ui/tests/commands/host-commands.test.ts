@@ -66,6 +66,42 @@ describe("宿主命令清单", () => {
     expect(unbound.toSorted()).toEqual(["app.about", "file.history", "file.openRecent"]);
   });
 
+  it("默认 chord 的字面值逐个钉住（含 file.saveAs：Rust 菜单加速键按 id 查它）", () => {
+    const chords = Object.fromEntries(
+      HOST_COMMAND_KEYMAPS.map((keymap) => [keymap.id, keymap.key] as const),
+    );
+    expect(chords).toEqual({
+      "view.toggleSidebarPrimary": "Mod-Shift-B",
+      "settings.open": "Mod-,",
+      "file.save": "Mod-s",
+      "file.saveAs": "Mod-Alt-S",
+      "file.new": "Mod-n",
+      "file.open": "Mod-o",
+      "file.openFolder": "Mod-Alt-O",
+      "ai.continueWriting": "Mod-Shift-A",
+      "ai.fixGrammar": "Mod-Shift-G",
+    });
+  });
+
+  it("宿主键位顺序与搬家前一致：撞键时赢家不变", () => {
+    // 派发按 `keymaps.list()` 取第一条命中。旧 core 里的记录顺序是
+    // sidebar → settings → file.save → file.saveAs → new → open → openFolder → ai.*，
+    // 这里逐条对齐，所以「把 settings.open 改成 Mod-s」的用户 ⌘S 仍打开设置。
+    expect(HOST_COMMAND_KEYMAPS.map((keymap) => keymap.id)).toEqual([
+      "view.toggleSidebarPrimary",
+      "settings.open",
+      "file.save",
+      "file.saveAs",
+      "file.new",
+      "file.open",
+      "file.openFolder",
+      "ai.continueWriting",
+      "ai.fixGrammar",
+    ]);
+    const ids = HOST_COMMAND_KEYMAPS.map((keymap) => keymap.id);
+    expect(ids.indexOf("settings.open")).toBeLessThan(ids.indexOf("file.save"));
+  });
+
   it("宿主键位与 core 域内键位没有大小写不敏感的重键", () => {
     // macOS 的 muda 会把键名 to_uppercase 再匹配，`Mod-Alt-T` 与 `Mod-Alt-t` 是同一个
     // OS 级加速键，因此冲突判定必须大小写不敏感 —— Rust 侧的碰撞测试无法证明与 TS 的
@@ -220,5 +256,8 @@ describe("mergedBuiltInKeymaps", () => {
     const ids = merged.map((keymap) => keymap.id);
     expect(ids.indexOf("lint.run")).toBeLessThan(ids.indexOf("ai.continueWriting"));
     expect(ids.indexOf("format.bold")).toBeLessThan(ids.indexOf("file.save"));
+    // 宿主内部也保持旧顺序：settings.open 先于 file.save
+    expect(ids.indexOf("settings.open")).toBeLessThan(ids.indexOf("file.save"));
+    expect(ids.indexOf("view.toggleSidebarPrimary")).toBeLessThan(ids.indexOf("settings.open"));
   });
 });

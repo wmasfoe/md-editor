@@ -164,13 +164,17 @@ export const HOST_COMMANDS: readonly HostCommandDefinition[] = [
  * `owner` 缺省即 `"host"`：宿主安装监听并派发，编辑器一条都不绑，事件自由冒泡。
  */
 export const HOST_COMMAND_KEYMAPS: readonly KeymapDescriptor[] = [
+  // 顺序 = 搬家前 core 里的记录顺序，逐条对齐（`git show 1ce155f3:packages/core/src/index.ts`）。
+  // 派发按 `keymaps.list()` 取第一条命中，所以两份宿主命令被用户改成同一个 chord 时，
+  // 赢家取决于这张表的顺序；保持原顺序 = 保持原有行为（例如把 settings.open 改成 Mod-s
+  // 的用户，⌘S 仍然打开设置，而不是变成保存）。
+  { id: "view.toggleSidebarPrimary", key: "Mod-Shift-B", commandId: "view.toggleSidebarPrimary" },
+  { id: "settings.open", key: "Mod-,", commandId: "settings.open" },
+  { id: "file.save", key: "Mod-s", commandId: "file.save" },
+  { id: "file.saveAs", key: "Mod-Alt-S", commandId: "file.saveAs" },
   { id: "file.new", key: "Mod-n", commandId: "file.new" },
   { id: "file.open", key: "Mod-o", commandId: "file.open" },
   { id: "file.openFolder", key: OPEN_FOLDER_SHORTCUT, commandId: "file.openFolder" },
-  { id: "file.save", key: "Mod-s", commandId: "file.save" },
-  { id: "file.saveAs", key: "Mod-Alt-S", commandId: "file.saveAs" },
-  { id: "view.toggleSidebarPrimary", key: "Mod-Shift-B", commandId: "view.toggleSidebarPrimary" },
-  { id: "settings.open", key: "Mod-,", commandId: "settings.open" },
   { id: "ai.continueWriting", key: "Mod-Shift-A", commandId: "ai.continueWriting" },
   { id: "ai.fixGrammar", key: "Mod-Shift-G", commandId: "ai.fixGrammar" },
 ];

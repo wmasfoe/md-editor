@@ -663,10 +663,15 @@ export function useDesktopEditorController({
         access.ports.flushPendingEdits?.();
         if (dispatchEditorFormattingCommand(id, access.ports)) return;
       }
-      await runtime.commands.dispatch(id, {
+      const dispatched = await runtime.commands.dispatch(id, {
         document: runtime.document,
         actions: commandActions,
       });
+      // `dispatch` 对「未注册的 id」返回 false 且不抛错：命令描述符由各 feature 注册，
+      // 漏装一个 feature（例如宿主命令特性）会让 ⌘S 静默失效。开发期留痕，便于第一时间发现。
+      if (!dispatched && import.meta.env.DEV) {
+        console.warn(`[dispatchCommand] command is not registered: ${id}`);
+      }
     },
     [commandActions, getRendererPorts, hasPendingConfirmation],
   );

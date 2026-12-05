@@ -22,7 +22,7 @@ import {
   type RawFragment,
 } from "../src/index.ts";
 
-describe("core AI writing feature", () => {
+describe("core domain feature", () => {
   it("forwards diagram creation commands to the editor without adding shortcuts", async () => {
     const commands = createCommandRegistry();
     const keymaps = createKeymapRegistry();

@@ -124,6 +124,20 @@ describe("desktop document controller boundaries", () => {
     );
   });
 
+  it("commandActions 的依赖表包含 settings 与 snapshot（宿主命令处理器不能拿旧值）", () => {
+    // 行为用例证明不了这件事：控制器里其余依赖每次渲染都会变，useMemo 无论如何都会重算。
+    // 所以直接盯依赖表本身 —— 少一项就意味着某个处理器会拿旧设置/旧快照跑。
+    const slice = desktopControllerSource.slice(
+      desktopControllerSource.indexOf("const commandActions = useMemo"),
+      desktopControllerSource.indexOf("const dispatchCommand = useCallback"),
+    );
+    expect(slice, "commandActions 的 useMemo 片段没找到").not.toBe("");
+    const deps = slice.slice(slice.lastIndexOf("\n    ["));
+    for (const dependency of ["settings", "snapshot", "showToast", "getRendererPorts"]) {
+      expect(deps, `commandActions 依赖表缺少 ${dependency}`).toContain(`${dependency},`);
+    }
+  });
+
   it("guards mode switch against concurrent re-entrancy and aborts in-flight AI continuation", () => {
     const switchModeSlice = documentActionsSource.slice(
       documentActionsSource.indexOf("const switchMode = useCallback"),
