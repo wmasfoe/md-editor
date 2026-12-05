@@ -6,6 +6,8 @@ import {
 import type { CodeMirrorEditorExternalEditResult, CodeMirrorEditorPorts } from "@md-editor/editor";
 import { inspectCodeMirrorEditorForTesting } from "@md-editor/editor/react/testing";
 import type { RuntimeFileService } from "@md-editor/file-system";
+import type { UpdateStatus } from "../app/settings/app-settings";
+import { setE2eUpdateStatusOverride } from "../app/updates/e2e-update-status";
 import type { DesktopEditorActions } from "../app/context/DesktopEditorActionsContext";
 import { selectAllInWebview } from "../desktop/menu-events";
 import { runtime } from "../app/runtime/editor-runtime";
@@ -85,6 +87,8 @@ export interface EditorE2eBridge {
   save(forceDialog?: boolean): Promise<void>;
   enqueueSaveBehavior(behavior: E2eSaveBehavior): void;
   readPersistedMarkdown(path: string): string | null;
+  /** 注入/清除「有可用更新」等状态（仅 e2e 构建），用于验证标题栏更新入口 */
+  setUpdateStatusOverride(status: UpdateStatus | null): void;
 }
 
 export interface EditorE2eCallbacks {
@@ -253,6 +257,14 @@ export function installEditorE2eBridge(_fileService: RuntimeFileService): Editor
     },
     readPersistedMarkdown(path: string) {
       return readE2eMarkdown(path);
+    },
+    /**
+     * 注入标题栏可见的更新状态（不联网、不碰真实 updater）。
+     *
+     * 传 null 恢复默认的 idle 状态；真实 `UpdateStatus` 形状不变，组件照常从 `useAppUpdates` 读。
+     */
+    setUpdateStatusOverride(status: UpdateStatus | null) {
+      setE2eUpdateStatusOverride(status);
     },
   });
 

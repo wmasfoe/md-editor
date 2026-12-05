@@ -1,7 +1,15 @@
-import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { cx } from "../lib/cx";
+import { splitFileDisplayName } from "../lib/file-display-name";
 
 export interface AppToast {
   readonly id: number;
@@ -37,40 +45,26 @@ export function AppTitleBar({
     <div
       data-tauri-drag-region
       className={cx(
-        "relative h-9 shrink-0 select-none border-b border-[var(--theme-border)] bg-[var(--theme-chrome)] text-[13px] text-[var(--theme-title)] transition-colors duration-150",
-        titleAlign === "center" ? "grid items-center" : "flex items-center pr-4",
-        titleAlign === "center"
-          ? hasWindowControlsInset
-            ? "grid-cols-[76px_minmax(0,1fr)_76px]"
-            : "grid-cols-[12px_minmax(0,1fr)_12px]"
-          : hasWindowControlsInset
-            ? "pl-[76px]"
-            : "pl-3",
+        // `@container` 让控制区按**标题栏自身**的宽度（而不是窗口宽度）决定紧凑形态：
+        // 侧栏展开/收起会让标题栏比窗口窄 272px 左右，用媒体查询会误判可用空间。
+        "@container relative flex h-9 shrink-0 select-none items-center gap-2 border-b border-[var(--theme-border)] bg-[var(--theme-chrome)] text-[13px] text-[var(--theme-title)] transition-colors duration-150",
+        hasWindowControlsInset ? "pl-[76px]" : "pl-3",
+        // 右侧留白：有控制区时由控制区自身负责与右边界的内边距；
+        // 没有控制区（设置/关于窗口）时保留对称内边距，标题仍然视觉居中。
+        actions ? "pr-2" : hasWindowControlsInset ? "pr-[76px]" : "pr-4",
         className,
       )}
       onMouseDown={startTitleBarDrag}
     >
       {title ? (
-        <span
-          data-tauri-drag-region
-          className={cx(
-            "flex min-w-0 max-w-full items-center gap-1.5 overflow-hidden font-medium leading-none",
-            titleAlign === "center" && "col-start-2 justify-self-center",
-          )}
-        >
-          {titleIcon === "markdown" ? <MarkdownTitleIcon /> : null}
-          <span
-            data-tauri-drag-region
-            className="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-[var(--theme-title)]"
-          >
-            {title}
-            {isDirty ? "*" : ""}
-          </span>
-        </span>
-      ) : null}
+        <TitleBarTitle title={title} isDirty={isDirty} icon={titleIcon} align={titleAlign} />
+      ) : (
+        <div data-tauri-drag-region className="min-w-0 flex-1" />
+      )}
       {actions ? (
         <div
-          className="absolute right-2 top-1/2 z-10 -translate-y-1/2"
+          data-testid="title-bar-actions"
+          className="flex shrink-0 items-center"
           onMouseDown={(event) => event.stopPropagation()}
           onDoubleClick={(event) => event.stopPropagation()}
         >
@@ -79,6 +73,102 @@ export function AppTitleBar({
       ) : null}
     </div>
   );
+}
+
+/**
+ * 标题栏标题区。
+ *
+ * 布局契约：标题占据控制区之外的**剩余空间**（`flex-1`），控制区是同一行里的真实布局轨道，
+ * 因此再长的文件名也只会被省略，不会画到控制按钮下面（历史上的绝对定位控制区就是这样被压住的）。
+ *
+ * 省略策略：主名参与省略，保留扩展名（`.md` / `.mdx` 等）固定完整显示，让用户仍能判断文档类型。
+ */
+function TitleBarTitle({
+  title,
+  isDirty,
+  icon,
+  align,
+}: {
+  readonly title: string;
+  readonly isDirty: boolean;
+  readonly icon?: "markdown";
+  readonly align: "start" | "center";
+}) {
+  const baseRef = useRef<HTMLSpanElement>(null);
+  const isTruncated = useTitleTruncation(baseRef, title);
+  const { base, extension } = splitFileDisplayName(title);
+  const fullName = isDirty ? `${title}*` : title;
+
+  return (
+    <span
+      data-tauri-drag-region
+      className={cx(
+        "flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden font-medium leading-none",
+        align === "center" && "justify-center",
+      )}
+    >
+      {icon === "markdown" ? <MarkdownTitleIcon /> : null}
+      <span
+        data-tauri-drag-region
+        data-testid="title-bar-file-name"
+        title={fullName}
+        className="flex min-w-0 items-center"
+      >
+        <span
+          data-tauri-drag-region
+          data-testid="title-bar-file-base"
+          ref={baseRef}
+          // 只在真的被省略时才可聚焦：键盘用户 Tab 到这里能看到原生 title 提示（完整名），
+          // 名字完整显示时不额外增加一个没有动作的 Tab 停靠点。
+          tabIndex={isTruncated ? 0 : undefined}
+          className="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap rounded-sm text-[var(--theme-title)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-primary)]"
+        >
+          {base}
+        </span>
+        {extension ? (
+          <span
+            data-tauri-drag-region
+            data-testid="title-bar-file-extension"
+            className="shrink-0 whitespace-nowrap text-[var(--theme-title)]"
+          >
+            {extension}
+          </span>
+        ) : null}
+        {isDirty ? (
+          // 未保存标记放在省略元素之外：长文件名被截断时脏标记仍然可见。
+          <span data-tauri-drag-region data-testid="title-bar-dirty-mark" className="shrink-0">
+            *
+          </span>
+        ) : null}
+      </span>
+    </span>
+  );
+}
+
+/**
+ * 观察标题主名是否已被 CSS 省略（`scrollWidth > clientWidth`）。
+ *
+ * 用 `ResizeObserver` 而不是一次测量：拖动侧栏、缩放窗口、切换字号都会改变可用宽度。
+ */
+function useTitleTruncation(ref: RefObject<HTMLElement | null>, title: string): boolean {
+  const [isTruncated, setIsTruncated] = useState(false);
+
+  useEffect(() => {
+    const element = ref.current;
+    if (!element) {
+      return;
+    }
+    const measure = () => setIsTruncated(element.scrollWidth > element.clientWidth + 1);
+    measure();
+    if (typeof ResizeObserver !== "function") {
+      return;
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [ref, title]);
+
+  return isTruncated;
 }
 
 function MarkdownTitleIcon() {
