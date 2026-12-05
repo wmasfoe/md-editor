@@ -773,6 +773,7 @@ export const zh = {
       stopped: "本地连接尚未启动（保存设置后生效）。",
       scopeHint: "客户端只能读取你显式授权的那一段选区并提交替换提议；没有文件系统或整篇文档访问。",
     },
+  },
   cjkTypography: {
     title: "中文排版规范化",
     summary: "将在选区内调整 {{spacing}} 处中英文间距、{{punctuation}} 处标点符号。",

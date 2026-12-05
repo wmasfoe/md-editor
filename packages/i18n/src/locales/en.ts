@@ -791,6 +791,7 @@ export const en: TranslationSchema = {
       scopeHint:
         "Clients can only read the selection you explicitly authorize and submit replacement proposals; there is no filesystem or whole-document access.",
     },
+  },
   cjkTypography: {
     title: "Normalize CJK Typography",
     summary:

@@ -794,6 +794,7 @@ export const ja: TranslationSchema = {
       scopeHint:
         "クライアントは明示的に許可した選択範囲の読み取りと置換提案のみ可能です。ファイルシステムや文書全体へのアクセスはありません。",
     },
+  },
   cjkTypography: {
     title: "中国語タイポグラフィの整形",
     summary:

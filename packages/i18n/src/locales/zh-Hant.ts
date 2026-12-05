@@ -777,6 +777,7 @@ export const zhHant: TranslationSchema = {
       scopeHint:
         "用戶端只能讀取你明確授權的那一段選取範圍並提交替換提議；沒有檔案系統或整篇文件存取。",
     },
+  },
   cjkTypography: {
     title: "中文排版規範化",
     summary: "將在選取範圍內調整 {{spacing}} 處中英文間距、{{punctuation}} 處標點符號。",
