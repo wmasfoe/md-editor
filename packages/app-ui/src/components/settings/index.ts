@@ -1,5 +1,6 @@
 export * from "./settings-styles";
 export * from "./SettingsShell";
+export * from "./SettingsNumberField";
 export * from "./EditorSettingsPanel";
 export * from "./AppearanceSettingsPanel";
 export * from "./PluginSettingsPanel";

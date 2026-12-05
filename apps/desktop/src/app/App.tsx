@@ -188,7 +188,13 @@ function MainApp({
           hasWindowControlsInset
         />
         <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-          <SettingsPage surface="main" onApplyUpdate={() => void runEditorUpdateAction()} />
+          {/* 宿主已有可见标题（macOS 自绘标题栏）时才省略骨架内层标题；
+              否则（如 Windows 内嵌降级）由骨架自己提供可见大标题。 */}
+          <SettingsPage
+            surface="main"
+            showTitleHeader={!shouldShowOverlayTitleBar}
+            onApplyUpdate={() => void runEditorUpdateAction()}
+          />
         </div>
       </main>
     );

@@ -24,6 +24,7 @@ import {
   createAppEditorPreviewSession,
   listenToAppSettingsChanged,
   normalizeAiSettings,
+  normalizeEditorDisplaySettings,
   normalizeShortcutKey,
   publishAppLanguagePreview,
   saveAppSettings,
@@ -372,7 +373,7 @@ export function useSettingsController({
       await saveAppSettings({
         shortcuts: normalizedShortcuts,
         assetsDirectory: nextAssetsDirectory,
-        editor: editorSettingsDraft,
+        editor: normalizeEditorDisplaySettings(editorSettingsDraft),
         theme: themeDraft,
         ai: normalizeAiSettings(aiSettingsDraft),
         update: updateSettingsDraft,

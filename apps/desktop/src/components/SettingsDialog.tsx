@@ -1,5 +1,5 @@
 import { useTranslation } from "@md-editor/i18n";
-import { Suspense, lazy, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
@@ -42,14 +42,20 @@ const McpBridgeSettings = lazy(() =>
 interface SettingsPageProps {
   // "main" = 主窗口内嵌降级，"settings-window" = 独立设置窗口
   readonly surface?: "main" | "settings-window";
-  readonly onStartWindowDrag?: (event: MouseEvent<HTMLElement>) => void;
+  /**
+   * 是否由设置骨架自绘顶部标题区。
+   *
+   * 默认为 false：桌面设置窗口的上方已经有窗口标题（原生标题栏 + macOS 自绘 `AppTitleBar`），
+   * 再画一遍「设置」就是重复标题与 54px 占位。只有宿主没有可见标题时才传 true。
+   */
+  readonly showTitleHeader?: boolean;
   /** 内嵌设置页：安装已下载的更新并重启（由编辑器控制器完成未保存文档确认） */
   readonly onApplyUpdate?: () => void;
 }
 
 export function SettingsPage({
   surface = "main",
-  onStartWindowDrag,
+  showTitleHeader = false,
   onApplyUpdate,
 }: SettingsPageProps) {
   const { settings, updateStatus, skipUpdateVersion, updatePromptState, lastCheckedAt } =
@@ -130,7 +136,6 @@ export function SettingsPage({
       {
         id: "editor",
         label: t("settings.tabs.editor"),
-        description: t("settings.tabs.editorDesc"),
         panel: (
           <EditorSettingsPanel
             fontSize={{
@@ -182,7 +187,6 @@ export function SettingsPage({
       {
         id: "appearance",
         label: t("settings.tabs.appearance"),
-        description: t("settings.tabs.appearanceDesc"),
         panel: (
           <AppearanceSettingsPanel
             mode={ctrl.themeDraft.mode}
@@ -225,7 +229,6 @@ export function SettingsPage({
       {
         id: "plugins",
         label: t("settings.tabs.plugins"),
-        description: t("settings.tabs.pluginsDesc"),
         panel: (
           <PluginSettingsPanel plugins={ctrl.pluginsDraft} onTogglePlugin={ctrl.togglePluginDraft}>
             <ExternalPluginSettings />
@@ -235,7 +238,6 @@ export function SettingsPage({
       {
         id: "ai",
         label: t("settings.tabs.ai"),
-        description: t("settings.tabs.aiDesc"),
         panel: (
           <>
             <AiSettingsPanel
@@ -268,7 +270,6 @@ export function SettingsPage({
       {
         id: "shortcuts",
         label: t("settings.tabs.shortcuts"),
-        description: t("settings.tabs.shortcutsDesc"),
         panel: (
           <ShortcutSettingsPanel
             mode="editable"
@@ -289,7 +290,6 @@ export function SettingsPage({
       {
         id: "updates",
         label: t("settings.tabs.updates"),
-        description: t("settings.tabs.updatesDesc"),
         panel: (
           <UpdateSettingsPanel
             updateStatus={updateStatus}
@@ -309,7 +309,6 @@ export function SettingsPage({
       {
         id: "general",
         label: t("settings.tabs.general"),
-        description: t("settings.tabs.generalDesc"),
         panel: (
           <GeneralSettingsPanel
             language={{
@@ -349,6 +348,7 @@ export function SettingsPage({
       <SettingsShell
         variant="page"
         title={t("settings.title")}
+        showTitleHeader={showTitleHeader}
         tabs={tabs}
         selectedTabIndex={selectedTabIndex}
         onSelectTab={setSelectedTabIndex}
@@ -356,7 +356,6 @@ export function SettingsPage({
         onSave={() => void ctrl.saveSettings()}
         isSaving={ctrl.isSavingSettings}
         errorMessage={ctrl.settingsErrorMessage}
-        onStartWindowDrag={onStartWindowDrag}
         cancelText={t("common.cancel")}
         saveText={t("common.save")}
         loadingText={t("common.loading")}
