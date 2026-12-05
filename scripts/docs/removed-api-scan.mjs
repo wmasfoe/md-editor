@@ -39,6 +39,12 @@ export const REMOVED_API = [
     allow: ["packages/editor/tests/", ".omx/"],
   },
   {
+    id: "core/createAiWritingFeature",
+    pattern: "createAiWritingFeature",
+    replacement: "应用层注册 AI 写作命令（@md-editor/app-ui 的 commands/host-commands）",
+    allow: [".omx/", ".changeset/", "packages/core/CHANGELOG.md"],
+  },
+  {
     id: "plugin-sdk/mdx",
     pattern: "@md-editor/plugin-sdk/mdx",
     replacement: "@md-editor/shared/mdx",

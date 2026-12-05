@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { isTauri, invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useTranslation } from "@md-editor/i18n";
-import type { EditorMode } from "@md-editor/core";
+import type { EditorActionHandlers, EditorMode } from "@md-editor/core";
 import type { RuntimeFileService } from "@md-editor/file-system";
 import { useDocumentSnapshot } from "../document-store";
 import { useAppSettings } from "../settings-context";
@@ -45,7 +45,7 @@ import {
   requestCjkTypographyPreview,
 } from "../typography/cjk-typography";
 import { useCjkTypographyStore } from "../stores/cjk-typography-store";
-import { useEditorUiActions } from "@md-editor/app-ui";
+import { useEditorUiActions, type HostCommandActionHandlers } from "@md-editor/app-ui";
 import { type CodeMirrorEditorPorts } from "@md-editor/editor";
 import type { MdxComponentPlugin } from "@md-editor/shared/mdx";
 
@@ -170,481 +170,473 @@ export function useDesktopEditorController({
   }, [showToast]);
 
   // --- dispatchCommand ---
-  const dispatchCommand = useCallback(
-    async (id: string) => {
-      if (hasPendingConfirmation()) return;
-      const access = getRendererPorts();
-      if (access.status === "available") {
-        access.ports.flushPendingEdits?.();
-        if (dispatchEditorFormattingCommand(id, access.ports)) return;
-      }
-      await runtime.commands.dispatch(id, {
-        document: runtime.document,
-        actions: {
-          newDocument: createNewDocument,
-          openDocument,
-          openRecentDocument,
-          openFolder,
-          saveDocument: async () => {
-            await saveDocument(false);
-          },
-          saveDocumentAs: async () => {
-            await saveDocument(true);
-          },
-          openDocumentHistory: () => {
-            useDocumentUiStore.getState().openHistoryDrawer();
-          },
-          exportHtml: async () => {
-            const activeDocSnapshot = runtime.document.getSnapshot();
-            const styling = resolveExportStyling(settings);
-            const result = await exportDocumentAsHtml(
-              activeDocSnapshot.filePath,
-              activeDocSnapshot.markdown,
-              styling,
+  // 命令处理器对象：只在依赖变化时重建 —— 每个处理器都闭包住当前文档快照、设置、
+  // 渲染器端口与 AI 取消态。域内动作走 core 的契约，宿主自有动作（文件、设置、关于、
+  // 侧栏、AI 写作）走应用层的契约；两份契约在同一份对象上并存。
+  // `Required<...>`：接线的宿主必须实现全部 12 个槽位，命令注册了却没有实现会变成静默 no-op。
+  const commandActions = useMemo<EditorActionHandlers & Required<HostCommandActionHandlers>>(
+    () => ({
+      newDocument: createNewDocument,
+      openDocument,
+      openRecentDocument,
+      openFolder,
+      saveDocument: async () => {
+        await saveDocument(false);
+      },
+      saveDocumentAs: async () => {
+        await saveDocument(true);
+      },
+      openDocumentHistory: () => {
+        useDocumentUiStore.getState().openHistoryDrawer();
+      },
+      exportHtml: async () => {
+        const activeDocSnapshot = runtime.document.getSnapshot();
+        const styling = resolveExportStyling(settings);
+        const result = await exportDocumentAsHtml(
+          activeDocSnapshot.filePath,
+          activeDocSnapshot.markdown,
+          styling,
+        );
+        if (result.success) {
+          showToast(
+            result.filePath
+              ? t("toasts.exportToPath", { path: result.filePath })
+              : t("toasts.exportHtmlSuccess"),
+          );
+        } else if (result.message && result.message !== "已取消导出") {
+          showToast(t("toasts.exportFailed", { message: result.message }));
+        }
+      },
+      exportPdf: async () => {
+        const activeDocSnapshot = runtime.document.getSnapshot();
+        const styling = resolveExportStyling(settings);
+        const result = await exportDocumentAsPdf(
+          activeDocSnapshot.filePath,
+          activeDocSnapshot.markdown,
+          { pageSize: "A4", orientation: "portrait", margin: "15mm 20mm", ...styling },
+        );
+        if (result.success) {
+          if (result.filePath) {
+            showToast(t("toasts.exportToPath", { path: result.filePath }));
+          } else if (result.message) {
+            showToast(result.message);
+          } else {
+            showToast(t("toasts.exportPdfSuccess"));
+          }
+        } else if (result.message && result.message !== "已取消导出") {
+          showToast(t("toasts.exportFailed", { message: result.message }));
+        }
+      },
+      copyAsHtml: async () => {
+        const activeDocSnapshot = runtime.document.getSnapshot();
+        const styling = resolveExportStyling(settings);
+        const ok = await copyDocumentAsHtml(activeDocSnapshot.markdown, styling);
+        if (ok) {
+          showToast(t("toasts.copyHtmlSuccess"));
+        } else {
+          showToast(t("toasts.copyFailed"));
+        }
+      },
+      checkLinks: async () => {
+        const activeDocSnapshot = runtime.document.getSnapshot();
+        const res = await checkDocumentLinksAndLint(
+          activeDocSnapshot.filePath,
+          activeDocSnapshot.markdown,
+          getRendererPorts,
+          settings.editor.enableMarkdownLint,
+        );
+        if (res.total === 0) {
+          showToast(t("toasts.checkLinksPassed"));
+        } else {
+          showToast(
+            t("toasts.checkLinksFound", {
+              errors: res.errors,
+              warnings: res.warnings,
+            }),
+          );
+        }
+      },
+      runMarkdownLint: async () => {
+        const portsAccess = getRendererPorts();
+        if (portsAccess.status !== "available") {
+          return;
+        }
+        const res = portsAccess.ports.runMarkdownLint();
+        if (res.toggledOff) {
+          showToast(t("toasts.lintExited"));
+        } else if (res.total === 0) {
+          showToast(t("toasts.lintPassed"));
+        } else {
+          showToast(t("toasts.lintCompletedWithIssues", { count: res.total }));
+        }
+      },
+      fixAllMarkdownLint: async () => {
+        const portsAccess = getRendererPorts();
+        if (portsAccess.status !== "available") {
+          return;
+        }
+        const res = portsAccess.ports.fixAllMarkdownLint();
+        if (res.appliedCount > 0) {
+          if (res.remainingCount > 0) {
+            showToast(
+              t("toasts.lintFixAllPartial", {
+                applied: res.appliedCount,
+                remaining: res.remainingCount,
+              }),
             );
-            if (result.success) {
-              showToast(
-                result.filePath
-                  ? t("toasts.exportToPath", { path: result.filePath })
-                  : t("toasts.exportHtmlSuccess"),
-              );
-            } else if (result.message && result.message !== "已取消导出") {
-              showToast(t("toasts.exportFailed", { message: result.message }));
-            }
-          },
-          exportPdf: async () => {
-            const activeDocSnapshot = runtime.document.getSnapshot();
-            const styling = resolveExportStyling(settings);
-            const result = await exportDocumentAsPdf(
-              activeDocSnapshot.filePath,
-              activeDocSnapshot.markdown,
-              { pageSize: "A4", orientation: "portrait", margin: "15mm 20mm", ...styling },
-            );
-            if (result.success) {
-              if (result.filePath) {
-                showToast(t("toasts.exportToPath", { path: result.filePath }));
-              } else if (result.message) {
-                showToast(result.message);
-              } else {
-                showToast(t("toasts.exportPdfSuccess"));
-              }
-            } else if (result.message && result.message !== "已取消导出") {
-              showToast(t("toasts.exportFailed", { message: result.message }));
-            }
-          },
-          copyAsHtml: async () => {
-            const activeDocSnapshot = runtime.document.getSnapshot();
-            const styling = resolveExportStyling(settings);
-            const ok = await copyDocumentAsHtml(activeDocSnapshot.markdown, styling);
-            if (ok) {
-              showToast(t("toasts.copyHtmlSuccess"));
-            } else {
-              showToast(t("toasts.copyFailed"));
-            }
-          },
-          checkLinks: async () => {
-            const activeDocSnapshot = runtime.document.getSnapshot();
-            const res = await checkDocumentLinksAndLint(
-              activeDocSnapshot.filePath,
-              activeDocSnapshot.markdown,
-              getRendererPorts,
-              settings.editor.enableMarkdownLint,
-            );
-            if (res.total === 0) {
-              showToast(t("toasts.checkLinksPassed"));
-            } else {
-              showToast(
-                t("toasts.checkLinksFound", {
-                  errors: res.errors,
-                  warnings: res.warnings,
-                }),
-              );
-            }
-          },
-          runMarkdownLint: async () => {
-            const portsAccess = getRendererPorts();
-            if (portsAccess.status !== "available") {
-              return;
-            }
-            const res = portsAccess.ports.runMarkdownLint();
-            if (res.toggledOff) {
-              showToast(t("toasts.lintExited"));
-            } else if (res.total === 0) {
-              showToast(t("toasts.lintPassed"));
-            } else {
-              showToast(t("toasts.lintCompletedWithIssues", { count: res.total }));
-            }
-          },
-          fixAllMarkdownLint: async () => {
-            const portsAccess = getRendererPorts();
-            if (portsAccess.status !== "available") {
-              return;
-            }
-            const res = portsAccess.ports.fixAllMarkdownLint();
-            if (res.appliedCount > 0) {
-              if (res.remainingCount > 0) {
-                showToast(
-                  t("toasts.lintFixAllPartial", {
-                    applied: res.appliedCount,
-                    remaining: res.remainingCount,
-                  }),
-                );
-              } else {
-                showToast(t("toasts.lintFixAllSuccess", { applied: res.appliedCount }));
-              }
-            } else if (res.remainingCount > 0) {
-              showToast(t("toasts.lintFixAllUnfixable", { remaining: res.remainingCount }));
-            } else {
-              showToast(t("toasts.lintNoIssues"));
-            }
-          },
-          clearMarkdownLint: async () => {
-            const portsAccess = getRendererPorts();
-            if (portsAccess.status !== "available") {
-              return;
-            }
-            portsAccess.ports.clearMarkdownLint();
-            showToast(t("toasts.lintExited"));
-          },
-          openSettings,
-          openAbout,
-          // D-3 块操作：host→renderer 接线（view 在 renderer 侧，故经 ports 回调）。
-          // ports 不可用时静默 no-op，与本文件既有 `flushPendingEdits` 同款 fail-closed 语义。
-          // LOW 处置：ports 返回的 boolean **不再静默丢弃** —— false（目标不可操作，
-          // 如已在文档边界）与成功可区分，toast 告知而非无声吞掉。
-          moveBlockUp: () => {
-            const portsAccess = getRendererPorts();
-            if (portsAccess.status !== "available") {
-              return;
-            }
-            if (!portsAccess.ports.moveBlockUp()) {
-              showToast("块移动未执行（可能已在文档边界）。");
-            }
-          },
-          moveBlockDown: () => {
-            const portsAccess = getRendererPorts();
-            if (portsAccess.status !== "available") {
-              return;
-            }
-            if (!portsAccess.ports.moveBlockDown()) {
-              showToast("块移动未执行（可能已在文档边界）。");
-            }
-          },
-          duplicateBlock: () => {
-            const portsAccess = getRendererPorts();
-            if (portsAccess.status !== "available") {
-              return;
-            }
-            if (!portsAccess.ports.duplicateBlock()) {
-              showToast("块复制未执行。");
-            }
-          },
-          deleteBlock: () => {
-            const portsAccess = getRendererPorts();
-            if (portsAccess.status !== "available") {
-              return;
-            }
-            if (!portsAccess.ports.deleteBlock()) {
-              showToast("块删除未执行。");
-            }
-          },
-          executeFormatting: (commandId) => {
-            const portsAccess = getRendererPorts();
-            if (portsAccess.status === "available") {
-              portsAccess.ports.executeFormatting(commandId);
-            }
-          },
-          openFind: () => {
-            const portsAccess = getRendererPorts();
-            if (portsAccess.status === "available") {
-              portsAccess.ports.openFind();
-            }
-          },
-          openReplace: () => {
-            const portsAccess = getRendererPorts();
-            if (portsAccess.status === "available") {
-              portsAccess.ports.openReplace();
-            }
-          },
-          openMdxComponentMenu: async () => {
-            const insertable = runtime.mdxComponents.listInsertable();
-            if (insertable.length === 0) {
-              showToast("当前暂无可插入的 MDX 组件。");
-              return;
-            }
-            useDocumentUiStore.getState().openMdxComponentMenu();
-          },
-          openInsertTableDialog: async () => {
-            useDocumentUiStore.getState().openInsertTableDialog();
-          },
-          // 中文排版规范化：先向编辑器要计划（受保护范围由语法侧判定），再由对话框展示 diff。
-          // 这里不直接改文档：确认走 `applyCjkTypography`，过期预览不会落地。
-          openCjkTypography: async () => {
-            const portsAccess = getRendererPorts();
-            const request = requestCjkTypographyPreview(
-              portsAccess.status === "available" ? portsAccess.ports : null,
-            );
-            if (request.kind === "ready") {
-              useCjkTypographyStore.getState().showPlan(request.plan);
-              return;
-            }
-            showToast(t(cjkTypographyNoticeKey(request.notice)));
-          },
-          continueAiWriting: async () => {
-            const portsAccess = getRendererPorts();
-            if (portsAccess.status !== "available") {
-              showToast("当前编辑器未就绪。");
-              return;
-            }
-            const readiness = desktopAiService.checkReadiness(settings.ai, "continuation");
-            if (readiness) {
-              showToast(readiness);
-              return;
-            }
-            const selection = portsAccess.ports.getSelectionSnapshot();
-            const markdown = snapshot.markdown;
-            // 续写插入点始终在选区末尾（无选区时即为光标位置），保证续写内容作为幽灵文本追加渲染
-            const insertPosition = selection.to;
-            const before = markdown.slice(0, insertPosition);
-            const after = markdown.slice(insertPosition);
-            const selectedText = selection.text;
+          } else {
+            showToast(t("toasts.lintFixAllSuccess", { applied: res.appliedCount }));
+          }
+        } else if (res.remainingCount > 0) {
+          showToast(t("toasts.lintFixAllUnfixable", { remaining: res.remainingCount }));
+        } else {
+          showToast(t("toasts.lintNoIssues"));
+        }
+      },
+      clearMarkdownLint: async () => {
+        const portsAccess = getRendererPorts();
+        if (portsAccess.status !== "available") {
+          return;
+        }
+        portsAccess.ports.clearMarkdownLint();
+        showToast(t("toasts.lintExited"));
+      },
+      openSettings,
+      openAbout,
+      // D-3 块操作：host→renderer 接线（view 在 renderer 侧，故经 ports 回调）。
+      // ports 不可用时静默 no-op，与本文件既有 `flushPendingEdits` 同款 fail-closed 语义。
+      // LOW 处置：ports 返回的 boolean **不再静默丢弃** —— false（目标不可操作，
+      // 如已在文档边界）与成功可区分，toast 告知而非无声吞掉。
+      moveBlockUp: () => {
+        const portsAccess = getRendererPorts();
+        if (portsAccess.status !== "available") {
+          return;
+        }
+        if (!portsAccess.ports.moveBlockUp()) {
+          showToast("块移动未执行（可能已在文档边界）。");
+        }
+      },
+      moveBlockDown: () => {
+        const portsAccess = getRendererPorts();
+        if (portsAccess.status !== "available") {
+          return;
+        }
+        if (!portsAccess.ports.moveBlockDown()) {
+          showToast("块移动未执行（可能已在文档边界）。");
+        }
+      },
+      duplicateBlock: () => {
+        const portsAccess = getRendererPorts();
+        if (portsAccess.status !== "available") {
+          return;
+        }
+        if (!portsAccess.ports.duplicateBlock()) {
+          showToast("块复制未执行。");
+        }
+      },
+      deleteBlock: () => {
+        const portsAccess = getRendererPorts();
+        if (portsAccess.status !== "available") {
+          return;
+        }
+        if (!portsAccess.ports.deleteBlock()) {
+          showToast("块删除未执行。");
+        }
+      },
+      executeFormatting: (commandId) => {
+        const portsAccess = getRendererPorts();
+        if (portsAccess.status === "available") {
+          portsAccess.ports.executeFormatting(commandId);
+        }
+      },
+      openFind: () => {
+        const portsAccess = getRendererPorts();
+        if (portsAccess.status === "available") {
+          portsAccess.ports.openFind();
+        }
+      },
+      openReplace: () => {
+        const portsAccess = getRendererPorts();
+        if (portsAccess.status === "available") {
+          portsAccess.ports.openReplace();
+        }
+      },
+      openMdxComponentMenu: async () => {
+        const insertable = runtime.mdxComponents.listInsertable();
+        if (insertable.length === 0) {
+          showToast("当前暂无可插入的 MDX 组件。");
+          return;
+        }
+        useDocumentUiStore.getState().openMdxComponentMenu();
+      },
+      openInsertTableDialog: async () => {
+        useDocumentUiStore.getState().openInsertTableDialog();
+      },
+      // 中文排版规范化：先向编辑器要计划（受保护范围由语法侧判定），再由对话框展示 diff。
+      // 这里不直接改文档：确认走 `applyCjkTypography`，过期预览不会落地。
+      openCjkTypography: async () => {
+        const portsAccess = getRendererPorts();
+        const request = requestCjkTypographyPreview(
+          portsAccess.status === "available" ? portsAccess.ports : null,
+        );
+        if (request.kind === "ready") {
+          useCjkTypographyStore.getState().showPlan(request.plan);
+          return;
+        }
+        showToast(t(cjkTypographyNoticeKey(request.notice)));
+      },
+      continueAiWriting: async () => {
+        const portsAccess = getRendererPorts();
+        if (portsAccess.status !== "available") {
+          showToast("当前编辑器未就绪。");
+          return;
+        }
+        const readiness = desktopAiService.checkReadiness(settings.ai, "continuation");
+        if (readiness) {
+          showToast(readiness);
+          return;
+        }
+        const selection = portsAccess.ports.getSelectionSnapshot();
+        const markdown = snapshot.markdown;
+        // 续写插入点始终在选区末尾（无选区时即为光标位置），保证续写内容作为幽灵文本追加渲染
+        const insertPosition = selection.to;
+        const before = markdown.slice(0, insertPosition);
+        const after = markdown.slice(insertPosition);
+        const selectedText = selection.text;
 
-            const docKey = snapshot.filePath || "untitled";
-            const docContext = desktopAiService.documentContext.getOrExtract(docKey, markdown);
+        const docKey = snapshot.filePath || "untitled";
+        const docContext = desktopAiService.documentContext.getOrExtract(docKey, markdown);
 
-            if (manualAiAbortControllerRef.current) {
-              manualAiAbortControllerRef.current.abort();
-            }
-            const controller = new AbortController();
-            manualAiAbortControllerRef.current = controller;
+        if (manualAiAbortControllerRef.current) {
+          manualAiAbortControllerRef.current.abort();
+        }
+        const controller = new AbortController();
+        manualAiAbortControllerRef.current = controller;
 
-            try {
-              // 写作偏好：云端首次使用需手动授权；是否附带由服务内闸门决定。
-              const profile = getStyleProfileForRequest(settings.ai);
-              const requestSettings = await ensureStyleCloudConsent(settings, profile);
-              showToast("AI 续写思考中...");
-              const suggestion = await desktopAiService.continueWriting(
-                requestSettings.ai,
-                {
-                  before,
-                  after,
-                  selectedText,
-                  mode: snapshot.mode,
-                  document: {
-                    filePath: snapshot.filePath,
-                  },
-                  documentContext: docContext,
-                },
-                { isGhostText: false, signal: controller.signal, profile },
-              );
+        try {
+          // 写作偏好：云端首次使用需手动授权；是否附带由服务内闸门决定。
+          const profile = getStyleProfileForRequest(settings.ai);
+          const requestSettings = await ensureStyleCloudConsent(settings, profile);
+          showToast("AI 续写思考中...");
+          const suggestion = await desktopAiService.continueWriting(
+            requestSettings.ai,
+            {
+              before,
+              after,
+              selectedText,
+              mode: snapshot.mode,
+              document: {
+                filePath: snapshot.filePath,
+              },
+              documentContext: docContext,
+            },
+            { isGhostText: false, signal: controller.signal, profile },
+          );
 
-              if (import.meta.env.DEV) {
-                console.debug("[AI Desktop] 手动续写结果 (ai.continueWriting):", suggestion);
-              }
+          if (import.meta.env.DEV) {
+            console.debug("[AI Desktop] 手动续写结果 (ai.continueWriting):", suggestion);
+          }
 
-              if (suggestion.continuation) {
-                portsAccess.ports.showSuggestion({
-                  from: insertPosition,
-                  to: insertPosition,
-                  text: suggestion.continuation,
-                  cursorAnchor: insertPosition,
-                });
-                showToast("AI 续写建议已就绪，按 Tab 采纳，按 Esc 放弃。");
-              } else {
-                showToast("未能生成有效续写建议。");
-              }
-            } catch (error) {
-              if (controller.signal.aborted) {
-                return;
-              }
-              if (import.meta.env.DEV) {
-                console.error("AI 续写请求失败:", error);
-              }
-              const message =
-                typeof error === "string"
-                  ? error
-                  : error instanceof Error
-                    ? error.message
-                    : typeof error === "object" && error !== null && "message" in error
-                      ? String((error as { message: unknown }).message)
-                      : "AI 请求失败。";
-              showToast(message);
-            }
-          },
-          fixAiGrammar: async () => {
-            const portsAccess = getRendererPorts();
-            if (portsAccess.status !== "available") {
-              showToast("当前编辑器未就绪。");
-              return;
-            }
-            const readiness = desktopAiService.checkReadiness(settings.ai, "editing");
-            if (readiness) {
-              showToast(readiness);
-              return;
-            }
-            const selection = portsAccess.ports.getSelectionSnapshot();
-            const markdown = snapshot.markdown;
-            const cursorAnchor = selection.from;
-            let targetFrom = selection.from;
-            let targetTo = selection.to;
-            let selectedText = selection.text;
+          if (suggestion.continuation) {
+            portsAccess.ports.showSuggestion({
+              from: insertPosition,
+              to: insertPosition,
+              text: suggestion.continuation,
+              cursorAnchor: insertPosition,
+            });
+            showToast("AI 续写建议已就绪，按 Tab 采纳，按 Esc 放弃。");
+          } else {
+            showToast("未能生成有效续写建议。");
+          }
+        } catch (error) {
+          if (controller.signal.aborted) {
+            return;
+          }
+          if (import.meta.env.DEV) {
+            console.error("AI 续写请求失败:", error);
+          }
+          const message =
+            typeof error === "string"
+              ? error
+              : error instanceof Error
+                ? error.message
+                : typeof error === "object" && error !== null && "message" in error
+                  ? String((error as { message: unknown }).message)
+                  : "AI 请求失败。";
+          showToast(message);
+        }
+      },
+      fixAiGrammar: async () => {
+        const portsAccess = getRendererPorts();
+        if (portsAccess.status !== "available") {
+          showToast("当前编辑器未就绪。");
+          return;
+        }
+        const readiness = desktopAiService.checkReadiness(settings.ai, "editing");
+        if (readiness) {
+          showToast(readiness);
+          return;
+        }
+        const selection = portsAccess.ports.getSelectionSnapshot();
+        const markdown = snapshot.markdown;
+        const cursorAnchor = selection.from;
+        let targetFrom = selection.from;
+        let targetTo = selection.to;
+        let selectedText = selection.text;
 
-            // 若未选中文本，则自动选取光标所在的当前句子/整行进行分析
-            if (targetFrom === targetTo) {
-              const lineStart = markdown.lastIndexOf("\n", targetFrom - 1) + 1;
-              const lineEndIndex = markdown.indexOf("\n", targetFrom);
-              const lineEnd = lineEndIndex === -1 ? markdown.length : lineEndIndex;
-              if (lineEnd > lineStart) {
-                targetFrom = lineStart;
-                targetTo = lineEnd;
-                selectedText = markdown.slice(lineStart, lineEnd);
-              }
-            }
+        // 若未选中文本，则自动选取光标所在的当前句子/整行进行分析
+        if (targetFrom === targetTo) {
+          const lineStart = markdown.lastIndexOf("\n", targetFrom - 1) + 1;
+          const lineEndIndex = markdown.indexOf("\n", targetFrom);
+          const lineEnd = lineEndIndex === -1 ? markdown.length : lineEndIndex;
+          if (lineEnd > lineStart) {
+            targetFrom = lineStart;
+            targetTo = lineEnd;
+            selectedText = markdown.slice(lineStart, lineEnd);
+          }
+        }
 
-            const before = markdown.slice(0, targetFrom);
-            const after = markdown.slice(targetTo);
-            const docKey = snapshot.filePath || "untitled";
-            const docContext = desktopAiService.documentContext.getOrExtract(docKey, markdown);
+        const before = markdown.slice(0, targetFrom);
+        const after = markdown.slice(targetTo);
+        const docKey = snapshot.filePath || "untitled";
+        const docContext = desktopAiService.documentContext.getOrExtract(docKey, markdown);
 
-            if (manualAiAbortControllerRef.current) {
-              manualAiAbortControllerRef.current.abort();
-            }
-            const controller = new AbortController();
-            manualAiAbortControllerRef.current = controller;
+        if (manualAiAbortControllerRef.current) {
+          manualAiAbortControllerRef.current.abort();
+        }
+        const controller = new AbortController();
+        manualAiAbortControllerRef.current = controller;
 
-            try {
-              // 与手动续写一致：云端首次使用写作偏好需要授权。
-              const gecProfile = getStyleProfileForRequest(settings.ai);
-              const gecSettings = await ensureStyleCloudConsent(settings, gecProfile);
-              showToast("AI 语法修复分析中...");
-              const suggestion = await desktopAiService.fixGrammar(
-                gecSettings.ai,
-                {
-                  before,
-                  after,
-                  selectedText,
-                  mode: snapshot.mode,
-                  document: {
-                    filePath: snapshot.filePath,
-                  },
-                  documentContext: docContext,
-                },
-                {
-                  signal: controller.signal,
-                  // 写作偏好：避免把用户习惯判为错误，并给出风格统一建议（闸门在服务内）。
-                  profile: gecProfile,
-                },
-              );
+        try {
+          // 与手动续写一致：云端首次使用写作偏好需要授权。
+          const gecProfile = getStyleProfileForRequest(settings.ai);
+          const gecSettings = await ensureStyleCloudConsent(settings, gecProfile);
+          showToast("AI 语法修复分析中...");
+          const suggestion = await desktopAiService.fixGrammar(
+            gecSettings.ai,
+            {
+              before,
+              after,
+              selectedText,
+              mode: snapshot.mode,
+              document: {
+                filePath: snapshot.filePath,
+              },
+              documentContext: docContext,
+            },
+            {
+              signal: controller.signal,
+              // 写作偏好：避免把用户习惯判为错误，并给出风格统一建议（闸门在服务内）。
+              profile: gecProfile,
+            },
+          );
 
-              if (import.meta.env.DEV) {
-                console.debug("[AI Manual Fix] 审校结果:", suggestion);
-              }
+          if (import.meta.env.DEV) {
+            console.debug("[AI Manual Fix] 审校结果:", suggestion);
+          }
 
-              // 每处修改都成为一个建议项；写作偏好的风格建议带“风格”标记，与修正分开。
-              const items = toGrammarSuggestionItems(suggestion, {
-                from: targetFrom,
-                to: targetTo,
-                text: selectedText,
-                markdown,
+          // 每处修改都成为一个建议项；写作偏好的风格建议带“风格”标记，与修正分开。
+          const items = toGrammarSuggestionItems(suggestion, {
+            from: targetFrom,
+            to: targetTo,
+            text: selectedText,
+            markdown,
+          });
+          if (items.length === 0) {
+            showToast("未发现明显语法、错别字或标点问题。");
+            return;
+          }
+          portsAccess.ports.showSuggestion({ items, activeIndex: 0, cursorAnchor });
+          showToast(
+            suggestion.edit?.reason
+              ? `AI 建议：${suggestion.edit.reason}（Tab 接受 · Esc 取消）`
+              : "AI 修复建议已就绪，按 Tab 接受，Esc 取消。",
+          );
+        } catch (error) {
+          if (controller.signal.aborted) {
+            return;
+          }
+          if (import.meta.env.DEV) {
+            console.error("AI 语法修复请求失败:", error);
+          }
+          const message =
+            typeof error === "string"
+              ? error
+              : error instanceof Error
+                ? error.message
+                : typeof error === "object" && error !== null && "message" in error
+                  ? String((error as { message: unknown }).message)
+                  : "AI 请求失败。";
+          showToast(message);
+        }
+      },
+      toggleSourceMode,
+      showWysiwygMode: () => switchMode("wysiwyg"),
+      // D-2 视图模式：host→renderer 接线（mode 存于 renderer StateField，经 ports），
+      // 并把权威状态镜像到 macOS View 菜单勾选项（Rust 侧按状态重建菜单）。
+      toggleFocusMode: () => {
+        const portsAccess = getRendererPorts();
+        if (portsAccess.status !== "available") {
+          // LOW-3：菜单点击已自旋勾选，但 renderer 不可用无法写镜像 →
+          // 重建菜单读回镜像，让原生勾选回退到真实状态（不误导用户）。
+          if (isTauri()) {
+            void invoke("reapply_app_menu").catch((error: unknown) => {
+              console.warn("reapply_app_menu failed:", error);
+            });
+          }
+          return;
+        }
+        const next = portsAccess.ports.toggleFocusMode();
+        // S1(b)：**勾选态请求的记录与 Tauri 可用性无关** —— 浏览器内 E2E 必须能断言
+        // 「两条切换路径都请求了同一个勾选态」；真实 `invoke` 仍仅在 Tauri 下执行。
+        recordModeMenuChecked("focus", next);
+        if (isTauri()) {
+          void invoke("set_mode_menu_checked", { mode: "focus", checked: next }).catch(
+            (error: unknown) => {
+              // 尽力镜像（renderer 单一事实源，勾选滞后会在下次切换自愈），
+              // 但失败必须留痕 —— 不静默吞（ai-slop-cleaner Pass 3）。
+              console.warn("set_mode_menu_checked(focus) failed:", error);
+              // 轮2 architect WATCH② 全闭：state 未写入 → 重建菜单读回旧镜像，
+              // 让自旋勾选立即回真值（不再悬置到下次切换）；兑底失败同样留痕。
+              void invoke("reapply_app_menu").catch((reapplyError: unknown) => {
+                console.warn("reapply_app_menu fallback failed:", reapplyError);
               });
-              if (items.length === 0) {
-                showToast("未发现明显语法、错别字或标点问题。");
-                return;
-              }
-              portsAccess.ports.showSuggestion({ items, activeIndex: 0, cursorAnchor });
-              showToast(
-                suggestion.edit?.reason
-                  ? `AI 建议：${suggestion.edit.reason}（Tab 接受 · Esc 取消）`
-                  : "AI 修复建议已就绪，按 Tab 接受，Esc 取消。",
-              );
-            } catch (error) {
-              if (controller.signal.aborted) {
-                return;
-              }
-              if (import.meta.env.DEV) {
-                console.error("AI 语法修复请求失败:", error);
-              }
-              const message =
-                typeof error === "string"
-                  ? error
-                  : error instanceof Error
-                    ? error.message
-                    : typeof error === "object" && error !== null && "message" in error
-                      ? String((error as { message: unknown }).message)
-                      : "AI 请求失败。";
-              showToast(message);
-            }
-          },
-          toggleSourceMode,
-          showWysiwygMode: () => switchMode("wysiwyg"),
-          // D-2 视图模式：host→renderer 接线（mode 存于 renderer StateField，经 ports），
-          // 并把权威状态镜像到 macOS View 菜单勾选项（Rust 侧按状态重建菜单）。
-          toggleFocusMode: () => {
-            const portsAccess = getRendererPorts();
-            if (portsAccess.status !== "available") {
-              // LOW-3：菜单点击已自旋勾选，但 renderer 不可用无法写镜像 →
-              // 重建菜单读回镜像，让原生勾选回退到真实状态（不误导用户）。
-              if (isTauri()) {
-                void invoke("reapply_app_menu").catch((error: unknown) => {
-                  console.warn("reapply_app_menu failed:", error);
-                });
-              }
-              return;
-            }
-            const next = portsAccess.ports.toggleFocusMode();
-            // S1(b)：**勾选态请求的记录与 Tauri 可用性无关** —— 浏览器内 E2E 必须能断言
-            // 「两条切换路径都请求了同一个勾选态」；真实 `invoke` 仍仅在 Tauri 下执行。
-            recordModeMenuChecked("focus", next);
-            if (isTauri()) {
-              void invoke("set_mode_menu_checked", { mode: "focus", checked: next }).catch(
-                (error: unknown) => {
-                  // 尽力镜像（renderer 单一事实源，勾选滞后会在下次切换自愈），
-                  // 但失败必须留痕 —— 不静默吞（ai-slop-cleaner Pass 3）。
-                  console.warn("set_mode_menu_checked(focus) failed:", error);
-                  // 轮2 architect WATCH② 全闭：state 未写入 → 重建菜单读回旧镜像，
-                  // 让自旋勾选立即回真值（不再悬置到下次切换）；兑底失败同样留痕。
-                  void invoke("reapply_app_menu").catch((reapplyError: unknown) => {
-                    console.warn("reapply_app_menu fallback failed:", reapplyError);
-                  });
-                },
-              );
-            }
-          },
-          toggleTypewriterMode: () => {
-            const portsAccess = getRendererPorts();
-            if (portsAccess.status !== "available") {
-              // LOW-3：同 toggleFocusMode —— 重建菜单回读镜像（失败留痕，不静默）
-              if (isTauri()) {
-                void invoke("reapply_app_menu").catch((error: unknown) => {
-                  console.warn("reapply_app_menu failed:", error);
-                });
-              }
-              return;
-            }
-            const next = portsAccess.ports.toggleTypewriterMode();
-            // S1(b)：同上 —— 记录与 Tauri 可用性无关
-            recordModeMenuChecked("typewriter", next);
-            if (isTauri()) {
-              void invoke("set_mode_menu_checked", { mode: "typewriter", checked: next }).catch(
-                (error: unknown) => {
-                  // 同上：best-effort 镜像 + 失败留痕（ai-slop-cleaner Pass 3）
-                  console.warn("set_mode_menu_checked(typewriter) failed:", error);
-                  // 轮2 architect WATCH② 全闭：同 focus 分支 —— 失败即重建回读镜像
-                  void invoke("reapply_app_menu").catch((reapplyError: unknown) => {
-                    console.warn("reapply_app_menu fallback failed:", reapplyError);
-                  });
-                },
-              );
-            }
-          },
-          toggleSidebarPrimary: () => setIsSidebarVisible((v) => !v),
-        },
-      });
-    },
+            },
+          );
+        }
+      },
+      toggleTypewriterMode: () => {
+        const portsAccess = getRendererPorts();
+        if (portsAccess.status !== "available") {
+          // LOW-3：同 toggleFocusMode —— 重建菜单回读镜像（失败留痕，不静默）
+          if (isTauri()) {
+            void invoke("reapply_app_menu").catch((error: unknown) => {
+              console.warn("reapply_app_menu failed:", error);
+            });
+          }
+          return;
+        }
+        const next = portsAccess.ports.toggleTypewriterMode();
+        // S1(b)：同上 —— 记录与 Tauri 可用性无关
+        recordModeMenuChecked("typewriter", next);
+        if (isTauri()) {
+          void invoke("set_mode_menu_checked", { mode: "typewriter", checked: next }).catch(
+            (error: unknown) => {
+              // 同上：best-effort 镜像 + 失败留痕（ai-slop-cleaner Pass 3）
+              console.warn("set_mode_menu_checked(typewriter) failed:", error);
+              // 轮2 architect WATCH② 全闭：同 focus 分支 —— 失败即重建回读镜像
+              void invoke("reapply_app_menu").catch((reapplyError: unknown) => {
+                console.warn("reapply_app_menu fallback failed:", reapplyError);
+              });
+            },
+          );
+        }
+      },
+      toggleSidebarPrimary: () => setIsSidebarVisible((v) => !v),
+    }),
     [
       createNewDocument,
       getRendererPorts,
-      hasPendingConfirmation,
       openAbout,
       openDocument,
       openFolder,
@@ -659,6 +651,24 @@ export function useDesktopEditorController({
       t,
       toggleSourceMode,
     ],
+  );
+
+  // 宿主命令描述符只注册一次，处理器随这次 dispatch 的 context 一起传下去 ——
+  // 命令永远用发起分发的这一份，而不是模块里「最后发布的那一份」。
+  const dispatchCommand = useCallback(
+    async (id: string) => {
+      if (hasPendingConfirmation()) return;
+      const access = getRendererPorts();
+      if (access.status === "available") {
+        access.ports.flushPendingEdits?.();
+        if (dispatchEditorFormattingCommand(id, access.ports)) return;
+      }
+      await runtime.commands.dispatch(id, {
+        document: runtime.document,
+        actions: commandActions,
+      });
+    },
+    [commandActions, getRendererPorts, hasPendingConfirmation],
   );
 
   // --- runEditorUpdateAction ---

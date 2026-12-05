@@ -90,30 +90,26 @@ export interface FeatureRegistry {
   list(): readonly FeatureDescriptor[];
 }
 
+/**
+ * 域内内置命令的 id 联合。
+ *
+ * 只登记 Markdown 编辑领域内的命令：格式化、块操作、查找替换、lint、视图轴、表格、MDX、
+ * 导出与链接检查。宿主自有命令（新建/打开/保存、设置、关于、侧栏、AI 写作、文档历史）
+ * 由应用层注册（见 `@md-editor/app-ui` 的 `host-commands`），core 不认识这些 id ——
+ * 否则任何外部宿主都会被 Inkpoint 的功能清单牵着走。
+ */
 export type BuiltInCommandId =
-  | "file.new"
-  | "file.open"
-  | "file.openRecent"
-  | "file.openFolder"
-  | "file.save"
-  | "file.saveAs"
-  | "file.history"
   | "file.exportHtml"
   | "file.exportPdf"
   | "edit.copyAsHtml"
   | "file.checkLinks"
-  | "settings.open"
-  | "app.about"
   | "mdx.openComponentMenu"
   | "table.insert"
   | "edit.cjkTypography"
   | "view.toggleSource"
   | "view.showWysiwyg"
-  | "view.toggleSidebarPrimary"
   | "view.toggleFocusMode"
   | "view.toggleTypewriterMode"
-  | "ai.continueWriting"
-  | "ai.fixGrammar"
   | "block.moveUp"
   | "block.moveDown"
   | "block.duplicate"
@@ -143,21 +139,17 @@ export type BuiltInCommandId =
   | "format.heading6"
   | "format.paragraph";
 
+/**
+ * 域内命令的动作契约：宿主实现哪些都可以，未实现即由命令注册表降级为 no-op。
+ *
+ * 只登记 core 认识的动作。宿主自有命令的动作契约由应用层自己定义
+ * （`@md-editor/app-ui` 的 `HostCommandActionHandlers`），core 不做各家功能清单的交集。
+ */
 export interface EditorActionHandlers {
-  readonly newDocument?: () => void | Promise<void>;
-  readonly openDocument?: () => void | Promise<void>;
-  readonly openRecentDocument?: () => void | Promise<void>;
-  readonly openFolder?: () => void | Promise<void>;
-  readonly saveDocument?: () => void | Promise<void>;
-  readonly saveDocumentAs?: () => void | Promise<void>;
-  readonly openDocumentHistory?: () => void | Promise<void>;
   readonly exportHtml?: () => void | Promise<void>;
   readonly exportPdf?: () => void | Promise<void>;
   readonly copyAsHtml?: () => void | Promise<void>;
   readonly checkLinks?: () => void | Promise<void>;
-  readonly openSettings?: () => void | Promise<void>;
-  /** 打开关于窗口/弹窗；未实现的宿主会被命令注册表降级为 no-op */
-  readonly openAbout?: () => void | Promise<void>;
   readonly openMdxComponentMenu?: () => void | Promise<void>;
   readonly openInsertTableDialog?: () => void | Promise<void>;
   /**
@@ -179,9 +171,6 @@ export interface EditorActionHandlers {
   readonly duplicateBlock?: () => void | Promise<void>;
   /** D-3 块操作：删除块（走受保护事务，undo 可恢复） */
   readonly deleteBlock?: () => void | Promise<void>;
-  readonly toggleSidebarPrimary?: () => void | Promise<void>;
-  readonly continueAiWriting?: () => void | Promise<void>;
-  readonly fixAiGrammar?: () => void | Promise<void>;
   readonly runMarkdownLint?: () => void | Promise<void>;
   readonly fixAllMarkdownLint?: () => void | Promise<void>;
   readonly clearMarkdownLint?: () => void | Promise<void>;
@@ -352,20 +341,11 @@ export function createFeatureRegistry(): FeatureRegistry {
 }
 
 /**
- * 打开文件夹的默认快捷键。
- *
- * 不能占用 `Mod-Shift-O`：那是有序列表 `format.orderedList` 的默认键。
- * 原生菜单加速键（尤其 macOS）会先于 webview 的 keydown 生效，两者撞车时有序列表失效。
- * `Mod-Alt-O` 与「打开文件」`Mod-o` 同族，且不与现有 Mod-Alt-* 条目冲突。
- */
-export const OPEN_FOLDER_SHORTCUT = "Mod-Alt-O";
-
-/**
  * 切换源码 / 所见即所得（`view.toggleSource`）的默认键位。
  *
- * 与 `OPEN_FOLDER_SHORTCUT` 同一范式：把 chord 暴露给需要"自己实现这个命令"的接入层，
- * 避免各处再抄一遍字面量。编辑器包用它安装内置绑定（桥接层同时持有 DocumentState 与
- * 渲染器，能独立完成两阶段切换），宿主不再需要自己绑这个键。
+ * 把 chord 暴露给需要"自己实现这个命令"的接入层，避免各处再抄一遍字面量。编辑器包用它
+ * 安装内置绑定（桥接层同时持有 DocumentState 与渲染器，能独立完成两阶段切换），
+ * 宿主不再需要自己绑这个键。
  */
 export const TOGGLE_SOURCE_SHORTCUT = "Mod-/";
 
@@ -374,43 +354,8 @@ export function createBuiltInEditorFeature(): FeatureDescriptor {
     id: "editor.built-in",
     title: "Built-in editor commands",
     setup(context) {
-      registerActionCommand(context.commands, "file.new", "New Document", "newDocument", {
-        group: "文件",
-        keywords: ["新建", "new"],
-      });
-      registerActionCommand(context.commands, "file.open", "Open File", "openDocument", {
-        group: "文件",
-        keywords: ["打开", "open"],
-      });
-      registerActionCommand(
-        context.commands,
-        "file.openRecent",
-        "Open Recent File",
-        "openRecentDocument",
-        { group: "文件", keywords: ["最近", "recent"] },
-      );
-      registerActionCommand(context.commands, "file.openFolder", "Open Folder", "openFolder", {
-        group: "文件",
-        keywords: ["文件夹", "folder"],
-      });
-      registerActionCommand(context.commands, "file.save", "Save", "saveDocument", {
-        group: "文件",
-        keywords: ["保存", "save"],
-      });
-      registerActionCommand(context.commands, "file.saveAs", "Save As", "saveDocumentAs", {
-        group: "文件",
-        keywords: ["另存为", "save as"],
-      });
-      registerActionCommand(
-        context.commands,
-        "file.history",
-        "Document History",
-        "openDocumentHistory",
-        {
-          group: "文件",
-          keywords: ["历史", "版本", "快照", "history", "snapshot", "revert"],
-        },
-      );
+      // 宿主自有命令（新建/打开/保存、文档历史、设置、关于、侧栏、AI 写作）不在这里注册：
+      // 它们属于应用层，见 `@md-editor/app-ui` 的 `host-commands`。
       registerActionCommand(context.commands, "file.exportHtml", "Export as HTML", "exportHtml", {
         group: "文件",
         keywords: ["导出", "html", "export", "web"],
@@ -433,14 +378,6 @@ export function createBuiltInEditorFeature(): FeatureDescriptor {
           keywords: ["链接", "检查", "lint", "link", "check"],
         },
       );
-      registerActionCommand(context.commands, "settings.open", "Settings", "openSettings", {
-        group: "设置",
-        keywords: ["设置", "偏好", "settings"],
-      });
-      registerActionCommand(context.commands, "app.about", "About Inkpoint", "openAbout", {
-        group: "设置",
-        keywords: ["关于", "版本", "about", "version"],
-      });
       registerActionCommand(
         context.commands,
         "mdx.openComponentMenu",
@@ -503,13 +440,6 @@ export function createBuiltInEditorFeature(): FeatureDescriptor {
         group: "视图",
         keywords: ["编辑", "wysiwyg"],
       });
-      registerActionCommand(
-        context.commands,
-        "view.toggleSidebarPrimary",
-        "Toggle File Tree and Outline",
-        "toggleSidebarPrimary",
-        { group: "视图", keywords: ["侧栏", "sidebar", "outline"] },
-      );
       registerActionCommand(context.commands, "lint.run", "Run Markdown Lint", "runMarkdownLint", {
         group: "编辑",
         keywords: ["lint", "markdownlint", "规范", "检查", "切换"],
@@ -565,16 +495,6 @@ export function createBuiltInEditorFeature(): FeatureDescriptor {
         owner: "editor",
       });
       context.keymaps.register({
-        id: "view.toggleSidebarPrimary",
-        key: "Mod-Shift-B",
-        commandId: "view.toggleSidebarPrimary",
-      });
-      context.keymaps.register({
-        id: "settings.open",
-        key: "Mod-,",
-        commandId: "settings.open",
-      });
-      context.keymaps.register({
         id: "mdx.openComponentMenu",
         key: "Mod-Shift-M",
         commandId: "mdx.openComponentMenu",
@@ -583,65 +503,6 @@ export function createBuiltInEditorFeature(): FeatureDescriptor {
         id: "table.insert",
         key: "Mod-Alt-T",
         commandId: "table.insert",
-      });
-
-      context.keymaps.register({
-        id: "file.save",
-        key: "Mod-s",
-        commandId: "file.save",
-      });
-      context.keymaps.register({
-        id: "file.saveAs",
-        key: "Mod-Alt-S",
-        commandId: "file.saveAs",
-      });
-      context.keymaps.register({
-        id: "file.new",
-        key: "Mod-n",
-        commandId: "file.new",
-      });
-      context.keymaps.register({
-        id: "file.open",
-        key: "Mod-o",
-        commandId: "file.open",
-      });
-      context.keymaps.register({
-        id: "file.openFolder",
-        key: OPEN_FOLDER_SHORTCUT,
-        commandId: "file.openFolder",
-      });
-    },
-  };
-}
-
-export function createAiWritingFeature(): FeatureDescriptor {
-  return {
-    id: "editor.ai-writing",
-    title: "AI writing commands",
-    setup(context) {
-      registerActionCommand(
-        context.commands,
-        "ai.continueWriting",
-        "Continue Writing with AI",
-        "continueAiWriting",
-        { group: "AI", keywords: ["ai", "续写", "写作", "continue"] },
-      );
-      registerActionCommand(
-        context.commands,
-        "ai.fixGrammar",
-        "Fix Grammar and Polish with AI",
-        "fixAiGrammar",
-        { group: "AI", keywords: ["ai", "修复", "纠错", "语法", "润色", "fix", "grammar"] },
-      );
-      context.keymaps.register({
-        id: "ai.continueWriting",
-        key: "Mod-Shift-A",
-        commandId: "ai.continueWriting",
-      });
-      context.keymaps.register({
-        id: "ai.fixGrammar",
-        key: "Mod-Shift-G",
-        commandId: "ai.fixGrammar",
       });
     },
   };
@@ -826,7 +687,6 @@ export function createBuiltInKeymaps(): readonly KeymapDescriptor[] {
     createBuiltInEditorFeature(),
     createMarkdownFormattingFeature(),
     createEditorSearchFeature(),
-    createAiWritingFeature(),
     createBlockCommandsFeature(),
   ];
   for (const feature of features) {

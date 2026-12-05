@@ -3,16 +3,12 @@
 // 100% 收敛在 apps/utools，复用 @md-editor/core 与 @md-editor/app-ui 核心
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import {
-  createDocumentState,
-  OPEN_FOLDER_SHORTCUT,
-  switchEditorModeSafely,
-  type DocumentState,
-} from "@md-editor/core";
+import { createDocumentState, switchEditorModeSafely, type DocumentState } from "@md-editor/core";
 import {
   AppEditor,
   EditorUiProvider,
   matchesRuntimeKeymap,
+  OPEN_FOLDER_SHORTCUT,
   resolveCodeFontStack,
   resolveProseFontStack,
 } from "@md-editor/app-ui";

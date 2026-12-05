@@ -21,7 +21,9 @@ const mocks = vi.hoisted(() => {
   };
 });
 
-vi.mock("@md-editor/app-ui", () => ({
+vi.mock(import("@md-editor/app-ui"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  // 保留真实导出（如 mergedBuiltInKeymaps）：只覆盖本用例需要的组件与端口。
   AppEditor: (props: { onRendererPortsChange: (ports: unknown) => void }) => {
     mocks.exposePorts = props.onRendererPortsChange;
     return null;

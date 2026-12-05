@@ -72,7 +72,7 @@ await commands.dispatch("format.bold", { document: doc });
 
 ## Editor runtime
 
-`createEditorRuntime` combines a document, the command, keymap and feature registries and the MDX component registry. The built-in commands (file, view, formatting, search, block, lint, AI) are registered by `createBuiltInEditorFeature`, `createMarkdownFormattingFeature`, `createEditorSearchFeature`, `createBlockCommandsFeature` and `createAiWritingFeature`.
+`createEditorRuntime` combines a document, the command, keymap and feature registries and the MDX component registry. The built-in commands (`createBuiltInEditorFeature`, `createMarkdownFormattingFeature`, `createEditorSearchFeature`, `createBlockCommandsFeature`) cover the Markdown editing domain only: formatting, block moves, find/replace, lint, the source/WYSIWYG and focus/typewriter view axes, tables, MDX insertion, export and link checking. Commands that belong to an application (new/open/save, document history, settings, about, sidebar, AI writing) are registered by that application, so an external host never inherits our feature inventory.
 
 ## Raw fragments
 

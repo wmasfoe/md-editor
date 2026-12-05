@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import {
   computeDirtyState,
   createBuiltInEditorFeature,
-  createAiWritingFeature,
   createMarkdownFormattingFeature,
   createEditorSearchFeature,
   createCommandRegistry,
@@ -49,49 +48,6 @@ describe("core AI writing feature", () => {
       expect(keymaps.list().some((keymap) => keymap.commandId === id)).toBe(false);
     }
     expect(received).toEqual(["insert.mermaid.flowchart", "insert.mermaid.sequence"]);
-  });
-
-  it("registers the AI writing commands and keymaps as a built-in feature", async () => {
-    const commands = createCommandRegistry();
-    const keymaps = createKeymapRegistry();
-    let continueCalled = false;
-    let fixCalled = false;
-
-    createAiWritingFeature().setup({ commands, keymaps });
-
-    expect(keymaps.list()).toContainEqual({
-      id: "ai.continueWriting",
-      key: "Mod-Shift-A",
-      commandId: "ai.continueWriting",
-    });
-    expect(keymaps.list()).toContainEqual({
-      id: "ai.fixGrammar",
-      key: "Mod-Shift-G",
-      commandId: "ai.fixGrammar",
-    });
-    expect(
-      await commands.dispatch("ai.continueWriting", {
-        document: createDocumentState(),
-        actions: {
-          continueAiWriting: () => {
-            continueCalled = true;
-          },
-        },
-      }),
-    ).toBe(true);
-    expect(continueCalled).toBe(true);
-
-    expect(
-      await commands.dispatch("ai.fixGrammar", {
-        document: createDocumentState(),
-        actions: {
-          fixAiGrammar: () => {
-            fixCalled = true;
-          },
-        },
-      }),
-    ).toBe(true);
-    expect(fixCalled).toBe(true);
   });
 
   it("registers formatting and search commands and keymaps", async () => {
@@ -372,20 +328,13 @@ describe("built-in feature registry", () => {
     features.register(createBuiltInEditorFeature());
     features.activateAll({ commands, keymaps });
 
+    // 域内内置命令清单：宿主自有命令（file.new/open/save、settings.open、app.about、
+    // view.toggleSidebarPrimary、ai.*）已移交应用层，core 不再认识这些 id。
     expect(commands.list().map((command) => command.id)).toEqual([
-      "file.new",
-      "file.open",
-      "file.openRecent",
-      "file.openFolder",
-      "file.save",
-      "file.saveAs",
-      "file.history",
       "file.exportHtml",
       "file.exportPdf",
       "edit.copyAsHtml",
       "file.checkLinks",
-      "settings.open",
-      "app.about",
       "mdx.openComponentMenu",
       "table.insert",
       "edit.cjkTypography",
@@ -393,30 +342,36 @@ describe("built-in feature registry", () => {
       "view.toggleFocusMode",
       "view.toggleTypewriterMode",
       "view.showWysiwyg",
-      "view.toggleSidebarPrimary",
       "lint.run",
       "lint.fixAll",
       "lint.clear",
       "insert.mermaid.flowchart",
       "insert.mermaid.sequence",
     ]);
-    expect(keymaps.list().map((keymap) => `${keymap.key}:${keymap.commandId}`)).toContain(
-      "Mod-Shift-B:view.toggleSidebarPrimary",
-    );
-    expect(keymaps.list().map((keymap) => `${keymap.key}:${keymap.commandId}`)).toContain(
-      "Mod-,:settings.open",
-    );
+    // 守卫：宿主命令的 id 不得回到 core 的内置清单（否则外部宿主会被 Inkpoint 的功能清单牵着走）。
+    const hostOwnedIds = [
+      "file.new",
+      "file.open",
+      "file.openRecent",
+      "file.openFolder",
+      "file.save",
+      "file.saveAs",
+      "file.history",
+      "settings.open",
+      "app.about",
+      "view.toggleSidebarPrimary",
+      "ai.continueWriting",
+      "ai.fixGrammar",
+    ];
+    for (const id of hostOwnedIds) {
+      expect(commands.list().map((command) => command.id)).not.toContain(id);
+      expect(keymaps.list().map((keymap) => keymap.commandId)).not.toContain(id);
+    }
     expect(keymaps.list().map((keymap) => `${keymap.key}:${keymap.commandId}`)).toContain(
       "Mod-Shift-M:mdx.openComponentMenu",
     );
     expect(keymaps.list().map((keymap) => `${keymap.key}:${keymap.commandId}`)).toContain(
       "Mod-Alt-T:table.insert",
-    );
-    expect(keymaps.list().map((keymap) => `${keymap.key}:${keymap.commandId}`)).toContain(
-      "Mod-Alt-O:file.openFolder",
-    );
-    expect(keymaps.list().map((keymap) => `${keymap.key}:${keymap.commandId}`)).not.toContain(
-      "Mod-Shift-O:file.openFolder",
     );
     expect(keymaps.list().map((keymap) => `${keymap.key}:${keymap.commandId}`)).toContain(
       "Shift-Alt-L:lint.run",

@@ -143,19 +143,28 @@ Dispatch a command with the actions your platform provides:
 
 <!-- readme-check -->
 ```ts
-import { createDocumentState, createEditorRuntime, createFeatureRegistry } from "@md-editor/core";
+import {
+  createBuiltInEditorFeature,
+  createDocumentState,
+  createEditorRuntime,
+  createFeatureRegistry,
+} from "@md-editor/core";
+
+const features = createFeatureRegistry();
+// Register the domain feature first: an empty registry dispatches nothing and returns false.
+features.register(createBuiltInEditorFeature());
 
 const runtime = createEditorRuntime({
   document: createDocumentState({ markdown: "" }),
   mdxComponents: {} as never,
-  features: createFeatureRegistry(), // no features: the registry is empty
+  features,
 });
 
-void runtime.commands.dispatch("file.save", {
+void runtime.commands.dispatch("file.exportHtml", {
   document: runtime.document,
   actions: {
-    saveDocument: async () => {
-      /* write the snapshot somewhere */
+    exportHtml: async () => {
+      /* render and write the export wherever your host wants it */
     },
   },
 });
@@ -171,12 +180,44 @@ ignored. Feed the result to your keydown dispatcher and to the editor's `ports.s
 import { createBuiltInKeymaps, resolveKeymaps } from "@md-editor/core";
 
 const effective = resolveKeymaps(createBuiltInKeymaps(), {
-  "file.save": "Mod-Shift-s",
-  "ai.fixGrammar": null, // explicitly unbound
+  "editor.find": "Mod-Shift-f",
+  "lint.run": null, // explicitly unbound
 });
 
+console.log(effective.get("editor.find")); // "Mod-Shift-f"
+console.log(effective.has("lint.run")); // false
+```
+
+Commands that belong to the application (new/open/save, settings, about, sidebar, AI writing) are
+registered by the host, with its own ids and chords. Register them next to the domain defaults when
+you build a merged table; the merge is just a spread, and `resolveKeymaps()` still applies the user
+overrides afterwards:
+
+<!-- readme-check -->
+```ts
+import {
+  createBuiltInKeymaps,
+  createCommandRegistry,
+  createKeymapRegistry,
+  resolveKeymaps,
+} from "@md-editor/core";
+
+const commands = createCommandRegistry();
+const keymaps = createKeymapRegistry();
+
+// A host command: id, default chord and run function all belong to the host.
+commands.register({
+  id: "file.save",
+  title: "Save",
+  run: async () => {
+    /* hand the snapshot to your platform writer */
+  },
+});
+keymaps.register({ id: "file.save", key: "Mod-s", commandId: "file.save" });
+
+const merged = [...createBuiltInKeymaps(), ...keymaps.list()];
+const effective = resolveKeymaps(merged, { "file.save": "Mod-Shift-s" });
 console.log(effective.get("file.save")); // "Mod-Shift-s"
-console.log(effective.has("ai.fixGrammar")); // false
 ```
 
 Validate user input before storing it:
@@ -190,18 +231,19 @@ console.log(validateKeymapKey("Hyper-p")); // "Unknown modifier: Hyper"
 ```
 
 Defaults live in one place. `MARKDOWN_FORMATTING_KEYMAPS` holds the formatting commands,
-`createBuiltInKeymaps()` returns everything, and the two chord constants exist so you never copy a
-literal:
+`createBuiltInKeymaps()` returns every **domain** default, and `TOGGLE_SOURCE_SHORTCUT` exists so you
+never copy the one chord the editor installs itself.
+
+Chords for host-owned commands (new/open/save, settings, sidebar, AI writing) are not in core: those
+commands belong to the application, so the application owns their ids and default chords. A host
+that wants to reuse another host's table should import it from that host's own layer instead of
+asking core to carry it.
 
 <!-- readme-check -->
 ```ts
-import {
-  MARKDOWN_FORMATTING_KEYMAPS,
-  OPEN_FOLDER_SHORTCUT,
-  TOGGLE_SOURCE_SHORTCUT,
-} from "@md-editor/core";
+import { MARKDOWN_FORMATTING_KEYMAPS, TOGGLE_SOURCE_SHORTCUT } from "@md-editor/core";
 
-console.log(MARKDOWN_FORMATTING_KEYMAPS.length, TOGGLE_SOURCE_SHORTCUT, OPEN_FOLDER_SHORTCUT);
+console.log(MARKDOWN_FORMATTING_KEYMAPS.length, TOGGLE_SOURCE_SHORTCUT);
 ```
 
 ### Apply an external edit (AI, formatter)
@@ -285,12 +327,12 @@ Everything below is exported from `@md-editor/core`.
 | `createKeymapRegistry()` | `register`, `unregister`, `list`, `findConflict`, `version`. |
 | `createFeatureRegistry()` | Group commands + keymaps behind one `setup()` call. |
 | `createEditorRuntime(input)` | Bundles document + commands + keymaps + features + MDX registry. |
-| `createBuiltInEditorFeature()`, `createMarkdownFormattingFeature()`, `createEditorSearchFeature()`, `createAiWritingFeature()`, `createBlockCommandsFeature()` | Built-in feature descriptors. |
+| `createBuiltInEditorFeature()`, `createMarkdownFormattingFeature()`, `createEditorSearchFeature()`, `createBlockCommandsFeature()` | Domain feature descriptors. Host-owned commands (new/open/save, settings, about, sidebar, AI writing) are registered by the application, not here. |
 | `createBuiltInKeymaps()` | Full default keymap table (no runtime required). |
 | `MARKDOWN_FORMATTING_KEYMAPS` | Formatting defaults (`KeymapDescriptor & { title }`). |
 | `resolveKeymaps(base, overrides)` | Merge defaults with user overrides (`null`/blank = unbind). |
 | `validateKeymapKey(key)` | Validate a chord string before storing it. |
-| `TOGGLE_SOURCE_SHORTCUT`, `OPEN_FOLDER_SHORTCUT` | Chord constants so hosts never copy literals. |
+| `TOGGLE_SOURCE_SHORTCUT` | The one chord the editor installs itself, so hosts never copy the literal. |
 
 ### Markdown content
 

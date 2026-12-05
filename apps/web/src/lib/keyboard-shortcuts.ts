@@ -1,5 +1,5 @@
 import { createBuiltInKeymaps } from "@md-editor/core";
-import { matchesRuntimeKeymap } from "@md-editor/app-ui";
+import { matchesRuntimeKeymap, mergedBuiltInKeymaps } from "@md-editor/app-ui";
 
 export interface WebShortcutHandlers {
   readonly onToggleSidebar: () => void;
@@ -27,16 +27,19 @@ export interface KeyboardEventTarget {
 }
 
 /**
- * 宿主（web 窗口）自己的键位表 = core 内建表里**不归编辑器**的那些。
+ * 宿主（web 窗口）自己的键位表 = 域内表 + 应用层宿主表里**不归编辑器**的那些。
  *
  * 此前本文件在 if-chain 里硬编码了 10 个 chord，其中 `Mod-b` 被用于"切换侧边栏"，
  * 与格式化表的"加粗"直接冲突 —— 于是同一个 ⌘B 在 web 是侧边栏、在 desktop 是加粗。
- * 现在 chord 一律从 core 取，两侧不可能再各自发明。
+ * 现在域内 chord 一律从 core 取、宿主 chord 从 `@md-editor/app-ui` 的宿主表取，
+ * 两侧不可能再各自发明。
  *
  * 注意：`view.toggleSource`（⌘/）已归 `owner: "editor"` —— 编辑器内核自己安装并执行，
  * 宿主既不绑也不需要写处理器，所以它不在本表里。
  */
-const HOST_KEYMAPS = createBuiltInKeymaps().filter((keymap) => keymap.owner !== "editor");
+const HOST_KEYMAPS = mergedBuiltInKeymaps(createBuiltInKeymaps()).filter(
+  (keymap) => keymap.owner !== "editor",
+);
 
 /** 取内建命令的默认 chord；id 不存在时抛错，避免静默绑定到空串。 */
 function chordOf(id: string): string {

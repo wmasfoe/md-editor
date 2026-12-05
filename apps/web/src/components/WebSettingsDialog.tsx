@@ -24,7 +24,7 @@ import {
   settingsSmallButtonClassName,
 } from "@md-editor/app-ui/settings";
 import { createBuiltInKeymaps } from "@md-editor/core";
-import { formatKeymapParts } from "@md-editor/app-ui";
+import { formatKeymapParts, mergedBuiltInKeymaps } from "@md-editor/app-ui";
 import { type BuiltInThemeId, type WebSettings } from "../lib/web-settings";
 import {
   AI_URL_PRESETS,
@@ -111,10 +111,10 @@ export function WebSettingsDialog({
   };
 
   // 快捷键列表配置（只读速查表）。
-  // chord 一律来自 core 的内建键位表：宿主派发的用 HOST 表过滤，编辑器内置的（⌘/）也要显示，
-  // 所以这里用完整表查 chord —— 与真正生效的键位同源，避免"文档写的键没生效"。
+  // chord 一律来自「域内表 + 宿主表」合并后的完整表：宿主派发的是其中不归编辑器的那部分，
+  // 编辑器内置的（⌘/）也要显示，所以这里用完整表查 chord —— 与真正生效的键位同源。
   const shortcutsList = useMemo(() => {
-    const builtIn = createBuiltInKeymaps();
+    const builtIn = mergedBuiltInKeymaps(createBuiltInKeymaps());
     const chordOf = (id: string): string => {
       const chord = builtIn.find((keymap) => keymap.id === id)?.key;
       return chord ? formatKeymapParts(chord).join("+") : "";

@@ -701,6 +701,32 @@ describe("默认快捷键占用守卫（S8）", () => {
     }
   });
 
+  it("搬家后的 id 与模版保持同源：旧设置里的自定义 file.openFolder 仍生效，缺失的 settings.open 回落到默认", () => {
+    // 这轮把 12 条命令的注册从 core 搬到应用层，但 id 与默认 chord 一字未改 ——
+    // 判据就是这条：旧版本写下的设置（含自定义键、缺条目）在新版本仍然按原 id 命中。
+    const preChangeSettings = {
+      shortcuts: [
+        // 旧文件里的自定义绑键（id 与搬家后的宿主命令完全同名）
+        { id: "file.openFolder", commandId: "file.openFolder", key: "Mod-Shift-U" },
+        // settings.open 在旧文件里缺失：必须回落到模版默认值，而不是空串
+      ],
+    };
+
+    const normalized = normalizeSettings(preChangeSettings);
+    const byId = new Map(normalized.shortcuts.map((shortcut) => [shortcut.id, shortcut.key]));
+    const openFolderDefault = DEFAULT_SHORTCUT_TEMPLATES.find(
+      (template) => template.id === "file.openFolder",
+    );
+    const settingsDefault = DEFAULT_SHORTCUT_TEMPLATES.find(
+      (template) => template.id === "settings.open",
+    );
+
+    expect(byId.get("file.openFolder")).toBe("Mod-Shift-U");
+    expect(byId.get("file.openFolder")).not.toBe(openFolderDefault?.defaultKey);
+    expect(byId.get("settings.open")).toBe(settingsDefault?.defaultKey);
+    expect(byId.get("settings.open")).toBe("Mod-,");
+  });
+
   it("所有默认快捷键均能通过 normalizeShortcutKey 并在跨平台标签中往返", () => {
     for (const template of DEFAULT_SHORTCUT_TEMPLATES) {
       const fromInternal = normalizeShortcutKey(template.defaultKey);
