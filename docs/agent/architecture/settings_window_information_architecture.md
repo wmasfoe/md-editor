@@ -7,7 +7,7 @@
 | 表面 | 可见标题来源 | 骨架（`SettingsShell`）行为 |
 | --- | --- | --- |
 | 桌面独立设置窗口（macOS） | `AppWindowChrome.AppTitleBar`（overlay 标题栏）+ 原生窗口 title | 只渲染 `sr-only` 的 `h1#settings-shell-title`，无标题带、无 54px 占位 |
-| 桌面独立设置窗口（Windows/Linux） | 系统原生标题栏（Rust `WebviewWindowBuilder.title("设置")`） | 同上 |
+| 桌面独立设置窗口（Windows/Linux） | 系统原生标题栏；前端挂载时用 `getCurrentWindow().setTitle(t("settings.title"))` 跟随界面语言同步（`document.title` 不会自动同步） | 同上 |
 | 桌面主窗口内嵌降级（`open_settings_window` 不可用时） | macOS/dev 预览由 `AppTitleBar` 承担；无自绘标题栏时由骨架自绘 | 由 `SettingsPage.showTitleHeader` 传入 `!isMacPlatform()` |
 | Web / uTools 弹窗 | 无宿主窗口标题栏 | `variant="modal"` 默认自绘标题区（含 uTools 的 `headerExtra` 关闭按钮） |
 
@@ -49,7 +49,8 @@
 
 - 中间 `role="spinbutton"` 文本输入（`inputMode="numeric"`），左右「− / +」按钮每次 1px，边界处禁用；
 - 键入时保留本地草稿：空值、非法文本、越界值都不会写回设置草稿；只有区间内整数才即时预览；
-- 失焦 / Enter 提交时夹取到 `[13, 22]` 并回落步进栅格；空值/非法值回退最近一次有效值；Escape 放弃本次编辑；
+- 失焦 / Enter / 点击字段外部（pointerdown）提交：夹取到 `[13, 22]` 并回落步进栅格；空值/非法值回退最近一次有效值。外部 pointerdown 提交是为了 WKWebView/Safari 点击按钮不让输入框失焦的路径（否则「输入越界值 → 直接点保存」会跳过夹取）；
+- Esc 不在控件内处理：设置窗口/弹窗的 Esc 语义仍是关闭界面（保留既有行为，避免同一次按键既回滚草稿又丢掉其它分区未保存改动）；
 - ArrowUp / ArrowDown 与按钮同语义；按钮与输入的可访问名称来自 i18n（`fontSize` / `fontSizeDecrease` / `fontSizeIncrease`）；
 - 保存流程额外对 `editorSettingsDraft` 做一次 `normalizeEditorDisplaySettings`，避免任何临时草稿进入落盘。
 

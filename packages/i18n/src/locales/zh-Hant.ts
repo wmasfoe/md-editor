@@ -172,8 +172,6 @@ export const zhHant: TranslationSchema = {
       otherDesc: "文件、重設與關於",
     },
     editor: {
-      title: "編輯器設定",
-      desc: "統一管理編輯區排版字型、視圖標記、Markdown 規範校驗與資源目錄。",
       typographyTitle: "排版",
       displayTitle: "顯示",
       lintTitle: "規範檢查",
@@ -294,7 +292,6 @@ export const zhHant: TranslationSchema = {
       fontSize: "字號",
       fontSizeDecrease: "減小字號",
       fontSizeIncrease: "增大字號",
-      fontSizeUnit: "{{size}} 像素",
       lineNumbers: "程式碼區塊行號",
       showLineNumbers: "顯示程式碼區塊行號",
       showInlineStyleMarkers: "顯示行內格式標記（**、*、~~、`）",

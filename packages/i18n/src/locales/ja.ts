@@ -173,8 +173,6 @@ export const ja: TranslationSchema = {
       otherDesc: "ドキュメント、リセット、アプリ情報",
     },
     editor: {
-      title: "エディタ設定",
-      desc: "フォント、表示記号、Markdown 構文検証、画像保存先を一括管理します。",
       typographyTitle: "タイポグラフィ",
       displayTitle: "表示",
       lintTitle: "構文チェック",
@@ -299,7 +297,6 @@ export const ja: TranslationSchema = {
       fontSize: "フォントサイズ",
       fontSizeDecrease: "フォントサイズを小さく",
       fontSizeIncrease: "フォントサイズを大きく",
-      fontSizeUnit: "{{size}} ピクセル",
       lineNumbers: "コードブロック行番号",
       showLineNumbers: "コードブロックに行番号を表示",
       showInlineStyleMarkers: "インライン書式マーカーを表示（**、*、~~、`）",

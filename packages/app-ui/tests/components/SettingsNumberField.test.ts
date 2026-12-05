@@ -5,9 +5,9 @@
  *
  * 覆盖字号验收里最容易回归的四类行为：
  * - 键入的临时草稿（空值 / 非法 / 越界）不得写回设置，保存只会看到合法数值；
- * - 失焦与 Enter 提交时夹取范围、回落步进栅格；Escape 放弃本次编辑；
+ * - 失焦 / Enter / 点击字段外部时夹取范围、回落步进栅格（WKWebView 按钮不一定触发 blur）；
  * - 减/加按钮每次一步、到边界禁用；
- * - 键盘 ArrowUp / ArrowDown 与按钮同一语义。
+ * - 键盘 ArrowUp / ArrowDown 与按钮同一语义；Esc 交给设置表面的关闭语义。
  */
 import { act, createElement, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -219,15 +219,32 @@ describe("settings number field interaction", () => {
     expect(onChange).toHaveBeenLastCalledWith(18);
   });
 
-  it("discards the draft on Escape", () => {
+  it("commits the draft on an outside pointerdown (WKWebView buttons may not blur)", () => {
+    const { onChange } = renderField(17);
+    const input = queryInput();
+
+    // 真实交互里用户先聚焦再键入；外部提交监听只在编辑态挂载。
+    act(() => input.focus());
+    typeInto(input, "30");
+    expect(onChange).not.toHaveBeenCalled();
+
+    // 桌面端保存按钮在字段外部：pointerdown 先于 click，提交必须此时发生。
+    act(() => {
+      document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    });
+    // 提交只要求把夹取后的合法值交给设置草稿；回填后的显示由 e2e 的受控父组件覆盖。
+    expect(onChange).toHaveBeenLastCalledWith(22);
+  });
+
+  it("leaves Escape to the settings surface instead of handling it locally", () => {
     const { onChange } = renderField(17);
     const input = queryInput();
     typeInto(input, "20");
-    expect(input.value).toBe("20");
-    pressKey(input, "Escape");
-    expect(input.value).toBe("17");
     onChange.mockClear();
-    blur(input);
+
+    // Esc 由设置窗口/弹窗的窗口级监听关闭界面；字段本身不拦 Esc、也不回滚草稿。
+    pressKey(input, "Escape");
     expect(onChange).not.toHaveBeenCalled();
+    expect(input.value).toBe("20");
   });
 });

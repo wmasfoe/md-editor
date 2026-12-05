@@ -170,8 +170,6 @@ export const zh = {
       otherDesc: "文档、重置和关于",
     },
     editor: {
-      title: "编辑器配置",
-      desc: "统一管理编辑区排版字体、视图标记、Markdown 规范校验与资源目录。",
       typographyTitle: "排版",
       displayTitle: "显示",
       lintTitle: "规范检查",
@@ -292,7 +290,6 @@ export const zh = {
       fontSize: "字号",
       fontSizeDecrease: "减小字号",
       fontSizeIncrease: "增大字号",
-      fontSizeUnit: "{{size}} 像素",
       lineNumbers: "代码块行号",
       showLineNumbers: "显示代码块行号",
       showInlineStyleMarkers: "显示行内格式标记（**、*、~~、`）",
