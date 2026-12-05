@@ -172,8 +172,6 @@ export const en: TranslationSchema = {
       otherDesc: "Documents, reset & about",
     },
     editor: {
-      title: "Editor Settings",
-      desc: "Configure typography, view markers, Markdown lint rules, and asset directories.",
       typographyTitle: "Typography",
       displayTitle: "Display",
       lintTitle: "Lint",
@@ -295,7 +293,6 @@ export const en: TranslationSchema = {
       fontSize: "Font size",
       fontSizeDecrease: "Decrease font size",
       fontSizeIncrease: "Increase font size",
-      fontSizeUnit: "{{size}} px",
       lineNumbers: "Code Block Line Numbers",
       showLineNumbers: "Show line numbers in code blocks",
       showInlineStyleMarkers: "Show inline format markers (**, *, ~~, `)",

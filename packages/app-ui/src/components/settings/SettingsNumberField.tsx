@@ -6,8 +6,8 @@
  *
  * 设计约束（对应设置页字号验收）：
  * - 键入过程保留本地文本草稿：允许中途为空或越界，不把 `NaN` / 越界值写回设置草稿；
- * - 失焦 / Enter 提交：夹取到 [min, max] 并回落步进栅格；空值与非法值回退到最近一次有效值；
- * - Escape 放弃本次编辑，恢复最近一次有效值；
+ * - 失焦 / Enter / 点击字段外部提交：夹取到 [min, max] 并回落步进栅格；空值与非法值回退到最近一次有效值；
+ * - Esc 不归本控件处理：设置窗口/弹窗的 Esc 语义是关闭界面（保留用户其它未保存改动的既有行为）；
  * - 减/加按钮按"最近一次有效值"步进，到达边界即禁用，避免按钮与输入草稿互相污染；
  * - 对外只暴露合法 `number`，因此保存流程永远读不到临时草稿值。
  */
@@ -82,6 +82,7 @@ export function SettingsNumberField({
 }: SettingsNumberFieldProps) {
   const autoId = useId();
   const resolvedInputId = inputId ?? `settings-number-${autoId}`;
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const [draft, setDraft] = useState(() => String(value));
   const [isEditing, setIsEditing] = useState(false);
   // 提交回调里要读"最新草稿"，但 blur 事件里闭包可能拿到旧值，用 ref 兜底。
@@ -130,8 +131,25 @@ export function SettingsNumberField({
     [max, min, onChange],
   );
 
+  // WKWebView/Safari 点击按钮不保证让输入框失焦，只挂 blur 会让「输入越界值 → 直接点保存」
+  // 跳过夹取。这里在字段外部的 pointerdown 阶段先提交草稿（早于点击）：
+  // 保存按钮读到的是夹取后的值，Chromium 与 WebKit 行为一致。
+  useEffect(() => {
+    if (!isEditing) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (containerRef.current && target instanceof Node && containerRef.current.contains(target)) {
+        return;
+      }
+      commit(draftRef.current);
+      setIsEditing(false);
+    };
+    document.addEventListener("pointerdown", handlePointerDown, true);
+    return () => document.removeEventListener("pointerdown", handlePointerDown, true);
+  }, [commit, isEditing]);
+
   return (
-    <div className="inline-flex min-w-0 items-center gap-1.5">
+    <div ref={containerRef} className="inline-flex min-w-0 items-center gap-1.5">
       <button
         type="button"
         className={settingsStepperButtonClassName}
@@ -171,12 +189,7 @@ export function SettingsNumberField({
             commit(draftRef.current);
             return;
           }
-          if (event.key === "Escape") {
-            event.preventDefault();
-            setDraft(String(value));
-            setIsEditing(false);
-            return;
-          }
+          // Esc 留给设置窗口/弹窗的关闭语义（见文件头注释），本控件不拦截。
           if (event.key === "ArrowUp") {
             event.preventDefault();
             stepBy(1);

@@ -214,3 +214,25 @@ test.describe("settings window: font size control", () => {
     await expect(page.getByRole("spinbutton", { name: "字号" })).toHaveValue("19");
   });
 });
+
+test.describe("settings window: font size draft vs save", () => {
+  test("S-FONT-5: 越界/空草稿直接点保存也按最近有效值落盘（不依赖 blur）", async ({ page }) => {
+    // 原生 WKWebView 点击按钮不一定让输入框失焦：保存前的 pointerdown 必须先提交草稿。
+    await page.goto(SETTINGS_URL);
+    const spin = page.getByRole("spinbutton", { name: "字号" });
+    await expect(spin).toHaveValue("17");
+
+    // 越界草稿（未按 Enter、未失焦）→ 直接点保存：夹取到 22 后落盘。
+    await spin.fill("99");
+    await page.getByRole("button", { name: "保存", exact: true }).click();
+    await page.reload();
+    await expect(page.getByRole("spinbutton", { name: "字号" })).toHaveValue("22");
+
+    // 空草稿 → 直接点保存：回退到最近一次有效值，不会写入空值。
+    const reopened = page.getByRole("spinbutton", { name: "字号" });
+    await reopened.fill("");
+    await page.getByRole("button", { name: "保存", exact: true }).click();
+    await page.reload();
+    await expect(page.getByRole("spinbutton", { name: "字号" })).toHaveValue("22");
+  });
+});
