@@ -568,6 +568,7 @@ export const en: TranslationSchema = {
       showSidebar: "Show Sidebar",
       hideSidebar: "Hide Sidebar",
       updateAvailable: "Update Available",
+      updateAvailableShort: "Update",
       updateDownloading: "Downloading...",
       updateReady: "Install Update",
       updateRelaunch: "Relaunch App",

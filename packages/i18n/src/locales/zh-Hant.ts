@@ -563,6 +563,7 @@ export const zhHant: TranslationSchema = {
       showSidebar: "顯示側邊欄",
       hideSidebar: "隱藏側邊欄",
       updateAvailable: "發現新版本",
+      updateAvailableShort: "有更新",
       updateDownloading: "下載更新中...",
       updateReady: "安裝更新",
       updateRelaunch: "重新啟動應用程式",

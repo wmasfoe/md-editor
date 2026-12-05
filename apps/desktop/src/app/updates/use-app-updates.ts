@@ -43,6 +43,7 @@ import {
   publishUpdateSnapshot,
   sendUpdateCommand,
 } from "./update-bridge";
+import { readE2eUpdateStatusOverride, subscribeE2eUpdateStatusOverride } from "./e2e-update-status";
 
 const AUTO_UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
@@ -85,15 +86,29 @@ export function useAppUpdates({
   const isUpdateOwner = surface === "main";
 
   // 状态与 ref 同步写入：异步流程里读 ref 必须拿到最新值，不能等 effect 回填。
-  const [updateStatus, setUpdateStatusState] = useState<UpdateStatus>(() => ({
-    currentVersion: appVersion(),
-    state: "idle",
-  }));
+  // E2E 构建允许直接注入状态（见 `e2e-update-status`），以便不联网也能渲染「有可用更新」。
+  const [updateStatus, setUpdateStatusState] = useState<UpdateStatus>(
+    () =>
+      readE2eUpdateStatusOverride() ?? {
+        currentVersion: appVersion(),
+        state: "idle",
+      },
+  );
   const updateStatusRef = useRef(updateStatus);
   const setUpdateStatus = useCallback((next: UpdateStatus) => {
     updateStatusRef.current = next;
     setUpdateStatusState(next);
   }, []);
+
+  // E2E 注入值变化后同步到状态机；生产构建里这是空订阅。
+  useEffect(
+    () =>
+      subscribeE2eUpdateStatusOverride(() => {
+        const injected = readE2eUpdateStatusOverride();
+        if (injected) setUpdateStatus(injected);
+      }),
+    [setUpdateStatus],
+  );
 
   const [lastCheckedAt, setLastCheckedAtState] = useState<string | null>(null);
   const lastCheckedAtRef = useRef<string | null>(null);
