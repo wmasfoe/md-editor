@@ -3,18 +3,22 @@
  */
 
 import { createBuiltInKeymaps } from "@md-editor/core";
+import { mergedBuiltInKeymaps } from "@md-editor/app-ui";
 import { normalizeShortcutKey } from "./keys.ts";
 import type { ShortcutSetting } from "./types.ts";
 
 /**
- * 内建键位的默认 chord，唯一事实来源是 `@md-editor/core`。
+ * 默认 chord 的唯一事实来源，由两张表合并而成：
  *
- * 此前本文件把 30 多条 chord 逐条抄了一遍（且大小写与 core 不一致：core 写 `Mod-f`，
- * 这里写 `Mod-F`），任何一侧改动都会静默漂移。现在默认值一律从这里取，
- * 缺失即抛错 —— 宁可在启动期炸掉，也不要设置面板显示一个并不生效的键位。
+ * - 域内键位来自 `@md-editor/core` 的 `createBuiltInKeymaps()`；
+ * - 宿主自有键位（新建/打开/保存/侧栏/设置/AI 写作）来自 `@md-editor/app-ui` 的
+ *   `HOST_COMMAND_KEYMAPS` —— 这些命令的 id 与默认 chord 都由应用层拥有。
+ *
+ * 此前本文件把 30 多条 chord 逐条抄了一遍（且大小写与 core 不一致），任何一侧改动都会静默漂移。
+ * 现在一律从这两张表取，缺失即抛错 —— 宁可在启动期炸掉，也不要设置面板显示一个并不生效的键位。
  */
 const BUILT_IN_KEYMAP_DEFAULTS = new Map(
-  createBuiltInKeymaps().map((keymap) => [keymap.id, keymap.key]),
+  mergedBuiltInKeymaps(createBuiltInKeymaps()).map((keymap) => [keymap.id, keymap.key]),
 );
 
 /**

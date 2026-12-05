@@ -10,7 +10,7 @@
 | --- | --- | --- | --- |
 | 改颜色、字体、版心 | `theme` prop → `--theme-*` 变量 | —（主题是创建期配置，不提供运行时改主题端口） | `injectStyles: false` + 自带 CSS |
 | 加语法（数学 / Mermaid / 自定义 callout） | `syntax.plugins` 数组 | `ports.setSyntaxPlugins` / `addSyntaxPlugin(): Disposable` | `createCodeMirrorRenderer` 自行组装 |
-| 加命令、快捷键、命令面板项 | `@md-editor/core` 的 command registry | 同左（registry 是数据源） | 直接调 `ports` |
+| 加命令、快捷键、命令面板项（含应用自有命令） | `@md-editor/core` 的 command registry（只含域内命令；应用自有命令由应用层注册） | 同左（registry 是数据源）；宿主自己 `commands.register` / `keymaps.register`（`owner` 缺省即 `host`） | 直接调 `ports` |
 | 运行时操作编辑器 | `ports.*` | — | — |
 | 接入 Markdown lint | 创建期 `markdownlint={{ lint }}` + `enableMarkdownLint` | `ports.setMarkdownLintEngine(engine)`（引擎晚到时补注，不重建视图） | — |
 | 只做无头渲染（Node / QuickLook） | `@md-editor/compiler` 的 `renderStaticHtml` | — | `compileToTokens` 自行消费 |
@@ -290,9 +290,9 @@ markdownlint 离开 app-ui 子入口 → 661 036（`apps/desktop/scripts/bundle-
 | 符号 | 作用 | 为什么不放在 `/internals` |
 | --- | --- | --- |
 | `MARKDOWN_FORMATTING_KEYMAPS` | 格式化命令的默认 chord（`KeymapDescriptor & { title }`） | `@md-editor/editor` 只依赖 core，必须从正式入口读到默认值；否则编辑器只能再抄一份（这正是 0.6.0 之前的漂移源头） |
-| `createBuiltInKeymaps()` | 内建能力的完整键位表（含归属），无需先建 `Runtime` | 第三方宿主（例如只挂 `CodeMirrorEditor` 的应用）需要知道"默认是什么"，构造 `Runtime` 需要 `DocumentState` + `MDX` 注册表 |
+| `createBuiltInKeymaps()` | **域内**默认键位表（含归属），无需先建 `Runtime`；宿主自有 chord 不在其中 | 第三方宿主（例如只挂 `CodeMirrorEditor` 的应用）需要知道"域内默认是什么"，构造 `Runtime` 需要 `DocumentState` + `MDX` 注册表。需要含宿主 chord 的完整表时，用宿主层自己的合并表（本仓库是 `@md-editor/app-ui` 的 `mergedBuiltInKeymaps()`） |
 | `resolveKeymaps(base, overrides)` | 默认值 × 用户覆盖的唯一合并规则（`null`/空白 = 解绑，未知 id 忽略） | 该规则被编辑器端口、桌面设置、web 派发共用；散落在三处就是上一轮漂移的成因 |
-| `TOGGLE_SOURCE_SHORTCUT` | `view.toggleSource` 的默认 chord（`Mod-/`） | 编辑器要内置这个键位（`owner: "editor"`），需要与 core 的注册共用同一常量；与既有的 `OPEN_FOLDER_SHORTCUT` 同一范式 |
+| `TOGGLE_SOURCE_SHORTCUT` | `view.toggleSource` 的默认 chord（`Mod-/`） | 编辑器要内置这个键位（`owner: "editor"`），需要与 core 的注册共用同一常量。宿主自有 chord（打开文件夹等）**不在 core**：命令属于应用，id 与默认键都由应用拥有 |
 
 配套的**类型**没有新增导出：`owner?: "editor" | "host"` 内联在 `KeymapDescriptor` 上，
 覆盖表就是 `Readonly<Record<string, string | null>>`，判断归属直接写 `keymap.owner === "editor"`。

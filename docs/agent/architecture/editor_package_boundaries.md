@@ -24,6 +24,24 @@ flowchart LR
 
 每个调用方直接从契约归属包导入。迁移后不保留旧包、旧子路径和无意义的兼容 re-export。`CodeMirrorEditor` 保留组件名称，因为它明确表示当前具体编辑器实现；包名 `editor` 表示其职责覆盖编辑交互，而不限于视觉渲染。
 
+## 命令清单归属
+
+`core` 是公开库，**不持有任何一个应用的命令清单**。它提供机制（`CommandRegistry`、
+`KeymapRegistry`、`FeatureDescriptor`、`EditorActionHandlers`）与**域内**命令：格式化、块操作、
+查找替换、lint、源码/所见即所得与专注/打字机两条视图轴、表格、MDX 插入、导出与链接检查。
+
+依赖操作系统或应用外壳的命令（新建/打开/打开文件夹/保存/另存为、文档历史、设置、关于、
+侧栏、AI 写作）由应用层注册：
+
+- `@md-editor/app-ui` 的 `commands/host-commands.ts` 持有本仓库三端共用的那张表
+  （id、默认 chord、命令面板文案与检索关键词）；
+- 命令描述符只注册一次，`run` 在分发时读取当时的处理器对象，避免闭包住启动时的旧快照；
+- 默认键位表 = `createBuiltInKeymaps()`（域内）+ `HOST_COMMAND_KEYMAPS`（宿主），
+  快捷键设置页、web 派发与速查表都用这一份合并结果，否则会出现「设置页显示一个并不生效的键位」。
+
+搬家时**命令 id 与默认 chord 一律不改**：用户已保存的覆盖表按 id 存，Rust 原生菜单也按 id
+查保存值。判据是「换一个不是 Inkpoint 的宿主，这条命令还成立吗」——成立留在 core，不成立搬到应用层。
+
 ## npm 分发
 
 core / editor 的工作区入口保持源码导出，`pnpm pack` / `pnpm publish` 通过 `publishConfig.exports` 使用 `dist` 的 JavaScript 与声明文件。app-ui 保持 private，不发布；公开包的配置不代表版本已经上传 npm。

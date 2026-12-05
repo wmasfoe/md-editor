@@ -36,7 +36,9 @@ vi.mock("../../../src/app/settings-context", () => ({
   useAppSettings: () => ({ settings: {}, updateStatus: { state: "idle" } }),
 }));
 vi.mock("@md-editor/i18n", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
-vi.mock("@md-editor/app-ui", () => ({
+vi.mock(import("@md-editor/app-ui"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  // 保留真实导出（如 mergedBuiltInKeymaps）：只覆盖本用例需要的组件与端口。
   useEditorUiActions: () => ({ getRendererPorts: mocks.getRendererPorts }),
 
   useMarkdownLintEngine: () => ({ lint: () => ({}) }),

@@ -55,10 +55,6 @@
           "kind": "value"
         },
         {
-          "name": "createAiWritingFeature",
-          "kind": "value"
-        },
-        {
           "name": "createBlockCommandsFeature",
           "kind": "value"
         },
@@ -332,10 +328,6 @@
         },
         {
           "name": "normalizeMarkdownForComparison",
-          "kind": "value"
-        },
-        {
-          "name": "OPEN_FOLDER_SHORTCUT",
           "kind": "value"
         },
         {
