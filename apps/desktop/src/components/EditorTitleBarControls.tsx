@@ -43,6 +43,7 @@ import { isUpdateActionBusy, shouldShowEditorUpdateAction } from "../app/updates
 import { useEditorUiActions, useEditorUiState } from "@md-editor/app-ui";
 import { editorUpdateActionLabel, editorUpdateShortLabel } from "./settings/settingsUtils";
 import { cx } from "../lib/cx";
+import { TitleBarHintedButton } from "./TitleBarHintedButton";
 
 /** 标题栏次要图标按钮通用 CSS 类 */
 const titleBarSecondaryButtonClassName =
@@ -143,10 +144,9 @@ export function EditorTitleBarControls() {
  * 布局契约：
  * - 它占**自己的布局轨道**（控制区内的一个弹性不收缩项），位于词数微件左侧，
  *   不再用绝对定位往标题上盖；
- * - 宽窗口（标题栏 ≥ 560px）显示短标签「有更新」，窄窗口降为图标，
- *   两种形态的 `title` / `aria-label` 都是完整状态文案（如「发现新版本」），因此
- *   鼠标悬停与键盘聚焦都能发现完整语义；
- * - 点击行为不变，仍由 `runEditorUpdateAction` 统一处理下载/安装/重启。
+ * - 宽窗口（标题栏内容宽 ≥ 560px）显示短标签「有更新」，窄窗口降为图标；
+ * - 完整语义「发现新版本」（或状态文案）既在 `aria-label` 上，也用**视觉提示**呈现，
+ *   鼠标悬停与键盘聚焦都会显示，失焦/移出即隐藏（见 `TitleBarHintedButton`）。
  */
 function UpdateActionButton({
   label,
@@ -154,7 +154,7 @@ function UpdateActionButton({
   isBusy,
   onClick,
 }: {
-  /** 状态感知的完整文案（兼作无障碍名称与悬停提示） */
+  /** 状态感知的完整文案（兼作无障碍名称与视觉提示） */
   readonly label: string;
   /** 宽窗口下显示的短标签 */
   readonly shortLabel: string;
@@ -162,12 +162,11 @@ function UpdateActionButton({
   readonly onClick: () => void;
 }) {
   return (
-    <button
-      type="button"
-      data-testid="title-bar-update-action"
-      className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md border border-[var(--theme-primary-fill)] bg-[var(--theme-primary-fill)] px-0 text-[12px] font-medium leading-none text-white transition-colors duration-150 hover:bg-[color-mix(in_srgb,var(--theme-primary-fill)_88%,black)] hover:text-white focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] disabled:cursor-default disabled:opacity-70 motion-reduce:transition-none @min-[560px]:w-auto @min-[560px]:px-2"
-      title={label}
-      aria-label={label}
+    <TitleBarHintedButton
+      testId="title-bar-update-action"
+      hintTestId="title-bar-update-hint"
+      hint={label}
+      className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md border border-[var(--theme-primary-fill)] bg-[var(--theme-primary-fill)] px-0 text-[12px] font-medium leading-none text-white transition-colors duration-150 hover:bg-[color-mix(in_srgb,var(--theme-primary-fill)_88%,black)] hover:text-white focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] disabled:cursor-default disabled:opacity-70 motion-reduce:transition-none @min-[560px]:w-auto @min-[560px]:px-2"
       onClick={onClick}
       disabled={isBusy}
     >
@@ -175,7 +174,7 @@ function UpdateActionButton({
       <span data-testid="title-bar-update-label" className="hidden @min-[560px]:inline">
         {shortLabel}
       </span>
-    </button>
+    </TitleBarHintedButton>
   );
 }
 
