@@ -161,7 +161,7 @@ export const zhHant: TranslationSchema = {
       plugins: "外掛模組",
       pluginsDesc: "Markdown 與 MDX 擴充功能",
       ai: "AI 設定",
-      aiDesc: "續寫、修復與模型",
+      aiDesc: "續寫、修正、模型與本機 MCP",
       shortcuts: "快捷鍵設定",
       shortcutsDesc: "命令鍵位",
       updates: "軟體更新",
@@ -732,6 +732,51 @@ export const zhHant: TranslationSchema = {
       "lint.run": "切換 Markdown 規範檢查",
       "lint.fixAll": "一鍵修復全部規範問題",
       "lint.clear": "清除 Markdown 規範檢查狀態",
+    },
+  },
+  mcp: {
+    access: {
+      title: "本機 MCP 用戶端請求讀取選取範圍",
+      body: "「{{title}}」中選取的 {{count}} 個字元將傳送給你正在使用的 MCP 用戶端。",
+      scope:
+        "只分享這一次選取範圍：換文件、改動文字或更換選取範圍後授權立即失效，授權本身 10 分鐘後過期。",
+      allow: "允許讀取",
+      deny: "拒絕",
+    },
+    review: {
+      title: "MCP 用戶端提議替換選取範圍",
+      body: "「{{title}}」：以下差異尚未寫入文件。",
+      previewTitle: "選取範圍預覽（− 原文 / + 提議）",
+      changeSummary: "新增 {{additions}} 行 / 刪除 {{deletions}} 行",
+      pageRange: "顯示差異第 {{from}}–{{to}} 行（共 {{total}} 行）",
+      previous: "上一頁",
+      next: "下一頁",
+      previewLoading: "正在準備差異預覽…",
+      previewTooLarge:
+        "這則提議過大，無法在這裡預覽，因此不能接受。請放棄它，並要求用戶端給出更小的改動。",
+      previewFailed: "差異預覽無法計算，因此不能接受這則提議。請放棄它，並要求用戶端重試。",
+      undoHint: "接受後可用一次復原回退；儲存仍走既有儲存流程。",
+      notAppliedStale: "替換沒有落地：文件或選取範圍已經變更。請讓 MCP 用戶端重新讀取選取範圍。",
+      notAppliedComposing:
+        "替換沒有落地：編輯器正在輸入法組字中。請先完成輸入，再讓用戶端重新提議。",
+      notAppliedUnavailable:
+        "替換沒有落地：目前沒有可用的編輯器視窗。請開啟文件後再讓用戶端重新提議。",
+      accept: "接受替換",
+      discard: "放棄",
+    },
+    settings: {
+      title: "本機 MCP 連線",
+      description:
+        "讓 Codex 之類的本機 MCP 用戶端讀取你明確授權的選取範圍並提交取代提案。與上方的 AI 供應商設定彼此獨立。",
+      enable: "允許本機 MCP 用戶端連線 Inkpoint",
+      enableHint: "開啟後只監聽 127.0.0.1 並要求 Bearer 權杖；每次讀取選取範圍都必須由你親自允許。",
+      connection: "連線資訊",
+      codexHint: "貼到 Codex 的 config.toml",
+      copy: "複製設定片段",
+      copied: "已複製",
+      stopped: "本機 MCP 連線尚未啟動（儲存設定後生效）。",
+      scopeHint:
+        "用戶端只能讀取你明確授權的那一段選取範圍並提交替換提議；沒有檔案系統或整篇文件存取。",
     },
   },
   cjkTypography: {

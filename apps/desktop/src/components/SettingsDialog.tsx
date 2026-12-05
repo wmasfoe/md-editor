@@ -1,5 +1,5 @@
 import { useTranslation } from "@md-editor/i18n";
-import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
@@ -32,6 +32,12 @@ import { APP_CHANGELOG_URL, APP_RELEASES_URL } from "../lib/app-links";
 import { openAboutWindowWithToast } from "../desktop/about-window";
 import { APP_DISPLAY_NAME } from "../lib/app-name";
 import { safeUnlisten } from "../desktop/safe-unlisten";
+
+// 「本地 MCP 连接」是 AI 设置页内的一个独立小节：它不依赖 AI 提供商 / API key / 内置 AI 开关 /
+// 联网状态，因此始终渲染；懒加载只为把它留在按需分包里（首屏预算不变）。
+const McpBridgeSettings = lazy(() =>
+  import("./settings/McpBridgeSettings").then((m) => ({ default: m.McpBridgeSettings })),
+);
 
 interface SettingsPageProps {
   // "main" = 主窗口内嵌降级，"settings-window" = 独立设置窗口
@@ -244,6 +250,10 @@ export function SettingsPage({
               onDeleteLocalModel={ctrl.deleteLocalModel}
               onCheckModelUpdates={ctrl.checkLocalModelUpdates}
             />
+            {/* 本地 MCP 连接：与 AI 提供商/密钥/内置模型开关无关，任何 AI 配置下都可用 */}
+            <Suspense fallback={null}>
+              <McpBridgeSettings settings={ctrl.mcpBridgeDraft} onChange={ctrl.setMcpBridgeDraft} />
+            </Suspense>
             <StyleLearningSettings
               aiSettingsDraft={ctrl.aiSettingsDraft}
               onChangeAiSettings={ctrl.setAiSettingsDraft}

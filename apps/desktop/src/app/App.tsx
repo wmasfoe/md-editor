@@ -27,6 +27,7 @@ import { toAssetUrl } from "../lib/markdown-preview";
 import { AppTitleBar, EditorToast, isMacPlatform } from "./AppWindowChrome";
 import { useDesktopEditorController } from "./controller/useDesktopEditorController";
 import { useStyleLearning } from "./ai/style-learning/use-style-learning";
+import { useMcpBridgeActivation } from "../mcp/use-mcp-bridge";
 import {
   DesktopEditorActionsContext,
   useDesktopEditorActions,
@@ -129,6 +130,10 @@ function DesktopEditorEffects({
   // 风格学习只在主窗口运行：空闲时在本地学习当前工作区的写作习惯。
   // 显式传入 actions：本组件位于 Context Provider 之上。
   useStyleLearning(actions);
+  // 本地 MCP 桥只在主窗口运行，并且严格跟随设置里的 opt-in 开关：
+  // 开关关闭即停止回环监听，换文档时作废旧授权与打开中的对话框。
+  const { settings } = useAppSettings();
+  useMcpBridgeActivation(settings.mcpBridge.enabled);
   useLayoutEffect(() => {
     onDesktopActionsChange?.(actions);
     return () => onDesktopActionsChange?.(null);

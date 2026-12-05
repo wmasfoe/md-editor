@@ -35,6 +35,10 @@ import type {
   AiSuggestionAcceptedEvent,
 } from "./wysiwyg/view/suggestion-model.ts";
 import type {
+  SelectionReplacementRequest,
+  SelectionReplacementResult,
+} from "./renderer/controller/selection-replacement.ts";
+import type {
   CjkTypographyApplyResult,
   CjkTypographyPlan,
   CjkTypographyPlanResult,
@@ -107,6 +111,13 @@ export interface CodeMirrorEditorPorts {
     readonly head: number;
     readonly anchor: number;
   };
+  /**
+   * 落地宿主已获用户授权的选区替换（AI 建议、外部桥接）。
+   *
+   * 版本/范围/原文任一不符即 `stale`，组合输入中为 `composing`，两者都不改文档；
+   * 成功时单事务 + 独立历史，用户一次撤销即可整体回退。
+   */
+  applySelectionReplacement(request: SelectionReplacementRequest): SelectionReplacementResult;
   /**
    * 中文排版规范化：用编辑器自己的语法覆盖度 + 当前选区产出可预览的编辑计划。
    *
@@ -448,6 +459,8 @@ export function createCodeMirrorEditorBridge(
       snapshot: Pick<DocumentSnapshot, "documentGeneration" | "contentRevision">,
     ) => renderer.getDocumentMetrics?.(snapshot) ?? null,
     getSelectionSnapshot: () => renderer.getSelectionSnapshot(),
+    applySelectionReplacement: (request: SelectionReplacementRequest) =>
+      renderer.applySelectionReplacement(request),
     planCjkTypography: () => renderer.planCjkTypography(),
     applyCjkTypographyPlan: (plan: CjkTypographyPlan) => renderer.applyCjkTypographyPlan(plan),
     undo: () => renderer.undo(),

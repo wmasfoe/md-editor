@@ -19,6 +19,7 @@ import {
   DEFAULT_ERROR_REPORTING_SETTINGS,
   normalizeErrorReportingSettings,
 } from "../error-reporting/index.ts";
+import { DEFAULT_MCP_BRIDGE_SETTINGS, normalizeMcpBridgeSettings } from "../mcp/index.ts";
 import { DEFAULT_SHORTCUT_TEMPLATES, normalizeShortcutKey } from "../shortcuts/index.ts";
 import { DEFAULT_THEME_SETTINGS, normalizeAppTheme } from "../theme/index.ts";
 import { DEFAULT_UPDATE_SETTINGS, normalizeUpdateSettings } from "../updates/index.ts";
@@ -42,6 +43,7 @@ export interface PersistedSettings {
   readonly plugins?: unknown;
   readonly language?: unknown;
   readonly errorReporting?: unknown;
+  readonly mcpBridge?: unknown;
 }
 
 /**
@@ -61,6 +63,7 @@ export function createDefaultSettings(): AppSettings {
     plugins: DEFAULT_PLUGIN_SETTINGS,
     language: DEFAULT_LANGUAGE,
     errorReporting: DEFAULT_ERROR_REPORTING_SETTINGS,
+    mcpBridge: DEFAULT_MCP_BRIDGE_SETTINGS,
   };
 }
 
@@ -232,6 +235,7 @@ export function normalizeSettings(
     plugins: normalizePluginSettings(input?.plugins),
     language: normalizeLanguageSetting(input?.language),
     errorReporting: normalizeErrorReportingSettings(input?.errorReporting),
+    mcpBridge: normalizeMcpBridgeSettings(input?.mcpBridge),
   };
 }
 
@@ -252,6 +256,7 @@ export function toPersistedSettings(settings: AppSettings): PersistedSettings {
     plugins: settings.plugins,
     language: settings.language,
     errorReporting: settings.errorReporting,
+    mcpBridge: settings.mcpBridge,
   };
 }
 

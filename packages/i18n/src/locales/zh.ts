@@ -159,7 +159,7 @@ export const zh = {
       plugins: "插件",
       pluginsDesc: "Markdown 与 MDX 扩展功能",
       ai: "AI 设置",
-      aiDesc: "续写、修复和模型",
+      aiDesc: "续写、修复、模型与本地 MCP",
       shortcuts: "快捷键设置",
       shortcutsDesc: "命令键位",
       updates: "软件更新",
@@ -730,6 +730,49 @@ export const zh = {
       "lint.run": "运行 / 切换 Markdown 规范检查",
       "lint.fixAll": "一键修复全部规范问题",
       "lint.clear": "清除 Markdown 规范检查状态",
+    },
+  },
+  mcp: {
+    access: {
+      title: "本地 MCP 客户端请求读取选区",
+      body: "「{{title}}」中选中的 {{count}} 个字符将发送给你正在使用的 MCP 客户端。",
+      scope: "只共享这一次选区：换文档、改动文本或更换选区后授权立即失效，授权本身 10 分钟后过期。",
+      allow: "允许读取",
+      deny: "拒绝",
+    },
+    review: {
+      title: "MCP 客户端提议替换选区",
+      body: "「{{title}}」：以下差异尚未写入文档。",
+      previewTitle: "选区预览（− 原文 / + 提议）",
+      changeSummary: "新增 {{additions}} 行 / 删除 {{deletions}} 行",
+      pageRange: "显示差异第 {{from}}–{{to}} 行（共 {{total}} 行）",
+      previous: "上一页",
+      next: "下一页",
+      previewLoading: "正在准备差异预览…",
+      previewTooLarge:
+        "这条提议过大，无法在这里预览，因此不能接受。请放弃它，并要求客户端给出更小的改动。",
+      previewFailed: "差异预览未能计算出来，因此不能接受这条提议。请放弃它，并要求客户端重试。",
+      undoHint: "接受后可用一次撤销回退；保存仍走既有保存流程。",
+      notAppliedStale: "替换没有落地：文档或选区已经变化。请让 MCP 客户端重新读取选区。",
+      notAppliedComposing:
+        "替换没有落地：编辑器正在输入法组合中。请先完成输入，再让客户端重新提议。",
+      notAppliedUnavailable:
+        "替换没有落地：当前没有可用的编辑器窗口。请打开文档后再让客户端重新提议。",
+      accept: "接受替换",
+      discard: "放弃",
+    },
+    settings: {
+      title: "本地 MCP 连接",
+      description:
+        "让 Codex 之类的本地 MCP 客户端读取你显式授权的选区并提交替换提议。与上面的 AI 提供商设置相互独立。",
+      enable: "允许本地 MCP 客户端连接 Inkpoint",
+      enableHint: "开启后只监听 127.0.0.1 并要求 Bearer 令牌；每次读取选区都必须由你亲手允许。",
+      connection: "连接信息",
+      codexHint: "粘贴到 Codex 的 config.toml",
+      copy: "复制配置片段",
+      copied: "已复制",
+      stopped: "本地 MCP 连接尚未启动（保存设置后生效）。",
+      scopeHint: "客户端只能读取你显式授权的那一段选区并提交替换提议；没有文件系统或整篇文档访问。",
     },
   },
   cjkTypography: {

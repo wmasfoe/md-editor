@@ -161,7 +161,7 @@ export const en: TranslationSchema = {
       plugins: "Plugins",
       pluginsDesc: "Markdown & MDX extensions",
       ai: "AI Settings",
-      aiDesc: "Continuation, fixing & models",
+      aiDesc: "Continuation, fixing, models & local MCP",
       shortcuts: "Keyboard Shortcuts",
       shortcutsDesc: "Command keybindings",
       updates: "Software Update",
@@ -742,6 +742,55 @@ export const en: TranslationSchema = {
       "lint.run": "Toggle Markdown Lint",
       "lint.fixAll": "Fix All Markdown Lint Issues",
       "lint.clear": "Clear Markdown Lint Diagnostics",
+    },
+  },
+  mcp: {
+    access: {
+      title: "Local MCP client wants to read your selection",
+      body: "The {{count}} selected character(s) in \u201c{{title}}\u201d will be shared with the MCP client you are using.",
+      scope:
+        "Only this selection is shared: switching documents, editing the text or changing the selection voids the authorization immediately, and the authorization itself expires after 10 minutes.",
+      allow: "Allow",
+      deny: "Deny",
+    },
+    review: {
+      title: "MCP client proposes a replacement",
+      body: "\u201c{{title}}\u201d: the differences below have not been written to the document yet.",
+      previewTitle: "Selection preview (− original / + proposal)",
+      changeSummary: "{{additions}} added / {{deletions}} removed lines",
+      pageRange: "Showing diff lines {{from}}–{{to}} of {{total}}",
+      previous: "Previous",
+      next: "Next",
+      previewLoading: "Preparing the diff preview…",
+      previewTooLarge:
+        "This proposal is too large to preview here, so it cannot be accepted. Discard it and ask the client for a smaller change.",
+      previewFailed:
+        "The diff preview could not be computed, so this proposal cannot be accepted. Discard it and ask the client to try again.",
+      undoHint:
+        "After accepting, one undo reverts the replacement; saving still follows the normal save path.",
+      notAppliedStale:
+        "The replacement was not applied: the document or selection changed. Ask the MCP client to read the selection again.",
+      notAppliedComposing:
+        "The replacement was not applied: Inkpoint is mid-composition. Finish typing, then ask the client to propose again.",
+      notAppliedUnavailable:
+        "The replacement was not applied: Inkpoint had no editor window ready. Open a document, then ask the client to propose again.",
+      accept: "Accept replacement",
+      discard: "Discard",
+    },
+    settings: {
+      title: "Local MCP connection",
+      description:
+        "Let a local MCP client such as Codex read the selection you explicitly authorize and propose replacements. Independent of the AI provider settings above.",
+      enable: "Allow local MCP clients to connect to Inkpoint",
+      enableHint:
+        "Listens on 127.0.0.1 only and requires a bearer token; every selection read still needs your explicit approval.",
+      connection: "Connection",
+      codexHint: "Paste into Codex's config.toml",
+      copy: "Copy config snippet",
+      copied: "Copied",
+      stopped: "The local bridge is not running yet (it starts after settings are saved).",
+      scopeHint:
+        "Clients can only read the selection you explicitly authorize and submit replacement proposals; there is no filesystem or whole-document access.",
     },
   },
   cjkTypography: {

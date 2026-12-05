@@ -74,6 +74,13 @@ export {
   type EditorThemeTypography,
   type ThemeVariables,
 } from "./theme/index.ts";
+// 选区替换是宿主（AI / 插件 / 外部桥）落地的唯一入口：只暴露「请求 / 结果」契约类型，
+// 版本与原文校验、单事务与独立历史都留在渲染器内部。
+export type {
+  SelectionReplacementRequest,
+  SelectionReplacementResult,
+} from "./renderer/controller/selection-replacement.ts";
+
 // 宿主只需要「计划 / 计划结果 / 应用结果」三个契约类型；
 // 规则细节与外层包不直接使用的形态（edit / range）留在编辑器内部。
 export {

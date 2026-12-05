@@ -162,7 +162,7 @@ export const ja: TranslationSchema = {
       plugins: "プラグイン",
       pluginsDesc: "Markdown・MDX 拡張機能",
       ai: "AI 設定",
-      aiDesc: "続きの生成・校正・モデル",
+      aiDesc: "続きの生成・校正・モデル・ローカル MCP",
       shortcuts: "ショートカット設定",
       shortcutsDesc: "コマンドキー割り当て",
       updates: "アップデート",
@@ -746,6 +746,54 @@ export const ja: TranslationSchema = {
       "lint.run": "Markdown 規約チェック切り替え",
       "lint.fixAll": "すべての Markdown 規約問題を一括修正",
       "lint.clear": "Markdown 規約チェック状態をクリア",
+    },
+  },
+  mcp: {
+    access: {
+      title: "ローカル MCP クライアントが選択範囲の読み取りを要求しています",
+      body: "「{{title}}」で選択中の {{count}} 文字が、使用中の MCP クライアントに送信されます。",
+      scope:
+        "共有されるのはこの選択範囲だけです。文書の切り替え・テキストの変更・選択範囲の変更で承認は即座に無効になり、承認自体も 10 分で失効します。",
+      allow: "読み取りを許可",
+      deny: "拒否",
+    },
+    review: {
+      title: "MCP クライアントが置換を提案しています",
+      body: "「{{title}}」: 以下の差分はまだ文書に書き込まれていません。",
+      previewTitle: "選択範囲のプレビュー（− 元 / + 提案）",
+      changeSummary: "追加 {{additions}} 行 / 削除 {{deletions}} 行",
+      pageRange: "差分 {{from}}–{{to}} 行目を表示（全 {{total}} 行）",
+      previous: "前へ",
+      next: "次へ",
+      previewLoading: "差分プレビューを準備しています…",
+      previewTooLarge:
+        "この提案は大きすぎてプレビューできないため、許可できません。破棄して、クライアントにもっと小さい変更を依頼してください。",
+      previewFailed:
+        "差分プレビューを計算できなかったため、この提案は許可できません。破棄して、クライアントに再試行を依頼してください。",
+      undoHint: "許可すると 1 回の取り消しで元に戻せます。保存は従来の保存経路のままです。",
+      notAppliedStale:
+        "置換は適用されませんでした。文書または選択範囲が変更されています。MCP クライアントに選択範囲の再読み取りを依頼してください。",
+      notAppliedComposing:
+        "置換は適用されませんでした。IME の変換中です。入力を終えてから、クライアントに再提案を依頼してください。",
+      notAppliedUnavailable:
+        "置換は適用されませんでした。編集ウィンドウがありません。文書を開いてから、クライアントに再提案を依頼してください。",
+      accept: "置換を許可",
+      discard: "破棄",
+    },
+    settings: {
+      title: "ローカル MCP 接続",
+      description:
+        "Codex などのローカル MCP クライアントが、明示的に許可した選択範囲を読み取り、置換案を送信できます。上記の AI プロバイダー設定とは独立しています。",
+      enable: "ローカル MCP クライアントに Inkpoint への接続を許可",
+      enableHint:
+        "有効にすると 127.0.0.1 のみで待ち受け、Bearer トークンを要求します。選択範囲の読み取りは毎回あなたの許可が必要です。",
+      connection: "接続情報",
+      codexHint: "Codex の config.toml に貼り付け",
+      copy: "設定スニペットをコピー",
+      copied: "コピーしました",
+      stopped: "ローカル MCP 接続はまだ起動していません（設定保存後に有効になります）。",
+      scopeHint:
+        "クライアントは明示的に許可した選択範囲の読み取りと置換提案のみ可能です。ファイルシステムや文書全体へのアクセスはありません。",
     },
   },
   cjkTypography: {

@@ -585,7 +585,7 @@ export class CodeMirrorRendererController {
     };
   }
 
-  /** 端口协作者（如排版）装配用的窄上下文：视图 + 文档版本 + 生命周期。 */
+  /** 端口协作者（如选区替换 / 排版）装配用的窄上下文：视图 + 文档版本 + 生命周期 + 组合输入态。 */
   portContext(): DocumentProtocolContext {
     return this.#documentProtocolContext();
   }
