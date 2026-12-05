@@ -1,5 +1,66 @@
 # @md-editor/core
 
+## 0.9.0
+
+### Minor Changes
+
+- 3f0baf1: Add a deterministic CJK typography normalization command.
+  
+  `@md-editor/editor`:
+  
+  - `CodeMirrorEditorPorts.planCjkTypography()` returns a previewable plan for the current
+    non-empty selection: Han ↔ Latin spacing insertions and common half-width → full-width
+    punctuation, computed from **complete** syntax coverage plus the selected source ranges.
+    Code fences / inline code, link & image destinations and titles, bare URLs (including hosts
+    that are not ASCII, which the Markdown parser does not recognise as URLs), YAML
+    frontmatter, HTML and MDX props are protected and never rewritten; version numbers,
+    decimals, ellipses and file extensions stay intact.
+  - `CodeMirrorEditorPorts.applyCjkTypographyPlan(plan)` re-validates the document version,
+    the selection and every edit's original text, then applies all approved edits in a single
+    undoable transaction (stale previews are rejected without touching the document).
+  - Both planning and applying fail closed while an IME composition is in progress
+    (`composing`): the selection and document are not stable facts yet, and dispatching over an
+    active composition would break it.
+  - The new pure `typography/cjk-typography.ts` module exposes the rules, the protected-range
+    collection and the plan/staleness inspection for hosts and tests.
+  
+  `@md-editor/core`:
+  
+  - New built-in command `edit.cjkTypography` ("Normalize CJK Typography", command palette,
+    no default shortcut) with the `openCjkTypography` host action that opens the diff preview.
+
+## 0.8.0
+
+### Minor Changes
+
+- 4f4451a: Add the external-disk-change decision contract to `@md-editor/core`:
+  
+  - `decideExternalDiskChange` decides what a host should do when the file on disk changed
+    underneath an open document, using the last observed disk text, the current disk text and
+    the live draft: nothing to do, refresh a clean buffer, merge independent/equivalent edits,
+    or hand a real conflict back to the host for review.
+  - `mergeMarkdownVersions` performs the line-level three-way merge used by that decision and
+    is reusable on its own.
+  - `SaveOutcome` can now report `{ status: "conflict" }` (the native layer refused to overwrite
+    a target whose content no longer matches the expected baseline) and carries the committed
+    disk `version` token so hosts can advance their expected baseline atomically with a save.
+  - `SaveDestination` accepts an optional `expectedVersion` for current-path saves.
+- 4f4451a: Reconcile external document content without ending the document generation.
+  
+  `DocumentState.reconcileExternalContent({ markdown, savedMarkdown, expectedGeneration,
+  expectedContentRevision })` lands a disk decision for the **same** document: the text and the
+  "last committed baseline" (`savedMarkdown`) advance in one snapshot, `contentRevision` moves
+  only when the text actually changed, and `documentGeneration` stays put. Hosts no longer have
+  to call `replaceDocument({ replaceIntent: "same" })` for a refresh or a safe three-way merge,
+  which used to re-create the renderer state and throw the undo stack away.
+  
+  The new `external-reconcile` transition tells renderers that the model already holds the new
+  text but the view has not applied it yet, so they can turn it into a localized editor
+  transaction instead of a whole-document replacement. `diffMarkdownChanges(base, next)` derives
+  those localized changes (character offsets, line-level granularity, same granularity as
+  `mergeMarkdownVersions`) and is exported for renderers that need to map a model change onto
+  an existing document.
+
 ## 0.7.1
 
 ### Patch Changes

@@ -91,6 +91,25 @@ export interface ReplaceDocumentInput {
 }
 
 /**
+ * 「同一篇文档」的外部内容核对输入。
+ *
+ * 与 {@link ReplaceDocumentInput} 的差别是**文档身份不变**：不递增 `documentGeneration`，
+ * 只把正文与「上一次落盘的文本」一起前进，渲染层据此把改动落成局部事务
+ * （保住选区、视口与已有撤销栈）。`expected*` 是读取磁盘时的观测值：读取是异步的，
+ * 期间任何本地编辑/换文档都会让这一轮核对过期，绝不能拿过期快照覆盖新内容。
+ */
+export interface ReconcileExternalContentInput {
+  /** 核对后的正文（草稿 + 磁盘改动） */
+  readonly markdown: Markdown;
+  /** 新的磁盘基线文本；缺省等于 `markdown`（缓冲区干净时的刷新） */
+  readonly savedMarkdown?: Markdown;
+  /** 读取磁盘时的文档代际 */
+  readonly expectedGeneration: number;
+  /** 读取磁盘时的内容版本 */
+  readonly expectedContentRevision: number;
+}
+
+/**
  * 更新文档物理路径输入参数（含并发校验）
  */
 export interface SetDocumentPathInput {

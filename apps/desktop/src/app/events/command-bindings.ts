@@ -20,6 +20,7 @@ const MENU_COMMANDS: Record<string, string> = {
   "md-editor:toggle-focus-mode": "view.toggleFocusMode",
   "md-editor:toggle-typewriter-mode": "view.toggleTypewriterMode",
   "md-editor:insert-table": "table.insert",
+  "md-editor:cjk-typography": "edit.cjkTypography",
 };
 
 export function createRuntimeKeyboardShortcuts(

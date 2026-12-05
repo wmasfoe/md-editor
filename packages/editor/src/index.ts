@@ -81,6 +81,14 @@ export type {
   SelectionReplacementResult,
 } from "./renderer/controller/selection-replacement.ts";
 
+// 宿主只需要「计划 / 计划结果 / 应用结果」三个契约类型；
+// 规则细节与外层包不直接使用的形态（edit / range）留在编辑器内部。
+export {
+  type CjkTypographyApplyResult,
+  type CjkTypographyPlan,
+  type CjkTypographyPlanResult,
+} from "./typography/cjk-typography.ts";
+
 export type {
   MarkdownLintEngine,
   MarkdownLintIssue,

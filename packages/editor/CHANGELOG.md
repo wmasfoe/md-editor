@@ -1,5 +1,60 @@
 # @md-editor/editor
 
+## 0.9.0
+
+### Minor Changes
+
+- 3f0baf1: Add a deterministic CJK typography normalization command.
+  
+  `@md-editor/editor`:
+  
+  - `CodeMirrorEditorPorts.planCjkTypography()` returns a previewable plan for the current
+    non-empty selection: Han ↔ Latin spacing insertions and common half-width → full-width
+    punctuation, computed from **complete** syntax coverage plus the selected source ranges.
+    Code fences / inline code, link & image destinations and titles, bare URLs (including hosts
+    that are not ASCII, which the Markdown parser does not recognise as URLs), YAML
+    frontmatter, HTML and MDX props are protected and never rewritten; version numbers,
+    decimals, ellipses and file extensions stay intact.
+  - `CodeMirrorEditorPorts.applyCjkTypographyPlan(plan)` re-validates the document version,
+    the selection and every edit's original text, then applies all approved edits in a single
+    undoable transaction (stale previews are rejected without touching the document).
+  - Both planning and applying fail closed while an IME composition is in progress
+    (`composing`): the selection and document are not stable facts yet, and dispatching over an
+    active composition would break it.
+  - The new pure `typography/cjk-typography.ts` module exposes the rules, the protected-range
+    collection and the plan/staleness inspection for hosts and tests.
+  
+  `@md-editor/core`:
+  
+  - New built-in command `edit.cjkTypography` ("Normalize CJK Typography", command palette,
+    no default shortcut) with the `openCjkTypography` host action that opens the diff preview.
+
+### Patch Changes
+
+- Updated dependencies [3f0baf1]
+  - @md-editor/core@0.9.0
+
+## 0.8.3
+
+### Patch Changes
+
+- 4f4451a: Apply same-document external reconciliations as localized, non-history editor changes.
+  
+  When the host reconciles the open document with the file on disk (`external-reconcile`
+  transition), the renderer now dispatches only the diff between the current document and the
+  reconciled one, with `addToHistory: false`. CodeMirror keeps mapping the user's own history
+  through that transaction, so undo still reverts exactly what the user typed — and the disk
+  edit stays in the document. Previously the same-document path went through the document
+  boundary, which re-created the `EditorState` and silently discarded the undo stack.
+  
+  Composition (IME) input and any pending local/external/mode transaction are not disturbed:
+  those cases ask for a full reconcile instead of dispatching into the view. A reconciliation
+  whose content revision does not match its text is rejected as `reconcile-required` rather than
+  applied.
+- Updated dependencies [4f4451a]
+- Updated dependencies [4f4451a]
+  - @md-editor/core@0.8.0
+
 ## 0.8.2
 
 ### Patch Changes

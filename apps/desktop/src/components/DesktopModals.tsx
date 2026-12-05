@@ -9,6 +9,8 @@ import { useDesktopEditorActions } from "../app/context/DesktopEditorActionsCont
 import { runtime } from "../app/runtime/editor-runtime";
 import { useConfirmationStore } from "../app/stores/confirmation-store";
 import { useDocumentUiStore } from "../app/stores/document-ui-store";
+import { useCjkTypographyStore } from "../app/stores/cjk-typography-store";
+import { useExternalConflictStore } from "../app/stores/external-conflict-store";
 import { useToastStore } from "../app/stores/toast-store";
 import { useAppSettings } from "../app/settings-context";
 
@@ -19,6 +21,18 @@ const HistoryDrawer = lazy(() =>
 // 本地 MCP 桥默认关闭：对话框只在开关打开后才按需加载，不占启动包体。
 const McpBridgeDialogs = lazy(() =>
   import("./mcp/McpBridgeDialogs").then((m) => ({ default: m.McpBridgeDialogs })),
+);
+
+// 中文排版预览是低频窗口：只有在真的要审阅 diff 时才加载，
+// 连同它用的行级 diff 实现一起，避免把预览代码压进首屏包体。
+const CjkTypographyDialog = lazy(() =>
+  import("./CjkTypographyDialog").then((m) => ({ default: m.CjkTypographyDialog })),
+);
+
+// 外部变更审阅只在真的发生冲突时出现：按需加载，连同它与版本历史抽屉共用的行级 diff
+// 实现一起，不把这部分代码压在启动包体里。
+const ExternalConflictDialog = lazy(() =>
+  import("./ExternalConflictDialog").then((m) => ({ default: m.ExternalConflictDialog })),
 );
 
 /**
@@ -49,7 +63,13 @@ function findCommandShortcut(
  * 3. MdxComponentMenu: MDX 自定义组件插入菜单；
  * 4. InsertTableDialog: 插入表格行数列数配置对话框；
  * 5. McpBridgeDialogs: 本地 MCP 客户端的选区读取审批与替换评审（diff 预览 + 接受/放弃）；
- * 6. UpdateNoticeDialog: 检测到新版本后的「本次更新内容」提示（同版本只提示一次）。
+ * 6. CjkTypographyDialog: 中文排版规范化的确认前 diff 预览；
+ * 7. UpdateNoticeDialog: 检测到新版本后的「本次更新内容」提示（同版本只提示一次）；
+ * 8. ExternalConflictDialog: 外部变更差异审阅（只有真冲突才出现，按需加载）。
+ *
+ * 除操作确认与命令面板（随时可能被唤起）外，其余窗口都只在对应状态出现时才挂载，
+ * 因此可按需加载：它们的代码（尤其行级 diff 渲染）不该压在首屏包体里。
+ * 懒加载只推迟 chunk 拉取，不改变触发时机：计划一就绪就渲染预览。
  */
 export function DesktopModals() {
   const { confirmation, resolveConfirmation } = useConfirmationStore();
@@ -62,7 +82,16 @@ export function DesktopModals() {
     closeHistoryDrawer,
   } = useDocumentUiStore();
   const { showToast } = useToastStore();
-  const { dispatchCommand, insertMdxComponent, insertTable } = useDesktopEditorActions();
+  const {
+    dispatchCommand,
+    insertMdxComponent,
+    insertTable,
+    applyCjkTypography,
+    resolveExternalConflict,
+  } = useDesktopEditorActions();
+  const cjkTypographyPlan = useCjkTypographyStore((state) => state.plan);
+  const clearCjkTypographyPlan = useCjkTypographyStore((state) => state.clearPlan);
+  const externalConflictReview = useExternalConflictStore((state) => state.review);
   const { settings, updateNotice, resolveUpdateNotice } = useAppSettings();
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
 
@@ -114,6 +143,17 @@ export function DesktopModals() {
         </Suspense>
       ) : null}
 
+      {/* 中文排版规范化：确认前先看选区 diff，应用时才单事务落地 */}
+      {cjkTypographyPlan ? (
+        <Suspense fallback={null}>
+          <CjkTypographyDialog
+            plan={cjkTypographyPlan}
+            onCancel={clearCjkTypographyPlan}
+            onConfirm={applyCjkTypography}
+          />
+        </Suspense>
+      ) : null}
+
       {/* 新版本提示：展示本次更新内容，关闭后同版本不再自动出现 */}
       <UpdateNoticeDialog
         version={updateNotice?.version ?? null}
@@ -123,6 +163,15 @@ export function DesktopModals() {
           void resolveUpdateNotice(choice, updateNotice.version);
         }}
       />
+      {/* 外部变更差异审阅：只有真冲突才出现，三个动作都不静默覆盖磁盘文件 */}
+      {externalConflictReview ? (
+        <Suspense fallback={null}>
+          <ExternalConflictDialog
+            review={externalConflictReview}
+            onChoose={(choice) => void resolveExternalConflict(choice)}
+          />
+        </Suspense>
+      ) : null}
       {/* 历史版本快照抽屉 */}
       {isHistoryDrawerOpen && (
         <Suspense fallback={null}>

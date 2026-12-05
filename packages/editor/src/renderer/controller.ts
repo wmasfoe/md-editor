@@ -585,6 +585,11 @@ export class CodeMirrorRendererController {
     };
   }
 
+  /** 端口协作者（如排版）装配用的窄上下文：视图 + 文档版本 + 生命周期。 */
+  portContext(): DocumentProtocolContext {
+    return this.#documentProtocolContext();
+  }
+
   #clampedSelection(documentLength: number): EditorSelection {
     return clampSelection(this.#view.state.selection, documentLength);
   }

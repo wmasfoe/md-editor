@@ -59,6 +59,7 @@ export const RENDERER_CLUSTER_MEMBERS = {
     "selection.ts",
     "selection-replacement.ts",
     "transaction-ledger.ts",
+    "typography-ports.ts",
     "validation.ts",
     "view-operations.ts",
   ],

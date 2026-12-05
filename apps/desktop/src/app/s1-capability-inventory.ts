@@ -79,6 +79,9 @@ const historyCommands = ["file.history"] as const;
 /** Mermaid creation opens a default-layout draft and writes only on Apply. */
 const diagramCreationCommands = ["insert.mermaid.flowchart", "insert.mermaid.sequence"] as const;
 
+/** 中文排版规范化命令（选区内的 Han/Latin 间距与标点宽度，受保护范围由编辑器语法判定） */
+const typographyCommands = ["edit.cjkTypography"] as const;
+
 /** 专业输出与质量检查命令（HTML/PDF 导出、剪贴板富文本与链接检查） */
 const exportAndQualityCommands = [
   "file.exportHtml",
@@ -99,6 +102,7 @@ export const S1_REGISTERED_COMMAND_IDS = [
   ...d3BlockCommands,
   ...d2ViewModeCommands,
   ...diagramCreationCommands,
+  ...typographyCommands,
 ] as const;
 
 export const S1_REMOVED_COMMAND_IDS = silentNoopCommands;
@@ -110,6 +114,13 @@ export const S1_CAPABILITY_INVENTORY: readonly S1CapabilityInventoryEntry[] = Ob
     baseline: "implemented" as const,
     s1Disposition: "new-capability" as const,
     note: "Create a default-layout Mermaid diagram in an editor-owned draft with one undoable Apply.",
+  })),
+  ...typographyCommands.map((id) => ({
+    id,
+    kind: "command" as const,
+    baseline: "implemented" as const,
+    s1Disposition: "new-capability" as const,
+    note: "Normalize Han–Latin spacing and common full-/half-width punctuation inside the selection, previewing the diff first and applying one undoable transaction.",
   })),
   ...implementedCommands.map((id) => ({
     id,

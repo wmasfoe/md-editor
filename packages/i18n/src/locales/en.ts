@@ -713,6 +713,7 @@ export const en: TranslationSchema = {
       "settings.open": "Open Settings",
       "mdx.openComponentMenu": "Insert MDX Component",
       "table.insert": "Insert Table",
+      "edit.cjkTypography": "Normalize CJK Typography",
       "view.toggleSource": "Toggle Source Mode",
       "view.modeWysiwyg": "Edit Mode",
       "view.toggleSidebarPrimary": "Toggle File Tree / Outline",
@@ -790,6 +791,25 @@ export const en: TranslationSchema = {
       scopeHint:
         "Clients can only read the selection you explicitly authorize and submit replacement proposals; there is no filesystem or whole-document access.",
     },
+  cjkTypography: {
+    title: "Normalize CJK Typography",
+    summary:
+      "Adjust {{spacing}} Han–Latin spacing(s) and {{punctuation}} punctuation mark(s) in the selection.",
+    previewTitle: "Selection preview (− before / + after)",
+    previewChangedLines: "{{count}} changed line(s)",
+    previewUnavailable:
+      "The selection preview cannot be shown because the changes no longer match the selected text. Run the command again.",
+    pageLabel: "Page {{page}} / {{pages}}",
+    previousPage: "Previous",
+    nextPage: "Next",
+    apply: "Apply changes",
+    noSelection: "Select the text you want to typeset first.",
+    coverageIncomplete: "The document is still being parsed. Please try again shortly.",
+    noChanges: "The selection has no Han–Latin spacing or punctuation to adjust.",
+    composing: "The input method is still composing. Finish the current input and try again.",
+    editorUnavailable: "The editor is not ready yet.",
+    stale: "The document or selection changed, so nothing was applied. Please run it again.",
+    applied: "Adjusted {{count}} typography detail(s).",
   },
   commandPalette: {
     placeholder: "Type a command or keyword...",
@@ -814,6 +834,25 @@ export const en: TranslationSchema = {
     saveDiscardDesc:
       "Switching documents will lose unsaved changes. You can save first, or discard them.",
   },
+  externalConflict: {
+    title: "This file was changed on disk",
+    description:
+      '"{{name}}" was modified by another program while you were editing. Your draft and the disk version conflict and cannot be merged automatically. Your draft has not been written to that file.',
+    missingDescription:
+      '"{{name}}" is no longer at its original location. Your draft is still intact in the editor.',
+    unknownDescription:
+      'Saving "{{name}}" was blocked because the file changed on disk and its current state could not be confirmed. Your draft is still intact in the editor and has not been written to that file.',
+    diffTitle: "Disk version (−) ↔ current draft (+)",
+    truncated: "{{count}} more differing lines are not shown",
+    previewPending: "Calculating differences…",
+    previewTooLarge:
+      "The two versions are too large to preview here ({{diskLines}} vs {{draftLines}} lines). The actions below still work; nothing has been written to the file.",
+    previewUnavailable:
+      "The differences could not be calculated. The actions below still work; nothing has been written to the file.",
+    loadDisk: "Load Disk Version",
+    keepDraft: "Keep Draft",
+    saveAs: "Save As…",
+  },
   toasts: {
     saveSuccess: "Saved successfully",
     saveError: "Failed to save: {{message}}",
@@ -831,6 +870,14 @@ export const en: TranslationSchema = {
     noRecentFiles: "No recent files",
     chooseFromRecentMenu: "Please select a file to open from the Recent Files menu.",
     saveUncertain: "Unable to verify if save completed. Please verify file on disk and save again.",
+    externalChangeMerged:
+      "The file was changed on disk. Your edits were merged automatically; unsaved changes remain.",
+    externalChangeRefreshed: "The file changed on disk; the latest content has been loaded.",
+    externalChangeLoadFailed: "Could not load the disk version. Your draft is unchanged.",
+    externalChangeUnreadable:
+      "A change on disk was detected but its current content could not be read. Your draft is unchanged; saving stays guarded.",
+    externalChangeReviewExpired:
+      "That conflict review belonged to a different document, so it is no longer valid. This document is unchanged.",
     saveWarning: "Saved. Additional operation warning: {{warning}}",
     saved: "Saved.",
     docSavedToStorage: "Document saved to local storage",
