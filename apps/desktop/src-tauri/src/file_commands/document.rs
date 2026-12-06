@@ -83,12 +83,25 @@ pub(crate) async fn open_markdown_document_at_path(
 /// 且**不**为该文件授权 Tauri asset 目录。切到「关系」模式不应该把工作区外的符号链接
 /// 目标读进来，也不应该顺带给它开资产访问权限。
 #[tauri::command]
-pub(crate) fn read_workspace_markdown_file(
+pub(crate) async fn read_workspace_markdown_file(
     root_path: String,
     path: String,
 ) -> Result<MarkdownDocumentFile, String> {
-    let root = canonicalize_existing_path(&root_path, "workspace root")?;
-    let target = canonicalize_existing_path(&path, "document")?;
+    // 扫描可能命中慢盘或网络共享：把规范化、读取与哈希放进阻塞线程池，
+    // 不占 Tauri 主线程（前端并发上限管不到这一步）。
+    tauri::async_runtime::spawn_blocking(move || {
+        read_workspace_markdown_file_blocking(&root_path, &path)
+    })
+    .await
+    .map_err(|error| format!("workspace read join failed: {error}"))?
+}
+
+pub(crate) fn read_workspace_markdown_file_blocking(
+    root_path: &str,
+    path: &str,
+) -> Result<MarkdownDocumentFile, String> {
+    let root = canonicalize_existing_path(root_path, "workspace root")?;
+    let target = canonicalize_existing_path(path, "document")?;
     ensure_path_inside_root(&root, &target)?;
     if !is_markdown_path(&target) {
         return Err(format!("Not a Markdown document: {}", target.display()));

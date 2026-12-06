@@ -131,6 +131,21 @@ export function GraphCanvas({
   }, []);
 
   const layout = useMemo(() => layoutReferenceGraph(view, viewport), [view, viewport]);
+  // 大图等比缩进视口：300 篇总览布局约 1.2 万 px 见方，按原尺寸渲染时首屏只会看到空白。
+  const fitted = useMemo(() => {
+    if (viewport.width <= 0 || viewport.height <= 0) {
+      return { width: layout.width, height: layout.height };
+    }
+    const scale = Math.min(
+      1,
+      viewport.width / Math.max(layout.width, 1),
+      viewport.height / Math.max(layout.height, 1),
+    );
+    return {
+      width: Math.max(1, Math.round(layout.width * scale)),
+      height: Math.max(1, Math.round(layout.height * scale)),
+    };
+  }, [layout.height, layout.width, viewport.height, viewport.width]);
   const positions = useMemo(() => {
     const map = new Map<string, CanvasPoint>();
     for (const node of layout.nodes) map.set(node.path, { x: node.x, y: node.y });
@@ -271,12 +286,14 @@ export function GraphCanvas({
     >
       <div
         className="relative"
-        style={{ width: layout.width, height: layout.height, minWidth: "100%", minHeight: "100%" }}
+        style={{ width: fitted.width, height: fitted.height, minWidth: "100%", minHeight: "100%" }}
       >
         <svg
           role="presentation"
-          width={layout.width}
-          height={layout.height}
+          width={fitted.width}
+          height={fitted.height}
+          viewBox={`0 0 ${layout.width} ${layout.height}`}
+          preserveAspectRatio="xMidYMid meet"
           className="block overflow-visible"
         >
           <defs>

@@ -193,3 +193,19 @@ describe("buildReferenceIndex absolute-path fallback", () => {
     expect(index.forward.get(`${ROOT}/A.md`)?.map((edge) => edge.to)).toEqual([filesystemTarget]);
   });
 });
+
+describe("buildReferenceIndex absolute workspace paths", () => {
+  it("connects when the absolute path is an indexed document", () => {
+    const root = "/work";
+    const target = "/work/docs/B.md";
+    const index = buildReferenceIndex(
+      [
+        document(`${root}/A.md`, `[b](${target})\n`),
+        { path: target, references: [], source: "disk" },
+      ],
+      { workspaceRoot: root },
+    );
+
+    expect(index.forward.get(`${root}/A.md`)?.map((edge) => edge.to)).toEqual([target]);
+  });
+});

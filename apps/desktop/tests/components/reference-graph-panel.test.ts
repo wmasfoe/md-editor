@@ -477,4 +477,50 @@ describe("ReferenceGraphPanel 设计令牌", () => {
     }
     expect(movedTo, "方向键无法离开孤立节点").not.toBe(E);
   });
+
+  it("引用位置浮层跟随视图刷新，不会停在旧行号", async () => {
+    const firstMarkdown = "[b](./b.md)\n";
+    const secondMarkdown = "\n\n[b](./b.md)\n";
+    const build = (markdown: string) => {
+      const references = extractMarkdownReferences(markdown);
+      const lines = references.map(
+        (reference) => markdown.slice(0, reference.sourceRange.from).split(/\r\n|\r|\n/u).length,
+      );
+      const localIndex = buildReferenceIndex(
+        [
+          { path: A, markdown, references, referenceLines: lines, source: "disk" },
+          { path: B, markdown: "# b\n", references: [], source: "disk" },
+        ],
+        { workspaceRoot: WORKSPACE_ROOT },
+      );
+      return buildReferenceGraphView({
+        index: localIndex,
+        mode: "local",
+        centerPath: A,
+        expandedPaths: [],
+      });
+    };
+
+    await renderPanel({ view: build(firstMarkdown) });
+    const edge = edgeButtons()[0]!;
+    await act(async () => edge.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    expect(container.querySelector("ul li button")?.textContent).toContain("第 1 行");
+
+    // 正文插入了两个空行：浮层仍打开，但必须显示新的行号。
+    await act(async () =>
+      root.render(
+        createElement(ReferenceGraphPanel, {
+          status: "ready",
+          view: build(secondMarkdown),
+          documents: DOCUMENTS,
+          errors: [],
+          onRetry: vi.fn(),
+          onSelectDocument: vi.fn(),
+          onOpenDocument: vi.fn(),
+          onToggleMode: vi.fn(),
+        }),
+      ),
+    );
+    expect(container.querySelector("ul li button")?.textContent).toContain("第 3 行");
+  });
 });

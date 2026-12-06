@@ -146,6 +146,7 @@ export const zh = {
     referenceLocations: "引用位置",
     closeLocationsAria: "关闭引用位置",
     locationLine: "第 {{line}} 行",
+    openSourceFailed: "无法打开引用所在的文档",
     localGraphAnnounce: "已切换到 {{name}} 的局部图",
     expandedAnnounce: "已展开 {{name}} 的引用关系",
     nodeAria: "{{name}}，引用 {{outgoing}} 篇，被引用 {{incoming}} 篇",

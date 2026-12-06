@@ -149,4 +149,31 @@ describe("extractMarkdownReferences", () => {
       extractMarkdownReferences(source).map((reference) => reference.rawTarget),
     );
   });
+
+  it("records both targets when a reference-style link wraps an image", () => {
+    const source = "[![封面][img]][ref]\n\n[img]: ./cover.png\n[ref]: ./b.md";
+    const extracted = extractMarkdownReferences(source).map((reference) => ({
+      kind: reference.kind,
+      rawTarget: reference.rawTarget,
+    }));
+    expect(extracted).toEqual([
+      { kind: "reference-use", rawTarget: "./b.md" },
+      { kind: "reference-use", rawTarget: "./cover.png" },
+      { kind: "reference-definition", rawTarget: "./cover.png" },
+      { kind: "reference-definition", rawTarget: "./b.md" },
+    ]);
+  });
+
+  it("does not treat links inside image alt text as document references", () => {
+    const source = "![见 [a](./a.md)](./cover.png)";
+    expect(targets(source)).toEqual([
+      {
+        kind: "image",
+        rawTarget: "./cover.png",
+        text: "./cover.png",
+        label: null,
+        definitionLabel: null,
+      },
+    ]);
+  });
 });

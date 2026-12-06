@@ -8,7 +8,7 @@
  * 4. 容错降级（Fail-open）：I/O 权限异常判 access-error 而非 missing。
  */
 
-import { parseReferenceTarget, resolveReferencePath } from "./target.ts";
+import { parseReferenceTarget, referenceCandidatePaths } from "./target.ts";
 
 export interface LinkDiagnostic {
   readonly from: number;
@@ -131,7 +131,8 @@ export async function validateMarkdownRelativeLinks(
     readonly link: ExtractedLink;
     readonly cleanPath: string;
     readonly anchor?: string;
-    readonly resolvedPath: string;
+    /** 候选绝对路径（按优先级，至少一条）。 */
+    readonly paths: readonly string[];
   }
 
   const candidates: Candidate[] = [];
@@ -143,23 +144,25 @@ export async function validateMarkdownRelativeLinks(
       continue;
     }
 
-    const resolvedPath = resolveReferencePath({
+    // 与索引、点击共用同一条候选链：绝对地址先工作区根、再文件系统路径。
+    const paths = referenceCandidatePaths({
       pathText: parts.pathText,
       documentPath,
       workspaceRoot,
-    }).absolutePath;
+    }).map((candidate) => candidate.absolutePath);
 
     candidates.push({
       link: item,
       cleanPath: parts.pathText,
       anchor: parts.fragment ?? undefined,
-      resolvedPath,
+      paths,
     });
-    pathsToProbe.set(
-      resolvedPath,
-      pathsToProbe.get(resolvedPath) === true ||
-        (Boolean(parts.fragment) && resolvedPath.endsWith(".md")),
-    );
+    for (const path of paths) {
+      pathsToProbe.set(
+        path,
+        pathsToProbe.get(path) === true || (Boolean(parts.fragment) && path.endsWith(".md")),
+      );
+    }
   }
 
   // 2. 异步并行探针存在性（按解析后路径去重）
@@ -204,15 +207,22 @@ export async function validateMarkdownRelativeLinks(
   const diagnostics: LinkDiagnostic[] = [];
 
   for (const candidate of candidates) {
-    const probe = existenceMap.get(candidate.resolvedPath);
-    if (!probe) continue;
+    // 候选链上任何一条存在就算命中；只有全都不存在才报缺失。
+    const probed = candidate.paths.map((path) => ({
+      path,
+      probe: existenceMap.get(path),
+    }));
+    const hit = probed.find((entry) => entry.probe?.exists && !entry.probe.accessError);
+    const resolvedPath = hit?.path ?? candidate.paths[0]!;
+    const probe = hit?.probe ?? probed.find((entry) => entry.probe)?.probe;
 
-    if (probe.accessError) {
+    const accessError = !hit && probed.some((entry) => entry.probe?.accessError);
+    if (accessError) {
       diagnostics.push({
         from: candidate.link.from,
         to: candidate.link.to,
         rawTarget: candidate.link.rawUrl,
-        resolvedPath: candidate.resolvedPath,
+        resolvedPath,
         anchor: candidate.anchor,
         kind: "access-error",
         message: `无法访问目标文件（权限受限或路径不可读）：${candidate.cleanPath}`,
@@ -220,12 +230,12 @@ export async function validateMarkdownRelativeLinks(
       continue;
     }
 
-    if (!probe.exists) {
+    if (!probe?.exists) {
       diagnostics.push({
         from: candidate.link.from,
         to: candidate.link.to,
         rawTarget: candidate.link.rawUrl,
-        resolvedPath: candidate.resolvedPath,
+        resolvedPath,
         anchor: candidate.anchor,
         kind: "missing",
         message: `目标文件不存在：${candidate.cleanPath}`,
@@ -237,10 +247,10 @@ export async function validateMarkdownRelativeLinks(
     if (
       candidate.anchor &&
       (readFile || probe?.headingLines !== undefined) &&
-      candidate.resolvedPath.endsWith(".md")
+      resolvedPath.endsWith(".md")
     ) {
       try {
-        const targetContent = probe?.headingLines ?? (await readFile?.(candidate.resolvedPath));
+        const targetContent = probe?.headingLines ?? (await readFile?.(resolvedPath));
         if (targetContent !== null && targetContent !== undefined) {
           const headingSlugFound = checkHeadingSlugExists(targetContent, candidate.anchor);
           if (!headingSlugFound) {
@@ -248,7 +258,7 @@ export async function validateMarkdownRelativeLinks(
               from: candidate.link.from,
               to: candidate.link.to,
               rawTarget: candidate.link.rawUrl,
-              resolvedPath: candidate.resolvedPath,
+              resolvedPath,
               anchor: candidate.anchor,
               kind: "anchor-missing",
               message: `目标文件内未找到锚点标题 #${candidate.anchor}`,

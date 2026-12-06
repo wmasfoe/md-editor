@@ -171,4 +171,80 @@ describe("layoutReferenceGraph 画布尺寸", () => {
     // 节点点击框约 120 × 52；中心距低于 100 px 时相邻文件名会叠在一起。
     expect(closest).toBeGreaterThan(100);
   });
+
+  it("keeps eight overview nodes apart in every direction", () => {
+    const nodes = Array.from({ length: 8 }, (_, index) => ({
+      path: `/ws/doc-${index}.md`,
+      name: `doc-${index}.md`,
+      depth: 0,
+      isCenter: false,
+      isIsolated: true,
+      incomingCount: 0,
+      outgoingCount: 0,
+    }));
+    const layout = layoutReferenceGraph(
+      { mode: "overview", centerPath: null, nodes, edges: [] },
+      { width: 272, height: 480 },
+    );
+
+    let closest = Number.POSITIVE_INFINITY;
+    for (let left = 0; left < layout.nodes.length; left += 1) {
+      for (let right = left + 1; right < layout.nodes.length; right += 1) {
+        const a = layout.nodes[left]!;
+        const b = layout.nodes[right]!;
+        closest = Math.min(closest, Math.hypot(a.x - b.x, a.y - b.y));
+      }
+    }
+    // 节点框 120 × 52，对角线约 130.8：中心距低于它就可能在某个方向重叠。
+    expect(closest).toBeGreaterThan(130);
+  });
+
+  it("keeps neighbouring rings far enough apart to avoid cross-ring overlap", () => {
+    const ring0 = {
+      path: "/ws/center.md",
+      name: "center.md",
+      depth: 0,
+      isCenter: true,
+      isIsolated: false,
+      incomingCount: 0,
+      outgoingCount: 0,
+    };
+    const ring1 = Array.from({ length: 9 }, (_, index) => ({
+      path: `/ws/a-${index}.md`,
+      name: `a-${index}.md`,
+      depth: 1,
+      isCenter: false,
+      isIsolated: false,
+      incomingCount: 1,
+      outgoingCount: 0,
+    }));
+    const ring2 = {
+      path: "/ws/b-0.md",
+      name: "b-0.md",
+      depth: 2,
+      isCenter: false,
+      isIsolated: false,
+      incomingCount: 1,
+      outgoingCount: 0,
+    };
+    const layout = layoutReferenceGraph(
+      {
+        mode: "local",
+        centerPath: ring0.path,
+        nodes: [ring0, ...ring1, ring2],
+        edges: [],
+      },
+      { width: 272, height: 480 },
+    );
+
+    const center = layout.nodes.find((node) => node.path === ring0.path)!;
+    const radius = (path: string) => {
+      const node = layout.nodes.find((candidate) => candidate.path === path)!;
+      return Math.hypot(node.x - center.x, node.y - center.y);
+    };
+    const innerRadius = radius("/ws/a-0.md");
+    const outerRadius = radius("/ws/b-0.md");
+    // 环间距不得小于节点框高度 52，否则两环节点会叠在一起。
+    expect(outerRadius - innerRadius).toBeGreaterThanOrEqual(52);
+  });
 });

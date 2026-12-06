@@ -23,10 +23,9 @@ import type {
 } from "@md-editor/editor";
 import {
   basename,
-  joinPath,
   normalizePath,
   parseReferenceTarget,
-  resolveReferencePath,
+  referenceCandidatePaths,
 } from "@md-editor/file-system";
 
 /** 文档内容的来源：磁盘读取，或打开文档的编辑缓冲区快照。 */
@@ -176,37 +175,33 @@ interface ResolvedIndexTarget {
   readonly outsideWorkspace: boolean;
 }
 
-const ABSOLUTE_PATH_TEXT_PATTERN = /^(?:\/|[a-zA-Z]:[\\/])/u;
-
+/**
+ * 解析引用目标为索引使用的绝对路径。
+ *
+ * 候选链来自 `referenceCandidatePaths`（与链接校验、点击打开共享）：绝对地址先按工作区根、
+ * 再回退文件系统绝对路径。`isKnown` 用来判断「候选是否可当作存在」——它既包括磁盘存在性，
+ * 也包括「已经是本篇索引里的文档」，否则已经索引的文档会被误判成缺失。
+ */
 function resolveIndexTarget(
   documentPath: string,
   reference: MarkdownReference,
   workspaceRoot: string | null,
-  pathExists: (path: string) => boolean = () => false,
+  isKnown: (path: string) => boolean,
 ): ResolvedIndexTarget | null {
   const parts = parseReferenceTarget(reference.rawTarget);
   if (parts.isExternal || parts.isSelfAnchor) return null;
   if (parts.pathText.trim().length === 0) return null;
 
-  // 与点击打开同一条候选链：绝对地址先按工作区根解析，工作区内不存在时回退文件系统绝对路径。
-  // 两条路径都试，才不会出现「点得开但图上没有这条边」。
-  if (workspaceRoot && ABSOLUTE_PATH_TEXT_PATTERN.test(parts.pathText)) {
-    const inWorkspace = normalizePath(joinPath(workspaceRoot, parts.pathText));
-    const filesystem = normalizePath(parts.pathText);
-    // 没有存在性信息时优先工作区候选（与旧行为一致）；只有在「工作区里没有、文件系统里有」时
-    // 才回退，这样直接写 `/work/docs/b.md` 的链接也能连上边。
-    const chosen = pathExists(filesystem) && !pathExists(inWorkspace) ? filesystem : inWorkspace;
-    return { path: chosen, outsideWorkspace: false };
-  }
-
-  const resolved = resolveReferencePath({
+  const candidates = referenceCandidatePaths({
     pathText: parts.pathText,
     documentPath,
     workspaceRoot,
   });
+  const chosen = candidates.find((candidate) => isKnown(candidate.absolutePath)) ?? candidates[0];
+  if (!chosen) return null;
   return {
-    path: normalizePath(resolved.absolutePath),
-    outsideWorkspace: resolved.kind === "outside-workspace",
+    path: normalizePath(chosen.absolutePath),
+    outsideWorkspace: chosen.kind === "outside-workspace",
   };
 }
 
@@ -247,7 +242,12 @@ export function buildReferenceIndex(
 
   for (const document of normalized) {
     for (const [referenceIndex, reference] of document.references.entries()) {
-      const target = resolveIndexTarget(document.path, reference, workspaceRoot, pathExists);
+      const target = resolveIndexTarget(
+        document.path,
+        reference,
+        workspaceRoot,
+        (path) => pathExists(path) || documentPaths.has(normalizePath(path)),
+      );
       if (!target) continue;
 
       if (target.outsideWorkspace) {
@@ -363,9 +363,20 @@ export function collectReferenceTargets(
 
   for (const document of normalized) {
     for (const reference of document.references) {
-      const target = resolveIndexTarget(document.path, reference, workspaceRoot);
-      if (!target || target.outsideWorkspace || documentPaths.has(target.path)) continue;
-      targets.add(target.path);
+      const parts = parseReferenceTarget(reference.rawTarget);
+      if (parts.isExternal || parts.isSelfAnchor || parts.pathText.trim().length === 0) continue;
+      // 绝对地址可能同时存在两个候选（工作区根 / 文件系统），两条都要探测，
+      // 否则索引会判定「不存在」而校验与打开却成功。
+      for (const candidate of referenceCandidatePaths({
+        pathText: parts.pathText,
+        documentPath: document.path,
+        workspaceRoot,
+      })) {
+        if (candidate.kind === "outside-workspace") continue;
+        const path = normalizePath(candidate.absolutePath);
+        if (documentPaths.has(path)) continue;
+        targets.add(path);
+      }
     }
   }
 

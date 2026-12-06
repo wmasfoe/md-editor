@@ -158,6 +158,12 @@ const EMPTY_INDEX_STATE = {
  *
  * 工厂形态让测试与 e2e 注入自己的扫描端口；应用只使用下面的单例。
  */
+/** 覆盖层超过这个体积就不在输入路径上同步抽取（1.7 MB ≈ 1.7 s）。 */
+const LARGE_DOCUMENT_OVERLAY_BYTES = 256 * 1024;
+
+/** 大文档覆盖层的空闲重建延迟。 */
+const LARGE_DOCUMENT_OVERLAY_DELAY_MS = 400;
+
 export function createReferenceIndexStore(
   dependencies: ReferenceIndexStoreDependencies = {},
 ): ReferenceIndexStore {
@@ -173,6 +179,8 @@ export function createReferenceIndexStore(
   /** 上一次构建覆盖层时的 (路径, 正文)，避免无关的文档 transition 触发重建。 */
   let overlayPath: string | null = null;
   let overlayMarkdown: string | null = null;
+  /** 大文档覆盖层的延迟重建句柄：正文变化不再同步跑完整抽取。 */
+  let overlayTimer: ReturnType<typeof setTimeout> | null = null;
 
   const store = create<ReferenceIndexStoreState>()((set, get) => {
     /**
@@ -219,7 +227,14 @@ export function createReferenceIndexStore(
       });
     }
 
+    function clearOverlayTimer(): void {
+      if (!overlayTimer) return;
+      clearTimeout(overlayTimer);
+      overlayTimer = null;
+    }
+
     function resetIndex(status: ReferenceIndexStatus, workspaceRoot: string | null): void {
+      clearOverlayTimer();
       lastScan = null;
       overlayPath = null;
       overlayMarkdown = null;
@@ -286,6 +301,17 @@ export function createReferenceIndexStore(
             // 只比较路径与正文（同一个字符串对象时是 O(1)），避免每次按键都重建整份索引。
             const snapshot = runtime.document.getSnapshot();
             if (snapshot.filePath === overlayPath && snapshot.markdown === overlayMarkdown) return;
+            if (snapshot.markdown.length > LARGE_DOCUMENT_OVERLAY_BYTES) {
+              // 大文档：1.7 MB 的完整抽取是秒级，绝不能在输入路径上同步跑。
+              // 先保留上一次覆盖层，空闲后再算一次。
+              if (overlayTimer) clearTimeout(overlayTimer);
+              overlayTimer = setTimeout(() => {
+                overlayTimer = null;
+                if (!started || !lastScan) return;
+                rebuild();
+              }, LARGE_DOCUMENT_OVERLAY_DELAY_MS);
+              return;
+            }
             rebuild();
           }),
         );
@@ -316,6 +342,7 @@ export function createReferenceIndexStore(
 
       dispose: () => {
         started = false;
+        clearOverlayTimer();
         for (const dispose of disposers) dispose();
         disposers = [];
         scanner.clear();

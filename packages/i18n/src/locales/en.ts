@@ -148,6 +148,7 @@ export const en: TranslationSchema = {
     referenceLocations: "Reference locations",
     closeLocationsAria: "Close reference locations",
     locationLine: "Line {{line}}",
+    openSourceFailed: "Could not open the document that holds this reference",
     localGraphAnnounce: "Showing local relations for {{name}}",
     expandedAnnounce: "Expanded relations for {{name}}",
     nodeAria: "{{name}}, references {{outgoing}} documents, referenced by {{incoming}}",

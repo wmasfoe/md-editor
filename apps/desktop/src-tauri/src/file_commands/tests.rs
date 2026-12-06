@@ -12,7 +12,9 @@ use super::{
         inspect_markdown_link_targets_blocking, link_href_to_path, markdown_heading_context,
         LinkTargetProbeRequest,
     },
-    document::{commit_markdown_save_with, read_workspace_markdown_file, write_atomically},
+    document::{
+        commit_markdown_save_with, read_workspace_markdown_file_blocking, write_atomically,
+    },
     mutations::create_markdown_tree_item,
     path_utils::{
         file_tree_relative_path, markdown_relative_path, markdown_relative_path_with_preference,
@@ -558,16 +560,16 @@ fn workspace_read_rejects_targets_outside_the_root() {
     fs::write(root.join("inside.md"), "# Inside\n").unwrap();
     fs::write(outside.join("secret.md"), "# Secret\n").unwrap();
 
-    let read = read_workspace_markdown_file(
-        path_to_string(&root),
-        path_to_string(&root.join("inside.md")),
+    let read = read_workspace_markdown_file_blocking(
+        &path_to_string(&root),
+        &path_to_string(&root.join("inside.md")),
     )
     .expect("inside the workspace should be readable");
     assert_eq!(read.markdown, "# Inside\n");
 
-    let rejected = read_workspace_markdown_file(
-        path_to_string(&root),
-        path_to_string(&outside.join("secret.md")),
+    let rejected = read_workspace_markdown_file_blocking(
+        &path_to_string(&root),
+        &path_to_string(&outside.join("secret.md")),
     );
     assert!(
         rejected.is_err(),
