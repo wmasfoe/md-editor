@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.27.1 - 2026-12-06 (#328)
+
+- Unify the settings page section hierarchy so group headings are easier to identify with consistent spacing between groups.
+- Improve the narrow-window settings layout to avoid cramped forms and horizontally overflowing plugin content.
+
 ## 0.27.0 - 2026-12-06 (#317, #326, #325)
 
 - Local MCP is opt-in under Settings → AI. After you approve, an external tool can read the current selection including unsaved text, or propose a replacement that lands as a single undoable edit.
