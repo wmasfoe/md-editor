@@ -16,6 +16,7 @@ import {
   settingsDescriptionClassName,
   settingsModuleClassName,
   settingsSectionTitleClassName,
+  settingsSubsectionTitleClassName,
 } from "@md-editor/app-ui/settings";
 import type { McpBridgeSettings as McpBridgeSettingsValue } from "../../app/settings/app-settings";
 import { MCP_BRIDGE_STOPPED, readMcpBridgeStatus, type McpBridgeStatus } from "../../mcp/transport";
@@ -103,8 +104,9 @@ export function McpBridgeSettings({ settings, onChange }: McpBridgeSettingsProps
 
         {settings.enabled ? (
           <section className="rounded-lg border border-[var(--theme-border)] p-4">
-            <div className="mb-2 text-[13px] font-medium text-[var(--theme-title)]">
-              {t("mcp.settings.connection")}
+            {/* 组内小标题：比一级分组标题轻，避免本页所有标签一律加粗。 */}
+            <div className="mb-2">
+              <div className={settingsSubsectionTitleClassName}>{t("mcp.settings.connection")}</div>
             </div>
             {status.running ? (
               <>

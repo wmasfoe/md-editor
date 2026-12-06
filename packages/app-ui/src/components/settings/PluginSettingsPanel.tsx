@@ -13,6 +13,7 @@ import {
   pluginCodeChipClassName,
   pluginTagChipClassName,
   settingsDescriptionClassName,
+  settingsGroupStackClassName,
   settingsModuleClassName,
   settingsSectionTitleClassName,
 } from "./settings-styles";
@@ -225,51 +226,55 @@ export function PluginSettingsPanel({
 }: PluginSettingsPanelProps) {
   const { t } = useTranslation();
   return (
-    <section className={settingsModuleClassName} aria-labelledby="plugin-settings-title">
-      <div className="mb-3">
-        <h2 id="plugin-settings-title" className={settingsSectionTitleClassName}>
-          {t("settings.plugins.title")}
-        </h2>
-        <p className={settingsDescriptionClassName}>{t("settings.plugins.desc")}</p>
-      </div>
+    // 宿主注入的额外分组（桌面端的「外部插件」）作为同级分组排在插件列表之后：
+    // 组间距离交给 `settingsGroupStackClassName`，不在子分组上再叠 `mt-*`。
+    <div className={settingsGroupStackClassName}>
+      <section className={settingsModuleClassName} aria-labelledby="plugin-settings-title">
+        <div className="mb-3">
+          <h2 id="plugin-settings-title" className={settingsSectionTitleClassName}>
+            {t("settings.plugins.title")}
+          </h2>
+          <p className={settingsDescriptionClassName}>{t("settings.plugins.desc")}</p>
+        </div>
 
-      <div className="grid gap-2.5">
-        {OFFICIAL_SYNTAX_PLUGINS_METADATA.map((descriptor) => {
-          const isEnabled = plugins.enabled[descriptor.id] ?? descriptor.defaultEnabled;
-          return (
-            <PluginItemCard
-              key={descriptor.id}
-              descriptor={descriptor}
-              isEnabled={isEnabled}
-              onToggle={(enabled) => onTogglePlugin(descriptor.id, enabled)}
-            />
-          );
-        })}
+        <div className="grid gap-2.5">
+          {OFFICIAL_SYNTAX_PLUGINS_METADATA.map((descriptor) => {
+            const isEnabled = plugins.enabled[descriptor.id] ?? descriptor.defaultEnabled;
+            return (
+              <PluginItemCard
+                key={descriptor.id}
+                descriptor={descriptor}
+                isEnabled={isEnabled}
+                onToggle={(enabled) => onTogglePlugin(descriptor.id, enabled)}
+              />
+            );
+          })}
 
-        {!children && (
-          <div className="flex items-center justify-between gap-3 rounded-lg border border-dashed border-[var(--theme-border-strong)] bg-[var(--theme-chrome)]/30 px-4 py-2 transition-colors">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="flex size-8 shrink-0 items-center justify-center rounded-md border border-[var(--theme-border)] bg-[var(--theme-surface)]">
-                <PuzzleIcon />
-              </div>
-              <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <span className="text-[13px] font-medium text-[var(--theme-title)]">
-                    {t("settings.plugins.moreComingTitle")}
-                  </span>
-                  <span className="rounded-full bg-[var(--theme-primary-soft)] px-1.5 py-0.2 text-[10px] font-medium text-[var(--theme-primary)]">
-                    {t("settings.plugins.moreComingBadge")}
-                  </span>
+          {!children && (
+            <div className="flex items-center justify-between gap-3 rounded-lg border border-dashed border-[var(--theme-border-strong)] bg-[var(--theme-chrome)]/30 px-4 py-2 transition-colors">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="flex size-8 shrink-0 items-center justify-center rounded-md border border-[var(--theme-border)] bg-[var(--theme-surface)]">
+                  <PuzzleIcon />
                 </div>
-                <p className="m-0 mt-0.5 text-[12px] leading-normal text-[var(--theme-muted)]">
-                  {t("settings.plugins.moreComingDesc")}
-                </p>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[13px] font-medium text-[var(--theme-title)]">
+                      {t("settings.plugins.moreComingTitle")}
+                    </span>
+                    <span className="rounded-full bg-[var(--theme-primary-soft)] px-1.5 py-0.2 text-[10px] font-medium text-[var(--theme-primary)]">
+                      {t("settings.plugins.moreComingBadge")}
+                    </span>
+                  </div>
+                  <p className="m-0 mt-0.5 text-[12px] leading-normal text-[var(--theme-muted)]">
+                    {t("settings.plugins.moreComingDesc")}
+                  </p>
+                </div>
               </div>
             </div>
-          </div>
-        )}
-      </div>
+          )}
+        </div>
+      </section>
       {children}
-    </section>
+    </div>
   );
 }

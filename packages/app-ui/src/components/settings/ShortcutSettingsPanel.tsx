@@ -9,8 +9,10 @@ import {
   settingsDescriptionClassName,
   settingsFieldLabelClassName,
   settingsInputClassName,
+  settingsGroupStackClassName,
   settingsModuleClassName,
   settingsSectionTitleClassName,
+  settingsSubsectionTitleClassName,
 } from "./settings-styles";
 
 export interface ShortcutItemData {
@@ -51,7 +53,7 @@ export function ShortcutSettingsPanel({
   const { t } = useTranslation();
 
   return (
-    <div className="grid gap-5">
+    <div className={settingsGroupStackClassName}>
       <section className={settingsModuleClassName} aria-labelledby="shortcut-settings-title">
         <div className="mb-3">
           <h2 id="shortcut-settings-title" className={settingsSectionTitleClassName}>
@@ -65,7 +67,7 @@ export function ShortcutSettingsPanel({
           <div className="grid gap-4">
             {categories.map((category) => (
               <div key={category.title} className="grid gap-2">
-                <h3 className="text-xs font-medium text-[var(--theme-muted)]">{category.title}</h3>
+                <h3 className={settingsSubsectionTitleClassName}>{category.title}</h3>
                 <div className="grid gap-1.5">
                   {category.items.map((item) => (
                     <div

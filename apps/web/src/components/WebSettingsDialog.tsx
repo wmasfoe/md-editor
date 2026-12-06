@@ -19,6 +19,7 @@ import {
   settingsDescriptionClassName,
   settingsFieldLabelClassName,
   settingsInputClassName,
+  settingsGroupStackClassName,
   settingsModuleClassName,
   settingsSectionTitleClassName,
   settingsSmallButtonClassName,
@@ -453,7 +454,7 @@ export function WebSettingsDialog({
               description: t("web.aboutDesc"),
             }}
             extraSections={
-              <div className="grid gap-5">
+              <div className={settingsGroupStackClassName}>
                 <section
                   className={settingsModuleClassName}
                   aria-labelledby="document-settings-title"

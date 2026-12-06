@@ -224,7 +224,7 @@ export function ExternalPluginSettings() {
 
   return (
     <section
-      className={`${settingsModuleClassName} mt-4 grid gap-4`}
+      className={`${settingsModuleClassName} grid gap-4`}
       aria-labelledby="external-plugins-title"
     >
       <div>

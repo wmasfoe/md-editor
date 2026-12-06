@@ -5,7 +5,7 @@
 import { Tab, TabGroup, TabList, TabPanel, TabPanels } from "@headlessui/react";
 import { useEffect, type ReactNode } from "react";
 import { dialogButtonClassName, primaryDialogButtonClassName } from "../ConfirmActionDialog";
-import { settingsDescriptionClassName } from "./settings-styles";
+import { settingsDescriptionClassName, settingsGroupStackClassName } from "./settings-styles";
 
 export interface SettingsTabItem {
   readonly id: string;
@@ -181,7 +181,11 @@ export function SettingsShell({
           <TabPanels className="min-h-0 overflow-auto bg-[var(--theme-surface)]">
             {tabs.map((tab) => (
               <TabPanel key={tab.id} className="min-h-full outline-none">
-                <div className="mx-auto grid w-full max-w-[760px] gap-5 px-7 py-6 max-[760px]:px-4">
+                {/* 分组间距只由 `settingsGroupStackClassName` 给出：同一标签页里的多个分组（如 AI / MCP /
+                    写作偏好）与面板内部的分组用同一条 24px 视觉契约。 */}
+                <div
+                  className={`mx-auto w-full max-w-[760px] px-7 py-6 max-[760px]:px-4 ${settingsGroupStackClassName}`}
+                >
                   {tab.panel}
                 </div>
               </TabPanel>

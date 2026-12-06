@@ -6,6 +6,7 @@ import { updateDownloadProgress, updateStatusMessage } from "./settingsUtils";
 import { UpdateReleaseNotes } from "../updates/UpdateReleaseNotes";
 import {
   settingsDescriptionClassName,
+  settingsGroupStackClassName,
   settingsModuleClassName,
   settingsSectionTitleClassName,
   settingsSmallButtonClassName,
@@ -90,7 +91,7 @@ export function UpdateSettingsPanel({
   const progress = updateDownloadProgress(updateStatus);
 
   return (
-    <div className="grid gap-5">
+    <div className={settingsGroupStackClassName}>
       <section className={settingsModuleClassName} aria-labelledby="update-version-title">
         <div className="mb-3 flex items-start justify-between gap-3">
           <div className="min-w-0">

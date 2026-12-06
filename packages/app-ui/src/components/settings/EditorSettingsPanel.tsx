@@ -16,6 +16,7 @@ import { SettingsNumberField } from "./SettingsNumberField";
 import {
   settingsDescriptionClassName,
   settingsFieldLabelClassName,
+  settingsGroupStackClassName,
   settingsInputClassName,
   settingsModuleClassName,
   settingsSectionTitleClassName,
@@ -81,7 +82,7 @@ export function EditorSettingsPanel({
     Boolean(codeFont?.value) && !CODE_FONT_OPTIONS.some((opt) => opt.id === codeFont?.value);
 
   return (
-    <div className="grid gap-5">
+    <div className={settingsGroupStackClassName}>
       {/* 模块 1：排版（常用首位：字号最常被微调） */}
       <section className={settingsModuleClassName} aria-labelledby="editor-typography-title">
         <h2 id="editor-typography-title" className={settingsSectionTitleClassName}>
