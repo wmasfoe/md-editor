@@ -2,19 +2,48 @@
 
 用途：记录「文档引用关系」（侧栏第三模式：工作区总览 + 局部图）的实施进度、已完成契约和剩余步骤。方案与门禁见 `.omx/plans/prd-doc-reference-graph.md`，交互契约见 [DESIGN.md](../design/DESIGN.md#文档引用关系)。
 
-## 已完成（步骤 0 / 1）
+## 已完成
+
+### 步骤 0 / 1 · 引用契约（提交 `33e83c5f`）
 
 - 新增 `@md-editor/editor` 主入口导出 `extractMarkdownReferences`（默认 `M1_MARKDOWN_EXTENSIONS`，宿主可注入插件扩展），跳过围栏/缩进代码/行内代码，引用式链接必须匹配有效定义。类型契约在 `packages/editor/src/markdown/reference-types.ts`。
 - 目标解析唯一实现在 `@md-editor/file-system` 的 `src/link/target.ts`：`parseReferenceTarget` / `resolveReferencePath` / `resolveReferenceTarget`，逐段百分号解码且保留 `%2F`，query 一律剥离，`/...` 优先按工作区根解析、缺失时回退文件系统绝对路径。
 - 桌面端 `apps/desktop/src/lib/link-target.ts` 已删除，调用方改为从 `@md-editor/file-system` 导入（不留 re-export）；点击打开改为先解析再调 Rust 新增的 `inspect_resolved_path`（不再截断 `?/#`、不再二次解码）。
 - `validateMarkdownRelativeLinks` 新增可选 `references` 与 `workspaceRoot`：注入时按宿主抽取结果校验，未注入时退回内联扫描，两条路径共用同一套目标解析；`?lang=zh` 差异已修。
-- 门禁：`@md-editor/editor` 与 `@md-editor/file-system` 单测、桌面 668 项单测、结构检查、`public-surface` 快照与预算（66/10，已登记 matrix）通过。
 
-## 剩余（步骤 2–7）
+### 步骤 2 · 工作区引用索引（提交 `981e2579`）
 
-1. 工作区引用索引与扫描器（树节点 `mtimeMs`/`size` 令牌、惰性扫描、缓存不持正文）。
-2. 侧栏三态模式、`view.showGraph` 桌面 FeatureDescriptor、i18n 四语言。
-3. 局部图视图模型与确定性布局、交互。
-4. 工作区总览（含孤立节点、方向感定位）。
-5. 无障碍与减少动效。
-6. `tree.rs` 的 mtime/size 与符号链接跳过（`pnpm test:rust`）。
+- `MarkdownFileTreeNode` 增加可选 `mtimeMs`/`size` 变更令牌；`tree.rs` 填充令牌、跳过符号链接目录、深度上限 32（Rust 用例覆盖）。
+- `app/references/reference-index.ts`：正向/反向索引、附件引用（含源内范围）、未解析目标、按对合并计数。
+- `app/references/reference-scanner.ts`：端口注入、并发 6、>2 MiB 跳过、缓存只留 `{mtimeMs,size,version,references}`、根目录切换取消并丢弃晚到结果、2 s mtime 窗口、无版本每轮重读。
+- `app/stores/reference-index-store.ts`：惰性启动、目录事件差量重扫、文档事件失效单文件、打开文档覆盖（`source="buffer"`）。
+
+### 步骤 3 · 侧栏关系模式（提交 `9ebbea5c`）
+
+- `SidebarMode` 扩为 `files | outline | graph`；`AppSidebar` 顶栏改为 3 × 28 px 分段控件（`aria-pressed`），保留 40 px 工具行与搜索入口。
+- 桌面专有 `createDesktopSidebarFeature()` 注册 `view.showGraph`（默认 `Mod-Alt-G`），进 `S1_REGISTERED_COMMAND_IDS`，不进共享 `HOST_COMMANDS`。
+- 四语言补齐 `sidebar.graph*`、`graph.*`、`commands.titles.view.showGraph`。
+
+### 步骤 4 / 5 · 局部图与工作区总览（提交 `3a3d5de8`）
+
+- `lib/reference-graph-view.ts`：`overview` 含全部 Markdown（含孤立节点）、`local` 中心 + 一跳 + 展开集合；环与重复展开复用节点；边按 `(from,to)` 合并 count 与位置；自引用不画边但计入计数。
+- `lib/reference-graph-layout.ts`：确定性径向布局（环半径 96、同环按 path 排序），画布尺寸自适应，无随机数。
+- `ReferenceGraphPanel` 拆为 panel / canvas / node / edge-list / states；SVG 节点与箭头、count 标签、引用位置浮层；`role="list"`/`listitem` roving tabindex、方向键邻接移动、Enter 展开、`Mod+Enter` 打开、`Escape` 回中心、`aria-live` 播报、`motion-reduce` 关位移。
+- `AppSidebar` 接线真实索引：状态映射见 `AppSidebar/graph-status.ts`；overview 单击 → 进入局部图，local 单击 → 展开，双击或独立按钮 → 打开正文（复用 `openDocumentFromTree`）。
+
+### 步骤 6 · 无障碍与主题
+
+- 与步骤 4/5 同批落地：列表语义、焦点模型、双语种播报、`prefers-reduced-motion`、仅 `--theme-*` 令牌与 heroicons。
+
+### 步骤 7 · 验证
+
+- 单测：桌面 748 项（含视图/布局/面板/store/状态映射）、`file-system` 120 项、`editor` 1253 项、Rust 140 项。
+- 性能基线 `tests/app/references/reference-scanner.perf.test.ts`：300 篇 × 500 行首次扫描约 233 ms，差量重扫约 4 ms，IPC 读取 301 次（首次 300 + 变更 1）。
+- 门禁：`pnpm lint`（oxlint + prettier + structure + rust fmt/clippy）、`pnpm test`、`pnpm typecheck`、`pnpm test:rust`、`pnpm test:bundle`（boot 692 945 / 700 641，余量 3%）。
+
+## 剩余与风险
+
+- e2e（`apps/desktop/e2e/codemirror-reference-graph.spec.ts`）尚未落地：需在 `apps/desktop/src/testing/e2e-platform.ts` 注册 A–E 夹具并加 `readMarkdownFile` 计数诊断。
+- bundle 预算余量仅 3%：后续 UI 增量若超限，必须用 `pnpm test:bundle:update` 并说明理由，不得关判据。
+- 大目录总览的可读性仍受侧栏宽度限制；「放大到正文画布」保持在 `DESIGN.md` 待确认项。
+- 二期（移动/改名预览并更新链接）复用同一索引，未开始。
