@@ -14,19 +14,15 @@ import { toGrammarSuggestionItems } from "../ai/grammar-suggestion-items";
 import { bindDesktopMenuCommands, bindRuntimeKeyboardShortcuts } from "../events/command-bindings";
 import { bindRecentFileMenuEvents } from "../events/recent-file-events";
 import { bindBrowserDirtyDocumentGuard, bindTauriCloseGuard } from "../events/window-guards";
-import { inspectResolvedPath, openExternalTarget } from "../../desktop/link-service";
+import { inspectLocalLinkTarget, openExternalTarget } from "../../desktop/link-service";
 import { openAboutWindowWithToast } from "../../desktop/about-window";
 import { listenToFolderChanged, listenToFolderMissing } from "../../desktop/folder-watcher-events";
-import { checkPathExists, unwatchFolder } from "../../desktop/file-adapter";
+import { unwatchFolder } from "../../desktop/file-adapter";
 import { listenToDesktopFileOpens } from "../../desktop/file-open-events";
 import { APP_DISPLAY_NAME } from "../../lib/app-name";
-import {
-  isExternalSchemeLink,
-  isHttpLink,
-  resolveReferenceTarget,
-  splitLinkHref,
-} from "@md-editor/file-system";
+import { isExternalSchemeLink, isHttpLink, splitLinkHref } from "@md-editor/file-system";
 import { runtime } from "../runtime/editor-runtime";
+import { useDocumentSourceNavigation } from "./use-document-source-navigation";
 import { recentFilesStore } from "./recent-files-store";
 import { desktopAiService } from "../ai/desktop-ai-service.ts";
 import { isDiscardProtectionRequired } from "@md-editor/core";
@@ -772,18 +768,15 @@ export function useDesktopEditorController({
       }
 
       await runFileAction("正在打开链接", async () => {
-        const workspaceRoot = useFileTreeStore.getState().folder?.rootPath ?? null;
-        const resolved = await resolveReferenceTarget({
-          rawTarget: href,
-          documentPath: current.filePath!,
-          workspaceRoot,
-          fileExists: checkPathExists,
-        });
-        if (resolved.absolutePath === null) {
+        const linked = await inspectLocalLinkTarget(
+          current.filePath!,
+          href,
+          useFileTreeStore.getState().folder?.rootPath ?? null,
+        );
+        if (!linked) {
           showToast("无法解析链接目标。");
           return;
         }
-        const linked = await inspectResolvedPath(current.filePath!, resolved.absolutePath);
 
         if (linked.kind === "asset") {
           openAssetPath(linked.path);
@@ -1163,9 +1156,20 @@ export function useDesktopEditorController({
     [saveDocument, showToast, t],
   );
 
+  // 引用位置跳转：打开 + 定位的组合动作在独立 hook 里（见 use-document-source-navigation）。
+  const openDocumentAtSourceLine = useDocumentSourceNavigation({
+    ensureDiscardAllowed,
+    fileService,
+    replaceDocument,
+    refreshFolderForDocumentPath,
+    getRendererPorts,
+    currentFilePath: () => runtime.document.getSnapshot().filePath,
+  });
+
   return {
     dispatchCommand,
     openDocumentFromTree,
+    openDocumentAtSourceLine,
     openRecentFile,
     openWysiwygLink,
     runEditorUpdateAction,

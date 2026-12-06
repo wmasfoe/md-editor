@@ -82,20 +82,10 @@ export function extractMarkdownReferences(
   source: string,
   options: ExtractMarkdownReferencesOptions = {},
 ): readonly MarkdownReference[] {
-  const extensions = options.extensions ?? M1_MARKDOWN_EXTENSIONS;
-  const tree = parser.configure(extensions).parse(source);
-
-  const codeRanges: MarkdownSourceRange[] = [];
-  tree.iterate({
-    enter(node) {
-      if (CODE_NODE_NAMES.has(node.name)) {
-        codeRanges.push({ from: node.from, to: node.to });
-      }
-    },
-  });
-
-  const isInsideCode = (from: number, to: number) =>
-    from !== to && codeRanges.some((range) => from >= range.from && to <= range.to);
+  // 注入的扩展是**追加**语义：调用方永远保留编辑器默认语法，传空数组不会把脚注等默认语法弄丢。
+  const tree = parser
+    .configure([...M1_MARKDOWN_EXTENSIONS, ...(options.extensions ?? [])])
+    .parse(source);
 
   interface PendingUse {
     readonly kind: "link" | "image";
@@ -114,8 +104,8 @@ export function extractMarkdownReferences(
   tree.iterate({
     enter(node) {
       // 代码节点自身不再向下遍历；其内部的伪链接也不会出现在记录里。
+      // Lezer 的子树剪枝就是全部「跳过代码」逻辑，不需要再为每个节点做范围查找。
       if (CODE_NODE_NAMES.has(node.name)) return false;
-      if (isInsideCode(node.from, node.to)) return false;
 
       if (node.name === "LinkReference") {
         const labelNode = node.node.getChild("LinkLabel");
@@ -160,7 +150,8 @@ export function extractMarkdownReferences(
           label: null,
           definitionLabel: null,
         });
-        return false;
+        // 继续向下遍历：可点击图片的内层 Image 也要记录（外链包图片是常见写法）。
+        return;
       }
 
       const labelChild = node.node.getChild("LinkLabel");

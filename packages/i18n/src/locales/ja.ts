@@ -148,6 +148,7 @@ export const ja: TranslationSchema = {
     viewModeAria: "関係ビューを切り替え",
     referenceLocations: "参照位置",
     closeLocationsAria: "参照位置を閉じる",
+    locationLine: "{{line}} 行目",
     localGraphAnnounce: "{{name}} のローカル関係を表示中",
     expandedAnnounce: "{{name}} の関係を展開しました",
     nodeAria: "{{name}}、{{outgoing}} 件を参照、{{incoming}} 件から参照",

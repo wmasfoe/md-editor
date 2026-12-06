@@ -254,7 +254,7 @@ describe("reference scanner", () => {
     expect([...scanner.peekCache().keys()]).toEqual(["/ws-b/b.md"]);
   });
 
-  it("keeps cache entries free of document bodies", async () => {
+  it("keeps cache entries free of document bodies and stores reference lines", async () => {
     const body = "# secret body that must not be cached\n";
     const harness = createHarness([
       { path: "/ws/a.md", markdown: body, mtimeMs: OLD, size: 41, version: "v1" },
@@ -264,7 +264,15 @@ describe("reference scanner", () => {
     await scanner.scan("/ws");
 
     const entry = scanner.peekCache().get("/ws/a.md");
-    expect(Object.keys(entry!).toSorted()).toEqual(["mtimeMs", "references", "size", "version"]);
+    expect(Object.keys(entry!).toSorted()).toEqual([
+      "lines",
+      "mtimeMs",
+      "references",
+      "size",
+      "version",
+    ]);
+    // 行号与引用一一对应：第 1 行被引用，正文里没有正文正文。
+    expect(entry!.lines).toHaveLength(entry!.references.length);
     expect(JSON.stringify(entry)).not.toContain(body.trim());
   });
 
@@ -297,5 +305,21 @@ describe("reference scanner", () => {
     await scanner.scan("/ws");
 
     expect(harness.counters.reads).toEqual(["/ws/doc-00.md", "/ws/doc-01.md", "/ws/doc-01.md"]);
+  });
+
+  it("passes the workspace root to the host read port", async () => {
+    const harness = createHarness([
+      { path: "/ws/a.md", markdown: "[b](./b.md)\n", mtimeMs: OLD, size: 12, version: "v1" },
+    ]);
+    const roots: (string | undefined)[] = [];
+    const ports: ReferenceScannerPorts = {
+      ...harness.ports,
+      readMarkdownFile: async (path, rootPath) => {
+        roots.push(rootPath);
+        return harness.ports.readMarkdownFile(path);
+      },
+    };
+    await createReferenceScanner({ ports, now: () => NOW }).scan("/ws");
+    expect(roots).toEqual(["/ws"]);
   });
 });

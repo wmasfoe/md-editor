@@ -145,6 +145,7 @@ export const zh = {
     viewModeAria: "切换关系视图",
     referenceLocations: "引用位置",
     closeLocationsAria: "关闭引用位置",
+    locationLine: "第 {{line}} 行",
     localGraphAnnounce: "已切换到 {{name}} 的局部图",
     expandedAnnounce: "已展开 {{name}} 的引用关系",
     nodeAria: "{{name}}，引用 {{outgoing}} 篇，被引用 {{incoming}} 篇",

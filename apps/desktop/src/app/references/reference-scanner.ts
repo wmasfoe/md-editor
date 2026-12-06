@@ -41,8 +41,15 @@ export interface ReferenceScanEntry {
 export interface ReferenceScannerPorts {
   /** 列出工作区内的 Markdown 文件（桌面端由目录树提供，令牌随节点一起返回）。 */
   readonly listMarkdownPaths: (rootPath: string) => Promise<readonly ReferenceScanEntry[]>;
+  /**
+   * 读取一篇 Markdown。
+   *
+   * `rootPath` 是当前工作区根：宿主据此把读取限制在工作区内（符号链接指向工作区外的
+   * `.md` 必须被拒绝，而不是顺着真实路径读出去）。端口可以忽略它。
+   */
   readonly readMarkdownFile: (
     path: string,
+    rootPath?: string,
   ) => Promise<{ readonly markdown: string; readonly version?: string }>;
   readonly checkPathExists: (absolutePath: string) => Promise<boolean>;
 }
@@ -58,6 +65,8 @@ export interface ReferenceCacheEntry {
   readonly size: number | null;
   readonly version: string | null;
   readonly references: readonly MarkdownReference[];
+  /** 与 references 一一对应的行号（1 起）。 */
+  readonly lines: readonly number[];
 }
 
 export interface ReferenceScanSkip {
@@ -149,6 +158,29 @@ function describeError(error: unknown): string {
   return String(error);
 }
 
+/**
+ * 每条引用所在的行号（1 起）。
+ *
+ * 只在这里算一次：扫描器手上有正文，缓存与索引都不保留正文。
+ */
+function referenceLineNumbers(
+  markdown: string,
+  references: readonly MarkdownReference[],
+): readonly number[] {
+  const offsets = references.map((reference) => reference.sourceRange.from);
+  const lines: number[] = [];
+  let line = 1;
+  let scannedTo = 0;
+  for (const offset of offsets) {
+    for (let index = scannedTo; index < Math.min(offset, markdown.length); index += 1) {
+      if (markdown.charCodeAt(index) === 10) line += 1;
+    }
+    scannedTo = Math.max(scannedTo, Math.min(offset, markdown.length));
+    lines.push(line);
+  }
+  return lines;
+}
+
 function comparePaths(left: string, right: string): number {
   if (left === right) return 0;
   return left < right ? -1 : 1;
@@ -215,7 +247,12 @@ export function createReferenceScanner(options: ReferenceScannerOptions): Refere
       const cached = cache.get(path);
 
       if (!mustRead(entry, cached, startedAt)) {
-        documents.push({ path, references: cached!.references, source: "disk" });
+        documents.push({
+          path,
+          references: cached!.references,
+          referenceLines: cached!.lines,
+          source: "disk",
+        });
         return;
       }
 
@@ -227,7 +264,7 @@ export function createReferenceScanner(options: ReferenceScannerOptions): Refere
 
       let read: { readonly markdown: string; readonly version?: string };
       try {
-        read = await ports.readMarkdownFile(path);
+        read = await ports.readMarkdownFile(path, root);
       } catch (error) {
         failed.push({ path, message: describeError(error) });
         return;
@@ -246,14 +283,25 @@ export function createReferenceScanner(options: ReferenceScannerOptions): Refere
         version !== null && cached?.version === version
           ? cached.references
           : extractReferences(read.markdown);
+      const lines =
+        version !== null && cached?.version === version
+          ? cached.lines
+          : referenceLineNumbers(read.markdown, references);
 
       cache.set(path, {
         mtimeMs: entry.mtimeMs ?? null,
         size: entry.size ?? null,
         version,
         references,
+        lines,
       });
-      documents.push({ path, markdown: read.markdown, references, source: "disk" });
+      documents.push({
+        path,
+        markdown: read.markdown,
+        references,
+        referenceLines: lines,
+        source: "disk",
+      });
     });
 
     if (cancelled()) return cancelledScanResult(root);

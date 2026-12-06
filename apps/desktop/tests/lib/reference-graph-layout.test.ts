@@ -144,4 +144,31 @@ describe("layoutReferenceGraph 画布尺寸", () => {
 
     expect(layout).toEqual({ nodes: [], width: 260, height: 300 });
   });
+
+  it("spaces overview nodes far enough apart to stay clickable", () => {
+    const nodes = Array.from({ length: 12 }, (_, index) => ({
+      path: `/ws/doc-${index}.md`,
+      name: `doc-${index}.md`,
+      depth: 0,
+      isCenter: false,
+      isIsolated: true,
+      incomingCount: 0,
+      outgoingCount: 0,
+    }));
+    const layout = layoutReferenceGraph(
+      { mode: "overview", centerPath: null, nodes, edges: [] },
+      { width: 272, height: 480 },
+    );
+
+    let closest = Number.POSITIVE_INFINITY;
+    for (let left = 0; left < layout.nodes.length; left += 1) {
+      for (let right = left + 1; right < layout.nodes.length; right += 1) {
+        const a = layout.nodes[left]!;
+        const b = layout.nodes[right]!;
+        closest = Math.min(closest, Math.hypot(a.x - b.x, a.y - b.y));
+      }
+    }
+    // 节点点击框约 120 × 52；中心距低于 100 px 时相邻文件名会叠在一起。
+    expect(closest).toBeGreaterThan(100);
+  });
 });

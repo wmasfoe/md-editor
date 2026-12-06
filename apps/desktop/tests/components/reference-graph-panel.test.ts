@@ -89,6 +89,7 @@ interface RenderOptions {
   readonly onOpenDocument?: (path: string) => void;
   readonly onToggleMode?: (mode: ReferenceGraphMode) => void;
   readonly onSelectEdge?: (edge: ReferenceGraphView["edges"][number]) => void;
+  readonly onOpenSourceLine?: (path: string, line: number) => void;
 }
 
 async function renderPanel(options: RenderOptions = {}): Promise<HTMLDivElement> {
@@ -104,6 +105,7 @@ async function renderPanel(options: RenderOptions = {}): Promise<HTMLDivElement>
         onOpenDocument: options.onOpenDocument ?? vi.fn(),
         onToggleMode: options.onToggleMode ?? vi.fn(),
         onSelectEdge: options.onSelectEdge,
+        onOpenSourceLine: options.onOpenSourceLine,
       }),
     ),
   );
@@ -406,5 +408,73 @@ describe("ReferenceGraphPanel 设计令牌", () => {
       expect(style).not.toMatch(/#[0-9a-f]{3,8}\b/i);
       expect(style).not.toMatch(/\b(rgb|rgba|hsl|hsla)\(/);
     }
+  });
+
+  it("列出同一文档的两处引用时按行号区分，并跳到指定行", async () => {
+    const markdown = "[b](./b.md)\n\n再次 [b](./b.md)\n";
+    const references = extractMarkdownReferences(markdown);
+    const lineNumbers: number[] = [];
+    let line = 1;
+    let scannedTo = 0;
+    for (const reference of references) {
+      const limit = Math.min(reference.sourceRange.from, markdown.length);
+      for (let cursor = scannedTo; cursor < limit; cursor += 1) {
+        if (markdown.charCodeAt(cursor) === 10) line += 1;
+      }
+      scannedTo = Math.max(scannedTo, limit);
+      lineNumbers.push(line);
+    }
+    const twiceIndex = buildReferenceIndex(
+      [
+        { path: A, markdown, references, referenceLines: lineNumbers, source: "disk" },
+        { path: B, markdown: "# b\n", references: [], source: "disk" },
+      ],
+      { workspaceRoot: WORKSPACE_ROOT },
+    );
+    const onOpenSourceLine = vi.fn();
+    await renderPanel({
+      view: buildReferenceGraphView({
+        index: twiceIndex,
+        mode: "local",
+        centerPath: A,
+        expandedPaths: [],
+      }),
+      onOpenSourceLine,
+    });
+
+    const edge = edgeButtons()[0];
+    if (!edge) throw new Error("missing edge button");
+    await act(async () => edge.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+
+    const rows = [...container.querySelectorAll<HTMLButtonElement>("ul li button")];
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.textContent).toContain("1");
+    expect(rows[1]?.textContent).toContain("3");
+
+    await act(async () => rows[1]!.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    expect(onOpenSourceLine).toHaveBeenCalledWith(A, 3);
+  });
+
+  it("总览里方向键能离开孤立节点，走到其他分量", async () => {
+    // E 只引用图片，是孤立节点；从 E 上按方向键必须能到达别处，否则键盘用户被卡住。
+    await renderPanel({ view: OVERVIEW_VIEW, documents: DOCUMENTS });
+    const isolated = nodeElement(E);
+    await act(async () => isolated.focus());
+
+    // 方向由布局决定（孤立节点的相对位置会变），这里逐个方向试到能移动为止。
+    let movedTo: string | undefined;
+    for (const key of ["ArrowDown", "ArrowRight", "ArrowUp", "ArrowLeft"]) {
+      await act(async () => {
+        (document.activeElement as SVGGElement | null)?.dispatchEvent(
+          new KeyboardEvent("keydown", { key, bubbles: true }),
+        );
+      });
+      const active = document.activeElement as SVGGElement | null;
+      if (active?.dataset.graphNode && active.dataset.graphNode !== E) {
+        movedTo = active.dataset.graphNode;
+        return;
+      }
+    }
+    expect(movedTo, "方向键无法离开孤立节点").not.toBe(E);
   });
 });

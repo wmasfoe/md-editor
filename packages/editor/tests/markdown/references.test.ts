@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { extractMarkdownReferences } from "../../src/markdown/references.ts";
-import { GFM } from "@lezer/markdown";
+import { GFM, type MarkdownExtension } from "@lezer/markdown";
 
-function targets(source: string) {
-  return extractMarkdownReferences(source).map((reference) => ({
+function targets(source: string, options?: { extensions: MarkdownExtension[] }) {
+  return extractMarkdownReferences(source, options).map((reference) => ({
     kind: reference.kind,
     rawTarget: reference.rawTarget,
     text: source.slice(reference.targetRange.from, reference.targetRange.to),
@@ -114,6 +114,32 @@ describe("extractMarkdownReferences", () => {
         definitionLabel: null,
       },
     ]);
+  });
+
+  it("records the inner image of a linked image", () => {
+    const source = "[![封面](./cover.png)](./b.md)";
+    expect(targets(source)).toEqual([
+      {
+        kind: "link",
+        rawTarget: "./b.md",
+        text: "./b.md",
+        label: null,
+        definitionLabel: null,
+      },
+      {
+        kind: "image",
+        rawTarget: "./cover.png",
+        text: "./cover.png",
+        label: null,
+        definitionLabel: null,
+      },
+    ]);
+  });
+
+  it("appends injected extensions instead of replacing the default syntax", () => {
+    // 传空数组不能把默认语法弄丢：脚注定义仍然是脚注定义，而不是链接定义。
+    const source = "[^note]: ./file.md";
+    expect(targets(source, { extensions: [] })).toEqual([]);
   });
 
   it("accepts extra extensions without changing the default result", () => {

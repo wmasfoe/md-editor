@@ -60,4 +60,10 @@ export interface ReferenceGraphPanelProps {
    * （例如后续把某一处引用跳到正文），因此是可选的。
    */
   readonly onSelectEdge?: (edge: ReferenceGraphViewEdge) => void;
+  /**
+   * 打开正文并滚动到指定行（引用位置列表用）。
+   *
+   * 缺省时退化为 `onOpenDocument`：面板不假设宿主一定能定位。
+   */
+  readonly onOpenSourceLine?: (path: string, line: number) => void;
 }

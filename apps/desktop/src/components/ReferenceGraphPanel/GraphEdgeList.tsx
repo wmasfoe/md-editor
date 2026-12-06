@@ -16,12 +16,18 @@ export interface GraphEdgeListProps {
   readonly edge: ReferenceGraphViewEdge;
   readonly onClose: () => void;
   readonly onOpenDocument: (path: string) => void;
+  readonly onOpenSourceLine?: (path: string, line: number) => void;
 }
 
 const rowIconClassName =
   "size-4 shrink-0 fill-none stroke-current stroke-[1.35] [stroke-linecap:round] [stroke-linejoin:round]";
 
-export function GraphEdgeList({ edge, onClose, onOpenDocument }: GraphEdgeListProps) {
+export function GraphEdgeList({
+  edge,
+  onClose,
+  onOpenDocument,
+  onOpenSourceLine,
+}: GraphEdgeListProps) {
   const { t } = useTranslation();
   const dialogRef = useRef<HTMLDivElement | null>(null);
 
@@ -61,20 +67,25 @@ export function GraphEdgeList({ edge, onClose, onOpenDocument }: GraphEdgeListPr
       <ul className="m-0 flex min-h-0 list-none flex-col gap-0.5 overflow-y-auto p-1">
         {edge.locations.map((location) => {
           const sourceName = basename(location.sourcePath);
+          const line = location.line;
           return (
             <li key={`${location.sourcePath}:${location.sourceRange.from}`}>
               <button
                 type="button"
                 className="flex w-full min-w-0 items-center gap-2 rounded-lg border-0 bg-transparent px-2 py-1.5 text-left text-[13px] leading-5 text-[var(--theme-control-text)] transition-colors duration-150 ease-out hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] motion-reduce:transition-none"
                 title={location.sourcePath}
-                onClick={() => onOpenDocument(location.sourcePath)}
+                onClick={() => {
+                  if (onOpenSourceLine && line !== null)
+                    onOpenSourceLine(location.sourcePath, line);
+                  else onOpenDocument(location.sourcePath);
+                }}
               >
                 <ArrowTopRightOnSquareIcon aria-hidden="true" className={rowIconClassName} />
                 <span className="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
                   {sourceName}
                 </span>
                 <span className="ml-auto min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-[11px] leading-4 text-[var(--theme-control-subtle)]">
-                  {location.rawTarget}
+                  {line === null ? location.rawTarget : `${t("graph.locationLine", { line })}`}
                 </span>
               </button>
             </li>

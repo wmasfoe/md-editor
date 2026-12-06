@@ -4,7 +4,8 @@
  *
  * 布局是确定性的径向同心环：
  * - depth 0 且只有一个节点时它独占画布中心（半径 0）；
- * - 其余按 depth 分环，环半径 = `depth × RING_GAP`，同环节点按 path 升序从正上方开始均分；
+ * - 其余按 depth 分环，环半径取 `depth × RING_GAP` 与该环节点数所需最小半径（弧长 132 px/节点）的较大者，
+ *   同环节点按 path 升序从正上方开始均分；
  * - 总览没有中心（多个 depth 0 节点），此时所有节点从第一环开始，避免叠在圆心。
  *
  * 画布尺寸取「宿主给的视口」与「装得下最外环 + 节点留白」的较大者，因此坐标永远落在
@@ -19,6 +20,14 @@ const RING_GAP = 96;
 const RING_PADDING = 64;
 /** 唯一的中心节点：半径 0，坐标即画布中心。 */
 const CENTER_RING = 0;
+/** 同环节点之间至少保留的弧长（px）；节点点击框约 120 × 52，这里按弧长留出可点击间距。 */
+const ARC_PER_NODE = 132;
+
+/** 让 `count` 个节点在同一环上互不重叠所需的最小半径。 */
+function ringRadiusForCount(count: number): number {
+  if (count <= 1) return 0;
+  return (count * ARC_PER_NODE) / (Math.PI * 2);
+}
 
 export interface ReferenceGraphLayoutOptions {
   /** 宿主提供的视口宽度（侧栏容器实测宽度）。 */
@@ -89,8 +98,15 @@ export function layoutReferenceGraph(
   const ringOffset = hasCenter ? 0 : 1;
   const ringIndexOf = (depth: number): number => depth + ringOffset;
 
-  const outermostRing = Math.max(...[...rings.keys()].map(ringIndexOf));
-  const outermostRadius = outermostRing * RING_GAP;
+  // 环半径必须随节点数增长：固定 96 px 的环在 12 个节点时相邻中心只差 48 px，
+  // 而节点点击框是 120 × 52，视觉上会叠在一起。
+  const radiusFor = (ring: number, count: number): number => {
+    if (ring === CENTER_RING) return count === 1 ? 0 : ringRadiusForCount(count);
+    return Math.max(ring * RING_GAP, ringRadiusForCount(count));
+  };
+  const outermostRadius = Math.max(
+    ...[...rings.entries()].map(([depth, paths]) => radiusFor(ringIndexOf(depth), paths.length)),
+  );
   const needed = Math.max(outermostRadius + RING_PADDING, 0) * 2;
 
   const width = Math.max(viewportWidth, needed);
@@ -101,7 +117,7 @@ export function layoutReferenceGraph(
   const positions: ReferenceGraphLayoutNode[] = [];
   for (const [depth, paths] of [...rings.entries()].toSorted(([left], [right]) => left - right)) {
     const ring = ringIndexOf(depth);
-    const radius = ring === CENTER_RING ? 0 : ring * RING_GAP;
+    const radius = radiusFor(ring, paths.length);
     const step = (Math.PI * 2) / paths.length;
     paths.forEach((path, index) => {
       // 从正上方（-90°）顺时针均分，第一个节点永远落在同一位置。
