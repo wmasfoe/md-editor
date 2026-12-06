@@ -33,6 +33,15 @@ pub(crate) struct MarkdownFileTreeNode {
     pub(crate) path: String,
     pub(crate) kind: MarkdownFileTreeNodeKind,
     pub(crate) children: Option<Vec<MarkdownFileTreeNode>>,
+    /// 扫描时观测到的最后修改时间（毫秒，Unix 纪元）。
+    ///
+    /// 工作区引用索引把它当作**变更令牌**判断「无需重读」；目录节点与读不到元数据时为 None
+    /// （序列化时省略），前端回退按文件内容 version 比对。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) mtime_ms: Option<u64>,
+    /// 扫描时观测到的文件字节数，与 `mtime_ms` 一起构成变更令牌。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) size: Option<u64>,
 }
 
 /// 文件树节点类型。
