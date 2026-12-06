@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.27.0 - 2026-12-06 (#317, #326, #325)
+
+- Local MCP is opt-in under Settings → AI. After you approve, an external tool can read the current selection including unsaved text, or propose a replacement that lands as a single undoable edit.
+- The settings window now relies on the top title alone, with single-line navigation labels and regrouped sections. Font size accepts typed values or one-step plus and minus buttons, and both editing modes share the same size.
+- The update entry no longer covers the file name in narrow windows. Truncated file names keep their extension and reveal the full name on hover or focus.
+
 ## 0.26.0 - 2026-12-04 (#316, #318)
 
 - Follow external edits to the current Markdown file. Clean documents refresh automatically, compatible edits merge while preserving undo history, and conflicts open for review. Inkpoint checks the disk version before saving to protect changes from other tools.
