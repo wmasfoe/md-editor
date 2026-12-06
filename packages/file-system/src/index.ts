@@ -33,6 +33,20 @@ export interface MarkdownFileTreeNode {
   readonly path: string;
   readonly kind: "directory" | "markdown" | "asset";
   readonly children?: readonly MarkdownFileTreeNode[];
+  /**
+   * 扫描时观测到的最后修改时间（毫秒，Unix 纪元），与 {@link size} 一起构成**变更令牌**。
+   *
+   * 工作区引用索引靠它判断「未变更的文件不重新读取」。只有 Markdown 文件节点由原生层填充；
+   * 目录节点与不提供元数据的宿主（e2e / web 夹具、旧数据）省略该字段，此时宿主回退按文件内容
+   * `version` 比对。
+   */
+  readonly mtimeMs?: number;
+  /**
+   * 扫描时观测到的文件字节数，与 {@link mtimeMs} 一起构成变更令牌。
+   *
+   * 缺失时的回退规则与 `mtimeMs` 相同。
+   */
+  readonly size?: number;
 }
 
 export interface MarkdownFolder {

@@ -19,7 +19,7 @@ use super::{
         path_to_string, reveal_target_path,
     },
     tree::build_markdown_folder,
-    types::{CreateTreeItemKind, MarkdownFileTreeNodeKind},
+    types::{CreateTreeItemKind, MarkdownFileTreeNode, MarkdownFileTreeNodeKind},
 };
 
 #[test]
@@ -138,6 +138,77 @@ fn folder_tree_recognizes_supported_markdown_extensions() {
             child.name == name && matches!(child.kind, MarkdownFileTreeNodeKind::Markdown)
         }));
     }
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn folder_tree_exposes_change_tokens_for_markdown_files() {
+    let root = unique_test_directory("tree-change-tokens");
+    fs::create_dir_all(root.join("drafts")).unwrap();
+    let path = root.join("notes.md");
+    fs::write(&path, "# Notes\n").unwrap();
+
+    let folder = build_markdown_folder(&root).unwrap();
+    let children = folder.tree.children.as_deref().unwrap();
+    let markdown = children
+        .iter()
+        .find(|child| child.name == "notes.md")
+        .unwrap();
+
+    assert!(markdown.mtime_ms.is_some());
+    assert_eq!(markdown.size, Some(fs::metadata(&path).unwrap().len()));
+
+    // 目录节点不带令牌：索引只关心文件内容是否变化。
+    let drafts = children
+        .iter()
+        .find(|child| child.name == "drafts")
+        .unwrap();
+    assert!(drafts.mtime_ms.is_none());
+    assert!(drafts.size.is_none());
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn folder_tree_does_not_follow_symlinked_directories() {
+    let root = unique_test_directory("tree-symlink-directory");
+    let outside = unique_test_directory("tree-symlink-outside");
+    fs::create_dir_all(root.join("real")).unwrap();
+    fs::write(root.join("real/inside.md"), "# Inside\n").unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("secret.md"), "# Secret\n").unwrap();
+    // 指向工作区外的目录，以及指回工作区根形成环的目录：都不跟随。
+    std::os::unix::fs::symlink(&outside, root.join("external")).unwrap();
+    std::os::unix::fs::symlink(&root, root.join("loop")).unwrap();
+
+    let folder = build_markdown_folder(&root).unwrap();
+    let children = folder.tree.children.as_deref().unwrap();
+
+    assert!(children.iter().any(|child| child.name == "real"));
+    assert!(!children.iter().any(|child| child.name == "external"));
+    assert!(!children.iter().any(|child| child.name == "loop"));
+
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(outside).unwrap();
+}
+
+#[test]
+fn folder_tree_stops_at_the_depth_limit() {
+    let root = unique_test_directory("tree-depth-limit");
+    let mut path = root.clone();
+    for index in 0..36 {
+        path = path.join(format!("d{index}"));
+    }
+    fs::create_dir_all(&path).unwrap();
+    fs::write(path.join("deep.md"), "# Deep\n").unwrap();
+
+    let folder = build_markdown_folder(&root).unwrap();
+    let mut names = Vec::new();
+    collect_markdown_names(&folder.tree, &mut names);
+
+    assert!(names.is_empty());
 
     fs::remove_dir_all(root).unwrap();
 }
@@ -458,6 +529,15 @@ fn assert_no_temporary_files(root: &Path) {
         leftovers.is_empty(),
         "temporary files left behind: {leftovers:?}"
     );
+}
+
+fn collect_markdown_names(node: &MarkdownFileTreeNode, names: &mut Vec<String>) {
+    if matches!(node.kind, MarkdownFileTreeNodeKind::Markdown) {
+        names.push(node.name.clone());
+    }
+    for child in node.children.iter().flatten() {
+        collect_markdown_names(child, names);
+    }
 }
 
 fn unique_test_directory(label: &str) -> PathBuf {

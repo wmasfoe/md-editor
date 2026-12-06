@@ -3,7 +3,7 @@
 //! 负责递归扫描文件系统目录结构、过滤构建工作区 Markdown 与资产节点树，
 //! 并向 Tauri 注册资产协议访问权限。
 
-use std::{fs, path::Path};
+use std::{fs, path::Path, time::UNIX_EPOCH};
 use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
 
@@ -15,6 +15,12 @@ use super::{
     types::{MarkdownFileTreeNode, MarkdownFileTreeNodeKind, MarkdownFolder},
 };
 use crate::style_learning::StyleLearningScope;
+
+/// 目录递归的深度上限：超过后只保留目录节点本身，不再向下扫描。
+///
+/// 与「不跟随符号链接目录」一起，防止错误的目录结构（环、超深嵌套）把一次扫描变成
+/// 无界递归。32 层远超正常写作工作区的嵌套深度。
+const MAX_TREE_DEPTH: usize = 32;
 
 /// 打开本地文件夹对话框并解析返回 Markdown 目录树结构。
 #[tauri::command]
@@ -76,6 +82,8 @@ pub(crate) fn build_markdown_folder(path: &Path) -> Result<MarkdownFolder, Strin
         path: path_to_string(path),
         kind: MarkdownFileTreeNodeKind::Directory,
         children: Some(Vec::new()),
+        mtime_ms: None,
+        size: None,
     });
 
     Ok(MarkdownFolder {
@@ -87,8 +95,27 @@ pub(crate) fn build_markdown_folder(path: &Path) -> Result<MarkdownFolder, Strin
 
 /// 递归构建指定路径的文件树节点，自动跳过隐藏文件和构建输出目录。
 pub(crate) fn build_markdown_tree(path: &Path) -> Result<Option<MarkdownFileTreeNode>, String> {
+    build_markdown_tree_at(path, 0)
+}
+
+/// 文件修改时间（毫秒，Unix 纪元）；读不到时返回 None。
+fn modified_ms(metadata: &fs::Metadata) -> Option<u64> {
+    metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_millis() as u64)
+}
+
+/// 从指定的递归深度开始构建文件树。
+fn build_markdown_tree_at(
+    path: &Path,
+    depth: usize,
+) -> Result<Option<MarkdownFileTreeNode>, String> {
     if path.is_file() {
         return Ok(if is_markdown_path(path) || is_image_asset_path(path) {
+            // 元数据读取失败只损失变更令牌（前端回退按 version 比对），不影响目录树本身。
+            let metadata = fs::metadata(path).ok();
             Some(MarkdownFileTreeNode {
                 name: folder_name(path),
                 path: path_to_string(path),
@@ -98,6 +125,8 @@ pub(crate) fn build_markdown_tree(path: &Path) -> Result<Option<MarkdownFileTree
                     MarkdownFileTreeNodeKind::Asset
                 },
                 children: None,
+                mtime_ms: metadata.as_ref().and_then(modified_ms),
+                size: metadata.as_ref().map(|metadata| metadata.len()),
             })
         } else {
             None
@@ -105,21 +134,34 @@ pub(crate) fn build_markdown_tree(path: &Path) -> Result<Option<MarkdownFileTree
     }
 
     let mut children = Vec::new();
-    let entries = fs::read_dir(path)
-        .map_err(|error| format!("Failed to read folder {}: {error}", path.display()))?;
+    // 到达深度上限后只保留目录节点本身，不再向下读取。
+    if depth < MAX_TREE_DEPTH {
+        let entries = fs::read_dir(path)
+            .map_err(|error| format!("Failed to read folder {}: {error}", path.display()))?;
 
-    for entry in entries {
-        let entry = entry.map_err(|error| format!("Failed to read folder entry: {error}"))?;
-        let entry_path = entry.path();
-        let name = folder_name(&entry_path);
+        for entry in entries {
+            let entry = entry.map_err(|error| format!("Failed to read folder entry: {error}"))?;
+            let entry_path = entry.path();
+            let name = folder_name(&entry_path);
 
-        // 隐藏生成物和依赖目录；它们通常很大，也不是写作导航目标。
-        if name.starts_with('.') || name == "node_modules" || name == "target" || name == "dist" {
-            continue;
-        }
+            // 隐藏生成物和依赖目录；它们通常很大，也不是写作导航目标。
+            if name.starts_with('.') || name == "node_modules" || name == "target" || name == "dist"
+            {
+                continue;
+            }
 
-        if let Some(node) = build_markdown_tree(&entry_path)? {
-            children.push(node);
+            // 符号链接目录可能指回上级形成环，也可能指向工作区之外：不跟随，直接跳过。
+            // `DirEntry::file_type` 不跟随链接，所以 `is_dir` 能确认链接目标确实是目录。
+            let file_type = entry
+                .file_type()
+                .map_err(|error| format!("Failed to read folder entry type: {error}"))?;
+            if file_type.is_symlink() && entry_path.is_dir() {
+                continue;
+            }
+
+            if let Some(node) = build_markdown_tree_at(&entry_path, depth + 1)? {
+                children.push(node);
+            }
         }
     }
 
@@ -140,5 +182,7 @@ pub(crate) fn build_markdown_tree(path: &Path) -> Result<Option<MarkdownFileTree
         path: path_to_string(path),
         kind: MarkdownFileTreeNodeKind::Directory,
         children: Some(children),
+        mtime_ms: None,
+        size: None,
     }))
 }
