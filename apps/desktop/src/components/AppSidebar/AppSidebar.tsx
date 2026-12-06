@@ -23,6 +23,7 @@ import type { SidebarMode } from "../../types";
 import { cx } from "../../lib/cx";
 import { buildReferenceGraphView, type ReferenceGraphMode } from "../../lib/reference-graph-view";
 import { countMatchedFiles } from "./file-search";
+import { shouldResetGraphCenter } from "./graph-center-recovery";
 import { resolveReferenceGraphStatus } from "./graph-status";
 
 export interface AppSidebarProps {
@@ -90,7 +91,8 @@ export function AppSidebar({
   const { isSidebarVisible, sidebarMode, setIsSidebarVisible, setSidebarMode } = useSidebarStore();
   const { outline, activeOutlineId } = useEditorUiState();
   const { jumpToTocItem } = useEditorUiActions();
-  const { dispatchCommand, openDocumentFromTree } = useDesktopEditorActions();
+  const { dispatchCommand, openDocumentFromTree, openDocumentAtSourceLine } =
+    useDesktopEditorActions();
 
   const [isFileSearchOpen, setIsFileSearchOpen] = useState(false);
   const [fileSearchQuery, setFileSearchQuery] = useState("");
@@ -122,6 +124,18 @@ export function AppSidebar({
     if (sidebarMode !== "graph") return;
     void startReferenceIndex();
   }, [sidebarMode, startReferenceIndex]);
+
+  // 中心失效自愈：切换工作区后旧中心不在新索引里，局部图会算成空视图。
+  // 判据见 `./graph-center-recovery`；这里只负责退回总览。
+  useEffect(() => {
+    const needsReset = shouldResetGraphCenter({
+      mode: graphMode,
+      centerPath: graphCenterPath,
+      indexStatus: referenceIndexStatus,
+      documents: referenceDocuments,
+    });
+    if (needsReset) selectGraphOverview();
+  }, [graphCenterPath, graphMode, referenceDocuments, referenceIndexStatus, selectGraphOverview]);
 
   const graphView = useMemo(
     () =>
@@ -340,6 +354,7 @@ export function AppSidebar({
               onRetry={() => void retryReferenceIndex()}
               onSelectDocument={handleSelectGraphDocument}
               onOpenDocument={handleOpenGraphDocument}
+              onOpenSourceLine={(path, line) => void openDocumentAtSourceLine(path, line)}
               onToggleMode={handleToggleGraphMode}
             />
           )}

@@ -36,6 +36,12 @@ describe("parseReferenceTarget", () => {
     expect(decodeReferencePath("安装%20指南%23v2.md")).toBe("安装 指南#v2.md");
   });
 
+  it("keeps non-BMP characters intact next to encoded spaces", () => {
+    // emoji 是代理对：按 UTF-16 码元切分会把它劈成两个孤立半区，文件名随即损坏。
+    expect(parseReferenceTarget("./a%20📄.md").pathText).toBe("./a 📄.md");
+    expect(parseReferenceTarget("./a%20%E2%9C%85.md").pathText).toBe("./a ✅.md");
+  });
+
   it("unwraps angle brackets and keeps inner spaces", () => {
     expect(parseReferenceTarget("<./a b.md>").pathText).toBe("./a b.md");
   });

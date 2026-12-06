@@ -12,7 +12,7 @@ use super::{
         inspect_markdown_link_targets_blocking, link_href_to_path, markdown_heading_context,
         LinkTargetProbeRequest,
     },
-    document::{commit_markdown_save_with, write_atomically},
+    document::{commit_markdown_save_with, read_workspace_markdown_file, write_atomically},
     mutations::create_markdown_tree_item,
     path_utils::{
         file_tree_relative_path, markdown_relative_path, markdown_relative_path_with_preference,
@@ -547,4 +547,33 @@ fn unique_test_directory(label: &str) -> PathBuf {
         .as_nanos();
 
     std::env::temp_dir().join(format!("md-editor-{label}-{}-{suffix}", std::process::id()))
+}
+
+#[test]
+fn workspace_read_rejects_targets_outside_the_root() {
+    let root = unique_test_directory("workspace-read-inside");
+    let outside = unique_test_directory("workspace-read-outside");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(root.join("inside.md"), "# Inside\n").unwrap();
+    fs::write(outside.join("secret.md"), "# Secret\n").unwrap();
+
+    let read = read_workspace_markdown_file(
+        path_to_string(&root),
+        path_to_string(&root.join("inside.md")),
+    )
+    .expect("inside the workspace should be readable");
+    assert_eq!(read.markdown, "# Inside\n");
+
+    let rejected = read_workspace_markdown_file(
+        path_to_string(&root),
+        path_to_string(&outside.join("secret.md")),
+    );
+    assert!(
+        rejected.is_err(),
+        "reading outside the workspace root must fail closed"
+    );
+
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(outside).unwrap();
 }

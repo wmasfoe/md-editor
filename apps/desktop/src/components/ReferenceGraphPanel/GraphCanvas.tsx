@@ -161,31 +161,44 @@ export function GraphCanvas({
     findNodeElement(path)?.focus();
   }
 
-  /** 方向键选邻居：先取与焦点节点直接相连的节点，再按「与按键方向最接近」挑一个。 */
+  /**
+   * 方向键选节点：先取与焦点节点直接相连的邻居；邻居里没有「朝向按键方向」的节点时，
+   * 回退到图中所有节点。
+   *
+   * 回退是必要行为：总览里每个孤立文档都自成连通分量，只枚举邻居会让键盘用户在
+   * 第一个孤立节点上原地卡住，永远到不了其他分量。
+   */
   function pickAdjacentPath(fromPath: string, key: string): string | null {
     const direction = ARROW_VECTORS[key];
     const from = positions.get(fromPath);
     if (!direction || !from) return null;
 
-    const candidates = new Set<string>();
+    const scoreAmong = (candidatePaths: Iterable<string>): string | null => {
+      let best: { readonly path: string; readonly score: number } | null = null;
+      for (const path of [...candidatePaths].toSorted(comparePaths)) {
+        if (path === fromPath) continue;
+        const target = positions.get(path);
+        if (!target) continue;
+        const dx = target.x - from.x;
+        const dy = target.y - from.y;
+        const length = Math.hypot(dx, dy);
+        if (length === 0) continue;
+        const score = (dx / length) * direction[0] + (dy / length) * direction[1];
+        if (score <= MIN_DIRECTION_SCORE) continue;
+        if (!best || score > best.score) best = { path, score };
+      }
+      return best?.path ?? null;
+    };
+
+    const neighbours = new Set<string>();
     for (const edge of view.edges) {
-      if (edge.from === fromPath) candidates.add(edge.to);
-      else if (edge.to === fromPath) candidates.add(edge.from);
+      if (edge.from === fromPath) neighbours.add(edge.to);
+      else if (edge.to === fromPath) neighbours.add(edge.from);
     }
 
-    let best: { readonly path: string; readonly score: number } | null = null;
-    for (const path of [...candidates].toSorted(comparePaths)) {
-      const target = positions.get(path);
-      if (!target) continue;
-      const dx = target.x - from.x;
-      const dy = target.y - from.y;
-      const length = Math.hypot(dx, dy);
-      if (length === 0) continue;
-      const score = (dx / length) * direction[0] + (dy / length) * direction[1];
-      if (score <= MIN_DIRECTION_SCORE) continue;
-      if (!best || score > best.score) best = { path, score };
-    }
-    return best?.path ?? null;
+    const amongNeighbours = scoreAmong(neighbours);
+    if (amongNeighbours) return amongNeighbours;
+    return scoreAmong(view.nodes.map((node) => node.path));
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLDivElement>): void {

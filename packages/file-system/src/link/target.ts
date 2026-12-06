@@ -57,10 +57,12 @@ function decodeSegment(segment: string): string {
   if (!segment.includes("%")) return segment;
   const bytes: number[] = [];
   let hasEscape = false;
-  for (let index = 0; index < segment.length; index += 1) {
-    const char = segment[index]!;
-    if (char === "%" && index + 2 < segment.length) {
-      const hex = segment.slice(index + 1, index + 3);
+  // 按**码点**遍历：文件名里的 emoji 是代理对，按 UTF-16 码元切分会把它劈成两个孤立半区。
+  const points = Array.from(segment);
+  for (let index = 0; index < points.length; index += 1) {
+    const char = points[index]!;
+    if (char === "%" && index + 2 < points.length) {
+      const hex = `${points[index + 1] ?? ""}${points[index + 2] ?? ""}`;
       if (/^[0-9a-fA-F]{2}$/u.test(hex)) {
         const code = Number.parseInt(hex, 16);
         if (code !== 0x2f) {

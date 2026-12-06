@@ -38,6 +38,7 @@ export function ReferenceGraphPanel({
   view,
   onToggleMode,
   onSelectEdge,
+  onOpenSourceLine,
 }: ReferenceGraphPanelProps) {
   const { t } = useTranslation();
   const [selectedEdge, setSelectedEdge] = useState<ReferenceGraphViewEdge | null>(null);
@@ -115,6 +116,7 @@ export function ReferenceGraphPanel({
           edge={selectedEdge}
           onClose={handleCloseEdgeList}
           onOpenDocument={onOpenDocument}
+          onOpenSourceLine={onOpenSourceLine}
         />
       ) : null}
 

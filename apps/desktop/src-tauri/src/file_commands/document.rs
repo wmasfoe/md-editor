@@ -20,8 +20,8 @@ use crate::save_runtime::{
 
 use super::{
     path_utils::{
-        canonicalize_existing_path, ensure_markdown_extension, path_to_string,
-        strip_verbatim_prefix, MARKDOWN_EXTENSIONS,
+        canonicalize_existing_path, ensure_markdown_extension, ensure_path_inside_root,
+        is_markdown_path, path_to_string, strip_verbatim_prefix, MARKDOWN_EXTENSIONS,
     },
     tree::allow_asset_directory,
     types::MarkdownDocumentFile,
@@ -73,6 +73,31 @@ pub(crate) async fn open_markdown_document_at_path(
     Ok(MarkdownDocumentFile {
         version: content_version(markdown.as_bytes()),
         file_path: path_to_string(&path_buf),
+        markdown,
+    })
+}
+
+/// 在工作区范围内读取一篇 Markdown（后台索引专用）。
+///
+/// 与 [`open_markdown_document_at_path`] 的区别：真实路径必须落在 `root_path` 内，
+/// 且**不**为该文件授权 Tauri asset 目录。切到「关系」模式不应该把工作区外的符号链接
+/// 目标读进来，也不应该顺带给它开资产访问权限。
+#[tauri::command]
+pub(crate) fn read_workspace_markdown_file(
+    root_path: String,
+    path: String,
+) -> Result<MarkdownDocumentFile, String> {
+    let root = canonicalize_existing_path(&root_path, "workspace root")?;
+    let target = canonicalize_existing_path(&path, "document")?;
+    ensure_path_inside_root(&root, &target)?;
+    if !is_markdown_path(&target) {
+        return Err(format!("Not a Markdown document: {}", target.display()));
+    }
+    let markdown = fs::read_to_string(&target)
+        .map_err(|error| format!("Failed to read {}: {error}", target.display()))?;
+    Ok(MarkdownDocumentFile {
+        version: content_version(markdown.as_bytes()),
+        file_path: path_to_string(&target),
         markdown,
     })
 }

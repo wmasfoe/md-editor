@@ -23,6 +23,7 @@ import type {
 } from "@md-editor/editor";
 import {
   basename,
+  joinPath,
   normalizePath,
   parseReferenceTarget,
   resolveReferencePath,
@@ -42,6 +43,13 @@ export interface ReferenceIndexDocument {
    */
   readonly markdown?: string;
   readonly references: readonly MarkdownReference[];
+  /**
+   * 与 `references` 一一对应的 1 起行号。
+   *
+   * 行号只能由读过正文的一方（扫描器 / 覆盖层）算出来：索引与缓存都不保留正文，
+   * 但「引用位置」列表需要行号来区分同一文档里的多处引用。
+   */
+  readonly referenceLines?: readonly number[];
   readonly source: ReferenceDocumentSource;
 }
 
@@ -56,6 +64,8 @@ export interface ReferenceLocation {
   readonly targetRange: MarkdownSourceRange;
   /** 地址原文，未解码、未剥离 query。 */
   readonly rawTarget: string;
+  /** 引用所在行号（1 起）；正文不可得时为 `null`。 */
+  readonly line: number | null;
 }
 
 /** 文档之间的合并边：同一对文档的多处引用合并为一条，计数与全部位置都保留。 */
@@ -166,14 +176,28 @@ interface ResolvedIndexTarget {
   readonly outsideWorkspace: boolean;
 }
 
+const ABSOLUTE_PATH_TEXT_PATTERN = /^(?:\/|[a-zA-Z]:[\\/])/u;
+
 function resolveIndexTarget(
   documentPath: string,
   reference: MarkdownReference,
   workspaceRoot: string | null,
+  pathExists: (path: string) => boolean = () => false,
 ): ResolvedIndexTarget | null {
   const parts = parseReferenceTarget(reference.rawTarget);
   if (parts.isExternal || parts.isSelfAnchor) return null;
   if (parts.pathText.trim().length === 0) return null;
+
+  // 与点击打开同一条候选链：绝对地址先按工作区根解析，工作区内不存在时回退文件系统绝对路径。
+  // 两条路径都试，才不会出现「点得开但图上没有这条边」。
+  if (workspaceRoot && ABSOLUTE_PATH_TEXT_PATTERN.test(parts.pathText)) {
+    const inWorkspace = normalizePath(joinPath(workspaceRoot, parts.pathText));
+    const filesystem = normalizePath(parts.pathText);
+    // 没有存在性信息时优先工作区候选（与旧行为一致）；只有在「工作区里没有、文件系统里有」时
+    // 才回退，这样直接写 `/work/docs/b.md` 的链接也能连上边。
+    const chosen = pathExists(filesystem) && !pathExists(inWorkspace) ? filesystem : inWorkspace;
+    return { path: chosen, outsideWorkspace: false };
+  }
 
   const resolved = resolveReferencePath({
     pathText: parts.pathText,
@@ -186,13 +210,18 @@ function resolveIndexTarget(
   };
 }
 
-function createLocation(documentPath: string, reference: MarkdownReference): ReferenceLocation {
+function createLocation(
+  documentPath: string,
+  reference: MarkdownReference,
+  line: number | null,
+): ReferenceLocation {
   return {
     sourcePath: documentPath,
     kind: reference.kind,
     sourceRange: reference.sourceRange,
     targetRange: reference.targetRange,
     rawTarget: reference.rawTarget,
+    line,
   };
 }
 
@@ -217,8 +246,8 @@ export function buildReferenceIndex(
   const unresolved: UnresolvedReference[] = [];
 
   for (const document of normalized) {
-    for (const reference of document.references) {
-      const target = resolveIndexTarget(document.path, reference, workspaceRoot);
+    for (const [referenceIndex, reference] of document.references.entries()) {
+      const target = resolveIndexTarget(document.path, reference, workspaceRoot, pathExists);
       if (!target) continue;
 
       if (target.outsideWorkspace) {
@@ -265,7 +294,11 @@ export function buildReferenceIndex(
         forwardEdges.set(document.path, byTarget);
       }
       const locations = byTarget.get(target.path);
-      const location = createLocation(document.path, reference);
+      const location = createLocation(
+        document.path,
+        reference,
+        document.referenceLines?.[referenceIndex] ?? null,
+      );
       if (locations) locations.push(location);
       else byTarget.set(target.path, [location]);
     }

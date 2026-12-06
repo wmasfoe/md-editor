@@ -44,9 +44,10 @@ use file_commands::{
     create_markdown_tree_item, delete_markdown_tree_item, export_html_to_pdf, inspect_linked_file,
     inspect_markdown_link_targets, inspect_resolved_path, open_external_target,
     open_markdown_document, open_markdown_document_at_path, open_markdown_folder,
-    pick_theme_css_file, read_theme_css_file, refresh_markdown_folder, rename_markdown_tree_item,
-    reveal_file_tree_item_in_finder, save_markdown_document_ordered, save_pasted_image,
-    show_file_tree_context_menu, write_exported_files,
+    pick_theme_css_file, read_theme_css_file, read_workspace_markdown_file,
+    refresh_markdown_folder, rename_markdown_tree_item, reveal_file_tree_item_in_finder,
+    save_markdown_document_ordered, save_pasted_image, show_file_tree_context_menu,
+    write_exported_files,
 };
 use folder_watcher::{unwatch_folder, watch_folder, FolderWatcherState};
 use local_ai_completion::{cancel_local_ai_request, request_local_ai_continuation};
@@ -166,6 +167,7 @@ pub fn run() {
             unwatch_markdown_document,
             open_markdown_document,
             open_markdown_document_at_path,
+            read_workspace_markdown_file,
             file_open::take_pending_file_open,
             open_markdown_folder,
             refresh_markdown_folder,

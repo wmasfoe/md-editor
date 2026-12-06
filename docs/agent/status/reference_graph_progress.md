@@ -41,6 +41,19 @@
 - 性能基线 `tests/app/references/reference-scanner.perf.test.ts`：300 篇 × 500 行首次扫描约 233 ms，差量重扫约 4 ms，IPC 读取 301 次（首次 300 + 变更 1）。
 - 门禁：`pnpm lint`（oxlint + prettier + structure + rust fmt/clippy）、`pnpm test`、`pnpm typecheck`、`pnpm test:rust`、`pnpm test:bundle`（boot 692 945 / 700 641，余量 3%）。
 
+## PR #329 评审修复
+
+- **工作区外读取**：新增 Rust `read_workspace_markdown_file`（校验真实路径在工作区内、不授予 asset 目录），扫描端口把根目录传给宿主；`readWorkspaceMarkdownFile?` 进 `FileServiceAdapter` 可选契约，Web/uTools 不受影响。
+- **中心失效自愈**：`AppSidebar/graph-center-recovery.ts` 判定后自动退回工作区总览，切换工作区不再卡在空局部图。
+- **绝对路径候选链**：索引/校验/点击共用「工作区根优先、缺失回退文件系统」；`export-controller` 也注入 `workspaceRoot`。
+- **总览重叠**：环半径按节点数取 `max(depth × 96, 节点数 × 132 / 2π)`，12 节点中心距 > 100 px。
+- **引用位置可定位**：`ReferenceLocation` 增加 `line`（扫描器与覆盖层各算一次，缓存放行号不放正文），列表按行号区分并可跳到该行。
+- **键盘可达**：总览方向键在邻居无匹配时回退到全图，孤立节点不再困住焦点。
+- **解码**：`decodeSegment` 按码点遍历，`./a%20📄.md` 不再被代理对切坏。
+- **嵌套图片**：`[![封面](./cover.png)](./b.md)` 内外两个目标都记录。
+- **扩展语义**：`extensions` 改为**追加**，传 `[]` 不会丢掉脚注等默认语法。
+- **提取性能**：去掉「为每个节点线性搜索代码范围」的全表扫描，1.74 MB / 24k 链接的合成文档从约 3.4 s 降到约 1.6 s（剩余成本是 Lezer 解析本身）。
+
 ## 剩余与风险
 
 - e2e（`apps/desktop/e2e/codemirror-reference-graph.spec.ts`）尚未落地：需在 `apps/desktop/src/testing/e2e-platform.ts` 注册 A–E 夹具并加 `readMarkdownFile` 计数诊断。

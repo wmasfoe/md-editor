@@ -4,6 +4,7 @@ import { compileThemeCss, resolveCodeFontStack, resolveProseFontStack } from "@m
 import { validateMarkdownRelativeLinks } from "@md-editor/file-system";
 import type { LinkDiagnosticItem } from "@md-editor/editor";
 import { resolvePreviewImageSrc } from "../../lib/markdown-preview";
+import { useFileTreeStore } from "../stores/file-tree-store";
 import { type AppSettings, resolveThemeColorScheme } from "../settings";
 
 export interface ExportDocumentStylingOptions {
@@ -359,6 +360,8 @@ export async function checkDocumentLinksAndLint(
     if (!documentPath) return [];
     const items = await validateMarkdownRelativeLinks(text, {
       documentPath,
+      // 与点击打开、关系索引共享同一候选链：`/docs/a.md` 在有工作区时按工作区根解析。
+      workspaceRoot: useFileTreeStore.getState().folder?.rootPath ?? null,
       probeTargets: probeLinkTargets,
     });
     return items.map((d) => ({

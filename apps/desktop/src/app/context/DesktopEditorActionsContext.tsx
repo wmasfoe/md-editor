@@ -4,6 +4,13 @@ import type { MdxComponentPlugin } from "@md-editor/shared/mdx";
 export interface DesktopEditorActions {
   readonly dispatchCommand: (id: string) => Promise<void>;
   readonly openDocumentFromTree: (filePath: string) => Promise<void>;
+  /**
+   * 打开文档并滚动到指定行（引用位置列表用）。
+   *
+   * 与 `openDocumentFromTree` 分开：它只负责「打开」，这里额外把视图定位到具体引用处，
+   * 否则同一文档多处引用同一目标时用户无法区分。
+   */
+  readonly openDocumentAtSourceLine: (filePath: string, line: number) => Promise<void>;
   readonly openRecentFile: (path: string) => Promise<void>;
   readonly openWysiwygLink: (href: string) => Promise<void>;
   readonly runEditorUpdateAction: () => Promise<void>;

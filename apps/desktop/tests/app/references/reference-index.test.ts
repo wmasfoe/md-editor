@@ -178,3 +178,18 @@ describe("collectReferenceTargets", () => {
     expect(targets).toEqual([`${ROOT}/assets/i.png`, `${ROOT}/gone.md`]);
   });
 });
+
+describe("buildReferenceIndex absolute-path fallback", () => {
+  it("falls back to the filesystem path when only that candidate exists", () => {
+    const filesystemTarget = "/work/docs/B.md";
+    const index = buildReferenceIndex(
+      [
+        document(`${ROOT}/A.md`, "[b](/work/docs/B.md)\n"),
+        { path: filesystemTarget, references: [], source: "disk" },
+      ],
+      { workspaceRoot: ROOT, pathExists: (path) => path === filesystemTarget },
+    );
+
+    expect(index.forward.get(`${ROOT}/A.md`)?.map((edge) => edge.to)).toEqual([filesystemTarget]);
+  });
+});

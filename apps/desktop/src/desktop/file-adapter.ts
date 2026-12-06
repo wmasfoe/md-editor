@@ -39,6 +39,16 @@ export function createDesktopFileAdapter(): FileServiceAdapter {
       assertDesktopRuntime();
       return invoke<MarkdownDocumentFile>("open_markdown_document_at_path", { path });
     },
+    /**
+     * 工作区范围内读取（后台索引专用）：真实路径必须落在 `rootPath` 内，且不授予资产目录。
+     *
+     * 索引扫描不能用 `readMarkdownFile`：那条路径会顺着符号链接读工作区外的文件，
+     * 还会替它打开 asset 目录权限。
+     */
+    readWorkspaceMarkdownFile(rootPath, path) {
+      assertDesktopRuntime();
+      return invoke<MarkdownDocumentFile>("read_workspace_markdown_file", { rootPath, path });
+    },
     refreshMarkdownFolder(rootPath) {
       assertDesktopRuntime();
       return invoke<MarkdownFolder>("refresh_markdown_folder", { rootPath });

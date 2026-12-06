@@ -82,6 +82,13 @@ export interface FileServiceAdapter {
   openMarkdownFile(): Promise<MarkdownDocumentFile | null>;
   openMarkdownFolder(): Promise<MarkdownFolder | null>;
   readMarkdownFile(path: string): Promise<MarkdownDocumentFile>;
+  /**
+   * 工作区范围内的只读访问（后台索引专用，可选）。
+   *
+   * 实现方必须保证真实路径落在 `rootPath` 内，且不产生额外副作用（例如授予资产目录权限）；
+   * 不提供时，调用方应回退到 `readMarkdownFile`。
+   */
+  readWorkspaceMarkdownFile?(rootPath: string, path: string): Promise<MarkdownDocumentFile>;
   refreshMarkdownFolder(rootPath: string): Promise<MarkdownFolder>;
   createMarkdownTreeItem(input: CreateTreeItemInput): Promise<FileTreeMutationResult>;
   renameMarkdownTreeItem(input: RenameTreeItemInput): Promise<FileTreeMutationResult>;

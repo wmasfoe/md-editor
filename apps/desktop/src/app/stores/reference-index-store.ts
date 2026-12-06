@@ -100,6 +100,25 @@ function currentWorkspaceRoot(): string | null {
   return folder ? normalizePath(folder.rootPath) : null;
 }
 
+/** 与扫描器同一套行号计算：覆盖层也要给出引用位置的行号。 */
+function lineNumbersFor(
+  markdown: string,
+  references: readonly MarkdownReference[],
+): readonly number[] {
+  const lines: number[] = [];
+  let line = 1;
+  let scannedTo = 0;
+  for (const reference of references) {
+    const limit = Math.max(0, Math.min(reference.sourceRange.from, markdown.length));
+    for (let index = scannedTo; index < limit; index += 1) {
+      if (markdown.charCodeAt(index) === 10) line += 1;
+    }
+    scannedTo = Math.max(scannedTo, limit);
+    lines.push(line);
+  }
+  return lines;
+}
+
 function describeError(error: unknown): string {
   if (error instanceof Error) return error.message;
   return String(error);
@@ -116,7 +135,12 @@ function createDesktopReferenceScannerPorts(): ReferenceScannerPorts {
         comparePaths(normalizePath(left.path), normalizePath(right.path)),
       );
     },
-    readMarkdownFile: (path) => adapter.readMarkdownFile(path),
+    readMarkdownFile: (path, rootPath) => {
+      if (rootPath && adapter.readWorkspaceMarkdownFile) {
+        return adapter.readWorkspaceMarkdownFile(rootPath, path);
+      }
+      return adapter.readMarkdownFile(path);
+    },
     checkPathExists,
   };
 }
@@ -165,10 +189,12 @@ export function createReferenceIndexStore(
       const root = lastScan?.rootPath ?? null;
       if (root && !isSameOrChildPath(path, root)) return documents;
 
+      const bufferReferences = extractReferences(snapshot.markdown);
       const buffer: ReferenceIndexDocument = {
         path,
         markdown: snapshot.markdown,
-        references: extractReferences(snapshot.markdown),
+        references: bufferReferences,
+        referenceLines: lineNumbersFor(snapshot.markdown, bufferReferences),
         source: "buffer",
       };
       return [...documents.filter((document) => document.path !== path), buffer];
