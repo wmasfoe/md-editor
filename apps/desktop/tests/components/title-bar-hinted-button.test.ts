@@ -24,6 +24,7 @@ async function renderHintedButton(props: { readonly disabled?: boolean } = {}) {
       createElement(
         TitleBarHintedButton,
         {
+          accessibleName: "有更新，发现新版本",
           hint: "发现新版本",
           testId: "probe-action",
           hintTestId: "probe-hint",
@@ -52,9 +53,10 @@ afterEach(async () => {
 });
 
 describe("TitleBarHintedButton", () => {
-  it("uses aria-label as the accessible name and does not add a native title tooltip", async () => {
+  it("uses the provided accessible name and does not add a native title tooltip", async () => {
     const ui = await renderHintedButton();
-    expect(ui.button.getAttribute("aria-label")).toBe("发现新版本");
+    // WCAG 2.5.3：可见的短标签「有更新」必须出现在无障碍名称里，完整文案跟在后面。
+    expect(ui.button.getAttribute("aria-label")).toBe("有更新，发现新版本");
     // 双提示防护：不再设置 title，否则原生提示会和 DOM 提示一起出现。
     expect(ui.button.getAttribute("title")).toBeNull();
   });

@@ -10,6 +10,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { cx } from "../lib/cx";
 import { splitFileDisplayName } from "../lib/file-display-name";
+import { TitleBarHintBubble, useTitleBarHint } from "../components/TitleBarHint";
 
 export interface AppToast {
   readonly id: number;
@@ -82,6 +83,9 @@ export function AppTitleBar({
  * 因此再长的文件名也只会被省略，不会画到控制按钮下面（历史上的绝对定位控制区就是这样被压住的）。
  *
  * 省略策略：主名参与省略，保留扩展名（`.md` / `.mdx` 等）固定完整显示，让用户仍能判断文档类型。
+ *
+ * 被省略时（且仅此时）文件名会成为 Tab 停靠点，并在悬停/聚焦时弹出完整名气泡（`TitleBarHint`）：
+ * 键盘用户必须能看到「省略掉的到底是什么」，只有焦点环的 Tab 停靠点是无效的。
  */
 function TitleBarTitle({
   title,
@@ -98,12 +102,16 @@ function TitleBarTitle({
   const isTruncated = useTitleTruncation(baseRef, title);
   const { base, extension } = splitFileDisplayName(title);
   const fullName = isDirty ? `${title}*` : title;
+  const { visible: isHintVisible, handlers: hintHandlers } = useTitleBarHint(isTruncated);
 
   return (
     <span
       data-tauri-drag-region
       className={cx(
-        "flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden font-medium leading-none",
+        // `self-stretch`：让标题区自身撑到顶栏内容高度，文件名气泡才能挂在顶栏**下方**。
+        // 不能加 overflow-hidden：它会把挂在标题下方的完整名气泡一起裁掉；
+        // 文字省略由主名自己的 text-overflow 负责，不需要外层再裁。
+        "flex min-w-0 flex-1 items-center gap-1.5 self-stretch font-medium leading-none",
         align === "center" && "justify-center",
       )}
     >
@@ -111,15 +119,15 @@ function TitleBarTitle({
       <span
         data-tauri-drag-region
         data-testid="title-bar-file-name"
-        title={fullName}
-        className="flex min-w-0 items-center"
+        className="relative flex h-full min-w-0 items-center"
+        {...hintHandlers}
       >
         <span
           data-tauri-drag-region
           data-testid="title-bar-file-base"
           ref={baseRef}
-          // 只在真的被省略时才可聚焦：键盘用户 Tab 到这里能看到原生 title 提示（完整名），
-          // 名字完整显示时不额外增加一个没有动作的 Tab 停靠点。
+          // 只在真的被省略时才可聚焦：聚焦/悬停会弹出完整名气泡（原生 title 在 WKWebView 里
+          // 键盘聚焦时不会出现，只有焦点环的 Tab 停靠点等于没有提示），名字完整显示时不加停靠点。
           tabIndex={isTruncated ? 0 : undefined}
           className="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap rounded-sm text-[var(--theme-title)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-primary)]"
         >
@@ -139,6 +147,9 @@ function TitleBarTitle({
           <span data-tauri-drag-region data-testid="title-bar-dirty-mark" className="shrink-0">
             *
           </span>
+        ) : null}
+        {isHintVisible ? (
+          <TitleBarHintBubble text={fullName} testId="title-bar-file-hint" align="start" wrap />
         ) : null}
       </span>
     </span>

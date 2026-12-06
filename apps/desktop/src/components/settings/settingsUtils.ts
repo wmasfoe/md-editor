@@ -8,6 +8,7 @@ import type {
   UpdateStatus,
 } from "../../app/settings/app-settings";
 import type { BuiltInThemeOption } from "@md-editor/app-ui";
+import { canCompactUpdateAction } from "../../app/updates/update-status";
 import { APP_DISPLAY_NAME } from "../../lib/app-name";
 
 export {
@@ -173,14 +174,13 @@ export function editorUpdateActionLabel(updateStatus: UpdateStatus): string {
 }
 
 /**
- * 标题栏更新入口在宽窗口下展示的短标签。
+ * 标题栏更新入口展示的标签：可压缩的稳定状态用短标签，其余状态用完整状态文案。
  *
- * 只有「有可用更新」这一稳定状态用短标签（它要长期占位，长文案会挤掉文件名）；
- * 下载中/安装中/待重启是短命的进度反馈，继续用 `editorUpdateActionLabel`，
- * 让用户能读到当前正在做什么。
+ * 判定条件与「是否允许压成图标」共用 `canCompactUpdateAction`：
+ * 能压缩的状态才有短标签，两者不能各写一套，否则窄窗会出现「图标 + 状态文案消失」的组合。
  */
 export function editorUpdateShortLabel(updateStatus: UpdateStatus): string {
-  return updateStatus.state === "available"
+  return canCompactUpdateAction(updateStatus)
     ? t("editor.titleBar.updateAvailableShort")
     : editorUpdateActionLabel(updateStatus);
 }

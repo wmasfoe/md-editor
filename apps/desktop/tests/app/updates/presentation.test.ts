@@ -6,7 +6,11 @@ import {
   shouldAutoDownloadUpdate,
   shouldPresentUpdateNotice,
 } from "../../../src/app/updates/presentation";
-import { shouldShowEditorUpdateAction } from "../../../src/app/updates/update-status";
+import {
+  canCompactUpdateAction,
+  shouldShowEditorUpdateAction,
+  updateAccessibleName,
+} from "../../../src/app/updates/update-status";
 import type { UpdateStatus } from "../../../src/app/settings/app-settings";
 
 function status(partial: Partial<UpdateStatus>): UpdateStatus {
@@ -262,5 +266,40 @@ describe("shouldShowEditorUpdateAction", () => {
   it("stays hidden for idle and up-to-date states", () => {
     expect(shouldShowEditorUpdateAction(status({ state: "idle" }))).toBe(false);
     expect(shouldShowEditorUpdateAction(status({ state: "up-to-date" }))).toBe(false);
+  });
+});
+
+describe("canCompactUpdateAction", () => {
+  it("only compresses the steady 'available' state into an icon", () => {
+    expect(canCompactUpdateAction(status({ state: "available" }))).toBe(true);
+  });
+
+  it("keeps the text label for transient/downloaded states", () => {
+    // 下载中/安装中/待重启是短命的进度与决策反馈：窄窗也必须有文字，
+    // 否则用户不知道应用正在下载，或不知道该重启了。
+    for (const state of ["downloading", "installing", "downloaded", "installed"] as const) {
+      expect(canCompactUpdateAction(status({ state }))).toBe(false);
+    }
+  });
+});
+
+describe("updateAccessibleName", () => {
+  it("keeps the accessible name containing the visible short label (WCAG 2.5.3)", () => {
+    // zh / zh-Hant / ja：短标签不是完整文案的子串，必须显式拼进去。
+    expect(updateAccessibleName("有更新", "发现新版本")).toBe("有更新，发现新版本");
+    expect(updateAccessibleName("有更新", "發現新版本")).toBe("有更新，發現新版本");
+    expect(updateAccessibleName("更新あり", "新しいバージョンがあります")).toBe(
+      "更新あり，新しいバージョンがあります",
+    );
+  });
+
+  it("does not repeat the label when the short label is already part of it", () => {
+    // en：`Update` ⊂ `Update Available`，再拼一次只会让读屏更啰嗦。
+    expect(updateAccessibleName("Update", "Update Available")).toBe("Update Available");
+  });
+
+  it("uses the state label as-is when there is no separate short label", () => {
+    expect(updateAccessibleName("下载更新中...", "下载更新中...")).toBe("下载更新中...");
+    expect(updateAccessibleName("重启以更新", "重启以更新")).toBe("重启以更新");
   });
 });
