@@ -40,6 +40,9 @@ export function useDocumentSourceNavigation(
         replaceDocument(document);
         await refreshFolderForDocumentPath(document.filePath);
       }
+      // 等待打开/刷新期间用户可能已经切到别的文档：只在目标文档确实在前台时滚动，
+      // 否则会把另一篇文档滚到同一行。
+      if (currentFilePath() !== filePath) return;
       const access = getRendererPorts();
       if (access.status !== "available") return;
       access.ports.scrollToLine(Math.max(1, line));

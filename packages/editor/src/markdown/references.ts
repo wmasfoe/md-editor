@@ -150,7 +150,9 @@ export function extractMarkdownReferences(
           label: null,
           definitionLabel: null,
         });
-        // 继续向下遍历：可点击图片的内层 Image 也要记录（外链包图片是常见写法）。
+        // 图片：替代文本里的 `[链接](...)` 只是说明文字，渲染出来不是链接，剪掉子树。
+        if (kind === "image") return false;
+        // 链接：继续向下遍历，`[![封面](./cover.png)](./b.md)` 的内层图片也要记录。
         return;
       }
 
@@ -159,7 +161,8 @@ export function extractMarkdownReferences(
       if (label) {
         pendingUses.push({ kind, node: { from: node.from, to: node.to }, label });
       }
-      return false;
+      // 引用式写法同样可能包着图片（`[![封面][img]][ref]`），不要剪掉子树。
+      return kind === "image" ? false : undefined;
     },
   });
 

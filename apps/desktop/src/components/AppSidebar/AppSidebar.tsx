@@ -19,6 +19,7 @@ import { useFileTreeStore } from "../../app/stores/file-tree-store";
 import { useReferenceGraphStore } from "../../app/stores/reference-graph-store";
 import { useReferenceIndexStore } from "../../app/stores/reference-index-store";
 import { useSidebarStore } from "../../app/stores/sidebar-store";
+import { useToastStore } from "../../app/stores/toast-store";
 import type { SidebarMode } from "../../types";
 import { cx } from "../../lib/cx";
 import { buildReferenceGraphView, type ReferenceGraphMode } from "../../lib/reference-graph-view";
@@ -354,7 +355,12 @@ export function AppSidebar({
               onRetry={() => void retryReferenceIndex()}
               onSelectDocument={handleSelectGraphDocument}
               onOpenDocument={handleOpenGraphDocument}
-              onOpenSourceLine={(path, line) => void openDocumentAtSourceLine(path, line)}
+              onOpenSourceLine={(path, line) => {
+                // 目标可能刚被删除或不可读：给出与文件树一致的失败反馈，别留下未处理的拒绝。
+                openDocumentAtSourceLine(path, line).catch(() => {
+                  useToastStore.getState().showToast(t("graph.openSourceFailed"));
+                });
+              }}
               onToggleMode={handleToggleGraphMode}
             />
           )}

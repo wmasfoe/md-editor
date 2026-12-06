@@ -148,6 +148,7 @@ export const zhHant: TranslationSchema = {
     referenceLocations: "引用位置",
     closeLocationsAria: "關閉引用位置",
     locationLine: "第 {{line}} 行",
+    openSourceFailed: "無法開啟引用所在的檔案",
     localGraphAnnounce: "已切換到 {{name}} 的局部圖",
     expandedAnnounce: "已展開 {{name}} 的引用關係",
     nodeAria: "{{name}}，引用 {{outgoing}} 篇，被引用 {{incoming}} 篇",

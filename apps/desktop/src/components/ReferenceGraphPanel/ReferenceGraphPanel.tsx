@@ -11,7 +11,7 @@
  * 这里降级为「暂无引用」，而不是留一个空白面板。
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "@md-editor/i18n";
 import type { ReferenceGraphMode, ReferenceGraphViewEdge } from "../../lib/reference-graph-view";
 import { cx } from "../../lib/cx";
@@ -41,27 +41,37 @@ export function ReferenceGraphPanel({
   onOpenSourceLine,
 }: ReferenceGraphPanelProps) {
   const { t } = useTranslation();
-  const [selectedEdge, setSelectedEdge] = useState<ReferenceGraphViewEdge | null>(null);
+  // 只记边的身份，位置列表每次从**当前视图**取：缓存的 `edge` 对象会带着旧行号，
+  // 编辑插入空行后点开仍指向原来的行。
+  const [selectedEdgeKey, setSelectedEdgeKey] = useState<{
+    readonly from: string;
+    readonly to: string;
+  } | null>(null);
   const [announcement, setAnnouncement] = useState("");
   const edgeTriggerRef = useRef<Element | null>(null);
 
+  const selectedEdge = useMemo(() => {
+    if (!selectedEdgeKey) return null;
+    return (
+      view.edges.find(
+        (edge) => edge.from === selectedEdgeKey.from && edge.to === selectedEdgeKey.to,
+      ) ?? null
+    );
+  }, [selectedEdgeKey, view]);
+
   // 视图变化后旧边可能已经不在图里：直接关掉浮层，避免列出过期位置。
   useEffect(() => {
-    if (!selectedEdge) return;
-    const isVisible = view.edges.some(
-      (edge) => edge.from === selectedEdge.from && edge.to === selectedEdge.to,
-    );
-    if (!isVisible) setSelectedEdge(null);
-  }, [selectedEdge, view]);
+    if (selectedEdgeKey && !selectedEdge) setSelectedEdgeKey(null);
+  }, [selectedEdge, selectedEdgeKey]);
 
   const handleSelectEdge = (edge: ReferenceGraphViewEdge): void => {
     edgeTriggerRef.current = document.activeElement;
-    setSelectedEdge(edge);
+    setSelectedEdgeKey({ from: edge.from, to: edge.to });
     onSelectEdge?.(edge);
   };
 
   const handleCloseEdgeList = (): void => {
-    setSelectedEdge(null);
+    setSelectedEdgeKey(null);
     const trigger = edgeTriggerRef.current;
     if (trigger instanceof HTMLElement || trigger instanceof SVGElement) trigger.focus();
   };

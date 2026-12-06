@@ -192,6 +192,46 @@ export function resolveReferencePath(input: {
   };
 }
 
+/** 一个候选绝对路径及其归属。 */
+export interface ReferencePathCandidate {
+  readonly absolutePath: string;
+  readonly kind: ReferencePathKind;
+}
+
+/**
+ * 引用目标的**候选路径链**（按优先级）。
+ *
+ * 索引、链接校验与点击打开必须共用这条链，否则会出现「点得开、图上没有、lint 报缺失」。
+ * 绝对地址先按工作区根解析，再回退文件系统绝对路径；相对地址只解析一次。
+ */
+export function referenceCandidatePaths(input: {
+  readonly pathText: string;
+  readonly documentPath: string;
+  readonly workspaceRoot?: string | null;
+}): readonly ReferencePathCandidate[] {
+  const { pathText, documentPath, workspaceRoot } = input;
+  if (!isAbsolutePathText(pathText) || !workspaceRoot) {
+    return [resolveReferencePath({ pathText, documentPath, workspaceRoot })];
+  }
+
+  const root = normalizePath(workspaceRoot);
+  const inWorkspace = normalizePath(joinPath(root, pathText));
+  const filesystem = normalizePath(pathText);
+  if (inWorkspace === filesystem) {
+    return [{ absolutePath: inWorkspace, kind: "workspace-relative" }];
+  }
+  return [
+    {
+      absolutePath: inWorkspace,
+      kind: isSameOrChildPath(inWorkspace, root) ? "workspace-relative" : "outside-workspace",
+    },
+    {
+      absolutePath: filesystem,
+      kind: isSameOrChildPath(filesystem, root) ? "workspace-relative" : "filesystem-absolute",
+    },
+  ];
+}
+
 /** 目标解析结果（含存在性判断）。 */
 export interface ResolvedReferenceTarget {
   readonly rawTarget: string;

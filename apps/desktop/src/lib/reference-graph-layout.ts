@@ -20,13 +20,21 @@ const RING_GAP = 96;
 const RING_PADDING = 64;
 /** 唯一的中心节点：半径 0，坐标即画布中心。 */
 const CENTER_RING = 0;
-/** 同环节点之间至少保留的弧长（px）；节点点击框约 120 × 52，这里按弧长留出可点击间距。 */
-const ARC_PER_NODE = 132;
+/**
+ * 节点点击框的对角线（px）。
+ *
+ * 节点框约 120 × 52，键要对角线长度才能保证**任意方向**相邻节点都不相交——按弧长算会让
+ * 8 个节点时弦长只有 129 px，横向够、纵向不够。
+ */
+const NODE_BOX_DIAGONAL = 132;
 
-/** 让 `count` 个节点在同一环上互不重叠所需的最小半径。 */
+/** 相邻两环之间的最小径向间距（px）：不得小于节点框高度，否则跨环节点会叠在一起。 */
+const RING_SPACING = 72;
+
+/** 让 `count` 个节点在同一环上互不重叠所需的最小半径（弦长 ≥ 对角线）。 */
 function ringRadiusForCount(count: number): number {
   if (count <= 1) return 0;
-  return (count * ARC_PER_NODE) / (Math.PI * 2);
+  return NODE_BOX_DIAGONAL / 2 / Math.sin(Math.PI / count);
 }
 
 export interface ReferenceGraphLayoutOptions {
@@ -98,15 +106,21 @@ export function layoutReferenceGraph(
   const ringOffset = hasCenter ? 0 : 1;
   const ringIndexOf = (depth: number): number => depth + ringOffset;
 
-  // 环半径必须随节点数增长：固定 96 px 的环在 12 个节点时相邻中心只差 48 px，
-  // 而节点点击框是 120 × 52，视觉上会叠在一起。
-  const radiusFor = (ring: number, count: number): number => {
-    if (ring === CENTER_RING) return count === 1 ? 0 : ringRadiusForCount(count);
-    return Math.max(ring * RING_GAP, ringRadiusForCount(count));
-  };
-  const outermostRadius = Math.max(
-    ...[...rings.entries()].map(([depth, paths]) => radiusFor(ringIndexOf(depth), paths.length)),
-  );
+  // 环半径由三件事共同决定：基准间距、同环节点数（弦长 ≥ 节点框对角线）、上一环的半径
+  // （跨环径向间距 ≥ 节点框高度）。逐环累加才能同时避免同环与跨环重叠。
+  const sortedRings = [...rings.entries()].toSorted(([left], [right]) => left - right);
+  const radiusByRing = new Map<number, number>();
+  let previousRadius = -RING_SPACING;
+  for (const [depth, paths] of sortedRings) {
+    const ring = ringIndexOf(depth);
+    const count = paths.length;
+    const baseline = ring === CENTER_RING ? ringRadiusForCount(count) : ring * RING_GAP;
+    const required = Math.max(baseline, ringRadiusForCount(count), previousRadius + RING_SPACING);
+    radiusByRing.set(ring, required);
+    previousRadius = required;
+  }
+  const radiusFor = (ring: number): number => radiusByRing.get(ring) ?? 0;
+  const outermostRadius = Math.max(...radiusByRing.values(), 0);
   const needed = Math.max(outermostRadius + RING_PADDING, 0) * 2;
 
   const width = Math.max(viewportWidth, needed);
@@ -115,9 +129,9 @@ export function layoutReferenceGraph(
   const centerY = height / 2;
 
   const positions: ReferenceGraphLayoutNode[] = [];
-  for (const [depth, paths] of [...rings.entries()].toSorted(([left], [right]) => left - right)) {
+  for (const [depth, paths] of sortedRings) {
     const ring = ringIndexOf(depth);
-    const radius = radiusFor(ring, paths.length);
+    const radius = radiusFor(ring);
     const step = (Math.PI * 2) / paths.length;
     paths.forEach((path, index) => {
       // 从正上方（-90°）顺时针均分，第一个节点永远落在同一位置。

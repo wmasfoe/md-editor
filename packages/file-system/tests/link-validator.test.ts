@@ -181,6 +181,30 @@ describe("LinkValidator (本地相对链接与图片检查探针)", () => {
         return { "/workspace/docs/a.md": { exists: true, headingLines: null } };
       },
     });
-    expect(probed).toEqual(["/workspace/docs/a.md"]);
+    expect(probed).toContain("/workspace/docs/a.md");
+  });
+
+  it("绝对地址先探工作区候选，再回退文件系统路径", async () => {
+    const probed: string[] = [];
+    const diagnostics = await validateMarkdownRelativeLinks("[b](/work/docs/B.md)", {
+      documentPath: "/work/A.md",
+      workspaceRoot: "/work",
+      probeTargets: async (targets) => {
+        probed.push(...targets.map(({ path }) => path));
+        return { "/work/docs/B.md": { exists: true, headingLines: null } };
+      },
+    });
+    expect(probed).toContain("/work/work/docs/B.md");
+    expect(probed).toContain("/work/docs/B.md");
+    expect(diagnostics).toEqual([]);
+  });
+
+  it("两条候选都不存在时才报缺失", async () => {
+    const diagnostics = await validateMarkdownRelativeLinks("[b](/work/docs/B.md)", {
+      documentPath: "/work/A.md",
+      workspaceRoot: "/work",
+      probeTargets: async () => ({}),
+    });
+    expect(diagnostics.map(({ kind }) => kind)).toEqual(["missing"]);
   });
 });

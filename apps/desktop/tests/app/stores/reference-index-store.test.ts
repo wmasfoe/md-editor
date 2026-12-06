@@ -1,6 +1,8 @@
 import type { MarkdownFileTreeNode, MarkdownFolder } from "@md-editor/file-system";
 import { basename } from "@md-editor/file-system";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { extractMarkdownReferences } from "@md-editor/editor";
+import type { MarkdownReference } from "@md-editor/editor";
 import { createReferenceIndexStore } from "../../../src/app/stores/reference-index-store";
 import type { ReferenceIndexStore } from "../../../src/app/stores/reference-index-store";
 import { useFileTreeStore } from "../../../src/app/stores/file-tree-store";
@@ -103,8 +105,11 @@ function createWorkspaceHarness() {
 
 const stores: ReferenceIndexStore[] = [];
 
-function createStore(ports: ReferenceScannerPorts): ReferenceIndexStore {
-  const store = createReferenceIndexStore({ ports });
+function createStore(
+  ports: ReferenceScannerPorts,
+  extractReferences?: (markdown: string) => readonly MarkdownReference[],
+): ReferenceIndexStore {
+  const store = createReferenceIndexStore({ ports, extractReferences });
   stores.push(store);
   return store;
 }
@@ -285,5 +290,33 @@ describe("reference index store", () => {
       "/ws/B.md",
     ]);
     expect(harness.reads.filter((path) => path === "/ws/B.md")).toHaveLength(2);
+  });
+
+  it("defers overlay extraction for large documents instead of blocking typing", async () => {
+    vi.useFakeTimers();
+    try {
+      const harness = createWorkspaceHarness();
+      harness.write("/ws/B.md", "# B\n");
+      harness.showFolder("/ws");
+
+      const huge = `${"填充正文\n".repeat(60_000)}[b](./B.md)\n`;
+      harness.write("/ws/A.md", huge);
+      const extract = vi.fn((markdown: string) => extractMarkdownReferences(markdown));
+      const store = createStore(harness.ports, extract);
+      await store.getState().start();
+      extract.mockClear();
+
+      runtime.document.replaceDocument(
+        { markdown: huge, savedMarkdown: "", filePath: "/ws/A.md" },
+        { kind: "command", commandId: "reference-index-store.test.large" },
+      );
+      // 输入路径上不跑完整抽取。
+      expect(extract).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(450);
+      expect(extract).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

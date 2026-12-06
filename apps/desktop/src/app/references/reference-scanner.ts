@@ -172,10 +172,17 @@ function referenceLineNumbers(
   let line = 1;
   let scannedTo = 0;
   for (const offset of offsets) {
-    for (let index = scannedTo; index < Math.min(offset, markdown.length); index += 1) {
-      if (markdown.charCodeAt(index) === 10) line += 1;
+    const limit = Math.min(offset, markdown.length);
+    for (let index = scannedTo; index < limit; index += 1) {
+      const code = markdown.charCodeAt(index);
+      // 纯 CR 文档（老 Mac 换行）与 CRLF 都要按真正的换行计数，否则所有引用都在第 1 行。
+      if (code !== 10 && code !== 13) continue;
+      if (code === 13 && markdown.charCodeAt(index + 1) === 10 && index + 1 < limit) {
+        index += 1;
+      }
+      line += 1;
     }
-    scannedTo = Math.max(scannedTo, Math.min(offset, markdown.length));
+    scannedTo = Math.max(scannedTo, limit);
     lines.push(line);
   }
   return lines;
@@ -215,10 +222,16 @@ export function createReferenceScanner(options: ReferenceScannerOptions): Refere
   const extractReferences = options.extractReferences ?? extractMarkdownReferences;
 
   const cache = new Map<string, ReferenceCacheEntry>();
+  let cacheRoot: string | null = null;
   let current: ScanToken | null = null;
 
   async function scan(rootPath: string): Promise<ReferenceScanResult> {
     const root = normalizePath(rootPath);
+    // 缓存按根隔离：切到嵌套或相邻工作区时，同一路径的旧结果可能包含当前根应排除的引用。
+    if (cacheRoot !== root) {
+      cache.clear();
+      cacheRoot = root;
+    }
     const token: ScanToken = { cancelled: false };
     if (current) current.cancelled = true;
     current = token;

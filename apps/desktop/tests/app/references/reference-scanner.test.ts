@@ -322,4 +322,35 @@ describe("reference scanner", () => {
     await createReferenceScanner({ ports, now: () => NOW }).scan("/ws");
     expect(roots).toEqual(["/ws"]);
   });
+
+  it("isolates the cache per workspace root", async () => {
+    const harness = createHarness([
+      { path: "/ws/a.md", markdown: "[b](./b.md)\n", mtimeMs: OLD, size: 12, version: "v1" },
+      { path: "/ws/inner/a.md", markdown: "[c](./c.md)\n", mtimeMs: OLD, size: 12, version: "v1" },
+    ]);
+    const scanner = createReferenceScanner({ ports: harness.ports, now: () => NOW });
+
+    await scanner.scan("/ws");
+    const outerReads = harness.counters.reads.length;
+    // 切到嵌套根再切回来：同一路径不能复用上一个根的抽取结果。
+    await scanner.scan("/ws/inner");
+    const afterNested = harness.counters.reads.length;
+    await scanner.scan("/ws");
+    const afterReturn = harness.counters.reads.length;
+
+    expect(afterNested).toBeGreaterThan(outerReads);
+    expect(afterReturn).toBeGreaterThan(afterNested);
+  });
+
+  it("counts CR-only line breaks so references are not all on line 1", async () => {
+    const markdown = "# 标题\r正文 [a](./a.md)\r再一行 [b](./b.md)";
+    const harness = createHarness([
+      { path: "/ws/cr.md", markdown, mtimeMs: OLD, size: markdown.length, version: "v1" },
+    ]);
+    const scanner = createReferenceScanner({ ports: harness.ports, now: () => NOW });
+
+    await scanner.scan("/ws");
+
+    expect(scanner.peekCache().get("/ws/cr.md")?.lines).toEqual([2, 3]);
+  });
 });
