@@ -1,0 +1,122 @@
+/**
+ * @file reference-graph-layout.ts
+ * @description 视图模型 → 画布坐标（纯函数，无随机数，同样输入必得同样输出）。
+ *
+ * 布局是确定性的径向同心环：
+ * - depth 0 且只有一个节点时它独占画布中心（半径 0）；
+ * - 其余按 depth 分环，环半径 = `depth × RING_GAP`，同环节点按 path 升序从正上方开始均分；
+ * - 总览没有中心（多个 depth 0 节点），此时所有节点从第一环开始，避免叠在圆心。
+ *
+ * 画布尺寸取「宿主给的视口」与「装得下最外环 + 节点留白」的较大者，因此坐标永远落在
+ * `[0, width] × [0, height]` 内；容器变宽/变窄只需重新调用一次，无需保存任何状态。
+ */
+
+import type { ReferenceGraphView } from "./reference-graph-view";
+
+/** 相邻环之间的半径差（px）。 */
+const RING_GAP = 96;
+/** 最外环之外留给节点方框与标签的留白（px）。 */
+const RING_PADDING = 64;
+/** 唯一的中心节点：半径 0，坐标即画布中心。 */
+const CENTER_RING = 0;
+
+export interface ReferenceGraphLayoutOptions {
+  /** 宿主提供的视口宽度（侧栏容器实测宽度）。 */
+  readonly width: number;
+  readonly height: number;
+}
+
+export interface ReferenceGraphLayoutNode {
+  readonly path: string;
+  readonly x: number;
+  readonly y: number;
+}
+
+export interface ReferenceGraphLayout {
+  /** 按 path 升序，便于调用方直接建索引。 */
+  readonly nodes: readonly ReferenceGraphLayoutNode[];
+  /** 实际画布尺寸：不小于视口，且一定装得下所有坐标。 */
+  readonly width: number;
+  readonly height: number;
+}
+
+function sanitizeSize(value: number): number {
+  return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+/** 保留两位小数：避免浮点尾数让「同样输入、同样输出」的断言变脆。 */
+function roundCoordinate(value: number): number {
+  const rounded = Math.round(value * 100) / 100;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+function comparePaths(left: string, right: string): number {
+  if (left === right) return 0;
+  return left < right ? -1 : 1;
+}
+
+/** 按 depth 分组，组内按 path 排序（同环顺序的唯一决定因素）。 */
+function groupByDepth(view: ReferenceGraphView): Map<number, string[]> {
+  const rings = new Map<number, string[]>();
+  for (const node of view.nodes) {
+    const ring = rings.get(node.depth);
+    if (ring) ring.push(node.path);
+    else rings.set(node.depth, [node.path]);
+  }
+  for (const ring of rings.values()) ring.sort(comparePaths);
+  return rings;
+}
+
+/**
+ * 计算图谱坐标。
+ *
+ * `view.nodes` 为空时原样返回视口尺寸与空坐标表。
+ */
+export function layoutReferenceGraph(
+  view: ReferenceGraphView,
+  options: ReferenceGraphLayoutOptions,
+): ReferenceGraphLayout {
+  const viewportWidth = sanitizeSize(options.width);
+  const viewportHeight = sanitizeSize(options.height);
+  if (view.nodes.length === 0) {
+    return { nodes: [], width: viewportWidth, height: viewportHeight };
+  }
+
+  const rings = groupByDepth(view);
+  const shallowest = Math.min(...rings.keys());
+  // 只有一个 depth 0 节点时它才是「中心」；总览的多个 depth 0 节点整体外推一环。
+  const hasCenter = shallowest === 0 && (rings.get(0)?.length ?? 0) === 1;
+  const ringOffset = hasCenter ? 0 : 1;
+  const ringIndexOf = (depth: number): number => depth + ringOffset;
+
+  const outermostRing = Math.max(...[...rings.keys()].map(ringIndexOf));
+  const outermostRadius = outermostRing * RING_GAP;
+  const needed = Math.max(outermostRadius + RING_PADDING, 0) * 2;
+
+  const width = Math.max(viewportWidth, needed);
+  const height = Math.max(viewportHeight, needed);
+  const centerX = width / 2;
+  const centerY = height / 2;
+
+  const positions: ReferenceGraphLayoutNode[] = [];
+  for (const [depth, paths] of [...rings.entries()].toSorted(([left], [right]) => left - right)) {
+    const ring = ringIndexOf(depth);
+    const radius = ring === CENTER_RING ? 0 : ring * RING_GAP;
+    const step = (Math.PI * 2) / paths.length;
+    paths.forEach((path, index) => {
+      // 从正上方（-90°）顺时针均分，第一个节点永远落在同一位置。
+      const angle = -Math.PI / 2 + index * step;
+      positions.push({
+        path,
+        x: roundCoordinate(centerX + radius * Math.cos(angle)),
+        y: roundCoordinate(centerY + radius * Math.sin(angle)),
+      });
+    });
+  }
+
+  return {
+    nodes: positions.toSorted((left, right) => comparePaths(left.path, right.path)),
+    width,
+    height,
+  };
+}

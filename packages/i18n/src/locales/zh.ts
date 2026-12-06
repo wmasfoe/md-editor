@@ -142,6 +142,13 @@ export const zh = {
     openDocumentAria: "打开文档 {{name}}",
     expand: "展开",
     listAria: "文档关系列表",
+    viewModeAria: "切换关系视图",
+    referenceLocations: "引用位置",
+    closeLocationsAria: "关闭引用位置",
+    localGraphAnnounce: "已切换到 {{name}} 的局部图",
+    expandedAnnounce: "已展开 {{name}} 的引用关系",
+    nodeAria: "{{name}}，引用 {{outgoing}} 篇，被引用 {{incoming}} 篇",
+    edgeAria: "{{from}} 引用 {{to}}，共 {{places}} 处",
   },
   about: {
     windowTitle: "关于 {{app}}",

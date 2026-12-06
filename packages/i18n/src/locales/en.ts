@@ -144,6 +144,13 @@ export const en: TranslationSchema = {
     openDocumentAria: "Open document {{name}}",
     expand: "Expand",
     listAria: "Document relations",
+    viewModeAria: "Switch relation view",
+    referenceLocations: "Reference locations",
+    closeLocationsAria: "Close reference locations",
+    localGraphAnnounce: "Showing local relations for {{name}}",
+    expandedAnnounce: "Expanded relations for {{name}}",
+    nodeAria: "{{name}}, references {{outgoing}} documents, referenced by {{incoming}}",
+    edgeAria: "{{from}} references {{to}} in {{places}} places",
   },
   about: {
     windowTitle: "About {{app}}",

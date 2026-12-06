@@ -145,6 +145,13 @@ export const ja: TranslationSchema = {
     openDocumentAria: "{{name}} を開く",
     expand: "展開",
     listAria: "ドキュメントの関係一覧",
+    viewModeAria: "関係ビューを切り替え",
+    referenceLocations: "参照位置",
+    closeLocationsAria: "参照位置を閉じる",
+    localGraphAnnounce: "{{name}} のローカル関係を表示中",
+    expandedAnnounce: "{{name}} の関係を展開しました",
+    nodeAria: "{{name}}、{{outgoing}} 件を参照、{{incoming}} 件から参照",
+    edgeAria: "{{from}} が {{to}} を {{places}} か所で参照",
   },
   about: {
     windowTitle: "{{app}} について",
