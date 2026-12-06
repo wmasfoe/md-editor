@@ -144,6 +144,13 @@ export const zhHant: TranslationSchema = {
     openDocumentAria: "開啟文件 {{name}}",
     expand: "展開",
     listAria: "文件關係清單",
+    viewModeAria: "切換關係檢視",
+    referenceLocations: "引用位置",
+    closeLocationsAria: "關閉引用位置",
+    localGraphAnnounce: "已切換到 {{name}} 的局部圖",
+    expandedAnnounce: "已展開 {{name}} 的引用關係",
+    nodeAria: "{{name}}，引用 {{outgoing}} 篇，被引用 {{incoming}} 篇",
+    edgeAria: "{{from}} 引用 {{to}}，共 {{places}} 處",
   },
   about: {
     windowTitle: "關於 {{app}}",

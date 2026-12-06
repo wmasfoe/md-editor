@@ -1,23 +1,29 @@
-import { useMemo, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
 import {
   FolderIcon,
   MagnifyingGlassIcon,
   QueueListIcon,
   ShareIcon,
 } from "@heroicons/react/24/outline";
+import { basename, normalizePath } from "@md-editor/file-system";
 import type { RuntimeFileService } from "@md-editor/file-system";
 import { DocumentBar, OutlinePanel, useEditorUiActions, useEditorUiState } from "@md-editor/app-ui";
 import { useTranslation } from "@md-editor/i18n";
 import { FileTreePanel } from "../FileTreePanel";
+import { ReferenceGraphPanel } from "../ReferenceGraphPanel";
 import { AppTitleBar } from "../../app/AppWindowChrome";
 import { useDesktopEditorActions } from "../../app/context/DesktopEditorActionsContext";
 import { useDocumentSnapshot } from "../../app/document-store";
 import { useDocumentUiStore } from "../../app/stores/document-ui-store";
 import { useFileTreeStore } from "../../app/stores/file-tree-store";
+import { useReferenceGraphStore } from "../../app/stores/reference-graph-store";
+import { useReferenceIndexStore } from "../../app/stores/reference-index-store";
 import { useSidebarStore } from "../../app/stores/sidebar-store";
 import type { SidebarMode } from "../../types";
 import { cx } from "../../lib/cx";
+import { buildReferenceGraphView, type ReferenceGraphMode } from "../../lib/reference-graph-view";
 import { countMatchedFiles } from "./file-search";
+import { resolveReferenceGraphStatus } from "./graph-status";
 
 export interface AppSidebarProps {
   readonly fileService: RuntimeFileService;
@@ -84,15 +90,120 @@ export function AppSidebar({
   const { isSidebarVisible, sidebarMode, setIsSidebarVisible, setSidebarMode } = useSidebarStore();
   const { outline, activeOutlineId } = useEditorUiState();
   const { jumpToTocItem } = useEditorUiActions();
-  const { dispatchCommand } = useDesktopEditorActions();
+  const { dispatchCommand, openDocumentFromTree } = useDesktopEditorActions();
 
   const [isFileSearchOpen, setIsFileSearchOpen] = useState(false);
   const [fileSearchQuery, setFileSearchQuery] = useState("");
 
   const folderTree = useFileTreeStore((s) => s.folder?.tree ?? null);
+  const hasFolder = useFileTreeStore((s) => s.folder !== null);
   const fileSearchResultCount = useMemo(
     () => countMatchedFiles(folderTree, fileSearchQuery),
     [folderTree, fileSearchQuery],
+  );
+
+  const referenceIndexStatus = useReferenceIndexStore((s) => s.status);
+  const referenceDocuments = useReferenceIndexStore((s) => s.documents);
+  const referenceForward = useReferenceIndexStore((s) => s.forward);
+  const referenceReverse = useReferenceIndexStore((s) => s.reverse);
+  const referenceErrors = useReferenceIndexStore((s) => s.errors);
+  const startReferenceIndex = useReferenceIndexStore((s) => s.start);
+  const retryReferenceIndex = useReferenceIndexStore((s) => s.retry);
+
+  const graphMode = useReferenceGraphStore((s) => s.mode);
+  const graphCenterPath = useReferenceGraphStore((s) => s.centerPath);
+  const graphExpandedPaths = useReferenceGraphStore((s) => s.expandedPaths);
+  const selectGraphOverview = useReferenceGraphStore((s) => s.selectOverview);
+  const setGraphCenter = useReferenceGraphStore((s) => s.setCenter);
+  const expandGraphNode = useReferenceGraphStore((s) => s.expand);
+
+  // 惰性扫描：只有真的进入关系模式才启动一轮索引，在此之前不动磁盘。
+  useEffect(() => {
+    if (sidebarMode !== "graph") return;
+    void startReferenceIndex();
+  }, [sidebarMode, startReferenceIndex]);
+
+  const graphView = useMemo(
+    () =>
+      buildReferenceGraphView({
+        index: {
+          documents: referenceDocuments,
+          forward: referenceForward,
+          reverse: referenceReverse,
+        },
+        mode: graphMode,
+        centerPath: graphCenterPath,
+        expandedPaths: graphExpandedPaths,
+      }),
+    [
+      referenceDocuments,
+      referenceForward,
+      referenceReverse,
+      graphMode,
+      graphCenterPath,
+      graphExpandedPaths,
+    ],
+  );
+
+  const graphDocuments = useMemo(
+    () =>
+      referenceDocuments.map((document) => ({
+        path: document.path,
+        name: basename(document.path),
+      })),
+    [referenceDocuments],
+  );
+
+  /**
+   * 状态映射（无工作区 → 读取失败 → 扫描中 → 空 → 可绘制），判定规则见 `./graph-status`。
+   */
+  const graphStatus = resolveReferenceGraphStatus({
+    hasWorkspace: hasFolder,
+    indexStatus: referenceIndexStatus,
+    errorCount: referenceErrors.length,
+    documentCount: referenceDocuments.length,
+  });
+
+  /** 总览单击 = 以该文档为中心进入局部图；局部图单击 = 展开它的入链与出链。 */
+  const handleSelectGraphDocument = useCallback(
+    (path: string) => {
+      if (graphMode === "overview") setGraphCenter(path);
+      else expandGraphNode(path);
+    },
+    [expandGraphNode, graphMode, setGraphCenter],
+  );
+
+  /** 切回局部图时需要一个中心：优先当前中心，其次当前打开的文档，最后工作区第一篇。 */
+  const handleToggleGraphMode = useCallback(
+    (mode: ReferenceGraphMode) => {
+      // 点当前模式不清空已展开的关系：它只是「已经在这个视图里」。
+      if (mode === graphMode) return;
+      if (mode === "overview") {
+        selectGraphOverview();
+        return;
+      }
+      const activePath = snapshot.filePath ? normalizePath(snapshot.filePath) : null;
+      const target =
+        graphCenterPath ??
+        (activePath && referenceDocuments.some((document) => document.path === activePath)
+          ? activePath
+          : (referenceDocuments[0]?.path ?? null));
+      if (target) setGraphCenter(target);
+    },
+    [
+      graphCenterPath,
+      graphMode,
+      referenceDocuments,
+      selectGraphOverview,
+      setGraphCenter,
+      snapshot.filePath,
+    ],
+  );
+
+  // 打开正文复用已有的桌面动作（与文件树同一个入口），不复制打开语义。
+  const handleOpenGraphDocument = useCallback(
+    (path: string) => void openDocumentFromTree(path),
+    [openDocumentFromTree],
   );
 
   const sidebarTitle = t(SIDEBAR_MODES[sidebarMode].nameKey);
@@ -221,13 +332,16 @@ export function AppSidebar({
           ) : sidebarMode === "outline" ? (
             <OutlinePanel outline={outline} activeId={activeOutlineId} onJump={jumpToTocItem} />
           ) : (
-            // TODO(reference-graph): lane C 接入 reference-index-store 后替换为 <ReferenceGraphPanel status=... />
-            <div
-              role="status"
-              className="flex min-h-0 flex-1 items-center justify-center px-4 text-center text-[13px] leading-5 text-[var(--theme-control-subtle)]"
-            >
-              {t("graph.scanning")}
-            </div>
+            <ReferenceGraphPanel
+              status={graphStatus}
+              documents={graphDocuments}
+              errors={referenceErrors}
+              view={graphView}
+              onRetry={() => void retryReferenceIndex()}
+              onSelectDocument={handleSelectGraphDocument}
+              onOpenDocument={handleOpenGraphDocument}
+              onToggleMode={handleToggleGraphMode}
+            />
           )}
         </div>
 

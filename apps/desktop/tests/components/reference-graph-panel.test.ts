@@ -1,24 +1,68 @@
 // @vitest-environment jsdom
 /**
  * @file reference-graph-panel.test.ts
- * @description 关系面板骨架的状态与交互契约（纯 props，不依赖任何引用索引）。
+ * @description 关系面板的渲染与交互契约：五种状态、模式切换、节点/边交互、键盘流程与设计令牌。
  *
- * 面板只消费宿主算好的 `{ status, documents, errors }`：五种状态必须各自可辨，
- * 「重试」必须真的回调，单击展开与打开正文必须是两条可区分路径。
+ * 面板只消费宿主算好的 `{ status, documents, errors, view }`：状态必须靠文字区分，
+ * 「展开关系」与「打开正文」必须是两条可区分路径，节点走 roving tabindex，
+ * 边必须能列出每一处引用位置。夹具固定为 A→B、C→B、B→D、E 仅引用图片。
  */
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "@md-editor/i18n";
+import { extractMarkdownReferences } from "@md-editor/editor";
 import {
   ReferenceGraphPanel,
+  type ReferenceGraphDocument,
+  type ReferenceGraphError,
   type ReferenceGraphStatus,
 } from "../../src/components/ReferenceGraphPanel";
+import { buildReferenceIndex } from "../../src/app/references/reference-index";
+import {
+  buildReferenceGraphView,
+  type ReferenceGraphMode,
+  type ReferenceGraphView,
+} from "../../src/lib/reference-graph-view";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const DOC_A = { path: "/ws/a.md", name: "a.md" } as const;
-const DOC_B = { path: "/ws/b.md", name: "b.md" } as const;
+const WORKSPACE_ROOT = "/ws";
+const A = `${WORKSPACE_ROOT}/a.md`;
+const B = `${WORKSPACE_ROOT}/b.md`;
+const C = `${WORKSPACE_ROOT}/c.md`;
+const D = `${WORKSPACE_ROOT}/d.md`;
+const E = `${WORKSPACE_ROOT}/e.md`;
+
+const WORKSPACE_FILES: Readonly<Record<string, string>> = {
+  [A]: "[b](./b.md)",
+  [B]: "[d](./d.md)",
+  [C]: "[b](./b.md)",
+  [D]: "# d\n\n没有引用。",
+  [E]: "![pic](./pic.png)",
+};
+
+const index = buildReferenceIndex(
+  Object.entries(WORKSPACE_FILES).map(([path, markdown]) => ({
+    path,
+    markdown,
+    references: extractMarkdownReferences(markdown),
+    source: "disk" as const,
+  })),
+  { workspaceRoot: WORKSPACE_ROOT },
+);
+
+const DOCUMENTS: readonly ReferenceGraphDocument[] = index.documents.map((document) => ({
+  path: document.path,
+  name: document.path.split("/").pop() ?? document.path,
+}));
+
+function createView(mode: ReferenceGraphMode, centerPath: string | null = A): ReferenceGraphView {
+  return buildReferenceGraphView({ index, mode, centerPath, expandedPaths: [] });
+}
+
+const OVERVIEW_VIEW = createView("overview", null);
+const LOCAL_VIEW = createView("local", A);
 
 let container: HTMLDivElement;
 let root: Root;
@@ -35,34 +79,56 @@ afterEach(async () => {
   document.body.innerHTML = "";
 });
 
-async function renderPanel(
-  status: ReferenceGraphStatus,
-  options: {
-    readonly documents?: readonly { readonly path: string; readonly name: string }[];
-    readonly errors?: readonly { readonly path: string }[];
-    readonly onRetry?: () => void;
-    readonly onSelectDocument?: (path: string) => void;
-    readonly onOpenDocument?: (path: string) => void;
-  } = {},
-) {
+interface RenderOptions {
+  readonly status?: ReferenceGraphStatus;
+  readonly view?: ReferenceGraphView;
+  readonly documents?: readonly ReferenceGraphDocument[];
+  readonly errors?: readonly ReferenceGraphError[];
+  readonly onRetry?: () => void;
+  readonly onSelectDocument?: (path: string) => void;
+  readonly onOpenDocument?: (path: string) => void;
+  readonly onToggleMode?: (mode: ReferenceGraphMode) => void;
+  readonly onSelectEdge?: (edge: ReferenceGraphView["edges"][number]) => void;
+}
+
+async function renderPanel(options: RenderOptions = {}): Promise<HTMLDivElement> {
   await act(async () =>
     root.render(
       createElement(ReferenceGraphPanel, {
-        status,
-        documents: options.documents ?? [],
+        status: options.status ?? "ready",
+        view: options.view ?? LOCAL_VIEW,
+        documents: options.documents ?? DOCUMENTS,
         errors: options.errors ?? [],
         onRetry: options.onRetry ?? vi.fn(),
         onSelectDocument: options.onSelectDocument ?? vi.fn(),
         onOpenDocument: options.onOpenDocument ?? vi.fn(),
+        onToggleMode: options.onToggleMode ?? vi.fn(),
+        onSelectEdge: options.onSelectEdge,
       }),
     ),
   );
   return container;
 }
 
+function nodeElement(path: string): SVGGElement {
+  const element = container.querySelector<SVGGElement>(`[data-graph-node="${path}"]`);
+  if (!element) throw new Error(`missing graph node: ${path}`);
+  return element;
+}
+
+function edgeButtons(): SVGPathElement[] {
+  return [...container.querySelectorAll<SVGPathElement>("svg [role='button']")];
+}
+
+async function pressKey(target: Element, key: string, init: KeyboardEventInit = {}): Promise<void> {
+  await act(async () => {
+    target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, ...init }));
+  });
+}
+
 describe("ReferenceGraphPanel 状态渲染", () => {
   it("无工作区：说明先打开文件夹，且不出现重试按钮", async () => {
-    const dom = await renderPanel("no-workspace");
+    const dom = await renderPanel({ status: "no-workspace", documents: [], view: LOCAL_VIEW });
 
     expect(dom.textContent).toContain(t("graph.noWorkspace"));
     expect(dom.textContent).toContain(t("graph.noWorkspaceHint"));
@@ -70,19 +136,20 @@ describe("ReferenceGraphPanel 状态渲染", () => {
   });
 
   it("暂无引用与仍在扫描是两种可区分的状态", async () => {
-    const empty = await renderPanel("empty");
+    const empty = await renderPanel({ status: "empty", documents: [] });
     expect(empty.textContent).toContain(t("graph.empty"));
     expect(empty.textContent).toContain(t("graph.emptyHint"));
     expect(empty.textContent).not.toContain(t("graph.scanning"));
 
-    const scanning = await renderPanel("scanning");
+    const scanning = await renderPanel({ status: "scanning" });
     expect(scanning.querySelector('[role="status"]')?.textContent).toContain(t("graph.scanning"));
     expect(scanning.textContent).not.toContain(t("graph.empty"));
   });
 
   it("读取失败：列出失败文件并可重试", async () => {
     const onRetry = vi.fn();
-    const dom = await renderPanel("error", {
+    const dom = await renderPanel({
+      status: "error",
       errors: [{ path: "/ws/broken.md" }, { path: "/ws/notes/also-broken.md" }],
       onRetry,
     });
@@ -98,43 +165,246 @@ describe("ReferenceGraphPanel 状态渲染", () => {
     expect(onRetry).toHaveBeenCalledTimes(1);
   });
 
-  it("ready 但没有文档时降级为暂无引用，而不是空白面板", async () => {
-    const dom = await renderPanel("ready", { documents: [] });
+  it("ready 但没有文档或视图为空时降级为暂无引用，而不是空白面板", async () => {
+    const noDocuments = await renderPanel({ documents: [], view: LOCAL_VIEW });
+    expect(noDocuments.textContent).toContain(t("graph.empty"));
 
-    expect(dom.textContent).toContain(t("graph.empty"));
+    const emptyView = await renderPanel({
+      documents: DOCUMENTS,
+      view: { mode: "local", centerPath: null, nodes: [], edges: [] },
+    });
+    expect(emptyView.textContent).toContain(t("graph.empty"));
+  });
+
+  it("ready：渲染关系列表画布，节点数与视图模型一致", async () => {
+    const dom = await renderPanel({ view: OVERVIEW_VIEW });
+
+    expect(dom.querySelector('[role="list"]')?.getAttribute("aria-label")).toBe(
+      t("graph.listAria"),
+    );
+    expect(dom.querySelectorAll("[data-graph-node]")).toHaveLength(5);
+    expect(edgeButtons()).toHaveLength(3);
   });
 });
 
-describe("ReferenceGraphPanel 交互", () => {
-  it("单击展开关系、双击与打开按钮走打开正文，两条路径可区分", async () => {
+describe("ReferenceGraphPanel 视图模式", () => {
+  it("两个模式按钮用 aria-pressed 表示当前视图，点击另一个回调 onToggleMode", async () => {
+    const onToggleMode = vi.fn();
+    const dom = await renderPanel({ view: LOCAL_VIEW, onToggleMode });
+
+    const buttons = [...dom.querySelectorAll<HTMLButtonElement>("[role='group'] > button")];
+    expect(buttons.map((button) => button.textContent)).toEqual([
+      t("graph.overview"),
+      t("graph.localGraph"),
+    ]);
+    expect(buttons[0]?.getAttribute("aria-pressed")).toBe("false");
+    expect(buttons[1]?.getAttribute("aria-pressed")).toBe("true");
+
+    await act(async () => buttons[0]?.click());
+    expect(onToggleMode).toHaveBeenCalledWith("overview");
+  });
+});
+
+describe("ReferenceGraphPanel 节点交互", () => {
+  it("单击展开关系、双击与「打开文档」按钮走打开正文", async () => {
     const onSelectDocument = vi.fn();
     const onOpenDocument = vi.fn();
-    const dom = await renderPanel("ready", {
-      documents: [DOC_A, DOC_B],
-      onSelectDocument,
-      onOpenDocument,
+    await renderPanel({ view: LOCAL_VIEW, onSelectDocument, onOpenDocument });
+
+    await act(async () => {
+      nodeElement(B).dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
-
-    expect(dom.querySelector("ul")?.getAttribute("aria-label")).toBe(t("graph.listAria"));
-
-    const rows = dom.querySelectorAll<HTMLButtonElement>("li > button:first-child");
-    expect(rows).toHaveLength(2);
-
-    await act(async () => rows[0]!.click());
-    expect(onSelectDocument).toHaveBeenCalledWith(DOC_A.path);
+    expect(onSelectDocument).toHaveBeenCalledWith(B);
     expect(onOpenDocument).not.toHaveBeenCalled();
 
     await act(async () => {
-      rows[1]!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+      nodeElement(B).dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
     });
-    expect(onOpenDocument).toHaveBeenCalledWith(DOC_B.path);
+    expect(onOpenDocument).toHaveBeenCalledWith(B);
+  });
 
-    const openA = dom.querySelector<HTMLButtonElement>(
-      `button[aria-label="${t("graph.openDocumentAria", { name: DOC_A.name })}"]`,
+  it("悬停或右键都唤出独立的「打开文档」按钮", async () => {
+    const onOpenDocument = vi.fn();
+    const dom = await renderPanel({ view: LOCAL_VIEW, onOpenDocument });
+
+    expect(dom.querySelector(`button[title="${t("graph.openDocument")}"]`)).toBeNull();
+
+    await act(async () => {
+      nodeElement(B).dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    });
+    const hoverButton = dom.querySelector<HTMLButtonElement>(
+      `button[aria-label="${t("graph.openDocumentAria", { name: "b.md" })}"]`,
     );
-    expect(openA?.title).toBe(t("graph.openDocument"));
-    await act(async () => openA?.click());
-    expect(onOpenDocument).toHaveBeenCalledWith(DOC_A.path);
-    expect(onSelectDocument).toHaveBeenCalledTimes(1);
+    expect(hoverButton).not.toBeNull();
+
+    await act(async () => hoverButton?.click());
+    expect(onOpenDocument).toHaveBeenCalledWith(B);
+
+    // 光标从节点移到按钮上时按钮不能消失（relatedTarget 仍在画布内）：离开整张画布才收起。
+    await act(async () => {
+      nodeElement(B).dispatchEvent(
+        new MouseEvent("mouseout", { bubbles: true, relatedTarget: hoverButton }),
+      );
+    });
+    expect(
+      dom.querySelector(`button[aria-label="${t("graph.openDocumentAria", { name: "b.md" })}"]`),
+    ).not.toBeNull();
+
+    await act(async () => {
+      dom
+        .querySelector('[role="list"]')!
+        .dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: document.body }));
+    });
+    expect(dom.querySelector(`button[title="${t("graph.openDocument")}"]`)).toBeNull();
+
+    onOpenDocument.mockClear();
+    await act(async () => {
+      nodeElement(A).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+    });
+    const contextButton = dom.querySelector<HTMLButtonElement>(
+      `button[aria-label="${t("graph.openDocumentAria", { name: "a.md" })}"]`,
+    );
+    expect(contextButton).not.toBeNull();
+    await act(async () => contextButton?.click());
+    expect(onOpenDocument).toHaveBeenCalledWith(A);
+  });
+
+  it("roving tabindex：同一时刻只有一个节点在 Tab 序列里，方向键在相邻节点间移动", async () => {
+    await renderPanel({ view: LOCAL_VIEW });
+
+    expect(container.querySelectorAll('[data-graph-node][tabindex="0"]')).toHaveLength(1);
+    expect(nodeElement(A).getAttribute("tabindex")).toBe("0");
+
+    // A 是中心，B 在它的正上方：ArrowUp 应当移到 B。
+    await pressKey(nodeElement(A), "ArrowUp");
+
+    expect(nodeElement(B).getAttribute("tabindex")).toBe("0");
+    expect(nodeElement(A).getAttribute("tabindex")).toBe("-1");
+    expect(document.activeElement).toBe(nodeElement(B));
+  });
+
+  it("Enter 展开、Mod+Enter 打开正文、Escape 回到中心，并播报展开结果", async () => {
+    const onSelectDocument = vi.fn();
+    const onOpenDocument = vi.fn();
+    await renderPanel({ view: LOCAL_VIEW, onSelectDocument, onOpenDocument });
+
+    await pressKey(nodeElement(B), "Enter");
+    expect(onSelectDocument).toHaveBeenCalledWith(B);
+    expect(onOpenDocument).not.toHaveBeenCalled();
+
+    const live = container.querySelector('[role="status"][aria-live="polite"]');
+    expect(live?.textContent).toBe(t("graph.expandedAnnounce", { name: "b.md" }));
+
+    await pressKey(nodeElement(B), "Enter", { metaKey: true });
+    expect(onOpenDocument).toHaveBeenCalledWith(B);
+
+    await pressKey(nodeElement(B), "Escape");
+    expect(document.activeElement).toBe(nodeElement(A));
+  });
+
+  it("总览里 Enter 播报切换到局部图，而不是「已展开」", async () => {
+    await renderPanel({ view: OVERVIEW_VIEW });
+
+    await pressKey(nodeElement(C), "Enter");
+
+    const live = container.querySelector('[role="status"][aria-live="polite"]');
+    expect(live?.textContent).toBe(t("graph.localGraphAnnounce", { name: "c.md" }));
+  });
+});
+
+describe("ReferenceGraphPanel 边交互", () => {
+  it("点击边弹出引用位置列表，可跳到源文档并关闭", async () => {
+    const onSelectEdge = vi.fn();
+    const onOpenDocument = vi.fn();
+    const dom = await renderPanel({ view: LOCAL_VIEW, onSelectEdge, onOpenDocument });
+
+    const [edgeButton] = edgeButtons();
+    expect(edgeButton).toBeDefined();
+    await act(async () => edgeButton?.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    expect(onSelectEdge).toHaveBeenCalledTimes(1);
+
+    const dialog = dom.querySelector('[role="dialog"]');
+    expect(dialog?.getAttribute("aria-label")).toBe(t("graph.referenceLocations"));
+    expect(dialog?.textContent).toContain("a.md");
+    expect(dialog?.textContent).toContain("./b.md");
+
+    const row = dialog?.querySelector<HTMLButtonElement>("ul button");
+    await act(async () => row?.click());
+    expect(onOpenDocument).toHaveBeenCalledWith(A);
+
+    const close = dialog?.querySelector<HTMLButtonElement>(
+      `button[aria-label="${t("graph.closeLocationsAria")}"]`,
+    );
+    await act(async () => close?.click());
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it("位置列表按 locations 逐条渲染，Esc 可关闭", async () => {
+    const duplicateIndex = buildReferenceIndex(
+      [
+        {
+          path: A,
+          markdown: "[b](./b.md) 与 [b 再来](./b.md)",
+          references: extractMarkdownReferences("[b](./b.md) 与 [b 再来](./b.md)"),
+          source: "disk" as const,
+        },
+        { path: B, markdown: "# b", references: [], source: "disk" as const },
+      ],
+      { workspaceRoot: WORKSPACE_ROOT },
+    );
+    const view = buildReferenceGraphView({ index: duplicateIndex, mode: "overview" });
+    const dom = await renderPanel({ view });
+
+    const edgeButton = edgeButtons()[0];
+    await act(async () => edgeButton?.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+
+    const rows = dom.querySelectorAll('[role="dialog"] ul li');
+    expect(rows).toHaveLength(2);
+
+    await pressKey(dom.querySelector('[role="dialog"]')!, "Escape");
+    expect(dom.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it("键盘可以打开边的引用位置列表", async () => {
+    const dom = await renderPanel({ view: LOCAL_VIEW });
+
+    await pressKey(edgeButtons()[0]!, "Enter");
+
+    expect(dom.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(dom.querySelector('[role="dialog"]')?.textContent).toContain(
+      t("graph.referenceLocations"),
+    );
+  });
+});
+
+describe("ReferenceGraphPanel 设计令牌", () => {
+  const ALLOWED_PAINT = /^(none|transparent|currentColor|var\(--theme-[a-z-]+\))$/;
+
+  it("只用 --theme-* 令牌：没有模糊、渐变与硬编码颜色", async () => {
+    const dom = await renderPanel({ view: OVERVIEW_VIEW });
+    await act(async () => {
+      nodeElement(A).dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    });
+    await act(async () =>
+      edgeButtons()[0]?.dispatchEvent(new MouseEvent("click", { bubbles: true })),
+    );
+
+    for (const element of dom.querySelectorAll("*")) {
+      const className = element.getAttribute("class") ?? "";
+      expect(className).not.toContain("backdrop-blur");
+      expect(className).not.toContain("gradient");
+      expect(className).not.toMatch(/#[0-9a-f]{3,8}\b/i);
+      expect(className).not.toMatch(/\b(rgb|rgba|hsl|hsla)\(/);
+
+      for (const attribute of ["fill", "stroke"]) {
+        const value = element.getAttribute(attribute);
+        if (value === null) continue;
+        expect(value).toMatch(ALLOWED_PAINT);
+      }
+
+      const style = element.getAttribute("style") ?? "";
+      expect(style).not.toMatch(/#[0-9a-f]{3,8}\b/i);
+      expect(style).not.toMatch(/\b(rgb|rgba|hsl|hsla)\(/);
+    }
   });
 });
