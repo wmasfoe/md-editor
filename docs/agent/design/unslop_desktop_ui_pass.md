@@ -13,7 +13,7 @@
 | 图标 | 界面中不使用 emoji 或 `✓ ✗ ✕` 字符，统一用 `@heroicons/react/24/outline` 线性图标，16px |
 | 快捷键 | 用 keycap 展示，通过 `app-ui` 的 `formatKeymapParts` 渲染；不得在界面显示内部命令 id，也不得硬编码快捷键文本 |
 | 文案 | 分组标题、区块标题使用句首大写，不用 `uppercase` 加字距；命令分组必须在 i18n `commands.groups` 中有对应 key |
-| 字重 | 只用 400 和 500；选中态只用底色加指示条，不再叠加字重和阴影 |
+| 字重 | 只用 400 和 500；选中态只用底色加指示条，不再叠加字重和阴影。唯一例外：设置页一级分组标题 600（见 `settings_section_hierarchy.md`） |
 | 动效 | 不用 `transition-all`，写明具体属性；按下反馈保留 `active:scale-*` |
 | 遮罩与浮层 | 不使用 `backdrop-blur`；阴影统一走 `--theme-shadow`，开关滑块等功能性小阴影除外 |
 | 间距 | 高度、间距落在 4px 阶梯；文件树行高 32px，行间距 2px |

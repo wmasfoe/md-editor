@@ -12,6 +12,7 @@ import {
   settingsDescriptionClassName,
   settingsFieldLabelClassName,
   settingsInputClassName,
+  settingsGroupStackClassName,
   settingsModuleClassName,
   settingsSectionTitleClassName,
   settingsSmallButtonClassName,
@@ -51,7 +52,7 @@ export function AppearanceSettingsPanel({
   const { t } = useTranslation();
 
   return (
-    <div className="grid gap-5">
+    <div className={settingsGroupStackClassName}>
       {/* 模块 1：主题模式 */}
       <section className={settingsModuleClassName} aria-labelledby="appearance-theme-title">
         <div className="mb-3">

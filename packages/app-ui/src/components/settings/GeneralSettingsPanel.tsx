@@ -4,6 +4,7 @@ import {
   settingsDescriptionClassName,
   settingsFieldLabelClassName,
   settingsInputClassName,
+  settingsGroupStackClassName,
   settingsModuleClassName,
   settingsSectionTitleClassName,
   settingsSmallButtonClassName,
@@ -41,7 +42,7 @@ export function GeneralSettingsPanel({
   const { t } = useTranslation();
 
   return (
-    <div className="grid gap-5">
+    <div className={settingsGroupStackClassName}>
       {language && (
         <section className={settingsModuleClassName} aria-labelledby="language-settings-title">
           <div className="mb-3">

@@ -6,7 +6,9 @@
  * - 标题只出现一次：宿主标题栏（AppTitleBar）保留可见「设置」，骨架不再自绘第二条标题，
  *   内层标题只作为 1×1 的屏幕阅读器标题存在，不再占用 54px 标题带；
  * - 导航与分组：7 个分区单行可达（常规与窄窗口），低频的规范/资源收进具名小组；
- * - 字号控件：可直接输入 + 减/加步进、键盘操作、空值/非法/边界处理，保存后重开仍生效。
+ * - 字号控件：可直接输入 + 减/加步进、键盘操作、空值/非法/边界处理，保存后重开仍生效；
+ * - 分组层级：一级分组标题（16px / 600）明显重于字段标签，组间间距大于组内行距，
+ *   让用户先扫出分组、再在组内找字段（此前标题 14px / 400 比 600 的字段标签还轻）。
  *
  * 限制：浏览器模式没有 Tauri 传输层，`?window=settings` 与真实原生窗口的差异只在窗口外壳
  * （原生标题栏 / traffic lights）。布局、主题与设置持久化走的是同一份 React + localStorage 链路。
@@ -151,6 +153,106 @@ test.describe("settings window: single title and compact navigation", () => {
     // 正文色始终与表面色不同（两个主题下都要可读）。
     expect(dark.text).not.toBe(dark.surface);
     expect(light.text).not.toBe(light.surface);
+  });
+});
+
+test.describe("settings window: group hierarchy", () => {
+  test("S-LAYOUT-5: 分组标题重于字段标签，组间间距大于组内行距", async ({ page }) => {
+    await page.goto(SETTINGS_URL);
+    await expect(page.getByRole("heading", { name: "排版", exact: true })).toBeVisible();
+
+    const read = async (heading: string) =>
+      page.evaluate((target) => {
+        const panel = document.querySelector(
+          "[role='tabpanel'][data-headlessui-state~='selected']",
+        );
+        // 穿透只包一个子节点的挂载层，找到真正的分组堆叠层
+        let stack = panel?.querySelector(":scope > div") ?? null;
+        while (stack && stack.children.length === 1 && stack.children[0].tagName === "DIV") {
+          stack = stack.children[0];
+        }
+        if (!stack) throw new Error("settings panel stack is missing");
+        const groups = [...stack.children];
+        const titles = [...stack.querySelectorAll("h2")];
+        const title = titles.find((el) => el.textContent?.trim() === target);
+        if (!title) throw new Error(`missing group title: ${target}`);
+        const fieldLabel = [...stack.querySelectorAll("span")].find(
+          (el) =>
+            el.children.length === 0 &&
+            (el.textContent ?? "").trim().length > 0 &&
+            Number.parseFloat(getComputedStyle(el).fontSize) === 13 &&
+            Number(getComputedStyle(el).fontWeight) >= 500,
+        );
+        if (!fieldLabel) throw new Error("missing field label");
+
+        // 分组 = 标题 + 标题块之外的同级内容；组间间距从内容底部量到下一个标题顶部。
+        const groupOf = (titleEl) =>
+          groups.find((g) => g === titleEl || g.contains(titleEl)) ?? titleEl;
+        const boxes = groups.map((group) => {
+          const ownTitle = group.querySelector("h2");
+          const content = [...group.children].find(
+            (child) => child !== ownTitle && !(ownTitle && child.contains(ownTitle)),
+          );
+          return {
+            titleTop: ownTitle ? ownTitle.getBoundingClientRect().top : null,
+            contentBottom: content ? content.getBoundingClientRect().bottom : null,
+          };
+        });
+        const index = groups.indexOf(groupOf(title));
+        const current = boxes[index];
+        const next = boxes[index + 1];
+        const groupGap =
+          next !== undefined && next.titleTop !== null && current.contentBottom !== null
+            ? next.titleTop - current.contentBottom
+            : null;
+        const innerGap =
+          [...(groupOf(title).children[1]?.children ?? [])]
+            .map((el) => el.getBoundingClientRect())
+            .map((rect, i, all) => (i === 0 ? null : rect.top - all[i - 1].bottom))
+            .filter((gap): gap is number => gap !== null && gap > 0)
+            .at(0) ?? null;
+
+        const titleStyle = getComputedStyle(title);
+        const labelStyle = getComputedStyle(fieldLabel);
+        return {
+          title: {
+            fontSize: Number.parseFloat(titleStyle.fontSize),
+            fontWeight: Number(titleStyle.fontWeight),
+            color: titleStyle.color,
+            left: Math.round(title.getBoundingClientRect().left),
+          },
+          label: {
+            fontSize: Number.parseFloat(labelStyle.fontSize),
+            fontWeight: Number(labelStyle.fontWeight),
+          },
+          groupGap: groupGap === null ? null : Math.round(groupGap),
+          innerGap: innerGap === null ? null : Math.round(innerGap),
+          contentLeft: Math.round(
+            (groupOf(title).children[1] ?? groupOf(title)).getBoundingClientRect().left,
+          ),
+        };
+      }, heading);
+
+    const editor = await read("排版");
+    // 分组标题：16 CSS px、600 字重，并与内容左边缘对齐。
+    expect(editor.title.fontSize).toBe(16);
+    expect(editor.title.fontWeight).toBe(600);
+    expect(editor.title.left).toBe(editor.contentLeft);
+    // 字段标签保持可读但更轻：13px，且权重低于分组标题。
+    expect(editor.label.fontSize).toBe(13);
+    expect(editor.label.fontWeight).toBeLessThan(editor.title.fontWeight);
+    // 组间 24px，大于组内行距，分组才不会被读成一片平铺字段。
+    expect(editor.groupGap).toBe(24);
+    expect(editor.innerGap).not.toBeNull();
+    expect(editor.groupGap!).toBeGreaterThan(editor.innerGap!);
+
+    // 内容更密的 AI 页遵循同一条规则：主要分组同样可扫，组间距离一致。
+    await page.getByRole("tab", { name: "AI", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "本地 MCP 连接", exact: true })).toBeVisible();
+    const ai = await read("AI 设置");
+    expect(ai.title.fontSize).toBe(16);
+    expect(ai.title.fontWeight).toBe(600);
+    expect(ai.groupGap).toBe(24);
   });
 });
 
