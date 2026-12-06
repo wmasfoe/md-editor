@@ -3,13 +3,13 @@
 ## 事实来源
 
 - 状态：持续维护
-- 最后更新：2026-11-16
+- 最后更新：2026-12-06
 - 产品名：Inkpoint（仓库、bundle id 与 Homebrew cask token 仍为 md-editor）
 - 中文意象：墨点。官网可用作副标或释义；不要写成「Inkpoint / 墨点」双商标，界面词标只保留 Inkpoint。
 - 官网词标：Fraunces；`Ink` 斜体、`Point` 正体；`o` 是固定墨点（`--color-blot`，外形与暹罗猫棕呼应，不要改）。水墨洇开、淡墨和朱文印只加在字母与落款上，不要套到这滴 o 上。
 - 官网中文：霞鹜文楷（`LXGW WenKai`）。拉丁正文仍走 Inter，词标拉丁仍走 Fraunces。
-- 主要产品界面：macOS 桌面外壳、uTools 轻量插件外壳、可收起文件/大纲侧栏、文档栏、单一 CodeMirror 6 编辑器、资源预览、欢迎状态和原生菜单。
-- 已审阅证据：`README.md`、产品与迁移状态文档、`apps/desktop/src/app/App.tsx`、桌面组件与样式、`apps/utools/src/components/UtoolsApp.tsx`、`apps/utools/src/components/SettingsModal.tsx`、`apps/utools/src/styles.css`、`packages/editor/src/react/`、`packages/editor/src/wysiwyg/` 以及桌面自动化用例。
+- 主要产品界面：macOS 桌面外壳、uTools 轻量插件外壳、可收起文件/大纲/引用关系侧栏、文档栏、单一 CodeMirror 6 编辑器、资源预览、欢迎状态和原生菜单。
+- 已审阅证据：`README.md`、产品与迁移状态文档、`docs/agent/design/DESIGN.md`、`docs/agent/design/unslop_desktop_ui_pass.md`、`docs/agent/specs/editor_interaction_tab_and_links_spec.md`、`.omx/specs/deep-interview-doc-reference-graph.md`、`apps/desktop/src/app/App.tsx`、`apps/desktop/src/components/AppSidebar/AppSidebar.tsx`、`apps/desktop/src/components/FileTreePanel/`、`apps/desktop/src/app/stores/sidebar-store.ts`、`packages/app-ui/src/components/OutlinePanel.tsx`、`packages/app-ui/src/themes/built-in-themes.ts`、桌面组件与样式、`apps/utools/src/components/UtoolsApp.tsx`、`apps/utools/src/components/SettingsModal.tsx`、`apps/utools/src/styles.css`、`packages/editor/src/react/`、`packages/editor/src/wysiwyg/` 以及桌面自动化用例。
 - 证据边界：当前事实来自仓库实现、自动化用例和 1280 x 720 / 760 x 520 产品截图；仓库内仍没有用户研究或产品分析数据。
 
 ## 品牌
@@ -21,7 +21,7 @@
 ## 产品目标
 
 - 目标：让打开、理解、编辑、导航和保存 Markdown/MDX 文档成为连续体验；不让语法干扰写作，也不隐藏文档真实内容；让新用户能够发现熟练用户使用的快捷能力。
-- 非目标：首个设计周期内不做知识图谱、默认双栏预览、项目管理或完整代码 IDE。
+- 非目标：不做知识图谱式的自由关联网络，不做默认双栏预览、项目管理或完整代码 IDE。**文档引用关系**（当前 Markdown 的局部图、工作区总览和附件引用记录）是范围内的导航能力，边界见「文档引用关系」一节。
 - 成功信号：首次使用者不依赖系统菜单即可打开文件夹并开始写作；用户始终知道当前文件、编辑模式和保存状态；常用格式不要求背诵 Markdown；切换视图时不会感到上下文丢失。
 
 ## 用户与任务
@@ -32,7 +32,7 @@
 
 ## 信息架构
 
-- 主导航：可收起的工作区侧栏包含“文件”和“大纲”两个明确入口，文档画布始终是稳定的主界面。
+- 主导航：可收起的工作区侧栏包含“文件”“大纲”和“关系”三个明确入口，文档画布始终是稳定的主界面。
 - 核心界面：欢迎/空状态、文档编辑器、源码编辑器、资源预览和可恢复的错误状态。
 - 内容层级：窗口/标题信息 → 紧凑文档栏 → 写作画布 → 上下文格式与块操作 → 可选侧栏 → 低强调度状态信息。
 - 文档栏应包含侧栏开关、文件名、未保存标记、模式切换和更多操作，但不应演变成大型功能区。
@@ -87,9 +87,9 @@
 
 ## 组件
 
-- 复用现有组件：`CodeMirrorEditor`、`FileTreePanel`、`OutlinePanel`、`DocumentBar`、`WelcomeState`、`AssetPreview`、现有侧栏标签和主题变量。
-- 后续新增或调整组件：`SelectionToolbar`、`BlockInsertMenu`、主题化的 `SourceSearchPanel`、`CommandPalette`、`ToastRegion` 和剩余格式化入口。
-- 变体与状态：文档栏包含已保存/未保存/保存中/错误；侧栏包含展开/收起/窄屏；编辑器包含所见即所得/源码/只读；工具栏包含隐藏/选区/链接；对话框包含保存/放弃/删除；欢迎页包含有/无最近文件。
+- 复用现有组件：`CodeMirrorEditor`、`FileTreePanel`、`OutlinePanel`、`DocumentBar`、`WelcomeState`、`AssetPreview`、`ConfirmActionDialog`、现有侧栏标签和主题变量。
+- 后续新增或调整组件：`SelectionToolbar`、`BlockInsertMenu`、主题化的 `SourceSearchPanel`、`CommandPalette`、`ToastRegion`、`ReferenceGraphPanel`（见「文档引用关系」）和剩余格式化入口。
+- 变体与状态：文档栏包含已保存/未保存/保存中/错误；侧栏包含展开/收起/窄屏，`SidebarMode` 从 `files | outline` 扩展为 `files | outline | graph`；编辑器包含所见即所得/源码/只读；工具栏包含隐藏/选区/链接；对话框包含保存/放弃/删除；欢迎页包含有/无最近文件。
 - 所有权：语义设计变量归桌面主题 CSS 管理；编辑内容变量保留在可复用的 `app-ui`；命令 ID 和快捷键继续由 `core` 管理；可见控件与原生菜单必须分发同一组命令 ID。
 
 ### 提示卡片（Container Directive）
@@ -141,6 +141,28 @@
 - 连接和消息使用单个多字段表单；一次确认，Escape 先取消表单并返回触发按钮，再关闭整个草稿。输入法组词中的 Enter 不提交。
 - 沿用主题与字体，以 32px 工具按钮、36px 输入和底部操作保持密度；取消、应用靠右，图本身承担主要视觉。仅使用默认自动布局。
 
+## 文档引用关系
+
+- 用途：让读者从正在读的文档追到它引用的文档和引用它的文档。**范围边界**：只读已有 Markdown 链接、引用式链接和图片写法，不做自由知识库、不做双链语法、不在图上画附件。
+- 位置：侧栏第三种模式（`SidebarMode = "files" | "outline" | "graph"`）。复用侧栏宽度 220–420 px、`--theme-chrome` 背景、顶部 40 px 工具行和底部文档栏；图谱不占用正文画布，阅读正文时仍能看到关系。
+- 两种视图：
+  - **局部图**：以当前文档为中心，显示它的出链和入链。默认展开一跳。
+  - **工作区总览**：进入关系模式时默认呈现，显示已打开工作区全部 Markdown 的关系，包括只引用图片、没有文档连线的独立节点。
+- 交互契约：
+  - **总览单击**进入该文档的局部图。**总览双击**打开该文档正文。局部图单击某节点展开它的入链和出链，保留当前起点与已显示关系，不切换中心。
+  - 打开正文与展开关系必须是两条可区分路径：图谱内提供独立「打开文档」操作（节点悬停或右键出现），避免只依赖双击这一处隐式手势。
+  - 方向：箭头由引用来源指向目标文档。同一对文档多处引用合并为一条边，边上标引用处数；点边可列出每一处并跳到源文档对应位置。
+  - 环与重复：同一文档在图中复用同一个节点，反复展开不产生副本，不自动递归。
+  - 键盘：侧栏图谱可 Tab 进入，节点支持方向键移动与 Enter 展开，Enter 打开正文用独立按钮或 `Mod+Enter` 区分；Escape 回到本视图中心（总览或局部图中心，无中心历史栈）。
+- 视觉：节点用 13 px 文本 + 16 px 线性文件图标，圆形或 4 px 圆角胶囊，选中用 `--theme-primary-selected`，连线用 `--theme-border-strong`，入链与出链用同一线型靠箭头区分，不给节点加卡片阴影或渐变。当前中心节点只用边框和底色强调，不放大字重。
+- 动效：布局重排与展开使用 120–180 ms 缓出，`prefers-reduced-motion` 下取消位移，只保留状态切换。
+- 状态：
+  - 空：无工作区时说明先打开文件夹；当前文档没有任何引用时区分「暂无引用」与「仍在扫描」。
+  - 加载：首次扫描期间显示进度，不阻塞正文；已解析部分可先呈现。
+  - 错误：读取失败的文件单独列出，可从图谱重试。
+- 文案：统一用「关系」「引用」「被引用」「局部图」「工作区总览」「打开文档」。不在界面出现 index、backlink、graph 等实现词。
+- 非目标：图上的附件节点、双链语法、跨工作区、手动拖拽布局、节点坐标持久化。
+
 ## 实现约束
 
 - 框架与样式：React 19、Tauri 2、CodeMirror 6、Tailwind 工具类、`apps/desktop/src/styles.css` 和 `packages/app-ui` 内容样式；生产路径不再包含 Milkdown/ProseMirror。
@@ -162,5 +184,6 @@
 - [ ] 产品负责人：v0.3 应优先服务单文件作者还是文件夹型文档项目？这会改变欢迎页和侧栏默认行为。
 - [ ] 产品负责人：主界面语言跟随操作系统，还是默认中文？这会影响最终文案清单，但不阻塞本地化架构。
 - [ ] 产品/设计：明确手动保存是否为长期信任模型，还是会加入具备崩溃恢复能力的自动保存与版本恢复？这会改变保存状态文案和放弃流程。
+- [ ] 产品/设计：工作区总览是否需要「放大到正文画布」（像 `AssetPreview` 那样占满编辑区）的出口？侧栏 220–420 px 只能给方向感，节点上限与放大模式需一并决定。
 - [ ] 无障碍负责人：确认 WCAG 2.2 AA 为发布门槛，并确定 Web 界面的浏览器/屏幕阅读器测试矩阵。
 - [ ] 用户研究：投入 P2 个性化功能前，以 5-8 名目标用户验证打开、写作、格式化、导航、源码编辑和保存任务中的优先问题。

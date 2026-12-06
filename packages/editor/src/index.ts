@@ -8,6 +8,16 @@
 
 export { calculateDocumentMetrics, type DocumentMetrics } from "./markdown/document-metrics.ts";
 export {
+  extractMarkdownReferences,
+  type ExtractMarkdownReferencesOptions,
+} from "./markdown/references.ts";
+export type {
+  MarkdownReference,
+  MarkdownReferenceKind,
+  MarkdownSourceRange,
+  ReferenceResolution,
+} from "./markdown/reference-types.ts";
+export {
   createCodeMirrorEditorBridge,
   type CodeMirrorEditorBridge,
   type CodeMirrorEditorBridgeOptions,

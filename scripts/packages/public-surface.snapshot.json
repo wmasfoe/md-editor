@@ -478,8 +478,8 @@
     },
     "@md-editor/editor": {
       "budget": {
-        "total": 60,
-        "values": 9
+        "total": 66,
+        "values": 10
       },
       "exports": [
         {
@@ -623,6 +623,14 @@
           "kind": "type"
         },
         {
+          "name": "extractMarkdownReferences",
+          "kind": "value"
+        },
+        {
+          "name": "ExtractMarkdownReferencesOptions",
+          "kind": "type"
+        },
+        {
           "name": "findCodeBlockLanguage",
           "kind": "value"
         },
@@ -671,6 +679,18 @@
           "kind": "type"
         },
         {
+          "name": "MarkdownReference",
+          "kind": "type"
+        },
+        {
+          "name": "MarkdownReferenceKind",
+          "kind": "type"
+        },
+        {
+          "name": "MarkdownSourceRange",
+          "kind": "type"
+        },
+        {
           "name": "MdxComponentsLookup",
           "kind": "type"
         },
@@ -688,6 +708,10 @@
         },
         {
           "name": "MediaViewerZoomPan",
+          "kind": "type"
+        },
+        {
+          "name": "ReferenceResolution",
           "kind": "type"
         },
         {
