@@ -1,6 +1,17 @@
 /**
  * @fileoverview 跨端统一设置面板样式类名令牌 (Shared Settings Styles)
+ *
+ * 分组层级（标题字号/字重、字段标签字重与颜色、组间距离）走**宿主作用域的 CSS 变量**：
+ * 变量由 `SettingsShell` 按已有的 `variant` 写在设置外壳根节点上，子面板只消费变量。
+ * - `variant="page"`（桌面设置窗口 / 主窗口内嵌）：套用已验证的分组层级
+ *   （标题 16px / 600、字段 13px / 500、组间 16px + 两侧 py-1 = 24px）；
+ * - `variant="modal"`（Web / uTools 弹窗）：保持改前的值
+ *   （标题 14px / 400、字段 13px / 600 主文字色、组间 20px + py-1），
+ *   这些值用 rem 表达，随各宿主根字号缩放，因此弹窗宿主的外观与改前逐像素一致。
+ *
+ * 这样既不需要为每个面板新增 variant 参数，也不引入宿主专用样式文件。
  */
+import type { CSSProperties } from "react";
 
 /** 一级分组容器：只保留 4px 纵向内边距，组间距离由 `settingsGroupStackClassName` 统一给出。 */
 export const settingsModuleClassName = "py-1";
@@ -8,25 +19,27 @@ export const settingsModuleClassName = "py-1";
 /**
  * 一级分组堆叠的唯一间距来源。
  *
- * 视觉契约：`gap-4` + 相邻两组的 `py-1` = 上一组最后一项底 → 下一组标题顶 24px，
+ * 视觉契约（page）：`gap` 16px + 相邻两组的 `py-1` = 上一组最后一项底 → 下一组标题顶 24px，
  * 必须明显大于组内行距（8–12px），分组才不会被读成一片平铺字段。
- * 不要在这一层再叠加额外 margin/padding，组间距离只允许从这里改。
+ * 不要在这一层再叠加额外 margin/padding，组间距离只允许从作用域变量或这里改。
  */
-export const settingsGroupStackClassName = "grid gap-4";
+export const settingsGroupStackClassName = "grid gap-[length:var(--settings-group-gap)]";
 
 /**
- * 一级分组标题：16px / 600，与内容左边缘对齐。
+ * 一级分组标题：字号/字重/行高由作用域变量给出，与内容左边缘对齐。
  *
- * 分组标题必须比字段标签（13px / 500）更重更大，用户才能先扫出分组、再在组内找字段；
+ * page 下必须是 16px / 600，明显重于字段标签（13px / 500），用户才能先扫出分组；
+ * modal 下沿用改前的 14px / 400，不改变 Web / uTools 现有外观。
  * 颜色沿用主题主文字色，不引入新的颜色令牌。
  */
 export const settingsSectionTitleClassName =
-  "m-0 text-[16px] font-semibold leading-[1.35] text-[var(--theme-title)]";
+  "m-0 text-[length:var(--settings-group-title-size)] font-[number:var(--settings-group-title-weight)] leading-[var(--settings-group-title-leading)] text-[var(--theme-title)]";
 
 /**
- * 组内小标题：只用于分组内部的子块（连接信息、快捷键分类等）。
+ * 组内小标题：只用于分组内部的子块（如桌面「本地 MCP 连接」里的「连接」）。
  *
  * 比一级分组标题轻（12px / 500 / 次级文字色），避免分组内所有标签一律加粗。
+ * 目前只有桌面面板使用，因此固定为 px，不参与上面的作用域变量。
  */
 export const settingsSubsectionTitleClassName =
   "m-0 text-[12px] font-medium leading-[1.45] text-[var(--theme-muted)]";
@@ -34,8 +47,41 @@ export const settingsSubsectionTitleClassName =
 export const settingsDescriptionClassName =
   "mb-0 mt-1 text-xs leading-normal text-[var(--theme-muted)]";
 
-/** 普通字段标签：13px / 500，比分组标题轻，同时保持可读与表单左列对齐。 */
-export const settingsFieldLabelClassName = "block text-[13px] font-medium text-[var(--theme-text)]";
+/** 普通字段标签：字号固定 13px，字重与颜色由作用域变量给出（page 500 / text 色，modal 600 / title 色）。 */
+export const settingsFieldLabelClassName =
+  "block text-[13px] font-[number:var(--settings-field-label-weight)] text-[color:var(--settings-field-label-color)]";
+
+/**
+ * 各宿主的层级变量表。
+ *
+ * modal 的数值刻意用 rem 表达改前值（`text-sm`、`gap-5`），让 Web(16px 根字号) 与
+ * uTools(15px 根字号) 都落回各自改前的像素结果；page 用 px 表达桌面已验证的数值。
+ */
+const SETTINGS_HIERARCHY_VARS: Readonly<Record<"page" | "modal", CSSProperties>> = {
+  page: {
+    "--settings-group-title-size": "16px",
+    "--settings-group-title-weight": "600",
+    "--settings-group-title-leading": "1.35",
+    "--settings-field-label-weight": "500",
+    "--settings-field-label-color": "var(--theme-text)",
+    "--settings-group-gap": "16px",
+  } as CSSProperties,
+  modal: {
+    "--settings-group-title-size": "0.875rem",
+    "--settings-group-title-weight": "400",
+    "--settings-group-title-leading": "1.4",
+    "--settings-field-label-weight": "600",
+    "--settings-field-label-color": "var(--theme-title)",
+    "--settings-group-gap": "1.25rem",
+  } as CSSProperties,
+};
+
+/**
+ * 设置外壳根节点应挂的层级变量；只按已有的 `variant` 取值，不新增变体 API。
+ */
+export function settingsHierarchyStyleForVariant(variant: "page" | "modal"): CSSProperties {
+  return SETTINGS_HIERARCHY_VARS[variant];
+}
 
 export const settingsInputClassName =
   "h-[30px] w-full rounded-[5px] border border-[var(--theme-border-strong)] bg-[var(--theme-surface)] px-2 text-[13px] leading-none text-[var(--theme-text)] outline-none read-only:cursor-default focus:border-[var(--theme-primary)] focus:shadow-[0_0_0_2px_var(--theme-primary-soft)]";
