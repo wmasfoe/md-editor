@@ -101,11 +101,14 @@ export function useAppUpdates({
   }, []);
 
   // E2E 注入值变化后同步到状态机；生产构建里这是空订阅。
+  // 注入 null 表示「恢复默认」：必须真的回到 idle，否则同一页面里清除注入后
+  // 还留着上一次的「有可用更新」，后续断言会看着像通过。
   useEffect(
     () =>
       subscribeE2eUpdateStatusOverride(() => {
-        const injected = readE2eUpdateStatusOverride();
-        if (injected) setUpdateStatus(injected);
+        setUpdateStatus(
+          readE2eUpdateStatusOverride() ?? { currentVersion: appVersion(), state: "idle" },
+        );
       }),
     [setUpdateStatus],
   );

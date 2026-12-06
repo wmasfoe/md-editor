@@ -42,7 +42,9 @@ async function openAppWithDocument(
       localStorage.setItem("md-editor-settings", JSON.stringify({ theme: { mode } }));
     }, options.themeMode);
   }
-  await page.goto("/");
+  // `domcontentloaded` 足够：应用是纯客户端渲染，后续由下面的 bridge/编辑器轮询兜底，
+  // 不去等首屏之外所有资源（字体/CDN 样式表）加载完，避免慢网络下无谓超时。
+  await page.goto("/", { waitUntil: "domcontentloaded" });
   await expect(page.locator("#welcome-title")).toBeVisible();
   // 先等 E2E 桥就位：它在 App 首次渲染时安装，早于它调用 replaceDocument 会被静默丢弃。
   await expect.poll(() => page.evaluate(() => Boolean(window.__MD_EDITOR_E2E__))).toBe(true);
@@ -56,10 +58,9 @@ async function openAppWithDocument(
     { path: fileName, words: 1132 },
   );
   await expect(page.locator(".cm-editor")).toHaveCount(1);
-  await expect(page.locator('[data-testid="title-bar-file-name"]')).toHaveAttribute(
-    "title",
-    fileName,
-  );
+  // 文件名在 DOM 里始终是完整的（省略只发生在 CSS 层），完整名不再挂原生 title。
+  await expect(page.locator('[data-testid="title-bar-file-name"]')).toHaveText(fileName);
+  await expect(page.locator('[data-testid="title-bar-file-name"]')).not.toHaveAttribute("title");
 }
 
 /** 注入一个真实的更新状态形状（默认「有可用更新」） */
@@ -91,7 +92,7 @@ interface Box {
 interface TitleBarMetrics {
   readonly bar: Box;
   readonly name: Box;
-  readonly nameTitle: string | null;
+  readonly nameHasNativeTitle: boolean;
   readonly baseTabIndex: string | null;
   readonly baseTruncated: boolean;
   readonly extensionText: string | null;
@@ -154,7 +155,7 @@ async function readTitleBar(page: Page): Promise<TitleBarMetrics> {
     return {
       bar: bar.getBoundingClientRect().toJSON(),
       name: name.getBoundingClientRect().toJSON(),
-      nameTitle: name.getAttribute("title"),
+      nameHasNativeTitle: name.hasAttribute("title"),
       baseTabIndex: base.getAttribute("tabindex"),
       baseTruncated: base.scrollWidth > base.clientWidth + 1,
       extensionText:
@@ -252,10 +253,11 @@ test.describe("顶栏更新入口与文件名布局", () => {
     expect(metrics.update!.right).toBeLessThanOrEqual(metrics.metric.x);
     // 完整文件名在常规宽度下不需要省略
     expect(metrics.baseTruncated).toBe(false);
-    expect(metrics.nameTitle).toBe(DEMO_FILE_NAME);
+    expect(metrics.nameHasNativeTitle).toBe(false);
     expect(metrics.extensionText).toBe(".md");
     expect(metrics.updateLabelVisible).toBe(true);
-    expect(metrics.updateAriaLabel).toBe("发现新版本");
+    // 无障碍名称必须包含可见短标签「有更新」（WCAG 2.5.3 Label in Name）
+    expect(metrics.updateAriaLabel).toBe("有更新，发现新版本");
     await expect(page.locator("[data-tauri-drag-region]").last()).toBeVisible();
 
     // 宽形态下悬停同样给出完整文案（短标签「有更新」只承担常驻显示）
@@ -276,7 +278,7 @@ test.describe("顶栏更新入口与文件名布局", () => {
     const metrics = await expectNoOverlap(page);
     expect(metrics.baseTruncated).toBe(true);
     expect(metrics.extensionText).toBe(".md");
-    expect(metrics.nameTitle).toBe(LONG_FILE_NAME);
+    expect(metrics.nameHasNativeTitle).toBe(false);
     // 被截断时可键盘聚焦（完整名可读），未被截断时不增加死 Tab 停靠点
     expect(metrics.baseTabIndex).toBe("0");
 
@@ -295,7 +297,7 @@ test.describe("顶栏更新入口与文件名布局", () => {
     expect(before.updateLabelVisible).toBe(false);
     // 图标形态只占一个 24px 方块
     expect(before.update!.width).toBeLessThanOrEqual(28);
-    expect(before.updateAriaLabel).toBe("发现新版本");
+    expect(before.updateAriaLabel).toBe("有更新，发现新版本");
     // 未聚焦/未悬停时没有提示，也没有原生 title
     expect(await readHint(page)).toBeNull();
     expect(before.updateUsesNativeTitle).toBe(false);
@@ -411,6 +413,99 @@ test.describe("顶栏更新入口与文件名布局", () => {
     expect(metrics.update!.right).toBeLessThanOrEqual(metrics.metric.x);
   });
 
+  test("文件名被省略：聚焦/悬停弹出完整名气泡，失焦即隐藏", async ({ page }) => {
+    await page.setViewportSize({ width: 520, height: 800 });
+    await openAppWithDocument(page, LONG_FILE_NAME);
+    await injectUpdateState(page);
+
+    const base = page.locator('[data-testid="title-bar-file-base"]');
+    const hint = page.locator('[data-testid="title-bar-file-hint"]');
+    await expect(base).toHaveAttribute("tabindex", "0");
+    // 未交互时没有气泡（也不会冒出原生 title）
+    await expect(hint).toHaveCount(0);
+
+    await base.focus();
+    await expect(hint).toBeVisible();
+    await expect(hint).toHaveText(LONG_FILE_NAME);
+
+    // 气泡不遮文件名、也不挂在顶栏行里（在顶栏下方）
+    const placement = await page.evaluate(() => {
+      const name = document
+        .querySelector('[data-testid="title-bar-file-name"]')!
+        .getBoundingClientRect();
+      const bubble = document
+        .querySelector('[data-testid="title-bar-file-hint"]')!
+        .getBoundingClientRect();
+      return {
+        bubbleTop: bubble.top,
+        intersects: !(
+          bubble.bottom <= name.top ||
+          bubble.top >= name.bottom ||
+          bubble.right <= name.left ||
+          bubble.left >= name.right
+        ),
+      };
+    });
+    expect(placement.intersects).toBe(false);
+    expect(placement.bubbleTop).toBeGreaterThanOrEqual(36);
+
+    await page.screenshot({
+      path: resolve(SCREENSHOT_DIR, "titlebar-update-520-file-name-hint.png"),
+      clip: { x: 0, y: 0, width: 520, height: 160 },
+    });
+
+    await page.locator(".cm-content").click({ position: { x: 4, y: 4 } });
+    await expect(hint).toHaveCount(0);
+
+    // 悬停文件名同样显示完整名
+    await page.locator('[data-testid="title-bar-file-name"]').hover();
+    await expect(hint).toBeVisible();
+    await page.mouse.move(4, 320);
+    await expect(hint).toHaveCount(0);
+  });
+
+  test("窄窗下载中仍显示状态文案（不能被压成图标）", async ({ page }) => {
+    await page.setViewportSize({ width: 520, height: 800 });
+    await openAppWithDocument(page, DEMO_FILE_NAME);
+    await injectUpdateState(page, "downloading");
+
+    const updateButton = page.locator('[data-testid="title-bar-update-action"]');
+    const updateLabel = page.locator('[data-testid="title-bar-update-label"]');
+    // 下载中是短命的状态反馈：窄窗也必须能读到，不能只剩一个图标。
+    await expect(updateLabel).toBeVisible();
+    await expect(updateLabel).toHaveText("下载更新中...");
+    await expect(updateButton).toHaveAttribute("aria-label", "下载更新中...");
+    await expect(updateButton).toBeDisabled();
+    const box = await updateButton.boundingBox();
+    expect(box!.width).toBeGreaterThan(28);
+
+    // 禁用态不弹提示（状态已经写在按钮上，不需要再补一条）
+    await updateButton.hover({ force: true });
+    await expect(page.locator('[data-testid="title-bar-update-hint"]')).toHaveCount(0);
+
+    // 宽文案仍然不压文件名
+    const metrics = await expectNoOverlap(page);
+    expect(metrics.actions.x - metrics.name.right).toBeGreaterThanOrEqual(7);
+
+    await page.screenshot({
+      path: resolve(SCREENSHOT_DIR, "titlebar-update-520-downloading.png"),
+      clip: { x: 0, y: 0, width: 520, height: 140 },
+    });
+  });
+
+  test("清除注入后更新入口消失（注入 null 真的重置状态）", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await openAppWithDocument(page, DEMO_FILE_NAME);
+    await injectUpdateState(page);
+
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.setUpdateStatusOverride(null));
+    await expect(page.locator('[data-testid="title-bar-update-action"]')).toHaveCount(0);
+
+    // 状态缝可反复使用：再注入回来仍然生效（不是一次性开关）
+    await injectUpdateState(page);
+    await expect(page.locator('[data-testid="title-bar-update-action"]')).toBeVisible();
+  });
+
   test("无可用更新时不出现更新入口，文件名照常占位", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await openAppWithDocument(page, DEMO_FILE_NAME);
@@ -418,7 +513,7 @@ test.describe("顶栏更新入口与文件名布局", () => {
     await expect(page.locator('[data-testid="title-bar-update-action"]')).toHaveCount(0);
     const metrics = await expectNoOverlap(page);
     expect(metrics.baseTruncated).toBe(false);
-    expect(metrics.nameTitle).toBe(DEMO_FILE_NAME);
+    expect(metrics.nameHasNativeTitle).toBe(false);
   });
 
   test("深色主题下布局、文案与聚焦提示一致", async ({ page }) => {
@@ -429,7 +524,8 @@ test.describe("顶栏更新入口与文件名布局", () => {
 
     const metrics = await expectNoOverlap(page);
     expect(metrics.updateLabelVisible).toBe(true);
-    expect(metrics.updateAriaLabel).toBe("发现新版本");
+    // 无障碍名称必须包含可见短标签「有更新」（WCAG 2.5.3 Label in Name）
+    expect(metrics.updateAriaLabel).toBe("有更新，发现新版本");
 
     await page.locator('[data-testid="title-bar-update-action"]').focus();
     await expectVisibleHint(page, "发现新版本");

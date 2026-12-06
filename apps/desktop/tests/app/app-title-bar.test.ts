@@ -57,7 +57,7 @@ describe("AppTitleBar 布局契约", () => {
     expect(bar.className).toMatch(/\bflex\b/u);
   });
 
-  it("主名可省略、保留扩展名，完整名挂在 title 上供悬停查看", async () => {
+  it("主名可省略、保留扩展名，完整名只走 DOM 提示（不叠加原生 title）", async () => {
     const dom = await render(
       createElement(AppTitleBar, {
         title: "latex_and_mermaid_demo.md",
@@ -74,7 +74,11 @@ describe("AppTitleBar 布局契约", () => {
 
     expect(base.textContent).toBe("latex_and_mermaid_demo");
     expect(extension.textContent).toBe(".md");
-    expect(name.getAttribute("title")).toBe("latex_and_mermaid_demo.md*");
+    // 原生 title 在 WKWebView 里键盘聚焦时不出现，会让 Tab 停靠点变成「无提示」，
+    // 因此完整名改由 DOM 提示承担（悬停 + 聚焦），这里不再有 title，也不会有双提示。
+    expect(name.getAttribute("title")).toBeNull();
+    // jsdom 不排版，永远不会判定为「已省略」，所以此刻不应挂出提示气泡。
+    expect(dom.querySelector('[data-testid="title-bar-file-hint"]')).toBeNull();
     // 未保存标记在省略元素之外，长名被截断时仍然可见。
     expect(base.textContent).not.toContain("*");
     expect(dom.querySelector('[data-testid="title-bar-dirty-mark"]')?.textContent).toBe("*");

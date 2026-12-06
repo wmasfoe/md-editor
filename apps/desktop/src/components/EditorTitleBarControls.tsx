@@ -39,7 +39,12 @@ import { useAppSettings } from "../app/settings-context";
 import { useDocumentUiStore } from "../app/stores/document-ui-store";
 import { useDesktopEditorActions } from "../app/context/DesktopEditorActionsContext";
 import { useSidebarStore } from "../app/stores/sidebar-store";
-import { isUpdateActionBusy, shouldShowEditorUpdateAction } from "../app/updates/update-status";
+import {
+  canCompactUpdateAction,
+  isUpdateActionBusy,
+  shouldShowEditorUpdateAction,
+  updateAccessibleName,
+} from "../app/updates/update-status";
 import { useEditorUiActions, useEditorUiState } from "@md-editor/app-ui";
 import { editorUpdateActionLabel, editorUpdateShortLabel } from "./settings/settingsUtils";
 import { cx } from "../lib/cx";
@@ -84,6 +89,7 @@ export function EditorTitleBarControls() {
         <UpdateActionButton
           label={updateActionLabel}
           shortLabel={updateShortLabel}
+          compactWhenNarrow={canCompactUpdateAction(updateStatus)}
           isBusy={updateBusy}
           onClick={() => void runEditorUpdateAction()}
         />
@@ -145,33 +151,59 @@ export function EditorTitleBarControls() {
  * - 它占**自己的布局轨道**（控制区内的一个弹性不收缩项），位于词数微件左侧，
  *   不再用绝对定位往标题上盖；
  * - 宽窗口（标题栏内容宽 ≥ 560px）显示短标签「有更新」，窄窗口降为图标；
- * - 完整语义「发现新版本」（或状态文案）既在 `aria-label` 上，也用**视觉提示**呈现，
- *   鼠标悬停与键盘聚焦都会显示，失焦/移出即隐藏（见 `TitleBarHintedButton`）。
+ * - 但「可压缩」只对**稳定的可更新状态**成立：下载中/安装中/待重启是短命的状态反馈，
+ *   窄窗也必须看到文字（图标 + 悬停提示不足以表达「正在下载」「请重启」）；
+ * - 完整语义既在无障碍名称里，也用**视觉提示**呈现，鼠标悬停与键盘聚焦都会显示
+ *   （见 `TitleBarHintedButton`）。
  */
 function UpdateActionButton({
   label,
   shortLabel,
+  compactWhenNarrow,
   isBusy,
   onClick,
 }: {
-  /** 状态感知的完整文案（兼作无障碍名称与视觉提示） */
+  /** 状态感知的完整文案（视觉提示的文案） */
   readonly label: string;
-  /** 宽窗口下显示的短标签 */
+  /** 宽窗口下显示的短标签（压缩形态之外与 `label` 相同） */
   readonly shortLabel: string;
+  /** 是否允许窄窗压成纯图标（只有「有更新」这种常驻状态可以） */
+  readonly compactWhenNarrow: boolean;
   readonly isBusy: boolean;
   readonly onClick: () => void;
 }) {
+  // WCAG 2.5.3 Label in Name：无障碍名称必须包含可见文案（短标签或状态文案），见 updateAccessibleName。
+  const accessibleName = updateAccessibleName(shortLabel, label);
+
   return (
     <TitleBarHintedButton
       testId="title-bar-update-action"
       hintTestId="title-bar-update-hint"
+      accessibleName={accessibleName}
       hint={label}
-      className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md border border-[var(--theme-primary-fill)] bg-[var(--theme-primary-fill)] px-0 text-[12px] font-medium leading-none text-white transition-colors duration-150 hover:bg-[color-mix(in_srgb,var(--theme-primary-fill)_88%,black)] hover:text-white focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] disabled:cursor-default disabled:opacity-70 motion-reduce:transition-none @min-[560px]:w-auto @min-[560px]:px-2"
+      className={cx(
+        "flex h-6 cursor-pointer items-center justify-center rounded-md border border-[var(--theme-primary-fill)] bg-[var(--theme-primary-fill)] text-[12px] font-medium leading-none text-white transition-colors duration-150 hover:bg-[color-mix(in_srgb,var(--theme-primary-fill)_88%,black)] hover:text-white focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] disabled:cursor-default disabled:opacity-70 motion-reduce:transition-none",
+        compactWhenNarrow
+          ? "w-6 px-0 @min-[560px]:w-auto @min-[560px]:px-2"
+          : // 不可压缩（下载中/安装中/待重启）：始终显示文字，宽度随之变化
+            "w-auto px-2",
+      )}
       onClick={onClick}
       disabled={isBusy}
     >
-      <ArrowDownTrayIcon className="size-3.5 shrink-0 @min-[560px]:hidden" aria-hidden="true" />
-      <span data-testid="title-bar-update-label" className="hidden @min-[560px]:inline">
+      <ArrowDownTrayIcon
+        aria-hidden="true"
+        className={cx(
+          "size-3.5 shrink-0",
+          compactWhenNarrow && "@min-[560px]:hidden",
+          // 不可压缩时用文字表达状态，图标只会挤占本就紧张的空间。
+          !compactWhenNarrow && "hidden",
+        )}
+      />
+      <span
+        data-testid="title-bar-update-label"
+        className={compactWhenNarrow ? "hidden @min-[560px]:inline" : "inline"}
+      >
         {shortLabel}
       </span>
     </TitleBarHintedButton>
