@@ -12,7 +12,8 @@
     "release:web": "node ../../scripts/web/deploy-web.mjs",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test:browser": "playwright test"
+    "test:browser": "playwright test",
+    "test:browser:settings": "playwright test --config playwright.settings.config.ts"
   },
   "dependencies": {
     "@headlessui/react": "catalog:",
