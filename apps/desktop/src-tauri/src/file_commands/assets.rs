@@ -288,6 +288,37 @@ pub(crate) fn read_theme_css_path(path: PathBuf) -> Result<ThemeCssFile, String>
     })
 }
 
+/// 按**已解析的字面路径**检查链接目标类型。
+///
+/// 与 [`inspect_linked_file`] 的区别：这里不再截断 `?`/`#`、不再做百分号解码。
+/// 引用目标解析由宿主（`@md-editor/file-system` 的 `link/target`）唯一负责，
+/// 否则文件名里的 `#`、`?`、以及刻意保留的 `%2F` 会被二次改写。
+#[tauri::command]
+pub(crate) fn inspect_resolved_path(
+    app: tauri::AppHandle,
+    document_path: String,
+    target_path: String,
+) -> Result<LinkedFileTarget, String> {
+    // document_path 只用于校验调用上下文（符号链接与工作区内外判断留在宿主），
+    // 这里保持参数形状，便于将来需要时审计。
+    let _ = canonicalize_existing_path(&document_path, "document")?;
+    let target = canonicalize_existing_path(&target_path, "link target")?;
+    allow_asset_directory_for_file(&app, &target)?;
+
+    let kind = if is_markdown_path(&target) {
+        LinkedFileKind::Markdown
+    } else if is_image_asset_path(&target) {
+        LinkedFileKind::Asset
+    } else {
+        LinkedFileKind::File
+    };
+
+    Ok(LinkedFileTarget {
+        path: path_to_string(&target),
+        kind,
+    })
+}
+
 /// 检查链接目标并判断其类型（Markdown 文档、媒体资产或其他本地文件）。
 #[tauri::command]
 pub(crate) fn inspect_linked_file(

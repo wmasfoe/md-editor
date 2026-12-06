@@ -14,18 +14,18 @@ import { toGrammarSuggestionItems } from "../ai/grammar-suggestion-items";
 import { bindDesktopMenuCommands, bindRuntimeKeyboardShortcuts } from "../events/command-bindings";
 import { bindRecentFileMenuEvents } from "../events/recent-file-events";
 import { bindBrowserDirtyDocumentGuard, bindTauriCloseGuard } from "../events/window-guards";
-import { inspectLinkedFileTarget, openExternalTarget } from "../../desktop/link-service";
+import { inspectResolvedPath, openExternalTarget } from "../../desktop/link-service";
 import { openAboutWindowWithToast } from "../../desktop/about-window";
 import { listenToFolderChanged, listenToFolderMissing } from "../../desktop/folder-watcher-events";
-import { unwatchFolder } from "../../desktop/file-adapter";
+import { checkPathExists, unwatchFolder } from "../../desktop/file-adapter";
 import { listenToDesktopFileOpens } from "../../desktop/file-open-events";
 import { APP_DISPLAY_NAME } from "../../lib/app-name";
 import {
   isExternalSchemeLink,
   isHttpLink,
-  normalizeLocalHrefPath,
+  resolveReferenceTarget,
   splitLinkHref,
-} from "../../lib/link-target";
+} from "@md-editor/file-system";
 import { runtime } from "../runtime/editor-runtime";
 import { recentFilesStore } from "./recent-files-store";
 import { desktopAiService } from "../ai/desktop-ai-service.ts";
@@ -736,8 +736,9 @@ export function useDesktopEditorController({
 
   // --- openWysiwygLink ---
   // 所见即所得模式下 Cmd/Ctrl+点击（或 Mod+Enter）的唯一链接入口：
-  // 文档内锚点 `#fragment` 交给 app-ui 解析并滚动，其余判定委托 Rust 侧
-  // inspect_linked_file（相对路径按当前文档目录解析）。
+  // 文档内锚点 `#fragment` 交给 app-ui 解析并滚动；本地目标先用共享的
+  // resolveReferenceTarget 解析（工作区根、query、百分号解码），再交给 Rust 的
+  // inspect_resolved_path 做存在性与资产授权，Rust 不再截断或二次解码。
   const openWysiwygLink = useCallback(
     async (href: string) => {
       const parts = splitLinkHref(href);
@@ -771,10 +772,18 @@ export function useDesktopEditorController({
       }
 
       await runFileAction("正在打开链接", async () => {
-        const linked = await inspectLinkedFileTarget(
-          current.filePath!,
-          normalizeLocalHrefPath(parts.path),
-        );
+        const workspaceRoot = useFileTreeStore.getState().folder?.rootPath ?? null;
+        const resolved = await resolveReferenceTarget({
+          rawTarget: href,
+          documentPath: current.filePath!,
+          workspaceRoot,
+          fileExists: checkPathExists,
+        });
+        if (resolved.absolutePath === null) {
+          showToast("无法解析链接目标。");
+          return;
+        }
+        const linked = await inspectResolvedPath(current.filePath!, resolved.absolutePath);
 
         if (linked.kind === "asset") {
           openAssetPath(linked.path);

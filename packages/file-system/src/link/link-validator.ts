@@ -8,7 +8,7 @@
  * 4. 容错降级（Fail-open）：I/O 权限异常判 access-error 而非 missing。
  */
 
-import { dirname, joinPath, normalizePath } from "../path.ts";
+import { parseReferenceTarget, resolveReferencePath } from "./target.ts";
 
 export interface LinkDiagnostic {
   readonly from: number;
@@ -20,9 +20,27 @@ export interface LinkDiagnostic {
   readonly message: string;
 }
 
+/**
+ * 宿主可注入的引用记录（结构对齐 `@md-editor/editor` 的 `MarkdownReference`）。
+ *
+ * 这里只声明用得到的字段，避免文件系统包反向依赖编辑器包。
+ */
+export interface InjectedReferenceLink {
+  readonly targetRange: { readonly from: number; readonly to: number };
+  readonly rawTarget: string;
+}
+
 interface LinkValidationBaseOptions {
   /** 当前正在编辑的文档的绝对路径 */
   readonly documentPath: string;
+  /** 打开中的工作区根目录；提供后 `/...` 形式的地址按工作区根解析 */
+  readonly workspaceRoot?: string | null;
+  /**
+   * 宿主已抽取好的引用记录。
+   *
+   * 传入时按记录校验（语法与渲染一致）；不传则退回内联扫描。两条路径共用同一套目标解析。
+   */
+  readonly references?: readonly InjectedReferenceLink[];
   /** 可选：用于比对跨文档标题锚点的文件内容读取器 */
   readonly readFile?: (absolutePath: string) => Promise<string | null>;
 }
@@ -52,9 +70,6 @@ export type LinkValidationOptions = LinkValidationBaseOptions &
         readonly probeTargets?: never;
       }
   );
-
-/** 外部协议或无需检查的 scheme 判定 */
-const EXTERNAL_URL_REGEX = /^(?:[a-z]+:|\/\/)/i;
 
 interface ExtractedLink {
   readonly from: number;
@@ -96,9 +111,16 @@ export async function validateMarkdownRelativeLinks(
   markdown: string,
   options: LinkValidationOptions,
 ): Promise<readonly LinkDiagnostic[]> {
-  const { documentPath, readFile } = options;
-  const docDir = dirname(documentPath);
-  const extracted = extractMarkdownLinks(markdown);
+  const { documentPath, readFile, workspaceRoot } = options;
+  // 宿主注入了引用记录就按它校验（语法与渲染一致）；否则退回内联扫描。
+  // 两条路径共用下方的 parseReferenceTarget / resolveReferencePath。
+  const extracted: ExtractedLink[] = options.references
+    ? options.references.map((reference) => ({
+        from: reference.targetRange.from,
+        to: reference.targetRange.to,
+        rawUrl: reference.rawTarget,
+      }))
+    : extractMarkdownLinks(markdown);
 
   if (extracted.length === 0) {
     return [];
@@ -116,41 +138,27 @@ export async function validateMarkdownRelativeLinks(
   const pathsToProbe = new Map<string, boolean>();
 
   for (const item of extracted) {
-    const raw = item.rawUrl;
-    if (EXTERNAL_URL_REGEX.test(raw) || raw.startsWith("#") || raw.length === 0) {
+    const parts = parseReferenceTarget(item.rawUrl);
+    if (parts.isExternal || parts.isSelfAnchor) {
       continue;
     }
 
-    // 分离目标文件路径与锚点 `#`
-    const hashIndex = raw.indexOf("#");
-    const targetFilePath = hashIndex >= 0 ? raw.slice(0, hashIndex) : raw;
-    const anchor = hashIndex >= 0 ? raw.slice(hashIndex + 1) : undefined;
-
-    let decodedTarget: string;
-    try {
-      decodedTarget = decodeURIComponent(targetFilePath);
-    } catch {
-      decodedTarget = targetFilePath;
-    }
-
-    if (!decodedTarget.trim()) {
-      continue;
-    }
-
-    // 计算绝对路径并规整化 . / ..
-    const isAbs = decodedTarget.startsWith("/") || /^[a-zA-Z]:\//i.test(decodedTarget);
-    const rawResolved = isAbs ? decodedTarget : joinPath(docDir, decodedTarget);
-    const resolvedPath = normalizePath(rawResolved);
+    const resolvedPath = resolveReferencePath({
+      pathText: parts.pathText,
+      documentPath,
+      workspaceRoot,
+    }).absolutePath;
 
     candidates.push({
       link: item,
-      cleanPath: decodedTarget,
-      anchor,
+      cleanPath: parts.pathText,
+      anchor: parts.fragment ?? undefined,
       resolvedPath,
     });
     pathsToProbe.set(
       resolvedPath,
-      pathsToProbe.get(resolvedPath) === true || (Boolean(anchor) && resolvedPath.endsWith(".md")),
+      pathsToProbe.get(resolvedPath) === true ||
+        (Boolean(parts.fragment) && resolvedPath.endsWith(".md")),
     );
   }
 

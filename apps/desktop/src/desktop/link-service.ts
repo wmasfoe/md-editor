@@ -15,6 +15,14 @@ export async function inspectLinkedFileTarget(
   return invoke<LinkedFileTarget>("inspect_linked_file", { documentPath, href });
 }
 
+export async function inspectResolvedPath(
+  documentPath: string,
+  targetPath: string,
+): Promise<LinkedFileTarget> {
+  assertDesktopRuntime();
+  return invoke<LinkedFileTarget>("inspect_resolved_path", { documentPath, targetPath });
+}
+
 export async function openExternalTarget(target: string): Promise<void> {
   if (!isTauri()) {
     window.open(target, "_blank", "noopener,noreferrer");

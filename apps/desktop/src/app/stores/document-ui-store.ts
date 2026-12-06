@@ -3,7 +3,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import type { MarkdownFileTreeNode, RecentFile } from "@md-editor/file-system";
 import type { PendingDraftInfo } from "../controller/session-controller";
 import type { OpenedAsset } from "../../types";
-import { basename } from "../../lib/link-target";
+import { basename } from "@md-editor/file-system";
 import { resolvePreviewImageSrc } from "../../lib/markdown-preview";
 import { runtime } from "../runtime/editor-runtime";
 import { recentFilesStore } from "../controller/recent-files-store";

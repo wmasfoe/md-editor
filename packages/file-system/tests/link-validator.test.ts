@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { validateMarkdownRelativeLinks } from "../src/link/index.ts";
 
+/** 跨两条校验入口比较结论：位置偏移可能不同，诊断结论必须一致。 */
+function diagnosticShape(diagnostics: readonly { kind: string; resolvedPath: string }[]) {
+  return diagnostics.map(({ kind, resolvedPath }) => [kind, resolvedPath]);
+}
+
 describe("LinkValidator (本地相对链接与图片检查探针)", () => {
   it("resolves resources relative to a document in the POSIX root", async () => {
     const paths: string[] = [];
@@ -129,5 +134,53 @@ describe("LinkValidator (本地相对链接与图片检查探针)", () => {
     });
     expect(probed).toEqual(["C:/workspace/设计 文档.md:true"]);
     expect(diagnostics).toEqual([]);
+  });
+
+  it("带查询串的链接按去掉 query 的路径探测（回归 ?lang=zh 差异）", async () => {
+    const probed: string[] = [];
+    const diagnostics = await validateMarkdownRelativeLinks(
+      "[安装](./docs/install.md?lang=zh#setup)",
+      {
+        documentPath: "/workspace/README.md",
+        probeTargets: async (targets) => {
+          probed.push(...targets.map(({ path }) => path));
+          return { "/workspace/docs/install.md": { exists: true, headingLines: "# Setup" } };
+        },
+      },
+    );
+    expect(probed).toEqual(["/workspace/docs/install.md"]);
+    expect(diagnostics).toEqual([]);
+  });
+
+  it("注入引用记录时与内联扫描给出一致结论", async () => {
+    const markdown = "[a](./a.md) 与 ![b](./b.png)";
+    const references = [
+      { targetRange: { from: 4, to: 10 }, rawTarget: "./a.md" },
+      { targetRange: { from: 25, to: 32 }, rawTarget: "./b.png" },
+    ];
+    const injected = await validateMarkdownRelativeLinks(markdown, {
+      documentPath: "/workspace/doc.md",
+      references,
+      fileExists: async (path) => path.endsWith("a.md"),
+    });
+    const inline = await validateMarkdownRelativeLinks(markdown, {
+      documentPath: "/workspace/doc.md",
+      fileExists: async (path) => path.endsWith("a.md"),
+    });
+    expect(diagnosticShape(injected)).toEqual(diagnosticShape(inline));
+    expect(diagnosticShape(injected)).toEqual([["missing", "/workspace/b.png"]]);
+  });
+
+  it("提供 workspaceRoot 时 / 开头的地址按工作区根解析", async () => {
+    const probed: string[] = [];
+    await validateMarkdownRelativeLinks("[docs](/docs/a.md)", {
+      documentPath: "/workspace/notes/doc.md",
+      workspaceRoot: "/workspace",
+      probeTargets: async (targets) => {
+        probed.push(...targets.map(({ path }) => path));
+        return { "/workspace/docs/a.md": { exists: true, headingLines: null } };
+      },
+    });
+    expect(probed).toEqual(["/workspace/docs/a.md"]);
   });
 });
