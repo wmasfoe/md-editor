@@ -110,13 +110,24 @@ export function SettingsShell({
 
   const hasTitleHeader = showTitleHeader ?? variant === "modal";
 
+  /**
+   * 外壳尺寸类**必须按 variant 互斥**，不能一边常驻 `h-full w-full`、一边追加 modal 尺寸：
+   * Tailwind 生成顺序把 `h-full` / `w-full` 排在任意值尺寸之后，同 specificity 下会盖掉
+   * `h-[min(640px,…)]` / `w-[min(880px,…)]`，弹窗就会铺满整个窗口（1280×900 实测 1248×868）。
+   *
+   * - page：铺满宿主可用空间（桌面设置窗口 / 主窗口内嵌）；
+   * - modal：880×640 上限，用 `max-h-full` / `max-w-full` 相对遮罩的内容盒收缩，
+   *   因此窄或矮视口仍留出遮罩的 16px 间距；不用 `100vh`，短视口与浏览器动态视口
+   *   （工具栏收起 / 展开）都按实际可用高度落地，也不会把桌面滚动条宽度算进 `100vw`。
+   */
+  const sizeClassName =
+    variant === "modal"
+      ? "h-[640px] w-[880px] max-h-full max-w-full overflow-hidden rounded-xl border border-[var(--theme-border)] shadow-[var(--theme-shadow)] select-none"
+      : "h-full w-full";
+
   const content = (
     <section
-      className={`flex h-full min-h-0 w-full flex-col bg-[var(--theme-surface)] text-[var(--theme-text)] ${
-        variant === "modal"
-          ? "h-[min(640px,calc(100vh-32px))] w-[min(880px,calc(100vw-32px))] overflow-hidden rounded-xl border border-[var(--theme-border)] shadow-[var(--theme-shadow)] select-none"
-          : ""
-      }`}
+      className={`flex min-h-0 flex-col bg-[var(--theme-surface)] text-[var(--theme-text)] ${sizeClassName}`}
       aria-labelledby={SETTINGS_TITLE_ID}
     >
       {hasTitleHeader ? (
