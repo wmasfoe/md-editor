@@ -45,6 +45,51 @@ async function readBox(page: Page) {
   }, SHELL);
 }
 
+/**
+ * 插件页的内容面板度量：面板自身的 scrollWidth / clientWidth、越界按钮，
+ * 以及卡片保留的内边距与扩展区左缩进（防止用 overflow 藏掉不可达内容）。
+ */
+async function readPluginPanel(page: Page) {
+  await page.getByRole("tab", { name: /^插件/ }).click();
+  await expect(page.getByRole("heading", { name: "插件管理", exact: true })).toBeVisible();
+  return page.evaluate((selector) => {
+    const section = document.querySelector(selector);
+    if (!section) throw new Error("settings shell missing");
+    const panel = section.querySelector("[role='tabpanel'][data-headlessui-state~='selected']");
+    const scrollBox = panel.parentElement;
+    const boxRect = scrollBox.getBoundingClientRect();
+    const cards = [...panel.querySelectorAll("div[class*='rounded-lg']")].filter((el) => {
+      const className = String(el.className);
+      return (
+        /\bpx-4\b/.test(className) && /\bpy-3\b/.test(className) && /\bborder\b/.test(className)
+      );
+    });
+    const firstCard = cards[0] ?? null;
+    const iconBlock = firstCard?.querySelector("div[class*='size-8']") ?? null;
+    const cardRect = firstCard?.getBoundingClientRect() ?? null;
+    const iconRect = iconBlock?.getBoundingClientRect() ?? null;
+    const buttons = [...panel.querySelectorAll("button")].map((button) => {
+      const rect = button.getBoundingClientRect();
+      return {
+        label: button.textContent?.trim().slice(0, 20) ?? "",
+        inside:
+          rect.width > 0 && rect.left >= boxRect.left - 0.5 && rect.right <= boxRect.right + 0.5,
+      };
+    });
+    return {
+      clientWidth: Math.round(scrollBox.clientWidth),
+      scrollWidth: Math.round(scrollBox.scrollWidth),
+      documentOverflowX: document.documentElement.scrollWidth - window.innerWidth,
+      cardCount: cards.length,
+      cardPaddingLeft: firstCard ? getComputedStyle(firstCard).paddingLeft : null,
+      cardRadius: firstCard ? getComputedStyle(firstCard).borderTopLeftRadius : null,
+      iconWidth: iconRect ? Math.round(iconRect.width) : null,
+      iconInset: cardRect && iconRect ? Math.round(iconRect.left - cardRect.left) : null,
+      buttons,
+    };
+  }, SHELL);
+}
+
 test.describe("web settings modal sizing", () => {
   test("S-MODAL-1: 1280×900 下弹窗是 880×640 上限并居中，不再铺满窗口", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 900 });
@@ -73,6 +118,18 @@ test.describe("web settings modal sizing", () => {
     expect(box.pageOverflowX).toBe(0);
     // 内容变高后取消/保存仍在视口内，滚动只发生在内容面板。
     expect(box.footerButtons.map((button) => button.visible)).toEqual([true, true]);
+
+    // 内容面板自身也不能出现横向滚动：此前 320×500 的插件页多出 73px。
+    const plugins = await readPluginPanel(page);
+    expect(plugins.cardCount).toBeGreaterThan(0);
+    expect(plugins.scrollWidth).toBe(plugins.clientWidth);
+    expect(plugins.documentOverflowX).toBe(0);
+    // 装饰外边距保留：卡片 px-4 / rounded-lg / 32px 图标块没有被压掉。
+    expect(plugins.cardPaddingLeft).toBe("16px");
+    expect(plugins.cardRadius).toBe("8px");
+    expect(plugins.iconWidth).toBe(32);
+    expect(plugins.iconInset).toBeGreaterThanOrEqual(16);
+    expect(plugins.buttons.every((button) => button.inside)).toBe(true);
   });
 
   test("S-MODAL-3: 矮视口按可用高度收缩，底栏不落到视口外", async ({ page }) => {
@@ -84,5 +141,25 @@ test.describe("web settings modal sizing", () => {
     expect(box.height).toBe(480 - 32);
     expect(box.top).toBe(16);
     expect(box.footerButtons.map((button) => button.visible)).toEqual([true, true]);
+  });
+
+  test("S-MODAL-4: 320×500 最窄视口下插件页内容面板无横向滚动", async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 500 });
+    await openSettings(page);
+    const box = await readBox(page);
+
+    expect(box.width).toBe(320 - 32);
+    expect(box.height).toBe(500 - 32);
+    expect(box.footerButtons.map((button) => button.visible)).toEqual([true, true]);
+
+    // 回归点：网格项默认 min-width:auto 曾把 auto 轨道撑到 342.98px，
+    // 内容面板 scrollWidth 359 / clientWidth 286（+73px）。
+    const plugins = await readPluginPanel(page);
+    expect(plugins.cardCount).toBeGreaterThan(0);
+    expect(plugins.scrollWidth).toBe(plugins.clientWidth);
+    expect(plugins.documentOverflowX).toBe(0);
+    expect(plugins.cardPaddingLeft).toBe("16px");
+    expect(plugins.iconWidth).toBe(32);
+    expect(plugins.buttons.every((button) => button.inside)).toBe(true);
   });
 });

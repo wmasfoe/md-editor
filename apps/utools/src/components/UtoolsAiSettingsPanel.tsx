@@ -38,6 +38,11 @@ const inputClassName =
   "h-8 w-full rounded-lg border border-[var(--theme-border-strong)] bg-[var(--theme-surface)] px-2 text-[13px] leading-none text-[var(--theme-text)] outline-none focus:border-[var(--theme-primary)] focus:shadow-[0_0_0_2px_var(--theme-primary-soft)]";
 const smallButtonClassName =
   "h-8 px-2.5 rounded-lg border border-[var(--theme-border-strong)] bg-[var(--theme-surface)] text-xs text-[var(--theme-control-text)] hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] disabled:opacity-55 cursor-pointer";
+// 字段行与 app-ui 其它设置面板共用同一条响应式规则：常规宽度是「标签 | 控件」两列，
+// 窄窗（<760px）单列、标签在控件上方。`minmax(0,1fr)` 让控件能跟着弹窗收缩，
+// 不再被 140px 固定标签列挤到只剩一百多像素。
+const fieldRowClassName =
+  "grid grid-cols-[minmax(120px,160px)_minmax(0,1fr)] items-center gap-3 max-[760px]:grid-cols-1";
 
 export function UtoolsAiSettingsPanel({
   aiSettings,
@@ -127,7 +132,7 @@ export function UtoolsAiSettingsPanel({
       </div>
 
       {/* 协议选择 */}
-      <label className="grid grid-cols-[140px_1fr] items-center gap-3">
+      <label className={fieldRowClassName}>
         <span className={settingsFieldLabelClassName}>协议规范</span>
         <select
           className={inputClassName}
@@ -173,7 +178,7 @@ export function UtoolsAiSettingsPanel({
       </div>
 
       {/* Base URL */}
-      <label className="grid grid-cols-[140px_1fr] items-center gap-3">
+      <label className={fieldRowClassName}>
         <span className={settingsFieldLabelClassName}>Endpoint (Base URL)</span>
         <div>
           <input
@@ -196,7 +201,7 @@ export function UtoolsAiSettingsPanel({
       </label>
 
       {/* Model Name */}
-      <label className="grid grid-cols-[140px_1fr] items-center gap-3">
+      <label className={fieldRowClassName}>
         <span className={settingsFieldLabelClassName}>Model 名称</span>
         <input
           type="text"
@@ -214,7 +219,7 @@ export function UtoolsAiSettingsPanel({
       </label>
 
       {/* API Key */}
-      <label className="grid grid-cols-[140px_1fr] items-center gap-3">
+      <label className={fieldRowClassName}>
         <span className={settingsFieldLabelClassName}>API Key</span>
         <input
           type="password"

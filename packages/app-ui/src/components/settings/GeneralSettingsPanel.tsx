@@ -94,7 +94,9 @@ export function GeneralSettingsPanel({
 
       {about && (
         <section className={settingsModuleClassName} aria-labelledby="about-settings-title">
-          <div className="mb-3">
+          {/* 只有真正渲染按钮行时才留 12px：否则标题块的下边距会叠到组间距离上，
+              Web「通用」实测从 24px 变成 36px。 */}
+          <div className={about.onOpen ? "mb-3" : undefined}>
             <h2 id="about-settings-title" className={settingsSectionTitleClassName}>
               {about.appName ? t("about.windowTitle", { app: about.appName }) : t("settings.title")}
             </h2>

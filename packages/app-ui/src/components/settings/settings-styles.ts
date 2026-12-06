@@ -11,8 +11,12 @@ export const settingsModuleClassName = "py-1";
  * 视觉契约：`gap-4` + 相邻两组的 `py-1` = 上一组最后一项底 → 下一组标题顶 24px，
  * 必须明显大于组内行距（8–12px），分组才不会被读成一片平铺字段。
  * 不要在这一层再叠加额外 margin/padding，组间距离只允许从这里改。
+ *
+ * `[&>*]:min-w-0` 是窄窗契约：网格项默认 `min-width: auto`，`auto` 轨道会被内容的最小
+ * 内容宽度撑大（设置弹窗 320×500 的插件页曾因此多出 73px 横向滚动）。放开最小宽度后，
+ * 轨道跟容器走，文本在卡片内换行而不是把整页撑宽。不要删掉它，也不要用 overflow 藏内容。
  */
-export const settingsGroupStackClassName = "grid gap-4";
+export const settingsGroupStackClassName = "grid gap-4 [&>*]:min-w-0";
 
 /**
  * 一级分组标题：16px / 600，与内容左边缘对齐。
