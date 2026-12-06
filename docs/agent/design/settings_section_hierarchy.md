@@ -2,7 +2,7 @@
 
 用途：定义 Inkpoint 桌面 / Web / uTools 设置页「一级分组 → 组内字段」的视觉契约，说明 `packages/app-ui/src/components/settings/settings-styles.ts` 里各令牌的职责与不能改回的做法。改动设置页样式、新增设置分组或新增设置面板前先读本文，机器可读的事实来源是 `settings-styles.ts` 与 e2e `S-LAYOUT-5`。
 
-- 状态：已实现（桌面设置七个分区 + Web / uTools 共用令牌）
+- 状态：已实现（桌面设置七个分区 + Web 弹窗六个分区 + uTools 弹窗五个分区，共用同一套令牌）
 - 问题起点：一级分组标题是 `14px / 400`，字段标签是 `13px / 600`——标题比字段还轻，设置页读起来像一片平铺字段
 - 不改变：设置项集合、既有分组语义、分组顺序、保存行为、控件尺寸与点击区
 
@@ -33,10 +33,17 @@
 5. **不缩小控件**：输入框、开关、步进按钮的尺寸与点击区不因层级调整而缩小。
 6. **共享作用域**：令牌由 `app-ui/settings` 提供，桌面、Web、uTools 共用；改令牌前先确认三个宿主都不出现换行、溢出或层级反转。
 
+## 各宿主的分辨率差异
+
+- 桌面与 Web 的根字号是 16px，上表的 24px / 12px 按原值落地。
+- `apps/utools/src/styles.css` 把 `:root` 设为 `font-size: 15px`（该端既有密度），Tailwind 的 rem 间距随之 ×0.9375：uTools 实测组间 **22.5px**、组内 **11.25px**、标题到首项 **11.25px**；标题与字段标签用像素值（`text-[16px]` / `text-[13px]`），仍为 16px/600 与 13px/500。这是宿主根字号缩放，不是宿主样式变体，令牌与比例保持一致。
+- uTools 自己的 AI 面板（`UtoolsAiSettingsPanel`）不再维护本地近似令牌，直接引用这里的 `settingsSectionTitleClassName` / `settingsFieldLabelClassName` / `settingsDescriptionClassName`。
+
 ## 已知例外
 
 - 字重：`unslop_desktop_ui_pass.md` 的「只用 400 和 500」对**界面正文**仍然有效；设置页一级分组标题是明确批准的例外，上限为 600，仅用于 `settingsSectionTitleClassName`。
 - 组内 `10–16px` 的行距是各分组既有排版（插件卡片、AI 字段），本次不动，只保证它们全部小于组间 24px。
+- uTools 的输入框与按钮保持该端的 `h-8` / `rounded-lg` 尺寸，不用桌面端的 `30px` 控件高度；本次只统一字号层级与组间留白。
 
 ## 验收
 
