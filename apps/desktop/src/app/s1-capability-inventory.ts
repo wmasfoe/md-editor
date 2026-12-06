@@ -93,6 +93,9 @@ const exportAndQualityCommands = [
   "lint.clear",
 ] as const;
 
+/** 桌面端侧栏命令（关系模式：`:src/app/runtime/sidebar-commands.ts`，不在共享 HOST_COMMANDS 内） */
+const desktopSidebarCommands = ["view.showGraph"] as const;
+
 export const S1_REGISTERED_COMMAND_IDS = [
   ...implementedCommands,
   ...historyCommands,
@@ -103,6 +106,7 @@ export const S1_REGISTERED_COMMAND_IDS = [
   ...d2ViewModeCommands,
   ...diagramCreationCommands,
   ...typographyCommands,
+  ...desktopSidebarCommands,
 ] as const;
 
 export const S1_REMOVED_COMMAND_IDS = silentNoopCommands;
@@ -121,6 +125,13 @@ export const S1_CAPABILITY_INVENTORY: readonly S1CapabilityInventoryEntry[] = Ob
     baseline: "implemented" as const,
     s1Disposition: "new-capability" as const,
     note: "Normalize Han–Latin spacing and common full-/half-width punctuation inside the selection, previewing the diff first and applying one undoable transaction.",
+  })),
+  ...desktopSidebarCommands.map((id) => ({
+    id,
+    kind: "command" as const,
+    baseline: "implemented" as const,
+    s1Disposition: "new-capability" as const,
+    note: "Desktop-only sidebar command: switch the sidebar to the document relations mode and make it visible.",
   })),
   ...implementedCommands.map((id) => ({
     id,
