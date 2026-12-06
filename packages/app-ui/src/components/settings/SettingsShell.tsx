@@ -5,11 +5,7 @@
 import { Tab, TabGroup, TabList, TabPanel, TabPanels } from "@headlessui/react";
 import { useEffect, type ReactNode } from "react";
 import { dialogButtonClassName, primaryDialogButtonClassName } from "../ConfirmActionDialog";
-import {
-  settingsDescriptionClassName,
-  settingsGroupStackClassName,
-  settingsHierarchyStyleForVariant,
-} from "./settings-styles";
+import { settingsDescriptionClassName, settingsGroupStackClassName } from "./settings-styles";
 
 export interface SettingsTabItem {
   readonly id: string;
@@ -116,9 +112,6 @@ export function SettingsShell({
 
   const content = (
     <section
-      // 分组层级变量按既有 variant 注入（page = 桌面，modal = Web/uTools），
-      // 子面板只用 var(--settings-*) 消费，不各自传 variant 参数。
-      style={settingsHierarchyStyleForVariant(variant)}
       className={`flex h-full min-h-0 w-full flex-col bg-[var(--theme-surface)] text-[var(--theme-text)] ${
         variant === "modal"
           ? "h-[min(640px,calc(100vh-32px))] w-[min(880px,calc(100vw-32px))] overflow-hidden rounded-xl border border-[var(--theme-border)] shadow-[var(--theme-shadow)] select-none"

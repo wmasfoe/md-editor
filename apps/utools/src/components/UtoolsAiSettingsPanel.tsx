@@ -17,6 +17,11 @@ import {
   type AiProtocolId,
   type AiSettings,
 } from "@md-editor/ai";
+import {
+  settingsDescriptionClassName,
+  settingsFieldLabelClassName,
+  settingsSectionTitleClassName,
+} from "@md-editor/app-ui/settings";
 import { utoolsAiService } from "../utools/ai-service";
 import { openOfficialSite } from "../utools/referral";
 import { ExternalLinkIcon, InfoIcon, WarningIcon } from "./Icons";
@@ -27,9 +32,8 @@ export interface UtoolsAiSettingsPanelProps {
   readonly onOpenDisclaimer: () => void;
 }
 
-const sectionTitleClassName = "m-0 text-sm leading-[1.4] text-[var(--theme-title)]";
-const descriptionClassName = "mb-0 mt-1 text-xs leading-normal text-[var(--theme-muted)]";
-const fieldLabelClassName = "block text-[13px] font-medium text-[var(--theme-title)]";
+// 分组标题 / 说明 / 字段标签统一走 app-ui 设置令牌：uTools 与桌面、Web 共用同一套层级，
+// 不在宿主里复制一份近似样式（本文件只保留宿主自己的控件尺寸：h-8 输入框与按钮）。
 const inputClassName =
   "h-8 w-full rounded-lg border border-[var(--theme-border-strong)] bg-[var(--theme-surface)] px-2 text-[13px] leading-none text-[var(--theme-text)] outline-none focus:border-[var(--theme-primary)] focus:shadow-[0_0_0_2px_var(--theme-primary-soft)]";
 const smallButtonClassName =
@@ -75,8 +79,8 @@ export function UtoolsAiSettingsPanel({
   return (
     <div className="space-y-4">
       <div>
-        <h3 className={sectionTitleClassName}>AI 智能助写</h3>
-        <p className={descriptionClassName}>
+        <h2 className={settingsSectionTitleClassName}>AI 智能助写</h2>
+        <p className={settingsDescriptionClassName}>
           支持 OpenAI、Anthropic、Google Gemini 各大协议及自定义端点，提供行内续写与语法错别字审校。
         </p>
       </div>
@@ -107,7 +111,7 @@ export function UtoolsAiSettingsPanel({
               onChangeAiSettings(updateAiFeature(aiSettings, "editing", e.target.checked))
             }
           />
-          <span className={fieldLabelClassName}>语法、错别字与标点修复</span>
+          <span className={settingsFieldLabelClassName}>语法、错别字与标点修复</span>
         </label>
         <label className="flex min-h-[30px] items-center gap-2 cursor-pointer">
           <input
@@ -118,13 +122,13 @@ export function UtoolsAiSettingsPanel({
               onChangeAiSettings(updateAiFeature(aiSettings, "continuation", e.target.checked))
             }
           />
-          <span className={fieldLabelClassName}>AI 行内智能续写</span>
+          <span className={settingsFieldLabelClassName}>AI 行内智能续写</span>
         </label>
       </div>
 
       {/* 协议选择 */}
       <label className="grid grid-cols-[140px_1fr] items-center gap-3">
-        <span className={fieldLabelClassName}>协议规范</span>
+        <span className={settingsFieldLabelClassName}>协议规范</span>
         <select
           className={inputClassName}
           value={aiSettings.provider}
@@ -170,7 +174,7 @@ export function UtoolsAiSettingsPanel({
 
       {/* Base URL */}
       <label className="grid grid-cols-[140px_1fr] items-center gap-3">
-        <span className={fieldLabelClassName}>Endpoint (Base URL)</span>
+        <span className={settingsFieldLabelClassName}>Endpoint (Base URL)</span>
         <div>
           <input
             type="text"
@@ -193,7 +197,7 @@ export function UtoolsAiSettingsPanel({
 
       {/* Model Name */}
       <label className="grid grid-cols-[140px_1fr] items-center gap-3">
-        <span className={fieldLabelClassName}>Model 名称</span>
+        <span className={settingsFieldLabelClassName}>Model 名称</span>
         <input
           type="text"
           className={inputClassName}
@@ -211,7 +215,7 @@ export function UtoolsAiSettingsPanel({
 
       {/* API Key */}
       <label className="grid grid-cols-[140px_1fr] items-center gap-3">
-        <span className={fieldLabelClassName}>API Key</span>
+        <span className={settingsFieldLabelClassName}>API Key</span>
         <input
           type="password"
           className={inputClassName}

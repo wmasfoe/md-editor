@@ -13,4 +13,4 @@
 - 官网 Feature 展区视觉与交互设计规范（钉住滚动、基础编辑、端侧 AI、MDX 源码分栏）： [site_feature_sections_design_spec.md](./site_feature_sections_design_spec.md)
 - AI 建议视觉与交互规范（宣纸墨韵意境、行内续写与语病标点多步连贯修复系统）： [ai_suggestion_ambient_style_spec.md](./ai_suggestion_ambient_style_spec.md)
 - 桌面端界面去 AI 味整理记录（图标、快捷键 keycap、字重、动效、间距与圆角规则）： [unslop_desktop_ui_pass.md](./unslop_desktop_ui_pass.md)
-- 设置页分组层级规范（桌面 page 作用域的分组标题 / 字段标签 / 24px 组距契约，与 Web/uTools modal 的改前值保留）： [settings_section_hierarchy.md](./settings_section_hierarchy.md)
+- 设置页分组层级规范（一级分组标题 / 组内小标题 / 字段标签令牌与 24px 组间距离契约）： [settings_section_hierarchy.md](./settings_section_hierarchy.md)
