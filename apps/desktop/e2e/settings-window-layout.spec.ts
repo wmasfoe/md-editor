@@ -161,85 +161,87 @@ test.describe("settings window: group hierarchy", () => {
     await page.goto(SETTINGS_URL);
     await expect(page.getByRole("heading", { name: "排版", exact: true })).toBeVisible();
 
-    const read = async (heading: string) =>
-      page.evaluate((target) => {
-        const panel = document.querySelector(
-          "[role='tabpanel'][data-headlessui-state~='selected']",
-        );
-        // 穿透只包一个子节点的挂载层，找到真正的分组堆叠层
-        let stack = panel?.querySelector(":scope > div") ?? null;
-        while (stack && stack.children.length === 1 && stack.children[0].tagName === "DIV") {
-          stack = stack.children[0];
-        }
-        if (!stack) throw new Error("settings panel stack is missing");
-        const groups = [...stack.children];
-        const titles = [...stack.querySelectorAll("h2")];
-        const title = titles.find((el) => el.textContent?.trim() === target);
-        if (!title) throw new Error(`missing group title: ${target}`);
-        const fieldLabel = [...stack.querySelectorAll("span")].find(
-          (el) =>
-            el.children.length === 0 &&
-            (el.textContent ?? "").trim().length > 0 &&
-            Number.parseFloat(getComputedStyle(el).fontSize) === 13 &&
-            Number(getComputedStyle(el).fontWeight) >= 500,
-        );
-        if (!fieldLabel) throw new Error("missing field label");
-
-        // 分组 = 标题 + 标题块之外的同级内容；组间间距从内容底部量到下一个标题顶部。
-        const groupOf = (titleEl) =>
-          groups.find((g) => g === titleEl || g.contains(titleEl)) ?? titleEl;
-        const boxes = groups.map((group) => {
-          const ownTitle = group.querySelector("h2");
-          const content = [...group.children].find(
-            (child) => child !== ownTitle && !(ownTitle && child.contains(ownTitle)),
+    const read = async (heading: string, labelText: string) =>
+      page.evaluate(
+        ({ target, label }) => {
+          const panel = document.querySelector(
+            "[role='tabpanel'][data-headlessui-state~='selected']",
           );
+          // 穿透只包一个子节点的挂载层，找到真正的分组堆叠层
+          let stack = panel?.querySelector(":scope > div") ?? null;
+          while (stack && stack.children.length === 1 && stack.children[0].tagName === "DIV") {
+            stack = stack.children[0];
+          }
+          if (!stack) throw new Error("settings panel stack is missing");
+          const groups = [...stack.children];
+          const titles = [...stack.querySelectorAll("h2")];
+          const title = titles.find((el) => el.textContent?.trim() === target);
+          if (!title) throw new Error(`missing group title: ${target}`);
+          // 按字段文案显式定位：不先按 13px 筛，否则字号回归（如 14px）会被悄悄跳过。
+          const fieldLabel = [...stack.querySelectorAll("span")].find(
+            (el) => el.children.length === 0 && (el.textContent ?? "").trim() === label,
+          );
+          if (!fieldLabel) throw new Error(`missing field label: ${label}`);
+
+          // 分组 = 标题 + 标题块之外的同级内容；组间间距从内容底部量到下一个标题顶部。
+          const groupOf = (titleEl) =>
+            groups.find((g) => g === titleEl || g.contains(titleEl)) ?? titleEl;
+          const boxes = groups.map((group) => {
+            const ownTitle = group.querySelector("h2");
+            const content = [...group.children].find(
+              (child) => child !== ownTitle && !(ownTitle && child.contains(ownTitle)),
+            );
+            return {
+              titleTop: ownTitle ? ownTitle.getBoundingClientRect().top : null,
+              contentBottom: content ? content.getBoundingClientRect().bottom : null,
+            };
+          });
+          const index = groups.indexOf(groupOf(title));
+          const current = boxes[index];
+          const next = boxes[index + 1];
+          const groupGap =
+            next !== undefined && next.titleTop !== null && current.contentBottom !== null
+              ? next.titleTop - current.contentBottom
+              : null;
+          const innerGap =
+            [...(groupOf(title).children[1]?.children ?? [])]
+              .map((el) => el.getBoundingClientRect())
+              .map((rect, i, all) => (i === 0 ? null : rect.top - all[i - 1].bottom))
+              .filter((gap): gap is number => gap !== null && gap > 0)
+              .at(0) ?? null;
+
+          const titleStyle = getComputedStyle(title);
+          const labelStyle = getComputedStyle(fieldLabel);
           return {
-            titleTop: ownTitle ? ownTitle.getBoundingClientRect().top : null,
-            contentBottom: content ? content.getBoundingClientRect().bottom : null,
+            title: {
+              fontSize: Number.parseFloat(titleStyle.fontSize),
+              fontWeight: Number(titleStyle.fontWeight),
+              color: titleStyle.color,
+              left: Math.round(title.getBoundingClientRect().left),
+            },
+            label: {
+              fontSize: Number.parseFloat(labelStyle.fontSize),
+              fontWeight: Number(labelStyle.fontWeight),
+            },
+            groupGap: groupGap === null ? null : Math.round(groupGap),
+            innerGap: innerGap === null ? null : Math.round(innerGap),
+            contentLeft: Math.round(
+              (groupOf(title).children[1] ?? groupOf(title)).getBoundingClientRect().left,
+            ),
           };
-        });
-        const index = groups.indexOf(groupOf(title));
-        const current = boxes[index];
-        const next = boxes[index + 1];
-        const groupGap =
-          next !== undefined && next.titleTop !== null && current.contentBottom !== null
-            ? next.titleTop - current.contentBottom
-            : null;
-        const innerGap =
-          [...(groupOf(title).children[1]?.children ?? [])]
-            .map((el) => el.getBoundingClientRect())
-            .map((rect, i, all) => (i === 0 ? null : rect.top - all[i - 1].bottom))
-            .filter((gap): gap is number => gap !== null && gap > 0)
-            .at(0) ?? null;
+        },
+        { target: heading, label: labelText },
+      );
 
-        const titleStyle = getComputedStyle(title);
-        const labelStyle = getComputedStyle(fieldLabel);
-        return {
-          title: {
-            fontSize: Number.parseFloat(titleStyle.fontSize),
-            fontWeight: Number(titleStyle.fontWeight),
-            color: titleStyle.color,
-            left: Math.round(title.getBoundingClientRect().left),
-          },
-          label: {
-            fontSize: Number.parseFloat(labelStyle.fontSize),
-            fontWeight: Number(labelStyle.fontWeight),
-          },
-          groupGap: groupGap === null ? null : Math.round(groupGap),
-          innerGap: innerGap === null ? null : Math.round(innerGap),
-          contentLeft: Math.round(
-            (groupOf(title).children[1] ?? groupOf(title)).getBoundingClientRect().left,
-          ),
-        };
-      }, heading);
-
-    const editor = await read("排版");
+    const editor = await read("排版", "正文字体");
     // 分组标题：16 CSS px、600 字重，并与内容左边缘对齐。
     expect(editor.title.fontSize).toBe(16);
     expect(editor.title.fontWeight).toBe(600);
     expect(editor.title.left).toBe(editor.contentLeft);
-    // 字段标签保持可读但更轻：13px，且权重低于分组标题。
+    // 字段标签保持可读但更轻：按文案定位后独立断言 13px 与 500，
+    // 不让字号回归（如变成 14px）被其它 13px 字段顶包。
     expect(editor.label.fontSize).toBe(13);
+    expect(editor.label.fontWeight).toBe(500);
     expect(editor.label.fontWeight).toBeLessThan(editor.title.fontWeight);
     // 组间 24px，大于组内行距，分组才不会被读成一片平铺字段。
     expect(editor.groupGap).toBe(24);
@@ -249,9 +251,11 @@ test.describe("settings window: group hierarchy", () => {
     // 内容更密的 AI 页遵循同一条规则：主要分组同样可扫，组间距离一致。
     await page.getByRole("tab", { name: "AI", exact: true }).click();
     await expect(page.getByRole("heading", { name: "本地 MCP 连接", exact: true })).toBeVisible();
-    const ai = await read("AI 设置");
+    const ai = await read("AI 设置", "协议规范");
     expect(ai.title.fontSize).toBe(16);
     expect(ai.title.fontWeight).toBe(600);
+    expect(ai.label.fontSize).toBe(13);
+    expect(ai.label.fontWeight).toBe(500);
     expect(ai.groupGap).toBe(24);
   });
 });
