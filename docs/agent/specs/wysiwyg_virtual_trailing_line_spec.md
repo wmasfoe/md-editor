@@ -133,7 +133,7 @@
 
 ### 浏览器 e2e（`apps/desktop/e2e/`）
 
-- `codemirror-virtual-trailing-line.spec.ts`：`VTL-01` ~ `VTL-16`。核心行为：`VTL-07`（离开文末表格后键入成为独立段落）、`VTL-08`（Enter / Backspace / Delete 文件字节不变）、`VTL-09`（文末注释不困住光标）、`VTL-10`（富文本粘贴落为 Markdown）、`VTL-11`（块下方只有一个落脚行：表格 0 / 1 / 2 个尾随换行、分割线）、`VTL-12`（5 种文末块 × Cmd/Ctrl+End / Cmd/Ctrl+ArrowDown / 程序化选区 / 撤销物化，键入落在块下方）、`VTL-13`（Escape 后键入不进表格）、`VTL-14`（光标画在虚拟行内）、`VTL-15`（文末真实空行上 Enter / Backspace / ArrowLeft 不被吞、不整块选中引用）、`VTL-16`（空引用行 IME 组字经 CDP `imeSetComposition` 连续更新候选文本）、`VTL-17`（无尾随换行时点亮虚拟行后 ArrowLeft 不整块选中引用）、`VTL-18`（WYSIWYG → 源码 → WYSIWYG 往返后激活态恢复、键入物化到块下方）。
+- `codemirror-virtual-trailing-line.spec.ts`：`VTL-01` ~ `VTL-18`。核心行为：`VTL-07`（离开文末表格后键入成为独立段落）、`VTL-08`（Enter / Backspace / Delete 文件字节不变）、`VTL-09`（文末注释不困住光标）、`VTL-10`（富文本粘贴落为 Markdown）、`VTL-11`（块下方只有一个落脚行：表格 0 / 1 / 2 个尾随换行、分割线）、`VTL-12`（5 种文末块 × Cmd/Ctrl+End / Cmd/Ctrl+ArrowDown / 程序化选区 / 撤销物化，键入落在块下方）、`VTL-13`（Escape 后键入不进表格）、`VTL-14`（光标画在虚拟行内）、`VTL-15`（文末真实空行上 Enter / Backspace / ArrowLeft 不被吞、不整块选中引用）、`VTL-16`（空引用行 IME 组字经 CDP `imeSetComposition` 连续更新候选文本）、`VTL-17`（无尾随换行时点亮虚拟行后 ArrowLeft 不整块选中引用）、`VTL-18`（WYSIWYG → 源码 → WYSIWYG 往返后激活态恢复、键入物化到块下方）。
 - `codemirror-terminal-blocks.spec.ts`：真实 Mermaid 插件及引用 / 列表的落脚行点击、首次输入、撤销和源码 ArrowDown 折叠。
 - `wysiwyg-block-blank-line-fidelity.spec.ts`：文末表格 ArrowDown 离开后光标落在 `doc.length` 且虚拟行激活；表格后还有正文时仍折叠到 `record.fullRange.to`（旧契约在非文末场景下依然成立）。
 

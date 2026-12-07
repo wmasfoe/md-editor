@@ -391,9 +391,10 @@ function virtualTrailingLineIsActive(view: EditorView): boolean {
  *
  * 此时 `needsVirtualTrailingLine` 仍为真（文末块贴着 `doc.length`），虚拟空行的 class
  * 只是加在文档自带的那个空行上；光标站在上面就是站在真实可编辑的空行上：
- * Enter 应该再开一行、Backspace/Delete 应该删掉这个空行，而不是被「零磁盘污染」
- * 的 no-op 键位吞掉。典型场景：引用/列表行末两次 Enter 退出块后，光标落在文末
- * 真实空行上，若此处吞键，用户会表现为「回车和删除都没反应」。
+ * Enter 应该再开一行、Backspace 应该删掉这个空行、Delete 在 `doc.length` 上放行给
+ * 原生 no-op，而不是被「零磁盘污染」的 no-op 键位吞掉。典型场景：引用/列表行末
+ * 两次 Enter 退出块后，光标落在文末真实空行上，若此处吞键，用户会表现为
+ * 「回车和删除都没反应」。
  *
  * 「零污染」只针对 CM6 在文末**合成**的那一行（文档没有自己的空行）：
  * 那一行不存在于 `state.doc`，写换行才会污染干净文件。
