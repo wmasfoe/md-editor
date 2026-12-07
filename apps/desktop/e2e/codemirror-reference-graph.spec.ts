@@ -112,6 +112,9 @@ test("returns to the same reading position and jumps to live source lines", asyn
 
   const graph = await openGraph(page);
   await expect(page.locator("text=文档关系").first()).toBeVisible();
+  // 默认视图是当前文档（A）的局部图：A 与它引用的 B。
+  await expect(graph.locator("[data-graph-node]")).toHaveCount(2);
+  await graph.getByRole("button", { name: "工作区总览" }).click();
   await expect(graph.locator("[data-graph-node]")).toHaveCount(5);
   // 图谱必须盖住编辑器：CodeMirror 自带 z-index，宿主不隔离层叠上下文就会被正文压住。
   expect(
@@ -204,6 +207,8 @@ test("keeps an actionable first node and zoom controls in a 300-document overvie
   await openWorkspace(page, documents);
 
   const graph = await openGraph(page);
+  // 打开工作区会自动打开第一篇文档，默认因此落在它的局部图；本用例要看总览。
+  await graph.getByRole("button", { name: "工作区总览" }).click();
   const first = graphNode(page, "Note-000.md");
   await expect(graph.locator("[data-graph-node]")).toHaveCount(300);
   await expect(first).toBeInViewport({ ratio: 0.9 });
@@ -231,6 +236,11 @@ test("keeps an actionable first node and zoom controls in a 300-document overvie
   }));
   expect(scrollbar.scrollbarWidth === "none" || scrollbar.sameWidth).toBe(true);
 
+  // 先滚到画布中部：首屏贴着左上角时向右下拖只会被滚动边界夹住。
+  await canvas.evaluate((element) => {
+    element.scrollLeft = element.scrollWidth / 2;
+    element.scrollTop = element.scrollHeight / 2;
+  });
   const dragFrom = await page.evaluate(() => {
     const list = document.querySelector('[aria-label="文档关系列表"]');
     if (!list) return null;

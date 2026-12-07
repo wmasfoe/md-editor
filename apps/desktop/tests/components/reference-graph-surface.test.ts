@@ -17,6 +17,7 @@ import {
 } from "../../src/components/ReferenceGraphPanel/ReferenceGraphSurface";
 import { buildReferenceIndex } from "../../src/app/references/reference-index";
 import { extractMarkdownReferences } from "@md-editor/editor";
+import { runtime } from "../../src/app/runtime/editor-runtime";
 import { useFileTreeStore } from "../../src/app/stores/file-tree-store";
 import { useReferenceGraphStore } from "../../src/app/stores/reference-graph-store";
 import type {
@@ -99,6 +100,10 @@ afterEach(async () => {
     centerPath: null,
     expandedPaths: [],
   });
+  runtime.document.replaceDocument(
+    { markdown: "", savedMarkdown: "", filePath: null },
+    { kind: "command", commandId: "reference-graph-surface.test.reset" },
+  );
 });
 
 function node(path: string): SVGGElement {
@@ -145,6 +150,21 @@ describe("ReferenceGraphSurface", () => {
       t("graph.surfaceAria"),
     );
     expect(nodePaths()).toHaveLength(4);
+  });
+
+  it("opens centered on the active document by default", async () => {
+    runtime.document.replaceDocument(
+      { markdown: "", savedMarkdown: "", filePath: A },
+      { kind: "command", commandId: "reference-graph-surface.test.active" },
+    );
+    const indexStore = createIndexStore();
+    await renderSurface(indexStore);
+
+    expect(useReferenceGraphStore.getState()).toMatchObject({
+      mode: "local",
+      centerPath: A,
+    });
+    expect(nodePaths()).toEqual([A, B]);
   });
 
   it("centers the graph on overview click and expands a node in the local view", async () => {

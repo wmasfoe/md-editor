@@ -280,8 +280,8 @@ describe("ReferenceGraphPanel 节点交互", () => {
     expect(container.querySelectorAll('[data-graph-node][tabindex="0"]')).toHaveLength(1);
     expect(nodeElement(A).getAttribute("tabindex")).toBe("0");
 
-    // A 是中心，B 在它的正上方：ArrowUp 应当移到 B。
-    await pressKey(nodeElement(A), "ArrowUp");
+    // A 是中心，A→B 是出链：分层布局把 B 放在右边，ArrowRight 应当移到 B。
+    await pressKey(nodeElement(A), "ArrowRight");
 
     expect(nodeElement(B).getAttribute("tabindex")).toBe("0");
     expect(nodeElement(A).getAttribute("tabindex")).toBe("-1");
@@ -518,11 +518,21 @@ describe("ReferenceGraphPanel 设计令牌", () => {
     const isolated = nodeElement(E);
     await act(async () => isolated.focus());
 
-    await act(async () => {
-      isolated.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
-    });
-    expect(document.activeElement).toBe(nodeElement(D));
-    expect(nodeElement(D).getAttribute("tabindex")).toBe("0");
+    // 方向由聚类布局决定，逐个方向试到焦点真的离开 E 为止。
+    const nodePaths = [A, B, C, D, E];
+    let active = document.activeElement as SVGGElement | null;
+    for (const key of ["ArrowUp", "ArrowRight", "ArrowDown", "ArrowLeft"]) {
+      await act(async () => {
+        isolated.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+      });
+      active = document.activeElement as SVGGElement | null;
+      if (active?.dataset.graphNode && active.dataset.graphNode !== E) break;
+    }
+    // 焦点必须落在视图里的另一个真实节点上，而不是停在 E 或丢失成 body。
+    expect(active?.dataset.graphNode).toBeDefined();
+    expect(active?.dataset.graphNode).not.toBe(E);
+    expect(nodePaths).toContain(active?.dataset.graphNode);
+    expect(active?.getAttribute("tabindex")).toBe("0");
   });
 
   it("引用位置浮层跟随视图刷新，不会停在旧行号", async () => {

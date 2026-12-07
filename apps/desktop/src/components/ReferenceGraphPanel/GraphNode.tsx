@@ -13,46 +13,9 @@
  */
 
 import type { MouseEvent } from "react";
+import { GRAPH_NODE_HEIGHT, graphNodeLabel } from "../../lib/reference-graph-node-size";
 import type { ReferenceGraphViewNode } from "../../lib/reference-graph-view";
 import { cx } from "../../lib/cx";
-
-/** 胶囊高度（px）。 */
-const NODE_HEIGHT = 26;
-/** 单行文字可用宽度的上下限（px）。 */
-const NODE_MIN_WIDTH = 48;
-const NODE_MAX_WIDTH = 220;
-/** 左右内边距合计 + 边框（px）。 */
-const NODE_HORIZONTAL_PADDING = 22;
-/** 单行最多显示的字符数：超出用省略号，完整名字放在 `title` 里。 */
-const MAX_LABEL_CHARACTERS = 22;
-
-export const GRAPH_NODE_BOX = { height: NODE_HEIGHT } as const;
-
-function truncateLabel(name: string): string {
-  if (name.length <= MAX_LABEL_CHARACTERS) return name;
-  return `${name.slice(0, MAX_LABEL_CHARACTERS - 1)}…`;
-}
-
-/** 估算一个文件名的像素宽度：CJK / 全角按 12 px，其余按 6.6 px（12 px 字号）。 */
-function measureLabel(label: string): number {
-  let width = 0;
-  for (const character of label) {
-    const code = character.codePointAt(0) ?? 0;
-    width += code >= 0x2e80 ? 12 : 6.6;
-  }
-  return width;
-}
-
-/** 胶囊宽度（px）：布局、连线内缩与「打开正文」按钮共用。 */
-export function graphNodeWidth(name: string): number {
-  return Math.min(
-    NODE_MAX_WIDTH,
-    Math.max(
-      NODE_MIN_WIDTH,
-      Math.ceil(measureLabel(truncateLabel(name)) + NODE_HORIZONTAL_PADDING),
-    ),
-  );
-}
 
 export interface GraphNodeProps {
   readonly node: ReferenceGraphViewNode;
@@ -110,9 +73,9 @@ export function GraphNode({
       <title>{node.path}</title>
       <rect
         x={-width / 2}
-        y={-NODE_HEIGHT / 2}
+        y={-GRAPH_NODE_HEIGHT / 2}
         width={width}
-        height={NODE_HEIGHT}
+        height={GRAPH_NODE_HEIGHT}
         rx={6}
         strokeWidth={1}
         fill={
@@ -143,7 +106,7 @@ export function GraphNode({
           isEmphasized && "fill-[var(--theme-title)]",
         )}
       >
-        {truncateLabel(node.name)}
+        {graphNodeLabel(node.name)}
       </text>
     </g>
   );
