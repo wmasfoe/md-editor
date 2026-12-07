@@ -581,6 +581,9 @@ export const zh = {
       imageLoadError: "图片加载失败",
     },
     titleBar: {
+      aiFixGrammar: "AI 语法与润色修复",
+      aiContinueWriting: "AI 续写",
+      aiSettings: "AI 设置…",
       more: "更多操作",
       relations: "关系",
       exportHtml: "导出为 HTML",

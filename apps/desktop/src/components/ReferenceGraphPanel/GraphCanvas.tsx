@@ -445,22 +445,26 @@ export function GraphCanvas({
         role="group"
         aria-label={t("graph.zoomAria")}
       >
-        {ZOOM_STEPS.map((step) => (
-          <button
-            key={step}
-            type="button"
-            aria-pressed={Math.abs(zoom - step) < 0.01}
-            className={cx(
-              "grid h-6 min-w-7 place-items-center rounded-md border-0 bg-transparent px-1 text-[11px] leading-4 transition-colors duration-150 ease-out focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] motion-reduce:transition-none",
-              zoom === step
-                ? "bg-[var(--theme-primary-soft)] text-[var(--theme-title)]"
-                : "text-[var(--theme-control-subtle)] hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)]",
-            )}
-            onClick={() => zoomTo(step)}
-          >
-            {step === 1 ? "1×" : `${Math.round(step * 100)}%`}
-          </button>
-        ))}
+        {ZOOM_STEPS.map((step) => {
+          // 读屏的按下态与视觉高亮必须共用同一个判断，否则 1.004× 会出现「按下却不亮」。
+          const isActive = Math.abs(zoom - step) < 0.01;
+          return (
+            <button
+              key={step}
+              type="button"
+              aria-pressed={isActive}
+              className={cx(
+                "grid h-6 min-w-7 place-items-center rounded-md border-0 bg-transparent px-1 text-[11px] leading-4 transition-colors duration-150 ease-out focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] motion-reduce:transition-none",
+                isActive
+                  ? "bg-[var(--theme-primary-soft)] text-[var(--theme-title)]"
+                  : "text-[var(--theme-control-subtle)] hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)]",
+              )}
+              onClick={() => zoomTo(step)}
+            >
+              {step === 1 ? "1×" : `${Math.round(step * 100)}%`}
+            </button>
+          );
+        })}
       </div>
 
       <div
@@ -544,8 +548,8 @@ export function GraphCanvas({
                   />
                   {cluster.label ? (
                     <text
-                      x={cluster.x - cluster.radius + 4}
-                      y={cluster.y - cluster.radius - 8}
+                      x={cluster.x - cluster.radius + 8}
+                      y={cluster.y - cluster.radius + 17}
                       className="fill-[var(--theme-control-text)] text-[12px] font-medium leading-4"
                     >
                       {cluster.label}

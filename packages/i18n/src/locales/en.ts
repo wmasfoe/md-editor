@@ -589,6 +589,9 @@ export const en: TranslationSchema = {
       imageLoadError: "Failed to load image",
     },
     titleBar: {
+      aiFixGrammar: "AI Grammar & Polish Fix",
+      aiContinueWriting: "AI Continue Writing",
+      aiSettings: "AI Settings…",
       more: "More actions",
       relations: "Relations",
       exportHtml: "Export as HTML",

@@ -32,6 +32,8 @@ export const useAiActivityStore = create<AiActivityState>()((set) => ({
 }));
 
 const trackedObjects = new WeakMap<object, object>();
+/** 每个对象、每个属性的包装函数缓存：保证 `service.fn === service.fn`，避免每次读取都新建函数。 */
+const trackedFunctions = new WeakMap<object, Map<PropertyKey, unknown>>();
 
 function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
   return (
@@ -50,15 +52,25 @@ export function trackAiWork<T extends object>(target: T): T {
   if (existing) return existing;
 
   const proxy = new Proxy(target, {
-    get(source, property, receiver) {
-      const value = Reflect.get(source, property, receiver);
+    get(source, property) {
+      // 不传 receiver：访问器里的 this 必须是原对象，否则带 #private 字段的 getter 会抛错。
+      const value = Reflect.get(source, property);
       if (typeof value === "function") {
-        return (...args: unknown[]) => {
+        let cache = trackedFunctions.get(source);
+        if (!cache) {
+          cache = new Map();
+          trackedFunctions.set(source, cache);
+        }
+        const cached = cache.get(property);
+        if (cached) return cached;
+        const wrapped = (...args: unknown[]) => {
           const result = (value as (...parameters: unknown[]) => unknown).apply(source, args);
           if (!isPromiseLike(result)) return result;
           const end = useAiActivityStore.getState().begin();
           return Promise.resolve(result).finally(end);
         };
+        cache.set(property, wrapped);
+        return wrapped;
       }
       if (value !== null && typeof value === "object") {
         return trackAiWork(value as object);

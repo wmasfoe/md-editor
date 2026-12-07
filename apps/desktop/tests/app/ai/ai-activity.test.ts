@@ -59,9 +59,25 @@ describe("AI activity counter", () => {
     expect(useAiActivityStore.getState().active).toBe(0);
   });
 
-  it("returns the same proxy for the same object", () => {
+  it("returns the same proxy for the same object and stable wrapped methods", () => {
     const target = { async run() {} };
-    expect(trackAiWork(target)).toBe(trackAiWork(target));
-    expect(trackAiWork({ async run() {} })).not.toBe(trackAiWork({ async run() {} }));
+    const proxy = trackAiWork(target);
+    expect(proxy).toBe(trackAiWork(target));
+    expect(proxy.run).toBe(proxy.run);
+  });
+
+  it("keeps private accessors working through the proxy", () => {
+    class Service {
+      readonly #secret = "kept";
+      get secret(): string {
+        return this.#secret;
+      }
+      async run(): Promise<string> {
+        return this.secret;
+      }
+    }
+    const proxy = trackAiWork(new Service());
+    expect(proxy.secret).toBe("kept");
+    return expect(proxy.run()).resolves.toBe("kept");
   });
 });

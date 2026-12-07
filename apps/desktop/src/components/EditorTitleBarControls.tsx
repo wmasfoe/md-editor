@@ -66,7 +66,7 @@ const documentMetricKinds: readonly DocumentMetricKind[] = ["words", "lines", "c
  * 编辑器标题栏控制组件。
  */
 export function EditorTitleBarControls() {
-  const { settings, updateStatus, updatePromptState } = useAppSettings();
+  const { settings, updateStatus, updatePromptState, openSettings } = useAppSettings();
   const { outline, activeOutlineId } = useEditorUiState();
   const { getRendererPorts, jumpToTocItem } = useEditorUiActions();
   const { hasActiveDocument } = useDocumentUiStore();
@@ -130,6 +130,9 @@ export function EditorTitleBarControls() {
         hasActiveDocument={hasActiveDocument}
         isSidebarVisible={isSidebarVisible}
         onOpenGraph={openGraph}
+        onFixGrammar={() => void dispatchCommand("ai.fixGrammar")}
+        onContinueWriting={() => void dispatchCommand("ai.continueWriting")}
+        onOpenAiSettings={openSettings}
         onExportHtml={() => void dispatchCommand("file.exportHtml")}
         onExportPdf={() => void dispatchCommand("file.exportPdf")}
         onCopyAsHtml={() => void dispatchCommand("edit.copyAsHtml")}
@@ -238,6 +241,9 @@ function TitleBarOverflowMenu({
   hasActiveDocument,
   isSidebarVisible,
   onOpenGraph,
+  onFixGrammar,
+  onContinueWriting,
+  onOpenAiSettings,
   onExportHtml,
   onExportPdf,
   onCopyAsHtml,
@@ -247,6 +253,9 @@ function TitleBarOverflowMenu({
   readonly hasActiveDocument: boolean;
   readonly isSidebarVisible: boolean;
   readonly onOpenGraph: () => void;
+  readonly onFixGrammar: () => void;
+  readonly onContinueWriting: () => void;
+  readonly onOpenAiSettings: () => void;
   readonly onExportHtml: () => void;
   readonly onExportPdf: () => void;
   readonly onCopyAsHtml: () => void;
@@ -275,6 +284,24 @@ function TitleBarOverflowMenu({
         />
         {hasActiveDocument ? (
           <>
+            <div className="my-1 border-t border-[var(--theme-border)]" />
+            <TitleBarMenuItem
+              icon={<SparklesIcon />}
+              label={t("editor.titleBar.aiFixGrammar")}
+              shortcut="⇧⌘G"
+              onSelect={onFixGrammar}
+            />
+            <TitleBarMenuItem
+              icon={<SparklesIcon />}
+              label={t("editor.titleBar.aiContinueWriting")}
+              shortcut="⇧⌘A"
+              onSelect={onContinueWriting}
+            />
+            <TitleBarMenuItem
+              icon={<SparklesIcon />}
+              label={t("editor.titleBar.aiSettings")}
+              onSelect={onOpenAiSettings}
+            />
             <div className="my-1 border-t border-[var(--theme-border)]" />
             <TitleBarMenuItem
               icon={<ArrowUpOnSquareIcon />}

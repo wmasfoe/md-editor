@@ -267,6 +267,67 @@ describe("总览按文件夹圆环聚类", () => {
   });
 });
 
+describe("总览规模", () => {
+  it("300 篇文档、三层文件夹仍然不重叠且父子圆完整包含", () => {
+    const nodes = [
+      ...Array.from({ length: 120 }, (_, index) => ({
+        path: `/ws/a/doc-${String(index).padStart(3, "0")}-with-a-long-name.md`,
+        name: `doc-${String(index).padStart(3, "0")}-with-a-long-name.md`,
+        depth: 0,
+        isCenter: false,
+        isIsolated: true,
+        incomingCount: 0,
+        outgoingCount: 0,
+      })),
+      ...Array.from({ length: 120 }, (_, index) => ({
+        path: `/ws/b/archive/doc-${String(index).padStart(3, "0")}.md`,
+        name: `doc-${String(index).padStart(3, "0")}.md`,
+        depth: 0,
+        isCenter: false,
+        isIsolated: true,
+        incomingCount: 0,
+        outgoingCount: 0,
+      })),
+      ...Array.from({ length: 60 }, (_, index) => ({
+        path: `/ws/c/doc-${String(index).padStart(3, "0")}.md`,
+        name: `doc-${String(index).padStart(3, "0")}.md`,
+        depth: 0,
+        isCenter: false,
+        isIsolated: true,
+        incomingCount: 0,
+        outgoingCount: 0,
+      })),
+    ];
+    const view: ReferenceGraphView = { mode: "overview", centerPath: null, nodes, edges: [] };
+    const layout = layoutReferenceGraph(view, { width: 900, height: 700 });
+
+    expect(layout.nodes).toHaveLength(300);
+    expect(overlappingPairs(layout, view)).toEqual([]);
+
+    const clusters = layout.clusters ?? [];
+    const root = clusters.find((cluster) => cluster.depth === 0)!;
+    const archive = clusters.find((cluster) => cluster.key === "/ws/b/archive")!;
+    const folderB = clusters.find((cluster) => cluster.key === "/ws/b")!;
+    expect(archive.depth).toBe(2);
+    expect(
+      Math.hypot(archive.x - folderB.x, archive.y - folderB.y) + archive.radius,
+    ).toBeLessThanOrEqual(folderB.radius + 0.5);
+    for (const cluster of clusters) {
+      expect(
+        Math.hypot(cluster.x - root.x, cluster.y - root.y) + cluster.radius,
+      ).toBeLessThanOrEqual(root.radius + 0.5);
+    }
+    // 每个节点都落在某个文件夹圆内。
+    for (const node of layout.nodes) {
+      expect(
+        clusters.some(
+          (cluster) => Math.hypot(node.x - cluster.x, node.y - cluster.y) <= cluster.radius + 0.5,
+        ),
+      ).toBe(true);
+    }
+  });
+});
+
 describe("layoutReferenceGraph 空视图", () => {
   it("空视图返回视口尺寸与空坐标表", () => {
     const layout = layoutReferenceGraph(

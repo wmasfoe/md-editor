@@ -582,3 +582,31 @@ test.describe("顶栏动态活动图标", () => {
     await expect(indicator).toHaveCount(0);
   });
 });
+
+test("窄窗同时出现更新与 AI 活动时仍不压住文件名", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("md-editor-settings", JSON.stringify({ ai: { enabled: true } }));
+  });
+  await page.setViewportSize({ width: 520, height: 800 });
+  await openAppWithDocument(page, LONG_FILE_NAME);
+  await injectUpdateState(page);
+  await page.evaluate(() => window.__MD_EDITOR_E2E__!.setAiActivity(true));
+
+  const indicator = page.getByTestId("title-bar-ai-activity");
+  await expect(indicator).toBeVisible();
+  const metrics = await expectNoOverlap(page);
+  expect(metrics.update).not.toBeNull();
+  expect(metrics.baseTruncated).toBe(true);
+
+  const boxes = await page.evaluate(() => {
+    const ai = document.querySelector('[data-testid="title-bar-ai-activity"]')!;
+    const metric = [...document.querySelectorAll("button")].find((button) =>
+      /\d+\s*(词|words)/.test(button.textContent ?? ""),
+    )!;
+    return {
+      ai: ai.getBoundingClientRect().toJSON(),
+      metric: metric.getBoundingClientRect().toJSON(),
+    };
+  });
+  expect(boxes.ai.right).toBeLessThanOrEqual(boxes.metric.left + 1);
+});
