@@ -15,6 +15,7 @@ pub(crate) mod mutations;
 pub(crate) mod path_utils;
 pub(crate) mod tree;
 pub(crate) mod types;
+mod workspace_access;
 
 #[cfg(test)]
 mod tests;
@@ -26,7 +27,7 @@ pub(crate) use assets::{
 };
 pub(crate) use context_menu::show_file_tree_context_menu;
 pub(crate) use document::{
-    attach_save_runtime, export_html_to_pdf, open_markdown_document,
+    are_document_paths_equivalent, attach_save_runtime, export_html_to_pdf, open_markdown_document,
     open_markdown_document_at_path, read_workspace_markdown_file, save_markdown_document_ordered,
     write_exported_files,
 };

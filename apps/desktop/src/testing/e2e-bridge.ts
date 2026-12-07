@@ -20,6 +20,7 @@ import {
   getE2ePlatformDiagnostics,
   readE2eMarkdown,
   setE2eFolderEmpty,
+  setE2eWorkspaceFiles,
   type E2eSaveBehavior,
 } from "./e2e-platform";
 
@@ -39,6 +40,7 @@ export interface EditorE2eBridge {
   openFixture(path: string): Promise<void>;
   openFolder(): Promise<void>;
   setFolderEmpty(empty: boolean): void;
+  setWorkspaceFiles(documents: Readonly<Record<string, string>>): void;
   replaceDocument(
     markdown: string,
     filePath?: string | null,
@@ -141,6 +143,7 @@ export function installEditorE2eBridge(_fileService: RuntimeFileService): Editor
     setFolderEmpty(empty: boolean) {
       setE2eFolderEmpty(empty);
     },
+    setWorkspaceFiles: setE2eWorkspaceFiles,
     replaceDocument(
       markdown: string,
       filePath: string | null = null,

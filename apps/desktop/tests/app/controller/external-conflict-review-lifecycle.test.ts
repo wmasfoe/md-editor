@@ -108,6 +108,7 @@ vi.mock("../../../src/desktop/document-watcher-events", () => ({
 
 // 原生文档监听的切换走假适配器：测试要断言切文件/关文档/卸载时的**调用顺序**。
 vi.mock("../../../src/desktop/file-adapter", () => ({
+  areDocumentPathsEquivalent: async () => false,
   watchDocument: (path: string) => {
     mocks.watcherCalls.push(`watch:${path}`);
     if (!mocks.holdWatch) return Promise.resolve();

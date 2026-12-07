@@ -255,9 +255,9 @@ describe("reference scanner", () => {
   });
 
   it("keeps cache entries free of document bodies and stores reference lines", async () => {
-    const body = "# secret body that must not be cached\n";
+    const body = "# Paragraph outside the reference\n[b](./b.md)\n";
     const harness = createHarness([
-      { path: "/ws/a.md", markdown: body, mtimeMs: OLD, size: 41, version: "v1" },
+      { path: "/ws/a.md", markdown: body, mtimeMs: OLD, size: body.length, version: "v1" },
     ]);
     const scanner = createReferenceScanner({ ports: harness.ports, now: () => NOW });
 
@@ -267,13 +267,14 @@ describe("reference scanner", () => {
     expect(Object.keys(entry!).toSorted()).toEqual([
       "lines",
       "mtimeMs",
+      "occurrences",
       "references",
       "size",
       "version",
     ]);
-    // 行号与引用一一对应：第 1 行被引用，正文里没有正文正文。
-    expect(entry!.lines).toHaveLength(entry!.references.length);
-    expect(JSON.stringify(entry)).not.toContain(body.trim());
+    expect(entry!.lines).toEqual([2]);
+    expect(entry!.occurrences).toHaveLength(entry!.references.length);
+    expect(JSON.stringify(entry)).not.toContain("Paragraph outside the reference");
   });
 
   it("collects existence only for in-workspace targets outside the document set", async () => {

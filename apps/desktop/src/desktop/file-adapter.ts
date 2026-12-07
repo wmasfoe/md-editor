@@ -138,11 +138,17 @@ export function createLocalAssetsImageStorageProvider(): ImageStorageProvider {
  *
  * @param path 待检查的文件或目录绝对路径
  */
-export async function checkPathExists(path: string): Promise<boolean> {
+export async function checkPathExists(path: string, workspaceRoot?: string): Promise<boolean> {
   if (!isTauri()) {
-    return true;
+    return workspaceRoot === undefined;
   }
-  return invoke<boolean>("check_path_exists", { path });
+  return invoke<boolean>("check_path_exists", { path, workspaceRoot });
+}
+
+/** 比较用户选择的文档路径，识别原生文件系统上的符号链接和大小写别名。 */
+export function areDocumentPathsEquivalent(left: string, right: string): Promise<boolean> {
+  if (!isTauri()) return Promise.resolve(false);
+  return invoke<boolean>("are_document_paths_equivalent", { left, right });
 }
 
 /**

@@ -86,7 +86,7 @@ export interface FileServiceAdapter {
    * 工作区范围内的只读访问（后台索引专用，可选）。
    *
    * 实现方必须保证真实路径落在 `rootPath` 内，且不产生额外副作用（例如授予资产目录权限）；
-   * 不提供时，调用方应回退到 `readMarkdownFile`。
+   * 调用方可据此判断宿主是否支持后台工作区读取。
    */
   readWorkspaceMarkdownFile?(rootPath: string, path: string): Promise<MarkdownDocumentFile>;
   refreshMarkdownFolder(rootPath: string): Promise<MarkdownFolder>;
@@ -105,6 +105,7 @@ export interface FileService {
   openDocument(): Promise<MarkdownDocumentFile | null>;
   openFolder(): Promise<MarkdownFolder | null>;
   openDocumentAtPath(path: string): Promise<MarkdownDocumentFile>;
+  readWorkspaceMarkdownFile?(rootPath: string, path: string): Promise<MarkdownDocumentFile>;
   refreshFolder(rootPath: string): Promise<MarkdownFolder>;
   createTreeItem(input: CreateTreeItemInput): Promise<FileTreeMutationResult>;
   renameTreeItem(input: RenameTreeItemInput): Promise<FileTreeMutationResult>;
@@ -169,6 +170,8 @@ export function createFileService(adapter: FileServiceAdapter): FileService {
     async openDocumentAtPath(path) {
       return normalizeRequiredDocumentFile(await adapter.readMarkdownFile(path));
     },
+    // Preserve disk line endings so indexed source ranges address the original file.
+    readWorkspaceMarkdownFile: adapter.readWorkspaceMarkdownFile?.bind(adapter),
     refreshFolder(rootPath) {
       return adapter.refreshMarkdownFolder(rootPath);
     },
@@ -202,16 +205,8 @@ export function createRuntimeFileService(
   registration: NativeSaveRuntimeRegistration,
   options?: FileSaveSchedulerOptions,
 ): RuntimeFileService {
-  const files = createFileService(adapter);
   return {
-    newDocument: files.newDocument,
-    openDocument: files.openDocument,
-    openFolder: files.openFolder,
-    openDocumentAtPath: files.openDocumentAtPath,
-    refreshFolder: files.refreshFolder,
-    createTreeItem: files.createTreeItem,
-    renameTreeItem: files.renameTreeItem,
-    deleteTreeItem: files.deleteTreeItem,
+    ...createFileService(adapter),
     ...createFileSaveScheduler(nativeSaveAdapter, registration, options),
   };
 }

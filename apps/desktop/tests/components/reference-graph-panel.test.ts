@@ -7,7 +7,7 @@
  * 「展开关系」与「打开正文」必须是两条可区分路径，节点走 roving tabindex，
  * 边必须能列出每一处引用位置。夹具固定为 A→B、C→B、B→D、E 仅引用图片。
  */
-import { act, createElement } from "react";
+import { act, createElement, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "@md-editor/i18n";
@@ -89,7 +89,7 @@ interface RenderOptions {
   readonly onOpenDocument?: (path: string) => void;
   readonly onToggleMode?: (mode: ReferenceGraphMode) => void;
   readonly onSelectEdge?: (edge: ReferenceGraphView["edges"][number]) => void;
-  readonly onOpenSourceLine?: (path: string, line: number) => void;
+  readonly onOpenSourceLine?: ComponentProps<typeof ReferenceGraphPanel>["onOpenSourceLine"];
 }
 
 async function renderPanel(options: RenderOptions = {}): Promise<HTMLDivElement> {
@@ -455,7 +455,9 @@ describe("ReferenceGraphPanel 设计令牌", () => {
     expect(rows[1]?.textContent).toContain("3");
 
     await act(async () => rows[1]!.dispatchEvent(new MouseEvent("click", { bubbles: true })));
-    expect(onOpenSourceLine).toHaveBeenCalledWith(A, 3, expect.any(Number));
+    expect(onOpenSourceLine).toHaveBeenCalledWith(
+      expect.objectContaining({ sourcePath: A, line: 3 }),
+    );
   });
 
   it("总览里方向键能离开孤立节点，走到其他分量", async () => {
@@ -464,21 +466,11 @@ describe("ReferenceGraphPanel 设计令牌", () => {
     const isolated = nodeElement(E);
     await act(async () => isolated.focus());
 
-    // 方向由布局决定（孤立节点的相对位置会变），这里逐个方向试到能移动为止。
-    let movedTo: string | undefined;
-    for (const key of ["ArrowDown", "ArrowRight", "ArrowUp", "ArrowLeft"]) {
-      await act(async () => {
-        (document.activeElement as SVGGElement | null)?.dispatchEvent(
-          new KeyboardEvent("keydown", { key, bubbles: true }),
-        );
-      });
-      const active = document.activeElement as SVGGElement | null;
-      if (active?.dataset.graphNode && active.dataset.graphNode !== E) {
-        movedTo = active.dataset.graphNode;
-        return;
-      }
-    }
-    expect(movedTo, "方向键无法离开孤立节点").not.toBe(E);
+    await act(async () => {
+      isolated.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    });
+    expect(document.activeElement).toBe(nodeElement(D));
+    expect(nodeElement(D).getAttribute("tabindex")).toBe("0");
   });
 
   it("引用位置浮层跟随视图刷新，不会停在旧行号", async () => {

@@ -21,6 +21,12 @@ import { extractMarkdownReferences } from "@md-editor/editor";
 import type { MarkdownReference } from "@md-editor/editor";
 import { normalizePath } from "@md-editor/file-system";
 import { collectReferenceTargets } from "./reference-index";
+import {
+  extractReferenceSource,
+  LARGE_REFERENCE_DOCUMENT_CHARS,
+  type ReferenceExtraction,
+} from "./reference-extraction";
+import { extractReferenceSourceInWorker } from "./reference-worker";
 import type { ReferenceIndexDocument } from "./reference-index";
 
 /** 读取与存在性检查的并发上限。 */
@@ -49,9 +55,9 @@ export interface ReferenceScannerPorts {
    */
   readonly readMarkdownFile: (
     path: string,
-    rootPath?: string,
+    rootPath: string,
   ) => Promise<{ readonly markdown: string; readonly version?: string }>;
-  readonly checkPathExists: (absolutePath: string) => Promise<boolean>;
+  readonly checkPathExists: (absolutePath: string, rootPath: string) => Promise<boolean>;
 }
 
 /**
@@ -60,13 +66,10 @@ export interface ReferenceScannerPorts {
  * 只保留令牌与**抽取结果**：正文永不入缓存。`version` 是令牌缺失时的回退依据；
  * 它为 `null` 表示读回来的内容没有版本，该条目无法证明「未变更」，下一轮按变更处理。
  */
-export interface ReferenceCacheEntry {
+export interface ReferenceCacheEntry extends ReferenceExtraction {
   readonly mtimeMs: number | null;
   readonly size: number | null;
   readonly version: string | null;
-  readonly references: readonly MarkdownReference[];
-  /** 与 references 一一对应的行号（1 起）。 */
-  readonly lines: readonly number[];
 }
 
 export interface ReferenceScanSkip {
@@ -101,6 +104,7 @@ export interface ReferenceScannerOptions {
   readonly now?: () => number;
   /** 引用抽取实现，默认 `extractMarkdownReferences`；宿主可透传插件语法扩展。 */
   readonly extractReferences?: (markdown: string) => readonly MarkdownReference[];
+  readonly extractLargeReferences?: typeof extractReferenceSourceInWorker;
 }
 
 export interface ReferenceScanner {
@@ -112,11 +116,6 @@ export interface ReferenceScanner {
   clear(): void;
   /** 诊断与测试用的只读缓存快照（不含正文）。 */
   peekCache(): ReadonlyMap<string, ReferenceCacheEntry>;
-}
-
-/** 一轮扫描的取消令牌：新扫描开始时旧令牌立即置位。 */
-interface ScanToken {
-  cancelled: boolean;
 }
 
 /**
@@ -158,36 +157,6 @@ function describeError(error: unknown): string {
   return String(error);
 }
 
-/**
- * 每条引用所在的行号（1 起）。
- *
- * 只在这里算一次：扫描器手上有正文，缓存与索引都不保留正文。
- */
-function referenceLineNumbers(
-  markdown: string,
-  references: readonly MarkdownReference[],
-): readonly number[] {
-  const offsets = references.map((reference) => reference.sourceRange.from);
-  const lines: number[] = [];
-  let line = 1;
-  let scannedTo = 0;
-  for (const offset of offsets) {
-    const limit = Math.min(offset, markdown.length);
-    for (let index = scannedTo; index < limit; index += 1) {
-      const code = markdown.charCodeAt(index);
-      // 纯 CR 文档（老 Mac 换行）与 CRLF 都要按真正的换行计数，否则所有引用都在第 1 行。
-      if (code !== 10 && code !== 13) continue;
-      if (code === 13 && markdown.charCodeAt(index + 1) === 10 && index + 1 < limit) {
-        index += 1;
-      }
-      line += 1;
-    }
-    scannedTo = Math.max(scannedTo, limit);
-    lines.push(line);
-  }
-  return lines;
-}
-
 function comparePaths(left: string, right: string): number {
   if (left === right) return 0;
   return left < right ? -1 : 1;
@@ -220,10 +189,11 @@ export function createReferenceScanner(options: ReferenceScannerOptions): Refere
   const maxFileBytes = options.maxFileBytes ?? REFERENCE_SCAN_MAX_BYTES;
   const now = options.now ?? (() => Date.now());
   const extractReferences = options.extractReferences ?? extractMarkdownReferences;
+  const extractLargeReferences = options.extractLargeReferences ?? extractReferenceSourceInWorker;
 
   const cache = new Map<string, ReferenceCacheEntry>();
   let cacheRoot: string | null = null;
-  let current: ScanToken | null = null;
+  let current: AbortController | null = null;
 
   async function scan(rootPath: string): Promise<ReferenceScanResult> {
     const root = normalizePath(rootPath);
@@ -232,11 +202,11 @@ export function createReferenceScanner(options: ReferenceScannerOptions): Refere
       cache.clear();
       cacheRoot = root;
     }
-    const token: ScanToken = { cancelled: false };
-    if (current) current.cancelled = true;
-    current = token;
+    current?.abort();
+    const controller = new AbortController();
+    current = controller;
     const startedAt = now();
-    const cancelled = (): boolean => token.cancelled;
+    const cancelled = (): boolean => controller.signal.aborted;
 
     let entries: readonly ReferenceScanEntry[];
     try {
@@ -264,6 +234,7 @@ export function createReferenceScanner(options: ReferenceScannerOptions): Refere
           path,
           references: cached!.references,
           referenceLines: cached!.lines,
+          referenceOccurrences: cached!.occurrences,
           source: "disk",
         });
         return;
@@ -292,27 +263,34 @@ export function createReferenceScanner(options: ReferenceScannerOptions): Refere
       }
 
       const version = read.version ?? null;
-      const references =
-        version !== null && cached?.version === version
-          ? cached.references
-          : extractReferences(read.markdown);
-      const lines =
-        version !== null && cached?.version === version
-          ? cached.lines
-          : referenceLineNumbers(read.markdown, references);
+      let extracted: ReferenceExtraction;
+      try {
+        if (version !== null && cached?.version === version) extracted = cached;
+        else if (read.markdown.length > LARGE_REFERENCE_DOCUMENT_CHARS) {
+          extracted = await extractLargeReferences(read.markdown, controller.signal);
+        } else {
+          extracted = extractReferenceSource(read.markdown, extractReferences);
+        }
+      } catch (error) {
+        if (!cancelled()) failed.push({ path, message: describeError(error) });
+        return;
+      }
+      if (cancelled()) return;
 
+      const { references, lines, occurrences } = extracted;
       cache.set(path, {
         mtimeMs: entry.mtimeMs ?? null,
         size: entry.size ?? null,
         version,
         references,
         lines,
+        occurrences,
       });
       documents.push({
         path,
-        markdown: read.markdown,
         references,
         referenceLines: lines,
+        referenceOccurrences: occurrences,
         source: "disk",
       });
     });
@@ -327,7 +305,7 @@ export function createReferenceScanner(options: ReferenceScannerOptions): Refere
     await forEachWithConcurrency(targets, concurrency, async (path) => {
       if (cancelled()) return;
       try {
-        if (await ports.checkPathExists(path)) existingPaths.add(path);
+        if (await ports.checkPathExists(path, root)) existingPaths.add(path);
       } catch {
         // 单个存在性检查失败按「不存在」处理：宁可显示未解析，也不阻塞整轮扫描。
       }
@@ -350,7 +328,7 @@ export function createReferenceScanner(options: ReferenceScannerOptions): Refere
       cache.delete(normalizePath(path));
     },
     clear() {
-      if (current) current.cancelled = true;
+      current?.abort();
       current = null;
       cache.clear();
     },

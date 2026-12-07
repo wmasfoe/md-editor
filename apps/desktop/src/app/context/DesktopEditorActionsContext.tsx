@@ -1,5 +1,6 @@
 import { createContext, use } from "react";
 import type { MdxComponentPlugin } from "@md-editor/shared/mdx";
+import type { ReferenceLocation } from "../references/reference-index";
 
 export interface DesktopEditorActions {
   readonly dispatchCommand: (id: string) => Promise<void>;
@@ -10,11 +11,7 @@ export interface DesktopEditorActions {
    * 与 `openDocumentFromTree` 分开：它只负责「打开」，这里额外把视图定位到具体引用处，
    * 否则同一文档多处引用同一目标时用户无法区分。
    */
-  readonly openDocumentAtSourceLine: (
-    filePath: string,
-    line: number,
-    offset?: number,
-  ) => Promise<void>;
+  readonly openDocumentAtSourceLine: (location: ReferenceLocation) => Promise<void>;
   readonly openRecentFile: (path: string) => Promise<void>;
   readonly openWysiwygLink: (href: string) => Promise<void>;
   readonly runEditorUpdateAction: () => Promise<void>;

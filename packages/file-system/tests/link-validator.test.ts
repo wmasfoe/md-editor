@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { validateMarkdownRelativeLinks } from "../src/link/index.ts";
 
 /** 跨两条校验入口比较结论：位置偏移可能不同，诊断结论必须一致。 */
@@ -208,14 +208,51 @@ describe("LinkValidator (本地相对链接与图片检查探针)", () => {
     expect(diagnostics.map(({ kind }) => kind)).toEqual(["missing"]);
   });
 
-  it("首选目标存在但读不了时，报告该目标的错误而不是换备用目标通过", async () => {
-    const diagnostics = await validateMarkdownRelativeLinks("[b](/work/docs/B.md#intro)", {
+  it.each([
+    {
+      preferred: { exists: true, accessError: true },
+      fallback: { exists: true },
+      denied: "/work/work/docs/B.md",
+    },
+    {
+      preferred: { exists: false, accessError: true },
+      fallback: { exists: true },
+      denied: "/work/work/docs/B.md",
+    },
+    {
+      preferred: { exists: false },
+      fallback: { exists: false, accessError: true },
+      denied: "/work/docs/B.md",
+    },
+  ])(
+    "reports access errors at $denied in candidate order",
+    async ({ preferred, fallback, denied }) => {
+      const probeTargets = vi.fn(async () => ({
+        "/work/work/docs/B.md": { ...preferred, headingLines: null },
+        "/work/docs/B.md": { ...fallback, headingLines: "# Intro" },
+      }));
+      const diagnostics = await validateMarkdownRelativeLinks("[b](/work/docs/B.md#intro)", {
+        documentPath: "/work/A.md",
+        workspaceRoot: "/work",
+        probeTargets,
+      });
+      expect(probeTargets).toHaveBeenCalledTimes(1);
+      expect(probeTargets).toHaveBeenCalledWith([
+        { path: "/work/work/docs/B.md", includeHeadings: true },
+        { path: "/work/docs/B.md", includeHeadings: true },
+      ]);
+      expect(diagnosticShape(diagnostics)).toEqual([["access-error", denied]]);
+    },
+  );
+
+  it("skips links whose candidate paths are all outside the workspace", async () => {
+    const probeTargets = vi.fn(async () => ({}));
+    const diagnostics = await validateMarkdownRelativeLinks("[b](../B.md#intro)", {
       documentPath: "/work/A.md",
       workspaceRoot: "/work",
-      probeTargets: async () => ({
-        "/work/docs/B.md": { exists: true, headingLines: null, accessError: true },
-      }),
+      probeTargets,
     });
-    expect(diagnostics.map(({ kind }) => kind)).toEqual(["access-error"]);
+    expect(probeTargets).not.toHaveBeenCalled();
+    expect(diagnostics).toEqual([]);
   });
 });

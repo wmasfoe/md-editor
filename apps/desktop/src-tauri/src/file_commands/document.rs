@@ -25,6 +25,7 @@ use super::{
     },
     tree::allow_asset_directory,
     types::MarkdownDocumentFile,
+    workspace_access::WorkspaceAccess,
 };
 
 /// 弹出系统原生文件打开对话框，选择并读取 Markdown 文件。
@@ -77,6 +78,20 @@ pub(crate) async fn open_markdown_document_at_path(
     })
 }
 
+/// 判断显式文档跳转的两个路径是否指向同一个规范化路径。
+#[tauri::command]
+pub(crate) async fn are_document_paths_equivalent(left: String, right: String) -> bool {
+    tauri::async_runtime::spawn_blocking(move || {
+        are_document_paths_equivalent_blocking(Path::new(&left), Path::new(&right))
+    })
+    .await
+    .unwrap_or(false)
+}
+
+pub(super) fn are_document_paths_equivalent_blocking(left: &Path, right: &Path) -> bool {
+    matches!((fs::canonicalize(left), fs::canonicalize(right)), (Ok(left), Ok(right)) if left == right)
+}
+
 /// 在工作区范围内读取一篇 Markdown（后台索引专用）。
 ///
 /// 与 [`open_markdown_document_at_path`] 的区别：真实路径必须落在 `root_path` 内，
@@ -100,49 +115,23 @@ pub(crate) fn read_workspace_markdown_file_blocking(
     root_path: &str,
     path: &str,
 ) -> Result<MarkdownDocumentFile, String> {
-    let root = canonicalize_existing_path(root_path, "workspace root")?;
-    let target = canonicalize_existing_path(path, "document")?;
-    // 归属判断绑定到**实际打开的文件**：
-    // 1. 用真实大小写/真实目录项比较（canonicalize 在 Windows 上返回磁盘上的真实拼写），
-    //    不再按 ASCII 折叠大小写，避免目录级大小写敏感时把不同目录当成同一个根；
-    // 2. 打开后再规范化一次，拼写变化说明目录在并发变化，拒绝读取；
-    // 3. 从已打开的句柄读取，校验与读取针对同一个对象。
-    if !is_inside_root_exact(&root, &target) {
-        return Err(format!(
-            "Refusing to read outside the workspace: {}",
-            target.display()
-        ));
-    }
-    if !is_markdown_path(&target) {
+    let workspace = WorkspaceAccess::open(Path::new(root_path))
+        .map_err(|error| format!("Failed to open workspace {root_path}: {error}"))?;
+    let (mut file, target) = workspace
+        .open_target(Path::new(path))
+        .map_err(|error| format!("Failed to open workspace document {path}: {error}"))?;
+    let metadata = file.metadata().map_err(|error| error.to_string())?;
+    if !metadata.is_file() || !is_markdown_path(&target) {
         return Err(format!("Not a Markdown document: {}", target.display()));
-    }
-    let mut file = fs::File::open(&target)
-        .map_err(|error| format!("Failed to open {}: {error}", target.display()))?;
-    let reopened = canonicalize_existing_path(path, "document")?;
-    if reopened != target {
-        return Err(format!(
-            "Document changed while opening: {}",
-            target.display()
-        ));
     }
     let mut markdown = String::new();
     file.read_to_string(&mut markdown)
         .map_err(|error| format!("Failed to read {}: {error}", target.display()))?;
     Ok(MarkdownDocumentFile {
         version: content_version(markdown.as_bytes()),
-        file_path: path_to_string(&target),
+        file_path: path_to_string(&strip_verbatim_prefix(&target)),
         markdown,
     })
-}
-
-/// 真实拼写下的「是否位于根目录内」。
-///
-/// 与 `ensure_path_inside_root` 的区别：不做 ASCII 大小写折叠，依赖 canonicalize 已经返回
-/// 磁盘上的真实拼写；因此对目录级大小写敏感的卷也成立。
-fn is_inside_root_exact(root: &Path, target: &Path) -> bool {
-    let root = strip_verbatim_prefix(root);
-    let target = strip_verbatim_prefix(target);
-    target.starts_with(&root)
 }
 
 /// 附加当前文档运行时到保存闸门（SaveCommitGate），分配单调递增的新 Epoch 与 Token ID。

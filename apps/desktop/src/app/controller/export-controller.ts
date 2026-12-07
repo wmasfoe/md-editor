@@ -321,6 +321,7 @@ function triggerPrintFallback(html: string): Promise<boolean> {
 }
 
 async function probeLinkTargets(
+  workspaceRoot: string | null,
   targets: readonly { readonly path: string; readonly includeHeadings: boolean }[],
 ): Promise<
   Readonly<
@@ -335,7 +336,7 @@ async function probeLinkTargets(
   >
 > {
   if (isTauri()) {
-    return invoke("inspect_markdown_link_targets", { targets });
+    return invoke("inspect_markdown_link_targets", { targets, workspaceRoot });
   }
   return Object.fromEntries(
     targets.map(({ path }) => [path, { exists: true, headingLines: null }]),
@@ -358,11 +359,11 @@ export async function checkDocumentLinksAndLint(
 
   const validateLinks = async (text: string): Promise<readonly LinkDiagnosticItem[]> => {
     if (!documentPath) return [];
+    const workspaceRoot = useFileTreeStore.getState().folder?.rootPath ?? null;
     const items = await validateMarkdownRelativeLinks(text, {
       documentPath,
-      // 与点击打开、关系索引共享同一候选链：`/docs/a.md` 在有工作区时按工作区根解析。
-      workspaceRoot: useFileTreeStore.getState().folder?.rootPath ?? null,
-      probeTargets: probeLinkTargets,
+      workspaceRoot,
+      probeTargets: (targets) => probeLinkTargets(workspaceRoot, targets),
     });
     return items.map((d) => ({
       from: d.from,

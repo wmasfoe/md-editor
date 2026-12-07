@@ -156,6 +156,9 @@ export async function validateMarkdownRelativeLinks(
       ? allPaths.filter((path) => isSameOrChildPath(path, workspaceRoot))
       : allPaths;
 
+    // This link has no target the automatic checker can inspect in the workspace.
+    if (paths.length === 0) continue;
+
     candidates.push({
       link: item,
       cleanPath: parts.pathText,
@@ -169,6 +172,8 @@ export async function validateMarkdownRelativeLinks(
       );
     }
   }
+
+  if (candidates.length === 0) return [];
 
   // 2. 异步并行探针存在性（按解析后路径去重）
   const existenceMap = new Map<
@@ -212,21 +217,15 @@ export async function validateMarkdownRelativeLinks(
   const diagnostics: LinkDiagnostic[] = [];
 
   for (const candidate of candidates) {
-    // 候选链上任何一条存在就算命中；只有全都不存在才报缺失。
-    const probed = candidate.paths.map((path) => ({
-      path,
-      probe: existenceMap.get(path),
-    }));
-    // 目标选择只看「是否存在」，与点击打开一致：首选存在但读不了时，报告**这个目标**的读取错误，
-    // 而不是悄悄换成备用文件再按它的标题通过。
-    const hit = probed.find((entry) => entry.probe?.exists);
-    const readableHit = hit && !hit.probe?.accessError ? hit : null;
-    const chosen = hit ?? probed.find((entry) => entry.probe) ?? null;
-    const resolvedPath = (readableHit ?? chosen)?.path ?? candidate.paths[0]!;
-    const probe = (readableHit ?? chosen)?.probe;
+    // A fallback is eligible only after the higher-priority path is confirmed missing.
+    const resolvedPath =
+      candidate.paths.find((path) => {
+        const probe = existenceMap.get(path);
+        return probe?.exists || probe?.accessError;
+      }) ?? candidate.paths[0]!;
+    const probe = existenceMap.get(resolvedPath);
 
-    const accessError = Boolean(chosen?.probe?.accessError);
-    if (accessError) {
+    if (probe?.accessError) {
       diagnostics.push({
         from: candidate.link.from,
         to: candidate.link.to,
