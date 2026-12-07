@@ -891,6 +891,8 @@ export const zhHant: TranslationSchema = {
     result:
       "已修復 {{fixed}} 處；{{dropped}} 處已失效或已手動修改；{{stale}} 處開啟文件已變更未套用",
     undoConflict: "{{conflicts}} 個文件已被修改，未復原",
+    indexUnavailable: "引用索引重新整理失敗，有一次移動的連結修復沒有算出來",
+    retry: "重試",
   },
   toasts: {
     saveSuccess: "儲存成功",
