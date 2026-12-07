@@ -17,7 +17,7 @@ import { bindBrowserDirtyDocumentGuard, bindTauriCloseGuard } from "../events/wi
 import { inspectLocalLinkTarget, openExternalTarget } from "../../desktop/link-service";
 import { openAboutWindowWithToast } from "../../desktop/about-window";
 import { listenToFolderChanged, listenToFolderMissing } from "../../desktop/folder-watcher-events";
-import { unwatchFolder } from "../../desktop/file-adapter";
+import { areDocumentPathsEquivalent, unwatchFolder } from "../../desktop/file-adapter";
 import { listenToDesktopFileOpens } from "../../desktop/file-open-events";
 import { APP_DISPLAY_NAME } from "../../lib/app-name";
 import { isExternalSchemeLink, isHttpLink, splitLinkHref } from "@md-editor/file-system";
@@ -1163,8 +1163,8 @@ export function useDesktopEditorController({
     replaceDocument,
     refreshFolderForDocumentPath,
     getRendererPorts,
-    currentFilePath: () => runtime.document.getSnapshot().filePath,
-    currentMarkdown: () => runtime.document.getSnapshot().markdown,
+    getSnapshot: runtime.document.getSnapshot,
+    arePathsEquivalent: areDocumentPathsEquivalent,
   });
 
   return {

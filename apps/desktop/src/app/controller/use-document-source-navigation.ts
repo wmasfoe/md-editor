@@ -1,81 +1,133 @@
-/**
- * @file use-document-source-navigation.ts
- * @description 「打开文档并滚动到某一行」的宿主能力（引用位置列表跳转用）。
- *
- * 单独成文件而不是塞进 `useDesktopEditorController`：控制器已经到了结构阈值的边缘，
- * 这类「打开 + 定位」的组合动作属于宿主导航职责，抽出来后两边都能单独测试。
- */
-
-import { useCallback } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import type { EditorUiActionsContextValue } from "@md-editor/app-ui";
-import type { MarkdownDocumentFile, RuntimeFileService } from "@md-editor/file-system";
+import type { DocumentSnapshot } from "@md-editor/core";
+import {
+  normalizePath,
+  type MarkdownDocumentFile,
+  type RuntimeFileService,
+} from "@md-editor/file-system";
+import {
+  extractReferenceSource,
+  LARGE_REFERENCE_DOCUMENT_CHARS,
+} from "../references/reference-extraction";
+import type { ReferenceLocation } from "../references/reference-index";
+import { extractReferenceSourceInWorker } from "../references/reference-worker";
 
 export interface DocumentSourceNavigationDeps {
   readonly ensureDiscardAllowed: () => Promise<boolean>;
-  readonly fileService: RuntimeFileService;
+  readonly fileService: Pick<RuntimeFileService, "openDocumentAtPath">;
   readonly replaceDocument: (document: MarkdownDocumentFile) => void;
   readonly refreshFolderForDocumentPath: (documentPath: string) => Promise<void>;
   readonly getRendererPorts: EditorUiActionsContextValue["getRendererPorts"];
-  readonly currentFilePath: () => string | null;
-  /** 当前前台文档的正文；用来确认「等待期间用户没有换文档或继续编辑」。 */
-  readonly currentMarkdown: () => string;
+  readonly getSnapshot: () => DocumentSnapshot;
+  readonly arePathsEquivalent: (left: string, right: string) => Promise<boolean>;
 }
 
-/** 源码偏移所在行（1 起），与扫描器同一口径（CR / CRLF / LF）。 */
-function lineAtOffset(markdown: string, offset: number): number {
-  const limit = Math.max(0, Math.min(offset, markdown.length));
-  let line = 1;
-  for (let index = 0; index < limit; index += 1) {
-    const code = markdown.charCodeAt(index);
-    if (code !== 10 && code !== 13) continue;
-    if (code === 13 && markdown.charCodeAt(index + 1) === 10 && index + 1 < limit) index += 1;
-    line += 1;
-  }
-  return line;
+function isSameDocumentRevision(before: DocumentSnapshot, current: DocumentSnapshot): boolean {
+  return (
+    before.documentGeneration === current.documentGeneration &&
+    before.contentRevision === current.contentRevision
+  );
 }
 
-/** 返回 `openDocumentAtSourceLine(filePath, line, offset?)`。 */
+async function resolveReferenceLine(
+  location: ReferenceLocation,
+  markdown: string,
+  signal: AbortSignal,
+): Promise<number | null> {
+  if (!location.occurrence) return location.line;
+  const { key, ordinal, count } = location.occurrence;
+  const current =
+    markdown.length > LARGE_REFERENCE_DOCUMENT_CHARS
+      ? await extractReferenceSourceInWorker(markdown, signal)
+      : extractReferenceSource(markdown);
+  const index = current.occurrences.findIndex(
+    (occurrence) =>
+      occurrence.key === key && occurrence.ordinal === ordinal && occurrence.count === count,
+  );
+  return current.lines[index] ?? null;
+}
+
 export function useDocumentSourceNavigation(
   deps: DocumentSourceNavigationDeps,
-): (filePath: string, line: number, offset?: number) => Promise<void> {
+): (location: ReferenceLocation) => Promise<void> {
   const {
     ensureDiscardAllowed,
     fileService,
     replaceDocument,
     refreshFolderForDocumentPath,
     getRendererPorts,
-    currentFilePath,
-    currentMarkdown,
+    getSnapshot,
+    arePathsEquivalent,
   } = deps;
+  const pending = useRef<AbortController | null>(null);
+  useEffect(() => () => pending.current?.abort(), []);
 
   return useCallback(
-    async (filePath: string, line: number, offset?: number) => {
-      if (currentFilePath() !== filePath) {
-        // 记录「确认丢弃」时的前台文档与正文：等待读取期间用户可能切到别的文档并继续写，
-        // 晚到的结果不能把那份新草稿覆盖掉。
-        const originPath = currentFilePath();
-        const originMarkdown = currentMarkdown();
-        if (!(await ensureDiscardAllowed())) return;
-        const document = await fileService.openDocumentAtPath(filePath);
-        if (currentFilePath() !== originPath || currentMarkdown() !== originMarkdown) return;
-        replaceDocument(document);
-        await refreshFolderForDocumentPath(document.filePath);
+    async (location: ReferenceLocation) => {
+      pending.current?.abort();
+      const controller = new AbortController();
+      pending.current = controller;
+      const { signal } = controller;
+      function flushEdits(): DocumentSnapshot {
+        const access = getRendererPorts();
+        if (access.status === "available") access.ports.flushPendingEdits?.();
+        return getSnapshot();
       }
-      // 等待打开/刷新期间用户可能已经切到别的文档：只在目标文档确实在前台时滚动，
-      // 否则会把另一篇文档滚到同一行。
-      if (currentFilePath() !== filePath) return;
-      const access = getRendererPorts();
-      if (access.status !== "available") return;
-      // 索引可能落后于正文（大文档覆盖层是空闲重建的）：有偏移就按**当前**正文重算行号。
-      const liveLine = offset === undefined ? line : lineAtOffset(currentMarkdown(), offset);
-      access.ports.scrollToLine(Math.max(1, liveLine));
+      function isCurrent(snapshot: DocumentSnapshot): boolean {
+        const current = flushEdits();
+        return (
+          !signal.aborted &&
+          isSameDocumentRevision(snapshot, current) &&
+          snapshot.filePath === current.filePath
+        );
+      }
+
+      try {
+        const before = flushEdits();
+        const sourcePath = location.sourcePath;
+        const alreadyOpen =
+          before.filePath !== null &&
+          (normalizePath(before.filePath) === normalizePath(sourcePath) ||
+            (await arePathsEquivalent(before.filePath, sourcePath)));
+        if (!isCurrent(before)) return;
+
+        let target = before;
+        if (!alreadyOpen) {
+          if (!(await ensureDiscardAllowed()) || signal.aborted) return;
+          // Save and Continue can assign the first path. Capture the authorized state after saving.
+          const authorized = flushEdits();
+          if (!isSameDocumentRevision(before, authorized)) return;
+          const document = await fileService.openDocumentAtPath(sourcePath);
+          if (!isCurrent(authorized)) return;
+          replaceDocument(document);
+          target = getSnapshot();
+          if (
+            !target.filePath ||
+            normalizePath(target.filePath) !== normalizePath(document.filePath)
+          )
+            return;
+          await refreshFolderForDocumentPath(document.filePath);
+        }
+        if (!isCurrent(target)) return;
+        // Read positions from the live LF buffer. Indexed disk offsets may use CRLF or predate edits.
+        const line = await resolveReferenceLine(location, target.markdown, signal);
+        if (!isCurrent(target)) return;
+        if (line === null) throw new Error("The selected Markdown reference has changed");
+        const access = getRendererPorts();
+        if (access.status === "available") access.ports.scrollToLine(line);
+      } catch (error) {
+        if (!signal.aborted) throw error;
+      } finally {
+        if (pending.current === controller) pending.current = null;
+      }
     },
     [
-      currentFilePath,
-      currentMarkdown,
+      arePathsEquivalent,
       ensureDiscardAllowed,
       fileService,
       getRendererPorts,
+      getSnapshot,
       refreshFolderForDocumentPath,
       replaceDocument,
     ],

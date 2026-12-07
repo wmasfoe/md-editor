@@ -10,13 +10,14 @@ import { ArrowTopRightOnSquareIcon, XMarkIcon } from "@heroicons/react/24/outlin
 import { basename } from "@md-editor/file-system";
 import { useTranslation } from "@md-editor/i18n";
 import { useEffect, useRef } from "react";
+import type { ReferenceLocation } from "../../app/references/reference-index";
 import type { ReferenceGraphViewEdge } from "../../lib/reference-graph-view";
 
 export interface GraphEdgeListProps {
   readonly edge: ReferenceGraphViewEdge;
   readonly onClose: () => void;
   readonly onOpenDocument: (path: string) => void;
-  readonly onOpenSourceLine?: (path: string, line: number, offset: number) => void;
+  readonly onOpenSourceLine?: (location: ReferenceLocation) => void;
 }
 
 const rowIconClassName =
@@ -76,7 +77,7 @@ export function GraphEdgeList({
                 title={location.sourcePath}
                 onClick={() => {
                   if (onOpenSourceLine && line !== null) {
-                    onOpenSourceLine(location.sourcePath, line, location.sourceRange.from);
+                    onOpenSourceLine(location);
                   } else onOpenDocument(location.sourcePath);
                 }}
               >

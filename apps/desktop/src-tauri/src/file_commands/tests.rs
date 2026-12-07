@@ -7,6 +7,8 @@ use std::{
 use crate::document_sync::content_version;
 use crate::save_runtime::{SaveCommitResult, SaveWarning};
 
+#[cfg(unix)]
+use super::document::are_document_paths_equivalent_blocking;
 use super::{
     assets::{
         inspect_markdown_link_targets_blocking, link_href_to_path, markdown_heading_context,
@@ -15,13 +17,14 @@ use super::{
     document::{
         commit_markdown_save_with, read_workspace_markdown_file_blocking, write_atomically,
     },
-    mutations::create_markdown_tree_item,
+    mutations::{check_path_exists_blocking, create_markdown_tree_item},
     path_utils::{
         file_tree_relative_path, markdown_relative_path, markdown_relative_path_with_preference,
         path_to_string, reveal_target_path,
     },
     tree::build_markdown_folder,
     types::{CreateTreeItemKind, MarkdownFileTreeNode, MarkdownFileTreeNodeKind},
+    workspace_access::WorkspaceAccess,
 };
 
 #[test]
@@ -33,24 +36,27 @@ fn batch_link_probe_reads_unicode_markdown_once_and_preserves_missing_status() {
     let missing = root.join("missing.md");
     let invalid_utf8 = root.join("invalid.md");
     fs::write(&invalid_utf8, [0xff, 0xfe]).unwrap();
-    let result = inspect_markdown_link_targets_blocking(vec![
-        LinkTargetProbeRequest {
-            path: path.to_string_lossy().into_owned(),
-            include_headings: true,
-        },
-        LinkTargetProbeRequest {
-            path: path.to_string_lossy().into_owned(),
-            include_headings: false,
-        },
-        LinkTargetProbeRequest {
-            path: missing.to_string_lossy().into_owned(),
-            include_headings: false,
-        },
-        LinkTargetProbeRequest {
-            path: invalid_utf8.to_string_lossy().into_owned(),
-            include_headings: false,
-        },
-    ]);
+    let result = inspect_markdown_link_targets_blocking(
+        vec![
+            LinkTargetProbeRequest {
+                path: path.to_string_lossy().into_owned(),
+                include_headings: true,
+            },
+            LinkTargetProbeRequest {
+                path: path.to_string_lossy().into_owned(),
+                include_headings: false,
+            },
+            LinkTargetProbeRequest {
+                path: missing.to_string_lossy().into_owned(),
+                include_headings: false,
+            },
+            LinkTargetProbeRequest {
+                path: invalid_utf8.to_string_lossy().into_owned(),
+                include_headings: false,
+            },
+        ],
+        None,
+    );
     let found = result.get(&path.to_string_lossy().to_string()).unwrap();
     assert!(found.exists);
     assert_eq!(found.heading_lines.as_deref(), Some("# API"));
@@ -64,10 +70,13 @@ fn batch_link_probe_reads_unicode_markdown_once_and_preserves_missing_status() {
     assert!(invalid.exists);
     assert!(invalid.heading_lines.is_none());
     assert!(!invalid.access_error);
-    let anchored_invalid = inspect_markdown_link_targets_blocking(vec![LinkTargetProbeRequest {
-        path: invalid_utf8.to_string_lossy().into_owned(),
-        include_headings: true,
-    }]);
+    let anchored_invalid = inspect_markdown_link_targets_blocking(
+        vec![LinkTargetProbeRequest {
+            path: invalid_utf8.to_string_lossy().into_owned(),
+            include_headings: true,
+        }],
+        None,
+    );
     assert!(anchored_invalid[&invalid_utf8.to_string_lossy().to_string()].access_error);
     fs::remove_dir_all(root).unwrap();
 }
@@ -79,10 +88,13 @@ fn link_probe_returns_only_heading_lines_from_large_markdown_body() {
     let path = root.join("guide.md");
     let body = "body text ".repeat(100_000);
     fs::write(&path, format!("# Guide\n\n## API Reference\n\n{body}")).unwrap();
-    let result = inspect_markdown_link_targets_blocking(vec![LinkTargetProbeRequest {
-        path: path.to_string_lossy().into_owned(),
-        include_headings: true,
-    }]);
+    let result = inspect_markdown_link_targets_blocking(
+        vec![LinkTargetProbeRequest {
+            path: path.to_string_lossy().into_owned(),
+            include_headings: true,
+        }],
+        Some(&root),
+    );
     assert_eq!(
         result[&path.to_string_lossy().to_string()]
             .heading_lines
@@ -552,6 +564,68 @@ fn unique_test_directory(label: &str) -> PathBuf {
 }
 
 #[test]
+fn workspace_access_checks_the_opened_object_and_fails_if_paths_are_unresolvable() {
+    let base = unique_test_directory("workspace-opened-handle");
+    let root = base.join("workspace");
+    fs::create_dir_all(&root).unwrap();
+    let inside = root.join("inside.md");
+    let outside = base.join("outside.md");
+    fs::write(&inside, "# Inside").unwrap();
+    fs::write(&outside, "# Outside").unwrap();
+    let workspace = WorkspaceAccess::open(&root).unwrap();
+    assert!(workspace
+        .checked_path(&fs::File::open(&inside).unwrap())
+        .is_ok());
+    assert_eq!(
+        workspace
+            .checked_path(&fs::File::open(&outside).unwrap())
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::PermissionDenied,
+    );
+    assert!(workspace.open_target(&root.join("missing.md")).is_err());
+    assert!(WorkspaceAccess::open(&root.join("missing-root")).is_err());
+    drop(workspace);
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn workspace_access_drops_results_after_the_opened_root_moves() {
+    let base = unique_test_directory("workspace-moved-root");
+    let root = base.join("workspace");
+    fs::create_dir_all(&root).unwrap();
+    let target = root.join("document.md");
+    fs::write(&target, "# Before move").unwrap();
+    let workspace = WorkspaceAccess::open(&root).unwrap();
+    fs::rename(&root, base.join("moved")).unwrap();
+    fs::create_dir(&root).unwrap();
+    fs::write(&target, "# Other directory").unwrap();
+    assert!(workspace.open_target(&target).is_err());
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn workspace_access_preserves_unc_share_and_case_sensitive_directory_boundaries() {
+    use super::workspace_access::path_is_in_workspace;
+
+    let root = Path::new(r"\\?\UNC\server\share\Workspace");
+    assert!(path_is_in_workspace(
+        Path::new(r"\\?\UNC\server\share\Workspace\docs\A.md"),
+        root,
+    ));
+    assert!(!path_is_in_workspace(
+        Path::new(r"\\?\UNC\server\share\workspace\docs\A.md"),
+        root,
+    ));
+    assert!(!path_is_in_workspace(
+        Path::new(r"\\?\UNC\server\other\Workspace\docs\A.md"),
+        root,
+    ));
+}
+
+#[test]
 fn workspace_read_rejects_targets_outside_the_root() {
     let root = unique_test_directory("workspace-read-inside");
     let outside = unique_test_directory("workspace-read-outside");
@@ -598,6 +672,43 @@ fn workspace_read_allows_internal_symlinks_and_rejects_external_ones() {
     )
     .expect("a symlink that resolves inside the root is readable");
     assert_eq!(inside.markdown, "# Real\n");
+
+    let inside_link = root.join("inside-link.md");
+    let outside_link = root.join("outside-link.md");
+    let missing = root.join("missing.md");
+    assert!(are_document_paths_equivalent_blocking(
+        &inside_link,
+        &root.join("real.md")
+    ));
+    assert!(!are_document_paths_equivalent_blocking(
+        &outside_link,
+        &root.join("real.md")
+    ));
+    assert!(check_path_exists_blocking(&inside_link, Some(&root)));
+    assert!(!check_path_exists_blocking(&outside_link, Some(&root)));
+    let probes = inspect_markdown_link_targets_blocking(
+        [&inside_link, &outside_link, &missing]
+            .into_iter()
+            .map(|path| LinkTargetProbeRequest {
+                path: path_to_string(path),
+                include_headings: true,
+            })
+            .collect(),
+        Some(&root),
+    );
+    assert_eq!(
+        probes[&path_to_string(&inside_link)]
+            .heading_lines
+            .as_deref(),
+        Some("# Real")
+    );
+    let rejected = &probes[&path_to_string(&outside_link)];
+    assert!(rejected.access_error);
+    assert!(!rejected.exists);
+    assert_eq!(rejected.heading_lines, None);
+    let absent = &probes[&path_to_string(&missing)];
+    assert!(!absent.exists);
+    assert!(!absent.access_error);
 
     let outside_result = read_workspace_markdown_file_blocking(
         &path_to_string(&root),

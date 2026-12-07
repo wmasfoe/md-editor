@@ -13,6 +13,7 @@ use super::{
     },
     tree::build_markdown_folder,
     types::{CreateTreeItemKind, FileTreeMutationResult},
+    workspace_access::WorkspaceAccess,
 };
 
 /// 在工作区指定父目录下创建新的 Markdown 文件或子文件夹。
@@ -172,8 +173,21 @@ pub(crate) fn reveal_file_tree_item_in_finder(
 
 /// 检查给定路径是否存在于本地文件系统。
 #[tauri::command]
-pub(crate) fn check_path_exists(path: String) -> bool {
-    Path::new(&path).exists()
+pub(crate) async fn check_path_exists(path: String, workspace_root: Option<String>) -> bool {
+    tauri::async_runtime::spawn_blocking(move || {
+        check_path_exists_blocking(Path::new(&path), workspace_root.as_deref().map(Path::new))
+    })
+    .await
+    .unwrap_or(false)
+}
+
+pub(super) fn check_path_exists_blocking(path: &Path, workspace_root: Option<&Path>) -> bool {
+    match workspace_root {
+        Some(root) => WorkspaceAccess::open(root)
+            .and_then(|workspace| workspace.open_target(path))
+            .is_ok(),
+        None => path.exists(),
+    }
 }
 
 /// 打开外部 URL 链接或本地目标文件。

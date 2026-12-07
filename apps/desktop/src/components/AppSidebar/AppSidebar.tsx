@@ -17,7 +17,10 @@ import { useDocumentSnapshot } from "../../app/document-store";
 import { useDocumentUiStore } from "../../app/stores/document-ui-store";
 import { useFileTreeStore } from "../../app/stores/file-tree-store";
 import { useReferenceGraphStore } from "../../app/stores/reference-graph-store";
-import { useReferenceIndexStore } from "../../app/stores/reference-index-store";
+import {
+  createDesktopReferenceScannerPorts,
+  createReferenceIndexStore,
+} from "../../app/stores/reference-index-store";
 import { useSidebarStore } from "../../app/stores/sidebar-store";
 import { useToastStore } from "../../app/stores/toast-store";
 import type { SidebarMode } from "../../types";
@@ -104,6 +107,12 @@ export function AppSidebar({
     () => countMatchedFiles(folderTree, fileSearchQuery),
     [folderTree, fileSearchQuery],
   );
+
+  const useReferenceIndexStore = useMemo(
+    () => createReferenceIndexStore({ ports: createDesktopReferenceScannerPorts(fileService) }),
+    [fileService],
+  );
+  useEffect(() => () => useReferenceIndexStore.getState().dispose(), [useReferenceIndexStore]);
 
   const referenceIndexStatus = useReferenceIndexStore((s) => s.status);
   const referenceDocuments = useReferenceIndexStore((s) => s.documents);
@@ -355,9 +364,8 @@ export function AppSidebar({
               onRetry={() => void retryReferenceIndex()}
               onSelectDocument={handleSelectGraphDocument}
               onOpenDocument={handleOpenGraphDocument}
-              onOpenSourceLine={(path, line, offset) => {
-                // 目标可能刚被删除或不可读：给出与文件树一致的失败反馈，别留下未处理的拒绝。
-                openDocumentAtSourceLine(path, line, offset).catch(() => {
+              onOpenSourceLine={(location) => {
+                openDocumentAtSourceLine(location).catch(() => {
                   useToastStore.getState().showToast(t("graph.openSourceFailed"));
                 });
               }}

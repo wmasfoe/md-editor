@@ -4,6 +4,7 @@
 
 use std::{
     fs,
+    io::{self, Read},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -20,6 +21,7 @@ use super::{
     },
     tree::allow_asset_directory,
     types::{LinkedFileKind, LinkedFileTarget, PastedImageFile, ThemeCssFile},
+    workspace_access::WorkspaceAccess,
 };
 
 /// 将剪贴板粘贴的图片二进制数据写入文档资产目录，并返回格式化后的 Markdown 相对路径。
@@ -111,14 +113,18 @@ pub(crate) struct LinkTargetProbeRequest {
 #[tauri::command]
 pub(crate) async fn inspect_markdown_link_targets(
     targets: Vec<LinkTargetProbeRequest>,
+    workspace_root: Option<String>,
 ) -> Result<std::collections::HashMap<String, LinkTargetProbe>, String> {
-    tauri::async_runtime::spawn_blocking(move || inspect_markdown_link_targets_blocking(targets))
-        .await
-        .map_err(|error| format!("Failed to inspect Markdown link targets: {error}"))
+    tauri::async_runtime::spawn_blocking(move || {
+        inspect_markdown_link_targets_blocking(targets, workspace_root.as_deref().map(Path::new))
+    })
+    .await
+    .map_err(|error| format!("Failed to inspect Markdown link targets: {error}"))
 }
 
 pub(crate) fn inspect_markdown_link_targets_blocking(
     targets: Vec<LinkTargetProbeRequest>,
+    workspace_root: Option<&Path>,
 ) -> std::collections::HashMap<String, LinkTargetProbe> {
     let mut unique = std::collections::HashMap::<String, bool>::new();
     for target in targets {
@@ -127,42 +133,70 @@ pub(crate) fn inspect_markdown_link_targets_blocking(
             .and_modify(|include| *include |= target.include_headings)
             .or_insert(target.include_headings);
     }
-    let mut results = std::collections::HashMap::new();
-    for (path, include_headings) in unique {
-        let target = Path::new(&path);
-        let metadata = match fs::metadata(target) {
-            Ok(metadata) => metadata,
-            Err(error) => {
-                results.insert(
-                    path,
-                    LinkTargetProbe {
-                        exists: false,
-                        heading_lines: None,
-                        access_error: error.kind() != std::io::ErrorKind::NotFound,
-                    },
-                );
-                continue;
-            }
-        };
-        let (heading_lines, access_error) =
-            if include_headings && metadata.is_file() && is_markdown_path(target) {
-                match fs::read_to_string(target) {
-                    Ok(content) => (Some(markdown_heading_context(&content)), false),
-                    Err(_) => (None, true),
-                }
-            } else {
-                (None, false)
+    let workspace = workspace_root.map(WorkspaceAccess::open).transpose();
+    unique
+        .into_iter()
+        .map(|(path, include_headings)| {
+            let target = Path::new(&path);
+            let probe = match &workspace {
+                Ok(Some(workspace)) => probe_workspace_target(workspace, target, include_headings),
+                Ok(None) => probe_standalone_target(target, include_headings),
+                Err(_) => LinkTargetProbe::unavailable(true),
             };
-        results.insert(
-            path,
-            LinkTargetProbe {
-                exists: true,
-                heading_lines,
-                access_error,
-            },
-        );
+            (path, probe)
+        })
+        .collect()
+}
+
+impl LinkTargetProbe {
+    fn unavailable(access_error: bool) -> Self {
+        Self {
+            exists: false,
+            heading_lines: None,
+            access_error,
+        }
     }
-    results
+
+    fn present(content: io::Result<Option<String>>) -> Self {
+        Self {
+            exists: true,
+            access_error: content.is_err(),
+            heading_lines: content
+                .ok()
+                .flatten()
+                .map(|body| markdown_heading_context(&body)),
+        }
+    }
+}
+
+fn probe_workspace_target(
+    workspace: &WorkspaceAccess,
+    target: &Path,
+    include_headings: bool,
+) -> LinkTargetProbe {
+    let (mut file, opened) = match workspace.open_target(target) {
+        Ok(opened) => opened,
+        Err(error) => return LinkTargetProbe::unavailable(error.kind() != io::ErrorKind::NotFound),
+    };
+    LinkTargetProbe::present((|| {
+        if !include_headings || !is_markdown_path(&opened) || !file.metadata()?.is_file() {
+            return Ok(None);
+        }
+        // Read headings from the verified handle so the path is never reopened.
+        let mut markdown = String::new();
+        file.read_to_string(&mut markdown)?;
+        Ok(Some(markdown))
+    })())
+}
+
+fn probe_standalone_target(target: &Path, include_headings: bool) -> LinkTargetProbe {
+    match fs::metadata(target) {
+        Ok(metadata) if include_headings && metadata.is_file() && is_markdown_path(target) => {
+            LinkTargetProbe::present(fs::read_to_string(target).map(Some))
+        }
+        Ok(_) => LinkTargetProbe::present(Ok(None)),
+        Err(error) => LinkTargetProbe::unavailable(error.kind() != io::ErrorKind::NotFound),
+    }
 }
 
 pub(crate) fn markdown_heading_context(markdown: &str) -> String {

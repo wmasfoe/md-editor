@@ -17,7 +17,7 @@ import { ArrowTopRightOnSquareIcon } from "@heroicons/react/24/outline";
 import { useTranslation } from "@md-editor/i18n";
 import { cx } from "../../lib/cx";
 import {
-  useEffect,
+  useLayoutEffect,
   useId,
   useMemo,
   useRef,
@@ -123,7 +123,7 @@ export function GraphCanvas({
   const [hoveredPath, setHoveredPath] = useState<string | null>(null);
   const arrowId = `reference-graph-arrow-${useId().replace(/[:]/g, "")}`;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = containerRef.current;
     if (!element) return;
     const measure = () => setViewport({ width: element.clientWidth, height: element.clientHeight });
@@ -146,13 +146,6 @@ export function GraphCanvas({
     [layout.height, layout.width, zoom],
   );
 
-  // 布局或缩放变化后把视口居中，否则大图首屏停在左上角、看不到任何节点。
-  useEffect(() => {
-    const element = containerRef.current;
-    if (!element) return;
-    element.scrollLeft = Math.max(0, (fitted.width - element.clientWidth) / 2);
-    element.scrollTop = Math.max(0, (fitted.height - element.clientHeight) / 2);
-  }, [fitted.height, fitted.width]);
   const positions = useMemo(() => {
     const map = new Map<string, CanvasPoint>();
     for (const node of layout.nodes) map.set(node.path, { x: node.x, y: node.y });
@@ -168,6 +161,18 @@ export function GraphCanvas({
     if (focusedPath && view.nodes.some((node) => node.path === focusedPath)) return focusedPath;
     return view.centerPath ?? view.nodes[0]?.path ?? null;
   }, [focusedPath, view]);
+
+  const entryPath = view.centerPath ?? view.nodes[0]?.path;
+  const entry = entryPath ? positions.get(entryPath) : undefined;
+  const entryX = entry?.x;
+  const entryY = entry?.y;
+  // The center of an overview ring is empty. Start at the same node that receives Tab focus.
+  useLayoutEffect(() => {
+    const element = containerRef.current;
+    if (!element || entryX === undefined || entryY === undefined) return;
+    element.scrollLeft = entryX * zoom - element.clientWidth / 2;
+    element.scrollTop = entryY * zoom - element.clientHeight / 2;
+  }, [entryPath, entryX, entryY, viewport.width, viewport.height, zoom]);
 
   function findNodeElement(path: string): SVGGElement | null {
     const candidates = containerRef.current?.querySelectorAll<SVGGElement>("[data-graph-node]");
@@ -278,21 +283,9 @@ export function GraphCanvas({
   const showOpenButton = openPoint !== undefined && openPath !== null;
 
   return (
-    <div
-      ref={containerRef}
-      role="list"
-      aria-label={t("graph.listAria")}
-      className="relative min-h-0 flex-1 overflow-auto p-0"
-      onKeyDown={handleKeyDown}
-      onMouseLeave={() => setHoveredPath(null)}
-      onBlur={(event) => {
-        // 焦点离开整张图时清掉游标，roving tabindex 回到中心节点。
-        if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
-        setFocusedPath(null);
-      }}
-    >
+    <div className="flex min-h-0 flex-1 flex-col">
       <div
-        className="absolute right-1 top-1 z-10 flex items-center gap-0.5 rounded-lg border border-[var(--theme-border)] bg-[var(--theme-chrome)] p-0.5"
+        className="z-10 m-1 flex shrink-0 items-center gap-0.5 self-end rounded-lg border border-[var(--theme-border)] bg-[var(--theme-chrome)] p-0.5"
         role="group"
         aria-label={t("graph.zoomAria")}
       >
@@ -315,139 +308,156 @@ export function GraphCanvas({
       </div>
 
       <div
-        className="relative"
-        style={{ width: fitted.width, height: fitted.height, minWidth: "100%", minHeight: "100%" }}
+        ref={containerRef}
+        role="list"
+        aria-label={t("graph.listAria")}
+        className="relative min-h-0 flex-1 overflow-auto"
+        onKeyDown={handleKeyDown}
+        onMouseLeave={() => setHoveredPath(null)}
+        onBlur={(event) => {
+          // 焦点离开整张图时清掉游标，roving tabindex 回到中心节点。
+          if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+          setFocusedPath(null);
+        }}
       >
         <div
-          className="relative origin-top-left"
-          style={{ width: layout.width, height: layout.height, transform: `scale(${zoom})` }}
+          className="relative mx-auto overflow-hidden"
+          style={{ width: fitted.width, height: fitted.height }}
         >
-          <svg
-            role="presentation"
-            width={layout.width}
-            height={layout.height}
-            className="block overflow-visible"
+          <div
+            className="relative origin-top-left"
+            style={{ width: layout.width, height: layout.height, transform: `scale(${zoom})` }}
           >
-            <defs>
-              <marker
-                id={arrowId}
-                viewBox="0 0 8 8"
-                refX={6.5}
-                refY={4}
-                markerWidth={8}
-                markerHeight={8}
-                orient="auto"
-              >
-                <path
-                  d="M0 0.5 L6.5 4 L0 7.5 z"
-                  className="fill-[var(--theme-border-strong)]"
-                  aria-hidden="true"
-                />
-              </marker>
-            </defs>
-
-            <g>
-              {view.edges.map((edge) => {
-                const from = positions.get(edge.from);
-                const to = positions.get(edge.to);
-                if (!from || !to) return null;
-                const geometry = createEdgeGeometry(from, to);
-                if (!geometry) return null;
-                const edgeLabel = t("graph.edgeAria", {
-                  from: nameOfPath.get(edge.from) ?? edge.from,
-                  to: nameOfPath.get(edge.to) ?? edge.to,
-                  places: String(edge.count),
-                });
-                return (
-                  <g key={`${edge.from}\u0000${edge.to}`} role="listitem" aria-label={edgeLabel}>
-                    <path
-                      d={geometry.d}
-                      fill="none"
-                      strokeWidth={1.25}
-                      markerEnd={`url(#${arrowId})`}
-                      className="pointer-events-none stroke-[var(--theme-border-strong)]"
-                    />
-                    <path
-                      d={geometry.d}
-                      fill="none"
-                      stroke="transparent"
-                      strokeWidth={EDGE_HIT_WIDTH}
-                      strokeLinecap="round"
-                      role="button"
-                      tabIndex={0}
-                      aria-label={edgeLabel}
-                      className="cursor-pointer outline-none transition-[stroke] duration-150 ease-out hover:stroke-[var(--theme-primary-soft)] focus-visible:stroke-[var(--theme-primary-soft)] motion-reduce:transition-none"
-                      onClick={() => onSelectEdge(edge)}
-                      onKeyDown={(event) => handleEdgeKeyDown(event, edge)}
-                    />
-                    <text
-                      x={geometry.labelX}
-                      y={geometry.labelY}
-                      textAnchor="middle"
-                      dominantBaseline="middle"
-                      strokeWidth={3}
-                      paintOrder="stroke"
-                      className="pointer-events-none fill-[var(--theme-control-subtle)] stroke-[var(--theme-chrome)] text-[11px] leading-4"
-                      aria-hidden="true"
-                    >
-                      {edge.count}
-                    </text>
-                  </g>
-                );
-              })}
-            </g>
-
-            <g>
-              {view.nodes.map((node) => {
-                const point = positions.get(node.path);
-                if (!point) return null;
-                return (
-                  <GraphNode
-                    key={node.path}
-                    node={node}
-                    x={point.x}
-                    y={point.y}
-                    label={t("graph.nodeAria", {
-                      name: node.name,
-                      incoming: String(node.incomingCount),
-                      outgoing: String(node.outgoingCount),
-                    })}
-                    isTabbable={node.path === tabbablePath}
-                    isFocused={node.path === tabbablePath}
-                    onFocusNode={setFocusedPath}
-                    onHoverNode={setHoveredPath}
-                    onContextNode={handleNodeContextMenu}
-                    onSelect={handleSelect}
-                    onOpen={onOpenDocument}
-                  />
-                );
-              })}
-            </g>
-          </svg>
-
-          {showOpenButton && openPoint ? (
-            <button
-              type="button"
-              className="absolute grid place-items-center rounded-lg border border-[var(--theme-border)] bg-[var(--theme-chrome)] text-[var(--theme-control-subtle)] transition-colors duration-150 ease-out hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] motion-reduce:transition-none [&_svg]:size-4 [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:stroke-[1.35] [&_svg]:[stroke-linecap:round] [&_svg]:[stroke-linejoin:round]"
-              style={{
-                left:
-                  openPoint.x + GRAPH_NODE_BOX.width / 2 - OPEN_BUTTON_SIZE - OPEN_BUTTON_OFFSET_X,
-                top: openPoint.y - GRAPH_NODE_BOX.height / 2 - OPEN_BUTTON_OFFSET_Y,
-                width: OPEN_BUTTON_SIZE,
-                height: OPEN_BUTTON_SIZE,
-              }}
-              aria-label={t("graph.openDocumentAria", {
-                name: nameOfPath.get(openPath) ?? openPath,
-              })}
-              title={t("graph.openDocument")}
-              onClick={(event) => {
-                event.stopPropagation();
-                onOpenDocument(openPath);
-              }}
+            <svg
+              role="presentation"
+              width={layout.width}
+              height={layout.height}
+              className="block overflow-visible"
             >
-              <ArrowTopRightOnSquareIcon aria-hidden="true" />
-            </button>
-          ) : null}
+              <defs>
+                <marker
+                  id={arrowId}
+                  viewBox="0 0 8 8"
+                  refX={6.5}
+                  refY={4}
+                  markerWidth={8}
+                  markerHeight={8}
+                  orient="auto"
+                >
+                  <path
+                    d="M0 0.5 L6.5 4 L0 7.5 z"
+                    className="fill-[var(--theme-border-strong)]"
+                    aria-hidden="true"
+                  />
+                </marker>
+              </defs>
+
+              <g>
+                {view.edges.map((edge) => {
+                  const from = positions.get(edge.from);
+                  const to = positions.get(edge.to);
+                  if (!from || !to) return null;
+                  const geometry = createEdgeGeometry(from, to);
+                  if (!geometry) return null;
+                  const edgeLabel = t("graph.edgeAria", {
+                    from: nameOfPath.get(edge.from) ?? edge.from,
+                    to: nameOfPath.get(edge.to) ?? edge.to,
+                    places: String(edge.count),
+                  });
+                  return (
+                    <g key={`${edge.from}\u0000${edge.to}`} role="listitem" aria-label={edgeLabel}>
+                      <path
+                        d={geometry.d}
+                        fill="none"
+                        strokeWidth={1.25}
+                        markerEnd={`url(#${arrowId})`}
+                        className="pointer-events-none stroke-[var(--theme-border-strong)]"
+                      />
+                      <path
+                        d={geometry.d}
+                        fill="none"
+                        stroke="transparent"
+                        strokeWidth={EDGE_HIT_WIDTH}
+                        strokeLinecap="round"
+                        role="button"
+                        tabIndex={0}
+                        aria-label={edgeLabel}
+                        className="cursor-pointer outline-none transition-[stroke] duration-150 ease-out hover:stroke-[var(--theme-primary-soft)] focus-visible:stroke-[var(--theme-primary-soft)] motion-reduce:transition-none"
+                        onClick={() => onSelectEdge(edge)}
+                        onKeyDown={(event) => handleEdgeKeyDown(event, edge)}
+                      />
+                      <text
+                        x={geometry.labelX}
+                        y={geometry.labelY}
+                        textAnchor="middle"
+                        dominantBaseline="middle"
+                        strokeWidth={3}
+                        paintOrder="stroke"
+                        className="pointer-events-none fill-[var(--theme-control-subtle)] stroke-[var(--theme-chrome)] text-[11px] leading-4"
+                        aria-hidden="true"
+                      >
+                        {edge.count}
+                      </text>
+                    </g>
+                  );
+                })}
+              </g>
+
+              <g>
+                {view.nodes.map((node) => {
+                  const point = positions.get(node.path);
+                  if (!point) return null;
+                  return (
+                    <GraphNode
+                      key={node.path}
+                      node={node}
+                      x={point.x}
+                      y={point.y}
+                      label={t("graph.nodeAria", {
+                        name: node.name,
+                        incoming: String(node.incomingCount),
+                        outgoing: String(node.outgoingCount),
+                      })}
+                      isTabbable={node.path === tabbablePath}
+                      isFocused={node.path === tabbablePath}
+                      onFocusNode={setFocusedPath}
+                      onHoverNode={setHoveredPath}
+                      onContextNode={handleNodeContextMenu}
+                      onSelect={handleSelect}
+                      onOpen={onOpenDocument}
+                    />
+                  );
+                })}
+              </g>
+            </svg>
+
+            {showOpenButton && openPoint ? (
+              <button
+                type="button"
+                className="absolute grid place-items-center rounded-lg border border-[var(--theme-border)] bg-[var(--theme-chrome)] text-[var(--theme-control-subtle)] transition-colors duration-150 ease-out hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] motion-reduce:transition-none [&_svg]:size-4 [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:stroke-[1.35] [&_svg]:[stroke-linecap:round] [&_svg]:[stroke-linejoin:round]"
+                style={{
+                  left:
+                    openPoint.x +
+                    GRAPH_NODE_BOX.width / 2 -
+                    OPEN_BUTTON_SIZE -
+                    OPEN_BUTTON_OFFSET_X,
+                  top: openPoint.y - GRAPH_NODE_BOX.height / 2 - OPEN_BUTTON_OFFSET_Y,
+                  width: OPEN_BUTTON_SIZE,
+                  height: OPEN_BUTTON_SIZE,
+                }}
+                aria-label={t("graph.openDocumentAria", {
+                  name: nameOfPath.get(openPath) ?? openPath,
+                })}
+                title={t("graph.openDocument")}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onOpenDocument(openPath);
+                }}
+              >
+                <ArrowTopRightOnSquareIcon aria-hidden="true" />
+              </button>
+            ) : null}
+          </div>
         </div>
       </div>
     </div>

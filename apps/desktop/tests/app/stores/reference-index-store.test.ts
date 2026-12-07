@@ -1,8 +1,11 @@
 import type { MarkdownFileTreeNode, MarkdownFolder } from "@md-editor/file-system";
 import { basename } from "@md-editor/file-system";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { extractMarkdownReferences } from "@md-editor/editor";
-import type { MarkdownReference } from "@md-editor/editor";
+import {
+  extractReferenceSource,
+  type ReferenceExtraction,
+} from "../../../src/app/references/reference-extraction";
+import type { extractReferenceSourceInWorker } from "../../../src/app/references/reference-worker";
 import { createReferenceIndexStore } from "../../../src/app/stores/reference-index-store";
 import type { ReferenceIndexStore } from "../../../src/app/stores/reference-index-store";
 import { useFileTreeStore } from "../../../src/app/stores/file-tree-store";
@@ -107,9 +110,9 @@ const stores: ReferenceIndexStore[] = [];
 
 function createStore(
   ports: ReferenceScannerPorts,
-  extractReferences?: (markdown: string) => readonly MarkdownReference[],
+  extractLargeReferences?: typeof extractReferenceSourceInWorker,
 ): ReferenceIndexStore {
-  const store = createReferenceIndexStore({ ports, extractReferences });
+  const store = createReferenceIndexStore({ ports, extractLargeReferences });
   stores.push(store);
   return store;
 }
@@ -292,29 +295,114 @@ describe("reference index store", () => {
     expect(harness.reads.filter((path) => path === "/ws/B.md")).toHaveLength(2);
   });
 
-  it("defers overlay extraction for large documents instead of blocking typing", async () => {
+  it.each([
+    { chars: 100_000, delay: 600 },
+    { chars: 530_000, delay: 2000 },
+  ])("extracts only the latest $chars-character edit after $delay ms", async ({ chars, delay }) => {
     vi.useFakeTimers();
     try {
       const harness = createWorkspaceHarness();
+      harness.write("/ws/A.md", "# A\n");
       harness.write("/ws/B.md", "# B\n");
       harness.showFolder("/ws");
-
-      const huge = `${"填充正文\n".repeat(60_000)}[b](./B.md)\n`;
-      harness.write("/ws/A.md", huge);
-      const extract = vi.fn((markdown: string) => extractMarkdownReferences(markdown));
+      const extract = vi.fn(async (markdown: string) => extractReferenceSource(markdown));
       const store = createStore(harness.ports, extract);
       await store.getState().start();
-      extract.mockClear();
 
+      const first = `${"填".repeat(chars)}\n\n文档内容`;
       runtime.document.replaceDocument(
-        { markdown: huge, savedMarkdown: "", filePath: "/ws/A.md" },
+        { markdown: first, savedMarkdown: "", filePath: "/ws/A.md" },
         { kind: "command", commandId: "reference-index-store.test.large" },
       );
-      // 输入路径上不跑完整抽取。
+      await vi.advanceTimersByTimeAsync(delay - 1);
       expect(extract).not.toHaveBeenCalled();
 
-      await vi.advanceTimersByTimeAsync(700);
+      const latest = `${first}\n\n[b](./B.md)\n`;
+      runtime.document.applyEditorChange(latest, {
+        kind: "renderer",
+        clientId: "reference-index-store",
+        sequence: 1,
+      });
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(extract).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
       expect(extract).toHaveBeenCalledTimes(1);
+      expect(extract).toHaveBeenCalledWith(latest, expect.any(AbortSignal));
+      expect(forwardTargets(store, "/ws/A.md")).toEqual(["/ws/B.md"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["before the worker starts", "while the worker is active"])(
+    "coalesces overlay extraction when a rescan completes %s",
+    async (timing) => {
+      vi.useFakeTimers();
+      try {
+        const harness = createWorkspaceHarness();
+        harness.write("/ws/A.md", "# A\n");
+        harness.write("/ws/B.md", "# B\n");
+        harness.showFolder("/ws");
+        let finishExtraction!: (result: ReferenceExtraction) => void;
+        const extract = vi.fn(
+          () =>
+            new Promise<ReferenceExtraction>((resolve) => {
+              finishExtraction = resolve;
+            }),
+        );
+        const store = createStore(harness.ports, extract);
+        await store.getState().start();
+        const source = `[b](./B.md)\n\n` + "填".repeat(66_000);
+        runtime.document.replaceDocument(
+          { markdown: source, savedMarkdown: "", filePath: "/ws/A.md" },
+          { kind: "command", commandId: "reference-index-store.test.interleave" },
+        );
+        if (timing === "while the worker is active") await vi.advanceTimersByTimeAsync(600);
+        await store.getState().retry();
+        if (timing === "before the worker starts") await vi.advanceTimersByTimeAsync(600);
+        expect(extract).toHaveBeenCalledTimes(1);
+        finishExtraction(extractReferenceSource(source));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(forwardTargets(store, "/ws/A.md")).toEqual(["/ws/B.md"]);
+        await store.getState().retry();
+        expect(extract).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each(["root change", "disposal"])("cancels in-flight extraction on %s", async (event) => {
+    vi.useFakeTimers();
+    try {
+      const harness = createWorkspaceHarness();
+      harness.write("/ws/A.md", "# A\n");
+      harness.write("/other/C.md", "# C\n");
+      harness.showFolder("/ws");
+      let finishExtraction!: (result: ReferenceExtraction) => void;
+      const extract = vi.fn(
+        (_markdown: string, _signal: AbortSignal) =>
+          new Promise<ReferenceExtraction>((resolve) => {
+            finishExtraction = resolve;
+          }),
+      );
+      const store = createStore(harness.ports, extract);
+      await store.getState().start();
+      const source = "填".repeat(66_000);
+      runtime.document.replaceDocument(
+        { markdown: source, savedMarkdown: "", filePath: "/ws/A.md" },
+        { kind: "command", commandId: "reference-index-store.test.cancel" },
+      );
+      await vi.advanceTimersByTimeAsync(600);
+      const signal = extract.mock.calls[0]![1];
+      if (event === "root change") harness.showFolder("/other");
+      else store.getState().dispose();
+      expect(signal.aborted).toBe(true);
+      finishExtraction(extractReferenceSource(source));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(store.getState().documents.map(({ path }) => path)).toEqual(
+        event === "root change" ? ["/other/C.md"] : [],
+      );
     } finally {
       vi.useRealTimers();
     }

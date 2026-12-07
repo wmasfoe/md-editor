@@ -155,6 +155,11 @@ export function setE2eFolderEmpty(empty: boolean): void {
   folderEmpty = empty;
 }
 
+export function setE2eWorkspaceFiles(documents: Readonly<Record<string, string>>): void {
+  files.clear();
+  for (const [path, markdown] of Object.entries(documents)) files.set(path, markdown);
+}
+
 export function readE2eMarkdown(path: string): string | null {
   return files.get(path) ?? null;
 }
@@ -172,6 +177,11 @@ function createE2eFileAdapter(): FileServiceAdapter {
       if (!document) {
         throw new Error(`Fixture does not exist: ${path}`);
       }
+      return document;
+    },
+    async readWorkspaceMarkdownFile(rootPath, path) {
+      const document = path.startsWith(`${rootPath}/`) ? documentAt(path) : null;
+      if (!document) throw new Error(`Workspace fixture does not exist: ${path}`);
       return document;
     },
     async refreshMarkdownFolder() {

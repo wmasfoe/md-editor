@@ -28,6 +28,7 @@ import {
   parseReferenceTarget,
   referenceCandidatePaths,
 } from "@md-editor/file-system";
+import type { ReferenceOccurrence } from "./reference-extraction";
 
 /** 文档内容的来源：磁盘读取，或打开文档的编辑缓冲区快照。 */
 export type ReferenceDocumentSource = "disk" | "buffer";
@@ -39,7 +40,7 @@ export interface ReferenceIndexDocument {
    * 正文快照。
    *
    * 索引只读 `references`（位置一律用源码偏移表达），不依赖正文；扫描命中缓存时正文不入
-   * 内存，因此这里可选。覆盖层（当前打开文档）总会带上它。
+   * 内存，因此这里可选。
    */
   readonly markdown?: string;
   readonly references: readonly MarkdownReference[];
@@ -50,6 +51,7 @@ export interface ReferenceIndexDocument {
    * 但「引用位置」列表需要行号来区分同一文档里的多处引用。
    */
   readonly referenceLines?: readonly number[];
+  readonly referenceOccurrences?: readonly ReferenceOccurrence[];
   readonly source: ReferenceDocumentSource;
 }
 
@@ -66,8 +68,8 @@ export interface ReferenceLocation {
   readonly rawTarget: string;
   /** 引用所在行号（1 起）；正文不可得时为 `null`。 */
   readonly line: number | null;
-  /** 引用在源文档里的字符偏移；跳转时用它按当前正文重算行号。 */
-  readonly offset: number;
+  /** 用当前正文重新定位时，只采用身份仍能匹配的引用。 */
+  readonly occurrence?: ReferenceOccurrence;
 }
 
 /** 文档之间的合并边：同一对文档的多处引用合并为一条，计数与全部位置都保留。 */
@@ -212,6 +214,7 @@ function createLocation(
   documentPath: string,
   reference: MarkdownReference,
   line: number | null,
+  occurrence?: ReferenceOccurrence,
 ): ReferenceLocation {
   return {
     sourcePath: documentPath,
@@ -220,7 +223,7 @@ function createLocation(
     targetRange: reference.targetRange,
     rawTarget: reference.rawTarget,
     line,
-    offset: reference.sourceRange.from,
+    occurrence,
   };
 }
 
@@ -302,6 +305,7 @@ export function buildReferenceIndex(
         document.path,
         reference,
         document.referenceLines?.[referenceIndex] ?? null,
+        document.referenceOccurrences?.[referenceIndex],
       );
       if (locations) locations.push(location);
       else byTarget.set(target.path, [location]);

@@ -1,134 +1,154 @@
 // @vitest-environment jsdom
-/**
- * @file document-source-navigation.test.ts
- * @description 「打开文档并滚动到某一行」的宿主行为：只在目标文档确实在前台时滚动。
- *
- * 回归场景：等待打开/刷新期间用户切走文档，旧实现会把另一篇滚到同一行。
- */
+import { createDocumentState, type DocumentSnapshot } from "@md-editor/core";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useDocumentSourceNavigation } from "../../../src/app/controller/use-document-source-navigation";
+import {
+  useDocumentSourceNavigation,
+  type DocumentSourceNavigationDeps,
+} from "../../../src/app/controller/use-document-source-navigation";
+import { extractReferenceSource } from "../../../src/app/references/reference-extraction";
+import type { ReferenceLocation } from "../../../src/app/references/reference-index";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-let container: HTMLDivElement;
 let root: Root;
 
 beforeEach(() => {
-  container = document.createElement("div");
-  document.body.append(container);
-  root = createRoot(container);
+  root = createRoot(document.body.appendChild(document.createElement("div")));
 });
 
 afterEach(async () => {
   await act(async () => root.unmount());
-  container.remove();
-  document.body.innerHTML = "";
+  document.body.replaceChildren();
 });
 
-function createDeps(overrides: Record<string, unknown> = {}) {
-  const scrollToLine = vi.fn();
+const MARKDOWN = "[reference](./B.md)\n";
+
+function location(sourcePath: string, markdown = MARKDOWN, index = 0): ReferenceLocation {
+  const extracted = extractReferenceSource(markdown);
   return {
-    scrollToLine,
-    openDocumentAtPath: vi.fn(async (path: string) => ({ filePath: path, markdown: "# doc\n" })),
-    deps: {
-      ensureDiscardAllowed: async () => true,
-      replaceDocument: vi.fn(),
-      refreshFolderForDocumentPath: async () => {},
-      getRendererPorts: () => ({ status: "available", ports: { scrollToLine } }),
-      currentFilePath: () => "/ws/a.md",
-      currentMarkdown: () => "# doc\n",
-      ...overrides,
-    } as never,
+    sourcePath,
+    ...extracted.references[index]!,
+    line: extracted.lines[index]!,
+    occurrence: extracted.occurrences[index],
   };
 }
 
-/** 把 hook 的返回值挂到全局，测试里直接调用。 */
-function mountHook(deps: ReturnType<typeof createDeps>["deps"] & { openDocumentAtPath: unknown }) {
-  const ref: { run: ((path: string, line: number) => Promise<void>) | null } = { run: null };
-  function Probe() {
-    ref.run = useDocumentSourceNavigation(deps);
-    return null;
-  }
-  return { ref, node: createElement(Probe) };
-}
-
-function mountWith(deps: Parameters<typeof useDocumentSourceNavigation>[0]) {
-  const ref: { run: ((path: string, line: number, offset?: number) => Promise<void>) | null } = {
-    run: null,
+async function mountNavigation(filePath: string | null, markdown = MARKDOWN) {
+  let snapshot = createDocumentState({ filePath, markdown }).getSnapshot();
+  const update = (patch: Partial<DocumentSnapshot>) => {
+    snapshot = { ...snapshot, ...patch };
   };
+  const scrollToLine = vi.fn();
+  const open = vi.fn(async (path: string) => ({ filePath: path, markdown: MARKDOWN }));
+  const confirm = vi.fn(async () => true);
+  const arePathsEquivalent = vi.fn(async (_left: string, _right: string) => false);
+  const refresh = vi.fn(async (_path: string) => {});
+  const replace = vi.fn((document: { filePath: string; markdown: string }) => {
+    update({ ...document, documentGeneration: snapshot.documentGeneration + 1 });
+  });
+  const deps: DocumentSourceNavigationDeps = {
+    ensureDiscardAllowed: confirm,
+    fileService: { openDocumentAtPath: open },
+    replaceDocument: replace,
+    refreshFolderForDocumentPath: refresh,
+    getRendererPorts: () =>
+      ({ status: "available", ports: { scrollToLine } }) as ReturnType<
+        DocumentSourceNavigationDeps["getRendererPorts"]
+      >,
+    getSnapshot: () => snapshot,
+    arePathsEquivalent,
+  };
+  let run: ((target: ReferenceLocation) => Promise<void>) | undefined;
   function Probe() {
-    ref.run = useDocumentSourceNavigation(deps);
+    run = useDocumentSourceNavigation(deps);
     return null;
   }
-  return { ref, node: createElement(Probe), deps };
+  await act(async () => root.render(createElement(Probe)));
+  return { run: run!, update, confirm, open, replace, refresh, scrollToLine, arePathsEquivalent };
 }
 
-describe("useDocumentSourceNavigation", () => {
-  it("scrolls the requested line when the target document is in front", async () => {
-    const { scrollToLine, deps } = createDeps();
-    const { ref, node } = mountHook({ ...deps, openDocumentAtPath: vi.fn() });
-    await act(async () => root.render(node));
-
-    await act(async () => {
-      await ref.run!("/ws/a.md", 12);
-    });
-
-    expect(scrollToLine).toHaveBeenCalledWith(12);
+describe("reference source navigation", () => {
+  it("treats native Windows paths and normalized index paths as the same open document", async () => {
+    const host = await mountNavigation("D:\\notes\\a.md");
+    await host.run(location("D:/notes/a.md"));
+    expect(host.scrollToLine).toHaveBeenCalledWith(1);
+    expect(host.confirm).not.toHaveBeenCalled();
+    expect(host.arePathsEquivalent).not.toHaveBeenCalled();
+    expect(host.open).not.toHaveBeenCalled();
   });
 
-  it("does not scroll when another document is active after opening", async () => {
-    const { scrollToLine, deps, openDocumentAtPath } = createDeps({
-      currentFilePath: () => "/ws/other.md",
-    });
-    const { ref, node } = mountHook({
-      ...deps,
-      fileService: { openDocumentAtPath },
-    });
-    await act(async () => root.render(node));
-
-    await act(async () => {
-      await ref.run!("/ws/a.md", 12);
-    });
-
-    expect(scrollToLine).not.toHaveBeenCalled();
+  it("recognizes an alias of the current document using the platform's identity check", async () => {
+    const host = await mountNavigation("/ws/a.md");
+    host.arePathsEquivalent.mockResolvedValueOnce(true);
+    await host.run(location("/ws/alias.md"));
+    expect(host.arePathsEquivalent).toHaveBeenCalledWith("/ws/a.md", "/ws/alias.md");
+    expect(host.scrollToLine).toHaveBeenCalledWith(1);
+    expect(host.confirm).not.toHaveBeenCalled();
+    expect(host.open).not.toHaveBeenCalled();
   });
 
-  it("does not replace the document when the user switched or typed while opening", async () => {
-    const replaceDocument = vi.fn();
-    let resolveOpen: ((value: { filePath: string; markdown: string }) => void) | null = null;
-    const openDocumentAtPath = vi.fn(
+  it("scrolls using the path returned by opening an alias", async () => {
+    const host = await mountNavigation("/ws/other.md");
+    host.open.mockResolvedValueOnce({ filePath: "/ws/actual.md", markdown: MARKDOWN });
+    await host.run(location("/ws/alias.md"));
+    expect(host.refresh).toHaveBeenCalledWith("/ws/actual.md");
+    expect(host.scrollToLine).toHaveBeenCalledWith(1);
+  });
+
+  it("continues opening when confirmation saves an untitled draft for the first time", async () => {
+    const host = await mountNavigation(null);
+    host.confirm.mockImplementationOnce(async () => {
+      host.update({ filePath: "/ws/newly-saved.md", stateRevision: 1 });
+      return true;
+    });
+    await host.run(location("/ws/a.md"));
+    expect(host.confirm).toHaveBeenCalledTimes(1);
+    expect(host.open).toHaveBeenCalledWith("/ws/a.md");
+    expect(host.scrollToLine).toHaveBeenCalledWith(1);
+  });
+
+  it("does not apply a delayed read after the user switches to another draft", async () => {
+    const host = await mountNavigation("/ws/a.md");
+    let resolveOpen!: (document: { filePath: string; markdown: string }) => void;
+    host.open.mockImplementationOnce(
       () =>
-        new Promise<{ filePath: string; markdown: string }>((resolve) => {
+        new Promise((resolve) => {
           resolveOpen = resolve;
         }),
     );
-    const state = { path: "/ws/a.md", markdown: "# a\n" };
-    const { node, ref } = mountWith({
-      ensureDiscardAllowed: async () => true,
-      fileService: { openDocumentAtPath },
-      replaceDocument,
-      refreshFolderForDocumentPath: async () => {},
-      getRendererPorts: () => ({ status: "available", ports: { scrollToLine: vi.fn() } }),
-      currentFilePath: () => state.path,
-      currentMarkdown: () => state.markdown,
-    });
+    const pending = host.run(location("/ws/b.md"));
+    await vi.waitFor(() => expect(host.open).toHaveBeenCalledWith("/ws/b.md"));
+    host.update({ filePath: "/ws/c.md", markdown: "Draft C", documentGeneration: 1 });
+    resolveOpen({ filePath: "/ws/b.md", markdown: MARKDOWN });
+    await pending;
+    expect(host.replace).not.toHaveBeenCalled();
+    expect(host.scrollToLine).not.toHaveBeenCalled();
+  });
 
-    await act(async () => root.render(node));
-    const pending = ref.run!("/ws/b.md", 3);
-    // 让 hook 走到「正在读取」这一步，再模拟用户在等待期间切到 C 并继续写。
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
+  it("does not scroll a different document after a delayed folder refresh", async () => {
+    const host = await mountNavigation("/ws/other.md");
+    host.refresh.mockImplementationOnce(async () => {
+      host.update({ filePath: "/ws/other.md", documentGeneration: 9 });
     });
-    state.path = "/ws/c.md";
-    state.markdown = "# c 修改中\n";
-    await act(async () => {
-      resolveOpen?.({ filePath: "/ws/b.md", markdown: "# b\n" });
-      await pending;
-    });
+    await host.run(location("/ws/a.md"));
+    expect(host.replace).toHaveBeenCalledTimes(1);
+    expect(host.scrollToLine).not.toHaveBeenCalled();
+  });
 
-    expect(replaceDocument).not.toHaveBeenCalled();
+  it("locates the same occurrence after CRLF normalization and intervening line insertions", async () => {
+    const disk = `${"paragraph\r\n".repeat(40)}${MARKDOWN}${MARKDOWN}`;
+    const host = await mountNavigation("/ws/a.md", `Inserted\n\n${disk}`);
+    await host.run(location("/ws/a.md", disk, 1));
+    expect(host.scrollToLine).toHaveBeenCalledWith(44);
+  });
+
+  it("reports a changed occurrence when identical references have been removed", async () => {
+    const host = await mountNavigation("/ws/a.md");
+    await expect(host.run(location("/ws/a.md", MARKDOWN.repeat(2), 1))).rejects.toThrow(
+      "The selected Markdown reference has changed",
+    );
+    expect(host.scrollToLine).not.toHaveBeenCalled();
   });
 });

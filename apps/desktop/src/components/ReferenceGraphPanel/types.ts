@@ -10,6 +10,7 @@
  * 「高亮哪个模式按钮」和「画哪张图」就会各说各话。
  */
 
+import type { ReferenceLocation } from "../../app/references/reference-index";
 import type {
   ReferenceGraphMode,
   ReferenceGraphView,
@@ -65,5 +66,5 @@ export interface ReferenceGraphPanelProps {
    *
    * 缺省时退化为 `onOpenDocument`：面板不假设宿主一定能定位。
    */
-  readonly onOpenSourceLine?: (path: string, line: number, offset: number) => void;
+  readonly onOpenSourceLine?: (location: ReferenceLocation) => void;
 }

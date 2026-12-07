@@ -36,10 +36,15 @@ const indexStore = vi.hoisted(() => ({
   errors: [] as { path: string; message: string }[],
   start: vi.fn(async () => {}),
   retry: vi.fn(async () => {}),
+  dispose: vi.fn(),
 }));
 
 vi.mock("../../src/app/stores/reference-index-store", () => ({
-  useReferenceIndexStore: (selector: (state: typeof indexStore) => unknown) => selector(indexStore),
+  createDesktopReferenceScannerPorts: vi.fn(),
+  createReferenceIndexStore: () =>
+    Object.assign((selector: (state: typeof indexStore) => unknown) => selector(indexStore), {
+      getState: () => indexStore,
+    }),
 }));
 
 // 文件树依赖工作区 IPC；这里只关心接线，给它一个可识别的替身。
@@ -60,6 +65,7 @@ function createActions(overrides: Partial<DesktopEditorActions> = {}): DesktopEd
   return {
     dispatchCommand: asyncNoop,
     openDocumentFromTree: asyncNoop,
+    openDocumentAtSourceLine: asyncNoop,
     openRecentFile: asyncNoop,
     openWysiwygLink: asyncNoop,
     runEditorUpdateAction: asyncNoop,

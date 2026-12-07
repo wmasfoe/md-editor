@@ -19,12 +19,11 @@
 
 import { extractMarkdownReferences } from "@md-editor/editor";
 import type { MarkdownReference } from "@md-editor/editor";
-import type { DocumentSnapshot } from "@md-editor/core";
 import { isSameOrChildPath, normalizePath } from "@md-editor/file-system";
-import type { MarkdownFileTreeNode } from "@md-editor/file-system";
+import type { FileService, MarkdownFileTreeNode } from "@md-editor/file-system";
 import { create } from "zustand";
 import type { StoreApi, UseBoundStore } from "zustand";
-import { checkPathExists, createDesktopFileAdapter } from "../../desktop/file-adapter";
+import { checkPathExists } from "../../desktop/file-adapter";
 import { listenToDocumentChanged } from "../../desktop/document-watcher-events";
 import { runtime } from "../runtime/editor-runtime";
 import {
@@ -42,6 +41,12 @@ import {
   type ReferenceScanner,
   type ReferenceScannerPorts,
 } from "../references/reference-scanner";
+import {
+  extractReferenceSource,
+  LARGE_REFERENCE_DOCUMENT_CHARS,
+  type ReferenceExtraction,
+} from "../references/reference-extraction";
+import { extractReferenceSourceInWorker } from "../references/reference-worker";
 import { useFileTreeStore } from "./file-tree-store";
 
 export type ReferenceIndexStatus = "empty" | "scanning" | "ready" | "error";
@@ -70,10 +75,10 @@ export interface ReferenceIndexStoreState {
 export type ReferenceIndexStore = UseBoundStore<StoreApi<ReferenceIndexStoreState>>;
 
 export interface ReferenceIndexStoreDependencies {
-  /** 扫描端口；缺省绑定桌面端文件服务与文件树。 */
-  readonly ports?: ReferenceScannerPorts;
+  readonly ports: ReferenceScannerPorts;
   /** 引用抽取实现，默认 `extractMarkdownReferences`。 */
   readonly extractReferences?: (markdown: string) => readonly MarkdownReference[];
+  readonly extractLargeReferences?: typeof extractReferenceSourceInWorker;
 }
 
 function comparePaths(left: string, right: string): number {
@@ -100,33 +105,15 @@ function currentWorkspaceRoot(): string | null {
   return folder ? normalizePath(folder.rootPath) : null;
 }
 
-/** 与扫描器同一套行号计算：覆盖层也要给出引用位置的行号。 */
-function lineNumbersFor(
-  markdown: string,
-  references: readonly MarkdownReference[],
-): readonly number[] {
-  const lines: number[] = [];
-  let line = 1;
-  let scannedTo = 0;
-  for (const reference of references) {
-    const limit = Math.max(0, Math.min(reference.sourceRange.from, markdown.length));
-    for (let index = scannedTo; index < limit; index += 1) {
-      if (markdown.charCodeAt(index) === 10) line += 1;
-    }
-    scannedTo = Math.max(scannedTo, limit);
-    lines.push(line);
-  }
-  return lines;
-}
-
 function describeError(error: unknown): string {
   if (error instanceof Error) return error.message;
   return String(error);
 }
 
 /** 桌面端默认端口：文件树提供路径与令牌，文件服务负责读取与存在性检查。 */
-function createDesktopReferenceScannerPorts(): ReferenceScannerPorts {
-  const adapter = createDesktopFileAdapter();
+export function createDesktopReferenceScannerPorts(
+  fileService: FileService,
+): ReferenceScannerPorts {
   return {
     async listMarkdownPaths(rootPath) {
       const folder = useFileTreeStore.getState().folder;
@@ -135,11 +122,10 @@ function createDesktopReferenceScannerPorts(): ReferenceScannerPorts {
         comparePaths(normalizePath(left.path), normalizePath(right.path)),
       );
     },
-    readMarkdownFile: (path, rootPath) => {
-      if (rootPath && adapter.readWorkspaceMarkdownFile) {
-        return adapter.readWorkspaceMarkdownFile(rootPath, path);
-      }
-      return adapter.readMarkdownFile(path);
+    async readMarkdownFile(path, rootPath) {
+      if (!fileService.readWorkspaceMarkdownFile)
+        throw new Error("Workspace reads are unavailable");
+      return fileService.readWorkspaceMarkdownFile(rootPath, path);
     },
     checkPathExists,
   };
@@ -153,80 +139,53 @@ const EMPTY_INDEX_STATE = {
   unresolved: [] as readonly UnresolvedReference[],
 };
 
-/**
- * 创建索引 store。
- *
- * 工厂形态让测试与 e2e 注入自己的扫描端口；应用只使用下面的单例。
- */
-/**
- * 覆盖层超过这个字符数就不在输入路径上同步抽取。
- *
- * 用字符数而不是字节数：CJK 文档 300 KB 只有约 10 万字符，按字节判断会漏掉这类「看起来
- * 不大、抽取却要秒级」的文档。64 K 字符已经覆盖绝大多数正常文档。
- */
-const LARGE_DOCUMENT_OVERLAY_CHARS = 64 * 1024;
-
-/** 超过这个字符数时把空闲重建再拉长，避免一次按键就触发秒级解析。 */
+/** 大文档使用不同的空闲间隔，避免连续输入时反复启动 worker。 */
 const HUGE_DOCUMENT_OVERLAY_CHARS = 512 * 1024;
-
-/** 大文档覆盖层的空闲重建延迟。 */
 const LARGE_DOCUMENT_OVERLAY_DELAY_MS = 600;
 const HUGE_DOCUMENT_OVERLAY_DELAY_MS = 2000;
 
+interface OverlayInput {
+  readonly path: string;
+  readonly markdown: string;
+}
+
+interface PendingOverlay extends OverlayInput {
+  readonly controller: AbortController;
+  readonly timer: ReturnType<typeof setTimeout>;
+}
+
 export function createReferenceIndexStore(
-  dependencies: ReferenceIndexStoreDependencies = {},
+  dependencies: ReferenceIndexStoreDependencies,
 ): ReferenceIndexStore {
   const extractReferences = dependencies.extractReferences ?? extractMarkdownReferences;
+  const extractLargeReferences =
+    dependencies.extractLargeReferences ?? extractReferenceSourceInWorker;
   const scanner: ReferenceScanner = createReferenceScanner({
-    ports: dependencies.ports ?? createDesktopReferenceScannerPorts(),
+    ports: dependencies.ports,
     extractReferences,
+    extractLargeReferences,
   });
 
   let started = false;
   let disposers: (() => void)[] = [];
   let lastScan: ReferenceScanResult | null = null;
-  /** 上一次构建覆盖层时的 (路径, 正文)，避免无关的文档 transition 触发重建。 */
-  let overlayPath: string | null = null;
-  let overlayMarkdown: string | null = null;
-  /** 大文档覆盖层的延迟重建句柄：正文变化不再同步跑完整抽取。 */
-  let overlayTimer: ReturnType<typeof setTimeout> | null = null;
+  let overlay: (OverlayInput & { readonly document: ReferenceIndexDocument }) | null = null;
+  let pending: PendingOverlay | null = null;
 
   const store = create<ReferenceIndexStoreState>()((set, get) => {
-    /**
-     * 当前打开文档覆盖磁盘内容。
-     *
-     * 只有落在工作区内的文档才进索引：工作区外的文档没有图谱语境，强行加入会画出工作区外的节点。
-     */
-    function withOpenDocument(
-      documents: readonly ReferenceIndexDocument[],
-      snapshot: DocumentSnapshot,
-    ): readonly ReferenceIndexDocument[] {
-      if (!snapshot.filePath) return documents;
-      const path = normalizePath(snapshot.filePath);
-      const root = lastScan?.rootPath ?? null;
-      if (root && !isSameOrChildPath(path, root)) return documents;
-
-      const bufferReferences = extractReferences(snapshot.markdown);
-      const buffer: ReferenceIndexDocument = {
-        path,
-        markdown: snapshot.markdown,
-        references: bufferReferences,
-        referenceLines: lineNumbersFor(snapshot.markdown, bufferReferences),
-        source: "buffer",
-      };
-      return [...documents.filter((document) => document.path !== path), buffer];
-    }
-
-    function rebuild(): void {
+    function publishIndex(): void {
       const scan = lastScan;
       if (!scan) return;
-      const snapshot = runtime.document.getSnapshot();
-      const index = buildReferenceIndex(withOpenDocument(scan.documents, snapshot), {
+      const documents = overlay
+        ? [
+            ...scan.documents.filter((document) => document.path !== overlay?.path),
+            overlay.document,
+          ]
+        : scan.documents;
+      const index = buildReferenceIndex(documents, {
         workspaceRoot: scan.rootPath,
         pathExists: (path) => scan.existingPaths.has(path),
       });
-      overlayPath = snapshot.filePath;
-      overlayMarkdown = snapshot.markdown;
       set({
         documents: index.documents,
         forward: index.forward,
@@ -236,17 +195,84 @@ export function createReferenceIndexStore(
       });
     }
 
-    function clearOverlayTimer(): void {
-      if (!overlayTimer) return;
-      clearTimeout(overlayTimer);
-      overlayTimer = null;
+    function cancelPendingOverlay(): void {
+      if (!pending) return;
+      clearTimeout(pending.timer);
+      pending.controller.abort();
+      pending = null;
+    }
+
+    function applyOverlay(input: OverlayInput, extraction: ReferenceExtraction): void {
+      overlay = {
+        ...input,
+        document: {
+          path: input.path,
+          references: extraction.references,
+          referenceLines: extraction.lines,
+          referenceOccurrences: extraction.occurrences,
+          source: "buffer",
+        },
+      };
+    }
+
+    /** A rescan publishes with the cached overlay and leaves any pending extraction in place. */
+    function updateOverlay(): boolean {
+      const snapshot = runtime.document.getSnapshot();
+      const path = snapshot.filePath ? normalizePath(snapshot.filePath) : null;
+      const root = lastScan?.rootPath;
+      if (!path || !root || !isSameOrChildPath(path, root)) {
+        cancelPendingOverlay();
+        const hadOverlay = overlay !== null;
+        overlay = null;
+        return hadOverlay;
+      }
+      const { markdown } = snapshot;
+      if (pending?.path === path && pending.markdown === markdown) return false;
+      cancelPendingOverlay();
+      if (overlay?.path === path && overlay.markdown === markdown) return false;
+
+      const input = { path, markdown };
+      if (markdown.length <= LARGE_REFERENCE_DOCUMENT_CHARS) {
+        applyOverlay(input, extractReferenceSource(markdown, extractReferences));
+        return true;
+      }
+
+      const switchedDocument = overlay !== null && overlay.path !== path;
+      if (switchedDocument) overlay = null;
+      const delay =
+        markdown.length > HUGE_DOCUMENT_OVERLAY_CHARS
+          ? HUGE_DOCUMENT_OVERLAY_DELAY_MS
+          : LARGE_DOCUMENT_OVERLAY_DELAY_MS;
+      const controller = new AbortController();
+      pending = {
+        ...input,
+        controller,
+        timer: setTimeout(() => {
+          void extractLargeReferences(markdown, controller.signal).then(
+            (extraction) => {
+              if (pending?.controller !== controller) return;
+              pending = null;
+              applyOverlay(input, extraction);
+              publishIndex();
+            },
+            (error: unknown) => {
+              if (pending?.controller !== controller) return;
+              pending = null;
+              set({
+                errors: [...(lastScan?.failed ?? []), { path, message: describeError(error) }],
+              });
+            },
+          );
+        }, delay),
+      };
+      return switchedDocument;
     }
 
     function resetIndex(status: ReferenceIndexStatus, workspaceRoot: string | null): void {
-      clearOverlayTimer();
+      cancelPendingOverlay();
+      scanner.clear();
       lastScan = null;
-      overlayPath = null;
-      overlayMarkdown = null;
+      overlay = null;
       set({ status, workspaceRoot, errors: [], ...EMPTY_INDEX_STATE });
     }
 
@@ -265,9 +291,9 @@ export function createReferenceIndexStore(
       if (result.cancelled || get().workspaceRoot !== rootPath) return;
 
       lastScan = result;
-      set({ errors: result.failed });
-      rebuild();
-      set({ status: "ready" });
+      updateOverlay();
+      publishIndex();
+      set({ status: "ready", errors: result.failed });
     }
 
     async function handleFolderChanged(): Promise<void> {
@@ -306,27 +332,7 @@ export function createReferenceIndexStore(
         if (disposeDocumentEvent) disposers.push(disposeDocumentEvent);
         disposers.push(
           runtime.document.subscribe(() => {
-            if (!started || !lastScan) return;
-            // 只比较路径与正文（同一个字符串对象时是 O(1)），避免每次按键都重建整份索引。
-            const snapshot = runtime.document.getSnapshot();
-            if (snapshot.filePath === overlayPath && snapshot.markdown === overlayMarkdown) return;
-            if (snapshot.markdown.length > LARGE_DOCUMENT_OVERLAY_CHARS) {
-              // 大文档：1.7 MB 的完整抽取是秒级，绝不能在输入路径上同步跑。
-              // 先保留上一次覆盖层，空闲后再算一次。
-              if (overlayTimer) clearTimeout(overlayTimer);
-              overlayTimer = setTimeout(
-                () => {
-                  overlayTimer = null;
-                  if (!started || !lastScan) return;
-                  rebuild();
-                },
-                snapshot.markdown.length > HUGE_DOCUMENT_OVERLAY_CHARS
-                  ? HUGE_DOCUMENT_OVERLAY_DELAY_MS
-                  : LARGE_DOCUMENT_OVERLAY_DELAY_MS,
-              );
-              return;
-            }
-            rebuild();
+            if (started && lastScan && updateOverlay()) publishIndex();
           }),
         );
 
@@ -356,10 +362,8 @@ export function createReferenceIndexStore(
 
       dispose: () => {
         started = false;
-        clearOverlayTimer();
         for (const dispose of disposers) dispose();
         disposers = [];
-        scanner.clear();
         resetIndex("empty", null);
       },
     };
@@ -367,5 +371,3 @@ export function createReferenceIndexStore(
 
   return store;
 }
-
-export const useReferenceIndexStore = createReferenceIndexStore();

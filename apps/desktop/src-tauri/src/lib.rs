@@ -40,11 +40,11 @@ use app_menu::{MENU_ACTION_EVENT, SELECT_ALL_MENU_EVENT, SELECT_ALL_MENU_ITEM};
 use document_sync::read_markdown_document_version;
 use document_watcher::{unwatch_markdown_document, watch_markdown_document, DocumentWatcherState};
 use file_commands::{
-    allow_asset_path, attach_save_runtime, check_path_exists, copy_file_tree_path,
-    create_markdown_tree_item, delete_markdown_tree_item, export_html_to_pdf, inspect_linked_file,
-    inspect_markdown_link_targets, inspect_resolved_path, open_external_target,
-    open_markdown_document, open_markdown_document_at_path, open_markdown_folder,
-    pick_theme_css_file, read_theme_css_file, read_workspace_markdown_file,
+    allow_asset_path, are_document_paths_equivalent, attach_save_runtime, check_path_exists,
+    copy_file_tree_path, create_markdown_tree_item, delete_markdown_tree_item, export_html_to_pdf,
+    inspect_linked_file, inspect_markdown_link_targets, inspect_resolved_path,
+    open_external_target, open_markdown_document, open_markdown_document_at_path,
+    open_markdown_folder, pick_theme_css_file, read_theme_css_file, read_workspace_markdown_file,
     refresh_markdown_folder, rename_markdown_tree_item, reveal_file_tree_item_in_finder,
     save_markdown_document_ordered, save_pasted_image, show_file_tree_context_menu,
     write_exported_files,
@@ -167,6 +167,7 @@ pub fn run() {
             unwatch_markdown_document,
             open_markdown_document,
             open_markdown_document_at_path,
+            are_document_paths_equivalent,
             read_workspace_markdown_file,
             file_open::take_pending_file_open,
             open_markdown_folder,
