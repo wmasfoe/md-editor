@@ -912,6 +912,9 @@ export const en: TranslationSchema = {
     result:
       "Fixed {{fixed}}; {{dropped}} no longer valid or already edited; {{stale}} in the open document were not applied",
     undoConflict: "{{conflicts}} document(s) changed since then and were not reverted",
+    indexUnavailable:
+      "The reference index failed to refresh, so one link repair could not be calculated",
+    retry: "Retry",
   },
   toasts: {
     saveSuccess: "Saved successfully",

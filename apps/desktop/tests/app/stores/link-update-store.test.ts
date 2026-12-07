@@ -7,6 +7,7 @@
  * 「扫描中 / ready / 整轮失败」的时序——真实扫描的时长不该决定这些断言的成败。
  */
 import { dirname, type FileService, type MarkdownFileTreeNode } from "@md-editor/file-system";
+import { t } from "@md-editor/i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { create } from "zustand";
 import { extractReferenceSource } from "../../../src/app/references/reference-extraction";
@@ -296,7 +297,7 @@ describe("link update store 触发", () => {
     await vi.waitFor(() => expect(pendingPlans()).toHaveLength(1));
   });
 
-  it.each(["等待超时", "整轮扫描失败"])("S2 %s 时静默丢弃，不弹提示", async (failure) => {
+  it("S2 等索引超时先静默丢弃，索引稍后 ready 时自动重算（不需要用户手动做任何事）", async () => {
     vi.useFakeTimers();
     try {
       const documents = renamedDocuments();
@@ -309,18 +310,84 @@ describe("link update store 触发", () => {
         mapping: MOVE_B_TO_C,
         workspaceRoot: ROOT,
       });
-      if (failure === "整轮扫描失败")
-        index.store.setState({ status: "error" as ReferenceIndexStatus });
-
       await vi.advanceTimersByTimeAsync(5000);
 
+      // 超时只是「还没算完」：不弹「没算出来」的提示，只留诊断日志。
       expect(pendingPlans()).toEqual([]);
       expect(useLinkUpdateStore.getState().status).toBe("idle");
       expect(useToastStore.getState().toast).toBeNull();
       expect(debugSpy).toHaveBeenCalled();
+
+      // 这一轮扫描终于 ready：条目自动重新入队，用户照常收到修复提示。
+      index.completeScan(documents);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(pendingPlans()).toHaveLength(1);
+      expect(useToastStore.getState().toast?.message).toBe("1 个文档的 1 处链接可修复");
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("S2b 索引整轮失败时提示一次，提示里的重试能拿回计划", async () => {
+    vi.useFakeTimers();
+    try {
+      const documents = renamedDocuments();
+      const index = createFakeIndexStore({ workspaceRoot: ROOT, documents });
+      connect(index, existingPaths(`${ROOT}/docs/c.md`));
+
+      index.beginScan();
+      scheduleLinkUpdateAfterPathChange({
+        baselineScanGeneration: 1,
+        mapping: MOVE_B_TO_C,
+        workspaceRoot: ROOT,
+      });
+      index.store.setState({ status: "error" as ReferenceIndexStatus });
+      await vi.advanceTimersByTimeAsync(5000);
+
+      // 真失败不能静默：告诉用户有一次修复没算出来，并给一个重试入口。
+      expect(pendingPlans()).toEqual([]);
+      const notice = useToastStore.getState().toast;
+      expect(notice?.message).toBe(t("linksRepair.indexUnavailable"));
+      expect(notice?.action?.label).toBe(t("linksRepair.retry"));
+
+      notice!.action!.run();
+      await vi.advanceTimersByTimeAsync(0);
+      // 索引仍然是 error：重新入队后继续等，不会凭空给出不完整的计划。
+      expect(pendingPlans()).toEqual([]);
+      expect(useLinkUpdateStore.getState().status).toBe("waiting");
+
+      index.completeScan(documents);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pendingPlans()).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("S2c 计划计算抛错只留手动重试，索引 ready 不会自发重算（避免同一份索引无限失败）", async () => {
+    const documents = renamedDocuments();
+    const index = createFakeIndexStore({ workspaceRoot: ROOT, documents });
+    let fail = true;
+    connect(index, async (_rootPath, paths) => {
+      if (fail) throw new Error("boom");
+      return paths.map(() => true);
+    });
+
+    await runMove(index, MOVE_B_TO_C, 1);
+    await vi.waitFor(() => expect(useLinkUpdateStore.getState().status).toBe("idle"));
+    expect(pendingPlans()).toEqual([]);
+
+    // 索引再来一轮 ready：这次就算能算成功，自动重算也不该被触发（`cause === "plan"`）。
+    fail = false;
+    index.beginScan();
+    index.completeScan(documents);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(pendingPlans()).toEqual([]);
+
+    // 手动重试才重新入队，且这一轮能算出计划。
+    useLinkUpdateStore.getState().retry();
+    await vi.waitFor(() => expect(pendingPlans()).toHaveLength(1));
   });
 
   it("S3 计划为空时不弹提示，只留诊断日志", async () => {
@@ -450,7 +517,7 @@ describe("link update store 队列", () => {
     expect(useToastStore.getState().toast?.message).toBe("1 个文档的 2 处链接可修复");
   });
 
-  it("S9 超时后 retry 会用新的等待重新算计划", async () => {
+  it("S9 超时后手动 retry 会重新等索引，并在本轮 ready 后算出计划", async () => {
     vi.useFakeTimers();
     try {
       const documents = renamedDocuments();
@@ -466,9 +533,13 @@ describe("link update store 队列", () => {
       await vi.advanceTimersByTimeAsync(5000);
       expect(pendingPlans()).toEqual([]);
 
-      // 超时后索引才 ready：手动重试应重新算一次。
-      index.completeScan(documents);
+      // 索引仍未 ready 时手动重试：重新入队并继续等，不靠上一轮的 ready 蒙过去。
       useLinkUpdateStore.getState().retry();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pendingPlans()).toEqual([]);
+      expect(useLinkUpdateStore.getState().status).toBe("waiting");
+
+      index.completeScan(documents);
       await vi.advanceTimersByTimeAsync(0);
 
       expect(pendingPlans()).toHaveLength(1);

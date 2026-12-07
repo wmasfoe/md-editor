@@ -887,6 +887,8 @@ export const zh = {
     result:
       "已修复 {{fixed}} 处；{{dropped}} 处已失效或已手动修改；{{stale}} 处打开文档已变化未应用",
     undoConflict: "{{conflicts}} 个文档已被修改，未撤销",
+    indexUnavailable: "引用索引刷新失败，有一次移动的链接修复没有算出来",
+    retry: "重试",
   },
   toasts: {
     saveSuccess: "保存成功",

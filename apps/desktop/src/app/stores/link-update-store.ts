@@ -10,8 +10,12 @@
  * 三条硬约束（PRD §4.3）：
  * 1. **baseline 必须在发起移动之前取样**：文件树在 `set({folder})` 之后才会让索引订阅前进代次，
  *    事后再取样会把本次扫描算进基线，`scanGeneration > baseline` 永不成立；
- * 2. **不阻塞、不打断**：调度是 fire-and-forget，失败/超时/空计划一律静默（只留 `console.debug`）；
+ * 2. **不阻塞、不打断**：调度是 fire-and-forget；空计划与「等不到索引」只留 `console.debug`，
+ *    但「索引整轮失败」这种真失败会提示一次（带重试），不能让用户以为什么都没发生；
  * 3. **队列不覆盖**：连续两次移动产生两份计划，Toast 计数取并集、对话框合并展示（last-plan-wins 去重）。
+ *
+ * 等索引超时/整轮失败**不是结论**：条目进 `retryable`，索引下一轮回到 ready（代次晚于它的基线）时
+ * 自动重算，用户不需要手动做任何事；`retry()` 只是把同一批条目立即再试一次的手动入口。
  *
  * 忽略即放弃：关闭提示或关闭对话框都会清空整个队列，不写任何文件、不留常驻状态。
  *
@@ -173,6 +177,16 @@ interface QueuedLinkUpdate {
   plan: LinkUpdatePlan | null;
 }
 
+/**
+ * 静默失败、等着重算的移动。
+ *
+ * `cause` 决定谁来重试：`index`（超时 / 整轮扫描失败）在索引回到 ready 时自动重算，
+ * `plan`（计划计算抛错）只允许手动 `retry()`——同一份索引下重算只会再错一次。
+ */
+interface RetryableLinkUpdate extends QueuedLinkUpdate {
+  readonly cause: "index" | "plan";
+}
+
 interface LinkUpdateConnection {
   readonly indexStore: LinkUpdateIndexPort;
   readonly getWorkspaceRoot: () => string | null;
@@ -189,8 +203,8 @@ let applying = false;
 let connection: LinkUpdateConnection | null = null;
 let connectionDisposers: (() => void)[] = [];
 let queue: QueuedLinkUpdate[] = [];
-/** 静默失败的移动（保留原始基线，`retry()` 会重新入队）。 */
-let retryable: QueuedLinkUpdate[] = [];
+/** 静默失败的移动（保留原始基线，`retry()` 或索引就绪时重新入队）。 */
+let retryable: RetryableLinkUpdate[] = [];
 /** 当前展示的修复提示 id；用于把「提示消失」判定成用户放弃。 */
 let shownToastId: number | null = null;
 /** 我们这一条提示还在屏幕上吗（提示被替换/清空都算消失）。 */
@@ -230,10 +244,12 @@ export function connectLinkUpdate(input: LinkUpdateConnectInput): void {
   };
 
   // 根目录切换：队列里的计划都基于旧根，直接丢弃（不猜、不写文件）。
+  // 同一处订阅还负责「索引回到 ready 后自动重算等过索引的移动」：慢工作区只是晚一点出提示。
   connectionDisposers.push(
     input.indexStore.subscribe((state) => {
       const root = state.workspaceRoot ? normalizePath(state.workspaceRoot) : null;
       dropEntriesOutsideRoot(root);
+      retryDroppedWhenIndexReady(state);
     }),
   );
 
@@ -367,13 +383,66 @@ function isLive(entry: QueuedLinkUpdate): boolean {
   return queue.includes(entry);
 }
 
-function dropEntry(entry: QueuedLinkUpdate, reason: string, keepForRetry = false): void {
+function dropEntry(
+  entry: QueuedLinkUpdate,
+  reason: string,
+  retryCause: RetryableLinkUpdate["cause"] | null = null,
+): void {
   if (!isLive(entry)) return;
   queue = queue.filter((queued) => queued !== entry);
-  // 等不到索引（超时 / 扫描失败）不算结论：留一份重试记录，`retry()` 可以再算一次。
-  if (keepForRetry) retryable = [...retryable, { ...entry, plan: null }];
+  // 等不到索引（超时 / 扫描失败）不算结论：留一份重试记录，索引就绪时自动重算。
+  if (retryCause !== null) retryable = [...retryable, { ...entry, plan: null, cause: retryCause }];
   publishQueue();
   console.debug(`[link-update] 丢弃一批计划：${reason}`);
+  // 超时是「还没算完」，会自动重算，不该打扰用户；整轮扫描失败是真失败，必须让用户知道。
+  if (retryCause === "index" && connection?.indexStore.getState().status === "error") {
+    notifyIndexUnavailable();
+  }
+}
+
+/**
+ * 索引整轮失败时的提示（带重试）。
+ *
+ * 只在「屏幕上没有任何修复提示/清单」时提示：替换正在展示的修复提示会被
+ * `useToastStore` 的订阅当成「用户放弃队列」，等于静默丢掉已经算好的计划。
+ * 超时不提示——自动重算会把结果补回来，多一条「没算出来」的提示只会制造噪声。
+ */
+function notifyIndexUnavailable(): void {
+  if (queue.length > 0 || retryable.length === 0) return;
+  if (applying || useLinkUpdateStore.getState().dialogOpen) return;
+  useToastStore.getState().showToast(t("linksRepair.indexUnavailable"), {
+    label: t("linksRepair.retry"),
+    run: () => useLinkUpdateStore.getState().retry(),
+  });
+}
+
+/**
+ * 索引回到 ready 时自动重算「等过索引」的移动。
+ *
+ * 等待超时与整轮失败都不是结论：条目留在 `retryable` 里，索引下一轮 ready（代次晚于它的基线）
+ * 就重新入队，用户最终照常收到修复提示，而不是永远丢掉这一次修复。
+ */
+function retryDroppedWhenIndexReady(state: LinkUpdateIndexSnapshot): void {
+  if (state.status !== "ready" || retryable.length === 0) return;
+  const root = state.workspaceRoot ? normalizePath(state.workspaceRoot) : null;
+  if (!root) return;
+  const due = retryable.filter(
+    (entry) =>
+      entry.cause === "index" &&
+      entry.workspaceRoot === root &&
+      entry.baselineScanGeneration < state.scanGeneration,
+  );
+  if (due.length === 0) return;
+  retryable = retryable.filter((entry) => !due.includes(entry));
+  console.debug(`[link-update] 索引已就绪，重新计算 ${due.length} 条等过索引的移动`);
+  for (const entry of due) {
+    enqueue({
+      mapping: entry.mapping,
+      baselineScanGeneration: entry.baselineScanGeneration,
+      workspaceRoot: entry.workspaceRoot,
+      plan: null,
+    });
+  }
 }
 
 async function computePlanForEntry(entry: QueuedLinkUpdate): Promise<void> {
@@ -386,13 +455,13 @@ async function computePlanForEntry(entry: QueuedLinkUpdate): Promise<void> {
     const ready = await waitForReadyAfter(entry.baselineScanGeneration);
     if (!isLive(entry)) return;
     if (!ready) {
-      dropEntry(entry, "等待索引刷新超时", true);
+      dropEntry(entry, "等待索引刷新超时", "index");
       return;
     }
 
     const state = active.indexStore.getState();
     if (state.status === "error") {
-      dropEntry(entry, "索引扫描失败", true);
+      dropEntry(entry, "索引扫描失败", "index");
       return;
     }
     const root = state.workspaceRoot ? normalizePath(state.workspaceRoot) : null;
@@ -417,7 +486,7 @@ async function computePlanForEntry(entry: QueuedLinkUpdate): Promise<void> {
     dropEntry(
       entry,
       `计划计算失败：${error instanceof Error ? error.message : String(error)}`,
-      true,
+      "plan",
     );
   }
 }
@@ -607,11 +676,18 @@ function logMissingIndexPort(paths: readonly string[]): void {
   console.debug(`[link-update] 未接入索引失效端口，跳过 ${paths.length} 个文档的重扫`);
 }
 
-/** 重新尝试静默失败的移动：沿用原始基线，索引已经就绪则立即出结果。 */
+/** 立即重试静默失败的移动（提示里的「重试」走这里）：沿用原始基线，索引已就绪就立即出结果。 */
 function retryDroppedUpdates(): void {
   if (!connection) return;
   const pending = retryable;
   if (pending.length === 0) return;
   retryable = [];
-  for (const entry of pending) enqueue({ ...entry, plan: null });
+  for (const entry of pending) {
+    enqueue({
+      mapping: entry.mapping,
+      baselineScanGeneration: entry.baselineScanGeneration,
+      workspaceRoot: entry.workspaceRoot,
+      plan: null,
+    });
+  }
 }
