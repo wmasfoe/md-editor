@@ -465,4 +465,38 @@ describe("wysiwyg change protection provenance semantics", () => {
     expect(kinds).toContain("table");
     expect(kinds).toContain("default-atom");
   });
+
+  // 回归：IME 组字期间投影只 map 不重建（G004 P0-2），块 marker 的保护范围
+  // 必须与 replace 装饰同 association（inclusiveStart / 非 inclusiveEnd）映射。
+  // 旧实现用 from -1 / to +1，在 marker 右缘插入组字首字母后把保护范围扩到
+  // 组字文本上；下一次 compositionupdate 原地替换组字文本时被误判为
+  // 「触碰受保护 marker」而拒绝，表现为中文输入法只能上屏第一个字母。
+  it("keeps block-marker protection aligned with the projected marker during IME composition", () => {
+    const { state } = createHarness("> ");
+    const marker = inspectWysiwygProjection(state).protectedRanges.find(
+      (range) => range.kind === "block-marker",
+    );
+    expect(marker).toEqual({ from: 0, to: 2, kind: "block-marker" });
+
+    // 组字首字母插在 marker 右缘（引用行末）。
+    const composing = state.update({
+      changes: { from: 2, insert: "z" },
+      selection: EditorSelection.cursor(3),
+      userEvent: "input.type.compose",
+    });
+    expect(composing.docChanged).toBe(true);
+    const mapped = inspectWysiwygProjection(composing.state).protectedRanges.find(
+      (range) => range.kind === "block-marker",
+    );
+    expect(mapped).toEqual({ from: 0, to: 2, kind: "block-marker" });
+
+    // 下一次 compositionupdate 原地替换组字文本：不得被保护机制拒绝。
+    const updated = composing.state.update({
+      changes: { from: 2, to: 3, insert: "这是" },
+      selection: EditorSelection.cursor(4),
+      userEvent: "input.type.compose",
+    });
+    expect(updated.docChanged).toBe(true);
+    expect(updated.state.doc.toString()).toBe("> 这是");
+  });
 });

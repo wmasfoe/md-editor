@@ -249,7 +249,17 @@ export function mapCompositionGuardRanges(
   );
 }
 
-/** G004 P0-1 快速路径用:protected 范围整体映射到新文档(字段保留,仅 from/to 重定位) */
+/**
+ * G004 P0-1 快速路径用:protected 范围整体映射到新文档(字段保留,仅 from/to 重定位)。
+ *
+ * ⚠️ 映射 association 必须与投影装饰一致：块 marker 的 replace 装饰是
+ * `inclusiveStart: true / inclusiveEnd: false`（见 block-replacement.ts），
+ * 因此 from 用 +1、to 用 -1。若反过来（from -1 / to +1），插入发生在
+ * marker 右缘（引用/列表行末续打字）时会把保护范围向外扩一格，
+ * 与真实装饰脱节；下一次 IME 合成替换（替换区间恰好等于旧 marker 范围）
+ * 就会被 change-protection 误判为「触碰受保护 marker」而拒绝，
+ * 表现为中文输入法只能上屏第一个字母、候选词不再更新。
+ */
 export function mapProtectedRanges(
   ranges: readonly ProtectedSourceRange[],
   changes: { mapPos(position: number, association?: number): number },
@@ -260,8 +270,8 @@ export function mapProtectedRanges(
   return freezeRanges(
     ranges.map((range) => ({
       ...range,
-      from: changes.mapPos(range.from, -1),
-      to: changes.mapPos(range.to, 1),
+      from: changes.mapPos(range.from, 1),
+      to: changes.mapPos(range.to, -1),
     })),
   );
 }

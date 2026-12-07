@@ -523,6 +523,95 @@ describe("Virtual Trailing Line", () => {
         destroy();
       }
     });
+
+    // 回归：引用/列表行末两次 Enter 退出块后，光标落在文末**真实空行**上
+    // （文档以 `\n` 结尾）。此时虚拟行的 no-op 键位不得吞掉 Enter/Backspace，
+    // 否则表现为「回车和删除都没反应、光标还在闪」。零污染契约只针对
+    // CM6 合成的那一行；文档自带的空行是真实可编辑内容。
+    it("Enter and Backspace still work on a real empty last line after a terminal quote", () => {
+      const snippet = "> text\n";
+      const { view, destroy } = createHarness(snippet, "wysiwyg", [PRODUCTION_DEFAULT_KEYMAP]);
+      try {
+        view.dispatch({ selection: EditorSelection.cursor(snippet.length) });
+        expect(view.state.field(virtualTrailingLineActiveField)).toBe(true);
+
+        // Enter 在文末真实空行上再开一行（不是 no-op）。
+        pressKey(view, "Enter");
+        expect(view.state.doc.toString()).toBe("> text\n\n");
+
+        // Backspace 删掉文末真实空行（不是 no-op）。
+        pressKey(view, "Backspace");
+        expect(view.state.doc.toString()).toBe("> text\n");
+        pressKey(view, "Backspace");
+        expect(view.state.doc.toString()).toBe("> text");
+      } finally {
+        destroy();
+      }
+    });
+
+    // 不装默认键位：defaultPrevented 只可能来自虚拟行自己的 no-op 绑定。
+    // （ArrowUp 不在此列：引用边界导航会合法消费它，把光标移入引用内容行。）
+    it("the virtual-line no-op bindings release keys on a real empty last line", () => {
+      const snippet = "> text\n";
+      const { view, destroy } = createHarness(snippet);
+      try {
+        view.dispatch({ selection: EditorSelection.cursor(snippet.length) });
+        expect(view.state.field(virtualTrailingLineActiveField)).toBe(true);
+        const swallowed: string[] = [];
+        for (const key of ["Backspace", "Delete", "ArrowLeft"]) {
+          const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+          view.focus();
+          view.contentDOM.dispatchEvent(event);
+          if (event.defaultPrevented) swallowed.push(key);
+        }
+        expect(swallowed).toEqual([]);
+        expect(view.state.doc.toString()).toBe(snippet);
+      } finally {
+        destroy();
+      }
+    });
+
+    // 激活态是 WYSIWYG 投影的交互状态：切到源码模式必须归零，
+    // 否则虚拟行的高优先级键位会在源码模式吞掉 Enter/Backspace/Delete。
+    it("switching to source mode disarms a lingering virtual-line activation", () => {
+      const snippet = "> text\n";
+      const { view, destroy } = createHarness(snippet, "wysiwyg", [PRODUCTION_DEFAULT_KEYMAP]);
+      try {
+        view.dispatch({ selection: EditorSelection.cursor(snippet.length) });
+        expect(view.state.field(virtualTrailingLineActiveField)).toBe(true);
+
+        view.dispatch({ effects: setEditorModeEffect.of("source") });
+        expect(view.state.field(virtualTrailingLineActiveField)).toBe(false);
+
+        // 源码模式下 Enter / Backspace 不被虚拟行键位吞掉。
+        pressKey(view, "Enter");
+        expect(view.state.doc.toString()).toBe(`${snippet}\n`);
+      } finally {
+        destroy();
+      }
+    });
+
+    // 装了默认键位后，ArrowLeft 在文末真实空行上不得把上方引用整块选中
+    // （否则紧接着的删除键会删掉整段引用）；原生移动把光标移到上一行行尾。
+    it("ArrowLeft on a real empty last line does not select the whole terminal quote", () => {
+      const snippet = "> text\n";
+      const { view, destroy } = createHarness(snippet, "wysiwyg", [PRODUCTION_DEFAULT_KEYMAP]);
+      try {
+        view.dispatch({ selection: EditorSelection.cursor(snippet.length) });
+        pressKey(view, "ArrowLeft");
+        const selection = view.state.selection.main;
+        const quote = view.state.field(markdownRangeIndexField).byKind("quote")[0];
+        expect(quote).toBeDefined();
+        const selectsWholeQuote =
+          selection.from === quote.fullRange.from && selection.to === quote.fullRange.to;
+        expect(selectsWholeQuote).toBe(false);
+        expect(selection.empty).toBe(true);
+        expect(selection.head).toBe(quote.fullRange.to);
+        expect(view.state.doc.toString()).toBe(snippet);
+      } finally {
+        destroy();
+      }
+    });
   });
 
   describe("clicking the space below the last line", () => {
