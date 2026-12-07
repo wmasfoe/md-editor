@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.26.1 - 2026-12-07 (#329, #331)
+
+- A document reference graph now lives in the main editor area: the workspace overview clusters files into folder circles, the local graph layers incoming and outgoing links by direction, drag pans the canvas, and wheel or trackpad gestures zoom with the pointer anchored. Every reference jumps to its exact source line. The title bar keeps the metric, outline and a new More-actions menu, and only shows an animated AI indicator while AI work runs. Fixes cover workspace read boundaries, CRLF and inserted-line reference jumps, large-document extraction off the input path, and link validation candidates and permission errors.
+
 ## 0.26.0 - 2026-12-04 (#316, #318)
 
 - Follow external edits to the current Markdown file. Clean documents refresh automatically, compatible edits merge while preserving undo history, and conflicts open for review. Inkpoint checks the disk version before saving to protect changes from other tools.
