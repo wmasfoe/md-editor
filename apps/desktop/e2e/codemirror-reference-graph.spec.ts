@@ -14,6 +14,10 @@ import { openFullApp, setCaret } from "./editor-e2e-helpers";
 const ROOT = "/fixtures";
 const SOURCE_LINK = "[First reference](./B.md)";
 const SECOND_LINK = "[Second reference](./B.md)";
+/**
+ * A 在引用之前后各留一段正文，并在末尾补足 > 64K 字符：
+ * 扫描与覆盖层会走 Worker 抽取路径，但文档体量仍然正常（不会让渲染器处理 1 MB 的整篇替换）。
+ */
 const A_LF = [
   ...Array.from({ length: 40 }, (_, index) => `Paragraph ${index + 1}`),
   SOURCE_LINK,
@@ -21,6 +25,10 @@ const A_LF = [
   SECOND_LINK,
   "",
   ...Array.from({ length: 45 }, (_, index) => `Trailing paragraph ${index + 1}`),
+  ...Array.from(
+    { length: 1200 },
+    (_, index) => `Padding paragraph ${index + 1} keeps this document large enough.`,
+  ),
 ].join("\n");
 
 async function openWorkspace(page: Page, documents: Readonly<Record<string, string>>) {
@@ -139,7 +147,8 @@ test("returns to the same reading position and jumps to live source lines", asyn
   const staleGraph = await openGraph(page);
   const staleLocations = await openLocations(page, staleGraph);
   await setCaret(page, 0);
-  const edited = `Inserted paragraph\n\n${A_LF}\n\n${"附加正文\n\n".repeat(11_000)}`;
+  // 只在文首插入两行：索引里的第 43 行仍指向旧位置，当前正文里已经是第 45 行。
+  const edited = `Inserted paragraph\n\n${A_LF}`;
   const applied = await staleLocations
     .getByRole("button", { name: /第 43 行/ })
     .evaluate((row, text) => {
