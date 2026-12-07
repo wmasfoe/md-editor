@@ -7,12 +7,15 @@
  */
 
 import { createAiWritingService, type AiWritingService } from "@md-editor/ai";
+import { trackAiWork } from "./ai-activity.ts";
 import { desktopLocalAiBridge } from "./local-ai-model.ts";
 
 /**
  * 桌面端统一 AI 助写服务实例
  */
-export const desktopAiService: AiWritingService = createAiWritingService({
-  allowLocal: true,
-  localBridge: desktopLocalAiBridge,
-});
+export const desktopAiService: AiWritingService = trackAiWork(
+  createAiWritingService({
+    allowLocal: true,
+    localBridge: desktopLocalAiBridge,
+  }),
+);

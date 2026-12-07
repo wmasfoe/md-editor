@@ -45,7 +45,9 @@ function graphRegion(page: Page) {
 }
 
 async function openGraph(page: Page) {
-  await page.getByRole("button", { name: "关系", exact: true }).click();
+  // 「关系」已收进标题栏的「更多操作」菜单，避免常驻按钮挤占文件名空间。
+  await page.getByRole("button", { name: "更多操作", exact: true }).click();
+  await page.getByRole("menuitem", { name: "关系", exact: true }).click();
   const graph = graphRegion(page);
   await expect(graph).toBeVisible();
   return graph;

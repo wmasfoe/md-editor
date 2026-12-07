@@ -87,9 +87,7 @@ test.describe("S7 滚动位置保持（属主复现文档）", () => {
     expect(scrolled, "① 快速滚动本身不得弹回顶部").toBeGreaterThan(300);
     expect(afterFastScroll.scrollTop).toBeGreaterThan(300);
 
-    // ② 用标题栏的大纲浮层跳 §3.1
-    const titleBar = page.locator(".group\\/titlebar-controls");
-    await titleBar.hover();
+    // ② 用标题栏的大纲浮层跳 §3.1（固定图标常驻可见）
     const outlineButton = page
       .getByRole("button", { name: "打开大纲浮层" })
       .or(page.locator("button[title='大纲']"))

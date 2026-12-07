@@ -536,3 +536,49 @@ test.describe("顶栏更新入口与文件名布局", () => {
     });
   });
 });
+
+test.describe("顶栏动态活动图标", () => {
+  test("AI 未启用时后台活动不显示指示灯", async ({ page }) => {
+    await page.addInitScript(() => {
+      localStorage.setItem("md-editor-settings", JSON.stringify({ ai: { enabled: false } }));
+    });
+    await openAppWithDocument(page, DEMO_FILE_NAME);
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.setAiActivity(true));
+    await expect(page.getByTestId("title-bar-ai-activity")).toHaveCount(0);
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.setAiActivity(false));
+  });
+
+  test("启用 AI 后仅在后台工作时显示，并且先触发的更新在它右侧", async ({ page }) => {
+    await page.addInitScript(() => {
+      localStorage.setItem("md-editor-settings", JSON.stringify({ ai: { enabled: true } }));
+    });
+    await openAppWithDocument(page, DEMO_FILE_NAME);
+    await expect(page.getByTestId("title-bar-ai-activity")).toHaveCount(0);
+
+    await injectUpdateState(page);
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.setAiActivity(true));
+    const indicator = page.getByTestId("title-bar-ai-activity");
+    await expect(indicator).toBeVisible();
+    await expect(indicator).toHaveClass(/ai-titlebar-breathe/);
+    await expect(indicator).toHaveClass(/motion-reduce:animate-none/);
+
+    const geometry = await page.evaluate(() => {
+      const ai = document.querySelector('[data-testid="title-bar-ai-activity"]')!;
+      const update = document.querySelector('[data-testid="title-bar-update-action"]')!;
+      const metric = [...document.querySelectorAll("button")].find((button) =>
+        /\d+\s*(词|words)/.test(button.textContent ?? ""),
+      )!;
+      return {
+        ai: ai.getBoundingClientRect().toJSON(),
+        update: update.getBoundingClientRect().toJSON(),
+        metric: metric.getBoundingClientRect().toJSON(),
+      };
+    });
+    // 先触发的 update 在右；后触发的 AI 插在它左边，仍在固定图标（词数）左侧。
+    expect(geometry.ai.right).toBeLessThanOrEqual(geometry.update.left + 1);
+    expect(geometry.update.right).toBeLessThanOrEqual(geometry.metric.left + 1);
+
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.setAiActivity(false));
+    await expect(indicator).toHaveCount(0);
+  });
+});
