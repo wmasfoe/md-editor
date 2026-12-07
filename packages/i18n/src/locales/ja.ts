@@ -145,6 +145,7 @@ export const ja: TranslationSchema = {
     openDocumentAria: "{{name}} を開く",
     expand: "展開",
     listAria: "ドキュメントの関係一覧",
+    zoomAria: "グラフのズーム",
     viewModeAria: "関係ビューを切り替え",
     referenceLocations: "参照位置",
     closeLocationsAria: "参照位置を閉じる",

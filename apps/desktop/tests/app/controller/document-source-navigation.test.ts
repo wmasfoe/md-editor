@@ -38,6 +38,7 @@ function createDeps(overrides: Record<string, unknown> = {}) {
       refreshFolderForDocumentPath: async () => {},
       getRendererPorts: () => ({ status: "available", ports: { scrollToLine } }),
       currentFilePath: () => "/ws/a.md",
+      currentMarkdown: () => "# doc\n",
       ...overrides,
     } as never,
   };
@@ -51,6 +52,17 @@ function mountHook(deps: ReturnType<typeof createDeps>["deps"] & { openDocumentA
     return null;
   }
   return { ref, node: createElement(Probe) };
+}
+
+function mountWith(deps: Parameters<typeof useDocumentSourceNavigation>[0]) {
+  const ref: { run: ((path: string, line: number, offset?: number) => Promise<void>) | null } = {
+    run: null,
+  };
+  function Probe() {
+    ref.run = useDocumentSourceNavigation(deps);
+    return null;
+  }
+  return { ref, node: createElement(Probe), deps };
 }
 
 describe("useDocumentSourceNavigation", () => {
@@ -81,5 +93,42 @@ describe("useDocumentSourceNavigation", () => {
     });
 
     expect(scrollToLine).not.toHaveBeenCalled();
+  });
+
+  it("does not replace the document when the user switched or typed while opening", async () => {
+    const replaceDocument = vi.fn();
+    let resolveOpen: ((value: { filePath: string; markdown: string }) => void) | null = null;
+    const openDocumentAtPath = vi.fn(
+      () =>
+        new Promise<{ filePath: string; markdown: string }>((resolve) => {
+          resolveOpen = resolve;
+        }),
+    );
+    const state = { path: "/ws/a.md", markdown: "# a\n" };
+    const { node, ref } = mountWith({
+      ensureDiscardAllowed: async () => true,
+      fileService: { openDocumentAtPath },
+      replaceDocument,
+      refreshFolderForDocumentPath: async () => {},
+      getRendererPorts: () => ({ status: "available", ports: { scrollToLine: vi.fn() } }),
+      currentFilePath: () => state.path,
+      currentMarkdown: () => state.markdown,
+    });
+
+    await act(async () => root.render(node));
+    const pending = ref.run!("/ws/b.md", 3);
+    // 让 hook 走到「正在读取」这一步，再模拟用户在等待期间切到 C 并继续写。
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    state.path = "/ws/c.md";
+    state.markdown = "# c 修改中\n";
+    await act(async () => {
+      resolveOpen?.({ filePath: "/ws/b.md", markdown: "# b\n" });
+      await pending;
+    });
+
+    expect(replaceDocument).not.toHaveBeenCalled();
   });
 });

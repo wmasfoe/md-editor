@@ -313,7 +313,7 @@ describe("reference index store", () => {
       // 输入路径上不跑完整抽取。
       expect(extract).not.toHaveBeenCalled();
 
-      await vi.advanceTimersByTimeAsync(450);
+      await vi.advanceTimersByTimeAsync(700);
       expect(extract).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();

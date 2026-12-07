@@ -247,4 +247,63 @@ describe("layoutReferenceGraph 画布尺寸", () => {
     // 环间距不得小于节点框高度 52，否则两环节点会叠在一起。
     expect(outerRadius - innerRadius).toBeGreaterThanOrEqual(52);
   });
+
+  it("keeps four inner and four outer nodes from intersecting", () => {
+    const center = {
+      path: "/ws/center.md",
+      name: "center.md",
+      depth: 0,
+      isCenter: true,
+      isIsolated: false,
+      incomingCount: 0,
+      outgoingCount: 0,
+    };
+    const inner = Array.from({ length: 4 }, (_, index) => ({
+      path: `/ws/in-${index}.md`,
+      name: `in-${index}.md`,
+      depth: 1,
+      isCenter: false,
+      isIsolated: false,
+      incomingCount: 1,
+      outgoingCount: 0,
+    }));
+    const outer = Array.from({ length: 4 }, (_, index) => ({
+      path: `/ws/out-${index}.md`,
+      name: `out-${index}.md`,
+      depth: 2,
+      isCenter: false,
+      isIsolated: false,
+      incomingCount: 1,
+      outgoingCount: 0,
+    }));
+    const layout = layoutReferenceGraph(
+      {
+        mode: "local",
+        centerPath: center.path,
+        nodes: [center, ...inner, ...outer],
+        edges: [],
+      },
+      { width: 272, height: 480 },
+    );
+
+    // 节点框 120 × 52：任意两个节点的轴对齐矩形都不得相交。
+    const boxes = layout.nodes.map((node) => ({
+      path: node.path,
+      left: node.x - 60,
+      right: node.x + 60,
+      top: node.y - 26,
+      bottom: node.y + 26,
+    }));
+    const overlaps: string[] = [];
+    for (let left = 0; left < boxes.length; left += 1) {
+      for (let right = left + 1; right < boxes.length; right += 1) {
+        const a = boxes[left]!;
+        const b = boxes[right]!;
+        if (a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom) {
+          overlaps.push(`${a.path} ∩ ${b.path}`);
+        }
+      }
+    }
+    expect(overlaps).toEqual([]);
+  });
 });

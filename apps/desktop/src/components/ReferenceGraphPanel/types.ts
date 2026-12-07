@@ -65,5 +65,5 @@ export interface ReferenceGraphPanelProps {
    *
    * 缺省时退化为 `onOpenDocument`：面板不假设宿主一定能定位。
    */
-  readonly onOpenSourceLine?: (path: string, line: number) => void;
+  readonly onOpenSourceLine?: (path: string, line: number, offset: number) => void;
 }

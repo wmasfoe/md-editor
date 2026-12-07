@@ -142,6 +142,7 @@ export const zh = {
     openDocumentAria: "打开文档 {{name}}",
     expand: "展开",
     listAria: "文档关系列表",
+    zoomAria: "图谱缩放",
     viewModeAria: "切换关系视图",
     referenceLocations: "引用位置",
     closeLocationsAria: "关闭引用位置",

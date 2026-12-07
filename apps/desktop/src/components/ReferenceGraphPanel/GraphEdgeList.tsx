@@ -16,7 +16,7 @@ export interface GraphEdgeListProps {
   readonly edge: ReferenceGraphViewEdge;
   readonly onClose: () => void;
   readonly onOpenDocument: (path: string) => void;
-  readonly onOpenSourceLine?: (path: string, line: number) => void;
+  readonly onOpenSourceLine?: (path: string, line: number, offset: number) => void;
 }
 
 const rowIconClassName =
@@ -75,9 +75,9 @@ export function GraphEdgeList({
                 className="flex w-full min-w-0 items-center gap-2 rounded-lg border-0 bg-transparent px-2 py-1.5 text-left text-[13px] leading-5 text-[var(--theme-control-text)] transition-colors duration-150 ease-out hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] motion-reduce:transition-none"
                 title={location.sourcePath}
                 onClick={() => {
-                  if (onOpenSourceLine && line !== null)
-                    onOpenSourceLine(location.sourcePath, line);
-                  else onOpenDocument(location.sourcePath);
+                  if (onOpenSourceLine && line !== null) {
+                    onOpenSourceLine(location.sourcePath, line, location.sourceRange.from);
+                  } else onOpenDocument(location.sourcePath);
                 }}
               >
                 <ArrowTopRightOnSquareIcon aria-hidden="true" className={rowIconClassName} />
