@@ -97,6 +97,7 @@
 - **层叠与平台**：编辑器包在 `relative z-0` 的层叠上下文里，CodeMirror 自带的 `z-index: 16` 不会把正文压到图谱上；没有自绘标题栏的平台（Windows / Linux）由图谱自带的顶栏承载「返回正文」。
 - **视觉（对齐草图）**：节点改为文件名胶囊（26 px、1 px 边框、12 px 文本），只有中心节点用主色底与主色边框；连线是 1 px 细线 + 小箭头，不再常驻引用次数；「工作区总览 / 局部图」浮在左上角、缩放在右上角、中心文档的「打开」动作在左下角。
 - **代码**：新增 `app/references/use-reference-index.ts`、`components/ReferenceGraphPanel/ReferenceGraphSurface.tsx` 与 `GraphTitleBarActions.tsx`；`graph-status` / `graph-center-recovery` 移到 `app/references/`；侧栏删除图谱模式与相关 store 接线。
+- **测试夹具**：浏览器用例的大文档用 1200 行普通正文补到 64K 字符以上（覆盖 Worker 抽取与过期偏移），不再用 1 MB 的整篇替换——后者在 CI 的慢机器上会让编辑器视口停在空白区，把「跳转是否滚动」的断言变成对渲染器的压力测试。
 - **测试**：新增 `tests/components/reference-graph-surface.test.ts`（惰性索引、总览/局部交互、卸载重进保留视图、退出路径）；重写命令装配测试；浏览器用例改为从标题栏进入，覆盖返回后选区/滚动不变、CRLF 与插行后的真实跳转、保存并继续、300 篇文档的缩放与键盘导航。
 
 ## 剩余与风险
