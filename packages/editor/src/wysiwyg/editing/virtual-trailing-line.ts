@@ -49,7 +49,7 @@ import {
   setVirtualTrailingLineActiveEffect,
   virtualTrailingLineActiveField,
 } from "../state/types.ts";
-import { editorModeField } from "../../mode.ts";
+import { editorModeField, setEditorModeEffect } from "../../mode.ts";
 import type { MarkdownRangeRecord } from "@md-editor/plugin-sdk/syntax";
 import { convertHtmlToMarkdown, shouldConvertClipboardHtml } from "../input/smart-paste.ts";
 import { isAtomSelection } from "./code-block-selection.ts";
@@ -423,21 +423,15 @@ function terminalRecordIsMarkerHiddenContainer(state: EditorState): boolean {
 
 /**
  * 纵向键（ArrowUp / ArrowLeft）是否接管：文末块是**整行 widget**（表格 / HTML /
- * 分割线 / MDX / 插件面板）时，原生纵向移动会整块跳过它，必须由
- * `moveUpFromVirtualTrailingLine` 把上方原子选中；而引用 / 列表这类
- * marker-hidden 容器下方是真实文本行，原生移动能正常进入内容区，
- * 文末真实空行上不应接管（否则方向键上/左会整块选中引用，
- * 紧接着的删除键会把整段引用删掉）。
+ * 分割线 / MDX / 插件面板 / frontmatter 面板）时，原生纵向移动会整块跳过它，
+ * 必须由 `moveUpFromVirtualTrailingLine` 把上方原子选中；而引用 / 列表这类
+ * marker-hidden 容器的内容是真实文本行（无论有没有尾随换行，光标都站在容器
+ * 自己的行上），原生移动能正常进入内容区，不应接管——否则方向键上/左会整块
+ * 选中引用，紧接着的删除键会把整段引用删掉。
  */
 function verticalKeyShouldTakeOver(view: EditorView): boolean {
   if (!virtualTrailingLineIsActive(view)) return false;
-  if (
-    caretOnRealEmptyLineAtDocumentEnd(view) &&
-    terminalRecordIsMarkerHiddenContainer(view.state)
-  ) {
-    return false;
-  }
-  return true;
+  return !terminalRecordIsMarkerHiddenContainer(view.state);
 }
 
 export const virtualTrailingLineKeymap: Extension = Prec.highest(
@@ -688,7 +682,11 @@ export const virtualTrailingLineDOMHandlers = EditorView.domEventHandlers({
  * 对应键位已移除：取消激活的唯一方式是把光标移开。
  */
 const armVirtualTrailingLineOnCaret = EditorState.transactionExtender.of((transaction) => {
-  if (!transaction.selection && !transaction.docChanged) {
+  // 模式切换事务是纯 effect（setEditorModeEffect + reconfigure），没有 selection
+  // 也没有 docChanged，但切回 WYSIWYG 后必须重新点亮：源码模式会把激活态归零
+  // （B.3），若不在此重算，切回来后键入会直接落进文末块里。
+  const modeSwitched = transaction.effects.some((effect) => effect.is(setEditorModeEffect));
+  if (!transaction.selection && !transaction.docChanged && !modeSwitched) {
     return null;
   }
   const state = transaction.state;
