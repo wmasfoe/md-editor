@@ -15,6 +15,7 @@
 
 import { ArrowTopRightOnSquareIcon } from "@heroicons/react/24/outline";
 import { useTranslation } from "@md-editor/i18n";
+import { cx } from "../../lib/cx";
 import {
   useEffect,
   useId,
@@ -41,6 +42,9 @@ const MIN_DIRECTION_SCORE = 0.35;
 const OPEN_BUTTON_SIZE = 28;
 const OPEN_BUTTON_OFFSET_X = 8;
 const OPEN_BUTTON_OFFSET_Y = 8;
+
+/** 缩放档位：大图必须能缩到「看得见全貌」，又能回到 1:1 操作。 */
+const ZOOM_STEPS = [1, 0.6, 0.35] as const;
 
 const ARROW_VECTORS: Record<string, readonly [number, number]> = {
   ArrowUp: [0, -1],
@@ -130,22 +134,25 @@ export function GraphCanvas({
     return () => observer.disconnect();
   }, []);
 
+  const [zoom, setZoom] = useState(1);
   const layout = useMemo(() => layoutReferenceGraph(view, viewport), [view, viewport]);
-  // 大图等比缩进视口：300 篇总览布局约 1.2 万 px 见方，按原尺寸渲染时首屏只会看到空白。
-  const fitted = useMemo(() => {
-    if (viewport.width <= 0 || viewport.height <= 0) {
-      return { width: layout.width, height: layout.height };
-    }
-    const scale = Math.min(
-      1,
-      viewport.width / Math.max(layout.width, 1),
-      viewport.height / Math.max(layout.height, 1),
-    );
-    return {
-      width: Math.max(1, Math.round(layout.width * scale)),
-      height: Math.max(1, Math.round(layout.height * scale)),
-    };
-  }, [layout.height, layout.width, viewport.height, viewport.width]);
+  // 缩放用统一的 CSS transform 作用在**整个内容层**上：SVG 坐标与叠在上面的 HTML
+  // 「打开文档」按钮因此始终一致（用 viewBox 缩放只会缩 SVG，按钮会跑到画布外）。
+  const fitted = useMemo(
+    () => ({
+      width: Math.max(1, Math.round(layout.width * zoom)),
+      height: Math.max(1, Math.round(layout.height * zoom)),
+    }),
+    [layout.height, layout.width, zoom],
+  );
+
+  // 布局或缩放变化后把视口居中，否则大图首屏停在左上角、看不到任何节点。
+  useEffect(() => {
+    const element = containerRef.current;
+    if (!element) return;
+    element.scrollLeft = Math.max(0, (fitted.width - element.clientWidth) / 2);
+    element.scrollTop = Math.max(0, (fitted.height - element.clientHeight) / 2);
+  }, [fitted.height, fitted.width]);
   const positions = useMemo(() => {
     const map = new Map<string, CanvasPoint>();
     for (const node of layout.nodes) map.set(node.path, { x: node.x, y: node.y });
@@ -285,137 +292,163 @@ export function GraphCanvas({
       }}
     >
       <div
+        className="absolute right-1 top-1 z-10 flex items-center gap-0.5 rounded-lg border border-[var(--theme-border)] bg-[var(--theme-chrome)] p-0.5"
+        role="group"
+        aria-label={t("graph.zoomAria")}
+      >
+        {ZOOM_STEPS.map((step) => (
+          <button
+            key={step}
+            type="button"
+            aria-pressed={zoom === step}
+            className={cx(
+              "grid h-6 min-w-7 place-items-center rounded border-0 bg-transparent px-1 text-[11px] leading-4 transition-colors duration-150 ease-out focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] motion-reduce:transition-none",
+              zoom === step
+                ? "bg-[var(--theme-primary-soft)] text-[var(--theme-title)]"
+                : "text-[var(--theme-control-text)] hover:bg-[var(--theme-control-hover)]",
+            )}
+            onClick={() => setZoom(step)}
+          >
+            {step === 1 ? "1×" : `${Math.round(step * 100)}%`}
+          </button>
+        ))}
+      </div>
+
+      <div
         className="relative"
         style={{ width: fitted.width, height: fitted.height, minWidth: "100%", minHeight: "100%" }}
       >
-        <svg
-          role="presentation"
-          width={fitted.width}
-          height={fitted.height}
-          viewBox={`0 0 ${layout.width} ${layout.height}`}
-          preserveAspectRatio="xMidYMid meet"
-          className="block overflow-visible"
+        <div
+          className="relative origin-top-left"
+          style={{ width: layout.width, height: layout.height, transform: `scale(${zoom})` }}
         >
-          <defs>
-            <marker
-              id={arrowId}
-              viewBox="0 0 8 8"
-              refX={6.5}
-              refY={4}
-              markerWidth={8}
-              markerHeight={8}
-              orient="auto"
-            >
-              <path
-                d="M0 0.5 L6.5 4 L0 7.5 z"
-                className="fill-[var(--theme-border-strong)]"
-                aria-hidden="true"
-              />
-            </marker>
-          </defs>
-
-          <g>
-            {view.edges.map((edge) => {
-              const from = positions.get(edge.from);
-              const to = positions.get(edge.to);
-              if (!from || !to) return null;
-              const geometry = createEdgeGeometry(from, to);
-              if (!geometry) return null;
-              const edgeLabel = t("graph.edgeAria", {
-                from: nameOfPath.get(edge.from) ?? edge.from,
-                to: nameOfPath.get(edge.to) ?? edge.to,
-                places: String(edge.count),
-              });
-              return (
-                <g key={`${edge.from}\u0000${edge.to}`} role="listitem" aria-label={edgeLabel}>
-                  <path
-                    d={geometry.d}
-                    fill="none"
-                    strokeWidth={1.25}
-                    markerEnd={`url(#${arrowId})`}
-                    className="pointer-events-none stroke-[var(--theme-border-strong)]"
-                  />
-                  <path
-                    d={geometry.d}
-                    fill="none"
-                    stroke="transparent"
-                    strokeWidth={EDGE_HIT_WIDTH}
-                    strokeLinecap="round"
-                    role="button"
-                    tabIndex={0}
-                    aria-label={edgeLabel}
-                    className="cursor-pointer outline-none transition-[stroke] duration-150 ease-out hover:stroke-[var(--theme-primary-soft)] focus-visible:stroke-[var(--theme-primary-soft)] motion-reduce:transition-none"
-                    onClick={() => onSelectEdge(edge)}
-                    onKeyDown={(event) => handleEdgeKeyDown(event, edge)}
-                  />
-                  <text
-                    x={geometry.labelX}
-                    y={geometry.labelY}
-                    textAnchor="middle"
-                    dominantBaseline="middle"
-                    strokeWidth={3}
-                    paintOrder="stroke"
-                    className="pointer-events-none fill-[var(--theme-control-subtle)] stroke-[var(--theme-chrome)] text-[11px] leading-4"
-                    aria-hidden="true"
-                  >
-                    {edge.count}
-                  </text>
-                </g>
-              );
-            })}
-          </g>
-
-          <g>
-            {view.nodes.map((node) => {
-              const point = positions.get(node.path);
-              if (!point) return null;
-              return (
-                <GraphNode
-                  key={node.path}
-                  node={node}
-                  x={point.x}
-                  y={point.y}
-                  label={t("graph.nodeAria", {
-                    name: node.name,
-                    incoming: String(node.incomingCount),
-                    outgoing: String(node.outgoingCount),
-                  })}
-                  isTabbable={node.path === tabbablePath}
-                  isFocused={node.path === tabbablePath}
-                  onFocusNode={setFocusedPath}
-                  onHoverNode={setHoveredPath}
-                  onContextNode={handleNodeContextMenu}
-                  onSelect={handleSelect}
-                  onOpen={onOpenDocument}
-                />
-              );
-            })}
-          </g>
-        </svg>
-
-        {showOpenButton && openPoint ? (
-          <button
-            type="button"
-            className="absolute grid place-items-center rounded-lg border border-[var(--theme-border)] bg-[var(--theme-chrome)] text-[var(--theme-control-subtle)] transition-colors duration-150 ease-out hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] motion-reduce:transition-none [&_svg]:size-4 [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:stroke-[1.35] [&_svg]:[stroke-linecap:round] [&_svg]:[stroke-linejoin:round]"
-            style={{
-              left:
-                openPoint.x + GRAPH_NODE_BOX.width / 2 - OPEN_BUTTON_SIZE - OPEN_BUTTON_OFFSET_X,
-              top: openPoint.y - GRAPH_NODE_BOX.height / 2 - OPEN_BUTTON_OFFSET_Y,
-              width: OPEN_BUTTON_SIZE,
-              height: OPEN_BUTTON_SIZE,
-            }}
-            aria-label={t("graph.openDocumentAria", {
-              name: nameOfPath.get(openPath) ?? openPath,
-            })}
-            title={t("graph.openDocument")}
-            onClick={(event) => {
-              event.stopPropagation();
-              onOpenDocument(openPath);
-            }}
+          <svg
+            role="presentation"
+            width={layout.width}
+            height={layout.height}
+            className="block overflow-visible"
           >
-            <ArrowTopRightOnSquareIcon aria-hidden="true" />
-          </button>
-        ) : null}
+            <defs>
+              <marker
+                id={arrowId}
+                viewBox="0 0 8 8"
+                refX={6.5}
+                refY={4}
+                markerWidth={8}
+                markerHeight={8}
+                orient="auto"
+              >
+                <path
+                  d="M0 0.5 L6.5 4 L0 7.5 z"
+                  className="fill-[var(--theme-border-strong)]"
+                  aria-hidden="true"
+                />
+              </marker>
+            </defs>
+
+            <g>
+              {view.edges.map((edge) => {
+                const from = positions.get(edge.from);
+                const to = positions.get(edge.to);
+                if (!from || !to) return null;
+                const geometry = createEdgeGeometry(from, to);
+                if (!geometry) return null;
+                const edgeLabel = t("graph.edgeAria", {
+                  from: nameOfPath.get(edge.from) ?? edge.from,
+                  to: nameOfPath.get(edge.to) ?? edge.to,
+                  places: String(edge.count),
+                });
+                return (
+                  <g key={`${edge.from}\u0000${edge.to}`} role="listitem" aria-label={edgeLabel}>
+                    <path
+                      d={geometry.d}
+                      fill="none"
+                      strokeWidth={1.25}
+                      markerEnd={`url(#${arrowId})`}
+                      className="pointer-events-none stroke-[var(--theme-border-strong)]"
+                    />
+                    <path
+                      d={geometry.d}
+                      fill="none"
+                      stroke="transparent"
+                      strokeWidth={EDGE_HIT_WIDTH}
+                      strokeLinecap="round"
+                      role="button"
+                      tabIndex={0}
+                      aria-label={edgeLabel}
+                      className="cursor-pointer outline-none transition-[stroke] duration-150 ease-out hover:stroke-[var(--theme-primary-soft)] focus-visible:stroke-[var(--theme-primary-soft)] motion-reduce:transition-none"
+                      onClick={() => onSelectEdge(edge)}
+                      onKeyDown={(event) => handleEdgeKeyDown(event, edge)}
+                    />
+                    <text
+                      x={geometry.labelX}
+                      y={geometry.labelY}
+                      textAnchor="middle"
+                      dominantBaseline="middle"
+                      strokeWidth={3}
+                      paintOrder="stroke"
+                      className="pointer-events-none fill-[var(--theme-control-subtle)] stroke-[var(--theme-chrome)] text-[11px] leading-4"
+                      aria-hidden="true"
+                    >
+                      {edge.count}
+                    </text>
+                  </g>
+                );
+              })}
+            </g>
+
+            <g>
+              {view.nodes.map((node) => {
+                const point = positions.get(node.path);
+                if (!point) return null;
+                return (
+                  <GraphNode
+                    key={node.path}
+                    node={node}
+                    x={point.x}
+                    y={point.y}
+                    label={t("graph.nodeAria", {
+                      name: node.name,
+                      incoming: String(node.incomingCount),
+                      outgoing: String(node.outgoingCount),
+                    })}
+                    isTabbable={node.path === tabbablePath}
+                    isFocused={node.path === tabbablePath}
+                    onFocusNode={setFocusedPath}
+                    onHoverNode={setHoveredPath}
+                    onContextNode={handleNodeContextMenu}
+                    onSelect={handleSelect}
+                    onOpen={onOpenDocument}
+                  />
+                );
+              })}
+            </g>
+          </svg>
+
+          {showOpenButton && openPoint ? (
+            <button
+              type="button"
+              className="absolute grid place-items-center rounded-lg border border-[var(--theme-border)] bg-[var(--theme-chrome)] text-[var(--theme-control-subtle)] transition-colors duration-150 ease-out hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] motion-reduce:transition-none [&_svg]:size-4 [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:stroke-[1.35] [&_svg]:[stroke-linecap:round] [&_svg]:[stroke-linejoin:round]"
+              style={{
+                left:
+                  openPoint.x + GRAPH_NODE_BOX.width / 2 - OPEN_BUTTON_SIZE - OPEN_BUTTON_OFFSET_X,
+                top: openPoint.y - GRAPH_NODE_BOX.height / 2 - OPEN_BUTTON_OFFSET_Y,
+                width: OPEN_BUTTON_SIZE,
+                height: OPEN_BUTTON_SIZE,
+              }}
+              aria-label={t("graph.openDocumentAria", {
+                name: nameOfPath.get(openPath) ?? openPath,
+              })}
+              title={t("graph.openDocument")}
+              onClick={(event) => {
+                event.stopPropagation();
+                onOpenDocument(openPath);
+              }}
+            >
+              <ArrowTopRightOnSquareIcon aria-hidden="true" />
+            </button>
+          ) : null}
+        </div>
       </div>
     </div>
   );

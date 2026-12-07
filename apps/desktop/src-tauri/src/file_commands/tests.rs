@@ -579,3 +579,35 @@ fn workspace_read_rejects_targets_outside_the_root() {
     fs::remove_dir_all(root).unwrap();
     fs::remove_dir_all(outside).unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn workspace_read_allows_internal_symlinks_and_rejects_external_ones() {
+    let root = unique_test_directory("workspace-read-symlink");
+    let outside = unique_test_directory("workspace-read-symlink-outside");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(root.join("real.md"), "# Real\n").unwrap();
+    fs::write(outside.join("secret.md"), "# Secret\n").unwrap();
+    std::os::unix::fs::symlink(root.join("real.md"), root.join("inside-link.md")).unwrap();
+    std::os::unix::fs::symlink(outside.join("secret.md"), root.join("outside-link.md")).unwrap();
+
+    let inside = read_workspace_markdown_file_blocking(
+        &path_to_string(&root),
+        &path_to_string(&root.join("inside-link.md")),
+    )
+    .expect("a symlink that resolves inside the root is readable");
+    assert_eq!(inside.markdown, "# Real\n");
+
+    let outside_result = read_workspace_markdown_file_blocking(
+        &path_to_string(&root),
+        &path_to_string(&root.join("outside-link.md")),
+    );
+    assert!(
+        outside_result.is_err(),
+        "a symlink that resolves outside the root must be rejected"
+    );
+
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(outside).unwrap();
+}

@@ -23,6 +23,7 @@ import type {
 } from "@md-editor/editor";
 import {
   basename,
+  isSameOrChildPath,
   normalizePath,
   parseReferenceTarget,
   referenceCandidatePaths,
@@ -65,6 +66,8 @@ export interface ReferenceLocation {
   readonly rawTarget: string;
   /** 引用所在行号（1 起）；正文不可得时为 `null`。 */
   readonly line: number | null;
+  /** 引用在源文档里的字符偏移；跳转时用它按当前正文重算行号。 */
+  readonly offset: number;
 }
 
 /** 文档之间的合并边：同一对文档的多处引用合并为一条，计数与全部位置都保留。 */
@@ -217,6 +220,7 @@ function createLocation(
     targetRange: reference.targetRange,
     rawTarget: reference.rawTarget,
     line,
+    offset: reference.sourceRange.from,
   };
 }
 
@@ -374,6 +378,8 @@ export function collectReferenceTargets(
       })) {
         if (candidate.kind === "outside-workspace") continue;
         const path = normalizePath(candidate.absolutePath);
+        // 只探测工作区内的候选：根外的备用路径不该因为一句链接就被访问。
+        if (workspaceRoot && !isSameOrChildPath(path, workspaceRoot)) continue;
         if (documentPaths.has(path)) continue;
         targets.add(path);
       }

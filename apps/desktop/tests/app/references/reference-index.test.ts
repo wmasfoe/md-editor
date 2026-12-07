@@ -209,3 +209,15 @@ describe("buildReferenceIndex absolute workspace paths", () => {
     expect(index.forward.get(`${root}/A.md`)?.map((edge) => edge.to)).toEqual([target]);
   });
 });
+
+describe("collectReferenceTargets workspace boundary", () => {
+  it("only asks the host to probe candidates inside the workspace", () => {
+    const root = "/work";
+    const targets = collectReferenceTargets([document(`${root}/A.md`, "[out](/etc/passwd.md)\n")], {
+      workspaceRoot: root,
+    });
+    // `/etc/passwd.md` 在工作区语义下先解析成 `/work/etc/passwd.md`（根内候选），
+    // 根外的文件系统候选不进入探测队列。
+    expect(targets).toEqual([`${root}/etc/passwd.md`]);
+  });
+});

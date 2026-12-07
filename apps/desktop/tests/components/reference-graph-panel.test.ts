@@ -194,7 +194,10 @@ describe("ReferenceGraphPanel 视图模式", () => {
     const onToggleMode = vi.fn();
     const dom = await renderPanel({ view: LOCAL_VIEW, onToggleMode });
 
-    const buttons = [...dom.querySelectorAll<HTMLButtonElement>("[role='group'] > button")];
+    const modeGroup = dom.querySelector<HTMLElement>(
+      `[role='group'][aria-label='${t("graph.viewModeAria")}']`,
+    );
+    const buttons = [...(modeGroup?.querySelectorAll<HTMLButtonElement>("button") ?? [])];
     expect(buttons.map((button) => button.textContent)).toEqual([
       t("graph.overview"),
       t("graph.localGraph"),
@@ -452,7 +455,7 @@ describe("ReferenceGraphPanel 设计令牌", () => {
     expect(rows[1]?.textContent).toContain("3");
 
     await act(async () => rows[1]!.dispatchEvent(new MouseEvent("click", { bubbles: true })));
-    expect(onOpenSourceLine).toHaveBeenCalledWith(A, 3);
+    expect(onOpenSourceLine).toHaveBeenCalledWith(A, 3, expect.any(Number));
   });
 
   it("总览里方向键能离开孤立节点，走到其他分量", async () => {

@@ -8,6 +8,7 @@
  * 4. 容错降级（Fail-open）：I/O 权限异常判 access-error 而非 missing。
  */
 
+import { isSameOrChildPath } from "../path.ts";
 import { parseReferenceTarget, referenceCandidatePaths } from "./target.ts";
 
 export interface LinkDiagnostic {
@@ -145,11 +146,15 @@ export async function validateMarkdownRelativeLinks(
     }
 
     // 与索引、点击共用同一条候选链：绝对地址先工作区根、再文件系统路径。
-    const paths = referenceCandidatePaths({
+    const allPaths = referenceCandidatePaths({
       pathText: parts.pathText,
       documentPath,
       workspaceRoot,
     }).map((candidate) => candidate.absolutePath);
+    // 有工作区时只探测根内候选：根外备用路径不该被一句链接触发读取（含标题提取）。
+    const paths = workspaceRoot
+      ? allPaths.filter((path) => isSameOrChildPath(path, workspaceRoot))
+      : allPaths;
 
     candidates.push({
       link: item,
@@ -212,11 +217,15 @@ export async function validateMarkdownRelativeLinks(
       path,
       probe: existenceMap.get(path),
     }));
-    const hit = probed.find((entry) => entry.probe?.exists && !entry.probe.accessError);
-    const resolvedPath = hit?.path ?? candidate.paths[0]!;
-    const probe = hit?.probe ?? probed.find((entry) => entry.probe)?.probe;
+    // 目标选择只看「是否存在」，与点击打开一致：首选存在但读不了时，报告**这个目标**的读取错误，
+    // 而不是悄悄换成备用文件再按它的标题通过。
+    const hit = probed.find((entry) => entry.probe?.exists);
+    const readableHit = hit && !hit.probe?.accessError ? hit : null;
+    const chosen = hit ?? probed.find((entry) => entry.probe) ?? null;
+    const resolvedPath = (readableHit ?? chosen)?.path ?? candidate.paths[0]!;
+    const probe = (readableHit ?? chosen)?.probe;
 
-    const accessError = !hit && probed.some((entry) => entry.probe?.accessError);
+    const accessError = Boolean(chosen?.probe?.accessError);
     if (accessError) {
       diagnostics.push({
         from: candidate.link.from,

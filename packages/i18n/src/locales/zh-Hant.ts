@@ -144,6 +144,7 @@ export const zhHant: TranslationSchema = {
     openDocumentAria: "開啟文件 {{name}}",
     expand: "展開",
     listAria: "文件關係清單",
+    zoomAria: "圖譜縮放",
     viewModeAria: "切換關係檢視",
     referenceLocations: "引用位置",
     closeLocationsAria: "關閉引用位置",

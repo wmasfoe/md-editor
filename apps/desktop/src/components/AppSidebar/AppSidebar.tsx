@@ -355,9 +355,9 @@ export function AppSidebar({
               onRetry={() => void retryReferenceIndex()}
               onSelectDocument={handleSelectGraphDocument}
               onOpenDocument={handleOpenGraphDocument}
-              onOpenSourceLine={(path, line) => {
+              onOpenSourceLine={(path, line, offset) => {
                 // 目标可能刚被删除或不可读：给出与文件树一致的失败反馈，别留下未处理的拒绝。
-                openDocumentAtSourceLine(path, line).catch(() => {
+                openDocumentAtSourceLine(path, line, offset).catch(() => {
                   useToastStore.getState().showToast(t("graph.openSourceFailed"));
                 });
               }}

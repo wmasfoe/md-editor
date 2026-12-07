@@ -1164,6 +1164,7 @@ export function useDesktopEditorController({
     refreshFolderForDocumentPath,
     getRendererPorts,
     currentFilePath: () => runtime.document.getSnapshot().filePath,
+    currentMarkdown: () => runtime.document.getSnapshot().markdown,
   });
 
   return {

@@ -144,6 +144,7 @@ export const en: TranslationSchema = {
     openDocumentAria: "Open document {{name}}",
     expand: "Expand",
     listAria: "Document relations",
+    zoomAria: "Graph zoom",
     viewModeAria: "Switch relation view",
     referenceLocations: "Reference locations",
     closeLocationsAria: "Close reference locations",

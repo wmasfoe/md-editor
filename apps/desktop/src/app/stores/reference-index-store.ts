@@ -158,11 +158,20 @@ const EMPTY_INDEX_STATE = {
  *
  * 工厂形态让测试与 e2e 注入自己的扫描端口；应用只使用下面的单例。
  */
-/** 覆盖层超过这个体积就不在输入路径上同步抽取（1.7 MB ≈ 1.7 s）。 */
-const LARGE_DOCUMENT_OVERLAY_BYTES = 256 * 1024;
+/**
+ * 覆盖层超过这个字符数就不在输入路径上同步抽取。
+ *
+ * 用字符数而不是字节数：CJK 文档 300 KB 只有约 10 万字符，按字节判断会漏掉这类「看起来
+ * 不大、抽取却要秒级」的文档。64 K 字符已经覆盖绝大多数正常文档。
+ */
+const LARGE_DOCUMENT_OVERLAY_CHARS = 64 * 1024;
+
+/** 超过这个字符数时把空闲重建再拉长，避免一次按键就触发秒级解析。 */
+const HUGE_DOCUMENT_OVERLAY_CHARS = 512 * 1024;
 
 /** 大文档覆盖层的空闲重建延迟。 */
-const LARGE_DOCUMENT_OVERLAY_DELAY_MS = 400;
+const LARGE_DOCUMENT_OVERLAY_DELAY_MS = 600;
+const HUGE_DOCUMENT_OVERLAY_DELAY_MS = 2000;
 
 export function createReferenceIndexStore(
   dependencies: ReferenceIndexStoreDependencies = {},
@@ -301,15 +310,20 @@ export function createReferenceIndexStore(
             // 只比较路径与正文（同一个字符串对象时是 O(1)），避免每次按键都重建整份索引。
             const snapshot = runtime.document.getSnapshot();
             if (snapshot.filePath === overlayPath && snapshot.markdown === overlayMarkdown) return;
-            if (snapshot.markdown.length > LARGE_DOCUMENT_OVERLAY_BYTES) {
+            if (snapshot.markdown.length > LARGE_DOCUMENT_OVERLAY_CHARS) {
               // 大文档：1.7 MB 的完整抽取是秒级，绝不能在输入路径上同步跑。
               // 先保留上一次覆盖层，空闲后再算一次。
               if (overlayTimer) clearTimeout(overlayTimer);
-              overlayTimer = setTimeout(() => {
-                overlayTimer = null;
-                if (!started || !lastScan) return;
-                rebuild();
-              }, LARGE_DOCUMENT_OVERLAY_DELAY_MS);
+              overlayTimer = setTimeout(
+                () => {
+                  overlayTimer = null;
+                  if (!started || !lastScan) return;
+                  rebuild();
+                },
+                snapshot.markdown.length > HUGE_DOCUMENT_OVERLAY_CHARS
+                  ? HUGE_DOCUMENT_OVERLAY_DELAY_MS
+                  : LARGE_DOCUMENT_OVERLAY_DELAY_MS,
+              );
               return;
             }
             rebuild();

@@ -207,4 +207,15 @@ describe("LinkValidator (本地相对链接与图片检查探针)", () => {
     });
     expect(diagnostics.map(({ kind }) => kind)).toEqual(["missing"]);
   });
+
+  it("首选目标存在但读不了时，报告该目标的错误而不是换备用目标通过", async () => {
+    const diagnostics = await validateMarkdownRelativeLinks("[b](/work/docs/B.md#intro)", {
+      documentPath: "/work/A.md",
+      workspaceRoot: "/work",
+      probeTargets: async () => ({
+        "/work/docs/B.md": { exists: true, headingLines: null, accessError: true },
+      }),
+    });
+    expect(diagnostics.map(({ kind }) => kind)).toEqual(["access-error"]);
+  });
 });

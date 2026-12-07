@@ -14,8 +14,8 @@
 
 import type { ReferenceGraphView } from "./reference-graph-view";
 
-/** 相邻环之间的半径差（px）。 */
-const RING_GAP = 96;
+/** 相邻环之间的基准半径差（px）：必须 ≥ 节点框对角线，否则跨环节点会相交。 */
+const RING_GAP = 140;
 /** 最外环之外留给节点方框与标签的留白（px）。 */
 const RING_PADDING = 64;
 /** 唯一的中心节点：半径 0，坐标即画布中心。 */
@@ -28,8 +28,8 @@ const CENTER_RING = 0;
  */
 const NODE_BOX_DIAGONAL = 132;
 
-/** 相邻两环之间的最小径向间距（px）：不得小于节点框高度，否则跨环节点会叠在一起。 */
-const RING_SPACING = 72;
+/** 相邻两环之间的最小径向间距（px）：按对角线留，跨环才不会相交。 */
+const RING_SPACING = 140;
 
 /** 让 `count` 个节点在同一环上互不重叠所需的最小半径（弦长 ≥ 对角线）。 */
 function ringRadiusForCount(count: number): number {
