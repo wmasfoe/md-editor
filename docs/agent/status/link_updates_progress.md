@@ -28,4 +28,22 @@
 - 链接字面大小写与真实文件不一致（大小写漂移）不主动改写，避免误判。
 - 撤销只在当前会话有效；重启后不可撤销。
 - 拖拽真实 WKWebView 手测（指针捕获修复）仍需在 macOS 桌面构建复核。
-- 评审跟进项（本批未做）：`generation > baseline` 不保证那一轮列的是移动后的树（`link-update-store.ts` 的等待条件）；批量写回滚不校验版本、未回滚文件没有撤销记录；`moveTreeItem` 无忙碌态；`packages/file-system/src/index.ts` 拒绝文案英文硬编码。
+- 评审跟进项（本批未做）：批量写回滚不校验版本、未回滚文件没有撤销记录；`moveTreeItem` 无忙碌态；`packages/file-system/src/index.ts` 拒绝文案英文硬编码。
+
+## 复核修复（#333 复核遗留 + 加固，分支 `fix/link-target-literal-percent`）
+
+1. **字面 `%XX` 文件名写出坏链接（P1）**：`formatReferenceTarget` 对输出再做一次解码自检，
+   `decodeReferencePath(encoded) !== pathText` 时改用「`%` 一律写 `%25`」重编（`encodePathSegment` 增加
+   `preserveEscapes` 开关）；尖括号地址同样适用。`a%41b.md` → `a%2541b.md`，不再解到 `aAb.md`。
+   新增 R8–R10 三条往返用例（`a%41b.md`、尖括号 `a%20b.md`、`%E4%B8%AD%E6%96%87.md`）。
+2. **计划层守卫**：`buildLinkUpdatePlan` 产出编辑前验证「新地址（含原样拼回的 query/fragment）能解析回目标」，
+   解不回去的编辑不产出（宁缺毋错）；新增 P22（用坏格式化实现强制触发守卫）。
+3. **自动重算次数上限**：等索引超时/失败的重算加 `attempts` 计数（上限 3），超限改标 `exhausted` 并弹
+   `linksRepair.indexTooSlow` 手动重试提示，杜绝「扫描总超时」工作区的空转循环；手动重试重置计数。新增 S2d。
+4. **勾选身份改 `sourcePath + occurrence`**：`linkUpdateEditKey` 不再用 `targetRange`——清单开着时源文档被编辑
+   或自动重算产出新计划，同一引用拿到新 range 不再被当成「新增行」重新勾上；apply 本来就用 occurrence 定位。
+   计划内去重仍按「源文档 + 地址范围」（引用式定义与使用共用一行）。新增 C6d。
+5. **#5 旧树扫描产出旧路径计划**：索引 store 增加目录树修订号（`treeRevision` 每次树换新单调递增，
+   每轮扫描同段记录它读到的 `scanTreeRevision`）；链接修复在移动后取样修订号，等待条件同时要求
+   「读到的树不早于移动后那一版」；旧扫描的晚到结果不再覆盖新状态（`runScan` 按代次校验）。新增 S2e。
+6. **验证**：file-system 163、desktop 934 单测；lint / typecheck / test / test:rust 全绿。
