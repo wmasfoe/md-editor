@@ -1,29 +1,64 @@
 /**
  * @file GraphNode.tsx
- * @description 图谱上的单个节点（SVG 组）：16 px 线性文件图标 + 13 px 文件名。
+ * @description 图谱上的单个文档节点：与设计草图一致的「文件名胶囊」。
  *
- * 视觉契约：只有中心节点用边框与底色强调（`--theme-primary` / `--theme-primary-selected`），
- * 键盘焦点用中性边框 + 悬停底色区分，都不改字号或字重。节点把自己定位到布局坐标上，
- * 位移走 150 ms 缓出；`prefers-reduced-motion` 下取消位移（保留状态切换）。
+ * 视觉契约：
+ * - 普通节点是 26 px 高的圆角胶囊，1 px 边框、表面底色、12 px 文件名；
+ * - 中心节点用 `--theme-primary-soft` 底色与 `--theme-primary` 边框强调；
+ * - 键盘焦点用中性边框 + 悬停底色标记，不改字号或字重；
+ * - 孤立文档（没有文档级引用）文字用 `--theme-control-subtle`，形状不变。
+ *
+ * 宽度按文件名长度估算（中文字符按双宽计），布局与边的内缩都读同一个函数，
+ * 因此胶囊永远不会被连线压住，也不需要测量真实文本宽度。
  */
 
-import { DocumentIcon } from "@heroicons/react/24/outline";
 import type { MouseEvent } from "react";
 import type { ReferenceGraphViewNode } from "../../lib/reference-graph-view";
 import { cx } from "../../lib/cx";
 
-/** 节点方框（同时是点击热区）：宽 120、高 52，原点在节点中心。 */
-const NODE_BOX_WIDTH = 120;
-const NODE_BOX_HEIGHT = 52;
-/** 画布需要节点尺寸时读这里（例如把「打开正文」按钮贴到方框右上角）。 */
-export const GRAPH_NODE_BOX = { width: NODE_BOX_WIDTH, height: NODE_BOX_HEIGHT } as const;
-/** 文件名最多显示的字符数：超出用省略号，完整名字放在 `title` 里。 */
-const MAX_LABEL_CHARACTERS = 18;
+/** 胶囊高度（px）。 */
+const NODE_HEIGHT = 26;
+/** 单行文字可用宽度的上下限（px）。 */
+const NODE_MIN_WIDTH = 48;
+const NODE_MAX_WIDTH = 220;
+/** 左右内边距合计 + 边框（px）。 */
+const NODE_HORIZONTAL_PADDING = 22;
+/** 单行最多显示的字符数：超出用省略号，完整名字放在 `title` 里。 */
+const MAX_LABEL_CHARACTERS = 22;
+
+export const GRAPH_NODE_BOX = { height: NODE_HEIGHT } as const;
+
+function truncateLabel(name: string): string {
+  if (name.length <= MAX_LABEL_CHARACTERS) return name;
+  return `${name.slice(0, MAX_LABEL_CHARACTERS - 1)}…`;
+}
+
+/** 估算一个文件名的像素宽度：CJK / 全角按 12 px，其余按 6.6 px（12 px 字号）。 */
+function measureLabel(label: string): number {
+  let width = 0;
+  for (const character of label) {
+    const code = character.codePointAt(0) ?? 0;
+    width += code >= 0x2e80 ? 12 : 6.6;
+  }
+  return width;
+}
+
+/** 胶囊宽度（px）：布局、连线内缩与「打开正文」按钮共用。 */
+export function graphNodeWidth(name: string): number {
+  return Math.min(
+    NODE_MAX_WIDTH,
+    Math.max(
+      NODE_MIN_WIDTH,
+      Math.ceil(measureLabel(truncateLabel(name)) + NODE_HORIZONTAL_PADDING),
+    ),
+  );
+}
 
 export interface GraphNodeProps {
   readonly node: ReferenceGraphViewNode;
   readonly x: number;
   readonly y: number;
+  readonly width: number;
   /** 可访问名称（含引用/被引用篇数，见面板的 i18n 模板）。 */
   readonly label: string;
   /** roving tabindex：同一时刻只有一个节点在 Tab 序列里。 */
@@ -43,15 +78,11 @@ export interface GraphNodeProps {
   readonly onOpen: (path: string) => void;
 }
 
-function truncateLabel(name: string): string {
-  if (name.length <= MAX_LABEL_CHARACTERS) return name;
-  return `${name.slice(0, MAX_LABEL_CHARACTERS - 1)}…`;
-}
-
 export function GraphNode({
   node,
   x,
   y,
+  width,
   label,
   isTabbable,
   isFocused,
@@ -78,40 +109,34 @@ export function GraphNode({
     >
       <title>{node.path}</title>
       <rect
-        x={-NODE_BOX_WIDTH / 2}
-        y={-NODE_BOX_HEIGHT / 2 - 4}
-        width={NODE_BOX_WIDTH}
-        height={NODE_BOX_HEIGHT}
-        rx={4}
+        x={-width / 2}
+        y={-NODE_HEIGHT / 2}
+        width={width}
+        height={NODE_HEIGHT}
+        rx={6}
         strokeWidth={1}
         fill={
           node.isCenter
-            ? "var(--theme-primary-selected)"
+            ? "var(--theme-primary-soft)"
             : isFocused
               ? "var(--theme-control-hover)"
-              : "transparent"
+              : "var(--theme-surface)"
         }
         stroke={
-          node.isCenter ? "var(--theme-primary)" : isFocused ? "var(--theme-border-strong)" : "none"
+          node.isCenter
+            ? "var(--theme-primary)"
+            : isFocused
+              ? "var(--theme-border-strong)"
+              : "var(--theme-border)"
         }
         className="transition-colors duration-150 ease-out motion-reduce:transition-none"
       />
-      <DocumentIcon
-        aria-hidden="true"
-        x={-8}
-        y={-24}
-        width={16}
-        height={16}
-        className="fill-none stroke-current stroke-[1.35]"
-        style={{
-          color: isEmphasized ? "var(--theme-title)" : "var(--theme-control-text)",
-        }}
-      />
       <text
         textAnchor="middle"
-        y={14}
+        dominantBaseline="middle"
+        y={0.5}
         className={cx(
-          "text-[13px] leading-5 transition-colors duration-150 ease-out motion-reduce:transition-none",
+          "text-[12px] leading-4 transition-colors duration-150 ease-out motion-reduce:transition-none",
           node.isIsolated && !isEmphasized
             ? "fill-[var(--theme-control-subtle)]"
             : "fill-[var(--theme-control-text)]",

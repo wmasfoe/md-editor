@@ -1,16 +1,21 @@
 /**
  * @file GraphCanvas.tsx
- * @description 图谱画布：确定性径向布局 + SVG 边/节点 + 键盘导航。
+ * @description 图谱画布：确定性径向布局 + SVG 连线/胶囊节点 + 键盘导航。
  *
  * 职责边界：本文件只画「已经算好的视图模型」。坐标由 `layoutReferenceGraph` 按容器实测尺寸
- * 给出，容器宽度变化（拖侧栏、缩放窗口）只重新布局，不保存任何坐标状态。
+ * 给出，容器尺寸变化（窗口缩放、侧栏拖动）只重新布局，不保存任何坐标状态。
+ *
+ * 视觉契约与设计草图一致：
+ * - 连线是一条 1 px 细线 + 小箭头，悬停/聚焦才提亮，不常驻引用次数；
+ * - 节点是文件名胶囊，只有中心节点用主色底与主色边框；
+ * - 缩放控件固定在视口右上角，不随画布滚动离开视野。
  *
  * 交互契约：
  * - 单击节点 = `onSelectDocument`（切换/展开关系），双击 = `onOpenDocument`；
- * - 节点悬停或聚焦时出现独立的「打开正文」按钮，右键同样唤出它 —— 打开正文不能只有隐式手势；
- * - 边可点击/可聚焦，触发 `onSelectEdge` 打开引用位置列表；
- * - 容器 `role="list"`，节点 `role="listitem"` 走 roving tabindex：Tab 进一次，方向键在相邻
- *   节点间移动，Enter 展开，Mod+Enter 打开正文，Escape 回到中心。
+ * - 节点悬停或聚焦时出现独立的「打开正文」按钮，右键同样唤出它；
+ * - 连线可点击/可聚焦，触发 `onSelectEdge` 打开引用位置列表；
+ * - 容器 `role="list"`，节点 `role="listitem"` 走 roving tabindex：Tab 进一次，方向键在
+ *   相邻节点间移动，Enter 展开，Mod+Enter 打开正文，Escape 回到中心。
  */
 
 import { ArrowTopRightOnSquareIcon } from "@heroicons/react/24/outline";
@@ -27,21 +32,17 @@ import {
 } from "react";
 import { layoutReferenceGraph } from "../../lib/reference-graph-layout";
 import type { ReferenceGraphView, ReferenceGraphViewEdge } from "../../lib/reference-graph-view";
-import { GraphNode, GRAPH_NODE_BOX } from "./GraphNode";
+import { GraphNode, GRAPH_NODE_BOX, graphNodeWidth } from "./GraphNode";
 
-/** 边的可见线段两端各内缩多少，避免压住节点方框与箭头。 */
-const EDGE_START_INSET = 26;
-const EDGE_END_INSET = 30;
-/** 引用处数标签相对线段中点的垂直偏移。 */
-const EDGE_LABEL_OFFSET = 9;
+/** 连线与胶囊之间保留的空隙（px）。 */
+const EDGE_NODE_GAP = 3;
 /** 边的点击热区宽度（视觉线宽仍是一条细线）。 */
-const EDGE_HIT_WIDTH = 14;
+const EDGE_HIT_WIDTH = 12;
 /** 方向键选中相邻节点的最小方向余弦：约 70° 锥角内的邻居才算「那个方向」。 */
 const MIN_DIRECTION_SCORE = 0.35;
-/** 「打开正文」浮层按钮相对节点方框右上角的偏移。 */
-const OPEN_BUTTON_SIZE = 28;
-const OPEN_BUTTON_OFFSET_X = 8;
-const OPEN_BUTTON_OFFSET_Y = 8;
+/** 「打开正文」浮层按钮尺寸与相对胶囊右上角的偏移。 */
+const OPEN_BUTTON_SIZE = 24;
+const OPEN_BUTTON_OFFSET = 7;
 
 /** 缩放档位：大图必须能缩到「看得见全貌」，又能回到 1:1 操作。 */
 const ZOOM_STEPS = [1, 0.6, 0.35] as const;
@@ -60,8 +61,6 @@ interface CanvasPoint {
 
 interface EdgeGeometry {
   readonly d: string;
-  readonly labelX: number;
-  readonly labelY: number;
 }
 
 function roundCoordinate(value: number): number {
@@ -73,8 +72,24 @@ function comparePaths(left: string, right: string): number {
   return left < right ? -1 : 1;
 }
 
-/** 节点中心到节点中心的直线，两端内缩后作为可见线段；中点旁给引用处数留位置。 */
-function createEdgeGeometry(from: CanvasPoint, to: CanvasPoint): EdgeGeometry | null {
+/** 从矩形中心沿单位向量到矩形边界的距离（胶囊宽度按每个节点自己的标签估算）。 */
+function boundaryInset(width: number, height: number, ux: number, uy: number): number {
+  const horizontal = Math.abs(ux) > 1e-6 ? width / 2 / Math.abs(ux) : Number.POSITIVE_INFINITY;
+  const vertical = Math.abs(uy) > 1e-6 ? height / 2 / Math.abs(uy) : Number.POSITIVE_INFINITY;
+  return Math.min(horizontal, vertical) + EDGE_NODE_GAP;
+}
+
+/**
+ * 两个胶囊之间的可见线段。
+ *
+ * 两端按**各自的**胶囊尺寸内缩：固定内缩会让长文件名胶囊被连线压住，而短胶囊又留出过多空隙。
+ */
+function createEdgeGeometry(
+  from: CanvasPoint,
+  fromWidth: number,
+  to: CanvasPoint,
+  toWidth: number,
+): EdgeGeometry | null {
   const dx = to.x - from.x;
   const dy = to.y - from.y;
   const length = Math.hypot(dx, dy);
@@ -82,16 +97,16 @@ function createEdgeGeometry(from: CanvasPoint, to: CanvasPoint): EdgeGeometry | 
 
   const ux = dx / length;
   const uy = dy / length;
-  const startInset = Math.min(EDGE_START_INSET, length * 0.35);
-  const endInset = Math.min(EDGE_END_INSET, length * 0.35);
+  const startInset = boundaryInset(fromWidth, GRAPH_NODE_BOX.height, ux, uy);
+  const endInset = boundaryInset(toWidth, GRAPH_NODE_BOX.height, ux, uy);
+  if (startInset + endInset >= length) return null;
+
   const startX = from.x + ux * startInset;
   const startY = from.y + uy * startInset;
   const endX = to.x - ux * endInset;
   const endY = to.y - uy * endInset;
   return {
     d: `M ${roundCoordinate(startX)} ${roundCoordinate(startY)} L ${roundCoordinate(endX)} ${roundCoordinate(endY)}`,
-    labelX: roundCoordinate((startX + endX) / 2 - uy * EDGE_LABEL_OFFSET),
-    labelY: roundCoordinate((startY + endY) / 2 + ux * EDGE_LABEL_OFFSET),
   };
 }
 
@@ -137,7 +152,7 @@ export function GraphCanvas({
   const [zoom, setZoom] = useState(1);
   const layout = useMemo(() => layoutReferenceGraph(view, viewport), [view, viewport]);
   // 缩放用统一的 CSS transform 作用在**整个内容层**上：SVG 坐标与叠在上面的 HTML
-  // 「打开文档」按钮因此始终一致（用 viewBox 缩放只会缩 SVG，按钮会跑到画布外）。
+  // 「打开正文」按钮因此始终一致（用 viewBox 缩放只会缩 SVG，按钮会跑到画布外）。
   const fitted = useMemo(
     () => ({
       width: Math.max(1, Math.round(layout.width * zoom)),
@@ -145,6 +160,12 @@ export function GraphCanvas({
     }),
     [layout.height, layout.width, zoom],
   );
+
+  const nodeWidths = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const node of view.nodes) map.set(node.path, graphNodeWidth(node.name));
+    return map;
+  }, [view]);
 
   const positions = useMemo(() => {
     const map = new Map<string, CanvasPoint>();
@@ -166,7 +187,7 @@ export function GraphCanvas({
   const entry = entryPath ? positions.get(entryPath) : undefined;
   const entryX = entry?.x;
   const entryY = entry?.y;
-  // The center of an overview ring is empty. Start at the same node that receives Tab focus.
+  // 总览的圆心是空白：首屏定位到与 Tab 焦点同一个节点，而不是圆环中央。
   useLayoutEffect(() => {
     const element = containerRef.current;
     if (!element || entryX === undefined || entryY === undefined) return;
@@ -235,7 +256,7 @@ export function GraphCanvas({
       return;
     }
 
-    // 事件来自节点组本身或它内部的图标/文本：向上找到最近的节点祖先。
+    // 事件来自节点组本身或它内部的文本：向上找到最近的节点祖先。
     const target = event.target instanceof Element ? event.target : null;
     const nodePath = target?.closest("[data-graph-node]")?.getAttribute("data-graph-node") ?? null;
     if (!nodePath) return;
@@ -277,15 +298,22 @@ export function GraphCanvas({
   }
 
   // 「打开正文」按钮只在鼠标悬停/右键，或键盘真的把焦点交给某个节点时出现：
-  // 常驻按钮会把安静的侧栏塞满图标，但只有悬停才可用又会把键盘用户挡在外面。
+  // 常驻按钮会让安静的画布塞满图标，但只有悬停才可用又会把键盘用户挡在外面。
   const openPath = hoveredPath ?? focusedPath;
   const openPoint = openPath ? positions.get(openPath) : undefined;
-  const showOpenButton = openPoint !== undefined && openPath !== null;
+  const openWidth = openPath ? nodeWidths.get(openPath) : undefined;
+  // 中心文档的「打开」动作固定在左下角；节点上的悬浮按钮只服务非中心节点，
+  // 否则强调胶囊旁边会永久多一个方块按键，破坏草图的安静构图。
+  const showOpenButton =
+    openPoint !== undefined &&
+    openPath !== null &&
+    openWidth !== undefined &&
+    openPath !== view.centerPath;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div className="relative flex min-h-0 flex-1 flex-col">
       <div
-        className="z-10 m-1 flex shrink-0 items-center gap-0.5 self-end rounded-lg border border-[var(--theme-border)] bg-[var(--theme-chrome)] p-0.5"
+        className="z-10 m-2 flex shrink-0 items-center gap-0.5 self-end rounded-lg border border-[var(--theme-border)] bg-[var(--theme-surface)] p-0.5"
         role="group"
         aria-label={t("graph.zoomAria")}
       >
@@ -295,10 +323,10 @@ export function GraphCanvas({
             type="button"
             aria-pressed={zoom === step}
             className={cx(
-              "grid h-6 min-w-7 place-items-center rounded border-0 bg-transparent px-1 text-[11px] leading-4 transition-colors duration-150 ease-out focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] motion-reduce:transition-none",
+              "grid h-6 min-w-7 place-items-center rounded-md border-0 bg-transparent px-1 text-[11px] leading-4 transition-colors duration-150 ease-out focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] motion-reduce:transition-none",
               zoom === step
                 ? "bg-[var(--theme-primary-soft)] text-[var(--theme-title)]"
-                : "text-[var(--theme-control-text)] hover:bg-[var(--theme-control-hover)]",
+                : "text-[var(--theme-control-subtle)] hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)]",
             )}
             onClick={() => setZoom(step)}
           >
@@ -340,13 +368,13 @@ export function GraphCanvas({
                   viewBox="0 0 8 8"
                   refX={6.5}
                   refY={4}
-                  markerWidth={8}
-                  markerHeight={8}
+                  markerWidth={7}
+                  markerHeight={7}
                   orient="auto"
                 >
                   <path
                     d="M0 0.5 L6.5 4 L0 7.5 z"
-                    className="fill-[var(--theme-border-strong)]"
+                    className="fill-[var(--theme-control-subtle)]"
                     aria-hidden="true"
                   />
                 </marker>
@@ -356,8 +384,10 @@ export function GraphCanvas({
                 {view.edges.map((edge) => {
                   const from = positions.get(edge.from);
                   const to = positions.get(edge.to);
-                  if (!from || !to) return null;
-                  const geometry = createEdgeGeometry(from, to);
+                  const fromWidth = nodeWidths.get(edge.from);
+                  const toWidth = nodeWidths.get(edge.to);
+                  if (!from || !to || fromWidth === undefined || toWidth === undefined) return null;
+                  const geometry = createEdgeGeometry(from, fromWidth, to, toWidth);
                   if (!geometry) return null;
                   const edgeLabel = t("graph.edgeAria", {
                     from: nameOfPath.get(edge.from) ?? edge.from,
@@ -369,9 +399,9 @@ export function GraphCanvas({
                       <path
                         d={geometry.d}
                         fill="none"
-                        strokeWidth={1.25}
+                        strokeWidth={1}
                         markerEnd={`url(#${arrowId})`}
-                        className="pointer-events-none stroke-[var(--theme-border-strong)]"
+                        className="pointer-events-none stroke-[var(--theme-control-subtle)] opacity-[0.62]"
                       />
                       <path
                         d={geometry.d}
@@ -382,22 +412,10 @@ export function GraphCanvas({
                         role="button"
                         tabIndex={0}
                         aria-label={edgeLabel}
-                        className="cursor-pointer outline-none transition-[stroke] duration-150 ease-out hover:stroke-[var(--theme-primary-soft)] focus-visible:stroke-[var(--theme-primary-soft)] motion-reduce:transition-none"
+                        className="cursor-pointer outline-none transition-[stroke] duration-150 ease-out hover:stroke-[var(--theme-primary)] focus-visible:stroke-[var(--theme-primary)] motion-reduce:transition-none"
                         onClick={() => onSelectEdge(edge)}
                         onKeyDown={(event) => handleEdgeKeyDown(event, edge)}
                       />
-                      <text
-                        x={geometry.labelX}
-                        y={geometry.labelY}
-                        textAnchor="middle"
-                        dominantBaseline="middle"
-                        strokeWidth={3}
-                        paintOrder="stroke"
-                        className="pointer-events-none fill-[var(--theme-control-subtle)] stroke-[var(--theme-chrome)] text-[11px] leading-4"
-                        aria-hidden="true"
-                      >
-                        {edge.count}
-                      </text>
                     </g>
                   );
                 })}
@@ -406,13 +424,15 @@ export function GraphCanvas({
               <g>
                 {view.nodes.map((node) => {
                   const point = positions.get(node.path);
-                  if (!point) return null;
+                  const width = nodeWidths.get(node.path);
+                  if (!point || width === undefined) return null;
                   return (
                     <GraphNode
                       key={node.path}
                       node={node}
                       x={point.x}
                       y={point.y}
+                      width={width}
                       label={t("graph.nodeAria", {
                         name: node.name,
                         incoming: String(node.incomingCount),
@@ -434,16 +454,14 @@ export function GraphCanvas({
             {showOpenButton && openPoint ? (
               <button
                 type="button"
-                className="absolute grid place-items-center rounded-lg border border-[var(--theme-border)] bg-[var(--theme-chrome)] text-[var(--theme-control-subtle)] transition-colors duration-150 ease-out hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] motion-reduce:transition-none [&_svg]:size-4 [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:stroke-[1.35] [&_svg]:[stroke-linecap:round] [&_svg]:[stroke-linejoin:round]"
+                className="absolute grid place-items-center rounded-md border border-[var(--theme-border)] bg-[var(--theme-surface)] text-[var(--theme-control-subtle)] transition-colors duration-150 ease-out hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] motion-reduce:transition-none [&_svg]:size-3.5 [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:stroke-[1.35] [&_svg]:[stroke-linecap:round] [&_svg]:[stroke-linejoin:round]"
                 style={{
-                  left:
-                    openPoint.x +
-                    GRAPH_NODE_BOX.width / 2 -
-                    OPEN_BUTTON_SIZE -
-                    OPEN_BUTTON_OFFSET_X,
-                  top: openPoint.y - GRAPH_NODE_BOX.height / 2 - OPEN_BUTTON_OFFSET_Y,
+                  left: openPoint.x + openWidth / 2 - OPEN_BUTTON_OFFSET,
+                  top: openPoint.y - GRAPH_NODE_BOX.height / 2 - OPEN_BUTTON_OFFSET,
                   width: OPEN_BUTTON_SIZE,
                   height: OPEN_BUTTON_SIZE,
+                  // 锚点落在胶囊右上角，按钮本身以该角为中心向右上露出。
+                  transform: "translate(-50%, -50%)",
                 }}
                 aria-label={t("graph.openDocumentAria", {
                   name: nameOfPath.get(openPath) ?? openPath,

@@ -1,5 +1,5 @@
-import { useLayoutEffect, useState, type ReactNode } from "react";
-import type { RuntimeFileService } from "@md-editor/file-system";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { normalizePath, type RuntimeFileService } from "@md-editor/file-system";
 import {
   AssetPreview,
   EditorUiProvider,
@@ -21,6 +21,8 @@ import {
   SidebarResizer,
 } from "../components/AppSidebar";
 import { DraftRecoveryBanner } from "../components/session/DraftRecoveryBanner";
+import { GraphTitleBarActions } from "../components/ReferenceGraphPanel/GraphTitleBarActions";
+import { ReferenceGraphSurface } from "../components/ReferenceGraphPanel/ReferenceGraphSurface";
 import { discardPendingDraft, restorePendingDraft } from "./controller/session-controller";
 import { APP_DISPLAY_NAME } from "../lib/app-name";
 import { toAssetUrl } from "../lib/markdown-preview";
@@ -40,6 +42,10 @@ import { getLoadingDescription } from "./loading-state";
 import { useDocumentUiStore } from "./stores/document-ui-store";
 import { useFileActionStore } from "./stores/file-action-store";
 import { useSidebarStore } from "./stores/sidebar-store";
+import { useReferenceGraphStore } from "./stores/reference-graph-store";
+import { useWorkspaceReferenceIndex } from "./references/use-reference-index";
+import { runtime } from "./runtime/editor-runtime";
+import type { ReferenceLocation } from "./references/reference-index";
 
 export interface AppProps {
   readonly fileService: RuntimeFileService;
@@ -168,7 +174,16 @@ function MainApp({
     pendingDraft,
     setPendingDraft,
   } = useDocumentUiStore();
-  const { dispatchCommand, openRecentFile, runEditorUpdateAction } = useDesktopEditorActions();
+  const {
+    dispatchCommand,
+    openDocumentFromTree,
+    openDocumentAtSourceLine,
+    openRecentFile,
+    runEditorUpdateAction,
+  } = useDesktopEditorActions();
+  const graphOpen = useReferenceGraphStore((state) => state.isOpen);
+  const closeGraph = useReferenceGraphStore((state) => state.closeGraph);
+  const referenceIndexStore = useWorkspaceReferenceIndex(fileService);
   // 草稿恢复后需要把光标放回原位；端口只在编辑器挂载后可用，未挂载时保持默认。
   const { getRendererPorts } = useEditorUiActions();
 
@@ -177,6 +192,67 @@ function MainApp({
   const [sidebarWidth, setSidebarWidth] = useState(SIDEBAR_DEFAULT_WIDTH);
   const shouldShowOverlayTitleBar = isMacPlatform();
   const pendingActionDescription = getLoadingDescription(pendingAction);
+
+  /** 关闭图谱后把焦点交还编辑器：图谱只是同一窗口里的另一种界面，不是模态框。 */
+  const focusEditor = useCallback(() => {
+    requestAnimationFrame(() => {
+      const access = getRendererPorts();
+      if (access.status === "available") access.ports.focus();
+    });
+  }, [getRendererPorts]);
+
+  const handleReturnToDocument = useCallback(() => {
+    closeGraph();
+  }, [closeGraph]);
+
+  // 关闭图谱（返回按钮或 Mod-Alt-G）后把焦点交还编辑器：图谱只是同一窗口里的另一种界面。
+  const wasGraphOpen = useRef(graphOpen);
+  useEffect(() => {
+    if (wasGraphOpen.current && !graphOpen) focusEditor();
+    wasGraphOpen.current = graphOpen;
+  }, [focusEditor, graphOpen]);
+
+  /**
+   * 打开图谱里的文档。
+   *
+   * 用户可能在丢弃确认里点「取消」：这时前台文档没变，必须留在图谱，
+   * 不能因为一次未发生的导航把界面切走。
+   */
+  const handleOpenGraphDocument = useCallback(
+    async (path: string) => {
+      const before = runtime.document.getSnapshot().filePath;
+      try {
+        await openDocumentFromTree(path);
+      } catch {
+        showToast(t("graph.openSourceFailed"));
+        return;
+      }
+      const after = runtime.document.getSnapshot().filePath;
+      if (!after) return;
+      const reachedTarget = normalizePath(after) === normalizePath(path);
+      if (!reachedTarget && after === before) return;
+      closeGraph();
+    },
+    [closeGraph, openDocumentFromTree, showToast, t],
+  );
+
+  const handleOpenGraphSourceLine = useCallback(
+    async (location: ReferenceLocation) => {
+      const before = runtime.document.getSnapshot().filePath;
+      try {
+        await openDocumentAtSourceLine(location);
+      } catch {
+        showToast(t("graph.openSourceFailed"));
+        return;
+      }
+      const after = runtime.document.getSnapshot().filePath;
+      if (!after) return;
+      const reachedTarget = normalizePath(after) === normalizePath(location.sourcePath);
+      if (!reachedTarget && after === before) return;
+      closeGraph();
+    },
+    [closeGraph, openDocumentAtSourceLine, showToast, t],
+  );
 
   // Web/Vite 预览没有原生独立子窗口，保留内嵌设置页只作为开发 fallback；桌面端走 Tauri 原生设置子窗口。
   if (isSettingsOpen) {
@@ -226,13 +302,23 @@ function MainApp({
         >
           {/* 编辑区窗口顶部标题栏（含文件名称、未保存脏标记及控制按钮） */}
           <AppTitleBar
-            title={snapshot.filePath?.split(/[\\/]/u).pop() || APP_DISPLAY_NAME}
-            isDirty={snapshot.isDirty}
+            title={
+              graphOpen
+                ? t("graph.title")
+                : snapshot.filePath?.split(/[\\/]/u).pop() || APP_DISPLAY_NAME
+            }
+            isDirty={!graphOpen && snapshot.isDirty}
             isVisible={shouldShowOverlayTitleBar}
             hasWindowControlsInset={!isSidebarVisible}
             titleAlign="center"
-            titleIcon="markdown"
-            actions={<EditorTitleBarControls />}
+            titleIcon={graphOpen ? undefined : "markdown"}
+            actions={
+              graphOpen ? (
+                <GraphTitleBarActions onBack={handleReturnToDocument} />
+              ) : (
+                <EditorTitleBarControls />
+              )
+            }
             className="bg-[var(--theme-surface)]"
           />
 
@@ -246,63 +332,85 @@ function MainApp({
 
           {/* 核心视图区域：未打开文档欢迎页、CodeMirror 编辑器、图片资源预览与加载状态 */}
           <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-            <DraftRecoveryBanner
-              draftInfo={pendingDraft}
-              onRestore={() => {
-                if (pendingDraft) {
-                  const { cursorOffset } = restorePendingDraft(pendingDraft);
-                  // 文档模型已把偏移夹取到合法区间；这里只负责写入选区，
-                  // 不自行判断边界（光标语义归文档模型所有）。
-                  // `undefined` 表示草稿没记录光标（旧会话 / 退出时编辑器未挂载），
-                  // 此时保留文档模型默认光标，不伪造一个位置。
-                  const access = getRendererPorts();
-                  if (cursorOffset !== undefined && access.status === "available") {
-                    access.ports.setSelection(cursorOffset, cursorOffset);
+            {/* 图谱占据主区域时编辑器保持挂载（滚动位置与选区不丢），但退出 Tab 序列。
+                `relative z-0` 把 CodeMirror 自己的 z-index 关进独立层叠上下文：
+                编辑器内部有 z-index: 16 的层，不隔离会把图谱压到正文下面。 */}
+            <div
+              className="relative z-0 flex min-h-0 flex-1 flex-col overflow-hidden"
+              inert={graphOpen}
+              aria-hidden={graphOpen || undefined}
+            >
+              <DraftRecoveryBanner
+                draftInfo={pendingDraft}
+                onRestore={() => {
+                  if (pendingDraft) {
+                    const { cursorOffset } = restorePendingDraft(pendingDraft);
+                    // 文档模型已把偏移夹取到合法区间；这里只负责写入选区，
+                    // 不自行判断边界（光标语义归文档模型所有）。
+                    // `undefined` 表示草稿没记录光标（旧会话 / 退出时编辑器未挂载），
+                    // 此时保留文档模型默认光标，不伪造一个位置。
+                    const access = getRendererPorts();
+                    if (cursorOffset !== undefined && access.status === "available") {
+                      access.ports.setSelection(cursorOffset, cursorOffset);
+                    }
+                    setPendingDraft(null);
                   }
-                  setPendingDraft(null);
-                }
-              }}
-              onDiscard={() => {
-                if (pendingDraft) {
-                  void discardPendingDraft(pendingDraft.draftId);
-                  setPendingDraft(null);
-                }
-              }}
-            />
-
-            {!hasActiveDocument && !openedAsset ? (
-              <WelcomeState
-                recentFiles={getRecentFiles()}
-                logoSrc="/logo.png"
-                onNewDocument={() => void dispatchCommand("file.new")}
-                onOpenDocument={() => void dispatchCommand("file.open")}
-                onOpenFolder={() => void dispatchCommand("file.openFolder")}
-                onOpenRecent={(path) => void openRecentFile(path)}
+                }}
+                onDiscard={() => {
+                  if (pendingDraft) {
+                    void discardPendingDraft(pendingDraft.draftId);
+                    setPendingDraft(null);
+                  }
+                }}
               />
-            ) : (
-              <>
-                {hasActiveDocument ? (
-                  <DesktopCodeMirrorEditor
-                    hidden={openedAsset !== null}
-                    externalPlugins={externalPlugins}
-                    onRendererPortsChange={(ports) => {
-                      setPluginPorts(ports);
-                      onRendererPortsChange?.(ports);
-                    }}
-                    showToast={showToast}
-                  />
-                ) : null}
-                {openedAsset ? (
-                  <div className="absolute inset-0 z-[5] flex min-h-0 flex-col">
-                    <AssetPreview
-                      asset={openedAsset}
-                      resolveAssetSrc={toAssetUrl}
-                      onBack={closeAssetPreview}
+
+              {!hasActiveDocument && !openedAsset ? (
+                <WelcomeState
+                  recentFiles={getRecentFiles()}
+                  logoSrc="/logo.png"
+                  onNewDocument={() => void dispatchCommand("file.new")}
+                  onOpenDocument={() => void dispatchCommand("file.open")}
+                  onOpenFolder={() => void dispatchCommand("file.openFolder")}
+                  onOpenRecent={(path) => void openRecentFile(path)}
+                />
+              ) : (
+                <>
+                  {hasActiveDocument ? (
+                    <DesktopCodeMirrorEditor
+                      hidden={openedAsset !== null}
+                      externalPlugins={externalPlugins}
+                      onRendererPortsChange={(ports) => {
+                        setPluginPorts(ports);
+                        onRendererPortsChange?.(ports);
+                      }}
+                      showToast={showToast}
                     />
-                  </div>
-                ) : null}
-              </>
-            )}
+                  ) : null}
+                  {openedAsset ? (
+                    <div className="absolute inset-0 z-[5] flex min-h-0 flex-col">
+                      <AssetPreview
+                        asset={openedAsset}
+                        resolveAssetSrc={toAssetUrl}
+                        onBack={closeAssetPreview}
+                      />
+                    </div>
+                  ) : null}
+                </>
+              )}
+            </div>
+
+            {/* 主编辑区图谱：与 AssetPreview 同一模式，覆盖编辑器但不卸载它。 */}
+            {graphOpen ? (
+              <div className="absolute inset-0 z-[6] flex min-h-0 flex-col">
+                <ReferenceGraphSurface
+                  indexStore={referenceIndexStore}
+                  onOpenDocument={(path) => void handleOpenGraphDocument(path)}
+                  onOpenSourceLine={(location) => void handleOpenGraphSourceLine(location)}
+                  onReturn={handleReturnToDocument}
+                  showHeader={!shouldShowOverlayTitleBar}
+                />
+              </div>
+            ) : null}
 
             {/* 异步动作加载中指示浮层 */}
             {pendingAction ? (

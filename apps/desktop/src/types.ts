@@ -1,6 +1,6 @@
 import type { MarkdownFileTreeNode } from "@md-editor/file-system";
 
-export type SidebarMode = "files" | "outline" | "graph";
+export type SidebarMode = "files" | "outline";
 export type TreeItemKind = "markdown" | "directory";
 export type OpenedAsset = Pick<MarkdownFileTreeNode, "name" | "path">;
 

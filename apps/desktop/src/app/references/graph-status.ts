@@ -6,8 +6,8 @@
  * （失败文件已经可重试，不该被后续状态盖住）；扫描中优先于空；剩下的只有「可绘制」。
  */
 
-import type { ReferenceGraphStatus } from "../ReferenceGraphPanel";
-import type { ReferenceIndexStatus } from "../../app/stores/reference-index-store";
+import type { ReferenceGraphStatus } from "../../components/ReferenceGraphPanel";
+import type { ReferenceIndexStatus } from "../stores/reference-index-store";
 
 export interface ReferenceGraphStatusInput {
   /** 是否已打开工作区文件夹。 */

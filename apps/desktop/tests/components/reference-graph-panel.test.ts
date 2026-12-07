@@ -264,14 +264,14 @@ describe("ReferenceGraphPanel 节点交互", () => {
 
     onOpenDocument.mockClear();
     await act(async () => {
-      nodeElement(A).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+      nodeElement(B).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
     });
     const contextButton = dom.querySelector<HTMLButtonElement>(
-      `button[aria-label="${t("graph.openDocumentAria", { name: "a.md" })}"]`,
+      `button[aria-label="${t("graph.openDocumentAria", { name: "b.md" })}"]`,
     );
     expect(contextButton).not.toBeNull();
     await act(async () => contextButton?.click());
-    expect(onOpenDocument).toHaveBeenCalledWith(A);
+    expect(onOpenDocument).toHaveBeenCalledWith(B);
   });
 
   it("roving tabindex：同一时刻只有一个节点在 Tab 序列里，方向键在相邻节点间移动", async () => {
