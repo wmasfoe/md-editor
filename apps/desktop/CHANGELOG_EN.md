@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.28.0 - 2026-12-07 (#329, #331)
+
+- A document reference graph now lives in the main editor area: the workspace overview clusters files into folder circles, the local graph layers incoming and outgoing links by direction, drag pans the canvas, and wheel or trackpad gestures zoom with the pointer anchored. Every reference jumps to its exact source line. The title bar keeps the metric, outline and a new More-actions menu, and only shows an animated AI indicator while AI work runs. Fixes cover workspace read boundaries, CRLF and inserted-line reference jumps, large-document extraction off the input path, and link validation candidates and permission errors.
 
 ## 0.27.1 - 2026-12-06 (#328)
 
