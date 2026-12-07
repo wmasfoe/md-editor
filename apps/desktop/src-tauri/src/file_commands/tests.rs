@@ -631,15 +631,23 @@ fn workspace_read_rejects_targets_outside_the_root() {
     let outside = unique_test_directory("workspace-read-outside");
     fs::create_dir_all(&root).unwrap();
     fs::create_dir_all(&outside).unwrap();
-    fs::write(root.join("inside.md"), "# Inside\n").unwrap();
+    fs::write(root.join("inside.md"), "# Inside\r\n").unwrap();
     fs::write(outside.join("secret.md"), "# Secret\n").unwrap();
+    assert!(check_path_exists_blocking(
+        &root.join("inside.md"),
+        Some(&root),
+    ));
+    assert!(!check_path_exists_blocking(
+        &outside.join("secret.md"),
+        Some(&root),
+    ));
 
     let read = read_workspace_markdown_file_blocking(
         &path_to_string(&root),
         &path_to_string(&root.join("inside.md")),
     )
     .expect("inside the workspace should be readable");
-    assert_eq!(read.markdown, "# Inside\n");
+    assert_eq!(read.markdown, "# Inside\r\n");
 
     let rejected = read_workspace_markdown_file_blocking(
         &path_to_string(&root),
