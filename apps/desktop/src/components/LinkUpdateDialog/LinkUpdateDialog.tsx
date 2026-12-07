@@ -5,7 +5,8 @@
  *
  * 三个边界（PRD §4.7 / §4.4）：
  * 1. **只写勾选项**：默认全勾；勾选状态以 `linkUpdateEditKey(edit)` 为身份，应用时把集合交给
- *    store，未勾选项不读取、不写入、不计数；
+ *    store，未勾选项不读取、不写入、不计数；清单开着时**新到达的计划只给新增项默认勾选**，
+ *    用户已经取消的行不会被新计划对象“还原”；
  * 2. **取消 = 放弃队列**：`Esc`、背景点击与「取消」都走 `closeDialog`（清空队列、零写入）；
  * 3. **应用失败保留现场**：只有 `applyPlan` 真正成功才收窗，失败时磁盘已回滚到旧字节，
  *    对话框与队列都留在原处供直接重试。
@@ -58,14 +59,36 @@ export function LinkUpdateDialog() {
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
   const [applying, setApplying] = useState(false);
   const firstRowRef = useRef<HTMLInputElement>(null);
+  /**
+   * 上一轮已经出现过的勾选身份。
+   *
+   * `publishQueue` 每次都会重新 `mergePlans`：清单开着时队列里再来一份计划（或某个条目被丢弃），
+   * `mergedPlan` 就是一个新对象。若按 plan 身份重置成全勾，用户刚取消的行会被悄悄勾回去——
+   * 于是写入用户明确排除的地址。这里只给**新增的 key** 默认勾选，已有 key 一律沿用用户的选择。
+   */
+  const knownEditKeysRef = useRef<ReadonlySet<string> | null>(null);
 
   const edits = plan?.edits ?? [];
   const groups = useMemo(() => (plan ? groupEditsByDocument(plan) : []), [plan]);
 
-  // 新的合并计划（连续移动、队列被清空）→ 勾选回到「默认全勾」。
+  // 关窗（或队列被清空）后重置：下一次打开清单是一次全新的确认，默认全勾。
   useEffect(() => {
-    setSelected(new Set((plan?.edits ?? []).map(linkUpdateEditKey)));
-  }, [plan]);
+    if (!dialogOpen || !plan) {
+      knownEditKeysRef.current = null;
+      setSelected(new Set());
+      return;
+    }
+    const currentKeys = plan.edits.map(linkUpdateEditKey);
+    const known = knownEditKeysRef.current;
+    knownEditKeysRef.current = new Set(currentKeys);
+    setSelected((previous) => {
+      const next = new Set<string>();
+      for (const key of currentKeys) {
+        if (!known || !known.has(key) || previous.has(key)) next.add(key);
+      }
+      return next;
+    });
+  }, [dialogOpen, plan]);
 
   const cancel = useCallback(() => {
     // 应用进行中不接受取消：此时磁盘写入已经开始，放弃队列只会让「已写入但已记不得」发生。
