@@ -1,8 +1,17 @@
 # Changelog
 
-## 0.26.1 - 2026-12-07 (#329, #331)
 
-- A document reference graph now lives in the main editor area: the workspace overview clusters files into folder circles, the local graph layers incoming and outgoing links by direction, drag pans the canvas, and wheel or trackpad gestures zoom with the pointer anchored. Every reference jumps to its exact source line. The title bar keeps the metric, outline and a new More-actions menu, and only shows an animated AI indicator while AI work runs. Fixes cover workspace read boundaries, CRLF and inserted-line reference jumps, large-document extraction off the input path, and link validation candidates and permission errors.
+## 0.27.1 - 2026-12-06 (#328)
+
+- Unify the settings page section hierarchy so group headings are easier to identify with consistent spacing between groups.
+- Improve the narrow-window settings layout to avoid cramped forms and horizontally overflowing plugin content.
+
+## 0.27.0 - 2026-12-06 (#317, #326, #325)
+
+- Local MCP is opt-in under Settings → AI. After you approve, an external tool can read the current selection including unsaved text, or propose a replacement that lands as a single undoable edit.
+- The settings window now relies on the top title alone, with single-line navigation labels and regrouped sections. Font size accepts typed values or one-step plus and minus buttons, and both editing modes share the same size.
+- The update entry no longer covers the file name in narrow windows. Truncated file names keep their extension and reveal the full name on hover or focus.
+
 
 ## 0.26.0 - 2026-12-04 (#316, #318)
 
