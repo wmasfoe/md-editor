@@ -593,9 +593,6 @@ export const ja: TranslationSchema = {
       imageLoadError: "画像の読み込みに失敗しました",
     },
     titleBar: {
-      aiFixGrammar: "AI 文法・推敲の修正",
-      aiContinueWriting: "AI 続きを書く",
-      aiSettings: "AI 設定…",
       more: "その他の操作",
       relations: "関係",
       exportHtml: "HTML としてエクスポート",

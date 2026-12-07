@@ -610,3 +610,14 @@ test("窄窗同时出现更新与 AI 活动时仍不压住文件名", async ({ p
   });
   expect(boxes.ai.right).toBeLessThanOrEqual(boxes.metric.left + 1);
 });
+
+test("更多操作菜单不包含 AI 入口", async ({ page }) => {
+  await openAppWithDocument(page, DEMO_FILE_NAME);
+  await page.getByRole("button", { name: "更多操作", exact: true }).click();
+
+  const items = await page.getByRole("menuitem").allTextContents();
+  expect(items.some((text) => text.includes("AI"))).toBe(false);
+  await expect(page.getByRole("menuitem", { name: "关系", exact: true })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "导出为 HTML", exact: true })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "版本历史", exact: true })).toBeVisible();
+});
