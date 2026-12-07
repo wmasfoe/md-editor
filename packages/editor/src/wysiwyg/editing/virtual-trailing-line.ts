@@ -386,23 +386,79 @@ function virtualTrailingLineIsActive(view: EditorView): boolean {
   return view.state.field(virtualTrailingLineActiveField, false) === true;
 }
 
+/**
+ * 光标是否站在文末**真实存在的空行**上（文档以 `\n` 结尾 ⇒ 最后一行是文档自己的空行）。
+ *
+ * 此时 `needsVirtualTrailingLine` 仍为真（文末块贴着 `doc.length`），虚拟空行的 class
+ * 只是加在文档自带的那个空行上；光标站在上面就是站在真实可编辑的空行上：
+ * Enter 应该再开一行、Backspace/Delete 应该删掉这个空行，而不是被「零磁盘污染」
+ * 的 no-op 键位吞掉。典型场景：引用/列表行末两次 Enter 退出块后，光标落在文末
+ * 真实空行上，若此处吞键，用户会表现为「回车和删除都没反应」。
+ *
+ * 「零污染」只针对 CM6 在文末**合成**的那一行（文档没有自己的空行）：
+ * 那一行不存在于 `state.doc`，写换行才会污染干净文件。
+ */
+function caretOnRealEmptyLineAtDocumentEnd(view: EditorView): boolean {
+  const { state } = view;
+  const { main } = state.selection;
+  return (
+    main.empty &&
+    main.head === state.doc.length &&
+    state.doc.length > 0 &&
+    state.doc.sliceString(state.doc.length - 1) === "\n"
+  );
+}
+
+/**
+ * 文末贴着的块是否是 marker-hidden 容器（引用 / 列表 / 任务）：
+ * 这类块只隐藏行首 marker，内容行是真实可编辑文本，原生纵向移动能正常进入。
+ */
+function terminalRecordIsMarkerHiddenContainer(state: EditorState): boolean {
+  const index = state.field(markdownRangeIndexField, false);
+  if (!index) return false;
+  return index.records.some(
+    (record) => coversDocumentEnd(record, state) && record.renderPolicy === "marker-hidden",
+  );
+}
+
+/**
+ * 纵向键（ArrowUp / ArrowLeft）是否接管：文末块是**整行 widget**（表格 / HTML /
+ * 分割线 / MDX / 插件面板）时，原生纵向移动会整块跳过它，必须由
+ * `moveUpFromVirtualTrailingLine` 把上方原子选中；而引用 / 列表这类
+ * marker-hidden 容器下方是真实文本行，原生移动能正常进入内容区，
+ * 文末真实空行上不应接管（否则方向键上/左会整块选中引用，
+ * 紧接着的删除键会把整段引用删掉）。
+ */
+function verticalKeyShouldTakeOver(view: EditorView): boolean {
+  if (!virtualTrailingLineIsActive(view)) return false;
+  if (
+    caretOnRealEmptyLineAtDocumentEnd(view) &&
+    terminalRecordIsMarkerHiddenContainer(view.state)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export const virtualTrailingLineKeymap: Extension = Prec.highest(
   keymap.of([
     {
       key: "Enter",
       run: (view) => {
         if (exitAtomAtEndOfDocument(view)) return true;
+        // 文末已有真实空行：放行给默认键位，让用户能继续开新行。
+        if (caretOnRealEmptyLineAtDocumentEnd(view)) return false;
         // 虚拟行本身就是空行。单独按 Enter 不写入换行，避免干净文件被空行污染。
         return virtualTrailingLineIsActive(view);
       },
     },
     {
       key: "Backspace",
-      run: (view) => virtualTrailingLineIsActive(view),
+      run: (view) => virtualTrailingLineIsActive(view) && !caretOnRealEmptyLineAtDocumentEnd(view),
     },
     {
       key: "Delete",
-      run: (view) => virtualTrailingLineIsActive(view),
+      run: (view) => virtualTrailingLineIsActive(view) && !caretOnRealEmptyLineAtDocumentEnd(view),
     },
     {
       key: "ArrowDown",
@@ -410,12 +466,13 @@ export const virtualTrailingLineKeymap: Extension = Prec.highest(
     },
     {
       key: "ArrowUp",
-      run: (view) => moveUpFromVirtualTrailingLine(view),
+      run: (view) =>
+        verticalKeyShouldTakeOver(view) ? moveUpFromVirtualTrailingLine(view) : false,
     },
     {
       key: "ArrowLeft",
       run: (view) =>
-        virtualTrailingLineIsActive(view) ? moveUpFromVirtualTrailingLine(view) : false,
+        verticalKeyShouldTakeOver(view) ? moveUpFromVirtualTrailingLine(view) : false,
     },
   ]),
 );

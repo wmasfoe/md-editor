@@ -3,6 +3,7 @@ import { Facet, StateEffect, StateField } from "@codemirror/state";
 import { type DecorationSet } from "@codemirror/view";
 import type { EditorMode } from "@md-editor/core";
 import type { SourceRange } from "@md-editor/plugin-sdk/syntax";
+import { editorModeField } from "../../mode.ts";
 
 export type WysiwygProjectionFeature =
   | "inline-styles"
@@ -120,6 +121,12 @@ export const virtualTrailingLineActiveField = StateField.define<boolean>({
     return false;
   },
   update(value, tr) {
+    // 源码模式没有虚拟空行：激活态是 WYSIWYG 投影的交互状态，
+    // 切模式后必须归零，否则残留的激活态会让虚拟行的高优先级键位
+    // 在源码模式吞掉 Enter / Backspace / Delete（「按键没反应」）。
+    if (tr.state.field(editorModeField, false) === "source") {
+      return false;
+    }
     for (const effect of tr.effects) {
       if (effect.is(setVirtualTrailingLineActiveEffect)) {
         return effect.value;

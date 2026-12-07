@@ -34,6 +34,10 @@ async function replaceDocument(page: Page, markdown: string): Promise<void> {
   await expect.poll(async () => (await diagnostics(page)).renderer?.markdown).toBe(markdown);
 }
 
+async function readMarkdown(page: Page): Promise<string> {
+  return (await diagnostics(page)).renderer?.markdown ?? "";
+}
+
 test.describe("Virtual Trailing Line E2E", () => {
   test("VTL-01: renders virtual line widget at bottom when HTML block ends document without blank line", async ({
     page,
@@ -354,6 +358,69 @@ test.describe("Virtual Trailing Line E2E", () => {
     await page.keyboard.type("Q");
     await expect.poll(async () => (await diagnostics(page)).renderer?.markdown).toBe(`${doc}\nQ`);
     await expect(page.locator(".cm-md-table-widget tbody tr")).toHaveCount(1);
+  });
+
+  // 回归：引用/列表行末两次 Enter 退出块后，光标落在文末真实空行上。
+  // 虚拟行的 no-op 键位不得吞掉 Enter/Backspace（否则「回车和删除都没反应」），
+  // ArrowLeft 也不得把上方引用整块选中（否则紧接着的删除键删掉整段引用）。
+  test("VTL-15: Enter, Backspace and ArrowLeft keep working on the real empty line after a terminal quote", async ({
+    page,
+  }) => {
+    await openHarness(page);
+    await replaceDocument(page, "");
+    await page.locator(".cm-content").click();
+    await page.keyboard.type("> text");
+    expect(await readMarkdown(page)).toBe("> text");
+
+    await page.keyboard.press("Enter");
+    expect(await readMarkdown(page)).toBe("> text\n> ");
+    await page.keyboard.press("Enter");
+    expect(await readMarkdown(page)).toBe("> text\n");
+
+    // 文末真实空行：Enter 再开一行，Backspace 删回。
+    await page.keyboard.press("Enter");
+    expect(await readMarkdown(page)).toBe("> text\n\n");
+    await page.keyboard.press("Backspace");
+    expect(await readMarkdown(page)).toBe("> text\n");
+
+    // ArrowLeft 回到引用行尾（空光标），不得整块选中引用。
+    await page.keyboard.press("ArrowLeft");
+    const selection = await page.evaluate(() => {
+      const renderer = window.__CODEMIRROR_EDITOR_E2E__?.getDiagnostics().renderer;
+      return { from: renderer?.selectionAnchor ?? -1, to: renderer?.selectionHead ?? -1 };
+    });
+    expect(selection).toEqual({ from: 6, to: 6 });
+    // 引用行尾的 Backspace 是原生删字符（不是被吞掉、也不是删 marker）。
+    await page.keyboard.press("Backspace");
+    expect(await readMarkdown(page)).toBe("> tex\n");
+  });
+
+  // 回归：引用行末 IME 组字。旧实现里块 marker 的保护范围在组字首字母插入后
+  // 被 map 扩到组字文本上，第二次 compositionupdate 被 change-protection 拒绝，
+  // 表现为中文输入法只能上屏第一个字母、候选词不再更新。
+  test("VTL-16: IME composition on an empty quote line keeps updating through candidate changes", async ({
+    page,
+  }) => {
+    await openHarness(page);
+    await replaceDocument(page, "");
+    await page.locator(".cm-content").click();
+    await page.keyboard.type("> ");
+    expect(await readMarkdown(page)).toBe("> ");
+
+    const client = await page.context().newCDPSession(page);
+    const compose = (text: string) =>
+      client.send("Input.imeSetComposition", {
+        text,
+        selectionStart: 0,
+        selectionEnd: text.length,
+      });
+    await compose("z");
+    await expect.poll(() => readMarkdown(page)).toBe("> z");
+    await compose("这是");
+    await expect.poll(() => readMarkdown(page)).toBe("> 这是");
+    await compose("这是S");
+    await expect.poll(() => readMarkdown(page)).toBe("> 这是S");
+    await client.detach();
   });
 
   test("VTL-14: the caret is drawn inside the virtual line", async ({ page }) => {
