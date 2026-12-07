@@ -210,14 +210,20 @@ mod tests {
 
         // 模拟外部编辑器的「写临时文件 + rename」：目标先消失，短暂窗口后写回新内容。
         fs::remove_file(&path).unwrap();
-        let worker_path = path.clone();
-        let worker = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(20));
-            fs::write(&worker_path, b"replaced\n").unwrap();
+        let reader_path = path.clone();
+        // 时序约定：读线程先报到、再进入 ~45ms 的重试窗口；写入方从「它已经就位」开始算 5ms。
+        // 旧实现是让一个刚 spawn 的线程 sleep(20ms) 后写入，成功率取决于它能否在这个窗口内
+        // 被调度到；CI 机器满载时会偶然失败（macOS runner 上出现过）。
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            ready_tx.send(()).unwrap();
+            read_disk_document(&reader_path.to_string_lossy())
         });
-        let snapshot = read_disk_document(&path.to_string_lossy()).unwrap();
-        worker.join().unwrap();
+        ready_rx.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+        fs::write(&path, b"replaced\n").unwrap();
 
+        let snapshot = reader.join().unwrap().unwrap();
         let snapshot = snapshot.expect("a transient unlink must not be reported as a missing file");
         assert_eq!(snapshot.markdown, "replaced\n");
         fs::remove_dir_all(&dir).unwrap();
