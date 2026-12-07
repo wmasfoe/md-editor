@@ -92,6 +92,8 @@
 
 - **入口与返回**：标题栏常驻「关系」按钮进入；进入后标题变为「文档关系」，只保留「← 返回正文」，`view.showGraph` / `Mod-Alt-G` 切换同一界面。打开图谱里的文档（双击、悬停按钮、左下角「打开 <文档名>」、`Mod+Enter`）成功后回到编辑器。
 - **状态保留**：索引 store 由 App 持有（`useWorkspaceReferenceIndex`），关闭图谱只卸载画布；视图模式、中心与展开集合留在 `reference-graph-store`。编辑器在浮层下保持挂载，返回时滚动位置与选区不变。
+- **按需加载**：图谱界面走 `React.lazy` 动态导入；静态引入会让启动 chunk 从 690 KB 涨到 701 KB，顶破 700,641 字节预算。
+- **视口操作**：图谱隐藏滚动条，空白处按住拖拽即可平移（指针捕获，移出画布也不断）；节点与连线上起手不触发平移。滚轮与键盘滚动保留。
 - **层叠与平台**：编辑器包在 `relative z-0` 的层叠上下文里，CodeMirror 自带的 `z-index: 16` 不会把正文压到图谱上；没有自绘标题栏的平台（Windows / Linux）由图谱自带的顶栏承载「返回正文」。
 - **视觉（对齐草图）**：节点改为文件名胶囊（26 px、1 px 边框、12 px 文本），只有中心节点用主色底与主色边框；连线是 1 px 细线 + 小箭头，不再常驻引用次数；「工作区总览 / 局部图」浮在左上角、缩放在右上角、中心文档的「打开」动作在左下角。
 - **代码**：新增 `app/references/use-reference-index.ts`、`components/ReferenceGraphPanel/ReferenceGraphSurface.tsx` 与 `GraphTitleBarActions.tsx`；`graph-status` / `graph-center-recovery` 移到 `app/references/`；侧栏删除图谱模式与相关 store 接线。

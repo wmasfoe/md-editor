@@ -29,6 +29,7 @@ import {
   useState,
   type KeyboardEvent,
   type MouseEvent,
+  type PointerEvent,
 } from "react";
 import { layoutReferenceGraph } from "../../lib/reference-graph-layout";
 import type { ReferenceGraphView, ReferenceGraphViewEdge } from "../../lib/reference-graph-view";
@@ -46,6 +47,15 @@ const OPEN_BUTTON_OFFSET = 7;
 
 /** 缩放档位：大图必须能缩到「看得见全貌」，又能回到 1:1 操作。 */
 const ZOOM_STEPS = [1, 0.6, 0.35] as const;
+
+/** 拖拽平移的起点：记录按下时的指针位置与当时的滚动位置。 */
+interface PanState {
+  readonly pointerId: number;
+  readonly startX: number;
+  readonly startY: number;
+  readonly scrollLeft: number;
+  readonly scrollTop: number;
+}
 
 const ARROW_VECTORS: Record<string, readonly [number, number]> = {
   ArrowUp: [0, -1],
@@ -136,6 +146,8 @@ export function GraphCanvas({
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
   const [focusedPath, setFocusedPath] = useState<string | null>(null);
   const [hoveredPath, setHoveredPath] = useState<string | null>(null);
+  const panRef = useRef<PanState | null>(null);
+  const [isPanning, setIsPanning] = useState(false);
   const arrowId = `reference-graph-arrow-${useId().replace(/[:]/g, "")}`;
 
   useLayoutEffect(() => {
@@ -297,6 +309,46 @@ export function GraphCanvas({
     setHoveredPath(path);
   }
 
+  /**
+   * 空白处按下开始拖拽平移。
+   *
+   * 节点、连线与按钮自己消费指针事件：从它们身上起手必须保持「单击 / 双击」的原意，
+   * 不能变成平移。滚动条隐藏后，拖拽是除了滚轮与键盘之外唯一的视口移动方式。
+   */
+  function handlePointerDown(event: PointerEvent<HTMLDivElement>): void {
+    if (event.button !== 0) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest('[data-graph-node], [role="button"], button, a, input')) return;
+    const element = containerRef.current;
+    if (!element) return;
+    panRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      scrollLeft: element.scrollLeft,
+      scrollTop: element.scrollTop,
+    };
+    // 捕获指针：光标移出画布后仍能继续拖拽，松手时也一定能收到 pointerup。
+    element.setPointerCapture?.(event.pointerId);
+    setIsPanning(true);
+  }
+
+  function handlePointerMove(event: PointerEvent<HTMLDivElement>): void {
+    const pan = panRef.current;
+    const element = containerRef.current;
+    if (!pan || !element) return;
+    element.scrollLeft = pan.scrollLeft - (event.clientX - pan.startX);
+    element.scrollTop = pan.scrollTop - (event.clientY - pan.startY);
+  }
+
+  function handlePointerEnd(): void {
+    const pan = panRef.current;
+    if (!pan) return;
+    containerRef.current?.releasePointerCapture?.(pan.pointerId);
+    panRef.current = null;
+    setIsPanning(false);
+  }
+
   // 「打开正文」按钮只在鼠标悬停/右键，或键盘真的把焦点交给某个节点时出现：
   // 常驻按钮会让安静的画布塞满图标，但只有悬停才可用又会把键盘用户挡在外面。
   const openPath = hoveredPath ?? focusedPath;
@@ -339,8 +391,16 @@ export function GraphCanvas({
         ref={containerRef}
         role="list"
         aria-label={t("graph.listAria")}
-        className="relative min-h-0 flex-1 overflow-auto"
+        className={cx(
+          "relative min-h-0 flex-1 touch-none select-none overflow-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+          isPanning ? "cursor-grabbing" : "cursor-grab",
+        )}
         onKeyDown={handleKeyDown}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerEnd}
+        onPointerCancel={handlePointerEnd}
+        onLostPointerCapture={handlePointerEnd}
         onMouseLeave={() => setHoveredPath(null)}
         onBlur={(event) => {
           // 焦点离开整张图时清掉游标，roving tabindex 回到中心节点。
