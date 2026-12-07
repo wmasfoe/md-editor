@@ -288,6 +288,58 @@ describe("ReferenceGraphPanel 节点交互", () => {
     expect(document.activeElement).toBe(nodeElement(B));
   });
 
+  it("隐藏滚动条，并可拖拽空白处平移视口", async () => {
+    await renderPanel({ view: OVERVIEW_VIEW });
+    const list = container.querySelector<HTMLElement>('[role="list"]')!;
+    // 滚动条只是隐藏，滚轮与键盘滚动仍然可用：内容层尺寸不变。
+    expect(list.className).toContain("[scrollbar-width:none]");
+    expect(list.className).toContain("[&::-webkit-scrollbar]:hidden");
+    expect(list.className).toContain("cursor-grab");
+
+    list.scrollLeft = 30;
+    list.scrollTop = 20;
+    await act(async () => {
+      list.dispatchEvent(
+        new MouseEvent("pointerdown", { bubbles: true, clientX: 200, clientY: 200 }),
+      );
+    });
+    expect(list.className).toContain("cursor-grabbing");
+
+    await act(async () => {
+      list.dispatchEvent(
+        new MouseEvent("pointermove", { bubbles: true, clientX: 150, clientY: 170 }),
+      );
+    });
+    expect(list.scrollLeft).toBe(80);
+    expect(list.scrollTop).toBe(50);
+
+    await act(async () => list.dispatchEvent(new MouseEvent("pointerup", { bubbles: true })));
+    expect(list.className).toContain("cursor-grab");
+  });
+
+  it("从节点上起手不会平移，单击仍然是展开关系", async () => {
+    const onSelectDocument = vi.fn();
+    await renderPanel({ view: OVERVIEW_VIEW, onSelectDocument });
+    const list = container.querySelector<HTMLElement>('[role="list"]')!;
+    list.scrollLeft = 30;
+
+    await act(async () => {
+      nodeElement(A).dispatchEvent(
+        new MouseEvent("pointerdown", { bubbles: true, clientX: 200, clientY: 200 }),
+      );
+    });
+    await act(async () => {
+      nodeElement(A).dispatchEvent(
+        new MouseEvent("pointermove", { bubbles: true, clientX: 120, clientY: 160 }),
+      );
+    });
+    expect(list.scrollLeft).toBe(30);
+    await act(async () => {
+      nodeElement(A).dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(onSelectDocument).toHaveBeenCalledWith(A);
+  });
+
   it("Enter 展开、Mod+Enter 打开正文、Escape 回到中心，并播报展开结果", async () => {
     const onSelectDocument = vi.fn();
     const onOpenDocument = vi.fn();

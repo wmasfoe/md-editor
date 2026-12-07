@@ -211,6 +211,42 @@ test("keeps an actionable first node and zoom controls in a 300-document overvie
     await expect(first).toBeInViewport({ ratio: 0.9 });
   }
 
+  // 滚动条隐藏，但空白处拖拽必须能移动视口。
+  const scrollbar = await canvas.evaluate((element) => ({
+    scrollbarWidth: getComputedStyle(element).scrollbarWidth,
+    sameWidth: element.clientWidth === element.offsetWidth,
+  }));
+  expect(scrollbar.scrollbarWidth === "none" || scrollbar.sameWidth).toBe(true);
+
+  const dragFrom = await page.evaluate(() => {
+    const list = document.querySelector('[aria-label="文档关系列表"]');
+    if (!list) return null;
+    const rect = list.getBoundingClientRect();
+    for (let y = rect.top + 70; y < rect.bottom - 70; y += 36) {
+      for (let x = rect.left + 70; x < rect.right - 70; x += 36) {
+        const target = document.elementFromPoint(x, y);
+        if (!target) continue;
+        if (target.closest('[data-graph-node], button, [role="button"]')) continue;
+        return { x, y };
+      }
+    }
+    return null;
+  });
+  expect(dragFrom).not.toBeNull();
+  const before = await canvas.evaluate((element) => ({
+    left: element.scrollLeft,
+    top: element.scrollTop,
+  }));
+  await page.mouse.move(dragFrom!.x, dragFrom!.y);
+  await page.mouse.down();
+  await page.mouse.move(dragFrom!.x + 120, dragFrom!.y + 80, { steps: 6 });
+  await page.mouse.up();
+  const after = await canvas.evaluate((element) => ({
+    left: element.scrollLeft,
+    top: element.scrollTop,
+  }));
+  expect(Math.abs(after.left - before.left) + Math.abs(after.top - before.top)).toBeGreaterThan(60);
+
   await first.press("ArrowRight");
   await expect(graphNode(page, "Note-001.md")).toBeFocused();
   await graphNode(page, "Note-001.md").press("Enter");

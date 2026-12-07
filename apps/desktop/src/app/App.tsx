@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { normalizePath, type RuntimeFileService } from "@md-editor/file-system";
 import {
   AssetPreview,
@@ -22,7 +31,15 @@ import {
 } from "../components/AppSidebar";
 import { DraftRecoveryBanner } from "../components/session/DraftRecoveryBanner";
 import { GraphTitleBarActions } from "../components/ReferenceGraphPanel/GraphTitleBarActions";
-import { ReferenceGraphSurface } from "../components/ReferenceGraphPanel/ReferenceGraphSurface";
+
+/**
+ * 图谱界面按需加载：它只在用户打开「关系」时出现，却带着画布、布局与引用位置浮层。
+ * 静态引入会把这份代码塞进启动 chunk，直接顶破包体预算。
+ */
+const ReferenceGraphSurface = lazy(async () => {
+  const module = await import("../components/ReferenceGraphPanel/ReferenceGraphSurface");
+  return { default: module.ReferenceGraphSurface };
+});
 import { discardPendingDraft, restorePendingDraft } from "./controller/session-controller";
 import { APP_DISPLAY_NAME } from "../lib/app-name";
 import { toAssetUrl } from "../lib/markdown-preview";
@@ -402,13 +419,17 @@ function MainApp({
             {/* 主编辑区图谱：与 AssetPreview 同一模式，覆盖编辑器但不卸载它。 */}
             {graphOpen ? (
               <div className="absolute inset-0 z-[6] flex min-h-0 flex-col">
-                <ReferenceGraphSurface
-                  indexStore={referenceIndexStore}
-                  onOpenDocument={(path) => void handleOpenGraphDocument(path)}
-                  onOpenSourceLine={(location) => void handleOpenGraphSourceLine(location)}
-                  onReturn={handleReturnToDocument}
-                  showHeader={!shouldShowOverlayTitleBar}
-                />
+                <Suspense
+                  fallback={<div className="flex min-h-0 flex-1 bg-[var(--theme-surface)]" />}
+                >
+                  <ReferenceGraphSurface
+                    indexStore={referenceIndexStore}
+                    onOpenDocument={(path) => void handleOpenGraphDocument(path)}
+                    onOpenSourceLine={(location) => void handleOpenGraphSourceLine(location)}
+                    onReturn={handleReturnToDocument}
+                    showHeader={!shouldShowOverlayTitleBar}
+                  />
+                </Suspense>
               </div>
             ) : null}
 
