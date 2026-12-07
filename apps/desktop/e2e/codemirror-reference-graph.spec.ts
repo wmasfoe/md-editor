@@ -29,7 +29,6 @@ async function openWorkspace(page: Page, documents: Readonly<Record<string, stri
     const editor = window.__MD_EDITOR_E2E__!;
     editor.setWorkspaceFiles(files);
     await editor.openFolder();
-    await editor.setMode("source");
   }, documents);
 }
 
@@ -91,6 +90,11 @@ test("returns to the same reading position and jumps to live source lines", asyn
   });
   await page.evaluate(() => window.__MD_EDITOR_E2E__!.openFixture("/fixtures/A.md"));
   await expect.poll(() => filePath(page)).toBe(`${ROOT}/A.md`);
+  // 打开文档会恢复上次的编辑模式；本用例要用源码行断言滚动，因此显式切到源码。
+  await page.evaluate(() => window.__MD_EDITOR_E2E__!.setMode("source"));
+  await expect
+    .poll(() => page.evaluate(() => window.__MD_EDITOR_E2E__!.getDiagnostics().snapshot.mode))
+    .toBe("source");
 
   // 把正文滚到中段：进入/退出图谱必须原样保留这个位置与光标。
   await page.evaluate(() => window.__MD_EDITOR_E2E__!.scrollToLine(30));
