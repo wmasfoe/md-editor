@@ -151,6 +151,25 @@ export function buildLinkUpdatePlan(input: LinkUpdatePlanInput): LinkUpdatePlan 
       // 源和目标都没变：字节保持不动，计划里也不留噪声。
       if (newRawTarget === reference.rawTarget) continue;
 
+      // 守卫：计划层会把原地址的 query/fragment 原样拼回格式化结果，格式化层无法替它自检，
+      // 所以这里必须再验证一次「新地址能解析回目标」；解不回去的编辑不产出（宁缺毋错）。
+      const roundTrip = resolveReferenceTargetSync({
+        rawTarget: newRawTarget,
+        documentPath: sourcePath,
+        workspaceRoot,
+        fileExists: (candidate) => isSamePath(candidate, newAbsolute),
+      });
+      if (
+        roundTrip.resolution !== "resolved" ||
+        !roundTrip.absolutePath ||
+        !isSamePath(roundTrip.absolutePath, newAbsolute)
+      ) {
+        console.debug(
+          `[link-update-plan] 新地址无法解析回目标，跳过该编辑：${sourcePath} ${reference.rawTarget} → ${newRawTarget}`,
+        );
+        continue;
+      }
+
       // apply 阶段要按 occurrence 重新定位引用；没有身份的引用无法安全匹配，不进入计划。
       const occurrence = document.referenceOccurrences?.[index];
       if (!occurrence) continue;
@@ -167,7 +186,9 @@ export function buildLinkUpdatePlan(input: LinkUpdatePlanInput): LinkUpdatePlan 
         newAbsolute,
       };
 
-      const rangeKey = linkUpdateEditKey(edit);
+      // 去重按「源文档 + 地址范围」：引用式使用与它的定义指向同一段地址，只能留一条。
+      // 注意这里不用 {@link linkUpdateEditKey}（那是勾选/合并身份，按 occurrence 计）。
+      const rangeKey = `${sourcePath}\u0000${reference.targetRange.from}:${reference.targetRange.to}`;
       const existingIndex = editIndexByRange.get(rangeKey);
       if (existingIndex !== undefined) {
         // 同一段地址被多条引用记录指向（引用式使用 → 定义）：保留第一条。
@@ -200,7 +221,7 @@ export function buildLinkUpdatePlan(input: LinkUpdatePlanInput): LinkUpdatePlan 
 /**
  * 合并待处理队列里的多个计划（last-plan-wins）。
  *
- * 连续移动会产生多个计划：后一个计划对同一 `(sourcePath, targetRange)` 的结论覆盖前一个，
+ * 连续移动会产生多个计划：后一个计划对同一引用（同 occurrence）的结论覆盖前一个，
  * 否则先应用 plan1 会让 plan2 的地址看起来像「用户已手改」而被丢弃。
  * 合并结果的 `mapping` 取队列里最后一个（只用于展示/诊断，不再参与计算）。
  */
@@ -225,13 +246,16 @@ export function mergeLinkUpdatePlans(
 }
 
 /**
- * 计划项身份：同一文档内的同一段地址范围。
+ * 计划项身份：同一文档内、内容身份（occurrence）相同的引用。
  *
- * 对话框用它作为勾选 id，apply 用它做「同一 range 只应用一次」的合并键，
- * 因此必须由计划层唯一提供，调用方不自行拼字符串。
+ * 对话框用它作为勾选 id，apply 用它做合并键，因此必须由计划层唯一提供，调用方不自行拼字符串。
+ *
+ * 身份取 `sourcePath + occurrence` 而不是地址范围：清单开着时源文档被编辑、或自动重算产出新计划，
+ * 同一引用会拿到新的 `targetRange`；按范围计身份会让它变成「新增行」被重新勾上，用户刚取消的选择悄悄丢失。
+ * occurrence 按「引用类型 + 目标地址 + 源码切片」计，行号与偏移漂移都不改变它，而 apply 本来就用它定位。
  */
 export function linkUpdateEditKey(edit: LinkUpdateEdit): string {
-  return `${edit.sourcePath}\u0000${edit.targetRange.from}:${edit.targetRange.to}`;
+  return `${edit.sourcePath}\u0000${edit.occurrence.key}\u0000${edit.occurrence.ordinal}`;
 }
 
 function comparePaths(left: string, right: string): number {
