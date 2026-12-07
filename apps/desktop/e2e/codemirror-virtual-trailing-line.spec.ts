@@ -395,6 +395,53 @@ test.describe("Virtual Trailing Line E2E", () => {
     expect(await readMarkdown(page)).toBe("> tex\n");
   });
 
+  // 回归：光标在虚拟行上时 WYSIWYG → 源码 → WYSIWYG 原路切回，激活态必须恢复，
+  // 否则键入直接落进文末块里（引用 lazy continuation / HTML 块内容 / 表格新行）。
+  test("VTL-18: mode round-trip re-arms the virtual line so typing lands below the block", async ({
+    page,
+  }) => {
+    await openHarness(page);
+    await replaceDocument(page, "> text\n");
+    await page.locator(".cm-content").click();
+    await page.evaluate(() => window.__CODEMIRROR_EDITOR_E2E__?.setSelection(7, 7));
+    await expect(page.locator(".cm-virtual-trailing-line--active")).toHaveCount(1);
+
+    await page.evaluate(() => window.__CODEMIRROR_EDITOR_E2E__?.setMode("source"));
+    await expect.poll(async () => (await diagnostics(page)).renderer?.mode).toBe("source");
+    await page.evaluate(() => window.__CODEMIRROR_EDITOR_E2E__?.setMode("wysiwyg"));
+    await expect.poll(async () => (await diagnostics(page)).renderer?.mode).toBe("wysiwyg");
+    await expect(page.locator(".cm-virtual-trailing-line--active")).toHaveCount(1);
+
+    await page.keyboard.type("Q");
+    await expect.poll(() => readMarkdown(page)).toBe("> text\n\nQ");
+  });
+
+  // 回归：文末引用/列表**没有**尾随换行时，点击落脚行点亮虚拟行后，
+  // ArrowLeft 也不得整块选中容器（否则下一键删掉整段）。
+  test("VTL-17: ArrowLeft on an armed virtual line without trailing newline does not select the whole quote", async ({
+    page,
+  }) => {
+    await openHarness(page);
+    await replaceDocument(page, "> text");
+    // 与 placeCaretAtDocumentEnd 同路径：点击文末留白点亮虚拟行。
+    await page.locator(".cm-virtual-trailing-line").click();
+    await expect(page.locator(".cm-virtual-trailing-line--active")).toHaveCount(1);
+
+    await page.keyboard.press("ArrowLeft");
+    const selection = await page.evaluate(() => {
+      const renderer = window.__CODEMIRROR_EDITOR_E2E__?.getDiagnostics().renderer;
+      return { from: renderer?.selectionAnchor ?? -1, to: renderer?.selectionHead ?? -1 };
+    });
+    expect(selection).not.toEqual({ from: 0, to: 6 });
+    expect(selection.from).toBe(selection.to);
+    expect(await readMarkdown(page)).toBe("> text");
+
+    // 紧接着的 Backspace 只删光标前一个字符（光标在内容行内第 5 偏移），
+    // 不删整段：文档从 "> text" 变成 "> tet"，而不是 ""。
+    await page.keyboard.press("Backspace");
+    expect(await readMarkdown(page)).toBe("> tet");
+  });
+
   // 回归：引用行末 IME 组字。旧实现里块 marker 的保护范围在组字首字母插入后
   // 被 map 扩到组字文本上，第二次 compositionupdate 被 change-protection 拒绝，
   // 表现为中文输入法只能上屏第一个字母、候选词不再更新。

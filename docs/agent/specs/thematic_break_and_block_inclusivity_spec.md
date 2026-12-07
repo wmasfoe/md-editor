@@ -114,7 +114,10 @@ if (deco.block) {
 5. **行内替换不受本契约约束**：`default-visualization.ts` 中 `block: false` 的行内原子（autolink / 引用式链接 / 引用式图片 / 脚注引用）必须保持 `inclusive: false`，因为它们是行内替换，取消 inclusive 会改变游标 reveal 与选区语义。`buildDefaultAtomLayoutDecorations()` 因此必须按 `value.block` 分支。
 6. **空行保真优先于视觉节奏**：WYSIWYG 的空行数量必须与源码 1:1（源码 N 个空行 ⇒ 视觉 N 个空行；0 个 ⇒ 相邻）。不允许用伪造空行来制造间距。
 7. **整块原子选中态键入必须收敛为光标**：`inclusiveStart: true` 会让 CM6 把 widget 标记为 `TileFlag.IncStart`，`resolveBlock` 因此把 DOM 选区锚点放进 **widget 内部**；当键入字符替换整块时，浏览器选区会顺着被替换掉的 widget DOM 回读成**覆盖刚键入文本的范围**，下一次键入就会把上一字符删掉（现象：丢首字符，例如 `replacement` → `eplacement`）。因此整行块级原子（表格 / HTML / MDX / 块级兜底原子）的键入必须由 `blockAtomTypingInputHandler`（`atom-selection.ts`）显式派发事务（changes + 折叠光标），不得依赖 DOM 选区回读。行内原子、普通文本选区、IME 组字保持原生路径。
-8. **受保护范围的映射 association 必须与装饰一致**：`wysiwyg/state/ranges.ts` 的 `mapProtectedRanges()`（G004 组字期只 map 不重建的快速路径）对块 marker 保护范围必须用 `mapPos(from, +1)` / `mapPos(to, -1)`，与 marker replace 装饰的 `inclusiveStart: true / inclusiveEnd: false` 对齐。若用相反的 association（from -1 / to +1），在 marker 右缘（引用/列表行末续打字、IME 组字首字母）插入时会把保护范围向外扩一格、与真实装饰脱节；下一次 compositionupdate 原地替换组字文本（替换区间恰好等于旧 marker 范围）就会被 `wysiwygChangeProtection` 误判为触碰受保护 marker 而拒绝，表现为中文输入法只能上屏第一个字母、候选词不再更新（回归：`change-protection.test.ts` 的 IME 用例与 e2e `VTL-16`）。
+8. **受保护范围的映射采用全 kind 收缩语义**：`wysiwyg/state/ranges.ts` 的 `mapProtectedRanges()`（G004 组字期只 map 不重建的快速路径）对**所有 kind**（block-marker / table / html / mdx / code / frontmatter / default-atom）统一用 `mapPos(from, +1)` / `mapPos(to, -1)`：边界插入不向外扩保护范围。这是 change-protection 的需要，**不是**从装饰的 inclusive 参数推出来的：组字期映射后的范围是下一次全量重建前的近似值，若边界插入被扩进保护范围，下一次 compositionupdate 原地替换组字文本时就会被误判为触碰受保护范围而拒绝（中文输入法只能上屏第一个字母、候选词不再更新；marker 右缘与整行块首尾同理）。回归：`change-protection.test.ts` 的 IME 用例与 e2e `VTL-16`。
+   - 背景对应关系：引用/列表 marker 的 replace 装饰是 `inclusive: false`（list-projection.ts），装饰自身映射也是 (+1, -1)，与本函数一致；整行块级 widget 的装饰是 `inclusiveStart: true / inclusiveEnd: false`（startSide < 0，见不变量 2）。
+   - ⚠️ **不要**按「inclusiveStart: true ⇒ from 用 -1」把本函数的 `from` 改回去：装饰的 inclusive 管视觉覆盖，保护范围的 association 管变更准入，两者语义不同；改成 -1 会让块首组字文本落进保护范围，重新引入上述 IME 拒绝。
+   - 历史缺陷：本函数曾用 from -1 / to +1，to +1 在 marker 右缘插入时把保护范围扩到组字文本上，触发误拒绝。
 
 ### 插件整块装饰（2026-11-12）
 

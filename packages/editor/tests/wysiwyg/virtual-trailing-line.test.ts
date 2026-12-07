@@ -591,22 +591,90 @@ describe("Virtual Trailing Line", () => {
       }
     });
 
-    // 装了默认键位后，ArrowLeft 在文末真实空行上不得把上方引用整块选中
-    // （否则紧接着的删除键会删掉整段引用）；原生移动把光标移到上一行行尾。
-    it("ArrowLeft on a real empty last line does not select the whole terminal quote", () => {
+    // 模式往返：切回 WYSIWYG 的事务是纯 effect（无 selection / docChanged），
+    // armVirtualTrailingLineOnCaret 必须对 setEditorModeEffect 重算并重新点亮，
+    // 否则切回后在落脚行键入会直接落进文末块里（引用 lazy continuation 等）。
+    it("re-arms the virtual line when switching back to wysiwyg", () => {
       const snippet = "> text\n";
       const { view, destroy } = createHarness(snippet, "wysiwyg", [PRODUCTION_DEFAULT_KEYMAP]);
       try {
         view.dispatch({ selection: EditorSelection.cursor(snippet.length) });
-        pressKey(view, "ArrowLeft");
-        const selection = view.state.selection.main;
-        const quote = view.state.field(markdownRangeIndexField).byKind("quote")[0];
-        expect(quote).toBeDefined();
-        const selectsWholeQuote =
-          selection.from === quote.fullRange.from && selection.to === quote.fullRange.to;
-        expect(selectsWholeQuote).toBe(false);
-        expect(selection.empty).toBe(true);
-        expect(selection.head).toBe(quote.fullRange.to);
+        expect(view.state.field(virtualTrailingLineActiveField)).toBe(true);
+
+        view.dispatch({ effects: setEditorModeEffect.of("source") });
+        expect(view.state.field(virtualTrailingLineActiveField)).toBe(false);
+        view.dispatch({ effects: setEditorModeEffect.of("wysiwyg") });
+        expect(view.state.field(virtualTrailingLineActiveField)).toBe(true);
+
+        // 键入走物化：块与正文之间保留空行，而不是并进引用。
+        // （物化由 inputHandler 接管，单测直接调物化入口验证激活态已恢复。）
+        expect(materializeVirtualTrailingLine(view, "Q", "input.type")).toBe(true);
+        expect(view.state.doc.toString()).toBe("> text\n\nQ");
+      } finally {
+        destroy();
+      }
+    });
+
+    // 装了默认键位后，ArrowLeft 在文末真实空行上不得把上方引用整块选中
+    // （否则紧接着的删除键会删掉整段引用）；原生移动把光标移到上一行行尾。
+    it.each([
+      ["quote with trailing newline", "> text\n"],
+      ["quote without trailing newline", "> text"],
+      ["list without trailing newline", "- item"],
+    ] as const)(
+      "ArrowLeft does not select the whole terminal container - %s",
+      (_label, snippet) => {
+        const { view, destroy } = createHarness(snippet, "wysiwyg", [PRODUCTION_DEFAULT_KEYMAP]);
+        try {
+          // 与 placeCaretAtDocumentEnd（点击文末留白 / 虚拟行）同路径点亮。
+          view.dispatch({
+            selection: EditorSelection.cursor(view.state.doc.length),
+            effects: setVirtualTrailingLineActiveEffect.of(true),
+          });
+          expect(view.state.field(virtualTrailingLineActiveField)).toBe(true);
+
+          pressKey(view, "ArrowLeft");
+          const selection = view.state.selection.main;
+          const record = view.state
+            .field(markdownRangeIndexField)
+            .records.find((item) =>
+              ["quote", "list-item-unordered", "list-item-ordered", "task"].includes(item.kind),
+            );
+          expect(record).toBeDefined();
+          const selectsWholeRecord =
+            selection.from === record!.fullRange.from && selection.to === record!.fullRange.to;
+          expect(selectsWholeRecord).toBe(false);
+          // 原生移动：空光标落回容器内容行内（有尾随换行时停在容器行尾，
+          // 无尾随换行时左移一个字符），而不是整块选中。
+          expect(selection.empty).toBe(true);
+          expect(selection.head).toBeGreaterThan(record!.fullRange.from);
+          expect(selection.head).toBeLessThanOrEqual(record!.fullRange.to);
+          expect(view.state.doc.toString()).toBe(snippet);
+        } finally {
+          destroy();
+        }
+      },
+    );
+
+    // 文末整行 widget（表格 / HTML / 分割线）+ 1 个尾随换行：光标站在文档自带的
+    // 真实空行上，Enter / Backspace 必须放行（与引用同批键位改动，同一契约）。
+    it.each([
+      ["table", "| A |\n| --- |\n| 1 |\n"],
+      ["html", "<div>End</div>\n"],
+      ["thematic break", "para\n\n---\n"],
+    ] as const)("Enter and Backspace work on the real empty line after %s", (_label, snippet) => {
+      const { view, destroy } = createHarness(snippet, "wysiwyg", [PRODUCTION_DEFAULT_KEYMAP]);
+      try {
+        view.dispatch({ selection: EditorSelection.cursor(snippet.length) });
+        expect(view.state.field(virtualTrailingLineActiveField)).toBe(true);
+
+        pressKey(view, "Enter");
+        expect(view.state.doc.toString()).toBe(`${snippet}\n`);
+        pressKey(view, "Backspace");
+        expect(view.state.doc.toString()).toBe(snippet);
+        // Delete 在 doc.length 上原生无内容可删：放行且不改变文档。
+        view.dispatch({ selection: EditorSelection.cursor(view.state.doc.length) });
+        pressKey(view, "Delete");
         expect(view.state.doc.toString()).toBe(snippet);
       } finally {
         destroy();

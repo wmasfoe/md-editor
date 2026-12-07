@@ -81,11 +81,11 @@
 
 **未激活时这些键必须放行**，否则正文末尾的 Backspace 会失灵。键位绑定的返回值就是「是否接管」。
 
-**文末真实空行例外（B.1）**：文档以 `\n` 结尾时，最后一行是文档自己的空行，虚拟行的 class 只是加在它上面。此时光标站在**真实可编辑内容**上，上表的 no-op 接管必须全部放行：`Enter` 再开一行、`Backspace` / `Delete` 删掉这个空行。「零污染」只针对 CM6 在文末**合成**的那一行（文档没有自己的空行），那一行不存在于 `state.doc`。典型回归场景：引用/列表行末两次 Enter 退出块后光标落在文末真实空行上，若吞键则表现为「回车和删除都没反应、光标还在闪」（e2e `VTL-15`）。
+**文末真实空行例外（B.1）**：文档以 `\n` 结尾时，最后一行是文档自己的空行，虚拟行的 class 只是加在它上面。此时光标站在**真实可编辑内容**上，上表的 no-op 接管必须全部放行：`Enter` 再开一行、`Backspace` 删掉这个空行（`Delete` 在 `doc.length` 上原生无内容可删，只放行、不生效）。「零污染」只针对 CM6 在文末**合成**的那一行（文档没有自己的空行），那一行不存在于 `state.doc`。典型回归场景：引用/列表行末两次 Enter 退出块后光标落在文末真实空行上，若吞键则表现为「回车和删除都没反应、光标还在闪」（e2e `VTL-15`；文末表格 / HTML / 分割线 + 1 个尾随换行同理由单测「Enter and Backspace work on the real empty line after …」守住）。
 
-**纵向键的接管范围（B.2）**：`ArrowUp` / `ArrowLeft` 的「回到上一块」只在文末块是**整行 widget**（表格 / HTML / 分割线 / MDX / 插件面板）时接管——原生纵向移动会整块跳过它们，必须由虚拟行把上方原子选中。文末块是 marker-hidden 容器（引用 / 列表 / 任务）且光标在文末真实空行上时不接管：原生移动能正常进入内容行，若接管会把整块引用选中，紧接着的删除键会删掉整段引用（e2e `VTL-15` 的 ArrowLeft 断言）。
+**纵向键的接管范围（B.2）**：`ArrowUp` / `ArrowLeft` 的「回到上一块」只在文末块是**整行 widget**（表格 / HTML / 分割线 / MDX / 插件面板 / frontmatter 面板）时接管——原生纵向移动会整块跳过它们，必须由虚拟行把上方原子选中。文末块是 marker-hidden 容器（引用 / 列表 / 任务）时**一律不接管**（无论有没有尾随换行：没有尾随换行时光标站在容器自己的内容行上，同样属于真实文本行）：原生移动能正常进入内容行，若接管会把整块引用选中，紧接着的删除键会删掉整段引用（e2e `VTL-15` 有尾随换行、`VTL-17` 无尾随换行）。
 
-**源码模式不持有激活态（B.3）**：激活态是 WYSIWYG 投影的交互状态，`virtualTrailingLineActiveField` 在 `editorModeField === "source"` 的事务里归零。否则切模式后残留的激活态会让高优先级键位在源码模式吞掉 Enter / Backspace / Delete。
+**源码模式不持有激活态、切回必须重点亮（B.3）**：激活态是 WYSIWYG 投影的交互状态，`virtualTrailingLineActiveField` 在 `editorModeField === "source"` 的事务里归零，否则切模式后残留的激活态会让高优先级键位在源码模式吞掉 Enter / Backspace / Delete。与之对称：切回 WYSIWYG 的事务是纯 effect（`setEditorModeEffect` + reconfigure，无 selection / docChanged），`armVirtualTrailingLineOnCaret` 必须对带 `setEditorModeEffect` 的事务重算并重新点亮；否则 WYSIWYG → 源码 → WYSIWYG 原路切回后激活态丢失，在落脚行键入会直接落进文末块里（引用 lazy continuation / HTML 块内容 / 表格新行）。单测「re-arms the virtual line when switching back to wysiwyg」与 e2e `VTL-18` 守这条往返。
 
 **两条 Enter 路径不要混淆**：
 
@@ -127,13 +127,13 @@
 
 ### 单元测试（`packages/editor/tests/wysiwyg/virtual-trailing-line.test.ts`）
 
-挂载判定、零污染、前缀规则、ArrowDown 光标落点（table / html / thematic-break 参数化，带尾随换行并前置断言偏移不等）、块下方只有一个落脚行（6 种整行替换文末块 + MDX / Frontmatter 4 条 + 2 种文档自带空行）、激活态按键（Enter / Backspace / Delete / ArrowLeft 参数化）、Escape 不熄灭、未激活时放行、物化事务与一次撤销、粘贴（纯文本 / 富文本转换 / Shift / 空剪贴板 / 未激活）、组字（开始 / 取消回收 / 已上屏保留 / 文档已变放弃回收）、点击留白。
+挂载判定、零污染、前缀规则、ArrowDown 光标落点（table / html / thematic-break 参数化，带尾随换行并前置断言偏移不等）、块下方只有一个落脚行（6 种整行替换文末块 + MDX / Frontmatter 4 条 + 2 种文档自带空行）、激活态按键（Enter / Backspace / Delete / ArrowLeft 参数化）、Escape 不熄灭、未激活时放行、物化事务与一次撤销、粘贴（纯文本 / 富文本转换 / Shift / 空剪贴板 / 未激活）、组字（开始 / 取消回收 / 已上屏保留 / 文档已变放弃回收）、点击留白、文末真实空行放行（引用 Enter/Backspace + 表格/HTML/分割线参数化）、marker-hidden 容器 ArrowLeft 不整块选中（有/无尾随换行参数化）、源码模式归零与 WYSIWYG 往返重点亮。
 
 新增 `virtual-terminal-blocks.test.ts` 覆盖插件、引用 / 列表内嵌套块、投影 effect-only 刷新、容器外独立段落及撤销。
 
 ### 浏览器 e2e（`apps/desktop/e2e/`）
 
-- `codemirror-virtual-trailing-line.spec.ts`：`VTL-01` ~ `VTL-16`。核心行为：`VTL-07`（离开文末表格后键入成为独立段落）、`VTL-08`（Enter / Backspace / Delete 文件字节不变）、`VTL-09`（文末注释不困住光标）、`VTL-10`（富文本粘贴落为 Markdown）、`VTL-11`（块下方只有一个落脚行：表格 0 / 1 / 2 个尾随换行、分割线）、`VTL-12`（5 种文末块 × Cmd/Ctrl+End / Cmd/Ctrl+ArrowDown / 程序化选区 / 撤销物化，键入落在块下方）、`VTL-13`（Escape 后键入不进表格）、`VTL-14`（光标画在虚拟行内）、`VTL-15`（文末真实空行上 Enter / Backspace / ArrowLeft 不被吞、不整块选中引用）、`VTL-16`（空引用行 IME 组字经 CDP `imeSetComposition` 连续更新候选文本）。
+- `codemirror-virtual-trailing-line.spec.ts`：`VTL-01` ~ `VTL-16`。核心行为：`VTL-07`（离开文末表格后键入成为独立段落）、`VTL-08`（Enter / Backspace / Delete 文件字节不变）、`VTL-09`（文末注释不困住光标）、`VTL-10`（富文本粘贴落为 Markdown）、`VTL-11`（块下方只有一个落脚行：表格 0 / 1 / 2 个尾随换行、分割线）、`VTL-12`（5 种文末块 × Cmd/Ctrl+End / Cmd/Ctrl+ArrowDown / 程序化选区 / 撤销物化，键入落在块下方）、`VTL-13`（Escape 后键入不进表格）、`VTL-14`（光标画在虚拟行内）、`VTL-15`（文末真实空行上 Enter / Backspace / ArrowLeft 不被吞、不整块选中引用）、`VTL-16`（空引用行 IME 组字经 CDP `imeSetComposition` 连续更新候选文本）、`VTL-17`（无尾随换行时点亮虚拟行后 ArrowLeft 不整块选中引用）、`VTL-18`（WYSIWYG → 源码 → WYSIWYG 往返后激活态恢复、键入物化到块下方）。
 - `codemirror-terminal-blocks.spec.ts`：真实 Mermaid 插件及引用 / 列表的落脚行点击、首次输入、撤销和源码 ArrowDown 折叠。
 - `wysiwyg-block-blank-line-fidelity.spec.ts`：文末表格 ArrowDown 离开后光标落在 `doc.length` 且虚拟行激活；表格后还有正文时仍折叠到 `record.fullRange.to`（旧契约在非文末场景下依然成立）。
 

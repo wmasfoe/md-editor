@@ -252,13 +252,25 @@ export function mapCompositionGuardRanges(
 /**
  * G004 P0-1 快速路径用:protected 范围整体映射到新文档(字段保留,仅 from/to 重定位)。
  *
- * ⚠️ 映射 association 必须与投影装饰一致：块 marker 的 replace 装饰是
- * `inclusiveStart: true / inclusiveEnd: false`（见 block-replacement.ts），
- * 因此 from 用 +1、to 用 -1。若反过来（from -1 / to +1），插入发生在
- * marker 右缘（引用/列表行末续打字）时会把保护范围向外扩一格，
- * 与真实装饰脱节；下一次 IME 合成替换（替换区间恰好等于旧 marker 范围）
- * 就会被 change-protection 误判为「触碰受保护 marker」而拒绝，
- * 表现为中文输入法只能上屏第一个字母、候选词不再更新。
+ * ⚠️ 对**所有 kind**（block-marker / table / html / mdx / code / frontmatter /
+ * default-atom）统一采用**收缩语义**：`from` 用 mapPos(+1)、`to` 用 mapPos(-1)，
+ * 即插入发生在保护范围边界时不向外扩。这不是从某个装饰的 inclusive 参数推出来的，
+ * 而是 change-protection 的需要：组字期投影只 map 不重建（G004 P0-2），映射后的
+ * 范围是下一次全量重建前的近似值；若边界插入被扩进保护范围，下一次
+ * compositionupdate 原地替换组字文本时就会被误判为「触碰受保护范围」而拒绝，
+ * 表现为中文输入法只能上屏第一个字母、候选词不再更新（marker 右缘、整行块
+ * 首尾同理）。
+ *
+ * 与装饰的对应关系（仅作背景，不要据此改 association）：
+ * - 引用/列表 marker 的 replace 装饰是 `inclusive: false`（list-projection.ts），
+ *   装饰自身映射也是 (+1, -1)，与本函数一致；
+ * - 整行块级 widget 的 replace 装饰是 `inclusiveStart: true / inclusiveEnd: false`
+ *   （block-replacement.ts，startSide < 0）。**不要**据此把本函数的 `from` 改成 -1：
+ *   那会让块首的组字文本落进保护范围，重新引入上述 IME 拒绝。装饰的 inclusive
+ *   管的是视觉覆盖，保护范围的 association 管的是变更准入，两者语义不同。
+ *
+ * 历史缺陷：本函数曾用 from -1 / to +1，to +1 在 marker 右缘插入（引用/列表行末
+ * 续打字、IME 组字首字母）时把保护范围扩到组字文本上，触发上述误拒绝。
  */
 export function mapProtectedRanges(
   ranges: readonly ProtectedSourceRange[],
