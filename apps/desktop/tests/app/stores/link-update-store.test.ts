@@ -93,6 +93,8 @@ function createFakeIndexStore(options: {
   const store = create<LinkUpdateIndexSnapshot>()((set, get) => ({
     status: options.scanned === false ? "empty" : "ready",
     scanGeneration: options.scanned === false ? 0 : 1,
+    treeRevision: 0,
+    scanTreeRevision: 0,
     workspaceRoot: options.workspaceRoot,
     documents: options.scanned === false ? [] : baseDocuments,
     start: async () => {
@@ -102,17 +104,28 @@ function createFakeIndexStore(options: {
         finishScan = resolve;
       });
     },
-    waitForReadyAfter: (afterGeneration, timeoutMs = 5000) =>
+    waitForReadyAfter: (afterGeneration, timeoutMs = 5000, afterTreeRevision = 0) =>
       waitForGeneration(
         () => store.getState(),
         (listener) => store.subscribe(() => listener()),
         afterGeneration,
         timeoutMs,
+        afterTreeRevision,
       ),
   }));
 
   function beginScan(): void {
-    store.setState({ status: "scanning", scanGeneration: store.getState().scanGeneration + 1 });
+    // 与真实 store 同语义：扫描启动时记录「这一轮读的是哪一版树」。
+    store.setState({
+      status: "scanning",
+      scanGeneration: store.getState().scanGeneration + 1,
+      scanTreeRevision: store.getState().treeRevision,
+    });
+  }
+
+  /** 模拟一次树刷新（移动/重命名后的 `set({folder})`）：修订号前进。 */
+  function bumpTreeRevision(): void {
+    store.setState({ treeRevision: store.getState().treeRevision + 1 });
   }
 
   function completeScan(documents: readonly ReferenceIndexDocument[] = baseDocuments): void {
@@ -131,21 +144,27 @@ function createFakeIndexStore(options: {
     port,
     store,
     beginScan,
+    bumpTreeRevision,
     completeScan,
     setWorkspaceRoot: (root: string | null) => store.setState({ workspaceRoot: root }),
   };
 }
 
-/** 与索引 store 同语义的最小等待实现（代次更大 + ready；超时为 false）。 */
+/** 与索引 store 同语义的最小等待实现（代次更大 + 树足够新 + ready；超时为 false）。 */
 function waitForGeneration(
   snapshot: () => LinkUpdateIndexSnapshot,
   subscribe: (listener: () => void) => () => void,
   afterGeneration: number,
   timeoutMs: number,
+  afterTreeRevision: number,
 ): Promise<boolean> {
   const satisfied = (): boolean => {
     const state = snapshot();
-    return state.status === "ready" && state.scanGeneration > afterGeneration;
+    return (
+      state.status === "ready" &&
+      state.scanGeneration > afterGeneration &&
+      state.scanTreeRevision >= afterTreeRevision
+    );
   };
   if (satisfied()) return Promise.resolve(true);
 
@@ -388,6 +407,86 @@ describe("link update store 触发", () => {
     // 手动重试才重新入队，且这一轮能算出计划。
     useLinkUpdateStore.getState().retry();
     await vi.waitFor(() => expect(pendingPlans()).toHaveLength(1));
+  });
+
+  it("S2d 自动重算有次数上限：连续超时后停止空转，改弹手动重试提示", async () => {
+    vi.useFakeTimers();
+    try {
+      const documents = renamedDocuments();
+      const index = createFakeIndexStore({ workspaceRoot: ROOT, documents });
+      connect(index, existingPaths(`${ROOT}/docs/c.md`));
+
+      index.beginScan();
+      scheduleLinkUpdateAfterPathChange({
+        baselineScanGeneration: 1,
+        mapping: MOVE_B_TO_C,
+        workspaceRoot: ROOT,
+      });
+
+      // 忙碌工作区：每一轮扫描都超过 5s 等待窗口。条目超时后进 retryable，
+      // 扫描一 ready 就被自动重新入队，但下一轮扫描又立刻开始 → 再超时。
+      // 前两次超时后自动重入队（第 2、3 次尝试），不弹提示。
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(pendingPlans()).toEqual([]);
+        expect(useToastStore.getState().toast).toBeNull();
+        index.completeScan(documents); // ready → 自动重入队（异步）
+        index.beginScan(); // 下一轮扫描已经开始：重入队的等待继续挂着
+        await vi.advanceTimersByTimeAsync(0);
+      }
+
+      // 第三次超时：次数用尽，不再自动重算，改弹带重试入口的提示。
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(pendingPlans()).toEqual([]);
+      expect(useLinkUpdateStore.getState().status).toBe("idle");
+      const notice = useToastStore.getState().toast;
+      expect(notice?.message).toBe(t("linksRepair.indexTooSlow"));
+      expect(notice?.action?.label).toBe(t("linksRepair.retry"));
+
+      // 索引稍后 ready 也不会自动重算（条目已是 exhausted）。
+      index.completeScan(documents);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pendingPlans()).toEqual([]);
+
+      // 手动重试重置计数：这一轮能算出计划。
+      notice!.action!.run();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pendingPlans()).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("S2e 移动进行中启动的旧树扫描不产出旧路径计划（等读到移动后的树）", async () => {
+    const documents = renamedDocuments();
+    const index = createFakeIndexStore({ workspaceRoot: ROOT, documents });
+    connect(index, existingPaths(`${ROOT}/docs/c.md`));
+
+    // 一轮扫描在移动**之前**就启动了（保存/外部变更触发）：它读的还是旧树。
+    index.beginScan();
+    const oldScanTreeRevision = index.store.getState().scanTreeRevision;
+
+    // 移动完成：树刷新（修订号前进），随后入队。
+    index.bumpTreeRevision();
+    scheduleLinkUpdateAfterPathChange({
+      baselineScanGeneration: 1,
+      mapping: MOVE_B_TO_C,
+      workspaceRoot: ROOT,
+    });
+
+    // 旧扫描完成：代次更新，但读的是移动前的树——不能据此产出计划。
+    index.completeScan(documents);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(oldScanTreeRevision).toBeLessThan(index.store.getState().treeRevision);
+    expect(pendingPlans()).toEqual([]);
+    expect(useLinkUpdateStore.getState().status).toBe("waiting");
+
+    // 移动后的新一轮扫描（读到新树）ready：计划照常产出。
+    index.beginScan();
+    index.completeScan(documents);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(pendingPlans()).toHaveLength(1);
+    expect(pendingPlans()[0]!.edits.map((edit) => edit.newRawTarget)).toEqual(["c.md"]);
   });
 
   it("S3 计划为空时不弹提示，只留诊断日志", async () => {

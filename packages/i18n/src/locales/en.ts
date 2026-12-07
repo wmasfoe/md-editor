@@ -914,6 +914,8 @@ export const en: TranslationSchema = {
     undoConflict: "{{conflicts}} document(s) changed since then and were not reverted",
     indexUnavailable:
       "The reference index failed to refresh, so one link repair could not be calculated",
+    indexTooSlow:
+      "The reference index is taking too long to refresh, so one link repair could not be calculated yet",
     retry: "Retry",
   },
   toasts: {

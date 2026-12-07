@@ -19,6 +19,11 @@
  * **扫描代次**：`scanGeneration` 在每轮 `runScan` 的 `set({status:"scanning"})` 同一同步段自增。
  * 文件树在 `set({folder})` 之后才订阅到变化，所以「移动前取样的代次」永远小于「本次移动后的新代次」；
  * 旧的 ready 状态即使还在，也不会让 `waitForReadyAfter` 误判（见 link-update-store）。
+ *
+ * **目录树修订号**：代次只回答「是不是更新的一轮」，回答不了「这一轮列的是不是移动后的树」——
+ * 移动进行中由别的来源（保存/外部变更）启动的扫描代次也更新，读却还是旧树。因此每轮扫描同段记录
+ * 它读到的 `treeRevision`（文件树每次换新时单调递增），链接修复在移动后取样修订号，
+ * 等待条件同时要求「读到的树不早于移动后那一版」。
  */
 
 import { extractMarkdownReferences } from "@md-editor/editor";
@@ -64,6 +69,22 @@ export interface ReferenceIndexStoreState {
    * 之后用 {@link ReferenceIndexStoreState.waitForReadyAfter} 等待更晚的一轮。
    */
   scanGeneration: number;
+  /**
+   * 目录树修订号：文件树每次换新（`set({folder})`）时单调递增，`0` 表示还没有树。
+   *
+   * 它是「这一轮扫描读的是哪一版树」的确定性凭据（不依赖时钟）：移动完成后的树刷新会让它前进，
+   * 链接修复在移动后取样它，等待时要求目标轮次读到的树不早于这一版。
+   */
+  treeRevision: number;
+  /**
+   * 当前（或最近一轮）扫描**读到的目录树修订号**，`0` 表示还没有开始扫描。
+   *
+   * 代次只能回答「是不是更新的一轮」，回答不了「这一轮列的是不是移动后的树」：
+   * 移动进行中由别的来源（保存/外部变更触发的重扫）启动的那一轮代次也更新，
+   * 但它读的还是移动前的树。等待条件因此同时要求 {@link waitForReadyAfter} 的
+   * `afterTreeRevision`：只有「读到移动后那棵树」的扫描才算数。
+   */
+  scanTreeRevision: number;
   /** 当前索引对应的工作区根目录；无工作区时为 `null`。 */
   workspaceRoot: string | null;
   documents: readonly ReferenceIndexDocument[];
@@ -78,13 +99,20 @@ export interface ReferenceIndexStoreState {
   /** 重新扫描当前工作区（失败文件不会被缓存，重扫即重读）。 */
   retry: () => Promise<void>;
   /**
-   * 等待「代次超过 `afterGeneration` 的 ready」。
+   * 等待「代次超过 `afterGeneration`、且读到的树修订号不早于 `afterTreeRevision` 的 ready」。
    *
-   * - 已经满足（`ready` 且代次更大）立即 `true`；
+   * - 已经满足（`ready` 且代次更大、树修订号足够新）立即 `true`；
    * - 否则订阅 store，满足时 `true`；
    * - 超时（默认 {@link REFERENCE_INDEX_READY_TIMEOUT_MS}）或 dispose 后 `false`，永不悬挂。
+   *
+   * `afterTreeRevision` 缺省为 `0`（只看代次）：链接修复会传入移动完成后取样到的树修订号，
+   * 排除「移动进行中启动、读的还是旧树」的那一轮扫描。
    */
-  waitForReadyAfter: (afterGeneration: number, timeoutMs?: number) => Promise<boolean>;
+  waitForReadyAfter: (
+    afterGeneration: number,
+    timeoutMs?: number,
+    afterTreeRevision?: number,
+  ) => Promise<boolean>;
   /** 「当前文档磁盘内容已变」：让该文件缓存失效并重扫。 */
   handleDocumentChanged: (path: string) => Promise<void>;
   /**
@@ -308,22 +336,31 @@ export function createReferenceIndexStore(
     async function runScan(rootPath: string): Promise<void> {
       // 代次必须在与 scanning 同一个同步段里前进：调用方的 baseline 早于这一轮，
       // 否则它会把本轮算进基线，`> baseline` 永不成立。
+      // `scanTreeRevision` 同段记录「这一轮读的是哪一版目录树」：等待方用它排除
+      // 「移动进行中启动、读的还是旧树」的那一轮扫描。订阅保证树变化时修订号先于
+      // 新扫描前进，因此这里取到的是本轮扫描即将枚举的树版本。
+      const generation = get().scanGeneration + 1;
       set({
         status: "scanning",
         workspaceRoot: rootPath,
-        scanGeneration: get().scanGeneration + 1,
+        scanGeneration: generation,
+        scanTreeRevision: get().treeRevision,
       });
       let result: ReferenceScanResult;
       try {
         result = await scanner.scan(rootPath);
       } catch (error) {
         if (!started || get().workspaceRoot !== rootPath) return;
+        if (get().scanGeneration !== generation) return;
         set({ status: "error", errors: [{ path: rootPath, message: describeError(error) }] });
         return;
       }
       if (!started) return;
       // 晚到结果：根目录已切换时整轮丢弃，绝不写入新工作区的状态。
       if (result.cancelled || get().workspaceRoot !== rootPath) return;
+      // 晚到结果：更新的扫描已经启动时，旧结果不能覆盖新状态（哪怕它没被取消信号追上），
+      // 否则「旧树文档 + 新代次/新树修订号」的错位状态会骗过等待条件。
+      if (get().scanGeneration !== generation) return;
 
       lastScan = result;
       updateOverlay();
@@ -345,13 +382,22 @@ export function createReferenceIndexStore(
       await runScan(root);
     }
 
-    /** 这一轮等待还能继续吗：ready 且代次更大算满足；dispose 或空工作区算终止。 */
-    const isWaitSatisfied = (state: ReferenceIndexStoreState, afterGeneration: number): boolean =>
-      started && state.status === "ready" && state.scanGeneration > afterGeneration;
+    /** 这一轮等待还能继续吗：ready、代次更大、且读到的树不早于 `afterTreeRevision`。 */
+    const isWaitSatisfied = (
+      state: ReferenceIndexStoreState,
+      afterGeneration: number,
+      afterTreeRevision: number,
+    ): boolean =>
+      started &&
+      state.status === "ready" &&
+      state.scanGeneration > afterGeneration &&
+      state.scanTreeRevision >= afterTreeRevision;
 
     return {
       status: "empty",
       scanGeneration: 0,
+      treeRevision: 0,
+      scanTreeRevision: 0,
       workspaceRoot: null,
       errors: [],
       ...EMPTY_INDEX_STATE,
@@ -363,6 +409,9 @@ export function createReferenceIndexStore(
         disposers.push(
           useFileTreeStore.subscribe((state, previous) => {
             if (state.folder === previous.folder) return;
+            // 目录树换了一版：修订号必须先于新扫描前进，同一同步段里启动的扫描
+            // 就会记录新修订号，等待方据此区分「移动前的树」与「移动后的树」。
+            set({ treeRevision: get().treeRevision + 1 });
             void handleFolderChanged();
           }),
         );
@@ -393,9 +442,13 @@ export function createReferenceIndexStore(
         await runScan(root);
       },
 
-      waitForReadyAfter: (afterGeneration, timeoutMs = REFERENCE_INDEX_READY_TIMEOUT_MS) =>
+      waitForReadyAfter: (
+        afterGeneration,
+        timeoutMs = REFERENCE_INDEX_READY_TIMEOUT_MS,
+        afterTreeRevision = 0,
+      ) =>
         new Promise<boolean>((resolve) => {
-          if (isWaitSatisfied(get(), afterGeneration)) {
+          if (isWaitSatisfied(get(), afterGeneration, afterTreeRevision)) {
             resolve(true);
             return;
           }
@@ -416,7 +469,7 @@ export function createReferenceIndexStore(
             resolve(value);
           };
           unsubscribe = store.subscribe((state) => {
-            if (isWaitSatisfied(state, afterGeneration)) settle(true);
+            if (isWaitSatisfied(state, afterGeneration, afterTreeRevision)) settle(true);
             else if (state.status === "empty") settle(false);
           });
           timer = setTimeout(() => settle(false), Math.max(0, timeoutMs));

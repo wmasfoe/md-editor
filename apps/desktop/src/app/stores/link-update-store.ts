@@ -15,7 +15,9 @@
  * 3. **队列不覆盖**：连续两次移动产生两份计划，Toast 计数取并集、对话框合并展示（last-plan-wins 去重）。
  *
  * 等索引超时/整轮失败**不是结论**：条目进 `retryable`，索引下一轮回到 ready（代次晚于它的基线）时
- * 自动重算，用户不需要手动做任何事；`retry()` 只是把同一批条目立即再试一次的手动入口。
+ * 自动重算，用户不需要手动做任何事；但自动重算有次数上限（{@link MAX_INDEX_WAIT_ATTEMPTS}），
+ * 超限后改弹手动重试提示，避免「扫描总超时」的工作区形成空转循环。`retry()` 是手动入口，
+ * 会把计数清零重新给机会。
  *
  * 忽略即放弃：关闭提示或关闭对话框都会清空整个队列，不写任何文件、不留常驻状态。
  *
@@ -63,10 +65,18 @@ import { useToastStore } from "./toast-store";
 export interface LinkUpdateIndexSnapshot {
   readonly status: ReferenceIndexStatus;
   readonly scanGeneration: number;
+  /** 目录树修订号：每次树换新时单调递增（见 reference-index-store）。 */
+  readonly treeRevision: number;
+  /** 最近一轮扫描读到的树修订号。 */
+  readonly scanTreeRevision: number;
   readonly workspaceRoot: string | null;
   readonly documents: readonly ReferenceIndexDocument[];
   readonly start: () => Promise<void>;
-  readonly waitForReadyAfter: (afterGeneration: number, timeoutMs?: number) => Promise<boolean>;
+  readonly waitForReadyAfter: (
+    afterGeneration: number,
+    timeoutMs?: number,
+    afterTreeRevision?: number,
+  ) => Promise<boolean>;
 }
 
 export interface LinkUpdateIndexPort {
@@ -165,6 +175,12 @@ export const useLinkUpdateStore = create<LinkUpdateStoreState>()((set) => ({
   undoLast: () => undoLastRepair(),
 }));
 
+/** 等索引就绪的自动重算次数上限：超过后不再自动重试，改弹手动重试提示。
+ *
+ * 没有上限时，「扫描总是超过 5s」的工作区会形成「入队 → 超时 → 下轮 ready 再入队」的空转循环，
+ * 队列状态反复抖动却永远算不出计划。限次后把决定权交回用户（点一次重试再给一轮机会）。 */
+const MAX_INDEX_WAIT_ATTEMPTS = 3;
+
 /**
  * 队列中的一次移动：等索引刷新 → 算计划；`plan` 为空表示还在等。
  *
@@ -173,18 +189,28 @@ export const useLinkUpdateStore = create<LinkUpdateStoreState>()((set) => ({
 interface QueuedLinkUpdate {
   readonly mapping: PathMoveMapping;
   readonly baselineScanGeneration: number;
+  /**
+   * 移动完成后取样到的目录树修订号。
+   *
+   * 等待条件同时要求目标轮次读到的树不早于这一版（{@link LinkUpdateIndexSnapshot.scanTreeRevision}），
+   * 否则「移动进行中启动、列的还是旧树」的那一轮扫描会被误当成移动后的索引。
+   */
+  readonly baselineTreeRevision: number;
   readonly workspaceRoot: string;
+  /** 已经尝试计算的次数（含当前这次）；用于限制自动重算，见 {@link MAX_INDEX_WAIT_ATTEMPTS}。 */
+  readonly attempts: number;
   plan: LinkUpdatePlan | null;
 }
 
 /**
  * 静默失败、等着重算的移动。
  *
- * `cause` 决定谁来重试：`index`（超时 / 整轮扫描失败）在索引回到 ready 时自动重算，
- * `plan`（计划计算抛错）只允许手动 `retry()`——同一份索引下重算只会再错一次。
+ * `cause` 决定谁来重试：`index`（超时 / 整轮扫描失败）在索引回到 ready 时自动重算（限次），
+ * `plan`（计划计算抛错）只允许手动 `retry()`——同一份索引下重算只会再错一次；
+ * `exhausted` 是 `index` 自动重算达到上限后的终态，同样只走手动 `retry()`。
  */
 interface RetryableLinkUpdate extends QueuedLinkUpdate {
-  readonly cause: "index" | "plan";
+  readonly cause: "index" | "plan" | "exhausted";
 }
 
 interface LinkUpdateConnection {
@@ -311,7 +337,11 @@ export function scheduleLinkUpdateAfterPathChange(input: {
   const entry: QueuedLinkUpdate = {
     mapping: input.mapping,
     baselineScanGeneration: input.baselineScanGeneration,
+    // 树修订号在移动**之后**取样：`set({folder})` 的同步订阅已经把它推进到移动后的那一版，
+    // 等待条件用它排除「移动进行中启动、读的还是旧树」的扫描。
+    baselineTreeRevision: connection.indexStore.getState().treeRevision,
     workspaceRoot,
+    attempts: 1,
     plan: null,
   };
   enqueue(entry);
@@ -391,26 +421,34 @@ function dropEntry(
   if (!isLive(entry)) return;
   queue = queue.filter((queued) => queued !== entry);
   // 等不到索引（超时 / 扫描失败）不算结论：留一份重试记录，索引就绪时自动重算。
-  if (retryCause !== null) retryable = [...retryable, { ...entry, plan: null, cause: retryCause }];
+  // 自动重算有次数上限：超限后改成 `exhausted`，不再自动入队，改弹手动重试提示。
+  const cause: RetryableLinkUpdate["cause"] | null =
+    retryCause === "index" && entry.attempts >= MAX_INDEX_WAIT_ATTEMPTS ? "exhausted" : retryCause;
+  if (cause !== null) retryable = [...retryable, { ...entry, plan: null, cause }];
   publishQueue();
   console.debug(`[link-update] 丢弃一批计划：${reason}`);
   // 超时是「还没算完」，会自动重算，不该打扰用户；整轮扫描失败是真失败，必须让用户知道。
-  if (retryCause === "index" && connection?.indexStore.getState().status === "error") {
-    notifyIndexUnavailable();
+  if (cause === "index" && connection?.indexStore.getState().status === "error") {
+    notifyIndexUnavailable("linksRepair.indexUnavailable");
   }
+  // 自动重算次数用尽：同样要让用户知道，并给手动重试入口。
+  if (cause === "exhausted") notifyIndexUnavailable("linksRepair.indexTooSlow");
 }
 
 /**
- * 索引整轮失败时的提示（带重试）。
+ * 索引不可用时的提示（带重试）。
  *
  * 只在「屏幕上没有任何修复提示/清单」时提示：替换正在展示的修复提示会被
  * `useToastStore` 的订阅当成「用户放弃队列」，等于静默丢掉已经算好的计划。
- * 超时不提示——自动重算会把结果补回来，多一条「没算出来」的提示只会制造噪声。
+ * 超时不提示——自动重算会把结果补回来，多一条「没算出来」的提示只会制造噪声；
+ * 但自动重算次数用尽后必须提示（`linksRepair.indexTooSlow`），否则用户永远等不到结果。
  */
-function notifyIndexUnavailable(): void {
+function notifyIndexUnavailable(
+  messageKey: "linksRepair.indexUnavailable" | "linksRepair.indexTooSlow",
+): void {
   if (queue.length > 0 || retryable.length === 0) return;
   if (applying || useLinkUpdateStore.getState().dialogOpen) return;
-  useToastStore.getState().showToast(t("linksRepair.indexUnavailable"), {
+  useToastStore.getState().showToast(t(messageKey), {
     label: t("linksRepair.retry"),
     run: () => useLinkUpdateStore.getState().retry(),
   });
@@ -421,6 +459,9 @@ function notifyIndexUnavailable(): void {
  *
  * 等待超时与整轮失败都不是结论：条目留在 `retryable` 里，索引下一轮 ready（代次晚于它的基线）
  * 就重新入队，用户最终照常收到修复提示，而不是永远丢掉这一次修复。
+ *
+ * 自动重算有次数上限（{@link MAX_INDEX_WAIT_ATTEMPTS}）：每次重新入队都递增 `attempts`，
+ * 超限的条目在 {@link dropEntry} 里被标成 `exhausted`，这里不会再自动捞起，避免空转循环。
  */
 function retryDroppedWhenIndexReady(state: LinkUpdateIndexSnapshot): void {
   if (state.status !== "ready" || retryable.length === 0) return;
@@ -429,8 +470,11 @@ function retryDroppedWhenIndexReady(state: LinkUpdateIndexSnapshot): void {
   const due = retryable.filter(
     (entry) =>
       entry.cause === "index" &&
+      entry.attempts < MAX_INDEX_WAIT_ATTEMPTS &&
       entry.workspaceRoot === root &&
-      entry.baselineScanGeneration < state.scanGeneration,
+      entry.baselineScanGeneration < state.scanGeneration &&
+      // 重新入队也要求「这一轮读到的是移动后的树」：否则旧树扫描会把一次尝试机会白白烧掉。
+      state.scanTreeRevision >= entry.baselineTreeRevision,
   );
   if (due.length === 0) return;
   retryable = retryable.filter((entry) => !due.includes(entry));
@@ -439,7 +483,9 @@ function retryDroppedWhenIndexReady(state: LinkUpdateIndexSnapshot): void {
     enqueue({
       mapping: entry.mapping,
       baselineScanGeneration: entry.baselineScanGeneration,
+      baselineTreeRevision: entry.baselineTreeRevision,
       workspaceRoot: entry.workspaceRoot,
+      attempts: entry.attempts + 1,
       plan: null,
     });
   }
@@ -452,7 +498,13 @@ async function computePlanForEntry(entry: QueuedLinkUpdate): Promise<void> {
     // `start()` 幂等：冷启动（从未打开过关系视图）时由这里按需起第一轮扫描。
     const { start, waitForReadyAfter } = active.indexStore.getState();
     await start();
-    const ready = await waitForReadyAfter(entry.baselineScanGeneration);
+    // 同时要求「读到的树不早于移动后取样的修订号」：移动进行中由别的来源启动的那一轮扫描
+    // 代次也更新，但列的还是旧树；只看代次会给被移动文件夹里的文档按旧路径建 edit。
+    const ready = await waitForReadyAfter(
+      entry.baselineScanGeneration,
+      undefined,
+      entry.baselineTreeRevision,
+    );
     if (!isLive(entry)) return;
     if (!ready) {
       dropEntry(entry, "等待索引刷新超时", "index");
@@ -676,7 +728,10 @@ function logMissingIndexPort(paths: readonly string[]): void {
   console.debug(`[link-update] 未接入索引失效端口，跳过 ${paths.length} 个文档的重扫`);
 }
 
-/** 立即重试静默失败的移动（提示里的「重试」走这里）：沿用原始基线，索引已就绪就立即出结果。 */
+/** 立即重试静默失败的移动（提示里的「重试」走这里）：沿用原始基线，索引已就绪就立即出结果。
+ *
+ * 手动重试是用户的显式决定，因此重置尝试计数（`attempts = 1`）：
+ * 自动重算超限（`exhausted`）或计划计算抛错（`plan`）的条目也在这里重新获得机会。 */
 function retryDroppedUpdates(): void {
   if (!connection) return;
   const pending = retryable;
@@ -686,7 +741,9 @@ function retryDroppedUpdates(): void {
     enqueue({
       mapping: entry.mapping,
       baselineScanGeneration: entry.baselineScanGeneration,
+      baselineTreeRevision: entry.baselineTreeRevision,
       workspaceRoot: entry.workspaceRoot,
+      attempts: 1,
       plan: null,
     });
   }

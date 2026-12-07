@@ -111,6 +111,8 @@ function connect(workspace: MemoryWorkspace): void {
     getState: () => ({
       status: "ready",
       scanGeneration: 1,
+      treeRevision: 0,
+      scanTreeRevision: 0,
       workspaceRoot: ROOT,
       documents: [],
       start: () => Promise.resolve(),
@@ -359,6 +361,42 @@ describe("LinkUpdateDialog 勾选", () => {
     );
     expect(workspace.files.get(`${ROOT}/notes/a.md`)).toBe(INITIAL_FILES[`${ROOT}/notes/a.md`]);
   });
+
+  it("C6d 源文档被编辑后重算计划，已取消的勾选保持（身份按 occurrence 而不是 range）", async () => {
+    await openDialog();
+    // 取消 d.md 的第一条（[B](../notes/b.md)，行序最前）。
+    await act(async () => {
+      checkboxes()[0]!.click();
+    });
+    expect(checkboxes().map((input) => input.checked)).toEqual([false, true, true]);
+
+    // 清单开着时源文档被编辑：开头多了一行，同一条引用的地址范围整体后移，
+    // 自动重算产出的新计划里它拿到新 range——但 occurrence 身份不变。
+    const editedMarkdown =
+      "# D\n\n新增一行\n\n[B](../notes/b.md)\n\n[Again](../notes/b.md?raw=1#sec)\n";
+    const recomputed = buildLinkUpdatePlan({
+      mapping: MOVE,
+      workspaceRoot: ROOT,
+      documents: [
+        indexDocument(`${ROOT}/notes/a.md`, INITIAL_FILES[`${ROOT}/notes/a.md`]!),
+        indexDocument(`${ROOT}/docs/d.md`, editedMarkdown),
+      ],
+      existingMappedPaths: new Set([`${ROOT}/docs/b.md`]),
+    });
+    // 前提成立：同一引用的 range 确实变了（否则这条用例没有验证到身份切换）。
+    const before = plan().edits.find((edit) => edit.rawTarget === "../notes/b.md")!;
+    const after = recomputed.edits.find((edit) => edit.rawTarget === "../notes/b.md")!;
+    expect(after.targetRange.from).not.toBe(before.targetRange.from);
+
+    await act(async () => {
+      useLinkUpdateStore.setState({ pendingPlans: [recomputed], mergedPlan: recomputed });
+    });
+    await settle();
+
+    // 行数不变，被取消的那一行没有被当成「新增行」重新勾上。
+    expect(rows()).toHaveLength(3);
+    expect(checkboxes().map((input) => input.checked)).toEqual([false, true, true]);
+  });
 });
 
 describe("LinkUpdateDialog 应用与放弃", () => {
@@ -509,6 +547,8 @@ function connectWithDeferredWrite(target: MemoryWorkspace, gate: Promise<void>):
     getState: () => ({
       status: "ready",
       scanGeneration: 1,
+      treeRevision: 0,
+      scanTreeRevision: 0,
       workspaceRoot: ROOT,
       documents: [],
       start: () => Promise.resolve(),

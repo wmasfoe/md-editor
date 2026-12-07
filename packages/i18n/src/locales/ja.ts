@@ -915,6 +915,7 @@ export const ja: TranslationSchema = {
       "{{fixed}} 件を修正しました。{{dropped}} 件は無効または手動で変更済み、{{stale}} 件は開いている文書が変更されたため未適用です",
     undoConflict: "{{conflicts}} 件の文書は変更されているため元に戻していません",
     indexUnavailable: "参照インデックスの更新に失敗したため、リンク修復を 1 件計算できませんでした",
+    indexTooSlow: "参照インデックスの更新が遅すぎるため、リンク修復をまだ計算できていません",
     retry: "再試行",
   },
   toasts: {
