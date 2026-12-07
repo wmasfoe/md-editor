@@ -1,0 +1,738 @@
+/**
+ * @file link-update-store.test.ts
+ * @description
+ * S1–S9：移动/改名后的链接修复计划队列（触发、等待索引、提示、放弃、清空）。
+ *
+ * 除 S1d 用真实索引 store + 真实文件树跑整条接线外，其余用假索引 store 精确控制
+ * 「扫描中 / ready / 整轮失败」的时序——真实扫描的时长不该决定这些断言的成败。
+ */
+import { dirname, type FileService, type MarkdownFileTreeNode } from "@md-editor/file-system";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { create } from "zustand";
+import { extractReferenceSource } from "../../../src/app/references/reference-extraction";
+import type { ReferenceIndexDocument } from "../../../src/app/references/reference-index";
+import {
+  linkUpdateEditKey,
+  type PathMoveMapping,
+} from "../../../src/app/references/link-update-plan";
+import type { ReferenceScannerPorts } from "../../../src/app/references/reference-scanner";
+import { runtime } from "../../../src/app/runtime/editor-runtime";
+import { useFileTreeStore } from "../../../src/app/stores/file-tree-store";
+import {
+  captureScanGeneration,
+  connectLinkUpdate,
+  disconnectLinkUpdate,
+  scheduleLinkUpdateAfterPathChange,
+  useLinkUpdateStore,
+  type LinkUpdateIndexPort,
+  type LinkUpdateIndexSnapshot,
+  type WorkspacePathsExistChecker,
+} from "../../../src/app/stores/link-update-store";
+import type { ReferenceIndexStatus } from "../../../src/app/stores/reference-index-store";
+import { createReferenceIndexStore } from "../../../src/app/stores/reference-index-store";
+import { useToastStore } from "../../../src/app/stores/toast-store";
+import type { WorkspaceTextEditPayload } from "../../../src/types";
+
+const ROOT = "/ws";
+
+const MOVE_B_TO_C: PathMoveMapping = {
+  kind: "file",
+  from: `${ROOT}/docs/b.md`,
+  to: `${ROOT}/docs/c.md`,
+};
+const MOVE_B_TO_X: PathMoveMapping = {
+  kind: "file",
+  from: `${ROOT}/docs/b.md`,
+  to: `${ROOT}/docs/x.md`,
+};
+const MOVE_C_TO_Y: PathMoveMapping = {
+  kind: "file",
+  from: `${ROOT}/docs/c.md`,
+  to: `${ROOT}/docs/y.md`,
+};
+
+/** 用真实抽取器建文档：引用、行号与 occurrence 必须与索引同源。 */
+function document(path: string, markdown: string): ReferenceIndexDocument {
+  const extraction = extractReferenceSource(markdown);
+  return {
+    path,
+    markdown,
+    references: extraction.references,
+    referenceLines: extraction.lines,
+    referenceOccurrences: extraction.occurrences,
+    source: "disk",
+  };
+}
+
+/** 移动 `b.md → c.md` 之后的索引文档：a.md 仍引用旧的裸文件名 `b.md`。 */
+function renamedDocuments(): ReferenceIndexDocument[] {
+  return [document(`${ROOT}/docs/a.md`, "见 [b](b.md)\n"), document(`${ROOT}/docs/c.md`, "# C\n")];
+}
+
+/** 只认给定路径的批量存在性端口。 */
+function existingPaths(...paths: string[]): WorkspacePathsExistChecker {
+  const allowed = new Set(paths);
+  return async (_rootPath, candidates) => candidates.map((path) => allowed.has(path));
+}
+
+/**
+ * 假索引 store：只实现链接更新用到的端口。
+ *
+ * `beginScan()` / `completeScan()` 手工推进「扫描中 → ready」，`scanned: false` 模拟
+ * 从未打开过关系视图的冷启动；`start()` 复刻真实 store 的「幂等起第一轮扫描并等它完成」。
+ */
+function createFakeIndexStore(options: {
+  readonly workspaceRoot: string | null;
+  readonly documents?: readonly ReferenceIndexDocument[];
+  readonly scanned?: boolean;
+}) {
+  const baseDocuments = options.documents ?? [];
+  let finishScan: (() => void) | null = null;
+
+  const store = create<LinkUpdateIndexSnapshot>()((set, get) => ({
+    status: options.scanned === false ? "empty" : "ready",
+    scanGeneration: options.scanned === false ? 0 : 1,
+    workspaceRoot: options.workspaceRoot,
+    documents: options.scanned === false ? [] : baseDocuments,
+    start: async () => {
+      if (get().status !== "empty") return;
+      beginScan();
+      await new Promise<void>((resolve) => {
+        finishScan = resolve;
+      });
+    },
+    waitForReadyAfter: (afterGeneration, timeoutMs = 5000) =>
+      waitForGeneration(
+        () => store.getState(),
+        (listener) => store.subscribe(() => listener()),
+        afterGeneration,
+        timeoutMs,
+      ),
+  }));
+
+  function beginScan(): void {
+    store.setState({ status: "scanning", scanGeneration: store.getState().scanGeneration + 1 });
+  }
+
+  function completeScan(documents: readonly ReferenceIndexDocument[] = baseDocuments): void {
+    store.setState({ status: "ready", documents, workspaceRoot: options.workspaceRoot });
+    const finish = finishScan;
+    finishScan = null;
+    finish?.();
+  }
+
+  const port: LinkUpdateIndexPort = {
+    getState: () => store.getState(),
+    subscribe: (listener) => store.subscribe(() => listener(store.getState())),
+  };
+
+  return {
+    port,
+    store,
+    beginScan,
+    completeScan,
+    setWorkspaceRoot: (root: string | null) => store.setState({ workspaceRoot: root }),
+  };
+}
+
+/** 与索引 store 同语义的最小等待实现（代次更大 + ready；超时为 false）。 */
+function waitForGeneration(
+  snapshot: () => LinkUpdateIndexSnapshot,
+  subscribe: (listener: () => void) => () => void,
+  afterGeneration: number,
+  timeoutMs: number,
+): Promise<boolean> {
+  const satisfied = (): boolean => {
+    const state = snapshot();
+    return state.status === "ready" && state.scanGeneration > afterGeneration;
+  };
+  if (satisfied()) return Promise.resolve(true);
+
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let unsubscribe: (() => void) | null = null;
+    const settle = (value: boolean): void => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) clearTimeout(timer);
+      unsubscribe?.();
+      resolve(value);
+    };
+    unsubscribe = subscribe(() => {
+      if (satisfied()) settle(true);
+    });
+    timer = setTimeout(() => settle(false), timeoutMs);
+  });
+}
+
+function connect(
+  index: ReturnType<typeof createFakeIndexStore>,
+  checkWorkspacePathsExist: WorkspacePathsExistChecker,
+): void {
+  connectLinkUpdate({
+    indexStore: index.port,
+    fileService: {} as unknown as FileService,
+    getWorkspaceRoot: () => ROOT,
+    checkWorkspacePathsExist,
+  });
+}
+
+/** 排一次移动并让假索引走完一轮扫描。 */
+async function runMove(
+  index: ReturnType<typeof createFakeIndexStore>,
+  mapping: PathMoveMapping,
+  baselineScanGeneration: number,
+  documents: readonly ReferenceIndexDocument[] = renamedDocuments(),
+): Promise<void> {
+  index.beginScan();
+  scheduleLinkUpdateAfterPathChange({ baselineScanGeneration, mapping, workspaceRoot: ROOT });
+  index.completeScan(documents);
+}
+
+function pendingPlans() {
+  return useLinkUpdateStore.getState().pendingPlans;
+}
+
+/** 静默路径的诊断日志钩子（S9）：每次都拦下，既断言存在也不污染测试输出。 */
+let debugSpy: ReturnType<typeof vi.spyOn>;
+
+beforeEach(() => {
+  disconnectLinkUpdate();
+  useToastStore.getState().showToast(null);
+  debugSpy = vi.spyOn(console, "debug").mockImplementation(() => undefined);
+});
+
+afterEach(() => {
+  disconnectLinkUpdate();
+  useToastStore.getState().showToast(null);
+  useFileTreeStore.setState({ folder: null });
+  runtime.document.replaceDocument(
+    { markdown: "", savedMarkdown: "", filePath: null },
+    { kind: "command", commandId: "link-update-store.test.reset" },
+  );
+  vi.restoreAllMocks();
+});
+
+describe("link update store 触发", () => {
+  it("未连接时调度与取样都是 no-op", () => {
+    expect(captureScanGeneration()).toBe(0);
+
+    scheduleLinkUpdateAfterPathChange({
+      baselineScanGeneration: 0,
+      mapping: MOVE_B_TO_C,
+      workspaceRoot: ROOT,
+    });
+
+    expect(pendingPlans()).toEqual([]);
+    expect(useLinkUpdateStore.getState().status).toBe("idle");
+  });
+
+  it("S1 索引 scanning 时不计算，本轮 ready 后只算一次", async () => {
+    const documents = renamedDocuments();
+    const index = createFakeIndexStore({ workspaceRoot: ROOT, documents });
+    connect(index, existingPaths(`${ROOT}/docs/c.md`));
+
+    // 树变化已经让索引进入新一轮（代次 2），移动前的基线是 1。
+    index.beginScan();
+    scheduleLinkUpdateAfterPathChange({
+      baselineScanGeneration: 1,
+      mapping: MOVE_B_TO_C,
+      workspaceRoot: ROOT,
+    });
+
+    expect(useLinkUpdateStore.getState().status).toBe("waiting");
+    expect(pendingPlans()).toEqual([]);
+    expect(useToastStore.getState().toast).toBeNull();
+
+    index.completeScan(documents);
+
+    await vi.waitFor(() => expect(pendingPlans()).toHaveLength(1));
+    expect(pendingPlans()[0]!.edits.map((edit) => edit.newRawTarget)).toEqual(["c.md"]);
+    expect(useLinkUpdateStore.getState().status).toBe("ready");
+    expect(useToastStore.getState().toast?.message).toBe("1 个文档的 1 处链接可修复");
+  });
+
+  it("S1b 从未打开过关系视图时移动 → 启动索引并等新扫描完成", async () => {
+    const documents = renamedDocuments();
+    const index = createFakeIndexStore({ workspaceRoot: ROOT, documents, scanned: false });
+    connect(index, existingPaths(`${ROOT}/docs/c.md`));
+
+    scheduleLinkUpdateAfterPathChange({
+      baselineScanGeneration: 0,
+      mapping: MOVE_B_TO_C,
+      workspaceRoot: ROOT,
+    });
+
+    // 冷启动：调度自己把第一轮扫描拉起来。
+    expect(index.store.getState().status).toBe("scanning");
+    expect(index.store.getState().scanGeneration).toBe(1);
+    expect(pendingPlans()).toEqual([]);
+
+    index.completeScan(documents);
+
+    await vi.waitFor(() => expect(pendingPlans()).toHaveLength(1));
+    expect(pendingPlans()[0]!.mapping).toEqual(MOVE_B_TO_C);
+  });
+
+  it("S1c 旧 ready 的代次没有前进时继续等待，不提前计算", async () => {
+    const documents = renamedDocuments();
+    const index = createFakeIndexStore({ workspaceRoot: ROOT, documents });
+    connect(index, existingPaths(`${ROOT}/docs/c.md`));
+
+    scheduleLinkUpdateAfterPathChange({
+      baselineScanGeneration: 1,
+      mapping: MOVE_B_TO_C,
+      workspaceRoot: ROOT,
+    });
+
+    await Promise.resolve();
+    expect(pendingPlans()).toEqual([]);
+    expect(useLinkUpdateStore.getState().status).toBe("waiting");
+
+    index.beginScan();
+    index.completeScan(documents);
+
+    await vi.waitFor(() => expect(pendingPlans()).toHaveLength(1));
+  });
+
+  it.each(["等待超时", "整轮扫描失败"])("S2 %s 时静默丢弃，不弹提示", async (failure) => {
+    vi.useFakeTimers();
+    try {
+      const documents = renamedDocuments();
+      const index = createFakeIndexStore({ workspaceRoot: ROOT, documents });
+      connect(index, existingPaths(`${ROOT}/docs/c.md`));
+
+      index.beginScan();
+      scheduleLinkUpdateAfterPathChange({
+        baselineScanGeneration: 1,
+        mapping: MOVE_B_TO_C,
+        workspaceRoot: ROOT,
+      });
+      if (failure === "整轮扫描失败")
+        index.store.setState({ status: "error" as ReferenceIndexStatus });
+
+      await vi.advanceTimersByTimeAsync(5000);
+
+      expect(pendingPlans()).toEqual([]);
+      expect(useLinkUpdateStore.getState().status).toBe("idle");
+      expect(useToastStore.getState().toast).toBeNull();
+      expect(debugSpy).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("S3 计划为空时不弹提示，只留诊断日志", async () => {
+    const documents = [
+      document(`${ROOT}/docs/a.md`, "# A\n"),
+      document(`${ROOT}/docs/c.md`, "# C\n"),
+    ];
+    const index = createFakeIndexStore({ workspaceRoot: ROOT, documents });
+    connect(index, existingPaths(`${ROOT}/docs/c.md`));
+
+    await runMove(index, MOVE_B_TO_C, 1, documents);
+
+    await vi.waitFor(() => expect(useLinkUpdateStore.getState().status).toBe("idle"));
+    expect(pendingPlans()).toEqual([]);
+    expect(useToastStore.getState().toast).toBeNull();
+    expect(debugSpy.mock.calls.flat().join(" ")).toContain("没有可安全修复的链接");
+  });
+});
+
+describe("link update store 提示与放弃", () => {
+  it("S4 提示动作打开对话框；关闭对话框清空队列", async () => {
+    const documents = renamedDocuments();
+    const index = createFakeIndexStore({ workspaceRoot: ROOT, documents });
+    connect(index, existingPaths(`${ROOT}/docs/c.md`));
+
+    await runMove(index, MOVE_B_TO_C, 1);
+    await vi.waitFor(() => expect(pendingPlans()).toHaveLength(1));
+
+    const toast = useToastStore.getState().toast;
+    expect(toast?.action?.label).toBe("查看并修复链接");
+    toast!.action!.run();
+    expect(useLinkUpdateStore.getState().dialogOpen).toBe(true);
+    expect(pendingPlans()).toHaveLength(1);
+
+    useLinkUpdateStore.getState().closeDialog();
+    expect(useLinkUpdateStore.getState().dialogOpen).toBe(false);
+    expect(pendingPlans()).toEqual([]);
+    expect(useLinkUpdateStore.getState().mergedPlan).toBeNull();
+  });
+
+  it("S10 修复提示超时后自动放弃队列（编辑器本地隐藏不回写 store）", async () => {
+    vi.useFakeTimers();
+    try {
+      const documents = renamedDocuments();
+      const index = createFakeIndexStore({ workspaceRoot: ROOT, documents });
+      connect(index, existingPaths(`${ROOT}/docs/c.md`));
+
+      await runMove(index, MOVE_B_TO_C, 1);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pendingPlans()).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(12_500);
+      expect(pendingPlans()).toEqual([]);
+      expect(useLinkUpdateStore.getState().mergedPlan).toBeNull();
+      expect(useToastStore.getState().toast).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("S4 忽略提示（showToast(null)）同样清空整个队列", async () => {
+    const documents = renamedDocuments();
+    const index = createFakeIndexStore({ workspaceRoot: ROOT, documents });
+    connect(index, existingPaths(`${ROOT}/docs/c.md`));
+
+    await runMove(index, MOVE_B_TO_C, 1);
+    await vi.waitFor(() => expect(pendingPlans()).toHaveLength(1));
+
+    useToastStore.getState().showToast(null);
+
+    expect(pendingPlans()).toEqual([]);
+    expect(useLinkUpdateStore.getState().status).toBe("idle");
+  });
+
+  it("S5 根目录切换清空队列", async () => {
+    const documents = renamedDocuments();
+    const index = createFakeIndexStore({ workspaceRoot: ROOT, documents });
+    connect(index, existingPaths(`${ROOT}/docs/c.md`));
+
+    await runMove(index, MOVE_B_TO_C, 1);
+    await vi.waitFor(() => expect(pendingPlans()).toHaveLength(1));
+
+    index.setWorkspaceRoot("/other");
+
+    await vi.waitFor(() => expect(pendingPlans()).toEqual([]));
+    expect(useLinkUpdateStore.getState().status).toBe("idle");
+    expect(useToastStore.getState().toast).toBeNull();
+  });
+
+  it("S4b dismissDialog 只收起窗口，不丢弃队列（应用成功后使用）", async () => {
+    const documents = renamedDocuments();
+    const index = createFakeIndexStore({ workspaceRoot: ROOT, documents });
+    connect(index, existingPaths(`${ROOT}/docs/c.md`));
+
+    await runMove(index, MOVE_B_TO_C, 1);
+    await vi.waitFor(() => expect(pendingPlans()).toHaveLength(1));
+
+    useLinkUpdateStore.getState().openDialog();
+    useLinkUpdateStore.getState().dismissDialog();
+
+    expect(useLinkUpdateStore.getState().dialogOpen).toBe(false);
+    // 与 `closeDialog` 的区别正在这里：计划还在，撤销/重试都还能继续。
+    expect(pendingPlans()).toHaveLength(1);
+    expect(useLinkUpdateStore.getState().mergedPlan).not.toBeNull();
+  });
+});
+
+describe("link update store 队列", () => {
+  it("S6 连续两次移动保留两个计划，提示计数取并集", async () => {
+    const documents = [
+      document(`${ROOT}/docs/a.md`, "[b](b.md) [c](c.md)\n"),
+      document(`${ROOT}/docs/x.md`, "# X\n"),
+      document(`${ROOT}/docs/y.md`, "# Y\n"),
+    ];
+    const index = createFakeIndexStore({ workspaceRoot: ROOT, documents });
+    connect(index, existingPaths(`${ROOT}/docs/x.md`, `${ROOT}/docs/y.md`));
+
+    await runMove(index, MOVE_B_TO_X, 1, documents);
+    await vi.waitFor(() => expect(pendingPlans()).toHaveLength(1));
+
+    await runMove(index, MOVE_C_TO_Y, 2, documents);
+    await vi.waitFor(() => expect(pendingPlans()).toHaveLength(2));
+
+    const merged = useLinkUpdateStore.getState().mergedPlan!;
+    expect(merged.edits.map((edit) => edit.newRawTarget)).toEqual(["x.md", "y.md"]);
+    expect(merged.documentCount).toBe(1);
+    expect(useToastStore.getState().toast?.message).toBe("1 个文档的 2 处链接可修复");
+  });
+
+  it("S9 超时后 retry 会用新的等待重新算计划", async () => {
+    vi.useFakeTimers();
+    try {
+      const documents = renamedDocuments();
+      const index = createFakeIndexStore({ workspaceRoot: ROOT, documents });
+      connect(index, existingPaths(`${ROOT}/docs/c.md`));
+
+      index.beginScan();
+      scheduleLinkUpdateAfterPathChange({
+        baselineScanGeneration: 1,
+        mapping: MOVE_B_TO_C,
+        workspaceRoot: ROOT,
+      });
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(pendingPlans()).toEqual([]);
+
+      // 超时后索引才 ready：手动重试应重新算一次。
+      index.completeScan(documents);
+      useLinkUpdateStore.getState().retry();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(pendingPlans()).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("真实接线（S1d / S12）", () => {
+  /** 内存工作区：文件内容 + 目录树，两个 store 都读同一份事实。 */
+  function createWorkspace(files: ReadonlyMap<string, string>) {
+    const contents = new Map(files);
+    const nodes = (): MarkdownFileTreeNode[] =>
+      [...contents.entries()].map(([path, markdown]) => ({
+        name: path.split("/").pop() ?? path,
+        path,
+        kind: "markdown" as const,
+        mtimeMs: 1_000,
+        size: markdown.length,
+      }));
+
+    const showFolder = (): void => {
+      useFileTreeStore.setState({
+        folder: {
+          rootPath: ROOT,
+          rootName: "ws",
+          tree: { kind: "directory", name: "ws", path: ROOT, children: nodes() },
+        },
+      });
+    };
+
+    const fileService = {
+      async renameTreeItem(input: { readonly path: string; readonly name: string }) {
+        const nextPath = `${dirname(input.path)}/${input.name}`;
+        const markdown = contents.get(input.path);
+        if (markdown !== undefined) {
+          contents.delete(input.path);
+          contents.set(nextPath, markdown);
+        }
+        showFolder();
+        return { folder: useFileTreeStore.getState().folder!, affectedPath: nextPath };
+      },
+    } as unknown as FileService;
+
+    const ports: ReferenceScannerPorts = {
+      async listMarkdownPaths(rootPath) {
+        const folder = useFileTreeStore.getState().folder;
+        if (!folder || folder.rootPath !== rootPath) return [];
+        return (folder.tree.children ?? []).map((node) => ({
+          path: node.path,
+          mtimeMs: node.mtimeMs,
+          size: node.size,
+        }));
+      },
+      async readMarkdownFile(path) {
+        const markdown = contents.get(path);
+        if (markdown === undefined) throw new Error(`ENOENT: ${path}`);
+        return { markdown, version: `v:${path}` };
+      },
+      async checkPathExists() {
+        return false;
+      },
+    };
+
+    return { fileService, ports, showFolder };
+  }
+
+  it("文件树在 set({folder}) 之前取样基线，重命名后的计划在新一轮 ready 时出现", async () => {
+    const workspace = createWorkspace(
+      new Map([
+        [`${ROOT}/docs/a.md`, "见 [b](b.md)\n"],
+        [`${ROOT}/docs/b.md`, "# B\n"],
+      ]),
+    );
+    workspace.showFolder();
+
+    const indexStore = createReferenceIndexStore({ ports: workspace.ports });
+    connectLinkUpdate({
+      indexStore,
+      fileService: workspace.fileService,
+      getWorkspaceRoot: () => useFileTreeStore.getState().folder?.rootPath ?? null,
+      checkWorkspacePathsExist: existingPaths(`${ROOT}/docs/c.md`),
+    });
+
+    try {
+      // 索引先跑完一轮（代次 1），此时移动前的基线就是 1。
+      await indexStore.getState().start();
+      expect(captureScanGeneration()).toBe(1);
+
+      const node = { name: "b.md", path: `${ROOT}/docs/b.md`, kind: "markdown" as const };
+      await useFileTreeStore.getState().renameTreeItem(workspace.fileService, node, "c.md");
+
+      // 树变化让索引进入代次 2；计划必须等它 ready（基线若取错就会一直等不到）。
+      expect(indexStore.getState().scanGeneration).toBe(2);
+
+      await vi.waitFor(() => expect(pendingPlans()).toHaveLength(1));
+      expect(pendingPlans()[0]!.edits.map((edit) => edit.newRawTarget)).toEqual(["c.md"]);
+      expect(useToastStore.getState().toast?.message).toBe("1 个文档的 1 处链接可修复");
+    } finally {
+      indexStore.getState().dispose();
+    }
+  });
+});
+
+/**
+ * 应用/撤销用的内存宿主端口。
+ *
+ * 与原生同语义：版本不匹配即整批拒绝；这里只关心 store 的队列与提示，不重复验证原生回滚。
+ */
+function createApplyPorts(files: Readonly<Record<string, string>>) {
+  const contents = new Map(Object.entries(files));
+  const writeBatches: WorkspaceTextEditPayload[][] = [];
+  const changed: string[][] = [];
+  // 可切换的写入失败开关：模拟「读取之后、写入之前」原生复验失败（TOCTOU 窗口）。
+  const state = { failWrites: false };
+
+  return {
+    contents,
+    writeBatches,
+    changed,
+    state,
+    ports: {
+      // 测试不挂载编辑器：打开文档一律不可写（apply 会跳过并计数）。
+      getRendererPorts: () => ({ status: "unavailable", reason: "editor-not-mounted" }) as const,
+      readClosedDocument: async (path: string) => {
+        const markdown = contents.get(path);
+        if (markdown === undefined) throw new Error(`ENOENT: ${path}`);
+        return { markdown, version: `v:${markdown}` };
+      },
+      writeClosedDocuments: async (edits: readonly WorkspaceTextEditPayload[]) => {
+        writeBatches.push(edits.map((edit) => ({ ...edit })));
+        const applied = [];
+        for (const edit of edits) {
+          const before = contents.get(edit.path);
+          if (state.failWrites || before === undefined || `v:${before}` !== edit.expectedVersion) {
+            return {
+              applied: [],
+              failure: { path: edit.path, phase: "conflict", code: "target-changed" },
+              rollback: { restored: [], failed: [] },
+            };
+          }
+          contents.set(edit.path, edit.markdown);
+          applied.push({ path: edit.path, version: `v:${edit.markdown}` });
+        }
+        return { applied, failure: null, rollback: null };
+      },
+      markDocumentsChanged: (paths: readonly string[]) => {
+        changed.push([...paths]);
+      },
+    },
+  };
+}
+
+describe("link update store 应用与撤销", () => {
+  /** 排一次移动（计划：a.md 的 `b.md` → `c.md`）并让假索引走完一轮扫描。 */
+  async function queueOnePlan() {
+    const index = createFakeIndexStore({
+      workspaceRoot: ROOT,
+      documents: renamedDocuments(),
+    });
+    const host = createApplyPorts({ [`${ROOT}/docs/a.md`]: "见 [b](b.md)\n" });
+    connectLinkUpdate({
+      indexStore: index.port,
+      fileService: {} as unknown as FileService,
+      getWorkspaceRoot: () => ROOT,
+      checkWorkspacePathsExist: existingPaths(`${ROOT}/docs/c.md`),
+      ...host.ports,
+    });
+    await runMove(index, MOVE_B_TO_C, 1);
+    await vi.waitFor(() => expect(pendingPlans()).toHaveLength(1));
+    return host;
+  }
+
+  it("applyPlan 成功后清空队列、保持对话框，并给出带撤销动作的结果提示", async () => {
+    const host = await queueOnePlan();
+    useLinkUpdateStore.getState().openDialog();
+
+    const stats = await useLinkUpdateStore.getState().applyPlan();
+
+    expect(stats).toMatchObject({ fixed: 1, dropped: 0, rolledBack: false });
+    expect(host.contents.get(`${ROOT}/docs/a.md`)).toBe("见 [b](c.md)\n");
+    expect(host.writeBatches[0]![0]!.expectedVersion).toBe("v:见 [b](b.md)\n");
+    // 队列清空但对话框仍在：关闭时机由 UI 决定。
+    expect(pendingPlans()).toEqual([]);
+    expect(useLinkUpdateStore.getState().mergedPlan).toBeNull();
+    expect(useLinkUpdateStore.getState().dialogOpen).toBe(true);
+    // apply 后显式通知索引重读被改文档，不依赖文件监听。
+    expect(host.changed).toEqual([[`${ROOT}/docs/a.md`]]);
+
+    const toast = useToastStore.getState().toast;
+    expect(toast?.message).toBe("已修复 1 处链接");
+    expect(toast?.action?.label).toBe("撤销");
+  });
+
+  it("applyPlan 只应用勾选项", async () => {
+    const host = await queueOnePlan();
+    const plan = useLinkUpdateStore.getState().mergedPlan!;
+
+    const stats = await useLinkUpdateStore
+      .getState()
+      .applyPlan([linkUpdateEditKey(plan.edits[0]!)]);
+
+    expect(stats?.fixed).toBe(1);
+    expect(host.contents.get(`${ROOT}/docs/a.md`)).toBe("见 [b](c.md)\n");
+  });
+
+  it("applyPlan 未勾选任何项时不写文件、不清空队列", async () => {
+    const host = await queueOnePlan();
+
+    const stats = await useLinkUpdateStore.getState().applyPlan([]);
+
+    // 一项都没勾选：不读取、不写入、不计数，也不清空队列。
+    expect(stats).toBeNull();
+    expect(host.writeBatches).toEqual([]);
+    expect(pendingPlans()).toHaveLength(1);
+  });
+
+  it("applyPlan 磁盘失败时保留队列并提示错误", async () => {
+    const host = await queueOnePlan();
+    // 读取之后、rename 之前被外部改动：原生复验拒绝整批并回滚。
+    host.state.failWrites = true;
+
+    const stats = await useLinkUpdateStore.getState().applyPlan();
+
+    expect(stats?.rolledBack).toBe(true);
+    expect(pendingPlans()).toHaveLength(1);
+    expect(host.contents.get(`${ROOT}/docs/a.md`)).toBe("见 [b](b.md)\n");
+    expect(useToastStore.getState().toast?.message).toContain("保存失败");
+    expect(useToastStore.getState().toast?.action).toBeUndefined();
+  });
+
+  it("结果提示的「撤销」动作恢复磁盘内容", async () => {
+    const host = await queueOnePlan();
+    await useLinkUpdateStore.getState().applyPlan();
+
+    // 动作是 fire-and-forget：等提示关闭（撤销链路的最后一个同步副作用）再断言磁盘。
+    useToastStore.getState().toast!.action!.run();
+    await vi.waitFor(() => expect(useToastStore.getState().toast).toBeNull());
+
+    expect(host.contents.get(`${ROOT}/docs/a.md`)).toBe("见 [b](b.md)\n");
+  });
+
+  it("撤销遇到外部改动时跳过该文件并报告冲突数量", async () => {
+    const host = await queueOnePlan();
+    await useLinkUpdateStore.getState().applyPlan();
+    // apply 之后用户在别处改了同一个文件：撤销不能覆盖它。
+    host.contents.set(`${ROOT}/docs/a.md`, "见 [b](c.md) 又改了\n");
+
+    const result = await useLinkUpdateStore.getState().undoLast();
+
+    expect(result).toMatchObject({ restored: [], conflicts: [`${ROOT}/docs/a.md`] });
+    expect(host.contents.get(`${ROOT}/docs/a.md`)).toBe("见 [b](c.md) 又改了\n");
+    expect(useToastStore.getState().toast?.message).toBe("1 个文档已被修改，未撤销");
+  });
+
+  it("重复撤销是无操作", async () => {
+    const host = await queueOnePlan();
+    await useLinkUpdateStore.getState().applyPlan();
+
+    await useLinkUpdateStore.getState().undoLast();
+    const second = await useLinkUpdateStore.getState().undoLast();
+
+    expect(second).toBeNull();
+    expect(host.contents.get(`${ROOT}/docs/a.md`)).toBe("见 [b](b.md)\n");
+  });
+});

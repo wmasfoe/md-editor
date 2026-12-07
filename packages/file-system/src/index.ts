@@ -68,6 +68,14 @@ export interface RenameTreeItemInput {
   readonly name: string;
 }
 
+export interface MoveTreeItemInput {
+  readonly rootPath: string;
+  /** 被移动项的当前绝对路径（文件或文件夹）。 */
+  readonly path: string;
+  /** 目标父目录的绝对路径；工作区根即「移到根」。 */
+  readonly parentPath: string;
+}
+
 export interface DeleteTreeItemInput {
   readonly rootPath: string;
   readonly path: string;
@@ -92,6 +100,13 @@ export interface FileServiceAdapter {
   refreshMarkdownFolder(rootPath: string): Promise<MarkdownFolder>;
   createMarkdownTreeItem(input: CreateTreeItemInput): Promise<FileTreeMutationResult>;
   renameMarkdownTreeItem(input: RenameTreeItemInput): Promise<FileTreeMutationResult>;
+  /**
+   * 在工作区内移动文件或文件夹（只移动，不改名，可选）。
+   *
+   * 实现方必须拒绝把项移进自身子树、拒绝覆盖同名项；`affectedPath` 返回被移动项的新路径，
+   * 宿主据此让打开文档的路径与最近的保存基线一起跟随。没有移动能力的宿主可以省略。
+   */
+  moveMarkdownTreeItem?(input: MoveTreeItemInput): Promise<FileTreeMutationResult>;
   deleteMarkdownTreeItem(input: DeleteTreeItemInput): Promise<FileTreeMutationResult>;
 }
 
@@ -109,6 +124,7 @@ export interface FileService {
   refreshFolder(rootPath: string): Promise<MarkdownFolder>;
   createTreeItem(input: CreateTreeItemInput): Promise<FileTreeMutationResult>;
   renameTreeItem(input: RenameTreeItemInput): Promise<FileTreeMutationResult>;
+  moveTreeItem(input: MoveTreeItemInput): Promise<FileTreeMutationResult>;
   deleteTreeItem(input: DeleteTreeItemInput): Promise<FileTreeMutationResult>;
 }
 
@@ -180,6 +196,14 @@ export function createFileService(adapter: FileServiceAdapter): FileService {
     },
     renameTreeItem(input) {
       return adapter.renameMarkdownTreeItem(input);
+    },
+    moveTreeItem(input) {
+      // 移动能力依赖宿主的原生目录操作：没有实现的宿主明确拒绝，而不是静默成功。
+      const move = adapter.moveMarkdownTreeItem;
+      if (!move) {
+        return Promise.reject(new Error("This host cannot move files in the file tree."));
+      }
+      return move.call(adapter, input);
     },
     deleteTreeItem(input) {
       return adapter.deleteMarkdownTreeItem(input);

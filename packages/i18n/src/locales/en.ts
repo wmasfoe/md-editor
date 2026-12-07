@@ -559,6 +559,13 @@ export const en: TranslationSchema = {
       renameFailed: "Failed to rename: {{error}}",
       createFailed: "Failed to create: {{error}}",
     },
+    drag: {
+      blockedSelf: "Cannot move an item into itself",
+      blockedSubtree: "Cannot move a folder into its own subfolder",
+      blockedNotFolder: "Drop onto a folder",
+      blockedSameFolder: "Already in this folder",
+      blockedNameConflict: "The target folder already has an item with this name",
+    },
   },
   editor: {
     welcome: {
@@ -887,6 +894,24 @@ export const en: TranslationSchema = {
     loadDisk: "Load Disk Version",
     keepDraft: "Keep Draft",
     saveAs: "Save As…",
+  },
+  linksRepair: {
+    title: "These links need updating",
+    description:
+      "The files these links point to have moved or been renamed. Pick the addresses to rewrite and apply them in one step; you can undo it at any time and file locations are never rolled back.",
+    toast: "{{edits}} link(s) in {{documents}} document(s) can be repaired",
+    action: "Review and repair links",
+    empty: "No links can be repaired safely",
+    groupCount: "{{total}} link(s)",
+    line: "Line {{line}}",
+    selectedCount: "{{selected}} of {{total}} selected",
+    apply: "Apply",
+    cancel: "Cancel",
+    applied: "Fixed {{fixed}} link(s)",
+    undo: "Undo",
+    result:
+      "Fixed {{fixed}}; {{dropped}} no longer valid or already edited; {{stale}} in the open document were not applied",
+    undoConflict: "{{conflicts}} document(s) changed since then and were not reverted",
   },
   toasts: {
     saveSuccess: "Saved successfully",

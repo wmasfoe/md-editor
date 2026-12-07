@@ -15,6 +15,10 @@
  *
  * 状态语义：`empty` 无工作区；`scanning` 扫描中（保留上一轮结果，正文编辑不受影响）；
  * `ready` 本轮扫描完成（逐文件读取失败仍在 `errors` 里，可 `retry()`）；`error` 整轮扫描失败。
+ *
+ * **扫描代次**：`scanGeneration` 在每轮 `runScan` 的 `set({status:"scanning"})` 同一同步段自增。
+ * 文件树在 `set({folder})` 之后才订阅到变化，所以「移动前取样的代次」永远小于「本次移动后的新代次」；
+ * 旧的 ready 状态即使还在，也不会让 `waitForReadyAfter` 误判（见 link-update-store）。
  */
 
 import { extractMarkdownReferences } from "@md-editor/editor";
@@ -53,6 +57,13 @@ export type ReferenceIndexStatus = "empty" | "scanning" | "ready" | "error";
 
 export interface ReferenceIndexStoreState {
   status: ReferenceIndexStatus;
+  /**
+   * 已完成（或正在进行）的扫描代次，单调递增，`0` 表示还没有开始扫描。
+   *
+   * 它是「我等待的这一轮扫描」的唯一凭据：调用方在触发文件变化**之前**取样，
+   * 之后用 {@link ReferenceIndexStoreState.waitForReadyAfter} 等待更晚的一轮。
+   */
+  scanGeneration: number;
   /** 当前索引对应的工作区根目录；无工作区时为 `null`。 */
   workspaceRoot: string | null;
   documents: readonly ReferenceIndexDocument[];
@@ -66,8 +77,23 @@ export interface ReferenceIndexStoreState {
   start: () => Promise<void>;
   /** 重新扫描当前工作区（失败文件不会被缓存，重扫即重读）。 */
   retry: () => Promise<void>;
+  /**
+   * 等待「代次超过 `afterGeneration` 的 ready」。
+   *
+   * - 已经满足（`ready` 且代次更大）立即 `true`；
+   * - 否则订阅 store，满足时 `true`；
+   * - 超时（默认 {@link REFERENCE_INDEX_READY_TIMEOUT_MS}）或 dispose 后 `false`，永不悬挂。
+   */
+  waitForReadyAfter: (afterGeneration: number, timeoutMs?: number) => Promise<boolean>;
   /** 「当前文档磁盘内容已变」：让该文件缓存失效并重扫。 */
   handleDocumentChanged: (path: string) => Promise<void>;
+  /**
+   * 「这一批文档的磁盘内容已变」：逐个失效缓存后只重扫一次。
+   *
+   * 链接修复一次会改写多篇文档，逐篇调用 `handleDocumentChanged` 会触发 N 轮全量扫描；
+   * 这里把失效与重扫分开，批量 apply 之后只需要一次扫描。
+   */
+  handleDocumentsChanged: (paths: readonly string[]) => Promise<void>;
   /** 退订并清空缓存与状态。 */
   dispose: () => void;
 }
@@ -130,6 +156,9 @@ export function createDesktopReferenceScannerPorts(
     checkPathExists,
   };
 }
+
+/** 链接修复计划等待索引刷新的默认超时。 */
+export const REFERENCE_INDEX_READY_TIMEOUT_MS = 5000;
 
 const EMPTY_INDEX_STATE = {
   documents: [] as readonly ReferenceIndexDocument[],
@@ -277,7 +306,13 @@ export function createReferenceIndexStore(
     }
 
     async function runScan(rootPath: string): Promise<void> {
-      set({ status: "scanning", workspaceRoot: rootPath });
+      // 代次必须在与 scanning 同一个同步段里前进：调用方的 baseline 早于这一轮，
+      // 否则它会把本轮算进基线，`> baseline` 永不成立。
+      set({
+        status: "scanning",
+        workspaceRoot: rootPath,
+        scanGeneration: get().scanGeneration + 1,
+      });
       let result: ReferenceScanResult;
       try {
         result = await scanner.scan(rootPath);
@@ -310,8 +345,13 @@ export function createReferenceIndexStore(
       await runScan(root);
     }
 
+    /** 这一轮等待还能继续吗：ready 且代次更大算满足；dispose 或空工作区算终止。 */
+    const isWaitSatisfied = (state: ReferenceIndexStoreState, afterGeneration: number): boolean =>
+      started && state.status === "ready" && state.scanGeneration > afterGeneration;
+
     return {
       status: "empty",
+      scanGeneration: 0,
       workspaceRoot: null,
       errors: [],
       ...EMPTY_INDEX_STATE,
@@ -353,8 +393,44 @@ export function createReferenceIndexStore(
         await runScan(root);
       },
 
+      waitForReadyAfter: (afterGeneration, timeoutMs = REFERENCE_INDEX_READY_TIMEOUT_MS) =>
+        new Promise<boolean>((resolve) => {
+          if (isWaitSatisfied(get(), afterGeneration)) {
+            resolve(true);
+            return;
+          }
+          // dispose 后没人再推进代次，直接失败，不能让等待悬挂到超时。
+          if (!started || get().status === "empty") {
+            resolve(false);
+            return;
+          }
+
+          let settled = false;
+          let timer: ReturnType<typeof setTimeout> | null = null;
+          let unsubscribe: (() => void) | null = null;
+          const settle = (value: boolean): void => {
+            if (settled) return;
+            settled = true;
+            if (timer !== null) clearTimeout(timer);
+            unsubscribe?.();
+            resolve(value);
+          };
+          unsubscribe = store.subscribe((state) => {
+            if (isWaitSatisfied(state, afterGeneration)) settle(true);
+            else if (state.status === "empty") settle(false);
+          });
+          timer = setTimeout(() => settle(false), Math.max(0, timeoutMs));
+        }),
+
       handleDocumentChanged: async (path) => {
         scanner.invalidate(path);
+        if (!started) return;
+        const root = get().workspaceRoot;
+        if (root) await runScan(root);
+      },
+
+      handleDocumentsChanged: async (paths) => {
+        for (const path of paths) scanner.invalidate(path);
         if (!started) return;
         const root = get().workspaceRoot;
         if (root) await runScan(root);

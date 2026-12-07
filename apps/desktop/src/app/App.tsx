@@ -60,6 +60,8 @@ import { useDocumentUiStore } from "./stores/document-ui-store";
 import { useFileActionStore } from "./stores/file-action-store";
 import { useSidebarStore } from "./stores/sidebar-store";
 import { useReferenceGraphStore } from "./stores/reference-graph-store";
+import { useFileTreeStore } from "./stores/file-tree-store";
+import { connectLinkUpdate, disconnectLinkUpdate } from "./stores/link-update-store";
 import { useWorkspaceReferenceIndex } from "./references/use-reference-index";
 import { runtime } from "./runtime/editor-runtime";
 import type { ReferenceLocation } from "./references/reference-index";
@@ -202,7 +204,24 @@ function MainApp({
   const closeGraph = useReferenceGraphStore((state) => state.closeGraph);
   const referenceIndexStore = useWorkspaceReferenceIndex(fileService);
   // 草稿恢复后需要把光标放回原位；端口只在编辑器挂载后可用，未挂载时保持默认。
+  // 链接修复的应用阶段也要用同一份端口（打开文档只能走外部编辑预留协议），
+  // 因此它必须定义在下面的连接 effect 之前。
   const { getRendererPorts } = useEditorUiActions();
+  // 移动/改名后的链接修复计划要跟索引生命周期绑在一起：换文件服务（同一窗口重新初始化）
+  // 就重连，卸载就断开。未连接时文件树里的调度是 no-op，不会凭空扫磁盘。
+  useEffect(() => {
+    connectLinkUpdate({
+      indexStore: referenceIndexStore,
+      fileService,
+      getWorkspaceRoot: () => useFileTreeStore.getState().folder?.rootPath ?? null,
+      getRendererPorts,
+      // apply 写入后显式失效并重扫一次：不依赖文件夹监听间接触发（PRD §10 索引一致性）。
+      markDocumentsChanged: (paths) => {
+        void referenceIndexStore.getState().handleDocumentsChanged(paths);
+      },
+    });
+    return () => disconnectLinkUpdate();
+  }, [fileService, getRendererPorts, referenceIndexStore]);
 
   const [pluginPorts, setPluginPorts] = useState<CodeMirrorEditorPorts | null>(null);
   const externalPlugins = useExternalPlugins(pluginPorts);

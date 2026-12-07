@@ -17,6 +17,8 @@ export interface AppToast {
   readonly message: string;
   /** 可选操作（例如“撤销”），点击后关闭提示 */
   readonly action?: { readonly label: string; readonly run: () => void };
+  /** 自定义展示时长；缺省使用编辑器 toast 的默认值。 */
+  readonly durationMs?: number;
 }
 
 export function AppTitleBar({
@@ -225,7 +227,8 @@ export function EditorToast({ toast }: { readonly toast: AppToast | null }) {
       return;
     }
 
-    const timer = window.setTimeout(() => setActiveToast(null), 3400);
+    // 带操作的提示（例如「查看并修复链接」/「撤销」）需要更长的阅读与点击窗口。
+    const timer = window.setTimeout(() => setActiveToast(null), toast.durationMs ?? 3400);
     return () => window.clearTimeout(timer);
   }, [toast]);
 
@@ -237,9 +240,12 @@ export function EditorToast({ toast }: { readonly toast: AppToast | null }) {
   const isError = /失败|错误|未能|异常|未找到|未就绪/.test(activeToast.message);
   const isSuccess = !isError && /已|成功|就绪|完成/.test(activeToast.message);
 
+  // 层叠：全局提示永远在最上面——包括模态对话框（z-[60]/z-[70]）的遮罩之上，
+  // 否则对话框开着时「已修复…[撤销]」会被自己的背景遮住。
   return (
     <div
-      className="pointer-events-none fixed inset-x-0 top-3.5 z-50 flex justify-center px-4"
+      data-toast={activeToast.id}
+      className="pointer-events-none fixed inset-x-0 top-3.5 z-[80] flex justify-center px-4"
       role="region"
       aria-live="polite"
     >

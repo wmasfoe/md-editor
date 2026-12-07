@@ -7,7 +7,8 @@ export default mergeConfig(
     test: {
       environment: "node",
       globals: true,
-      include: ["tests/**/*.test.ts"],
+      // 组件测试用 `.tsx`（JSX 断言可读性更高）；纯逻辑测试仍保持 `.ts`。
+      include: ["tests/**/*.test.{ts,tsx}"],
     },
   }),
 );

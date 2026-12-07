@@ -136,6 +136,36 @@ describe("FileService", () => {
       path: "/Users/me/docs/post.md",
     });
   });
+
+  it("moves a file tree item through the adapter without renaming it", async () => {
+    const adapter = fakeAdapter();
+    const service = createFileService(adapter);
+
+    await service.moveTreeItem({
+      rootPath: "/Users/me/docs",
+      path: "/Users/me/docs/draft.md",
+      parentPath: "/Users/me/docs/archive",
+    });
+
+    expect(adapter.moveMarkdownTreeItem).toHaveBeenCalledWith({
+      rootPath: "/Users/me/docs",
+      path: "/Users/me/docs/draft.md",
+      parentPath: "/Users/me/docs/archive",
+    });
+  });
+
+  it("rejects a move when the host has no move capability", async () => {
+    const { moveMarkdownTreeItem: _move, ...adapter } = fakeAdapter();
+    const service = createFileService(adapter);
+
+    await expect(
+      service.moveTreeItem({
+        rootPath: "/Users/me/docs",
+        path: "/Users/me/docs/draft.md",
+        parentPath: "/Users/me/docs/archive",
+      }),
+    ).rejects.toThrow("This host cannot move files in the file tree.");
+  });
 });
 
 function fakeAdapter(
@@ -163,6 +193,7 @@ function fakeAdapter(
     refreshMarkdownFolder: vi.fn(async () => fallbackFolder),
     createMarkdownTreeItem: vi.fn(async () => ({ folder: fallbackFolder, affectedPath: null })),
     renameMarkdownTreeItem: vi.fn(async () => ({ folder: fallbackFolder, affectedPath: null })),
+    moveMarkdownTreeItem: vi.fn(async () => ({ folder: fallbackFolder, affectedPath: null })),
     deleteMarkdownTreeItem: vi.fn(async () => ({ folder: fallbackFolder, affectedPath: null })),
   };
 }

@@ -192,6 +192,17 @@ describe("buildReferenceIndex absolute-path fallback", () => {
 
     expect(index.forward.get(`${ROOT}/A.md`)?.map((edge) => edge.to)).toEqual([filesystemTarget]);
   });
+
+  it("keeps the preferred workspace candidate path for a missing absolute target", () => {
+    // 一期语义：未解析的绝对地址记录「工作区根优先」的候选，而不是文件系统候选。
+    const index = buildReferenceIndex([document(`${ROOT}/A.md`, "[gone](/docs/missing.md)\n")], {
+      workspaceRoot: ROOT,
+    });
+
+    expect(index.unresolved.map((entry) => [entry.path, entry.reason])).toEqual([
+      [`${ROOT}/docs/missing.md`, "missing"],
+    ]);
+  });
 });
 
 describe("buildReferenceIndex absolute workspace paths", () => {

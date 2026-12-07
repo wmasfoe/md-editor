@@ -21,6 +21,7 @@ import {
   type FileTreeContextMenuAction,
 } from "../../desktop/file-tree-context-menu";
 import { useDocumentSnapshot } from "../../app/document-store";
+import { cx } from "../../lib/cx";
 import { useDocumentUiStore } from "../../app/stores/document-ui-store";
 import { useDesktopEditorActions } from "../../app/context/DesktopEditorActionsContext";
 import { useFileActionStore } from "../../app/stores/file-action-store";
@@ -32,6 +33,8 @@ import { FileTreeContextMenu } from "./FileTreeContextMenu";
 import { useFileTreeStyleLearning } from "../../app/ai/style-learning/use-file-tree-style-learning";
 import type { EditingState } from "./types";
 import { normalizeSearchQuery, collectSearchResults } from "./utils";
+import type { FileTreeDropRejection } from "./file-tree-drag";
+import { useFileTreeDrag } from "./useFileTreeDrag";
 import "./FileTreePanel.css";
 
 export interface FileTreePanelProps {
@@ -41,7 +44,8 @@ export interface FileTreePanelProps {
 
 export function FileTreePanel({ fileService, searchQuery = "" }: FileTreePanelProps) {
   const { t } = useTranslation();
-  const { folder, createTreeItem, renameTreeItem, deleteTreeItem } = useFileTreeStore();
+  const { folder, createTreeItem, renameTreeItem, moveTreeItem, deleteTreeItem } =
+    useFileTreeStore();
   const { openAssetFromTree } = useDocumentUiStore();
   const { dispatchCommand, openDocumentFromTree } = useDesktopEditorActions();
   const { showFileActionError } = useFileActionStore();
@@ -73,6 +77,11 @@ export function FileTreePanel({ fileService, searchQuery = "" }: FileTreePanelPr
     (node: MarkdownFileTreeNode) => void deleteTreeItem(fileService, node),
     [deleteTreeItem, fileService],
   );
+  const onMoveTreeItem = useCallback(
+    (node: MarkdownFileTreeNode, parentPath: string) =>
+      void moveTreeItem(fileService, node, parentPath),
+    [fileService, moveTreeItem],
+  );
   const onContextMenuError = showFileActionError;
   const [collapsedPaths, setCollapsedPaths] = useState<ReadonlySet<string>>(() => new Set());
   const [contextMenu, setContextMenu] = useState<FileTreeContextMenuState | null>(null);
@@ -87,6 +96,41 @@ export function FileTreePanel({ fileService, searchQuery = "" }: FileTreePanelPr
         : [],
     [folder, normalizedSearchQuery],
   );
+
+  // 拖拽控制器把「拖到哪个目录」交给 store：打开文档路径跟随、最近文件与风格学习同步
+  // 全在 store 里完成，面板不硬算移动影响面。
+  const expandFolder = useCallback((path: string) => {
+    setCollapsedPaths((current) => {
+      if (!current.has(path)) return current;
+      const next = new Set(current);
+      next.delete(path);
+      return next;
+    });
+  }, []);
+  const { dragState, beginDrag, moveDrag, endDrag, cancelDrag, consumeDragClick } = useFileTreeDrag(
+    { folder, onExpandFolder: expandFolder, onMove: onMoveTreeItem },
+  );
+  // 拖拽结束后浏览器会补发一次 click：吃掉它，避免拖动顺手打开文档或折叠目录。
+  const guardedOpenFile = useCallback(
+    (filePath: string) => {
+      if (consumeDragClick()) return;
+      onOpenFile(filePath);
+    },
+    [consumeDragClick, onOpenFile],
+  );
+  const guardedOpenAsset = useCallback(
+    (node: MarkdownFileTreeNode) => {
+      if (consumeDragClick()) return;
+      onOpenAsset(node);
+    },
+    [consumeDragClick, onOpenAsset],
+  );
+  const dragRejection = dragState?.active ? dragState.rejection : null;
+  const isRootDropTarget =
+    Boolean(dragState?.active) &&
+    !dragRejection &&
+    dragState?.dropParentPath !== null &&
+    dragState?.dropTargetPath === null;
 
   useEffect(() => {
     const nextRootPath = folder?.rootPath ?? null;
@@ -134,17 +178,21 @@ export function FileTreePanel({ fileService, searchQuery = "" }: FileTreePanelPr
     };
   }, [contextMenu]);
 
-  const toggleCollapsed = useCallback((path: string) => {
-    setCollapsedPaths((current) => {
-      const next = new Set(current);
-      if (next.has(path)) {
-        next.delete(path);
-      } else {
-        next.add(path);
-      }
-      return next;
-    });
-  }, []);
+  const toggleCollapsed = useCallback(
+    (path: string) => {
+      if (consumeDragClick()) return;
+      setCollapsedPaths((current) => {
+        const next = new Set(current);
+        if (next.has(path)) {
+          next.delete(path);
+        } else {
+          next.add(path);
+        }
+        return next;
+      });
+    },
+    [consumeDragClick],
+  );
 
   const startCreate = useCallback(
     (parentPath: string, kind: TreeItemKind, defaultName?: string) => {
@@ -371,21 +419,41 @@ export function FileTreePanel({ fileService, searchQuery = "" }: FileTreePanelPr
 
   return (
     <div
-      className="file-tree-scrollbar min-h-0 flex-1 overflow-auto bg-transparent py-1.5"
+      data-file-tree-root={folder.rootPath}
+      data-drop-target={isRootDropTarget ? "active" : undefined}
+      className={cx(
+        "file-tree-scrollbar min-h-0 flex-1 overflow-auto bg-transparent py-1.5",
+        dragRejection ? "cursor-not-allowed" : undefined,
+      )}
       onContextMenu={(event) => openContextMenu(event, null)}
+      onPointerDown={beginDrag}
+      onPointerMove={moveDrag}
+      onPointerUp={endDrag}
+      onPointerCancel={cancelDrag}
     >
       <FileTreeNodeView
         node={folder.tree}
         activeFilePath={activeFilePath}
         collapsedPaths={collapsedPaths}
         editing={editing}
+        dragState={dragState}
         onToggleCollapsed={toggleCollapsed}
-        onOpenFile={onOpenFile}
-        onOpenAsset={onOpenAsset}
+        onOpenFile={guardedOpenFile}
+        onOpenAsset={guardedOpenAsset}
         onOpenContextMenu={openContextMenu}
         onCommitEdit={commitEdit}
         onCancelEdit={cancelEdit}
       />
+      {dragRejection ? (
+        // 非法目标就地说明原因：不弹确认框、不动文件。
+        <div
+          role="status"
+          data-drag-hint={dragRejection}
+          className="pointer-events-none sticky bottom-0 mx-2 mt-1 rounded-lg border border-[var(--theme-danger-text)]/30 bg-[var(--theme-surface)] px-2.5 py-1.5 text-[11px] leading-normal text-[var(--theme-danger-text)]"
+        >
+          {t(dragRejectionMessageKey(dragRejection))}
+        </div>
+      ) : null}
       {contextMenu ? (
         <FileTreeContextMenu
           menu={contextMenu}
@@ -396,4 +464,27 @@ export function FileTreePanel({ fileService, searchQuery = "" }: FileTreePanelPr
       ) : null}
     </div>
   );
+}
+
+/** 放置被拒原因 → 文案键：界面只解释一次，不重复弹提示。 */
+type FileTreeDragMessageKey =
+  | "fileTree.drag.blockedSelf"
+  | "fileTree.drag.blockedSubtree"
+  | "fileTree.drag.blockedNotFolder"
+  | "fileTree.drag.blockedSameFolder"
+  | "fileTree.drag.blockedNameConflict";
+
+function dragRejectionMessageKey(reason: FileTreeDropRejection): FileTreeDragMessageKey {
+  switch (reason) {
+    case "self":
+      return "fileTree.drag.blockedSelf";
+    case "subtree":
+      return "fileTree.drag.blockedSubtree";
+    case "not-folder":
+      return "fileTree.drag.blockedNotFolder";
+    case "same-folder":
+      return "fileTree.drag.blockedSameFolder";
+    case "name-conflict":
+      return "fileTree.drag.blockedNameConflict";
+  }
 }

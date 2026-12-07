@@ -553,6 +553,13 @@ export const zhHant: TranslationSchema = {
       renameFailed: "重新命名失敗: {{error}}",
       createFailed: "建立失敗: {{error}}",
     },
+    drag: {
+      blockedSelf: "不能移動到自身內部",
+      blockedSubtree: "不能移動到自己的子資料夾",
+      blockedNotFolder: "只能放到資料夾上",
+      blockedSameFolder: "已經在這個資料夾裡",
+      blockedNameConflict: "目標資料夾已存在同名項目",
+    },
   },
   editor: {
     welcome: {
@@ -866,6 +873,24 @@ export const zhHant: TranslationSchema = {
     loadDisk: "載入磁碟版本",
     keepDraft: "保留草稿",
     saveAs: "另存新檔…",
+  },
+  linksRepair: {
+    title: "這些連結需要更新",
+    description:
+      "連結指向的文件已移動或改名。勾選要改寫的位址後一次套用；任何時候都可以復原，檔案位置不會被回復。",
+    toast: "{{documents}} 個文件的 {{edits}} 處連結可修復",
+    action: "查看並修復連結",
+    empty: "未發現可安全修復的連結",
+    groupCount: "{{total}} 處",
+    line: "第 {{line}} 行",
+    selectedCount: "已選 {{selected}} / {{total}} 處",
+    apply: "套用",
+    cancel: "取消",
+    applied: "已修復 {{fixed}} 處連結",
+    undo: "復原",
+    result:
+      "已修復 {{fixed}} 處；{{dropped}} 處已失效或已手動修改；{{stale}} 處開啟文件已變更未套用",
+    undoConflict: "{{conflicts}} 個文件已被修改，未復原",
   },
   toasts: {
     saveSuccess: "儲存成功",
