@@ -676,6 +676,12 @@ describe("Virtual Trailing Line", () => {
         view.dispatch({ selection: EditorSelection.cursor(view.state.doc.length) });
         pressKey(view, "Delete");
         expect(view.state.doc.toString()).toBe(snippet);
+        // 单换行激活态下的 Backspace（与引用用例同构）：虚拟行重新点亮后
+        // 放行给原生删除，文末真实空行被删掉（文档不再以 \n 结尾）。
+        // 守住整行 widget 下方激活态的 Backspace 放行。
+        expect(view.state.field(virtualTrailingLineActiveField)).toBe(true);
+        pressKey(view, "Backspace");
+        expect(view.state.doc.toString()).toBe(snippet.slice(0, -1));
       } finally {
         destroy();
       }

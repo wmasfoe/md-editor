@@ -466,8 +466,8 @@ describe("wysiwyg change protection provenance semantics", () => {
     expect(kinds).toContain("default-atom");
   });
 
-  // 回归：IME 组字期间投影只 map 不重建（G004 P0-2），块 marker 的保护范围
-  // 必须与 replace 装饰同 association（inclusiveStart / 非 inclusiveEnd）映射。
+  // 回归：IME 组字期间投影只 map 不重建（G004 P0-2），保护范围必须按全 kind
+  // 收缩语义映射（mapPos(from, +1) / mapPos(to, -1)）：边界插入不向外扩。
   // 旧实现用 from -1 / to +1，在 marker 右缘插入组字首字母后把保护范围扩到
   // 组字文本上；下一次 compositionupdate 原地替换组字文本时被误判为
   // 「触碰受保护 marker」而拒绝，表现为中文输入法只能上屏第一个字母。
