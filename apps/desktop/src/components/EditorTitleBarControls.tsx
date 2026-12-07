@@ -12,7 +12,7 @@
  * 5. 工作空间侧边栏显隐切换按钮。
  */
 
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { calculateDocumentMetrics, type DocumentMetrics } from "@md-editor/editor";
 import { useTranslation } from "@md-editor/i18n";
 import {
@@ -24,11 +24,14 @@ import {
   PopoverButton,
   PopoverPanel,
 } from "@headlessui/react";
+import { useAiActivityStore } from "../app/ai/ai-activity";
+import { useDynamicTitleBarOrder } from "./useDynamicTitleBarOrder";
 import {
   ArrowDownTrayIcon,
   ArrowUpOnSquareIcon,
   ChevronUpDownIcon,
   ClockIcon,
+  EllipsisHorizontalIcon,
   ListBulletIcon,
   RectangleGroupIcon,
   ShareIcon,
@@ -52,9 +55,9 @@ import { editorUpdateActionLabel, editorUpdateShortLabel } from "./settings/sett
 import { cx } from "../lib/cx";
 import { TitleBarHintedButton } from "./TitleBarHintedButton";
 
-/** 标题栏次要图标按钮通用 CSS 类 */
-const titleBarSecondaryButtonClassName =
-  "invisible grid size-7 shrink-0 place-items-center rounded-lg border-0 bg-transparent text-[var(--theme-control-text)] opacity-0 transition-[visibility,opacity,background-color,color] duration-150 ease-out hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] group-hover/titlebar-controls:visible group-hover/titlebar-controls:opacity-100 group-focus-within/titlebar-controls:visible group-focus-within/titlebar-controls:opacity-100 motion-reduce:transition-none [&_svg]:size-4 [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:stroke-[1.35] [&_svg]:[stroke-linecap:round] [&_svg]:[stroke-linejoin:round]";
+/** 标题栏固定图标按钮（常驻可见；动态图标不使用这类槽位）。 */
+const titleBarButtonClassName =
+  "grid size-7 shrink-0 place-items-center rounded-lg border-0 bg-transparent text-[var(--theme-control-text)] transition-colors duration-150 ease-out hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] motion-reduce:transition-none [&_svg]:size-4 [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:stroke-[1.35] [&_svg]:[stroke-linecap:round] [&_svg]:[stroke-linejoin:round]";
 
 /** 支持的文档度量指标列表 */
 const documentMetricKinds: readonly DocumentMetricKind[] = ["words", "lines", "characters"];
@@ -63,14 +66,14 @@ const documentMetricKinds: readonly DocumentMetricKind[] = ["words", "lines", "c
  * 编辑器标题栏控制组件。
  */
 export function EditorTitleBarControls() {
-  const { t } = useTranslation();
-  const { updateStatus, updatePromptState, openSettings } = useAppSettings();
+  const { settings, updateStatus, updatePromptState } = useAppSettings();
   const { outline, activeOutlineId } = useEditorUiState();
   const { getRendererPorts, jumpToTocItem } = useEditorUiActions();
   const { hasActiveDocument } = useDocumentUiStore();
   const { runEditorUpdateAction, dispatchCommand } = useDesktopEditorActions();
   const { isSidebarVisible, setIsSidebarVisible } = useSidebarStore();
   const openGraph = useReferenceGraphStore((state) => state.openGraph);
+  const aiBusy = useAiActivityStore((state) => state.active > 0);
 
   const showUpdateAction = shouldShowEditorUpdateAction(updateStatus, updatePromptState);
   const updateBusy = isUpdateActionBusy(updateStatus);
@@ -86,36 +89,31 @@ export function EditorTitleBarControls() {
     return cached ?? calculateDocumentMetrics(snapshot.markdown);
   }, [getRendererPorts, snapshot]);
 
+  // 动态图标只在条件成立时出现，且按「先触发者在右」排序；固定图标保持常驻。
+  const showAiActivity = settings.ai.enabled && aiBusy;
+  const dynamicActions = useDynamicTitleBarOrder({
+    update: showUpdateAction,
+    ai: showAiActivity,
+  });
+
   return (
-    <div className="group/titlebar-controls flex h-8 items-center gap-1 text-[var(--theme-control-text)] focus-within:[--titlebar-secondary-opacity:1] hover:[--titlebar-secondary-opacity:1]">
-      {/* 关系图谱的主入口：常驻可见，不跟其他微件一起在悬停时才出现。 */}
-      <button
-        type="button"
-        className="flex h-7 shrink-0 items-center gap-1.5 rounded-lg border border-transparent bg-transparent px-2 text-[12px] leading-none text-[var(--theme-control-text)] transition-colors duration-150 ease-out hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] motion-reduce:transition-none [&_svg]:size-3.5 [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:stroke-[1.5] [&_svg]:[stroke-linecap:round] [&_svg]:[stroke-linejoin:round]"
-        aria-label={t("graph.open")}
-        title={t("graph.openHint")}
-        onClick={openGraph}
-      >
-        <ShareIcon aria-hidden="true" />
-        {/* 窄标题栏只留图标：控制区不压缩标题，文件名必须始终有位置。 */}
-        <span className="hidden @min-[640px]:inline">{t("graph.open")}</span>
-      </button>
-      {showUpdateAction ? (
-        <UpdateActionButton
-          label={updateActionLabel}
-          shortLabel={updateShortLabel}
-          compactWhenNarrow={canCompactUpdateAction(updateStatus)}
-          isBusy={updateBusy}
-          onClick={() => void runEditorUpdateAction()}
-        />
-      ) : null}
+    <div className="flex h-8 items-center gap-1 text-[var(--theme-control-text)]">
+      {dynamicActions.map((id) =>
+        id === "update" ? (
+          <UpdateActionButton
+            key="update"
+            label={updateActionLabel}
+            shortLabel={updateShortLabel}
+            compactWhenNarrow={canCompactUpdateAction(updateStatus)}
+            isBusy={updateBusy}
+            onClick={() => void runEditorUpdateAction()}
+          />
+        ) : (
+          <AiActivityIndicator key="ai" />
+        ),
+      )}
       {hasActiveDocument ? (
         <>
-          <AiWritingMenu
-            onFixGrammar={() => void dispatchCommand("ai.fixGrammar")}
-            onContinueWriting={() => void dispatchCommand("ai.continueWriting")}
-            onOpenSettings={openSettings}
-          />
           <DocumentMetricMenu
             metricKind={metricKind}
             metrics={metrics}
@@ -126,35 +124,18 @@ export function EditorTitleBarControls() {
             activeOutlineId={activeOutlineId}
             onJumpToOutlineItem={jumpToTocItem}
           />
-          <ExportMenu
-            onExportHtml={() => void dispatchCommand("file.exportHtml")}
-            onExportPdf={() => void dispatchCommand("file.exportPdf")}
-            onCopyAsHtml={() => void dispatchCommand("edit.copyAsHtml")}
-          />
-          <button
-            type="button"
-            className={titleBarSecondaryButtonClassName}
-            aria-label="版本历史"
-            title="版本历史"
-            onClick={() => void dispatchCommand("file.history")}
-          >
-            <ClockIcon aria-hidden="true" />
-          </button>
         </>
       ) : null}
-      <button
-        type="button"
-        className={titleBarSecondaryButtonClassName}
-        aria-label={
-          isSidebarVisible ? t("editor.titleBar.hideSidebar") : t("editor.titleBar.showSidebar")
-        }
-        title={
-          isSidebarVisible ? t("editor.titleBar.hideSidebar") : t("editor.titleBar.showSidebar")
-        }
-        onClick={() => setIsSidebarVisible(!isSidebarVisible)}
-      >
-        <RectangleGroupIcon aria-hidden="true" />
-      </button>
+      <TitleBarOverflowMenu
+        hasActiveDocument={hasActiveDocument}
+        isSidebarVisible={isSidebarVisible}
+        onOpenGraph={openGraph}
+        onExportHtml={() => void dispatchCommand("file.exportHtml")}
+        onExportPdf={() => void dispatchCommand("file.exportPdf")}
+        onCopyAsHtml={() => void dispatchCommand("edit.copyAsHtml")}
+        onOpenHistory={() => void dispatchCommand("file.history")}
+        onToggleSidebar={() => setIsSidebarVisible(!isSidebarVisible)}
+      />
     </div>
   );
 }
@@ -226,157 +207,145 @@ function UpdateActionButton({
 }
 
 /**
- * AI 智能写作快捷助手菜单微件。
+ * AI 后台活动指示灯。
+ *
+ * 只在「AI 已启用 + 确实有异步任务在跑」时出现（由调用方判断），没有固定槽位：
+ * 先出现的动态图标在右，后出现的插在左边（见 `useDynamicTitleBarOrder`）。
+ * 呼吸动画遵循 `prefers-reduced-motion`：减弱动效时只保留静态图标。
  */
-function AiWritingMenu({
-  onFixGrammar,
-  onContinueWriting,
-  onOpenSettings,
+function AiActivityIndicator() {
+  const { t } = useTranslation();
+  return (
+    <span
+      role="status"
+      aria-label={t("editor.titleBar.aiBusy")}
+      title={t("editor.titleBar.aiBusy")}
+      data-testid="title-bar-ai-activity"
+      className="grid size-7 shrink-0 place-items-center rounded-lg text-[var(--theme-primary)] motion-safe:animate-[ai-titlebar-breathe_1.8s_ease-in-out_infinite] motion-reduce:animate-none [&_svg]:size-4 [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:stroke-[1.35] [&_svg]:[stroke-linecap:round] [&_svg]:[stroke-linejoin:round]"
+    >
+      <SparklesIcon aria-hidden="true" />
+    </span>
+  );
+}
+
+/**
+ * 标题栏「更多操作」菜单：关系、导出、版本历史与侧栏显隐都收在这里。
+ *
+ * 固定图标只保留词数、大纲与这个入口；导出与历史仅在有文档时出现，避免点开一个
+ * 必然失败的动作。菜单项的图标/文字与命令面板保持一致，键盘焦点由 Headless UI 管理。
+ */
+function TitleBarOverflowMenu({
+  hasActiveDocument,
+  isSidebarVisible,
+  onOpenGraph,
+  onExportHtml,
+  onExportPdf,
+  onCopyAsHtml,
+  onOpenHistory,
+  onToggleSidebar,
 }: {
-  /** 触发语法纠错指令 */
-  readonly onFixGrammar: () => void;
-  /** 触发续写指令 */
-  readonly onContinueWriting: () => void;
-  /** 打开设置面板 */
-  readonly onOpenSettings: () => void;
+  readonly hasActiveDocument: boolean;
+  readonly isSidebarVisible: boolean;
+  readonly onOpenGraph: () => void;
+  readonly onExportHtml: () => void;
+  readonly onExportPdf: () => void;
+  readonly onCopyAsHtml: () => void;
+  readonly onOpenHistory: () => void;
+  readonly onToggleSidebar: () => void;
 }) {
   const { t } = useTranslation();
-
   return (
     <Menu as="div" className="relative">
       <MenuButton
-        className={cx(titleBarSecondaryButtonClassName, "focus-visible:opacity-100")}
-        aria-label={t("editor.titleBar.aiAssistant")}
-        title={t("editor.titleBar.aiAssistant")}
+        className={titleBarButtonClassName}
+        aria-label={t("editor.titleBar.more")}
+        title={t("editor.titleBar.more")}
       >
-        <SparklesIcon aria-hidden="true" />
+        <EllipsisHorizontalIcon aria-hidden="true" />
       </MenuButton>
       <MenuItems
         anchor={{ to: "bottom end", gap: 6, padding: 8 }}
-        className="z-[70] min-w-[200px] rounded-lg border border-[var(--theme-border)] bg-[var(--theme-surface)] p-1 text-[13px] text-[var(--theme-control-text)] shadow-[var(--theme-shadow)] outline-none backdrop-blur-xl"
+        className="z-[70] min-w-[220px] rounded-lg border border-[var(--theme-border)] bg-[var(--theme-surface)] p-1 text-[13px] text-[var(--theme-control-text)] shadow-[var(--theme-shadow)] outline-none backdrop-blur-xl"
       >
-        <MenuItem>
-          {({ focus }) => (
-            <button
-              type="button"
-              className={cx(
-                "flex h-8 w-full items-center justify-between gap-3 rounded border-0 bg-transparent px-2 text-left text-[13px] text-[var(--theme-control-text)]",
-                focus && "bg-[var(--theme-control-hover)] text-[var(--theme-title)]",
-              )}
-              onClick={onFixGrammar}
-            >
-              <span>{t("editor.titleBar.aiFixGrammar")}</span>
-              <kbd className="text-[11px] font-sans text-[var(--theme-muted)]">⇧⌘G</kbd>
-            </button>
-          )}
-        </MenuItem>
-        <MenuItem>
-          {({ focus }) => (
-            <button
-              type="button"
-              className={cx(
-                "flex h-8 w-full items-center justify-between gap-3 rounded border-0 bg-transparent px-2 text-left text-[13px] text-[var(--theme-control-text)]",
-                focus && "bg-[var(--theme-control-hover)] text-[var(--theme-title)]",
-              )}
-              onClick={onContinueWriting}
-            >
-              <span>{t("editor.titleBar.aiContinueWriting")}</span>
-              <kbd className="text-[11px] font-sans text-[var(--theme-muted)]">⇧⌘A</kbd>
-            </button>
-          )}
-        </MenuItem>
+        <TitleBarMenuItem
+          icon={<ShareIcon />}
+          label={t("editor.titleBar.relations")}
+          shortcut="⌥⌘G"
+          onSelect={onOpenGraph}
+        />
+        {hasActiveDocument ? (
+          <>
+            <div className="my-1 border-t border-[var(--theme-border)]" />
+            <TitleBarMenuItem
+              icon={<ArrowUpOnSquareIcon />}
+              label={t("editor.titleBar.exportHtml")}
+              onSelect={onExportHtml}
+            />
+            <TitleBarMenuItem
+              icon={<ArrowUpOnSquareIcon />}
+              label={t("editor.titleBar.exportPdf")}
+              onSelect={onExportPdf}
+            />
+            <TitleBarMenuItem
+              icon={<ArrowUpOnSquareIcon />}
+              label={t("editor.titleBar.copyAsHtml")}
+              onSelect={onCopyAsHtml}
+            />
+            <div className="my-1 border-t border-[var(--theme-border)]" />
+            <TitleBarMenuItem
+              icon={<ClockIcon />}
+              label={t("editor.titleBar.history")}
+              onSelect={onOpenHistory}
+            />
+          </>
+        ) : null}
         <div className="my-1 border-t border-[var(--theme-border)]" />
-        <MenuItem>
-          {({ focus }) => (
-            <button
-              type="button"
-              className={cx(
-                "flex h-8 w-full items-center justify-between gap-3 rounded border-0 bg-transparent px-2 text-left text-[13px] text-[var(--theme-muted)]",
-                focus && "bg-[var(--theme-control-hover)] text-[var(--theme-title)]",
-              )}
-              onClick={onOpenSettings}
-            >
-              <span>{t("editor.titleBar.aiSettings")}</span>
-            </button>
-          )}
-        </MenuItem>
+        <TitleBarMenuItem
+          icon={<RectangleGroupIcon />}
+          label={
+            isSidebarVisible ? t("editor.titleBar.hideSidebar") : t("editor.titleBar.showSidebar")
+          }
+          onSelect={onToggleSidebar}
+        />
       </MenuItems>
     </Menu>
   );
 }
 
-/**
- * 导出与分享格式选择下拉菜单
- */
-function ExportMenu({
-  onExportHtml,
-  onExportPdf,
-  onCopyAsHtml,
+function TitleBarMenuItem({
+  icon,
+  label,
+  shortcut,
+  onSelect,
 }: {
-  readonly onExportHtml: () => void;
-  readonly onExportPdf: () => void;
-  readonly onCopyAsHtml: () => void;
+  readonly icon: ReactNode;
+  readonly label: string;
+  readonly shortcut?: string;
+  readonly onSelect: () => void;
 }) {
   return (
-    <Menu as="div" className="relative">
-      <MenuButton
-        className={cx(titleBarSecondaryButtonClassName, "focus-visible:opacity-100")}
-        aria-label="导出文档"
-        title="导出文档"
-      >
-        <ArrowUpOnSquareIcon aria-hidden="true" />
-      </MenuButton>
-      <MenuItems
-        anchor={{ to: "bottom end", gap: 6, padding: 8 }}
-        className="z-[70] min-w-[180px] rounded-lg border border-[var(--theme-border)] bg-[var(--theme-surface)] p-1 text-[13px] text-[var(--theme-control-text)] shadow-[var(--theme-shadow)] outline-none backdrop-blur-xl select-none"
-      >
-        <MenuItem>
-          {({ focus }) => (
-            <button
-              type="button"
-              className={cx(
-                "flex h-8 w-full items-center justify-between gap-2 rounded border-0 bg-transparent px-2 text-left text-[13px] text-[var(--theme-control-text)] transition-colors",
-                focus && "bg-[var(--theme-control-hover)] text-[var(--theme-title)]",
-              )}
-              onClick={onExportHtml}
-            >
-              <span>导出为 HTML</span>
-              <span className="text-[11px] text-[var(--theme-muted)] font-mono">.html</span>
-            </button>
+    <MenuItem>
+      {({ focus }) => (
+        <button
+          type="button"
+          className={cx(
+            "flex h-8 w-full items-center gap-2 rounded border-0 bg-transparent px-2 text-left text-[13px] text-[var(--theme-control-text)] transition-colors",
+            focus && "bg-[var(--theme-control-hover)] text-[var(--theme-title)]",
           )}
-        </MenuItem>
-        <MenuItem>
-          {({ focus }) => (
-            <button
-              type="button"
-              className={cx(
-                "flex h-8 w-full items-center justify-between gap-2 rounded border-0 bg-transparent px-2 text-left text-[13px] text-[var(--theme-control-text)] transition-colors",
-                focus && "bg-[var(--theme-control-hover)] text-[var(--theme-title)]",
-              )}
-              onClick={onExportPdf}
-            >
-              <span>导出为 PDF</span>
-              <span className="text-[11px] text-[var(--theme-muted)] font-mono">.pdf</span>
-            </button>
-          )}
-        </MenuItem>
-        <div className="my-1 border-t border-[var(--theme-border)]" />
-        <MenuItem>
-          {({ focus }) => (
-            <button
-              type="button"
-              className={cx(
-                "flex h-8 w-full items-center gap-2 rounded border-0 bg-transparent px-2 text-left text-[13px] text-[var(--theme-control-text)] transition-colors",
-                focus && "bg-[var(--theme-control-hover)] text-[var(--theme-title)]",
-              )}
-              onClick={onCopyAsHtml}
-            >
-              <span>复制为 HTML 富文本</span>
-            </button>
-          )}
-        </MenuItem>
-      </MenuItems>
-    </Menu>
+          onClick={onSelect}
+        >
+          <span className="grid size-4 shrink-0 place-items-center [&_svg]:size-4 [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:stroke-[1.35] [&_svg]:[stroke-linecap:round] [&_svg]:[stroke-linejoin:round]">
+            {icon}
+          </span>
+          <span className="min-w-0 flex-1 truncate">{label}</span>
+          {shortcut ? (
+            <kbd aria-hidden="true" className="text-[11px] font-sans text-[var(--theme-muted)]">
+              {shortcut}
+            </kbd>
+          ) : null}
+        </button>
+      )}
+    </MenuItem>
   );
 }
 
@@ -468,7 +437,7 @@ function OutlinePopover({
       {({ close }) => (
         <>
           <PopoverButton
-            className={titleBarSecondaryButtonClassName}
+            className={titleBarButtonClassName}
             aria-label={t("editor.outline.title")}
             title={t("editor.outline.title")}
           >

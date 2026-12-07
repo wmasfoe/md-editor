@@ -136,6 +136,20 @@ button {
   font-family: inherit;
 }
 
+/* 标题栏 AI 活动指示灯：呼吸式明暗与微缩放，prefers-reduced-motion 下由工具类取消。 */
+@keyframes ai-titlebar-breathe {
+  0%,
+  100% {
+    opacity: 0.55;
+    transform: scale(0.94);
+  }
+
+  50% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+}
+
 @keyframes toast-in {
   from {
     opacity: 0;

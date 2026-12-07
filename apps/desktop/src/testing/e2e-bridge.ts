@@ -11,6 +11,7 @@ import { setE2eUpdateStatusOverride } from "../app/updates/e2e-update-status";
 import type { DesktopEditorActions } from "../app/context/DesktopEditorActionsContext";
 import { selectAllInWebview } from "../desktop/menu-events";
 import { runtime } from "../app/runtime/editor-runtime";
+import { useAiActivityStore } from "../app/ai/ai-activity";
 import { getModeMenuChecks } from "../app/stores/mode-menu-store";
 import { useDocumentUiStore } from "../app/stores/document-ui-store";
 import { useToastStore } from "../app/stores/toast-store";
@@ -40,6 +41,8 @@ export interface EditorE2eBridge {
   openFixture(path: string): Promise<void>;
   openFolder(): Promise<void>;
   setFolderEmpty(empty: boolean): void;
+  /** 模拟 AI 后台工作开始/结束（仅 e2e）：驱动标题栏活动指示灯。 */
+  setAiActivity(active: boolean): void;
   setWorkspaceFiles(documents: Readonly<Record<string, string>>): void;
   replaceDocument(
     markdown: string,
@@ -108,6 +111,7 @@ export function installEditorE2eBridge(_fileService: RuntimeFileService): Editor
   let actions: DesktopEditorActions | null = null;
   let ports: CodeMirrorEditorPorts | null = null;
   let externalSequence = 0;
+  let endAiActivity: (() => void) | null = null;
   const transitionCounts: Record<string, number> = {};
 
   runtime.document.subscribeTransitions((event) => {
@@ -144,6 +148,14 @@ export function installEditorE2eBridge(_fileService: RuntimeFileService): Editor
       setE2eFolderEmpty(empty);
     },
     setWorkspaceFiles: setE2eWorkspaceFiles,
+    setAiActivity(active: boolean) {
+      if (active && !endAiActivity) {
+        endAiActivity = useAiActivityStore.getState().begin();
+      } else if (!active && endAiActivity) {
+        endAiActivity();
+        endAiActivity = null;
+      }
+    },
     replaceDocument(
       markdown: string,
       filePath: string | null = null,
