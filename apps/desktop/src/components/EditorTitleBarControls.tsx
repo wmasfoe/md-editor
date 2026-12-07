@@ -97,7 +97,8 @@ export function EditorTitleBarControls() {
         onClick={openGraph}
       >
         <ShareIcon aria-hidden="true" />
-        {t("graph.open")}
+        {/* 窄标题栏只留图标：控制区不压缩标题，文件名必须始终有位置。 */}
+        <span className="hidden @min-[640px]:inline">{t("graph.open")}</span>
       </button>
       {showUpdateAction ? (
         <UpdateActionButton
