@@ -1,5 +1,9 @@
 # Changelog - Web Playground
 
+## 0.5.2 - 2026-12-07 (#329, #331)
+
+- Link validation and reference extraction now share the same Markdown grammar, including plugin extensions, workspace-root absolute paths, candidate chains and permission-aware diagnostics. Large-document extraction no longer blocks typing.
+
 ## 0.5.1 - 2026-12-04 (#300, #311)
 
 - Fix a crash when reopening the document find panel and reveal the replacement field when opening Replace.
