@@ -20,6 +20,7 @@ import { t } from "@md-editor/i18n";
 import type { FileService } from "@md-editor/file-system";
 import {
   buildLinkUpdatePlan,
+  mergeLinkUpdatePlans,
   type LinkUpdatePlan,
 } from "../../src/app/references/link-update-plan";
 import { extractReferenceSource } from "../../src/app/references/reference-extraction";
@@ -71,6 +72,18 @@ function plan(): LinkUpdatePlan {
       indexDocument(`${ROOT}/docs/d.md`, INITIAL_FILES[`${ROOT}/docs/d.md`]!),
     ],
     existingMappedPaths: new Set([`${ROOT}/docs/b.md`]),
+  });
+}
+
+/** 第二次移动（同步队列里的第二份计划）：`notes/x.md → notes/y.md`，源文档是另一篇。 */
+const SECOND_MOVE = { kind: "file", from: `${ROOT}/notes/x.md`, to: `${ROOT}/notes/y.md` } as const;
+
+function secondPlan(): LinkUpdatePlan {
+  return buildLinkUpdatePlan({
+    mapping: SECOND_MOVE,
+    workspaceRoot: ROOT,
+    documents: [indexDocument(`${ROOT}/notes/n.md`, "# N\n\n[X](x.md)\n")],
+    existingMappedPaths: new Set([`${ROOT}/notes/y.md`]),
   });
 }
 
@@ -308,6 +321,43 @@ describe("LinkUpdateDialog 勾选", () => {
 
     expect(button("data-link-update-apply").hasAttribute("disabled")).toBe(true);
     expect(workspace.writes).toEqual([]);
+  });
+
+  it("C6c 清单开着时第二份计划到达，已取消的勾选保持（只给新增项默认勾选）", async () => {
+    await openDialog();
+    const first = useLinkUpdateStore.getState().mergedPlan!;
+    // 用户取消 d.md 的两条，只留 a.md 那一条。
+    await act(async () => {
+      checkboxes()[1]!.click();
+      checkboxes()[2]!.click();
+    });
+    expect(checkboxes().map((input) => input.checked)).toEqual([true, false, false]);
+
+    // 第二个计划到达：`publishQueue` 会重新 merge，返回的是另一个对象（身份必然变化）。
+    const second = secondPlan();
+    const merged = mergeLinkUpdatePlans([first, second]);
+    expect(merged).not.toBe(first);
+    await act(async () => {
+      useLinkUpdateStore.setState({ pendingPlans: [first, second], mergedPlan: merged });
+    });
+    await settle();
+
+    // 旧行沿用用户的选择，新到达的那一行默认勾选。
+    expect(rows()).toHaveLength(4);
+    expect(checkboxes().map((input) => input.checked)).toEqual([true, false, false, true]);
+    expect(panel().textContent).toContain(
+      t("linksRepair.selectedCount", { selected: 2, total: 4 }),
+    );
+
+    // 点应用只写用户仍然勾选的两处：被取消的两行（d.md 的第二条与 a.md 的那条）不会因为计划刷新而“复活”。
+    await act(async () => {
+      button("data-link-update-apply").click();
+    });
+    await settle();
+    expect(workspace.files.get(`${ROOT}/docs/d.md`)).toBe(
+      "# D\n\n[B](b.md)\n\n[Again](../notes/b.md?raw=1#sec)\n",
+    );
+    expect(workspace.files.get(`${ROOT}/notes/a.md`)).toBe(INITIAL_FILES[`${ROOT}/notes/a.md`]);
   });
 });
 
