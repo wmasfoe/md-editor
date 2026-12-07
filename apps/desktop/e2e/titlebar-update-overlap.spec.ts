@@ -6,13 +6,14 @@
  * 窄窗降为图标后，完整文案也不能只靠 HTML `title`——`title` 由浏览器/系统窗口层绘制，
  * 键盘聚焦时不出现（macOS 打包运行时是 WKWebView），所以改为可断言的 DOM 提示。
  *
- * 本 spec 锁住五条不能退让的契约：
+ * 本 spec 锁住六条不能退让的契约：
  * 1. 标题与控制区**永不重叠**（任何宽度，含更新入口出现时），且更新入口在词数微件**左侧**；
  * 2. 宽窗口（顶栏内容宽 ≥ 560px）显示短标签「有更新」，更窄降为图标；
  * 3. 文件名用剩余空间，省略时保留 `.md`，完整名在 `title` 上，被截断时可键盘聚焦；
  * 4. 悬停**或**键盘聚焦都显示可视提示「发现新版本」，失焦/移出即隐藏；提示不占顶栏宽度、
  *    不遮文件名、不与被覆盖元素外的区域重叠，且不再同时存在原生 `title`（避免双提示）；
  * 5. 更新入口的点击与回车都进到原有 `runEditorUpdateAction`；词数微件仍能展开并切换指标。
+ * 6. 「更多操作」菜单只有关系、导出、历史与侧栏，不再包含任何 AI 入口。
  *
  * 更新状态经 `__MD_EDITOR_E2E__.setUpdateStatusOverride` 注入：不联网、不下载真实更新，
  * 但渲染与状态机读取走的都是生产路径。
@@ -615,9 +616,11 @@ test("更多操作菜单不包含 AI 入口", async ({ page }) => {
   await openAppWithDocument(page, DEMO_FILE_NAME);
   await page.getByRole("button", { name: "更多操作", exact: true }).click();
 
-  const items = await page.getByRole("menuitem").allTextContents();
-  expect(items.some((text) => text.includes("AI"))).toBe(false);
+  // 先等菜单真正挂载并锁定条目数，避免面板未渲染时 [] 让「没有 AI」空转。
   await expect(page.getByRole("menuitem", { name: "关系", exact: true })).toBeVisible();
+  await expect(page.getByRole("menuitem")).toHaveCount(6);
+  // 按旧文案断言缺席：将来换成不带 "AI" 字样的名字加回来也会被挡住。
+  await expect(page.getByRole("menuitem", { name: /语法|续写|设置/u })).toHaveCount(0);
   await expect(page.getByRole("menuitem", { name: "导出为 HTML", exact: true })).toBeVisible();
   await expect(page.getByRole("menuitem", { name: "版本历史", exact: true })).toBeVisible();
 });
