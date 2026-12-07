@@ -582,6 +582,17 @@ fn canonical_test_directory(label: &str) -> PathBuf {
     super::path_utils::strip_verbatim_prefix(fs::canonicalize(path).unwrap())
 }
 
+/// 按 `/` 分段的相对路径拼成 [`PathBuf`]。
+///
+/// 断言不能直接写 `root.join("archive/a.md")`：Windows 的 `Path::join` 会把整段字面量保留成
+/// `\archive/a.md`（正斜杠原样留着），而产品命令内部是逐段 `join` 出来的 `\archive\a.md`，
+/// 两边 `path_to_string` 之后再比较必然不等。期望值必须走同一套分段拼接。
+fn test_path(root: &Path, relative: &str) -> PathBuf {
+    relative
+        .split('/')
+        .fold(root.to_path_buf(), |path, segment| path.join(segment))
+}
+
 /// 收集目录树里所有节点路径，用于断言「旧路径不残留」。
 fn collect_tree_paths(node: &MarkdownFileTreeNode, paths: &mut Vec<String>) {
     paths.push(node.path.clone());
@@ -614,18 +625,18 @@ fn moving_a_markdown_file_reports_the_new_path_and_refreshes_the_tree() {
     )
     .unwrap();
 
-    let moved = root.join("archive/a.md");
+    let moved = test_path(&root, "archive/a.md");
     assert_eq!(
         result.affected_path.as_deref(),
         Some(path_to_string(&moved).as_str())
     );
-    assert!(!root.join("notes/a.md").exists());
+    assert!(!test_path(&root, "notes/a.md").exists());
     assert_eq!(fs::read_to_string(&moved).unwrap(), "# A\n");
 
     let mut paths = Vec::new();
     collect_tree_paths(&result.folder.tree, &mut paths);
     assert!(paths.contains(&path_to_string(&moved)));
-    assert!(!paths.contains(&path_to_string(&root.join("notes/a.md"))));
+    assert!(!paths.contains(&path_to_string(&test_path(&root, "notes/a.md"))));
 
     fs::remove_dir_all(root).unwrap();
 }
@@ -746,7 +757,7 @@ fn moving_a_folder_preserves_its_internal_structure() {
     )
     .unwrap();
 
-    let moved_folder = root.join("archive/sub");
+    let moved_folder = test_path(&root, "archive/sub");
     assert_eq!(
         result.affected_path.as_deref(),
         Some(path_to_string(&moved_folder).as_str())
@@ -756,10 +767,10 @@ fn moving_a_folder_preserves_its_internal_structure() {
         "# A\n"
     );
     assert_eq!(
-        fs::read_to_string(moved_folder.join("deep/b.md")).unwrap(),
+        fs::read_to_string(moved_folder.join("deep").join("b.md")).unwrap(),
         "# B\n"
     );
-    assert!(!root.join("notes/sub").exists());
+    assert!(!test_path(&root, "notes/sub").exists());
 
     fs::remove_dir_all(root).unwrap();
 }
@@ -849,7 +860,10 @@ fn moving_the_open_document_folder_yields_a_path_the_open_document_can_follow() 
     // 前端用 affectedPath + previousPath 的剩余后缀拼出打开文档的新路径。
     let affected = result.affected_path.expect("move must report the new path");
     let followed = format!("{affected}{}", &open_document[previous_path.len()..]);
-    assert_eq!(followed, path_to_string(&root.join("archive/sub/a.md")));
+    assert_eq!(
+        followed,
+        path_to_string(&test_path(&root, "archive/sub/a.md"))
+    );
     assert!(Path::new(&followed).is_file());
 
     fs::remove_dir_all(root).unwrap();
@@ -873,7 +887,7 @@ fn moved_items_leave_no_node_at_the_previous_path() {
     let mut paths = Vec::new();
     collect_tree_paths(&result.folder.tree, &mut paths);
     assert!(!paths.contains(&previous));
-    assert!(paths.contains(&path_to_string(&root.join("archive/a.md"))));
+    assert!(paths.contains(&path_to_string(&test_path(&root, "archive/a.md"))));
 
     fs::remove_dir_all(root).unwrap();
 }
