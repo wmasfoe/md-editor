@@ -847,8 +847,8 @@ fn moving_the_open_document_folder_yields_a_path_the_open_document_can_follow() 
     fs::create_dir_all(root.join("notes/sub")).unwrap();
     fs::create_dir_all(root.join("archive")).unwrap();
     fs::write(root.join("notes/sub/a.md"), "# A\n").unwrap();
-    let previous_path = path_to_string(&root.join("notes/sub"));
-    let open_document = path_to_string(&root.join("notes/sub/a.md"));
+    let previous_path = path_to_string(&test_path(&root, "notes/sub"));
+    let open_document = path_to_string(&test_path(&root, "notes/sub/a.md"));
 
     let result = move_markdown_tree_item(
         path_to_string(&root),
