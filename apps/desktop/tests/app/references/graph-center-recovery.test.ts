@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { shouldResetGraphCenter } from "../../src/components/AppSidebar/graph-center-recovery";
+import { shouldResetGraphCenter } from "../../../src/app/references/graph-center-recovery";
 
 const documents = [{ path: "/next/a.md" }, { path: "/next/b.md" }];
 

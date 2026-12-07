@@ -4,11 +4,11 @@
  *
  * 切换工作区后旧 `centerPath` 还留在图谱 store 里，而新索引里没有这篇文档：
  * 局部图会算成空视图，连「工作区总览」按钮都跟着消失，用户就卡住了。
- * 这里给出「应该退回总览」的唯一判据，AppSidebar 只负责调用。
+ * 这里给出「应该退回总览」的唯一判据，图谱界面只负责调用。
  */
 
 import type { ReferenceGraphMode } from "../../lib/reference-graph-view";
-import type { ReferenceIndexStatus } from "../../app/stores/reference-index-store";
+import type { ReferenceIndexStatus } from "../stores/reference-index-store";
 
 export interface GraphCenterRecoveryInput {
   readonly mode: ReferenceGraphMode;

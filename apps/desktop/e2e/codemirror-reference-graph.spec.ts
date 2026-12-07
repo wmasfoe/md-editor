@@ -1,6 +1,16 @@
 import { expect, test, type Page } from "@playwright/test";
 import { openFullApp, setCaret } from "./editor-e2e-helpers";
 
+/**
+ * 主编辑区图谱的真实浏览器验收（对应 DESIGN.md「文档引用关系」）。
+ *
+ * 覆盖四件事：
+ * 1. 从标题栏进入图谱、返回正文后阅读位置与选区不变；
+ * 2. A→B、C→B、B→D 的多跳展开，E 只引用附件时仍是合法的孤立节点；
+ * 3. 引用位置跳转：CRLF 磁盘文件、大文档插行后点击旧列表，都落到当前正文的真实位置；
+ * 4. 未命名草稿首次「保存并继续」后仍能完成跳转；300 篇文档的首屏、缩放与键盘导航。
+ */
+
 const ROOT = "/fixtures";
 const SOURCE_LINK = "[First reference](./B.md)";
 const SECOND_LINK = "[Second reference](./B.md)";
@@ -23,9 +33,20 @@ async function openWorkspace(page: Page, documents: Readonly<Record<string, stri
   }, documents);
 }
 
-async function showGraph(page: Page) {
-  await page.evaluate(() => window.__MD_EDITOR_E2E__!.dispatchCommand("view.showGraph"));
-  return page.getByRole("list", { name: "文档关系列表" });
+function graphRegion(page: Page) {
+  return page.getByRole("region", { name: "文档关系图谱" });
+}
+
+async function openGraph(page: Page) {
+  await page.getByRole("button", { name: "关系", exact: true }).click();
+  const graph = graphRegion(page);
+  await expect(graph).toBeVisible();
+  return graph;
+}
+
+async function returnToDocument(page: Page) {
+  await page.getByRole("button", { name: "返回正文", exact: true }).click();
+  await expect(graphRegion(page)).toHaveCount(0);
 }
 
 function graphNode(page: Page, file: string) {
@@ -36,11 +57,31 @@ function selectionHead(page: Page) {
   return page.evaluate(() => window.__MD_EDITOR_E2E__!.getDiagnostics().renderer?.selectionHead);
 }
 
+function scrollTop(page: Page) {
+  return page.evaluate(() => document.querySelector<HTMLElement>(".cm-scroller")?.scrollTop ?? -1);
+}
+
 function filePath(page: Page) {
   return page.evaluate(() => window.__MD_EDITOR_E2E__!.getDiagnostics().snapshot.filePath);
 }
 
-test("expands workspace references and jumps to live source positions", async ({ page }) => {
+function lineStart(markdown: string, line: number): number {
+  return (
+    markdown
+      .split("\n")
+      .slice(0, line - 1)
+      .join("\n").length + (line > 1 ? 1 : 0)
+  );
+}
+
+async function openLocations(page: Page, graph: ReturnType<typeof graphRegion>) {
+  const edge = graph.getByRole("button", { name: /A\.md 引用 B\.md，共 2 处/ });
+  await expect(edge).toHaveCount(1);
+  await edge.press("Enter");
+  return page.getByRole("dialog", { name: "引用位置" });
+}
+
+test("returns to the same reading position and jumps to live source lines", async ({ page }) => {
   await openWorkspace(page, {
     [`${ROOT}/A.md`]: A_LF.replaceAll("\n", "\r\n"),
     [`${ROOT}/B.md`]: "# B\n\n[Next](./D.md)\n",
@@ -48,42 +89,61 @@ test("expands workspace references and jumps to live source positions", async ({
     [`${ROOT}/D.md`]: "# D\n",
     [`${ROOT}/E.md`]: "![Cover](./cover.png)\n\n[PDF](./guide.pdf)\n",
   });
-  await page.evaluate(() => window.__MD_EDITOR_E2E__!.openFixture("/fixtures/B.md"));
-  const graph = await showGraph(page);
+  await page.evaluate(() => window.__MD_EDITOR_E2E__!.openFixture("/fixtures/A.md"));
+  await expect.poll(() => filePath(page)).toBe(`${ROOT}/A.md`);
+
+  // 把正文滚到中段：进入/退出图谱必须原样保留这个位置与光标。
+  await page.evaluate(() => window.__MD_EDITOR_E2E__!.scrollToLine(30));
+  const caretBefore = await selectionHead(page);
+  const topBefore = await scrollTop(page);
+  expect(topBefore, "前置：长文档确实产生了滚动").toBeGreaterThan(0);
+
+  const graph = await openGraph(page);
+  await expect(page.locator("text=文档关系").first()).toBeVisible();
   await expect(graph.locator("[data-graph-node]")).toHaveCount(5);
+  // 图谱必须盖住编辑器：CodeMirror 自带 z-index，宿主不隔离层叠上下文就会被正文压住。
+  expect(
+    await page.evaluate(() => {
+      const region = document.querySelector('[aria-label="文档关系图谱"]');
+      const topmost = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
+      return region !== null && topmost !== null && region.contains(topmost);
+    }),
+  ).toBe(true);
   await expect(graphNode(page, "E.md")).toHaveAccessibleName(/引用 0 篇，被引用 0 篇/);
 
+  await returnToDocument(page);
+  expect(await selectionHead(page)).toBe(caretBefore);
+  expect(await scrollTop(page)).toBe(topBefore);
+
+  // 总览单击 A 进入局部图；单击 B 展开它的入链（C）与出链（D）。
+  const reopened = await openGraph(page);
   await graphNode(page, "A.md").click();
-  await expect(graph.locator("[data-graph-node]")).toHaveCount(2);
+  await expect(reopened.locator("[data-graph-node]")).toHaveCount(2);
   await graphNode(page, "B.md").click();
-  await expect(graph.locator("[data-graph-node]")).toHaveCount(4);
+  await expect(reopened.locator("[data-graph-node]")).toHaveCount(4);
   await expect(graphNode(page, "C.md")).toBeVisible();
   await expect(graphNode(page, "D.md")).toBeVisible();
-  await expect(graphNode(page, "A.md")).toBeVisible();
-  expect(await filePath(page)).toBe(`${ROOT}/B.md`);
+  expect(await filePath(page)).toBe(`${ROOT}/A.md`);
 
-  const edge = graph.getByRole("button", { name: /A(?:\.md)? 引用 B(?:\.md)?，共 2 处/ });
-  await edge.press("Enter");
-  const locations = page.getByRole("dialog", { name: "引用位置" });
+  const locations = await openLocations(page, reopened);
   await locations.getByRole("button", { name: /第 41 行/ }).click();
-  await expect.poll(() => filePath(page)).toBe(`${ROOT}/A.md`);
-  await expect.poll(() => selectionHead(page)).toBe(A_LF.indexOf(SOURCE_LINK));
+  await expect(graphRegion(page)).toHaveCount(0);
+  await expect.poll(() => selectionHead(page)).toBe(lineStart(A_LF, 41));
   await expect(page.locator(".cm-line").filter({ hasText: "First reference" })).toBeInViewport();
 
-  await showGraph(page);
-  await expect(edge).toHaveCount(1);
-  await edge.press("Enter");
+  // 旧列表 + 已编辑正文：索引偏移已经失效，跳转仍按当前正文里的同一处引用定位。
+  const staleGraph = await openGraph(page);
+  const staleLocations = await openLocations(page, staleGraph);
   await setCaret(page, 0);
   const edited = `Inserted paragraph\n\n${A_LF}\n\n${"附加正文\n\n".repeat(11_000)}`;
-  // Click the existing row in the same browser task so its indexed position is still stale.
-  const updated = await locations
+  const applied = await staleLocations
     .getByRole("button", { name: /第 43 行/ })
     .evaluate((row, text) => {
       const result = window.__MD_EDITOR_E2E__!.applyExternalEdit(text);
       (row as HTMLButtonElement).click();
       return result.status;
     }, edited);
-  expect(updated).toBe("applied");
+  expect(applied).toBe("applied");
   await expect.poll(() => selectionHead(page)).toBe(edited.indexOf(SECOND_LINK));
   await expect(page.locator(".cm-line").filter({ hasText: "Second reference" })).toBeInViewport();
 });
@@ -105,15 +165,15 @@ test("opens the selected reference after the first save of an untitled draft", a
     { markdown: draft, path: savedPath },
   );
   expect(await filePath(page)).toBeNull();
-  const graph = await showGraph(page);
-  await graph.getByRole("button", { name: /A(?:\.md)? 引用 B(?:\.md)?，共 2 处/ }).press("Enter");
-  await page
-    .getByRole("dialog", { name: "引用位置" })
-    .getByRole("button", { name: /第 43 行/ })
-    .click();
+
+  const graph = await openGraph(page);
+  const locations = await openLocations(page, graph);
+  await locations.getByRole("button", { name: /第 43 行/ }).click();
   await page.getByRole("button", { name: "保存并继续", exact: true }).click();
+
   await expect.poll(() => filePath(page)).toBe(`${ROOT}/A.md`);
-  await expect.poll(() => selectionHead(page)).toBe(A_LF.indexOf(SECOND_LINK));
+  await expect(graphRegion(page)).toHaveCount(0);
+  await expect.poll(() => selectionHead(page)).toBe(lineStart(A_LF, 43));
   expect(
     await page.evaluate((path) => window.__MD_EDITOR_E2E__!.readPersistedMarkdown(path), savedPath),
   ).toBe(draft);
@@ -129,14 +189,16 @@ test("keeps an actionable first node and zoom controls in a 300-document overvie
     }),
   );
   await openWorkspace(page, documents);
-  const graph = await showGraph(page);
+
+  const graph = await openGraph(page);
   const first = graphNode(page, "Note-000.md");
   await expect(graph.locator("[data-graph-node]")).toHaveCount(300);
   await expect(first).toBeInViewport({ ratio: 0.9 });
   await expect(first).toHaveAttribute("tabindex", "0");
 
   const zoom = page.getByRole("group", { name: "图谱缩放" });
-  await graph.evaluate((element) => {
+  const canvas = graph.getByRole("list", { name: "文档关系列表" });
+  await canvas.evaluate((element) => {
     element.scrollLeft += 520;
     element.scrollTop += 520;
   });
@@ -153,4 +215,8 @@ test("keeps an actionable first node and zoom controls in a 300-document overvie
   await expect(graphNode(page, "Note-001.md")).toBeFocused();
   await graphNode(page, "Note-001.md").press("Enter");
   await expect(graph.locator("[data-graph-node]")).toHaveCount(1);
+  await expect(graph.getByRole("button", { name: "打开 Note-001.md" })).toBeVisible();
+  await graph.getByRole("button", { name: "打开 Note-001.md" }).click();
+  await expect(graphRegion(page)).toHaveCount(0);
+  await expect.poll(() => filePath(page)).toBe(`${ROOT}/Note-001.md`);
 });

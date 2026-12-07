@@ -1,6 +1,6 @@
 # 文档引用关系一期进度
 
-用途：记录「文档引用关系」（侧栏第三模式：工作区总览 + 局部图）的实施进度、已完成契约和剩余步骤。方案与门禁见 `.omx/plans/prd-doc-reference-graph.md`，交互契约见 [DESIGN.md](../design/DESIGN.md#文档引用关系)。
+用途：记录「文档引用关系」（主编辑区图谱：工作区总览 + 局部图）的实施进度、已完成契约和剩余步骤。方案与门禁见 `.omx/plans/prd-doc-reference-graph.md`，交互契约见 [DESIGN.md](../design/DESIGN.md#文档引用关系)。
 
 ## 已完成
 
@@ -85,6 +85,17 @@
 - 跳转先确认当前文档的真实身份，再在保存确认之后记录文档版本。用当前正文中的引用位置定位，保留索引中的原始磁盘范围。跳转途中更换文档或继续编辑会作废在途请求。
 - 大文档的扫描和缓冲区引用抽取使用 Worker。重扫复用现有覆盖层与待处理任务，切换根目录或卸载时取消旧任务。总览首屏定位到第一个键盘可达的节点，缩放控件位于滚动区域外。
 - `apps/desktop/e2e/codemirror-reference-graph.spec.ts` 覆盖 A–E 总览与多跳展开、CRLF 与编辑后的真实光标位置、未命名草稿保存并继续，以及 300 篇文档的首屏、滚动后缩放和键盘导航。
+
+## PR #329 第五轮 · 主编辑区图谱（属主选定）
+
+属主在三种布局中选定「主编辑区图谱」，并要求成品与草图视觉一致。图谱从侧栏迁到文档画布，侧栏回到文件 / 大纲两态。
+
+- **入口与返回**：标题栏常驻「关系」按钮进入；进入后标题变为「文档关系」，只保留「← 返回正文」，`view.showGraph` / `Mod-Alt-G` 切换同一界面。打开图谱里的文档（双击、悬停按钮、左下角「打开 <文档名>」、`Mod+Enter`）成功后回到编辑器。
+- **状态保留**：索引 store 由 App 持有（`useWorkspaceReferenceIndex`），关闭图谱只卸载画布；视图模式、中心与展开集合留在 `reference-graph-store`。编辑器在浮层下保持挂载，返回时滚动位置与选区不变。
+- **层叠与平台**：编辑器包在 `relative z-0` 的层叠上下文里，CodeMirror 自带的 `z-index: 16` 不会把正文压到图谱上；没有自绘标题栏的平台（Windows / Linux）由图谱自带的顶栏承载「返回正文」。
+- **视觉（对齐草图）**：节点改为文件名胶囊（26 px、1 px 边框、12 px 文本），只有中心节点用主色底与主色边框；连线是 1 px 细线 + 小箭头，不再常驻引用次数；「工作区总览 / 局部图」浮在左上角、缩放在右上角、中心文档的「打开」动作在左下角。
+- **代码**：新增 `app/references/use-reference-index.ts`、`components/ReferenceGraphPanel/ReferenceGraphSurface.tsx` 与 `GraphTitleBarActions.tsx`；`graph-status` / `graph-center-recovery` 移到 `app/references/`；侧栏删除图谱模式与相关 store 接线。
+- **测试**：新增 `tests/components/reference-graph-surface.test.ts`（惰性索引、总览/局部交互、卸载重进保留视图、退出路径）；重写命令装配测试；浏览器用例改为从标题栏进入，覆盖返回后选区/滚动不变、CRLF 与插行后的真实跳转、保存并继续、300 篇文档的缩放与键盘导航。
 
 ## 剩余与风险
 

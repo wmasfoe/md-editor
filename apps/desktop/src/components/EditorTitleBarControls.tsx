@@ -31,6 +31,7 @@ import {
   ClockIcon,
   ListBulletIcon,
   RectangleGroupIcon,
+  ShareIcon,
   SparklesIcon,
 } from "@heroicons/react/24/outline";
 import { getDocumentMetricLabel, type DocumentMetricKind } from "../app/document-metrics";
@@ -38,6 +39,7 @@ import { useDocumentSnapshot } from "../app/document-store";
 import { useAppSettings } from "../app/settings-context";
 import { useDocumentUiStore } from "../app/stores/document-ui-store";
 import { useDesktopEditorActions } from "../app/context/DesktopEditorActionsContext";
+import { useReferenceGraphStore } from "../app/stores/reference-graph-store";
 import { useSidebarStore } from "../app/stores/sidebar-store";
 import {
   canCompactUpdateAction,
@@ -68,6 +70,7 @@ export function EditorTitleBarControls() {
   const { hasActiveDocument } = useDocumentUiStore();
   const { runEditorUpdateAction, dispatchCommand } = useDesktopEditorActions();
   const { isSidebarVisible, setIsSidebarVisible } = useSidebarStore();
+  const openGraph = useReferenceGraphStore((state) => state.openGraph);
 
   const showUpdateAction = shouldShowEditorUpdateAction(updateStatus, updatePromptState);
   const updateBusy = isUpdateActionBusy(updateStatus);
@@ -85,6 +88,17 @@ export function EditorTitleBarControls() {
 
   return (
     <div className="group/titlebar-controls flex h-8 items-center gap-1 text-[var(--theme-control-text)] focus-within:[--titlebar-secondary-opacity:1] hover:[--titlebar-secondary-opacity:1]">
+      {/* 关系图谱的主入口：常驻可见，不跟其他微件一起在悬停时才出现。 */}
+      <button
+        type="button"
+        className="flex h-7 shrink-0 items-center gap-1.5 rounded-lg border border-transparent bg-transparent px-2 text-[12px] leading-none text-[var(--theme-control-text)] transition-colors duration-150 ease-out hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] motion-reduce:transition-none [&_svg]:size-3.5 [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:stroke-[1.5] [&_svg]:[stroke-linecap:round] [&_svg]:[stroke-linejoin:round]"
+        aria-label={t("graph.open")}
+        title={t("graph.openHint")}
+        onClick={openGraph}
+      >
+        <ShareIcon aria-hidden="true" />
+        {t("graph.open")}
+      </button>
       {showUpdateAction ? (
         <UpdateActionButton
           label={updateActionLabel}

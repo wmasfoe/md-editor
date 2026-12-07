@@ -39,15 +39,18 @@ function getPathValue(resource: Record<string, unknown>, path: readonly string[]
 }
 
 /**
- * 侧栏关系模式的文案契约：四语言必须齐备且非空。
+ * 主编辑区图谱的文案契约：四语言必须齐备且非空。
  *
  * Key Parity 只保证「路径集合相同」，无法发现某个语言漏写空串；而界面文案缺失会直接
- * 在侧栏暴露出原始 key。这里把本批新增的键锁成清单，四语言一并检查。
+ * 在主编辑区暴露出原始 key。这里把图谱界面的键锁成清单，四语言一并检查。
  */
-const SIDEBAR_GRAPH_KEYS: readonly (readonly string[])[] = [
-  ["sidebar", "graph"],
-  ["sidebar", "graphAria"],
-  ["sidebar", "switchToGraph"],
+const GRAPH_SURFACE_KEYS: readonly (readonly string[])[] = [
+  ["graph", "title"],
+  ["graph", "surfaceAria"],
+  ["graph", "open"],
+  ["graph", "openHint"],
+  ["graph", "openCentered"],
+  ["graph", "backToDocument"],
   ["graph", "overview"],
   ["graph", "localGraph"],
   ["graph", "empty"],
@@ -76,14 +79,14 @@ describe("@md-editor/i18n", () => {
     expect(jaPaths).toEqual(zhPaths);
   });
 
-  it("should provide every sidebar graph-mode string in all four locales", () => {
+  it("should provide every main-area graph string in all four locales", () => {
     for (const [locale, resource] of [
       ["zh", zh],
       ["zh-Hant", zhHant],
       ["en", en],
       ["ja", ja],
     ] as const) {
-      for (const key of SIDEBAR_GRAPH_KEYS) {
+      for (const key of GRAPH_SURFACE_KEYS) {
         const value = getPathValue(resource, key);
         expect(typeof value, `${locale}:${key.join(".")} must be a string`).toBe("string");
         expect((value as string).trim(), `${locale}:${key.join(".")} must not be empty`).not.toBe(
