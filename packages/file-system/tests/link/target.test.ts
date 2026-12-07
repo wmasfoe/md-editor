@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  collectReferenceTargetCandidatesSync,
   decodeReferencePath,
   isExternalSchemeLink,
   isHttpLink,
@@ -7,6 +8,7 @@ import {
   parseReferenceTarget,
   resolveReferencePath,
   resolveReferenceTarget,
+  resolveReferenceTargetSync,
   splitLinkHref,
 } from "../../src/link/target.ts";
 
@@ -158,5 +160,100 @@ describe("resolveReferenceTarget", () => {
       fileExists,
     });
     expect(resolved).toMatchObject({ resolution: "outside-workspace" });
+  });
+});
+
+describe("collectReferenceTargetCandidatesSync", () => {
+  it("returns the shared candidate chain in priority order", () => {
+    expect(
+      collectReferenceTargetCandidatesSync({
+        rawTarget: "/docs/a.md",
+        documentPath,
+        workspaceRoot: "/workspace",
+      }),
+    ).toEqual([
+      { absolutePath: "/workspace/docs/a.md", kind: "workspace-relative" },
+      { absolutePath: "/docs/a.md", kind: "filesystem-absolute" },
+    ]);
+
+    expect(collectReferenceTargetCandidatesSync({ rawTarget: "../a.png", documentPath })).toEqual([
+      { absolutePath: "/workspace/a.png", kind: "filesystem-absolute" },
+    ]);
+  });
+
+  it("returns no candidate for external, self-anchor and empty targets", () => {
+    for (const rawTarget of ["https://x.dev", "mailto:a@b.c", "#section", ""]) {
+      expect(collectReferenceTargetCandidatesSync({ rawTarget, documentPath })).toEqual([]);
+    }
+  });
+});
+
+describe("resolveReferenceTargetSync", () => {
+  const cases = [
+    { rawTarget: "./guide-target.md#x", existing: ["/workspace/docs/guide-target.md"] },
+    { rawTarget: "./missing.md", existing: [] },
+    { rawTarget: "https://x.dev", existing: [] },
+    { rawTarget: "#only", existing: [] },
+    { rawTarget: "/docs/a.md", existing: ["/workspace/docs/a.md"] },
+    { rawTarget: "/docs/a.md", existing: ["/docs/a.md"] },
+    { rawTarget: "/docs/a.md", existing: [] },
+    { rawTarget: "../../x.md", existing: ["/x.md"] },
+    { rawTarget: "../../x.md", existing: [] },
+    { rawTarget: "assets/a.png", existing: ["/workspace/docs/assets/a.png"] },
+  ];
+
+  it("matches the async resolver for every candidate shape", async () => {
+    for (const testCase of cases) {
+      const input = {
+        rawTarget: testCase.rawTarget,
+        documentPath,
+        workspaceRoot: "/workspace",
+      };
+      const sync = resolveReferenceTargetSync({
+        ...input,
+        fileExists: (path) => testCase.existing.includes(path),
+      });
+      const asyncResult = await resolveReferenceTarget({
+        ...input,
+        fileExists: alwaysExists(testCase.existing),
+      });
+      expect(sync).toEqual(asyncResult);
+    }
+  });
+
+  it("resolves the absolute candidate that exists, in candidate order", () => {
+    const sync = resolveReferenceTargetSync({
+      rawTarget: "/docs/a.md",
+      documentPath,
+      workspaceRoot: "/workspace",
+      fileExists: (path) => path === "/docs/a.md" || path === "/workspace/docs/a.md",
+    });
+    // 工作区根候选优先：与点击打开、索引、链接校验共用同一条链。
+    expect(sync).toMatchObject({
+      resolution: "resolved",
+      absolutePath: "/workspace/docs/a.md",
+    });
+  });
+
+  it("reports outside-workspace only for a single escaping candidate", () => {
+    expect(
+      resolveReferenceTargetSync({
+        rawTarget: "../../x.md",
+        documentPath,
+        workspaceRoot: "/workspace",
+        fileExists: () => true,
+      }),
+    ).toMatchObject({ resolution: "outside-workspace", absolutePath: "/x.md" });
+  });
+
+  it("keeps the filesystem path as the unresolved location", () => {
+    expect(
+      resolveReferenceTargetSync({
+        rawTarget: "/docs/a.md",
+        documentPath,
+        workspaceRoot: "/workspace",
+        fileExists: () => false,
+      }),
+    ).toMatchObject({ resolution: "unresolved", absolutePath: "/docs/a.md" });
   });
 });

@@ -1,5 +1,9 @@
 import {
+  basename,
   createRuntimeFileService,
+  isSameOrChildPath,
+  joinPath,
+  normalizePath,
   type FileSaveSchedulerOptions,
   type FileServiceAdapter,
   type MarkdownDocumentFile,
@@ -9,6 +13,15 @@ import {
   type NativeSaveRuntimeRegistration,
   type RuntimeFileService,
 } from "@md-editor/file-system";
+import {
+  setWorkspacePathsExistOverride,
+  setWorkspaceTextEditsOverride,
+} from "../desktop/file-adapter";
+import type {
+  AppliedWorkspaceTextEdit,
+  WorkspaceTextEditPayload,
+  WorkspaceTextEditResult,
+} from "../types";
 
 const EPOCH_STORAGE_KEY = "md-editor:e2e:save-runtime-epoch";
 const DEFAULT_FIXTURE_PATH = "/fixtures/s1-scroll.md";
@@ -164,6 +177,128 @@ export function readE2eMarkdown(path: string): string | null {
   return files.get(path) ?? null;
 }
 
+/**
+ * 批量存在性夹具（代替原生 `check_workspace_paths_exist`）。
+ *
+ * 内存树只有文件条目，目录靠后代推断：先做词法的工作区包含判断（不存在的路径没有真实身份，
+ * 也不能当工作区外的存在性探针），再判断文件本身或其任一后代存在。输出与输入等长。
+ */
+export function checkE2eWorkspacePathsExist(
+  rootPath: string,
+  paths: readonly string[],
+): Promise<readonly boolean[]> {
+  const root = normalizePath(rootPath);
+  return Promise.resolve(
+    paths.map((path) => {
+      const target = normalizePath(path);
+      if (!isSameOrChildPath(target, root)) return false;
+      if (files.has(target)) return true;
+      const prefix = target.endsWith("/") ? target : `${target}/`;
+      for (const existing of files.keys()) {
+        if (existing.startsWith(prefix)) return true;
+      }
+      return false;
+    }),
+  );
+}
+
+// e2e 构建把批量存在性接到内存夹具；生产构建不会加载本模块（注入处也会拒绝）。
+setWorkspacePathsExistOverride(checkE2eWorkspacePathsExist);
+
+/**
+ * 内存夹具的内容版本令牌。
+ *
+ * 与原生 `sha256:` 摘要不同不重要：只要同一份夹具内「同一内容 → 同一令牌、不同内容 → 不同令牌」，
+ * 版本校验与回滚的语义就与原生一致。
+ */
+function e2eContentVersion(markdown: string): string {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < markdown.length; index += 1) {
+    hash ^= markdown.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return `e2e:${markdown.length}:${hash.toString(16)}`;
+}
+
+/** 未携带基线（`undefined`/`null`）视为不校验，否则必须字节级一致。 */
+function matchesVersion(markdown: string, expected: string | null | undefined): boolean {
+  return expected === null || expected === undefined || e2eContentVersion(markdown) === expected;
+}
+
+/**
+ * 批量改写的内存实现（代替原生 `apply_workspace_text_edits`）。
+ *
+ * 与原生同语义：入口拒绝重复路径，逐文件校验 `expectedVersion`，任一失败即用旧内容回滚
+ * 已写文件并上报；失败时 `applied` 只包含回滚失败、仍持有新内容的文件。
+ */
+export function applyE2eWorkspaceTextEdits(
+  rootPath: string,
+  edits: readonly WorkspaceTextEditPayload[],
+): Promise<WorkspaceTextEditResult> {
+  const root = normalizePath(rootPath);
+  const seen = new Set<string>();
+  const resolved: { readonly path: string; readonly edit: WorkspaceTextEditPayload }[] = [];
+
+  // 与原生一致：入口先把整批校验完（工作区内 + 无重复），一个字节都不写。
+  for (const edit of edits) {
+    const path = normalizePath(edit.path);
+    if (!isSameOrChildPath(path, root)) {
+      return Promise.reject(new Error(`${path} is outside opened folder ${root}.`));
+    }
+    if (seen.has(path)) return Promise.reject(new Error(`Duplicate workspace edit for ${path}.`));
+    seen.add(path);
+    resolved.push({ path, edit });
+  }
+
+  const previous = new Map<string, string>();
+  const applied: AppliedWorkspaceTextEdit[] = [];
+
+  for (const { path, edit } of resolved) {
+    const before = files.get(path);
+    if (before === undefined) {
+      return Promise.resolve(
+        rollbackTextEdits(applied, previous, {
+          path,
+          phase: "read",
+          code: "read-failed:not-found",
+        }),
+      );
+    }
+    if (!matchesVersion(before, edit.expectedVersion)) {
+      return Promise.resolve(
+        rollbackTextEdits(applied, previous, {
+          path,
+          phase: "conflict",
+          code: "target-changed",
+        }),
+      );
+    }
+
+    previous.set(path, before);
+    files.set(path, edit.markdown);
+    applied.push({ path, version: e2eContentVersion(edit.markdown) });
+  }
+
+  return Promise.resolve({ applied, failure: null, rollback: null });
+}
+
+/** 失败时把已写文件恢复为旧内容并返回结果（内存写入不会失败，故 `failed` 恒为空）。 */
+function rollbackTextEdits(
+  applied: readonly AppliedWorkspaceTextEdit[],
+  previous: ReadonlyMap<string, string>,
+  failure: NonNullable<WorkspaceTextEditResult["failure"]>,
+): WorkspaceTextEditResult {
+  for (const entry of applied) files.set(entry.path, previous.get(entry.path) ?? "");
+  return {
+    applied: [],
+    failure,
+    rollback: { restored: applied.map((entry) => entry.path), failed: [] },
+  };
+}
+
+// e2e 构建把批量写接到内存夹具；生产构建不会加载本模块（注入处也会拒绝）。
+setWorkspaceTextEditsOverride(applyE2eWorkspaceTextEdits);
+
 function createE2eFileAdapter(): FileServiceAdapter {
   return {
     async openMarkdownFile() {
@@ -201,6 +336,27 @@ function createE2eFileAdapter(): FileServiceAdapter {
       if (markdown !== undefined) {
         files.delete(input.path);
         files.set(nextPath, markdown);
+      }
+      return { folder: fixtureFolder(), affectedPath: nextPath };
+    },
+    async moveMarkdownTreeItem(input) {
+      if (isSameOrChildPath(input.parentPath, input.path)) {
+        throw new Error(`Cannot move ${input.path} into its own subtree.`);
+      }
+      const nextPath = joinPath(input.parentPath, basename(input.path));
+      const moved = [...files.keys()].filter((path) => isSameOrChildPath(path, input.path));
+      const movedPaths = new Set(moved);
+      const conflicts = [...files.keys()].some(
+        (path) => !movedPaths.has(path) && isSameOrChildPath(path, nextPath),
+      );
+      if (conflicts) {
+        throw new Error(`${nextPath} already exists.`);
+      }
+      // 内存夹具模拟原生移动：文件夹下的文档随前缀一起搬到新路径。
+      for (const path of moved) {
+        const markdown = files.get(path) ?? "";
+        files.delete(path);
+        files.set(`${nextPath}${path.slice(input.path.length)}`, markdown);
       }
       return { folder: fixtureFolder(), affectedPath: nextPath };
     },
@@ -287,23 +443,76 @@ function createE2eNativeSaveAdapter(): NativeSaveAdapter {
 
 function documentAt(path: string): MarkdownDocumentFile | null {
   const markdown = files.get(path);
-  return markdown === undefined ? null : { filePath: path, markdown };
+  // 版本令牌是批量改写的前提：没有它原生端口会拒绝写入（宁可不写，也不做无基线覆盖）。
+  return markdown === undefined
+    ? null
+    : { filePath: path, markdown, version: e2eContentVersion(markdown) };
+}
+
+/** Markdown 文件后缀（与原生目录扫描一致：只有 md/mdx 进入引用索引）。 */
+const MARKDOWN_FILE_PATTERN = /\.mdx?$/iu;
+
+/** 建树用的可变节点（对外仍以只读的文件树节点形状返回）。 */
+interface MutableFixtureNode {
+  readonly name: string;
+  readonly path: string;
+  readonly kind: "directory" | "markdown" | "asset";
+  readonly children?: MutableFixtureNode[];
+  readonly mtimeMs?: number;
+  readonly size?: number;
 }
 
 function fixtureFolder(): MarkdownFolder {
+  const tree: MutableFixtureNode = {
+    kind: "directory",
+    name: "fixtures",
+    path: "/fixtures",
+    children: [],
+  };
+  if (folderEmpty) return { rootPath: "/fixtures", rootName: "fixtures", tree };
+
+  // 目录节点由文件路径推导：拖拽需要真实的文件夹行做放置目标，分组展示也需要真实的层级。
+  // 之前把每个文件都平铺在根下，拖拽类用例根本没有可放的目录。
+  const directories = new Map<string, MutableFixtureNode>([["/fixtures", tree]]);
   // ES2022 target: sorting this fresh array is local and cannot mutate fixture state.
   // oxlint-disable-next-line unicorn/no-array-sort
   const sortedPaths = [...files.keys()].sort();
-  const children = folderEmpty
-    ? []
-    : sortedPaths.map((path) => ({
-        kind: "markdown" as const,
-        name: path.split("/").pop() ?? path,
-        path,
-      }));
-  return {
-    rootPath: "/fixtures",
-    rootName: "fixtures",
-    tree: { kind: "directory", name: "fixtures", path: "/fixtures", children },
-  };
+
+  for (const path of sortedPaths) {
+    const segments = path.split("/").filter((segment) => segment.length > 0);
+    if (segments[0] !== "fixtures") continue;
+    let parent = tree;
+    for (let index = 1; index < segments.length; index += 1) {
+      const nodePath = `/${segments.slice(0, index + 1).join("/")}`;
+      const name = segments[index]!;
+      if (index === segments.length - 1) {
+        const markdown = files.get(path) ?? "";
+        const isMarkdown = MARKDOWN_FILE_PATTERN.test(name);
+        parent.children!.push({
+          kind: isMarkdown ? "markdown" : "asset",
+          name,
+          path: nodePath,
+          mtimeMs: 1_000,
+          size: markdown.length,
+        });
+        break;
+      }
+      const existing = directories.get(nodePath);
+      if (existing) {
+        parent = existing;
+        continue;
+      }
+      const directory: MutableFixtureNode = {
+        kind: "directory",
+        name,
+        path: nodePath,
+        children: [],
+      };
+      directories.set(nodePath, directory);
+      parent.children!.push(directory);
+      parent = directory;
+    }
+  }
+
+  return { rootPath: "/fixtures", rootName: "fixtures", tree };
 }

@@ -11,6 +11,7 @@ import { useConfirmationStore } from "../app/stores/confirmation-store";
 import { useDocumentUiStore } from "../app/stores/document-ui-store";
 import { useCjkTypographyStore } from "../app/stores/cjk-typography-store";
 import { useExternalConflictStore } from "../app/stores/external-conflict-store";
+import { useLinkUpdateStore } from "../app/stores/link-update-store";
 import { useToastStore } from "../app/stores/toast-store";
 import { useAppSettings } from "../app/settings-context";
 
@@ -33,6 +34,11 @@ const CjkTypographyDialog = lazy(() =>
 // 实现一起，不把这部分代码压在启动包体里。
 const ExternalConflictDialog = lazy(() =>
   import("./ExternalConflictDialog").then((m) => ({ default: m.ExternalConflictDialog })),
+);
+
+// 链接修复清单只在用户点开「查看并修复链接」后出现：按需加载，与其余低频窗口一致。
+const LinkUpdateDialog = lazy(() =>
+  import("./LinkUpdateDialog").then((m) => ({ default: m.LinkUpdateDialog })),
 );
 
 /**
@@ -65,7 +71,8 @@ function findCommandShortcut(
  * 5. McpBridgeDialogs: 本地 MCP 客户端的选区读取审批与替换评审（diff 预览 + 接受/放弃）；
  * 6. CjkTypographyDialog: 中文排版规范化的确认前 diff 预览；
  * 7. UpdateNoticeDialog: 检测到新版本后的「本次更新内容」提示（同版本只提示一次）；
- * 8. ExternalConflictDialog: 外部变更差异审阅（只有真冲突才出现，按需加载）。
+ * 8. ExternalConflictDialog: 外部变更差异审阅（只有真冲突才出现，按需加载）；
+ * 9. LinkUpdateDialog: 移动/改名后的链接修复清单（点开提示后才挂载，按需加载）。
  *
  * 除操作确认与命令面板（随时可能被唤起）外，其余窗口都只在对应状态出现时才挂载，
  * 因此可按需加载：它们的代码（尤其行级 diff 渲染）不该压在首屏包体里。
@@ -92,6 +99,7 @@ export function DesktopModals() {
   const cjkTypographyPlan = useCjkTypographyStore((state) => state.plan);
   const clearCjkTypographyPlan = useCjkTypographyStore((state) => state.clearPlan);
   const externalConflictReview = useExternalConflictStore((state) => state.review);
+  const linkUpdateDialogOpen = useLinkUpdateStore((state) => state.dialogOpen);
   const { settings, updateNotice, resolveUpdateNotice } = useAppSettings();
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
 
@@ -170,6 +178,12 @@ export function DesktopModals() {
             review={externalConflictReview}
             onChoose={(choice) => void resolveExternalConflict(choice)}
           />
+        </Suspense>
+      ) : null}
+      {/* 链接修复清单：点开提示后才挂载；应用成功收窗，取消/忽略放弃队列 */}
+      {linkUpdateDialogOpen ? (
+        <Suspense fallback={null}>
+          <LinkUpdateDialog />
         </Suspense>
       ) : null}
       {/* 历史版本快照抽屉 */}

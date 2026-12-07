@@ -1,0 +1,23 @@
+# 移动/改名后的链接修复（二期）实现状态
+
+- 需求：`.omx/specs/deep-interview-doc-link-updates.md`
+- 规划：`.omx/plans/prd-doc-link-updates.md`、`.omx/plans/test-spec-doc-link-updates.md`
+- 设计契约：`docs/agent/design/DESIGN.md#移动改名后的链接修复`
+- 分支：`feature/link-updates-on-move`
+
+## 已完成
+
+1. **纯函数契约**：`formatReferenceTarget`、`inferReferenceTargetStyle`、`splitReferenceTargetSuffix`；`collectReferenceTargetCandidatesSync` / `resolveReferenceTargetSync`（与一期索引共用候选链）；`buildLinkUpdatePlan` / `mergeLinkUpdatePlans`。
+2. **移动能力**：原生 `move_markdown_tree_item`；`rename_markdown_tree_item` 大小写只变的两步写入；`check_workspace_paths_exist` 批量存在性；FileService / 桌面适配器 / e2e 内存实现；文件树指针拖拽（4px、悬停展开、Esc、非法目标拒绝）；打开文档路径跟随。
+3. **触发与计划**：索引 store 的 `scanGeneration` / `waitForReadyAfter`；移动前取样 baseline；移动后按双向映射反演、批量存在性、队列计划、Toast；根切换/超时/空计划静默。
+4. **应用与撤销**：原生 `apply_workspace_text_edits`（`expectedVersion`、rename 紧前复验、旧字节回滚）；只写勾选项；重新抽取 + occurrence 匹配；先磁盘后 buffer；磁盘成功即提交 journal；会话内一次撤销；冲突/路径缺失跳过并报告。
+5. **UI**：`LinkUpdateDialog`（分组、行号、勾选、焦点陷阱、Esc）；Toast 12s / 撤销 8s；四语言 i18n。
+6. **验证**：桌面单测 922+、浏览器 e2e 345（新增 12 个链接修复用例，含 350 篇性能）、Rust 169；lint/typecheck/prettier/structure 全绿。
+
+## 已知边界与后续
+
+- 外部文件管理器的改名/移动不触发（folder watcher 无逐路径映射）。
+- 目录链接末尾斜杠不保留（`docs/` → `archive/docs`，解析等价）。
+- 链接字面大小写与真实文件不一致（大小写漂移）不主动改写，避免误判。
+- 撤销只在当前会话有效；重启后不可撤销。
+- 拖拽真实 WKWebView 手测（指针捕获修复）仍需在 macOS 桌面构建复核。

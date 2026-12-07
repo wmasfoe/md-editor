@@ -241,6 +241,129 @@ export interface ResolvedReferenceTarget {
   readonly resolution: "resolved" | "unresolved" | "outside-workspace" | "external" | "self-anchor";
 }
 
+/** 候选链收集输入（纯逻辑，不做 I/O）。 */
+export interface CollectReferenceTargetCandidatesInput {
+  readonly rawTarget: string;
+  readonly documentPath: string;
+  readonly workspaceRoot?: string | null;
+}
+
+/** 同步解析输入：存在性由调用方以同步谓词注入（批量查好的集合）。 */
+export interface ResolveReferenceTargetSyncInput extends CollectReferenceTargetCandidatesInput {
+  readonly fileExists: (absolutePath: string) => boolean;
+}
+
+/** 外部协议、纯锚点、空地址都不参与解析。 */
+function isNonPathTarget(parts: ReferenceTargetParts): boolean {
+  return parts.isExternal || parts.isSelfAnchor || parts.pathText.trim().length === 0;
+}
+
+/**
+ * 候选路径链的唯一入口（同步 / 异步解析共用）。
+ *
+ * 任何调用方都不许自己拼候选：一旦拼法不一致，就会出现「点得开但图上没有」的分裂。
+ */
+function referenceTargetCandidates(
+  parts: ReferenceTargetParts,
+  documentPath: string,
+  workspaceRoot: string | null | undefined,
+): readonly ReferencePathCandidate[] {
+  return referenceCandidatePaths({ pathText: parts.pathText, documentPath, workspaceRoot });
+}
+
+/**
+ * 根据候选链的存在性结果给出唯一解析结果。
+ *
+ * 存在性数组可能被异步版短路（只探测到第一个命中的候选），因此按「首个命中」判断；
+ * 全部不命中时报告最后一个候选（绝对地址即文件系统候选），与历史行为一致。
+ */
+function finalizeReferenceTargetResolution(
+  rawTarget: string,
+  parts: ReferenceTargetParts,
+  candidates: readonly ReferencePathCandidate[],
+  existence: readonly boolean[],
+): ResolvedReferenceTarget {
+  const base = { rawTarget, pathText: parts.pathText, fragment: parts.fragment };
+  const hitIndex = existence.findIndex((exists) => exists);
+  if (hitIndex >= 0) {
+    const hit = candidates[hitIndex]!;
+    // 只有「候选链只有一条、且它就是根外路径」才判定 outside-workspace：
+    // 绝对地址命中工作区根候选时仍算 resolved（与点击打开一致）。
+    const outside = candidates.length === 1 && hit.kind === "outside-workspace";
+    return {
+      ...base,
+      absolutePath: hit.absolutePath,
+      resolution: outside ? "outside-workspace" : "resolved",
+    };
+  }
+  return {
+    ...base,
+    absolutePath: candidates.at(-1)?.absolutePath ?? null,
+    resolution: "unresolved",
+  };
+}
+
+/**
+ * 外部协议与纯锚点的解析结果（它们没有路径，直接定论）。
+ *
+ * 空地址故意不在此列：`[x]()` 在历史上会解析到当前目录，这里不改写既有行为。
+ */
+function nonPathResolution(
+  rawTarget: string,
+  parts: ReferenceTargetParts,
+): ResolvedReferenceTarget | null {
+  if (parts.isExternal) {
+    return {
+      rawTarget,
+      pathText: parts.pathText,
+      fragment: parts.fragment,
+      absolutePath: null,
+      resolution: "external",
+    };
+  }
+  if (parts.isSelfAnchor) {
+    return {
+      rawTarget,
+      pathText: parts.pathText,
+      fragment: parts.fragment,
+      absolutePath: null,
+      resolution: "self-anchor",
+    };
+  }
+  return null;
+}
+
+/**
+ * 收集引用目标的候选绝对路径链（同步）。
+ *
+ * 外部地址、纯锚点与空地址返回空数组：它们没有路径候选，调用方无需查存在性。
+ */
+export function collectReferenceTargetCandidatesSync(
+  input: CollectReferenceTargetCandidatesInput,
+): readonly ReferencePathCandidate[] {
+  const parts = parseReferenceTarget(input.rawTarget);
+  if (isNonPathTarget(parts)) return [];
+  return referenceTargetCandidates(parts, input.documentPath, input.workspaceRoot);
+}
+
+/**
+ * 解析引用目标并判断它是否存在（同步）。
+ *
+ * 与异步版 `resolveReferenceTarget` 共用候选链与判定逻辑，只是存在性谓词改成同步：
+ * 计划层一次性批量查好路径存在性后，逐条引用不再触发 I/O。
+ */
+export function resolveReferenceTargetSync(
+  input: ResolveReferenceTargetSyncInput,
+): ResolvedReferenceTarget {
+  const parts = parseReferenceTarget(input.rawTarget);
+  const nonPath = nonPathResolution(input.rawTarget, parts);
+  if (nonPath) return nonPath;
+
+  const candidates = referenceTargetCandidates(parts, input.documentPath, input.workspaceRoot);
+  const existence = candidates.map((candidate) => input.fileExists(candidate.absolutePath));
+  return finalizeReferenceTargetResolution(input.rawTarget, parts, candidates, existence);
+}
+
 /**
  * 解析引用目标并判断它是否存在。
  *
@@ -254,61 +377,16 @@ export async function resolveReferenceTarget(input: {
   readonly fileExists: (absolutePath: string) => Promise<boolean>;
 }): Promise<ResolvedReferenceTarget> {
   const parts = parseReferenceTarget(input.rawTarget);
-  if (parts.isExternal) {
-    return {
-      rawTarget: input.rawTarget,
-      pathText: parts.pathText,
-      fragment: parts.fragment,
-      absolutePath: null,
-      resolution: "external",
-    };
-  }
-  if (parts.isSelfAnchor) {
-    return {
-      rawTarget: input.rawTarget,
-      pathText: parts.pathText,
-      fragment: parts.fragment,
-      absolutePath: null,
-      resolution: "self-anchor",
-    };
-  }
+  const nonPath = nonPathResolution(input.rawTarget, parts);
+  if (nonPath) return nonPath;
 
-  const root = input.workspaceRoot ?? null;
-  const base = {
-    rawTarget: input.rawTarget,
-    pathText: parts.pathText,
-    fragment: parts.fragment,
-  };
-
-  // 绝对路径：优先按工作区根解析，工作区内不存在时回退文件系统绝对路径。
-  if (isAbsolutePathText(parts.pathText)) {
-    if (root) {
-      const inWorkspace = normalizePath(joinPath(root, parts.pathText));
-      if (await input.fileExists(inWorkspace)) {
-        return { ...base, absolutePath: inWorkspace, resolution: "resolved" };
-      }
-    }
-    const filesystem = normalizePath(parts.pathText);
-    return {
-      ...base,
-      absolutePath: filesystem,
-      resolution: (await input.fileExists(filesystem)) ? "resolved" : "unresolved",
-    };
+  const candidates = referenceTargetCandidates(parts, input.documentPath, input.workspaceRoot);
+  // 保持历史的短路语义：命中第一个候选就不再探测后面的候选（少一次 I/O）。
+  const existence: boolean[] = [];
+  for (const candidate of candidates) {
+    const exists = await input.fileExists(candidate.absolutePath);
+    existence.push(exists);
+    if (exists) break;
   }
-
-  const resolvedPath = resolveReferencePath({
-    pathText: parts.pathText,
-    documentPath: input.documentPath,
-    workspaceRoot: root,
-  });
-  const exists = await input.fileExists(resolvedPath.absolutePath);
-  return {
-    ...base,
-    absolutePath: resolvedPath.absolutePath,
-    resolution: !exists
-      ? "unresolved"
-      : resolvedPath.kind === "outside-workspace"
-        ? "outside-workspace"
-        : "resolved",
-  };
+  return finalizeReferenceTargetResolution(input.rawTarget, parts, candidates, existence);
 }

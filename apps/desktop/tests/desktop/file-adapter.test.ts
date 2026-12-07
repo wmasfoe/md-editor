@@ -3,7 +3,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const tauri = vi.hoisted(() => ({ invoke: vi.fn(), isTauri: vi.fn(() => true) }));
 vi.mock("@tauri-apps/api/core", () => tauri);
 
-import { savePastedImage } from "../../src/desktop/file-adapter";
+import {
+  checkWorkspacePathsExist,
+  savePastedImage,
+  setWorkspacePathsExistOverride,
+} from "../../src/desktop/file-adapter";
 
 describe("desktop image IPC", () => {
   beforeEach(() => tauri.invoke.mockReset());
@@ -34,5 +38,36 @@ describe("desktop image IPC", () => {
         mimeType: "image/png",
       }),
     );
+  });
+});
+
+describe("desktop workspace path existence", () => {
+  beforeEach(() => {
+    tauri.invoke.mockReset();
+    tauri.isTauri.mockReturnValue(true);
+  });
+
+  it("native runtime forwards one batched command and keeps the input length", async () => {
+    tauri.invoke.mockResolvedValue([true, false, true]);
+
+    const paths = ["/ws/a.md", "/ws/missing.pdf", "/ws/assets"];
+    await expect(checkWorkspacePathsExist("/ws", paths)).resolves.toEqual([true, false, true]);
+
+    expect(tauri.invoke).toHaveBeenCalledOnce();
+    expect(tauri.invoke).toHaveBeenCalledWith("check_workspace_paths_exist", {
+      rootPath: "/ws",
+      paths: [...paths],
+    });
+  });
+
+  it("browser runtime answers false for every path and ignores late e2e overrides", async () => {
+    tauri.isTauri.mockReturnValue(false);
+    setWorkspacePathsExistOverride(async (_rootPath, paths) => paths.map(() => true));
+
+    await expect(checkWorkspacePathsExist("/ws", ["/ws/a.md", "/ws/b.md"])).resolves.toEqual([
+      false,
+      false,
+    ]);
+    expect(tauri.invoke).not.toHaveBeenCalled();
   });
 });

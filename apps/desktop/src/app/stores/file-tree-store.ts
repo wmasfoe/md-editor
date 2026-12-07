@@ -18,6 +18,7 @@ import { clearDocumentDiskBaseline, followDocumentPath } from "../controller/doc
 import { syncStyleLearningRename } from "../ai/style-learning/style-exclusions";
 import { workspaceRelativePath } from "../ai/style-learning/paths";
 import { useStyleLearningStore } from "../ai/style-learning/style-learning-store";
+import { captureScanGeneration, scheduleLinkUpdateAfterPathChange } from "./link-update-store";
 
 function syncStyleLearningRenameForTree(
   rootPath: string,
@@ -50,6 +51,16 @@ export interface FileTreeStore {
     fileService: RuntimeFileService,
     node: MarkdownFileTreeNode,
     name: string,
+  ) => Promise<void>;
+  /**
+   * 把文件/文件夹移到另一个目录（拖拽入口）。
+   *
+   * 失败只把错误交给 `showFileActionError`，不弹遮罩：拖拽本身已有拖拽态反馈。
+   */
+  moveTreeItem: (
+    fileService: RuntimeFileService,
+    node: MarkdownFileTreeNode,
+    parentPath: string,
   ) => Promise<void>;
   deleteTreeItem: (fileService: RuntimeFileService, node: MarkdownFileTreeNode) => Promise<void>;
 }
@@ -159,6 +170,10 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
       return;
     }
 
+    // 链接修复的 baseline 必须在 `set({folder})` **之前**取样：
+    // 树变化会立即让引用索引前进一轮扫描代次，事后再取样会把本轮算进基线。
+    const baselineScanGeneration = captureScanGeneration();
+
     await useFileActionStore.getState().runFileAction("正在重命名", async () => {
       const result = await fileService.renameTreeItem({
         rootPath: folder.rootPath,
@@ -168,17 +183,74 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
       set({ folder: result.folder });
       applyFileTreeMutation(result, node.path);
       if (result.affectedPath) {
+        // 文件已经就位：链接影响评估是事后提醒，fire-and-forget，不阻塞重命名。
+        scheduleLinkUpdateAfterPathChange({
+          baselineScanGeneration,
+          mapping: {
+            kind: node.kind === "directory" ? "folder" : "file",
+            from: node.path,
+            to: result.affectedPath,
+          },
+          workspaceRoot: folder.rootPath,
+        });
         // 风格学习的样本与排除列表按相对路径记录，重命名后同步，失败不影响重命名本身。
         // 只在本次会话加载过风格学习数据（即已开启）时同步，从未开启时不写入任何文件。
         if (useStyleLearningStore.getState().profile) {
           void syncStyleLearningRenameForTree(folder.rootPath, node.path, result.affectedPath);
         }
-        await recentFilesStore.move(node.path, {
-          path: result.affectedPath,
-          name: result.affectedPath.split("/").pop() || name,
-        });
+        // 最近文件只是便利记录：失败不回滚已经完成的重命名，也不影响链接计划。
+        await recentFilesStore
+          .move(node.path, {
+            path: result.affectedPath,
+            name: result.affectedPath.split("/").pop() || name,
+          })
+          .catch(() => undefined);
       }
     });
+  },
+  moveTreeItem: async (fileService, node, parentPath) => {
+    const folder = get().folder;
+    if (!folder) {
+      return;
+    }
+
+    // 同 rename：基线必须在 `set({folder})` 之前取样。
+    const baselineScanGeneration = captureScanGeneration();
+
+    try {
+      const result = await fileService.moveTreeItem({
+        rootPath: folder.rootPath,
+        path: node.path,
+        parentPath,
+      });
+      set({ folder: result.folder });
+      // previousPath 必须传：打开文档的路径与保存基线靠它跟随到新位置。
+      applyFileTreeMutation(result, node.path);
+      if (result.affectedPath) {
+        // 同 rename：一次移动对应一份计划，入队后不等待结果。
+        scheduleLinkUpdateAfterPathChange({
+          baselineScanGeneration,
+          mapping: {
+            kind: node.kind === "directory" ? "folder" : "file",
+            from: node.path,
+            to: result.affectedPath,
+          },
+          workspaceRoot: folder.rootPath,
+        });
+        // 风格学习与最近文件都按路径记录，与重命名走同一套同步；失败不影响已经完成的移动。
+        if (useStyleLearningStore.getState().profile) {
+          void syncStyleLearningRenameForTree(folder.rootPath, node.path, result.affectedPath);
+        }
+        await recentFilesStore
+          .move(node.path, {
+            path: result.affectedPath,
+            name: result.affectedPath.split("/").pop() || node.name,
+          })
+          .catch(() => undefined);
+      }
+    } catch (error) {
+      useFileActionStore.getState().showFileActionError(error);
+    }
   },
   deleteTreeItem: async (fileService, node) => {
     const folder = get().folder;

@@ -23,10 +23,12 @@ import type {
 } from "@md-editor/editor";
 import {
   basename,
+  collectReferenceTargetCandidatesSync,
   isSameOrChildPath,
   normalizePath,
   parseReferenceTarget,
   referenceCandidatePaths,
+  resolveReferenceTargetSync,
 } from "@md-editor/file-system";
 import type { ReferenceOccurrence } from "./reference-extraction";
 
@@ -183,9 +185,12 @@ interface ResolvedIndexTarget {
 /**
  * 解析引用目标为索引使用的绝对路径。
  *
- * 候选链来自 `referenceCandidatePaths`（与链接校验、点击打开共享）：绝对地址先按工作区根、
- * 再回退文件系统绝对路径。`isKnown` 用来判断「候选是否可当作存在」——它既包括磁盘存在性，
- * 也包括「已经是本篇索引里的文档」，否则已经索引的文档会被误判成缺失。
+ * 候选链与判定规则来自 `@md-editor/file-system` 的唯一实现（与链接校验、点击打开、链接修复计划共享）：
+ * 绝对地址先按工作区根、再回退文件系统绝对路径。`isKnown` 用来判断「候选是否可当作存在」——
+ * 它既包括磁盘存在性，也包括「已经是本篇索引里的文档」，否则已经索引的文档会被误判成缺失。
+ *
+ * 索引比解析结果多需要一件事：候选链只有一条且它就是根外路径时，即使目标不存在也要报
+ * `outside-workspace`（不把越界链接当成「缺失」），因此这里额外看一眼候选链。
  */
 function resolveIndexTarget(
   documentPath: string,
@@ -193,20 +198,32 @@ function resolveIndexTarget(
   workspaceRoot: string | null,
   isKnown: (path: string) => boolean,
 ): ResolvedIndexTarget | null {
-  const parts = parseReferenceTarget(reference.rawTarget);
-  if (parts.isExternal || parts.isSelfAnchor) return null;
-  if (parts.pathText.trim().length === 0) return null;
-
-  const candidates = referenceCandidatePaths({
-    pathText: parts.pathText,
+  // 候选为空表示外部地址、纯锚点或空地址：它们不进入索引。
+  const candidates = collectReferenceTargetCandidatesSync({
+    rawTarget: reference.rawTarget,
     documentPath,
     workspaceRoot,
   });
-  const chosen = candidates.find((candidate) => isKnown(candidate.absolutePath)) ?? candidates[0];
-  if (!chosen) return null;
+  if (candidates.length === 0) return null;
+
+  const resolution = resolveReferenceTargetSync({
+    rawTarget: reference.rawTarget,
+    documentPath,
+    workspaceRoot,
+    fileExists: isKnown,
+  });
+  if (!resolution.absolutePath) return null;
+
+  const escaping = candidates.length === 1 && candidates[0]!.kind === "outside-workspace";
+  // 未解析的绝对地址仍沿用一期语义：记录**首选**候选（工作区根优先），而不是 resolver 回退后的
+  // 文件系统候选，否则 `/docs/missing.md` 会被记成 `/docs/missing.md` 的绝对路径。
+  const path =
+    resolution.resolution === "unresolved" ? candidates[0]!.absolutePath : resolution.absolutePath;
   return {
-    path: normalizePath(chosen.absolutePath),
-    outsideWorkspace: chosen.kind === "outside-workspace",
+    path: normalizePath(path),
+    outsideWorkspace:
+      resolution.resolution === "outside-workspace" ||
+      (resolution.resolution === "unresolved" && escaping),
   };
 }
 

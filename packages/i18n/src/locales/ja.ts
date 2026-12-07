@@ -563,6 +563,13 @@ export const ja: TranslationSchema = {
       renameFailed: "名前の変更に失敗しました: {{error}}",
       createFailed: "作成に失敗しました: {{error}}",
     },
+    drag: {
+      blockedSelf: "自分自身の中には移動できません",
+      blockedSubtree: "自分のサブフォルダーには移動できません",
+      blockedNotFolder: "フォルダーの上にドロップしてください",
+      blockedSameFolder: "すでにこのフォルダーにあります",
+      blockedNameConflict: "移動先に同名の項目があります",
+    },
   },
   editor: {
     welcome: {
@@ -889,6 +896,24 @@ export const ja: TranslationSchema = {
     loadDisk: "ディスク上の内容を読み込む",
     keepDraft: "下書きを保持",
     saveAs: "名前を付けて保存…",
+  },
+  linksRepair: {
+    title: "更新が必要なリンク",
+    description:
+      "リンク先のファイルが移動または名前変更されました。書き換えるアドレスを選んでまとめて適用します。いつでも元に戻せますし、ファイルの位置は戻りません。",
+    toast: "{{documents}} 個のドキュメントで {{edits}} 件のリンクを修復できます",
+    action: "リンクを確認して修復",
+    empty: "安全に修正できるリンクはありません",
+    groupCount: "{{total}} 件",
+    line: "{{line}} 行目",
+    selectedCount: "{{total}} 件中 {{selected}} 件を選択",
+    apply: "適用",
+    cancel: "キャンセル",
+    applied: "{{fixed}} 件のリンクを修正しました",
+    undo: "元に戻す",
+    result:
+      "{{fixed}} 件を修正しました。{{dropped}} 件は無効または手動で変更済み、{{stale}} 件は開いている文書が変更されたため未適用です",
+    undoConflict: "{{conflicts}} 件の文書は変更されているため元に戻していません",
   },
   toasts: {
     saveSuccess: "保存しました",

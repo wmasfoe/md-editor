@@ -551,6 +551,13 @@ export const zh = {
       renameFailed: "重命名失败: {{error}}",
       createFailed: "创建失败: {{error}}",
     },
+    drag: {
+      blockedSelf: "不能移动到自身内部",
+      blockedSubtree: "不能移动到自己的子文件夹",
+      blockedNotFolder: "只能放到文件夹上",
+      blockedSameFolder: "已经在这个文件夹里",
+      blockedNameConflict: "目标文件夹已存在同名项",
+    },
   },
   editor: {
     welcome: {
@@ -862,6 +869,24 @@ export const zh = {
     loadDisk: "载入磁盘版本",
     keepDraft: "保留草稿",
     saveAs: "另存为…",
+  },
+  linksRepair: {
+    title: "这些链接需要更新",
+    description:
+      "链接指向的文件已移动或改名。勾选要改写的地址后一次性应用；任何时候都可以撤销，文件位置不会被回退。",
+    toast: "{{documents}} 个文档的 {{edits}} 处链接可修复",
+    action: "查看并修复链接",
+    empty: "未发现可安全修复的链接",
+    groupCount: "{{total}} 处",
+    line: "第 {{line}} 行",
+    selectedCount: "已选 {{selected}} / {{total}} 处",
+    apply: "应用",
+    cancel: "取消",
+    applied: "已修复 {{fixed}} 处链接",
+    undo: "撤销",
+    result:
+      "已修复 {{fixed}} 处；{{dropped}} 处已失效或已手动修改；{{stale}} 处打开文档已变化未应用",
+    undoConflict: "{{conflicts}} 个文档已被修改，未撤销",
   },
   toasts: {
     saveSuccess: "保存成功",

@@ -1,0 +1,243 @@
+/**
+ * @file LinkUpdateDialog.tsx
+ * @description
+ * 移动/改名后的**链接修复清单**：按文档分组列出「原地址 → 新地址」，逐条勾选后一次应用。
+ *
+ * 三个边界（PRD §4.7 / §4.4）：
+ * 1. **只写勾选项**：默认全勾；勾选状态以 `linkUpdateEditKey(edit)` 为身份，应用时把集合交给
+ *    store，未勾选项不读取、不写入、不计数；
+ * 2. **取消 = 放弃队列**：`Esc`、背景点击与「取消」都走 `closeDialog`（清空队列、零写入）；
+ * 3. **应用失败保留现场**：只有 `applyPlan` 真正成功才收窗，失败时磁盘已回滚到旧字节，
+ *    对话框与队列都留在原处供直接重试。
+ *
+ * 应用成功后队列已经被 store 清空，收窗走 `dismissDialog`（只关窗、不再丢弃一次队列）；
+ * 这里不能复用 `closeDialog`，否则会对空队列再执行一遍「用户放弃」。
+ *
+ * 文档分组标题用工作区相对路径（无工作区或路径在外时退回文件名）：清单讲的是「哪篇文档的哪一行」，
+ * 绝对路径既长又会把重点挤掉。行号缺失时显示 `—`，不伪造一个位置。
+ */
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Dialog,
+  DialogBackdrop,
+  DialogDescription,
+  DialogPanel,
+  DialogTitle,
+} from "@headlessui/react";
+import { useTranslation } from "@md-editor/i18n";
+import { basename, isSameOrChildPath, relativePathFromRoot } from "@md-editor/file-system";
+import { dialogButtonClassName, primaryDialogButtonClassName } from "@md-editor/app-ui";
+import {
+  linkUpdateEditKey,
+  type LinkUpdateEdit,
+  type LinkUpdatePlan,
+} from "../../app/references/link-update-plan";
+import { useFileTreeStore } from "../../app/stores/file-tree-store";
+import { useLinkUpdateStore } from "../../app/stores/link-update-store";
+
+/** 一个文档分组（保持计划里的稳定顺序，不重新排序）。 */
+interface LinkUpdateGroup {
+  readonly path: string;
+  readonly edits: readonly LinkUpdateEdit[];
+}
+
+/** 行号缺失时的占位符：清单不给用户一个假的行号。 */
+const UNKNOWN_LINE = "—";
+
+export function LinkUpdateDialog() {
+  const { t } = useTranslation();
+  const dialogOpen = useLinkUpdateStore((state) => state.dialogOpen);
+  const plan = useLinkUpdateStore((state) => state.mergedPlan);
+  const closeDialog = useLinkUpdateStore((state) => state.closeDialog);
+  const dismissDialog = useLinkUpdateStore((state) => state.dismissDialog);
+  const applyPlan = useLinkUpdateStore((state) => state.applyPlan);
+  // 分组标题要相对工作区展示；根目录与 `connectLinkUpdate` 的 `getWorkspaceRoot` 同源。
+  const workspaceRoot = useFileTreeStore((state) => state.folder?.rootPath ?? null);
+
+  const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
+  const [applying, setApplying] = useState(false);
+  const firstRowRef = useRef<HTMLInputElement>(null);
+
+  const edits = plan?.edits ?? [];
+  const groups = useMemo(() => (plan ? groupEditsByDocument(plan) : []), [plan]);
+
+  // 新的合并计划（连续移动、队列被清空）→ 勾选回到「默认全勾」。
+  useEffect(() => {
+    setSelected(new Set((plan?.edits ?? []).map(linkUpdateEditKey)));
+  }, [plan]);
+
+  const cancel = useCallback(() => {
+    // 应用进行中不接受取消：此时磁盘写入已经开始，放弃队列只会让「已写入但已记不得」发生。
+    if (applying) return;
+    closeDialog();
+  }, [applying, closeDialog]);
+
+  const apply = useCallback(async () => {
+    if (applying || selected.size === 0) return;
+    setApplying(true);
+    try {
+      const stats = await applyPlan([...selected]);
+      // `null` 表示没有可应用的计划（期间队列被清空）；失败时磁盘已回滚，保留现场重试。
+      if (!stats || stats.rolledBack) return;
+      dismissDialog();
+    } finally {
+      setApplying(false);
+    }
+  }, [applying, applyPlan, dismissDialog, selected]);
+
+  const toggle = useCallback((key: string) => {
+    setSelected((current) => {
+      const next = new Set(current);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
+
+  return (
+    <Dialog
+      open={dialogOpen}
+      onClose={cancel}
+      initialFocus={firstRowRef}
+      // 层叠：低于全局 Toast（z-[80]），高于编辑器与图谱（z-0/z-6），
+      // 于是「已修复…[撤销]」不会被自己的遮罩压住。
+      className="fixed inset-0 z-[60]"
+    >
+      <DialogBackdrop className="fixed inset-0 bg-[rgba(20,27,35,0.35)] transition-opacity" />
+      <div className="fixed inset-0 grid place-items-center p-4">
+        <DialogPanel
+          data-link-update-dialog=""
+          aria-busy={applying || undefined}
+          className="flex max-h-[min(72vh,640px)] w-[min(620px,calc(100vw-2rem))] flex-col overflow-hidden rounded-xl border border-[var(--theme-border-strong)] bg-[var(--theme-surface)] p-5 shadow-[var(--theme-shadow)]"
+        >
+          <DialogTitle className="m-0 text-[15px] font-medium leading-[1.4] text-[var(--theme-title)]">
+            {t("linksRepair.title")}
+          </DialogTitle>
+          <DialogDescription className="mb-3 mt-2 text-[13px] leading-[1.55] text-[var(--theme-muted)]">
+            {t("linksRepair.description")}
+          </DialogDescription>
+
+          {edits.length === 0 ? (
+            <p
+              data-link-update-empty=""
+              className="m-0 rounded-lg border border-[var(--theme-border)] bg-[var(--theme-input-bg,var(--theme-surface))] px-3 py-6 text-center text-[13px] text-[var(--theme-muted)]"
+            >
+              {t("linksRepair.empty")}
+            </p>
+          ) : (
+            <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-[var(--theme-border)]">
+              {groups.map((group) => (
+                <section
+                  key={group.path}
+                  data-link-update-group={group.path}
+                  className="border-b border-[var(--theme-border)] last:border-b-0"
+                >
+                  <header className="flex items-baseline justify-between gap-3 bg-[var(--theme-control-hover)] px-3 py-1.5">
+                    <span
+                      title={group.path}
+                      className="min-w-0 truncate text-[12px] font-medium text-[var(--theme-control-text)]"
+                    >
+                      {documentLabel(group.path, workspaceRoot)}
+                    </span>
+                    <span className="shrink-0 text-[11px] text-[var(--theme-muted)]">
+                      {t("linksRepair.groupCount", { total: group.edits.length })}
+                    </span>
+                  </header>
+                  {group.edits.map((edit, index) => {
+                    const key = linkUpdateEditKey(edit);
+                    const isFirstRow = groups[0] === group && index === 0;
+                    return (
+                      <label
+                        key={key}
+                        data-link-update-row={rowDomId(edit)}
+                        className="flex cursor-pointer items-start gap-2 px-3 py-1.5 text-[13px] leading-[1.5] hover:bg-[var(--theme-control-hover)]"
+                      >
+                        <input
+                          ref={isFirstRow ? firstRowRef : undefined}
+                          type="checkbox"
+                          className="mt-[3px] size-3.5 shrink-0 accent-[var(--theme-primary)]"
+                          checked={selected.has(key)}
+                          disabled={applying}
+                          onChange={() => toggle(key)}
+                        />
+                        <span className="w-14 shrink-0 text-[11px] leading-[1.6] tabular-nums text-[var(--theme-muted)]">
+                          {edit.line === null
+                            ? UNKNOWN_LINE
+                            : t("linksRepair.line", { line: edit.line })}
+                        </span>
+                        <span className="min-w-0 flex-1 break-all font-mono text-[12px] text-[var(--theme-text)]">
+                          <span className="text-[var(--theme-muted)] line-through decoration-[var(--theme-muted)]/60">
+                            {edit.rawTarget}
+                          </span>
+                          {" → "}
+                          <span className="text-[var(--theme-primary)]">{edit.newRawTarget}</span>
+                        </span>
+                      </label>
+                    );
+                  })}
+                </section>
+              ))}
+            </div>
+          )}
+
+          <footer className="mt-4 flex flex-wrap items-center justify-between gap-3">
+            <span className="text-[12px] text-[var(--theme-muted)]" aria-live="polite">
+              {t("linksRepair.selectedCount", { selected: selected.size, total: edits.length })}
+            </span>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                data-link-update-cancel=""
+                className={dialogButtonClassName}
+                onClick={cancel}
+                disabled={applying}
+              >
+                {t("linksRepair.cancel")}
+              </button>
+              <button
+                type="button"
+                data-link-update-apply=""
+                className={primaryDialogButtonClassName}
+                onClick={() => void apply()}
+                disabled={applying || selected.size === 0}
+              >
+                {t("linksRepair.apply")}
+              </button>
+            </div>
+          </footer>
+        </DialogPanel>
+      </div>
+    </Dialog>
+  );
+}
+
+/** 按源文档分组：编辑已在计划层按 `(sourcePath, range.from)` 排好序，这里只做切分。 */
+function groupEditsByDocument(plan: LinkUpdatePlan): LinkUpdateGroup[] {
+  const groups: { path: string; edits: LinkUpdateEdit[] }[] = [];
+  for (const edit of plan.edits) {
+    const last = groups.at(-1);
+    if (last && last.path === edit.sourcePath) last.edits.push(edit);
+    else groups.push({ path: edit.sourcePath, edits: [edit] });
+  }
+  return groups;
+}
+
+/** 分组标题：工作区内的文档显示相对路径，其余退回文件名。 */
+function documentLabel(path: string, workspaceRoot: string | null): string {
+  if (workspaceRoot && isSameOrChildPath(path, workspaceRoot)) {
+    const relative = relativePathFromRoot(workspaceRoot, path);
+    if (relative.length > 0) return relative;
+  }
+  return basename(path);
+}
+
+/**
+ * 行的 DOM 标识（仅用于定位/断言）。
+ *
+ * 勾选身份是 `linkUpdateEditKey`，但它的分隔符是 NUL，放进 HTML 属性没有意义；
+ * 这里换成等价的 `路径@起:止` 可读形式。
+ */
+function rowDomId(edit: LinkUpdateEdit): string {
+  return `${edit.sourcePath}@${edit.targetRange.from}:${edit.targetRange.to}`;
+}

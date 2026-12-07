@@ -14,10 +14,18 @@ use super::{
         inspect_markdown_link_targets_blocking, link_href_to_path, markdown_heading_context,
         LinkTargetProbeRequest,
     },
+    bulk_edit::{
+        apply_workspace_text_edits, apply_workspace_text_edits_blocking,
+        apply_workspace_text_edits_with, restore_previous_bytes, WorkspaceTextEdit,
+    },
     document::{
         commit_markdown_save_with, read_workspace_markdown_file_blocking, write_atomically,
     },
-    mutations::{check_path_exists_blocking, create_markdown_tree_item},
+    mutations::{
+        check_path_exists_blocking, check_workspace_paths_exist,
+        check_workspace_paths_exist_blocking, create_markdown_tree_item, move_markdown_tree_item,
+        rename_markdown_tree_item,
+    },
     path_utils::{
         file_tree_relative_path, markdown_relative_path, markdown_relative_path_with_preference,
         path_to_string, reveal_target_path,
@@ -563,6 +571,421 @@ fn unique_test_directory(label: &str) -> PathBuf {
     std::env::temp_dir().join(format!("md-editor-{label}-{}-{suffix}", std::process::id()))
 }
 
+/// 创建测试目录并返回**规范化**路径。
+///
+/// 命令返回的是规范化路径（macOS 上 `/var` 会解析成 `/private/var`），断言必须基于同一形态。
+fn canonical_test_directory(label: &str) -> PathBuf {
+    let path = unique_test_directory(label);
+    fs::create_dir_all(&path).unwrap();
+    fs::canonicalize(path).unwrap()
+}
+
+/// 收集目录树里所有节点路径，用于断言「旧路径不残留」。
+fn collect_tree_paths(node: &MarkdownFileTreeNode, paths: &mut Vec<String>) {
+    paths.push(node.path.clone());
+    for child in node.children.iter().flatten() {
+        collect_tree_paths(child, paths);
+    }
+}
+
+/// 探测当前临时目录是否大小写不敏感（macOS/Windows 默认是，Linux 通常不是）。
+fn file_system_is_case_insensitive(root: &Path) -> bool {
+    let probe = root.join("case-probe.txt");
+    fs::write(&probe, "probe").unwrap();
+    let upper = root.join("CASE-PROBE.TXT");
+    let insensitive = upper.exists();
+    fs::remove_file(&probe).unwrap();
+    insensitive
+}
+
+#[test]
+fn moving_a_markdown_file_reports_the_new_path_and_refreshes_the_tree() {
+    let root = canonical_test_directory("move-file");
+    fs::create_dir_all(root.join("notes")).unwrap();
+    fs::create_dir_all(root.join("archive")).unwrap();
+    fs::write(root.join("notes/a.md"), "# A\n").unwrap();
+
+    let result = move_markdown_tree_item(
+        path_to_string(&root),
+        path_to_string(&root.join("notes/a.md")),
+        path_to_string(&root.join("archive")),
+    )
+    .unwrap();
+
+    let moved = root.join("archive/a.md");
+    assert_eq!(
+        result.affected_path.as_deref(),
+        Some(path_to_string(&moved).as_str())
+    );
+    assert!(!root.join("notes/a.md").exists());
+    assert_eq!(fs::read_to_string(&moved).unwrap(), "# A\n");
+
+    let mut paths = Vec::new();
+    collect_tree_paths(&result.folder.tree, &mut paths);
+    assert!(paths.contains(&path_to_string(&moved)));
+    assert!(!paths.contains(&path_to_string(&root.join("notes/a.md"))));
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn moving_a_tree_item_into_its_own_subtree_is_rejected() {
+    let root = canonical_test_directory("move-into-subtree");
+    fs::create_dir_all(root.join("notes/sub")).unwrap();
+    fs::write(root.join("notes/sub/a.md"), "# A\n").unwrap();
+
+    let rejected = move_markdown_tree_item(
+        path_to_string(&root),
+        path_to_string(&root.join("notes")),
+        path_to_string(&root.join("notes/sub")),
+    );
+    assert!(rejected.is_err(), "moving a folder into itself must fail");
+
+    // 移动到自身同样被拒（不是静默 no-op）。
+    let rejected_self = move_markdown_tree_item(
+        path_to_string(&root),
+        path_to_string(&root.join("notes")),
+        path_to_string(&root.join("notes")),
+    );
+    assert!(rejected_self.is_err());
+    assert!(root.join("notes/sub/a.md").exists());
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn moving_the_opened_root_folder_is_rejected() {
+    let root = canonical_test_directory("move-root");
+    fs::create_dir_all(root.join("notes")).unwrap();
+
+    let rejected = move_markdown_tree_item(
+        path_to_string(&root),
+        path_to_string(&root),
+        path_to_string(&root.join("notes")),
+    );
+
+    assert!(rejected.is_err());
+    assert!(root.is_dir());
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn moving_onto_an_existing_name_is_rejected_without_touching_the_source() {
+    let root = canonical_test_directory("move-name-conflict");
+    fs::create_dir_all(root.join("notes")).unwrap();
+    fs::create_dir_all(root.join("archive")).unwrap();
+    fs::write(root.join("notes/a.md"), "# Source\n").unwrap();
+    fs::write(root.join("archive/a.md"), "# Existing\n").unwrap();
+
+    let rejected = move_markdown_tree_item(
+        path_to_string(&root),
+        path_to_string(&root.join("notes/a.md")),
+        path_to_string(&root.join("archive")),
+    );
+
+    assert!(rejected.is_err());
+    assert_eq!(
+        fs::read_to_string(root.join("notes/a.md")).unwrap(),
+        "# Source\n"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("archive/a.md")).unwrap(),
+        "# Existing\n"
+    );
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn moving_paths_outside_the_workspace_is_rejected() {
+    let base = canonical_test_directory("move-outside");
+    let root = base.join("workspace");
+    let outside = base.join("outside");
+    fs::create_dir_all(root.join("notes")).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(root.join("notes/a.md"), "# A\n").unwrap();
+
+    // 目标目录在工作区外。
+    let outside_target = move_markdown_tree_item(
+        path_to_string(&root),
+        path_to_string(&root.join("notes/a.md")),
+        path_to_string(&outside),
+    );
+    assert!(outside_target.is_err());
+
+    // 源路径在工作区外。
+    fs::write(outside.join("secret.md"), "# Secret\n").unwrap();
+    let outside_source = move_markdown_tree_item(
+        path_to_string(&root),
+        path_to_string(&outside.join("secret.md")),
+        path_to_string(&root.join("notes")),
+    );
+    assert!(outside_source.is_err());
+
+    assert!(root.join("notes/a.md").exists());
+    assert!(outside.join("secret.md").exists());
+
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn moving_a_folder_preserves_its_internal_structure() {
+    let root = canonical_test_directory("move-folder");
+    fs::create_dir_all(root.join("notes/sub/deep")).unwrap();
+    fs::create_dir_all(root.join("archive")).unwrap();
+    fs::write(root.join("notes/sub/a.md"), "# A\n").unwrap();
+    fs::write(root.join("notes/sub/deep/b.md"), "# B\n").unwrap();
+
+    let result = move_markdown_tree_item(
+        path_to_string(&root),
+        path_to_string(&root.join("notes/sub")),
+        path_to_string(&root.join("archive")),
+    )
+    .unwrap();
+
+    let moved_folder = root.join("archive/sub");
+    assert_eq!(
+        result.affected_path.as_deref(),
+        Some(path_to_string(&moved_folder).as_str())
+    );
+    assert_eq!(
+        fs::read_to_string(moved_folder.join("a.md")).unwrap(),
+        "# A\n"
+    );
+    assert_eq!(
+        fs::read_to_string(moved_folder.join("deep/b.md")).unwrap(),
+        "# B\n"
+    );
+    assert!(!root.join("notes/sub").exists());
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn renaming_only_the_case_uses_a_temporary_name() {
+    let root = canonical_test_directory("rename-case-only");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("A.md"), "# Case\n").unwrap();
+
+    let result = rename_markdown_tree_item(
+        path_to_string(&root),
+        path_to_string(&root.join("A.md")),
+        "a.md".to_string(),
+    )
+    .unwrap();
+    let renamed = root.join("a.md");
+    assert_eq!(
+        result.affected_path.as_deref(),
+        Some(path_to_string(&renamed).as_str())
+    );
+    assert_eq!(fs::read_to_string(&renamed).unwrap(), "# Case\n");
+
+    // 真实文件名必须变成小写：大小写不敏感文件系统上一步 rename 会留下原名，
+    // 因此这里按目录项名字逐个比对，而不是用 `Path::exists`（它不区分大小写）。
+    let names = fs::read_dir(&root)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(names, vec!["a.md".to_string()]);
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn renaming_onto_a_different_existing_file_is_still_rejected() {
+    let root = canonical_test_directory("rename-case-conflict");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("A.md"), "# Upper\n").unwrap();
+
+    if file_system_is_case_insensitive(&root) {
+        // 大小写不敏感平台无法同时存在 A.md 与 a.md，同名冲突由 move 的 exists 检查覆盖。
+        fs::write(root.join("other.md"), "# Other\n").unwrap();
+        let rejected = rename_markdown_tree_item(
+            path_to_string(&root),
+            path_to_string(&root.join("A.md")),
+            "other.md".to_string(),
+        );
+        assert!(rejected.is_err());
+        assert_eq!(fs::read_to_string(root.join("A.md")).unwrap(), "# Upper\n");
+        assert_eq!(
+            fs::read_to_string(root.join("other.md")).unwrap(),
+            "# Other\n"
+        );
+    } else {
+        // 大小写敏感平台：a.md 是另一个真实文件，不能被 A.md → a.md 覆盖。
+        fs::write(root.join("a.md"), "# Lower\n").unwrap();
+        let rejected = rename_markdown_tree_item(
+            path_to_string(&root),
+            path_to_string(&root.join("A.md")),
+            "a.md".to_string(),
+        );
+        assert!(rejected.is_err());
+        assert_eq!(fs::read_to_string(root.join("A.md")).unwrap(), "# Upper\n");
+        assert_eq!(fs::read_to_string(root.join("a.md")).unwrap(), "# Lower\n");
+    }
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn moving_the_open_document_folder_yields_a_path_the_open_document_can_follow() {
+    let root = canonical_test_directory("move-open-document");
+    fs::create_dir_all(root.join("notes/sub")).unwrap();
+    fs::create_dir_all(root.join("archive")).unwrap();
+    fs::write(root.join("notes/sub/a.md"), "# A\n").unwrap();
+    let previous_path = path_to_string(&root.join("notes/sub"));
+    let open_document = path_to_string(&root.join("notes/sub/a.md"));
+
+    let result = move_markdown_tree_item(
+        path_to_string(&root),
+        previous_path.clone(),
+        path_to_string(&root.join("archive")),
+    )
+    .unwrap();
+
+    // 前端用 affectedPath + previousPath 的剩余后缀拼出打开文档的新路径。
+    let affected = result.affected_path.expect("move must report the new path");
+    let followed = format!("{affected}{}", &open_document[previous_path.len()..]);
+    assert_eq!(followed, path_to_string(&root.join("archive/sub/a.md")));
+    assert!(Path::new(&followed).is_file());
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn moved_items_leave_no_node_at_the_previous_path() {
+    let root = canonical_test_directory("move-no-stale-node");
+    fs::create_dir_all(root.join("notes")).unwrap();
+    fs::create_dir_all(root.join("archive")).unwrap();
+    fs::write(root.join("notes/a.md"), "# A\n").unwrap();
+    let previous = path_to_string(&root.join("notes/a.md"));
+
+    let result = move_markdown_tree_item(
+        path_to_string(&root),
+        previous.clone(),
+        path_to_string(&root.join("archive")),
+    )
+    .unwrap();
+
+    let mut paths = Vec::new();
+    collect_tree_paths(&result.folder.tree, &mut paths);
+    assert!(!paths.contains(&previous));
+    assert!(paths.contains(&path_to_string(&root.join("archive/a.md"))));
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn move_command_is_callable_from_the_command_surface() {
+    // 命令注册由 lib.rs 的 `generate_handler!` 在编译期检查；这里直接调用命令函数，
+    // 确认参数与返回类型可以从命令表面驱动。
+    let root = canonical_test_directory("move-command-smoke");
+    fs::create_dir_all(root.join("notes")).unwrap();
+    fs::write(root.join("notes/a.md"), "# A\n").unwrap();
+
+    let moved = move_markdown_tree_item(
+        path_to_string(&root),
+        path_to_string(&root.join("notes/a.md")),
+        path_to_string(&root),
+    )
+    .unwrap();
+    assert_eq!(
+        moved.affected_path.as_deref(),
+        Some(path_to_string(&root.join("a.md")).as_str())
+    );
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn workspace_path_existence_is_length_preserving_and_bounded_by_the_root() {
+    let base = canonical_test_directory("workspace-paths-exist");
+    let root = base.join("workspace");
+    let outside = base.join("outside");
+    fs::create_dir_all(root.join("notes")).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    let file = root.join("notes/a.md");
+    fs::write(&file, "# A\n").unwrap();
+    fs::write(outside.join("secret.md"), "# Secret\n").unwrap();
+
+    let missing = root.join("notes/missing.md");
+    let outside_file = outside.join("secret.md");
+    let escaped = format!("{}/../outside/secret.md", path_to_string(&root));
+    let directory = root.join("notes");
+    let results = check_workspace_paths_exist_blocking(
+        &root,
+        &[
+            path_to_string(&file),
+            path_to_string(&file),
+            path_to_string(&missing),
+            path_to_string(&outside_file),
+            escaped,
+            path_to_string(&directory),
+        ],
+    );
+
+    assert_eq!(results, vec![true, true, false, false, false, true]);
+
+    // 工作区根不可解析时统一 false，不让命令变成越界存在性探针。
+    let unreadable_root =
+        check_workspace_paths_exist_blocking(&base.join("missing-root"), &[path_to_string(&file)]);
+    assert_eq!(unreadable_root, vec![false]);
+
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn workspace_path_existence_rejects_symlinks_that_escape_the_root() {
+    let base = canonical_test_directory("workspace-paths-exist-symlink");
+    let root = base.join("workspace");
+    let outside = base.join("outside");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(root.join("real.md"), "# Real\n").unwrap();
+    fs::write(outside.join("secret.md"), "# Secret\n").unwrap();
+    std::os::unix::fs::symlink(root.join("real.md"), root.join("inside-link.md")).unwrap();
+    std::os::unix::fs::symlink(outside.join("secret.md"), root.join("outside-link.md")).unwrap();
+
+    let results = check_workspace_paths_exist_blocking(
+        &root,
+        &[
+            path_to_string(&root.join("inside-link.md")),
+            path_to_string(&root.join("outside-link.md")),
+        ],
+    );
+
+    assert_eq!(results, vec![true, false]);
+
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn workspace_path_existence_command_runs_off_the_calling_thread() {
+    let root = canonical_test_directory("workspace-paths-exist-command");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("a.md"), "# A\n").unwrap();
+    let paths = (0..500)
+        .map(|index| {
+            if index % 2 == 0 {
+                path_to_string(&root.join("a.md"))
+            } else {
+                path_to_string(&root.join(format!("missing-{index}.md")))
+            }
+        })
+        .collect::<Vec<_>>();
+
+    let results =
+        tauri::async_runtime::block_on(check_workspace_paths_exist(path_to_string(&root), paths));
+
+    assert_eq!(results.len(), 500);
+    assert!(results.iter().step_by(2).all(|exists| *exists));
+    assert!(results.iter().skip(1).step_by(2).all(|exists| !*exists));
+
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn workspace_access_checks_the_opened_object_and_fails_if_paths_are_unresolvable() {
     let base = unique_test_directory("workspace-opened-handle");
@@ -729,4 +1152,377 @@ fn workspace_read_allows_internal_symlinks_and_rejects_external_ones() {
 
     fs::remove_dir_all(root).unwrap();
     fs::remove_dir_all(outside).unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// apply_workspace_text_edits（W1–W12：批量改写与回滚）
+// ---------------------------------------------------------------------------
+
+/// 构造一条批量改写请求。
+fn text_edit(path: &Path, expected_version: Option<&str>, markdown: &str) -> WorkspaceTextEdit {
+    WorkspaceTextEdit {
+        path: path_to_string(path),
+        expected_version: expected_version.map(str::to_string),
+        markdown: markdown.to_string(),
+    }
+}
+
+/// 生产同款 commit 闭包：测试在拦截某个文件时用它写其余文件。
+fn commit_like_production(path: &Path, expected: Option<&str>, bytes: &[u8]) -> SaveCommitResult {
+    commit_markdown_save_with(
+        path,
+        expected,
+        bytes,
+        |file| file.sync_all(),
+        |temporary, target| fs::rename(temporary, target),
+        |_| Ok(()),
+    )
+}
+
+#[test]
+fn workspace_bulk_edit_writes_every_file_and_reports_new_versions() {
+    let root = canonical_test_directory("bulk-edit-success");
+    let first = root.join("a.md");
+    let second = root.join("b.md");
+    fs::write(&first, "# A\n").unwrap();
+    fs::write(&second, "# B\n").unwrap();
+
+    let result = apply_workspace_text_edits_blocking(
+        &path_to_string(&root),
+        &[
+            text_edit(&first, Some(&content_version(b"# A\n")), "# A2\n"),
+            text_edit(&second, None, "# B2\n"),
+        ],
+    )
+    .unwrap();
+
+    assert!(result.failure.is_none());
+    assert!(result.rollback.is_none());
+    assert_eq!(result.applied.len(), 2);
+    assert_eq!(result.applied[0].path, path_to_string(&first));
+    // 返回的令牌必须等于磁盘新内容的摘要：撤销记录依赖它做基线校验。
+    assert_eq!(result.applied[0].version, content_version(b"# A2\n"));
+    assert_eq!(result.applied[1].version, content_version(b"# B2\n"));
+    assert_eq!(fs::read_to_string(&first).unwrap(), "# A2\n");
+    assert_eq!(fs::read_to_string(&second).unwrap(), "# B2\n");
+    assert_no_temporary_files(&root);
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn workspace_bulk_edit_rolls_back_every_written_file_when_a_baseline_changed() {
+    let root = canonical_test_directory("bulk-edit-conflict");
+    let first = root.join("a.md");
+    let second = root.join("b.md");
+    fs::write(&first, "# A\n").unwrap();
+    fs::write(&second, "# B\r\n").unwrap();
+
+    let result = apply_workspace_text_edits_blocking(
+        &path_to_string(&root),
+        &[
+            text_edit(&first, Some(&content_version(b"# A\n")), "# A2\n"),
+            // 只有行尾不同（CRLF → LF）也是不同的字节令牌：冲突，不是「等价」。
+            text_edit(&second, Some(&content_version(b"# B\n")), "# B2\n"),
+        ],
+    )
+    .unwrap();
+
+    let failure = result
+        .failure
+        .expect("the second file must report a conflict");
+    assert_eq!(failure.path, path_to_string(&second));
+    assert_eq!(failure.phase, "conflict");
+    assert_eq!(failure.code, "target-changed");
+    assert!(result.applied.is_empty());
+    let rollback = result
+        .rollback
+        .expect("a partially written batch must report");
+    assert_eq!(rollback.restored, vec![path_to_string(&first)]);
+    assert!(rollback.failed.is_empty());
+
+    // 已写文件回到旧字节，冲突文件从未被覆盖。
+    assert_eq!(fs::read_to_string(&first).unwrap(), "# A\n");
+    assert_eq!(fs::read_to_string(&second).unwrap(), "# B\r\n");
+    assert_no_temporary_files(&root);
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn workspace_bulk_edit_rejects_duplicate_paths_before_writing_anything() {
+    let root = canonical_test_directory("bulk-edit-duplicate");
+    let path = root.join("a.md");
+    fs::write(&path, "# A\n").unwrap();
+
+    let rejected = apply_workspace_text_edits_blocking(
+        &path_to_string(&root),
+        &[
+            text_edit(&path, None, "# First\n"),
+            // 同一文件的符号链接别名不能再写一次。
+            text_edit(&root.join("a.md"), None, "# Second\n"),
+        ],
+    );
+
+    assert!(rejected.is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "# A\n");
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn workspace_bulk_edit_rejects_folders_and_paths_outside_the_workspace() {
+    let base = canonical_test_directory("bulk-edit-scope");
+    let root = base.join("workspace");
+    let outside = base.join("outside");
+    fs::create_dir_all(root.join("notes")).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(root.join("notes/a.md"), "# A\n").unwrap();
+    fs::write(outside.join("secret.md"), "# Secret\n").unwrap();
+
+    let folder = apply_workspace_text_edits_blocking(
+        &path_to_string(&root),
+        &[text_edit(&root.join("notes"), None, "boom")],
+    );
+    assert!(folder.is_err());
+
+    let escaped = format!("{}/../outside/secret.md", path_to_string(&root));
+    let outside_edit = apply_workspace_text_edits_blocking(
+        &path_to_string(&root),
+        &[WorkspaceTextEdit {
+            path: escaped,
+            expected_version: None,
+            markdown: "# Overwrite\n".to_string(),
+        }],
+    );
+    assert!(outside_edit.is_err());
+    assert_eq!(
+        fs::read_to_string(outside.join("secret.md")).unwrap(),
+        "# Secret\n"
+    );
+
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn workspace_bulk_edit_rejects_symlinks_that_escape_the_workspace() {
+    let base = canonical_test_directory("bulk-edit-symlink");
+    let root = base.join("workspace");
+    let outside = base.join("outside");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("secret.md"), "# Secret\n").unwrap();
+    std::os::unix::fs::symlink(outside.join("secret.md"), root.join("outside-link.md")).unwrap();
+
+    let rejected = apply_workspace_text_edits_blocking(
+        &path_to_string(&root),
+        &[text_edit(
+            &root.join("outside-link.md"),
+            None,
+            "# Overwrite\n",
+        )],
+    );
+
+    assert!(rejected.is_err());
+    assert_eq!(
+        fs::read_to_string(outside.join("secret.md")).unwrap(),
+        "# Secret\n"
+    );
+
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn workspace_bulk_edit_reports_unrestored_files_when_rollback_itself_fails() {
+    let root = canonical_test_directory("bulk-edit-rollback-failure");
+    let first = root.join("a.md");
+    let second = root.join("b.md");
+    fs::write(&first, "# A\n").unwrap();
+    fs::write(&second, "# B\n").unwrap();
+
+    let result = apply_workspace_text_edits_with(
+        &root,
+        &[
+            text_edit(&first, Some(&content_version(b"# A\n")), "# A2\n"),
+            text_edit(&second, None, "# B2\n"),
+        ],
+        |path, expected, bytes| {
+            if path.ends_with("b.md") {
+                return SaveCommitResult::Failed {
+                    phase: "temp-write",
+                    error_code: "injected-write-failure".to_string(),
+                };
+            }
+            commit_like_production(path, expected, bytes)
+        },
+        |_, _| Err("injected-rollback-failure".to_string()),
+    )
+    .unwrap();
+
+    let failure = result
+        .failure
+        .expect("the injected failure must be reported");
+    assert_eq!(failure.path, path_to_string(&second));
+    assert_eq!(failure.phase, "temp-write");
+    let rollback = result.rollback.expect("rollback must be reported");
+    assert!(rollback.restored.is_empty());
+    assert_eq!(rollback.failed, vec![path_to_string(&first)]);
+    // 不覆盖未回滚的文件：它继续持有新内容，并出现在 `applied` 里如实告知调用方。
+    assert_eq!(fs::read_to_string(&first).unwrap(), "# A2\n");
+    assert_eq!(result.applied.len(), 1);
+    assert_eq!(result.applied[0].path, path_to_string(&first));
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn workspace_bulk_edit_conflicts_when_the_target_changes_during_sync() {
+    let root = canonical_test_directory("bulk-edit-sync-conflict");
+    let first = root.join("a.md");
+    let second = root.join("b.md");
+    fs::write(&first, "# A\n").unwrap();
+    fs::write(&second, "# B\n").unwrap();
+
+    // 复刻「sync 与 rename 之间的目标窗口被外部改写」：注入一次写入，再让真实的基线复验拒绝覆盖。
+    let result = apply_workspace_text_edits_with(
+        &root,
+        &[
+            text_edit(&first, Some(&content_version(b"# A\n")), "# A2\n"),
+            text_edit(&second, Some(&content_version(b"# B\n")), "# B2\n"),
+        ],
+        |path, expected, bytes| {
+            commit_markdown_save_with(
+                path,
+                expected,
+                bytes,
+                |file| {
+                    file.sync_all()?;
+                    if path.ends_with("b.md") {
+                        fs::write(path, b"external during sync\n")?;
+                    }
+                    Ok(())
+                },
+                |temporary, target| fs::rename(temporary, target),
+                |_| Ok(()),
+            )
+        },
+        restore_previous_bytes,
+    )
+    .unwrap();
+
+    let failure = result
+        .failure
+        .expect("the guarded commit must report a conflict");
+    assert_eq!(failure.phase, "conflict");
+    assert_eq!(failure.code, "target-changed");
+    // 外部写入必须完整保留，前一个文件回到旧字节。
+    assert_eq!(
+        fs::read_to_string(&second).unwrap(),
+        "external during sync\n"
+    );
+    assert_eq!(fs::read_to_string(&first).unwrap(), "# A\n");
+    assert_no_temporary_files(&root);
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn workspace_bulk_edit_writes_identical_content_as_a_no_op_success() {
+    let root = canonical_test_directory("bulk-edit-identical");
+    let path = root.join("a.md");
+    fs::write(&path, "# A\n").unwrap();
+
+    let result = apply_workspace_text_edits_blocking(
+        &path_to_string(&root),
+        &[text_edit(&path, Some(&content_version(b"# A\n")), "# A\n")],
+    )
+    .unwrap();
+
+    assert!(result.failure.is_none());
+    assert_eq!(result.applied[0].version, content_version(b"# A\n"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "# A\n");
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn workspace_bulk_edit_preserves_utf8_bom_and_large_bodies() {
+    let root = canonical_test_directory("bulk-edit-large-bom");
+    let path = root.join("big.md");
+    fs::write(&path, b"\xef\xbb\xbf# Old\n").unwrap();
+    let body = format!("\u{feff}# New\n\n{}", "paragraph body ".repeat(140_000));
+    assert!(body.len() > 2 * 1024 * 1024);
+
+    let result = apply_workspace_text_edits_blocking(
+        &path_to_string(&root),
+        &[text_edit(
+            &path,
+            Some(&content_version(b"\xef\xbb\xbf# Old\n")),
+            &body,
+        )],
+    )
+    .unwrap();
+
+    assert!(result.failure.is_none());
+    let written = fs::read(&path).unwrap();
+    assert_eq!(written, body.as_bytes());
+    // BOM 必须逐字节保持：读取层不发呆地「规范化」用户文件。
+    assert!(written.starts_with(b"\xef\xbb\xbf# New\n"));
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn workspace_bulk_edit_command_runs_off_the_calling_thread() {
+    // 命令注册由 lib.rs 的 `generate_handler!` 在编译期检查；这里经命令表面调用一次，
+    // 确认 async + spawn_blocking 的返回值能直接驱动（W10）。
+    let root = canonical_test_directory("bulk-edit-command");
+    let path = root.join("a.md");
+    fs::write(&path, "# A\n").unwrap();
+
+    let result = tauri::async_runtime::block_on(apply_workspace_text_edits(
+        path_to_string(&root),
+        vec![text_edit(&path, Some(&content_version(b"# A\n")), "# A2\n")],
+    ))
+    .unwrap();
+
+    assert_eq!(result.applied.len(), 1);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "# A2\n");
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn markdown_commit_verifies_the_baseline_before_renaming() {
+    // W12：基线复验必须发生在 rename **之前**，冲突时一次 rename 都不能发生。
+    let root = canonical_test_directory("baseline-before-rename");
+    let path = root.join("post.md");
+    fs::write(&path, "external edit\n").unwrap();
+    let renamed = std::cell::Cell::new(false);
+
+    let result = commit_markdown_save_with(
+        &path,
+        Some(&content_version(b"observed baseline\n")),
+        b"draft\n",
+        |file| file.sync_all(),
+        |temporary, target| {
+            renamed.set(true);
+            fs::rename(temporary, target)
+        },
+        |_| Ok(()),
+    );
+
+    assert!(!renamed.get(), "a conflicting commit must not rename");
+    assert!(matches!(
+        result,
+        SaveCommitResult::Conflict {
+            reason: "target-changed",
+            ..
+        }
+    ));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "external edit\n");
+    assert_no_temporary_files(&root);
+
+    fs::remove_dir_all(root).unwrap();
 }

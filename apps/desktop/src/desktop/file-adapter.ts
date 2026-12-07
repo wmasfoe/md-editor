@@ -18,7 +18,12 @@ import type {
   MarkdownFolder,
   NativeSaveAdapter,
 } from "@md-editor/file-system";
-import type { PastedImageFile, DocumentDiskSnapshot } from "../types";
+import type {
+  DocumentDiskSnapshot,
+  PastedImageFile,
+  WorkspaceTextEditPayload,
+  WorkspaceTextEditResult,
+} from "../types";
 
 /**
  * 创建用于 Tauri 桌面端的文件系统操作适配器。
@@ -68,6 +73,14 @@ export function createDesktopFileAdapter(): FileServiceAdapter {
         rootPath: input.rootPath,
         path: input.path,
         name: input.name,
+      });
+    },
+    moveMarkdownTreeItem(input) {
+      assertDesktopRuntime();
+      return invoke<FileTreeMutationResult>("move_markdown_tree_item", {
+        rootPath: input.rootPath,
+        path: input.path,
+        parentPath: input.parentPath,
       });
     },
     deleteMarkdownTreeItem(input) {
@@ -143,6 +156,102 @@ export async function checkPathExists(path: string, workspaceRoot?: string): Pro
     return workspaceRoot === undefined;
   }
   return invoke<boolean>("check_path_exists", { path, workspaceRoot });
+}
+
+/**
+ * 批量检查指定绝对路径在操作系统文件系统中是否存在。
+ *
+ * 存在性端口（链接修复计划用它构造「映射后目标是否存在」）：覆盖 PDF、目录与树外附件，
+ * 不按文件树白名单裁剪，输出与输入**等长**（重复项同值）。
+ *
+ * 非桌面运行时（web / e2e）没有原生层：只有 e2e 夹具会注册内存实现，其余一律返回「不存在」，
+ * 与 {@link checkPathExists} 的降级语义保持一致。
+ *
+ * @param rootPath 工作区根目录绝对路径（原生层据此校验所有路径都在工作区内）
+ * @param paths 待检查的绝对路径列表
+ */
+export async function checkWorkspacePathsExist(
+  rootPath: string,
+  paths: readonly string[],
+): Promise<readonly boolean[]> {
+  if (!isTauri()) {
+    return workspacePathsExistOverride
+      ? workspacePathsExistOverride(rootPath, paths)
+      : paths.map(() => false);
+  }
+  return invoke<boolean[]>("check_workspace_paths_exist", { rootPath, paths: [...paths] });
+}
+
+/** 批量存在性的宿主实现签名（输出与输入等长）。 */
+export type WorkspacePathsExistChecker = (
+  rootPath: string,
+  paths: readonly string[],
+) => Promise<readonly boolean[]>;
+
+/** e2e 夹具的内存实现；生产构建永远不会注册。 */
+let workspacePathsExistOverride: WorkspacePathsExistChecker | null = null;
+
+/**
+ * 注册批量存在性实现（仅在 `vite --mode e2e` 构建里生效）。
+ *
+ * e2e 没有 Tauri 原生层，内存工作区夹具必须自己回答「这些路径存在吗」，
+ * 否则链接修复计划在浏览器验收里永远拿不到映射目标。
+ */
+export function setWorkspacePathsExistOverride(checker: WorkspacePathsExistChecker | null): void {
+  if (import.meta.env.MODE !== "e2e") return;
+  workspacePathsExistOverride = checker;
+}
+
+/**
+ * 批量改写工作区内一批 Markdown 文件（链接修复的磁盘写入端口）。
+ *
+ * 语义：入口先校验路径（工作区内 / 非目录 / 无重复），逐文件在 rename 紧前复验
+ * `expectedVersion`；任一失败即用旧字节尽力回滚并上报（不是跳文件原子）。
+ *
+ * 非桌面运行时（web / e2e）没有原生层：只有 e2e 夹具会注册内存实现，其余一律 reject，
+ * 避免在浏览器里默默丢掉用户的修复写入。
+ *
+ * @param rootPath 工作区根目录绝对路径（原生层据此校验所有路径都在工作区内）
+ * @param edits 待写入的文件列表（携带读取时的内容版本令牌）
+ */
+export async function applyWorkspaceTextEdits(
+  rootPath: string,
+  edits: readonly WorkspaceTextEditPayload[],
+): Promise<WorkspaceTextEditResult> {
+  if (!isTauri()) {
+    if (!workspaceTextEditsOverride) {
+      throw new Error("Workspace edits are available in the Tauri desktop app.");
+    }
+    return workspaceTextEditsOverride(rootPath, edits);
+  }
+  return invoke<WorkspaceTextEditResult>("apply_workspace_text_edits", {
+    rootPath,
+    edits: edits.map((edit) => ({
+      path: edit.path,
+      expectedVersion: edit.expectedVersion ?? null,
+      markdown: edit.markdown,
+    })),
+  });
+}
+
+/** 批量写的宿主实现签名。 */
+export type WorkspaceTextEditsApplier = (
+  rootPath: string,
+  edits: readonly WorkspaceTextEditPayload[],
+) => Promise<WorkspaceTextEditResult>;
+
+/** e2e 夹具的内存实现；生产构建永远不会注册。 */
+let workspaceTextEditsOverride: WorkspaceTextEditsApplier | null = null;
+
+/**
+ * 注册批量写实现（仅在 `vite --mode e2e` 构建里生效）。
+ *
+ * e2e 没有 Tauri 原生层，内存工作区夹具必须自己模拟版本校验与回滚，
+ * 否则链接修复的 apply/undo 在浏览器验收里无法跑通。
+ */
+export function setWorkspaceTextEditsOverride(applier: WorkspaceTextEditsApplier | null): void {
+  if (import.meta.env.MODE !== "e2e") return;
+  workspaceTextEditsOverride = applier;
 }
 
 /** 比较用户选择的文档路径，识别原生文件系统上的符号链接和大小写别名。 */

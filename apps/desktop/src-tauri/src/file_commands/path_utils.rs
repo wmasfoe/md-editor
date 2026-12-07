@@ -170,6 +170,14 @@ pub(crate) fn ensure_path_inside_root(root: &Path, path: &Path) -> Result<(), St
     ))
 }
 
+/// 判断 `path` 是否等于 `ancestor` 或位于其子树内。
+///
+/// 与 [`ensure_path_inside_root`] 共用同一套平台边界语义（Windows 大小写不敏感），
+/// 只是把「是否越界」的错误换成布尔判断，供「不能移动到自身子树」这类校验复用。
+pub(crate) fn path_is_same_or_child(path: &Path, ancestor: &Path) -> bool {
+    ensure_path_inside_root(ancestor, path).is_ok()
+}
+
 /// 校验新建子项的文件名或目录名是否合法（非空、非相对导航符号、不含路径分隔符）。
 pub(crate) fn valid_child_name(name: &str) -> Result<&str, String> {
     let trimmed = name.trim();

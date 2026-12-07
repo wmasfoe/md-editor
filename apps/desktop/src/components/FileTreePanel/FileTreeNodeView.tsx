@@ -4,6 +4,7 @@ import { cx } from "../../lib/cx";
 import { FileKindIcon } from "./FileKindIcon";
 import { InlineInput } from "./InlineInput";
 import type { EditingState } from "./types";
+import type { FileTreeDragState } from "./useFileTreeDrag";
 
 export interface FileTreeNodeViewProps {
   readonly node: MarkdownFileTreeNode;
@@ -11,6 +12,8 @@ export interface FileTreeNodeViewProps {
   readonly collapsedPaths: ReadonlySet<string>;
   readonly depth?: number;
   readonly editing: EditingState | null;
+  /** 当前拖拽会话；只用于渲染拖拽态与放置高亮，指针事件由面板容器统一接管。 */
+  readonly dragState: FileTreeDragState | null;
   readonly onToggleCollapsed: (path: string) => void;
   readonly onOpenFile: (filePath: string) => void;
   readonly onOpenAsset: (node: MarkdownFileTreeNode) => void;
@@ -32,6 +35,7 @@ export function FileTreeNodeView({
   collapsedPaths,
   depth = 0,
   editing,
+  dragState,
   onToggleCollapsed,
   onOpenFile,
   onOpenAsset,
@@ -41,6 +45,16 @@ export function FileTreeNodeView({
 }: FileTreeNodeViewProps) {
   const paddingLeft = 10 + depth * 14;
   const isRenaming = editing?.mode === "rename" && editing.node.path === node.path;
+  // 拖拽源与放置目标用同一份属性渲染，e2e 靠 data-* 断言，不依赖 class 名。
+  const isDragSource = dragState?.path === node.path;
+  const dragPhase = isDragSource ? (dragState.active ? "dragging" : "pending") : undefined;
+  const isDropTarget = dragState?.dropTargetPath === node.path;
+  const dropTargetState = isDropTarget ? (dragState.rejection ? "invalid" : "active") : undefined;
+  const dragAttributes = {
+    "data-file-tree-node": node.path,
+    "data-drag-state": dragPhase,
+    "data-drop-target": dropTargetState,
+  };
 
   if (node.kind === "markdown" || node.kind === "asset") {
     const isMarkdown = node.kind === "markdown";
@@ -61,11 +75,17 @@ export function FileTreeNodeView({
       <div className="relative px-1.5 pb-0.5">
         <button
           type="button"
+          {...dragAttributes}
           className={cx(
             "group relative flex h-8 min-h-8 w-full select-none items-center gap-2 rounded-lg border-0 bg-transparent pr-2 text-left text-[13px] leading-[1.35] transition-colors duration-120 ease-out focus-visible:outline-none",
             isActive
               ? "bg-[var(--theme-primary-soft)] text-[var(--theme-primary)]"
               : "text-[var(--theme-control-text)] hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] focus-visible:bg-[var(--theme-control-hover)] focus-visible:text-[var(--theme-title)]",
+            isDragSource && "opacity-45",
+            isDropTarget &&
+              (dropTargetState === "invalid"
+                ? "ring-1 ring-[var(--theme-danger-text)]"
+                : "ring-1 ring-[var(--theme-primary)]"),
           )}
           style={{ paddingLeft }}
           title={node.path}
@@ -114,7 +134,15 @@ export function FileTreeNodeView({
       <div className="px-1.5 pb-0.5">
         <button
           type="button"
-          className="group flex h-8 min-h-8 w-full select-none items-center gap-1.5 rounded-lg border-0 bg-transparent text-left text-[13px] leading-[1.35] text-[var(--theme-control-subtle)] transition-colors duration-120 ease-out hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] focus-visible:bg-[var(--theme-control-hover)] focus-visible:text-[var(--theme-title)] focus-visible:outline-none"
+          {...dragAttributes}
+          className={cx(
+            "group flex h-8 min-h-8 w-full select-none items-center gap-1.5 rounded-lg border-0 bg-transparent text-left text-[13px] leading-[1.35] text-[var(--theme-control-subtle)] transition-colors duration-120 ease-out hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] focus-visible:bg-[var(--theme-control-hover)] focus-visible:text-[var(--theme-title)] focus-visible:outline-none",
+            isDragSource && "opacity-45",
+            isDropTarget &&
+              (dropTargetState === "invalid"
+                ? "ring-1 ring-[var(--theme-danger-text)]"
+                : "bg-[var(--theme-primary-soft)] ring-1 ring-[var(--theme-primary)]"),
+          )}
           style={{ paddingLeft }}
           title={node.path}
           aria-expanded={!isCollapsed}
@@ -150,6 +178,7 @@ export function FileTreeNodeView({
               collapsedPaths={collapsedPaths}
               depth={depth + 1}
               editing={editing}
+              dragState={dragState}
               onToggleCollapsed={onToggleCollapsed}
               onOpenFile={onOpenFile}
               onOpenAsset={onOpenAsset}
