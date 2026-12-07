@@ -3,7 +3,7 @@
 - 需求：`.omx/specs/deep-interview-doc-link-updates.md`
 - 规划：`.omx/plans/prd-doc-link-updates.md`、`.omx/plans/test-spec-doc-link-updates.md`
 - 设计契约：`docs/agent/design/DESIGN.md#移动改名后的链接修复`
-- 分支：`feature/link-updates-on-move`
+- 分支：`feature/link-updates-on-move`（PR #333）
 
 ## 已完成
 
@@ -12,7 +12,7 @@
 3. **触发与计划**：索引 store 的 `scanGeneration` / `waitForReadyAfter`；移动前取样 baseline；移动后按双向映射反演、批量存在性、队列计划、Toast；根切换/超时/空计划静默。
 4. **应用与撤销**：原生 `apply_workspace_text_edits`（`expectedVersion`、rename 紧前复验、旧字节回滚）；只写勾选项；重新抽取 + occurrence 匹配；先磁盘后 buffer；磁盘成功即提交 journal；会话内一次撤销；冲突/路径缺失跳过并报告。
 5. **UI**：`LinkUpdateDialog`（分组、行号、勾选、焦点陷阱、Esc）；Toast 12s / 撤销 8s；四语言 i18n。
-6. **验证**：桌面单测 922+、浏览器 e2e 345（新增 12 个链接修复用例，含 350 篇性能）、Rust 169；lint/typecheck/prettier/structure 全绿。
+6. **验证**：桌面单测 924、浏览器 e2e 346（新增 12 个链接修复用例，含 350 篇性能）、Rust 169；lint/typecheck/prettier/structure/build 全绿。
 
 ## 已知边界与后续
 
