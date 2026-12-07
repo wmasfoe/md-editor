@@ -577,7 +577,9 @@ fn unique_test_directory(label: &str) -> PathBuf {
 fn canonical_test_directory(label: &str) -> PathBuf {
     let path = unique_test_directory(label);
     fs::create_dir_all(&path).unwrap();
-    fs::canonicalize(path).unwrap()
+    // 与生产路径保持一致：Windows 的 canonicalize 会带 `\\?\` verbatim 前缀，
+    // 而 `path_to_string` 返回给前端的路径已经去掉它；测试不能再拿带前缀的路径做期望值。
+    super::path_utils::strip_verbatim_prefix(fs::canonicalize(path).unwrap())
 }
 
 /// 收集目录树里所有节点路径，用于断言「旧路径不残留」。
