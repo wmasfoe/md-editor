@@ -33,7 +33,8 @@ import {
 } from "react";
 import { layoutReferenceGraph } from "../../lib/reference-graph-layout";
 import type { ReferenceGraphView, ReferenceGraphViewEdge } from "../../lib/reference-graph-view";
-import { GraphNode, GRAPH_NODE_BOX, graphNodeWidth } from "./GraphNode";
+import { GRAPH_NODE_HEIGHT, graphNodeWidth } from "../../lib/reference-graph-node-size";
+import { GraphNode } from "./GraphNode";
 
 /** 连线与胶囊之间保留的空隙（px）。 */
 const EDGE_NODE_GAP = 3;
@@ -107,8 +108,8 @@ function createEdgeGeometry(
 
   const ux = dx / length;
   const uy = dy / length;
-  const startInset = boundaryInset(fromWidth, GRAPH_NODE_BOX.height, ux, uy);
-  const endInset = boundaryInset(toWidth, GRAPH_NODE_BOX.height, ux, uy);
+  const startInset = boundaryInset(fromWidth, GRAPH_NODE_HEIGHT, ux, uy);
+  const endInset = boundaryInset(toWidth, GRAPH_NODE_HEIGHT, ux, uy);
   if (startInset + endInset >= length) return null;
 
   const startX = from.x + ux * startInset;
@@ -234,18 +235,28 @@ export function GraphCanvas({
     if (!direction || !from) return null;
 
     const scoreAmong = (candidatePaths: Iterable<string>): string | null => {
-      let best: { readonly path: string; readonly score: number } | null = null;
+      let best: {
+        readonly path: string;
+        readonly score: number;
+        readonly distance: number;
+      } | null = null;
       for (const path of [...candidatePaths].toSorted(comparePaths)) {
         if (path === fromPath) continue;
         const target = positions.get(path);
         if (!target) continue;
         const dx = target.x - from.x;
         const dy = target.y - from.y;
-        const length = Math.hypot(dx, dy);
-        if (length === 0) continue;
-        const score = (dx / length) * direction[0] + (dy / length) * direction[1];
+        const distance = Math.hypot(dx, dy);
+        if (distance === 0) continue;
+        const score = (dx / distance) * direction[0] + (dy / distance) * direction[1];
         if (score <= MIN_DIRECTION_SCORE) continue;
-        if (!best || score > best.score) best = { path, score };
+        // 方向优先、距离次之：从网格底部按 ↑ 应该到正上方最近的一篇，
+        // 而不是同方向最远的那篇（只按方向打分会让远处节点先赢）。
+        const better =
+          !best ||
+          score > best.score + 1e-9 ||
+          (Math.abs(score - best.score) <= 1e-9 && distance < best.distance);
+        if (better) best = { path, score, distance };
       }
       return best?.path ?? null;
     };
@@ -440,6 +451,33 @@ export function GraphCanvas({
                 </marker>
               </defs>
 
+              {/* 总览的文件夹圆圈：只做空间标注，不参与 Tab 序列。 */}
+              {layout.clusters?.map((cluster) => (
+                <g key={cluster.key} aria-hidden="true">
+                  <circle
+                    cx={cluster.x}
+                    cy={cluster.y}
+                    r={cluster.radius}
+                    fill="none"
+                    strokeWidth={1}
+                    strokeDasharray={cluster.depth > 0 ? "3 4" : undefined}
+                    className={cx(
+                      "stroke-[var(--theme-border)]",
+                      cluster.depth > 0 && "opacity-70",
+                    )}
+                  />
+                  {cluster.label ? (
+                    <text
+                      x={cluster.x - cluster.radius + 2}
+                      y={cluster.y - cluster.radius - 6}
+                      className="fill-[var(--theme-control-subtle)] text-[11px] leading-4"
+                    >
+                      {cluster.label}
+                    </text>
+                  ) : null}
+                </g>
+              ))}
+
               <g>
                 {view.edges.map((edge) => {
                   const from = positions.get(edge.from);
@@ -517,7 +555,7 @@ export function GraphCanvas({
                 className="absolute grid place-items-center rounded-md border border-[var(--theme-border)] bg-[var(--theme-surface)] text-[var(--theme-control-subtle)] transition-colors duration-150 ease-out hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] motion-reduce:transition-none [&_svg]:size-3.5 [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:stroke-[1.35] [&_svg]:[stroke-linecap:round] [&_svg]:[stroke-linejoin:round]"
                 style={{
                   left: openPoint.x + openWidth / 2 - OPEN_BUTTON_OFFSET,
-                  top: openPoint.y - GRAPH_NODE_BOX.height / 2 - OPEN_BUTTON_OFFSET,
+                  top: openPoint.y - GRAPH_NODE_HEIGHT / 2 - OPEN_BUTTON_OFFSET,
                   width: OPEN_BUTTON_SIZE,
                   height: OPEN_BUTTON_SIZE,
                   // 锚点落在胶囊右上角，按钮本身以该角为中心向右上露出。

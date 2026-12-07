@@ -90,6 +90,22 @@ export function ReferenceGraphSurface({
     if (needsReset) selectGraphOverview();
   }, [documents, graphCenterPath, graphMode, indexStatus, selectGraphOverview]);
 
+  /**
+   * 打开图谱时的默认视图：以当前文档为中心的局部图。
+   *
+   * 只在当前文档确实在索引里时切中心；没有打开文档、或文档还没进索引（未命名草稿、
+   * 工作区外文件）时保持上一次的视图，避免把用户探索中的局部图清掉。
+   */
+  const appliedDefaultView = useRef(false);
+  useEffect(() => {
+    if (appliedDefaultView.current || documents.length === 0) return;
+    appliedDefaultView.current = true;
+    const activePath = snapshot.filePath ? normalizePath(snapshot.filePath) : null;
+    if (!activePath || !documents.some((document) => document.path === activePath)) return;
+    if (graphMode === "local" && graphCenterPath === activePath) return;
+    setGraphCenter(activePath);
+  }, [documents, graphCenterPath, graphMode, setGraphCenter, snapshot.filePath]);
+
   // Escape 只在焦点还停在画布外的控件上时退出图谱；画布内的 Escape 用于把焦点送回中心。
   useEffect(() => {
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
