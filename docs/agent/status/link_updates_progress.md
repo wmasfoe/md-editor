@@ -9,10 +9,17 @@
 
 1. **纯函数契约**：`formatReferenceTarget`、`inferReferenceTargetStyle`、`splitReferenceTargetSuffix`；`collectReferenceTargetCandidatesSync` / `resolveReferenceTargetSync`（与一期索引共用候选链）；`buildLinkUpdatePlan` / `mergeLinkUpdatePlans`。
 2. **移动能力**：原生 `move_markdown_tree_item`；`rename_markdown_tree_item` 大小写只变的两步写入；`check_workspace_paths_exist` 批量存在性；FileService / 桌面适配器 / e2e 内存实现；文件树指针拖拽（4px、悬停展开、Esc、非法目标拒绝）；打开文档路径跟随。
-3. **触发与计划**：索引 store 的 `scanGeneration` / `waitForReadyAfter`；移动前取样 baseline；移动后按双向映射反演、批量存在性、队列计划、Toast；根切换/超时/空计划静默。
+3. **触发与计划**：索引 store 的 `scanGeneration` / `waitForReadyAfter`；移动前取样 baseline；移动后按双向映射反演、批量存在性、队列计划、Toast；根切换与空计划静默。
 4. **应用与撤销**：原生 `apply_workspace_text_edits`（`expectedVersion`、rename 紧前复验、旧字节回滚）；只写勾选项；重新抽取 + occurrence 匹配；先磁盘后 buffer；磁盘成功即提交 journal；会话内一次撤销；冲突/路径缺失跳过并报告。
 5. **UI**：`LinkUpdateDialog`（分组、行号、勾选、焦点陷阱、Esc）；Toast 12s / 撤销 8s；四语言 i18n。
 6. **验证**：桌面单测 924、浏览器 e2e 346（新增 12 个链接修复用例，含 350 篇性能）、Rust 169；lint/typecheck/prettier/structure/build 全绿。
+
+## 评审修复（orca-bots review @ 6038b41）
+
+1. **Windows Rust 测试路径形态**：`tests.rs` 的 `canonical_test_directory` 先 `strip_verbatim_prefix`，期望值统一走 `test_path`（按 `/` 分段 join）——产品命令是逐段 `Path::join` 出来的 `\` 分隔路径，直接 `root.join("a/b")` 在 Windows 上会留下正斜杠，比较必然不等。
+2. **新名字需要转义**：`formatReferenceTarget` 对**输出**自检，出现空格/`#`/`?`/`<`/`>`/裸 `%` 时强制按段百分号编码（尖括号地址只编码会破坏包裹的 `<`/`>`），不再只由原地址的 `encodeSegments` 决定。
+3. **索引超时/失败不再静默**：等索引超时或整轮失败的条目进 `retryable` 并带 `cause`，索引下一轮 `ready`（代次晚于基线）时自动重算；整轮失败额外弹一条带「重试」的提示（`linksRepair.indexUnavailable`）。
+4. **勾选不被计划刷新还原**：清单只给**新增的 edit key** 默认勾选，已有 key 沿用用户选择；关窗或队列清空后重置。
 
 ## 已知边界与后续
 
@@ -21,3 +28,4 @@
 - 链接字面大小写与真实文件不一致（大小写漂移）不主动改写，避免误判。
 - 撤销只在当前会话有效；重启后不可撤销。
 - 拖拽真实 WKWebView 手测（指针捕获修复）仍需在 macOS 桌面构建复核。
+- 评审跟进项（本批未做）：`generation > baseline` 不保证那一轮列的是移动后的树（`link-update-store.ts` 的等待条件）；批量写回滚不校验版本、未回滚文件没有撤销记录；`moveTreeItem` 无忙碌态；`packages/file-system/src/index.ts` 拒绝文案英文硬编码。
