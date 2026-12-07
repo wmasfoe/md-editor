@@ -178,6 +178,14 @@ describe("ReferenceGraphPanel 状态渲染", () => {
     expect(emptyView.textContent).toContain(t("graph.empty"));
   });
 
+  it("总览渲染文件夹圆圈与文件夹名", async () => {
+    const dom = await renderPanel({ view: OVERVIEW_VIEW });
+
+    const circles = dom.querySelectorAll("svg circle");
+    expect(circles.length).toBeGreaterThanOrEqual(1);
+    expect(dom.textContent).toContain("ws");
+  });
+
   it("ready：渲染关系列表画布，节点数与视图模型一致", async () => {
     const dom = await renderPanel({ view: OVERVIEW_VIEW });
 
@@ -286,6 +294,35 @@ describe("ReferenceGraphPanel 节点交互", () => {
     expect(nodeElement(B).getAttribute("tabindex")).toBe("0");
     expect(nodeElement(A).getAttribute("tabindex")).toBe("-1");
     expect(document.activeElement).toBe(nodeElement(B));
+  });
+
+  it("Cmd/Ctrl+滚轮与触控板捏合缩放，普通滚轮保持滚动", async () => {
+    await renderPanel({ view: OVERVIEW_VIEW });
+    const list = container.querySelector<HTMLElement>('[role="list"]')!;
+    expect(list.dataset.graphZoom).toBe("1.000");
+
+    // 普通滚轮不拦截：仍交给容器滚动。
+    await act(async () => {
+      list.dispatchEvent(new WheelEvent("wheel", { deltaY: 120, bubbles: true, cancelable: true }));
+    });
+    expect(list.dataset.graphZoom).toBe("1.000");
+
+    // 触控板捏合在浏览器里等价于 ctrl+wheel。
+    await act(async () => {
+      list.dispatchEvent(
+        new WheelEvent("wheel", { deltaY: -120, ctrlKey: true, bubbles: true, cancelable: true }),
+      );
+    });
+    const zoomedIn = Number(list.dataset.graphZoom);
+    expect(zoomedIn).toBeGreaterThan(1);
+
+    // Cmd+滚轮（macOS 鼠标手势）走同一条路径。
+    await act(async () => {
+      list.dispatchEvent(
+        new WheelEvent("wheel", { deltaY: 240, metaKey: true, bubbles: true, cancelable: true }),
+      );
+    });
+    expect(Number(list.dataset.graphZoom)).toBeLessThan(zoomedIn);
   });
 
   it("隐藏滚动条，并可拖拽空白处平移视口", async () => {

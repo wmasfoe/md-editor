@@ -22,6 +22,8 @@ import { ArrowTopRightOnSquareIcon } from "@heroicons/react/24/outline";
 import { useTranslation } from "@md-editor/i18n";
 import { cx } from "../../lib/cx";
 import {
+  useCallback,
+  useEffect,
   useLayoutEffect,
   useId,
   useMemo,
@@ -48,6 +50,11 @@ const OPEN_BUTTON_OFFSET = 7;
 
 /** 缩放档位：大图必须能缩到「看得见全貌」，又能回到 1:1 操作。 */
 const ZOOM_STEPS = [1, 0.6, 0.35] as const;
+/** 手势缩放的范围：既能俯瞰 300 篇文档，也不至于把胶囊缩到看不见。 */
+const MIN_ZOOM = 0.2;
+const MAX_ZOOM = 2;
+/** 滚轮/捏合缩放的速度：deltaY 每 120 约缩放 26%。 */
+const WHEEL_ZOOM_SENSITIVITY = 0.0025;
 
 /** 拖拽平移的起点：记录按下时的指针位置与当时的滚动位置。 */
 interface PanState {
@@ -163,6 +170,44 @@ export function GraphCanvas({
   }, []);
 
   const [zoom, setZoom] = useState(1);
+  const zoomRef = useRef(1);
+  /**
+   * 缩放的锚点：记录「锚点下面的内容坐标」，缩放后把同一内容点放回锚点。
+   * 光标缩放与触控板捏合因此不会把用户正在看的地方甩出视口。
+   */
+  const zoomAnchorRef = useRef<{
+    contentX: number;
+    contentY: number;
+    anchorX: number;
+    anchorY: number;
+  } | null>(null);
+
+  const zoomTo = useCallback((next: number, anchor?: { x: number; y: number }) => {
+    const element = containerRef.current;
+    const clamped = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, next));
+    if (!element || Math.abs(clamped - zoomRef.current) < 0.001) return;
+    const anchorX = anchor?.x ?? element.clientWidth / 2;
+    const anchorY = anchor?.y ?? element.clientHeight / 2;
+    zoomAnchorRef.current = {
+      contentX: (element.scrollLeft + anchorX) / zoomRef.current,
+      contentY: (element.scrollTop + anchorY) / zoomRef.current,
+      anchorX,
+      anchorY,
+    };
+    zoomRef.current = clamped;
+    setZoom(clamped);
+  }, []);
+
+  // 缩放后把内容锚点放回去。用 layout effect：等新尺寸生效再写滚动位置，避免被旧宽度夹住。
+  useLayoutEffect(() => {
+    const element = containerRef.current;
+    const anchor = zoomAnchorRef.current;
+    if (!element || !anchor) return;
+    zoomAnchorRef.current = null;
+    element.scrollLeft = anchor.contentX * zoom - anchor.anchorX;
+    element.scrollTop = anchor.contentY * zoom - anchor.anchorY;
+  }, [zoom]);
+
   const layout = useMemo(() => layoutReferenceGraph(view, viewport), [view, viewport]);
   // 缩放用统一的 CSS transform 作用在**整个内容层**上：SVG 坐标与叠在上面的 HTML
   // 「打开正文」按钮因此始终一致（用 viewBox 缩放只会缩 SVG，按钮会跑到画布外）。
@@ -200,13 +245,33 @@ export function GraphCanvas({
   const entry = entryPath ? positions.get(entryPath) : undefined;
   const entryX = entry?.x;
   const entryY = entry?.y;
-  // 总览的圆心是空白：首屏定位到与 Tab 焦点同一个节点，而不是圆环中央。
+  // 首次渲染或视图切换时，把入口节点放到视口中心；手动缩放不重新居中（见 zoomTo 的锚点）。
   useLayoutEffect(() => {
     const element = containerRef.current;
     if (!element || entryX === undefined || entryY === undefined) return;
-    element.scrollLeft = entryX * zoom - element.clientWidth / 2;
-    element.scrollTop = entryY * zoom - element.clientHeight / 2;
-  }, [entryPath, entryX, entryY, viewport.width, viewport.height, zoom]);
+    element.scrollLeft = entryX * zoomRef.current - element.clientWidth / 2;
+    element.scrollTop = entryY * zoomRef.current - element.clientHeight / 2;
+  }, [entryPath, entryX, entryY, viewport.width, viewport.height]);
+
+  /**
+   * Cmd/Ctrl + 滚轮缩放；触控板双指捏合在 Chromium / WKWebView 里同样派发 ctrl+wheel，
+   * 因此这一条监听同时覆盖鼠标手势与捏合。普通滚轮保持滚动，不拦截。
+   */
+  useEffect(() => {
+    const element = containerRef.current;
+    if (!element) return;
+    const handleWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey && !event.metaKey) return;
+      event.preventDefault();
+      const rect = element.getBoundingClientRect();
+      zoomTo(zoomRef.current * Math.exp(-event.deltaY * WHEEL_ZOOM_SENSITIVITY), {
+        x: event.clientX - rect.left,
+        y: event.clientY - rect.top,
+      });
+    };
+    element.addEventListener("wheel", handleWheel, { passive: false });
+    return () => element.removeEventListener("wheel", handleWheel);
+  }, [zoomTo]);
 
   function findNodeElement(path: string): SVGGElement | null {
     const candidates = containerRef.current?.querySelectorAll<SVGGElement>("[data-graph-node]");
@@ -384,14 +449,14 @@ export function GraphCanvas({
           <button
             key={step}
             type="button"
-            aria-pressed={zoom === step}
+            aria-pressed={Math.abs(zoom - step) < 0.01}
             className={cx(
               "grid h-6 min-w-7 place-items-center rounded-md border-0 bg-transparent px-1 text-[11px] leading-4 transition-colors duration-150 ease-out focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] motion-reduce:transition-none",
               zoom === step
                 ? "bg-[var(--theme-primary-soft)] text-[var(--theme-title)]"
                 : "text-[var(--theme-control-subtle)] hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)]",
             )}
-            onClick={() => setZoom(step)}
+            onClick={() => zoomTo(step)}
           >
             {step === 1 ? "1×" : `${Math.round(step * 100)}%`}
           </button>
@@ -402,6 +467,7 @@ export function GraphCanvas({
         ref={containerRef}
         role="list"
         aria-label={t("graph.listAria")}
+        data-graph-zoom={zoom.toFixed(3)}
         className={cx(
           "relative min-h-0 flex-1 touch-none select-none overflow-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
           isPanning ? "cursor-grabbing" : "cursor-grab",
@@ -454,23 +520,33 @@ export function GraphCanvas({
               {/* 总览的文件夹圆圈：只做空间标注，不参与 Tab 序列。 */}
               {layout.clusters?.map((cluster) => (
                 <g key={cluster.key} aria-hidden="true">
+                  {/* 淡色填充让嵌套圆从背景里浮出来；描边单独一层，避免被填充透明度拖淡。 */}
+                  <circle
+                    cx={cluster.x}
+                    cy={cluster.y}
+                    r={cluster.radius}
+                    fill="var(--theme-chrome)"
+                    stroke="none"
+                    className={cluster.depth === 0 ? "opacity-60" : "opacity-40"}
+                  />
                   <circle
                     cx={cluster.x}
                     cy={cluster.y}
                     r={cluster.radius}
                     fill="none"
-                    strokeWidth={1}
-                    strokeDasharray={cluster.depth > 0 ? "3 4" : undefined}
-                    className={cx(
-                      "stroke-[var(--theme-border)]",
-                      cluster.depth > 0 && "opacity-70",
-                    )}
+                    strokeWidth={cluster.depth === 0 ? 1.25 : 1}
+                    strokeDasharray={cluster.depth > 0 ? "4 4" : undefined}
+                    className={
+                      cluster.depth === 0
+                        ? "stroke-[var(--theme-border-strong)]"
+                        : "stroke-[var(--theme-control-subtle)]"
+                    }
                   />
                   {cluster.label ? (
                     <text
-                      x={cluster.x - cluster.radius + 2}
-                      y={cluster.y - cluster.radius - 6}
-                      className="fill-[var(--theme-control-subtle)] text-[11px] leading-4"
+                      x={cluster.x - cluster.radius + 4}
+                      y={cluster.y - cluster.radius - 8}
+                      className="fill-[var(--theme-control-text)] text-[12px] font-medium leading-4"
                     >
                       {cluster.label}
                     </text>

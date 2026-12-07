@@ -222,12 +222,29 @@ test("keeps an actionable first node and zoom controls in a 300-document overvie
   });
   await expect(first).not.toBeInViewport();
   await expect(zoom).toBeInViewport({ ratio: 1 });
-  for (const step of ["60%", "35%", "1×"]) {
+  for (const [step, value] of [
+    ["60%", 0.6],
+    ["35%", 0.35],
+    ["1×", 1],
+  ] as const) {
     const button = zoom.getByRole("button", { name: step, exact: true });
     await button.click();
     await expect(button).toHaveAttribute("aria-pressed", "true");
-    await expect(first).toBeInViewport({ ratio: 0.9 });
+    // 预设缩放锚定视口中心：不把用户刚平移到的位置拽回入口节点。
+    await expect
+      .poll(async () => Number(await canvas.getAttribute("data-graph-zoom")))
+      .toBeCloseTo(value, 2);
   }
+
+  // Cmd/Ctrl+滚轮：macOS 触控板捏合会派发 ctrl+wheel，两条手势共用一条监听。
+  await canvas.evaluate((element) => {
+    element.dispatchEvent(
+      new WheelEvent("wheel", { deltaY: -240, ctrlKey: true, bubbles: true, cancelable: true }),
+    );
+  });
+  await expect
+    .poll(async () => Number(await canvas.getAttribute("data-graph-zoom")))
+    .toBeGreaterThan(1);
 
   // 滚动条隐藏，但空白处拖拽必须能移动视口。
   const scrollbar = await canvas.evaluate((element) => ({
