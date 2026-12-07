@@ -583,9 +583,6 @@ export const zhHant: TranslationSchema = {
       imageLoadError: "圖片載入失敗",
     },
     titleBar: {
-      aiFixGrammar: "AI 語法與潤飾修復",
-      aiContinueWriting: "AI 續寫",
-      aiSettings: "AI 設定…",
       more: "更多操作",
       relations: "關係",
       exportHtml: "匯出為 HTML",
