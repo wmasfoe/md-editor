@@ -206,6 +206,35 @@ describe("formatReferenceTarget 输出自检（新名字引入需要转义的字
     expect(formatted).toBe("./new%20name%231.md");
     expectRoundTrip(formatted, target);
   });
+
+  it("R8 文件名含字面 %XX（a%41b.md）时 % 一律写 %25，不解到另一个文件", () => {
+    // 字面 `%41` 若原样保留，解析端会解成 `A`，链接就指向了 `aAb.md`。
+    const target = `${ROOT}/docs/a%41b.md`;
+    const formatted = format(target, DOCUMENT, "bare");
+    expect(formatted).toBe("a%2541b.md");
+    expect(parseReferenceTarget(formatted).pathText).toBe("a%41b.md");
+    expectRoundTrip(formatted, target);
+  });
+
+  it("R9 尖括号地址里的字面 %XX 同样重编（包裹内照样会被解码）", () => {
+    const target = `${ROOT}/docs/a%20b.md`;
+    const formatted = format(target, DOCUMENT, "bare", { angleBrackets: true });
+    expect(formatted).toBe("<a%2520b.md>");
+    expect(parseReferenceTarget(formatted).pathText).toBe("a%20b.md");
+    expectRoundTrip(formatted, target);
+  });
+
+  it("R10 原地址编码风格下，字面 %E4%B8%AD%E6%96%87.md 也不被误解码", () => {
+    const style = inferReferenceTargetStyle("./old%20name.md");
+    expect(style.encodeSegments).toBe(true);
+    const target = `${ROOT}/docs/%E4%B8%AD%E6%96%87.md`;
+    const formatted = format(target, DOCUMENT, style.style, {
+      encodeSegments: style.encodeSegments,
+    });
+    expect(formatted).toBe("./%25E4%25B8%25AD%25E6%2596%2587.md");
+    expect(parseReferenceTarget(formatted).pathText).toBe("./%E4%B8%AD%E6%96%87.md");
+    expectRoundTrip(formatted, target);
+  });
 });
 
 describe("inferReferenceTargetStyle", () => {

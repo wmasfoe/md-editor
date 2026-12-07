@@ -19,6 +19,7 @@ import {
   normalizePath,
   relativePathFromRoot,
 } from "../path.ts";
+import { decodeReferencePath } from "./target.ts";
 
 /**
  * 引用地址的风格。
@@ -141,8 +142,14 @@ export function formatReferenceTarget(input: FormatReferenceTargetInput): string
   });
   // 风格提示只说明原作者的书写习惯；新名字可能把它变成坏地址，所以这里必须对**结果**再判一次。
   const encode = input.encodeSegments || pathTextNeedsEscaping(pathText, input.angleBrackets);
-  const encoded = encode ? encodePathText(pathText) : pathText;
-  return input.angleBrackets ? `<${encoded}>` : encoded;
+  let output = encode ? encodePathText(pathText, true) : pathText;
+  // 输出自检：结果解码后必须还原成原路径文本。文件名里**字面**含 `%XX`（如 `a%41b.md`）时，
+  // 照搬合法转义会被解析端解成另一个文件（`aAb.md`）；此时改用「`%` 一律写 `%25`」重编一次。
+  // 尖括号地址同样走这条自检（包裹内的 `%XX` 一样会被解码）。
+  if (decodeReferencePath(output) !== pathText) {
+    output = encodePathText(pathText, false);
+  }
+  return input.angleBrackets ? `<${output}>` : output;
 }
 
 /**
@@ -156,17 +163,20 @@ export function formatReferenceTarget(input: FormatReferenceTargetInput): string
 function pathTextNeedsEscaping(pathText: string, angleBrackets: boolean): boolean {
   return pathText.split("/").some((segment) => {
     // `.`/`..`/盘符段是结构而不是文件名，编码它们只会把地址写坏。
-    if (
-      segment.length === 0 ||
-      segment === CURRENT_DIRECTORY_SEGMENT ||
-      segment === PARENT_DIRECTORY_SEGMENT ||
-      WINDOWS_DRIVE_SEGMENT_PATTERN.test(segment)
-    ) {
-      return false;
-    }
+    if (isStructuralSegment(segment)) return false;
     if (angleBrackets) return /[<>\r\n]/u.test(segment);
     return /[\s<>#?]/u.test(segment) || hasBarePercentEscape(segment);
   });
+}
+
+/** 结构性段（空段、`.`、`..`、盘符）：编码它们会把地址写坏，一律保持字面。 */
+function isStructuralSegment(segment: string): boolean {
+  return (
+    segment.length === 0 ||
+    segment === CURRENT_DIRECTORY_SEGMENT ||
+    segment === PARENT_DIRECTORY_SEGMENT ||
+    WINDOWS_DRIVE_SEGMENT_PATTERN.test(segment)
+  );
 }
 
 /** 段里是否存在不构成合法转义的裸 `%`（`100%.md`），这种段必须重新编码才能还原文件名字面量。 */
@@ -272,16 +282,11 @@ function splitRootedPath(path: string): RootedPath {
 }
 
 /** 按段编码；`.`、`..`、盘符段保持字面，避免把结构写成 `%2E`/`C%3A`。 */
-function encodePathText(pathText: string): string {
+function encodePathText(pathText: string, preserveEscapes: boolean): string {
   return pathText
     .split("/")
     .map((segment) =>
-      segment.length === 0 ||
-      segment === CURRENT_DIRECTORY_SEGMENT ||
-      segment === PARENT_DIRECTORY_SEGMENT ||
-      WINDOWS_DRIVE_SEGMENT_PATTERN.test(segment)
-        ? segment
-        : encodePathSegment(segment),
+      isStructuralSegment(segment) ? segment : encodePathSegment(segment, preserveEscapes),
     )
     .join("/");
 }
@@ -289,17 +294,18 @@ function encodePathText(pathText: string): string {
 /**
  * 编码单个路径段。
  *
- * 已经写好的合法 `%XX` 转义原样保留（`a%2Fb.md` 的 `%2F` 不能被解码成路径分隔符），
+ * `preserveEscapes` 为真时，已经写好的合法 `%XX` 转义原样保留（`a%2Fb.md` 的 `%2F` 不能被解码成
+ * 路径分隔符）；为假时「`%` 一律写 `%25`」——文件名**字面**含 `%XX` 时只有这样才能还原字面量。
  * 其余字符按码点编码：空格、非 ASCII、`#`、`?` 都会变成转义序列。
  */
-function encodePathSegment(segment: string): string {
+function encodePathSegment(segment: string, preserveEscapes: boolean): string {
   let encoded = "";
   let index = 0;
   while (index < segment.length) {
     const char = segment[index]!;
     if (char === "%") {
       const hex = segment.slice(index + 1, index + 3);
-      if (HEX_ESCAPE_PATTERN.test(hex)) {
+      if (preserveEscapes && HEX_ESCAPE_PATTERN.test(hex)) {
         encoded += `%${hex}`;
         index += 3;
         continue;
