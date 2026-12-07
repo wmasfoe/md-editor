@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { extractMarkdownReferences } from "@md-editor/editor";
 import {
   collectReferenceTargetCandidatesSync,
+  parseReferenceTarget,
   resolveReferenceTarget,
   resolveReferenceTargetSync,
 } from "@md-editor/file-system";
@@ -160,6 +161,82 @@ describe("buildLinkUpdatePlan 基本改写", () => {
       "../notes/b.md",
     ]);
     expect(new Set(result.edits.map((edit) => edit.targetRange.from)).size).toBe(2);
+  });
+});
+
+describe("buildLinkUpdatePlan 新名字需要转义（改名后地址必须还解析得回去）", () => {
+  /** 复算一条编辑的地址在**移动后**的解析结果（与点击打开/索引走同一条候选链）。 */
+  function resolvesTo(
+    newRawTarget: string,
+    documentPath: string,
+    expectedFragment: string | null = null,
+  ): string | null {
+    const parts = parseReferenceTarget(newRawTarget);
+    expect(parts.fragment).toBe(expectedFragment);
+    const resolution = resolveReferenceTargetSync({
+      rawTarget: newRawTarget,
+      documentPath,
+      workspaceRoot: ROOT,
+      fileExists: () => true,
+    });
+    return resolution.absolutePath;
+  }
+
+  it("E1 改名到含空格的文件后写出 %20，而不是裸空格", () => {
+    const result = plan(
+      movedFile(`${ROOT}/docs/b.md`, `${ROOT}/docs/user guide.md`),
+      [document(`${ROOT}/docs/a.md`, "[b](b.md)\n")],
+      [`${ROOT}/docs/user guide.md`],
+    );
+
+    expect(result.edits.map((edit) => edit.newRawTarget)).toEqual(["user%20guide.md"]);
+    expect(resolvesTo(result.edits[0]!.newRawTarget, `${ROOT}/docs/a.md`)).toBe(
+      `${ROOT}/docs/user guide.md`,
+    );
+  });
+
+  it("E2 文件夹改名到含空格的名字后每个段都编码", () => {
+    const result = plan(
+      movedFolder(`${ROOT}/notes`, `${ROOT}/my notes`),
+      [document(`${ROOT}/docs/a.md`, "[b](../notes/b.md)\n")],
+      [`${ROOT}/my notes/b.md`],
+    );
+
+    expect(result.edits.map((edit) => edit.newRawTarget)).toEqual(["../my%20notes/b.md"]);
+    expect(resolvesTo(result.edits[0]!.newRawTarget, `${ROOT}/docs/a.md`)).toBe(
+      `${ROOT}/my notes/b.md`,
+    );
+  });
+
+  it("E3 改名到含 # / ? 的名字后不会被切成 fragment/query，query 与 fragment 仍原样拼回", () => {
+    const result = plan(
+      movedFile(`${ROOT}/docs/b.md`, `${ROOT}/docs/a#b.md`),
+      [document(`${ROOT}/docs/a.md`, "[b](b.md?raw=1#sec)\n")],
+      [`${ROOT}/docs/a#b.md`],
+    );
+
+    const edit = result.edits[0]!;
+    expect(edit.newRawTarget).toBe("a%23b.md?raw=1#sec");
+    // 路径部分编码后，fragment 仍是原来的 `sec`，不是文件名里的 `b.md`。
+    expect(parseReferenceTarget(edit.newRawTarget)).toMatchObject({
+      pathText: "a#b.md",
+      fragment: "sec",
+    });
+    expect(resolvesTo(edit.newRawTarget, `${ROOT}/docs/a.md`, "sec")).toBe(`${ROOT}/docs/a#b.md`);
+  });
+
+  it("E4 改名到含 ? 的名字后不被切成 query", () => {
+    const result = plan(
+      movedFile(`${ROOT}/docs/b.md`, `${ROOT}/docs/a?b.md`),
+      [document(`${ROOT}/docs/a.md`, "[b](b.md)\n")],
+      [`${ROOT}/docs/a?b.md`],
+    );
+
+    expect(result.edits[0]!.newRawTarget).toBe("a%3Fb.md");
+    expect(parseReferenceTarget(result.edits[0]!.newRawTarget).pathText).toBe("a?b.md");
+    expect(resolvesTo(result.edits[0]!.newRawTarget, `${ROOT}/docs/a.md`)).toBe(
+      `${ROOT}/docs/a?b.md`,
+    );
   });
 });
 

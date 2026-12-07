@@ -6,6 +6,7 @@ import {
   type FormatReferenceTargetInput,
   type ReferenceTargetStyle,
 } from "../../src/link/format.ts";
+import { parseReferenceTarget, resolveReferencePath } from "../../src/link/target.ts";
 
 const ROOT = "/ws";
 
@@ -106,10 +107,10 @@ describe("formatReferenceTarget 尖括号与编码", () => {
     expect(formatted.split("/")).toHaveLength(2);
   });
 
-  it("不需要编码时保留字面字符", () => {
+  it("不需要转义时保留字面字符（非 ASCII 不强行编码）", () => {
     expect(
-      format(`${ROOT}/docs/笔记 副本.md`, `${ROOT}/docs/a.md`, "bare", { encodeSegments: false }),
-    ).toBe("笔记 副本.md");
+      format(`${ROOT}/docs/笔记副本.md`, `${ROOT}/docs/a.md`, "bare", { encodeSegments: false }),
+    ).toBe("笔记副本.md");
   });
 
   it("F10 Windows 路径输出 / 分隔；跨盘时保留盘符", () => {
@@ -120,6 +121,90 @@ describe("formatReferenceTarget 尖括号与编码", () => {
         workspaceRoot: "C:/ws",
       }),
     ).toBe("/notes/b.md");
+  });
+});
+
+describe("formatReferenceTarget 输出自检（新名字引入需要转义的字符）", () => {
+  const DOCUMENT = `${ROOT}/docs/a.md`;
+
+  /**
+   * 不变量：格式化结果经**解析链路**必须还原成同一个绝对路径。
+   *
+   * 只看输出字符串容易漏掉「看似编码、解回来是另一个文件」这类错误，所以每条用例都做一次往返。
+   */
+  function expectRoundTrip(formatted: string, absolutePath: string): void {
+    const parsed = parseReferenceTarget(formatted);
+    const resolved = resolveReferencePath({
+      pathText: parsed.pathText,
+      documentPath: DOCUMENT,
+      workspaceRoot: ROOT,
+    });
+    expect(resolved.absolutePath).toBe(absolutePath);
+  }
+
+  it("R1 改名为含空格的名字时按段编码（不写裸空格）", () => {
+    const target = `${ROOT}/docs/user guide.md`;
+    const formatted = format(target, DOCUMENT, "dot-relative");
+    expect(formatted).toBe("./user%20guide.md");
+    expectRoundTrip(formatted, target);
+  });
+
+  it("R2 文件夹改名为含空格的名字时每个段都编码", () => {
+    const target = `${ROOT}/my notes/chapter 1.md`;
+    const formatted = format(target, DOCUMENT, "relative");
+    expect(formatted).toBe("../my%20notes/chapter%201.md");
+    expectRoundTrip(formatted, target);
+  });
+
+  it("R3 新名字含 # 时不能让它变成 fragment", () => {
+    const target = `${ROOT}/docs/a#b.md`;
+    const formatted = format(target, DOCUMENT, "bare");
+    expect(formatted).toBe("a%23b.md");
+    const parsed = parseReferenceTarget(formatted);
+    expect(parsed.fragment).toBeNull();
+    expect(parsed.pathText).toBe("a#b.md");
+    expectRoundTrip(formatted, target);
+  });
+
+  it("R4 新名字含 ? 时不能让它变成 query", () => {
+    const target = `${ROOT}/docs/a?b.md`;
+    const formatted = format(target, DOCUMENT, "bare");
+    expect(formatted).toBe("a%3Fb.md");
+    expectRoundTrip(formatted, target);
+  });
+
+  it("R5 新名字含裸 % 时编码成 %25", () => {
+    const target = `${ROOT}/docs/100%.md`;
+    const formatted = format(target, DOCUMENT, "bare");
+    expect(formatted).toBe("100%25.md");
+    expect(parseReferenceTarget(formatted).pathText).toBe("100%.md");
+    expectRoundTrip(formatted, target);
+  });
+
+  it("R6 工作区根风格与尖括号包裹同样自检", () => {
+    expect(format(`${ROOT}/my notes/b.md`, DOCUMENT, "workspace-absolute")).toBe(
+      "/my%20notes/b.md",
+    );
+    // 尖括号内空格与 # 合法，保持字面更可读。
+    expect(
+      format(`${ROOT}/my notes/a#b.md`, DOCUMENT, "dot-relative", { angleBrackets: true }),
+    ).toBe("<../my notes/a#b.md>");
+    // 尖括号内出现 > 会提前闭合，必须编码。
+    const target = `${ROOT}/docs/a>b.md`;
+    const formatted = format(target, DOCUMENT, "bare", { angleBrackets: true });
+    expect(formatted).toBe("<a%3Eb.md>");
+    expectRoundTrip(formatted, target);
+  });
+
+  it("R7 原地址已经编码（encodeSegments）时新名字依旧安全", () => {
+    const style = inferReferenceTargetStyle("./old%20name.md");
+    expect(style.encodeSegments).toBe(true);
+    const target = `${ROOT}/docs/new name#1.md`;
+    const formatted = format(target, DOCUMENT, style.style, {
+      encodeSegments: style.encodeSegments,
+    });
+    expect(formatted).toBe("./new%20name%231.md");
+    expectRoundTrip(formatted, target);
   });
 });
 

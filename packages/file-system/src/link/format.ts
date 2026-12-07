@@ -40,6 +40,9 @@ export interface ReferenceTargetStyleHint {
    *
    * 原地址里出现 `%` 说明作者已经在用编码写法，改写后继续按段编码才不会把编码风格弄丢；
    * 否则保持字面字符（与仓库既有的「解码后按字面比较」行为一致）。
+   *
+   * 这是**原地址的风格提示**，不是最终决定：新名字可能引入空格、`#`、`?` 等必须转义的字符，
+   * 那类情况下 {@link formatReferenceTarget} 会在输出上再自检一次并强制按段编码。
    */
   readonly encodeSegments: boolean;
 }
@@ -122,6 +125,8 @@ export function inferReferenceTargetStyle(rawTarget: string): ReferenceTargetSty
  * - `dot-relative`：同目录 → `./name`，目标在源目录下 → `./sub/name`，其余降级 `relative`；
  * - `bare`：同目录 → `name`，其余静默降级 `relative`；
  * - 输出一律 `/` 分隔；`encodeSegments` 为真时按段编码（保留 `%2F` 语义），否则保留字面字符；
+ * - **输出自检**：新地址里出现空格、`#`、`?`、`<`、`>` 或裸 `%` 时强制按段编码——
+ *   改名/移动到这类名字后，原地址的编码习惯不能决定新地址是否安全；
  * - 尖括号按输入保持。
  */
 export function formatReferenceTarget(input: FormatReferenceTargetInput): string {
@@ -134,8 +139,44 @@ export function formatReferenceTarget(input: FormatReferenceTargetInput): string
     root,
     style: input.style,
   });
-  const encoded = input.encodeSegments ? encodePathText(pathText) : pathText;
+  // 风格提示只说明原作者的书写习惯；新名字可能把它变成坏地址，所以这里必须对**结果**再判一次。
+  const encode = input.encodeSegments || pathTextNeedsEscaping(pathText, input.angleBrackets);
+  const encoded = encode ? encodePathText(pathText) : pathText;
   return input.angleBrackets ? `<${encoded}>` : encoded;
+}
+
+/**
+ * 这段路径文本按字面输出会不会写坏地址（需要按段编码）。
+ *
+ * - 普通地址：空格（含制表/换行）、`#`、`?`、`<`、`>` 都有语法含义——`#`/`?` 会被
+ *   {@link splitReferenceTargetSuffix} 与 `parseReferenceTarget` 切成 fragment/query，
+ *   空格与尖括号会让 Markdown 渲染端不再把它当链接；裸 `%` 则是一个坏掉的转义序列；
+ * - 尖括号地址：内部只有 `<`、`>` 与换行会破坏包裹，空格与 `#` 都是合法文件名字符，保持字面更可读。
+ */
+function pathTextNeedsEscaping(pathText: string, angleBrackets: boolean): boolean {
+  return pathText.split("/").some((segment) => {
+    // `.`/`..`/盘符段是结构而不是文件名，编码它们只会把地址写坏。
+    if (
+      segment.length === 0 ||
+      segment === CURRENT_DIRECTORY_SEGMENT ||
+      segment === PARENT_DIRECTORY_SEGMENT ||
+      WINDOWS_DRIVE_SEGMENT_PATTERN.test(segment)
+    ) {
+      return false;
+    }
+    if (angleBrackets) return /[<>\r\n]/u.test(segment);
+    return /[\s<>#?]/u.test(segment) || hasBarePercentEscape(segment);
+  });
+}
+
+/** 段里是否存在不构成合法转义的裸 `%`（`100%.md`），这种段必须重新编码才能还原文件名字面量。 */
+function hasBarePercentEscape(segment: string): boolean {
+  let index = segment.indexOf("%");
+  while (index >= 0) {
+    if (!HEX_ESCAPE_PATTERN.test(segment.slice(index + 1, index + 3))) return true;
+    index = segment.indexOf("%", index + 3);
+  }
+  return false;
 }
 
 function classifyPathText(pathText: string): ReferenceTargetStyle {
