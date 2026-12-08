@@ -235,6 +235,34 @@ describe("formatReferenceTarget 输出自检（新名字引入需要转义的字
     expect(parseReferenceTarget(formatted).pathText).toBe("./%E4%B8%AD%E6%96%87.md");
     expectRoundTrip(formatted, target);
   });
+
+  it("R11 POSIX 下改名为含冒号的名字时冒号编码，不被解析链路当成外部协议", () => {
+    // 字面输出 `foo:bar.md` 会被 `isExternalSchemeLink` 判成 `foo:` 协议，整条地址作废；
+    // 解码自检看不见这一层（它只看解码后的路径文本），必须由解析链路自检拦下。
+    const target = `${ROOT}/docs/foo:bar.md`;
+    const formatted = format(target, DOCUMENT, "bare");
+    expect(formatted).toBe("foo%3Abar.md");
+    expect(parseReferenceTarget(formatted).isExternal).toBe(false);
+    expectRoundTrip(formatted, target);
+  });
+
+  it("R12 含冒号的目录段同样编码；尖括号地址本来就安全，保持字面", () => {
+    const target = `${ROOT}/docs/foo:bar/b.md`;
+    const relative = format(target, DOCUMENT, "relative");
+    expect(relative).toBe("foo%3Abar/b.md");
+    expectRoundTrip(relative, target);
+
+    const angled = format(target, DOCUMENT, "relative", { angleBrackets: true });
+    expect(angled).toBe("<foo:bar/b.md>");
+    expectRoundTrip(angled, target);
+  });
+
+  it("R13 冒号不在首段时解析链路安全，不额外编码（保持原字节）", () => {
+    const target = `${ROOT}/docs/sub/a:b.md`;
+    const formatted = format(target, DOCUMENT, "relative");
+    expect(formatted).toBe("sub/a:b.md");
+    expectRoundTrip(formatted, target);
+  });
 });
 
 describe("inferReferenceTargetStyle", () => {
