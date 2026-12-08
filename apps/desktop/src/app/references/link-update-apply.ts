@@ -307,8 +307,9 @@ function rewriteDocument(
     }
     const { from, to } = reference.targetRange;
     const key = `${from}:${to}`;
-    // 同一段地址（引用式定义与其使用）只应用一次。
-    if (replacements.has(key)) continue;
+    // 同一段地址（引用式定义与其使用）只应用一次；冲突时**后项覆盖**。
+    // 合并后的计划按「先旧计划、后新计划」排序（`mergeLinkUpdatePlans` 按身份去重），
+    // first-wins 会把旧目标写进文件并静默丢掉新计划——用户连续移动两次就修错方向。
     replacements.set(key, { from, to, text: edit.newRawTarget });
   }
 

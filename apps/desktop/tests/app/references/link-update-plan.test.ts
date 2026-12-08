@@ -14,6 +14,7 @@ import { extractReferenceSource } from "../../../src/app/references/reference-ex
 import {
   buildLinkUpdatePlan,
   inverseMovedPath,
+  linkUpdateEditKey,
   mapMovedPath,
   mergeLinkUpdatePlans,
   type LinkUpdatePlan,
@@ -254,6 +255,37 @@ describe("buildLinkUpdatePlan 去重与引用式定义", () => {
     const edit = result.edits[0]!;
     expect(markdown.slice(edit.targetRange.from, edit.targetRange.to)).toBe("b.md");
     expect(edit.newRawTarget).toBe("../notes/b.md");
+  });
+
+  it("P24 折叠后的身份取**定义**那一条，行号仍保留首个 use", () => {
+    const result = plan(
+      movedFile(`${ROOT}/docs/b.md`, `${ROOT}/notes/b.md`),
+      [document(`${ROOT}/docs/a.md`, markdown)],
+      [`${ROOT}/notes/b.md`],
+    );
+
+    const extraction = extractReferenceSource(markdown);
+    const definitionIndex = extraction.references.findIndex(
+      (reference) => reference.kind === "reference-definition",
+    );
+    const edit = result.edits[0]!;
+    // 真正被改写的是定义：apply 按 occurrence 重新定位，身份必须是定义那一条。
+    expect(edit.kind).toBe("reference-definition");
+    expect(edit.occurrence).toEqual(extraction.occurrences[definitionIndex]);
+    // UI 展示位置不变：行号仍然是正文里首个 use 的那一行。
+    expect(edit.line).toBe(1);
+  });
+
+  it("P25 首个 use 之前新增引用式使用时身份不变（已取消的勾选不会被还原）", () => {
+    const mapping = movedFile(`${ROOT}/docs/b.md`, `${ROOT}/notes/b.md`);
+    const before = "点我[a][ref]\n\n[ref]: b.md\n";
+    const after = "新增[intro][ref] 点我[a][ref]\n\n[ref]: b.md\n";
+    const first = plan(mapping, [document(`${ROOT}/docs/a.md`, before)], [`${ROOT}/notes/b.md`]);
+    const second = plan(mapping, [document(`${ROOT}/docs/a.md`, after)], [`${ROOT}/notes/b.md`]);
+
+    // 定义没动 → 身份不变；偏移漂移不影响它。
+    expect(second.edits[0]!.targetRange.from).toBeGreaterThan(first.edits[0]!.targetRange.from);
+    expect(linkUpdateEditKey(second.edits[0]!)).toBe(linkUpdateEditKey(first.edits[0]!));
   });
 });
 
@@ -645,6 +677,30 @@ describe("mergeLinkUpdatePlans", () => {
     expect(second.edits[0]!.newRawTarget).toBe("../archive/b.md");
     expect(merged.edits).toHaveLength(1);
     expect(merged.edits[0]!.newRawTarget).toBe(second.edits[0]!.newRawTarget);
+  });
+
+  it("P26 targetRange 漂移后仍按 occurrence 合并成一条（last-plan-wins）", () => {
+    const before = "点我[a][ref]\n\n[ref]: b.md\n";
+    // 两次计划之间用户在前面插了一段、并新增了一处 use：定义的身份（kind + 地址 + 源码切片）
+    // 不变，但首个 use 的身份与整段偏移都变了。
+    const after = "前面插一段文字\n\n新增[intro][ref] 点我[a][ref]\n\n[ref]: b.md\n";
+    const first = plan(
+      movedFile(`${ROOT}/docs/b.md`, `${ROOT}/notes/b.md`),
+      [document(`${ROOT}/docs/a.md`, before)],
+      [`${ROOT}/notes/b.md`],
+    );
+    const second = plan(
+      movedFile(`${ROOT}/docs/b.md`, `${ROOT}/archive/b.md`),
+      [document(`${ROOT}/docs/a.md`, after)],
+      [`${ROOT}/archive/b.md`],
+    );
+
+    expect(second.edits[0]!.targetRange.from).toBeGreaterThan(first.edits[0]!.targetRange.from);
+    const merged = mergeLinkUpdatePlans([first, second]);
+
+    // 按 range 合并会把它当成两条引用（清单渲染两行、apply first-wins 写进旧目标）。
+    expect(merged.edits).toHaveLength(1);
+    expect(merged.edits[0]!.newRawTarget).toBe("../archive/b.md");
   });
 });
 

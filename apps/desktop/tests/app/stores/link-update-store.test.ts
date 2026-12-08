@@ -489,6 +489,164 @@ describe("link update store 触发", () => {
     expect(pendingPlans()[0]!.edits.map((edit) => edit.newRawTarget)).toEqual(["c.md"]);
   });
 
+  it("S2f M1 用尽次数时队列里还有 M2：提示先被吞掉，M2 排空后补弹重试入口", async () => {
+    vi.useFakeTimers();
+    try {
+      const documents = renamedDocuments();
+      const index = createFakeIndexStore({ workspaceRoot: ROOT, documents });
+      connect(index, existingPaths(`${ROOT}/docs/c.md`, `${ROOT}/docs/y.md`));
+
+      index.beginScan();
+      scheduleLinkUpdateAfterPathChange({
+        baselineScanGeneration: 1,
+        mapping: MOVE_B_TO_C,
+        workspaceRoot: ROOT,
+      });
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        await vi.advanceTimersByTimeAsync(5000);
+        index.completeScan(documents);
+        index.beginScan();
+        await vi.advanceTimersByTimeAsync(0);
+      }
+
+      // M2 晚 2s 入队：M1 第三次超时的那一刻，M2 还在队列里等索引。
+      await vi.advanceTimersByTimeAsync(2000);
+      scheduleLinkUpdateAfterPathChange({
+        baselineScanGeneration: 2,
+        mapping: MOVE_C_TO_Y,
+        workspaceRoot: ROOT,
+      });
+      await vi.advanceTimersByTimeAsync(3000);
+
+      // M1 已用尽次数，但屏幕上还有修复入口在展示：不能顶掉它，也不能静默消失。
+      expect(useToastStore.getState().toast).toBeNull();
+      expect(useLinkUpdateStore.getState().status).toBe("waiting");
+
+      // M2 这一轮算出空计划 → 队列排空 → M1 的重试入口必须补弹。
+      index.completeScan([
+        document(`${ROOT}/docs/a.md`, "# A\n"),
+        document(`${ROOT}/docs/y.md`, "# Y\n"),
+      ]);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(useLinkUpdateStore.getState().status).toBe("idle");
+      const notice = useToastStore.getState().toast;
+      expect(notice?.message).toBe(t("linksRepair.indexTooSlow"));
+      expect(notice?.action?.label).toBe(t("linksRepair.retry"));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("S2g 清单打开时用尽次数的提示被吞掉，收起清单后补弹", async () => {
+    vi.useFakeTimers();
+    try {
+      const documents = renamedDocuments();
+      const index = createFakeIndexStore({ workspaceRoot: ROOT, documents });
+      connect(index, existingPaths(`${ROOT}/docs/c.md`));
+
+      index.beginScan();
+      scheduleLinkUpdateAfterPathChange({
+        baselineScanGeneration: 1,
+        mapping: MOVE_B_TO_C,
+        workspaceRoot: ROOT,
+      });
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        await vi.advanceTimersByTimeAsync(5000);
+        index.completeScan(documents);
+        index.beginScan();
+        await vi.advanceTimersByTimeAsync(0);
+      }
+
+      useLinkUpdateStore.getState().openDialog();
+      await vi.advanceTimersByTimeAsync(5000);
+
+      // 清单开着：顶掉它会被当成「用户放弃队列」，所以先不提示。
+      expect(useToastStore.getState().toast).toBeNull();
+
+      useLinkUpdateStore.getState().dismissDialog();
+      expect(useToastStore.getState().toast?.message).toBe(t("linksRepair.indexTooSlow"));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("S2h 第 3 次尝试撞上整轮扫描失败时提示「刷新失败」而不是「刷新太慢」", async () => {
+    vi.useFakeTimers();
+    try {
+      const documents = renamedDocuments();
+      const index = createFakeIndexStore({ workspaceRoot: ROOT, documents });
+      connect(index, existingPaths(`${ROOT}/docs/c.md`));
+
+      index.beginScan();
+      scheduleLinkUpdateAfterPathChange({
+        baselineScanGeneration: 1,
+        mapping: MOVE_B_TO_C,
+        workspaceRoot: ROOT,
+      });
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        await vi.advanceTimersByTimeAsync(5000);
+        index.completeScan(documents);
+        index.beginScan();
+        await vi.advanceTimersByTimeAsync(0);
+      }
+
+      // 第三次尝试期间整轮扫描失败（权限 / 读目录错误）：文案不能说成「太慢」。
+      index.store.setState({ status: "error" as ReferenceIndexStatus });
+      await vi.advanceTimersByTimeAsync(5000);
+
+      const notice = useToastStore.getState().toast;
+      expect(notice?.message).toBe(t("linksRepair.indexUnavailable"));
+      expect(notice?.action?.label).toBe(t("linksRepair.retry"));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("S2i 读旧树的 ready 不重新入队（不白烧尝试次数）", async () => {
+    vi.useFakeTimers();
+    try {
+      const documents = renamedDocuments();
+      const index = createFakeIndexStore({ workspaceRoot: ROOT, documents });
+      connect(index, existingPaths(`${ROOT}/docs/c.md`));
+
+      // 一轮读旧树的扫描在移动前启动，移动后的树让修订号前进。
+      index.beginScan();
+      index.bumpTreeRevision();
+      scheduleLinkUpdateAfterPathChange({
+        baselineScanGeneration: 1,
+        mapping: MOVE_B_TO_C,
+        workspaceRoot: ROOT,
+      });
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(useLinkUpdateStore.getState().status).toBe("idle");
+
+      // 旧树 ready 反复出现：一次都不该重新入队，否则这次移动的尝试机会就白烧了。
+      for (let round = 0; round < 3; round += 1) {
+        index.completeScan(documents);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(useLinkUpdateStore.getState().status).toBe("idle");
+        expect(pendingPlans()).toEqual([]);
+      }
+
+      // 读到新树的那一轮才重新入队（attempts=2），之后仍需两次超时才用尽次数。
+      index.beginScan();
+      index.completeScan(documents);
+      index.beginScan();
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(useToastStore.getState().toast).toBeNull();
+
+      index.completeScan(documents);
+      index.beginScan();
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(useToastStore.getState().toast?.message).toBe(t("linksRepair.indexTooSlow"));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("S3 计划为空时不弹提示，只留诊断日志", async () => {
     const documents = [
       document(`${ROOT}/docs/a.md`, "# A\n"),
@@ -812,6 +970,70 @@ describe("link update store 应用与撤销", () => {
     await vi.waitFor(() => expect(pendingPlans()).toHaveLength(1));
     return host;
   }
+
+  it("applyPlan 只清理已应用的队列项：未提示过的失败记录保留，收起清单后补弹重试入口", async () => {
+    vi.useFakeTimers();
+    try {
+      const documents = [
+        document(`${ROOT}/docs/a.md`, "[b](b.md) [c](c.md)\n"),
+        document(`${ROOT}/docs/c.md`, "# C\n"),
+        document(`${ROOT}/docs/y.md`, "# Y\n"),
+      ];
+      const index = createFakeIndexStore({ workspaceRoot: ROOT, documents });
+      const host = createApplyPorts({ [`${ROOT}/docs/a.md`]: "[b](b.md) [c](c.md)\n" });
+      connectLinkUpdate({
+        indexStore: index.port,
+        fileService: {} as unknown as FileService,
+        getWorkspaceRoot: () => ROOT,
+        checkWorkspacePathsExist: existingPaths(`${ROOT}/docs/y.md`),
+        ...host.ports,
+      });
+
+      // M1（B → X）三次超时用尽；M2（C → Y）晚 2s 入队，M1 用尽时它还在队列里。
+      index.beginScan();
+      scheduleLinkUpdateAfterPathChange({
+        baselineScanGeneration: 1,
+        mapping: MOVE_B_TO_X,
+        workspaceRoot: ROOT,
+      });
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        await vi.advanceTimersByTimeAsync(5000);
+        index.completeScan(documents);
+        index.beginScan();
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      await vi.advanceTimersByTimeAsync(2000);
+      scheduleLinkUpdateAfterPathChange({
+        baselineScanGeneration: 2,
+        mapping: MOVE_C_TO_Y,
+        workspaceRoot: ROOT,
+      });
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(useToastStore.getState().toast).toBeNull();
+
+      // M2 算出非空计划：清单里只有它那一行，用户应用它。
+      index.completeScan(documents);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(pendingPlans()).toHaveLength(1);
+
+      useLinkUpdateStore.getState().openDialog();
+      const stats = await useLinkUpdateStore.getState().applyPlan();
+
+      expect(stats).toMatchObject({ fixed: 1, rolledBack: false });
+      expect(host.contents.get(`${ROOT}/docs/a.md`)).toBe("[b](b.md) [c](y.md)\n");
+      expect(pendingPlans()).toEqual([]);
+      // 应用结果提示还在（清单开着，M1 的重试入口不顶掉它）。
+      expect(useToastStore.getState().toast?.message).toBe("已修复 1 处链接");
+
+      // 收起清单：M1 从未被提示过，必须在这里补弹重试入口，而不是被应用静默清掉。
+      useLinkUpdateStore.getState().dismissDialog();
+      const notice = useToastStore.getState().toast;
+      expect(notice?.message).toBe(t("linksRepair.indexTooSlow"));
+      expect(notice?.action?.label).toBe(t("linksRepair.retry"));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("applyPlan 成功后清空队列、保持对话框，并给出带撤销动作的结果提示", async () => {
     const host = await queueOnePlan();

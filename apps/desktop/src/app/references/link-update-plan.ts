@@ -104,8 +104,9 @@ export function inverseMovedPath(path: string, mapping: PathMoveMapping): string
  * 构建链接修复计划。
  *
  * 算法见 PRD §4.2：先反演源路径、再用移动前视角解析、最后按**新**源路径重新格式化地址。
- * 同一 `(sourcePath, targetRange)` 只保留一条（引用式使用与其定义指向同一段地址）；
- * 输出按 `(sourcePath, targetRange.from)` 稳定排序，保证展示与 apply 的确定性。
+ * 同一 `(sourcePath, targetRange)` 只保留一条（引用式使用与其定义指向同一段地址；
+ * 身份取定义那条，见下方去重注释）；输出按 `(sourcePath, targetRange.from)` 稳定排序，
+ * 保证展示与 apply 的确定性。
  */
 export function buildLinkUpdatePlan(input: LinkUpdatePlanInput): LinkUpdatePlan {
   const { mapping, workspaceRoot, documents, existingMappedPaths } = input;
@@ -191,11 +192,20 @@ export function buildLinkUpdatePlan(input: LinkUpdatePlanInput): LinkUpdatePlan 
       const rangeKey = `${sourcePath}\u0000${reference.targetRange.from}:${reference.targetRange.to}`;
       const existingIndex = editIndexByRange.get(rangeKey);
       if (existingIndex !== undefined) {
-        // 同一段地址被多条引用记录指向（引用式使用 → 定义）：保留第一条。
-        if (edits[existingIndex]!.newRawTarget !== newRawTarget) {
+        const existing = edits[existingIndex]!;
+        // 同一段地址被多条引用记录指向（引用式使用 → 定义）：只保留一条改写。
+        if (existing.newRawTarget !== newRawTarget) {
           console.warn(
             `[link-update-plan] 同一地址范围出现不同改写结果，保留第一条：${sourcePath}@${reference.targetRange.from}`,
           );
+          continue;
+        }
+        // 身份必须取**定义**那一条：真正被改写的是定义，`reference-use` 只是「谁在用它」。
+        // 保留首个 use 作身份会让它在正文里增删/改字时漂移——跨计划不再合并成同一引用
+        // （清单渲染两行、apply first-wins 写进旧目标），清单开着时也会把用户刚取消的行
+        // 当成新增行重新勾上。行号仍保留首个 use 的那一行，UI 展示位置不变。
+        if (edit.kind === "reference-definition" && existing.kind !== "reference-definition") {
+          edits[existingIndex] = { ...edit, line: existing.line };
         }
         continue;
       }
