@@ -1,0 +1,24 @@
+{
+  "name": "Inkpoint",
+  "slug": "inkpoint",
+  "identifier": "com.inkpoint.app",
+  "version": "0.1.0",
+  "license": "GPL-3.0-or-later",
+  "icon": "resources/icon.png",
+  "main": "./cmd/inkpoint",
+  "out": "dist",
+  "fileAssociations": [
+    {
+      "ext": ["md", "markdown", "mdown", "mkd"],
+      "name": "Markdown Document",
+      "mimeType": "text/markdown",
+      "role": "Editor"
+    }
+  ],
+  "macos": {
+    "minimumSystemVersion": "14.0"
+  },
+  "linux": {
+    "webview": false
+  }
+}

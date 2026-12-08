@@ -1,0 +1,41 @@
+# Go build & test artifacts
+/inkpoint
+*.exe
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage.txt
+
+# MyGo bundle & distribution artifacts
+dist/
+build/
+*.app/
+*.dmg
+*.pkg
+*.deb
+*.rpm
+*.AppImage
+*.apk
+*.aab
+*.ipa
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# IDE / editor
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Temporary / local runtime files
+tmp/
+temp/
+scratch/
+*.log
+.env
+.env.*
+!.env.example
