@@ -19,7 +19,7 @@ import {
   normalizePath,
   relativePathFromRoot,
 } from "../path.ts";
-import { decodeReferencePath } from "./target.ts";
+import { decodeReferencePath, parseReferenceTarget } from "./target.ts";
 
 /**
  * 引用地址的风格。
@@ -128,6 +128,8 @@ export function inferReferenceTargetStyle(rawTarget: string): ReferenceTargetSty
  * - 输出一律 `/` 分隔；`encodeSegments` 为真时按段编码（保留 `%2F` 语义），否则保留字面字符；
  * - **输出自检**：新地址里出现空格、`#`、`?`、`<`、`>` 或裸 `%` 时强制按段编码——
  *   改名/移动到这类名字后，原地址的编码习惯不能决定新地址是否安全；
+ * - **解析链路自检**：结果必须能被 `parseReferenceTarget` 还原成原路径文本，且不能被判成
+ *   外部协议（POSIX 下含冒号的文件名 `foo:bar.md` 会被当成 `foo:` 协议，整条地址作废）；
  * - 尖括号按输入保持。
  */
 export function formatReferenceTarget(input: FormatReferenceTargetInput): string {
@@ -149,7 +151,29 @@ export function formatReferenceTarget(input: FormatReferenceTargetInput): string
   if (decodeReferencePath(output) !== pathText) {
     output = encodePathText(pathText, false);
   }
+  // 解析链路自检：上面的自检只看「解码后是否还原」，看不见**解析链路**本身的判定。
+  // POSIX 下改名为含冒号的名字（`docs/foo:bar.md`、`docs/foo:bar/b.md`）时，字面输出会被
+  // `parseReferenceTarget` 按 `isExternalSchemeLink` 判成外部协议，整条地址作废；
+  // 按段编码把冒号写成 `%3A` 才能还原字面量，且不引入尖括号（尖括号会让计划层拼回的
+  // query/fragment 失去解析语义）。重编也救不回来时保留原输出，交给计划层的往返守卫兜底。
+  const wrap = (text: string): string => (input.angleBrackets ? `<${text}>` : text);
+  if (!parsesBackToPathText(wrap(output), pathText)) {
+    const encoded = encodePathText(pathText, false);
+    if (parsesBackToPathText(wrap(encoded), pathText)) output = encoded;
+  }
   return input.angleBrackets ? `<${output}>` : output;
+}
+
+/**
+ * 输出经**解析链路**能还原成原路径文本吗。
+ *
+ * 与 `decodeReferencePath` 的差别正是这次自检要补的洞：解析链路会先把整条地址判成
+ * 外部协议 / 纯锚点（`foo:bar.md` → `external`），那类地址根本不会进入解码步骤。
+ */
+function parsesBackToPathText(output: string, pathText: string): boolean {
+  const parsed = parseReferenceTarget(output);
+  if (parsed.isExternal || parsed.isSelfAnchor) return false;
+  return parsed.pathText === pathText;
 }
 
 /**
