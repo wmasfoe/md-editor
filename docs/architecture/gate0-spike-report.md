@@ -139,8 +139,8 @@
 | **`OriginIMECommit` 独立撤销 & 非选区 IME 替换** | `Session` 显式持有 `EditOrigin` 与 `Selection{Anchor, Head, Upstream, Bias}`；实测非选区 `ReplaceText` 会绕过 `OnInput`，但通过 **`ui.Effect` 监听 `st.Version()`** 可自动触发对账回滚 `Buffer` 局部撤销并入 `Session` 撤销栈 | `b.Edit()` 固定使用 `editOther`（无法控制 WYSIWYG 打字合并），且 `b.undo` 不保存 WYSIWYG `Selection`/`TypingBias` |
 | **对 `[零 UI]` 边界规则影响** | **零破坏**，完整保留 `internal/doc` / `mcp` / `ai` 的 `[零 UI]` 约束 | **破坏 `[零 UI]` 边界**，需允许 `internal/doc` 及其下游直接依赖 `ui/editor`（间接拉入 `ui` 与图形栈） |
 
-- **Gate 0 推荐结论（待属主拍板）**：
-  - **推荐采用候选 1**，但需同步冻结两项配套规则：
+- **Gate 0 冻结结论（属主已拍板）**：
+  - **已锁定采用候选 1**，并同步冻结两项配套规则：
     1. 宿主菜单栏的 `Edit → Undo / Redo` **禁止使用 `mygo.RoleUndo` / `mygo.RoleRedo`**，改用绑定 `activeSession.CanUndo()` / `CanRedo()` 的自定义 `mygo.MenuItem`（带 `CmdOrCtrl+Z` / `Shift+CmdOrCtrl+Z` 加速器）；
     2. 源码视图适配器必须用 `ui.Effect` 订阅 `editor.State.Version()`，自动捕获绕过 `OnInput` 的非选区 IME 替换（如 macOS 长按字母重音替换）并归一进 `Session` 单一撤销栈。
 
@@ -163,16 +163,16 @@
 | --- | --- | --- | --- |
 | `CGO_ENABLED=0 go build ./...` | `darwin/arm64` | **通过** | 含 `cmd/inkpoint`、`cmd/spike-ime`、`internal/gate0` |
 | `CGO_ENABLED=0 go build -tags e2e ./cmd/spike-ime` | `darwin/arm64` | **通过** | 含 `plugins/automation` E2E 插件 |
-| `CGO_ENABLED=0 go test -v ./...` | `darwin/arm64` | **通过** | `internal`（1 个边界守卫用例）+ `internal/gate0`（7 个顶层测试 + 3 个子测试全绿） |
+| `CGO_ENABLED=0 go test -v ./...` | `darwin/arm64` | **通过** | `internal`（1 个边界守卫用例）+ `internal/gate0`（9 个顶层测试 + 3 个子测试全绿） |
 | `go test -race ./...` | `darwin/arm64` | **通过** | `internal`（1.348s）+ `internal/gate0`（38.048s）零 data race |
 | `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./...` | Linux amd64 交叉编译 | **通过** | 输出 `LINUX_OK` |
-| `CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./...` | Windows amd64 交叉编译 | **失败（仅记录不阻塞）** | `mygo/internal/contentrules` 依赖 `golang.org/x/net/publicsuffix`，当前 `go.sum` 未包含该 Windows 条件子包校验条目 |
+| `CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./...` | Windows amd64 交叉编译 | **通过** | 补齐 `golang.org/x/net v0.59.0`（含 `publicsuffix`）校验条目后输出 `WINDOWS_OK`（原发现备注：初始 `go.sum` 未含 `mygo/internal/contentrules` 的 Windows 条件子包校验条目） |
 
 ---
 
-## 五、进入 Wave 1 前需属主拍板冻结的契约项清单
+## 五、进入 Wave 1 前的契约冻结与待办状态
 
-1. **Spike 4 源码模式架构冻结**：确认采用**候选 1**（`internal/doc` 保持 `[零 UI]` + `EditRemote` + `st.Version()` 对账 + 宿主自定义 `Undo/Redo` `MenuItem` 替代 `RoleUndo/RoleRedo`）。
-2. **Spike 2 大文档重解析窗口策略**：确认 M1a 阶段 `internal/syntax` 先直连 `parser.Document.Edit()`（2k 块 `p95 ≤ 0.359 ms`），并预留大文档（> 5k 块 / > 256 KB）分片重解析窗口接口，待 M1b 1 MB 实机 GC/功耗测试决定是否开启。
-3. **Spike 3 真机拼音确认**：请属主运行 `CGO_ENABLED=0 go run ./cmd/spike-ime` 完成上述 5 步简体拼音手测，确认系统拼音候选窗贴光标与滚动跟随无异常后即可启动 Wave 1 5 路并行。
-4. **Windows 交叉编译 `go.sum` 补齐时机**：是否在 Wave 1 前顺带在 `go.mod`/`go.sum` 引入 Windows 条件子包 `golang.org/x/net/publicsuffix`（或保持待 M1b 多平台 CI 时补齐）。
+1. **Spike 4 源码模式架构（已冻结）**：已由属主拍板锁定**候选 1**（`internal/doc` 保持 `[零 UI]` + `EditRemote` + `st.Version()` 对账 + 宿主自定义 `Undo/Redo` `MenuItem` 替代 `RoleUndo/RoleRedo`）。
+2. **Spike 2 大文档重解析窗口策略（已冻结）**：已由属主拍板确认 M1a 阶段 `internal/syntax` 直连 `parser.Document.Edit()`（2k 块 `p95 ≤ 0.359 ms`），并预留大文档（> 5,000 块 / > 256 KB）分片重解析窗口接口，待 M1b ~1 MB 实机 GC/功耗测试决定是否开启。
+3. **Spike 3 真机拼音确认（待确认）**：仅剩此项待属主运行 `CGO_ENABLED=0 go run ./cmd/spike-ime` 完成上述 5 步简体拼音手测，确认系统拼音候选窗贴光标与滚动跟随无异常后即可启动 Wave 1 5 路并行。
+4. **Windows 交叉编译 `go.sum` 补齐（已完成并冻结）**：已在 `go.mod`/`go.sum` 精确补齐 `golang.org/x/net v0.59.0` 校验条目（未升级 `mygo` 且保留全部平台校验），`CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./...` 已通过。

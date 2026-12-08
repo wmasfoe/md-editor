@@ -1,6 +1,6 @@
 # Inkpoint（MyGo Native UI 版）总体架构与 M1 详细设计文档（v2）
 
-> **状态**：v2（已吸收 `Leader` 源码级评审并二次复核 `egoist/mygo@v1.0.0-beta.6` 源码；属主 `e329` 已拍板确认：**核心数据模型已确认**（单一源码事实源 + 增量衍生投影）、**Rust `beta` 分支冻结为只读**、**液态玻璃左侧栏采用选项 2 `glass.Glass{Native: true}` 系统原生玻璃透视桌面 + 关闭液态玻璃材质开关**；**Gate 0 已启动**，落在 `feature/mygo-native-ui-poc`）  
+> **状态**：v2（**Gate 0 已完成并冻结契约**，已基于 `egoist/mygo@v1.0.0-beta.6` 实测并吸收 6 处 API 差异；属主已拍板确认：**核心数据模型**（单一源码事实源 + 增量衍生投影）、**Rust `beta` 分支冻结为只读**、**液态玻璃左侧栏采用选项 2 `glass.Glass{Native: true}` + 关闭开关**、**源码模式共享撤销锁定候选 1**、**M1a 直连 `parser.Document.Edit()` 并预留分片重解析窗口**、**三端交叉编译 `go.sum` 已补齐**；**待属主完成 `cmd/spike-ime` 5 步简体拼音手测确认后启动 Wave 1**）  
 > **日期**：2026-12-08  
 > **目标分支**：`feature/mygo-native-ui-poc`（限时实验分支；从 `main` 切出后单 commit 清理旧 TS/Rust 文件，纯 Go 干净根目录，落在 Orca 托管 worktree；通过 Go/No-Go 前绝不合回 `main`）  
 > **工具链**：Go `1.27.3+`（本机 `go1.27.4 darwin/arm64`）、`github.com/egoist/mygo@v1.0.0-beta.6`、`CGO_ENABLED=0`  
@@ -25,12 +25,12 @@
   - `feature/mygo-native-ui-poc`：限时实验线，在通过 Gate 1 前**不接正式发版 / R2 自动更新 / QuickLook**，也不追 `main` 的外围新功能（如引用图、移动文件自动修链接）。
   - 在 `docs/architecture/` 保留一份指向 `main` 分支 `docs/agent/specs/` 的行为契约索引，防止规范漂移。
 
-### Gate 0（1–2 天单人 Spike，进入 Wave 1 并行开发前必过）
-任一项卡住先调设计，**未过 Gate 0 不批量拉起并行 worker**：
-1. **`CachedLayout` 闭包封装**：验证 `ui.ShapeRichTextWith` 未导出返回类型的封装编译通过、`ui.Tester.Stats()` 确认零多余 shaping；
-2. **`parser.Document.Edit()` 真实延迟**：在**混合结构** 1k / 2k 段 / 1 MB 文档的**头部（offset 0 附近）与中部**（禁止只测尾部 `Append`）测量 `Edit()` 耗时与 `allocs/op`；若头/中部编辑因整串拼接与 `tail` 克隆导致 >2 ms，则提前启用分片重解析窗口；
-3. **macOS 真机中文 IME**：最小 `ui.TextInputClient` 画布用系统拼音实测：普通行、空引用行、粗体边界、emoji 旁、滚动后候选窗跟随、连续多次 `SetMarkedText`、失焦 `UnmarkText` 提交；
-4. **源码模式共享撤销方案定型**：实测 `ui/editor` 与外部 `Session` 联动时 `Cmd+Z` / `Cmd+Shift+Z`、macOS 菜单栏 `Edit → Undo/Redo` 可用态、以及长按字母重音替换，对比「外包监听同步 vs 底层直用 `ui/editor.Buffer`」。
+### Gate 0（已完成并冻结契约，待属主 5 步真机拼音手测确认后启动 Wave 1）
+实测数据与基线记录见 [gate0-spike-report.md](./gate0-spike-report.md)：
+1. **`CachedLayout` 闭包封装（已通过）**：`CGO_ENABLED=0` 编译通过，明暗主题切换与重绘 0 次多余 shaping（`CacheShapes=1, CacheHits=3`）；
+2. **`parser.Document.Edit()` 真实延迟（已通过并冻结策略）**：1k/2k 块混合结构全矩阵 `p95 ≤ 0.359 ms`；~1 MB（33,698 块）头部因 `d.src` 全串拼接与 `tail` 克隆（`sizeof(Block)=272 B`）致 `p95 = 2.318 ms`（`10.52 MB/op`）。**已冻结策略**：M1a 直连 `parser.Document.Edit()`，`internal/syntax` 预留大文档（`> 5,000` 块或 `> 256 KB`）分片重解析窗口扩展点，待 M1b ~1 MB 实机 GC/功耗实测后决定是否启用；
+3. **macOS 真机中文 IME（自动化与烟测通过，待属主 5 步简体拼音手测）**：Display UTF-16 `TextInputClient` 单测全绿，AppKit/Metal 实窗与 `plugins/automation` 烟测通过；待属主运行 `CGO_ENABLED=0 go run ./cmd/spike-ime` 完成真机拼音候选窗确认；
+4. **源码模式共享撤销方案（已通过并冻结候选 1）**：实测对比候选 1 与候选 2 后锁定**候选 1**（见第 4.5 节），保持 `[零 UI]` 包纯洁并避免 `+7.15 MB` 体积与 `+5.85 s` 冷编译税。
 
 ### Gate 1（M1 退出 Go/No-Go 决策）
 必须同时满足以下三项才继续投入 M2/M3，否则归档实验分支收拢回既有路线：
@@ -86,7 +86,7 @@ flowchart TB
 md-editor/
 ├── go.mod                      # go 1.27.3，核心仅依赖 github.com/egoist/mygo@v1.0.0-beta.6
 ├── go.sum
-├── mygo.json                   # 应用元数据、文件关联 (.md/.markdown/.mdown/.mkd)、macOS 配置
+├── mygo.json                   # 应用元数据、文件关联 (.md/.markdown/.mdown/.mkd)；注：icon 接收 PNG（默认 resources/icon.png），macos.icon 仅接收 .car/.icon/.icns，main 指向 "./cmd/inkpoint"
 ├── AGENTS.md                   # 纯 Go 开发/测试/分支/Commit 规范
 ├── LICENSE                     # GPL-3.0-or-later
 ├── NOTICE
@@ -117,7 +117,7 @@ md-editor/
     └── mcp/                    # [M3, 零 UI] modelcontextprotocol/go-sdk 本地 MCP Server
 ```
 
-**依赖边界守卫（CI 自动单测）**：所有标注 `[零 UI]` 的包**严禁** import `github.com/egoist/mygo` 或 `github.com/egoist/mygo/ui`（仅允许纯标准库的 `mygo/ui/markdown/parser` 与 `mygo/ui/syntax`）。*(注：若 Gate 0 结论倾向直接复用 `ui/editor.Buffer`，需单独评估并显式更新此边界规则。)*
+**依赖边界守卫（CI 自动单测，Gate 0 已冻结）**：所有标注 `[零 UI]` 的包**严禁** import `github.com/egoist/mygo`、`github.com/egoist/mygo/ui` 或 `github.com/egoist/mygo/ui/editor`（仅允许纯标准库的 `mygo/ui/markdown/parser` 与 `mygo/ui/syntax`）。*(注：Gate 0 Spike 4 已锁定候选 1，确认 `internal/doc` 不直接封装 `ui/editor.Buffer`。)*
 
 ---
 
@@ -182,8 +182,8 @@ type Composition struct {
 ### 4.2 块内相对 `OffsetMap` 与 `joinTexts` 重扫规则（`internal/typeset`）
 
 - **`MapPiece` 存块内相对字节偏移**（相对 `VisualBlock.SrcStart`），文档头部插入 1 字节时，下方未变块**只需平移 `SrcStart`/`SrcEnd`，其 `InlineProjection`、`OffsetMap` 与 `CachedLayout` 全部保持有效！**
-- **正确处理 `parser` 的 `joinTexts` 合并**：核实 `mygo/ui/markdown/parser/inline.go` 后，`joinTexts` 会把 `\*` 转义、`&amp;` 实体、以及多行引用/列表剥离 `> ` 前缀后的续行合并为单个 `Inline{Kind: Text}`，此时 **`len(inl.Text) != inl.End - inl.Start`**。
-  - **规则**：构建 `OffsetMap` 时，若 `src[inl.Start:inl.End] == inl.Text` 走快路径生成 1 段 `PieceText`；**否则**按 `d.Line(blockIdx, k)` 逐行重扫，把引用/列表续行前缀记为 `PieceHidden`，把 `\*` 转义与 HTML 实体记为 `PieceEntity`（整段映射到解码后的 rune），严禁假设 `parser.Text` 是 1:1 切片。
+- **正确处理 `parser` 的 `joinTexts` 合并与多行 `SoftBreak`**：核实 `mygo/ui/markdown/parser/inline.go` 与 `html.go` 后，`joinTexts` 会把 `\*` 转义、`&amp;` 实体合并为单个 `Inline{Kind: Text}`（`len(inl.Text) != inl.End - inl.Start`）；在多行引用/列表中，换行处的 `Inline{Kind: SoftBreak}` 本身会跨越 `\n> `（实测 `End - Start = 3`），而跨行行内代码 `Inline{Kind: Code}` 亦会因剥离 `> ` 续行前缀导致 `len(inl.Text) != inl.End - inl.Start`。
+  - **规则**：构建 `OffsetMap` 时，若 `src[inl.Start:inl.End] == inl.Text` 走快路径生成 1 段 `PieceText`；**否则**按 `d.Line(blockIdx, k)` 与 `d.LineCount(blockIdx)` 逐行重扫（已实测 `d.Line(i, k)` 对包括 `Paragraph`/`Heading` 在内的所有含 `segs` 叶块均有效），把引用/列表续行前缀记为 `PieceHidden`，把 `\*` 转义与 HTML 实体记为 `PieceEntity`（整段映射到解码后的 rune），严禁假设 `parser.Text` 是 1:1 切片。
 
 ```go
 type PieceKind uint8
@@ -214,7 +214,10 @@ type MapPiece struct {
 
 ### 4.3 复合缓存键与未导出 `*text.Layout` 闭包封装
 
-已核实 `ui/shaperich.go` 返回 `*internal/text.Layout`（未导出类型，外部包不能做 struct/map 字段），且 `parser.Block.Revision()` 对 `CodeBlock`/`HTMLBlock`/`Frontmatter`/`ThematicBreak`/`MathBlock` 恒为 `0`、Setext 标题改级（`---` ↔ `===` ↔ 段落）时 `rev` 可能不变：
+已核实 `ui/shaperich.go` 返回 `*internal/text.Layout`（未导出类型，外部包不能做 struct/map 字段），且 `parser.Block.Revision()` 对 `CodeBlock`/`HTMLBlock`/`Frontmatter`/`ThematicBreak`/`MathBlock` 恒为 `0`、Setext 标题改级（`---` ↔ `===`）时 `rev` 不变。同时需注意 3 项 `mygo@v1.0.0-beta.6` 实测 API 约束：
+1. `l.Selection(from, to)` 返回 `[]internal/text.Rect`（非 `[]ui.Rect`），`CachedLayout.Selection` 闭包内必须逐项显式转换 `ui.Rect(r)`；
+2. `ui.Tester.Stats().Shaped` 仅统计 `ui.Text` / `ui.TextEdit`，不统计 `ShapeRichTextWith`，自绘画布零冗余 shaping 必须通过 `LayoutCache` 自带计数器验证；
+3. `Context.ShapeRichText(spans, attrs, width)` 仅支持纯宽度参数（走窗口 `text.System`），带 `TextShape` 的 `ui.ShapeRichTextWith` 仅为包级函数（走 `text.Shared()`）。
 
 ```go
 // LayoutKey 唯一决定一段文本的 shaping 几何；刻意不含 Dark bool（切深浅色只重绘，不重排）。
@@ -249,10 +252,11 @@ type CachedLayout struct {
 - **`UnmarkText()` 必须提交**：失焦时 MyGo 引擎调用 `UnmarkText()`（语义为保留已组词文本并结束组词）；因 `Composition` 不在 `Buffer` 中，`UnmarkText()` **必须把 `comp.Text` 以 `OriginIMECommit` 提交进 `Session`**。
 - **强制 flush 时机**：切换标签、执行保存、`Cmd+/` 切换源码模式前，先 flush 活跃组词。
 
-### 4.5 源码模式（`Cmd+/`）共享撤销的两个候选方案（Gate 0 定型）
-因 `ui/editor/input.go` 在 `Command(name, run==false)`（查询 macOS `Edit → Undo/Redo` 菜单可用态）时直接读 `ed.buf().CanUndo()/CanRedo()`，且 `OnInput` 不拦截非选区处的 IME 替换（如长按字母选重音）：
-- **候选 1**：源码模式监听 `editor.Buffer` 变更同步回 `Session`，并在宿主菜单命令层覆盖 `Edit → Undo/Redo` 的 enabled 判定与执行路由；
-- **候选 2**：评估 `internal/doc` 底层直接封装 `ui/editor.Buffer`（复用其 `internal/rope`、per-line 行尾、`EditRemote` 变基与多视图同步），仅在 Gate 0 确认它对无窗口单测与体积无负面影响后采用。
+### 4.5 源码模式（`Cmd+/`）共享撤销方案（Gate 0 已冻结：**候选 1**）
+已核实 `ui/editor/input.go` 在 `Command(name, run==false)` 时直接读 `ed.buf().CanUndo()/CanRedo()`（绕过 `OnInput`），`ui/menu_edit.go` 在 macOS 上 `EditItems()` 不包含 `"undo"`，顶部菜单 `mygo.RoleUndo`/`RoleRedo` 直接走 `SurfaceCommandEnabled`；同时 `ReplaceText` 在非选区替换（如 macOS 长按字母选重音）时亦绕过 `OnInput`。基于 Spike 4 量化对比，属主已拍板锁定**候选 1**：
+1. **`[零 UI]` 核心**：`internal/doc` 保持零 UI 依赖，自持源码字节、`Selection` 与共享 `Transaction` 撤销栈；
+2. **源码缓冲区双向同步**：`internal/editorview` 源码视图适配器通过 `EditRemote` 将 `Session` 变更推入 `editor.Buffer`，并用 `ui.Effect` 订阅 **`editor.State.Version()`**（内置 `st.ed.track()`），自动捕获绕过 `OnInput` 的非选区 IME 替换，回滚 `Buffer` 局部撤销后归一进 `Session` 单一撤销栈；
+3. **菜单可用态一致**：宿主菜单栏 `Edit → Undo / Redo` **禁止使用 `mygo.RoleUndo` / `mygo.RoleRedo`**，改用绑定 `activeSession.CanUndo()` / `CanRedo()` 的自定义 `mygo.MenuItem`（配 `CmdOrCtrl+Z` / `Shift+CmdOrCtrl+Z` 加速器），并在 `editor.State.OnInput` 中同步拦截 `InputCommand` / `Cmd+Z` / `Cmd+Shift+Z`。
 
 ---
 
