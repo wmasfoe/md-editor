@@ -10,7 +10,6 @@ import { useDocumentSnapshot } from "../../app/document-store";
 import { useDocumentUiStore } from "../../app/stores/document-ui-store";
 import { useFileTreeStore } from "../../app/stores/file-tree-store";
 import { useSidebarStore } from "../../app/stores/sidebar-store";
-import type { SidebarMode } from "../../types";
 import { cx } from "../../lib/cx";
 import { countMatchedFiles } from "./file-search";
 
@@ -23,42 +22,12 @@ export interface AppSidebarProps {
 const sidebarHeaderIconButtonClassName =
   "grid size-7 place-items-center rounded-lg border-0 bg-transparent text-[var(--theme-control-text)] transition-[background-color,color,transform] duration-120 ease-out hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] [&_svg]:size-4 [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:stroke-[1.35] [&_svg]:[stroke-linecap:round] [&_svg]:[stroke-linejoin:round]";
 
-interface SidebarModeMeta {
-  readonly nameKey: "sidebar.files" | "sidebar.outline";
-  readonly ariaKey: "sidebar.fileTreeAria" | "sidebar.outlineAria";
-  readonly switchKey: "sidebar.switchToFiles" | "sidebar.switchToOutline";
-  readonly Icon: typeof FolderIcon;
-}
-
-/**
- * 侧栏两种模式的命名与图标。
- *
- * 关系图谱不在这里：它是主编辑区的一种界面（见 `ReferenceGraphSurface`），
- * 侧栏只负责文件与大纲，避免同一份图谱出现两个入口、两套状态。
- */
-const SIDEBAR_MODE_ORDER: readonly SidebarMode[] = ["files", "outline"];
-
-const SIDEBAR_MODES: Record<SidebarMode, SidebarModeMeta> = {
-  files: {
-    nameKey: "sidebar.files",
-    ariaKey: "sidebar.fileTreeAria",
-    switchKey: "sidebar.switchToFiles",
-    Icon: FolderIcon,
-  },
-  outline: {
-    nameKey: "sidebar.outline",
-    ariaKey: "sidebar.outlineAria",
-    switchKey: "sidebar.switchToOutline",
-    Icon: QueueListIcon,
-  },
-};
-
 /**
  * 桌面端主界面侧边栏组件。
  *
  * 职责：
  * 1. 展现移动端遮罩 Backdrop 与桌面端分栏 Aside 布局；
- * 2. 头部导航：文件 / 大纲 / 关系三态分段控件，并提供快速文件搜索入口；
+ * 2. 头部导航：在“文件树”与“文档大纲”之间切换，并提供快速文件搜索入口；
  * 3. 实时文件检索输入栏与匹配数量统计（搜索状态完全内聚在侧栏内部，避免输入影响主工作区）；
  * 4. 底部文档状态栏（DocumentBar）：模式切换（所见即所得/源码）及快捷打开偏好设置。
  */
@@ -84,7 +53,7 @@ export function AppSidebar({
     [folderTree, fileSearchQuery],
   );
 
-  const sidebarTitle = t(SIDEBAR_MODES[sidebarMode].nameKey);
+  const sidebarTitle = sidebarMode === "files" ? t("sidebar.files") : t("sidebar.outline");
   const showFileSearch = sidebarMode === "files" && isFileSearchOpen;
 
   return (
@@ -111,7 +80,7 @@ export function AppSidebar({
             borderRightWidth: isSidebarVisible ? 1 : 0,
           } as CSSProperties
         }
-        aria-label={t(SIDEBAR_MODES[sidebarMode].ariaKey)}
+        aria-label={sidebarMode === "files" ? t("sidebar.fileTreeAria") : t("sidebar.outlineAria")}
         aria-hidden={!isSidebarVisible}
         inert={!isSidebarVisible}
       >
@@ -122,31 +91,25 @@ export function AppSidebar({
           className="border-b-0 bg-transparent"
         />
 
-        {/* 侧栏顶栏：文件/大纲模式分段控件、标题与搜索开关 */}
+        {/* 侧栏顶栏：模式切换按钮、标题与搜索开关 */}
         <div className="grid h-10 shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 border-b border-[var(--theme-border)] bg-[var(--theme-chrome)] px-2.5">
-          <div className="flex items-center gap-0.5">
-            {SIDEBAR_MODE_ORDER.map((mode) => {
-              const { Icon, switchKey } = SIDEBAR_MODES[mode];
-              const isActive = sidebarMode === mode;
-              const label = t(switchKey);
-              return (
-                <button
-                  key={mode}
-                  type="button"
-                  className={cx(
-                    sidebarHeaderIconButtonClassName,
-                    isActive && "bg-[var(--theme-control-active)] text-[var(--theme-title)]",
-                  )}
-                  aria-label={label}
-                  aria-pressed={isActive}
-                  title={label}
-                  onClick={() => setSidebarMode(mode)}
-                >
-                  <Icon aria-hidden="true" />
-                </button>
-              );
-            })}
-          </div>
+          <button
+            type="button"
+            className={sidebarHeaderIconButtonClassName}
+            aria-label={
+              sidebarMode === "files" ? t("sidebar.switchToOutline") : t("sidebar.switchToFiles")
+            }
+            title={
+              sidebarMode === "files" ? t("sidebar.switchToOutline") : t("sidebar.switchToFiles")
+            }
+            onClick={() => setSidebarMode(sidebarMode === "files" ? "outline" : "files")}
+          >
+            {sidebarMode === "files" ? (
+              <FolderIcon aria-hidden="true" />
+            ) : (
+              <QueueListIcon aria-hidden="true" />
+            )}
+          </button>
           <strong className="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-center text-[13px] font-medium leading-none text-[var(--theme-title)]">
             {sidebarTitle}
           </strong>
