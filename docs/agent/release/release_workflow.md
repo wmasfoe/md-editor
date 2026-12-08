@@ -128,19 +128,27 @@ curl -s https://download.jiaqi.im/api/inkpoint/releases | head -c 400
 - 独立并行 job：`Lint & Format`、`Typecheck`、`Unit Tests`、`Rust Validation (macOS|Linux|Windows)`、`Release Script Tests (macOS)`、`Web Diagram E2E`、`Build Linux AppImage`。
 - 桌面端浏览器 E2E 是 PR CI 的最长链路（曾占单 job 12m27s 中的 9m29s），因此拆成 `Browser E2E (1..N/N)` 的 Playwright `--shard` 分片并行 job；
   分片由 `matrix.shard` 列表决定，`--shard=<n>/${{ strategy.job-total }}` 自动跟随，失败时上传 `playwright-report-shard-<n>`（含 trace）。
-- **分片数受 macOS 并发上限约束**：Free/Pro 账号同时只能跑 5 个 macOS job，而同一 run 里
-  `Release Script Tests (macOS)` 与 `Rust Validation (macOS)` 各占 1 个，所以桌面 E2E 停在 **3 片**（2 + 3 = 5）。
-  实测 4 片时 `Browser E2E (4/4)` 与 `Rust Validation (macOS)` 会在队列里等前一个 macOS job 腾出槽位。
-  要加片必须先把不依赖 macOS 的套件迁走（`Web Diagram E2E` 已迁到 `ubuntu-latest`）；
-  桌面端 E2E 本身建议保留在 macOS，因为应用里有 `isMac` 分支（如 `packages/app-ui/src/keyboard.ts`），
-  只有 darwin 上才会真正走到 Meta/⌘ 路径。
+- **PR CI 只有 2 个 macOS 槽位**：`Release Script Tests (macOS)`（只跑 `llama-runtime-bundle.test.mjs`，因为它依赖 `otool`/`codesign`）与
+  `Rust Validation (macOS)`。其余 job 跑在 `ubuntu-latest`（`Build Linux AppImage` 用 `ubuntu-22.04`，
+  `Rust Validation (Windows)` 用 `windows-latest`）。
+  `ubuntu-24.04-arm` 只出现在 `release-desktop.yml` 的 Linux ARM64 构建里，PR CI 不用。
+  这么分的根因是 macOS runner 容量紧张：排队满 15m01s 会被 GitHub 直接取消，曾把 `Browser E2E` 与 `v0.28.1` 的发布打挂。
+- 桌面端浏览器 E2E 现在跑在 `ubuntu-latest`（`vite --mode e2e` 的浏览器态，不需要 macOS 环境），
+  所以 **E2E spec 里禁止硬编码 `Meta+…`**：统一用 `apps/desktop/e2e/editor-e2e-helpers.ts` 的 `MOD_KEY`，
+  或用 `process.platform === "darwin" ? … : …` 分支（如 `Control+End` 到文末、`Control+y` 重做）。
+  唯一例外是 `codemirror-menu-select-all.spec.ts`：它的 `beforeEach` 主动把 `navigator.platform` mock 成 `MacIntel`
+  以加载 CM6 的 macOS keymap，所以那里必须继续用 `Meta+z`。
+- 分片数保持 **3 片**不变（增减分片只需改 `matrix.shard` 列表）。
 - `All Checks Passed` 是唯一的汇总门禁：它遍历 `needs` 里所有上游 job 的 `result`，
   **新增 job 只加到 `needs` 列表即可**，不需要再手写判断表达式（旧实现每加一个 job 就要改一次 shell 字符串，漏改会静默放行）。
   唯一允许 `skipped` 的是 `build-linux-appimage`（仅 `pull_request` 运行），且该容忍在 PR 事件上无效。
 
 ### 发版：`release-desktop.yml` / `release-beta.yml`
 
-- 顺序：`verify` 与四个平台构建**并行** → `publish-*` 发布。
+- 顺序：`verify` 与四个平台构建**并行** → `publish-*` 发布。两个 `publish-*` job 都跑在 `ubuntu-latest`：
+  Tauri 更新包签名在各平台构建 job 内完成（当前 CI 构建并无 Apple 公证步骤），
+  发布只是在 `ubuntu-latest` 上做 shell + node + `gh` + wrangler，没有 macOS 专属步骤。
+  macOS 的 `shasum -a 256` 已换成 GNU `sha256sum`（输出格式一致）。
 - `verify`（ubuntu）跑 JS 侧全量门禁（oxlint / prettier / structure / typecheck / `pnpm test`）。
   它存在的原因：tag 指向的 `chore(release): release x.y.z` 提交由发版脚本生成，**从未经过 PR CI**。
   **这个前提是这个取舍成立的基础**：如果有人直接在任意提交上打 `v*` tag（手糊 tag、cherry-pick 分支），

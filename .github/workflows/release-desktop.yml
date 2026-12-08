@@ -328,7 +328,11 @@ jobs:
       - build-linux-x64
       - build-linux-arm64
       - build-windows-x64
-    runs-on: macos-latest
+    # 发布 job 本身只是 shell + node + `gh` + wrangler，没有任何 macOS 专属操作
+    # （Tauri 更新包签名早在各平台构建 job 内完成，CI 目前也没有 Apple 公证步骤），因此跑在 ubuntu 上。
+    # 曾经的 macos-latest 会因 macOS runner 排队满 15m01s 被 GitHub 自动取消，
+    # v0.28.1 的发布就是这样丢的；而发布是不可逆动作，重排队代价远高于换 runner。
+    runs-on: ubuntu-latest
     permissions:
       contents: write
 
@@ -484,7 +488,10 @@ jobs:
           win_arm64_url="$(to_url "$win_arm64_file")"
 
           export DMG_DOWNLOAD_URL="$dmg_url"
-          export DMG_SHA256="$( [ -n "$dmg_file" ] && shasum -a 256 "$dmg_file" | awk '{print $1}' || echo "" )"
+          # 用 GNU coreutils 的 `sha256sum`（ubuntu 自带），不再隐式依赖 macOS 的
+          # `shasum`（perl 实现）。输出格式与 `shasum -a 256` 一致：hash + 空格 + 文件名，
+          # 因此 `awk '{print $1}'` 与下游脚本的 64 位十六进制校验都不变。
+          export DMG_SHA256="$( [ -n "$dmg_file" ] && sha256sum "$dmg_file" | awk '{print $1}' || echo "" )"
           export DMG_FILE_NAME="$( [ -n "$dmg_file" ] && basename "$dmg_file" || echo "" )"
           export CASK_OUTPUT_PATH="homebrew-tap/Casks/md-editor.rb"
           export CASK_RELEASE_REPOSITORY="wmasfoe/homebrew-tap"
@@ -494,17 +501,17 @@ jobs:
           node scripts/release/write-homebrew-cask.mjs
 
           export LINUX_X64_DOWNLOAD_URL="$linux_x64_url"
-          export LINUX_X64_SHA256="$( [ -n "$linux_x64_file" ] && shasum -a 256 "$linux_x64_file" | awk '{print $1}' || echo "" )"
+          export LINUX_X64_SHA256="$( [ -n "$linux_x64_file" ] && sha256sum "$linux_x64_file" | awk '{print $1}' || echo "" )"
           export LINUX_ARM64_DOWNLOAD_URL="$linux_arm64_url"
-          export LINUX_ARM64_SHA256="$( [ -n "$linux_arm64_file" ] && shasum -a 256 "$linux_arm64_file" | awk '{print $1}' || echo "" )"
+          export LINUX_ARM64_SHA256="$( [ -n "$linux_arm64_file" ] && sha256sum "$linux_arm64_file" | awk '{print $1}' || echo "" )"
           export INSTALL_SCRIPT_OUTPUT_PATH="homebrew-tap/install-md-editor.sh"
 
           node scripts/release/write-install-script.mjs
 
           export WIN_X64_DOWNLOAD_URL="$win_x64_url"
-          export WIN_X64_SHA256="$( [ -n "$win_x64_file" ] && shasum -a 256 "$win_x64_file" | awk '{print $1}' || echo "" )"
+          export WIN_X64_SHA256="$( [ -n "$win_x64_file" ] && sha256sum "$win_x64_file" | awk '{print $1}' || echo "" )"
           export WIN_ARM64_DOWNLOAD_URL="$win_arm64_url"
-          export WIN_ARM64_SHA256="$( [ -n "$win_arm64_file" ] && shasum -a 256 "$win_arm64_file" | awk '{print $1}' || echo "" )"
+          export WIN_ARM64_SHA256="$( [ -n "$win_arm64_file" ] && sha256sum "$win_arm64_file" | awk '{print $1}' || echo "" )"
           export WINDOWS_INSTALL_SCRIPT_OUTPUT_PATH="homebrew-tap/install-md-editor.ps1"
 
           node scripts/release/write-install-script-windows.mjs

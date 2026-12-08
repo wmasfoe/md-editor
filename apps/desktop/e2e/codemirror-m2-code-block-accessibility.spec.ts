@@ -1,5 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
+import { MOD_KEY } from "./editor-e2e-helpers";
+
 const ACCESSIBILITY_FIXTURE = [
   "Before",
   "",
@@ -49,7 +51,7 @@ test.describe("CodeMirror M2 code-block accessibility", () => {
     await expect(page.locator(".cm-content"), "Tab 后焦点必须仍在内容区").toBeFocused();
     await page.keyboard.press("Tab");
     await expect(page.locator(".cm-content"), "再按一次仍须留在内容区").toBeFocused();
-    await page.keyboard.press("Meta+z"); // 撤销上一步缩进，保持夹具文本不变
+    await page.keyboard.press(`${MOD_KEY}+z`); // 撤销上一步缩进，保持夹具文本不变
 
     await expect(language).toHaveValue("typescript");
     await expect(select).toHaveAccessibleName(/select code block body/iu);

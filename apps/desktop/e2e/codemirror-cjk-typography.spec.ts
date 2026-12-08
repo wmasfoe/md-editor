@@ -51,7 +51,8 @@ test.describe("中文排版规范化（真实 desktop app · 命令面板路径�
     await expect.poll(() => readDoc(page)).toBe("中文 English 混排，测试\n\n`中文code`保持原样\n");
 
     // 单事务：一次撤销回到排版前的全文（含选区内的所有改动）。
-    await page.keyboard.press("Meta+z");
+    // 修饰键：macOS 走 Meta/⌘，Linux/Windows 走 Control，否则 Linux CI 上这个撤销不会发生。
+    await page.keyboard.press(`${MOD_KEY}+z`);
     await expect.poll(() => readDoc(page)).toBe(DOC);
   });
 

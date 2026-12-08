@@ -124,9 +124,16 @@ jobs:
       - name: Validate release version files
         run: node scripts/release/validate-release-version.mjs
 
-  # 发布脚本断言（llama dylib 闭包、sidecar 启动等）依赖 `otool`，在 ubuntu 的
-  # Unit Tests job 里会被 `skip: process.platform !== "darwin"` 跳过。单独用 macOS
-  # runner 跑，否则 `tauri.macos.conf.json` 的裁剪改动在 CI 中完全没有验证。
+  # 这个 job 只保留 macOS 专属的发布脚本断言，因此必须留在 macOS runner：
+  # `llama-runtime-bundle.test.mjs` 是 `test:release` 里唯一依赖 darwin 的文件
+  # （拆包用 `otool -L`、签名用 arm64 `codesign`、并真实启动 `llama-server`），
+  # 在 ubuntu 的 Unit Tests job 里会被 `skip: process.platform !== "darwin"` 跳过，
+  # 一旦不单独跑，`tauri.macos.conf.json` 的裁剪改动在 CI 中就没有任何验证。
+  #
+  # 只跑这一个文件而不是 `pnpm test:release`：其余 `scripts/release/*.test.mjs` 与
+  # `scripts/mobile/*.test.mjs` 已在 `Unit Tests`（ubuntu）里执行过，重复跑只会
+  # 白占 macOS 并发槽位。它零 npm 依赖（只用 `node:*` 内置模块），所以这里不需要
+  # `pnpm install`——省掉装依赖正是这个 job 缩减后的主要收益。
   test-release-scripts:
     name: Release Script Tests (macOS)
     runs-on: macos-latest
@@ -134,34 +141,27 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 11.6.0
-
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version-file: .node-version
-          cache: pnpm
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
 
       - name: Run release script tests (macOS-only bundle assertions)
-        run: pnpm test:release
+        run: node --test scripts/release/llama-runtime-bundle.test.mjs
 
   # 桌面端浏览器 E2E 是 PR CI 的最长链路（曾占 12m 里的 9m30s），因此按 Playwright
   # 的 `--shard` 切片并行跑：每个 shard 是独立 runner，互不干扰，setup 开销固定。
   #
-  # 为什么停在 3 片而不更多：macOS runner 的并发上限是 5（Free/Pro）。同一 run 里
-  # 还有 Release Script Tests 和 Rust Validation (macOS) 各占 1 个槽位（2 + 3 = 5）。
-  # 实测 4 片时 `Browser E2E (4/4)` 和 `Rust Validation (macOS)` 确实在排队，
-  # 要开第 4 片必须先把 Web Diagram E2E 这类不依赖 macOS 的 job 迁到 ubuntu。
-  # 增减分片只需改下面的 `matrix.shard` 列表，`strategy.job-total` 会自动跟上。
+  # 跑在 `ubuntu-latest` 而不是 macOS：它只是 Playwright Chromium 里的浏览器态（
+  # `vite --mode e2e`），不需要 macOS 环境；而 macOS runner 排队（15m01s 超时取消）
+  # 曾直接打挂发版。迁走后 PR CI 的 macOS 槽位只剩 2 个：`Release Script Tests (macOS)`
+  # 与 `Rust Validation (macOS)`。
+  #
+  # 分片保持 3 片不变（增减分片只需改下面的 `matrix.shard` 列表，
+  # `strategy.job-total` 会自动跟上）。
   test-e2e-desktop:
     name: Browser E2E (${{ matrix.shard }}/${{ strategy.job-total }})
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
@@ -187,8 +187,9 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # `--with-deps` 补齐 Linux 上 Chromium 需要的系统库（与 Web Diagram E2E 一致）。
       - name: Install Playwright Chromium
-        run: pnpm --filter @md-editor/desktop exec playwright install chromium
+        run: pnpm --filter @md-editor/desktop exec playwright install --with-deps chromium
 
       # 直接调用 playwright 而不是 `test:browser` 脚本，避免 pnpm 参数透传歧义。
       - name: Run E2E tests
@@ -209,11 +210,9 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # 桌面端 E2E 留在 macOS 是有意义的：应用里有 `isMac` 分支（如
-  # `packages/app-ui/src/keyboard.ts`），E2E 里的 `MOD_KEY` 会在 darwin 上跑 Meta 路径。
-  # 而这个 web 图表套件只测 `apps/web` 的 Playwright Chromium，自己就按
+  # 这个 web 图表套件只测 `apps/web` 的 Playwright Chromium，自己就按
   # `navigator.platform` 选修饰键，也没有像素级基准图（截图只做产物），
-  # 且它已经不在 macOS 瓶颈上——放到 ubuntu 既快又能腾出 macOS 并发槽位。
+  # 留在 ubuntu 既快又不占 macOS 并发槽位（桌面端 E2E 也已迁到 ubuntu，见上）。
   test-e2e-web-diagram:
     name: Web Diagram E2E
     runs-on: ubuntu-latest
