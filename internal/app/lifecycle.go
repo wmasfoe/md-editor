@@ -71,6 +71,11 @@ func (a *App) makePaneCallbacks(id workspace.TabID) EditorCallbacks {
 		OnLinkClick: func(target string) {
 			_ = a.HandleLinkClick(id, target)
 		},
+		OnToggleSourceMode: func() {
+			if a.tabs.ActiveID() == id {
+				a.ToggleSourceMode()
+			}
+		},
 	}
 }
 
@@ -848,6 +853,80 @@ func (a *App) RedoActive() bool {
 		a.RecomputeSearch()
 	}
 	return ok
+}
+
+// CopyActiveAsHTML copies the current selection as HTML (or the full document
+// when there is no selection) to the host clipboard.
+func (a *App) CopyActiveAsHTML() bool {
+	pane := a.ActivePane()
+	if pane == nil {
+		return false
+	}
+	hp, ok := pane.(HTMLCopyPane)
+	if !ok {
+		return false
+	}
+	plain, htmlStr := hp.SelectedPlainAndHTML()
+	if htmlStr == "" {
+		htmlStr = hp.CopyDocumentHTML()
+		plain = pane.Session().Text()
+	}
+	if htmlStr == "" {
+		return false
+	}
+	if hc, ok := a.cfg.Host.(HTMLClipboardHost); ok {
+		if err := hc.WriteClipboardHTML(plain, htmlStr); err != nil {
+			a.showBanner("error", fmt.Sprintf("复制 HTML 失败：%v", err))
+			return false
+		}
+		return true
+	}
+	if err := a.cfg.Host.WriteClipboardText(htmlStr); err != nil {
+		a.showBanner("error", fmt.Sprintf("复制 HTML 失败：%v", err))
+		return false
+	}
+	return true
+}
+
+// ApplyFormatCommand forwards a formatting menu command to the active EditorPane
+// when it implements FormatCommandPane.
+func (a *App) ApplyFormatCommand(cmd string) bool {
+	pane := a.ActivePane()
+	if pane == nil {
+		return false
+	}
+	fp, ok := pane.(FormatCommandPane)
+	if !ok {
+		return false
+	}
+	var changed bool
+	switch cmd {
+	case "bold":
+		changed = fp.ToggleBold()
+	case "italic":
+		changed = fp.ToggleItalic()
+	case "strike":
+		changed = fp.ToggleStrike()
+	case "code":
+		changed = fp.ToggleInlineCode()
+	case "highlight":
+		changed = fp.ToggleHighlight()
+	case "h0":
+		changed = fp.SetHeading(0)
+	case "h1":
+		changed = fp.SetHeading(1)
+	case "h2":
+		changed = fp.SetHeading(2)
+	case "h3":
+		changed = fp.SetHeading(3)
+	}
+	if changed {
+		a.syncTabSignals()
+		if a.findOpenSig.Peek() {
+			a.RecomputeSearch()
+		}
+	}
+	return changed
 }
 
 // HandleLinkClick routes Cmd+Click on links: #fragment jumps to heading,

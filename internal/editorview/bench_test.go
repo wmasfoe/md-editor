@@ -117,7 +117,8 @@ func maxMs(samples []time.Duration) float64 {
 }
 
 // TestMixed2kEditorViewLatencyMatrix measures end-to-end WYSIWYG latency
-// (Session.Apply + syntax.Edit + Projector.Update + visible LayoutCache & Fenwick update)
+// (Session.Apply + syntax.Edit + Projector.Update + visible LayoutCache & Fenwick update,
+// both with Outline sidebar closed and Outline() refreshed on every edit)
 // across Head / Middle / Tail x Type / Backspace / Enter / ArrowDown on a 2,000+ block
 // mixed-structure document, asserting Gate 1 p95 <= 16 ms.
 func TestMixed2kEditorViewLatencyMatrix(t *testing.T) {
@@ -125,63 +126,69 @@ func TestMixed2kEditorViewLatencyMatrix(t *testing.T) {
 	sha := currentCommitSHA()
 	t.Logf("Fixture: commit=%s blocks=%d bytes=%d fnv1a64=0x%016x", sha, totalBlocks, len(src), fnvHash)
 
+	outlineModes := []bool{false, true}
 	regions := []string{"head", "middle", "tail"}
 	ops := []string{"type", "backspace", "enter", "arrow_down"}
 
 	const warmup = 5
 	const iters = 40
 
-	for _, reg := range regions {
-		for _, op := range ops {
-			ctrl := NewController([]byte(src), Options{FontSize: 16})
-			tt := ui.NewTester(func() {
-				ctrl.View()
-			}, 800, 600)
-			ctrl.Focus()
-			tt.Frame()
+	for _, outlineOpen := range outlineModes {
+		outlineLabel := "off"
+		if outlineOpen {
+			outlineLabel = "on"
+		}
+		for _, reg := range regions {
+			for _, op := range ops {
+				ctrl := NewController([]byte(src), Options{FontSize: 16})
+				tt := ui.NewTester(func() {
+					ctrl.View()
+				}, 800, 600)
+				ctrl.Focus()
+				tt.Frame()
 
-			baseOff := findRegionOffset(ctrl, reg)
-			ctrl.JumpToOffset(baseOff)
-			tt.Frame()
+				baseOff := findRegionOffset(ctrl, reg)
+				ctrl.JumpToOffset(baseOff)
+				tt.Frame()
 
-			samples := make([]time.Duration, 0, iters)
-			for i := 0; i < warmup+iters; i++ {
-				if op == "arrow_down" {
+				samples := make([]time.Duration, 0, iters)
+				for i := 0; i < warmup+iters; i++ {
 					ctrl.Session().SetSelection(doc.Selection{Anchor: baseOff, Head: baseOff})
-				} else {
-					ctrl.Session().SetSelection(doc.Selection{Anchor: baseOff, Head: baseOff})
-				}
 
-				t0 := time.Now()
-				switch op {
-				case "type":
-					ctrl.InsertText("x")
-				case "backspace":
-					ctrl.HandleBackspace()
-				case "enter":
-					ctrl.HandleEnter()
-				case "arrow_down":
-					ctrl.Canvas().moveVertical(1, false)
-				}
-				dt := time.Since(t0)
+					t0 := time.Now()
+					switch op {
+					case "type":
+						ctrl.InsertText("x")
+					case "backspace":
+						ctrl.HandleBackspace()
+					case "enter":
+						ctrl.HandleEnter()
+					case "arrow_down":
+						ctrl.Canvas().moveVertical(1, false)
+					}
+					if outlineOpen {
+						_ = ctrl.Outline()
+					}
+					dt := time.Since(t0)
 
-				if i >= warmup {
-					samples = append(samples, dt)
+					if i >= warmup {
+						samples = append(samples, dt)
+					}
+					if op != "arrow_down" {
+						ctrl.Undo()
+					}
 				}
-				if op != "arrow_down" {
-					ctrl.Undo()
-				}
-			}
-			tt.Close()
+				tt.Close()
 
-			p50 := percentileMs(samples, 0.50)
-			p95 := percentileMs(samples, 0.95)
-			p99 := percentileMs(samples, 0.99)
-			mx := maxMs(samples)
-			t.Logf("%-6s | %-10s | p50=%6.3fms | p95=%6.3fms | p99=%6.3fms | max=%6.3fms",
-				reg, op, p50, p95, p99, mx)
-			if p95 > 16.0 {
-				t.Errorf("%s/%s p95=%.3fms exceeds Gate 1 16ms limit", reg, op, p95)
+				p50 := percentileMs(samples, 0.50)
+				p95 := percentileMs(samples, 0.95)
+				p99 := percentileMs(samples, 0.99)
+				mx := maxMs(samples)
+				t.Logf("outline=%-3s | %-6s | %-10s | p50=%6.3fms | p95=%6.3fms | p99=%6.3fms | max=%6.3fms",
+					outlineLabel, reg, op, p50, p95, p99, mx)
+				if !raceDetectorEnabled && p95 > 16.0 {
+					t.Errorf("outline=%s %s/%s p95=%.3fms exceeds Gate 1 16ms limit", outlineLabel, reg, op, p95)
+				}
 			}
 		}
 	}

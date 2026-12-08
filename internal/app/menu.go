@@ -169,6 +169,14 @@ func (a *App) BuildMenuTemplate() ([]*mygo.MenuItem, *MenuHandles) {
 				mygo.Separator(),
 				{Role: mygo.RoleCut},
 				{Role: mygo.RoleCopy},
+				{
+					ID:          "edit.copy-html",
+					Label:       "复制为 HTML",
+					Accelerator: "Shift+CmdOrCtrl+C",
+					Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.CopyActiveAsHTML()
+					},
+				},
 				{Role: mygo.RolePaste},
 				{Role: mygo.RoleSelectAll},
 				mygo.Separator(),
@@ -187,6 +195,66 @@ func (a *App) BuildMenuTemplate() ([]*mygo.MenuItem, *MenuHandles) {
 					Click: func(*mygo.MenuItem, *mygo.Window) {
 						a.OpenReplace()
 					},
+				},
+			},
+		},
+		{
+			Label: "格式",
+			Submenu: []*mygo.MenuItem{
+				{
+					ID:          "format.bold",
+					Label:       "加粗",
+					Accelerator: "CmdOrCtrl+B",
+					Click:       func(*mygo.MenuItem, *mygo.Window) { a.ApplyFormatCommand("bold") },
+				},
+				{
+					ID:          "format.italic",
+					Label:       "斜体",
+					Accelerator: "CmdOrCtrl+I",
+					Click:       func(*mygo.MenuItem, *mygo.Window) { a.ApplyFormatCommand("italic") },
+				},
+				{
+					ID:          "format.strike",
+					Label:       "删除线",
+					Accelerator: "Shift+CmdOrCtrl+X",
+					Click:       func(*mygo.MenuItem, *mygo.Window) { a.ApplyFormatCommand("strike") },
+				},
+				{
+					ID:          "format.code",
+					Label:       "行内代码",
+					Accelerator: "CmdOrCtrl+E",
+					Click:       func(*mygo.MenuItem, *mygo.Window) { a.ApplyFormatCommand("code") },
+				},
+				{
+					ID:          "format.highlight",
+					Label:       "高亮",
+					Accelerator: "Shift+CmdOrCtrl+H",
+					Click:       func(*mygo.MenuItem, *mygo.Window) { a.ApplyFormatCommand("highlight") },
+				},
+				mygo.Separator(),
+				{
+					ID:          "format.h1",
+					Label:       "一级标题",
+					Accelerator: "CmdOrCtrl+1",
+					Click:       func(*mygo.MenuItem, *mygo.Window) { a.ApplyFormatCommand("h1") },
+				},
+				{
+					ID:          "format.h2",
+					Label:       "二级标题",
+					Accelerator: "CmdOrCtrl+2",
+					Click:       func(*mygo.MenuItem, *mygo.Window) { a.ApplyFormatCommand("h2") },
+				},
+				{
+					ID:          "format.h3",
+					Label:       "三级标题",
+					Accelerator: "CmdOrCtrl+3",
+					Click:       func(*mygo.MenuItem, *mygo.Window) { a.ApplyFormatCommand("h3") },
+				},
+				{
+					ID:          "format.paragraph",
+					Label:       "正文段落",
+					Accelerator: "CmdOrCtrl+0",
+					Click:       func(*mygo.MenuItem, *mygo.Window) { a.ApplyFormatCommand("h0") },
 				},
 			},
 		},

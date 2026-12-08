@@ -16,6 +16,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/wmasfoe/md-editor/internal/doc"
@@ -124,10 +125,11 @@ type EditorOptions struct {
 
 // EditorCallbacks delivers events from an EditorPane back to the shell.
 type EditorCallbacks struct {
-	OnChange          func()
-	OnSelectionChange func()
-	OnLinkClick       func(target string)
-	OnFocus           func()
+	OnChange           func()
+	OnSelectionChange  func()
+	OnLinkClick        func(target string)
+	OnFocus            func()
+	OnToggleSourceMode func()
 }
 
 // EditorPane is the narrow contract between internal/app and an editor view
@@ -172,6 +174,30 @@ type EditorPane interface {
 	ScrollY() float64
 	SetScrollY(y float64)
 	Dispose()
+}
+
+// HTMLCopyPane is an optional extension implemented by EditorPanes that support
+// copying the current selection or full document as sanitized HTML.
+type HTMLCopyPane interface {
+	SelectedPlainAndHTML() (plain, htmlStr string)
+	CopyDocumentHTML() string
+}
+
+// FormatCommandPane is an optional extension implemented by EditorPanes that
+// accept inline/block formatting menu commands.
+type FormatCommandPane interface {
+	ToggleBold() bool
+	ToggleItalic() bool
+	ToggleStrike() bool
+	ToggleInlineCode() bool
+	ToggleHighlight() bool
+	SetHeading(level int) bool
+}
+
+// HTMLClipboardHost is an optional PlatformHost extension for writing rich HTML
+// alongside plain text to the system clipboard.
+type HTMLClipboardHost interface {
+	WriteClipboardHTML(plain, htmlStr string) error
 }
 
 // EditorFactory constructs an EditorPane for a document tab.
@@ -297,6 +323,19 @@ func (h *NativePlatformHost) WriteClipboardText(text string) error {
 	return nil
 }
 
+// WriteClipboardHTML writes both plain text and HTML representations to the
+// system clipboard when HTML is non-empty.
+func (h *NativePlatformHost) WriteClipboardHTML(plain, htmlStr string) error {
+	if htmlStr == "" {
+		mygo.Clipboard.WriteText(plain)
+		return nil
+	}
+	return mygo.Clipboard.Write(transfer.New(transfer.NewItem(
+		transfer.Bytes(transfer.Text, []byte(plain)),
+		transfer.Bytes(transfer.HTML, []byte(htmlStr)),
+	)))
+}
+
 // CheckForUpdate delegates to UpdateChecker when configured; before Gate 1
 // Go/No-Go, auto-update network hooks remain disabled by default.
 func (h *NativePlatformHost) CheckForUpdate(currentVersion string) (UpdateInfo, error) {
@@ -320,15 +359,16 @@ func (h *NativePlatformHost) IsSystemDark() bool {
 
 // Config configures the Inkpoint shell application.
 type Config struct {
-	ConfigDir            string
-	AppVersion           string
-	InitialFiles         []string
-	WorkspaceRoot        string
-	ThemeForDark         func(dark bool) ChromeTheme
-	NewEditor            EditorFactory
-	Host                 PlatformHost
-	AutoSaveInterval     time.Duration
-	ExternalPollInterval time.Duration
+	ConfigDir             string
+	AppVersion            string
+	InitialFiles          []string
+	WorkspaceRoot         string
+	ThemeForDark          func(dark bool) ChromeTheme
+	NewEditor             EditorFactory
+	Host                  PlatformHost
+	AutoSaveInterval      time.Duration
+	ExternalPollInterval  time.Duration
+	DisableSingleInstance bool
 }
 
 func (c *Config) normalize() {

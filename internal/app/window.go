@@ -336,6 +336,10 @@ func Run(cfg Config) error {
 	mygo.App.SetVersion(app.cfg.AppVersion)
 	app.applyMyGoTheme(app.Settings().Theme)
 
+	if !app.cfg.DisableSingleInstance && !mygo.App.RequestSingleInstanceLock() {
+		return nil
+	}
+
 	if nh, ok := app.cfg.Host.(*NativePlatformHost); ok && nh.ParentWindow == nil {
 		nh.ParentWindow = func() *mygo.Window {
 			app.mu.Lock()

@@ -14,11 +14,12 @@ import (
 // image resolution, state notifications) so editorview stays decoupled from
 // app/window chrome and remains testable headlessly under ui.NewTester.
 type Callbacks struct {
-	OnCopy        func(plain, htmlStr string)
-	OnPaste       func() string
-	OnOpenLink    func(dest string)
-	OnStateChange func()
-	ResolveImage  func(dest string) (ui.ImageSource, error)
+	OnCopy             func(plain, htmlStr string)
+	OnPaste            func() string
+	OnOpenLink         func(dest string)
+	OnStateChange      func()
+	OnToggleSourceMode func()
+	ResolveImage       func(dest string) (ui.ImageSource, error)
 }
 
 // Options configures a new Controller instance.
@@ -110,7 +111,15 @@ func NewController(rawDisk []byte, opts Options) *Controller {
 		maxW,
 		opts.Callbacks,
 	)
-	c.canvas.onToggleSourceMode = func() { c.ToggleSourceMode() }
+	toggleMode := func() {
+		if c.callbacks.OnToggleSourceMode != nil {
+			c.callbacks.OnToggleSourceMode()
+			return
+		}
+		c.ToggleSourceMode()
+	}
+
+	c.canvas.onToggleSourceMode = toggleMode
 	c.canvas.onUndo = c.Undo
 	c.canvas.onRedo = c.Redo
 
@@ -121,7 +130,7 @@ func NewController(rawDisk []byte, opts Options) *Controller {
 		lh,
 		c.Undo,
 		c.Redo,
-		func() { c.ToggleSourceMode() },
+		toggleMode,
 		c.handleSourceReconcile,
 	)
 
@@ -476,6 +485,23 @@ func (c *Controller) SelectedPlainAndHTML() (plain, htmlStr string) {
 func (c *Controller) CopyDocumentHTML() string {
 	src := c.session.Text()
 	return RenderHTML(c.synDoc, src, 0, len(src))
+}
+
+// ScrollY returns the active editor view's vertical scroll offset in DIPs.
+func (c *Controller) ScrollY() float64 {
+	if c.sourceMode.Peek() {
+		return c.source.State().ScrollY()
+	}
+	return c.canvas.ScrollY()
+}
+
+// SetScrollY updates the active editor view's vertical scroll offset in DIPs.
+func (c *Controller) SetScrollY(y float64) {
+	if c.sourceMode.Peek() {
+		c.source.State().SetScrollY(y)
+		return
+	}
+	c.canvas.SetScrollY(y)
 }
 
 // Focus gives keyboard focus to whichever editor view is currently active.
