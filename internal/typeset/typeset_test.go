@@ -1,0 +1,392 @@
+package typeset
+
+import (
+	"math/rand"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/egoist/mygo/ui/markdown/parser"
+	"github.com/wmasfoe/md-editor/internal/syntax"
+)
+
+func projectSingle(t *testing.T, src string) []VisualBlock {
+	t.Helper()
+	d := syntax.New()
+	d.Set(src)
+	p := NewProjector()
+	blocks := p.Set(d)
+	for i := range blocks {
+		vb := &blocks[i]
+		if err := vb.Inline.Validate(src[vb.SrcStart:vb.SrcEnd]); err != nil {
+			t.Fatalf("block[%d] (%+v) Validate failed: %v\nsrc=%q", i, vb.Kind, err, src[vb.SrcStart:vb.SrcEnd])
+		}
+	}
+	return blocks
+}
+
+func TestOffsetMapValidateAndSpecialInlines(t *testing.T) {
+	samples := []struct {
+		name     string
+		src      string
+		wantDisp string
+	}{
+		{"backslash_escape", `hello \*world\* end`, "hello *world* end"},
+		{"html_entity", `A &amp; B &lt; C &#x1F389;`, "A & B < C 🎉"},
+		{"multiline_quote_softbreak_code", "> first line\n> second line\n> `code\n> cont`", "first line second line code cont"},
+		{"highlight", "中文 ==高亮== 与 \\==转义==", "中文 高亮 与 ==转义=="},
+		{"cjk_emphasis", `**“简单”** 和 **「a」**到**「b」**`, "“简单” 和 「a」到「b」"},
+		{"fullwidth_link", `[文档](文件「甲」.md)`, "文档"},
+	}
+
+	for _, sc := range samples {
+		t.Run(sc.name, func(t *testing.T) {
+			blocks := projectSingle(t, sc.src)
+			if len(blocks) != 1 {
+				t.Fatalf("expected 1 block, got %d", len(blocks))
+			}
+			got := blocks[0].Inline.DisplayText
+			if got != sc.wantDisp {
+				t.Errorf("DisplayText = %q, want %q", got, sc.wantDisp)
+			}
+			if sc.name == "fullwidth_link" {
+				if len(blocks[0].Inline.Runs) != 1 || blocks[0].Inline.Runs[0].LinkDest != "文件「甲」.md" {
+					t.Errorf("link destination altered: %+v", blocks[0].Inline.Runs)
+				}
+			}
+		})
+	}
+
+	// Standalone image block (angle-bracket destination for spaces in path).
+	imgBlocks := projectSingle(t, "![logo](<dir/图 片.png> \"标题\")")
+	if len(imgBlocks) != 1 || imgBlocks[0].Kind != BlockImage || imgBlocks[0].IsTextEditable {
+		t.Fatalf("standalone image block unexpected: %+v", imgBlocks)
+	}
+	if imgBlocks[0].ImageDest != "dir/图 片.png" || imgBlocks[0].ImageAlt != "logo" || imgBlocks[0].ImageTitle != "标题" {
+		t.Errorf("image metadata mismatch: %+v", imgBlocks[0])
+	}
+}
+
+func TestUTF16AndTypingBias(t *testing.T) {
+	s := "你好 世界🎉！"
+	if u := DispRuneToUTF16(s, 7); u != 8 {
+		t.Errorf("DispRuneToUTF16(7) = %d, want 8", u)
+	}
+	if r := UTF16ToDispRune(s, 8); r != 7 {
+		t.Errorf("UTF16ToDispRune(8) = %d, want 7", r)
+	}
+	// Middle of surrogate pair for 🎉 (UTF-16 units 5..7) clamps to rune 5.
+	if r := UTF16ToDispRune(s, 6); r != 5 {
+		t.Errorf("UTF16ToDispRune(6) = %d, want 5", r)
+	}
+
+	// TypingBias around **世界**:
+	src := "你好 **世界**！"
+	blocks := projectSingle(t, src)
+	m := &blocks[0].Inline.Map
+	const base = 100
+	// "你好 " is 7 bytes (3 runes); "**" is 2 bytes; "世界" is 6 bytes (2 runes); "**" is 2 bytes.
+	if got := m.DispToSrc(base, 3, BiasOutside); got != base+7 {
+		t.Errorf("disp=3 BiasOutside = %d, want %d", got, base+7)
+	}
+	if got := m.DispToSrc(base, 3, BiasInside); got != base+9 {
+		t.Errorf("disp=3 BiasInside = %d, want %d", got, base+9)
+	}
+	if got := m.DispToSrc(base, 5, BiasInside); got != base+15 {
+		t.Errorf("disp=5 BiasInside = %d, want %d", got, base+15)
+	}
+	if got := m.DispToSrc(base, 5, BiasOutside); got != base+17 {
+		t.Errorf("disp=5 BiasOutside = %d, want %d", got, base+17)
+	}
+	if got := m.SrcToDisp(base, base+12); got != 4 {
+		t.Errorf("SrcToDisp(base+12) = %d, want 4", got)
+	}
+
+	// Heading prefix bias:
+	hBlocks := projectSingle(t, "# 标题")
+	hm := &hBlocks[0].Inline.Map
+	if got := hm.DispToSrc(0, 0, BiasOutside); got != 0 {
+		t.Errorf("heading disp=0 BiasOutside = %d, want 0", got)
+	}
+	if got := hm.DispToSrc(0, 0, BiasDefault); got != 2 {
+		t.Errorf("heading disp=0 BiasDefault = %d, want 2", got)
+	}
+	if got := hm.DispToSrc(0, 0, BiasInside); got != 2 {
+		t.Errorf("heading disp=0 BiasInside = %d, want 2", got)
+	}
+}
+
+func TestEmptyLinesAlertsContainersAndThematicBreak(t *testing.T) {
+	// Empty doc
+	empty := projectSingle(t, "")
+	if len(empty) != 1 || empty[0].Kind != BlockEmptyLine || !empty[0].IsTextEditable || empty[0].SrcStart != 0 || empty[0].SrcEnd != 0 {
+		t.Fatalf("empty doc unexpected: %+v", empty)
+	}
+
+	// Trailing empty line after quote & paragraph
+	qTrail := projectSingle(t, "> xxx\n\n")
+	if len(qTrail) != 2 || qTrail[0].Kind != BlockParagraph || qTrail[1].Kind != BlockEmptyLine || !qTrail[1].IsTextEditable {
+		t.Fatalf("> xxx\\n\\n unexpected: %+v", qTrail)
+	}
+	if qTrail[1].Inline.Map.DispToSrc(qTrail[1].SrcStart, 0, BiasDefault) != qTrail[1].SrcStart {
+		t.Errorf("trailing blank line caret landed after \\n")
+	}
+
+	pTrail := projectSingle(t, "hello\n\n")
+	if len(pTrail) != 2 || pTrail[1].Kind != BlockEmptyLine || pTrail[1].SrcStart != 6 || pTrail[1].SrcEnd != 7 {
+		t.Fatalf("hello\\n\\n unexpected: %+v", pTrail)
+	}
+
+	// Empty quote line "> " and ">"
+	for _, q := range []string{"> ", ">"} {
+		qb := projectSingle(t, q)
+		if len(qb) != 1 || qb[0].Kind != BlockEmptyLine || qb[0].QuoteDepth != 1 || !qb[0].IsTextEditable || qb[0].Inline.DisplayText != "" {
+			t.Fatalf("empty quote %q unexpected: %+v", q, qb)
+		}
+		if got := qb[0].Inline.Map.DispToSrc(0, 0, BiasDefault); got != len(q) {
+			t.Errorf("empty quote %q BiasDefault caret = %d, want %d", q, got, len(q))
+		}
+	}
+
+	// Empty list items: "- ", "1. ", "- [ ] "
+	for _, li := range []string{"- ", "1. ", "- [ ] "} {
+		lb := projectSingle(t, li)
+		if len(lb) != 1 || lb[0].Kind != BlockEmptyLine || lb[0].ListIndent != 1 || !lb[0].IsTextEditable || lb[0].Inline.DisplayText != "" {
+			t.Fatalf("empty list %q unexpected: %+v", li, lb)
+		}
+	}
+
+	// GitHub Alert with LineCount==0 Paragraph (> [!NOTE]\n>\n> body) and (> [!NOTE]\n> body)
+	a1 := projectSingle(t, "> [!NOTE]\n> body")
+	if len(a1) != 2 || a1[0].Kind != BlockAlertHeader || a1[0].Alert != parser.AlertNote || !a1[0].IsTextEditable || a1[0].Inline.DisplayText != "[!NOTE]" {
+		t.Fatalf("alert > [!NOTE]\\n> body unexpected: %+v", a1)
+	}
+	if a1[1].Kind != BlockParagraph || a1[1].Alert != parser.AlertNote || a1[1].Inline.DisplayText != "body" {
+		t.Fatalf("alert body unexpected: %+v", a1[1])
+	}
+
+	a2 := projectSingle(t, "> [!NOTE]\n>\n> body")
+	if len(a2) != 3 || a2[0].Kind != BlockAlertHeader || a2[1].Kind != BlockEmptyLine || a2[1].QuoteDepth != 1 || a2[1].Alert != parser.AlertNote || a2[2].Kind != BlockParagraph {
+		t.Fatalf("alert with empty quote line unexpected: %+v", a2)
+	}
+
+	a3 := projectSingle(t, "> [!NOTE]\n> - item")
+	if len(a3) != 2 || a3[0].Kind != BlockAlertHeader || a3[1].Kind != BlockParagraph || a3[1].ListIndent != 1 || a3[1].QuoteDepth != 1 || a3[1].Alert != parser.AlertNote {
+		t.Fatalf("alert with list unexpected: %+v", a3)
+	}
+
+	// Loose list internal blank line
+	loose := projectSingle(t, "- a\n\n- b")
+	if len(loose) != 3 || loose[1].Kind != BlockEmptyLine || !loose[1].IsTextEditable {
+		t.Fatalf("loose list unexpected: %+v", loose)
+	}
+
+	// ThematicBreak must not be text editable
+	hr := projectSingle(t, "---")
+	if len(hr) != 1 || hr[0].Kind != BlockThematicBreak || hr[0].IsTextEditable {
+		t.Fatalf("thematic break unexpected: %+v", hr)
+	}
+}
+
+func TestProjectBlockWithComp(t *testing.T) {
+	// 1. Bold boundary: **世界**| (caret at end, outside bold marker)
+	src := "你好 **世界**"
+	blocks := projectSingle(t, src)
+	vb := blocks[0]
+	caretOff := len(src)
+
+	for _, preedit := range []string{"p", "pi", "拼", "拼音"} {
+		proj := ProjectBlockWithComp(vb, src, CompOverlay{
+			Active:      true,
+			ReplaceFrom: caretOff,
+			ReplaceTo:   caretOff,
+			Text:        preedit,
+			SelStart:    len(preedit),
+			SelEnd:      len(preedit),
+		})
+		if err := proj.Validate(src); err != nil {
+			t.Fatalf("bold boundary comp Validate(%q) failed: %v", preedit, err)
+		}
+		if proj.DisplayText != "你好 世界"+preedit {
+			t.Errorf("DisplayText = %q, want %q", proj.DisplayText, "你好 世界"+preedit)
+		}
+		lastPiece := proj.Map.Pieces[len(proj.Map.Pieces)-1]
+		if lastPiece.Kind != PieceComposed || lastPiece.FormatMask&FmtComposed == 0 || lastPiece.FormatMask&FmtBold != 0 {
+			t.Errorf("composed piece swallowed into bold/hidden marker: %+v", lastPiece)
+		}
+	}
+
+	// 2. Empty quote line: "> "
+	qSrc := "> "
+	qBlocks := projectSingle(t, qSrc)
+	qVB := qBlocks[0]
+	for _, preedit := range []string{"c", "ce", "测试"} {
+		proj := ProjectBlockWithComp(qVB, qSrc, CompOverlay{
+			Active:      true,
+			ReplaceFrom: 2,
+			ReplaceTo:   2,
+			Text:        preedit,
+		})
+		if err := proj.Validate(qSrc); err != nil {
+			t.Fatalf("empty quote comp Validate(%q) failed: %v", preedit, err)
+		}
+		if proj.DisplayText != preedit {
+			t.Errorf("empty quote comp DisplayText = %q, want %q", proj.DisplayText, preedit)
+		}
+		if len(proj.Map.Pieces) != 2 || proj.Map.Pieces[0].Kind != PieceHidden || proj.Map.Pieces[1].Kind != PieceComposed {
+			t.Errorf("empty quote comp pieces unexpected: %+v", proj.Map.Pieces)
+		}
+	}
+
+	// 3. Range replacement inside bold text ("**世界**" -> replace "界" with "界观")
+	rangeProj := ProjectBlockWithComp(vb, src, CompOverlay{
+		Active:      true,
+		ReplaceFrom: len("你好 **世"),
+		ReplaceTo:   len("你好 **世界"),
+		Text:        "界观",
+	})
+	if err := rangeProj.Validate(src); err != nil {
+		t.Fatalf("range comp Validate failed: %v", err)
+	}
+	if rangeProj.DisplayText != "你好 世界观" {
+		t.Errorf("range comp DisplayText = %q, want %q", rangeProj.DisplayText, "你好 世界观")
+	}
+}
+
+func TestHeadEditReusesTailInlinePointers(t *testing.T) {
+	src := "# Head\n\nFirst para\n\n> Quote **bold**\n\n- item 1\n- item 2\n\n```go\nx := 1\n```\n"
+	d := syntax.New()
+	d.Set(src)
+	p := NewProjector()
+	before := p.Set(d)
+
+	// Capture pointers and SrcStarts of all blocks after the first heading.
+	oldPtrs := make([]*InlineProjection, len(before))
+	oldStarts := make([]int, len(before))
+	for i := range before {
+		oldPtrs[i] = before[i].Inline
+		oldStarts[i] = before[i].SrcStart
+	}
+
+	// Insert 1 byte inside heading "# Head" -> "# XHead".
+	d.Edit(2, 2, "X")
+	after := p.Update(d, 2, 2, 1)
+
+	if len(after) != len(before) {
+		t.Fatalf("block count changed: %d -> %d", len(before), len(after))
+	}
+	if after[0].Inline == oldPtrs[0] {
+		t.Errorf("edited heading block should not reuse old Inline pointer")
+	}
+	for i := 1; i < len(after); i++ {
+		if after[i].Inline != oldPtrs[i] {
+			t.Errorf("tail block %d did NOT reuse Inline pointer (got %p, want %p)", i, after[i].Inline, oldPtrs[i])
+		}
+		if after[i].SrcStart != oldStarts[i]+1 {
+			t.Errorf("tail block %d SrcStart = %d, want %d", i, after[i].SrcStart, oldStarts[i]+1)
+		}
+	}
+}
+
+func TestProperty300RandomEditsIncrementalEqualsFull(t *testing.T) {
+	initial := strings.Join([]string{
+		"# Title **「标题」** ==重点==",
+		"",
+		"段落 A &amp; B \\*转义\\* 🎉，以及 [文档](文件「甲」.md) 与 `code`。",
+		"",
+		"Setext 标题",
+		"---",
+		"",
+		"> [!NOTE]",
+		"> 引用第一行",
+		"> 引用第二行 `multi",
+		"> line`",
+		"> ",
+		"",
+		"- 无序 **“简单”**",
+		"  - [ ] ",
+		"  - [x] 任务完成",
+		"1. 有序一",
+		"",
+		"```go",
+		"func main() {}",
+		"```",
+		"",
+		"---",
+		"",
+	}, "\n")
+
+	rng := rand.New(rand.NewSource(20261208))
+	doc := syntax.New()
+	doc.Set(initial)
+	incProj := NewProjector()
+	incProj.Set(doc)
+
+	snippets := []string{
+		"a", "中", "🎉", "\n", "\n\n", "**", "==", " ", "> ", "- ", "1. ", "`", "\\*", "&amp;", "===", "---",
+	}
+
+	for step := range 300 {
+		src := doc.Source()
+		// Pick valid UTF-8 rune boundaries for start/end.
+		bounds := runeByteBoundaries(src)
+		r := rng.Intn(10)
+		var si, ei int
+		switch {
+		case r < 3: // head
+			limit := min(len(bounds)-1, max(1, len(bounds)/6))
+			si = rng.Intn(limit + 1)
+		case r < 7: // middle
+			si = rng.Intn(len(bounds))
+		default: // tail
+			lo := max(0, len(bounds)-max(2, len(bounds)/6))
+			si = lo + rng.Intn(len(bounds)-lo)
+		}
+		delRunes := 0
+		if si < len(bounds)-1 && rng.Intn(3) != 0 {
+			delRunes = rng.Intn(min(4, len(bounds)-1-si) + 1)
+		}
+		ei = si + delRunes
+		start := bounds[si]
+		end := bounds[ei]
+
+		text := ""
+		if rng.Intn(4) != 0 || start == end {
+			text = snippets[rng.Intn(len(snippets))]
+		}
+
+		doc.Edit(start, end, text)
+		incBlocks := incProj.Update(doc, start, end, len(text))
+
+		freshDoc := syntax.New()
+		freshDoc.Set(doc.Source())
+		fullProj := NewProjector()
+		fullBlocks := fullProj.Set(freshDoc)
+
+		if !reflect.DeepEqual(incBlocks, fullBlocks) {
+			t.Fatalf("step %d: incremental Update() != full Set() (len %d vs %d)\nedit=[%d,%d)->%q\nsrc=%q",
+				step, len(incBlocks), len(fullBlocks), start, end, text, doc.Source())
+		}
+
+		curSrc := doc.Source()
+		for i := range incBlocks {
+			vb := &incBlocks[i]
+			if err := vb.Inline.Validate(curSrc[vb.SrcStart:vb.SrcEnd]); err != nil {
+				t.Fatalf("step %d block %d Validate failed: %v\nsrc=%q", step, i, err, curSrc)
+			}
+			if pIdx := incProj.BlockIndexAtSrc(vb.SrcStart); pIdx != i {
+				// Allow empty zero-width block edge only if adjacent empty doc
+				t.Fatalf("step %d BlockIndexAtSrc(%d) = %d, want %d", step, vb.SrcStart, pIdx, i)
+			}
+		}
+	}
+}
+
+func runeByteBoundaries(s string) []int {
+	out := make([]int, 0, len(s)+1)
+	for i := range s {
+		out = append(out, i)
+	}
+	out = append(out, len(s))
+	return out
+}
