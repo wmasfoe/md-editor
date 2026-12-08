@@ -12,62 +12,84 @@ import (
 	"github.com/wmasfoe/md-editor/internal/workspace"
 )
 
+// renderSidebar draws the left sidebar in the material the liquid-glass
+// setting asks for.
+//
+// The two materials are two different elements, switched by ui.Show, and not
+// one element whose MaterialFunc returns nil again: MyGo's Element.NativeGlass
+// leaves a hole in the frame (x.draw) and removes the NSGlassEffectView only
+// when the node goes (x.gone), while MaterialFunc(nil) clears just x.material.
+// So an element that stops asking for glass kept its hole, and the sidebar
+// only fell back to a solid fill after a restart. Tearing the element down on
+// the switch removes the glass view in the same frame, both ways.
 func (a *App) renderSidebar() {
 	ui.Show(a.sidebarOpenSig, func() {
-		ui.Column().
-			Label("左侧栏").
-			Style(s.Dynamic(func() s.Attr {
-				th := a.theme()
-				width := float32(a.settingsSig.Get().SidebarWidth)
-				if width <= 0 {
-					width = th.SidebarWidth
-				}
-				base := s.Of(
-					s.Width(width),
-					s.Height(s.Fill),
-					s.BorderWidth(0, 1, 0, 0),
-					s.BorderColor(th.Border),
-					s.Padding(10, 8, 10, 8),
-					s.Gap(8),
-					s.NoShrink(true),
-				)
-				if !a.liquidGlassSig.Get() {
-					return s.Of(base, s.Background(th.SidebarBg))
-				}
-				return base
-			})).
-			MaterialFunc(func() ui.Material {
-				if a.liquidGlassSig.Get() {
-					return glass.Glass{Native: true}
-				}
-				return nil
-			}).
-			Children(func() {
-				// Centered sidebar header (#337).
-				ui.Row().
-					Style(s.Of(s.Width(s.Fill), s.Justify(s.Center), s.Align(s.Center), s.Padding(2, 4), s.NoShrink(true))).
-					Children(func() {
-						ui.Text(func() string {
-							if a.sidebarModeSig.Get() == settings.SidebarOutline {
-								return "大纲"
-							}
-							return "文件树"
-						}).
-							Label("侧栏标题").
-							Style(s.Dynamic(func() s.Attr {
-								th := a.theme()
-								return s.Of(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(th.Text))
-							}))
-					})
-
-				ui.Divider()
-
-				ui.Show(func() bool { return a.sidebarModeSig.Get() == settings.SidebarFiles },
-					func() { a.renderFileTreeSidebar() },
-					func() { a.renderOutlineSidebar() },
-				)
-			})
+		ui.Show(a.liquidGlassSig, func() {
+			ui.Column().
+				Label("左侧栏").
+				Style(a.sidebarStyle(false)).
+				Material(glass.Glass{Native: true}).
+				Children(a.renderSidebarContents)
+		}, func() {
+			ui.Column().
+				Label("左侧栏").
+				Style(a.sidebarStyle(true)).
+				Children(a.renderSidebarContents)
+		})
 	})
+}
+
+// sidebarStyle is the sidebar column's style: the same box either way, filled
+// with the solid fallback when solid is set and left clear for the system's
+// glass when it is not.
+func (a *App) sidebarStyle(solid bool) s.Attr {
+	return s.Dynamic(func() s.Attr {
+		th := a.theme()
+		width := float32(a.settingsSig.Get().SidebarWidth)
+		if width <= 0 {
+			width = th.SidebarWidth
+		}
+		base := s.Of(
+			s.Width(width),
+			s.Height(s.Fill),
+			s.BorderWidth(0, 1, 0, 0),
+			s.BorderColor(th.Border),
+			s.Padding(10, 8, 10, 8),
+			s.Gap(8),
+			s.NoShrink(true),
+		)
+		if solid {
+			return s.Of(base, s.Background(th.SidebarBg))
+		}
+		return base
+	})
+}
+
+// renderSidebarContents draws what the sidebar shows, whatever its material.
+func (a *App) renderSidebarContents() {
+	// Centered sidebar header (#337).
+	ui.Row().
+		Style(s.Of(s.Width(s.Fill), s.Justify(s.Center), s.Align(s.Center), s.Padding(2, 4), s.NoShrink(true))).
+		Children(func() {
+			ui.Text(func() string {
+				if a.sidebarModeSig.Get() == settings.SidebarOutline {
+					return "大纲"
+				}
+				return "文件树"
+			}).
+				Label("侧栏标题").
+				Style(s.Dynamic(func() s.Attr {
+					th := a.theme()
+					return s.Of(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(th.Text))
+				}))
+		})
+
+	ui.Divider()
+
+	ui.Show(func() bool { return a.sidebarModeSig.Get() == settings.SidebarFiles },
+		func() { a.renderFileTreeSidebar() },
+		func() { a.renderOutlineSidebar() },
+	)
 }
 
 func (a *App) renderFileTreeSidebar() {

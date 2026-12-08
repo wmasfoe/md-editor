@@ -26,7 +26,7 @@ import (
 
 // DefaultMacTrafficLightInsetLeft is the single source of truth for left
 // top-bar padding clearing macOS traffic-light window buttons (#3089).
-const DefaultMacTrafficLightInsetLeft float32 = 76
+const DefaultMacTrafficLightInsetLeft float32 = 86
 
 // ChromeTheme defines the visual tokens consumed by the application shell.
 // Wave 3 maps internal/theme tokens onto ChromeTheme via Config.ThemeForDark.

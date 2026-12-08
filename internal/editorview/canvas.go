@@ -141,7 +141,7 @@ func newWYSIWYGCanvas(
 			Height:        defaultViewportH,
 			PaddingLeft:   24,
 			PaddingRight:  24,
-			PaddingTop:    18,
+			PaddingTop:    28,
 			PaddingBottom: 24,
 		},
 	}
@@ -408,7 +408,12 @@ func (c *WYSIWYGCanvas) detectFirstListItemLine(vb *typeset.VisualBlock, prevIte
 		return false
 	}
 	if vb.ParserBlockIdx <= 0 || vb.ParserBlockIdx >= c.synDoc.Len() {
-		return true
+		// Not a parsed block: an empty list item line ("- ", "1. ", "- [ ] ")
+		// the projector emitted for the caret to sit on (invariant #1), or a
+		// blank line that only inherited the list's indent. Draw the marker
+		// only where the source line really holds one: a blank line between
+		// a block and the list under it must never get a bullet.
+		return c.firstLineHasListMarker(vb)
 	}
 	raw := c.synDoc.Raw()
 	itemIdx := -1
@@ -426,6 +431,62 @@ func (c *WYSIWYGCanvas) detectFirstListItemLine(vb *typeset.VisualBlock, prevIte
 		return true
 	}
 	return false
+}
+
+// firstLineHasListMarker reports whether the source line vb starts on holds a
+// list marker, as an emitted empty item line ("- ", "- [ ] ") does and a blank
+// line that merely inherited the list's indent does not.
+func (c *WYSIWYGCanvas) firstLineHasListMarker(vb *typeset.VisualBlock) bool {
+	src := c.synDoc.Source()
+	if vb.SrcStart < 0 || vb.SrcStart >= len(src) {
+		return false
+	}
+	end := len(src)
+	if i := strings.IndexAny(src[vb.SrcStart:], "\r\n"); i >= 0 {
+		end = vb.SrcStart + i
+	}
+	return hasListMarker(src[vb.SrcStart:end])
+}
+
+// hasListMarker reports whether line holds a Markdown list marker where its
+// content starts: a bullet ("-", "*", "+") or an ordered number ("1.",
+// "1)"), alone on the line or followed by a space or a tab, past up to three
+// spaces of indent and any quote markers.
+func hasListMarker(line string) bool {
+	i := 0
+	for {
+		j := i
+		for j < len(line) && (line[j] == ' ' || line[j] == '\t') {
+			j++
+		}
+		if j-i > 3 {
+			// Four spaces of indent start a code block, never a list.
+			return false
+		}
+		if j < len(line) && line[j] == '>' {
+			i = j + 1
+			continue
+		}
+		i = j
+		break
+	}
+	switch {
+	case i < len(line) && (line[i] == '-' || line[i] == '*' || line[i] == '+'):
+		i++
+	case i < len(line) && line[i] >= '0' && line[i] <= '9':
+		digits := 0
+		for i < len(line) && line[i] >= '0' && line[i] <= '9' && digits < 9 {
+			i++
+			digits++
+		}
+		if i >= len(line) || (line[i] != '.' && line[i] != ')') {
+			return false
+		}
+		i++
+	default:
+		return false
+	}
+	return i == len(line) || line[i] == ' ' || line[i] == '\t'
 }
 
 func (c *WYSIWYGCanvas) contentAvailWidth() float32 {
@@ -891,14 +952,33 @@ func (c *WYSIWYGCanvas) draw(p *ui.Painter, box ui.Rect) {
 			// 1. Alert card tint + left accent bar or quote bars.
 			if vb.Alert != parser.NoAlert {
 				ap := pal.Alerts[vb.Alert]
-				cardRect := ui.Rect{
-					X: exBase,
-					Y: ey - 2,
-					W: c.contentAvailWidth(),
-					H: m.blockH + 4,
+				// The blocks of one Alert stand one under the other: cover the gap
+				// between them with the same tint and leave the corners square
+				// there, so that no stripe of the page shows through between the
+				// Note row and its body.
+				joinedAbove := i > 0 && blocks[i-1].Alert == vb.Alert
+				joinedBelow := i+1 < len(blocks) && blocks[i+1].Alert == vb.Alert
+				top := ey - 2
+				if joinedAbove {
+					top -= c.meta[i-1].gap
 				}
-				p.Fill(cardRect, ap.Background, 4)
-				p.Fill(ui.Rect{X: exBase, Y: ey - 2, W: 3, H: m.blockH + 4}, ap.Accent, 1.5)
+				bottom := ey + m.blockH + 2
+				if joinedBelow {
+					bottom += m.gap
+				}
+				cardRadii := [4]float32{4, 4, 4, 4}
+				barRadii := [4]float32{1.5, 1.5, 1.5, 1.5}
+				if joinedAbove {
+					cardRadii[0], cardRadii[1] = 0, 0
+					barRadii[0], barRadii[1] = 0, 0
+				}
+				if joinedBelow {
+					cardRadii[2], cardRadii[3] = 0, 0
+					barRadii[2], barRadii[3] = 0, 0
+				}
+				cardRect := ui.Rect{X: exBase, Y: top, W: c.contentAvailWidth(), H: bottom - top}
+				p.FillRadii(cardRect, cardRadii, ap.Background)
+				p.FillRadii(ui.Rect{X: exBase, Y: top, W: 3, H: bottom - top}, barRadii, ap.Accent)
 			} else if vb.QuoteDepth > 0 {
 				for d := 0; d < int(vb.QuoteDepth); d++ {
 					barX := exBase + float32(d)*quoteIndentStep + 4
@@ -1029,8 +1109,15 @@ func (c *WYSIWYGCanvas) drawListMarker(p *ui.Painter, vb *typeset.VisualBlock, t
 		r := ui.Rect{X: bx, Y: by, W: boxSize, H: boxSize}
 		if vb.Task == parser.Checked {
 			p.Fill(r, pal.CheckboxFill, 3)
-			p.Line(bx+3, by+7, bx+6, by+10, 1.8, pal.Checkmark)
-			p.Line(bx+6, by+10, bx+11, by+4, 1.8, pal.Checkmark)
+			// One polyline, not two Painter.Line calls: Line paints only a
+			// horizontal or a vertical line (it keeps the longer axis and puts
+			// the width on the other), so the two diagonals of a check came out
+			// as two bars crossing. StrokePolyline draws the tick itself.
+			p.StrokePolyline([][2]float32{
+				{bx + 3.2, by + 7.2},
+				{bx + 5.8, by + 10.0},
+				{bx + 10.8, by + 4.2},
+			}, 1.5, pal.Checkmark)
 		} else {
 			p.Border(r, pal.CheckboxBorder, 1.5, 3)
 		}

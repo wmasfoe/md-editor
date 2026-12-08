@@ -320,6 +320,13 @@ func buildVisualSkeleton(doc *syntax.Document) []VisualBlock {
 				nextCS.listOrdered = b.Ordered
 				nextCS.listMarker = b.Marker
 				nextCS.listNumber = b.Number
+				// The blank lines between the list and what came before it belong to
+				// the container around the list, not to the list: emit them with the
+				// parent state, before listIndent grows. Emitted with the list's own
+				// state they took its indent (ListIndent 1) with no item to hang a
+				// marker on, and the canvas drew a stray bullet on an empty line
+				// between a GitHub Alert and the task list under it.
+				emitGaps(lineStartOffset(src, b.Start), cs, quoteEndLimit)
 				walkChildren(idx, nextCS, quoteEndLimit)
 
 			case parser.Item:

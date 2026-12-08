@@ -289,8 +289,8 @@ func Test1_TopBarLongFilenameAndUpdateButtonSimultaneouslyVisible(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	if th := a.themePeek(); th.MacTrafficLightInsetLeft != 76 {
-		t.Fatalf("expected MacTrafficLightInsetLeft=76, got %v", th.MacTrafficLightInsetLeft)
+	if th := a.themePeek(); th.MacTrafficLightInsetLeft != 86 {
+		t.Fatalf("expected MacTrafficLightInsetLeft=86, got %v", th.MacTrafficLightInsetLeft)
 	}
 
 	tt := ui.NewTester(a.BuildRootView(), 720, 480)
@@ -1064,5 +1064,160 @@ func Test13_LinkClickFragmentExternalAndSymlinkEscapeGuard(t *testing.T) {
 	}
 	if len(a.Tabs()) != 2 {
 		t.Fatalf("expected safe relative .md opened, tabs=%d", len(a.Tabs()))
+	}
+}
+
+// Test14_SidebarLiquidGlassHotToggleWithoutRestart pins the sidebar material
+// switch: turning the liquid-glass setting off must remove the system glass
+// (and its hole in the frame) in the same process, and back on must put it
+// back, with the sidebar's content intact either way.
+//
+// MyGo's Element.NativeGlass sets x.draw to OpHole and drops the
+// NSGlassEffectView only in x.gone, which the node's removal runs; a
+// MaterialFunc going back to nil clears just x.material. So the sidebar draws
+// its two materials as two elements switched by ui.Show, and this test reads
+// the frame the way the compositor does: a hole clears its pixels, a solid
+// fill paints them.
+func Test14_SidebarLiquidGlassHotToggleWithoutRestart(t *testing.T) {
+	a, _, dir := newTestApp(t)
+	ws := filepath.Join(dir, "ws")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "alpha.md"), []byte("# Alpha\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetWorkspaceRoot(ws); err != nil {
+		t.Fatal(err)
+	}
+	a.OpenFile(filepath.Join(ws, "alpha.md"))
+
+	tt := ui.NewTester(a.BuildRootView(), 1000, 720)
+	t.Cleanup(tt.Close)
+	// The tester's window draws no system glass as it opens: turn it on, then
+	// build the sidebar again (its two materials are two elements, so closing
+	// and opening it makes a new one) and read the frame from there on.
+	tt.SetNativeGlass(true)
+	if err := tt.Click("切换侧栏"); err != nil {
+		t.Fatalf("hide the sidebar: %v", err)
+	}
+	if err := tt.Click("切换侧栏"); err != nil {
+		t.Fatalf("show the sidebar: %v", err)
+	}
+
+	sidebarRect, ok := tt.Find("左侧栏")
+	if !ok {
+		t.Fatalf("expected the sidebar column to be rendered, texts=%v", tt.Texts())
+	}
+	// A point low in the sidebar's empty area: below the tree rows, clear of
+	// the header and the buttons.
+	probeX, probeY := int(sidebarRect.X+sidebarRect.W/2), int(sidebarRect.Y+sidebarRect.H-40)
+	sampleAlpha := func() uint8 {
+		img := tt.Image()
+		return img.Pix[img.PixOffset(probeX, probeY)+3]
+	}
+	if !a.Settings().LiquidGlassEnabled {
+		t.Fatalf("expected the liquid glass setting on at start")
+	}
+	if got := sampleAlpha(); got != 0 {
+		t.Fatalf("native glass on: sidebar pixel at (%d,%d) alpha = %d, want 0 (the material leaves a hole)", probeX, probeY, got)
+	}
+
+	// Off through the settings switch, then close the panel: the same process,
+	// no restart.
+	a.OpenSettings()
+	tt.Frame()
+	if err := tt.Click("液态玻璃侧栏开关"); err != nil {
+		t.Fatalf("click liquid glass switch off: %v", err)
+	}
+	if a.Settings().LiquidGlassEnabled || a.liquidGlassSig.Peek() {
+		t.Fatalf("expected LiquidGlassEnabled=false after the switch")
+	}
+	if err := tt.Click("完成"); err != nil {
+		t.Fatalf("close the settings panel: %v", err)
+	}
+	tt.Frame()
+	if got := sampleAlpha(); got != 255 {
+		t.Fatalf("native glass off: sidebar pixel at (%d,%d) alpha = %d, want 255 (solid fallback painted over the hole)", probeX, probeY, got)
+	}
+	if !tt.HasExactText("文件树") || !tt.HasText("alpha.md") {
+		t.Fatalf("sidebar content must survive the material switch, texts=%v", tt.Texts())
+	}
+
+	// Back on, in the same process.
+	a.OpenSettings()
+	tt.Frame()
+	if err := tt.Click("液态玻璃侧栏开关"); err != nil {
+		t.Fatalf("click liquid glass switch on: %v", err)
+	}
+	if !a.Settings().LiquidGlassEnabled || !a.liquidGlassSig.Peek() {
+		t.Fatalf("expected LiquidGlassEnabled=true after the switch")
+	}
+	if err := tt.Click("完成"); err != nil {
+		t.Fatalf("close the settings panel: %v", err)
+	}
+	tt.Frame()
+	if got := sampleAlpha(); got != 0 {
+		t.Fatalf("native glass back on: sidebar pixel at (%d,%d) alpha = %d, want 0 (the glass mounted again)", probeX, probeY, got)
+	}
+	if !tt.HasExactText("文件树") || !tt.HasText("alpha.md") {
+		t.Fatalf("sidebar content must survive the round trip, texts=%v", tt.Texts())
+	}
+}
+
+// Test15_SettingsBodyOpensAtItsTop pins the settings panel's first group
+// heading against the clip edge: the body scrolls, so a wheel over it must not
+// survive into the next open with "外观与排版" cut in half.
+func Test15_SettingsBodyOpensAtItsTop(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	a.NewTab()
+
+	tt := ui.NewTester(a.BuildRootView(), 1180, 760)
+	t.Cleanup(tt.Close)
+
+	a.OpenSettings()
+	tt.Frame()
+
+	headingBounds := func() (x, y, w, h float32) {
+		info, ok := tt.AccessNamed("外观与排版")
+		if !ok {
+			t.Fatalf("expected the '外观与排版' heading, texts=%v", tt.Texts())
+		}
+		return info.Bounds.X, info.Bounds.Y, info.Bounds.W, info.Bounds.H
+	}
+	_, topY, _, fullH := headingBounds()
+	if fullH <= 0 {
+		t.Fatalf("heading height %v, want the whole heading shown on open", fullH)
+	}
+	if got := a.settingsScroll.Y(); got != 0 {
+		t.Fatalf("settings body scroll = %v on open, want 0", got)
+	}
+
+	// Scroll the body: the heading is then clipped by the scroll container, as
+	// in the reported screenshot.
+	tt.Wheel(ui.Point{X: 590, Y: 400}, 0, 40, false, 0)
+	tt.Frame()
+	if got := a.settingsScroll.Y(); got <= 0 {
+		t.Fatalf("settings body scroll = %v after a wheel of 40 DIP, want it scrolled", got)
+	}
+	info, ok := tt.AccessNamed("外观与排版")
+	if !ok {
+		t.Fatalf("expected the '外观与排版' heading after scrolling")
+	}
+	if !info.Offscreen && info.Bounds.H >= fullH {
+		t.Fatalf("expected the heading clipped at the scroll edge after scrolling, still y=%v h=%v (was y=%v h=%v)",
+			info.Bounds.Y, info.Bounds.H, topY, fullH)
+	}
+
+	// Close and open again: the body starts at its top, the heading whole.
+	a.CloseSettings()
+	tt.Frame()
+	a.OpenSettings()
+	tt.Frame()
+	if got := a.settingsScroll.Y(); got != 0 {
+		t.Fatalf("settings body scroll = %v on reopen, want 0", got)
+	}
+	if _, y, _, h := headingBounds(); h != fullH || y != topY {
+		t.Fatalf("expected the heading whole on reopen, got y=%v h=%v want y=%v h=%v", y, h, topY, fullH)
 	}
 }

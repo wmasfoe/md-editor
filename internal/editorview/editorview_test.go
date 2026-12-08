@@ -629,3 +629,75 @@ func TestInstantShortcutsAndReloadRestore(t *testing.T) {
 	}
 	_ = slices.Equal([]int{1}, []int{1})
 }
+
+// TestHasListMarkerOnlyRealListLines pins the guard the canvas asks before it
+// paints a bullet: only a line that really starts a list item gets a marker.
+func TestHasListMarkerOnlyRealListLines(t *testing.T) {
+	for _, tc := range []struct {
+		line string
+		want bool
+	}{
+		{"- item", true},
+		{"* item", true},
+		{"+ item", true},
+		{"1. item", true},
+		{"1) item", true},
+		{"12. item", true},
+		{"- ", true},
+		{"1. ", true},
+		{"- [ ] task", true},
+		{"- [x] task", true},
+		{"   - three spaces", true},
+		{"> - quoted item", true},
+		{">\t1. quoted ordered", true},
+		{"  > - nested quote", true},
+		{"    - four spaces is code", false},
+		{"---", false},
+		{"***", false},
+		{"*emphasis*", false},
+		{"1.no space", false},
+		{"", false},
+		{"   ", false},
+		{"plain text", false},
+		{"> plain quote", false},
+		{"> ", false},
+		{"# heading", false},
+		{"", false},
+	} {
+		if got := hasListMarker(tc.line); got != tc.want {
+			t.Errorf("hasListMarker(%q) = %v, want %v", tc.line, got, tc.want)
+		}
+	}
+}
+
+// TestNoStrayBulletOnBlankLineBetweenAlertAndTaskList pins the drawn marker
+// state on the reported document: the blank line between the Note alert and
+// the task list is no list item's first line, while both task lines still are.
+func TestNoStrayBulletOnBlankLineBetweenAlertAndTaskList(t *testing.T) {
+	const src = "> [!NOTE]\n> body\n\n- [ ] task1\n- [x] task2"
+	ctrl, _ := mountController(t, src, Options{FontSize: 16})
+	canvas := ctrl.Canvas()
+	blocks := canvas.projector.Blocks()
+
+	blankSeen, listLines := 0, 0
+	for i := range blocks {
+		vb := &blocks[i]
+		if canvas.meta[i].isFirstListItem {
+			if vb.Kind == typeset.BlockEmptyLine && vb.ListIndent == 0 {
+				t.Fatalf("block %d (blank line at [%d,%d)) draws a list marker, want none: %+v",
+					i, vb.SrcStart, vb.SrcEnd, *vb)
+			}
+			listLines++
+			continue
+		}
+		if vb.Kind == typeset.BlockEmptyLine && vb.QuoteDepth == 0 && vb.Alert == 0 {
+			blankSeen++
+		}
+	}
+	if blankSeen != 1 {
+		t.Fatalf("expected exactly one blank line between the alert and the list, got %d (blocks=%+v)", blankSeen, blocks)
+	}
+	if listLines != 2 {
+		t.Fatalf("expected both task list lines to keep their marker, got %d", listLines)
+	}
+}

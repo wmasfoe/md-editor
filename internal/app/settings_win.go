@@ -17,6 +17,10 @@ import (
 // OpenSettings opens the settings overlay and pushes OverlaySettings onto OverlayStack.
 func (a *App) OpenSettings() {
 	a.syncSettingsInputSignals()
+	// Every open shows the body from its top: the panel is built again, but a
+	// ScrollState scrolled before it closed would bring its offset back and
+	// cut the first group's heading ("外观与排版") at the clip edge.
+	a.settingsScroll.ScrollTo(0, 0)
 	a.overlays.Push(workspace.OverlaySettings)
 	a.settingsOpenSig.Set(true)
 }
@@ -236,7 +240,10 @@ func (a *App) renderSettingsOverlay() {
 
 							// Scrollable body with 24px group spacing, 16px/600 headings, 13px/500 labels.
 							ui.ScrollView().
-								Style(s.Of(s.Grow(1), s.Width(s.Fill))).
+								TrackScroll(a.settingsScroll).
+								Style(s.Of(
+									s.Grow(1), s.Shrink(1), s.MinHeight(0), s.Width(s.Fill),
+								)).
 								Children(func() {
 									ui.Column().
 										Style(s.Of(s.Width(s.Fill), s.Padding(20), s.Gap(24))).
@@ -421,14 +428,14 @@ func (a *App) renderAISettingsGroup() {
 
 		a.renderFieldRow("本地推理端点", func() {
 			ui.TextInput(a.localEndpointSig).
-				Placeholder("http://127.0.0.1:11434").
+				Placeholder("http://127.0.0.1:8080").
 				OnSubmit(func() { a.commitSettingsInputs() }).
 				Style(s.Of(s.Width(220)))
 		})
 
 		a.renderFieldRow("本地模型 ID", func() {
 			ui.TextInput(a.localModelIDSig).
-				Placeholder("qwen2.5:7b").
+				Placeholder("qwen3-0.6b").
 				OnSubmit(func() { a.commitSettingsInputs() }).
 				Style(s.Of(s.Width(220)))
 		})

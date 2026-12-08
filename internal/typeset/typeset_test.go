@@ -390,3 +390,62 @@ func runeByteBoundaries(s string) []int {
 	out = append(out, len(s))
 	return out
 }
+
+// TestBlankLineBetweenAlertAndTaskListHasNoListIndent pins the container state
+// of the blank line between an Alert and the task list under it: it belongs to
+// the container around the list, so it carries no list indent, and the canvas
+// neither draws a bullet on it nor treats it as a list item's first line.
+func TestBlankLineBetweenAlertAndTaskListHasNoListIndent(t *testing.T) {
+	const src = "> [!NOTE]\n> body\n\n- [ ] task1\n- [x] task2"
+	blocks := projectSingle(t, src)
+
+	blankIdx := -1
+	for i := range blocks {
+		vb := &blocks[i]
+		if vb.Kind == BlockEmptyLine && vb.Alert == parser.NoAlert && vb.QuoteDepth == 0 {
+			if blankIdx >= 0 {
+				t.Fatalf("expected one blank line between the alert and the list, got blocks=%+v", blocks)
+			}
+			blankIdx = i
+		}
+	}
+	if blankIdx < 0 {
+		t.Fatalf("expected a blank line between the alert and the list, blocks=%+v", blocks)
+	}
+	blank := &blocks[blankIdx]
+	if blank.ParserBlockIdx != -1 {
+		t.Fatalf("blank line ParserBlockIdx = %d, want -1", blank.ParserBlockIdx)
+	}
+	if blank.ListIndent != 0 {
+		t.Fatalf("blank line ListIndent = %d, want 0 (it belongs to the container around the list, not to the list)", blank.ListIndent)
+	}
+	if blank.SrcStart != 17 || blank.SrcEnd != 18 {
+		t.Fatalf("blank line covers [%d,%d), want the empty line's \"\\n\" at [17,18)", blank.SrcStart, blank.SrcEnd)
+	}
+
+	// The list's own lines keep their indent and their task state.
+	var tasks []*VisualBlock
+	for i := range blocks {
+		if blocks[i].Kind == BlockParagraph && blocks[i].ListIndent == 1 {
+			tasks = append(tasks, &blocks[i])
+		}
+	}
+	if len(tasks) != 2 {
+		t.Fatalf("expected two task items with ListIndent 1, blocks=%+v", blocks)
+	}
+	if tasks[0].Task != parser.Unchecked || tasks[1].Task != parser.Checked {
+		t.Fatalf("task states = %v/%v, want Unchecked/Checked", tasks[0].Task, tasks[1].Task)
+	}
+}
+
+// TestBlankLinesInsideAListKeepTheListIndent keeps the other side of the same
+// rule: a loose list's blank line is the list's, indented with it.
+func TestBlankLinesInsideAListKeepTheListIndent(t *testing.T) {
+	blocks := projectSingle(t, "- a\n\n- b")
+	if len(blocks) != 3 || blocks[1].Kind != BlockEmptyLine {
+		t.Fatalf("- a\\n\\n- b unexpected: %+v", blocks)
+	}
+	if blocks[1].ListIndent != 1 {
+		t.Fatalf("loose list blank line ListIndent = %d, want 1", blocks[1].ListIndent)
+	}
+}

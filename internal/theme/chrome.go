@@ -19,8 +19,9 @@ import "github.com/egoist/mygo/style"
 // through the layout code (#3089).
 const (
 	// MacTrafficLightInsetLeft is the room the top bar leaves clear on the left
-	// for the macOS window buttons.
-	MacTrafficLightInsetLeft float32 = 76
+	// for the macOS window buttons: wide enough for the green button's edge and
+	// the sidebar toggle beside it to breathe.
+	MacTrafficLightInsetLeft float32 = 86
 	// TitleBarHeight is the height of the hidden-inset title bar.
 	TitleBarHeight float32 = 44
 	// TabBarHeight is the height of the tab strip under the title bar.

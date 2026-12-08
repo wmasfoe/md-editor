@@ -319,8 +319,8 @@ func TestChromeConstants(t *testing.T) {
 	if MacTrafficLightInsetLeft <= 0 {
 		t.Errorf("MacTrafficLightInsetLeft = %v, want a positive traffic-light inset (#3089)", MacTrafficLightInsetLeft)
 	}
-	if MacTrafficLightInsetLeft != 76 {
-		t.Errorf("MacTrafficLightInsetLeft = %v, want the single macOS constant 76", MacTrafficLightInsetLeft)
+	if MacTrafficLightInsetLeft != 86 {
+		t.Errorf("MacTrafficLightInsetLeft = %v, want the single macOS constant 86", MacTrafficLightInsetLeft)
 	}
 	for _, tc := range []struct {
 		name string

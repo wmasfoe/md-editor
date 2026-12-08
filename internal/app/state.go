@@ -144,10 +144,16 @@ type App struct {
 	findErrorSig   *ui.Signal[string]
 
 	settingsOpenSig *ui.Signal[bool]
-	conflictSig     *ui.Signal[ExternalConflictState]
-	bannerSig       *ui.Signal[BannerMessage]
-	dropBannerSig   *ui.Signal[DropBannerState]
-	updateSig       *ui.Signal[UpdateState]
+	// settingsScroll is where the settings body's ScrollView shows its
+	// content. It outlives the panel, which is built again each time the
+	// overlay opens, and OpenSettings scrolls it back to the top: a body
+	// left part-scrolled (a wheel over the panel) must never come back
+	// with the first group's heading cut off above the clip edge.
+	settingsScroll *ui.ScrollState
+	conflictSig    *ui.Signal[ExternalConflictState]
+	bannerSig      *ui.Signal[BannerMessage]
+	dropBannerSig  *ui.Signal[DropBannerState]
+	updateSig      *ui.Signal[UpdateState]
 
 	fontSizeInputSig *ui.Signal[string]
 	localEndpointSig *ui.Signal[string]
@@ -236,6 +242,7 @@ func NewApp(cfg Config) (*App, error) {
 		findErrorSig:   ui.NewSignal(""),
 
 		settingsOpenSig: ui.NewSignal(false),
+		settingsScroll:  ui.NewScrollState(),
 		conflictSig:     ui.NewSignal(ExternalConflictState{}),
 		bannerSig:       ui.NewSignal(BannerMessage{}),
 		dropBannerSig:   ui.NewSignalFunc(DropBannerState{}, nil),
