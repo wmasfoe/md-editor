@@ -238,7 +238,9 @@ jobs:
   publish-beta-release:
     name: Publish multi-platform beta release
     needs: [verify, build-macos, build-linux-x64, build-windows-x64]
-    runs-on: macos-latest
+    # beta 发布只做 `gh release` 创建/更新，没有任何 macOS 专属操作，跑在 ubuntu 上
+    # 以避免 macOS runner 排队（15m01s 超时取消）把发布拖挂。
+    runs-on: ubuntu-latest
     permissions:
       contents: write
 

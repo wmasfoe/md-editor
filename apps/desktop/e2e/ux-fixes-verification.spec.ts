@@ -1,5 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
+import { MOD_KEY } from "./editor-e2e-helpers";
+
 async function openApp(page: Page): Promise<void> {
   await page.goto("/");
   await expect(page.locator("#welcome-title")).toBeVisible();
@@ -156,13 +158,14 @@ test.describe("UX Fixes Verification", () => {
       for (const pos of testPositions) {
         // Reset to source mode
         await content.click();
-        await page.keyboard.press("Meta+a");
+        // 全选/粘贴：macOS 走 Meta/⌘，Linux/Windows 走 Control（否则 Linux CI 上不会生效）。
+        await page.keyboard.press(`${MOD_KEY}+a`);
         await page.keyboard.press("Backspace");
 
         await page.evaluate(async (t) => {
           await navigator.clipboard.writeText(t);
         }, text);
-        await page.keyboard.press("Meta+v");
+        await page.keyboard.press(`${MOD_KEY}+v`);
         await page.waitForTimeout(50);
 
         // Set caret to pos
@@ -196,7 +199,7 @@ test.describe("UX Fixes Verification", () => {
 
     const content = page.locator(".cm-content");
     await content.click();
-    await page.keyboard.press("Meta+a");
+    await page.keyboard.press(`${MOD_KEY}+a`);
     await page.keyboard.press("Backspace");
 
     const quoteMarkdown = "> 这是一个引用段落\n>\n> 这是第二行引用";

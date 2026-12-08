@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openFullApp as openApp } from "./editor-e2e-helpers";
+import { MOD_KEY, openFullApp as openApp } from "./editor-e2e-helpers";
 
 /**
  * 属主手测缺陷（裸 URL 不可编辑/不可删除）—— E42。
@@ -68,7 +68,7 @@ test.describe("裸 URL 的编辑语义（属主手测）", () => {
     await expect
       .poll(() => readDoc(page), { message: "裸 URL 内部必须可以输入（不得被保护层静默拒绝）" })
       .toBe(DOC.slice(0, head) + "Z" + DOC.slice(head));
-    await page.keyboard.press("Meta+z"); // 还原，供 ② 从同一基线开始
+    await page.keyboard.press(`${MOD_KEY}+z`); // 还原，供 ② 从同一基线开始
     await expect.poll(() => readDoc(page)).toBe(DOC);
 
     // ② 在 URL 右缘处按 Backspace 必须真的删掉一个字符（今天：受保护被拦 ⇒ 文本不变 ⇒ 红）

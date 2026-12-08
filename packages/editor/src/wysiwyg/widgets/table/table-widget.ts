@@ -57,6 +57,7 @@ interface TableWidgetListeners {
   readonly pointerup: EventListener;
   readonly pointercancel: EventListener;
   readonly copy: EventListener;
+  readonly dragstart: EventListener;
   readonly focusin: EventListener;
   readonly focusout: EventListener;
   readonly keydown: EventListener;
@@ -65,6 +66,19 @@ interface TableWidgetListeners {
 }
 
 const listenersByDom = new WeakMap<HTMLElement, TableWidgetListeners>();
+
+/**
+ * 网格内拖拽的唯一语义是「跨单元格选区」，因此必须拦掉浏览器原生的文本拖放。
+ *
+ * 否则「先选中格内文字，再从选中处拖到另一格」会命中 Chromium 的原生文本 DnD，
+ * 把整段文字从源格子搬到目标格子（Linux/Windows 上稳定复现），而文档结构层面
+ * 看不出任何“拖拽选格”发生过。`stopPropagation` 避免 dragstart 冒泡给 CM6 的
+ * 其他拖放处理（块移动等）。
+ */
+const preventNativeTableTextDrag: EventListener = (event) => {
+  event.preventDefault();
+  event.stopPropagation();
+};
 
 // CM6 会就地复用 widget DOM（updateDOM 返回 true 时），但 toDOM 里绑定的
 // 事件监听闭包仍指向旧 widget 实例（旧 recordId / 旧单元格文本）。
@@ -226,6 +240,10 @@ export class TableGridWidget extends WidgetType {
         if (row === anchorRow && col === anchorCol && wrapper.dataset.selectionMoved !== "true") {
           return;
         }
+        // 已确认是「跨格选区」手势：清掉浏览器在起始单元格里留下的原生文本选区。
+        // 否则它会一直高亮到 pointerup，并成为下一次 dragstart 的拖放源 ——
+        // Chromium/Linux 上会把单元格文字整段搬进另一个格子（见 dragstart 拦截）。
+        wrapper.ownerDocument.getSelection?.()?.removeAllRanges();
         const minRow = Math.min(anchorRow, row);
         const maxRow = Math.max(anchorRow, row);
         const minCol = Math.min(anchorCol, col);
@@ -640,6 +658,7 @@ export class TableGridWidget extends WidgetType {
 
     wrapper.addEventListener("pointerdown", pointerdown);
     wrapper.addEventListener("copy", copy);
+    wrapper.addEventListener("dragstart", preventNativeTableTextDrag);
     wrapper.addEventListener("focusin", focusin);
     wrapper.addEventListener("focusout", focusout);
     wrapper.addEventListener("keydown", keydown);
@@ -650,6 +669,7 @@ export class TableGridWidget extends WidgetType {
       pointerup,
       pointercancel,
       copy,
+      dragstart: preventNativeTableTextDrag,
       focusin,
       focusout,
       keydown,
@@ -727,6 +747,7 @@ export class TableGridWidget extends WidgetType {
       dom.ownerDocument.removeEventListener("pointerup", listeners.pointerup);
       dom.ownerDocument.removeEventListener("pointercancel", listeners.pointercancel);
       dom.removeEventListener("copy", listeners.copy);
+      dom.removeEventListener("dragstart", listeners.dragstart);
       dom.removeEventListener("focusin", listeners.focusin);
       dom.removeEventListener("focusout", listeners.focusout);
       dom.removeEventListener("keydown", listeners.keydown);

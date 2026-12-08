@@ -9,6 +9,9 @@
  */
 import { expect, test, type Page } from "@playwright/test";
 
+// macOS 用 Meta+ArrowDown，Ubuntu/Windows 的“到文档末尾”是 Control+End。
+const DOC_END_KEY = process.platform === "darwin" ? "Meta+ArrowDown" : "Control+End";
+
 async function openHarness(page: Page) {
   await page.goto("/?surface=codemirror-editor&standalone=1");
   await expect(page.locator(".cm-editor")).toHaveCount(1);
@@ -31,7 +34,7 @@ test.describe("M-5 / E-0c 主题切换不重建编辑器", () => {
 
     // 制造可撤销历史 + 非零选区。
     await page.locator(".cm-content").click();
-    await page.keyboard.press("Meta+ArrowDown");
+    await page.keyboard.press(DOC_END_KEY);
     await page.keyboard.type(" theme-probe");
     await page.keyboard.down("Shift");
     await page.keyboard.press("ArrowLeft");

@@ -1,5 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
 
+// macOS 用 Meta+ArrowDown，Ubuntu/Windows 的“到文档末尾”是 Control+End。
+const DOC_END_KEY = process.platform === "darwin" ? "Meta+ArrowDown" : "Control+End";
+
 async function openHarness(page: Page, strictMode = false) {
   await page.goto(`/?surface=codemirror-editor&standalone=1${strictMode ? "&strict=true" : ""}`);
   await expect(page.locator(".cm-editor")).toHaveCount(1);
@@ -27,7 +30,7 @@ test.describe("standalone editor/react bridge", () => {
 
     const content = page.locator(".cm-content");
     await content.click();
-    await page.keyboard.press("Meta+ArrowDown");
+    await page.keyboard.press(DOC_END_KEY);
     await page.keyboard.type(" local-edit");
     await page.keyboard.down("Shift");
     await page.keyboard.press("ArrowLeft");
