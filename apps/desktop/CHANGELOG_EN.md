@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.28.1 - 2026-12-08 (#334, #336, #337)
+
+- Add pointer-based file-tree drag moves and case-only renames, plus automatic Markdown link repair: affected references surface in a non-blocking review dialog, apply as a single version-checked transaction with rollback, and can be undone in one step.
+- Fix editing freeze and IME composition stalls below terminal blockquotes and lists: restore Enter/Backspace/Delete on the real trailing empty line, stop ArrowLeft/ArrowUp from selecting the whole block there, re-arm the virtual trailing line across Source/WYSIWYG round-trips, and prevent change-protection from blocking Chinese IME candidate updates on empty quote lines.
+- Restore the single sidebar mode toggle button in the desktop header so Files and Outline switch from one icon and the header title stays centered.
+
 ## 0.28.0 - 2026-12-07 (#329, #331)
 
 - A document reference graph now lives in the main editor area: the workspace overview clusters files into folder circles, the local graph layers incoming and outgoing links by direction, drag pans the canvas, and wheel or trackpad gestures zoom with the pointer anchored. Every reference jumps to its exact source line. The title bar keeps the metric, outline and a new More-actions menu, and only shows an animated AI indicator while AI work runs. Fixes cover workspace read boundaries, CRLF and inserted-line reference jumps, large-document extraction off the input path, and link validation candidates and permission errors.

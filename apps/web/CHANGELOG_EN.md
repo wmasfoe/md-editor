@@ -1,5 +1,9 @@
 # Changelog - Web Playground
 
+## 0.5.3 - 2026-12-08 (#334)
+
+- Sync core editor fixes for terminal blockquotes and lists: restore Enter/Backspace/Delete on the real trailing empty line, stop ArrowLeft/ArrowUp from selecting the whole block there, keep virtual trailing line state intact across Source/WYSIWYG mode switches, and fix Chinese IME composition candidate stalls on empty quote lines.
+
 ## 0.5.2 - 2026-12-07 (#329, #331)
 
 - Link validation and reference extraction now share the same Markdown grammar, including plugin extensions, workspace-root absolute paths, candidate chains and permission-aware diagnostics. Large-document extraction no longer blocks typing.
