@@ -47,3 +47,25 @@
    每轮扫描同段记录它读到的 `scanTreeRevision`）；链接修复在移动后取样修订号，等待条件同时要求
    「读到的树不早于移动后那一版」；旧扫描的晚到结果不再覆盖新状态（`runScan` 按代次校验）。新增 S2e。
 6. **验证**：file-system 163、desktop 934 单测；lint / typecheck / test / test:rust 全绿。
+
+## 复核修复（PR #336 评审「暂缓合并」意见，分支 `fix/link-target-literal-percent`）
+
+1. **`exhausted` 终态不再被静默吞掉 / 静默清除**：`RetryableLinkUpdate` 增加 `notified` 标记；
+   原「只在丢弃那一刻弹一次」的 `notifyIndexUnavailable` 换成 `notifyPendingRetryable`——队列排空、
+   清单收起（`dismissDialog`）、应用结束、索引状态变化时都会重新扫一遍「还没提示过」的失败记录并补弹，
+   每条只弹一次。`applyPendingPlan` 成功后改走 `resetAppliedQueue`：只清空本次已应用的队列项，
+   未提示过的 `retryable` 保留并在清单收起后补弹重试入口。新增 S2f / S2g / apply 用例。
+2. **引用式链接的身份取定义那一条**：`buildLinkUpdatePlan` 按 `rangeKey` 去重时优先保留
+   `kind === "reference-definition"` 作为 `occurrence`（`line` 仍保留首个 use 的行号，UI 展示不变）；
+   `rewriteDocument` 同 `targetRange` 冲突改为**后项覆盖**，避免旧计划 first-wins 写进旧目标。
+   新增 P24 / P25 / P26 / A17。
+3. **第 3 次尝试撞上整轮扫描失败时不再误报「刷新太慢」**：`exhausted` 同样检查
+   `indexStore.getState().status === "error"`，为真时优先提示 `linksRepair.indexUnavailable`。新增 S2h。
+4. **真实 `reference-index-store` 回归测试**：树换新时 `treeRevision` 先于扫描前进并写入
+   `scanTreeRevision`；`waitForReadyAfter(..., afterTreeRevision)` 拒绝旧树 ready；
+   `runScan` 晚到异常被 `scanGeneration !== generation` 拦截（S1f，同步抛错 + 新一代扫描已启动）；
+   `retryDroppedWhenIndexReady` 忽略旧树 ready、不白烧 `attempts`（S2i）。
+5. **`formatReferenceTarget` 解析链路自检**：输出除「解码后还原」外，再经 `parseReferenceTarget`
+   验证不被判成外部协议 / 纯锚点；POSIX 下含冒号的名字（`foo:bar.md`、`foo:bar/b.md`）按段编码成
+   `%3A`（不退回尖括号：尖括号会让计划层拼回的 query/fragment 失去解析语义）。重编也救不回来时
+   （如 `//host/share/x.md`）保留原输出，由计划层往返守卫兜底。新增 R11–R13。
