@@ -309,6 +309,15 @@ test.describe("Virtual Trailing Line E2E", () => {
       test(`VTL-12: typing after reaching the end via ${arrival} lands below the block - ${label}`, async ({
         page,
       }) => {
+        // CM6 上游把文末绑定写成 `{ mac: "Cmd-ArrowDown", run: cursorDocEnd }` —— 即
+        // `Cmd/Ctrl+ArrowDown` 只在 darwin 上是“到文末”，Linux/Windows 的文末是 `Ctrl+End`，
+        // 已由上面的 `Cmd/Ctrl+End` 用例覆盖。这里显式 skip 而不是换成 `Control+End`，
+        // 否则同一路径会用误导性的用例名再跑一遍。
+        test.skip(
+          arrival === "Cmd/Ctrl+ArrowDown" && process.platform !== "darwin",
+          "Cmd+ArrowDown 是 CM6 的 macOS 专属文末绑定；非 macOS 文末路径已由 Cmd/Ctrl+End 用例覆盖",
+        );
+
         await openHarness(page);
         await replaceDocument(page, doc);
         await page.locator(".cm-content").focus();

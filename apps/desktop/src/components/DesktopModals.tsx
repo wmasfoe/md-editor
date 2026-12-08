@@ -4,7 +4,7 @@ import { CommandPalette } from "./CommandPalette";
 import { MdxComponentMenu } from "./MdxComponentMenu";
 import { InsertTableDialog } from "./InsertTableDialog";
 import { UpdateNoticeDialog } from "./updates/UpdateNoticeDialog";
-import { isMacPlatform } from "../app/AppWindowChrome";
+import { matchesRuntimeKeymap } from "../lib/keyboard";
 import { useDesktopEditorActions } from "../app/context/DesktopEditorActionsContext";
 import { runtime } from "../app/runtime/editor-runtime";
 import { useConfirmationStore } from "../app/stores/confirmation-store";
@@ -103,11 +103,14 @@ export function DesktopModals() {
   const { settings, updateNotice, resolveUpdateNotice } = useAppSettings();
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
 
-  // 全局快捷键 Cmd/Ctrl+K 开关命令面板
+  // 全局快捷键 Cmd/Ctrl+K 开关命令面板。
+  // 必须走 `matchesRuntimeKeymap`（与 command-bindings.ts 的全部全局快捷键同一入口）：
+  // 它按 Mod 同时接受 metaKey/ctrlKey 并过滤 IME 组字、Shift/Alt 误触，
+  // 而 AppWindowChrome 的 isMacPlatform() 在非 Tauri（浏览器态 E2E、dev 预览）下恒为 true，
+  // 会把 chord 错锁成 metaKey，导致 Linux/Windows 上 Ctrl+K 打不开面板。
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      const mod = isMacPlatform() ? event.metaKey : event.ctrlKey;
-      if (mod && event.key.toLowerCase() === "k") {
+      if (matchesRuntimeKeymap(event, "Mod-k")) {
         event.preventDefault();
         setIsCommandPaletteOpen((open) => !open);
       }
