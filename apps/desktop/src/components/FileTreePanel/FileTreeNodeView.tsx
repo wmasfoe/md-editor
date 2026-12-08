@@ -6,6 +6,26 @@ import { InlineInput } from "./InlineInput";
 import type { EditingState } from "./types";
 import type { FileTreeDragState } from "./useFileTreeDrag";
 
+/**
+ * 行内布局常量（单一事实来源：像素值必须与下面用到的 Tailwind 类一一对应）。
+ *
+ * 文件行的图标必须与**同级文件夹行的图标**落在同一列，否则展开目录后同一层的
+ * 文件/文件夹图标会错位。文件夹行在图标前多了一个折叠箭头槽，所以文件行的缩进
+ * 要在「行缩进」基础上补上这个槽的宽度（箭头 + 间距），而不是用更小的步长近似。
+ */
+/** 行容器内凹：对应行外层 `px-1.5`（6px），避免行胶囊直贴侧栏边缘。 */
+export const ROW_WRAPPER_INSET_PX = 6;
+/** 树的起始左内边距（depth = 0 的行）。 */
+export const BASE_PADDING_LEFT_PX = 8;
+/** 每加深一层的缩进步长；必须大于箭头槽，子节点图标才会严格右移。 */
+export const DEPTH_INDENT_PX = 16;
+/** 折叠箭头所在槽宽：对应箭头容器 `w-4`（16px）。 */
+export const CHEVRON_WIDTH_PX = 16;
+/** 图标与文字、箭头与文件夹图标之间的行内间距：对应 `gap-1.5`（6px）。 */
+export const ROW_GAP_PX = 6;
+/** 文件行需要补上的箭头槽偏移：箭头宽 + 间距（22px）。 */
+export const CHEVRON_SLOT_OFFSET_PX = CHEVRON_WIDTH_PX + ROW_GAP_PX;
+
 export interface FileTreeNodeViewProps {
   readonly node: MarkdownFileTreeNode;
   readonly activeFilePath: string | null;
@@ -43,7 +63,10 @@ export function FileTreeNodeView({
   onCommitEdit,
   onCancelEdit,
 }: FileTreeNodeViewProps) {
-  const paddingLeft = 10 + depth * 14;
+  // 文件夹行：行缩进直接作为按钮的 paddingLeft，箭头从这一列开始。
+  const rowPaddingLeft = BASE_PADDING_LEFT_PX + depth * DEPTH_INDENT_PX;
+  // 文件行：没有箭头槽，用偏移补齐，使图标与同级文件夹图标严格同列。
+  const filePaddingLeft = rowPaddingLeft + CHEVRON_SLOT_OFFSET_PX;
   const isRenaming = editing?.mode === "rename" && editing.node.path === node.path;
   // 拖拽源与放置目标用同一份属性渲染，e2e 靠 data-* 断言，不依赖 class 名。
   const isDragSource = dragState?.path === node.path;
@@ -61,13 +84,16 @@ export function FileTreeNodeView({
     const isActive = node.path === activeFilePath;
 
     if (isRenaming) {
+      // 与文件行图标起始列一致：外层补上同样的 6px 内凹。
       return (
-        <InlineInput
-          defaultValue={node.name}
-          paddingLeft={paddingLeft + 6}
-          onCommit={onCommitEdit}
-          onCancel={onCancelEdit}
-        />
+        <div className="px-1.5 pb-0.5">
+          <InlineInput
+            defaultValue={node.name}
+            paddingLeft={filePaddingLeft}
+            onCommit={onCommitEdit}
+            onCancel={onCancelEdit}
+          />
+        </div>
       );
     }
 
@@ -77,7 +103,8 @@ export function FileTreeNodeView({
           type="button"
           {...dragAttributes}
           className={cx(
-            "group relative flex h-8 min-h-8 w-full select-none items-center gap-2 rounded-lg border-0 bg-transparent pr-2 text-left text-[13px] leading-[1.35] transition-colors duration-120 ease-out focus-visible:outline-none",
+            // `gap-1.5`（而非 gap-2）与文件夹行保持完全一致的图标↔文字间距。
+            "group relative flex h-8 min-h-8 w-full select-none items-center gap-1.5 rounded-lg border-0 bg-transparent pr-2 text-left text-[13px] leading-[1.35] transition-colors duration-120 ease-out focus-visible:outline-none",
             isActive
               ? "bg-[var(--theme-primary-soft)] text-[var(--theme-primary)]"
               : "text-[var(--theme-control-text)] hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] focus-visible:bg-[var(--theme-control-hover)] focus-visible:text-[var(--theme-title)]",
@@ -87,7 +114,7 @@ export function FileTreeNodeView({
                 ? "ring-1 ring-[var(--theme-danger-text)]"
                 : "ring-1 ring-[var(--theme-primary)]"),
           )}
-          style={{ paddingLeft }}
+          style={{ paddingLeft: filePaddingLeft }}
           title={node.path}
           onClick={() => (isMarkdown ? onOpenFile(node.path) : onOpenAsset(node))}
           onContextMenu={(event) => onOpenContextMenu(event, node)}
@@ -117,11 +144,12 @@ export function FileTreeNodeView({
   const isCreatingInside = editing?.mode === "create" && editing.parentPath === node.path;
 
   if (isRenaming) {
+    // 文件夹改名输入框与文件行图标起始列对齐（比箭头列右移一个箭头槽）。
     return (
       <div className="px-1.5 pb-0.5">
         <InlineInput
           defaultValue={node.name}
-          paddingLeft={paddingLeft + 6}
+          paddingLeft={filePaddingLeft}
           onCommit={onCommitEdit}
           onCancel={onCancelEdit}
         />
@@ -143,7 +171,7 @@ export function FileTreeNodeView({
                 ? "ring-1 ring-[var(--theme-danger-text)]"
                 : "bg-[var(--theme-primary-soft)] ring-1 ring-[var(--theme-primary)]"),
           )}
-          style={{ paddingLeft }}
+          style={{ paddingLeft: rowPaddingLeft }}
           title={node.path}
           aria-expanded={!isCollapsed}
           onClick={() => onToggleCollapsed(node.path)}
@@ -170,6 +198,15 @@ export function FileTreeNodeView({
 
       {!isCollapsed && (
         <div className="relative">
+          {(node.children?.length ?? 0) > 0 || isCreatingInside ? (
+            // 层级引导线：居中落在本文件夹的折叠箭头列（箭头中心），向下贯穿子节点区。
+            <span
+              aria-hidden="true"
+              data-file-tree-guide=""
+              className="pointer-events-none absolute top-0 bottom-1 w-px bg-[var(--theme-border)] opacity-65"
+              style={{ left: ROW_WRAPPER_INSET_PX + rowPaddingLeft + CHEVRON_WIDTH_PX / 2 }}
+            />
+          ) : null}
           {node.children?.map((child) => (
             <FileTreeNodeView
               key={child.path}
@@ -191,7 +228,9 @@ export function FileTreeNodeView({
             <div className="px-1.5 pb-0.5">
               <InlineInput
                 defaultValue={editing.defaultName}
-                paddingLeft={10 + (depth + 1) * 14 + 6}
+                paddingLeft={
+                  BASE_PADDING_LEFT_PX + (depth + 1) * DEPTH_INDENT_PX + CHEVRON_SLOT_OFFSET_PX
+                }
                 onCommit={onCommitEdit}
                 onCancel={onCancelEdit}
               />
