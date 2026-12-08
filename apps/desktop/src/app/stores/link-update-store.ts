@@ -133,6 +133,7 @@ export interface LinkUpdateStoreState {
    *
    * 应用成功后队列已经被 {@link LinkUpdateStoreState.applyPlan} 清空，此时再走 `closeDialog`
    * 等于对一个空队列再「放弃」一次（还会多留一条误导性的诊断日志），因此 UI 用这个入口收窗。
+   * 收起清单也是「被吞掉的失败提示」重新弹出的时机（见 {@link notifyPendingRetryable}）。
    */
   readonly dismissDialog: () => void;
   /** 清空队列与对话框状态。 */
@@ -168,7 +169,11 @@ export const useLinkUpdateStore = create<LinkUpdateStoreState>()((set) => ({
     set({ dialogOpen: false });
     resetQueue("关闭清单");
   },
-  dismissDialog: () => set({ dialogOpen: false }),
+  dismissDialog: () => {
+    set({ dialogOpen: false });
+    // 清单打开期间被吞掉的失败提示，在收起清单后补弹。
+    notifyPendingRetryable();
+  },
   clear: () => resetQueue("清空队列"),
   retry: () => retryDroppedUpdates(),
   applyPlan: (selectedEditIds) => applyPendingPlan(selectedEditIds),
@@ -211,6 +216,13 @@ interface QueuedLinkUpdate {
  */
 interface RetryableLinkUpdate extends QueuedLinkUpdate {
   readonly cause: "index" | "plan" | "exhausted";
+  /**
+   * 是否已经给过用户「重试」入口。
+   *
+   * 提示只能在「屏幕上没有别的修复入口」时弹（见 {@link notifyPendingRetryable}）；被吞掉的条目
+   * 保持 `false`，等队列排空 / 清单收起 / 应用结束后补弹一次，绝不静默消失。
+   */
+  notified: boolean;
 }
 
 interface LinkUpdateConnection {
@@ -276,6 +288,8 @@ export function connectLinkUpdate(input: LinkUpdateConnectInput): void {
       const root = state.workspaceRoot ? normalizePath(state.workspaceRoot) : null;
       dropEntriesOutsideRoot(root);
       retryDroppedWhenIndexReady(state);
+      // 队列刚被排空（或根切换）时，之前被吞掉的失败提示在这里补弹。
+      notifyPendingRetryable();
     }),
   );
 
@@ -424,34 +438,48 @@ function dropEntry(
   // 自动重算有次数上限：超限后改成 `exhausted`，不再自动入队，改弹手动重试提示。
   const cause: RetryableLinkUpdate["cause"] | null =
     retryCause === "index" && entry.attempts >= MAX_INDEX_WAIT_ATTEMPTS ? "exhausted" : retryCause;
-  if (cause !== null) retryable = [...retryable, { ...entry, plan: null, cause }];
+  if (cause !== null) retryable = [...retryable, { ...entry, plan: null, cause, notified: false }];
   publishQueue();
   console.debug(`[link-update] 丢弃一批计划：${reason}`);
-  // 超时是「还没算完」，会自动重算，不该打扰用户；整轮扫描失败是真失败，必须让用户知道。
-  if (cause === "index" && connection?.indexStore.getState().status === "error") {
-    notifyIndexUnavailable("linksRepair.indexUnavailable");
-  }
-  // 自动重算次数用尽：同样要让用户知道，并给手动重试入口。
-  if (cause === "exhausted") notifyIndexUnavailable("linksRepair.indexTooSlow");
+  // 超时是「还没算完」，会自动重算，不该打扰用户；整轮扫描失败与自动重算用尽必须让用户知道。
+  // 此刻队列里可能还有别的移动在等（提示会被吞），因此统一走补检而不是只针对这一条。
+  notifyPendingRetryable();
 }
 
 /**
- * 索引不可用时的提示（带重试）。
+ * 补弹「还没给过用户重试入口」的失败提示。
  *
- * 只在「屏幕上没有任何修复提示/清单」时提示：替换正在展示的修复提示会被
- * `useToastStore` 的订阅当成「用户放弃队列」，等于静默丢掉已经算好的计划。
- * 超时不提示——自动重算会把结果补回来，多一条「没算出来」的提示只会制造噪声；
- * 但自动重算次数用尽后必须提示（`linksRepair.indexTooSlow`），否则用户永远等不到结果。
+ * 只在屏幕上没有别的修复入口时提示：队列里还有计划（修复提示/清单在展示）、清单打开、应用进行中
+ * 都不能顶掉现有提示——顶掉会被 `useToastStore` 的订阅当成「用户放弃队列」。因此每当这些条件
+ * 可能解除（队列排空、清单收起、应用结束、索引状态变化）就重新扫一遍，一条只提示一次。
+ *
+ * 超时不提示（自动重算会把结果补回来）；自动重算次数用尽（`exhausted`）与整轮扫描失败必须提示。
+ * 整轮失败优先于「太慢」：第 3 次尝试恰好撞上 `status === "error"`（权限 / 读目录错误）时，
+ * 文案必须说「刷新失败」，否则用户会去等一个永远不会来的 ready。
+ * `plan`（计划计算抛错）不提示：同一份索引下重算只会再错一次，只留手动重试。
  */
-function notifyIndexUnavailable(
-  messageKey: "linksRepair.indexUnavailable" | "linksRepair.indexTooSlow",
-): void {
-  if (queue.length > 0 || retryable.length === 0) return;
+function notifyPendingRetryable(): void {
+  if (!connection || queue.length > 0 || retryable.length === 0) return;
   if (applying || useLinkUpdateStore.getState().dialogOpen) return;
-  useToastStore.getState().showToast(t(messageKey), {
-    label: t("linksRepair.retry"),
-    run: () => useLinkUpdateStore.getState().retry(),
-  });
+  const indexFailed = connection.indexStore.getState().status === "error";
+  const due = retryable.filter(
+    (entry) =>
+      !entry.notified && entry.cause !== "plan" && (indexFailed || entry.cause === "exhausted"),
+  );
+  if (due.length === 0) return;
+  for (const entry of due) entry.notified = true;
+  // 声明上一条提示已不在屏幕上：替换它不该被 toast 订阅当成「用户放弃队列」。
+  // 这条提示不接管 `shownToastId`/`toastVisible`：它是「告知 + 重试入口」而非修复清单入口，
+  // 被别的提示顶掉时不能连带清空队列。
+  clearToastTimer();
+  shownToastId = null;
+  toastVisible = false;
+  useToastStore
+    .getState()
+    .showToast(t(indexFailed ? "linksRepair.indexUnavailable" : "linksRepair.indexTooSlow"), {
+      label: t("linksRepair.retry"),
+      run: () => useLinkUpdateStore.getState().retry(),
+    });
 }
 
 /**
@@ -665,12 +693,29 @@ async function applyPendingPlan(
       console.debug("[link-update] 没有匹配到任何勾选项，保留队列");
       return null;
     }
-    resetQueue("应用完成后清空队列");
+    resetAppliedQueue("应用完成后清空队列");
     showAppliedToast(outcome.stats);
     return outcome.stats;
   } finally {
     applying = false;
+    // 应用期间被吞掉的失败提示在这里补弹（清单还开着时继续等 `dismissDialog`）。
+    notifyPendingRetryable();
   }
+}
+
+/**
+ * 应用成功后清空队列。
+ *
+ * 只清理**本次已应用**的队列项：从未向用户提示过的失败记录必须留下并补弹重试入口，否则连续移动时
+ * 前一次移动的修复会在这里被静默清掉。已提示过的记录一并放弃——用户被告知过且选择了应用另一份
+ * 计划，再留着只会在后续别的「重试」里连带重算过期条目。
+ */
+function resetAppliedQueue(reason: string): void {
+  const dropped = queue.length;
+  queue = [];
+  retryable = retryable.filter((entry) => !entry.notified);
+  publishQueue();
+  if (dropped > 0) console.debug(`[link-update] ${reason}，丢弃 ${dropped} 条待处理计划`);
 }
 
 /** 结果提示：只在没有丢弃/跳过时才用简短文案，否则完整报告三档计数。 */

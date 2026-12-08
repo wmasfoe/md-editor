@@ -130,6 +130,47 @@ afterEach(() => {
   );
 });
 
+describe("reference index 目录树修订号", () => {
+  it("树换新时 treeRevision 先于扫描前进，并被本轮扫描记录为 scanTreeRevision", async () => {
+    const harness = createWorkspaceHarness();
+    harness.write("/ws/A.md", "# A\n");
+    harness.showFolder("/ws");
+
+    const store = createStore(harness.ports);
+    await store.getState().start();
+    expect(store.getState().treeRevision).toBe(0);
+    expect(store.getState().scanTreeRevision).toBe(0);
+
+    harness.showFolder("/ws");
+
+    // 同一同步段：订阅先把修订号推进到 1，随后启动的扫描记录的必须是这一版树。
+    expect(store.getState().treeRevision).toBe(1);
+    expect(store.getState().scanTreeRevision).toBe(1);
+    expect(store.getState().scanGeneration).toBe(2);
+    await vi.waitFor(() => expect(store.getState().status).toBe("ready"));
+    expect(store.getState().scanTreeRevision).toBe(1);
+  });
+
+  it("waitForReadyAfter 要求本轮读到的树不早于 afterTreeRevision", async () => {
+    const harness = createWorkspaceHarness();
+    harness.write("/ws/A.md", "# A\n");
+    harness.showFolder("/ws");
+
+    const store = createStore(harness.ports);
+    await store.getState().start();
+
+    // 当前 ready 读的是修订号 0 的树：要求「不早于 1」的等待不能被它满足（链接修复等的是移动后的树）。
+    await expect(store.getState().waitForReadyAfter(0, 20, 1)).resolves.toBe(false);
+    await expect(store.getState().waitForReadyAfter(0, 20, 0)).resolves.toBe(true);
+
+    harness.showFolder("/ws");
+    await vi.waitFor(() => expect(store.getState().status).toBe("ready"));
+
+    expect(store.getState().scanTreeRevision).toBe(1);
+    await expect(store.getState().waitForReadyAfter(1, 20, 1)).resolves.toBe(true);
+  });
+});
+
 describe("reference index store", () => {
   it("starts scanning lazily, only when asked", async () => {
     const harness = createWorkspaceHarness();

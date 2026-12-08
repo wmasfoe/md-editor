@@ -301,6 +301,24 @@ describe("apply：替换与匹配", () => {
     expect(outcome.stats.fixed).toBe(1);
   });
 
+  it("A17 同一段地址被两条身份不同的编辑指向时后项覆盖（不让旧计划胜出）", async () => {
+    const markdown = "[ref]: b.md\n\n见 [x][ref]\n";
+    const harness = createHarness({ files: { [A_PATH]: markdown } });
+    // 合并后的计划按「先旧计划、后新计划」排序；两条编辑身份不同（定义 vs 使用）却指向同一段地址。
+    // first-wins 会把旧目标写进文件并静默丢掉新计划。
+    const stale = editFrom(markdown, A_PATH, "b.md", "old.md", 0);
+    const fresh = editFrom(markdown, A_PATH, "b.md", "new.md", 1);
+
+    const outcome = await applyLinkUpdatePlan({
+      plan: planOf(stale, fresh),
+      ports: harness.ports,
+      journal: harness.journal,
+    });
+
+    expect(harness.files.get(A_PATH)).toBe("[ref]: new.md\n\n见 [x][ref]\n");
+    expect(outcome.stats.fixed).toBe(1);
+  });
+
   it("A10 CRLF 文档只替换地址字节，行尾保持不动", async () => {
     const markdown = "# A\r\n\r\n见 [b](b.md)\r\n";
     const harness = createHarness({ files: { [A_PATH]: markdown } });

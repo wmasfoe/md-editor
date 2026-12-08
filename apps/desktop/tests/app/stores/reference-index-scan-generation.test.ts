@@ -170,6 +170,48 @@ describe("reference index scanGeneration", () => {
     expect(store.getState().scanGeneration).toBe(2);
     expect(store.getState().documents.map((document) => document.path)).toEqual(["/ws/A.md"]);
   });
+
+  it("S1f 旧一代扫描晚到的异常不会写成新代次的 error", async () => {
+    const harness = createHarness();
+    harness.write("/ws/A.md", "# A\n");
+    harness.showFolder("/ws");
+
+    let calls = 0;
+    let releaseSecond!: () => void;
+    const ports: ReferenceScannerPorts = {
+      // 第一轮**同步**抛出：异常在 start() 的同一个同步段里产生，随后才轮到 runScan 的 catch。
+      // （扫描器对被取消的轮次会直接返回 cancelled，不会抛错，因此这条路径没有 cancelled 兜底，
+      //   必须由 `get().scanGeneration !== generation` 拦下。）
+      listMarkdownPaths() {
+        calls += 1;
+        if (calls === 1) throw new Error("folder unreadable");
+        return new Promise((resolve) => {
+          releaseSecond = () => resolve([{ path: "/ws/A.md", mtimeMs: STABLE_MTIME, size: 4 }]);
+        });
+      },
+      async readMarkdownFile(path) {
+        return { markdown: "# A\n", version: `v:${path}` };
+      },
+      async checkPathExists() {
+        return false;
+      },
+    };
+
+    const store = createStore(ports);
+    const first = store.getState().start();
+    // 新一代扫描已经启动（代次 2）：旧一代晚到的异常不能覆盖新状态。
+    const second = store.getState().retry();
+
+    await first;
+    expect(store.getState().scanGeneration).toBe(2);
+    expect(store.getState().status).toBe("scanning");
+    expect(store.getState().errors).toEqual([]);
+
+    releaseSecond();
+    await second;
+    expect(store.getState().status).toBe("ready");
+    expect(store.getState().errors).toEqual([]);
+  });
 });
 
 describe("reference index waitForReadyAfter", () => {
