@@ -102,7 +102,7 @@ export function AppSidebar({
             title={
               sidebarMode === "files" ? t("sidebar.switchToOutline") : t("sidebar.switchToFiles")
             }
-            onClick={() => setSidebarMode(sidebarMode === "files" ? "outline" : "files")}
+            onClick={() => setSidebarMode((prev) => (prev === "files" ? "outline" : "files"))}
           >
             {sidebarMode === "files" ? (
               <FolderIcon aria-hidden="true" />
