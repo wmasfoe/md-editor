@@ -2,7 +2,10 @@
 
 ## 0.6.0 - 2026-12-09 (#350)
 
-- Brings the Paper & Ink visual system to the web editor: new sidebar and title bar, paper-light and charcoal-dark themes, Apple-style grouped settings cards and restrained frosted overlays; prose font and 13-22 px size settings plus on-demand WebFont loading now work here too, with the invalid font-stack regression fixed.
+- The web editor now uses the same Paper & Ink visual system: a borderless sidebar, title bar, settings panel and command palette with restrained frosted overlays.
+- Two new themes, Paper and Charcoal, with light, dark and follow-system switching; secondary text and code comments meet WCAG 2.1 AA contrast.
+- Choose the prose font (including LXGW WenKai) and a 13–22 px size; fonts load on demand.
+- Fix the font ID being written straight into `--theme-font`, which made fonts fall back silently.
 
 ## 0.5.3 - 2026-12-08 (#334)
 
@@ -10,7 +13,8 @@
 
 ## 0.5.2 - 2026-12-07 (#329, #331)
 
-- Link validation and reference extraction now share the same Markdown grammar, including plugin extensions, workspace-root absolute paths, candidate chains and permission-aware diagnostics. Large-document extraction no longer blocks typing.
+- Link validation and reference extraction now share the same Markdown grammar, including plugin extensions, workspace-root absolute paths, candidate chains and permission-aware diagnostics.
+- Large-document reference extraction no longer blocks typing.
 
 ## 0.5.1 - 2026-12-04 (#300, #311)
 
@@ -23,7 +27,8 @@
 
 ## 0.4.1 - 2026-11-22 (#295)
 
-- Fix MDX components rendering as HTML when the parser loads after the document opens, which previously never recovered. Fix anchor links for nested headings inside list items and blockquotes jumping to the wrong place, and outline entries whose ids did not match the exported HTML.
+- Fix MDX components rendering as HTML when the parser loads after the document opens, which previously never recovered.
+- Fix anchor links for nested headings inside list items and blockquotes jumping to the wrong place, and outline entries whose ids did not match the exported HTML.
 
 ## 0.4.0 - 2026-11-19 (#261, #265, #275)
 
@@ -34,7 +39,8 @@
 
 - Sync core editor fix: resolve CodeMirror tile tree corruption caused by multiline Setext heading widgets
 - Improve callout and GFM alert header editing and balance card padding
-- Fix caret visibility in table cells and improve image insertion undo
+- Fix caret visibility in table cells
+- Improve image insertion undo
 - Refine UI visual style and layout details
 
 ## 0.3.0 - 2026-11-07 (#224)
@@ -43,7 +49,8 @@
 
 ## 0.2.4 - 2026-11-04 (#213)
 
-- Prevent CodeMirror geometry query errors during view updates with requestMeasure and defensive fallback; unify official site and service domain endpoints to jiaqi.im.
+- Prevent CodeMirror geometry query errors during view updates with requestMeasure and defensive fallback.
+- Unify official site and service domain endpoints to jiaqi.im.
 
 ## 0.2.3 - 2026-11-02 (#209)
 
