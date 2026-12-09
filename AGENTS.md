@@ -34,8 +34,9 @@ USE CODEX NATIVE SUBAGENTS FOR INDEPENDENT PARALLEL SUBTASKS WHEN THAT IMPROVES 
    - 严禁在 PR 中直接手动修改 `packages/*/package.json` 中的 `version` 字段，发版版本号由 Changesets 在合并到 `main` 分支后自动聚合计算与发布；
    - 内部包（`ai`、`app-ui`、`file-system` 等）与应用（`desktop`、`web` 等）已在 Changeset 中全局忽略，无需且严禁为其生成 changeset。
 13. **UI 与界面设计强制规范（所有新增页面 / 组件 / 样式必须遵守）**：
-   - **唯一事实来源**：凡新增或修改任何页面、对话框、浮层、设置项、侧栏/顶栏组件、主题配色或编辑器块级视觉，动手前**必须先阅读仓库根目录的 [DESIGN.md](./DESIGN.md)**，严格遵循 Inkpoint 的 **「macOS 原生纸墨风 + 克制液态玻璃控件」** 设计体系（并配合项目级 `.agents/skills/` 中的 `impeccable`、`apple-design`、`emil-design-eng`、`review-animations`、`liquid-glass-ui-design`）；
-   - **红线禁令**：严禁退回 Web 后台式重边框与格子切分（无硬顶栏 `border-b`、无老式 `h-[30px] rounded-[5px] border-strong` 表单）；严禁在窄侧栏引入宽条文字分段滑块（保持单行 `44px` 顶栏 + 独立液态玻璃水滴圆钮）；严禁侧栏文件树/大纲出现横向滚动条或底部灰带；严禁引用块/提示卡片出现圆角叠单侧 `border-left` 的弯钩（左侧竖线必须 100% 笔直）；严禁硬编码颜色或另建第二套 CSS 变量体系；所有液态玻璃控件必须支持 `data-liquid-glass="off"` 与 `prefers-reduced-transparency` 降级；
+   - **唯一事实来源**：凡新增或修改任何页面、对话框、浮层、设置项、侧栏/顶栏组件、主题配色或编辑器块级视觉，动手前**必须先阅读仓库根目录的 [DESIGN.md](./DESIGN.md)**，严格遵循 Inkpoint 的 **「macOS 原生纸墨风（无边框静默控件 + 克制磨砂浮层）」** 设计体系（并配合项目级 `.agents/skills/` 中真实存在且仍有效的技能：`impeccable`、`apple-design`、`emil-design-eng`、`review-animations`、`design`）。
+     旧的玻璃控件做法（折射位移 / 镜面高光弧 / 悬浮水滴玻璃圆泡，对应 `.agents/skills/liquid-glass-ui-design`）已下线，不再列入必守清单；透明磨砂的落点与强度改由 `DESIGN.md` §3.3 与现有上述技能约束。
+   - **红线禁令**：严禁退回 Web 后台式重边框与格子切分（无硬顶栏 `border-b`、无老式 `h-[30px] rounded-[5px] border-strong` 表单）；严禁在窄侧栏引入宽条文字分段滑块（保持单行 `44px` 顶栏 + 独立无边框静默图标钮，不回到玻璃圆泡/水滴圆钮做法）；严禁侧栏文件树/大纲出现横向滚动条或底部灰带；严禁引用块/提示卡片出现圆角叠单侧 `border-left` 的弯钩（左侧竖线必须 100% 笔直）；严禁硬编码颜色或另建第二套 CSS 变量体系；旧的 `data-liquid-glass="off"` 属性与外观设置里的玻璃开关已下线，透明度降级统一走系统 `prefers-reduced-transparency`；
    - **交付自检**：提交 UI 改动前必须逐条完成 `DESIGN.md` 第 7 节「新增页面与新功能一致性施工指南」与 PR 视觉自检清单，并在 **宣纸（浅色）与炭焙（深色）** 下验证零溢出与对比度达标。
 
 ## 代码结构与命名

@@ -12,7 +12,8 @@
 - **规则优先级与演进说明**：
   - 本文件是 Inkpoint 所有界面重构、新增页面与新增功能的**最高视觉契约**；
   - 本文件正式确立 **「macOS 原生纸墨风（无边框静默控件 + 克制磨砂浮层）」** 设计体系，并**取代**历史整理记录 [unslop_desktop_ui_pass.md](./docs/agent/design/unslop_desktop_ui_pass.md) 中「桌面端一刀切禁用 `backdrop-blur`」的旧约束；其他去 AI 味规范（禁用 emoji 图标、句首大写、4px 栅格、禁用 `transition-all` 等）继续有效并已吸收进本文件。
-  - 项目级设计技能（`.agents/skills/`）：`impeccable`、`apple-design`、`emil-design-eng`、`review-animations`、`liquid-glass-ui-design`、`design`。任何 agent 修改或新增界面前，必须以本文件为首要契约，并以这些技能作为执行与审查准绳。
+  - 项目级设计技能（`.agents/skills/`，以仓库实际存在为准）：`impeccable`、`apple-design`、`emil-design-eng`、`review-animations`、`design`。任何 agent 修改或新增界面前，必须以本文件为首要契约，并以这些技能作为执行与审查准绳。
+  - **旧玻璃控件做法已下线**：折射位移 / 镜面高光弧 / 悬浮水滴玻璃圆泡这套做法（`.agents/skills/liquid-glass-ui-design`）已不属于必守技能清单；外观设置里的 `liquidGlassEnabled` 开关与 `data-liquid-glass="off"` 属性也已一并移除。浮层材质一律以本文件 §3.3 为准，透明度降级统一走系统 `prefers-reduced-transparency`。
 
 ---
 
@@ -118,6 +119,13 @@ Callout / Directive / 状态提示色必须通过语义变量注入，随纸墨�
 #### 系统「降低透明度」降级契约
 - 不在外观设置中增加多余的玻璃开关；直接自动遵循操作系统级 `@media (prefers-reduced-transparency: reduce)`：启用降低透明度时，浮层自动平滑退化为纯净不透明纸面（`--theme-glass-blur: none; --theme-glass-surface: var(--theme-surface);`）+ 极淡发丝边 + 轻投影，**不破坏布局、对比度或可点击区域**。
 
+### 3.4 发丝线只做氛围，不承担结构分隔（Hairline ≠ Structural Divider）
+
+- **语义定位**：发丝线（`--theme-hairline` 浅色 `rgba(34, 29, 24, 0.065)` / 暗色 `rgba(244, 239, 230, 0.075)`）**只承担氛围与视觉节奏**（侧栏分界、表头底线、浮层内分隔），**不承担结构性分隔语义**：它对底色的对比度仅约 `1.1:1–1.2:1`（实测浅色 `1.13:1`、暗色 `1.20:1`），远低于 WCAG 2.2 对非文本内容要求的 `3:1`，无法被可靠感知。
+- **结构边界必须独立成立**：凡「必须被感知」的结构边界（表格行、面板分界、控件轨道），必须由**色阶差（`--theme-chrome` / `--theme-bg-muted` / `--theme-card-bg`）、实色填充或对比足够的描边（`--theme-border-strong`）**承担；把发丝线整条去掉后层级仍须成立，发丝线只能是叠加的修饰层。
+- **与表格规范对齐**：§6 的 GFM 表格已满足本规则（表头底色承担结构、发丝线只做行间节奏）；新增或改造表格时，**表头与数据区的分界不得只靠发丝线**，必须同时有色阶差或实色支撑。
+- **红线**：禁止把发丝线当作唯一的结构分隔手段（例如只靠 `--theme-hairline` / `--theme-hairline-soft` 区分面板边界或表格分区），否则在低对比度显示器与弱视力条件下层级会整体丢失。
+
 ---
 
 ## 4. 空间、栅格、排版与动效系统
@@ -145,6 +153,7 @@ Callout / Directive / 状态提示色必须通过语义变量注入，随纸墨�
   - **禁止在列表选中态通过改变字重（如 `400 → 560`）造成横向抖动**；
   - **句首大写（Sentence case）**：禁止所有 `uppercase` + 宽字距分组小标题；
   - **字距（Tracking）**：仅 `≥ 20px` 的大标题使用负字距（`-0.015em` 至 `-0.025em`），小号 UI 文本（`11px–14px`）严禁负字距。
+  - **正文字号可调 / 行高待后续**：正文字号可在设置中调整（`13–22 px`），实现依据为 `packages/app-ui/src/themes/editor-fonts.ts` 的 `WYSIWYG_FONT_SIZE_MIN` / `WYSIWYG_FONT_SIZE_MAX`；行高仍待后续，目前只有主题令牌给定的 `1.62–1.72`，尚未开放为用户可调项。
 
 ### 4.3 动效与微交互规范（遵循 `apple-design` + `emil-design-eng`）
 
@@ -316,4 +325,5 @@ Callout / Directive / 状态提示色必须通过语义变量注入，随纸墨�
 - **响应式行为**：macOS 桌面优先，窄桌面下限 `760 × 520`；`≥ 960px` 展开记忆侧栏宽度，`760–959px` 默认收起侧栏并以抽屉覆盖层打开，绝不把正文压扁或产生横向溢出。
 - **文案风格**：简洁、平静、具体、以行动为导向；统一术语「文件」「文件夹」「大纲」「所见即所得」「源码」「已保存」「未保存」；无感叹号、无夸大营销词、无欢迎问候语、短标签不加句号。
 - **框架与包边界**：React 19、Tauri 2、CodeMirror 6、Tailwind CSS 4；主题语义变量由 `@md-editor/app-ui` 与 `apps/desktop/src/styles.css` 统一管理，编辑器自持样式位于 `packages/editor/src/styles/`（修改公开 npm 包 `packages/editor` 时按规范生成 `.changeset/*.md`）。
+- **所有权（Ownership）**：语义设计变量归桌面主题 CSS 管理；编辑内容变量保留在可复用的 `@md-editor/app-ui`；命令机制与域内命令（格式化、查找替换、视图轴等）由 `@md-editor/core` 管理，宿主命令清单（`file.*`、`settings.open`、`app.about`、`view.toggleSidebarPrimary`、`ai.*` 等）由 `packages/app-ui/src/commands/host-commands.ts` 的 `HOST_COMMANDS` 持有；可见控件与原生菜单必须与 core 域内命令共用同一组命令 ID。
 - **验证与截图门槛**：改动 UI 必须本地跑通 `pnpm lint`、`pnpm typecheck`、`pnpm test`，并用 Playwright 在 `1280 × 720` 与 `760 × 520`（及最小侧栏 `220px`）下实测核验 **宣纸浅色 / 炭焙深色** 的渲染、WCAG 对比度与零溢出。
