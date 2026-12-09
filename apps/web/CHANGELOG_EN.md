@@ -1,5 +1,9 @@
 # Changelog - Web Playground
 
+## 0.6.0 - 2026-12-09 (#350)
+
+- Brings the Paper & Ink visual system to the web editor: new sidebar and title bar, paper-light and charcoal-dark themes, Apple-style grouped settings cards and restrained frosted overlays; prose font and 13-22 px size settings plus on-demand WebFont loading now work here too, with the invalid font-stack regression fixed.
+
 ## 0.5.3 - 2026-12-08 (#334)
 
 - Sync core editor fixes for terminal blockquotes and lists: restore Enter/Backspace/Delete on the real trailing empty line, stop ArrowLeft/ArrowUp from selecting the whole block there, keep virtual trailing line state intact across Source/WYSIWYG mode switches, and fix Chinese IME composition candidate stalls on empty quote lines.
