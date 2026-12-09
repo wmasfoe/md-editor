@@ -23,7 +23,8 @@ describe("theme effect cleanup wiring", () => {
   });
 
   it("disposes the settings-window draft theme application before applying the next draft", () => {
-    expect(settingsControllerSource).toContain("initialTheme.dispose();");
+    // 冷建与热复用共用同一条「先应用主题、后 reveal」门控，变量名为 pendingReveal。
+    expect(settingsControllerSource).toContain("pendingReveal.dispose();");
     expect(settingsControllerSource).toContain("return applyCustomThemeCss(themeDraft);");
   });
 

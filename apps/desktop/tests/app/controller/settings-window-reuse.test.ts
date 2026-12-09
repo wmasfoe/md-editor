@@ -14,6 +14,8 @@ const publishedThemes = vi.hoisted(() => [] as Array<AppThemeSettings | null>);
 const savedPayloads = vi.hoisted(() => [] as AppSettings[]);
 const mockHideWindow = vi.hoisted(() => vi.fn(async () => true));
 const mockRevealWindow = vi.hoisted(() => vi.fn(async () => true));
+// 记录每次 reveal（即原生 show）发生时已经写入文档的主题明暗，用来锁住「先水合、后 show」的时序。
+const revealedThemeSchemes = vi.hoisted(() => [] as Array<string | undefined>);
 const mockSyncNativeWindowTheme = vi.hoisted(() => vi.fn(async () => undefined));
 const mockCloseEmbedded = vi.hoisted(() => vi.fn());
 const mockShowToast = vi.hoisted(() => vi.fn());
@@ -124,6 +126,11 @@ beforeEach(async () => {
   shownListeners.clear();
   mockHideWindow.mockClear();
   mockRevealWindow.mockClear();
+  revealedThemeSchemes.length = 0;
+  mockRevealWindow.mockImplementation(async () => {
+    revealedThemeSchemes.push(document.documentElement.dataset.themeScheme);
+    return true;
+  });
   mockSyncNativeWindowTheme.mockClear();
   mockCloseEmbedded.mockClear();
   mockShowToast.mockClear();
@@ -154,6 +161,8 @@ describe("useSettingsController hot-reuse lifecycle", () => {
     expect(mockRevealWindow).toHaveBeenCalledOnce();
     expect(mockSyncNativeWindowTheme).toHaveBeenCalledWith("light");
     expect(document.documentElement.dataset.themeScheme).toBe("light");
+    // 冷建首次 reveal 时主题 CSS 已经完全应用
+    expect(revealedThemeSchemes).toEqual(["light"]);
 
     // 1. 修改草稿并触发校验错误（尚未保存）
     act(() => {
@@ -208,10 +217,14 @@ describe("useSettingsController hot-reuse lifecycle", () => {
       }
       await Promise.resolve();
       await Promise.resolve();
+      await Promise.resolve();
     });
 
-    // 重新同步最新草稿，不重复执行首次 reveal，也不误广播预览事件
-    expect(mockRevealWindow).toHaveBeenCalledOnce();
+    // 热复用不再由原生先行 show：读盘 → 重算草稿 → 应用主题 CSS → 再次 reveal，
+    // 且 reveal 发生的那一刻文档主题已是新版（炭焙），不会先暴露一帧旧主题。
+    expect(mockRevealWindow).toHaveBeenCalledTimes(2);
+    expect(revealedThemeSchemes).toEqual(["light", "dark"]);
+    expect(document.documentElement.dataset.themeScheme).toBe("dark");
     expect(publishedThemes).toHaveLength(publishCountBeforeReshow);
     expect(harness.ctrl.assetsDirectoryDraft).toBe("media");
     expect(harness.ctrl.languageDraft).toBe("en");
@@ -249,5 +262,45 @@ describe("useSettingsController hot-reuse lifecycle", () => {
     expect(publishedThemes.at(-1)).toBeNull();
     expect(mockHideWindow).toHaveBeenCalledOnce();
     expect(harness.ctrl.themeDraft.mode).toBe("light");
+  });
+
+  it("keeps the window reveal once per show request instead of on every theme edit", async () => {
+    const harness = await mountController("settings-window");
+    expect(mockRevealWindow).toHaveBeenCalledOnce();
+
+    // 首次 reveal 之后的草稿编辑只重写主题 CSS，不应重复 show（否则每次调色都会抖一下窗口）。
+    act(() => {
+      harness.ctrl.setThemeDraft((prev) => ({ ...prev, mode: "dark" }));
+    });
+    act(() => {
+      harness.ctrl.setThemeDraft((prev) => ({ ...prev, mode: "system" }));
+    });
+
+    expect(mockRevealWindow).toHaveBeenCalledOnce();
+    expect(harness.ctrl.themeDraft.mode).toBe("system");
+
+    // 收到新的热复用显示事件后才重新承担一次 reveal。
+    await act(async () => {
+      for (const listener of shownListeners) {
+        listener();
+      }
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mockRevealWindow).toHaveBeenCalledTimes(2);
+  });
+
+  it("reports a reveal failure instead of silently staying hidden", async () => {
+    mockRevealWindow.mockImplementationOnce(async () => {
+      throw new Error("reveal denied");
+    });
+
+    const harness = await mountController("settings-window");
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(harness.ctrl.settingsErrorMessage).not.toBeNull();
   });
 });

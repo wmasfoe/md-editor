@@ -41,6 +41,8 @@ import {
   syncNativeWindowTheme,
 } from "../../src/desktop/settings-window";
 import { revealCurrentAboutWindow } from "../../src/desktop/about-window";
+import { DEFAULT_THEME_SETTINGS } from "../../src/app/settings/app-settings";
+import { applyThemeBeforeWindowReveal } from "../../src/app/settings/theme-css";
 
 describe("window reveal frame gating", () => {
   beforeEach(() => {
@@ -85,6 +87,42 @@ describe("window reveal frame gating", () => {
     await expect(aboutPromise).resolves.toBe(true);
     expect(tauriMocks.show).toHaveBeenCalledOnce();
     expect(tauriMocks.setFocus).toHaveBeenCalledOnce();
+  });
+
+  it("applies the hydrated theme CSS before the hot-reuse reveal shows the window", async () => {
+    // 热复用：原生侧不再先行 show，前端在「应用主题 CSS → 两帧提交」之后才 reveal。
+    const queuedFrames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      queuedFrames.push(cb);
+      return queuedFrames.length;
+    });
+    const schemesSeenAtShow: Array<string | undefined> = [];
+    tauriMocks.show.mockImplementation(async () => {
+      schemesSeenAtShow.push(document.documentElement.dataset.themeScheme);
+    });
+
+    tauriMocks.surface = "settings";
+    document.documentElement.dataset.themeScheme = "light";
+
+    const darkTheme = { ...DEFAULT_THEME_SETTINGS, mode: "dark" as const };
+    const pending = applyThemeBeforeWindowReveal(darkTheme, revealCurrentSettingsWindow);
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // show 之前：新主题已写入文档，且仍处于等待合成提交的阶段
+    expect(document.documentElement.dataset.themeScheme).toBe("dark");
+    expect(queuedFrames).toHaveLength(1);
+    expect(tauriMocks.show).not.toHaveBeenCalled();
+
+    queuedFrames.shift()!(16);
+    expect(tauriMocks.show).not.toHaveBeenCalled();
+    queuedFrames.shift()!(32);
+    await pending.revealed;
+
+    expect(tauriMocks.show).toHaveBeenCalledOnce();
+    expect(schemesSeenAtShow).toEqual(["dark"]);
+    pending.dispose();
   });
 
   it("ignores sync_window_theme errors in non-Tauri or test contexts", async () => {

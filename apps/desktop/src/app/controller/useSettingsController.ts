@@ -120,7 +120,11 @@ export function useSettingsController({
   >({});
   const [isCheckingModelUpdates, setIsCheckingModelUpdates] = useState(false);
   const hasInitialized = useRef(false);
-  const hasRevealedSettingsWindow = useRef(false);
+  // 热复用：原生侧只负责「通知 + 兜底」，窗口何时可见由前端的 reveal 决定；
+  // 每次 settings-window-shown 事件推进一个请求号，layout effect 据此重新承担一次 reveal。
+  const [revealRequestId, setRevealRequestId] = useState(0);
+  // -1 表示「尚未有 layout effect 承担过 reveal」，首次挂载（冷建）即为待 reveal 状态。
+  const settledRevealRequestId = useRef(-1);
   const suppressedThemeDraftRef = useRef<AppThemeSettings | null>(null);
   const suppressedEditorDraftRef = useRef<EditorDisplaySettings | null>(null);
   const latestPersistedSettingsRef = useRef(loadedSettings);
@@ -199,6 +203,9 @@ export function useSettingsController({
           syncDrafts(latest);
           setSettingsErrorMessage(null);
           void changeLanguage(latest.language);
+          // 原生侧不再先行 show：读盘并重算草稿后推进 reveal 请求，由下方 layout effect
+          // 在「应用主题 CSS → 两帧合成提交」之后调用 revealCurrentSettingsWindow()。
+          setRevealRequestId((current) => current + 1);
         })
         .catch((error: unknown) => {
           if (!disposed) {
@@ -260,28 +267,28 @@ export function useSettingsController({
     if (surface !== "settings-window") {
       return applyCustomThemeCss(themeDraft);
     }
-    if (!hasRevealedSettingsWindow.current) {
-      hasRevealedSettingsWindow.current = true;
-      void syncNativeWindowTheme(themeDraft.mode);
-      const initialTheme = applyThemeBeforeWindowReveal(themeDraft, revealCurrentSettingsWindow);
-      let didReveal = false;
-      void initialTheme.revealed
-        .then(() => {
-          didReveal = true;
-        })
-        .catch((error: unknown) => {
-          setSettingsErrorMessage(formatActionError(error, "设置窗口显示失败。"));
-        });
-      return () => {
-        initialTheme.dispose();
-        // React StrictMode 会重放 layout effect；未显示时允许下一次 setup 重新承担 reveal。
-        if (!didReveal) hasRevealedSettingsWindow.current = false;
-      };
-    }
-
     void syncNativeWindowTheme(themeDraft.mode);
-    return applyCustomThemeCss(themeDraft);
-  }, [surface, themeDraft]);
+    if (settledRevealRequestId.current === revealRequestId) {
+      return applyCustomThemeCss(themeDraft);
+    }
+    // 冷建与热复用共用同一条「先水合、后 show」门控：
+    // 主题 CSS（含自定义 CSS 预加载）应用完成后才调用 reveal，避免首帧暴露上一轮旧主题/旧草稿。
+    settledRevealRequestId.current = revealRequestId;
+    const pendingReveal = applyThemeBeforeWindowReveal(themeDraft, revealCurrentSettingsWindow);
+    let didReveal = false;
+    void pendingReveal.revealed
+      .then(() => {
+        didReveal = true;
+      })
+      .catch((error: unknown) => {
+        setSettingsErrorMessage(formatActionError(error, "设置窗口显示失败。"));
+      });
+    return () => {
+      pendingReveal.dispose();
+      // React StrictMode 会重放 layout effect；未显示时允许下一次 setup 重新承担 reveal。
+      if (!didReveal) settledRevealRequestId.current = -1;
+    };
+  }, [surface, themeDraft, revealRequestId]);
 
   // 本地模型进度监听
   useEffect(() => {

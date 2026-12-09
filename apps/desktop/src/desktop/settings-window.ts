@@ -47,6 +47,14 @@ export async function openSettingsWindow(): Promise<boolean> {
   return true;
 }
 
+/**
+ * 设置窗口的显示（冷建与热复用共用的唯一出口）。
+ *
+ * 冷建：窗口由 Rust 以 `visible(false)` 创建后调用；
+ * 热复用：Rust 只做 `set_theme` + 事件通知，不先行 `show()`，由本窗口在
+ * 「读盘 → 应用主题 CSS → 两帧提交」之后调用本函数，避免先暴露上一轮旧主题/旧草稿。
+ * 若前端异常未调用，Rust 侧的超时兜底会显示窗口。
+ */
 export async function revealCurrentSettingsWindow(): Promise<boolean> {
   if (!isSettingsWindow() || !isTauri()) {
     return false;
@@ -68,20 +76,6 @@ export async function hideCurrentSettingsWindow(): Promise<boolean> {
 
   // 热复用模式：关闭或保存时仅隐藏设置窗口，保留已加载的 WebView 供下次瞬开。
   await invoke("close_settings_window");
-  return true;
-}
-
-export async function closeCurrentSettingsWindow(): Promise<boolean> {
-  return hideCurrentSettingsWindow();
-}
-
-export async function destroyCurrentSettingsWindow(): Promise<boolean> {
-  if (!isSettingsWindow() || !isTauri()) {
-    return false;
-  }
-
-  // 原生关闭事件里已经 preventDefault；这里直接销毁，避免再次触发 close-requested 形成关闭循环。
-  await getCurrentWindow().destroy();
   return true;
 }
 
