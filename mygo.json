@@ -2,7 +2,7 @@
   "name": "Inkpoint",
   "slug": "inkpoint",
   "identifier": "com.inkpoint.app",
-  "version": "0.1.0",
+  "version": "0.0.1",
   "license": "GPL-3.0-or-later",
   "icon": "resources/icon.png",
   "main": "./cmd/inkpoint",

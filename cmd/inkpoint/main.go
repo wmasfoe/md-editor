@@ -11,8 +11,8 @@ import (
 	"github.com/wmasfoe/md-editor/internal/app"
 )
 
-// version is populated during release builds or defaults to dev.
-var version = "0.1.0-poc"
+// version is populated during release builds and defaults to the initial 0.0.1.
+var version = "0.0.1"
 
 func defaultConfigDir() string {
 	if env := strings.TrimSpace(os.Getenv("INKPOINT_CONFIG_DIR")); env != "" {

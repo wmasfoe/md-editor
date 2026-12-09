@@ -373,7 +373,7 @@ type Config struct {
 
 func (c *Config) normalize() {
 	if strings.TrimSpace(c.AppVersion) == "" {
-		c.AppVersion = "0.1.0-poc"
+		c.AppVersion = "0.0.1"
 	}
 	if c.ThemeForDark == nil {
 		c.ThemeForDark = DefaultChromeTheme

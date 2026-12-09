@@ -24,6 +24,7 @@ var zeroUIPackages = map[string]bool{
 	"pdf":       true,
 	"ai":        true,
 	"mcp":       true,
+	"table":     true,
 }
 
 // allowedMyGoZeroUIImports lists pure Go subpackages of mygo permitted inside [零 UI] packages.

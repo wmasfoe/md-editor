@@ -255,7 +255,7 @@ func newTestApp(t *testing.T, opts ...func(*Config)) (*App, *mockHost, string) {
 	}
 	cfg := Config{
 		ConfigDir:            cfgDir,
-		AppVersion:           "0.1.0-poc",
+		AppVersion:           "0.0.1",
 		Host:                 host,
 		AutoSaveInterval:     -1,
 		ExternalPollInterval: -1,
