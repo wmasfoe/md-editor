@@ -12,7 +12,7 @@
 - 迁移前 v0.1 打磨改进记录： [v0_1_polish_improvements.md](./v0_1_polish_improvements.md)
 - 本地小模型多档位、硬件检测与生命周期管理状态记录： [local_ai_model_multi_tier_and_lifecycle_status.md](./local_ai_model_multi_tier_and_lifecycle_status.md)
 - 移动/改名后的链接修复（二期）实现状态与边界：[link_updates_progress.md](./link_updates_progress.md)
-- 文档引用关系一期（侧栏关系模式、工作区总览与局部图）的契约落地进度： [reference_graph_progress.md](./reference_graph_progress.md)
+- 文档引用关系一期（主编辑区图谱、工作区总览与局部图）的契约落地进度： [reference_graph_progress.md](./reference_graph_progress.md)
 
 ## 使用规则
 
