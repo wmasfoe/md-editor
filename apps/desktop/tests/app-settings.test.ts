@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { WYSIWYG_FONT_SIZE_MAX, WYSIWYG_FONT_SIZE_MIN } from "@md-editor/app-ui";
 import { DEFAULT_SHORTCUT_TEMPLATES } from "../src/app/settings/shortcuts/defaults";
 import {
   createAppThemePreviewSession,
@@ -17,6 +18,7 @@ import {
   normalizeSettings,
   normalizeAppTheme,
   normalizeUpdateSettings,
+  normalizeWysiwygFontSize,
   normalizeShortcutKey,
   listenToAppSettingsChanged,
   listenToAppLanguagePreviewChanged,
@@ -179,6 +181,27 @@ describe("app settings", () => {
     expect(normalizeEditorDisplaySettings({ wysiwygFontSize: 8 }).wysiwygFontSize).toBe(13);
     expect(normalizeEditorDisplaySettings({ wysiwygFontSize: 40 }).wysiwygFontSize).toBe(22);
     expect(normalizeEditorDisplaySettings({ wysiwygFontSize: "bad" }).wysiwygFontSize).toBe(17);
+  });
+
+  it("钳位区间锚定 app-ui 的共享字号常量而非本地魔法数", () => {
+    // 字号区间的唯一事实来源是 `@md-editor/app-ui` 的 editor-fonts.ts（设置页步进器的
+    // min/max 也用同一对常量）。这条用例锁定「钳位结果 === 共享常量」：一旦有人把
+    // defaults.ts 改回字面量，或只改了 editor-fonts.ts 的 MIN/MAX 而忘了 defaults.ts，
+    // 两侧就会漂移，这里会立刻变红。
+    expect(normalizeWysiwygFontSize(999)).toBe(WYSIWYG_FONT_SIZE_MAX);
+    expect(normalizeWysiwygFontSize(1)).toBe(WYSIWYG_FONT_SIZE_MIN);
+    expect(normalizeWysiwygFontSize(WYSIWYG_FONT_SIZE_MIN - 1)).toBe(WYSIWYG_FONT_SIZE_MIN);
+    expect(normalizeWysiwygFontSize(WYSIWYG_FONT_SIZE_MAX + 1)).toBe(WYSIWYG_FONT_SIZE_MAX);
+    // 区间内部只做四舍五入，不夹带其它隐式修正。
+    expect(normalizeWysiwygFontSize(17.6)).toBe(18);
+    // 回退默认值必须落在合法区间内，否则 `Number.isFinite` 失败分支会写回非法字号；
+    // 同时它也要与设置页步进器的区间自洽。
+    expect(DEFAULT_EDITOR_DISPLAY_SETTINGS.wysiwygFontSize).toBeGreaterThanOrEqual(
+      WYSIWYG_FONT_SIZE_MIN,
+    );
+    expect(DEFAULT_EDITOR_DISPLAY_SETTINGS.wysiwygFontSize).toBeLessThanOrEqual(
+      WYSIWYG_FONT_SIZE_MAX,
+    );
   });
 
   it("normalizes product-facing shortcut text to runtime keymaps", () => {

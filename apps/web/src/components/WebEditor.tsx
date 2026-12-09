@@ -1,5 +1,10 @@
-import React, { useCallback, useMemo } from "react";
-import { AppEditor, resolveCodeFontStack, resolveProseFontStack } from "@md-editor/app-ui";
+import React, { useCallback, useLayoutEffect, useMemo } from "react";
+import {
+  AppEditor,
+  ensureWebFontsForFontStacks,
+  resolveCodeFontStack,
+  resolveProseFontStack,
+} from "@md-editor/app-ui";
 import { useMarkdownLintEngine } from "@md-editor/app-ui/markdownlint";
 import { type CodeMirrorEditorPorts } from "@md-editor/editor";
 import { useTranslation } from "@md-editor/i18n";
@@ -61,6 +66,25 @@ export function WebEditor({
 
   const markdownlint = useMarkdownLintEngine();
 
+  // 字体设置落 DOM 的两条链（与桌面端同构）：
+  // 1. 解析后的栈注入 `--theme-font` / `--theme-mono-font`，由 AppEditor 内联到编辑器根节点；
+  // 2. 本 effect 把同一份解析结果交给 WebFont 加载器按需挂 `@font-face`。
+  // 第 2 步不可省：用户手选的字体只出现在变量里，主题 CSS 扫描路径看不到它，
+  // 在未声明该字体的主题下会静默回退到系统字体。空串（跟随主题默认）交给主题路径。
+  const proseFontFamily = useMemo(
+    () => resolveProseFontStack(settings.proseFontFamily),
+    [settings.proseFontFamily],
+  );
+  const codeFontFamily = useMemo(
+    () => resolveCodeFontStack(settings.codeFontFamily),
+    [settings.codeFontFamily],
+  );
+
+  // 用 layout effect：规则要在首帧绘制前就位，否则先按回退字体量一次版再换字体。
+  useLayoutEffect(() => {
+    ensureWebFontsForFontStacks([proseFontFamily, codeFontFamily]);
+  }, [proseFontFamily, codeFontFamily]);
+
   return (
     <div className="relative flex h-full w-full min-h-0 flex-1 flex-col overflow-hidden bg-[var(--theme-surface)]">
       <AppEditor
@@ -71,8 +95,8 @@ export function WebEditor({
         theme={{
           typography: {
             fontSize: settings.fontSize,
-            proseFontFamily: resolveProseFontStack(settings.proseFontFamily),
-            codeFontFamily: resolveCodeFontStack(settings.codeFontFamily),
+            proseFontFamily,
+            codeFontFamily,
           },
         }}
         codeBlockLineNumbers={settings.showCodeBlockLineNumbers}
