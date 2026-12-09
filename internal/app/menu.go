@@ -13,6 +13,8 @@ type MenuHandles struct {
 	RedoItem       *mygo.MenuItem
 	SaveItem       *mygo.MenuItem
 	SourceModeItem *mygo.MenuItem
+	ExportHTMLItem *mygo.MenuItem
+	ExportPDFItem  *mygo.MenuItem
 }
 
 // BuildMenuTemplate builds the native application menu template.
@@ -63,6 +65,24 @@ func (a *App) BuildMenuTemplate() ([]*mygo.MenuItem, *MenuHandles) {
 		Disabled:    !hasTab,
 		Click: func(*mygo.MenuItem, *mygo.Window) {
 			a.ToggleSourceMode()
+		},
+	}
+	exportHTMLItem := &mygo.MenuItem{
+		ID:          "file.export-html",
+		Label:       "导出为 HTML...",
+		Accelerator: "Shift+CmdOrCtrl+E",
+		Disabled:    !hasTab,
+		Click: func(*mygo.MenuItem, *mygo.Window) {
+			_, _ = a.ExportActiveHTML()
+		},
+	}
+	exportPDFItem := &mygo.MenuItem{
+		ID:          "file.export-pdf",
+		Label:       "导出为 PDF...",
+		Accelerator: "Alt+CmdOrCtrl+E",
+		Disabled:    !hasTab,
+		Click: func(*mygo.MenuItem, *mygo.Window) {
+			_, _ = a.ExportActivePDF()
 		},
 	}
 
@@ -141,6 +161,8 @@ func (a *App) BuildMenuTemplate() ([]*mygo.MenuItem, *MenuHandles) {
 						_, _ = a.SaveActiveAs()
 					},
 				},
+				exportHTMLItem,
+				exportPDFItem,
 				{
 					ID:    "file.insert-image",
 					Label: "插入图片...",
@@ -256,6 +278,15 @@ func (a *App) BuildMenuTemplate() ([]*mygo.MenuItem, *MenuHandles) {
 					Accelerator: "CmdOrCtrl+0",
 					Click:       func(*mygo.MenuItem, *mygo.Window) { a.ApplyFormatCommand("h0") },
 				},
+				mygo.Separator(),
+				{
+					ID:          "format.insert-table",
+					Label:       "插入表格",
+					Accelerator: "Alt+CmdOrCtrl+T",
+					Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.InsertTableActive()
+					},
+				},
 			},
 		},
 		{
@@ -289,6 +320,8 @@ func (a *App) BuildMenuTemplate() ([]*mygo.MenuItem, *MenuHandles) {
 		RedoItem:       redoItem,
 		SaveItem:       saveItem,
 		SourceModeItem: sourceModeItem,
+		ExportHTMLItem: exportHTMLItem,
+		ExportPDFItem:  exportPDFItem,
 	}
 	a.mu.Lock()
 	a.menuHandles = handles
@@ -376,6 +409,12 @@ func (a *App) syncMenuState() {
 			h.SourceModeItem.SetEnabled(hasTab)
 			h.SourceModeItem.SetChecked(inSource)
 		}
+		if h.ExportHTMLItem != nil {
+			h.ExportHTMLItem.SetEnabled(hasTab)
+		}
+		if h.ExportPDFItem != nil {
+			h.ExportPDFItem.SetEnabled(hasTab)
+		}
 		return
 	}
 
@@ -391,5 +430,11 @@ func (a *App) syncMenuState() {
 	if h.SourceModeItem != nil {
 		h.SourceModeItem.Disabled = !hasTab
 		h.SourceModeItem.Checked = inSource
+	}
+	if h.ExportHTMLItem != nil {
+		h.ExportHTMLItem.Disabled = !hasTab
+	}
+	if h.ExportPDFItem != nil {
+		h.ExportPDFItem.Disabled = !hasTab
 	}
 }

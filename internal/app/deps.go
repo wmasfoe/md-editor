@@ -194,6 +194,11 @@ type FormatCommandPane interface {
 	SetHeading(level int) bool
 }
 
+// TableInsertPane is an optional extension for inserting a GFM table.
+type TableInsertPane interface {
+	InsertTable(rows, cols int) bool
+}
+
 // HTMLClipboardHost is an optional PlatformHost extension for writing rich HTML
 // alongside plain text to the system clipboard.
 type HTMLClipboardHost interface {

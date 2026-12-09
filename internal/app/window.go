@@ -330,11 +330,25 @@ func (a *App) StartBackground() {
 	}
 }
 
-// StopBackground stops the background auto-save and polling goroutines.
+// StopBackground stops the background auto-save and polling goroutines and the
+// local MCP server, so closing the window leaves no goroutine and no bound port
+// behind.
 func (a *App) StopBackground() {
 	a.stopBgOnce.Do(func() {
 		close(a.stopBgCh)
 	})
+	a.StopMCP()
+}
+
+// backgroundStopped reports whether StopBackground already ran, so late
+// settings changes cannot restart the MCP server of a closing window.
+func (a *App) backgroundStopped() bool {
+	select {
+	case <-a.stopBgCh:
+		return true
+	default:
+		return false
+	}
 }
 
 // Run boots the native MyGo application loop, wires single-instance and

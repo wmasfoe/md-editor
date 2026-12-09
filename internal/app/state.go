@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/wmasfoe/md-editor/internal/doc"
+	"github.com/wmasfoe/md-editor/internal/mcp"
 	"github.com/wmasfoe/md-editor/internal/settings"
 	"github.com/wmasfoe/md-editor/internal/storage"
 	"github.com/wmasfoe/md-editor/internal/syntax"
@@ -159,11 +161,23 @@ type App struct {
 	localEndpointSig *ui.Signal[string]
 	localModelIDSig  *ui.Signal[string]
 	mcpBindAddrSig   *ui.Signal[string]
+	mcpStatusSig     *ui.Signal[string]
+	mcpEndpointSig   *ui.Signal[string]
+	mcpTokenSig      *ui.Signal[string]
 	cloudEnabledSig  *ui.Signal[bool]
 	styleOptInSig    *ui.Signal[bool]
 	mcpEnabledSig    *ui.Signal[bool]
 	mcpAllowExpSig   *ui.Signal[bool]
 	autoSaveSig      *ui.Signal[bool]
+
+	// Local MCP server (see export_mcp.go). mcpMu guards the server handle and
+	// the running bind/token so an HTTP goroutine never sees a half-swapped pair.
+	mcpMu           sync.Mutex
+	mcpHTTP         *mcp.HTTPServer
+	mcpCancel       context.CancelFunc
+	mcpRunningAddr  string
+	mcpRunningBind  string
+	mcpRunningToken string
 
 	stopBgOnce sync.Once
 	stopBgCh   chan struct{}
@@ -279,6 +293,9 @@ func NewApp(cfg Config) (*App, error) {
 		localEndpointSig: ui.NewSignal(loadedSettings.AI.LocalEndpoint),
 		localModelIDSig:  ui.NewSignal(loadedSettings.AI.LocalModelID),
 		mcpBindAddrSig:   ui.NewSignal(loadedSettings.AI.MCP.BindAddr),
+		mcpStatusSig:     ui.NewSignal(mcpStatusStopped),
+		mcpEndpointSig:   ui.NewSignal(""),
+		mcpTokenSig:      ui.NewSignal(loadedSettings.AI.MCP.Token),
 		cloudEnabledSig:  ui.NewSignal(loadedSettings.AI.CloudEnabled),
 		styleOptInSig:    ui.NewSignal(loadedSettings.AI.StyleProfileOptIn),
 		mcpEnabledSig:    ui.NewSignal(loadedSettings.AI.MCP.Enabled),
@@ -293,6 +310,11 @@ func NewApp(cfg Config) (*App, error) {
 	if loadErr != nil {
 		a.showBanner("warning", fmt.Sprintf("配置读取失败，已恢复默认值：%v", loadErr))
 	}
+
+	// Reconcile the local MCP server with the loaded configuration: when MCP is
+	// enabled (and possibly already has a token) the loopback endpoint is up
+	// before the first window paints.
+	a.syncMCPServer()
 	return a, nil
 }
 

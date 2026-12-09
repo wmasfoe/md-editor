@@ -26,6 +26,7 @@ var (
 	_ app.EditorPane        = (*editorPaneAdapter)(nil)
 	_ app.HTMLCopyPane      = (*editorPaneAdapter)(nil)
 	_ app.FormatCommandPane = (*editorPaneAdapter)(nil)
+	_ app.TableInsertPane   = (*editorPaneAdapter)(nil)
 )
 
 func newEditorFactory(host app.PlatformHost, fallbackBaseDir func() string) app.EditorFactory {
@@ -249,3 +250,6 @@ func (p *editorPaneAdapter) ToggleStrike() bool      { return p.ctrl.ToggleStrik
 func (p *editorPaneAdapter) ToggleInlineCode() bool  { return p.ctrl.ToggleInlineCode() }
 func (p *editorPaneAdapter) ToggleHighlight() bool   { return p.ctrl.ToggleHighlight() }
 func (p *editorPaneAdapter) SetHeading(lvl int) bool { return p.ctrl.SetHeading(lvl) }
+
+// InsertTable inserts a fresh GFM table (格式 → 插入表格).
+func (p *editorPaneAdapter) InsertTable(rows, cols int) bool { return p.ctrl.InsertTable(rows, cols) }

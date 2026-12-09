@@ -61,8 +61,17 @@ func (a *App) commitSettingsInputs() {
 
 // UpdateSettings mutates settings atomically, normalizes, persists to disk,
 // updates reactive signals, and broadcasts typography/theme changes to all open
-// EditorPanes (both WYSIWYG and Source mode).
+// EditorPanes (both WYSIWYG and Source mode). It then reconciles the local MCP
+// server with the new configuration.
 func (a *App) UpdateSettings(mutate func(*settings.Settings)) {
+	a.mutateSettings(mutate)
+	a.syncMCPServer()
+}
+
+// mutateSettings is UpdateSettings without the MCP reconciliation. It exists so
+// syncMCPServer can persist a freshly generated token without recursing back
+// into itself.
+func (a *App) mutateSettings(mutate func(*settings.Settings)) {
 	a.mu.Lock()
 	next := a.settings
 	mutate(&next)
@@ -421,7 +430,7 @@ func (a *App) renderEditorSettingsGroup() {
 
 func (a *App) renderAISettingsGroup() {
 	a.renderSettingsGroup("AI", func() {
-		ui.Text("M3 启用：当前仅预留本地推理与 MCP 配置项，M1 主菜单不暴露未就绪 AI 入口。").
+		ui.Text("本版本本地推理端点仍为预留项；MCP 本地连接已实装，主菜单不暴露未就绪 AI 入口。").
 			Style(s.Dynamic(func() s.Attr {
 				return s.Of(s.FontSize(12), s.TextColor(a.theme().TextMuted))
 			}))
@@ -455,7 +464,7 @@ func (a *App) renderAISettingsGroup() {
 				Style(s.Dynamic(func() s.Attr {
 					return s.Of(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(a.theme().Text))
 				}))
-			ui.Text("M3 启用：开启本地 MCP 服务后，外部客户端可通过 MCP 调用 Inkpoint 自身渲染器导出文档。").
+			ui.Text("开启本地回环 MCP 服务后，外部客户端可通过 MCP 调用 Inkpoint 自身纯 Go 渲染器导出 HTML/PDF 与渲染图表。").
 				Style(s.Dynamic(func() s.Attr {
 					return s.Of(s.FontSize(12), s.TextColor(a.theme().TextMuted))
 				}))
@@ -471,6 +480,35 @@ func (a *App) renderAISettingsGroup() {
 			})
 			a.renderFieldRow("允许 MCP 导出文档", func() {
 				ui.Switch(a.mcpAllowExpSig, "").Label("允许 MCP 导出文档开关")
+			})
+
+			// Live service state: 状态 + the real loopback endpoint, so a client
+			// can be pointed at it without guessing the port.
+			a.renderFieldRow("服务状态", func() {
+				ui.Text(func() string {
+					status := a.mcpStatusSig.Get()
+					if endpoint := a.mcpEndpointSig.Get(); endpoint != "" {
+						return status + " · " + endpoint
+					}
+					return status
+				}).Style(s.Dynamic(func() s.Attr {
+					return s.Of(s.FontSize(12), s.TextColor(a.theme().TextMuted))
+				}))
+			})
+
+			a.renderFieldRow("客户端连接", func() {
+				ui.Row().Style(s.Of(s.Gap(6))).Children(func() {
+					ui.Button("复制配置 JSON").
+						Style(s.Of(s.Padding(4, 10), s.FontSize(12))).
+						OnClick(func() {
+							_, _ = a.CopyMCPClientConfig()
+						})
+					ui.Button("重置令牌").
+						Style(s.Of(s.Padding(4, 10), s.FontSize(12))).
+						OnClick(func() {
+							a.ResetMCPToken()
+						})
+				})
 			})
 		})
 	})
