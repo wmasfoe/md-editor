@@ -90,7 +90,7 @@
 - 复用现有组件：`CodeMirrorEditor`、`FileTreePanel`、`OutlinePanel`、`DocumentBar`、`WelcomeState`、`AssetPreview`、`ConfirmActionDialog`、现有侧栏标签和主题变量。
 - 后续新增或调整组件：`SelectionToolbar`、`BlockInsertMenu`、主题化的 `SourceSearchPanel`、`CommandPalette`、`ToastRegion`、`ReferenceGraphPanel`（见「文档引用关系」）和剩余格式化入口。
 - 变体与状态：文档栏包含已保存/未保存/保存中/错误；侧栏包含展开/收起/窄屏与文件/大纲两态（`SidebarMode = "files" | "outline"`），关系图谱作为主编辑区的独立界面；编辑器包含所见即所得/源码/只读；工具栏包含隐藏/选区/链接；对话框包含保存/放弃/删除；欢迎页包含有/无最近文件。
-- 所有权：语义设计变量归桌面主题 CSS 管理；编辑内容变量保留在可复用的 `app-ui`；命令 ID 和快捷键继续由 `core` 管理；可见控件与原生菜单必须分发同一组命令 ID。
+- 所有权：语义设计变量归桌面主题 CSS 管理；编辑内容变量保留在可复用的 `app-ui`；命令机制与域内命令（格式化、查找替换、视图轴等）由 `core` 管理，宿主命令清单（`file.*`、`settings.open`、`app.about`、`view.toggleSidebarPrimary`、`ai.*` 等）由 `app-ui` 的 `commands/host-commands.ts` 持有；可见控件与原生菜单必须与 core 域内命令共用同一组命令 ID。
 
 ### 标题栏（编辑器窗口）
 
