@@ -1,6 +1,6 @@
 # Inkpoint MyGo Native UI — M1 集成与整体验收报告
 
-> **分支**：`feature/mygo-native-ui-poc`（基线 `main` SHA：`39c0caa1` / `v0.28.1`）  
+> **分支**：`experiment/mygo`（基线 `main` SHA：`39c0caa1` / `v0.28.1`）  
 > **环境**：`go version go1.27.4 darwin/arm64`｜`macOS 27.0 (BuildVersion: 26A428)`｜`github.com/egoist/mygo@v1.0.0-beta.6`｜生产构建 `CGO_ENABLED=0`  
 > **报告日期**：2026-12-09｜**解锁态补拍**：2026-12-09（桌面已解锁，`IOConsoleLocked: False`，详见 4.2 / 6.1 节）｜**缺陷修复 / 重打包 / 重新补拍**：2026-12-09（HEAD `4714d728`，详见第 5 节）
 

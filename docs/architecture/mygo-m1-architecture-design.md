@@ -2,7 +2,7 @@
 
 > **状态**：v2（**Gate 0 已完成并冻结契约**，已基于 `egoist/mygo@v1.0.0-beta.6` 实测并吸收 6 处 API 差异；属主已拍板确认：**核心数据模型**（单一源码事实源 + 增量衍生投影）、**Rust `beta` 分支冻结为只读**、**液态玻璃左侧栏采用选项 2 `glass.Glass{Native: true}` + 关闭开关**、**源码模式共享撤销锁定候选 1**、**M1a 直连 `parser.Document.Edit()` 并预留分片重解析窗口**、**三端交叉编译 `go.sum` 已补齐**；**待属主完成 `cmd/spike-ime` 5 步简体拼音手测确认后启动 Wave 1**）  
 > **日期**：2026-12-08  
-> **目标分支**：`feature/mygo-native-ui-poc`（限时实验分支；从 `main` 切出后单 commit 清理旧 TS/Rust 文件，纯 Go 干净根目录，落在 Orca 托管 worktree；通过 Go/No-Go 前绝不合回 `main`）  
+> **目标分支**：`experiment/mygo`（限时实验分支；从 `main` 切出后单 commit 清理旧 TS/Rust 文件，纯 Go 干净根目录，落在 Orca 托管 worktree；通过 Go/No-Go 前绝不合回 `main`）  
 > **工具链**：Go `1.27.3+`（本机 `go1.27.4 darwin/arm64`）、`github.com/egoist/mygo@v1.0.0-beta.6`、`CGO_ENABLED=0`  
 > **核心定位**：零历史兼容、不复用 Tauri（`main`）与 GPUI（`beta`）；**编辑器体验第一**，AI 放 M3。
 
@@ -22,7 +22,7 @@
 - **分支分工**：
   - `main`（Tauri v0.28.1）：正常生产维护与发版；
   - `beta`（Rust GPUI v0.23.4）：建议实验期间**冻结为只读**，避免三轨并行分裂精力；
-  - `feature/mygo-native-ui-poc`：限时实验线，在通过 Gate 1 前**不接正式发版 / R2 自动更新 / QuickLook**，也不追 `main` 的外围新功能（如引用图、移动文件自动修链接）。
+  - `experiment/mygo`：限时实验线，在通过 Gate 1 前**不接正式发版 / R2 自动更新 / QuickLook**，也不追 `main` 的外围新功能（如引用图、移动文件自动修链接）。
   - 在 `docs/architecture/` 保留一份指向 `main` 分支 `docs/agent/specs/` 的行为契约索引，防止规范漂移。
 
 ### Gate 0（已完成并冻结契约，待属主 5 步真机拼音手测确认后启动 Wave 1）
@@ -80,7 +80,7 @@ flowchart TB
 
 ## 三、仓库目录结构（纯 Go 干净根目录）
 
-从 `main` 切出 `feature/mygo-native-ui-poc`，**单 commit 删除**旧 TS/pnpm/Rust 文件（不用 `--orphan`），CI workflow 与 `main` 的 release/changeset 流水线完全隔离：
+从 `main` 切出 `experiment/mygo`，**单 commit 删除**旧 TS/pnpm/Rust 文件（不用 `--orphan`），CI workflow 与 `main` 的 release/changeset 流水线完全隔离：
 
 ```text
 md-editor/
@@ -329,7 +329,7 @@ type CachedLayout struct {
 
 ## 九、Gate 0 通过后的并行 Worker 拆解
 
-- **Gate 0（1 个 worker / `antigravity` `gemini-4-hydrogen`）**：在 Orca 托管 worktree 切 `feature/mygo-native-ui-poc`，单 commit 清理旧文件，初始化 `go.mod` / `mygo.json` / `AGENTS.md` / `ci-mygo.yml`，完成 4 项 Spike 实测并回报数据。
+- **Gate 0（1 个 worker / `antigravity` `gemini-4-hydrogen`）**：在 Orca 托管 worktree 切 `experiment/mygo`，单 commit 清理旧文件，初始化 `go.mod` / `mygo.json` / `AGENTS.md` / `ci-mygo.yml`，完成 4 项 Spike 实测并回报数据。
 - **Wave 1（M1a 零 UI 核心，契约冻结后 5 路并行）**：
   - `internal/doc`（`gemini-4-hydrogen`）
   - `internal/syntax` + `internal/typeset`（`gemini-4-hydrogen`）

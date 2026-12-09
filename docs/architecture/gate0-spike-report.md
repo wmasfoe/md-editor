@@ -1,7 +1,7 @@
 # Inkpoint MyGo Native UI — Gate 0 实测验证报告
 
 > **任务**：Orca Item 32（Gate 0 前置验证：分支初始化 + 4 项高风险 Spike）  
-> **分支**：`feature/mygo-native-ui-poc`（基线 `main` SHA：`39c0caa1893aa92b8cac7e26d0fe500c1d695801` / `v0.28.1`）  
+> **分支**：`experiment/mygo`（基线 `main` SHA：`39c0caa1893aa92b8cac7e26d0fe500c1d695801` / `v0.28.1`）  
 > **提交链**：Commit 1 `55e8d389`（清理旧 TS/pnpm/Rust 文件） → Commit 2 `650ec888`（纯 Go 骨架与隔离 CI） → Commit 3（本报告与 Gate 0 Spike）  
 > **环境**：`go version go1.27.4 darwin/arm64`｜`macOS 27.0 (BuildVersion: 26A428)`｜`github.com/egoist/mygo@v1.0.0-beta.6`｜`CGO_ENABLED=0`
 

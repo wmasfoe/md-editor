@@ -2,7 +2,7 @@
 
 > **基线 `main` 提交 SHA**：`39c0caa1893aa92b8cac7e26d0fe500c1d695801`（`v0.28.1`）  
 > **来源目录**：`main:docs/agent/specs/`  
-> **用途**：本实验分支 `feature/mygo-native-ui-poc` 为纯 Go + MyGo Native UI 重构线，已清理原 TS/pnpm/Rust 文件。为防止 M1–M3 开发期间编辑器交互、CJK 强调、文件关联及保存保护等历史契约漂移，特保留基线 `main` 下全部 17 份规范文件及 `archive/` 的索引。需要查阅原文时，可执行 `git show 39c0caa1893aa92b8cac7e26d0fe500c1d695801:docs/agent/specs/<文件名>`。
+> **用途**：本实验分支 `experiment/mygo` 为纯 Go + MyGo Native UI 重构线，已清理原 TS/pnpm/Rust 文件。为防止 M1–M3 开发期间编辑器交互、CJK 强调、文件关联及保存保护等历史契约漂移，特保留基线 `main` 下全部 17 份规范文件及 `archive/` 的索引。需要查阅原文时，可执行 `git show 39c0caa1893aa92b8cac7e26d0fe500c1d695801:docs/agent/specs/<文件名>`。
 
 ## 生效规范清单（共 17 份，位于 `docs/agent/specs/`）
 

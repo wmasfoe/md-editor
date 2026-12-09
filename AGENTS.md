@@ -1,7 +1,7 @@
 # Inkpoint（MyGo Native UI 实验分支）开发规范
 
 ## 1. 分支与实验定位
-- 本分支为 **`feature/mygo-native-ui-poc`**：纯 Go + `github.com/egoist/mygo@v1.0.0-beta.6` Native UI 实验线。
+- 本分支为 **`experiment/mygo`**：纯 Go + `github.com/egoist/mygo@v1.0.0-beta.6` Native UI 实验线。
 - **冻结与隔离纪律**：
   - `main`（Tauri）与 `beta`（Rust GPUI，已冻结为只读）禁止在本实验线中修改或同步改动。
   - 通过 Gate 1 Go/No-Go 门禁前，**禁止**将本分支合回 `main`，也**禁止**接入正式发版 / R2 自动更新。

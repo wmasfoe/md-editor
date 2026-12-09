@@ -3,10 +3,10 @@ name: MyGo Native UI CI
 on:
   push:
     branches:
-      - feature/mygo-native-ui-poc
+      - experiment/mygo
   pull_request:
     branches:
-      - feature/mygo-native-ui-poc
+      - experiment/mygo
 
 jobs:
   verify:
