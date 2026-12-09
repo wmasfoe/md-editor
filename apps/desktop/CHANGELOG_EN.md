@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.29.0 - 2026-12-09 (#350)
+
+- Introducing the Paper & Ink visual system: a full-height borderless sidebar with a single 44px title bar, new paper-light and charcoal-dark factory themes meeting WCAG 2.1 AA, and a settings window plus command palette rebuilt as Apple-style grouped inset cards with restrained frosted overlays. Prose text now supports font selection and 13-22 px sizes with on-demand WebFont loading; the sidebar previews collapse at 140 px and its hairline divider runs the full height. Fixes macOS traffic-light alignment, stale colours when the settings window is reused, and invalid web font stacks.
+
 ## 0.28.1 - 2026-12-08 (#334, #336, #337, #339)
 
 - Add pointer-based file-tree drag moves and case-only renames, plus automatic Markdown link repair: affected references surface in a non-blocking review dialog, apply as a single version-checked transaction with rollback, and can be undone in one step.
