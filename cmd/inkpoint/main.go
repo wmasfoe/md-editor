@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
+	"time"
 
 	"github.com/wmasfoe/md-editor/internal/app"
 )
@@ -78,12 +80,55 @@ func buildAppConfig(args []string, host app.PlatformHost) (app.Config, error) {
 	}, nil
 }
 
+// crashLogFileName is written next to settings.json when the process panics.
+const crashLogFileName = "crash.log"
+
+// appendCrashLog records an uncaught panic, with its full goroutine stack, to
+// configDir/crash.log and to stderr. Launched from Finder (or `open
+// Inkpoint.app`) there is no terminal to read a stack from, so the file is the
+// only lasting evidence of why the window vanished.
+func appendCrashLog(configDir string, recovered any, stack []byte) {
+	entry := fmt.Sprintf("==== %s panic ====\n%v\n\n%s\n",
+		time.Now().Format("2006-01-02 15:04:05.000 -0700"), recovered, stack)
+	fmt.Fprint(os.Stderr, entry)
+
+	dir := strings.TrimSpace(configDir)
+	if dir == "" {
+		return
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		fmt.Fprintf(os.Stderr, "inkpoint: cannot create %s for crash.log: %v\n", dir, err)
+		return
+	}
+	f, err := os.OpenFile(filepath.Join(dir, crashLogFileName), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "inkpoint: cannot open crash.log: %v\n", err)
+		return
+	}
+	defer f.Close()
+	if _, err := f.WriteString(entry); err != nil {
+		fmt.Fprintf(os.Stderr, "inkpoint: cannot write crash.log: %v\n", err)
+	}
+}
+
 func main() {
 	cfg, err := buildAppConfig(os.Args[1:], nil)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "inkpoint: %v\n", err)
 		os.Exit(2)
 	}
+
+	// Last-resort panic handler: an unrecovered panic in the event loop or a
+	// background tick would otherwise close the window with no trace of the stack.
+	defer func() {
+		r := recover()
+		if r == nil {
+			return
+		}
+		appendCrashLog(cfg.ConfigDir, r, debug.Stack())
+		os.Exit(2)
+	}()
+
 	if err := app.Run(cfg); err != nil {
 		fmt.Fprintf(os.Stderr, "inkpoint: %v\n", err)
 		os.Exit(1)

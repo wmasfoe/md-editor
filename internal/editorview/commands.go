@@ -20,6 +20,9 @@ type commandDriver struct {
 	projector   *typeset.Projector
 	onMutate    func(tx doc.Transaction)
 	onCaretMove func()
+	// onResync reports that the projections had to be rebuilt from the Session
+	// text because an incremental sync left them describing something else.
+	onResync func()
 }
 
 func (d *commandDriver) applyEdits(edits []doc.ByteEdit, afterSel doc.Selection, origin doc.EditOrigin) bool {
@@ -28,6 +31,13 @@ func (d *commandDriver) applyEdits(edits []doc.ByteEdit, afterSel doc.Selection,
 		return false
 	}
 	syncProjectionWithEdits(d.synDoc, d.projector, tx.Edits)
+	// A single edit chain that ever advances the projections by the wrong amount
+	// leaves every later byte offset pointing into the wrong place, and the next
+	// slice of Session.Text() panics. Rebuild both projections from the text the
+	// Session actually holds instead of letting the drift travel further.
+	if resyncProjectionFromSession(d.session, d.synDoc, d.projector) && d.onResync != nil {
+		d.onResync()
+	}
 	if d.onMutate != nil {
 		d.onMutate(tx)
 	}
@@ -41,6 +51,18 @@ func (d *commandDriver) moveCaretOnly(off int) bool {
 	if d.onCaretMove != nil {
 		d.onCaretMove()
 	}
+	return true
+}
+
+// resyncProjectionFromSession rebuilds the syntax and typeset projections from the
+// authoritative Session text when they no longer describe it, reporting whether it
+// had to. Incremental consumers must never be handed offsets from a stale projection.
+func resyncProjectionFromSession(session *doc.Session, synDoc *syntax.Document, projector *typeset.Projector) bool {
+	if synDoc.Source() == session.Text() {
+		return false
+	}
+	synDoc.Set(session.Text())
+	projector.Set(synDoc)
 	return true
 }
 
@@ -548,6 +570,25 @@ func (d *commandDriver) HandleBackspace() bool {
 		return true
 	}
 
+	// Backspace on the blank line that closes a top-level quote: the "\n" under
+	// the quote is the quote's own syntax separator (CommonMark needs it so the
+	// next line is not a lazy continuation), so remove it together with the quote
+	// line's terminator in one press. Deleting only one of the two left the text
+	// looking untouched: "> hello\n\n" -> "> hello\n" still shows the same two
+	// blocks and the same single blank line under the quote.
+	if caret >= 2 && src[caret-1] == '\n' && src[caret-2] == '\n' {
+		_, insideQuoteNow := d.synDoc.QuoteContextAt(caret)
+		if !insideQuoteNow && d.plainTextBlockAt(caret) {
+			if qPrev, ok := d.synDoc.QuoteContextAt(caret - 2); ok && qPrev.Depth > 0 {
+				return d.applyEdits(
+					[]doc.ByteEdit{{Start: caret - 2, End: caret, Text: ""}},
+					doc.Selection{Anchor: caret - 2, Head: caret - 2, Bias: doc.BiasDefault},
+					doc.OriginDelete,
+				)
+			}
+		}
+	}
+
 	// Check container / heading prefix stripping when caret is right at ContentStart.
 	if lCtx, ok := d.synDoc.ListContextAt(caret); ok && caret == lCtx.ContentStart {
 		raw := d.synDoc.Raw()
@@ -666,6 +707,15 @@ func (d *commandDriver) HandleDelete() bool {
 			} else if vb.SrcEnd < len(src) && src[vb.SrcEnd] == '\n' {
 				// At end of block display text (even if sitting before trailing hidden "**"):
 				// delete the newline separator rather than nibbling the hidden marker.
+				// On the last line of a quote the lines below it are that quote's blank
+				// separator line, so take "\n\n" at once: a first press that only removed
+				// one of them looked like it did nothing at all.
+				if vb.QuoteDepth > 0 && vb.SrcEnd+1 < len(src) && src[vb.SrcEnd+1] == '\n' {
+					if _, nextInQuote := d.synDoc.QuoteContextAt(vb.SrcEnd + 1); !nextInQuote &&
+						d.plainTextBlockAt(vb.SrcEnd+2) {
+						return d.deleteWithEmptyMarkerCleanup(src, vb.SrcEnd, vb.SrcEnd+2)
+					}
+				}
 				// Inside a quote the next line carries a "> " that would be glued onto
 				// this line's text, so take that marker with the newline.
 				if vb.QuoteDepth > 0 {
@@ -711,6 +761,37 @@ func (d *commandDriver) deleteWithEmptyMarkerCleanup(src string, delStart, delEn
 	)
 }
 
+// plainTextBlockAt reports whether srcOff opens a block whose line is plain
+// paragraph text or an empty line. Merging the quote separator away is only safe
+// there: gluing a heading's "# ", a list marker, a fence or a table row onto the
+// line above would turn block syntax into literal text.
+func (d *commandDriver) plainTextBlockAt(srcOff int) bool {
+	blocks := d.projector.Blocks()
+	bIdx := d.projector.BlockIndexAtSrc(srcOff)
+	if bIdx < 0 || bIdx >= len(blocks) {
+		return false
+	}
+	vb := &blocks[bIdx]
+	switch vb.Kind {
+	case typeset.BlockEmptyLine:
+	case typeset.BlockParagraph:
+		// Only the line that opens its paragraph is a block start; a later line is
+		// a soft break, and the two "\n" before it are not a quote separator.
+		if vb.SrcStart != srcOff {
+			return false
+		}
+	default:
+		return false
+	}
+	if _, inList := d.synDoc.ListContextAt(srcOff); inList {
+		return false
+	}
+	if _, inQuote := d.synDoc.QuoteContextAt(srcOff); inQuote {
+		return false
+	}
+	return true
+}
+
 // atBlockDisplayStart reports whether srcOff sits at display offset 0 of its
 // text-editable block, where the OffsetMap has no display unit to delete.
 func (d *commandDriver) atBlockDisplayStart(srcOff int) bool {
@@ -731,20 +812,32 @@ func (d *commandDriver) dispUnitRange(src string, vb *typeset.VisualBlock, dispI
 	if vb.Inline == nil {
 		return 0, 0, false
 	}
+	clampSpan := func(lo, hi int) (int, int, bool) {
+		lo = max(lo, 0)
+		hi = min(hi, len(src))
+		if lo >= hi {
+			return 0, 0, false
+		}
+		return lo, hi, true
+	}
 	for _, pc := range vb.Inline.Map.Pieces {
 		if pc.DispStart <= dispIdx && dispIdx < pc.DispEnd {
 			if pc.Kind == typeset.PieceText {
 				relRune := dispIdx - pc.DispStart
-				pieceSrc := src[vb.SrcStart+pc.RelSrcStart : vb.SrcStart+pc.RelSrcEnd]
-				bOff := runeToByteOffset(pieceSrc, relRune)
+				pieceStart, pieceEnd, inRange := clampSpan(vb.SrcStart+pc.RelSrcStart, vb.SrcStart+pc.RelSrcEnd)
+				if !inRange {
+					return 0, 0, false
+				}
+				pieceSrc := src[pieceStart:pieceEnd]
+				bOff := min(runeToByteOffset(pieceSrc, relRune), len(pieceSrc))
 				_, sz := utf8.DecodeRuneInString(pieceSrc[bOff:])
 				if sz <= 0 {
 					sz = 1
 				}
-				return vb.SrcStart + pc.RelSrcStart + bOff, vb.SrcStart + pc.RelSrcStart + bOff + sz, true
+				return clampSpan(pieceStart+bOff, pieceStart+bOff+sz)
 			}
 			// PieceEntity or PieceAtomic: delete whole source span.
-			return vb.SrcStart + pc.RelSrcStart, vb.SrcStart + pc.RelSrcEnd, true
+			return clampSpan(vb.SrcStart+pc.RelSrcStart, vb.SrcStart+pc.RelSrcEnd)
 		}
 	}
 	return 0, 0, false

@@ -1,6 +1,7 @@
 package typeset
 
 import (
+	"fmt"
 	"math/rand"
 	"reflect"
 	"strings"
@@ -125,13 +126,17 @@ func TestEmptyLinesAlertsContainersAndThematicBreak(t *testing.T) {
 
 	// Trailing empty line after quote & paragraph. A document that ends with a
 	// line terminator keeps one more, empty line for the caret to land on.
+	// Exiting a top-level quote costs exactly one blank line: the quote line's own
+	// "\n" plus the bare "\n" that ends the quote as a block are syntax, so only
+	// the caret's empty last line is left to see.
 	qTrail := projectSingle(t, "> xxx\n\n")
-	if len(qTrail) != 3 || qTrail[0].Kind != BlockParagraph || qTrail[1].Kind != BlockEmptyLine || !qTrail[1].IsTextEditable {
+	if len(qTrail) != 2 || qTrail[0].Kind != BlockParagraph || qTrail[0].QuoteDepth != 1 ||
+		qTrail[1].Kind != BlockEmptyLine || !qTrail[1].IsTextEditable || qTrail[1].QuoteDepth != 0 {
 		t.Fatalf("> xxx\\n\\n unexpected: %+v", qTrail)
 	}
-	if qTrail[1].SrcStart != 6 || qTrail[1].SrcEnd != 7 || qTrail[2].SrcStart != 7 || qTrail[2].SrcEnd != 7 {
-		t.Fatalf("> xxx\\n\\n trailing blocks = [%d,%d) [%d,%d), want [6,7) [7,7)",
-			qTrail[1].SrcStart, qTrail[1].SrcEnd, qTrail[2].SrcStart, qTrail[2].SrcEnd)
+	if qTrail[1].SrcStart != 7 || qTrail[1].SrcEnd != 7 {
+		t.Fatalf("> xxx\\n\\n trailing block = [%d,%d), want [7,7)",
+			qTrail[1].SrcStart, qTrail[1].SrcEnd)
 	}
 	if qTrail[1].Inline.Map.DispToSrc(qTrail[1].SrcStart, 0, BiasDefault) != qTrail[1].SrcStart {
 		t.Errorf("trailing blank line caret landed after \\n")
@@ -400,35 +405,47 @@ func runeByteBoundaries(s string) []int {
 }
 
 // TestBlankLineBetweenAlertAndTaskListHasNoListIndent pins the container state
-// of the blank line between an Alert and the task list under it: it belongs to
-// the container around the list, so it carries no list indent, and the canvas
-// neither draws a bullet on it nor treats it as a list item's first line.
+// of the line between an Alert and the task list under it: the bare "\n" that
+// closes the Alert is syntax, so no list-indented blank block may appear there,
+// and the canvas neither draws a bullet nor treats it as a list item's first
+// line.
 func TestBlankLineBetweenAlertAndTaskListHasNoListIndent(t *testing.T) {
 	const src = "> [!NOTE]\n> body\n\n- [ ] task1\n- [x] task2"
 	blocks := projectSingle(t, src)
 
-	blankIdx := -1
 	for i := range blocks {
 		vb := &blocks[i]
-		if vb.Kind == BlockEmptyLine && vb.Alert == parser.NoAlert && vb.QuoteDepth == 0 {
-			if blankIdx >= 0 {
-				t.Fatalf("expected one blank line between the alert and the list, got blocks=%+v", blocks)
-			}
-			blankIdx = i
+		if vb.Kind != BlockEmptyLine {
+			continue
+		}
+		// A blank line before the list may only belong to the container around
+		// the list; with the Alert's separator absorbed there is none at all.
+		if vb.ListIndent != 0 {
+			t.Fatalf("block %d blank line ListIndent = %d, want 0 (it belongs to the container around the list, not to the list)", i, vb.ListIndent)
+		}
+		if vb.Alert != parser.NoAlert || vb.QuoteDepth != 0 {
+			t.Fatalf("block %d blank line = %+v, want a top-level, non-alert blank line", i, vb)
 		}
 	}
-	if blankIdx < 0 {
-		t.Fatalf("expected a blank line between the alert and the list, blocks=%+v", blocks)
+
+	// The Alert ends where its body line ends: the following list starts directly
+	// after the absorbed separator, so the canvas needs no empty paragraph there.
+	lastAlert := -1
+	firstList := -1
+	for i := range blocks {
+		if blocks[i].Alert != parser.NoAlert {
+			lastAlert = i
+		}
+		if firstList < 0 && blocks[i].Kind == BlockParagraph && blocks[i].ListIndent == 1 {
+			firstList = i
+		}
 	}
-	blank := &blocks[blankIdx]
-	if blank.ParserBlockIdx != -1 {
-		t.Fatalf("blank line ParserBlockIdx = %d, want -1", blank.ParserBlockIdx)
+	if lastAlert < 0 || firstList != lastAlert+1 {
+		t.Fatalf("expected the list to follow the Alert directly, blocks=%+v", blocks)
 	}
-	if blank.ListIndent != 0 {
-		t.Fatalf("blank line ListIndent = %d, want 0 (it belongs to the container around the list, not to the list)", blank.ListIndent)
-	}
-	if blank.SrcStart != 17 || blank.SrcEnd != 18 {
-		t.Fatalf("blank line covers [%d,%d), want the empty line's \"\\n\" at [17,18)", blank.SrcStart, blank.SrcEnd)
+	if blocks[lastAlert].SrcEnd != 16 || blocks[firstList].SrcStart != 18 {
+		t.Fatalf("alert ends at %d, list starts at %d, want 16 and 18 (the bare \"\\n\" at 17 is the alert's separator)",
+			blocks[lastAlert].SrcEnd, blocks[firstList].SrcStart)
 	}
 
 	// The list's own lines keep their indent and their task state.
@@ -529,6 +546,107 @@ func TestSpaceVisibilityAcrossContainers(t *testing.T) {
 	if revEmptyHeading == revEmptyHeadingSpaced {
 		t.Errorf("space on an empty heading left ContentRev unchanged (%d)", revEmptyHeading)
 	}
+}
+
+// TestQuoteExitShowsExactlyOneBlankLine pins the block layout a top-level quote
+// leaves behind. The quote line's own "\n" plus the bare "\n" that ends the
+// quote as a block are Markdown syntax (CommonMark needs that blank line so the
+// next line is not a lazy continuation), so they must not each become a
+// full-height empty line: exiting a quote showed two blank lines under it,
+// because emitGaps emitted the separator and the trailing "\n" opened a second
+// empty line on top of it.
+func TestQuoteExitShowsExactlyOneBlankLine(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+		want string
+	}{
+		{"quote_only", "> xxx\n", "0[0,5)q1 | 2[6,6)q0"},
+		{"quote_exit", "> xxx\n\n", "0[0,5)q1 | 2[7,7)q0"},
+		{"quote_exit_typed", "> xxx\n\noutside", "0[0,5)q1 | 0[7,14)q0"},
+		{"quote_exit_extra_newline", "> xxx\n\n\n", "0[0,5)q1 | 2[7,8)q0 | 2[8,8)q0"},
+		{"quote_exit_extra_newline_typed", "> xxx\n\n\noutside", "0[0,5)q1 | 2[7,8)q0 | 0[8,15)q0"},
+		{"quote_blank_quote_line_then_paragraph", "> hello\n> \nnext", "0[0,7)q1 | 2[8,10)q1 | 0[11,15)q0"},
+		{"quote_exited_between_quotes", "> hello\n\n\nnext", "0[0,7)q1 | 2[9,10)q0 | 0[10,14)q0"},
+	}
+	for _, sc := range cases {
+		t.Run(sc.name, func(t *testing.T) {
+			blocks := projectSingle(t, sc.src)
+			if got := blockSpans(blocks); got != sc.want {
+				t.Fatalf("%q blocks = %s, want %s", sc.src, got, sc.want)
+			}
+			// The caret after exiting the quote must sit in the empty line below it,
+			// never at the end of the quote's own line.
+			last := blocks[len(blocks)-1]
+			if last.Kind == BlockEmptyLine && last.SrcStart != len(sc.src) {
+				t.Fatalf("last block starts at %d, want EOF %d", last.SrcStart, len(sc.src))
+			}
+			if got := blocks[len(blocks)-1].Inline.Map.DispToSrc(last.SrcStart, 0, BiasDefault); got < last.SrcStart {
+				t.Fatalf("last block caret = %d, want >= %d", got, last.SrcStart)
+			}
+		})
+	}
+}
+
+// TestQuoteExitIncrementalUpdateMatchesFullSet walks the keystrokes that exit a
+// quote one byte at a time and requires the incremental projector to land on the
+// same blocks a full re-projection produces after every step, including the step
+// that absorbs the quote's syntax separator.
+func TestQuoteExitIncrementalUpdateMatchesFullSet(t *testing.T) {
+	type step struct {
+		at   int
+		text string
+	}
+	// "> xxx" -> Enter inside the quote -> Enter exits -> type "outside".
+	steps := []step{
+		{5, "\n> "},
+		{8, "\n"},
+		{7, "o"}, {8, "u"}, {9, "t"}, {10, "s"}, {11, "i"}, {12, "d"}, {13, "e"},
+	}
+
+	d := syntax.New()
+	d.Set("> xxx")
+	p := NewProjector()
+	p.Set(d)
+
+	src := "> xxx"
+	for i, st := range steps {
+		d.Edit(st.at, st.at, st.text)
+		src = src[:st.at] + st.text + src[st.at:]
+		inc := p.Update(d, st.at, st.at, len(st.text))
+
+		fresh := syntax.New()
+		fresh.Set(src)
+		want := NewProjector().Set(fresh)
+		if len(inc) != len(want) {
+			t.Fatalf("step %d (%q): Update produced %d blocks, Set produced %d\nsrc=%q",
+				i, st.text, len(inc), len(want), src)
+		}
+		for j := range want {
+			if inc[j].Kind != want[j].Kind || inc[j].SrcStart != want[j].SrcStart ||
+				inc[j].SrcEnd != want[j].SrcEnd || inc[j].QuoteDepth != want[j].QuoteDepth ||
+				inc[j].ContentRev != want[j].ContentRev ||
+				inc[j].Inline.DisplayText != want[j].Inline.DisplayText {
+				t.Fatalf("step %d (%q): block %d Update %+v != Set %+v\nsrc=%q",
+					i, st.text, j, inc[j], want[j], src)
+			}
+			if err := inc[j].Inline.Validate(src[inc[j].SrcStart:inc[j].SrcEnd]); err != nil {
+				t.Fatalf("step %d (%q): block %d Validate failed: %v", i, st.text, j, err)
+			}
+		}
+	}
+}
+
+// blockSpans renders a block layout compactly: kind[start,end)qQuoteDepth.
+func blockSpans(blocks []VisualBlock) string {
+	var sb strings.Builder
+	for i := range blocks {
+		if i > 0 {
+			sb.WriteString(" | ")
+		}
+		fmt.Fprintf(&sb, "%d[%d,%d)q%d", blocks[i].Kind, blocks[i].SrcStart, blocks[i].SrcEnd, blocks[i].QuoteDepth)
+	}
+	return sb.String()
 }
 
 // TestTrailingNewlineOpensEmptyLastBlock pins the empty last line a trailing line

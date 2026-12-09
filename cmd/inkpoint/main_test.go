@@ -126,6 +126,44 @@ func TestBuildAppConfigFlagsAndEnv(t *testing.T) {
 	}
 }
 
+// TestAppendCrashLogWritesStackFile pins the diagnostic added for finder
+// launches: an uncaught panic must reach configDir/crash.log with its stack, and
+// appending must keep the earlier panic, since the second crash is often the
+// one that matters.
+func TestAppendCrashLogWritesStackFile(t *testing.T) {
+	dir := t.TempDir()
+	cfg, err := buildAppConfig([]string{"--config-dir", dir}, &testHost{})
+	if err != nil {
+		t.Fatalf("buildAppConfig: %v", err)
+	}
+	if cfg.ConfigDir != dir {
+		t.Fatalf("ConfigDir = %q, want %q", cfg.ConfigDir, dir)
+	}
+
+	appendCrashLog(cfg.ConfigDir, "first panic: slice bounds out of range", []byte("goroutine 1 [running]:\nmain.main()"))
+	appendCrashLog(cfg.ConfigDir, "second panic", []byte("goroutine 7 [running]:\nfoo.bar()"))
+
+	raw, err := os.ReadFile(filepath.Join(dir, crashLogFileName))
+	if err != nil {
+		t.Fatalf("read crash.log: %v", err)
+	}
+	log := string(raw)
+	for _, want := range []string{
+		"panic ====",
+		"first panic: slice bounds out of range",
+		"main.main()",
+		"second panic",
+		"foo.bar()",
+	} {
+		if !strings.Contains(log, want) {
+			t.Fatalf("crash.log missing %q:\n%s", want, log)
+		}
+	}
+
+	// An empty config dir must not make the logger itself panic.
+	appendCrashLog("", "no config dir", []byte("stack"))
+}
+
 func TestHeadlessAppAndEditorIntegration(t *testing.T) {
 	cfgDir := t.TempDir()
 	wsDir := t.TempDir()

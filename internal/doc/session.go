@@ -248,7 +248,24 @@ func (s *Session) applyInternal(
 		atSavePoint := prevVer == s.savedVersion && s.curEpoch == s.savedEpoch
 		if canCoalesce(s.undoStack[len(s.undoStack)-1], origin, normEdits, inverse, now, s.coalesceWindowMs, s.modeGen, atSavePoint) {
 			mergeCoalescedTransaction(&s.undoStack[len(s.undoStack)-1], normEdits[0], inverse[0], clampedAfter, now, newVer)
-			return cloneTransaction(s.undoStack[len(s.undoStack)-1]), nil
+			// The undo stack keeps the merged, cumulative transaction so one Undo
+			// reverts the whole run of typing, but the caller must only be told about
+			// the bytes this call applied. Returning the merged Edits (e.g. Start 1,
+			// End 3 after two Backspaces) made every incremental consumer - syntax
+			// document, projector, canvas sync, source view - advance by the wrong
+			// amount, and the first later slice of Session.Text() panicked.
+			return cloneTransaction(Transaction{
+				Version:     newVer,
+				Edits:       normEdits,
+				Inverse:     inverse,
+				BeforeSel:   beforeSel,
+				AfterSel:    clampedAfter,
+				Origin:      origin,
+				Timestamp:   now,
+				prevVersion: prevVer,
+				modeGen:     s.modeGen,
+				eolPatches:  patches,
+			}), nil
 		}
 	}
 

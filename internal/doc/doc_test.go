@@ -381,6 +381,117 @@ func TestSessionCoalescingAndOrigins(t *testing.T) {
 	}
 }
 
+// TestSessionCoalesceReturnsDeltaEdits is the regression for the reported crash.
+//
+// Within the 800 ms coalescing window Session.Apply merges the new edit into the
+// previous undo step, but it used to return that merged, cumulative edit as the
+// Transaction. Callers advance the syntax document, visual projector, canvas
+// geometry and source view by tx.Edits, so after two Backspaces they applied a
+// two-byte range while only one byte had changed: the projections drifted ahead
+// of Session.Text(), and the next slice of it panicked with "slice bounds out of
+// range". Every returned transaction must describe exactly the bytes this call
+// applied, while the undo stack keeps the merged step so one Undo still reverts
+// the whole run.
+func TestSessionCoalesceReturnsDeltaEdits(t *testing.T) {
+	type step struct {
+		edit ByteEdit
+		sel  int
+	}
+	cases := []struct {
+		name   string
+		init   string
+		origin EditOrigin
+		steps  []step
+	}{
+		{
+			name: "input_run", origin: OriginInput,
+			steps: []step{{ByteEdit{0, 0, "a"}, 1}, {ByteEdit{1, 1, "b"}, 2}, {ByteEdit{2, 2, "c"}, 3}},
+		},
+		{
+			name: "cjk_input_run", origin: OriginInput,
+			steps: []step{{ByteEdit{0, 0, "中"}, 3}, {ByteEdit{3, 3, "文"}, 6}, {ByteEdit{6, 6, "字"}, 9}},
+		},
+		{
+			name: "source_mode_input_run", init: "x", origin: OriginSourceMode,
+			steps: []step{{ByteEdit{1, 1, "1"}, 2}, {ByteEdit{2, 2, "2"}, 3}, {ByteEdit{3, 3, "3"}, 4}},
+		},
+		{
+			name: "backspace_mid_word", init: "abcdef", origin: OriginDelete,
+			steps: []step{{ByteEdit{2, 3, ""}, 2}, {ByteEdit{1, 2, ""}, 1}, {ByteEdit{0, 1, ""}, 0}},
+		},
+		{
+			name: "backspace_at_end", init: "abcdef", origin: OriginDelete,
+			steps: []step{{ByteEdit{5, 6, ""}, 5}, {ByteEdit{4, 5, ""}, 4}, {ByteEdit{3, 4, ""}, 3}},
+		},
+		{
+			name: "forward_delete_run", init: "abcdef", origin: OriginDelete,
+			steps: []step{{ByteEdit{1, 2, ""}, 1}, {ByteEdit{1, 2, ""}, 1}, {ByteEdit{1, 2, ""}, 1}},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clk := &fakeClock{now: 1000}
+			s := NewSession([]byte(tc.init), WithClock(clk.Now), WithCoalesceWindowMs(800))
+			s.SetSelection(Selection{Anchor: s.Len(), Head: s.Len()})
+
+			mirror := s.Text()
+			for i, st := range tc.steps {
+				before := mirror
+				e := st.edit
+				s.SetSelection(Selection{Anchor: st.sel, Head: st.sel})
+				tx, err := s.Apply([]ByteEdit{e}, Selection{Anchor: st.sel, Head: st.sel}, tc.origin)
+				if err != nil {
+					t.Fatalf("step %d: Apply(%+v): %v", i, e, err)
+				}
+				mirror = before[:e.Start] + e.Text + before[e.End:]
+
+				if len(tx.Edits) != 1 || tx.Edits[0] != e {
+					t.Fatalf("step %d: returned Edits = %+v, want exactly this step's %+v (a merged cumulative range means the projections drift)",
+						i, tx.Edits, e)
+				}
+				if len(tx.Inverse) != 1 {
+					t.Fatalf("step %d: returned %d inverse edits, want 1", i, len(tx.Inverse))
+				}
+				if got := s.Text(); got != mirror {
+					t.Fatalf("step %d: replaying the returned Edits gives %q, session holds %q", i, mirror, got)
+				}
+
+				// The inverse must also be this step's own delta: replaying it on the
+				// post-edit text has to give back the pre-edit text.
+				inv := tx.Inverse[0]
+				if inv.Start < 0 || inv.End < inv.Start || inv.End > len(mirror) {
+					t.Fatalf("step %d: inverse %+v out of range of a %d byte text", i, inv, len(mirror))
+				}
+				if replayed := mirror[:inv.Start] + inv.Text + mirror[inv.End:]; replayed != before {
+					t.Fatalf("step %d: replaying the inverse gives %q, want the pre-edit %q", i, replayed, before)
+				}
+				if tx.AfterSel != s.Selection() {
+					t.Fatalf("step %d: tx.AfterSel = %+v, session selection = %+v", i, tx.AfterSel, s.Selection())
+				}
+				clk.Advance(10)
+			}
+
+			if s.UndoLen() != 1 {
+				t.Fatalf("coalesced run of %d steps left %d undo steps, want 1", len(tc.steps), s.UndoLen())
+			}
+			final := s.Text()
+			if _, ok := s.Undo(); !ok {
+				t.Fatal("Undo of the coalesced step failed")
+			}
+			if got := s.Text(); got != tc.init {
+				t.Fatalf("one Undo restored %q, want the original %q", got, tc.init)
+			}
+			if _, ok := s.Redo(); !ok {
+				t.Fatal("Redo of the coalesced step failed")
+			}
+			if got := s.Text(); got != final {
+				t.Fatalf("Redo restored %q, want %q", got, final)
+			}
+		})
+	}
+}
+
 func TestSessionIMEAndModeSwitch(t *testing.T) {
 	s := NewSession([]byte("> "))
 	s.SetSelection(Selection{Anchor: 2, Head: 2, Bias: BiasInside})

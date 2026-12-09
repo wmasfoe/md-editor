@@ -49,6 +49,10 @@ type Controller struct {
 	fontSize        *ui.Signal[float32]
 	dark            bool
 	focusOnNextView bool
+	// projectionResyncs counts the defensive full rebuilds of the syntax and
+	// typeset projections. A sound incremental path never needs one; tests use it
+	// to tell "repaired behind the scenes" from "never drifted".
+	projectionResyncs int
 }
 
 // NewController initializes a Controller from raw disk bytes.
@@ -98,6 +102,7 @@ func NewController(rawDisk []byte, opts Options) *Controller {
 		synDoc:    synDoc,
 		projector: projector,
 		onMutate:  c.handleSessionMutation,
+		onResync:  func() { c.projectionResyncs++ },
 	}
 
 	c.canvas = newWYSIWYGCanvas(
@@ -139,14 +144,20 @@ func NewController(rawDisk []byte, opts Options) *Controller {
 }
 
 func (c *Controller) handleSessionMutation(tx doc.Transaction) {
-	if len(tx.Edits) == 1 {
+	if c.resyncProjectionIfDrifted() {
+		// The incremental projections no longer matched the authoritative text; both
+		// were rebuilt from it, so every canvas measurement must be redone as well.
+		c.canvas.syncFull()
+		c.source.SyncFromSession(nil)
+	} else if len(tx.Edits) == 1 {
 		e := tx.Edits[0]
 		c.canvas.syncAfterEdit(e.Start, e.End, len(e.Text))
+		c.source.SyncFromSession(tx.Edits)
 	} else {
 		c.canvas.syncFull()
+		c.source.SyncFromSession(tx.Edits)
 	}
 	c.canvas.RevealCaret()
-	c.source.SyncFromSession(tx.Edits)
 	if c.canvas.el != (ui.Element{}) {
 		c.canvas.el.Repaint()
 	}
@@ -156,8 +167,9 @@ func (c *Controller) handleSessionMutation(tx doc.Transaction) {
 }
 
 func (c *Controller) handleSourceReconcile(tx doc.Transaction) {
-	syncProjectionWithEdits(c.synDoc, c.projector, tx.Edits)
-	if len(tx.Edits) == 1 {
+	if c.syncEditProjection(tx.Edits) {
+		c.canvas.syncFull()
+	} else if len(tx.Edits) == 1 {
 		e := tx.Edits[0]
 		c.canvas.syncAfterEdit(e.Start, e.End, len(e.Text))
 	} else {
@@ -166,6 +178,27 @@ func (c *Controller) handleSourceReconcile(tx doc.Transaction) {
 	if c.callbacks.OnStateChange != nil {
 		c.callbacks.OnStateChange()
 	}
+}
+
+// resyncProjectionIfDrifted verifies that the incremental syntax and typeset
+// projections still describe exactly what the Session holds, rebuilding both
+// from the Session text when they do not. Byte offsets from a drifted projection
+// point past the end of the real text, and the next slice of it panics; this is
+// the last line of defence behind the incremental sync paths.
+func (c *Controller) resyncProjectionIfDrifted() bool {
+	if !resyncProjectionFromSession(c.session, c.synDoc, c.projector) {
+		return false
+	}
+	c.projectionResyncs++
+	return true
+}
+
+// syncEditProjection applies edits to the syntax and typeset projections and
+// reports whether they had to be rebuilt because the incremental result no longer
+// matched the Session text. Callers must then sync the whole canvas.
+func (c *Controller) syncEditProjection(edits []doc.ByteEdit) bool {
+	syncProjectionWithEdits(c.synDoc, c.projector, edits)
+	return c.resyncProjectionIfDrifted()
 }
 
 // View returns the active editor view (WYSIWYG or Source Mode) switched
@@ -226,7 +259,7 @@ func (c *Controller) SetSourceMode(on bool) uint64 {
 	}
 	flushedTx, newGen, _ := c.session.ResetForModeSwitch()
 	if flushedTx != nil && len(flushedTx.Edits) > 0 {
-		syncProjectionWithEdits(c.synDoc, c.projector, flushedTx.Edits)
+		c.syncEditProjection(flushedTx.Edits)
 		c.canvas.syncFull()
 	}
 	c.canvas.goalX.Clear()
@@ -273,12 +306,12 @@ func (c *Controller) Undo() bool {
 	if !ok {
 		return false
 	}
-	syncProjectionWithEdits(c.synDoc, c.projector, tx.Inverse)
-	if len(tx.Inverse) == 1 {
+	drifted := c.syncEditProjection(tx.Inverse)
+	if drifted || len(tx.Inverse) != 1 {
+		c.canvas.syncFull()
+	} else {
 		e := tx.Inverse[0]
 		c.canvas.syncAfterEdit(e.Start, e.End, len(e.Text))
-	} else {
-		c.canvas.syncFull()
 	}
 	c.canvas.goalX.Clear()
 	c.canvas.RevealCaret()
@@ -301,12 +334,12 @@ func (c *Controller) Redo() bool {
 	if !ok {
 		return false
 	}
-	syncProjectionWithEdits(c.synDoc, c.projector, tx.Edits)
-	if len(tx.Edits) == 1 {
+	drifted := c.syncEditProjection(tx.Edits)
+	if drifted || len(tx.Edits) != 1 {
+		c.canvas.syncFull()
+	} else {
 		e := tx.Edits[0]
 		c.canvas.syncAfterEdit(e.Start, e.End, len(e.Text))
-	} else {
-		c.canvas.syncFull()
 	}
 	c.canvas.goalX.Clear()
 	c.canvas.RevealCaret()
@@ -363,12 +396,12 @@ func (c *Controller) ReloadFromDisk(raw []byte) error {
 		return err
 	}
 	if len(tx.Edits) > 0 {
-		syncProjectionWithEdits(c.synDoc, c.projector, tx.Edits)
-		if len(tx.Edits) == 1 {
+		drifted := c.syncEditProjection(tx.Edits)
+		if drifted || len(tx.Edits) != 1 {
+			c.canvas.syncFull()
+		} else {
 			e := tx.Edits[0]
 			c.canvas.syncAfterEdit(e.Start, e.End, len(e.Text))
-		} else {
-			c.canvas.syncFull()
 		}
 		c.source.SyncFromSession(tx.Edits)
 		if c.canvas.el != (ui.Element{}) {

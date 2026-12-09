@@ -318,6 +318,18 @@ func buildVisualSkeleton(doc *syntax.Document) []VisualBlock {
 				qTailLimit := min(len(src), nextLineOffset(src, qExtEnd))
 				emitGaps(qTailLimit, nextCS, qExtEnd)
 
+				// Leaving a top-level quote ends with one bare "\n" of syntax: the
+				// blank line CommonMark needs so the next line is not a lazy
+				// continuation of the quote. Emitting it as a visible empty line put a
+				// second full-height blank line under the quote - "\n\n" after a quote
+				// read as two blank lines - while the quote's own gap already supplies
+				// that space. Any further blank line the user typed stays visible.
+				if cs.quoteDepth == 0 && cursor < len(src) {
+					if sepEnd := lineEndOffset(src, cursor); sepEnd == cursor {
+						cursor = nextLineOffset(src, sepEnd)
+					}
+				}
+
 			case parser.List:
 				nextCS := cs
 				if nextCS.listIndent < 255 {

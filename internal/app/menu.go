@@ -293,6 +293,11 @@ func (a *App) BuildMenuTemplate() ([]*mygo.MenuItem, *MenuHandles) {
 	a.mu.Lock()
 	a.menuHandles = handles
 	a.mu.Unlock()
+	// Fresh menu items carry the template's initial state, so the cached "already
+	// written" values of the previous menu must not suppress the next write.
+	a.menuCache.mu.Lock()
+	a.menuCache.valid = false
+	a.menuCache.mu.Unlock()
 	return template, handles
 }
 
@@ -347,6 +352,17 @@ func (a *App) syncMenuState() {
 	inSource := a.activeSourceModeSig.Peek()
 
 	if mygo.App.IsReady() {
+		cache := &a.menuCache
+		cache.mu.Lock()
+		unchanged := cache.valid && cache.handles == h && cache.canUndo == canUndo &&
+			cache.canRedo == canRedo && cache.hasTab == hasTab && cache.inSource == inSource
+		cache.handles, cache.canUndo, cache.canRedo = h, canUndo, canRedo
+		cache.hasTab, cache.inSource, cache.valid = hasTab, inSource, true
+		cache.mu.Unlock()
+		if unchanged {
+			return
+		}
+
 		if h.UndoItem != nil {
 			h.UndoItem.SetEnabled(canUndo)
 		}

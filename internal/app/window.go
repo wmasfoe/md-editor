@@ -285,7 +285,21 @@ func (a *App) renderConflictBanner() {
 }
 
 // StartBackground loops auto-save and external-change polling until StopBackground.
+//
+// The tickers live on their own goroutines, but everything they touch does not:
+// auto-save flushes IME composition and serializes the doc.Session, polling reloads
+// tabs and writes ui.Signals, the window title and menu item state. Those are all
+// single-threaded main-loop state (reactive graph, parser caches, AppKit), so every
+// tick is handed to the main thread instead of running where the timer fired.
 func (a *App) StartBackground() {
+	onMainThread := func(fn func()) {
+		if mygo.App.IsReady() {
+			mygo.RunOnMain(fn)
+			return
+		}
+		// Headless (tests, startup) there is no main loop to hand work to.
+		fn()
+	}
 	if a.cfg.AutoSaveInterval > 0 {
 		go func() {
 			ticker := time.NewTicker(a.cfg.AutoSaveInterval)
@@ -295,7 +309,7 @@ func (a *App) StartBackground() {
 				case <-a.stopBgCh:
 					return
 				case now := <-ticker.C:
-					a.RunAutoSaveTick(now)
+					onMainThread(func() { a.RunAutoSaveTick(now) })
 				}
 			}
 		}()
@@ -309,7 +323,7 @@ func (a *App) StartBackground() {
 				case <-a.stopBgCh:
 					return
 				case <-ticker.C:
-					a.CheckExternalChanges()
+					onMainThread(a.CheckExternalChanges)
 				}
 			}
 		}()
@@ -391,6 +405,7 @@ func Run(cfg Config) error {
 		app.mu.Lock()
 		app.win = win
 		app.mu.Unlock()
+		app.invalidateWindowChromeCache()
 
 		win.OnClose(func(e *mygo.CloseEvent) {
 			_ = app.SaveSessionSnapshot()

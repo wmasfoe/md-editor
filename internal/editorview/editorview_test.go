@@ -1,6 +1,7 @@
 package editorview
 
 import (
+	"math/rand"
 	"slices"
 	"strings"
 	"testing"
@@ -707,35 +708,439 @@ func TestHasListMarkerOnlyRealListLines(t *testing.T) {
 }
 
 // TestNoStrayBulletOnBlankLineBetweenAlertAndTaskList pins the drawn marker
-// state on the reported document: the blank line between the Note alert and
-// the task list is no list item's first line, while both task lines still are.
+// state on the reported document: the bare "\n" that closes the Note alert is
+// the alert's separator, so no top-level blank block may stand between the alert
+// and the task list, and neither that boundary nor anything near it may draw a
+// list marker while both task lines still do.
 func TestNoStrayBulletOnBlankLineBetweenAlertAndTaskList(t *testing.T) {
 	const src = "> [!NOTE]\n> body\n\n- [ ] task1\n- [x] task2"
 	ctrl, _ := mountController(t, src, Options{FontSize: 16})
 	canvas := ctrl.Canvas()
 	blocks := canvas.projector.Blocks()
 
-	blankSeen, listLines := 0, 0
+	listLines := 0
 	for i := range blocks {
 		vb := &blocks[i]
 		if canvas.meta[i].isFirstListItem {
-			if vb.Kind == typeset.BlockEmptyLine && vb.ListIndent == 0 {
-				t.Fatalf("block %d (blank line at [%d,%d)) draws a list marker, want none: %+v",
-					i, vb.SrcStart, vb.SrcEnd, *vb)
+			if vb.Kind != typeset.BlockParagraph || vb.ListIndent == 0 {
+				t.Fatalf("block %d draws a list marker although it is not a list line: %+v", i, *vb)
 			}
 			listLines++
 			continue
 		}
 		if vb.Kind == typeset.BlockEmptyLine && vb.QuoteDepth == 0 && vb.Alert == 0 {
-			blankSeen++
+			t.Fatalf("block %d is a top-level blank line between the alert and the list; the alert's closing \"\\n\" is syntax, not an empty paragraph: %+v", i, *vb)
 		}
-	}
-	if blankSeen != 1 {
-		t.Fatalf("expected exactly one blank line between the alert and the list, got %d (blocks=%+v)", blankSeen, blocks)
 	}
 	if listLines != 2 {
 		t.Fatalf("expected both task list lines to keep their marker, got %d", listLines)
 	}
+	for i := 1; i < len(blocks); i++ {
+		if blocks[i].SrcStart < blocks[i-1].SrcStart {
+			t.Fatalf("block %d starts at %d, before block %d at %d", i, blocks[i].SrcStart, i-1, blocks[i-1].SrcStart)
+		}
+	}
+}
+
+// assertProjectionInStep fails when any incremental projection has fallen out of
+// step with the authoritative Session: the syntax document, the visual block
+// list, the per-block offset maps and the canvas' parallel meta/heights/UTF-16
+// arrays must all describe exactly the text the Session holds.
+func assertProjectionInStep(t *testing.T, ctrl *Controller, step string) {
+	t.Helper()
+	src := ctrl.Text()
+	if got := ctrl.SyntaxDoc().Source(); got != src {
+		t.Fatalf("%s: syntax document drifted from the session (syn len %d, session len %d)\nsyn=%q\nsession=%q",
+			step, len(got), len(src), got, src)
+	}
+	blocks := ctrl.Projector().Blocks()
+	canvas := ctrl.Canvas()
+	if len(blocks) == 0 {
+		t.Fatalf("%s: empty block list", step)
+	}
+	if len(canvas.meta) != len(blocks) || canvas.heights.Len() != len(blocks) || canvas.utf16Idx.Len() != len(blocks) {
+		t.Fatalf("%s: canvas out of step: meta=%d heights=%d utf16=%d blocks=%d",
+			step, len(canvas.meta), canvas.heights.Len(), canvas.utf16Idx.Len(), len(blocks))
+	}
+	for i := range blocks {
+		vb := &blocks[i]
+		if vb.SrcStart < 0 || vb.SrcEnd < vb.SrcStart || vb.SrcEnd > len(src) {
+			t.Fatalf("%s: block %d covers [%d,%d) of a %d byte document: %+v", step, i, vb.SrcStart, vb.SrcEnd, len(src), *vb)
+		}
+		if vb.Inline == nil {
+			t.Fatalf("%s: block %d has no inline projection: %+v", step, i, *vb)
+		}
+		if err := vb.Inline.Validate(src[vb.SrcStart:vb.SrcEnd]); err != nil {
+			t.Fatalf("%s: block %d offset map invalid: %v (src=%q)", step, i, err, src[vb.SrcStart:vb.SrcEnd])
+		}
+		if i > 0 && vb.SrcStart < blocks[i-1].SrcStart {
+			t.Fatalf("%s: block %d starts at %d, before block %d at %d", step, i, vb.SrcStart, i-1, blocks[i-1].SrcStart)
+		}
+	}
+	sel := ctrl.Session().Selection()
+	if sel.Anchor < 0 || sel.Anchor > len(src) || sel.Head < 0 || sel.Head > len(src) {
+		t.Fatalf("%s: selection %+v outside the %d byte document", step, sel, len(src))
+	}
+	// Both must agree on their own, not only after the defensive rebuild: the
+	// incremental path has to be correct, not merely repaired.
+	if ctrl.projectionResyncs != 0 {
+		t.Fatalf("%s: incremental sync drifted from the session and needed the full-rebuild fallback %d time(s)", step, ctrl.projectionResyncs)
+	}
+}
+
+// TestCoalescedEditsKeepProjectionInStep is the regression for the reported
+// crash: edits inside the 800 ms undo coalescing window used to return the
+// merged, cumulative edit range while only applying this step's bytes, so the
+// syntax document and visual blocks drifted ahead of the Session text and the
+// next slice of it panicked with "slice bounds out of range".
+func TestCoalescedEditsKeepProjectionInStep(t *testing.T) {
+	base := func() (*Controller, *ui.Tester) { return mountController(t, "abcdef", Options{}) }
+
+	t.Run("backspace_mid_word", func(t *testing.T) {
+		ctrl, tt := base()
+		ctrl.JumpToOffset(3)
+		tt.Frame()
+		for i := 0; i < 3; i++ {
+			ctrl.HandleBackspace()
+			assertProjectionInStep(t, ctrl, "backspace")
+		}
+		if got := ctrl.Text(); got != "def" {
+			t.Fatalf("after 3 Backspaces got %q, want %q", got, "def")
+		}
+		if ctrl.Session().UndoLen() != 1 {
+			t.Fatalf("3 merged Backspaces left %d undo steps, want 1", ctrl.Session().UndoLen())
+		}
+		if !ctrl.Undo() {
+			t.Fatal("Undo after merged Backspaces failed")
+		}
+		assertProjectionInStep(t, ctrl, "undo")
+		if got := ctrl.Text(); got != "abcdef" {
+			t.Fatalf("one Undo restored %q, want %q", got, "abcdef")
+		}
+	})
+
+	t.Run("forward_delete_mid_word", func(t *testing.T) {
+		ctrl, tt := base()
+		ctrl.JumpToOffset(2)
+		tt.Frame()
+		for i := 0; i < 3; i++ {
+			ctrl.HandleDelete()
+			assertProjectionInStep(t, ctrl, "delete")
+		}
+		if got := ctrl.Text(); got != "abf" {
+			t.Fatalf("after 3 Forward Deletes got %q, want %q", got, "abf")
+		}
+		if !ctrl.Undo() || ctrl.Text() != "abcdef" {
+			t.Fatalf("one Undo restored %q, want %q", ctrl.Text(), "abcdef")
+		}
+		assertProjectionInStep(t, ctrl, "undo")
+	})
+
+	t.Run("insert_text_run", func(t *testing.T) {
+		ctrl, tt := base()
+		ctrl.JumpToOffset(6)
+		tt.Frame()
+		for _, ch := range []string{"1", "2", "3", "4", "5"} {
+			ctrl.InsertText(ch)
+			assertProjectionInStep(t, ctrl, "insert")
+		}
+		if got := ctrl.Text(); got != "abcdef12345" {
+			t.Fatalf("after typing got %q, want %q", got, "abcdef12345")
+		}
+		if !ctrl.Undo() || ctrl.Text() != "abcdef" {
+			t.Fatalf("one Undo restored %q, want %q", ctrl.Text(), "abcdef")
+		}
+	})
+
+	t.Run("backspace_at_document_end", func(t *testing.T) {
+		ctrl, _ := mountController(t, "abcdef", Options{})
+		ctrl.JumpToOffset(6)
+		for i := 0; i < 4; i++ {
+			ctrl.HandleBackspace()
+			assertProjectionInStep(t, ctrl, "backspace_eof")
+		}
+		if got := ctrl.Text(); got != "ab" {
+			t.Fatalf("after 4 Backspaces at EOF got %q, want %q", got, "ab")
+		}
+	})
+
+	t.Run("copy_and_slice_after_coalesced_run", func(t *testing.T) {
+		// The panic happened when slicing after a merged run: exercise the paths
+		// that slice the Session text with offsets taken from the blocks.
+		ctrl, tt := base()
+		ctrl.JumpToOffset(6)
+		tt.Frame()
+		for i := 0; i < 3; i++ {
+			ctrl.HandleBackspace()
+		}
+		assertProjectionInStep(t, ctrl, "before copy")
+		ctrl.Session().SetSelection(doc.Selection{Anchor: 0, Head: ctrl.Session().Len()})
+		if plain, htmlStr := ctrl.SelectedPlainAndHTML(); htmlStr == "" || plain == "" {
+			t.Fatalf("copy after merged deletes produced no output (plain=%q html=%q)", plain, htmlStr)
+		}
+		ctrl.JumpToOffset(ctrl.Session().Len())
+		if out := ctrl.CopyDocumentHTML(); out == "" {
+			t.Fatalf("document HTML after merged deletes is empty")
+		}
+		ctrl.ToggleBold()
+		assertProjectionInStep(t, ctrl, "after bold")
+		tt.Type("xy")
+		assertProjectionInStep(t, ctrl, "after typing")
+	})
+}
+
+// TestQuoteExitShowsOneBlankLineAndBackspaceCollapsesIt covers the reported
+// double blank line under an exited quote and the two-key-swallowing siblings:
+// Backspace on the blank line removes the quote's separator in one press, and
+// Delete on the quote's last line removes it in one press too.
+func TestQuoteExitShowsOneBlankLineAndBackspaceCollapsesIt(t *testing.T) {
+	blankLines := func(blocks []typeset.VisualBlock) int {
+		n := 0
+		for i := range blocks {
+			if blocks[i].Kind == typeset.BlockEmptyLine {
+				n++
+			}
+		}
+		return n
+	}
+
+	ctrl, tt := mountController(t, "> xxx", Options{})
+	ctrl.JumpToOffset(len("> xxx"))
+	tt.Frame()
+
+	// 1st Enter continues the quote.
+	tt.Key(0, ui.KeyEnter)
+	if got := ctrl.Text(); got != "> xxx\n> " {
+		t.Fatalf("after 1st Enter: got %q, want %q", got, "> xxx\n> ")
+	}
+	if blocks := ctrl.Projector().Blocks(); len(blocks) != 2 || blocks[0].QuoteDepth != 1 || blocks[1].QuoteDepth != 1 {
+		t.Fatalf("empty quote line should stay inside the quote: %+v", blocks)
+	}
+
+	// 2nd Enter exits the quote: exactly one visible blank line, not two.
+	tt.Key(0, ui.KeyEnter)
+	if got := ctrl.Text(); got != "> xxx\n\n" {
+		t.Fatalf("after 2nd Enter: got %q, want %q", got, "> xxx\n\n")
+	}
+	assertProjectionInStep(t, ctrl, "after quote exit")
+	blocks := ctrl.Projector().Blocks()
+	if len(blocks) != 2 {
+		t.Fatalf("exiting a quote must leave 2 blocks (quote + one empty line), got %d: %+v", len(blocks), blocks)
+	}
+	if blocks[0].QuoteDepth != 1 || blocks[1].Kind != typeset.BlockEmptyLine || blocks[1].QuoteDepth != 0 {
+		t.Fatalf("expected the blank line outside the quote, got %+v", blocks)
+	}
+	if got := blankLines(blocks); got != 1 {
+		t.Fatalf("exiting a quote shows %d blank lines, want exactly 1", got)
+	}
+	if sel := ctrl.Session().Selection(); sel.Head != 7 {
+		t.Fatalf("caret after exiting quote = %d, want 7 (the empty line)", sel.Head)
+	}
+
+	// Typing lands outside the quote and adds no extra newline.
+	tt.Type("outside")
+	if got := ctrl.Text(); got != "> xxx\n\noutside" {
+		t.Fatalf("typing after quote exit got %q, want %q", got, "> xxx\n\noutside")
+	}
+	assertProjectionInStep(t, ctrl, "typed outside")
+	blocks = ctrl.Projector().Blocks()
+	if len(blocks) != 2 || blocks[1].QuoteDepth != 0 {
+		t.Fatalf("typed text must leave the quote: %+v", blocks)
+	}
+
+	// Backspace on the empty line collapses the whole separator in one press.
+	t.Run("backspace_removes_separator", func(t *testing.T) {
+		c2, t2 := mountController(t, "> xxx\n\n", Options{})
+		c2.JumpToOffset(7)
+		t2.Frame()
+		t2.Key(0, ui.KeyBackspace)
+		if got := c2.Text(); got != "> xxx" {
+			t.Fatalf("one Backspace on the blank line gave %q, want %q", got, "> xxx")
+		}
+		assertProjectionInStep(t, c2, "backspace collapsed")
+		if blocks := c2.Projector().Blocks(); len(blocks) != 1 || blocks[0].QuoteDepth != 1 {
+			t.Fatalf("back inside the quote expected 1 block, got %+v", blocks)
+		}
+
+		// Enter there continues the quote again, one newline at a time.
+		t2.Key(0, ui.KeyEnter)
+		if got := c2.Text(); got != "> xxx\n> " {
+			t.Fatalf("Enter inside the quote gave %q, want %q", got, "> xxx\n> ")
+		}
+	})
+
+	t.Run("backspace_merges_into_following_text", func(t *testing.T) {
+		c2, t2 := mountController(t, "> hello\n\noutside", Options{})
+		c2.JumpToOffset(9)
+		t2.Frame()
+		t2.Key(0, ui.KeyBackspace)
+		if got := c2.Text(); got != "> hellooutside" {
+			t.Fatalf("Backspace before the paragraph gave %q, want %q", got, "> hellooutside")
+		}
+		assertProjectionInStep(t, c2, "merged outside")
+	})
+
+	t.Run("extra_enter_adds_one_more_line", func(t *testing.T) {
+		c2, t2 := mountController(t, "> xxx\n\n", Options{})
+		c2.JumpToOffset(7)
+		t2.Frame()
+		t2.Key(0, ui.KeyEnter)
+		if got := c2.Text(); got != "> xxx\n\n\n" {
+			t.Fatalf("Enter on the blank line gave %q, want %q", got, "> xxx\n\n\n")
+		}
+		if blocks := c2.Projector().Blocks(); len(blocks) != 3 {
+			t.Fatalf("expected 3 blocks after an extra Enter, got %+v", blocks)
+		}
+		assertProjectionInStep(t, c2, "extra blank line")
+	})
+
+	t.Run("forward_delete_removes_separator", func(t *testing.T) {
+		c2, t2 := mountController(t, "> xxx\n\n", Options{})
+		c2.JumpToOffset(len("> xxx"))
+		t2.Frame()
+		t2.Key(0, ui.KeyDelete)
+		if got := c2.Text(); got != "> xxx" {
+			t.Fatalf("one Forward Delete at the quote's line end gave %q, want %q", got, "> xxx")
+		}
+		assertProjectionInStep(t, c2, "forward delete")
+	})
+
+	// The separator shortcut must never glue another block's own syntax onto the
+	// quote line: a heading's "# ", a list marker or a fence has to survive.
+	t.Run("keeps_block_syntax_of_the_next_line", func(t *testing.T) {
+		cases := []struct {
+			name  string
+			src   string
+			caret int
+			key   ui.Key
+			want  string
+		}{
+			{"backspace_before_heading", "> q\n\n# foo", 5, ui.KeyBackspace, "> q\n# foo"},
+			{"backspace_before_list_item", "> q\n\n- b", 5, ui.KeyBackspace, "> q\n- b"},
+			{"backspace_before_task_item", "> q\n\n- [ ] t", 5, ui.KeyBackspace, "> q\n- [ ] t"},
+			{"backspace_before_fence", "> q\n\n```go", 5, ui.KeyBackspace, "> q\n```go"},
+			{"delete_before_heading", "> q\n\n# foo", 3, ui.KeyDelete, "> q\n# foo"},
+			{"delete_before_list_item", "> q\n\n- b", 3, ui.KeyDelete, "> q\n- b"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				c2, t2 := mountController(t, tc.src, Options{})
+				c2.JumpToOffset(tc.caret)
+				t2.Frame()
+				t2.Key(0, tc.key)
+				if got := c2.Text(); got != tc.want {
+					t.Fatalf("got %q, want %q (block syntax must stay intact)", got, tc.want)
+				}
+				assertProjectionInStep(t, c2, tc.name)
+			})
+		}
+	})
+}
+
+// TestWYSIWYGRapidTypingAndEditingNoPanicOrDesync drives 500 mixed editing
+// steps - typed characters, fast Backspace/Delete runs, block shortcuts, IME
+// composition, formatting shortcuts, undo/redo, mode switches and pointer/
+// keyboard caret moves - and requires every single step to keep the syntax
+// document, projections and canvas arrays in step with the Session, with no
+// panic anywhere.
+func TestWYSIWYGRapidTypingAndEditingNoPanicOrDesync(t *testing.T) {
+	const src = "> 引用段落 **加粗** 与 `code`\n\n# 标题\n\n第一段 abcdef，第二段。\n\n- 列表项\n- [ ] 任务\n\n```go\nfunc f() int { return 1 }\n```\n"
+	ctrl, tt := mountController(t, src, Options{FontSize: 16})
+	rng := rand.New(rand.NewSource(20241209))
+
+	const steps = 500
+	for step := 0; step < steps; step++ {
+		switch rng.Intn(14) {
+		case 0: // typed character
+			ctrl.InsertText(string(rune('a' + rng.Intn(26))))
+		case 1: // typed CJK character
+			ctrl.InsertText([]string{"中", "文", "测", "试", "好"}[rng.Intn(5)])
+		case 2: // space, which also triggers block shortcuts after a marker
+			ctrl.InsertText(" ")
+		case 3: // fast Backspace run inside the coalescing window
+			for n := 1 + rng.Intn(4); n > 0; n-- {
+				ctrl.HandleBackspace()
+				assertProjectionInStep(t, ctrl, "backspace run")
+			}
+		case 4: // fast Forward Delete run
+			for n := 1 + rng.Intn(4); n > 0; n-- {
+				ctrl.HandleDelete()
+				assertProjectionInStep(t, ctrl, "delete run")
+			}
+		case 5: // Enter / Shift+Enter after a block marker
+			ctrl.JumpToOffset(lineStartOf(ctrl.Text(), rng.Intn(len(ctrl.Text())+1)))
+			ctrl.InsertText([]string{">", "#", "-", "- [ ]"}[rng.Intn(4)])
+			assertProjectionInStep(t, ctrl, "marker")
+			ctrl.HandleEnter()
+		case 6: // Shift+Enter soft break
+			ctrl.HandleShiftEnter()
+		case 7: // IME composition then commit
+			caret := ctrl.Session().Selection().Head
+			if err := ctrl.Session().SetMarkedText(caret, caret, "nihao", 5, 5); err == nil {
+				if err := ctrl.Session().SetMarkedText(caret, caret, "你好", 2, 2); err == nil {
+					ctrl.Canvas().refreshCompOverlay()
+					assertProjectionInStep(t, ctrl, "composing")
+					ctrl.FlushIME()
+				}
+			}
+		case 8: // formatting shortcuts
+			switch rng.Intn(4) {
+			case 0:
+				ctrl.ToggleBold()
+			case 1:
+				ctrl.ToggleItalic()
+			case 2:
+				ctrl.ToggleInlineCode()
+			case 3:
+				ctrl.ToggleHighlight()
+			}
+		case 9: // undo / redo
+			if rng.Intn(2) == 0 {
+				ctrl.Undo()
+			} else {
+				ctrl.Redo()
+			}
+		case 10: // source mode round trip
+			ctrl.ToggleSourceMode()
+			assertProjectionInStep(t, ctrl, "source mode on")
+			ctrl.ToggleSourceMode()
+		case 11: // arrow keys
+			tt.Key(0, []ui.Key{ui.KeyLeft, ui.KeyRight, ui.KeyUp, ui.KeyDown}[rng.Intn(4)])
+		case 12: // pointer click somewhere in the canvas
+			bounds, ok := tt.Find("Inkpoint WYSIWYG Editor")
+			if ok && bounds.W > 20 && bounds.H > 20 {
+				tt.ClickAt(ui.Point{
+					X: bounds.X + bounds.W*float32(rng.Float64()),
+					Y: bounds.Y + bounds.H*float32(rng.Float64()),
+				})
+			}
+		case 13: // caret jumps
+			ctrl.JumpToOffset(rng.Intn(len(ctrl.Text()) + 1))
+		}
+		assertProjectionInStep(t, ctrl, "step")
+	}
+
+	// The document must still be editable, copyable and undoable afterwards.
+	ctrl.JumpToOffset(len(ctrl.Text()))
+	ctrl.InsertText(" tail")
+	assertProjectionInStep(t, ctrl, "final insert")
+	ctrl.Session().SetSelection(doc.Selection{Anchor: 0, Head: ctrl.Session().Len()})
+	if plain, htmlStr := ctrl.SelectedPlainAndHTML(); htmlStr == "" || plain == "" {
+		t.Fatalf("copy at the end of the stress run produced no output (plain=%q html=%q)", plain, htmlStr)
+	}
+	if out := ctrl.CopyDocumentHTML(); out == "" {
+		t.Fatalf("document HTML at the end of the stress run is empty")
+	}
+	if !ctrl.Undo() {
+		t.Fatal("Undo at the end of the stress run failed")
+	}
+	assertProjectionInStep(t, ctrl, "final undo")
+}
+
+// lineStartOf returns the byte offset of the line containing off.
+func lineStartOf(src string, off int) int {
+	off = max(0, min(off, len(src)))
+	return lineStartOffset(src, off)
 }
 
 // caretRectAt returns the caret's content-space rect after moving the caret to

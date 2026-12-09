@@ -278,6 +278,16 @@ func (c *WYSIWYGCanvas) invalidateMeasurements() {
 	c.syncFull()
 }
 
+// isQuoteTailBlock reports whether blocks[i] is the last line of a quote or Alert:
+// it sits at quote depth > 0 and the next line is outside that quote (or the
+// document ends there).
+func isQuoteTailBlock(blocks []typeset.VisualBlock, i int) bool {
+	if i < 0 || i >= len(blocks) || blocks[i].QuoteDepth == 0 {
+		return false
+	}
+	return i+1 >= len(blocks) || blocks[i+1].QuoteDepth == 0
+}
+
 func (c *WYSIWYGCanvas) syncFull() {
 	blocks := c.projector.Blocks()
 	n := len(blocks)
@@ -289,7 +299,7 @@ func (c *WYSIWYGCanvas) syncFull() {
 	for i := range blocks {
 		vb := &blocks[i]
 		isFirst := c.detectFirstListItemLine(vb, &prevItemIdx)
-		m := c.buildBlockMeta(vb, isFirst)
+		m := c.buildBlockMeta(vb, isFirst, isQuoteTailBlock(blocks, i))
 		if cl, ok := c.cache.Peek(m.key); ok && vb.IsTextEditable {
 			m.blockH = c.blockHeightFromLayout(vb, cl)
 			m.totalH = float64(m.blockH + m.gap)
@@ -332,7 +342,7 @@ func (c *WYSIWYGCanvas) syncAfterEdit(editStart, editEnd, newLen int) {
 	for ni := range blocks {
 		nb := &blocks[ni]
 		isFirst := c.detectFirstListItemLine(nb, &prevItemIdx)
-		m := c.buildBlockMeta(nb, isFirst)
+		m := c.buildBlockMeta(nb, isFirst, isQuoteTailBlock(blocks, ni))
 
 		for oi < len(oldMeta) {
 			om := &oldMeta[oi]
@@ -497,7 +507,7 @@ func (c *WYSIWYGCanvas) contentAvailWidth() float32 {
 	return max(float32(120), w)
 }
 
-func (c *WYSIWYGCanvas) buildBlockMeta(vb *typeset.VisualBlock, isFirstListItem bool) blockRenderMeta {
+func (c *WYSIWYGCanvas) buildBlockMeta(vb *typeset.VisualBlock, isFirstListItem, isQuoteTail bool) blockRenderMeta {
 	indentX := float32(vb.QuoteDepth)*quoteIndentStep + float32(vb.ListIndent)*listIndentStep
 	var padX, padY float32
 	if isCardBlock(vb.Kind) {
@@ -512,6 +522,11 @@ func (c *WYSIWYGCanvas) buildBlockMeta(vb *typeset.VisualBlock, isFirstListItem 
 		gap = 10
 	} else if vb.Kind == typeset.BlockThematicBreak {
 		gap = 8
+	} else if isQuoteTail {
+		// The last line of a quote or Alert says goodbye to the paragraph under
+		// it; a 6px block gap reads as if the next paragraph still belongs to the
+		// quote. Match the heading's breathing room instead.
+		gap = 10
 	}
 
 	return blockRenderMeta{

@@ -167,6 +167,33 @@ type App struct {
 
 	stopBgOnce sync.Once
 	stopBgCh   chan struct{}
+
+	// Last native chrome values written, so an unchanged title/dirty/represented
+	// file is not pushed through the AppKit bridge on every keystroke.
+	chromeCache windowChromeCache
+	// Last native menu item states written, same reason for the Edit/File/View items.
+	menuCache menuStateCache
+}
+
+// windowChromeCache remembers what syncWindowChrome last wrote to the native window.
+type windowChromeCache struct {
+	mu    sync.Mutex
+	win   *mygo.Window
+	title string
+	dirty bool
+	file  string
+	valid bool
+}
+
+// menuStateCache remembers what syncMenuState last wrote to the native menu items.
+type menuStateCache struct {
+	mu       sync.Mutex
+	handles  *MenuHandles
+	canUndo  bool
+	canRedo  bool
+	hasTab   bool
+	inSource bool
+	valid    bool
 }
 
 // NewApp initializes an App controller from cfg. It loads persisted settings,
@@ -433,13 +460,33 @@ func (a *App) syncWindowChrome(title string, dirty bool, activeID workspace.TabI
 	if title != "" {
 		fullTitle = title + " — Inkpoint"
 	}
+	representedFile := ""
+	if ok {
+		representedFile = meta.FilePath
+	}
+
+	cache := &a.chromeCache
+	cache.mu.Lock()
+	unchanged := cache.valid && cache.win == win && cache.title == fullTitle &&
+		cache.dirty == dirty && cache.file == representedFile
+	cache.win, cache.title, cache.dirty, cache.file, cache.valid = win, fullTitle, dirty, representedFile, true
+	cache.mu.Unlock()
+	if unchanged {
+		return
+	}
+
 	win.SetTitle(fullTitle)
 	win.SetDocumentEdited(dirty)
-	if ok && meta.FilePath != "" {
-		win.SetRepresentedFile(meta.FilePath)
-	} else {
-		win.SetRepresentedFile("")
-	}
+	win.SetRepresentedFile(representedFile)
+}
+
+// invalidateWindowChromeCache forces the next syncWindowChrome to write even when
+// the values look unchanged, for a new native window that inherited nothing.
+func (a *App) invalidateWindowChromeCache() {
+	cache := &a.chromeCache
+	cache.mu.Lock()
+	cache.valid = false
+	cache.mu.Unlock()
 }
 
 func (a *App) saveRecentFiles() {
