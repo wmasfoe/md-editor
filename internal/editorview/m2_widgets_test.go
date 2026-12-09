@@ -866,3 +866,289 @@ func TestWidgetPaletteTokens(t *testing.T) {
 		t.Error("light and dark table/math surfaces are the same color")
 	}
 }
+
+// 15. A wide table never spills out of its card: the column widths add up to
+// cardW, a short column keeps its own narrow width instead of eating the card,
+// a long cell wraps instead of overflowing, and the last column's right edge
+// stays on the card's edge.
+func TestWideTableColumnsFitCardAndWrap(t *testing.T) {
+	longOp := strings.Repeat("操作步骤", 10)   // 40 characters
+	longWant := strings.Repeat("预期结果", 30) // 120 characters
+	src := "| 编号 | 操作 | 预期结果 |\n| --- | --- | --- |\n| D6-01 | " + longOp + " | " + longWant + " |\n"
+	ctrl, tt := mountController(t, src, Options{FontSize: 16})
+	c := widgetCanvas(ctrl)
+	ctrl.JumpToOffset(0)
+	tt.Frame()
+
+	bIdx := tableBlockIndex(t, c)
+	blocks := c.projector.Blocks()
+	tbl, ok := c.parsedTable(&blocks[bIdx])
+	if !ok {
+		t.Fatalf("the wide table stopped parsing: %q", ctrl.Text())
+	}
+	const cardW = 712
+	lay := c.buildTableLayout(tbl, cardW, c.blockFontSize(&blocks[bIdx]), float32(c.lineHeight), false, -1, -1)
+	if len(lay.colWs) != 3 {
+		t.Fatalf("laid out %d columns, want 3", len(lay.colWs))
+	}
+
+	// The widths add up to the card exactly: no column may push the grid past
+	// its right edge.
+	sum := float32(0)
+	for _, w := range lay.colWs {
+		sum += w
+	}
+	if diff := sum - cardW; diff > 1 || diff < -1 {
+		t.Fatalf("column widths sum to %.2f, want cardW %d (widths %v)", sum, cardW, lay.colWs)
+	}
+
+	// Every column keeps a readable floor, and the last one ends on the edge.
+	floorW := min(float32(tableMinColWNarrow), cardW/float32(len(lay.colWs)))
+	for col, w := range lay.colWs {
+		if w < floorW-0.5 {
+			t.Fatalf("column %d is %.2f wide, under the %.2f floor: %v", col, w, floorW, lay.colWs)
+		}
+		for row := range lay.cells {
+			cell := lay.cells[row][col]
+			if right := cell.x + cell.w; right > cardW+0.5 {
+				t.Fatalf("cell (%d,%d) ends at %.2f, past the card's %d", row, col, right, cardW)
+			}
+		}
+	}
+
+	// The short number column stays compact rather than being stretched to a
+	// third of the card, and it is not squeezed under its natural width either.
+	if lay.colWs[0] > 96 {
+		t.Errorf("the short 编号 column took %.1f of the %d card", lay.colWs[0], cardW)
+	}
+	if lay.colWs[0] < tableMinColWNarrow {
+		t.Errorf("the short 编号 column was squeezed to %.1f", lay.colWs[0])
+	}
+
+	// The 120-character cell really wraps, and nothing of it overflows its cell.
+	longCell := lay.cells[1][2]
+	if longCell.layout.LineCount() < 2 {
+		t.Fatalf("the 120-character cell laid out on %d line(s), want a wrap", longCell.layout.LineCount())
+	}
+	if longCell.layout.Width > lay.colWs[2]+0.5 {
+		t.Fatalf("the 120-character cell is %.1f wide in a %.1f column", longCell.layout.Width, lay.colWs[2])
+	}
+
+	// The card is painted through the canvas's own layout, inside its width, and
+	// the row grew to hold the wrapped text.
+	realLay := c.tableLayoutFor(bIdx, &blocks[bIdx], tbl, cardW)
+	if realLay.rowHs[1] < 2*lay.rowHs[0] {
+		t.Errorf("the wrapped data row is %.1f high, the header %.1f", realLay.rowHs[1], realLay.rowHs[0])
+	}
+	tt.Frame()
+}
+
+// 16. A cell that is not being edited renders its inline Markdown — bold, inline
+// code, strikethrough, highlight, an inline formula and an intra-cell line break
+// — while the cell the caret is in shows its raw Markdown for exact editing, and
+// a theme switch still re-lays nothing out.
+func TestTableCellInlineMarkdownRenders(t *testing.T) {
+	src := strings.Join([]string{
+		"before",
+		"",
+		"| 状态 | 说明 |",
+		"| --- | --- |",
+		"| **通过** | `internal/doc` |",
+		"| ~~废弃~~ | ==重点== |",
+		"| $E=mc^2$ | 第一行<br>第二行 |",
+		"",
+		"```mermaid",
+		"flowchart LR",
+		"  A[Start] --> B[Done]",
+		"```",
+		"",
+	}, "\n")
+
+	ctrl, tt := mountController(t, src, Options{FontSize: 16})
+	c := widgetCanvas(ctrl)
+	ctrl.JumpToOffset(0)
+	tt.Frame()
+
+	bIdx := tableBlockIndex(t, c)
+	if c.blockFocused(bIdx) {
+		t.Fatal("the table is focused while the caret sits in the paragraph above it")
+	}
+	_, lay := parsedTableOf(t, c, bIdx)
+	if len(lay.cells) != 4 {
+		t.Fatalf("laid out %d rows, want 4", len(lay.cells))
+	}
+	cellAt := func(row, col int) *tableCellLayout {
+		t.Helper()
+		if row >= len(lay.cells) || col >= len(lay.cells[row]) {
+			t.Fatalf("cell (%d,%d) is outside the %dx%d grid", row, col, len(lay.cells), len(lay.cells[0]))
+		}
+		return lay.cells[row][col]
+	}
+	cellText := func(cl *tableCellLayout) string {
+		var b strings.Builder
+		for i := range cl.runs {
+			b.WriteString(cl.runs[i].Text)
+		}
+		return b.String()
+	}
+	cellHasFormat := func(cl *tableCellLayout, f typeset.FormatFlags) bool {
+		for i := range cl.runs {
+			if cl.runs[i].Format&f != 0 {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Bold: the markers are hidden, so the cell really shows "通过".
+	bold := cellAt(1, 0)
+	if !cellHasFormat(bold, typeset.FmtBold) {
+		t.Fatalf("the **通过** cell has no bold run: %+v", bold.runs)
+	}
+	if got := cellText(bold); got != "通过" {
+		t.Fatalf("the **通过** cell shows %q, want %q", got, "通过")
+	}
+	if bold.displayedRaw {
+		t.Error("a cell the caret is not in laid its raw Markdown out")
+	}
+
+	// Inline code: no backticks left in the rendered cell.
+	code := cellAt(1, 1)
+	if !cellHasFormat(code, typeset.FmtCode) {
+		t.Fatalf("the `internal/doc` cell has no code run: %+v", code.runs)
+	}
+	if got := cellText(code); got != "internal/doc" {
+		t.Fatalf("the `internal/doc` cell shows %q, want %q", got, "internal/doc")
+	}
+
+	// Strikethrough and highlight.
+	if strike := cellAt(2, 0); !cellHasFormat(strike, typeset.FmtStrike) || cellText(strike) != "废弃" {
+		t.Errorf("the ~~废弃~~ cell shows %q with runs %+v", cellText(strike), strike.runs)
+	}
+	if hl := cellAt(2, 1); !cellHasFormat(hl, typeset.FmtHighlight) || cellText(hl) != "重点" {
+		t.Errorf("the ==重点== cell shows %q with runs %+v", cellText(hl), hl.runs)
+	}
+
+	// An inline formula is the atomic object run of the prose, with its TeX.
+	mathCell := cellAt(3, 0)
+	foundMath := false
+	for i := range mathCell.runs {
+		r := &mathCell.runs[i]
+		if r.Format&typeset.FmtMath == 0 || r.Text != "\uFFFC" {
+			continue
+		}
+		foundMath = true
+		if r.MathExpr != "E=mc^2" {
+			t.Fatalf("the formula run carries %q, want E=mc^2", r.MathExpr)
+		}
+	}
+	if !foundMath {
+		t.Fatalf("the $E=mc^2$ cell has no math atom: %+v", mathCell.runs)
+	}
+	if mathCell.layout.Width <= 0 || mathCell.layout.DispRunes != 1 {
+		t.Errorf("the formula cell shaped %d runes at width %.1f", mathCell.layout.DispRunes, mathCell.layout.Width)
+	}
+
+	// Shift+Enter's "<br>" is a real line break in the rendered cell.
+	breakCell := cellAt(3, 1)
+	if got := cellText(breakCell); !strings.Contains(got, "\n") {
+		t.Fatalf("the 第一行<br>第二行 cell shows %q without a line break", got)
+	}
+	if breakCell.layout.LineCount() < 2 {
+		t.Fatalf("the 第一行<br>第二行 cell laid out on %d line(s), want 2", breakCell.layout.LineCount())
+	}
+
+	// Focusing the bold cell shows its raw Markdown again, so it can be edited
+	// byte for byte, and gives the cell back its rendered runs when the caret
+	// leaves.
+	clickTableCell(t, tt, c, bIdx, 1, 0)
+	requireCaretCell(t, ctrl, "click in the **通过** cell", 1, 0)
+	_, lay = parsedTableOf(t, c, bIdx)
+	active := lay.cells[1][0]
+	if !active.displayedRaw {
+		t.Fatal("the focused cell does not show its raw Markdown")
+	}
+	if active.display != "**通过**" {
+		t.Fatalf("the focused cell shows %q, want the raw %q", active.display, "**通过**")
+	}
+	if len(active.runs) != 0 {
+		t.Errorf("the focused cell kept rich runs: %+v", active.runs)
+	}
+	ctrl.JumpToOffset(0)
+	tt.Frame()
+	_, lay = parsedTableOf(t, c, bIdx)
+	if cell := lay.cells[1][0]; cell.displayedRaw || !cellHasFormat(cell, typeset.FmtBold) {
+		t.Errorf("leaving the cell did not render its Markdown again: %+v", cell.runs)
+	}
+
+	// Switching themes repaints the rich cells without shaping or laying
+	// anything out again: no cell colour reaches the shaping spans or a cache
+	// key.
+	if c.cache.Shapes == 0 || c.tableCache.Layouts == 0 || c.texCache.Layouts == 0 || c.mermaidCache.Layouts == 0 {
+		t.Fatalf("warm-up did not lay the widgets out: shapes=%d table=%d tex=%d mermaid=%d",
+			c.cache.Shapes, c.tableCache.Layouts, c.texCache.Layouts, c.mermaidCache.Layouts)
+	}
+	type counters struct{ shapes, table, tex, mermaid int }
+	snapshot := func() counters {
+		return counters{c.cache.Shapes, c.tableCache.Layouts, c.texCache.Layouts, c.mermaidCache.Layouts}
+	}
+	base := snapshot()
+	for _, pal := range []Palette{DefaultDarkPalette(), DefaultLightPalette(), DefaultDarkPalette()} {
+		c.SetPalette(pal)
+		tt.Frame()
+		if got := snapshot(); got != base {
+			t.Fatalf("a theme switch re-laid a rich cell out: before=%+v after=%+v", base, got)
+		}
+	}
+}
+
+// 17. A row is as tall as its tallest cell and a cell that shows its raw
+// Markdown is usually the tallest one, so moving the caret into another cell can
+// change the grid's height: the block's measured height follows the grid, and
+// the last row is never cut off at the card's edge nor leaves a gap below it.
+func TestTableFocusKeepsGridHeightMeasured(t *testing.T) {
+	longOp := strings.Repeat("操作步骤", 10)
+	longWant := strings.Repeat("预期结果", 30)
+	src := "| 编号 | 操作 | 预期结果 |\n| --- | --- | --- |\n| **通过** | 好 | 好 |\n| D6-01 | " + longOp + " | " + longWant + " |\n"
+	ctrl, tt := mountController(t, src, Options{FontSize: 16})
+	c := widgetCanvas(ctrl)
+	bIdx := tableBlockIndex(t, c)
+	ctrl.JumpToOffset(0)
+	tt.Frame()
+
+	gridHeight := func() float32 {
+		blocks := c.projector.Blocks()
+		tbl, ok := c.parsedTable(&blocks[bIdx])
+		if !ok {
+			t.Fatalf("the table stopped parsing: %q", ctrl.Text())
+		}
+		return c.tableLayoutFor(bIdx, &blocks[bIdx], tbl, c.tableCardWidth(bIdx)).height
+	}
+	requireMeasured := func(what string) {
+		t.Helper()
+		grid := gridHeight()
+		if got := c.meta[bIdx].blockH; got < grid-0.5 || got > grid+0.5 {
+			t.Fatalf("%s: block height %.2f, grid height %.2f", what, got, grid)
+		}
+	}
+	requireMeasured("caret in the header row")
+
+	// The **通过** cell is one rendered line but two lines of raw Markdown in this
+	// narrow column, so the row really does grow when the caret enters it.
+	headerH := c.meta[bIdx].blockH
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	requireCaretCell(t, ctrl, "Down into the **通过** row", 1, 0)
+	if focused := c.meta[bIdx].blockH; focused <= headerH+1 {
+		t.Fatalf("focusing the **通过** cell did not grow the row: %.2f -> %.2f", headerH, focused)
+	}
+	requireMeasured("caret in the **通过** cell")
+
+	tt.Key(0, ui.KeyUp)
+	tt.Frame()
+	requireCaretCell(t, ctrl, "Up back to the header row", 0, 0)
+	requireMeasured("caret back in the header row")
+	if got := c.meta[bIdx].blockH; got < headerH-0.5 || got > headerH+0.5 {
+		t.Errorf("leaving the tall cell left the row at %.2f, want the header row's %.2f", got, headerH)
+	}
+}

@@ -178,11 +178,19 @@ func layoutSequence(src string, m TextMeasurer, fs float32) (*seqLayout, error) 
 		tb := measureText(m, p.label, fs, false, 200)
 		p.w = max32(tb.w+30, 92)
 		p.h = max32(tb.h+20, 38)
-		p.cx = x + p.w/2
-		x += p.w + colGap
 		maxBoxH = max32(maxBoxH, p.h)
 	}
-	width := x - colGap + pad + rightReserve
+	// Widen the gaps crossed by a long message before fixing the columns, so its
+	// text never reaches past the alt/else frame.
+	gaps := seqColumnGaps(stmts, parts, index, m, fs, colGap)
+	for i, p := range parts {
+		if i > 0 {
+			x += gaps[i-1]
+		}
+		p.cx = x + p.w/2
+		x += p.w
+	}
+	width := x + pad + rightReserve
 	for _, p := range parts {
 		p.top = topPad + (maxBoxH-p.h)/2
 	}
@@ -229,6 +237,14 @@ func layoutSequence(src string, m TextMeasurer, fs float32) (*seqLayout, error) 
 			})
 			cursor = y + 20
 			if from == to {
+				// A self loop paints its label to the right of the lifeline; a wide
+				// one must still end inside the enclosing alt/else frame.
+				if lb := measureText(m, st.text, fs*0.95, false, 260); lb.w > 0 {
+					labelRight := parts[from].cx + 40 + lb.w + 8
+					for _, open := range stack {
+						open.f.right = max32(open.f.right, labelRight)
+					}
+				}
 				cursor += 10
 			}
 		case seqNoteLeft, seqNoteRight, seqNoteOver:
@@ -264,6 +280,12 @@ func layoutSequence(src string, m TextMeasurer, fs float32) (*seqLayout, error) 
 				y: cursor + nh/2, label: st.text,
 				nx: nx, ny: cursor, nw: nw, nh: nh,
 			})
+			// A note inside an open alt/else block grows that block: a note may
+			// never punch through its frame.
+			for _, open := range stack {
+				open.f.left = min32(open.f.left, nx-8)
+				open.f.right = max32(open.f.right, nx+nw+8)
+			}
 			cursor += nh + 14
 		case seqBlockStart:
 			stack = append(stack, &frameState{f: &seqFrame{label: st.text, top: cursor, left: left, right: right}})
@@ -296,6 +318,75 @@ func layoutSequence(src string, m TextMeasurer, fs float32) (*seqLayout, error) 
 	lay.width = width
 	lay.height = bottomTop + maxBoxH + pad
 	return lay, nil
+}
+
+// seqColumnGaps sizes the gap between each neighbouring pair of lifelines. Any
+// message spanning several columns widens every gap it crosses, so its text can
+// never stick out of the frame the participants define.
+func seqColumnGaps(stmts []seqStmt, parts []*seqParticipant, index map[string]int, m TextMeasurer, fs, base float32) []float32 {
+	if len(parts) < 2 {
+		return nil
+	}
+	gaps := make([]float32, len(parts)-1)
+	for i := range gaps {
+		gaps[i] = base
+	}
+	const (
+		labelPad = float32(32)
+		maxGap   = float32(240)
+	)
+	for _, st := range stmts {
+		if st.kind != seqMessage {
+			continue
+		}
+		from, ok1 := index[st.a]
+		to, ok2 := index[st.b]
+		if !ok1 || !ok2 || from == to {
+			continue
+		}
+		lo, hi := from, to
+		if hi < lo {
+			lo, hi = hi, lo
+		}
+		tb := measureText(m, st.text, fs, false, 280)
+		if !finite(tb.w) || tb.w <= 0 {
+			continue
+		}
+		need := tb.w + labelPad
+		// The label is centred between the two lifelines; the centre distance
+		// already includes the participant boxes and the intermediate gaps.
+		span := parts[lo].w/2 + parts[hi].w/2
+		for i := lo + 1; i < hi; i++ {
+			span += parts[i].w
+		}
+		for i := lo; i < hi; i++ {
+			span += gaps[i]
+		}
+		deficit := need - span
+		// Three passes: a gap that hits the ceiling stops absorbing and the
+		// remainder is shared by the gaps that still have room.
+		for pass := 0; pass < 3 && deficit > 0.01; pass++ {
+			open := 0
+			for i := lo; i < hi; i++ {
+				if gaps[i] < maxGap {
+					open++
+				}
+			}
+			if open == 0 {
+				break
+			}
+			share := deficit / float32(open)
+			for i := lo; i < hi; i++ {
+				if gaps[i] >= maxGap {
+					continue
+				}
+				add := min32(share, maxGap-gaps[i])
+				gaps[i] += add
+				deficit -= add
+			}
+		}
+	}
+	return gaps
 }
 
 // buildParticipants collects declared participants first, then implicit ones in

@@ -1430,3 +1430,360 @@ func TestFlowchartStrokeStyles(t *testing.T) {
 		t.Fatalf("thick polylines = %d, want 1", thick)
 	}
 }
+
+// ---------------------------------------------------------------------------
+// M2 visual fixes: antiparallel edge labels, dynamic rank gaps, sequence spacing
+// ---------------------------------------------------------------------------
+
+// The fixtures below are the D6 3.1 / 3.2 / 3.3 diagrams of
+// demo-06-tables-math-mermaid.md.
+const (
+	demo6FlowchartSource = `flowchart LR
+    SRC["Markdown 源码<br/>UTF-8 / per-line EOL"]
+    PARSE["增量解析<br/>parser"]
+    VIS{"是否可见?"}
+    TYPE(["矢量排版<br/>typeset"])
+    CACHE[("range-index<br/>缓存")]
+    ERR["容错卡片<br/>不崩溃"]
+
+    subgraph PIPE["Inkpoint 渲染流水线"]
+        SRC
+        PARSE
+        VIS
+    end
+
+    SRC -->|输入字节| PARSE
+    PARSE -->|增量投影| VIS
+    VIS -->|是| TYPE
+    VIS -.->|否，命中缓存| CACHE
+    VIS ==>|解析异常| ERR
+`
+	demo6SequenceSource = `sequenceDiagram
+    participant U as 用户
+    participant E as 编辑器
+    participant S as 存储层
+
+    U->>E: 输入 zhongwen
+    E->>E: 组词中，候选窗贴光标
+    U->>E: 空格提交
+    E-->>S: 写入 UTF-8 字节（逐字节保真）
+    Note over E,S: 落盘前校验磁盘预期版本
+    S-->>E: 提交结果
+
+    alt 磁盘版本一致
+        S-->>E: 提交成功
+        E-->>U: 标签变干净
+    else 磁盘已被外部改动
+        S-->>E: 冲突信号
+        E-->>U: 外部变更横幅：重新加载 / 保留本地
+    end
+`
+	demo6StateSource = `stateDiagram-v2
+    [*] --> 空闲
+    空闲 --> 编辑中: 聚焦正文
+    编辑中 --> 已保存: Cmd+S
+    编辑中 --> 外部变更: 磁盘被改动
+
+    state 编辑中 {
+        [*] --> 组合态
+        组合态 --> 普通态: 候选提交
+        普通态 --> 组合态: 拼音输入
+    }
+
+    外部变更 --> 已保存: 保留本地
+    外部变更 --> 已保存: 重新加载
+    已保存 --> [*]
+`
+)
+
+// edgeLabelCapsule returns the capsule (RoleEdgeLabelBg) painted behind an edge
+// label plus the label's text run.
+func edgeLabelCapsule(sc Scene, label string) (capsule, text Primitive, ok bool) {
+	for i, p := range sc.Primitives {
+		if p.Kind != ShapeText || p.TextRole != RoleEdgeLabelText || p.Text != label {
+			continue
+		}
+		if i == 0 {
+			return Primitive{}, p, false
+		}
+		capsule = sc.Primitives[i-1]
+		if capsule.Kind != ShapeRoundRect || capsule.FillRole != RoleEdgeLabelBg {
+			return Primitive{}, p, false
+		}
+		return capsule, p, true
+	}
+	return Primitive{}, Primitive{}, false
+}
+
+// boxesOverlap reports whether two positive-size boxes share any area.
+func boxesOverlap(ax, ay, aw, ah, bx, by, bw, bh float32) bool {
+	return ax < bx+bw && bx < ax+aw && ay < by+bh && by < ay+ah
+}
+
+// primInside reports whether p sits strictly inside box.
+func primInside(p, box Primitive) bool {
+	return p.X > box.X && p.Y > box.Y &&
+		p.X+p.W < box.X+box.W && p.Y+p.H < box.Y+box.H
+}
+
+// polylineBox returns the axis-aligned bounds of a stroked polyline.
+func polylineBox(p Primitive) (x, y, w, h float32) {
+	x0, y0, x1, y1 := primitiveBounds(p)
+	return x0, y0, x1 - x0, y1 - y0
+}
+
+// TestStateBidirectionalEdgeLabelsDoNotOverlap pins fix #1: the two transitions
+// of a state pair bow to opposite sides of the pair axis, so their capsules are
+// disjoint and both stay inside the composite state that holds them. The fixture
+// is the 编辑中 composite of demo-06, which used to render「拼音输入 选提交」
+// because the vertical back edge's label was pushed by only its height.
+func TestStateBidirectionalEdgeLabelsDoNotOverlap(t *testing.T) {
+	sc := Layout(demo6StateSource, 0, 14, DefaultMeasurer{})
+	assertFiniteScene(t, sc)
+	if sc.Err != "" {
+		t.Fatalf("state layout failed: %s", sc.Err)
+	}
+	forward, forwardText, ok := edgeLabelCapsule(sc, "候选提交")
+	if !ok {
+		t.Fatalf("missing capsule for 候选提交, labels=%v", textsOf(sc, RoleEdgeLabelText))
+	}
+	back, backText, ok := edgeLabelCapsule(sc, "拼音输入")
+	if !ok {
+		t.Fatalf("missing capsule for 拼音输入, labels=%v", textsOf(sc, RoleEdgeLabelText))
+	}
+	if boxesOverlap(forward.X, forward.Y, forward.W, forward.H, back.X, back.Y, back.W, back.H) {
+		t.Fatalf("antiparallel label capsules overlap: 候选提交=[%.1f,%.1f %.1fx%.1f] 拼音输入=[%.1f,%.1f %.1fx%.1f]",
+			forward.X, forward.Y, forward.W, forward.H, back.X, back.Y, back.W, back.H)
+	}
+	if boxesOverlap(forwardText.X, forwardText.Y, forwardText.W, forwardText.H,
+		backText.X, backText.Y, backText.W, backText.H) {
+		t.Fatalf("antiparallel label texts overlap: 候选提交=[%.1f,%.1f %.1fx%.1f] 拼音输入=[%.1f,%.1f %.1fx%.1f]",
+			forwardText.X, forwardText.Y, forwardText.W, forwardText.H,
+			backText.X, backText.Y, backText.W, backText.H)
+	}
+
+	// The composite's box is derived from the inner scene's bounds, so the
+	// widened labels have to be enclosed on both sides.
+	var composite *Primitive
+	for i := range sc.Primitives {
+		p := &sc.Primitives[i]
+		if p.Kind != ShapeRoundRect || p.FillRole != RoleSubgraphFill || p.StrokeRole != RoleSubgraphStroke {
+			continue
+		}
+		if primInside(forward, *p) && primInside(back, *p) {
+			composite = p
+			break
+		}
+	}
+	if composite == nil {
+		t.Fatalf("no composite box wraps both labels: 候选提交=[%.1f..%.1f] 拼音输入=[%.1f..%.1f]",
+			forward.X, forward.X+forward.W, back.X, back.X+back.W)
+	}
+}
+
+// TestFlowchartRankGapGrowsWithEdgeLabel pins fix #2: a rank gap crossed by a
+// labelled edge grows from that label's size, an unlabelled gap keeps the compact
+// default, and the dashed arrow keeps a visible stroke on both sides.
+func TestFlowchartRankGapGrowsWithEdgeLabel(t *testing.T) {
+	m := DefaultMeasurer{}
+	g, err := parseFlowchart(demo6FlowchartSource, m, 14)
+	if err != nil {
+		t.Fatalf("parseFlowchart: %v", err)
+	}
+	// Horizontal layout: the rank gap is the x clearance between the two node
+	// silhouettes, which is exactly the space a label has to fit into.
+	clearance := func(e *gedge) float32 {
+		lo, hi := e.from, e.to
+		if lo.cx > hi.cx {
+			lo, hi = hi, lo
+		}
+		return hi.cx - hi.w/2 - (lo.cx + lo.w/2)
+	}
+	labelled := 0
+	for _, e := range g.edges {
+		if e.label == "" || e.from == nil || e.to == nil || e.from.rank == e.to.rank {
+			continue
+		}
+		labelled++
+		tb := measureText(m, e.label, 14, false, 200)
+		if got := clearance(e); got <= tb.w+16 {
+			t.Fatalf("edge %q -> %q clearance %.1f does not clear label %q (%.1f + 16)",
+				e.from.id, e.to.id, got, e.label, tb.w)
+		}
+	}
+	if labelled != 5 {
+		t.Fatalf("labelled rank gaps = %d, want 5", labelled)
+	}
+
+	// Without a label the gap must stay at the compact default. Compare the same
+	// two-rank chain with and without a labelled edge.
+	plain, err := parseFlowchart("flowchart LR\n A --> B --> C\n", m, 14)
+	if err != nil {
+		t.Fatalf("parseFlowchart: %v", err)
+	}
+	plainGap := plain.byID["B"].cx - plain.byID["B"].w/2 - (plain.byID["A"].cx + plain.byID["A"].w/2)
+	wide, err := parseFlowchart("flowchart LR\n A --> B\n B -->|否，命中缓存| C\n", m, 14)
+	if err != nil {
+		t.Fatalf("parseFlowchart: %v", err)
+	}
+	firstGap := wide.byID["B"].cx - wide.byID["B"].w/2 - (wide.byID["A"].cx + wide.byID["A"].w/2)
+	secondGap := wide.byID["C"].cx - wide.byID["C"].w/2 - (wide.byID["B"].cx + wide.byID["B"].w/2)
+	if math.Abs(float64(firstGap-plainGap)) > 0.01 {
+		t.Fatalf("unlabelled gap changed: %.1f vs %.1f", firstGap, plainGap)
+	}
+	if secondGap <= firstGap+16 {
+		t.Fatalf("labelled gap %.1f is not wider than the unlabelled gap %.1f", secondGap, firstGap)
+	}
+
+	// The dashed arrow must keep visible stroke on both sides of its capsule.
+	sc := Layout(demo6FlowchartSource, 0, 14, m)
+	assertFiniteScene(t, sc)
+	dashed := -1
+	for i, p := range sc.Primitives {
+		if p.Kind == ShapePolyline && p.Dashed {
+			dashed = i
+			break
+		}
+	}
+	if dashed < 0 {
+		t.Fatal("dashed edge is missing")
+	}
+	capsule, _, ok := edgeLabelCapsule(sc, "否，命中缓存")
+	if !ok {
+		t.Fatalf("missing capsule for 否，命中缓存, labels=%v", textsOf(sc, RoleEdgeLabelText))
+	}
+	x0, _, w, _ := polylineBox(sc.Primitives[dashed])
+	if w <= 0 {
+		t.Fatalf("dashed edge has no visible length: %v", sc.Primitives[dashed].Points)
+	}
+	if x0 > capsule.X-8 || x0+w < capsule.X+capsule.W+8 {
+		t.Fatalf("dashed stroke is hidden behind its capsule: stroke [%.1f,%.1f] capsule [%.1f,%.1f]",
+			x0, x0+w, capsule.X, capsule.X+capsule.W)
+	}
+}
+
+// TestSequenceWideMessageStaysInsideAltFrame pins fix #3: the widest message
+// widens the participant spacing instead of poking out of the alt/else frame.
+func TestSequenceWideMessageStaysInsideAltFrame(t *testing.T) {
+	const wideMessage = "外部变更横幅：重新加载 / 保留本地"
+	sc := Layout(demo6SequenceSource, 0, 14, DefaultMeasurer{})
+	assertFiniteScene(t, sc)
+	if sc.Err != "" {
+		t.Fatalf("sequence layout failed: %s", sc.Err)
+	}
+	var frame Primitive
+	found := false
+	for _, p := range sc.Primitives {
+		if p.Kind == ShapeRect && p.FillRole == RoleNone && p.StrokeRole == RoleSubgraphStroke {
+			frame, found = p, true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("alt/else frame is missing")
+	}
+	var msg Primitive
+	found = false
+	for _, p := range sc.Primitives {
+		if p.Kind == ShapeText && p.TextRole == RoleNodeText && p.Text == wideMessage {
+			msg, found = p, true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("message %q is missing", wideMessage)
+	}
+	if !(msg.X > frame.X && msg.X+msg.W < frame.X+frame.W) {
+		t.Fatalf("message %q escapes the frame: text [%.1f,%.1f] frame [%.1f,%.1f]",
+			wideMessage, msg.X, msg.X+msg.W, frame.X, frame.X+frame.W)
+	}
+	// The spacing between the participants the message spans must cover its text:
+	// this is the actual fix, independent of where the frame happens to be drawn.
+	lay, err := layoutSequence(demo6SequenceSource, DefaultMeasurer{}, 14)
+	if err != nil {
+		t.Fatalf("layoutSequence: %v", err)
+	}
+	checked := false
+	for _, ev := range lay.events {
+		if ev.kind != seqEventMessage || ev.label != wideMessage {
+			continue
+		}
+		span := lay.participants[ev.to].cx - lay.participants[ev.from].cx
+		if span < 0 {
+			span = -span
+		}
+		tb := measureText(DefaultMeasurer{}, ev.label, 14, false, 280)
+		if span+0.01 < tb.w+32 {
+			t.Fatalf("wide message (%.1fpx) does not fit the participant span (%.1fpx, want >= %.1f)", tb.w, span, tb.w+32)
+		}
+		checked = true
+	}
+	if !checked {
+		t.Fatalf("message %q has no event", wideMessage)
+	}
+
+	// Every message row that sits inside the frame has to stay inside it.
+	for _, p := range sc.Primitives {
+		if p.Kind != ShapeText || p.TextRole != RoleNodeText {
+			continue
+		}
+		if p.Y < frame.Y || p.Y+p.H > frame.Y+frame.H {
+			continue
+		}
+		if p.X < frame.X || p.X+p.W > frame.X+frame.W {
+			t.Fatalf("message %q escapes the frame: text [%.1f,%.1f] frame [%.1f,%.1f]",
+				p.Text, p.X, p.X+p.W, frame.X, frame.X+frame.W)
+		}
+	}
+}
+
+// TestSequenceNoteInsideFrameStaysInside guards the second half of fix #3: a note
+// or a self-loop label inside an alt block grows the block instead of punching
+// through its border.
+func TestSequenceNoteInsideFrameStaysInside(t *testing.T) {
+	src := `sequenceDiagram
+    participant A as 甲
+    alt 分支
+        Note over A: 这是一条很长的注释，必须稳稳落在 alt 外框内部结束
+        A->>A: 组词中，候选窗贴光标，必须在 alt 外框内部
+    end
+`
+	sc := Layout(src, 0, 14, DefaultMeasurer{})
+	assertFiniteScene(t, sc)
+	if sc.Err != "" {
+		t.Fatalf("sequence layout failed: %s", sc.Err)
+	}
+	var frame Primitive
+	found := false
+	for _, p := range sc.Primitives {
+		if p.Kind == ShapeRect && p.FillRole == RoleNone && p.StrokeRole == RoleSubgraphStroke {
+			frame, found = p, true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("alt frame is missing")
+	}
+	notes := 0
+	for _, p := range sc.Primitives {
+		switch {
+		case p.Kind == ShapeRoundRect && p.FillRole == RoleNoteFill:
+			notes++
+			if !primInside(p, frame) {
+				t.Fatalf("note box escapes the frame: note [%.1f,%.1f %.1fx%.1f] frame [%.1f,%.1f %.1fx%.1f]",
+					p.X, p.Y, p.W, p.H, frame.X, frame.Y, frame.W, frame.H)
+			}
+		case p.Kind == ShapeText && (p.TextRole == RoleNoteText || p.TextRole == RoleNodeText):
+			if p.Y < frame.Y || p.Y+p.H > frame.Y+frame.H {
+				continue
+			}
+			if !primInside(p, frame) {
+				t.Fatalf("text %q escapes the frame: text [%.1f,%.1f %.1fx%.1f] frame [%.1f,%.1f %.1fx%.1f]",
+					p.Text, p.X, p.Y, p.W, p.H, frame.X, frame.Y, frame.W, frame.H)
+			}
+		}
+	}
+	if notes == 0 {
+		t.Fatal("note box is missing")
+	}
+}

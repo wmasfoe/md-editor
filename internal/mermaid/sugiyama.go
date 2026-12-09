@@ -49,7 +49,22 @@ type gedge struct {
 	spec     linkSpec
 	reversed bool
 	chain    []*gnode
+
+	// labelW/labelH are pre-measured by primeEdgeLabels so layoutNodes can
+	// size the rank gap a label has to fit into.
+	labelW, labelH float32
+
+	// bow, nx, ny describe the symmetric offset of one member of a multi-edge
+	// pair: the polyline apex moves bow pixels along the unit normal (nx, ny)
+	// and the label capsule is pushed further out along the same normal.
+	bow    float32
+	nx, ny float32
 }
+
+// pairBow is the symmetric offset applied to each member of a multi-edge pair.
+// A forward and a back edge between the same two nodes never share a stroke
+// corridor, so both arrowheads and both label capsules stay visible.
+const pairBow float32 = 18
 
 // gcluster is a draggable group box (Mermaid subgraph or nested composite state).
 type gcluster struct {
@@ -539,7 +554,45 @@ func layoutNodes(nodes []*gnode, edges []*gedge, opt layoutOpts) {
 		}
 	}
 
-	// 6. Main axis: each rank gets the tallest member plus the rank gap.
+	// 6. Main axis: each rank gets the tallest member plus the rank gap. A gap
+	// widens when a label crossing it would otherwise touch both rank borders,
+	// so a long CJK label always keeps a visible stretch of arrow on each side.
+	rankGaps := make([]float32, numRanks-1)
+	for r := range rankGaps {
+		rankGaps[r] = opt.rankGap
+	}
+	for i := range live {
+		e := live[i].e
+		if e == nil || (e.labelW <= 0 && e.labelH <= 0) {
+			continue
+		}
+		ch := chainIdx[i]
+		if len(ch) < 2 {
+			continue
+		}
+		ru, rv := allRank[ch[0]], allRank[ch[len(ch)-1]]
+		if rv < ru {
+			ru, rv = rv, ru
+		}
+		if rv-ru < 1 {
+			continue
+		}
+		var need, ceiling float32
+		if opt.horizontal {
+			// Ranks are columns: the label's width is what projects onto the gap.
+			need, ceiling = e.labelW+36, 180
+		} else {
+			// Ranks are rows: only the label's line height consumes the gap.
+			need, ceiling = e.labelH+28, 140
+		}
+		ceiling = max32(opt.rankGap, ceiling)
+		need = min32(max32(need, opt.rankGap), ceiling)
+		// A multi-rank edge parks its label near the middle of its corridor.
+		gap := (ru + rv - 1) / 2
+		if gap >= 0 && gap < len(rankGaps) {
+			rankGaps[gap] = max32(rankGaps[gap], need)
+		}
+	}
 	linePos := make([]float32, numRanks)
 	cur := float32(0)
 	for r := 0; r < numRanks; r++ {
@@ -548,7 +601,11 @@ func layoutNodes(nodes []*gnode, edges []*gedge, opt layoutOpts) {
 			ext = max32(ext, mainExtent(id))
 		}
 		linePos[r] = cur + ext/2
-		cur += ext + opt.rankGap
+		gap := opt.rankGap
+		if r < len(rankGaps) {
+			gap = rankGaps[r]
+		}
+		cur += ext + gap
 	}
 
 	for id, nd := range all {
@@ -722,6 +779,26 @@ func renderGraph(g *graph, kind DiagramKind, m TextMeasurer, fs float32) Scene {
 	return sc
 }
 
+// primeEdgeLabels measures every labelled edge before layout, so layoutNodes can
+// widen the rank gap each label has to fit into. Without it a CJK label such as
+// 「否，命中缓存」 covers the whole arrow body and the dashed stroke disappears.
+func primeEdgeLabels(g *graph, m TextMeasurer, fs float32) {
+	if g == nil {
+		return
+	}
+	for _, e := range g.edges {
+		if e == nil {
+			continue
+		}
+		e.labelW, e.labelH = 0, 0
+		if e.label == "" {
+			continue
+		}
+		tb := measureText(m, e.label, fs, false, 200)
+		e.labelW, e.labelH = tb.w, tb.h
+	}
+}
+
 // emitGraph paints clusters, then edges, then edge labels, then nodes.
 func emitGraph(sc *Scene, g *graph, fs float32, m TextMeasurer) {
 	if g == nil {
@@ -735,9 +812,12 @@ func emitGraph(sc *Scene, g *graph, fs float32, m TextMeasurer) {
 		}
 		cx, cy := lb.cx, lb.cy
 		if lb.nx != 0 || lb.ny != 0 {
-			// Sit just outside the bow so a back edge's label cannot collide
-			// with the forward edge's label on the straight line.
-			d := tb.h/2 + 14
+			// Push the capsule clear of its own bow by the capsule's half extent
+			// projected onto the normal. Members of a pair bow to opposite sides,
+			// so the two capsules can never intersect — whatever the layout axis
+			// and however wide the CJK label is.
+			projHalf := absf(lb.nx)*(tb.w+12)/2 + absf(lb.ny)*(tb.h+6)/2
+			d := projHalf + 10
 			cx += lb.nx * d
 			cy += lb.ny * d
 		}
@@ -749,7 +829,8 @@ func emitGraph(sc *Scene, g *graph, fs float32, m TextMeasurer) {
 }
 
 // edgeLabel is a deferred edge label position (labels paint above all edges).
-// nx/ny optionally push the capsule clear of a bowed back edge.
+// nx/ny optionally push the capsule clear of its own bow; members of a multi-edge
+// pair carry antiparallel normals so their capsules never intersect.
 type edgeLabel struct {
 	text   string
 	cx, cy float32
@@ -822,6 +903,7 @@ func clusterBox(cl *gcluster, fs float32) (x, y, w, h float32, ok bool) {
 // emitEdges draws every edge polyline and endpoint mark, returning the labels
 // that still have to be painted on top.
 func emitEdges(sc *Scene, g *graph, fs float32, m TextMeasurer) []edgeLabel {
+	planEdgeBows(g)
 	labels := make([]edgeLabel, 0, len(g.edges))
 	for _, e := range g.edges {
 		if e.from == nil || e.to == nil {
@@ -865,17 +947,84 @@ func emitEdges(sc *Scene, g *graph, fs float32, m TextMeasurer) []edgeLabel {
 		}
 		if e.label != "" {
 			mid := polylineMidpoint(pts)
-			lb := edgeLabel{text: e.label, cx: mid[0], cy: mid[1]}
-			if e.reversed && len(e.chain) == 2 {
-				dx, dy := pts[len(pts)-1][0]-pts[0][0], pts[len(pts)-1][1]-pts[0][1]
-				if l := hypot32(dx, dy); l > 1 {
-					lb.nx, lb.ny = -dy/l, dx/l
-				}
-			}
-			labels = append(labels, lb)
+			labels = append(labels, edgeLabel{
+				text: e.label,
+				cx:   mid[0],
+				cy:   mid[1],
+				nx:   e.nx,
+				ny:   e.ny,
+			})
 		}
 	}
 	return labels
+}
+
+// planEdgeBows assigns the symmetric bow of every multi-edge pair: the k-th
+// edge between the same two nodes is offset by pairBow on alternating sides of
+// the pair axis, one extra label-sized step per pair of slots. Its label normal
+// points to the outside of that bow, so the label capsules of a forward/back
+// edge pair never intersect.
+func planEdgeBows(g *graph) {
+	if g == nil {
+		return
+	}
+	type pairKey struct{ a, b string }
+	groups := make(map[pairKey][]*gedge, 8)
+	order := make([]pairKey, 0, 8)
+	for _, e := range g.edges {
+		e.bow, e.nx, e.ny = 0, 0, 0
+		if e.from == nil || e.to == nil || e.from == e.to {
+			continue
+		}
+		a, b := e.from.id, e.to.id
+		if b < a {
+			a, b = b, a
+		}
+		k := pairKey{a: a, b: b}
+		if _, ok := groups[k]; !ok {
+			order = append(order, k)
+		}
+		groups[k] = append(groups[k], e)
+	}
+	for _, k := range order {
+		list := groups[k]
+		if len(list) < 2 {
+			continue
+		}
+		first := list[0]
+		if len(first.chain) < 2 {
+			continue
+		}
+		hd, tl := first.chain[0], first.chain[len(first.chain)-1]
+		if hd == nil || tl == nil {
+			continue
+		}
+		dx, dy := tl.cx-hd.cx, tl.cy-hd.cy
+		l := hypot32(dx, dy)
+		if !finite(l) || l < 1 {
+			continue
+		}
+		// Unit normal of the pair axis; every member bows along ±this vector.
+		nx, ny := -dy/l, dx/l
+		// Two parallel strokes only need the base bow, but a third or fourth
+		// stroke on the same side has to clear the capsule already parked there.
+		step := float32(16)
+		for _, e := range list {
+			if e.labelW <= 0 && e.labelH <= 0 {
+				continue
+			}
+			proj := absf(nx)*(e.labelW+12)/2 + absf(ny)*(e.labelH+6)/2
+			step = max32(step, 2*proj+12)
+		}
+		for i, e := range list {
+			side := float32(1)
+			if i%2 == 1 {
+				side = -1
+			}
+			e.nx, e.ny = nx*side, ny*side
+			e.bow = pairBow + float32(i/2)*step
+		}
+	}
 }
 
 // edgePoints builds the polyline of an edge and clips both ends to the node
@@ -896,16 +1045,13 @@ func edgePoints(e *gedge) [][2]float32 {
 	last := len(pts) - 1
 	pts[last] = clipPoint(ch[last], pts[last], pts[last-1])
 	pts = dedupePoints(pts)
-	// A cycle-breaking back edge usually shadows its forward twin; bowing it by a
-	// few pixels keeps both strokes and labels readable.
-	if e.reversed && len(pts) == 2 {
-		dx, dy := pts[1][0]-pts[0][0], pts[1][1]-pts[0][1]
-		if l := hypot32(dx, dy); l > 1 {
-			const bow = 24
-			mx := (pts[0][0] + pts[1][0]) / 2
-			my := (pts[0][1] + pts[1][1]) / 2
-			pts = [][2]float32{pts[0], {mx - dy/l*bow, my + dx/l*bow}, pts[1]}
-		}
+	// Members of a multi-edge pair bow to opposite sides so both strokes, both
+	// arrowheads and both labels stay readable.
+	if e.bow > 0 && (e.nx != 0 || e.ny != 0) && len(pts) == 2 {
+		bow := min32(e.bow, 160)
+		mx := (pts[0][0] + pts[1][0]) / 2
+		my := (pts[0][1] + pts[1][1]) / 2
+		pts = [][2]float32{pts[0], {mx + e.nx*bow, my + e.ny*bow}, pts[1]}
 	}
 	return pts
 }

@@ -389,6 +389,7 @@ func (fg *fgraphDef) build(m TextMeasurer, fs float32) (*graph, error) {
 		// two columns without touching either node.
 		rankGap = 70
 	}
+	primeEdgeLabels(g, m, fs)
 	layoutNodes(g.nodes, g.edges, layoutOpts{
 		horizontal: fg.dir.horizontal(),
 		reverse:    fg.dir.reversed(),

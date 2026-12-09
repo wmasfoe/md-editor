@@ -332,6 +332,7 @@ func buildStateGraph(sc *stateScope, m TextMeasurer, fs float32, dir direction) 
 		}
 		g.addEdge(from, to, linkSpec{end: markArrow, label: t.label})
 	}
+	primeEdgeLabels(g, m, fs)
 	layoutNodes(g.nodes, g.edges, layoutOpts{
 		horizontal: dir.horizontal(),
 		reverse:    dir.reversed(),
