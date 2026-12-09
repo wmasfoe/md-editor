@@ -37,7 +37,7 @@ const sidebarSearchButtonActiveClassName =
  * 桌面端主界面通顶侧边栏组件。
  *
  * 职责：
- * 1. 展现移动端遮罩 Backdrop 与桌面端分栏 Aside 布局（极淡内发丝分隔，无厚重边框）；
+ * 1. 展现移动端遮罩 Backdrop 与桌面端分栏 Aside 布局（右缘 1px 发丝分隔用独立覆盖层实现，无厚重边框）；
  * 2. 单行 44px 顶栏：左侧预留 macOS 交通灯安全区与可拖拽空白，右侧稳定保留「文件 / 大纲」与「搜索」无边框原生图标按钮；
  * 3. 实时文件检索输入栏与匹配数量统计（搜索状态完全内聚在侧栏内部，避免输入影响主工作区）；
  * 4. 列表区零横向滚动条 + 底部独立渐隐遮罩 + 底部对称悬浮双无边框图标按钮（DocumentBar dock）。
@@ -86,7 +86,7 @@ export function AppSidebar({
           "relative flex min-h-0 w-0 min-w-0 flex-[0_0_0] select-none flex-col overflow-hidden bg-[var(--theme-chrome)] text-[var(--theme-control-text)] transition-[width,flex-basis,opacity,transform] duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] max-[959px]:fixed max-[959px]:inset-y-0 max-[959px]:left-0 max-[959px]:z-30 max-[959px]:shadow-[var(--theme-shadow)] motion-reduce:transition-none",
           !isSidebarVisible && "opacity-0",
           isSidebarVisible &&
-            "w-[var(--app-sidebar-width,272px)] min-w-[220px] max-w-[420px] flex-[0_0_var(--app-sidebar-width,272px)] shadow-[inset_-1px_0_0_var(--theme-hairline)] max-[959px]:w-[min(var(--app-sidebar-width,272px),calc(100vw_-_64px))] max-[959px]:min-w-[min(220px,calc(100vw_-_64px))] max-[959px]:max-w-[calc(100vw_-_64px)] max-[959px]:flex-[0_0_min(var(--app-sidebar-width,272px),calc(100vw_-_64px))]",
+            "w-[var(--app-sidebar-width,272px)] min-w-[220px] max-w-[420px] flex-[0_0_var(--app-sidebar-width,272px)] max-[959px]:w-[min(var(--app-sidebar-width,272px),calc(100vw_-_64px))] max-[959px]:min-w-[min(220px,calc(100vw_-_64px))] max-[959px]:max-w-[calc(100vw_-_64px)] max-[959px]:flex-[0_0_min(var(--app-sidebar-width,272px),calc(100vw_-_64px))]",
           pendingCollapse
             ? "opacity-45 -translate-x-1.5 motion-reduce:translate-x-0"
             : isSidebarVisible
@@ -102,6 +102,20 @@ export function AppSidebar({
         aria-hidden={!isSidebarVisible}
         inert={!isSidebarVisible}
       >
+        {/*
+          右缘 1px 发丝分隔线：独立覆盖层，而非 aside 的 inset box-shadow。
+          inset box-shadow 绘制在子元素背景之下，会被 44px 顶栏（`--theme-chrome`）与底部
+          渐隐层/`DocumentBar` dock 整段遮住，视觉上变成断开的分段线；改为 `inset-y-0`
+          贯穿整高的实体覆盖层后，该线在顶栏行与底部 dock 区连续完整。
+          `z-[5]` 高于底部渐隐层（`z-[4]`）与顶栏，低于 `SidebarResizer` 拖拽预览线/把手
+          （`z-20`），保证拖拽时的朱砂虚线仍在发丝线之上；`pointer-events-none` 不拦截拖拽与点击。
+        */}
+        <span
+          aria-hidden="true"
+          data-testid="sidebar-hairline"
+          className="pointer-events-none absolute inset-y-0 right-0 z-[5] w-px bg-[var(--theme-hairline)]"
+        />
+
         {/* 单行 44px 顶栏：左侧预留 macOS 交通灯安全区与拖拽空白，右侧稳定 3 图标钮 */}
         <div
           data-tauri-drag-region

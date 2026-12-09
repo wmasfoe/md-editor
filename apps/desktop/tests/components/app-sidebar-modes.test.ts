@@ -13,7 +13,10 @@
  * 4. 侧栏底部渲染悬浮 dock（`DocumentBar`）：无活动文档仅保留右下角无边框偏好设置按钮，
  *    有活动文档时左下角同步显示无边框模式切换按钮；
  * 5. 侧栏外框不带硬实线 `border-r`，滚动画布底部具备 `pointer-events-none` 独立渐隐层；
- * 6. 拖拽进入折叠预提示态（`isPendingCollapse`）时施加 `data-pending-collapse="true"` 与轻淡左移样式。
+ * 6. 右缘 1px 发丝分隔线由独立覆盖层（`[data-testid="sidebar-hairline"]`）实现，
+ *    `absolute inset-y-0 right-0 z-[5] w-px` 贯穿整个侧栏高度（含 44px 顶栏与底部 dock 区），
+ *    且 `aside` 不再使用 inset `box-shadow`（会绘制在子元素背景之下而被顶栏/渐隐层遮断）；
+ * 7. 拖拽进入折叠预提示态（`isPendingCollapse`）时施加 `data-pending-collapse="true"` 与轻淡左移样式。
  */
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -124,6 +127,12 @@ function getSidebarElement(dom: HTMLDivElement): HTMLElement {
   const sidebar = dom.querySelector("aside");
   if (!sidebar) throw new Error("missing sidebar aside");
   return sidebar;
+}
+
+function getHairlineElement(sidebar: HTMLElement): HTMLElement {
+  const hairline = sidebar.querySelector<HTMLElement>('[data-testid="sidebar-hairline"]');
+  if (!hairline) throw new Error("missing sidebar hairline overlay");
+  return hairline;
 }
 
 /** 文件模式下侧栏主体应是文件树面板，且不残留大纲面板的空态提示。 */
@@ -278,5 +287,51 @@ describe("AppSidebar 单行 44px 顶栏与无边框原生图标", () => {
     expect(sidebar.className).toContain("-translate-x-1.5");
     expect(sidebar.className).not.toContain("opacity-100");
     expect(sidebar.style.getPropertyValue("--app-sidebar-width")).toBe("272px");
+
+    // 预提示态只是平移/淡出，发丝线覆盖层仍在，不被拖拽预提示逻辑移除
+    const hairline = getHairlineElement(sidebar);
+    expect(hairline.className).toContain("inset-y-0");
+    expect(hairline.className).toContain("right-0");
+  });
+
+  it("右缘发丝线由贯穿整高的独立覆盖层实现，aside 不再用会被子层遮断的 inset box-shadow", async () => {
+    const dom = await renderSidebar();
+    const sidebar = getSidebarElement(dom);
+    const hairline = getHairlineElement(sidebar);
+
+    // aside 本身不能再携带 inset 发丝阴影（它绘制在顶栏/渐隐层背景之下而断开）
+    expect(sidebar.className).not.toContain("inset_-1px");
+    expect(sidebar.className).not.toContain("shadow-[inset_");
+
+    // 覆盖层几何：绝对定位贯穿整个侧栏高度（含 44px 顶栏行与底部 52px 渐隐层），贴右缘 1px
+    expect(hairline.tagName).toBe("SPAN");
+    expect(hairline.getAttribute("aria-hidden")).toBe("true");
+    expect(hairline.className).toContain("absolute");
+    expect(hairline.className).toContain("inset-y-0");
+    expect(hairline.className).toContain("right-0");
+    expect(hairline.className).toContain("w-px");
+
+    // 层级：高于底部渐隐层 z-[4] 与顶栏，低于 SidebarResizer 的 z-20 拖拽预览线
+    expect(hairline.className).toContain("z-[5]");
+    const fadeLayer = [...sidebar.querySelectorAll<HTMLElement>("div")].find(
+      (el) => el.className.includes("z-[4]") && el.className.includes("pointer-events-none"),
+    );
+    expect(fadeLayer).toBeDefined();
+
+    // 不拦截拖拽与点击
+    expect(hairline.className).toContain("pointer-events-none");
+
+    // 背景色沿用主题发丝线令牌（与顶栏内竖分隔线同一 token 表达式，不新增/不改名令牌）
+    const hairlineBgClass = hairline.className
+      .split(/\s+/)
+      .find((token) => token.startsWith("bg-[var("));
+    expect(hairlineBgClass).toBeDefined();
+    const dividerSpan = sidebar.querySelector<HTMLElement>(
+      '[data-testid="sidebar-top-tools"] > span[aria-hidden="true"]',
+    );
+    expect(dividerSpan?.className).toContain(hairlineBgClass!);
+
+    // 覆盖层是 aside 的直接子元素，因此随 aside 的宽度过渡与折叠淡出一起移动
+    expect(hairline.parentElement).toBe(sidebar);
   });
 });
