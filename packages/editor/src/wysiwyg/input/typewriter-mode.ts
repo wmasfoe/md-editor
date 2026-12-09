@@ -17,11 +17,12 @@
  *   跟随延迟、打字发飘（AC W3 保留）。
  * - **光标移动用短缓动**（`CENTER_ANIMATION_MS`）：属主要求“不要太突兀”；
  *   仅 140ms ease-out，且**若期间被外部滚动打断则立刻放弃**（不跟用户抢）。
- * - **手动滚动不抢、不自动归位（A1）**：本模块**不监听 scroll 事件** ——
- *   用户滚轮/拖条后光标可以在视野里偏离中心，直到下次移动光标或输入才重新居中。
- *   ⚠️ **边界（已登记，不夸大）**：`geometryChanged`（异步渲染改高）仍会触发一次重校正，
- *   因此在「几何变化恰好发生在用户手动滚动之后」这一窄场景下仍可能抢一次；
- *   随之一起在历史 test-spec §4 的 W4 延期项中解决（本批曾尝试「几何漂移预算」但实测回归 5 条 E2E ⇒ 回退）。
+ * - **手动滚动不抢、不自动归位（A1）**：监听 `scrollDOM` 的 scroll 事件，
+ *   识别出**非本插件写入**的滚动（用户滚轮 / 拖条）后立即取消挂起排程与进行中的缓动，
+ *   并在**下一次光标移动或输入之前**忽略 `geometryChanged` 触发的重校正 ——
+ *   用户滚轮后光标可以在视野里偏离中心，直到下次移动光标或输入才重新居中。
+ *   （历史缺陷：此前只在本插件缓动进行中守卫，滚轮落定后由滚动引发的一次
+ *   `geometryChanged`（如 AI 气栏插件的每-scroll `requestMeasure`）仍会把视口动画回光标中心。）
  * - **单滚动所有权**：只写 CM 自己的 `scrollDOM`，不引入第二个滚动容器。
  * - **异步渲染后重校正**：图表/公式渲染会改变块高度，故 `geometryChanged` 也触发重算。
  */
@@ -102,6 +103,42 @@ function easeOut(progress: number): number {
   return 1 - (1 - progress) ** 3;
 }
 
+/** 视为「用户在滚动」的真实手势事件（不含 scroll：CM 自身也会程序化滚动）。 */
+const USER_SCROLL_GESTURE_EVENTS = ["wheel", "touchmove", "pointerdown"] as const;
+
+/**
+ * 打字机模式对一次 `ViewUpdate` 的处理决策（A1 用户滚动优先，纯函数供单测）。
+ *
+ * 优先级：
+ * 1. 未开启 → 什么都不做（连同取消缓动）；
+ * 2. 刚从关到开 → 补一次居中（否则光标会一直偏到第一次输入）；
+ * 3. 光标/文档变动 → 重新居中，并**清除**「用户刚滚动过」的抑制标记；
+ * 4. 只有几何变动（异步渲染改高）→ **若用户上次滚动后还没有动过光标，则不校正**
+ *    （滚轮落定后由滚动引发的一次 measure 不得把视口拉回光标中心）。
+ */
+export function decideTypewriterUpdate(input: {
+  readonly enabled: boolean;
+  readonly wasEnabled: boolean;
+  readonly selectionSet: boolean;
+  readonly docChanged: boolean;
+  readonly geometryChanged: boolean;
+  readonly userScrolled: boolean;
+}): {
+  readonly schedule: boolean;
+  readonly immediate: boolean;
+  readonly clearUserScrolled: boolean;
+} {
+  if (!input.enabled) return { schedule: false, immediate: false, clearUserScrolled: false };
+  if (!input.wasEnabled) return { schedule: true, immediate: false, clearUserScrolled: true };
+  if (input.selectionSet || input.docChanged) {
+    return { schedule: true, immediate: input.docChanged, clearUserScrolled: true };
+  }
+  if (input.geometryChanged) {
+    return { schedule: !input.userScrolled, immediate: false, clearUserScrolled: false };
+  }
+  return { schedule: false, immediate: false, clearUserScrolled: false };
+}
+
 /** 打字机滚动器：光标行常驻视口 50%（移动光标时短缓动、输入时即时） */
 const typewriterPlugin = ViewPlugin.fromClass(
   class {
@@ -110,31 +147,74 @@ const typewriterPlugin = ViewPlugin.fromClass(
     private animationFrame = 0;
     /** 上一次由本插件写入的 scrollTop：若被外部改写则说明用户/他人滚动，动画立即放弃 */
     private lastWrittenScrollTop: number | null = null;
+    /** 用户在本轮「光标移动/输入」之后滚动过视口（A1：不抢、不自动归位）。 */
+    private userScrolled = false;
+    /** 用户滚动手势监听（在 destroy 里注销）。 */
+    private readonly onUserScrollGesture: (event: Event) => void;
+    /** 宿主的滚动容器：destroy 时注销监听。 */
+    private readonly scrollDOM: HTMLElement;
 
     constructor(view: EditorView) {
+      this.scrollDOM = view.scrollDOM;
+      /**
+       * 判定「用户在滚动」只看**真实手势**：滚轮、触控板滑动、以及拖动原生滚动条。
+       *
+       * 不能监听 scroll 事件：CM 自身会为了揭示光标而程序化滚动 `scrollTop`（nearest 滚动），
+       * 那不是用户在滚（`animateTo` 的首帧判定里也有同一取舍）。若把程序化滚动误判成用户滚动，
+       * 光标移动后的居中会被自我取消 —— E15 / E30 / E33 / W3 全部回归。
+       */
+      this.onUserScrollGesture = (event: Event) => {
+        if (event.type === "pointerdown") {
+          // 只有指针落在原生滚动条（内容区宽度之外）上才算拖动滚动条；
+          // 在正文里按下是「移动光标」，随后的 selectionSet 会正常触发居中。
+          const pointer = event as PointerEvent;
+          const rect = this.scrollDOM.getBoundingClientRect();
+          const onScrollbar = pointer.clientX - rect.left > this.scrollDOM.clientWidth;
+          const withinVerticalRange = pointer.clientY >= rect.top && pointer.clientY <= rect.bottom;
+          if (!onScrollbar || !withinVerticalRange) {
+            return;
+          }
+        }
+        // 用户滚动：立刻放弃挂起的重校正与进行中的缓动，把控制权交回用户，
+        // 直到下一次光标移动或输入才重新居中（A1）。
+        this.userScrolled = true;
+        if (this.frame !== 0) {
+          cancelFrame(this.frame);
+          this.frame = 0;
+        }
+        this.cancelAnimation();
+      };
+      for (const type of USER_SCROLL_GESTURE_EVENTS) {
+        view.scrollDOM.addEventListener(type, this.onUserScrollGesture, { passive: true });
+      }
       this.schedule(view, /* immediate */ true);
     }
 
     update(update: ViewUpdate): void {
-      const enabled = update.state.field(typewriterModeField, false) === true;
-      if (!enabled) {
-        this.cancelAnimation();
-        return;
+      const decision = decideTypewriterUpdate({
+        enabled: update.state.field(typewriterModeField, false) === true,
+        wasEnabled: update.startState.field(typewriterModeField, false) === true,
+        selectionSet: update.selectionSet,
+        docChanged: update.docChanged,
+        geometryChanged: update.geometryChanged,
+        userScrolled: this.userScrolled,
+      });
+      if (decision.clearUserScrolled) {
+        this.userScrolled = false;
       }
-      // 刚刚开启（字段翻转）→ 立即排一次居中（否则光标会一直偏离中心直到第一次输入）
-      if (update.startState.field(typewriterModeField, false) !== true) {
-        this.schedule(update.view, /* immediate */ false);
+      if (!decision.schedule) {
         return;
       }
       // geometryChanged 覆盖「异步渲染改变块高度后重新校正」（AC W4 的可测部分）。
       // **只有输入（docChanged）走即时**（AC W3：避免打字发飘）；
       // 光标移动与几何变化都走短缓动 —— 否则异步改高会在用户滚动时把视口硬拽一下（A1「不抢」）。
-      if (update.selectionSet || update.docChanged || update.geometryChanged) {
-        this.schedule(update.view, /* immediate */ update.docChanged);
-      }
+      this.schedule(update.view, decision.immediate);
     }
 
     destroy(): void {
+      for (const type of USER_SCROLL_GESTURE_EVENTS) {
+        this.scrollDOM.removeEventListener(type, this.onUserScrollGesture);
+      }
       if (this.frame !== 0) {
         cancelFrame(this.frame);
         this.frame = 0;

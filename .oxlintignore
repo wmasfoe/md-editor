@@ -1,3 +1,4 @@
 # Oxlint Ignore List
 **/Resources/editor/**
 **/assets/editor/**
+.agents/skills/**

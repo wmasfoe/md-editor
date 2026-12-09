@@ -1,5 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { AppEditor, resolveCodeFontStack, resolveProseFontStack } from "@md-editor/app-ui";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  AppEditor,
+  ensureWebFontsForFontStacks,
+  resolveCodeFontStack,
+  resolveProseFontStack,
+} from "@md-editor/app-ui";
 import { useMarkdownLintEngine } from "@md-editor/app-ui/markdownlint";
 
 import { useExternalSyntaxRegistration } from "./editor/use-external-syntax-registration.ts";
@@ -152,6 +157,26 @@ export function DesktopCodeMirrorEditor({
 
   useExternalSyntaxRegistration(ports, externalPlugins);
 
+  // 字体设置落 DOM 的两条链：
+  // 1. 解析后的栈经 `resolveProseFontStack` / `resolveCodeFontStack` 注入 `--theme-font`
+  //    / `--theme-mono-font`，由 AppEditor 内联到编辑器根节点；
+  // 2. 本 effect 把同一份解析结果再交给 WebFont 加载器按需挂 `@font-face`。
+  // 第 2 步不可省：用户手选的字体（如「霞鹜文楷」）不会被任何非宣纸主题的 CSS 声明，
+  // 主题注入路径扫不到它，字体就会静默回退到苹方。空串（跟随主题默认）交给主题路径。
+  const proseFontFamily = useMemo(
+    () => resolveProseFontStack(settings.editor.proseFontFamily),
+    [settings.editor.proseFontFamily],
+  );
+  const codeFontFamily = useMemo(
+    () => resolveCodeFontStack(settings.editor.codeFontFamily),
+    [settings.editor.codeFontFamily],
+  );
+
+  // 用 layout effect：规则要在首帧绘制前就位，否则先按回退字体量一次版再换字体。
+  useLayoutEffect(() => {
+    ensureWebFontsForFontStacks([proseFontFamily, codeFontFamily]);
+  }, [proseFontFamily, codeFontFamily]);
+
   return (
     <AppEditor
       document={runtime.document}
@@ -161,8 +186,8 @@ export function DesktopCodeMirrorEditor({
       theme={{
         typography: {
           fontSize: settings.editor.wysiwygFontSize,
-          proseFontFamily: resolveProseFontStack(settings.editor.proseFontFamily),
-          codeFontFamily: resolveCodeFontStack(settings.editor.codeFontFamily),
+          proseFontFamily,
+          codeFontFamily,
         },
       }}
       hidden={hidden}

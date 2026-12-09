@@ -55,7 +55,14 @@ export interface TypographyOverrides {
   readonly headingFontFamily?: string;
   /** 等宽代码字体族 (映射到 --theme-mono-font) */
   readonly codeFontFamily?: string;
-  /** 所见即所得正文字号 (px，默认 13~24) */
+  /**
+   * 所见即所得正文字号 (px，13–22)。
+   *
+   * 注意：这只是设置项 `wysiwygFontSize` 的承载字段（编辑器设置 → `--theme-editor-font-size`），
+   * **不是独立的主题覆盖范围**；合法区间由 `editor-fonts.ts` 的
+   * `WYSIWYG_FONT_SIZE_MIN` / `WYSIWYG_FONT_SIZE_MAX` 定义，写入前由桌面端
+   * `normalizeWysiwygFontSize` 钳位。
+   */
   readonly fontSize?: number;
   /** 源码模式字号 (px，留空跟随正文字号) */
   readonly sourceFontSize?: number;

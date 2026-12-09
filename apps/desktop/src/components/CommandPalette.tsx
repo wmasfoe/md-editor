@@ -177,22 +177,23 @@ export function CommandPalette({ open, onClose, onRun, getShortcut }: CommandPal
     // Dialog 自身占满视口(否则内部 fixed 容器不占布局空间,外层 div 高度为 0,
     // 无障碍/自动化判定会把整个面板当作不可见)
     <Dialog open={open} onClose={onClose} className="fixed inset-0 z-[70]">
-      <DialogBackdrop className="fixed inset-0 bg-[rgba(20,27,35,0.2)]" />
+      <DialogBackdrop className="fixed inset-0 bg-[rgba(18,16,14,0.24)]" />
       <div className="fixed inset-0 grid place-items-start justify-center pt-[12vh]">
-        <DialogPanel className="w-[min(560px,calc(100vw-2rem))] overflow-hidden rounded-xl border border-[var(--theme-border-strong)] bg-[var(--theme-surface)] shadow-[var(--theme-shadow)]">
+        <DialogPanel className="ink-glass-surface w-[min(520px,calc(100vw-2rem))] overflow-hidden rounded-2xl border-0 animate-[ink-pop-in_100ms_cubic-bezier(0.22,1,0.36,1)] motion-reduce:animate-none">
           {/* 搜索输入框 */}
-          <div className="flex items-center gap-2 border-b border-[var(--theme-border)] px-4 py-3">
+          <div className="flex items-center gap-2.5 border-b border-[var(--theme-hairline)] px-4 py-3">
             <svg
               aria-hidden="true"
-              className="h-4 w-4 shrink-0 text-[var(--theme-muted)]"
-              viewBox="0 0 20 20"
-              fill="currentColor"
+              className="size-4 shrink-0 text-[var(--theme-muted)]"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
             >
-              <path
-                fillRule="evenodd"
-                d="M9 3.5a5.5 5.5 0 100 11 5.5 5.5 0 000-11zM2 9a7 7 0 1112.452 4.391l3.328 3.329a.75.75 0 11-1.06 1.06l-3.329-3.328A7 7 0 012 9z"
-                clipRule="evenodd"
-              />
+              <circle cx="11" cy="11" r="7" />
+              <path d="m20 20-3.5-3.5" />
             </svg>
             <input
               ref={inputRef}
@@ -207,13 +208,13 @@ export function CommandPalette({ open, onClose, onRun, getShortcut }: CommandPal
               aria-label={t("commandPalette.searchAria", { defaultValue: "命令搜索" })}
               className="w-full bg-transparent text-sm text-[var(--theme-title)] outline-none placeholder:text-[var(--theme-muted)]"
             />
-            <kbd className="shrink-0 rounded border border-[var(--theme-border)] bg-[var(--theme-control-hover)] px-1.5 font-mono text-[11px] leading-5 text-[var(--theme-control-subtle)]">
+            <kbd className="shrink-0 rounded-[5px] bg-[var(--theme-surface)] px-1.5 py-0.5 font-mono text-[11px] leading-[1.2] text-[var(--theme-muted)] shadow-[0_0_0_0.5px_var(--theme-hairline),0_1px_1px_rgba(0,0,0,0.04)]">
               Esc
             </kbd>
           </div>
 
           {/* 命令列表(分组) */}
-          <ul ref={listRef} className="max-h-[min(52vh,420px)] overflow-y-auto py-2">
+          <ul ref={listRef} className="max-h-[min(52vh,420px)] overflow-y-auto p-1.5">
             {groups.length === 0 ? (
               <li className="px-4 py-6 text-center text-[13px] text-[var(--theme-muted)]">
                 {t("commandPalette.empty")}
@@ -221,7 +222,7 @@ export function CommandPalette({ open, onClose, onRun, getShortcut }: CommandPal
             ) : (
               groups.map(({ group, groupItems, start }) => (
                 <li key={group}>
-                  <div className="px-4 pb-1 pt-3 text-[12px] font-medium text-[var(--theme-muted)]">
+                  <div className="px-2.5 pb-1 pt-2.5 text-[11.5px] font-medium text-[var(--theme-muted)]">
                     {group}
                   </div>
                   <ul>
@@ -233,10 +234,10 @@ export function CommandPalette({ open, onClose, onRun, getShortcut }: CommandPal
                         <li key={item.command.id}>
                           <button
                             type="button"
-                            className={`flex w-full items-center justify-between gap-3 px-4 py-2 text-left text-[13px] ${
+                            className={`flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left text-[13px] ${
                               active
-                                ? "bg-[var(--theme-selection-soft,rgba(59,130,246,0.12))] text-[var(--theme-title)]"
-                                : "text-[var(--theme-text)]"
+                                ? "bg-[var(--theme-primary-soft)] font-medium text-[var(--theme-primary)]"
+                                : "text-[var(--theme-text)] hover:bg-[var(--theme-control-hover)]"
                             }`}
                             onMouseEnter={() => setActiveIndex(flat)}
                             onClick={() => handleRun(item.command.id)}
@@ -255,10 +256,10 @@ export function CommandPalette({ open, onClose, onRun, getShortcut }: CommandPal
           </ul>
 
           {/* 底部提示 */}
-          <div className="flex items-center gap-3 border-t border-[var(--theme-border)] px-4 py-2 text-[11px] text-[var(--theme-muted)]">
+          <div className="flex items-center gap-3 border-t border-[var(--theme-hairline)] px-4 py-2 text-[11px] text-[var(--theme-muted)]">
             <span>{t("commandPalette.navigate")}</span>
             <span>{t("commandPalette.run")}</span>
-            <span className="ml-auto">
+            <span className="ml-auto tabular-nums">
               {t("commandPalette.commandCount", { count: allCommands.length })}
             </span>
           </div>
@@ -278,7 +279,7 @@ function ShortcutKeycaps({ keymap }: { readonly keymap: string | undefined }) {
       {formatKeymapParts(keymap).map((part, index) => (
         <kbd
           key={`${part}-${index}`}
-          className="min-w-5 rounded border border-[var(--theme-border)] bg-[var(--theme-control-hover)] px-1 text-center font-mono text-[11px] leading-5 text-[var(--theme-control-subtle)]"
+          className="min-w-5 rounded-[5px] bg-[var(--theme-surface)] px-1.5 py-0.5 text-center font-mono text-[11px] leading-[1.2] text-[var(--theme-muted)] shadow-[0_0_0_0.5px_var(--theme-hairline),0_1px_1px_rgba(0,0,0,0.04)]"
         >
           {part}
         </kbd>

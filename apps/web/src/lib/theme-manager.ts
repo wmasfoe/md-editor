@@ -1,4 +1,10 @@
-import { compileThemeCss, setThemeStyleText, type BuiltInThemeId } from "@md-editor/app-ui";
+import {
+  compileThemeCss,
+  resolveCodeFontStack,
+  resolveProseFontStack,
+  setThemeStyleText,
+  type BuiltInThemeId,
+} from "@md-editor/app-ui";
 import type { WebSettings } from "./web-settings";
 
 export function resolveEffectiveColorScheme(theme: "light" | "dark" | "system"): "light" | "dark" {
@@ -23,8 +29,12 @@ export function applyDesktopTheme(settings: WebSettings): () => void {
       colorScheme: scheme,
       customCssText: settings.customCss,
       typographyOverrides: {
-        proseFontFamily: settings.proseFontFamily || undefined,
-        codeFontFamily: settings.codeFontFamily || undefined,
+        // 字体设置存的是选项 id（如 `lxgw-wenkai`），必须解析成完整字体栈再写入 CSS：
+        // 裸 id 落进 `--theme-font` 后是非法字体族值，`body{font-family:var(--theme-font)}`
+        // 会直接掉回浏览器默认字体。空选择（“跟随主题默认”）传 undefined 而非 ""，
+        // 避免把主题自带的 `--theme-font` 覆盖成空值。
+        proseFontFamily: resolveProseFontStack(settings.proseFontFamily) || undefined,
+        codeFontFamily: resolveCodeFontStack(settings.codeFontFamily) || undefined,
         fontSize: settings.fontSize || undefined,
       },
     });

@@ -21,6 +21,9 @@ export const KAMI_LIGHT_THEME_CSS = `
   --theme-disabled: #8a8982;
   --theme-border: #e8e6dc;
   --theme-border-strong: #d8d5c8;
+  --theme-hairline: rgba(20, 19, 19, 0.07);
+  --theme-hairline-soft: rgba(20, 19, 19, 0.045);
+  --theme-card-bg: rgba(250, 249, 245, 0.76);
   --theme-primary: #1B365D;
   --theme-primary-fill: var(--theme-primary);
   --theme-primary-soft: rgba(27, 54, 93, 0.08);
@@ -29,8 +32,17 @@ export const KAMI_LIGHT_THEME_CSS = `
   --theme-control-active: #dcd9cd;
   --theme-danger-bg: rgba(181, 51, 51, 0.1);
   --theme-danger-text: #b53333;
+  --theme-info: #1b365d;
+  --theme-info-bg: rgba(27, 54, 93, 0.07);
+  --theme-tip: #3f6b45;
+  --theme-tip-bg: rgba(63, 107, 69, 0.07);
+  --theme-important: #7a3348;
+  --theme-important-bg: rgba(122, 51, 72, 0.07);
+  --theme-warning: #8a5a2b;
+  --theme-warning-bg: rgba(138, 90, 43, 0.08);
   --theme-code: #141413;
   --theme-code-bg: #faf9f5;
+  --theme-code-head: #f2f1ea;
   --theme-code-border: #e8e6dc;
   --theme-code-gutter-bg: #f5f4ed;
   --theme-code-gutter-text: #6b6a64;
@@ -50,6 +62,11 @@ export const KAMI_LIGHT_THEME_CSS = `
   --theme-code-accent: #1B365D;
   --theme-marker-dim: #6b6a64;
   --theme-mark: rgba(27, 54, 93, 0.22);
+  /* 浮层轻磨砂令牌（DESIGN.md §3.3）：仅真浮层消费，Kami 暖米纸面派生 */
+  --theme-glass-blur: blur(18px) saturate(160%);
+  --theme-glass-surface: rgba(252, 250, 246, 0.88);
+  --theme-glass-outer: rgba(20, 19, 19, 0.08);
+  --theme-glass-shadow: 0 12px 32px -10px rgba(28, 24, 20, 0.16), 0 2px 6px rgba(28, 24, 20, 0.06);
   --theme-content-width: 820px;
   --theme-editor-line-height: 1.58;
   --theme-editor-line-height-em: 1.58em;
@@ -94,6 +111,9 @@ export const KAMI_DARK_THEME_CSS = `
   --theme-disabled: #5c5a53;
   --theme-border: #2a2a27;
   --theme-border-strong: #3d3d38;
+  --theme-hairline: rgba(245, 244, 237, 0.075);
+  --theme-hairline-soft: rgba(245, 244, 237, 0.045);
+  --theme-card-bg: rgba(29, 29, 27, 0.76);
   --theme-primary: #2D5A8A;
   --theme-primary-fill: var(--theme-primary);
   --theme-primary-soft: rgba(45, 90, 138, 0.18);
@@ -102,8 +122,17 @@ export const KAMI_DARK_THEME_CSS = `
   --theme-control-active: #30302c;
   --theme-danger-bg: rgba(230, 80, 80, 0.15);
   --theme-danger-text: #e65050;
+  --theme-info: #5a8ec6;
+  --theme-info-bg: rgba(90, 142, 198, 0.12);
+  --theme-tip: #8fae7e;
+  --theme-tip-bg: rgba(143, 174, 126, 0.11);
+  --theme-important: #b9848f;
+  --theme-important-bg: rgba(185, 132, 143, 0.11);
+  --theme-warning: #d0a066;
+  --theme-warning-bg: rgba(208, 160, 102, 0.11);
   --theme-code: #f5f4ed;
   --theme-code-bg: #1d1d1b;
+  --theme-code-head: #232320;
   --theme-code-border: #2a2a27;
   --theme-code-gutter-bg: #141413;
   --theme-code-gutter-text: #7a7870;
@@ -123,6 +152,11 @@ export const KAMI_DARK_THEME_CSS = `
   --theme-code-accent: #5a8ec6;
   --theme-marker-dim: #7a7870;
   --theme-mark: rgba(45, 90, 138, 0.35);
+  /* 浮层轻磨砂令牌（DESIGN.md §3.3）：仅真浮层消费，Kami 深墨派生 */
+  --theme-glass-blur: blur(18px) saturate(160%);
+  --theme-glass-surface: rgba(36, 33, 30, 0.88);
+  --theme-glass-outer: rgba(245, 244, 237, 0.1);
+  --theme-glass-shadow: 0 16px 40px -10px rgba(0, 0, 0, 0.56), 0 2px 8px rgba(0, 0, 0, 0.3);
   --theme-content-width: 820px;
   --theme-editor-line-height: 1.58;
   --theme-editor-line-height-em: 1.58em;

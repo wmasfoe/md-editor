@@ -412,10 +412,12 @@ describe("与 CodeMirror baseTheme 的特异性对抗", () => {
 });
 
 describe("T-5 契约变量条数与关键成员（防止静默增删）", () => {
-  it("恰好 71 条，且包含第 71 条 --theme-editor-font-size", () => {
+  it("恰好 82 条，且包含第 71 条 --theme-editor-font-size 与 Wave 2 新增的语义令牌", () => {
     // 条数是**契约**：新增/删除变量会改变宿主可见面，必须显式改这个数字并登记到 matrix 的
     // 「导出预算变更记录」，而不是让测试跟着代码走。
-    expect(THEME_VARIABLES).toHaveLength(71);
+    // 71 → 82：UI 重设计 Wave 2 消费 Wave 1 已下发的 11 个语义令牌
+    // （hairline / hairline-soft / code-head / info / tip / important / warning 各主色与柔底）。
+    expect(THEME_VARIABLES).toHaveLength(82);
     expect(THEME_VARIABLES.map((v) => v.name)).toContain("--theme-editor-font-size");
   });
 

@@ -19,7 +19,7 @@ export interface ConfirmActionDialogProps {
 export function ConfirmActionDialog({ confirmation, onResolve }: ConfirmActionDialogProps) {
   const { t } = useTranslation();
   const confirmButtonClass = confirmation?.destructive
-    ? `${primaryDialogButtonClassName} border-[var(--theme-danger-text)] bg-[var(--theme-danger-text)]`
+    ? destructiveDialogButtonClassName
     : primaryDialogButtonClassName;
 
   return (
@@ -28,10 +28,10 @@ export function ConfirmActionDialog({ confirmation, onResolve }: ConfirmActionDi
       onClose={() => onResolve("cancel")}
       className="relative z-[60]"
     >
-      <DialogBackdrop className="fixed inset-0 bg-[rgba(20,27,35,0.2)]" />
+      <DialogBackdrop className="fixed inset-0 bg-[rgba(18,16,14,0.18)]" />
       <div className="fixed inset-0 grid place-items-center p-6">
-        <DialogPanel className="w-[min(420px,100%)] rounded-xl border border-[var(--theme-border-strong)] bg-[var(--theme-surface)] p-5 shadow-[var(--theme-shadow)]">
-          <DialogTitle className="m-0 text-base font-[650] leading-[1.4] text-[var(--theme-title)]">
+        <DialogPanel className="ink-glass-surface ink-pop-in w-[min(420px,100%)] rounded-xl border-0 p-5">
+          <DialogTitle className="m-0 text-[15px] font-semibold leading-[1.4] text-[var(--theme-title)]">
             {confirmation?.title}
           </DialogTitle>
           <Description className="mb-5 mt-2 max-h-[240px] overflow-y-auto whitespace-pre-wrap text-[13px] leading-[1.55] text-[var(--theme-muted)]">
@@ -71,7 +71,10 @@ export function ConfirmActionDialog({ confirmation, onResolve }: ConfirmActionDi
 }
 
 export const dialogButtonClassName =
-  "h-8 min-w-[68px] rounded-lg border border-[var(--theme-border-strong)] bg-[var(--theme-surface)] px-2.5 text-[13px] text-[var(--theme-control-text)] hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-primary)] disabled:opacity-55";
+  "h-8 min-w-[68px] rounded-lg border-0 bg-[var(--theme-control-hover)] px-3 text-[13px] font-medium text-[var(--theme-title)] transition-[background-color,color,transform] duration-150 hover:bg-[var(--theme-control-active)] active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-primary)] disabled:cursor-not-allowed disabled:opacity-55 motion-reduce:transform-none";
 
 export const primaryDialogButtonClassName =
-  "h-8 min-w-[68px] rounded-lg border border-[var(--theme-primary-fill)] bg-[var(--theme-primary-fill)] px-2.5 text-[13px] text-white hover:bg-[color-mix(in_srgb,var(--theme-primary-fill)_88%,black)] hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-primary)] disabled:opacity-55";
+  "h-8 min-w-[68px] rounded-lg border-0 bg-[var(--theme-primary-fill)] px-3 text-[13px] font-medium text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.2),0_1px_3px_rgba(0,0,0,0.12)] transition-[opacity,transform] duration-150 hover:opacity-92 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-primary)] disabled:cursor-not-allowed disabled:opacity-55 motion-reduce:transform-none";
+
+const destructiveDialogButtonClassName =
+  "h-8 min-w-[68px] rounded-lg border-0 bg-[var(--theme-danger-bg)] px-3 text-[13px] font-medium text-[var(--theme-danger-text)] transition-[background-color,color,transform] duration-150 hover:bg-[var(--theme-danger-text)] hover:text-white active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-danger-text)] disabled:cursor-not-allowed disabled:opacity-55 motion-reduce:transform-none";

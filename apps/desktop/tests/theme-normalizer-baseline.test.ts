@@ -38,6 +38,27 @@ describe("theme normalizer & scheme resolution baseline", () => {
       expect(normalizeAppTheme(123)).toEqual(DEFAULT_THEME_SETTINGS);
     });
 
+    it("defaults to the DESIGN.md factory themes (paper-light / charcoal-dark)", () => {
+      expect(DEFAULT_THEME_SETTINGS.light.builtinTheme).toBe("paper-light");
+      expect(DEFAULT_THEME_SETTINGS.dark.builtinTheme).toBe("charcoal-dark");
+    });
+
+    it("drops the retired liquidGlassEnabled field and ignores legacy payloads without error", () => {
+      // 旧版曾持久化过 `liquidGlassEnabled`：现在必须静默忽略，既不报错也不回写。
+      expect(DEFAULT_THEME_SETTINGS).not.toHaveProperty("liquidGlassEnabled");
+
+      const legacy = normalizeAppTheme({
+        mode: "system",
+        liquidGlassEnabled: false,
+        light: { source: "builtin", builtinTheme: "github-light", customCssPath: null },
+        dark: { source: "builtin", builtinTheme: "night-dark", customCssPath: null },
+      });
+
+      expect(legacy).not.toHaveProperty("liquidGlassEnabled");
+      expect(legacy.light.builtinTheme).toBe("github-light");
+      expect(legacy.dark.builtinTheme).toBe("night-dark");
+    });
+
     it("normalizes mode with system fallback", () => {
       expect(normalizeAppTheme({ mode: "light" }).mode).toBe("light");
       expect(normalizeAppTheme({ mode: "dark" }).mode).toBe("dark");

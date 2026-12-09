@@ -34,10 +34,16 @@ import {
   updateAiProvider,
 } from "./settingsUtils";
 import {
+  SettingsCheckboxSwitch,
+  settingsCardClassName,
   settingsDescriptionClassName,
   settingsFieldLabelClassName,
+  settingsFieldRowClassName,
   settingsInputClassName,
   settingsModuleClassName,
+  settingsPrimarySmallButtonClassName,
+  settingsRowClassName,
+  settingsRowDescClassName,
   settingsSectionTitleClassName,
   settingsSmallButtonClassName,
 } from "@md-editor/app-ui/settings";
@@ -70,83 +76,74 @@ export function AiSettingsPanel({
   const { t } = useTranslation();
   return (
     <section className={settingsModuleClassName} aria-labelledby="ai-settings-title">
-      <div className="mb-3">
-        <h2 id="ai-settings-title" className={settingsSectionTitleClassName}>
-          {t("settings.ai.title")}
-        </h2>
-        <p className={settingsDescriptionClassName}>{t("settings.ai.desc")}</p>
-      </div>
+      <h2 id="ai-settings-title" className={settingsSectionTitleClassName}>
+        {t("settings.ai.title")}
+      </h2>
+      <p className={settingsDescriptionClassName}>{t("settings.ai.desc")}</p>
       <div className="grid gap-4">
-        <div className="flex flex-wrap items-center gap-4">
-          <label className="flex min-h-8 items-center gap-2">
-            <input
-              type="checkbox"
-              className="size-4 accent-[var(--theme-primary)]"
+        <div className={settingsCardClassName}>
+          <label className={`${settingsRowClassName} cursor-pointer`}>
+            <span className={`min-w-0 flex-1 ${settingsFieldLabelClassName}`}>
+              {t("settings.ai.featureEditing")}
+            </span>
+            <SettingsCheckboxSwitch
               checked={aiSettingsDraft.features.editing}
-              onChange={(event) =>
-                onChangeAiSettings(
-                  updateAiFeature(aiSettingsDraft, "editing", event.target.checked),
-                )
+              onChange={(checked) =>
+                onChangeAiSettings(updateAiFeature(aiSettingsDraft, "editing", checked))
               }
             />
-            <span className={settingsFieldLabelClassName}>{t("settings.ai.featureEditing")}</span>
           </label>
-          <label className="flex min-h-8 items-center gap-2">
-            <input
-              type="checkbox"
-              className="size-4 accent-[var(--theme-primary)]"
-              checked={aiSettingsDraft.features.continuation}
-              onChange={(event) =>
-                onChangeAiSettings(
-                  updateAiFeature(aiSettingsDraft, "continuation", event.target.checked),
-                )
-              }
-            />
-            <span className={settingsFieldLabelClassName}>
+          <label className={`${settingsRowClassName} cursor-pointer`}>
+            <span className={`min-w-0 flex-1 ${settingsFieldLabelClassName}`}>
               {t("settings.ai.featureContinuation")}
             </span>
+            <SettingsCheckboxSwitch
+              checked={aiSettingsDraft.features.continuation}
+              onChange={(checked) =>
+                onChangeAiSettings(updateAiFeature(aiSettingsDraft, "continuation", checked))
+              }
+            />
           </label>
-        </div>
-
-        <div>
-          <label className="flex min-h-8 items-center gap-2">
-            <input
-              type="checkbox"
-              className="size-4 accent-[var(--theme-primary)]"
+          <label className={`${settingsRowClassName} cursor-pointer`}>
+            <span className="min-w-0 flex-1">
+              <span className={settingsFieldLabelClassName}>
+                {t("settings.ai.featureBackgroundProcessing")}
+              </span>
+              <span
+                id="ai-background-processing-description"
+                className={`block ${settingsRowDescClassName}`}
+              >
+                {t("settings.ai.backgroundProcessingDesc")}
+              </span>
+            </span>
+            <SettingsCheckboxSwitch
               checked={aiSettingsDraft.features.backgroundProcessing}
-              aria-describedby="ai-background-processing-description"
-              onChange={(event) =>
+              ariaDescribedBy="ai-background-processing-description"
+              onChange={(checked) =>
                 onChangeAiSettings(
-                  updateAiFeature(aiSettingsDraft, "backgroundProcessing", event.target.checked),
+                  updateAiFeature(aiSettingsDraft, "backgroundProcessing", checked),
                 )
               }
             />
-            <span className={settingsFieldLabelClassName}>
-              {t("settings.ai.featureBackgroundProcessing")}
-            </span>
           </label>
-          <p id="ai-background-processing-description" className={settingsDescriptionClassName}>
-            {t("settings.ai.backgroundProcessingDesc")}
-          </p>
+          <label className={settingsFieldRowClassName}>
+            <span className={settingsFieldLabelClassName}>{t("settings.ai.protocol")}</span>
+            <select
+              className={`${settingsInputClassName} w-[220px] max-w-full max-[560px]:w-full`}
+              value={aiSettingsDraft.provider}
+              onChange={(event) =>
+                onChangeAiSettings(
+                  updateAiProvider(aiSettingsDraft, readAiProvider(event.target.value)),
+                )
+              }
+            >
+              <option value="openai">{t("settings.ai.protocolOpenAi")}</option>
+              <option value="anthropic">{t("settings.ai.protocolAnthropic")}</option>
+              <option value="google">{t("settings.ai.protocolGoogle")}</option>
+              <option value="local">{t("settings.ai.protocolLocal")}</option>
+            </select>
+          </label>
         </div>
-
-        <label className="grid grid-cols-[minmax(120px,160px)_minmax(0,1fr)] items-center gap-3 max-[760px]:grid-cols-1">
-          <span className={settingsFieldLabelClassName}>{t("settings.ai.protocol")}</span>
-          <select
-            className={settingsInputClassName}
-            value={aiSettingsDraft.provider}
-            onChange={(event) =>
-              onChangeAiSettings(
-                updateAiProvider(aiSettingsDraft, readAiProvider(event.target.value)),
-              )
-            }
-          >
-            <option value="openai">{t("settings.ai.protocolOpenAi")}</option>
-            <option value="anthropic">{t("settings.ai.protocolAnthropic")}</option>
-            <option value="google">{t("settings.ai.protocolGoogle")}</option>
-            <option value="local">{t("settings.ai.protocolLocal")}</option>
-          </select>
-        </label>
 
         {isRemoteAiProvider(aiSettingsDraft.provider) ? (
           <RemoteAiSettings
@@ -210,63 +207,65 @@ function RemoteAiSettings({
   };
 
   return (
-    <div className="grid gap-3">
+    <div className={settingsCardClassName}>
       {/* 快速预设药丸按钮 */}
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-[12px] text-[var(--theme-muted)]">{t("settings.ai.presets")}:</span>
-        {AI_URL_PRESETS.map((preset) => {
-          const isPresetActive =
-            aiSettingsDraft.provider === preset.protocol &&
-            currentEndpoint.baseUrl === preset.baseUrl;
-          return (
-            <button
-              key={preset.id}
-              type="button"
-              className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
-                isPresetActive
-                  ? "bg-[var(--theme-primary)] text-white"
-                  : "bg-[var(--theme-chrome)] text-[var(--theme-title)] hover:bg-[var(--theme-border)] border border-[var(--theme-border)]"
-              }`}
-              onClick={() => {
-                onChangeAiSettings(applyAiUrlPreset(aiSettingsDraft, preset.id));
-                setTestState({ status: "idle", message: "" });
-              }}
-            >
-              {preset.label}
-            </button>
-          );
-        })}
+      <div className={settingsFieldRowClassName}>
+        <span className={settingsFieldLabelClassName}>{t("settings.ai.presets")}</span>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {AI_URL_PRESETS.map((preset) => {
+            const isPresetActive =
+              aiSettingsDraft.provider === preset.protocol &&
+              currentEndpoint.baseUrl === preset.baseUrl;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                className={`rounded-full border-0 px-2.5 py-1 text-[11.5px] font-medium transition-[background-color,color,transform] duration-150 active:scale-[0.97] ${
+                  isPresetActive
+                    ? "bg-[var(--theme-primary-fill)] text-white"
+                    : "bg-[var(--theme-control-hover)] text-[var(--theme-title)] hover:bg-[var(--theme-control-active)]"
+                }`}
+                onClick={() => {
+                  onChangeAiSettings(applyAiUrlPreset(aiSettingsDraft, preset.id));
+                  setTestState({ status: "idle", message: "" });
+                }}
+              >
+                {preset.label}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* Endpoint (Base URL) */}
-      <label className="grid grid-cols-[minmax(120px,160px)_minmax(0,1fr)] items-center gap-3 max-[760px]:grid-cols-1">
-        <span className={settingsFieldLabelClassName}>{t("settings.ai.baseUrl")}</span>
-        <div>
-          <input
-            className={settingsInputClassName}
-            value={currentEndpoint.baseUrl}
-            onChange={(event) => {
-              onChangeAiSettings(
-                updateAiEndpoint(aiSettingsDraft, activeProtocol, {
-                  baseUrl: event.target.value,
-                }),
-              );
-              setTestState({ status: "idle", message: "" });
-            }}
-            placeholder={providerEndpointPlaceholder(aiSettingsDraft.provider)}
-            spellCheck={false}
-          />
-          <p className="mt-1 text-[11px] text-[var(--theme-muted)]">
+      <label className={settingsFieldRowClassName}>
+        <span className="min-w-0 flex-1">
+          <span className={settingsFieldLabelClassName}>{t("settings.ai.baseUrl")}</span>
+          <span className={`block ${settingsRowDescClassName}`}>
             {t("settings.ai.customBaseUrlHint")}
-          </p>
-        </div>
+          </span>
+        </span>
+        <input
+          className={`${settingsInputClassName} w-[240px] max-w-full max-[560px]:w-full`}
+          value={currentEndpoint.baseUrl}
+          onChange={(event) => {
+            onChangeAiSettings(
+              updateAiEndpoint(aiSettingsDraft, activeProtocol, {
+                baseUrl: event.target.value,
+              }),
+            );
+            setTestState({ status: "idle", message: "" });
+          }}
+          placeholder={providerEndpointPlaceholder(aiSettingsDraft.provider)}
+          spellCheck={false}
+        />
       </label>
 
       {/* Model */}
-      <label className="grid grid-cols-[minmax(120px,160px)_minmax(0,1fr)] items-center gap-3 max-[760px]:grid-cols-1">
+      <label className={settingsFieldRowClassName}>
         <span className={settingsFieldLabelClassName}>{t("settings.ai.model")}</span>
         <input
-          className={settingsInputClassName}
+          className={`${settingsInputClassName} w-[240px] max-w-full max-[560px]:w-full`}
           value={currentEndpoint.model}
           onChange={(event) => {
             onChangeAiSettings(
@@ -282,11 +281,11 @@ function RemoteAiSettings({
       </label>
 
       {/* API Key */}
-      <label className="grid grid-cols-[minmax(120px,160px)_minmax(0,1fr)] items-center gap-3 max-[760px]:grid-cols-1">
+      <label className={settingsFieldRowClassName}>
         <span className={settingsFieldLabelClassName}>{t("settings.ai.apiKey")}</span>
         <input
           type="password"
-          className={settingsInputClassName}
+          className={`${settingsInputClassName} w-[240px] max-w-full max-[560px]:w-full`}
           value={currentEndpoint.apiKey}
           onChange={(event) => {
             onChangeAiSettings(
@@ -302,7 +301,20 @@ function RemoteAiSettings({
       </label>
 
       {/* 测试连接按钮与反馈 */}
-      <div className="flex items-center gap-3 pt-1">
+      <div className={settingsRowClassName}>
+        <div className="min-w-0 flex-1">
+          {testState.status === "success" ? (
+            <span className="inline-flex items-center gap-1 text-[12px] text-[var(--theme-tip)]">
+              <CheckCircleIcon className="size-4 shrink-0" aria-hidden="true" />
+              {testState.message}
+            </span>
+          ) : testState.status === "error" ? (
+            <span className="inline-flex items-center gap-1 text-[12px] text-[var(--theme-danger-text)]">
+              <ExclamationCircleIcon className="size-4 shrink-0" aria-hidden="true" />
+              {testState.message}
+            </span>
+          ) : null}
+        </div>
         <button
           type="button"
           className={settingsSmallButtonClassName}
@@ -313,18 +325,6 @@ function RemoteAiSettings({
             ? t("settings.ai.testingConnection")
             : t("settings.ai.testConnection")}
         </button>
-        {testState.status === "success" && (
-          <span className="inline-flex items-center gap-1 text-[12px] text-emerald-600 dark:text-emerald-400">
-            <CheckCircleIcon className="size-4 shrink-0" aria-hidden="true" />
-            {testState.message}
-          </span>
-        )}
-        {testState.status === "error" && (
-          <span className="inline-flex items-center gap-1 text-[12px] text-red-600 dark:text-red-400">
-            <ExclamationCircleIcon className="size-4 shrink-0" aria-hidden="true" />
-            {testState.message}
-          </span>
-        )}
       </div>
     </div>
   );
@@ -369,7 +369,9 @@ function LocalAiSettings({
   return (
     <div className="grid gap-4">
       {/* 硬件概览与智能推荐卡片 */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--theme-border)] bg-[var(--theme-chrome)]/60 px-3.5 py-2.5">
+      <div
+        className={`${settingsCardClassName} flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5`}
+      >
         <div className="flex min-w-0 items-center gap-2">
           <CpuChipIcon className="size-4 shrink-0 text-[var(--theme-muted)]" aria-hidden="true" />
           <div className="min-w-0">
@@ -459,12 +461,12 @@ function LocalAiSettings({
                   },
                 });
               }}
-              className={`relative flex flex-col justify-between rounded-lg border p-3 transition-[border-color,background-color,box-shadow] ${
+              className={`relative flex flex-col justify-between rounded-xl p-3.5 transition-[background-color,box-shadow] ${
                 !descriptor.isAvailable
-                  ? "border-dashed border-[var(--theme-border)] bg-[var(--theme-chrome)]/30 opacity-70"
+                  ? "border border-dashed border-[var(--theme-hairline)] bg-[var(--theme-card-bg)]/50 opacity-70"
                   : isEnabled
-                    ? "border-[var(--theme-primary)] bg-[var(--theme-surface)] ring-1 ring-[var(--theme-primary)]"
-                    : "cursor-pointer border-[var(--theme-border)] bg-[var(--theme-chrome)]/50 hover:border-[var(--theme-border-strong)] hover:bg-[var(--theme-surface)]"
+                    ? "bg-[var(--theme-card-bg)] shadow-[0_0_0_1.5px_var(--theme-primary),0_2px_8px_rgba(0,0,0,0.04)]"
+                    : "cursor-pointer bg-[var(--theme-card-bg)] shadow-[0_0_0_0.5px_var(--theme-hairline),0_1px_3px_rgba(0,0,0,0.03)] hover:bg-[var(--theme-surface)]"
               }`}
             >
               <div>
@@ -635,7 +637,7 @@ function LocalAiSettings({
                     {hasUpdate ? (
                       <button
                         type="button"
-                        className="h-8 flex-1 rounded-lg border border-[var(--theme-primary-fill)] bg-[var(--theme-primary-fill)] px-2 text-xs font-medium text-white hover:opacity-90 disabled:opacity-55"
+                        className={`${settingsPrimarySmallButtonClassName} flex-1`}
                         onClick={(e) => {
                           e.stopPropagation();
                           onDownloadLocalModel(descriptor.id);
@@ -659,7 +661,7 @@ function LocalAiSettings({
                     )}
                     <button
                       type="button"
-                      className="h-8 px-2 rounded-lg border border-[var(--theme-border)] bg-[var(--theme-surface)] text-xs text-[var(--theme-muted)] hover:border-red-300 hover:text-red-500 disabled:opacity-55 ml-auto"
+                      className="ml-auto h-8 rounded-lg border-0 bg-[var(--theme-control-hover)] px-2.5 text-xs text-[var(--theme-muted)] transition-colors hover:bg-[var(--theme-danger-bg)] hover:text-[var(--theme-danger-text)] disabled:opacity-55"
                       onClick={(e) => {
                         e.stopPropagation();
                         onDeleteLocalModel(descriptor.id);

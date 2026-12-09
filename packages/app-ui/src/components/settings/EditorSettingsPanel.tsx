@@ -2,7 +2,7 @@
  * @fileoverview 跨端统一编辑器配置面板组件 (Editor Settings Panel)
  *
  * 分组顺序按使用频率排：排版（含字号）→ 显示 → 规范检查 → 图片资源。
- * 低频的规范与资源放在底部独立小组里，组标题直接说明内容，不再用大段泛化说明占位。
+ * 采用 Apple System Settings 分组表（Grouped Inset Cards）。
  */
 
 import { useTranslation } from "@md-editor/i18n";
@@ -13,12 +13,16 @@ import {
   WYSIWYG_FONT_SIZE_MIN,
 } from "../../themes/editor-fonts";
 import { SettingsNumberField } from "./SettingsNumberField";
+import { SettingsCheckboxSwitch } from "./SettingsSwitch";
 import {
-  settingsDescriptionClassName,
+  settingsCardClassName,
   settingsFieldLabelClassName,
+  settingsFieldRowClassName,
   settingsGroupStackClassName,
   settingsInputClassName,
   settingsModuleClassName,
+  settingsRowClassName,
+  settingsRowDescClassName,
   settingsSectionTitleClassName,
 } from "./settings-styles";
 
@@ -89,8 +93,8 @@ export function EditorSettingsPanel({
           {t("settings.editor.typographyTitle", { defaultValue: "排版" })}
         </h2>
 
-        <div className="mt-3 grid gap-3">
-          <div className="grid grid-cols-[minmax(120px,160px)_minmax(0,1fr)] items-center gap-3 max-[760px]:grid-cols-1">
+        <div className={settingsCardClassName}>
+          <div className={settingsRowClassName}>
             <label htmlFor={FONT_SIZE_INPUT_ID} className={settingsFieldLabelClassName}>
               {t("settings.appearance.fontSize")}
             </label>
@@ -113,12 +117,12 @@ export function EditorSettingsPanel({
           </div>
 
           {editorMode ? (
-            <label className="grid grid-cols-[minmax(120px,160px)_minmax(0,1fr)] items-center gap-3 max-[760px]:grid-cols-1">
+            <label className={settingsFieldRowClassName}>
               <span className={settingsFieldLabelClassName}>
                 {t("web.currentEditorMode", { defaultValue: "编辑模式" })}
               </span>
               <select
-                className={settingsInputClassName}
+                className={`${settingsInputClassName} w-[220px] max-w-full max-[560px]:w-full`}
                 value={editorMode.mode}
                 onChange={(event) =>
                   editorMode.onChange(event.target.value as "wysiwyg" | "source")
@@ -134,12 +138,12 @@ export function EditorSettingsPanel({
 
           {proseFont ? (
             <>
-              <label className="grid grid-cols-[minmax(120px,160px)_minmax(0,1fr)] items-center gap-3 max-[760px]:grid-cols-1">
+              <label className={settingsFieldRowClassName}>
                 <span className={settingsFieldLabelClassName}>
                   {t("settings.appearance.proseFont")}
                 </span>
                 <select
-                  className={settingsInputClassName}
+                  className={`${settingsInputClassName} w-[220px] max-w-full max-[560px]:w-full`}
                   value={isCustomProse ? "custom" : proseFont.value}
                   onChange={(event) => {
                     const val = event.target.value;
@@ -156,13 +160,13 @@ export function EditorSettingsPanel({
               </label>
 
               {isCustomProse ? (
-                <label className="grid grid-cols-[minmax(120px,160px)_minmax(0,1fr)] items-center gap-3 max-[760px]:grid-cols-1">
+                <label className={settingsFieldRowClassName}>
                   <span className={settingsFieldLabelClassName}>
                     {t("settings.appearance.customProseFont")}
                   </span>
                   <input
                     type="text"
-                    className={settingsInputClassName}
+                    className={`${settingsInputClassName} w-[220px] max-w-full max-[560px]:w-full`}
                     placeholder={t("settings.appearance.customProsePlaceholder")}
                     value={proseFont.value}
                     onChange={(event) => proseFont.onChange(event.target.value)}
@@ -174,12 +178,12 @@ export function EditorSettingsPanel({
 
           {codeFont ? (
             <>
-              <label className="grid grid-cols-[minmax(120px,160px)_minmax(0,1fr)] items-center gap-3 max-[760px]:grid-cols-1">
+              <label className={settingsFieldRowClassName}>
                 <span className={settingsFieldLabelClassName}>
                   {t("settings.appearance.codeFont")}
                 </span>
                 <select
-                  className={settingsInputClassName}
+                  className={`${settingsInputClassName} w-[220px] max-w-full max-[560px]:w-full`}
                   value={isCustomCode ? "custom" : codeFont.value}
                   onChange={(event) => {
                     const val = event.target.value;
@@ -196,13 +200,13 @@ export function EditorSettingsPanel({
               </label>
 
               {isCustomCode ? (
-                <label className="grid grid-cols-[minmax(120px,160px)_minmax(0,1fr)] items-center gap-3 max-[760px]:grid-cols-1">
+                <label className={settingsFieldRowClassName}>
                   <span className={settingsFieldLabelClassName}>
                     {t("settings.appearance.customCodeFont")}
                   </span>
                   <input
                     type="text"
-                    className={settingsInputClassName}
+                    className={`${settingsInputClassName} w-[220px] max-w-full max-[560px]:w-full`}
                     placeholder={t("settings.appearance.customCodePlaceholder")}
                     value={codeFont.value}
                     onChange={(event) => codeFont.onChange(event.target.value)}
@@ -220,25 +224,25 @@ export function EditorSettingsPanel({
           {t("settings.editor.displayTitle", { defaultValue: "显示" })}
         </h2>
 
-        <div className="mt-3 grid gap-2">
-          <label className="flex min-h-8 items-center gap-2 text-[13px] text-[var(--theme-text)]">
-            <input
-              type="checkbox"
-              className="size-4 rounded border-[var(--theme-border)] accent-[var(--theme-primary)]"
+        <div className={settingsCardClassName}>
+          <label className={`${settingsRowClassName} cursor-pointer`}>
+            <span className={`min-w-0 flex-1 ${settingsFieldLabelClassName}`}>
+              {t("settings.appearance.showLineNumbers")}
+            </span>
+            <SettingsCheckboxSwitch
               checked={showLineNumbers.checked}
-              onChange={(event) => showLineNumbers.onChange(event.target.checked)}
+              onChange={showLineNumbers.onChange}
             />
-            <span>{t("settings.appearance.showLineNumbers")}</span>
           </label>
 
-          <label className="flex min-h-8 items-center gap-2 text-[13px] text-[var(--theme-text)]">
-            <input
-              type="checkbox"
-              className="size-4 rounded border-[var(--theme-border)] accent-[var(--theme-primary)]"
+          <label className={`${settingsRowClassName} cursor-pointer`}>
+            <span className={`min-w-0 flex-1 ${settingsFieldLabelClassName}`}>
+              {t("settings.appearance.showInlineStyleMarkers")}
+            </span>
+            <SettingsCheckboxSwitch
               checked={showInlineStyleMarkers.checked}
-              onChange={(event) => showInlineStyleMarkers.onChange(event.target.checked)}
+              onChange={showInlineStyleMarkers.onChange}
             />
-            <span>{t("settings.appearance.showInlineStyleMarkers")}</span>
           </label>
         </div>
       </section>
@@ -249,21 +253,23 @@ export function EditorSettingsPanel({
           {t("settings.editor.lintTitle", { defaultValue: "规范检查" })}
         </h2>
 
-        <div className="mt-3">
-          <label className="flex min-h-8 items-center gap-2 text-[13px] text-[var(--theme-text)]">
-            <input
-              type="checkbox"
-              className="size-4 rounded border-[var(--theme-border)] accent-[var(--theme-primary)]"
+        <div className={settingsCardClassName}>
+          <label className={`${settingsRowClassName} cursor-pointer`}>
+            <span className="min-w-0 flex-1">
+              <span className={settingsFieldLabelClassName}>
+                {t("settings.editor.enableMarkdownLint")}
+              </span>
+              <span className={`block ${settingsRowDescClassName}`}>
+                {t("settings.editor.lintHint", {
+                  defaultValue: "基于 markdownlint 的实时规范诊断与波浪线提示。",
+                })}
+              </span>
+            </span>
+            <SettingsCheckboxSwitch
               checked={enableMarkdownLint.checked}
-              onChange={(event) => enableMarkdownLint.onChange(event.target.checked)}
+              onChange={enableMarkdownLint.onChange}
             />
-            <span>{t("settings.editor.enableMarkdownLint")}</span>
           </label>
-          <p className={settingsDescriptionClassName}>
-            {t("settings.editor.lintHint", {
-              defaultValue: "基于 markdownlint 的实时规范诊断与波浪线提示。",
-            })}
-          </p>
         </div>
       </section>
 
@@ -274,18 +280,23 @@ export function EditorSettingsPanel({
             {t("settings.editor.assetsTitle", { defaultValue: "图片资源" })}
           </h2>
 
-          <div className="mt-3 grid gap-2">
-            <label
-              htmlFor={ASSETS_INPUT_ID}
-              className="grid grid-cols-[minmax(120px,160px)_minmax(0,1fr)] items-center gap-3 max-[760px]:grid-cols-1"
-            >
-              <span className={settingsFieldLabelClassName}>
-                {t("settings.editor.assetsField", { defaultValue: "图片资源目录" })}
+          <div className={settingsCardClassName}>
+            <label htmlFor={ASSETS_INPUT_ID} className={settingsFieldRowClassName}>
+              <span className="min-w-0 flex-1">
+                <span className={settingsFieldLabelClassName}>
+                  {t("settings.editor.assetsField", { defaultValue: "图片资源目录" })}
+                </span>
+                <span id={ASSETS_HINT_ID} className={`block ${settingsRowDescClassName}`}>
+                  {t("settings.editor.assetsHint", {
+                    defaultValue:
+                      "相对路径，支持 ./ 或 ../ 开头，可用 ${filename} 代表当前文档名。",
+                  })}
+                </span>
               </span>
               <input
                 id={ASSETS_INPUT_ID}
                 type="text"
-                className={settingsInputClassName}
+                className={`${settingsInputClassName} w-[220px] max-w-full max-[560px]:w-full`}
                 value={assetsDirectory.value}
                 onChange={(event) => assetsDirectory.onChange(event.target.value)}
                 placeholder={t("settings.editor.assetsPlaceholder", {
@@ -295,11 +306,6 @@ export function EditorSettingsPanel({
                 aria-describedby={ASSETS_HINT_ID}
               />
             </label>
-            <p id={ASSETS_HINT_ID} className={settingsDescriptionClassName}>
-              {t("settings.editor.assetsHint", {
-                defaultValue: "相对路径，支持 ./ 或 ../ 开头，可用 ${filename} 代表当前文档名。",
-              })}
-            </p>
           </div>
         </section>
       ) : null}

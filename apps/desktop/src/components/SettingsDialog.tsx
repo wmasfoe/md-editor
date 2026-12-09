@@ -1,5 +1,14 @@
 import { useTranslation } from "@md-editor/i18n";
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ArrowDownTrayIcon,
+  Cog6ToothIcon,
+  CommandLineIcon,
+  DocumentTextIcon,
+  PuzzlePieceIcon,
+  SparklesIcon,
+  SunIcon,
+} from "@heroicons/react/24/outline";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
@@ -62,13 +71,13 @@ export function SettingsPage({
     useAppSettings();
   const { toast, showToast } = useToast();
   const ctrl = useSettingsController({ showToast, surface });
-  const { closeSettings, destroySettingsWindowAfterRollback } = ctrl;
-  const destroySettingsRef = useRef(destroySettingsWindowAfterRollback);
-  destroySettingsRef.current = destroySettingsWindowAfterRollback;
+  const { closeSettings, hideSettingsWindowAfterRollback } = ctrl;
+  const hideSettingsRef = useRef(hideSettingsWindowAfterRollback);
+  hideSettingsRef.current = hideSettingsWindowAfterRollback;
   const [selectedTabIndex, setSelectedTabIndex] = useState(0);
 
-  // settings-window：监听原生关闭按钮，回滚主题预览后再销毁窗口。
-  // 通过 ref 引用最新的 destroySettingsWindowAfterRollback，避免保存设置后重放监听与注销竞态引发 Issue #214
+  // settings-window：监听原生关闭按钮，回滚主题预览后再隐藏窗口以支持热复用。
+  // 通过 ref 引用最新的 hideSettingsWindowAfterRollback，避免保存设置后重放监听与注销竞态引发 Issue #214
   useEffect(() => {
     if (surface !== "settings-window" || !isTauri()) return;
     let unlisten: (() => void | Promise<void>) | undefined;
@@ -76,7 +85,7 @@ export function SettingsPage({
     void getCurrentWindow()
       .onCloseRequested((event) => {
         event.preventDefault();
-        void destroySettingsRef.current().catch((error: unknown) => {
+        void hideSettingsRef.current().catch((error: unknown) => {
           console.warn("设置窗口关闭回滚失败", error);
         });
       })
@@ -136,6 +145,7 @@ export function SettingsPage({
       {
         id: "editor",
         label: t("settings.tabs.editor"),
+        icon: <DocumentTextIcon className="size-4 stroke-[1.5]" aria-hidden="true" />,
         panel: (
           <EditorSettingsPanel
             fontSize={{
@@ -187,6 +197,7 @@ export function SettingsPage({
       {
         id: "appearance",
         label: t("settings.tabs.appearance"),
+        icon: <SunIcon className="size-4 stroke-[1.5]" aria-hidden="true" />,
         panel: (
           <AppearanceSettingsPanel
             mode={ctrl.themeDraft.mode}
@@ -229,6 +240,7 @@ export function SettingsPage({
       {
         id: "plugins",
         label: t("settings.tabs.plugins"),
+        icon: <PuzzlePieceIcon className="size-4 stroke-[1.5]" aria-hidden="true" />,
         panel: (
           <PluginSettingsPanel plugins={ctrl.pluginsDraft} onTogglePlugin={ctrl.togglePluginDraft}>
             <ExternalPluginSettings />
@@ -238,6 +250,7 @@ export function SettingsPage({
       {
         id: "ai",
         label: t("settings.tabs.ai"),
+        icon: <SparklesIcon className="size-4 stroke-[1.5]" aria-hidden="true" />,
         panel: (
           <>
             <AiSettingsPanel
@@ -270,6 +283,7 @@ export function SettingsPage({
       {
         id: "shortcuts",
         label: t("settings.tabs.shortcuts"),
+        icon: <CommandLineIcon className="size-4 stroke-[1.5]" aria-hidden="true" />,
         panel: (
           <ShortcutSettingsPanel
             mode="editable"
@@ -290,6 +304,7 @@ export function SettingsPage({
       {
         id: "updates",
         label: t("settings.tabs.updates"),
+        icon: <ArrowDownTrayIcon className="size-4 stroke-[1.5]" aria-hidden="true" />,
         panel: (
           <UpdateSettingsPanel
             updateStatus={updateStatus}
@@ -309,6 +324,7 @@ export function SettingsPage({
       {
         id: "general",
         label: t("settings.tabs.general"),
+        icon: <Cog6ToothIcon className="size-4 stroke-[1.5]" aria-hidden="true" />,
         panel: (
           <GeneralSettingsPanel
             language={{

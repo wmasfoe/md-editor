@@ -96,6 +96,20 @@ test.describe("CodeMirror M2 code-block accessibility", () => {
 
         const pseudo = getComputedStyle(firstBodyLine, "::before");
         const root = getComputedStyle(document.documentElement);
+        // 计算值可能是 color-mix() 解析出的 oklab(...)，无法直接按 rgb() 解析：
+        // 让浏览器自己把任意颜色写法落成 sRGB 字节（1×1 canvas + getImageData）。
+        // oxlint-disable-next-line unicorn/consistent-function-scoping -- page.evaluate 只序列化回调自身源码
+        const resolveSrgb = (color: string): [number, number, number] => {
+          const canvas = document.createElement("canvas");
+          canvas.width = 1;
+          canvas.height = 1;
+          const context = canvas.getContext("2d");
+          if (!context) throw new Error("2D canvas is unavailable.");
+          context.fillStyle = color;
+          context.fillRect(0, 0, 1, 1);
+          const [red, green, blue] = context.getImageData(0, 0, 1, 1).data;
+          return [red ?? 0, green ?? 0, blue ?? 0];
+        };
         const bodyRect = firstBodyLine.getBoundingClientRect();
         const firstGlyph = document.createRange();
         firstGlyph.setStart(firstText, 0);
@@ -106,6 +120,9 @@ test.describe("CodeMirror M2 code-block accessibility", () => {
           bodyHeight: bodyRect.height,
           lineHeight: Number.parseFloat(getComputedStyle(firstBodyLine).lineHeight),
           borderLeftWidth: Number.parseFloat(getComputedStyle(firstBodyLine).borderLeftWidth),
+          borderRightWidth: Number.parseFloat(getComputedStyle(firstBodyLine).borderRightWidth),
+          lineBackgroundRgb: resolveSrgb(getComputedStyle(firstBodyLine).backgroundColor),
+          canvasBackgroundRgb: resolveSrgb(root.getPropertyValue("--theme-bg").trim()),
           outlineWidth: Number.parseFloat(getComputedStyle(firstBodyLine).outlineWidth),
           numberContent: pseudo.content,
           numberColor: pseudo.color,
@@ -121,7 +138,19 @@ test.describe("CodeMirror M2 code-block accessibility", () => {
 
       expect(geometry.toolbarBottom).toBeLessThanOrEqual(geometry.bodyTop + 1);
       expect(geometry.bodyHeight).toBeGreaterThan(geometry.lineHeight);
-      expect(geometry.borderLeftWidth).toBeGreaterThanOrEqual(1);
+      // 代码块卡片无四周硬边框（DESIGN.md §6 / 终版原型 v4）：边界只由纸面色阶块表达。
+      // 这条用例的原意是「行号可读、卡片边界可辨」，因此把旧设计里「必须有 1px 左硬边」的
+      // 代理判据换成等价判据：左右无边框 + 代码行底色与画布底色明确可区分。
+      expect(geometry.borderLeftWidth).toBe(0);
+      expect(geometry.borderRightWidth).toBe(0);
+      const [lineRed, lineGreen, lineBlue] = geometry.lineBackgroundRgb;
+      const [canvasRed, canvasGreen, canvasBlue] = geometry.canvasBackgroundRgb;
+      const maxChannelDelta = Math.max(
+        Math.abs(lineRed - canvasRed),
+        Math.abs(lineGreen - canvasGreen),
+        Math.abs(lineBlue - canvasBlue),
+      );
+      expect(maxChannelDelta).toBeGreaterThanOrEqual(4);
       expect(geometry.outlineWidth).toBe(0);
       expect(geometry.numberContent).toBe('"1"');
       expect(geometry.numberRight).toBeLessThanOrEqual(geometry.firstTokenLeft);

@@ -186,23 +186,30 @@ async function readHint(page: Page): Promise<HintMetrics | null> {
     const hint = document.querySelector<HTMLElement>('[data-testid="title-bar-update-hint"]');
     if (!hint) return null;
     const rect = hint.getBoundingClientRect();
-    const name = document
-      .querySelector('[data-testid="title-bar-file-name"]')
-      ?.getBoundingClientRect();
+    // 标题栏文件名容器现在是与顶栏等高的 flex 盒子（h-full），它的矩形会把整条顶栏
+    // 都覆盖进去，拿它判定重叠会永远命中。真正要保护的是**可见文件名**：
+    // 主名（省略后的可见文本）+ 扩展名。
+    const nameBoxes = [
+      '[data-testid="title-bar-file-base"]',
+      '[data-testid="title-bar-file-extension"]',
+    ]
+      .map((selector) => document.querySelector(selector)?.getBoundingClientRect())
+      .filter((box): box is DOMRect => box !== undefined && box.width > 0 && box.height > 0);
     // 提示是 pointer-events-none（不能吃掉指针），elementFromPoint 会跳过它；
     // 临时打开指针事件，用它证明「提示确实画在编辑区之上」，而不是被后面的兄弟节点盖住。
     const previous = hint.style.pointerEvents;
     hint.style.pointerEvents = "auto";
     const top = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
     hint.style.pointerEvents = previous;
-    const intersects =
-      name !== undefined &&
-      !(
-        rect.bottom <= name.top ||
-        rect.top >= name.bottom ||
-        rect.right <= name.left ||
-        rect.left >= name.right
-      );
+    const intersects = nameBoxes.some(
+      (name) =>
+        !(
+          rect.bottom <= name.top ||
+          rect.top >= name.bottom ||
+          rect.right <= name.left ||
+          rect.left >= name.right
+        ),
+    );
     return {
       text: hint.textContent ?? "",
       box: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },

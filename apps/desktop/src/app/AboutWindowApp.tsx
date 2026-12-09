@@ -5,6 +5,7 @@ import { AppTitleBar, isMacPlatform } from "./AppWindowChrome";
 import { appVersion, loadAppSettings } from "./settings/app-settings";
 import { applyThemeBeforeWindowReveal } from "./settings/theme-css";
 import { revealCurrentAboutWindow } from "../desktop/about-window";
+import { syncNativeWindowTheme } from "../desktop/settings-window";
 import { APP_DISPLAY_NAME } from "../lib/app-name";
 
 /**
@@ -36,6 +37,7 @@ export function AboutWindowApp() {
         // 先对齐持久化语言，再应用主题；两者就绪后才显示窗口。
         await changeLanguage(settings.language);
         if (disposed) return;
+        void syncNativeWindowTheme(settings.theme.mode);
         // StrictMode 重放时重复 show/focus 是幂等的。
         const applied = applyThemeBeforeWindowReveal(settings.theme, revealCurrentAboutWindow);
         disposeTheme = applied.dispose;

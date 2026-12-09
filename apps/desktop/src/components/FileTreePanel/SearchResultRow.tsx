@@ -30,7 +30,7 @@ export function SearchResultRow({
       <button
         type="button"
         className={cx(
-          "group relative flex min-h-9 w-full select-none items-center gap-2 rounded-lg border-0 bg-transparent px-2.5 py-1.5 text-left text-[13px] leading-[1.3] transition-colors duration-120 ease-out focus-visible:outline-none",
+          "group relative flex min-h-9 w-full min-w-0 select-none items-center gap-2 rounded-lg border-0 bg-transparent px-2.5 py-1.5 text-left text-[13px] leading-[1.3] transition-colors duration-120 ease-out focus-visible:outline-none",
           isActive
             ? "bg-[var(--theme-primary-soft)] text-[var(--theme-primary)]"
             : "text-[var(--theme-control-text)] hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] focus-visible:bg-[var(--theme-control-hover)] focus-visible:text-[var(--theme-title)]",
@@ -39,34 +39,20 @@ export function SearchResultRow({
         onClick={() => (isMarkdown ? onOpenFile(node.path) : onOpenAsset(node))}
         onContextMenu={(event) => onOpenContextMenu(event, node)}
       >
-        {isActive && (
-          <span
-            aria-hidden="true"
-            className="absolute left-1 top-2 bottom-2 w-[2.5px] rounded-full bg-[var(--theme-primary)]"
-          />
-        )}
         <FileKindIcon kind={node.kind} name={node.name} isActive={isActive} />
         <span className="min-w-0 flex-1">
           <span
             className={cx(
-              "block overflow-hidden text-ellipsis whitespace-nowrap",
-              isActive
-                ? "font-medium text-[var(--theme-primary)]"
-                : "font-medium text-[var(--theme-title)]",
+              "block truncate font-medium",
+              isActive ? "text-[var(--theme-primary)]" : "text-[var(--theme-title)]",
             )}
           >
             {node.name}
           </span>
-          <span className="block overflow-hidden text-ellipsis whitespace-nowrap text-[11px] font-normal text-[var(--theme-control-subtle)]">
+          <span className="block truncate text-[11px] font-normal text-[var(--theme-control-subtle)]">
             {relativePath}
           </span>
         </span>
-        {isActive && (
-          <span
-            aria-hidden="true"
-            className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--theme-primary)] opacity-75"
-          />
-        )}
       </button>
     </div>
   );

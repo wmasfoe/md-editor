@@ -348,7 +348,7 @@ export function FileTreePanel({ fileService, searchQuery = "" }: FileTreePanelPr
   if (!folder) {
     return (
       <div className="flex min-h-0 flex-1 select-none flex-col items-center justify-center p-5 text-center">
-        <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl border border-[var(--theme-border)] bg-[var(--theme-surface)]">
+        <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl bg-[var(--theme-surface)] shadow-[0_0_0_0.5px_var(--theme-hairline)]">
           <FolderIcon
             className="size-5 stroke-[1.75] text-[var(--theme-primary)]"
             aria-hidden="true"
@@ -362,7 +362,7 @@ export function FileTreePanel({ fileService, searchQuery = "" }: FileTreePanelPr
         </p>
         <button
           type="button"
-          className="group inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--theme-border)] bg-[var(--theme-surface)] px-3 py-1.5 text-xs font-medium text-[var(--theme-title)] transition-[background-color,border-color,transform] duration-120 hover:border-[var(--theme-border-strong)] hover:bg-[var(--theme-control-hover)] active:scale-[0.97]"
+          className="group inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--theme-surface)] px-3 py-1.5 text-xs font-medium text-[var(--theme-title)] shadow-[0_0_0_0.5px_var(--theme-hairline)] transition-[background-color,box-shadow,transform] duration-120 hover:bg-[var(--theme-control-hover)] hover:shadow-[0_0_0_0.5px_var(--theme-border-strong)] active:scale-[0.97]"
           onClick={onOpenFolder}
         >
           <span>{t("fileTree.openFolder")}</span>
@@ -371,7 +371,7 @@ export function FileTreePanel({ fileService, searchQuery = "" }: FileTreePanelPr
             {formatKeymapParts(OPEN_FOLDER_SHORTCUT).map((part, index) => (
               <kbd
                 key={`${part}-${index}`}
-                className="min-w-4 rounded-sm border border-[var(--theme-border)] bg-[var(--theme-control-hover)] px-1 text-center font-mono text-[11px] leading-4 text-[var(--theme-control-subtle)] group-hover:text-[var(--theme-title)]"
+                className="min-w-4 rounded-sm bg-[var(--theme-control-hover)] px-1 text-center font-mono text-[11px] leading-4 text-[var(--theme-control-subtle)] shadow-[0_0_0_0.5px_var(--theme-hairline)] group-hover:text-[var(--theme-title)]"
               >
                 {part}
               </kbd>
@@ -385,7 +385,7 @@ export function FileTreePanel({ fileService, searchQuery = "" }: FileTreePanelPr
   if (normalizedSearchQuery) {
     return (
       <div
-        className="file-tree-scrollbar min-h-0 flex-1 overflow-auto bg-transparent py-1.5"
+        className="file-tree-scrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto bg-transparent pb-14 pt-1"
         onContextMenu={(event) => openContextMenu(event, null)}
       >
         {searchResults.length > 0 ? (
@@ -422,7 +422,7 @@ export function FileTreePanel({ fileService, searchQuery = "" }: FileTreePanelPr
       data-file-tree-root={folder.rootPath}
       data-drop-target={isRootDropTarget ? "active" : undefined}
       className={cx(
-        "file-tree-scrollbar min-h-0 flex-1 overflow-auto bg-transparent py-1.5",
+        "file-tree-scrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto bg-transparent pb-14 pt-1",
         dragRejection ? "cursor-not-allowed" : undefined,
       )}
       onContextMenu={(event) => openContextMenu(event, null)}
@@ -443,6 +443,7 @@ export function FileTreePanel({ fileService, searchQuery = "" }: FileTreePanelPr
         onOpenContextMenu={openContextMenu}
         onCommitEdit={commitEdit}
         onCancelEdit={cancelEdit}
+        onCreateRootFile={() => startCreate(folder.rootPath, "markdown")}
       />
       {dragRejection ? (
         // 非法目标就地说明原因：不弹确认框、不动文件。

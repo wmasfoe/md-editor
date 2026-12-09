@@ -39,10 +39,11 @@ export function PluginCard({
     <div
       // `min-w-0`：卡片是插件列表网格的项，默认 `min-width: auto` 会让 `auto` 轨道被
       // 标题行的最小内容宽度撑宽；窄窗（设置弹窗 320×500）下就变成整页横向滚动。
+      // 保留 `rounded-lg px-4 py-3 border` 结构，边框降级为 `--theme-hairline` 极淡发丝边。
       className={`relative flex min-w-0 flex-col gap-2.5 rounded-lg border px-4 py-3 transition-[border-color,background-color,opacity] duration-200 ${
         dimmed
-          ? "border-[var(--theme-border)]/60 bg-[var(--theme-chrome)]/40 opacity-80 hover:border-[var(--theme-border)] hover:opacity-100"
-          : "border-[var(--theme-border)] bg-[var(--theme-surface)] hover:border-[var(--theme-border-strong)]"
+          ? "border-[var(--theme-hairline-soft)] bg-[var(--theme-card-bg)]/60 opacity-80 hover:border-[var(--theme-hairline)] hover:opacity-100"
+          : "border-[var(--theme-hairline)] bg-[var(--theme-card-bg)] shadow-[0_1px_2px_rgba(0,0,0,0.02)]"
       }`}
     >
       <div className="flex items-start justify-between gap-3">
@@ -50,8 +51,8 @@ export function PluginCard({
           <div
             className={`flex size-8 shrink-0 items-center justify-center rounded-md border transition-colors ${
               dimmed
-                ? "border-[var(--theme-border)]/50 bg-[var(--theme-chrome)]/30 opacity-70"
-                : "border-[var(--theme-border)] bg-[var(--theme-chrome)]"
+                ? "border-[var(--theme-hairline-soft)] bg-[var(--theme-chrome)]/40 opacity-70"
+                : "border-[var(--theme-hairline)] bg-[var(--theme-chrome)]"
             }`}
           >
             {icon}

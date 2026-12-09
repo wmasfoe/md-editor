@@ -11,22 +11,31 @@
 export const directiveCss = String.raw`
 Container Directive (Admonition) Styling
    ───────────────────────────────────────────────────────────── */
+/* 左直右圆（DESIGN.md §2.2-4 / §6）：左侧竖线必须 100% 笔直。
+   上下圆角只给右侧一半（首行 top-right、尾行 bottom-right），左侧上下角恒为 0，
+   因此这条 2.5px 的 border-left 从首行到末行是一根毫无弯钩的直边。
+   圆角数值跟随主题几何（--theme-radius-base），缺省 10px 与终版原型 v4 一致。 */
 .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-directive-line, .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-alert {
   padding-left: 1rem;
   padding-right: 1rem;
-  border-left: 3.5px solid var(--directive-border, var(--theme-primary, #0969da));
-  background-color: var(--directive-bg, var(--theme-primary-soft, rgba(9, 105, 218, 0.06)));
+  border-left: 2.5px solid var(--directive-border, var(--theme-primary, #9b2c3e));
+  background-color: var(--directive-bg, var(--theme-primary-soft, rgba(155, 44, 62, 0.06)));
   box-sizing: border-box;
+  /* 每一行都必须从「零圆角」起算：卡片行同时带 .cm-md-block-line--quote
+     （普通引用块的 0/10/10/0），若不在更高优先级上重置，首行会带下右圆角、
+     次行带上右圆角，两行右缘交界处就会出现内凹小缺口。
+     右侧圆角只由下面的 --first（top-right）与 --last（bottom-right）给。 */
+  border-radius: 0;
 }
 .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-directive-line--first, .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-alert--first {
-  border-top-left-radius: var(--theme-radius-base, 6px);
-  border-top-right-radius: var(--theme-radius-base, 6px);
+  border-top-left-radius: 0;
+  border-top-right-radius: var(--theme-radius-base, 10px);
   padding-top: 0.75rem;
   padding-bottom: 0.25rem;
 }
 .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-directive-line--last, .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-alert--last {
-  border-bottom-left-radius: var(--theme-radius-base, 6px);
-  border-bottom-right-radius: var(--theme-radius-base, 6px);
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: var(--theme-radius-base, 10px);
   padding-bottom: 0.75rem;
 }
 /* The hidden closing fence is a boundary, not an extra empty body line.
@@ -39,30 +48,32 @@ Container Directive (Admonition) Styling
   min-height: 0.4rem;
   line-height: 0.8;
 }
-.cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-directive--info, .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-alert--note, .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-alert--info {
-  --directive-border: #0969da;
-  --directive-bg: rgba(9, 105, 218, 0.07);
-  --directive-color: #0969da;
+/* 语义色阶（DESIGN.md §3.2）：一律经 --theme-* 注入，随宣纸/炭焙自动调和，
+   禁止硬编码 GitHub 高饱和色。fallback 取同一色阶的温润纸墨默认值。 */
+.cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-directive--info, .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-directive--note, .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-alert--note, .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-alert--info {
+  --directive-border: var(--theme-info, #2e5c7a);
+  --directive-bg: var(--theme-info-bg, rgba(46, 92, 122, 0.07));
+  --directive-color: var(--theme-info, #2e5c7a);
 }
-.cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-directive--tip, .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-directive--note, .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-alert--tip {
-  --directive-border: #1a7f37;
-  --directive-bg: rgba(26, 127, 55, 0.07);
-  --directive-color: #1a7f37;
+.cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-directive--tip, .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-alert--tip {
+  --directive-border: var(--theme-tip, #2f6b4b);
+  --directive-bg: var(--theme-tip-bg, rgba(47, 107, 75, 0.07));
+  --directive-color: var(--theme-tip, #2f6b4b);
 }
 .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-directive--important, .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-alert--important {
-  --directive-border: #8250df;
-  --directive-bg: rgba(130, 80, 223, 0.08);
-  --directive-color: #8250df;
+  --directive-border: var(--theme-important, var(--theme-primary, #9b2c3e));
+  --directive-bg: var(--theme-important-bg, var(--theme-primary-soft, rgba(155, 44, 62, 0.06)));
+  --directive-color: var(--theme-important, var(--theme-primary, #9b2c3e));
 }
 .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-directive--warning, .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-alert--warning {
-  --directive-border: #d97706;
-  --directive-bg: rgba(217, 119, 6, 0.08);
-  --directive-color: #d97706;
+  --directive-border: var(--theme-warning, #9c631c);
+  --directive-bg: var(--theme-warning-bg, rgba(156, 99, 28, 0.08));
+  --directive-color: var(--theme-warning, #9c631c);
 }
 .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-directive--danger, .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-directive--caution, .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-alert--danger, .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-alert--caution {
-  --directive-border: #d1242f;
-  --directive-bg: rgba(209, 36, 47, 0.08);
-  --directive-color: #d1242f;
+  --directive-border: var(--theme-danger-text, #b53333);
+  --directive-bg: var(--theme-danger-bg, rgba(181, 51, 51, 0.09));
+  --directive-color: var(--theme-danger-text, #b53333);
 }
 .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-directive__header-content {
   /* Keep the widget inside CM's text line: block flex creates extra line boxes
@@ -73,11 +84,11 @@ Container Directive (Admonition) Styling
   box-sizing: border-box;
   align-items: center;
   gap: 0.45rem;
-  font-size: 0.85em;
-  font-weight: 700;
-  letter-spacing: 0.02em;
+  font-size: 0.88em;
+  font-weight: 600;
+  letter-spacing: 0;
   line-height: inherit;
-  color: var(--directive-color, var(--theme-primary, #0969da));
+  color: var(--directive-color, var(--theme-primary, #9b2c3e));
   user-select: none;
 }
 .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-directive__icon-wrap {

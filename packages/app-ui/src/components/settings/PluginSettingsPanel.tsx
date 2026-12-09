@@ -230,12 +230,10 @@ export function PluginSettingsPanel({
     // 组间距离交给 `settingsGroupStackClassName`，不在子分组上再叠 `mt-*`。
     <div className={settingsGroupStackClassName}>
       <section className={settingsModuleClassName} aria-labelledby="plugin-settings-title">
-        <div className="mb-3">
-          <h2 id="plugin-settings-title" className={settingsSectionTitleClassName}>
-            {t("settings.plugins.title")}
-          </h2>
-          <p className={settingsDescriptionClassName}>{t("settings.plugins.desc")}</p>
-        </div>
+        <h2 id="plugin-settings-title" className={settingsSectionTitleClassName}>
+          {t("settings.plugins.title")}
+        </h2>
+        <p className={settingsDescriptionClassName}>{t("settings.plugins.desc")}</p>
 
         <div className="grid gap-2.5">
           {OFFICIAL_SYNTAX_PLUGINS_METADATA.map((descriptor) => {
@@ -251,9 +249,9 @@ export function PluginSettingsPanel({
           })}
 
           {!children && (
-            <div className="flex items-center justify-between gap-3 rounded-lg border border-dashed border-[var(--theme-border-strong)] bg-[var(--theme-chrome)]/30 px-4 py-2 transition-colors">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="flex size-8 shrink-0 items-center justify-center rounded-md border border-[var(--theme-border)] bg-[var(--theme-surface)]">
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-dashed border-[var(--theme-hairline)] bg-[var(--theme-card-bg)]/60 px-4 py-2.5 transition-colors">
+              <div className="flex min-w-0 items-center gap-3">
+                <div className="flex size-8 shrink-0 items-center justify-center rounded-md border border-[var(--theme-hairline)] bg-[var(--theme-surface)]">
                   <PuzzleIcon />
                 </div>
                 <div className="min-w-0">

@@ -57,7 +57,7 @@ import { TitleBarHintedButton } from "./TitleBarHintedButton";
 
 /** 标题栏固定图标按钮（常驻可见；动态图标不使用这类槽位）。 */
 const titleBarButtonClassName =
-  "grid size-7 shrink-0 place-items-center rounded-lg border-0 bg-transparent text-[var(--theme-control-text)] transition-colors duration-150 ease-out hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] motion-reduce:transition-none [&_svg]:size-4 [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:stroke-[1.35] [&_svg]:[stroke-linecap:round] [&_svg]:[stroke-linejoin:round]";
+  "grid size-7 shrink-0 place-items-center rounded-lg border-0 bg-transparent text-[var(--theme-muted)] transition-[background-color,color,transform] duration-120 ease-out hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] motion-reduce:transition-none [&_svg]:size-4 [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:stroke-[1.5] [&_svg]:[stroke-linecap:round] [&_svg]:[stroke-linejoin:round]";
 
 /** 支持的文档度量指标列表 */
 const documentMetricKinds: readonly DocumentMetricKind[] = ["words", "lines", "characters"];
@@ -178,22 +178,26 @@ function UpdateActionButton({
       accessibleName={accessibleName}
       hint={label}
       className={cx(
-        "flex h-6 cursor-pointer items-center justify-center rounded-md border border-[var(--theme-primary-fill)] bg-[var(--theme-primary-fill)] text-[12px] font-medium leading-none text-white transition-colors duration-150 hover:bg-[color-mix(in_srgb,var(--theme-primary-fill)_88%,black)] hover:text-white focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] disabled:cursor-default disabled:opacity-70 motion-reduce:transition-none",
+        "ink-glass-chip h-[26px] cursor-pointer justify-center leading-none disabled:cursor-default disabled:opacity-75",
         compactWhenNarrow
-          ? "w-6 px-0 @min-[560px]:w-auto @min-[560px]:px-2"
-          : // 不可压缩（下载中/安装中/待重启）：始终显示文字，宽度随之变化
-            "w-auto px-2",
+          ? "w-[26px] !px-0 @min-[560px]:w-auto @min-[560px]:!px-[9px]"
+          : // 不可压缩（下载中/安装中/待重启）：始终显示圆点与文字，宽度随之变化
+            "w-auto !px-2.5",
       )}
       onClick={onClick}
       disabled={isBusy}
     >
-      <ArrowDownTrayIcon
+      {compactWhenNarrow ? (
+        <ArrowDownTrayIcon
+          aria-hidden="true"
+          className="size-3.5 shrink-0 text-[var(--theme-primary)] @min-[560px]:hidden"
+        />
+      ) : null}
+      <span
         aria-hidden="true"
         className={cx(
-          "size-3.5 shrink-0",
-          compactWhenNarrow && "@min-[560px]:hidden",
-          // 不可压缩时用文字表达状态，图标只会挤占本就紧张的空间。
-          !compactWhenNarrow && "hidden",
+          "size-1.5 shrink-0 rounded-full bg-[var(--theme-primary)]",
+          compactWhenNarrow ? "hidden @min-[560px]:inline-block" : "inline-block",
         )}
       />
       <span
@@ -265,7 +269,7 @@ function TitleBarOverflowMenu({
       </MenuButton>
       <MenuItems
         anchor={{ to: "bottom end", gap: 6, padding: 8 }}
-        className="z-[70] min-w-[220px] rounded-lg border border-[var(--theme-border)] bg-[var(--theme-surface)] p-1 text-[13px] text-[var(--theme-control-text)] shadow-[var(--theme-shadow)] outline-none backdrop-blur-xl"
+        className="ink-glass-surface ink-pop-in z-[70] min-w-[220px] origin-top-right rounded-xl border-0 p-1.5 text-[13px] text-[var(--theme-control-text)] outline-none"
       >
         <TitleBarMenuItem
           icon={<ShareIcon />}
@@ -275,7 +279,7 @@ function TitleBarOverflowMenu({
         />
         {hasActiveDocument ? (
           <>
-            <div className="my-1 border-t border-[var(--theme-border)]" />
+            <hr className="ink-hairline-divider my-1" />
             <TitleBarMenuItem
               icon={<ArrowUpOnSquareIcon />}
               label={t("editor.titleBar.exportHtml")}
@@ -291,7 +295,7 @@ function TitleBarOverflowMenu({
               label={t("editor.titleBar.copyAsHtml")}
               onSelect={onCopyAsHtml}
             />
-            <div className="my-1 border-t border-[var(--theme-border)]" />
+            <hr className="ink-hairline-divider my-1" />
             <TitleBarMenuItem
               icon={<ClockIcon />}
               label={t("editor.titleBar.history")}
@@ -299,7 +303,7 @@ function TitleBarOverflowMenu({
             />
           </>
         ) : null}
-        <div className="my-1 border-t border-[var(--theme-border)]" />
+        <hr className="ink-hairline-divider my-1" />
         <TitleBarMenuItem
           icon={<RectangleGroupIcon />}
           label={
@@ -329,17 +333,20 @@ function TitleBarMenuItem({
         <button
           type="button"
           className={cx(
-            "flex h-8 w-full items-center gap-2 rounded border-0 bg-transparent px-2 text-left text-[13px] text-[var(--theme-control-text)] transition-colors",
+            "flex h-8 w-full items-center gap-2 rounded-lg border-0 bg-transparent px-2 text-left text-[13px] text-[var(--theme-control-text)] transition-[background-color,color,transform] duration-100 active:scale-[0.98] motion-reduce:transition-none",
             focus && "bg-[var(--theme-control-hover)] text-[var(--theme-title)]",
           )}
           onClick={onSelect}
         >
-          <span className="grid size-4 shrink-0 place-items-center [&_svg]:size-4 [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:stroke-[1.35] [&_svg]:[stroke-linecap:round] [&_svg]:[stroke-linejoin:round]">
+          <span className="grid size-4 shrink-0 place-items-center [&_svg]:size-4 [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:stroke-[1.5] [&_svg]:[stroke-linecap:round] [&_svg]:[stroke-linejoin:round]">
             {icon}
           </span>
           <span className="min-w-0 flex-1 truncate">{label}</span>
           {shortcut ? (
-            <kbd aria-hidden="true" className="text-[11px] font-sans text-[var(--theme-muted)]">
+            <kbd
+              aria-hidden="true"
+              className="font-sans text-[11px] tabular-nums text-[var(--theme-muted)]"
+            >
               {shortcut}
             </kbd>
           ) : null}
@@ -373,13 +380,13 @@ function DocumentMetricMenu({
 
   return (
     <Menu as="div" className="relative">
-      <MenuButton className="flex h-[28px] min-w-[76px] items-center justify-center gap-1 rounded border-0 bg-transparent px-2 text-[13px] font-medium leading-none text-[var(--theme-control-text)] hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)]">
+      <MenuButton className="flex h-7 items-center justify-center gap-1 rounded-lg border-0 bg-transparent px-2 text-[12px] font-normal leading-none tabular-nums text-[var(--theme-muted)] transition-[background-color,color,transform] duration-120 ease-out hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] motion-reduce:transition-none">
         <span>{getDocumentMetricLabel(metricKind, metrics)}</span>
         <ChevronUpDownIcon className="size-3.5 shrink-0 stroke-[1.5]" aria-hidden="true" />
       </MenuButton>
       <MenuItems
         anchor={{ to: "bottom end", gap: 6, padding: 8 }}
-        className="z-[70] min-w-[132px] rounded-lg border border-[var(--theme-border)] bg-[var(--theme-surface)] p-1 text-[13px] text-[var(--theme-control-text)] shadow-[var(--theme-shadow)] outline-none backdrop-blur-xl"
+        className="ink-glass-surface ink-pop-in z-[70] min-w-[144px] origin-top-right rounded-xl border-0 p-1.5 text-[13px] text-[var(--theme-control-text)] outline-none"
       >
         {documentMetricKinds.map((kind) => (
           <MenuItem key={kind}>
@@ -387,14 +394,22 @@ function DocumentMetricMenu({
               <button
                 type="button"
                 className={cx(
-                  "flex h-8 w-full items-center justify-between gap-3 rounded border-0 bg-transparent px-2 text-left text-[13px] text-[var(--theme-control-text)]",
+                  "flex h-8 w-full items-center justify-between gap-3 rounded-lg border-0 bg-transparent px-2.5 text-left text-[13px] text-[var(--theme-control-text)] transition-[background-color,color,transform] duration-100 active:scale-[0.98] motion-reduce:transition-none",
                   focus && "bg-[var(--theme-control-hover)] text-[var(--theme-title)]",
-                  metricKind === kind && "font-[560] text-[var(--theme-title)]",
+                  metricKind === kind &&
+                    "bg-[var(--theme-primary-soft)] font-medium text-[var(--theme-primary)]",
                 )}
                 onClick={() => onMetricKindChange(kind)}
               >
                 <span>{metricLabels[kind]}</span>
-                <span className="text-[12px] text-[var(--theme-muted)]">
+                <span
+                  className={cx(
+                    "text-[12px] tabular-nums",
+                    metricKind === kind
+                      ? "text-[var(--theme-primary)]"
+                      : "text-[var(--theme-muted)]",
+                  )}
+                >
                   {getDocumentMetricLabel(kind, metrics)}
                 </span>
               </button>
@@ -444,25 +459,22 @@ function OutlinePopover({
             <ListBulletIcon aria-hidden="true" />
           </PopoverButton>
           <PopoverPanel
-            anchor={{ to: "bottom end", gap: 12, padding: 12 }}
-            className="z-[70] w-[min(360px,calc(100vw_-_32px))] rounded-xl border border-[var(--theme-border)] bg-[var(--theme-surface)] text-[var(--theme-text)] shadow-[var(--theme-shadow)] outline-none backdrop-blur-xl"
+            anchor={{ to: "bottom end", gap: 8, padding: 12 }}
+            className="ink-glass-surface ink-pop-in z-[70] w-[min(340px,calc(100vw_-_32px))] origin-top-right rounded-xl border-0 text-[var(--theme-text)] outline-none"
           >
-            <span
-              className="absolute right-[16px] top-[-6px] size-3 rotate-45 border-l border-t border-[var(--theme-border)] bg-[var(--theme-surface)]"
-              aria-hidden="true"
-            />
-            <div className="relative z-10 flex h-[48px] items-center border-b border-[var(--theme-border)] px-4">
-              <h2 className="m-0 text-[17px] font-medium leading-none text-[var(--theme-title)]">
+            <div className="flex h-11 items-center px-4">
+              <h2 className="m-0 text-[15px] font-medium leading-none text-[var(--theme-title)]">
                 {t("editor.outline.title")}
               </h2>
             </div>
+            <hr className="ink-hairline-divider" />
             {outline.length === 0 ? (
               <p className="m-0 px-4 py-5 text-[13px] leading-5 text-[var(--theme-control-subtle)]">
                 {t("editor.outline.empty")}
               </p>
             ) : (
               <nav
-                className="max-h-[min(420px,calc(100vh_-_120px))] overflow-auto p-2"
+                className="max-h-[min(420px,calc(100vh_-_120px))] overflow-x-hidden overflow-y-auto p-2"
                 aria-label={t("editor.outline.navAria")}
               >
                 {outline.map((item) => {
@@ -472,9 +484,10 @@ function OutlinePopover({
                       type="button"
                       key={`${item.id}-${item.line}`}
                       className={cx(
-                        "flex min-h-8 w-full items-center rounded-lg border-0 bg-transparent py-1 pr-2 text-left text-[13px] leading-[1.35] text-[var(--theme-control-text)] hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] focus-visible:bg-[var(--theme-control-hover)] focus-visible:text-[var(--theme-title)] focus-visible:outline-none",
-                        active &&
-                          "bg-[var(--theme-control-active)] font-[560] text-[var(--theme-title)]",
+                        "mb-0.5 flex h-8 min-h-8 w-full min-w-0 items-center rounded-lg border-0 bg-transparent pr-2.5 text-left text-[13px] leading-[1.35] transition-colors duration-120 ease-out hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] active:scale-[0.98] focus-visible:bg-[var(--theme-control-hover)] focus-visible:text-[var(--theme-title)] focus-visible:outline-none motion-reduce:transition-none",
+                        active
+                          ? "bg-[var(--theme-primary-soft)] font-medium text-[var(--theme-primary)]"
+                          : "text-[var(--theme-control-text)]",
                       )}
                       style={{ paddingLeft: 10 + (item.level - 1) * 14 }}
                       title={item.text}
@@ -490,9 +503,7 @@ function OutlinePopover({
                         });
                       }}
                     >
-                      <span className="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
-                        {item.text}
-                      </span>
+                      <span className="min-w-0 flex-1 truncate">{item.text}</span>
                     </button>
                   );
                 })}

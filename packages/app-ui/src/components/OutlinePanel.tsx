@@ -27,12 +27,12 @@ export function OutlinePanel({ outline, activeId = null, onJump }: OutlinePanelP
 
     // Keep the active section visible while the user scrolls the editor, but do
     // not steal page focus; this mirrors IDE outline behavior.
-    activeItemRef.current?.scrollIntoView({ block: "nearest" });
+    activeItemRef.current?.scrollIntoView?.({ block: "nearest" });
   }, [activeId]);
 
   if (outline.length === 0) {
     return (
-      <div className="p-3 text-[13px] text-[var(--theme-control-subtle)]">
+      <div className="px-4 py-3 text-[13px] text-[var(--theme-control-subtle)]">
         {t("editor.outline.empty")}
       </div>
     );
@@ -40,7 +40,7 @@ export function OutlinePanel({ outline, activeId = null, onJump }: OutlinePanelP
 
   return (
     <nav
-      className="outline-panel-scrollbar min-h-0 flex-1 overflow-auto pb-4 pt-2"
+      className="outline-panel-scrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-2 pb-14 pt-1"
       aria-label={t("editor.outline.navAria")}
     >
       {outline.map((item) => {
@@ -53,14 +53,16 @@ export function OutlinePanel({ outline, activeId = null, onJump }: OutlinePanelP
             ref={active ? activeItemRef : undefined}
             aria-current={active ? "location" : undefined}
             className={classNames(
-              "flex min-h-7 w-full items-center overflow-hidden border-0 bg-transparent py-0 text-left text-[13px] leading-[1.35] text-ellipsis whitespace-nowrap text-[var(--theme-control-text)] transition-colors duration-150 ease-out hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] focus-visible:bg-[var(--theme-control-hover)] focus-visible:text-[var(--theme-title)] focus-visible:outline-none",
-              active && "bg-[var(--theme-control-active)] font-[560] text-[var(--theme-title)]",
+              "mb-0.5 flex h-8 min-h-8 w-full min-w-0 items-center overflow-hidden rounded-lg border-0 bg-transparent pr-2.5 text-left text-[13px] leading-[1.35] transition-colors duration-120 ease-out hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] focus-visible:bg-[var(--theme-control-hover)] focus-visible:text-[var(--theme-title)] focus-visible:outline-none",
+              active
+                ? "bg-[var(--theme-primary-soft)] font-medium text-[var(--theme-primary)]"
+                : "text-[var(--theme-control-text)]",
             )}
-            style={{ paddingLeft: 16 + (item.level - 1) * 14 }}
+            style={{ paddingLeft: 10 + (item.level - 1) * 14 }}
             onClick={() => onJump({ line: item.line, level: item.level, text: item.text })}
             title={item.text}
           >
-            {item.text}
+            <span className="min-w-0 flex-1 truncate">{item.text}</span>
           </button>
         );
       })}

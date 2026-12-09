@@ -10,27 +10,35 @@
 
 export const codeBlockCss = String.raw`
 /* ── 代码块卡片与三段式 Header ── */
+/* → 代码块卡片：无四周硬边（DESIGN.md §6）。
+   边界完全由纸面色阶块表达：顶栏 --theme-code-head 比正文 --theme-code-bg 亮/沉一层，
+   两者之间只留一根发丝线（--theme-hairline-soft），不再有 1px 实线框。 */
 .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-code-toolbar {
   display: flex;
   align-items: center;
   gap: 0.5rem;
   padding: 0.28rem 0.65rem;
-  border-top-left-radius: var(--theme-radius-base, 6px);
-  border-top-right-radius: var(--theme-radius-base, 6px);
-  background: var(--theme-code-gutter-bg, var(--theme-bg-muted, #f6f8fa));
-  border: 1px solid var(--theme-code-border, var(--theme-border, #d8dee4));
-  border-bottom: 1px solid var(--theme-border, rgba(0, 0, 0, 0.06));
+  border: 0;
+  border-bottom: 1px solid var(--theme-hairline-soft, var(--theme-code-border, transparent));
+  border-top-left-radius: var(--theme-radius-base, 11px);
+  border-top-right-radius: var(--theme-radius-base, 11px);
+  background: var(--theme-code-head, var(--theme-code-gutter-bg, #ece7de));
   color: var(--theme-control-subtle, var(--theme-muted, #6e7781));
   font-size: 0.76rem;
   user-select: none;
   transition:
     background var(--cm-transition-fast, 120ms cubic-bezier(0.22, 1, 0.36, 1)),
-    border-color var(--cm-transition-fast, 120ms cubic-bezier(0.22, 1, 0.36, 1)),
     color var(--cm-transition-fast, 120ms cubic-bezier(0.22, 1, 0.36, 1));
 }
+/* 活动编辑态只用幅度极小的色阶抬升表达（不再改边框色）：
+   与代码行 8% 同名色混合保持同一强度，避免“选中整块”的闪烁感。 */
 .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-code-toolbar--active {
   color: var(--theme-text, currentColor);
-  border-color: var(--theme-border-strong, var(--theme-border, #afb8c1));
+  background: color-mix(
+    in srgb,
+    var(--theme-code-head, var(--theme-code-gutter-bg, #ece7de)) 92%,
+    var(--theme-title, #181614) 8%
+  );
 }
 .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-code-toolbar__language {
   border: 1px solid transparent;
@@ -97,16 +105,15 @@ export const codeBlockCss = String.raw`
   );
   font-size: 0.88em;
   line-height: 1.65;
-  background: var(--theme-code-bg, var(--theme-bg-muted, #f6f8fa));
-  border-left: 1px solid var(--theme-code-border, var(--theme-border, #d8dee4));
-  border-right: 1px solid var(--theme-code-border, var(--theme-border, #d8dee4));
+  /* 无左右硬边框：代码行的左右边界与正文列对齐（border-box 下不会因去边框而变宽）。 */
+  background: var(--theme-code-bg, var(--theme-bg-muted, #f3efe8));
+  border-left: 0;
+  border-right: 0;
   padding-inline: 0.85rem;
   color: var(--theme-code, var(--theme-text, currentColor));
   outline: 0 !important;
   outline-width: 0px !important;
-  transition:
-    background var(--cm-transition-fast, 120ms cubic-bezier(0.22, 1, 0.36, 1)),
-    border-color var(--cm-transition-fast, 120ms cubic-bezier(0.22, 1, 0.36, 1));
+  transition: background var(--cm-transition-fast, 120ms cubic-bezier(0.22, 1, 0.36, 1));
 }
 .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-code-line.cm-md-code-line-numbered {
   position: relative;
@@ -137,21 +144,23 @@ export const codeBlockCss = String.raw`
   padding-top: 0.45rem;
 }
 .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-code-line--last {
-  border-bottom: 1px solid var(--theme-code-border, var(--theme-border, #d8dee4));
-  border-bottom-left-radius: var(--theme-radius-base, 6px);
-  border-bottom-right-radius: var(--theme-radius-base, 6px);
+  /* 末行无底硬边：卡片底部靠两个底角圆角收口（与顶栏的顶部圆角对称）。 */
+  border-bottom: 0;
+  border-bottom-left-radius: var(--theme-radius-base, 11px);
+  border-bottom-right-radius: var(--theme-radius-base, 11px);
   padding-bottom: 0.45rem;
 }
 .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-code-block-spacer {
   height: 0.65rem;
   pointer-events: none;
 }
+/* 活动代码块：仅给极微弱的色阶抬升（8% 同名色混合），绝不恢复边框。 */
 .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-code-line--active {
-  border-left-color: var(--theme-border-strong, var(--theme-border, #afb8c1));
-  border-right-color: var(--theme-border-strong, var(--theme-border, #afb8c1));
-}
-.cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-code-line--last.cm-md-code-line--active {
-  border-bottom-color: var(--theme-border-strong, var(--theme-border, #afb8c1));
+  background: color-mix(
+    in srgb,
+    var(--theme-code-bg, var(--theme-bg-muted, #f3efe8)) 92%,
+    var(--theme-title, #181614) 8%
+  );
 }
 /* 行/列块手柄（Notion 式 ⋮⋮）：默认透明，悬停表格时显示。 */
 .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-table-widget__handle {

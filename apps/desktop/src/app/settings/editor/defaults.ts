@@ -2,6 +2,8 @@
  * @fileoverview 编辑器显示偏好默认值、校验器与规范化函数 (Editor Defaults & Normalizers)
  */
 
+import { WYSIWYG_FONT_SIZE_MAX, WYSIWYG_FONT_SIZE_MIN } from "@md-editor/app-ui";
+
 import type { EditorDisplaySettings, PluginSettings } from "./types.ts";
 
 function isRecord(input: unknown): input is Record<string, unknown> {
@@ -112,7 +114,10 @@ export function normalizeEditorDisplaySettings(input: unknown): EditorDisplaySet
 }
 
 /**
- * 限制字号在 [13, 22] 像素合理可读区间
+ * 限制字号在 `[WYSIWYG_FONT_SIZE_MIN, WYSIWYG_FONT_SIZE_MAX]`（即 13–22 px）合理可读区间
+ *
+ * 区间的唯一事实来源是 `@md-editor/app-ui` 的 `editor-fonts.ts`（设置页步进器的
+ * min/max 也用同一对常量），这里只消费常量、不重复声明字面量，避免两处漂移。
  */
 export function normalizeWysiwygFontSize(input: unknown): number {
   const value =
@@ -126,5 +131,5 @@ export function normalizeWysiwygFontSize(input: unknown): number {
     return DEFAULT_EDITOR_DISPLAY_SETTINGS.wysiwygFontSize;
   }
 
-  return Math.min(Math.max(Math.round(value), 13), 22);
+  return Math.min(Math.max(Math.round(value), WYSIWYG_FONT_SIZE_MIN), WYSIWYG_FONT_SIZE_MAX);
 }

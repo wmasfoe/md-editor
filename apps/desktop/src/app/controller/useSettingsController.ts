@@ -14,14 +14,17 @@ import {
 } from "../ai/local-ai-model";
 
 import {
-  destroyCurrentSettingsWindow,
+  hideCurrentSettingsWindow,
+  listenToSettingsWindowShown,
   revealCurrentSettingsWindow,
+  syncNativeWindowTheme,
 } from "../../desktop/settings-window";
 import { sendUpdateCommand } from "../updates/update-bridge";
 import {
   keyboardShortcutLabel,
   createAppThemePreviewSession,
   createAppEditorPreviewSession,
+  loadAppSettings,
   listenToAppSettingsChanged,
   normalizeAiSettings,
   normalizeEditorDisplaySettings,
@@ -117,7 +120,15 @@ export function useSettingsController({
   >({});
   const [isCheckingModelUpdates, setIsCheckingModelUpdates] = useState(false);
   const hasInitialized = useRef(false);
-  const hasRevealedSettingsWindow = useRef(false);
+  // 热复用：原生侧只负责「通知 + 兜底」，窗口何时可见由前端的 reveal 决定；
+  // 每次 settings-window-shown 事件推进一个请求号，layout effect 据此重新承担一次 reveal。
+  const [revealRequestId, setRevealRequestId] = useState(0);
+  // -1 表示「尚未有 layout effect 承担过 reveal」，首次挂载（冷建）即为待 reveal 状态。
+  const settledRevealRequestId = useRef(-1);
+  const suppressedThemeDraftRef = useRef<AppThemeSettings | null>(null);
+  const suppressedEditorDraftRef = useRef<EditorDisplaySettings | null>(null);
+  const latestPersistedSettingsRef = useRef(loadedSettings);
+  latestPersistedSettingsRef.current = loadedSettings;
   const [themePreviewSession] = useState(() => createAppThemePreviewSession());
   const [editorPreviewSession] = useState(() => createAppEditorPreviewSession());
 
@@ -141,6 +152,8 @@ export function useSettingsController({
   }, []);
 
   const syncDrafts = useCallback((next: AppSettings) => {
+    suppressedThemeDraftRef.current = next.theme;
+    suppressedEditorDraftRef.current = next.editor;
     setShortcutDrafts(createShortcutDrafts(next.shortcuts));
     setAssetsDirectoryDraft(next.assetsDirectory);
     setEditorSettingsDraft(next.editor);
@@ -178,6 +191,34 @@ export function useSettingsController({
     return listenToAppSettingsChanged((next) => syncDrafts(next));
   }, [surface, syncDrafts]);
 
+  // 热复用同步：隐藏的设置窗口再次显示时异步重新读取持久化设置，确保草稿与磁盘状态一致。
+  useEffect(() => {
+    if (surface !== "settings-window") return;
+    let disposed = false;
+    const stopListening = listenToSettingsWindowShown(() => {
+      void loadAppSettings()
+        .then((latest) => {
+          if (disposed) return;
+          latestPersistedSettingsRef.current = latest;
+          syncDrafts(latest);
+          setSettingsErrorMessage(null);
+          void changeLanguage(latest.language);
+          // 原生侧不再先行 show：读盘并重算草稿后推进 reveal 请求，由下方 layout effect
+          // 在「应用主题 CSS → 两帧合成提交」之后调用 revealCurrentSettingsWindow()。
+          setRevealRequestId((current) => current + 1);
+        })
+        .catch((error: unknown) => {
+          if (!disposed) {
+            setSettingsErrorMessage(formatActionError(error, "设置读取失败。"));
+          }
+        });
+    });
+    return () => {
+      disposed = true;
+      stopListening?.();
+    };
+  }, [surface, syncDrafts]);
+
   const applyLocalModelStatus = useCallback((status: LocalAiModelCommandStatus) => {
     // 模型状态从命令结果和进度事件两路进入，同步到全量字典与当前选中草稿
     setAllModelStatuses((prev) => ({
@@ -198,6 +239,11 @@ export function useSettingsController({
   // 设置窗口主题草稿实时广播给主窗口预览
   useEffect(() => {
     if (surface !== "settings-window" || !hasInitialized.current) return;
+    if (suppressedThemeDraftRef.current === themeDraft) {
+      suppressedThemeDraftRef.current = null;
+      return;
+    }
+    suppressedThemeDraftRef.current = null;
     void themePreviewSession.publish(themeDraft).catch((error: unknown) => {
       console.warn("主题预览广播失败", error);
     });
@@ -206,6 +252,11 @@ export function useSettingsController({
   // 设置窗口编辑器排版与字体草稿实时广播给主窗口预览
   useEffect(() => {
     if (surface !== "settings-window" || !hasInitialized.current) return;
+    if (suppressedEditorDraftRef.current === editorSettingsDraft) {
+      suppressedEditorDraftRef.current = null;
+      return;
+    }
+    suppressedEditorDraftRef.current = null;
     void editorPreviewSession.publish(editorSettingsDraft).catch((error: unknown) => {
       console.warn("编辑器字体预览广播失败", error);
     });
@@ -213,27 +264,31 @@ export function useSettingsController({
 
   // 应用主题 CSS（设置窗口或内嵌设置页打开时应用草稿主题）
   useLayoutEffect(() => {
-    if (surface !== "settings-window") return;
-    if (!hasRevealedSettingsWindow.current) {
-      hasRevealedSettingsWindow.current = true;
-      const initialTheme = applyThemeBeforeWindowReveal(themeDraft, revealCurrentSettingsWindow);
-      let didReveal = false;
-      void initialTheme.revealed
-        .then(() => {
-          didReveal = true;
-        })
-        .catch((error: unknown) => {
-          setSettingsErrorMessage(formatActionError(error, "设置窗口显示失败。"));
-        });
-      return () => {
-        initialTheme.dispose();
-        // React StrictMode 会重放 layout effect；未显示时允许下一次 setup 重新承担 reveal。
-        if (!didReveal) hasRevealedSettingsWindow.current = false;
-      };
+    if (surface !== "settings-window") {
+      return applyCustomThemeCss(themeDraft);
     }
-
-    return applyCustomThemeCss(themeDraft);
-  }, [surface, themeDraft]);
+    void syncNativeWindowTheme(themeDraft.mode);
+    if (settledRevealRequestId.current === revealRequestId) {
+      return applyCustomThemeCss(themeDraft);
+    }
+    // 冷建与热复用共用同一条「先水合、后 show」门控：
+    // 主题 CSS（含自定义 CSS 预加载）应用完成后才调用 reveal，避免首帧暴露上一轮旧主题/旧草稿。
+    settledRevealRequestId.current = revealRequestId;
+    const pendingReveal = applyThemeBeforeWindowReveal(themeDraft, revealCurrentSettingsWindow);
+    let didReveal = false;
+    void pendingReveal.revealed
+      .then(() => {
+        didReveal = true;
+      })
+      .catch((error: unknown) => {
+        setSettingsErrorMessage(formatActionError(error, "设置窗口显示失败。"));
+      });
+    return () => {
+      pendingReveal.dispose();
+      // React StrictMode 会重放 layout effect；未显示时允许下一次 setup 重新承担 reveal。
+      if (!didReveal) settledRevealRequestId.current = -1;
+    };
+  }, [surface, themeDraft, revealRequestId]);
 
   // 本地模型进度监听
   useEffect(() => {
@@ -270,17 +325,21 @@ export function useSettingsController({
     await editorPreviewSession.publish(null);
   }, [editorPreviewSession]);
 
+  const hideSettingsWindowAfterRollback = useCallback(async () => {
+    const persisted = latestPersistedSettingsRef.current;
+    await Promise.all([restoreSavedThemePreview(), restoreSavedEditorPreview()]);
+    await changeLanguage(persisted.language);
+    await publishAppLanguagePreview(null);
+    await hideCurrentSettingsWindow();
+    setSettingsErrorMessage(null);
+    syncDrafts(persisted);
+  }, [restoreSavedEditorPreview, restoreSavedThemePreview, syncDrafts]);
+
   const closeSettings = useCallback(() => {
     if (surface === "settings-window") {
-      void Promise.all([restoreSavedThemePreview(), restoreSavedEditorPreview()])
-        .then(() => {
-          void changeLanguage(loadedSettings.language);
-          void publishAppLanguagePreview(null);
-          return destroyCurrentSettingsWindow();
-        })
-        .catch((error: unknown) => {
-          setSettingsErrorMessage(formatActionError(error, "设置窗口关闭失败。"));
-        });
+      void hideSettingsWindowAfterRollback().catch((error: unknown) => {
+        setSettingsErrorMessage(formatActionError(error, "设置窗口关闭失败。"));
+      });
       return;
     }
     closeEmbedded();
@@ -294,19 +353,13 @@ export function useSettingsController({
     );
   }, [
     closeEmbedded,
+    hideSettingsWindowAfterRollback,
     loadedSettings,
     restoreSavedEditorPreview,
     restoreSavedThemePreview,
     surface,
     syncDrafts,
   ]);
-
-  const destroySettingsWindowAfterRollback = useCallback(async () => {
-    await Promise.all([restoreSavedThemePreview(), restoreSavedEditorPreview()]);
-    await changeLanguage(loadedSettings.language);
-    await publishAppLanguagePreview(null);
-    await destroyCurrentSettingsWindow();
-  }, [loadedSettings.language, restoreSavedEditorPreview, restoreSavedThemePreview]);
 
   const captureShortcutDraft = useCallback((id: string, key: string) => {
     setShortcutDrafts((current) => ({ ...current, [id]: keyboardShortcutLabel(key) }));
@@ -370,7 +423,7 @@ export function useSettingsController({
         openaiModel: aiSettingsDraft.endpoints.openai.model,
         hasApiKey: Boolean(aiSettingsDraft.endpoints.openai.apiKey),
       });
-      await saveAppSettings({
+      const nextSettings: AppSettings = {
         shortcuts: normalizedShortcuts,
         assetsDirectory: nextAssetsDirectory,
         editor: normalizeEditorDisplaySettings(editorSettingsDraft),
@@ -381,7 +434,9 @@ export function useSettingsController({
         language: languageDraft,
         errorReporting: errorReportingDraft,
         mcpBridge: mcpBridgeDraft,
-      });
+      };
+      await saveAppSettings(nextSettings);
+      latestPersistedSettingsRef.current = nextSettings;
       await Promise.all([themePreviewSession.publish(null), editorPreviewSession.publish(null)]);
       if (surface === "settings-window") {
         void publishAppLanguagePreview(null);
@@ -392,7 +447,7 @@ export function useSettingsController({
         await closeSettingsSurfaceAfterSave({
           surface,
           closeEmbeddedSettings: closeEmbedded,
-          closeSettingsWindow: destroyCurrentSettingsWindow,
+          closeSettingsWindow: hideCurrentSettingsWindow,
           showSavedToast: () =>
             showToast(t("toasts.settingsSaved", { defaultValue: "设置已保存。" })),
         });
@@ -596,7 +651,7 @@ export function useSettingsController({
     chooseThemeCss,
     clearThemeCss,
     closeSettings,
-    destroySettingsWindowAfterRollback,
+    hideSettingsWindowAfterRollback,
     captureShortcutDraft,
     resetShortcutDraft,
     saveSettings,

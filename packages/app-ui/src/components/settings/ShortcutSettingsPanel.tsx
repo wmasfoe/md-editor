@@ -6,13 +6,17 @@ import type { KeyboardEvent, ReactNode } from "react";
 import { ArrowPathIcon } from "@heroicons/react/24/outline";
 import { useTranslation } from "@md-editor/i18n";
 import {
+  settingsCardClassName,
   settingsDescriptionClassName,
   settingsFieldLabelClassName,
-  settingsInputClassName,
+  settingsFieldRowClassName,
   settingsGroupStackClassName,
+  settingsInputClassName,
+  settingsKbdClassName,
   settingsModuleClassName,
+  settingsRowClassName,
+  settingsRowDescClassName,
   settingsSectionTitleClassName,
-  settingsSubsectionTitleClassName,
 } from "./settings-styles";
 
 export interface ShortcutItemData {
@@ -55,29 +59,22 @@ export function ShortcutSettingsPanel({
   return (
     <div className={settingsGroupStackClassName}>
       <section className={settingsModuleClassName} aria-labelledby="shortcut-settings-title">
-        <div className="mb-3">
-          <h2 id="shortcut-settings-title" className={settingsSectionTitleClassName}>
-            {t("settings.shortcuts.title")}
-          </h2>
-          <p className={settingsDescriptionClassName}>{t("settings.shortcuts.desc")}</p>
-        </div>
+        <h2 id="shortcut-settings-title" className={settingsSectionTitleClassName}>
+          {t("settings.shortcuts.title")}
+        </h2>
+        <p className={settingsDescriptionClassName}>{t("settings.shortcuts.desc")}</p>
 
         {/* 分类展示模式（uTools 格式） */}
         {categories ? (
           <div className="grid gap-4">
             {categories.map((category) => (
-              <div key={category.title} className="grid gap-2">
-                <h3 className={settingsSubsectionTitleClassName}>{category.title}</h3>
-                <div className="grid gap-1.5">
+              <div key={category.title}>
+                <h3 className={settingsSectionTitleClassName}>{category.title}</h3>
+                <div className={settingsCardClassName}>
                   {category.items.map((item) => (
-                    <div
-                      key={item.desc}
-                      className="flex items-center justify-between gap-3 rounded-lg border border-[var(--theme-border)] bg-[var(--theme-chrome)]/40 px-3 py-2 text-xs"
-                    >
-                      <span className="text-[var(--theme-text)]">{item.desc}</span>
-                      <kbd className="rounded border border-[var(--theme-border-strong)] bg-[var(--theme-surface)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--theme-title)]">
-                        {item.key}
-                      </kbd>
+                    <div key={item.desc} className={settingsRowClassName}>
+                      <span className={settingsFieldLabelClassName}>{item.desc}</span>
+                      <kbd className={settingsKbdClassName}>{item.key}</kbd>
                     </div>
                   ))}
                 </div>
@@ -86,7 +83,7 @@ export function ShortcutSettingsPanel({
           </div>
         ) : (
           /* 标准列表模式（Desktop / Web 格式） */
-          <div className="grid gap-2.5">
+          <div className={settingsCardClassName}>
             {shortcuts.map((shortcut) => {
               const translate = t as (key: string, options?: { defaultValue?: string }) => string;
               const label = shortcut.commandId
@@ -98,18 +95,11 @@ export function ShortcutSettingsPanel({
               const isCustom = shortcut.defaultKey && currentKey !== shortcut.defaultKey;
 
               return (
-                <div
-                  key={shortcut.id}
-                  className={`grid items-center gap-2.5 max-[760px]:grid-cols-1 ${
-                    mode === "editable"
-                      ? "grid-cols-[minmax(150px,1fr)_minmax(160px,220px)_30px]"
-                      : "grid-cols-[minmax(150px,1fr)_minmax(160px,220px)]"
-                  }`}
-                >
-                  <span className="min-w-0">
+                <div key={shortcut.id} className={settingsFieldRowClassName}>
+                  <span className="min-w-0 flex-1">
                     <strong className={settingsFieldLabelClassName}>{label}</strong>
                     {shortcut.defaultKey ? (
-                      <small className="block overflow-hidden text-ellipsis whitespace-nowrap text-xs text-[var(--theme-muted)]">
+                      <small className={`block truncate ${settingsRowDescClassName}`}>
                         {t("settings.shortcuts.defaultShortcut", {
                           key: shortcut.defaultKey,
                         })}
@@ -117,35 +107,37 @@ export function ShortcutSettingsPanel({
                     ) : null}
                   </span>
 
-                  <input
-                    data-settings-shortcut-input="true"
-                    className={settingsInputClassName}
-                    value={currentKey}
-                    onKeyDown={
-                      onCaptureShortcut
-                        ? (event) => onCaptureShortcut(shortcut.id, event)
-                        : undefined
-                    }
-                    onChange={() => undefined}
-                    readOnly
-                    spellCheck={false}
-                    aria-label={t("settings.shortcuts.ariaShortcut", { name: label })}
-                  />
+                  <div className="flex w-[240px] max-w-full shrink-0 items-center gap-1.5 max-[560px]:w-full">
+                    <input
+                      data-settings-shortcut-input="true"
+                      className={`${settingsInputClassName} min-w-0 flex-1 font-mono text-[12px]`}
+                      value={currentKey}
+                      onKeyDown={
+                        onCaptureShortcut
+                          ? (event) => onCaptureShortcut(shortcut.id, event)
+                          : undefined
+                      }
+                      onChange={() => undefined}
+                      readOnly
+                      spellCheck={false}
+                      aria-label={t("settings.shortcuts.ariaShortcut", { name: label })}
+                    />
 
-                  {mode === "editable" && onResetShortcut ? (
-                    <button
-                      type="button"
-                      className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-[var(--theme-border-strong)] bg-[var(--theme-surface)] text-[var(--theme-control-text)] transition-colors hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] disabled:cursor-not-allowed disabled:opacity-40"
-                      disabled={!isCustom}
-                      onClick={() => onResetShortcut(shortcut.id)}
-                      title={t("settings.shortcuts.resetToDefault", { defaultValue: "恢复默认" })}
-                      aria-label={t("settings.shortcuts.resetToDefault", {
-                        defaultValue: "恢复默认",
-                      })}
-                    >
-                      <ArrowPathIcon className="h-4 w-4" aria-hidden="true" />
-                    </button>
-                  ) : null}
+                    {mode === "editable" && onResetShortcut ? (
+                      <button
+                        type="button"
+                        className="flex size-8 shrink-0 items-center justify-center rounded-lg border-0 bg-[var(--theme-control-hover)] text-[var(--theme-control-text)] transition-[background-color,color,transform] duration-150 hover:bg-[var(--theme-control-active)] hover:text-[var(--theme-title)] active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-[var(--theme-control-hover)] motion-reduce:transform-none"
+                        disabled={!isCustom}
+                        onClick={() => onResetShortcut(shortcut.id)}
+                        title={t("settings.shortcuts.resetToDefault", { defaultValue: "恢复默认" })}
+                        aria-label={t("settings.shortcuts.resetToDefault", {
+                          defaultValue: "恢复默认",
+                        })}
+                      >
+                        <ArrowPathIcon className="size-4" aria-hidden="true" />
+                      </button>
+                    ) : null}
+                  </div>
                 </div>
               );
             })}

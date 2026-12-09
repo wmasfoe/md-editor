@@ -127,7 +127,7 @@
 
 ## 同名变量在跨表面的差异（P6 补全）
 
-`--theme-editor-font-size` 在编辑画布上是第 71 条契约变量（默认 `inherit`），但在 `@md-editor/compiler` 的静态导出与打印模板里默认值是 `16px` / `11pt`（`templates/styles.ts:72,387`、`html-export.ts:202,204`），且静态导出会用 `!important` 硬写。写文档时不得表述为"编辑器单一契约"。
+`--theme-editor-font-size` 在编辑画布上是编辑器契约变量之一（历史上是第 71 条；Wave 2 追加 11 条语义色后 `THEME_VARIABLES` 共 82 条，默认 `inherit`），但在 `@md-editor/compiler` 的静态导出与打印模板里默认值是 `16px` / `11pt`（`templates/styles.ts:72,387`、`html-export.ts:202,204`），且静态导出会用 `!important` 硬写。写文档时不得表述为"编辑器单一契约"。
 
 ## 与测试的绑定
 
@@ -167,7 +167,7 @@
 | A-6 别名不遮蔽新 id | 去掉 `!realHeadingIds.has(legacySlug)` 条件 | 1 条红（`## テスト手順` + `## 手順` 出现重复 id） |
 | A-4/A-5 锚点端到端 | 让 `markdown-fidelity` 的 `extractHeadingOutline` 用自己的分配器（`x-<slug>`）与 compiler 分叉 | **16 条红** |
 | A-4/A-5 锚点端到端 | 破坏 compiler 侧 id 来源（改 `generateLegacyHeadingSlug` 的名字/实现） | **19 条红**（全量） |
-| T-5 变量条数 | 往 `THEME_VARIABLES` 加第 72 条 | 1 条红（条数是契约，不是跟随代码） |
+| T-5 变量条数 | 往 `THEME_VARIABLES` 加第 83 条 | 1 条红（条数是契约，不是跟随代码） |
 | utools 字号透传 | 删 `UtoolsApp` 的 `fontSize: settings.fontSize` | 1 条红（15px 会静默落回 inherit） |
 | PR#290-A1/C7 按模块名刷新 | 去掉按 key 分流、一律全量刷新 | 2 条红（Turndown 也派发、消毒器多派发解析索引） |
 | PR#290-A1/C7 监听器异常隔离 | 去掉 `notifyReady` 的逐项 try/catch | 1 条红（坏监听器挡住后续订阅者） |
@@ -247,6 +247,7 @@
 | 2026-11-28 | `@md-editor/core` | 108 → 118 | 38 → 41 | 外部磁盘变更的三向裁决与同篇文档核对：`decideExternalDiskChange` / `mergeMarkdownVersions` / `diffMarkdownChanges`（值）与 `DiskDocumentState` / `ExternalDiskDecision` / `ExternalConflictReason` / `ThreeWayMergeResult` / `MarkdownTextChange` / `ReconcileExternalContentInput` / `SaveConflictReason`（类型）。必须留在主入口而不是 `/internals`：这是宿主通用的编辑语义契约（刷新 / 安全合并 / 冲突），任何实现了「打开—保存」的宿主都要用同一份判定，否则 web / uTools / 移动端会各自写一份漂移的实现。磁盘 IO、版本令牌、落盘守卫仍留在宿主层（`packages/file-system` + 各端原生适配器）。 |
 | 2026-12-04 | `@md-editor/editor` | 55 → 57 | 9 → 9 | 本地 MCP 桥的落地契约：`SelectionReplacementRequest` / `SelectionReplacementResult`（均为类型，`CodeMirrorEditorPorts` 上新增 `applySelectionReplacement` 方法）。必须留在主入口：外部接入层（MCP 桥、AI 建议、插件）只应提供「版本 + 范围 + 原文 + 新文本」的意图，由编辑器自己校验过期、处理 IME 组合态并做单事务 + 独立历史落地；下沉到 `/internals` 会让每个接入层各自拼 `view.dispatch`，重新引入「过期写入」与「多步撤销」。版本/范围/原文校验与历史隔离仍留在 `renderer/controller/selection-replacement.ts`。 |
 | 2026-12-04 | `@md-editor/editor` | 55 → 58 | 9 → 9 | 中文排版规范化的端口契约：`CjkTypographyPlan` / `CjkTypographyPlanResult` / `CjkTypographyApplyResult`（均为类型，`CodeMirrorEditorPorts` 上新增 `planCjkTypography` / `applyCjkTypographyPlan` 两个方法）。必须留在主入口：宿主需要「先预览、确认后再单事务落地」的完整契约（计划自带文档版本与原文，过期即拒绝），下沉到 `/internals` 等于让 desktop / web 各自复述过期校验。规则与受保护范围仍在编辑器内部；只导出宿主真正消费的三个类型，`CjkTypographyEdit` / `CjkTypographyRange` 不对外。 |
+| 2026-12-09 | `@md-editor/editor` | 66 → 66 | 10 → 10 | `THEME_VARIABLES` 契约条数 71 → 82（入口导出面零变化）：UI 重设计 Wave 1 已在 `@md-editor/app-ui` 的 6 套内置主题里下发 `--theme-hairline` / `--theme-hairline-soft` / `--theme-code-head` / `--theme-info(-bg)` / `--theme-tip(-bg)` / `--theme-important(-bg)` / `--theme-warning(-bg)` 共 11 个语义令牌，但编辑器侧契约未登记，导致 `style-ownership.test.ts` 的双向断言（用到的必须已登记、登记的必须被使用）无法同时成立。Wave 2 的正文块级样式（提示卡片 / 引用块 / 代码块 / 表格）正是这 11 个令牌的消费者，故本轮补登记；它们属于渲染器样式契约而非入口 API，不得迁入 `/internals`。 |
 
 ## 已知例外：destroyed 后的只读端口
 

@@ -1,4 +1,5 @@
-import { ChevronRightIcon } from "@heroicons/react/24/outline";
+import { ChevronRightIcon, PlusIcon } from "@heroicons/react/24/outline";
+import { useTranslation } from "@md-editor/i18n";
 import type { MarkdownFileTreeNode } from "@md-editor/file-system";
 import { cx } from "../../lib/cx";
 import { FileKindIcon } from "./FileKindIcon";
@@ -40,6 +41,8 @@ export interface FileTreeNodeViewProps {
   readonly onOpenContextMenu: (event: React.MouseEvent, node: MarkdownFileTreeNode) => void;
   readonly onCommitEdit: (name: string) => void;
   readonly onCancelEdit: () => void;
+  /** 仅工作区根目录行传入：在根目录右侧展示「新建文档」微按钮。 */
+  readonly onCreateRootFile?: () => void;
 }
 
 /**
@@ -62,7 +65,9 @@ export function FileTreeNodeView({
   onOpenContextMenu,
   onCommitEdit,
   onCancelEdit,
+  onCreateRootFile,
 }: FileTreeNodeViewProps) {
+  const { t } = useTranslation();
   // 文件夹行：行缩进直接作为按钮的 paddingLeft，箭头从这一列开始。
   const rowPaddingLeft = BASE_PADDING_LEFT_PX + depth * DEPTH_INDENT_PX;
   // 文件行：没有箭头槽，用偏移补齐，使图标与同级文件夹图标严格同列。
@@ -104,9 +109,9 @@ export function FileTreeNodeView({
           {...dragAttributes}
           className={cx(
             // `gap-1.5`（而非 gap-2）与文件夹行保持完全一致的图标↔文字间距。
-            "group relative flex h-8 min-h-8 w-full select-none items-center gap-1.5 rounded-lg border-0 bg-transparent pr-2 text-left text-[13px] leading-[1.35] transition-colors duration-120 ease-out focus-visible:outline-none",
+            "group relative flex h-8 min-h-8 w-full min-w-0 select-none items-center gap-1.5 rounded-lg border-0 bg-transparent pr-2 text-left text-[13px] leading-[1.35] transition-colors duration-120 ease-out focus-visible:outline-none",
             isActive
-              ? "bg-[var(--theme-primary-soft)] text-[var(--theme-primary)]"
+              ? "bg-[var(--theme-primary-soft)] font-medium text-[var(--theme-primary)]"
               : "text-[var(--theme-control-text)] hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] focus-visible:bg-[var(--theme-control-hover)] focus-visible:text-[var(--theme-title)]",
             isDragSource && "opacity-45",
             isDropTarget &&
@@ -119,22 +124,8 @@ export function FileTreeNodeView({
           onClick={() => (isMarkdown ? onOpenFile(node.path) : onOpenAsset(node))}
           onContextMenu={(event) => onOpenContextMenu(event, node)}
         >
-          {isActive && (
-            <span
-              aria-hidden="true"
-              className="absolute left-1 top-1.5 bottom-1.5 w-[2.5px] rounded-full bg-[var(--theme-primary)]"
-            />
-          )}
           <FileKindIcon kind={node.kind} name={node.name} isActive={isActive} />
-          <span className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap">
-            {node.name}
-          </span>
-          {isActive && (
-            <span
-              aria-hidden="true"
-              className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--theme-primary)] opacity-75"
-            />
-          )}
+          <span className="min-w-0 flex-1 truncate">{node.name}</span>
         </button>
       </div>
     );
@@ -159,12 +150,12 @@ export function FileTreeNodeView({
 
   return (
     <div>
-      <div className="px-1.5 pb-0.5">
+      <div className="flex items-center gap-1 px-1.5 pb-0.5">
         <button
           type="button"
           {...dragAttributes}
           className={cx(
-            "group flex h-8 min-h-8 w-full select-none items-center gap-1.5 rounded-lg border-0 bg-transparent text-left text-[13px] leading-[1.35] text-[var(--theme-control-subtle)] transition-colors duration-120 ease-out hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] focus-visible:bg-[var(--theme-control-hover)] focus-visible:text-[var(--theme-title)] focus-visible:outline-none",
+            "group flex h-8 min-h-8 min-w-0 flex-1 select-none items-center gap-1.5 rounded-lg border-0 bg-transparent pr-2 text-left text-[13px] leading-[1.35] text-[var(--theme-control-subtle)] transition-colors duration-120 ease-out hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] focus-visible:bg-[var(--theme-control-hover)] focus-visible:text-[var(--theme-title)] focus-visible:outline-none",
             isDragSource && "opacity-45",
             isDropTarget &&
               (dropTargetState === "invalid"
@@ -190,10 +181,25 @@ export function FileTreeNodeView({
             <FolderNodeIcon isCollapsed={isCollapsed} />
           </span>
 
-          <span className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap font-medium text-[var(--theme-control-text)] group-hover:text-[var(--theme-title)]">
+          <span className="min-w-0 flex-1 truncate font-medium text-[var(--theme-control-text)] group-hover:text-[var(--theme-title)]">
             {node.name}
           </span>
         </button>
+        {depth === 0 && onCreateRootFile ? (
+          <button
+            type="button"
+            data-testid="file-tree-new-file"
+            className="grid size-[22px] shrink-0 place-items-center rounded-md border-0 bg-transparent text-[var(--theme-control-subtle)] transition-[background-color,color,transform] duration-120 ease-out hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] motion-reduce:transition-none"
+            aria-label={t("sidebar.newFile")}
+            title={t("sidebar.newFile")}
+            onClick={(event) => {
+              event.stopPropagation();
+              onCreateRootFile();
+            }}
+          >
+            <PlusIcon className="size-[13px] stroke-[1.7]" aria-hidden="true" />
+          </button>
+        ) : null}
       </div>
 
       {!isCollapsed && (
@@ -203,7 +209,7 @@ export function FileTreeNodeView({
             <span
               aria-hidden="true"
               data-file-tree-guide=""
-              className="pointer-events-none absolute top-0 bottom-1 w-px bg-[var(--theme-border)] opacity-65"
+              className="pointer-events-none absolute top-0 bottom-1 w-px bg-[var(--theme-hairline)]"
               style={{ left: ROW_WRAPPER_INSET_PX + rowPaddingLeft + CHEVRON_WIDTH_PX / 2 }}
             />
           ) : null}

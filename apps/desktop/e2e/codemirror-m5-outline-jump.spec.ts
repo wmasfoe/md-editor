@@ -20,10 +20,10 @@ test.describe("M5 大纲跳转 (Outline Jump)", () => {
     await openFixture(page, SCROLL_FIXTURE);
 
     // 1. 点击标题栏大纲按钮展开 Popover（固定图标常驻可见）
+    // 顶栏与侧栏现在都有「大纲」图标钮（DESIGN.md §5.2），必须锁到标题栏控制区那个。
     const outlineButton = page
-      .getByRole("button", { name: "打开大纲浮层" })
-      .or(page.locator("button[title='大纲']"))
-      .or(page.locator("button[title='Outline']"));
+      .getByTestId("title-bar-actions")
+      .getByRole("button", { name: "大纲", exact: true });
     await expect(outlineButton).toBeVisible();
     await outlineButton.click();
 
@@ -56,8 +56,11 @@ test.describe("M5 大纲跳转 (Outline Jump)", () => {
   test("O2: 侧栏大纲面板点击标题精准跳转", async ({ page }) => {
     await openFixture(page, SCROLL_FIXTURE);
 
-    // 1. 切换侧栏到大纲视图（标题栏也有一个「大纲」，必须点到侧栏那个）
-    await page.getByRole("button", { name: "切换到大纲", exact: true }).click();
+    // 1. 切换侧栏到大纲视图（顶栏也有一个「大纲」浮层钮，必须点到侧栏顶部工具组那个）
+    await page
+      .getByTestId("sidebar-top-tools")
+      .getByRole("button", { name: "大纲", exact: true })
+      .click();
 
     const sidebarNav = page.locator("nav.outline-panel-scrollbar");
     await expect(sidebarNav).toBeVisible();

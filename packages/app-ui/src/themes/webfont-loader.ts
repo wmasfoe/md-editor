@@ -3,7 +3,9 @@
  *
  * 策略契约：
  * 1. 本机字体优先（通过 local() 查询已安装字体）；
- * 2. 仅当激活主题或用户配置命中外部字体时，按需向 <head> 注入幂等 @font-face 样式；
+ * 2. 仅当激活主题**或用户手选的字体栈**命中外部字体时，按需向 <head> 注入幂等 @font-face 样式；
+ *    （这两条路径必须各扫一遍：内置主题里只有 `paper-light` / `charcoal-dark` 的正文栈写了
+ *    霞鹜文楷，别的主题下用户手选该字体时主题路径永远扫不到它。）
  * 3. 字体资源走 CDN + font-display: swap，严禁将数十 MB 原始字体打入安装包；
  * 4. 离线或加载中自动平滑回退至系统自带衬线/等宽字体（Charter / 宋体 / SF Mono）。
  */
@@ -78,6 +80,24 @@ export function ensureWebFont(fontFamilyName: string): void {
   }
 
   LOADED_FONTS.add(key);
+}
+
+/**
+ * 按需为「已经解析好的 `font-family` 栈」挂载 WebFont。
+ *
+ * 为什么需要独立入口：主题路径（`ensureWebFontsForCss(主题 CSS)`）只能看到主题自己声明的字体，
+ * 而用户手选的正文/代码字体走的是 `--theme-font` / `--theme-mono-font` 变量注入
+ * （`resolveProseFontStack` / `resolveCodeFontStack`），完全不出现在主题 CSS 里。
+ * 字体设置真正落到 DOM 的地方必须再扫一遍解析后的栈，否则「旧主题 + 霞鹜文楷」会静默回退到苹方。
+ *
+ * 空栈（`""` 表示跟随主题默认）不挂载任何字体；重复调用幂等；`document` 不可用时 no-op。
+ */
+export function ensureWebFontsForFontStacks(stacks: readonly (string | null | undefined)[]): void {
+  for (const stack of stacks) {
+    if (stack) {
+      ensureWebFontsForCss(stack);
+    }
+  }
 }
 
 /**

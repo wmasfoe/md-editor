@@ -2,6 +2,12 @@
 @import "katex/dist/katex.min.css";
 @import "@md-editor/app-ui/tailwind-sources.css";
 
+/* 首屏兜底 token：与 uTools 自身兜底配色（GitHub 系浅色）逐条对齐。
+   `packages/app-ui` 的共享样式（设置分组卡片、`.ink-glass-surface`、`.ink-hairline-divider`）
+   直接写 `var(--theme-card-bg)` / `var(--theme-hairline-*)` / `var(--theme-glass-*)` 且不带
+   fallback，因此这些令牌必须在 :root 有完整可用的兜底值，否则主题 CSS 注入前卡片背景与
+   浮层会退化为透明、发丝边整条消失。取值由 `packages/app-ui/tests/theme-host-fallbacks.test.ts`
+   双向锁死。 */
 :root {
   color-scheme: light;
   --theme-bg: #f6f8fa;
@@ -9,6 +15,7 @@
   --theme-chrome: #ffffff;
   --theme-surface: #ffffff;
   --theme-chrome-soft: var(--theme-surface);
+  --theme-card-bg: rgba(255, 255, 255, 0.76);
   --theme-text: #24292f;
   --theme-muted: #57606a;
   --theme-control-text: #57606a;
@@ -17,6 +24,8 @@
   --theme-title: #1f2328;
   --theme-border: #d8dee4;
   --theme-border-strong: #afb8c1;
+  --theme-hairline: rgba(31, 35, 40, 0.075);
+  --theme-hairline-soft: rgba(31, 35, 40, 0.05);
   --theme-primary: #0969da;
   --theme-primary-fill: var(--theme-primary);
   --theme-primary-soft: rgba(9, 105, 218, 0.1);
@@ -31,8 +40,17 @@
   --theme-control-active: #eaeef2;
   --theme-danger-bg: rgba(207, 34, 46, 0.1);
   --theme-danger-text: #cf222e;
+  --theme-info: #0969da;
+  --theme-info-bg: rgba(9, 105, 218, 0.07);
+  --theme-tip: #1a7f37;
+  --theme-tip-bg: rgba(26, 127, 55, 0.07);
+  --theme-important: #8250df;
+  --theme-important-bg: rgba(130, 80, 223, 0.07);
+  --theme-warning: #9a6700;
+  --theme-warning-bg: rgba(154, 103, 0, 0.08);
   --theme-code: #24292f;
   --theme-code-bg: #f6f8fa;
+  --theme-code-head: #eef2f6;
   --theme-code-border: #d8dee4;
   --theme-code-gutter-bg: #f6f8fa;
   --theme-code-gutter-text: #6e7781;
@@ -45,6 +63,10 @@
   --theme-code-variable: #0550ae;
   --theme-inline-code-bg: rgba(175, 184, 193, 0.2);
   --theme-shadow: 0 1px 1px rgba(31, 35, 40, 0.04), 0 8px 24px rgba(140, 149, 159, 0.18);
+  --theme-glass-blur: blur(18px) saturate(160%);
+  --theme-glass-surface: rgba(252, 250, 246, 0.88);
+  --theme-glass-outer: rgba(31, 35, 40, 0.08);
+  --theme-glass-shadow: 0 12px 32px -10px rgba(28, 24, 20, 0.16), 0 2px 6px rgba(28, 24, 20, 0.06);
   --theme-font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", sans-serif;
   --theme-mono-font: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
 
@@ -63,6 +85,7 @@
     --theme-chrome: #101318;
     --theme-surface: #14171d;
     --theme-chrome-soft: var(--theme-surface);
+    --theme-card-bg: rgba(20, 23, 29, 0.76);
     --theme-text: #d7dae0;
     --theme-muted: #9aa3ad;
     --theme-control-text: #b5bdc7;
@@ -71,6 +94,8 @@
     --theme-title: #f1f3f5;
     --theme-border: #262c35;
     --theme-border-strong: #3a424f;
+    --theme-hairline: rgba(220, 227, 234, 0.075);
+    --theme-hairline-soft: rgba(220, 227, 234, 0.045);
     --theme-primary: #7aa2f7;
     --theme-primary-fill: #4774ca;
     --theme-primary-soft: rgba(122, 162, 247, 0.16);
@@ -79,8 +104,17 @@
     --theme-control-active: #252d38;
     --theme-danger-bg: rgba(255, 92, 118, 0.13);
     --theme-danger-text: #ff8a9e;
+    --theme-info: #7dcfff;
+    --theme-info-bg: rgba(125, 207, 255, 0.11);
+    --theme-tip: #9ece6a;
+    --theme-tip-bg: rgba(158, 206, 106, 0.11);
+    --theme-important: #bb9af7;
+    --theme-important-bg: rgba(187, 154, 247, 0.11);
+    --theme-warning: #ff9e64;
+    --theme-warning-bg: rgba(255, 158, 100, 0.11);
     --theme-code: #dce3ea;
     --theme-code-bg: #0f1217;
+    --theme-code-head: #171b22;
     --theme-code-border: #2b313a;
     --theme-code-gutter-bg: #12161c;
     --theme-code-gutter-text: #737d8a;
@@ -93,6 +127,10 @@
     --theme-code-variable: #7dcfff;
     --theme-inline-code-bg: #1d232d;
     --theme-shadow: 0 1px 1px rgba(0, 0, 0, 0.5), 0 18px 44px rgba(0, 0, 0, 0.36);
+    --theme-glass-blur: blur(18px) saturate(160%);
+    --theme-glass-surface: rgba(36, 33, 30, 0.88);
+    --theme-glass-outer: rgba(244, 239, 230, 0.1);
+    --theme-glass-shadow: 0 16px 40px -10px rgba(0, 0, 0, 0.56), 0 2px 8px rgba(0, 0, 0, 0.3);
   }
 }
 
@@ -103,6 +141,7 @@
   --theme-chrome: #101318;
   --theme-surface: #14171d;
   --theme-chrome-soft: var(--theme-surface);
+  --theme-card-bg: rgba(20, 23, 29, 0.76);
   --theme-text: #d7dae0;
   --theme-muted: #9aa3ad;
   --theme-control-text: #b5bdc7;
@@ -111,6 +150,8 @@
   --theme-title: #f1f3f5;
   --theme-border: #262c35;
   --theme-border-strong: #3a424f;
+  --theme-hairline: rgba(220, 227, 234, 0.075);
+  --theme-hairline-soft: rgba(220, 227, 234, 0.045);
   --theme-primary: #7aa2f7;
   --theme-primary-fill: #4774ca;
   --theme-primary-soft: rgba(122, 162, 247, 0.16);
@@ -119,8 +160,17 @@
   --theme-control-active: #252d38;
   --theme-danger-bg: rgba(255, 92, 118, 0.13);
   --theme-danger-text: #ff8a9e;
+  --theme-info: #7dcfff;
+  --theme-info-bg: rgba(125, 207, 255, 0.11);
+  --theme-tip: #9ece6a;
+  --theme-tip-bg: rgba(158, 206, 106, 0.11);
+  --theme-important: #bb9af7;
+  --theme-important-bg: rgba(187, 154, 247, 0.11);
+  --theme-warning: #ff9e64;
+  --theme-warning-bg: rgba(255, 158, 100, 0.11);
   --theme-code: #dce3ea;
   --theme-code-bg: #0f1217;
+  --theme-code-head: #171b22;
   --theme-code-border: #2b313a;
   --theme-code-gutter-bg: #12161c;
   --theme-code-gutter-text: #737d8a;
@@ -133,6 +183,10 @@
   --theme-code-variable: #7dcfff;
   --theme-inline-code-bg: #1d232d;
   --theme-shadow: 0 1px 1px rgba(0, 0, 0, 0.5), 0 18px 44px rgba(0, 0, 0, 0.36);
+  --theme-glass-blur: blur(18px) saturate(160%);
+  --theme-glass-surface: rgba(36, 33, 30, 0.88);
+  --theme-glass-outer: rgba(244, 239, 230, 0.1);
+  --theme-glass-shadow: 0 16px 40px -10px rgba(0, 0, 0, 0.56), 0 2px 8px rgba(0, 0, 0, 0.3);
 }
 
 * {

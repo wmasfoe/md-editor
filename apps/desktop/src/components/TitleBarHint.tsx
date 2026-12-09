@@ -71,8 +71,8 @@ export function TitleBarHintBubble({
     <span
       data-testid={testId}
       aria-hidden="true"
-      className={`pointer-events-none absolute top-full z-30 mt-1.5 rounded-md border border-[var(--theme-border)] bg-[var(--theme-surface)] px-2 py-1 text-[11px] font-normal text-[var(--theme-text)] shadow-[var(--theme-shadow)] ${
-        align === "end" ? "right-0" : "left-0"
+      className={`ink-glass-surface ink-pop-in pointer-events-none absolute top-full z-30 mt-1.5 rounded-lg border-0 px-2.5 py-1.5 text-[11px] font-normal text-[var(--theme-text)] ${
+        align === "end" ? "right-0 origin-top-right" : "left-0 origin-top-left"
       } ${wrap ? "max-w-[min(360px,calc(100vw-32px))] whitespace-normal break-words leading-[1.45]" : "whitespace-nowrap leading-none"}`}
     >
       {text}

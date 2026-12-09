@@ -80,6 +80,15 @@ use style_learning::{
 use system_info::get_system_specs;
 use update_prompt::{load_update_prompt_state, save_update_prompt_state};
 
+#[tauri::command]
+fn sync_window_theme(app: tauri::AppHandle, mode: String) -> Result<(), String> {
+    let theme = settings::window_theme_from_mode(&mode);
+    for window in app.webview_windows().into_values() {
+        let _ = window.set_theme(theme);
+    }
+    Ok(())
+}
+
 pub fn run() {
     // 在 WKWebView 启动前关闭本进程的 AppKit 智能引号 / 破折号替换。
     text_substitutions::disable_automatic_text_substitutions();
@@ -105,12 +114,21 @@ pub fn run() {
             }
             return;
         }
-        // 「关于」由 Rust 直接开窗：它不属于编辑器命令，广播给 webview 只会在主窗口无人处理。
+        // 「关于」与「设置」由 Rust 直接开窗/唤醒，省掉广播给主窗再回传 Rust 的一跳 IPC。
         if action == "md-editor:about" {
             let handle = app.clone();
             tauri::async_runtime::spawn(async move {
                 if let Err(error) = open_about_window(handle).await {
                     eprintln!("Failed to open about window: {error}");
+                }
+            });
+            return;
+        }
+        if action == "md-editor:settings" {
+            let handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(error) = open_settings_window(handle).await {
+                    eprintln!("Failed to open settings window: {error}");
                 }
             });
             return;
@@ -149,6 +167,12 @@ pub fn run() {
                     }
                 }
             }
+            let initial_theme = settings::resolved_window_theme(&settings::load_app_settings());
+            if let Some(main_window) = _app.get_webview_window(platform_contract::MAIN_WINDOW_LABEL)
+            {
+                let _ = main_window.set_theme(initial_theme);
+            }
+
             #[cfg(target_os = "macos")]
             window_chrome::install_initial_main_window_traffic_light_refresh(_app.handle());
 
@@ -157,9 +181,23 @@ pub fn run() {
 
             Ok(())
         })
-        .on_window_event(|_window, _event| {
+        .on_window_event(|window, event| {
+            // 主窗口销毁时主动清理隐藏的设置/关于辅助窗口，防止热复用隐藏窗挂住整个进程退出。
+            if window.label() == platform_contract::MAIN_WINDOW_LABEL
+                && matches!(event, tauri::WindowEvent::Destroyed)
+            {
+                for label in [
+                    settings_window::SETTINGS_WINDOW_LABEL,
+                    about_window::ABOUT_WINDOW_LABEL,
+                ] {
+                    if let Some(auxiliary) = window.app_handle().get_webview_window(label) {
+                        let _ = auxiliary.destroy();
+                    }
+                }
+            }
+
             #[cfg(target_os = "macos")]
-            window_chrome::refresh_main_window_traffic_lights_after_layout_event(_window, _event);
+            window_chrome::refresh_main_window_traffic_lights_after_layout_event(window, event);
         })
         .invoke_handler(tauri::generate_handler![
             history_diff::diff_history_lines,
@@ -222,6 +260,7 @@ pub fn run() {
             open_settings_window,
             open_about_window,
             close_settings_window,
+            sync_window_theme,
             save_app_settings_and_update_menu,
             inspect_linked_file,
             inspect_resolved_path,

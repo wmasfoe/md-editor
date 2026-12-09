@@ -30,7 +30,7 @@
 - **拆解方案**：
   - `SettingsModal.tsx`：仅负责对话框容器、外层动画遮罩、Tab 导航栏切换与全局确认取消行为；
   - `tabs/GeneralTab.tsx`：常规设置（自动保存、语言、更新检测等）；
-  - `tabs/AppearanceTab.tsx`：外观设置（主题切换、字体、窗口玻璃拟态 Liquid Glass 开关等）；
+  - `tabs/AppearanceTab.tsx`：外观设置（主题切换、字体与正文字号等）；旧「窗口玻璃拟态 Liquid Glass」开关已下线，透明度降级改由系统 `prefers-reduced-transparency` 处理（见根目录 `DESIGN.md` §3.3）；
   - `tabs/EditorTab.tsx`：编辑器行为（行号、换行折叠、空格缩进、打字机模式等）；
   - `tabs/AiTab.tsx`：AI 接入模型选择、API 密钥管理与自定义端点配置；
   - `tabs/AboutTab.tsx`：软件版本、版权声明与开源协议展示。

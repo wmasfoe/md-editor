@@ -2,7 +2,9 @@
 
 ## 一、 规范目的与适用范围
 
-本文档规定了 Inkpoint 官方网站（`site` 模块）以及后续桌面端相关界面的 **Liquid Glass（液态玻璃）** 设计系统、物理光学参数、CSS Token 语义契约与前端组件应用准则。
+本文档规定了 Inkpoint 官方网站（`site` 模块，即 `apps/site`）的 **Liquid Glass（液态玻璃）** 设计系统、物理光学参数、CSS Token 语义契约与前端组件应用准则。
+
+> **范围澄清（2026-12-10）**：本文档的折射透镜 / 镜面高光弧 / 水滴玻璃圆泡做法**只适用于官网展区**（`.liquid-glass-*` 类定义在 `apps/site/app/globals.css`）。桌面端的液态玻璃控件与 `data-liquid-glass="off"` 开关已下线，桌面浮层材质一律以仓库根目录 [DESIGN.md](../../../DESIGN.md) §3.3 的「克制轻磨砂 + `prefers-reduced-transparency` 降级」为准。
 
 ---
 

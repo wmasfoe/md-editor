@@ -226,6 +226,7 @@ function MainApp({
   const [pluginPorts, setPluginPorts] = useState<CodeMirrorEditorPorts | null>(null);
   const externalPlugins = useExternalPlugins(pluginPorts);
   const [sidebarWidth, setSidebarWidth] = useState(SIDEBAR_DEFAULT_WIDTH);
+  const [isSidebarPendingCollapse, setIsSidebarPendingCollapse] = useState(false);
   const shouldShowOverlayTitleBar = isMacPlatform();
   const pendingActionDescription = getLoadingDescription(pendingAction);
 
@@ -298,6 +299,8 @@ function MainApp({
           title={t("settings.title")}
           isVisible={shouldShowOverlayTitleBar}
           hasWindowControlsInset
+          titleAlign="center"
+          className="bg-[var(--theme-bg)]"
         />
         <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
           {/* 宿主已有可见标题（macOS 自绘标题栏）时才省略骨架内层标题；
@@ -320,6 +323,7 @@ function MainApp({
           fileService={fileService}
           sidebarWidth={sidebarWidth}
           shouldShowOverlayTitleBar={shouldShowOverlayTitleBar}
+          isPendingCollapse={isSidebarPendingCollapse}
         />
 
         {/* 侧边栏宽度调节器（含拖拽虚线预览与指针跟踪） */}
@@ -327,7 +331,11 @@ function MainApp({
           <SidebarResizer
             width={sidebarWidth}
             onCommitWidth={setSidebarWidth}
-            onCollapse={() => setIsSidebarVisible(false)}
+            onCollapsePreviewChange={setIsSidebarPendingCollapse}
+            onCollapse={() => {
+              setIsSidebarPendingCollapse(false);
+              setIsSidebarVisible(false);
+            }}
           />
         ) : null}
 
@@ -336,7 +344,7 @@ function MainApp({
           className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--theme-surface)]"
           aria-label={t("sidebar.editorAria")}
         >
-          {/* 编辑区窗口顶部标题栏（含文件名称、未保存脏标记及控制按钮） */}
+          {/* 编辑区窗口顶部标题栏（单行 44px 无硬框，含文件名称、墨点标识、未保存脏标记及控制按钮） */}
           <AppTitleBar
             title={
               graphOpen
@@ -347,7 +355,34 @@ function MainApp({
             isVisible={shouldShowOverlayTitleBar}
             hasWindowControlsInset={!isSidebarVisible}
             titleAlign="center"
-            titleIcon={graphOpen ? undefined : "markdown"}
+            titleIcon={
+              !graphOpen && (hasActiveDocument || openedAsset !== null) ? "ink-dot" : undefined
+            }
+            leftActions={
+              graphOpen ? undefined : (
+                <button
+                  type="button"
+                  data-testid="title-bar-sidebar-toggle"
+                  className="grid size-7 shrink-0 place-items-center rounded-lg border-0 bg-transparent text-[var(--theme-muted)] transition-[background-color,color,transform] duration-120 ease-out hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] motion-reduce:transition-none [&_svg]:size-[15px] [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:stroke-[1.5] [&_svg]:[stroke-linecap:round] [&_svg]:[stroke-linejoin:round]"
+                  aria-label={
+                    isSidebarVisible
+                      ? t("editor.titleBar.hideSidebar")
+                      : t("editor.titleBar.showSidebar")
+                  }
+                  title={
+                    isSidebarVisible
+                      ? t("editor.titleBar.hideSidebar")
+                      : t("editor.titleBar.showSidebar")
+                  }
+                  onClick={() => setIsSidebarVisible((prev) => !prev)}
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <rect x="3" y="4" width="18" height="16" rx="3" />
+                    <path d="M9 4v16" />
+                  </svg>
+                </button>
+              )
+            }
             actions={
               graphOpen ? (
                 <GraphTitleBarActions onBack={handleReturnToDocument} />
@@ -368,6 +403,13 @@ function MainApp({
 
           {/* 核心视图区域：未打开文档欢迎页、CodeMirror 编辑器、图片资源预览与加载状态 */}
           <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+            {/* 顶部 16px 柔和渐隐遮罩：配合无 border-b 的 44px 顶栏，使正文上滚自然隐入顶栏下方而不拦截指针 */}
+            {shouldShowOverlayTitleBar ? (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-0 top-0 z-[15] h-4 bg-[linear-gradient(to_bottom,var(--theme-surface)_0%,transparent_100%)]"
+              />
+            ) : null}
             {/* 图谱占据主区域时编辑器保持挂载（滚动位置与选区不丢），但退出 Tab 序列。
                 `relative z-0` 把 CodeMirror 自己的 z-index 关进独立层叠上下文：
                 编辑器内部有 z-index: 16 的层，不隔离会把图谱压到正文下面。 */}

@@ -3,58 +3,78 @@
 @import "@md-editor/app-ui/tailwind-sources.css";
 
 :root {
-  /* 兜底 token 对齐 GitHub 主题，避免主题 CSS 注入前闪回旧兜底配色。 */
+  /* 首屏兜底 token：与出厂默认主题 `paper-light`（宣纸）逐条对齐，避免主题 CSS
+     注入前闪出旧版冷灰/纯白后台观感。数值见 DESIGN.md §3.1 与 §3.3。
+     主题注入后由 `#md-editor-custom-theme` 覆盖，老用户持久化的主题选择不受影响。 */
   color-scheme: light;
-  --theme-bg: #f6f8fa;
-  --theme-bg-muted: #f6f8fa;
-  --theme-chrome: #ffffff;
-  --theme-surface: #ffffff;
+  --theme-bg: #faf8f4;
+  --theme-surface: #faf8f4;
+  --theme-chrome: #f1eee7;
   --theme-chrome-soft: var(--theme-surface);
-  --theme-text: #24292f;
-  --theme-muted: #57606a;
-  --theme-control-text: #57606a;
-  --theme-control-subtle: #6e7781;
-  --theme-disabled: #8c959f;
-  --theme-title: #1f2328;
-  --theme-border: #d8dee4;
-  --theme-border-strong: #afb8c1;
-  --theme-primary: #0969da;
+  --theme-bg-muted: #f3efe8;
+  --theme-card-bg: rgba(255, 254, 251, 0.76);
+  --theme-title: #181614;
+  --theme-text: #34302b;
+  --theme-muted: #686158;
+  --theme-control-text: #4a453e;
+  --theme-control-subtle: #716a61;
+  --theme-disabled: #b5afa6;
+  --theme-hairline: rgba(34, 29, 24, 0.065);
+  --theme-hairline-soft: rgba(34, 29, 24, 0.045);
+  --theme-border: rgba(34, 29, 24, 0.08);
+  --theme-border-strong: rgba(34, 29, 24, 0.14);
+  --theme-primary: #9b2c3e;
   --theme-primary-fill: var(--theme-primary);
-  --theme-primary-soft: rgba(9, 105, 218, 0.1);
-  --theme-primary-selected: rgba(9, 105, 218, 0.24);
-  --theme-control-hover: #f3f4f6;
-  --theme-control-active: #eaeef2;
-  --theme-danger-bg: rgba(207, 34, 46, 0.1);
-  --theme-danger-text: #cf222e;
-  --theme-code: #24292f;
-  --theme-code-bg: #f6f8fa;
-  --theme-code-border: #d8dee4;
-  --theme-code-gutter-bg: #f6f8fa;
-  --theme-code-gutter-text: #6e7781;
-  --theme-code-keyword: #cf222e;
-  --theme-code-string: #0a3069;
-  --theme-code-comment: #6e7781;
-  --theme-code-number: #0550ae;
-  --theme-code-tag: #116329;
-  --theme-code-attribute: #8250df;
-  --theme-code-variable: #0550ae;
-  --theme-inline-code-bg: rgba(175, 184, 193, 0.2);
-  --theme-shadow: 0 1px 1px rgba(31, 35, 40, 0.04), 0 8px 24px rgba(140, 149, 159, 0.18);
-  --theme-heading-accent: #0f6d8c;
-  --theme-strong-accent: #9a4e18;
-  --theme-em-accent: #6b46c1;
-  --theme-del-accent: #9a3b3b;
-  --theme-code-accent: #0d6b49;
-  --theme-marker-dim: #878e95;
-  --theme-content-width: 860px;
+  --theme-primary-soft: rgba(155, 44, 62, 0.09);
+  --theme-primary-selected: rgba(155, 44, 62, 0.18);
+  --theme-control-hover: rgba(34, 29, 24, 0.045);
+  --theme-control-active: rgba(34, 29, 24, 0.08);
+  --theme-danger-text: #b53333;
+  --theme-danger-bg: rgba(181, 51, 51, 0.09);
+  --theme-info: #2e5c7a;
+  --theme-info-bg: rgba(46, 92, 122, 0.07);
+  --theme-tip: #2f6b4b;
+  --theme-tip-bg: rgba(47, 107, 75, 0.07);
+  --theme-important: #9b2c3e;
+  --theme-important-bg: rgba(155, 44, 62, 0.06);
+  --theme-warning: #9c631c;
+  --theme-warning-bg: rgba(156, 99, 28, 0.08);
+  --theme-code: #34302b;
+  --theme-code-bg: #f3efe8;
+  --theme-code-head: #ece7de;
+  --theme-code-border: rgba(34, 29, 24, 0.065);
+  --theme-code-gutter-bg: #ece7de;
+  --theme-code-gutter-text: #716a61;
+  --theme-code-keyword: #8c3f63;
+  --theme-code-string: #587139;
+  --theme-code-comment: #716a61;
+  --theme-code-number: #a05a2c;
+  --theme-code-tag: #3f6f7a;
+  --theme-code-attribute: #8c3f63;
+  --theme-code-variable: #9b2c3e;
+  --theme-inline-code-bg: rgba(155, 44, 62, 0.07);
+  --theme-shadow: 0 1px 2px rgba(34, 29, 24, 0.04), 0 14px 34px -24px rgba(34, 29, 24, 0.22);
+  --theme-heading-accent: #9b2c3e;
+  --theme-strong-accent: #9b2c3e;
+  --theme-em-accent: #5a4420;
+  --theme-del-accent: #b53333;
+  --theme-code-accent: #2e6b3b;
+  --theme-marker-dim: #716a61;
+  /* 浮层轻磨砂令牌（DESIGN.md §3.3 浅色契约） */
+  --theme-glass-blur: blur(18px) saturate(160%);
+  --theme-glass-surface: rgba(252, 250, 246, 0.88);
+  --theme-glass-outer: rgba(34, 29, 24, 0.08);
+  --theme-glass-shadow: 0 12px 32px -10px rgba(28, 24, 20, 0.16), 0 2px 6px rgba(28, 24, 20, 0.06);
+  --theme-content-width: 820px;
   --theme-editor-line-height: 1.62;
   --theme-editor-line-height-em: 1.62em;
   --theme-editor-paragraph-spacing: 1.02em;
   --theme-editor-heading-line-height: 1.38;
   --theme-source-line-height: 1.66;
   --theme-font:
-    -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB",
-    "Noto Sans CJK SC", "Source Han Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+    "LXGW WenKai", "LXGW WenKai Screen", "LXGW WenKai GB", -apple-system, BlinkMacSystemFont,
+    "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Source Han Sans SC",
+    "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
   --theme-mono-font:
     ui-monospace, "SF Mono", Menlo, Monaco, "Cascadia Code", "JetBrains Mono", "Source Code Pro",
     Consolas, "Courier New", monospace;
@@ -68,48 +88,89 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
+    /* 兜底深色 token 对齐出厂默认 `charcoal-dark`（炭焙） */
     color-scheme: dark;
-    --theme-bg: #0b0d10;
-    --theme-bg-muted: #15181d;
-    --theme-chrome: #101318;
-    --theme-surface: #14171d;
+    --theme-bg: #191715;
+    --theme-surface: #191715;
+    --theme-chrome: #131210;
     --theme-chrome-soft: var(--theme-surface);
-    --theme-text: #d7dae0;
-    --theme-muted: #9aa3ad;
-    --theme-control-text: #b5bdc7;
-    --theme-control-subtle: #7e8792;
-    --theme-disabled: #666f7b;
-    --theme-title: #f1f3f5;
-    --theme-border: #262c35;
-    --theme-border-strong: #3a424f;
-    --theme-primary: #7aa2f7;
-    --theme-primary-fill: #4774ca;
-    --theme-primary-soft: rgba(122, 162, 247, 0.16);
-    --theme-primary-selected: rgba(122, 162, 247, 0.32);
-    --theme-control-hover: #1c222b;
-    --theme-control-active: #252d38;
-    --theme-danger-bg: rgba(255, 92, 118, 0.13);
-    --theme-danger-text: #ff8a9e;
-    --theme-code: #dce3ea;
-    --theme-code-bg: #0f1217;
-    --theme-code-border: #2b313a;
-    --theme-code-gutter-bg: #12161c;
-    --theme-code-gutter-text: #737d8a;
-    --theme-code-keyword: #bb9af7;
-    --theme-code-string: #9ece6a;
-    --theme-code-comment: #6d7581;
-    --theme-code-number: #ff9e64;
-    --theme-code-tag: #7dcfff;
-    --theme-code-attribute: #bb9af7;
-    --theme-code-variable: #7dcfff;
-    --theme-inline-code-bg: #1d232d;
-    --theme-shadow: 0 1px 1px rgba(0, 0, 0, 0.5), 0 18px 44px rgba(0, 0, 0, 0.36);
-    --theme-heading-accent: #6ecbe0;
-    --theme-strong-accent: #f0a868;
-    --theme-em-accent: #c299fc;
-    --theme-del-accent: #e08a99;
-    --theme-code-accent: #8fd693;
-    --theme-marker-dim: #6f767e;
+    --theme-bg-muted: #201d1a;
+    --theme-card-bg: rgba(34, 31, 28, 0.76);
+    --theme-title: #f4efe6;
+    --theme-text: #dcd6cc;
+    --theme-muted: #a69e94;
+    --theme-control-text: #c2bbb0;
+    --theme-control-subtle: #8e867c;
+    --theme-disabled: #565048;
+    --theme-hairline: rgba(244, 239, 230, 0.075);
+    --theme-hairline-soft: rgba(244, 239, 230, 0.045);
+    --theme-border: rgba(244, 239, 230, 0.09);
+    --theme-border-strong: rgba(244, 239, 230, 0.16);
+    --theme-primary: #d4657a;
+    --theme-primary-fill: #b84b60;
+    --theme-primary-soft: rgba(212, 101, 122, 0.14);
+    --theme-primary-selected: rgba(212, 101, 122, 0.28);
+    --theme-control-hover: rgba(244, 239, 230, 0.055);
+    --theme-control-active: rgba(244, 239, 230, 0.09);
+    --theme-danger-text: #f07178;
+    --theme-danger-bg: rgba(240, 113, 120, 0.14);
+    --theme-info: #6ba4c9;
+    --theme-info-bg: rgba(107, 164, 201, 0.11);
+    --theme-tip: #6bb88c;
+    --theme-tip-bg: rgba(107, 184, 140, 0.11);
+    --theme-important: #d4657a;
+    --theme-important-bg: rgba(212, 101, 122, 0.1);
+    --theme-warning: #d9a05b;
+    --theme-warning-bg: rgba(217, 160, 91, 0.11);
+    --theme-code: #dcd6cc;
+    --theme-code-bg: #201d1a;
+    --theme-code-head: #26221e;
+    --theme-code-border: rgba(244, 239, 230, 0.075);
+    --theme-code-gutter-bg: #1b1815;
+    --theme-code-gutter-text: #989086;
+    --theme-code-keyword: #d4657a;
+    --theme-code-string: #9dba7c;
+    --theme-code-comment: #989086;
+    --theme-code-number: #d9a05b;
+    --theme-code-tag: #7dabbf;
+    --theme-code-attribute: #c9a0dc;
+    --theme-code-variable: #d4657a;
+    --theme-inline-code-bg: rgba(212, 101, 122, 0.1);
+    --theme-shadow:
+      0 1px 2px rgba(0, 0, 0, 0.35), 0 14px 34px -24px rgba(0, 0, 0, 0.65),
+      0 70px 130px -60px rgba(0, 0, 0, 0.7);
+    --theme-heading-accent: #d4657a;
+    --theme-strong-accent: #f4efe6;
+    --theme-em-accent: #c9a0dc;
+    --theme-del-accent: #f07178;
+    --theme-code-accent: #9dba7c;
+    --theme-marker-dim: #8e867c;
+    /* 浮层轻磨砂令牌（DESIGN.md §3.3 深色契约） */
+    --theme-glass-blur: blur(18px) saturate(160%);
+    --theme-glass-surface: rgba(36, 33, 30, 0.88);
+    --theme-glass-outer: rgba(244, 239, 230, 0.1);
+    --theme-glass-shadow: 0 16px 40px -10px rgba(0, 0, 0, 0.56), 0 2px 8px rgba(0, 0, 0, 0.3);
+  }
+}
+
+/* ─────────────────────────────────────────────────────────────────────────────
+   浮层轻磨砂降级契约（DESIGN.md §3.3）
+
+   没有多余的「液态玻璃控件」开关：直接自动遵循系统级
+   `prefers-reduced-transparency: reduce`。
+
+   降级只改 `--theme-glass-*` 令牌：磨砂退化为不透明的纸面表面 + 发丝边 + 轻投影，
+   布局、对比度与可点击区域完全不变，消费方（`.ink-glass-surface` / `.ink-glass-chip`，
+   定义在 `@md-editor/app-ui/tailwind-sources.css`）无需任何分支判断。
+   ───────────────────────────────────────────────────────────────────────────── */
+
+@media (prefers-reduced-transparency: reduce) {
+  /* 用 `html:root` 提高一档特异性：运行时注入的主题 `<style>` 里是 `:root`，
+     同特异性下「后出现者胜」，会把降级值覆盖回玻璃材质。 */
+  html:root {
+    --theme-glass-blur: none;
+    --theme-glass-surface: var(--theme-surface);
+    --theme-glass-shadow: 0 0 0 1px var(--theme-hairline), 0 12px 28px -8px rgba(0, 0, 0, 0.16);
   }
 }
 

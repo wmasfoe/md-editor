@@ -224,7 +224,7 @@ export function ExternalPluginSettings() {
 
   return (
     <section
-      className={`${settingsModuleClassName} grid gap-4`}
+      className={`${settingsModuleClassName} grid gap-3`}
       aria-labelledby="external-plugins-title"
     >
       <div>
@@ -234,7 +234,7 @@ export function ExternalPluginSettings() {
         <p className={settingsDescriptionClassName}>{t("pluginPreview.trust")}</p>
       </div>
       {!isTauri() ? (
-        <p className="m-0 rounded-lg border border-dashed border-[var(--theme-border-strong)] bg-[var(--theme-chrome)]/30 px-4 py-3 text-xs text-[var(--theme-muted)]">
+        <p className="m-0 rounded-xl border border-dashed border-[var(--theme-hairline)] bg-[var(--theme-card-bg)]/60 px-4 py-3 text-xs text-[var(--theme-muted)]">
           {t("pluginPreview.desktopOnly")}
         </p>
       ) : (

@@ -13,9 +13,15 @@
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "@md-editor/i18n";
 import {
+  SettingsCheckboxSwitch,
+  settingsCardClassName,
   settingsDescriptionClassName,
+  settingsFieldLabelClassName,
   settingsModuleClassName,
+  settingsRowClassName,
+  settingsRowDescClassName,
   settingsSectionTitleClassName,
+  settingsSmallButtonClassName,
   settingsSubsectionTitleClassName,
 } from "@md-editor/app-ui/settings";
 import type { McpBridgeSettings as McpBridgeSettingsValue } from "../../app/settings/app-settings";
@@ -74,49 +80,38 @@ export function McpBridgeSettings({ settings, onChange }: McpBridgeSettingsProps
       aria-labelledby="settings-mcp-bridge-title"
       data-testid="mcp-bridge-settings"
     >
-      <div className="mb-3">
-        <h2 id="settings-mcp-bridge-title" className={settingsSectionTitleClassName}>
-          {t("mcp.settings.title")}
-        </h2>
-        <p className={settingsDescriptionClassName}>{t("mcp.settings.description")}</p>
-      </div>
+      <h2 id="settings-mcp-bridge-title" className={settingsSectionTitleClassName}>
+        {t("mcp.settings.title")}
+      </h2>
+      <p className={settingsDescriptionClassName}>{t("mcp.settings.description")}</p>
 
-      <div className="space-y-4">
-        <section className="rounded-lg border border-[var(--theme-border)] p-4">
-          <label className="flex items-start gap-3">
-            <input
-              type="checkbox"
-              className="mt-1"
-              checked={settings.enabled}
-              onChange={(event) => onChange({ enabled: event.target.checked })}
-              data-testid="mcp-bridge-toggle"
-            />
-            <span className="text-[13px] leading-[1.55]">
-              <span className="block font-medium text-[var(--theme-title)]">
-                {t("mcp.settings.enable")}
-              </span>
-              <span className="block text-[var(--theme-muted)]">
-                {t("mcp.settings.enableHint")}
-              </span>
+      <div className={settingsCardClassName}>
+        <label className={`${settingsRowClassName} cursor-pointer`}>
+          <span className="min-w-0 flex-1">
+            <span className={settingsFieldLabelClassName}>{t("mcp.settings.enable")}</span>
+            <span className={`block ${settingsRowDescClassName}`}>
+              {t("mcp.settings.enableHint")}
             </span>
-          </label>
-        </section>
+          </span>
+          <SettingsCheckboxSwitch
+            checked={settings.enabled}
+            onChange={(checked) => onChange({ enabled: checked })}
+            testId="mcp-bridge-toggle"
+          />
+        </label>
 
         {settings.enabled ? (
-          <section className="rounded-lg border border-[var(--theme-border)] p-4">
-            {/* 组内小标题：比一级分组标题轻，避免本页所有标签一律加粗。 */}
-            <div className="mb-2">
-              <div className={settingsSubsectionTitleClassName}>{t("mcp.settings.connection")}</div>
-            </div>
+          <div className={`${settingsRowClassName} flex-col items-stretch gap-2.5`}>
+            <div className={settingsSubsectionTitleClassName}>{t("mcp.settings.connection")}</div>
             {status.running ? (
               <>
                 <div className="break-all font-mono text-[12px] text-[var(--theme-muted)]">
                   {status.endpoint}
                 </div>
-                <div className="mt-2 flex items-center gap-2">
+                <div className="flex items-center gap-2.5">
                   <button
                     type="button"
-                    className="rounded-md border border-[var(--theme-border)] px-2 py-1 text-[12px]"
+                    className={settingsSmallButtonClassName}
                     onClick={copySnippet}
                     data-testid="mcp-bridge-copy"
                   >
@@ -126,7 +121,7 @@ export function McpBridgeSettings({ settings, onChange }: McpBridgeSettingsProps
                     {t("mcp.settings.codexHint")}
                   </span>
                 </div>
-                <pre className="mt-2 max-h-[200px] overflow-auto rounded-lg border border-[var(--theme-border)] bg-[var(--theme-input-bg,var(--theme-surface))] p-2 font-mono text-[12px] leading-[1.5]">
+                <pre className="m-0 max-h-[200px] overflow-auto rounded-lg bg-[var(--theme-code-bg)] p-2.5 font-mono text-[12px] leading-[1.5] text-[var(--theme-text)]">
                   {snippet}
                 </pre>
               </>
@@ -138,10 +133,10 @@ export function McpBridgeSettings({ settings, onChange }: McpBridgeSettingsProps
                 {status.error ?? t("mcp.settings.stopped")}
               </div>
             )}
-            <p className="mt-3 text-[12px] leading-[1.5] text-[var(--theme-muted)]">
+            <p className="m-0 text-[11.5px] leading-[1.5] text-[var(--theme-muted)]">
               {t("mcp.settings.scopeHint")}
             </p>
-          </section>
+          </div>
         ) : null}
       </div>
     </section>

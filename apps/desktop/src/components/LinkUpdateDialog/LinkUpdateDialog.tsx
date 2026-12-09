@@ -127,14 +127,14 @@ export function LinkUpdateDialog() {
       // 于是「已修复…[撤销]」不会被自己的遮罩压住。
       className="fixed inset-0 z-[60]"
     >
-      <DialogBackdrop className="fixed inset-0 bg-[rgba(20,27,35,0.35)] transition-opacity" />
+      <DialogBackdrop className="fixed inset-0 bg-[rgba(18,16,14,0.18)]" />
       <div className="fixed inset-0 grid place-items-center p-4">
         <DialogPanel
           data-link-update-dialog=""
           aria-busy={applying || undefined}
-          className="flex max-h-[min(72vh,640px)] w-[min(620px,calc(100vw-2rem))] flex-col overflow-hidden rounded-xl border border-[var(--theme-border-strong)] bg-[var(--theme-surface)] p-5 shadow-[var(--theme-shadow)]"
+          className="ink-glass-surface ink-pop-in flex max-h-[min(72vh,640px)] w-[min(620px,calc(100vw-2rem))] flex-col overflow-hidden rounded-xl border-0 p-5"
         >
-          <DialogTitle className="m-0 text-[15px] font-medium leading-[1.4] text-[var(--theme-title)]">
+          <DialogTitle className="m-0 text-[15px] font-semibold leading-[1.4] text-[var(--theme-title)]">
             {t("linksRepair.title")}
           </DialogTitle>
           <DialogDescription className="mb-3 mt-2 text-[13px] leading-[1.55] text-[var(--theme-muted)]">
@@ -144,17 +144,17 @@ export function LinkUpdateDialog() {
           {edits.length === 0 ? (
             <p
               data-link-update-empty=""
-              className="m-0 rounded-lg border border-[var(--theme-border)] bg-[var(--theme-input-bg,var(--theme-surface))] px-3 py-6 text-center text-[13px] text-[var(--theme-muted)]"
+              className="m-0 rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface)]/80 px-3 py-6 text-center text-[13px] text-[var(--theme-muted)]"
             >
               {t("linksRepair.empty")}
             </p>
           ) : (
-            <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-[var(--theme-border)]">
+            <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface)]/80">
               {groups.map((group) => (
                 <section
                   key={group.path}
                   data-link-update-group={group.path}
-                  className="border-b border-[var(--theme-border)] last:border-b-0"
+                  className="border-b border-[var(--theme-hairline)] last:border-b-0"
                 >
                   <header className="flex items-baseline justify-between gap-3 bg-[var(--theme-control-hover)] px-3 py-1.5">
                     <span

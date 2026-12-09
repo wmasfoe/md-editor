@@ -30,8 +30,15 @@ export async function revealCurrentAboutWindow(): Promise<boolean> {
   }
 
   const window = getCurrentWindow();
-  // 强制完成一次样式计算，确保主题变量在显示前已经生效。
+  // 强制完成样式计算并等待两帧提交，确保新主题光栅化后再显示原生窗口。
   void document.documentElement.offsetWidth;
+  if (typeof requestAnimationFrame === "function") {
+    await new Promise<void>((resolve) => {
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => resolve());
+      });
+    });
+  }
   await window.show();
   await window.setFocus();
   return true;
