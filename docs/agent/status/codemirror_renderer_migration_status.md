@@ -102,8 +102,8 @@ MDX 注入链路同步收口：renderer 定义最小查找接口 `MdxComponentLo
 | `settings.open`、`view.toggleSidebarPrimary` | desktop shell 已实现 | retained |
 | `view.toggleSource`、`view.showWysiwyg` | 当前 reconfigure 同一 CM6 view | retained；history/selection/scroll 自动化已通过 |
 | `mdx.openComponentMenu` | 已完整接线：`useDesktopEditorController` 的 `openMdxComponentMenu` → 插入菜单；`Mod-Shift-M` 键位 | retained（2026-11-18 修正，原误标 typed-unsupported） |
-| `ai.continueWriting` | 已完整接线：`aiScheduler.schedule` + `showSuggestion`；`Mod-Shift-A` 键位；标题栏按钮 | retained（2026-11-18 修正，原误标 typed-unsupported） |
-| `ai.fixGrammar` | 已完整接线：`desktopAiService.fixGrammar`；`Mod-Shift-G` 键位；标题栏按钮 | retained（2026-11-18 修正，原误标 typed-unsupported） |
+| `ai.continueWriting` | 已完整接线：`aiScheduler.schedule` + `showSuggestion`；`Mod-Shift-A` 键位；命令面板入口（标题栏「更多操作」菜单已随 #331 移除 AI 条目，标题栏仅保留活动指示灯） | retained（2026-11-18 修正，原误标 typed-unsupported） |
+| `ai.fixGrammar` | 已完整接线：`desktopAiService.fixGrammar`；`Mod-Shift-G` 键位；命令面板入口（同上，标题栏仅保留 AI 活动指示灯） | retained（2026-11-18 修正，原误标 typed-unsupported） |
 | `format.bold/italic/code/strikethrough/link` | 基线只打印日志；当前已从 runtime registry 移除 | removed-disabled；保留历史 audit entry |
 | `format.codeBlock/blockquote/bulletList/orderedList/heading1/heading2/heading3` | 基线只打印日志；当前已从 runtime registry 移除 | removed-disabled；保留历史 audit entry |
 | Markdown input、undo/redo、模式状态保持 | 当前由单一 raw CM6 产品表面承担 | retained；history/selection/focus/scroll 自动化已通过 |
