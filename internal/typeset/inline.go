@@ -19,6 +19,13 @@ type projBuilder struct {
 	dispBuf        strings.Builder
 	dispRunes      int
 	dispUTF16      int
+
+	// expandMathStart/expandMathEnd name the single inline parser.Math span
+	// [Start, End) that is projected as editable "$...$" text instead of an
+	// atomic atom. Both are -1 unless ProjectBlockWithInlineMathExpanded set
+	// them.
+	expandMathStart int
+	expandMathEnd   int
 }
 
 func newProjBuilder(src string, srcStart, srcEnd int) *projBuilder {
@@ -32,10 +39,12 @@ func newProjBuilder(src string, srcStart, srcEnd int) *projBuilder {
 		srcEnd = len(src)
 	}
 	return &projBuilder{
-		blockSrcStart: srcStart,
-		blockLen:      srcEnd - srcStart,
-		src:           src,
-		cursor:        srcStart,
+		blockSrcStart:   srcStart,
+		blockLen:        srcEnd - srcStart,
+		src:             src,
+		cursor:          srcStart,
+		expandMathStart: -1,
+		expandMathEnd:   -1,
 	}
 }
 
@@ -60,6 +69,12 @@ func (b *projBuilder) emitHidden(globalEnd int, mask FormatFlags) {
 }
 
 func (b *projBuilder) emitPiece(globalEnd int, kind PieceKind, dispStr string, mask FormatFlags, linkDest, linkTitle string) {
+	b.emitPieceWithMath(globalEnd, kind, dispStr, mask, linkDest, linkTitle, "")
+}
+
+// emitPieceWithMath emits one mapping piece and its DisplayRun. mathExpr is the
+// raw TeX of an inline atomic formula and is empty for every other piece.
+func (b *projBuilder) emitPieceWithMath(globalEnd int, kind PieceKind, dispStr string, mask FormatFlags, linkDest, linkTitle, mathExpr string) {
 	limit := b.blockSrcStart + b.blockLen
 	if globalEnd > limit {
 		globalEnd = limit
@@ -92,7 +107,8 @@ func (b *projBuilder) emitPiece(globalEnd int, kind PieceKind, dispStr string, m
 	if rc > 0 {
 		if n := len(b.runs); n > 0 {
 			last := &b.runs[n-1]
-			if last.Format == mask && last.LinkDest == linkDest && last.LinkTitle == linkTitle {
+			if !standaloneMathPiece(kind, mask, mathExpr) && !isStandaloneMathRun(last) &&
+				last.Format == mask && last.LinkDest == linkDest && last.LinkTitle == linkTitle {
 				last.Text += dispStr
 				last.DispEnd += rc
 				goto doneRun
@@ -105,12 +121,27 @@ func (b *projBuilder) emitPiece(globalEnd int, kind PieceKind, dispStr string, m
 			Format:    mask,
 			LinkDest:  linkDest,
 			LinkTitle: linkTitle,
+			MathExpr:  mathExpr,
 		})
 	}
 doneRun:
 	b.dispRunes += rc
 	b.dispUTF16 += u16
 	b.cursor = globalEnd
+}
+
+// standaloneMathPiece reports whether one emitted piece is an inline atomic
+// formula that must own a whole DisplayRun. The canvas locates the rendered
+// formula with cl.Selection(r.DispStart, r.DispEnd), so no other rune may ever
+// be folded into that run (or into the run the atom would grow).
+func standaloneMathPiece(kind PieceKind, mask FormatFlags, mathExpr string) bool {
+	return kind == PieceAtomic && (mask&FmtMath != 0 || mathExpr != "")
+}
+
+// isStandaloneMathRun reports whether r is an inline atomic math run produced by
+// standaloneMathPiece, which a following piece must not merge into.
+func isStandaloneMathRun(r *DisplayRun) bool {
+	return r.Text == "\uFFFC" && (r.Format&FmtMath != 0 || r.MathExpr != "")
 }
 
 func (b *projBuilder) finish(blockPrefixBytes int, trailingBlankNL bool) *InlineProjection {
@@ -357,6 +388,73 @@ func projectInlineBlock(doc *syntax.Document, vb *VisualBlock, pb *projBuilder) 
 	return pb.finish(prefixBytes, false)
 }
 
+// ProjectBlockWithInlineMathExpanded re-projects a Paragraph or Heading block
+// with the single parser.Math inline containing activeSrc (strictly
+// inl.Start < activeSrc && activeSrc < inl.End, which is what a click inside the
+// formula or a caret on inl.Start+1 produces) expanded into editable PieceText
+// ("$...$") with FmtMath|FmtCode instead of the atomic PieceAtomic "\uFFFC".
+//
+// The outer boundaries are deliberately excluded: a caret that only passes the
+// formula (activeSrc == inl.Start or activeSrc == inl.End) keeps it rendered,
+// so the formula expands only when the user explicitly enters or clicks it.
+//
+// It returns (proj, mathStart, mathEnd, mathExpr, true) when an inline math span
+// is expanded; otherwise (nil, 0, 0, "", false). mathStart and mathEnd are the
+// block-local display rune offsets of the expanded "$...$" span inside proj.
+func ProjectBlockWithInlineMathExpanded(doc *syntax.Document, vb *VisualBlock, activeSrc int) (proj *InlineProjection, mathStart, mathEnd int, mathExpr string, ok bool) {
+	if doc == nil || vb == nil || (vb.Kind != BlockParagraph && vb.Kind != BlockHeading) {
+		return nil, 0, 0, "", false
+	}
+	idx := vb.ParserBlockIdx
+	if idx <= 0 || idx >= doc.Len() {
+		return nil, 0, 0, "", false
+	}
+
+	src := doc.Source()
+	inls := doc.Inlines(idx)
+	hit := -1
+	for k := range inls {
+		inl := &inls[k]
+		if inl.Kind != parser.Math || inl.Start < vb.SrcStart || inl.End > vb.SrcEnd {
+			continue
+		}
+		if inl.Start < activeSrc && activeSrc < inl.End {
+			hit = k
+			break
+		}
+	}
+	if hit < 0 {
+		return nil, 0, 0, "", false
+	}
+	inl := &inls[hit]
+
+	pb := newProjBuilder(src, vb.SrcStart, vb.SrcEnd)
+	pb.expandMathStart = inl.Start
+	pb.expandMathEnd = inl.End
+	proj = projectInlineBlock(doc, vb, pb)
+
+	mathStart = proj.Map.SrcToDisp(vb.SrcStart, inl.Start)
+	mathEnd = proj.Map.SrcToDisp(vb.SrcStart, inl.End)
+	return proj, mathStart, mathEnd, inlineMathExpr(src, inl), true
+}
+
+// inlineMathExpr returns the raw TeX of an inline parser.Math span with its
+// outer "$" / "$$" delimiters removed. Any other delimiter form (\(...\),
+// \[...\]) keeps its source text as written.
+func inlineMathExpr(src string, inl *parser.Inline) string {
+	if inl.Start < 0 || inl.End > len(src) || inl.Start >= inl.End {
+		return inl.Text
+	}
+	raw := src[inl.Start:inl.End]
+	if len(raw) >= 4 && strings.HasPrefix(raw, "$$") && strings.HasSuffix(raw, "$$") {
+		return strings.TrimSpace(raw[2 : len(raw)-2])
+	}
+	if len(raw) >= 2 && raw[0] == '$' && raw[len(raw)-1] == '$' {
+		return raw[1 : len(raw)-1]
+	}
+	return raw
+}
+
 // blockSyntaxPrefixEnd returns the source offset just past the quote markers,
 // list marker and ATX heading marker that decorate the first line of vb.
 func blockSyntaxPrefixEnd(src string, vb *VisualBlock) int {
@@ -511,7 +609,14 @@ func emitInlines(doc *syntax.Document, blockIdx int, inls []parser.Inline, from,
 			pb.emitPiece(inl.End, PieceAtomic, "\uFFFC", mask|FmtImage, inl.Dest, inl.Title)
 
 		case parser.Math:
-			pb.emitPiece(inl.End, PieceAtomic, "\uFFFC", mask|FmtMath, linkDest, linkTitle)
+			if inl.Start == pb.expandMathStart && inl.End == pb.expandMathEnd {
+				// Focused formula: show the editable "$...$" source instead of the
+				// atomic atom; every byte of the span stays 1:1 on screen.
+				pb.emitPiece(inl.End, PieceText, src[pb.cursor:inl.End], mask|FmtMath|FmtCode, linkDest, linkTitle)
+			} else {
+				pb.emitPieceWithMath(inl.End, PieceAtomic, "\uFFFC", mask|FmtMath, linkDest, linkTitle,
+					inlineMathExpr(src, inl))
+			}
 
 		case parser.HTML:
 			pb.emitPiece(inl.End, PieceText, src[pb.cursor:inl.End], mask|FmtHTML, linkDest, linkTitle)
@@ -759,26 +864,35 @@ func collapseLinesForCodeCheck(doc *syntax.Document, blockIdx, innerStart, inner
 // ProjectBlockWithComp overlays an active IME composition onto b's InlineProjection
 // without mutating b.Inline or letting adjacent PieceHidden markers swallow comp.Text.
 func ProjectBlockWithComp(b VisualBlock, docSrc string, comp CompOverlay) *InlineProjection {
-	if !comp.Active || !b.IsTextEditable {
-		return b.Inline
+	return ProjectInlineWithComp(b.Inline, b, docSrc, comp)
+}
+
+// ProjectInlineWithComp overlays comp onto base, which is either the block's own
+// InlineProjection or a re-projection of it such as the math-expanded one from
+// ProjectBlockWithInlineMathExpanded. It reuses the exact core of
+// ProjectBlockWithComp, so an expanded "$...$" accepts IME input (\text{中文})
+// with no duplicated overlay logic, and it never mutates base.
+func ProjectInlineWithComp(base *InlineProjection, vb VisualBlock, src string, comp CompOverlay) *InlineProjection {
+	if !comp.Active || !vb.IsTextEditable {
+		return base
 	}
 	from := comp.ReplaceFrom
 	to := comp.ReplaceTo
 	if from > to {
 		from, to = to, from
 	}
-	if to < b.SrcStart || from > b.SrcEnd {
-		return b.Inline
+	if to < vb.SrcStart || from > vb.SrcEnd {
+		return base
 	}
 
-	relFrom := max(0, from-b.SrcStart)
-	relTo := min(b.SrcEnd-b.SrcStart, to-b.SrcStart)
-	blockLen := b.SrcEnd - b.SrcStart
+	relFrom := max(0, from-vb.SrcStart)
+	relTo := min(vb.SrcEnd-vb.SrcStart, to-vb.SrcStart)
+	blockLen := vb.SrcEnd - vb.SrcStart
 	if blockLen < 0 {
 		blockLen = 0
 	}
 
-	if b.Inline == nil || len(b.Inline.Map.Pieces) == 0 {
+	if base == nil || len(base.Map.Pieces) == 0 {
 		compRunes := utf8.RuneCountInString(comp.Text)
 		compU16 := utf16Len(comp.Text)
 		var runs []DisplayRun
@@ -811,7 +925,7 @@ func ProjectBlockWithComp(b VisualBlock, docSrc string, comp CompOverlay) *Inlin
 		}
 	}
 
-	orig := b.Inline
+	orig := base
 	origPieces := orig.Map.Pieces
 	var outPieces []MapPiece
 	var outPieceTexts []string
@@ -848,8 +962,26 @@ func ProjectBlockWithComp(b VisualBlock, docSrc string, comp CompOverlay) *Inlin
 	}
 
 	blockSrc := ""
-	if b.SrcStart >= 0 && b.SrcEnd <= len(docSrc) {
-		blockSrc = docSrc[b.SrcStart:b.SrcEnd]
+	if vb.SrcStart >= 0 && vb.SrcEnd <= len(src) {
+		blockSrc = src[vb.SrcStart:vb.SrcEnd]
+	}
+
+	// An atomic formula keeps its TeX through the overlay: the runs below are
+	// rebuilt from pieces alone, which would otherwise drop MathExpr and make
+	// the canvas paint a bare atom next to the composed text.
+	pieceMathExpr := make(map[[2]int]string, len(origPieces))
+	for _, p := range origPieces {
+		if p.Kind != PieceAtomic || p.DispStart >= p.DispEnd {
+			continue
+		}
+		for _, r := range orig.Runs {
+			if r.MathExpr == "" {
+				continue
+			}
+			if p.DispStart >= r.DispStart && p.DispStart < r.DispEnd {
+				pieceMathExpr[[2]int{p.RelSrcStart, p.RelSrcEnd}] = r.MathExpr
+			}
+		}
 	}
 
 	if relFrom == relTo {
@@ -962,9 +1094,11 @@ func ProjectBlockWithComp(b VisualBlock, docSrc string, comp CompOverlay) *Inlin
 			dispBuf.WriteString(txt)
 			meta := outPieceMeta[i]
 			mask := outPieces[i].FormatMask
+			mathExpr := pieceMathExpr[[2]int{outPieces[i].RelSrcStart, outPieces[i].RelSrcEnd}]
 			if n := len(runs); n > 0 {
 				last := &runs[n-1]
-				if last.Format == mask && last.LinkDest == meta.dest && last.LinkTitle == meta.title {
+				if !standaloneMathPiece(outPieces[i].Kind, mask, mathExpr) && !isStandaloneMathRun(last) &&
+					last.Format == mask && last.LinkDest == meta.dest && last.LinkTitle == meta.title {
 					last.Text += txt
 					last.DispEnd += rc
 					goto nextPiece
@@ -977,6 +1111,7 @@ func ProjectBlockWithComp(b VisualBlock, docSrc string, comp CompOverlay) *Inlin
 				Format:    mask,
 				LinkDest:  meta.dest,
 				LinkTitle: meta.title,
+				MathExpr:  mathExpr,
 			})
 		}
 	nextPiece:

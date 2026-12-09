@@ -73,6 +73,32 @@ func editorPaletteForDark(dark bool) editorview.Palette {
 		CardBg:              tp.FrontmatterBg,
 		CardBorder:          tp.Border,
 		CardLabel:           tp.TextMuted,
+
+		TableHeaderBg:       tp.Table.HeaderBg,
+		TableHeaderText:     tp.Table.HeaderText,
+		TableRowBg:          tp.Table.RowBg,
+		TableRowAltBg:       tp.Table.RowAltBg,
+		TableBorder:         tp.Table.Border,
+		TableCellFocusBg:    tp.Table.CellFocusBg,
+		TableCellFocusRing:  tp.Table.CellFocusRing,
+		TableToolbarBg:      tp.Table.ToolbarBg,
+		TableToolbarBorder:  tp.Table.ToolbarBorder,
+		TableToolbarText:    tp.Table.ToolbarText,
+		TableToolbarHoverBg: tp.Table.ToolbarHoverBg,
+
+		MathText:        tp.Math.Text,
+		MathCardBg:      tp.Math.CardBg,
+		MathCardBorder:  tp.Math.CardBorder,
+		MathInlineBg:    tp.Math.InlineBg,
+		MathErrorBg:     tp.Math.ErrorBg,
+		MathErrorBorder: tp.Math.ErrorBorder,
+		MathErrorText:   tp.Math.ErrorText,
+	}
+
+	// The Mermaid role indices mirror mermaid.ColorRole without this bridge
+	// importing that zero-UI package: 1 is CanvasBg through 27 for Pie8.
+	for role := uint8(1); role < uint8(len(p.MermaidColors)); role++ {
+		p.MermaidColors[role] = tp.Mermaid.ColorByRoleIndex(role)
 	}
 
 	for kind := parser.AlertNote; kind <= parser.AlertCaution; kind++ {

@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui/markdown/parser"
 	"github.com/wmasfoe/md-editor/internal/doc"
 	"github.com/wmasfoe/md-editor/internal/syntax"
+	"github.com/wmasfoe/md-editor/internal/table"
 	"github.com/wmasfoe/md-editor/internal/typeset"
 )
 
@@ -93,6 +94,7 @@ func (d *commandDriver) InsertText(text string) bool {
 	if text == "\n" || text == "\r\n" || text == "\r" {
 		return d.HandleEnter()
 	}
+	text = d.escapeTablePipe(text)
 	sel := d.session.Selection()
 	from, to := sel.Ordered()
 	caret := from + len(text)
@@ -368,6 +370,13 @@ func (d *commandDriver) HandleEnter() bool {
 	sel := d.session.Selection()
 	from, to := sel.Ordered()
 
+	// Inside a GFM table cell, Enter walks down the column and appends a row
+	// below the last one, instead of splitting the table's source line. A
+	// selected cell is left as it is: Enter only moves.
+	if tableSrc, tbl, _, row, col, inTable := d.tableAtCaret(from); inTable {
+		return d.tableEnter(tableSrc, tbl, row, col)
+	}
+
 	lineStart := lineStartOffset(src, from)
 	lineEnd := lineEndOffset(src, to)
 
@@ -524,6 +533,17 @@ func (d *commandDriver) HandleShiftEnter() bool {
 	from, to := sel.Ordered()
 	lineStart := lineStartOffset(src, from)
 
+	// Shift+Enter inside a table cell inserts an intra-cell line break, the one
+	// thing a table cannot express with a newline.
+	if _, _, _, _, _, inTable := d.tableAtCaret(from); inTable {
+		caret := from + len(tableLineBreak)
+		return d.applyEdits(
+			[]doc.ByteEdit{{Start: from, End: to, Text: tableLineBreak}},
+			doc.Selection{Anchor: caret, Head: caret, Bias: doc.BiasDefault},
+			doc.OriginInput,
+		)
+	}
+
 	insert := "\n"
 	if cbIdx, _, _, _ := d.codeBlockAt(from); cbIdx > 0 {
 		insert = "\n" + d.outerContainerPrefixForCodeLine(src, lineStart, cbIdx)
@@ -563,6 +583,12 @@ func (d *commandDriver) HandleBackspace() bool {
 	caret := from
 	if caret == 0 {
 		return false
+	}
+
+	// Guard: a cell boundary is where the table's own "|" lives. Backspace at
+	// the start of a cell must never eat into that structure.
+	if cell, ok := d.tableCellAt(caret); ok && caret <= cell.SrcStart {
+		return true
 	}
 
 	// Guard: never swallow the opening fence newline of a fenced code block (Invariant #5).
@@ -693,6 +719,11 @@ func (d *commandDriver) HandleDelete() bool {
 	caret := from
 	if caret >= len(src) {
 		return false
+	}
+
+	// Guard: Delete at the end of a cell must not eat the "|" that closes it.
+	if cell, ok := d.tableCellAt(caret); ok && caret >= cell.SrcEnd {
+		return true
 	}
 
 	blocks := d.projector.Blocks()
@@ -849,6 +880,28 @@ func (d *commandDriver) HandleTab(shift bool) bool {
 	sel := d.session.Selection()
 	from, to := sel.Ordered()
 
+	// Tab walks the cells of a GFM table, Shift+Tab walks them back, and Tab in
+	// the very last cell appends a row. Anything else is list indent/outdent.
+	if tableSrc, tbl, _, row, col, inTable := d.tableAtCaret(from); inTable {
+		delta := 1
+		if shift {
+			delta = -1
+		}
+		if edit, next, ok := table.MoveCell(tableSrc, tbl, row, col, delta); ok {
+			if edit == nil {
+				d.session.SetSelection(next)
+				if d.onCaretMove != nil {
+					d.onCaretMove()
+				}
+				return true
+			}
+			return d.applyEdits([]doc.ByteEdit{*edit}, next, doc.OriginCommand)
+		}
+		// First cell with Shift+Tab: stay inside the table instead of letting
+		// the list handler indent the table's source line.
+		return true
+	}
+
 	if lCtx, ok := d.synDoc.ListContextAt(from); ok {
 		lineStart := lCtx.LineStart
 		outerLen := 0
@@ -936,6 +989,147 @@ func removableIndentBytes(s string) int {
 		rem++
 	}
 	return rem
+}
+
+// --- GFM table editing helpers ---
+
+// tableLineBreak is what Shift+Enter inserts inside a table cell.
+const tableLineBreak = "<br>"
+
+// tableAtCaret returns the GFM table of the block holding caret together with
+// the cell the caret sits in. It reports false outside a parseable table, which
+// is how a half-written table keeps the plain source editing behaviour.
+func (d *commandDriver) tableAtCaret(caret int) (src string, tbl *table.Table, vb *typeset.VisualBlock, row, col int, inTable bool) {
+	blocks := d.projector.Blocks()
+	bIdx := d.projector.BlockIndexAtSrc(caret)
+	if bIdx < 0 || bIdx >= len(blocks) || blocks[bIdx].Kind != typeset.BlockTableRaw {
+		return "", nil, nil, 0, 0, false
+	}
+	vb = &blocks[bIdx]
+	src = d.session.Text()
+	if vb.SrcStart < 0 || vb.SrcEnd > len(src) || vb.SrcStart >= vb.SrcEnd {
+		return "", nil, nil, 0, 0, false
+	}
+	tbl, ok := table.Parse(src, vb.SrcStart, vb.SrcEnd)
+	if !ok {
+		return "", nil, nil, 0, 0, false
+	}
+	row, col, ok = tableCaretCell(tbl, caret)
+	if !ok {
+		return "", nil, nil, 0, 0, false
+	}
+	return src, tbl, vb, row, col, true
+}
+
+// tableCellAt returns the cell of the parsed table holding caret.
+func (d *commandDriver) tableCellAt(caret int) (table.Cell, bool) {
+	_, tbl, _, row, col, ok := d.tableAtCaret(caret)
+	if !ok {
+		return table.Cell{}, false
+	}
+	if row < 0 || row >= len(tbl.Rows) || col < 0 || col >= len(tbl.Rows[row].Cells) {
+		return table.Cell{}, false
+	}
+	return tbl.Rows[row].Cells[col], true
+}
+
+// escapeTablePipe turns a bare "|" typed inside a table cell into "\|", so that
+// typing a pipe cannot split the row into an extra column.
+func (d *commandDriver) escapeTablePipe(text string) string {
+	return d.escapeTablePipeAt(text, d.session.Selection().Head)
+}
+
+// escapeTablePipeAt escapes a bare "|" typed at source offset at inside a
+// table cell, and leaves every other insertion alone.
+func (d *commandDriver) escapeTablePipeAt(text string, at int) string {
+	if text != "|" {
+		return text
+	}
+	if _, ok := d.tableCellAt(at); !ok {
+		return text
+	}
+	return "\\|"
+}
+
+// tableEnter walks down one row in the same column of a table, appending a row
+// below the last one when the caret is on it.
+func (d *commandDriver) tableEnter(src string, tbl *table.Table, row, col int) bool {
+	if next, ok := table.MoveVertical(tbl, row, col, 1); ok {
+		d.session.SetSelection(next)
+		if d.onCaretMove != nil {
+			d.onCaretMove()
+		}
+		return true
+	}
+	edit, sel, ok := table.InsertRow(src, tbl, row, true)
+	if !ok {
+		return true
+	}
+	if d.applyEdits([]doc.ByteEdit{edit}, sel, doc.OriginCommand) {
+		// InsertRow puts the caret in the new row's first cell; Enter promises
+		// the same column, so step across without another undo step.
+		d.selectTableCell(row+1, col)
+	}
+	return true
+}
+
+// selectTableCell moves the caret into the text of cell (row, col) of the table
+// the caret is in, without touching the document.
+func (d *commandDriver) selectTableCell(row, col int) bool {
+	_, tbl, _, _, _, ok := d.tableAtCaret(d.session.Selection().Head)
+	if !ok || row < 0 || row >= tbl.RowCount() || col < 0 || col >= tbl.ColCount() {
+		return false
+	}
+	cell := tbl.Rows[row].Cells[col]
+	d.session.SetSelection(doc.Selection{Anchor: cell.SrcStart, Head: cell.SrcEnd})
+	if d.onCaretMove != nil {
+		d.onCaretMove()
+	}
+	return true
+}
+
+// InsertTable inserts a fresh GFM table of rows data rows and cols columns at
+// the caret, on its own lines, and puts the caret in its first header cell.
+// One transaction, so a single undo takes the whole table away again.
+func (d *commandDriver) InsertTable(rows, cols int) bool {
+	src := d.session.Text()
+	sel := d.session.Selection()
+	from, to := sel.Ordered()
+
+	quotePrefix := ""
+	if qCtx, ok := d.synDoc.QuoteContextAt(from); ok && qCtx.Depth > 0 {
+		quotePrefix = strings.Repeat("> ", int(qCtx.Depth))
+	}
+	md, firstCell := table.NewTableMarkdown(rows, cols, quotePrefix)
+	if md == "" {
+		return false
+	}
+
+	lineStart := lineStartOffset(src, from)
+	lineEnd := lineEndOffset(src, from)
+	insertAt := from
+	prefix := ""
+	if strings.TrimSpace(src[lineStart:lineEnd]) != "" {
+		// The caret is in a paragraph: put the table on its own lines under it,
+		// with the blank line GFM needs to see a table at all.
+		insertAt = lineEnd
+		prefix = "\n\n"
+	} else {
+		insertAt = lineStart
+	}
+	insert := prefix + md + "\n"
+	caret := insertAt + len(prefix) + firstCell
+	// A selection that lies at or before the insertion point is replaced by the
+	// table; one that runs past the line break is left alone.
+	editEnd := insertAt
+	if from < to && insertAt <= from {
+		editEnd = to
+	}
+	return d.applyEdits(
+		[]doc.ByteEdit{{Start: insertAt, End: editEnd, Text: insert}},
+		doc.Selection{Anchor: caret, Head: caret, Bias: doc.BiasDefault},
+		doc.OriginCommand,
+	)
 }
 
 // --- Command context helpers ---

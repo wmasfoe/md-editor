@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui/markdown/parser"
 	"github.com/wmasfoe/md-editor/internal/syntax"
@@ -725,5 +726,380 @@ func TestQuoteParagraphSoftBreakIsNewline(t *testing.T) {
 	}
 	if got := ib.Map.DispToSrc(0, 4, BiasDefault); got != 14 {
 		t.Errorf("DispToSrc(4) = %d, want 14 (after the soft break)", got)
+	}
+}
+
+// mathAtomRuns returns the display runs that project one inline formula as the
+// atomic U+FFFC atom. A run carrying FmtMath but more (or other) text is not an
+// atom and never matches.
+func mathAtomRuns(proj *InlineProjection) []DisplayRun {
+	var out []DisplayRun
+	for _, r := range proj.Runs {
+		if r.Format&FmtMath != 0 && r.Text == "\uFFFC" {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// TestInlineMathRunsAreIndependentAtoms pins the inline math contract the canvas
+// relies on to place each formula: one whole DisplayRun per "$...$" span, a
+// single U+FFFC rune so cl.Selection(r.DispStart, r.DispEnd) is exactly the
+// formula's rect, and the raw TeX in MathExpr with the outer dollars removed.
+func TestInlineMathRunsAreIndependentAtoms(t *testing.T) {
+	cases := []struct {
+		name     string
+		src      string
+		wantDisp string
+		exprs    []string
+		spans    []string // source text each atom must map, in order
+	}{
+		{"adjacent_without_space", "$a$$b$", "\uFFFC\uFFFC", []string{"a", "b"}, []string{"$a$", "$b$"}},
+		{"space_separated", "$a$ $b$", "\uFFFC \uFFFC", []string{"a", "b"}, []string{"$a$", "$b$"}},
+		{"surrounded_by_text", "前文 $x^2 + y^2$ 后文", "前文 \uFFFC 后文", []string{"x^2 + y^2"}, []string{"$x^2 + y^2$"}},
+		{"double_dollar_inline", `x $$\alpha$$ y`, "x \uFFFC y", []string{`\alpha`}, []string{`$$\alpha$$`}},
+		{"cjk_formula", "中文$公式$中文", "中文\uFFFC中文", []string{"公式"}, []string{"$公式$"}},
+		{"heading", "# 标题 $a$", "标题 \uFFFC", []string{"a"}, []string{"$a$"}},
+		{"inside_strong", "**$a$**", "\uFFFC", []string{"a"}, []string{"$a$"}},
+		{"triple_run", "$a$ $b$ $c$", "\uFFFC \uFFFC \uFFFC", []string{"a", "b", "c"}, []string{"$a$", "$b$", "$c$"}},
+	}
+
+	for _, sc := range cases {
+		t.Run(sc.name, func(t *testing.T) {
+			blocks := projectSingle(t, sc.src)
+			if len(blocks) != 1 {
+				t.Fatalf("expected 1 block for %q, got %d: %+v", sc.src, len(blocks), blocks)
+			}
+			vb := &blocks[0]
+			proj := vb.Inline
+			if proj.DisplayText != sc.wantDisp {
+				t.Fatalf("DisplayText = %q, want %q", proj.DisplayText, sc.wantDisp)
+			}
+
+			atoms := mathAtomRuns(proj)
+			if len(atoms) != len(sc.exprs) {
+				t.Fatalf("%d math runs, want %d: %+v", len(atoms), len(sc.exprs), proj.Runs)
+			}
+			mathRuns := 0
+			for _, r := range proj.Runs {
+				if r.Format&FmtMath != 0 {
+					mathRuns++
+				}
+			}
+			if mathRuns != len(atoms) {
+				t.Errorf("%d FmtMath runs but %d whole atoms: a formula run was merged or split: %+v",
+					mathRuns, len(atoms), proj.Runs)
+			}
+			for i, r := range atoms {
+				if r.Text != "\uFFFC" {
+					t.Errorf("atom[%d].Text = %q, want the single U+FFFC atom", i, r.Text)
+				}
+				if r.DispEnd-r.DispStart != 1 {
+					t.Errorf("atom[%d] covers display runes [%d,%d), want exactly 1", i, r.DispStart, r.DispEnd)
+				}
+				if r.MathExpr != sc.exprs[i] {
+					t.Errorf("atom[%d].MathExpr = %q, want %q", i, r.MathExpr, sc.exprs[i])
+				}
+				if r.LinkDest != "" {
+					t.Errorf("atom[%d] inherited a link destination %q", i, r.LinkDest)
+				}
+
+				// The atom must own one PieceAtomic mapping exactly its "$...$" span.
+				var piece *MapPiece
+				for k := range proj.Map.Pieces {
+					p := &proj.Map.Pieces[k]
+					if p.Kind == PieceAtomic && p.DispStart == r.DispStart {
+						piece = p
+						break
+					}
+				}
+				if piece == nil {
+					t.Fatalf("atom[%d] has no PieceAtomic mapping: %+v", i, proj.Map.Pieces)
+				}
+				gotSpan := sc.src[vb.SrcStart+piece.RelSrcStart : vb.SrcStart+piece.RelSrcEnd]
+				if gotSpan != sc.spans[i] {
+					t.Errorf("atom[%d] maps source %q, want %q", i, gotSpan, sc.spans[i])
+				}
+			}
+
+			// A formula that follows another one must open its own run even when
+			// both would merge by format mask alone ($a$$b$).
+			for i := 1; i < len(atoms); i++ {
+				if atoms[i].DispStart == atoms[i-1].DispEnd && atoms[i].DispStart == atoms[i-1].DispStart {
+					t.Fatalf("atom[%d] merged with atom[%d]: %+v", i, i-1, proj.Runs)
+				}
+			}
+
+			if err := proj.Validate(sc.src[vb.SrcStart:vb.SrcEnd]); err != nil {
+				t.Fatalf("Validate failed: %v", err)
+			}
+		})
+	}
+
+	// A line that holds nothing but "$$\alpha$$" is a display math block, not an
+	// inline atom: it renders its TeX as editable text and carries no MathExpr.
+	mBlocks := projectSingle(t, `$$\alpha$$`)
+	if len(mBlocks) != 1 || mBlocks[0].Kind != BlockMathBlock {
+		t.Fatalf("standalone $$\\alpha$$ = %+v, want one BlockMathBlock", mBlocks)
+	}
+	if got := mBlocks[0].Inline.DisplayText; got != `\alpha` {
+		t.Errorf("math block DisplayText = %q, want %q", got, `\alpha`)
+	}
+	if atoms := mathAtomRuns(mBlocks[0].Inline); len(atoms) != 0 {
+		t.Errorf("math block produced inline atoms: %+v", atoms)
+	}
+}
+
+// TestInlineMathEditChangesContentRev pins the revision contract for an inline
+// formula edit: "$x$" -> "$y$" must miss the LayoutCache, and the incremental
+// Update path must agree with a full Set down to the block revision.
+func TestInlineMathEditChangesContentRev(t *testing.T) {
+	cases := []struct {
+		name string
+		old  string
+		new  string
+	}{
+		{"same_length", "$x$", "$y$"},
+		{"longer", "$x$", "$x+1$"},
+		{"shorter", "$x^2$", "$x$"},
+	}
+
+	for _, sc := range cases {
+		t.Run(sc.name, func(t *testing.T) {
+			src := "前文 " + sc.old + " 后文"
+			d := syntax.New()
+			d.Set(src)
+			p := NewProjector()
+			before := p.Set(d)
+			if len(before) != 1 {
+				t.Fatalf("expected 1 block for %q, got %d", src, len(before))
+			}
+			beforeRev := before[0].ContentRev
+			if beforeRev == 0 {
+				t.Fatalf("ContentRev = 0 for an inline formula paragraph")
+			}
+
+			at := strings.Index(src, sc.old)
+			if at < 0 {
+				t.Fatalf("%q not in %q", sc.old, src)
+			}
+			edited := src[:at] + sc.new + src[at+len(sc.old):]
+			d.Edit(at, at+len(sc.old), sc.new)
+			inc := p.Update(d, at, at+len(sc.old), len(sc.new))
+
+			fresh := syntax.New()
+			fresh.Set(edited)
+			full := NewProjector().Set(fresh)
+
+			if len(inc) != len(full) {
+				t.Fatalf("Update produced %d blocks, Set produced %d", len(inc), len(full))
+			}
+			if inc[0].ContentRev == beforeRev {
+				t.Errorf("inline formula edit left ContentRev unchanged (%d)", beforeRev)
+			}
+			if inc[0].Inline == before[0].Inline {
+				t.Errorf("inline formula edit reused the stale InlineProjection pointer")
+			}
+			for i := range full {
+				if inc[i].ContentRev != full[i].ContentRev {
+					t.Errorf("block %d ContentRev: Update=%d Set=%d\nsrc=%q",
+						i, inc[i].ContentRev, full[i].ContentRev, edited)
+				}
+				if !reflect.DeepEqual(inc[i].Inline, full[i].Inline) {
+					t.Errorf("block %d: Update projection %+v != Set projection %+v",
+						i, inc[i].Inline, full[i].Inline)
+				}
+				if err := inc[i].Inline.Validate(edited[inc[i].SrcStart:inc[i].SrcEnd]); err != nil {
+					t.Errorf("block %d Validate failed: %v", i, err)
+				}
+			}
+
+			// The block ContentRev is derived from the document's own hash, so the
+			// incremental document must hash the edited block exactly like the
+			// freshly parsed one.
+			if got, want := d.ContentRev(1), fresh.ContentRev(1); got != want {
+				t.Errorf("doc.ContentRev(1): incremental=%d fresh=%d\nsrc=%q", got, want, edited)
+			}
+
+			// The new TeX must reach the atom, not just the revision.
+			atoms := mathAtomRuns(inc[0].Inline)
+			wantExpr := strings.TrimSuffix(strings.TrimPrefix(sc.new, "$"), "$")
+			if len(atoms) != 1 || atoms[0].MathExpr != strings.TrimSpace(wantExpr) {
+				t.Errorf("atoms after edit = %+v, want MathExpr %q", atoms, wantExpr)
+			}
+		})
+	}
+}
+
+// TestProjectBlockWithInlineMathExpanded pins the click-to-edit projection: the
+// formula under the caret becomes editable "$...$" text with a 1:1 OffsetMap,
+// while every other formula in the block stays an atomic U+FFFC.
+func TestProjectBlockWithInlineMathExpanded(t *testing.T) {
+	const src = "前文 $x^2$ 后文 $y$"
+
+	d := syntax.New()
+	d.Set(src)
+	p := NewProjector()
+	blocks := p.Set(d)
+	if len(blocks) != 1 {
+		t.Fatalf("expected 1 block, got %d", len(blocks))
+	}
+	vb := &blocks[0]
+	if vb.Kind != BlockParagraph {
+		t.Fatalf("block kind = %d, want BlockParagraph", vb.Kind)
+	}
+	origDisp := vb.Inline.DisplayText
+	if origDisp != "前文 \uFFFC 后文 \uFFFC" {
+		t.Fatalf("collapsed DisplayText = %q", origDisp)
+	}
+
+	inls := d.Inlines(vb.ParserBlockIdx)
+	var maths []parser.Inline
+	for _, inl := range inls {
+		if inl.Kind == parser.Math {
+			maths = append(maths, inl)
+		}
+	}
+	if len(maths) != 2 {
+		t.Fatalf("expected 2 inline formulas, got %d: %+v", len(maths), inls)
+	}
+	first, second := maths[0], maths[1]
+	if got := src[first.Start:first.End]; got != "$x^2$" || src[second.Start:second.End] != "$y$" {
+		t.Fatalf("unexpected formula spans %q / %q", got, src[second.Start:second.End])
+	}
+
+	// Passing a formula boundary keeps it rendered: only an explicit entry into
+	// the span (start < active < end, e.g. the Start+1 click) expands it.
+	for _, active := range []int{vb.SrcStart, first.Start, first.End, second.Start, second.End, vb.SrcEnd} {
+		if _, _, _, _, ok := ProjectBlockWithInlineMathExpanded(d, vb, active); ok {
+			t.Errorf("activeSrc=%d expanded a formula at its boundary", active)
+		}
+	}
+	// Guards: nil document/block, a non-inline block and a math-free block.
+	if _, _, _, _, ok := ProjectBlockWithInlineMathExpanded(nil, vb, first.Start+1); ok {
+		t.Errorf("nil document expanded")
+	}
+	if _, _, _, _, ok := ProjectBlockWithInlineMathExpanded(d, nil, first.Start+1); ok {
+		t.Errorf("nil block expanded")
+	}
+	blank := *vb
+	blank.Kind = BlockEmptyLine
+	if _, _, _, _, ok := ProjectBlockWithInlineMathExpanded(d, &blank, first.Start+1); ok {
+		t.Errorf("empty line block expanded")
+	}
+	plainDoc := syntax.New()
+	plainDoc.Set("没有公式的一段")
+	plainProj := NewProjector()
+	plainBlocks := plainProj.Set(plainDoc)
+	if _, _, _, _, ok := ProjectBlockWithInlineMathExpanded(plainDoc, &plainBlocks[0], 1); ok {
+		t.Errorf("math-free paragraph expanded")
+	}
+
+	// Every interior source offset of the first formula expands exactly it.
+	for active := first.Start + 1; active < first.End; active++ {
+		proj, mathStart, mathEnd, expr, ok := ProjectBlockWithInlineMathExpanded(d, vb, active)
+		if !ok {
+			t.Fatalf("activeSrc=%d inside %q did not expand", active, src[first.Start:first.End])
+		}
+		if expr != "x^2" {
+			t.Errorf("activeSrc=%d: MathExpr = %q, want %q", active, expr, "x^2")
+		}
+		const wantDisp = "前文 $x^2$ 后文 \uFFFC"
+		if proj.DisplayText != wantDisp {
+			t.Fatalf("activeSrc=%d: DisplayText = %q, want %q", active, proj.DisplayText, wantDisp)
+		}
+		if err := proj.Validate(src[vb.SrcStart:vb.SrcEnd]); err != nil {
+			t.Fatalf("activeSrc=%d: Validate failed: %v", active, err)
+		}
+		disp := []rune(proj.DisplayText)
+		if got := string(disp[mathStart:mathEnd]); got != "$x^2$" {
+			t.Fatalf("activeSrc=%d: expanded display span %q, want %q", active, got, "$x^2$")
+		}
+
+		// Byte-exact round trip for every rune boundary of the expanded formula.
+		k := 0
+		for off := first.Start; off < first.End; {
+			dispOff := proj.Map.SrcToDisp(vb.SrcStart, off)
+			if want := mathStart + k; dispOff != want {
+				t.Fatalf("activeSrc=%d: SrcToDisp(%d) = %d, want %d", active, off, dispOff, want)
+			}
+			if got := proj.Map.DispToSrc(vb.SrcStart, dispOff, BiasInside); got != off {
+				t.Fatalf("activeSrc=%d: DispToSrc(%d) = %d, want %d", active, dispOff, got, off)
+			}
+			if got := proj.Map.DispToSrc(vb.SrcStart, dispOff, BiasDefault); got != off {
+				t.Fatalf("activeSrc=%d: DispToSrc(%d, default) = %d, want %d", active, dispOff, got, off)
+			}
+			_, size := utf8.DecodeRuneInString(src[off:])
+			off += size
+			k++
+		}
+		if got := proj.Map.SrcToDisp(vb.SrcStart, first.End); got != mathStart+k {
+			t.Fatalf("activeSrc=%d: SrcToDisp(end) = %d, want %d", active, got, mathStart+k)
+		}
+		if got := proj.Map.DispToSrc(vb.SrcStart, mathStart+k, BiasInside); got != first.End {
+			t.Fatalf("activeSrc=%d: DispToSrc(span end) = %d, want %d", active, got, first.End)
+		}
+
+		// Text around the expanded formula stays exact, and the other formula in
+		// the same paragraph keeps its atomic projection.
+		if got := string([]rune(proj.DisplayText)[:mathStart]); got != "前文 " {
+			t.Errorf("activeSrc=%d: text before formula = %q", active, got)
+		}
+		atoms := mathAtomRuns(proj)
+		if len(atoms) != 1 {
+			t.Fatalf("activeSrc=%d: %d math runs left, want 1 atomic: %+v", active, len(atoms), proj.Runs)
+		}
+		if atoms[0].Text != "\uFFFC" || atoms[0].MathExpr != "y" || atoms[0].DispEnd-atoms[0].DispStart != 1 {
+			t.Errorf("activeSrc=%d: untouched formula = %+v, want the atomic \\uFFFC with TeX \"y\"", active, atoms[0])
+		}
+
+		// The projection is temporary: it never mutates the block's own Inline.
+		if vb.Inline.DisplayText != origDisp {
+			t.Fatalf("expanded projection mutated vb.Inline: %q", vb.Inline.DisplayText)
+		}
+	}
+
+	// The second formula expands on its own, leaving the first rendered.
+	proj, mathStart, mathEnd, expr, ok := ProjectBlockWithInlineMathExpanded(d, vb, second.Start+1)
+	if !ok || expr != "y" {
+		t.Fatalf("second formula: ok=%v expr=%q", ok, expr)
+	}
+	const wantDisp = "前文 \uFFFC 后文 $y$"
+	if proj.DisplayText != wantDisp {
+		t.Fatalf("second formula DisplayText = %q, want %q", proj.DisplayText, wantDisp)
+	}
+	if got := string([]rune(proj.DisplayText)[mathStart:mathEnd]); got != "$y$" {
+		t.Fatalf("second formula display span = %q, want %q", got, "$y$")
+	}
+
+	// An IME composition keeps working on the expanded projection, including
+	// multibyte TeX content such as \text{中文}.
+	const imeSrc = `前文 $\text{中文}$ 后文`
+	imeDoc := syntax.New()
+	imeDoc.Set(imeSrc)
+	imeBlocks := NewProjector().Set(imeDoc)
+	imeVB := &imeBlocks[0]
+	insertAt := strings.Index(imeSrc, "中文") + len("中")
+	base, _, _, _, ok := ProjectBlockWithInlineMathExpanded(imeDoc, imeVB, insertAt)
+	if !ok {
+		t.Fatalf("expanding \\text{中文} failed")
+	}
+	composed := ProjectInlineWithComp(base, *imeVB, imeSrc, CompOverlay{
+		Active:      true,
+		ReplaceFrom: insertAt,
+		ReplaceTo:   insertAt,
+		Text:        "拼",
+		SelStart:    1,
+		SelEnd:      1,
+	})
+	if err := composed.Validate(imeSrc); err != nil {
+		t.Fatalf("composed expanded projection Validate failed: %v", err)
+	}
+	if want := `前文 $\text{中拼文}$ 后文`; composed.DisplayText != want {
+		t.Fatalf("composed DisplayText = %q, want %q", composed.DisplayText, want)
+	}
+	// The composition is temporary and must not leak into the expanded base.
+	if want := `前文 $\text{中文}$ 后文`; base.DisplayText != want {
+		t.Fatalf("composition mutated the expanded projection: %q", base.DisplayText)
 	}
 }

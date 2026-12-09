@@ -263,7 +263,7 @@ func (c *Controller) SetSourceMode(on bool) uint64 {
 		c.canvas.syncFull()
 	}
 	c.canvas.goalX.Clear()
-	c.canvas.refreshCompOverlay()
+	c.canvas.refreshInlineState()
 	c.source.SyncFromSession(nil)
 	c.focusOnNextView = true
 	c.sourceMode.Set(on)
@@ -569,6 +569,10 @@ func (c *Controller) HandleShiftEnter() bool               { return c.cmd.Handle
 func (c *Controller) HandleBackspace() bool                { return c.cmd.HandleBackspace() }
 func (c *Controller) HandleDelete() bool                   { return c.cmd.HandleDelete() }
 func (c *Controller) HandleTab(shift bool) bool            { return c.cmd.HandleTab(shift) }
+
+// InsertTable inserts a new GFM table of rows data rows and cols columns at the
+// caret and reports whether the document changed.
+func (c *Controller) InsertTable(rows, cols int) bool { return c.cmd.InsertTable(rows, cols) }
 
 func minimalRuneDiffEdit(oldText, newText string) doc.ByteEdit {
 	maxPrefix := min(len(oldText), len(newText))

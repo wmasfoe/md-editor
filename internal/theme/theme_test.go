@@ -1,6 +1,7 @@
 package theme
 
 import (
+	"fmt"
 	"math"
 	"reflect"
 	"testing"
@@ -10,10 +11,11 @@ import (
 )
 
 // paletteColorFields is how many style.Color values a Palette holds: the
-// surfaces and text block, the editor block, the five alert blocks and the
-// syntax block. It pins the token set, so a token that goes missing fails here
-// instead of in a screenshot.
-const paletteColorFields = 70
+// surfaces and text block, the editor block, the table block, the math block,
+// the twenty-seven mermaid colors (nineteen roles and eight pie slices), the
+// five alert blocks and the syntax block. It pins the token set, so a token
+// that goes missing fails here instead of in a screenshot.
+const paletteColorFields = 115
 
 var colorType = reflect.TypeOf(style.Color{})
 
@@ -34,8 +36,12 @@ func walkColors(t *testing.T, path string, v reflect.Value, fn func(path string,
 			fn(name, fv.Interface().(style.Color))
 		case fv.Kind() == reflect.Struct:
 			walkColors(t, name, fv, fn)
+		case fv.Kind() == reflect.Array && fv.Type().Elem() == colorType:
+			for j := 0; j < fv.Len(); j++ {
+				fn(fmt.Sprintf("%s[%d]", name, j), fv.Index(j).Interface().(style.Color))
+			}
 		default:
-			t.Fatalf("%s has unexpected type %s, want style.Color or a struct of them", name, f.Type)
+			t.Fatalf("%s has unexpected type %s, want style.Color, a struct of them or an array of them", name, f.Type)
 		}
 	}
 }
@@ -117,6 +123,175 @@ func TestBodyTextContrast(t *testing.T) {
 				got := contrastRatio(c.color, tc.p.Background)
 				if got < c.atLeast {
 					t.Errorf("%s vs Background = %.2f:1, want at least %.1f:1", c.name, got, c.atLeast)
+				}
+			}
+		})
+	}
+}
+
+// TestContentBlockContrast holds the table, math and mermaid tokens to their
+// readability contract: header and formula text at WCAG AAA (7:1), error,
+// toolbar, edge-label and note text at least at AA (4.5:1), each against the
+// surface it is painted on.
+func TestContentBlockContrast(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		p    Palette
+	}{
+		{"light", Light()},
+		{"dark", Dark()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, c := range []struct {
+				name    string
+				fg      style.Color
+				bg      style.Color
+				atLeast float64
+			}{
+				{"Table.HeaderText vs Table.HeaderBg", tc.p.Table.HeaderText, tc.p.Table.HeaderBg, 7.0},
+				{"Table.HeaderText vs Table.RowBg", tc.p.Table.HeaderText, tc.p.Table.RowBg, 7.0},
+				{"Math.Text vs Math.CardBg", tc.p.Math.Text, tc.p.Math.CardBg, 7.0},
+				{"Math.ErrorText vs Math.ErrorBg", tc.p.Math.ErrorText, tc.p.Math.ErrorBg, 4.5},
+				{"Mermaid.NodeText vs Mermaid.NodeFill", tc.p.Mermaid.NodeText, tc.p.Mermaid.NodeFill, 7.0},
+				{"Mermaid.NoteText vs Mermaid.NoteFill", tc.p.Mermaid.NoteText, tc.p.Mermaid.NoteFill, 4.5},
+				{"Mermaid.ErrorText vs Mermaid.ErrorFill", tc.p.Mermaid.ErrorText, tc.p.Mermaid.ErrorFill, 4.5},
+				{"Table.ToolbarText vs Table.ToolbarBg", tc.p.Table.ToolbarText, tc.p.Table.ToolbarBg, 4.5},
+				{"Mermaid.EdgeLabelText vs Mermaid.EdgeLabelBg", tc.p.Mermaid.EdgeLabelText, tc.p.Mermaid.EdgeLabelBg, 4.5},
+				{"Mermaid.SubgraphTitle vs Mermaid.SubgraphFill", tc.p.Mermaid.SubgraphTitle, tc.p.Mermaid.SubgraphFill, 4.5},
+			} {
+				if c.fg.A != 255 || c.bg.A != 255 {
+					t.Fatalf("%s: alpha = %d/%d, want opaque text over an opaque surface", c.name, c.fg.A, c.bg.A)
+				}
+				if got := contrastRatio(c.fg, c.bg); got < c.atLeast {
+					t.Errorf("%s = %.2f:1, want at least %.1f:1", c.name, got, c.atLeast)
+				}
+			}
+		})
+	}
+}
+
+// TestMermaidColorByRoleIndex pins ColorByRoleIndex to the constant order of
+// internal/mermaid.ColorRole: 0 RoleNone, then the nineteen roles, then Pie1
+// through Pie8. The order is written out here rather than imported, so a
+// reorder in either package fails this test instead of painting the wrong role.
+func TestMermaidColorByRoleIndex(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		p    Palette
+	}{
+		{"light", Light()},
+		{"dark", Dark()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := tc.p.Mermaid
+			want := []style.Color{
+				{},               // 0  RoleNone: paints nothing
+				m.CanvasBg,       // 1
+				m.NodeFill,       // 2
+				m.NodeStroke,     // 3
+				m.NodeText,       // 4
+				m.AccentFill,     // 5
+				m.AccentStroke,   // 6
+				m.SubgraphFill,   // 7
+				m.SubgraphStroke, // 8
+				m.SubgraphTitle,  // 9
+				m.EdgeStroke,     // 10
+				m.EdgeLabelBg,    // 11
+				m.EdgeLabelText,  // 12
+				m.NoteFill,       // 13
+				m.NoteStroke,     // 14
+				m.NoteText,       // 15
+				m.Lifeline,       // 16
+				m.ErrorFill,      // 17
+				m.ErrorStroke,    // 18
+				m.ErrorText,      // 19
+				m.Pie[0],         // 20 RolePie1
+				m.Pie[1],         // 21 RolePie2
+				m.Pie[2],         // 22 RolePie3
+				m.Pie[3],         // 23 RolePie4
+				m.Pie[4],         // 24 RolePie5
+				m.Pie[5],         // 25 RolePie6
+				m.Pie[6],         // 26 RolePie7
+				m.Pie[7],         // 27 RolePie8
+			}
+			if len(want) != 28 {
+				t.Fatalf("want list holds %d roles, want 28 (RoleNone plus 27)", len(want))
+			}
+			for i, w := range want {
+				got := m.ColorByRoleIndex(uint8(i))
+				if got != w {
+					t.Errorf("ColorByRoleIndex(%d) = %v, want %v", i, got, w)
+				}
+				if i == 0 {
+					if got.IsSet() {
+						t.Errorf("ColorByRoleIndex(0) = %v, want the zero color: RoleNone paints nothing", got)
+					}
+					continue
+				}
+				if !got.IsSet() {
+					t.Errorf("ColorByRoleIndex(%d) is not set: every role must paint", i)
+				}
+			}
+			for _, i := range []uint8{28, 29, 99, 255} {
+				if got := m.ColorByRoleIndex(i); got.IsSet() {
+					t.Errorf("ColorByRoleIndex(%d) = %v, want the zero color past Pie8", i, got)
+				}
+			}
+		})
+	}
+}
+
+// colorLab is a style.Color as CIELAB, so that a test can measure how far two
+// colors look apart instead of only whether they differ.
+func colorLab(c style.Color) (l, a, b float64) {
+	channel := func(v uint8) float64 {
+		s := float64(v) / 255
+		if s <= 0.04045 {
+			return s / 12.92
+		}
+		return math.Pow((s+0.055)/1.055, 2.4)
+	}
+	r, g, bl := channel(c.R), channel(c.G), channel(c.B)
+	x := (0.4124*r + 0.3576*g + 0.1805*bl) / 0.95047
+	y := 0.2126*r + 0.7152*g + 0.0722*bl
+	z := (0.0193*r + 0.1192*g + 0.9505*bl) / 1.08883
+	f := func(t float64) float64 {
+		if t > 0.008856 {
+			return math.Cbrt(t)
+		}
+		return 7.787*t + 16.0/116.0
+	}
+	fx, fy, fz := f(x), f(y), f(z)
+	return 116*fy - 16, 500 * (fx - fy), 200 * (fy - fz)
+}
+
+// deltaE76 is the CIE76 color difference of two colors: below about 20 they
+// read as the same color on a diagram legend.
+func deltaE76(x, y style.Color) float64 {
+	lx, ax, bx := colorLab(x)
+	ly, ay, by := colorLab(y)
+	return math.Sqrt((lx-ly)*(lx-ly) + (ax-ay)*(ax-ay) + (bx-by)*(bx-by))
+}
+
+// TestPieSlicesAreDistinct holds the eight pie-slice colors to their contract:
+// no two slices of a chart may read as the same color, so a legend and a chart
+// can be matched up at a glance.
+func TestPieSlicesAreDistinct(t *testing.T) {
+	const minDeltaE = 20.0
+	for _, tc := range []struct {
+		name string
+		p    Palette
+	}{
+		{"light", Light()},
+		{"dark", Dark()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pie := tc.p.Mermaid.Pie
+			for i := 0; i < len(pie); i++ {
+				for j := i + 1; j < len(pie); j++ {
+					if got := deltaE76(pie[i], pie[j]); got < minDeltaE {
+						t.Errorf("pie[%d] and pie[%d] differ by only dE %.1f, want at least %.0f", i, j, got, minDeltaE)
+					}
 				}
 			}
 		})

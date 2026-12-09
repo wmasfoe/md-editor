@@ -14,7 +14,9 @@ import (
 	"github.com/egoist/mygo/ui/markdown/parser"
 	"github.com/wmasfoe/md-editor/internal/doc"
 	"github.com/wmasfoe/md-editor/internal/geometry"
+	"github.com/wmasfoe/md-editor/internal/mermaid"
 	"github.com/wmasfoe/md-editor/internal/syntax"
+	"github.com/wmasfoe/md-editor/internal/tex"
 	"github.com/wmasfoe/md-editor/internal/typeset"
 )
 
@@ -76,6 +78,29 @@ type WYSIWYGCanvas struct {
 	searchMatches  []doc.SearchMatch
 	activeMatchIdx int
 
+	// Derived widget layouts: TeX display lists, Mermaid scenes and GFM table
+	// grids. Their keys carry no color, so a theme switch repaints them.
+	texCache     *widgetCache[texCacheKey, tex.Layout]
+	mermaidCache *widgetCache[mermaidCacheKey, mermaid.Scene]
+	tableCache   *widgetCache[tableCacheKey, *tableLayout]
+
+	// The inline formula the caret is inside, expanded into editable "$...$"
+	// source, and the display rune span it occupies.
+	expandedMathBlockIdx int
+	expandedMathProj     *typeset.InlineProjection
+	expandedMathExpr     string
+	expandedMathDisp     [2]int
+
+	// The focus state the widget cards were last measured in: entering or
+	// leaving a math, Mermaid or table block changes its height.
+	lastActiveBlock int
+	lastFocused     bool
+
+	// The table toolbar button the pointer is over, for its hover plate.
+	hoverTableBlock  int
+	hoverTableAction tableToolbarAction
+	hoverTableOn     bool
+
 	caretVisible bool
 	dragging     bool
 	dragUnit     int
@@ -121,21 +146,27 @@ func newWYSIWYGCanvas(
 		mw = 0
 	}
 	c := &WYSIWYGCanvas{
-		session:      session,
-		synDoc:       synDoc,
-		projector:    projector,
-		cmd:          cmd,
-		cache:        NewLayoutCache(512),
-		palette:      palette,
-		callbacks:    callbacks,
-		fontSize:     fontSize,
-		lineHeight:   lineHeight,
-		maxWidth:     mw,
-		heights:      geometry.NewFloatFenwick(nil),
-		utf16Idx:     geometry.NewDocUTF16Index(nil),
-		caretVisible: true,
-		compBlockIdx: -1,
-		imageCache:   make(map[string]cachedImage),
+		session:              session,
+		synDoc:               synDoc,
+		projector:            projector,
+		cmd:                  cmd,
+		cache:                NewLayoutCache(512),
+		palette:              palette,
+		callbacks:            callbacks,
+		fontSize:             fontSize,
+		lineHeight:           lineHeight,
+		maxWidth:             mw,
+		heights:              geometry.NewFloatFenwick(nil),
+		utf16Idx:             geometry.NewDocUTF16Index(nil),
+		caretVisible:         true,
+		compBlockIdx:         -1,
+		expandedMathBlockIdx: -1,
+		lastActiveBlock:      -1,
+		hoverTableBlock:      -1,
+		texCache:             newWidgetCache[texCacheKey, tex.Layout](texCacheCapacity),
+		mermaidCache:         newWidgetCache[mermaidCacheKey, mermaid.Scene](mermaidCacheCapacity),
+		tableCache:           newWidgetCache[tableCacheKey, *tableLayout](tableCacheCapacity),
+		imageCache:           make(map[string]cachedImage),
 		viewport: geometry.Viewport{
 			Width:         defaultViewportW,
 			Height:        defaultViewportH,
@@ -300,7 +331,10 @@ func (c *WYSIWYGCanvas) syncFull() {
 		vb := &blocks[i]
 		isFirst := c.detectFirstListItemLine(vb, &prevItemIdx)
 		m := c.buildBlockMeta(vb, isFirst, isQuoteTailBlock(blocks, i))
-		if cl, ok := c.cache.Peek(m.key); ok && vb.IsTextEditable {
+		// A widget card's height depends on its rendered diagram, formula or
+		// grid and on the focus, so it is measured once the frame knows both,
+		// never from the source shaping alone.
+		if cl, ok := c.cache.Peek(m.key); ok && vb.IsTextEditable && !hasWidgetFocusState(vb) {
 			m.blockH = c.blockHeightFromLayout(vb, cl)
 			m.totalH = float64(m.blockH + m.gap)
 			m.measured = true
@@ -317,7 +351,7 @@ func (c *WYSIWYGCanvas) syncFull() {
 	c.meta = meta
 	c.heights.Reset(hVals)
 	c.utf16Idx.Reset(u16Vals)
-	c.refreshCompOverlay()
+	c.refreshInlineState()
 	c.ensureVisibleMeasured()
 }
 
@@ -388,7 +422,7 @@ func (c *WYSIWYGCanvas) syncAfterEdit(editStart, editEnd, newLen int) {
 		}
 
 		if !reused {
-			if cl, ok := c.cache.Peek(m.key); ok && nb.IsTextEditable {
+			if cl, ok := c.cache.Peek(m.key); ok && nb.IsTextEditable && !hasWidgetFocusState(nb) {
 				m.blockH = c.blockHeightFromLayout(nb, cl)
 				m.totalH = float64(m.blockH + m.gap)
 				m.measured = true
@@ -408,7 +442,7 @@ func (c *WYSIWYGCanvas) syncAfterEdit(editStart, editEnd, newLen int) {
 	c.meta = newMeta
 	c.heights.Reset(hVals)
 	c.utf16Idx.Reset(u16Vals)
-	c.refreshCompOverlay()
+	c.refreshInlineState()
 	c.ensureVisibleMeasured()
 }
 
@@ -667,7 +701,7 @@ func (c *WYSIWYGCanvas) ensureVisibleMeasured() {
 			continue
 		}
 		cl := c.layoutForBlock(i)
-		h := c.blockHeightFromLayout(vb, cl)
+		h := c.computeBlockHeight(i, vb, cl)
 		c.meta[i].blockH = h
 		c.meta[i].totalH = float64(h + c.meta[i].gap)
 		c.meta[i].measured = true
@@ -675,36 +709,57 @@ func (c *WYSIWYGCanvas) ensureVisibleMeasured() {
 	}
 }
 
-func (c *WYSIWYGCanvas) refreshCompOverlay() {
+// refreshInlineState re-derives both overlays a block can carry, the expanded
+// inline formula and the IME composition, in the order they nest: the
+// composition overlays the expanded projection. It reports whether either
+// changed, which is when the affected blocks must be measured again.
+func (c *WYSIWYGCanvas) refreshInlineState() bool {
+	changed := c.refreshExpandedInlineMath()
+	if c.refreshCompOverlay() {
+		changed = true
+	}
+	return changed
+}
+
+// refreshCompOverlay overlays the session's active IME composition onto the
+// block it replaces, reporting whether the overlay changed.
+func (c *WYSIWYGCanvas) refreshCompOverlay() bool {
 	comp := c.session.Composition()
+	blocks := c.projector.Blocks()
 	prevIdx := c.compBlockIdx
-	if prevIdx >= 0 && prevIdx < len(c.projector.Blocks()) && prevIdx < len(c.meta) {
-		// Restore previous block UTF-16 length and non-comp key.
-		vb := &c.projector.Blocks()[prevIdx]
-		if vb.Inline != nil {
-			c.utf16Idx.SetBlockLen(prevIdx, vb.Inline.Map.DispUTF16)
+	changed := false
+
+	if prevIdx >= 0 && prevIdx < len(blocks) && prevIdx < len(c.meta) {
+		// Restore the block's own display length and content revision before
+		// deciding what it carries now. The composition index is cleared first,
+		// so inlineRevFor no longer folds this composition in.
+		c.compBlockIdx = -1
+		c.compOverlay = nil
+		if proj := c.effectiveInline(prevIdx); proj != nil && prevIdx < c.utf16Idx.Len() {
+			c.utf16Idx.SetBlockLen(prevIdx, proj.Map.DispUTF16)
 		}
 		c.meta[prevIdx].key.HasComp = false
-		c.meta[prevIdx].key.ContentRev = vb.ContentRev
+		c.meta[prevIdx].key.ContentRev = c.inlineRevFor(prevIdx)
 		c.meta[prevIdx].measured = false
+		changed = true
 	}
 
 	c.compBlockIdx = -1
 	c.compOverlay = nil
 	c.compSig = comp
 
-	if !comp.Active || len(c.projector.Blocks()) == 0 {
-		return
+	if !comp.Active || len(blocks) == 0 {
+		return changed
 	}
 	idx := c.projector.BlockIndexAtSrc(comp.ReplaceFrom)
-	if idx < 0 || idx >= len(c.projector.Blocks()) {
-		return
+	if idx < 0 || idx >= len(blocks) {
+		return changed
 	}
-	vb := c.projector.Blocks()[idx]
+	vb := &blocks[idx]
 	if !vb.IsTextEditable {
-		return
+		return changed
 	}
-	overlay := typeset.ProjectBlockWithComp(vb, c.session.Text(), typeset.CompOverlay{
+	overlay := typeset.ProjectInlineWithComp(c.baseInlineForComp(idx), *vb, c.session.Text(), typeset.CompOverlay{
 		Active:      true,
 		ReplaceFrom: comp.ReplaceFrom,
 		ReplaceTo:   comp.ReplaceTo,
@@ -714,10 +769,13 @@ func (c *WYSIWYGCanvas) refreshCompOverlay() {
 	})
 	c.compBlockIdx = idx
 	c.compOverlay = overlay
-	c.utf16Idx.SetBlockLen(idx, overlay.Map.DispUTF16)
+	if idx < c.utf16Idx.Len() {
+		c.utf16Idx.SetBlockLen(idx, overlay.Map.DispUTF16)
+	}
 	c.meta[idx].key.HasComp = true
-	c.meta[idx].key.ContentRev = mixCompContentRev(vb.ContentRev, comp)
+	c.meta[idx].key.ContentRev = c.inlineRevFor(idx)
 	c.meta[idx].measured = false
+	return true
 }
 
 func mixCompContentRev(base uint64, comp doc.Composition) uint64 {
@@ -735,11 +793,57 @@ func (c *WYSIWYGCanvas) effectiveInline(blockIdx int) *typeset.InlineProjection 
 	if blockIdx == c.compBlockIdx && c.compOverlay != nil {
 		return c.compOverlay
 	}
+	if blockIdx == c.expandedMathBlockIdx && c.expandedMathProj != nil {
+		return c.expandedMathProj
+	}
 	blocks := c.projector.Blocks()
 	if blockIdx < 0 || blockIdx >= len(blocks) {
 		return nil
 	}
 	return blocks[blockIdx].Inline
+}
+
+// blockFocused reports whether block blockIdx is the block the caret sits in
+// while the canvas holds keyboard focus: the state in which a math, Mermaid or
+// table card opens up into its editable source plus live preview.
+func (c *WYSIWYGCanvas) blockFocused(blockIdx int) bool {
+	return c.lastFocused && c.lastActiveBlock == blockIdx
+}
+
+// hasWidgetFocusState reports whether block vb is one of the blocks whose height
+// depends on being focused.
+func hasWidgetFocusState(vb *typeset.VisualBlock) bool {
+	return vb.Kind == typeset.BlockMathBlock || vb.Kind == typeset.BlockTableRaw || isMermaidBlock(vb)
+}
+
+// syncFocusState refreshes the focus-dependent widget state before a frame is
+// measured: the expanded inline formula, the IME overlay, and the heights of the
+// math, Mermaid and table cards the caret just entered or left, so expanding a
+// card and collapsing it again both keep every later block in place.
+func (c *WYSIWYGCanvas) syncFocusState() (hasFocus bool, activeBlock int) {
+	hasFocus = c.el != (ui.Element{}) && c.el.Focused()
+	activeBlock = c.projector.BlockIndexAtSrc(c.session.Selection().Head)
+	prevFocused, prevActive := c.lastFocused, c.lastActiveBlock
+	c.lastFocused, c.lastActiveBlock = hasFocus, activeBlock
+
+	changed := c.refreshInlineState()
+
+	blocks := c.projector.Blocks()
+	if prevFocused != hasFocus || prevActive != activeBlock {
+		for _, idx := range []int{prevActive, activeBlock} {
+			if idx < 0 || idx >= len(blocks) || idx >= len(c.meta) {
+				continue
+			}
+			if hasWidgetFocusState(&blocks[idx]) {
+				c.meta[idx].measured = false
+				changed = true
+			}
+		}
+	}
+	if changed {
+		c.ensureVisibleMeasured()
+	}
+	return hasFocus, activeBlock
 }
 
 func (c *WYSIWYGCanvas) layoutForBlock(blockIdx int) *CachedLayout {
@@ -765,13 +869,63 @@ func (c *WYSIWYGCanvas) layoutForBlock(blockIdx int) *CachedLayout {
 		return res
 	})
 	if !m.measured && vb.Kind != typeset.BlockThematicBreak && vb.Kind != typeset.BlockImage {
-		h := c.blockHeightFromLayout(vb, cl)
+		h := c.computeBlockHeight(blockIdx, vb, cl)
 		m.blockH = h
 		m.totalH = float64(h + m.gap)
 		m.measured = true
 		c.heights.Set(blockIdx, m.totalH)
 	}
 	return cl
+}
+
+// computeBlockHeight returns the height of block blockIdx: the shaped source
+// area for a plain block, and the measured widget card for a math, Mermaid or
+// table block, whose live preview can be taller than its source.
+func (c *WYSIWYGCanvas) computeBlockHeight(blockIdx int, vb *typeset.VisualBlock, cl *CachedLayout) float32 {
+	fs := c.blockFontSize(vb)
+	switch {
+	case vb.Kind == typeset.BlockMathBlock:
+		return c.mathBlockHeight(blockIdx, vb, cl)
+	case vb.Kind == typeset.BlockTableRaw:
+		if h, ok := c.tableBlockHeight(blockIdx, vb); ok {
+			return h
+		}
+	case isMermaidBlock(vb):
+		return c.mermaidBlockHeight(blockIdx, vb, cl)
+	}
+	minH := fs * float32(c.lineHeight)
+	h := max(minH, cl.Height)
+	if isCardBlock(vb.Kind) {
+		h += 2 * cardPadY
+	}
+	return h
+}
+
+// mathBlockHeight returns the height of a display formula card: the card alone
+// when it is not focused, and the source area, divider and live preview when it
+// is.
+func (c *WYSIWYGCanvas) mathBlockHeight(blockIdx int, vb *typeset.VisualBlock, cl *CachedLayout) float32 {
+	ml := c.texLayoutForBlock(blockIdx, vb)
+	h := mathPreviewHeight(ml)
+	if ml.Err != "" {
+		h += mathCardErrorH
+	}
+	if c.blockFocused(blockIdx) {
+		return c.sourceAreaHeight(vb, cl) + 1 + h
+	}
+	return h
+}
+
+// mermaidBlockHeight returns the height of a Mermaid card: the diagram alone
+// when it is not focused, and the source area, divider and live diagram when it
+// is.
+func (c *WYSIWYGCanvas) mermaidBlockHeight(blockIdx int, vb *typeset.VisualBlock, cl *CachedLayout) float32 {
+	sc := c.mermaidSceneForBlock(blockIdx, vb, max(float32(80), c.tableCardWidth(blockIdx)-24))
+	h := mermaidPreviewHeight(sc)
+	if c.blockFocused(blockIdx) {
+		return c.sourceAreaHeight(vb, cl) + 1 + h
+	}
+	return h
 }
 
 func (c *WYSIWYGCanvas) blockShapingStyle(vb *typeset.VisualBlock, fs float32) style.Attr {
@@ -795,11 +949,22 @@ func (c *WYSIWYGCanvas) buildShapingSpans(vb *typeset.VisualBlock, proj *typeset
 	if isCardBlock(vb.Kind) {
 		return []ui.Span{{Text: proj.DisplayText}}
 	}
+	fs := c.blockFontSize(vb)
 	spans := make([]ui.Span, len(proj.Runs))
-	for i, r := range proj.Runs {
+	for i := range proj.Runs {
+		r := &proj.Runs[i]
 		spans[i] = ui.Span{
 			Text:  r.Text,
 			Style: runShapeAttr(vb, r.Format),
+		}
+		if inlineMathAtom(r) {
+			// An inline formula stands in the line as a native object box of the
+			// typeset formula's size. Nothing here depends on the palette, so a
+			// theme switch shapes nothing again.
+			obj := c.inlineMathSpan(r, fs)
+			spans[i].ObjectWidth = obj.ObjectWidth
+			spans[i].ObjectHeight = obj.ObjectHeight
+			spans[i].ObjectDescent = obj.ObjectDescent
 		}
 	}
 	return spans
@@ -861,10 +1026,20 @@ func (c *WYSIWYGCanvas) buildPaintSpans(blockIdx int, vb *typeset.VisualBlock, p
 	}
 
 	spans := make([]ui.Span, len(proj.Runs))
-	for i, r := range proj.Runs {
+	fs := c.blockFontSize(vb)
+	for i := range proj.Runs {
+		r := &proj.Runs[i]
 		spans[i] = ui.Span{
 			Text:  r.Text,
 			Style: c.runPaintAttr(vb, r.Format, fallback),
+		}
+		if inlineMathAtom(r) {
+			// Exactly the object box buildShapingSpans shaped: same formula,
+			// same font size, no colour, so the layout stays valid.
+			obj := c.inlineMathSpan(r, fs)
+			spans[i].ObjectWidth = obj.ObjectWidth
+			spans[i].ObjectHeight = obj.ObjectHeight
+			spans[i].ObjectDescent = obj.ObjectDescent
 		}
 	}
 	return spans, fallback
@@ -939,7 +1114,6 @@ func (c *WYSIWYGCanvas) draw(p *ui.Painter, box ui.Rect) {
 		}
 	}
 	c.viewport.ScrollY = c.viewport.ClampScrollY(c.viewport.ScrollY, c.heights.Total())
-	c.ensureVisibleMeasured()
 
 	pal := &c.palette
 	p.Fill(box, pal.Background, 0)
@@ -949,12 +1123,21 @@ func (c *WYSIWYGCanvas) draw(p *ui.Painter, box ui.Rect) {
 		return
 	}
 
+	// Widget cards (math, Mermaid, tables) grow and shrink with the focus, and
+	// an inline formula expands into its source under the caret: settle both
+	// before the frame is measured, so the visible range and every block below
+	// stay exact.
+	hasFocus, activeBlock := c.syncFocusState()
+	c.ensureVisibleMeasured()
+
 	first, last := geometry.VisibleRange(c.heights, c.viewport.ScrollY, c.viewport.Height, overscanPx)
 	sel := c.session.Selection()
 	selFrom, selTo := sel.Ordered()
-	hasFocus := c.el != (ui.Element{}) && c.el.Focused()
-	activeBlock := c.projector.BlockIndexAtSrc(sel.Head)
 
+	var (
+		previewX, previewY float32
+		previewOK          bool
+	)
 	p.Clip(box, 0, func() {
 		for i := first; i < last && i < len(blocks); i++ {
 			vb := &blocks[i]
@@ -1006,10 +1189,25 @@ func (c *WYSIWYGCanvas) draw(p *ui.Painter, box ui.Rect) {
 				c.drawListMarker(p, vb, exBase+m.indentX, ey)
 			}
 
-			// 3. Card container for code/frontmatter/HTML/math/table.
+			// 3. Card or widget body. Math, Mermaid and parsed GFM tables paint
+			// themselves (unfocused as a rendered card, focused as source plus
+			// live preview); every other card keeps the source-card treatment.
 			if isCardBlock(vb.Kind) {
 				cardW := c.contentAvailWidth() - m.indentX
 				cardRect := ui.Rect{X: exBase + m.indentX, Y: ey, W: cardW, H: m.blockH}
+				focused := hasFocus && activeBlock == i
+				switch {
+				case vb.Kind == typeset.BlockMathBlock:
+					c.drawMathBlock(p, i, vb, cardRect, focused, selFrom, selTo)
+					continue
+				case vb.Kind == typeset.BlockTableRaw:
+					if c.drawTableBlock(p, i, vb, cardRect, focused, selFrom, selTo) {
+						continue
+					}
+				case isMermaidBlock(vb):
+					c.drawMermaidBlock(p, i, vb, cardRect, focused, selFrom, selTo)
+					continue
+				}
 				bg := pal.CardBg
 				bd := pal.CardBorder
 				if vb.Kind == typeset.BlockCodeBlock {
@@ -1053,19 +1251,9 @@ func (c *WYSIWYGCanvas) draw(p *ui.Painter, box ui.Rect) {
 				continue
 			}
 
-			// 6. Search match highlights.
-			c.drawSearchHighlights(p, vb, proj, cl, textX, textY)
-
-			// 7. Active selection highlight.
-			if selFrom < selTo && selTo > vb.SrcStart && selFrom < vb.SrcEnd {
-				a := max(selFrom, vb.SrcStart)
-				z := min(selTo, vb.SrcEnd)
-				dA := proj.Map.SrcToDisp(vb.SrcStart, a)
-				dZ := proj.Map.SrcToDisp(vb.SrcStart, z)
-				for _, sr := range cl.Selection(dA, dZ) {
-					p.Fill(ui.Rect{X: textX + sr.X, Y: textY + sr.Y, W: max(sr.W, 4), H: sr.H}, pal.Selection, 2)
-				}
-			}
+			// 6. Search highlights, selection and rich text spans, inline math
+			// objects included.
+			c.paintBlockText(p, i, vb, proj, cl, textX, textY, selFrom, selTo)
 			// A blank line between selected blocks has no text to paint a
 			// selection over; without a bar the selection looked broken there.
 			if selFrom < selTo && vb.Kind == typeset.BlockEmptyLine && selFrom <= vb.SrcStart && selTo >= vb.SrcEnd &&
@@ -1074,19 +1262,24 @@ func (c *WYSIWYGCanvas) draw(p *ui.Painter, box ui.Rect) {
 				p.Fill(ui.Rect{X: textX, Y: textY, W: 8, H: lineH}, pal.Selection, 2)
 			}
 
-			// 8. Paint rich text spans.
-			paintSpans, fallback := c.buildPaintSpans(i, vb, proj)
-			if len(paintSpans) > 0 {
-				cl.Paint(p, paintSpans, textX, textY, fallback)
+			// 7. The inline formula being edited keeps a floating live preview
+			// under its line; it is painted above every block further down.
+			if i == c.expandedMathBlockIdx {
+				previewX, previewY, previewOK = textX, textY, true
 			}
 
-			// 9. Heading subtle divider for H1/H2.
+			// 8. Heading subtle divider for H1/H2.
 			if vb.Kind == typeset.BlockHeading && (vb.Level == 1 || vb.Level == 2) {
 				p.Line(textX, ey+m.blockH+2, exBase+c.contentAvailWidth(), ey+m.blockH+2, 1, pal.HrLine)
 			}
 		}
 
-		// 10. Paint caret.
+		// 10. The floating preview of the inline formula being edited.
+		if previewOK {
+			c.drawExpandedMathPreview(p, box, first, last, previewX, previewY)
+		}
+
+		// 11. Paint caret.
 		if hasFocus && c.caretVisible && selFrom == selTo {
 			if cr, ok := c.caretContentRect(); ok {
 				er := c.viewport.ContentRectToElement(cr)
@@ -1100,7 +1293,7 @@ func (c *WYSIWYGCanvas) draw(p *ui.Painter, box ui.Rect) {
 		}
 	})
 
-	// 11. Thin scroll indicator: paint only, no shaping.
+	// 12. Thin scroll indicator: paint only, no shaping.
 	c.drawScrollThumb(p, box)
 }
 
@@ -1237,6 +1430,32 @@ func (c *WYSIWYGCanvas) drawSearchHighlights(p *ui.Painter, vb *typeset.VisualBl
 	}
 }
 
+// paintBlockText paints one block's search highlights, its selection, its rich
+// text spans and the typeset formulas of its inline math atoms, from
+// (textX, textY). Both the plain block loop and the focused source area of a
+// widget card paint with it.
+func (c *WYSIWYGCanvas) paintBlockText(p *ui.Painter, blockIdx int, vb *typeset.VisualBlock, proj *typeset.InlineProjection, cl *CachedLayout, textX, textY float32, selFrom, selTo int) {
+	if proj == nil {
+		return
+	}
+	pal := &c.palette
+	c.drawSearchHighlights(p, vb, proj, cl, textX, textY)
+	if selFrom < selTo && selTo > vb.SrcStart && selFrom < vb.SrcEnd {
+		a := max(selFrom, vb.SrcStart)
+		z := min(selTo, vb.SrcEnd)
+		dA := proj.Map.SrcToDisp(vb.SrcStart, a)
+		dZ := proj.Map.SrcToDisp(vb.SrcStart, z)
+		for _, sr := range cl.Selection(dA, dZ) {
+			p.Fill(ui.Rect{X: textX + sr.X, Y: textY + sr.Y, W: max(sr.W, 4), H: sr.H}, pal.Selection, 2)
+		}
+	}
+	paintSpans, fallback := c.buildPaintSpans(blockIdx, vb, proj)
+	if len(paintSpans) > 0 {
+		cl.Paint(p, paintSpans, textX, textY, fallback)
+	}
+	c.paintInlineMath(p, blockIdx, vb, proj, cl, textX, textY)
+}
+
 // --- Unified Geometry & Coordinate Helpers (Invariant #4) ---
 
 func (c *WYSIWYGCanvas) caretContentRect() (geometry.Rect, bool) {
@@ -1246,6 +1465,17 @@ func (c *WYSIWYGCanvas) caretContentRect() (geometry.Rect, bool) {
 	}
 	sel := c.session.Selection()
 	comp := c.session.Composition()
+
+	// A GFM table paints a grid of cells, so the caret sits in the active
+	// cell's text box: that is also what puts the macOS IME candidate window
+	// right under the cell instead of under the raw source card.
+	if bIdx := c.projector.BlockIndexAtSrc(sel.Head); bIdx >= 0 && bIdx < len(blocks) && blocks[bIdx].Kind == typeset.BlockTableRaw {
+		if _, ok := c.parsedTable(&blocks[bIdx]); ok {
+			if r, ok := c.tableCaretContentRect(bIdx); ok {
+				return r, true
+			}
+		}
+	}
 
 	var bIdx int
 	var dispRune int
@@ -1359,6 +1589,28 @@ func (c *WYSIWYGCanvas) hitTestContent(pt geometry.Point) (blockIdx, dispRune in
 	}
 	proj := c.effectiveInline(bIdx)
 	cl := c.layoutForBlock(bIdx)
+
+	// A parsed GFM table paints a grid of cells: a click maps into the cell it
+	// lands in, not into the raw source lines behind the grid.
+	if vb.Kind == typeset.BlockTableRaw {
+		if tbl, ok := c.parsedTable(vb); ok {
+			if src, ok := c.tableHitTest(bIdx, vb, tbl, float32(pt.X)-m.indentX, float32(pt.Y-blockTop)); ok {
+				dispRune = 0
+				if proj != nil {
+					dispRune = proj.Map.SrcToDisp(vb.SrcStart, src)
+				}
+				return bIdx, dispRune, ui.TextDownstream, src
+			}
+		}
+	}
+
+	// An unopened math or Mermaid card is a picture: clicking it focuses the
+	// canvas and puts the caret at the start of its source, which opens the
+	// editable state at once.
+	if proj != nil && !c.blockFocused(bIdx) && (vb.Kind == typeset.BlockMathBlock || isMermaidBlock(vb)) {
+		return bIdx, 0, ui.TextDownstream, proj.Map.DispToSrc(vb.SrcStart, 0, typeset.BiasDefault)
+	}
+
 	lx := max(float32(0), float32(pt.X)-m.indentX-m.padX)
 	ly := max(float32(0), float32(pt.Y-blockTop)-m.padY)
 	pos := cl.PositionAt(lx, ly)
@@ -1501,7 +1753,7 @@ func (c *WYSIWYGCanvas) SetMarkedText(r *ui.TextInputRange, s string, selected u
 		selStart, selEnd = selEnd, selStart
 	}
 	_ = c.session.SetMarkedText(from, to, s, selStart, selEnd)
-	c.refreshCompOverlay()
+	c.refreshInlineState()
 	c.ensureVisibleMeasured()
 	c.RevealCaret()
 	c.notifyUIOnly()
@@ -1512,7 +1764,7 @@ func (c *WYSIWYGCanvas) UnmarkText() {
 	tx, ok, err := c.session.UnmarkText()
 	if err != nil {
 		c.session.CancelComposition()
-		c.refreshCompOverlay()
+		c.refreshInlineState()
 		c.notifyUIOnly()
 		return
 	}
@@ -1523,7 +1775,7 @@ func (c *WYSIWYGCanvas) UnmarkText() {
 		}
 		return
 	}
-	c.refreshCompOverlay()
+	c.refreshInlineState()
 	c.notifyUIOnly()
 }
 
@@ -1540,7 +1792,7 @@ func (c *WYSIWYGCanvas) ReplaceText(r *ui.TextInputRange, s string) {
 			}
 			return
 		}
-		c.refreshCompOverlay()
+		c.refreshInlineState()
 		c.notifyUIOnly()
 		return
 	}
@@ -1548,6 +1800,9 @@ func (c *WYSIWYGCanvas) ReplaceText(r *ui.TextInputRange, s string) {
 	from, to := c.resolveRangeForIME(r)
 	c.session.CancelComposition()
 	norm := doc.NormalizeLineEndings(s)
+	// A bare pipe committed inside a table cell is escaped, exactly as
+	// InsertText does, so typing one never splits the row.
+	norm = c.cmd.escapeTablePipeAt(norm, from)
 	origin := doc.OriginIMECommit
 	if norm == "" && from < to {
 		origin = doc.OriginDelete
@@ -1563,7 +1818,7 @@ func (c *WYSIWYGCanvas) ReplaceText(r *ui.TextInputRange, s string) {
 		afterSel.Bias = doc.BiasDefault
 	}
 	if !c.cmd.applyEdits([]doc.ByteEdit{{Start: from, End: to, Text: norm}}, afterSel, origin) {
-		c.refreshCompOverlay()
+		c.refreshInlineState()
 		c.notifyUIOnly()
 	}
 }
@@ -1596,6 +1851,23 @@ func (c *WYSIWYGCanvas) BoundsForRange(r ui.TextInputRange) (ui.Rect, ui.TextInp
 		}
 		er := c.viewport.ContentRectToElement(cr)
 		return ui.Rect{X: float32(er.X), Y: float32(er.Y), W: float32(er.W), H: float32(er.H)}, ui.TextInputRange{Start: lo, End: hi}, true
+	}
+
+	if vb.Kind == typeset.BlockTableRaw {
+		if _, ok := c.parsedTable(vb); ok {
+			bias := c.session.Selection().Bias
+			fromSrc := c.dispUTF16ToSrc(lo, bias)
+			toSrc := c.dispUTF16ToSrc(hi, bias)
+			if cr, ok := c.tableCellContentRect(bIdx, fromSrc, toSrc); ok {
+				er := c.viewport.ContentRectToElement(cr)
+				return ui.Rect{
+					X: float32(er.X),
+					Y: float32(er.Y),
+					W: float32(er.W),
+					H: float32(er.H),
+				}, ui.TextInputRange{Start: lo, End: hi}, true
+			}
+		}
 	}
 
 	cl := c.layoutForBlock(bIdx)
@@ -1653,10 +1925,24 @@ func (c *WYSIWYGCanvas) PointerCursor(x, y float32) style.CursorShape {
 	if dest := c.linkAtContent(cp); dest != "" {
 		return style.CursorPointer
 	}
-	bIdx, _ := c.heights.FindByOffset(cp.Y)
+	bIdx, blockTop := c.heights.FindByOffset(cp.Y)
 	blocks := c.projector.Blocks()
-	if bIdx >= 0 && bIdx < len(blocks) && !blocks[bIdx].IsTextEditable {
-		return style.CursorDefault
+	if bIdx >= 0 && bIdx < len(blocks) {
+		vb := &blocks[bIdx]
+		if !vb.IsTextEditable {
+			return style.CursorDefault
+		}
+		// An unopened widget card is a picture, and the toolbar of a focused
+		// table is a row of buttons: neither takes a text cursor.
+		if !c.blockFocused(bIdx) && (vb.Kind == typeset.BlockMathBlock || isMermaidBlock(vb)) {
+			return style.CursorDefault
+		}
+		if vb.Kind == typeset.BlockTableRaw && c.blockFocused(bIdx) {
+			m := &c.meta[bIdx]
+			if _, ok := c.tableToolbarActionAt(bIdx, float32(cp.X)-m.indentX, float32(cp.Y-blockTop)); ok {
+				return style.CursorDefault
+			}
+		}
 	}
 	return style.CursorText
 }
@@ -1717,6 +2003,13 @@ func (c *WYSIWYGCanvas) onKey(ev ui.KeyEvent) bool {
 	mods := ev.Mods
 	shift := mods&ui.Shift != 0
 	m := mods &^ ui.Shift
+
+	// Cmd+Option+T inserts a fresh 3x3 GFM table at the caret and drops the
+	// caret into its first header cell.
+	if m == ui.Cmd|ui.Alt && ev.Key == ui.KeyT {
+		c.goalX.Clear()
+		return c.cmd.InsertTable(3, 3)
+	}
 
 	// Cmd shortcuts
 	if m == ui.Cmd {
@@ -1847,7 +2140,7 @@ func (c *WYSIWYGCanvas) onKey(ev ui.KeyEvent) bool {
 		c.goalX.Clear()
 		if c.session.Composition().Active {
 			c.session.CancelComposition()
-			c.refreshCompOverlay()
+			c.refreshInlineState()
 			c.notifyUIOnly()
 			return true
 		}
@@ -2226,6 +2519,12 @@ func (c *WYSIWYGCanvas) moveVertical(dir int, extend bool) {
 		c.goalX.Clear()
 	}
 
+	// Inside a parsed table, Up and Down walk the same column; above the header
+	// row or below the last row they fall through and leave the table.
+	if !extend && c.moveTableVertical(sel.Head, dir) {
+		return
+	}
+
 	bIdx := c.projector.BlockIndexAtSrc(sel.Head)
 	if bIdx < 0 {
 		bIdx = 0
@@ -2392,7 +2691,39 @@ func (c *WYSIWYGCanvas) onPointer(ev ui.PointerEvent) {
 			return
 		}
 
-		// 2. Cmd+Click on a link opens it; normal click edits it (Invariant #8).
+		blocks := c.projector.Blocks()
+
+		// 2. The inline toolbar of the focused table: a click runs its command
+		// and consumes the event, so it never moves the caret.
+		if bIdx := c.projector.BlockIndexAtSrc(c.session.Selection().Head); bIdx >= 0 && bIdx < len(blocks) &&
+			blocks[bIdx].Kind == typeset.BlockTableRaw && c.blockFocused(bIdx) {
+			m := &c.meta[bIdx]
+			blockTop := c.heights.PrefixSum(bIdx)
+			if action, ok := c.tableToolbarActionAt(bIdx, float32(cp.X)-m.indentX, float32(cp.Y-blockTop)); ok {
+				if c.runTableToolbarAction(bIdx, action) {
+					return
+				}
+			}
+		}
+
+		// 3. A click inside a rendered inline formula opens it for editing: the
+		// caret lands one byte inside its opening "$", Typora style.
+		if ev.Clicks <= 1 {
+			if bIdx, blockTop := c.heights.FindByOffset(cp.Y); bIdx >= 0 && bIdx < len(blocks) {
+				vb := &blocks[bIdx]
+				proj := c.effectiveInline(bIdx)
+				if proj != nil && (vb.Kind == typeset.BlockParagraph || vb.Kind == typeset.BlockHeading) {
+					cl := c.layoutForBlock(bIdx)
+					m := &c.meta[bIdx]
+					if src, ok := c.inlineMathAtomAt(bIdx, vb, proj, cl, m, float32(cp.X), float32(cp.Y-blockTop)); ok {
+						c.moveToOffset(src, false, doc.BiasInside, false)
+						return
+					}
+				}
+			}
+		}
+
+		// 4. Cmd+Click on a link opens it; normal click edits it (Invariant #8).
 		c.pressLink = ""
 		c.pressPos = ui.Point{X: ev.X, Y: ev.Y}
 		if ev.Mods&ui.Cmd != 0 && ev.Mods&ui.Shift == 0 && ev.Clicks <= 1 {
@@ -2436,6 +2767,7 @@ func (c *WYSIWYGCanvas) onPointer(ev ui.PointerEvent) {
 		}
 
 	case ui.PointerMove:
+		c.updateTableHover(ev)
 		if !c.dragging {
 			return
 		}

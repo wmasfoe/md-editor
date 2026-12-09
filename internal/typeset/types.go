@@ -78,6 +78,10 @@ type DisplayRun struct {
 	Format    FormatFlags
 	LinkDest  string
 	LinkTitle string
+	// MathExpr holds the raw TeX of an inline atomic formula. It is set only
+	// when Format&FmtMath != 0 and the run is the atomic "\uFFFC" atom of one
+	// inline $...$ (or $$...$$) span, with the outer dollar delimiters removed.
+	MathExpr string
 }
 
 // OffsetMap holds block-relative source <-> display rune mappings.

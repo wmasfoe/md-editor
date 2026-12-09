@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo/ui/markdown/parser"
 	"github.com/wmasfoe/md-editor/internal/syntax"
+	"github.com/wmasfoe/md-editor/internal/table"
 )
 
 // RenderHTML renders either the whole document (when from <= 0 && to >= len(src))
@@ -230,12 +231,20 @@ func renderBlockChildren(sb *strings.Builder, synDoc *syntax.Document, raw *pars
 	}
 }
 
+// renderHTMLTable renders a GFM table as the sanitized <table> the clipboard
+// carries: a <thead> of <th> cells, a <tbody> of <td> cells, and the column
+// alignment the delimiter row declares.
 func renderHTMLTable(sb *strings.Builder, raw *parser.Document, src string, tableIdx, from, to int, fullDoc bool) {
-	table := raw.Block(tableIdx)
+	block := raw.Block(tableIdx)
+	var parsed *table.Table
+	if pt, ok := table.Parse(src, block.Start, block.End); ok {
+		parsed = pt
+	}
 	sb.WriteString("<table>\n")
 	inHead := false
 	inBody := false
-	for rIdx := tableIdx + 1; rIdx < table.Next; rIdx = raw.Block(rIdx).Next {
+	rowIdx := 0
+	for rIdx := tableIdx + 1; rIdx < block.Next; rIdx = raw.Block(rIdx).Next {
 		row := raw.Block(rIdx)
 		if row.Kind != parser.TableRow {
 			continue
@@ -263,16 +272,19 @@ func renderHTMLTable(sb *strings.Builder, raw *parser.Document, src string, tabl
 		if row.Header {
 			tag = "th"
 		}
+		colIdx := 0
 		for cIdx := rIdx + 1; cIdx < row.Next; cIdx = raw.Block(cIdx).Next {
 			cell := raw.Block(cIdx)
 			if cell.Kind != parser.TableCell {
 				continue
 			}
-			fmt.Fprintf(sb, "<%s>", tag)
+			fmt.Fprintf(sb, "<%s%s>", tag, tableAlignAttr(parsed, rowIdx, colIdx))
 			renderInlinesSlice(sb, raw, src, cIdx, from, to)
 			fmt.Fprintf(sb, "</%s>", tag)
+			colIdx++
 		}
 		sb.WriteString("</tr>\n")
+		rowIdx++
 	}
 	if inHead {
 		sb.WriteString("</thead>\n")
@@ -281,6 +293,20 @@ func renderHTMLTable(sb *strings.Builder, raw *parser.Document, src string, tabl
 		sb.WriteString("</tbody>\n")
 	}
 	sb.WriteString("</table>\n")
+}
+
+// tableAlignAttr returns the style attribute that carries the alignment of cell
+// (row, col), or an empty string for a column without markers.
+func tableAlignAttr(parsed *table.Table, row, col int) string {
+	if parsed == nil || row < 0 || row >= parsed.RowCount() || col < 0 || col >= parsed.ColCount() {
+		return ""
+	}
+	switch parsed.Aligns[col] {
+	case table.AlignLeft, table.AlignCenter, table.AlignRight:
+		return fmt.Sprintf(` style="text-align:%s"`, parsed.Aligns[col].String())
+	default:
+		return ""
+	}
 }
 
 func renderInlinesSlice(sb *strings.Builder, raw *parser.Document, src string, blockIdx, from, to int) {
