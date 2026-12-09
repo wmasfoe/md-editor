@@ -50,26 +50,26 @@ const (
 
 // MapPiece maps a source byte range within a line to display rune & UTF-16 ranges.
 type MapPiece struct {
-	SrcStart, SrcEnd         int
-	DispRuneStart, DispRuneEnd int
+	SrcStart, SrcEnd             int
+	DispRuneStart, DispRuneEnd   int
 	DispUTF16Start, DispUTF16End int
-	Kind                     PieceKind
-	Bold                     bool
+	Kind                         PieceKind
+	Bold                         bool
 }
 
 type renderedLine struct {
-	SrcStart, SrcEnd   int
-	ContentStart       int // after "> " if quoted
-	IsQuote            bool
-	DispText           string
-	DispUTF16Start     int
-	DispUTF16End       int
-	Spans              []ui.Span
-	Pieces             []MapPiece
-	Layout             *CachedLayout
-	Y                  float32
-	Height             float32
-	IndentX            float32
+	SrcStart, SrcEnd int
+	ContentStart     int // after "> " if quoted
+	IsQuote          bool
+	DispText         string
+	DispUTF16Start   int
+	DispUTF16End     int
+	Spans            []ui.Span
+	Pieces           []MapPiece
+	Layout           *CachedLayout
+	Y                float32
+	Height           float32
+	IndentX          float32
 }
 
 // IMEDocCanvas implements ui.TextInputClient over a Display UTF-16 projection

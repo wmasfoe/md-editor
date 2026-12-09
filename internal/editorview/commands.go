@@ -15,10 +15,11 @@ import (
 // Session, syntax.Document, and typeset.Projector, keeping all three synchronized
 // and notifying onMutate after each non-empty transaction.
 type commandDriver struct {
-	session   *doc.Session
-	synDoc    *syntax.Document
-	projector *typeset.Projector
-	onMutate  func(tx doc.Transaction)
+	session     *doc.Session
+	synDoc      *syntax.Document
+	projector   *typeset.Projector
+	onMutate    func(tx doc.Transaction)
+	onCaretMove func()
 }
 
 func (d *commandDriver) applyEdits(edits []doc.ByteEdit, afterSel doc.Selection, origin doc.EditOrigin) bool {
@@ -29,6 +30,16 @@ func (d *commandDriver) applyEdits(edits []doc.ByteEdit, afterSel doc.Selection,
 	syncProjectionWithEdits(d.synDoc, d.projector, tx.Edits)
 	if d.onMutate != nil {
 		d.onMutate(tx)
+	}
+	return true
+}
+
+// moveCaretOnly moves the selection without touching the source and tells the
+// host to repaint, for shortcuts that leave the text as it is.
+func (d *commandDriver) moveCaretOnly(off int) bool {
+	d.session.SetSelection(doc.Selection{Anchor: off, Head: off, Bias: doc.BiasDefault})
+	if d.onCaretMove != nil {
+		d.onCaretMove()
 	}
 	return true
 }
@@ -107,6 +118,11 @@ func (d *commandDriver) toggleInlineMarker(marker string) bool {
 				doc.Selection{Anchor: after, Head: after, Bias: doc.BiasDefault},
 				doc.OriginCommand,
 			)
+		}
+		// The caret sits just before a closing marker ("**bold|**"): step over
+		// it instead of nesting a second pair inside the word.
+		if from+m <= len(src) && src[from:from+m] == marker && markerBoundaryMatches(src, from, from, marker) {
+			return d.moveCaretOnly(from + m)
 		}
 		after := from + m
 		return d.applyEdits(
@@ -441,16 +457,22 @@ func (d *commandDriver) HandleEnter() bool {
 					)
 				}
 			}
-			// Top-level empty quote line (e.g. "> "): exit quote into real blank line.
-			repl := ""
-			if lineStart > 0 && lineEnd == len(src) {
-				// At EOF after "> xxx\n> ", replace "> " with "\n" so "> xxx\n\n"
-				// produces an explicit BlockEmptyLine at lineStart.
-				repl = "\n"
+			// Top-level empty quote line (e.g. "> "): exit the quote into a real
+			// blank line. At the start of the document there is no quote above to
+			// lazily continue, so the marker simply goes away; below one, the
+			// line becomes a real blank line ("\n") and the caret moves past it.
+			// Leaving the caret before that "\n" made the next typed character a
+			// lazy continuation line of the quote again.
+			if lineStart == 0 {
+				return d.applyEdits(
+					[]doc.ByteEdit{{Start: 0, End: lineEnd, Text: ""}},
+					doc.Selection{Anchor: 0, Head: 0, Bias: doc.BiasDefault},
+					doc.OriginCommand,
+				)
 			}
 			return d.applyEdits(
-				[]doc.ByteEdit{{Start: lineStart, End: lineEnd, Text: repl}},
-				doc.Selection{Anchor: lineStart, Head: lineStart, Bias: doc.BiasDefault},
+				[]doc.ByteEdit{{Start: lineStart, End: lineEnd, Text: "\n"}},
+				doc.Selection{Anchor: lineStart + 1, Head: lineStart + 1, Bias: doc.BiasDefault},
 				doc.OriginCommand,
 			)
 		}
@@ -468,6 +490,35 @@ func (d *commandDriver) HandleEnter() bool {
 	return d.applyEdits(
 		[]doc.ByteEdit{{Start: from, End: to, Text: "\n"}},
 		doc.Selection{Anchor: from + 1, Head: from + 1, Bias: doc.BiasDefault},
+		doc.OriginInput,
+	)
+}
+
+// HandleShiftEnter inserts a soft line break: a new line that stays inside the
+// current list item, quote, or fenced code block instead of opening a new block.
+func (d *commandDriver) HandleShiftEnter() bool {
+	src := d.session.Text()
+	sel := d.session.Selection()
+	from, to := sel.Ordered()
+	lineStart := lineStartOffset(src, from)
+
+	insert := "\n"
+	if cbIdx, _, _, _ := d.codeBlockAt(from); cbIdx > 0 {
+		insert = "\n" + d.outerContainerPrefixForCodeLine(src, lineStart, cbIdx)
+	} else if lCtx, inList := d.synDoc.ListContextAt(from); inList {
+		outerQuote := ""
+		if qCtx, inQuote := d.synDoc.QuoteContextAt(from); inQuote {
+			outerQuote = extractOuterQuotePrefix(src, lineStart, lCtx.LineEnd, qCtx.Depth)
+		}
+		insert = "\n" + outerQuote + strings.Repeat(" ", lCtx.LeadingSpaces) + "  "
+	} else if qCtx, inQuote := d.synDoc.QuoteContextAt(from); inQuote {
+		insert = "\n" + strings.Repeat("> ", qCtx.Depth)
+	}
+
+	caret := from + len(insert)
+	return d.applyEdits(
+		[]doc.ByteEdit{{Start: from, End: to, Text: insert}},
+		doc.Selection{Anchor: caret, Head: caret, Bias: doc.BiasDefault},
 		doc.OriginInput,
 	)
 }
@@ -521,6 +572,30 @@ func (d *commandDriver) HandleBackspace() bool {
 		if qCtx.IsEmptyLine || qCtx.LineStart == qFirstLine {
 			lastQ := lastQuoteMarkerStart(src, qCtx.LineStart, qCtx.LineEnd)
 			if lastQ >= qCtx.LineStart {
+				return d.applyEdits(
+					[]doc.ByteEdit{{Start: lastQ, End: caret, Text: ""}},
+					doc.Selection{Anchor: lastQ, Head: lastQ, Bias: doc.BiasDefault},
+					doc.OriginCommand,
+				)
+			}
+		}
+		// A later paragraph line inside a quote (the OffsetMap finds no display
+		// unit to delete at display offset 0, so Backspace used to eat a single
+		// byte and leave ">line2"): merge away a blank quote line above it when
+		// there is one, else take the line out of the innermost quote level.
+		if !qCtx.IsEmptyLine && qCtx.LineStart > qFirstLine && d.atBlockDisplayStart(caret) {
+			if prev, ok := d.synDoc.QuoteContextAt(max(0, qCtx.LineStart-1)); ok &&
+				prev.LineStart < qCtx.LineStart && prev.IsEmptyLine && int(prev.Depth) >= int(qCtx.Depth) {
+				// Delete the blank quote line with its line terminator and keep the
+				// current line's own marker: the two lines join into one paragraph.
+				caretHere := prev.LineStart + (caret - qCtx.LineStart)
+				return d.applyEdits(
+					[]doc.ByteEdit{{Start: prev.LineStart, End: qCtx.LineStart, Text: ""}},
+					doc.Selection{Anchor: caretHere, Head: caretHere, Bias: doc.BiasDefault},
+					doc.OriginCommand,
+				)
+			}
+			if lastQ := lastQuoteMarkerStart(src, qCtx.LineStart, qCtx.ContentStart); lastQ >= qCtx.LineStart {
 				return d.applyEdits(
 					[]doc.ByteEdit{{Start: lastQ, End: caret, Text: ""}},
 					doc.Selection{Anchor: lastQ, Head: lastQ, Bias: doc.BiasDefault},
@@ -591,6 +666,16 @@ func (d *commandDriver) HandleDelete() bool {
 			} else if vb.SrcEnd < len(src) && src[vb.SrcEnd] == '\n' {
 				// At end of block display text (even if sitting before trailing hidden "**"):
 				// delete the newline separator rather than nibbling the hidden marker.
+				// Inside a quote the next line carries a "> " that would be glued onto
+				// this line's text, so take that marker with the newline.
+				if vb.QuoteDepth > 0 {
+					if next, ok := d.synDoc.QuoteContextAt(vb.SrcEnd + 1); ok &&
+						next.LineStart == vb.SrcEnd+1 && int(next.Depth) >= int(vb.QuoteDepth) {
+						if prefixEnd := min(next.ContentStart, len(src)); prefixEnd > vb.SrcEnd+1 {
+							return d.deleteWithEmptyMarkerCleanup(src, vb.SrcEnd, prefixEnd)
+						}
+					}
+				}
 				return d.deleteWithEmptyMarkerCleanup(src, vb.SrcEnd, vb.SrcEnd+1)
 			}
 		}
@@ -624,6 +709,21 @@ func (d *commandDriver) deleteWithEmptyMarkerCleanup(src string, delStart, delEn
 		doc.Selection{Anchor: delStart, Head: delStart, Bias: doc.BiasDefault},
 		doc.OriginDelete,
 	)
+}
+
+// atBlockDisplayStart reports whether srcOff sits at display offset 0 of its
+// text-editable block, where the OffsetMap has no display unit to delete.
+func (d *commandDriver) atBlockDisplayStart(srcOff int) bool {
+	blocks := d.projector.Blocks()
+	bIdx := d.projector.BlockIndexAtSrc(srcOff)
+	if bIdx < 0 || bIdx >= len(blocks) {
+		return false
+	}
+	vb := &blocks[bIdx]
+	if !vb.IsTextEditable || vb.Inline == nil {
+		return false
+	}
+	return vb.Inline.Map.SrcToDisp(vb.SrcStart, srcOff) == 0
 }
 
 // dispUnitRange returns the global source byte range [start, end) of display rune dispIdx in vb.

@@ -122,6 +122,7 @@ func NewController(rawDisk []byte, opts Options) *Controller {
 	c.canvas.onToggleSourceMode = toggleMode
 	c.canvas.onUndo = c.Undo
 	c.canvas.onRedo = c.Redo
+	c.cmd.onCaretMove = c.canvas.notifyUIOnly
 
 	c.source = newSourceViewAdapter(
 		session,
@@ -531,6 +532,7 @@ func (c *Controller) SetHeading(level int) bool            { return c.cmd.SetHea
 func (c *Controller) ToggleTask(blockIdx int) bool         { return c.cmd.ToggleTask(blockIdx) }
 func (c *Controller) InsertImageMarkdown(p, a string) bool { return c.cmd.InsertImageMarkdown(p, a) }
 func (c *Controller) HandleEnter() bool                    { return c.cmd.HandleEnter() }
+func (c *Controller) HandleShiftEnter() bool               { return c.cmd.HandleShiftEnter() }
 func (c *Controller) HandleBackspace() bool                { return c.cmd.HandleBackspace() }
 func (c *Controller) HandleDelete() bool                   { return c.cmd.HandleDelete() }
 func (c *Controller) HandleTab(shift bool) bool            { return c.cmd.HandleTab(shift) }

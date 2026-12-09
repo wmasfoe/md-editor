@@ -45,6 +45,12 @@ func (p *Projector) BlockIndexAtSrc(srcOff int) int {
 		cand = 0
 	}
 	if srcOff <= p.blocks[cand].SrcEnd {
+		// A zero-width block that starts here is the empty last line a trailing
+		// line terminator opens: the caret at EOF belongs to it, not to the line
+		// before it.
+		for cand+1 < n && p.blocks[cand+1].SrcStart == srcOff && p.blocks[cand+1].SrcEnd == srcOff {
+			cand++
+		}
 		return cand
 	}
 	// If srcOff lies in the line-ending separator right after blocks[cand] and before blocks[idx],
@@ -441,7 +447,7 @@ func buildVisualSkeleton(doc *syntax.Document) []VisualBlock {
 					Task:           cs.task,
 					SrcStart:       bLineStart,
 					SrcEnd:         bEnd,
-					ContentRev:     doc.ContentRev(idx),
+					ContentRev:     blockEdgesRev(doc.ContentRev(idx), src, bLineStart, b.Start, b.End, bEnd),
 					IsTextEditable: true,
 				}
 				switch b.Kind {
@@ -485,6 +491,27 @@ func buildVisualSkeleton(doc *syntax.Document) []VisualBlock {
 
 	walkChildren(0, containerState{}, 0)
 	emitGaps(len(src), containerState{}, 0)
+
+	// A document that ends with a line terminator has a last, empty line after
+	// it. Without a block there the caret has nowhere to land: pressing Enter at
+	// the end of "hello" produced "hello\n" and the caret stayed on the first
+	// line, and no caret could ever be placed under a trailing code block.
+	if len(src) > 0 {
+		last := src[len(src)-1]
+		if last == '\n' || last == '\r' {
+			// Every line terminator ends a line, so the terminator itself opens
+			// one more: the empty last line the caret can sit on.
+			out = append(out, VisualBlock{
+				Index:          len(out),
+				ParserBlockIdx: -1,
+				Kind:           BlockEmptyLine,
+				SrcStart:       len(src),
+				SrcEnd:         len(src),
+				ContentRev:     synthContentRev(BlockEmptyLine, 0, parser.NoAlert, 0, false, 0, 0, 0, ""),
+				IsTextEditable: true,
+			})
+		}
+	}
 
 	// If document had e.g. only link reference definitions that parser removed from paragraphs,
 	// ensure non-empty slice fallback if nothing was emitted.
@@ -563,6 +590,32 @@ func extendedQuoteEnd(src string, raw *parser.Document, quoteIdx int) int {
 
 func lineHasQuotePrefix(line string) bool {
 	return lineHasNQuotePrefixes(line, 1)
+}
+
+// blockEdgesRev folds the bytes a parser block does not own but its visual
+// block shows into rev: the line's leading container syntax (quote markers, a
+// list marker) and the trailing spaces or closing '#'s trimmed from the block's
+// content. They decide layout and caret geometry, so any change to them must
+// miss the LayoutCache instead of reusing a stale shaping.
+func blockEdgesRev(rev uint64, src string, vbStart, bStart, bEnd, vbEnd int) uint64 {
+	const prime64 = 1099511628211
+	if bStart <= vbStart && bEnd >= vbEnd {
+		return rev
+	}
+	h := rev
+	mix := func(lo, hi int) {
+		lo = max(lo, 0)
+		hi = min(hi, len(src))
+		for i := lo; i < hi; i++ {
+			h ^= uint64(src[i])
+			h *= prime64
+		}
+		h ^= 0xff
+		h *= prime64
+	}
+	mix(vbStart, bStart)
+	mix(bEnd, vbEnd)
+	return h
 }
 
 func lineHasNQuotePrefixes(line string, depth int) bool {

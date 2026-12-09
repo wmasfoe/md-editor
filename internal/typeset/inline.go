@@ -147,9 +147,21 @@ func projectVisualBlock(doc *syntax.Document, vb *VisualBlock) *InlineProjection
 			return pb.finish(0, true)
 		}
 		if vb.QuoteDepth > 0 || vb.ListIndent > 0 {
-			// Empty container line ("> ", ">", "- ", "- [ ] "): hide entire prefix.
-			pb.emitHidden(vb.SrcEnd, 0)
-			return pb.finish(vb.SrcEnd-vb.SrcStart, false)
+			// Empty container line ("> ", ">  ", "- ", "- [ ] "): hide the
+			// mandatory container syntax, but keep every space the user typed
+			// after it visible, so that pressing Space on an empty quote or
+			// list line moves the caret instead of typing into the void.
+			prefixEnd := emptyContainerContentStart(src, vb.SrcStart, vb.SrcEnd, vb.QuoteDepth, vb.ListIndent, vb.Task)
+			prefixEnd = max(vb.SrcStart, min(prefixEnd, vb.SrcEnd))
+			pb.emitHidden(prefixEnd, 0)
+			if prefixEnd < vb.SrcEnd {
+				if isSpacesOrTabs(src[prefixEnd:vb.SrcEnd]) {
+					pb.emitPiece(vb.SrcEnd, PieceText, src[prefixEnd:vb.SrcEnd], 0, "", "")
+				} else {
+					pb.emitHidden(vb.SrcEnd, 0)
+				}
+			}
+			return pb.finish(prefixEnd-vb.SrcStart, false)
 		}
 		// Whitespace-only blank line.
 		pb.emitPiece(vb.SrcEnd, PieceText, raw, 0, "", "")
@@ -301,24 +313,148 @@ func projectInlineBlock(doc *syntax.Document, vb *VisualBlock, pb *projBuilder) 
 		return pb.finish(0, false)
 	}
 	inls := doc.Inlines(idx)
+
+	// Hide only the syntax that decorates the first line: quote markers, the
+	// list marker (drawn by the canvas) and the ATX heading marker. The spaces
+	// the user typed past that syntax are content and stay visible.
+	prefixEnd := blockSyntaxPrefixEnd(src, vb)
 	prefixBytes := 0
-	if doc.LineCount(idx) > 0 {
-		_, line0Start := doc.Line(idx, 0)
-		if line0Start > vb.SrcStart && line0Start <= vb.SrcEnd {
-			pb.emitHidden(line0Start, 0)
-			prefixBytes = line0Start - vb.SrcStart
-		}
+	if prefixEnd > vb.SrcStart {
+		pb.emitHidden(prefixEnd, 0)
+		prefixBytes = prefixEnd - vb.SrcStart
 	}
-	if len(inls) > 0 {
-		if inls[0].Start > pb.cursor && inls[0].Start <= vb.SrcEnd {
+
+	if len(inls) == 0 {
+		// "# ", "#  ": no inline survives the parser's trimming, yet the empty
+		// heading line and any extra spaces on it must stay addressable.
+		if prefixEnd < vb.SrcEnd && isSpacesOrTabs(src[prefixEnd:vb.SrcEnd]) {
+			pb.emitPiece(vb.SrcEnd, PieceText, src[prefixEnd:vb.SrcEnd], 0, "", "")
+		}
+		return pb.finish(prefixBytes, false)
+	}
+
+	if inls[0].Start > pb.cursor && inls[0].Start <= vb.SrcEnd {
+		// Leading spaces the user typed after the syntax prefix are content;
+		// the parser trimmed them from the inline, so show them here. A gap
+		// that is not plain spacing (a container's indent, for example) stays
+		// hidden as before.
+		if (prefixEnd > vb.SrcStart || (vb.QuoteDepth == 0 && vb.ListIndent == 0)) &&
+			isSpacesOrTabs(src[pb.cursor:inls[0].Start]) {
+			pb.emitPiece(inls[0].Start, PieceText, src[pb.cursor:inls[0].Start], 0, "", "")
+		} else {
 			pb.emitHidden(inls[0].Start, 0)
 			if prefixBytes == 0 {
 				prefixBytes = inls[0].Start - vb.SrcStart
 			}
 		}
-		emitInlines(doc, idx, inls, 0, len(inls), 0, "", "", pb)
+	}
+	emitInlines(doc, idx, inls, 0, len(inls), 0, "", "", pb)
+	// Spaces at the end of the line ("hello ", "# 标题 ") are content the
+	// parser trimmed off; without them a trailing Space is invisible.
+	if pb.cursor < vb.SrcEnd && isSpacesOrTabs(src[pb.cursor:vb.SrcEnd]) {
+		pb.emitPiece(vb.SrcEnd, PieceText, src[pb.cursor:vb.SrcEnd], 0, "", "")
 	}
 	return pb.finish(prefixBytes, false)
+}
+
+// blockSyntaxPrefixEnd returns the source offset just past the quote markers,
+// list marker and ATX heading marker that decorate the first line of vb.
+func blockSyntaxPrefixEnd(src string, vb *VisualBlock) int {
+	p := vb.SrcStart
+	if vb.QuoteDepth > 0 || vb.ListIndent > 0 {
+		p = emptyContainerContentStart(src, vb.SrcStart, vb.SrcEnd, vb.QuoteDepth, vb.ListIndent, vb.Task)
+	}
+	if vb.Kind == BlockHeading {
+		p = headingPrefixEnd(src, p, vb.SrcEnd)
+	}
+	return max(vb.SrcStart, min(p, vb.SrcEnd))
+}
+
+// headingPrefixEnd returns the source offset just past the ATX heading marker
+// that opens the line [p, end): up to three spaces of indent, one to six '#',
+// and the single space or tab after them.
+func headingPrefixEnd(src string, p, end int) int {
+	s := p
+	spaces := 0
+	for s < end && spaces < 3 && src[s] == ' ' {
+		s++
+		spaces++
+	}
+	hashes := 0
+	for s < end && hashes <= 6 && src[s] == '#' {
+		s++
+		hashes++
+	}
+	if hashes == 0 || hashes > 6 {
+		return p
+	}
+	if s < end && (src[s] == ' ' || src[s] == '\t') {
+		s++
+	}
+	return s
+}
+
+// emptyContainerContentStart returns the source offset where an empty container
+// line's content starts: past quoteDepth quote markers and, when the line holds
+// one, its list marker with the optional task checkbox.
+func emptyContainerContentStart(src string, start, end int, quoteDepth, listIndent uint8, task parser.Task) int {
+	p := start
+	if quoteDepth > 0 {
+		p = stripNQuotePrefixes(src, start, end, int(quoteDepth))
+	}
+	if listIndent > 0 {
+		p = listMarkerEnd(src, p, end, task != parser.NoTask)
+	}
+	return p
+}
+
+// listMarkerEnd advances from p past the list marker of the line [p, end): its
+// indentation, "-"/"*"/"+" or "1."/"1)", the space after it, and (when the
+// line's item is a task) the checkbox with its space.
+func listMarkerEnd(src string, p, end int, hasTask bool) int {
+	s := p
+	for s < end && (src[s] == ' ' || src[s] == '\t') {
+		s++
+	}
+	if s >= end {
+		return p
+	}
+	switch {
+	case src[s] == '-' || src[s] == '*' || src[s] == '+':
+		s++
+	case src[s] >= '0' && src[s] <= '9':
+		for s < end && src[s] >= '0' && src[s] <= '9' {
+			s++
+		}
+		if s >= end || (src[s] != '.' && src[s] != ')') {
+			return p
+		}
+		s++
+	default:
+		return p
+	}
+	if s >= end || (src[s] != ' ' && src[s] != '\t') {
+		return p
+	}
+	s++
+	if hasTask && s+3 < end && src[s] == '[' && (src[s+1] == ' ' || src[s+1] == 'x' || src[s+1] == 'X') &&
+		src[s+2] == ']' && (src[s+3] == ' ' || src[s+3] == '\t') {
+		s += 4
+	}
+	return s
+}
+
+// isSpacesOrTabs reports whether s is non-empty and holds only spaces or tabs.
+func isSpacesOrTabs(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] != ' ' && s[i] != '\t' {
+			return false
+		}
+	}
+	return true
 }
 
 func emitInlines(doc *syntax.Document, blockIdx int, inls []parser.Inline, from, to int, mask FormatFlags, linkDest, linkTitle string, pb *projBuilder) {
@@ -326,14 +462,22 @@ func emitInlines(doc *syntax.Document, blockIdx int, inls []parser.Inline, from,
 	for k := from; k < to; k = inls[k].Next {
 		inl := &inls[k]
 		if inl.Start > pb.cursor {
-			pb.emitHidden(inl.Start, mask)
+			// Spaces just before a line break are content the parser trimmed:
+			// showing them keeps "hello " + Enter + "world" faithful.
+			if (inl.Kind == parser.SoftBreak || inl.Kind == parser.LineBreak) && isSpacesOrTabs(src[pb.cursor:inl.Start]) {
+				pb.emitPiece(inl.Start, PieceText, src[pb.cursor:inl.Start], mask, linkDest, linkTitle)
+			} else {
+				pb.emitHidden(inl.Start, mask)
+			}
 		}
 		switch inl.Kind {
 		case parser.Text:
 			emitTextInline(src, inl, mask, linkDest, linkTitle, linkDest != "" && inl.Start >= 0, pb)
 
 		case parser.SoftBreak:
-			pb.emitPiece(inl.End, PieceEntity, " ", mask, linkDest, linkTitle)
+			// A soft break is a real line break on screen: rendering it as a
+			// space made "- Enter - type" look like the new line vanished.
+			pb.emitPiece(inl.End, PieceEntity, "\n", mask, linkDest, linkTitle)
 
 		case parser.LineBreak:
 			pb.emitPiece(inl.End, PieceEntity, "\n", mask, linkDest, linkTitle)
@@ -392,15 +536,9 @@ func emitTextInline(src string, inl *parser.Inline, mask FormatFlags, linkDest, 
 		return
 	}
 
-	// Trim trailing spaces only if parser stripped them before a hard LineBreak.
+	// Every byte in [inl.Start, inl.End) is displayed: trailing spaces the user
+	// typed inside the inline are text, not a marker to hide.
 	effEnd := inl.End
-	if len(raw) > len(inl.Text) && strings.HasSuffix(raw, " ") && (len(inl.Text) == 0 || inl.Text[len(inl.Text)-1] != ' ') {
-		// Check if trailing spaces in raw are unescaped spaces trimmed by parseNewline.
-		t := strings.TrimRight(raw, " ")
-		if !(len(t) > 0 && t[len(t)-1] == '\\') {
-			effEnd = inl.Start + len(t)
-		}
-	}
 	effRaw := src[inl.Start:effEnd]
 
 	var hlSpans []syntax.HighlightSpan

@@ -33,7 +33,7 @@ func TestOffsetMapValidateAndSpecialInlines(t *testing.T) {
 	}{
 		{"backslash_escape", `hello \*world\* end`, "hello *world* end"},
 		{"html_entity", `A &amp; B &lt; C &#x1F389;`, "A & B < C 🎉"},
-		{"multiline_quote_softbreak_code", "> first line\n> second line\n> `code\n> cont`", "first line second line code cont"},
+		{"multiline_quote_softbreak_code", "> first line\n> second line\n> `code\n> cont`", "first line\nsecond line\ncode cont"},
 		{"highlight", "中文 ==高亮== 与 \\==转义==", "中文 高亮 与 ==转义=="},
 		{"cjk_emphasis", `**“简单”** 和 **「a」**到**「b」**`, "“简单” 和 「a」到「b」"},
 		{"fullwidth_link", `[文档](文件「甲」.md)`, "文档"},
@@ -123,18 +123,26 @@ func TestEmptyLinesAlertsContainersAndThematicBreak(t *testing.T) {
 		t.Fatalf("empty doc unexpected: %+v", empty)
 	}
 
-	// Trailing empty line after quote & paragraph
+	// Trailing empty line after quote & paragraph. A document that ends with a
+	// line terminator keeps one more, empty line for the caret to land on.
 	qTrail := projectSingle(t, "> xxx\n\n")
-	if len(qTrail) != 2 || qTrail[0].Kind != BlockParagraph || qTrail[1].Kind != BlockEmptyLine || !qTrail[1].IsTextEditable {
+	if len(qTrail) != 3 || qTrail[0].Kind != BlockParagraph || qTrail[1].Kind != BlockEmptyLine || !qTrail[1].IsTextEditable {
 		t.Fatalf("> xxx\\n\\n unexpected: %+v", qTrail)
+	}
+	if qTrail[1].SrcStart != 6 || qTrail[1].SrcEnd != 7 || qTrail[2].SrcStart != 7 || qTrail[2].SrcEnd != 7 {
+		t.Fatalf("> xxx\\n\\n trailing blocks = [%d,%d) [%d,%d), want [6,7) [7,7)",
+			qTrail[1].SrcStart, qTrail[1].SrcEnd, qTrail[2].SrcStart, qTrail[2].SrcEnd)
 	}
 	if qTrail[1].Inline.Map.DispToSrc(qTrail[1].SrcStart, 0, BiasDefault) != qTrail[1].SrcStart {
 		t.Errorf("trailing blank line caret landed after \\n")
 	}
 
 	pTrail := projectSingle(t, "hello\n\n")
-	if len(pTrail) != 2 || pTrail[1].Kind != BlockEmptyLine || pTrail[1].SrcStart != 6 || pTrail[1].SrcEnd != 7 {
+	if len(pTrail) != 3 || pTrail[1].Kind != BlockEmptyLine || pTrail[1].SrcStart != 6 || pTrail[1].SrcEnd != 7 {
 		t.Fatalf("hello\\n\\n unexpected: %+v", pTrail)
+	}
+	if pTrail[2].Kind != BlockEmptyLine || pTrail[2].SrcStart != 7 || pTrail[2].SrcEnd != 7 || !pTrail[2].IsTextEditable {
+		t.Fatalf("hello\\n\\n last block unexpected: %+v", pTrail[2])
 	}
 
 	// Empty quote line "> " and ">"
@@ -447,5 +455,157 @@ func TestBlankLinesInsideAListKeepTheListIndent(t *testing.T) {
 	}
 	if blocks[1].ListIndent != 1 {
 		t.Fatalf("loose list blank line ListIndent = %d, want 1", blocks[1].ListIndent)
+	}
+}
+
+// TestSpaceVisibilityAcrossContainers pins the rule that only Markdown syntax is
+// hidden: every space the user typed after the quote marker, list marker, task
+// box or heading marker stays in DisplayText, so the caret moves when a space is
+// typed at the end of any of them.
+func TestSpaceVisibilityAcrossContainers(t *testing.T) {
+	samples := []struct {
+		name     string
+		src      string
+		wantDisp string
+	}{
+		{"paragraph_trailing_space", "hello ", "hello "},
+		{"paragraph_trailing_spaces", "hello   ", "hello   "},
+		{"paragraph_leading_spaces", "  hello", "  hello"},
+		{"heading_trailing_space", "# 标题 ", "标题 "},
+		{"heading_extra_leading_space", "#  hello", " hello"},
+		{"heading_empty", "# ", ""},
+		{"heading_empty_one_space", "#  ", " "},
+		{"heading_empty_two_spaces", "#    ", "   "},
+		{"empty_quote", "> ", ""},
+		{"empty_quote_one_space", ">  ", " "},
+		{"empty_quote_tab", ">\t", ""},
+		{"empty_list_item", "- ", ""},
+		{"empty_list_item_space", "-  ", " "},
+		{"empty_ordered_item_space", "1.  ", " "},
+		{"empty_task_item", "- [ ] ", ""},
+		{"empty_task_item_space", "- [ ]  ", " "},
+		{"quote_extra_leading_space", ">  hello", " hello"},
+		{"list_extra_leading_space", "-  hello", " hello"},
+		{"quote_softbreak_keeps_trailing_space", "> hello \n> world", "hello \nworld"},
+		{"paragraph_softbreak_keeps_trailing_space", "hello \nworld", "hello \nworld"},
+		{"closed_heading_markers_stay_hidden", "# Title ## ", "Title"},
+		{"quote_softbreak_is_newline", "> 第一行\n> 第二行", "第一行\n第二行"},
+	}
+	for _, sc := range samples {
+		t.Run(sc.name, func(t *testing.T) {
+			blocks := projectSingle(t, sc.src)
+			if len(blocks) != 1 {
+				t.Fatalf("expected 1 block for %q, got %d: %+v", sc.src, len(blocks), blocks)
+			}
+			if got := blocks[0].Inline.DisplayText; got != sc.wantDisp {
+				t.Errorf("DisplayText = %q, want %q (src=%q)", got, sc.wantDisp, sc.src)
+			}
+		})
+	}
+
+	// The empty heading's caret must sit after "# ", not before it, and the extra
+	// space must be addressable as its own display column.
+	head := projectSingle(t, "#  ")[0]
+	if got := head.Inline.Map.DispToSrc(0, 0, BiasDefault); got != 2 {
+		t.Errorf("#  DispToSrc(0, BiasDefault) = %d, want 2", got)
+	}
+	if got := head.Inline.Map.DispRunes; got != 1 {
+		t.Errorf("#  DispRunes = %d, want 1", got)
+	}
+
+	// A trailing space must change the block revision so the layout cache misses.
+	revPlain := projectSingle(t, "hello")[0].ContentRev
+	revSpaced := projectSingle(t, "hello ")[0].ContentRev
+	if revPlain == revSpaced {
+		t.Errorf("trailing space left ContentRev unchanged (%d)", revPlain)
+	}
+	revEmptyQuote := projectSingle(t, "> ")[0].ContentRev
+	revEmptyQuoteSpaced := projectSingle(t, ">  ")[0].ContentRev
+	if revEmptyQuote == revEmptyQuoteSpaced {
+		t.Errorf("space on an empty quote line left ContentRev unchanged (%d)", revEmptyQuote)
+	}
+	revEmptyHeading := projectSingle(t, "# ")[0].ContentRev
+	revEmptyHeadingSpaced := projectSingle(t, "#  ")[0].ContentRev
+	if revEmptyHeading == revEmptyHeadingSpaced {
+		t.Errorf("space on an empty heading left ContentRev unchanged (%d)", revEmptyHeading)
+	}
+}
+
+// TestTrailingNewlineOpensEmptyLastBlock pins the empty last line a trailing line
+// terminator opens: without it the caret had nowhere to land after pressing
+// Enter at the end of the document, or below a trailing code block.
+func TestTrailingNewlineOpensEmptyLastBlock(t *testing.T) {
+	samples := []struct {
+		name string
+		src  string
+	}{
+		{"paragraph", "hello\n"},
+		{"paragraph_blank_line", "hello\n\n"},
+		{"quote", "> xxx\n\n"},
+		{"code_fence", "```go\nx\n```\n"},
+		{"thematic_break", "---\n"},
+		{"image", "![a](b.png)\n"},
+	}
+	for _, sc := range samples {
+		t.Run(sc.name, func(t *testing.T) {
+			d := syntax.New()
+			d.Set(sc.src)
+			p := NewProjector()
+			blocks := p.Set(d)
+			last := blocks[len(blocks)-1]
+			if last.Kind != BlockEmptyLine || last.SrcStart != len(sc.src) || last.SrcEnd != len(sc.src) || !last.IsTextEditable {
+				t.Fatalf("last block = %+v, want BlockEmptyLine at [%d,%d)", last, len(sc.src), len(sc.src))
+			}
+			if got := p.BlockIndexAtSrc(len(sc.src)); got != len(blocks)-1 {
+				t.Fatalf("BlockIndexAtSrc(%d) = %d, want the last block %d", len(sc.src), got, len(blocks)-1)
+			}
+			for i := range blocks {
+				vb := &blocks[i]
+				if err := vb.Inline.Validate(sc.src[vb.SrcStart:vb.SrcEnd]); err != nil {
+					t.Fatalf("block %d Validate failed: %v", i, err)
+				}
+			}
+			// A full re-projection must agree with the incremental path.
+			p2 := NewProjector()
+			p2.Set(d)
+			edited := sc.src + "x"
+			d.Edit(len(sc.src), len(sc.src), "x")
+			got := p.Update(d, len(sc.src), len(sc.src), 1)
+			fresh := syntax.New()
+			fresh.Set(edited)
+			want := NewProjector().Set(fresh)
+			if len(got) != len(want) {
+				t.Fatalf("Update produced %d blocks, Set produced %d", len(got), len(want))
+			}
+			for i := range want {
+				if got[i].SrcStart != want[i].SrcStart || got[i].SrcEnd != want[i].SrcEnd ||
+					got[i].Kind != want[i].Kind || got[i].ContentRev != want[i].ContentRev ||
+					got[i].Inline.DisplayText != want[i].Inline.DisplayText {
+					t.Fatalf("block %d: Update %+v does not match Set %+v", i, got[i], want[i])
+				}
+			}
+		})
+	}
+}
+
+// TestQuoteParagraphSoftBreakIsNewline keeps the display text of a paragraph that
+// commonmark parses as one paragraph with a soft break: the new line must stay a
+// new line, not collapse into a space.
+func TestQuoteParagraphSoftBreakIsNewline(t *testing.T) {
+	blocks := projectSingle(t, "> 第一行\n> 第二行")
+	if len(blocks) != 1 {
+		t.Fatalf("expected one paragraph block, got %+v", blocks)
+	}
+	ib := blocks[0].Inline
+	if ib.DisplayText != "第一行\n第二行" {
+		t.Fatalf("DisplayText = %q, want %q", ib.DisplayText, "第一行\n第二行")
+	}
+	// The soft break's marker must stay addressable: display offset 3 (after
+	// "第一行") maps before the "\n> " it stands for, the next offset past it.
+	if got := ib.Map.DispToSrc(0, 3, BiasDefault); got != 11 {
+		t.Errorf("DispToSrc(3) = %d, want 11 (start of the soft break)", got)
+	}
+	if got := ib.Map.DispToSrc(0, 4, BiasDefault); got != 14 {
+		t.Errorf("DispToSrc(4) = %d, want 14 (after the soft break)", got)
 	}
 }

@@ -1051,6 +1051,13 @@ func (c *WYSIWYGCanvas) draw(p *ui.Painter, box ui.Rect) {
 					p.Fill(ui.Rect{X: textX + sr.X, Y: textY + sr.Y, W: max(sr.W, 4), H: sr.H}, pal.Selection, 2)
 				}
 			}
+			// A blank line between selected blocks has no text to paint a
+			// selection over; without a bar the selection looked broken there.
+			if selFrom < selTo && vb.Kind == typeset.BlockEmptyLine && selFrom <= vb.SrcStart && selTo >= vb.SrcEnd &&
+				(selFrom < vb.SrcEnd || selTo > vb.SrcStart) {
+				lineH := float32(c.baseFontSize()) * float32(c.lineHeight)
+				p.Fill(ui.Rect{X: textX, Y: textY, W: 8, H: lineH}, pal.Selection, 2)
+			}
 
 			// 8. Paint rich text spans.
 			paintSpans, fallback := c.buildPaintSpans(i, vb, proj)
@@ -1065,7 +1072,7 @@ func (c *WYSIWYGCanvas) draw(p *ui.Painter, box ui.Rect) {
 		}
 
 		// 10. Paint caret.
-		if c.caretVisible && selFrom == selTo {
+		if hasFocus && c.caretVisible && selFrom == selTo {
 			if cr, ok := c.caretContentRect(); ok {
 				er := c.viewport.ContentRectToElement(cr)
 				p.Fill(ui.Rect{
@@ -1077,6 +1084,27 @@ func (c *WYSIWYGCanvas) draw(p *ui.Painter, box ui.Rect) {
 			}
 		}
 	})
+
+	// 11. Thin scroll indicator: paint only, no shaping.
+	c.drawScrollThumb(p, box)
+}
+
+// drawScrollThumb paints a slim thumb on the right edge while the content is
+// taller than the viewport.
+func (c *WYSIWYGCanvas) drawScrollThumb(p *ui.Painter, box ui.Rect) {
+	totalH := c.heights.Total()
+	if totalH <= c.viewport.Height+1 {
+		return
+	}
+	trackH := box.H
+	thumbH := max(float32(24), trackH*float32(c.viewport.Height/totalH))
+	frac := 0.0
+	if maxScroll := totalH - c.viewport.Height; maxScroll > 0 {
+		frac = math.Min(1, math.Max(0, c.viewport.ScrollY/maxScroll))
+	}
+	y := box.Y + float32(frac)*(trackH-thumbH)
+	x := box.X + box.W - 3 - 4
+	p.FillRadii(ui.Rect{X: x, Y: y, W: 4, H: thumbH}, [4]float32{2, 2, 2, 2}, c.palette.TextMuted.Alpha(0.28))
 }
 
 func cardBadgeLabel(vb *typeset.VisualBlock) string {
@@ -1319,6 +1347,11 @@ func (c *WYSIWYGCanvas) hitTestContent(pt geometry.Point) (blockIdx, dispRune in
 	lx := max(float32(0), float32(pt.X)-m.indentX-m.padX)
 	ly := max(float32(0), float32(pt.Y-blockTop)-m.padY)
 	pos := cl.PositionAt(lx, ly)
+	if pt.Y > blockTop+float64(m.blockH) && bIdx == len(blocks)-1 && proj != nil {
+		// A click below the last block belongs to the last line's end: without
+		// this the caret stayed inside the block's final rendered line.
+		return bIdx, proj.Map.DispRunes, ui.TextDownstream, vb.SrcEnd
+	}
 	if proj != nil {
 		pos.Index = max(0, min(pos.Index, proj.Map.DispRunes))
 		srcOff = proj.Map.DispToSrc(vb.SrcStart, pos.Index, typeset.BiasDefault)
@@ -1509,6 +1542,10 @@ func (c *WYSIWYGCanvas) ReplaceText(r *ui.TextInputRange, s string) {
 		Anchor: caret,
 		Head:   caret,
 		Bias:   c.session.Selection().Bias,
+	}
+	if norm == " " {
+		// A typed space goes after the hidden syntax it follows, as InsertText does.
+		afterSel.Bias = doc.BiasDefault
 	}
 	if !c.cmd.applyEdits([]doc.ByteEdit{{Start: from, End: to, Text: norm}}, afterSel, origin) {
 		c.refreshCompOverlay()
@@ -1743,12 +1780,52 @@ func (c *WYSIWYGCanvas) onKey(ev ui.KeyEvent) bool {
 		}
 	}
 
+	// Cocoa Ctrl bindings: the emacs-style keys macOS text views support.
+	if m == ui.Ctrl {
+		switch ev.Key {
+		case ui.KeyA:
+			c.goalX.Clear()
+			c.moveLineEdge(true, shift)
+			return true
+		case ui.KeyE:
+			c.goalX.Clear()
+			c.moveLineEdge(false, shift)
+			return true
+		case ui.KeyB:
+			c.goalX.Clear()
+			c.moveHorizontal(-1, shift)
+			return true
+		case ui.KeyF:
+			c.goalX.Clear()
+			c.moveHorizontal(1, shift)
+			return true
+		case ui.KeyP:
+			c.moveVertical(-1, shift)
+			return true
+		case ui.KeyN:
+			c.moveVertical(1, shift)
+			return true
+		case ui.KeyH:
+			c.goalX.Clear()
+			return c.cmd.HandleBackspace()
+		case ui.KeyD:
+			c.goalX.Clear()
+			return c.cmd.HandleDelete()
+		case ui.KeyK:
+			c.goalX.Clear()
+			return c.killToLineEnd()
+		}
+	}
+
 	// Non-Cmd editing and navigation keys
 	switch ev.Key {
 	case ui.KeyEnter:
 		c.goalX.Clear()
 		if c.session.Composition().Active {
 			c.UnmarkText()
+		}
+		if shift {
+			return c.cmd.HandleShiftEnter()
 		}
 		return c.cmd.HandleEnter()
 	case ui.KeyBackspace:
@@ -1759,9 +1836,21 @@ func (c *WYSIWYGCanvas) onKey(ev ui.KeyEvent) bool {
 			c.notifyUIOnly()
 			return true
 		}
+		switch m {
+		case ui.Alt:
+			return c.deleteWord(-1)
+		case ui.Cmd:
+			return c.deleteToLineEdge(true)
+		}
 		return c.cmd.HandleBackspace()
 	case ui.KeyDelete:
 		c.goalX.Clear()
+		switch m {
+		case ui.Alt:
+			return c.deleteWord(1)
+		case ui.Cmd:
+			return c.deleteToLineEdge(false)
+		}
 		return c.cmd.HandleDelete()
 	case ui.KeyTab:
 		c.goalX.Clear()
@@ -1865,6 +1954,22 @@ func (c *WYSIWYGCanvas) moveHorizontal(dir int, extend bool) {
 
 	cl := c.layoutForBlock(bIdx)
 	curDisp := proj.Map.SrcToDisp(vb.SrcStart, sel.Head)
+	if !extend && dir > 0 {
+		// A hidden closing marker ("**bold|**") has no display unit to step
+		// over: MoveCaret returns the same position and Right jumped a block.
+		// Card blocks (code fences, tables) end in a fence, not in a marker, and
+		// stepping into it would only look like a dead key.
+		if curDisp == proj.Map.DispRunes && sel.Head < vb.SrcEnd && !isCardBlock(vb.Kind) {
+			c.moveToOffset(vb.SrcEnd, false, doc.BiasDefault, false)
+			return
+		}
+		if curDisp < proj.Map.DispRunes {
+			if after := proj.Map.DispToSrc(vb.SrcStart, curDisp, typeset.BiasDefault); after > sel.Head {
+				c.moveToOffset(after, false, doc.BiasDefault, false)
+				return
+			}
+		}
+	}
 	aff := ui.TextDownstream
 	if sel.Upstream {
 		aff = ui.TextUpstream
@@ -1945,6 +2050,117 @@ func (c *WYSIWYGCanvas) moveWord(dir int, extend bool) {
 	}
 	off := proj.Map.DispToSrc(vb.SrcStart, nextDisp, typeset.BiasDefault)
 	c.moveToOffset(off, false, doc.BiasDefault, extend)
+}
+
+// caretLineContext returns the text-editable block the caret sits in together
+// with its display offset and the display edges of the visual line it is on.
+func (c *WYSIWYGCanvas) caretLineContext() (vb *typeset.VisualBlock, proj *typeset.InlineProjection, curDisp, lineStart, lineEnd int, ok bool) {
+	blocks := c.projector.Blocks()
+	if len(blocks) == 0 {
+		return nil, nil, 0, 0, 0, false
+	}
+	sel := c.session.Selection()
+	bIdx := c.projector.BlockIndexAtSrc(sel.Head)
+	if bIdx < 0 || bIdx >= len(blocks) {
+		return nil, nil, 0, 0, 0, false
+	}
+	vb = &blocks[bIdx]
+	proj = c.effectiveInline(bIdx)
+	if !vb.IsTextEditable || proj == nil {
+		return nil, nil, 0, 0, 0, false
+	}
+	cl := c.layoutForBlock(bIdx)
+	curDisp = proj.Map.SrcToDisp(vb.SrcStart, sel.Head)
+	aff := ui.TextDownstream
+	if sel.Upstream {
+		aff = ui.TextUpstream
+	}
+	lineIdx := cl.CaretLine(ui.TextCaretPosition{Index: curDisp, Affinity: aff})
+	lineStart, lineEnd = cl.LineEdges(lineIdx)
+	return vb, proj, curDisp, lineStart, lineEnd, true
+}
+
+// deleteWord deletes the word before (dir < 0) or after (dir > 0) the caret,
+// falling back to the plain single-unit delete at a block boundary.
+func (c *WYSIWYGCanvas) deleteWord(dir int) bool {
+	sel := c.session.Selection()
+	if !sel.IsCollapsed() {
+		if dir < 0 {
+			return c.cmd.HandleBackspace()
+		}
+		return c.cmd.HandleDelete()
+	}
+	vb, proj, curDisp, _, _, ok := c.caretLineContext()
+	if !ok {
+		if dir < 0 {
+			return c.cmd.HandleBackspace()
+		}
+		return c.cmd.HandleDelete()
+	}
+	src := c.session.Text()
+	caret := sel.Head
+	if dir < 0 {
+		if curDisp == 0 {
+			return c.cmd.HandleBackspace()
+		}
+		prev := syntax.PrevWordRune(proj.DisplayText, curDisp)
+		delStart := proj.Map.DispToSrc(vb.SrcStart, prev, typeset.BiasDefault)
+		if delStart >= caret {
+			return c.cmd.HandleBackspace()
+		}
+		return c.cmd.deleteWithEmptyMarkerCleanup(src, delStart, caret)
+	}
+	if curDisp >= proj.Map.DispRunes {
+		return c.cmd.HandleDelete()
+	}
+	next := syntax.NextWordRune(proj.DisplayText, curDisp)
+	delEnd := proj.Map.DispToSrc(vb.SrcStart, next, typeset.BiasDefault)
+	if delEnd <= caret {
+		return c.cmd.HandleDelete()
+	}
+	return c.cmd.deleteWithEmptyMarkerCleanup(src, caret, delEnd)
+}
+
+// deleteToLineEdge deletes from the caret to the start (toStart) or the end of
+// the visual line it sits on, and falls back to Backspace/Delete at the edge.
+func (c *WYSIWYGCanvas) deleteToLineEdge(toStart bool) bool {
+	vb, proj, curDisp, lineStart, lineEnd, ok := c.caretLineContext()
+	if !ok {
+		if toStart {
+			return c.cmd.HandleBackspace()
+		}
+		return c.cmd.HandleDelete()
+	}
+	src := c.session.Text()
+	caret := c.session.Selection().Head
+	if toStart {
+		if curDisp <= lineStart {
+			return c.cmd.HandleBackspace()
+		}
+		delStart := proj.Map.DispToSrc(vb.SrcStart, lineStart, typeset.BiasDefault)
+		if delStart >= caret {
+			return c.cmd.HandleBackspace()
+		}
+		return c.cmd.deleteWithEmptyMarkerCleanup(src, delStart, caret)
+	}
+	if curDisp >= lineEnd {
+		return c.cmd.HandleDelete()
+	}
+	delEnd := proj.Map.DispToSrc(vb.SrcStart, lineEnd, typeset.BiasInside)
+	if delEnd <= caret {
+		return c.cmd.HandleDelete()
+	}
+	return c.cmd.deleteWithEmptyMarkerCleanup(src, caret, delEnd)
+}
+
+// killToLineEnd is Ctrl+K: delete to the visual line's end, or the line break
+// itself when the caret already sits at the end.
+func (c *WYSIWYGCanvas) killToLineEnd() bool {
+	_, _, curDisp, _, lineEnd, ok := c.caretLineContext()
+	if !ok || curDisp >= lineEnd {
+		return c.cmd.HandleDelete()
+	}
+	return c.deleteToLineEdge(false)
 }
 
 func (c *WYSIWYGCanvas) moveLineEdge(toStart, extend bool) {

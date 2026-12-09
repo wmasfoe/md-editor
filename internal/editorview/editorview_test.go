@@ -60,7 +60,9 @@ func TestDarkLightToggleZeroRedundantShaping(t *testing.T) {
 }
 
 //  2. Quote exit invariant #1: > xxx -> Enter -> Enter -> real blank line,
-//     subsequent Enter / Backspace / Delete are never swallowed.
+//     subsequent typing / Enter / Backspace / Delete are never swallowed, and
+//     the text typed after the exit does not slide back into the quote through
+//     CommonMark's lazy continuation.
 func TestQuoteExitToRealBlankLineNeverSwallowsKeys(t *testing.T) {
 	ctrl, tt := mountController(t, "> xxx", Options{})
 	ctrl.JumpToOffset(len("> xxx"))
@@ -72,40 +74,74 @@ func TestQuoteExitToRealBlankLineNeverSwallowsKeys(t *testing.T) {
 		t.Fatalf("after 1st Enter: got %q, want %q", got, "> xxx\n> ")
 	}
 
-	// 2nd Enter exits quote into real trailing empty line.
+	// 2nd Enter exits quote into a real trailing empty line and leaves the caret
+	// past the newline, on the empty last block.
 	tt.Key(0, ui.KeyEnter)
 	if got := ctrl.Text(); got != "> xxx\n\n" {
 		t.Fatalf("after 2nd Enter: got %q, want %q", got, "> xxx\n\n")
 	}
 	blocks := ctrl.Projector().Blocks()
-	if len(blocks) != 2 || blocks[1].Kind != typeset.BlockEmptyLine || blocks[1].QuoteDepth != 0 {
+	if len(blocks) < 2 || blocks[1].Kind != typeset.BlockEmptyLine || blocks[1].QuoteDepth != 0 {
 		t.Fatalf("expected real top-level BlockEmptyLine after exiting quote, got %+v", blocks)
+	}
+	last := blocks[len(blocks)-1]
+	if last.Kind != typeset.BlockEmptyLine || last.SrcStart != 7 || last.SrcEnd != 7 || !last.IsTextEditable {
+		t.Fatalf("expected zero-width BlockEmptyLine{7,7} at EOF, got %+v", last)
+	}
+	if sel := ctrl.Session().Selection(); sel.Head != 7 {
+		t.Fatalf("caret after exiting quote = %d, want 7", sel.Head)
+	}
+
+	// Typing right after the exit must land on the new line, outside the quote.
+	tt.Type("outside")
+	if got := ctrl.Text(); got != "> xxx\n\noutside" {
+		t.Fatalf("typing after quote exit got %q, want %q", got, "> xxx\n\noutside")
+	}
+	outside := strings.Index(ctrl.Text(), "outside")
+	if bIdx := ctrl.Projector().BlockIndexAtSrc(outside); bIdx < 0 || ctrl.Projector().Blocks()[bIdx].QuoteDepth != 0 {
+		t.Fatalf("typed text fell back into the quote (block %d of %+v)", bIdx, ctrl.Projector().Blocks())
 	}
 
 	// Subsequent Enter must NOT be swallowed.
-	tt.Key(0, ui.KeyEnter)
-	if got := ctrl.Text(); got != "> xxx\n\n\n" {
+	ctrl2, tt2 := mountController(t, "> xxx", Options{})
+	ctrl2.JumpToOffset(len("> xxx"))
+	tt2.Frame()
+	tt2.Key(0, ui.KeyEnter)
+	tt2.Key(0, ui.KeyEnter)
+	tt2.Key(0, ui.KeyEnter)
+	if got := ctrl2.Text(); got != "> xxx\n\n\n" {
 		t.Fatalf("3rd Enter was swallowed or wrong: got %q, want %q", got, "> xxx\n\n\n")
 	}
 
 	// Backspace must delete 1 newline cleanly, not get swallowed.
-	tt.Key(0, ui.KeyBackspace)
-	if got := ctrl.Text(); got != "> xxx\n\n" {
+	tt2.Key(0, ui.KeyBackspace)
+	if got := ctrl2.Text(); got != "> xxx\n\n" {
 		t.Fatalf("Backspace after 3rd Enter failed: got %q, want %q", got, "> xxx\n\n")
 	}
 
-	// Delete at offset 6 (the trailing blank line) must delete 1 newline cleanly.
-	tt.Key(0, ui.KeyDelete)
-	if got := ctrl.Text(); got != "> xxx\n" {
+	// Delete on the trailing blank line deletes 1 newline cleanly.
+	ctrl2.JumpToOffset(6)
+	tt2.Frame()
+	tt2.Key(0, ui.KeyDelete)
+	if got := ctrl2.Text(); got != "> xxx\n" {
 		t.Fatalf("Delete on trailing blank line failed: got %q, want %q", got, "> xxx\n")
 	}
 
+	// Delete at EOF (the empty last line) changes nothing.
+	ctrl4, tt4 := mountController(t, "> xxx\n\n", Options{})
+	ctrl4.JumpToOffset(7)
+	tt4.Frame()
+	tt4.Key(0, ui.KeyDelete)
+	if got := ctrl4.Text(); got != "> xxx\n\n" {
+		t.Fatalf("Delete at EOF mangled the document: %q", got)
+	}
+
 	// ArrowUp from trailing blank line moves cleanly without selecting whole quote atomically.
-	ctrl2, tt2 := mountController(t, "> xxx\n\n", Options{})
-	ctrl2.JumpToOffset(6)
-	tt2.Frame()
-	tt2.Key(0, ui.KeyUp)
-	sel := ctrl2.Session().Selection()
+	ctrl3, tt3 := mountController(t, "> xxx\n\n", Options{})
+	ctrl3.JumpToOffset(6)
+	tt3.Frame()
+	tt3.Key(0, ui.KeyUp)
+	sel := ctrl3.Session().Selection()
 	if !sel.IsCollapsed() || sel.Head > 5 {
 		t.Fatalf("ArrowUp from blank line should collapse inside quote line, got %+v", sel)
 	}
@@ -699,5 +735,535 @@ func TestNoStrayBulletOnBlankLineBetweenAlertAndTaskList(t *testing.T) {
 	}
 	if listLines != 2 {
 		t.Fatalf("expected both task list lines to keep their marker, got %d", listLines)
+	}
+}
+
+// caretRectAt returns the caret's content-space rect after moving the caret to
+// srcOff, so tests can assert that typing actually advances it.
+func caretRectAt(t *testing.T, ctrl *Controller, tt *ui.Tester, srcOff int) (x, y float64) {
+	t.Helper()
+	ctrl.JumpToOffset(srcOff)
+	tt.Frame()
+	r, ok := ctrl.Canvas().caretContentRect()
+	if !ok {
+		t.Fatalf("no caret rect at source offset %d", srcOff)
+	}
+	return r.X, r.Y
+}
+
+// TestSpaceTypingAdvancesCaret covers the reported "space does nothing" feel: a
+// space typed at the end of a paragraph, a heading, an empty quote line, an empty
+// list item, and an empty task item must land in the display text and push the
+// caret right by one column.
+func TestSpaceTypingAdvancesCaret(t *testing.T) {
+	cases := []struct {
+		name      string
+		initial   string
+		caret     int
+		wantAfter string
+		wantDisp  string
+	}{
+		{"paragraph", "hello", 5, "hello ", "hello "},
+		{"cjk_paragraph", "你好", len("你好"), "你好 ", "你好 "},
+		{"heading", "# 标题", len("# 标题"), "# 标题 ", "标题 "},
+		{"empty_heading", "# ", 2, "#  ", " "},
+		{"empty_quote", "> ", 2, ">  ", " "},
+		{"empty_list_item", "- ", 2, "-  ", " "},
+		{"empty_task_item", "- [ ] ", 6, "- [ ]  ", " "},
+		{"quote_paragraph", "> hello", len("> hello"), "> hello ", "hello "},
+		{"list_paragraph", "- hello", len("- hello"), "- hello ", "hello "},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl, tt := mountController(t, tc.initial, Options{})
+			beforeX, beforeY := caretRectAt(t, ctrl, tt, tc.caret)
+			tt.Type(" ")
+			if got := ctrl.Text(); got != tc.wantAfter {
+				t.Fatalf("after typing a space: got %q, want %q", got, tc.wantAfter)
+			}
+			blocks := ctrl.Projector().Blocks()
+			if got := blocks[0].Inline.DisplayText; got != tc.wantDisp {
+				t.Fatalf("DisplayText = %q, want %q", got, tc.wantDisp)
+			}
+			after, ok := ctrl.Canvas().caretContentRect()
+			if !ok {
+				t.Fatal("no caret rect after typing a space")
+			}
+			if after.X <= beforeX {
+				t.Errorf("caret X did not advance: before=%.2f after=%.2f", beforeX, after.X)
+			}
+			if after.Y != beforeY {
+				t.Errorf("caret jumped to another line: before Y=%.2f after Y=%.2f", beforeY, after.Y)
+			}
+		})
+	}
+
+	// Spaces at the end of a heading make the block taller? No: only wider, but
+	// the block revision must change so the cache re-shapes it.
+	t.Run("heading_trailing_space_reshapes", func(t *testing.T) {
+		ctrl, tt := mountController(t, "# 标题", Options{})
+		caretRectAt(t, ctrl, tt, len("# 标题"))
+		revBefore := ctrl.Projector().Blocks()[0].ContentRev
+		tt.Type(" ")
+		revAfter := ctrl.Projector().Blocks()[0].ContentRev
+		if revBefore == revAfter {
+			t.Error("ContentRev did not change after typing a space in a heading")
+		}
+	})
+
+	// Space before the soft break of a multi-line paragraph stays visible.
+	t.Run("multi_line_paragraph_first_line", func(t *testing.T) {
+		ctrl, tt := mountController(t, "hello\nworld", Options{})
+		caretRectAt(t, ctrl, tt, len("hello"))
+		tt.Type(" ")
+		if got := ctrl.Text(); got != "hello \nworld" {
+			t.Fatalf("got %q, want %q", got, "hello \nworld")
+		}
+		if got := ctrl.Projector().Blocks()[0].Inline.DisplayText; got != "hello \nworld" {
+			t.Fatalf("DisplayText = %q, want %q", got, "hello \nworld")
+		}
+	})
+
+	// The closing '#'s of an ATX heading stay hidden.
+	t.Run("closed_heading_markers_hidden", func(t *testing.T) {
+		ctrl, _ := mountController(t, "# Title ## ", Options{})
+		if got := ctrl.Projector().Blocks()[0].Inline.DisplayText; got != "Title" {
+			t.Fatalf("DisplayText = %q, want %q", got, "Title")
+		}
+	})
+}
+
+// TestEnterThenTypeKeepsTheNewLine covers the reported "line break vanishes" feel
+// in quotes and plain paragraphs.
+func TestEnterThenTypeKeepsTheNewLine(t *testing.T) {
+	t.Run("quote", func(t *testing.T) {
+		ctrl, tt := mountController(t, "> 第一行", Options{})
+		ctrl.JumpToOffset(len("> 第一行"))
+		tt.Frame()
+		tt.Key(0, ui.KeyEnter)
+		if got := ctrl.Text(); got != "> 第一行\n> " {
+			t.Fatalf("after Enter: got %q, want %q", got, "> 第一行\n> ")
+		}
+		tt.Type("第二行")
+		if got := ctrl.Text(); got != "> 第一行\n> 第二行" {
+			t.Fatalf("typing on the new quote line: got %q, want %q", got, "> 第一行\n> 第二行")
+		}
+		blocks := ctrl.Projector().Blocks()
+		if len(blocks) != 1 || blocks[0].Kind != typeset.BlockParagraph {
+			t.Fatalf("expected one quote paragraph block, got %+v", blocks)
+		}
+		if got := blocks[0].Inline.DisplayText; got != "第一行\n第二行" {
+			t.Fatalf("DisplayText = %q, want %q", got, "第一行\n第二行")
+		}
+		cl := ctrl.Canvas().layoutForBlock(0)
+		if cl.LineCount() != 2 {
+			t.Fatalf("layout line count = %d, want 2", cl.LineCount())
+		}
+		_, cy0, _ := cl.CaretAt(ui.TextCaretPosition{Index: 3})
+		_, cy1, _ := cl.CaretAt(ui.TextCaretPosition{Index: 4})
+		if cy1 <= cy0 {
+			t.Fatalf("caret did not move to line 1: cy0=%.2f cy1=%.2f", cy0, cy1)
+		}
+		// Backspace at the start of line 1 must merge the two lines in one step.
+		ctrl.JumpToOffset(len("> 第一行\n> "))
+		tt.Frame()
+		tt.Key(0, ui.KeyBackspace)
+		if got := ctrl.Text(); got != "> 第一行第二行" {
+			t.Fatalf("Backspace at line 1 start: got %q, want %q", got, "> 第一行第二行")
+		}
+	})
+
+	t.Run("paragraph", func(t *testing.T) {
+		ctrl, tt := mountController(t, "hello", Options{})
+		_, beforeY := caretRectAt(t, ctrl, tt, len("hello"))
+		tt.Key(0, ui.KeyEnter)
+		if got := ctrl.Text(); got != "hello\n" {
+			t.Fatalf("after Enter: got %q, want %q", got, "hello\n")
+		}
+		blocks := ctrl.Projector().Blocks()
+		if len(blocks) != 2 || blocks[1].Kind != typeset.BlockEmptyLine || blocks[1].SrcStart != 6 || blocks[1].SrcEnd != 6 {
+			t.Fatalf("Enter did not open a second, empty block: %+v", blocks)
+		}
+		after, ok := ctrl.Canvas().caretContentRect()
+		if !ok {
+			t.Fatal("no caret rect after Enter")
+		}
+		if after.Y <= beforeY {
+			t.Fatalf("caret did not move down to the new line: before Y=%.2f after Y=%.2f", beforeY, after.Y)
+		}
+		tt.Type("world")
+		if got := ctrl.Text(); got != "hello\nworld" {
+			t.Fatalf("typing after Enter: got %q, want %q", got, "hello\nworld")
+		}
+		blocks = ctrl.Projector().Blocks()
+		if len(blocks) != 1 || blocks[0].Inline.DisplayText != "hello\nworld" {
+			t.Fatalf("expected one two-line paragraph, got %+v", blocks)
+		}
+		if cl := ctrl.Canvas().layoutForBlock(0); cl.LineCount() != 2 {
+			t.Fatalf("layout line count = %d, want 2", cl.LineCount())
+		}
+	})
+
+	t.Run("text_after_quote_exit_is_outside", func(t *testing.T) {
+		ctrl, tt := mountController(t, "> xxx", Options{})
+		ctrl.JumpToOffset(len("> xxx"))
+		tt.Frame()
+		tt.Key(0, ui.KeyEnter)
+		tt.Key(0, ui.KeyEnter)
+		tt.Type("outside")
+		if got := ctrl.Text(); got != "> xxx\n\noutside" {
+			t.Fatalf("got %q, want %q", got, "> xxx\n\noutside")
+		}
+		outside := strings.Index(ctrl.Text(), "outside")
+		bIdx := ctrl.Projector().BlockIndexAtSrc(outside)
+		if bIdx < 0 {
+			t.Fatal("outside text has no block")
+		}
+		if got := ctrl.Projector().Blocks()[bIdx].QuoteDepth; got != 0 {
+			t.Fatalf("text typed after the quote exit has QuoteDepth %d, want 0", got)
+		}
+	})
+
+	t.Run("trailing_code_block_has_writable_line", func(t *testing.T) {
+		const src = "```go\nx\n```\n"
+		ctrl, tt := mountController(t, src, Options{})
+		blocks := ctrl.Projector().Blocks()
+		last := blocks[len(blocks)-1]
+		if last.Kind != typeset.BlockEmptyLine || last.SrcStart != len(src) || !last.IsTextEditable {
+			t.Fatalf("trailing block after a code fence = %+v, want an empty line at %d", last, len(src))
+		}
+		box, found := tt.Find("Inkpoint WYSIWYG Editor")
+		if !found {
+			t.Fatal("canvas element not found")
+		}
+		tt.ClickAt(ui.Point{X: box.X + 80, Y: box.Y + box.H - 20})
+		if got := ctrl.Session().Selection().Head; got != len(src) {
+			t.Fatalf("click below the document put the caret at %d, want %d", got, len(src))
+		}
+		tt.Type("y")
+		if got := ctrl.Text(); got != src+"y" {
+			t.Fatalf("typing after the code fence: got %q, want %q", got, src+"y")
+		}
+	})
+}
+
+// TestQuoteBackspaceAndDeleteMergeMarkers keeps quote markers whole: never
+// ">line2" from eating one byte, and never "> line1> " from gluing markers.
+func TestQuoteBackspaceAndDeleteMergeMarkers(t *testing.T) {
+	t.Run("backspace_merges_blank_quote_line", func(t *testing.T) {
+		const src = "> line1\n> \n> line2"
+		ctrl, tt := mountController(t, src, Options{})
+		ctrl.JumpToOffset(strings.Index(src, "line2"))
+		tt.Frame()
+		tt.Key(0, ui.KeyBackspace)
+		if got := ctrl.Text(); got != "> line1\n> line2" {
+			t.Fatalf("got %q, want %q", got, "> line1\n> line2")
+		}
+		if strings.Contains(ctrl.Text(), ">line2") {
+			t.Fatalf("quote marker was nibbled: %q", ctrl.Text())
+		}
+	})
+
+	t.Run("delete_takes_next_marker", func(t *testing.T) {
+		const src = "> line1\n> \n> line2"
+		ctrl, tt := mountController(t, src, Options{})
+		ctrl.JumpToOffset(len("> line1"))
+		tt.Frame()
+		tt.Key(0, ui.KeyDelete)
+		if got := ctrl.Text(); got != "> line1\n> line2" {
+			t.Fatalf("got %q, want %q", got, "> line1\n> line2")
+		}
+	})
+
+	t.Run("backspace_inside_quote_paragraph_deletes_one_rune", func(t *testing.T) {
+		const src = "> line1\n> \n> line2"
+		ctrl, tt := mountController(t, src, Options{})
+		ctrl.JumpToOffset(len(src))
+		tt.Frame()
+		tt.Key(0, ui.KeyBackspace)
+		if got := ctrl.Text(); got != "> line1\n> \n> line" {
+			t.Fatalf("got %q, want %q", got, "> line1\n> \n> line")
+		}
+	})
+}
+
+// TestShiftEnterKeepsContainers covers Soft Return: it continues the current list
+// item or quote instead of opening a new block.
+func TestShiftEnterKeepsContainers(t *testing.T) {
+	t.Run("list_item", func(t *testing.T) {
+		ctrl, tt := mountController(t, "- item", Options{})
+		ctrl.JumpToOffset(len("- item"))
+		tt.Frame()
+		tt.Key(ui.Shift, ui.KeyEnter)
+		if got := ctrl.Text(); got != "- item\n  " {
+			t.Fatalf("Shift+Enter in a list got %q, want %q", got, "- item\n  ")
+		}
+		tt.Type("cont")
+		if strings.Contains(ctrl.Text(), "- cont") {
+			t.Fatalf("Shift+Enter opened a new list item: %q", ctrl.Text())
+		}
+	})
+
+	t.Run("quote", func(t *testing.T) {
+		ctrl, tt := mountController(t, "> quote", Options{})
+		ctrl.JumpToOffset(len("> quote"))
+		tt.Frame()
+		tt.Key(ui.Shift, ui.KeyEnter)
+		if got := ctrl.Text(); got != "> quote\n> " {
+			t.Fatalf("Shift+Enter in a quote got %q, want %q", got, "> quote\n> ")
+		}
+	})
+
+	t.Run("empty_quote", func(t *testing.T) {
+		ctrl, tt := mountController(t, "> ", Options{})
+		ctrl.JumpToOffset(2)
+		tt.Frame()
+		tt.Key(ui.Shift, ui.KeyEnter)
+		if got := ctrl.Text(); got != "> \n> " {
+			t.Fatalf("Shift+Enter on an empty quote line got %q, want %q", got, "> \n> ")
+		}
+	})
+
+	t.Run("code_block", func(t *testing.T) {
+		ctrl, tt := mountController(t, "```go\nx\n```", Options{})
+		ctrl.JumpToOffset(len("```go\nx"))
+		tt.Frame()
+		tt.Key(ui.Shift, ui.KeyEnter)
+		if got := ctrl.Text(); got != "```go\nx\n\n```" {
+			t.Fatalf("Shift+Enter in a fence got %q, want %q", got, "```go\nx\n\n```")
+		}
+	})
+
+	t.Run("paragraph", func(t *testing.T) {
+		ctrl, tt := mountController(t, "para", Options{})
+		ctrl.JumpToOffset(4)
+		tt.Frame()
+		tt.Key(ui.Shift, ui.KeyEnter)
+		if got := ctrl.Text(); got != "para\n" {
+			t.Fatalf("Shift+Enter in a paragraph got %q, want %q", got, "para\n")
+		}
+	})
+}
+
+// TestEscapeClosingInlineMarker covers the reported Right-arrow dead end and the
+// stray "****" that Cmd+B inserted when it was pressed before a closing marker.
+func TestEscapeClosingInlineMarker(t *testing.T) {
+	t.Run("right_arrow_leaves_bold", func(t *testing.T) {
+		ctrl, tt := mountController(t, "", Options{})
+		tt.Frame()
+		tt.Key(ui.Cmd, ui.KeyB)
+		tt.Type("bold")
+		if got := ctrl.Text(); got != "**bold**" {
+			t.Fatalf("typed %q, want %q", got, "**bold**")
+		}
+		if sel := ctrl.Session().Selection(); sel.Head != 6 {
+			t.Fatalf("caret = %d, want 6 (before the closing **)", sel.Head)
+		}
+		tt.Key(0, ui.KeyRight)
+		if sel := ctrl.Session().Selection(); sel.Head != 8 {
+			t.Fatalf("Right did not leave the closing marker: caret = %d, want 8", sel.Head)
+		}
+		tt.Type(" x")
+		if got := ctrl.Text(); got != "**bold** x" {
+			t.Fatalf("got %q, want %q", got, "**bold** x")
+		}
+	})
+
+	t.Run("right_arrow_before_trailing_text", func(t *testing.T) {
+		ctrl, tt := mountController(t, "**bold** x", Options{})
+		ctrl.JumpToOffset(6)
+		tt.Frame()
+		tt.Key(0, ui.KeyRight)
+		if sel := ctrl.Session().Selection(); sel.Head != 8 {
+			t.Fatalf("Right inside bold did not step past the marker: caret = %d, want 8", sel.Head)
+		}
+	})
+
+	t.Run("cmd_b_before_closing_marker_moves_out", func(t *testing.T) {
+		ctrl, tt := mountController(t, "**bold**", Options{})
+		ctrl.JumpToOffset(6)
+		tt.Frame()
+		tt.Key(ui.Cmd, ui.KeyB)
+		if got := ctrl.Text(); got != "**bold**" {
+			t.Fatalf("Cmd+B before a closing marker changed source to %q", got)
+		}
+		if sel := ctrl.Session().Selection(); sel.Head != 8 {
+			t.Fatalf("caret = %d, want 8 (past the closing marker)", sel.Head)
+		}
+	})
+}
+
+// TestMacOSEditingShortcuts covers the Cocoa word/line delete keys and the Ctrl
+// navigation keys.
+func TestMacOSEditingShortcuts(t *testing.T) {
+	t.Run("alt_backspace_deletes_word", func(t *testing.T) {
+		ctrl, tt := mountController(t, "hello world", Options{})
+		ctrl.JumpToOffset(len("hello world"))
+		tt.Frame()
+		tt.Key(ui.Alt, ui.KeyBackspace)
+		if got := ctrl.Text(); got != "hello " {
+			t.Fatalf("Alt+Backspace got %q, want %q", got, "hello ")
+		}
+	})
+
+	t.Run("alt_backspace_at_block_start_falls_back", func(t *testing.T) {
+		ctrl, tt := mountController(t, "hello\n\nworld", Options{})
+		ctrl.JumpToOffset(len("hello\n\n"))
+		tt.Frame()
+		tt.Key(ui.Alt, ui.KeyBackspace)
+		if got := ctrl.Text(); got != "hello\nworld" {
+			t.Fatalf("Alt+Backspace at block start got %q, want %q", got, "hello\nworld")
+		}
+	})
+
+	t.Run("alt_delete_deletes_word", func(t *testing.T) {
+		ctrl, tt := mountController(t, "hello world", Options{})
+		ctrl.JumpToOffset(6)
+		tt.Frame()
+		tt.Key(ui.Alt, ui.KeyDelete)
+		if got := ctrl.Text(); got != "hello " {
+			t.Fatalf("Alt+Delete got %q, want %q", got, "hello ")
+		}
+	})
+
+	t.Run("cmd_backspace_deletes_to_line_start", func(t *testing.T) {
+		ctrl, tt := mountController(t, "hello world", Options{})
+		ctrl.JumpToOffset(8)
+		tt.Frame()
+		tt.Key(ui.Cmd, ui.KeyBackspace)
+		if got := ctrl.Text(); got != "rld" {
+			t.Fatalf("Cmd+Backspace got %q, want %q", got, "rld")
+		}
+	})
+
+	t.Run("cmd_delete_deletes_to_line_end", func(t *testing.T) {
+		ctrl, tt := mountController(t, "hello world", Options{})
+		ctrl.JumpToOffset(3)
+		tt.Frame()
+		tt.Key(ui.Cmd, ui.KeyDelete)
+		if got := ctrl.Text(); got != "hel" {
+			t.Fatalf("Cmd+Delete got %q, want %q", got, "hel")
+		}
+	})
+
+	t.Run("ctrl_navigation_and_kill", func(t *testing.T) {
+		ctrl, tt := mountController(t, "hello world", Options{})
+		ctrl.JumpToOffset(8)
+		tt.Frame()
+		tt.Key(ui.Ctrl, ui.KeyA)
+		if got := ctrl.Session().Selection().Head; got != 0 {
+			t.Fatalf("Ctrl+A moved to %d, want 0", got)
+		}
+		tt.Key(ui.Ctrl, ui.KeyE)
+		if got := ctrl.Session().Selection().Head; got != len("hello world") {
+			t.Fatalf("Ctrl+E moved to %d, want %d", got, len("hello world"))
+		}
+		tt.Key(ui.Ctrl, ui.KeyB)
+		if got := ctrl.Session().Selection().Head; got != len("hello world")-1 {
+			t.Fatalf("Ctrl+B moved to %d", got)
+		}
+		tt.Key(ui.Ctrl, ui.KeyF)
+		if got := ctrl.Session().Selection().Head; got != len("hello world") {
+			t.Fatalf("Ctrl+F moved to %d", got)
+		}
+		ctrl.JumpToOffset(5)
+		tt.Frame()
+		tt.Key(ui.Ctrl, ui.KeyK)
+		if got := ctrl.Text(); got != "hello" {
+			t.Fatalf("Ctrl+K got %q, want %q", got, "hello")
+		}
+		tt.Key(ui.Ctrl, ui.KeyH)
+		if got := ctrl.Text(); got != "hell" {
+			t.Fatalf("Ctrl+H got %q, want %q", got, "hell")
+		}
+	})
+
+	t.Run("ctrl_shift_e_extends", func(t *testing.T) {
+		ctrl, tt := mountController(t, "hello world", Options{})
+		ctrl.JumpToOffset(5)
+		tt.Frame()
+		tt.Key(ui.Ctrl|ui.Shift, ui.KeyE)
+		sel := ctrl.Session().Selection()
+		if sel.Min() != 5 || sel.Max() != len("hello world") {
+			t.Fatalf("Ctrl+Shift+E selection = [%d,%d), want [5,%d)", sel.Min(), sel.Max(), len("hello world"))
+		}
+	})
+}
+
+// TestUnfocusedCanvasDrawsNoCaret checks the caret is invisible while the editor
+// does not hold the keyboard focus.
+func TestUnfocusedCanvasDrawsNoCaret(t *testing.T) {
+	ctrl := NewController([]byte("hello"), Options{})
+	tt := ui.NewTester(func() {
+		ui.Column().
+			Style(style.Of(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill))).
+			Children(func() {
+				ui.Box().Label("focus sink").Focusable()
+				ctrl.View()
+			})
+	}, 800, 600)
+	t.Cleanup(tt.Close)
+	if err := tt.Focus("focus sink"); err != nil {
+		t.Fatalf("focus sink: %v", err)
+	}
+	tt.Frame()
+	ctrl.Session().SetSelection(doc.Selection{Anchor: 2, Head: 2})
+	ctrl.Canvas().notifyUIOnly()
+	tt.Frame()
+	if ctrl.Canvas().el.Focused() {
+		t.Fatal("canvas kept the focus; the test cannot check the blurred state")
+	}
+	box, found := tt.Find("Inkpoint WYSIWYG Editor")
+	if !found {
+		t.Fatal("canvas element not found")
+	}
+	r, ok := ctrl.Canvas().caretContentRect()
+	if !ok {
+		t.Fatal("no caret rect")
+	}
+	er := ctrl.Canvas().viewport.ContentRectToElement(r)
+	px := int(box.X + float32(er.X) + 1)
+	py := int(box.Y + float32(er.Y) + float32(er.H)/2)
+	blurred := tt.Image()
+	blurredPx := blurred.RGBAAt(px, py)
+	if d := int(blurredPx.B) - int(blurredPx.R); d > 40 || d < -40 {
+		t.Errorf("blurred canvas painted an accent-coloured caret at (%d,%d): %v", px, py, blurredPx)
+	}
+
+	ctrl.Focus()
+	ctrl.Canvas().notifyUIOnly()
+	tt.Frame()
+	if !ctrl.Canvas().el.Focused() {
+		t.Fatal("canvas did not take the focus back")
+	}
+	focusedPx := tt.Image().RGBAAt(px, py)
+	if focusedPx == blurredPx {
+		t.Errorf("focused canvas painted no caret at (%d,%d): pixel=%v", px, py, focusedPx)
+	}
+	if d := int(focusedPx.B) - int(focusedPx.R); d < 40 {
+		t.Errorf("pixel at (%d,%d) is not the caret colour: %v", px, py, focusedPx)
+	}
+}
+
+// TestTrailingEmptyLineTextInputContract keeps the display UTF-16 contract and
+// the TextInputClient range in agreement once a document ends with a line
+// terminator and carries the empty last line.
+func TestTrailingEmptyLineTextInputContract(t *testing.T) {
+	for _, src := range []string{"hello\n", "hello\n\n", "> xxx\n\n", "```go\nx\n```\n", "hello"} {
+		t.Run(strings.ReplaceAll(src, "\n", "_"), func(t *testing.T) {
+			ctrl, _ := mountController(t, src, Options{})
+			client := ctrl.Canvas()
+			total := client.utf16Idx.TotalUTF16()
+			text, rng := client.TextForRange(ui.TextInputRange{Start: 0, End: total})
+			if rng != (ui.TextInputRange{Start: 0, End: total}) {
+				t.Fatalf("TextForRange clamped [0,%d) to %+v", total, rng)
+			}
+			if got := ui.UTF16Len(text); got != total {
+				t.Fatalf("TotalUTF16 = %d but TextForRange returned %d UTF-16 units (%q)", total, got, text)
+			}
+			if got := client.srcToDispUTF16(len(src)); got != total {
+				t.Fatalf("srcToDispUTF16(len(src)) = %d, want %d", got, total)
+			}
+		})
 	}
 }
