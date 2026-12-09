@@ -33,6 +33,10 @@ USE CODEX NATIVE SUBAGENTS FOR INDEPENDENT PARALLEL SUBTASKS WHEN THAT IMPROVES 
    - 凡修改已发布的公开 npm 子包（`packages/core`、`packages/editor`、`packages/plugin-sdk`、`packages/shared`、`packages/markdown-fidelity`、`packages/plugin-host`）时，提 PR 前必须运行 `pnpm changeset` 生成变更声明文件（`.changeset/*.md`），选择对应的受影响包并标明 SemVer 级别（`patch` / `minor` / `major`）及英文变更描述，随 PR 一并提交；
    - 严禁在 PR 中直接手动修改 `packages/*/package.json` 中的 `version` 字段，发版版本号由 Changesets 在合并到 `main` 分支后自动聚合计算与发布；
    - 内部包（`ai`、`app-ui`、`file-system` 等）与应用（`desktop`、`web` 等）已在 Changeset 中全局忽略，无需且严禁为其生成 changeset。
+13. **UI 与界面设计强制规范（所有新增页面 / 组件 / 样式必须遵守）**：
+   - **唯一事实来源**：凡新增或修改任何页面、对话框、浮层、设置项、侧栏/顶栏组件、主题配色或编辑器块级视觉，动手前**必须先阅读仓库根目录的 [DESIGN.md](./DESIGN.md)**，严格遵循 Inkpoint 的 **「macOS 原生纸墨风 + 克制液态玻璃控件」** 设计体系（并配合项目级 `.agents/skills/` 中的 `impeccable`、`apple-design`、`emil-design-eng`、`review-animations`、`liquid-glass-ui-design`）；
+   - **红线禁令**：严禁退回 Web 后台式重边框与格子切分（无硬顶栏 `border-b`、无老式 `h-[30px] rounded-[5px] border-strong` 表单）；严禁在窄侧栏引入宽条文字分段滑块（保持单行 `44px` 顶栏 + 独立液态玻璃水滴圆钮）；严禁侧栏文件树/大纲出现横向滚动条或底部灰带；严禁引用块/提示卡片出现圆角叠单侧 `border-left` 的弯钩（左侧竖线必须 100% 笔直）；严禁硬编码颜色或另建第二套 CSS 变量体系；所有液态玻璃控件必须支持 `data-liquid-glass="off"` 与 `prefers-reduced-transparency` 降级；
+   - **交付自检**：提交 UI 改动前必须逐条完成 `DESIGN.md` 第 7 节「新增页面与新功能一致性施工指南」与 PR 视觉自检清单，并在 **宣纸（浅色）与炭焙（深色）** 下验证零溢出与对比度达标。
 
 ## 代码结构与命名
 
@@ -65,7 +69,7 @@ USE CODEX NATIVE SUBAGENTS FOR INDEPENDENT PARALLEL SUBTASKS WHEN THAT IMPROVES 
 
 你可以**按需阅读** [agent/index](./docs/agent/index.md) 这篇文档，来获得相应的信息，**注意是按需阅读目录下的文件**，不可一下加载所有的文档。
 
-如果你有文档需要记录，只可以记录在 `./docs/agent/` 目录下，并且更新 `./docs/agent/index.md` 这篇目录文档，在记录时说清楚文档的用途，以便将来更好的查询。
+如果你有文档需要记录，除仓库根目录全局设计契约 `./DESIGN.md` 外，其余文档只可以记录在 `./docs/agent/` 目录下，并且更新 `./docs/agent/index.md` 这篇目录文档，在记录时说清楚文档的用途，以便将来更好的查询。
 
 <!-- omx:generated:agents-md -->
 

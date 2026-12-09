@@ -81,12 +81,16 @@ export const tableCss = String.raw`
   width: 100%;
   table-layout: auto;
 }
+/* 清透横向发丝线（DESIGN.md §6 / 终版原型 v4）：
+   单元格不再四面硬边框。列分隔靠留白，行分隔靠 tiered hairline：
+   表头底线 --theme-hairline，数据行底线 --theme-hairline-soft。
+   border: 0 必须先写，后续 th/td 只补 border-bottom（避免继承任何旧网格）。 */
 .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-table-widget__cell {
   box-sizing: border-box;
   position: relative;
   min-width: 2.5rem;
   padding: 0.32rem 0.65rem;
-  border: 1px solid var(--theme-border, currentColor) !important;
+  border: 0;
   vertical-align: top;
   outline: none;
   cursor: text;
@@ -122,14 +126,30 @@ export const tableCss = String.raw`
      值刻意留在 editor 而非 cell：cell 还带 0.65rem×2 内边距，下限要作用在**文字区**上。 */
   min-width: 3.5rem;
   outline: none;
-  /* 单元格由浏览器绘制原生光标，不能继承正文自绘光标所需的透明 caret-color。 */
-  caret-color: var(--theme-text, currentColor);
+  /* 单元格由浏览器绘制原生光标，不能继承正文自绘光标所需的透明 caret-color。
+     用 currentColor 而不是固定 --theme-text：表头单元格文字色是 --theme-muted，
+     光标必须与所在单元格的文字色一致（否则表头里光标与文字颜色不匹配）。 */
+  caret-color: currentColor;
   cursor: text;
   white-space: pre-wrap;
   word-break: break-word;
 }
 .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-table-widget__grid th.cm-md-table-widget__cell {
-  font-weight: 600;
-  background: var(--theme-bg-muted, var(--theme-surface, transparent));
+  font-weight: 500;
+  color: var(--theme-muted, currentColor);
+  /* 轻量表头底色（DESIGN.md §6）：比画布沉一层的纸面色阶，不是卡片底。 */
+  background: var(--theme-bg-muted, transparent);
+  /* 未声明对齐方式的列默认左对齐（v4 原型）。浏览器 UA 样式表给 th 的默认值是
+     text-align: center，会让「特性 / 说明」这类表头在无对齐标记时居中，
+     与正文左对齐的纸墨基调冲突。显式对齐（|:---:| 等）由 widget 写 inline style，
+     特异性更高，仍然胜出。 */
+  text-align: left;
+  border-bottom: 1px solid var(--theme-hairline, var(--theme-border, transparent));
+  padding: 0.45rem 0.65rem;
+}
+.cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-table-widget__grid td.cm-md-table-widget__cell {
+  color: var(--theme-text, currentColor);
+  border-bottom: 1px solid var(--theme-hairline-soft, var(--theme-border, transparent));
+  padding: 0.5rem 0.65rem;
 }
 `;

@@ -12,14 +12,24 @@ describe("theme CSS application", () => {
 
     const dispose = applyCustomThemeCss(DEFAULT_THEME_SETTINGS, { target });
     expect(target.dataset.themeScheme).toBe("dark");
-    expect(target.dataset.themeBuiltin).toBe("night-dark");
+    expect(target.dataset.themeBuiltin).toBe("charcoal-dark");
 
     dispose();
     setSystemDark(false);
     dispatchSystemSchemeChange();
 
     expect(target.dataset.themeScheme).toBe("dark");
-    expect(target.dataset.themeBuiltin).toBe("night-dark");
+    expect(target.dataset.themeBuiltin).toBe("charcoal-dark");
+  });
+
+  it("never writes the retired liquid glass dataset flag", () => {
+    const { target } = installThemeDom({ dark: false });
+
+    // 「液态玻璃控件」开关已下线（DESIGN.md §3.3）：浮层材质改为纯 CSS 自动
+    // 遵循系统 `prefers-reduced-transparency`，因此 `data-liquid-glass` 不得再被写入。
+    applyCustomThemeCss(DEFAULT_THEME_SETTINGS, { target });
+    expect("liquidGlass" in target.dataset).toBe(false);
+    expect(Object.values(target.dataset)).not.toContain("off");
   });
 });
 

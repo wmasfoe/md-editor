@@ -4,7 +4,7 @@
 
 ## 文档
 
-- 设计规范： [DESIGN.md](./DESIGN.md)
+- 设计规范（**位于仓库根目录的唯一权威视觉与交互契约**：macOS 原生纸墨风 + 克制液态玻璃控件、宣纸/炭焙默认双主题 Token、单行 44px 壳体与水滴圆钮、笔直引用/提示块侧线、新增页面与功能一致性施工手册）： [DESIGN.md](../../../DESIGN.md)
 - 版本历史（Version History）极简设计规范： [version_history_ui_design.md](./version_history_ui_design.md)
 - 折镜（FoldingMirror）纸上排版与 12 项动效设计系统： [foldingmirror_theme_and_motion_system.md](./foldingmirror_theme_and_motion_system.md)
 - 表格交互整体梳理（不优雅点清单与改进方案）： [table_interaction_review.md](./table_interaction_review.md)

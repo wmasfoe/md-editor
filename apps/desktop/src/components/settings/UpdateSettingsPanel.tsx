@@ -5,9 +5,15 @@ import { readReleaseNotesEntry } from "../../app/updates/release-notes";
 import { updateDownloadProgress, updateStatusMessage } from "./settingsUtils";
 import { UpdateReleaseNotes } from "../updates/UpdateReleaseNotes";
 import {
+  SettingsCheckboxSwitch,
+  settingsCardClassName,
   settingsDescriptionClassName,
+  settingsFieldLabelClassName,
   settingsGroupStackClassName,
   settingsModuleClassName,
+  settingsPrimarySmallButtonClassName,
+  settingsRowClassName,
+  settingsRowDescClassName,
   settingsSectionTitleClassName,
   settingsSmallButtonClassName,
 } from "@md-editor/app-ui/settings";
@@ -56,10 +62,10 @@ function resolveStatusTone(status: UpdateStatus["state"]): StatusTone {
 }
 
 const STATUS_TONE_CLASS: Record<StatusTone, string> = {
-  neutral: "border-[var(--theme-border-strong)] text-[var(--theme-muted)]",
-  accent: "border-[var(--theme-primary)] text-[var(--theme-primary)]",
-  progress: "border-[var(--theme-border-strong)] text-[var(--theme-control-text)]",
-  danger: "border-[var(--theme-danger-text)] text-[var(--theme-danger-text)]",
+  neutral: "bg-[var(--theme-control-hover)] text-[var(--theme-muted)]",
+  accent: "bg-[var(--theme-primary-soft)] text-[var(--theme-primary)]",
+  progress: "bg-[var(--theme-control-hover)] text-[var(--theme-title)]",
+  danger: "bg-[var(--theme-danger-bg)] text-[var(--theme-danger-text)]",
 };
 
 export function UpdateSettingsPanel({
@@ -93,28 +99,33 @@ export function UpdateSettingsPanel({
   return (
     <div className={settingsGroupStackClassName}>
       <section className={settingsModuleClassName} aria-labelledby="update-version-title">
-        <div className="mb-3 flex items-start justify-between gap-3">
-          <div className="min-w-0">
-            <h2 id="update-version-title" className={settingsSectionTitleClassName}>
-              {t("settings.updates.title")}
-            </h2>
-            <p className={settingsDescriptionClassName}>{updateStatusMessage(updateStatus)}</p>
-          </div>
+        <div className="mb-2 flex items-center justify-between gap-3">
+          <h2 id="update-version-title" className={`${settingsSectionTitleClassName} mb-0`}>
+            {t("settings.updates.title")}
+          </h2>
           <span
-            className={`shrink-0 rounded-full border px-2 py-0.5 text-[11px] leading-[1.5] ${STATUS_TONE_CLASS[tone]}`}
+            className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium leading-[1.5] ${STATUS_TONE_CLASS[tone]}`}
           >
             {updateStatusBadgeLabel(updateStatus.state)}
           </span>
         </div>
+        <p className={settingsDescriptionClassName}>{updateStatusMessage(updateStatus)}</p>
 
-        <div className="mb-3 grid gap-1 rounded-lg border border-[var(--theme-border)] bg-[var(--theme-code-bg)] px-3 py-2">
-          <div className="flex items-baseline justify-between gap-3 text-[12px]">
-            <span className="text-[var(--theme-muted)]">
-              {t("settings.general.currentVersion", {
-                version: updateStatus.currentVersion,
-              })}
-            </span>
-            <span className="font-medium text-[var(--theme-title)]">
+        <div className={settingsCardClassName}>
+          <div className={settingsRowClassName}>
+            <div className="min-w-0 flex-1">
+              <span className={settingsFieldLabelClassName}>
+                {t("settings.general.currentVersion", {
+                  version: updateStatus.currentVersion,
+                })}
+              </span>
+              <p className={settingsRowDescClassName}>
+                {lastCheckedAt
+                  ? t("settings.updates.lastChecked", { time: formatCheckedAt(lastCheckedAt) })
+                  : t("settings.updates.neverChecked")}
+              </p>
+            </div>
+            <span className="font-mono text-[12.5px] font-medium tabular-nums text-[var(--theme-title)]">
               {updateStatus.latestVersion
                 ? t("settings.updates.versionTransition", {
                     current: updateStatus.currentVersion,
@@ -125,56 +136,63 @@ export function UpdateSettingsPanel({
                   })}
             </span>
           </div>
-          <p className="m-0 text-[11px] text-[var(--theme-muted)]">
-            {lastCheckedAt
-              ? t("settings.updates.lastChecked", { time: formatCheckedAt(lastCheckedAt) })
-              : t("settings.updates.neverChecked")}
-          </p>
-        </div>
 
-        {progress ? (
-          <div className="mb-3 grid gap-1" role="status" aria-live="polite">
+          {progress ? (
             <div
-              className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--theme-border)]"
-              aria-hidden="true"
+              className={`${settingsRowClassName} flex-col items-stretch gap-1.5`}
+              role="status"
+              aria-live="polite"
             >
               <div
-                className="h-full rounded-full bg-[var(--theme-primary)] transition-[width] duration-200 motion-reduce:transition-none"
-                style={{ width: `${progress.percent}%` }}
-              />
+                className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--theme-hairline)]"
+                aria-hidden="true"
+              >
+                <div
+                  className="h-full rounded-full bg-[var(--theme-primary)] transition-[width] duration-200 motion-reduce:transition-none"
+                  style={{ width: `${progress.percent}%` }}
+                />
+              </div>
+              <p className="m-0 text-[11px] tabular-nums text-[var(--theme-muted)]">
+                {progress.label}
+              </p>
             </div>
-            <p className="m-0 text-[11px] text-[var(--theme-muted)]">{progress.label}</p>
-          </div>
-        ) : null}
+          ) : null}
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            className={settingsSmallButtonClassName}
-            onClick={onCheckForUpdates}
-            disabled={isBusy}
-          >
-            {isCheckingForUpdates
-              ? t("settings.general.checking")
-              : t("settings.updates.actions.check")}
-          </button>
-          {canInstall ? (
+          <div className={`${settingsRowClassName} justify-end gap-2`}>
+            {canSkip ? (
+              <button
+                type="button"
+                className={settingsSmallButtonClassName}
+                onClick={onSkipVersion}
+              >
+                {t("settings.updates.actions.skipVersion")}
+              </button>
+            ) : null}
             <button
               type="button"
-              className={settingsSmallButtonClassName}
-              onClick={onInstallUpdate}
+              className={
+                canInstall ? settingsSmallButtonClassName : settingsPrimarySmallButtonClassName
+              }
+              onClick={onCheckForUpdates}
               disabled={isBusy}
             >
-              {updateStatus.state === "available"
-                ? t("settings.updates.actions.download")
-                : t("settings.updates.actions.installAndRelaunch")}
+              {isCheckingForUpdates
+                ? t("settings.general.checking")
+                : t("settings.updates.actions.check")}
             </button>
-          ) : null}
-          {canSkip ? (
-            <button type="button" className={settingsSmallButtonClassName} onClick={onSkipVersion}>
-              {t("settings.updates.actions.skipVersion")}
-            </button>
-          ) : null}
+            {canInstall ? (
+              <button
+                type="button"
+                className={settingsPrimarySmallButtonClassName}
+                onClick={onInstallUpdate}
+                disabled={isBusy}
+              >
+                {updateStatus.state === "available"
+                  ? t("settings.updates.actions.download")
+                  : t("settings.updates.actions.installAndRelaunch")}
+              </button>
+            ) : null}
+          </div>
         </div>
       </section>
 
@@ -183,29 +201,31 @@ export function UpdateSettingsPanel({
           <h2 id="update-notes-title" className={settingsSectionTitleClassName}>
             {t("settings.updates.notesTitle")}
           </h2>
-          <div className="mt-2 max-h-[260px] overflow-y-auto rounded-lg border border-[var(--theme-border)] bg-[var(--theme-code-bg)] px-3 py-2">
-            <UpdateReleaseNotes
-              entry={notesEntry}
-              fallbackVersion={updateStatus.latestVersion ?? ""}
-              notesTitle={t("settings.updates.notesTitle")}
-              noNotesLabel={t("settings.updates.noNotes")}
-            />
-          </div>
-          <div className="mt-2 flex flex-wrap gap-3">
-            <button
-              type="button"
-              className="border-0 bg-transparent p-0 text-[12px] text-[var(--theme-primary)] underline underline-offset-2"
-              onClick={onOpenChangelog}
-            >
-              {t("settings.updates.actions.viewFullLog")}
-            </button>
-            <button
-              type="button"
-              className="border-0 bg-transparent p-0 text-[12px] text-[var(--theme-primary)] underline underline-offset-2"
-              onClick={onOpenEnglishChangelog}
-            >
-              {t("settings.updates.actions.viewEnglishNotes")}
-            </button>
+          <div className={settingsCardClassName}>
+            <div className="max-h-[260px] overflow-y-auto px-3.5 py-2.5">
+              <UpdateReleaseNotes
+                entry={notesEntry}
+                fallbackVersion={updateStatus.latestVersion ?? ""}
+                notesTitle={t("settings.updates.notesTitle")}
+                noNotesLabel={t("settings.updates.noNotes")}
+              />
+            </div>
+            <div className={`${settingsRowClassName} justify-start gap-4`}>
+              <button
+                type="button"
+                className="border-0 bg-transparent p-0 text-[12px] text-[var(--theme-primary)] underline underline-offset-2"
+                onClick={onOpenChangelog}
+              >
+                {t("settings.updates.actions.viewFullLog")}
+              </button>
+              <button
+                type="button"
+                className="border-0 bg-transparent p-0 text-[12px] text-[var(--theme-primary)] underline underline-offset-2"
+                onClick={onOpenEnglishChangelog}
+              >
+                {t("settings.updates.actions.viewEnglishNotes")}
+              </button>
+            </div>
           </div>
         </section>
       ) : null}
@@ -214,34 +234,33 @@ export function UpdateSettingsPanel({
         <h2 id="update-prefs-title" className={settingsSectionTitleClassName}>
           {t("settings.updates.preferencesTitle")}
         </h2>
-        <div className="mt-2 grid gap-2">
-          <label className="flex min-h-[28px] items-center gap-2 text-[13px] text-[var(--theme-control-text)]">
-            <input
-              type="checkbox"
-              className="size-4 accent-[var(--theme-primary)]"
+        <div className={settingsCardClassName}>
+          <label className={`${settingsRowClassName} cursor-pointer`}>
+            <span className={`min-w-0 flex-1 ${settingsFieldLabelClassName}`}>
+              {t("settings.general.autoCheck")}
+            </span>
+            <SettingsCheckboxSwitch
               checked={updateSettingsDraft.automaticCheck}
-              onChange={(event) => {
-                const automaticCheck = event.target.checked;
+              onChange={(automaticCheck) => {
                 // 自动下载依赖自动检测；重新开启自动检测时默认帮用户勾上自动下载。
                 onChangeUpdateSettings({ automaticCheck, automaticDownload: automaticCheck });
               }}
             />
-            <span>{t("settings.general.autoCheck")}</span>
           </label>
-          <label className="flex min-h-[28px] items-center gap-2 text-[13px] text-[var(--theme-control-text)]">
-            <input
-              type="checkbox"
-              className="size-4 accent-[var(--theme-primary)] disabled:opacity-55"
+          <label className={`${settingsRowClassName} cursor-pointer`}>
+            <span className={`min-w-0 flex-1 ${settingsFieldLabelClassName}`}>
+              {t("settings.general.autoDownload")}
+            </span>
+            <SettingsCheckboxSwitch
               checked={updateSettingsDraft.automaticCheck && updateSettingsDraft.automaticDownload}
               disabled={!updateSettingsDraft.automaticCheck}
-              onChange={(event) =>
+              onChange={(automaticDownload) =>
                 onChangeUpdateSettings({
                   automaticCheck: true,
-                  automaticDownload: event.target.checked,
+                  automaticDownload,
                 })
               }
             />
-            <span>{t("settings.general.autoDownload")}</span>
           </label>
         </div>
       </section>

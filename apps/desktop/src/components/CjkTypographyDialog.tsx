@@ -52,13 +52,13 @@ export function CjkTypographyDialog({ plan, onCancel, onConfirm }: CjkTypography
 
   return (
     <Dialog open={plan !== null} onClose={onCancel} className="fixed inset-0 z-[70]">
-      <DialogBackdrop className="fixed inset-0 bg-[rgba(20,27,35,0.35)] transition-opacity" />
+      <DialogBackdrop className="fixed inset-0 bg-[rgba(18,16,14,0.18)]" />
       <div className="fixed inset-0 grid place-items-center p-4">
         <DialogPanel
-          className="w-[min(680px,calc(100vw-2rem))] rounded-xl border border-[var(--theme-border-strong)] bg-[var(--theme-surface)] p-5 shadow-[var(--theme-shadow)]"
+          className="ink-glass-surface ink-pop-in w-[min(680px,calc(100vw-2rem))] rounded-xl border-0 p-5"
           data-testid="cjk-typography-dialog"
         >
-          <DialogTitle className="m-0 text-[15px] font-medium leading-[1.4] text-[var(--theme-title)]">
+          <DialogTitle className="m-0 text-[15px] font-semibold leading-[1.4] text-[var(--theme-title)]">
             {t("cjkTypography.title")}
           </DialogTitle>
           <p
@@ -78,7 +78,7 @@ export function CjkTypographyDialog({ plan, onCancel, onConfirm }: CjkTypography
               </span>
               {preview ? (
                 <span
-                  className="text-[12px] text-[var(--theme-muted)]"
+                  className="text-[12px] tabular-nums text-[var(--theme-muted)]"
                   data-testid="cjk-typography-changed-lines"
                 >
                   {t("cjkTypography.previewChangedLines", { count: preview.changedLineCount })}
@@ -86,7 +86,7 @@ export function CjkTypographyDialog({ plan, onCancel, onConfirm }: CjkTypography
               ) : null}
             </div>
             {page ? (
-              <div className="max-h-[46vh] overflow-auto rounded-lg border border-[var(--theme-border)] bg-[var(--theme-input-bg,var(--theme-surface))] py-1 font-mono text-[12px] leading-[1.5]">
+              <div className="max-h-[46vh] overflow-auto rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface)]/90 py-1 font-mono text-[12px] leading-[1.5]">
                 {page.rows.map((line, index) => (
                   <div
                     key={`${page.pageIndex}-${index}-${line.kind}`}
@@ -102,7 +102,7 @@ export function CjkTypographyDialog({ plan, onCancel, onConfirm }: CjkTypography
               </div>
             ) : (
               <p
-                className="m-0 rounded-lg border border-[var(--theme-border)] px-3 py-2 text-[12px] leading-[1.55] text-[var(--theme-muted)]"
+                className="m-0 rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface)]/80 px-3 py-2 text-[12px] leading-[1.55] text-[var(--theme-muted)]"
                 data-testid="cjk-typography-preview-unavailable"
               >
                 {t("cjkTypography.previewUnavailable")}

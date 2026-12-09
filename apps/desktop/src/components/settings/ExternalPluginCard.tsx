@@ -6,6 +6,7 @@ import type { PluginSettingValue } from "@md-editor/plugin-sdk";
 import {
   PluginCard,
   PluginToggle,
+  SettingsCheckboxSwitch,
   pluginBadgeClassName,
   pluginCodeChipClassName,
   settingsDangerTextButtonClassName,
@@ -42,9 +43,6 @@ export interface ExternalPluginCardProps {
 /** 字段行：左侧标签、右侧控件，与其他设置面板的表单行同一栅格。 */
 const fieldRowClassName =
   "grid grid-cols-[minmax(120px,160px)_minmax(0,1fr)] items-center gap-3 max-[760px]:grid-cols-1";
-
-const checkboxClassName =
-  "size-4 rounded border-[var(--theme-border)] accent-[var(--theme-primary)]";
 
 /**
  * 已安装外部插件的卡片。外框与内置插件共用 `PluginCard`，
@@ -144,7 +142,7 @@ export function ExternalPluginCard({
       </div>
 
       {(shortcuts.length > 0 || settingEntries.length > 0) && (
-        <div className="grid gap-2 border-t border-[var(--theme-border)] pt-2.5">
+        <div className="grid gap-2 border-t border-[var(--theme-hairline-soft)] pt-2.5">
           {shortcuts.map((keymap) => (
             <ShortcutField
               key={keymap.id}
@@ -166,12 +164,12 @@ export function ExternalPluginCard({
             <label key={key} className={fieldRowClassName}>
               <span className={settingsFieldLabelClassName}>{definition.label}</span>
               {definition.type === "boolean" ? (
-                <input
-                  type="checkbox"
-                  className={checkboxClassName}
-                  checked={Boolean(plugin.settings[key] ?? definition.default)}
-                  onChange={(e) => onSettingChange(key, e.target.checked)}
-                />
+                <div className="justify-self-start">
+                  <SettingsCheckboxSwitch
+                    checked={Boolean(plugin.settings[key] ?? definition.default)}
+                    onChange={(checked) => onSettingChange(key, checked)}
+                  />
+                </div>
               ) : definition.type === "enum" ? (
                 <select
                   className={settingsInputClassName}

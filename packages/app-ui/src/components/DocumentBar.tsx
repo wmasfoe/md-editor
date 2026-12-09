@@ -7,6 +7,8 @@ export interface DocumentBarProps {
   readonly mode: EditorMode;
   readonly onChangeMode: (mode: EditorMode) => void;
   readonly onOpenSettings: () => void;
+  /** 桌面端通顶侧栏采用底部悬浮双无边框图标按钮（dock），Web 轻侧栏沿用底栏（bar）。 */
+  readonly variant?: "bar" | "dock";
 }
 
 export function DocumentBar({
@@ -14,27 +16,58 @@ export function DocumentBar({
   mode,
   onChangeMode,
   onOpenSettings,
+  variant = "bar",
 }: DocumentBarProps) {
   const { t } = useTranslation();
   const controlsClassName = hasActiveDocument
-    ? "flex w-full min-w-0 items-center justify-between gap-1.5"
-    : "flex w-full min-w-0 items-center justify-end gap-1.5";
+    ? "flex w-full min-w-0 items-center justify-between gap-2"
+    : "flex w-full min-w-0 items-center justify-end gap-2";
+
+  if (variant === "dock") {
+    return (
+      <div
+        className="pointer-events-none absolute inset-x-3 bottom-3 z-[6] flex items-center justify-between gap-2"
+        role="region"
+        aria-label={t("editor.documentBar.viewControlsAria")}
+      >
+        <div className={controlsClassName}>
+          {hasActiveDocument ? (
+            <ModeToggleButton
+              mode={mode}
+              variant="dock"
+              onClick={() => onChangeMode(mode === "source" ? "wysiwyg" : "source")}
+            />
+          ) : null}
+          <button
+            type="button"
+            className={`${dockIconBaseClassName} ${iconInactiveClassName}`}
+            aria-label={t("editor.documentBar.openSettings")}
+            title={t("editor.documentBar.openSettings")}
+            onClick={onOpenSettings}
+          >
+            <Cog6ToothIcon aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <header
-      className="flex min-h-[38px] shrink-0 items-center border-t border-[var(--theme-border)] bg-[var(--theme-chrome)] px-2.5 py-1 text-[var(--theme-control-text)]"
+      className="flex min-h-[38px] shrink-0 items-center border-t border-[var(--theme-hairline)] bg-[var(--theme-chrome)] px-2.5 py-1 text-[var(--theme-control-text)]"
       aria-label={t("editor.documentBar.viewControlsAria")}
     >
       <div className={controlsClassName}>
         {hasActiveDocument ? (
           <ModeToggleButton
             mode={mode}
+            variant="bar"
             onClick={() => onChangeMode(mode === "source" ? "wysiwyg" : "source")}
           />
         ) : null}
         <button
           type="button"
-          className={iconButtonClassName}
+          className={`${barIconBaseClassName} ${iconInactiveClassName}`}
           aria-label={t("editor.documentBar.openSettings")}
           title={t("editor.documentBar.openSettings")}
           onClick={onOpenSettings}
@@ -48,9 +81,11 @@ export function DocumentBar({
 
 function ModeToggleButton({
   mode,
+  variant,
   onClick,
 }: {
   readonly mode: EditorMode;
+  readonly variant: "bar" | "dock";
   readonly onClick: () => void;
 }) {
   const { t } = useTranslation();
@@ -58,11 +93,14 @@ function ModeToggleButton({
   const label = isSourceMode
     ? t("editor.documentBar.switchToWysiwyg")
     : t("editor.documentBar.switchToSource");
+  const baseClassName = variant === "dock" ? dockIconBaseClassName : barIconBaseClassName;
+  const stateClassName = isSourceMode ? iconActiveClassName : iconInactiveClassName;
 
   return (
     <button
       type="button"
-      className={iconButtonClassName}
+      className={`${baseClassName} ${stateClassName}`}
+      data-active={isSourceMode ? "true" : undefined}
       aria-pressed={isSourceMode}
       aria-label={label}
       title={label}
@@ -77,5 +115,15 @@ function ModeToggleButton({
   );
 }
 
-const iconButtonClassName =
-  "grid size-7 shrink-0 place-items-center rounded-lg border-0 bg-transparent text-[var(--theme-control-text)] transition-[background-color,color,transform] duration-120 ease-out hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] [&_svg]:size-4 [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:stroke-[1.3] [&_svg]:[stroke-linecap:round] [&_svg]:[stroke-linejoin:round]";
+const nativeIconButtonCoreClassName =
+  "grid size-7 shrink-0 place-items-center rounded-lg border-0 transition-[background-color,color,transform] duration-120 ease-out active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] motion-reduce:transition-none [&_svg]:size-[15px] [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:stroke-[1.5] [&_svg]:[stroke-linecap:round] [&_svg]:[stroke-linejoin:round]";
+
+const dockIconBaseClassName = `pointer-events-auto ${nativeIconButtonCoreClassName}`;
+
+const barIconBaseClassName = nativeIconButtonCoreClassName;
+
+const iconInactiveClassName =
+  "bg-transparent text-[var(--theme-muted)] hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)]";
+
+const iconActiveClassName =
+  "bg-[var(--theme-primary-soft)] text-[var(--theme-primary)] hover:bg-[var(--theme-primary-soft)] hover:text-[var(--theme-primary)]";

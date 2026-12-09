@@ -1,9 +1,10 @@
-use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 #[cfg(target_os = "macos")]
 use crate::window_chrome::{APP_MAIN_TRAFFIC_LIGHT_LEFT, APP_MAIN_TRAFFIC_LIGHT_VERTICAL_INSET};
 
-const SETTINGS_WINDOW_LABEL: &str = "settings";
+pub(crate) const SETTINGS_WINDOW_LABEL: &str = "settings";
+pub(crate) const SETTINGS_WINDOW_SHOWN_EVENT: &str = "md-editor:settings-window-shown";
 const SETTINGS_WINDOW_STARTS_VISIBLE: bool = false;
 // 设置窗口必须等待前端主题应用完成后再显示，避免暴露 WebView 的白色首帧。
 const _: () = assert!(!SETTINGS_WINDOW_STARTS_VISIBLE);
@@ -20,10 +21,14 @@ const SETTINGS_TRAFFIC_LIGHT_VERTICAL_INSET: f64 =
 
 #[tauri::command]
 pub(crate) async fn open_settings_window(app: tauri::AppHandle) -> Result<(), String> {
+    let resolved_theme =
+        crate::settings::resolved_window_theme(&crate::settings::load_app_settings());
+
     // 设置必须是单例窗口：菜单、快捷键和主窗口按钮都可能同时触发打开动作。
     if let Some(window) = app.get_webview_window(SETTINGS_WINDOW_LABEL) {
         match window.is_visible() {
             Ok(true) => {
+                let _ = window.set_theme(resolved_theme);
                 if window.is_minimized().unwrap_or(false) {
                     let _ = window.unminimize();
                 }
@@ -32,7 +37,12 @@ pub(crate) async fn open_settings_window(app: tauri::AppHandle) -> Result<(), St
                 return Ok(());
             }
             Ok(false) => {
-                // 如果窗口已存在但不可见（可能正处于初次渲染或被隐藏），尝试重新展示并聚焦
+                // 热复用分支：先同步原生主题再通知前端拉取最新草稿并立刻 show，避免冷建延迟与暗色闪黑。
+                let _ = window.set_theme(resolved_theme);
+                if window.is_minimized().unwrap_or(false) {
+                    let _ = window.unminimize();
+                }
+                let _ = app.emit_to(SETTINGS_WINDOW_LABEL, SETTINGS_WINDOW_SHOWN_EVENT, ());
                 let _ = window.show();
                 let _ = window.set_focus();
                 return Ok(());
@@ -56,8 +66,13 @@ pub(crate) async fn open_settings_window(app: tauri::AppHandle) -> Result<(), St
         .inner_size(840.0, 620.0)
         .min_inner_size(680.0, 460.0)
         .visible(SETTINGS_WINDOW_STARTS_VISIBLE)
+        .theme(resolved_theme)
         .center()
         .resizable(true);
+
+        if let Some(background) = crate::settings::initial_window_background(resolved_theme) {
+            builder = builder.background_color(background);
+        }
 
         #[cfg(target_os = "macos")]
         {
@@ -79,7 +94,10 @@ pub(crate) async fn open_settings_window(app: tauri::AppHandle) -> Result<(), St
             // 如果因上一窗口异步销毁延迟导致重名报错，尝试销毁旧句柄并重试一次
             if let Some(existing) = app.get_webview_window(SETTINGS_WINDOW_LABEL) {
                 let _ = existing.destroy();
-                std::thread::sleep(std::time::Duration::from_millis(150));
+                let _ = tauri::async_runtime::spawn_blocking(|| {
+                    std::thread::sleep(std::time::Duration::from_millis(150));
+                })
+                .await;
                 build_window(&app).map_err(tauri_error_to_string)?;
                 Ok(())
             } else {
@@ -91,9 +109,10 @@ pub(crate) async fn open_settings_window(app: tauri::AppHandle) -> Result<(), St
 
 #[tauri::command]
 pub(crate) async fn close_settings_window(app: tauri::AppHandle) -> Result<(), String> {
-    // 取消按钮从前端走命令关闭设置窗口，避免 JS window.close 受能力配置或窗口上下文差异影响。
+    // 热复用模式：关闭或保存时仅隐藏设置窗口，保留已加载的 WebView 供下次瞬开；
+    // 主窗口关闭销毁时会统一销毁仍存在的隐藏辅助窗口，确保进程干净退出。
     if let Some(window) = app.get_webview_window(SETTINGS_WINDOW_LABEL) {
-        let _ = window.close();
+        let _ = window.hide();
     }
 
     Ok(())

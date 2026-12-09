@@ -31,14 +31,14 @@ export function CollapsedSidebarReveal({ hasTitleBar, onReveal }: CollapsedSideb
     <div
       className={cx(
         // 仅按钮本身参与命中;透明唤起层不能挡住编辑器 gutter 内的 toolbar。
-        "group pointer-events-none absolute bottom-0 left-0 z-[17] w-4",
+        "group pointer-events-none absolute bottom-0 left-0 z-[17] w-6",
         // 左缘窄按钮作为侧栏唤起点,避免透明热区覆盖 toolbar 和 macOS 标题栏拖拽区。
-        hasTitleBar ? "top-[34px]" : "top-0",
+        hasTitleBar ? "top-11" : "top-0",
       )}
     >
       <button
         type="button"
-        className="pointer-events-auto absolute left-0 top-1/2 grid h-14 w-4 -translate-y-1/2 touch-none place-items-center border-0 bg-transparent p-0 text-[var(--theme-control-text)] opacity-0 transition-[opacity,transform,color] duration-150 ease-out hover:text-[var(--theme-title)] hover:opacity-90 active:scale-95 group-hover:opacity-60 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] motion-reduce:transition-none [&_svg]:size-4 [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:stroke-[1.25]"
+        className="pointer-events-auto absolute left-0 top-1/2 grid h-9 w-5 -translate-y-1/2 cursor-pointer touch-none place-items-center rounded-r-lg border border-l-0 border-[var(--theme-hairline)] bg-[var(--theme-chrome)]/95 text-[var(--theme-muted)] opacity-0 shadow-sm transition-[opacity,transform,color,background-color] duration-150 ease-out group-hover:opacity-85 hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] motion-reduce:transition-none [&_svg]:size-3.5 [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:stroke-[1.6]"
         aria-label={t("sidebar.showSidebar")}
         title={t("sidebar.showSidebar")}
         onPointerDown={handlePointerDown}

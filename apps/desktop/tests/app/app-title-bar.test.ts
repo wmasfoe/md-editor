@@ -101,4 +101,32 @@ describe("AppTitleBar 布局契约", () => {
     // 无控制区时右侧保留与原实现一致的 76px 对称内边距，标题仍视觉居中。
     expect(bar.className).toMatch(/pr-\[76px\]/u);
   });
+
+  it("采用单行 44px 无 border-b 外观，并支持左侧控制区与 6px 墨点标识", async () => {
+    const dom = await render(
+      createElement(AppTitleBar, {
+        title: "notes.md",
+        isVisible: true,
+        titleAlign: "center",
+        titleIcon: "ink-dot",
+        hasWindowControlsInset: true,
+        leftActions: createElement("button", { type: "button", "aria-label": "切换侧栏" }),
+        actions: createElement("button", { type: "button" }, "更多操作"),
+      }),
+    );
+
+    const bar = dom.querySelector<HTMLElement>("[data-tauri-drag-region]")!;
+    const leftActions = dom.querySelector<HTMLElement>('[data-testid="title-bar-left-actions"]')!;
+    const title = dom.querySelector<HTMLElement>('[data-testid="title-bar-file-name"]')!;
+    const actions = dom.querySelector<HTMLElement>('[data-testid="title-bar-actions"]')!;
+
+    expect(bar.className).toContain("h-11");
+    expect(bar.className).not.toContain("border-b");
+    expect(leftActions.parentElement).toBe(bar);
+    expect(
+      leftActions.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(title.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(bar.querySelector("span.rounded-full.bg-\\[var\\(--theme-primary\\)\\]")).not.toBeNull();
+  });
 });

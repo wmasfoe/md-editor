@@ -183,6 +183,36 @@ pub(crate) fn save_app_settings(settings: AppSettings) -> Result<(), String> {
     write_settings(&settings_path, &settings)
 }
 
+/// 将主题模式字符串（`"light"` / `"dark"` / `"system"`）映射为 Tauri 窗口原生主题覆盖值。
+pub(crate) fn window_theme_from_mode(mode: &str) -> Option<tauri::Theme> {
+    match mode {
+        "light" => Some(tauri::Theme::Light),
+        "dark" => Some(tauri::Theme::Dark),
+        _ => None,
+    }
+}
+
+/// 从持久化设置中解析窗口初始原生主题。
+pub(crate) fn resolved_window_theme(settings: &AppSettings) -> Option<tauri::Theme> {
+    settings
+        .theme
+        .as_ref()
+        .and_then(|theme| theme.get("mode"))
+        .and_then(Value::as_str)
+        .and_then(window_theme_from_mode)
+}
+
+/// 根据已解析的原生窗口主题返回首帧底色（宣纸浅色 / 炭焙深色），避免系统暗色下打开浅色窗闪黑。
+pub(crate) fn initial_window_background(
+    theme: Option<tauri::Theme>,
+) -> Option<tauri::window::Color> {
+    match theme {
+        Some(tauri::Theme::Light) => Some(tauri::window::Color(250, 248, 244, 255)),
+        Some(tauri::Theme::Dark) => Some(tauri::window::Color(25, 23, 21, 255)),
+        _ => None,
+    }
+}
+
 #[allow(dead_code)]
 pub(crate) fn shortcut_key(id: &str, fallback: &str) -> String {
     // 原生菜单在 React 外部重建，因此必须读取同一份持久化快捷键配置。
@@ -494,5 +524,39 @@ mod tests {
                 key: "Mod-,".to_string(),
             }])
         );
+    }
+
+    #[test]
+    fn resolved_window_theme_maps_light_dark_and_system() {
+        let mut settings = default_settings();
+        assert_eq!(resolved_window_theme(&settings), None);
+
+        settings.theme = Some(serde_json::json!({ "mode": "light" }));
+        assert_eq!(resolved_window_theme(&settings), Some(tauri::Theme::Light));
+
+        settings.theme = Some(serde_json::json!({ "mode": "dark" }));
+        assert_eq!(resolved_window_theme(&settings), Some(tauri::Theme::Dark));
+
+        settings.theme = Some(serde_json::json!({ "mode": "system" }));
+        assert_eq!(resolved_window_theme(&settings), None);
+
+        settings.theme = Some(serde_json::json!({ "light": {} }));
+        assert_eq!(resolved_window_theme(&settings), None);
+
+        settings.theme = Some(serde_json::json!({ "mode": "unexpected" }));
+        assert_eq!(resolved_window_theme(&settings), None);
+    }
+
+    #[test]
+    fn initial_window_background_matches_paper_and_charcoal() {
+        assert_eq!(
+            initial_window_background(Some(tauri::Theme::Light)),
+            Some(tauri::window::Color(250, 248, 244, 255))
+        );
+        assert_eq!(
+            initial_window_background(Some(tauri::Theme::Dark)),
+            Some(tauri::window::Color(25, 23, 21, 255))
+        );
+        assert_eq!(initial_window_background(None), None);
     }
 }

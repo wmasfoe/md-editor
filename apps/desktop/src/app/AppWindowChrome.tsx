@@ -22,6 +22,7 @@ export interface AppToast {
 }
 
 export function AppTitleBar({
+  leftActions,
   actions,
   title,
   hasWindowControlsInset = false,
@@ -31,13 +32,14 @@ export function AppTitleBar({
   titleIcon,
   className,
 }: {
+  readonly leftActions?: ReactNode;
   readonly actions?: ReactNode;
   readonly title?: string;
   readonly hasWindowControlsInset?: boolean;
   readonly isDirty?: boolean;
   readonly isVisible: boolean;
   readonly titleAlign?: "start" | "center";
-  readonly titleIcon?: "markdown";
+  readonly titleIcon?: "markdown" | "ink-dot";
   readonly className?: string;
 }) {
   if (!isVisible) {
@@ -50,15 +52,25 @@ export function AppTitleBar({
       className={cx(
         // `@container` 让控制区按**标题栏自身**的宽度（而不是窗口宽度）决定紧凑形态：
         // 侧栏展开/收起会让标题栏比窗口窄 272px 左右，用媒体查询会误判可用空间。
-        "@container relative flex h-9 shrink-0 select-none items-center gap-2 border-b border-[var(--theme-border)] bg-[var(--theme-chrome)] text-[13px] text-[var(--theme-title)] transition-colors duration-150",
+        "@container relative flex h-11 shrink-0 select-none items-center gap-2 bg-[var(--theme-chrome)] text-[13px] text-[var(--theme-title)]",
         hasWindowControlsInset ? "pl-[76px]" : "pl-3",
         // 右侧留白：有控制区时由控制区自身负责与右边界的内边距；
         // 没有控制区（设置/关于窗口）时保留对称内边距，标题仍然视觉居中。
-        actions ? "pr-2" : hasWindowControlsInset ? "pr-[76px]" : "pr-4",
+        actions ? "pr-2" : leftActions ? "pr-3" : hasWindowControlsInset ? "pr-[76px]" : "pr-4",
         className,
       )}
       onMouseDown={startTitleBarDrag}
     >
+      {leftActions ? (
+        <div
+          data-testid="title-bar-left-actions"
+          className="flex shrink-0 items-center"
+          onMouseDown={(event) => event.stopPropagation()}
+          onDoubleClick={(event) => event.stopPropagation()}
+        >
+          {leftActions}
+        </div>
+      ) : null}
       {title ? (
         <TitleBarTitle title={title} isDirty={isDirty} icon={titleIcon} align={titleAlign} />
       ) : (
@@ -97,7 +109,7 @@ function TitleBarTitle({
 }: {
   readonly title: string;
   readonly isDirty: boolean;
-  readonly icon?: "markdown";
+  readonly icon?: "markdown" | "ink-dot";
   readonly align: "start" | "center";
 }) {
   const baseRef = useRef<HTMLSpanElement>(null);
@@ -117,7 +129,14 @@ function TitleBarTitle({
         align === "center" && "justify-center",
       )}
     >
-      {icon === "markdown" ? <MarkdownTitleIcon /> : null}
+      {icon === "ink-dot" ? (
+        <span
+          className="size-1.5 shrink-0 rounded-full bg-[var(--theme-primary)]"
+          aria-hidden="true"
+        />
+      ) : icon === "markdown" ? (
+        <MarkdownTitleIcon />
+      ) : null}
       <span
         data-tauri-drag-region
         data-testid="title-bar-file-name"

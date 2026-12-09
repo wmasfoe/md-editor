@@ -1,6 +1,6 @@
 /**
  * @file tailwind-sources.css
- * @description Tailwind v4 的**唯一**外部扫描源登记处。
+ * @description Tailwind v4 的**唯一**外部扫描源登记处 + 跨 app 共享控件材质层。
  *
  * 为什么需要它：Tailwind 默认不扫描 `node_modules`，而 workspace 包经 pnpm 链接后
  * 位于各 app 的 `node_modules/@md-editor/*`。因此每个用到 app-ui 的 app 都必须
@@ -14,5 +14,119 @@
  *
  * 新增 app 时：只加 `@import` 这一行，不要再写 `@source`。
  * 新增需要扫描的 workspace 包时：在本文件追加一行 `@source`，不要改各 app。
+ *
+ * 文件末尾是 `.ink-*` 共享材质类（DESIGN.md §3.3 浮层轻磨砂语汇）。它们放在这里
+ * 的唯一理由是：`app-ui` 组件与各 app 自有组件必须消费**同一份**材质定义，
+ * 而各 app 只 import 本文件、不 import 彼此的样式表。
  */
 @source "../src";
+
+/* ─────────────────────────────────────────────────────────────────────────────
+   共享材质层：浮层轻磨砂 + 发丝分隔线（DESIGN.md §3.3 白名单落点专用）
+
+   这些是**材质 + 微交互**类，不是布局类：尺寸与栅格仍由组件用 Tailwind 决定
+   （顶栏图标钮 `size-7`、更新胶囊 `h-[26px]`）。
+
+   所有颜色、模糊、阴影一律消费 `--theme-glass-*` 令牌，组件里禁止再写死 rgba；
+   这样「系统降低透明度」的降级只需改令牌（见 `apps/desktop/src/styles.css` 的
+   `prefers-reduced-transparency` 覆盖块）即可全局生效，布局与命中区域零变化。
+
+   落点白名单（严禁铺到主写作画布、常驻侧栏图标按钮、列表行、代码块、表格内部）：
+     1. 命令面板（`⌘K`）
+     2. 大纲 Popover、顶栏「更多操作」菜单、右键菜单、完整文件名提示气泡
+     3. 模态确认对话框
+     4. 顶栏更新入口的朱砂微胶囊（`.ink-glass-chip`，无描边、无 backdrop-filter）
+
+   旧版「液态玻璃圆泡」（`.ink-glass-orb` 与 `--theme-glass-orb-*`）已彻底移除：
+   常驻工具图标一律采用无边框静默图标语汇（`size-7 rounded-lg`），不再套描边圆泡。
+   ───────────────────────────────────────────────────────────────────────────── */
+
+/* 浮层面板材质：命令面板 / Popover / 菜单 / 确认对话框 */
+.ink-glass-surface {
+  background: var(--theme-glass-surface);
+  -webkit-backdrop-filter: var(--theme-glass-blur);
+  backdrop-filter: var(--theme-glass-blur);
+  box-shadow:
+    var(--theme-glass-shadow),
+    0 0 0 0.5px var(--theme-glass-outer);
+}
+
+/* 更新微胶囊（顶栏「有更新」入口）：柔和朱砂微胶囊，无硬描边、无玻璃反光 */
+.ink-glass-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: var(--theme-primary-soft);
+  box-shadow: none;
+  color: var(--theme-primary);
+  font-size: 11.5px;
+  font-weight: 500;
+  transition:
+    transform 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    background 140ms ease-out,
+    color 140ms ease-out;
+}
+
+.ink-glass-chip:hover {
+  background: var(--theme-primary-selected);
+}
+
+.ink-glass-chip:active {
+  transform: scale(0.96);
+}
+
+.ink-glass-chip:focus-visible {
+  outline: 2px solid var(--theme-primary);
+  outline-offset: 2px;
+}
+
+/* 发丝分隔线：替代 1px 实线边框，侧栏分界 / 表头底线 / 浮层内分隔统一使用 */
+.ink-hairline-divider {
+  border: 0;
+  height: 1px;
+  margin: 0;
+  background: var(--theme-hairline);
+}
+
+/* 类内缩变体：设置卡片内的行分隔线（左右各留 14px） */
+.ink-hairline-divider[data-inset="true"] {
+  margin-inline: 14px;
+}
+
+/* 浮层入场：起始 scale(0.96) + opacity 0（严禁从 scale(0) 弹出）。
+   使用方需按触发器方向自行设置 `transform-origin`。 */
+@keyframes ink-pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.ink-pop-in {
+  animation: ink-pop-in 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 降低动态效果：取消位移与缩放，仅保留极短颜色过渡（DESIGN.md §4.3） */
+@media (prefers-reduced-motion: reduce) {
+  .ink-glass-chip {
+    transition:
+      color 120ms ease-out,
+      background-color 120ms ease-out;
+  }
+
+  .ink-glass-chip:active {
+    transform: none;
+  }
+
+  .ink-pop-in {
+    animation: none;
+  }
+}

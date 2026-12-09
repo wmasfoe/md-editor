@@ -40,7 +40,7 @@ export function FileTreeContextMenu({
 
   return (
     <div
-      className="fixed z-50 min-w-44 rounded-xl border border-[var(--theme-border)] bg-[var(--theme-surface)] p-1 shadow-[var(--theme-shadow)] animate-in fade-in zoom-in-95 duration-100"
+      className="ink-glass-surface ink-pop-in fixed z-50 min-w-44 origin-top-left rounded-xl border-0 p-1.5"
       style={{ left: menu.x, top: menu.y }}
       onClick={(event) => event.stopPropagation()}
       onContextMenu={(event) => event.preventDefault()}
@@ -56,7 +56,7 @@ export function FileTreeContextMenu({
       </ContextMenuItem>
       {menu.node ? (
         <>
-          <div className="my-1 h-px bg-[var(--theme-border)]/60" />
+          <hr className="ink-hairline-divider my-1" />
           <ContextMenuItem onClick={() => run(FILE_TREE_CONTEXT_MENU_ACTION.copyRelativePath)}>
             {t("fileTree.contextMenu.copyRelativePath")}
           </ContextMenuItem>
@@ -68,7 +68,7 @@ export function FileTreeContextMenu({
               ? t("fileTree.contextMenu.revealInFinder")
               : t("fileTree.contextMenu.revealInExplorer")}
           </ContextMenuItem>
-          <div className="my-1 h-px bg-[var(--theme-border)]/60" />
+          <hr className="ink-hairline-divider my-1" />
           <ContextMenuItem onClick={() => run(FILE_TREE_CONTEXT_MENU_ACTION.rename)}>
             {t("fileTree.contextMenu.rename")}
           </ContextMenuItem>
@@ -77,7 +77,7 @@ export function FileTreeContextMenu({
           </ContextMenuItem>
           {styleLearning ? (
             <>
-              <div className="my-1 h-px bg-[var(--theme-border)]/60" />
+              <hr className="ink-hairline-divider my-1" />
               <ContextMenuItem
                 onClick={() =>
                   run(

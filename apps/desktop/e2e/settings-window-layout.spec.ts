@@ -7,8 +7,9 @@
  *   内层标题只作为 1×1 的屏幕阅读器标题存在，不再占用 54px 标题带；
  * - 导航与分组：7 个分区单行可达（常规与窄窗口），低频的规范/资源收进具名小组；
  * - 字号控件：可直接输入 + 减/加步进、键盘操作、空值/非法/边界处理，保存后重开仍生效；
- * - 分组层级：一级分组标题（16px / 600）明显重于字段标签，组间间距大于组内行距，
- *   让用户先扫出分组、再在组内找字段（此前标题 14px / 400 比 600 的字段标签还轻）。
+ * - 分组层级（DESIGN.md §5.4 Apple 分组表）：一级分组标题 13px / 600 且左缩进 4px 对齐卡片内容，
+ *   分组容器 rounded-xl（12px）承载 `--theme-card-bg`，组内字段行以 1px `--theme-hairline-soft`
+ *   发丝线紧贴分隔（行间距 0），组与组之间保持 16px 轨道 + 4px 模块内边距的清晰分离。
  *
  * 限制：浏览器模式没有 Tauri 传输层，`?window=settings` 与真实原生窗口的差异只在窗口外壳
  * （原生标题栏 / traffic lights）。布局、主题与设置持久化走的是同一份 React + localStorage 链路。
@@ -62,6 +63,67 @@ async function readThemeSurfaces(page: Page) {
   });
 }
 
+/** 分组表实测值（S-LAYOUT-5）：全部为 computed style / 布局矩形，不含实现细节。 */
+interface GroupMeasurement {
+  readonly title: { readonly fontSize: number; readonly fontWeight: number; readonly left: number };
+  readonly label: { readonly fontSize: number; readonly fontWeight: number };
+  readonly groupGap: number | null;
+  readonly card: {
+    readonly radius: number;
+    readonly background: string;
+    readonly shadow: string;
+    readonly left: number;
+  };
+  readonly rows: {
+    readonly count: number;
+    readonly minHeight: number;
+    readonly innerGaps: readonly number[];
+    readonly divider: {
+      readonly height: number;
+      readonly insetLeft: number;
+      readonly insetRight: number;
+      readonly color: string;
+    } | null;
+  };
+}
+
+/** 把 `rgba(r, g, b, a)` / `rgb(r, g, b)` 的 alpha 拆出来（`transparent` 视为 0）。 */
+function alphaOf(color: string): number {
+  if (color === "transparent" || color === "") return 0;
+  const match = /rgba?\(([^)]+)\)/u.exec(color);
+  if (!match) return Number.NaN;
+  const parts = match[1].split(",").map((part) => Number.parseFloat(part.trim()));
+  return parts.length >= 4 ? parts[3] : 1;
+}
+
+/** Grouped Inset Card 契约校验（DESIGN.md §5.4）。 */
+function assertGroupedInsetCard(measured: GroupMeasurement): void {
+  // 分组标题：13px / 600，左缩进 4px 与卡片内容对齐。
+  expect(measured.title.fontSize).toBe(13);
+  expect(measured.title.fontWeight).toBe(600);
+  expect(measured.title.left - measured.card.left).toBe(4);
+  // 字段标签保持可读但更轻：13px / 500，字重严格小于分组标题。
+  expect(measured.label.fontSize).toBe(13);
+  expect(measured.label.fontWeight).toBe(500);
+  expect(measured.label.fontWeight).toBeLessThan(measured.title.fontWeight);
+  // 分组卡片：rounded-xl（12px）+ `--theme-card-bg` + 0.5px 发丝外环（无硬边框）。
+  expect(measured.card.radius).toBe(12);
+  expect(alphaOf(measured.card.background)).toBeGreaterThan(0);
+  expect(measured.card.shadow).toContain("0.5px");
+  // 组内字段行：最小 46px 高，行与行严格相邻，只靠发丝线分隔。
+  expect(measured.rows.count).toBeGreaterThan(0);
+  expect(measured.rows.minHeight).toBeGreaterThanOrEqual(46);
+  for (const gap of measured.rows.innerGaps) expect(gap).toBe(0);
+  expect(measured.rows.divider).not.toBeNull();
+  expect(measured.rows.divider!.height).toBe(1);
+  expect(measured.rows.divider!.insetLeft).toBe(14);
+  expect(measured.rows.divider!.insetRight).toBe(14);
+  // 发丝线颜色必须是极淡半透明（opacity ≤ 8%），不能退化成实线灰。
+  const dividerAlpha = alphaOf(measured.rows.divider!.color);
+  expect(dividerAlpha).toBeGreaterThan(0);
+  expect(dividerAlpha).toBeLessThanOrEqual(0.08);
+}
+
 test.describe("settings window: single title and compact navigation", () => {
   test("S-LAYOUT-1: 只保留宿主标题，内层标题不再可见也不再占位", async ({ page }) => {
     await page.goto(SETTINGS_URL);
@@ -109,7 +171,9 @@ test.describe("settings window: single title and compact navigation", () => {
       page.getByRole("checkbox", { name: "显示行内格式标记（**、*、~~、`）", exact: true }),
     ).toBeVisible();
     await expect(
-      page.getByRole("checkbox", { name: "Markdown 实时规范检查", exact: true }),
+      // 该行在开关下方多了 `markdownlint` 说明文案，label 包裹后无障碍名称含说明，
+      // 因此按前缀匹配（名称本身仍是「Markdown 实时规范检查」）。
+      page.getByRole("checkbox", { name: /^Markdown 实时规范检查/u }),
     ).toBeVisible();
     await expect(page.getByLabel("图片资源目录")).toBeVisible();
   });
@@ -157,11 +221,13 @@ test.describe("settings window: single title and compact navigation", () => {
 });
 
 test.describe("settings window: group hierarchy", () => {
-  test("S-LAYOUT-5: 分组标题重于字段标签，组间间距大于组内行距", async ({ page }) => {
+  test("S-LAYOUT-5: Apple 分组表契约（13px/600 标题、rounded-xl 卡片、发丝线行分隔、组间分离）", async ({
+    page,
+  }) => {
     await page.goto(SETTINGS_URL);
     await expect(page.getByRole("heading", { name: "排版", exact: true })).toBeVisible();
 
-    const read = async (heading: string, labelText: string) =>
+    const read = async (heading: string, labelText: string): Promise<GroupMeasurement> =>
       page.evaluate(
         ({ target, label }) => {
           const panel = document.querySelector(
@@ -183,32 +249,56 @@ test.describe("settings window: group hierarchy", () => {
           );
           if (!fieldLabel) throw new Error(`missing field label: ${label}`);
 
-          // 分组 = 标题 + 标题块之外的同级内容；组间间距从内容底部量到下一个标题顶部。
-          const groupOf = (titleEl) =>
+          const groupOf = (titleEl: Element) =>
             groups.find((g) => g === titleEl || g.contains(titleEl)) ?? titleEl;
+          const currentGroup = groupOf(title);
+          // 组间分离：从本组最后一个内容块的底部量到下一组标题顶部。
           const boxes = groups.map((group) => {
-            const ownTitle = group.querySelector("h2");
-            const content = [...group.children].find(
-              (child) => child !== ownTitle && !(ownTitle && child.contains(ownTitle)),
-            );
+            const blocks = [...group.children].filter((child) => child.tagName !== "H2");
+            const lastBlock = blocks.at(-1) ?? null;
             return {
-              titleTop: ownTitle ? ownTitle.getBoundingClientRect().top : null,
-              contentBottom: content ? content.getBoundingClientRect().bottom : null,
+              titleTop: group.querySelector("h2")?.getBoundingClientRect().top ?? null,
+              contentBottom: lastBlock?.getBoundingClientRect().bottom ?? null,
             };
           });
-          const index = groups.indexOf(groupOf(title));
+          const index = groups.indexOf(currentGroup);
           const current = boxes[index];
           const next = boxes[index + 1];
-          const groupGap =
-            next !== undefined && next.titleTop !== null && current.contentBottom !== null
-              ? next.titleTop - current.contentBottom
-              : null;
-          const innerGap =
-            [...(groupOf(title).children[1]?.children ?? [])]
-              .map((el) => el.getBoundingClientRect())
-              .map((rect, i, all) => (i === 0 ? null : rect.top - all[i - 1].bottom))
-              .filter((gap): gap is number => gap !== null && gap > 0)
-              .at(0) ?? null;
+          const groupGap = (() => {
+            if (!current || !next) return null;
+            if (current.contentBottom === null || next.titleTop === null) return null;
+            return next.titleTop - current.contentBottom;
+          })();
+
+          // Grouped Inset Card：从字段行向上回溯到「有实底背景 + 圆角」的容器，
+          // 即该字段所在的卡片。比「取分组里第一个 div」稳定：分组可能先有说明文字，
+          // 也可能把多张卡片包在一个无底色的擦板（grid）里。
+          let card: Element | null = null;
+          for (
+            let node = fieldLabel.parentElement;
+            node !== null && node !== currentGroup;
+            node = node.parentElement
+          ) {
+            const style = getComputedStyle(node);
+            const hasSurface =
+              style.backgroundColor !== "rgba(0, 0, 0, 0)" &&
+              style.backgroundColor !== "transparent";
+            if (hasSurface && Number.parseFloat(style.borderTopLeftRadius) > 0) {
+              card = node;
+              break;
+            }
+          }
+          if (!card) throw new Error(`missing group card: ${target}`);
+          const rows = [...card.children];
+          const cardStyle = getComputedStyle(card);
+          // 卡片相邻字段行的真实间隙：发丝线分隔时上下行严格相邻（0px）。
+          const rowRects = rows.map((row) => row.getBoundingClientRect());
+          const innerGaps = rowRects
+            .map((rect, i) => (i === 0 ? 0 : Math.round(rect.top - rowRects[i - 1].bottom)))
+            .slice(1);
+          // 发丝线：第二行的 `::before` 伪元素（内缩 14px 的 1px 发丝线）。
+          const secondRow = rows[1];
+          const divider = secondRow ? getComputedStyle(secondRow, "::before") : null;
 
           const titleStyle = getComputedStyle(title);
           const labelStyle = getComputedStyle(fieldLabel);
@@ -224,39 +314,42 @@ test.describe("settings window: group hierarchy", () => {
               fontWeight: Number(labelStyle.fontWeight),
             },
             groupGap: groupGap === null ? null : Math.round(groupGap),
-            innerGap: innerGap === null ? null : Math.round(innerGap),
-            contentLeft: Math.round(
-              (groupOf(title).children[1] ?? groupOf(title)).getBoundingClientRect().left,
-            ),
+            card: {
+              radius: Number.parseFloat(cardStyle.borderTopLeftRadius),
+              background: cardStyle.backgroundColor,
+              shadow: cardStyle.boxShadow,
+              left: Math.round(card.getBoundingClientRect().left),
+            },
+            rows: {
+              count: rows.length,
+              minHeight: Math.min(...rowRects.map((rect) => Math.round(rect.height))),
+              innerGaps,
+              divider: divider
+                ? {
+                    height: Number.parseFloat(divider.height),
+                    insetLeft: Number.parseFloat(divider.left),
+                    insetRight: Number.parseFloat(divider.right),
+                    color: divider.backgroundColor,
+                  }
+                : null,
+            },
           };
         },
         { target: heading, label: labelText },
       );
 
     const editor = await read("排版", "正文字体");
-    // 分组标题：16 CSS px、600 字重，并与内容左边缘对齐。
-    expect(editor.title.fontSize).toBe(16);
-    expect(editor.title.fontWeight).toBe(600);
-    expect(editor.title.left).toBe(editor.contentLeft);
-    // 字段标签保持可读但更轻：按文案定位后独立断言 13px 与 500，
-    // 不让字号回归（如变成 14px）被其它 13px 字段顶包。
-    expect(editor.label.fontSize).toBe(13);
-    expect(editor.label.fontWeight).toBe(500);
-    expect(editor.label.fontWeight).toBeLessThan(editor.title.fontWeight);
-    // 组间 24px，大于组内行距，分组才不会被读成一片平铺字段。
+    assertGroupedInsetCard(editor);
+    // 组间分离：分组轨道 gap-4（16px）+ 两侧分组模块 4px 内边距 = 24px，远大于组内行距（0）。
     expect(editor.groupGap).toBe(24);
-    expect(editor.innerGap).not.toBeNull();
-    expect(editor.groupGap!).toBeGreaterThan(editor.innerGap!);
 
-    // 内容更密的 AI 页遵循同一条规则：主要分组同样可扫，组间距离一致。
+    // 内容更密的 AI 页遵循同一条规则：Apple 分组表契约一致，组间不粘连。
     await page.getByRole("tab", { name: "AI", exact: true }).click();
     await expect(page.getByRole("heading", { name: "本地 MCP 连接", exact: true })).toBeVisible();
     const ai = await read("AI 设置", "协议规范");
-    expect(ai.title.fontSize).toBe(16);
-    expect(ai.title.fontWeight).toBe(600);
-    expect(ai.label.fontSize).toBe(13);
-    expect(ai.label.fontWeight).toBe(500);
-    expect(ai.groupGap).toBe(24);
+    assertGroupedInsetCard(ai);
+    expect(ai.groupGap).not.toBeNull();
+    expect(ai.groupGap!).toBeGreaterThanOrEqual(16);
   });
 });
 

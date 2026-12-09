@@ -54,10 +54,10 @@ export function ExternalConflictDialog({ review, onChoose }: ExternalConflictDia
       onClose={() => onChoose("keep-draft")}
       className="fixed inset-0 z-[70]"
     >
-      <DialogBackdrop className="fixed inset-0 bg-[rgba(20,27,35,0.35)] transition-opacity" />
+      <DialogBackdrop className="fixed inset-0 bg-[rgba(18,16,14,0.18)]" />
       <div className="fixed inset-0 grid place-items-center p-4">
-        <DialogPanel className="w-[min(720px,calc(100vw-2rem))] rounded-xl border border-[var(--theme-border-strong)] bg-[var(--theme-surface)] p-5 shadow-[var(--theme-shadow)]">
-          <DialogTitle className="m-0 text-[15px] font-medium leading-[1.4] text-[var(--theme-title)]">
+        <DialogPanel className="ink-glass-surface ink-pop-in w-[min(720px,calc(100vw-2rem))] rounded-xl border-0 p-5">
+          <DialogTitle className="m-0 text-[15px] font-semibold leading-[1.4] text-[var(--theme-title)]">
             {t("externalConflict.title")}
           </DialogTitle>
           <p className="mb-3 mt-2 text-[13px] leading-[1.55] text-[var(--theme-muted)]">
@@ -70,7 +70,7 @@ export function ExternalConflictDialog({ review, onChoose }: ExternalConflictDia
                 {t("externalConflict.diffTitle")}
               </div>
               <div
-                className="max-h-[46vh] overflow-auto rounded-lg border border-[var(--theme-border)] bg-[var(--theme-input-bg,var(--theme-surface))] py-1 font-mono text-[12px] leading-[1.5]"
+                className="max-h-[46vh] overflow-auto rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface)]/90 py-1 font-mono text-[12px] leading-[1.5]"
                 data-preview-status={preview.status}
               >
                 {preview.status === "ready" ? (

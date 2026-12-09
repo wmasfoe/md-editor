@@ -10,6 +10,8 @@ import { settingsDescriptionClassName, settingsGroupStackClassName } from "./set
 export interface SettingsTabItem {
   readonly id: string;
   readonly label: string;
+  /** 可选 16px 线性导航图标（桌面设置窗口传入，SVG 不含文本节点，保持单行可读性）。 */
+  readonly icon?: ReactNode;
   /**
    * 导航项第二行的补充说明（可选）。
    *
@@ -122,7 +124,7 @@ export function SettingsShell({
    */
   const sizeClassName =
     variant === "modal"
-      ? "h-[640px] w-[880px] max-h-full max-w-full overflow-hidden rounded-xl border border-[var(--theme-border)] shadow-[var(--theme-shadow)] select-none"
+      ? "h-[640px] w-[880px] max-h-full max-w-full overflow-hidden rounded-2xl shadow-[0_0_0_0.5px_var(--theme-hairline),var(--theme-shadow)] select-none"
       : "h-full w-full";
 
   const content = (
@@ -131,7 +133,7 @@ export function SettingsShell({
       aria-labelledby={SETTINGS_TITLE_ID}
     >
       {hasTitleHeader ? (
-        <header className="flex min-h-[54px] shrink-0 items-center justify-between gap-4 border-b border-[var(--theme-border)] bg-[var(--theme-chrome)] px-5">
+        <header className="flex min-h-[54px] shrink-0 items-center justify-between gap-4 bg-[var(--theme-chrome)] px-5 shadow-[inset_0_-1px_0_var(--theme-hairline)]">
           <div className="min-w-0">
             <h1
               id={SETTINGS_TITLE_ID}
@@ -156,11 +158,11 @@ export function SettingsShell({
           vertical
           selectedIndex={selectedTabIndex}
           onChange={onSelectTab}
-          className="grid min-h-0 flex-1 grid-cols-[190px_minmax(0,1fr)] overflow-hidden max-[720px]:grid-cols-1 max-[720px]:grid-rows-[auto_minmax(0,1fr)]"
+          className="grid min-h-0 flex-1 grid-cols-[188px_minmax(0,1fr)] overflow-hidden max-[720px]:grid-cols-1 max-[720px]:grid-rows-[auto_minmax(0,1fr)]"
         >
-          <aside className="min-h-0 border-r border-[var(--theme-border)] bg-[var(--theme-chrome)] px-3 py-4 max-[720px]:border-b max-[720px]:border-r-0 max-[720px]:py-2">
+          <aside className="min-h-0 bg-[var(--theme-chrome)] px-2.5 py-3 shadow-[inset_-1px_0_0_var(--theme-hairline)] max-[720px]:py-2 max-[720px]:shadow-[inset_0_-1px_0_var(--theme-hairline)]">
             <TabList
-              className="flex flex-col gap-1 max-[720px]:flex-row max-[720px]:overflow-x-auto"
+              className="flex flex-col gap-0.5 max-[720px]:flex-row max-[720px]:overflow-x-auto"
               aria-label={title}
             >
               {tabs.map((tab) => (
@@ -168,17 +170,27 @@ export function SettingsShell({
                   key={tab.id}
                   className={({ selected }) =>
                     [
-                      "flex w-full min-w-0 flex-col justify-center rounded-lg border-0 px-3 text-left outline-none transition-colors max-[720px]:min-w-[92px]",
-                      tab.description ? "min-h-12 py-2" : "min-h-9 py-1.5",
+                      "flex w-full min-w-0 flex-col justify-center rounded-lg border-0 px-2.5 text-left outline-none transition-[background-color,color] duration-120 max-[720px]:min-w-[92px]",
+                      tab.description ? "min-h-12 py-2" : "h-8 py-1",
                       selected
-                        ? "bg-[var(--theme-control-active)] text-[var(--theme-title)]"
+                        ? "bg-[var(--theme-primary-soft)] text-[var(--theme-primary)]"
                         : "bg-transparent text-[var(--theme-control-text)] hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)]",
                       "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)]",
                     ].join(" ")
                   }
                 >
-                  <span className="overflow-hidden text-ellipsis whitespace-nowrap text-[13px] font-medium leading-[1.3]">
-                    {tab.label}
+                  <span className="flex min-w-0 items-center gap-2">
+                    {tab.icon ? (
+                      <span
+                        className="inline-flex shrink-0 items-center opacity-85"
+                        aria-hidden="true"
+                      >
+                        {tab.icon}
+                      </span>
+                    ) : null}
+                    <span className="overflow-hidden text-ellipsis whitespace-nowrap text-[13px] font-medium leading-[1.3]">
+                      {tab.label}
+                    </span>
                   </span>
                   {tab.description ? (
                     <span className="overflow-hidden text-ellipsis whitespace-nowrap text-[11px] leading-[1.35] text-[var(--theme-muted)]">
@@ -189,13 +201,13 @@ export function SettingsShell({
               ))}
             </TabList>
           </aside>
-          <TabPanels className="min-h-0 overflow-auto bg-[var(--theme-surface)]">
+          <TabPanels className="min-h-0 overflow-x-hidden overflow-y-auto bg-[var(--theme-surface)]">
             {tabs.map((tab) => (
               <TabPanel key={tab.id} className="min-h-full outline-none">
                 {/* 分组间距只由 `settingsGroupStackClassName` 给出：同一标签页里的多个分组（如 AI / MCP /
                     写作偏好）与面板内部的分组用同一条 24px 视觉契约。 */}
                 <div
-                  className={`mx-auto w-full max-w-[760px] px-7 py-6 max-[760px]:px-4 ${settingsGroupStackClassName}`}
+                  className={`mx-auto w-full max-w-[760px] px-7 py-5 max-[760px]:px-4 ${settingsGroupStackClassName}`}
                 >
                   {tab.panel}
                 </div>
@@ -206,14 +218,14 @@ export function SettingsShell({
 
         {errorMessage ? (
           <p
-            className="mx-auto mb-0 mt-[-2px] w-[min(920px,calc(100%_-_48px))] rounded-md border border-[rgba(227,15,46,0.22)] bg-[var(--theme-danger-bg)] px-2.5 py-2 text-xs text-[var(--theme-danger-text)] max-[760px]:w-[calc(100%_-_32px)]"
+            className="mx-auto mb-0 mt-[-2px] w-[min(920px,calc(100%_-_48px))] rounded-lg border border-[var(--theme-danger-text)]/25 bg-[var(--theme-danger-bg)] px-3 py-2 text-xs text-[var(--theme-danger-text)] max-[760px]:w-[calc(100%_-_32px)]"
             role="alert"
           >
             {errorMessage}
           </p>
         ) : null}
 
-        <footer className="flex shrink-0 items-center justify-between border-t border-[var(--theme-border)] bg-[var(--theme-chrome)] px-5 py-3.5">
+        <footer className="flex shrink-0 items-center justify-between bg-[var(--theme-chrome)] px-5 py-3 shadow-[inset_0_1px_0_var(--theme-hairline)]">
           <div>{footerExtra}</div>
           <div className="flex items-center gap-2">
             <button type="button" className={dialogButtonClassName} onClick={onClose}>
@@ -238,7 +250,7 @@ export function SettingsShell({
   if (variant === "modal") {
     return (
       <div
-        className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 select-none"
+        className="fixed inset-0 z-50 flex items-center justify-center bg-[rgba(18,16,14,0.24)] p-4 select-none"
         role="presentation"
         onMouseDown={(event) => {
           if (event.target === event.currentTarget) onClose();

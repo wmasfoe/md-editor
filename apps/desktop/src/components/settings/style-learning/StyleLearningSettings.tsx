@@ -23,10 +23,14 @@ import {
   type StyleRuleRecord,
 } from "@md-editor/ai/style";
 import {
+  SettingsCheckboxSwitch,
+  settingsCardClassName,
   settingsDescriptionClassName,
   settingsFieldLabelClassName,
   settingsInputClassName,
   settingsModuleClassName,
+  settingsRowClassName,
+  settingsRowDescClassName,
   settingsSectionTitleClassName,
   settingsSmallButtonClassName,
 } from "@md-editor/app-ui/settings";
@@ -98,26 +102,43 @@ export function StyleLearningSettings({
 
   return (
     <section className={settingsModuleClassName} aria-labelledby="style-learning-title">
-      <div className="mb-3">
-        <h2 id="style-learning-title" className={settingsSectionTitleClassName}>
-          {t("styleLearning.title")}
-        </h2>
-        <p className={settingsDescriptionClassName}>{t("styleLearning.desc")}</p>
-      </div>
+      <h2 id="style-learning-title" className={settingsSectionTitleClassName}>
+        {t("styleLearning.title")}
+      </h2>
+      <p className={settingsDescriptionClassName}>{t("styleLearning.desc")}</p>
       <div className="grid gap-3">
-        <label className="flex min-h-8 items-center gap-2">
-          <input
-            type="checkbox"
-            className="size-4 accent-[var(--theme-primary)]"
-            checked={styleLearning.enabled}
-            onChange={(event) => setStyleLearning({ enabled: event.target.checked })}
-          />
-          <span className={settingsFieldLabelClassName}>{t("styleLearning.enable")}</span>
-        </label>
+        <div className={settingsCardClassName}>
+          <label className={`${settingsRowClassName} cursor-pointer`}>
+            <span className={`min-w-0 flex-1 ${settingsFieldLabelClassName}`}>
+              {t("styleLearning.enable")}
+            </span>
+            <SettingsCheckboxSwitch
+              checked={styleLearning.enabled}
+              onChange={(checked) => setStyleLearning({ enabled: checked })}
+            />
+          </label>
+
+          {styleLearning.enabled ? (
+            <label className={`${settingsRowClassName} cursor-pointer`}>
+              <span className="min-w-0 flex-1">
+                <span className={settingsFieldLabelClassName}>{t("styleLearning.autoRelink")}</span>
+                <span className={`block ${settingsRowDescClassName}`}>
+                  {t("styleLearning.autoRelinkDesc")}
+                </span>
+              </span>
+              <SettingsCheckboxSwitch
+                checked={styleLearning.autoRelink}
+                onChange={(checked) => setStyleLearning({ autoRelink: checked })}
+              />
+            </label>
+          ) : null}
+        </div>
 
         {styleLearning.enabled && !standardModelReady ? (
-          <div className="flex flex-wrap items-center gap-3" role="status">
-            <p className={settingsDescriptionClassName}>{t("styleLearning.localOnly")}</p>
+          <div className={`${settingsCardClassName} ${settingsRowClassName}`} role="status">
+            <p className={`m-0 min-w-0 flex-1 ${settingsRowDescClassName}`}>
+              {t("styleLearning.localOnly")}
+            </p>
             <button
               type="button"
               className={settingsSmallButtonClassName}
@@ -130,21 +151,9 @@ export function StyleLearningSettings({
 
         {styleLearning.enabled ? (
           <>
-            <div>
-              <label className="flex min-h-8 items-center gap-2">
-                <input
-                  type="checkbox"
-                  className="size-4 accent-[var(--theme-primary)]"
-                  checked={styleLearning.autoRelink}
-                  onChange={(event) => setStyleLearning({ autoRelink: event.target.checked })}
-                />
-                <span className={settingsFieldLabelClassName}>{t("styleLearning.autoRelink")}</span>
-              </label>
-              <p className={settingsDescriptionClassName}>{t("styleLearning.autoRelinkDesc")}</p>
-            </div>
             {styleLearning.cloudConsent ? (
-              <div className="flex flex-wrap items-center gap-3">
-                <p className={settingsDescriptionClassName}>
+              <div className={`${settingsCardClassName} ${settingsRowClassName}`}>
+                <p className={`m-0 min-w-0 flex-1 ${settingsRowDescClassName}`}>
                   {t("styleLearning.consentGranted", {
                     origin: styleLearning.cloudConsent.origin,
                   })}

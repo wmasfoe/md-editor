@@ -157,9 +157,12 @@ export const coreEditorCss = String.raw`
 :root.dark .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-highlight, .dark .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-highlight {
   background-color: var(--theme-highlight-bg, rgba(234, 179, 8, 0.28));
 }
+/* 行内代码（DESIGN.md §6 / v4 原型）：5px 圆角 + 柔和内边距 + 纸面色阶底，
+   不靠边框；背景优先 --theme-inline-code-bg，退化到代码块底色色阶。 */
 .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-inline-code {
-  border-radius: 3px;
-  background: var(--theme-inline-code-bg, transparent);
+  border-radius: 5px;
+  padding: 0.08em 0.32em;
+  background: var(--theme-inline-code-bg, var(--theme-code-bg, rgba(34, 29, 24, 0.06)));
   color: var(--theme-code-accent, currentColor);
   font-family: var(
     --theme-mono-font,
@@ -177,15 +180,17 @@ export const coreEditorCss = String.raw`
   -webkit-font-smoothing: antialiased;
 }
 .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-heading--level-1 {
+  /* 1.65em 是 e2e 锁定的字号比例（apps/desktop/e2e/settings-font-size-editor.spec.ts），
+     不得为了追赶原型而钉成固定 px：基准字号变化时 H1 仍按 em 等比缩放。 */
   font-size: 1.65em;
-  line-height: 1.32;
-  font-weight: var(--theme-heading-font-weight, 750);
-  letter-spacing: -0.016em;
+  line-height: 1.3;
+  font-weight: var(--theme-heading-font-weight, 600);
+  letter-spacing: -0.02em;
   background: var(
     --theme-heading-divider,
     linear-gradient(
-        var(--theme-border, rgba(0, 0, 0, 0.08)),
-        var(--theme-border, rgba(0, 0, 0, 0.08))
+        var(--theme-hairline, rgba(34, 29, 24, 0.06)),
+        var(--theme-hairline, rgba(34, 29, 24, 0.06))
       )
       bottom 0.4rem left 0 / 100% 1px no-repeat
   );
@@ -193,26 +198,26 @@ export const coreEditorCss = String.raw`
   padding-bottom: 0.7rem;
 }
 .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-heading--level-2 {
-  font-size: 1.42em;
+  font-size: 1.28em;
   line-height: 1.35;
-  font-weight: var(--theme-heading-font-weight, 700);
+  font-weight: var(--theme-heading-font-weight, 600);
   letter-spacing: -0.012em;
-  padding-top: 0.6em;
-  padding-bottom: 0.57rem;
+  padding-top: 0.66em;
+  padding-bottom: 0.5rem;
 }
 .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-heading--level-3 {
-  font-size: 1.25em;
-  line-height: 1.4;
-  font-weight: var(--theme-heading-font-weight, 680);
+  font-size: 1.15em;
+  line-height: 1.45;
+  font-weight: var(--theme-heading-font-weight, 600);
   letter-spacing: -0.008em;
-  padding-top: 0.5em;
-  padding-bottom: 0.48rem;
+  padding-top: 0.6em;
+  padding-bottom: 0.44rem;
 }
 .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-heading--level-4 {
-  font-size: 1.12em;
-  line-height: 1.45;
-  font-weight: var(--theme-heading-font-weight, 650);
-  padding-top: 0.4em;
+  font-size: 1.06em;
+  line-height: 1.5;
+  font-weight: var(--theme-heading-font-weight, 600);
+  padding-top: 0.5em;
   padding-bottom: 0.34rem;
 }
 .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-heading--level-5 {
@@ -238,14 +243,20 @@ export const coreEditorCss = String.raw`
   text-decoration-thickness: 1px;
   text-underline-offset: 0.2em;
 }
+/* 普通引用块（DESIGN.md §6）：与提示卡片同一几何契约 —— 笔直左侧竖线 + 左直右圆。
+   默认不铺背景（只靠 2.5px 半透墨线与降一阶的文字色表达引用），
+   主题可通过 --theme-blockquote-bg / --theme-blockquote-border 接管（card / borderless 预设）。 */
 .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-block-line--quote {
   border-left: var(
     --theme-blockquote-border,
-    3px solid var(--theme-primary, var(--theme-border, currentColor))
+    2.5px solid color-mix(in srgb, var(--theme-primary, #9b2c3e) 55%, transparent)
   );
-  padding-left: 0.85rem;
-  background: var(--theme-blockquote-bg, var(--theme-primary-soft, transparent));
-  border-radius: 0 var(--theme-radius-base, 4px) var(--theme-radius-base, 4px) 0;
+  padding-left: 1rem;
+  background: var(--theme-blockquote-bg, transparent);
+  /* 行级零圆角：引用块与提示卡片都是「逐行」的块，逐行画右圆角会让多行块的
+     行交界处出现内凹缺口（弯钩）。右圆角只由 directive-css 里的 --first / --last
+     各给一半，左侧上下角恒为 0 ⇒ 左侧竖线 100% 笔直。 */
+  border-radius: 0;
   color: var(--theme-blockquote-text, var(--theme-muted, currentColor));
 }
 .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-block-marker {
@@ -525,12 +536,13 @@ export const coreEditorCss = String.raw`
   /* 手柄与行操作菜单溢出到表格外侧，wrapper 本身绝不可成为滚动容器。 */
   overflow: visible;
   margin: 0;
-  border: 1px solid var(--theme-border, currentColor) !important;
-  border-radius: 6px;
+  /* 无外框（DESIGN.md §6 / 终版原型 v4）：边界只由横向发丝线表达，
+     圆角仅用于 selected 态的 outline 形状。 */
+  border: 0;
+  border-radius: var(--theme-radius-base, 6px);
   cursor: default;
 }
 .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-table-widget--selected {
-  border-color: var(--theme-primary, currentColor) !important;
   outline: 2px solid var(--theme-primary-soft, var(--theme-primary, currentColor));
   outline-offset: 2px;
 }

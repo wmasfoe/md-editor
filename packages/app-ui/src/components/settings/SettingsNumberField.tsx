@@ -17,6 +17,7 @@ import {
   settingsNumberInputClassName,
   settingsNumberUnitClassName,
   settingsStepperButtonClassName,
+  settingsStepperGroupClassName,
 } from "./settings-styles";
 
 export interface SettingsNumberFieldProps {
@@ -149,7 +150,7 @@ export function SettingsNumberField({
   }, [commit, isEditing]);
 
   return (
-    <div ref={containerRef} className="inline-flex min-w-0 items-center gap-1.5">
+    <div ref={containerRef} className={settingsStepperGroupClassName}>
       <button
         type="button"
         className={settingsStepperButtonClassName}
@@ -201,6 +202,11 @@ export function SettingsNumberField({
           }
         }}
       />
+      {unit ? (
+        <span aria-hidden="true" className={settingsNumberUnitClassName}>
+          {unit}
+        </span>
+      ) : null}
       <button
         type="button"
         className={settingsStepperButtonClassName}
@@ -212,11 +218,6 @@ export function SettingsNumberField({
       >
         <span aria-hidden="true">+</span>
       </button>
-      {unit ? (
-        <span aria-hidden="true" className={settingsNumberUnitClassName}>
-          {unit}
-        </span>
-      ) : null}
     </div>
   );
 }

@@ -4,7 +4,7 @@ use crate::app_menu::{about_menu_title, detect_menu_locale};
 #[cfg(target_os = "macos")]
 use crate::window_chrome::{APP_MAIN_TRAFFIC_LIGHT_LEFT, APP_MAIN_TRAFFIC_LIGHT_VERTICAL_INSET};
 
-const ABOUT_WINDOW_LABEL: &str = "about";
+pub(crate) const ABOUT_WINDOW_LABEL: &str = "about";
 const ABOUT_WINDOW_STARTS_VISIBLE: bool = false;
 // 关于窗口与设置窗口一样，必须等待前端主题应用完成后再显示，避免暴露 WebView 的白色首帧。
 const _: () = assert!(!ABOUT_WINDOW_STARTS_VISIBLE);
@@ -26,7 +26,11 @@ const ABOUT_TRAFFIC_LIGHT_VERTICAL_INSET: f64 =
 /// 菜单项、命令面板与设置入口都走这一个入口，避免出现第二个「关于」窗口。
 #[tauri::command]
 pub(crate) async fn open_about_window(app: tauri::AppHandle) -> Result<(), String> {
+    let resolved_theme =
+        crate::settings::resolved_window_theme(&crate::settings::load_app_settings());
+
     if let Some(window) = app.get_webview_window(ABOUT_WINDOW_LABEL) {
+        let _ = window.set_theme(resolved_theme);
         if window.is_minimized().unwrap_or(false) {
             let _ = window.unminimize();
         }
@@ -45,10 +49,15 @@ pub(crate) async fn open_about_window(app: tauri::AppHandle) -> Result<(), Strin
         .title(about_menu_title(detect_menu_locale()))
         .inner_size(ABOUT_WINDOW_WIDTH, ABOUT_WINDOW_HEIGHT)
         .visible(ABOUT_WINDOW_STARTS_VISIBLE)
+        .theme(resolved_theme)
         .center()
         .resizable(false)
         .maximizable(false)
         .minimizable(false);
+
+        if let Some(background) = crate::settings::initial_window_background(resolved_theme) {
+            builder = builder.background_color(background);
+        }
 
         #[cfg(target_os = "macos")]
         {

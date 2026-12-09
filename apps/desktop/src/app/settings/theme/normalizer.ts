@@ -27,6 +27,8 @@ export function normalizeAppTheme(input: unknown): AppThemeSettings {
 
   return {
     mode: normalizeThemeMode(input.mode),
+    // 老配置里的 `liquidGlassEnabled`（已下线的「液态玻璃控件」开关）在此被静默忽略：
+    // 不读、不回写、不报错，返回值里也不会再出现该字段（DESIGN.md §3.3）。
     light: normalizeThemeScheme(input.light, DEFAULT_THEME_SETTINGS.light, legacyLightCssPath),
     dark: normalizeThemeScheme(input.dark, DEFAULT_THEME_SETTINGS.dark, legacyDarkCssPath),
   };

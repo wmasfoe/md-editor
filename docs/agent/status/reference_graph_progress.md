@@ -1,6 +1,6 @@
 # 文档引用关系一期进度
 
-用途：记录「文档引用关系」（主编辑区图谱：工作区总览 + 局部图）的实施进度、已完成契约和剩余步骤。方案与门禁见 `.omx/plans/prd-doc-reference-graph.md`，交互契约见 [DESIGN.md](../design/DESIGN.md#文档引用关系)。
+用途：记录「文档引用关系」（主编辑区图谱：工作区总览 + 局部图）的实施进度、已完成契约和剩余步骤。方案与门禁见 `.omx/plans/prd-doc-reference-graph.md`，交互契约见 [DESIGN.md](../../../DESIGN.md)。
 
 ## 已完成
 

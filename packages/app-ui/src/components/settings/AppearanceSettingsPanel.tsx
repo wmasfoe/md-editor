@@ -9,12 +9,16 @@ import {
   type BuiltInThemeId,
 } from "../../themes/built-in-themes";
 import {
+  settingsCardClassName,
   settingsDescriptionClassName,
   settingsFieldLabelClassName,
-  settingsInputClassName,
+  settingsFieldRowClassName,
   settingsGroupStackClassName,
+  settingsInputClassName,
   settingsModuleClassName,
   settingsSectionTitleClassName,
+  settingsSegmentedOptionClassName,
+  settingsSegmentedTrackClassName,
   settingsSmallButtonClassName,
 } from "./settings-styles";
 
@@ -43,6 +47,8 @@ export interface AppearanceSettingsPanelProps {
   readonly customCss?: CustomCssState;
 }
 
+const MODE_OPTIONS = ["system", "light", "dark"] as const;
+
 export function AppearanceSettingsPanel({
   mode,
   onChangeMode,
@@ -53,39 +59,61 @@ export function AppearanceSettingsPanel({
 
   return (
     <div className={settingsGroupStackClassName}>
-      {/* 模块 1：主题模式 */}
+      {/* 模块 1：主题与材质 */}
       <section className={settingsModuleClassName} aria-labelledby="appearance-theme-title">
-        <div className="mb-3">
-          <h2 id="appearance-theme-title" className={settingsSectionTitleClassName}>
-            {t("settings.appearance.themeTitle")}
-          </h2>
-          <p className={settingsDescriptionClassName}>{t("settings.appearance.themeDesc")}</p>
-        </div>
+        <h2 id="appearance-theme-title" className={settingsSectionTitleClassName}>
+          {t("settings.appearance.themeTitle")}
+        </h2>
+        <p className={settingsDescriptionClassName}>{t("settings.appearance.themeDesc")}</p>
 
-        <div className="grid gap-3">
-          <label className="grid grid-cols-[minmax(120px,160px)_minmax(0,1fr)] items-center gap-3 max-[760px]:grid-cols-1">
-            <span className={settingsFieldLabelClassName}>
-              {t("settings.appearance.applyMode")}
-            </span>
-            <select
-              className={settingsInputClassName}
-              value={mode}
-              onChange={(event) => onChangeMode(event.target.value as "system" | "light" | "dark")}
+        <div className={settingsCardClassName}>
+          <div className={settingsFieldRowClassName}>
+            <div className="min-w-0 flex-1">
+              <span className={settingsFieldLabelClassName}>
+                {t("settings.appearance.applyMode")}
+              </span>
+            </div>
+            <div
+              role="radiogroup"
+              aria-label={t("settings.appearance.applyMode")}
+              className={settingsSegmentedTrackClassName}
             >
-              <option value="system">{t("settings.appearance.modeSystem")}</option>
-              <option value="light">{t("settings.appearance.modeLight")}</option>
-              <option value="dark">{t("settings.appearance.modeDark")}</option>
-            </select>
-          </label>
+              {MODE_OPTIONS.map((option) => {
+                const labelKey =
+                  option === "system"
+                    ? "settings.appearance.modeSystem"
+                    : option === "light"
+                      ? "settings.appearance.modeLight"
+                      : "settings.appearance.modeDark";
+                const active = mode === option;
+                return (
+                  <button
+                    key={option}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    className={settingsSegmentedOptionClassName(active)}
+                    onClick={() => onChangeMode(option)}
+                  >
+                    {t(labelKey)}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
           {builtInThemes ? (
             <>
-              <div className="grid grid-cols-[minmax(120px,160px)_minmax(0,1fr)] items-start gap-3 max-[760px]:grid-cols-1">
-                <span className={`${settingsFieldLabelClassName} pt-1.5`}>
+              <div className={settingsFieldRowClassName}>
+                <label
+                  htmlFor="appearance-light-theme-select"
+                  className={settingsFieldLabelClassName}
+                >
                   {t("settings.appearance.lightTheme")}
-                </span>
-                <div className="grid gap-2">
+                </label>
+                <div className="grid w-[240px] max-w-full gap-2 max-[560px]:w-full">
                   <select
+                    id="appearance-light-theme-select"
                     className={settingsInputClassName}
                     value={customCss?.isLightCustom ? "custom" : builtInThemes.lightTheme}
                     onChange={(event) => builtInThemes.onChangeLightTheme(event.target.value)}
@@ -133,12 +161,16 @@ export function AppearanceSettingsPanel({
                 </div>
               </div>
 
-              <div className="grid grid-cols-[minmax(120px,160px)_minmax(0,1fr)] items-start gap-3 max-[760px]:grid-cols-1">
-                <span className={`${settingsFieldLabelClassName} pt-1.5`}>
+              <div className={settingsFieldRowClassName}>
+                <label
+                  htmlFor="appearance-dark-theme-select"
+                  className={settingsFieldLabelClassName}
+                >
                   {t("settings.appearance.darkTheme")}
-                </span>
-                <div className="grid gap-2">
+                </label>
+                <div className="grid w-[240px] max-w-full gap-2 max-[560px]:w-full">
                   <select
+                    id="appearance-dark-theme-select"
                     className={settingsInputClassName}
                     value={customCss?.isDarkCustom ? "custom" : builtInThemes.darkTheme}
                     onChange={(event) => builtInThemes.onChangeDarkTheme(event.target.value)}

@@ -15,7 +15,7 @@ import { applyCustomThemeCss } from "./settings/theme-css";
 import type { UpdatePromptState } from "./updates/prompt-state";
 import type { UpdateNoticeChoice } from "./updates/presentation";
 import { useAppUpdates, type UpdateNotice } from "./updates/use-app-updates";
-import { openSettingsWindow } from "../desktop/settings-window";
+import { openSettingsWindow, syncNativeWindowTheme } from "../desktop/settings-window";
 import { mergeLocalAiModelStatus, readLocalAiModelStatus } from "./ai/local-ai-model";
 import { changeLanguage, configureI18n } from "@md-editor/i18n";
 import { syncSentryWithSettings } from "./error-reporting/sentry";
@@ -75,27 +75,29 @@ export function AppSettingsProvider({
   const [previewEditor, setPreviewEditor] = useState<AppSettings["editor"] | null>(null);
   const [hasLoadedSettings, setHasLoadedSettings] = useState(false);
 
-  // 加载设置（含本地模型状态水合）
+  // 加载设置：读取完成后立即解锁页面挂载与首帧显示，本地模型磁盘状态在后台异步水合避免阻塞。
   useEffect(() => {
     let cancelled = false;
     void loadAppSettings()
-      .then(async (loaded) => {
+      .then((loaded) => {
         if (cancelled) return;
-        try {
-          const modelStatus = await readLocalAiModelStatus(loaded.ai.localModel.modelId);
-          if (cancelled) return;
-          const hydrated: AppSettings = {
-            ...loaded,
-            ai: {
-              ...loaded.ai,
-              localModel: mergeLocalAiModelStatus(loaded.ai.localModel, modelStatus),
-            },
-          };
-          setSettings(hydrated);
-        } catch {
-          setSettings(loaded);
-        }
+        setSettings(loaded);
         setHasLoadedSettings(true);
+
+        void readLocalAiModelStatus(loaded.ai.localModel.modelId)
+          .then((modelStatus) => {
+            if (cancelled) return;
+            setSettings((current) => ({
+              ...current,
+              ai: {
+                ...current.ai,
+                localModel: mergeLocalAiModelStatus(current.ai.localModel, modelStatus),
+              },
+            }));
+          })
+          .catch(() => {
+            // 本地模型状态扫描失败不影响设置读取与窗口首帧显示
+          });
       })
       .catch((error: unknown) => {
         if (!cancelled) showToast(error instanceof Error ? error.message : "设置读取失败。");
@@ -169,8 +171,11 @@ export function AppSettingsProvider({
   // 应用主题 CSS（非预览：已保存主题或跨窗口预览）
   useEffect(() => {
     if (surface === "settings-window" || isSettingsOpen) return;
+    if (hasLoadedSettings || previewTheme !== null) {
+      void syncNativeWindowTheme((previewTheme ?? settings.theme).mode);
+    }
     return applyCustomThemeCss(previewTheme ?? settings.theme);
-  }, [isSettingsOpen, previewTheme, settings.theme, surface]);
+  }, [hasLoadedSettings, isSettingsOpen, previewTheme, settings.theme, surface]);
 
   const openSettings = useCallback(() => {
     void openSettingsWindow()

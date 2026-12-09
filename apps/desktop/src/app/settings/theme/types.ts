@@ -22,6 +22,10 @@ export interface ThemeSchemeSettings {
 
 /**
  * 应用程序主题整体配置
+ *
+ * 注意：没有「液态玻璃控件」开关字段（DESIGN.md §3.3）。浮层轻磨砂直接自动
+ * 遵循系统级 `prefers-reduced-transparency`；若老用户持久化 JSON 里残留旧字段，
+ * `normalizeAppTheme` 会直接忽略，不会报错。
  */
 export interface AppThemeSettings {
   readonly mode: ThemeColorScheme;

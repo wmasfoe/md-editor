@@ -82,4 +82,23 @@ describe("settings shell title ownership", () => {
     expect(header?.querySelector("h1#settings-shell-title")?.textContent).toBe("设置");
     expect(header?.querySelector("button[aria-label='关闭']")).not.toBeNull();
   });
+
+  it("支持传入导航图标且保持单行文本与可访问名称不变", () => {
+    render(
+      shell({
+        tabs: [
+          {
+            id: "appearance",
+            label: "外观",
+            icon: createElement("svg", { "data-testid": "tab-icon", viewBox: "0 0 24 24" }),
+            panel: createElement("p", null, "外观内容"),
+          },
+        ],
+      }),
+    );
+
+    const tab = container.querySelector("[role='tab']");
+    expect(tab?.querySelector("[data-testid='tab-icon']")).not.toBeNull();
+    expect(tab?.textContent).toBe("外观");
+  });
 });
