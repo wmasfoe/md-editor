@@ -2,18 +2,37 @@
 
 ## 0.29.0 - 2026-12-09 (#350)
 
-- Introducing the Paper & Ink visual system: a full-height borderless sidebar with a single 44px title bar, new paper-light and charcoal-dark factory themes meeting WCAG 2.1 AA, and a settings window plus command palette rebuilt as Apple-style grouped inset cards with restrained frosted overlays. Prose text now supports font selection and 13-22 px sizes with on-demand WebFont loading; the sidebar previews collapse at 140 px and its hairline divider runs the full height. Fixes macOS traffic-light alignment, stale colours when the settings window is reused, and invalid web font stacks.
+- A new Paper & Ink visual system: the sidebar, title bar, settings window, command palette and welcome screen now share borderless quiet controls and restrained frosted overlays instead of glassy floating orbs.
+- Two new factory themes, Paper and Charcoal, with light, dark and follow-system switching; secondary text, code comments and line numbers all meet WCAG 2.1 AA contrast.
+- The sidebar is now full height, with the Files, Outline and Search icons on a single 44px top bar and edit-mode plus settings entries docked at the bottom.
+- Drag to resize the sidebar (220–420 px); dragging below 140 px fades it left with a collapse hint, and only releasing collapses it.
+- The hairline divider between sidebar and editor now runs the full height instead of breaking across the title bar and bottom dock.
+- When the sidebar is collapsed, its toggle moves into the editor title bar and aligns with the macOS traffic lights.
+- The settings window was rebuilt as Apple-style grouped inset cards: Appearance, Editor and AI now use segmented controls, soft switches and steppers, without extra outlines or a glass toggle.
+- Closing settings now hides the window instead of destroying it, so reopening is instant and the theme and drafts are hydrated before the first frame — no more flash of the previous theme.
+- Choose the prose font (including LXGW WenKai) and a 13–22 px size; fonts load on demand and apply identically on desktop, web and the uTools plugin.
+- The command palette, outline popover, menus and confirm dialogs use restrained frosted material that follows the system reduce-transparency setting.
+- Body typography refined: H1–H4 separate levels by size and spacing, blockquotes and callouts use a straight left rule without a hooked corner, code blocks gain a language and copy toolbar, and tables are framed.
+- The welcome screen uses a paper wordmark and splits shortcut hints into individual keycaps.
+- Fix typewriter mode pulling the viewport back to the caret after you scroll.
+- Fix web and uTools writing the font ID straight into `--theme-font`, which made fonts fall back silently.
 
 ## 0.28.1 - 2026-12-08 (#334, #336, #337, #339)
 
-- Add pointer-based file-tree drag moves and case-only renames, plus automatic Markdown link repair: affected references surface in a non-blocking review dialog, apply as a single version-checked transaction with rollback, and can be undone in one step.
-- Fix editing freeze and IME composition stalls below terminal blockquotes and lists: restore Enter/Backspace/Delete on the real trailing empty line, stop ArrowLeft/ArrowUp from selecting the whole block there, re-arm the virtual trailing line across Source/WYSIWYG round-trips, and prevent change-protection from blocking Chinese IME candidate updates on empty quote lines.
+- Add pointer-based file-tree drag moves and case-only renames.
+- Moving or renaming rescans the affected Markdown links: references surface in a non-blocking review dialog, apply as a single version-checked transaction with rollback, and can be undone in one step.
+- Fix Enter/Backspace/Delete being ignored on the real trailing empty line below terminal blockquotes and lists, and stop ArrowLeft/ArrowUp from selecting the whole block there.
+- Fix the virtual trailing line not surviving Source/WYSIWYG round-trips, and change protection blocking Chinese IME candidate updates on empty quote lines.
 - Restore the single sidebar mode toggle button in the desktop header so Files and Outline switch from one icon and the header title stays centered.
 - Align desktop file-tree icon columns across sibling files and folders with a 16px per-level indent step and subtle 1px vertical indent guides inside expanded directories.
 
 ## 0.28.0 - 2026-12-07 (#329, #331)
 
-- A document reference graph now lives in the main editor area: the workspace overview clusters files into folder circles, the local graph layers incoming and outgoing links by direction, drag pans the canvas, and wheel or trackpad gestures zoom with the pointer anchored. Every reference jumps to its exact source line. The title bar keeps the metric, outline and a new More-actions menu, and only shows an animated AI indicator while AI work runs. Fixes cover workspace read boundaries, CRLF and inserted-line reference jumps, large-document extraction off the input path, and link validation candidates and permission errors.
+- A document reference graph now lives in the main editor area: the workspace overview clusters files into folder circles and the local graph layers incoming and outgoing links by direction. Drag pans the canvas, wheel or trackpad gestures zoom with the pointer anchored, and every reference jumps to its exact source line.
+- The title bar keeps the metric, outline and a new More-actions menu, and only shows an animated AI indicator while AI work runs.
+- Fix reference jumps across workspace read boundaries, CRLF line endings and inserted lines.
+- Fix large-document reference extraction blocking input.
+- Fix link validation candidates and permission errors.
 
 ## 0.27.1 - 2026-12-06 (#328)
 
@@ -23,7 +42,8 @@
 ## 0.27.0 - 2026-12-06 (#317, #326, #325)
 
 - Local MCP is opt-in under Settings → AI. After you approve, an external tool can read the current selection including unsaved text, or propose a replacement that lands as a single undoable edit.
-- The settings window now relies on the top title alone, with single-line navigation labels and regrouped sections. Font size accepts typed values or one-step plus and minus buttons, and both editing modes share the same size.
+- The settings window now relies on the top title alone, with single-line navigation labels and regrouped sections.
+- Font size accepts typed values or one-step plus and minus buttons, and both editing modes share the same size.
 - The update entry no longer covers the file name in narrow windows. Truncated file names keep their extension and reveal the full name on hover or focus.
 
 
@@ -34,7 +54,9 @@
 
 ## 0.25.3 - 2026-12-01
 
-- Fix a crash when reopening the find panel, reveal the replace row, and stop repeated errors after the opened folder is deleted. Error reports no longer include workspace paths.
+- Fix a crash when reopening the find panel and reveal the replace row.
+- Stop repeated errors after the opened folder is deleted.
+- Error reports no longer include workspace paths.
 
 ## 0.25.2 - 2026-11-23 (#298)
 
@@ -42,15 +64,23 @@
 
 ## 0.25.1 - 2026-11-22 (#295)
 
-- Fix MDX components rendering as HTML when the parser loads after the document opens, which previously never recovered. A plugin that fails to register can now be retried with the same id. Fix anchor links for nested headings inside list items and blockquotes jumping to the wrong place, and outline entries whose ids did not match the exported HTML.
+- Fix MDX components rendering as HTML when the parser loads after the document opens, which previously never recovered.
+- A plugin that fails to register can now be retried with the same id.
+- Fix anchor links for nested headings inside list items and blockquotes jumping to the wrong place, and outline entries whose ids did not match the exported HTML.
 
 ## 0.25.0 - 2026-11-21 (#288)
 
-- Edit Mermaid sequence diagrams with alt/else/loop fragments, including block conditions, plus autonumber, notes and activations. Fix low-contrast diagram menus in light themes and the transparent viewer background that let document text show through.
+- Edit Mermaid sequence diagrams with alt/else/loop fragments, including block conditions, plus autonumber, notes and activations.
+- Fix low-contrast diagram menus in light themes.
+- Fix the transparent viewer background that let document text show through.
 
 ## 0.24.0 - 2026-11-21 (#283)
 
-- Faster typing on large documents and broader table interactions. Tables now support dragging to select cells and copying them as TSV, plus transient column resizing. Fixed tables overflowing the editor with a horizontal scrollbar, the text column sitting off-centre, blocked column resizing, and headings and code blocks rendering as source on large documents.
+- Faster typing on large documents: keystrokes no longer re-parse the whole document, so input latency drops noticeably.
+- Drag across table cells to select them and copy the range as TSV.
+- Drag table column edges to resize columns, fixing a resize handle that previously blocked every drag.
+- Fix tables overflowing the editor with a horizontal scrollbar and the text column sitting off-centre.
+- Fix headings and code blocks rendering as source on large documents.
 
 ## 0.23.4 - 2026-11-19 (#275)
 
@@ -62,11 +92,13 @@
 
 ## 0.23.2 - 2026-11-18 (#265)
 
-- Keep Mermaid insertion at Markdown block boundaries and preserve sequence messages and undo history. Edit nested diagrams in source, connect nodes with the keyboard, and use full-width punctuation in labels.
+- Keep Mermaid insertion at Markdown block boundaries and preserve sequence messages and undo history.
+- Edit nested diagrams in source, connect nodes with the keyboard, and use full-width punctuation in labels.
 
 ## 0.23.1 - 2026-11-17 (#264)
 
-- Fix Markdown files launching Inkpoint without opening the document on macOS, including cold starts, running apps and special-character paths, while preserving unsaved changes confirmation. Align supported Markdown extensions across the file tree and open and save dialogs.
+- Fix Markdown files launching Inkpoint without opening the document on macOS, including cold starts, running apps and special-character paths, while preserving unsaved changes confirmation.
+- Align supported Markdown extensions across the file tree and open and save dialogs.
 
 ## 0.23.0 - 2026-11-17 (#261)
 
@@ -112,7 +144,8 @@
 
 ## 0.21.2 - 2026-11-07 (#226, #227)
 
-- UI polish: external plugins in Settings now use the same cards, switches and status labels as built-in plugins, and load errors appear inside the card; emoji icons, looping animations and heavy font weights are removed, and spacing, corner radii and shortcut keycaps are made consistent.
+- External plugins in Settings now use the same cards, switches and status labels as built-in plugins, with load errors shown inside the card.
+- Emoji icons, looping animations and heavy font weights are removed, and spacing, corner radii and shortcut keycaps are made consistent.
 
 ## 0.21.1 - 2026-11-07 (#225)
 
@@ -138,11 +171,15 @@
 
 ## 0.19.3 - 2026-11-05 (#215, #216)
 
-- Fix custom shortcuts and menu accelerator conflicts; fix first-click caret positioning on collapsed inline markers; honor AI continuation toggle; upload Sentry source maps on production release builds without shipping them
+- Fix custom shortcuts and menu accelerator conflicts.
+- Improve first-click caret positioning on collapsed inline markers.
+- Honor the AI continuation toggle.
+- Upload Sentry source maps on production release builds without shipping them.
 
 ## 0.19.2 - 2026-11-04 (#213)
 
-- Prevent CodeMirror geometry query errors during view updates with requestMeasure and defensive fallback; unify official site and distribution domain endpoints to jiaqi.im.
+- Prevent CodeMirror geometry query errors during view updates with requestMeasure and defensive fallback.
+- Unify official site and distribution domain endpoints to jiaqi.im.
 
 ## 0.19.1 - 2026-11-02 (#209)
 
@@ -586,18 +623,21 @@
 
 - Integrated local large language models.
 - Unified editor sidebar and theme background margins.
-- Improved theme system and custom app title bar; transitioned settings modal to a full page.
+- Improved theme system and custom app title bar.
+- Transitioned the settings modal into a full settings page.
 
 ## 0.2.7 - 2026-06-25
 
 - Added AI suggestions and enhanced AI prompting experience.
 - Fixed Chinese IME line wrapping and active line spacing expansion.
-- Adopted native macOS menus; updated application icon.
+- Adopted native macOS menus.
+- Updated the application icon.
 
 ## 0.2.6 - 2026-06-24
 
 - Fixed folder switching issues when editing sub-files.
-- Improved hyperlink interactions; switched error alerts to toast notifications.
+- Improved hyperlink interactions.
+- Switched error alerts to toast notifications.
 - Refactored subpackage modularization and built in Callout components.
 - Prevented cross-block selections from being collapsed by blank-area logic.
 
