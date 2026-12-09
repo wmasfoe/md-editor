@@ -21,7 +21,8 @@
 
 - Add pointer-based file-tree drag moves and case-only renames.
 - Moving or renaming rescans the affected Markdown links: references surface in a non-blocking review dialog, apply as a single version-checked transaction with rollback, and can be undone in one step.
-- Fix editing freeze and IME composition stalls below terminal blockquotes and lists: restore Enter/Backspace/Delete on the real trailing empty line, stop ArrowLeft/ArrowUp from selecting the whole block there, re-arm the virtual trailing line across Source/WYSIWYG round-trips, and prevent change-protection from blocking Chinese IME candidate updates on empty quote lines.
+- Fix Enter/Backspace/Delete being ignored on the real trailing empty line below terminal blockquotes and lists, and stop ArrowLeft/ArrowUp from selecting the whole block there.
+- Fix the virtual trailing line not surviving Source/WYSIWYG round-trips, and change protection blocking Chinese IME candidate updates on empty quote lines.
 - Restore the single sidebar mode toggle button in the desktop header so Files and Outline switch from one icon and the header title stays centered.
 - Align desktop file-tree icon columns across sibling files and folders with a 16px per-level indent step and subtle 1px vertical indent guides inside expanded directories.
 
