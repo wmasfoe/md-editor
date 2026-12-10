@@ -246,14 +246,20 @@ pub(crate) fn resolve_rename_target_path(
 ///
 /// 换类型会让「内容是 PNG、名字是 .svg」这种坏图进入工作区，而改名不会转换内容，
 /// 所以这里只做「保持」，不做格式转换。
+///
+/// 空扩展名（`cover.` 这种多打了一个点的名字）按「没有扩展名」处理：`Path::extension()` 对它
+/// 返回 `Some("")`，当成换类型去拒绝会变成「你换了格式」的错误指责，而用户只是多打了一个点。
 fn keep_image_asset_extension(
     candidate: PathBuf,
     current_extension: &str,
 ) -> Result<PathBuf, String> {
-    match candidate
+    let candidate_extension = candidate
         .extension()
         .and_then(|extension| extension.to_str())
-    {
+        .filter(|extension| !extension.is_empty());
+
+    match candidate_extension {
+        // `with_extension` 对 `cover.` 给出 `cover.png`：丢掉多余的尾点再补扩展名。
         None => Ok(candidate.with_extension(current_extension)),
         Some(extension) if extension.eq_ignore_ascii_case(current_extension) => Ok(candidate),
         Some(_) => Err(format!(

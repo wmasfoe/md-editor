@@ -911,6 +911,95 @@ fn renaming_an_image_asset_without_an_extension_reuses_the_current_one() {
 }
 
 #[test]
+fn renaming_an_image_asset_to_a_name_with_a_trailing_dot_appends_the_extension() {
+    let root = canonical_test_directory("rename-image-asset-trailing-dot");
+    fs::create_dir_all(root.join("assets")).unwrap();
+    fs::write(root.join("assets/photo.png"), b"png-bytes").unwrap();
+
+    let result = rename_markdown_tree_item(
+        path_to_string(&root),
+        path_to_string(&root.join("assets/photo.png")),
+        "cover.".to_string(),
+    )
+    .unwrap();
+
+    // `Path::extension()` 对 `cover.` 返回 `Some("")`：用户只是多打了一个点，不是换格式。
+    // 空扩展名按「无扩展名」处理，`with_extension` 丢掉尾点并补回 `.png`。
+    let renamed = test_path(&root, "assets/cover.png");
+    assert_eq!(
+        result.affected_path.as_deref(),
+        Some(path_to_string(&renamed).as_str())
+    );
+    assert_eq!(fs::read(&renamed).unwrap(), b"png-bytes");
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn renaming_an_image_asset_onto_an_existing_file_is_rejected() {
+    let root = canonical_test_directory("rename-image-asset-conflict");
+    fs::create_dir_all(root.join("assets")).unwrap();
+    fs::write(root.join("assets/img.png"), b"img-bytes").unwrap();
+    fs::write(root.join("assets/other.png"), b"other-bytes").unwrap();
+
+    let rejected = rename_markdown_tree_item(
+        path_to_string(&root),
+        path_to_string(&root.join("assets/img.png")),
+        "other.png".to_string(),
+    )
+    // `FileTreeMutationResult` 只用于序列化、没有 `Debug`，所以取错误走 `err()` 而不是 `unwrap_err`。
+    .err()
+    .expect("rename must be rejected");
+
+    // 图片分支对同扩展名输入是「原样返回」，覆盖保护完全靠 `next_path.exists()`：
+    // 这里必须真的是同名检查挡住，而不是靠扩展名规则。
+    assert_eq!(
+        rejected,
+        format!(
+            "{} already exists.",
+            test_path(&root, "assets/other.png").display()
+        )
+    );
+    assert_eq!(fs::read(root.join("assets/img.png")).unwrap(), b"img-bytes");
+    assert_eq!(
+        fs::read(root.join("assets/other.png")).unwrap(),
+        b"other-bytes"
+    );
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn renaming_an_image_asset_through_a_case_only_change_uses_a_temporary_name() {
+    let root = canonical_test_directory("rename-image-asset-case-only");
+    fs::create_dir_all(root.join("assets")).unwrap();
+    fs::write(root.join("assets/photo.png"), b"png-bytes").unwrap();
+
+    let result = rename_markdown_tree_item(
+        path_to_string(&root),
+        path_to_string(&root.join("assets/photo.png")),
+        "photo.PNG".to_string(),
+    )
+    .unwrap();
+
+    let renamed = test_path(&root, "assets/photo.PNG");
+    assert_eq!(
+        result.affected_path.as_deref(),
+        Some(path_to_string(&renamed).as_str())
+    );
+    assert_eq!(fs::read(&renamed).unwrap(), b"png-bytes");
+
+    // 只改大小写的改名走两步临时名：目录里只能留下目标名，不能残留 `.photo.png.rename-*`。
+    let names = fs::read_dir(root.join("assets"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(names, vec!["photo.PNG".to_string()]);
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn renaming_an_image_asset_may_change_only_the_extension_case() {
     let root = canonical_test_directory("rename-image-asset-case");
     fs::create_dir_all(root.join("assets")).unwrap();
