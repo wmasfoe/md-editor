@@ -483,3 +483,52 @@ test("E10 350 篇文档：拖拽后提示 < 2s，应用 < 3s", async ({ page }) 
   // 被移动的文件确实落到新位置，引用按新地址重写。
   expect(await persisted(page, `${ROOT}/Note-001.md`)).toContain("[Target](AAA-docs/Note-000.md)");
 });
+
+/**
+ * 图片资产改名后，链接修复计划与写入必须覆盖图片引用。
+ *
+ * 覆盖边界：这条 spec 走的是 `vite --mode e2e` 的内存夹具（`e2e-platform.ts` 的
+ * `renameMarkdownTreeItem` 不做任何扩展名校验），所以它只能证明「改名成功后
+ * `![](assets/old.png)` 进入计划并被正确改写」，**不**证明原生扩展名规则——
+ * 原生规则（补原扩展名 / 换类型拒绝 / 同名拒绝）由 `file_commands/tests.rs` 的单测守住。
+ *
+ * 这里走产品唯一的改名入口（右键 → 重命名 → 行内输入框），顺便验证输入框预填完整文件名。
+ */
+test("E16 图片资产改名：计划改写图片引用，应用后文档链接指向新名字", async ({ page }) => {
+  await openWorkspace(
+    page,
+    {
+      [`${ROOT}/notes/a.md`]: "# A\n\n![cover](../assets/img.png)\n",
+      [`${ROOT}/notes/plain.md`]: "# Plain\n",
+      [`${ROOT}/assets/img.png`]: "",
+    },
+    `${ROOT}/notes/plain.md`,
+  );
+  await expandFolder(page, `${ROOT}/notes`);
+  await expandFolder(page, `${ROOT}/assets`);
+
+  // 1) 图片行可以改名，输入框预填完整文件名（含扩展名）。
+  await treeRow(page, `${ROOT}/assets/img.png`).click({ button: "right" });
+  await page.getByRole("button", { name: "重命名" }).click();
+  const nameInput = page.locator('input[type="text"]');
+  await expect(nameInput).toHaveValue("img.png");
+  // 输入框只选中主干：直接键入新主干就保留了扩展名。
+  await page.keyboard.type("cover");
+  await page.keyboard.press("Enter");
+
+  await expect(treeRow(page, `${ROOT}/assets/cover.png`)).toBeVisible();
+  await expect(treeRow(page, `${ROOT}/assets/img.png`)).toHaveCount(0);
+
+  // 2) 图片引用进入计划：1 篇文档 1 处链接，清单里是新旧名字。
+  await waitForRepairToast(page, "1 个文档的 1 处链接可修复");
+  const dialog = await openRepairDialog(page);
+  await expect(dialog.locator("[data-link-update-row]")).toHaveCount(1);
+  await expect(dialog).toContainText("../assets/img.png → ../assets/cover.png");
+
+  await applyRepair(page, dialog);
+
+  // 3) 磁盘上的图片引用按新名字改写，替代文本与相对写法保持原样。
+  expect(await persisted(page, `${ROOT}/notes/a.md`)).toBe(
+    "# A\n\n![cover](../assets/cover.png)\n",
+  );
+});

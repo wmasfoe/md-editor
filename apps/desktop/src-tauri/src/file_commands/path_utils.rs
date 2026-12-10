@@ -32,15 +32,18 @@ pub(crate) fn is_css_path(path: &Path) -> bool {
     )
 }
 
+/// 文件树可列出的图像资产扩展名（小写），与 [`is_image_asset_path`] 共用同一张表。
+pub(crate) const IMAGE_ASSET_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif", "svg"];
+
 /// 检查路径是否属于支持的图像媒体资产。
 pub(crate) fn is_image_asset_path(path: &Path) -> bool {
-    matches!(
-        path.extension()
-            .and_then(|extension| extension.to_str())
-            .map(|extension| extension.to_ascii_lowercase())
-            .as_deref(),
-        Some("png" | "jpg" | "jpeg" | "webp" | "gif" | "svg")
-    )
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            IMAGE_ASSET_EXTENSIONS
+                .iter()
+                .any(|supported| extension.eq_ignore_ascii_case(supported))
+        })
 }
 
 /// 获取目录或文件的友好名称字符串。
@@ -199,6 +202,69 @@ pub(crate) fn ensure_markdown_extension(path: PathBuf) -> PathBuf {
         path.with_extension("md")
     } else {
         path
+    }
+}
+
+/// 按**当前文件类型**决定重命名目标路径的扩展名规则。
+///
+/// - Markdown：与新建文件一致，无扩展名补 `.md`，非 Markdown 扩展名拒绝；
+/// - 图片资产：保持自己的扩展名（见 [`keep_image_asset_extension`]）；
+/// - 其它类型：拒绝。文件树目前列不出这类文件，这里是防御性分支——否则任意文件都能被
+///   改名成 `.md` 混进文档列表。
+///
+/// 规则按**当前路径**分类而不是按调用方传入的类型：扩展名策略必须由磁盘上的真实类型决定，
+/// 否则前端一个错误的 kind 就能把图片改成 `.md`。
+pub(crate) fn resolve_rename_target_path(
+    current: &Path,
+    parent: &Path,
+    name: &str,
+) -> Result<PathBuf, String> {
+    let candidate = parent.join(valid_child_name(name)?);
+
+    if is_markdown_path(current) {
+        let path = ensure_markdown_extension(candidate);
+        if !is_markdown_path(&path) {
+            return Err("Markdown files must use .md, .mdx, or .markdown.".to_string());
+        }
+        return Ok(path);
+    }
+
+    if is_image_asset_path(current) {
+        // `is_image_asset_path` 已保证扩展名是受支持的 UTF-8 字符串。
+        if let Some(extension) = current.extension().and_then(|extension| extension.to_str()) {
+            return keep_image_asset_extension(candidate, extension);
+        }
+    }
+
+    Err("Only Markdown files and image assets can be renamed here.".to_string())
+}
+
+/// 图片资产改名时保持自己的扩展名。
+///
+/// - 新名字没有扩展名：补上**当前文件**的扩展名（`photo` → `photo.png`）；
+/// - 新名字有扩展名：必须与当前扩展名大小写不敏感地相同（`a.PNG` 允许，`png` → `jpg` 拒绝）。
+///
+/// 换类型会让「内容是 PNG、名字是 .svg」这种坏图进入工作区，而改名不会转换内容，
+/// 所以这里只做「保持」，不做格式转换。
+///
+/// 空扩展名（`cover.` 这种多打了一个点的名字）按「没有扩展名」处理：`Path::extension()` 对它
+/// 返回 `Some("")`，当成换类型去拒绝会变成「你换了格式」的错误指责，而用户只是多打了一个点。
+fn keep_image_asset_extension(
+    candidate: PathBuf,
+    current_extension: &str,
+) -> Result<PathBuf, String> {
+    let candidate_extension = candidate
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .filter(|extension| !extension.is_empty());
+
+    match candidate_extension {
+        // `with_extension` 对 `cover.` 给出 `cover.png`：丢掉多余的尾点再补扩展名。
+        None => Ok(candidate.with_extension(current_extension)),
+        Some(extension) if extension.eq_ignore_ascii_case(current_extension) => Ok(candidate),
+        Some(_) => Err(format!(
+            "Images must keep their file extension (.{current_extension})."
+        )),
     }
 }
 
