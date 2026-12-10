@@ -14,8 +14,11 @@ import { EditorView, keymap } from "@codemirror/view";
 import { beforeAll, describe, expect, it } from "vitest";
 import { M1_MARKDOWN_EXTENSIONS } from "../../src/markdown/extensions.ts";
 import {
+  enterSeparatorMarksField,
   generatedEnterSeparators,
+  markEnterSeparatorsEffect,
   separatorPosition,
+  unmarkEnterSeparatorsEffect,
 } from "../../src/wysiwyg/editing/enter-separator.ts";
 import { markdownRangeIndexField } from "../../src/markdown/range-index.ts";
 import { editorModeField, setEditorModeEffect } from "../../src/mode.ts";
@@ -312,6 +315,155 @@ describe("Enter 生成分隔行的精确标记与显示", () => {
       });
       expect(view.state.doc.toString()).toBe("甲\n\n");
       expect(separatorAttributes(view).every((value) => value === null)).toBe(true);
+    } finally {
+      destroy();
+    }
+  });
+
+  it("空文档 / 单字符全文替换不抛异常；撤销恢复文档与装饰，重做清除", () => {
+    for (const next of ["", "x"]) {
+      const { view, destroy } = createHarness("甲", 1);
+      try {
+        pressEnter(view);
+        expect(view.state.doc.toString()).toBe("甲\n\n");
+        expect(separatorAttributes(view)).toEqual([null, "paragraph", null]);
+        // 生产扩展的真实全文替换（宿主 reconcile / applyExternalEdit 可达）。
+        expect(() =>
+          view.dispatch({
+            changes: { from: 0, to: view.state.doc.length, insert: next },
+            selection: EditorSelection.cursor(next.length),
+            userEvent: "input.replace",
+          }),
+        ).not.toThrow();
+        expect(view.state.doc.toString()).toBe(next);
+        expect(separatorAttributes(view).every((value) => value === null)).toBe(true);
+        undo({ state: view.state, dispatch: (transaction) => view.dispatch(transaction) });
+        expect(view.state.doc.toString()).toBe("甲\n\n");
+        expect(separatorAttributes(view)).toEqual([null, "paragraph", null]);
+        redo({ state: view.state, dispatch: (transaction) => view.dispatch(transaction) });
+        expect(view.state.doc.toString()).toBe(next);
+        expect(separatorAttributes(view).every((value) => value === null)).toBe(true);
+      } finally {
+        destroy();
+      }
+    }
+  });
+
+  it("用户全选替换：多个标记在撤销后完整恢复（身份不靠坐标碰撞）", () => {
+    const { view, destroy } = createHarness("甲", 1);
+    try {
+      pressEnter(view);
+      const end = view.state.doc.length;
+      view.dispatch({
+        changes: { from: end, insert: "乙" },
+        selection: EditorSelection.cursor(end + 1),
+        userEvent: "input.type",
+      });
+      expect(view.state.doc.toString()).toBe("甲\n\n乙");
+      pressEnter(view);
+      expect(view.state.doc.toString()).toBe("甲\n\n乙\n\n");
+      expect(generatedEnterSeparators(view.state).map(separatorPosition)).toEqual([2, 5]);
+      // 用户全选后替换为空。
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: "" },
+        selection: EditorSelection.cursor(0),
+        userEvent: "delete",
+      });
+      expect(generatedEnterSeparators(view.state)).toEqual([]);
+      undo({ state: view.state, dispatch: (transaction) => view.dispatch(transaction) });
+      expect(view.state.doc.toString()).toBe("甲\n\n乙\n\n");
+      expect(generatedEnterSeparators(view.state).map(separatorPosition).toSorted()).toEqual([
+        2, 5,
+      ]);
+      redo({ state: view.state, dispatch: (transaction) => view.dispatch(transaction) });
+      expect(view.state.doc.toString()).toBe("");
+      expect(generatedEnterSeparators(view.state)).toEqual([]);
+    } finally {
+      destroy();
+    }
+  });
+
+  it("宿主 non-history 全量替换（含历史缩短后再替换）不抛异常，历史仍可用", () => {
+    const direct = createHarness("甲", 1);
+    try {
+      pressEnter(direct.view);
+      expect(() =>
+        direct.view.dispatch({
+          changes: { from: 0, to: direct.view.state.doc.length, insert: "" },
+          selection: EditorSelection.cursor(0),
+          annotations: Transaction.addToHistory.of(false),
+          userEvent: "input.replace",
+        }),
+      ).not.toThrow();
+      expect(direct.view.state.doc.toString()).toBe("");
+      expect(generatedEnterSeparators(direct.view.state)).toEqual([]);
+      // 随后的 undo/redo 也不能因为历史里待恢复的 add 与更短文档不匹配而抛异常。
+      expect(() =>
+        undo({
+          state: direct.view.state,
+          dispatch: (transaction) => direct.view.dispatch(transaction),
+        }),
+      ).not.toThrow();
+      expect(() =>
+        redo({
+          state: direct.view.state,
+          dispatch: (transaction) => direct.view.dispatch(transaction),
+        }),
+      ).not.toThrow();
+    } finally {
+      direct.destroy();
+    }
+
+    // 历史里已有待 undo 的 add（坐标在未来 undo 目标旧文档），宿主再把当前短文档替换。
+    const shortened = createHarness("甲", 1);
+    try {
+      pressEnter(shortened.view);
+      shortened.view.dispatch({
+        changes: { from: 0, to: shortened.view.state.doc.length, insert: "" },
+        selection: EditorSelection.cursor(0),
+        userEvent: "delete",
+      });
+      shortened.view.dispatch({
+        changes: { from: 0, to: 0, insert: "x" },
+        selection: EditorSelection.cursor(1),
+        annotations: Transaction.addToHistory.of(false),
+        userEvent: "input.replace",
+      });
+      expect(() =>
+        undo({
+          state: shortened.view.state,
+          dispatch: (transaction) => shortened.view.dispatch(transaction),
+        }),
+      ).not.toThrow();
+      expect(shortened.view.state.doc.toString()).toBe("x甲\n\n");
+      // 无法合法映射的临时显示标记被丢弃，但文档历史完整恢复。
+      expect(generatedEnterSeparators(shortened.view.state)).toEqual([]);
+    } finally {
+      shortened.destroy();
+    }
+  });
+
+  it("同一坐标上的两个标记按身份区分：移除一个不影响另一个", () => {
+    const { view, destroy } = createHarness("甲\n\n", 0);
+    try {
+      const first = Symbol("first");
+      const second = Symbol("second");
+      view.dispatch({
+        effects: markEnterSeparatorsEffect.of([
+          { id: first, position: 2, kind: "paragraph" },
+          { id: second, position: 2, kind: "paragraph" },
+        ]),
+        annotations: Transaction.addToHistory.of(false),
+      });
+      expect(view.state.field(enterSeparatorMarksField).map((mark) => mark.id)).toEqual([
+        first,
+        second,
+      ]);
+      view.dispatch({
+        effects: unmarkEnterSeparatorsEffect.of([first]),
+        annotations: Transaction.addToHistory.of(false),
+      });
+      expect(view.state.field(enterSeparatorMarksField).map((mark) => mark.id)).toEqual([second]);
     } finally {
       destroy();
     }

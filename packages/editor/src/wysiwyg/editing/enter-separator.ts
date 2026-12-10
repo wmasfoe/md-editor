@@ -39,12 +39,15 @@ import type { ContainerLayer } from "./block-prefix.ts";
 export type EnterSeparatorKind = "paragraph" | "quote" | "nested";
 
 /**
- * 结构命令本次实际生成的分隔行：**精确的新文档行首位置**。
+ * 结构命令本次实际生成的分隔行：**精确的新文档行首位置** + **稳定身份**。
  *
+ * 身份（Symbol）不由坐标推断：全文替换/多标记映射到同一坐标时仍能逐条区分，
+ * remove 只携带身份、不依赖位置，避免在空文档（changeset 长度为 0/1）上映射越界。
  * 正常编辑由 `ChangeSet.mapPos(position, 1)` 跟踪（在上一段行末键入时，分隔行跟着
- * 真实行起点右移）；撤销/重做由 add/remove 效应反演，不依赖坐标回算。
+ * 真实行起点右移）；撤销/重做由 add/remove 效应反演。
  */
 export interface EnterSeparatorMark {
+  readonly id: symbol;
   readonly position: number;
   readonly kind: EnterSeparatorKind;
 }
@@ -62,45 +65,65 @@ export function separatorKindForLayers(layers: readonly ContainerLayer[]): Enter
   return layers.length === 0 ? "paragraph" : "quote";
 }
 
-/** 构造一条「本次生成的分隔行」标记（position 为**新文档**行首偏移）。 */
+/** 构造一条「本次生成的分隔行」标记（position 为**新文档**行首偏移，id 为稳定身份）。 */
 export function separatorMark(
   position: number,
   kind: EnterSeparatorKind,
 ): readonly EnterSeparatorMark[] {
-  return [{ position, kind }];
+  return [{ id: Symbol("enter-separator"), position, kind }];
 }
 
 function mapMark(mark: EnterSeparatorMark, changes: ChangeDesc): EnterSeparatorMark {
   // assoc +1：在上一段行末（插入点）键入时，文本属于前一段，分隔行随真实行起点右移。
-  return { position: changes.mapPos(mark.position, 1), kind: mark.kind };
-}
-
-function markKey(mark: EnterSeparatorMark): string {
-  return `${mark.kind}:${mark.position}`;
+  return { id: mark.id, position: changes.mapPos(mark.position, 1), kind: mark.kind };
 }
 
 /**
- * 新增 / 移除分隔行标记的效应（都带 map：事务/历史映射时 anchor 随 ChangeSet 走）。
+ * 新增分隔行标记：携带目标文档坐标（需要在历史事件映射时跟随 ChangeSet）。
  *
- * history 通过 `invertedEffects` 把 add 反演成 remove、remove 反演成 add，撤销/重做
- * 因此与文档变化严格同步。
+ * 历史重映射边界：待 undo 的 add effect 会被当前（可能已被宿主 non-history 替换成更短）
+ * 文档的 mapping 映射；长度短于恢复坐标时**丢弃这条临时显示标记**（不夹取到错误行，
+ * 文档历史本身不受影响），其余合法标记继续映射。
  */
 export const markEnterSeparatorsEffect = StateEffect.define<readonly EnterSeparatorMark[]>({
-  map: (value, changes) => value.map((mark) => mapMark(mark, changes)),
+  map: (value, changes) =>
+    value.flatMap((mark) => {
+      if (mark.position < 0 || mark.position > changes.length) {
+        return [];
+      }
+      return [mapMark(mark, changes)];
+    }),
 });
 
-export const unmarkEnterSeparatorsEffect = StateEffect.define<readonly EnterSeparatorMark[]>({
-  map: (value, changes) => value.map((mark) => mapMark(mark, changes)),
-});
+/**
+ * 移除分隔行标记：**只携带稳定身份，不定义位置映射**。
+ *
+ * 事务扩展（transactionExtender）在空/短全文替换里会以「新文档长度」的空 changeset
+ * 映射 effects；若 remove 也带坐标映射，坐标可能越界抛 RangeError。按身份移除不依赖坐标。
+ */
+export const unmarkEnterSeparatorsEffect = StateEffect.define<readonly symbol[]>();
 
-/** 官方 inverted-effects 机制：为历史提供增删互逆的效应。 */
+/**
+ * 官方 inverted-effects 机制：为历史提供增删互逆的效应。
+ *
+ * - add 的逆 = 按这些身份 remove（不携带坐标）；
+ * - remove 的逆 = 从 `transaction.startState` 的字段按身份取回原 mark（其坐标正是逆事务的
+ *   目标文档坐标），再以 add 追加。
+ */
 export const enterSeparatorInvertedEffects = invertedEffects.of((transaction) => {
-  const inverse: StateEffect<readonly EnterSeparatorMark[]>[] = [];
+  const inverse: StateEffect<unknown>[] = [];
+  const startMarks = transaction.startState.field(enterSeparatorMarksField, false) ?? [];
   for (const effect of transaction.effects) {
     if (effect.is(markEnterSeparatorsEffect)) {
-      inverse.push(unmarkEnterSeparatorsEffect.of(effect.value));
+      inverse.push(unmarkEnterSeparatorsEffect.of(effect.value.map((mark) => mark.id)));
     } else if (effect.is(unmarkEnterSeparatorsEffect)) {
-      inverse.push(markEnterSeparatorsEffect.of(effect.value));
+      const byId = new Map(startMarks.map((mark) => [mark.id, mark] as const));
+      const restored = effect.value
+        .map((id) => byId.get(id))
+        .filter((mark): mark is EnterSeparatorMark => mark !== undefined);
+      if (restored.length > 0) {
+        inverse.push(markEnterSeparatorsEffect.of(restored));
+      }
     }
   }
   return inverse;
@@ -133,18 +156,16 @@ export const enterSeparatorMarksField = StateField.define<readonly EnterSeparato
     return [];
   },
   update(marks, transaction) {
-    // remove 效应的值是该事务**起点文档**的行首位置 ⇒ 先对起点标记做精确匹配；
-    // add 效应的值是该事务**新文档**的行首位置（计划命令 / 历史反演都是）⇒ 校验后直接加入。
-    const removeKeys = new Set<string>();
+    // remove 只按身份移除（不带坐标），先移除再映射其余标记，避免空/短文档上的坐标越界。
+    const removeIds = new Set<symbol>();
     for (const effect of transaction.effects) {
       if (effect.is(unmarkEnterSeparatorsEffect)) {
-        for (const mark of effect.value) {
-          removeKeys.add(markKey(mark));
+        for (const id of effect.value) {
+          removeIds.add(id);
         }
       }
     }
-    const kept =
-      removeKeys.size > 0 ? marks.filter((mark) => !removeKeys.has(markKey(mark))) : marks;
+    const kept = removeIds.size > 0 ? marks.filter((mark) => !removeIds.has(mark.id)) : marks;
     let next = transaction.docChanged
       ? kept.map((mark) => mapMark(mark, transaction.changes))
       : kept;
@@ -155,10 +176,7 @@ export const enterSeparatorMarksField = StateField.define<readonly EnterSeparato
         continue;
       }
       for (const mark of effect.value) {
-        if (
-          !isStillSeparator(state, mark) ||
-          next.some((item) => markKey(item) === markKey(mark))
-        ) {
+        if (!isStillSeparator(state, mark) || next.some((item) => item.id === mark.id)) {
           continue;
         }
         next = [...next, mark];
@@ -196,7 +214,9 @@ export const enterSeparatorTransactionExtender = EditorState.transactionExtender
       const line = transaction.startState.doc.lineAt(position);
       return Boolean(transaction.changes.touchesRange(line.from, line.to));
     });
-    return removed.length > 0 ? { effects: unmarkEnterSeparatorsEffect.of(removed) } : null;
+    return removed.length > 0
+      ? { effects: unmarkEnterSeparatorsEffect.of(removed.map((mark) => mark.id)) }
+      : null;
   },
 );
 
