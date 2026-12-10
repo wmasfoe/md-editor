@@ -16,6 +16,7 @@ import { SettingsNumberField } from "./SettingsNumberField";
 import { SettingsCheckboxSwitch } from "./SettingsSwitch";
 import {
   settingsCardClassName,
+  settingsFieldControlClassName,
   settingsFieldLabelClassName,
   settingsFieldRowClassName,
   settingsGroupStackClassName,
@@ -121,18 +122,22 @@ export function EditorSettingsPanel({
               <span className={settingsFieldLabelClassName}>
                 {t("web.currentEditorMode", { defaultValue: "编辑模式" })}
               </span>
-              <select
-                className={`${settingsInputClassName} w-[220px] max-w-full max-[560px]:w-full`}
-                value={editorMode.mode}
-                onChange={(event) =>
-                  editorMode.onChange(event.target.value as "wysiwyg" | "source")
-                }
-              >
-                <option value="wysiwyg">
-                  {t("web.wysiwygMode", { defaultValue: "所见即所得" })}
-                </option>
-                <option value="source">{t("web.sourceMode", { defaultValue: "源码模式" })}</option>
-              </select>
+              <span className={settingsFieldControlClassName}>
+                <select
+                  className={settingsInputClassName}
+                  value={editorMode.mode}
+                  onChange={(event) =>
+                    editorMode.onChange(event.target.value as "wysiwyg" | "source")
+                  }
+                >
+                  <option value="wysiwyg">
+                    {t("web.wysiwygMode", { defaultValue: "所见即所得" })}
+                  </option>
+                  <option value="source">
+                    {t("web.sourceMode", { defaultValue: "源码模式" })}
+                  </option>
+                </select>
+              </span>
             </label>
           ) : null}
 
@@ -142,21 +147,23 @@ export function EditorSettingsPanel({
                 <span className={settingsFieldLabelClassName}>
                   {t("settings.appearance.proseFont")}
                 </span>
-                <select
-                  className={`${settingsInputClassName} w-[220px] max-w-full max-[560px]:w-full`}
-                  value={isCustomProse ? "custom" : proseFont.value}
-                  onChange={(event) => {
-                    const val = event.target.value;
-                    proseFont.onChange(val === "custom" ? "CustomFont" : val);
-                  }}
-                >
-                  {PROSE_FONT_OPTIONS.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {opt.id ? opt.label : t("settings.appearance.fonts.followTheme")}
-                    </option>
-                  ))}
-                  <option value="custom">{t("settings.appearance.customFontOption")}</option>
-                </select>
+                <span className={settingsFieldControlClassName}>
+                  <select
+                    className={settingsInputClassName}
+                    value={isCustomProse ? "custom" : proseFont.value}
+                    onChange={(event) => {
+                      const val = event.target.value;
+                      proseFont.onChange(val === "custom" ? "CustomFont" : val);
+                    }}
+                  >
+                    {PROSE_FONT_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.id ? opt.label : t("settings.appearance.fonts.followTheme")}
+                      </option>
+                    ))}
+                    <option value="custom">{t("settings.appearance.customFontOption")}</option>
+                  </select>
+                </span>
               </label>
 
               {isCustomProse ? (
@@ -164,13 +171,15 @@ export function EditorSettingsPanel({
                   <span className={settingsFieldLabelClassName}>
                     {t("settings.appearance.customProseFont")}
                   </span>
-                  <input
-                    type="text"
-                    className={`${settingsInputClassName} w-[220px] max-w-full max-[560px]:w-full`}
-                    placeholder={t("settings.appearance.customProsePlaceholder")}
-                    value={proseFont.value}
-                    onChange={(event) => proseFont.onChange(event.target.value)}
-                  />
+                  <span className={settingsFieldControlClassName}>
+                    <input
+                      type="text"
+                      className={settingsInputClassName}
+                      placeholder={t("settings.appearance.customProsePlaceholder")}
+                      value={proseFont.value}
+                      onChange={(event) => proseFont.onChange(event.target.value)}
+                    />
+                  </span>
                 </label>
               ) : null}
             </>
@@ -182,21 +191,23 @@ export function EditorSettingsPanel({
                 <span className={settingsFieldLabelClassName}>
                   {t("settings.appearance.codeFont")}
                 </span>
-                <select
-                  className={`${settingsInputClassName} w-[220px] max-w-full max-[560px]:w-full`}
-                  value={isCustomCode ? "custom" : codeFont.value}
-                  onChange={(event) => {
-                    const val = event.target.value;
-                    codeFont.onChange(val === "custom" ? "CustomCodeFont" : val);
-                  }}
-                >
-                  {CODE_FONT_OPTIONS.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {opt.id ? opt.label : t("settings.appearance.fonts.followTheme")}
-                    </option>
-                  ))}
-                  <option value="custom">{t("settings.appearance.customCodeOption")}</option>
-                </select>
+                <span className={settingsFieldControlClassName}>
+                  <select
+                    className={settingsInputClassName}
+                    value={isCustomCode ? "custom" : codeFont.value}
+                    onChange={(event) => {
+                      const val = event.target.value;
+                      codeFont.onChange(val === "custom" ? "CustomCodeFont" : val);
+                    }}
+                  >
+                    {CODE_FONT_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.id ? opt.label : t("settings.appearance.fonts.followTheme")}
+                      </option>
+                    ))}
+                    <option value="custom">{t("settings.appearance.customCodeOption")}</option>
+                  </select>
+                </span>
               </label>
 
               {isCustomCode ? (
@@ -204,13 +215,15 @@ export function EditorSettingsPanel({
                   <span className={settingsFieldLabelClassName}>
                     {t("settings.appearance.customCodeFont")}
                   </span>
-                  <input
-                    type="text"
-                    className={`${settingsInputClassName} w-[220px] max-w-full max-[560px]:w-full`}
-                    placeholder={t("settings.appearance.customCodePlaceholder")}
-                    value={codeFont.value}
-                    onChange={(event) => codeFont.onChange(event.target.value)}
-                  />
+                  <span className={settingsFieldControlClassName}>
+                    <input
+                      type="text"
+                      className={settingsInputClassName}
+                      placeholder={t("settings.appearance.customCodePlaceholder")}
+                      value={codeFont.value}
+                      onChange={(event) => codeFont.onChange(event.target.value)}
+                    />
+                  </span>
                 </label>
               ) : null}
             </>
@@ -293,18 +306,20 @@ export function EditorSettingsPanel({
                   })}
                 </span>
               </span>
-              <input
-                id={ASSETS_INPUT_ID}
-                type="text"
-                className={`${settingsInputClassName} w-[220px] max-w-full max-[560px]:w-full`}
-                value={assetsDirectory.value}
-                onChange={(event) => assetsDirectory.onChange(event.target.value)}
-                placeholder={t("settings.editor.assetsPlaceholder", {
-                  defaultValue: "./assets 或 ${filename}.assets",
-                })}
-                spellCheck={false}
-                aria-describedby={ASSETS_HINT_ID}
-              />
+              <span className={settingsFieldControlClassName}>
+                <input
+                  id={ASSETS_INPUT_ID}
+                  type="text"
+                  className={settingsInputClassName}
+                  value={assetsDirectory.value}
+                  onChange={(event) => assetsDirectory.onChange(event.target.value)}
+                  placeholder={t("settings.editor.assetsPlaceholder", {
+                    defaultValue: "./assets 或 ${filename}.assets",
+                  })}
+                  spellCheck={false}
+                  aria-describedby={ASSETS_HINT_ID}
+                />
+              </span>
             </label>
           </div>
         </section>

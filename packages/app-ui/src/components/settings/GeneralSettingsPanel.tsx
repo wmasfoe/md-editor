@@ -4,6 +4,7 @@ import { SettingsCheckboxSwitch } from "./SettingsSwitch";
 import {
   settingsCardClassName,
   settingsDescriptionClassName,
+  settingsFieldControlClassName,
   settingsFieldLabelClassName,
   settingsFieldRowClassName,
   settingsGroupStackClassName,
@@ -59,17 +60,19 @@ export function GeneralSettingsPanel({
               <span className={settingsFieldLabelClassName}>
                 {t("settings.general.languageField")}
               </span>
-              <select
-                className={`${settingsInputClassName} w-[220px] max-w-full max-[560px]:w-full`}
-                value={language.value}
-                onChange={(event) => language.onChange(event.target.value as LanguageSetting)}
-              >
-                <option value="system">{t("settings.general.languageSystem")}</option>
-                <option value="zh">{t("settings.general.languageZh")}</option>
-                <option value="zh-Hant">{t("settings.general.languageZhHant")}</option>
-                <option value="en">{t("settings.general.languageEn")}</option>
-                <option value="ja">{t("settings.general.languageJa")}</option>
-              </select>
+              <span className={settingsFieldControlClassName}>
+                <select
+                  className={settingsInputClassName}
+                  value={language.value}
+                  onChange={(event) => language.onChange(event.target.value as LanguageSetting)}
+                >
+                  <option value="system">{t("settings.general.languageSystem")}</option>
+                  <option value="zh">{t("settings.general.languageZh")}</option>
+                  <option value="zh-Hant">{t("settings.general.languageZhHant")}</option>
+                  <option value="en">{t("settings.general.languageEn")}</option>
+                  <option value="ja">{t("settings.general.languageJa")}</option>
+                </select>
+              </span>
             </label>
           </div>
         </section>
