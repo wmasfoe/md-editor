@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.29.1 - 2026-12-10 (#353)
+
+- Settings field labels no longer collapse to one character per line; long hints such as Endpoint and the image asset directory stay on one line and fixed-width controls are back to 220px
+
 ## 0.29.0 - 2026-12-09 (#350)
 
 - A new Paper & Ink visual system: the sidebar, title bar, settings window, command palette and welcome screen now share borderless quiet controls and restrained frosted overlays instead of glassy floating orbs.
