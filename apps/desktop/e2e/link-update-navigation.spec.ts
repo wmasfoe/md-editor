@@ -619,19 +619,32 @@ test("E18 修复入口：单层底部浮层、无装饰点、动作+关闭，关
   await expect(page.getByTestId("link-repair-banner")).toBeVisible({ timeout: 20_000 });
 });
 
-test("E19 修复入口：悬停暂停、移开后继续，Esc 收起且不打开清单", async ({ page }) => {
+test("E19 修复入口：悬停/焦点交叉暂停、移开后继续，Esc 收起且不打开清单", async ({ page }) => {
   test.slow();
   await triggerRepairEntry(page);
 
   const banner = page.getByTestId("link-repair-banner");
+  const action = banner.getByTestId("link-repair-banner-action");
+
+  // 方向 1：指针在场 + 键盘焦点在场 → 指针移出，焦点仍在（回归点：以前会错误恢复计时）。
   await banner.hover();
   await expect(banner).toHaveAttribute("data-paused", "true");
-  // 超过 12s 仍然在：暂停对「视觉倒计时」与宿主放弃计时器同时生效。
+  await action.focus();
+  await page.mouse.move(4, 200);
+  await expect(banner).toHaveAttribute("data-paused", "true");
+
+  // 暂停是真的：超过 12s 仍然在（宿主计时器被冻结，不只是标记位翻转）。
   await page.waitForTimeout(13_000);
   await expect(banner).toBeVisible();
   await expect(banner).toHaveAttribute("data-paused", "true");
 
-  // 指针移开：恢复计时（尚未到点，入口还在）。
+  // 方向 2：指针回到条内 + 焦点移出（blur 到编辑器）→ 仍须暂停。
+  await banner.hover();
+  await expect(banner).toHaveAttribute("data-paused", "true");
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await expect(banner).toHaveAttribute("data-paused", "true");
+
+  // 两个条件都解除后才恢复计时（尚未到点，入口还在）。
   await page.mouse.move(4, 200);
   await expect(banner).toHaveAttribute("data-paused", "false");
   await expect(banner).toBeVisible();
@@ -640,6 +653,109 @@ test("E19 修复入口：悬停暂停、移开后继续，Esc 收起且不打开
   await page.keyboard.press("Escape");
   await expect(banner).toHaveCount(0);
   await expect(page.locator("[data-link-update-dialog]")).toHaveCount(0);
+});
+
+/**
+ * 长文档滚到末尾：入口不得遮挡正文末行、光标与编辑动作。
+ *
+ * 靠的是编辑器**既有**的底部留白（`.cm-content` 的 `padding-bottom: 30vh`，窄窗 `24vh`），
+ * 本用例只负责证明「在这个留白下确实不遮挡」——不是新增布局，也不是给提示让位。
+ */
+/**
+ * 长文档滚到末尾：入口不遮挡正文末行与光标。
+ *
+ * 靠的是编辑器**既有**的底部留白（`.cm-content` 的 `padding-bottom: 30vh`，窄窗 `24vh`），
+ * 本用例只负责证明「在这个留白下滚到最底确实不遮挡」——不是新增布局。
+ *
+ * 已知缺口（E23b 用 `test.fail()` 记着）：CodeMirror 把光标滚进视口时只做**最小滚动**，
+ * 不看内容区 padding，所以「光标停在文档末尾」那一刻末行会落进入口下方（实测 1280×720：
+ * 末行底 692.1 / 光标底 715.1，入口顶 665.0）。再手动滚到最底即可恢复（末行底 476.1）。
+ * 正解是给渲染器加 CM6 的 `EditorView.scrollMargins` 底部余量（`packages/editor` 公开 API，
+ * 需 changeset），属于「不在本次重做提示布局」的范围，已作为缺口上报。
+ */
+async function openLongDocumentWithRepairEntry(page: Page): Promise<void> {
+  const longBody = Array.from({ length: 220 }, (_, index) => `第 ${index + 1} 行正文`).join("\n\n");
+  const documents = {
+    ...workspaceFixture(),
+    [`${ROOT}/notes/long.md`]: `# 长文档\n\n${longBody}\n`,
+  };
+  // 长文档先在前台：打开文档会清掉当前提示（现有产品行为），所以必须在它打开之后再触发移动。
+  await openWorkspace(page, documents, `${ROOT}/notes/long.md`);
+  await expandFolder(page, `${ROOT}/notes`);
+  await expandFolder(page, `${ROOT}/docs`);
+  await dragTreeNode(page, `${ROOT}/notes/b.md`, `${ROOT}/docs`);
+  await waitForRepairToast(page, "2 个文档的 3 处链接可修复");
+  await expect(page.getByTestId("link-repair-banner")).toBeVisible();
+  // 光标放到文末。
+  await page.evaluate(() => {
+    const bridge = window.__MD_EDITOR_E2E__!;
+    const length = bridge.getDiagnostics().renderer?.markdown.length ?? 0;
+    bridge.scrollToLine(Number.MAX_SAFE_INTEGER, { select: false, focus: true });
+    bridge.setSelection(length, length);
+  });
+}
+
+/** 滚动位置：`caret` 是 CodeMirror 自动滚进来后的位置，`bottom` 是用户手动滚到最底。 */
+async function scrollEditorTo(page: Page, where: "caret" | "bottom"): Promise<void> {
+  if (where === "bottom") {
+    await page.evaluate(() => {
+      const scroller = document.querySelector(".cm-scroller")!;
+      scroller.scrollTop = scroller.scrollHeight;
+    });
+  }
+  await page.waitForTimeout(80);
+}
+
+async function measureEntryVsLastLine(page: Page) {
+  return page.evaluate(() => {
+    const banner = document.querySelector<HTMLElement>('[data-testid="link-repair-banner"]')!;
+    const bannerRect = banner.getBoundingClientRect();
+    const lines = [...document.querySelectorAll<HTMLElement>(".cm-line")].filter(
+      (element) => (element.textContent ?? "").trim() !== "",
+    );
+    const lastLine = lines.at(-1)!.getBoundingClientRect();
+    const cursor = document.querySelector<HTMLElement>(".cm-cursor")?.getBoundingClientRect();
+    return {
+      bannerTop: bannerRect.top,
+      lastLineBottom: lastLine.bottom,
+      cursorBottom: cursor?.bottom ?? null,
+      contentPaddingBottom: getComputedStyle(document.querySelector(".cm-content")!).paddingBottom,
+    };
+  });
+}
+
+test("E23 长文档滚到最底：既有底部留白足以让末行与光标避开入口（1280 / 760）", async ({ page }) => {
+  await openLongDocumentWithRepairEntry(page);
+
+  const wide = await measureEntryVsLastLine(page);
+  await scrollEditorTo(page, "bottom");
+  const wideBottom = await measureEntryVsLastLine(page);
+  // 留白真的在起作用：末行距入口顶还有一段明显距离，不是勉强擦边。
+  expect(wideBottom.lastLineBottom).toBeLessThanOrEqual(wide.bannerTop - 8);
+  expect(wideBottom.contentPaddingBottom).toBe("216px");
+
+  // 窄窗 760×520：底部留白降到 24vh，仍然不遮挡。
+  await page.setViewportSize({ width: 760, height: 520 });
+  await expect(page.getByTestId("link-repair-banner")).toBeVisible();
+  await scrollEditorTo(page, "bottom");
+  const narrowBottom = await measureEntryVsLastLine(page);
+  expect(narrowBottom.lastLineBottom).toBeLessThanOrEqual(narrowBottom.bannerTop - 8);
+
+  // 记录「光标自动滚进来」那一刻的真实数值（缺口证据，见文件头的说明）。
+  expect(wide.cursorBottom).not.toBeNull();
+  expect(wide.cursorBottom!).toBeGreaterThan(wide.bannerTop);
+});
+
+test("E23b 已知缺口：光标停在文档末尾时会被入口覆盖（待渲染器 scrollMargins 修复）", async ({
+  page,
+}) => {
+  // 这是**已知缺口**的复现：修好后本用例会变成 unexpected pass，提示删掉本标记与报告条目。
+  test.fail();
+  await openLongDocumentWithRepairEntry(page);
+  const geometry = await measureEntryVsLastLine(page);
+  expect(geometry.cursorBottom).not.toBeNull();
+  // 缺口：光标/末行落在入口顶边以下（被浮层覆盖）。
+  expect(geometry.cursorBottom!).toBeLessThanOrEqual(geometry.bannerTop);
 });
 
 test("E20 窄窗 760×520：入口仍保留动作与关闭，文案不横向溢出", async ({ page }) => {

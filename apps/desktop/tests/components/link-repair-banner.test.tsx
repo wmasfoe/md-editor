@@ -60,6 +60,11 @@ async function renderWithStore(): Promise<void> {
   await act(async () => root.render(<LinkRepairBanner toast={toast} />));
 }
 
+/** 当前提示是否处于暂停态（宿主计时器据此停表）。 */
+function isPausedToast(): boolean {
+  return useToastStore.getState().toast?.paused === true;
+}
+
 function banner(): HTMLElement | null {
   return container.querySelector<HTMLElement>('[data-testid="link-repair-banner"]');
 }
@@ -188,63 +193,115 @@ describe("链接修复入口：Esc", () => {
 });
 
 describe("链接修复入口：悬停/焦点暂停", () => {
-  it("悬停即暂停：超过 12s 也不会自动收起，离开后在剩余时间上继续", async () => {
+  /** 指针进入 / 离开（React 的 onMouseEnter/Leave 由 mouseover/mouseout 合成）。 */
+  async function pointer(eventName: "mouseover" | "mouseout"): Promise<void> {
+    await act(async () => {
+      banner()!.dispatchEvent(new MouseEvent(eventName, { bubbles: true }));
+    });
+  }
+
+  /** 焦点进入条内 / 离开条内（`relatedTarget` 为空表示焦点离开了整条提示）。 */
+  async function focus(
+    eventName: "focusin" | "focusout",
+    relatedTarget?: EventTarget,
+  ): Promise<void> {
+    await act(async () => {
+      banner()!.dispatchEvent(
+        new FocusEvent(eventName, { bubbles: true, relatedTarget: relatedTarget as EventTarget }),
+      );
+    });
+  }
+
+  it("指针移出但焦点仍在条内：必须继续暂停（现状会错误恢复计时）", async () => {
+    showLinkRepairToast({ label: t("linksRepair.action"), run: vi.fn() }, 12_000);
+    await renderBanner();
+
+    await pointer("mouseover");
+    await focus("focusin"); // 键盘焦点落到动作上
+    expect(isPausedToast()).toBe(true);
+
+    // 指针移出条外，但焦点还停在条内的按钮上。
+    await pointer("mouseout");
+    expect(isPausedToast()).toBe(true);
+    expect(banner()?.getAttribute("data-paused")).toBe("true");
+  });
+
+  it("焦点移出但指针仍在条内：必须继续暂停（现状会错误恢复计时）", async () => {
+    showLinkRepairToast({ label: t("linksRepair.action"), run: vi.fn() }, 12_000);
+    await renderBanner();
+
+    await focus("focusin");
+    await pointer("mouseover");
+    expect(isPausedToast()).toBe(true);
+
+    // 焦点离开条外（例如 Shift+Tab 回到编辑器），但指针还停在提示上。
+    await focus("focusout");
+    expect(isPausedToast()).toBe(true);
+    expect(banner()?.getAttribute("data-paused")).toBe("true");
+  });
+
+  it("条内 Tab 移动不算焦点离开：相关目标仍在条内时保持暂停", async () => {
+    showLinkRepairToast({ label: t("linksRepair.action"), run: vi.fn() }, 12_000);
+    await renderBanner();
+
+    const dismissButton = container.querySelector<HTMLElement>(
+      '[data-testid="link-repair-banner-dismiss"]',
+    )!;
+    await focus("focusin");
+    // 焦点从消息区移到关闭钮：`relatedTarget` 仍在条内。
+    await focus("focusout", dismissButton);
+    expect(isPausedToast()).toBe(true);
+  });
+
+  it("两个条件都解除后才恢复：剩余时间由宿主计时器继续，提示本身不自己倒计时", async () => {
     vi.useFakeTimers();
     showLinkRepairToast({ label: t("linksRepair.action"), run: vi.fn() }, 12_000);
     await renderBanner();
 
-    // 悬停 3s 后进入暂停。
-    await act(async () => {
-      vi.advanceTimersByTime(3_000);
-    });
-    await act(async () => {
-      banner()!.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
-    });
-    expect(useToastStore.getState().toast?.paused).toBe(true);
+    await pointer("mouseover");
+    await focus("focusin");
+    await pointer("mouseout"); // 只剩焦点
+    expect(isPausedToast()).toBe(true);
+    await focus("focusout"); // 全部解除
+    expect(isPausedToast()).toBe(false);
 
-    // 暂停期间远超总时长：入口仍在（视觉倒计时与宿主放弃计时器都停住）。
+    // 组件不再自己持有倒计时：时间流逝只影响宿主计时器，提示不会被单方面清掉。
     await act(async () => {
       vi.advanceTimersByTime(30_000);
     });
     expect(useToastStore.getState().toast).not.toBeNull();
-    expect(banner()).toBeTruthy();
-
-    // 移开：剩余 9s 继续，未到点不收起。
-    await act(async () => {
-      banner()!.dispatchEvent(new MouseEvent("mouseout", { bubbles: true }));
-    });
-    expect(useToastStore.getState().toast?.paused).toBe(false);
-    await act(async () => {
-      vi.advanceTimersByTime(8_000);
-    });
-    expect(useToastStore.getState().toast).not.toBeNull();
-
-    // 剩余时间跑完：自动收起（入口消失，宿主据此走既有放弃语义）。
-    await act(async () => {
-      vi.advanceTimersByTime(1_500);
-    });
-    expect(useToastStore.getState().toast).toBeNull();
   });
 
-  it("键盘焦点进入条内即暂停，焦点离开才继续", async () => {
-    vi.useFakeTimers();
-    showLinkRepairToast({ label: t("linksRepair.action"), run: vi.fn() }, 12_000);
-    await renderBanner();
+  it("暂停回写按 toast.id 校验：旧提示的迟到清理不会改到替换后的新提示", async () => {
+    act(() =>
+      useToastStore
+        .getState()
+        .showToast(FULL_MESSAGE, { label: t("linksRepair.action"), run: vi.fn() }, 12_000, {
+          kind: "link-repair",
+          shortMessage: SHORT_MESSAGE,
+        }),
+    );
+    const staleId = useToastStore.getState().toast!.id;
 
-    await act(async () => {
-      banner()!.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
-    });
+    // 新提示接管（旧提示的清理回调此刻可能才姗姗来迟）。
+    act(() =>
+      useToastStore
+        .getState()
+        .showToast(FULL_MESSAGE, { label: t("linksRepair.action"), run: vi.fn() }, 12_000, {
+          kind: "link-repair",
+          shortMessage: SHORT_MESSAGE,
+        }),
+    );
+    const currentId = useToastStore.getState().toast!.id;
+    expect(currentId).not.toBe(staleId);
+
+    act(() => useToastStore.getState().setToastPaused(currentId, true));
     expect(useToastStore.getState().toast?.paused).toBe(true);
 
-    await act(async () => {
-      vi.advanceTimersByTime(20_000);
-    });
-    expect(useToastStore.getState().toast).not.toBeNull();
-
-    await act(async () => {
-      banner()!.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
-    });
-    expect(useToastStore.getState().toast?.paused).toBe(false);
+    // 迟到回写：带着旧 id 的「恢复」必须被忽略。
+    act(() => useToastStore.getState().setToastPaused(staleId, false));
+    expect(useToastStore.getState().toast?.paused).toBe(true);
+    expect(useToastStore.getState().toast?.id).toBe(currentId);
   });
 });
 

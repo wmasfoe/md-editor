@@ -50,8 +50,14 @@ export interface ToastStore {
     durationMs?: number,
     variant?: ToastVariant,
   ) => void;
-  /** 暂停 / 恢复当前提示的倒计时（只对支持暂停的入口有意义，见 `ToastState.paused`）。 */
-  setToastPaused: (paused: boolean) => void;
+  /**
+   * 暂停 / 恢复**指定提示**的倒计时。
+   *
+   * 必须带 `id`：呈现层的暂停回写会在卸载、替换之后「姗姗来迟」，不带 id 的写入会把
+   * 刚刚上屏的新提示错误地标成未暂停（或把它的暂停状态抹掉），让剩余时间重算。
+   * 过期 id 的写入直接丢弃，不产生任何状态变更（也就不会惊动订阅方）。
+   */
+  setToastPaused: (id: number, paused: boolean) => void;
 }
 
 // toast 用 id 强制同文案也能重新触发展示动画；自增避免同一毫秒内替换时撞 id。
@@ -75,11 +81,13 @@ export const useToastStore = create<ToastStore>((set) => ({
       },
     });
   },
-  setToastPaused: (paused) =>
+  setToastPaused: (id, paused) =>
     set((state) => {
       const toast = state.toast;
-      // 同一状态不产生新对象：暂停态每帧都可能被写回，无变化时不该惊动订阅方。
-      if (!toast || (toast.paused ?? false) === paused) return state;
+      // 迟到 / 过期的回写（旧提示的卸载清理）不能改到替换后的新提示。
+      if (!toast || toast.id !== id) return state;
+      // 同一状态不产生新对象：暂停态可能在每次渲染时被重复写回。
+      if ((toast.paused ?? false) === paused) return state;
       return { toast: { ...toast, paused } };
     }),
 }));

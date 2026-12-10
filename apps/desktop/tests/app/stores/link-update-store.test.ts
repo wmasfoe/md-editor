@@ -691,7 +691,7 @@ describe("link update store 提示与放弃", () => {
     expect(useLinkUpdateStore.getState().mergedPlan).toBeNull();
   });
 
-  it("S10 修复提示超时后自动放弃队列（编辑器本地隐藏不回写 store）", async () => {
+  it("S10 入口到期：同一个计时器收起入口并放弃队列（12s）", async () => {
     vi.useFakeTimers();
     try {
       const documents = renamedDocuments();
@@ -701,11 +701,49 @@ describe("link update store 提示与放弃", () => {
       await runMove(index, MOVE_B_TO_C, 1);
       await vi.advanceTimersByTimeAsync(0);
       expect(pendingPlans()).toHaveLength(1);
+      const toastId = useToastStore.getState().toast?.id;
+      expect(toastId).toBeTruthy();
 
-      await vi.advanceTimersByTimeAsync(12_500);
+      await vi.advanceTimersByTimeAsync(11_999);
+      // 未到点：入口与队列都还在。
+      expect(useToastStore.getState().toast?.id).toBe(toastId);
+      expect(pendingPlans()).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(1);
+      // 同一刻收尾：入口消失 + 队列放弃，不存在只完成一半的中间态。
+      expect(useToastStore.getState().toast).toBeNull();
       expect(pendingPlans()).toEqual([]);
       expect(useLinkUpdateStore.getState().mergedPlan).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("S10b 暂停冻结同一计时器：超时也不丢队列，恢复后在剩余时间上到期", async () => {
+    vi.useFakeTimers();
+    try {
+      const documents = renamedDocuments();
+      const index = createFakeIndexStore({ workspaceRoot: ROOT, documents });
+      connect(index, existingPaths(`${ROOT}/docs/c.md`));
+
+      await runMove(index, MOVE_B_TO_C, 1);
+      await vi.advanceTimersByTimeAsync(0);
+      const toastId = useToastStore.getState().toast!.id;
+
+      await vi.advanceTimersByTimeAsync(4_000); // 已走过 4s
+      useToastStore.getState().setToastPaused(toastId, true);
+      await vi.advanceTimersByTimeAsync(60_000); // 悬停 60s
+      expect(useToastStore.getState().toast?.id).toBe(toastId);
+      expect(pendingPlans()).toHaveLength(1);
+
+      useToastStore.getState().setToastPaused(toastId, false);
+      await vi.advanceTimersByTimeAsync(7_999); // 剩余 8s 未走完
+      expect(useToastStore.getState().toast?.id).toBe(toastId);
+      expect(pendingPlans()).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(1);
       expect(useToastStore.getState().toast).toBeNull();
+      expect(pendingPlans()).toEqual([]);
     } finally {
       vi.useRealTimers();
     }

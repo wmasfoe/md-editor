@@ -8,21 +8,41 @@
 - 统一基准是主窗口视觉位置；新增窗口不要按自己的标题栏高度重新推导坐标。
 - 主窗口配置参数：
   - traffic-light 左侧 inset：`9px`
-  - traffic-light 垂直 inset：`18px`
+  - traffic-light 垂直 inset：`30px`
 - 动态设置窗口与关于窗口参数：
   - traffic-light 左侧 inset：`9px`
-  - traffic-light 垂直 inset：`18px`
+  - traffic-light 垂直 inset：`30px`
   - 水平与垂直补偿收敛为 `0px`，全窗口统一基准，彻底杜绝主窗口 resize 期间因基线冲突导致的按钮跳变与抖动。
-- 这里的 `y` 不是普通 CSS 顶部坐标。Tauri/Wry 会把它作为 `traffic_light_inset` 处理；同一个 y 值在 `tauri.conf.json` 主窗口和 Rust 动态 `WebviewWindowBuilder` 创建的窗口里可能呈现出不同视觉位置。
-- 不要用 `(标题栏高度 - 按钮尺寸) / 2` 这类公式重新计算。实际目标是让新窗口和主窗口的红黄绿按钮视觉对齐。
+- **`30` 不是随手挑的数：`关闭按钮高度 14 + inset 30 = 44`，正好等于前端自绘顶栏的高度（`AppTitleBar` 的 `h-11 = 44px`，DESIGN.md §5.1）。**
+  原生侧（`window_chrome.rs`）把 titlebar 容器高度设置成这个值，并在容器内把三颗按钮**垂直居中**，
+  圆心因此落在距窗口顶 `22px`（= 顶栏中心），与侧栏切换钮的图标圆心共线。
+  历史值 `18` 让容器只有 `32px`，AppKit 会把按钮钉在距窗口顶 `16px` 处，比顶栏中心高 `6px`。
+- 这里的 `y` 不是普通 CSS 顶部坐标。Tauri/Wry 会把它作为 `traffic_light_inset` 处理成「容器高度 = 按钮高度 + y」；
+  AppKit 本身**不会**跟着容器高度垂直居中三颗按钮，居中必须由原生侧显式做（见「修改入口」）。
+- 不要用 `(标题栏高度 - 按钮尺寸) / 2` 这类公式重新计算目标圆心：容器高度由 inset 决定，
+  圆心由原生居中决定；实际目标是让所有窗口的红黄绿按钮视觉对齐顶栏中心。
 - 前端自绘标题栏继续优先复用 `AppTitleBar`，但原生按钮位置以主窗口 `trafficLightPosition` 为准。
 - 设置窗口等动态创建窗口，必须显式记录相对主窗口的补偿值，并用测试锁住主窗口基线。
 
 ## 修改入口
 
-- 主窗口：`apps/desktop/src-tauri/tauri.conf.json` 的 `app.windows[0].trafficLightPosition`。
-- 动态设置窗口：`apps/desktop/src-tauri/src/settings_window.rs` 的 `APP_MAIN_TRAFFIC_LIGHT_LEFT`、`APP_MAIN_TRAFFIC_LIGHT_VERTICAL_INSET`、`SETTINGS_TRAFFIC_LIGHT_HORIZONTAL_COMPENSATION` 和 `SETTINGS_TRAFFIC_LIGHT_VERTICAL_COMPENSATION`。
-- 一致性保护：`settings_window.rs` 里的 `dynamic_settings_window_tracks_main_window_traffic_light_baseline` 测试会校验动态窗口仍以主窗口配置为基线。
+- 主窗口：`apps/desktop/src-tauri/tauri.conf.json` 的 `app.windows[0].trafficLightPosition`（`x: 9`、`y: 30`）。
+- 基线常量（所有窗口共用）：`apps/desktop/src-tauri/src/window_chrome.rs` 的
+  `APP_MAIN_TRAFFIC_LIGHT_LEFT`、`APP_MAIN_TRAFFIC_LIGHT_VERTICAL_INSET`（`30.0`）；
+  `settings_window.rs` / `about_window.rs` 只在此基础上加补偿项（当前均为 `0`）。
+- 垂直居中：同一个 `window_chrome.rs` 里的 `calculate_traffic_light_frame_update`
+  计算容器高度与「按钮还需向下平移多少」，`apply_traffic_light_position_to_ns_window` 把它落到
+  AppKit 按钮上（幂等：重复调用位移为 `0`）。主窗口在启动、live resize 结束与
+  `ScaleFactorChanged` 后走这条路径。
+- 动态设置 / 关于窗口：建窗后调用 `normalize_auxiliary_window_traffic_lights`，复用同一套居中，
+  因此子窗口不会比主窗口高一截。
+- 一致性保护（缺一不可）：
+  - `settings_window.rs` 的 `dynamic_settings_window_tracks_main_window_traffic_light_baseline`、
+    `about_window.rs` 的 `about_window_tracks_main_window_traffic_light_baseline`：子窗口基线必须等于主窗口配置；
+  - `window_chrome.rs` 的 `configured_inset_keeps_container_as_tall_as_the_frontend_title_bar`：
+    `14 + inset` 必须等于前端 `h-11` 的 `44`；
+  - `window_chrome.rs` 的 `frame_update_matches_tao_traffic_light_inset_rules`：容器高度、
+    按钮 x 位置与垂直位移（目标圆心 = 容器中心）必须同时成立。
 
 ## 标题栏内部布局契约（标题 vs 控制区）
 
@@ -49,8 +69,9 @@
 
 1. 如果窗口使用系统默认标题栏，不需要套用本规范。
 2. 如果窗口使用 overlay 标题栏，先确认是否能复用 `AppTitleBar`。
-3. 如果是 `tauri.conf.json` 里的主窗口式配置，使用统一基线 `x=9`、`y=18`。
-4. 如果是 Rust 动态 `WebviewWindowBuilder`，同样使用统一基线 `x=9`、`y=18`。
+3. 如果是 `tauri.conf.json` 里的主窗口式配置，使用统一基线 `x=9`、`y=30`（容器高度 `44` 必须等于前端顶栏高度）。
+4. 如果是 Rust 动态 `WebviewWindowBuilder`，同样使用统一基线 `x=9`、`y=30`，建窗后调用
+   `normalize_auxiliary_window_traffic_lights` 让三颗按钮在容器内垂直居中。
 5. 给标题栏或非交互 header 区域保留可靠拖拽行为。
 6. 修改后至少运行：
    - `cargo fmt --manifest-path apps/desktop/src-tauri/Cargo.toml -- --check`

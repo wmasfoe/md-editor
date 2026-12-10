@@ -248,15 +248,20 @@ let retryable: RetryableLinkUpdate[] = [];
 let shownToastId: number | null = null;
 /** 我们这一条提示还在屏幕上吗（提示被替换/清空都算消失）。 */
 let toastVisible = false;
+/** 修复入口的存活时长：入口收起与队列放弃共用这一个数，不再出现第二套计时。 */
+const REPAIR_TOAST_DURATION_MS = 12_000;
+
 /**
- * 修复提示的超时计时器：编辑器 toast 自动隐藏不会回写 store，放弃语义必须由这里收口。
+ * 修复入口**唯一**的计时器：到期同时做两件事——收起入口、执行现有的队列放弃语义
+ * （`resetQueue` → `publishQueue` → `hideRepairToast`）。呈现层不再自己排倒计时，
+ * 因此不存在「入口已消失、队列还在」或反过来的漂移。
  *
- * 用可暂停的原语（`pausable-timer.ts`）而不是裸 `setTimeout`：入口被悬停/聚焦时要停表、
+ * 用可暂停的原语（`pausable-timer.ts`）而不是裸 `setTimeout`：入口被悬停 / 聚焦时要停表，
  * 离开后在剩余时间上继续，否则用户正盯着提示看、后台却已经把计划丢弃了。
  */
 const toastGiveUpTimer = createPausableTimer();
 
-/** 重新开始一段放弃计时（从 `delayMs` 起算）。 */
+/** 重新开始一段放弃计时（从 `delayMs` 起算；到期收起入口并放弃队列）。 */
 function armToastTimer(delayMs: number): void {
   toastGiveUpTimer.arm(delayMs, () => {
     if (useLinkUpdateStore.getState().dialogOpen) return;
@@ -312,7 +317,7 @@ export function connectLinkUpdate(input: LinkUpdateConnectInput): void {
   );
 
   // 提示被替换 / 被显式关闭：视为用户放弃当前队列。
-  // 注意：编辑器 toast 自动隐藏只改本地渲染状态，不会写回 store；超时放弃由 `toastTimer` 负责。
+  // 超时这条路径也走同一处：计时器到期 → `resetQueue` → `hideRepairToast` 清空提示，订阅随即收尾。
   connectionDisposers.push(
     useToastStore.subscribe((state) => {
       if (state.toast?.id === shownToastId) {
@@ -661,7 +666,7 @@ function showRepairToast(merged: LinkUpdatePlan | null): void {
       label: t("linksRepair.action"),
       run: () => useLinkUpdateStore.getState().openDialog(),
     },
-    12_000,
+    REPAIR_TOAST_DURATION_MS,
     // 显式声明入口类型（不按翻译后的文案推断）：这条提示走编辑区底部的低对比浮层，
     // 并带上窄窗用的短版文案；长版仍是完整播报与悬停提示的依据。
     {
@@ -671,9 +676,9 @@ function showRepairToast(merged: LinkUpdatePlan | null): void {
   );
   shownToastId = useToastStore.getState().toast?.id ?? null;
   toastVisible = shownToastId !== null;
-  // 略晚于 toast 自身的 12s 展示时长：让「自动消失」也走同一套放弃语义，
-  // 否则队列会留在内存里、却再也没有可点击的入口。
-  armToastTimer(12_500);
+  // 与提示同一段时长：到期就收起入口并放弃队列（`publishQueue`/`hideRepairToast` 收尾），
+  // 不再让呈现层和 store 各排一套计时器。
+  armToastTimer(REPAIR_TOAST_DURATION_MS);
 }
 
 /**

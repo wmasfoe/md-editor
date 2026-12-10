@@ -22,9 +22,6 @@ import { useToastStore, type ToastState } from "./stores/toast-store";
  * - 收起（点击关闭 / `Esc` / 超时）只是关掉入口，修复队列本身的生命周期由 `link-update-store` 决定。
  */
 
-/** 缺省展示时长：与 `link-update-store` 的 12s 提示保持一致。 */
-const DEFAULT_DURATION_MS = 12_000;
-
 /** 收起入口 = 清空提示（宿主订阅到「提示已不在」后走既有的放弃语义）。 */
 function dismiss(): void {
   useToastStore.getState().showToast(null);
@@ -45,14 +42,20 @@ export function LinkRepairBanner({ toast }: { readonly toast: ToastState | null 
 
 function LinkRepairBannerContent({ toast }: { readonly toast: ToastState }) {
   const { t } = useTranslation();
-  const [isPaused, setIsPaused] = useState(false);
+  // 暂停条件恒等于「指针在提示内 **或** 焦点在提示内」：
+  // 两个来源各自记账，而不是谁离开就把暂停关掉——否则「焦点还在按钮上、指针已移出」
+  // 或「指针还停在提示上、焦点已回到编辑器」都会错误地恢复倒计时。
+  const [isPointerInside, setIsPointerInside] = useState(false);
+  const [isFocusInside, setIsFocusInside] = useState(false);
+  const isPaused = isPointerInside || isFocusInside;
   const slotRef = useRef<HTMLSpanElement>(null);
   const measurerRef = useRef<HTMLSpanElement>(null);
   const showsLongMessage = useFitsInSlot(slotRef, measurerRef, toast.message, toast.shortMessage);
   const visibleMessage = showsLongMessage ? toast.message : (toast.shortMessage ?? toast.message);
 
-  usePausableDismiss(toast.durationMs ?? DEFAULT_DURATION_MS, isPaused);
-  usePausedStateSync(isPaused);
+  // 倒计时只有一份，归宿主（`link-update-store`）所有：它到期时既收起入口、也执行
+  // 现有的队列放弃语义。组件只负责把暂停状态按 id 写回，不再自己排计时器。
+  usePausedStateSync(toast.id, isPaused);
   useEscapeToDismiss();
 
   return (
@@ -71,13 +74,13 @@ function LinkRepairBannerContent({ toast }: { readonly toast: ToastState }) {
         aria-live="polite"
         aria-atomic="true"
         // 暂停信号只挂在指针/焦点事件上：进入即停，离开即续，术语与常见通知条一致。
-        onMouseEnter={() => setIsPaused(true)}
-        onMouseLeave={() => setIsPaused(false)}
-        onFocus={() => setIsPaused(true)}
+        onMouseEnter={() => setIsPointerInside(true)}
+        onMouseLeave={() => setIsPointerInside(false)}
+        onFocus={() => setIsFocusInside(true)}
         onBlur={(event) => {
-          // 焦点在两个按钮之间移动（relatedTarget 仍在条内）不算离开。
+          // 焦点在条内两个按钮之间移动（relatedTarget 仍在条内）不算离开。
           if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
-          setIsPaused(false);
+          setIsFocusInside(false);
         }}
         className={cx(
           // 单层低对比浮层：一个色阶（`--theme-bg-muted`）承担结构，发丝边与轻投影只做氛围，
@@ -187,40 +190,27 @@ function useFitsInSlot(
 }
 
 /**
- * 可暂停的自动收起。
+ * 把暂停态写回提示 store（宿主的放弃计时器据此同步暂停/继续）。
  *
- * 每次出现都是新的组件实例（外层按 `toast.id` 给了 `key`），所以这里只需处理
- * 「暂停 → 记住剩余时间；恢复 → 在剩余时间上继续」。
+ * 两处都要按 `toast.id` 校验：写入本身用**当前** id，卸载清理用**最后一次渲染**的 id
+ * （用 ref 记住，不把 id 放进 deps）。这样旧提示的迟到清理不会改到替换后的新提示，
+ * 也不会因为每次暂停切换都先写一次 `false` 而让剩余时间被重算。
  */
-function usePausableDismiss(durationMs: number, isPaused: boolean): void {
-  const remainingRef = useRef(durationMs);
-  const startedAtRef = useRef(0);
+function usePausedStateSync(toastId: number, isPaused: boolean): void {
+  const toastIdRef = useRef(toastId);
+  toastIdRef.current = toastId;
 
   useEffect(() => {
-    if (isPaused) {
-      return;
-    }
-    startedAtRef.current = Date.now();
-    const timer = window.setTimeout(() => {
-      remainingRef.current = 0;
-      dismiss();
-    }, remainingRef.current);
-    return () => {
-      window.clearTimeout(timer);
-      remainingRef.current = Math.max(
-        0,
-        remainingRef.current - (Date.now() - startedAtRef.current),
-      );
-    };
-  }, [isPaused]);
-}
+    useToastStore.getState().setToastPaused(toastId, isPaused);
+  }, [toastId, isPaused]);
 
-/** 把暂停态写回提示 store：宿主的放弃计时器据此同步暂停/继续。 */
-function usePausedStateSync(isPaused: boolean): void {
-  useEffect(() => {
-    useToastStore.getState().setToastPaused(isPaused);
-    return () => useToastStore.getState().setToastPaused(false);
-  }, [isPaused]);
+  // 卸载（提示被替换 / 组件被挪走）时解除暂停，避免宿主计时器被永久冻住。
+  useEffect(
+    () => () => {
+      useToastStore.getState().setToastPaused(toastIdRef.current, false);
+    },
+    [],
+  );
 }
 
 /**
