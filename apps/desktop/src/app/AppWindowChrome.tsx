@@ -21,25 +21,11 @@ export interface AppToast {
   readonly durationMs?: number;
 }
 
-/**
- * macOS 原生交通灯贴着**窗口顶边**绘制（Retina 实测灯心 ≈ `y = 16pt`），而 `44px` (`h-11`)
- * 顶栏是 `items-center`，内容默认居中线在 `y = 22px` —— 两者差约 6px，视觉上侧栏按钮比灯更低。
- *
- * 对齐契约：让紧邻交通灯的那一组工具从**顶边**开始只占 `32px` (`h-8`) 并在组内垂直居中，
- * 28px 按钮中心即落在 `y = 16px`，与灯心齐平；外层 `44px` 行高与整行其它元素（标题、右侧状态区）
- * 完全不变，仍居中在 `y = 22px`。
- *
- * 只用于「主顶栏的左侧工具组」与「侧栏顶行的整组工具」，且只在 macOS 原生标题栏可见时启用；
- * 其它平台保持整行居中，不做任何补偿（原生灯不存在的平台没有人需要对齐）。
- */
-export const macTrafficLightAlignedToolsClassName = "h-8 self-start";
-
 export function AppTitleBar({
   leftActions,
   actions,
   title,
   hasWindowControlsInset = false,
-  hasNativeTrafficLights = false,
   isDirty = false,
   isVisible,
   titleAlign = "start",
@@ -50,11 +36,6 @@ export function AppTitleBar({
   readonly actions?: ReactNode;
   readonly title?: string;
   readonly hasWindowControlsInset?: boolean;
-  /**
-   * macOS 原生交通灯可见时为 true：`leftActions` 组改走「顶边 32px 高 + 组内居中」的对齐，
-   * 与灯心同一水平线（见 `macTrafficLightAlignedToolsClassName`）。其它平台保持整行居中。
-   */
-  readonly hasNativeTrafficLights?: boolean;
   readonly isDirty?: boolean;
   readonly isVisible: boolean;
   readonly titleAlign?: "start" | "center";
@@ -83,11 +64,7 @@ export function AppTitleBar({
       {leftActions ? (
         <div
           data-testid="title-bar-left-actions"
-          className={cx(
-            "flex shrink-0 items-center",
-            // macOS 原生交通灯贴窗口顶边：这一组从顶边起占 32px，按钮中心落在 16px。
-            hasNativeTrafficLights && macTrafficLightAlignedToolsClassName,
-          )}
+          className="flex shrink-0 items-center"
           onMouseDown={(event) => event.stopPropagation()}
           onDoubleClick={(event) => event.stopPropagation()}
         >

@@ -354,9 +354,6 @@ function MainApp({
             isDirty={!graphOpen && snapshot.isDirty}
             isVisible={shouldShowOverlayTitleBar}
             hasWindowControlsInset={!isSidebarVisible}
-            // 侧栏开关紧邻 macOS 原生交通灯：交给顶栏把这一组对齐到灯心（16px），
-            // 非 macOS 时保持整行居中。
-            hasNativeTrafficLights={shouldShowOverlayTitleBar}
             titleAlign="center"
             titleIcon={
               !graphOpen && (hasActiveDocument || openedAsset !== null) ? "ink-dot" : undefined
