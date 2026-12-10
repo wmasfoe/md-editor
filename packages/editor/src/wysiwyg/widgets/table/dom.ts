@@ -227,6 +227,8 @@ export const CELL_LINE_BREAK_ATTRIBUTE = "data-md-cell-line-break";
 /** 真实换行在源码里的原始拼写（`<br />` / `<BR>` …），保证只改相邻文字时不改写字节。 */
 export const CELL_LINE_BREAK_SOURCE_ATTRIBUTE = "data-md-cell-line-break-source";
 export const CELL_CARET_ANCHOR_CLASS = "cm-md-table-widget__cell-caret-anchor";
+/** 本模块自己插入的占位元素（不是用户字符）：序列化时只剔除这个元素，不剥任何用户字符。 */
+export const CELL_CARET_PLACEHOLDER_ATTRIBUTE = "data-md-cell-caret-placeholder";
 
 type CellSegment =
   | { readonly kind: "text"; readonly value: string }
@@ -322,11 +324,17 @@ export function insertCellLineBreak(editor: HTMLElement): void {
   const document = editor.ownerDocument;
   const selection = document.getSelection();
   const br = createCellLineBreakElement(document, "<br>");
-  // 光标锚点用专用元素承载：不写进用户内容、抽取时整体忽略；用户自己输入的
-  // 零宽空格只出现在普通文本节点里，不会被误删。
+  // 光标锚点：一个**非可编辑占位元素** + 其后一个空文本节点作为真正的落点。
+  // 占位只用于给浏览器一个稳定的第二行位置；它不是用户字符，序列化时按元素整体剔除，
+  // 因此用户在锚点内输入的任何字符（包括用户自己的零宽空格）都原样保留。
   const anchor = document.createElement("span");
   anchor.className = CELL_CARET_ANCHOR_CLASS;
-  anchor.append(document.createTextNode("\u200b"));
+  const placeholder = document.createElement("span");
+  placeholder.setAttribute(CELL_CARET_PLACEHOLDER_ATTRIBUTE, "true");
+  placeholder.contentEditable = "false";
+  placeholder.append(document.createTextNode("\u200b"));
+  const caretHome = document.createTextNode("");
+  anchor.append(placeholder, caretHome);
   if (!selection || selection.rangeCount === 0 || !editor.contains(selection.anchorNode)) {
     editor.append(br, anchor);
     return;
@@ -335,8 +343,7 @@ export function insertCellLineBreak(editor: HTMLElement): void {
   range.deleteContents();
   range.insertNode(br);
   br.after(anchor);
-  const tail = anchor.firstChild ?? anchor;
-  range.setStart(tail, tail.nodeType === 3 ? 1 : 0);
+  range.setStart(caretHome, 0);
   range.collapse(true);
   selection.removeAllRanges();
   selection.addRange(range);

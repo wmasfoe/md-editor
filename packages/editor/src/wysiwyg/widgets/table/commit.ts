@@ -5,6 +5,7 @@ import type { TableGridValue } from "./table-widget.ts";
 import { lastEditingCellByRecordId } from "./focus.ts";
 import {
   CELL_CARET_ANCHOR_CLASS,
+  CELL_CARET_PLACEHOLDER_ATTRIBUTE,
   CELL_LINE_BREAK_ATTRIBUTE,
   CELL_LINE_BREAK_SOURCE_ATTRIBUTE,
   getCellEditorSource,
@@ -120,8 +121,12 @@ function serializeCellEditorText(node: Node, mode: CellLineBreakMode): string {
     }
     const inner = serializeCellEditorText(element, mode);
     if (element.classList.contains(CELL_CARET_ANCHOR_CLASS)) {
-      // 光标锚点：整体忽略；用户接着键入的文字在锚点内，保留（去掉锚点自带的零宽空格）。
-      append(inner.replace(/\u200b/g, ""));
+      // 光标锚点：只忽略锚点自己的占位元素，用户在锚点内输入的全部字符（含零宽空格）保留。
+      append(inner);
+      return;
+    }
+    if (element.hasAttribute(CELL_CARET_PLACEHOLDER_ATTRIBUTE)) {
+      // 本模块插入的占位：整体剔除（不是用户字符）。
       return;
     }
     if (CELL_BLOCK_TAGS.has(element.tagName)) {

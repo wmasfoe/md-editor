@@ -18,7 +18,13 @@ import {
   hasUncommittedCellInput,
 } from "../../src/wysiwyg/widgets/table/commit.ts";
 import { TableGridWidget } from "../../src/wysiwyg/widgets/table/table-widget.ts";
-import { insertCellLineBreak, setCellEditorText } from "../../src/wysiwyg/widgets/table/dom.ts";
+import {
+  CELL_CARET_ANCHOR_CLASS,
+  CELL_CARET_PLACEHOLDER_ATTRIBUTE,
+  insertCellLineBreak,
+  insertCellPlainText,
+  setCellEditorText,
+} from "../../src/wysiwyg/widgets/table/dom.ts";
 
 beforeAll(() => {
   preloadOptionalModules();
@@ -140,6 +146,43 @@ describe("GFM 表格单元格内换行（Shift+Enter → 内联 <br>）", () => 
     setCellEditorText(editor, "上<BR>下");
     expect(editor.querySelectorAll("br")).toHaveLength(1);
     expect(extractCellEditorText(cell)).toBe("上<BR>下");
+  });
+
+  it("Shift+Enter 后在锚点内粘贴 A\u200bB：只剔除占位，用户零宽空格保留", () => {
+    const { cell, editor } = createCell();
+    editor.textContent = "一";
+    const range = document.createRange();
+    range.setStart(editor.firstChild!, 1);
+    range.collapse(true);
+    const selection = document.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+
+    insertCellLineBreak(editor);
+    // 占位是专用元素（非用户字符），落点是其后的空文本节点。
+    const anchor = editor.querySelector(`.${CELL_CARET_ANCHOR_CLASS}`)!;
+    expect(anchor.querySelector(`[${CELL_CARET_PLACEHOLDER_ATTRIBUTE}]`)).not.toBeNull();
+    expect(selection.anchorNode?.nodeType).toBe(3);
+    expect((selection.anchorNode as Text).data).toBe("");
+
+    insertCellPlainText(editor, "A\u200bB");
+    expect(extractCellEditorText(cell)).toBe("一<br>A\u200bB");
+    // 用户字符在锚点元素内部也完整保留。
+    expect(anchor.textContent).toContain("A\u200bB");
+  });
+
+  it("在锚点内首字就是用户自己的零宽空格也保留", () => {
+    const { cell, editor } = createCell();
+    editor.textContent = "一";
+    const range = document.createRange();
+    range.setStart(editor.firstChild!, 1);
+    range.collapse(true);
+    const selection = document.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    insertCellLineBreak(editor);
+    insertCellPlainText(editor, "\u200b");
+    expect(extractCellEditorText(cell)).toBe("一<br>\u200b");
   });
 
   it("用户自己输入的零宽空格保留；只有我们插入的光标锚点被忽略", () => {
