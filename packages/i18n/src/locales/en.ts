@@ -106,6 +106,8 @@ export const en: TranslationSchema = {
     outlineAria: "Outline directory",
     closeSidebar: "Close sidebar",
     showSidebar: "Show sidebar",
+    withShortcut: "{{label}} ({{shortcut}})",
+    collapsedAnnouncement: "Sidebar collapsed. Expand it from the left edge of the window.",
     switchToOutline: "Switch to outline",
     switchToFiles: "Switch to files",
     searchFiles: "Search files",

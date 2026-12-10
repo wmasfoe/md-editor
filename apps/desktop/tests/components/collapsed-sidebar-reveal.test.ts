@@ -1,0 +1,300 @@
+// @vitest-environment jsdom
+/**
+ * @file collapsed-sidebar-reveal.test.ts
+ * @description 折叠态左缘把手（`CollapsedSidebarReveal`）的交互契约（spec §3 / §6 / §8.1 / §9）。
+ *
+ * 锁住七条：
+ * 1. 只在折叠时挂载；容器贴窗口左缘、有标题栏时从 44px 起，视觉 16×64；
+ * 2. 指针进入触发区 120ms 后才显现（滤掉沿左缘路过），离开 240ms 后才消失；
+ * 3. 显现是 opacity + `translateX(-6px)→0`，消失只有 opacity（不做位移回缩）；
+ * 4. 键盘聚焦即显现，focus 环内收（`outline-offset: -2px`）不被窗口边裁掉；
+ * 5. 点击/回车只调用一次 `onReveal`，之后指针离开触发区之前不再闪回；
+ * 6. 飞行落地交接必须是「瞬时」相位（无过渡），停留结束后才淡出；
+ * 7. 展开时 100ms 淡出（带 `scale(0.96)`）后卸载，不飞回顶行。
+ */
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CollapsedSidebarReveal } from "../../src/components/AppSidebar/CollapsedSidebarReveal";
+import { useSidebarChromeStore } from "../../src/app/stores/sidebar-chrome-store";
+
+const mocks = vi.hoisted(() => ({
+  settings: { shortcuts: [] as readonly { id: string; key: string; defaultKey: string }[] },
+}));
+
+vi.mock("../../src/app/settings-context", () => ({
+  useAppSettings: () => ({ settings: mocks.settings }),
+}));
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+let container: HTMLDivElement | null = null;
+let root: Root | null = null;
+
+const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
+
+/**
+ * 轮询等待某个相位。
+ *
+ * 相位推进里有一处 `requestAnimationFrame`（退场必须先让「带 opacity 过渡」的同视觉
+ * 相位落一帧，浏览器才会启动过渡），实机与 jsdom 的帧边界都不保证与睡眠切点对齐，
+ * 所以等待终点用轮询而不是拍一个固定毫秒数。
+ */
+async function waitForPhase(
+  read: () => string | null | undefined,
+  expected: string,
+  timeoutMs = 500,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (read() === expected) {
+      return;
+    }
+    await act(async () => sleep(20));
+  }
+  expect(read()).toBe(expected);
+}
+
+/** React 的 onPointerEnter / onPointerLeave 经 pointerover / pointerout 合成 */
+function enterElement(element: Element): void {
+  element.dispatchEvent(new MouseEvent("pointerover", { bubbles: true, relatedTarget: null }));
+}
+
+function leaveElement(element: Element): void {
+  element.dispatchEvent(new MouseEvent("pointerout", { bubbles: true, relatedTarget: null }));
+}
+
+interface RenderOptions {
+  readonly hasTitleBar?: boolean;
+  readonly isCollapsed?: boolean;
+  readonly onReveal?: () => void;
+}
+
+async function render(options: RenderOptions = {}) {
+  const props = {
+    hasTitleBar: options.hasTitleBar ?? true,
+    isCollapsed: options.isCollapsed ?? true,
+    onReveal: options.onReveal ?? vi.fn(),
+  };
+  if (!root) {
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+  }
+  await act(async () => root!.render(createElement(CollapsedSidebarReveal, props)));
+  return {
+    props,
+    rerender: async (next: Partial<RenderOptions>) =>
+      act(async () => root!.render(createElement(CollapsedSidebarReveal, { ...props, ...next }))),
+    handle: () =>
+      container!.querySelector<HTMLButtonElement>('[data-testid="sidebar-reveal-handle"]'),
+    trigger: () => container!.querySelector<HTMLElement>('[data-testid="sidebar-reveal-trigger"]'),
+    phase: () =>
+      container!
+        .querySelector<HTMLElement>('[data-testid="sidebar-reveal-handle"]')
+        ?.getAttribute("data-reveal-phase"),
+  };
+}
+
+beforeEach(() => {
+  useSidebarChromeStore.setState({ flight: null, hold: null, announcementId: 0 });
+  mocks.settings = { shortcuts: [] };
+});
+
+afterEach(async () => {
+  await act(async () => root?.unmount());
+  root = null;
+  container?.remove();
+  container = null;
+});
+
+describe("几何与挂载", () => {
+  it("展开态不挂载 DOM", async () => {
+    const ui = await render({ isCollapsed: false });
+    expect(ui.handle()).toBeNull();
+  });
+
+  it("折叠态：容器贴窗口左缘、有标题栏从 44px 起，视觉 16×64", async () => {
+    const ui = await render();
+    const rootNode = container!.querySelector<HTMLElement>(
+      '[data-testid="collapsed-sidebar-reveal"]',
+    )!;
+    expect(rootNode.className).toMatch(/\bfixed\b/u);
+    expect(rootNode.className).toMatch(/\bleft-0\b/u);
+    expect(rootNode.className).toMatch(/\btop-11\b/u);
+    expect(rootNode.getAttribute("data-has-title-bar")).toBe("true");
+
+    const handle = ui.handle()!;
+    expect(handle.className).toMatch(/\bh-16\b/u);
+    expect(handle.className).toMatch(/\bw-4\b/u);
+    // 贴边侧直角、外侧 8px 圆角
+    expect(handle.innerHTML).toContain("rounded-r-lg");
+  });
+
+  it("无标题栏时贴顶（top-0），不侵占拖拽区", async () => {
+    const ui = await render({ hasTitleBar: false });
+    const rootNode = container!.querySelector<HTMLElement>(
+      '[data-testid="collapsed-sidebar-reveal"]',
+    )!;
+    expect(rootNode.className).toMatch(/\btop-0\b/u);
+    expect(rootNode.getAttribute("data-has-title-bar")).toBe("false");
+    expect(ui.handle()).not.toBeNull();
+  });
+
+  it("感应触发区与按钮分离：16px 宽、高度取 240 与 50% 的较小值", async () => {
+    const ui = await render();
+    const trigger = ui.trigger()!;
+    expect(trigger.style.width).toBe("16px");
+    expect(trigger.style.height).toBe("min(240px, 50%)");
+    expect(trigger.contains(ui.handle())).toBe(true);
+  });
+});
+
+describe("显现 / 消失时序", () => {
+  it("进入 120ms 前不出现，之后显现", async () => {
+    const ui = await render();
+    expect(ui.phase()).toBe("hidden");
+
+    await act(async () => enterElement(ui.trigger()!));
+    await act(async () => sleep(100));
+    expect(ui.phase()).toBe("hidden");
+
+    await act(async () => sleep(40));
+    expect(ui.phase()).toBe("reveal");
+  });
+
+  it("离开 240ms 后才消失，且消失只动 opacity（不位移回缩）", async () => {
+    const ui = await render();
+    await act(async () => enterElement(ui.trigger()!));
+    await act(async () => sleep(150));
+    expect(ui.phase()).toBe("reveal");
+
+    await act(async () => leaveElement(ui.trigger()!));
+    await act(async () => sleep(200));
+    expect(ui.phase()).toBe("reveal");
+
+    await waitForPhase(ui.phase, "fading");
+    const handle = ui.handle()!;
+    expect(handle.className).toMatch(/transition-\[opacity\]/u);
+    expect(handle.className).toMatch(/translate-x-0/u);
+  });
+
+  it("显现时从 translateX(-6px) 滑入", async () => {
+    const ui = await render();
+    expect(ui.handle()!.className).toMatch(/-translate-x-1\.5/u);
+    await act(async () => enterElement(ui.trigger()!));
+    await act(async () => sleep(150));
+    expect(ui.handle()!.className).toMatch(/transition-\[opacity,transform\]/u);
+    expect(ui.handle()!.className).toMatch(/duration-160/u);
+  });
+});
+
+describe("命中与交互", () => {
+  it("点击左键触发展开，并在指针离开前不再闪回", async () => {
+    const onReveal = vi.fn();
+    const ui = await render({ onReveal });
+    await act(async () => enterElement(ui.trigger()!));
+    await act(async () => sleep(150));
+
+    await act(async () =>
+      ui.handle()!.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 })),
+    );
+    expect(onReveal).toHaveBeenCalledTimes(1);
+
+    // 指针还留在触发区里，但把手已被抑制 → 不再显现
+    await act(async () => sleep(200));
+    expect(ui.phase()).not.toBe("reveal");
+  });
+
+  it("中键 / 右键不触发展开", async () => {
+    const onReveal = vi.fn();
+    const ui = await render({ onReveal });
+    await act(async () =>
+      ui.handle()!.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 2 })),
+    );
+    expect(onReveal).not.toHaveBeenCalled();
+  });
+
+  it("键盘聚焦即显现；失焦后按 240ms 延迟消失", async () => {
+    const ui = await render();
+    await act(async () => ui.handle()!.focus());
+    // 聚焦不走 120ms 进入延迟（§3.5「聚焦即显现」）
+    await act(async () => sleep(30));
+    expect(ui.phase()).toBe("reveal");
+
+    await act(async () => ui.handle()!.blur());
+    await act(async () => sleep(60));
+    expect(ui.phase()).not.toBe("hidden");
+  });
+
+  it("focus-visible 焦点环内收，避免贴窗口边被裁掉", async () => {
+    const ui = await render();
+    const className = ui.handle()!.className;
+    expect(className).toMatch(/focus-visible:outline-2/u);
+    expect(className).toMatch(/focus-visible:outline-offset-\[-2px\]/u);
+    expect(className).toMatch(/focus-visible:outline-\[var\(--theme-primary\)\]/u);
+  });
+});
+
+describe("文案与无标题栏", () => {
+  it("aria-label 走 sidebar.showSidebar，tooltip 附实际快捷键", async () => {
+    mocks.settings = {
+      shortcuts: [
+        { id: "view.toggleSidebarPrimary", key: "Mod-Shift-B", defaultKey: "Mod-Shift-B" },
+      ],
+    };
+    const ui = await render();
+    const handle = ui.handle()!;
+    expect(handle.getAttribute("aria-label")).toBe("显示侧栏");
+    expect(handle.getAttribute("title")?.startsWith("显示侧栏")).toBe(true);
+    expect(handle.getAttribute("title")).toContain("Shift");
+    expect(handle.getAttribute("title")).toContain("B");
+  });
+
+  it("没有绑定时 tooltip 只显示动作名（不伪造快捷键）", async () => {
+    const ui = await render();
+    expect(ui.handle()!.getAttribute("title")).toBe("显示侧栏");
+  });
+});
+
+describe("停留窗口与交接", () => {
+  it("飞行落地相位必须瞬时（无过渡），停留结束后才淡出", async () => {
+    const now = performance.now();
+    useSidebarChromeStore.setState({
+      hold: { id: 1, from: now, until: now + 60, instant: true },
+    });
+    const ui = await render();
+    await act(async () => sleep(20));
+    expect(ui.phase()).toBe("landed");
+    expect(ui.handle()!.className).toMatch(/transition-none/u);
+
+    await waitForPhase(ui.phase, "fading");
+  });
+
+  it("不飞行时的停驻提示用 120ms 淡入（不做位移）", async () => {
+    const now = performance.now();
+    useSidebarChromeStore.setState({
+      hold: { id: 2, from: now, until: now + 60, instant: false },
+    });
+    const ui = await render();
+    await act(async () => sleep(20));
+    expect(ui.phase()).toBe("hint");
+    expect(ui.handle()!.className).toMatch(/transition-\[opacity\]/u);
+    expect(ui.handle()!.className).not.toMatch(/transition-\[opacity,transform\]/u);
+  });
+});
+
+describe("展开退场", () => {
+  it("展开时 100ms 淡出（scale(0.96)，origin 左中）后卸载", async () => {
+    const ui = await render();
+    await act(async () => ui.rerender({ isCollapsed: false }));
+    expect(ui.phase()).toBe("exiting");
+    const handle = ui.handle()!;
+    expect(handle.className).toMatch(/scale-\[0\.96\]/u);
+    expect(handle.className).toMatch(/origin-left/u);
+    expect(handle.className).toMatch(/duration-100/u);
+
+    await act(async () => sleep(140));
+    expect(ui.handle()).toBeNull();
+  });
+});

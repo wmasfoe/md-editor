@@ -59,7 +59,7 @@ import {
 import { desktopDiskSyncPorts } from "./desktop-disk-sync-ports";
 import { useDocumentWatcher } from "./use-document-watcher";
 import { useExternalConflictStore } from "../stores/external-conflict-store";
-import { useSidebarStore } from "../stores/sidebar-store";
+import { setSidebarVisible, toggleSidebarVisible } from "./sidebar-visibility";
 import { isUpdateActionBusy, shouldShowEditorUpdateAction } from "../updates/update-status";
 import { listenUpdateCommands } from "../updates/update-bridge";
 import type { DesktopEditorActions } from "../context/DesktopEditorActionsContext";
@@ -100,12 +100,6 @@ export function useDesktopEditorController({
   const snapshot = useDocumentSnapshot();
   const { t } = useTranslation();
   const { getRendererPorts, jumpToMarkdownFragment } = useEditorUiActions();
-
-  const setIsSidebarVisible = useCallback((value: boolean | ((prev: boolean) => boolean)) => {
-    useSidebarStore.setState((state) => ({
-      isSidebarVisible: typeof value === "function" ? value(state.isSidebarVisible) : value,
-    }));
-  }, []);
 
   const requestConfirmation = useConfirmationStore((state) => state.requestConfirmation);
   const hasPendingConfirmation = useConfirmationStore((state) => state.hasPendingConfirmation);
@@ -628,7 +622,8 @@ export function useDesktopEditorController({
           );
         }
       },
-      toggleSidebarPrimary: () => setIsSidebarVisible((v) => !v),
+      // 快捷键 / 命令面板 / 原生菜单都从这里收起：主动收起，播飞行动效（§7.4）。
+      toggleSidebarPrimary: () => toggleSidebarVisible("shortcut"),
     }),
     [
       createNewDocument,
@@ -640,7 +635,6 @@ export function useDesktopEditorController({
       openSettings,
       saveDocument,
       settings,
-      setIsSidebarVisible,
       showToast,
       snapshot,
       switchMode,
@@ -917,11 +911,12 @@ export function useDesktopEditorController({
   useEffect(() => {
     const media = window.matchMedia("(max-width: 959px)");
     const collapse = (event: MediaQueryListEvent) => {
-      if (event.matches) setIsSidebarVisible(false);
+      // 窗口缩小自动收起：布局自己动，不播飞行动效（§7.4 ①）。
+      if (event.matches) setSidebarVisible(false, "viewport");
     };
     media.addEventListener("change", collapse);
     return () => media.removeEventListener("change", collapse);
-  }, [setIsSidebarVisible]);
+  }, []);
 
   useEffect(() => {
     const fileName = snapshot.filePath?.split(/[\\/]/).pop() || APP_DISPLAY_NAME;

@@ -107,6 +107,8 @@ export const ja: TranslationSchema = {
     outlineAria: "目次アウトライン",
     closeSidebar: "サイドバーを閉じる",
     showSidebar: "サイドバーを表示",
+    withShortcut: "{{label}}（{{shortcut}}）",
+    collapsedAnnouncement: "サイドバーを閉じました。ウィンドウ左端から開けます。",
     switchToOutline: "アウトラインに切り替え",
     switchToFiles: "ファイル一覧に切り替え",
     searchFiles: "ファイルを検索",

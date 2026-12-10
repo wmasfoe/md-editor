@@ -1,4 +1,4 @@
-import { useMemo, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { FolderIcon, MagnifyingGlassIcon, QueueListIcon } from "@heroicons/react/24/outline";
 import type { RuntimeFileService } from "@md-editor/file-system";
 import { DocumentBar, OutlinePanel, useEditorUiActions, useEditorUiState } from "@md-editor/app-ui";
@@ -10,6 +10,8 @@ import { useDocumentSnapshot } from "../../app/document-store";
 import { useDocumentUiStore } from "../../app/stores/document-ui-store";
 import { useFileTreeStore } from "../../app/stores/file-tree-store";
 import { useSidebarStore } from "../../app/stores/sidebar-store";
+import { useSidebarChromeStore } from "../../app/stores/sidebar-chrome-store";
+import { setSidebarVisible } from "../../app/controller/sidebar-visibility";
 import { cx } from "../../lib/cx";
 import { countMatchedFiles } from "./file-search";
 
@@ -51,13 +53,28 @@ export function AppSidebar({
   const { t } = useTranslation();
   const snapshot = useDocumentSnapshot();
   const { hasActiveDocument } = useDocumentUiStore();
-  const { isSidebarVisible, sidebarMode, setIsSidebarVisible, setSidebarMode } = useSidebarStore();
+  const { isSidebarVisible, sidebarMode, setSidebarMode } = useSidebarStore();
   const { outline, activeOutlineId } = useEditorUiState();
   const { jumpToTocItem } = useEditorUiActions();
   const { dispatchCommand } = useDesktopEditorActions();
 
   const [isFileSearchOpen, setIsFileSearchOpen] = useState(false);
   const [fileSearchQuery, setFileSearchQuery] = useState("");
+
+  // 由把手展开时把焦点交给「文件」按钮（§3.5）：把手随后卸载，焦点必须落在侧栏内的
+  // 可聚焦元素上，不能掉回 body。快捷键 / 菜单展开不请求焦点，用户可能正在编辑器里打字。
+  const filesButtonRef = useRef<HTMLButtonElement>(null);
+  const revealFocusRequest = useSidebarChromeStore((state) => state.revealFocusRequest);
+  const handledRevealFocus = useRef(revealFocusRequest);
+  useEffect(() => {
+    if (!isSidebarVisible || revealFocusRequest === handledRevealFocus.current) {
+      return;
+    }
+    handledRevealFocus.current = revealFocusRequest;
+    // aside 的 inert 在同一批提交里解除，下一帧才拿得到可聚焦的按钮。
+    const frame = window.requestAnimationFrame(() => filesButtonRef.current?.focus());
+    return () => window.cancelAnimationFrame(frame);
+  }, [isSidebarVisible, revealFocusRequest]);
 
   const folderTree = useFileTreeStore((s) => s.folder?.tree ?? null);
   const fileSearchResultCount = useMemo(
@@ -76,11 +93,12 @@ export function AppSidebar({
           type="button"
           className="fixed inset-0 z-[29] hidden border-0 bg-[rgba(20,27,35,0.12)] max-[959px]:block"
           aria-label={t("sidebar.closeSidebar")}
-          onClick={() => setIsSidebarVisible(false)}
+          onClick={() => setSidebarVisible(false, "drawer")}
         />
       ) : null}
 
       <aside
+        data-sidebar-surface
         data-pending-collapse={pendingCollapse ? "true" : undefined}
         className={cx(
           "relative flex min-h-0 w-0 min-w-0 flex-[0_0_0] select-none flex-col overflow-hidden bg-[var(--theme-chrome)] text-[var(--theme-control-text)] transition-[width,flex-basis,opacity,transform] duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] max-[959px]:fixed max-[959px]:inset-y-0 max-[959px]:left-0 max-[959px]:z-30 max-[959px]:shadow-[var(--theme-shadow)] motion-reduce:transition-none",
@@ -133,6 +151,7 @@ export function AppSidebar({
             onDoubleClick={(event) => event.stopPropagation()}
           >
             <button
+              ref={filesButtonRef}
               type="button"
               className={cx(
                 sidebarIconButtonBaseClassName,

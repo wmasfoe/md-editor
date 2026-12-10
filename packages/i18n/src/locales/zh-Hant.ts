@@ -106,6 +106,8 @@ export const zhHant: TranslationSchema = {
     outlineAria: "大綱目錄",
     closeSidebar: "關閉側邊欄",
     showSidebar: "顯示側邊欄",
+    withShortcut: "{{label}}（{{shortcut}}）",
+    collapsedAnnouncement: "側邊欄已收起，可從視窗左緣展開",
     switchToOutline: "切換至大綱",
     switchToFiles: "切換至檔案",
     searchFiles: "搜尋檔案",
