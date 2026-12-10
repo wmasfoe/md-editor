@@ -12,7 +12,11 @@
    中文 min-content = 1 个字 → 逐字换行。
 
 修法：宽度只给右侧控件列容器（`settingsFieldControlClassName`，固定 220px，
-`<560px` 堆叠铺满），控件自己继续 `w-full`。
+`<560px` 堆叠铺满），控件自己继续 `w-full`。令牌**只带宽度、不带任何 display 类**：
+`<span>` 作为 flex 子项会被 blockify，外观页主题行保留自己的 `grid gap-2`，
+因此不会出现两个 display 类按 Tailwind 生成顺序竞争的新隐患。
+实测（1100×860 与 760×860）外观页主题行控件列 `display: grid` / `row-gap: 8px` / 宽 220px，
+其余 11 处控件列均 220px、标签单行；`S-FIELD-1` 已把 `grid` 与 `8px` 锁住。
 
 ## 实测（Playwright，`/?window=settings`）
 

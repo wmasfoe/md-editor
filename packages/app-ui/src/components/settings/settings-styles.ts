@@ -60,14 +60,17 @@ export const settingsRowDescClassName =
 /**
  * 字段行右侧控件列：固定 220px，窄视口（<560px）堆叠时铺满整行。
  *
- * 宽度只给这一层容器，内部控件继续消费 `settingsInputClassName` 自带的 `w-full`。
- * 不要把 `w-[220px]` 这类固定宽度直接追加到控件本身：`settingsInputClassName`
+ * 只在这里给宽度，内部控件继续消费 `settingsInputClassName` 自带的 `w-full`，
+ * display 由使用处自己决定（`<span>` 作为 flex item 会被 blockify，无需 `block`；
+ * 需要两行网格的外观页自己写 `grid`）。令牌故意不带任何 display 类：两个 display
+ * 令牌共存时谁生效取决于 Tailwind 生成顺序，那就是新的隐式优先级。
+ *
+ * 也不要把 `w-[220px]` 这类固定宽度直接追加到控件本身：`settingsInputClassName`
  * 已带 `w-full`，而 Tailwind 把 `w-full`（以及 `w-auto`/`w-px` 等具名宽度）排在任意值
  * 宽度 `w-[...]` 之后，同 specificity 下后者无法覆盖前者 → 控件仍会撑满整行，
  * 字段行又回到 `justify-between` 挤压左列、把中文标签压成一字一行的老问题。
  */
-export const settingsFieldControlClassName =
-  "block w-[220px] max-w-full shrink-0 max-[560px]:w-full";
+export const settingsFieldControlClassName = "w-[220px] max-w-full shrink-0 max-[560px]:w-full";
 
 export const settingsInputClassName =
   "h-8 w-full rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface)] px-2.5 text-[13px] leading-none text-[var(--theme-text)] outline-none read-only:cursor-default transition-[border-color,box-shadow] duration-150 focus:border-[var(--theme-primary)] focus:shadow-[0_0_0_2px_var(--theme-primary-soft)]";

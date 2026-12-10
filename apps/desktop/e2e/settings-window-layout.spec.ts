@@ -476,6 +476,9 @@ interface FieldRowMeasurement {
   readonly oneLineWidth: number;
   readonly controlTag: string | null;
   readonly controlWidth: number | null;
+  /** 控件列容器（`settingsFieldControlClassName`）的 display，外观页要求是 `grid`。 */
+  readonly controlColumnDisplay: string;
+  readonly controlColumnRowGap: string;
 }
 
 /** 读出当前选中设置页里所有「左侧标签 + 右侧控件」字段行的布局矩形。 */
@@ -523,6 +526,7 @@ async function measureFieldRows(page: Page): Promise<FieldRowMeasurement[]> {
       const oneLineWidth = probe.getBoundingClientRect().width;
       probe.remove();
       const box = leaf.getBoundingClientRect();
+      const columnStyle = getComputedStyle(control.parentElement ?? control);
       measured.push({
         label: (leaf.textContent ?? "").trim(),
         labelWidth: box.width,
@@ -531,6 +535,8 @@ async function measureFieldRows(page: Page): Promise<FieldRowMeasurement[]> {
         oneLineWidth,
         controlTag: control.tagName,
         controlWidth: control.getBoundingClientRect().width,
+        controlColumnDisplay: columnStyle.display,
+        controlColumnRowGap: columnStyle.rowGap,
       });
     }
     return measured;
@@ -585,6 +591,15 @@ test.describe("settings window: field row control column", () => {
         expect(row!.controlWidth!).toBeLessThanOrEqual(260);
         expect(row!.controlWidth!).toBeGreaterThanOrEqual(CONTROL_COLUMN_WIDTH - 1);
         expect(row!.controlWidth!).toBeLessThanOrEqual(CONTROL_COLUMN_WIDTH + 1);
+        // 控件列令牌只负责宽度：外观页主题行仍是自己声明的两行网格（不在令牌里带 display）。
+        if (tab === "外观") {
+          expect(row!.controlColumnDisplay, `${viewport.width}px /「${label}」控件列 display`).toBe(
+            "grid",
+          );
+          expect(row!.controlColumnRowGap, `${viewport.width}px /「${label}」控件列行间距`).toBe(
+            "8px",
+          );
+        }
       }
     }
   });

@@ -112,9 +112,8 @@ export function AppearanceSettingsPanel({
                 >
                   {t("settings.appearance.lightTheme")}
                 </label>
-                {/* 主题行是两行网格（下拉框 + 自定义 CSS 路径行），因此容器用 `grid`；
-                    `settingsFieldControlClassName` 里的 `block` 与它同属 display 组，实测 Tailwind
-                    生成的 CSS 中 `grid` 在后面、生效，宽度与堆叠规则仍只有一个来源。 */}
+                {/* 主题行是两行网格（下拉框 + 自定义 CSS 路径行）：display 由使用处决定，
+                    宽度只来自控件列令牌。 */}
                 <div className={`grid gap-2 ${settingsFieldControlClassName}`}>
                   <select
                     id="appearance-light-theme-select"
@@ -172,7 +171,7 @@ export function AppearanceSettingsPanel({
                 >
                   {t("settings.appearance.darkTheme")}
                 </label>
-                {/* 同亮色主题行：display 以 `grid` 为准，宽度仍来自字段行控件列令牌。 */}
+                {/* 同上：display 由使用处决定，宽度只来自控件列令牌。 */}
                 <div className={`grid gap-2 ${settingsFieldControlClassName}`}>
                   <select
                     id="appearance-dark-theme-select"
