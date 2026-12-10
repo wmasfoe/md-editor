@@ -1,5 +1,9 @@
 # Changelog - Web Playground
 
+## 0.6.1 - 2026-12-10 (#353)
+
+- The settings dialog picks up the same fix: field labels no longer collapse to one character per line, long hints such as Endpoint and the image asset directory stay on one line, and fixed-width controls are back to 220px
+
 ## 0.6.0 - 2026-12-09 (#350)
 
 - The web editor now uses the same Paper & Ink visual system: a borderless sidebar, title bar, settings panel and command palette with restrained frosted overlays.
