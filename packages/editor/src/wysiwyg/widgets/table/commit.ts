@@ -3,7 +3,12 @@ import type { EditorView } from "@codemirror/view";
 import { commitTableCell, type TableCellAddress } from "../../editing/table-editing.ts";
 import type { TableGridValue } from "./table-widget.ts";
 import { lastEditingCellByRecordId } from "./focus.ts";
-import { CELL_CARET_ANCHOR_CLASS, CELL_LINE_BREAK_ATTRIBUTE, getCellEditorSource } from "./dom.ts";
+import {
+  CELL_CARET_ANCHOR_CLASS,
+  CELL_LINE_BREAK_ATTRIBUTE,
+  CELL_LINE_BREAK_SOURCE_ATTRIBUTE,
+  getCellEditorSource,
+} from "./dom.ts";
 
 /** 正在编辑的单元格地址；blur 时提交，避免 updateDOM 打断输入。 */
 export const editingCellByDom = new WeakMap<HTMLElement, TableCellAddress>();
@@ -16,11 +21,18 @@ export const editingCellByDom = new WeakMap<HTMLElement, TableCellAddress>();
  * 代码跨度/转义里的 `<br>` 在写入时就以字面文本保存，不参与换行识别。
  * 其它换行（粘贴 / 输入法带入）压成空格，保证提交后表格仍是「一行一条物理行」。
  */
-export function extractCellEditorText(cell: HTMLElement): string {
+export type CellLineBreakMode = "source" | "space";
+
+export interface CellExtractOptions {
+  /** 真实换行的输出：`source` 保留原拼写（默认，源码回写）；`space` 输出一个空格（TSV 复制）。 */
+  readonly lineBreak?: CellLineBreakMode;
+}
+
+export function extractCellEditorText(cell: HTMLElement, options: CellExtractOptions = {}): string {
   const editor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor") ?? cell;
   const clone = editor.cloneNode(true) as HTMLElement;
   clone.querySelectorAll(".cm-md-table-widget__handle").forEach((handle) => handle.remove());
-  return serializeCellEditorText(clone)
+  return serializeCellEditorText(clone, options.lineBreak ?? "source")
     .replace(/\u00a0/g, " ")
     .replace(/\r?\n/g, " ")
     .trim();
@@ -66,8 +78,8 @@ function isCellLineBreak(element: Element): boolean {
   return element.tagName === "BR" && element.hasAttribute(CELL_LINE_BREAK_ATTRIBUTE);
 }
 
-/** 把编辑区 DOM 序列化成单元格源码文本。 */
-function serializeCellEditorText(node: Node): string {
+/** 把编辑区 DOM 序列化成单元格源码文本；真实换行在主节点处分流。 */
+function serializeCellEditorText(node: Node, mode: CellLineBreakMode): string {
   const children = node.childNodes;
   // 非浏览器 DOM（测试替身）没有 childNodes：退回既有的 innerText/textContent 取值路径。
   if (!children) {
@@ -97,10 +109,16 @@ function serializeCellEditorText(node: Node): string {
     const element = child as Element;
     if (element.tagName === "BR") {
       // 只有本模块写入的换行才算真实换行；filler `<br>`（无标记）忽略。
-      append(isCellLineBreak(element) ? "<br>" : "");
+      if (isCellLineBreak(element)) {
+        append(
+          mode === "space"
+            ? " "
+            : (element.getAttribute(CELL_LINE_BREAK_SOURCE_ATTRIBUTE) ?? "<br>"),
+        );
+      }
       return;
     }
-    const inner = serializeCellEditorText(element);
+    const inner = serializeCellEditorText(element, mode);
     if (element.classList.contains(CELL_CARET_ANCHOR_CLASS)) {
       // 光标锚点：整体忽略；用户接着键入的文字在锚点内，保留（去掉锚点自带的零宽空格）。
       append(inner.replace(/\u200b/g, ""));
@@ -115,11 +133,6 @@ function serializeCellEditorText(node: Node): string {
     append(inner);
   });
   return text;
-}
-
-/** 比较用的归一化：`<br/>`、`<br />` 与 `<br>` 语义相同，不应触发重写。 */
-function normalizeCellLineBreaks(text: string): string {
-  return text.replace(/<br\s*\/?>/giu, "<br>");
 }
 
 /**
@@ -139,9 +152,9 @@ export function hasUncommittedCellInput(cell: HTMLElement, value: TableGridValue
   if (committed === undefined) {
     return false;
   }
-  return (
-    normalizeCellLineBreaks(extractCellEditorText(cell)) !== normalizeCellLineBreaks(committed)
-  );
+  // 真实换行在抽取时保留源码原拼写（`<br />` / `<BR>`），所以这里可以逐字节比较：
+  // 用户只改相邻文字时不会把合法标记改写成另一种拼写，也不会漏记真正的修改。
+  return extractCellEditorText(cell) !== committed;
 }
 
 export function flushCellCommit(
@@ -159,7 +172,7 @@ export function flushCellCommit(
   const original = getCellEditorSource(editor);
   // 语义无变化（含 `<br />` 只差拼写）时不回写源码：Escape / 空提交 / 保存 / 模式切换
   // 都不得改写旧字节。
-  if (original !== null && normalizeCellLineBreaks(text) === normalizeCellLineBreaks(original)) {
+  if (original !== null && text === original) {
     lastEditingCellByRecordId.set(recordId, address);
     editingCellByDom.delete(wrapper);
     return;

@@ -40,6 +40,9 @@
  */
 
 import { ensureSyntaxTree } from "@codemirror/language";
+import { parser } from "@lezer/markdown";
+import { isolateHistory } from "@codemirror/commands";
+import { M1_MARKDOWN_EXTENSIONS } from "../../markdown/extensions.ts";
 import {
   ChangeSet,
   EditorSelection,
@@ -186,7 +189,12 @@ export function dispatchBlockEnterPlan(
       changes: plan.changes,
       selection: plan.selection,
       effects: separators.length > 0 ? markEnterSeparatorsEffect.of(separators) : undefined,
-      annotations: authorizeWysiwygProtectedChange.of(true),
+      annotations: [
+        authorizeWysiwygProtectedChange.of(true),
+        // 每次结构 Enter 是独立的撤销项：连续 Enter 不会被 history 合并成一个事件，
+        // 撤销一次 Exit 就能恢复它之前的引用/列表结构与分隔行装饰。
+        isolateHistory.of("full"),
+      ],
       userEvent: plan.userEvent,
       scrollIntoView: true,
     }),
@@ -246,14 +254,14 @@ function planParagraphEnter(
         insertAt + lineBreak.length * 2 + gap.length + prefix.length,
       ),
       userEvent: "input.insertLine",
-      separators: separatorMark(insertAt, lineBreak.length, kind),
+      separators: separatorMark(insertAt + lineBreak.length, kind),
     };
   }
   return {
     changes: { from: insertAt, insert: `${lineBreak}${lineBreak}` },
     selection: EditorSelection.single(insertAt + lineBreak.length * 2),
     userEvent: "input.insertLine",
-    separators: separatorMark(insertAt, lineBreak.length, "paragraph"),
+    separators: separatorMark(insertAt + lineBreak.length, "paragraph"),
   };
 }
 
@@ -278,35 +286,44 @@ function lastQuoteAtEmptyLineEnd(state: EditorState, context: EnterContext): Con
   return quote;
 }
 
-/** 行首是否是「自带结构的块」（列表 / 引用 / 标题 / 围栏 / 分隔线 / HTML / 表格 / 脚注）。 */
-function isBlockStart(text: string): boolean {
-  return (
-    /^[ \t]*([-+*]|\d{1,9}[.)])([ \t]|$)/u.test(text) ||
-    /^[ \t]*>/u.test(text) ||
-    /^[ \t]{0,3}#{1,6}([ \t]|$)/u.test(text) ||
-    /^ {0,3}(?:```|~~~)/u.test(text) ||
-    /^ {0,3}(?:[-*_][ \t]*){3,}$/u.test(text) ||
-    /^[ \t]*</u.test(text) ||
-    /^[ \t]*\|/u.test(text) ||
-    /^[ \t]*\[[^\]]+\]:/u.test(text)
-  );
-}
+/** 跟随块的判定：用仓库同一个 Lezer Markdown 解析器，而不是按首字符猜。 */
+const followingBlockParser = parser.configure(M1_MARKDOWN_EXTENSIONS);
+
+/** 可在段落行之后**直接中断段落**的块级节点（Setext / Paragraph / 行内节点除外）。 */
+const SELF_DELIMITING_BLOCK =
+  /^(?:Blockquote|BulletList|OrderedList|ATXHeading[1-6]|FencedCode|CodeBlock|HTMLBlock|Table|HorizontalRule|FootnoteDefinition)$/u;
 
 /**
- * 退出后紧跟的「第一个非空行」是否普通正文段。
+ * 退出后紧跟的「第一个非空行」是否需要在新正文下面再留一条分隔。
  *
- * 普通正文段没有 marker，会与光标行 lazy continuation 合并，所以光标行下面再留一条
- * 分隔；紧跟列表 / 引用 / 标题 / 围栏 / 表格等块时它们自带结构，只需上方分隔。
+ * 用 `x\n + 后续几行` 交给仓库解析器：若该行能直接开启自己的块（引用 / 列表（有序必须以
+ * 1 开始）/ ATX 标题 / 围栏 / HTML / 表格 / 分隔线 / 脚注），它自带结构，只需上方分隔；
+ * 其余（普通段落、`| 文本`、`<3 分`、Setext 标题内容、非 1 开始的有序列表、链接定义、
+ * `---` 当 Setext 下划线时）都会与上方新段落合并，需要下方分隔。
  */
-function followingBlockIsPlainParagraph(state: EditorState, lineNumber: number): boolean {
-  for (let number = lineNumber + 1; number <= state.doc.lines; number += 1) {
-    const text = state.doc.line(number).text;
-    if (/^[ \t>]*$/u.test(text)) {
-      continue;
-    }
-    return !isBlockStart(text);
+function followingBlockNeedsSeparator(state: EditorState, lineNumber: number): boolean {
+  let first = lineNumber + 1;
+  while (first <= state.doc.lines && /^[ \t>]*$/u.test(state.doc.line(first).text)) {
+    first += 1;
   }
-  return false;
+  if (first > state.doc.lines) {
+    return false;
+  }
+  const lines: string[] = [];
+  for (let number = first; number <= Math.min(state.doc.lines, first + 2); number += 1) {
+    lines.push(state.doc.line(number).text);
+  }
+  const probe = `x\n${lines.join("\n")}`;
+  const tree = followingBlockParser.parse(probe);
+  let selfDelimiting = false;
+  tree.iterate({
+    enter(node) {
+      if (node.from === 2 && SELF_DELIMITING_BLOCK.test(node.name)) {
+        selfDelimiting = true;
+      }
+    },
+  });
+  return !selfDelimiting;
 }
 
 /**
@@ -352,7 +369,7 @@ function planQuoteExit(
   //   否则键入的正文会被内层引用 lazy continuation 吞掉；
   // - 到顶层且已有后续空行：复用该空行，只补光标行。
   const trailingSeparator =
-    !bare && followingBlockIsPlainParagraph(state, context.line.number) ? lineBreak : "";
+    !bare && followingBlockNeedsSeparator(state, context.line.number) ? lineBreak : "";
   const insert =
     outer.length > 0
       ? `${composePrefix(outer, [], { trimTrailing: true })}${lineBreak}${composePrefix(outer)}${trailingSeparator}`
@@ -363,9 +380,9 @@ function planQuoteExit(
   //    外层仍是引用时，gap 行属于外层引用，按引用分隔行标记。
   const separators =
     outer.length > 0
-      ? separatorMark(trimStart, 0, separatorKindForLayers(outer))
+      ? separatorMark(trimStart, separatorKindForLayers(outer))
       : precedingContent && !bare
-        ? separatorMark(trimStart, 0, "paragraph")
+        ? separatorMark(trimStart, "paragraph")
         : [];
   // 光标落在**光标行**上：外层引用时是 gap 行之后的外层 `> ` 行；到顶层时是分隔空行之后
   // 的那一行。末尾的 trailingSeparator 只是为后续正文准备的分隔，不属于光标行。
@@ -404,14 +421,14 @@ function exitToOuterLine(state: EditorState, context: EnterContext): BlockEnterP
   // 否则：删掉 marker，用新换行把光标行与后续行隔开。
   const removeTo = followingIsBlank ? context.line.to + lineBreak.length : context.line.to;
   // 紧跟的是普通正文段时，光标行下面也要留一条分隔（否则键入的正文会与后续段落合并）。
-  const trailingSeparator = followingBlockIsPlainParagraph(state, context.line.number)
+  const trailingSeparator = followingBlockNeedsSeparator(state, context.line.number)
     ? lineBreak
     : "";
   return {
     changes: { from: context.line.from, to: removeTo, insert: `${lineBreak}${trailingSeparator}` },
     selection: EditorSelection.single(context.line.from + lineBreak.length),
     userEvent: "delete.dedent",
-    separators: precedingContent ? separatorMark(context.line.from, 0, "paragraph") : [],
+    separators: precedingContent ? separatorMark(context.line.from, "paragraph") : [],
   };
 }
 
@@ -465,7 +482,7 @@ function planHeadingEnter(
       selection: EditorSelection.single(leaf.to + insert.length),
       userEvent: "input.insertLine",
       separators: atDocumentEnd
-        ? separatorMark(leaf.to, lineBreak.length, separatorKindForLayers(context.layers))
+        ? separatorMark(leaf.to + lineBreak.length, separatorKindForLayers(context.layers))
         : [],
     };
   }
@@ -525,10 +542,22 @@ function planListItemEnter(
   if (content.trim().length === 0) {
     return planEmptyItemExit(state, context);
   }
-  // 光标落在 marker / 缩进内（行首到内容列之间）：结构不确定，交回原生换行，
-  // 绝不把子项 marker 当尾文本搬走（P1-1）。
+  // 光标落在 marker / 缩进内（行首到内容列之间）：不能把 marker 当尾文本搬走。
+  // 若处于已识别的引用内，裸原生换行会丢掉外层 `>`（`> - 甲` 变成 `> \n- 甲`），
+  // 因此在该行**行首**插入一条外层引用空行：保留原项与引用前缀，不复制列表 marker。
+  // 非引用的 marker 起点维持已确认的兼容行为（交回原生换行）。
   if (context.pos < contentStart) {
-    return null;
+    const quoteLayers = layers.filter((layer) => layer.kind === "quote");
+    if (quoteLayers.length === 0) {
+      return null;
+    }
+    const gap = composePrefix(quoteLayers, [], { trimTrailing: true });
+    const insert = `${gap}${lineBreak}`;
+    return {
+      changes: { from: line.from, insert },
+      selection: EditorSelection.single(line.from + gap.length),
+      userEvent: "input.insertLine",
+    };
   }
 
   const plans = siblingMarkerPlans(layers, itemIndex);

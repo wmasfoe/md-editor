@@ -13,6 +13,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { EDITOR_STYLE_CSS } from "../../src/styles/index.ts";
+import { ENTER_SEPARATOR_LINE_STYLE } from "../../src/wysiwyg/editing/enter-separator.ts";
 import { THEME_VARIABLES } from "../../src/styles/theme-variables.ts";
 
 /** 计算选择器的 (b, c) 特异性分量（a=id 在断言里不需要）。 */
@@ -78,9 +79,12 @@ describe("样式归属（反向断言）", () => {
 
 describe("--theme-* 变量契约一致性", () => {
   const declared = new Set(THEME_VARIABLES.map((v) => v.name));
-  const used = new Set(
-    [...EDITOR_STYLE_CSS.matchAll(/var\(\s*(--theme-[a-z0-9-]+)/gu)].map((m) => m[1]),
-  );
+  // `--theme-editor-paragraph-spacing` 只由 Enter 分隔行的 inline decoration 引用（不是
+  // 全局 CSS 规则）；把它计入「实际使用」，避免被误判为死条目。
+  const used = new Set([
+    ...[...EDITOR_STYLE_CSS.matchAll(/var\(\s*(--theme-[a-z0-9-]+)/gu)].map((m) => m[1]),
+    ...[...ENTER_SEPARATOR_LINE_STYLE.matchAll(/var\(\s*(--theme-[a-z0-9-]+)/gu)].map((m) => m[1]),
+  ]);
 
   it("CSS 中使用的每个变量都已登记在契约里", () => {
     const undeclared = [...used].filter((name) => !declared.has(name));
@@ -412,12 +416,14 @@ describe("与 CodeMirror baseTheme 的特异性对抗", () => {
 });
 
 describe("T-5 契约变量条数与关键成员（防止静默增删）", () => {
-  it("恰好 82 条，且包含第 71 条 --theme-editor-font-size 与 Wave 2 新增的语义令牌", () => {
+  it("恰好 83 条，且包含第 71 条 --theme-editor-font-size 与 Wave 2 新增的语义令牌", () => {
     // 条数是**契约**：新增/删除变量会改变宿主可见面，必须显式改这个数字并登记到 matrix 的
     // 「导出预算变更记录」，而不是让测试跟着代码走。
     // 71 → 82：UI 重设计 Wave 2 消费 Wave 1 已下发的 11 个语义令牌
     // （hairline / hairline-soft / code-head / info / tip / important / warning 各主色与柔底）。
-    expect(THEME_VARIABLES).toHaveLength(82);
+    // 82 → 83：登记既有宿主变量 --theme-editor-paragraph-spacing（Enter 分隔行 inline
+    // decoration 引用；不新增值，缺省回落到编辑器行高）。
+    expect(THEME_VARIABLES).toHaveLength(83);
     expect(THEME_VARIABLES.map((v) => v.name)).toContain("--theme-editor-font-size");
   });
 

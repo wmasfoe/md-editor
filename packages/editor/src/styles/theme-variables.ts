@@ -90,6 +90,11 @@ export const THEME_VARIABLES: readonly ThemeVariableSpec[] = [
   { name: "--theme-heading-font", group: "排版", purpose: "标题字体栈" },
   { name: "--theme-editor-font-size", group: "排版", purpose: "编辑器正文字号" },
   { name: "--theme-editor-line-height", group: "排版", purpose: "编辑器行高" },
+  {
+    name: "--theme-editor-paragraph-spacing",
+    group: "排版",
+    purpose: "Enter 新生成的结构分隔行间距（宿主提供；缺省回落编辑器行高）",
+  },
   { name: "--theme-source-line-height", group: "排版", purpose: "源码模式行高" },
   { name: "--theme-letter-spacing", group: "排版", purpose: "字距" },
   { name: "--theme-content-width", group: "排版", purpose: "正文最大宽度" },

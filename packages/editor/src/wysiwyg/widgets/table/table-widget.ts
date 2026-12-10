@@ -321,8 +321,9 @@ export class TableGridWidget extends WidgetType {
       for (const cell of selected) {
         const row = cell.dataset.rowKind === "header" ? 0 : Number(cell.dataset.rowIndex) + 1;
         const col = Number(cell.dataset.colIndex);
-        // 与单元格提交使用同一无损语义：内部 `<br>` 不额外占 TSV 行，也不泄漏临时锚点。
-        const text = extractCellEditorText(cell).replace(/<br>/gu, " ");
+        // 与单元格提交共用同一棵 DOM 遍历：只有真实换行节点在复制时输出空格；
+        // 代码/转义/链接目的地里的字面 `<br>` 保持原样，也不泄漏临时锚点。
+        const text = extractCellEditorText(cell, { lineBreak: "space" });
         const values = rows.get(row) ?? new Map<number, string>();
         values.set(col, text);
         rows.set(row, values);

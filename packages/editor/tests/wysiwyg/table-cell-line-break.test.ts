@@ -98,14 +98,48 @@ describe("GFM 表格单元格内换行（Shift+Enter → 内联 <br>）", () => 
     expect(extractCellEditorText(cell)).toBe("上<br>下");
   });
 
-  it("代码跨度与反斜杠转义里的 <br> 是字面文本，不渲染为换行、不改写", () => {
-    for (const source of ["`a<br>b`", "a\\<br>b"]) {
+  it("代码跨度 / 转义 / 链接目的地里的 <br> 是字面文本，不渲染为换行、不改写", () => {
+    for (const source of ["`a<br>b`", "a\\<br>b", "[link](<br>)"]) {
       const { cell, editor } = createCell();
       setCellEditorText(editor, source);
       expect(editor.querySelectorAll("br")).toHaveLength(0);
       expect(editor.textContent).toBe(source);
       expect(extractCellEditorText(cell)).toBe(source);
     }
+  });
+
+  it("真实换行保留原始拼写；编辑相邻文字不会把 <br /> 改写成 <br>", () => {
+    const doc = "| A |\n| --- |\n| 上<br />下 |";
+    const table = createTableState(doc);
+    const value = {
+      recordId: table.recordId,
+      selected: false,
+      headerCells: ["A"],
+      bodyRows: [["上<br />下"]],
+      alignments: ["none" as const],
+      diagnostics: null,
+    };
+    const widget = new TableGridWidget(value);
+    const dom = widget.toDOM(table.view) as HTMLElement;
+    document.body.append(dom);
+    try {
+      const editor = dom.querySelector<HTMLElement>(
+        'td[data-row-index="0"][data-col-index="0"] .cm-md-table-widget__cell-editor',
+      )!;
+      // 模拟在相邻文字处输入：文本节点改变，换行标记保持原拼写。
+      editor.prepend(document.createTextNode("前"));
+      const cell = editor.closest("td")!;
+      expect(extractCellEditorText(cell)).toBe("前上<br />下");
+    } finally {
+      dom.remove();
+    }
+  });
+
+  it("大写字面拼写 <BR> 也按真实换行显示并保留原字节", () => {
+    const { cell, editor } = createCell();
+    setCellEditorText(editor, "上<BR>下");
+    expect(editor.querySelectorAll("br")).toHaveLength(1);
+    expect(extractCellEditorText(cell)).toBe("上<BR>下");
   });
 
   it("用户自己输入的零宽空格保留；只有我们插入的光标锚点被忽略", () => {
@@ -150,7 +184,8 @@ describe("GFM 表格单元格内换行（Shift+Enter → 内联 <br>）", () => 
         'td[data-row-index="0"][data-col-index="0"] .cm-md-table-widget__cell-editor',
       )!;
       const cell = editor.closest("td")!;
-      expect(extractCellEditorText(cell)).toBe("上<br>下");
+      // 未编辑时保留源码原拼写 `<br />`，零字节变更。
+      expect(extractCellEditorText(cell)).toBe("上<br />下");
       expect(hasUncommittedCellInput(cell, value)).toBe(false);
     } finally {
       dom.remove();
@@ -193,6 +228,37 @@ describe("GFM 表格单元格内换行（Shift+Enter → 内联 <br>）", () => 
       } finally {
         dom.remove();
       }
+    }
+  });
+
+  it("范围内复制 TSV：真实换行输出空格，代码里的字面 <br> 原样保留", () => {
+    const doc = "| A | B |\n| --- | --- |\n| `a<br>b`<br>下 | 2 |";
+    const table = createTableState(doc);
+    const widget = new TableGridWidget({
+      recordId: table.recordId,
+      selected: false,
+      headerCells: ["A", "B"],
+      bodyRows: [["`a<br>b`<br>下", "2"]],
+      alignments: ["none", "none"],
+      diagnostics: null,
+    });
+    const dom = widget.toDOM(table.view) as HTMLElement;
+    document.body.append(dom);
+    try {
+      const cells = [...dom.querySelectorAll<HTMLElement>("td.cm-md-table-widget__cell")];
+      for (const cell of cells) {
+        cell.classList.add("cm-md-table-widget__cell--range-selected");
+      }
+      let copied = "";
+      const event = new Event("copy", { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "clipboardData", {
+        value: { setData: (_type: string, value: string) => (copied = value) },
+      });
+      dom.dispatchEvent(event);
+      expect(copied).toBe("`a<br>b` 下\t2");
+      expect(copied.split("\n")).toHaveLength(1);
+    } finally {
+      dom.remove();
     }
   });
 

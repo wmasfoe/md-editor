@@ -1,5 +1,7 @@
 /** DOM construction and action-menu presentation for table widgets. */
+import { parser } from "@lezer/markdown";
 import type { MarkdownTableCellAlignment } from "@md-editor/plugin-sdk/syntax";
+import { M1_MARKDOWN_EXTENSIONS } from "../../../markdown/extensions.ts";
 import type { TableRowKind } from "../../editing/table-editing.ts";
 import type { TableGridValue } from "./table-widget.ts";
 
@@ -213,77 +215,65 @@ export function closeTableMenu(
 /**
  * GFM 表格单元格内唯一合法的换行表示：内联 `<br>`（表格不支持 `\n`）。
  *
- * 识别按 Markdown 语义而不是全字符串正则：反引号代码跨度里的 `<br>`、以及被反斜杠
- * 转义的 `\<br>` 都是**字面文本**，不能渲染成换行，也不能在回写时改写。
+ * 识别按 Markdown 语义（仓库同一个 Lezer 解析器 + M1 扩展），不是手写正则：
+ * `[link](<br>)` 是 Link/URL、`` `a<br>b` `` 是 InlineCode、`a\<br>b` 是被转义的文本，
+ * 这些都不是换行；只有 inline HTMLTag 且 tag 拼写严格为 `<br>` / `<br/>` / `<br />`
+ * （大小写不敏感）才是真实换行。
+ *
+ * 解析时给单元格正文加一个无语义前缀 `x `，让正文走 inline 解析；HTMLTag 的偏移减去
+ * 前缀长度即映射回 cell 原始位置。
  */
 export const CELL_LINE_BREAK_ATTRIBUTE = "data-md-cell-line-break";
+/** 真实换行在源码里的原始拼写（`<br />` / `<BR>` …），保证只改相邻文字时不改写字节。 */
+export const CELL_LINE_BREAK_SOURCE_ATTRIBUTE = "data-md-cell-line-break-source";
 export const CELL_CARET_ANCHOR_CLASS = "cm-md-table-widget__cell-caret-anchor";
 
-type CellSegment = { readonly kind: "text"; readonly value: string } | { readonly kind: "break" };
+type CellSegment =
+  | { readonly kind: "text"; readonly value: string }
+  | { readonly kind: "break"; readonly source: string };
 
-const CELL_BREAK_PATTERN = /^<br[ \t]*\/?>/iu;
+const CELL_INLINE_PREFIX = "x ";
+const CELL_BREAK_TAG = /^<br\s*\/?>$/iu;
+const cellSourceParser = parser.configure(M1_MARKDOWN_EXTENSIONS);
 
-/** 该位置是否在未闭合的代码跨度/转义前缀内（扫描时逐步维护，这里给纯函数入口）。 */
-function nextBacktickRun(
-  text: string,
-  from: number,
-): { readonly length: number; readonly at: number } | null {
-  const at = text.indexOf("`", from);
-  if (at < 0) {
-    return null;
-  }
-  let length = 0;
-  while (text[at + length] === "`") {
-    length += 1;
-  }
-  return { length, at };
-}
-
-/** 把单元格源码切成「字面文本 / 内联换行」片段（代码跨度与转义内的 `<br>` 保持字面）。 */
+/** 把单元格源码切成「字面文本 / 内联换行」片段（真换行按解析出的 HTMLTag 判定）。 */
 export function splitCellSource(text: string): readonly CellSegment[] {
-  const segments: CellSegment[] = [];
-  let buffer = "";
-  let index = 0;
-  const flush = () => {
-    if (buffer.length > 0) {
-      segments.push({ kind: "text", value: buffer });
-      buffer = "";
-    }
-  };
-  while (index < text.length) {
-    const character = text[index];
-    if (character === "\\") {
-      // 反斜杠转义：反斜杠与下一个字符都按字面保留（`\<br>` 不是换行）。
-      buffer += text.slice(index, index + 2);
-      index += 2;
-      continue;
-    }
-    if (character === "`") {
-      const run = nextBacktickRun(text, index);
-      const runLength = run?.length ?? 1;
-      const close = text.indexOf("`".repeat(runLength), index + runLength);
-      if (close >= 0) {
-        buffer += text.slice(index, close + runLength);
-        index = close + runLength;
-        continue;
+  const breaks: { readonly from: number; readonly to: number; readonly source: string }[] = [];
+  const tree = cellSourceParser.parse(CELL_INLINE_PREFIX + text);
+  tree.iterate({
+    enter(node) {
+      if (node.name !== "HTMLTag") {
+        return;
       }
-      buffer += text.slice(index, index + runLength);
-      index += runLength;
-      continue;
-    }
-    if (character === "<") {
-      const match = CELL_BREAK_PATTERN.exec(text.slice(index));
-      if (match) {
-        flush();
-        segments.push({ kind: "break" });
-        index += match[0].length;
-        continue;
+      const from = node.from - CELL_INLINE_PREFIX.length;
+      const to = node.to - CELL_INLINE_PREFIX.length;
+      if (from < 0 || to > text.length) {
+        return;
       }
-    }
-    buffer += character;
-    index += 1;
+      const source = text.slice(from, to);
+      if (CELL_BREAK_TAG.test(source)) {
+        breaks.push({ from, to, source });
+      }
+    },
+  });
+  if (breaks.length === 0) {
+    return [{ kind: "text", value: text }];
   }
-  flush();
+  const segments: CellSegment[] = [];
+  let cursor = 0;
+  for (const lineBreak of breaks) {
+    if (lineBreak.from < cursor) {
+      continue;
+    }
+    if (lineBreak.from > cursor) {
+      segments.push({ kind: "text", value: text.slice(cursor, lineBreak.from) });
+    }
+    segments.push({ kind: "break", source: lineBreak.source });
+    cursor = lineBreak.to;
+  }
+  if (cursor < text.length) {
+    segments.push({ kind: "text", value: text.slice(cursor) });
+  }
   return segments;
 }
 
@@ -298,8 +288,7 @@ export function getCellEditorSource(editor: HTMLElement): string | null {
 /** 把单元格源码文本写入可编辑区：真实 `<br>` 渲染为换行，代码/转义里的同名文本保持字面。 */
 export function setCellEditorText(editor: HTMLElement, text: string): void {
   cellEditorSourceByDom.set(editor, text);
-  // 不含 ` < `；没有代码跨度/转义/换行标记时走 textContent 快路径（mock DOM 无 createTextNode）。
-  if (!text.includes("<") || !/[<`\\]/u.test(text)) {
+  if (!text.includes("<")) {
     editor.textContent = text;
     return;
   }
@@ -317,18 +306,22 @@ export function setCellEditorText(editor: HTMLElement, text: string): void {
       }
       continue;
     }
-    const br = document.createElement("br");
-    br.setAttribute(CELL_LINE_BREAK_ATTRIBUTE, "true");
-    editor.append(br);
+    editor.append(createCellLineBreakElement(document, segment.source));
   }
+}
+
+function createCellLineBreakElement(document: Document, source: string): HTMLBRElement {
+  const br = document.createElement("br");
+  br.setAttribute(CELL_LINE_BREAK_ATTRIBUTE, "true");
+  br.setAttribute(CELL_LINE_BREAK_SOURCE_ATTRIBUTE, source);
+  return br;
 }
 
 /** 在单元格编辑区当前光标处插入一个换行（以 `<br>` 表示），并保持光标在其后。 */
 export function insertCellLineBreak(editor: HTMLElement): void {
   const document = editor.ownerDocument;
   const selection = document.getSelection();
-  const br = document.createElement("br");
-  br.setAttribute(CELL_LINE_BREAK_ATTRIBUTE, "true");
+  const br = createCellLineBreakElement(document, "<br>");
   // 光标锚点用专用元素承载：不写进用户内容、抽取时整体忽略；用户自己输入的
   // 零宽空格只出现在普通文本节点里，不会被误删。
   const anchor = document.createElement("span");

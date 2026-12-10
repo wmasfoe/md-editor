@@ -160,6 +160,19 @@ test.describe("Enter / Shift+Enter 块级语义（桌面 e2e 壳）", () => {
     });
   });
 
+  test("引用内列表 marker 边界 Enter 保留外层引用与原项（第二路复核）", async ({ page }) => {
+    expect(await runKeys(page, "> - 甲", 2, ["enter"])).toMatchObject({ doc: ">\n> - 甲" });
+    expect(await runKeys(page, "> 8. 一\n> 9. 二", 9, ["enter"])).toMatchObject({
+      doc: "> 8. 一\n>\n> 9. 二",
+    });
+    // 可达性：内容起点按一次 ArrowLeft 落在列表 marker 起点，再 Enter。
+    await load(page, "> - 甲");
+    await placeCaret(page, 4);
+    await page.keyboard.press("ArrowLeft");
+    await page.keyboard.press("Enter");
+    expect(await readDoc(page)).toBe(">\n> - 甲");
+  });
+
   test("有序编号跨 9→10 时子块随内容列平移（独立审查）", async ({ page }) => {
     expect(await runKeys(page, "8. 一\n9. 二\n   - 子", 4, ["enter", "type:新"])).toMatchObject({
       doc: "8. 一\n9. 新\n10. 二\n    - 子",
