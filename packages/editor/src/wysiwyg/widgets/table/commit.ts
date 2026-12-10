@@ -9,15 +9,44 @@ export const editingCellByDom = new WeakMap<HTMLElement, TableCellAddress>();
 
 /**
  * 从 cell 编辑器抽取待提交文本（flushCellCommit 与 M4 pending 判定**共用**，防提取逻辑漂移）。
+ *
+ * 单元格内的换行只允许以 `<br>` 表示（GFM 表格不支持 `\n`）：编辑区里的
+ * `<br>` 元素回收成字面 `<br>`，其余换行（粘贴 / 输入法带入）压成空格，
+ * 保证提交后表格仍是「一行一条物理行」。
  */
 export function extractCellEditorText(cell: HTMLElement): string {
   const editor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor") ?? cell;
   const clone = editor.cloneNode(true) as HTMLElement;
   clone.querySelectorAll(".cm-md-table-widget__handle").forEach((handle) => handle.remove());
-  return (clone.innerText || clone.textContent || "")
+  return serializeCellEditorText(clone)
+    .replace(/\u200b/g, "")
     .replace(/\u00a0/g, " ")
     .replace(/\r?\n/g, " ")
     .trim();
+}
+
+/** 把编辑区 DOM 序列化成单元格源码文本（`<br>` 元素 → `<br>`）。 */
+function serializeCellEditorText(node: Node): string {
+  const children = node.childNodes;
+  // 非浏览器 DOM（测试替身）没有 childNodes：退回既有的 innerText/textContent 取值路径。
+  if (!children) {
+    const fallback = node as unknown as { innerText?: string; textContent?: string | null };
+    return fallback.innerText || fallback.textContent || "";
+  }
+  let text = "";
+  children.forEach((child) => {
+    if (child.nodeType === 3) {
+      text += child.nodeValue ?? "";
+    } else if (child.nodeType === 1) {
+      text += (child as Element).tagName === "BR" ? "<br>" : serializeCellEditorText(child);
+    }
+  });
+  return text;
+}
+
+/** 比较用的归一化：`<br/>`、`<br />` 与 `<br>` 语义相同，不应触发重写。 */
+function normalizeCellLineBreaks(text: string): string {
+  return text.replace(/<br\s*\/?>/giu, "<br>");
 }
 
 /**
@@ -37,7 +66,9 @@ export function hasUncommittedCellInput(cell: HTMLElement, value: TableGridValue
   if (committed === undefined) {
     return false;
   }
-  return extractCellEditorText(cell) !== committed;
+  return (
+    normalizeCellLineBreaks(extractCellEditorText(cell)) !== normalizeCellLineBreaks(committed)
+  );
 }
 
 export function flushCellCommit(

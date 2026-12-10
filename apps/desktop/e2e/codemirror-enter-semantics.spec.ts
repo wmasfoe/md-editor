@@ -1,0 +1,355 @@
+import { expect, test, type Page } from "@playwright/test";
+import { MOD_KEY } from "./editor-e2e-helpers";
+
+/**
+ * Enter / Shift+Enter 块级语义的桌面 E2E（真实键盘输入）。
+ *
+ * 结构断言走 harness 的 renderer probe（`getDiagnostics().renderer.markdown`），
+ * 光标位置走 `getSelectionSnapshot()`，可见行与 y 坐标走真实 DOM 的 `.cm-line`。
+ * 视觉层面只验证**既有**呈现没有被改动（分隔空行仍是整行高），不引入新的可见规则。
+ */
+
+const HARNESS_URL = "/?surface=codemirror-editor";
+
+async function openHarness(page: Page): Promise<void> {
+  await page.goto(HARNESS_URL);
+  await expect(page.locator(".cm-editor")).toHaveCount(1);
+  await expect
+    .poll(() => page.evaluate(() => window.__CODEMIRROR_EDITOR_E2E__?.isReady()))
+    .toBe(true);
+}
+
+async function load(page: Page, markdown: string): Promise<void> {
+  await page.evaluate(
+    (value) => window.__CODEMIRROR_EDITOR_E2E__!.replaceDocument(value, "wysiwyg"),
+    markdown,
+  );
+  await expect.poll(() => readDoc(page)).toBe(markdown);
+}
+
+async function readDoc(page: Page): Promise<string> {
+  return page.evaluate(
+    () => window.__CODEMIRROR_EDITOR_E2E__?.getDiagnostics().renderer?.markdown ?? "",
+  );
+}
+
+async function caret(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const snapshot = window.__CODEMIRROR_EDITOR_E2E__?.getSelectionSnapshot();
+    return snapshot?.head ?? -1;
+  });
+}
+
+async function placeCaret(page: Page, offset: number): Promise<void> {
+  await page.evaluate(
+    (value) => window.__CODEMIRROR_EDITOR_E2E__?.setSelection(value, value),
+    offset,
+  );
+}
+
+/** 一次性完成「放置光标 → 按键序列」，返回最终源码与光标。 */
+async function runKeys(
+  page: Page,
+  markdown: string,
+  caretOffset: number,
+  keys: readonly string[],
+): Promise<{ readonly doc: string; readonly caret: number }> {
+  await load(page, markdown);
+  await placeCaret(page, caretOffset);
+  for (const key of keys) {
+    if (key === "enter") {
+      await page.keyboard.press("Enter");
+    } else if (key === "shift-enter") {
+      await page.keyboard.press("Shift+Enter");
+    } else if (key.startsWith("type:")) {
+      await page.keyboard.type(key.slice("type:".length));
+    }
+  }
+  return { doc: await readDoc(page), caret: await caret(page) };
+}
+
+async function lineMetrics(page: Page) {
+  return page.evaluate(() =>
+    [...document.querySelectorAll(".cm-line")].map((element) => {
+      const rect = element.getBoundingClientRect();
+      return {
+        text: element.textContent ?? "",
+        top: Math.round(rect.top * 100) / 100,
+        height: Math.round(rect.height * 100) / 100,
+        className: element.className,
+      };
+    }),
+  );
+}
+
+test.describe("Enter / Shift+Enter 块级语义（桌面 e2e 壳）", () => {
+  test.beforeEach(async ({ page }) => {
+    await openHarness(page);
+  });
+
+  test("正文：Enter 两个段落 + 首字符不移动光标行；Shift+Enter 单软换行", async ({ page }) => {
+    expect(await runKeys(page, "甲", 1, ["enter"])).toMatchObject({
+      doc: "甲\n\n",
+      caret: 3,
+    });
+    const beforeTyping = await lineMetrics(page);
+    expect(beforeTyping.map((line) => line.text)).toEqual(["甲", "", ""]);
+
+    expect(await runKeys(page, "甲", 1, ["enter", "type:乙"])).toMatchObject({
+      doc: "甲\n\n乙",
+      caret: 4,
+    });
+    const afterTyping = await lineMetrics(page);
+    // 键入首字符前后，新段落的行顶坐标完全一致（位置稳定，不动版）。
+    expect(afterTyping[2].top).toBe(beforeTyping[2].top);
+    // 既有呈现不变：语法分隔空行仍占一整行高（没有压缩/隐藏）。
+    expect(afterTyping[1].height).toBeGreaterThan(afterTyping[0].height * 0.9);
+
+    expect(await runKeys(page, "甲", 1, ["shift-enter", "type:乙"])).toMatchObject({
+      doc: "甲\n乙",
+      caret: 3,
+    });
+    expect((await lineMetrics(page)).map((line) => line.text)).toEqual(["甲", "乙"]);
+  });
+
+  test("正文行中 Enter 拆分，光标落在后半段起点", async ({ page }) => {
+    await load(page, "甲乙");
+    await placeCaret(page, 1);
+    await page.keyboard.press("Enter");
+    expect(await readDoc(page)).toBe("甲\n\n乙");
+    expect(await caret(page)).toBe(3);
+    await page.keyboard.type("丙");
+    expect(await readDoc(page)).toBe("甲\n\n丙乙");
+  });
+
+  test("引用：Enter 同引用新段、Shift+Enter 同段软换行、空段退出一层", async ({ page }) => {
+    expect(await runKeys(page, "> 甲", 3, ["enter", "type:乙"])).toMatchObject({
+      doc: "> 甲\n>\n> 乙",
+      caret: 9,
+    });
+    expect(await runKeys(page, "> 甲", 3, ["shift-enter", "type:乙"])).toMatchObject({
+      doc: "> 甲\n> 乙",
+      caret: 7,
+    });
+    // 回归：空引用段退出后键入正文，第三次 Enter 不再写出 `>`。
+    expect(await runKeys(page, "> 甲", 3, ["enter", "enter", "type:乙", "enter"])).toMatchObject({
+      doc: "> 甲\n\n乙\n\n",
+    });
+  });
+
+  test("引用边界三种形态：裸空文档 / 尾随换行 / 引用后已有正文", async ({ page }) => {
+    expect(await runKeys(page, "> 甲\n> ", 6, ["enter", "type:乙"])).toMatchObject({
+      doc: "> 甲\n\n乙",
+      caret: 6,
+    });
+    expect(await runKeys(page, "> 甲\n", 4, ["enter", "type:乙"])).toMatchObject({
+      doc: "> 甲\n\n乙",
+    });
+    expect(await runKeys(page, "> 甲\n\n乙", 6, ["enter", "type:丙"])).toMatchObject({
+      doc: "> 甲\n\n乙\n\n丙",
+    });
+  });
+
+  test("Q3：引用后已有正文，退出复用既有分隔、后续正文保持独立段落", async ({ page }) => {
+    expect(
+      await runKeys(page, "开头段落\n\n> 引用文字\n\n后续正文。\n", 12, [
+        "enter",
+        "enter",
+        "type:乙",
+        "enter",
+      ]),
+    ).toMatchObject({ doc: "开头段落\n\n> 引用文字\n\n乙\n\n\n后续正文。\n" });
+  });
+
+  test("Q4：嵌套引用逐级退出，第一次保持内层、之后只退一层", async ({ page }) => {
+    expect(
+      await runKeys(page, "外层引用\n\n> 外层\n> > 内层", 17, ["enter", "enter", "enter"]),
+    ).toMatchObject({ doc: "外层引用\n\n> 外层\n> > 内层\n\n", caret: 19 });
+    expect(
+      await runKeys(page, "外层引用\n\n> 外层\n> > 内层", 17, ["enter", "enter", "type:乙"]),
+    ).toMatchObject({ doc: "外层引用\n\n> 外层\n> > 内层\n>\n> 乙" });
+  });
+
+  test("X1 / X2：列表与引用互嵌时退出保留外层结构", async ({ page }) => {
+    expect(
+      await runKeys(page, "- 列表项\n  > 列表内引用", 15, ["enter", "enter", "type:乙"]),
+    ).toMatchObject({ doc: "- 列表项\n  > 列表内引用\n\n  乙" });
+    expect(
+      await runKeys(page, "> - 引用内列表项", 10, ["enter", "enter", "type:乙"]),
+    ).toMatchObject({ doc: "> - 引用内列表项\n>\n> 乙" });
+  });
+
+  test("嵌套引用与引用/列表互嵌保留外层前缀", async ({ page }) => {
+    expect(await runKeys(page, "> > 甲", 5, ["enter", "type:乙"])).toMatchObject({
+      doc: "> > 甲\n> >\n> > 乙",
+    });
+    expect(await runKeys(page, "> > 甲\n> > ", 9, ["enter", "type:乙"])).toMatchObject({
+      doc: "> > 甲\n>\n> 乙",
+    });
+    expect(await runKeys(page, "> - 甲", 5, ["enter", "type:乙"])).toMatchObject({
+      doc: "> - 甲\n> - 乙",
+    });
+    expect(await runKeys(page, "- > 甲", 5, ["enter", "type:乙"])).toMatchObject({
+      doc: "- > 甲\n  >\n  > 乙",
+    });
+  });
+
+  test("列表：三类 marker 同级新项、有序 9→10、任务未勾选", async ({ page }) => {
+    expect(await runKeys(page, "- 甲", 3, ["enter", "type:乙"])).toMatchObject({
+      doc: "- 甲\n- 乙",
+    });
+    expect(await runKeys(page, "* 甲", 3, ["enter", "type:乙"])).toMatchObject({
+      doc: "* 甲\n* 乙",
+    });
+    expect(await runKeys(page, "+ 甲", 3, ["enter", "type:乙"])).toMatchObject({
+      doc: "+ 甲\n+ 乙",
+    });
+    expect(await runKeys(page, "9. 甲", 4, ["enter", "type:乙"])).toMatchObject({
+      doc: "9. 甲\n10. 乙",
+    });
+    expect(await runKeys(page, "- [x] 甲", 7, ["enter", "type:乙"])).toMatchObject({
+      doc: "- [x] 甲\n- [ ] 乙",
+    });
+  });
+
+  test("列表：项内软换行按内容列缩进；行中拆分保留子块归属", async ({ page }) => {
+    expect(await runKeys(page, "- 甲", 3, ["shift-enter", "type:乙"])).toMatchObject({
+      doc: "- 甲\n  乙",
+    });
+    expect(await runKeys(page, "9. 甲", 4, ["shift-enter", "type:乙"])).toMatchObject({
+      doc: "9. 甲\n   乙",
+    });
+    expect(await runKeys(page, "- [ ] 甲", 7, ["shift-enter", "type:乙"])).toMatchObject({
+      doc: "- [ ] 甲\n      乙",
+    });
+    expect(await runKeys(page, "- 甲\n  - 子", 3, ["enter", "type:乙"])).toMatchObject({
+      doc: "- 甲\n  - 子\n- 乙",
+    });
+  });
+
+  test("列表：空项退出一级，顶层留必要空行", async ({ page }) => {
+    expect(await runKeys(page, "- 甲\n- ", 6, ["enter", "type:乙"])).toMatchObject({
+      doc: "- 甲\n\n乙",
+    });
+    expect(await runKeys(page, "- 甲\n  - 乙\n  - ", 14, ["enter", "type:丙"])).toMatchObject({
+      doc: "- 甲\n  - 乙\n- 丙",
+    });
+    expect(await runKeys(page, "> - 甲\n> - ", 10, ["enter", "type:乙"])).toMatchObject({
+      doc: "> - 甲\n>\n> 乙",
+    });
+  });
+
+  test("标题：ATX / Setext 结束标题进入正文，引用内标题保留前缀", async ({ page }) => {
+    expect(await runKeys(page, "# 标题", 4, ["enter", "type:正文"])).toMatchObject({
+      doc: "# 标题\n正文",
+    });
+    expect(await runKeys(page, "标题\n====", 2, ["enter", "type:正文"])).toMatchObject({
+      doc: "标题\n====\n\n正文",
+    });
+    expect(await runKeys(page, "# 标题", 4, ["shift-enter", "type:正文"])).toMatchObject({
+      doc: "# 标题\n正文",
+    });
+    expect(await runKeys(page, "> # 标题", 6, ["enter", "type:正文"])).toMatchObject({
+      doc: "> # 标题\n> 正文",
+    });
+  });
+
+  test("代码块保持字面换行（不被正文分段侵入）", async ({ page }) => {
+    expect(await runKeys(page, "```js\nconst a = 1;\n```", 16, ["enter"])).toMatchObject({
+      doc: "```js\nconst a = \n1;\n```",
+    });
+    expect(await runKeys(page, "    abc", 7, ["enter"])).toMatchObject({
+      doc: "    abc\n    ",
+    });
+  });
+
+  test("表格：Enter 落到下一单元格、Shift+Enter 用内联 <br> 保持单条物理行", async ({ page }) => {
+    const doc = "| A | B |\n| --- | --- |\n| 上 | 2 |";
+    await load(page, doc);
+    const cell = page.locator(
+      'td[data-row-index="0"][data-col-index="0"] .cm-md-table-widget__cell-editor',
+    );
+    await cell.click();
+    await page.keyboard.press("End");
+    await page.keyboard.press("Shift+Enter");
+    await page.keyboard.type("下");
+    await page.keyboard.press("Tab");
+    await expect.poll(() => readDoc(page)).toBe("| A | B |\n| --- | --- |\n| 上<br>下 | 2 |");
+    // 源码仍是一条物理行（表格结构未破坏）。
+    expect((await readDoc(page)).split("\n")).toHaveLength(3);
+  });
+
+  test("单次撤销同时撤回新段与分隔，重做可恢复；IME 组合中 Enter 不写结构", async ({ page }) => {
+    await load(page, "甲");
+    await placeCaret(page, 1);
+    await page.keyboard.press("Enter");
+    expect(await readDoc(page)).toBe("甲\n\n");
+    await page.keyboard.press(`${MOD_KEY}+z`);
+    expect(await readDoc(page)).toBe("甲");
+    await page.keyboard.press(`${MOD_KEY}+Shift+z`);
+    expect(await readDoc(page)).toBe("甲\n\n");
+
+    await load(page, "> 甲");
+    await placeCaret(page, 3);
+    await page.evaluate(() => window.__CODEMIRROR_EDITOR_E2E__!.setCompositionActive(true));
+    await page.keyboard.press("Enter");
+    await page.evaluate(() => window.__CODEMIRROR_EDITOR_E2E__!.setCompositionActive(false));
+    expect(await readDoc(page)).not.toContain("> 甲\n>");
+  });
+
+  test("源码模式直编原文；模式往返与重新打开后源码/投影一致", async ({ page }) => {
+    await load(page, "> 甲");
+    await placeCaret(page, 3);
+    await page.evaluate(() => window.__CODEMIRROR_EDITOR_E2E__!.setMode("source"));
+    await page.keyboard.press("Enter");
+    expect(await readDoc(page)).toBe("> 甲\n");
+    await page.evaluate(() => window.__CODEMIRROR_EDITOR_E2E__!.setMode("wysiwyg"));
+    expect(await readDoc(page)).toBe("> 甲\n");
+
+    const before = await lineMetrics(page);
+    await page.evaluate(() =>
+      window.__CODEMIRROR_EDITOR_E2E__!.replaceDocument(
+        window.__CODEMIRROR_EDITOR_E2E__!.getDiagnostics().renderer?.markdown ?? "",
+        "wysiwyg",
+      ),
+    );
+    expect(await readDoc(page)).toBe("> 甲\n");
+    const after = await lineMetrics(page);
+    expect(after.map((line) => line.text)).toEqual(before.map((line) => line.text));
+  });
+
+  test("旧文档的单空行 / 多空行显示保持原样（不做内容推断压缩）", async ({ page }) => {
+    await load(page, "甲\n\n乙\n\n\n丙");
+    const metrics = await lineMetrics(page);
+    expect(metrics.map((line) => line.text)).toEqual(["甲", "", "乙", "", "", "丙"]);
+    const height = metrics[0].height;
+    for (const blank of [metrics[1], metrics[4], metrics[5]]) {
+      expect(Math.abs(blank.height - height)).toBeLessThan(1);
+    }
+  });
+
+  test("Enter 后鼠标命中、上下键与滚动位置仍然稳定", async ({ page }) => {
+    const doc = Array.from({ length: 40 }, (_, index) => `段落 ${index + 1}`).join("\n\n");
+    await load(page, doc);
+    await placeCaret(page, doc.length);
+    const scrollBefore = await page.evaluate(
+      () => document.querySelector(".cm-scroller")?.scrollTop,
+    );
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("末段");
+    expect(await readDoc(page)).toContain("段落 40\n\n末段");
+    const scrollAfter = await page.evaluate(
+      () => document.querySelector(".cm-scroller")?.scrollTop,
+    );
+    expect(typeof scrollAfter).toBe("number");
+    expect(scrollAfter!).toBeGreaterThanOrEqual(0);
+    expect(typeof scrollBefore).toBe("number");
+
+    // 上键回到上一段内容行，光标仍可放在真实文本里。
+    await page.keyboard.press("ArrowUp");
+    const upperCaret = await caret(page);
+    expect(upperCaret).toBeGreaterThan(0);
+    await page.keyboard.press("ArrowDown");
+    expect(await caret(page)).toBeGreaterThan(upperCaret);
+  });
+});

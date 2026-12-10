@@ -44,7 +44,7 @@ export function createEditableCell(
   // 其余文档内 widget（折叠按钮 / HTML / MDX / 分割线 / default-atom / 表格 wrapper / 图片）
   // 均已是 tabindex="-1"；此处补上以保持一致。程序化 `focus()` 不受影响。
   editor.tabIndex = -1;
-  editor.textContent = text;
+  setCellEditorText(editor, text);
   cell.append(editor);
 
   // A dedicated gutter keeps column resizing separate from text editing and
@@ -208,4 +208,56 @@ export function closeTableMenu(
     menu.hidden = true;
     document.removeEventListener("click", documentClick, true);
   }
+}
+
+/**
+ * GFM 表格单元格内唯一合法的换行表示：内联 `<br>`（表格不支持 `\n`）。
+ * 单元格编辑区把源码里的 `<br>` / `<br/>` / `<br />` 渲染成真实换行，
+ * 其余文本保持原样；源码侧始终只保留一条物理行。
+ */
+const CELL_LINE_BREAK = /<br\s*\/?>/iu;
+
+/** 把单元格源码文本写入可编辑区：`<br>` 渲染为换行，其它字符原样。 */
+export function setCellEditorText(editor: HTMLElement, text: string): void {
+  // 不含换行标记时走 `textContent` 快路径（也是既有行为；mock DOM 无 createTextNode）。
+  if (!CELL_LINE_BREAK.test(text)) {
+    editor.textContent = text;
+    return;
+  }
+  const document = editor.ownerDocument;
+  const parts = text.split(CELL_LINE_BREAK);
+  const breaks = text.match(/<br\s*\/?>/giu) ?? [];
+  editor.replaceChildren();
+  parts.forEach((part, index) => {
+    if (part.length > 0) {
+      editor.append(document.createTextNode(part));
+    }
+    if (index < breaks.length) {
+      editor.append(document.createElement("br"));
+    }
+  });
+}
+
+/** 在单元格编辑区当前光标处插入一个换行（以 `<br>` 表示），并保持光标在其后。 */
+export function insertCellLineBreak(editor: HTMLElement): void {
+  const document = editor.ownerDocument;
+  const selection = document.getSelection();
+  const br = document.createElement("br");
+  // 零宽空格只作为光标锚点：浏览器不会把后续输入塞进 br 之前的文本节点，
+  // 抽取源码时统一剔除（见 commit.ts），绝不写进单元格内容。
+  const anchor = () => document.createTextNode("\u200b");
+  if (!selection || selection.rangeCount === 0 || !editor.contains(selection.anchorNode)) {
+    editor.append(br, anchor());
+    return;
+  }
+  const range = selection.getRangeAt(0);
+  range.deleteContents();
+  range.insertNode(br);
+  // 尾部 `<br>` 后必须跟一个可编辑文本节点，浏览器才有地方摆放光标。
+  const tail = anchor();
+  br.after(tail);
+  range.setStart(tail, 1);
+  range.collapse(true);
+  selection.removeAllRanges();
+  selection.addRange(range);
 }

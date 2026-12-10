@@ -20,6 +20,7 @@
 - 编辑器交互契约规范（Tab 归属 / 链接类文本与打开通路 / 图片视频口径，含踩坑与用例缺口）： [editor_interaction_tab_and_links_spec.md](./editor_interaction_tab_and_links_spec.md)
 - CJK 友好强调契约规范（`**加粗**` / `~~删除~~` / `==高亮==` 的中文标点邻接、两引擎映射与已知边界）： [cjk_friendly_emphasis_spec.md](./cjk_friendly_emphasis_spec.md)
 - 桌面端系统文件打开契约（文件关联与对话框扩展名、macOS 冷/热启动队列、Windows/Linux 新进程限制、未保存保护与安装包验收）： [desktop_system_file_open_spec.md](./desktop_system_file_open_spec.md)
+- WYSIWYG Enter / Shift+Enter 块级语义规范（正文分段、引用新段与退出、列表/任务同级项与内容列缩进、标题、表格单元格 `<br>`、专有块边界与不变量）： [wysiwyg_enter_semantics_spec.md](./wysiwyg_enter_semantics_spec.md)
 
 ## 历史归档 (Archive)
 
@@ -37,6 +38,7 @@
 - 涉及文档末尾是表格 / HTML 块 / 分割线 / MDX 时的光标落点、文末虚拟空行（`virtual-trailing-line.ts`）或改动 `virtualTrailingLineActiveField` 时，先读文末虚拟空行规范。
 - 涉及在文档末尾（`doc.length`）放置块级 widget、排查文末块下方多一行/少一行、或升级 `@codemirror/view` 时，先读 CM6 块级 widget 的文末落脚行规范。
 - 涉及 HTML 块的源码展开与折叠（`html-projection.ts`）、HTML 预览挂载与点击（`html-block-widget.ts`）、注释块，或 HTML 块贴文末时与虚拟行的光标归属时，先读 HTML 块源码展开与预览规范。
+- 涉及 Enter / Shift+Enter 的块级行为（正文分段、引用续行与退出、列表续行/退出、标题结束、表格单元格换行、虚拟末行物化）时，先读 WYSIWYG Enter / Shift+Enter 块级语义规范。
 - 新增或修改断言光标位置、按键接管、`.cm-content` 行结构的测试，或为某个修复补回归测试时，先读编辑器交互测试的区分力规范。
 - 涉及**给块级行/块级 widget 提供垂直间距**、改块级 `height` / `box-sizing` / `padding` / 行高、新增整行块级 widget，
   或排查「滚动后点击位置与光标落点不一致 / 光标落到隔壁行」时，先读 CM6 高度图与点击落点保真规范。

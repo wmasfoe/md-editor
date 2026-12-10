@@ -16,7 +16,7 @@ import {
   insertTableColumn,
   setTableColumnAlignment,
 } from "../../editing/table-editing.ts";
-import { openTableMenu, closeTableMenu } from "./dom.ts";
+import { insertCellLineBreak, openTableMenu, closeTableMenu, setCellEditorText } from "./dom.ts";
 import { buildTableWidgetSkeleton } from "./dom-build.ts";
 import {
   editingCellByDom,
@@ -406,10 +406,28 @@ export class TableGridWidget extends WidgetType {
         return;
       }
       if (keyEvent.key === "Enter") {
+        // IME 组合中的 Enter 属于输入法（选词 / 上屏），一律放行原生行为。
+        if (keyEvent.isComposing || view.composing) {
+          return;
+        }
         keyEvent.preventDefault();
         keyEvent.stopPropagation();
+        if (keyEvent.shiftKey) {
+          // Shift+Enter：单元格内换行。GFM 表格不支持 `\n`，唯一合法表示是内联 `<br>`；
+          // 编辑区显示为真实换行，提交后表格仍是「一条物理行」。
+          const editor =
+            cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor") ?? cell;
+          insertCellLineBreak(editor);
+          return;
+        }
+        if (keyEvent.altKey || keyEvent.metaKey || keyEvent.ctrlKey) {
+          // 带修饰键的 Enter 不做跳格 / 退出：既不是本 widget 的语义，
+          // 也不能漏给 CM6（那里会用文档级命令改写源码）。
+          return;
+        }
         flushCellCommit(view, wrapper, cell, currentValue().recordId);
         // 最后一行 Enter：退出表格并在下方新增段落续写正文（不再卡在单元格里）。
+        // 显式加行入口仍由行手柄 / 行菜单（“在下方插入行”）提供。
         const address = addressFromCell(cell, currentValue().recordId);
         if (
           address?.rowKind === "body" &&
@@ -557,7 +575,7 @@ export class TableGridWidget extends WidgetType {
           const editor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor");
           const originalText = sourceCellText(currentValue(), address);
           if (editor) {
-            editor.textContent = originalText;
+            setCellEditorText(editor, originalText);
           } else {
             cell.textContent = originalText;
           }
@@ -712,7 +730,7 @@ export class TableGridWidget extends WidgetType {
     headerCells.forEach((cell, index) => {
       const editor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor");
       if (editor && dom.ownerDocument.activeElement !== editor) {
-        editor.textContent = this.value.headerCells[index] ?? "";
+        setCellEditorText(editor, this.value.headerCells[index] ?? "");
       } else if (!editor && dom.ownerDocument.activeElement !== cell) {
         cell.textContent = this.value.headerCells[index] ?? "";
       }
@@ -723,7 +741,7 @@ export class TableGridWidget extends WidgetType {
       cells.forEach((cell, colIndex) => {
         const editor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor");
         if (editor && dom.ownerDocument.activeElement !== editor) {
-          editor.textContent = sourceRow[colIndex] ?? "";
+          setCellEditorText(editor, sourceRow[colIndex] ?? "");
         } else if (!editor && dom.ownerDocument.activeElement !== cell) {
           cell.textContent = sourceRow[colIndex] ?? "";
         }
