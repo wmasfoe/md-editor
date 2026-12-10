@@ -100,6 +100,14 @@ function parseRootChildren(source: string): string[] {
   return fromMarkdown(source).children.map((node) => node.type);
 }
 
+/** 外层 Blockquote 的子块类型（验证「同一外层引用内依次是 Paragraph、Paragraph」）。 */
+function parseOuterBlockquoteChildren(source: string): string[] {
+  const tree = fromMarkdown(source);
+  const blockquote = tree.children.find((node) => node.type === "blockquote") as
+    { readonly children: readonly { readonly type: string }[] } | undefined;
+  return blockquote ? blockquote.children.map((node) => node.type) : [];
+}
+
 interface EnterResult {
   readonly doc: string;
   readonly caret: number;
@@ -413,6 +421,76 @@ describe("独立基线 Q3 / Q4 / X1 / X2 回归（退出 → 键入乙 → Enter
       expect(view.state.doc.toString()).toBe("外层引用\n\n> 外层\n> > 内层\n\n乙");
     } finally {
       destroy();
+    }
+  });
+
+  it("外层引用内退出内层：保留已有 `>` 分隔并补齐下方分隔（同层 `>` 不当顶层新引用）", () => {
+    // 案例 1：下面已有一条 marker-only 的 `>` 分隔行 ⇒ 保留原行、只在光标行下方补 `>`。
+    const withExistingSeparator = createHarness("> > 甲\n>\n> 后续。", 5);
+    try {
+      pressEnter(withExistingSeparator.view);
+      pressEnter(withExistingSeparator.view);
+      typeText(withExistingSeparator.view, "乙");
+      expect(withExistingSeparator.view.state.doc.toString()).toBe("> > 甲\n>\n> 乙\n>\n> 后续。");
+      expect(parseOuterBlockquoteChildren("> > 甲\n>\n> 乙\n>\n> 后续。")).toEqual([
+        "blockquote",
+        "paragraph",
+        "paragraph",
+      ]);
+    } finally {
+      withExistingSeparator.destroy();
+    }
+    // 案例 2：下面没有分隔行 ⇒ 光标行上方与下方各补一条 `>`（不是裸空行）。
+    const withoutSeparator = createHarness("> > 甲\n> 后续。", 5);
+    try {
+      pressEnter(withoutSeparator.view);
+      pressEnter(withoutSeparator.view);
+      typeText(withoutSeparator.view, "乙");
+      expect(withoutSeparator.view.state.doc.toString()).toBe("> > 甲\n>\n> 乙\n>\n> 后续。");
+      expect(withoutSeparator.view.state.doc.toString()).not.toContain("> 乙>");
+      expect(parseOuterBlockquoteChildren("> > 甲\n>\n> 乙\n>\n> 后续。")).toEqual([
+        "blockquote",
+        "paragraph",
+        "paragraph",
+      ]);
+    } finally {
+      withoutSeparator.destroy();
+    }
+    // 后继是自带结构的块（ATX 标题）：只补上方分隔，不额外加下方 `>`。
+    const beforeHeading = createHarness("> > 甲\n> ## 标题", 5);
+    try {
+      pressEnter(beforeHeading.view);
+      pressEnter(beforeHeading.view);
+      typeText(beforeHeading.view, "乙");
+      expect(beforeHeading.view.state.doc.toString()).toBe("> > 甲\n>\n> 乙\n> ## 标题");
+      expect(parseOuterBlockquoteChildren("> > 甲\n>\n> 乙\n> ## 标题")).toEqual([
+        "blockquote",
+        "paragraph",
+        "heading",
+      ]);
+    } finally {
+      beforeHeading.destroy();
+    }
+    // 下面是无 `>` 的裸空行 + 顶层后文：不能跨过裸空行往别的块里插，退出只落在原行区间。
+    const beforeBareBlank = createHarness("> > 甲\n\n顶层后文", 5);
+    try {
+      pressEnter(beforeBareBlank.view);
+      pressEnter(beforeBareBlank.view);
+      typeText(beforeBareBlank.view, "乙");
+      expect(beforeBareBlank.view.state.doc.toString()).toBe("> > 甲\n>\n> 乙\n\n顶层后文");
+      expect(parseRootChildren("> > 甲\n>\n> 乙\n\n顶层后文")).toEqual(["blockquote", "paragraph"]);
+    } finally {
+      beforeBareBlank.destroy();
+    }
+    // 后文是 Setext（续行 + 下划线）时要补下方分隔，避免键入内容被吸收成标题文字。
+    const beforeSetext = createHarness("> > 甲\n> 后续\n> ====", 5);
+    try {
+      pressEnter(beforeSetext.view);
+      pressEnter(beforeSetext.view);
+      typeText(beforeSetext.view, "乙");
+      expect(beforeSetext.view.state.doc.toString()).toBe("> > 甲\n>\n> 乙\n>\n> 后续\n> ====");
+    } finally {
+      beforeSetext.destroy();
     }
   });
 

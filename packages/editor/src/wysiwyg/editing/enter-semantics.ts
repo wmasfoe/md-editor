@@ -356,50 +356,91 @@ function planQuoteExit(
     }
     trimStart = previous.from;
   }
-  // 2) 后续行：已有空行（仅标记行/空白）时复用它，不叠分隔。
   const hasFollowingLine = context.line.to < state.doc.length;
   const followingLine = hasFollowingLine ? state.doc.line(context.line.number + 1) : null;
-  const followingIsBlank = followingLine !== null && /^[ \t>]*$/u.test(followingLine.text.trim());
+
+  if (outer.length > 0) {
+    // 2) 外层仍是引用：只在**原退出行区间**内替换，下一行与它前面的 LF 完整保留。
+    //    这样已存在的 marker-only 行 / 裸空行会自然成为下方分隔，不需要跨过去插入，
+    //    也不会把光标行落到别的容器里。
+    const gap = composePrefix(outer, [], { trimTrailing: true });
+    const prefix = composePrefix(outer);
+    const hasNextLine = context.line.number < state.doc.lines;
+    // 3) 是否需要在光标行下面再补一条外层分隔：从**真正紧邻的下一行**起按外层上下文探测
+    //    （不跳过 marker-only / 裸空行）。下一行本身是空行时它已经是分隔，不再叠。
+    const needsBelow =
+      hasNextLine &&
+      outerFollowingNeedsSeparator(state, probePrefix(outer), context.line.number + 1);
+    // 插入区间不含原后续 LF：后者由下一行自带的换行收尾，文末也不会多出换行。
+    const insert = `${gap}${lineBreak}${prefix}${needsBelow ? `${lineBreak}${gap}` : ""}`;
+    return {
+      // 保留行尾 LF：插入文本的末行由它收尾。
+      changes: { from: trimStart, to: context.line.to, insert },
+      selection: EditorSelection.single(trimStart + gap.length + lineBreak.length + prefix.length),
+      userEvent: "delete.dedent",
+      separators: separatorMark(trimStart, separatorKindForLayers(outer)),
+    };
+  }
+
+  // 4) 到顶层：bare 文档不写换行；否则至少留一条分隔空行（复用已有空行）。
+  //    顶层只看真正的空白行（不含 `>` marker 行）作为可复用的空行，避免拼掉已有引用 marker。
+  const followingIsBlank = followingLine !== null && /^[ \t]*$/u.test(followingLine.text);
   const precedingContent = state.sliceDoc(0, trimStart).trim().length > 0;
   const bare = !hasFollowingLine && !precedingContent;
   const removeTo = followingIsBlank ? context.line.to + lineBreak.length : context.line.to;
-  // 3) 外层落点：
-  // - 外层是引用：gap 行写 `>`，光标行自带外层 `>`，与内层引用自然分开；
-  // - 外层是列表项 / 到顶层：光标行没有引用 marker，必须留一个空行（gap）再写外层前缀，
-  //   否则键入的正文会被内层引用 lazy continuation 吞掉；
-  // - 到顶层且已有后续空行：复用该空行，只补光标行。
   const trailingSeparator =
     !bare && followingBlockNeedsSeparator(state, context.line.number) ? lineBreak : "";
-  const insert =
-    outer.length > 0
-      ? `${composePrefix(outer, [], { trimTrailing: true })}${lineBreak}${composePrefix(outer)}${trailingSeparator}`
-      : bare
-        ? ""
-        : `${lineBreak}${trailingSeparator}`;
-  // 4) 本次真正新生成的分隔行：外层无容器且没有复用已有空行时，被清空的本行就是分隔行；
-  //    外层仍是引用时，gap 行属于外层引用，按引用分隔行标记。
-  const separators =
-    outer.length > 0
-      ? separatorMark(trimStart, separatorKindForLayers(outer))
-      : precedingContent && !bare
-        ? separatorMark(trimStart, "paragraph")
-        : [];
-  // 光标落在**光标行**上：外层引用时是 gap 行之后的外层 `> ` 行；到顶层时是分隔空行之后
-  // 的那一行。末尾的 trailingSeparator 只是为后续正文准备的分隔，不属于光标行。
-  const caretOffset =
-    outer.length > 0
-      ? composePrefix(outer, [], { trimTrailing: true }).length +
-        lineBreak.length +
-        composePrefix(outer).length
-      : insert.length === 0
-        ? 0
-        : lineBreak.length;
+  const insert = bare ? "" : `${lineBreak}${trailingSeparator}`;
+  const caretOffset = insert.length === 0 ? 0 : lineBreak.length;
   return {
     changes: { from: trimStart, to: removeTo, insert },
     selection: EditorSelection.single(trimStart + caretOffset),
     userEvent: "delete.dedent",
-    separators,
+    separators: precedingContent && !bare ? separatorMark(trimStart, "paragraph") : [],
   };
+}
+
+/** 解析探针用首行前缀：列表层写真实 marker，避免 4 列缩进把 dummy 段落判成代码块。 */
+function probePrefix(layers: readonly ContainerLayer[]): string {
+  const plans = layers.flatMap((layer, index) =>
+    layer.kind === "quote" ? [] : [{ index, text: `${layer.markerText}${layer.separator}` }],
+  );
+  return composePrefix(layers, plans);
+}
+
+/**
+ * 外层容器里，紧邻的下一行是否会继续吞掉光标行的段落。
+ *
+ * 探针 = `外层首行前缀 + x\n + 紧邻后文最多三行`，交给仓库解析器：若包含 x 的
+ * Paragraph / SetextHeading 延展到后文（同一段落继续 / Setext 吸收），光标行下面必须
+ * 再留一条外层分隔；后文能自己开块（ATX / 列表 / 围栏 / 内层引用）或本身是空行时不用。
+ */
+function outerFollowingNeedsSeparator(
+  state: EditorState,
+  prefix: string,
+  fromLine: number,
+): boolean {
+  // 紧邻下一行起最多三行，足够覆盖 Setext 下划线 / 段落续行。
+  const following: string[] = [];
+  for (let number = fromLine; number <= Math.min(state.doc.lines, fromLine + 2); number += 1) {
+    following.push(state.doc.line(number).text);
+  }
+  const probe = `${prefix}x${state.lineBreak}${following.join(state.lineBreak)}`;
+  const xStart = prefix.length;
+  const tree = followingBlockParser.parse(probe);
+  let extendsIntoFollowing = false;
+  tree.iterate({
+    enter(node) {
+      if (
+        (node.name === "Paragraph" || /^SetextHeading[12]$/u.test(node.name)) &&
+        node.from === xStart &&
+        node.to > xStart + 1
+      ) {
+        extendsIntoFollowing = true;
+      }
+    },
+  });
+  return extendsIntoFollowing;
 }
 
 /** 顶层退出：清空本行 marker，光标落到分隔空行之后的外层正文行。 */

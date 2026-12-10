@@ -297,6 +297,23 @@ test.describe("Enter / Shift+Enter 块级语义（桌面 e2e 壳）", () => {
     ).toMatchObject({ doc: "> - 引用内列表项\n>\n> 乙" });
   });
 
+  test("外层引用内退出内层：保留已有 `>` 分隔并补齐下方分隔（真实键盘）", async ({ page }) => {
+    expect(
+      await runKeys(page, "> > 甲\n>\n> 后续。", 5, ["enter", "enter", "type:乙"]),
+    ).toMatchObject({ doc: "> > 甲\n>\n> 乙\n>\n> 后续。" });
+    expect(await runKeys(page, "> > 甲\n> 后续。", 5, ["enter", "enter", "type:乙"])).toMatchObject(
+      { doc: "> > 甲\n>\n> 乙\n>\n> 后续。" },
+    );
+    // 后继是 ATX 标题时只补上方分隔（标题自带结构）。
+    expect(
+      await runKeys(page, "> > 甲\n> ## 标题", 5, ["enter", "enter", "type:乙"]),
+    ).toMatchObject({ doc: "> > 甲\n>\n> 乙\n> ## 标题" });
+    // 绕过后面的裸空行会把 `> 乙` 插到顶层后文所在的块里：只在原行区间内落点。
+    expect(
+      await runKeys(page, "> > 甲\n\n顶层后文", 5, ["enter", "enter", "type:乙"]),
+    ).toMatchObject({ doc: "> > 甲\n>\n> 乙\n\n顶层后文" });
+  });
+
   test("嵌套引用与引用/列表互嵌保留外层前缀", async ({ page }) => {
     expect(await runKeys(page, "> > 甲", 5, ["enter", "type:乙"])).toMatchObject({
       doc: "> > 甲\n> >\n> > 乙",
