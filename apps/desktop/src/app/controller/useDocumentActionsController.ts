@@ -550,6 +550,10 @@ export function useDocumentActionsController({
       if (!openedFolder) {
         return;
       }
+      // 切换工作区意味着旧工作区的资源不再可达：预览必须在这里就关掉，
+      // 而不是等后面 replaceDocument 顺手清——中间还有一次异步读文件，
+      // 失败时预览会留在旧工作区的路径上。
+      setOpenedAsset(null);
       const firstMarkdownPath = findFirstMarkdownPath(openedFolder.tree);
       const firstDocument = firstMarkdownPath
         ? await fileService.openDocumentAtPath(firstMarkdownPath)
@@ -566,6 +570,7 @@ export function useDocumentActionsController({
     fileService,
     replaceDocument,
     runFileAction,
+    setOpenedAsset,
     showOpenedFolder,
     startBlankDocument,
   ]);

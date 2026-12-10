@@ -7,10 +7,14 @@ import type {
 } from "@md-editor/file-system";
 import type { TreeItemKind } from "../../types";
 import { dirname, isSameOrChildPath } from "@md-editor/file-system";
-import { resolveOpenDocumentMutation } from "../files/file-tree-mutations";
+import {
+  resolveOpenAssetMutation,
+  resolveOpenDocumentMutation,
+} from "../files/file-tree-mutations";
 import { runtime } from "../runtime/editor-runtime";
 import { recentFilesStore } from "../controller/recent-files-store";
 import { useConfirmationStore } from "./confirmation-store";
+import { useDocumentUiStore } from "./document-ui-store";
 import { useFileActionStore } from "./file-action-store";
 import { useSidebarStore } from "./sidebar-store";
 import { watchFolder } from "../../desktop/file-adapter";
@@ -65,8 +69,35 @@ export interface FileTreeStore {
   deleteTreeItem: (fileService: RuntimeFileService, node: MarkdownFileTreeNode) => Promise<void>;
 }
 
-// 文件树变更可能影响当前打开文档；同步逻辑放在 store，调用方不需要硬算 rename/delete 影响面。
+// 文件树变更可能影响当前打开文档与正在预览的资源；同步逻辑放在 store，
+// 调用方不需要硬算 rename/move/delete 的影响面。
 export function applyFileTreeMutation(
+  fileMutation: FileTreeMutationResult,
+  previousPath?: string,
+): void {
+  applyOpenDocumentMutation(fileMutation, previousPath);
+  applyOpenAssetMutation(fileMutation, previousPath);
+}
+
+/** 正在预览的图片随改名/移动跟到新路径，被删除时关掉预览面板。 */
+function applyOpenAssetMutation(fileMutation: FileTreeMutationResult, previousPath?: string): void {
+  const documentUi = useDocumentUiStore.getState();
+  const mutation = resolveOpenAssetMutation(documentUi.openedAsset, fileMutation, previousPath);
+
+  if (mutation.kind === "none") {
+    return;
+  }
+
+  // 删除分支必须关面板：旧路径已不存在，留着就是一张指向空文件的破图。
+  if (mutation.kind === "close") {
+    documentUi.closeAssetPreview();
+    return;
+  }
+
+  documentUi.setOpenedAsset(mutation.asset);
+}
+
+function applyOpenDocumentMutation(
   fileMutation: FileTreeMutationResult,
   previousPath?: string,
 ): void {
@@ -144,6 +175,9 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
   },
   clearFolder: () => {
     set({ folder: null });
+    // 工作区根目录已消失：预览里的文件也随之不存在，与删除走同一处理，
+    // 不留一个指向空文件的预览面板。
+    useDocumentUiStore.getState().closeAssetPreview();
   },
   createTreeItem: async (fileService, parentPath, kind, name) => {
     const folder = get().folder;

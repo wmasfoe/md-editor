@@ -108,9 +108,14 @@ test("returns to the same reading position and jumps to live source lines", asyn
 
   // 把正文滚到中段：进入/退出图谱必须原样保留这个位置与光标。
   await page.evaluate(() => window.__MD_EDITOR_E2E__!.scrollToLine(30));
+  // `scrollToLine` 走的是 CM6 的 `scrollIntoView` effect：真正写 `scrollTop` 发生在下一次
+  // measure 帧。紧接着读会读到 0（CI 慢机器实测过，页面截图里正文其实已经滚到位），
+  // 所以这里必须等到滚动真的落地再取基线。
+  await expect
+    .poll(() => scrollTop(page), { message: "前置：长文档确实产生了滚动" })
+    .toBeGreaterThan(0);
   const caretBefore = await selectionHead(page);
   const topBefore = await scrollTop(page);
-  expect(topBefore, "前置：长文档确实产生了滚动").toBeGreaterThan(0);
 
   const graph = await openGraph(page);
   await expect(page.locator("text=文档关系").first()).toBeVisible();
