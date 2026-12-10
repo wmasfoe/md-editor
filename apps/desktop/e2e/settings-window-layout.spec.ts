@@ -435,3 +435,224 @@ test.describe("settings window: font size draft vs save", () => {
     await expect(page.getByRole("spinbutton", { name: "字号" })).toHaveValue("22");
   });
 });
+
+/**
+ * 字段行「标签被压成一字一行」的回归（S-FIELD-*）。
+ *
+ * 根因：`settingsInputClassName` 自带 `w-full`，历史写法在控件上再追加
+ * `w-[220px]` / `w-[240px]`。Tailwind 把 `w-full` 排在任意值宽度之后，同 specificity
+ * 下固定宽度失效 → 控件吃掉整行，`justify-between` 的左列被压到 min-content，
+ * 中文标签逐字换行（实测「正文字体」47px / 2 行，「图片资源目录」0px / 6 行）。
+ * 现在宽度只给右侧控件列容器（`settingsFieldControlClassName`），控件继续 `w-full`。
+ */
+
+/** 固定宽度控件列的字段行：Tab 名 + 标签文案。 */
+const FIXED_CONTROL_ROWS: readonly (readonly [string, string])[] = [
+  ["编辑器", "正文字体"],
+  ["编辑器", "代码字体"],
+  ["编辑器", "图片资源目录"],
+  ["外观", "亮色主题"],
+  ["外观", "暗色主题"],
+  ["AI", "协议规范"],
+  ["AI", "Endpoint"],
+  ["AI", "Model"],
+  ["AI", "API Key"],
+  ["通用", "界面语言"],
+];
+
+/** 控件列宽度契约（DESIGN.md 静默控件：固定 220px，窄视口堆叠铺满）。 */
+const CONTROL_COLUMN_WIDTH = 220;
+
+const ALL_SETTINGS_TABS = ["编辑器", "外观", "插件", "AI", "快捷键", "软件更新", "通用"] as const;
+
+interface FieldRowMeasurement {
+  /** 标签标题文案（带说明的字段行只取标题，不含说明）。 */
+  readonly label: string;
+  /** 标签标题元素的实际（换行后）宽度。 */
+  readonly labelWidth: number;
+  readonly labelHeight: number;
+  readonly lineHeight: number;
+  /** 同一文案单行不换行时的宽度，用 nowrap 克隆量出。 */
+  readonly oneLineWidth: number;
+  readonly controlTag: string | null;
+  readonly controlWidth: number | null;
+  /** 控件列容器（`settingsFieldControlClassName`）的 display，外观页要求是 `grid`。 */
+  readonly controlColumnDisplay: string;
+  readonly controlColumnRowGap: string;
+}
+
+/** 读出当前选中设置页里所有「左侧标签 + 右侧控件」字段行的布局矩形。 */
+async function measureFieldRows(page: Page): Promise<FieldRowMeasurement[]> {
+  return page.evaluate(() => {
+    const panel = document.querySelector("[role='tabpanel'][data-headlessui-state~='selected']");
+    if (!panel) throw new Error("settings panel is missing");
+    const controls = [
+      ...panel.querySelectorAll("input:not([type='checkbox']):not([type='radio']), select"),
+    ].filter((element) => element.getBoundingClientRect().width > 0);
+
+    // 字段行 = 带 `min-h-[46px]` 契约的 flex 行（`settingsFieldRowClassName` /
+    // `settingsRowClassName`）。不用 `display: flex` 向上找：步进器等嵌套控件自身也是
+    // `inline-flex`（作为 flex 子项会 blockify 成 `flex`），会把整行误认成字段行。
+    const rows = new Map<Element, Element>();
+    for (const control of controls) {
+      let row: Element | null = control.parentElement;
+      while (row && row !== panel) {
+        const minHeight = Number.parseFloat(getComputedStyle(row).minHeight);
+        if (minHeight >= 46) break;
+        row = row.parentElement;
+      }
+      if (row && row !== panel && !rows.has(row)) rows.set(row, control);
+    }
+
+    const measured: FieldRowMeasurement[] = [];
+    for (const [row, control] of rows) {
+      const column = [...row.children].find(
+        (child) => !child.contains(control) && (child.textContent ?? "").trim().length > 0,
+      );
+      if (!column) continue;
+      // 标题 = 列内第一个「纯文本叶子」，带说明的行据此跳过说明文字。
+      const leaf =
+        [...column.querySelectorAll("*")].find(
+          (element) => element.children.length === 0 && (element.textContent ?? "").trim() !== "",
+        ) ?? column;
+      const style = getComputedStyle(leaf);
+      const probe = leaf.cloneNode(true) as HTMLElement;
+      probe.style.position = "absolute";
+      probe.style.visibility = "hidden";
+      probe.style.whiteSpace = "nowrap";
+      probe.style.width = "max-content";
+      probe.style.maxWidth = "none";
+      row.appendChild(probe);
+      const oneLineWidth = probe.getBoundingClientRect().width;
+      probe.remove();
+      const box = leaf.getBoundingClientRect();
+      const columnStyle = getComputedStyle(control.parentElement ?? control);
+      measured.push({
+        label: (leaf.textContent ?? "").trim(),
+        labelWidth: box.width,
+        labelHeight: box.height,
+        lineHeight: Number.parseFloat(style.lineHeight),
+        oneLineWidth,
+        controlTag: control.tagName,
+        controlWidth: control.getBoundingClientRect().width,
+        controlColumnDisplay: columnStyle.display,
+        controlColumnRowGap: columnStyle.rowGap,
+      });
+    }
+    return measured;
+  });
+}
+
+/** 字段行标签单行且不被压窄的最小断言集合。 */
+function assertLabelsNotSqueezed(rows: readonly FieldRowMeasurement[]): void {
+  for (const row of rows) {
+    // 1) 单行：标签高度不超过 1.5 行（一字一行时为 6~18 行）。
+    expect(
+      row.labelHeight,
+      `「${row.label}」标签高 ${row.labelHeight}px > 1.5 行（line-height ${row.lineHeight}px）`,
+    ).toBeLessThanOrEqual(row.lineHeight * 1.5);
+    // 2) 不被压窄：实际宽度不得小于同一文案单行宽度。
+    expect(
+      row.labelWidth,
+      `「${row.label}」标签宽 ${row.labelWidth}px < 单行宽 ${row.oneLineWidth}px`,
+    ).toBeGreaterThanOrEqual(row.oneLineWidth - 1);
+    // 3) 单行宽度本来就 ≥60px 的标签，被压窄时宽度必须仍然 ≥60px。
+    //    4 字中文标签（如「正文字体」）单行只有 52px，因此 60px 不能对全部标签一刀切。
+    if (row.oneLineWidth >= 60) {
+      expect(
+        row.labelWidth,
+        `「${row.label}」标签宽 ${row.labelWidth}px < 60px`,
+      ).toBeGreaterThanOrEqual(60);
+    }
+  }
+}
+
+test.describe("settings window: field row control column", () => {
+  test("S-FIELD-1: 固定宽度控件列统一 220px，标签全部单行（1100/900/760）", async ({ page }) => {
+    for (const viewport of [
+      { width: 1100, height: 860 },
+      { width: 900, height: 860 },
+      { width: 760, height: 860 },
+    ]) {
+      await page.setViewportSize(viewport);
+      await page.goto(SETTINGS_URL);
+      await expect(page.getByRole("tablist", { name: "设置" })).toBeVisible();
+
+      for (const [tab, label] of FIXED_CONTROL_ROWS) {
+        await page.getByRole("tab", { name: tab, exact: true }).click();
+        const rows = await measureFieldRows(page);
+        const row = rows.find((entry) => entry.label === label);
+        expect(row, `${viewport.width}px / ${tab} 页缺少字段行「${label}」`).toBeTruthy();
+        expect(
+          row!.labelHeight,
+          `${viewport.width}px /「${label}」标签高 ${row!.labelHeight}px（应单行）`,
+        ).toBeLessThanOrEqual(row!.lineHeight * 1.5);
+        expect(row!.controlWidth, `${viewport.width}px /「${label}」控件宽度`).not.toBeNull();
+        expect(row!.controlWidth!).toBeLessThanOrEqual(260);
+        expect(row!.controlWidth!).toBeGreaterThanOrEqual(CONTROL_COLUMN_WIDTH - 1);
+        expect(row!.controlWidth!).toBeLessThanOrEqual(CONTROL_COLUMN_WIDTH + 1);
+        // 控件列令牌只负责宽度：外观页主题行仍是自己声明的两行网格（不在令牌里带 display）。
+        if (tab === "外观") {
+          expect(row!.controlColumnDisplay, `${viewport.width}px /「${label}」控件列 display`).toBe(
+            "grid",
+          );
+          expect(row!.controlColumnRowGap, `${viewport.width}px /「${label}」控件列行间距`).toBe(
+            "8px",
+          );
+        }
+      }
+    }
+  });
+
+  test("S-FIELD-2: ≥560px 视口下 7 个设置页的字段行标签都不被压窄", async ({ page }) => {
+    for (const viewport of [
+      { width: 1100, height: 860 },
+      { width: 760, height: 860 },
+    ]) {
+      await page.setViewportSize(viewport);
+      await page.goto(SETTINGS_URL);
+      await expect(page.getByRole("tablist", { name: "设置" })).toBeVisible();
+      // 插件 / 软件更新页没有输入框字段行，因此计数在整个遍历上验。
+      let measured = 0;
+      for (const tab of ALL_SETTINGS_TABS) {
+        await page.getByRole("tab", { name: tab, exact: true }).click();
+        await expect(
+          page.locator("[role='tabpanel'][data-headlessui-state~='selected']"),
+        ).toBeVisible();
+        const rows = await measureFieldRows(page);
+        measured += rows.length;
+        assertLabelsNotSqueezed(rows);
+      }
+      expect(measured, `${viewport.width}px 下的字段行总数`).toBeGreaterThanOrEqual(10);
+    }
+  });
+
+  test("S-FIELD-3: 窄视口（<560px）控件列随行堆叠铺满，不产生横向溢出", async ({ page }) => {
+    await page.setViewportSize({ width: 520, height: 860 });
+    await page.goto(SETTINGS_URL);
+    await expect(page.getByRole("tablist", { name: "设置" })).toBeVisible();
+
+    for (const tab of ALL_SETTINGS_TABS) {
+      await page.getByRole("tab", { name: tab, exact: true }).click();
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - window.innerWidth,
+      );
+      expect(overflow, `${tab} 页横向溢出`).toBeLessThanOrEqual(0);
+    }
+
+    await page.getByRole("tab", { name: "编辑器", exact: true }).click();
+    const rows = await measureFieldRows(page);
+    const fontRow = rows.find((entry) => entry.label === "正文字体");
+    expect(fontRow).toBeTruthy();
+    // 堆叠后控件铺满整行（行宽 - 左右 px-3.5 内边距 = 28px）。
+    const rowWidth = await page.evaluate(() => {
+      const label = [...document.querySelectorAll("span")].find(
+        (element) => element.children.length === 0 && element.textContent?.trim() === "正文字体",
+      );
+      const row = label?.closest("label");
+      return row ? row.getBoundingClientRect().width : 0;
+    });
+    expect(fontRow!.controlWidth!).toBeGreaterThan(0);
+    expect(fontRow!.controlWidth!).toBeCloseTo(rowWidth - 28, 0);
+  });
+});

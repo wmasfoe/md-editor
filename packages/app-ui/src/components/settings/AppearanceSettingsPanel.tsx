@@ -11,6 +11,7 @@ import {
 import {
   settingsCardClassName,
   settingsDescriptionClassName,
+  settingsFieldControlClassName,
   settingsFieldLabelClassName,
   settingsFieldRowClassName,
   settingsGroupStackClassName,
@@ -111,7 +112,9 @@ export function AppearanceSettingsPanel({
                 >
                   {t("settings.appearance.lightTheme")}
                 </label>
-                <div className="grid w-[240px] max-w-full gap-2 max-[560px]:w-full">
+                {/* 主题行是两行网格（下拉框 + 自定义 CSS 路径行）：display 由使用处决定，
+                    宽度只来自控件列令牌。 */}
+                <div className={`grid gap-2 ${settingsFieldControlClassName}`}>
                   <select
                     id="appearance-light-theme-select"
                     className={settingsInputClassName}
@@ -168,7 +171,8 @@ export function AppearanceSettingsPanel({
                 >
                   {t("settings.appearance.darkTheme")}
                 </label>
-                <div className="grid w-[240px] max-w-full gap-2 max-[560px]:w-full">
+                {/* 同上：display 由使用处决定，宽度只来自控件列令牌。 */}
+                <div className={`grid gap-2 ${settingsFieldControlClassName}`}>
                   <select
                     id="appearance-dark-theme-select"
                     className={settingsInputClassName}

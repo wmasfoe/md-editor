@@ -37,6 +37,7 @@ import {
   SettingsCheckboxSwitch,
   settingsCardClassName,
   settingsDescriptionClassName,
+  settingsFieldControlClassName,
   settingsFieldLabelClassName,
   settingsFieldRowClassName,
   settingsInputClassName,
@@ -128,20 +129,22 @@ export function AiSettingsPanel({
           </label>
           <label className={settingsFieldRowClassName}>
             <span className={settingsFieldLabelClassName}>{t("settings.ai.protocol")}</span>
-            <select
-              className={`${settingsInputClassName} w-[220px] max-w-full max-[560px]:w-full`}
-              value={aiSettingsDraft.provider}
-              onChange={(event) =>
-                onChangeAiSettings(
-                  updateAiProvider(aiSettingsDraft, readAiProvider(event.target.value)),
-                )
-              }
-            >
-              <option value="openai">{t("settings.ai.protocolOpenAi")}</option>
-              <option value="anthropic">{t("settings.ai.protocolAnthropic")}</option>
-              <option value="google">{t("settings.ai.protocolGoogle")}</option>
-              <option value="local">{t("settings.ai.protocolLocal")}</option>
-            </select>
+            <span className={settingsFieldControlClassName}>
+              <select
+                className={settingsInputClassName}
+                value={aiSettingsDraft.provider}
+                onChange={(event) =>
+                  onChangeAiSettings(
+                    updateAiProvider(aiSettingsDraft, readAiProvider(event.target.value)),
+                  )
+                }
+              >
+                <option value="openai">{t("settings.ai.protocolOpenAi")}</option>
+                <option value="anthropic">{t("settings.ai.protocolAnthropic")}</option>
+                <option value="google">{t("settings.ai.protocolGoogle")}</option>
+                <option value="local">{t("settings.ai.protocolLocal")}</option>
+              </select>
+            </span>
           </label>
         </div>
 
@@ -245,59 +248,65 @@ function RemoteAiSettings({
             {t("settings.ai.customBaseUrlHint")}
           </span>
         </span>
-        <input
-          className={`${settingsInputClassName} w-[240px] max-w-full max-[560px]:w-full`}
-          value={currentEndpoint.baseUrl}
-          onChange={(event) => {
-            onChangeAiSettings(
-              updateAiEndpoint(aiSettingsDraft, activeProtocol, {
-                baseUrl: event.target.value,
-              }),
-            );
-            setTestState({ status: "idle", message: "" });
-          }}
-          placeholder={providerEndpointPlaceholder(aiSettingsDraft.provider)}
-          spellCheck={false}
-        />
+        <span className={settingsFieldControlClassName}>
+          <input
+            className={settingsInputClassName}
+            value={currentEndpoint.baseUrl}
+            onChange={(event) => {
+              onChangeAiSettings(
+                updateAiEndpoint(aiSettingsDraft, activeProtocol, {
+                  baseUrl: event.target.value,
+                }),
+              );
+              setTestState({ status: "idle", message: "" });
+            }}
+            placeholder={providerEndpointPlaceholder(aiSettingsDraft.provider)}
+            spellCheck={false}
+          />
+        </span>
       </label>
 
       {/* Model */}
       <label className={settingsFieldRowClassName}>
         <span className={settingsFieldLabelClassName}>{t("settings.ai.model")}</span>
-        <input
-          className={`${settingsInputClassName} w-[240px] max-w-full max-[560px]:w-full`}
-          value={currentEndpoint.model}
-          onChange={(event) => {
-            onChangeAiSettings(
-              updateAiEndpoint(aiSettingsDraft, activeProtocol, {
-                model: event.target.value,
-              }),
-            );
-            setTestState({ status: "idle", message: "" });
-          }}
-          placeholder={providerModelPlaceholder(aiSettingsDraft.provider)}
-          spellCheck={false}
-        />
+        <span className={settingsFieldControlClassName}>
+          <input
+            className={settingsInputClassName}
+            value={currentEndpoint.model}
+            onChange={(event) => {
+              onChangeAiSettings(
+                updateAiEndpoint(aiSettingsDraft, activeProtocol, {
+                  model: event.target.value,
+                }),
+              );
+              setTestState({ status: "idle", message: "" });
+            }}
+            placeholder={providerModelPlaceholder(aiSettingsDraft.provider)}
+            spellCheck={false}
+          />
+        </span>
       </label>
 
       {/* API Key */}
       <label className={settingsFieldRowClassName}>
         <span className={settingsFieldLabelClassName}>{t("settings.ai.apiKey")}</span>
-        <input
-          type="password"
-          className={`${settingsInputClassName} w-[240px] max-w-full max-[560px]:w-full`}
-          value={currentEndpoint.apiKey}
-          onChange={(event) => {
-            onChangeAiSettings(
-              updateAiEndpoint(aiSettingsDraft, activeProtocol, {
-                apiKey: event.target.value,
-              }),
-            );
-            setTestState({ status: "idle", message: "" });
-          }}
-          placeholder="sk-..."
-          spellCheck={false}
-        />
+        <span className={settingsFieldControlClassName}>
+          <input
+            type="password"
+            className={settingsInputClassName}
+            value={currentEndpoint.apiKey}
+            onChange={(event) => {
+              onChangeAiSettings(
+                updateAiEndpoint(aiSettingsDraft, activeProtocol, {
+                  apiKey: event.target.value,
+                }),
+              );
+              setTestState({ status: "idle", message: "" });
+            }}
+            placeholder="sk-..."
+            spellCheck={false}
+          />
+        </span>
       </label>
 
       {/* 测试连接按钮与反馈 */}
