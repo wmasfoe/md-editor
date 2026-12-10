@@ -161,6 +161,8 @@ export const WYSIWYG_DOMAIN_MEMBERS = {
     "code-block-selection.ts",
     "markdown-commands.ts",
     "enter-semantics.ts",
+    "enter-separator.ts",
+    "list-renumber.ts",
     "block-prefix.ts",
     "markdown-formatting.ts",
     "paragraph-indent.ts",

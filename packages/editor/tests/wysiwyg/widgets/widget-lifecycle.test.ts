@@ -909,7 +909,7 @@ describe("table widget DOM lifecycle", () => {
   it("releases every listener on destroy", () => {
     const { dom, document, widget, diagnostics } = createTableWidget();
     // pointerdown + focusin/out + keydown + click + copy + dragstart（拦掉原生文本拖放）。
-    expect(dom.listenerCount()).toBe(7);
+    expect(dom.listenerCount()).toBe(8);
 
     // 打开菜单（注册文档级点击监听）后再销毁：所有监听都要释放。
     const rowToggle = dom.querySelector<HTMLElement>(

@@ -67,13 +67,46 @@ function columnAt(
   return advanceColumn(state.sliceDoc(line.from, offset), 0);
 }
 
+export /**
+ * 解析光标所在节点：`resolveInner(pos, -1)` 在块的 `from` 边界会解析到**前一个兄弟节点**
+ * （例如嵌套列表行首解析到上一行的段落），导致容器层与叶子块缺失、把子项 marker 当正文。
+ * 此时改用 `+1` 侧解析，拿到真正包含/起始于该位置的节点。
+ */
+function resolveNode(
+  tree: NonNullable<ReturnType<typeof ensureSyntaxTree>>,
+  pos: number,
+): SyntaxNode {
+  const left = tree.resolveInner(pos, -1);
+  const right = tree.resolveInner(pos, 1);
+  // 右侧有一个**真正起始于该位置**、且被左侧节点包含的更内层节点（下一列表项 / 子项
+  // marker / 段落内容节点）时优先右侧：`-1` 在该边界会退回外层容器，丢掉子项层级。
+  // 文末、块尾、换行边界上右侧不满足条件，保留左侧（否则引用/列表会退化成正文）。
+  if (
+    right.name !== "Document" &&
+    right !== left &&
+    right.from === pos &&
+    right.to > pos &&
+    left.from <= right.from &&
+    right.to <= left.to
+  ) {
+    return right;
+  }
+  if (left.to < pos) {
+    return right;
+  }
+  if (left.to === pos && right.name !== "Document" && right.from === pos && right.to > pos) {
+    return right;
+  }
+  return left;
+}
+
 export function buildLayers(
   state: EditorState,
   tree: NonNullable<ReturnType<typeof ensureSyntaxTree>>,
   pos: number,
 ): ContainerLayer[] {
   const nodes: SyntaxNode[] = [];
-  for (let node: SyntaxNode | null = tree.resolveInner(pos, -1); node; node = node.parent) {
+  for (let node: SyntaxNode | null = resolveNode(tree, pos); node; node = node.parent) {
     if (CONTAINER_NAMES.has(node.name)) {
       nodes.unshift(node);
     }
@@ -164,7 +197,7 @@ export function innermostLeaf(
   tree: NonNullable<ReturnType<typeof ensureSyntaxTree>>,
   pos: number,
 ): SyntaxNode | null {
-  for (let node: SyntaxNode | null = tree.resolveInner(pos, -1); node; node = node.parent) {
+  for (let node: SyntaxNode | null = resolveNode(tree, pos); node; node = node.parent) {
     if (!isLeafBlockName(node.name)) {
       continue;
     }
@@ -253,6 +286,21 @@ export function composePrefix(
 /** 续行前缀：引用保留 `>`，列表 / 任务项用空格对齐到内容起始列。 */
 export function continuationPrefix(layers: readonly ContainerLayer[]): string {
   return composePrefix(layers);
+}
+
+/** 某个节点（列表项）外层引用前缀原文：`> ` / `> > ` …；无引用时为空串。 */
+export function quotePrefixForNode(state: EditorState, node: SyntaxNode): string {
+  const quotes: ContainerLayer[] = [];
+  for (let current: SyntaxNode | null = node.parent; current; current = current.parent) {
+    if (current.name !== "Blockquote") {
+      continue;
+    }
+    const layer = layerForNode(state, current);
+    if (layer) {
+      quotes.unshift(layer);
+    }
+  }
+  return quotes.length > 0 ? composePrefix(quotes) : "";
 }
 
 /** 当前行真实前缀：本行写出 marker 的层用原文 marker，其余层用空格占位。 */

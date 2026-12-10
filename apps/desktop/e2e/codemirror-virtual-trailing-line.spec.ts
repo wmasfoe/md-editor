@@ -394,16 +394,19 @@ test.describe("Virtual Trailing Line E2E", () => {
     await page.keyboard.press("Backspace");
     expect(await readMarkdown(page)).toBe("> text\n\n");
 
-    // 从文末空行 ArrowLeft 不得整块选中引用（空光标 + 文档不变）。
+    // 从文末空行按真实 ArrowLeft 落位：不得整块选中引用（空光标 + 文档不变）。
+    const selectionOf = () =>
+      page.evaluate(() => {
+        const renderer = window.__CODEMIRROR_EDITOR_E2E__?.getDiagnostics().renderer;
+        return { from: renderer?.selectionAnchor ?? -1, to: renderer?.selectionHead ?? -1 };
+      });
     await page.keyboard.press("ArrowLeft");
-    const selection = await page.evaluate(() => {
-      const renderer = window.__CODEMIRROR_EDITOR_E2E__?.getDiagnostics().renderer;
-      return { from: renderer?.selectionAnchor ?? -1, to: renderer?.selectionHead ?? -1 };
-    });
-    expect(selection.from).toBe(selection.to);
+    // 第一次回到分隔空行尾部，第二次回到引用内容行尾（真实键落点，非强制 setSelection）。
+    expect(await selectionOf()).toEqual({ from: 7, to: 7 });
     expect(await readMarkdown(page)).toBe("> text\n\n");
+    await page.keyboard.press("ArrowLeft");
+    expect(await selectionOf()).toEqual({ from: 6, to: 6 });
     // 引用内容行尾的 Backspace 是原生删字符（不是被吞掉、也不是删 marker）。
-    await page.evaluate(() => window.__CODEMIRROR_EDITOR_E2E__?.setSelection(6, 6));
     await page.keyboard.press("Backspace");
     expect(await readMarkdown(page)).toBe("> tex\n\n");
   });

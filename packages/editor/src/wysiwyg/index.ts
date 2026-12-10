@@ -36,6 +36,7 @@ import { tableProjectionTheme } from "./projections/table-projection.ts";
 import { blockReplacementTheme } from "./blocks/block-replacement.ts";
 import { visibleMarkdownMarksPlugin } from "./state/visible-marks.ts";
 import { virtualTrailingLineExtension } from "./editing/virtual-trailing-line.ts";
+import { enterSeparatorExtension } from "./editing/enter-separator.ts";
 
 export function createWysiwygProjectionExtensions(
   features: readonly WysiwygProjectionFeature[],
@@ -75,6 +76,7 @@ export function createWysiwygProjectionExtensions(
     tabArbiterKeymap,
     createRobustMouseSelectionExtension(),
     createMarkdownStructuredCommandExtensions(),
+    enterSeparatorExtension,
     options.formattingKeymapCompartment
       ? options.formattingKeymapCompartment.of(
           createMarkdownFormattingKeymap(options.customFormattingKeymaps),

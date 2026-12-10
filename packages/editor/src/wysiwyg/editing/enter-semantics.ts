@@ -41,6 +41,7 @@
 
 import { ensureSyntaxTree } from "@codemirror/language";
 import {
+  ChangeSet,
   EditorSelection,
   type ChangeSpec,
   type EditorState,
@@ -49,8 +50,22 @@ import {
 } from "@codemirror/state";
 import type { SyntaxNode } from "@lezer/common";
 import { markdownRangeIndexField } from "../../markdown/range-index.ts";
+import {
+  caretRestsOnVirtualTrailingLine,
+  needsVirtualTrailingLine,
+} from "./virtual-trailing-line.ts";
+import { virtualTrailingLineActiveField } from "../state/types.ts";
 import { editorModeField } from "../../mode.ts";
 import { authorizeWysiwygProtectedChange } from "../state/change-authorization.ts";
+import {
+  generatedEnterSeparators,
+  markEnterSeparatorsEffect,
+  separatorKindForLayers,
+  separatorMark,
+  separatorPosition,
+  type EnterSeparatorMark,
+} from "./enter-separator.ts";
+import { renumberFollowingSiblings } from "./list-renumber.ts";
 import {
   buildLayers,
   composePrefix,
@@ -75,6 +90,7 @@ const LITERAL_RECORD_KINDS: ReadonlySet<string> = new Set([
   "thematic-break",
   "raw-fallback",
   "footnote",
+  "reference-definition",
 ]);
 
 interface EnterContext {
@@ -90,6 +106,8 @@ export interface BlockEnterPlan {
   readonly changes: ChangeSpec | readonly ChangeSpec[];
   readonly selection: EditorSelection;
   readonly userEvent: string;
+  /** 本次命令实际生成的「语法分隔行」（新文档行首位置），供精确显示与回收。 */
+  readonly separators?: readonly EnterSeparatorMark[];
 }
 
 /**
@@ -103,7 +121,6 @@ export function blockEnterPlan(
   state: EditorState,
   range: SelectionRange,
   mode: "paragraph" | "soft",
-  options: { readonly listOnly?: boolean } = {},
 ): BlockEnterPlan | null {
   if (!range.empty) {
     return null;
@@ -119,7 +136,24 @@ export function blockEnterPlan(
   if (index.at(pos).some((record) => LITERAL_RECORD_KINDS.has(record.kind))) {
     return null;
   }
-  const tree = ensureSyntaxTree(state, Math.min(state.doc.length, pos + 1), 250);
+  // 文末虚拟行（合成行）上真正激活的 Enter 交回既有 VTL 命令（零污染 / 原子退出）。
+  // 只有「合成行 + 已激活 + 唯一空光标 + 未物化」才算；真实尾随空行、普通正文末尾、
+  // 手动把标志设为 true 的普通段落都不拦（仍走正常新段语义）。
+  if (
+    state.field(virtualTrailingLineActiveField, false) === true &&
+    state.selection.ranges.length === 1 &&
+    state.selection.main.empty &&
+    state.selection.main.head === state.doc.length &&
+    state.doc.length > 0 &&
+    state.doc.lineAt(state.doc.length).from !== state.doc.length &&
+    needsVirtualTrailingLine(state) &&
+    caretRestsOnVirtualTrailingLine(state)
+  ) {
+    return null;
+  }
+  // 不在这里做长同步解析：range-index 在每次文档变化时已把解析上下文推进到全文。
+  // 0ms 预算 = 「已解析就直接复用；未解析（慢文档/冷启动）立即交回原生换行」。
+  const tree = ensureSyntaxTree(state, Math.min(state.doc.length, pos + 1), 0);
   if (!tree) {
     return null;
   }
@@ -137,7 +171,7 @@ export function blockEnterPlan(
   if (isItemLike(context.layers[context.layers.length - 1])) {
     return planListItemEnter(state, context, mode);
   }
-  return options.listOnly ? null : planParagraphEnter(state, context, mode);
+  return planParagraphEnter(state, context, mode);
 }
 
 /** 在同一个事务里应用计划（授权 WYSIWYG 结构改动 + 单次撤销单位）。 */
@@ -146,10 +180,12 @@ export function dispatchBlockEnterPlan(
   dispatch: (transaction: Transaction) => void,
   plan: BlockEnterPlan,
 ): void {
+  const separators = plan.separators ?? [];
   dispatch(
     state.update({
       changes: plan.changes,
       selection: plan.selection,
+      effects: separators.length > 0 ? markEnterSeparatorsEffect.of(separators) : undefined,
       annotations: authorizeWysiwygProtectedChange.of(true),
       userEvent: plan.userEvent,
       scrollIntoView: true,
@@ -201,9 +237,24 @@ function planParagraphEnter(
 
   const gap = composePrefix(layers, [], { trimTrailing: true });
   const prefix = continuationPrefix(layers);
-  const gapLine =
-    gap.length > 0 ? `${lineBreak}${gap}${lineBreak}${prefix}` : `${lineBreak}${lineBreak}`;
-  return simplePlan(insertAt, gapLine);
+  const kind = separatorKindForLayers(layers);
+  if (gap.length > 0) {
+    // 引用内新段落：`>` 分隔行是本次生成的，按引用分隔行标记（保留引用竖线）。
+    return {
+      changes: { from: insertAt, insert: `${lineBreak}${gap}${lineBreak}${prefix}` },
+      selection: EditorSelection.single(
+        insertAt + lineBreak.length * 2 + gap.length + prefix.length,
+      ),
+      userEvent: "input.insertLine",
+      separators: separatorMark(insertAt, lineBreak.length, kind),
+    };
+  }
+  return {
+    changes: { from: insertAt, insert: `${lineBreak}${lineBreak}` },
+    selection: EditorSelection.single(insertAt + lineBreak.length * 2),
+    userEvent: "input.insertLine",
+    separators: separatorMark(insertAt, lineBreak.length, "paragraph"),
+  };
 }
 
 /** 空行 Enter 是否应退出一层引用：本行必须带该层 `>`，且其后没有引用内容行。 */
@@ -227,12 +278,43 @@ function lastQuoteAtEmptyLineEnd(state: EditorState, context: EnterContext): Con
   return quote;
 }
 
+/** 行首是否是「自带结构的块」（列表 / 引用 / 标题 / 围栏 / 分隔线 / HTML / 表格 / 脚注）。 */
+function isBlockStart(text: string): boolean {
+  return (
+    /^[ \t]*([-+*]|\d{1,9}[.)])([ \t]|$)/u.test(text) ||
+    /^[ \t]*>/u.test(text) ||
+    /^[ \t]{0,3}#{1,6}([ \t]|$)/u.test(text) ||
+    /^ {0,3}(?:```|~~~)/u.test(text) ||
+    /^ {0,3}(?:[-*_][ \t]*){3,}$/u.test(text) ||
+    /^[ \t]*</u.test(text) ||
+    /^[ \t]*\|/u.test(text) ||
+    /^[ \t]*\[[^\]]+\]:/u.test(text)
+  );
+}
+
 /**
- * 退出一层引用：清掉本层尾部由本次 Enter 生成的空引用行，把光标安置到外层。
+ * 退出后紧跟的「第一个非空行」是否普通正文段。
+ *
+ * 普通正文段没有 marker，会与光标行 lazy continuation 合并，所以光标行下面再留一条
+ * 分隔；紧跟列表 / 引用 / 标题 / 围栏 / 表格等块时它们自带结构，只需上方分隔。
+ */
+function followingBlockIsPlainParagraph(state: EditorState, lineNumber: number): boolean {
+  for (let number = lineNumber + 1; number <= state.doc.lines; number += 1) {
+    const text = state.doc.line(number).text;
+    if (/^[ \t>]*$/u.test(text)) {
+      continue;
+    }
+    return !isBlockStart(text);
+  }
+  return false;
+}
+
+/**
+ * 退出一层引用：清掉本次正在退出的空引用段 + 本次 Enter 生成的分隔行，把光标安置到外层。
  *
  * 三个必须同时满足的约束：
- * 1. **不留悬空空引用行**：`> 甲` + Enter + Enter 的最终源码是 `> 甲\n`（不是 `> 甲\n>\n`）；
- *    `>` 空行只是「引用内新段落」的过渡，退出时属于本层的空引用行一并回收。
+ * 1. **不删用户内容**：只有本次正在退出的空段与**已标记为本次 Enter 生成**的分隔行会被清理；
+ *    用户手写的 `>` 空行、旧文档里本来就有的空行一律保留（不按形状猜）。
  * 2. **复用已有分隔**：引用后面本来就有空行时，不再叠一行 —— 空行本身就是分隔。
  * 3. **安全落点**：`> 甲` 后直接写正文会被解析成引用的 lazy continuation（CommonMark
  *    #block-quotes 的惰性续行），所以外层空行必须在光标行**之前**；有后续正文时，
@@ -246,51 +328,90 @@ function planQuoteExit(
   const lineBreak = state.lineBreak;
   const layers = context.layers;
   const outer = layers.filter((layer) => layer !== quote);
-  // 1) 本层尾部连续的空引用行（`>` / `> ` / `> >` …）一并回收。
+  // 1) 本行（正在退出的空段）+ 紧邻其上的「本次 Enter 生成的分隔行」一并回收。
+  //    只认状态字段里由结构命令显式声明的行；不按 `>` 形状向前清。
+  const marked = new Set(generatedEnterSeparators(state).map(separatorPosition));
   let trimStart = context.line.from;
   for (let number = context.line.number - 1; number >= 1; number -= 1) {
-    const text = state.doc.line(number).text;
-    if (!/^[ \t>]*$/u.test(text) || !/^[ \t]*>/u.test(text)) {
+    const previous = state.doc.line(number);
+    if (!marked.has(previous.from)) {
       break;
     }
-    trimStart = state.doc.line(number).from;
+    trimStart = previous.from;
   }
-  // 2) 后续行：已有空行（仅标记行/空白）时复用它的换行，不叠分隔。
+  // 2) 后续行：已有空行（仅标记行/空白）时复用它，不叠分隔。
   const hasFollowingLine = context.line.to < state.doc.length;
   const followingLine = hasFollowingLine ? state.doc.line(context.line.number + 1) : null;
   const followingIsBlank = followingLine !== null && /^[ \t>]*$/u.test(followingLine.text.trim());
-  const removeTo =
-    followingIsBlank && hasFollowingLine ? context.line.to + lineBreak.length : context.line.to;
+  const precedingContent = state.sliceDoc(0, trimStart).trim().length > 0;
+  const bare = !hasFollowingLine && !precedingContent;
+  const removeTo = followingIsBlank ? context.line.to + lineBreak.length : context.line.to;
   // 3) 外层落点：
-  // - 外层是引用：光标行自带 `>`，天然与内层引用分开，直接写外层前缀；
-  // - 外层是列表项：光标行是缩进空白，上方引用会 lazy continuation 吞掉键入的正文，
-  //   必须先留一个空行再写外层前缀；
-  // - 到顶层：必须留一个空行 —— `> 甲` 后直接键入正文会被 CommonMark 当作引用的
-  //   lazy continuation；空行是「退出引用后正文合法分隔」的最小语法保证（任务要求的
-  //   `> 甲\n\n乙`）。已有空行时复用它（只删本层空引用行 + 本行换行）。
-  // 外层非空时还需要一行 gap：外层是引用时写 `>`，是列表项时是空行 —— 否则光标行上
-  // 键入的正文会被内层引用的段落 lazy continuation 吞掉（`> > 甲\n> 乙` 解析为同一段）。
+  // - 外层是引用：gap 行写 `>`，光标行自带外层 `>`，与内层引用自然分开；
+  // - 外层是列表项 / 到顶层：光标行没有引用 marker，必须留一个空行（gap）再写外层前缀，
+  //   否则键入的正文会被内层引用 lazy continuation 吞掉；
+  // - 到顶层且已有后续空行：复用该空行，只补光标行。
+  const trailingSeparator =
+    !bare && followingBlockIsPlainParagraph(state, context.line.number) ? lineBreak : "";
   const insert =
     outer.length > 0
-      ? `${composePrefix(outer, [], { trimTrailing: true })}${lineBreak}${composePrefix(outer)}`
-      : lineBreak;
+      ? `${composePrefix(outer, [], { trimTrailing: true })}${lineBreak}${composePrefix(outer)}${trailingSeparator}`
+      : bare
+        ? ""
+        : `${lineBreak}${trailingSeparator}`;
+  // 4) 本次真正新生成的分隔行：外层无容器且没有复用已有空行时，被清空的本行就是分隔行；
+  //    外层仍是引用时，gap 行属于外层引用，按引用分隔行标记。
+  const separators =
+    outer.length > 0
+      ? separatorMark(trimStart, 0, separatorKindForLayers(outer))
+      : precedingContent && !bare
+        ? separatorMark(trimStart, 0, "paragraph")
+        : [];
+  // 光标落在**光标行**上：外层引用时是 gap 行之后的外层 `> ` 行；到顶层时是分隔空行之后
+  // 的那一行。末尾的 trailingSeparator 只是为后续正文准备的分隔，不属于光标行。
+  const caretOffset =
+    outer.length > 0
+      ? composePrefix(outer, [], { trimTrailing: true }).length +
+        lineBreak.length +
+        composePrefix(outer).length
+      : insert.length === 0
+        ? 0
+        : lineBreak.length;
   return {
     changes: { from: trimStart, to: removeTo, insert },
-    selection: EditorSelection.single(trimStart + insert.length),
+    selection: EditorSelection.single(trimStart + caretOffset),
     userEvent: "delete.dedent",
+    separators,
   };
 }
 
 /** 顶层退出：清空本行 marker，光标落到分隔空行之后的外层正文行。 */
 function exitToOuterLine(state: EditorState, context: EnterContext): BlockEnterPlan {
+  const lineBreak = state.lineBreak;
+  const precedingContent = state.sliceDoc(0, context.line.from).trim().length > 0;
   const hasFollowingLine = context.line.to < state.doc.length;
-  const insert = hasFollowingLine ? "" : state.lineBreak;
+  const followingLine = hasFollowingLine ? state.doc.line(context.line.number + 1) : null;
+  const followingIsBlank = followingLine !== null && /^[ \t>]*$/u.test(followingLine.text.trim());
+  if (!hasFollowingLine && !precedingContent) {
+    // 整篇只有这一行空容器标记：回到空正文的原行起点，不额外留换行。
+    return {
+      changes: { from: context.line.from, to: context.line.to, insert: "" },
+      selection: EditorSelection.single(context.line.from),
+      userEvent: "delete.dedent",
+    };
+  }
+  // 行尾已有空行时：删掉 marker 与空行的换行，让空行成为分隔、光标另起一行；
+  // 否则：删掉 marker，用新换行把光标行与后续行隔开。
+  const removeTo = followingIsBlank ? context.line.to + lineBreak.length : context.line.to;
+  // 紧跟的是普通正文段时，光标行下面也要留一条分隔（否则键入的正文会与后续段落合并）。
+  const trailingSeparator = followingBlockIsPlainParagraph(state, context.line.number)
+    ? lineBreak
+    : "";
   return {
-    changes: { from: context.line.from, to: context.line.to, insert },
-    // 行尾已有换行时：清空后的本行就是分隔空行，光标落到下一行行首；
-    // 本行是最后一行时：插入的换行制造出「分隔空行 + 新正文行」，光标在最后。
-    selection: EditorSelection.single(context.line.from + (hasFollowingLine ? 1 : insert.length)),
+    changes: { from: context.line.from, to: removeTo, insert: `${lineBreak}${trailingSeparator}` },
+    selection: EditorSelection.single(context.line.from + lineBreak.length),
     userEvent: "delete.dedent",
+    separators: precedingContent ? separatorMark(context.line.from, 0, "paragraph") : [],
   };
 }
 
@@ -312,7 +433,12 @@ function planHeadingEnter(
   if (leaf.name.startsWith("ATXHeading")) {
     // ATX 标题是单物理行：Enter / Shift+Enter 都结束标题，后续内容落到下一行。
     // 不写入 `<br>`：本编辑器正文行不渲染行内 HTML 换行，写标记会以字面文本出现在正文里。
-    const splitAt = Math.min(Math.max(context.pos, context.contentStart), context.line.to);
+    // 光标在 `#` 标记内（行首到内容列之间）：在行首开新行，保留标题标记与内容；
+    // 光标在内容里才按内容位置拆分。
+    const splitAt =
+      context.pos < context.contentStart
+        ? context.line.from
+        : Math.min(context.pos, context.line.to);
     return insertParagraphBreak(splitAt);
   }
 
@@ -322,18 +448,26 @@ function planHeadingEnter(
   const splitAt = Math.min(Math.max(context.pos, context.contentStart), contentEnd);
   const tail = state.sliceDoc(splitAt, contentEnd);
   if (mode === "soft" && tail.length > 0) {
-    return simplePlan(splitAt, lineBreak);
+    // 标题内容行内软换行必须带容器续行前缀（引用 / 列表），否则新行掉出外层容器。
+    return simplePlan(splitAt, `${lineBreak}${prefix}`);
   }
   if (tail.length === 0) {
     // 标题已到文档末尾：先补出「分隔空行 + 新段落行」，避免键入首字时虚拟末行再补换行
     // 把光标整体下移一行（Enter 与首字位置必须稳定）。后面已有行时只加新段落行，
     // 由已有换行承担分隔（不额外改写后续内容）。
     const gap = composePrefix(context.layers, [], { trimTrailing: true });
-    const insert =
-      leaf.to >= state.doc.length
-        ? `${lineBreak}${gap}${lineBreak}${prefix}`
-        : `${lineBreak}${prefix}`;
-    return simplePlan(leaf.to, insert);
+    const atDocumentEnd = leaf.to >= state.doc.length;
+    const insert = atDocumentEnd
+      ? `${lineBreak}${gap}${lineBreak}${prefix}`
+      : `${lineBreak}${prefix}`;
+    return {
+      changes: { from: leaf.to, insert },
+      selection: EditorSelection.single(leaf.to + insert.length),
+      userEvent: "input.insertLine",
+      separators: atDocumentEnd
+        ? separatorMark(leaf.to, lineBreak.length, separatorKindForLayers(context.layers))
+        : [],
+    };
   }
   // 标题中间 Enter：尾文本移到下划线之后成为正文段落（下划线不残留到正文里）。
   const moved = tail
@@ -376,7 +510,7 @@ function planListItemEnter(
   state: EditorState,
   context: EnterContext,
   mode: "paragraph" | "soft",
-): BlockEnterPlan {
+): BlockEnterPlan | null {
   const { line, layers, contentStart, leaf } = context;
   const lineBreak = state.lineBreak;
   const itemIndex = layers.findLastIndex((layer) => layer.kind === "item");
@@ -390,6 +524,11 @@ function planListItemEnter(
   const content = state.sliceDoc(contentStart, line.to);
   if (content.trim().length === 0) {
     return planEmptyItemExit(state, context);
+  }
+  // 光标落在 marker / 缩进内（行首到内容列之间）：结构不确定，交回原生换行，
+  // 绝不把子项 marker 当尾文本搬走（P1-1）。
+  if (context.pos < contentStart) {
+    return null;
   }
 
   const plans = siblingMarkerPlans(layers, itemIndex);
@@ -408,12 +547,18 @@ function planListItemEnter(
     changes.push({ from: splitAt, to: tail.to, insert: "" }, { from: itemEnd, insert: insertion });
   }
   // 有序列表：仅当原编号严格连续时把后续同级编号 +1（不改写无关编号）。
-  changes.push(...renumberFollowingSiblings(state, item.node));
+  // 跨标记宽度（9. → 10.）时若子块无法无损平移，返回 null：保留原编号，避免脱层。
+  changes.push(...(renumberFollowingSiblings(state, item.node) ?? []));
   // 光标落在新项内容的起点（prefix 之后、被移动的尾文本之前）。
-  const newItemStart = tail.to === itemEnd ? splitAt : itemEnd;
+  // 两处变化（删尾文本 + 在子树末尾插入新项）时，必须按实际 ChangeSet 映射旧坐标：
+  // 删除发生在插入点之前，用原始 itemEnd 会把光标推到被移动文本末尾。
+  const changeSet = ChangeSet.of(changes, state.doc.length);
+  // 合并替换（尾文本吃到 item 末尾）时插入点就是 splitAt；两处变化（先删尾文本、
+  // 再在子树末尾插入）时用实际 ChangeSet 把旧 itemEnd 映射到新文档坐标。
+  const insertionStart = tail.to === itemEnd ? splitAt : changeSet.mapPos(itemEnd, -1);
   return {
     changes,
-    selection: EditorSelection.single(newItemStart + lineBreak.length + prefix.length),
+    selection: EditorSelection.single(insertionStart + lineBreak.length + prefix.length),
     userEvent: "input.insertLine",
   };
 }
@@ -486,7 +631,7 @@ function planEmptyItemExit(state: EditorState, context: EnterContext): BlockEnte
       parentTaskIndex >= 0 ? layers.slice(0, parentTaskIndex + 1) : outerLayers,
       plans,
     );
-    const renumber = renumberFollowingSiblings(state, layers[parentItemIndex].node);
+    const renumber = renumberFollowingSiblings(state, layers[parentItemIndex].node) ?? [];
     return {
       changes: [{ from: context.line.from, to: context.line.to, insert: prefix }, ...renumber],
       selection: EditorSelection.single(context.line.from + prefix.length),
@@ -515,39 +660,6 @@ function planEmptyItemExit(state: EditorState, context: EnterContext): BlockEnte
     selection: EditorSelection.single(context.line.from + insert.length),
     userEvent: "delete.dedent",
   };
-}
-
-/** 有序列表：仅当原编号严格连续时把后续同级编号 +1（与上游 `renumberList` 同语义）。 */
-function renumberFollowingSiblings(
-  state: EditorState,
-  itemNode: SyntaxNode,
-): readonly ChangeSpec[] {
-  const changes: ChangeSpec[] = [];
-  let previous = -1;
-  for (let node: SyntaxNode | null = itemNode; node; node = node.nextSibling) {
-    if (node.name !== "ListItem" || node.parent?.name !== "OrderedList") {
-      continue;
-    }
-    const match = /^([ \t]*)(\d{1,9})(?=[.)])/u.exec(
-      state.sliceDoc(node.from, Math.min(state.doc.length, node.from + 12)),
-    );
-    if (!match) {
-      continue;
-    }
-    const number = Number(match[2]);
-    if (previous >= 0) {
-      if (number !== previous + 1) {
-        return changes;
-      }
-      changes.push({
-        from: node.from + match[1].length,
-        to: node.from + match[0].length,
-        insert: String(previous + 2),
-      });
-    }
-    previous = number;
-  }
-  return changes;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

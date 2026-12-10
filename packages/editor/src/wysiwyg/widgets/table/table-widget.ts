@@ -16,12 +16,19 @@ import {
   insertTableColumn,
   setTableColumnAlignment,
 } from "../../editing/table-editing.ts";
-import { insertCellLineBreak, openTableMenu, closeTableMenu, setCellEditorText } from "./dom.ts";
+import {
+  createCellPasteHandler,
+  insertCellLineBreak,
+  openTableMenu,
+  closeTableMenu,
+  setCellEditorText,
+} from "./dom.ts";
 import { buildTableWidgetSkeleton } from "./dom-build.ts";
 import {
   editingCellByDom,
   addressFromCell,
   commitCellOnFocusOut,
+  extractCellEditorText,
   flushCellCommit,
   hasUncommittedCellInput,
   sourceCellText,
@@ -57,6 +64,7 @@ interface TableWidgetListeners {
   readonly pointerup: EventListener;
   readonly pointercancel: EventListener;
   readonly copy: EventListener;
+  readonly paste: EventListener;
   readonly dragstart: EventListener;
   readonly focusin: EventListener;
   readonly focusout: EventListener;
@@ -302,6 +310,8 @@ export class TableGridWidget extends WidgetType {
       document.removeEventListener("pointerup", pointerup);
       document.removeEventListener("pointercancel", pointercancel);
     };
+    const paste = createCellPasteHandler();
+
     const copy: EventListener = (event) => {
       const selected = [
         ...wrapper.querySelectorAll<HTMLElement>(".cm-md-table-widget__cell--range-selected"),
@@ -311,8 +321,8 @@ export class TableGridWidget extends WidgetType {
       for (const cell of selected) {
         const row = cell.dataset.rowKind === "header" ? 0 : Number(cell.dataset.rowIndex) + 1;
         const col = Number(cell.dataset.colIndex);
-        const text =
-          cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor")?.innerText ?? "";
+        // 与单元格提交使用同一无损语义：内部 `<br>` 不额外占 TSV 行，也不泄漏临时锚点。
+        const text = extractCellEditorText(cell).replace(/<br>/gu, " ");
         const values = rows.get(row) ?? new Map<number, string>();
         values.set(col, text);
         rows.set(row, values);
@@ -412,17 +422,12 @@ export class TableGridWidget extends WidgetType {
         }
         keyEvent.preventDefault();
         keyEvent.stopPropagation();
-        if (keyEvent.shiftKey) {
-          // Shift+Enter：单元格内换行。GFM 表格不支持 `\n`，唯一合法表示是内联 `<br>`；
-          // 编辑区显示为真实换行，提交后表格仍是「一条物理行」。
+        if (keyEvent.shiftKey && !keyEvent.altKey && !keyEvent.metaKey && !keyEvent.ctrlKey) {
+          // 仅「无修饰的 Shift+Enter」是单元格内换行（GFM 表格唯一合法表示是内联 `<br>`）。
+          // 其它修饰键组合保持既有行为（等同于 Enter），不改动既有快捷键。
           const editor =
             cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor") ?? cell;
           insertCellLineBreak(editor);
-          return;
-        }
-        if (keyEvent.altKey || keyEvent.metaKey || keyEvent.ctrlKey) {
-          // 带修饰键的 Enter 不做跳格 / 退出：既不是本 widget 的语义，
-          // 也不能漏给 CM6（那里会用文档级命令改写源码）。
           return;
         }
         flushCellCommit(view, wrapper, cell, currentValue().recordId);
@@ -676,6 +681,7 @@ export class TableGridWidget extends WidgetType {
 
     wrapper.addEventListener("pointerdown", pointerdown);
     wrapper.addEventListener("copy", copy);
+    wrapper.addEventListener("paste", paste);
     wrapper.addEventListener("dragstart", preventNativeTableTextDrag);
     wrapper.addEventListener("focusin", focusin);
     wrapper.addEventListener("focusout", focusout);
@@ -687,6 +693,7 @@ export class TableGridWidget extends WidgetType {
       pointerup,
       pointercancel,
       copy,
+      paste,
       dragstart: preventNativeTableTextDrag,
       focusin,
       focusout,
@@ -765,6 +772,7 @@ export class TableGridWidget extends WidgetType {
       dom.ownerDocument.removeEventListener("pointerup", listeners.pointerup);
       dom.ownerDocument.removeEventListener("pointercancel", listeners.pointercancel);
       dom.removeEventListener("copy", listeners.copy);
+      dom.removeEventListener("paste", listeners.paste);
       dom.removeEventListener("dragstart", listeners.dragstart);
       dom.removeEventListener("focusin", listeners.focusin);
       dom.removeEventListener("focusout", listeners.focusout);

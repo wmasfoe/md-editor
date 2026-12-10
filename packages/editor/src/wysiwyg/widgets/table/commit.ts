@@ -3,6 +3,7 @@ import type { EditorView } from "@codemirror/view";
 import { commitTableCell, type TableCellAddress } from "../../editing/table-editing.ts";
 import type { TableGridValue } from "./table-widget.ts";
 import { lastEditingCellByRecordId } from "./focus.ts";
+import { CELL_CARET_ANCHOR_CLASS, CELL_LINE_BREAK_ATTRIBUTE, getCellEditorSource } from "./dom.ts";
 
 /** 正在编辑的单元格地址；blur 时提交，避免 updateDOM 打断输入。 */
 export const editingCellByDom = new WeakMap<HTMLElement, TableCellAddress>();
@@ -10,22 +11,62 @@ export const editingCellByDom = new WeakMap<HTMLElement, TableCellAddress>();
 /**
  * 从 cell 编辑器抽取待提交文本（flushCellCommit 与 M4 pending 判定**共用**，防提取逻辑漂移）。
  *
- * 单元格内的换行只允许以 `<br>` 表示（GFM 表格不支持 `\n`）：编辑区里的
- * `<br>` 元素回收成字面 `<br>`，其余换行（粘贴 / 输入法带入）压成空格，
- * 保证提交后表格仍是「一行一条物理行」。
+ * 单元格内的换行只允许以 `<br>` 表示（GFM 表格不支持 `\n`）：本模块自己插入的
+ * `<br data-md-cell-line-break>` 回收成字面 `<br>`；浏览器补的 filler `<br>` 忽略；
+ * 代码跨度/转义里的 `<br>` 在写入时就以字面文本保存，不参与换行识别。
+ * 其它换行（粘贴 / 输入法带入）压成空格，保证提交后表格仍是「一行一条物理行」。
  */
 export function extractCellEditorText(cell: HTMLElement): string {
   const editor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor") ?? cell;
   const clone = editor.cloneNode(true) as HTMLElement;
   clone.querySelectorAll(".cm-md-table-widget__handle").forEach((handle) => handle.remove());
   return serializeCellEditorText(clone)
-    .replace(/\u200b/g, "")
     .replace(/\u00a0/g, " ")
     .replace(/\r?\n/g, " ")
     .trim();
 }
 
-/** 把编辑区 DOM 序列化成单元格源码文本（`<br>` 元素 → `<br>`）。 */
+/** 块级元素序列化时补一个分隔空格，避免富文本粘贴把多个块直接拼成一段。 */
+const CELL_BLOCK_TAGS: ReadonlySet<string> = new Set([
+  "ADDRESS",
+  "ARTICLE",
+  "ASIDE",
+  "BLOCKQUOTE",
+  "DIV",
+  "DL",
+  "FIGCAPTION",
+  "FIGURE",
+  "FOOTER",
+  "H1",
+  "H2",
+  "H3",
+  "H4",
+  "H5",
+  "H6",
+  "HEADER",
+  "HR",
+  "LI",
+  "MAIN",
+  "NAV",
+  "OL",
+  "P",
+  "PRE",
+  "SECTION",
+  "TABLE",
+  "TBODY",
+  "TD",
+  "TFOOT",
+  "TH",
+  "THEAD",
+  "TR",
+  "UL",
+]);
+
+function isCellLineBreak(element: Element): boolean {
+  return element.tagName === "BR" && element.hasAttribute(CELL_LINE_BREAK_ATTRIBUTE);
+}
+
+/** 把编辑区 DOM 序列化成单元格源码文本。 */
 function serializeCellEditorText(node: Node): string {
   const children = node.childNodes;
   // 非浏览器 DOM（测试替身）没有 childNodes：退回既有的 innerText/textContent 取值路径。
@@ -34,12 +75,44 @@ function serializeCellEditorText(node: Node): string {
     return fallback.innerText || fallback.textContent || "";
   }
   let text = "";
+  let pendingSpace = false;
+  const append = (chunk: string) => {
+    if (chunk.length === 0) {
+      return;
+    }
+    if (pendingSpace && !/\s$/u.test(text) && !/^\s/u.test(chunk)) {
+      text += " ";
+    }
+    pendingSpace = false;
+    text += chunk;
+  };
   children.forEach((child) => {
     if (child.nodeType === 3) {
-      text += child.nodeValue ?? "";
-    } else if (child.nodeType === 1) {
-      text += (child as Element).tagName === "BR" ? "<br>" : serializeCellEditorText(child);
+      append(child.nodeValue ?? "");
+      return;
     }
+    if (child.nodeType !== 1) {
+      return;
+    }
+    const element = child as Element;
+    if (element.tagName === "BR") {
+      // 只有本模块写入的换行才算真实换行；filler `<br>`（无标记）忽略。
+      append(isCellLineBreak(element) ? "<br>" : "");
+      return;
+    }
+    const inner = serializeCellEditorText(element);
+    if (element.classList.contains(CELL_CARET_ANCHOR_CLASS)) {
+      // 光标锚点：整体忽略；用户接着键入的文字在锚点内，保留（去掉锚点自带的零宽空格）。
+      append(inner.replace(/\u200b/g, ""));
+      return;
+    }
+    if (CELL_BLOCK_TAGS.has(element.tagName)) {
+      // 块级元素之间只保留一个分隔空格，避免富文本粘贴把多块拼成一段或留下空串间隙。
+      append(inner.trim());
+      pendingSpace = true;
+      return;
+    }
+    append(inner);
   });
   return text;
 }
@@ -82,6 +155,15 @@ export function flushCellCommit(
     return;
   }
   const text = extractCellEditorText(cell);
+  const editor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor") ?? cell;
+  const original = getCellEditorSource(editor);
+  // 语义无变化（含 `<br />` 只差拼写）时不回写源码：Escape / 空提交 / 保存 / 模式切换
+  // 都不得改写旧字节。
+  if (original !== null && normalizeCellLineBreaks(text) === normalizeCellLineBreaks(original)) {
+    lastEditingCellByRecordId.set(recordId, address);
+    editingCellByDom.delete(wrapper);
+    return;
+  }
   commitTableCell(view, address, text);
   lastEditingCellByRecordId.set(recordId, address);
   editingCellByDom.delete(wrapper);

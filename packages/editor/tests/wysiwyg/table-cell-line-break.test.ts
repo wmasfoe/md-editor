@@ -13,7 +13,10 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { M1_MARKDOWN_EXTENSIONS } from "../../src/markdown/extensions.ts";
 import { markdownRangeIndexField } from "../../src/markdown/range-index.ts";
 import { editorModeField } from "../../src/mode.ts";
-import { extractCellEditorText } from "../../src/wysiwyg/widgets/table/commit.ts";
+import {
+  extractCellEditorText,
+  hasUncommittedCellInput,
+} from "../../src/wysiwyg/widgets/table/commit.ts";
 import { TableGridWidget } from "../../src/wysiwyg/widgets/table/table-widget.ts";
 import { insertCellLineBreak, setCellEditorText } from "../../src/wysiwyg/widgets/table/dom.ts";
 
@@ -30,6 +33,32 @@ function createCell(): { cell: HTMLElement; editor: HTMLElement } {
   cell.append(editor);
   document.body.append(cell);
   return { cell, editor };
+}
+
+function createTableState(doc: string) {
+  let state = EditorState.create({
+    doc,
+    selection: EditorSelection.single(0),
+    extensions: [
+      markdown({ extensions: M1_MARKDOWN_EXTENSIONS, addKeymap: false }),
+      editorModeField,
+      markdownRangeIndexField,
+    ],
+  });
+  const dom = document.createElement("div");
+  document.body.append(dom);
+  const view = {
+    dom,
+    get state() {
+      return state;
+    },
+    dispatch(spec: Parameters<EditorState["update"]>[0] | ReturnType<EditorState["update"]>) {
+      state = ("state" in spec && spec.state ? spec : state.update(spec as never)).state;
+    },
+    focus() {},
+  } as unknown as EditorView;
+  const record = state.field(markdownRangeIndexField).byKind("table")[0];
+  return { view, recordId: record.id, dom };
 }
 
 describe("GFM 表格单元格内换行（Shift+Enter → 内联 <br>）", () => {
@@ -67,6 +96,136 @@ describe("GFM 表格单元格内换行（Shift+Enter → 内联 <br>）", () => 
 
     expect(editor.querySelectorAll("br")).toHaveLength(1);
     expect(extractCellEditorText(cell)).toBe("上<br>下");
+  });
+
+  it("代码跨度与反斜杠转义里的 <br> 是字面文本，不渲染为换行、不改写", () => {
+    for (const source of ["`a<br>b`", "a\\<br>b"]) {
+      const { cell, editor } = createCell();
+      setCellEditorText(editor, source);
+      expect(editor.querySelectorAll("br")).toHaveLength(0);
+      expect(editor.textContent).toBe(source);
+      expect(extractCellEditorText(cell)).toBe(source);
+    }
+  });
+
+  it("用户自己输入的零宽空格保留；只有我们插入的光标锚点被忽略", () => {
+    const { cell, editor } = createCell();
+    editor.textContent = "a\u200bb";
+    expect(extractCellEditorText(cell)).toBe("a\u200bb");
+  });
+
+  it("浏览器 filler <br>（无内部标记）不写入源码", () => {
+    const { cell, editor } = createCell();
+    setCellEditorText(editor, "上");
+    editor.append(document.createElement("br"));
+    expect(extractCellEditorText(cell)).toBe("上");
+  });
+
+  it("块级粘贴 DOM 以空格保留分隔，不把多块拼成一段", () => {
+    const { cell, editor } = createCell();
+    const first = document.createElement("div");
+    first.textContent = "a";
+    const second = document.createElement("div");
+    second.textContent = "b";
+    editor.replaceChildren(first, second);
+    expect(extractCellEditorText(cell)).toBe("a b");
+  });
+
+  it("未编辑的 <br /> 不触发重写（零字节变更）", () => {
+    const doc = "| A |\n| --- |\n| 上<br />下 |";
+    const table = createTableState(doc);
+    const value = {
+      recordId: table.recordId,
+      selected: false,
+      headerCells: ["A"],
+      bodyRows: [["上<br />下"]],
+      alignments: ["none" as const],
+      diagnostics: null,
+    };
+    const widget = new TableGridWidget(value);
+    const dom = widget.toDOM(table.view) as HTMLElement;
+    document.body.append(dom);
+    try {
+      const editor = dom.querySelector<HTMLElement>(
+        'td[data-row-index="0"][data-col-index="0"] .cm-md-table-widget__cell-editor',
+      )!;
+      const cell = editor.closest("td")!;
+      expect(extractCellEditorText(cell)).toBe("上<br>下");
+      expect(hasUncommittedCellInput(cell, value)).toBe(false);
+    } finally {
+      dom.remove();
+    }
+  });
+
+  it("单元格 Ctrl/Cmd/Alt+Enter 沿用既有行为（等同 Enter），不插 <br>；Ctrl+Shift+Enter 也不走软换行", () => {
+    for (const init of [
+      { ctrlKey: true },
+      { metaKey: true },
+      { altKey: true },
+      { ctrlKey: true, shiftKey: true },
+    ]) {
+      const table = createTableState("| A | B |\n| --- | --- |\n| 上 | 2 |\n| 3 | 4 |");
+      const widget = new TableGridWidget({
+        recordId: table.recordId,
+        selected: false,
+        headerCells: ["A", "B"],
+        bodyRows: [
+          ["上", "2"],
+          ["3", "4"],
+        ],
+        alignments: ["none", "none"],
+        diagnostics: null,
+      });
+      const dom = widget.toDOM(table.view) as HTMLElement;
+      document.body.append(dom);
+      try {
+        const editor = dom.querySelector<HTMLElement>(
+          'td[data-row-index="0"][data-col-index="0"] .cm-md-table-widget__cell-editor',
+        )!;
+        editor.focus();
+        editor.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...init }),
+        );
+        expect(dom.querySelectorAll("br")).toHaveLength(0);
+        expect(table.view.state.doc.toString()).toBe(
+          "| A | B |\n| --- | --- |\n| 上 | 2 |\n| 3 | 4 |",
+        );
+      } finally {
+        dom.remove();
+      }
+    }
+  });
+
+  it("范围内复制 TSV：单元格内部 <br> 不额外占行、不泄漏锚点", () => {
+    const doc = "| A | B |\n| --- | --- |\n| 上<br>下 | 2 |";
+    const table = createTableState(doc);
+    const widget = new TableGridWidget({
+      recordId: table.recordId,
+      selected: false,
+      headerCells: ["A", "B"],
+      bodyRows: [["上<br>下", "2"]],
+      alignments: ["none", "none"],
+      diagnostics: null,
+    });
+    const dom = widget.toDOM(table.view) as HTMLElement;
+    document.body.append(dom);
+    try {
+      const cells = [...dom.querySelectorAll<HTMLElement>("td.cm-md-table-widget__cell")];
+      for (const cell of cells) {
+        cell.classList.add("cm-md-table-widget__cell--range-selected");
+      }
+      let copied = "";
+      const event = new Event("copy", { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "clipboardData", {
+        value: { setData: (_type: string, value: string) => (copied = value) },
+      });
+      dom.dispatchEvent(event);
+      expect(copied.split("\n")).toHaveLength(1);
+      expect(copied).toBe("上 下\t2");
+      expect(copied).not.toContain("\u200b");
+    } finally {
+      dom.remove();
+    }
   });
 
   it("Shift+Enter 在 widget 单元格里插入 <br>，Enter 仍为跳到下一单元格；源码保持单行", () => {

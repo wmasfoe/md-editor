@@ -77,6 +77,10 @@ export function createMarkdownStructuredCommandExtensions() {
           if (enterSelectedTableCell(view)) {
             return true;
           }
+          // 多光标：交回原生 insertNewlineAndIndent，所有选区各自插入，绝不被主光标吞掉。
+          if (view.state.selection.ranges.length > 1) {
+            return false;
+          }
           return runBlockEnter(view, "soft");
         },
       },

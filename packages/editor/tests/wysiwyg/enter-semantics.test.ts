@@ -11,12 +11,17 @@ import { markdown } from "@codemirror/lang-markdown";
 import { indentUnit } from "@codemirror/language";
 import { EditorSelection, EditorState, Transaction, type Extension } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
+import { fromMarkdown } from "mdast-util-from-markdown";
 import { beforeAll, describe, expect, it } from "vitest";
 import { M1_MARKDOWN_EXTENSIONS } from "../../src/markdown/extensions.ts";
 import { markdownRangeIndexField } from "../../src/markdown/range-index.ts";
 import { editorModeField, setEditorModeEffect } from "../../src/mode.ts";
 import { createWysiwygProjectionExtensions } from "../../src/wysiwyg/index.ts";
-import { startWysiwygCompositionGuardEffect } from "../../src/wysiwyg/state/types.ts";
+import {
+  setVirtualTrailingLineActiveEffect,
+  startWysiwygCompositionGuardEffect,
+} from "../../src/wysiwyg/state/types.ts";
+import { blockEnterPlan } from "../../src/wysiwyg/editing/enter-semantics.ts";
 
 beforeAll(() => {
   preloadOptionalModules();
@@ -39,12 +44,13 @@ const PRODUCTION_FEATURES = [
 
 const defaultKeymapExtension: Extension = keymap.of(defaultKeymap);
 
-function createHarness(doc: string, head: number) {
+function createHarness(doc: string, head: number | EditorSelection) {
   const state = EditorState.create({
     doc,
-    selection: EditorSelection.cursor(head),
+    selection: typeof head === "number" ? EditorSelection.cursor(head) : head,
     extensions: [
       history(),
+      EditorState.allowMultipleSelections.of(true),
       markdown({ extensions: M1_MARKDOWN_EXTENSIONS, addKeymap: false }),
       indentUnit.of("  "),
       editorModeField,
@@ -80,6 +86,11 @@ function typeText(view: EditorView, text: string): void {
     selection: EditorSelection.cursor(from + text.length),
     userEvent: "input.type",
   });
+}
+
+/** 用仓库解析器（mdast，CommonMark）确认根级块类型，防止「源码看起来分段、解析却是一段」。 */
+function parseRootChildren(source: string): string[] {
+  return fromMarkdown(source).children.map((node) => node.type);
 }
 
 interface EnterResult {
@@ -143,6 +154,21 @@ describe("WYSIWYG Enter / Shift+Enter：正文", () => {
   it("空行 / 尾随换行上 Enter 增加一个段落分隔行", () => {
     expect(runEnter("甲\n", 2)).toMatchObject({ doc: "甲\n\n", caret: 3 });
     expect(runEnter("甲\n\n", 3)).toMatchObject({ doc: "甲\n\n\n", caret: 4 });
+  });
+
+  it("行首 Enter：原文下移、光标仍在原文前（保留既有行为），源码分隔存在且可一次撤销", () => {
+    // P2：不为了「光标跳到上方新空段」的测试假设改变光标位置。
+    expect(runEnter("服务", 0)).toMatchObject({ doc: "\n\n服务", caret: 2 });
+    expect(runEnter("服务", 0, { type: "新" })).toMatchObject({ doc: "\n\n新服务" });
+    const { view, destroy } = createHarness("服务", 0);
+    try {
+      pressEnter(view);
+      expect(view.state.doc.toString()).toBe("\n\n服务");
+      undo({ state: view.state, dispatch: (transaction) => view.dispatch(transaction) });
+      expect(view.state.doc.toString()).toBe("服务");
+    } finally {
+      destroy();
+    }
   });
 
   it("既有软换行段落中 Enter 只拆分当前行，后续软换行仍归第二段", () => {
@@ -227,20 +253,113 @@ describe("WYSIWYG Enter / Shift+Enter：引用", () => {
   });
 });
 
+describe("独立代码审查回归（嵌套列表 / 多光标 / 字面定义 / 编号宽度）", () => {
+  it("P1-1：嵌套列表行首与子项 marker 处 Enter 不搬走 marker、不脱层", () => {
+    // 行首：交回原生换行（结构不变，子项仍是 outer item 的子列表）。
+    expect(runEnter("- 甲乙\n  - 子", 5).doc).toBe("- 甲乙\n\n  - 子");
+    // 子项 marker 起点：原生换行保留 marker 与归属。
+    const atMarker = runEnter("- 甲乙\n  - 子", 7);
+    expect(atMarker.doc).toBe("- 甲乙\n  \n  - 子");
+    expect(atMarker.doc).not.toContain("- - 子");
+    // 子项内容真正起点：明确分段成同级新项，原子项 marker 保留。
+    expect(runEnter("- 甲乙\n  - 子", 9, { type: "新" }).doc).toBe("- 甲乙\n  - \n  - 新子");
+  });
+
+  it("P1-1（任务列表）：第二行行首 Enter 不把列表切成两段空行", () => {
+    expect(runEnter("- [ ] 甲\n- [ ] 乙", 8).doc).toBe("- [ ] 甲\n\n- [ ] 乙");
+  });
+
+  it("P1-2：行中拆分 + 子块时，光标落在新项前缀之后、被移动文本之前", () => {
+    expect(runEnter("- 甲乙\n  - 子", 3, { type: "X" }).doc).toBe("- 甲\n  - 子\n- X乙");
+    const ordered = runEnter("1. 甲乙\n   - 子\n2. 乙", 4, { type: "X" });
+    expect(ordered.doc).toBe("1. 甲\n   - 子\n2. X乙\n3. 乙");
+  });
+
+  it("P2-1：Shift+Enter 多光标保留全部选区（各自插入软换行）", () => {
+    const doc = "甲\n\n甲";
+    const { view, destroy } = createHarness(
+      doc,
+      EditorSelection.create([EditorSelection.cursor(1), EditorSelection.cursor(4)]),
+    );
+    try {
+      pressEnter(view, true);
+      expect(view.state.doc.toString()).toBe("甲\n\n\n甲\n");
+      expect(view.state.selection.ranges.map((range) => range.head)).toEqual([2, 6]);
+    } finally {
+      destroy();
+    }
+  });
+
+  it("P3-1：行中 Enter 不切开链接引用定义（交既有保护逻辑）", () => {
+    expect(runEnter("[ref]: https://example.com", 3).doc).toBe("[ref]: https://example.com");
+  });
+
+  it("P3-3：引用尾部用户原有的空引用行不会被回收", () => {
+    // 三行只含 `>` 的空引用行是用户原文；只回收正在退出的那一行。
+    expect(runEnter("> 甲\n>\n>\n> ", 10).doc).toBe("> 甲\n>\n>\n\n");
+  });
+
+  it("编号跨标记宽度（9→10）时子块随内容列整体右移，不脱层", () => {
+    const result = runEnter("8. 一\n9. 二\n   - 子", 4, { type: "新" });
+    expect(result.doc).toBe("8. 一\n9. 新\n10. 二\n    - 子");
+    // 用仓库解析器确认「子」仍在第二项的嵌套列表里。
+    const tree = fromMarkdown(result.doc);
+    const list = tree.children[0] as {
+      readonly type: string;
+      readonly children: readonly unknown[];
+    };
+    expect(list.type).toBe("list");
+    expect(list.children).toHaveLength(3);
+    const third = list.children[2] as {
+      readonly children: readonly { readonly type: string }[];
+    };
+    expect(third.children.some((child) => child.type === "list")).toBe(true);
+  });
+
+  it("10→11 / tab / 引用内列表的编号宽度平移保持解析归属", () => {
+    expect(runEnter("9. 一\n10. 二\n    - 子", 4, { type: "新" }).doc).toBe(
+      "9. 一\n10. 新\n11. 二\n    - 子",
+    );
+    expect(runEnter("8. 一\n9. 二\n\t- 子", 4, { type: "新" }).doc).toBe(
+      "8. 一\n9. 新\n10. 二\n     - 子",
+    );
+    expect(runEnter("> 8. 一\n> 9. 二\n>    - 子", 6, { type: "新" }).doc).toBe(
+      "> 8. 一\n> 9. 新\n> 10. 二\n>     - 子",
+    );
+  });
+
+  it("非连续手写编号不重排，只写新项编号", () => {
+    expect(runEnter("8. 一\n9. 二\n11. 三", 4, { type: "新" }).doc).toBe(
+      "8. 一\n9. 新\n10. 二\n11. 三",
+    );
+  });
+});
+
 describe("独立基线 Q3 / Q4 / X1 / X2 回归（退出 → 键入乙 → Enter）", () => {
-  it("Q3：引用后已有正文时退出复用既有分隔，键入正文仍是独立段落", () => {
+  it("Q3：引用后已有正文时退出留出前后分隔，键入正文与后续正文都是独立段落", () => {
     const doc = "开头段落\n\n> 引用文字\n\n后续正文。\n";
     const { view, destroy } = createHarness(doc, 12);
     try {
       pressEnter(view);
       pressEnter(view);
-      // 退出后：既有分隔空行被复用，光标在它后面的新段落行上（不是叠出第二条分隔）。
-      expect(view.state.doc.toString()).toBe("开头段落\n\n> 引用文字\n\n\n后续正文。\n");
+      // 退出：既有分隔被复用为「乙 与后续正文之间」的分隔，另补一条分隔在光标行上方，
+      // 光标停在两条分隔之间（第三个空行位置），前后各有一个空行。
+      expect(view.state.doc.toString()).toBe("开头段落\n\n> 引用文字\n\n\n\n后续正文。\n");
       typeText(view, "乙");
-      expect(view.state.doc.toString()).toBe("开头段落\n\n> 引用文字\n\n乙\n后续正文。\n");
+      expect(view.state.doc.toString()).toBe("开头段落\n\n> 引用文字\n\n乙\n\n后续正文。\n");
+      // 源 + 解析双重确认：乙 与 后续正文 是两个独立段落。
+      const parsed = parseRootChildren("开头段落\n\n> 引用文字\n\n乙\n\n后续正文。\n");
+      expect(parsed).toEqual(["paragraph", "blockquote", "paragraph", "paragraph"]);
       pressEnter(view);
-      // 最后这次 Enter 把乙与后续正文分隔成两个段落（后续正文保持独立）。
-      expect(view.state.doc.toString()).toBe("开头段落\n\n> 引用文字\n\n乙\n\n\n后续正文。\n");
+      typeText(view, "丙");
+      expect(view.state.doc.toString()).toBe("开头段落\n\n> 引用文字\n\n乙\n\n丙\n\n后续正文。\n");
+      expect(parseRootChildren("开头段落\n\n> 引用文字\n\n乙\n\n丙\n\n后续正文。\n")).toEqual([
+        "paragraph",
+        "blockquote",
+        "paragraph",
+        "paragraph",
+        "paragraph",
+      ]);
     } finally {
       destroy();
     }
@@ -333,6 +452,10 @@ describe("WYSIWYG Enter / Shift+Enter：列表与任务项", () => {
     expect(runEnter("- 甲\n  - 乙\n  - ", 14, { type: "丙" }).doc).toBe("- 甲\n  - 乙\n- 丙");
     expect(runEnter("> - 甲\n> - ", 10, { type: "乙" }).doc).toBe("> - 甲\n>\n> 乙");
     expect(runEnter("- ", 2).doc).toBe("");
+    // 空任务项退出（与无序项一致）。
+    expect(runEnter("- [ ] 甲\n- [ ] ", 14, { type: "乙" }).doc).toBe("- [ ] 甲\n\n乙");
+    // 带缩进的空项退出到父级空项（保留父级 marker）。
+    expect(runEnter("- 甲\n  - ", 8)).toMatchObject({ doc: "- 甲\n- " });
     // 尾随换行：删除 marker 后本行成为分隔空行，键入正文不落回列表延续。
     expect(runEnter("- 甲\n- \n", 6, { type: "乙" })).toMatchObject({ doc: "- 甲\n\n乙" });
   });
@@ -353,6 +476,11 @@ describe("WYSIWYG Enter / Shift+Enter：列表与任务项", () => {
 describe("WYSIWYG Enter / Shift+Enter：标题", () => {
   it("ATX 标题末尾 Enter 结束标题进入正文", () => {
     expect(runEnter("# 标题", 4, { type: "正文" }).doc).toBe("# 标题\n正文");
+  });
+
+  it("ATX 标题行首 / marker 内 Enter 保留标题（原文下移），不把 `#` 与内容拆开", () => {
+    expect(runEnter("# 标题", 0)).toMatchObject({ doc: "\n# 标题", caret: 1 });
+    expect(runEnter("# 标题", 1)).toMatchObject({ doc: "\n# 标题", caret: 1 });
   });
 
   it("ATX 标题行中 Enter 把后半段变成正文段落，不产生非法多物理行标题", () => {
@@ -381,6 +509,81 @@ describe("WYSIWYG Enter / Shift+Enter：标题", () => {
   it("引用内标题保留引用前缀", () => {
     expect(runEnter("> # 标题", 6, { type: "正文" }).doc).toBe("> # 标题\n> 正文");
     expect(runEnter("> 标题\n> ====", 4, { type: "正文" }).doc).toBe("> 标题\n> ====\n>\n> 正文");
+  });
+});
+
+describe("虚拟末行分流与长文档解析边界", () => {
+  it("只有真正激活的合成文末行交回 VTL；真实尾随空行与普通正文仍走新段语义", () => {
+    // 合成行（HTML 块贴文末、无尾随换行）+ 已激活 ⇒ 交回 VTL（Plan 为 null）。
+    const html = createHarness("<div>x</div>", 12);
+    try {
+      html.view.dispatch({
+        selection: EditorSelection.cursor(html.view.state.doc.length),
+        effects: setVirtualTrailingLineActiveEffect.of(true),
+        annotations: Transaction.addToHistory.of(false),
+      });
+      expect(
+        blockEnterPlan(html.view.state, html.view.state.selection.main, "paragraph"),
+      ).toBeNull();
+    } finally {
+      html.destroy();
+    }
+    // 同一 HTML 块后已有真实换行（真实空行）⇒ 正常「新增空行」语义。
+    const htmlWithNewline = createHarness("<div>x</div>\n", 13);
+    try {
+      htmlWithNewline.view.dispatch({
+        selection: EditorSelection.cursor(htmlWithNewline.view.state.doc.length),
+        effects: setVirtualTrailingLineActiveEffect.of(true),
+        annotations: Transaction.addToHistory.of(false),
+      });
+      expect(
+        blockEnterPlan(
+          htmlWithNewline.view.state,
+          htmlWithNewline.view.state.selection.main,
+          "paragraph",
+        ),
+      ).not.toBeNull();
+    } finally {
+      htmlWithNewline.destroy();
+    }
+    // 普通正文末尾：即使手动把标志设为 true，也不得拦截。
+    const paragraph = createHarness("甲", 1);
+    try {
+      paragraph.view.dispatch({
+        selection: EditorSelection.cursor(1),
+        effects: setVirtualTrailingLineActiveEffect.of(true),
+        annotations: Transaction.addToHistory.of(false),
+      });
+      expect(
+        blockEnterPlan(paragraph.view.state, paragraph.view.state.selection.main, "paragraph"),
+      ).not.toBeNull();
+    } finally {
+      paragraph.destroy();
+    }
+    // 引用/列表的真实文本行：VTL 未激活，仍走结构语义（新段/新项）。
+    const quote = createHarness("> 甲", 3);
+    try {
+      expect(
+        blockEnterPlan(quote.view.state, quote.view.state.selection.main, "paragraph"),
+      ).not.toBeNull();
+    } finally {
+      quote.destroy();
+    }
+  });
+
+  it("显著长文：Enter 计划不触发长同步解析（复用已解析语法树/索引）", () => {
+    const doc = Array.from({ length: 4000 }, (_, index) => `段落 ${index + 1}`).join("\n\n");
+    const { view, destroy } = createHarness(doc, doc.length);
+    try {
+      const started = performance.now();
+      const plan = blockEnterPlan(view.state, view.state.selection.main, "paragraph");
+      const elapsed = performance.now() - started;
+      expect(plan).not.toBeNull();
+      // 0ms 预算的快路径：命中已解析上下文，不应出现百毫秒级同步解析。
+      expect(elapsed).toBeLessThan(50);
+    } finally {
+      destroy();
+    }
   });
 });
 

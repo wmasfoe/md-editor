@@ -212,30 +212,115 @@ export function closeTableMenu(
 
 /**
  * GFM 表格单元格内唯一合法的换行表示：内联 `<br>`（表格不支持 `\n`）。
- * 单元格编辑区把源码里的 `<br>` / `<br/>` / `<br />` 渲染成真实换行，
- * 其余文本保持原样；源码侧始终只保留一条物理行。
+ *
+ * 识别按 Markdown 语义而不是全字符串正则：反引号代码跨度里的 `<br>`、以及被反斜杠
+ * 转义的 `\<br>` 都是**字面文本**，不能渲染成换行，也不能在回写时改写。
  */
-const CELL_LINE_BREAK = /<br\s*\/?>/iu;
+export const CELL_LINE_BREAK_ATTRIBUTE = "data-md-cell-line-break";
+export const CELL_CARET_ANCHOR_CLASS = "cm-md-table-widget__cell-caret-anchor";
 
-/** 把单元格源码文本写入可编辑区：`<br>` 渲染为换行，其它字符原样。 */
+type CellSegment = { readonly kind: "text"; readonly value: string } | { readonly kind: "break" };
+
+const CELL_BREAK_PATTERN = /^<br[ \t]*\/?>/iu;
+
+/** 该位置是否在未闭合的代码跨度/转义前缀内（扫描时逐步维护，这里给纯函数入口）。 */
+function nextBacktickRun(
+  text: string,
+  from: number,
+): { readonly length: number; readonly at: number } | null {
+  const at = text.indexOf("`", from);
+  if (at < 0) {
+    return null;
+  }
+  let length = 0;
+  while (text[at + length] === "`") {
+    length += 1;
+  }
+  return { length, at };
+}
+
+/** 把单元格源码切成「字面文本 / 内联换行」片段（代码跨度与转义内的 `<br>` 保持字面）。 */
+export function splitCellSource(text: string): readonly CellSegment[] {
+  const segments: CellSegment[] = [];
+  let buffer = "";
+  let index = 0;
+  const flush = () => {
+    if (buffer.length > 0) {
+      segments.push({ kind: "text", value: buffer });
+      buffer = "";
+    }
+  };
+  while (index < text.length) {
+    const character = text[index];
+    if (character === "\\") {
+      // 反斜杠转义：反斜杠与下一个字符都按字面保留（`\<br>` 不是换行）。
+      buffer += text.slice(index, index + 2);
+      index += 2;
+      continue;
+    }
+    if (character === "`") {
+      const run = nextBacktickRun(text, index);
+      const runLength = run?.length ?? 1;
+      const close = text.indexOf("`".repeat(runLength), index + runLength);
+      if (close >= 0) {
+        buffer += text.slice(index, close + runLength);
+        index = close + runLength;
+        continue;
+      }
+      buffer += text.slice(index, index + runLength);
+      index += runLength;
+      continue;
+    }
+    if (character === "<") {
+      const match = CELL_BREAK_PATTERN.exec(text.slice(index));
+      if (match) {
+        flush();
+        segments.push({ kind: "break" });
+        index += match[0].length;
+        continue;
+      }
+    }
+    buffer += character;
+    index += 1;
+  }
+  flush();
+  return segments;
+}
+
+/** 单元格编辑区当前显示的源码文本（`setCellEditorText` 写入的原文），用于零变更判定。 */
+const cellEditorSourceByDom = new WeakMap<HTMLElement, string>();
+
+/** 读取单元格编辑区最近一次写入的源码文本（无记录时为 null）。 */
+export function getCellEditorSource(editor: HTMLElement): string | null {
+  return cellEditorSourceByDom.get(editor) ?? null;
+}
+
+/** 把单元格源码文本写入可编辑区：真实 `<br>` 渲染为换行，代码/转义里的同名文本保持字面。 */
 export function setCellEditorText(editor: HTMLElement, text: string): void {
-  // 不含换行标记时走 `textContent` 快路径（也是既有行为；mock DOM 无 createTextNode）。
-  if (!CELL_LINE_BREAK.test(text)) {
+  cellEditorSourceByDom.set(editor, text);
+  // 不含 ` < `；没有代码跨度/转义/换行标记时走 textContent 快路径（mock DOM 无 createTextNode）。
+  if (!text.includes("<") || !/[<`\\]/u.test(text)) {
+    editor.textContent = text;
+    return;
+  }
+  const segments = splitCellSource(text);
+  if (segments.every((segment) => segment.kind === "text")) {
     editor.textContent = text;
     return;
   }
   const document = editor.ownerDocument;
-  const parts = text.split(CELL_LINE_BREAK);
-  const breaks = text.match(/<br\s*\/?>/giu) ?? [];
   editor.replaceChildren();
-  parts.forEach((part, index) => {
-    if (part.length > 0) {
-      editor.append(document.createTextNode(part));
+  for (const segment of segments) {
+    if (segment.kind === "text") {
+      if (segment.value.length > 0) {
+        editor.append(document.createTextNode(segment.value));
+      }
+      continue;
     }
-    if (index < breaks.length) {
-      editor.append(document.createElement("br"));
-    }
-  });
+    const br = document.createElement("br");
+    br.setAttribute(CELL_LINE_BREAK_ATTRIBUTE, "true");
+    editor.append(br);
+  }
 }
 
 /** 在单元格编辑区当前光标处插入一个换行（以 `<br>` 表示），并保持光标在其后。 */
@@ -243,21 +328,73 @@ export function insertCellLineBreak(editor: HTMLElement): void {
   const document = editor.ownerDocument;
   const selection = document.getSelection();
   const br = document.createElement("br");
-  // 零宽空格只作为光标锚点：浏览器不会把后续输入塞进 br 之前的文本节点，
-  // 抽取源码时统一剔除（见 commit.ts），绝不写进单元格内容。
-  const anchor = () => document.createTextNode("\u200b");
+  br.setAttribute(CELL_LINE_BREAK_ATTRIBUTE, "true");
+  // 光标锚点用专用元素承载：不写进用户内容、抽取时整体忽略；用户自己输入的
+  // 零宽空格只出现在普通文本节点里，不会被误删。
+  const anchor = document.createElement("span");
+  anchor.className = CELL_CARET_ANCHOR_CLASS;
+  anchor.append(document.createTextNode("\u200b"));
   if (!selection || selection.rangeCount === 0 || !editor.contains(selection.anchorNode)) {
-    editor.append(br, anchor());
+    editor.append(br, anchor);
     return;
   }
   const range = selection.getRangeAt(0);
   range.deleteContents();
   range.insertNode(br);
-  // 尾部 `<br>` 后必须跟一个可编辑文本节点，浏览器才有地方摆放光标。
-  const tail = anchor();
-  br.after(tail);
-  range.setStart(tail, 1);
+  br.after(anchor);
+  const tail = anchor.firstChild ?? anchor;
+  range.setStart(tail, tail.nodeType === 3 ? 1 : 0);
   range.collapse(true);
   selection.removeAllRanges();
   selection.addRange(range);
+}
+
+/** 在单元格编辑区光标处插入纯文本（粘贴统一走 text/plain，换行已压成空格）。 */
+export function insertCellPlainText(editor: HTMLElement, text: string): void {
+  const document = editor.ownerDocument;
+  const selection = document.getSelection();
+  const node = document.createTextNode(text);
+  if (!selection || selection.rangeCount === 0 || !editor.contains(selection.anchorNode)) {
+    editor.append(node);
+    return;
+  }
+  const range = selection.getRangeAt(0);
+  range.deleteContents();
+  range.insertNode(node);
+  const tail = document.createTextNode("");
+  node.after(tail);
+  range.setStart(tail, 0);
+  range.collapse(true);
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+
+/**
+ * 单元格粘贴处理器：只取 `text/plain`，换行压成空格。
+ *
+ * 富文本粘贴会把 HTML 里的 `<br>` / 块级元素直接塞进编辑区（WKWebView 回退路径尤其如此），
+ * 与「表格源码始终一条物理行」冲突；这里统一拦截成纯文本。
+ */
+export function createCellPasteHandler(): EventListener {
+  return (event) => {
+    const target = event.target as { closest?: (selector: string) => Element | null } | null;
+    const cell = target?.closest?.(".cm-md-table-widget__cell");
+    if (!cell) {
+      return;
+    }
+    const clipboard = (event as ClipboardEvent).clipboardData;
+    if (!clipboard) {
+      return;
+    }
+    const plain = clipboard.getData("text/plain");
+    event.preventDefault();
+    event.stopPropagation();
+    if (!plain) {
+      return;
+    }
+    const cellElement = cell as HTMLElement;
+    const editor =
+      cellElement.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor") ?? cellElement;
+    insertCellPlainText(editor, plain.replace(/\r?\n/gu, " "));
+  };
 }
