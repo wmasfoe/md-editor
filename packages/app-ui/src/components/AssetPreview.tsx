@@ -26,7 +26,10 @@ export function AssetPreview({
   }, [asset.path]);
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-[var(--theme-surface)]">
+    <div
+      className="flex min-h-0 flex-1 flex-col bg-[var(--theme-surface)]"
+      data-testid="asset-preview"
+    >
       <div className="flex min-h-[38px] items-center gap-2 border-b border-[var(--theme-border)] bg-[var(--theme-chrome)] px-3">
         {onBack ? (
           <button
