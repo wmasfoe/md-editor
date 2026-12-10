@@ -20,15 +20,8 @@ use crate::platform_contract::MAIN_WINDOW_LABEL;
 
 #[cfg(target_os = "macos")]
 pub(crate) const APP_MAIN_TRAFFIC_LIGHT_LEFT: f64 = 9.0;
-/// 原生标题栏容器的垂直 inset（Tao/Wry 语义：容器高度 = 关闭按钮高度 `14` + inset）。
-///
-/// `30` 不是随手挑的数字：`14 + 30 = 44`，正好等于前端自绘顶栏的高度
-/// （`apps/desktop/src/app/AppWindowChrome.tsx` 的 `h-11`，DESIGN.md §5.1）。
-/// 容器与顶栏等高之后，把三颗按钮在容器里垂直居中，它们的圆心就落在顶栏中心
-/// （窗口顶部向下 `22px`），与左侧栏切换按钮的图标圆心共线。
-/// 历史值 `18` 让容器只有 `32px`，AppKit 把按钮放在距窗口顶 ~`16px` 处，比顶栏中心高 `6px`。
 #[cfg(target_os = "macos")]
-pub(crate) const APP_MAIN_TRAFFIC_LIGHT_VERTICAL_INSET: f64 = 30.0;
+pub(crate) const APP_MAIN_TRAFFIC_LIGHT_VERTICAL_INSET: f64 = 18.0;
 #[cfg(target_os = "macos")]
 const MAIN_TRAFFIC_LIGHT_LAYOUT_HORIZONTAL_COMPENSATION: f64 = 0.0;
 #[cfg(target_os = "macos")]
@@ -92,26 +85,6 @@ pub(crate) fn refresh_main_window_traffic_lights_after_layout_event<R: tauri::Ru
         ));
         apply_traffic_light_position(&window, TrafficLightPosition::layout_repaired_main_window());
     });
-}
-
-/// 辅助窗口（设置 / 关于）的交通灯归一化。
-///
-/// 它们与主窗口共用同一个 `AppTitleBar`（`44px` 顶栏）与同一个 traffic-light 基线，
-/// 所以直接复用主窗口的布局算法：三颗按钮同样落在顶栏中心。
-/// 不跟上的话，子窗口的红黄绿会比主窗口高一截，切换窗口时肉眼可见地“跳”。
-#[cfg(target_os = "macos")]
-pub(crate) fn normalize_auxiliary_window_traffic_lights<R: tauri::Runtime + 'static>(
-    window: &tauri::WebviewWindow<R>,
-) {
-    // 建窗当刻 AppKit 还没排完版，与主窗口启动时同一套延迟策略：
-    // 先修正一次，等首帧后再收一次尾。
-    for delay_ms in [0_u64, 120] {
-        schedule_traffic_light_position_refresh(
-            window.clone(),
-            Duration::from_millis(delay_ms),
-            TrafficLightPosition::configured_main_window(),
-        );
-    }
 }
 
 #[cfg(target_os = "macos")]
@@ -321,10 +294,6 @@ struct TrafficLightFrameInputs {
     close_button_x: f64,
     close_button_height: f64,
     miniaturize_button_x: f64,
-    /// 按钮行 view 在 titlebar container 内的 y（AppKit 布局结果，不自己推）。
-    button_row_origin_y: f64,
-    /// 关闭按钮在按钮行内的 y（同上）。
-    close_button_y: f64,
 }
 
 #[cfg(target_os = "macos")]
@@ -333,11 +302,6 @@ struct TrafficLightFrameUpdate {
     title_bar_origin_y: f64,
     title_bar_height: f64,
     button_x_positions: [f64; 3],
-    /// 三颗按钮还需要整体平移的 y 位移（AppKit 坐标系，向下为负）。
-    ///
-    /// AppKit 只把按钮钉在「距窗口顶边一个固定距离」的位置，并不跟着我们改的
-    /// titlebar container 高度垂直居中；发送方必须自己把它摆到顶栏中心。
-    button_y_delta: f64,
 }
 
 #[cfg(target_os = "macos")]
@@ -361,19 +325,6 @@ fn calculate_traffic_light_frame_update(
         });
     }
 
-    // 目标：圆心落在容器中心。因为容器高度 = 前端顶栏高度（`44px`，见
-    // `APP_MAIN_TRAFFIC_LIGHT_VERTICAL_INSET`），容器中心就是顶栏中心。
-    let target_center_from_container_bottom = title_bar_height / 2.0;
-    let current_center_from_container_bottom =
-        inputs.button_row_origin_y + inputs.close_button_y + (inputs.close_button_height / 2.0);
-    let button_y_delta = target_center_from_container_bottom - current_center_from_container_bottom;
-    if !button_y_delta.is_finite() {
-        return Err(TrafficLightPositionError::InvalidTitleBarHeight {
-            close_height: inputs.close_button_height,
-            vertical_inset: position.y,
-        });
-    }
-
     Ok(TrafficLightFrameUpdate {
         title_bar_origin_y: inputs.window_height - title_bar_height,
         title_bar_height,
@@ -382,7 +333,6 @@ fn calculate_traffic_light_frame_update(
             position.x + button_spacing,
             position.x + (2.0 * button_spacing),
         ],
-        button_y_delta,
     })
 }
 
@@ -415,7 +365,6 @@ unsafe fn apply_traffic_light_position_to_ns_window(
 
     let close_rect = NSView::frame(&close);
     let miniaturize_rect = NSView::frame(&miniaturize);
-    let button_row_rect = NSView::frame(&button_row);
     let update = calculate_traffic_light_frame_update(
         position,
         TrafficLightFrameInputs {
@@ -423,8 +372,6 @@ unsafe fn apply_traffic_light_position_to_ns_window(
             close_button_x: close_rect.origin.x,
             close_button_height: close_rect.size.height,
             miniaturize_button_x: miniaturize_rect.origin.x,
-            button_row_origin_y: button_row_rect.origin.y,
-            close_button_y: close_rect.origin.y,
         },
     )?;
 
@@ -436,9 +383,6 @@ unsafe fn apply_traffic_light_position_to_ns_window(
     for (index, button) in [close, miniaturize, zoom].into_iter().enumerate() {
         let mut rect = NSView::frame(&button);
         rect.origin.x = update.button_x_positions[index];
-        // 垂直位置：两边都在同一个容器坐标系里，直接加位移即可——
-        // 容器高度对齐顶栏高度之后，圆心正好落在顶栏中心。
-        rect.origin.y += update.button_y_delta;
         button.setFrameOrigin(rect.origin);
     }
 
@@ -525,34 +469,17 @@ mod tests {
                 close_button_x: 12.0,
                 close_button_height: 14.0,
                 miniaturize_button_x: 32.0,
-                // 原生实测：AppKit 把三颗按钮的圆心钉在距**窗口顶边** 16pt 处，
-                // 不随我们改的 titlebar container 高度走。容器 44pt 高时，圆心在容器坐标系
-                // 就是 44 - 16 - 7 = 21（按钮行原点），再加半个按钮高度回到圆心。
-                button_row_origin_y: 21.0,
-                close_button_y: 0.0,
             },
         )
         .expect("valid button frames");
 
-        // 容器高度 = 关闭按钮 14 + inset 30 = 44 = 前端顶栏高度（h-11）。
-        assert_eq!(update.title_bar_height, 44.0);
-        assert_eq!(update.title_bar_origin_y, 760.0 - 44.0);
-        assert_eq!(update.button_x_positions, [9.0, 29.0, 49.0]);
-        // 圆心从容器坐标 28 移到中心 22（AppKit 向下为负）：视觉上从「距顶 16」下移到「距顶 22」。
-        assert_eq!(update.button_y_delta, -6.0);
-        let centered = 21.0 + 0.0 + (14.0 / 2.0) + update.button_y_delta;
-        assert_eq!(centered, update.title_bar_height / 2.0);
-    }
-
-    #[test]
-    fn configured_inset_keeps_container_as_tall_as_the_frontend_title_bar() {
-        // 两个高度必须相等：容器高度就是原生标题栏容器的高度，前端顶栏就是 44px。
-        // 不一致时 AppKit 会把按钮摆在距窗口顶一个固定距离处，圆心就会偏离顶栏中心。
-        const FRONTEND_TITLE_BAR_HEIGHT: f64 = 44.0; // AppTitleBar 的 `h-11`
-        const MACOS_STANDARD_WINDOW_BUTTON_HEIGHT: f64 = 14.0;
         assert_eq!(
-            MACOS_STANDARD_WINDOW_BUTTON_HEIGHT + APP_MAIN_TRAFFIC_LIGHT_VERTICAL_INSET,
-            FRONTEND_TITLE_BAR_HEIGHT
+            update,
+            TrafficLightFrameUpdate {
+                title_bar_origin_y: 728.0,
+                title_bar_height: 32.0,
+                button_x_positions: [9.0, 29.0, 49.0],
+            }
         );
     }
 
@@ -577,8 +504,6 @@ mod tests {
                 close_button_x: 12.0,
                 close_button_height: 14.0,
                 miniaturize_button_x: 12.0,
-                button_row_origin_y: 21.0,
-                close_button_y: 0.0,
             },
         )
         .expect_err("zero spacing should not be applied");

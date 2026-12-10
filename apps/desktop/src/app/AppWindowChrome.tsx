@@ -8,23 +8,13 @@ import {
 } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useTranslation } from "@md-editor/i18n";
 import { cx } from "../lib/cx";
 import { splitFileDisplayName } from "../lib/file-display-name";
 import { TitleBarHintBubble, useTitleBarHint } from "../components/TitleBarHint";
-import type { ToastKind } from "./stores/toast-store";
 
 export interface AppToast {
   readonly id: number;
   readonly message: string;
-  /**
-   * 入口类型：`link-repair` 由 `LinkRepairBanner` 在编辑区底部渲染，这里不再重复出镜。
-   * 类型由发出方显式声明，不按翻译后的文案推断。
-   */
-  readonly kind?: ToastKind;
-  /** 短版文案（仅链接修复入口）；`message` 仍是完整版。 */
-  readonly shortMessage?: string;
-  readonly paused?: boolean;
   /** 可选操作（例如“撤销”），点击后关闭提示 */
   readonly action?: { readonly label: string; readonly run: () => void };
   /** 自定义展示时长；缺省使用编辑器 toast 的默认值。 */
@@ -122,7 +112,6 @@ function TitleBarTitle({
   readonly icon?: "markdown" | "ink-dot";
   readonly align: "start" | "center";
 }) {
-  const { t } = useTranslation();
   const baseRef = useRef<HTMLSpanElement>(null);
   const isTruncated = useTitleTruncation(baseRef, title);
   const { base, extension } = splitFileDisplayName(title);
@@ -141,24 +130,10 @@ function TitleBarTitle({
       )}
     >
       {icon === "ink-dot" ? (
-        // 未保存墨点槽位：
-        // - 槽位**恒定存在**（与历史常驻装饰点等宽），文件从干净变脏、从脏变干净时
-        //   文件名绝不横移；
-        // - 只有文档内容与保存基线不一致时才填上墨点（「点只代表未保存」）；
-        // - 设置 / 关于 / 图谱标题不挂这个槽位，因此它们的位置也不受影响。
         <span
-          data-testid="title-bar-dirty-slot"
-          className="flex size-1.5 shrink-0 items-center justify-center"
-        >
-          {isDirty ? (
-            <span
-              data-testid="title-bar-dirty-dot"
-              role="img"
-              aria-label={t("editor.titleBar.unsaved")}
-              className="size-1.5 rounded-full bg-[var(--theme-primary)]"
-            />
-          ) : null}
-        </span>
+          className="size-1.5 shrink-0 rounded-full bg-[var(--theme-primary)]"
+          aria-hidden="true"
+        />
       ) : icon === "markdown" ? (
         <MarkdownTitleIcon />
       ) : null}
@@ -188,16 +163,9 @@ function TitleBarTitle({
             {extension}
           </span>
         ) : null}
-        {icon === "ink-dot" || isDirty ? (
-          // 尾部未保存符号的**预留槽位**：
-          // 与前置墨点同理——它必须是居中的标题组里恒定存在的宽度，否则"变脏/变干净"
-          // 会让整行文件名横移约 `3px`。干净时用 `invisible` 隐藏字形但保留宽度。
-          <span
-            data-tauri-drag-region
-            data-testid="title-bar-dirty-mark"
-            aria-hidden="true"
-            className={cx("shrink-0", !isDirty && "invisible")}
-          >
+        {isDirty ? (
+          // 未保存标记放在省略元素之外：长文件名被截断时脏标记仍然可见。
+          <span data-tauri-drag-region data-testid="title-bar-dirty-mark" className="shrink-0">
             *
           </span>
         ) : null}
@@ -274,9 +242,7 @@ export function EditorToast({ toast }: { readonly toast: AppToast | null }) {
 
   useEffect(() => {
     setActiveToast(toast);
-    // 链接修复入口有自己的编辑区底部浮层（`LinkRepairBanner`）：这里不排倒计时、不渲染，
-    // 否则同一条状态会同时出现两条入口，还会和底部浮层的暂停语义打架。
-    if (!toast || toast.kind === "link-repair") {
+    if (!toast) {
       return;
     }
 
@@ -285,7 +251,7 @@ export function EditorToast({ toast }: { readonly toast: AppToast | null }) {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  if (!activeToast || activeToast.kind === "link-repair") {
+  if (!activeToast) {
     return null;
   }
 

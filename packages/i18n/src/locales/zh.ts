@@ -533,7 +533,6 @@ export const zh = {
     openFolder: "打开文件夹",
     searchPlaceholder: "搜索文件...",
     noResults: "没有匹配的文件。",
-    unsaved: "未保存",
     contextMenu: {
       newFile: "新建文件",
       newMdxFile: "新建 MDX 文件",
@@ -603,7 +602,6 @@ export const zh = {
       updateDownloading: "下载更新中...",
       updateReady: "安装更新",
       updateRelaunch: "重启应用",
-      unsaved: "未保存",
     },
     metrics: {
       words: "词数",
@@ -877,8 +875,7 @@ export const zh = {
     description:
       "链接指向的文件已移动或改名。勾选要改写的地址后一次性应用；任何时候都可以撤销，文件位置不会被回退。",
     toast: "{{documents}} 个文档的 {{edits}} 处链接可修复",
-    toastShort: "{{edits}} 处链接可修复",
-    action: "查看并修复",
+    action: "查看并修复链接",
     empty: "未发现可安全修复的链接",
     groupCount: "{{total}} 处",
     line: "第 {{line}} 行",

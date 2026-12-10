@@ -33,7 +33,6 @@ import {
   type FileService,
 } from "@md-editor/file-system";
 import { create } from "zustand";
-import { createPausableTimer } from "./pausable-timer";
 import { checkWorkspacePathsExist as nativeCheckWorkspacePathsExist } from "../../desktop/file-adapter";
 import type { ReferenceIndexDocument } from "../references/reference-index";
 import {
@@ -163,7 +162,7 @@ export const useLinkUpdateStore = create<LinkUpdateStoreState>()((set) => ({
   dialogOpen: false,
   status: "idle",
   openDialog: () => {
-    toastGiveUpTimer.clear();
+    clearToastTimer();
     set({ dialogOpen: true });
   },
   closeDialog: () => {
@@ -248,35 +247,13 @@ let retryable: RetryableLinkUpdate[] = [];
 let shownToastId: number | null = null;
 /** 我们这一条提示还在屏幕上吗（提示被替换/清空都算消失）。 */
 let toastVisible = false;
-/** 修复入口的存活时长：入口收起与队列放弃共用这一个数，不再出现第二套计时。 */
-const REPAIR_TOAST_DURATION_MS = 12_000;
+/** 修复提示的超时计时器：编辑器 toast 自动隐藏不会回写 store，放弃语义必须由这里收口。 */
+let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
-/**
- * 修复入口**唯一**的计时器：到期同时做两件事——收起入口、执行现有的队列放弃语义
- * （`resetQueue` → `publishQueue` → `hideRepairToast`）。呈现层不再自己排倒计时，
- * 因此不存在「入口已消失、队列还在」或反过来的漂移。
- *
- * 用可暂停的原语（`pausable-timer.ts`）而不是裸 `setTimeout`：入口被悬停 / 聚焦时要停表，
- * 离开后在剩余时间上继续，否则用户正盯着提示看、后台却已经把计划丢弃了。
- */
-const toastGiveUpTimer = createPausableTimer();
-
-/** 重新开始一段放弃计时（从 `delayMs` 起算；到期收起入口并放弃队列）。 */
-function armToastTimer(delayMs: number): void {
-  toastGiveUpTimer.arm(delayMs, () => {
-    if (useLinkUpdateStore.getState().dialogOpen) return;
-    if (useToastStore.getState().toast?.id !== shownToastId) return;
-    resetQueue("提示超时");
-  });
-}
-
-/** 同步「入口是否被悬停/聚焦暂停」：停表 / 在剩余时间上继续。 */
-function syncToastTimerPause(paused: boolean): void {
-  if (paused) {
-    toastGiveUpTimer.pause();
-    return;
-  }
-  toastGiveUpTimer.resume();
+function clearToastTimer(): void {
+  if (toastTimer === null) return;
+  clearTimeout(toastTimer);
+  toastTimer = null;
 }
 
 /**
@@ -317,14 +294,10 @@ export function connectLinkUpdate(input: LinkUpdateConnectInput): void {
   );
 
   // 提示被替换 / 被显式关闭：视为用户放弃当前队列。
-  // 超时这条路径也走同一处：计时器到期 → `resetQueue` → `hideRepairToast` 清空提示，订阅随即收尾。
+  // 注意：编辑器 toast 自动隐藏只改本地渲染状态，不会写回 store；超时放弃由 `toastTimer` 负责。
   connectionDisposers.push(
     useToastStore.subscribe((state) => {
-      if (state.toast?.id === shownToastId) {
-        // 同一条提示的暂停态变化（悬停/焦点进入或离开）：放弃计时器跟着停/续。
-        syncToastTimerPause(state.toast.paused === true);
-        return;
-      }
+      if (state.toast?.id === shownToastId) return;
       if (!toastVisible) return;
       if (useLinkUpdateStore.getState().dialogOpen) return;
       // 应用进行中时 toast 可能被结果提示替换：失败要保留队列，不能被当成「用户放弃」。
@@ -425,7 +398,7 @@ function resetQueue(reason: string): void {
 
 /** 我们自己发出的修复提示还在屏幕上时一并关掉，避免留下指向空队列的入口。 */
 function hideRepairToast(): void {
-  toastGiveUpTimer.clear();
+  clearToastTimer();
   const ours = toastVisible && useToastStore.getState().toast?.id === shownToastId;
   shownToastId = null;
   toastVisible = false;
@@ -498,7 +471,7 @@ function notifyPendingRetryable(): void {
   // 声明上一条提示已不在屏幕上：替换它不该被 toast 订阅当成「用户放弃队列」。
   // 这条提示不接管 `shownToastId`/`toastVisible`：它是「告知 + 重试入口」而非修复清单入口，
   // 被别的提示顶掉时不能连带清空队列。
-  toastGiveUpTimer.clear();
+  clearToastTimer();
   shownToastId = null;
   toastVisible = false;
   useToastStore
@@ -666,19 +639,19 @@ function showRepairToast(merged: LinkUpdatePlan | null): void {
       label: t("linksRepair.action"),
       run: () => useLinkUpdateStore.getState().openDialog(),
     },
-    REPAIR_TOAST_DURATION_MS,
-    // 显式声明入口类型（不按翻译后的文案推断）：这条提示走编辑区底部的低对比浮层，
-    // 并带上窄窗用的短版文案；长版仍是完整播报与悬停提示的依据。
-    {
-      kind: "link-repair",
-      shortMessage: t("linksRepair.toastShort", { edits: merged.edits.length }),
-    },
+    12_000,
   );
   shownToastId = useToastStore.getState().toast?.id ?? null;
   toastVisible = shownToastId !== null;
-  // 与提示同一段时长：到期就收起入口并放弃队列（`publishQueue`/`hideRepairToast` 收尾），
-  // 不再让呈现层和 store 各排一套计时器。
-  armToastTimer(REPAIR_TOAST_DURATION_MS);
+  // 略晚于 toast 自身的 12s 展示时长：让「自动消失」也走同一套放弃语义，
+  // 否则队列会留在内存里、却再也没有可点击的入口。
+  clearToastTimer();
+  toastTimer = setTimeout(() => {
+    toastTimer = null;
+    if (useLinkUpdateStore.getState().dialogOpen) return;
+    if (useToastStore.getState().toast?.id !== shownToastId) return;
+    resetQueue("提示超时");
+  }, 12_500);
 }
 
 /**

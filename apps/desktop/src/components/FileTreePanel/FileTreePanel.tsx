@@ -49,10 +49,7 @@ export function FileTreePanel({ fileService, searchQuery = "" }: FileTreePanelPr
   const { openAssetFromTree } = useDocumentUiStore();
   const { dispatchCommand, openDocumentFromTree } = useDesktopEditorActions();
   const { showFileActionError } = useFileActionStore();
-  const { filePath: activeFilePath, isDirty } = useDocumentSnapshot();
-  // 未保存语义只有一份：活动 Markdown 文档的「正文 vs 保存基线」差异。
-  // 打开图片预览不会改变文档快照，因此资产行永远不会因为预览而被标脏。
-  const unsavedFilePath = isDirty ? activeFilePath : null;
+  const { filePath: activeFilePath } = useDocumentSnapshot();
   const styleLearning = useFileTreeStyleLearning();
 
   const onOpenFolder = useCallback(
@@ -398,7 +395,6 @@ export function FileTreePanel({ fileService, searchQuery = "" }: FileTreePanelPr
               node={node}
               rootPath={folder.rootPath}
               activeFilePath={activeFilePath}
-              unsavedFilePath={unsavedFilePath}
               onOpenFile={onOpenFile}
               onOpenAsset={onOpenAsset}
               onOpenContextMenu={openContextMenu}
@@ -438,7 +434,6 @@ export function FileTreePanel({ fileService, searchQuery = "" }: FileTreePanelPr
       <FileTreeNodeView
         node={folder.tree}
         activeFilePath={activeFilePath}
-        unsavedFilePath={unsavedFilePath}
         collapsedPaths={collapsedPaths}
         editing={editing}
         dragState={dragState}

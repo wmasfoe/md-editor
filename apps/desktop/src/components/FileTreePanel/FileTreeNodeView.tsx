@@ -30,13 +30,6 @@ export const CHEVRON_SLOT_OFFSET_PX = CHEVRON_WIDTH_PX + ROW_GAP_PX;
 export interface FileTreeNodeViewProps {
   readonly node: MarkdownFileTreeNode;
   readonly activeFilePath: string | null;
-  /**
-   * 当前**未保存**的 Markdown 文档路径（正文与保存基线不一致时才会非空）。
-   *
-   * 语义只来自文档快照：路径与活动文档不同的文件行不会因此被标记，
-   * 图片 / 其他资产行也不会被冒充成未保存。
-   */
-  readonly unsavedFilePath: string | null;
   readonly collapsedPaths: ReadonlySet<string>;
   readonly depth?: number;
   readonly editing: EditingState | null;
@@ -62,7 +55,6 @@ export interface FileTreeNodeViewProps {
 export function FileTreeNodeView({
   node,
   activeFilePath,
-  unsavedFilePath,
   collapsedPaths,
   depth = 0,
   editing,
@@ -95,9 +87,6 @@ export function FileTreeNodeView({
   if (node.kind === "markdown" || node.kind === "asset") {
     const isMarkdown = node.kind === "markdown";
     const isActive = node.path === activeFilePath;
-    // 未保存只可能属于 Markdown 正文（快照里的 isDirty 就是「正文 vs 保存基线」），
-    // 资产行不参与，选中态也不制造这个点。
-    const isUnsaved = isMarkdown && unsavedFilePath !== null && node.path === unsavedFilePath;
 
     if (isRenaming) {
       // 与文件行图标起始列一致：外层补上同样的 6px 内凹。
@@ -131,13 +120,12 @@ export function FileTreeNodeView({
                 : "ring-1 ring-[var(--theme-primary)]"),
           )}
           style={{ paddingLeft: filePaddingLeft }}
-          title={isUnsaved ? `${node.path} · ${t("fileTree.unsaved")}` : node.path}
+          title={node.path}
           onClick={() => (isMarkdown ? onOpenFile(node.path) : onOpenAsset(node))}
           onContextMenu={(event) => onOpenContextMenu(event, node)}
         >
           <FileKindIcon kind={node.kind} name={node.name} isActive={isActive} />
           <span className="min-w-0 flex-1 truncate">{node.name}</span>
-          {isMarkdown ? <UnsavedMarker isUnsaved={isUnsaved} /> : null}
         </button>
       </div>
     );
@@ -230,7 +218,6 @@ export function FileTreeNodeView({
               key={child.path}
               node={child}
               activeFilePath={activeFilePath}
-              unsavedFilePath={unsavedFilePath}
               collapsedPaths={collapsedPaths}
               depth={depth + 1}
               editing={editing}
@@ -262,37 +249,7 @@ export function FileTreeNodeView({
 }
 
 /**
- * 文件行的未保存标记（6px 主题色圆点 + 恒定槽位）。
- *
- * 两条契约：
- * 1. 槽位**总是**渲染（即使干净）：行高与名称可用宽度不因保存状态变化而跳动；
- *   槽位位于按钮 `pr-2`（8px）内侧，因此圆点右缘到行右缘就是 8px。
- * 2. 只有 dirty 时才有圆点：选中态只是底色 + 强调色，不冒充未保存。
- *
- * 无障碍：圆点是 `role="img"` + 可访问名「未保存」，按钮的可访问名因此自然变成
- * 「文件名 未保存」；鼠标悬停提示（`title`）同样附带这三个字。
- */
-export function UnsavedMarker({ isUnsaved }: { readonly isUnsaved: boolean }) {
-  const { t } = useTranslation();
-  return (
-    <span
-      data-testid="file-tree-unsaved-slot"
-      className="flex size-1.5 shrink-0 items-center justify-center"
-    >
-      {isUnsaved ? (
-        <span
-          data-testid="file-tree-unsaved-dot"
-          role="img"
-          aria-label={t("fileTree.unsaved")}
-          className="size-1.5 rounded-full bg-[var(--theme-primary)]"
-        />
-      ) : null}
-    </span>
-  );
-}
-
-/**
- * Apple macOS 质感文件夹图标（Finder 经典标签页外形）
+ * 苹果 macOS 质感文件夹图标（Finder 经典标签页外形）
  */
 function FolderNodeIcon({ isCollapsed }: { isCollapsed: boolean }) {
   return (

@@ -535,7 +535,6 @@ export const zhHant: TranslationSchema = {
     openFolder: "開啟資料夾",
     searchPlaceholder: "搜尋檔案...",
     noResults: "沒有相符的檔案。",
-    unsaved: "未保存",
     contextMenu: {
       newFile: "新增檔案",
       newMdxFile: "新增 MDX 檔案",
@@ -605,7 +604,6 @@ export const zhHant: TranslationSchema = {
       updateDownloading: "下載更新中...",
       updateReady: "安裝更新",
       updateRelaunch: "重新啟動應用程式",
-      unsaved: "未保存",
     },
     metrics: {
       words: "字數",
@@ -881,8 +879,7 @@ export const zhHant: TranslationSchema = {
     description:
       "連結指向的文件已移動或改名。勾選要改寫的位址後一次套用；任何時候都可以復原，檔案位置不會被回復。",
     toast: "{{documents}} 個文件的 {{edits}} 處連結可修復",
-    toastShort: "{{edits}} 處連結可修復",
-    action: "查看並修復",
+    action: "查看並修復連結",
     empty: "未發現可安全修復的連結",
     groupCount: "{{total}} 處",
     line: "第 {{line}} 行",

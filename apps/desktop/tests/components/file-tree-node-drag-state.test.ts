@@ -50,7 +50,6 @@ function render(drag: FileTreeDragState | null): void {
       createElement(FileTreeNodeView, {
         node: tree,
         activeFilePath: null,
-        unsavedFilePath: null,
         collapsedPaths: new Set<string>(),
         editing: null,
         dragState: drag,

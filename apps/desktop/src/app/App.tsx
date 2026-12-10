@@ -43,8 +43,7 @@ const ReferenceGraphSurface = lazy(async () => {
 import { discardPendingDraft, restorePendingDraft } from "./controller/session-controller";
 import { APP_DISPLAY_NAME } from "../lib/app-name";
 import { toAssetUrl } from "../lib/markdown-preview";
-import { AppTitleBar, EditorToast, isMacPlatform, type AppToast } from "./AppWindowChrome";
-import { LinkRepairBanner } from "./LinkRepairBanner";
+import { AppTitleBar, EditorToast, isMacPlatform } from "./AppWindowChrome";
 import { useDesktopEditorController } from "./controller/useDesktopEditorController";
 import { useStyleLearning } from "./ai/style-learning/use-style-learning";
 import { useMcpBridgeActivation } from "../mcp/use-mcp-bridge";
@@ -178,7 +177,7 @@ function MainApp({
 }: {
   readonly fileService: RuntimeFileService;
   readonly onRendererPortsChange?: (ports: CodeMirrorEditorPorts | null) => void;
-  readonly toast: AppToast | null;
+  readonly toast: { readonly id: number; readonly message: string } | null;
   readonly showToast: (message: string | null) => void;
 }) {
   const { t } = useTranslation();
@@ -352,10 +351,7 @@ function MainApp({
                 ? t("graph.title")
                 : snapshot.filePath?.split(/[\\/]/u).pop() || APP_DISPLAY_NAME
             }
-            // 未保存角度只来自文档快照（正文 vs 保存基线）：
-            // - 图谱 / 图片预览时标题描述的是另一种对象，不把原 Markdown 的脏状态挂到它身上；
-            // - 前置墨点的**槽位**恒定保留（`ink-dot`），变脏/变干净只切换填充，文件名不横移。
-            isDirty={!graphOpen && openedAsset === null && snapshot.isDirty}
+            isDirty={!graphOpen && snapshot.isDirty}
             isVisible={shouldShowOverlayTitleBar}
             hasWindowControlsInset={!isSidebarVisible}
             titleAlign="center"
@@ -508,11 +504,6 @@ function MainApp({
               />
             ) : null}
           </div>
-
-          {/* 移动/改名后的「链接可修复」入口：真实布局的底部条（不再是覆盖层）。
-              40px 内容 + 上 8px、下 16px = 64px 临时让位：正文视口自己缩上去，
-              光标与末行就不会被提示盖住（DESIGN.md §8.3）。提示不存在时不占位。 */}
-          <LinkRepairBanner toast={toast} />
         </section>
       </div>
 
