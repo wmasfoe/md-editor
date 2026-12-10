@@ -16,7 +16,7 @@ Changesets 仅接管对外发布的 **6 个公开核心子包**：
 * `@md-editor/plugin-host`
 
 ### 忽略包范围（通过 `.changeset/config.json` 严格隔离）
-* **终端应用**（拥有独立的构建发布与分发流水线）：`@md-editor/desktop`、`@md-editor/web`、`@md-editor/site`、`@md-editor/utools`、`@md-editor/distribution-worker`、`@md-editor/mobile-core`。
+* **终端应用**（拥有独立的构建发布与分发流水线）：`@md-editor/desktop`、`@md-editor/web`、`@md-editor/site`、`@md-editor/utools`、`@md-editor/mobile-core`。下载中心（原 `@md-editor/distribution-worker`）已迁出到独立仓库 `wmasfoe/downloads`，不参与本仓 changeset。
 * **私有内部包**：`@md-editor/ai`、`@md-editor/app-ui`、`@md-editor/changelog`、`@md-editor/file-system`、`@md-editor/i18n`、`@md-editor/mdx-plugins`。
 * **暂缓发布公开包**：`@md-editor/compiler`、`@md-editor/syntax-plugins`。
 

@@ -177,6 +177,9 @@ infra/distribution-worker/src/
 
 **O3 实施记录（已完成，分支 `refactor/split-distribution-router`，一个 PR 内一次性完成）**
 
+> 2026-11 注：`infra/distribution-worker` 已整体迁出到独立仓库 [wmasfoe/downloads](https://github.com/wmasfoe/downloads)，
+> 本节及上面的目标结构是那次重构的历史记录，路径不再对应当前仓库内容。
+
 - 结果：`router.ts` **2097 → 58 行**（−97%），只剩“建立上下文 → 缓存命中 → 按既有顺序分发 → 404”；最大新文件 554 行（`releases/manifest.ts`，低于 800 告警线）；**唯一豁免已从两份清单同步移除**（`structure-exceptions.json` 与 `scripts/structure/exceptions.baseline.json` 现均为 `[]`），结构守卫与检查器单测（12/12）通过。
 - 新结构（行数）：`router/context.ts`(127) 请求上下文（缓存读取/`respond` 包装/`trackDownload` 统计闭包）｜`router/config.ts`(14) 应用与平台常量｜`router/routes/{system,manifest-api,latest-artifacts,catalog}.ts`(153/283/337/307) 按**原顺序**拆出的四组路由族｜`distribution/{platform-assets,github-releases,object-responses}.ts`(182/164/97) 平台与 MIME、GitHub 抓取缓存、代理与 R2 响应｜`releases/{manifest,semver}.ts`(554/25)｜`shared/format-bytes.ts`(15) 自 `portal.ts` 迁出。
 - 与方案的差异（刻意取舍）：`buildReleasesManifest` **整体平移**为 `releases/manifest.ts`，未再拆成 `release-sources`/`mobile-history`/`manifest` 三文件 —— 该函数内部共享十余个局部状态（ios/android/desktop 版本与资产、releases 累积、seenDesktop 去重），强拆需引入上下文对象并逐个改写写入点，属“为拆分而拆分”的行为风险；其 554 行已低于告警线，内部细分留作可选后续。

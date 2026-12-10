@@ -26,16 +26,17 @@
 - **移动端（Android / iOS）不再发版**：
   - 已删除 `release-mobile.yml`、`build-ios-ipa.yml`、`mobile-ci.yml`，以及 `release:android*` / `release:ios*` 命令和对应的版本脚本；
   - 已发布的最后一个版本（Android 0.2.1、iOS 0.2.1）仍保留在 R2，`/inkpoint/android/...`、`/inkpoint/ios/<version>/...` 的直链继续可用，官网下载面板指向这两个版本；
-  - 历史条目只靠线上 `releases.json` 保留：`sync-r2-releases-manifest.mjs` 不再从 git tag 或环境变量生成移动端条目，只把线上清单里已有的移动端条目原样带过去；
+  - 历史条目只靠 Worker 的历史链路保留（R2 `releases.json` 与内置兜底快照），发布记录里没有移动端条目，也不会被桌面发版删除；
   - 需要新的安装包时在本机编译：`pnpm build:android`、`pnpm build:ios`（见 `scripts/mobile/`）。
 - **官网部署**：
   - 唯一入口为 `pnpm release:site`（`scripts/site/deploy-site.mjs`）；
   - `apps/site/vercel.json` 显式设置 `"git": { "deploymentEnabled": false }`；
   - 承载主站首页、Next.js ISR 全平台版本分发中心（`/releases`）、更新日志（`/changelog`）等；
   - 对应主域名：`editor.jiaqi.im`（历史域名 `editor.justdev.cn` 自动重定向至此）。
-- **全球边缘分发网关与 R2 存储（Cloudflare Worker）**：
-  - 唯一入口为 `pnpm deploy:worker`（`infra/distribution-worker`）；
-  - 负责各平台安装包大文件直连（`/inkpoint/desktop/...`、`/inkpoint/android/...`）、版本清单 API（`/api/inkpoint/releases`）、应用内自动更新检查（`/desktop/updater.json`）与静态目录预渲染；
+- **全球边缘分发网关与 R2 存储（Cloudflare Worker，已独立仓库）**：
+  - 代码与部署入口在独立仓库 [wmasfoe/downloads](https://github.com/wmasfoe/downloads)（`apps/worker`），本仓不再包含 Worker 源码与 `deploy:worker` 命令；
+  - 本仓只负责「构建产物 → 调用其 GitHub Action 发布」（`release-desktop.yml` 的 `Stage download center assets` + `Publish to download center` 两步）；
+  - 负责各平台安装包大文件直连（`/inkpoint/desktop/...`、`/inkpoint/android/...`）、版本清单 API（`/api/inkpoint/releases`）、应用内自动更新检查（`/desktop/updater.json`）；
   - 对应主域名：`download.jiaqi.im`（历史域名 `download.justdev.cn` 自动重定向至此）。
 
 ## 核心发版与部署命令速查
@@ -50,57 +51,50 @@
 | `pnpm release:web:version` | `scripts/release/version-web.mjs` | 仅更新 Web 端版本文件与 `apps/web/CHANGELOG.md` |
 | `pnpm deploy:web` | `scripts/web/deploy-web.mjs` | Web 端部署别名入口 |
 | `pnpm release:site` | `scripts/site/deploy-site.mjs` | 官网 Vercel CLI 预构建发布入口（发布至 `editor.jiaqi.im`） |
-| `pnpm deploy:worker` | `infra/distribution-worker` | Cloudflare Worker 边缘分发网关发布入口（发布至 `download.jiaqi.im`） |
 | `pnpm dev:site` | `site` | 本地启动官网 Next.js 开发环境（端口 3000） |
-| `pnpm dev:worker` | `infra/distribution-worker` | 本地启动 Cloudflare Worker 边缘网关调试环境（Wrangler） |
 
-## 下载中心历史版本清单（`inkpoint/releases.json`）契约
+## 下载中心（独立仓库 `wmasfoe/downloads`）
 
-下载中心的版本列表**不是**扫 R2 目录得到的，而是读 R2 里的预构建清单 `inkpoint/releases.json`；
-Worker 优先用该清单，只有清单缺失/为空时才回退到 GitHub Releases API，最后才用仓库内置的
-`infra/distribution-worker/src/fallback-releases.json`。清单由
-`scripts/release/sync-r2-releases-manifest.mjs` 生成并在发版时 `--upload` 覆盖。
+版本列表的事实来源是**发布记录**（D1 的 `releases` / `release_assets`），不再是「扫描 R2 目录」或
+「猜 GitHub Release tag」。发版流程分三步：
 
-内置的 `fallback-releases.json` 只在**本机**跑上面的脚本时更新，发版 CI 不会把它写回仓库，
-所以每次发版后它都会落后一版。它同时是 R2 与 GitHub 都不可用时 Worker 唯一的数据来源，
-也是桌面端兜底版本号的来源（`releases/manifest.ts` 的 `latestFallbackDesktopVersion`）。
-桌面发版后在本机执行一次 `node scripts/release/sync-r2-releases-manifest.mjs`，把更新后的文件随下一个 PR 提交。
+1. `POST /api/publish/:app/releases` 登记版本并拿到每个文件的 **R2 预签名直传 URL**；
+2. CI 直接 `PUT` 到 R2 —— 字节不经过 Worker（Worker 入站请求体上限 100MB，AppImage 已 92MB）；
+3. `POST .../complete` 核对对象确实落盘、记录真实大小与 sha256、把版本置为 `published` 并清边缘缓存。
 
-因此有两个必须守住的契约：
+提交发布时，`updater.json` / `install.sh` / `install.ps1` 会被复制到 `${app}/desktop/` 固定地址，
+且**只在该版本是当前最新稳定版时**执行——补发旧版本不会把线上更新清单改回去。
 
-1. **生成清单必须能读到 GitHub Releases**（桌面端条目唯一来源）：
-   - CI 里必须把 `GITHUB_TOKEN` / `GH_TOKEN` 传给同步步骤（三个 workflow 的 R2 上传步骤已显式传入）。
-     不带 token 时匿名调用 `api.github.com` 会被 **403 限流**；
-   - 本地运行时脚本会用 `gh auth token` 兜底，未登录时同样会降级。
-2. **任何降级都不得缩小历史**：
-   - 历史桌面端条目会从「线上清单 ∪ 仓库 fallback」合并补齐（并清洗 `utools-v*` 这类非发行 tag 脏数据）；
-   - 生成后有一道护栏 `evaluateReleaseHistoryShrink`：桌面端 / 移动端去重版本数少于基线时，
-     **跳过写入与上传**并打印原因（线上清单保持原样）；确需主动下架版本时用
-     `--allow-history-shrink` 或 `ALLOW_RELEASE_HISTORY_SHRINK=true` 显式放行。
+### 为什么废弃「脚本拼清单」
 
-### 事故复盘（2026-10-17：下载中心 desktop 只剩最新版）
+2026-10-17 事故：`release-desktop.yml` 的同步步骤没传 `GITHUB_TOKEN` → `api.github.com` 403 →
+同步脚本把「拉取失败」当成「历史上只有这些版本」，仍以 `--upload` 覆写 R2 清单 → 下载页只剩
+最新一个桌面版本。根因是**清单数据靠运行时猜测拼装**，任何上游抖动都会变成数据损坏。
 
-- 现象：`/inkpoint/desktop/` 只列 `0.13.1`，但 R2 里的历史安装包都还在。
-- 根因链：`release-desktop.yml` 的同步步骤未传 `GITHUB_TOKEN` → `api.github.com` 返回 **403** →
-  脚本把「拉取失败」当成「历史上只有这些版本」（当时桌面端条目只来自 GitHub，且不合并历史）→
-  仍以 `--upload` 覆写 R2 清单 → 桌面端条目归零，页面仅剩 Worker 从 `version.json` 补出的当前版本。
-  证据：该次 Release Desktop App run 日志中 `GitHub API releases page 1 returned HTTP 403` +
-  `✓ Fetched 0 releases from GitHub` + `✅ Successfully uploaded inkpoint/releases.json to R2!`。
-- 已修：CI 传 token；桌面端历史合并；护栏 fail-closed；`fallback-releases.json` 重新生成（补齐 0.10.3–0.13.1）。
+记录驱动之后这条链路消失：`sync-r2-releases-manifest.mjs`、`update-r2-version-manifest.mjs` 与其
+测试已随 Worker 一起迁出并删除；发版失败最坏情况是「这一版没发布」，而不是「历史被清空」。
 
-### 修复手册（清单被截断时）
+存量版本（0.21.x 及更早）仍由 Worker 的历史链路兜底：R2 `releases.json` → GitHub Release API →
+`wmasfoe/downloads` 仓库内置的 `apps/worker/src/fallback-releases.json`。新版本一律走发布记录，
+不要往历史链路里再加启发式规则。
+
+### 出现异常时怎么查
 
 ```bash
-# 1) 本地（已 gh auth login）重新生成清单：会打印护栏结论，历史不足会拒绝写盘
-node scripts/release/sync-r2-releases-manifest.mjs
-
-# 2) 确认条目数/版本范围正常后，再上传到 R2 并刷边缘缓存
-node scripts/release/sync-r2-releases-manifest.mjs --upload
-node scripts/release/purge-download-cache.mjs
-
-# 3) 线上校验（应能看到完整历史，而不是 1 条桌面版本）
+# 1) 看线上清单是否包含刚发的版本
 curl -s https://download.jiaqi.im/api/inkpoint/releases | head -c 400
+
+# 2) 看某个版本的发布记录（需要发布令牌）
+curl -s -H "Authorization: Bearer $DOWNLOAD_CENTER_TOKEN" \
+  "https://download.jiaqi.im/api/publish/inkpoint/releases/<releaseId>"
+
+# 3) 清单仍在返回旧版本 → 清边缘缓存
+curl -s -X POST -H "Authorization: Bearer $DOWNLOAD_CENTER_TOKEN" \
+  https://download.jiaqi.im/api/publish/inkpoint/purge
 ```
+
+需要刷新内置兜底快照时，在 `wmasfoe/downloads` 仓库执行
+`node apps/worker/scripts/refresh-fallback.mjs --app inkpoint` 并提交结果。
 
 ### 应用内更新 manifest 契约（全平台）
 
@@ -175,27 +169,25 @@ curl -s https://download.jiaqi.im/api/inkpoint/releases | head -c 400
 1. **若修改了 `apps/site/` 目录**（如官网文案、Next.js ISR 版本中心 `/releases`、更新日志 UI、样式等）：
    - 执行：`pnpm release:site`
    - 验证：检查 `https://editor.jiaqi.im/` 是否正常生效。
-2. **若修改了 `infra/distribution-worker/` 目录**（如分发网关路由、R2 代理策略、静态目录模板等）：
-   - 执行：`pnpm deploy:worker`
-   - 验证：检查 `https://download.jiaqi.im/` 是否正常生效。
-3. **若同时修改了 `apps/site/` 和 `infra/distribution-worker/`**：
-   - 先执行：`pnpm release:site`
-   - 再执行：`pnpm deploy:worker`
-4. **若修改了 `apps/web/` 目录**（Web 在线 Playground）：
+2. **若修改了下载中心（Worker / 发布 API）**：
+   - 本仓没有 Worker 代码；改动在独立仓库 `wmasfoe/downloads` 提 PR，合并到 `main` 后由该仓库的
+     `Deploy worker` workflow 自动执行 D1 迁移 + `wrangler deploy`；
+   - 验证：检查 `https://download.jiaqi.im/` 与 `https://download.jiaqi.im/api/inkpoint/version.json`。
+3. **若修改了 `apps/web/` 目录**（Web 在线 Playground）：
    - 执行：`pnpm release:web`
    - 验证：检查 `https://editor.jiaqi.im/playground` 是否正常生效。
-5. **若是桌面端客户端版本发布**：
+4. **若是桌面端客户端版本发布**：
    - 走标准客户端发布命令：`pnpm release:desktop`（由 GitHub Actions 构建多端二进制并自动同步至 R2 与公开 Tap）。
-6. **移动端**：不再发版，也没有 CI。需要安装包时在本机执行 `pnpm build:android` / `pnpm build:ios`。
+5. **移动端**：不再发版，也没有 CI。需要安装包时在本机执行 `pnpm build:android` / `pnpm build:ios`。
 
 ## Linux 双架构分发契约（amd64 / arm64）
 
 - CI 产物命名（`release-desktop.yml`）：AppImage 为 `*_amd64.AppImage` / `*_aarch64.AppImage`，DEB 为 `*_amd64.deb` / `*_arm64.deb`；`x86_64.AppImage` 历史上从未存在，官网与脚本禁止构造该文件名。
 - AppImageHub 目录项：AppImage 内必须有 `usr/share/metainfo/*.appdata.xml`（组件 id `dev.md_editor.app`，因为 AppStream 不允许 rDNS 中间段使用连字符；Tauri identifier 仍是 `dev.md-editor.app`。launchable 为 `Inkpoint.desktop`，`project_license` 为 `GPL-3.0-or-later`），不得打包 `libwayland-client.so.0`（由宿主提供），并在 linuxdeploy 打包时写入 `gh-releases-zsync|wmasfoe|md-editor|latest|Inkpoint_*_{amd64|aarch64}.AppImage.zsync`。`release-desktop.yml` 与 `release-beta.yml` 把同名 `.AppImage.zsync` 上传到该仓库的 GitHub Release（AppImageUpdate 的 `latest` 通道读的是这里，不是 R2 或 Homebrew tap）。排除库和 update information 都发生在签名之前；构建后不得再改写 AppImage 字节，否则 Tauri updater 的 minisign `.sig` 会失效。验收读取 ELF `.upd_info` 段和旁边的 `.zsync`，不执行 `--appimage-updateinformation`：CI 设置了 `APPIMAGE_EXTRACT_AND_RUN=1`，type2 runtime 会把该参数交给应用本身。Pull request 的 `Build Linux AppImage` 会跑 `pnpm build:linux`，手动矩阵仍然只在 `workflow_dispatch` 时构建。
-- `version.json` 槽位：`linux_appimage` / `linux_deb` 固定为 x64，`linux_appimage_arm64` / `linux_deb_arm64` 固定为 ARM64，由 `update-r2-version-manifest.mjs` 按架构精确匹配写入（禁止取 readdir 首个命中）。
+- `version.json` 槽位：`linux_appimage` / `linux_deb` 固定为 x64，`linux_appimage_arm64` / `linux_deb_arm64` 固定为 ARM64；下载中心按发布记录里的 `platform` + `arch` 精确匹配写入（架构判定唯一口径是 `@inkpoint/downloads-contract` 的 `classifyAssetFile`）。
 - latest 路由：`/desktop/linux/latest` 与 `/desktop/linux-deb/latest` 默认 x64；ARM 用户走 `/desktop/linux-arm64/latest` 与 `/desktop/linux-deb-arm64/latest`。Worker 绝不跨架构回退（同扩展名仅剩异架构包时才兜底）。
-- 架构识别必须同时处理 `aarch64` 与 `arm64`（`aarch64` 不含 `arm64` 子串）：`router.ts` 的 `isArm64AssetName` / `isX64AssetName` 为唯一口径，`sync` 脚本与 manifest 脚本各自镜像该逻辑。
-- 线上数据恢复：存量 `version.json` 的 x64 槽位可能指向 ARM 包，随下一次桌面发版重建 manifest 自动修复；紧急时可手动重跑 manifest 脚本并上传 R2。
+- 架构识别必须同时处理 `aarch64` 与 `arm64`（`aarch64` 不含 `arm64` 子串）：唯一口径在独立仓库的 `packages/contract/src/platform.ts`，上传侧与展示侧共用同一份实现。
+- 线上数据恢复：存量 `version.json` 的 x64 槽位可能指向 ARM 包，随下一次桌面发版（记录驱动重建清单）自动修复。
 
 ## 相关文件索引
 

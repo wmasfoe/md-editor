@@ -1,5 +1,13 @@
 # 多平台分发与边缘加速架构方案 (Multi-Platform Distribution & Edge Accelerator)
 
+> **现状（已迁移到独立仓库）**：本仓的 `infra/distribution-worker` 已拆到
+> [wmasfoe/downloads](https://github.com/wmasfoe/downloads)。本文作为架构决策记录保留，
+> 路由表与实现细节以该仓库的 README 为准。两处已被取代：
+>
+> 1. 版本清单不再「靠 GitHub Releases 拼装」，事实来源是 D1 里的发布记录（`releases` / `release_assets`）；
+> 2. 发布不再由 CI 直接 `wrangler r2 object put`，而是「登记 → R2 预签名直传 → 提交」三步，
+>    其中安装包字节不经过 Worker（入站请求体上限 100MB）。
+
 ## 1. 背景与核心动机
 
 在 Inkpoint 逐步演进为覆盖桌面端（macOS/Windows/Linux）、Web 在线端、uTools 插件及移动端（iOS/Android）的全平台 Markdown/MDX 编辑器后，传统单仓库软件分发方案面临三大致命痛点：
@@ -40,7 +48,7 @@
 
 ---
 
-## 3. Worker 工程设计 (`infra/distribution-worker`)
+## 3. Worker 工程设计（现位于 `wmasfoe/downloads` 的 `apps/worker`）
 
 ### 3.1 路由契约规范
 

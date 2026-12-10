@@ -168,10 +168,7 @@ pnpm dev:utools
 # 6. Run the website
 pnpm dev:site
 
-# 7. Run the distribution worker
-pnpm dev:worker
-
-# 8. Tests and checks
+# 7. Tests and checks
 pnpm test        # unit tests
 pnpm typecheck   # TypeScript
 pnpm lint        # Oxlint, Prettier, Cargo Clippy
@@ -197,8 +194,11 @@ pnpm build:site
 pnpm release:desktop   # bump version, write both changelogs, tag v*
 pnpm release:web       # build locally and deploy to Vercel
 pnpm release:site      # deploy the website
-pnpm deploy:worker     # deploy the Cloudflare Worker
 ```
+
+The download center (Cloudflare Worker + R2) lives in
+[wmasfoe/downloads](https://github.com/wmasfoe/downloads); this repository publishes to it through
+that repository's GitHub Action.
 
 ---
 
@@ -213,8 +213,6 @@ md-editor/
 │   ├── utools/                  # uTools plugin
 │   ├── web/                     # Web Playground (Vite + React 19)
 │   └── site/                    # Website and download center (Next.js)
-├── infra/
-│   └── distribution-worker/     # Cloudflare Worker download gateway (R2 with fallback)
 ├── packages/
 │   ├── core/                    # Headless document state, commands, keymaps and runtime
 │   ├── editor/                  # Framework-independent browser editor built on CodeMirror 6

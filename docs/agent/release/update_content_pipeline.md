@@ -25,7 +25,8 @@ apps/desktop/CHANGELOG_EN.md┘   ├─ notes（中文区块）→ R2 updater.j
 - 抽取入口：`.github/workflows/release-desktop.yml` 的 `Resolve release notes from CHANGELOG` 步骤。
 - 抽取失败语义：**缺版本区块、或区块里没有列表项 → 脚本非零退出 → 发版中止**。
   这是刻意的：宁可不发，也不给用户推空更新内容。
-- 重跑语义：`gh release edit --notes-file` 会覆盖旧 body，R2 manifest 由 `wrangler r2 object put` 覆盖写。
+- 重跑语义：`gh release edit --notes-file` 会覆盖旧 body；下载中心的 `updater.json` 由发布
+  `complete` 步骤重新提升到固定地址（旧版本被 `409` 拒绝，需要先 `yank` 或升版本号）。
 - 发版前置条件：**`## <version> - <date> (#pr)` 必须已存在于 CHANGELOG**，
   预发布 tag 也一样（beta 通道走 `release-beta.yml`，不受此约束）。
 
