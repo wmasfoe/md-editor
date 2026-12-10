@@ -136,6 +136,24 @@ describe("resolveOpenAssetMutation", () => {
     ).toEqual({ kind: "none" });
   });
 
+  it("requires a real path segment boundary, not a shared prefix", () => {
+    // `/workspace/assets2` 与 `/workspace/assets` 共享前缀但不是子路径：
+    // 裸 `startsWith` 会误命中，把预览搬到不存在的路径。
+    expect(
+      resolveOpenAssetMutation(
+        { name: "img.png", path: "/workspace/assets2/img.png" },
+        mutation("/workspace/media"),
+        "/workspace/assets",
+      ),
+    ).toEqual({ kind: "none" });
+  });
+
+  it("does nothing without a previous path (create has no source to relocate from)", () => {
+    expect(resolveOpenAssetMutation(previewing, mutation("/workspace/assets/new.png"))).toEqual({
+      kind: "none",
+    });
+  });
+
   it("does nothing when no asset is being previewed", () => {
     expect(
       resolveOpenAssetMutation(
@@ -169,6 +187,16 @@ describe("resolveOpenDocumentMutation", () => {
   it("leaves the open document untouched when the mutation misses its path", () => {
     expect(
       resolveOpenDocumentMutation("/workspace/notes/a.md", mutation(null), "/workspace/notes/b.md"),
+    ).toEqual({ kind: "none" });
+  });
+
+  it("requires a real path segment boundary, not a shared prefix", () => {
+    expect(
+      resolveOpenDocumentMutation(
+        "/workspace/notes2/a.md",
+        mutation("/workspace/archive"),
+        "/workspace/notes",
+      ),
     ).toEqual({ kind: "none" });
   });
 });

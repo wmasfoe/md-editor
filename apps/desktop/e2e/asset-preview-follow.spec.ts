@@ -10,6 +10,12 @@ import { openFullApp } from "./editor-e2e-helpers";
  *
  * 与 `link-update-navigation.spec.ts` 共用同一套 e2e 桥与内存夹具，但关注点不同：
  * 那边验的是「引用改写」，这边验的是「预览跟随」，两者互不依赖。
+ *
+ * 覆盖边界：这里只覆盖「文件自己被改名」与「文件自己被删除」两条。
+ * 「父目录改名 / 拖拽移动后预览跟随」不在这里验：e2e 夹具的 `renameMarkdownTreeItem` /
+ * `deleteMarkdownTreeItem` 只动自己那一条路径（只有 `moveMarkdownTreeItem` 递归子项），
+ * 照着表格补一条父目录改名的 e2e 会直接通过、什么都没验。那两条由
+ * `tests/file-tree-mutations.test.ts` 的纯函数单测守住（父目录改名 / 移动各一条）。
  */
 
 const ROOT = "/fixtures";

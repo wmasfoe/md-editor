@@ -175,6 +175,9 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
   },
   clearFolder: () => {
     set({ folder: null });
+    // 工作区根目录已消失：预览里的文件也随之不存在，与删除走同一处理，
+    // 不留一个指向空文件的预览面板。
+    useDocumentUiStore.getState().closeAssetPreview();
   },
   createTreeItem: async (fileService, parentPath, kind, name) => {
     const folder = get().folder;
