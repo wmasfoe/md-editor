@@ -108,6 +108,7 @@ describe("AppTitleBar 布局契约", () => {
         title: "notes.md",
         isVisible: true,
         titleAlign: "center",
+        isDirty: true,
         titleIcon: "ink-dot",
         hasWindowControlsInset: true,
         leftActions: createElement("button", { type: "button", "aria-label": "切换侧栏" }),
@@ -128,5 +129,65 @@ describe("AppTitleBar 布局契约", () => {
     ).toBeTruthy();
     expect(title.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(bar.querySelector("span.rounded-full.bg-\\[var\\(--theme-primary\\)\\]")).not.toBeNull();
+  });
+});
+
+describe("AppTitleBar 未保存墨点", () => {
+  it("干净文档：槽位仍在但晕点为空，文件名不移位", async () => {
+    const dom = await render(
+      createElement(AppTitleBar, {
+        title: "notes.md",
+        isVisible: true,
+        titleAlign: "center",
+        titleIcon: "ink-dot",
+      }),
+    );
+
+    expect(dom.querySelector('[data-testid="title-bar-dirty-slot"]')).toBeTruthy();
+    expect(dom.querySelector('[data-testid="title-bar-dirty-dot"]')).toBeNull();
+    // 尾部的「*」槽位同样恒占位：干净时用 `invisible` 隐藏字形，宽度不变。
+    const mark = dom.querySelector<HTMLElement>('[data-testid="title-bar-dirty-mark"]');
+    expect(mark).toBeTruthy();
+    expect(mark!.className).toContain("invisible");
+    expect(mark!.getAttribute("aria-hidden")).toBe("true");
+  });
+
+  it("未保存：点上扬且带可访问的「未保存」，同时保留原来的 *", async () => {
+    const dom = await render(
+      createElement(AppTitleBar, {
+        title: "notes.md",
+        isVisible: true,
+        titleAlign: "center",
+        isDirty: true,
+        titleIcon: "ink-dot",
+      }),
+    );
+
+    const dot = dom.querySelector<HTMLElement>('[data-testid="title-bar-dirty-dot"]')!;
+    expect(dot).toBeTruthy();
+    expect(dot.getAttribute("role")).toBe("img");
+    expect(dot.getAttribute("aria-label")).toBeTruthy();
+    // 原 * 仍存在，但它只是视觉符号：语义已由墨点承担，不重复播报。
+    const mark = dom.querySelector<HTMLElement>('[data-testid="title-bar-dirty-mark"]')!;
+    expect(mark.textContent).toBe("*");
+    expect(mark.getAttribute("aria-hidden")).toBe("true");
+    // 槽位与墨点同尺寸：干净/脏切换时文件名不会横跳。
+    const slot = dom.querySelector<HTMLElement>('[data-testid="title-bar-dirty-slot"]')!;
+    expect(slot.className).toMatch(/\bsize-1\.5\b/u);
+    expect(dot.className).toMatch(/\bsize-1\.5\b/u);
+  });
+
+  it("设置/关于/图谱标题不挂墨点槽位，位置不受影响", async () => {
+    const dom = await render(
+      createElement(AppTitleBar, {
+        title: "设置",
+        isVisible: true,
+        titleAlign: "center",
+        hasWindowControlsInset: true,
+      }),
+    );
+
+    expect(dom.querySelector('[data-testid="title-bar-dirty-slot"]')).toBeNull();
+    expect(dom.querySelector('[data-testid="title-bar-dirty-dot"]')).toBeNull();
   });
 });

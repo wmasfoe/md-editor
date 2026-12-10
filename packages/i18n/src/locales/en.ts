@@ -541,6 +541,7 @@ export const en: TranslationSchema = {
     openFolder: "Open Folder",
     searchPlaceholder: "Search files...",
     noResults: "No matching files.",
+    unsaved: "Unsaved",
     contextMenu: {
       newFile: "New File",
       newMdxFile: "New MDX File",
@@ -610,6 +611,7 @@ export const en: TranslationSchema = {
       updateDownloading: "Downloading...",
       updateReady: "Install Update",
       updateRelaunch: "Relaunch App",
+      unsaved: "Unsaved",
     },
     metrics: {
       words: "Words",
@@ -900,7 +902,8 @@ export const en: TranslationSchema = {
     description:
       "The files these links point to have moved or been renamed. Pick the addresses to rewrite and apply them in one step; you can undo it at any time and file locations are never rolled back.",
     toast: "{{edits}} link(s) in {{documents}} document(s) can be repaired",
-    action: "Review and repair links",
+    toastShort: "{{edits}} link(s) can be repaired",
+    action: "Review and fix",
     empty: "No links can be repaired safely",
     groupCount: "{{total}} link(s)",
     line: "Line {{line}}",

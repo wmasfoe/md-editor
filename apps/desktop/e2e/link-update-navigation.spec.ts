@@ -25,6 +25,16 @@ import { openFullApp } from "./editor-e2e-helpers";
 
 const ROOT = "/fixtures";
 
+/**
+ * 可选演示截图：设了 `INKPOINT_CAPTURE_DIR` 才写文件（CI 不设，等价于跳过）。
+ * 演示包 `demo-*` 里的浏览器证据就是用它生成的。
+ */
+async function captureForDemo(page: Page, name: string): Promise<void> {
+  const dir = process.env.INKPOINT_CAPTURE_DIR;
+  if (!dir) return;
+  await page.screenshot({ path: `${dir}/${name}.png` });
+}
+
 const A_LINK = "[B](b.md)";
 const A_SUBFOLDER_LINK = "[C](sub/c.md)";
 const A_QUERY_LINK = "[QRaw](b.md?raw=1#sec)";
@@ -123,10 +133,10 @@ async function waitForRepairToast(page: Page, message: RegExp | string): Promise
   return (await toast.textContent()) ?? "";
 }
 
-/** 从提示打开清单（提示只停留 3.4s，必须紧接着点击）。 */
+/** 从提示打开清单（提示只停留 12s，但点击必须立即生效）。 */
 async function openRepairDialog(page: Page) {
   const toast = repairToast(page);
-  await toast.getByRole("button", { name: "查看并修复链接" }).click();
+  await toast.getByTestId("link-repair-banner-action").click();
   const dialog = page.locator("[data-link-update-dialog]");
   await expect(dialog).toBeVisible();
   return dialog;
@@ -281,8 +291,9 @@ test("E4 忽略提示：不写任何文件，也不留下清单", async ({ page 
   await dragTreeNode(page, `${ROOT}/notes/b.md`, `${ROOT}/docs`);
   await waitForRepairToast(page, "处链接可修复");
 
-  // 用户直接关掉提示（点提示本体，不点动作）。
-  await repairToast(page).click();
+  // 用户直接关掉入口：新入口有独立的轻量关闭钮（「×」），点它而不点动作。
+  // 语义不变：关掉入口 = 放弃这次修复队列（与旧版点掉胶囊一致），零写入。
+  await page.getByTestId("link-repair-banner-dismiss").click();
   await expect(repairToast(page)).toHaveCount(0);
 
   expect(await persisted(page, `${ROOT}/notes/a.md`)).toBe(originalA);
@@ -531,4 +542,253 @@ test("E16 图片资产改名：计划改写图片引用，应用后文档链接�
   expect(await persisted(page, `${ROOT}/notes/a.md`)).toBe(
     "# A\n\n![cover](../assets/cover.png)\n",
   );
+});
+
+/**
+ * 入口提示的视觉与交互契约（DESIGN.md §8.3）。
+ *
+ * 这个入口是唯一一个常驻在**编辑区底部**的提示：它必须让出正文末行、只能是单层低对比
+ * 浮层（没有装饰圆点、没有内嵌描边胶囊），并且把「查看并修复」做成唯一的主题主色文字动作。
+ * 位置与尺寸用真实布局量，不靠 class 名——class 可以被改，几何不会撒谎。
+ */
+async function triggerRepairEntry(page: Page): Promise<void> {
+  await openWorkspace(page, workspaceFixture(), `${ROOT}/notes/plain.md`);
+  await expandFolder(page, `${ROOT}/notes`);
+  await expandFolder(page, `${ROOT}/docs`);
+  await dragTreeNode(page, `${ROOT}/notes/b.md`, `${ROOT}/docs`);
+  await waitForRepairToast(page, "2 个文档的 3 处链接可修复");
+}
+
+test("E18 修复入口：单层底部浮层、无装饰点、动作+关闭，关闭只收起入口", async ({ page }) => {
+  await triggerRepairEntry(page);
+
+  const banner = page.getByTestId("link-repair-banner");
+  await expect(banner).toHaveAttribute("data-toast-kind", "link-repair");
+  // 等入场动效结束再量几何（160ms 的位移会把「距底 16px」读成 20px）。
+  await page.waitForTimeout(260);
+  await captureForDemo(page, "browser-light-banner");
+  // 装饰圆点与内嵌描边胶囊都已下线。
+  await expect(banner.locator("span.rounded-full")).toHaveCount(0);
+  await expect(banner.locator("button.rounded-full")).toHaveCount(0);
+
+  const geometry = await page.evaluate(() => {
+    const element = document.querySelector<HTMLElement>('[data-testid="link-repair-banner"]')!;
+    const section = element.closest("section")!;
+    const rect = element.getBoundingClientRect();
+    const host = section.getBoundingClientRect();
+    return {
+      height: rect.height,
+      bottomGap: host.bottom - rect.bottom,
+      centerOffset: Math.abs((rect.left + rect.right) / 2 - (host.left + host.right) / 2),
+      insideHost: rect.left >= host.left - 1 && rect.right <= host.right + 1,
+    };
+  });
+  // 约 40px 高、距编辑区底约 16px、编辑区水平居中、不横向溢出。
+  expect(geometry.height).toBeGreaterThanOrEqual(38);
+  expect(geometry.height).toBeLessThanOrEqual(42);
+  expect(geometry.bottomGap).toBeGreaterThanOrEqual(14);
+  expect(geometry.bottomGap).toBeLessThanOrEqual(18);
+  expect(geometry.centerOffset).toBeLessThanOrEqual(2);
+  expect(geometry.insideHost).toBe(true);
+
+  const action = banner.getByTestId("link-repair-banner-action");
+  await expect(action).toHaveText("查看并修复");
+  // 唯一的主题主色文字动作（无边框）。
+  const actionColor = await action.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return { color: style.color, borderWidth: style.borderTopWidth };
+  });
+  expect(actionColor.borderWidth).toBe("0px");
+
+  const message = banner.getByTestId("link-repair-banner-message");
+  // 长语言放不下时截断，但完整文案仍在 DOM 与悬停提示里（播报不丢内容）。
+  await expect(message).toHaveAttribute("title", "2 个文档的 3 处链接可修复");
+  expect(await message.evaluate((element) => getComputedStyle(element).textOverflow)).toBe(
+    "ellipsis",
+  );
+
+  // 关闭：只收起入口，不打开清单。
+  await banner.getByTestId("link-repair-banner-dismiss").click();
+  await expect(banner).toHaveCount(0);
+  await expect(page.locator("[data-link-update-dialog]")).toHaveCount(0);
+
+  // 队列语义没被改写：再移动一次**另一个被引用的文件**，仍然会重新出现入口。
+  // （不能拿刚移动过的 b.md 再动一次：它的引用仍然停在旧地址 `notes/b.md`，
+  //  这次 mapping 与它们不相交，计划本来就是空的——那是正确行为，不是入口坏了。）
+  await dragTreeNode(page, `${ROOT}/notes/sub/c.md`, `${ROOT}/archive`);
+  await expect(page.getByTestId("link-repair-banner")).toBeVisible({ timeout: 20_000 });
+});
+
+test("E19 修复入口：悬停暂停、移开后继续，Esc 收起且不打开清单", async ({ page }) => {
+  test.slow();
+  await triggerRepairEntry(page);
+
+  const banner = page.getByTestId("link-repair-banner");
+  await banner.hover();
+  await expect(banner).toHaveAttribute("data-paused", "true");
+  // 超过 12s 仍然在：暂停对「视觉倒计时」与宿主放弃计时器同时生效。
+  await page.waitForTimeout(13_000);
+  await expect(banner).toBeVisible();
+  await expect(banner).toHaveAttribute("data-paused", "true");
+
+  // 指针移开：恢复计时（尚未到点，入口还在）。
+  await page.mouse.move(4, 200);
+  await expect(banner).toHaveAttribute("data-paused", "false");
+  await expect(banner).toBeVisible();
+
+  // Esc 收起入口；它不抢清单（清单本来没开），也不留下任何浮层。
+  await page.keyboard.press("Escape");
+  await expect(banner).toHaveCount(0);
+  await expect(page.locator("[data-link-update-dialog]")).toHaveCount(0);
+});
+
+test("E20 窄窗 760×520：入口仍保留动作与关闭，文案不横向溢出", async ({ page }) => {
+  await page.setViewportSize({ width: 760, height: 520 });
+  await openWorkspace(page, workspaceFixture(), `${ROOT}/notes/plain.md`);
+  // 窄窗下侧栏可能是收起态（用顶栏切换钮打开抽屉），也可能已作为抽屉展开；
+  // 已展开时那个位置被抽屉顶栏盖住，点了会被拦截——先按文件树是否可见判断。
+  if (!(await treeRow(page, ROOT).isVisible())) {
+    await page.getByTestId("title-bar-sidebar-toggle").click();
+  }
+  await expect(treeRow(page, ROOT)).toBeVisible();
+  await expandFolder(page, `${ROOT}/notes`);
+  await expandFolder(page, `${ROOT}/docs`);
+  await dragTreeNode(page, `${ROOT}/notes/b.md`, `${ROOT}/docs`);
+  await waitForRepairToast(page, "2 个文档的 3 处链接可修复");
+
+  const banner = page.getByTestId("link-repair-banner");
+  await page.waitForTimeout(260);
+  const layout = await page.evaluate(() => {
+    const element = document.querySelector<HTMLElement>('[data-testid="link-repair-banner"]')!;
+    const section = element.closest("section")!;
+    const rect = element.getBoundingClientRect();
+    const host = section.getBoundingClientRect();
+    return {
+      insideHost: rect.left >= host.left - 1 && rect.right <= host.right + 1,
+      scrollOverflow: element.scrollWidth - element.clientWidth,
+      height: rect.height,
+    };
+  });
+  expect(layout.insideHost).toBe(true);
+  expect(layout.scrollOverflow).toBeLessThanOrEqual(0);
+  expect(layout.height).toBeGreaterThanOrEqual(38);
+  expect(layout.height).toBeLessThanOrEqual(42);
+
+  // 空间不足只让文案让步：动作与关闭两个按钮都必须还在。
+  await expect(banner.getByTestId("link-repair-banner-action")).toBeVisible();
+  await expect(banner.getByTestId("link-repair-banner-dismiss")).toBeVisible();
+  const message = banner.getByTestId("link-repair-banner-message");
+  await expect(message).toHaveAttribute("title", "2 个文档的 3 处链接可修复");
+  // 完整文案始终在 DOM 里：视觉换成短版时走 sr-only，截断时走 title + 文本节点。
+  await expect(banner).toContainText("2 个文档的 3 处链接可修复");
+});
+
+/** WCAG 2.x 相对亮度与对比度（只用于本文件的主题可读性断言）。 */
+function parseRgb(value: string): [number, number, number] {
+  const match = value.match(/rgba?\(([^)]+)\)/u);
+  if (!match) return [0, 0, 0];
+  const [r, g, b] = match[1]!.split(",").map((part) => Number.parseFloat(part));
+  return [r ?? 0, g ?? 0, b ?? 0];
+}
+
+/** sRGB 单通道线性化（WCAG 2.x 定义）。 */
+function srgbChannelToLinear(value: number): number {
+  const scaled = value / 255;
+  return scaled <= 0.03928 ? scaled / 12.92 : ((scaled + 0.055) / 1.055) ** 2.4;
+}
+
+function relativeLuminance([r, g, b]: [number, number, number]): number {
+  return (
+    0.2126 * srgbChannelToLinear(r) +
+    0.7152 * srgbChannelToLinear(g) +
+    0.0722 * srgbChannelToLinear(b)
+  );
+}
+
+function contrastRatio(a: [number, number, number], b: [number, number, number]): number {
+  const first = relativeLuminance(a);
+  const second = relativeLuminance(b);
+  return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
+}
+
+/** 入口的视觉事实（颜色全部取自主题令牌，断言里不硬编码任何色值）。 */
+function readEntryStyles(page: Page) {
+  return page.evaluate(() => {
+    const banner = document.querySelector<HTMLElement>('[data-testid="link-repair-banner"]')!;
+    const message = document.querySelector<HTMLElement>(
+      '[data-testid="link-repair-banner-message"]',
+    )!;
+    const action = document.querySelector<HTMLElement>(
+      '[data-testid="link-repair-banner-action"]',
+    )!;
+    const root = getComputedStyle(document.documentElement);
+    return {
+      themeBackgroundToken: root.getPropertyValue("--theme-bg-muted").trim(),
+      themePrimaryToken: root.getPropertyValue("--theme-primary").trim(),
+      bannerBackground: getComputedStyle(banner).backgroundColor,
+      messageColor: getComputedStyle(message).color,
+      actionColor: getComputedStyle(action).color,
+      messageFontSize: getComputedStyle(message).fontSize,
+      borderRadius: getComputedStyle(banner).borderTopLeftRadius,
+      shadows: getComputedStyle(banner).boxShadow,
+      layers: banner.querySelectorAll("div, section, article").length,
+    };
+  });
+}
+
+const AA_BODY_TEXT_CONTRAST = 4.5;
+
+/**
+ * 宣纸（浅色）：入口用主题令牌、单层、13px 文案与主色动作都达到 AA 对比度。
+ */
+test("E21 宣纸主题：入口是单层浮层，13px 文案与主色动作对比度达 AA", async ({ page }) => {
+  await triggerRepairEntry(page);
+  await page.waitForTimeout(260);
+
+  const styles = await readEntryStyles(page);
+  // 颜色来自令牌（不是硬编码），且确实是浅色那套。
+  expect(styles.themeBackgroundToken.toLowerCase()).toBe("#f3efe8");
+  expect(styles.bannerBackground).toBe("rgb(243, 239, 232)");
+  expect(styles.messageFontSize).toBe("13px");
+  expect(styles.borderRadius).not.toBe("0px");
+  // 单层：浮层内部没有第二张卡片/区域（内容 + 两个按钮而已）。
+  expect(styles.layers).toBe(0);
+  expect(styles.shadows).not.toBe("none");
+
+  expect(
+    contrastRatio(parseRgb(styles.messageColor), parseRgb(styles.bannerBackground)),
+  ).toBeGreaterThanOrEqual(AA_BODY_TEXT_CONTRAST);
+  expect(
+    contrastRatio(parseRgb(styles.actionColor), parseRgb(styles.bannerBackground)),
+  ).toBeGreaterThanOrEqual(AA_BODY_TEXT_CONTRAST);
+});
+
+/**
+ * 炭焙（深色）：同一条入口换成深色令牌后仍然单层、对比度仍然达 AA。
+ *
+ * 深色走应用真实的「主题 mode=dark」启动路径（`localStorage` 持久化），
+ * 而不是 `emulateMedia`：后者只改媒体查询，应用注入的主题 CSS 不会跟着换，
+ * 测出来的仍是浅色令牌（本用例第一版就是这样假绿的）。
+ */
+test("E22 炭焙主题：入口换用深色令牌，单层与 AA 对比度不变", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.localStorage.setItem("md-editor-settings", JSON.stringify({ theme: { mode: "dark" } }));
+  });
+  await triggerRepairEntry(page);
+  await page.waitForTimeout(260);
+
+  const styles = await readEntryStyles(page);
+  await captureForDemo(page, "browser-dark-banner");
+  expect(styles.themeBackgroundToken.toLowerCase()).toBe("#201d1a");
+  expect(styles.bannerBackground).toBe("rgb(32, 29, 26)");
+  expect(styles.messageFontSize).toBe("13px");
+  expect(styles.layers).toBe(0);
+  expect(styles.shadows).not.toBe("none");
+
+  expect(
+    contrastRatio(parseRgb(styles.messageColor), parseRgb(styles.bannerBackground)),
+  ).toBeGreaterThanOrEqual(AA_BODY_TEXT_CONTRAST);
+  expect(
+    contrastRatio(parseRgb(styles.actionColor), parseRgb(styles.bannerBackground)),
+  ).toBeGreaterThanOrEqual(AA_BODY_TEXT_CONTRAST);
 });

@@ -100,6 +100,7 @@ function render(
       createElement(FileTreeNodeView, {
         node: tree,
         activeFilePath: null,
+        unsavedFilePath: null,
         collapsedPaths: options.collapsedPaths ?? new Set<string>(),
         editing: options.editing ?? null,
         dragState: null,

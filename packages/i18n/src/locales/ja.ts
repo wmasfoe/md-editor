@@ -545,6 +545,7 @@ export const ja: TranslationSchema = {
     openFolder: "フォルダーを開く",
     searchPlaceholder: "ファイルを検索...",
     noResults: "一致するファイルがありません。",
+    unsaved: "未保存",
     contextMenu: {
       newFile: "新規ファイル",
       newMdxFile: "新規 MDX ファイル",
@@ -614,6 +615,7 @@ export const ja: TranslationSchema = {
       updateDownloading: "アップデートをダウンロード中...",
       updateReady: "アップデートをインストール",
       updateRelaunch: "アプリを再起動",
+      unsaved: "未保存",
     },
     metrics: {
       words: "単語数",
@@ -902,7 +904,8 @@ export const ja: TranslationSchema = {
     description:
       "リンク先のファイルが移動または名前変更されました。書き換えるアドレスを選んでまとめて適用します。いつでも元に戻せますし、ファイルの位置は戻りません。",
     toast: "{{documents}} 個のドキュメントで {{edits}} 件のリンクを修復できます",
-    action: "リンクを確認して修復",
+    toastShort: "{{edits}} 件のリンクを修復できます",
+    action: "確認して修復",
     empty: "安全に修正できるリンクはありません",
     groupCount: "{{total}} 件",
     line: "{{line}} 行目",

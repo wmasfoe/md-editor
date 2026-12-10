@@ -222,3 +222,17 @@ button {
     transform: translateY(0) scale(1);
   }
 }
+
+/* 编辑区底部浮层的入场：从下方轻升 6px（与顶部通知的「自上而下」区分开，
+   方向必须与锚点一致，否则入场瞬间会看起来比最终位置更靠近底部）。 */
+@keyframes ink-rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}

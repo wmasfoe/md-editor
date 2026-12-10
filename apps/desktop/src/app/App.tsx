@@ -43,7 +43,8 @@ const ReferenceGraphSurface = lazy(async () => {
 import { discardPendingDraft, restorePendingDraft } from "./controller/session-controller";
 import { APP_DISPLAY_NAME } from "../lib/app-name";
 import { toAssetUrl } from "../lib/markdown-preview";
-import { AppTitleBar, EditorToast, isMacPlatform } from "./AppWindowChrome";
+import { AppTitleBar, EditorToast, isMacPlatform, type AppToast } from "./AppWindowChrome";
+import { LinkRepairBanner } from "./LinkRepairBanner";
 import { useDesktopEditorController } from "./controller/useDesktopEditorController";
 import { useStyleLearning } from "./ai/style-learning/use-style-learning";
 import { useMcpBridgeActivation } from "../mcp/use-mcp-bridge";
@@ -177,7 +178,7 @@ function MainApp({
 }: {
   readonly fileService: RuntimeFileService;
   readonly onRendererPortsChange?: (ports: CodeMirrorEditorPorts | null) => void;
-  readonly toast: { readonly id: number; readonly message: string } | null;
+  readonly toast: AppToast | null;
   readonly showToast: (message: string | null) => void;
 }) {
   const { t } = useTranslation();
@@ -351,7 +352,10 @@ function MainApp({
                 ? t("graph.title")
                 : snapshot.filePath?.split(/[\\/]/u).pop() || APP_DISPLAY_NAME
             }
-            isDirty={!graphOpen && snapshot.isDirty}
+            // 未保存角度只来自文档快照（正文 vs 保存基线）：
+            // - 图谱 / 图片预览时标题描述的是另一种对象，不把原 Markdown 的脏状态挂到它身上；
+            // - 前置墨点的**槽位**恒定保留（`ink-dot`），变脏/变干净只切换填充，文件名不横移。
+            isDirty={!graphOpen && openedAsset === null && snapshot.isDirty}
             isVisible={shouldShowOverlayTitleBar}
             hasWindowControlsInset={!isSidebarVisible}
             titleAlign="center"
@@ -503,6 +507,10 @@ function MainApp({
                 isOverlay
               />
             ) : null}
+
+            {/* 移动/改名后的「链接可修复」入口：编辑区底部区分于顶部通用通知，
+                单层低对比浮层，避开正文末行与底部控件（DESIGN.md §8.3）。 */}
+            <LinkRepairBanner toast={toast} />
           </div>
         </section>
       </div>

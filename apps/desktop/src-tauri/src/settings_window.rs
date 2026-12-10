@@ -134,7 +134,11 @@ pub(crate) async fn open_settings_window(app: tauri::AppHandle) -> Result<(), St
                 ));
         }
 
-        builder.build()
+        let window = builder.build()?;
+        // 与主窗口共用同一个 44px 顶栏：让三颗按钮也垂直居中在顶栏（否则子窗口会高出一截）。
+        #[cfg(target_os = "macos")]
+        crate::window_chrome::normalize_auxiliary_window_traffic_lights(&window);
+        Ok(window)
     };
 
     match build_window(&app) {

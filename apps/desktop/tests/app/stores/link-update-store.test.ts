@@ -674,7 +674,13 @@ describe("link update store 提示与放弃", () => {
     await vi.waitFor(() => expect(pendingPlans()).toHaveLength(1));
 
     const toast = useToastStore.getState().toast;
-    expect(toast?.action?.label).toBe("查看并修复链接");
+    // 入口类型必须显式携带（不靠翻译后的文案推断），且带窄窗用的短版文案。
+    expect(toast?.kind).toBe("link-repair");
+    // 短版只带处数（「N 处链接可修复」），与带文档数的长版不同。
+    expect(toast?.shortMessage).toBeTruthy();
+    expect(toast?.shortMessage).not.toBe(toast?.message);
+    expect(toast?.action?.label).toBe("查看并修复");
+    expect(toast?.durationMs).toBe(12_000);
     toast!.action!.run();
     expect(useLinkUpdateStore.getState().dialogOpen).toBe(true);
     expect(pendingPlans()).toHaveLength(1);
