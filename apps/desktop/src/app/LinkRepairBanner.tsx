@@ -17,9 +17,13 @@ import { useToastStore, type ToastState } from "./stores/toast-store";
  *
  * 行为契约（DESIGN.md §8.3）：
  * - 非模态、不抢焦点、12s 后自动收起；
- * - 悬停或键盘焦点进入即暂停，离开后在剩余时间上继续（视觉倒计时与宿主的放弃计时器同步暂停）；
+ * - 悬停或键盘焦点进入即暂停，离开后在剩余时间上继续（暂停只写回 store，倒计时归宿主）；
  * - `Esc` 收起本入口，但不吞其它浮层/编辑快捷键的 `Esc`（别人已处理的按键直接让出）；
  * - 收起（点击关闭 / `Esc` / 超时）只是关掉入口，修复队列本身的生命周期由 `link-update-store` 决定。
+ *
+ * 布局契约：入口是编辑 section 底部的**真实布局区**（`shrink-0`），不是覆盖层。
+ * `40px` 内容 + 上 `8px`、下 `16px` = `64px` 临时让位：正文视口自己缩上去，
+ * 末行与光标永远不会落在提示下面；提示不在时组件返回 `null`，不留空占位。
  */
 
 /** 收起入口 = 清空提示（宿主订阅到「提示已不在」后走既有的放弃语义）。 */
@@ -28,7 +32,7 @@ function dismiss(): void {
 }
 
 /**
- * 底部浮层入口。
+ * 编辑区底部入口（真实占位条）。
  *
  * `toast` 为 `null` 或不是链接修复类型时什么都不渲染：同一个状态绝不会同时出现两条入口。
  * 每条提示用 `key` 重新挂载，暂停计时与「当前显示长版还是短版」都随之归零。
@@ -59,9 +63,11 @@ function LinkRepairBannerContent({ toast }: { readonly toast: ToastState }) {
   useEscapeToDismiss();
 
   return (
+    // `shrink-0`：真实占位的底部条，核心视图（编辑器/预览/图谱）在它上方自己缩上去。
+    // `px-4 pt-2 pb-4` + 内容 `h-10` = 64px；居中仍按编辑列算，窗口坐标与原先的 bottom-4 一致。
     <div
       data-testid="link-repair-banner-region"
-      className="pointer-events-none absolute inset-x-0 bottom-4 z-30 flex justify-center px-4"
+      className="flex shrink-0 justify-center px-4 pb-4 pt-2"
     >
       <div
         data-toast={toast.id}
@@ -85,7 +91,7 @@ function LinkRepairBannerContent({ toast }: { readonly toast: ToastState }) {
         className={cx(
           // 单层低对比浮层：一个色阶（`--theme-bg-muted`）承担结构，发丝边与轻投影只做氛围，
           // 不叠加第二层卡片、不引入第二套磨砂材质（DESIGN.md §3.3 白名单不含此入口）。
-          "pointer-events-auto flex h-10 w-full max-w-[min(440px,100%)] select-none items-center gap-2.5",
+          "flex h-10 w-full max-w-[min(440px,100%)] select-none items-center gap-2.5",
           "rounded-xl bg-[var(--theme-bg-muted)] px-3.5 text-[13px] leading-none",
           "border-[0.5px] border-[var(--theme-border)] shadow-[var(--theme-shadow)]",
           "motion-safe:animate-[ink-rise-in_160ms_cubic-bezier(0.16,1,0.3,1)] motion-reduce:animate-none",

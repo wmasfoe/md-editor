@@ -507,11 +507,12 @@ function MainApp({
                 isOverlay
               />
             ) : null}
-
-            {/* 移动/改名后的「链接可修复」入口：编辑区底部区分于顶部通用通知，
-                单层低对比浮层，避开正文末行与底部控件（DESIGN.md §8.3）。 */}
-            <LinkRepairBanner toast={toast} />
           </div>
+
+          {/* 移动/改名后的「链接可修复」入口：真实布局的底部条（不再是覆盖层）。
+              40px 内容 + 上 8px、下 16px = 64px 临时让位：正文视口自己缩上去，
+              光标与末行就不会被提示盖住（DESIGN.md §8.3）。提示不存在时不占位。 */}
+          <LinkRepairBanner toast={toast} />
         </section>
       </div>
 

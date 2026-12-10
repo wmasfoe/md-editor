@@ -591,6 +591,28 @@ test("E18 修复入口：单层底部浮层、无装饰点、动作+关闭，关
   expect(geometry.centerOffset).toBeLessThanOrEqual(2);
   expect(geometry.insideHost).toBe(true);
 
+  // 布局契约：入口是编辑 section 的**最后一个真实子节点**（底部让位条），不是覆盖在正文上的浮层。
+  // 编辑视口在它上方结束，两者之间只隔区域的上内边距 8px。
+  const shell = await page.evaluate(() => {
+    const region = document.querySelector<HTMLElement>(
+      '[data-testid="link-repair-banner-region"]',
+    )!;
+    const section = region.closest("section")!;
+    const scroller = document.querySelector<HTMLElement>(".cm-scroller")!;
+    const regionRect = region.getBoundingClientRect();
+    return {
+      parentIsSection: region.parentElement === section,
+      isLastChild: section.lastElementChild === region,
+      regionHeight: regionRect.height,
+      regionTop: regionRect.top,
+      scrollerBottom: scroller.getBoundingClientRect().bottom,
+    };
+  });
+  expect(shell.parentIsSection).toBe(true);
+  expect(shell.isLastChild).toBe(true);
+  expect(shell.regionHeight).toBe(64);
+  expect(shell.scrollerBottom).toBeLessThanOrEqual(shell.regionTop);
+
   const action = banner.getByTestId("link-repair-banner-action");
   await expect(action).toHaveText("查看并修复");
   // 唯一的主题主色文字动作（无边框）。
@@ -656,22 +678,12 @@ test("E19 修复入口：悬停/焦点交叉暂停、移开后继续，Esc 收�
 });
 
 /**
- * 长文档滚到末尾：入口不得遮挡正文末行、光标与编辑动作。
+ * 长文档末尾：入口现在占用**真实布局**的底部条（`40px` 内容 + 上 `8px` + 下 `16px` = `64px`），
+ * 正文视口自己缩上去，所以「光标停在文档末尾」这个曾经被覆盖的状态也必须可读可编辑。
  *
- * 靠的是编辑器**既有**的底部留白（`.cm-content` 的 `padding-bottom: 30vh`，窄窗 `24vh`），
- * 本用例只负责证明「在这个留白下确实不遮挡」——不是新增布局，也不是给提示让位。
- */
-/**
- * 长文档滚到末尾：入口不遮挡正文末行与光标。
- *
- * 靠的是编辑器**既有**的底部留白（`.cm-content` 的 `padding-bottom: 30vh`，窄窗 `24vh`），
- * 本用例只负责证明「在这个留白下滚到最底确实不遮挡」——不是新增布局。
- *
- * 已知缺口（E23b 用 `test.fail()` 记着）：CodeMirror 把光标滚进视口时只做**最小滚动**，
- * 不看内容区 padding，所以「光标停在文档末尾」那一刻末行会落进入口下方（实测 1280×720：
- * 末行底 692.1 / 光标底 715.1，入口顶 665.0）。再手动滚到最底即可恢复（末行底 476.1）。
- * 正解是给渲染器加 CM6 的 `EditorView.scrollMargins` 底部余量（`packages/editor` 公开 API，
- * 需 changeset），属于「不在本次重做提示布局」的范围，已作为缺口上报。
+ * 这个用例前身是 `E23b`（`test.fail()` 记账的已知缺口）：改前实测 1280×720 末行底 `692.1`、
+ * 光标底 `715.1`，而入口顶 `665.0`——光标整个在提示下面。现在同一状态下末行与光标都在
+ * 编辑视口内、且都在入口上方；关掉入口后这块 64px 立刻还给正文。
  */
 async function openLongDocumentWithRepairEntry(page: Page): Promise<void> {
   const longBody = Array.from({ length: 220 }, (_, index) => `第 ${index + 1} 行正文`).join("\n\n");
@@ -686,76 +698,125 @@ async function openLongDocumentWithRepairEntry(page: Page): Promise<void> {
   await dragTreeNode(page, `${ROOT}/notes/b.md`, `${ROOT}/docs`);
   await waitForRepairToast(page, "2 个文档的 3 处链接可修复");
   await expect(page.getByTestId("link-repair-banner")).toBeVisible();
-  // 光标放到文末。
-  await page.evaluate(() => {
-    const bridge = window.__MD_EDITOR_E2E__!;
-    const length = bridge.getDiagnostics().renderer?.markdown.length ?? 0;
-    bridge.scrollToLine(Number.MAX_SAFE_INTEGER, { select: false, focus: true });
-    bridge.setSelection(length, length);
-  });
 }
 
-/** 滚动位置：`caret` 是 CodeMirror 自动滚进来后的位置，`bottom` 是用户手动滚到最底。 */
-async function scrollEditorTo(page: Page, where: "caret" | "bottom"): Promise<void> {
-  if (where === "bottom") {
-    await page.evaluate(() => {
-      const scroller = document.querySelector(".cm-scroller")!;
-      scroller.scrollTop = scroller.scrollHeight;
-    });
-  }
+/** 把光标放到文末：CodeMirror 只做「最小滚动」，这正是以前会把光标藏到提示下面的状态。 */
+async function placeCaretAtDocumentEnd(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const bridge = window.__MD_EDITOR_E2E__!;
+    const markdown = bridge.getDiagnostics().renderer?.markdown ?? "";
+    // 放在末行行内（末尾换行之前）：这就是「在最后一行继续写」的真实状态；
+    // 放在 `length` 会新起一行，末行内容不再是被测对象。
+    const offset = markdown.endsWith("\n") ? markdown.length - 1 : markdown.length;
+    bridge.scrollToLine(Number.MAX_SAFE_INTEGER, { select: false, focus: true });
+    bridge.setSelection(offset, offset);
+  });
   await page.waitForTimeout(80);
 }
 
-async function measureEntryVsLastLine(page: Page) {
+/** 入口 / 编辑视口 / 末行 / 光标的几何事实（逻辑 px，含入口让位高度）。 */
+async function measureEntryLayout(page: Page) {
   return page.evaluate(() => {
-    const banner = document.querySelector<HTMLElement>('[data-testid="link-repair-banner"]')!;
-    const bannerRect = banner.getBoundingClientRect();
+    const region = document.querySelector<HTMLElement>('[data-testid="link-repair-banner-region"]');
+    const banner = document.querySelector<HTMLElement>('[data-testid="link-repair-banner"]');
+    const scroller = document.querySelector<HTMLElement>(".cm-scroller");
     const lines = [...document.querySelectorAll<HTMLElement>(".cm-line")].filter(
       (element) => (element.textContent ?? "").trim() !== "",
     );
     const lastLine = lines.at(-1)!.getBoundingClientRect();
     const cursor = document.querySelector<HTMLElement>(".cm-cursor")?.getBoundingClientRect();
     return {
-      bannerTop: bannerRect.top,
+      regionHeight: region ? region.getBoundingClientRect().height : 0,
+      bannerTop: banner ? banner.getBoundingClientRect().top : Number.POSITIVE_INFINITY,
+      bannerBottom: banner ? banner.getBoundingClientRect().bottom : null,
+      scrollerTop: scroller ? scroller.getBoundingClientRect().top : null,
+      scrollerBottom: scroller ? scroller.getBoundingClientRect().bottom : null,
+      scrollerHeight: scroller ? scroller.getBoundingClientRect().height : null,
+      lastLineTop: lastLine.top,
       lastLineBottom: lastLine.bottom,
+      cursorTop: cursor?.top ?? null,
       cursorBottom: cursor?.bottom ?? null,
-      contentPaddingBottom: getComputedStyle(document.querySelector(".cm-content")!).paddingBottom,
     };
   });
 }
 
-test("E23 长文档滚到最底：既有底部留白足以让末行与光标避开入口（1280 / 760）", async ({ page }) => {
-  await openLongDocumentWithRepairEntry(page);
+/** 在文末：末行与光标都在可见编辑视口内，且都在入口上方。 */
+function expectEntryClearsEditingArea(
+  layout: Awaited<ReturnType<typeof measureEntryLayout>>,
+): void {
+  expect(layout.lastLineBottom).toBeLessThanOrEqual(layout.bannerTop);
+  expect(layout.cursorBottom).not.toBeNull();
+  expect(layout.cursorBottom!).toBeLessThanOrEqual(layout.bannerTop);
+  expect(layout.cursorTop!).toBeGreaterThanOrEqual(layout.scrollerTop!);
+  expect(layout.lastLineTop).toBeGreaterThanOrEqual(layout.scrollerTop!);
+  expect(layout.lastLineBottom).toBeLessThanOrEqual(layout.scrollerBottom!);
+}
 
-  const wide = await measureEntryVsLastLine(page);
-  await scrollEditorTo(page, "bottom");
-  const wideBottom = await measureEntryVsLastLine(page);
-  // 留白真的在起作用：末行距入口顶还有一段明显距离，不是勉强擦边。
-  expect(wideBottom.lastLineBottom).toBeLessThanOrEqual(wide.bannerTop - 8);
-  expect(wideBottom.contentPaddingBottom).toBe("216px");
-
-  // 窄窗 760×520：底部留白降到 24vh，仍然不遮挡。
-  await page.setViewportSize({ width: 760, height: 520 });
-  await expect(page.getByTestId("link-repair-banner")).toBeVisible();
-  await scrollEditorTo(page, "bottom");
-  const narrowBottom = await measureEntryVsLastLine(page);
-  expect(narrowBottom.lastLineBottom).toBeLessThanOrEqual(narrowBottom.bannerTop - 8);
-
-  // 记录「光标自动滚进来」那一刻的真实数值（缺口证据，见文件头的说明）。
-  expect(wide.cursorBottom).not.toBeNull();
-  expect(wide.cursorBottom!).toBeGreaterThan(wide.bannerTop);
-});
-
-test("E23b 已知缺口：光标停在文档末尾时会被入口覆盖（待渲染器 scrollMargins 修复）", async ({
+test("E23 长文档末尾：入口让位后末行与光标始终可见可编辑，关闭后空间归还（1280 / 760）", async ({
   page,
 }) => {
-  // 这是**已知缺口**的复现：修好后本用例会变成 unexpected pass，提示删掉本标记与报告条目。
-  test.fail();
   await openLongDocumentWithRepairEntry(page);
-  const geometry = await measureEntryVsLastLine(page);
-  expect(geometry.cursorBottom).not.toBeNull();
-  // 缺口：光标/末行落在入口顶边以下（被浮层覆盖）。
-  expect(geometry.cursorBottom!).toBeLessThanOrEqual(geometry.bannerTop);
+  await placeCaretAtDocumentEnd(page);
+
+  // 1) 让位区就是 64px（40 内容 + 8 上 + 16 下），正文视口在它上方结束。
+  const wide = await measureEntryLayout(page);
+  expect(wide.regionHeight).toBe(64);
+  // 入口整体落在编辑视口**下方**（不是压在上面）：间隙正好是区域的上内边距 8px。
+  expect(wide.bannerTop - wide.scrollerBottom!).toBeGreaterThanOrEqual(7);
+  expect(wide.bannerTop - wide.scrollerBottom!).toBeLessThanOrEqual(9);
+  expect(wide.lastLineBottom).toBeLessThanOrEqual(wide.scrollerBottom!);
+  expectEntryClearsEditingArea(wide);
+
+  // 2) 边界检查：真实存在的底部控件（侧栏底部「视图模式 + 设置」悬浮钮）不被让位区挤掉，
+  //    也不与入口相交——让位只发生在编辑列内部。
+  const controls = await page.evaluate(() => {
+    const region = document.querySelector('[data-testid="link-repair-banner-region"]')!;
+    const regionRect = region.getBoundingClientRect();
+    const settings = document.querySelector<HTMLElement>('button[aria-label="设置"]');
+    if (!settings) return null;
+    const rect = settings.getBoundingClientRect();
+    return {
+      buttonBottom: rect.bottom,
+      buttonRight: rect.right,
+      regionLeft: regionRect.left,
+      viewportHeight: window.innerHeight,
+      intersects:
+        rect.right > regionRect.left &&
+        rect.bottom > regionRect.top &&
+        rect.left < regionRect.right &&
+        rect.top < regionRect.bottom,
+    };
+  });
+  expect(controls).not.toBeNull();
+  // 按钮仍在视口内（没有被挤到外面），且与入口区域不相交。
+  expect(controls!.buttonBottom).toBeLessThanOrEqual(controls!.viewportHeight);
+  expect(controls!.intersects).toBe(false);
+  expect(controls!.regionLeft).toBeGreaterThanOrEqual(controls!.buttonRight);
+
+  // 3) 仍能自然编辑：在文末输入，字符可见、光标不落到提示下面。
+  await page.keyboard.type("Z");
+  await expect
+    .poll(() =>
+      page.evaluate(() => window.__MD_EDITOR_E2E__!.getDiagnostics().renderer?.markdown ?? ""),
+    )
+    .toContain("第 220 行正文Z");
+  expectEntryClearsEditingArea(await measureEntryLayout(page));
+
+  // 4) 窄窗 760×520：同一套事实（视口更矮、留白降到 24vh，但入口让位与断言不变）。
+  await page.setViewportSize({ width: 760, height: 520 });
+  await placeCaretAtDocumentEnd(page);
+  await expect(page.getByTestId("link-repair-banner")).toBeVisible();
+  const narrow = await measureEntryLayout(page);
+  expect(narrow.regionHeight).toBe(64);
+  expectEntryClearsEditingArea(narrow);
+
+  // 5) 关闭入口：让位区消失（没有空占位），正文视口长回 ~64px。
+  await page.getByTestId("link-repair-banner-dismiss").click();
+  await expect(page.getByTestId("link-repair-banner-region")).toHaveCount(0);
+  const restored = await measureEntryLayout(page);
+  expect(restored.scrollerHeight! - narrow.scrollerHeight!).toBeGreaterThanOrEqual(60);
+  // 关闭后仍在文末，末行依旧可见（空间变大，不会反过来被裁掉）。
+  expect(restored.lastLineBottom).toBeLessThanOrEqual(restored.scrollerBottom!);
 });
 
 test("E20 窄窗 760×520：入口仍保留动作与关闭，文案不横向溢出", async ({ page }) => {
