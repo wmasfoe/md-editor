@@ -4,7 +4,7 @@ import type { RuntimeFileService } from "@md-editor/file-system";
 import { DocumentBar, OutlinePanel, useEditorUiActions, useEditorUiState } from "@md-editor/app-ui";
 import { useTranslation } from "@md-editor/i18n";
 import { FileTreePanel } from "../FileTreePanel";
-import { startTitleBarDrag } from "../../app/AppWindowChrome";
+import { macTrafficLightAlignedToolsClassName, startTitleBarDrag } from "../../app/AppWindowChrome";
 import { useDesktopEditorActions } from "../../app/context/DesktopEditorActionsContext";
 import { useDocumentSnapshot } from "../../app/document-store";
 import { useDocumentUiStore } from "../../app/stores/document-ui-store";
@@ -128,7 +128,12 @@ export function AppSidebar({
         >
           <div
             data-testid="sidebar-top-tools"
-            className="flex shrink-0 items-center gap-1"
+            className={cx(
+              "flex shrink-0 items-center gap-1",
+              // macOS 原生交通灯贴窗口顶边（灯心 ≈ 16pt）：整组（文件/大纲/分隔/搜索）
+              // 从顶边起占 32px 并在组内居中，28px 按钮中心落在 16px；外层 44px 行高不变。
+              shouldShowOverlayTitleBar && macTrafficLightAlignedToolsClassName,
+            )}
             onMouseDown={(event) => event.stopPropagation()}
             onDoubleClick={(event) => event.stopPropagation()}
           >

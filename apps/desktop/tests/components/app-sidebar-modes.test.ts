@@ -75,6 +75,7 @@ afterEach(async () => {
 
 async function renderSidebar(options?: {
   readonly isPendingCollapse?: boolean;
+  readonly shouldShowOverlayTitleBar?: boolean;
 }): Promise<HTMLDivElement> {
   container = document.createElement("div");
   document.body.append(container);
@@ -90,7 +91,7 @@ async function renderSidebar(options?: {
           createElement(AppSidebar, {
             fileService: null as unknown as RuntimeFileService,
             sidebarWidth: 272,
-            shouldShowOverlayTitleBar: true,
+            shouldShowOverlayTitleBar: options?.shouldShowOverlayTitleBar ?? true,
             isPendingCollapse: options?.isPendingCollapse,
           }),
         ),
@@ -333,5 +334,46 @@ describe("AppSidebar 单行 44px 顶栏与无边框原生图标", () => {
 
     // 覆盖层是 aside 的直接子元素，因此随 aside 的宽度过渡与折叠淡出一起移动
     expect(hairline.parentElement).toBe(sidebar);
+  });
+
+  /**
+   * macOS 交通灯对齐契约（几何数值由 `e2e/titlebar-update-overlap.spec.ts` 锁）：
+   * 原生灯贴窗口顶边、灯心 ≈ 16px；这一整组（文件/大纲/分隔/搜索）从顶边起占 32px 并在组内居中，
+   * 28px 按钮中心就落在 16px，而外层 44px 顶行与搜索条起点都不动。
+   */
+  it("macOS：顶行工具组顶边起 32px 高并组内居中，外层仍是 44px", async () => {
+    const dom = await renderSidebar({ shouldShowOverlayTitleBar: true });
+    const topBar = dom.querySelector<HTMLElement>('[data-testid="sidebar-top-bar"]')!;
+    const tools = getTopTools(dom);
+
+    // 外层 44px 行高不变，安全区仍是 76px
+    expect(topBar.className).toContain("h-11");
+    expect(topBar.className).toContain("pl-[76px]");
+    // 组：顶边起算 32px + 保持组内垂直居中（按钮本身仍是 28px 命中区，不被裁切）
+    expect(tools.className).toContain("h-8");
+    expect(tools.className).toContain("self-start");
+    expect(tools.className).toContain("items-center");
+    expect(tools.className).not.toMatch(/\btranslate-y/u);
+    for (const label of [t("sidebar.files"), t("sidebar.outline"), t("sidebar.searchFiles")]) {
+      expect(buttonByLabel(label).className).toContain("size-7");
+      expect(buttonByLabel(label).className).not.toMatch(/\btranslate-y/u);
+    }
+    // 分隔竖线留在同一组内居中，不单独移位
+    const divider = tools.querySelector<HTMLElement>('span[aria-hidden="true"]');
+    expect(divider?.className).toContain("h-[13px]");
+    expect(divider?.className).not.toMatch(/\btranslate-y/u);
+  });
+
+  it("非 macOS：顶行工具组保持整行居中，安全区仍是 12px 内边距", async () => {
+    const dom = await renderSidebar({ shouldShowOverlayTitleBar: false });
+    const topBar = dom.querySelector<HTMLElement>('[data-testid="sidebar-top-bar"]')!;
+    const tools = getTopTools(dom);
+
+    expect(topBar.className).toContain("h-11");
+    expect(topBar.className).toContain("pl-3");
+    expect(topBar.className).not.toContain("pl-[76px]");
+    expect(tools.className).not.toContain("h-8");
+    expect(tools.className).not.toContain("self-start");
+    expect(tools.className).toContain("items-center");
   });
 });
