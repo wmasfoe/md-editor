@@ -601,6 +601,20 @@ fn collect_tree_paths(node: &MarkdownFileTreeNode, paths: &mut Vec<String>) {
     }
 }
 
+/// 在目录树里按路径找节点，用于断言节点类型（不只是「路径存在」）。
+fn find_tree_node<'a>(
+    node: &'a MarkdownFileTreeNode,
+    path: &str,
+) -> Option<&'a MarkdownFileTreeNode> {
+    if node.path == path {
+        return Some(node);
+    }
+    node.children
+        .iter()
+        .flatten()
+        .find_map(|child| find_tree_node(child, path))
+}
+
 /// 探测当前临时目录是否大小写不敏感（macOS/Windows 默认是，Linux 通常不是）。
 fn file_system_is_case_insensitive(root: &Path) -> bool {
     let probe = root.join("case-probe.txt");
@@ -837,6 +851,206 @@ fn renaming_onto_a_different_existing_file_is_still_rejected() {
         assert_eq!(fs::read_to_string(root.join("A.md")).unwrap(), "# Upper\n");
         assert_eq!(fs::read_to_string(root.join("a.md")).unwrap(), "# Lower\n");
     }
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn renaming_an_image_asset_reports_the_new_path_and_keeps_its_type() {
+    let root = canonical_test_directory("rename-image-asset");
+    fs::create_dir_all(root.join("assets")).unwrap();
+    fs::write(root.join("assets/photo.png"), b"png-bytes").unwrap();
+
+    let result = rename_markdown_tree_item(
+        path_to_string(&root),
+        path_to_string(&root.join("assets/photo.png")),
+        "cover.png".to_string(),
+    )
+    .unwrap();
+
+    let renamed = test_path(&root, "assets/cover.png");
+    assert_eq!(
+        result.affected_path.as_deref(),
+        Some(path_to_string(&renamed).as_str())
+    );
+    assert!(!root.join("assets/photo.png").exists());
+    assert_eq!(fs::read(&renamed).unwrap(), b"png-bytes");
+
+    // 文件树必须把改名后的图片仍当资产列出：前端据此继续走图片预览与链接修复。
+    let renamed_path = path_to_string(&renamed);
+    let node =
+        find_tree_node(&result.folder.tree, &renamed_path).expect("tree must list the asset");
+    assert!(matches!(node.kind, MarkdownFileTreeNodeKind::Asset));
+    assert_eq!(node.name, "cover.png");
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn renaming_an_image_asset_without_an_extension_reuses_the_current_one() {
+    let root = canonical_test_directory("rename-image-asset-no-extension");
+    fs::create_dir_all(root.join("assets")).unwrap();
+    fs::write(root.join("assets/photo.PNG"), b"png-bytes").unwrap();
+
+    let result = rename_markdown_tree_item(
+        path_to_string(&root),
+        path_to_string(&root.join("assets/photo.PNG")),
+        "cover".to_string(),
+    )
+    .unwrap();
+
+    // 补的是当前文件自己的扩展名，且大小写照原样保留。
+    let renamed = test_path(&root, "assets/cover.PNG");
+    assert_eq!(
+        result.affected_path.as_deref(),
+        Some(path_to_string(&renamed).as_str())
+    );
+    assert_eq!(fs::read(&renamed).unwrap(), b"png-bytes");
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn renaming_an_image_asset_may_change_only_the_extension_case() {
+    let root = canonical_test_directory("rename-image-asset-case");
+    fs::create_dir_all(root.join("assets")).unwrap();
+    fs::write(root.join("assets/photo.png"), b"png-bytes").unwrap();
+
+    let result = rename_markdown_tree_item(
+        path_to_string(&root),
+        path_to_string(&root.join("assets/photo.png")),
+        "cover.PNG".to_string(),
+    )
+    .unwrap();
+
+    let renamed = test_path(&root, "assets/cover.PNG");
+    assert_eq!(
+        result.affected_path.as_deref(),
+        Some(path_to_string(&renamed).as_str())
+    );
+    // 目录项名字必须是用户写的大小写，而不是沿用原名。
+    let names = fs::read_dir(root.join("assets"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(names, vec!["cover.PNG".to_string()]);
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn renaming_an_image_asset_to_another_type_is_rejected() {
+    let root = canonical_test_directory("rename-image-asset-type-change");
+    fs::create_dir_all(root.join("assets")).unwrap();
+    fs::write(root.join("assets/photo.png"), b"png-bytes").unwrap();
+
+    let rejected = rename_markdown_tree_item(
+        path_to_string(&root),
+        path_to_string(&root.join("assets/photo.png")),
+        "cover.svg".to_string(),
+    )
+    // `FileTreeMutationResult` 只用于序列化、没有 `Debug`，所以取错误走 `err()` 而不是 `unwrap_err`。
+    .err()
+    .expect("rename must be rejected");
+
+    // 换类型会产出「内容是 PNG、名字是 .svg」的坏图，直接拒绝并说清要保留哪个扩展名。
+    assert_eq!(rejected, "Images must keep their file extension (.png).");
+    assert_eq!(
+        fs::read(root.join("assets/photo.png")).unwrap(),
+        b"png-bytes"
+    );
+    assert!(!root.join("assets/cover.svg").exists());
+
+    // 改名成 Markdown 也不行：扩展名策略按**当前文件类型**判定，不走 Markdown 那条规则。
+    let rejected_as_markdown = rename_markdown_tree_item(
+        path_to_string(&root),
+        path_to_string(&root.join("assets/photo.png")),
+        "cover.md".to_string(),
+    )
+    // `FileTreeMutationResult` 只用于序列化、没有 `Debug`，所以取错误走 `err()` 而不是 `unwrap_err`。
+    .err()
+    .expect("rename must be rejected");
+    assert_eq!(
+        rejected_as_markdown,
+        "Images must keep their file extension (.png)."
+    );
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn renaming_a_markdown_file_without_an_extension_still_adds_md() {
+    let root = canonical_test_directory("rename-markdown-no-extension");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("notes.md"), "# Notes\n").unwrap();
+
+    let result = rename_markdown_tree_item(
+        path_to_string(&root),
+        path_to_string(&root.join("notes.md")),
+        "journal".to_string(),
+    )
+    .unwrap();
+
+    let renamed = root.join("journal.md");
+    assert_eq!(
+        result.affected_path.as_deref(),
+        Some(path_to_string(&renamed).as_str())
+    );
+    assert_eq!(fs::read_to_string(&renamed).unwrap(), "# Notes\n");
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn renaming_a_markdown_file_to_a_non_markdown_extension_is_still_rejected() {
+    let root = canonical_test_directory("rename-markdown-extension");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("notes.md"), "# Notes\n").unwrap();
+
+    let rejected = rename_markdown_tree_item(
+        path_to_string(&root),
+        path_to_string(&root.join("notes.md")),
+        "notes.txt".to_string(),
+    )
+    // `FileTreeMutationResult` 只用于序列化、没有 `Debug`，所以取错误走 `err()` 而不是 `unwrap_err`。
+    .err()
+    .expect("rename must be rejected");
+
+    // 报错文案保持现状：Markdown 分支的行为不能因为图片支持而改变。
+    assert_eq!(rejected, "Markdown files must use .md, .mdx, or .markdown.");
+    assert_eq!(
+        fs::read_to_string(root.join("notes.md")).unwrap(),
+        "# Notes\n"
+    );
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn renaming_a_file_that_is_neither_markdown_nor_an_image_is_rejected() {
+    // 文件树列不出这类文件，属于防御性分支：否则任意文件都能改名成 .md 混进文档列表。
+    let root = canonical_test_directory("rename-other-file");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("notes.txt"), "plain text").unwrap();
+
+    let rejected = rename_markdown_tree_item(
+        path_to_string(&root),
+        path_to_string(&root.join("notes.txt")),
+        "notes.md".to_string(),
+    )
+    // `FileTreeMutationResult` 只用于序列化、没有 `Debug`，所以取错误走 `err()` 而不是 `unwrap_err`。
+    .err()
+    .expect("rename must be rejected");
+
+    assert_eq!(
+        rejected,
+        "Only Markdown files and image assets can be renamed here."
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("notes.txt")).unwrap(),
+        "plain text"
+    );
+    assert!(!root.join("notes.md").exists());
 
     fs::remove_dir_all(root).unwrap();
 }

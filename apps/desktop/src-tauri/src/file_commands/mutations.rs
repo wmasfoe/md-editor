@@ -9,8 +9,8 @@ use super::{
     path_utils::{
         canonicalize_existing_path, ensure_markdown_extension, ensure_path_inside_root,
         file_tree_relative_path, is_markdown_path, normalize_path_without_fs,
-        path_is_same_or_child, path_to_string, reveal_target_path, strip_verbatim_prefix,
-        valid_child_name,
+        path_is_same_or_child, path_to_string, resolve_rename_target_path, reveal_target_path,
+        strip_verbatim_prefix, valid_child_name,
     },
     tree::build_markdown_folder,
     types::{CreateTreeItemKind, FileTreeMutationResult},
@@ -63,6 +63,10 @@ pub(crate) fn create_markdown_tree_item(
 }
 
 /// 重命名工作区中的文件或文件夹。
+///
+/// 扩展名规则按**当前文件类型**收敛在 [`resolve_rename_target_path`] 里：
+/// Markdown 文件无扩展名时补 `.md`（给了非 Markdown 扩展名仍拒绝），图片资产必须保持自己的
+/// 扩展名（无扩展名时补上原扩展名）。目录改名不带扩展名语义。
 #[tauri::command]
 pub(crate) fn rename_markdown_tree_item(
     root_path: String,
@@ -84,11 +88,7 @@ pub(crate) fn rename_markdown_tree_item(
         )
     })?;
     let next_path = if current_path.is_file() {
-        let path = ensure_markdown_extension(parent.join(valid_child_name(&name)?));
-        if !is_markdown_path(&path) {
-            return Err("Markdown files must use .md, .mdx, or .markdown.".to_string());
-        }
-        path
+        resolve_rename_target_path(&current_path, parent, &name)?
     } else {
         parent.join(valid_child_name(&name)?)
     };
@@ -123,8 +123,9 @@ pub(crate) fn rename_markdown_tree_item(
 
 /// 在工作区内把文件或文件夹移动到另一个目录（只移动，不改名）。
 ///
-/// 与 [`rename_markdown_tree_item`] 的分工：改名规则（Markdown 扩展名兜底、名称合法性）只在
-/// rename 里，移动只负责换父目录，目标同名一律拒绝，不覆盖任何用户文件。
+/// 与 [`rename_markdown_tree_item`] 的分工：改名规则（Markdown 扩展名兜底、图片资产保持扩展名、
+/// 名称合法性）只在 rename 里，移动只负责换父目录，目标同名一律拒绝，不覆盖任何用户文件。
+/// 移动因此对任意扩展名都开放：搬家不应该被文件类型拦住。
 #[tauri::command]
 pub(crate) fn move_markdown_tree_item(
     root_path: String,
