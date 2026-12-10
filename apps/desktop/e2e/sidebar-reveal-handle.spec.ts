@@ -1,0 +1,451 @@
+/**
+ * 折叠侧栏左缘把手 + 顶栏收起按钮家族化 + 收起飞行动效。
+ *
+ * 覆盖 spec §12 的可自动化部分：
+ * 1. 把手几何：1280×720 / 760×520 × 宣纸 / 炭焙，x=0、16×64、中心 y = 44 + (视口高−44)/2；
+ *    触发区 16 × min(240, 正文区 50%)；窄窗静止 0.32、宽窗静止隐藏；
+ * 2. 时序：进入 120ms 前不出现；离开 240ms 后才消失；点击展开；聚焦与键盘触发；
+ * 3. 顶行四颗按钮同基线（中心差 ≤0.5px）、28×28 槽位未被裁；
+ * 4. 飞行动效：WAAPI 被调用、结束后 ghost 移除、真把手 opacity 1 且与落点一致（交接无跳变）；
+ * 5. reduced-motion 不产生位移；1500ms 内快速切换不重复飞。
+ *
+ * 原生窗口层（WKWebView 的交通灯、`prefers-reduced-motion` 的系统开关）不在浏览器 e2e 覆盖范围。
+ */
+import { expect, test, type Page } from "@playwright/test";
+import { mkdir } from "node:fs/promises";
+import { resolve } from "node:path";
+
+const SCREENSHOT_DIR = resolve(
+  process.env.MD_SIDEBAR_REVEAL_SCREENSHOT_DIR ?? "test-results/sidebar-reveal",
+);
+
+const HANDLE = '[data-testid="sidebar-reveal-handle"]';
+const TRIGGER = '[data-testid="sidebar-reveal-trigger"]';
+const GHOST = '[data-testid="sidebar-flight-ghost"]';
+const COLLAPSE_BUTTON = "[data-sidebar-collapse-button]";
+const TITLE_BAR_HEIGHT = 44;
+
+interface OpenOptions {
+  readonly width: number;
+  readonly height: number;
+  readonly theme: "light" | "dark";
+  /** 首次使用提示是否已出现过（false 时停留 2400ms） */
+  readonly hintSeen?: boolean;
+  readonly reducedMotion?: boolean;
+}
+
+async function openApp(page: Page, options: OpenOptions): Promise<void> {
+  await page.addInitScript(
+    ({ theme, hintSeen }) => {
+      localStorage.setItem("md-editor-settings", JSON.stringify({ theme: { mode: theme } }));
+      if (hintSeen) {
+        localStorage.setItem("sidebarRevealHintSeen", "1");
+      } else {
+        localStorage.removeItem("sidebarRevealHintSeen");
+      }
+    },
+    { theme: options.theme, hintSeen: options.hintSeen ?? true },
+  );
+  if (options.reducedMotion) {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+  }
+  await page.setViewportSize({ width: options.width, height: options.height });
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  await expect(page.locator("#welcome-title")).toBeVisible();
+}
+
+async function collapseSidebarViaButton(page: Page): Promise<void> {
+  await page.locator(COLLAPSE_BUTTON).click();
+}
+
+/**
+ * 等到「折叠态 + 停留窗口已结束」的静止把手。
+ *
+ * 窄窗（760–959px）启动时侧栏本来就是折叠的，没有可点的收起按钮，因此只在按钮存在时才收起。
+ */
+async function settleCollapsedHandle(page: Page): Promise<void> {
+  if ((await page.locator(COLLAPSE_BUTTON).count()) > 0) {
+    await collapseSidebarViaButton(page);
+    await expect(page.locator(GHOST)).toHaveCount(0, { timeout: 2000 });
+  }
+  await expect(page.locator(HANDLE)).toHaveCount(1);
+  await expect(page.locator(HANDLE)).toHaveAttribute("data-reveal-phase", "hidden", {
+    timeout: 5000,
+  });
+}
+
+const handleBox = (page: Page) =>
+  page.locator(HANDLE).evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    return {
+      x: rect.x,
+      y: rect.y,
+      width: rect.width,
+      height: rect.height,
+      centerY: rect.y + rect.height / 2,
+      opacity: Number(getComputedStyle(element).opacity),
+      phase: element.getAttribute("data-reveal-phase"),
+    };
+  });
+
+test.describe("把手几何：视口 × 主题", () => {
+  for (const viewport of [
+    { label: "1280×720", width: 1280, height: 720 },
+    { label: "760×520", width: 760, height: 520 },
+  ]) {
+    for (const theme of ["light", "dark"] as const) {
+      test(`${viewport.label} ${theme}：x=0、16×64、正文区垂直居中`, async ({ page }) => {
+        await openApp(page, { width: viewport.width, height: viewport.height, theme });
+        await settleCollapsedHandle(page);
+
+        // 静止态：宽窗完全隐藏（opacity 0），窄窗常驻 0.32 且必须完整贴边（不被自己推出窗口）
+        const isNarrow = viewport.width < 960;
+        const resting = await handleBox(page);
+        expect(resting.phase).toBe("hidden");
+        expect(resting.opacity).toBeCloseTo(isNarrow ? 0.32 : 0, 2);
+        if (isNarrow) {
+          expect(resting.x).toBe(0);
+          expect(resting.width).toBe(16);
+          expect(resting.height).toBe(64);
+        }
+
+        // 显现态：贴窗口左缘内缩 0、16×64、正文区（顶栏 44px 以下）垂直中点
+        await page.locator(TRIGGER).hover();
+        await expect(page.locator(HANDLE)).toHaveAttribute("data-reveal-phase", "reveal", {
+          timeout: 1500,
+        });
+        const box = await handleBox(page);
+        expect(box.width).toBe(16);
+        expect(box.height).toBe(64);
+        expect(box.x).toBe(0);
+        expect(
+          Math.abs(box.centerY - (TITLE_BAR_HEIGHT + (viewport.height - TITLE_BAR_HEIGHT) / 2)),
+        ).toBeLessThanOrEqual(1);
+
+        // 感应触发区：16px 宽、高度取 240 与正文区 50% 的较小值，且整体在顶栏 44px 以下
+        const trigger = await page.locator(TRIGGER).evaluate((element) => {
+          const rect = element.getBoundingClientRect();
+          return {
+            width: rect.width,
+            height: rect.height,
+            top: rect.top,
+            centerY: rect.y + rect.height / 2,
+          };
+        });
+        const bodyHeight = viewport.height - TITLE_BAR_HEIGHT;
+        expect(trigger.width).toBe(16);
+        expect(trigger.height).toBe(Math.min(240, bodyHeight / 2));
+        expect(trigger.top).toBeGreaterThanOrEqual(TITLE_BAR_HEIGHT);
+        expect(Math.abs(trigger.centerY - box.centerY)).toBeLessThanOrEqual(1);
+
+        await mkdir(SCREENSHOT_DIR, { recursive: true });
+        await page.screenshot({
+          path: resolve(
+            SCREENSHOT_DIR,
+            `handle-revealed-${viewport.width}x${viewport.height}-${theme}.png`,
+          ),
+        });
+      });
+    }
+  }
+});
+
+test.describe("显现 / 消失时序与命中", () => {
+  test("进入 120ms 前不出现，离开 240ms 后才消失", async ({ page }) => {
+    await openApp(page, { width: 1280, height: 720, theme: "light" });
+    await settleCollapsedHandle(page);
+    expect((await handleBox(page)).phase).toBe("hidden");
+
+    await page.locator(TRIGGER).hover();
+    await page.waitForTimeout(90);
+    expect((await handleBox(page)).phase).toBe("hidden");
+    await expect(page.locator(HANDLE)).toHaveAttribute("data-reveal-phase", "reveal", {
+      timeout: 1500,
+    });
+
+    // 指针移到正文里（离开触发区）
+    await page.mouse.move(900, 400);
+    await page.waitForTimeout(200);
+    expect((await handleBox(page)).phase).toBe("reveal");
+    await expect(page.locator(HANDLE)).not.toHaveAttribute("data-reveal-phase", "reveal", {
+      timeout: 1500,
+    });
+    await expect(page.locator(HANDLE)).toHaveAttribute("data-reveal-phase", "hidden", {
+      timeout: 1500,
+    });
+  });
+
+  test("隐藏态不拦截指针；显现后可点击面积 24×96，顶栏 44px 内无命中", async ({ page }) => {
+    await openApp(page, { width: 1280, height: 720, theme: "light" });
+    await settleCollapsedHandle(page);
+
+    // 静止（宽窗）时把手 opacity 0，必须让指针穿透，不能挡住正文左缘
+    const restingHit = await page.evaluate((selector) => {
+      const handle = document.querySelector(selector)!;
+      const rect = handle.getBoundingClientRect();
+      const element = document.elementFromPoint(8, rect.y + rect.height / 2);
+      return element === handle || Boolean(element?.closest(selector));
+    }, HANDLE);
+    expect(restingHit).toBe(false);
+
+    await page.locator(TRIGGER).hover();
+    await expect(page.locator(HANDLE)).toHaveAttribute("data-reveal-phase", "reveal", {
+      timeout: 1500,
+    });
+
+    const hit = await page.evaluate((selector) => {
+      const handle = document.querySelector(selector)!;
+      const rect = handle.getBoundingClientRect();
+      const hits = (x: number, y: number) => {
+        const element = document.elementFromPoint(x, y);
+        return element === handle || Boolean(element?.closest(selector));
+      };
+      return {
+        center: hits(8, rect.y + rect.height / 2),
+        rightEdge: hits(20, rect.y + rect.height / 2),
+        beyondRight: hits(26, rect.y + rect.height / 2),
+        topExpand: hits(8, rect.y - 14),
+        beyondTop: hits(8, rect.y - 20),
+        topBar: hits(8, 20),
+      };
+    }, HANDLE);
+
+    expect(hit.center).toBe(true);
+    expect(hit.rightEdge).toBe(true); // 向右外扩 8px
+    expect(hit.beyondRight).toBe(false);
+    expect(hit.topExpand).toBe(true); // 向上外扩 16px
+    expect(hit.beyondTop).toBe(false);
+    expect(hit.topBar).toBe(false); // 顶栏拖拽区不被侵占
+  });
+
+  test("点击把手展开，焦点落在侧栏「文件」按钮，展开后把手卸载", async ({ page }) => {
+    await openApp(page, { width: 1280, height: 720, theme: "light" });
+    await settleCollapsedHandle(page);
+
+    await page.locator(TRIGGER).hover();
+    await expect(page.locator(HANDLE)).toHaveAttribute("data-reveal-phase", "reveal", {
+      timeout: 1500,
+    });
+    await page.locator(HANDLE).click();
+
+    await expect(page.locator(HANDLE)).toHaveCount(0, { timeout: 1500 });
+    await expect(page.locator("aside")).toHaveAttribute("aria-hidden", "false");
+    await expect(page.locator(COLLAPSE_BUTTON)).toBeVisible();
+    // 焦点不能掉回 body：交给侧栏顶行的「文件」按钮
+    expect(await page.evaluate(() => document.activeElement?.getAttribute("aria-label"))).toBe(
+      "文件",
+    );
+    // 展开不飞回：没有 ghost
+    await expect(page.locator(GHOST)).toHaveCount(0);
+  });
+
+  test("键盘可达：聚焦即显现，Enter 触发展开，焦点环内收可见", async ({ page }) => {
+    await openApp(page, { width: 1280, height: 720, theme: "light" });
+    await settleCollapsedHandle(page);
+
+    // 必须走键盘（Tab）聚焦：程序化 focus() 在鼠标交互之后不满足 :focus-visible
+    const reached = await (async () => {
+      for (let step = 0; step < 30; step += 1) {
+        await page.keyboard.press("Tab");
+        const isHandle = await page.evaluate(
+          (selector) => document.activeElement === document.querySelector(selector),
+          HANDLE,
+        );
+        if (isHandle) return true;
+      }
+      return false;
+    })();
+    expect(reached).toBe(true);
+    await expect(page.locator(HANDLE)).toHaveAttribute("data-reveal-phase", "reveal");
+    const outline = await page.locator(HANDLE).evaluate((element) => {
+      const style = getComputedStyle(element);
+      return { width: style.outlineWidth, offset: style.outlineOffset, style: style.outlineStyle };
+    });
+    expect(outline.width).toBe("2px");
+    expect(outline.style).not.toBe("none");
+    // 内收：offset -2px，贴窗口边也不会被裁掉
+    expect(outline.offset).toBe("-2px");
+
+    await page.keyboard.press("Enter");
+    await expect(page.locator("aside")).toHaveAttribute("aria-hidden", "false");
+  });
+
+  test("收起后经礼貌播报区播报", async ({ page }) => {
+    await openApp(page, { width: 1280, height: 720, theme: "light" });
+    await collapseSidebarViaButton(page);
+    await expect(page.locator('[role="status"][aria-live="polite"]')).toHaveText(
+      "侧栏已收起，可从窗口左缘展开",
+      { timeout: 3000 },
+    );
+  });
+});
+
+test.describe("顶行按钮家族", () => {
+  test("四颗按钮同基线（中心差 ≤0.5px）、28×28 槽位未被裁、收起后顶栏不再渲染展开图标", async ({
+    page,
+  }) => {
+    await openApp(page, { width: 1280, height: 720, theme: "light" });
+
+    const metrics = await page.evaluate((selector) => {
+      const rects = [
+        document.querySelector(selector)!,
+        ...document.querySelectorAll('[data-testid="sidebar-top-tools"] button'),
+      ].map((element) => element.getBoundingClientRect().toJSON());
+      return {
+        collapse: rects[0],
+        siblings: rects.slice(1).map((rect) => ({
+          width: rect.width,
+          height: rect.height,
+          centerY: rect.y + rect.height / 2,
+        })),
+      };
+    }, COLLAPSE_BUTTON);
+
+    expect(metrics.collapse.width).toBe(28);
+    expect(metrics.collapse.height).toBe(28);
+    const collapseCenterY = metrics.collapse.y + metrics.collapse.height / 2;
+    expect(metrics.siblings).toHaveLength(3);
+    for (const sibling of metrics.siblings) {
+      expect(sibling.width).toBe(28);
+      expect(Math.abs(sibling.centerY - collapseCenterY)).toBeLessThanOrEqual(0.5);
+    }
+
+    // 侧栏最小宽（220px）下四颗按钮不重叠、无横向滚动。
+    // aside 的 width / flex-basis 在 260ms 里做过渡，改完变量要等它停稳再量。
+    await page.evaluate(() => {
+      document.querySelector("aside")!.style.setProperty("--app-sidebar-width", "220px");
+    });
+    await page.waitForTimeout(500);
+    const narrowRow = await page.evaluate((selector) => {
+      const aside = document.querySelector("aside")!;
+      const bar = document.querySelector('[data-testid="sidebar-top-bar"]')!;
+      const lastTool = [
+        ...document.querySelectorAll('[data-testid="sidebar-top-tools"] button'),
+      ].at(-1)!;
+      return {
+        asideRight: aside.getBoundingClientRect().right,
+        asideWidth: aside.getBoundingClientRect().width,
+        barWidth: bar.getBoundingClientRect().width,
+        scrollWidth: bar.scrollWidth,
+        clientWidth: bar.clientWidth,
+        lastToolRight: lastTool.getBoundingClientRect().right,
+        collapseLeft: document.querySelector(selector)!.getBoundingClientRect().left,
+      };
+    }, COLLAPSE_BUTTON);
+    expect(narrowRow.asideWidth).toBe(220);
+    // 无横向溢出（发丝线/渐隐层都在 overflow-hidden 内）
+    expect(narrowRow.scrollWidth).toBeLessThanOrEqual(narrowRow.clientWidth);
+    // 侧栏内最后一颗工具按钮不出侧栏右缘，且与顶栏收起按钮不重叠
+    expect(narrowRow.lastToolRight).toBeLessThanOrEqual(narrowRow.asideRight);
+    expect(narrowRow.collapseLeft).toBeGreaterThanOrEqual(narrowRow.lastToolRight);
+
+    // 折叠态：顶栏那颗不再渲染（折叠后鼠标入口只有左缘把手）
+    await collapseSidebarViaButton(page);
+    await expect(page.locator(COLLAPSE_BUTTON)).toHaveCount(0);
+    await expect(page.locator(HANDLE)).toHaveCount(1);
+  });
+});
+
+test.describe("收起飞行动效", () => {
+  test("ghost 起飞 → 落地 → 同帧交接，位置与真把手一致", async ({ page }) => {
+    await openApp(page, { width: 1280, height: 720, theme: "light" });
+
+    await collapseSidebarViaButton(page);
+
+    // 起飞：ghost 出现且真的用 WAAPI 跑了动画
+    await expect(page.locator(GHOST)).toHaveCount(1);
+    const animationCount = await page.evaluate((selector) => {
+      const ghost = document.querySelector(selector)!;
+      return ghost.getAnimations({ subtree: true }).length;
+    }, GHOST);
+    expect(animationCount).toBeGreaterThanOrEqual(5);
+
+    // 飞行中：真把手还不能亮（交接前 opacity 0）
+    const duringFlight = await page.evaluate((selector) => {
+      const handle = document.querySelector(selector);
+      return handle ? Number(getComputedStyle(handle).opacity) : null;
+    }, HANDLE);
+    expect(duringFlight).toBe(0);
+
+    // ghost 的布局矩形就是它的落点（位移只走 transform），与落定后的真把手逐项比对
+    const ghostLanding = await page.evaluate((selector) => {
+      const ghost = document.querySelector(selector)!;
+      const rect = ghost.getBoundingClientRect();
+      return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+    }, GHOST);
+
+    await expect(page.locator(GHOST)).toHaveCount(0, { timeout: 2000 });
+    await expect(page.locator(HANDLE)).toHaveAttribute("data-reveal-phase", "landed");
+    const landed = await handleBox(page);
+    expect(landed.opacity).toBe(1);
+    expect(landed.phase).toBe("landed");
+
+    // 交接帧无跳变：落点与真把手位置相差 ≤1px
+    expect(Math.abs(ghostLanding.x - landed.x)).toBeLessThanOrEqual(1);
+    expect(Math.abs(ghostLanding.width - landed.width)).toBeLessThanOrEqual(1);
+    expect(Math.abs(ghostLanding.height - landed.height)).toBeLessThanOrEqual(1);
+    expect(Math.abs(ghostLanding.y + ghostLanding.height / 2 - landed.centerY)).toBeLessThanOrEqual(
+      1,
+    );
+
+    await mkdir(SCREENSHOT_DIR, { recursive: true });
+    await page.screenshot({ path: resolve(SCREENSHOT_DIR, "flight-landed-light.png") });
+
+    // 停留结束后回到静止隐藏
+    await expect(page.locator(HANDLE)).toHaveAttribute("data-reveal-phase", "hidden", {
+      timeout: 3000,
+    });
+  });
+
+  test("首次收起停留 2400ms 并写盘，之后 900ms", async ({ page }) => {
+    await openApp(page, { width: 1280, height: 720, theme: "light", hintSeen: false });
+    await collapseSidebarViaButton(page);
+    await expect(page.locator(HANDLE)).toHaveAttribute("data-reveal-phase", "landed", {
+      timeout: 2000,
+    });
+    expect(await page.evaluate(() => localStorage.getItem("sidebarRevealHintSeen"))).toBe("1");
+
+    // 首次停留 2400ms：落地后 1500ms 仍应保持显现
+    await page.waitForTimeout(1500);
+    expect((await handleBox(page)).phase).toBe("landed");
+
+    await expect(page.locator(HANDLE)).toHaveAttribute("data-reveal-phase", "hidden", {
+      timeout: 3000,
+    });
+  });
+
+  test("1500ms 内快速切换不重复飞", async ({ page }) => {
+    await openApp(page, { width: 1280, height: 720, theme: "light" });
+
+    await collapseSidebarViaButton(page);
+    await expect(page.locator(GHOST)).toHaveCount(0, { timeout: 2000 });
+
+    // 立刻展开再收起：距上一次切换 <1500ms → 只停驻淡入，不飞
+    await page.keyboard.press("Meta+Shift+B");
+    await expect(page.locator("aside")).toHaveAttribute("aria-hidden", "false", { timeout: 2000 });
+    await page.keyboard.press("Meta+Shift+B");
+    await expect(page.locator(GHOST)).toHaveCount(0, { timeout: 500 });
+    await expect(page.locator(HANDLE)).toHaveAttribute("data-reveal-phase", "hint", {
+      timeout: 1500,
+    });
+  });
+
+  test("reduced-motion：不飞、不位移、不缩放，仅淡入", async ({ page }) => {
+    await openApp(page, { width: 1280, height: 720, theme: "light", reducedMotion: true });
+    await collapseSidebarViaButton(page);
+
+    await expect(page.locator(GHOST)).toHaveCount(0, { timeout: 500 });
+    await expect(page.locator(HANDLE)).toHaveAttribute("data-reveal-phase", "hint", {
+      timeout: 1500,
+    });
+    const motion = await page.locator(HANDLE).evaluate((element) => {
+      const style = getComputedStyle(element);
+      return { transform: style.transform, transitionProperty: style.transitionProperty };
+    });
+    // 只有 opacity 过渡，没有位移 / 缩放
+    expect(motion.transitionProperty).toBe("opacity");
+    expect(motion.transform === "none" || motion.transform === "matrix(1, 0, 0, 1, 0, 0)").toBe(
+      true,
+    );
+  });
+});

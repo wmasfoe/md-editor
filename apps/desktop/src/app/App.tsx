@@ -28,6 +28,7 @@ import {
   AppSidebar,
   CollapsedSidebarReveal,
   SIDEBAR_DEFAULT_WIDTH,
+  SidebarFlightLayer,
   SidebarResizer,
 } from "../components/AppSidebar";
 import { DraftRecoveryBanner } from "../components/session/DraftRecoveryBanner";
@@ -490,6 +491,12 @@ function MainApp({
           </div>
         </section>
       </div>
+
+      {/* 收起飞行动效的根层浮层 + 侧栏收起的礼貌播报（§7 / §9） */}
+      <SidebarFlightLayer
+        hasTitleBar={shouldShowOverlayTitleBar}
+        onRestoreEditorFocus={focusEditor}
+      />
 
       {/* 全局模态弹窗层（操作确认、命令面板 Cmd+K、MDX 组件、表格插入） */}
       <DesktopModals />
