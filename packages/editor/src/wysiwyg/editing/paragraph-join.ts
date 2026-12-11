@@ -211,38 +211,20 @@ export function paragraphJoinPlan(
     };
   }
 
-  // 前向 Delete：可见空行上的对称处理 —— 删「光标这条 + 下方一条空行」，同样保证
-  // 间隙里至少留一条空行（绝不把两段合成一段）。折叠分隔行永远是间隙的**第一条**空行，
-  // 不会出现在光标下方，所以对称删除作用在下一条空行上；下方已是下一个块时只删光标这条。
+  // 前向 Delete：光标在可见空行上时只删这一条空行（后一条换行），两条空行并成一条，
+  // 光标停在删除起点；不动上方的折叠分隔行，也绝不并段。折叠分隔行永远是间隙的第一条
+  // 空行，光标下方那条空行不一定是任何一次操作写进去的，所以一次按键只撤一条。
   if (lineContentEmpty && line.number < state.doc.lines) {
     if (insideLiteralBlock(state, line.from)) {
       return null;
     }
-    let runStart = line.number;
-    while (runStart > 1 && isBlankishLineText(state.doc.line(runStart - 1).text)) {
-      runStart -= 1;
-    }
-    let runEnd = line.number;
-    while (runEnd < state.doc.lines && isBlankishLineText(state.doc.line(runEnd + 1).text)) {
-      runEnd += 1;
-    }
-    const blanks = runEnd - runStart + 1;
-    if (blanks < 2) {
-      // 光标就在唯一那条空行上（也就是折叠分隔行本身）：交回原生，绝不并段。
+    // 光标就在间隙唯一那条空行上（也就是折叠分隔行本身）：交回原生，绝不并段。
+    if (line.number === 1 || !isBlankishLineText(state.doc.line(line.number - 1).text)) {
       return null;
-    }
-    const nextLine = state.doc.line(line.number + 1);
-    const caret = EditorSelection.single(line.from);
-    if (blanks >= 3 && isBlankishLineText(nextLine.text)) {
-      return {
-        changes: { from: line.from, to: nextLine.to + state.lineBreak.length, insert: "" },
-        selection: caret,
-        userEvent: "delete.forward",
-      };
     }
     return {
       changes: { from: line.from, to: line.to + state.lineBreak.length, insert: "" },
-      selection: caret,
+      selection: EditorSelection.single(line.from),
       userEvent: "delete.forward",
     };
   }

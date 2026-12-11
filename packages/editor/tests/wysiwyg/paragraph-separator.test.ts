@@ -585,8 +585,8 @@ describe("间隙空行：一次退格把这个间隙收干净（至少留一条�
     }
   });
 
-  it("前向 Delete：可见空行上对称收间隙，同样至少留一条", () => {
-    // 下方就是下一段：只删光标这条，分隔行留下（两段不合并）。
+  it("前向 Delete：可见空行上只删这一条，两条空行并成一条（不动上方分隔行、不并段）", () => {
+    // 下方就是下一段：删掉光标这条空行，分隔行留下。
     const oneVisible = createHarness("123\n\n\n456", 5);
     try {
       pressKey(oneVisible.view, "Delete");
@@ -595,27 +595,37 @@ describe("间隙空行：一次退格把这个间隙收干净（至少留一条�
     } finally {
       oneVisible.destroy();
     }
-    // 下方还有空行：删「光标这条 + 下方那条」，仍留一条。
+    // 下方还有空行：同样只删一条，不越级删两条。
     const twoVisible = createHarness("123\n\n\n\n456", 5);
     try {
       pressKey(twoVisible.view, "Delete");
-      expect(twoVisible.view.state.doc.toString()).toBe("123\n\n456");
+      expect(twoVisible.view.state.doc.toString()).toBe("123\n\n\n456");
+      expect(twoVisible.view.state.selection.main.head).toBe(5);
     } finally {
       twoVisible.destroy();
     }
     const threeVisible = createHarness("123\n\n\n\n\n456", 5);
     try {
       pressKey(threeVisible.view, "Delete");
-      expect(threeVisible.view.state.doc.toString()).toBe("123\n\n\n456");
+      expect(threeVisible.view.state.doc.toString()).toBe("123\n\n\n\n456");
     } finally {
       threeVisible.destroy();
     }
+    // 引用内：只删一条 `>` 空行，竖线不断开。
     const quote = createHarness("> 123\n>\n>\n>\n> 456", 9);
     try {
       pressKey(quote.view, "Delete");
-      expect(quote.view.state.doc.toString()).toBe("> 123\n>\n> 456");
+      expect(quote.view.state.doc.toString()).toBe("> 123\n>\n>\n> 456");
     } finally {
       quote.destroy();
+    }
+    // 上一段末尾的 Delete 沿用既有「把下一段吸上来」，一次只动一个事务。
+    const paragraphEnd = createHarness("123\n\n456", 3);
+    try {
+      pressKey(paragraphEnd.view, "Delete");
+      expect(paragraphEnd.view.state.doc.toString()).toBe("123456");
+    } finally {
+      paragraphEnd.destroy();
     }
   });
 });

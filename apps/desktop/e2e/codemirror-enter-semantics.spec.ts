@@ -955,27 +955,28 @@ test.describe("Enter / Shift+Enter 块级语义（桌面 e2e 壳）", () => {
     expect(await caret(page)).toBe(5);
   });
 
-  test("间隙空行：前向 Delete 对称收干净，同样至少留一条分隔", async ({ page }) => {
-    // 下方就是下一段：只删光标这条，两段不合并。
+  test("间隙空行：前向 Delete 只删这一条，两条空行并成一条（不并段）", async ({ page }) => {
+    // 下方就是下一段：删掉光标这条空行，分隔行留下。
     await load(page, "123\n\n\n456");
     await placeCaret(page, 5);
     await page.keyboard.press("Delete");
     expect(await readDoc(page)).toBe("123\n\n456");
     expect(await caret(page)).toBe(5);
+    await page.keyboard.press(`${MOD_KEY}+z`);
+    expect(await readDoc(page)).toBe("123\n\n\n456");
 
-    // 下方还有空行：删「光标这条 + 下方那条」，仍留一条。
+    // 下方还有空行：同样只删一条，不越级删两条。
     await load(page, "123\n\n\n\n456");
     await placeCaret(page, 5);
     await page.keyboard.press("Delete");
-    expect(await readDoc(page)).toBe("123\n\n456");
-    await page.keyboard.press(`${MOD_KEY}+z`);
-    expect(await readDoc(page)).toBe("123\n\n\n\n456");
+    expect(await readDoc(page)).toBe("123\n\n\n456");
+    expect(await caret(page)).toBe(5);
 
-    // 引用内同类间隙。
+    // 引用内：只删一条 `>` 空行，竖线不断开。
     await load(page, "> 123\n>\n>\n>\n> 456");
     await placeCaret(page, 9);
     await page.keyboard.press("Delete");
-    expect(await readDoc(page)).toBe("> 123\n>\n> 456");
+    expect(await readDoc(page)).toBe("> 123\n>\n>\n> 456");
   });
 
   test("硬换行：复制得到纯文本两行，粘贴还原成硬换行", async ({ page }) => {
