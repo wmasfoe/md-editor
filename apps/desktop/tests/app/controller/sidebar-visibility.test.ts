@@ -7,7 +7,7 @@
  * 1. **收起不再产生任何飞行请求**（store 里没有 `flight` 字段），所有来源（按钮 / 快捷键 /
  *    菜单 / 拖拽 / 窗口缩小 / 抽屉）都只开始一次「左缘把手停留窗口」，`from` 就是当下；
  * 2. 首次收起停留 2400ms 并写盘 `sidebarRevealHintSeen`，之后 900ms；
- * 3. 每次收起都会播报（`announcementId` 自增）并记录焦点是否在侧栏内；
+ * 3. 每次收起都会播报（`announcementId` 自增）并记录「这次收起会不会弄丢焦点」；
  * 4. 展开立刻取消停留窗口；只有「把手展开」请求把焦点交给侧栏，快捷键 / 菜单不抢焦点；
  * 5. 展开 / 收起都发运动请求（方向 + t0 快照 + reduced-motion），同值调用不发请求。
  */
@@ -45,7 +45,7 @@ beforeEach(() => {
   useSidebarChromeStore.setState({
     hold: null,
     announcementId: 0,
-    focusInSidebar: false,
+    focusLosesOnCollapse: false,
     revealFocusRequest: 0,
   });
   useSidebarMotionStore.setState({ request: null, active: false });
@@ -81,7 +81,6 @@ describe("收起：只有停留窗口，没有飞行", () => {
   it("所有来源表现一致：按钮 / 快捷键 / 菜单 / 拖拽 / 窗口缩小 / 抽屉", () => {
     const intents = [
       "top-bar-toggle",
-      "collapse-button",
       "shortcut",
       "menu",
       "resizer",
@@ -148,7 +147,7 @@ describe("展开判定", () => {
     expect(useSidebarChromeStore.getState().revealFocusRequest).toBe(1);
   });
 
-  it("收起瞬间焦点在侧栏内时记录 focusInSidebar（用于把焦点交还编辑器）", () => {
+  it("收起瞬间焦点在侧栏内时记录 focusLosesOnCollapse（用于把焦点交还编辑器）", () => {
     const aside = document.createElement("aside");
     aside.setAttribute("data-sidebar-surface", "");
     const button = document.createElement("button");
@@ -157,7 +156,21 @@ describe("展开判定", () => {
     button.focus();
 
     setSidebarVisible(false, "shortcut");
-    expect(useSidebarChromeStore.getState().focusInSidebar).toBe(true);
+    expect(useSidebarChromeStore.getState().focusLosesOnCollapse).toBe(true);
+  });
+
+  it("焦点在顶栏收起按钮上时也算焦点会丢失（按钮随侧栏折叠卸载）", () => {
+    // 顶栏按钮不在 `[data-sidebar-surface]` 里：只靠侧栏内判定会漏掉这条路径，
+    // 收起后焦点掉回 body、Tab 从页面开头重来。
+    const button = document.createElement("button");
+    button.setAttribute("data-sidebar-collapse-button", "");
+    const icon = document.createElement("svg");
+    button.append(icon);
+    document.body.append(button);
+    button.focus();
+
+    setSidebarVisible(false, "top-bar-toggle");
+    expect(useSidebarChromeStore.getState().focusLosesOnCollapse).toBe(true);
   });
 
   it("焦点不在侧栏内时不动焦点", () => {
@@ -166,7 +179,7 @@ describe("展开判定", () => {
     outside.focus();
 
     setSidebarVisible(false, "shortcut");
-    expect(useSidebarChromeStore.getState().focusInSidebar).toBe(false);
+    expect(useSidebarChromeStore.getState().focusLosesOnCollapse).toBe(false);
   });
 
   it("toggleSidebarVisible 走同一个入口", () => {
@@ -175,6 +188,17 @@ describe("展开判定", () => {
     expect(useSidebarChromeStore.getState().hold).not.toBeNull();
     toggleSidebarVisible("shortcut");
     expect(useSidebarStore.getState().isSidebarVisible).toBe(true);
+    expect(useSidebarChromeStore.getState().hold).toBeNull();
+  });
+
+  it("file-tree 展开：不抢焦点，但同样发展开运动请求", () => {
+    setSidebarVisible(false, "shortcut");
+    const before = useSidebarChromeStore.getState().revealFocusRequest;
+
+    setSidebarVisible(true, "file-tree");
+
+    expect(useSidebarChromeStore.getState().revealFocusRequest).toBe(before);
+    expect(useSidebarMotionStore.getState().request?.direction).toBe("expand");
     expect(useSidebarChromeStore.getState().hold).toBeNull();
   });
 });

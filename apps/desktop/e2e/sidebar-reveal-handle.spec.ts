@@ -611,6 +611,81 @@ test.describe("显现 / 消失时序与命中", () => {
       { timeout: 3000 },
     );
   });
+
+  test("重复收起会重新播报：live region 文本经历「文案 → 空 → 文案」", async ({ page }) => {
+    await openApp(page, { width: 1280, height: 720, theme: "light" });
+    const live = page.locator('[role="status"][aria-live="polite"]');
+
+    // 读屏靠「文本变了」触发：只有记下每次变化才能区分「真的重播」与「写回同一串被 bail out」。
+    await page.evaluate(() => {
+      const node = document.querySelector('[role="status"][aria-live="polite"]')!;
+      const changes: string[] = [];
+      (window as unknown as { __announcerChanges: string[] }).__announcerChanges = changes;
+      new MutationObserver(() => changes.push(node.textContent ?? "")).observe(node, {
+        childList: true,
+        characterData: true,
+        subtree: true,
+      });
+    });
+
+    await collapseSidebarViaButton(page);
+    await expect(live).toHaveText("侧栏已收起，可从窗口左缘展开", { timeout: 3000 });
+
+    // 展开（左缘把手）→ 第二次收起：终值完全一样，只有中间那次清空能区分新旧实现
+    await hoverHotZone(page);
+    await expect(page.locator(HANDLE)).toHaveAttribute("data-reveal-phase", "reveal", {
+      timeout: 1500,
+    });
+    await page.locator(HANDLE).click();
+    await expect(page.locator(COLLAPSE_BUTTON)).toBeVisible();
+    await collapseSidebarViaButton(page);
+    await expect(live).toHaveText("侧栏已收起，可从窗口左缘展开", { timeout: 3000 });
+
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () => (window as unknown as { __announcerChanges?: string[] }).__announcerChanges ?? [],
+        ),
+      )
+      .toEqual(["侧栏已收起，可从窗口左缘展开", "", "侧栏已收起，可从窗口左缘展开"]);
+  });
+
+  test("键盘在顶栏收起按钮上按 Enter：焦点交给编辑器，不摊回 body", async ({ page }) => {
+    await openApp(page, { width: 1280, height: 720, theme: "light" });
+    // 必须有真编辑器可接焦点（欢迎页没有 CodeMirror）
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.openFixture("/fixtures/s1-scroll.md"));
+    await expect(page.locator(".cm-editor")).toHaveCount(1);
+
+    // 只走键盘：Tab 到收起按钮 → Enter
+    const reachedWithTab = await (async () => {
+      for (let step = 0; step < 30; step += 1) {
+        await page.keyboard.press("Tab");
+        if (await page.locator(COLLAPSE_BUTTON).evaluate((el) => el === document.activeElement)) {
+          return true;
+        }
+      }
+      return false;
+    })();
+    expect(reachedWithTab).toBe(true);
+
+    await page.keyboard.press("Enter");
+    await expect(page.locator("aside")).toHaveAttribute("aria-hidden", "true", { timeout: 2000 });
+    // 按钮已随侧栏折叠卸载：焦点不能掉到 body
+    await expect(page.locator(COLLAPSE_BUTTON)).toHaveCount(0);
+    await expect
+      .poll(() => page.evaluate(() => Boolean(document.activeElement?.closest(".cm-editor"))), {
+        timeout: 3000,
+      })
+      .toBe(true);
+
+    // Tab 不从页面开头重来：仍在编辑器内部
+    await page.keyboard.press("Tab");
+    const afterTab = await page.evaluate(() => ({
+      inEditor: Boolean(document.activeElement?.closest(".cm-editor")),
+      isBody: document.activeElement === document.body,
+    }));
+    expect(afterTab).toEqual({ inEditor: true, isBody: false });
+  });
 });
 
 test.describe("顶行按钮家族", () => {
@@ -982,6 +1057,54 @@ test.describe("折叠 / 展开动效", () => {
     // 只有 opacity 在变
     expect(samples.frames.some((frame) => frame.opacity < 1)).toBe(true);
     await expect(page.locator(GHOST)).toHaveCount(0);
+  });
+
+  test("从折叠态打开文件夹：走唯一入口，aside 有真展开运动而不是瞬间跳开", async ({ page }) => {
+    await openApp(page, { width: 1280, height: 720, theme: "light" });
+    await settleCollapsedHandle(page);
+
+    // 记录 `data-panel-motion` 的每一次变化：绕过 `setSidebarVisible` 直接写 store 时，
+    // 属性会从 idle 直接回到 idle（全程没有运动请求，侧栏瞬间跳开）。
+    const collapsedWidth = await page.evaluate(() => {
+      const aside = document.querySelector("aside")!;
+      const history: string[] = [];
+      const record = () => history.push(aside.getAttribute("data-panel-motion") ?? "");
+      (window as unknown as { __panelMotionHistory: string[] }).__panelMotionHistory = history;
+      new MutationObserver(record).observe(aside, {
+        attributes: true,
+        attributeFilter: ["data-panel-motion"],
+      });
+      record();
+      return aside.getBoundingClientRect().width;
+    });
+    // 先确认起始确实是折叠态：接下来的宽度变化不是「本来就开着」
+    expect(collapsedWidth).toBe(0);
+
+    await page.evaluate(async () => {
+      const editor = window.__MD_EDITOR_E2E__!;
+      editor.setWorkspaceFiles({ "/fixtures/notes/a.md": "# A\n" });
+      await editor.openFolder();
+    });
+
+    await expect(page.locator('[data-file-tree-node="/fixtures"]')).toBeVisible();
+    await expect(page.locator("aside")).toHaveAttribute("data-panel-motion", "idle", {
+      timeout: 3000,
+    });
+
+    const after = await page.evaluate(() => {
+      const aside = document.querySelector("aside")!;
+      return {
+        history: (window as unknown as { __panelMotionHistory: string[] }).__panelMotionHistory,
+        width: aside.getBoundingClientRect().width,
+      };
+    });
+
+    // 从 idle 经过 animating 再回 idle：这就是 260ms 展开编排的存在证据
+    expect(after.history).toContain("animating");
+    expect(after.history.filter((entry) => entry === "idle").length).toBeGreaterThanOrEqual(2);
+    expect(after.history.at(-1)).toBe("idle");
+    // 终态回到声明宽度
+    expect(after.width).toBe(272);
   });
 });
 

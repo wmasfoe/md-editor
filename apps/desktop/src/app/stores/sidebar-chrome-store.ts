@@ -26,16 +26,22 @@ export interface SidebarChromeState {
   hold: SidebarRevealHold | null;
   /** 每次收起自增；播报文案在 React 侧按当前语言解析（store 不碰 i18n） */
   announcementId: number;
-  /** 收起 / 展开瞬间焦点是否在侧栏内（收起时用于把焦点交还编辑器，§9） */
-  focusInSidebar: boolean;
+  /**
+   * 切换瞬间焦点是否会因这次收起而丢失（焦点在侧栏里，或在随后会被卸载的顶栏收起按钮上）；
+   * 收起时用于把焦点交还编辑器（§9）。
+   */
+  focusLosesOnCollapse: boolean;
   /** 把手触发展开时的焦点托付序号；侧栏顶行「文件」按钮消费它（§3.5） */
   revealFocusRequest: number;
   /** 开始一次「收起提示」停留窗口（立即生效，不做交接） */
-  beginCollapse: (input: { readonly holdMs: number; readonly focusInSidebar: boolean }) => void;
+  beginCollapse: (input: {
+    readonly holdMs: number;
+    readonly focusLosesOnCollapse: boolean;
+  }) => void;
   /** 展开 / 打断：立刻取消停留窗口 */
   cancelReveal: () => void;
   /** 记录一次显隐切换的焦点去向（展开路径用；收起路径由 `beginCollapse` 写入） */
-  markToggled: (focusInSidebar: boolean) => void;
+  markToggled: (focusLosesOnCollapse: boolean) => void;
   /** 把手展开：把焦点托付给侧栏第一颗可聚焦控件 */
   requestRevealFocus: () => void;
 }
@@ -49,15 +55,15 @@ let sequence = 0;
 export const useSidebarChromeStore = create<SidebarChromeState>((set) => ({
   hold: null,
   announcementId: 0,
-  focusInSidebar: false,
+  focusLosesOnCollapse: false,
   revealFocusRequest: 0,
 
-  beginCollapse: ({ holdMs, focusInSidebar }) => {
+  beginCollapse: ({ holdMs, focusLosesOnCollapse }) => {
     const now = nowMs();
     const id = ++sequence;
     set((state) => ({
       announcementId: state.announcementId + 1,
-      focusInSidebar,
+      focusLosesOnCollapse,
       hold: { id, from: now, until: now + holdMs },
     }));
   },
@@ -66,8 +72,8 @@ export const useSidebarChromeStore = create<SidebarChromeState>((set) => ({
     set({ hold: null });
   },
 
-  markToggled: (focusInSidebar) => {
-    set({ focusInSidebar });
+  markToggled: (focusLosesOnCollapse) => {
+    set({ focusLosesOnCollapse });
   },
 
   requestRevealFocus: () => {

@@ -19,6 +19,7 @@ import { useFileActionStore } from "./file-action-store";
 import { useSidebarStore } from "./sidebar-store";
 import { watchFolder } from "../../desktop/file-adapter";
 import { clearDocumentDiskBaseline, followDocumentPath } from "../controller/document-disk-sync";
+import { setSidebarVisible } from "../controller/sidebar-visibility";
 import { syncStyleLearningRename } from "../ai/style-learning/style-exclusions";
 import { workspaceRelativePath } from "../ai/style-learning/paths";
 import { useStyleLearningStore } from "../ai/style-learning/style-learning-store";
@@ -168,9 +169,10 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
   },
   showOpenedFolder: (folder) => {
     set({ folder });
-    const sidebar = useSidebarStore.getState();
-    sidebar.setSidebarMode("files");
-    sidebar.setIsSidebarVisible(true);
+    useSidebarStore.getState().setSidebarMode("files");
+    // 必须走唯一入口：直接写 `setIsSidebarVisible` 会绕过 t0 几何快照与运动编排，
+    // 从折叠态打开文件夹时侧栏会瞬间跳开，没有 260ms 展开。
+    setSidebarVisible(true, "file-tree");
     void watchFolder(folder.rootPath);
   },
   clearFolder: () => {
