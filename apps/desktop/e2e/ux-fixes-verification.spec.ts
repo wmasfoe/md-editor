@@ -65,10 +65,11 @@ test.describe("UX Fixes Verification", () => {
 
     // Place caret at end of quote
     await setCaret(page, 14);
-    // Press Enter to continue quote '> '
+    // Press Enter to continue the quote: 引用内非空段 = 同引用新段（`> 甲` / `>` / `> `），
+    // 而不是旧行为的一行 `> `（见 docs/agent/specs/wysiwyg_enter_semantics_spec.md §一）。
     await page.keyboard.press("Enter");
     let md = await getMarkdown(page);
-    expect(md).toBe("> Quote line 1\n> \n");
+    expect(md).toBe("> Quote line 1\n>\n> \n");
 
     // Press Enter on the empty quote line
     await page.keyboard.press("Enter");
