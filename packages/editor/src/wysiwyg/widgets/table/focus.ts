@@ -14,7 +14,8 @@ export const lastEditingCellByRecordId = new Map<string, TableCellAddress>();
  * 供整表原子选中态下 Tab/Enter 进入编辑使用。
  */
 export function focusTableCellForRecord(view: EditorView, recordId: string): HTMLElement | null {
-  const wrapper = view.dom.querySelector<HTMLElement>(
+  // 单元测试的窄 view 适配器可能没有真实 DOM：没有 DOM 时交回 false，不抛异常。
+  const wrapper = view.dom?.querySelector?.<HTMLElement>(
     `.cm-md-table-widget[data-record-id="${cssEscape(recordId)}"]`,
   );
   if (!wrapper) {

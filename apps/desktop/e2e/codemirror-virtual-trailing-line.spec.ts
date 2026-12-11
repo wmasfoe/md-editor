@@ -158,8 +158,11 @@ test.describe("Virtual Trailing Line E2E", () => {
     await replaceDocument(page, table);
 
     await page.evaluate(() => window.__CODEMIRROR_EDITOR_E2E__?.setSelection(0, 0));
-    // 标题 → 空行 → 整表原子选中 → 离开整表：3 次 ArrowDown。
-    for (let i = 0; i < 3; i += 1) await page.keyboard.press("ArrowDown");
+    // 标题 → 折叠的分隔行 → 表格首格（一次 ArrowDown 直接进格）→ Escape 退出单元格
+    // → ArrowDown 落到文末虚拟行。
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("ArrowDown");
 
     await expect(page.locator(".cm-virtual-trailing-line--active")).toHaveCount(1);
     expect((await diagnostics(page)).renderer?.markdown).toBe(table);

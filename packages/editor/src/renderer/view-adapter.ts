@@ -10,6 +10,7 @@
 import type { EditorState, StateEffect, Transaction, TransactionSpec } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { flushActiveTableCell } from "../wysiwyg/widgets/table/index.ts";
+import { normalizeDanglingHardBreaks } from "../wysiwyg/editing/hard-break.ts";
 import type { CodeMirrorRendererController } from "./controller.ts";
 import type { CodeMirrorRenderer, RendererViewAdapter, RendererViewFactoryInput } from "./types.ts";
 
@@ -157,7 +158,11 @@ export class DomRendererViewAdapter implements RendererViewAdapter {
   }
 
   flushPendingEdits(): boolean {
-    return flushActiveTableCell(this.#view);
+    // 先提交单元格编辑，再做持久化前的规范化（块末悬空硬换行反斜杠是错误产物，
+    // 见 hard-break.ts）；两者都是普通可撤销编辑，源码模式与文件内容保持一致。
+    const cellCommitted = flushActiveTableCell(this.#view);
+    const normalized = normalizeDanglingHardBreaks(this.#view);
+    return cellCommitted || normalized;
   }
 
   destroy(): void {

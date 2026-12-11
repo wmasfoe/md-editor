@@ -23,6 +23,8 @@ import { APP_DISPLAY_NAME } from "../../lib/app-name";
 import { isExternalSchemeLink, isHttpLink, splitLinkHref } from "@md-editor/file-system";
 import { runtime } from "../runtime/editor-runtime";
 import { useDocumentSourceNavigation } from "./use-document-source-navigation";
+import { flushRendererEdits } from "./flush-renderer-edits.ts";
+import { runRendererPortAction } from "./renderer-port-action.ts";
 import { recentFilesStore } from "./recent-files-store";
 import { desktopAiService } from "../ai/desktop-ai-service.ts";
 import { isDiscardProtectionRequired } from "@md-editor/core";
@@ -180,6 +182,8 @@ export function useDesktopEditorController({
         useDocumentUiStore.getState().openHistoryDrawer();
       },
       exportHtml: async () => {
+        // 导出前先 flush（单元格编辑 + 硬换行标记规范化），导出字节与源码模式一致。
+        flushRendererEdits(getRendererPorts);
         const activeDocSnapshot = runtime.document.getSnapshot();
         const styling = resolveExportStyling(settings);
         const result = await exportDocumentAsHtml(
@@ -198,6 +202,7 @@ export function useDesktopEditorController({
         }
       },
       exportPdf: async () => {
+        flushRendererEdits(getRendererPorts);
         const activeDocSnapshot = runtime.document.getSnapshot();
         const styling = resolveExportStyling(settings);
         const result = await exportDocumentAsPdf(
@@ -315,24 +320,20 @@ export function useDesktopEditorController({
           showToast("块移动未执行（可能已在文档边界）。");
         }
       },
-      duplicateBlock: () => {
-        const portsAccess = getRendererPorts();
-        if (portsAccess.status !== "available") {
-          return;
-        }
-        if (!portsAccess.ports.duplicateBlock()) {
-          showToast("块复制未执行。");
-        }
-      },
-      deleteBlock: () => {
-        const portsAccess = getRendererPorts();
-        if (portsAccess.status !== "available") {
-          return;
-        }
-        if (!portsAccess.ports.deleteBlock()) {
-          showToast("块删除未执行。");
-        }
-      },
+      duplicateBlock: () =>
+        runRendererPortAction(
+          getRendererPorts(),
+          (ports) => ports.duplicateBlock(),
+          "块复制未执行。",
+          showToast,
+        ),
+      deleteBlock: () =>
+        runRendererPortAction(
+          getRendererPorts(),
+          (ports) => ports.deleteBlock(),
+          "块删除未执行。",
+          showToast,
+        ),
       executeFormatting: (commandId) => {
         const portsAccess = getRendererPorts();
         if (portsAccess.status === "available") {

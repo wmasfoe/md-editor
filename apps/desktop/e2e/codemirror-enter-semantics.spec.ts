@@ -527,6 +527,68 @@ test.describe("Enter / Shift+Enter 块级语义（桌面 e2e 壳）", () => {
     expect(listBlank).toEqual([false, false, false]);
   });
 
+  test("分隔行：一次按键落入相邻块，反向一次跨回上一段末", async ({ page }) => {
+    // 纯 widget（分隔线）：一次 ↓ 整块选中；再 ↑ 一次回到上一段末。
+    await load(page, "上\n\n---\n\n下");
+    await placeCaret(page, 1);
+    await page.keyboard.press("ArrowDown");
+    expect(
+      await page.evaluate(() => document.querySelectorAll("[aria-selected='true']").length),
+    ).toBe(1);
+    expect(await caret(page)).toBe(6);
+    await page.keyboard.press("ArrowUp");
+    expect(await caret(page)).toBe(1);
+
+    // 表格：一次 ↓ 进入首格（可落点是单元格），不是停在折叠行上。
+    await load(page, "上\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n下");
+    await placeCaret(page, 1);
+    await page.keyboard.press("ArrowDown");
+    const tableLanding = await page.evaluate(() => {
+      const cell = document.activeElement?.closest?.(".cm-md-table-widget__cell-editor");
+      return {
+        inCell: Boolean(cell),
+        cellText: cell?.textContent ?? "",
+        selectedWidgets: document.querySelectorAll("[aria-selected='true']").length,
+      };
+    });
+    expect(tableLanding.inCell).toBe(true);
+    expect(tableLanding.cellText).toContain("A");
+    expect(tableLanding.selectedWidgets).toBe(0);
+
+    // 围栏代码：一次 ↓ 落到块内可编辑位置（既有的块内落点，不选中整块）。
+    await load(page, "上\n\n```js\nconst a = 1;\n```\n\n下");
+    await placeCaret(page, 1);
+    await page.keyboard.press("ArrowDown");
+    const fence = await readDoc(page);
+    const fenceCaret = await caret(page);
+    expect(fenceCaret).toBeGreaterThan(fence.indexOf("```js"));
+    expect(fenceCaret).toBeLessThan(fence.indexOf("```", fence.indexOf("```js") + 3));
+    expect(
+      await page.evaluate(() => document.querySelectorAll("[aria-selected='true']").length),
+    ).toBe(0);
+
+    // HTML 块：一次 ↓ 整块选中。
+    await load(page, "上\n\n<div>hello</div>\n\n下");
+    await placeCaret(page, 1);
+    await page.keyboard.press("ArrowDown");
+    expect(
+      await page.evaluate(() => document.querySelectorAll("[aria-selected='true']").length),
+    ).toBe(1);
+
+    // 折叠行 + 手写空行：先落在手写空行上，再按一次才进块。
+    await load(page, "上\n\n\n---\n\n下");
+    await placeCaret(page, 1);
+    await page.keyboard.press("ArrowDown");
+    expect(await caret(page)).toBe(3);
+    expect(
+      await page.evaluate(() => document.querySelectorAll("[aria-selected='true']").length),
+    ).toBe(0);
+    await page.keyboard.press("ArrowDown");
+    expect(
+      await page.evaluate(() => document.querySelectorAll("[aria-selected='true']").length),
+    ).toBe(1);
+  });
+
   test("旧文档里第二条及以后的手写空行仍可停靠（只有第一条折叠行被跳过）", async ({ page }) => {
     await load(page, "甲\n\n\n乙");
     await placeCaret(page, 4);

@@ -405,9 +405,11 @@ function MainWebEditorApp({
   // 导出 Markdown 文件
   const handleExport = useCallback(() => {
     const filename = activeFilePath ? activeFilePath.split("/").pop()! : "inkpoint-document.md";
-    exportMarkdown(currentMarkdown, filename);
+    // 导出前 flush（单元格编辑 + 硬换行标记规范化），导出字节与编辑器一致。
+    ports?.flushPendingEdits();
+    exportMarkdown(documentState.getSnapshot().markdown, filename);
     showToast(t("toasts.exportedDoc", { filename }));
-  }, [activeFilePath, currentMarkdown, showToast, t]);
+  }, [activeFilePath, documentState, ports, showToast, t]);
 
   // 复制 Markdown 到剪贴板
   const handleCopy = async () => {

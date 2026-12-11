@@ -298,13 +298,6 @@ export function separatorVerticalTarget(
     destinationNumber = next;
   }
   const destination = state.doc.line(destinationNumber);
-  // 落点是整块原子 / 专用块的起始行时不在这里接管：那些块的进入与选中由
-  // `atom-selection.ts` 的既有键位语义负责（避免改变「先落到块前空行、再选中块」的既有
-  // 按键次数，也不与插件面板的 reveal 逻辑抢落点）。
-  const index = state.field(markdownRangeIndexField, false);
-  if (index && destinationIsAtomLine(state, index, destination)) {
-    return null;
-  }
   // 列号按**内容列**计算（引用 / 列表 marker 在所见即所得里隐藏，用户看到的行首是内容列）。
   const tree = ensureSyntaxTree(state, state.doc.length, 0) ?? syntaxTree(state);
   const contentStart = (target: typeof line): number => {
@@ -332,25 +325,34 @@ export function separatorVerticalTarget(
   return EditorSelection.cursor(destinationContentStart + offset, undefined, undefined, offset);
 }
 
-/** 整块原子 / 专用块的落点行（表格、代码、HTML、MDX、分隔线、指令、Frontmatter、数学）。 */
-const ATOM_LINE_KINDS: ReadonlySet<string> = new Set([
-  "thematic-break",
-  "table",
-  "deferred-table",
+/** 整块专用块（代码 / 数学 / 指令 / MDX / Frontmatter / 兜底源码）的落点行记录。 */
+const BLOCK_LANDING_KINDS: ReadonlySet<string> = new Set([
   "deferred-code",
+  "code",
+  "deferred-table",
+  "table",
   "deferred-html",
   "html",
   "mdx-jsx",
   "directive",
   "block-math",
   "frontmatter",
+  "raw-fallback",
+  "thematic-break",
 ]);
 
-function destinationIsAtomLine(
-  state: EditorState,
-  index: MarkdownRangeIndex,
-  destination: ReturnType<EditorState["doc"]["lineAt"]>,
-): boolean {
-  const position = Math.min(destination.to, destination.from + 1);
-  return index.at(position).some((record) => ATOM_LINE_KINDS.has(record.kind));
+/**
+ * 该位置是否落在整块专用块的行上（表格 / 代码 / 数学 / 指令 / MDX / Frontmatter / 兜底源码）。
+ *
+ * 用于区分「落入块自身的落点语义」与「落入普通正文行」：前者的落点由该块决定
+ * （单元格、块内可编辑位置、整块选中），后者用段落边界的行末 / 行首规则。
+ */
+export function isBlockLandingLine(state: EditorState, position: number): boolean {
+  const index = state.field(markdownRangeIndexField, false);
+  if (!index) {
+    return false;
+  }
+  return index
+    .at(Math.max(0, Math.min(position, state.doc.length)))
+    .some((record) => BLOCK_LANDING_KINDS.has(record.kind));
 }

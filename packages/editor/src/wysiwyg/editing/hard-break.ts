@@ -323,6 +323,55 @@ export function hardBreakDeletionRange(
   return null;
 }
 
+/**
+ * 段落末的**悬空**硬换行反斜杠（后面没有同段内容，CommonMark 把它当字面字符）。
+ *
+ * 这些是 Shift+Enter 在段末留下的错误产物：编辑器里不可见，导出却会变成字面 `\`。
+ * 只收集非 `HardBreak` 节点的孤立反斜杠（代码 / 行内代码 / 字面块里的是内容，排除）。
+ */
+export function danglingHardBreakBackslashes(state: EditorState): readonly number[] {
+  const positions: number[] = [];
+  for (let number = 1; number <= state.doc.lines; number += 1) {
+    const position = danglingBackslashInLine(state, number);
+    if (position === null) {
+      continue;
+    }
+    // 只排除真正的 HardBreak 节点；`hardBreakRanges` 也会返回悬空反斜杠，不能拿它判。
+    const isNode = hardBreakNodes(state, position, position + 2).some(
+      (range) => range.from === position,
+    );
+    if (!isNode) {
+      positions.push(position);
+    }
+  }
+  return positions;
+}
+
+/**
+ * 保存 / 导出前的规范化：把块末悬空反斜杠从文档里**真正删掉**（一次可撤销的编辑）。
+ *
+ * 只在所见即所得模式执行：源码模式是用户显式编辑的字面字节（`C:\` 这类真实内容），
+ * 不在保存时静默改写。规范化是一次普通事务，撤销即可恢复，源码模式与文件内容始终一致。
+ */
+export function normalizeDanglingHardBreaks(view: EditorView): boolean {
+  const { state } = view;
+  if (state.field(editorModeField, false) !== "wysiwyg") {
+    return false;
+  }
+  const positions = danglingHardBreakBackslashes(state);
+  if (positions.length === 0) {
+    return false;
+  }
+  view.dispatch(
+    state.update({
+      changes: positions.map((position) => ({ from: position, to: position + 1 })),
+      annotations: [authorizeWysiwygProtectedChange.of(true)],
+      userEvent: "delete.dangling-hard-break",
+    }),
+  );
+  return true;
+}
+
 /** 参与披露 / 跨越判定的模式守卫：源码模式一律交回原生行为。 */
 export function hardBreakFeaturesActive(state: EditorState): boolean {
   return state.field(editorModeField, false) !== "source";

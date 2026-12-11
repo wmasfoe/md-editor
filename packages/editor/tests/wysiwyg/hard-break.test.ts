@@ -19,7 +19,9 @@ import { createWysiwygProjectionExtensions } from "../../src/wysiwyg/index.ts";
 import {
   HARD_BREAK_MARKER_CLASS,
   canonicalizeHardBreakSelection,
+  danglingHardBreakBackslashes,
   hardBreakRanges,
+  normalizeDanglingHardBreaks,
   restoreHardBreaksInPastedText,
 } from "../../src/wysiwyg/editing/hard-break.ts";
 
@@ -179,6 +181,51 @@ describe("正文 Shift+Enter：CommonMark 硬换行", () => {
       expect(view.state.doc.toString()).toBe(doc);
     } finally {
       destroy();
+    }
+  });
+});
+
+describe("段末悬空反斜杠：保存 / 导出前规范化", () => {
+  it("段末悬空反斜杠被真正删掉（一次可撤销编辑），真正的硬换行不动", () => {
+    const dangling = createHarness("甲\\\n\n乙", 1);
+    try {
+      expect(danglingHardBreakBackslashes(dangling.view.state)).toEqual([1]);
+      expect(normalizeDanglingHardBreaks(dangling.view)).toBe(true);
+      expect(dangling.view.state.doc.toString()).toBe("甲\n\n乙");
+      undo({
+        state: dangling.view.state,
+        dispatch: (transaction) => dangling.view.dispatch(transaction),
+      });
+      expect(dangling.view.state.doc.toString()).toBe("甲\\\n\n乙");
+    } finally {
+      dangling.destroy();
+    }
+
+    const real = createHarness("甲\\\n乙", 3);
+    try {
+      expect(danglingHardBreakBackslashes(real.view.state)).toEqual([]);
+      expect(normalizeDanglingHardBreaks(real.view)).toBe(false);
+      expect(real.view.state.doc.toString()).toBe("甲\\\n乙");
+    } finally {
+      real.destroy();
+    }
+  });
+
+  it("源码模式 / 代码块里的反斜杠是用户内容，不改写", () => {
+    const source = createHarness("甲\\\n\n乙", 1);
+    try {
+      source.view.dispatch({ effects: setEditorModeEffect.of("source") });
+      expect(normalizeDanglingHardBreaks(source.view)).toBe(false);
+      expect(source.view.state.doc.toString()).toBe("甲\\\n\n乙");
+    } finally {
+      source.destroy();
+    }
+    const code = createHarness("```\ncode\\\n```\n", 0);
+    try {
+      expect(normalizeDanglingHardBreaks(code.view)).toBe(false);
+      expect(code.view.state.doc.toString()).toBe("```\ncode\\\n```\n");
+    } finally {
+      code.destroy();
     }
   });
 });

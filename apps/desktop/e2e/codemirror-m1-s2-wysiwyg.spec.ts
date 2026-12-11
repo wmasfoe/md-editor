@@ -557,10 +557,8 @@ test.describe("CodeMirror M1/S2 link, image, and thematic-break surface", () => 
         await clickLineText(page, lineWithText(page, startingText), startingText);
         const content = page.locator(".cm-content");
         await content.press(direction === "forward" ? "End" : "Home");
+        // 段落之间的空行是折叠的分隔行（不在光标序列里）：一次方向键直接落到分隔线块。
         await content.press(direction === "forward" ? "ArrowDown" : "ArrowUp");
-        if (direction === "forward") {
-          await content.press("ArrowDown");
-        }
 
         await expect(thematicBreak).toHaveAttribute("aria-selected", "true");
         await expect(thematicBreak).toHaveClass(/cm-md-thematic-break-widget--selected/u);
