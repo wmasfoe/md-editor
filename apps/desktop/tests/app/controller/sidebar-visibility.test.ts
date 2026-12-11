@@ -45,7 +45,6 @@ beforeEach(() => {
   useSidebarChromeStore.setState({
     hold: null,
     announcementId: 0,
-    lastToggleAt: Number.NEGATIVE_INFINITY,
     focusInSidebar: false,
     revealFocusRequest: 0,
   });
@@ -58,6 +57,13 @@ describe("收起：只有停留窗口，没有飞行", () => {
     expect(Object.hasOwn(useSidebarChromeStore.getState(), "flight")).toBe(false);
     setSidebarVisible(false, "top-bar-toggle");
     expect(Object.hasOwn(useSidebarChromeStore.getState(), "flight")).toBe(false);
+  });
+
+  it("store 里没有 lastToggleAt（随「快速连按不飞」一起下线的节流时间戳）", () => {
+    expect(Object.hasOwn(useSidebarChromeStore.getState(), "lastToggleAt")).toBe(false);
+    setSidebarVisible(false, "top-bar-toggle");
+    setSidebarVisible(true, "reveal");
+    expect(Object.hasOwn(useSidebarChromeStore.getState(), "lastToggleAt")).toBe(false);
   });
 
   it("停留窗口从**当下**开始（不放映、不等交接），时长取首次 2400ms", () => {
@@ -89,7 +95,6 @@ describe("收起：只有停留窗口，没有飞行", () => {
       useSidebarStore.setState({ isSidebarVisible: true });
       useSidebarChromeStore.setState({
         hold: null,
-        lastToggleAt: Number.NEGATIVE_INFINITY,
       });
       setSidebarVisible(false, intent);
       expect({ intent, holdMs: collapseHold().durationMs }).toEqual({

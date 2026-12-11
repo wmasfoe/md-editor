@@ -1,7 +1,6 @@
 /**
  * @file sidebar-chrome-store.ts
- * @description 折叠侧栏「左缘把手」的共享外壳状态：收起后的停留窗口、播报序号、
- * 焦点去向与最近一次切换时间。
+ * @description 折叠侧栏「左缘把手」的共享外壳状态：收起后的停留窗口、播报序号与焦点去向。
  *
  * 为什么需要独立 store：
  * 1. 把手（`CollapsedSidebarReveal`）与收起入口（顶栏按钮 / 快捷键 / 命令面板 / 原生菜单 /
@@ -27,9 +26,7 @@ export interface SidebarChromeState {
   hold: SidebarRevealHold | null;
   /** 每次收起自增；播报文案在 React 侧按当前语言解析（store 不碰 i18n） */
   announcementId: number;
-  /** 最近一次侧栏显隐切换的时间戳（`performance.now()` 基准） */
-  lastToggleAt: number;
-  /** 收起瞬间焦点是否在侧栏内（用于把焦点交还编辑器，§9） */
+  /** 收起 / 展开瞬间焦点是否在侧栏内（收起时用于把焦点交还编辑器，§9） */
   focusInSidebar: boolean;
   /** 把手触发展开时的焦点托付序号；侧栏顶行「文件」按钮消费它（§3.5） */
   revealFocusRequest: number;
@@ -37,7 +34,7 @@ export interface SidebarChromeState {
   beginCollapse: (input: { readonly holdMs: number; readonly focusInSidebar: boolean }) => void;
   /** 展开 / 打断：立刻取消停留窗口 */
   cancelReveal: () => void;
-  /** 记录一次显隐切换 */
+  /** 记录一次显隐切换的焦点去向（展开路径用；收起路径由 `beginCollapse` 写入） */
   markToggled: (focusInSidebar: boolean) => void;
   /** 把手展开：把焦点托付给侧栏第一颗可聚焦控件 */
   requestRevealFocus: () => void;
@@ -52,7 +49,6 @@ let sequence = 0;
 export const useSidebarChromeStore = create<SidebarChromeState>((set) => ({
   hold: null,
   announcementId: 0,
-  lastToggleAt: Number.NEGATIVE_INFINITY,
   focusInSidebar: false,
   revealFocusRequest: 0,
 
@@ -61,7 +57,6 @@ export const useSidebarChromeStore = create<SidebarChromeState>((set) => ({
     const id = ++sequence;
     set((state) => ({
       announcementId: state.announcementId + 1,
-      lastToggleAt: now,
       focusInSidebar,
       hold: { id, from: now, until: now + holdMs },
     }));
@@ -72,7 +67,7 @@ export const useSidebarChromeStore = create<SidebarChromeState>((set) => ({
   },
 
   markToggled: (focusInSidebar) => {
-    set({ lastToggleAt: nowMs(), focusInSidebar });
+    set({ focusInSidebar });
   },
 
   requestRevealFocus: () => {

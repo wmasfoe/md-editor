@@ -53,7 +53,6 @@ beforeEach(() => {
   useSidebarChromeStore.setState({
     hold: null,
     announcementId: 0,
-    lastToggleAt: Number.NEGATIVE_INFINITY,
     focusInSidebar: false,
     revealFocusRequest: 0,
   });
