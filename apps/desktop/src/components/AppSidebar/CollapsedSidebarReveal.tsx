@@ -29,6 +29,7 @@ import {
   REVEAL_TRIGGER_WIDTH,
 } from "./sidebar-reveal-geometry";
 import { REVEAL_ARROW_INTERACTIVE_CLASS, REVEAL_ARROW_REST_CLASS } from "./sidebar-reveal-visuals";
+import { SIDEBAR_FOCUS_VACATES_ATTRS, isKeyboardFocusVisible } from "./sidebar-focus";
 
 export interface CollapsedSidebarRevealProps {
   /** 有悬浮标题栏时容器从顶栏下方 44px 开始，不侵占拖拽区 */
@@ -132,10 +133,15 @@ function useHoldWindow(hold: SidebarRevealHold | null): { readonly active: boole
  * 折叠态左缘展开箭头（只负责展开）。
  *
  * 三层结构，视觉与命中彻底解耦（§3.4）：
- * 1. 感应触发区 `32 × min(240px, 正文区 50%)`（透明，指针进出决定显现，点击也会展开）；
+ * 1. 感应热区 `32 × min(240px, 正文区 50%)`：**纯几何区域**，`pointer-events: none`，
+ *    只用来回答「指针在不在左缘」，不接收任何事件 —— 点击不经它展开；
  * 2. 视觉盒子 `32 × 60`，距窗口左缘 `0.5px`，**无底板、无边框、无投影**，
  *    里面只有一条 `32 × 40` 的填充箭头墨迹（`--theme-muted`）；
  * 3. 透明可点击面积 `32 × 96`（伪元素：上下各外扩 18，宽度跟随视觉盒，不再向右外扩）。
+ *
+ * 能叫回侧栏的只有两处（这一点容易被上面那条热区描述误导）：视觉把手本身（它的透明外翻
+ * 命中区落在热区之内），以及**侧栏动画进行中**那次 window 级「点左缘 = 再次展开」的兜底；
+ * 静息态的点击一律落到正文，不拦截光标 / 选词。
  *
  * **指针追踪走 window 级 `pointermove` + 热区矩形命中测试**，不依赖 `pointerenter`：
  * 元素在静止指针下新出现时，浏览器不会补发 enter 事件（这正是旧版「第一次 hover 不显示」、
@@ -160,17 +166,38 @@ export function CollapsedSidebarReveal({
   const [isLeaving, setIsLeaving] = useState<"idle" | "fading" | "hidden">("hidden");
   const [isPointerInside, setIsPointerInside] = useState(false);
   const [isPointerRevealed, setIsPointerRevealed] = useState(false);
-  const [isFocused, setIsFocused] = useState(false);
+  /** 键盘焦点（`:focus-visible`）才算显现意图；见下方 `wantVisible` */
+  const [isKeyboardFocused, setIsKeyboardFocused] = useState(false);
   /** 点击展开后，指针离开触发区一次之前不再显现（避免展开时闪回） */
   const [isSuppressed, setIsSuppressed] = useState(false);
   const [isExiting, setIsExiting] = useState(false);
   const [isMounted, setIsMounted] = useState(isCollapsed);
 
   const triggerRef = useRef<HTMLDivElement>(null);
+  const handleButtonRef = useRef<HTMLButtonElement>(null);
   /** 最后一次已知指针坐标（window 级追踪；页面加载后指针没动过时为 null） */
   const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
   const isPointerInsideRef = useRef(false);
   isPointerInsideRef.current = isPointerInside;
+
+  /**
+   * 收起时没有编辑器可接手（欢迎页）→ 焦点回落到这把手上（§9）。
+   *
+   * 放在这里而不是让播报区直接 `querySelector`：把手是「折叠态才挂载」的，请求常常先到、
+   * DOM 后到；用 store 序号 + `isMounted` 一起消费，挂载晚一帧也不会丢。
+   */
+  const handleFocusRequest = useSidebarChromeStore((state) => state.handleFocusRequest);
+  const handledHandleFocus = useRef(handleFocusRequest);
+  useEffect(() => {
+    if (!isMounted || handleFocusRequest === handledHandleFocus.current) {
+      return;
+    }
+    const frame = window.requestAnimationFrame(() => {
+      handledHandleFocus.current = handleFocusRequest;
+      handleButtonRef.current?.focus();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [isMounted, handleFocusRequest]);
 
   /**
    * 坐标是否落在感应热区内（热区矩形恒定 `32 × min(240px, 50%)`）。
@@ -298,7 +325,14 @@ export function CollapsedSidebarReveal({
 
   const pointerShown = isPointerRevealed && !isSuppressed;
   const holdShown = holdWindow.active;
-  const wantVisible = isFocused || pointerShown || holdShown;
+  /**
+   * 显现意图 = 键盘焦点 / 指针停留 / 收起提示。
+   *
+   * 为什么焦点要区分「键盘」：收起时若没有编辑器接手（欢迎页），焦点会落到这把手上 ——
+   * 那是为了不把焦点丢给 body，不是要用户看见箭头。看得到的焦点（`:focus-visible`）
+   * 才显现，否则鼠标收起后箭头会一直亮着，宽窗静止态就不再是「全隐藏」。
+   */
+  const wantVisible = isKeyboardFocused || pointerShown || holdShown;
 
   /**
    * 显现相位在**渲染期**推导，不用 effect。
@@ -448,7 +482,9 @@ export function CollapsedSidebarReveal({
       >
         <div className="pointer-events-none absolute left-0 top-1/2 -translate-y-1/2">
           <button
+            ref={handleButtonRef}
             type="button"
+            {...SIDEBAR_FOCUS_VACATES_ATTRS}
             data-testid="sidebar-reveal-handle"
             data-reveal-phase={resolvedPhase}
             // 视觉盒子 32 × 60、距窗口左缘 0.5px。**没有底板**：背景透明、无边框、无投影，
@@ -480,8 +516,8 @@ export function CollapsedSidebarReveal({
               }
               onReveal();
             }}
-            onFocus={() => setIsFocused(true)}
-            onBlur={() => setIsFocused(false)}
+            onFocus={(event) => setIsKeyboardFocused(isKeyboardFocusVisible(event.currentTarget))}
+            onBlur={() => setIsKeyboardFocused(false)}
           >
             {/* 焦点环叠层：定稿的短环 32 × 60、右侧 12px 圆角、2px 内收 `--theme-primary`，
                 贴窗口左缘那一侧也是完整直边（不被窗口边裁切、不被子层覆盖）。

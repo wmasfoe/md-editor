@@ -6,6 +6,7 @@ import { keyboardShortcutLabel } from "../app/settings/app-settings";
 import { useAppSettings } from "../app/settings-context";
 import { cx } from "../lib/cx";
 import { COLLAPSE_ICON_CLASS } from "./AppSidebar/sidebar-reveal-visuals";
+import { SIDEBAR_FOCUS_VACATES_ATTRS } from "./AppSidebar/sidebar-focus";
 
 /**
  * 顶栏「收起侧栏」图标按钮（展开态唯一收起入口）。
@@ -51,6 +52,8 @@ export function TitleBarSidebarCollapseButton() {
       data-testid="title-bar-sidebar-toggle"
       // 稳定的定位钩子（§5）：e2e 用它点击收起 / 断言折叠后不再渲染。
       data-sidebar-collapse-button
+      // 收起后这颗按钮直接卸载：焦点失所时由 `setSidebarVisible` 接管（见 `sidebar-focus.ts`）。
+      {...SIDEBAR_FOCUS_VACATES_ATTRS}
       className={cx(
         "grid size-7 shrink-0 place-items-center rounded-lg border-0 bg-transparent text-[var(--theme-muted)]",
         // 颜色 / 变换 / 透明度共用一个过渡声明：opacity 的进场需要 140ms 延迟，

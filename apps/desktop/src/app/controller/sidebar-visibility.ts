@@ -19,6 +19,10 @@ import {
   writeRevealHintSeen,
 } from "../../components/AppSidebar/sidebar-reveal-geometry";
 import { capturePanelSnapshot } from "../../components/AppSidebar/sidebar-panel-motion";
+import {
+  SIDEBAR_FOCUS_VACATES_SELECTOR,
+  SIDEBAR_SURFACE_SELECTOR,
+} from "../../components/AppSidebar/sidebar-focus";
 import { useSidebarChromeStore } from "../stores/sidebar-chrome-store";
 import { useSidebarMotionStore } from "../stores/sidebar-motion-store";
 import { useSidebarStore } from "../stores/sidebar-store";
@@ -31,9 +35,12 @@ import { useSidebarStore } from "../stores/sidebar-store";
  * - `viewport`：窗口缩到 <960px 自动收起；
  * - `drawer`：窄窗抽屉遮罩关闭；
  * - `reveal`：把手展开（只用于展开方向）；
- * - `file-tree`：打开文件夹时自动展开（只用于展开方向，不抢焦点）。
+ * - `file-tree`：打开文件夹时自动展开（只用于展开方向）。
  *
- * 所有来源的**收起表现都一样**（侧栏滑出 + 左缘把手提示），差别只在「要不要交还焦点」。
+ * 所有来源的**收起表现都一样**（侧栏滑出 + 左缘把手提示），而且**焦点去向不再按来源分叉**：
+ * 只看「这次切换会不会让当前持焦元素消失」（`focusVacatesOnToggle`）。`intent` 保留为调用点
+ * 必须声明的语义标注（测试与文档按来源覆盖），唯一例外是 `reveal`：macOS 上鼠标点击不一定会
+ * 让按钮拿到焦点，但把手随后卸载，所以这条入口总要交一次焦点。
  */
 export type SidebarVisibilityIntent =
   | "top-bar-toggle"
@@ -45,25 +52,15 @@ export type SidebarVisibilityIntent =
   | "reveal"
   | "file-tree";
 
-/** 侧栏根节点标记：用来判断收起瞬间焦点是否还在侧栏里（§9 焦点交还编辑器） */
-export const SIDEBAR_SURFACE_SELECTOR = "[data-sidebar-surface]";
-
 /**
- * 顶栏「收起侧栏」按钮标记（DESIGN.md §4.1）。
+ * 这次切换会不会让当前持焦元素消失（→ 必须先安排焦点去向，§9）。
  *
- * 这颗按钮在顶栏、**不在侧栏里**，但收起后它会被直接卸载 —— 被聚焦的元素从文档里消失，
- * `document.activeElement` 掉回 `body`，键盘用户的 Tab 顺序从页面开头重来。所以它和
- * 「焦点在侧栏内」是同一种失败（§9），必须走同一条交还编辑器的路径。
- * 鼠标点击在 WebView2 上同样会把焦点落到这颗 `<button>` 上，这条判定不只服务键盘。
+ * 两个来源，都不是「按入口枚举」而是按 DOM 事实：
+ * 1. 焦点在侧栏里（收起后整块 aside 变 `inert`）；
+ * 2. 焦点在打了 `data-sidebar-focus-vacates` 的控件上 —— 顶栏收起按钮 / 窄窗抽屉遮罩 /
+ *    左缘把手，这些都随切换立即卸载（标记的完整清单见 `sidebar-focus.ts`）。
  */
-export const SIDEBAR_COLLAPSE_BUTTON_SELECTOR = "[data-sidebar-collapse-button]";
-
-/**
- * 收起后焦点会不会丢失（→ 需要把焦点交还编辑器）。
- *
- * 两个来源：焦点在侧栏里（侧栏随后 `inert`），或焦点在顶栏收起按钮上（按钮随后卸载）。
- */
-function losesFocusOnCollapse(): boolean {
+function focusVacatesOnToggle(): boolean {
   if (typeof document === "undefined") {
     return false;
   }
@@ -73,7 +70,7 @@ function losesFocusOnCollapse(): boolean {
   }
   return (
     active.closest(SIDEBAR_SURFACE_SELECTOR) !== null ||
-    active.closest(SIDEBAR_COLLAPSE_BUTTON_SELECTOR) !== null
+    active.closest(SIDEBAR_FOCUS_VACATES_SELECTOR) !== null
   );
 }
 
@@ -82,7 +79,7 @@ function losesFocusOnCollapse(): boolean {
  *
  * 收起：开始一次「左缘把手停留窗口」（首次 2400ms / 之后 900ms，从当下起算），
  * 并把焦点去向与播报序号写给 `SidebarCollapseAnnouncer`。
- * 展开：立刻取消停留窗口；只有「把手展开」请求把焦点交给侧栏（§3.5）。
+ * 展开：立刻取消停留窗口；这次切换会让焦点失所时把焦点交给侧栏（§3.5）。
  *
  * 布局与动效都交给 `sidebarPanelMotion`：这里只在改状态**之前**拍一张几何快照（aside 宽度、
  * 内容列 / 标题块位置——切完布局就再也量不到旧值了），然后发一个运动请求，由
@@ -95,18 +92,21 @@ export function setSidebarVisible(next: boolean, intent: SidebarVisibilityIntent
   }
 
   const chrome = useSidebarChromeStore.getState();
-  const focusLosesOnCollapse = losesFocusOnCollapse();
+  const focusVacates = focusVacatesOnToggle();
   // t0 快照必须最先拍：后面任何一次状态写入都可能在提交里改变布局。
   const snapshot = capturePanelSnapshot();
   const reducedMotion = prefersReducedMotion();
 
   if (next) {
-    chrome.markToggled(focusLosesOnCollapse);
+    chrome.markToggled(focusVacates);
     // 展开立刻取消停留窗口：把手随后 100ms 淡出（由 CollapsedSidebarReveal 负责）。
     chrome.cancelReveal();
-    if (intent === "reveal") {
-      // 把手点开：把手随后卸载，焦点不能掉回 body —— 交给侧栏顶行的「文件」按钮。
-      // 快捷键 / 菜单展开不抢焦点（用户可能正落在编辑器里打字）。
+    // 展开时的焦点去向只看「这把焦点会不会失所」，不按来源分叉：
+    // 焦点在把手上（点开它，或者用 ⌘⇧B / 菜单展开）都交给侧栏顶行「文件」按钮；
+    // 焦点本来就在编辑器里（快捷键 / 命令面板）则不抢，用户可能正在打字。
+    // `reveal` 额外总要交一次：macOS 上鼠标点击不一定会让按钮拿到焦点，
+    // 但把手随后就卸载了，不能把焦点留在无主的位置。
+    if (focusVacates || intent === "reveal") {
       chrome.requestRevealFocus();
     }
     sidebar.setIsSidebarVisible(true);
@@ -120,7 +120,7 @@ export function setSidebarVisible(next: boolean, intent: SidebarVisibilityIntent
 
   const hintSeen = readRevealHintSeen();
   const holdMs = resolveHoldMs(hintSeen);
-  chrome.beginCollapse({ holdMs, focusLosesOnCollapse });
+  chrome.beginCollapse({ holdMs, focusVacatesOnToggle: focusVacates });
   // 首次提示只出现一次：收起即记账，不等提示结束（中途退出也不会重放）。
   if (!hintSeen) {
     writeRevealHintSeen();

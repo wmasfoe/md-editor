@@ -16,7 +16,9 @@
  * 6. 右缘 1px 发丝分隔线由独立覆盖层（`[data-testid="sidebar-hairline"]`）实现，
  *    `absolute inset-y-0 right-0 z-[5] w-px` 贯穿整个侧栏高度（含 44px 顶栏与底部 dock 区），
  *    且 `aside` 不再使用 inset `box-shadow`（会绘制在子元素背景之下而被顶栏/渐隐层遮断）；
- * 7. 拖拽进入折叠预提示态（`isPendingCollapse`）时施加 `data-pending-collapse="true"` 与轻淡左移样式。
+ * 7. 拖拽进入折叠预提示态（`isPendingCollapse`）时施加 `data-pending-collapse="true"` 与轻淡左移样式；
+ * 8. 窄窗抽屉遮罩带统一的「切换后卸载」焦点标记，点击关闭后焦点有去处（不留在 body）；
+ * 9. 展开时焦点请求（`revealFocusRequest`）交给侧栏顶行「文件」按钮 —— 收起 / 展开都不留焦点黑洞。
  */
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -32,7 +34,10 @@ import {
   type DesktopEditorActions,
 } from "../../src/app/context/DesktopEditorActionsContext";
 import { useDocumentUiStore } from "../../src/app/stores/document-ui-store";
+import { useSidebarChromeStore } from "../../src/app/stores/sidebar-chrome-store";
+import { useSidebarMotionStore } from "../../src/app/stores/sidebar-motion-store";
 import { useSidebarStore } from "../../src/app/stores/sidebar-store";
+import { setSidebarVisible } from "../../src/app/controller/sidebar-visibility";
 
 vi.mock("../../src/components/FileTreePanel", () => ({
   FileTreePanel: () => createElement("div", { "data-testid": "file-tree-panel" }),
@@ -64,6 +69,14 @@ let root: Root | null = null;
 beforeEach(() => {
   useSidebarStore.setState({ sidebarMode: "files", isSidebarVisible: true });
   useDocumentUiStore.setState({ hasActiveDocument: false });
+  useSidebarChromeStore.setState({
+    hold: null,
+    announcementId: 0,
+    focusVacatesOnToggle: false,
+    revealFocusRequest: 0,
+    handleFocusRequest: 0,
+  });
+  useSidebarMotionStore.setState({ request: null, active: false });
 });
 
 afterEach(async () => {
@@ -333,5 +346,59 @@ describe("AppSidebar 单行 44px 顶栏与无边框原生图标", () => {
 
     // 覆盖层是 aside 的直接子元素，因此随 aside 的宽度过渡与折叠淡出一起移动
     expect(hairline.parentElement).toBe(sidebar);
+  });
+});
+
+/** 等一个条件成立（焦点落点由 rAF + 动画结束后的 effect 决定，不能同步断言） */
+async function waitFor(check: () => boolean, timeoutMs = 800): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (check()) {
+      return;
+    }
+    await act(async () => new Promise<void>((resolve) => setTimeout(resolve, 20)));
+  }
+  expect(check()).toBe(true);
+}
+
+describe("侧栏切换的焦点去向（§9）", () => {
+  it("窄窗抽屉遮罩：带统一标记，点击关闭后焦点进入交还流程（不留在 body）", async () => {
+    const dom = await renderSidebar();
+    const overlay = dom.querySelector<HTMLButtonElement>(
+      `button[aria-label="${t("sidebar.closeSidebar")}"]`,
+    );
+    expect(overlay).not.toBeNull();
+    // 判定只看这个标记：遮罩随抽屉一起消失，它自己不能是把焦点带走的那一个
+    expect(overlay!.hasAttribute("data-sidebar-focus-vacates")).toBe(true);
+
+    await act(async () => overlay!.focus());
+    expect(document.activeElement).toBe(overlay);
+
+    await act(async () => overlay!.click());
+
+    expect(useSidebarStore.getState().isSidebarVisible).toBe(false);
+    // 焦点去向由播报区接管：标记命中 → 记录「切换会让焦点失所」→ 交给编辑器 / 回落把手
+    expect(useSidebarChromeStore.getState().focusVacatesOnToggle).toBe(true);
+  });
+
+  it("展开时的焦点请求落在侧栏顶行「文件」按钮（⌘⇧B / 菜单展开也走同一条）", async () => {
+    useSidebarStore.setState({ isSidebarVisible: false });
+    const dom = await renderSidebar();
+    expect(dom).toBeDefined();
+
+    // 折叠态下焦点在把手上（真把手在 `CollapsedSidebarReveal` 里，这里用一个带同一标记的替身：
+    // 判定只认标记，见 sidebar-visibility.test.ts 的三入口用例）
+    const handle = document.createElement("button");
+    handle.setAttribute("data-sidebar-focus-vacates", "");
+    document.body.append(handle);
+    await act(async () => handle.focus());
+
+    await act(async () => setSidebarVisible(true, "shortcut"));
+    // 展开动画结束时 aside 才解除 inert，焦点在那一帧之后落地
+    await act(async () => useSidebarMotionStore.getState().settle());
+
+    const filesButton = buttonByLabel(t("sidebar.files"));
+    await waitFor(() => document.activeElement === filesButton);
+    expect(document.activeElement).toBe(filesButton);
   });
 });

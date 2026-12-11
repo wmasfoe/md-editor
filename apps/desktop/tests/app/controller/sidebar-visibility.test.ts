@@ -7,8 +7,9 @@
  * 1. **收起不再产生任何飞行请求**（store 里没有 `flight` 字段），所有来源（按钮 / 快捷键 /
  *    菜单 / 拖拽 / 窗口缩小 / 抽屉）都只开始一次「左缘把手停留窗口」，`from` 就是当下；
  * 2. 首次收起停留 2400ms 并写盘 `sidebarRevealHintSeen`，之后 900ms；
- * 3. 每次收起都会播报（`announcementId` 自增）并记录「这次收起会不会弄丢焦点」；
- * 4. 展开立刻取消停留窗口；只有「把手展开」请求把焦点交给侧栏，快捷键 / 菜单不抢焦点；
+ * 3. 每次收起都会播报（`announcementId` 自增）并记录「这次切换会不会让焦点失所」；
+ * 4. 展开立刻取消停留窗口；焦点去向只看「会不会失所」（把手上 / 侧栏内 → 交给侧栏，
+ *    焦点本来就在编辑器里 → 不抢），不再按来源分叉；
  * 5. 展开 / 收起都发运动请求（方向 + t0 快照 + reduced-motion），同值调用不发请求。
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -45,8 +46,9 @@ beforeEach(() => {
   useSidebarChromeStore.setState({
     hold: null,
     announcementId: 0,
-    focusLosesOnCollapse: false,
+    focusVacatesOnToggle: false,
     revealFocusRequest: 0,
+    handleFocusRequest: 0,
   });
   useSidebarMotionStore.setState({ request: null, active: false });
   vi.unstubAllGlobals();
@@ -147,7 +149,7 @@ describe("展开判定", () => {
     expect(useSidebarChromeStore.getState().revealFocusRequest).toBe(1);
   });
 
-  it("收起瞬间焦点在侧栏内时记录 focusLosesOnCollapse（用于把焦点交还编辑器）", () => {
+  it("收起瞬间焦点在侧栏内时记录 focusVacatesOnToggle（用于把焦点交还编辑器）", () => {
     const aside = document.createElement("aside");
     aside.setAttribute("data-sidebar-surface", "");
     const button = document.createElement("button");
@@ -156,21 +158,51 @@ describe("展开判定", () => {
     button.focus();
 
     setSidebarVisible(false, "shortcut");
-    expect(useSidebarChromeStore.getState().focusLosesOnCollapse).toBe(true);
+    expect(useSidebarChromeStore.getState().focusVacatesOnToggle).toBe(true);
   });
 
-  it("焦点在顶栏收起按钮上时也算焦点会丢失（按钮随侧栏折叠卸载）", () => {
-    // 顶栏按钮不在 `[data-sidebar-surface]` 里：只靠侧栏内判定会漏掉这条路径，
-    // 收起后焦点掉回 body、Tab 从页面开头重来。
-    const button = document.createElement("button");
-    button.setAttribute("data-sidebar-collapse-button", "");
-    const icon = document.createElement("svg");
-    button.append(icon);
-    document.body.append(button);
-    button.focus();
+  it("三处会在切换时卸载的控件（顶栏收起按钮 / 窄窗抽屉遮罩 / 左缘把手）都算焦点失所", () => {
+    // 判定不按入口枚举，只看 `data-sidebar-focus-vacates`：三处控件都不在 `[data-sidebar-surface]`
+    // 里，靠「侧栏内」判定会全部漏掉 —— 收起 / 展开后焦点掉回 body，Tab 从页面开头重来。
+    for (const label of ["top-bar", "drawer-overlay", "reveal-handle"] as const) {
+      document.body.innerHTML = "";
+      document.body.append(document.createElement("div"));
+      const control = document.createElement("button");
+      control.setAttribute("data-sidebar-focus-vacates", "");
+      document.body.append(control);
+      control.focus();
 
-    setSidebarVisible(false, "top-bar-toggle");
-    expect(useSidebarChromeStore.getState().focusLosesOnCollapse).toBe(true);
+      useSidebarStore.setState({ isSidebarVisible: true });
+      useSidebarChromeStore.setState({ hold: null, focusVacatesOnToggle: false });
+      setSidebarVisible(false, "top-bar-toggle");
+
+      expect({ label, vacates: useSidebarChromeStore.getState().focusVacatesOnToggle }).toEqual({
+        label,
+        vacates: true,
+      });
+    }
+  });
+
+  it("焦点在把手上用快捷键 / 菜单展开：同样把焦点交给侧栏", () => {
+    // 把手在折叠态挂载；用户 Tab 到它以后按 ⌘⇧B / 走菜单，展开会让把手卸载，
+    // 所以不能因为「不是点把手展开」就不安排焦点。（A2）
+    for (const intent of ["shortcut", "menu"] as const) {
+      document.body.innerHTML = "";
+      useSidebarStore.setState({ isSidebarVisible: false });
+      useSidebarChromeStore.setState({ hold: null, revealFocusRequest: 0 });
+
+      const handle = document.createElement("button");
+      handle.setAttribute("data-sidebar-focus-vacates", "");
+      document.body.append(handle);
+      handle.focus();
+
+      setSidebarVisible(true, intent);
+
+      expect({ intent, requests: useSidebarChromeStore.getState().revealFocusRequest }).toEqual({
+        intent,
+        requests: 1,
+      });
+    }
   });
 
   it("焦点不在侧栏内时不动焦点", () => {
@@ -179,7 +211,7 @@ describe("展开判定", () => {
     outside.focus();
 
     setSidebarVisible(false, "shortcut");
-    expect(useSidebarChromeStore.getState().focusLosesOnCollapse).toBe(false);
+    expect(useSidebarChromeStore.getState().focusVacatesOnToggle).toBe(false);
   });
 
   it("toggleSidebarVisible 走同一个入口", () => {

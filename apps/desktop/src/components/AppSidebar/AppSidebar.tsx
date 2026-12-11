@@ -15,6 +15,7 @@ import { useSidebarMotionStore } from "../../app/stores/sidebar-motion-store";
 import { setSidebarVisible } from "../../app/controller/sidebar-visibility";
 import { cx } from "../../lib/cx";
 import { countMatchedFiles } from "./file-search";
+import { SIDEBAR_FOCUS_VACATES_ATTRS } from "./sidebar-focus";
 
 export interface AppSidebarProps {
   readonly fileService: RuntimeFileService;
@@ -95,10 +96,13 @@ export function AppSidebar({
 
   return (
     <>
-      {/* 移动端/小屏幕 (<960px) 展开抽屉时的半透明遮罩背景 */}
+      {/* 移动端/小屏幕 (<960px) 展开抽屉时的半透明遮罩背景。
+          遮罩点击 = 关掉抽屉，它自己随之消失：焦点必须有人接（否则掉回 body），
+          所以打上 `data-sidebar-focus-vacates`（见 `sidebar-focus.ts`）。 */}
       {isSidebarVisible ? (
         <button
           type="button"
+          {...SIDEBAR_FOCUS_VACATES_ATTRS}
           className="fixed inset-0 z-[29] hidden border-0 bg-[rgba(20,27,35,0.12)] max-[959px]:block"
           aria-label={t("sidebar.closeSidebar")}
           onClick={() => setSidebarVisible(false, "drawer")}

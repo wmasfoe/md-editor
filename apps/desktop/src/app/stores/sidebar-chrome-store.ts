@@ -27,23 +27,30 @@ export interface SidebarChromeState {
   /** 每次收起自增；播报文案在 React 侧按当前语言解析（store 不碰 i18n） */
   announcementId: number;
   /**
-   * 切换瞬间焦点是否会因这次收起而丢失（焦点在侧栏里，或在随后会被卸载的顶栏收起按钮上）；
-   * 收起时用于把焦点交还编辑器（§9）。
+   * 这次显隐切换会不会让当前焦点失所（焦点在侧栏里，或在 `data-sidebar-focus-vacates`
+   * 标记的「切换后立即卸载」控件上）。收起 / 展开两个方向都用它决定焦点去向（§9）。
    */
-  focusLosesOnCollapse: boolean;
-  /** 把手触发展开时的焦点托付序号；侧栏顶行「文件」按钮消费它（§3.5） */
+  focusVacatesOnToggle: boolean;
+  /** 展开时把焦点托付给侧栏顶行「文件」按钮的序号（§3.5） */
   revealFocusRequest: number;
+  /**
+   * 收起后**没有编辑器**接手时的焦点回落序号：折叠态左缘把手消费它。
+   * 欢迎页（渲染器未挂载）收起侧栏时不能把焦点留在 body。
+   */
+  handleFocusRequest: number;
   /** 开始一次「收起提示」停留窗口（立即生效，不做交接） */
   beginCollapse: (input: {
     readonly holdMs: number;
-    readonly focusLosesOnCollapse: boolean;
+    readonly focusVacatesOnToggle: boolean;
   }) => void;
   /** 展开 / 打断：立刻取消停留窗口 */
   cancelReveal: () => void;
   /** 记录一次显隐切换的焦点去向（展开路径用；收起路径由 `beginCollapse` 写入） */
-  markToggled: (focusLosesOnCollapse: boolean) => void;
-  /** 把手展开：把焦点托付给侧栏第一颗可聚焦控件 */
+  markToggled: (focusVacatesOnToggle: boolean) => void;
+  /** 展开：把焦点托付给侧栏第一颗可聚焦控件 */
   requestRevealFocus: () => void;
+  /** 收起且无编辑器可接手：把焦点交给折叠态左缘把手 */
+  requestHandleFocus: () => void;
 }
 
 function nowMs(): number {
@@ -55,15 +62,16 @@ let sequence = 0;
 export const useSidebarChromeStore = create<SidebarChromeState>((set) => ({
   hold: null,
   announcementId: 0,
-  focusLosesOnCollapse: false,
+  focusVacatesOnToggle: false,
   revealFocusRequest: 0,
+  handleFocusRequest: 0,
 
-  beginCollapse: ({ holdMs, focusLosesOnCollapse }) => {
+  beginCollapse: ({ holdMs, focusVacatesOnToggle }) => {
     const now = nowMs();
     const id = ++sequence;
     set((state) => ({
       announcementId: state.announcementId + 1,
-      focusLosesOnCollapse,
+      focusVacatesOnToggle,
       hold: { id, from: now, until: now + holdMs },
     }));
   },
@@ -72,11 +80,15 @@ export const useSidebarChromeStore = create<SidebarChromeState>((set) => ({
     set({ hold: null });
   },
 
-  markToggled: (focusLosesOnCollapse) => {
-    set({ focusLosesOnCollapse });
+  markToggled: (focusVacatesOnToggle) => {
+    set({ focusVacatesOnToggle });
   },
 
   requestRevealFocus: () => {
     set((state) => ({ revealFocusRequest: state.revealFocusRequest + 1 }));
+  },
+
+  requestHandleFocus: () => {
+    set((state) => ({ handleFocusRequest: state.handleFocusRequest + 1 }));
   },
 }));

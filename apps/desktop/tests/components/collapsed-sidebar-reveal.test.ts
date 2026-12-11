@@ -15,7 +15,8 @@
  * 8. 侧栏动画进行中（`isPanelAnimating`）点热区仍能展开（window 级命中接住，不吞点击）；
  * 9. 展开时 100ms 淡出 + `scale(0.96)` 后卸载，不飞回顶行；
  * 10. 感应热区**不参与命中测试**（`pointer-events: none`）：静息态点左缘落到正文，
- *     只有侧栏动画进行中的「点左缘 = 再次展开」由 window 级 pointerdown + 矩形命中接住。
+ *     只有侧栏动画进行中的「点左缘 = 再次展开」由 window 级 pointerdown + 矩形命中接住；
+ * 11. 收起后没有编辑器接手时（欢迎页），播报区请求的焦点回落到这把手上（§9）。
  */
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -132,7 +133,7 @@ function startPanelMotion(): void {
 }
 
 beforeEach(() => {
-  useSidebarChromeStore.setState({ hold: null, announcementId: 0 });
+  useSidebarChromeStore.setState({ hold: null, announcementId: 0, handleFocusRequest: 0 });
   useSidebarMotionStore.setState({ active: false, request: null });
   mocks.settings = { shortcuts: [] };
   // 所有元素都给热区矩形（组件只关心「指针坐标 vs 热区矩形」）
@@ -151,6 +152,28 @@ afterEach(async () => {
 });
 
 describe("几何与挂载", () => {
+  it("把手打上统一的「切换后卸载」焦点标记（sidebar-focus.ts）", async () => {
+    // 展开后这把手下场：判定「这次切换会不会让焦点失所」只看这一个标记。
+    const ui = await render();
+    expect(ui.handle()!.hasAttribute("data-sidebar-focus-vacates")).toBe(true);
+  });
+
+  it("收起后没有编辑器接手：把手消费焦点请求并接住焦点", async () => {
+    const ui = await render();
+    // 侧栏刚折叠：DOM 先挂载，播报区的焦点请求可能在挂载后一拍才到
+    await act(async () => {
+      useSidebarChromeStore.getState().requestHandleFocus();
+    });
+    const handle = ui.handle()!;
+    const deadline = Date.now() + 600;
+    while (Date.now() < deadline && document.activeElement !== handle) {
+      await act(async () => sleep(20));
+    }
+    expect(document.activeElement).toBe(handle);
+    // 聚焦即显现：键盘用户能看见焦点环落在哪里
+    expect(ui.phase()).toBe("reveal");
+  });
+
   it("展开态不挂载 DOM", async () => {
     const ui = await render({ isCollapsed: false });
     expect(ui.handle()).toBeNull();

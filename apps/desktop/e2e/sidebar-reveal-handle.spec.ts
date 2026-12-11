@@ -1224,3 +1224,74 @@ test.describe("热区不参与命中", () => {
     await expect(page.locator(HANDLE)).toHaveCount(0, { timeout: 2000 });
   });
 });
+
+/**
+ * 焦点去向（§9）：任何「切换后卸载、可能正持焦」的控件都不能把焦点丢给 body。
+ *
+ * 判定只认 `data-sidebar-focus-vacates`（见 `sidebar-focus.ts`），所以这两条覆盖的是
+ * 顶栏收起按钮与窄窗抽屉遮罩两条完全不同的入口。
+ */
+test.describe("焦点去向", () => {
+  test("窄窗抽屉：点遮罩关闭后焦点回到左缘把手，不留在 body", async ({ page }) => {
+    await openApp(page, { width: 760, height: 520, theme: "light" });
+    await settleCollapsedHandle(page);
+
+    // 展开抽屉：窄窗静止态的把手是常驻 0.32 的可见控件
+    await page.locator(HANDLE).click();
+    await expect(page.locator("aside")).toHaveAttribute("aria-hidden", "false", { timeout: 2000 });
+    await expect(page.locator("aside")).toHaveAttribute("data-panel-motion", "idle", {
+      timeout: 3000,
+    });
+
+    const overlay = page.locator('button[aria-label="关闭侧栏"]');
+    await expect(overlay).toHaveCount(1);
+    // 点 aside 右侧的遮罩区（x 远大于 272px 的抽屉宽度）
+    await page.mouse.click(600, 300);
+    await expect(page.locator("aside")).toHaveAttribute("aria-hidden", "true", { timeout: 2000 });
+
+    // 没有编辑器（欢迎页）→ 焦点回落到刚挂载的左缘把手
+    await expect
+      .poll(() => page.evaluate(() => document.activeElement?.getAttribute("data-testid")), {
+        timeout: 3000,
+      })
+      .toBe("sidebar-reveal-handle");
+    expect(await page.evaluate(() => document.activeElement !== document.body)).toBe(true);
+    // 鼠标收起不能把箭头钉在显现态：提示窗口结束后回到静止值（窄窗 0.32 常驻）
+    await expect(page.locator(HANDLE)).toHaveAttribute("data-reveal-phase", "hidden", {
+      timeout: 4000,
+    });
+  });
+
+  test("欢迎页（无编辑器）键盘在顶栏收起按钮上按 Enter：焦点落在左缘把手", async ({ page }) => {
+    await openApp(page, { width: 1280, height: 720, theme: "light" });
+    // 欢迎页没有 CodeMirror：`focusEditor` 无处可交，只能回落到把手
+    await expect(page.locator(".cm-editor")).toHaveCount(0);
+
+    const reachedWithTab = await (async () => {
+      for (let step = 0; step < 40; step += 1) {
+        await page.keyboard.press("Tab");
+        if (await page.locator(COLLAPSE_BUTTON).evaluate((el) => el === document.activeElement)) {
+          return true;
+        }
+      }
+      return false;
+    })();
+    expect(reachedWithTab).toBe(true);
+
+    await page.keyboard.press("Enter");
+    await expect(page.locator("aside")).toHaveAttribute("aria-hidden", "true", { timeout: 2000 });
+    await expect(page.locator(COLLAPSE_BUTTON)).toHaveCount(0);
+
+    await expect
+      .poll(() => page.evaluate(() => document.activeElement?.getAttribute("data-testid")), {
+        timeout: 3000,
+      })
+      .toBe("sidebar-reveal-handle");
+    // 键盘用户能看见焦点环落在把手上，而不是「焦点消失了」
+    expect(await page.evaluate(() => document.activeElement !== document.body)).toBe(true);
+    // 键盘焦点（`:focus-visible`）→ 箭头必须显现，而不是「聚焦了却看不见焦点在哪」
+    await expect(page.locator(HANDLE)).toHaveAttribute("data-reveal-phase", "reveal", {
+      timeout: 3000,
+    });
+  });
+});

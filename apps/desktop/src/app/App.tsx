@@ -244,6 +244,21 @@ function MainApp({
     });
   }, [getRendererPorts]);
 
+  /**
+   * 收起侧栏后把焦点交还编辑器，返回**是否真的交了出去**。
+   *
+   * 欢迎页没有挂载渲染器（`editor-not-mounted`）时返回 false：播报区会回落到刚挂载的左缘把手，
+   * 焦点不能停在 body（§9）。
+   */
+  const restoreEditorFocus = useCallback(() => {
+    const access = getRendererPorts();
+    if (access.status !== "available") {
+      return false;
+    }
+    access.ports.focus();
+    return true;
+  }, [getRendererPorts]);
+
   const handleReturnToDocument = useCallback(() => {
     closeGraph();
   }, [closeGraph]);
@@ -500,7 +515,7 @@ function MainApp({
       </div>
 
       {/* 收起的礼貌播报 + 焦点交还（§9）：收起不再播飞行动效，只剩这两件事 */}
-      <SidebarCollapseAnnouncer onRestoreEditorFocus={focusEditor} />
+      <SidebarCollapseAnnouncer onRestoreEditorFocus={restoreEditorFocus} />
 
       {/* 全局模态弹窗层（操作确认、命令面板 Cmd+K、MDX 组件、表格插入） */}
       <DesktopModals />
