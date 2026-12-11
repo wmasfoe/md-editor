@@ -134,23 +134,6 @@ export const coreEditorCss = String.raw`
   text-decoration: none;
   vertical-align: 0.04em;
 }
-/* 硬换行反斜杠的披露（DESIGN.md §6 源码披露口径）：只在光标所在行显示，
-   弱化色 + 等宽小字号；继承行高 ⇒ 披露不改变行高，不新增动效。 */
-.cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-hard-break-marker {
-  color: var(--theme-control-subtle, var(--theme-muted, #666666));
-  font-family: var(
-    --theme-mono-font,
-    ui-monospace,
-    SFMono-Regular,
-    Menlo,
-    Monaco,
-    Consolas,
-    monospace
-  );
-  font-size: 0.88em;
-  line-height: inherit;
-  vertical-align: 0.04em;
-}
 .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-bold, .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-bold * {
   color: var(--theme-title, var(--theme-strong-accent, #111827)) !important;
   font-weight: var(--theme-bold-font-weight, 700) !important;

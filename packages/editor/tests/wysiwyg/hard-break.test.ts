@@ -17,7 +17,6 @@ import { markdownRangeIndexField } from "../../src/markdown/range-index.ts";
 import { editorModeField, setEditorModeEffect } from "../../src/mode.ts";
 import { createWysiwygProjectionExtensions } from "../../src/wysiwyg/index.ts";
 import {
-  HARD_BREAK_MARKER_CLASS,
   canonicalizeHardBreakSelection,
   danglingTrackedHardBreaks,
   hardBreakRanges,
@@ -120,19 +119,20 @@ describe("正文 Shift+Enter：CommonMark 硬换行", () => {
     }
   });
 
-  it("光标所在行披露行尾反斜杠，光标离开即隐藏（不改行高、不改字节）", () => {
+  it("所见即所得里**始终不披露**反斜杠：光标进入该行也不出现标记元素", () => {
     const { view, destroy } = createHarness("甲\\\n乙", 3);
     try {
       // 光标在下一行：上一行的反斜杠隐藏。
       expect(lineTexts(view)[0]).toBe("甲");
-      expect(view.contentDOM.querySelector(`.${HARD_BREAK_MARKER_CLASS}`)).toBeNull();
-      // 光标进入该行：披露（弱化标记），源码字节不变。
+      // 光标进入该行：仍然不披露（属主口径：用户不该看见自动生成的字符）。
       view.dispatch({ selection: EditorSelection.cursor(0) });
-      expect(lineTexts(view)[0]).toBe("甲\\");
-      const marker = view.contentDOM.querySelector(`.${HARD_BREAK_MARKER_CLASS}`);
-      expect(marker).not.toBeNull();
-      expect(marker?.getAttribute("style")).toBeNull();
+      expect(lineTexts(view)[0]).toBe("甲");
+      expect(view.contentDOM.querySelector(".cm-md-hard-break-marker")).toBeNull();
+      expect(view.contentDOM.querySelector("[class*='hard-break']")).toBeNull();
+      // 源码字节不变，源码模式照常显示。
       expect(view.state.doc.toString()).toBe("甲\\\n乙");
+      view.dispatch({ effects: setEditorModeEffect.of("source") });
+      expect(lineTexts(view)[0]).toBe("甲\\");
     } finally {
       destroy();
     }
@@ -286,6 +286,9 @@ describe("硬换行的光标跨越（真实按键）", () => {
     try {
       pressKey(view, "Backspace");
       expect(view.state.doc.toString()).toBe("甲乙");
+      // 一次退格撤掉整个硬换行：不残留反斜杠、不留半截换行。
+      expect(view.state.doc.toString()).not.toContain("\\");
+      expect(view.state.doc.toString()).not.toContain("\n");
       expect(view.state.selection.main.head).toBe(1);
       undo({ state: view.state, dispatch: (transaction) => view.dispatch(transaction) });
       expect(view.state.doc.toString()).toBe("甲\\\n乙");

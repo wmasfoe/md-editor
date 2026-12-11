@@ -452,11 +452,9 @@ test.describe("Enter / Shift+Enter 块级语义（桌面 e2e 壳）", () => {
     expect(await readDoc(page)).not.toContain("> 甲\n>");
   });
 
-  test("硬换行：行尾反斜杠披露（不改行高），← 跨过，行首 Backspace / 行末 Delete", async ({
-    page,
-  }) => {
+  test("硬换行：反斜杠始终不披露，← 跨过，行首 Backspace / 行末 Delete", async ({ page }) => {
     await load(page, "甲\\\n乙");
-    // 光标放在下一行行首：上一行是「非光标行」，反斜杠应隐藏。
+    // 光标放在下一行行首：上一行的反斜杠隐藏。
     await placeCaret(page, 3);
     const hidden = await page.evaluate(() => ({
       lines: [...document.querySelectorAll(".cm-line")].map((line) => line.textContent),
@@ -466,15 +464,16 @@ test.describe("Enter / Shift+Enter 块级语义（桌面 e2e 壳）", () => {
     expect(hidden.lines).toEqual(["甲", "乙"]);
     expect(hidden.markers).toBe(0);
 
+    // 光标进入该行：仍然不披露（属主口径：用户不该看见自动生成的字符）。
     await placeCaret(page, 0);
     const revealed = await page.evaluate(() => ({
       text: document.querySelector(".cm-line")?.textContent,
       markers: document.querySelectorAll(".cm-md-hard-break-marker").length,
       height: (document.querySelector(".cm-line") as HTMLElement).getBoundingClientRect().height,
     }));
-    expect(revealed.text).toBe("甲\\");
-    expect(revealed.markers).toBe(1);
-    // 披露只出现在光标所在行，且行高与隐藏时一致。
+    expect(revealed.text).toBe("甲");
+    expect(revealed.markers).toBe(0);
+    // 行高与光标不在该行时一致。
     expect(Math.abs(revealed.height - hidden.height)).toBeLessThan(0.5);
 
     // ← 从下一行行首跨过硬换行到上一行末；再按 ← 进入上一行内容。
@@ -834,6 +833,149 @@ test.describe("Enter / Shift+Enter 块级语义（桌面 e2e 壳）", () => {
       ),
     );
     expect(blankFlags).toEqual([false, true, false, false]);
+  });
+
+  test("文末分段：一次退格撤掉分段（含引用 / 列表 / 任务末段），一次撤销回退", async ({ page }) => {
+    // 普通段落：Enter 后 `123\n\n`，一次 Backspace 直接回到 `123` 行末。
+    await load(page, "123");
+    await placeCaret(page, 3);
+    await page.keyboard.press("Enter");
+    expect(await readDoc(page)).toBe("123\n\n");
+    expect(await caret(page)).toBe(5);
+    await page.keyboard.press("Backspace");
+    expect(await readDoc(page)).toBe("123");
+    expect(await caret(page)).toBe(3);
+    // 一次撤销回到 Enter 之后的形态。
+    await page.keyboard.press(`${MOD_KEY}+z`);
+    expect(await readDoc(page)).toBe("123\n\n");
+    expect(await caret(page)).toBe(5);
+
+    // 文末空段的 Delete（光标在上一段末）同样一次删干净。
+    await load(page, "123\n\n");
+    await placeCaret(page, 3);
+    await page.keyboard.press("Delete");
+    expect(await readDoc(page)).toBe("123");
+    expect(await caret(page)).toBe(3);
+
+    // 引用末段：`> 123\n>\n> ` 的内容起点退格一次回到 `> 123`。
+    await load(page, "> 123\n>\n> ");
+    await placeCaret(page, 10);
+    await page.keyboard.press("Backspace");
+    expect(await readDoc(page)).toBe("> 123");
+    expect(await caret(page)).toBe(5);
+    // 引用末段的 Delete（光标在正文行末）一次并掉尾部空段，不把 `>` 拼进正文。
+    await load(page, "> 123\n>\n> ");
+    await placeCaret(page, 5);
+    await page.keyboard.press("Delete");
+    expect(await readDoc(page)).toBe("> 123");
+
+    // 列表末项 / 任务末项：同样一次删干净（不留下空白 marker 行）。
+    await load(page, "- 123\n- ");
+    await placeCaret(page, 8);
+    await page.keyboard.press("Backspace");
+    expect(await readDoc(page)).toBe("- 123");
+    await load(page, "- [ ] 123\n- [ ] ");
+    await placeCaret(page, 16);
+    await page.keyboard.press("Backspace");
+    expect(await readDoc(page)).toBe("- [ ] 123");
+    await load(page, "- [ ] 123\n- [ ] ");
+    await placeCaret(page, 9);
+    await page.keyboard.press("Delete");
+    expect(await readDoc(page)).toBe("- [ ] 123");
+  });
+
+  test("退格粒度：文末连按 3 次 Enter 再连按 3 次退格，每步正好撤回一次分段的产物", async ({
+    page,
+  }) => {
+    await load(page, "123");
+    await placeCaret(page, 3);
+    await page.keyboard.press("Enter");
+    expect(await readDoc(page)).toBe("123\n\n");
+    expect(await caret(page)).toBe(5);
+    await page.keyboard.press("Enter");
+    expect(await readDoc(page)).toBe("123\n\n\n");
+    expect(await caret(page)).toBe(6);
+    await page.keyboard.press("Enter");
+    expect(await readDoc(page)).toBe("123\n\n\n\n");
+    expect(await caret(page)).toBe(7);
+
+    await page.keyboard.press("Backspace");
+    expect(await readDoc(page)).toBe("123\n\n\n");
+    expect(await caret(page)).toBe(6);
+    await page.keyboard.press("Backspace");
+    expect(await readDoc(page)).toBe("123\n\n");
+    expect(await caret(page)).toBe(5);
+    await page.keyboard.press("Backspace");
+    expect(await readDoc(page)).toBe("123");
+    expect(await caret(page)).toBe(3);
+
+    // 一次撤销整体回到三次 Enter 之后（不残留「反斜杠 / 半截换行」中间态）。
+    await page.keyboard.press(`${MOD_KEY}+z`);
+    expect(await readDoc(page)).toBe("123\n\n\n\n");
+    expect(await caret(page)).toBe(7);
+  });
+
+  test("间隙空行：一次退格把这个间隙收干净，至少留一条分隔（绝不合并两段）", async ({ page }) => {
+    // 1 条可见空行：只删光标这条，分隔行留下 —— 两段绝不合并。
+    await load(page, "123\n\n\n456");
+    await placeCaret(page, 5);
+    await page.keyboard.press("Backspace");
+    expect(await readDoc(page)).toBe("123\n\n456");
+    expect(await caret(page)).toBe(3);
+    await page.keyboard.press(`${MOD_KEY}+z`);
+    expect(await readDoc(page)).toBe("123\n\n\n456");
+    expect(await caret(page)).toBe(5);
+
+    // 2 条可见空行：删「光标这条 + 上方折叠分隔行」，仍留一条。
+    await load(page, "123\n\n\n\n456");
+    await placeCaret(page, 5);
+    await page.keyboard.press("Backspace");
+    expect(await readDoc(page)).toBe("123\n\n456");
+    expect(await caret(page)).toBe(3);
+
+    // 3 条可见空行：同样只收掉两条。
+    await load(page, "123\n\n\n\n\n456");
+    await placeCaret(page, 5);
+    await page.keyboard.press("Backspace");
+    expect(await readDoc(page)).toBe("123\n\n\n456");
+    expect(await caret(page)).toBe(3);
+
+    // 引用内同类间隙：删两整行（含 `>` marker），竖线不断开。
+    await load(page, "> 123\n>\n>\n>\n> 456");
+    await placeCaret(page, 9);
+    await page.keyboard.press("Backspace");
+    expect(await readDoc(page)).toBe("> 123\n>\n> 456");
+    expect(await caret(page)).toBe(5);
+
+    // 列表项旁的同类间隙。
+    await load(page, "- 123\n\n\n\n456");
+    await placeCaret(page, 7);
+    await page.keyboard.press("Backspace");
+    expect(await readDoc(page)).toBe("- 123\n\n456");
+    expect(await caret(page)).toBe(5);
+  });
+
+  test("间隙空行：前向 Delete 对称收干净，同样至少留一条分隔", async ({ page }) => {
+    // 下方就是下一段：只删光标这条，两段不合并。
+    await load(page, "123\n\n\n456");
+    await placeCaret(page, 5);
+    await page.keyboard.press("Delete");
+    expect(await readDoc(page)).toBe("123\n\n456");
+    expect(await caret(page)).toBe(5);
+
+    // 下方还有空行：删「光标这条 + 下方那条」，仍留一条。
+    await load(page, "123\n\n\n\n456");
+    await placeCaret(page, 5);
+    await page.keyboard.press("Delete");
+    expect(await readDoc(page)).toBe("123\n\n456");
+    await page.keyboard.press(`${MOD_KEY}+z`);
+    expect(await readDoc(page)).toBe("123\n\n\n\n456");
+
+    // 引用内同类间隙。
+    await load(page, "> 123\n>\n>\n>\n> 456");
+    await placeCaret(page, 9);
+    await page.keyboard.press("Delete");
+    expect(await readDoc(page)).toBe("> 123\n>\n> 456");
   });
 
   test("硬换行：复制得到纯文本两行，粘贴还原成硬换行", async ({ page }) => {

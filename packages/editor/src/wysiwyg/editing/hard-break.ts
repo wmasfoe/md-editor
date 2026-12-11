@@ -8,8 +8,8 @@
  * 导出稳定得到 `<br />`，而不是被渲染成空格的 softbreak。行尾那个 `\` 是**标记**，
  * 不是可见内容，因此：
  *
- * - 所见即所得里不可见、不可停靠；光标所在行披露它（`--theme-control-subtle`），
- *   光标离开该行立即隐藏；披露只改行内文字，不改行高；
+ * - 所见即所得里**完全不显示**（属主口径：用户不该看见自动生成的字符），也不可停靠；
+ *   源码模式照常显示真实字节；
  * - 行首 Backspace 删掉整个硬换行（含反斜杠），行末 Delete 直接合并两行；
  * - 复制跨硬换行的文本得到正常的纯文本两行（不含反斜杠），纯文本粘贴在**段落型块内**
  *   把单个换行还原成硬换行；源码模式照常显示、照常复制原字节。
@@ -65,9 +65,6 @@ export interface HardBreakMark {
   readonly id: symbol;
   readonly position: number;
 }
-
-/** 披露态反斜杠的样式类（颜色 / 字号由 core-css 统一定义，不改行高）。 */
-export const HARD_BREAK_MARKER_CLASS = "cm-md-hard-break-marker";
 
 /** 构造一条「本编辑器写入的硬换行反斜杠」标记。 */
 export function hardBreakMark(position: number): HardBreakMark {
@@ -388,18 +385,13 @@ export function hardBreakInsert(lineBreak: string, prefix: string): string {
 // 显示：只在 visibleRanges 内计算（光标移动不扫全文）
 // ─────────────────────────────────────────────────────────────────────────────
 
-function markerDecoration(reveal: boolean): Decoration {
-  return reveal ? Decoration.mark({ class: HARD_BREAK_MARKER_CLASS }) : Decoration.replace({});
-}
+/** 硬换行标记一律用零宽替换隐藏（所见即所得里不可见，也不可停靠）。 */
+const HIDDEN_MARKER_DECORATION = Decoration.replace({});
 
 function buildHardBreakDecorations(view: EditorView): DecorationSet {
   const { state } = view;
   if (state.field(editorModeField, false) === "source") {
     return Decoration.none;
-  }
-  const caretLines = new Set<number>();
-  for (const range of state.selection.ranges) {
-    caretLines.add(state.doc.lineAt(range.head).from);
   }
   const marks = trackedHardBreakMarks(state);
   const ranges: Array<{ from: number; to: number }> = [];
@@ -424,57 +416,19 @@ function buildHardBreakDecorations(view: EditorView): DecorationSet {
   return Decoration.set(
     ranges
       .toSorted((left, right) => left.from - right.from)
-      .map((range) =>
-        markerDecoration(caretLines.has(state.doc.lineAt(range.from).from)).range(
-          range.from,
-          range.to,
-        ),
-      ),
+      .map((range) => HIDDEN_MARKER_DECORATION.range(range.from, range.to)),
     true,
   );
 }
 
-/** 视口内所有硬换行标记的位置（语法节点 + 追踪标记）。 */
-function visibleHardBreakPositions(view: EditorView): readonly number[] {
-  const { state } = view;
-  const positions: number[] = [];
-  for (const visible of view.visibleRanges) {
-    for (const range of hardBreakNodes(state, visible.from, visible.to)) {
-      positions.push(range.from);
-    }
-  }
-  for (const mark of trackedHardBreakMarks(state)) {
-    if (
-      view.visibleRanges.some(
-        (visible) => mark.position >= visible.from && mark.position < visible.to,
-      )
-    ) {
-      positions.push(mark.position);
-    }
-  }
-  return positions;
-}
-
-/** 当前是否有标记处于披露态（光标落在它的行上）。 */
-function hasRevealedMarker(view: EditorView, positions: readonly number[]): boolean {
-  const { state } = view;
-  const caretLines = new Set<number>();
-  for (const range of state.selection.ranges) {
-    caretLines.add(state.doc.lineAt(range.head).from);
-  }
-  return positions.some((position) => caretLines.has(state.doc.lineAt(position).from));
-}
-
+/**
+ * 只在文档 / 视口 / 模式 / 解析覆盖度变化时重算：**不依赖 selection**（没有光标披露）。
+ */
 class HardBreakDecorationView {
   decorations: DecorationSet;
-  /** 视口内的标记位置（避免每次光标移动都重扫视口）。 */
-  #positions: readonly number[] = [];
-  #revealed = false;
 
   constructor(view: EditorView) {
     this.decorations = buildHardBreakDecorations(view);
-    this.#positions = visibleHardBreakPositions(view);
-    this.#revealed = hasRevealedMarker(view, this.#positions);
   }
 
   update(update: ViewUpdate): void {
@@ -485,30 +439,8 @@ class HardBreakDecorationView {
       update.startState.field(markdownRangeIndexField, false) !==
       update.state.field(markdownRangeIndexField, false);
     if (update.docChanged || update.viewportChanged || modeChanged || coverageChanged) {
-      this.#rebuild(update.view);
-      return;
+      this.decorations = buildHardBreakDecorations(update.view);
     }
-    if (!update.selectionSet) {
-      return;
-    }
-    // 光标移动只有「进入 / 离开带标记的行」才需要改披露，段落内移动保持原集合。
-    const caretLines = new Set<number>();
-    for (const range of update.state.selection.ranges) {
-      caretLines.add(update.state.doc.lineAt(range.head).from);
-    }
-    const touchesMarker = this.#positions.some((position) =>
-      caretLines.has(update.state.doc.lineAt(position).from),
-    );
-    if (!touchesMarker && !this.#revealed) {
-      return;
-    }
-    this.#rebuild(update.view);
-  }
-
-  #rebuild(view: EditorView): void {
-    this.decorations = buildHardBreakDecorations(view);
-    this.#positions = visibleHardBreakPositions(view);
-    this.#revealed = hasRevealedMarker(view, this.#positions);
   }
 }
 

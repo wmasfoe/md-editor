@@ -161,10 +161,11 @@ function collectSeparators(
         visit(child, depth + 1);
       }
     }
-    // 末尾间隔：Enter 在文末生成的新段落行之前需要段落间距；只有 Document 的末尾算
-    // （引用末尾的 `>` 空行按行内空行处理，由上面的兄弟间隔或自己的容器决定）。
-    if (container.name === "Document" && previous && previous.to < doc.length) {
-      considerGap(previous.to, doc.length, depth);
+    // 末尾间隔：文末（或引用末尾）的空行同样是段落分隔 —— Document 与 Blockquote 都算，
+    // 否则引用尾部的 `>` 空行既不折叠，也不会被「文末空段」的退格 / 删除识别为分隔行。
+    const containerEnd = container.name === "Document" ? doc.length : container.to;
+    if (previous && previous.to < containerEnd) {
+      considerGap(previous.to, containerEnd, depth);
     }
   };
 

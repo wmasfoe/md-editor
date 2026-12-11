@@ -6,7 +6,7 @@ if (typeof Range !== "undefined" && !Range.prototype.getClientRects) {
   Range.prototype.getBoundingClientRect = () => new DOMRect();
 }
 
-import { defaultKeymap, history, redo, undo } from "@codemirror/commands";
+import { defaultKeymap, history, redo, undo, undoDepth } from "@codemirror/commands";
 import { indentUnit } from "@codemirror/language";
 import { markdown } from "@codemirror/lang-markdown";
 import { EditorSelection, EditorState } from "@codemirror/state";
@@ -414,6 +414,240 @@ describe("段落分隔行：光标序列（真实按键）", () => {
       const separators = paragraphSeparators(view.state).map((separator) => separator.position);
       expect(separators).toEqual([view.state.doc.line(2).from]);
       expect(separators).not.toContain(view.state.doc.line(3).from);
+    } finally {
+      destroy();
+    }
+  });
+});
+
+describe("文末空段：一次退格 / 删除撤掉尾部分隔", () => {
+  it("Enter 后文末空行按一次 Backspace 即回到上一段末（一个事务、一次撤销回退）", () => {
+    const { view, destroy } = createHarness("123", 3);
+    try {
+      pressKey(view, "Enter");
+      expect(view.state.doc.toString()).toBe("123\n\n");
+      expect(view.state.selection.main.head).toBe(5);
+      const depthBefore = undoDepth(view.state);
+      pressKey(view, "Backspace");
+      expect(view.state.doc.toString()).toBe("123");
+      expect(view.state.selection.main.head).toBe(3);
+      // 一个事务：撤销深度只 +1。
+      expect(undoDepth(view.state) - depthBefore).toBe(1);
+      undo({ state: view.state, dispatch: (transaction) => view.dispatch(transaction) });
+      expect(view.state.doc.toString()).toBe("123\n\n");
+      expect(view.state.selection.main.head).toBe(5);
+    } finally {
+      destroy();
+    }
+  });
+
+  it("引用 / 列表 / 任务末段：退格与删除都一次删干净（不留下 marker 行或空行）", () => {
+    const quote = createHarness("> 123\n>\n> ", 10);
+    try {
+      pressKey(quote.view, "Backspace");
+      expect(quote.view.state.doc.toString()).toBe("> 123");
+      expect(quote.view.state.selection.main.head).toBe(5);
+      undo({
+        state: quote.view.state,
+        dispatch: (transaction) => quote.view.dispatch(transaction),
+      });
+      expect(quote.view.state.doc.toString()).toBe("> 123\n>\n> ");
+    } finally {
+      quote.destroy();
+    }
+    const quoteDelete = createHarness("> 123\n>\n> ", 5);
+    try {
+      pressKey(quoteDelete.view, "Delete");
+      expect(quoteDelete.view.state.doc.toString()).toBe("> 123");
+    } finally {
+      quoteDelete.destroy();
+    }
+    const list = createHarness("- 123\n- ", 8);
+    try {
+      pressKey(list.view, "Backspace");
+      expect(list.view.state.doc.toString()).toBe("- 123");
+    } finally {
+      list.destroy();
+    }
+    const listDelete = createHarness("- 123\n- ", 5);
+    try {
+      pressKey(listDelete.view, "Delete");
+      expect(listDelete.view.state.doc.toString()).toBe("- 123");
+    } finally {
+      listDelete.destroy();
+    }
+    const task = createHarness("- [ ] 123\n- [ ] ", 16);
+    try {
+      pressKey(task.view, "Backspace");
+      expect(task.view.state.doc.toString()).toBe("- [ ] 123");
+    } finally {
+      task.destroy();
+    }
+    const taskDelete = createHarness("- [ ] 123\n- [ ] ", 9);
+    try {
+      pressKey(taskDelete.view, "Delete");
+      expect(taskDelete.view.state.doc.toString()).toBe("- [ ] 123");
+    } finally {
+      taskDelete.destroy();
+    }
+  });
+
+  it("手写满行高空行仍按原生语义一次删一条（不越级并段）", () => {
+    const { view, destroy } = createHarness("123\n\n\n", 6);
+    try {
+      pressKey(view, "Backspace");
+      expect(view.state.doc.toString()).toBe("123\n\n");
+      expect(view.state.selection.main.head).toBe(5);
+    } finally {
+      destroy();
+    }
+  });
+});
+
+describe("间隙空行：一次退格把这个间隙收干净（至少留一条分隔）", () => {
+  it("1 条可见空行：只删光标这条，分隔行留下（两段绝不合并）", () => {
+    const { view, destroy } = createHarness("123\n\n\n456", 5);
+    try {
+      pressKey(view, "Backspace");
+      expect(view.state.doc.toString()).toBe("123\n\n456");
+      expect(view.state.selection.main.head).toBe(3);
+      undo({ state: view.state, dispatch: (transaction) => view.dispatch(transaction) });
+      expect(view.state.doc.toString()).toBe("123\n\n\n456");
+      expect(view.state.selection.main.head).toBe(5);
+    } finally {
+      destroy();
+    }
+  });
+
+  it("2 条可见空行：删「光标这条 + 上方折叠分隔行」，仍留一条", () => {
+    const { view, destroy } = createHarness("123\n\n\n\n456", 5);
+    try {
+      const depthBefore = undoDepth(view.state);
+      pressKey(view, "Backspace");
+      expect(view.state.doc.toString()).toBe("123\n\n456");
+      expect(view.state.selection.main.head).toBe(3);
+      // 一个事务：一次撤销整体复原。
+      expect(undoDepth(view.state) - depthBefore).toBe(1);
+      undo({ state: view.state, dispatch: (transaction) => view.dispatch(transaction) });
+      expect(view.state.doc.toString()).toBe("123\n\n\n\n456");
+      expect(view.state.selection.main.head).toBe(5);
+    } finally {
+      destroy();
+    }
+  });
+
+  it("3 条可见空行：同样只收掉两条，剩下两条空行", () => {
+    const { view, destroy } = createHarness("123\n\n\n\n\n456", 5);
+    try {
+      pressKey(view, "Backspace");
+      expect(view.state.doc.toString()).toBe("123\n\n\n456");
+      expect(view.state.selection.main.head).toBe(3);
+    } finally {
+      destroy();
+    }
+  });
+
+  it("引用内同类间隙：删两整行（含 `>` marker），竖线不断开", () => {
+    const twoVisible = createHarness("> 123\n>\n>\n>\n> 456", 9);
+    try {
+      pressKey(twoVisible.view, "Backspace");
+      expect(twoVisible.view.state.doc.toString()).toBe("> 123\n>\n> 456");
+      expect(twoVisible.view.state.selection.main.head).toBe(5);
+    } finally {
+      twoVisible.destroy();
+    }
+    const oneVisible = createHarness("> 123\n>\n>\n> 456", 9);
+    try {
+      pressKey(oneVisible.view, "Backspace");
+      expect(oneVisible.view.state.doc.toString()).toBe("> 123\n>\n> 456");
+      expect(oneVisible.view.state.selection.main.head).toBe(5);
+    } finally {
+      oneVisible.destroy();
+    }
+  });
+
+  it("列表 / 任务项旁的同类间隙：一次收干净", () => {
+    const list = createHarness("- 123\n\n\n\n456", 7);
+    try {
+      pressKey(list.view, "Backspace");
+      expect(list.view.state.doc.toString()).toBe("- 123\n\n456");
+      expect(list.view.state.selection.main.head).toBe(5);
+    } finally {
+      list.destroy();
+    }
+    const task = createHarness("- [ ] 123\n\n\n\n456", 11);
+    try {
+      pressKey(task.view, "Backspace");
+      expect(task.view.state.doc.toString()).toBe("- [ ] 123\n\n456");
+      expect(task.view.state.selection.main.head).toBe(9);
+    } finally {
+      task.destroy();
+    }
+  });
+
+  it("前向 Delete：可见空行上对称收间隙，同样至少留一条", () => {
+    // 下方就是下一段：只删光标这条，分隔行留下（两段不合并）。
+    const oneVisible = createHarness("123\n\n\n456", 5);
+    try {
+      pressKey(oneVisible.view, "Delete");
+      expect(oneVisible.view.state.doc.toString()).toBe("123\n\n456");
+      expect(oneVisible.view.state.selection.main.head).toBe(5);
+    } finally {
+      oneVisible.destroy();
+    }
+    // 下方还有空行：删「光标这条 + 下方那条」，仍留一条。
+    const twoVisible = createHarness("123\n\n\n\n456", 5);
+    try {
+      pressKey(twoVisible.view, "Delete");
+      expect(twoVisible.view.state.doc.toString()).toBe("123\n\n456");
+    } finally {
+      twoVisible.destroy();
+    }
+    const threeVisible = createHarness("123\n\n\n\n\n456", 5);
+    try {
+      pressKey(threeVisible.view, "Delete");
+      expect(threeVisible.view.state.doc.toString()).toBe("123\n\n\n456");
+    } finally {
+      threeVisible.destroy();
+    }
+    const quote = createHarness("> 123\n>\n>\n>\n> 456", 9);
+    try {
+      pressKey(quote.view, "Delete");
+      expect(quote.view.state.doc.toString()).toBe("> 123\n>\n> 456");
+    } finally {
+      quote.destroy();
+    }
+  });
+});
+
+describe("退格粒度不变量：一次退格 = 撤回一次分段操作写入的换行", () => {
+  it("文末连按 3 次 Enter 再连按 3 次退格：每步正好少一次 Enter 的产物", () => {
+    const { view, destroy } = createHarness("123", 3);
+    try {
+      pressKey(view, "Enter");
+      expect(view.state.doc.toString()).toBe("123\n\n");
+      expect(view.state.selection.main.head).toBe(5);
+      pressKey(view, "Enter");
+      expect(view.state.doc.toString()).toBe("123\n\n\n");
+      expect(view.state.selection.main.head).toBe(6);
+      pressKey(view, "Enter");
+      expect(view.state.doc.toString()).toBe("123\n\n\n\n");
+      expect(view.state.selection.main.head).toBe(7);
+
+      pressKey(view, "Backspace");
+      expect(view.state.doc.toString()).toBe("123\n\n\n");
+      expect(view.state.selection.main.head).toBe(6);
+      pressKey(view, "Backspace");
+      expect(view.state.doc.toString()).toBe("123\n\n");
+      expect(view.state.selection.main.head).toBe(5);
+      pressKey(view, "Backspace");
+      expect(view.state.doc.toString()).toBe("123");
+      expect(view.state.selection.main.head).toBe(3);
+
+      // 撤销整体回到三次 Enter 之后的状态（不残留中间态）。
+      undo({ state: view.state, dispatch: (transaction) => view.dispatch(transaction) });
+      expect(view.state.doc.toString()).toBe("123\n\n\n\n");
+      expect(view.state.selection.main.head).toBe(7);
     } finally {
       destroy();
     }
