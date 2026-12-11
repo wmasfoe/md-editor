@@ -13,14 +13,15 @@ test.describe("CodeMirror S1 desktop product surface", () => {
     const scroller = page.locator(".cm-scroller");
     const editor = page.locator(".cm-editor");
     const modeButton = page.getByRole("button", { name: "切换到源码" });
-    await expect(modeButton).toHaveAttribute("aria-pressed", "false");
+    // 只读体检 #7：动作名按钮不带 `aria-pressed`（name 已表达可执行的动作，pressed 会自相矛盾）。
+    await expect(modeButton).not.toHaveAttribute("aria-pressed");
     await expect(editor).toHaveAttribute("data-editor-mode", "wysiwyg");
     const wysiwygFontFamily = await scroller.evaluate(
       (element) => getComputedStyle(element).fontFamily,
     );
     await modeButton.click();
     const sourceModeButton = page.getByRole("button", { name: "切换到所见即所得" });
-    await expect(sourceModeButton).toHaveAttribute("aria-pressed", "true");
+    await expect(sourceModeButton).not.toHaveAttribute("aria-pressed");
     await expect(editor).toHaveAttribute("data-editor-mode", "source");
     const sourceFontFamily = await scroller.evaluate(
       (element) => getComputedStyle(element).fontFamily,

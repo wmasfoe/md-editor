@@ -53,10 +53,13 @@ export function OutlinePanel({ outline, activeId = null, onJump }: OutlinePanelP
             ref={active ? activeItemRef : undefined}
             aria-current={active ? "location" : undefined}
             className={classNames(
-              "mb-0.5 flex h-8 min-h-8 w-full min-w-0 items-center overflow-hidden rounded-lg border-0 bg-transparent pr-2.5 text-left text-[13px] leading-[1.35] transition-colors duration-120 ease-out hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] focus-visible:bg-[var(--theme-control-hover)] focus-visible:text-[var(--theme-title)] focus-visible:outline-none",
+              // 背景只由互斥的状态分支给出（base 不带 `bg-*`）：无条件 `bg-transparent` 会压过无伪类的
+              // 条件背景，`aria-current` 的当前项就拿不到 `--theme-primary-soft` 底胶囊（只读体检 #2）。
+              // `hover:` / `focus-visible:` 变体特异性更高，保留在 base 里即可同时作用于两种状态。
+              "mb-0.5 flex h-8 min-h-8 w-full min-w-0 items-center overflow-hidden rounded-lg border-0 pr-2.5 text-left text-[13px] leading-[1.35] transition-colors duration-120 ease-out hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] focus-visible:bg-[var(--theme-control-hover)] focus-visible:text-[var(--theme-title)] focus-visible:outline-none",
               active
                 ? "bg-[var(--theme-primary-soft)] font-medium text-[var(--theme-primary)]"
-                : "text-[var(--theme-control-text)]",
+                : "bg-transparent text-[var(--theme-control-text)]",
             )}
             style={{ paddingLeft: 10 + (item.level - 1) * 14 }}
             onClick={() => onJump({ line: item.line, level: item.level, text: item.text })}

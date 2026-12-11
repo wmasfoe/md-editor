@@ -101,7 +101,9 @@ function ModeToggleButton({
       type="button"
       className={`${baseClassName} ${stateClassName}`}
       data-active={isSourceMode ? "true" : undefined}
-      aria-pressed={isSourceMode}
+      // 不带 `aria-pressed`：本按钮的可访问名是**动作名**（「切换到源码」/「切换到所见即所得」），
+      // 与「已按下」并存会让读屏播报自相矛盾的「Switch to WYSIWYG, pressed」。
+      // 当前模式由动作名翻转 + 图标 + `data-active` 表达（只读体检 #7 归属决策）。
       aria-label={label}
       title={label}
       onClick={onClick}
