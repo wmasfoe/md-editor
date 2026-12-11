@@ -89,7 +89,7 @@ test.describe("CodeMirror M2 code-block editing", () => {
 
     const selectionBeforeCopy = await diagnostics(page);
     await firstToolbar.locator(".cm-md-code-toolbar__copy").click();
-    await expect(firstToolbar.locator(".cm-md-code-toolbar__status")).toHaveText("Copied");
+    await expect(firstToolbar.locator(".cm-md-code-toolbar__status")).toHaveText("已复制");
     await expect
       .poll(() => page.evaluate(() => window.__CODEMIRROR_EDITOR_E2E__?.getCopiedText()))
       .toEqual(["alpha\nbeta\n"]);
@@ -108,7 +108,7 @@ test.describe("CodeMirror M2 code-block editing", () => {
       window.__CODEMIRROR_EDITOR_E2E__?.failNextClipboardWrite("denied");
     });
     await firstToolbar.locator(".cm-md-code-toolbar__copy").click();
-    await expect(firstToolbar.locator(".cm-md-code-toolbar__status")).toHaveText("Copy failed");
+    await expect(firstToolbar.locator(".cm-md-code-toolbar__status")).toHaveText("复制失败");
     expect((await diagnostics(page)).renderer?.wysiwyg).toMatchObject({
       codeBlockCopyInvocationCount: 2,
       codeBlockCopySuccessCount: 1,
@@ -128,7 +128,7 @@ test.describe("CodeMirror M2 code-block editing", () => {
 
     const indentedToolbar = page.locator(".cm-md-code-toolbar").nth(1);
     await indentedToolbar.locator(".cm-md-code-toolbar__copy").click();
-    await expect(indentedToolbar.locator(".cm-md-code-toolbar__status")).toHaveText("Copied");
+    await expect(indentedToolbar.locator(".cm-md-code-toolbar__status")).toHaveText("已复制");
     await expect
       .poll(() => page.evaluate(() => window.__CODEMIRROR_EDITOR_E2E__?.getCopiedText()))
       .toEqual(["alpha\nbeta\n", "indented\nsecond"]);

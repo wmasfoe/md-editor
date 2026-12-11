@@ -617,6 +617,17 @@ export const ja: TranslationSchema = {
       updateReady: "アップデートをインストール",
       updateRelaunch: "アプリを再起動",
     },
+    codeBlock: {
+      toolbarAria: "コードブロックの操作",
+      languageAria: "コード言語",
+      select: "選択",
+      selectAria: "コードブロック本文を選択",
+      copy: "コピー",
+      copyAria: "コードブロック本文をコピー",
+      copying: "コピー中",
+      copied: "コピーしました",
+      copyFailed: "コピーに失敗しました",
+    },
     metrics: {
       words: "単語数",
       lines: "行数",

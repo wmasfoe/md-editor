@@ -605,6 +605,17 @@ export const zh = {
       updateReady: "安装更新",
       updateRelaunch: "重启应用",
     },
+    codeBlock: {
+      toolbarAria: "代码块操作",
+      languageAria: "代码语言",
+      select: "选择",
+      selectAria: "选择代码块正文",
+      copy: "复制",
+      copyAria: "复制代码块正文",
+      copying: "复制中",
+      copied: "已复制",
+      copyFailed: "复制失败",
+    },
     metrics: {
       words: "词数",
       lines: "行数",

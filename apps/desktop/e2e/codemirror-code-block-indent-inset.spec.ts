@@ -160,7 +160,7 @@ test.describe("code block structural indent", () => {
     }, DOC);
     const toolbar = page.locator(".cm-md-code-toolbar").first();
     await toolbar.locator(".cm-md-code-toolbar__copy").click();
-    await expect(toolbar.locator(".cm-md-code-toolbar__status")).toHaveText("Copied");
+    await expect(toolbar.locator(".cm-md-code-toolbar__status")).toHaveText("已复制");
     await expect
       .poll(() => page.evaluate(() => window.__CODEMIRROR_EDITOR_E2E__?.getCopiedText()))
       .toEqual(["console.log(123);\n"]);
