@@ -27,7 +27,6 @@ const FOCUS_RING = '[data-testid="sidebar-reveal-focus-ring"]';
 const TRIGGER = '[data-testid="sidebar-reveal-trigger"]';
 const GHOST = '[data-testid="sidebar-flight-ghost"]';
 const GHOST_SCALE = '[data-testid="sidebar-flight-arrow-scale"]';
-const GHOST_ROTATE = '[data-testid="sidebar-flight-arrow-rotate"]';
 const COLLAPSE_BUTTON = "[data-sidebar-collapse-button]";
 const TITLE_BAR_HEIGHT = 44;
 
@@ -737,20 +736,19 @@ test.describe("收起飞行动效", () => {
     });
   });
 
-  test("冻结时间轴：起飞尺度 ≈ 0.24、落地 scale 1 + 180°，交接帧几何与真箭头逐项相等", async ({
+  test("冻结时间轴：起飞尺度 ≈ 0.24、落地 scale 1，全程不旋转，交接帧几何与真箭头逐项相等", async ({
     page,
   }) => {
     await openApp(page, { width: 1280, height: 720, theme: "light" });
     await collapseSidebarViaButton(page);
     await expect(page.locator(GHOST)).toHaveCount(1);
 
-    // 把 ghost 的 WAAPI 时间轴冻结在指定时刻，确定性读出尺寸插值与旋转
+    // 把 ghost 的 WAAPI 时间轴冻结在 0 / 180 / 360ms，确定性读出尺寸插值与**旋转分量**
     const frozen = await page.evaluate(
-      ({ scaleSelector, rotateSelector }) => {
+      ({ scaleSelector }) => {
         const ghost = document.querySelector('[data-testid="sidebar-flight-ghost"]')!;
         const animations = ghost.getAnimations({ subtree: true });
         const scaleLayer = document.querySelector(scaleSelector)!;
-        const rotateLayer = document.querySelector(rotateSelector)!;
         // 必须留在 page.evaluate 内：函数体是被序列化到浏览器里执行的，挪到模块作用域会找不到。
         // oxlint-disable-next-line unicorn/consistent-function-scoping
         const readMatrix = (element: Element): DOMMatrixReadOnly => {
@@ -763,28 +761,37 @@ test.describe("收起飞行动效", () => {
             animation.currentTime = time;
           }
           const svg = ghost.querySelector("svg")!.getBoundingClientRect();
+          const matrix = readMatrix(scaleLayer);
           return {
-            scale: readMatrix(scaleLayer).a,
-            rotate: readMatrix(rotateLayer).a,
+            scale: matrix.a,
+            // 纯 scale 的矩阵 b / c 恒为 0；任何旋转都会让它们非零
+            skewB: matrix.b,
+            skewC: matrix.c,
             arrow: { x: svg.x, y: svg.y, width: svg.width, height: svg.height },
           };
         };
         const start = freezeAt(0);
+        const mid = freezeAt(180);
         const end = freezeAt(360);
-        return { start, end, count: animations.length };
+        return { start, mid, end, count: animations.length };
       },
-      { scaleSelector: GHOST_SCALE, rotateSelector: GHOST_ROTATE },
+      { scaleSelector: GHOST_SCALE },
     );
 
     expect(frozen.count).toBeGreaterThanOrEqual(5);
-    // 起飞：箭头缩到顶栏 chevron 的墨迹高度（0.2388×），尚未旋转
+    // 起飞：箭头缩到顶栏 chevron 的墨迹高度（0.2388×）
     expect(frozen.start.scale).toBeCloseTo(0.2388, 2);
-    expect(frozen.start.rotate).toBeCloseTo(1, 2);
-    // 落地：scale 1 + rotate(180°)（矩阵 a = −1），尺寸已到 2× 墨迹
+    // 落地：scale 1，尺寸已到 2× 墨迹
     expect(frozen.end.scale).toBeCloseTo(1, 3);
-    expect(frozen.end.rotate).toBeCloseTo(-1, 3);
     expect(frozen.end.arrow.width).toBe(ARROW_WIDTH);
     expect(frozen.end.arrow.height).toBe(ARROW_HEIGHT);
+    // 全程不旋转：三个时刻的矩阵都只有 scale 分量
+    for (const frame of [frozen.start, frozen.mid, frozen.end]) {
+      expect(Math.abs(frame.skewB)).toBeLessThanOrEqual(0.001);
+      expect(Math.abs(frame.skewC)).toBeLessThanOrEqual(0.001);
+    }
+    // 旧的旋转节点已删除
+    expect(await page.locator('[data-testid="sidebar-flight-arrow-rotate"]').count()).toBe(0);
 
     // 让动画跑完 → 真箭头接管，比对交接帧几何（同一个箭头盒位置与尺寸）
     await page.evaluate(() => {
@@ -804,6 +811,56 @@ test.describe("收起飞行动效", () => {
     expect(Math.abs(frozen.end.arrow.width - landedArrow.width)).toBeLessThanOrEqual(0.5);
     expect(Math.abs(frozen.end.arrow.height - landedArrow.height)).toBeLessThanOrEqual(0.5);
   });
+
+  // 属主要肉眼确认「起飞那一帧不别扭」。ghost 的兜底交接是 `FLIGHT_HANDOFF_TIMEOUT_MS = 400ms`
+  // 的 `setTimeout`，而一次 1280×720 截图本身就要 0.4–1.5s —— 不处理的话截图必然落空。
+  // 这里在收起之前把「正好 400ms 的定时器」短路掉（其他时长原样放行），冻结时间轴后 ghost
+  // 就稳定停在画面上，截图不再和时间赛跑。每条冻结帧独占一次飞行。
+  for (const time of [0, 180, 340]) {
+    test(`冻结帧截图 t=${time}ms`, async ({ page }) => {
+      await openApp(page, { width: 1280, height: 720, theme: "light" });
+      await page.evaluate(() => {
+        const originalSetTimeout = window.setTimeout;
+        window.setTimeout = function (
+          this: Window,
+          handler: TimerHandler,
+          timeout?: number,
+          ...args: unknown[]
+        ) {
+          return timeout === 400 ? 0 : originalSetTimeout(handler, timeout, ...args);
+        } as typeof window.setTimeout;
+      });
+      await collapseSidebarViaButton(page);
+      await expect(page.locator(GHOST)).toHaveCount(1);
+
+      const clip = await page.evaluate(
+        ({ at }) => {
+          const ghost = document.querySelector('[data-testid="sidebar-flight-ghost"]')!;
+          for (const animation of ghost.getAnimations({ subtree: true })) {
+            animation.pause();
+            animation.currentTime = at;
+          }
+          const svg = ghost.querySelector("svg")!.getBoundingClientRect();
+          const size = 120;
+          const centerX = svg.x + svg.width / 2;
+          const centerY = svg.y + svg.height / 2;
+          return {
+            x: Math.max(0, Math.min(window.innerWidth - size, centerX - size / 2)),
+            y: Math.max(0, Math.min(window.innerHeight - size, centerY - size / 2)),
+            width: size,
+            height: size,
+          };
+        },
+        { at: time },
+      );
+
+      await mkdir(SCREENSHOT_DIR, { recursive: true });
+      await page.screenshot({
+        path: resolve(SCREENSHOT_DIR, `flight-freeze-${time}ms.png`),
+        clip,
+      });
+    });
+  }
 
   test("首次收起停留 2400ms 并写盘，之后 900ms", async ({ page }) => {
     await openApp(page, { width: 1280, height: 720, theme: "light", hintSeen: false });

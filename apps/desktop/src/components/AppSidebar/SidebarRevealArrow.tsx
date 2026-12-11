@@ -6,8 +6,8 @@ import { cx } from "../../lib/cx";
  * 为什么是单条填充路径而不是线性 chevron：
  * 1. 线性 chevron 只有等宽描边，做不出「两端 `1.5px` 逐渐增至交点 `2.2px`」的手写感
  *    （数值为 1× viewBox 坐标，实际按 2× 渲染 → 两端 `3px`、交点 `4.4px`）；
- * 2. 飞行 ghost 落地后要变成左缘箭头，只有两处使用同一份路径，`180°` 翻转才不会
- *    在中途露出「换了一个图形」的错觉；
+ * 2. 飞行 ghost 从第一帧起就用同一份落地笔形（不镜像、不旋转），起飞端与落地端天然同形，
+ *    交接时不会露出「换了一个图形」的错觉；
  * 3. 单条 `fill="currentColor"` 的 `<path>` 在 WKWebView / WebView2 上渲染一致，
  *    没有 `stroke-linejoin` 圆角在 Retina 下的粗细抖动。
  *
@@ -40,11 +40,10 @@ export const SIDEBAR_ARROW_PATH =
 
 export interface SidebarRevealArrowProps {
   /**
-   * 朝向：`right` 是左缘展开箭头（默认），`left` 是收起飞行动效的 ghost。
+   * 朝向：`right`（默认）是左缘展开箭头，也是收起飞行动效 ghost 自始至终使用的落地笔形；
+   * `left` 是同一路径的镜像（CSS `scaleX(-1)`），供需要反向笔形的场景使用。
    *
-   * 镜像用 CSS `scaleX(-1)` 而不是第二份路径：路径只有一份，形状天然一致，
-   * 也不存在两份 `d` 逐渐漂移的问题。ghost 再叠加 `180°` 旋转后，
-   * 墨迹包围盒与右向箭头逐像素重合 —— 这就是落地交接不跳变的几何依据。
+   * 镜像用 CSS 而不是第二份路径：路径只有一份，形状天然一致，也不存在两份 `d` 逐渐漂移。
    */
   readonly direction?: "right" | "left";
   /** 尺寸与颜色类（默认 `h-10 w-8` = `40 × 32px`，颜色由父级 `color` 决定） */

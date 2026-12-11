@@ -142,9 +142,6 @@ export const REVEAL_EXIT_MS = 100;
 export const FLIGHT_DURATION_MS = 360;
 /** 起飞底色（28×28 按钮反馈面）的退场时长：与旧版背景淡入同一时段（0–140ms） */
 export const FLIGHT_PLATE_FADE_MS = 140;
-/** 图标旋转窗口：60–280ms */
-export const FLIGHT_ICON_DELAY_MS = 60;
-export const FLIGHT_ICON_MS = 220;
 /** 交接兜底：`animation.finished` 丢失时用定时器强制落地，确保 ghost 不残留 */
 export const FLIGHT_HANDOFF_TIMEOUT_MS = 400;
 
@@ -152,17 +149,16 @@ export const FLIGHT_HANDOFF_TIMEOUT_MS = 400;
 // 统一动效曲线（DESIGN.md §4.3）
 // ---------------------------------------------------------------------------
 //
-// 三组曲线同时是 CSS 变量（`--motion-ease-*`，定义在 `apps/desktop/src/styles.css`）
-// 与 WAAPI 关键帧的缓动字符串 —— 两边必须逐字相同，否则「aside 滑出」与「主区滑回」
-// 会在中途脱拍。JS 侧只在 WAAPI 用得到（`Element.animate` 不接受 var()），
-// CSS 侧只在过渡 / 类名里用得到，因此两处都写成常量而不是各写一个字面量。
+// `EASE_PANEL` / `EASE_OUT` 同时是 CSS 变量（`--motion-ease-panel` / `--motion-ease-out`，
+// 定义在 `apps/desktop/src/styles.css`）与 WAAPI 关键帧的缓动字符串 —— 两边必须逐字相同，
+// 否则「aside 滑出」与「主区滑回」会在中途脱拍。JS 侧只在 WAAPI 用得到（`Element.animate`
+// 不接受 `var()`），CSS 侧只在过渡 / 类名里用得到，因此两处都写成常量而不是各写一个字面量。
+// `EASE_FLIGHT_Y` 只在飞行 ghost 的 Y 轴用，没有 CSS 对应物。
 
 /** 结构性运动：侧栏滑出 / 滑入、主区 FLIP、ghost 的 X 轴与尺寸 */
 export const EASE_PANEL = "cubic-bezier(0.32, 0.72, 0, 1)";
 /** 小元素淡入：箭头显现、aside 淡入、内容容器浮入 */
 export const EASE_OUT = "cubic-bezier(0.22, 1, 0.36, 1)";
-/** 图标旋转（‹ 变 ›） */
-export const EASE_IN_OUT = "cubic-bezier(0.45, 0, 0.2, 1)";
 /** ghost 的 Y 轴：起步慢，与 X 合成为「先贴左、再向下钩」的弧 */
 export const EASE_FLIGHT_Y = "cubic-bezier(0.5, 0, 0.2, 1)";
 

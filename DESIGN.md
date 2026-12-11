@@ -168,7 +168,7 @@ Callout / Directive / 状态提示色必须通过语义变量注入，随纸墨�
 | 命令面板（`⌘K`）等高频键盘面板 | **极速 `0–120ms`** | 每天触发上百次的操作绝不拖泥带水；键盘上下移动选中项零动画延迟 |
 | 侧栏**收起** | `280ms` `--motion-ease-panel` | **t0 一次性切布局**：aside 脱流成覆盖层 `translateX(0→−W)`（W = 触发时的实际宽度，含拖拽后的宽度，不写死 `272`），主区在**同一帧**拿到终态宽度；内容列外层与顶栏标题块 FLIP `translateX(dx→0)`（dx 实测）。禁止动画 `width / flex-basis`，禁止整块降 opacity（滑出窗口自然消失） |
 | 侧栏**展开** | `260ms` `--motion-ease-panel`（aside 整块淡入 `0→100ms` `--motion-ease-out`；内容容器 `60–240ms` `translateX(-8px→0)` + 淡入，整块一个动画） | 与收起对称：t0 切到展开终态（主区用 `padding-left` 撑出侧栏的槽），aside 以覆盖层从 `translateX(−W)` 进来；260ms 结束回文档流（与覆盖层同像素、无跳变）并解除 `inert` |
-| 收起侧栏 → 箭头飞行（一次性） | `360ms`（X `--motion-ease-panel`、Y `cubic-bezier(0.5,0,0.2,1)`，侧栏 `280ms` 先行） | 仅 `transform` / `opacity`；起飞反馈底色 0–140ms 淡出、箭头尺寸从顶栏图标尺度等比长到 2× 墨迹（`360ms`）、图标 `rotate(180deg)` `60–280ms` `--motion-ease-inout`；`t=360` 与真箭头**同帧交接**（不留 `setTimeout` 淡入淡出），不做过冲回弹（§5.2.1） |
+| 收起侧栏 → 箭头飞行（一次性） | `360ms`（X `--motion-ease-panel`、Y `cubic-bezier(0.5,0,0.2,1)`，侧栏 `280ms` 先行） | 仅 `transform` / `opacity`；ghost 自始至终是落点笔形，**不旋转、不变形**，只做等比放大；起飞反馈底色 0–140ms 淡出、箭头尺寸从顶栏图标尺度等比长到 2× 墨迹（`360ms`）；`t=360` 与真箭头**同帧交接**（不留 `setTimeout` 淡入淡出），不做过冲回弹（§5.2.1） |
 | 边缘箭头显现 / 消失 | 显现 `160ms`（opacity + `translateX(-6px)→0`）；消失 `120ms`（仅 opacity） | 进入延迟 `120ms`、离开延迟 `240ms`；点击展开后指针离开触发区一次之前不再显现 |
 | 减弱动态效果 | `@media (prefers-reduced-motion: reduce)` | 取消所有位移/缩放/飞行，仅保留 `120ms` 的 `opacity` 淡入淡出或静态切换 |
 
@@ -177,7 +177,6 @@ Callout / Directive / 状态提示色必须通过语义变量注入，随纸墨�
 ```css
 --motion-ease-panel: cubic-bezier(0.32, 0.72, 0, 1);   /* 结构性运动：侧栏整体、FLIP、ghost 的 X 与尺寸 */
 --motion-ease-out:   cubic-bezier(0.22, 1, 0.36, 1);   /* 小元素淡入：箭头显现、aside 淡入、内容浮入 */
---motion-ease-inout: cubic-bezier(0.45, 0, 0.2, 1);    /* 图标旋转（‹ 变 ›） */
 ```
 
 > 命名带 `--motion-` 前缀是刻意的：Tailwind v4 的 `@theme` 已占用 `--ease-out` / `--ease-in-out`，在 `:root` 里覆盖会把全站所有 `ease-out` 工具类一起改掉。
@@ -257,9 +256,9 @@ Callout / Directive / 状态提示色必须通过语义变量注入，随纸墨�
 
 **首次使用提示**：首次收起（持久化布尔 `sidebarRevealHintSeen`，本机只出现一次）落地后箭头保持显现 **`2400ms`**，之后每次 **`900ms`**，再 `120ms` 淡到静止值（`≥960px` 为 0，`760–959px` 为 `0.32`）；单次、不脉动、不循环（§2.2 第 5 条）；启动即恢复折叠不重放。
 
-**飞行与交接（收起的一瞬间，一次性）**：顶栏收起按钮 → 左缘箭头，全程 `360ms`，只有 `transform` / `opacity`。根层 `fixed inset-0 z-[40] pointer-events-none aria-hidden` 浮层承载一颗 ghost：读收起按钮（图标）矩形与文本色 → ghost 同位出现 → 外层 X（`--motion-ease-panel`）与中层 Y（`cubic-bezier(0.5,0,0.2,1)`，起步慢）不同缓动产生「先贴左、再向下钩」的弧 → 28×28 起飞反馈底色 `0–140ms` 淡出、箭头从顶栏 chevron 的墨迹尺度（约 `0.24×`）**等比**长到 2× 墨迹（`scale(1)`，`360ms`，不做非等比形体形变）、图标 `60–280ms` 旋转 `180°` → `t=360` **与真箭头同帧交接**（真把手在 t0 就已挂载且 `opacity 0`，在 ghost `finish` 的同一同步块里被设为可见并随即移除 ghost；**不用 `setTimeout`、不做淡入淡出交接**；`animation.finished` 丢失时用 `400ms` 定时器兜底）→ 停留 → 淡出。侧栏收起 `280ms` 与飞行并行，先到位。
+**飞行与交接（收起的一瞬间，一次性）**：顶栏收起按钮 → 左缘箭头，全程 `360ms`，只有 `transform` / `opacity`。根层 `fixed inset-0 z-[40] pointer-events-none aria-hidden` 浮层承载一颗 ghost：读收起按钮（图标）矩形与文本色 → ghost 同位出现 → 外层 X（`--motion-ease-panel`）与中层 Y（`cubic-bezier(0.5,0,0.2,1)`，起步慢）不同缓动产生「先贴左、再向下钩」的弧 → 28×28 起飞反馈底色 `0–140ms` 淡出、箭头从顶栏 chevron 的墨迹尺度（约 `0.24×`）**等比**长到 2× 墨迹（`scale(1)`，`360ms`，不做非等比形体形变、不做任何旋转）→ `t=360` **与真箭头同帧交接**（真把手在 t0 就已挂载且 `opacity 0`，在 ghost `finish` 的同一同步块里被设为可见并随即移除 ghost；**不用 `setTimeout`、不做淡入淡出交接**；`animation.finished` 丢失时用 `400ms` 定时器兜底）→ 停留 → 淡出。侧栏收起 `280ms` 与飞行并行，先到位。
 
-> 顶栏收起按钮保留原 `ChevronLeft` 线性图标（§5.1），与左缘的 112° 填充箭头**不是同一笔形**；ghost 使用的是左缘箭头镜像（`scaleX(-1)` + `180°` 旋转），因此只有落地端严格同形。
+> 顶栏收起按钮保留原 `ChevronLeft` 线性图标（§5.1），与左缘的 112° 填充箭头**不是同一笔形**。ghost **从第一帧起就是落地笔形**（`›`，112° 渐粗路径）：收起瞬间按钮的 `‹` 直接消失，ghost 以 `0.24×` 在按钮位置出现，全程不镜像、不旋转、不变形，只做等比放大 —— 因此起飞端与落地端是同一枚图形，交接时不会有笔形跳变。
 
 - **会飞**：点顶栏收起按钮、`view.toggleSidebarPrimary` 快捷键、命令面板、原生菜单；
 - **不飞**（只 `120ms` 淡入 + 停留）：窗口缩小自动收起、拖拽 `<140px` 折叠、距上一次侧栏切换 `<1500ms`、`prefers-reduced-motion`；

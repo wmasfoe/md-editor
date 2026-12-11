@@ -6,12 +6,9 @@ import { cx } from "../../lib/cx";
 import { SidebarRevealArrow } from "./SidebarRevealArrow";
 import {
   EASE_FLIGHT_Y,
-  EASE_IN_OUT,
   EASE_PANEL,
   FLIGHT_DURATION_MS,
   FLIGHT_HANDOFF_TIMEOUT_MS,
-  FLIGHT_ICON_DELAY_MS,
-  FLIGHT_ICON_MS,
   FLIGHT_ICON_START_SCALE,
   FLIGHT_PLATE_FADE_MS,
   FLIGHT_PLATE_SIZE,
@@ -38,15 +35,13 @@ export interface SidebarFlightLayerProps {
  * 搬动真节点会牵扯布局与命中区。这里只读一次按钮（图标）矩形，让一颗同形于**落地端**的 ghost
  * 从按钮位置沿弧线飞到箭头落点，然后与真箭头同帧交接。
  *
- * **不做形体形变**。旧 ghost 把按钮 `scale(1.75, 0.4375)` 拉成 `16 × 64` 底板、
- * 落地还带一圈 0.5px 环线；现在视觉只剩一条墨迹，起飞处只留 `28 × 28` 的按钮反馈底色，
- * 在 `0–140ms` 内退掉。箭头本身只做**等比缩放 + 旋转**：
- * 起飞时按顶栏 chevron 的墨迹尺度（`FLIGHT_ICON_START_SCALE ≈ 0.24×`）出现，
- * 全程长到 `scale(1)`（= 2× 墨迹 `32 × 40`），落地时几何与真箭头逐像素一致。
+ * **不做形体形变、不做旋转**。ghost 从第一帧起就是**落地笔形**（`›`，112° 渐粗路径）：
+ * 顶栏按钮的 `‹` 在收起瞬间直接消失，ghost 以 `FLIGHT_ICON_START_SCALE ≈ 0.24×` 在按钮
+ * 位置出现，全程只做**等比放大**（`0.24× → 1×` = 2× 墨迹 `32 × 40`）与位移，
+ * 落地时几何与真箭头逐像素一致。起飞处只留 `28 × 28` 的按钮反馈底色，在 `0–140ms` 内退掉。
  *
  * 三层嵌套产生弧线：外层 X 用「先快后缓」（先贴向左缘）、中层 Y 用「起步慢」，
- * 合起来是先向左、再向下钩进左缘的轨迹，而不是直线。图标只做 180° 旋转（‹ 变 ›），
- * 不随任何容器做非等比缩放。
+ * 合起来是先向左、再向下钩进左缘的轨迹，而不是直线。
  *
  * 只用 `Element.animate`（WAAPI，WKWebView / WebView2 均支持），只动 transform / opacity，
  * 不动 left / top / width / height，不引任何动画库。
@@ -62,7 +57,6 @@ export function SidebarFlightLayer({ hasTitleBar, onRestoreEditorFocus }: Sideba
   const yLayerRef = useRef<HTMLDivElement>(null);
   const plateRef = useRef<HTMLSpanElement>(null);
   const scaleRef = useRef<HTMLSpanElement>(null);
-  const iconRef = useRef<HTMLSpanElement>(null);
 
   const [announcement, setAnnouncement] = useState("");
   const [viewportHeight, setViewportHeight] = useState(() => window.innerHeight);
@@ -111,8 +105,7 @@ export function SidebarFlightLayer({ hasTitleBar, onRestoreEditorFocus }: Sideba
     const yLayer = yLayerRef.current;
     const plate = plateRef.current;
     const scale = scaleRef.current;
-    const icon = iconRef.current;
-    if (!xLayer || !yLayer || !plate || !scale || !icon) {
+    if (!xLayer || !yLayer || !plate || !scale) {
       return;
     }
 
@@ -167,20 +160,12 @@ export function SidebarFlightLayer({ hasTitleBar, onRestoreEditorFocus }: Sideba
     });
     // 起飞颜色取自真实按钮，落地前回到箭头静止色。
     if (flight.originColor) {
-      run(icon, [{ color: flight.originColor }, { color: "var(--theme-muted)" }], {
+      run(scale, [{ color: flight.originColor }, { color: "var(--theme-muted)" }], {
         duration: FLIGHT_DURATION_MS,
         fill: "both",
       });
     }
-    // 图标层：60–280ms 旋转 180°（‹ 变 ›），不随任何容器做非等比缩放
-    run(icon, [{ transform: "rotate(0deg)" }, { transform: "rotate(180deg)" }], {
-      duration: FLIGHT_ICON_MS,
-      delay: FLIGHT_ICON_DELAY_MS,
-      easing: EASE_IN_OUT,
-      fill: "both",
-    });
-    // 尺寸层：起飞时按顶栏图标墨迹尺度出现，`360ms` 长到 2× 墨迹（scale 1）。
-    // 与旋转分两层：同为 transform，同元素上会被后面的 keyframes 覆盖。
+    // 尺寸层（唯一的 transform 动画）：起飞时按顶栏图标墨迹尺度出现，`360ms` 长到 2× 墨迹。
     // 缓动与侧栏本体一致：起飞时尺寸快速到位，避免 28×28 底色退场时露出过小的箭头。
     run(scale, [{ transform: `scale(${FLIGHT_ICON_START_SCALE})` }, { transform: "scale(1)" }], {
       duration: FLIGHT_DURATION_MS,
@@ -232,21 +217,15 @@ export function SidebarFlightLayer({ hasTitleBar, onRestoreEditorFocus }: Sideba
                   )}
                   style={{ width: FLIGHT_PLATE_SIZE, height: FLIGHT_PLATE_SIZE }}
                 />
-                {/* 箭头：与真箭头同一笔形（左向镜像），起飞按按钮图标尺度、落地长到 2× 墨迹；
-                    旋转与缩放在两层不同的 span 上，互不覆盖（两个 data-testid 供 e2e 冻结时间轴采样） */}
+                {/* 箭头：从第一帧起就是落地笔形 `›`（不镜像、不旋转），只做等比放大。
+                    唯一的 transform 层是 `scale`（e2e 冻结时间轴按它采样）。 */}
                 <span className="pointer-events-none absolute inset-0 grid place-items-center">
                   <span
                     ref={scaleRef}
                     data-testid="sidebar-flight-arrow-scale"
                     className="pointer-events-none block origin-center"
                   >
-                    <span
-                      ref={iconRef}
-                      data-testid="sidebar-flight-arrow-rotate"
-                      className="pointer-events-none block origin-center"
-                    >
-                      <SidebarRevealArrow direction="left" />
-                    </span>
+                    <SidebarRevealArrow direction="right" />
                   </span>
                 </span>
               </div>

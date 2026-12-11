@@ -85,7 +85,6 @@
      `--ease-in-out`，在 `:root` 里覆盖会把全站所有 `ease-out` 工具类一起改掉。 */
   --motion-ease-panel: cubic-bezier(0.32, 0.72, 0, 1);
   --motion-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
-  --motion-ease-inout: cubic-bezier(0.45, 0, 0.2, 1);
 
   color: var(--theme-text);
   background: var(--theme-bg);
