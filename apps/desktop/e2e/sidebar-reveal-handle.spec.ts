@@ -20,6 +20,7 @@ const SCREENSHOT_DIR = resolve(
 );
 
 const HANDLE = '[data-testid="sidebar-reveal-handle"]';
+const FOCUS_RING = '[data-testid="sidebar-reveal-focus-ring"]';
 const TRIGGER = '[data-testid="sidebar-reveal-trigger"]';
 const GHOST = '[data-testid="sidebar-flight-ghost"]';
 const COLLAPSE_BUTTON = "[data-sidebar-collapse-button]";
@@ -157,7 +158,8 @@ test.describe("显现 / 消失时序与命中", () => {
     expect((await handleBox(page)).phase).toBe("hidden");
 
     await page.locator(TRIGGER).hover();
-    await page.waitForTimeout(90);
+    // 进入延迟 120ms：取 60ms 采样点（留一半余量，避免 CI 负载下定时器抖动误判）
+    await page.waitForTimeout(60);
     expect((await handleBox(page)).phase).toBe("hidden");
     await expect(page.locator(HANDLE)).toHaveAttribute("data-reveal-phase", "reveal", {
       timeout: 1500,
@@ -165,7 +167,8 @@ test.describe("显现 / 消失时序与命中", () => {
 
     // 指针移到正文里（离开触发区）
     await page.mouse.move(900, 400);
-    await page.waitForTimeout(200);
+    // 离开延迟 240ms：取 150ms 采样点，仍应保持显现
+    await page.waitForTimeout(150);
     expect((await handleBox(page)).phase).toBe("reveal");
     await expect(page.locator(HANDLE)).not.toHaveAttribute("data-reveal-phase", "reveal", {
       timeout: 1500,
@@ -257,17 +260,63 @@ test.describe("显现 / 消失时序与命中", () => {
     })();
     expect(reached).toBe(true);
     await expect(page.locator(HANDLE)).toHaveAttribute("data-reveal-phase", "reveal");
-    const outline = await page.locator(HANDLE).evaluate((element) => {
-      const style = getComputedStyle(element);
-      return { width: style.outlineWidth, offset: style.outlineOffset, style: style.outlineStyle };
-    });
-    expect(outline.width).toBe("2px");
-    expect(outline.style).not.toBe("none");
-    // 内收：offset -2px，贴窗口边也不会被裁掉
-    expect(outline.offset).toBe("-2px");
+
+    // 焦点环是把手内部的专用叠层（WKWebView 会把 button 自己的 outline 画在子层之下）：
+    // 四边 2px、内收 2px、跟随 6px 同心圆角、不进 AX、不拦指针。
+    await expect(page.locator(FOCUS_RING)).toHaveCount(1);
+    const ring = await page.evaluate(
+      ({ handleSelector, ringSelector }) => {
+        const handle = document.querySelector(handleSelector)!;
+        const ringElement = document.querySelector(ringSelector)!;
+        const handleRect = handle.getBoundingClientRect();
+        const ringRect = ringElement.getBoundingClientRect();
+        const ringStyle = getComputedStyle(ringElement);
+        // 用同名令牌渲染一次，拿到该主题下 --theme-primary 的实际 rgb
+        const probe = document.createElement("div");
+        probe.style.color = getComputedStyle(handle).getPropertyValue("--theme-primary").trim();
+        document.body.append(probe);
+        const expectedColor = getComputedStyle(probe).color;
+        probe.remove();
+        return {
+          opacity: ringStyle.opacity,
+          borderWidths: [
+            ringStyle.borderTopWidth,
+            ringStyle.borderRightWidth,
+            ringStyle.borderBottomWidth,
+            ringStyle.borderLeftWidth,
+          ],
+          borderColor: ringStyle.borderTopColor,
+          expectedColor,
+          pointerEvents: ringStyle.pointerEvents,
+          ariaHidden: ringElement.getAttribute("aria-hidden"),
+          buttonOutlineStyle: getComputedStyle(handle).outlineStyle,
+          // 内收量：环的四条边相对把手各内缩多少（贴窗口左缘的左侧也要是 2）
+          inset: {
+            left: ringRect.left - handleRect.left,
+            top: ringRect.top - handleRect.top,
+            right: handleRect.right - ringRect.right,
+            bottom: handleRect.bottom - ringRect.bottom,
+          },
+        };
+      },
+      { handleSelector: HANDLE, ringSelector: FOCUS_RING },
+    );
+    expect(ring.opacity).toBe("1");
+    expect(ring.borderWidths).toEqual(["2px", "2px", "2px", "2px"]);
+    expect(ring.borderColor).toBe(ring.expectedColor);
+    expect(ring.pointerEvents).toBe("none");
+    expect(ring.ariaHidden).toBe("true");
+    // button 自己不再画 outline，避免 WebKit 下双份环 / 被遮住的环
+    expect(ring.buttonOutlineStyle).toBe("none");
+    expect(ring.inset.left).toBeCloseTo(2, 1);
+    expect(ring.inset.top).toBeCloseTo(2, 1);
+    expect(ring.inset.right).toBeCloseTo(2, 1);
+    expect(ring.inset.bottom).toBeCloseTo(2, 1);
 
     await page.keyboard.press("Enter");
     await expect(page.locator("aside")).toHaveAttribute("aria-hidden", "false");
+    // 展开后把手卸载，环不会残留；失焦（焦点已交给「文件」）后环的可见性不再由 group 触发
+    await expect(page.locator(FOCUS_RING)).toHaveCount(0);
   });
 
   test("收起后经礼貌播报区播报", async ({ page }) => {

@@ -88,6 +88,7 @@ async function render(options: RenderOptions = {}) {
       act(async () => root!.render(createElement(CollapsedSidebarReveal, { ...props, ...next }))),
     handle: () =>
       container!.querySelector<HTMLButtonElement>('[data-testid="sidebar-reveal-handle"]'),
+    ring: () => container!.querySelector<HTMLElement>('[data-testid="sidebar-reveal-focus-ring"]'),
     trigger: () => container!.querySelector<HTMLElement>('[data-testid="sidebar-reveal-trigger"]'),
     phase: () =>
       container!
@@ -227,12 +228,52 @@ describe("命中与交互", () => {
     expect(ui.phase()).not.toBe("hidden");
   });
 
-  it("focus-visible 焦点环内收，避免贴窗口边被裁掉", async () => {
+  it("焦点环是把手内部的专用叠层：内收 2px、四边完整、不进 AX、不拦指针", async () => {
+    // WKWebView 把父级 outline 画在子元素背景之下，button 自己画环会被 chrome 面盖成只剩圆角弧
+    // （原生验收实测）。环改由 button 内的专用叠层绘制，这里锁住它的可见样式与无障碍契约。
+    const ui = await render();
+    const ring = ui.ring()!;
+    expect(ring).not.toBeNull();
+    expect(ring.getAttribute("aria-hidden")).toBe("true");
+    expect(ring.className).toMatch(/\bpointer-events-none\b/u);
+    // 内收 2px（等价 outline-offset: -2px）+ 同心圆角 6px（8 − 2）
+    expect(ring.className).toMatch(/inset-\[2px\]/u);
+    expect(ring.className).toMatch(/rounded-\[6px\]/u);
+    expect(ring.className).toMatch(/\bborder-2\b/u);
+    expect(ring.className).toMatch(/border-\[var\(--theme-primary\)\]/u);
+    // 只有键盘焦点才显现（group-focus-visible），默认透明
+    expect(ring.className).toMatch(/\bopacity-0\b/u);
+    expect(ring.className).toMatch(/group-focus-visible\/handle:opacity-100/u);
+    // forced-colors 下自定义色会被系统覆盖：留系统焦点色兜底
+    expect(ring.className).toMatch(/forced-colors:border-\[CanvasText\]/u);
+  });
+
+  it("button 自己不再画 outline（避免 WebKit 下被 chrome 面遮住的双份环）", async () => {
     const ui = await render();
     const className = ui.handle()!.className;
-    expect(className).toMatch(/focus-visible:outline-2/u);
-    expect(className).toMatch(/focus-visible:outline-offset-\[-2px\]/u);
-    expect(className).toMatch(/focus-visible:outline-\[var\(--theme-primary\)\]/u);
+    expect(className).toMatch(/\boutline-none\b/u);
+    expect(className).not.toMatch(/focus-visible:outline-2/u);
+    expect(className).not.toMatch(/focus-visible:outline-offset/u);
+  });
+
+  it("焦点环叠层压在 chrome 面与 hover 叠层之上（DOM 顺序紧接在图标之前）", async () => {
+    const ui = await render();
+    const button = ui.handle()!;
+    const ids = [...button.children].map(
+      (child) => child.getAttribute("data-testid") ?? child.tagName,
+    );
+    expect(ids).toEqual(["SPAN", "SPAN", "sidebar-reveal-focus-ring", "SPAN"]);
+  });
+
+  it("键盘聚焦/失焦由按钮驱动，环自身不是焦点停靠点", async () => {
+    const ui = await render();
+    const button = ui.handle()!;
+    await act(async () => button.focus());
+    expect(document.activeElement).toBe(button);
+    expect(ui.ring()!.getAttribute("tabindex")).toBeNull();
+    expect(ui.phase()).toBe("reveal");
+    await act(async () => button.blur());
+    expect(document.activeElement).not.toBe(button);
   });
 });
 

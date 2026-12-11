@@ -252,7 +252,9 @@ export function CollapsedSidebarReveal({
               "group/handle relative block h-16 w-4 cursor-pointer touch-none select-none border-0 bg-transparent p-0 text-[var(--theme-muted)]",
               // 可点击面积 24×96（上下外扩 16、向右外扩 8，左侧贴窗口边不扩）
               "after:absolute after:-inset-y-4 after:-right-2 after:left-0 after:content-['']",
-              "focus-visible:text-[var(--theme-title)] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--theme-primary)]",
+              // 焦点环不用 button 自己的 outline：WKWebView 把父级 outline 画在子元素背景之下，
+              // 会被把手里的 chrome 面整块盖住、只剩圆角弧（原生验收实测）。改由内部叠层画环。
+              "outline-none focus-visible:text-[var(--theme-title)]",
               isExiting ? exitClassName(reducedMotion) : phaseClassName(phase, reducedMotion),
             )}
             aria-label={label}
@@ -274,6 +276,21 @@ export function CollapsedSidebarReveal({
               className={cx(
                 REVEAL_SURFACE_OVERLAY_CLASS,
                 "bg-[var(--theme-control-hover)] group-hover/handle:opacity-100 group-active/handle:bg-[var(--theme-control-active)]",
+              )}
+            />
+            <span
+              aria-hidden="true"
+              data-testid="sidebar-reveal-focus-ring"
+              className={cx(
+                // 焦点环叠层：位于 chrome 面与 hover 叠层之上，四边完整（含贴窗口左缘的左侧），
+                // 内收 2px 与 `outline-offset: -2px` 等价，圆角与把手同心（8 − 2 = 6）。
+                // pointer-events-none 不拦指针；aria-hidden 不进 AX 树（读屏靠按钮自身的可访问名）。
+                "pointer-events-none absolute inset-[2px] rounded-[6px] border-2 border-[var(--theme-primary)] opacity-0",
+                // 键盘焦点才显现（鼠标点击不显示），失焦即回到透明。
+                "group-focus-visible/handle:opacity-100",
+                // forced-colors：自定义色与 box-shadow 会被系统覆盖，用系统焦点色兜底，
+                // 保证高对比模式下仍有焦点提示。
+                "forced-colors:border-[CanvasText]",
               )}
             />
             <span className="relative grid h-full w-full place-items-center">
