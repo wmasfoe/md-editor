@@ -238,10 +238,10 @@ Callout / Directive / 状态提示色必须通过语义变量注入，随纸墨�
 | 箭头 | 单条 `currentColor` 填充路径，`viewBox="0 0 16 20"`（按 2× 渲染为 `32×40px`），1× 视觉高约 17px（2× 约 33px），中心夹角 112°，两端 1.5px 渐增至交点 2.2px（2× 渲染 3px / 4.4px） |
 | 位置 | `32×40px` 箭头盒距窗口左缘约 0.5px，墨色左缘约 8–9px；正文区垂直居中，无标题栏时按全窗居中 |
 | 焦点环 | 独立 `32×60px` 叠层，左侧直角、右侧 12px 圆角，2px 内收 `--theme-primary`；仅 focus-visible，forced-colors 使用系统色 |
-| 感应触发区 | 透明 `32px × min(240px, 正文区 50%)`，不侵占顶栏 |
+| 感应触发区 | 透明 `32px × min(240px, 正文区 50%)`，不侵占顶栏；**只是几何区域，不参与命中测试**（`pointer-events: none`，指针判定走 window 级坐标 + 矩形命中） |
 | 可点击面积 | 透明 `32×96px`，宽度跟随视觉盒、从视觉盒上下各扩 18px（不再向右外扩，避免比感应区更宽地侵入正文点击） |
 
-**材质与状态**：无底板、边线、投影。显现及停驻箭头为 `--theme-muted`，hover、pressed 和 focus-visible 仅将箭头提亮为 `--theme-title`。宽窗静止 opacity 为 0；760–959px 静止 opacity 为 0.32 且可点击。焦点环使用独立层而非 button outline，避免 WKWebView 子层遮盖。
+**材质与状态**：无底板、边线、投影。显现及停驻箭头为 `--theme-muted`，hover、pressed 和 focus-visible 仅将箭头提亮为 `--theme-title`。宽窗静止 opacity 为 0；760–959px 静止 opacity 为 0.32 且可点击。焦点环使用独立层而非 button outline，避免 WKWebView 子层遮盖。透明层不得拦截正文指针：热区常驻 `pointer-events: none`，静止态点击窗口左缘必须落到正文（放光标 / 选词）；只有视觉把手在可交互相位（显现 / 停驻 / 交接 / 窄窗常驻）才 `pointer-events: auto`。
 
 **时序**：指针进入触发区后 **`120ms`** 才显现（滤掉沿左缘移向交通灯 / Dock 的路过）；离开后延迟 **`240ms`**、`120ms ease-out` 淡出（不做位移回缩）；显现为 `opacity 0→1` + `translateX(-6px)→0`，`160ms`（`--motion-ease-out`）；指针在箭头上或键盘聚焦时不消失；点击后立即淡出并在指针离开触发区一次之前不再显现（避免展开时闪回，**该抑制必须在下次折叠时清零**，不能跨折叠周期残留）。
 

@@ -3,7 +3,7 @@
  * @file collapsed-sidebar-reveal.test.ts
  * @description 折叠态左缘把手（`CollapsedSidebarReveal`）的交互契约（spec §3 / §6 / §8.1 / §9）。
  *
- * 锁住九条：
+ * 锁住十条：
  * 1. 只在折叠时挂载；容器贴窗口左缘、有标题栏时从 44px 起，视觉盒 32×60（2× 定稿档）；
  * 2. **指针命中走 window 级 `pointermove` + 热区矩形复检**，不依赖 `pointerenter`
  *    （元素在静止指针下出现时浏览器不补发）—— 热区挂载时、动画结束时都复检；
@@ -13,7 +13,9 @@
  * 6. 点击/回车只调用一次 `onReveal`，之后指针离开热区之前不再闪回；**再次折叠必须清零抑制**；
  * 7. 飞行落地交接必须是「瞬时」相位（无过渡），停留结束后才淡出；交接时指针已在热区 → 直接 shown；
  * 8. 侧栏动画进行中（飞行 0–360ms）把手挂载但不可见，点热区仍然能展开（不吞点击）；
- * 9. 展开时 100ms 淡出 + `scale(0.96)` 后卸载，不飞回顶行。
+ * 9. 展开时 100ms 淡出 + `scale(0.96)` 后卸载，不飞回顶行；
+ * 10. 感应热区**不参与命中测试**（`pointer-events: none`）：静息态点左缘落到正文，
+ *     只有飞行中的「点左缘 = 再次展开」由 window 级 pointerdown + 矩形命中接住。
  */
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -191,6 +193,15 @@ describe("几何与挂载", () => {
     expect(trigger.style.width).toBe("32px");
     expect(trigger.style.height).toBe("min(240px, 50%)");
     expect(trigger.contains(ui.handle())).toBe(true);
+  });
+
+  it("热区不参与命中（pointer-events: none），否则会吞掉正文最左侧的点击", async () => {
+    const ui = await render();
+    const className = ui.trigger()!.className;
+    expect(className).toMatch(/\bpointer-events-none\b/u);
+    expect(className).not.toMatch(/\bpointer-events-auto\b/u);
+    // 没有任何点击处理：热区只是一块几何区域
+    expect(ui.trigger()!.hasAttribute("onclick")).toBe(false);
   });
 
   it("透明命中区宽度跟随视觉盒、上下各外扩 18px（不向右侵入正文）", async () => {
@@ -371,10 +382,81 @@ describe("命中与交互", () => {
     await act(async () => sleep(0));
     expect(ui.phase()).toBe("flight");
 
+    // 热区不再接收指针事件，打断路径改由 window 级 pointerdown + 几何命中接管
     await act(async () => {
-      ui.trigger()!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      document.body.dispatchEvent(
+        new MouseEvent("pointerdown", {
+          bubbles: true,
+          button: 0,
+          clientX: INSIDE.x,
+          clientY: INSIDE.y,
+        }),
+      );
     });
     expect(onReveal).toHaveBeenCalledTimes(1);
+  });
+
+  it("动画中点把手不会重复展开（window 拦截跳过把手自己处理的点击）", async () => {
+    const onReveal = vi.fn();
+    const ui = await render({ onReveal });
+    startFlight();
+    await act(async () => sleep(0));
+
+    await act(async () => {
+      ui.handle()!.dispatchEvent(
+        new MouseEvent("pointerdown", {
+          bubbles: true,
+          button: 0,
+          clientX: INSIDE.x,
+          clientY: INSIDE.y,
+        }),
+      );
+    });
+    // 只有把手自己的 onPointerDown 生效一次
+    expect(onReveal).toHaveBeenCalledTimes(1);
+  });
+
+  it("动画中热区外的点击不拦截（交给正文）", async () => {
+    const onReveal = vi.fn();
+    await render({ onReveal });
+    startFlight();
+    await act(async () => sleep(0));
+
+    let defaultPrevented = false;
+    await act(async () => {
+      const event = new MouseEvent("pointerdown", {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        clientX: 900,
+        clientY: INSIDE.y,
+      });
+      document.body.dispatchEvent(event);
+      defaultPrevented = event.defaultPrevented;
+    });
+    expect(onReveal).not.toHaveBeenCalled();
+    expect(defaultPrevented).toBe(false);
+  });
+
+  it("静息态点左缘不拦截：事件必须落到正文（能放光标 / 选词）", async () => {
+    const onReveal = vi.fn();
+    const ui = await render({ onReveal });
+    expect(ui.phase()).toBe("hidden");
+
+    let defaultPrevented = false;
+    await act(async () => {
+      const event = new MouseEvent("pointerdown", {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        clientX: INSIDE.x,
+        clientY: INSIDE.y,
+      });
+      document.body.dispatchEvent(event);
+      defaultPrevented = event.defaultPrevented;
+    });
+    expect(onReveal).not.toHaveBeenCalled();
+    expect(defaultPrevented).toBe(false);
   });
 
   it("键盘聚焦即显现；失焦后按 240ms 延迟消失", async () => {

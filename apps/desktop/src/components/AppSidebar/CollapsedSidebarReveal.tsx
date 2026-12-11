@@ -184,10 +184,34 @@ export function CollapsedSidebarReveal({
   const [isMounted, setIsMounted] = useState(isCollapsed);
 
   const triggerRef = useRef<HTMLDivElement>(null);
+  /** 当前渲染出的相位（window 级事件监听器要在事件时刻读最新值，不能闭包捕获） */
+  const resolvedPhaseRef = useRef<RevealPhase | "exiting">("hidden");
   /** 最后一次已知指针坐标（window 级追踪；页面加载后指针没动过时为 null） */
   const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
   const isPointerInsideRef = useRef(false);
   isPointerInsideRef.current = isPointerInside;
+
+  /**
+   * 坐标是否落在感应热区内（热区矩形恒定 `32 × min(240px, 50%)`）。
+   *
+   * 热区只作为一个**几何区域**存在，不参与命中测试（`pointer-events: none`）；
+   * 所有指针判定都从这里算，`pointerenter` 一律不用。
+   */
+  const isPointInsideTrigger = useCallback((x: number, y: number) => {
+    const trigger = triggerRef.current;
+    if (!trigger) {
+      return false;
+    }
+    const rect = trigger.getBoundingClientRect();
+    return (
+      rect.width > 0 &&
+      rect.height > 0 &&
+      x >= rect.left &&
+      x <= rect.right &&
+      y >= rect.top &&
+      y <= rect.bottom
+    );
+  }, []);
 
   /**
    * 用最后已知坐标复检「指针是否在热区里」。
@@ -196,21 +220,13 @@ export function CollapsedSidebarReveal({
    * 才能回答「现在指针在不在这里」。
    */
   const reevaluatePointer = useCallback(() => {
-    const trigger = triggerRef.current;
     const pointer = lastPointerRef.current;
-    if (!trigger || !pointer) {
+    if (!pointer) {
       return;
     }
-    const rect = trigger.getBoundingClientRect();
-    const inside =
-      rect.width > 0 &&
-      rect.height > 0 &&
-      pointer.x >= rect.left &&
-      pointer.x <= rect.right &&
-      pointer.y >= rect.top &&
-      pointer.y <= rect.bottom;
+    const inside = isPointInsideTrigger(pointer.x, pointer.y);
     setIsPointerInside((previous) => (previous === inside ? previous : inside));
-  }, []);
+  }, [isPointInsideTrigger]);
 
   const trackPointer = useCallback(
     (event: { readonly clientX: number; readonly clientY: number }) => {
@@ -287,21 +303,12 @@ export function CollapsedSidebarReveal({
       return;
     }
     const pointer = lastPointerRef.current;
-    const trigger = triggerRef.current;
-    if (!pointer || !trigger) {
+    if (!pointer || !isPointInsideTrigger(pointer.x, pointer.y)) {
       return;
     }
-    const rect = trigger.getBoundingClientRect();
-    const inside =
-      pointer.x >= rect.left &&
-      pointer.x <= rect.right &&
-      pointer.y >= rect.top &&
-      pointer.y <= rect.bottom;
-    if (inside) {
-      setIsPointerInside(true);
-      setIsPointerRevealed(true);
-    }
-  }, [holdWindow.active, holdWindow.instant]);
+    setIsPointerInside(true);
+    setIsPointerRevealed(true);
+  }, [holdWindow.active, holdWindow.instant, isPointInsideTrigger]);
 
   const shortcut = useMemo(() => {
     const binding = settings.shortcuts.find((item) => item.id === "view.toggleSidebarPrimary");
@@ -398,6 +405,38 @@ export function CollapsedSidebarReveal({
     reveal();
   };
 
+  /**
+   * 侧栏正在滑出（`flight` 相位）时点左缘 = 再次展开。
+   *
+   * 热区本身**不参与命中测试**（`pointer-events: none`）—— 它是一条 32px 宽的透明层，
+   * 若接收指针事件就会把正文最左侧的点击 / 选词全部吞掉（静息时它没有任何处理函数）。
+   * 所以这条「打断」路径放到 window 级 `pointerdown` + 几何命中：
+   * - 点击落在可见把手（`32 × 96` 命中区）上时由把手自己的 `onPointerDown` 处理，这里跳过；
+   * - 其余落在 `32 × min(240px, 50%)` 热区里的点击，才在这里拦下并反向展开；
+   * - 其他相位一律不拦：静息态点左缘必须落到正文（放光标 / 选词）。
+   */
+  useEffect(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.button !== 0 || resolvedPhaseRef.current !== "flight") {
+        return;
+      }
+      const target = event.target;
+      if (target instanceof Element && target.closest('[data-testid="sidebar-reveal-handle"]')) {
+        return;
+      }
+      if (!isPointInsideTrigger(event.clientX, event.clientY)) {
+        return;
+      }
+      // 这一次点击的意图是「叫回侧栏」，不能同时把光标丢进正文。
+      event.preventDefault();
+      event.stopPropagation();
+      reveal();
+    };
+    // capture：要赶在 CodeMirror 的 mousedown 之前把事件拦下来。
+    window.addEventListener("pointerdown", onPointerDown, { capture: true });
+    return () => window.removeEventListener("pointerdown", onPointerDown, { capture: true });
+  }, [isPointInsideTrigger, reveal]);
+
   const resolvedPhase: RevealPhase | "exiting" = isExiting
     ? "exiting"
     : isFlight
@@ -409,6 +448,7 @@ export function CollapsedSidebarReveal({
           : isLeaving === "hidden"
             ? "hidden"
             : "reveal";
+  resolvedPhaseRef.current = resolvedPhase;
   const handleMotionClass =
     resolvedPhase === "exiting"
       ? exitClassName(reducedMotion)
@@ -431,19 +471,17 @@ export function CollapsedSidebarReveal({
         hasTitleBar ? "top-11" : "top-0",
       )}
     >
-      {/* 感应触发区：与按钮分离的透明层，只负责指针命中与「动画期间点它 = 再次展开」 */}
+      {/*
+        感应热区：**只有几何形状，不参与命中测试**（`pointer-events: none`）。
+        它是 32px 宽的透明区，若接收事件就会把正文最左侧的点击 / 选词全吞掉；
+        hover 判定走 window 级坐标追踪 + 这里的矩形，不靠 `pointerenter`（§5.2.1）。
+        子层的视觉把手可以自己把 `pointer-events` 重新打开，所以窄窗常驻把手仍然可点。
+      */}
       <div
         ref={triggerRef}
         data-testid="sidebar-reveal-trigger"
-        className="pointer-events-auto absolute left-0 top-1/2 -translate-y-1/2"
+        className="pointer-events-none absolute left-0 top-1/2 -translate-y-1/2"
         style={{ width: REVEAL_TRIGGER_WIDTH, height: `min(${REVEAL_TRIGGER_MAX_HEIGHT}px, 50%)` }}
-        onClick={() => {
-          // 侧栏正在滑出（飞行中）时把手还是不可见的：点热区任意位置都要能叫回侧栏，
-          // 不能要求用户先等动画结束、再把指针移出去重新进入一次（§5.2.1 打断）。
-          if (resolvedPhase === "flight") {
-            reveal();
-          }
-        }}
       >
         <div className="pointer-events-none absolute left-0 top-1/2 -translate-y-1/2">
           <button

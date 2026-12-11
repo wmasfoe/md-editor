@@ -148,6 +148,24 @@ async function settleCollapsedHandle(page: Page): Promise<void> {
   });
 }
 
+/** 正文区垂直中线（热区中点）；热区 = `32 × min(240, 正文区 50%)`，垂直居中 */
+function hotZoneY(viewportHeight: number, ratio = 0.5): number {
+  const body = viewportHeight - TITLE_BAR_HEIGHT;
+  const height = Math.min(240, body / 2);
+  return TITLE_BAR_HEIGHT + body / 2 - height / 2 + height * ratio;
+}
+
+/**
+ * 把真实指针移到感应热区上。
+ *
+ * 热区本身是 `pointer-events: none` 的纯几何区域（接收事件会把正文最左侧的点击 / 选词吞掉），
+ * 所以不能再用 `locator(TRIGGER).hover()` —— 显现判定走 window 级 `pointermove` 坐标 +
+ * 热区矩形命中，这里直接给真实指针坐标即可。
+ */
+async function hoverHotZone(page: Page, viewportHeight = 720, ratio = 0.5): Promise<void> {
+  await page.mouse.move(16, hotZoneY(viewportHeight, ratio));
+}
+
 const handleBox = (page: Page) =>
   page.locator(HANDLE).evaluate((element) => {
     const rect = element.getBoundingClientRect();
@@ -186,7 +204,7 @@ test.describe("箭头几何：视口 × 主题", () => {
         }
 
         // 显现态：贴窗口左缘内缩 0.5、32×60、正文区（顶栏 44px 以下）垂直中点
-        await page.locator(TRIGGER).hover();
+        await hoverHotZone(page, viewport.height);
         await expect(page.locator(HANDLE)).toHaveAttribute("data-reveal-phase", "reveal", {
           timeout: 1500,
         });
@@ -370,7 +388,7 @@ test.describe("窄窗静止 32% 与 hover 提亮（像素采样）", () => {
       expectColorClose(opaque, tokens.muted, 2, "静止墨迹色");
 
       // hover：墨迹完全不透明且提亮到 --theme-title
-      await page.locator(TRIGGER).hover();
+      await hoverHotZone(page, 520);
       await expect(page.locator(HANDLE)).toHaveAttribute("data-reveal-phase", "reveal", {
         timeout: 1500,
       });
@@ -392,7 +410,7 @@ test.describe("显现 / 消失时序与命中", () => {
     await settleCollapsedHandle(page);
     expect((await handleBox(page)).phase).toBe("hidden");
 
-    await page.locator(TRIGGER).hover();
+    await hoverHotZone(page);
     // 进入延迟 120ms：取 60ms 采样点（留一半余量，避免 CI 负载下定时器抖动误判）
     await page.waitForTimeout(60);
     expect((await handleBox(page)).phase).toBe("hidden");
@@ -426,7 +444,7 @@ test.describe("显现 / 消失时序与命中", () => {
     }, HANDLE);
     expect(restingHit).toBe(false);
 
-    await page.locator(TRIGGER).hover();
+    await hoverHotZone(page);
     await expect(page.locator(HANDLE)).toHaveAttribute("data-reveal-phase", "reveal", {
       timeout: 1500,
     });
@@ -466,7 +484,7 @@ test.describe("显现 / 消失时序与命中", () => {
     await openApp(page, { width: 1280, height: 720, theme: "light" });
     await settleCollapsedHandle(page);
 
-    await page.locator(TRIGGER).hover();
+    await hoverHotZone(page);
     await expect(page.locator(HANDLE)).toHaveAttribute("data-reveal-phase", "reveal", {
       timeout: 1500,
     });
@@ -1049,5 +1067,124 @@ test.describe("折叠 / 展开动效", () => {
     // 只有 opacity 在变
     expect(samples.frames.some((frame) => frame.opacity < 1)).toBe(true);
     await expect(page.locator(GHOST)).toHaveCount(0);
+  });
+});
+
+/**
+ * 感应热区不参与命中（`pointer-events: none`）。
+ *
+ * 热区是一条 `32 × min(240px, 50%)` 的透明层：它只需要「指针在不在这里」这个几何事实，
+ * 一旦接收指针事件，正文最左侧 32px 的点击 / 选词就会被整条吞掉（静息态它没有任何处理函数，
+ * 用户只会觉得「点了没反应」）。这组用例锁住四条。
+ */
+test.describe("热区不参与命中", () => {
+  test("折叠后静止：左缘没有任何透明层拦截，点击落到正文并放下光标", async ({ page }) => {
+    await openApp(page, { width: 1280, height: 720, theme: "light" });
+    // 打开一篇真实文档：要验证点击能落到 CodeMirror 上（而不是欢迎页容器）
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.openFixture("/fixtures/s1-scroll.md"));
+    await expect(page.locator(".cm-editor")).toHaveCount(1);
+    await settleCollapsedHandle(page);
+
+    const probeY = hotZoneY(720);
+    const hit = await page.evaluate(
+      ({ y }) => {
+        const element = document.elementFromPoint(16, y);
+        return {
+          inReveal: Boolean(element?.closest('[data-testid="collapsed-sidebar-reveal"]')),
+          testId: element?.closest("[data-testid]")?.getAttribute("data-testid") ?? null,
+          inEditor: Boolean(element?.closest(".cm-editor")),
+        };
+      },
+      { y: probeY },
+    );
+    // 热区中线就是采样点：它必须完全不在命中链上
+    expect(hit.inReveal).toBe(false);
+    expect(hit.testId).not.toBe("sidebar-reveal-trigger");
+    expect(hit.testId).not.toBe("sidebar-reveal-handle");
+    expect(hit.inEditor).toBe(true);
+
+    // 真指针点一下左缘：光标进正文，侧栏保持折叠
+    await page.mouse.move(16, probeY);
+    await page.mouse.down();
+    await page.mouse.up();
+    await expect
+      .poll(() => page.evaluate(() => Boolean(document.activeElement?.closest(".cm-editor"))), {
+        timeout: 2000,
+      })
+      .toBe(true);
+    await expect(page.locator("aside")).toHaveAttribute("aria-hidden", "true");
+    await expect(page.locator(HANDLE)).toHaveAttribute("data-reveal-phase", "hidden", {
+      timeout: 3000,
+    });
+  });
+
+  test("折叠后静止：指针移进左缘，120ms 意图延迟后箭头仍正常显现（不靠 pointerenter）", async ({
+    page,
+  }) => {
+    await openApp(page, { width: 1280, height: 720, theme: "light" });
+    await settleCollapsedHandle(page);
+    expect((await handleBox(page)).phase).toBe("hidden");
+
+    // 热区收不到任何指针事件，显现完全靠 window 级坐标追踪 + 矩形命中
+    await hoverHotZone(page);
+    await page.waitForTimeout(60);
+    expect((await handleBox(page)).phase).toBe("hidden");
+    await expect(page.locator(HANDLE)).toHaveAttribute("data-reveal-phase", "reveal", {
+      timeout: 1500,
+    });
+    await expect(page.locator(HANDLE)).toHaveCSS("opacity", "1");
+
+    // 移出热区后按 240ms 延迟回到静止
+    await page.mouse.move(900, 300);
+    await expect(page.locator(HANDLE)).toHaveAttribute("data-reveal-phase", "hidden", {
+      timeout: 3000,
+    });
+  });
+
+  test("折叠动画中点击热区（把手命中区之外）仍能反向展开", async ({ page }) => {
+    await openApp(page, { width: 1280, height: 720, theme: "light" });
+    await collapseSidebarViaButton(page);
+    await expect(page.locator(GHOST)).toHaveCount(1);
+
+    // 热区上部：在 32×96 的把手命中区之外，过去由 trigger 的 onClick 接住，
+    // 现在必须由 window 级 pointerdown + 热区矩形命中接住。
+    const y = hotZoneY(720, 0.12);
+    const outsideHandle = await page.evaluate(
+      ({ probeY }) => {
+        const handle = document.querySelector('[data-testid="sidebar-reveal-handle"]')!;
+        const rect = handle.getBoundingClientRect();
+        return probeY < rect.y - 18 || probeY > rect.y + rect.height + 18;
+      },
+      { probeY: y },
+    );
+    expect(outsideHandle).toBe(true);
+
+    await page.mouse.move(16, y);
+    await page.mouse.down();
+    await page.mouse.up();
+
+    await expect(page.locator(GHOST)).toHaveCount(0, { timeout: 2000 });
+    await expect(page.locator("aside")).toHaveAttribute("aria-hidden", "false", { timeout: 2000 });
+    await expect(page.locator("aside")).toHaveAttribute("data-panel-motion", "idle", {
+      timeout: 3000,
+    });
+  });
+
+  test("窄窗 <960px：常驻 0.32 的把手仍然可点击展开", async ({ page }) => {
+    await openApp(page, { width: 760, height: 520, theme: "light" });
+    await settleCollapsedHandle(page);
+
+    // 窄窗静止态把手是常驻 0.32 的可见控件：pointer-events 必须仍然是 auto
+    const resting = await page.locator(HANDLE).evaluate((element) => ({
+      pointerEvents: getComputedStyle(element).pointerEvents,
+      opacity: Number(getComputedStyle(element).opacity),
+      centerY: element.getBoundingClientRect().y + element.getBoundingClientRect().height / 2,
+    }));
+    expect(resting.pointerEvents).toBe("auto");
+    expect(resting.opacity).toBeCloseTo(0.32, 2);
+
+    await page.locator(HANDLE).click();
+    await expect(page.locator("aside")).toHaveAttribute("aria-hidden", "false", { timeout: 2000 });
+    await expect(page.locator(HANDLE)).toHaveCount(0, { timeout: 2000 });
   });
 });
