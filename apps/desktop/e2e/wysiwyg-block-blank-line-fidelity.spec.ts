@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { MOD_KEY } from "./editor-e2e-helpers";
 
 /**
  * WYSIWYG 块间空行保真（CM6 块级替换 Inclusivity 契约）回归。
@@ -150,9 +151,9 @@ test.describe("WYSIWYG 块间空行保真（标题 ↔ 块级 widget）", () => 
     await expect(widget).toHaveCount(1);
 
     await page.evaluate(() => window.__CODEMIRROR_EDITOR_E2E__?.setSelection(0, 0));
-    // 标题行 → 1 个空行 → 进入整表原子：恰好 2 次 ArrowDown。
+    // 标题行 → 折叠的分隔行 → 表格首格：一次 ArrowDown 直接进格；单元格内 Cmd/Ctrl+A 选中整表。
     await page.keyboard.press("ArrowDown");
-    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press(`${MOD_KEY}+a`);
     await expect(widget).toHaveAttribute("aria-selected", "true");
 
     const tableFrom = markdown.indexOf(TABLE_CASE.body[0]);
@@ -195,17 +196,15 @@ test.describe("WYSIWYG 块间空行保真（标题 ↔ 块级 widget）", () => 
 
     await page.evaluate(() => window.__CODEMIRROR_EDITOR_E2E__?.setSelection(0, 0));
     await page.keyboard.press("ArrowDown");
-    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press(`${MOD_KEY}+a`);
     await expect(widget).toHaveAttribute("aria-selected", "true");
 
-    // 非文末块：没有虚拟空行，沿用统一契约，折叠到 `record.fullRange.to`（与分割线一致）。
-    const tableFrom = markdown.indexOf(TABLE_CASE.body[0]);
-    const tableTo = tableFrom + TABLE_CASE.body.join("\n").length;
+    // 非文末块：向下离开整表时跨过折叠的分隔行，落到下一段正文的行首（分隔行不停靠）。
     await page.keyboard.press("ArrowDown");
     await expect(widget).toHaveAttribute("aria-selected", "false");
     await expect(page.locator(".cm-virtual-trailing-line")).toHaveCount(0);
     const after = await diagnostics(page);
-    expect(after.renderer?.selectionHead).toBe(tableTo);
+    expect(after.renderer?.selectionHead).toBe(markdown.indexOf("后续正文"));
   });
 
   for (const blockCase of [TABLE_CASE, HTML_CASE, MDX_CASE]) {
@@ -216,8 +215,16 @@ test.describe("WYSIWYG 块间空行保真（标题 ↔ 块级 widget）", () => 
       await expect(widget).toHaveCount(1);
 
       await page.evaluate(() => window.__CODEMIRROR_EDITOR_E2E__?.setSelection(0, 0));
-      await page.keyboard.press("ArrowDown");
-      await page.keyboard.press("ArrowDown");
+      // 一次方向键落到块自身的落点：表格进首格（再 Cmd/Ctrl+A 选整表）、HTML 直接选中整块、
+      // MDX 落到块内（点击组件块选中整块）。
+      if (blockCase.name === "table") {
+        await page.keyboard.press("ArrowDown");
+        await page.keyboard.press(`${MOD_KEY}+a`);
+      } else if (blockCase.name === "html") {
+        await page.keyboard.press("ArrowDown");
+      } else {
+        await page.locator(`.${blockCase.widgetClass}`).click();
+      }
       await expect(widget).toHaveAttribute("aria-selected", "true");
 
       // 契约：键入 = 替换整块 + 光标收敛；后续字符必须追加而非覆盖前一字符。
