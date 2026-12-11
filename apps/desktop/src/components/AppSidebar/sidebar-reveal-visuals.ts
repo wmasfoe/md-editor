@@ -1,9 +1,9 @@
 /**
  * @file sidebar-reveal-visuals.ts
- * @description 折叠态左缘展开箭头与收起飞行动效共用的**视觉语言**（墨迹颜色、起飞底色）。
+ * @description 折叠态左缘展开箭头与顶栏收起按钮共用的**视觉语言**（墨迹颜色、图标类）。
  *
- * 为什么抽出来：飞行 ghost 落点必须与真箭头「肉眼无跳变」（§7.1 第 2 步）——
- * 两端的墨迹颜色、图标盒子尺寸必须逐字相同。各写一份迟早漂移成交接帧的明暗差。
+ * 为什么抽出来：两者是同一家族的入口/出口控件，hover / pressed / focus 的墨迹色与图标
+ * 描边必须逐字相同。各写一份迟早漂移出两套观感。
  *
  * 规范依据：`DESIGN.md` §3.3（常驻控件无底板、不用磨砂）/ §5.2.1（箭头状态表）。
  */
@@ -28,12 +28,3 @@ export const REVEAL_ARROW_INTERACTIVE_CLASS =
 
 /** 顶栏收起按钮的图标：原 `ChevronLeft` 线性图标，向左偏 `0.5px` 做光学居中 */
 export const COLLAPSE_ICON_CLASS = "size-3.5 -translate-x-[0.5px] shrink-0 fill-none stroke-[1.5]";
-
-/**
- * 起飞底色：`28 × 28`、`8px` 圆角，沿用顶栏收起按钮的按下反馈色。
- *
- * 它只负责「从按钮原位起飞」的连续性，在 `0–140ms` 内退掉（与旧版背景淡入同一时段），
- * 落地时只剩箭头 —— 不再把按钮拉成 `16 × 64` 底板（那一版视觉已下线）。
- */
-export const FLIGHT_PLATE_CLASS =
-  "pointer-events-none absolute rounded-lg bg-[var(--theme-control-active)]";

@@ -1,5 +1,5 @@
 /**
- * 折叠侧栏左缘展开箭头 + 顶栏收起按钮（原 chevron）+ 收起飞行动效。
+ * 折叠侧栏左缘展开箭头 + 顶栏收起按钮（原 chevron）+ 收起后的提示停留（不播飞行）。
  *
  * 覆盖 spec §12 的可自动化部分：
  * 1. 箭头几何：1280×720 / 760×520 × 宣纸 / 炭焙，x=0.5、32×60、箭头盒 32×40、
@@ -7,9 +7,9 @@
  * 2. 像素采样：窄窗静止态的实际渲染色 = `--theme-muted` 以 32% 合成在画布上；hover 后 = `--theme-title`；
  * 3. 时序：进入 120ms 前不出现；离开 240ms 后才消失；点击展开；聚焦与键盘触发；
  * 4. 顶行四颗按钮同基线（中心差 ≤0.5px）、28×28 槽位未被裁；
- * 5. 飞行动效：WAAPI 分层（含尺寸插值）、结束后 ghost 移除、
- *    现场冻结在 0ms / 320ms 读出起飞尺度与落地尺度、真箭头 opacity 1 且与落点几何一致（交接无跳变）；
- * 6. reduced-motion 不产生位移；1500ms 内快速切换不重复飞。
+ * 5. 收起只播「提示停留」：不创建 ghost、没有飞行层，0/150/300/1000ms 恒为提示相位，
+ *    首次 2400ms / 之后 900ms 后淡回静止；
+ * 6. reduced-motion 不产生位移。
  *
  * 原生窗口层（WKWebView 的交通灯、`prefers-reduced-motion` 的系统开关）不在浏览器 e2e 覆盖范围。
  */
@@ -25,8 +25,8 @@ const SCREENSHOT_DIR = resolve(
 const HANDLE = '[data-testid="sidebar-reveal-handle"]';
 const FOCUS_RING = '[data-testid="sidebar-reveal-focus-ring"]';
 const TRIGGER = '[data-testid="sidebar-reveal-trigger"]';
+/** 飞行层已下线：这个选择器只用来断言「永远不存在」 */
 const GHOST = '[data-testid="sidebar-flight-ghost"]';
-const GHOST_SCALE = '[data-testid="sidebar-flight-arrow-scale"]';
 const COLLAPSE_BUTTON = "[data-sidebar-collapse-button]";
 const TITLE_BAR_HEIGHT = 44;
 
@@ -146,6 +146,22 @@ async function settleCollapsedHandle(page: Page): Promise<void> {
     timeout: 5000,
   });
 }
+
+/** 主区内容列外层（FLIP 落点，见 `sidebar-panel-motion`） */
+const FLIP_CONTENT = "[data-sidebar-flip-content]";
+
+/** 合成一次 pointermove（window 级追踪只读坐标，不需要真实指针） */
+async function dispatchPointer(page: Page, x: number, y: number): Promise<void> {
+  await page.evaluate(
+    ({ clientX, clientY }) => {
+      window.dispatchEvent(new PointerEvent("pointermove", { clientX, clientY, bubbles: true }));
+    },
+    { clientX: x, clientY: y },
+  );
+}
+
+const isIdentityTransform = (value: string): boolean =>
+  value === "none" || value === "matrix(1, 0, 0, 1, 0, 0)";
 
 /** 正文区垂直中线（热区中点）；热区 = `32 × min(240, 正文区 50%)`，垂直居中 */
 function hotZoneY(viewportHeight: number, ratio = 0.5): number {
@@ -682,263 +698,105 @@ test.describe("顶行按钮家族", () => {
   });
 });
 
-test.describe("收起飞行动效", () => {
-  test("ghost 起飞 → 落地 → 同帧交接，位置与真箭头一致", async ({ page }) => {
-    await openApp(page, { width: 1280, height: 720, theme: "light" });
-
+/**
+ * 收起**不再播飞行动效**（DESIGN.md §5.2.1）：没有 ghost、没有弧线、没有起飞底色。
+ *
+ * 点「收起侧栏」后侧栏整块滑出 `280ms`，左缘把手在 t=0 就进入「提示」相位
+ * （`opacity 0→1` 120ms 淡入，前 280ms 被滑出的侧栏遮住），停留首次 `2400ms` / 之后 `900ms`，
+ * 再 `120ms` 淡回静止值。
+ */
+test.describe("收起：只有停留窗口，没有飞行", () => {
+  test("把手在左缘淡入并停留：0/150/300/1000ms 恒为提示相位", async ({ page }) => {
+    await openApp(page, { width: 1280, height: 720, theme: "light", hintSeen: false });
     await collapseSidebarViaButton(page);
 
-    // 起飞：ghost 出现且真的用 WAAPI 跑了动画（X / Y / 底色 / 旋转 / 尺寸）
-    await expect(page.locator(GHOST)).toHaveCount(1);
-    const animationCount = await page.evaluate((selector) => {
-      const ghost = document.querySelector(selector)!;
-      return ghost.getAnimations({ subtree: true }).length;
-    }, GHOST);
-    expect(animationCount).toBeGreaterThanOrEqual(5);
-
-    // 飞行中：真把手还不能亮（交接前 opacity 0）
-    const duringFlight = await page.evaluate((selector) => {
-      const handle = document.querySelector(selector);
-      return handle ? Number(getComputedStyle(handle).opacity) : null;
-    }, HANDLE);
-    expect(duringFlight).toBe(0);
-
-    // ghost 的布局矩形就是它的落点（位移只走 transform），与落定后的真把手逐项比对
-    const ghostLanding = await page.evaluate((selector) => {
-      const ghost = document.querySelector(selector)!;
-      const rect = ghost.getBoundingClientRect();
-      return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
-    }, GHOST);
-    expect(ghostLanding.width).toBe(HANDLE_WIDTH);
-    expect(ghostLanding.height).toBe(HANDLE_HEIGHT);
-    expect(ghostLanding.x).toBe(0.5);
-
-    await expect(page.locator(GHOST)).toHaveCount(0, { timeout: 2000 });
-    await expect(page.locator(HANDLE)).toHaveAttribute("data-reveal-phase", "landed");
-    const landed = await handleBox(page);
-    expect(landed.opacity).toBe(1);
-    expect(landed.phase).toBe("landed");
-
-    // 交接帧无跳变：落点与真把手位置相差 ≤1px
-    expect(Math.abs(ghostLanding.x - landed.x)).toBeLessThanOrEqual(1);
-    expect(Math.abs(ghostLanding.width - landed.width)).toBeLessThanOrEqual(1);
-    expect(Math.abs(ghostLanding.height - landed.height)).toBeLessThanOrEqual(1);
-    expect(Math.abs(ghostLanding.y + ghostLanding.height / 2 - landed.centerY)).toBeLessThanOrEqual(
-      1,
-    );
+    // 飞行层已下线：从收起那一刻起就不存在任何 ghost
+    expect(await page.locator(GHOST).count()).toBe(0);
 
     await mkdir(SCREENSHOT_DIR, { recursive: true });
-    await page.screenshot({ path: resolve(SCREENSHOT_DIR, "flight-landed-light.png") });
-
-    // 停留结束后回到静止隐藏
-    await expect(page.locator(HANDLE)).toHaveAttribute("data-reveal-phase", "hidden", {
-      timeout: 3000,
-    });
-  });
-
-  test("冻结时间轴：起飞尺度 ≈ 0.24、落地 scale 1，全程不旋转，交接帧几何与真箭头逐项相等", async ({
-    page,
-  }) => {
-    await openApp(page, { width: 1280, height: 720, theme: "light" });
-    await collapseSidebarViaButton(page);
-    await expect(page.locator(GHOST)).toHaveCount(1);
-
-    // 把 ghost 的 WAAPI 时间轴冻结在 0 / 180 / 360ms，确定性读出尺寸插值与**旋转分量**
-    const frozen = await page.evaluate(
-      ({ scaleSelector }) => {
-        const ghost = document.querySelector('[data-testid="sidebar-flight-ghost"]')!;
-        const animations = ghost.getAnimations({ subtree: true });
-        const scaleLayer = document.querySelector(scaleSelector)!;
-        // 必须留在 page.evaluate 内：函数体是被序列化到浏览器里执行的，挪到模块作用域会找不到。
-        // oxlint-disable-next-line unicorn/consistent-function-scoping
-        const readMatrix = (element: Element): DOMMatrixReadOnly => {
-          const value = getComputedStyle(element).transform;
-          return value === "none" ? new DOMMatrixReadOnly() : new DOMMatrixReadOnly(value);
-        };
-        const freezeAt = (time: number) => {
-          for (const animation of animations) {
+    const startedAt = Date.now();
+    for (const at of [0, 150, 300, 1000]) {
+      await page.waitForTimeout(Math.max(0, at - (Date.now() - startedAt)));
+      const box = await handleBox(page);
+      expect({ at, phase: box.phase }).toEqual({ at, phase: "hint" });
+      // 提示相位是「可见」的：首次 2400ms 里常显
+      if (at >= 150) {
+        expect({ at, visible: box.opacity > 0.9 }).toEqual({ at, visible: true });
+      }
+      // 全程没有 ghost
+      expect(await page.locator(GHOST).count()).toBe(0);
+      // 截图本身要 0.4–1.5s，而侧栏 280ms 就滑完了 —— 为了拿到真正的「t=at 那一帧」，
+      // 先把 aside 的滑出动画冻结在 `at`（大于 280ms 时自然停在终态），
+      // 并清掉挂起的定时器（面板编排器的兜底 settle 会把冻结中的 aside 直接落到终态）。
+      await page.evaluate(
+        ({ at: time }) => {
+          const aside = document.querySelector("aside")!;
+          for (const animation of aside.getAnimations()) {
             animation.pause();
             animation.currentTime = time;
           }
-          const svg = ghost.querySelector("svg")!.getBoundingClientRect();
-          const matrix = readMatrix(scaleLayer);
-          return {
-            scale: matrix.a,
-            // 纯 scale 的矩阵 b / c 恒为 0；任何旋转都会让它们非零
-            skewB: matrix.b,
-            skewC: matrix.c,
-            arrow: { x: svg.x, y: svg.y, width: svg.width, height: svg.height },
-          };
-        };
-        const start = freezeAt(0);
-        const mid = freezeAt(180);
-        const end = freezeAt(360);
-        return { start, mid, end, count: animations.length };
-      },
-      { scaleSelector: GHOST_SCALE },
-    );
-
-    expect(frozen.count).toBeGreaterThanOrEqual(5);
-    // 起飞：箭头缩到顶栏 chevron 的墨迹高度（0.2388×）
-    expect(frozen.start.scale).toBeCloseTo(0.2388, 2);
-    // 落地：scale 1，尺寸已到 2× 墨迹
-    expect(frozen.end.scale).toBeCloseTo(1, 3);
-    expect(frozen.end.arrow.width).toBe(ARROW_WIDTH);
-    expect(frozen.end.arrow.height).toBe(ARROW_HEIGHT);
-    // 全程不旋转：三个时刻的矩阵都只有 scale 分量
-    for (const frame of [frozen.start, frozen.mid, frozen.end]) {
-      expect(Math.abs(frame.skewB)).toBeLessThanOrEqual(0.001);
-      expect(Math.abs(frame.skewC)).toBeLessThanOrEqual(0.001);
+          for (let id = 1; id < 100_000; id += 1) {
+            window.clearTimeout(id);
+          }
+        },
+        { at },
+      );
+      await page.screenshot({
+        path: resolve(SCREENSHOT_DIR, `collapse-hint-${at}ms.png`),
+        clip: { x: 0, y: Math.max(0, Math.round(box.centerY) - 60), width: 120, height: 120 },
+      });
     }
-    // 旧的旋转节点已删除
-    expect(await page.locator('[data-testid="sidebar-flight-arrow-rotate"]').count()).toBe(0);
 
-    // 让动画跑完 → 真箭头接管，比对交接帧几何（同一个箭头盒位置与尺寸）
-    await page.evaluate(() => {
-      const ghost = document.querySelector('[data-testid="sidebar-flight-ghost"]')!;
-      for (const animation of ghost.getAnimations({ subtree: true })) {
-        animation.finish();
-      }
-    });
-    await expect(page.locator(GHOST)).toHaveCount(0, { timeout: 2000 });
-    await expect(page.locator(HANDLE)).toHaveAttribute("data-reveal-phase", "landed");
-    const landedArrow = await page.locator(`${HANDLE} svg`).evaluate((svg) => {
-      const rect = svg.getBoundingClientRect();
-      return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
-    });
-    expect(Math.abs(frozen.end.arrow.x - landedArrow.x)).toBeLessThanOrEqual(0.5);
-    expect(Math.abs(frozen.end.arrow.y - landedArrow.y)).toBeLessThanOrEqual(0.5);
-    expect(Math.abs(frozen.end.arrow.width - landedArrow.width)).toBeLessThanOrEqual(0.5);
-    expect(Math.abs(frozen.end.arrow.height - landedArrow.height)).toBeLessThanOrEqual(0.5);
+    // 停留（首次 2400ms）尚未结束
+    await page.waitForTimeout(Math.max(0, 2200 - (Date.now() - startedAt)));
+    expect((await handleBox(page)).phase).toBe("hint");
+    expect(await page.locator(GHOST).count()).toBe(0);
   });
 
-  // 属主要肉眼确认「起飞那一帧不别扭」。ghost 的兜底交接是 `FLIGHT_HANDOFF_TIMEOUT_MS = 400ms`
-  // 的 `setTimeout`，而一次 1280×720 截图本身就要 0.4–1.5s —— 不处理的话截图必然落空。
-  // 这里在收起之前把「正好 400ms 的定时器」短路掉（其他时长原样放行），冻结时间轴后 ghost
-  // 就稳定停在画面上，截图不再和时间赛跑。每条冻结帧独占一次飞行。
-  for (const time of [0, 180, 340]) {
-    test(`冻结帧截图 t=${time}ms`, async ({ page }) => {
-      await openApp(page, { width: 1280, height: 720, theme: "light" });
-      await page.evaluate(() => {
-        const originalSetTimeout = window.setTimeout;
-        window.setTimeout = function (
-          this: Window,
-          handler: TimerHandler,
-          timeout?: number,
-          ...args: unknown[]
-        ) {
-          return timeout === 400 ? 0 : originalSetTimeout(handler, timeout, ...args);
-        } as typeof window.setTimeout;
-      });
-      await collapseSidebarViaButton(page);
-      await expect(page.locator(GHOST)).toHaveCount(1);
-
-      const clip = await page.evaluate(
-        ({ at }) => {
-          const ghost = document.querySelector('[data-testid="sidebar-flight-ghost"]')!;
-          for (const animation of ghost.getAnimations({ subtree: true })) {
-            animation.pause();
-            animation.currentTime = at;
-          }
-          const svg = ghost.querySelector("svg")!.getBoundingClientRect();
-          const size = 120;
-          const centerX = svg.x + svg.width / 2;
-          const centerY = svg.y + svg.height / 2;
-          return {
-            x: Math.max(0, Math.min(window.innerWidth - size, centerX - size / 2)),
-            y: Math.max(0, Math.min(window.innerHeight - size, centerY - size / 2)),
-            width: size,
-            height: size,
-          };
-        },
-        { at: time },
-      );
-
-      await mkdir(SCREENSHOT_DIR, { recursive: true });
-      await page.screenshot({
-        path: resolve(SCREENSHOT_DIR, `flight-freeze-${time}ms.png`),
-        clip,
-      });
-    });
-  }
-
-  test("首次收起停留 2400ms 并写盘，之后 900ms", async ({ page }) => {
+  test("停留结束后回到静止：3600ms 时宽窗 opacity 0", async ({ page }) => {
     await openApp(page, { width: 1280, height: 720, theme: "light", hintSeen: false });
     await collapseSidebarViaButton(page);
-    await expect(page.locator(HANDLE)).toHaveAttribute("data-reveal-phase", "landed", {
+    await expect(page.locator(HANDLE)).toHaveAttribute("data-reveal-phase", "hint", {
+      timeout: 1500,
+    });
+    // 首次 2400ms + 120ms 淡出之后回到静止
+    await page.waitForTimeout(3600);
+    await expect(page.locator(HANDLE)).toHaveAttribute("data-reveal-phase", "hidden", {
       timeout: 2000,
+    });
+    expect((await handleBox(page)).opacity).toBeCloseTo(0, 2);
+    expect(await page.locator(GHOST).count()).toBe(0);
+  });
+
+  test("首次收起停留 2400ms 并写盘，之后每次 900ms", async ({ page }) => {
+    await openApp(page, { width: 1280, height: 720, theme: "light", hintSeen: false });
+    await collapseSidebarViaButton(page);
+    await expect(page.locator(HANDLE)).toHaveAttribute("data-reveal-phase", "hint", {
+      timeout: 1500,
     });
     expect(await page.evaluate(() => localStorage.getItem("sidebarRevealHintSeen"))).toBe("1");
 
-    // 首次停留 2400ms：落地后 1500ms 仍应保持显现
+    // 首次停留 2400ms：1500ms 时仍应保持提示相位
     await page.waitForTimeout(1500);
-    expect((await handleBox(page)).phase).toBe("landed");
-
+    expect((await handleBox(page)).phase).toBe("hint");
     await expect(page.locator(HANDLE)).toHaveAttribute("data-reveal-phase", "hidden", {
       timeout: 3000,
     });
-  });
 
-  test("1500ms 内快速切换不重复飞", async ({ page }) => {
-    await openApp(page, { width: 1280, height: 720, theme: "light" });
-
-    await collapseSidebarViaButton(page);
-    await expect(page.locator(GHOST)).toHaveCount(0, { timeout: 2000 });
-
-    // 立刻展开再收起：距上一次切换 <1500ms → 只停驻淡入，不飞
+    // 再次收起：900ms 停留
     await page.keyboard.press("Meta+Shift+B");
     await expect(page.locator("aside")).toHaveAttribute("aria-hidden", "false", { timeout: 2000 });
     await page.keyboard.press("Meta+Shift+B");
-    await expect(page.locator(GHOST)).toHaveCount(0, { timeout: 500 });
     await expect(page.locator(HANDLE)).toHaveAttribute("data-reveal-phase", "hint", {
       timeout: 1500,
     });
-  });
-
-  test("reduced-motion：不飞、不位移、不缩放，仅淡入", async ({ page }) => {
-    await openApp(page, { width: 1280, height: 720, theme: "light", reducedMotion: true });
-    await collapseSidebarViaButton(page);
-
-    await expect(page.locator(GHOST)).toHaveCount(0, { timeout: 500 });
-    await expect(page.locator(HANDLE)).toHaveAttribute("data-reveal-phase", "hint", {
-      timeout: 1500,
+    await page.waitForTimeout(600);
+    expect((await handleBox(page)).phase).toBe("hint");
+    await expect(page.locator(HANDLE)).toHaveAttribute("data-reveal-phase", "hidden", {
+      timeout: 2000,
     });
-    const motion = await page.locator(HANDLE).evaluate((element) => {
-      const style = getComputedStyle(element);
-      return { transform: style.transform, transitionProperty: style.transitionProperty };
-    });
-    // 只有 opacity 过渡，没有位移 / 缩放
-    expect(motion.transitionProperty).toBe("opacity");
-    expect(motion.transform === "none" || motion.transform === "matrix(1, 0, 0, 1, 0, 0)").toBe(
-      true,
-    );
   });
 });
-
-/**
- * 折叠 / 展开动效（DESIGN.md §4.3 / §5.2.1）。
- *
- * 这组用例锁住「重构后的动效模型」而不是具体像素：
- * 1. aside 不再过渡 width / flex-basis；折叠期间 width 恒定、transform 在变；
- * 2. 折叠动画进行中把指针移进左缘 → 360ms 交接后箭头**直接可见**（不要求移出再进入）；
- * 3. 折叠前指针就停在左缘 → 折叠完成后箭头可见（元素在静止指针下出现也必须命中）；
- * 4. 动画进行中点热区 → 侧栏反向展开、ghost 取消、结束时无残留内联样式；
- * 5. reduced-motion：无位移、无 ghost。
- */
-const FLIP_CONTENT = "[data-sidebar-flip-content]";
-
-/** 合成一次 pointermove（window 级追踪只读坐标，不需要真实指针） */
-async function dispatchPointer(page: Page, x: number, y: number): Promise<void> {
-  await page.evaluate(
-    ({ clientX, clientY }) => {
-      window.dispatchEvent(new PointerEvent("pointermove", { clientX, clientY, bubbles: true }));
-    },
-    { clientX: x, clientY: y },
-  );
-}
-
-const isIdentityTransform = (value: string): boolean =>
-  value === "none" || value === "matrix(1, 0, 0, 1, 0, 0)";
 
 test.describe("折叠 / 展开动效", () => {
   test("aside 不再过渡 width / flex-basis：折叠期间 width 恒定、transform 在变", async ({
@@ -1014,15 +872,17 @@ test.describe("折叠 / 展开动效", () => {
     expect(leftovers.asideWidth).toBe(0);
   });
 
-  test("折叠动画期间指针进入左缘：交接后箭头直接可见，移出后才消失", async ({ page }) => {
+  test("折叠动画期间指针进入左缘：把手直接可见，移出后才消失", async ({ page }) => {
     await openApp(page, { width: 1280, height: 720, theme: "light" });
     await collapseSidebarViaButton(page);
 
     // 动画仍在跑（< 280ms）：指针移到左缘正中。此处**不能**先等动画结束 ——
     // 旧实现要求「移出再移入」才会补发 pointerenter，这一句就是那条 bug 的回归断言。
     await dispatchPointer(page, 16, 400);
+    // 收起瞬间就已进入「提示」相位（hold 立即生效），所以这里可能已经是 hint；
+    // 关键断言是「可见」而不是「必须先 hidden 再等 hover」
     await expect(page.locator(HANDLE)).toHaveCSS("opacity", "1", { timeout: 2000 });
-    expect((await handleBox(page)).phase).toBe("reveal");
+    expect((await handleBox(page)).phase).not.toBe("hidden");
 
     // 移出热区：240ms 延迟 + 120ms 淡出后回到静止
     await dispatchPointer(page, 900, 300);
@@ -1039,22 +899,20 @@ test.describe("折叠 / 展开动效", () => {
     await page.keyboard.press("Meta+Shift+B");
 
     await expect(page.locator("aside")).toHaveAttribute("aria-hidden", "true", { timeout: 2000 });
-    // 交接后把手必须已经可见：元素在静止指针下新出现，浏览器不会补发 enter
+    // 收起后把手必须已经可见：元素在静止指针下新出现，浏览器不会补发 enter
     await expect(page.locator(HANDLE)).toHaveCSS("opacity", "1", { timeout: 2000 });
   });
 
-  test("动画进行中点击热区：反向展开、ghost 取消、无残留", async ({ page }) => {
+  test("侧栏滑出中点击把手：反向展开、无残留", async ({ page }) => {
     await openApp(page, { width: 1280, height: 720, theme: "light" });
     await collapseSidebarViaButton(page);
-    await expect(page.locator(GHOST)).toHaveCount(1);
 
-    // 收起动画还在跑（280ms / 飞行 360ms）：真实指针点击左缘中线
+    // 收起动画还在跑（280ms）：真实指针点击左缘中线（落在 32×96 的把手命中区里）
     await page.mouse.move(16, 400);
     await page.mouse.down();
     await page.mouse.up();
 
-    // 反向展开：ghost 立刻取消，aside 解除折叠
-    await expect(page.locator(GHOST)).toHaveCount(0, { timeout: 2000 });
+    // 反向展开：aside 解除折叠
     await expect(page.locator("aside")).toHaveAttribute("aria-hidden", "false", { timeout: 2000 });
     await expect(page.locator("aside")).toHaveAttribute("data-panel-motion", "idle", {
       timeout: 3000,
@@ -1201,7 +1059,6 @@ test.describe("热区不参与命中", () => {
   test("折叠动画中点击热区（把手命中区之外）仍能反向展开", async ({ page }) => {
     await openApp(page, { width: 1280, height: 720, theme: "light" });
     await collapseSidebarViaButton(page);
-    await expect(page.locator(GHOST)).toHaveCount(1);
 
     // 热区上部：在 32×96 的把手命中区之外，过去由 trigger 的 onClick 接住，
     // 现在必须由 window 级 pointerdown + 热区矩形命中接住。
@@ -1220,7 +1077,6 @@ test.describe("热区不参与命中", () => {
     await page.mouse.down();
     await page.mouse.up();
 
-    await expect(page.locator(GHOST)).toHaveCount(0, { timeout: 2000 });
     await expect(page.locator("aside")).toHaveAttribute("aria-hidden", "false", { timeout: 2000 });
     await expect(page.locator("aside")).toHaveAttribute("data-panel-motion", "idle", {
       timeout: 3000,

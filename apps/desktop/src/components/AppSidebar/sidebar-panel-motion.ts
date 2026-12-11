@@ -175,7 +175,7 @@ function readFlipRect(element: HTMLElement | null): FlipRect | null {
 /**
  * 在**布局切换之前**测量（调用方必须在改 `isSidebarVisible` 之前调用）。
  *
- * 起点 rect 与飞行 ghost 的起点同理：切完布局再量，量到的已经是终点。
+ * 切完布局再量就只会量到终点，所以快照必须在改状态之前拍。
  */
 export function capturePanelSnapshot(): PanelSnapshot {
   if (typeof document === "undefined") {

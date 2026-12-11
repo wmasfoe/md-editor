@@ -49,7 +49,7 @@ export function TitleBarSidebarCollapseButton() {
     <button
       type="button"
       data-testid="title-bar-sidebar-toggle"
-      // 飞行动效取矩形的钩子（§5）；也用于 e2e 断言它折叠后不再渲染。
+      // 稳定的定位钩子（§5）：e2e 用它点击收起 / 断言折叠后不再渲染。
       data-sidebar-collapse-button
       className={cx(
         "grid size-7 shrink-0 place-items-center rounded-lg border-0 bg-transparent text-[var(--theme-muted)]",

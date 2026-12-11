@@ -28,7 +28,7 @@ import {
   AppSidebar,
   CollapsedSidebarReveal,
   SIDEBAR_DEFAULT_WIDTH,
-  SidebarFlightLayer,
+  SidebarCollapseAnnouncer,
   SidebarResizer,
 } from "../components/AppSidebar";
 import { DraftRecoveryBanner } from "../components/session/DraftRecoveryBanner";
@@ -341,7 +341,7 @@ function MainApp({
             onCollapsePreviewChange={setIsSidebarPendingCollapse}
             onCollapse={() => {
               setIsSidebarPendingCollapse(false);
-              // 拖破 <140px 的折叠：不飞（指针就在侧栏边缘，飞行会误导，§7.4 ②）。
+              // 拖破 <140px 的折叠：指针就在侧栏边缘，走与按钮/快捷键相同的收起表现（§5.2.1）。
               setSidebarVisible(false, "resizer");
             }}
           />
@@ -499,11 +499,8 @@ function MainApp({
         </section>
       </div>
 
-      {/* 收起飞行动效的根层浮层 + 侧栏收起的礼貌播报（§7 / §9） */}
-      <SidebarFlightLayer
-        hasTitleBar={shouldShowOverlayTitleBar}
-        onRestoreEditorFocus={focusEditor}
-      />
+      {/* 收起的礼貌播报 + 焦点交还（§9）：收起不再播飞行动效，只剩这两件事 */}
+      <SidebarCollapseAnnouncer onRestoreEditorFocus={focusEditor} />
 
       {/* 全局模态弹窗层（操作确认、命令面板 Cmd+K、MDX 组件、表格插入） */}
       <DesktopModals />

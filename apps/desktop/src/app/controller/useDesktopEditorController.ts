@@ -622,7 +622,7 @@ export function useDesktopEditorController({
           );
         }
       },
-      // 快捷键 / 命令面板 / 原生菜单都从这里收起：主动收起，播飞行动效（§7.4）。
+      // 快捷键 / 命令面板 / 原生菜单都从这里收起（§5.2.1）。
       toggleSidebarPrimary: () => toggleSidebarVisible("shortcut"),
     }),
     [
@@ -911,7 +911,7 @@ export function useDesktopEditorController({
   useEffect(() => {
     const media = window.matchMedia("(max-width: 959px)");
     const collapse = (event: MediaQueryListEvent) => {
-      // 窗口缩小自动收起：布局自己动，不播飞行动效（§7.4 ①）。
+      // 窗口缩到 <960px：布局自己切成抽屉模式，同样从唯一入口收起（§5.2.1）。
       if (event.matches) setSidebarVisible(false, "viewport");
     };
     media.addEventListener("change", collapse);

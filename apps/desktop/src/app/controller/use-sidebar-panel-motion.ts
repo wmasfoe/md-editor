@@ -21,7 +21,7 @@ export function useSidebarPanelMotion(): void {
     sidebarPanelMotion.start(request);
   }, [request]);
 
-  // 窗口尺寸变化：动画里的 W / dx 都已经过期，直接落终态（与飞行动效的 resize 规则一致）。
+  // 窗口尺寸变化：动画里的 W / dx 都已经过期，直接落终态。
   useLayoutEffect(() => {
     const onResize = () => sidebarPanelMotion.cancelToTerminal();
     window.addEventListener("resize", onResize);

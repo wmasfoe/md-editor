@@ -11,11 +11,11 @@
  * 4. 显现是 opacity + `translateX(-6px)→0`，消失只有 opacity（不做位移回缩）；
  * 5. 键盘聚焦即显现，focus 环内收不被窗口边裁掉；
  * 6. 点击/回车只调用一次 `onReveal`，之后指针离开热区之前不再闪回；**再次折叠必须清零抑制**；
- * 7. 飞行落地交接必须是「瞬时」相位（无过渡），停留结束后才淡出；交接时指针已在热区 → 直接 shown；
- * 8. 侧栏动画进行中（飞行 0–360ms）把手挂载但不可见，点热区仍然能展开（不吞点击）；
+ * 7. 停留窗口（`hold.from → until`）里以 120ms 淡入的提示相位常显，窗口结束才淡出；
+ * 8. 侧栏动画进行中（`isPanelAnimating`）点热区仍能展开（window 级命中接住，不吞点击）；
  * 9. 展开时 100ms 淡出 + `scale(0.96)` 后卸载，不飞回顶行；
  * 10. 感应热区**不参与命中测试**（`pointer-events: none`）：静息态点左缘落到正文，
- *     只有飞行中的「点左缘 = 再次展开」由 window 级 pointerdown + 矩形命中接住。
+ *     只有侧栏动画进行中的「点左缘 = 再次展开」由 window 级 pointerdown + 矩形命中接住。
  */
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -120,15 +120,19 @@ async function render(options: RenderOptions = {}) {
   };
 }
 
-function startFlight(): void {
-  useSidebarChromeStore.setState({
-    flight: { id: 1, originX: 298, originY: 22, holdMs: 900 },
-    hold: { id: 1, from: performance.now() + 360, until: performance.now() + 1260, instant: true },
-  });
+/** 开始一次「收起提示」停留窗口（与 `beginCollapse` 的结果同形：from 就是当下） */
+function startHold(durationMs = 900): void {
+  const now = performance.now();
+  useSidebarChromeStore.setState({ hold: { id: 1, from: now, until: now + durationMs } });
+}
+
+/** 侧栏折叠 / 展开动画进行中（`isPanelAnimating`） */
+function startPanelMotion(): void {
+  useSidebarMotionStore.setState({ active: true, request: null });
 }
 
 beforeEach(() => {
-  useSidebarChromeStore.setState({ flight: null, hold: null, announcementId: 0 });
+  useSidebarChromeStore.setState({ hold: null, announcementId: 0 });
   useSidebarMotionStore.setState({ active: false, request: null });
   mocks.settings = { shortcuts: [] };
   // 所有元素都给热区矩形（组件只关心「指针坐标 vs 热区矩形」）
@@ -234,28 +238,6 @@ describe("window 级指针追踪（不依赖 pointerenter）", () => {
     await ui.rerender({ isCollapsed: true });
     await act(async () => sleep(200));
     expect(ui.phase()).toBe("hidden");
-  });
-
-  it("飞行中指针进入：交接后直接 shown（不等 120ms 意图延迟、不先闪一下再灭）", async () => {
-    const ui = await render();
-    startFlight();
-    await act(async () => sleep(0));
-    // 动画进行中：把手挂载但不可见（flight 相位），不因 hover 提前亮起来
-    expect(ui.phase()).toBe("flight");
-
-    await moveInside();
-    await act(async () => sleep(30));
-    expect(ui.phase()).toBe("flight");
-
-    // ghost 落地（与 hold 起点同一次 store 更新）
-    const now = performance.now();
-    useSidebarChromeStore.setState({
-      flight: null,
-      hold: { id: 1, from: now, until: now + 200, instant: true },
-    });
-    await act(async () => sleep(20));
-    expect(ui.phase()).toBe("reveal");
-    expect(ui.handle()!.className).toMatch(/opacity-100/u);
   });
 });
 
@@ -375,12 +357,11 @@ describe("命中与交互", () => {
     expect(onReveal).not.toHaveBeenCalled();
   });
 
-  it("动画进行中（flight 相位）点热区也能展开：不能吞掉点击", async () => {
+  it("侧栏动画进行中点热区也能展开：不能吞掉点击", async () => {
     const onReveal = vi.fn();
-    const ui = await render({ onReveal });
-    startFlight();
+    await render({ onReveal });
+    startPanelMotion();
     await act(async () => sleep(0));
-    expect(ui.phase()).toBe("flight");
 
     // 热区不再接收指针事件，打断路径改由 window 级 pointerdown + 几何命中接管
     await act(async () => {
@@ -399,7 +380,7 @@ describe("命中与交互", () => {
   it("动画中点把手不会重复展开（window 拦截跳过把手自己处理的点击）", async () => {
     const onReveal = vi.fn();
     const ui = await render({ onReveal });
-    startFlight();
+    startPanelMotion();
     await act(async () => sleep(0));
 
     await act(async () => {
@@ -419,7 +400,7 @@ describe("命中与交互", () => {
   it("动画中热区外的点击不拦截（交给正文）", async () => {
     const onReveal = vi.fn();
     await render({ onReveal });
-    startFlight();
+    startPanelMotion();
     await act(async () => sleep(0));
 
     let defaultPrevented = false;
@@ -541,57 +522,37 @@ describe("文案与无标题栏", () => {
   });
 });
 
-describe("停留窗口与飞行交接", () => {
-  it("飞行中把手挂载但不可见，且保留可点击（flight 相位）", async () => {
+describe("停留窗口（收起提示）", () => {
+  it("收起即进入提示相位：120ms 淡入（不做位移），不先掉一帧隐藏", async () => {
     const ui = await render();
-    startFlight();
+    startHold(60);
     await act(async () => sleep(0));
-    expect(ui.phase()).toBe("flight");
-    expect(ui.handle()!.className).toMatch(/\bopacity-0\b/u);
-    expect(ui.handle()!.className).toMatch(/pointer-events-auto/u);
-    expect(ui.handle()!.className).toMatch(/transition-none/u);
-  });
-
-  it("飞行落地相位必须瞬时（无过渡），停留结束后才淡出", async () => {
-    const now = performance.now();
-    useSidebarChromeStore.setState({
-      hold: { id: 1, from: now, until: now + 60, instant: true },
-    });
-    const ui = await render();
-    await act(async () => sleep(20));
-    expect(ui.phase()).toBe("landed");
-    expect(ui.handle()!.className).toMatch(/transition-none/u);
+    expect(ui.phase()).toBe("hint");
+    expect(ui.handle()!.className).toMatch(/transition-\[opacity\]/u);
+    expect(ui.handle()!.className).not.toMatch(/transition-\[opacity,transform\]/u);
+    expect(ui.handle()!.className).toMatch(/opacity-100/u);
 
     await waitForPhase(ui.phase, "hidden");
   });
 
-  it("交接时指针已在热区：直接 shown，停留结束也不消失", async () => {
+  it("停留窗口结束后指针仍在热区 → 保持显现（不先消失再等重新进入）", async () => {
     const ui = await render();
     await moveInside();
-    const now = performance.now();
-    useSidebarChromeStore.setState({
-      hold: { id: 1, from: now, until: now + 80, instant: true },
-    });
+    startHold(80);
     await act(async () => sleep(20));
-    // 交接那一刻走「瞬时」相位或直接 shown，但绝不能是隐藏
     expect(ui.handle()!.className).toMatch(/opacity-100/u);
 
-    // 停留窗口结束后指针仍在热区 → 保持显现（不先消失再等重新进入）
     await act(async () => sleep(120));
     expect(ui.phase()).toBe("reveal");
     expect(ui.handle()!.className).toMatch(/opacity-100/u);
   });
 
-  it("不飞行时的停驻提示用 120ms 淡入（不做位移）", async () => {
-    const now = performance.now();
-    useSidebarChromeStore.setState({
-      hold: { id: 2, from: now, until: now + 60, instant: false },
-    });
+  it("停留窗口结束后指针不在热区 → 淡回静止（120ms 后 hidden）", async () => {
     const ui = await render();
+    startHold(60);
     await act(async () => sleep(20));
     expect(ui.phase()).toBe("hint");
-    expect(ui.handle()!.className).toMatch(/transition-\[opacity\]/u);
-    expect(ui.handle()!.className).not.toMatch(/transition-\[opacity,transform\]/u);
+    await waitForPhase(ui.phase, "hidden", 1000);
   });
 });
 
