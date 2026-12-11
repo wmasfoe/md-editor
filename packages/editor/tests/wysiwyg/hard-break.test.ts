@@ -240,6 +240,24 @@ describe("硬换行的光标跨越（真实按键）", () => {
     }
   });
 
+  it("行尾已带硬换行时再按 Shift+Enter 生成新的硬换行，不会写成两个反斜杠", () => {
+    // head=2 是「反斜杠之后、换行之前」的行末非规范落点（例如按 End 之后）。
+    const { view, destroy } = createHarness("甲\\\n乙", 2);
+    try {
+      pressKey(view, "Enter", true);
+      expect(view.state.doc.toString()).toBe("甲\\\n\\\n乙");
+    } finally {
+      destroy();
+    }
+    const lineEnd = createHarness("甲\\\n乙", 3);
+    try {
+      pressKey(lineEnd.view, "Enter", true);
+      expect(lineEnd.view.state.doc.toString()).toBe("甲\\\n\\\n乙");
+    } finally {
+      lineEnd.destroy();
+    }
+  });
+
   it("行末 Backspace 只删反斜杠（保留换行，视觉不跳动）", () => {
     const { view, destroy } = createHarness("甲\\\n乙", 1);
     try {

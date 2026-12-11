@@ -175,6 +175,14 @@ describe("WYSIWYG Enter / Shift+Enter：正文", () => {
     expect(runEnter("甲\n乙", 1, { shift: true, type: "丙" }).doc).toBe("甲\\\n丙乙");
   });
 
+  it("行末硬换行处 Enter：反斜杠回收成段落分隔，不残留字面 `\\`", () => {
+    // 光标停在反斜杠之前（规范行末落点，End / 点击行尾）或之后，结果一致。
+    expect(runEnter("甲\\\n乙", 1)).toMatchObject({ doc: "甲\n\n乙", caret: 3 });
+    expect(runEnter("甲\\\n乙", 2)).toMatchObject({ doc: "甲\n\n乙", caret: 3 });
+    expect(runEnter("> 甲\\\n> 乙", 3)).toMatchObject({ doc: "> 甲\n>\n> 乙", caret: 8 });
+    expect(runEnter("> 甲\\\n> 乙", 4)).toMatchObject({ doc: "> 甲\n>\n> 乙", caret: 8 });
+  });
+
   it("空行 / 尾随换行上 Enter 增加一个段落分隔行", () => {
     expect(runEnter("甲\n", 2)).toMatchObject({ doc: "甲\n\n", caret: 3 });
     expect(runEnter("甲\n\n", 3)).toMatchObject({ doc: "甲\n\n\n", caret: 4 });

@@ -235,23 +235,36 @@ function planParagraphEnter(
 
   const gap = composePrefix(layers, [], { trimTrailing: true });
   const prefix = continuationPrefix(layers);
-  // 在硬换行处分段：反斜杠紧贴分段点，段落断了它就不再是硬换行，必须一起回收。
-  const dangling = insertAt >= line.to ? trailingHardBreakBackslash(state, line.number) : null;
-  const plan: BlockEnterPlan =
-    gap.length > 0
-      ? {
-          changes: { from: insertAt, insert: `${lineBreak}${gap}${lineBreak}${prefix}` },
-          selection: EditorSelection.single(
-            insertAt + lineBreak.length * 2 + gap.length + prefix.length,
-          ),
-          userEvent: "input.insertLine",
-        }
-      : {
-          changes: { from: insertAt, insert: `${lineBreak}${lineBreak}` },
-          selection: EditorSelection.single(insertAt + lineBreak.length * 2),
-          userEvent: "input.insertLine",
-        };
-  return withExtraDeletions(state, plan, dangling === null ? [] : [dangling]);
+  const separatorInsert =
+    gap.length > 0 ? `${lineBreak}${gap}${lineBreak}${prefix}` : `${lineBreak}${lineBreak}`;
+  // 光标停在段末硬换行处（End / 点击行尾）：把「反斜杠 + 换行」整体替换成段落分隔，
+  // 反斜杠不会残留成字面字符，下一段首字符也不会被它转义。
+  const trailing = trailingHardBreakBackslash(state, line.number);
+  if (
+    trailing !== null &&
+    insertAt >= trailing &&
+    state.sliceDoc(trailing + 1, trailing + 1 + lineBreak.length) === lineBreak &&
+    line.number < state.doc.lines
+  ) {
+    // 一并删掉下一行不可见的容器前缀（引用 `> ` / 懒续行的行首空白），前缀由插入文本重建。
+    const nextLine = state.doc.line(line.number + 1);
+    const prefixLength = contentStart - line.from;
+    const nextPrefix = state.sliceDoc(nextLine.from, nextLine.from + prefixLength);
+    const nextContentStart = /^[ \t>]*$/u.test(nextPrefix)
+      ? nextLine.from + prefixLength
+      : nextLine.from;
+    const to = Math.max(trailing + 1 + lineBreak.length, nextContentStart);
+    return {
+      changes: { from: trailing, to, insert: separatorInsert },
+      selection: EditorSelection.single(trailing + separatorInsert.length),
+      userEvent: "input.insertLine",
+    };
+  }
+  return {
+    changes: { from: insertAt, insert: separatorInsert },
+    selection: EditorSelection.single(insertAt + separatorInsert.length),
+    userEvent: "input.insertLine",
+  };
 }
 
 /**
@@ -268,6 +281,12 @@ function planSoftLineBreak(
   const { line, layers, leaf, contentStart } = context;
   const lineBreak = state.lineBreak;
   const continues = leaf ? leaf.to > line.to : false;
+  // 行尾已经带硬换行标记（光标可能停在标记之后，例如按 End）：新换行必须插在标记之前，
+  // 否则会写成 `\` + 换行（反斜杠被转义、硬换行丢失）。
+  const trailing = trailingHardBreakBackslash(state, line.number);
+  if (trailing !== null && insertAt > trailing) {
+    return simplePlan(trailing, hardBreakInsert(lineBreak, continuationPrefix(layers)));
+  }
   if (continues && insertAt >= line.to && line.number < state.doc.lines) {
     const nextLine = state.doc.line(line.number + 1);
     // 插入点在下一行行首之前，下一行整体右移 1 个字符（反斜杠）。
