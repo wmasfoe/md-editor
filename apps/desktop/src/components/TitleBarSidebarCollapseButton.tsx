@@ -17,19 +17,20 @@ import { COLLAPSE_ICON_CLASS } from "./AppSidebar/sidebar-reveal-visuals";
  *
  * 折叠态由调用方（`App.tsx`）直接不渲染：折叠后鼠标入口只有一个 —— 窗口左缘的把手。
  *
- * 组件只在展开态挂载，因此「随侧栏内容淡入」（120ms，延迟 80ms，§8.1）可以直接用
+ * 组件只在展开态挂载，因此「随侧栏内容淡入」（120ms，延迟 140ms，§4.3 展开时序）可以直接用
  * 挂载首帧实现：先以 opacity 0 挂上，下一帧再置 1，过渡自然启动。
  */
 export function TitleBarSidebarCollapseButton() {
   const { t } = useTranslation();
   const { settings } = useAppSettings();
-  // 进场相位：hidden（opacity 0）→ fading（opacity 1，带 80ms 延迟）→ done（去掉延迟）。
+  // 进场相位：hidden（opacity 0）→ fading（opacity 1，带 140ms 延迟）→ done（去掉延迟）。
   // 延迟必须留在「变 1」的那一帧的 after-change style 里，否则过渡会立刻开跑。
   const [entryPhase, setEntryPhase] = useState<"hidden" | "fading" | "done">("hidden");
 
   useEffect(() => {
     const frame = window.requestAnimationFrame(() => setEntryPhase("fading"));
-    const timer = window.setTimeout(() => setEntryPhase("done"), 240);
+    // 140ms 延迟 + 120ms 淡入 + 一帧余量：这之后过渡已完成，可以把延迟去掉了。
+    const timer = window.setTimeout(() => setEntryPhase("done"), 300);
     return () => {
       window.cancelAnimationFrame(frame);
       window.clearTimeout(timer);
@@ -52,15 +53,15 @@ export function TitleBarSidebarCollapseButton() {
       data-sidebar-collapse-button
       className={cx(
         "grid size-7 shrink-0 place-items-center rounded-lg border-0 bg-transparent text-[var(--theme-muted)]",
-        // 颜色 / 变换 / 透明度共用一个过渡声明：opacity 的进场需要 80ms 延迟，
+        // 颜色 / 变换 / 透明度共用一个过渡声明：opacity 的进场需要 140ms 延迟，
         // 单独再写一条 `transition-opacity` 会把前者整条覆盖掉。
         "transition-[background-color,color,transform,opacity] duration-120 ease-out",
         "hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)]",
         "active:scale-[0.96] active:bg-[var(--theme-control-active)]",
         "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)]",
         "motion-reduce:transition-[background-color,color] motion-reduce:active:scale-100",
-        // 展开时随侧栏内容淡入（120ms，延迟 80ms）；不位移、不缩放，避免撑动顶行。
-        entryPhase === "fading" && "delay-[80ms] opacity-100",
+        // 展开时随侧栏内容淡入（120ms，延迟 140ms，§4.3）；不位移、不缩放，避免撑动顶行。
+        entryPhase === "fading" && "delay-[140ms] opacity-100",
         entryPhase === "hidden" && "opacity-0",
         entryPhase === "done" && "opacity-100",
       )}

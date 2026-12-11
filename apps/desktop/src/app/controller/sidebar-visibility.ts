@@ -16,7 +16,9 @@ import {
   resolveHoldMs,
   writeRevealHintSeen,
 } from "../../components/AppSidebar/sidebar-reveal-geometry";
+import { capturePanelSnapshot } from "../../components/AppSidebar/sidebar-panel-motion";
 import { useSidebarChromeStore } from "../stores/sidebar-chrome-store";
+import { useSidebarMotionStore } from "../stores/sidebar-motion-store";
 import { useSidebarStore } from "../stores/sidebar-store";
 
 /**
@@ -59,8 +61,12 @@ function isFocusInsideSidebar(): boolean {
 /**
  * 设置侧栏显隐。
  *
- * 收起时按来源决定：飞行（ghost 320ms 落地 → 交接给把手）或仅停驻提示（把手淡入 + 停留）。
+ * 收起时按来源决定：飞行（ghost 360ms 落地 → 交接给把手）或仅停驻提示（把手淡入 + 停留）。
  * 展开时立刻取消一切飞行 / 停留状态（§7.4 打断）。
+ *
+ * 布局与动效都交给 `sidebarPanelMotion`：这里只在改状态**之前**拍一张几何快照（aside 宽度、
+ * 内容列 / 标题块位置——切完布局就再也量不到旧值了），然后发一个运动请求，由
+ * `useSidebarPanelMotion` 在 React 提交之后一次性切布局并起动画。
  */
 export function setSidebarVisible(next: boolean, intent: SidebarVisibilityIntent): void {
   const sidebar = useSidebarStore.getState();
@@ -71,6 +77,9 @@ export function setSidebarVisible(next: boolean, intent: SidebarVisibilityIntent
   const chrome = useSidebarChromeStore.getState();
   const now = typeof performance !== "undefined" ? performance.now() : Date.now();
   const focusInSidebar = isFocusInsideSidebar();
+  // t0 快照必须最先拍：后面任何一次状态写入都可能在提交里改变布局。
+  const snapshot = capturePanelSnapshot();
+  const reducedMotion = prefersReducedMotion();
 
   if (next) {
     chrome.markToggled(focusInSidebar);
@@ -82,6 +91,11 @@ export function setSidebarVisible(next: boolean, intent: SidebarVisibilityIntent
       chrome.requestRevealFocus();
     }
     sidebar.setIsSidebarVisible(true);
+    useSidebarMotionStore.getState().requestMotion({
+      direction: "expand",
+      reducedMotion,
+      snapshot,
+    });
     return;
   }
 
@@ -89,8 +103,9 @@ export function setSidebarVisible(next: boolean, intent: SidebarVisibilityIntent
   const isRapidToggle = now - chrome.lastToggleAt < RAPID_TOGGLE_MS;
   const hintSeen = readRevealHintSeen();
   const holdMs = resolveHoldMs(hintSeen);
-  const wantsFlight = FLY_INTENTS.has(intent) && !isRapidToggle && !prefersReducedMotion();
+  const wantsFlight = FLY_INTENTS.has(intent) && !isRapidToggle && !reducedMotion;
   // 按钮不在 DOM / 不可见（例如收起入口被隐藏）时读不到起点：退化为停驻提示，不飞。
+  // 也必须在切布局之前读：收起后顶栏那颗按钮就不再渲染了。
   const flightOrigin = wantsFlight ? readCollapseButtonCenter() : null;
 
   chrome.beginCollapse({ flightOrigin, holdMs, focusInSidebar });
@@ -99,6 +114,11 @@ export function setSidebarVisible(next: boolean, intent: SidebarVisibilityIntent
     writeRevealHintSeen();
   }
   sidebar.setIsSidebarVisible(false);
+  useSidebarMotionStore.getState().requestMotion({
+    direction: "collapse",
+    reducedMotion,
+    snapshot,
+  });
 }
 
 /** 切换侧栏显隐（快捷键 / 命令面板 / 原生菜单 / 菜单项） */

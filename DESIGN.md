@@ -166,10 +166,23 @@ Callout / Directive / 状态提示色必须通过语义变量注入，随纸墨�
 | 悬停与颜色切换 | `120–150ms ease-out` | 仅过渡 `background-color, color, border-color, box-shadow` |
 | Popover / 下拉菜单 | `150–180ms cubic-bezier(0.22, 1, 0.36, 1)` | 起始 `scale(0.96) + opacity: 0`（严禁从 `scale(0)` 弹出），且 **`transform-origin` 锚定触发按钮方向** |
 | 命令面板（`⌘K`）等高频键盘面板 | **极速 `0–120ms`** | 每天触发上百次的操作绝不拖泥带水；键盘上下移动选中项零动画延迟 |
-| 侧栏展开 / 收起 | `240–280ms cubic-bezier(0.22, 1, 0.36, 1)` | 优先 GPU 合成过渡（`transform` / `opacity`），不得因动画 `width/flex-basis` 引起编辑器正文每帧抖动重排 |
-| 收起侧栏 → 箭头飞行（一次性） | `320ms`（X `cubic-bezier(0.22,1,0.36,1)`、Y `cubic-bezier(0.65,0,0.35,1)`，侧栏 `260ms` 先行） | 仅 `transform` / `opacity`；起飞反馈底色 0–140ms 淡出、箭头尺寸从顶栏图标尺度等比长到 2× 墨迹、图标 `rotate(180deg)` 40–240ms；落地与真箭头**同帧交接**，不做过冲回弹（§5.2.1） |
-| 边缘箭头显现 / 消失 | 显现 `160ms cubic-bezier(0.22,1,0.36,1)`（opacity + `translateX(-6px)→0`）；消失 `120ms ease-out`（仅 opacity） | 进入延迟 `120ms`、离开延迟 `240ms`；点击展开后指针离开触发区一次之前不再显现 |
-| 减弱动态效果 | `@media (prefers-reduced-motion: reduce)` | 取消所有位移/缩放，仅保留极短 `opacity` 淡入淡出或静态切换 |
+| 侧栏**收起** | `280ms` `--motion-ease-panel` | **t0 一次性切布局**：aside 脱流成覆盖层 `translateX(0→−W)`（W = 触发时的实际宽度，含拖拽后的宽度，不写死 `272`），主区在**同一帧**拿到终态宽度；内容列外层与顶栏标题块 FLIP `translateX(dx→0)`（dx 实测）。禁止动画 `width / flex-basis`，禁止整块降 opacity（滑出窗口自然消失） |
+| 侧栏**展开** | `260ms` `--motion-ease-panel`（aside 整块淡入 `0→100ms` `--motion-ease-out`；内容容器 `60–240ms` `translateX(-8px→0)` + 淡入，整块一个动画） | 与收起对称：t0 切到展开终态（主区用 `padding-left` 撑出侧栏的槽），aside 以覆盖层从 `translateX(−W)` 进来；260ms 结束回文档流（与覆盖层同像素、无跳变）并解除 `inert` |
+| 收起侧栏 → 箭头飞行（一次性） | `360ms`（X `--motion-ease-panel`、Y `cubic-bezier(0.5,0,0.2,1)`，侧栏 `280ms` 先行） | 仅 `transform` / `opacity`；起飞反馈底色 0–140ms 淡出、箭头尺寸从顶栏图标尺度等比长到 2× 墨迹（`360ms`）、图标 `rotate(180deg)` `60–280ms` `--motion-ease-inout`；`t=360` 与真箭头**同帧交接**（不留 `setTimeout` 淡入淡出），不做过冲回弹（§5.2.1） |
+| 边缘箭头显现 / 消失 | 显现 `160ms`（opacity + `translateX(-6px)→0`）；消失 `120ms`（仅 opacity） | 进入延迟 `120ms`、离开延迟 `240ms`；点击展开后指针离开触发区一次之前不再显现 |
+| 减弱动态效果 | `@media (prefers-reduced-motion: reduce)` | 取消所有位移/缩放/飞行，仅保留 `120ms` 的 `opacity` 淡入淡出或静态切换 |
+
+**统一曲线令牌**（`apps/desktop/src/styles.css`，与 `sidebar-reveal-geometry.ts` 的 `EASE_*` 逐字对应；WAAPI 的 `easing` 不接受 `var()`，因此 JS 侧保留同值字面量）：
+
+```css
+--motion-ease-panel: cubic-bezier(0.32, 0.72, 0, 1);   /* 结构性运动：侧栏整体、FLIP、ghost 的 X 与尺寸 */
+--motion-ease-out:   cubic-bezier(0.22, 1, 0.36, 1);   /* 小元素淡入：箭头显现、aside 淡入、内容浮入 */
+--motion-ease-inout: cubic-bezier(0.45, 0, 0.2, 1);    /* 图标旋转（‹ 变 ›） */
+```
+
+> 命名带 `--motion-` 前缀是刻意的：Tailwind v4 的 `@theme` 已占用 `--ease-out` / `--ease-in-out`，在 `:root` 里覆盖会把全站所有 `ease-out` 工具类一起改掉。
+
+**FLIP 锚点**：主区内容列与顶栏标题块都按**中心**对齐（`旧中心 − 新中心`），不是左缘。可读列是居中的（§6：`.cm-content` 全宽 + 对称内边距形成最大 `820px` 列），按左缘对齐会让正文在 t0 先跳半个侧栏宽（1280 宽实测 `136px`），再用 280ms 滑回来。
 
 ---
 
@@ -181,7 +194,7 @@ Callout / Directive / 状态提示色必须通过语义变量注入，随纸墨�
 - **左侧**：
   - 侧栏**展开**时，紧接侧栏右缘保留一颗 **`28×28` 收起侧栏图标按钮**（原 `ChevronLeft` 线性图标 `14px`/描边 `1.5`、`rounded-lg`、静止透明 + `--theme-muted` 图标；hover 叠 `--theme-control-hover` + `--theme-title`；pressed 叠 `--theme-control-active` + `scale(0.96)`；`focus-visible` 外画 `2px` `--theme-primary`、`offset 1px`），带 `data-sidebar-collapse-button` 供飞行动效取矩形；它保留编辑壳层原本的线性图标语言，**不与左缘箭头（§5.2.1）共用笔形**，也不新增第 4 颗侧栏顶行按钮；
   - 侧栏**收起**时这颗**不渲染**，顶栏左侧只保留 macOS 交通灯 `76px` 安全区：折叠后鼠标入口只有窗口左缘的箭头（§5.2.1），不再并置第二颗展开图标；快捷键 / 命令面板 / 原生菜单仍可展开；
-  - 展开瞬间这颗按钮随侧栏内容淡入（`opacity 0→1`，`120ms`，延迟 `80ms`），不位移、不缩放，不撑动顶行高度。
+  - 展开时这颗按钮在 `140–260ms` 紧随侧栏滑入而淡入（`opacity 0→1`，`120ms`，延迟 `140ms`，`--motion-ease-out`），不位移、不缩放，不撑动顶行高度。
 - **居中标题区（不遮挡契约）**：
   - 文件名前置 `6px` 墨点标识（未保存状态明确可见，不靠单一颜色表达）；
   - 文件名占据剩余弹性空间，主名省略但保留扩展名（`.md` / `.mdx`）与未保存 `*` 标记；被省略时支持悬停/聚焦完整名气泡；
@@ -230,17 +243,27 @@ Callout / Directive / 状态提示色必须通过语义变量注入，随纸墨�
 
 **材质与状态**：无底板、边线、投影。显现及停驻箭头为 `--theme-muted`，hover、pressed 和 focus-visible 仅将箭头提亮为 `--theme-title`。宽窗静止 opacity 为 0；760–959px 静止 opacity 为 0.32 且可点击。焦点环使用独立层而非 button outline，避免 WKWebView 子层遮盖。
 
-**时序**：指针进入触发区后 **`120ms`** 才显现（滤掉沿左缘移向交通灯 / Dock 的路过）；离开后延迟 **`240ms`**、`120ms ease-out` 淡出（不做位移回缩）；显现为 `opacity 0→1` + `translateX(-6px)→0`，`160ms cubic-bezier(0.22,1,0.36,1)`；指针在箭头上或键盘聚焦时不消失；点击后立即淡出并在指针离开触发区一次之前不再显现（避免展开时闪回）。
+**时序**：指针进入触发区后 **`120ms`** 才显现（滤掉沿左缘移向交通灯 / Dock 的路过）；离开后延迟 **`240ms`**、`120ms ease-out` 淡出（不做位移回缩）；显现为 `opacity 0→1` + `translateX(-6px)→0`，`160ms`（`--motion-ease-out`）；指针在箭头上或键盘聚焦时不消失；点击后立即淡出并在指针离开触发区一次之前不再显现（避免展开时闪回，**该抑制必须在下次折叠时清零**，不能跨折叠周期残留）。
 
-**首次使用提示**：首次收起（持久化布尔 `sidebarRevealHintSeen`，本机只出现一次）落地后箭头保持显现 **`2400ms`**，之后每次 **`900ms`**；单次、不脉动、不循环（§2.2 第 5 条）；启动即恢复折叠不重放。
+**指针判定（不依赖 `pointerenter`）**：热区与把手是随折叠才挂载的，指针早已停在左缘时浏览器**不会补发 `pointerenter`** —— 旧版「第一次 hover 不显示」、「折叠动画期间 hover / 点击没反应」都源于此。现在统一走 **window 级 `pointermove`（passive）记录最后坐标 + 热区 `getBoundingClientRect()` 命中测试**，并在「热区挂载时 / 侧栏动画结束时 / 飞行交接时」各复检一次。
 
-**飞行与交接（收起的一瞬间，一次性）**：顶栏收起按钮 → 左缘箭头，全程 `320ms`，只有 `transform` / `opacity`。根层 `fixed inset-0 z-[40] pointer-events-none aria-hidden` 浮层承载一颗 ghost：读收起按钮（图标）矩形与文本色 → ghost 同位出现 → 外层 X（先快后缓）与中层 Y（起步慢）不同缓动产生「先贴左、再向下钩」的弧 → 28×28 起飞反馈底色 `0–140ms` 淡出、箭头从顶栏 chevron 的墨迹尺度（约 `0.24×`）**等比**长到 2× 墨迹（`scale(1)`，不做非等比形体形变）、图标 `40–240ms` 旋转 `180°` → `t=320` **与真箭头同帧交接**（真箭头已挂载且 `opacity 1`，盒子、墨迹、颜色、不透明度均不跳变）→ 停留 → 淡出。侧栏收起 `260ms` 与飞行并行，先到位。
+**把手状态机**：`hidden → pending（进入后 120ms 意图延迟）→ shown → leaving（离开 240ms 延迟 + 120ms 淡出）`，另有 `flight`（收起飞行 / 侧栏动画进行中，已挂载但不可见）。
+
+- 再次进入 `hidden` 或 `leaving` 时取消离开计时；正在淡出则从**当前 opacity** 回升，不重播显现位移；
+- 键盘 `focus-visible` 立即 `shown`，不受延迟影响，直到失焦；
+- 动画刚结束、指针已在热区内 → **同一帧直接 `shown`**，不需要把指针移出去再进一次；
+- 侧栏动画期间 aside 是 `inert` 的，但热区仍加载指针；**动画中点热区 / 把手 = 再次展开**，不得吞掉点击；
+- 展开时把手 `100ms` 淡出 + `scale(0.96)`（origin left center）后卸载；`prefers-reduced-motion` 下去掉缩放与位移。
+
+**首次使用提示**：首次收起（持久化布尔 `sidebarRevealHintSeen`，本机只出现一次）落地后箭头保持显现 **`2400ms`**，之后每次 **`900ms`**，再 `120ms` 淡到静止值（`≥960px` 为 0，`760–959px` 为 `0.32`）；单次、不脉动、不循环（§2.2 第 5 条）；启动即恢复折叠不重放。
+
+**飞行与交接（收起的一瞬间，一次性）**：顶栏收起按钮 → 左缘箭头，全程 `360ms`，只有 `transform` / `opacity`。根层 `fixed inset-0 z-[40] pointer-events-none aria-hidden` 浮层承载一颗 ghost：读收起按钮（图标）矩形与文本色 → ghost 同位出现 → 外层 X（`--motion-ease-panel`）与中层 Y（`cubic-bezier(0.5,0,0.2,1)`，起步慢）不同缓动产生「先贴左、再向下钩」的弧 → 28×28 起飞反馈底色 `0–140ms` 淡出、箭头从顶栏 chevron 的墨迹尺度（约 `0.24×`）**等比**长到 2× 墨迹（`scale(1)`，`360ms`，不做非等比形体形变）、图标 `60–280ms` 旋转 `180°` → `t=360` **与真箭头同帧交接**（真把手在 t0 就已挂载且 `opacity 0`，在 ghost `finish` 的同一同步块里被设为可见并随即移除 ghost；**不用 `setTimeout`、不做淡入淡出交接**；`animation.finished` 丢失时用 `400ms` 定时器兜底）→ 停留 → 淡出。侧栏收起 `280ms` 与飞行并行，先到位。
 
 > 顶栏收起按钮保留原 `ChevronLeft` 线性图标（§5.1），与左缘的 112° 填充箭头**不是同一笔形**；ghost 使用的是左缘箭头镜像（`scaleX(-1)` + `180°` 旋转），因此只有落地端严格同形。
 
 - **会飞**：点顶栏收起按钮、`view.toggleSidebarPrimary` 快捷键、命令面板、原生菜单；
 - **不飞**（只 `120ms` 淡入 + 停留）：窗口缩小自动收起、拖拽 `<140px` 折叠、距上一次侧栏切换 `<1500ms`、`prefers-reduced-motion`；
-- **打断**：飞行中展开立刻 `cancel()` 并让箭头淡出；`resize` 取消 ghost 直接落地；`animation.finished` 不可靠时用 `360ms` 定时器兜底交接，确保 ghost 不残留。
+- **打断**：任何时刻再次触发都 `Animation.reverse()`（**保留当前进度**）并翻转目标；ghost 立即 `cancel()` 移除，把手按目标态恢复；`resize` 取消动画直接落终态并重算 `W` / `dx`；`animation.finished` 不可靠时用 `400ms` 定时器兜底交接，确保 ghost 不残留。
 
 **键盘与焦点契约**：`<button type="button">`，仅折叠时挂载；Tab 可达，聚焦即显现；Enter / Space 展开；由箭头展开（鼠标或键盘）后焦点落到侧栏顶行「文件」按钮（箭头随后卸载，焦点不能掉回 body）；由快捷键 / 菜单展开不抢焦点。收起后焦点从（已隐藏的）顶行按钮移到编辑器，并经礼貌播报区播报「侧栏已收起，可从窗口左缘展开」（四语言 i18n 键）。
 
@@ -363,7 +386,7 @@ Callout / Directive / 状态提示色必须通过语义变量注入，随纸墨�
 ## 9. 无障碍、响应式、文案与实现约束
 
 - **无障碍（WCAG 2.2 AA）**：完整 Tab 顺序、清晰 `:focus-visible` 焦点环、菜单/标签方向键操作、`Esc` 关闭临时层并恢复焦点，不能存在仅悬停可用的核心命令；验证 `13px` 次级文本与禁用控件对比度；礼貌播报区通知保存与模式变化；遵守 `prefers-reduced-motion` 与 `prefers-reduced-transparency`。
-- **`prefers-reduced-motion: reduce` 的退化契约（§5.2.1）**：收起时**不飞、不缩放、不旋转、不位移**，ghost 不渲染，箭头原地 `opacity 0→1` `100ms` 后照常停留（首次 `2400ms` / 之后 `900ms`）再 `100ms` 淡出；展开时箭头只做 `100ms` 淡出；侧栏宽度过渡走既有 reduced-motion 规则。ghost 只存在于 `aria-hidden` 容器里、`pointer-events: none`，不进 Tab 顺序、不抢焦点。
+- **`prefers-reduced-motion: reduce` 的退化契约（§5.2.1）**：收起时**不飞、不缩放、不旋转、不位移、不 FLIP**，ghost 不渲染，侧栏在 t0 切到终态后原地 `opacity 1→0` `120ms` 卸载；展开时 aside 只做 `120ms` 淡入、内容不平移；箭头落地只 `100ms` 淡入（停留时长不变），展开只 `100ms` 淡出；hover / pressed 只保留颜色与柔底（≤`140ms`），取消 `scale(0.96)` 与位移。ghost 只存在于 `aria-hidden` 容器里、`pointer-events: none`，不进 Tab 顺序、不抢焦点。
 - **响应式行为**：macOS 桌面优先，窄桌面下限 `760 × 520`；`≥ 960px` 展开记忆侧栏宽度，`760–959px` 默认收起侧栏并以抽屉覆盖层打开，绝不把正文压扁或产生横向溢出。
 - **文案风格**：简洁、平静、具体、以行动为导向；统一术语「文件」「文件夹」「大纲」「所见即所得」「源码」「已保存」「未保存」；无感叹号、无夸大营销词、无欢迎问候语、短标签不加句号。
 - **框架与包边界**：React 19、Tauri 2、CodeMirror 6、Tailwind CSS 4；主题语义变量由 `@md-editor/app-ui` 与 `apps/desktop/src/styles.css` 统一管理，编辑器自持样式位于 `packages/editor/src/styles/`（修改公开 npm 包 `packages/editor` 时按规范生成 `.changeset/*.md`）。

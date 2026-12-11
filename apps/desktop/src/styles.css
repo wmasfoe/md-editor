@@ -79,6 +79,14 @@
     ui-monospace, "SF Mono", Menlo, Monaco, "Cascadia Code", "JetBrains Mono", "Source Code Pro",
     Consolas, "Courier New", monospace;
 
+  /* 统一动效曲线（DESIGN.md §4.3）。与 `sidebar-reveal-geometry.ts` 的 EASE_* 逐字对应：
+     CSS 过渡读变量，WAAPI 只能读字面量。
+     命名带 `--motion-` 前缀是刻意的：Tailwind v4 的 `@theme` 已占用 `--ease-out` /
+     `--ease-in-out`，在 `:root` 里覆盖会把全站所有 `ease-out` 工具类一起改掉。 */
+  --motion-ease-panel: cubic-bezier(0.32, 0.72, 0, 1);
+  --motion-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --motion-ease-inout: cubic-bezier(0.45, 0, 0.2, 1);
+
   color: var(--theme-text);
   background: var(--theme-bg);
   font-family: var(--theme-font);

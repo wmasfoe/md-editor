@@ -62,6 +62,7 @@ import { useDocumentUiStore } from "./stores/document-ui-store";
 import { useFileActionStore } from "./stores/file-action-store";
 import { useSidebarStore } from "./stores/sidebar-store";
 import { setSidebarVisible } from "./controller/sidebar-visibility";
+import { useSidebarPanelMotion } from "./controller/use-sidebar-panel-motion";
 import { useReferenceGraphStore } from "./stores/reference-graph-store";
 import { useFileTreeStore } from "./stores/file-tree-store";
 import { connectLinkUpdate, disconnectLinkUpdate } from "./stores/link-update-store";
@@ -230,6 +231,8 @@ function MainApp({
   const externalPlugins = useExternalPlugins(pluginPorts);
   const [sidebarWidth, setSidebarWidth] = useState(SIDEBAR_DEFAULT_WIDTH);
   const [isSidebarPendingCollapse, setIsSidebarPendingCollapse] = useState(false);
+  // 侧栏折叠 / 展开：提交后一次性切布局 + FLIP（画面不逐帧回流，§4.3）
+  useSidebarPanelMotion();
   const shouldShowOverlayTitleBar = isMacPlatform();
   const pendingActionDescription = getLoadingDescription(pendingAction);
 
@@ -320,7 +323,8 @@ function MainApp({
 
   return (
     <main className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-[var(--theme-bg)]">
-      <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+      {/* `relative` 是折叠动画的定位锚：运动期间 aside 会脱流成绝对定位覆盖层（§4.3） */}
+      <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
         {/* 左侧抽屉/分栏侧边栏（包含文件树、大纲与文档模式栏） */}
         <AppSidebar
           fileService={fileService}
@@ -387,7 +391,10 @@ function MainApp({
           />
 
           {/* 核心视图区域：未打开文档欢迎页、CodeMirror 编辑器、图片资源预览与加载状态 */}
-          <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+          <div
+            data-sidebar-flip-content
+            className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
+          >
             {/* 顶部 16px 柔和渐隐遮罩：配合无 border-b 的 44px 顶栏，使正文上滚自然隐入顶栏下方而不拦截指针 */}
             {shouldShowOverlayTitleBar ? (
               <div

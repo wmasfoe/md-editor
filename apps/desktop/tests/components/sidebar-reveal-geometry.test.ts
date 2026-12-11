@@ -8,6 +8,14 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  EASE_FLIGHT_Y,
+  EASE_IN_OUT,
+  EASE_OUT,
+  EASE_PANEL,
+  FLIGHT_DURATION_MS,
+  FLIGHT_HANDOFF_TIMEOUT_MS,
+  FLIGHT_ICON_DELAY_MS,
+  FLIGHT_ICON_MS,
   FLIGHT_ICON_START_SCALE,
   REVEAL_HANDLE_CENTER_X,
   REVEAL_HANDLE_HEIGHT,
@@ -27,6 +35,8 @@ import {
   REVEAL_ICON_INK_WIDTH,
   REVEAL_TRIGGER_MAX_HEIGHT,
   REVEAL_TRIGGER_WIDTH,
+  SIDEBAR_DRAWER_GUTTER,
+  SIDEBAR_DRAWER_MAX_WIDTH,
   SIDEBAR_TITLE_BAR_HEIGHT,
   readRevealHintSeen,
   readCollapseButtonCenter,
@@ -174,5 +184,33 @@ describe("收起按钮矩形（飞行起点）", () => {
     document.body.append(button);
 
     expect(readCollapseButtonCenter()).toMatchObject({ x: 298, y: 22, color: "rgb(1, 2, 3)" });
+  });
+});
+
+describe("统一动效曲线与飞行时序（§4.3 / §5.2.1）", () => {
+  it("三条曲线与 CSS 变量一一对应（结构性 / 小元素 / 图标旋转）", () => {
+    // WAAPI 的 easing 不接受 var()，所以 JS 侧只能写字面量；这里同时钉住「三个值互不相同」，
+    // 避免有人「顺手」把三条曲线统一成一条、把侧栏与图标的节拍搅在一起。
+    expect(EASE_PANEL).toBe("cubic-bezier(0.32, 0.72, 0, 1)");
+    expect(EASE_OUT).toBe("cubic-bezier(0.22, 1, 0.36, 1)");
+    expect(EASE_IN_OUT).toBe("cubic-bezier(0.45, 0, 0.2, 1)");
+    expect(new Set([EASE_PANEL, EASE_OUT, EASE_IN_OUT]).size).toBe(3);
+    // ghost 的 Y 轴单独一条：起步慢，与 X 合成弧线
+    expect(EASE_FLIGHT_Y).toBe("cubic-bezier(0.5, 0, 0.2, 1)");
+  });
+
+  it("飞行 360ms、图标旋转窗口 60–280ms、交接兜底 400ms", () => {
+    expect(FLIGHT_DURATION_MS).toBe(360);
+    expect(FLIGHT_ICON_DELAY_MS).toBe(60);
+    expect(FLIGHT_ICON_MS).toBe(220);
+    // 旋转必须在落地前结束：60 + 220 = 280 < 360
+    expect(FLIGHT_ICON_DELAY_MS + FLIGHT_ICON_MS).toBeLessThan(FLIGHT_DURATION_MS);
+    // 兜底定时器必须晚于交接时刻（否则会抢在 animation.finished 之前硬切）
+    expect(FLIGHT_HANDOFF_TIMEOUT_MS).toBeGreaterThan(FLIGHT_DURATION_MS);
+  });
+
+  it("窄窗抽屉分界 960px、扣边距 64px", () => {
+    expect(SIDEBAR_DRAWER_MAX_WIDTH).toBe(960);
+    expect(SIDEBAR_DRAWER_GUTTER).toBe(64);
   });
 });

@@ -17,6 +17,7 @@ import {
   toggleSidebarVisible,
 } from "../../../src/app/controller/sidebar-visibility";
 import { useSidebarChromeStore } from "../../../src/app/stores/sidebar-chrome-store";
+import { useSidebarMotionStore } from "../../../src/app/stores/sidebar-motion-store";
 import { useSidebarStore } from "../../../src/app/stores/sidebar-store";
 import {
   RAPID_TOGGLE_MS,
@@ -56,6 +57,7 @@ beforeEach(() => {
     focusInSidebar: false,
     revealFocusRequest: 0,
   });
+  useSidebarMotionStore.setState({ request: null, active: false });
   vi.unstubAllGlobals();
 });
 
@@ -215,5 +217,40 @@ describe("展开判定", () => {
 
     setSidebarVisible(false, "shortcut");
     expect(useSidebarChromeStore.getState().focusInSidebar).toBe(false);
+  });
+});
+
+describe("折叠 / 展开的动效请求", () => {
+  it("两个方向都发运动请求（方向 + t0 快照），并置 active 让 aside 先 inert", () => {
+    mountCollapseButton();
+    setSidebarVisible(false, "shortcut");
+
+    const collapseRequest = useSidebarMotionStore.getState().request;
+    expect(collapseRequest?.direction).toBe("collapse");
+    expect(collapseRequest?.reducedMotion).toBe(false);
+    // 快照在改状态之前拍：jsdom 下没有 aside 也必须是可用的对象（宽度退回声明默认值）
+    expect(collapseRequest?.snapshot.panelWidth).toBe(272);
+    expect(useSidebarMotionStore.getState().active).toBe(true);
+
+    setSidebarVisible(true, "reveal");
+    expect(useSidebarMotionStore.getState().request?.direction).toBe("expand");
+  });
+
+  it("reduced-motion 写进请求，供编排器只做 opacity", () => {
+    mountCollapseButton();
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query.includes("prefers-reduced-motion"),
+      media: query,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    }));
+    setSidebarVisible(false, "shortcut");
+    expect(useSidebarMotionStore.getState().request?.reducedMotion).toBe(true);
+  });
+
+  it("同值调用不发新请求（不重播动画）", () => {
+    mountCollapseButton();
+    setSidebarVisible(true, "shortcut");
+    expect(useSidebarMotionStore.getState().request).toBeNull();
   });
 });

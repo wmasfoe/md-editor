@@ -18,6 +18,9 @@ import { SidebarFlightLayer } from "../../src/components/AppSidebar/SidebarFligh
 import { useSidebarChromeStore } from "../../src/app/stores/sidebar-chrome-store";
 import { useSidebarStore } from "../../src/app/stores/sidebar-store";
 import {
+  EASE_FLIGHT_Y,
+  EASE_IN_OUT,
+  EASE_PANEL,
   FLIGHT_ICON_START_SCALE,
   FLIGHT_PLATE_FADE_MS,
   FLIGHT_DURATION_MS,
@@ -169,14 +172,15 @@ describe("ghost 生命周期", () => {
       { transform: "translateX(0px)" },
     ]);
     expect(x.options.duration).toBe(FLIGHT_DURATION_MS);
-    expect(x.options.easing).toBe("cubic-bezier(0.22,1,0.36,1)");
+    expect(x.options.easing).toBe(EASE_PANEL);
 
     // 中层 Y：起步慢（与 X 不同缓动 → 产生弧线而不是直线）
     expect(y.keyframes).toEqual([
       { transform: `translateY(${22 - targetCenterY}px)` },
       { transform: "translateY(0px)" },
     ]);
-    expect(y.options.easing).toBe("cubic-bezier(0.65,0,0.35,1)");
+    expect(y.options.easing).toBe(EASE_FLIGHT_Y);
+    expect(y.options.duration).toBe(FLIGHT_DURATION_MS);
 
     // 起飞反馈底色淡出，不拉伸为落点底板。
     expect(background.keyframes).toEqual([{ opacity: 1 }, { opacity: 0 }]);
@@ -189,6 +193,7 @@ describe("ghost 生命周期", () => {
     ]);
     expect(rotation.options.delay).toBe(FLIGHT_ICON_DELAY_MS);
     expect(rotation.options.duration).toBe(FLIGHT_ICON_MS);
+    expect(rotation.options.easing).toBe(EASE_IN_OUT);
 
     // 尺寸：从按钮图标尺度长到 2× 墨迹（scale 1），与飞行同长，落地已是 1
     expect(size.keyframes).toEqual([
@@ -196,6 +201,7 @@ describe("ghost 生命周期", () => {
       { transform: "scale(1)" },
     ]);
     expect(size.options.duration).toBe(FLIGHT_DURATION_MS);
+    expect(size.options.easing).toBe(EASE_PANEL);
     expect(size.options.fill).toBe("both");
   });
 
@@ -233,7 +239,7 @@ describe("ghost 生命周期", () => {
     expect(hold.until).toBe(scheduled.until);
   });
 
-  it("WAAPI 不可用时用 360ms 兜底强制交接", async () => {
+  it("WAAPI 不可用时用 400ms 兜底强制交接", async () => {
     await render();
     (Element.prototype as unknown as { animate: unknown }).animate = () => {
       throw new Error("no waapi");

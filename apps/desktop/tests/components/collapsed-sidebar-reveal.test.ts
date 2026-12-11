@@ -3,23 +3,27 @@
  * @file collapsed-sidebar-reveal.test.ts
  * @description 折叠态左缘把手（`CollapsedSidebarReveal`）的交互契约（spec §3 / §6 / §8.1 / §9）。
  *
- * 锁住七条：
+ * 锁住九条：
  * 1. 只在折叠时挂载；容器贴窗口左缘、有标题栏时从 44px 起，视觉盒 32×60（2× 定稿档）；
- * 2. 指针进入触发区 120ms 后才显现（滤掉沿左缘路过），离开 240ms 后才消失；
- * 3. 显现是 opacity + `translateX(-6px)→0`，消失只有 opacity（不做位移回缩）；
- * 4. 键盘聚焦即显现，focus 环内收（`outline-offset: -2px`）不被窗口边裁掉；
- * 5. 点击/回车只调用一次 `onReveal`，之后指针离开触发区之前不再闪回；
- * 6. 飞行落地交接必须是「瞬时」相位（无过渡），停留结束后才淡出；
- * 7. 展开时 100ms 淡出（只改变透明度）后卸载，不飞回顶行。
+ * 2. **指针命中走 window 级 `pointermove` + 热区矩形复检**，不依赖 `pointerenter`
+ *    （元素在静止指针下出现时浏览器不补发）—— 热区挂载时、动画结束时都复检；
+ * 3. 指针进入 120ms 后才显现（滤掉沿左缘路过），离开 240ms 后才消失；
+ * 4. 显现是 opacity + `translateX(-6px)→0`，消失只有 opacity（不做位移回缩）；
+ * 5. 键盘聚焦即显现，focus 环内收不被窗口边裁掉；
+ * 6. 点击/回车只调用一次 `onReveal`，之后指针离开热区之前不再闪回；**再次折叠必须清零抑制**；
+ * 7. 飞行落地交接必须是「瞬时」相位（无过渡），停留结束后才淡出；交接时指针已在热区 → 直接 shown；
+ * 8. 侧栏动画进行中（飞行 0–360ms）把手挂载但不可见，点热区仍然能展开（不吞点击）；
+ * 9. 展开时 100ms 淡出 + `scale(0.96)` 后卸载，不飞回顶行。
  */
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CollapsedSidebarReveal } from "../../src/components/AppSidebar/CollapsedSidebarReveal";
 import { useSidebarChromeStore } from "../../src/app/stores/sidebar-chrome-store";
+import { useSidebarMotionStore } from "../../src/app/stores/sidebar-motion-store";
 import {
-  REVEAL_HIT_INSET_Y,
   REVEAL_HANDLE_RADIUS,
+  REVEAL_HIT_INSET_Y,
   REVEAL_TRIGGER_WIDTH,
 } from "../../src/components/AppSidebar/sidebar-reveal-geometry";
 
@@ -33,22 +37,33 @@ vi.mock("../../src/app/settings-context", () => ({
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+/**
+ * jsdom 不做排版：热区恒为 `32 × min(240, 50%)` 贴窗口左缘、垂直居中。
+ * 组件只读 `getBoundingClientRect()`，所以这里给所有元素一个与实机一致的矩形。
+ */
+const TRIGGER_RECT = {
+  left: 0,
+  top: 200,
+  right: REVEAL_TRIGGER_WIDTH,
+  bottom: 440,
+  width: REVEAL_TRIGGER_WIDTH,
+  height: 240,
+  x: 0,
+  y: 200,
+};
+const INSIDE = { x: 16, y: 320 };
+const OUTSIDE = { x: 900, y: 320 };
+
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
+let originalRect: (() => DOMRect) | null = null;
 
 const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
 
-/**
- * 轮询等待某个相位。
- *
- * 相位推进里有一处 `requestAnimationFrame`（退场必须先让「带 opacity 过渡」的同视觉
- * 相位落一帧，浏览器才会启动过渡），实机与 jsdom 的帧边界都不保证与睡眠切点对齐，
- * 所以等待终点用轮询而不是拍一个固定毫秒数。
- */
 async function waitForPhase(
   read: () => string | null | undefined,
   expected: string,
-  timeoutMs = 500,
+  timeoutMs = 700,
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -60,14 +75,15 @@ async function waitForPhase(
   expect(read()).toBe(expected);
 }
 
-/** React 的 onPointerEnter / onPointerLeave 经 pointerover / pointerout 合成 */
-function enterElement(element: Element): void {
-  element.dispatchEvent(new MouseEvent("pointerover", { bubbles: true, relatedTarget: null }));
+/** 合成一次 window 级 pointermove（组件只读坐标，不需要真实命中链） */
+async function movePointer(x: number, y: number): Promise<void> {
+  await act(async () => {
+    window.dispatchEvent(new MouseEvent("pointermove", { clientX: x, clientY: y }));
+  });
 }
 
-function leaveElement(element: Element): void {
-  element.dispatchEvent(new MouseEvent("pointerout", { bubbles: true, relatedTarget: null }));
-}
+const moveInside = () => movePointer(INSIDE.x, INSIDE.y);
+const moveOutside = () => movePointer(OUTSIDE.x, OUTSIDE.y);
 
 interface RenderOptions {
   readonly hasTitleBar?: boolean;
@@ -102,9 +118,20 @@ async function render(options: RenderOptions = {}) {
   };
 }
 
+function startFlight(): void {
+  useSidebarChromeStore.setState({
+    flight: { id: 1, originX: 298, originY: 22, holdMs: 900 },
+    hold: { id: 1, from: performance.now() + 360, until: performance.now() + 1260, instant: true },
+  });
+}
+
 beforeEach(() => {
   useSidebarChromeStore.setState({ flight: null, hold: null, announcementId: 0 });
+  useSidebarMotionStore.setState({ active: false, request: null });
   mocks.settings = { shortcuts: [] };
+  // 所有元素都给热区矩形（组件只关心「指针坐标 vs 热区矩形」）
+  originalRect = HTMLElement.prototype.getBoundingClientRect;
+  HTMLElement.prototype.getBoundingClientRect = () => ({ ...TRIGGER_RECT }) as DOMRect;
 });
 
 afterEach(async () => {
@@ -112,6 +139,9 @@ afterEach(async () => {
   root = null;
   container?.remove();
   container = null;
+  if (originalRect) {
+    HTMLElement.prototype.getBoundingClientRect = originalRect;
+  }
 });
 
 describe("几何与挂载", () => {
@@ -175,33 +205,79 @@ describe("几何与挂载", () => {
   });
 });
 
+describe("window 级指针追踪（不依赖 pointerenter）", () => {
+  it("热区挂载时指针已在热区内：直接命中，不要求先移出再进入", async () => {
+    // 收起之前指针就停在（未来的）热区上，之后一次都不再移动
+    const ui = await render({ isCollapsed: false });
+    expect(ui.handle()).toBeNull();
+    await moveInside();
+
+    // 折叠 → 热区在这一帧才出现（浏览器不会补发 pointerenter）
+    await ui.rerender({ isCollapsed: true });
+    await waitForPhase(ui.phase, "reveal");
+  });
+
+  it("指针在热区外时，挂载不会凭空显现", async () => {
+    const ui = await render({ isCollapsed: false });
+    await moveOutside();
+    await ui.rerender({ isCollapsed: true });
+    await act(async () => sleep(200));
+    expect(ui.phase()).toBe("hidden");
+  });
+
+  it("飞行中指针进入：交接后直接 shown（不等 120ms 意图延迟、不先闪一下再灭）", async () => {
+    const ui = await render();
+    startFlight();
+    await act(async () => sleep(0));
+    // 动画进行中：把手挂载但不可见（flight 相位），不因 hover 提前亮起来
+    expect(ui.phase()).toBe("flight");
+
+    await moveInside();
+    await act(async () => sleep(30));
+    expect(ui.phase()).toBe("flight");
+
+    // ghost 落地（与 hold 起点同一次 store 更新）
+    const now = performance.now();
+    useSidebarChromeStore.setState({
+      flight: null,
+      hold: { id: 1, from: now, until: now + 200, instant: true },
+    });
+    await act(async () => sleep(20));
+    expect(ui.phase()).toBe("reveal");
+    expect(ui.handle()!.className).toMatch(/opacity-100/u);
+  });
+});
+
 describe("显现 / 消失时序", () => {
   it("进入 120ms 前不出现，之后显现", async () => {
     const ui = await render();
     expect(ui.phase()).toBe("hidden");
 
-    await act(async () => enterElement(ui.trigger()!));
-    await act(async () => sleep(100));
+    await moveInside();
+    // 采样点取 60ms（120ms 延迟的一半）：CI 上 `sleep()` 可能被事件循环拖后，
+    // 贴着 120ms 采样会把「定时器抖动」误判成「延迟没生效」。
+    await act(async () => sleep(60));
     expect(ui.phase()).toBe("hidden");
 
-    await act(async () => sleep(40));
-    expect(ui.phase()).toBe("reveal");
+    await waitForPhase(ui.phase, "reveal");
   });
 
   it("离开 240ms 后才消失，且消失只动 opacity（不位移回缩）", async () => {
     const ui = await render();
-    await act(async () => enterElement(ui.trigger()!));
-    await act(async () => sleep(150));
-    expect(ui.phase()).toBe("reveal");
+    await moveInside();
+    await waitForPhase(ui.phase, "reveal");
 
-    await act(async () => leaveElement(ui.trigger()!));
-    await act(async () => sleep(200));
+    await moveOutside();
+    // 离开延迟 240ms：取 150ms 之前的采样点，仍应保持显现
+    await act(async () => sleep(120));
     expect(ui.phase()).toBe("reveal");
 
     await waitForPhase(ui.phase, "fading");
     const handle = ui.handle()!;
     expect(handle.className).toMatch(/transition-\[opacity\]/u);
     expect(handle.className).toMatch(/translate-x-0/u);
+
+    await waitForPhase(ui.phase, "hidden");
   });
 
   it("静止态：宽窗隐藏、窄窗 32% 常驻（可点击）且不被推出窗口左缘", async () => {
@@ -216,37 +292,89 @@ describe("显现 / 消失时序", () => {
   it("显现时从 translateX(-6px) 滑入", async () => {
     const ui = await render();
     expect(ui.handle()!.className).toMatch(/-translate-x-1\.5/u);
-    await act(async () => enterElement(ui.trigger()!));
-    await act(async () => sleep(150));
+    await moveInside();
+    await waitForPhase(ui.phase, "reveal");
     expect(ui.handle()!.className).toMatch(/transition-\[opacity,transform\]/u);
     expect(ui.handle()!.className).toMatch(/duration-160/u);
   });
 });
 
 describe("命中与交互", () => {
-  it("点击左键触发展开，并在指针离开前不再闪回", async () => {
+  it("点击左键触发展开，并在指针离开热区前不再闪回", async () => {
     const onReveal = vi.fn();
     const ui = await render({ onReveal });
-    await act(async () => enterElement(ui.trigger()!));
+    await moveInside();
     await act(async () => sleep(150));
 
     await act(async () =>
-      ui.handle()!.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 })),
+      ui.handle()!.dispatchEvent(
+        new MouseEvent("pointerdown", {
+          bubbles: true,
+          button: 0,
+          clientX: INSIDE.x,
+          clientY: INSIDE.y,
+        }),
+      ),
     );
     expect(onReveal).toHaveBeenCalledTimes(1);
 
-    // 指针还留在触发区里，但把手已被抑制 → 不再显现
+    // 指针还留在热区里，但把手已被抑制 → 不再显现
     await act(async () => sleep(200));
     expect(ui.phase()).not.toBe("reveal");
+  });
+
+  it("再次折叠会清零抑制（不能跨折叠周期残留）", async () => {
+    const onReveal = vi.fn();
+    const ui = await render({ onReveal });
+    await moveInside();
+    await act(async () => sleep(150));
+    await act(async () =>
+      ui.handle()!.dispatchEvent(
+        new MouseEvent("pointerdown", {
+          bubbles: true,
+          button: 0,
+          clientX: INSIDE.x,
+          clientY: INSIDE.y,
+        }),
+      ),
+    );
+    expect(onReveal).toHaveBeenCalledTimes(1);
+    await act(async () => sleep(200));
+    expect(ui.phase()).not.toBe("reveal");
+
+    // 展开 → 再折叠：上一轮的抑制必须清零，指针一直在热区，仍然应该显现
+    await ui.rerender({ isCollapsed: false });
+    await ui.rerender({ isCollapsed: true });
+    await waitForPhase(ui.phase, "reveal");
   });
 
   it("中键 / 右键不触发展开", async () => {
     const onReveal = vi.fn();
     const ui = await render({ onReveal });
     await act(async () =>
-      ui.handle()!.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 2 })),
+      ui.handle()!.dispatchEvent(
+        new MouseEvent("pointerdown", {
+          bubbles: true,
+          button: 2,
+          clientX: INSIDE.x,
+          clientY: INSIDE.y,
+        }),
+      ),
     );
     expect(onReveal).not.toHaveBeenCalled();
+  });
+
+  it("动画进行中（flight 相位）点热区也能展开：不能吞掉点击", async () => {
+    const onReveal = vi.fn();
+    const ui = await render({ onReveal });
+    startFlight();
+    await act(async () => sleep(0));
+    expect(ui.phase()).toBe("flight");
+
+    await act(async () => {
+      ui.trigger()!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(onReveal).toHaveBeenCalledTimes(1);
   });
 
   it("键盘聚焦即显现；失焦后按 240ms 延迟消失", async () => {
@@ -331,7 +459,17 @@ describe("文案与无标题栏", () => {
   });
 });
 
-describe("停留窗口与交接", () => {
+describe("停留窗口与飞行交接", () => {
+  it("飞行中把手挂载但不可见，且保留可点击（flight 相位）", async () => {
+    const ui = await render();
+    startFlight();
+    await act(async () => sleep(0));
+    expect(ui.phase()).toBe("flight");
+    expect(ui.handle()!.className).toMatch(/\bopacity-0\b/u);
+    expect(ui.handle()!.className).toMatch(/pointer-events-auto/u);
+    expect(ui.handle()!.className).toMatch(/transition-none/u);
+  });
+
   it("飞行落地相位必须瞬时（无过渡），停留结束后才淡出", async () => {
     const now = performance.now();
     useSidebarChromeStore.setState({
@@ -342,7 +480,24 @@ describe("停留窗口与交接", () => {
     expect(ui.phase()).toBe("landed");
     expect(ui.handle()!.className).toMatch(/transition-none/u);
 
-    await waitForPhase(ui.phase, "fading");
+    await waitForPhase(ui.phase, "hidden");
+  });
+
+  it("交接时指针已在热区：直接 shown，停留结束也不消失", async () => {
+    const ui = await render();
+    await moveInside();
+    const now = performance.now();
+    useSidebarChromeStore.setState({
+      hold: { id: 1, from: now, until: now + 80, instant: true },
+    });
+    await act(async () => sleep(20));
+    // 交接那一刻走「瞬时」相位或直接 shown，但绝不能是隐藏
+    expect(ui.handle()!.className).toMatch(/opacity-100/u);
+
+    // 停留窗口结束后指针仍在热区 → 保持显现（不先消失再等重新进入）
+    await act(async () => sleep(120));
+    expect(ui.phase()).toBe("reveal");
+    expect(ui.handle()!.className).toMatch(/opacity-100/u);
   });
 
   it("不飞行时的停驻提示用 120ms 淡入（不做位移）", async () => {
@@ -359,12 +514,12 @@ describe("停留窗口与交接", () => {
 });
 
 describe("展开退场", () => {
-  it("展开时 100ms 淡出后卸载", async () => {
+  it("展开时 100ms 淡出 + scale(0.96) 后卸载", async () => {
     const ui = await render();
     await act(async () => ui.rerender({ isCollapsed: false }));
     expect(ui.phase()).toBe("exiting");
     const handle = ui.handle()!;
-    expect(handle.className).not.toMatch(/scale-\[0\.96\]/u);
+    expect(handle.className).toMatch(/scale-\[0\.96\]/u);
     expect(handle.className).toMatch(/origin-left/u);
     expect(handle.className).toMatch(/duration-100/u);
 

@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -8,7 +9,11 @@ import {
 import { useTranslation } from "@md-editor/i18n";
 import { useAppSettings } from "../../app/settings-context";
 import { keyboardShortcutLabel } from "../../app/settings/app-settings";
-import { useSidebarChromeStore } from "../../app/stores/sidebar-chrome-store";
+import {
+  useSidebarChromeStore,
+  type SidebarRevealHold,
+} from "../../app/stores/sidebar-chrome-store";
+import { useSidebarMotionStore } from "../../app/stores/sidebar-motion-store";
 import { cx } from "../../lib/cx";
 import { usePrefersReducedMotion } from "../../lib/use-prefers-reduced-motion";
 import { SidebarRevealArrow } from "./SidebarRevealArrow";
@@ -37,12 +42,17 @@ export interface CollapsedSidebarRevealProps {
  * 箭头的显现相位。
  *
  * - `hidden`：静止。宽窗 opacity 0；窄窗（760–959px）常驻 0.32；
+ * - `flight`：收起飞行 / 侧栏动画进行中（0–360ms）—— 已挂载但不可见，指针进出照样记录；
  * - `reveal`：指针显现 —— opacity + `translateX(-6px)→0`，160ms；
  * - `hint`：收起后的停驻提示（不飞行）—— 仅 120ms opacity 淡入；
  * - `landed`：飞行落地交接 —— 必须**瞬时** opacity 1，任何淡入都会让交接帧发糊；
  * - `fading`：退场 —— 仅 opacity，120ms，不做位移回缩。
+ *
+ * 概念上它们对应规范里的状态机 `hidden / pending / shown / leaving / flight`：
+ * `pending` 期间 DOM 仍是 `hidden`（还在 120ms 意图延迟里），`shown` 的三个来源分别是
+ * `reveal`（指针）/ `hint`（停驻提示）/ `landed`（飞行交接，瞬时）。
  */
-type RevealPhase = "hidden" | "reveal" | "hint" | "landed" | "fading";
+type RevealPhase = "hidden" | "flight" | "reveal" | "hint" | "landed" | "fading";
 
 function phaseClassName(phase: RevealPhase, reducedMotion: boolean): string {
   // 注意：时长 / 曲线一律写成静态类名 —— Tailwind 只能扫描源码里的字面量类名，
@@ -55,11 +65,15 @@ function phaseClassName(phase: RevealPhase, reducedMotion: boolean): string {
       // 下次显现才能从左边滑进来。窄窗例外：那时箭头是「常驻半透明」的可见控件，
       // 不能把自己推出窗口左缘（否则 32px 只剩 26px）。
       return "pointer-events-none -translate-x-1.5 opacity-0 transition-[opacity] duration-120 ease-out max-[959px]:pointer-events-auto max-[959px]:translate-x-0 max-[959px]:opacity-[0.32]";
+    case "flight":
+      // 飞行 / 侧栏动画进行中：把手已经在 t0 挂载但必须不可见（否则会和 ghost 同屏两颗箭头）。
+      // 这里**不**禁用指针事件：动画中点左缘 = 再次展开，不能被吞掉（§5.2.1）。
+      return "pointer-events-auto translate-x-0 opacity-0 transition-none";
     case "reveal":
       return reducedMotion
         ? // 减弱动效：不位移，只 100ms 淡入（§9）
           "pointer-events-auto translate-x-0 opacity-100 transition-[opacity] duration-100 ease-out"
-        : "pointer-events-auto translate-x-0 opacity-100 transition-[opacity,transform] duration-160 ease-[cubic-bezier(0.22,1,0.36,1)]";
+        : "pointer-events-auto translate-x-0 opacity-100 transition-[opacity,transform] duration-160 ease-[var(--motion-ease-out)]";
     case "hint":
       return reducedMotion
         ? "pointer-events-auto translate-x-0 opacity-100 transition-[opacity] duration-100 ease-out"
@@ -75,15 +89,15 @@ function phaseClassName(phase: RevealPhase, reducedMotion: boolean): string {
 }
 
 /**
- * 展开时箭头的退场：100ms 淡出，**不缩放**。
+ * 展开时箭头的退场：100ms 淡出 + `scale(0.96)`（origin left center）。
  *
- * 旧版把手有 `16×64` 底板，退场时 `scale(0.96)` 能读出「按下去的实体」；
- * 现在视觉只剩一条墨迹，缩放会让箭头在消失前抖一下，反而像错帧。只退 opacity。
+ * 把手视觉只剩一条墨迹，缩放幅度必须很小 —— 它读作「按下去的一块实体被带走」，
+ * 而不是「图形缩没了」；`prefers-reduced-motion` 下取消缩放，只留 opacity。
  */
 function exitClassName(reducedMotion: boolean): string {
   return reducedMotion
     ? "pointer-events-none translate-x-0 opacity-0 origin-left transition-[opacity] duration-100 ease-out"
-    : "pointer-events-none translate-x-0 opacity-0 origin-left transition-[opacity] duration-100 ease-[cubic-bezier(0.22,1,0.36,1)]";
+    : "pointer-events-none translate-x-0 scale-[0.96] opacity-0 origin-left transition-[opacity,transform] duration-100 ease-[var(--motion-ease-out)]";
 }
 
 function nowMs(): number {
@@ -91,13 +105,58 @@ function nowMs(): number {
 }
 
 /**
+ * 停留窗口（`hold.from → hold.until`）的**渲染期**推导。
+ *
+ * 为什么不用 `setTimeout` + `setState`：飞行落地交接要求「ghost 移除的同一次 store 更新里，
+ * 把手就是可见的」。store 更新会同步触发一次渲染，而这次渲染里 `hold.from` 已经被拨到当下 ——
+ * 只要在渲染期判断窗口，交接就是同一帧；靠定时器则至少要晚一个微任务 / 一帧。
+ * 定时器只负责在 `from` / `until` 两个边界各推一次重渲染。
+ */
+function useHoldWindow(hold: SidebarRevealHold | null): {
+  readonly active: boolean;
+  readonly instant: boolean;
+} {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!hold) {
+      return;
+    }
+    const now = nowMs();
+    const timers: number[] = [];
+    if (now < hold.from) {
+      timers.push(window.setTimeout(() => tick((value) => value + 1), hold.from - now));
+    }
+    if (now < hold.until) {
+      // +1ms：保证回调落在窗口外，避免被同一毫秒的边界判断吞掉。
+      timers.push(window.setTimeout(() => tick((value) => value + 1), hold.until - now + 1));
+    }
+    return () => {
+      for (const timer of timers) {
+        window.clearTimeout(timer);
+      }
+    };
+  }, [hold]);
+
+  const now = nowMs();
+  return {
+    active: hold !== null && now >= hold.from && now < hold.until,
+    instant: hold?.instant ?? false,
+  };
+}
+
+/**
  * 折叠态左缘展开箭头（只负责展开）。
  *
  * 三层结构，视觉与命中彻底解耦（§3.4）：
- * 1. 感应触发区 `32 × min(240px, 正文区 50%)`（透明，指针进出决定显现）；
+ * 1. 感应触发区 `32 × min(240px, 正文区 50%)`（透明，指针进出决定显现，点击也会展开）；
  * 2. 视觉盒子 `32 × 60`，距窗口左缘 `0.5px`，**无底板、无边框、无投影**，
  *    里面只有一条 `32 × 40` 的填充箭头墨迹（`--theme-muted`）；
  * 3. 透明可点击面积 `32 × 96`（伪元素：上下各外扩 18，宽度跟随视觉盒，不再向右外扩）。
+ *
+ * **指针追踪走 window 级 `pointermove` + 热区矩形命中测试**，不依赖 `pointerenter`：
+ * 元素在静止指针下新出现时，浏览器不会补发 enter 事件（这正是旧版「第一次 hover 不显示」、
+ * 「折叠动画期间 hover / 点击没反应」的根因）。热区挂载时、侧栏动画结束时、飞行交接时
+ * 各复检一次当前坐标，因此「指针全程没动过」也能得到正确状态。
  *
  * 时序：进入 120ms 延迟才显现（滤掉沿左缘路过），离开 240ms 后才消失，
  * 期间指针在箭头上或键盘聚焦都不消失。
@@ -111,16 +170,138 @@ export function CollapsedSidebarReveal({
   const { settings } = useAppSettings();
   const reducedMotion = usePrefersReducedMotion();
   const hold = useSidebarChromeStore((state) => state.hold);
+  const flight = useSidebarChromeStore((state) => state.flight);
+  const holdWindow = useHoldWindow(hold);
+  const isPanelAnimating = useSidebarMotionStore((state) => state.active);
 
-  const [phase, setPhase] = useState<RevealPhase>("hidden");
+  const [isLeaving, setIsLeaving] = useState<"idle" | "fading" | "hidden">("hidden");
   const [isPointerInside, setIsPointerInside] = useState(false);
   const [isPointerRevealed, setIsPointerRevealed] = useState(false);
   const [isFocused, setIsFocused] = useState(false);
   /** 点击展开后，指针离开触发区一次之前不再显现（避免展开时闪回） */
   const [isSuppressed, setIsSuppressed] = useState(false);
-  const [isHoldActive, setIsHoldActive] = useState(false);
   const [isExiting, setIsExiting] = useState(false);
   const [isMounted, setIsMounted] = useState(isCollapsed);
+
+  const triggerRef = useRef<HTMLDivElement>(null);
+  /** 最后一次已知指针坐标（window 级追踪；页面加载后指针没动过时为 null） */
+  const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
+  const isPointerInsideRef = useRef(false);
+  isPointerInsideRef.current = isPointerInside;
+
+  /**
+   * 用最后已知坐标复检「指针是否在热区里」。
+   *
+   * 这是整个交互的**唯一**命中判据：`pointerenter` 在元素后出现时不会补发，只有几何命中测试
+   * 才能回答「现在指针在不在这里」。
+   */
+  const reevaluatePointer = useCallback(() => {
+    const trigger = triggerRef.current;
+    const pointer = lastPointerRef.current;
+    if (!trigger || !pointer) {
+      return;
+    }
+    const rect = trigger.getBoundingClientRect();
+    const inside =
+      rect.width > 0 &&
+      rect.height > 0 &&
+      pointer.x >= rect.left &&
+      pointer.x <= rect.right &&
+      pointer.y >= rect.top &&
+      pointer.y <= rect.bottom;
+    setIsPointerInside((previous) => (previous === inside ? previous : inside));
+  }, []);
+
+  const trackPointer = useCallback(
+    (event: { readonly clientX: number; readonly clientY: number }) => {
+      lastPointerRef.current = { x: event.clientX, y: event.clientY };
+      reevaluatePointer();
+    },
+    [reevaluatePointer],
+  );
+
+  // window 级追踪：组件常驻挂载（即使折叠态不渲染 DOM），因此坐标在收起之前就已经在更新 ——
+  // 「指针停在左缘不动，然后点收起」时也有坐标可用（旧版 bug 2 的场景）。
+  useEffect(() => {
+    const onPointerMove = (event: PointerEvent) => trackPointer(event);
+    const onPointerOut = (event: PointerEvent) => {
+      // 指针离开窗口（relatedTarget 为空）：视为不在热区。
+      if (event.relatedTarget === null) {
+        lastPointerRef.current = null;
+        setIsPointerInside(false);
+      }
+    };
+    window.addEventListener("pointermove", onPointerMove, { passive: true });
+    window.addEventListener("pointerdown", onPointerMove, { passive: true });
+    document.addEventListener("pointerout", onPointerOut);
+    return () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerdown", onPointerMove);
+      document.removeEventListener("pointerout", onPointerOut);
+    };
+  }, [trackPointer]);
+
+  // 热区挂载 / 侧栏动画结束：各复检一次（元素新出现时不会补发 enter）。
+  useEffect(() => {
+    if (!isMounted) {
+      return;
+    }
+    if (isPanelAnimating) {
+      // 动画还在跑：t=0 只记录一次意图，不动相位。
+      reevaluatePointer();
+      return;
+    }
+    reevaluatePointer();
+    // 再补一帧：布局刚刚稳定（aside 脱流 / 主区 FLIP 结束），矩形可能与首帧差一像素。
+    const frame = window.requestAnimationFrame(reevaluatePointer);
+    return () => window.cancelAnimationFrame(frame);
+  }, [isMounted, isPanelAnimating, reevaluatePointer]);
+
+  // 新的折叠周期：清掉上一轮「点击展开后抑制显现」的残留（§5.2.1 打断）。
+  useEffect(() => {
+    if (isCollapsed) {
+      setIsSuppressed(false);
+    }
+  }, [isCollapsed]);
+
+  // 指针离开过热区 → 解除抑制（下次进入可以正常显现）。
+  useEffect(() => {
+    if (!isPointerInside) {
+      setIsSuppressed(false);
+    }
+  }, [isPointerInside]);
+
+  // 停留结束（箭头回到静止值的时刻）再复检一次：此时把手若应该保持显现（指针还在热区），
+  // 必须在同一帧就知道，不能等下一次 pointermove。
+  useEffect(() => {
+    if (holdWindow.active) {
+      return;
+    }
+    reevaluatePointer();
+  }, [holdWindow.active, reevaluatePointer]);
+
+  // 飞行交接（hold.instant 起算的那一刻）：指针若已在热区，直接进入 shown，
+  // 不走「先显示 900ms 再消失」的停驻计时。
+  useEffect(() => {
+    if (!holdWindow.active || !holdWindow.instant) {
+      return;
+    }
+    const pointer = lastPointerRef.current;
+    const trigger = triggerRef.current;
+    if (!pointer || !trigger) {
+      return;
+    }
+    const rect = trigger.getBoundingClientRect();
+    const inside =
+      pointer.x >= rect.left &&
+      pointer.x <= rect.right &&
+      pointer.y >= rect.top &&
+      pointer.y <= rect.bottom;
+    if (inside) {
+      setIsPointerInside(true);
+      setIsPointerRevealed(true);
+    }
+  }, [holdWindow.active, holdWindow.instant]);
 
   const shortcut = useMemo(() => {
     const binding = settings.shortcuts.find((item) => item.id === "view.toggleSidebarPrimary");
@@ -141,55 +322,49 @@ export function CollapsedSidebarReveal({
     return () => window.clearTimeout(timer);
   }, [isPointerInside, isSuppressed]);
 
-  // 停留窗口：[from, until) 之间箭头以显现态常显（飞行落地 / 停驻提示共用）。
-  useEffect(() => {
-    if (!hold) {
-      setIsHoldActive(false);
-      return;
-    }
-    const now = nowMs();
-    if (now >= hold.until) {
-      setIsHoldActive(false);
-      return;
-    }
-    if (now < hold.from) {
-      setIsHoldActive(false);
-      const timer = window.setTimeout(() => setIsHoldActive(true), hold.from - now);
-      return () => window.clearTimeout(timer);
-    }
-    setIsHoldActive(true);
-    const timer = window.setTimeout(() => setIsHoldActive(false), hold.until - now);
-    return () => window.clearTimeout(timer);
-  }, [hold]);
+  const isFlight = flight !== null;
+  const pointerShown = isPointerRevealed && !isSuppressed && !isFlight;
+  const holdShown = holdWindow.active && !isFlight;
+  const wantVisible = isFocused || pointerShown || holdShown;
 
-  const wantVisible = isFocused || isHoldActive || (isPointerRevealed && !isSuppressed);
+  /**
+   * 显现相位在**渲染期**推导，不用 effect。
+   *
+   * 飞行交接要求「ghost 移除的同一次渲染里把手就是 opacity 1」：`landFlight()` 把
+   * `flight` 置空、把 `hold.from` 拨到当下的同一次 store 更新会立刻重渲染，而在这里推导
+   * 的相位同一帧就是 `landed`（`transition-none`）。若改由 effect 设置，交接帧会先掉成 0。
+   */
+  const shownPhase: RevealPhase =
+    holdShown && !pointerShown ? (holdWindow.instant ? "landed" : "hint") : "reveal";
 
-  // 可见性翻转 → 相位。只在翻转时驱动，避免每次渲染覆盖 fade 定时进度。
-  const wantVisibleRef = useRef(false);
+  // 退场：`idle` 是「还是可见、但已装上 opacity 过渡」的过渡帧（同视觉，不闪不跳）。
+  // 注意 deps **不能**带 `isLeaving`：本 effect 自己会写它，带上去就会每帧重置回 `idle`，
+  // 永远跑不到 `hidden`（淡出定时器被反复取消）。
+  const leavingRef = useRef(isLeaving);
+  leavingRef.current = isLeaving;
   useEffect(() => {
-    if (wantVisible === wantVisibleRef.current) {
-      return;
-    }
-    wantVisibleRef.current = wantVisible;
     if (wantVisible) {
-      setPhase(isHoldActive ? (hold?.instant ? "landed" : "hint") : "reveal");
+      setIsLeaving("idle");
       return;
     }
-    // 退场分两帧：先切到带 opacity 过渡的「同视觉」相位（landed 没有过渡属性，
-    // 同一帧改数值浏览器不会启动过渡），下一帧再真正淡出。
-    setPhase("reveal");
-    const handle = window.requestAnimationFrame(() => setPhase("fading"));
-    return () => window.cancelAnimationFrame(handle);
-  }, [wantVisible, hold?.instant, isHoldActive]);
+    if (leavingRef.current === "hidden") {
+      return;
+    }
+    // `landed` / `flight` 没有过渡属性：同一帧改 opacity 浏览器不会启动过渡。
+    // 先回到带过渡的「同视觉」相位，下一帧才真正淡出。
+    setIsLeaving("idle");
+    const frame = window.requestAnimationFrame(() => setIsLeaving("fading"));
+    return () => window.cancelAnimationFrame(frame);
+  }, [wantVisible]);
 
   // 淡出结束 → 回到静止态（此时才把 translate 归位，不产生可见的回缩位移）。
   useEffect(() => {
-    if (phase !== "fading") {
+    if (isLeaving !== "fading") {
       return;
     }
-    const timer = window.setTimeout(() => setPhase("hidden"), REVEAL_HIDE_MS);
+    const timer = window.setTimeout(() => setIsLeaving("hidden"), REVEAL_HIDE_MS);
     return () => window.clearTimeout(timer);
-  }, [phase]);
+  }, [isLeaving]);
 
   // 展开：箭头 100ms 淡出后卸载 DOM。
   useEffect(() => {
@@ -209,15 +384,35 @@ export function CollapsedSidebarReveal({
     return () => window.clearTimeout(timer);
   }, [isCollapsed, isMounted]);
 
+  const reveal = useCallback(() => {
+    setIsSuppressed(true);
+    onReveal();
+  }, [onReveal]);
+
   const handleActivate = (event: ReactPointerEvent<HTMLButtonElement>) => {
     // 仅左键立即展开；中键/右键不触发（§3.4 触发行为）。
     if (event.button !== 0) {
       return;
     }
     event.preventDefault();
-    setIsSuppressed(true);
-    onReveal();
+    reveal();
   };
+
+  const resolvedPhase: RevealPhase | "exiting" = isExiting
+    ? "exiting"
+    : isFlight
+      ? "flight"
+      : wantVisible
+        ? shownPhase
+        : isLeaving === "fading"
+          ? "fading"
+          : isLeaving === "hidden"
+            ? "hidden"
+            : "reveal";
+  const handleMotionClass =
+    resolvedPhase === "exiting"
+      ? exitClassName(reducedMotion)
+      : phaseClassName(resolvedPhase, reducedMotion);
 
   if (!isMounted) {
     return null;
@@ -236,22 +431,25 @@ export function CollapsedSidebarReveal({
         hasTitleBar ? "top-11" : "top-0",
       )}
     >
-      {/* 感应触发区：与按钮分离的透明层，只负责指针进出 */}
+      {/* 感应触发区：与按钮分离的透明层，只负责指针命中与「动画期间点它 = 再次展开」 */}
       <div
+        ref={triggerRef}
         data-testid="sidebar-reveal-trigger"
         className="pointer-events-auto absolute left-0 top-1/2 -translate-y-1/2"
         style={{ width: REVEAL_TRIGGER_WIDTH, height: `min(${REVEAL_TRIGGER_MAX_HEIGHT}px, 50%)` }}
-        onPointerEnter={() => setIsPointerInside(true)}
-        onPointerLeave={() => {
-          setIsPointerInside(false);
-          setIsSuppressed(false);
+        onClick={() => {
+          // 侧栏正在滑出（飞行中）时把手还是不可见的：点热区任意位置都要能叫回侧栏，
+          // 不能要求用户先等动画结束、再把指针移出去重新进入一次（§5.2.1 打断）。
+          if (resolvedPhase === "flight") {
+            reveal();
+          }
         }}
       >
         <div className="pointer-events-none absolute left-0 top-1/2 -translate-y-1/2">
           <button
             type="button"
             data-testid="sidebar-reveal-handle"
-            data-reveal-phase={isExiting ? "exiting" : phase}
+            data-reveal-phase={resolvedPhase}
             // 视觉盒子 32 × 60、距窗口左缘 0.5px。**没有底板**：背景透明、无边框、无投影，
             // 只剩一条 currentColor 的填充箭头（§3.3 常驻控件按纸面处理）。
             style={{
@@ -269,7 +467,7 @@ export function CollapsedSidebarReveal({
               // 焦点环不用 button 自己的 outline：WKWebView 把父级 outline 画在子元素背景之下，
               // 会被子层盖住、只剩圆角弧（原生验收实测）。改由内部叠层画环。
               "outline-none",
-              isExiting ? exitClassName(reducedMotion) : phaseClassName(phase, reducedMotion),
+              handleMotionClass,
             )}
             aria-label={label}
             title={tooltip}

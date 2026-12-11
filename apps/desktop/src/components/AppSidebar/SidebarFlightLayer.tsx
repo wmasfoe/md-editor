@@ -5,6 +5,9 @@ import { useSidebarStore } from "../../app/stores/sidebar-store";
 import { cx } from "../../lib/cx";
 import { SidebarRevealArrow } from "./SidebarRevealArrow";
 import {
+  EASE_FLIGHT_Y,
+  EASE_IN_OUT,
+  EASE_PANEL,
   FLIGHT_DURATION_MS,
   FLIGHT_HANDOFF_TIMEOUT_MS,
   FLIGHT_ICON_DELAY_MS,
@@ -139,20 +142,20 @@ export function SidebarFlightLayer({ hasTitleBar, onRestoreEditorFocus }: Sideba
       }
     };
 
-    // 外层 X：先快后缓，先把按钮「贴向左缘」
+    // 外层 X：结构性曲线，先把按钮「贴向左缘」，与侧栏本体（§4.3）同曲线同节拍
     const flightAnimation = run(
       xLayer,
       [{ transform: `translateX(${dx}px)` }, { transform: "translateX(0px)" }],
       {
         duration: FLIGHT_DURATION_MS,
-        easing: "cubic-bezier(0.22,1,0.36,1)",
+        easing: EASE_PANEL,
         fill: "both",
       },
     );
     // 中层 Y：起步慢，产生「再向下钩」的弧
     run(yLayer, [{ transform: `translateY(${dy}px)` }, { transform: "translateY(0px)" }], {
       duration: FLIGHT_DURATION_MS,
-      easing: "cubic-bezier(0.65,0,0.35,1)",
+      easing: EASE_FLIGHT_Y,
       fill: "both",
     });
     // 起飞底色层：沿用按钮的 28×28 按下反馈面，0–140ms 退掉，落地只剩箭头。
@@ -169,19 +172,19 @@ export function SidebarFlightLayer({ hasTitleBar, onRestoreEditorFocus }: Sideba
         fill: "both",
       });
     }
-    // 图标层：40–240ms 旋转 180°（‹ 变 ›），不随任何容器做非等比缩放
+    // 图标层：60–280ms 旋转 180°（‹ 变 ›），不随任何容器做非等比缩放
     run(icon, [{ transform: "rotate(0deg)" }, { transform: "rotate(180deg)" }], {
       duration: FLIGHT_ICON_MS,
       delay: FLIGHT_ICON_DELAY_MS,
-      easing: "cubic-bezier(0.45,0,0.2,1)",
+      easing: EASE_IN_OUT,
       fill: "both",
     });
-    // 尺寸层：起飞时按顶栏图标墨迹尺度出现，`320ms` 长到 2× 墨迹（scale 1）。
+    // 尺寸层：起飞时按顶栏图标墨迹尺度出现，`360ms` 长到 2× 墨迹（scale 1）。
     // 与旋转分两层：同为 transform，同元素上会被后面的 keyframes 覆盖。
-    // 缓动与 X 一致（先快后缓）：起飞时尺寸快速到位，避免 28×28 底色退场时露出过小的箭头。
+    // 缓动与侧栏本体一致：起飞时尺寸快速到位，避免 28×28 底色退场时露出过小的箭头。
     run(scale, [{ transform: `scale(${FLIGHT_ICON_START_SCALE})` }, { transform: "scale(1)" }], {
       duration: FLIGHT_DURATION_MS,
-      easing: "cubic-bezier(0.22,1,0.36,1)",
+      easing: EASE_PANEL,
       fill: "both",
     });
 

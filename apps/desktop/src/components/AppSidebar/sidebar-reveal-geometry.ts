@@ -69,6 +69,11 @@ export const REVEAL_HANDLE_CENTER_Y_OFFSET = REVEAL_HANDLE_HEIGHT / 2;
 /** 统一顶栏高度：正文区从它下方开始（`h-11`） */
 export const SIDEBAR_TITLE_BAR_HEIGHT = 44;
 
+/** 桌面分栏 / 窄窗抽屉的分界宽度：`< 960px` 时侧栏是覆盖抽屉，不参与主区重排 */
+export const SIDEBAR_DRAWER_MAX_WIDTH = 960;
+/** 窄窗抽屉模式下侧栏宽度上限要扣掉的窗口边距（`calc(100vw - 64px)`） */
+export const SIDEBAR_DRAWER_GUTTER = 64;
+
 /** 感应触发区：左缘 32px 宽；高度取 240px 与正文区高度 50% 的较小值 */
 export const REVEAL_TRIGGER_WIDTH = 32;
 export const REVEAL_TRIGGER_MAX_HEIGHT = 240;
@@ -133,15 +138,33 @@ export const REVEAL_HINT_FADE_MS = 120;
 /** 展开时箭头的淡出时长（无底板，因此不做缩放） */
 export const REVEAL_EXIT_MS = 100;
 
-/** 飞行总时长：比侧栏 260ms 多 60ms，让眼睛跟着 ghost 落点 */
-export const FLIGHT_DURATION_MS = 320;
+/** 飞行总时长：比侧栏收起 280ms 多 80ms，让眼睛跟着 ghost 落点 */
+export const FLIGHT_DURATION_MS = 360;
 /** 起飞底色（28×28 按钮反馈面）的退场时长：与旧版背景淡入同一时段（0–140ms） */
 export const FLIGHT_PLATE_FADE_MS = 140;
-/** 图标旋转窗口：40–240ms */
-export const FLIGHT_ICON_DELAY_MS = 40;
-export const FLIGHT_ICON_MS = 200;
+/** 图标旋转窗口：60–280ms */
+export const FLIGHT_ICON_DELAY_MS = 60;
+export const FLIGHT_ICON_MS = 220;
 /** 交接兜底：`animation.finished` 丢失时用定时器强制落地，确保 ghost 不残留 */
-export const FLIGHT_HANDOFF_TIMEOUT_MS = 360;
+export const FLIGHT_HANDOFF_TIMEOUT_MS = 400;
+
+// ---------------------------------------------------------------------------
+// 统一动效曲线（DESIGN.md §4.3）
+// ---------------------------------------------------------------------------
+//
+// 三组曲线同时是 CSS 变量（`--motion-ease-*`，定义在 `apps/desktop/src/styles.css`）
+// 与 WAAPI 关键帧的缓动字符串 —— 两边必须逐字相同，否则「aside 滑出」与「主区滑回」
+// 会在中途脱拍。JS 侧只在 WAAPI 用得到（`Element.animate` 不接受 var()），
+// CSS 侧只在过渡 / 类名里用得到，因此两处都写成常量而不是各写一个字面量。
+
+/** 结构性运动：侧栏滑出 / 滑入、主区 FLIP、ghost 的 X 轴与尺寸 */
+export const EASE_PANEL = "cubic-bezier(0.32, 0.72, 0, 1)";
+/** 小元素淡入：箭头显现、aside 淡入、内容容器浮入 */
+export const EASE_OUT = "cubic-bezier(0.22, 1, 0.36, 1)";
+/** 图标旋转（‹ 变 ›） */
+export const EASE_IN_OUT = "cubic-bezier(0.45, 0, 0.2, 1)";
+/** ghost 的 Y 轴：起步慢，与 X 合成为「先贴左、再向下钩」的弧 */
+export const EASE_FLIGHT_Y = "cubic-bezier(0.5, 0, 0.2, 1)";
 
 /** 落地后箭头停留时长（首次使用提示更长一些，只在本机出现一次） */
 export const REVEAL_HOLD_MS = 900;
@@ -149,9 +172,6 @@ export const REVEAL_HOLD_FIRST_MS = 2400;
 
 /** 距上一次侧栏切换小于该值时不再飞（快速连按不堆叠 ghost） */
 export const RAPID_TOGGLE_MS = 1500;
-
-/** 侧栏宽度过渡时长（与 `AppSidebar` 的 `duration-[260ms]` 保持一致） */
-export const SIDEBAR_TRANSITION_MS = 260;
 
 /** 首次收起提示的持久化键（本机只提示一次） */
 export const REVEAL_HINT_SEEN_STORAGE_KEY = "sidebarRevealHintSeen";

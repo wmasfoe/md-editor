@@ -475,10 +475,15 @@ test.describe("显现 / 消失时序与命中", () => {
     await expect(page.locator(HANDLE)).toHaveCount(0, { timeout: 1500 });
     await expect(page.locator("aside")).toHaveAttribute("aria-hidden", "false");
     await expect(page.locator(COLLAPSE_BUTTON)).toBeVisible();
-    // 焦点不能掉回 body：交给侧栏顶行的「文件」按钮
-    expect(await page.evaluate(() => document.activeElement?.getAttribute("aria-label"))).toBe(
-      "文件",
-    );
+    // 焦点不能掉回 body：交给侧栏顶行的「文件」按钮。
+    // 展开动画期间 aside 是 inert 的（inert 里的 focus() 会被浏览器吞掉），
+    // 所以焦点在动画结束、解除 inert 之后才落地，这里轮询等待。
+    await expect
+      .poll(
+        async () => page.evaluate(() => document.activeElement?.getAttribute("aria-label") ?? null),
+        { timeout: 3000 },
+      )
+      .toBe("文件");
     // 展开不飞回：没有 ghost
     await expect(page.locator(GHOST)).toHaveCount(0);
   });
@@ -747,7 +752,7 @@ test.describe("收起飞行动效", () => {
           };
         };
         const start = freezeAt(0);
-        const end = freezeAt(320);
+        const end = freezeAt(360);
         return { start, end, count: animations.length };
       },
       { scaleSelector: GHOST_SCALE, rotateSelector: GHOST_ROTATE },
@@ -832,5 +837,217 @@ test.describe("收起飞行动效", () => {
     expect(motion.transform === "none" || motion.transform === "matrix(1, 0, 0, 1, 0, 0)").toBe(
       true,
     );
+  });
+});
+
+/**
+ * 折叠 / 展开动效（DESIGN.md §4.3 / §5.2.1）。
+ *
+ * 这组用例锁住「重构后的动效模型」而不是具体像素：
+ * 1. aside 不再过渡 width / flex-basis；折叠期间 width 恒定、transform 在变；
+ * 2. 折叠动画进行中把指针移进左缘 → 360ms 交接后箭头**直接可见**（不要求移出再进入）；
+ * 3. 折叠前指针就停在左缘 → 折叠完成后箭头可见（元素在静止指针下出现也必须命中）；
+ * 4. 动画进行中点热区 → 侧栏反向展开、ghost 取消、结束时无残留内联样式；
+ * 5. reduced-motion：无位移、无 ghost。
+ */
+const FLIP_CONTENT = "[data-sidebar-flip-content]";
+
+/** 合成一次 pointermove（window 级追踪只读坐标，不需要真实指针） */
+async function dispatchPointer(page: Page, x: number, y: number): Promise<void> {
+  await page.evaluate(
+    ({ clientX, clientY }) => {
+      window.dispatchEvent(new PointerEvent("pointermove", { clientX, clientY, bubbles: true }));
+    },
+    { clientX: x, clientY: y },
+  );
+}
+
+const isIdentityTransform = (value: string): boolean =>
+  value === "none" || value === "matrix(1, 0, 0, 1, 0, 0)";
+
+test.describe("折叠 / 展开动效", () => {
+  test("aside 不再过渡 width / flex-basis：折叠期间 width 恒定、transform 在变", async ({
+    page,
+  }) => {
+    await openApp(page, { width: 1280, height: 720, theme: "light" });
+
+    const transitionProperty = await page
+      .locator("aside")
+      .evaluate((element) => getComputedStyle(element).transitionProperty);
+    expect(transitionProperty).not.toContain("width");
+    expect(transitionProperty).not.toContain("flex-basis");
+
+    // 在同一个 evaluate 里点收起再逐帧采样：避免 CDP 往返把采样点推到动画结束之后
+    const samples = await page.evaluate(async (contentSelector) => {
+      const aside = document.querySelector("aside")!;
+      const read = () => {
+        const rect = aside.getBoundingClientRect();
+        const content = document.querySelector<HTMLElement>(contentSelector);
+        return {
+          width: rect.width,
+          transform: getComputedStyle(aside).transform,
+          contentTransform: content ? getComputedStyle(content).transform : "none",
+        };
+      };
+      const before = read();
+      document.querySelector<HTMLElement>("[data-sidebar-collapse-button]")!.click();
+      const frames: ReturnType<typeof read>[] = [];
+      for (let index = 0; index < 10; index += 1) {
+        await new Promise<void>((done) => requestAnimationFrame(() => done()));
+        frames.push(read());
+      }
+      return { before, frames };
+    }, FLIP_CONTENT);
+
+    expect(samples.before.width).toBe(272);
+    // 宽度整段不变（旧实现是每帧插值 → 正文逐帧重排）
+    for (const frame of samples.frames) {
+      expect(frame.width).toBe(272);
+    }
+    // transform 真的在变（至少 3 帧不同且都不是初始值）
+    const moved = samples.frames.filter(
+      (frame) =>
+        !isIdentityTransform(frame.transform) && frame.transform !== samples.before.transform,
+    );
+    expect(moved.length).toBeGreaterThanOrEqual(3);
+    expect(new Set(moved.map((frame) => frame.transform)).size).toBeGreaterThanOrEqual(2);
+    // 主区内容列走 FLIP（transform 在变），而不是被 aside 挤压
+    expect(samples.frames.some((frame) => !isIdentityTransform(frame.contentTransform))).toBe(true);
+
+    // 动画结束后清干净：aside 回到文档流、内容列不留内联 transform / will-change
+    await expect(page.locator("aside")).toHaveAttribute("data-panel-motion", "idle", {
+      timeout: 2000,
+    });
+    const leftovers = await page.evaluate((contentSelector) => {
+      const aside = document.querySelector("aside")!;
+      const content = document.querySelector<HTMLElement>(contentSelector);
+      return {
+        asideStyle: aside.getAttribute("style") ?? "",
+        asideWidth: aside.getBoundingClientRect().width,
+        contentTransform: content?.style.transform ?? "",
+        contentWillChange: content?.style.willChange ?? "",
+        parentPadding: (aside.parentElement as HTMLElement).style.paddingLeft,
+      };
+    }, FLIP_CONTENT);
+    expect(leftovers.asideStyle).not.toContain("position");
+    expect(leftovers.asideStyle).not.toContain("transform");
+    expect(leftovers.asideStyle).not.toContain("will-change");
+    expect(leftovers.contentTransform).toBe("");
+    expect(leftovers.contentWillChange).toBe("");
+    expect(leftovers.parentPadding).toBe("");
+    // 终态：aside 回到 0 宽（折叠态），主区铺满
+    expect(leftovers.asideWidth).toBe(0);
+  });
+
+  test("折叠动画期间指针进入左缘：交接后箭头直接可见，移出后才消失", async ({ page }) => {
+    await openApp(page, { width: 1280, height: 720, theme: "light" });
+    await collapseSidebarViaButton(page);
+
+    // 动画仍在跑（< 280ms）：指针移到左缘正中。此处**不能**先等动画结束 ——
+    // 旧实现要求「移出再移入」才会补发 pointerenter，这一句就是那条 bug 的回归断言。
+    await dispatchPointer(page, 16, 400);
+    await expect(page.locator(HANDLE)).toHaveCSS("opacity", "1", { timeout: 2000 });
+    expect((await handleBox(page)).phase).toBe("reveal");
+
+    // 移出热区：240ms 延迟 + 120ms 淡出后回到静止
+    await dispatchPointer(page, 900, 300);
+    await expect(page.locator(HANDLE)).toHaveAttribute("data-reveal-phase", "hidden", {
+      timeout: 3000,
+    });
+  });
+
+  test("折叠前指针就停在左缘：折叠完成后箭头可见（不补发 pointerenter）", async ({ page }) => {
+    await openApp(page, { width: 1280, height: 720, theme: "light" });
+    // 指针先停在「未来热区」的位置，之后全程不动（用快捷键收起，避免点击移动指针）
+    await page.mouse.move(16, 400);
+    await page.waitForTimeout(60);
+    await page.keyboard.press("Meta+Shift+B");
+
+    await expect(page.locator("aside")).toHaveAttribute("aria-hidden", "true", { timeout: 2000 });
+    // 交接后把手必须已经可见：元素在静止指针下新出现，浏览器不会补发 enter
+    await expect(page.locator(HANDLE)).toHaveCSS("opacity", "1", { timeout: 2000 });
+  });
+
+  test("动画进行中点击热区：反向展开、ghost 取消、无残留", async ({ page }) => {
+    await openApp(page, { width: 1280, height: 720, theme: "light" });
+    await collapseSidebarViaButton(page);
+    await expect(page.locator(GHOST)).toHaveCount(1);
+
+    // 收起动画还在跑（280ms / 飞行 360ms）：真实指针点击左缘中线
+    await page.mouse.move(16, 400);
+    await page.mouse.down();
+    await page.mouse.up();
+
+    // 反向展开：ghost 立刻取消，aside 解除折叠
+    await expect(page.locator(GHOST)).toHaveCount(0, { timeout: 2000 });
+    await expect(page.locator("aside")).toHaveAttribute("aria-hidden", "false", { timeout: 2000 });
+    await expect(page.locator("aside")).toHaveAttribute("data-panel-motion", "idle", {
+      timeout: 3000,
+    });
+
+    const leftovers = await page.evaluate((contentSelector) => {
+      const aside = document.querySelector("aside")!;
+      const content = document.querySelector<HTMLElement>(contentSelector);
+      const title = document.querySelector<HTMLElement>("[data-sidebar-flip-title]");
+      return {
+        asideStyle: aside.getAttribute("style") ?? "",
+        asideWidth: aside.getBoundingClientRect().width,
+        contentTransform: content?.style.transform ?? "",
+        contentWillChange: content?.style.willChange ?? "",
+        titleTransform: title?.style.transform ?? "",
+        parentPadding: (aside.parentElement as HTMLElement).style.paddingLeft,
+        flipAnimations: document.getAnimations().filter((animation) => {
+          const element = (animation as Animation & { effect?: KeyframeEffect }).effect?.target;
+          return (
+            element instanceof Element &&
+            (element.matches("[data-sidebar-surface]") ||
+              element.matches(contentSelector) ||
+              element.matches("[data-sidebar-flip-title]"))
+          );
+        }).length,
+      };
+    }, FLIP_CONTENT);
+
+    expect(leftovers.asideStyle).not.toContain("position");
+    expect(leftovers.asideStyle).not.toContain("will-change");
+    expect(leftovers.contentTransform).toBe("");
+    expect(leftovers.titleTransform).toBe("");
+    expect(leftovers.contentWillChange).toBe("");
+    expect(leftovers.parentPadding).toBe("");
+    expect(leftovers.flipAnimations).toBe(0);
+    // 回到展开终态：宽度就是声明宽度，主区让出侧栏的槽
+    expect(leftovers.asideWidth).toBe(272);
+  });
+
+  test("reduced-motion：无位移、无 ghost，aside 只做 opacity 淡化", async ({ page }) => {
+    await openApp(page, { width: 1280, height: 720, theme: "light", reducedMotion: true });
+
+    const samples = await page.evaluate(async () => {
+      const aside = document.querySelector("aside")!;
+      const read = () => {
+        const style = getComputedStyle(aside);
+        return {
+          width: aside.getBoundingClientRect().width,
+          transform: style.transform,
+          opacity: Number(style.opacity),
+        };
+      };
+      const before = read();
+      document.querySelector<HTMLElement>("[data-sidebar-collapse-button]")!.click();
+      const frames: ReturnType<typeof read>[] = [];
+      for (let index = 0; index < 8; index += 1) {
+        await new Promise<void>((done) => requestAnimationFrame(() => done()));
+        frames.push(read());
+      }
+      return { before, frames };
+    });
+
+    // 不位移：整段 transform 都是 none / 单位矩阵
+    expect(samples.frames.every((frame) => isIdentityTransform(frame.transform))).toBe(true);
+    // 不重排：aside 仍是覆盖层，宽度不参与插值
+    expect(samples.frames.every((frame) => frame.width === samples.before.width)).toBe(true);
+    // 只有 opacity 在变
+    expect(samples.frames.some((frame) => frame.opacity < 1)).toBe(true);
+    await expect(page.locator(GHOST)).toHaveCount(0);
   });
 });
