@@ -135,7 +135,7 @@ describe("展开判定", () => {
     expect(useSidebarChromeStore.getState().hold).toBeNull();
   });
 
-  it("只有把手展开请求焦点，快捷键 / 菜单展开不抢焦点", () => {
+  it("焦点本来不在会卸载的控件上：只有把手展开请求焦点，快捷键 / 菜单展开不抢焦点", () => {
     setSidebarVisible(false, "shortcut");
     setSidebarVisible(true, "reveal");
     expect(useSidebarChromeStore.getState().revealFocusRequest).toBe(1);

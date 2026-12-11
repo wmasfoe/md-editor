@@ -330,7 +330,8 @@ export function CollapsedSidebarReveal({
    *
    * 为什么焦点要区分「键盘」：收起时若没有编辑器接手（欢迎页），焦点会落到这把手上 ——
    * 那是为了不把焦点丢给 body，不是要用户看见箭头。看得到的焦点（`:focus-visible`）
-   * 才显现，否则鼠标收起后箭头会一直亮着，宽窗静止态就不再是「全隐藏」。
+   * 才显现，否则鼠标收起后箭头会一直亮着，宽窗静止态就不再是「全隐藏」；
+   * 焦点已经在把手上再按任意键，按钮的 `onKeyDown` 会把它升级成键盘焦态。
    */
   const wantVisible = isKeyboardFocused || pointerShown || holdShown;
 
@@ -385,6 +386,9 @@ export function CollapsedSidebarReveal({
     const timer = window.setTimeout(() => {
       setIsExiting(false);
       setIsMounted(false);
+      // DOM 卸载后不可能还有焦点停在把手上（React 不会为被移除的元素补发 blur）：
+      // 键盘焦态必须跟着清掉，否则下一次折叠重新挂载时箭头会凭空亮着。
+      setIsKeyboardFocused(false);
     }, REVEAL_EXIT_MS);
     return () => window.clearTimeout(timer);
   }, [isCollapsed, isMounted]);
@@ -517,6 +521,21 @@ export function CollapsedSidebarReveal({
               onReveal();
             }}
             onFocus={(event) => setIsKeyboardFocused(isKeyboardFocusVisible(event.currentTarget))}
+            // 浏览器只在**键盘操作**那一刻才把 `:focus-visible` 打开（Chrome 是 keydown），
+            // 而 `onFocus` 早已跑过：鼠标收起把焦点落到把手上后，用户改用 Enter / 空格 /
+            // Tab 接着操作时，焦点环会亮但箭头还隐着。这里把键盘焦态补上，
+            // 保证「焦点环出现时箭头一定也在」；不重算 `:focus-visible`，所以
+            // `isKeyboardFocusVisible` 的兼容兜底不受影响。
+            //
+            // 带 ⌘ / Ctrl / Alt 的组合键例外：那是**全局快捷键**（⌘⇧B 收起 / 展开等），
+            // 不是「在用键盘操作这颗按钮」，浏览器对它也不按键盘焦态处理；
+            // 否则快捷键恰好落在持焦的把手上时，箭头会被一直点亮。
+            onKeyDown={(event) => {
+              if (event.metaKey || event.ctrlKey || event.altKey) {
+                return;
+              }
+              setIsKeyboardFocused(true);
+            }}
             onBlur={() => setIsKeyboardFocused(false)}
           >
             {/* 焦点环叠层：定稿的短环 32 × 60、右侧 12px 圆角、2px 内收 `--theme-primary`，

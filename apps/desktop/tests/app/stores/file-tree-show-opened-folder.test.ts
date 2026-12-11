@@ -31,8 +31,9 @@ beforeEach(() => {
   useSidebarChromeStore.setState({
     hold: null,
     announcementId: 0,
-    focusLosesOnCollapse: false,
+    focusVacatesOnToggle: false,
     revealFocusRequest: 0,
+    handleFocusRequest: 0,
   });
   useSidebarMotionStore.setState({ request: null, active: false });
 });

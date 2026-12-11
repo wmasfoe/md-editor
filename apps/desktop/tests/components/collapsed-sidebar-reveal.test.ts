@@ -16,7 +16,9 @@
  * 9. 展开时 100ms 淡出 + `scale(0.96)` 后卸载，不飞回顶行；
  * 10. 感应热区**不参与命中测试**（`pointer-events: none`）：静息态点左缘落到正文，
  *     只有侧栏动画进行中的「点左缘 = 再次展开」由 window 级 pointerdown + 矩形命中接住；
- * 11. 收起后没有编辑器接手时（欢迎页），播报区请求的焦点回落到这把手上（§9）。
+ * 11. 收起后没有编辑器接手时（欢迎页），播报区请求的焦点回落到这把手上（§9）；
+ * 12. 鼠标收起落焦不点亮箭头，但焦点已经在把手上再按任意键要把它升级成键盘焦态
+ *     （Chrome 在 keydown 那一刻才让 `:focus-visible` 为真，而 `onFocus` 早已跑过）。
  */
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -591,5 +593,47 @@ describe("展开退场", () => {
 
     await act(async () => sleep(140));
     expect(ui.handle()).toBeNull();
+  });
+});
+
+describe("键盘焦态升级", () => {
+  /**
+   * 放在**文件最后**：这条用例要真的派发一次 keydown，而 jsdom 的 `:focus-visible`
+   * 是文档级状态（实测「聚焦 + keydown」之后，同一文档里后续用例的 focus 会读成 false），
+   * 排在前面会让后面所有依赖焦点显现的用例假失败。同理，将来新增用例请加在它之前。
+   */
+  it("鼠标落焦不点亮箭头；随后按任意键，箭头跟着焦点环一起出现", async () => {
+    const ui = await render();
+    const handle = ui.handle()!;
+    // jsdom 的 `:focus-visible` 在 focus 后恒为 true，这里只在这一个按钮上模拟浏览器：
+    // 鼠标 / 程序化落焦时为 false，keydown 之后才会被浏览器打开。
+    let focusVisible = false;
+    const originalMatches = handle.matches.bind(handle);
+    handle.matches = (selector: string) =>
+      selector === ":focus-visible" ? focusVisible : originalMatches(selector);
+
+    await act(async () => handle.focus());
+    expect(document.activeElement).toBe(handle);
+    await act(async () => sleep(30));
+    // 焦点在把手上，但用户是鼠标操作：箭头保持静止（宽窗静止态 = 全隐藏）
+    expect(ui.phase()).toBe("hidden");
+
+    // 全局快捷键（⌘⇧B 之类）不是「在用键盘操作这颗按钮」：不点亮箭头
+    focusVisible = true;
+    await act(async () => {
+      handle.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "B", metaKey: true, shiftKey: true, bubbles: true }),
+      );
+    });
+    await act(async () => sleep(30));
+    expect(ui.phase()).toBe("hidden");
+
+    focusVisible = true; // 浏览器在 keydown 把 `:focus-visible` 打开
+    await act(async () => {
+      handle.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    await act(async () => sleep(30));
+    // 焦点环出现时箭头也必须出来，否则「聚焦了却看不见焦点在哪」
+    expect(ui.phase()).toBe("reveal");
   });
 });
