@@ -1,0 +1,305 @@
+/**
+ * 桌面端「交互体检」7 条缺陷的回归锁（只读体检报告：/tmp/inkpoint-audit/report.md）。
+ *
+ * 覆盖 #1 / #2 / #3（`bg-transparent` 压掉无伪类条件背景）、#5（窄窗抽屉 Esc / inert /
+ * 焦点回归）、#6（媒体浮层关闭按钮压在顶栏「更多操作」上）、#7（模式切换按钮的
+ * `aria-pressed` 与动作名矛盾）。#4 的文案与状态自动清除在
+ * `codemirror-m2-code-block-toolbar-i18n.spec.ts` 与
+ * `packages/editor/tests/wysiwyg/code-block-labels.test.ts` 里锁。
+ *
+ * 断言原则：只断言 `getComputedStyle` 实测值（light + dark 各跑一遍），不断言 className——
+ * 缺陷本体的表现就是「className 正确、计算值错误」。
+ */
+import { expect, test, type Locator, type Page } from "@playwright/test";
+
+const NORMAL_ROW = '[data-file-tree-node="/fixtures/m1-frontmatter.md"]';
+const ACTIVE_ROW = '[data-file-tree-node="/fixtures/s1-scroll.md"]';
+const TRANSPARENT = "rgba(0, 0, 0, 0)";
+/** 颜色过渡 120ms：读取计算值前先等过渡落定，避免读到中间帧。 */
+const TRANSITION_SETTLE_MS = 220;
+
+async function openFixturesWorkspace(page: Page): Promise<void> {
+  await page.goto("/");
+  await expect(page.locator("#welcome-title")).toBeVisible();
+  await page.evaluate(() => window.__MD_EDITOR_E2E__!.openFolder());
+  await page.evaluate(() => window.__MD_EDITOR_E2E__!.openFixture("/fixtures/s1-scroll.md"));
+  await expect(page.locator(".cm-editor")).toHaveCount(1);
+  await expect(page.locator(ACTIVE_ROW)).toBeVisible();
+  // 挂载后文件树会从「首个文件」重排到真正的当前文件，两行都有 120ms 颜色过渡；
+  // 等过渡落定再读计算值，否则会读到中间帧（0.043 ≠ 0.09 就是这种假读数）。
+  await page.waitForTimeout(TRANSITION_SETTLE_MS * 2);
+}
+
+/**
+ * 把主题 token 解析成浏览器实际算出的颜色字符串。
+ *
+ * 直接比较 `rgba(155, 44, 62, 0.09)` 这类字面量会把测试焊死在某一版配色上；
+ * 探针元素让断言与 `--theme-*` 定义保持同一事实来源（light/dark 都能跑同一份断言）。
+ */
+async function resolveTokenColor(page: Page, token: string): Promise<string> {
+  return page.evaluate((name) => {
+    const probe = document.createElement("div");
+    probe.style.backgroundColor = `var(${name})`;
+    document.body.append(probe);
+    const value = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return value;
+  }, token);
+}
+
+/** 读元素视口矩形（只读 x/y/right/bottom，避免整块 DOMRect 序列化失真）。 */
+async function readRect(
+  locator: Locator,
+): Promise<{ x: number; y: number; right: number; bottom: number }> {
+  return locator.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    return { x: rect.x, y: rect.y, right: rect.right, bottom: rect.bottom };
+  });
+}
+
+async function backgroundColor(locator: Locator): Promise<string> {
+  return locator.evaluate((element) => getComputedStyle(element).backgroundColor);
+}
+
+/** 悬停后等过渡落定再读（不稳定就是 120ms 颜色过渡的中间帧）。 */
+async function hoverAndReadBackground(locator: Locator): Promise<string> {
+  await locator.hover();
+  await locator.page().waitForTimeout(TRANSITION_SETTLE_MS);
+  return backgroundColor(locator);
+}
+
+for (const theme of ["light", "dark"] as const) {
+  test.describe(`#1/#2 条件背景在 ${theme} 下真实生效（computed style）`, () => {
+    test.beforeEach(async ({ page }) => {
+      // 主题走 localStorage 初始化脚本：等价于用户在设置里选好主题后启动应用。
+      await page.addInitScript((mode) => {
+        localStorage.setItem("md-editor-settings", JSON.stringify({ theme: { mode } }));
+      }, theme);
+    });
+
+    test("#1 顶栏「更多操作」菜单：普通项透明、键盘选中项拿到 --theme-control-hover", async ({
+      page,
+    }) => {
+      await openFixturesWorkspace(page);
+      const hoverColor = await resolveTokenColor(page, "--theme-control-hover");
+
+      const moreButton = page
+        .locator('[data-testid="title-bar-actions"]')
+        .getByRole("button", { name: "更多操作" });
+      await moreButton.focus();
+      await page.keyboard.press("Enter");
+      const menu = page.locator('[role="menu"]').last();
+      await expect(menu).toBeVisible();
+
+      // 键盘下移一项：Headless UI 把该项标为 active focus（`focus` 渲染属性为真）。
+      await page.keyboard.press("ArrowDown");
+      const focusedItem = menu.locator('[data-headlessui-state*="active"]').first();
+      await expect(focusedItem).toHaveCount(1);
+      await page.waitForTimeout(TRANSITION_SETTLE_MS);
+      expect(
+        await backgroundColor(focusedItem),
+        "键盘选中项的 hover 底色被无条件 bg-transparent 压掉了（#1 回归）",
+      ).toBe(hoverColor);
+
+      // 非选中项必须仍然透明：修复不能把菜单变成整片灰底。
+      const idleItem = menu.locator("button").last();
+      await expect(idleItem).not.toHaveAttribute("data-headlessui-state", /active/u);
+      expect(await backgroundColor(idleItem)).toBe(TRANSPARENT);
+    });
+
+    test("#1 顶栏「文档度量」菜单：当前指标项拿到 --theme-primary-soft", async ({ page }) => {
+      await openFixturesWorkspace(page);
+      const primarySoft = await resolveTokenColor(page, "--theme-primary-soft");
+
+      // 触发器显示的是「{{count}} 词」这种数值标签（不是「词数」），按词尾定位最稳。
+      const metricButton = page
+        .locator('[data-testid="title-bar-actions"]')
+        .getByRole("button", { name: /词$/u });
+      await metricButton.click();
+      const menu = page.locator('[role="menu"]').last();
+      await expect(menu).toBeVisible();
+      await page.waitForTimeout(TRANSITION_SETTLE_MS);
+      // 默认指标（词数）是当前项：即使没有 focus，也必须有柔底胶囊。
+      const currentItem = menu.locator("button").filter({ hasText: "词数" }).first();
+      const currentItemBackground = await backgroundColor(currentItem);
+      await expect(menu).toBeVisible();
+      expect(currentItemBackground, "当前指标项的柔底被 bg-transparent 压掉了（#1 回归）").toBe(
+        primarySoft,
+      );
+    });
+
+    test("#2 文件树：普通行透明 / 悬停行 --theme-control-hover / 当前行 --theme-primary-soft", async ({
+      page,
+    }) => {
+      await openFixturesWorkspace(page);
+      const hoverColor = await resolveTokenColor(page, "--theme-control-hover");
+      const primarySoft = await resolveTokenColor(page, "--theme-primary-soft");
+      const normalRow = page.locator(NORMAL_ROW);
+      const activeRow = page.locator(ACTIVE_ROW);
+
+      expect(await backgroundColor(normalRow), "普通行默认态必须透明").toBe(TRANSPARENT);
+      expect(await backgroundColor(activeRow), "当前行必须有柔底胶囊（#2 回归）").toBe(primarySoft);
+      expect(await hoverAndReadBackground(normalRow), "普通行悬停底色").toBe(hoverColor);
+      // 悬停必须能被移走，否则后续断言读到的是悬停色。
+      await page.mouse.move(640, 700);
+      await page.waitForTimeout(TRANSITION_SETTLE_MS);
+      expect(await backgroundColor(normalRow), "移开指针后普通行回到透明").toBe(TRANSPARENT);
+    });
+
+    test("#2 大纲面板：当前项（aria-current）拿到 --theme-primary-soft", async ({ page }) => {
+      await openFixturesWorkspace(page);
+      const primarySoft = await resolveTokenColor(page, "--theme-primary-soft");
+
+      // 大纲的「当前项」是光标所在标题：把光标放进第一行标题（夹具首行是 `## Section 1`）。
+      await page.evaluate(() => window.__MD_EDITOR_E2E__!.setSelection(3, 3));
+      await page
+        .locator('[data-testid="sidebar-top-tools"]')
+        .getByRole("button", { name: "大纲", exact: true })
+        .click();
+      const currentItem = page.locator('nav button[aria-current="location"]').first();
+      await expect(currentItem).toBeVisible();
+      await page.waitForTimeout(TRANSITION_SETTLE_MS);
+      expect(await backgroundColor(currentItem), "大纲当前项柔底（#2 回归）").toBe(primarySoft);
+    });
+
+    test("#2 搜索结果：当前命中行拿到 --theme-primary-soft", async ({ page }) => {
+      await openFixturesWorkspace(page);
+      const primarySoft = await resolveTokenColor(page, "--theme-primary-soft");
+
+      await page
+        .locator('[data-testid="sidebar-top-tools"]')
+        .getByRole("button", { name: "搜索文件" })
+        .click();
+      const searchInput = page.getByRole("search").getByRole("searchbox");
+      await searchInput.fill("s1-scroll");
+      // 搜索结果是 `.file-tree-scrollbar` 容器里的无 `data-file-tree-node` 行，避免误选文件树行。
+      const activeResult = page
+        .locator('.file-tree-scrollbar button[title="/fixtures/s1-scroll.md"]')
+        .first();
+      await expect(activeResult).toBeVisible();
+      await page.waitForTimeout(TRANSITION_SETTLE_MS);
+      expect(await backgroundColor(activeResult), "搜索当前命中行柔底（#2 回归）").toBe(
+        primarySoft,
+      );
+    });
+  });
+}
+
+test.describe("#3 当前打开文件行键盘聚焦有可见指示（WCAG 2.4.7）", () => {
+  test("Tab 走到当前文件行时底色变化（不再是零指示）", async ({ page }) => {
+    await openFixturesWorkspace(page);
+    const hoverColor = await resolveTokenColor(page, "--theme-control-hover");
+    const activeRow = page.locator(ACTIVE_ROW);
+
+    // 真实键盘路径：先把焦点放到当前行的前一个停靠点，再按 Tab 进入当前行。
+    await page.locator(NORMAL_ROW).focus();
+    for (let index = 0; index < 6; index += 1) {
+      if (await activeRow.evaluate((element) => element === document.activeElement)) break;
+      await page.keyboard.press("Tab");
+    }
+    await expect(activeRow, "键盘应能走到当前文件行").toBeFocused();
+    await page.waitForTimeout(TRANSITION_SETTLE_MS);
+    expect(
+      await backgroundColor(activeRow),
+      "当前文件行聚焦时零指示（#3 回归：与其它行同级的底色变化）",
+    ).toBe(hoverColor);
+  });
+});
+
+test.describe("#5 窄窗（<960px）抽屉：Esc 关闭、主区 inert、焦点回入口", () => {
+  test.use({ viewport: { width: 880, height: 700 } });
+
+  test("Esc 关闭抽屉、主区解除 inert、焦点落回侧栏入口", async ({ page }) => {
+    await openFixturesWorkspace(page);
+    const editorSection = page.locator('section[aria-label="Markdown 编辑器"]');
+    const aside = page.locator("aside").first();
+
+    // 窄窗里打开工作区即展开抽屉（`openFolder` 会把侧栏置为可见），这里断言的正是
+    // 用户实际看到的「抽屉 + 遮罩」模态形态。
+    await expect(aside).toHaveAttribute("aria-hidden", "false");
+    await expect(editorSection, "抽屉打开期间主区必须 inert").toHaveAttribute("inert");
+
+    // Tab 不能穿到被遮住的主区（顶栏 + 编辑器）。
+    await page.locator(ACTIVE_ROW).focus();
+    for (let index = 0; index < 10; index += 1) {
+      await page.keyboard.press("Tab");
+      const inMainRegion = await page.evaluate(() => {
+        const active = document.activeElement;
+        const section = document.querySelector('section[aria-label="Markdown 编辑器"]');
+        return Boolean(active && section && section.contains(active));
+      });
+      expect(inMainRegion, "抽屉打开时 Tab 不得进入主区（#5 回归）").toBe(false);
+    }
+
+    await page.locator(ACTIVE_ROW).focus();
+    await page.keyboard.press("Escape");
+    await expect(aside, "Esc 必须关闭抽屉（#5 回归）").toHaveAttribute("aria-hidden", "true");
+    await expect(editorSection, "关闭后主区必须解除 inert").not.toHaveAttribute("inert");
+    await expect(page.locator('[data-testid="title-bar-sidebar-toggle"]')).toBeFocused();
+  });
+});
+
+test.describe("#6 媒体浮层避让桌面壳 44px 顶栏", () => {
+  test.use({ viewport: { width: 1280, height: 800 } });
+
+  const PIXEL_PNG =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+  test("✕ 与顶栏「更多操作」矩形不相交，Esc 仍可关闭", async ({ page }) => {
+    await openFixturesWorkspace(page);
+    await page.evaluate(
+      (png) =>
+        window.__MD_EDITOR_E2E__!.replaceDocument(
+          `# Media\n\n![pixel](data:image/png;base64,${png})\n`,
+          "/tmp/media-viewer-inset.md",
+        ),
+      PIXEL_PNG,
+    );
+    await page.locator(".cm-md-image-widget__viewer").first().click({ force: true });
+
+    const overlay = page.locator(".cm-md-media-viewer");
+    await expect(overlay).toBeVisible();
+    const close = page.locator(".cm-md-media-viewer__close");
+    const moreButton = page
+      .locator('[data-testid="title-bar-actions"]')
+      .getByRole("button", { name: "更多操作" });
+    await expect(moreButton).toBeVisible();
+
+    const closeRect = await readRect(close);
+    const moreRect = await readRect(moreButton);
+    const overlaps =
+      closeRect.x < moreRect.right &&
+      moreRect.x < closeRect.right &&
+      closeRect.y < moreRect.bottom &&
+      moreRect.y < closeRect.bottom;
+    expect(
+      overlaps,
+      `✕（${JSON.stringify(closeRect)}）与顶栏「更多操作」（${JSON.stringify(
+        moreRect,
+      )}）重叠（#6 回归）`,
+    ).toBe(false);
+
+    // 内容上缘同样避让：浮层根的上内边距等于宿主顶栏高度（44px）。
+    expect(
+      await overlay.evaluate((element) => Number.parseFloat(getComputedStyle(element).paddingTop)),
+    ).toBe(44);
+
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".cm-md-media-viewer")).toHaveCount(0);
+  });
+});
+
+test.describe("#7 模式切换按钮：动作名 + 无 aria-pressed", () => {
+  test("可访问名随动作翻转，且不与 pressed 状态并存", async ({ page }) => {
+    await openFixturesWorkspace(page);
+    const wysiwygButton = page.getByRole("button", { name: "切换到源码" });
+    await expect(wysiwygButton).not.toHaveAttribute("aria-pressed");
+    await wysiwygButton.click();
+
+    const sourceButton = page.getByRole("button", { name: "切换到所见即所得" });
+    await expect(sourceButton).toBeVisible();
+    await expect(sourceButton).not.toHaveAttribute("aria-pressed");
+    await sourceButton.click();
+    await expect(page.getByRole("button", { name: "切换到源码" })).toBeVisible();
+  });
+});

@@ -283,7 +283,8 @@ describe("AppSidebar 单行 44px 顶栏与无边框原生图标", () => {
     expect(modeBtn.className).toContain("border-0");
     expect(modeBtn.className).toContain("rounded-lg");
     expect(modeBtn.className).toContain("size-7");
-    expect(modeBtn.getAttribute("aria-pressed")).toBe("false");
+    // 只读体检 #7：动作名按钮不带 `aria-pressed`（侧栏「文件 / 大纲」这类固定名按钮才用 pressed）。
+    expect(modeBtn.hasAttribute("aria-pressed")).toBe(false);
 
     expect(settingsBtn.className).not.toContain("ink-glass-orb");
     expect(settingsBtn.className).toContain("border-0");
