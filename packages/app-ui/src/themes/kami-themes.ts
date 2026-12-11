@@ -70,7 +70,7 @@ export const KAMI_LIGHT_THEME_CSS = `
   --theme-content-width: 820px;
   --theme-editor-line-height: 1.58;
   --theme-editor-line-height-em: 1.58em;
-  --theme-editor-paragraph-spacing: 1.0em;
+  --theme-editor-paragraph-spacing: 1.25em;
   --theme-editor-heading-line-height: 1.25;
   --theme-source-line-height: 1.62;
   --theme-letter-spacing: 0.02em;
@@ -160,7 +160,7 @@ export const KAMI_DARK_THEME_CSS = `
   --theme-content-width: 820px;
   --theme-editor-line-height: 1.58;
   --theme-editor-line-height-em: 1.58em;
-  --theme-editor-paragraph-spacing: 1.0em;
+  --theme-editor-paragraph-spacing: 1.25em;
   --theme-editor-heading-line-height: 1.25;
   --theme-source-line-height: 1.62;
   --theme-letter-spacing: 0.02em;

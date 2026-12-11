@@ -13,7 +13,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { EDITOR_STYLE_CSS } from "../../src/styles/index.ts";
-import { ENTER_SEPARATOR_LINE_STYLE } from "../../src/wysiwyg/editing/enter-separator.ts";
+import { PARAGRAPH_SEPARATOR_LINE_STYLE } from "../../src/wysiwyg/editing/paragraph-separator.ts";
 import { THEME_VARIABLES } from "../../src/styles/theme-variables.ts";
 
 /** 计算选择器的 (b, c) 特异性分量（a=id 在断言里不需要）。 */
@@ -83,7 +83,9 @@ describe("--theme-* 变量契约一致性", () => {
   // 全局 CSS 规则）；把它计入「实际使用」，避免被误判为死条目。
   const used = new Set([
     ...[...EDITOR_STYLE_CSS.matchAll(/var\(\s*(--theme-[a-z0-9-]+)/gu)].map((m) => m[1]),
-    ...[...ENTER_SEPARATOR_LINE_STYLE.matchAll(/var\(\s*(--theme-[a-z0-9-]+)/gu)].map((m) => m[1]),
+    ...[...PARAGRAPH_SEPARATOR_LINE_STYLE.matchAll(/var\(\s*(--theme-[a-z0-9-]+)/gu)].map(
+      (m) => m[1],
+    ),
   ]);
 
   it("CSS 中使用的每个变量都已登记在契约里", () => {

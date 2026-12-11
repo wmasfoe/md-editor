@@ -157,13 +157,22 @@ describe("WYSIWYG Enter / Shift+Enter：正文", () => {
     }
   });
 
-  it("Shift+Enter 只写一个软换行，不追加硬换行标记", () => {
-    expect(runEnter("甲", 1, { shift: true })).toMatchObject({ doc: "甲\n", caret: 2 });
-    expect(runEnter("甲乙", 1, { shift: true })).toMatchObject({ doc: "甲\n乙", caret: 2 });
+  it("Shift+Enter 写 CommonMark 硬换行（反斜杠 + 换行），不是软换行", () => {
+    expect(runEnter("甲", 1, { shift: true })).toMatchObject({ doc: "甲\\\n", caret: 3 });
+    expect(runEnter("甲乙", 1, { shift: true })).toMatchObject({ doc: "甲\\\n乙", caret: 3 });
     expect(runEnter("甲", 1, { shift: true, type: "乙" })).toMatchObject({
-      doc: "甲\n乙",
-      caret: 3,
+      doc: "甲\\\n乙",
+      caret: 4,
     });
+    // 导出保真：源码是反斜杠硬换行，不是会被渲染成空格的 softbreak。
+    expect(fromMarkdown("甲\\\n乙").children[0]).toMatchObject({
+      type: "paragraph",
+    });
+  });
+
+  it("Shift+Enter 在已有软换行处只把换行升级为硬换行，不新增行", () => {
+    expect(runEnter("甲\n乙", 1, { shift: true })).toMatchObject({ doc: "甲\\\n乙", caret: 3 });
+    expect(runEnter("甲\n乙", 1, { shift: true, type: "丙" }).doc).toBe("甲\\\n丙乙");
   });
 
   it("空行 / 尾随换行上 Enter 增加一个段落分隔行", () => {
@@ -199,10 +208,10 @@ describe("WYSIWYG Enter / Shift+Enter：引用", () => {
     });
   });
 
-  it("引用内 Shift+Enter 是同段软换行（> 甲 / > 乙）", () => {
+  it("引用内 Shift+Enter 是同段硬换行（> 甲\\ / > 乙）", () => {
     expect(runEnter("> 甲", 3, { shift: true, type: "乙" })).toMatchObject({
-      doc: "> 甲\n> 乙",
-      caret: 7,
+      doc: "> 甲\\\n> 乙",
+      caret: 8,
     });
   });
 
@@ -256,9 +265,9 @@ describe("WYSIWYG Enter / Shift+Enter：引用", () => {
 
   it("引用内列表 / 列表内引用互嵌时保留外层容器前缀", () => {
     expect(runEnter("> - 甲", 5, { type: "乙" }).doc).toBe("> - 甲\n> - 乙");
-    expect(runEnter("> - 甲", 5, { shift: true, type: "乙" }).doc).toBe("> - 甲\n>   乙");
+    expect(runEnter("> - 甲", 5, { shift: true, type: "乙" }).doc).toBe("> - 甲\\\n>   乙");
     expect(runEnter("- > 甲", 5, { type: "乙" }).doc).toBe("- > 甲\n  >\n  > 乙");
-    expect(runEnter("- > 甲", 5, { shift: true, type: "乙" }).doc).toBe("- > 甲\n  > 乙");
+    expect(runEnter("- > 甲", 5, { shift: true, type: "乙" }).doc).toBe("- > 甲\\\n  > 乙");
   });
 
   it("已有无标记 lazy continuation 文档不被无关编辑重写", () => {
@@ -336,9 +345,10 @@ describe("独立代码审查回归（嵌套列表 / 多光标 / 字面定义 / �
     expect(runEnter("[ref]: https://example.com", 3).doc).toBe("[ref]: https://example.com");
   });
 
-  it("P3-3：引用尾部用户原有的空引用行不会被回收", () => {
-    // 三行只含 `>` 的空引用行是用户原文；只回收正在退出的那一行。
-    expect(runEnter("> 甲\n>\n>\n> ", 10).doc).toBe("> 甲\n>\n>\n\n");
+  it("P3-3：退出引用回收本层连续的空引用行（这些行没有任何内容字节）", () => {
+    // 只含 `>` 的行是段落分隔的载体、没有内容字节：退出本层时一并回收；
+    // 带内容的行（`甲`）一个字节都不动。
+    expect(runEnter("> 甲\n>\n>\n> ", 10).doc).toBe("> 甲\n\n");
   });
 
   it("编号跨标记宽度（9→10）时子块随内容列整体右移，不脱层", () => {
@@ -540,12 +550,12 @@ describe("WYSIWYG Enter / Shift+Enter：列表与任务项", () => {
     expect(runEnter("- [ ] 甲", 7, { type: "乙" }).doc).toBe("- [ ] 甲\n- [ ] 乙");
   });
 
-  it("项内 Shift+Enter 是同一项里的软换行，并按内容起始列缩进", () => {
-    expect(runEnter("- 甲", 3, { shift: true, type: "乙" }).doc).toBe("- 甲\n  乙");
-    expect(runEnter("9. 甲", 4, { shift: true, type: "乙" }).doc).toBe("9. 甲\n   乙");
-    expect(runEnter("10. 甲", 5, { shift: true, type: "乙" }).doc).toBe("10. 甲\n    乙");
-    expect(runEnter("- [ ] 甲", 7, { shift: true, type: "乙" }).doc).toBe("- [ ] 甲\n      乙");
-    expect(runEnter("-\t甲", 3, { shift: true, type: "乙" }).doc).toBe("-\t甲\n    乙");
+  it("项内 Shift+Enter 是同一项里的硬换行，并按内容起始列缩进", () => {
+    expect(runEnter("- 甲", 3, { shift: true, type: "乙" }).doc).toBe("- 甲\\\n  乙");
+    expect(runEnter("9. 甲", 4, { shift: true, type: "乙" }).doc).toBe("9. 甲\\\n   乙");
+    expect(runEnter("10. 甲", 5, { shift: true, type: "乙" }).doc).toBe("10. 甲\\\n    乙");
+    expect(runEnter("- [ ] 甲", 7, { shift: true, type: "乙" }).doc).toBe("- [ ] 甲\\\n      乙");
+    expect(runEnter("-\t甲", 3, { shift: true, type: "乙" }).doc).toBe("-\t甲\\\n    乙");
   });
 
   it("项内行中 Enter 拆分前后文本，子块仍归属原项", () => {

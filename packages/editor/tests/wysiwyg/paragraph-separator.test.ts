@@ -1,0 +1,362 @@
+// @vitest-environment jsdom
+import { preloadOptionalModules } from "../../src/module-loader.ts";
+
+if (typeof Range !== "undefined" && !Range.prototype.getClientRects) {
+  Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+  Range.prototype.getBoundingClientRect = () => new DOMRect();
+}
+
+import { defaultKeymap, history, redo, undo } from "@codemirror/commands";
+import { indentUnit } from "@codemirror/language";
+import { markdown } from "@codemirror/lang-markdown";
+import { EditorSelection, EditorState } from "@codemirror/state";
+import { EditorView, keymap } from "@codemirror/view";
+import { beforeAll, describe, expect, it } from "vitest";
+import { M1_MARKDOWN_EXTENSIONS } from "../../src/markdown/extensions.ts";
+import { markdownRangeIndexField } from "../../src/markdown/range-index.ts";
+import { editorModeField, setEditorModeEffect } from "../../src/mode.ts";
+import { createWysiwygProjectionExtensions } from "../../src/wysiwyg/index.ts";
+import { paragraphSeparators } from "../../src/wysiwyg/editing/paragraph-separator.ts";
+
+beforeAll(() => {
+  preloadOptionalModules();
+});
+
+const PRODUCTION_FEATURES = [
+  "inline-styles",
+  "headings",
+  "blocks",
+  "links",
+  "images",
+  "thematic-breaks",
+  "default-atoms",
+  "frontmatter",
+  "tables",
+  "html",
+  "mdx",
+  "directives",
+] as const;
+
+function createHarness(doc: string, head: number) {
+  const state = EditorState.create({
+    doc,
+    selection: EditorSelection.cursor(head),
+    extensions: [
+      history(),
+      EditorState.allowMultipleSelections.of(true),
+      markdown({ extensions: M1_MARKDOWN_EXTENSIONS, addKeymap: false }),
+      indentUnit.of("  "),
+      editorModeField,
+      markdownRangeIndexField,
+      createWysiwygProjectionExtensions(PRODUCTION_FEATURES),
+      keymap.of(defaultKeymap),
+    ],
+  });
+  const dom = document.createElement("div");
+  document.body.appendChild(dom);
+  const view = new EditorView({ state, parent: dom });
+  return {
+    view,
+    destroy() {
+      view.destroy();
+      dom.remove();
+    },
+  };
+}
+
+function pressKey(view: EditorView, key: string): void {
+  view.focus();
+  view.contentDOM.dispatchEvent(
+    new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+  );
+}
+
+function lineElements(view: EditorView): HTMLElement[] {
+  return [...view.contentDOM.querySelectorAll<HTMLElement>(".cm-line")];
+}
+
+/** 被折叠的段落分隔行（按 DOM 顺序，`kind` 为 data 属性值）。 */
+function separatorKinds(view: EditorView): (string | null)[] {
+  return lineElements(view).map((line) => line.getAttribute("data-md-paragraph-separator"));
+}
+
+function separatorTexts(view: EditorView): string[] {
+  return lineElements(view)
+    .filter((line) => line.hasAttribute("data-md-paragraph-separator"))
+    .map((line) => line.textContent ?? "");
+}
+
+describe("段落分隔行：按解析结构折叠", () => {
+  it("两个段落之间只有一条空行：折叠为段落间距，并复用既有 token", () => {
+    const { view, destroy } = createHarness("甲\n\n乙", 0);
+    try {
+      expect(separatorTexts(view)).toEqual([""]);
+      expect(separatorKinds(view)).toEqual([null, "paragraph", null]);
+      const style = lineElements(view)[1].getAttribute("style") ?? "";
+      expect(style).toContain("--theme-editor-paragraph-spacing");
+      expect(style).toContain("--theme-editor-line-height");
+      // 纯显示：一个字节都不改。
+      expect(view.state.doc.toString()).toBe("甲\n\n乙");
+    } finally {
+      destroy();
+    }
+  });
+
+  it("连续空行：只折叠第一条，第二条及以后保持整行高（用户手按的空行）", () => {
+    const { view, destroy } = createHarness("甲\n\n\n乙", 0);
+    try {
+      expect(separatorKinds(view)).toEqual([null, "paragraph", null, null]);
+      expect(separatorTexts(view)).toEqual([""]);
+    } finally {
+      destroy();
+    }
+  });
+
+  it("引用内 `>` 空行折叠，并保留引用行既有装饰（竖线 / 底色）", () => {
+    const { view, destroy } = createHarness("> 甲\n>\n> 乙", 0);
+    try {
+      expect(separatorKinds(view)).toEqual([null, "quote", null]);
+      expect(lineElements(view)[1].className).toContain("cm-md-block-line--quote");
+    } finally {
+      destroy();
+    }
+  });
+
+  it("嵌套引用内的 `>` 空行同样折叠", () => {
+    const { view, destroy } = createHarness("> > 甲\n> >\n> > 乙", 0);
+    try {
+      expect(separatorKinds(view)).toEqual([null, "quote", null]);
+    } finally {
+      destroy();
+    }
+  });
+
+  it("列表项内部的空行不折叠（列表几何不变）", () => {
+    const { view, destroy } = createHarness("- 甲\n\n  乙", 0);
+    try {
+      expect(separatorKinds(view)).toEqual([null, null, null]);
+    } finally {
+      destroy();
+    }
+  });
+
+  it("代码块 / Frontmatter / HTML 内部的空行不折叠，块前后仍折叠", () => {
+    const fence = createHarness("甲\n\n```\n\n```\n\n乙", 0);
+    try {
+      // 块前的空行（line 2）折叠；围栏内部的空行（line 4）不是段落分隔。
+      expect(separatorKinds(fence.view)).toEqual([
+        null,
+        "paragraph",
+        null,
+        null,
+        null,
+        "paragraph",
+        null,
+      ]);
+    } finally {
+      fence.destroy();
+    }
+    const frontmatter = createHarness("---\ntitle: x\n\n---\n\n正文", 0);
+    try {
+      // Frontmatter 内部的空行（line 3）不折叠；块后的空行（line 5）折叠。
+      expect(separatorKinds(frontmatter.view)).toEqual([null, null, null, null, "paragraph", null]);
+    } finally {
+      frontmatter.destroy();
+    }
+    const html = createHarness("<div>\n内部\n</div>\n\n乙", 0);
+    try {
+      expect(separatorKinds(html.view)).toEqual([null, null, null, "paragraph", null]);
+    } finally {
+      html.destroy();
+    }
+  });
+
+  it("列表后 / 标题后的空行折叠（块级分隔，不改块本身几何）", () => {
+    const list = createHarness("- 甲\n\n乙", 0);
+    try {
+      expect(separatorKinds(list.view)).toEqual([null, "paragraph", null]);
+    } finally {
+      list.destroy();
+    }
+    const heading = createHarness("# 标题\n\n正文", 0);
+    try {
+      expect(separatorKinds(heading.view)).toEqual([null, "paragraph", null]);
+    } finally {
+      heading.destroy();
+    }
+  });
+
+  it("旧文档（没有本次编辑生成的行）打开即按同一规则折叠", () => {
+    const doc = "旧文档第一段\n\n旧文档第二段\n\n\n旧文档第三段";
+    const { view, destroy } = createHarness(doc, 0);
+    try {
+      expect(separatorKinds(view)).toEqual([null, "paragraph", null, "paragraph", null, null]);
+      expect(view.state.doc.toString()).toBe(doc);
+      expect(paragraphSeparators(view.state).map((separator) => separator.position)).toEqual([
+        view.state.doc.line(2).from,
+        view.state.doc.line(4).from,
+      ]);
+    } finally {
+      destroy();
+    }
+  });
+
+  it("文档末尾的段落分隔折叠（Enter 后的新空段落），末尾空行本身不算分隔", () => {
+    const { view, destroy } = createHarness("甲\n\n", 0);
+    try {
+      expect(separatorKinds(view)).toEqual([null, "paragraph", null]);
+    } finally {
+      destroy();
+    }
+    const single = createHarness("甲\n", 0);
+    try {
+      // 只有行尾换行：没有空行，不折叠。
+      expect(separatorKinds(single.view)).toEqual([null, null]);
+    } finally {
+      single.destroy();
+    }
+  });
+
+  it("源码模式不折叠（显示真实空行）", () => {
+    const { view, destroy } = createHarness("甲\n\n乙", 0);
+    try {
+      view.dispatch({ effects: setEditorModeEffect.of("source") });
+      expect(separatorTexts(view)).toEqual([]);
+    } finally {
+      destroy();
+    }
+  });
+
+  it("全文替换 / 全选删除 / 撤销重做都不抛异常，装饰随文档重算", () => {
+    const { view, destroy } = createHarness("甲\n\n乙\n\n丙", 0);
+    try {
+      expect(separatorTexts(view)).toEqual(["", ""]);
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "短" } });
+      expect(separatorTexts(view)).toEqual([]);
+      undo({ state: view.state, dispatch: (transaction) => view.dispatch(transaction) });
+      expect(separatorTexts(view)).toEqual(["", ""]);
+      redo({ state: view.state, dispatch: (transaction) => view.dispatch(transaction) });
+      expect(separatorTexts(view)).toEqual([]);
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "" } });
+      expect(separatorTexts(view)).toEqual([]);
+      expect(view.state.doc.toString()).toBe("");
+    } finally {
+      destroy();
+    }
+  });
+});
+
+describe("段落分隔行：光标序列（真实按键）", () => {
+  it("「乙」行首 ↑ 直接落到「甲」行末；「甲」行末 ↓ 直接落到「乙」行首", () => {
+    const { view, destroy } = createHarness("甲\n\n乙", 3);
+    try {
+      pressKey(view, "ArrowUp");
+      expect(view.state.selection.main.head).toBe(1);
+      pressKey(view, "ArrowDown");
+      expect(view.state.selection.main.head).toBe(3);
+    } finally {
+      destroy();
+    }
+  });
+
+  it("跨过折叠行后继续按 ↑ 进入上一行内容（不在分隔行停留）", () => {
+    const { view, destroy } = createHarness("甲\n\n乙", 3);
+    try {
+      pressKey(view, "ArrowUp");
+      pressKey(view, "ArrowUp");
+      expect(view.state.selection.main.head).toBe(0);
+    } finally {
+      destroy();
+    }
+  });
+
+  it("引用内同样跨过 `>` 分隔行", () => {
+    const { view, destroy } = createHarness("> 甲\n>\n> 乙", 8);
+    try {
+      pressKey(view, "ArrowUp");
+      expect(view.state.selection.main.head).toBe(3);
+    } finally {
+      destroy();
+    }
+  });
+
+  it("第二行及以后的手写空行仍可停靠（只在折叠行上跳过）", () => {
+    const { view, destroy } = createHarness("甲\n\n\n乙", 0);
+    try {
+      const separators = paragraphSeparators(view.state).map((separator) => separator.position);
+      expect(separators).toEqual([view.state.doc.line(2).from]);
+      expect(separators).not.toContain(view.state.doc.line(3).from);
+    } finally {
+      destroy();
+    }
+  });
+});
+
+describe("段落分隔行：段首 Backspace / 段末 Delete", () => {
+  it("段首 Backspace 直接合并成一段连续文本（不留 \\n，也不留 \\n\\n），一次撤销回退", () => {
+    const { view, destroy } = createHarness("甲\n\n乙", 3);
+    try {
+      pressKey(view, "Backspace");
+      expect(view.state.doc.toString()).toBe("甲乙");
+      expect(view.state.selection.main.head).toBe(1);
+      undo({ state: view.state, dispatch: (transaction) => view.dispatch(transaction) });
+      expect(view.state.doc.toString()).toBe("甲\n\n乙");
+    } finally {
+      destroy();
+    }
+  });
+
+  it("段末 Delete 同理（一次事务合并两段）", () => {
+    const { view, destroy } = createHarness("甲\n\n乙", 1);
+    try {
+      pressKey(view, "Delete");
+      expect(view.state.doc.toString()).toBe("甲乙");
+      expect(view.state.selection.main.head).toBe(1);
+    } finally {
+      destroy();
+    }
+  });
+
+  it("引用内合并保留引用前缀（> 甲 / > / > 乙 ⇒ > 甲乙）", () => {
+    const { view, destroy } = createHarness("> 甲\n>\n> 乙", 8);
+    try {
+      pressKey(view, "Backspace");
+      expect(view.state.doc.toString()).toBe("> 甲乙");
+      expect(view.state.selection.main.head).toBe(3);
+    } finally {
+      destroy();
+    }
+  });
+
+  it("上一段以硬换行结尾时，合并按硬换行处理（保留一个换行）", () => {
+    const { view, destroy } = createHarness("甲\\\n\n乙", 4);
+    try {
+      pressKey(view, "Backspace");
+      expect(view.state.doc.toString()).toBe("甲\\\n乙");
+      expect(view.state.selection.main.head).toBe(3);
+    } finally {
+      destroy();
+    }
+  });
+
+  it("跨容器边界不合并：引用后的正文段仍交回既有行为", () => {
+    const { view, destroy } = createHarness("> 甲\n\n乙", 5);
+    try {
+      pressKey(view, "Backspace");
+      // 只删掉分隔空行里的一个换行（既有语义），不把正文塞进引用段落。
+      expect(view.state.doc.toString()).toBe("> 甲\n乙");
+    } finally {
+      destroy();
+    }
+  });
+
+  it("列表项内部/列表后的正文段不合并（列表几何与语义不变）", () => {
+    const { view, destroy } = createHarness("- 甲\n\n乙", 5);
+    try {
+      pressKey(view, "Backspace");
+      expect(view.state.doc.toString()).toBe("- 甲\n乙");
+    } finally {
+      destroy();
+    }
+  });
+});

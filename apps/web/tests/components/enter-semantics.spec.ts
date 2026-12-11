@@ -44,7 +44,7 @@ async function type(page: Page, text: string): Promise<void> {
 }
 
 test.describe("Web 壳：Enter / Shift+Enter 统一块级语义", () => {
-  test("正文 Enter 两段 / Shift+Enter 软换行", async ({ page }) => {
+  test("正文 Enter 两段 / Shift+Enter 硬换行", async ({ page }) => {
     await openApp(page, "甲");
     await caretAtLineEnd(page, "甲");
     await press(page, "Enter");
@@ -55,7 +55,7 @@ test.describe("Web 壳：Enter / Shift+Enter 统一块级语义", () => {
     await caretAtLineEnd(page, "甲");
     await press(page, "Shift+Enter");
     await type(page, "乙");
-    await expect.poll(() => readDraft(page)).toBe("甲\n乙");
+    await expect.poll(() => readDraft(page)).toBe("甲\\\n乙");
   });
 
   test("引用：新段落 / 软换行 / 空段退出一层", async ({ page }) => {
@@ -73,7 +73,7 @@ test.describe("Web 壳：Enter / Shift+Enter 统一块级语义", () => {
     await expect.poll(() => readDraft(page)).toBe("> 甲\n\n乙");
   });
 
-  test("列表 / 任务项：同级新项与项内软换行", async ({ page }) => {
+  test("列表 / 任务项：同级新项与项内硬换行", async ({ page }) => {
     await openApp(page, "- 甲");
     await caretAtLineEnd(page, "甲");
     await press(page, "Enter");
@@ -84,7 +84,7 @@ test.describe("Web 壳：Enter / Shift+Enter 统一块级语义", () => {
     await caretAtLineEnd(page, "甲");
     await press(page, "Shift+Enter");
     await type(page, "乙");
-    await expect.poll(() => readDraft(page)).toBe("9. 甲\n   乙");
+    await expect.poll(() => readDraft(page)).toBe("9. 甲\\\n   乙");
 
     await openApp(page, "- [x] 甲");
     await caretAtLineEnd(page, "甲");

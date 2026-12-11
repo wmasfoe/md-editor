@@ -13,6 +13,7 @@ import type { MarkdownRangeRecord } from "@md-editor/plugin-sdk/syntax";
 import { hasCurrentSourceFingerprint, isDefaultAtomRecord } from "./default-atom.ts";
 import { clearWysiwygAtomSelectionEffect, selectWysiwygAtomEffect } from "../state/types.ts";
 import { hasWysiwygProjectionFeature, wysiwygProjectionField } from "../state/projection-field.ts";
+import { separatorVerticalTarget } from "../editing/paragraph-separator.ts";
 
 type SelectableAtom = MarkdownRangeRecord;
 type DeletableAtom = MarkdownRangeRecord & {
@@ -443,7 +444,12 @@ function verticalMovementTarget(
     .records.filter((record) => isKeyboardProjectedAtom(record, view.state))
     .filter((record) => verticalMoveHitsAtom(record, range, moved, direction));
   if (atoms.length !== 1) {
-    return { kind: "native", selection: moved };
+    // 结构分隔行不在光标序列里：一次跨到相邻块的内容行（不分容器、不靠 CSS）。
+    // 原子/插件源码披露优先——它们自带落点语义；剩余的原生上/下才交给分隔行跳跃。
+    const separatorTarget = separatorVerticalTarget(view.state, range, moved, direction);
+    return separatorTarget
+      ? { kind: "navigate", selection: separatorTarget }
+      : { kind: "native", selection: moved };
   }
 
   const atom = atoms[0];

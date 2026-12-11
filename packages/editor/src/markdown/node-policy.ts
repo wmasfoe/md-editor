@@ -201,6 +201,9 @@ const TRANSPARENT_OR_SEGMENT_NODES = new Set([
   "HeaderMark",
   "QuoteMark",
   "ListMark",
+  // 硬换行（`\` + 换行 / 行尾双空格）是行内标记：显示与光标语义由 hard-break.ts 接管，
+  // 不生成 raw-fallback 记录（否则会成为 Enter 的「不可分段」字面块并退回源码）。
+  "HardBreak",
   "TaskMarker",
   "LinkMark",
   "FootnoteMark",

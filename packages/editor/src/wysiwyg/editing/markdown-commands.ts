@@ -1,7 +1,14 @@
 import { deleteMarkupBackward, insertNewlineContinueMarkup } from "@codemirror/lang-markdown";
 import { removeIndent } from "./paragraph-indent.ts";
 import { indentUnit } from "@codemirror/language";
-import { Prec, type EditorState, type StateCommand } from "@codemirror/state";
+import {
+  EditorSelection,
+  Prec,
+  Transaction,
+  type EditorState,
+  type SelectionRange,
+  type StateCommand,
+} from "@codemirror/state";
 import { keymap, type Command, type EditorView } from "@codemirror/view";
 import { markdownRangeIndexField } from "../../markdown/range-index.ts";
 import type { MarkdownRangeRecord, SourceRange } from "@md-editor/plugin-sdk/syntax";
@@ -21,6 +28,12 @@ import { wysiwygProjectionField } from "../state/projection-field.ts";
 import { toggleSelectedTasks as toggleSelectedTasksBase } from "./task-toggle.ts";
 import { enterSelectedTableCell } from "../widgets/table/index.ts";
 import { blockEnterPlan, dispatchBlockEnterPlan } from "./enter-semantics.ts";
+import {
+  canonicalizeHardBreakStep,
+  hardBreakDeletionRange,
+  hardBreakFeaturesActive,
+} from "./hard-break.ts";
+import { paragraphJoinPlan } from "./paragraph-join.ts";
 
 export { toggleTaskMarkerAt } from "./task-toggle.ts";
 
@@ -84,10 +97,28 @@ export function createMarkdownStructuredCommandExtensions() {
           return runBlockEnter(view, "soft");
         },
       },
-      { key: "Backspace", run: viewCommand(deleteMarkdownMarkupBackward) },
-      { key: "Delete", run: viewCommand(deleteMarkdownAtomForward) },
-      { key: "ArrowLeft", run: viewCommand(selectMarkdownAtomBackward) },
-      { key: "ArrowRight", run: viewCommand(selectMarkdownAtomForward) },
+      {
+        key: "Backspace",
+        run: (view) =>
+          deleteAcrossBlockBoundary(view, "backward") ||
+          viewCommand(deleteMarkdownMarkupBackward)(view),
+      },
+      {
+        key: "Delete",
+        run: (view) =>
+          deleteAcrossBlockBoundary(view, "forward") ||
+          viewCommand(deleteMarkdownAtomForward)(view),
+      },
+      {
+        key: "ArrowLeft",
+        run: (view) =>
+          moveAcrossHardBreak(view, "backward") || viewCommand(selectMarkdownAtomBackward)(view),
+      },
+      {
+        key: "ArrowRight",
+        run: (view) =>
+          moveAcrossHardBreak(view, "forward") || viewCommand(selectMarkdownAtomForward)(view),
+      },
       { key: "ArrowUp", run: moveMarkdownAtomUp },
       { key: "ArrowDown", run: moveMarkdownAtomDown },
       { key: "Escape", run: viewCommand(clearMarkdownAtomSelection) },
@@ -220,6 +251,98 @@ function runBlockEnter(view: EditorView, mode: "paragraph" | "soft"): boolean {
     return false;
   }
   dispatchBlockEnterPlan(view.state, (transaction) => view.dispatch(transaction), plan);
+  return true;
+}
+
+/**
+ * 左右键跳过隐藏的硬换行反斜杠：行尾（反斜杠之前）↔ 下一行行首。
+ *
+ * 多光标逐个处理：能跳的按规则跳，其余用原生 `moveByChar` 的目标，保证一次按键所有
+ * 光标都动。
+ */
+function moveAcrossHardBreak(view: EditorView, direction: "backward" | "forward"): boolean {
+  if (view.composing || !hardBreakFeaturesActive(view.state)) {
+    return false;
+  }
+  const { state } = view;
+  const ranges = state.selection.ranges;
+  if (ranges.some((range) => !range.empty)) {
+    return false;
+  }
+  const selection: SelectionRange[] = [];
+  let touched = false;
+  for (const range of ranges) {
+    const native = view.moveByChar(range, direction === "forward");
+    const target = canonicalizeHardBreakStep(state, native.head, direction);
+    touched ||= target !== native.head;
+    selection.push(
+      EditorSelection.cursor(
+        target,
+        direction === "backward" ? -1 : 1,
+        undefined,
+        range.goalColumn,
+      ),
+    );
+  }
+  // 没有命中硬换行时完全交回原生键位（包括文末虚拟行 / 原子选中态等既有命令）。
+  if (!touched) {
+    return false;
+  }
+  view.dispatch(
+    state.update({
+      selection: EditorSelection.create(selection, state.selection.mainIndex),
+      annotations: Transaction.addToHistory.of(false),
+      userEvent: "select",
+      scrollIntoView: true,
+    }),
+  );
+  return true;
+}
+
+/**
+ * 块边界上的退格 / 删除：先看硬换行（标记不可见），再看结构分隔行（不可停靠）。
+ *
+ * 两者都是「一次操作一个事务」：`\` + 换行、或分隔行 + 两侧换行整段删除，不出现
+ * 「先删空行、再删字符」的中间态。多光标交回既有命令（只定义单光标语义）。
+ */
+function deleteAcrossBlockBoundary(view: EditorView, direction: "backward" | "forward"): boolean {
+  if (view.composing || view.state.selection.ranges.length > 1) {
+    return false;
+  }
+  const { state } = view;
+  const range = state.selection.main;
+  if (!range.empty) {
+    return false;
+  }
+  const hardBreak = hardBreakFeaturesActive(state)
+    ? hardBreakDeletionRange(state, range.head, direction)
+    : null;
+  if (hardBreak) {
+    view.dispatch(
+      state.update({
+        changes: { from: hardBreak.from, to: hardBreak.to },
+        selection: EditorSelection.cursor(hardBreak.from),
+        annotations: [authorizeWysiwygProtectedChange.of(true)],
+        userEvent: direction === "backward" ? "delete.backward" : "delete.forward",
+        scrollIntoView: true,
+      }),
+    );
+    return true;
+  }
+  const join = paragraphJoinPlan(state, range, direction);
+  if (!join) {
+    return false;
+  }
+  view.dispatch(
+    state.update({
+      changes: join.changes,
+      selection: join.selection,
+      // 合并会跨过引用 / 列表记录边界，与其余结构命令一样显式授权。
+      annotations: [authorizeWysiwygProtectedChange.of(true)],
+      userEvent: join.userEvent,
+      scrollIntoView: true,
+    }),
+  );
   return true;
 }
 
