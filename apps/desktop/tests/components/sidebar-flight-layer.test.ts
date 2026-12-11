@@ -5,7 +5,7 @@
  *
  * 锁住六条：
  * 1. 无飞行时不渲染 ghost；`aria-hidden` + `pointer-events-none`，不进 Tab 顺序；
- * 2. 起飞时五层 WAAPI 各司其职：外层 X（先快后缓）、中层 Y（起步慢）、形体 scale、背景 opacity、图标 rotate；
+ * 2. 起飞时 WAAPI 分别控制 X、Y、起飞底色、图标旋转、尺寸插值；
  * 3. 落地与真把手**同一次 store 更新**交接（`hold.from` 拨到当下、`instant` 为 true），ghost 同时移除；
  * 4. 兜底：WAAPI 不可用 / `finished` 丢失时，360ms 定时器强制交接，ghost 不残留；
  * 5. resize 直接落地；飞行中展开立刻 cancel；
@@ -18,12 +18,16 @@ import { SidebarFlightLayer } from "../../src/components/AppSidebar/SidebarFligh
 import { useSidebarChromeStore } from "../../src/app/stores/sidebar-chrome-store";
 import { useSidebarStore } from "../../src/app/stores/sidebar-store";
 import {
-  FLIGHT_BACKGROUND_MS,
+  FLIGHT_ICON_START_SCALE,
+  FLIGHT_PLATE_FADE_MS,
   FLIGHT_DURATION_MS,
   FLIGHT_HANDOFF_TIMEOUT_MS,
   FLIGHT_ICON_DELAY_MS,
   FLIGHT_ICON_MS,
   REVEAL_HANDLE_HEIGHT,
+  REVEAL_HANDLE_WIDTH,
+  REVEAL_ICON_BOX_HEIGHT,
+  REVEAL_ICON_BOX_WIDTH,
   resolveRevealCenterY,
 } from "../../src/components/AppSidebar/sidebar-reveal-geometry";
 
@@ -82,10 +86,14 @@ async function render(props: { readonly onRestoreEditorFocus?: () => void } = {}
 const ghost = () => container!.querySelector<HTMLElement>('[data-testid="sidebar-flight-ghost"]');
 
 function beginFlight(
-  overrides: { readonly focusInSidebar?: boolean; readonly holdMs?: number } = {},
+  overrides: {
+    readonly focusInSidebar?: boolean;
+    readonly holdMs?: number;
+    readonly color?: string;
+  } = {},
 ) {
   useSidebarChromeStore.getState().beginCollapse({
-    flightOrigin: { x: 298, y: 22 },
+    flightOrigin: { x: 298, y: 22, color: overrides.color },
     holdMs: overrides.holdMs ?? 900,
     focusInSidebar: overrides.focusInSidebar ?? false,
   });
@@ -137,22 +145,27 @@ describe("ghost 生命周期", () => {
     // 布局在最终位置（不动画 left/top/width/height），位移由 transform 关键帧注入
     const expectedCenterY = resolveRevealCenterY(window.innerHeight, true);
     expect(node.style.top).toBe(`${expectedCenterY - REVEAL_HANDLE_HEIGHT / 2}px`);
-    expect(node.style.height).toBe("64px");
-    expect(node.className).toMatch(/\bw-4\b/u);
-    expect(node.className).toMatch(/\bleft-0\b/u);
+    expect(node.style.height).toBe("60px");
+    expect(node.style.width).toBe("32px");
+    expect(node.style.left).toBe("0.5px");
+    // 落地几何必须与真箭头盒子逐项相同（同屏 32×40，居中在 32×60 里）
+    expect(REVEAL_HANDLE_WIDTH).toBe(32);
+    expect(REVEAL_HANDLE_HEIGHT).toBe(60);
+    expect(REVEAL_ICON_BOX_WIDTH).toBe(32);
+    expect(REVEAL_ICON_BOX_HEIGHT).toBe(40);
   });
 
-  it("五层动画各司其职（X / Y / 形体 / 背景 / 图标）", async () => {
+  it("五层动画各司其职（X / Y / 起飞底色 / 旋转 / 尺寸）", async () => {
     await render();
     await act(async () => beginFlight());
 
     expect(animations).toHaveLength(5);
     const targetCenterY = resolveRevealCenterY(window.innerHeight, true);
-    const [x, y, shape, background, icon] = animations;
+    const [x, y, background, rotation, size] = animations;
 
-    // 外层 X：水平位移到 0（目标中心 x = 8）
+    // 外层 X：水平位移到 0（目标中心 x = 16.5）
     expect(x.keyframes).toEqual([
-      { transform: `translateX(${298 - 8}px)` },
+      { transform: `translateX(${298 - 16.5}px)` },
       { transform: "translateX(0px)" },
     ]);
     expect(x.options.duration).toBe(FLIGHT_DURATION_MS);
@@ -165,24 +178,35 @@ describe("ghost 生命周期", () => {
     ]);
     expect(y.options.easing).toBe("cubic-bezier(0.65,0,0.35,1)");
 
-    // 形体：28×28 → 16×64
-    expect(shape.keyframes).toEqual([
-      { transform: "scale(1.75, 0.4375)" },
-      { transform: "scale(1, 1)" },
-    ]);
-    expect(shape.options.duration).toBe(FLIGHT_DURATION_MS);
+    // 起飞反馈底色淡出，不拉伸为落点底板。
+    expect(background.keyframes).toEqual([{ opacity: 1 }, { opacity: 0 }]);
+    expect(background.options.duration).toBe(FLIGHT_PLATE_FADE_MS);
 
-    // 背景：0–140ms 淡入
-    expect(background.keyframes).toEqual([{ opacity: 0.6 }, { opacity: 1 }]);
-    expect(background.options.duration).toBe(FLIGHT_BACKGROUND_MS);
-
-    // 图标：40–240ms 旋转 180°（‹ 变 ›），不随形体缩放
-    expect(icon.keyframes).toEqual([
+    // 图标：40–240ms 旋转 180°（‹ 变 ›），不随形体非等比缩放
+    expect(rotation.keyframes).toEqual([
       { transform: "rotate(0deg)" },
       { transform: "rotate(180deg)" },
     ]);
-    expect(icon.options.delay).toBe(FLIGHT_ICON_DELAY_MS);
-    expect(icon.options.duration).toBe(FLIGHT_ICON_MS);
+    expect(rotation.options.delay).toBe(FLIGHT_ICON_DELAY_MS);
+    expect(rotation.options.duration).toBe(FLIGHT_ICON_MS);
+
+    // 尺寸：从按钮图标尺度长到 2× 墨迹（scale 1），与飞行同长，落地已是 1
+    expect(size.keyframes).toEqual([
+      { transform: `scale(${FLIGHT_ICON_START_SCALE})` },
+      { transform: "scale(1)" },
+    ]);
+    expect(size.options.duration).toBe(FLIGHT_DURATION_MS);
+    expect(size.options.fill).toBe("both");
+  });
+
+  it("起飞时带走按钮文本色，飞行中回落到箭头静止色", async () => {
+    await render();
+    await act(async () => beginFlight({ color: "rgb(1, 2, 3)" }));
+
+    expect(animations).toHaveLength(6);
+    const color = animations[3];
+    expect(color.keyframes).toEqual([{ color: "rgb(1, 2, 3)" }, { color: "var(--theme-muted)" }]);
+    expect(color.options.duration).toBe(FLIGHT_DURATION_MS);
   });
 
   it("落地：ghost 移除，真把手在同一帧接管停留窗口", async () => {
@@ -193,7 +217,11 @@ describe("ghost 生命周期", () => {
     expect(scheduled.from).toBeGreaterThan(performance.now());
 
     await act(async () => {
-      resolves[2]?.();
+      // 索引：0 X、1 Y、2 底色、3 旋转、4 尺寸（无 originColor 时不生成颜色动画）
+      resolves[3]?.();
+      await sleep(0);
+      expect(ghost()).not.toBeNull();
+      resolves[0]?.();
       await sleep(0);
     });
 

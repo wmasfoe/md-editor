@@ -19,6 +19,7 @@ export interface SidebarFlightRequest {
   readonly id: number;
   readonly originX: number;
   readonly originY: number;
+  readonly originColor?: string;
   readonly holdMs: number;
 }
 
@@ -48,7 +49,11 @@ export interface SidebarChromeState {
   /** 把手触发展开时的焦点托付序号；侧栏顶行「文件」按钮消费它（§3.5） */
   revealFocusRequest: number;
   beginCollapse: (input: {
-    readonly flightOrigin: { readonly x: number; readonly y: number } | null;
+    readonly flightOrigin: {
+      readonly x: number;
+      readonly y: number;
+      readonly color?: string;
+    } | null;
     readonly holdMs: number;
     readonly focusInSidebar: boolean;
   }) => void;
@@ -87,7 +92,13 @@ export const useSidebarChromeStore = create<SidebarChromeState>((set, get) => ({
       lastToggleAt: now,
       focusInSidebar,
       flight: flightOrigin
-        ? { id, originX: flightOrigin.x, originY: flightOrigin.y, holdMs }
+        ? {
+            id,
+            originX: flightOrigin.x,
+            originY: flightOrigin.y,
+            originColor: flightOrigin.color,
+            holdMs,
+          }
         : null,
       hold: flightOrigin
         ? { id, from: landingAt, until: landingAt + holdMs, instant: true }

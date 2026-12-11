@@ -4,19 +4,24 @@
  * @description 折叠态左缘把手（`CollapsedSidebarReveal`）的交互契约（spec §3 / §6 / §8.1 / §9）。
  *
  * 锁住七条：
- * 1. 只在折叠时挂载；容器贴窗口左缘、有标题栏时从 44px 起，视觉 16×64；
+ * 1. 只在折叠时挂载；容器贴窗口左缘、有标题栏时从 44px 起，视觉盒 32×60（2× 定稿档）；
  * 2. 指针进入触发区 120ms 后才显现（滤掉沿左缘路过），离开 240ms 后才消失；
  * 3. 显现是 opacity + `translateX(-6px)→0`，消失只有 opacity（不做位移回缩）；
  * 4. 键盘聚焦即显现，focus 环内收（`outline-offset: -2px`）不被窗口边裁掉；
  * 5. 点击/回车只调用一次 `onReveal`，之后指针离开触发区之前不再闪回；
  * 6. 飞行落地交接必须是「瞬时」相位（无过渡），停留结束后才淡出；
- * 7. 展开时 100ms 淡出（带 `scale(0.96)`）后卸载，不飞回顶行。
+ * 7. 展开时 100ms 淡出（只改变透明度）后卸载，不飞回顶行。
  */
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CollapsedSidebarReveal } from "../../src/components/AppSidebar/CollapsedSidebarReveal";
 import { useSidebarChromeStore } from "../../src/app/stores/sidebar-chrome-store";
+import {
+  REVEAL_HIT_INSET_Y,
+  REVEAL_HANDLE_RADIUS,
+  REVEAL_TRIGGER_WIDTH,
+} from "../../src/components/AppSidebar/sidebar-reveal-geometry";
 
 const mocks = vi.hoisted(() => ({
   settings: { shortcuts: [] as readonly { id: string; key: string; defaultKey: string }[] },
@@ -115,7 +120,7 @@ describe("几何与挂载", () => {
     expect(ui.handle()).toBeNull();
   });
 
-  it("折叠态：容器贴窗口左缘、有标题栏从 44px 起，视觉 16×64", async () => {
+  it("折叠态：容器贴窗口左缘、有标题栏从 44px 起，视觉盒 32×60", async () => {
     const ui = await render();
     const rootNode = container!.querySelector<HTMLElement>(
       '[data-testid="collapsed-sidebar-reveal"]',
@@ -126,10 +131,17 @@ describe("几何与挂载", () => {
     expect(rootNode.getAttribute("data-has-title-bar")).toBe("true");
 
     const handle = ui.handle()!;
-    expect(handle.className).toMatch(/\bh-16\b/u);
-    expect(handle.className).toMatch(/\bw-4\b/u);
-    // 贴边侧直角、外侧 8px 圆角
-    expect(handle.innerHTML).toContain("rounded-r-lg");
+    expect(handle.style.width).toBe("32px");
+    expect(handle.style.height).toBe("60px");
+    expect(handle.style.marginLeft).toBe("0.5px");
+    const path = handle.querySelector("svg path")!;
+    expect(path.getAttribute("fill")).toBe("currentColor");
+    // 2× 墨迹：SVG 盒子 32×40（Tailwind h-10 w-8），viewBox 仍是 1× 坐标
+    const svg = handle.querySelector("svg")!;
+    expect(svg.getAttribute("viewBox")).toBe("0 0 16 20");
+    expect(svg.classList.contains("h-10")).toBe(true);
+    expect(svg.classList.contains("w-8")).toBe(true);
+    expect(svg.classList.contains("-scale-x-100")).toBe(false);
   });
 
   it("无标题栏时贴顶（top-0），不侵占拖拽区", async () => {
@@ -142,12 +154,24 @@ describe("几何与挂载", () => {
     expect(ui.handle()).not.toBeNull();
   });
 
-  it("感应触发区与按钮分离：16px 宽、高度取 240 与 50% 的较小值", async () => {
+  it("感应触发区与按钮分离：32px 宽、高度取 240 与 50% 的较小值", async () => {
     const ui = await render();
     const trigger = ui.trigger()!;
-    expect(trigger.style.width).toBe("16px");
+    expect(REVEAL_TRIGGER_WIDTH).toBe(32);
+    expect(trigger.style.width).toBe("32px");
     expect(trigger.style.height).toBe("min(240px, 50%)");
     expect(trigger.contains(ui.handle())).toBe(true);
+  });
+
+  it("透明命中区宽度跟随视觉盒、上下各外扩 18px（不向右侵入正文）", async () => {
+    const ui = await render();
+    const className = ui.handle()!.className;
+    expect(REVEAL_HIT_INSET_Y).toBe(18);
+    // Tailwind 任意值必须是字面量：常量改了这里必须一起改，单测负责把两边钉在一起
+    expect(className).toContain("after:-top-[18px]");
+    expect(className).toContain("after:-bottom-[18px]");
+    expect(className).toContain("after:inset-x-0");
+    expect(className).not.toContain("after:-right-2");
   });
 });
 
@@ -178,6 +202,15 @@ describe("显现 / 消失时序", () => {
     const handle = ui.handle()!;
     expect(handle.className).toMatch(/transition-\[opacity\]/u);
     expect(handle.className).toMatch(/translate-x-0/u);
+  });
+
+  it("静止态：宽窗隐藏、窄窗 32% 常驻（可点击）且不被推出窗口左缘", async () => {
+    const ui = await render();
+    const className = ui.handle()!.className;
+    expect(className).toMatch(/\bopacity-0\b/u);
+    expect(className).toMatch(/max-\[959px\]:opacity-\[0\.32\]/u);
+    expect(className).toMatch(/max-\[959px\]:translate-x-0/u);
+    expect(className).toMatch(/max-\[959px\]:pointer-events-auto/u);
   });
 
   it("显现时从 translateX(-6px) 滑入", async () => {
@@ -236,9 +269,9 @@ describe("命中与交互", () => {
     expect(ring).not.toBeNull();
     expect(ring.getAttribute("aria-hidden")).toBe("true");
     expect(ring.className).toMatch(/\bpointer-events-none\b/u);
-    // 内收 2px（等价 outline-offset: -2px）+ 同心圆角 6px（8 − 2）
-    expect(ring.className).toMatch(/inset-\[2px\]/u);
-    expect(ring.className).toMatch(/rounded-\[6px\]/u);
+    // 内收 2px（等价 outline-offset: -2px）+ 同心圆角 12px（跟随 2× 视觉盒）
+    expect(ring.className).toMatch(/inset-0/u);
+    expect(ring.className).toContain(`rounded-r-[${REVEAL_HANDLE_RADIUS}px]`);
     expect(ring.className).toMatch(/\bborder-2\b/u);
     expect(ring.className).toMatch(/border-\[var\(--theme-primary\)\]/u);
     // 只有键盘焦点才显现（group-focus-visible），默认透明
@@ -256,13 +289,13 @@ describe("命中与交互", () => {
     expect(className).not.toMatch(/focus-visible:outline-offset/u);
   });
 
-  it("焦点环叠层压在 chrome 面与 hover 叠层之上（DOM 顺序紧接在图标之前）", async () => {
+  it("焦点环为独立叠层（DOM 顺序紧接在图标之前）", async () => {
     const ui = await render();
     const button = ui.handle()!;
     const ids = [...button.children].map(
       (child) => child.getAttribute("data-testid") ?? child.tagName,
     );
-    expect(ids).toEqual(["SPAN", "SPAN", "sidebar-reveal-focus-ring", "SPAN"]);
+    expect(ids).toEqual(["sidebar-reveal-focus-ring", "SPAN"]);
   });
 
   it("键盘聚焦/失焦由按钮驱动，环自身不是焦点停靠点", async () => {
@@ -326,12 +359,12 @@ describe("停留窗口与交接", () => {
 });
 
 describe("展开退场", () => {
-  it("展开时 100ms 淡出（scale(0.96)，origin 左中）后卸载", async () => {
+  it("展开时 100ms 淡出后卸载", async () => {
     const ui = await render();
     await act(async () => ui.rerender({ isCollapsed: false }));
     expect(ui.phase()).toBe("exiting");
     const handle = ui.handle()!;
-    expect(handle.className).toMatch(/scale-\[0\.96\]/u);
+    expect(handle.className).not.toMatch(/scale-\[0\.96\]/u);
     expect(handle.className).toMatch(/origin-left/u);
     expect(handle.className).toMatch(/duration-100/u);
 

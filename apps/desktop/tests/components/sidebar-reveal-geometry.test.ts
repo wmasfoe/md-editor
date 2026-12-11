@@ -8,19 +8,32 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  FLIGHT_ICON_START_SCALE,
   REVEAL_HANDLE_CENTER_X,
   REVEAL_HANDLE_HEIGHT,
+  REVEAL_HANDLE_INSET_X,
+  REVEAL_HANDLE_RADIUS,
   REVEAL_HANDLE_WIDTH,
   REVEAL_HINT_SEEN_STORAGE_KEY,
+  REVEAL_HIT_HEIGHT,
+  REVEAL_HIT_INSET_Y,
+  REVEAL_HIT_WIDTH,
   REVEAL_HOLD_FIRST_MS,
   REVEAL_HOLD_MS,
+  REVEAL_ICON_BOX_HEIGHT,
+  REVEAL_ICON_BOX_WIDTH,
+  REVEAL_ICON_INK_CENTER_X,
+  REVEAL_ICON_INK_HEIGHT,
+  REVEAL_ICON_INK_WIDTH,
   REVEAL_TRIGGER_MAX_HEIGHT,
+  REVEAL_TRIGGER_WIDTH,
   SIDEBAR_TITLE_BAR_HEIGHT,
   readRevealHintSeen,
   readCollapseButtonCenter,
   resolveHoldMs,
   resolveRevealBodyTop,
   resolveRevealCenterY,
+  resolveRevealHandleTop,
   resolveTriggerZoneHeight,
   writeRevealHintSeen,
 } from "../../src/components/AppSidebar/sidebar-reveal-geometry";
@@ -35,12 +48,25 @@ afterEach(() => {
 });
 
 describe("把手几何", () => {
-  it("视觉 16×64，中心 x 为 8（贴窗口左缘内缩 0）", () => {
-    expect(REVEAL_HANDLE_WIDTH).toBe(16);
-    expect(REVEAL_HANDLE_HEIGHT).toBe(64);
-    expect(REVEAL_HANDLE_CENTER_X).toBe(8);
-    // 高宽比 4:1，纵向把手
-    expect(REVEAL_HANDLE_HEIGHT / REVEAL_HANDLE_WIDTH).toBe(4);
+  it("视觉盒 32×60（2× 定稿档），中心 x 为 16.5", () => {
+    expect(REVEAL_HANDLE_WIDTH).toBe(32);
+    expect(REVEAL_HANDLE_HEIGHT).toBe(60);
+    expect(REVEAL_HANDLE_INSET_X).toBe(0.5);
+    expect(REVEAL_HANDLE_CENTER_X).toBe(16.5);
+    // 右侧圆角随高度放大到 12px（1× 为 6px）
+    expect(REVEAL_HANDLE_RADIUS).toBe(12);
+  });
+
+  it("箭头盒子 32×40，墨迹包围盒是 1× 的两倍（宽 13.81 / 高 32.976）", () => {
+    expect(REVEAL_ICON_BOX_WIDTH).toBe(32);
+    expect(REVEAL_ICON_BOX_HEIGHT).toBe(40);
+    expect(REVEAL_ICON_INK_WIDTH).toBeCloseTo(13.81, 2);
+    expect(REVEAL_ICON_INK_HEIGHT).toBeCloseTo(32.976, 2);
+    expect(REVEAL_ICON_INK_CENTER_X).toBeCloseTo(14.915, 3);
+    // 墨迹不是居中于盒子：中心比盒子中心（16）偏左 1.085，像素比对必须用它
+    expect(REVEAL_ICON_BOX_WIDTH / 2 - REVEAL_ICON_INK_CENTER_X).toBeCloseTo(1.085, 3);
+    // 墨迹在 40px 高的盒子里上下各留 3.5px
+    expect((REVEAL_ICON_BOX_HEIGHT - REVEAL_ICON_INK_HEIGHT) / 2).toBeCloseTo(3.512, 2);
   });
 
   it("有标题栏时正文区从 44px 起算，无标题栏贴顶", () => {
@@ -53,6 +79,26 @@ describe("把手几何", () => {
     expect(resolveRevealCenterY(720, true)).toBe(382);
     expect(resolveRevealCenterY(520, true)).toBe(282);
     expect(resolveRevealCenterY(600, false)).toBe(300);
+  });
+
+  it("视觉盒左上角 = 中心 y 减半盒高（60 / 2 = 30）", () => {
+    expect(resolveRevealHandleTop(720, true)).toBe(352);
+    expect(resolveRevealHandleTop(520, true)).toBe(252);
+    expect(resolveRevealHandleTop(600, false)).toBe(270);
+  });
+
+  it("命中区 32×96 以视觉盒为中心：上下各扩 18、不再向右外扩", () => {
+    expect(REVEAL_TRIGGER_WIDTH).toBe(32);
+    expect(REVEAL_HIT_WIDTH).toBe(REVEAL_HANDLE_WIDTH);
+    expect(REVEAL_HIT_HEIGHT).toBe(96);
+    expect(REVEAL_HIT_INSET_Y).toBe(18);
+  });
+
+  it("飞行起飞尺度 = 顶栏 chevron 的墨迹高度 / 2× 箭头墨迹高度", () => {
+    // 14px 图标盒 × (13.5 / 24) 墨迹高 ≈ 7.875 → 7.875 / 32.976
+    expect(FLIGHT_ICON_START_SCALE).toBeCloseTo(0.2388, 4);
+    expect(FLIGHT_ICON_START_SCALE).toBeGreaterThan(0.2);
+    expect(FLIGHT_ICON_START_SCALE).toBeLessThan(0.25);
   });
 
   it("触发区高度取 240 与正文区 50% 的较小值", () => {
@@ -108,9 +154,25 @@ describe("收起按钮矩形（飞行起点）", () => {
     button.getBoundingClientRect = () =>
       ({ left: 284, top: 8, width: 28, height: 28, x: 284, y: 8 }) as DOMRect;
     document.body.append(button);
-    expect(readCollapseButtonCenter()).toEqual({ x: 298, y: 22 });
+    expect(readCollapseButtonCenter()).toMatchObject({ x: 298, y: 22 });
 
     button.getBoundingClientRect = () => ({ left: 0, top: 0, width: 0, height: 0 }) as DOMRect;
     expect(readCollapseButtonCenter()).toBeNull();
+  });
+
+  it("优先取按钮内图标的中心（ghost 从图标墨迹起飞），并带走文本色", () => {
+    const button = document.createElement("button");
+    button.setAttribute("data-sidebar-collapse-button", "");
+    // 28×28 命中槽内居中的 14×14 chevron，中心与槽中心重合
+    button.getBoundingClientRect = () =>
+      ({ left: 284, top: 8, width: 28, height: 28, x: 284, y: 8 }) as DOMRect;
+    button.style.color = "rgb(1, 2, 3)";
+    const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    icon.getBoundingClientRect = () =>
+      ({ left: 291, top: 15, width: 14, height: 14, x: 291, y: 15 }) as DOMRect;
+    button.append(icon);
+    document.body.append(button);
+
+    expect(readCollapseButtonCenter()).toMatchObject({ x: 298, y: 22, color: "rgb(1, 2, 3)" });
   });
 });

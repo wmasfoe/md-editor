@@ -1,23 +1,27 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronLeftIcon } from "@heroicons/react/24/outline";
 import { useTranslation } from "@md-editor/i18n";
 import { useSidebarChromeStore } from "../../app/stores/sidebar-chrome-store";
 import { useSidebarStore } from "../../app/stores/sidebar-store";
 import { cx } from "../../lib/cx";
+import { SidebarRevealArrow } from "./SidebarRevealArrow";
 import {
-  FLIGHT_BACKGROUND_MS,
   FLIGHT_DURATION_MS,
   FLIGHT_HANDOFF_TIMEOUT_MS,
   FLIGHT_ICON_DELAY_MS,
   FLIGHT_ICON_MS,
+  FLIGHT_ICON_START_SCALE,
+  FLIGHT_PLATE_FADE_MS,
+  FLIGHT_PLATE_SIZE,
   REVEAL_HANDLE_CENTER_X,
   REVEAL_HANDLE_HEIGHT,
-  resolveRevealCenterY,
+  REVEAL_HANDLE_INSET_X,
+  REVEAL_HANDLE_WIDTH,
+  resolveRevealHandleTop,
 } from "./sidebar-reveal-geometry";
-import { REVEAL_SURFACE_CLASS } from "./sidebar-reveal-visuals";
+import { FLIGHT_PLATE_CLASS } from "./sidebar-reveal-visuals";
 
 export interface SidebarFlightLayerProps {
-  /** 有悬浮标题栏时落点从顶栏下方 44px 起算，与真把手共用同一套几何 */
+  /** 有悬浮标题栏时落点从顶栏下方 44px 起算，与真箭头共用同一套几何 */
   readonly hasTitleBar: boolean;
   /** 收起瞬间焦点原本在侧栏里时，把焦点交还编辑器（§9） */
   readonly onRestoreEditorFocus?: () => void;
@@ -26,14 +30,20 @@ export interface SidebarFlightLayerProps {
 /**
  * 收起飞行动效的共享浮层（根层，`fixed inset-0 z-[40] pointer-events-none`）。
  *
- * 元素关系刻意是「ghost 接管，不搬真按钮」（§7.1）：收起按钮在侧栏顶行、把手在窗口左缘，
- * 两者分属不同组件树，搬动真节点会牵扯布局与命中区。这里只读一次按钮矩形，
- * 让一个同外观的 ghost 从按钮位置沿弧线飞到把手落点，然后与真把手同帧交接。
+ * 元素关系刻意是「ghost 接管，不搬真按钮」（§5.2.1）：顶栏收起按钮是原 `ChevronLeft`
+ * 图标（§5.1），左缘箭头是 112° 填充路径（§5.2.1），两者分属不同组件树，
+ * 搬动真节点会牵扯布局与命中区。这里只读一次按钮（图标）矩形，让一颗同形于**落地端**的 ghost
+ * 从按钮位置沿弧线飞到箭头落点，然后与真箭头同帧交接。
+ *
+ * **不做形体形变**。旧 ghost 把按钮 `scale(1.75, 0.4375)` 拉成 `16 × 64` 底板、
+ * 落地还带一圈 0.5px 环线；现在视觉只剩一条墨迹，起飞处只留 `28 × 28` 的按钮反馈底色，
+ * 在 `0–140ms` 内退掉。箭头本身只做**等比缩放 + 旋转**：
+ * 起飞时按顶栏 chevron 的墨迹尺度（`FLIGHT_ICON_START_SCALE ≈ 0.24×`）出现，
+ * 全程长到 `scale(1)`（= 2× 墨迹 `32 × 40`），落地时几何与真箭头逐像素一致。
  *
  * 三层嵌套产生弧线：外层 X 用「先快后缓」（先贴向左缘）、中层 Y 用「起步慢」，
- * 合起来是先向左、再向下钩进左缘的轨迹，而不是直线。形体与图标各自独立成层：
- * 形体 `scale(1.75, 0.4375) → scale(1, 1)`（28×28 → 16×64），图标只做 180° 旋转、
- * 不随形体拉伸。
+ * 合起来是先向左、再向下钩进左缘的轨迹，而不是直线。图标只做 180° 旋转（‹ 变 ›），
+ * 不随任何容器做非等比缩放。
  *
  * 只用 `Element.animate`（WAAPI，WKWebView / WebView2 均支持），只动 transform / opacity，
  * 不动 left / top / width / height，不引任何动画库。
@@ -47,7 +57,8 @@ export function SidebarFlightLayer({ hasTitleBar, onRestoreEditorFocus }: Sideba
 
   const xLayerRef = useRef<HTMLDivElement>(null);
   const yLayerRef = useRef<HTMLDivElement>(null);
-  const shapeRef = useRef<HTMLSpanElement>(null);
+  const plateRef = useRef<HTMLSpanElement>(null);
+  const scaleRef = useRef<HTMLSpanElement>(null);
   const iconRef = useRef<HTMLSpanElement>(null);
 
   const [announcement, setAnnouncement] = useState("");
@@ -63,7 +74,7 @@ export function SidebarFlightLayer({ hasTitleBar, onRestoreEditorFocus }: Sideba
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
-  // 展开 / 任意打断：立刻 cancel() 幽灵与停留窗口（§7.4）。
+  // 展开 / 任意打断：立刻 cancel() 幽灵与停留窗口（§5.2.1 打断）。
   useEffect(() => {
     if (!isSidebarVisible) {
       return;
@@ -86,7 +97,8 @@ export function SidebarFlightLayer({ hasTitleBar, onRestoreEditorFocus }: Sideba
     return () => window.cancelAnimationFrame(frame);
   }, [announcementId, focusInSidebar, onRestoreEditorFocus, t]);
 
-  const targetCenterY = resolveRevealCenterY(viewportHeight, hasTitleBar);
+  const targetTop = resolveRevealHandleTop(viewportHeight, hasTitleBar);
+  const targetCenterY = targetTop + REVEAL_HANDLE_HEIGHT / 2;
 
   useEffect(() => {
     if (!flight) {
@@ -94,9 +106,10 @@ export function SidebarFlightLayer({ hasTitleBar, onRestoreEditorFocus }: Sideba
     }
     const xLayer = xLayerRef.current;
     const yLayer = yLayerRef.current;
-    const shape = shapeRef.current;
+    const plate = plateRef.current;
+    const scale = scaleRef.current;
     const icon = iconRef.current;
-    if (!xLayer || !yLayer || !shape || !icon) {
+    if (!xLayer || !yLayer || !plate || !scale || !icon) {
       return;
     }
 
@@ -104,7 +117,7 @@ export function SidebarFlightLayer({ hasTitleBar, onRestoreEditorFocus }: Sideba
     const dy = flight.originY - targetCenterY;
     const animations: Animation[] = [];
     let settled = false;
-    /** 落地交接：清 ghost，并让真把手在同一帧接管（同一个 store 更新） */
+    /** 落地交接：清 ghost，并让真箭头在同一帧接管（同一个 store 更新） */
     const settle = () => {
       if (settled) return;
       settled = true;
@@ -127,42 +140,56 @@ export function SidebarFlightLayer({ hasTitleBar, onRestoreEditorFocus }: Sideba
     };
 
     // 外层 X：先快后缓，先把按钮「贴向左缘」
-    run(xLayer, [{ transform: `translateX(${dx}px)` }, { transform: "translateX(0px)" }], {
-      duration: FLIGHT_DURATION_MS,
-      easing: "cubic-bezier(0.22,1,0.36,1)",
-      fill: "both",
-    });
+    const flightAnimation = run(
+      xLayer,
+      [{ transform: `translateX(${dx}px)` }, { transform: "translateX(0px)" }],
+      {
+        duration: FLIGHT_DURATION_MS,
+        easing: "cubic-bezier(0.22,1,0.36,1)",
+        fill: "both",
+      },
+    );
     // 中层 Y：起步慢，产生「再向下钩」的弧
     run(yLayer, [{ transform: `translateY(${dy}px)` }, { transform: "translateY(0px)" }], {
       duration: FLIGHT_DURATION_MS,
       easing: "cubic-bezier(0.65,0,0.35,1)",
       fill: "both",
     });
-    // 形体层：28×28 → 16×64，origin center
-    const shapeAnimation = run(
-      shape,
-      [{ transform: "scale(1.75, 0.4375)" }, { transform: "scale(1, 1)" }],
-      { duration: FLIGHT_DURATION_MS, easing: "cubic-bezier(0.22,1,0.36,1)", fill: "both" },
-    );
-    // 背景层：0–140ms 由半透明淡入到 chrome + 0.5px 环（与形体层同一节点，不同属性）
-    run(shape, [{ opacity: 0.6 }, { opacity: 1 }], {
-      duration: FLIGHT_BACKGROUND_MS,
+    // 起飞底色层：沿用按钮的 28×28 按下反馈面，0–140ms 退掉，落地只剩箭头。
+    // 这是**唯一**会消失的层；不做任何 scale，因此不会出现「被拉成底板」的形变。
+    run(plate, [{ opacity: 1 }, { opacity: 0 }], {
+      duration: FLIGHT_PLATE_FADE_MS,
       easing: "ease-out",
       fill: "both",
     });
-    // 图标层：40–240ms 旋转 180°（‹ 变 ›），不随形体缩放
+    // 起飞颜色取自真实按钮，落地前回到箭头静止色。
+    if (flight.originColor) {
+      run(icon, [{ color: flight.originColor }, { color: "var(--theme-muted)" }], {
+        duration: FLIGHT_DURATION_MS,
+        fill: "both",
+      });
+    }
+    // 图标层：40–240ms 旋转 180°（‹ 变 ›），不随任何容器做非等比缩放
     run(icon, [{ transform: "rotate(0deg)" }, { transform: "rotate(180deg)" }], {
       duration: FLIGHT_ICON_MS,
       delay: FLIGHT_ICON_DELAY_MS,
       easing: "cubic-bezier(0.45,0,0.2,1)",
       fill: "both",
     });
+    // 尺寸层：起飞时按顶栏图标墨迹尺度出现，`320ms` 长到 2× 墨迹（scale 1）。
+    // 与旋转分两层：同为 transform，同元素上会被后面的 keyframes 覆盖。
+    // 缓动与 X 一致（先快后缓）：起飞时尺寸快速到位，避免 28×28 底色退场时露出过小的箭头。
+    run(scale, [{ transform: `scale(${FLIGHT_ICON_START_SCALE})` }, { transform: "scale(1)" }], {
+      duration: FLIGHT_DURATION_MS,
+      easing: "cubic-bezier(0.22,1,0.36,1)",
+      fill: "both",
+    });
 
     // `animation.finished` 在个别 WebView 上可能丢失：定时器兜底强制交接，
     // 保证 ghost 绝不会残留成一颗幽灵按钮。
     const timeout = window.setTimeout(settle, FLIGHT_HANDOFF_TIMEOUT_MS);
-    if (shapeAnimation) {
-      void shapeAnimation.finished.then(settle).catch(() => undefined);
+    if (flightAnimation) {
+      void flightAnimation.finished.then(settle).catch(() => undefined);
     }
 
     return () => {
@@ -182,19 +209,41 @@ export function SidebarFlightLayer({ hasTitleBar, onRestoreEditorFocus }: Sideba
           <div
             data-testid="sidebar-flight-ghost"
             data-flight-id={flight.id}
-            className="pointer-events-none fixed left-0 w-4"
-            style={{ top: targetCenterY - REVEAL_HANDLE_HEIGHT / 2, height: REVEAL_HANDLE_HEIGHT }}
+            className="pointer-events-none fixed text-[var(--theme-muted)]"
+            style={{
+              left: REVEAL_HANDLE_INSET_X,
+              top: targetTop,
+              width: REVEAL_HANDLE_WIDTH,
+              height: REVEAL_HANDLE_HEIGHT,
+            }}
           >
             <div ref={xLayerRef} className="pointer-events-none absolute inset-0">
               <div ref={yLayerRef} className="pointer-events-none absolute inset-0">
-                {/* 形体 + 背景层：只做 scale / opacity，不承载图标 */}
-                <span ref={shapeRef} className={cx(REVEAL_SURFACE_CLASS, "origin-center")} />
-                <span className="pointer-events-none absolute inset-0 grid translate-x-[0.5px] place-items-center">
-                  <span ref={iconRef} className="pointer-events-none grid place-items-center">
-                    <ChevronLeftIcon
-                      aria-hidden="true"
-                      className="size-3.5 shrink-0 fill-none stroke-[1.5]"
-                    />
+                {/* 起飞底色：28×28 圆角面，与按钮按下时的反馈面同色同形。
+                    以箭头盒中心为原点居中，因此 t=0 正好覆盖原按钮。 */}
+                <span
+                  ref={plateRef}
+                  className={cx(
+                    FLIGHT_PLATE_CLASS,
+                    "left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2",
+                  )}
+                  style={{ width: FLIGHT_PLATE_SIZE, height: FLIGHT_PLATE_SIZE }}
+                />
+                {/* 箭头：与真箭头同一笔形（左向镜像），起飞按按钮图标尺度、落地长到 2× 墨迹；
+                    旋转与缩放在两层不同的 span 上，互不覆盖（两个 data-testid 供 e2e 冻结时间轴采样） */}
+                <span className="pointer-events-none absolute inset-0 grid place-items-center">
+                  <span
+                    ref={scaleRef}
+                    data-testid="sidebar-flight-arrow-scale"
+                    className="pointer-events-none block origin-center"
+                  >
+                    <span
+                      ref={iconRef}
+                      data-testid="sidebar-flight-arrow-rotate"
+                      className="pointer-events-none block origin-center"
+                    >
+                      <SidebarRevealArrow direction="left" />
+                    </span>
                   </span>
                 </span>
               </div>
