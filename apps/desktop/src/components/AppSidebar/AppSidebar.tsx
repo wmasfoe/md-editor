@@ -246,6 +246,9 @@ export function AppSidebar({
                 onChange={(event) => setFileSearchQuery(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key === "Escape") {
+                    // 只关搜索栏这一层：`preventDefault` 让窄窗抽屉的 Escape 监听
+                    // 视为「已被最内层消费」，不再顺手收起整个侧栏（只读体检 #5）。
+                    event.preventDefault();
                     setFileSearchQuery("");
                     setIsFileSearchOpen(false);
                   }
