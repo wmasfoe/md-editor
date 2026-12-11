@@ -332,7 +332,8 @@ function MainWebEditorApp({
   const handleSave = useCallback(async () => {
     if (activeFilePath && webFileSystem.hasOpenedFolder()) {
       try {
-        ports?.flushPendingEdits();
+        // 真正的落盘路径：提交单元格编辑 + 回收本编辑器写入的段末悬空硬换行标记。
+        ports?.flushPendingEdits({ normalizeHardBreaks: true });
         const execution = await executeDocumentSave(documentState, async (checkpoint) => {
           await webFileSystem.writeFile(activeFilePath, checkpoint.markdownLf);
           return {
@@ -350,9 +351,11 @@ function MainWebEditorApp({
         showToast(t("toasts.saveFailed", { error: getErrorMessage(err) }));
       }
     } else {
-      saveDraft(currentMarkdown);
+      // 无文件：草稿同样先 flush 再取最新快照（避免把悬空标记写进草稿）。
+      ports?.flushPendingEdits({ normalizeHardBreaks: true });
+      saveDraft(documentState.getSnapshot().markdown);
     }
-  }, [activeFilePath, currentMarkdown, documentState, ports, showToast, t]);
+  }, [activeFilePath, documentState, ports, showToast, t]);
 
   // 新建文件或文件夹
   const handleCreateItem = useCallback(
@@ -406,14 +409,15 @@ function MainWebEditorApp({
   const handleExport = useCallback(() => {
     const filename = activeFilePath ? activeFilePath.split("/").pop()! : "inkpoint-document.md";
     // 导出前 flush（单元格编辑 + 硬换行标记规范化），导出字节与编辑器一致。
-    ports?.flushPendingEdits();
+    ports?.flushPendingEdits({ normalizeHardBreaks: true });
     exportMarkdown(documentState.getSnapshot().markdown, filename);
     showToast(t("toasts.exportedDoc", { filename }));
   }, [activeFilePath, documentState, ports, showToast, t]);
 
   // 复制 Markdown 到剪贴板
   const handleCopy = async () => {
-    const ok = await copyMarkdown(currentMarkdown);
+    ports?.flushPendingEdits({ normalizeHardBreaks: true });
+    const ok = await copyMarkdown(documentState.getSnapshot().markdown);
     if (ok) {
       setIsCopied(true);
       showToast(t("toasts.copySuccess"));

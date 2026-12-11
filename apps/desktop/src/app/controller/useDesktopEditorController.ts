@@ -183,7 +183,7 @@ export function useDesktopEditorController({
       },
       exportHtml: async () => {
         // 导出前先 flush（单元格编辑 + 硬换行标记规范化），导出字节与源码模式一致。
-        flushRendererEdits(getRendererPorts);
+        flushRendererEdits(getRendererPorts, { normalizeHardBreaks: true });
         const activeDocSnapshot = runtime.document.getSnapshot();
         const styling = resolveExportStyling(settings);
         const result = await exportDocumentAsHtml(
@@ -202,7 +202,7 @@ export function useDesktopEditorController({
         }
       },
       exportPdf: async () => {
-        flushRendererEdits(getRendererPorts);
+        flushRendererEdits(getRendererPorts, { normalizeHardBreaks: true });
         const activeDocSnapshot = runtime.document.getSnapshot();
         const styling = resolveExportStyling(settings);
         const result = await exportDocumentAsPdf(

@@ -24,7 +24,7 @@ import {
 } from "@codemirror/state";
 import { editorModeField } from "../../mode.ts";
 import { buildLayers, innermostLeaf, lineContentStart } from "./block-prefix.ts";
-import { trailingHardBreakBackslash } from "./hard-break.ts";
+import { trailingLiteralBackslash } from "./hard-break.ts";
 import { separatorAt } from "./paragraph-separator.ts";
 
 /** 段落合并计划（与 Enter 计划同形：单事务派发）。 */
@@ -89,7 +89,8 @@ export function paragraphJoinPlan(
     // 上一段末行本身带硬换行时，换行里的反斜杠要保留：只删分隔行的换行，
     // 两段以硬换行相连（不把反斜杠的换行也删掉，否则反斜杠会去转义下一段首字符）。
     // 此时保留当前行的容器前缀（引用 `> ` 不能被吃掉，否则引用竖线在续行断开）。
-    const hardBreak = trailingHardBreakBackslash(state, previousContent.number);
+    // 只用形状判断（不删字节）：保留换行后该反斜杠会成为真正的硬换行。
+    const hardBreak = trailingLiteralBackslash(state, previousContent.number);
     const from = hardBreak === null ? previousContent.to : previousContent.to + 1;
     const to = hardBreak ? line.from : contentStart;
     const removed = to - from;

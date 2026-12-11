@@ -10,9 +10,14 @@
 import type { EditorState, StateEffect, Transaction, TransactionSpec } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { flushActiveTableCell } from "../wysiwyg/widgets/table/index.ts";
-import { normalizeDanglingHardBreaks } from "../wysiwyg/editing/hard-break.ts";
+import { normalizeTrackedHardBreaks } from "../wysiwyg/editing/hard-break.ts";
 import type { CodeMirrorRendererController } from "./controller.ts";
-import type { CodeMirrorRenderer, RendererViewAdapter, RendererViewFactoryInput } from "./types.ts";
+import type {
+  CodeMirrorRenderer,
+  FlushPendingEditsOptions,
+  RendererViewAdapter,
+  RendererViewFactoryInput,
+} from "./types.ts";
 
 export class DomRendererViewAdapter implements RendererViewAdapter {
   readonly #view: EditorView;
@@ -157,11 +162,11 @@ export class DomRendererViewAdapter implements RendererViewAdapter {
     }
   }
 
-  flushPendingEdits(): boolean {
-    // 先提交单元格编辑，再做持久化前的规范化（块末悬空硬换行反斜杠是错误产物，
-    // 见 hard-break.ts）；两者都是普通可撤销编辑，源码模式与文件内容保持一致。
+  flushPendingEdits(options: FlushPendingEditsOptions = {}): boolean {
+    // 单元格编辑总是先提交；段末悬空硬换行标记只允许在落盘 / 导出前回收
+    // （调用方显式传 normalizeHardBreaks，切模式 / 普通命令不会改写文档）。
     const cellCommitted = flushActiveTableCell(this.#view);
-    const normalized = normalizeDanglingHardBreaks(this.#view);
+    const normalized = options.normalizeHardBreaks ? normalizeTrackedHardBreaks(this.#view) : false;
     return cellCommitted || normalized;
   }
 

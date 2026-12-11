@@ -12,7 +12,9 @@ for (const direction of ["down", "up"] as const) {
     await openFullApp(page);
     await loadDoc(page, source);
     await expect(page.locator(".cm-md-mermaid-block")).toHaveCount(1);
-    await setCaret(page, direction === "down" ? start - 1 : end + 1);
+    // 块前的空行是折叠的分隔行（不可停靠）：向下从上一段末一次按键进入块；
+    // 向上仍从块后的空行（会被吸附到下一段首）一次按键回到块末。
+    await setCaret(page, direction === "down" ? start - 2 : end + 1);
     await page.keyboard.press(direction === "down" ? "ArrowDown" : "ArrowUp");
     await expect(page.locator(".cm-md-marker--mermaid").first()).toBeVisible();
     await expect

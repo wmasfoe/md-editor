@@ -166,6 +166,7 @@ export const WYSIWYG_DOMAIN_MEMBERS = {
     "paragraph-separator.ts",
     "paragraph-join.ts",
     "hard-break.ts",
+    "literal-records.ts",
     "list-renumber.ts",
     "block-prefix.ts",
     "markdown-formatting.ts",

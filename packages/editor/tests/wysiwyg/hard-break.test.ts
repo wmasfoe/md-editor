@@ -19,10 +19,11 @@ import { createWysiwygProjectionExtensions } from "../../src/wysiwyg/index.ts";
 import {
   HARD_BREAK_MARKER_CLASS,
   canonicalizeHardBreakSelection,
-  danglingHardBreakBackslashes,
+  danglingTrackedHardBreaks,
   hardBreakRanges,
-  normalizeDanglingHardBreaks,
+  normalizeTrackedHardBreaks,
   restoreHardBreaksInPastedText,
+  trackedHardBreakMarks,
 } from "../../src/wysiwyg/editing/hard-break.ts";
 
 beforeAll(() => {
@@ -185,47 +186,74 @@ describe("正文 Shift+Enter：CommonMark 硬换行", () => {
   });
 });
 
-describe("段末悬空反斜杠：保存 / 导出前规范化", () => {
-  it("段末悬空反斜杠被真正删掉（一次可撤销编辑），真正的硬换行不动", () => {
-    const dangling = createHarness("甲\\\n\n乙", 1);
+describe("段末悬空反斜杠：只回收本编辑器写入的标记（持久化 / 导出前）", () => {
+  it("Shift+Enter 在段末写下的标记会被回收（可撤销），撤销后标记恢复", () => {
+    // `甲` + Shift+Enter：段落到此结束，反斜杠在 CommonMark 里是字面字符（错误产物）。
+    const { view, destroy } = createHarness("甲", 1);
     try {
-      expect(danglingHardBreakBackslashes(dangling.view.state)).toEqual([1]);
-      expect(normalizeDanglingHardBreaks(dangling.view)).toBe(true);
-      expect(dangling.view.state.doc.toString()).toBe("甲\n\n乙");
-      undo({
-        state: dangling.view.state,
-        dispatch: (transaction) => dangling.view.dispatch(transaction),
-      });
-      expect(dangling.view.state.doc.toString()).toBe("甲\\\n\n乙");
+      pressKey(view, "Enter", true);
+      expect(view.state.doc.toString()).toBe("甲\\\n");
+      expect(trackedHardBreakMarks(view.state)).toHaveLength(1);
+      expect(danglingTrackedHardBreaks(view.state)).toEqual([1]);
+      expect(normalizeTrackedHardBreaks(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe("甲\n");
+      undo({ state: view.state, dispatch: (transaction) => view.dispatch(transaction) });
+      expect(view.state.doc.toString()).toBe("甲\\\n");
+      expect(danglingTrackedHardBreaks(view.state)).toEqual([1]);
     } finally {
-      dangling.destroy();
+      destroy();
     }
+  });
 
+  it("用户手写的行尾反斜杠是内容：一个字节都不动（路径 / 标题 / 列表 / 引用）", () => {
+    for (const doc of ["路径 D:\\", "路径 D:\\\n\n乙", "# 标题\\", "- 项目\\", "> 引用 C:\\"]) {
+      const { view, destroy } = createHarness(doc, 0);
+      try {
+        expect(trackedHardBreakMarks(view.state)).toHaveLength(0);
+        expect(danglingTrackedHardBreaks(view.state)).toEqual([]);
+        expect(normalizeTrackedHardBreaks(view)).toBe(false);
+        expect(view.state.doc.toString()).toBe(doc);
+      } finally {
+        destroy();
+      }
+    }
+  });
+
+  it("真正的硬换行（HardBreak 节点）不在回收集合里；代码块里的反斜杠同样不动", () => {
     const real = createHarness("甲\\\n乙", 3);
     try {
-      expect(danglingHardBreakBackslashes(real.view.state)).toEqual([]);
-      expect(normalizeDanglingHardBreaks(real.view)).toBe(false);
+      expect(danglingTrackedHardBreaks(real.view.state)).toEqual([]);
+      expect(normalizeTrackedHardBreaks(real.view)).toBe(false);
       expect(real.view.state.doc.toString()).toBe("甲\\\n乙");
     } finally {
       real.destroy();
     }
-  });
-
-  it("源码模式 / 代码块里的反斜杠是用户内容，不改写", () => {
-    const source = createHarness("甲\\\n\n乙", 1);
-    try {
-      source.view.dispatch({ effects: setEditorModeEffect.of("source") });
-      expect(normalizeDanglingHardBreaks(source.view)).toBe(false);
-      expect(source.view.state.doc.toString()).toBe("甲\\\n\n乙");
-    } finally {
-      source.destroy();
-    }
     const code = createHarness("```\ncode\\\n```\n", 0);
     try {
-      expect(normalizeDanglingHardBreaks(code.view)).toBe(false);
+      expect(normalizeTrackedHardBreaks(code.view)).toBe(false);
       expect(code.view.state.doc.toString()).toBe("```\ncode\\\n```\n");
     } finally {
       code.destroy();
+    }
+  });
+
+  it("用户手写的段末反斜杠在所见即所得里保持可见；只有本编辑器写入的标记才隐藏", () => {
+    const typed = createHarness("路径 D:\\\n\n乙", 0);
+    try {
+      // 用户内容：照常显示（不被当作硬换行标记隐藏）。
+      expect(lineTexts(typed.view)[0]).toBe("路径 D:\\");
+    } finally {
+      typed.destroy();
+    }
+    const marker = createHarness("甲", 1);
+    try {
+      pressKey(marker.view, "Enter", true);
+      expect(lineTexts(marker.view)[0]).toBe("甲");
+      expect(hardBreakRanges(marker.view.state, 0, marker.view.state.doc.length)).toEqual([
+        { from: 1, to: 2 },
+      ]);
+    } finally {
+      marker.destroy();
     }
   });
 });

@@ -28,17 +28,29 @@
  */
 
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
+import { isolateHistory } from "@codemirror/commands";
 import {
   EditorSelection,
-  type EditorState,
+  EditorState,
+  Transaction,
+  type Annotation,
   type Extension,
   type SelectionRange,
+  type Text,
 } from "@codemirror/state";
-import { Decoration, EditorView, type DecorationSet } from "@codemirror/view";
+import {
+  Decoration,
+  ViewPlugin,
+  type DecorationSet,
+  type EditorView,
+  type ViewUpdate,
+} from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 import { editorModeField } from "../../mode.ts";
+import { rendererTransactionOrigin } from "../../origin.ts";
 import { markdownRangeIndexField, type MarkdownRangeIndex } from "../../markdown/range-index.ts";
 import { buildLayers, lineContentStart } from "./block-prefix.ts";
+import { LITERAL_BLOCK_RECORD_KINDS } from "./literal-records.ts";
 
 /** 分隔行在文档结构里的两种落点：顶层正文之间，或同一引用内的两段之间。 */
 export type ParagraphSeparatorKind = "paragraph" | "quote";
@@ -71,29 +83,6 @@ const NON_BLOCK_CHILDREN: ReadonlySet<string> = new Set([
   "CodeInfo",
 ]);
 
-/** 空行落在这些记录里时属于字面块内容，不是段落分隔。 */
-const LITERAL_RECORD_KINDS: ReadonlySet<string> = new Set([
-  "frontmatter",
-  "deferred-code",
-  "code",
-  "deferred-table",
-  "table",
-  "deferred-html",
-  "html",
-  "mdx-jsx",
-  "directive",
-  "block-math",
-  "raw-fallback",
-  "footnote",
-  "reference-definition",
-]);
-
-/**
- * 一条空行要算「本层容器的空行」：去掉 `depth` 层引用标记后只剩空白。
- *
- * `>` 行在引用内是空行（CommonMark 的 block quote 空行），在顶层却是引用块本身，
- * 所以深度必须来自解析树，而不是数行首 `>` 的个数。
- */
 function isBlankContentLine(text: string, depth: number): boolean {
   let rest = text;
   for (let index = 0; index < depth; index += 1) {
@@ -114,7 +103,7 @@ function isLiteralPosition(index: MarkdownRangeIndex | null, position: number): 
   if (!index) {
     return false;
   }
-  return index.at(position).some((record) => LITERAL_RECORD_KINDS.has(record.kind));
+  return index.at(position).some((record) => LITERAL_BLOCK_RECORD_KINDS.has(record.kind));
 }
 
 /**
@@ -125,6 +114,7 @@ function isLiteralPosition(index: MarkdownRangeIndex | null, position: number): 
 function collectSeparators(
   state: EditorState,
   index: MarkdownRangeIndex | null,
+  window?: { readonly from: number; readonly to: number },
 ): ParagraphSeparator[] {
   // `ensureSyntaxTree(..., 0)`：已完成复用，未完成立即回退到快照，不在这里强制长解析。
   const tree = ensureSyntaxTree(state, state.doc.length, 0) ?? syntaxTree(state);
@@ -155,6 +145,14 @@ function collectSeparators(
       if (!isBlockChild(child)) {
         continue;
       }
+      // 视口装饰只处理与窗口相交的兄弟块：窗口前的块仍作为 previous，边界空行不会漏。
+      if (window && child.to < window.from) {
+        previous = child;
+        continue;
+      }
+      if (window && child.from > window.to) {
+        break;
+      }
       if (previous) {
         considerGap(previous.to, child.from, depth);
       }
@@ -175,18 +173,43 @@ function collectSeparators(
 }
 
 /**
- * 结构分隔行集合（带状态级缓存：同一次编辑 / 同一帧里的导航与装饰共用一次遍历）。
+ * 全文结构分隔行（按 `doc` 身份与索引版本缓存）。
+ *
+ * 选区事务不产生新 `Text`，连续光标移动只遍历一次；文档变化（新 `Text`）或解析覆盖度
+ * 刷新（新 version）时重算。视口装饰不走这里 —— 它按 `visibleRanges` 做窗口遍历。
  */
-const separatorCache = new WeakMap<EditorState, readonly ParagraphSeparator[]>();
+interface SeparatorCacheEntry {
+  readonly version: number;
+  readonly separators: readonly ParagraphSeparator[];
+  readonly lines: ReadonlySet<number>;
+}
 
-export function paragraphSeparators(state: EditorState): readonly ParagraphSeparator[] {
-  const cached = separatorCache.get(state);
-  if (cached) {
+const separatorCache = new WeakMap<Text, SeparatorCacheEntry>();
+
+function separatorEntry(state: EditorState): SeparatorCacheEntry {
+  const index = state.field(markdownRangeIndexField, false) ?? null;
+  const version = index?.version ?? -1;
+  const cached = separatorCache.get(state.doc);
+  if (cached && cached.version === version) {
     return cached;
   }
-  const separators = collectSeparators(state, state.field(markdownRangeIndexField, false) ?? null);
-  separatorCache.set(state, separators);
-  return separators;
+  const separators = collectSeparators(state, index);
+  const entry = {
+    version,
+    separators,
+    lines: new Set(separators.map((separator) => separator.position)),
+  };
+  separatorCache.set(state.doc, entry);
+  return entry;
+}
+
+export function paragraphSeparators(state: EditorState): readonly ParagraphSeparator[] {
+  return separatorEntry(state).separators;
+}
+
+/** 折叠行行首集合（与 {@link paragraphSeparators} 共用同一份缓存，供吸附 / 导航 O(1) 判定）。 */
+export function separatorLineSet(state: EditorState): ReadonlySet<number> {
+  return separatorEntry(state).lines;
 }
 
 /** 某一位置是否是折叠的分隔行（按行首判定）。 */
@@ -217,35 +240,81 @@ export function caretOnSeparator(state: EditorState, position: number): boolean 
 export const PARAGRAPH_SEPARATOR_LINE_STYLE =
   "line-height: var(--theme-editor-paragraph-spacing, var(--theme-editor-line-height, 1.62));";
 
+/**
+ * 两种分隔行的行装饰是**模块常量**：每次重算只引用同一实例，不为每行新建 Decoration
+ * （4000 段文档每次文档变化都会重算，重复分配是实打实的开销）。
+ */
+const PARAGRAPH_SEPARATOR_DECORATION = Decoration.line({
+  attributes: {
+    style: PARAGRAPH_SEPARATOR_LINE_STYLE,
+    "data-md-paragraph-separator": "paragraph",
+  },
+});
+
+const QUOTE_SEPARATOR_DECORATION = Decoration.line({
+  attributes: {
+    style: PARAGRAPH_SEPARATOR_LINE_STYLE,
+    "data-md-paragraph-separator": "quote",
+  },
+});
+
 function separatorDecoration(kind: ParagraphSeparatorKind): Decoration {
-  return Decoration.line({
-    attributes: {
-      style: PARAGRAPH_SEPARATOR_LINE_STYLE,
-      "data-md-paragraph-separator": kind,
-    },
-  });
+  return kind === "quote" ? QUOTE_SEPARATOR_DECORATION : PARAGRAPH_SEPARATOR_DECORATION;
 }
 
 /**
- * 折叠装饰：随文档与解析覆盖度重算（不做坐标映射，因此全文替换、全选删除、宿主
- * non-history 替换都不会有越界映射问题）。
+ * 折叠装饰：只算**视口内**的分隔行（`visibleRanges`），在文档变化 / 视口滚动 / 模式切换 /
+ * 解析覆盖度变化时重算。视口外的行不渲染，因此不必为 4000 段文档的每次键入遍历全树。
  */
-export const paragraphSeparatorDecorations: Extension = EditorView.decorations.compute(
-  ["doc", markdownRangeIndexField, editorModeField],
-  (state): DecorationSet => {
-    // 源码模式显示真实行（含真实空行高度），不折叠。
-    if (state.field(editorModeField, false) === "source") {
-      return Decoration.none;
+function buildSeparatorDecorations(view: EditorView): DecorationSet {
+  const state = view.state;
+  if (state.field(editorModeField, false) === "source") {
+    return Decoration.none;
+  }
+  const index = state.field(markdownRangeIndexField, false) ?? null;
+  const seen = new Set<number>();
+  const ranges: ReturnType<Decoration["range"]>[] = [];
+  for (const visible of view.visibleRanges) {
+    for (const separator of collectSeparators(state, index, visible)) {
+      if (seen.has(separator.position)) {
+        continue;
+      }
+      seen.add(separator.position);
+      ranges.push(separatorDecoration(separator.kind).range(separator.position));
     }
-    const ranges = paragraphSeparators(state).map((separator) =>
-      separatorDecoration(separator.kind).range(separator.position),
-    );
-    return ranges.length > 0 ? Decoration.set(ranges, true) : Decoration.none;
-  },
-);
+  }
+  if (ranges.length === 0) {
+    return Decoration.none;
+  }
+  return Decoration.set(
+    ranges.toSorted((left, right) => left.from - right.from),
+    true,
+  );
+}
 
-/** 完整扩展：结构分隔行的折叠显示。 */
-export const paragraphSeparatorExtension: Extension = [paragraphSeparatorDecorations];
+class SeparatorDecorationView {
+  decorations: DecorationSet;
+
+  constructor(view: EditorView) {
+    this.decorations = buildSeparatorDecorations(view);
+  }
+
+  update(update: ViewUpdate): void {
+    const modeChanged =
+      update.startState.field(editorModeField, false) !==
+      update.state.field(editorModeField, false);
+    const coverageChanged =
+      update.startState.field(markdownRangeIndexField, false) !==
+      update.state.field(markdownRangeIndexField, false);
+    if (update.docChanged || update.viewportChanged || modeChanged || coverageChanged) {
+      this.decorations = buildSeparatorDecorations(update.view);
+    }
+  }
+}
+
+const separatorDecorationPlugin = ViewPlugin.fromClass(SeparatorDecorationView, {
+  decorations: (value) => value.decorations,
+});
 
 /**
  * 上下键跨过结构分隔行：相邻行为分隔行时，直接落到同方向的下一块内容行。
@@ -263,11 +332,10 @@ export function separatorVerticalTarget(
   if (!range.empty) {
     return null;
   }
-  const separators = paragraphSeparators(state);
-  if (separators.length === 0) {
+  const separatorLines = separatorLineSet(state);
+  if (separatorLines.size === 0) {
     return null;
   }
-  const separatorLines = new Set(separators.map((separator) => separator.position));
   const forward = direction === "forward";
   const step = forward ? 1 : -1;
   const line = state.doc.lineAt(range.head);
@@ -356,3 +424,303 @@ export function isBlockLandingLine(state: EditorState, position: number): boolea
     .at(Math.max(0, Math.min(position, state.doc.length)))
     .some((record) => BLOCK_LANDING_KINDS.has(record.kind));
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 折叠行不可落点：鼠标点击重定向 + 任何路径的选区吸附
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** 行首前缀之后是否只剩空白（引用 `>` 行 / 裸空行）。 */
+function isBlankishLineText(text: string): boolean {
+  return /^[ \t>]*$/u.test(text);
+}
+
+/** 某一行的「真正内容起点」（引用 / 列表前缀之后）。 */
+function contentStartOfLine(
+  state: EditorState,
+  tree: NonNullable<ReturnType<typeof ensureSyntaxTree>> | null,
+  line: ReturnType<EditorState["doc"]["lineAt"]>,
+): number {
+  if (!tree || tree.length === 0) {
+    return line.from;
+  }
+  const probe = Math.min(line.to, line.from + 1);
+  return lineContentStart(state, line, buildLayers(state, tree, probe));
+}
+
+/** 当前状态已推进的解析树（`0` 预算：完成即复用，未完成退回快照，不强制长解析）。 */
+function separatorTree(state: EditorState): ReturnType<typeof syntaxTree> | null {
+  return ensureSyntaxTree(state, state.doc.length, 0) ?? syntaxTree(state);
+}
+
+/**
+ * 折叠行两侧的「最近段边界」：上半 → 上一段末行行末，下半 → 下一段首行行首。
+ *
+ * 只跨过连续的空白行（手写空行 / 更外层的引用空行），落到真正的内容行；
+ * 引用 / 列表前缀在所见即所得里不可见，因此下方落点用**内容起点**。
+ */
+export function separatorBoundaryTarget(
+  state: EditorState,
+  separatorStart: number,
+  side: "above" | "below",
+): number {
+  const line = state.doc.lineAt(separatorStart);
+  const tree = separatorTree(state);
+  if (side === "above") {
+    let number = line.number - 1;
+    while (number >= 1 && isBlankishLineText(state.doc.line(number).text)) {
+      number -= 1;
+    }
+    return number >= 1 ? state.doc.line(number).to : line.from;
+  }
+  let number = line.number + 1;
+  while (number <= state.doc.lines && isBlankishLineText(state.doc.line(number).text)) {
+    number += 1;
+  }
+  if (number > state.doc.lines) {
+    // 文末分隔行：下方没有内容行时落到文档末尾（文档自带的那条空行，仍可停靠）。
+    return state.doc.length;
+  }
+  return contentStartOfLine(state, tree, state.doc.line(number));
+}
+
+/**
+ * 选区吸附：任何一条光标的落点（光标或选区端点）在折叠行上时，吸附到该行**上方**的
+ * 段末（与「点击上半」同一规则；没有上方内容时落到下方段首）。
+ *
+ * 覆盖程序化 `setSelection`、撤销/重做恢复的选区、宿主 / 远程编辑映射、粘贴后结构变化
+ * 等所有路径 —— 不是鼠标路径的一次性特判。
+ */
+export function snapSelectionOffSeparators(
+  state: EditorState,
+  selection: EditorSelection = state.selection,
+  bias: "above" | "below" = "above",
+): EditorSelection | null {
+  if (state.field(editorModeField, false) === "source") {
+    return null;
+  }
+  const ranges = selection.ranges;
+  // 快路径：落点行不是空白行时不可能命中折叠行，避免每次都做结构遍历。
+  const candidates = ranges.flatMap((range) => [range.anchor, range.head]);
+  if (!candidates.some((position) => isBlankishLineText(state.doc.lineAt(position).text))) {
+    return null;
+  }
+  const separatorLines = separatorLineSet(state);
+  if (separatorLines.size === 0) {
+    return null;
+  }
+  const snap = (position: number): number => {
+    const line = state.doc.lineAt(position);
+    return separatorLines.has(line.from)
+      ? separatorBoundaryTarget(state, line.from, bias)
+      : position;
+  };
+  let changed = false;
+  const next = ranges.map((range) => {
+    const anchor = snap(range.anchor);
+    const head = snap(range.head);
+    if (anchor === range.anchor && head === range.head) {
+      return range;
+    }
+    changed = true;
+    return EditorSelection.range(anchor, head, range.goalColumn);
+  });
+  return changed ? EditorSelection.create(next, selection.mainIndex) : null;
+}
+
+/**
+ * 视图 dispatch 收口处的同步吸附：**文档未变**的选区事务（方向键 / PageUp·PageDown /
+ * Shift+↑↓ / 鼠标点击 / 程序化 setSelection / 撤销重做恢复的选区）在提交前就把落在
+ * 折叠行上的空选区重排到最近段边界。
+ *
+ * 文档变化的事务不在这里处理（需要新文档的语法树才能精确判定），由
+ * `ParagraphSeparatorSelectionGuard` 在微任务里用最终状态补齐 —— 微任务先于下一个
+ * 输入事件执行，所以键入 / 退格 / 粘贴永远发生在有效落点上。
+ */
+export const separatorSelectionFilter: Extension = EditorState.transactionFilter.of(
+  (transaction) => {
+    if (transaction.docChanged || !transaction.selection) {
+      return transaction;
+    }
+    // 方向键 / Shift+方向键 / PageUp·PageDown：按移动方向吸附，避免「→ 落到上方又被弹回」
+    // 形成按键陷阱；程序化 setSelection 无方向时用上方段末。
+    const before = transaction.startState.selection.main.head;
+    const after = transaction.newSelection.main.head;
+    const bias = after > before ? "below" : "above";
+    const fixed = snapSelectionOffSeparators(
+      transaction.startState,
+      transaction.newSelection,
+      bias,
+    );
+    if (!fixed) {
+      return transaction;
+    }
+    // 替换事务时显式保留调用方声明的注解（Transaction 没有可枚举的 annotations，
+    // 这里列出编辑器实际使用的几类；选区事务不进历史，丢失其余注解无副作用）。
+    const annotations: Annotation<unknown>[] = [];
+    const isolated = transaction.annotation(isolateHistory);
+    if (isolated !== undefined) {
+      annotations.push(isolateHistory.of(isolated));
+    }
+    const userEvent = transaction.annotation(Transaction.userEvent);
+    if (userEvent !== undefined) {
+      annotations.push(Transaction.userEvent.of(userEvent));
+    }
+    const addToHistory = transaction.annotation(Transaction.addToHistory);
+    if (addToHistory !== undefined) {
+      annotations.push(Transaction.addToHistory.of(addToHistory));
+    }
+    const origin = transaction.annotation(rendererTransactionOrigin);
+    if (origin !== undefined) {
+      annotations.push(rendererTransactionOrigin.of(origin));
+    }
+    return {
+      selection: fixed,
+      effects: transaction.effects,
+      annotations,
+      scrollIntoView: transaction.scrollIntoView,
+    };
+  },
+);
+
+/** 折叠行上的鼠标按下：重定向到最近段边界并阻止默认落点（含双击 / 三击）。 */
+class ParagraphSeparatorClickBridge {
+  readonly #view: EditorView;
+  readonly #listener: (event: MouseEvent) => void;
+
+  constructor(view: EditorView) {
+    this.#view = view;
+    this.#listener = (event) => this.#handle(event);
+    // capture 阶段：抢在 CodeMirror 自己的 mousedown（bubble）之前，
+    // 拖拽 / 双击 / 三击都不会以折叠行为锚点。
+    view.contentDOM.addEventListener("mousedown", this.#listener, { capture: true });
+  }
+
+  destroy(): void {
+    this.#view.contentDOM.removeEventListener("mousedown", this.#listener, { capture: true });
+  }
+
+  #handle(event: MouseEvent): void {
+    const view = this.#view;
+    if (event.button !== 0 || view.state.field(editorModeField, false) === "source") {
+      return;
+    }
+    const element = (event.target as Element | null)?.closest?.(".cm-line") ?? null;
+    if (!element?.hasAttribute("data-md-paragraph-separator")) {
+      return;
+    }
+    const rect = element.getBoundingClientRect();
+    if (event.clientY < rect.top || event.clientY > rect.bottom) {
+      return;
+    }
+    const lineStart = this.#lineStart(element, rect);
+    if (lineStart === null) {
+      return;
+    }
+    const position = separatorBoundaryTarget(
+      view.state,
+      lineStart,
+      event.clientY < rect.top + rect.height / 2 ? "above" : "below",
+    );
+    event.preventDefault();
+    event.stopPropagation();
+    const { state } = view;
+    const main = state.selection.main;
+    const range = event.shiftKey
+      ? EditorSelection.range(main.anchor, position, main.goalColumn)
+      : EditorSelection.cursor(position);
+    const ranges = state.selection.ranges.slice();
+    ranges[state.selection.mainIndex] = range;
+    view.dispatch(
+      state.update({
+        selection: EditorSelection.create(ranges, state.selection.mainIndex),
+        annotations: Transaction.addToHistory.of(false),
+        userEvent: "select.pointer",
+        scrollIntoView: true,
+      }),
+    );
+    view.focus();
+  }
+
+  /** 折叠行的行首位置：优先用 DOM 位置换算，失败时退回坐标命中。 */
+  #lineStart(element: Element, rect: DOMRect): number | null {
+    const { state } = this.#view;
+    try {
+      const position = this.#view.posAtDOM(element, 0);
+      const line = state.doc.lineAt(position);
+      if (separatorAt(state, line.from)) {
+        return line.from;
+      }
+    } catch {
+      // 落在视图外 / 特殊节点：退回坐标换算。
+    }
+    const position = this.#view.posAtCoords({ x: rect.left + 1, y: rect.top + 1 });
+    if (position === null) {
+      return null;
+    }
+    const line = state.doc.lineAt(position);
+    return separatorAt(state, line.from) ? line.from : null;
+  }
+}
+
+const paragraphSeparatorClickPlugin = ViewPlugin.fromClass(ParagraphSeparatorClickBridge);
+
+/**
+ * 选区兜底吸附：每次选区变化 / 文档变化后（微任务里）检查一次，把落在折叠行上的落点
+ * 吸附到最近段边界。微任务在下一个输入事件之前执行，因此键入 / 退格 / 粘贴永远在
+ * 吸附后的有效落点上发生，不会改动段落结构。
+ */
+class ParagraphSeparatorSelectionGuard {
+  readonly #view: EditorView;
+  #scheduled = false;
+  #destroyed = false;
+
+  constructor(view: EditorView) {
+    this.#view = view;
+    this.#schedule();
+  }
+
+  update(update: ViewUpdate): void {
+    if (update.selectionSet || update.docChanged) {
+      this.#schedule();
+    }
+  }
+
+  destroy(): void {
+    this.#destroyed = true;
+  }
+
+  #schedule(): void {
+    if (this.#scheduled || this.#destroyed) {
+      return;
+    }
+    this.#scheduled = true;
+    queueMicrotask(() => {
+      this.#scheduled = false;
+      if (this.#destroyed) {
+        return;
+      }
+      const state = this.#view.state;
+      const fixed = snapSelectionOffSeparators(state);
+      if (!fixed) {
+        return;
+      }
+      this.#view.dispatch(
+        state.update({
+          selection: fixed,
+          annotations: Transaction.addToHistory.of(false),
+          userEvent: "select",
+        }),
+      );
+    });
+  }
+}
+
+const paragraphSeparatorSelectionGuard = ViewPlugin.fromClass(ParagraphSeparatorSelectionGuard);
+
+/** 完整扩展：结构分隔行的折叠显示 + 折叠行不可落点（鼠标点击重定向 + 选区兜底吸附）。 */
+export const paragraphSeparatorExtension: Extension = [
+  separatorDecorationPlugin,
+  separatorSelectionFilter,
+  paragraphSeparatorClickPlugin,
+  paragraphSeparatorSelectionGuard,
+];

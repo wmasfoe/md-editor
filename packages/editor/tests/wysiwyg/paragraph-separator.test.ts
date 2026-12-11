@@ -16,7 +16,11 @@ import { M1_MARKDOWN_EXTENSIONS } from "../../src/markdown/extensions.ts";
 import { markdownRangeIndexField } from "../../src/markdown/range-index.ts";
 import { editorModeField, setEditorModeEffect } from "../../src/mode.ts";
 import { createWysiwygProjectionExtensions } from "../../src/wysiwyg/index.ts";
-import { paragraphSeparators } from "../../src/wysiwyg/editing/paragraph-separator.ts";
+import {
+  paragraphSeparators,
+  separatorBoundaryTarget,
+  snapSelectionOffSeparators,
+} from "../../src/wysiwyg/editing/paragraph-separator.ts";
 
 beforeAll(() => {
   preloadOptionalModules();
@@ -240,6 +244,129 @@ describe("段落分隔行：按解析结构折叠", () => {
       view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "" } });
       expect(separatorTexts(view)).toEqual([]);
       expect(view.state.doc.toString()).toBe("");
+    } finally {
+      destroy();
+    }
+  });
+});
+
+describe("折叠行不可落点：段边界吸附", () => {
+  it("上半 → 上一段末行行末；下半 → 下一段首行行首", () => {
+    const { view, destroy } = createHarness("甲\n\n乙", 0);
+    try {
+      const separator = view.state.doc.line(2).from;
+      expect(separatorBoundaryTarget(view.state, separator, "above")).toBe(1);
+      expect(separatorBoundaryTarget(view.state, separator, "below")).toBe(3);
+    } finally {
+      destroy();
+    }
+    const quote = createHarness("> 甲\n>\n> 乙", 0);
+    try {
+      const separator = quote.view.state.doc.line(2).from;
+      expect(separatorBoundaryTarget(quote.view.state, separator, "above")).toBe(3);
+      // 引用内下方落点是内容起点（`> ` 之后），不是行首。
+      expect(separatorBoundaryTarget(quote.view.state, separator, "below")).toBe(8);
+    } finally {
+      quote.destroy();
+    }
+  });
+
+  it("下方跨过手写空行落到下一段内容行；引用 / 列表前缀用内容起点", () => {
+    const manual = createHarness("甲\n\n\n乙", 0);
+    try {
+      const separator = manual.view.state.doc.line(2).from;
+      expect(separatorBoundaryTarget(manual.view.state, separator, "below")).toBe(4);
+    } finally {
+      manual.destroy();
+    }
+    const list = createHarness("甲\n\n- 乙", 0);
+    try {
+      const separator = list.view.state.doc.line(2).from;
+      expect(separatorBoundaryTarget(list.view.state, separator, "below")).toBe(5);
+    } finally {
+      list.destroy();
+    }
+  });
+
+  it("程序化选区落在折叠行上时吸附：向前跳下一段首、向后回上一段末（含选区端点）", () => {
+    const { view, destroy } = createHarness("甲\n\n乙", 3);
+    try {
+      // 事务过滤器在 dispatch 收口处同步吸附：向后（3 → 2）回到上一段末。
+      const back = view.state.update({ selection: EditorSelection.cursor(2) }).state;
+      expect(back.selection.main.head).toBe(1);
+      // 向前（1 → 2）跳到下一段首，避免「→ 落到折叠行又被弹回」的按键陷阱。
+      const forward = back.update({ selection: EditorSelection.cursor(2) }).state;
+      expect(forward.selection.main.head).toBe(3);
+      // 纯函数同样可单独验证（选区端点也吸附，默认按上方段末）。
+      expect(snapSelectionOffSeparators(forward, EditorSelection.single(2))?.main.head).toBe(1);
+      expect(snapSelectionOffSeparators(forward, EditorSelection.single(0, 2))?.main.to).toBe(1);
+      // 手写空行（未折叠）保持可停靠。
+      const manual = createHarness("甲\n\n\n乙", 0);
+      try {
+        const state = manual.view.state.update({ selection: EditorSelection.cursor(3) }).state;
+        expect(snapSelectionOffSeparators(state)).toBeNull();
+      } finally {
+        manual.destroy();
+      }
+    } finally {
+      destroy();
+    }
+  });
+
+  it("选区插件在微任务里吸附：setSelection 落在折叠行上也不会让后续键入合并段落", async () => {
+    const { view, destroy } = createHarness("甲\n\n乙", 3);
+    try {
+      view.dispatch({ selection: EditorSelection.cursor(2) });
+      await Promise.resolve();
+      expect(view.state.selection.main.head).toBe(1);
+      view.dispatch({
+        changes: { from: view.state.selection.main.from, insert: "X" },
+        selection: EditorSelection.cursor(2),
+        userEvent: "input.type",
+      });
+      expect(view.state.doc.toString()).toBe("甲X\n\n乙");
+    } finally {
+      destroy();
+    }
+  });
+
+  it("文档变化把光标映射到折叠行上时同样吸附（粘贴 / 删除后折叠）", async () => {
+    const { view, destroy } = createHarness("甲\n\n乙", 1);
+    try {
+      // 在段末插入换行：文档变成两个空行，光标被映射到新产生的折叠行（2），插件吸附到 1。
+      view.dispatch({ changes: { from: 1, insert: "\n" } });
+      await Promise.resolve();
+      expect(view.state.doc.toString()).toBe("甲\n\n\n乙");
+      expect(view.state.selection.main.head).toBe(1);
+    } finally {
+      destroy();
+    }
+  });
+
+  it("鼠标按下折叠行：重定向到段边界并阻止默认落点", () => {
+    const { view, destroy } = createHarness("甲\n\n乙", 0);
+    try {
+      const line = lineElements(view).find((element) =>
+        element.hasAttribute("data-md-paragraph-separator"),
+      );
+      expect(line).toBeDefined();
+      // jsdom 的几何全为 0：按下点落在行框下半 → 下一段首行行首。
+      line!.dispatchEvent(
+        new MouseEvent("mousedown", { bubbles: true, cancelable: true, clientX: 10, clientY: 0 }),
+      );
+      expect(view.state.selection.main.head).toBe(3);
+      expect(view.state.doc.toString()).toBe("甲\n\n乙");
+    } finally {
+      destroy();
+    }
+  });
+
+  it("源码模式不吸附（真实空行照常可编辑）", () => {
+    const { view, destroy } = createHarness("甲\n\n乙", 0);
+    try {
+      view.dispatch({ effects: setEditorModeEffect.of("source") });
+      const state = view.state.update({ selection: EditorSelection.cursor(2) }).state;
+      expect(snapSelectionOffSeparators(state)).toBeNull();
     } finally {
       destroy();
     }

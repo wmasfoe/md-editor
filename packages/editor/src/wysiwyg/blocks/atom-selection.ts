@@ -59,13 +59,13 @@ export function moveAtomVertically(view: EditorView, direction: "backward" | "fo
     return false;
   }
 
-  // 表格的可落点是单元格：不点亮「整表选中」装饰，聚焦首格后由单元格承担选中态。
+  // 整块选中态统一点亮（表格也一样：Esc 退出单元格后回到「整表选中」需要它）。
   const effects: StateEffect<unknown>[] = [clearWysiwygAtomSelectionEffect.of(null)];
   effects.push(
     ...resolved
       .filter(
         (target): target is Extract<VerticalMovementTarget, { readonly kind: "select" }> =>
-          target.kind === "select" && !isTableTarget(target),
+          target.kind === "select",
       )
       .map((target) => selectWysiwygAtomEffect.of({ recordId: target.atom.id, extend: true })),
   );

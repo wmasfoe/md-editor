@@ -28,6 +28,7 @@ import {
   type ExternalEditRequest,
   type ExternalEditResult,
 } from "./renderer/index.ts";
+import type { FlushPendingEditsOptions } from "./renderer/types.ts";
 import type {
   AiSuggestionInput,
   AiSuggestionLabels,
@@ -169,7 +170,7 @@ export interface CodeMirrorEditorPorts {
    */
   isComposing(): boolean;
   /** 将当前未提交的投影控件/表单（例如 WYSIWYG 表格单元格）同步刷新到底层文档 */
-  flushPendingEdits(): boolean;
+  flushPendingEdits(options?: FlushPendingEditsOptions): boolean;
   /** 全量替换声明式插件集合（不清除 `addSyntaxPlugin` 的注册）。 */
   setSyntaxPlugins(plugins: readonly MarkdownSyntaxPlugin[]): void;
   /** 增量安装一个插件，返回可卸载句柄（与 `plugin-sdk` 的 register 同语义）。 */
@@ -472,7 +473,8 @@ export function createCodeMirrorEditorBridge(
     ) => renderer.scrollToLine(line, scrollOptions),
     requestMeasure: () => renderer.requestMeasure(),
     isComposing: () => renderer.isComposing,
-    flushPendingEdits: () => renderer.flushPendingEdits(),
+    flushPendingEdits: (flushOptions?: FlushPendingEditsOptions) =>
+      renderer.flushPendingEdits(flushOptions),
     setSyntaxPlugins: (plugins: readonly MarkdownSyntaxPlugin[]) =>
       renderer.setSyntaxPlugins(plugins),
     addSyntaxPlugin: (plugin: MarkdownSyntaxPlugin) => renderer.addSyntaxPlugin(plugin),

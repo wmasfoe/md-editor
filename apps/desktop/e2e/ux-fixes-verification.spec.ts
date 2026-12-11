@@ -33,6 +33,43 @@ test.describe("UX Fixes Verification", () => {
   });
 
   // ==========================================
+  // 持久化：只回收本编辑器写入的悬空硬换行标记（用户手写的行尾反斜杠逐字节保留）
+  // ==========================================
+  test("Persist: only editor-written dangling hard-break markers are collected", async ({
+    page,
+  }) => {
+    await openApp(page);
+    const literal = "路径 D:\\\n\n乙";
+    await setMarkdown(page, literal);
+    // 用户内容照常显示（不被当作硬换行标记隐藏）。
+    expect(
+      await page.evaluate(() =>
+        [...document.querySelectorAll(".cm-line")].map((line) => line.textContent ?? ""),
+      ),
+    ).toEqual(["路径 D:\\", "", "乙"]);
+
+    // 在「乙」段末按 Shift+Enter：产生一个被追踪的悬空标记（编辑器里不可见）。
+    await setCaret(page, literal.length);
+    await page.keyboard.press("Shift+Enter");
+    const withMarker = `${literal}\\\n`;
+    expect(await getMarkdown(page)).toBe(withMarker);
+
+    // 切模式 / 派发普通命令不得改写文档（规范化只挂在真正的落盘 / 导出路径上）。
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.setMode("source"));
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.setMode("wysiwyg"));
+    expect(await getMarkdown(page)).toBe(withMarker);
+
+    // 保存：被追踪的标记作为一次可撤销编辑回收，用户手写的反斜杠原样保留。
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.save());
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.__MD_EDITOR_E2E__!.readPersistedMarkdown("/fixtures/test.md")),
+      )
+      .toBe(`${literal}\n`);
+    expect(await getMarkdown(page)).toBe(`${literal}\n`);
+  });
+
+  // ==========================================
   // Test 1: Double Enter on empty list item exits list
   // ==========================================
   test("List Item double Enter exits list", async ({ page }) => {

@@ -553,7 +553,8 @@ test.describe("Enter / Shift+Enter 块级语义（桌面 e2e 壳）", () => {
     });
     expect(tableLanding.inCell).toBe(true);
     expect(tableLanding.cellText).toContain("A");
-    expect(tableLanding.selectedWidgets).toBe(0);
+    // 整表选中态同时点亮（Esc 退出单元格后回到「整表选中」，与既有按键契约一致）。
+    expect(tableLanding.selectedWidgets).toBe(1);
 
     // 围栏代码：一次 ↓ 落到块内可编辑位置（既有的块内落点，不选中整块）。
     await load(page, "上\n\n```js\nconst a = 1;\n```\n\n下");
@@ -587,6 +588,221 @@ test.describe("Enter / Shift+Enter 块级语义（桌面 e2e 壳）", () => {
     expect(
       await page.evaluate(() => document.querySelectorAll("[aria-selected='true']").length),
     ).toBe(1);
+  });
+
+  test("分隔行：鼠标点击上半 → 上一段末、下半 → 下一段首（引用 / 块前 / 文末）", async ({
+    page,
+  }) => {
+    const clickHalf = async (selector: string, ratio: number) => {
+      const box = await page.locator(selector).first().boundingBox();
+      await page.mouse.click(box!.x + 20, box!.y + box!.height * ratio);
+      return caret(page);
+    };
+    const loadAndSettle = async (markdown: string) => {
+      await load(page, markdown);
+      await expect.poll(() => readDoc(page)).toBe(markdown);
+    };
+
+    // 普通段落：上/下半分别落到两段的边界，文档不变。
+    await loadAndSettle("甲\n\n乙");
+    expect(await clickHalf("[data-md-paragraph-separator]", 0.25)).toBe(1);
+    expect(await clickHalf("[data-md-paragraph-separator]", 0.75)).toBe(3);
+    expect(await readDoc(page)).toBe("甲\n\n乙");
+
+    // 引用内：下半落到 `> 乙` 的内容起点（不是 `>` 之前的行首）。
+    await loadAndSettle("> 甲\n>\n> 乙");
+    expect(await clickHalf("[data-md-paragraph-separator]", 0.25)).toBe(3);
+    expect(await clickHalf("[data-md-paragraph-separator]", 0.75)).toBe(8);
+
+    // 表格前 / 代码块前：下半落到块起始行。
+    await loadAndSettle("甲\n\n| A |\n| --- |\n| 1 |\n");
+    expect(await clickHalf("[data-md-paragraph-separator]", 0.25)).toBe(1);
+    expect(await clickHalf("[data-md-paragraph-separator]", 0.75)).toBe(3);
+    await loadAndSettle("甲\n\n```\ncode\n```\n");
+    expect(await clickHalf("[data-md-paragraph-separator]", 0.25)).toBe(1);
+    expect(await clickHalf("[data-md-paragraph-separator]", 0.75)).toBe(3);
+
+    // 文末那一条：下半落到文末（文档自带空行），文档不变。
+    await loadAndSettle("甲\n\n");
+    expect(await clickHalf("[data-md-paragraph-separator]", 0.25)).toBe(1);
+    expect(await clickHalf("[data-md-paragraph-separator]", 0.75)).toBe(3);
+    expect(await readDoc(page)).toBe("甲\n\n");
+
+    // 手写满行高空行仍然可以点击落点（不受影响）。
+    await loadAndSettle("甲\n\n\n乙");
+    const manualBox = await page.locator(".cm-line").nth(2).boundingBox();
+    await page.mouse.click(manualBox!.x + 20, manualBox!.y + manualBox!.height * 0.5);
+    expect(await caret(page)).toBe(3);
+  });
+
+  test("分隔行：点击后键入 / 粘贴 / 退格不产生软换行中间态", async ({ page }) => {
+    const boxOf = async () => page.locator("[data-md-paragraph-separator]").first().boundingBox();
+    const clickHalf = async (ratio: number) => {
+      const box = await boxOf();
+      await page.mouse.click(box!.x + 20, box!.y + box!.height * ratio);
+    };
+
+    // 键入：上半 → 上一段末追加；下半 → 下一段首插入；两段结构不变。
+    await load(page, "甲\n\n乙");
+    await expect.poll(() => readDoc(page)).toBe("甲\n\n乙");
+    await clickHalf(0.25);
+    await page.keyboard.type("X");
+    expect(await readDoc(page)).toBe("甲X\n\n乙");
+    await load(page, "甲\n\n乙");
+    await expect.poll(() => readDoc(page)).toBe("甲\n\n乙");
+    await clickHalf(0.75);
+    await page.keyboard.type("X");
+    expect(await readDoc(page)).toBe("甲\n\nX乙");
+
+    // 退格：上半 = 删除上一段末字符（两段保留）；下半 = 既有的段首合并语义，
+    // 结果是一段连续文本（`甲乙`），绝不出现 `甲\\n乙` 这种软换行中间态。
+    await load(page, "甲乙\n\n丙丁");
+    await expect.poll(() => readDoc(page)).toBe("甲乙\n\n丙丁");
+    await clickHalf(0.25);
+    await page.keyboard.press("Backspace");
+    expect(await readDoc(page)).toBe("甲\n\n丙丁");
+    await load(page, "甲乙\n\n丙丁");
+    await expect.poll(() => readDoc(page)).toBe("甲乙\n\n丙丁");
+    await clickHalf(0.75);
+    await page.keyboard.press("Backspace");
+    expect(await readDoc(page)).toBe("甲乙丙丁");
+
+    // 粘贴（Chromium 有剪贴板权限；WebKit 跳过，过滤器另有单测覆盖）。
+    try {
+      await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+    } catch {
+      await page
+        .context()
+        .grantPermissions(["clipboard-read"])
+        .catch(() => undefined);
+    }
+    const clipboardReady = await page.evaluate(async () => {
+      try {
+        await navigator.clipboard.writeText("");
+      } catch {
+        return false;
+      }
+      return true;
+    });
+    if (clipboardReady) {
+      await page.evaluate(() => navigator.clipboard.writeText("P"));
+      await load(page, "甲\n\n乙");
+      await expect.poll(() => readDoc(page)).toBe("甲\n\n乙");
+      await clickHalf(0.25);
+      await page.keyboard.press(`${MOD_KEY}+v`);
+      await expect.poll(() => readDoc(page)).toBe("甲P\n\n乙");
+      await load(page, "甲\n\n乙");
+      await expect.poll(() => readDoc(page)).toBe("甲\n\n乙");
+      await clickHalf(0.75);
+      await page.keyboard.press(`${MOD_KEY}+v`);
+      await expect.poll(() => readDoc(page)).toBe("甲\n\nP乙");
+    }
+  });
+
+  test("分隔行：双击 / 三击 / 跨行拖拽不改文档，程序化选区被吸附", async ({ page }) => {
+    const boxOf = async () => page.locator("[data-md-paragraph-separator]").first().boundingBox();
+    await load(page, "甲\n\n乙");
+    await expect.poll(() => readDoc(page)).toBe("甲\n\n乙");
+
+    for (const detail of [2, 3] as const) {
+      const box = await boxOf();
+      await page.mouse.click(box!.x + 20, box!.y + box!.height * 0.5, { clickCount: detail });
+      expect(await readDoc(page)).toBe("甲\n\n乙");
+      expect(await caret(page)).toBe(1);
+    }
+
+    // 从甲拖拽到乙：选区跨过折叠行，文档不变。
+    const first = await page.locator(".cm-line").nth(0).boundingBox();
+    const third = await page.locator(".cm-line").nth(2).boundingBox();
+    await page.mouse.move(first!.x + 5, first!.y + first!.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(third!.x + 20, third!.y + third!.height / 2, { steps: 8 });
+    await page.mouse.up();
+    expect(await readDoc(page)).toBe("甲\n\n乙");
+    const selection = await page.evaluate(() =>
+      window.__CODEMIRROR_EDITOR_E2E__!.getSelectionSnapshot(),
+    );
+    expect(selection.anchor).toBe(0);
+    expect(selection.head).toBe(4);
+
+    // 拖拽终点落在折叠行：终点吸附到上一段末（不会留在折叠行上）。
+    await load(page, "甲乙\n\n丙丁");
+    await expect.poll(() => readDoc(page)).toBe("甲乙\n\n丙丁");
+    const start = await page.locator(".cm-line").nth(0).boundingBox();
+    const gap = await boxOf();
+    await page.mouse.move(start!.x + 5, start!.y + start!.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(gap!.x + 30, gap!.y + gap!.height * 0.7, { steps: 8 });
+    await page.mouse.up();
+    const afterDrag = await page.evaluate(() =>
+      window.__CODEMIRROR_EDITOR_E2E__!.getSelectionSnapshot(),
+    );
+    expect(afterDrag.head).not.toBe(3);
+
+    // 程序化 setSelection 落到折叠行：吸附到上一段末（插件兜底，不是 mousedown 特判）。
+    await page.evaluate(() => window.__CODEMIRROR_EDITOR_E2E__!.setSelection(3, 3));
+    await expect.poll(() => caret(page)).toBe(2);
+    expect(await readDoc(page)).toBe("甲乙\n\n丙丁");
+  });
+
+  test("分隔行：←→ / Shift+↑↓ / PageUp·PageDown 都不会把光标停在折叠行上", async ({ page }) => {
+    const caretOnSeparatorLine = () =>
+      page.evaluate(() => {
+        // oxlint-disable-next-line unicorn/consistent-function-scoping -- page.evaluate 只序列化回调自身源码
+        const onSeparator = (node: Node | null): boolean => {
+          const element = node instanceof Element ? node : (node?.parentElement ?? null);
+          return Boolean(element?.closest?.(".cm-line[data-md-paragraph-separator]"));
+        };
+        const selection = document.getSelection();
+        return (
+          onSeparator(selection?.anchorNode ?? null) || onSeparator(selection?.focusNode ?? null)
+        );
+      });
+
+    // ← / →：从下一段行首向左回到上一段末，从上一段末向右到下一段首，都不停在折叠行上。
+    await load(page, "甲\n\n乙");
+    await expect.poll(() => readDoc(page)).toBe("甲\n\n乙");
+    await placeCaret(page, 3);
+    await page.keyboard.press("ArrowLeft");
+    await expect.poll(() => caret(page)).toBe(1);
+    await page.keyboard.press("ArrowRight");
+    await expect.poll(() => caret(page)).toBe(3);
+    expect(await caretOnSeparatorLine()).toBe(false);
+
+    // Shift+↑↓：反向选择扩展也不落在折叠行上（head 一定在内容行）。
+    await placeCaret(page, 3);
+    await page.keyboard.press("Shift+ArrowUp");
+    expect(await caretOnSeparatorLine()).toBe(false);
+    await page.keyboard.press("Shift+ArrowDown");
+    expect(await caretOnSeparatorLine()).toBe(false);
+
+    // PageUp / PageDown：长文档里连续翻页，任何一次落点都不在折叠行上。
+    const longDoc = Array.from({ length: 40 }, (_, i) => `段落 ${i + 1}`).join("\n\n");
+    await load(page, longDoc);
+    await expect.poll(() => readDoc(page)).toBe(longDoc);
+    await placeCaret(page, 0);
+    for (let i = 0; i < 4; i += 1) {
+      await page.keyboard.press("PageDown");
+      expect(await caretOnSeparatorLine()).toBe(false);
+    }
+    for (let i = 0; i < 4; i += 1) {
+      await page.keyboard.press("PageUp");
+      expect(await caretOnSeparatorLine()).toBe(false);
+    }
+    expect(await readDoc(page)).toBe(longDoc);
+  });
+
+  test("分隔行：程序化 setSelection / 撤销恢复的选区也会被吸附", async ({ page }) => {
+    await load(page, "甲乙\n\n丙丁");
+    await expect.poll(() => readDoc(page)).toBe("甲乙\n\n丙丁");
+    // 向后：丙丁 行首（4）→ 折叠行（3）→ 吸附到上一段末（2）。
+    await placeCaret(page, 4);
+    await page.evaluate(() => window.__CODEMIRROR_EDITOR_E2E__!.setSelection(3, 3));
+    await expect.poll(() => caret(page)).toBe(2);
+    // 向前：甲乙 行末（2）→ 折叠行（3）→ 吸附到下一段首（4）。
+    await page.evaluate(() => window.__CODEMIRROR_EDITOR_E2E__!.setSelection(3, 3));
+    await expect.poll(() => caret(page)).toBe(4);
+    expect(await readDoc(page)).toBe("甲乙\n\n丙丁");
   });
 
   test("旧文档里第二条及以后的手写空行仍可停靠（只有第一条折叠行被跳过）", async ({ page }) => {

@@ -42,7 +42,8 @@ export function useUtoolsDocumentController({
         return false;
       }
       // Autosave persists the published snapshot without committing an active table/IME edit.
-      if (intent === "manual") rendererPorts?.flushPendingEdits();
+      // 手动保存是真正的落盘路径：同时回收本编辑器写入的段末悬空硬换行标记。
+      if (intent === "manual") rendererPorts?.flushPendingEdits({ normalizeHardBreaks: true });
       const execution = await executeDocumentSave(docState, (checkpoint) => {
         const targetPath = fileAccess.saveMarkdown(
           checkpoint.destination.kind === "current-path" ? checkpoint.destination.path : null,

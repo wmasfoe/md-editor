@@ -538,9 +538,8 @@ describe("WYSIWYG atom selection commands", () => {
           ? { anchor: table.fullRange.from, head: table.fullRange.to }
           : { anchor: table.fullRange.to, head: table.fullRange.from },
       );
-      // 表格的可落点是单元格（DOM 聚焦）：窄 view 适配器没有 DOM，因此不点亮整表选中装饰。
-      // 真实浏览器里一次方向键进入首格，见 `codemirror-enter-semantics.spec.ts`。
-      expect(inspectWysiwygProjection(state).selectedAtomIds).toEqual([]);
+      // 整表选中态照常点亮（真实浏览器里还会同时把焦点送进首个单元格，Esc 可退回选中态）。
+      expect(inspectWysiwygProjection(state).selectedAtomIds).toEqual([table.id]);
     },
   );
 

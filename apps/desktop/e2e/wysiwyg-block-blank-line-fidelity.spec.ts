@@ -215,15 +215,11 @@ test.describe("WYSIWYG 块间空行保真（标题 ↔ 块级 widget）", () => 
       await expect(widget).toHaveCount(1);
 
       await page.evaluate(() => window.__CODEMIRROR_EDITOR_E2E__?.setSelection(0, 0));
-      // 一次方向键落到块自身的落点：表格进首格（再 Cmd/Ctrl+A 选整表）、HTML 直接选中整块、
-      // MDX 落到块内（点击组件块选中整块）。
+      // 一次方向键落到块自身的落点：表格进首格（再 Cmd/Ctrl+A 选整表），
+      // HTML / MDX 整块 widget 直接原子选中（键盘路径，不依赖点击）。
+      await page.keyboard.press("ArrowDown");
       if (blockCase.name === "table") {
-        await page.keyboard.press("ArrowDown");
         await page.keyboard.press(`${MOD_KEY}+a`);
-      } else if (blockCase.name === "html") {
-        await page.keyboard.press("ArrowDown");
-      } else {
-        await page.locator(`.${blockCase.widgetClass}`).click();
       }
       await expect(widget).toHaveAttribute("aria-selected", "true");
 
@@ -235,6 +231,21 @@ test.describe("WYSIWYG 块间空行保真（标题 ↔ 块级 widget）", () => 
       await expect(widget).toHaveCount(0);
     });
   }
+
+  test("MDX 组件块：点击同样原子选中整块（与键盘落点一致）", async ({ page }) => {
+    await openHarness(page);
+    await replaceDocument(page, markdownFor(MDX_CASE, 1));
+    const widget = page.locator(`.${MDX_CASE.widgetClass}`);
+    await expect(widget).toHaveCount(1);
+    await widget.click();
+    await expect(widget).toHaveAttribute("aria-selected", "true");
+    const diag = await diagnostics(page);
+    const from = markdownFor(MDX_CASE, 1).indexOf(MDX_CASE.body[0]);
+    expect(diag.renderer).toMatchObject({
+      selectionAnchor: from,
+      selectionHead: from + MDX_CASE.body.join("\n").length,
+    });
+  });
 
   test("行内 JSX：不丢内容且不产生额外空行", async ({ page }) => {
     await openHarness(page);

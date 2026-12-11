@@ -10,6 +10,7 @@
 import { EditorSelection, type ChangeSpec, type EditorState } from "@codemirror/state";
 import type { SyntaxNode } from "@lezer/common";
 import type { ContainerLayer } from "./block-prefix.ts";
+import type { HardBreakMark } from "./hard-break.ts";
 
 /** 光标所在行的结构上下文（容器层、叶子块、真正内容起始列）。 */
 export interface EnterContext {
@@ -25,14 +26,21 @@ export interface BlockEnterPlan {
   readonly changes: ChangeSpec | readonly ChangeSpec[];
   readonly selection: EditorSelection;
   readonly userEvent: string;
+  /** 本次命令写入的硬换行标记（反斜杠就插在 `mark.position`）。 */
+  readonly hardBreaks?: readonly HardBreakMark[];
 }
 
 /** 单点插入计划。 */
-export function simplePlan(insertAt: number, insert: string): BlockEnterPlan {
+export function simplePlan(
+  insertAt: number,
+  insert: string,
+  hardBreaks?: readonly HardBreakMark[],
+): BlockEnterPlan {
   return {
     changes: { from: insertAt, insert },
     selection: EditorSelection.single(insertAt + insert.length),
     userEvent: "input.insertLine",
+    ...(hardBreaks ? { hardBreaks } : {}),
   };
 }
 

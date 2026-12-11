@@ -58,7 +58,13 @@ import {
 import { virtualTrailingLineActiveField } from "../state/types.ts";
 import { editorModeField } from "../../mode.ts";
 import { authorizeWysiwygProtectedChange } from "../state/change-authorization.ts";
-import { hardBreakInsert, trailingHardBreakBackslash } from "./hard-break.ts";
+import {
+  hardBreakInsert,
+  hardBreakMark,
+  markHardBreaksEffect,
+  trailingHardBreakBackslash,
+} from "./hard-break.ts";
+import { ENTER_PROTECTED_RECORD_KINDS } from "./literal-records.ts";
 import { renumberFollowingSiblings } from "./list-renumber.ts";
 import {
   simplePlan,
@@ -76,23 +82,6 @@ import {
   lineContentStart,
   type ContainerLayer,
 } from "./block-prefix.ts";
-
-/** 不可被 Enter 切成两段、交给专有命令或原样输入的记录种类。 */
-const LITERAL_RECORD_KINDS: ReadonlySet<string> = new Set([
-  "frontmatter",
-  "deferred-code",
-  "deferred-table",
-  "deferred-html",
-  "html",
-  "table",
-  "mdx-jsx",
-  "directive",
-  "block-math",
-  "thematic-break",
-  "raw-fallback",
-  "footnote",
-  "reference-definition",
-]);
 
 /**
  * Enter（`"paragraph"`）与 Shift+Enter（`"soft"`）的统一入口。
@@ -117,7 +106,7 @@ export function blockEnterPlan(
     return null;
   }
   const pos = range.head;
-  if (index.at(pos).some((record) => LITERAL_RECORD_KINDS.has(record.kind))) {
+  if (index.at(pos).some((record) => ENTER_PROTECTED_RECORD_KINDS.has(record.kind))) {
     return null;
   }
   // 文末虚拟行（合成行）上真正激活的 Enter 交回既有 VTL 命令（零污染 / 原子退出）。
@@ -168,6 +157,10 @@ export function dispatchBlockEnterPlan(
     state.update({
       changes: plan.changes,
       selection: plan.selection,
+      effects:
+        plan.hardBreaks && plan.hardBreaks.length > 0
+          ? markHardBreaksEffect.of(plan.hardBreaks)
+          : undefined,
       annotations: [
         authorizeWysiwygProtectedChange.of(true),
         // 每次结构 Enter 是独立的撤销项：连续 Enter 不会被 history 合并成一个事件，
@@ -285,7 +278,9 @@ function planSoftLineBreak(
   // 否则会写成 `\` + 换行（反斜杠被转义、硬换行丢失）。
   const trailing = trailingHardBreakBackslash(state, line.number);
   if (trailing !== null && insertAt > trailing) {
-    return simplePlan(trailing, hardBreakInsert(lineBreak, continuationPrefix(layers)));
+    return simplePlan(trailing, hardBreakInsert(lineBreak, continuationPrefix(layers)), [
+      hardBreakMark(trailing),
+    ]);
   }
   if (continues && insertAt >= line.to && line.number < state.doc.lines) {
     const nextLine = state.doc.line(line.number + 1);
@@ -295,9 +290,12 @@ function planSoftLineBreak(
       changes: { from: line.to, insert: "\\" },
       selection: EditorSelection.single(nextStart),
       userEvent: "input.insertLine",
+      hardBreaks: [hardBreakMark(line.to)],
     };
   }
-  return simplePlan(insertAt, hardBreakInsert(lineBreak, continuationPrefix(layers)));
+  return simplePlan(insertAt, hardBreakInsert(lineBreak, continuationPrefix(layers)), [
+    hardBreakMark(insertAt),
+  ]);
 }
 
 /**

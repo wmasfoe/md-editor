@@ -58,6 +58,7 @@ import { setInlineStyleMarkersEffect } from "../../wysiwyg/projections/inline-he
 import { setCodeBlockLineNumbersEffect } from "../../wysiwyg/projections/code-block-projection.ts";
 import type {
   CodeBlockLineNumberPortResult,
+  FlushPendingEditsOptions,
   InlineStyleMarkerPortResult,
   MarkdownLintPortResult,
   RendererViewAdapter,
@@ -236,11 +237,15 @@ export function scrollViewToLine(
 }
 
 /** Flush native DOM/widget edits only while the controller's view is alive. */
-export function flushPendingViewEdits(view: RendererViewAdapter, destroyed: boolean): boolean {
+export function flushPendingViewEdits(
+  view: RendererViewAdapter,
+  destroyed: boolean,
+  options?: FlushPendingEditsOptions,
+): boolean {
   if (destroyed) {
     return false;
   }
-  return view.flushPendingEdits?.() ?? false;
+  return view.flushPendingEdits?.(options) ?? false;
 }
 
 /** 执行 Markdown 常用格式化命令 */
