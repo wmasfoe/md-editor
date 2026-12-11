@@ -68,10 +68,10 @@ function createHarness(doc: string, head: number) {
   };
 }
 
-function pressKey(view: EditorView, key: string): void {
+function pressKey(view: EditorView, key: string, shiftKey = false): void {
   view.focus();
   view.contentDOM.dispatchEvent(
-    new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+    new KeyboardEvent("keydown", { key, shiftKey, bubbles: true, cancelable: true }),
   );
 }
 
@@ -288,7 +288,7 @@ describe("折叠行不可落点：段边界吸附", () => {
     }
   });
 
-  it("程序化选区落在折叠行上时吸附：向前跳下一段首、向后回上一段末（含选区端点）", () => {
+  it("程序化空光标落在折叠行上时吸附：向前跳下一段首、向后回上一段末；选区端点不动", () => {
     const { view, destroy } = createHarness("甲\n\n乙", 3);
     try {
       // 事务过滤器在 dispatch 收口处同步吸附：向后（3 → 2）回到上一段末。
@@ -297,9 +297,10 @@ describe("折叠行不可落点：段边界吸附", () => {
       // 向前（1 → 2）跳到下一段首，避免「→ 落到折叠行又被弹回」的按键陷阱。
       const forward = back.update({ selection: EditorSelection.cursor(2) }).state;
       expect(forward.selection.main.head).toBe(3);
-      // 纯函数同样可单独验证（选区端点也吸附，默认按上方段末）。
+      // 纯函数同样可单独验证（空光标默认按上方段末）。
       expect(snapSelectionOffSeparators(forward, EditorSelection.single(2))?.main.head).toBe(1);
-      expect(snapSelectionOffSeparators(forward, EditorSelection.single(0, 2))?.main.to).toBe(1);
+      // 非空选区的端点允许停在折叠行上（拖拽 / Shift 连按不被吸附打断）。
+      expect(snapSelectionOffSeparators(forward, EditorSelection.single(0, 2))).toBeNull();
       // 手写空行（未折叠）保持可停靠。
       const manual = createHarness("甲\n\n\n乙", 0);
       try {

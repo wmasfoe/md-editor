@@ -28,7 +28,6 @@
  */
 
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
-import { isolateHistory } from "@codemirror/commands";
 import {
   EditorSelection,
   EditorState,
@@ -47,7 +46,6 @@ import {
 } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 import { editorModeField } from "../../mode.ts";
-import { rendererTransactionOrigin } from "../../origin.ts";
 import { markdownRangeIndexField, type MarkdownRangeIndex } from "../../markdown/range-index.ts";
 import { buildLayers, lineContentStart } from "./block-prefix.ts";
 import { LITERAL_BLOCK_RECORD_KINDS } from "./literal-records.ts";
@@ -150,11 +148,13 @@ function collectSeparators(
         previous = child;
         continue;
       }
-      if (window && child.from > window.to) {
-        break;
-      }
+      // 先判间隔再 break：下一块起点可能在 visibleRanges 之外，但它与上一块之间的
+      // 分隔行仍可能落在窗口内（漏掉会不折叠 / 点击桥不接管，直到滚动才自愈）。
       if (previous) {
         considerGap(previous.to, child.from, depth);
+      }
+      if (window && child.from > window.to) {
+        break;
       }
       previous = child;
       if (child.name === "Blockquote") {
@@ -484,16 +484,21 @@ export function separatorBoundaryTarget(
 }
 
 /**
- * 选区吸附：任何一条光标的落点（光标或选区端点）在折叠行上时，吸附到该行**上方**的
- * 段末（与「点击上半」同一规则；没有上方内容时落到下方段首）。
+ * 光标吸附：落在折叠行上的**空光标**吸附到最近段边界；非空选区只吸附「正在长大的」一端。
  *
- * 覆盖程序化 `setSelection`、撤销/重做恢复的选区、宿主 / 远程编辑映射、粘贴后结构变化
- * 等所有路径 —— 不是鼠标路径的一次性特判。
+ * - 空光标（`range.empty`）：一律吸附。`bias` 由调用方按**移动方向**给出（向后 → 上一段末，
+ *   向前 → 下一段首），避免「→ 落到折叠行又被弹回」；程序化 `setSelection` 等无方向路径
+ *   默认取上方段末。
+ * - 非空选区：端点允许停在折叠行上（拖拽 / Shift+方向键跨过分隔行时本来就会短暂落上去，
+ *   一律吸附会与拖拽互相打架、甚至自激）。只有「向外扩展」的那一端会跳过折叠行
+ *   （`previous` 里同一序号的范围用来判断是长大还是收缩）；收缩方向保持原生落点，
+ *   因此「Shift+↑ 后再 Shift+↓」不会把选区塌成光标。
  */
 export function snapSelectionOffSeparators(
   state: EditorState,
   selection: EditorSelection = state.selection,
   bias: "above" | "below" = "above",
+  previous?: EditorSelection,
 ): EditorSelection | null {
   if (state.field(editorModeField, false) === "source") {
     return null;
@@ -508,21 +513,38 @@ export function snapSelectionOffSeparators(
   if (separatorLines.size === 0) {
     return null;
   }
-  const snap = (position: number): number => {
+  const snap = (position: number, side: "above" | "below"): number => {
     const line = state.doc.lineAt(position);
     return separatorLines.has(line.from)
-      ? separatorBoundaryTarget(state, line.from, bias)
+      ? separatorBoundaryTarget(state, line.from, side)
       : position;
   };
   let changed = false;
-  const next = ranges.map((range) => {
-    const anchor = snap(range.anchor);
-    const head = snap(range.head);
-    if (anchor === range.anchor && head === range.head) {
+  const next = ranges.map((range, index) => {
+    // 非空选区：只吸附「正在长大的」那一端（Shift+方向键向外扩展时跳过折叠行）；
+    // 收缩方向的端点允许停在折叠行上 —— 拖拽 / Shift+↑ 后再 Shift+↓ 不会被打断或塌陷。
+    if (!range.empty) {
+      const old = previous?.ranges[index];
+      const growing = old
+        ? Math.abs(range.head - range.anchor) > Math.abs(old.head - old.anchor)
+        : false;
+      if (!growing) {
+        return range;
+      }
+      const side = old && range.head < old.head ? "above" : "below";
+      const head = snap(range.head, side);
+      if (head === range.head) {
+        return range;
+      }
+      changed = true;
+      return EditorSelection.range(range.anchor, head, range.goalColumn);
+    }
+    const head = snap(range.head, bias);
+    if (head === range.head) {
       return range;
     }
     changed = true;
-    return EditorSelection.range(anchor, head, range.goalColumn);
+    return EditorSelection.cursor(head, range.assoc, undefined, range.goalColumn);
   });
   return changed ? EditorSelection.create(next, selection.mainIndex) : null;
 }
@@ -550,37 +572,37 @@ export const separatorSelectionFilter: Extension = EditorState.transactionFilter
       transaction.startState,
       transaction.newSelection,
       bias,
+      transaction.startState.selection,
     );
     if (!fixed) {
       return transaction;
     }
-    // 替换事务时显式保留调用方声明的注解（Transaction 没有可枚举的 annotations，
-    // 这里列出编辑器实际使用的几类；选区事务不进历史，丢失其余注解无副作用）。
-    const annotations: Annotation<unknown>[] = [];
-    const isolated = transaction.annotation(isolateHistory);
-    if (isolated !== undefined) {
-      annotations.push(isolateHistory.of(isolated));
-    }
-    const userEvent = transaction.annotation(Transaction.userEvent);
-    if (userEvent !== undefined) {
-      annotations.push(Transaction.userEvent.of(userEvent));
-    }
-    const addToHistory = transaction.annotation(Transaction.addToHistory);
-    if (addToHistory !== undefined) {
-      annotations.push(Transaction.addToHistory.of(addToHistory));
-    }
-    const origin = transaction.annotation(rendererTransactionOrigin);
-    if (origin !== undefined) {
-      annotations.push(rendererTransactionOrigin.of(origin));
-    }
+    // 重建事务时把原事务的注解**全量**带过去（Transaction 的公开 API 只能按类型查，
+    // `annotations` 是它内部保存的完整数组；选区事务不进历史，这里只做无损搬运）。
+    const annotations =
+      (
+        transaction as unknown as {
+          readonly annotations?: readonly Annotation<unknown>[];
+        }
+      ).annotations ?? [];
     return {
       selection: fixed,
       effects: transaction.effects,
-      annotations,
+      annotations: [...annotations],
       scrollIntoView: transaction.scrollIntoView,
     };
   },
 );
+
+/**
+ * 正在按下鼠标的视图：拖动过程中 CM 会按指针位置不断重置选区，此时**不能**由微任务
+ * 吸附（会被指针立刻改回去，形成 dispatch 自激）。改为 mouseup 之后再吸附一次。
+ */
+const pointerDownViews = new WeakSet<EditorView>();
+
+function eventDocument(view: EditorView): Document | null {
+  return view.dom.ownerDocument ?? null;
+}
 
 /** 折叠行上的鼠标按下：重定向到最近段边界并阻止默认落点（含双击 / 三击）。 */
 class ParagraphSeparatorClickBridge {
@@ -601,7 +623,11 @@ class ParagraphSeparatorClickBridge {
 
   #handle(event: MouseEvent): void {
     const view = this.#view;
-    if (event.button !== 0 || view.state.field(editorModeField, false) === "source") {
+    if (event.button !== 0) {
+      return;
+    }
+    pointerDownViews.add(view);
+    if (view.state.field(editorModeField, false) === "source") {
       return;
     }
     const element = (event.target as Element | null)?.closest?.(".cm-line") ?? null;
@@ -612,6 +638,9 @@ class ParagraphSeparatorClickBridge {
     if (event.clientY < rect.top || event.clientY > rect.bottom) {
       return;
     }
+    // 折叠行上没有可选内容：按下即重定向到段边界并 preventDefault，**不接管**
+    // 「从折叠行上起拖」这条路径（它本来就没有可拖的锚点）。从正文起拖、跨过折叠行
+    // 的拖拽完全不受影响：这里只拦 mousedown 命中的正好是折叠行行框的情况。
     const lineStart = this.#lineStart(element, rect);
     if (lineStart === null) {
       return;
@@ -671,11 +700,17 @@ const paragraphSeparatorClickPlugin = ViewPlugin.fromClass(ParagraphSeparatorCli
  */
 class ParagraphSeparatorSelectionGuard {
   readonly #view: EditorView;
+  readonly #onMouseUp: () => void;
   #scheduled = false;
   #destroyed = false;
 
   constructor(view: EditorView) {
     this.#view = view;
+    this.#onMouseUp = () => {
+      pointerDownViews.delete(view);
+      this.#schedule();
+    };
+    eventDocument(view)?.addEventListener("mouseup", this.#onMouseUp, true);
     this.#schedule();
   }
 
@@ -687,6 +722,7 @@ class ParagraphSeparatorSelectionGuard {
 
   destroy(): void {
     this.#destroyed = true;
+    eventDocument(this.#view)?.removeEventListener("mouseup", this.#onMouseUp, true);
   }
 
   #schedule(): void {
@@ -697,6 +733,10 @@ class ParagraphSeparatorSelectionGuard {
     queueMicrotask(() => {
       this.#scheduled = false;
       if (this.#destroyed) {
+        return;
+      }
+      // 拖动中：落点由指针决定，等 mouseup 后再吸附（否则 dispatch 会被指针立刻改回）。
+      if (pointerDownViews.has(this.#view)) {
         return;
       }
       const state = this.#view.state;

@@ -212,7 +212,9 @@ export const EditorCanvas: React.FC<EditorCanvasProps> = ({ initialContent, onCo
 
     // 5. 注册原生请求最新内容监听 (保存回写)
     const cleanupRequestContent = bridge.onAction("requestContent", () => {
-      portsRef.current?.flushPendingEdits();
+      // 移动端落盘与桌面同一条规范化路径：先提交单元格编辑，再回收本编辑器写入的
+      // 段末悬空硬换行标记（用户手写的行尾反斜杠保留）。
+      portsRef.current?.flushPendingEdits({ normalizeHardBreaks: true });
       bridge.respondSaveContent(docState.getSnapshot().markdown, true);
     });
 

@@ -737,7 +737,9 @@ test.describe("Enter / Shift+Enter 块级语义（桌面 e2e 壳）", () => {
     const afterDrag = await page.evaluate(() =>
       window.__CODEMIRROR_EDITOR_E2E__!.getSelectionSnapshot(),
     );
-    expect(afterDrag.head).not.toBe(3);
+    // 拖拽全程不被打断：选区端点允许停在折叠行上，终态仍是非空范围、文档不变。
+    expect(afterDrag.text.length).toBeGreaterThan(0);
+    expect(await readDoc(page)).toBe("甲乙\n\n丙丁");
 
     // 程序化 setSelection 落到折叠行：吸附到上一段末（插件兜底，不是 mousedown 特判）。
     await page.evaluate(() => window.__CODEMIRROR_EDITOR_E2E__!.setSelection(3, 3));
@@ -769,12 +771,24 @@ test.describe("Enter / Shift+Enter 块级语义（桌面 e2e 壳）", () => {
     await expect.poll(() => caret(page)).toBe(3);
     expect(await caretOnSeparatorLine()).toBe(false);
 
-    // Shift+↑↓：反向选择扩展也不落在折叠行上（head 一定在内容行）。
+    // Shift+↑↓：反向选择扩展不被打断，且连续按**不得把选区塌成光标**（端点允许停在折叠行：
+    // 吸附只作用于空光标）。
     await placeCaret(page, 3);
     await page.keyboard.press("Shift+ArrowUp");
-    expect(await caretOnSeparatorLine()).toBe(false);
+    const afterShiftUp = await page.evaluate(() =>
+      window.__CODEMIRROR_EDITOR_E2E__!.getSelectionSnapshot(),
+    );
+    expect(afterShiftUp.anchor).toBe(3);
+    expect(afterShiftUp.head).toBeLessThan(3);
+    expect(afterShiftUp.text.length).toBeGreaterThan(0);
     await page.keyboard.press("Shift+ArrowDown");
-    expect(await caretOnSeparatorLine()).toBe(false);
+    const afterShiftDown = await page.evaluate(() =>
+      window.__CODEMIRROR_EDITOR_E2E__!.getSelectionSnapshot(),
+    );
+    // 关键回归：原实现里 Shift+↑ 后再 Shift+↓ 会得到空选区 [3,3]。
+    expect(afterShiftDown.anchor).toBe(3);
+    expect(afterShiftDown.head).toBeLessThan(3);
+    expect(afterShiftDown.text.length).toBeGreaterThan(0);
 
     // PageUp / PageDown：长文档里连续翻页，任何一次落点都不在折叠行上。
     const longDoc = Array.from({ length: 40 }, (_, i) => `段落 ${i + 1}`).join("\n\n");
