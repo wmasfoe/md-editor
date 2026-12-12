@@ -197,6 +197,9 @@ curl -s https://download.jiaqi.im/api/inkpoint/releases | head -c 400
 - 架构识别必须同时处理 `aarch64` 与 `arm64`（`aarch64` 不含 `arm64` 子串）：`router.ts` 的 `isArm64AssetName` / `isX64AssetName` 为唯一口径，`sync` 脚本与 manifest 脚本各自镜像该逻辑。
 - 线上数据恢复：存量 `version.json` 的 x64 槽位可能指向 ARM 包，随下一次桌面发版重建 manifest 自动修复；紧急时可手动重跑 manifest 脚本并上传 R2。
 - 宿主 coreutils 兼容：`ubuntu-latest`/`ubuntu-22.04`/`ubuntu-24.04-arm` 仍是 GNU coreutils，但 Ubuntu 25.10+ 把 `cp` 换成了 uutils coreutils。uutils 的 `cp --parents` 在处理绝对路径目录源时会丢掉 `--target-directory` 前缀，使得 linuxdeploy-plugin-gtk 的 `copy_tree` 把 `/usr/share/glib-2.0/schemas` 拷到自身并报 `are the same file`，整个 AppImage 打包中断。`scripts/release/appimage-catalog.mjs` 的 `prepareGnuCoreutilsShim()` 会检测这一点（读 `cp --version` 是否含 `uutils`），把同名 GNU 二进制（`gnucp`、`gnumkdir` …，即 Ubuntu 的 `gnu-coreutils` 包）软链到 `~/.cache/md-editor/gnu-coreutils-shim` 并前置到 `PATH`；宿主已是 GNU coreutils 时返回 `null`、完全不动 `PATH`。因此 Linux 本机构建只要求安装 `gnu-coreutils`，无需改 `cp` 系统默认项。
+  - 候选 applet 必须自己报 `GNU coreutils` 版本横幅才入 shim：`/usr/bin` 里同一前缀还住着 `gnuplot`、`gnugo`、`gnuchess`，按前缀猜会把 `plot`/`go`/`chess` 顶到整条构建 PATH 最前面。
+  - shim 目录每次构建重建（不是只增不减）：悬空软链在 PATH 上仍算命中，会吃掉同名命令。
+  - 这条分支在 CI 里跑不到（三个 runner 镜像都还是 GNU coreutils），所以语义由 `appimage-catalog.test.mjs` 的端到端单测钉住：在一个 `cp` 自称 uutils 的假 PATH 上，shim 后 `cp --archive --parents` 必须把文件落到 AppDir 下。换 runner 镜像或 GitHub 弃用 `ubuntu-22.04` 时，这条单测就是回归闸门。
 
 ## 相关文件索引
 

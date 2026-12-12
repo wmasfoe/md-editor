@@ -267,19 +267,35 @@ export function findExecutableOnPath(name, pathEnv = process.env.PATH) {
   return null;
 }
 
-/** Applets published as `<prefix><applet>` inside `gnuBinDir`. */
-export function gnuCoreutilsApplets(gnuBinDir, prefix = GNU_COREUTILS_PREFIX) {
+/**
+ * `cp (GNU coreutils) 9.10` etc. The version banner is the only portable way to
+ * tell a GNU applet apart from an unrelated binary that merely sits in the same
+ * directory under a `gnu` name (gnuplot, gnugo, gnuchess, …).
+ */
+const GNU_COREUTILS_BANNER = /GNU coreutils/iu;
+
+function reportsGnuCoreutils(executable) {
+  const result = spawnSync(executable, ["--version"], { encoding: "utf8" });
+  return GNU_COREUTILS_BANNER.test(`${result.stdout ?? ""}${result.stderr ?? ""}`);
+}
+
+/** Applets published as `<prefix><applet>` inside `gnuBinDir`, confirmed by their version banner. */
+export function gnuCoreutilsApplets(
+  gnuBinDir,
+  { prefix = GNU_COREUTILS_PREFIX, probe = reportsGnuCoreutils } = {},
+) {
   return fs
     .readdirSync(gnuBinDir)
     .filter((name) => name.length > prefix.length && name.startsWith(prefix))
     .filter((name) => APPLET_NAME.test(name.slice(prefix.length)))
     .filter((name) => {
+      const candidate = path.join(gnuBinDir, name);
       try {
-        fs.accessSync(path.join(gnuBinDir, name), fs.constants.X_OK);
-        return true;
+        fs.accessSync(candidate, fs.constants.X_OK);
       } catch {
         return false;
       }
+      return probe(candidate);
     })
     .map((name) => ({ applet: name.slice(prefix.length), target: path.join(gnuBinDir, name) }))
     .toSorted((left, right) => left.applet.localeCompare(right.applet));
@@ -288,25 +304,24 @@ export function gnuCoreutilsApplets(gnuBinDir, prefix = GNU_COREUTILS_PREFIX) {
 /**
  * Symlinks every GNU coreutils applet into `shimDir` under its plain name, so
  * prepending `shimDir` to PATH gives bundling scripts GNU `cp`, `mkdir`, …
+ * The directory is rebuilt from scratch: a stale link left by an older GNU
+ * coreutils that no longer ships an applet would otherwise sit on PATH and
+ * swallow that command name (execvp stops at a dangling link).
  * Returns the linked applet names.
  */
-export function writeGnuCoreutilsShim(gnuBinDir, shimDir) {
-  const applets = gnuCoreutilsApplets(gnuBinDir);
+export function writeGnuCoreutilsShim(gnuBinDir, shimDir, { probe } = {}) {
+  const applets = gnuCoreutilsApplets(gnuBinDir, { probe });
   if (applets.length === 0) {
     throw new Error(
       `No GNU coreutils applets found in ${gnuBinDir} (expected gnucp, gnumkdir, …).`,
     );
   }
 
+  // Only ever `~/.cache/md-editor/gnu-coreutils-shim`, owned by this build step.
+  fs.rmSync(shimDir, { recursive: true, force: true });
   fs.mkdirSync(shimDir, { recursive: true, mode: 0o755 });
   for (const { applet, target } of applets) {
-    const linkPath = path.join(shimDir, applet);
-    try {
-      fs.unlinkSync(linkPath);
-    } catch (error) {
-      if (error.code !== "ENOENT") throw error;
-    }
-    fs.symlinkSync(target, linkPath);
+    fs.symlinkSync(target, path.join(shimDir, applet));
   }
   return applets.map(({ applet }) => applet);
 }
@@ -332,6 +347,7 @@ export function prepareGnuCoreutilsShim({
   platform = process.platform,
   readVersion = (executable) =>
     spawnSync(executable, ["--version"], { encoding: "utf8" }).stdout ?? "",
+  probe = reportsGnuCoreutils,
 } = {}) {
   if (platform !== "linux") return null;
 
@@ -345,7 +361,7 @@ export function prepareGnuCoreutilsShim({
     );
   }
 
-  const applets = writeGnuCoreutilsShim(path.dirname(gnuCp), shimDir);
+  const applets = writeGnuCoreutilsShim(path.dirname(gnuCp), shimDir, { probe });
   return { shimDir, gnuCp, applets };
 }
 
