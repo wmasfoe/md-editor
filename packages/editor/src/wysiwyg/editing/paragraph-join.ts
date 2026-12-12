@@ -24,7 +24,12 @@ import {
 } from "@codemirror/state";
 import { editorModeField } from "../../mode.ts";
 import { markdownRangeIndexField } from "../../markdown/range-index.ts";
-import { buildLayers, innermostLeaf, lineContentStart } from "./block-prefix.ts";
+import {
+  buildLayers,
+  innermostLeaf,
+  isBlankishLineText,
+  lineContentStart,
+} from "./block-prefix.ts";
 import { trailingLiteralBackslash } from "./hard-break.ts";
 import { LITERAL_BLOCK_RECORD_KINDS } from "./literal-records.ts";
 import { separatorAt } from "./paragraph-separator.ts";
@@ -50,11 +55,6 @@ function linePrefix(
   const layers = buildLayers(state, tree, Math.min(line.to, Math.max(line.from, from)));
   const start = lineContentStart(state, line, layers);
   return state.sliceDoc(line.from, start);
-}
-
-/** 行内前缀之后是否只剩空白（引用 `>` 行 / 裸空行）——间隙里的空行判定。 */
-function isBlankishLineText(text: string): boolean {
-  return /^[ \t>]*$/u.test(text);
 }
 
 /** 该行是否落在字面块 / 专有块记录里（代码、表格、HTML、MDX、Frontmatter…）。 */

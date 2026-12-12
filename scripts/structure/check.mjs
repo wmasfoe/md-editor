@@ -164,6 +164,8 @@ export const WYSIWYG_DOMAIN_MEMBERS = {
     "enter-plan.ts",
     "quote-exit.ts",
     "paragraph-separator.ts",
+    "separator-pending.ts",
+    "separator-navigation.ts",
     "paragraph-join.ts",
     "hard-break.ts",
     "literal-records.ts",

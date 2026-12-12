@@ -82,6 +82,56 @@ async function lineMetrics(page: Page) {
   );
 }
 
+/** 光标像素 x（相对 contentDOM 左边缘，与 CodeMirror 的 pixel goalColumn 同一口径）。 */
+async function caretPixelX(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const selection = document.getSelection();
+    const content = document.querySelector(".cm-content");
+    if (!selection || selection.rangeCount === 0 || !content) {
+      return Number.NaN;
+    }
+    const range = selection.getRangeAt(0).cloneRange();
+    range.collapse(true);
+    return range.getBoundingClientRect().left - content.getBoundingClientRect().left;
+  });
+}
+
+/** 某一视觉行（按 `.cm-line` 序号）里一个字符的水平步进（用于「半个目的字形」容差）。 */
+async function glyphAdvance(page: Page, lineIndex: number): Promise<number> {
+  return page.evaluate((index) => {
+    const line = document.querySelectorAll(".cm-line")[index];
+    if (!line) {
+      return Number.NaN;
+    }
+    const range = document.createRange();
+    range.selectNodeContents(line);
+    const width = range.getBoundingClientRect().width;
+    const length = (line.textContent ?? "").length;
+    return length > 0 ? width / length : 0;
+  }, lineIndex);
+}
+
+async function lineSeparatorFlags(page: Page): Promise<(string | null)[]> {
+  return page.evaluate(() =>
+    [...document.querySelectorAll(".cm-line")].map((line) =>
+      line.getAttribute("data-md-paragraph-separator"),
+    ),
+  );
+}
+
+/** 光标是否落在折叠的分隔行上（真实 DOM 选区）。 */
+async function caretOnSeparator(page: Page): Promise<boolean> {
+  return page.evaluate(() => {
+    // oxlint-disable-next-line unicorn/consistent-function-scoping -- page.evaluate 只序列化回调自身源码
+    const onSeparator = (node: Node | null): boolean => {
+      const element = node instanceof Element ? node : (node?.parentElement ?? null);
+      return Boolean(element?.closest?.(".cm-line[data-md-paragraph-separator]"));
+    };
+    const selection = document.getSelection();
+    return onSeparator(selection?.anchorNode ?? null) || onSeparator(selection?.focusNode ?? null);
+  });
+}
+
 test.describe("Enter / Shift+Enter 块级语义（桌面 e2e 壳）", () => {
   test.beforeEach(async ({ page }) => {
     await openHarness(page);
@@ -825,8 +875,9 @@ test.describe("Enter / Shift+Enter 块级语义（桌面 e2e 壳）", () => {
     // 相邻的 line 3 是手写空行（未折叠）→ 原生上移停在该行。
     expect(await caret(page)).toBe(3);
     await page.keyboard.press("ArrowUp");
-    // 再上一步跨过折叠行，落到「甲」行末。
-    expect(await caret(page)).toBe(1);
+    // 再上一步跨过折叠行。手写空行不是正文段边界（不触发「段首 → 前段末」），
+    // 因此落点由原生像素目标列决定：空行上光标在行首，向上到「甲」行首。
+    expect(await caret(page)).toBe(0);
     const blankFlags = await page.evaluate(() =>
       [...document.querySelectorAll(".cm-line")].map((line) =>
         line.hasAttribute("data-md-paragraph-separator"),
@@ -1064,5 +1115,125 @@ test.describe("Enter / Shift+Enter 块级语义（桌面 e2e 壳）", () => {
     expect(upperCaret).toBeGreaterThan(0);
     await page.keyboard.press("ArrowDown");
     expect(await caret(page)).toBeGreaterThan(upperCaret);
+  });
+
+  test("跨结构分隔行保持原生视觉目标列：宽 M 段接窄 i 段，像素列与字符位往返", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    // 目标行足够长且不软折：24 个宽 M 的像素列落在 96 个窄 i 的行内
+    // （不同平台字体下 i / M 的字宽比差异更大时也不会落到行尾）。
+    const doc = `${"M".repeat(24)}\n\n${"i".repeat(96)}`;
+    await load(page, doc);
+    await expect.poll(() => readDoc(page)).toBe(doc);
+    await placeCaret(page, 10);
+    const startX = await caretPixelX(page);
+    const halfGlyph = (await glyphAdvance(page, 2)) / 2;
+    await page.keyboard.press("ArrowDown");
+    expect(await caret(page)).toBeGreaterThan(doc.indexOf("i"));
+    // 非边界一次 ↓ 跨结构分隔：落点像素 x 与原位置误差 ≤ 半个目的字形 + 1px。
+    expect(Math.abs((await caretPixelX(page)) - startX)).toBeLessThanOrEqual(halfGlyph + 1);
+    await page.keyboard.press("ArrowUp");
+    expect(await caret(page)).toBe(10);
+    expect(Math.abs((await caretPixelX(page)) - startX)).toBeLessThanOrEqual(0.5);
+
+    // 插 1 条手写可停靠空行：↓↓↑↑ 回到初始字符位（空行不能重置目标列）。
+    const withBlank = `${"M".repeat(24)}\n\n\n${"i".repeat(96)}`;
+    await load(page, withBlank);
+    await placeCaret(page, 10);
+    for (const key of ["ArrowDown", "ArrowDown", "ArrowUp", "ArrowUp"]) {
+      await page.keyboard.press(key);
+    }
+    expect(await caret(page)).toBe(10);
+
+    // 长段视觉软折行：逻辑行旁有分隔行也保留正常的行内上下 / 左右方向键。
+    const wrapped = `${"M".repeat(400)}\n\n${"i".repeat(10)}`;
+    await load(page, wrapped);
+    await placeCaret(page, 100);
+    const wrappedX = await caretPixelX(page);
+    await page.keyboard.press("ArrowDown");
+    const wrappedDown = await caret(page);
+    expect(wrappedDown).toBeLessThan(400);
+    expect(wrappedDown).not.toBe(100);
+    expect(Math.abs((await caretPixelX(page)) - wrappedX)).toBeLessThanOrEqual(halfGlyph + 1);
+    await page.keyboard.press("ArrowUp");
+    expect(await caret(page)).toBe(100);
+    await page.keyboard.press("ArrowRight");
+    expect(await caret(page)).toBe(101);
+    await page.keyboard.press("ArrowLeft");
+    expect(await caret(page)).toBe(100);
+    expect(await readDoc(page)).toBe(wrapped);
+  });
+
+  test("Enter 在两段之间新建空段：键入首字前后行框稳定，临时分隔不进入光标序列", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await load(page, "123\n\n456");
+    await expect.poll(() => readDoc(page)).toBe("123\n\n456");
+    await placeCaret(page, 3);
+    await page.keyboard.press("Enter");
+    expect(await readDoc(page)).toBe("123\n\n\n\n456");
+    expect(await caret(page)).toBe(5);
+    const afterEnter = await lineMetrics(page);
+    expect(afterEnter.map((line) => line.text)).toEqual(["123", "", "", "", "456"]);
+    // 新段之后那条既有分隔行按正常分隔装饰（不是整行高），键入首字后与真实分隔行交接。
+    expect(await lineSeparatorFlags(page)).toEqual([null, "paragraph", null, "paragraph", null]);
+
+    // 选区跳开 / 编辑器失焦：临时分隔是文档状态而不是选区状态，几何与装饰保持不变。
+    await placeCaret(page, 1);
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    const afterCaretMoved = await lineMetrics(page);
+    expect(afterCaretMoved[4].top).toBe(afterEnter[4].top);
+    expect(await lineSeparatorFlags(page)).toEqual([null, "paragraph", null, "paragraph", null]);
+    await placeCaret(page, 5);
+
+    // 额外结构分隔行不在上下键序列里：↑ 一次跨过两条空行，↓ 回到新空段。
+    await page.keyboard.press("ArrowUp");
+    expect(await caret(page)).toBeLessThan(4);
+    expect(await caretOnSeparator(page)).toBe(false);
+    await page.keyboard.press("ArrowDown");
+    expect(await caret(page)).toBe(5);
+
+    await page.keyboard.type("X");
+    expect(await readDoc(page)).toBe("123\n\nX\n\n456");
+    expect(await caret(page)).toBe(6);
+    const afterType = await lineMetrics(page);
+    expect(afterType.map((line) => line.text)).toEqual(["123", "", "X", "", "456"]);
+    // 后段行顶 / 新段行顶：Enter 后与输入首字后差 ≤ 0.5px（不回弹）。
+    expect(Math.abs(afterType[4].top - afterEnter[4].top)).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(afterType[2].top - afterEnter[2].top)).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(afterType[3].height - afterEnter[3].height)).toBeLessThanOrEqual(0.5);
+    expect(await lineSeparatorFlags(page)).toEqual([null, "paragraph", null, "paragraph", null]);
+
+    // 撤销首字：几何仍稳定（临时分隔行随撤销恢复）；重做回到键入后形态。
+    await page.keyboard.press(`${MOD_KEY}+z`);
+    expect(await readDoc(page)).toBe("123\n\n\n\n456");
+    expect(await caret(page)).toBe(5);
+    const afterUndo = await lineMetrics(page);
+    expect(Math.abs(afterUndo[4].top - afterEnter[4].top)).toBeLessThanOrEqual(0.5);
+    await page.keyboard.press(`${MOD_KEY}+Shift+z`);
+    expect(await readDoc(page)).toBe("123\n\nX\n\n456");
+    expect(await caret(page)).toBe(6);
+
+    // 点击额外结构分隔行不会把光标停在不可见行上（mousedown 重定向到段边界）。
+    const pendingSeparator = page.locator(".cm-line[data-md-paragraph-separator]").nth(1);
+    const box = await pendingSeparator.boundingBox();
+    await page.mouse.click(box!.x + 20, box!.y + box!.height * 0.25);
+    expect(await caretOnSeparator(page)).toBe(false);
+    expect(await readDoc(page)).toBe("123\n\nX\n\n456");
+
+    // 引用内同型间隙：Enter 后新段之后那条 `>` 分隔行同样就地渲染，键入首字不回弹。
+    const quote = "> 123\n>\n> 456";
+    await load(page, quote);
+    await placeCaret(page, 5);
+    await page.keyboard.press("Enter");
+    expect(await readDoc(page)).toBe("> 123\n>\n> \n>\n> 456");
+    expect(await caret(page)).toBe(10);
+    const quoteAfterEnter = await lineMetrics(page);
+    expect(await lineSeparatorFlags(page)).toEqual([null, "quote", null, "quote", null]);
+    await page.keyboard.type("X");
+    expect(await readDoc(page)).toBe("> 123\n>\n> X\n>\n> 456");
+    const quoteAfterType = await lineMetrics(page);
+    expect(Math.abs(quoteAfterType[4].top - quoteAfterEnter[4].top)).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(quoteAfterType[2].top - quoteAfterEnter[2].top)).toBeLessThanOrEqual(0.5);
   });
 });

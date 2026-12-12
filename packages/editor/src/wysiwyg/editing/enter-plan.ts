@@ -11,6 +11,7 @@ import { EditorSelection, type ChangeSpec, type EditorState } from "@codemirror/
 import type { SyntaxNode } from "@lezer/common";
 import type { ContainerLayer } from "./block-prefix.ts";
 import type { HardBreakMark } from "./hard-break.ts";
+import type { PendingSeparatorSource } from "./separator-pending.ts";
 
 /** 光标所在行的结构上下文（容器层、叶子块、真正内容起始列）。 */
 export interface EnterContext {
@@ -28,6 +29,14 @@ export interface BlockEnterPlan {
   readonly userEvent: string;
   /** 本次命令写入的硬换行标记（反斜杠就插在 `mark.position`）。 */
   readonly hardBreaks?: readonly HardBreakMark[];
+  /**
+   * Enter 之后仍需保持「段落分隔」语义的既有分隔行（坐标是 **Enter 前**的行首偏移）。
+   *
+   * 在已有两段之间新建空段时，解析器会把新段前后的两条结构分隔当成同一段间隙、
+   * 只看得到最前面一条；把原分隔行的来源记下来，键入首字前后行框才能保持稳定。
+   * 由 `dispatchBlockEnterPlan` 用本条事务的 `ChangeSet` 映射到 Enter 之后的行首。
+   */
+  readonly pendingSeparators?: readonly PendingSeparatorSource[];
 }
 
 /** 单点插入计划。 */

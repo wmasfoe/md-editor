@@ -288,6 +288,29 @@ export function continuationPrefix(layers: readonly ContainerLayer[]): string {
   return composePrefix(layers);
 }
 
+/** 行首前缀之后是否只剩空白（引用 `>` 行 / 裸空行）—— 间隙 / 段边界的空行判定。 */
+export function isBlankishLineText(text: string): boolean {
+  return /^[ \t>]*$/u.test(text);
+}
+
+/**
+ * 某一行的内容在给定容器深度下是否为空（只有引用 marker / 空白）。
+ *
+ * `depth` 是引用层数：0 = 正文（只允许空白），n = 消耗掉前 n 层 `>` 之后只剩空白。
+ * 分隔行判定、临时分隔标记的行失效判定共用这一条口径（按结构而不是按形状猜）。
+ */
+export function isBlankContentLine(text: string, depth: number): boolean {
+  let rest = text;
+  for (let index = 0; index < depth; index += 1) {
+    const match = /^[ \t]*>/u.exec(rest);
+    if (!match) {
+      return false;
+    }
+    rest = rest.slice(match[0].length);
+  }
+  return /^[ \t]*$/u.test(rest);
+}
+
 /** 某个节点（列表项）外层引用前缀原文：`> ` / `> > ` …；无引用时为空串。 */
 export function quotePrefixForNode(state: EditorState, node: SyntaxNode): string {
   const quotes: ContainerLayer[] = [];

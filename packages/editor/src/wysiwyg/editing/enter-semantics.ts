@@ -47,6 +47,7 @@ import {
   type ChangeSpec,
   type EditorState,
   type SelectionRange,
+  type StateEffect,
   type Transaction,
 } from "@codemirror/state";
 import type { SyntaxNode } from "@lezer/common";
@@ -79,9 +80,12 @@ import {
   continuationPrefix,
   headingContentStart,
   innermostLeaf,
+  isBlankContentLine,
   lineContentStart,
   type ContainerLayer,
 } from "./block-prefix.ts";
+import { separatorLineSet } from "./paragraph-separator.ts";
+import { markPendingSeparatorsEffect, pendingSeparatorMark } from "./separator-pending.ts";
 
 /**
  * Enter（`"paragraph"`）与 Shift+Enter（`"soft"`）的统一入口。
@@ -153,14 +157,26 @@ export function dispatchBlockEnterPlan(
   dispatch: (transaction: Transaction) => void,
   plan: BlockEnterPlan,
 ): void {
+  const effects: StateEffect<unknown>[] = [];
+  if (plan.hardBreaks && plan.hardBreaks.length > 0) {
+    effects.push(markHardBreaksEffect.of(plan.hardBreaks));
+  }
+  if (plan.pendingSeparators && plan.pendingSeparators.length > 0) {
+    // 临时分隔行的坐标是 Enter 前的行首偏移：用本条事务的 ChangeSet 映射到 Enter 之后。
+    const changes = ChangeSet.of(plan.changes, state.doc.length);
+    effects.push(
+      markPendingSeparatorsEffect.of(
+        plan.pendingSeparators.map((source) =>
+          pendingSeparatorMark(changes.mapPos(source.position, 1), source.depth),
+        ),
+      ),
+    );
+  }
   dispatch(
     state.update({
       changes: plan.changes,
       selection: plan.selection,
-      effects:
-        plan.hardBreaks && plan.hardBreaks.length > 0
-          ? markHardBreaksEffect.of(plan.hardBreaks)
-          : undefined,
+      effects: effects.length > 0 ? effects : undefined,
       annotations: [
         authorizeWysiwygProtectedChange.of(true),
         // 每次结构 Enter 是独立的撤销项：连续 Enter 不会被 history 合并成一个事件，
@@ -257,7 +273,43 @@ function planParagraphEnter(
     changes: { from: insertAt, insert: separatorInsert },
     selection: EditorSelection.single(insertAt + separatorInsert.length),
     userEvent: "input.insertLine",
+    // Enter 在段末新建空段：紧随其后的既有分隔行会被解析器并进同一段间隙（见
+    // separator-pending.ts）。把它的来源记进本次事务，键入首字前后行框保持稳定。
+    ...pendingSeparatorsFor(state, context, insertAt),
   };
+}
+
+/**
+ * 记录「Enter 之前紧邻本段的结构分隔行」，让它在 Enter 之后（新空段之后）继续按分隔行渲染。
+ *
+ * 只有同时满足以下条件才记录（折叠范围不扩大）：
+ *
+ * - 新段仍是空段：插入点到行末只剩空白（行中分段会直接产生一个新块，间隙已被拆开）；
+ * - 下一行就是本容器的结构分隔行（`separatorLineSet`，与显示 / 导航同一来源），
+ *   文末空段 / 没有既有分隔时不记录；
+ * - 分隔行与光标行**同容器前缀**（引用层数相等）：跨容器不接管。
+ */
+function pendingSeparatorsFor(
+  state: EditorState,
+  context: EnterContext,
+  insertAt: number,
+): Pick<BlockEnterPlan, "pendingSeparators"> {
+  if (state.sliceDoc(insertAt, context.line.to).trim().length > 0) {
+    return {};
+  }
+  if (context.line.number >= state.doc.lines) {
+    return {};
+  }
+  const separatorStart = context.line.to + state.lineBreak.length;
+  if (!separatorLineSet(state).has(separatorStart)) {
+    return {};
+  }
+  const depth = context.layers.filter((layer) => layer.kind === "quote").length;
+  const separatorLine = state.doc.lineAt(separatorStart);
+  if (!isBlankContentLine(separatorLine.text, depth)) {
+    return {};
+  }
+  return { pendingSeparators: [{ position: separatorStart, depth }] };
 }
 
 /**

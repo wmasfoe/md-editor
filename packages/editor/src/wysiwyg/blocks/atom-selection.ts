@@ -13,11 +13,8 @@ import type { MarkdownRangeRecord } from "@md-editor/plugin-sdk/syntax";
 import { hasCurrentSourceFingerprint, isDefaultAtomRecord } from "./default-atom.ts";
 import { clearWysiwygAtomSelectionEffect, selectWysiwygAtomEffect } from "../state/types.ts";
 import { hasWysiwygProjectionFeature, wysiwygProjectionField } from "../state/projection-field.ts";
-import {
-  isBlockLandingLine,
-  paragraphSeparators,
-  separatorVerticalTarget,
-} from "../editing/paragraph-separator.ts";
+import { isBlockLandingLine, separatorLineSet } from "../editing/paragraph-separator.ts";
+import { nativeVerticalMove, separatorVerticalTarget } from "../editing/separator-navigation.ts";
 import { focusTableCellForRecord } from "../widgets/table/focus.ts";
 
 type SelectableAtom = MarkdownRangeRecord;
@@ -457,12 +454,10 @@ function verticalMovementTarget(
     }
     const boundary = forward ? selected.fullRange.to : selected.fullRange.from;
     const collapsed = EditorSelection.cursor(boundary);
-    const skip = separatorVerticalTarget(
-      view.state,
-      collapsed,
-      view.moveVertically(collapsed, forward),
-      direction,
-    );
+    // 原生移动（连续跨过折叠行）是唯一保留像素目标列的落点，边界规则也基于它判断。
+    const separators = separatorLineSet(view.state);
+    const move = nativeVerticalMove(view, collapsed, direction, separators);
+    const skip = separatorVerticalTarget(view.state, collapsed, move, direction, separators);
     return skip ? { kind: "navigate", selection: skip } : null;
   }
 
@@ -472,28 +467,21 @@ function verticalMovementTarget(
     return { kind: "navigate", selection: quoteTarget };
   }
 
-  const moved = view.moveVertically(range, forward);
   // 折叠行不在光标序列里：同方向继续原生移动，直到落在非折叠行上 —— 这等价于用户过去
   // 按的「第二次方向键」，因此块自身（表格 / 代码 / widget）的落点语义完全不变，
-  // 只是少了一次停在不可见行上的按键。
-  const separators = new Set(paragraphSeparators(view.state).map((entry) => entry.position));
-  let landing = moved;
-  while (separators.has(view.state.doc.lineAt(landing.head).from)) {
-    const next = view.moveVertically(landing, forward);
-    if (next.head === landing.head) {
-      break;
-    }
-    landing = next;
-  }
-  const separatorTarget = separatorVerticalTarget(view.state, range, moved, direction);
-  const anchor = separatorTarget ?? moved;
+  // 只是少了一次停在不可见行上的按键。连续原生移动保留像素目标列与软折行落点。
+  const separators = separatorLineSet(view.state);
+  const move = nativeVerticalMove(view, range, direction, separators);
+  const landing = move.landing;
+  const separatorTarget = separatorVerticalTarget(view.state, range, move, direction, separators);
+  const anchor = separatorTarget ?? landing;
   const atoms = view.state
     .field(markdownRangeIndexField)
     .records.filter((record) => isKeyboardProjectedAtom(record, view.state))
     .filter((record) => verticalMoveHitsAtom(record, range, landing, direction));
   if (atoms.length !== 1) {
     if (!separatorTarget) {
-      return { kind: "native", selection: moved };
+      return { kind: "native", selection: landing };
     }
     // 落入整块专用块（代码 / 数学 / 指令 / MDX / Frontmatter）时用块自身的落点，
     // 普通正文行才用「段首 ↑ → 上一段末 / 段末 ↓ → 下一段首」的边界规则。

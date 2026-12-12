@@ -18,9 +18,13 @@ import { editorModeField, setEditorModeEffect } from "../../src/mode.ts";
 import { createWysiwygProjectionExtensions } from "../../src/wysiwyg/index.ts";
 import {
   paragraphSeparators,
-  separatorBoundaryTarget,
+  separatorLineSet,
   snapSelectionOffSeparators,
 } from "../../src/wysiwyg/editing/paragraph-separator.ts";
+import {
+  separatorBoundaryTarget,
+  separatorVerticalTarget,
+} from "../../src/wysiwyg/editing/separator-navigation.ts";
 
 beforeAll(() => {
   preloadOptionalModules();
@@ -82,6 +86,21 @@ function lineElements(view: EditorView): HTMLElement[] {
 /** 被折叠的段落分隔行（按 DOM 顺序，`kind` 为 data 属性值）。 */
 function separatorKinds(view: EditorView): (string | null)[] {
   return lineElements(view).map((line) => line.getAttribute("data-md-paragraph-separator"));
+}
+
+/** 当前结构分隔行（含 Enter 事务留下的临时分隔行）的行首偏移，按文档顺序。 */
+function separatorPositions(view: EditorView): number[] {
+  return paragraphSeparators(view.state).map((separator) => separator.position);
+}
+
+/** 真实按键模拟只覆盖键位；正文输入用一条与 `inputHandler` 同形的 type 事务。 */
+function typeText(view: EditorView, text: string): void {
+  const { from, to } = view.state.selection.main;
+  view.dispatch({
+    changes: { from, to, insert: text },
+    selection: EditorSelection.cursor(from + text.length),
+    userEvent: "input.type",
+  });
 }
 
 function separatorTexts(view: EditorView): string[] {
@@ -727,6 +746,240 @@ describe("段落分隔行：段首 Backspace / 段末 Delete", () => {
     try {
       pressKey(view, "Backspace");
       expect(view.state.doc.toString()).toBe("- 甲\n乙");
+    } finally {
+      destroy();
+    }
+  });
+});
+
+describe("Enter 在已有两段之间新建空段：临时分隔行", () => {
+  it("普通段落：既有分隔行在 Enter 后就地按分隔行渲染；首字输入后与真实分隔行交接", () => {
+    const { view, destroy } = createHarness("123\n\n456", 3);
+    try {
+      pressKey(view, "Enter");
+      expect(view.state.doc.toString()).toBe("123\n\n\n\n456");
+      expect(view.state.selection.main.head).toBe(5);
+      // 解析器只看到一段间隙（三条空行），Enter 前那条既有分隔行按来源继续折叠。
+      expect(separatorPositions(view)).toEqual([4, 6]);
+      expect(separatorKinds(view)).toEqual([null, "paragraph", null, "paragraph", null]);
+
+      typeText(view, "X");
+      expect(view.state.doc.toString()).toBe("123\n\nX\n\n456");
+      expect(view.state.selection.main.head).toBe(6);
+      // 真实分隔行就位：与临时标记按行首去重，没有重复装饰。
+      expect(separatorPositions(view)).toEqual([4, 7]);
+      expect(separatorKinds(view)).toEqual([null, "paragraph", null, "paragraph", null]);
+    } finally {
+      destroy();
+    }
+  });
+
+  it("临时分隔行不在光标序列里：↑ 一次跨过两条空行，不停在不可见行上", () => {
+    const { view, destroy } = createHarness("123\n\n456", 3);
+    try {
+      pressKey(view, "Enter");
+      expect(view.state.selection.main.head).toBe(5);
+      pressKey(view, "ArrowUp");
+      const upper = view.state.selection.main.head;
+      expect(separatorPositions(view)).not.toContain(upper);
+      expect(upper).toBeLessThan(4);
+      pressKey(view, "ArrowDown");
+      expect(view.state.selection.main.head).toBeGreaterThan(upper);
+    } finally {
+      destroy();
+    }
+  });
+
+  it("旧文档的手写额外空行不扩大折叠范围：只临时标记既有分隔行", () => {
+    const { view, destroy } = createHarness("123\n\n\n456", 3);
+    try {
+      pressKey(view, "Enter");
+      expect(view.state.doc.toString()).toBe("123\n\n\n\n\n456");
+      // 第 5 行是旧文档里手写的第二条空行：保持整行高、保持可停靠，不参与临时折叠。
+      expect(separatorPositions(view)).toEqual([4, 6]);
+      expect(separatorKinds(view)).toEqual([null, "paragraph", null, "paragraph", null, null]);
+    } finally {
+      destroy();
+    }
+  });
+
+  it("引用内同型间隙：临时分隔行保留引用行的分隔装饰", () => {
+    const { view, destroy } = createHarness("> 123\n>\n> 456", 5);
+    try {
+      pressKey(view, "Enter");
+      expect(view.state.doc.toString()).toBe("> 123\n>\n> \n>\n> 456");
+      expect(view.state.selection.main.head).toBe(10);
+      expect(separatorPositions(view)).toEqual([6, 11]);
+      expect(separatorKinds(view)).toEqual([null, "quote", null, "quote", null]);
+
+      typeText(view, "X");
+      expect(view.state.doc.toString()).toBe("> 123\n>\n> X\n>\n> 456");
+      expect(separatorPositions(view)).toEqual([6, 12]);
+      expect(separatorKinds(view)).toEqual([null, "quote", null, "quote", null]);
+    } finally {
+      destroy();
+    }
+  });
+
+  it("文末空段不记录临时分隔行（没有既有分隔）", () => {
+    const { view, destroy } = createHarness("123", 3);
+    try {
+      pressKey(view, "Enter");
+      expect(view.state.doc.toString()).toBe("123\n\n");
+      expect(separatorPositions(view)).toEqual([4]);
+      expect(separatorKinds(view)).toEqual([null, "paragraph", null]);
+    } finally {
+      destroy();
+    }
+  });
+
+  it("Enter + Backspace 一次回到原文档；撤销/重做连同临时分隔行一起回退", () => {
+    const { view, destroy } = createHarness("123\n\n456", 3);
+    try {
+      pressKey(view, "Enter");
+      const depth = undoDepth(view.state);
+      pressKey(view, "Backspace");
+      expect(view.state.doc.toString()).toBe("123\n\n456");
+      expect(view.state.selection.main.head).toBe(3);
+      expect(undoDepth(view.state) - depth).toBe(1);
+      expect(separatorPositions(view)).toEqual([4]);
+
+      undo({ state: view.state, dispatch: (transaction) => view.dispatch(transaction) });
+      expect(view.state.doc.toString()).toBe("123\n\n\n\n456");
+      expect(view.state.selection.main.head).toBe(5);
+      expect(separatorPositions(view)).toEqual([4, 6]);
+
+      redo({ state: view.state, dispatch: (transaction) => view.dispatch(transaction) });
+      expect(view.state.doc.toString()).toBe("123\n\n456");
+      expect(separatorPositions(view)).toEqual([4]);
+    } finally {
+      destroy();
+    }
+  });
+
+  it("首字输入后撤销/重做：源码、光标与临时分隔行一致", () => {
+    const { view, destroy } = createHarness("123\n\n456", 3);
+    try {
+      pressKey(view, "Enter");
+      typeText(view, "X");
+      expect(view.state.doc.toString()).toBe("123\n\nX\n\n456");
+      expect(view.state.selection.main.head).toBe(6);
+
+      undo({ state: view.state, dispatch: (transaction) => view.dispatch(transaction) });
+      expect(view.state.doc.toString()).toBe("123\n\n\n\n456");
+      expect(view.state.selection.main.head).toBe(5);
+      expect(separatorPositions(view)).toEqual([4, 6]);
+
+      redo({ state: view.state, dispatch: (transaction) => view.dispatch(transaction) });
+      expect(view.state.doc.toString()).toBe("123\n\nX\n\n456");
+      expect(view.state.selection.main.head).toBe(6);
+      expect(separatorPositions(view)).toEqual([4, 7]);
+    } finally {
+      destroy();
+    }
+  });
+});
+
+describe("分隔行纵向落点：段边界规则只适用于真正非空正文边界", () => {
+  it("段首 ↑ → 前段末、段末 ↓ → 后段首：边界落点不注入字符长度 / 像素列", () => {
+    const { view, destroy } = createHarness("甲\n\n乙", 3);
+    try {
+      // 段首 ↑：原生第一步停在折叠行上，落点是「甲」行内某处；边界规则改写成行末，
+      // 像素目标列原样带走。
+      const up = separatorVerticalTarget(
+        view.state,
+        EditorSelection.cursor(3),
+        {
+          stepped: EditorSelection.cursor(2, 1, undefined, 42),
+          landing: EditorSelection.cursor(0, 1, undefined, 42),
+        },
+        "backward",
+        separatorLineSet(view.state),
+      );
+      expect(up?.head).toBe(1);
+      // 段边界是字符锚点：不复用原生落点的字符长度当像素列，也不带像素目标列。
+      expect(up?.goalColumn).toBeUndefined();
+      // 段末 ↓：改写成「乙」的内容起点，同样只给字符位置。
+      const down = separatorVerticalTarget(
+        view.state.update({ selection: EditorSelection.cursor(1) }).state,
+        EditorSelection.cursor(1),
+        {
+          stepped: EditorSelection.cursor(2, 1, undefined, 42),
+          landing: EditorSelection.cursor(3, 1, undefined, 42),
+        },
+        "forward",
+        separatorLineSet(view.state),
+      );
+      expect(down?.head).toBe(3);
+      expect(down?.goalColumn).toBeUndefined();
+    } finally {
+      destroy();
+    }
+  });
+
+  it("非边界跨过分隔行：直接沿用原生落点（像素目标列 / assoc 全部保留）", () => {
+    const { view, destroy } = createHarness("MMMM\n\niiii", 2);
+    try {
+      const landing = EditorSelection.cursor(8, -1, undefined, 42);
+      const target = separatorVerticalTarget(
+        view.state,
+        EditorSelection.cursor(2),
+        { stepped: EditorSelection.cursor(5, -1, undefined, 42), landing },
+        "forward",
+        separatorLineSet(view.state),
+      );
+      expect(target).toBe(landing);
+    } finally {
+      destroy();
+    }
+  });
+
+  it("手写可停靠的空行不是段落边界：↑ 不触发「前段末」，目标列不被重置", () => {
+    const { view, destroy } = createHarness("甲\n\n\n乙", 3);
+    try {
+      const landing = EditorSelection.cursor(0, 1, undefined, 42);
+      const target = separatorVerticalTarget(
+        view.state,
+        EditorSelection.cursor(3),
+        { stepped: EditorSelection.cursor(2, 1, undefined, 42), landing },
+        "backward",
+        separatorLineSet(view.state),
+      );
+      expect(target).toBe(landing);
+    } finally {
+      destroy();
+    }
+  });
+
+  it("原生命令没跨逻辑行（软折行内部移动）时不接管：旁有分隔行也保留行内方向键", () => {
+    const { view, destroy } = createHarness("甲乙丙\n\n丁", 0);
+    try {
+      const sameLine = EditorSelection.cursor(2, 1, undefined, 42);
+      expect(
+        separatorVerticalTarget(
+          view.state,
+          EditorSelection.cursor(0),
+          { stepped: sameLine, landing: sameLine },
+          "forward",
+          separatorLineSet(view.state),
+        ),
+      ).toBeNull();
+      // 没跨过分隔行（普通软换行）同样交回原生。
+      const inline = createHarness("甲乙\n丙", 0);
+      try {
+        const across = EditorSelection.cursor(3, 1, undefined, 42);
+        expect(
+          separatorVerticalTarget(
+            inline.view.state,
+            EditorSelection.cursor(0),
+            { stepped: across, landing: across },
+            "forward",
+            separatorLineSet(inline.view.state),
+          ),
+        ).toBeNull();
+      } finally {
+        inline.destroy();
+      }
     } finally {
       destroy();
     }

@@ -34,7 +34,6 @@ import {
   Transaction,
   type Annotation,
   type Extension,
-  type SelectionRange,
   type Text,
 } from "@codemirror/state";
 import {
@@ -47,8 +46,16 @@ import {
 import type { SyntaxNode } from "@lezer/common";
 import { editorModeField } from "../../mode.ts";
 import { markdownRangeIndexField, type MarkdownRangeIndex } from "../../markdown/range-index.ts";
-import { buildLayers, lineContentStart } from "./block-prefix.ts";
+import { isBlankContentLine, isBlankishLineText } from "./block-prefix.ts";
+import { separatorBoundaryTarget } from "./separator-navigation.ts";
 import { LITERAL_BLOCK_RECORD_KINDS } from "./literal-records.ts";
+import {
+  pendingSeparatorField,
+  pendingSeparatorInvertedEffects,
+  pendingSeparatorTransactionExtender,
+  pendingSeparators,
+  type PendingSeparatorMark,
+} from "./separator-pending.ts";
 
 /** 分隔行在文档结构里的两种落点：顶层正文之间，或同一引用内的两段之间。 */
 export type ParagraphSeparatorKind = "paragraph" | "quote";
@@ -81,18 +88,6 @@ const NON_BLOCK_CHILDREN: ReadonlySet<string> = new Set([
   "CodeInfo",
 ]);
 
-function isBlankContentLine(text: string, depth: number): boolean {
-  let rest = text;
-  for (let index = 0; index < depth; index += 1) {
-    const match = /^[ \t]*>/u.exec(rest);
-    if (!match) {
-      return false;
-    }
-    rest = rest.slice(match[0].length);
-  }
-  return /^[ \t]*$/u.test(rest);
-}
-
 function isBlockChild(node: SyntaxNode): boolean {
   return !NON_BLOCK_CHILDREN.has(node.name);
 }
@@ -102,6 +97,38 @@ function isLiteralPosition(index: MarkdownRangeIndex | null, position: number): 
     return false;
   }
   return index.at(position).some((record) => LITERAL_BLOCK_RECORD_KINDS.has(record.kind));
+}
+
+/**
+ * 临时分隔行（Enter 新建空段时记下的既有分隔行，见 `separator-pending.ts`）。
+ *
+ * 读取时按行首去重后合并进结构分隔行：它和真实分隔行共用折叠装饰与不可停靠判定，
+ * 因此「临时空行」也不会进入上下键 / 点击序列。
+ */
+function pendingSeparatorEntries(
+  state: EditorState,
+  window?: { readonly from: number; readonly to: number },
+): ParagraphSeparator[] {
+  const marks: readonly PendingSeparatorMark[] = pendingSeparators(state);
+  if (marks.length === 0) {
+    return [];
+  }
+  const doc = state.doc;
+  const entries: ParagraphSeparator[] = [];
+  for (const mark of marks) {
+    if (window && (mark.position < window.from || mark.position > window.to)) {
+      continue;
+    }
+    if (mark.position < 0 || mark.position > doc.length) {
+      continue;
+    }
+    const line = doc.lineAt(mark.position);
+    if (line.from !== mark.position || !isBlankContentLine(line.text, mark.depth)) {
+      continue;
+    }
+    entries.push({ position: mark.position, kind: mark.depth === 0 ? "paragraph" : "quote" });
+  }
+  return entries;
 }
 
 /**
@@ -116,8 +143,9 @@ function collectSeparators(
 ): ParagraphSeparator[] {
   // `ensureSyntaxTree(..., 0)`：已完成复用，未完成立即回退到快照，不在这里强制长解析。
   const tree = ensureSyntaxTree(state, state.doc.length, 0) ?? syntaxTree(state);
+  const pending = pendingSeparatorEntries(state, window);
   if (tree.length === 0) {
-    return [];
+    return pending;
   }
   const separators: ParagraphSeparator[] = [];
   const doc = state.doc;
@@ -170,6 +198,16 @@ function collectSeparators(
   };
 
   visit(tree.topNode, 0);
+  if (pending.length > 0) {
+    const known = new Set(separators.map((separator) => separator.position));
+    for (const entry of pending) {
+      if (!known.has(entry.position) && !isLiteralPosition(index, entry.position)) {
+        separators.push(entry);
+      }
+    }
+    // 树遍历按文档顺序产出行；临时标记只能按行首插入，因此有标记时重排一次（无标记不计开销）。
+    separators.sort((left, right) => left.position - right.position);
+  }
   return separators;
 }
 
@@ -181,6 +219,8 @@ function collectSeparators(
  */
 interface SeparatorCacheEntry {
   readonly version: number;
+  /** 临时分隔标记的数组身份（`pendingSeparatorField` 未变化时复用同一数组）。 */
+  readonly marks: readonly PendingSeparatorMark[];
   readonly separators: readonly ParagraphSeparator[];
   readonly lines: ReadonlySet<number>;
 }
@@ -190,13 +230,15 @@ const separatorCache = new WeakMap<Text, SeparatorCacheEntry>();
 function separatorEntry(state: EditorState): SeparatorCacheEntry {
   const index = state.field(markdownRangeIndexField, false) ?? null;
   const version = index?.version ?? -1;
+  const marks = pendingSeparators(state);
   const cached = separatorCache.get(state.doc);
-  if (cached && cached.version === version) {
+  if (cached && cached.version === version && cached.marks === marks) {
     return cached;
   }
   const separators = collectSeparators(state, index);
   const entry = {
     version,
+    marks,
     separators,
     lines: new Set(separators.map((separator) => separator.position)),
   };
@@ -317,83 +359,6 @@ const separatorDecorationPlugin = ViewPlugin.fromClass(SeparatorDecorationView, 
   decorations: (value) => value.decorations,
 });
 
-/**
- * 上下键跨过结构分隔行：相邻行为分隔行时，直接落到同方向的下一块内容行。
- *
- * 不依赖几何测量（行高 / 视口），因此折叠行（高度为段落间距）与任何浏览器都得到
- * 同一个落点：段首按 ↑ 落到上一段末行行末，段末按 ↓ 落到下一段首行行首；其余位置
- * 保留目标列（`goalColumn`），列超出时夹到行末。
- */
-export function separatorVerticalTarget(
-  state: EditorState,
-  range: SelectionRange,
-  nativeTarget: SelectionRange,
-  direction: "backward" | "forward",
-): SelectionRange | null {
-  if (!range.empty) {
-    return null;
-  }
-  const separatorLines = separatorLineSet(state);
-  if (separatorLines.size === 0) {
-    return null;
-  }
-  const forward = direction === "forward";
-  const step = forward ? 1 : -1;
-  const line = state.doc.lineAt(range.head);
-  const nativeLine = state.doc.lineAt(nativeTarget.head);
-  const nativeHit = separatorLines.has(nativeLine.from);
-  const adjacentNumber = line.number + step;
-  const adjacentLine =
-    adjacentNumber >= 1 && adjacentNumber <= state.doc.lines
-      ? state.doc.line(adjacentNumber)
-      : null;
-  const adjacentHit = adjacentLine !== null && separatorLines.has(adjacentLine.from);
-  if (!nativeHit && !adjacentHit) {
-    return null;
-  }
-  // 原生落点已经落在分隔行上时从它继续；否则从光标相邻的分隔行开始。
-  let destinationNumber = nativeHit
-    ? nativeLine.number
-    : (adjacentLine as { number: number }).number;
-  for (;;) {
-    const candidate = state.doc.line(destinationNumber);
-    if (!separatorLines.has(candidate.from)) {
-      break;
-    }
-    const next = destinationNumber + step;
-    if (next < 1 || next > state.doc.lines) {
-      return null;
-    }
-    destinationNumber = next;
-  }
-  const destination = state.doc.line(destinationNumber);
-  // 列号按**内容列**计算（引用 / 列表 marker 在所见即所得里隐藏，用户看到的行首是内容列）。
-  const tree = ensureSyntaxTree(state, state.doc.length, 0) ?? syntaxTree(state);
-  const contentStart = (target: typeof line): number => {
-    if (tree.length === 0) {
-      return target.from;
-    }
-    const layers = buildLayers(state, tree, Math.min(target.to, target.from + 1));
-    return lineContentStart(state, target, layers);
-  };
-  const caretContentStart = contentStart(line);
-  const destinationContentStart = contentStart(destination);
-  const goal = range.goalColumn ?? range.head - caretContentStart;
-  const atBoundary = forward ? range.head === line.to : range.head === caretContentStart;
-  if (atBoundary) {
-    // 段首按 ↑ 落到上一段末行行末；段末按 ↓ 落到下一段首行行首（Typora 口径）。
-    return EditorSelection.cursor(
-      forward ? destinationContentStart : destination.to,
-      undefined,
-      undefined,
-      forward ? 0 : destination.length,
-    );
-  }
-  const maximum = Math.max(0, destination.length - (destinationContentStart - destination.from));
-  const offset = Math.min(goal, maximum);
-  return EditorSelection.cursor(destinationContentStart + offset, undefined, undefined, offset);
-}
-
 /** 整块专用块（代码 / 数学 / 指令 / MDX / Frontmatter / 兜底源码）的落点行记录。 */
 const BLOCK_LANDING_KINDS: ReadonlySet<string> = new Set([
   "deferred-code",
@@ -429,60 +394,6 @@ export function isBlockLandingLine(state: EditorState, position: number): boolea
 // ─────────────────────────────────────────────────────────────────────────────
 // 折叠行不可落点：鼠标点击重定向 + 任何路径的选区吸附
 // ─────────────────────────────────────────────────────────────────────────────
-
-/** 行首前缀之后是否只剩空白（引用 `>` 行 / 裸空行）。 */
-function isBlankishLineText(text: string): boolean {
-  return /^[ \t>]*$/u.test(text);
-}
-
-/** 某一行的「真正内容起点」（引用 / 列表前缀之后）。 */
-function contentStartOfLine(
-  state: EditorState,
-  tree: NonNullable<ReturnType<typeof ensureSyntaxTree>> | null,
-  line: ReturnType<EditorState["doc"]["lineAt"]>,
-): number {
-  if (!tree || tree.length === 0) {
-    return line.from;
-  }
-  const probe = Math.min(line.to, line.from + 1);
-  return lineContentStart(state, line, buildLayers(state, tree, probe));
-}
-
-/** 当前状态已推进的解析树（`0` 预算：完成即复用，未完成退回快照，不强制长解析）。 */
-function separatorTree(state: EditorState): ReturnType<typeof syntaxTree> | null {
-  return ensureSyntaxTree(state, state.doc.length, 0) ?? syntaxTree(state);
-}
-
-/**
- * 折叠行两侧的「最近段边界」：上半 → 上一段末行行末，下半 → 下一段首行行首。
- *
- * 只跨过连续的空白行（手写空行 / 更外层的引用空行），落到真正的内容行；
- * 引用 / 列表前缀在所见即所得里不可见，因此下方落点用**内容起点**。
- */
-export function separatorBoundaryTarget(
-  state: EditorState,
-  separatorStart: number,
-  side: "above" | "below",
-): number {
-  const line = state.doc.lineAt(separatorStart);
-  const tree = separatorTree(state);
-  if (side === "above") {
-    let number = line.number - 1;
-    while (number >= 1 && isBlankishLineText(state.doc.line(number).text)) {
-      number -= 1;
-    }
-    return number >= 1 ? state.doc.line(number).to : line.from;
-  }
-  let number = line.number + 1;
-  while (number <= state.doc.lines && isBlankishLineText(state.doc.line(number).text)) {
-    number += 1;
-  }
-  if (number > state.doc.lines) {
-    // 文末分隔行：下方没有内容行时落到文档末尾（文档自带的那条空行，仍可停靠）。
-    return state.doc.length;
-  }
-  return contentStartOfLine(state, tree, state.doc.line(number));
-}
 
 /**
  * 光标吸附：落在折叠行上的**空光标**吸附到最近段边界；非空选区只吸附「正在长大的」一端。
@@ -758,8 +669,16 @@ class ParagraphSeparatorSelectionGuard {
 
 const paragraphSeparatorSelectionGuard = ViewPlugin.fromClass(ParagraphSeparatorSelectionGuard);
 
-/** 完整扩展：结构分隔行的折叠显示 + 折叠行不可落点（鼠标点击重定向 + 选区兜底吸附）。 */
+/**
+ * 完整扩展：结构分隔行的折叠显示 + 折叠行不可落点（鼠标点击重定向 + 选区兜底吸附）。
+ *
+ * 前三项是 Enter 新建空段时的「临时分隔」交接态（见 `separator-pending.ts`）：标记本身
+ * 描述文档结构，从属于分隔行判定，所以和显示 / 导航挂在同一个扩展里。
+ */
 export const paragraphSeparatorExtension: Extension = [
+  pendingSeparatorField,
+  pendingSeparatorTransactionExtender,
+  pendingSeparatorInvertedEffects,
   separatorDecorationPlugin,
   separatorSelectionFilter,
   paragraphSeparatorClickPlugin,

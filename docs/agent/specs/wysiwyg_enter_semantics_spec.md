@@ -2,7 +2,9 @@
 
 > 状态：生效。实现：
 > `packages/editor/src/wysiwyg/editing/{enter-semantics,enter-plan,quote-exit}.ts`（分段与容器），
-> `{hard-break,paragraph-separator,paragraph-join}.ts`（硬换行、段落分隔行、段边界合并），
+> `{hard-break,paragraph-separator,separator-navigation,separator-pending,paragraph-join}.ts`
+> （硬换行、段落分隔行的结构 / 显示 / 不可停靠、跨分隔行的纵向落点、Enter 新建空段时的
+> 「临时分隔」交接态、段边界合并），
 > 键位接线在 `markdown-commands.ts`；表格单元格在 `widgets/table/{table-widget,dom,commit}.ts`。
 >
 > 改动这条链之前先读本规范；验收命令与证据见文末。
@@ -183,7 +185,7 @@
 | --- | --- |
 | 高度 | `line-height: var(--theme-editor-paragraph-spacing, var(--theme-editor-line-height, 1.62))`；Desk/Web/uTools 默认 `1.25em`（17px 字号 ⇒ 21.25px） |
 | 渲染 | 行级 decoration + `data-md-paragraph-separator="paragraph" \| "quote"`；引用行保留既有 `cm-md-block-line--quote`（竖线 / 底色不断口） |
-| 光标 | 不可落点：↑/↓ 一次跨过（段首 ↑ 落到上一段末行行末，段末 ↓ 落到下一段首行行首；其余保留 goal column） |
+| 光标 | 不可落点：↑/↓ 一次跨过（段首 ↑ 落到上一段末行行末，段末 ↓ 落到下一段首行行首；其余沿用原生落点的**像素**目标列，见 §8.1） |
 | dispatch 收口 | `separatorSelectionFilter` 在文档未变的选区事务提交前吸附：`←`/`→`、`Shift+↑↓`、`PageUp`/`PageDown`、鼠标 / 程序化 `setSelection`；吸附按移动方向选择（向后→上一段末、向前→下一段首），避免 `→` 被弹回的按键陷阱 |
 | 文档变化后的落点 | `ParagraphSeparatorSelectionGuard` 在微任务里用最终状态吸附（撤销回退的选区、粘贴 / 删除后新折叠出来的行）；微任务先于下一个输入事件，键入 / 退格 / 粘贴永远在有效落点上 |
 | 鼠标点击 | `mousedown`（capture）按行框上半 / 下半重定向到上一段末 / 下一段首并阻止默认落点；双击、三击、从折叠行起拖拽同样重定向；手写满行高空行仍正常落点 |
@@ -200,6 +202,45 @@
 
 几何：列表、任务项、标题、代码块、表格、Frontmatter 的几何一律不碰；第二条及以后的手动空行
 仍是完整行高。分隔行高度只改这一条空行。
+
+#### 8.1 跨分隔行的纵向导航：保持原生视觉目标列
+
+- `SelectionRange.goalColumn` 是「光标与 contentDOM 左边缘的**像素**距离」，与源码字符列是
+  两个单位，任何一处相减 / 写回都会让落点漂移（`separator-navigation.ts`）。分隔行跳跃只改
+  **落点行**，列号一律沿用
+  `view.moveVertically` 的连续原生落点（`nativeVerticalMove`：第一步 + 跨过折叠行后的 landing），
+  因此像素目标列、`assoc` 与软折行落点全部保留：宽字符段（M）接窄字符段（i）时，非边界一次
+  ↓ 的落点像素 x 与原位置一致（误差 ≤ 半个目的字形 + 1px），↑ 回到原字符位。
+- 手写可停靠的空行不是段落边界：落在它上面 / 从它向上都不会重置目标列，穿过它仍保持同一
+  视觉竖线（↓↓↑↑ 回到初始字符位）。
+- 「段首 ↑ → 前段末 / 段末 ↓ → 后段首」只在**真正非空的正文行**上生效，且必须满足
+  「原生命令确实跨过了逻辑行」：长段软折行内部的上下移动交回原生（逻辑行旁有分隔行也保持
+  正常行内方向键）；边界落点是刻意的字符锚点（行末 / 内容起点），不把字符长度写进像素列，
+  也不带像素目标列（下一次纵向移动从落点自身的视觉 x 重新起算）。
+- 专用块 / 表格 / 引用的落点语义不变：目标行是整块原子或专用块时仍走块自身的 landing。
+
+#### 8.2 Enter 在两段之间新建空段：既有分隔行的临时交接
+
+`甲\n\n乙` 光标在 `甲` 行末 Enter ⇒ `甲\n\n\n\n乙`（光标是中间那个空段）。CommonMark 只看得到
+`甲` / `乙` 两个段落，三条空行是同一段间隙；只折叠间隙第一条空行的规则会让 `乙` 前面那条
+**既有分隔行**暂时按整行高渲染，键入首字后间隙被拆成两段、它才被压回分隔行 —— `乙` 会回弹
+一整个行高差。
+
+- Enter 事务把「Enter 前紧邻本段的结构分隔行」按身份记进 `separatorPendingField`
+  （`separator-pending.ts`），用本条事务的 `ChangeSet` 映射到 Enter 之后的行首；读取时与结构
+  分隔行合并（按行首去重），因此它**立刻**使用正常分隔装饰，并且与真实分隔行共用同一份
+  「不可停靠」判定（不进上下键 / 点击序列）。
+- 记录条件（折叠范围不扩大）：新段仍是空段（插入点到行末只剩空白）、下一行就是本容器的
+  结构分隔行、分隔行与光标行容器前缀相同（引用层数相等）。文末空段、行中分段、旧文档里
+  手写的第二条空行、源码模式、代码 / 字面块都不会新增标记。
+- 临时标记与真实分隔行同源：`paragraph-join` 的段边界判定（`separatorAt`）同样看得到它，
+  因此新空段上的 Backspace / Delete 仍按「一次按键只撤回一次分段操作写入的换行」的粒度处理
+  （`123\n\n456` + Enter + 一次 Backspace ⇒ 回到 `123\n\n456`）。
+- 交接：首字输入后真实分隔行就位，两者按行首去重，不会重复折行；行被写入内容 / 被删除时
+  标记自动失效。标记随事务映射，撤销 / 重做经 `invertedEffects` 反演（与硬换行标记同一模式），
+  Enter + Backspace 与 undo / redo 的几何、源码、光标都一致。
+- 首字输入前后：新段行顶与后段行顶差 ≤ 0.5px（Chromium / WebKit 实测 0px），额外的结构性
+  空行不再是可停靠行。样式沿用原分隔行 token，不改主题 token。
 
 ### 9. 表格单元格的 Shift+Enter（只保证新键位生成的换行符合 GFM）
 
@@ -246,6 +287,9 @@ GFM 表格单元格不支持 `\n`，唯一合法的单元格内换行是**内联
 | 段末悬空硬换行 | 保存 / 导出前规范化删除（可撤销编辑）；源码模式不动 | 反斜杠在段末不是硬换行（CommonMark §6.7），保留就是字面垃圾 |
 | 分隔行判定 | 解析结构（兄弟块间隔的第一条空行） | 按形状猜会压掉代码/列表细节；按生成身份会让旧文档不一致（属主已定「全部统一」） |
 | 分隔行历史机制 | 每次重算 decoration，不做坐标映射 | 全文替换 / 全选删除 / non-history 替换的越界映射问题在构造上不存在 |
+| 跨分隔行的目标列 | 沿用 `view.moveVertically` 的连续原生落点（像素 `goalColumn` + `assoc` + 软折行） | `goalColumn` 是像素距离，与源码字符列混用会让落点漂移；字符长度也不能写回像素列 |
+| 「段首 ↑ → 前段末 / 段末 ↓ → 后段首」的适用面 | 只对真正非空的正文行、且原生按键确实跨逻辑行时生效 | 手写可停靠空行不是段落边界；软折行内部的上下移动必须留在段内 |
+| Enter 新建空段时的既有分隔行 | 事务内按身份记录，读取时与结构分隔行合并 | 解析器把新段前后的分隔看成同一段间隙，只按结构会漏掉后一条，导致键入首字时后段回弹 |
 | WKWebView 富文本粘贴 / filler `<br>` | 只取 text/plain + 忽略无标记 `<br>` | 真机行为仍需独立复测 |
 
 ## 五、验收入口
@@ -270,6 +314,9 @@ pnpm --filter @md-editor/compiler exec vitest run tests/hard-line-break-export.t
 ```bash
 cd apps/desktop
 pnpm exec playwright test --config playwright.config.ts -g "Enter / Shift\+Enter"
+# 本轮两处手感修复（像素目标列 / Enter 空段几何）
+pnpm exec playwright test --config playwright.config.ts \
+  -g "保持原生视觉目标列|在两段之间新建空段"
 # WebKit：--project webkit（本地临时 config 需另开端口，见下）
 ```
 
@@ -295,7 +342,11 @@ pnpm exec playwright test --config playwright.diagram.config.ts tests/components
 - 引用内分隔行折叠后上下行盒之间 `gapMax < 0.5px`（竖线连续，e2e 实测）；
 - 硬换行反斜杠始终不披露：光标在标记行时 DOM 里也没有 marker 元素，行文本等于正文本身（e2e 断言）；
 - 连续两个空行：第一条折叠（20px @16px 字号）、第二条满行高（25.91px）；
-- 旧文档打开后字节不变（`readDoc` 与原文逐字节相等）。
+- 旧文档打开后字节不变（`readDoc` 与原文逐字节相等）；
+- 宽 M 段接窄 i 段（24 × 96，1280×720，目标行不软折）：非边界一次 ↓ 落点像素 x 与原位置差
+  1.63px（Chromium）/ 2px（WebKit），容差 = 半个 i 字形 + 1px；↑ 回到原字符位；
+- `123\n\n456` 光标在 `3` 后 Enter：`123\n\n\n\n456`（光标 5），第二条结构性空行 20px（原 25.91px），
+  `456` 行顶 143.81px；键入 `X` 后仍是 143.81px（差 0px），引用内同型间隙表现一致。
 
 ## 六、未覆盖 / 需要继续确认
 
@@ -310,3 +361,8 @@ pnpm exec playwright test --config playwright.diagram.config.ts tests/components
 5. **鼠标点击分隔行**：`mousedown`（capture）按行框上半 / 下半重定向到上一段末 / 下一段首，
    双击 / 三击 / 从折叠行起拖拽同样处理；手写满行高空行仍正常落点。
 6. **uTools 共享路径**：Enter / 分隔行语义由共享的 `@md-editor/editor` 覆盖，仅跑该 app 的既有构建/测试。
+7. **Enter 光标前有行尾空格**：`clampSplitPos` 仍按光标位置分段（行尾空格留在新段），映射后的
+   既有分隔行不落在行首，`separatorPendingField` 会拒绝这条标记（几何回落到原状）；行尾空格
+   属于既有的分段字节粒度问题，本轮不动。
+8. **段末以硬换行结尾时的 Enter**（`trailingHardBreakBackslash` 分支）不记录临时分隔标记：
+   该分支会把反斜杠与换行整体替换成段落分隔，既有分隔行已被消耗，不需要交接。
