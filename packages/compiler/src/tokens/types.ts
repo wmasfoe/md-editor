@@ -23,7 +23,8 @@ export type TokenType =
   | "inline_code"
   | "math_inline"
   | "link"
-  | "image";
+  | "image"
+  | "br";
 
 export interface BaseToken {
   type: TokenType;
@@ -147,6 +148,17 @@ export interface InlineCodeToken extends BaseToken {
   code: string;
 }
 
+/**
+ * CommonMark / GFM 硬换行（行尾 `\` + 换行，或行尾两个以上空格 + 换行）。
+ *
+ * 只保留 token 身份和源写法 `raw`（`"\\\n"` / `"  \n"`）：下游需要区分
+ * 「这里是一次真实换行」和「一段普通文本」，HTML 发射器据此输出 `<br />`。
+ * 反斜杠与行尾空格都是**标记**，不属于可见文本，任何渲染路径都不得把它当文本转义输出。
+ */
+export interface LineBreakToken extends BaseToken {
+  type: "br";
+}
+
 export interface MathInlineToken extends BaseToken {
   type: "math_inline";
   math: string;
@@ -177,7 +189,8 @@ export type InlineToken =
   | InlineCodeToken
   | MathInlineToken
   | LinkToken
-  | ImageToken;
+  | ImageToken
+  | LineBreakToken;
 
 export type BlockToken =
   | HeadingToken

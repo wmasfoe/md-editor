@@ -280,6 +280,13 @@ function convertInlineTokens(tokens?: Token[]): InlineToken[] | undefined {
         });
         break;
       }
+      case "br":
+        // CommonMark §6.7 硬换行（`\` + 换行 / 行尾两个以上空格 + 换行）。
+        // **必须显式保留 token 身份**：一旦落到下面的 default 分支，`raw`（`"\\\n"` /
+        // `"  \n"`）会被当成普通文本转义输出 —— 导出的 `<p>` 里只剩字面反斜杠与行尾空格，
+        // `<br>` 丢失，段内换行在浏览器里塌成空格（实测基线即如此）。
+        result.push({ type: "br", raw: t.raw });
+        break;
       case "escape":
       default:
         result.push({
