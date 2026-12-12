@@ -20,6 +20,7 @@ import { useTranslation } from "@md-editor/i18n";
 import { useExternalPlugins } from "./plugins/use-external-plugins";
 import { DesktopCodeMirrorEditor } from "../components/DesktopCodeMirrorEditor";
 import { EditorTitleBarControls } from "../components/EditorTitleBarControls";
+import { TitleBarSidebarCollapseButton } from "../components/TitleBarSidebarCollapseButton";
 import { SettingsPage } from "../components/SettingsDialog";
 import { EditorLoadingState } from "../components/EditorLoadingState";
 import { DesktopModals } from "../components/DesktopModals";
@@ -27,6 +28,7 @@ import {
   AppSidebar,
   CollapsedSidebarReveal,
   SIDEBAR_DEFAULT_WIDTH,
+  SidebarCollapseAnnouncer,
   SidebarResizer,
 } from "../components/AppSidebar";
 import { DraftRecoveryBanner } from "../components/session/DraftRecoveryBanner";
@@ -59,6 +61,8 @@ import { getLoadingDescription } from "./loading-state";
 import { useDocumentUiStore } from "./stores/document-ui-store";
 import { useFileActionStore } from "./stores/file-action-store";
 import { useSidebarStore } from "./stores/sidebar-store";
+import { setSidebarVisible } from "./controller/sidebar-visibility";
+import { useSidebarPanelMotion } from "./controller/use-sidebar-panel-motion";
 import { useReferenceGraphStore } from "./stores/reference-graph-store";
 import { useFileTreeStore } from "./stores/file-tree-store";
 import { connectLinkUpdate, disconnectLinkUpdate } from "./stores/link-update-store";
@@ -183,7 +187,7 @@ function MainApp({
   const { t } = useTranslation();
   const { isSettingsOpen } = useAppSettings();
   const snapshot = useDocumentSnapshot();
-  const { isSidebarVisible, setIsSidebarVisible } = useSidebarStore();
+  const { isSidebarVisible } = useSidebarStore();
   const { pendingAction } = useFileActionStore();
   const {
     hasActiveDocument,
@@ -227,6 +231,8 @@ function MainApp({
   const externalPlugins = useExternalPlugins(pluginPorts);
   const [sidebarWidth, setSidebarWidth] = useState(SIDEBAR_DEFAULT_WIDTH);
   const [isSidebarPendingCollapse, setIsSidebarPendingCollapse] = useState(false);
+  // 侧栏折叠 / 展开：提交后一次性切布局 + FLIP（画面不逐帧回流，§4.3）
+  useSidebarPanelMotion();
   const shouldShowOverlayTitleBar = isMacPlatform();
   const pendingActionDescription = getLoadingDescription(pendingAction);
 
@@ -236,6 +242,21 @@ function MainApp({
       const access = getRendererPorts();
       if (access.status === "available") access.ports.focus();
     });
+  }, [getRendererPorts]);
+
+  /**
+   * 收起侧栏后把焦点交还编辑器，返回**是否真的交了出去**。
+   *
+   * 欢迎页没有挂载渲染器（`editor-not-mounted`）时返回 false：播报区会回落到刚挂载的左缘把手，
+   * 焦点不能停在 body（§9）。
+   */
+  const restoreEditorFocus = useCallback(() => {
+    const access = getRendererPorts();
+    if (access.status !== "available") {
+      return false;
+    }
+    access.ports.focus();
+    return true;
   }, [getRendererPorts]);
 
   const handleReturnToDocument = useCallback(() => {
@@ -317,7 +338,8 @@ function MainApp({
 
   return (
     <main className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-[var(--theme-bg)]">
-      <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+      {/* `relative` 是折叠动画的定位锚：运动期间 aside 会脱流成绝对定位覆盖层（§4.3） */}
+      <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
         {/* 左侧抽屉/分栏侧边栏（包含文件树、大纲与文档模式栏） */}
         <AppSidebar
           fileService={fileService}
@@ -334,7 +356,8 @@ function MainApp({
             onCollapsePreviewChange={setIsSidebarPendingCollapse}
             onCollapse={() => {
               setIsSidebarPendingCollapse(false);
-              setIsSidebarVisible(false);
+              // 拖破 <140px 的折叠：指针就在侧栏边缘，走与按钮/快捷键相同的收起表现（§5.2.1）。
+              setSidebarVisible(false, "resizer");
             }}
           />
         ) : null}
@@ -359,29 +382,9 @@ function MainApp({
               !graphOpen && (hasActiveDocument || openedAsset !== null) ? "ink-dot" : undefined
             }
             leftActions={
-              graphOpen ? undefined : (
-                <button
-                  type="button"
-                  data-testid="title-bar-sidebar-toggle"
-                  className="grid size-7 shrink-0 place-items-center rounded-lg border-0 bg-transparent text-[var(--theme-muted)] transition-[background-color,color,transform] duration-120 ease-out hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] motion-reduce:transition-none [&_svg]:size-[15px] [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:stroke-[1.5] [&_svg]:[stroke-linecap:round] [&_svg]:[stroke-linejoin:round]"
-                  aria-label={
-                    isSidebarVisible
-                      ? t("editor.titleBar.hideSidebar")
-                      : t("editor.titleBar.showSidebar")
-                  }
-                  title={
-                    isSidebarVisible
-                      ? t("editor.titleBar.hideSidebar")
-                      : t("editor.titleBar.showSidebar")
-                  }
-                  onClick={() => setIsSidebarVisible((prev) => !prev)}
-                >
-                  <svg viewBox="0 0 24 24" aria-hidden="true">
-                    <rect x="3" y="4" width="18" height="16" rx="3" />
-                    <path d="M9 4v16" />
-                  </svg>
-                </button>
-              )
+              // 折叠态不再渲染「显示侧栏」图标：折叠后鼠标入口只有一个 —— 窗口左缘的把手
+              // （§1.3）。顶栏左侧只剩 76px 交通灯安全区，不再并置第二颗展开按钮。
+              graphOpen || !isSidebarVisible ? undefined : <TitleBarSidebarCollapseButton />
             }
             actions={
               graphOpen ? (
@@ -394,15 +397,19 @@ function MainApp({
           />
 
           {/* 侧栏收起状态下的左边缘快捷悬浮展开按钮 */}
-          {!isSidebarVisible ? (
-            <CollapsedSidebarReveal
-              hasTitleBar={shouldShowOverlayTitleBar}
-              onReveal={() => setIsSidebarVisible(true)}
-            />
-          ) : null}
+          {/* 左缘把手：常驻挂载、按 isCollapsed 自己决定何时卸载，
+              展开时才能播 100ms 淡出（§8.1）。 */}
+          <CollapsedSidebarReveal
+            hasTitleBar={shouldShowOverlayTitleBar}
+            isCollapsed={!isSidebarVisible}
+            onReveal={() => setSidebarVisible(true, "reveal")}
+          />
 
           {/* 核心视图区域：未打开文档欢迎页、CodeMirror 编辑器、图片资源预览与加载状态 */}
-          <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+          <div
+            data-sidebar-flip-content
+            className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
+          >
             {/* 顶部 16px 柔和渐隐遮罩：配合无 border-b 的 44px 顶栏，使正文上滚自然隐入顶栏下方而不拦截指针 */}
             {shouldShowOverlayTitleBar ? (
               <div
@@ -506,6 +513,9 @@ function MainApp({
           </div>
         </section>
       </div>
+
+      {/* 收起的礼貌播报 + 焦点交还（§9）：收起不再播飞行动效，只剩这两件事 */}
+      <SidebarCollapseAnnouncer onRestoreEditorFocus={restoreEditorFocus} />
 
       {/* 全局模态弹窗层（操作确认、命令面板 Cmd+K、MDX 组件、表格插入） */}
       <DesktopModals />

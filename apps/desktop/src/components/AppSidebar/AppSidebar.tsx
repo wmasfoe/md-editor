@@ -1,4 +1,4 @@
-import { useMemo, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { FolderIcon, MagnifyingGlassIcon, QueueListIcon } from "@heroicons/react/24/outline";
 import type { RuntimeFileService } from "@md-editor/file-system";
 import { DocumentBar, OutlinePanel, useEditorUiActions, useEditorUiState } from "@md-editor/app-ui";
@@ -10,8 +10,12 @@ import { useDocumentSnapshot } from "../../app/document-store";
 import { useDocumentUiStore } from "../../app/stores/document-ui-store";
 import { useFileTreeStore } from "../../app/stores/file-tree-store";
 import { useSidebarStore } from "../../app/stores/sidebar-store";
+import { useSidebarChromeStore } from "../../app/stores/sidebar-chrome-store";
+import { useSidebarMotionStore } from "../../app/stores/sidebar-motion-store";
+import { setSidebarVisible } from "../../app/controller/sidebar-visibility";
 import { cx } from "../../lib/cx";
 import { countMatchedFiles } from "./file-search";
+import { SIDEBAR_FOCUS_VACATES_ATTRS } from "./sidebar-focus";
 
 export interface AppSidebarProps {
   readonly fileService: RuntimeFileService;
@@ -51,13 +55,35 @@ export function AppSidebar({
   const { t } = useTranslation();
   const snapshot = useDocumentSnapshot();
   const { hasActiveDocument } = useDocumentUiStore();
-  const { isSidebarVisible, sidebarMode, setIsSidebarVisible, setSidebarMode } = useSidebarStore();
+  const { isSidebarVisible, sidebarMode, setSidebarMode } = useSidebarStore();
+  // 动画进行中：aside 还挂在屏幕上（正在滑出 / 滑入）但不参与交互，等动画真正结束才解禁。
+  const isPanelAnimating = useSidebarMotionStore((state) => state.active);
   const { outline, activeOutlineId } = useEditorUiState();
   const { jumpToTocItem } = useEditorUiActions();
   const { dispatchCommand } = useDesktopEditorActions();
 
   const [isFileSearchOpen, setIsFileSearchOpen] = useState(false);
   const [fileSearchQuery, setFileSearchQuery] = useState("");
+
+  // 由把手展开时把焦点交给「文件」按钮（§3.5）：把手随后卸载，焦点必须落在侧栏内的
+  // 可聚焦元素上，不能掉回 body。快捷键 / 菜单展开不请求焦点，用户可能正在编辑器里打字。
+  const filesButtonRef = useRef<HTMLButtonElement>(null);
+  const revealFocusRequest = useSidebarChromeStore((state) => state.revealFocusRequest);
+  const handledRevealFocus = useRef(revealFocusRequest);
+  useEffect(() => {
+    if (!isSidebarVisible || revealFocusRequest === handledRevealFocus.current) {
+      return;
+    }
+    // 展开动画期间 aside 是 inert 的，`focus()` 会被浏览器直接吞掉：
+    // 等动画真正结束（inert 解除）再把焦点交给「文件」按钮。
+    if (isPanelAnimating) {
+      return;
+    }
+    handledRevealFocus.current = revealFocusRequest;
+    // aside 的 inert 已在本帧解除，下一帧才拿得到可聚焦的按钮。
+    const frame = window.requestAnimationFrame(() => filesButtonRef.current?.focus());
+    return () => window.cancelAnimationFrame(frame);
+  }, [isSidebarVisible, revealFocusRequest, isPanelAnimating]);
 
   const folderTree = useFileTreeStore((s) => s.folder?.tree ?? null);
   const fileSearchResultCount = useMemo(
@@ -70,21 +96,29 @@ export function AppSidebar({
 
   return (
     <>
-      {/* 移动端/小屏幕 (<960px) 展开抽屉时的半透明遮罩背景 */}
+      {/* 移动端/小屏幕 (<960px) 展开抽屉时的半透明遮罩背景。
+          遮罩点击 = 关掉抽屉，它自己随之消失：焦点必须有人接（否则掉回 body），
+          所以打上 `data-sidebar-focus-vacates`（见 `sidebar-focus.ts`）。 */}
       {isSidebarVisible ? (
         <button
           type="button"
+          {...SIDEBAR_FOCUS_VACATES_ATTRS}
           className="fixed inset-0 z-[29] hidden border-0 bg-[rgba(20,27,35,0.12)] max-[959px]:block"
           aria-label={t("sidebar.closeSidebar")}
-          onClick={() => setIsSidebarVisible(false)}
+          onClick={() => setSidebarVisible(false, "drawer")}
         />
       ) : null}
 
       <aside
+        data-sidebar-surface
+        data-sidebar-width={sidebarWidth}
+        data-panel-motion={isPanelAnimating ? "animating" : "idle"}
         data-pending-collapse={pendingCollapse ? "true" : undefined}
         className={cx(
-          "relative flex min-h-0 w-0 min-w-0 flex-[0_0_0] select-none flex-col overflow-hidden bg-[var(--theme-chrome)] text-[var(--theme-control-text)] transition-[width,flex-basis,opacity,transform] duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] max-[959px]:fixed max-[959px]:inset-y-0 max-[959px]:left-0 max-[959px]:z-30 max-[959px]:shadow-[var(--theme-shadow)] motion-reduce:transition-none",
-          !isSidebarVisible && "opacity-0",
+          // 宽度 / flex-basis **不再做过渡**（§4.3 红线：布局属性不做动画）：折叠与展开的整段
+          // 运动由 `sidebarPanelMotion` 用 transform 编排，DOM 这里只负责两个静态终态。
+          "relative flex min-h-0 w-0 min-w-0 flex-[0_0_0] select-none flex-col overflow-hidden bg-[var(--theme-chrome)] text-[var(--theme-control-text)] transition-none max-[959px]:fixed max-[959px]:inset-y-0 max-[959px]:left-0 max-[959px]:z-30 max-[959px]:shadow-[var(--theme-shadow)]",
+          isPanelAnimating && "pointer-events-none",
           isSidebarVisible &&
             "w-[var(--app-sidebar-width,272px)] min-w-[220px] max-w-[420px] flex-[0_0_var(--app-sidebar-width,272px)] max-[959px]:w-[min(var(--app-sidebar-width,272px),calc(100vw_-_64px))] max-[959px]:min-w-[min(220px,calc(100vw_-_64px))] max-[959px]:max-w-[calc(100vw_-_64px)] max-[959px]:flex-[0_0_min(var(--app-sidebar-width,272px),calc(100vw_-_64px))]",
           pendingCollapse
@@ -100,7 +134,7 @@ export function AppSidebar({
         }
         aria-label={sidebarMode === "files" ? t("sidebar.fileTreeAria") : t("sidebar.outlineAria")}
         aria-hidden={!isSidebarVisible}
-        inert={!isSidebarVisible}
+        inert={!isSidebarVisible || isPanelAnimating}
       >
         {/*
           右缘 1px 发丝分隔线：独立覆盖层，而非 aside 的 inset box-shadow。
@@ -116,141 +150,146 @@ export function AppSidebar({
           className="pointer-events-none absolute inset-y-0 right-0 z-[5] w-px bg-[var(--theme-hairline)]"
         />
 
-        {/* 单行 44px 顶栏：左侧预留 macOS 交通灯安全区与拖拽空白，右侧稳定 3 图标钮 */}
-        <div
-          data-tauri-drag-region
-          data-testid="sidebar-top-bar"
-          className={cx(
-            "flex h-11 shrink-0 items-center justify-end gap-1.5 bg-[var(--theme-chrome)] pr-2.5",
-            shouldShowOverlayTitleBar ? "pl-[76px]" : "pl-3",
-          )}
-          onMouseDown={startTitleBarDrag}
-        >
+        {/* 内容容器：展开时整块 `translateX(-8px) → 0` + 淡入（§4.3，不逐行 stagger）。
+            故意不加 `relative`：底部 `DocumentBar` 的 dock 仍以 aside 为定位参照。 */}
+        <div data-sidebar-panel-content className="flex min-h-0 flex-1 flex-col">
+          {/* 单行 44px 顶栏：左侧预留 macOS 交通灯安全区与拖拽空白，右侧稳定 3 图标钮 */}
           <div
-            data-testid="sidebar-top-tools"
-            className="flex shrink-0 items-center gap-1"
-            onMouseDown={(event) => event.stopPropagation()}
-            onDoubleClick={(event) => event.stopPropagation()}
+            data-tauri-drag-region
+            data-testid="sidebar-top-bar"
+            className={cx(
+              "flex h-11 shrink-0 items-center justify-end gap-1.5 bg-[var(--theme-chrome)] pr-2.5",
+              shouldShowOverlayTitleBar ? "pl-[76px]" : "pl-3",
+            )}
+            onMouseDown={startTitleBarDrag}
           >
-            <button
-              type="button"
-              className={cx(
-                sidebarIconButtonBaseClassName,
-                sidebarMode === "files"
-                  ? sidebarIconButtonActiveClassName
-                  : sidebarIconButtonInactiveClassName,
-              )}
-              data-active={sidebarMode === "files" ? "true" : undefined}
-              aria-pressed={sidebarMode === "files"}
-              aria-label={t("sidebar.files")}
-              title={t("sidebar.files")}
-              onClick={() => setSidebarMode("files")}
+            <div
+              data-testid="sidebar-top-tools"
+              className="flex shrink-0 items-center gap-1"
+              onMouseDown={(event) => event.stopPropagation()}
+              onDoubleClick={(event) => event.stopPropagation()}
             >
-              <FolderIcon aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              className={cx(
-                sidebarIconButtonBaseClassName,
-                sidebarMode === "outline"
-                  ? sidebarIconButtonActiveClassName
-                  : sidebarIconButtonInactiveClassName,
-              )}
-              data-active={sidebarMode === "outline" ? "true" : undefined}
-              aria-pressed={sidebarMode === "outline"}
-              aria-label={t("sidebar.outline")}
-              title={t("sidebar.outline")}
-              onClick={() => setSidebarMode("outline")}
-            >
-              <QueueListIcon aria-hidden="true" />
-            </button>
-            <span
-              className="mx-0.5 h-[13px] w-px shrink-0 bg-[var(--theme-hairline)]"
-              aria-hidden="true"
-            />
-            <button
-              type="button"
-              className={cx(
-                sidebarIconButtonBaseClassName,
-                isFileSearchOpen
-                  ? sidebarSearchButtonActiveClassName
-                  : sidebarIconButtonInactiveClassName,
-              )}
-              aria-label={
-                isFileSearchOpen ? t("sidebar.closeFileSearch") : t("sidebar.searchFiles")
-              }
-              aria-pressed={isFileSearchOpen}
-              title={t("sidebar.searchFiles")}
-              onClick={() => {
-                setSidebarMode("files");
-                setIsFileSearchOpen((current) => !current);
-              }}
+              <button
+                ref={filesButtonRef}
+                type="button"
+                className={cx(
+                  sidebarIconButtonBaseClassName,
+                  sidebarMode === "files"
+                    ? sidebarIconButtonActiveClassName
+                    : sidebarIconButtonInactiveClassName,
+                )}
+                data-active={sidebarMode === "files" ? "true" : undefined}
+                aria-pressed={sidebarMode === "files"}
+                aria-label={t("sidebar.files")}
+                title={t("sidebar.files")}
+                onClick={() => setSidebarMode("files")}
+              >
+                <FolderIcon aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className={cx(
+                  sidebarIconButtonBaseClassName,
+                  sidebarMode === "outline"
+                    ? sidebarIconButtonActiveClassName
+                    : sidebarIconButtonInactiveClassName,
+                )}
+                data-active={sidebarMode === "outline" ? "true" : undefined}
+                aria-pressed={sidebarMode === "outline"}
+                aria-label={t("sidebar.outline")}
+                title={t("sidebar.outline")}
+                onClick={() => setSidebarMode("outline")}
+              >
+                <QueueListIcon aria-hidden="true" />
+              </button>
+              <span
+                className="mx-0.5 h-[13px] w-px shrink-0 bg-[var(--theme-hairline)]"
+                aria-hidden="true"
+              />
+              <button
+                type="button"
+                className={cx(
+                  sidebarIconButtonBaseClassName,
+                  isFileSearchOpen
+                    ? sidebarSearchButtonActiveClassName
+                    : sidebarIconButtonInactiveClassName,
+                )}
+                aria-label={
+                  isFileSearchOpen ? t("sidebar.closeFileSearch") : t("sidebar.searchFiles")
+                }
+                aria-pressed={isFileSearchOpen}
+                title={t("sidebar.searchFiles")}
+                onClick={() => {
+                  setSidebarMode("files");
+                  setIsFileSearchOpen((current) => !current);
+                }}
+              >
+                <MagnifyingGlassIcon aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+
+          {/* 文件搜索输入框（无重边框，使用极淡发丝分隔） */}
+          {showFileSearch ? (
+            <div
+              className="grid min-h-9 shrink-0 grid-cols-[16px_minmax(0,1fr)_minmax(16px,auto)] items-center gap-2 border-b border-[var(--theme-hairline)] bg-[var(--theme-chrome)] px-3 py-1.5 text-[var(--theme-control-subtle)] [&_svg]:size-4 [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:stroke-[1.5] [&_svg]:[stroke-linecap:round] [&_svg]:[stroke-linejoin:round]"
+              role="search"
             >
               <MagnifyingGlassIcon aria-hidden="true" />
-            </button>
-          </div>
-        </div>
+              <input
+                type="search"
+                className="h-6 min-w-0 border-0 bg-transparent font-sans text-[13px] leading-none text-[var(--theme-title)] outline-none placeholder:text-[var(--theme-control-subtle)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)]"
+                value={fileSearchQuery}
+                autoFocus
+                placeholder={t("sidebar.searchFilesPlaceholder")}
+                aria-label={t("sidebar.searchFilesAria")}
+                onChange={(event) => setFileSearchQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") {
+                    setFileSearchQuery("");
+                    setIsFileSearchOpen(false);
+                  }
+                }}
+              />
+              <span
+                className="min-w-4 text-right text-[11px] leading-none tabular-nums text-[var(--theme-control-subtle)]"
+                aria-live="polite"
+                title={t("sidebar.matchCount")}
+              >
+                {fileSearchQuery.trim() ? fileSearchResultCount : ""}
+              </span>
+            </div>
+          ) : null}
 
-        {/* 文件搜索输入框（无重边框，使用极淡发丝分隔） */}
-        {showFileSearch ? (
-          <div
-            className="grid min-h-9 shrink-0 grid-cols-[16px_minmax(0,1fr)_minmax(16px,auto)] items-center gap-2 border-b border-[var(--theme-hairline)] bg-[var(--theme-chrome)] px-3 py-1.5 text-[var(--theme-control-subtle)] [&_svg]:size-4 [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:stroke-[1.5] [&_svg]:[stroke-linecap:round] [&_svg]:[stroke-linejoin:round]"
-            role="search"
-          >
-            <MagnifyingGlassIcon aria-hidden="true" />
-            <input
-              type="search"
-              className="h-6 min-w-0 border-0 bg-transparent font-sans text-[13px] leading-none text-[var(--theme-title)] outline-none placeholder:text-[var(--theme-control-subtle)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)]"
-              value={fileSearchQuery}
-              autoFocus
-              placeholder={t("sidebar.searchFilesPlaceholder")}
-              aria-label={t("sidebar.searchFilesAria")}
-              onChange={(event) => setFileSearchQuery(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") {
-                  setFileSearchQuery("");
-                  setIsFileSearchOpen(false);
-                }
-              }}
+          {/* 侧栏主体展示区：根据模式展示文件树或大纲，顶部独立渐隐层防止底部灰带 */}
+          <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+            {sidebarMode === "files" ? (
+              <FileTreePanel
+                fileService={fileService}
+                searchQuery={showFileSearch ? fileSearchQuery : ""}
+              />
+            ) : (
+              <OutlinePanel outline={outline} activeId={activeOutlineId} onJump={jumpToTocItem} />
+            )}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 bottom-0 z-[4] h-[52px] bg-[linear-gradient(to_bottom,transparent_0%,var(--theme-chrome)_86%)]"
             />
-            <span
-              className="min-w-4 text-right text-[11px] leading-none tabular-nums text-[var(--theme-control-subtle)]"
-              aria-live="polite"
-              title={t("sidebar.matchCount")}
-            >
-              {fileSearchQuery.trim() ? fileSearchResultCount : ""}
-            </span>
           </div>
-        ) : null}
 
-        {/* 侧栏主体展示区：根据模式展示文件树或大纲，顶部独立渐隐层防止底部灰带 */}
-        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-          {sidebarMode === "files" ? (
-            <FileTreePanel
-              fileService={fileService}
-              searchQuery={showFileSearch ? fileSearchQuery : ""}
-            />
-          ) : (
-            <OutlinePanel outline={outline} activeId={activeOutlineId} onJump={jumpToTocItem} />
-          )}
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 bottom-0 z-[4] h-[52px] bg-[linear-gradient(to_bottom,transparent_0%,var(--theme-chrome)_86%)]"
+          {/* 侧栏底部对称悬浮双无边框图标按钮：视图模式切换与偏好设置入口 */}
+          <DocumentBar
+            variant="dock"
+            hasActiveDocument={hasActiveDocument}
+            mode={snapshot.mode}
+            onChangeMode={(mode) => {
+              if (mode !== snapshot.mode) {
+                void dispatchCommand(mode === "source" ? "view.toggleSource" : "view.showWysiwyg");
+              }
+            }}
+            onOpenSettings={() => void dispatchCommand("settings.open")}
           />
         </div>
-
-        {/* 侧栏底部对称悬浮双无边框图标按钮：视图模式切换与偏好设置入口 */}
-        <DocumentBar
-          variant="dock"
-          hasActiveDocument={hasActiveDocument}
-          mode={snapshot.mode}
-          onChangeMode={(mode) => {
-            if (mode !== snapshot.mode) {
-              void dispatchCommand(mode === "source" ? "view.toggleSource" : "view.showWysiwyg");
-            }
-          }}
-          onOpenSettings={() => void dispatchCommand("settings.open")}
-        />
       </aside>
     </>
   );

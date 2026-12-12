@@ -104,6 +104,8 @@ export const zh = {
     outlineAria: "大纲目录",
     closeSidebar: "关闭侧栏",
     showSidebar: "显示侧栏",
+    withShortcut: "{{label}}（{{shortcut}}）",
+    collapsedAnnouncement: "侧栏已收起，可从窗口左缘展开",
     switchToOutline: "切换到大纲",
     switchToFiles: "切换到文件",
     searchFiles: "搜索文件",

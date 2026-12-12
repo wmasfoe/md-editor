@@ -44,6 +44,7 @@ import { useDocumentUiStore } from "../app/stores/document-ui-store";
 import { useDesktopEditorActions } from "../app/context/DesktopEditorActionsContext";
 import { useReferenceGraphStore } from "../app/stores/reference-graph-store";
 import { useSidebarStore } from "../app/stores/sidebar-store";
+import { toggleSidebarVisible } from "../app/controller/sidebar-visibility";
 import {
   canCompactUpdateAction,
   isUpdateActionBusy,
@@ -71,7 +72,7 @@ export function EditorTitleBarControls() {
   const { getRendererPorts, jumpToTocItem } = useEditorUiActions();
   const { hasActiveDocument } = useDocumentUiStore();
   const { runEditorUpdateAction, dispatchCommand } = useDesktopEditorActions();
-  const { isSidebarVisible, setIsSidebarVisible } = useSidebarStore();
+  const { isSidebarVisible } = useSidebarStore();
   const openGraph = useReferenceGraphStore((state) => state.openGraph);
   const aiBusy = useAiActivityStore((state) => state.active > 0);
 
@@ -134,7 +135,7 @@ export function EditorTitleBarControls() {
         onExportPdf={() => void dispatchCommand("file.exportPdf")}
         onCopyAsHtml={() => void dispatchCommand("edit.copyAsHtml")}
         onOpenHistory={() => void dispatchCommand("file.history")}
-        onToggleSidebar={() => setIsSidebarVisible(!isSidebarVisible)}
+        onToggleSidebar={() => toggleSidebarVisible("menu")}
       />
     </div>
   );

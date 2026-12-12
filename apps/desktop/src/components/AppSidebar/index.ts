@@ -11,4 +11,8 @@ export {
   isSidebarCollapsePreview,
 } from "./SidebarResizer";
 export { CollapsedSidebarReveal, type CollapsedSidebarRevealProps } from "./CollapsedSidebarReveal";
+export {
+  SidebarCollapseAnnouncer,
+  type SidebarCollapseAnnouncerProps,
+} from "./SidebarCollapseAnnouncer";
 export { countMatchedFiles, normalizeSearchQuery } from "./file-search";

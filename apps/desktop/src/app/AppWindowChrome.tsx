@@ -121,6 +121,9 @@ function TitleBarTitle({
   return (
     <span
       data-tauri-drag-region
+      // 侧栏折叠 / 展开的 FLIP 翻点（§4.3）：顶栏随主区宽度变宽时，居中标题的**中心**
+      // 会移动半个侧栏宽，必须跟着主区一起位移，否则会看到标题与正文各走一边。
+      data-sidebar-flip-title
       className={cx(
         // `self-stretch`：让标题区自身撑到顶栏内容高度，文件名气泡才能挂在顶栏**下方**。
         // 不能加 overflow-hidden：它会把挂在标题下方的完整名气泡一起裁掉；
