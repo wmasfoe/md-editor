@@ -21,7 +21,7 @@ async function openCodeBlock(page: Page): Promise<void> {
     window.__CODEMIRROR_EDITOR_E2E__?.replaceDocument(markdown, "wysiwyg");
     window.__CODEMIRROR_EDITOR_E2E__?.setCodeBlockLineNumbers(true);
   }, ACCESSIBILITY_FIXTURE);
-  await expect(page.getByRole("toolbar", { name: "fenced code block actions" })).toHaveCount(1);
+  await expect(page.getByRole("toolbar", { name: "代码块操作" })).toHaveCount(1);
 }
 
 test.describe("CodeMirror M2 code-block accessibility", () => {
@@ -29,10 +29,10 @@ test.describe("CodeMirror M2 code-block accessibility", () => {
     await page.setViewportSize({ width: 620, height: 520 });
     await openCodeBlock(page);
 
-    const toolbar = page.getByRole("toolbar", { name: "fenced code block actions" });
-    const language = page.getByRole("combobox", { name: "Code language" });
-    const select = page.getByRole("button", { name: "Select code block body" });
-    const copy = page.getByRole("button", { name: "Copy code block body" });
+    const toolbar = page.getByRole("toolbar", { name: "代码块操作" });
+    const language = page.getByRole("combobox", { name: "代码语言" });
+    const select = page.getByRole("button", { name: "选择代码块正文" });
+    const copy = page.getByRole("button", { name: "复制代码块正文" });
     const status = toolbar.getByRole("status");
 
     await expect(language).toHaveValue("typescript");
@@ -54,8 +54,9 @@ test.describe("CodeMirror M2 code-block accessibility", () => {
     await page.keyboard.press(`${MOD_KEY}+z`); // 撤销上一步缩进，保持夹具文本不变
 
     await expect(language).toHaveValue("typescript");
-    await expect(select).toHaveAccessibleName(/select code block body/iu);
-    await expect(copy).toHaveAccessibleName(/copy code block body/iu);
+    // 只读体检 #4：工具条文案走宿主 translator，中文界面必须是中文（此前硬编码英文）。
+    await expect(select).toHaveAccessibleName(/选择代码块正文/u);
+    await expect(copy).toHaveAccessibleName(/复制代码块正文/u);
     await language.click();
     await expect(language, "控件被聚焦后仍是可操作的真实控件").toBeFocused();
 

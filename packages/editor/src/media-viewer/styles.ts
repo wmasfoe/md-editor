@@ -35,9 +35,15 @@ export interface ViewerStylePort {
  * 颜色/圆角沿用既有 `--theme-*` 自定义属性（定义在 `:root`，body 级节点可继承），并给出回退值。
  */
 export const VIEWER_CSS = [
+  // 宿主顶栏避让：桌面壳自绘顶栏（44px）会盖在 `position:fixed` 浮层的上缘之上，
+  // 浮层自己的关闭按钮就压在顶栏「更多操作」按钮上（只读体检 #6）。
+  // 变量由宿主写在 `document.documentElement` 上（`apps/desktop/src/app/editor-overlay-inset.ts`），
+  // 未写入时回退 `0px` ⇒ Web 版行为不变。
   ".cm-md-media-viewer {",
+  "  --md-media-viewer-top-inset: var(--editor-overlay-top-inset, 0px);",
   "  position: fixed;",
   "  inset: 0;",
+  "  padding-top: var(--md-media-viewer-top-inset);",
   "  z-index: 1000;",
   "  display: flex;",
   "  align-items: center;",
@@ -99,7 +105,8 @@ export const VIEWER_CSS = [
   ".cm-md-media-viewer__close,",
   ".cm-md-media-viewer__edit {",
   "  position: absolute;",
-  "  top: 0.75rem;",
+  // 绝对定位的包含块是 padding box（不受父级 padding 影响），因此这里必须自己加上避让值。
+  "  top: calc(0.75rem + var(--md-media-viewer-top-inset));",
   "  border: 1px solid var(--theme-border, rgba(255, 255, 255, 0.25));",
   "  border-radius: 6px;",
   "  background: rgba(0, 0, 0, 0.55);",

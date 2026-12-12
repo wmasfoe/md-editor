@@ -607,6 +607,17 @@ export const zhHant: TranslationSchema = {
       updateReady: "安裝更新",
       updateRelaunch: "重新啟動應用程式",
     },
+    codeBlock: {
+      toolbarAria: "程式碼區塊操作",
+      languageAria: "程式碼語言",
+      select: "選取",
+      selectAria: "選取程式碼區塊內容",
+      copy: "複製",
+      copyAria: "複製程式碼區塊內容",
+      copying: "複製中",
+      copied: "已複製",
+      copyFailed: "複製失敗",
+    },
     metrics: {
       words: "字數",
       lines: "行數",

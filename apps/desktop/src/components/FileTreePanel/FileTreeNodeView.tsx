@@ -109,10 +109,15 @@ export function FileTreeNodeView({
           {...dragAttributes}
           className={cx(
             // `gap-1.5`（而非 gap-2）与文件夹行保持完全一致的图标↔文字间距。
-            "group relative flex h-8 min-h-8 w-full min-w-0 select-none items-center gap-1.5 rounded-lg border-0 bg-transparent pr-2 text-left text-[13px] leading-[1.35] transition-colors duration-120 ease-out focus-visible:outline-none",
+            // 背景**只允许**由互斥的状态分支给出（base 里不带任何 `bg-*`）：无条件的
+            // `bg-transparent` 会压过无伪类的条件背景，导致当前行没有 `--theme-primary-soft`
+            // 底胶囊（只读体检 #2）。
+            "group relative flex h-8 min-h-8 w-full min-w-0 select-none items-center gap-1.5 rounded-lg border-0 pr-2 text-left text-[13px] leading-[1.35] transition-colors duration-120 ease-out focus-visible:outline-none",
             isActive
-              ? "bg-[var(--theme-primary-soft)] font-medium text-[var(--theme-primary)]"
-              : "text-[var(--theme-control-text)] hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] focus-visible:bg-[var(--theme-control-hover)] focus-visible:text-[var(--theme-title)]",
+              ? // 当前行默认用朱砂柔底；键盘聚焦时改用与本列表其它行同级的悬停底色，
+                // 否则「当前行」恰恰是唯一一个聚焦零指示的行（WCAG 2.4.7，只读体检 #3）。
+                "bg-[var(--theme-primary-soft)] font-medium text-[var(--theme-primary)] focus-visible:bg-[var(--theme-control-hover)] focus-visible:text-[var(--theme-title)]"
+              : "bg-transparent text-[var(--theme-control-text)] hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] focus-visible:bg-[var(--theme-control-hover)] focus-visible:text-[var(--theme-title)]",
             isDragSource && "opacity-45",
             isDropTarget &&
               (dropTargetState === "invalid"
@@ -155,12 +160,14 @@ export function FileTreeNodeView({
           type="button"
           {...dragAttributes}
           className={cx(
-            "group flex h-8 min-h-8 min-w-0 flex-1 select-none items-center gap-1.5 rounded-lg border-0 bg-transparent pr-2 text-left text-[13px] leading-[1.35] text-[var(--theme-control-subtle)] transition-colors duration-120 ease-out hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] focus-visible:bg-[var(--theme-control-hover)] focus-visible:text-[var(--theme-title)] focus-visible:outline-none",
+            "group flex h-8 min-h-8 min-w-0 flex-1 select-none items-center gap-1.5 rounded-lg border-0 pr-2 text-left text-[13px] leading-[1.35] text-[var(--theme-control-subtle)] transition-colors duration-120 ease-out hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] focus-visible:bg-[var(--theme-control-hover)] focus-visible:text-[var(--theme-title)] focus-visible:outline-none",
             isDragSource && "opacity-45",
-            isDropTarget &&
-              (dropTargetState === "invalid"
-                ? "ring-1 ring-[var(--theme-danger-text)]"
-                : "bg-[var(--theme-primary-soft)] ring-1 ring-[var(--theme-primary)]"),
+            // 拖放目标同样不能无条件 `bg-transparent`（同一根因），否则高亮底色永不生效。
+            isDropTarget
+              ? dropTargetState === "invalid"
+                ? "bg-transparent ring-1 ring-[var(--theme-danger-text)]"
+                : "bg-[var(--theme-primary-soft)] ring-1 ring-[var(--theme-primary)]"
+              : "bg-transparent",
           )}
           style={{ paddingLeft: rowPaddingLeft }}
           title={node.path}

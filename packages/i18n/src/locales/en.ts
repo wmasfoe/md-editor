@@ -613,6 +613,17 @@ export const en: TranslationSchema = {
       updateReady: "Install Update",
       updateRelaunch: "Relaunch App",
     },
+    codeBlock: {
+      toolbarAria: "Code block actions",
+      languageAria: "Code language",
+      select: "Select",
+      selectAria: "Select code block body",
+      copy: "Copy",
+      copyAria: "Copy code block body",
+      copying: "Copying",
+      copied: "Copied",
+      copyFailed: "Copy failed",
+    },
     metrics: {
       words: "Words",
       lines: "Lines",

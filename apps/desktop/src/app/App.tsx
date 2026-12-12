@@ -32,6 +32,7 @@ import {
   SidebarResizer,
 } from "../components/AppSidebar";
 import { DraftRecoveryBanner } from "../components/session/DraftRecoveryBanner";
+import { useNarrowSidebarDrawer } from "../components/AppSidebar/use-narrow-sidebar-drawer";
 import { GraphTitleBarActions } from "../components/ReferenceGraphPanel/GraphTitleBarActions";
 
 /**
@@ -46,6 +47,7 @@ import { discardPendingDraft, restorePendingDraft } from "./controller/session-c
 import { APP_DISPLAY_NAME } from "../lib/app-name";
 import { toAssetUrl } from "../lib/markdown-preview";
 import { AppTitleBar, EditorToast, isMacPlatform } from "./AppWindowChrome";
+import { useEditorOverlayTopInset } from "./editor-overlay-inset";
 import { useDesktopEditorController } from "./controller/useDesktopEditorController";
 import { useStyleLearning } from "./ai/style-learning/use-style-learning";
 import { useMcpBridgeActivation } from "../mcp/use-mcp-bridge";
@@ -233,7 +235,20 @@ function MainApp({
   const [isSidebarPendingCollapse, setIsSidebarPendingCollapse] = useState(false);
   // 侧栏折叠 / 展开：提交后一次性切布局 + FLIP（画面不逐帧回流，§4.3）
   useSidebarPanelMotion();
+  /**
+   * 窄窗（<960px）抽屉的模态契约：Esc 关闭 + 打开期间主区 `inert`。
+   *
+   * 关闭必须走 `setSidebarVisible(false, "drawer")` —— 与遮罩点击完全同一条入口，
+   * 运动编排（整块滑出）与焦点去向（`sidebar-focus.ts` 的 `data-sidebar-focus-vacates`
+   * → `SidebarCollapseAnnouncer` 交还编辑器 / 欢迎页落到把手）都归它所有，
+   * 这里不再自己找「侧栏入口」抢焦点。
+   */
+  const closeSidebarDrawer = useCallback(() => setSidebarVisible(false, "drawer"), []);
+  const isSidebarDrawerOpen = useNarrowSidebarDrawer(isSidebarVisible, closeSidebarDrawer);
   const shouldShowOverlayTitleBar = isMacPlatform();
+  // 自绘顶栏存在时，body 级编辑器浮层（媒体查看器）必须从顶栏下方开始，否则关闭按钮会压住
+  // 顶栏「更多操作」（只读体检 #6）。Web 版不设置该变量 ⇒ 浮层仍贴视口顶端。
+  useEditorOverlayTopInset(shouldShowOverlayTitleBar);
   const pendingActionDescription = getLoadingDescription(pendingAction);
 
   /** 关闭图谱后把焦点交还编辑器：图谱只是同一窗口里的另一种界面，不是模态框。 */
@@ -366,6 +381,9 @@ function MainApp({
         <section
           className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--theme-surface)]"
           aria-label={t("sidebar.editorAria")}
+          // 窄窗抽屉是模态形态：遮罩拦指针的同时必须拦焦点，否则 Tab 会穿到顶栏与编辑器。
+          inert={isSidebarDrawerOpen}
+          aria-hidden={isSidebarDrawerOpen || undefined}
         >
           {/* 编辑区窗口顶部标题栏（单行 44px 无硬框，含文件名称、墨点标识、未保存脏标记及控制按钮） */}
           <AppTitleBar

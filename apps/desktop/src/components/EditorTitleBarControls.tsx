@@ -334,8 +334,13 @@ function TitleBarMenuItem({
         <button
           type="button"
           className={cx(
-            "flex h-8 w-full items-center gap-2 rounded-lg border-0 bg-transparent px-2 text-left text-[13px] text-[var(--theme-control-text)] transition-[background-color,color,transform] duration-100 active:scale-[0.98] motion-reduce:transition-none",
-            focus && "bg-[var(--theme-control-hover)] text-[var(--theme-title)]",
+            // 背景**只允许**由互斥的状态分支给出：base 里写无条件的 `bg-transparent` 会与
+            // 无伪类的条件背景（`focus && ...`）同层、同特异性，最终由生成 CSS 的顺序决定胜负，
+            // 条件背景必输 ⇒ 菜单项悬停/键盘选中零高亮（只读体检 #1）。
+            "flex h-8 w-full items-center gap-2 rounded-lg border-0 px-2 text-left text-[13px] transition-[background-color,color,transform] duration-100 active:scale-[0.98] motion-reduce:transition-none",
+            focus
+              ? "bg-[var(--theme-control-hover)] text-[var(--theme-title)]"
+              : "bg-transparent text-[var(--theme-control-text)]",
           )}
           onClick={onSelect}
         >
@@ -395,10 +400,14 @@ function DocumentMetricMenu({
               <button
                 type="button"
                 className={cx(
-                  "flex h-8 w-full items-center justify-between gap-3 rounded-lg border-0 bg-transparent px-2.5 text-left text-[13px] text-[var(--theme-control-text)] transition-[background-color,color,transform] duration-100 active:scale-[0.98] motion-reduce:transition-none",
-                  focus && "bg-[var(--theme-control-hover)] text-[var(--theme-title)]",
-                  metricKind === kind &&
-                    "bg-[var(--theme-primary-soft)] font-medium text-[var(--theme-primary)]",
+                  // 同 #1：三态（键盘选中 / 当前指标 / 普通）背景互斥，base 不带任何 `bg-*`。
+                  "flex h-8 w-full items-center justify-between gap-3 rounded-lg border-0 px-2.5 text-left text-[13px] transition-[background-color,color,transform] duration-100 active:scale-[0.98] motion-reduce:transition-none",
+                  metricKind === kind && "font-medium",
+                  focus
+                    ? "bg-[var(--theme-control-hover)] text-[var(--theme-title)]"
+                    : metricKind === kind
+                      ? "bg-[var(--theme-primary-soft)] text-[var(--theme-primary)]"
+                      : "bg-transparent text-[var(--theme-control-text)]",
                 )}
                 onClick={() => onMetricKindChange(kind)}
               >

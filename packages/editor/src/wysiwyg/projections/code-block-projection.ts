@@ -13,6 +13,7 @@ import type {
   MarkdownRangeRecord,
   SourceRange,
 } from "@md-editor/plugin-sdk/syntax";
+import { resolveCodeBlockLabels } from "../editing/code-block-commands.ts";
 import { type CodeBlockLogicalLine } from "../editing/code-block-line-numbers.ts";
 import {
   type CodeBlockIndentPlan,
@@ -107,6 +108,8 @@ export function buildCodeBlockLayoutDecorations(
         active,
         diagnostics: getWysiwygDiagnostics(state),
         insetColumns: indentPlan.cardInsetColumns,
+        // 文案由宿主语言决定（translator facet），工具条自身不再硬编码中英文。
+        labels: resolveCodeBlockLabels(state),
       }),
       block: true,
       side: -1,

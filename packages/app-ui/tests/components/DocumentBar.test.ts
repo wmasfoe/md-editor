@@ -78,7 +78,8 @@ describe("DocumentBar", () => {
     expect(modeBtn.className).toContain("rounded-lg");
     expect(modeBtn.className).toContain("size-7");
     expect(modeBtn.className).toContain("bg-transparent");
-    expect(modeBtn.getAttribute("aria-pressed")).toBe("false");
+    // 只读体检 #7：动作名按钮不携带 `aria-pressed`，避免「name=切换到源码 + pressed」自相矛盾。
+    expect(modeBtn.hasAttribute("aria-pressed")).toBe(false);
     expect(modeBtn.getAttribute("data-active")).toBeNull();
 
     expect(settingsBtn.className).not.toContain("ink-glass-orb");
@@ -95,7 +96,7 @@ describe("DocumentBar", () => {
     expect(onOpenSettings).toHaveBeenCalledTimes(1);
   });
 
-  it("源码模式下左下无边框按钮携带 data-active='true'、aria-pressed='true' 与 --theme-primary-soft 柔底高亮", async () => {
+  it("源码模式下左下无边框按钮携带 data-active='true' 与 --theme-primary-soft 柔底高亮（且不带 aria-pressed）", async () => {
     const dom = await renderBar({
       hasActiveDocument: true,
       mode: "source",
@@ -110,8 +111,31 @@ describe("DocumentBar", () => {
     expect(modeBtn.className).toContain("rounded-lg");
     expect(modeBtn.className).toContain("bg-[var(--theme-primary-soft)]");
     expect(modeBtn.className).toContain("text-[var(--theme-primary)]");
-    expect(modeBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(modeBtn.hasAttribute("aria-pressed")).toBe(false);
+    expect(modeBtn.getAttribute("aria-label")).toBe(t("editor.documentBar.switchToWysiwyg"));
     expect(modeBtn.getAttribute("data-active")).toBe("true");
+  });
+
+  it("模式切换按钮的可访问名随动作翻转，且从不与 pressed 状态并存（只读体检 #7）", async () => {
+    const dom = await renderBar({ hasActiveDocument: true, mode: "wysiwyg", variant: "dock" });
+    const wysiwygButton = dom.querySelector<HTMLButtonElement>("button")!;
+    expect(wysiwygButton.getAttribute("aria-label")).toBe(t("editor.documentBar.switchToSource"));
+    expect(wysiwygButton.getAttribute("aria-pressed")).toBeNull();
+
+    await act(async () =>
+      root!.render(
+        createElement(DocumentBar, {
+          hasActiveDocument: true,
+          mode: "source",
+          variant: "dock",
+          onChangeMode: vi.fn(),
+          onOpenSettings: vi.fn(),
+        }),
+      ),
+    );
+    const sourceButton = dom.querySelector<HTMLButtonElement>("button")!;
+    expect(sourceButton.getAttribute("aria-label")).toBe(t("editor.documentBar.switchToWysiwyg"));
+    expect(sourceButton.getAttribute("aria-pressed")).toBeNull();
   });
 
   it("无活动文档时只渲染设置图标钮，且 bar 变体兼容 Web 侧栏", async () => {

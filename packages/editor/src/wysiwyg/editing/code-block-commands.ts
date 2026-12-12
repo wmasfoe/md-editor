@@ -8,6 +8,7 @@ import {
   type Extension,
 } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
+import { syntaxPluginHostPortsFacet } from "@md-editor/plugin-sdk/syntax";
 import { CODE_BLOCK_LANGUAGES } from "../../markdown/code-languages.ts";
 import { markdownRangeIndexField } from "../../markdown/range-index.ts";
 import type {
@@ -31,6 +32,69 @@ export type WriteClipboardText = (text: string) => Promise<void>;
 export interface CodeBlockLanguageChoice {
   readonly label: string;
   readonly token: string;
+}
+
+/**
+ * 代码块工具条与复制播报的文案：库默认英文，宿主语言经
+ * `syntaxPluginHostPortsFacet.translateEditorMessage` 注入。
+ *
+ * 与复制命令同处一个模块，是因为工具条 Widget 已依赖本模块（语言表、复制/选择命令），
+ * 文案放 Widget 侧会让本模块反向依赖成环；两处共用一份文案也正好堵住只读体检 #4 的
+ * 「工具条整段跳过 translator」根因。
+ */
+export interface CodeBlockLabels {
+  /** 工具条整体的 aria-label */
+  readonly toolbarAria: string;
+  /** 语言下拉的 aria-label */
+  readonly languageAria: string;
+  /** 「选择代码块正文」按钮文本与 aria-label */
+  readonly select: string;
+  readonly selectAria: string;
+  /** 「复制」按钮文本与 aria-label */
+  readonly copy: string;
+  readonly copyAria: string;
+  readonly copying: string;
+  /** 复制成功/失败状态，同时用于读屏播报 */
+  readonly copied: string;
+  readonly copyFailed: string;
+}
+
+export const DEFAULT_CODE_BLOCK_LABELS: CodeBlockLabels = Object.freeze({
+  toolbarAria: "Code block actions",
+  languageAria: "Code language",
+  select: "Select",
+  selectAria: "Select code block body",
+  copy: "Copy",
+  copyAria: "Copy code block body",
+  copying: "Copying",
+  copied: "Copied",
+  copyFailed: "Copy failed",
+});
+
+const CODE_BLOCK_LABEL_KEYS = [
+  ["toolbarAria", "editor.codeBlock.toolbarAria"],
+  ["languageAria", "editor.codeBlock.languageAria"],
+  ["select", "editor.codeBlock.select"],
+  ["selectAria", "editor.codeBlock.selectAria"],
+  ["copy", "editor.codeBlock.copy"],
+  ["copyAria", "editor.codeBlock.copyAria"],
+  ["copying", "editor.codeBlock.copying"],
+  ["copied", "editor.codeBlock.copied"],
+  ["copyFailed", "editor.codeBlock.copyFailed"],
+] as const satisfies readonly (readonly [keyof CodeBlockLabels, string])[];
+
+/**
+ * 解析当前语言下的代码块文案；宿主未注入 translator 时退回英文。
+ * `translateEditorMessage(key, fallback)` 不做插值，所以这些文案不使用 `{{...}}` 变量。
+ */
+export function resolveCodeBlockLabels(state: EditorState): CodeBlockLabels {
+  const translate = state.facet(syntaxPluginHostPortsFacet).translateEditorMessage;
+  if (!translate) return DEFAULT_CODE_BLOCK_LABELS;
+  const resolved = { ...DEFAULT_CODE_BLOCK_LABELS };
+  for (const [field, key] of CODE_BLOCK_LABEL_KEYS) {
+    resolved[field] = translate(key, DEFAULT_CODE_BLOCK_LABELS[field]);
+  }
+  return resolved;
 }
 
 export const PLAIN_CODE_BLOCK_LANGUAGE: CodeBlockLanguageChoice = Object.freeze({
@@ -185,21 +249,23 @@ export async function copyCodeBlockBodyById(view: EditorView, recordId: string):
   const writer = view.state.facet(codeBlockClipboardFacet);
   const record = codeBlockRecordById(view.state, recordId);
   const diagnostics = getWysiwygDiagnostics(view.state);
+  // 读屏播报与工具条状态共用同一套文案（宿主语言由 translator facet 决定）。
+  const labels = resolveCodeBlockLabels(view.state);
   diagnostics?.recordCodeBlockCopyInvocation();
   if (!writer || !record) {
     diagnostics?.recordCodeBlockCopyFailure();
-    announce(view, "Code copy failed.");
+    announce(view, labels.copyFailed);
     return false;
   }
   const body = readCodeBlockBodyText(view.state, record);
   try {
     await writer(body);
     diagnostics?.recordCodeBlockCopySuccess();
-    announce(view, "Code copied.");
+    announce(view, labels.copied);
     return true;
   } catch {
     diagnostics?.recordCodeBlockCopyFailure();
-    announce(view, "Code copy failed.");
+    announce(view, labels.copyFailed);
     return false;
   }
 }
