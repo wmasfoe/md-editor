@@ -14,6 +14,7 @@ import {
   EditorState,
   StateEffect,
   StateField,
+  Transaction,
   type TransactionSpec,
 } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
@@ -30,12 +31,15 @@ import { createWysiwygProjectionExtensions } from "../../src/wysiwyg/index.ts";
 import { createMarkdownStructuredCommandExtensions } from "../../src/wysiwyg/editing/markdown-commands.ts";
 import {
   insertProseHardBreak,
-  pendingBoundaryBecomesHardBreak,
   pendingProseHardBreak,
-  topLevelProseParagraphAt,
   trackedProseHardBreaks,
-  trackedMarkerStillFormsHardBreak,
 } from "../../src/wysiwyg/editing/prose-hard-break.ts";
+import {
+  interiorSplitFormsHardBreak,
+  pendingBoundaryBecomesHardBreak,
+  topLevelProseParagraphAt,
+  trackedMarkerStillFormsHardBreak,
+} from "../../src/markdown/prose-hard-break-syntax.ts";
 import {
   handleProseHardBreakTyping,
   proseHardBreakMarkerBefore,
@@ -467,18 +471,90 @@ describe("Shift+Enter in the middle of a paragraph", () => {
       expect(harness.doc).toBe("A\\\nB");
       expect(harness.selection.head).toBe(3);
       expect(pendingProseHardBreak(harness.state)).toBeNull();
-      // 段中写入不登记追踪标记：它当场就是真硬换行。
+      // 段中写入当场就是真硬换行，但它和段末延迟落实的标记同权：登记身份，
+      // 后续判据失效（续行被删空 / 变成新块）时在同一条事务里回收。
+      expect(trackedProseHardBreaks(harness.state)).toHaveLength(1);
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("keeps a real hard break in the middle of a multi-line paragraph", () => {
+    const harness = mount("A\nBC", { caret: 3 });
+    try {
+      pressShiftEnter(harness.view);
+      expect(harness.doc).toBe("A\nB\\\nC");
+      expect(trackedProseHardBreaks(harness.state)).toHaveLength(1);
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("does not write a backslash when the split tail would become a new block", () => {
+    // `A# Heading` 的 `#` 现在不在行首，但插入 `\` + 换行会把它推到行首 → ATX 标题，
+    // 反斜杠退化成段落末行的字面字符。保守回退成裸换行。
+    const heading = mount("A# Heading", { caret: 1 });
+    const list = mount("A- item", { caret: 1 });
+    const quote = mount("A> quote", { caret: 1 });
+    const fence = mount("A```", { caret: 1 });
+    try {
+      for (const harness of [heading, list, quote, fence]) {
+        pressShiftEnter(harness.view);
+        expect(harness.doc).not.toContain("\\");
+        expect(trackedProseHardBreaks(harness.state)).toEqual([]);
+        expect(pendingProseHardBreak(harness.state)).toBeNull();
+      }
+      expect(heading.doc).toBe("A\n# Heading");
+      expect(list.doc).toBe("A\n- item");
+      expect(quote.doc).toBe("A\n> quote");
+      expect(fence.doc).toBe("A\n```");
+    } finally {
+      for (const harness of [heading, list, quote, fence]) {
+        harness.destroy();
+      }
+    }
+  });
+
+  it("keeps a pre-existing literal backslash literal when splitting in front of it", () => {
+    // 原文只有一条字面反斜杠：`A\B` 在 1 处切分。新写的反斜杠是我们写的（追踪 1 个），
+    // 用户那条继续留在下一行开头，既不被当成标记，也不被隐藏 / 回收。
+    const harness = mount("A\\B", { caret: 1 });
+    try {
+      pressShiftEnter(harness.view);
+      expect(harness.doc).toBe("A\\\n\\B");
+      expect(trackedProseHardBreaks(harness.state)).toHaveLength(1);
+      expect(trackedProseHardBreaks(harness.state)[0]?.position).toBe(1);
+      expect(visibleLines(harness.view)).toEqual(["A", "\\B"]);
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("refuses to split right after a backslash (two backslashes are not a hard break)", () => {
+    // 在用户那条反斜杠**之后**切分会让新反斜杠与它拼成 `\\`（转义），硬换行并不成立；
+    // 判据必须挡住，只回退成裸换行（用户那条留在行尾，成为他自己写的硬换行）。
+    const harness = mount("A\\B", { caret: 2 });
+    try {
+      expect(interiorSplitFormsHardBreak(harness.state, 0, 2, 3)).toBe(false);
+      pressShiftEnter(harness.view);
+      expect(harness.doc).toBe("A\\\nB");
+      // 那条反斜杠是用户的：不追踪、不可被回收。
       expect(trackedProseHardBreaks(harness.state)).toEqual([]);
     } finally {
       harness.destroy();
     }
   });
 
-  it("writes one hard break per press inside a multi-line paragraph", () => {
+  it("falls back to a paragraph break at the end of a non-final paragraph line", () => {
+    // 光标停在段内某行行尾时，`\` + 换行会插在**已有的**换行之前 ⇒ 中间多出一个空行，
+    // 反斜杠退化成段落末行的字面字符。此时保守回退成裸换行 —— 与默认入口逐字节一致
+    // （`A\\n\\nB`，即当前主线按 Shift+Enter 的结果）。
     const harness = mount("A\nB", { caret: 1 });
     try {
       pressShiftEnter(harness.view);
-      expect(harness.doc).toBe("A\\\n\nB");
+      expect(harness.doc).toBe("A\n\nB");
+      expect(trackedProseHardBreaks(harness.state)).toEqual([]);
+      expect(pendingProseHardBreak(harness.state)).toBeNull();
     } finally {
       harness.destroy();
     }
@@ -1077,6 +1153,178 @@ describe("review regressions", () => {
       // 组字上屏 + 反斜杠仍是一次撤销（`input.type.compose` 永远并进上一条事件）。
       undo(harness.view);
       expect(harness.doc).toBe("A");
+    } finally {
+      harness.destroy();
+    }
+  });
+});
+
+describe("interior split markers are tracked like deferred ones", () => {
+  it("recycles the marker when Delete empties the continuation", () => {
+    const harness = mount("AB", { caret: 1 });
+    try {
+      pressShiftEnter(harness.view);
+      expect(harness.doc).toBe("A\\\nB");
+      expect(harness.selection.head).toBe(3);
+      expect(trackedProseHardBreaks(harness.state)).toHaveLength(1);
+
+      // 新行行首按 Delete 删掉续字：反斜杠在同一条事务里被回收，不留可见字面反斜杠。
+      // `isolateHistory` 只是把这一步与上一步键入分开（真实键盘里由 650ms 间隔完成），
+      // 事务形态与 `deleteCharForward` 相同。
+      harness.view.dispatch({
+        changes: { from: 3, to: 4 },
+        selection: EditorSelection.cursor(3),
+        annotations: [isolateHistory.of("full")],
+        userEvent: "delete.forward",
+      });
+      expect(harness.doc).toBe("A\n");
+      expect(trackedProseHardBreaks(harness.state)).toEqual([]);
+      expect(harness.selection.head).toBe(2);
+      expect(visibleLines(harness.view)).toEqual(["A", ""]);
+
+      // 一次撤销恢复 break + 续字（标记也一起回来），重做再次得到无悬空标记的字节。
+      undo(harness.view);
+      expect(harness.doc).toBe("A\\\nB");
+      expect(trackedProseHardBreaks(harness.state)).toHaveLength(1);
+      redo(harness.view);
+      expect(harness.doc).toBe("A\n");
+      expect(trackedProseHardBreaks(harness.state)).toEqual([]);
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("does not recycle a hand-written neighbour", () => {
+    // 手写硬换行（不是本编辑器写的）保持现有行为：删掉续行后反斜杠是用户的内容。
+    const harness = mount("A\\\nB");
+    try {
+      harness.view.dispatch({ selection: EditorSelection.cursor(3) });
+      pressDelete(harness.view);
+      // 删掉续行后只剩「用户那条反斜杠 + 换行」：它是内容，不被回收、不被隐藏。
+      expect(harness.doc).toBe("A\\\n");
+      expect(trackedProseHardBreaks(harness.state)).toEqual([]);
+    } finally {
+      harness.destroy();
+    }
+  });
+});
+
+describe("undo of the continuation restores the pending boundary", () => {
+  /** 段末 Shift+Enter，然后单独一步键入续字（`isolateHistory` 让两步不合并）。 */
+  function shiftEnterThenType(harness: ReturnType<typeof mount>, text: string): void {
+    pressShiftEnter(harness.view);
+    harness.view.dispatch({
+      annotations: [isolateHistory.of("full")],
+      selection: EditorSelection.cursor(harness.selection.head),
+      userEvent: "select",
+    });
+    typeText(harness.view, text);
+  }
+
+  it("re-writes the break when typing after undoing the continuation", () => {
+    const harness = mount("A");
+    try {
+      shiftEnterThenType(harness, "B");
+      expect(harness.doc).toBe("A\\\nB");
+      expect(pendingProseHardBreak(harness.state)).toBeNull();
+
+      undo(harness.view);
+      expect(harness.doc).toBe("A\n");
+      // 裸换行边界被这次合法的历史逆转恢复回来。
+      expect(pendingProseHardBreak(harness.state)).toEqual({ newline: 1, paragraphFrom: 0 });
+
+      typeText(harness.view, "C");
+      expect(harness.doc).toBe("A\\\nC");
+      expect(pendingProseHardBreak(harness.state)).toBeNull();
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("restores the boundary when the undone step was the cancel itself", () => {
+    // 新行首字让意图失效（`A\n#`）之后撤销那一步：文档回到 `A\n`，形态与当初的待处理边界
+    // 完全一致，因此意图也一并恢复；继续键入仍然写出硬换行。
+    const harness = mount("A");
+    try {
+      shiftEnterThenType(harness, "#");
+      expect(harness.doc).toBe("A\n#");
+      expect(pendingProseHardBreak(harness.state)).toBeNull();
+
+      undo(harness.view);
+      expect(harness.doc).toBe("A\n");
+      expect(pendingProseHardBreak(harness.state)).toEqual({ newline: 1, paragraphFrom: 0 });
+
+      typeText(harness.view, "Q");
+      expect(harness.doc).toBe("A\\\nQ");
+      expect(trackedProseHardBreaks(harness.state)).toHaveLength(1);
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("does not resurrect a boundary when the undo also removes the newline", () => {
+    // 两次输入合并成同一条历史事件：撤销回到 `A`，那条裸换行也不存在了。
+    const harness = mount("A");
+    try {
+      pressShiftEnter(harness.view);
+      typeText(harness.view, "B");
+      undo(harness.view);
+      expect(harness.doc).toBe("A");
+      expect(pendingProseHardBreak(harness.state)).toBeNull();
+      typeText(harness.view, "C");
+      expect(harness.doc).toBe("AC");
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("clears the restored boundary again on redo", () => {
+    const harness = mount("A");
+    try {
+      shiftEnterThenType(harness, "B");
+      undo(harness.view);
+      expect(pendingProseHardBreak(harness.state)).not.toBeNull();
+      redo(harness.view);
+      expect(harness.doc).toBe("A\\\nB");
+      expect(pendingProseHardBreak(harness.state)).toBeNull();
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("does not carry the boundary across an external document replacement", () => {
+    const harness = mount("A");
+    try {
+      shiftEnterThenType(harness, "B");
+      // 外部整篇替换（不进历史）：待处理边界随之作废。
+      harness.view.dispatch({
+        changes: { from: 0, to: harness.doc.length, insert: "X\nY" },
+        selection: EditorSelection.cursor(3),
+        annotations: [Transaction.addToHistory.of(false)],
+      });
+      expect(harness.doc).toBe("X\nY");
+      expect(pendingProseHardBreak(harness.state)).toBeNull();
+
+      undo(harness.view);
+      expect(harness.doc).toBe("X\nY");
+      expect(pendingProseHardBreak(harness.state)).toBeNull();
+      typeText(harness.view, "Z");
+      expect(harness.doc).toBe("X\nYZ");
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("drops the boundary when switching to source mode and does not record an inverse", () => {
+    const harness = mount("A");
+    try {
+      pressShiftEnter(harness.view);
+      expect(pendingProseHardBreak(harness.state)).not.toBeNull();
+      const depthBefore = undoDepth(harness.state);
+      harness.view.dispatch({ effects: setEditorModeEffect.of("source") });
+      expect(pendingProseHardBreak(harness.state)).toBeNull();
+      // 模式切换不是可撤销编辑：不该多出一条「无文档变化」的撤销步。
+      expect(undoDepth(harness.state)).toBe(depthBefore);
     } finally {
       harness.destroy();
     }

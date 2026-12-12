@@ -66,7 +66,6 @@
  * 不会随光标移动或全文保存扫文档。
  */
 
-import { ensureSyntaxTree, language, syntaxTree } from "@codemirror/language";
 import { invertedEffects } from "@codemirror/commands";
 import {
   EditorState,
@@ -79,141 +78,17 @@ import {
   type Text,
 } from "@codemirror/state";
 import { keymap, ViewPlugin, type EditorView, type ViewUpdate } from "@codemirror/view";
-import type { Parser, SyntaxNode } from "@lezer/common";
 import { editorModeField, setEditorModeEffect } from "../../mode.ts";
+import {
+  PROSE_LINE_BREAK,
+  interiorSplitFormsHardBreak,
+  pendingBoundaryBecomesHardBreak,
+  topLevelProseParagraphAt,
+  trackedMarkerStillFormsHardBreak,
+} from "../../markdown/prose-hard-break-syntax.ts";
 import { proseHardBreakMarkerBefore } from "../projections/hard-break-projection.ts";
 import { authorizeWysiwygProtectedChange } from "../state/change-authorization.ts";
 import { wysiwygProjectionField } from "../state/projection-field.ts";
-
-/** 换行字符（`normalizeLineEndings` 之后文档里只有 `\n`）。 */
-const LINE_BREAK = "\n";
-
-// ─────────────────────────────────────────────────────────────────────────────
-// 语法判据
-// ─────────────────────────────────────────────────────────────────────────────
-
-/**
- * 分析用语法树：优先复用已被推进的解析上下文，超时回落到快照树。
- *
- * 与 `markdown/range-index.ts` 同口径 —— 索引本身已经在每个事务后
- * `ensureSyntaxTree(doc.length, 5000)`，这里 **0 预算**只取「已就绪的那棵树」，绝不为了
- * 一次按键在 keydown 里同步解析大文档。拿不到时退化成快照树：`paragraph.to` 可能偏小，
- * 而偏小最坏只会让我们把「段末」判成「段中」（写 `\` + 换行而不是裸换行），
- * 待处理边界机制本身会把这类偏差自纠回来，不会产出字面反斜杠。
- */
-function analysisTree(state: EditorState) {
-  return ensureSyntaxTree(state, state.doc.length, 0) ?? syntaxTree(state);
-}
-
-/**
- * 光标所在行的**顶层正文段落**。
- *
- * 「顶层」= `Paragraph` 的直接父节点是 `Document`：引用 / 列表 / 任务项里的段落有自己的
- * 容器前缀与前缀续行规则，属其它交付；标题、代码块、表格、HTML、MDX 里根本没有 `Paragraph`。
- *
- * 以**行首**而不是光标本身去解析：光标落在块右边界时 `resolveInner(pos, -1)` 会退到上一个
- * 兄弟节点或文档根（见 `editing/block-prefix.ts` 同一处结论），行首 + `+1` 侧解析能稳定拿到
- * 「这一行所属的块」。
- */
-export function topLevelProseParagraphAt(state: EditorState, position: number): SyntaxNode | null {
-  const clamped = Math.max(0, Math.min(position, state.doc.length));
-  const lineFrom = state.doc.lineAt(clamped).from;
-  const tree = analysisTree(state);
-  for (let node: SyntaxNode | null = tree.resolveInner(lineFrom, 1); node; node = node.parent) {
-    if (node.name === "Paragraph") {
-      return node.parent?.name === "Document" ? node : null;
-    }
-    if (node.name === "Document") {
-      return null;
-    }
-  }
-  return null;
-}
-
-/** 片段解析里「反斜杠真的构成硬换行」：解析器必须在**该偏移**产出 `HardBreak`。 */
-function fragmentHasHardBreakAt(parser: Parser, text: string, backslashOffset: number): boolean {
-  let found = false;
-  parser.parse(text).iterate({
-    enter(node) {
-      if (node.name === "HardBreak" && node.from === backslashOffset) {
-        found = true;
-      }
-    },
-  });
-  return found;
-}
-
-/**
- * 硬换行判据的核心：`head + "\" + 换行 + 续行` 是否在标记位置产出 `HardBreak`。
- *
- * `headEnd` 是「去掉标记之后的行尾」，`boundary` 是那条换行本身的位置 —— 两个位置分开传，
- * 因为待处理边界此刻还没有反斜杠（`headEnd === boundary`），已登记标记则已经有
- * （`headEnd === boundary - 1`）。
- */
-function fitsWithMarker(
-  state: EditorState,
-  doc: Text,
-  paragraphFrom: number,
-  headEnd: number,
-  boundary: number,
-): boolean {
-  if (paragraphFrom < 0 || headEnd <= paragraphFrom || boundary >= doc.length) {
-    return false;
-  }
-  if (doc.sliceString(boundary, boundary + 1) !== LINE_BREAK) {
-    return false;
-  }
-  const previousLine = doc.lineAt(boundary);
-  if (previousLine.to !== boundary || previousLine.from < paragraphFrom) {
-    return false;
-  }
-  const continuation = doc.lineAt(boundary + 1);
-  if (!continuation.text) {
-    // 空续行（空行 / 文档末尾）：反斜杠只会是字面字符，没有可续的行。
-    return false;
-  }
-  const parser = state.facet(language)?.parser;
-  if (!parser) {
-    return false;
-  }
-  const head = doc.sliceString(paragraphFrom, headEnd);
-  if (!head) {
-    return false;
-  }
-  return fragmentHasHardBreakAt(parser, `${head}\\${LINE_BREAK}${continuation.text}`, head.length);
-}
-
-/**
- * **待处理边界**（`newline` 处还只有裸换行）补上反斜杠后，是否真的构成硬换行。
- *
- * 只看 `[paragraphFrom, 续行结尾)` 这一段源码。判据是「解析器在该反斜杠位置产出 `HardBreak`」，
- * 因此续行若变成新的块（标题 / 列表 / 引用 / 围栏 / HTML / 分隔线 / Setext 下划线），
- * 段落会在反斜杠处提前结束、反斜杠退化成字面字符，判据自然为假 —— 不需要第二份块级语法表。
- *
- * 反过来，续行是缩进代码这类**不能打断段落**的惰性续行时判据为真（CommonMark 允许），
- * 这与「续行仍是同一段」的直觉一致。
- */
-export function pendingBoundaryBecomesHardBreak(
-  state: EditorState,
-  doc: Text,
-  paragraphFrom: number,
-  newline: number,
-): boolean {
-  return fitsWithMarker(state, doc, paragraphFrom, newline, newline);
-}
-
-/** **已登记反斜杠**（`backslash` 处有 `\`、其后紧跟换行）是否仍然构成硬换行。 */
-export function trackedMarkerStillFormsHardBreak(
-  state: EditorState,
-  doc: Text,
-  paragraphFrom: number,
-  backslash: number,
-): boolean {
-  if (doc.sliceString(backslash, backslash + 1) !== "\\") {
-    return false;
-  }
-  return fitsWithMarker(state, doc, paragraphFrom, backslash, backslash + 1);
-}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 待处理边界（段末裸换行，尚无反斜杠）
@@ -241,7 +116,39 @@ function boundaryStillWrapsLine(state: EditorState, boundary: PendingProseHardBr
   if (boundary.newline < 0 || boundary.newline >= state.doc.length) {
     return false;
   }
-  return state.sliceDoc(boundary.newline, boundary.newline + 1) === LINE_BREAK;
+  return state.sliceDoc(boundary.newline, boundary.newline + 1) === PROSE_LINE_BREAK;
+}
+
+/** 事务是否来自历史反演（撤销 / 重做）。 */
+function isHistoryReversal(transaction: Transaction): boolean {
+  return transaction.isUserEvent("undo") || transaction.isUserEvent("redo");
+}
+
+/**
+ * 历史反演恢复的边界，是否**在结果文档里真的又变回待处理形态**。
+ *
+ * 待处理边界只会在「顶层段落末行行尾 + 空续行」时存在；撤销「补反斜杠」或「取消意图」那一步
+ * 之后正是这个形态，而外部整篇替换之后撤销上一笔键入则不是。用**结果形态**而不是「这次改动是否
+ * 覆盖了那条换行」判断，可以同时覆盖两种合法逆转（提交 / 取消），又不会把意图带进别的文档：
+ *
+ * - 两次输入合并成一条历史事件时，撤销会回到 `A`，那条裸换行根本不存在 ⇒ 形态不成立；
+ * - 重做之后文档里已经有真标记（续行非空）⇒ 形态不成立；
+ * - 外部替换把位置映射到别处 ⇒ 形态几乎必然不成立。
+ *
+ * 只用于历史反演给出的值：正向（键入时设置的边界）不要求续行为空 —— 组字期间续行上已经有
+ * 上屏文字，那时边界必须继续挂着，等 guard 清除后再补提交。
+ */
+function historyRestoreIsPendingShaped(
+  state: EditorState,
+  boundary: PendingProseHardBreak,
+): boolean {
+  if (!boundaryStillWrapsLine(state, boundary)) {
+    return false;
+  }
+  if (state.doc.lineAt(boundary.newline + 1).text) {
+    return false;
+  }
+  return topLevelProseParagraphAt(state, boundary.newline)?.to === boundary.newline;
 }
 
 export const pendingProseHardBreakField = StateField.define<PendingProseHardBreak | null>({
@@ -266,6 +173,16 @@ export const pendingProseHardBreakField = StateField.define<PendingProseHardBrea
         newline: transaction.changes.mapPos(next.newline, -1),
         paragraphFrom: transaction.changes.mapPos(next.paragraphFrom, -1),
       };
+    }
+    if (
+      next &&
+      replaced &&
+      isHistoryReversal(transaction) &&
+      !historyRestoreIsPendingShaped(transaction.state, next)
+    ) {
+      // 来自历史反演、但结果文档已经不是待处理形态（例如外部整篇替换之后撤销上一笔键入）：
+      // 待处理意图不允许跨文档复活。
+      next = null;
     }
     return next && boundaryStillWrapsLine(transaction.state, next) ? next : null;
   },
@@ -354,8 +271,14 @@ export function trackedProseHardBreaks(state: EditorState): readonly TrackedPros
  * 只写单向会让重做后的标记集合为空，自愈失效。
  */
 export const proseHardBreakInvertedEffects: Extension = invertedEffects.of((transaction) => {
+  // 模式切换不是可撤销的编辑：它顺带清掉的待处理边界也不该被反演，否则会在历史里留下
+  // 一条「没有任何文档变化」的事件，让用户的第一次撤销看起来失效。
+  if (transaction.effects.some((effect) => effect.is(setEditorModeEffect))) {
+    return [];
+  }
   const inverse: StateEffect<unknown>[] = [];
   const before = transaction.startState.field(trackedProseHardBreakField, false) ?? [];
+  const pendingBefore = transaction.startState.field(pendingProseHardBreakField, false) ?? null;
   for (const effect of transaction.effects) {
     if (effect.is(markProseHardBreakEffect)) {
       inverse.push(unmarkProseHardBreakEffect.of(effect.value.map((mark) => mark.id)));
@@ -367,6 +290,13 @@ export const proseHardBreakInvertedEffects: Extension = invertedEffects.of((tran
       if (restored.length > 0) {
         inverse.push(markProseHardBreakEffect.of(restored));
       }
+    } else if (effect.is(beginPendingProseHardBreakEffect)) {
+      inverse.push(clearPendingProseHardBreakEffect.of(null));
+    } else if (effect.is(clearPendingProseHardBreakEffect) && pendingBefore) {
+      // 待处理边界被「落实成硬换行」或「取消」时记下反演：撤销回退到那一笔输入之前，
+      // 裸换行边界理应重新出现 —— 否则续写首字之后再撤销，光标就停在一条没有意图的
+      // 软换行上。字段本身会用 `boundaryStillWrapsLine` + 历史落点校验决定是否接受。
+      inverse.push(beginPendingProseHardBreakEffect.of(pendingBefore));
     }
   }
   return inverse;
@@ -451,7 +381,7 @@ function resolvePendingBoundary(
 function markerWindow(doc: Text, position: number): { from: number; to: number } {
   const previous = doc.lineAt(position);
   const hasLineBreak =
-    position + 1 < doc.length && doc.sliceString(position + 1, position + 2) === LINE_BREAK;
+    position + 1 < doc.length && doc.sliceString(position + 1, position + 2) === PROSE_LINE_BREAK;
   if (!hasLineBreak) {
     return { from: previous.from, to: previous.to };
   }
@@ -597,10 +527,30 @@ export function insertProseHardBreak(view: EditorView): boolean {
   }
 
   if (caret < paragraph.to) {
-    // 段中：光标之后还有同段内容 ⇒ 反斜杠立刻就是真硬换行，一次事务写完。
+    if (!interiorSplitFormsHardBreak(state, paragraph.from, caret, paragraph.to)) {
+      // 保守回退：切分之后接不住硬换行（后半段会变成新块，或无法证明构成硬换行）。
+      // 只写裸换行 —— 与默认入口的落点、历史与光标一致，且**绝不**写下会变成字面字符的
+      // 反斜杠。没有标记、没有待处理边界：这里连「同一段」都不再成立。
+      view.dispatch({
+        changes: { from: caret, insert: PROSE_LINE_BREAK },
+        selection: EditorSelection.cursor(caret + 1),
+        annotations: [Transaction.addToHistory.of(true), authorizeWysiwygProtectedChange.of(true)],
+        userEvent: "input.type",
+      });
+      return true;
+    }
+    // 段中：切分后仍是同段续行 ⇒ 反斜杠立刻就是真硬换行，一次事务写完。
+    // 它和段末延迟落实的标记同权：登记身份，后续判据失效时在同一条事务里回收。
     view.dispatch({
-      changes: { from: caret, insert: `\\${LINE_BREAK}` },
+      changes: { from: caret, insert: `\\${PROSE_LINE_BREAK}` },
       selection: EditorSelection.cursor(caret + 2),
+      effects: markProseHardBreakEffect.of([
+        {
+          id: Symbol("prose-hard-break"),
+          position: caret,
+          paragraphFrom: paragraph.from,
+        },
+      ]),
       // 与其它 WYSIWYG 结构写入一致：显式进历史 + 显式授权保护层。
       // 注解必须写在这里（`dispatch-annotation-convention.test.ts` 静态扫描字面量）。
       annotations: [Transaction.addToHistory.of(true), authorizeWysiwygProtectedChange.of(true)],
@@ -611,7 +561,7 @@ export function insertProseHardBreak(view: EditorView): boolean {
 
   // 段末：只写裸换行，并登记待处理边界。文档此刻与「普通换行」完全一致。
   view.dispatch({
-    changes: { from: caret, insert: LINE_BREAK },
+    changes: { from: caret, insert: PROSE_LINE_BREAK },
     selection: EditorSelection.cursor(caret + 1),
     effects: beginPendingProseHardBreakEffect.of({
       newline: caret,

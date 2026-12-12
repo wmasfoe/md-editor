@@ -391,6 +391,118 @@ test.describe("正文 Shift+Enter 硬换行", () => {
     await expect.poll(() => readDoc(page)).toBe("A\nB\\\nC");
   });
 
+  test("段中切分：后半段会变成新块时回退裸换行", async ({ page }) => {
+    const cases: ReadonlyArray<{ readonly doc: string; readonly expected: string }> = [
+      { doc: "A# Heading", expected: "A\n# Heading" },
+      { doc: "A- item", expected: "A\n- item" },
+      { doc: "A> quote", expected: "A\n> quote" },
+    ];
+    for (const item of cases) {
+      await load(page, item.doc);
+      await placeCaret(page, 1);
+      await page.keyboard.press("Shift+Enter");
+      await expect.poll(() => readDoc(page)).toBe(item.expected);
+      // 没有多余反斜杠：既不在文档里，也不在导出里当成正文。
+      expect(await readDoc(page)).not.toContain("\\");
+      const fragment = fragmentHtml(await readDoc(page));
+      expect(fragment).not.toContain("\\");
+      expect(fragment).not.toContain("<br />");
+    }
+  });
+
+  test("段中切分：原文那条字面反斜杠不被当成标记", async ({ page }) => {
+    await load(page, "A\\B");
+    await placeCaret(page, 1);
+    await page.keyboard.press("Shift+Enter");
+    await expect.poll(() => readDoc(page)).toBe("A\\\n\\B");
+    // 我们写的那条被隐藏；用户那条留在下一行开头，可见、不被回收。
+    expect(await visibleLines(page)).toEqual(["A", "\\B"]);
+    const fragment = fragmentHtml(await readDoc(page));
+    expect(fragment).toContain("<p>A<br />\\B</p>");
+  });
+
+  test("段中切分：两条反斜杠不会被误报成硬换行", async ({ page }) => {
+    // 在用户那条反斜杠之后切分会拼成 `\\`（转义），硬换行不成立 ⇒ 只写裸换行。
+    await load(page, "A\\B");
+    await placeCaret(page, 2);
+    await page.keyboard.press("Shift+Enter");
+    await expect.poll(() => readDoc(page)).toBe("A\\\nB");
+    expect(await readDoc(page)).toHaveLength(4);
+    // 行尾那条是用户自己写的硬换行：导出仍是一个 <br />，但文档里只有一个反斜杠。
+    expect(fragmentHtml(await readDoc(page))).toContain("A<br />B");
+  });
+
+  test("段中写入的标记同样被追踪：Delete 清空续行后回收", async ({ page }) => {
+    await load(page, "AB");
+    await placeCaret(page, 1);
+    await page.keyboard.press("Shift+Enter");
+    await expect.poll(() => readDoc(page)).toBe("A\\\nB");
+    expect(await visibleLines(page)).toEqual(["A", "B"]);
+    // 超过历史合并窗口，让删除成为独立的撤销步。
+    await page.waitForTimeout(650);
+    await placeCaret(page, 3);
+    await page.keyboard.press("Delete");
+    await expect.poll(() => readDoc(page)).toBe("A\n");
+    expect(await visibleLines(page)).toEqual(["A", ""]);
+    // 一次撤销恢复 break + 续字，重做再次得到无悬空标记的字节。
+    await page.keyboard.press(UNDO_KEY);
+    await expect.poll(() => readDoc(page)).toBe("A\\\nB");
+    await page.waitForTimeout(650);
+    await page.keyboard.press(REDO_KEY);
+    await expect.poll(() => readDoc(page)).toBe("A\n");
+  });
+
+  test("撤销续写后恢复待处理边界，再键入重新写出硬换行", async ({ page }) => {
+    await load(page, "A");
+    await placeCaret(page, 1);
+    await page.keyboard.press("Shift+Enter");
+    // 与续写间隔超过历史合并窗口：撤销只回退续写那一步。
+    await page.waitForTimeout(650);
+    await page.keyboard.type("B");
+    await expect.poll(() => readDoc(page)).toBe("A\\\nB");
+    await page.waitForTimeout(650);
+
+    await page.keyboard.press(UNDO_KEY);
+    await expect.poll(() => readDoc(page)).toBe("A\n");
+    // 待处理边界被这次合法逆转恢复：再键入仍然写出硬换行。
+    await page.keyboard.type("C");
+    await expect.poll(() => readDoc(page)).toBe("A\\\nC");
+    expect(await visibleLines(page)).toEqual(["A", "C"]);
+    expect(fragmentHtml(await readDoc(page))).toContain("<p>A<br />C</p>");
+  });
+
+  test("合并成一次历史的撤销不会复活边界", async ({ page }) => {
+    await load(page, "A");
+    await placeCaret(page, 1);
+    await page.keyboard.press("Shift+Enter");
+    await page.keyboard.type("B");
+    await expect.poll(() => readDoc(page)).toBe("A\\\nB");
+    await page.keyboard.press(UNDO_KEY);
+    // 两步合并在同一条历史事件里：撤销回到 `A`，那条裸换行也不在了。
+    await expect.poll(() => readDoc(page)).toBe("A");
+    await page.keyboard.type("C");
+    await expect.poll(() => readDoc(page)).toBe("AC");
+  });
+
+  test("重做会再次清掉被恢复的边界", async ({ page }) => {
+    await load(page, "A");
+    await placeCaret(page, 1);
+    await page.keyboard.press("Shift+Enter");
+    await page.waitForTimeout(650);
+    await page.keyboard.type("B");
+    await expect.poll(() => readDoc(page)).toBe("A\\\nB");
+    await page.waitForTimeout(650);
+    await page.keyboard.press(UNDO_KEY);
+    await expect.poll(() => readDoc(page)).toBe("A\n");
+    await page.waitForTimeout(650);
+    await page.keyboard.press(REDO_KEY);
+    await expect.poll(() => readDoc(page)).toBe("A\\\nB");
+    // 重做后文档里已经有真标记：再键入不应再补一个反斜杠。
+    await placeCaret(page, 4);
+    await page.keyboard.type("D");
+    await expect.poll(() => readDoc(page)).toBe("A\\\nBD");
+  });
+
   test("完整桌面壳（真实 app 桥）里同样生效", async ({ page }) => {
     // harness 面挂的是同一个 CodeMirrorEditor 组件；这里再走一次真实桌面 app 挂载，
     // 证明宿主根扩展（real root extensions + 真实 renderer）这条路径也生效。
