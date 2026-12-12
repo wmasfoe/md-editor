@@ -10,8 +10,14 @@
 import type { EditorState, StateEffect, Transaction, TransactionSpec } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { flushActiveTableCell } from "../wysiwyg/widgets/table/index.ts";
+import { normalizeTrackedHardBreaks } from "../wysiwyg/editing/hard-break.ts";
 import type { CodeMirrorRendererController } from "./controller.ts";
-import type { CodeMirrorRenderer, RendererViewAdapter, RendererViewFactoryInput } from "./types.ts";
+import type {
+  CodeMirrorRenderer,
+  FlushPendingEditsOptions,
+  RendererViewAdapter,
+  RendererViewFactoryInput,
+} from "./types.ts";
 
 export class DomRendererViewAdapter implements RendererViewAdapter {
   readonly #view: EditorView;
@@ -156,8 +162,12 @@ export class DomRendererViewAdapter implements RendererViewAdapter {
     }
   }
 
-  flushPendingEdits(): boolean {
-    return flushActiveTableCell(this.#view);
+  flushPendingEdits(options: FlushPendingEditsOptions = {}): boolean {
+    // 单元格编辑总是先提交；段末悬空硬换行标记只允许在落盘 / 导出前回收
+    // （调用方显式传 normalizeHardBreaks，切模式 / 普通命令不会改写文档）。
+    const cellCommitted = flushActiveTableCell(this.#view);
+    const normalized = options.normalizeHardBreaks ? normalizeTrackedHardBreaks(this.#view) : false;
+    return cellCommitted || normalized;
   }
 
   destroy(): void {

@@ -182,6 +182,15 @@ export interface MarkdownLintTargetState {
 export type MarkdownLintPortResult =
   { readonly status: "applied" } | { readonly status: "noop" } | { readonly status: "destroyed" };
 
+/** `flushPendingEdits` 的调用语义：哪些「只应在落盘 / 导出前做」的规范化要执行。 */
+export interface FlushPendingEditsOptions {
+  /**
+   * 回收本编辑器写入的段末悬空硬换行标记（可撤销编辑）。
+   * 只有真正的落盘 / 导出路径才传 true；切模式、普通命令、放弃改动检查都不许改写文档。
+   */
+  readonly normalizeHardBreaks?: boolean;
+}
+
 export interface CodeMirrorRenderer {
   readonly clientId: string;
   sync(event: DocumentStateEvent): RendererSyncResult;
@@ -271,7 +280,7 @@ export interface CodeMirrorRenderer {
    */
   readonly isComposing: boolean;
   /** 将当前未提交的投影控件/表单（例如 WYSIWYG 表格单元格）同步刷新到底层文档 */
-  flushPendingEdits(): boolean;
+  flushPendingEdits(options?: FlushPendingEditsOptions): boolean;
   /**
    * 增量安装一个 Markdown 语法扩展插件，返回可卸载句柄。
    *
@@ -340,7 +349,7 @@ export interface RendererViewAdapter {
   focus(): void;
   requestMeasure(afterMeasure?: () => void): void;
   clearDomSelection(): void;
-  flushPendingEdits?(): boolean;
+  flushPendingEdits?(options?: FlushPendingEditsOptions): boolean;
   destroy(): void;
 }
 

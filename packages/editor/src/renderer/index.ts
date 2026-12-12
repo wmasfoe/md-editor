@@ -23,6 +23,7 @@ import { CodeMirrorRendererController } from "./controller.ts";
 import { DomRendererViewAdapter, controllerByRenderer } from "./view-adapter.ts";
 import type {
   CodeMirrorRenderer,
+  FlushPendingEditsOptions,
   CodeMirrorRendererControllerOptions,
   CodeMirrorRendererOptions,
   ExternalEditRequest,
@@ -114,7 +115,8 @@ function createRendererFacade(controller: CodeMirrorRendererController): CodeMir
       options?: { readonly select?: boolean; readonly focus?: boolean },
     ) => controller.scrollToLine(line, options),
     requestMeasure: () => controller.requestMeasure(),
-    flushPendingEdits: () => controller.flushPendingEdits(),
+    flushPendingEdits: (options: FlushPendingEditsOptions | undefined) =>
+      controller.flushPendingEdits(options),
     addSyntaxPlugin: (plugin: MarkdownSyntaxPlugin) => controller.addSyntaxPlugin(plugin),
     setSyntaxPlugins: (plugins: readonly MarkdownSyntaxPlugin[]) => {
       controller.setSyntaxPlugins(plugins);

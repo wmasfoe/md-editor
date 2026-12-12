@@ -81,6 +81,7 @@ import {
 } from "./controller/view-operations.ts";
 import type {
   CodeBlockLineNumberPortResult,
+  FlushPendingEditsOptions,
   InlineStyleMarkerPortResult,
   MarkdownLintPortResult,
   CodeMirrorRendererControllerOptions,
@@ -489,8 +490,8 @@ export class CodeMirrorRendererController {
     if (!this.#destroyed) this.#requestMeasure();
   }
 
-  flushPendingEdits(): boolean {
-    return flushPendingViewEdits(this.#view, this.#destroyed);
+  flushPendingEdits(options?: FlushPendingEditsOptions): boolean {
+    return flushPendingViewEdits(this.#view, this.#destroyed, options);
   }
 
   async runDocumentLint(options?: DocumentLinterOptions): Promise<readonly Diagnostic[]> {

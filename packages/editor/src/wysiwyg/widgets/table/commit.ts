@@ -3,21 +3,141 @@ import type { EditorView } from "@codemirror/view";
 import { commitTableCell, type TableCellAddress } from "../../editing/table-editing.ts";
 import type { TableGridValue } from "./table-widget.ts";
 import { lastEditingCellByRecordId } from "./focus.ts";
+import {
+  CELL_CARET_ANCHOR_CLASS,
+  CELL_CARET_PLACEHOLDER_ATTRIBUTE,
+  CELL_LINE_BREAK_ATTRIBUTE,
+  CELL_LINE_BREAK_SOURCE_ATTRIBUTE,
+  getCellEditorSource,
+} from "./dom.ts";
 
 /** 正在编辑的单元格地址；blur 时提交，避免 updateDOM 打断输入。 */
 export const editingCellByDom = new WeakMap<HTMLElement, TableCellAddress>();
 
 /**
  * 从 cell 编辑器抽取待提交文本（flushCellCommit 与 M4 pending 判定**共用**，防提取逻辑漂移）。
+ *
+ * 单元格内的换行只允许以 `<br>` 表示（GFM 表格不支持 `\n`）：本模块自己插入的
+ * `<br data-md-cell-line-break>` 回收成字面 `<br>`；浏览器补的 filler `<br>` 忽略；
+ * 代码跨度/转义里的 `<br>` 在写入时就以字面文本保存，不参与换行识别。
+ * 其它换行（粘贴 / 输入法带入）压成空格，保证提交后表格仍是「一行一条物理行」。
  */
-export function extractCellEditorText(cell: HTMLElement): string {
+export type CellLineBreakMode = "source" | "space";
+
+export interface CellExtractOptions {
+  /** 真实换行的输出：`source` 保留原拼写（默认，源码回写）；`space` 输出一个空格（TSV 复制）。 */
+  readonly lineBreak?: CellLineBreakMode;
+}
+
+export function extractCellEditorText(cell: HTMLElement, options: CellExtractOptions = {}): string {
   const editor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor") ?? cell;
   const clone = editor.cloneNode(true) as HTMLElement;
   clone.querySelectorAll(".cm-md-table-widget__handle").forEach((handle) => handle.remove());
-  return (clone.innerText || clone.textContent || "")
+  return serializeCellEditorText(clone, options.lineBreak ?? "source")
     .replace(/\u00a0/g, " ")
     .replace(/\r?\n/g, " ")
     .trim();
+}
+
+/** 块级元素序列化时补一个分隔空格，避免富文本粘贴把多个块直接拼成一段。 */
+const CELL_BLOCK_TAGS: ReadonlySet<string> = new Set([
+  "ADDRESS",
+  "ARTICLE",
+  "ASIDE",
+  "BLOCKQUOTE",
+  "DIV",
+  "DL",
+  "FIGCAPTION",
+  "FIGURE",
+  "FOOTER",
+  "H1",
+  "H2",
+  "H3",
+  "H4",
+  "H5",
+  "H6",
+  "HEADER",
+  "HR",
+  "LI",
+  "MAIN",
+  "NAV",
+  "OL",
+  "P",
+  "PRE",
+  "SECTION",
+  "TABLE",
+  "TBODY",
+  "TD",
+  "TFOOT",
+  "TH",
+  "THEAD",
+  "TR",
+  "UL",
+]);
+
+function isCellLineBreak(element: Element): boolean {
+  return element.tagName === "BR" && element.hasAttribute(CELL_LINE_BREAK_ATTRIBUTE);
+}
+
+/** 把编辑区 DOM 序列化成单元格源码文本；真实换行在主节点处分流。 */
+function serializeCellEditorText(node: Node, mode: CellLineBreakMode): string {
+  const children = node.childNodes;
+  // 非浏览器 DOM（测试替身）没有 childNodes：退回既有的 innerText/textContent 取值路径。
+  if (!children) {
+    const fallback = node as unknown as { innerText?: string; textContent?: string | null };
+    return fallback.innerText || fallback.textContent || "";
+  }
+  let text = "";
+  let pendingSpace = false;
+  const append = (chunk: string) => {
+    if (chunk.length === 0) {
+      return;
+    }
+    if (pendingSpace && !/\s$/u.test(text) && !/^\s/u.test(chunk)) {
+      text += " ";
+    }
+    pendingSpace = false;
+    text += chunk;
+  };
+  children.forEach((child) => {
+    if (child.nodeType === 3) {
+      append(child.nodeValue ?? "");
+      return;
+    }
+    if (child.nodeType !== 1) {
+      return;
+    }
+    const element = child as Element;
+    if (element.tagName === "BR") {
+      // 只有本模块写入的换行才算真实换行；filler `<br>`（无标记）忽略。
+      if (isCellLineBreak(element)) {
+        append(
+          mode === "space"
+            ? " "
+            : (element.getAttribute(CELL_LINE_BREAK_SOURCE_ATTRIBUTE) ?? "<br>"),
+        );
+      }
+      return;
+    }
+    const inner = serializeCellEditorText(element, mode);
+    if (element.classList.contains(CELL_CARET_ANCHOR_CLASS)) {
+      // 光标锚点：只忽略锚点自己的占位元素，用户在锚点内输入的全部字符（含零宽空格）保留。
+      append(inner);
+      return;
+    }
+    if (element.hasAttribute(CELL_CARET_PLACEHOLDER_ATTRIBUTE)) {
+      // 本模块插入的占位：整体剔除（不是用户字符）。
+      return;
+    }
+    if (CELL_BLOCK_TAGS.has(element.tagName)) {
+      // 块级元素之间只保留一个分隔空格，避免富文本粘贴把多块拼成一段或留下空串间隙。
+      append(inner.trim());
+      pendingSpace = true;
+      return;
+    }
+    append(inner);
+  });
+  return text;
 }
 
 /**
@@ -37,6 +157,8 @@ export function hasUncommittedCellInput(cell: HTMLElement, value: TableGridValue
   if (committed === undefined) {
     return false;
   }
+  // 真实换行在抽取时保留源码原拼写（`<br />` / `<BR>`），所以这里可以逐字节比较：
+  // 用户只改相邻文字时不会把合法标记改写成另一种拼写，也不会漏记真正的修改。
   return extractCellEditorText(cell) !== committed;
 }
 
@@ -51,6 +173,15 @@ export function flushCellCommit(
     return;
   }
   const text = extractCellEditorText(cell);
+  const editor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor") ?? cell;
+  const original = getCellEditorSource(editor);
+  // 语义无变化（含 `<br />` 只差拼写）时不回写源码：Escape / 空提交 / 保存 / 模式切换
+  // 都不得改写旧字节。
+  if (original !== null && text === original) {
+    lastEditingCellByRecordId.set(recordId, address);
+    editingCellByDom.delete(wrapper);
+    return;
+  }
   commitTableCell(view, address, text);
   lastEditingCellByRecordId.set(recordId, address);
   editingCellByDom.delete(wrapper);

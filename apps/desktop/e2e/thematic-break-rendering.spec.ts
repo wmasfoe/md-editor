@@ -104,16 +104,17 @@ test.describe("Thematic Break (---) WYSIWYG rendering and cursor fidelity", () =
       )
       .toBe(false);
 
-    // ArrowDown again unselects thematic break (position collapses to 5)
+    // ArrowDown again unselects the thematic break and crosses the folded separator below it:
+    // the trailing blank line is not a caret stop, so the caret lands on the last empty line.
     await page.keyboard.press("ArrowDown");
     await expect(thematicBreak).toHaveAttribute("aria-selected", "false");
     diag = await page.evaluate(() => window.__MD_EDITOR_E2E__?.getDiagnostics());
-    expect(diag?.renderer?.selectionHead).toBe(5);
+    expect(diag?.renderer?.selectionHead).toBe(7);
 
-    // ArrowDown again moves to Line 4 (position 6)
+    // ArrowDown again stays on the document's last empty line (nothing below).
     await page.keyboard.press("ArrowDown");
     diag = await page.evaluate(() => window.__MD_EDITOR_E2E__?.getDiagnostics());
-    expect(diag?.renderer?.selectionHead).toBe(6);
+    expect(diag?.renderer?.selectionHead).toBe(7);
 
     // ArrowUp enters thematic break backward and selects it
     await page.keyboard.press("ArrowUp");

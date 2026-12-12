@@ -1,7 +1,14 @@
 import { deleteMarkupBackward, insertNewlineContinueMarkup } from "@codemirror/lang-markdown";
 import { removeIndent } from "./paragraph-indent.ts";
 import { indentUnit } from "@codemirror/language";
-import { EditorSelection, Prec, type EditorState, type StateCommand } from "@codemirror/state";
+import {
+  EditorSelection,
+  Prec,
+  Transaction,
+  type EditorState,
+  type SelectionRange,
+  type StateCommand,
+} from "@codemirror/state";
 import { keymap, type Command, type EditorView } from "@codemirror/view";
 import { markdownRangeIndexField } from "../../markdown/range-index.ts";
 import type { MarkdownRangeRecord, SourceRange } from "@md-editor/plugin-sdk/syntax";
@@ -20,6 +27,13 @@ import {
 import { wysiwygProjectionField } from "../state/projection-field.ts";
 import { toggleSelectedTasks as toggleSelectedTasksBase } from "./task-toggle.ts";
 import { enterSelectedTableCell } from "../widgets/table/index.ts";
+import { blockEnterPlan, dispatchBlockEnterPlan } from "./enter-semantics.ts";
+import {
+  canonicalizeHardBreakStep,
+  hardBreakDeletionRange,
+  hardBreakFeaturesActive,
+} from "./hard-break.ts";
+import { paragraphJoinPlan } from "./paragraph-join.ts";
 
 export { toggleTaskMarkerAt } from "./task-toggle.ts";
 
@@ -46,32 +60,65 @@ export function createMarkdownStructuredCommandExtensions() {
       {
         key: "Enter",
         run: (view) => {
-          // 列表项行末场景始终用确定性 fallback:官方 insertNewlineContinueMarkup
-          // 在投影模式下行为不稳定(有时抛语法树上下文异常,有时在非行末位置
-          // 插入导致文本拆词),fallback 从 range-index 记录生成续行,插入点固定
-          // 行末,跨平台一致。
-          if (isListContinuationCandidate(view)) {
-            return insertListContinuationFallback(view);
+          // IME 组词中的 Enter 属于输入法（选词 / 上屏），结构命令一律让位。
+          if (view.composing || !canRunStructuredCommand(view.state)) {
+            return false;
           }
-          if (isBlockquoteCandidate(view)) {
-            return handleBlockquoteEnter(view);
+          // 整表原子选中：先把焦点送进单元格，再由 widget 处理单元格内的 Enter。
+          if (enterSelectedTableCell(view)) {
+            return true;
           }
-          let tableResult = false;
-          let markupResult = false;
-          try {
-            tableResult = enterSelectedTableCell(view);
-            markupResult = viewCommand(continueMarkdownMarkup)(view);
-          } catch {
-            // 官方命令在投影模式下偶发抛异常(语法树上下文栈空);
-            // 非列表场景下静默放行默认换行
+          // 多选区保留上游命令的原子续行语义（Enter 分段只针对单光标）。
+          if (view.state.selection.ranges.length > 1) {
+            let markupResult = false;
+            try {
+              markupResult = viewCommand(continueMarkdownMarkup)(view);
+            } catch {
+              // 官方命令在投影模式下偶发抛异常（语法树上下文栈空），放行默认换行。
+            }
+            return markupResult;
           }
-          return tableResult || markupResult;
+          return runBlockEnter(view, "paragraph");
         },
       },
-      { key: "Backspace", run: viewCommand(deleteMarkdownMarkupBackward) },
-      { key: "Delete", run: viewCommand(deleteMarkdownAtomForward) },
-      { key: "ArrowLeft", run: viewCommand(selectMarkdownAtomBackward) },
-      { key: "ArrowRight", run: viewCommand(selectMarkdownAtomForward) },
+      {
+        key: "Shift-Enter",
+        run: (view) => {
+          if (view.composing || !canRunStructuredCommand(view.state)) {
+            return false;
+          }
+          if (enterSelectedTableCell(view)) {
+            return true;
+          }
+          // 多光标：交回原生 insertNewlineAndIndent，所有选区各自插入，绝不被主光标吞掉。
+          if (view.state.selection.ranges.length > 1) {
+            return false;
+          }
+          return runBlockEnter(view, "soft");
+        },
+      },
+      {
+        key: "Backspace",
+        run: (view) =>
+          deleteAcrossBlockBoundary(view, "backward") ||
+          viewCommand(deleteMarkdownMarkupBackward)(view),
+      },
+      {
+        key: "Delete",
+        run: (view) =>
+          deleteAcrossBlockBoundary(view, "forward") ||
+          viewCommand(deleteMarkdownAtomForward)(view),
+      },
+      {
+        key: "ArrowLeft",
+        run: (view) =>
+          moveAcrossHardBreak(view, "backward") || viewCommand(selectMarkdownAtomBackward)(view),
+      },
+      {
+        key: "ArrowRight",
+        run: (view) =>
+          moveAcrossHardBreak(view, "forward") || viewCommand(selectMarkdownAtomForward)(view),
+      },
       { key: "ArrowUp", run: moveMarkdownAtomUp },
       { key: "ArrowDown", run: moveMarkdownAtomDown },
       { key: "Escape", run: viewCommand(clearMarkdownAtomSelection) },
@@ -197,178 +244,103 @@ export const clearMarkdownAtomSelection: StateCommand = guarded(clearSelectedAto
 export const indentMarkdownList: StateCommand = guarded(indentListItems);
 export const outdentMarkdownList: StateCommand = guarded(outdentListItems);
 
-/**
- * 判断光标是否处于"列表项行末 Enter 续行"场景:
- * 光标为空选区、位于列表项行、且在该行行尾(或行末 1 字符内,容忍投影
- * 模式的选区映射差异)。
- */
-function isListContinuationCandidate(view: EditorView): boolean {
-  const { head, empty } = view.state.selection.main;
-  if (!empty) {
+function runBlockEnter(view: EditorView, mode: "paragraph" | "soft"): boolean {
+  const range = view.state.selection.main;
+  const plan = blockEnterPlan(view.state, range, mode);
+  if (!plan) {
     return false;
   }
-  const line = view.state.doc.lineAt(head);
-  // 行末 1 字符容差覆盖投影模式映射差异(macOS 上光标可能停在文本末字符)
-  if (head < line.to - 1 && !/^\s*$/.test(view.state.sliceDoc(head, line.to))) {
-    return false;
-  }
-  return selectedListTargetOnLine(view.state, line.from, line.to) !== null;
+  dispatchBlockEnterPlan(view.state, (transaction) => view.dispatch(transaction), plan);
+  return true;
 }
 
 /**
- * 判断光标是否处于引用行末 Enter 场景
+ * 左右键跳过隐藏的硬换行反斜杠：行尾（反斜杠之前）↔ 下一行行首。
+ *
+ * 多光标逐个处理：能跳的按规则跳，其余用原生 `moveByChar` 的目标，保证一次按键所有
+ * 光标都动。
  */
-function isBlockquoteCandidate(view: EditorView): boolean {
-  const { head, empty } = view.state.selection.main;
-  if (!empty) {
+function moveAcrossHardBreak(view: EditorView, direction: "backward" | "forward"): boolean {
+  if (view.composing || !hardBreakFeaturesActive(view.state)) {
     return false;
   }
-  const line = view.state.doc.lineAt(head);
-  if (head < line.to - 1 && !/^\s*$/.test(view.state.sliceDoc(head, line.to))) {
+  const { state } = view;
+  const ranges = state.selection.ranges;
+  if (ranges.some((range) => !range.empty)) {
     return false;
   }
-  return /^\s*>\s*/.test(line.text);
-}
-
-/**
- * 引用行 Enter 处理：
- * - 空引用行（仅有 > 前缀，无正文）：清除引用标记，退出引用块回到普通空行；
- * - 非空引用行行末：自动续行（插入 \n> ）。
- */
-function handleBlockquoteEnter(view: EditorView): boolean {
-  const { state, dispatch } = view;
-  const { head } = state.selection.main;
-  const line = state.doc.lineAt(head);
-  const match = /^(\s*> ?)(.*)$/.exec(line.text);
-  if (!match) {
-    return false;
-  }
-  const prefix = match[1];
-  const content = match[2].trim();
-
-  // 空引用行：清除引用前缀，退出引用块
-  if (content.length === 0) {
-    dispatch(
-      state.update({
-        changes: { from: line.from, to: line.to, insert: "" },
-        selection: EditorSelection.cursor(line.from),
-        annotations: authorizeWysiwygProtectedChange.of(true),
-        userEvent: "delete.dedent",
-      }),
+  const selection: SelectionRange[] = [];
+  let touched = false;
+  for (const range of ranges) {
+    const native = view.moveByChar(range, direction === "forward");
+    const target = canonicalizeHardBreakStep(state, native.head, direction);
+    touched ||= target !== native.head;
+    selection.push(
+      EditorSelection.cursor(
+        target,
+        direction === "backward" ? -1 : 1,
+        undefined,
+        range.goalColumn,
+      ),
     );
-    return true;
   }
-
-  // 非空引用行行末：自动续行
-  const insert = `\n${prefix}`;
-  const insertAt = line.to;
-  dispatch(
+  // 没有命中硬换行时完全交回原生键位（包括文末虚拟行 / 原子选中态等既有命令）。
+  if (!touched) {
+    return false;
+  }
+  view.dispatch(
     state.update({
-      changes: { from: insertAt, insert },
-      selection: EditorSelection.cursor(insertAt + insert.length),
-      annotations: authorizeWysiwygProtectedChange.of(true),
-      userEvent: "input.insertLine",
+      selection: EditorSelection.create(selection, state.selection.mainIndex),
+      annotations: Transaction.addToHistory.of(false),
+      userEvent: "select",
+      scrollIntoView: true,
     }),
   );
   return true;
 }
 
 /**
- * 列表项行末 Enter 的兜底续行:官方 insertNewlineContinueMarkup 在
- * wysiwyg 投影模式下偶发判定失败(语法树/语言状态时序差异,macOS
- * headless 上稳定复现),此时手动插入同缩进同 marker 的新列表项,
- * 保证列表编辑语义跨平台一致。
+ * 块边界上的退格 / 删除：先看硬换行（标记不可见），再看结构分隔行（不可停靠）。
  *
- * 若当前列表项内容为空（连续两次 Enter），则清除该行列表 marker（或缩进降级），
- * 退出列表回到普通段落，避免列表死锁。
+ * 两者都是「一次操作一个事务」：`\` + 换行、或分隔行 + 两侧换行整段删除，不出现
+ * 「先删空行、再删字符」的中间态。多光标交回既有命令（只定义单光标语义）。
  */
-export function insertListContinuationFallback(view: EditorView): boolean {
-  const { state, dispatch } = view;
-  const { head, empty } = state.selection.main;
-  if (!empty) {
+function deleteAcrossBlockBoundary(view: EditorView, direction: "backward" | "forward"): boolean {
+  if (view.composing || view.state.selection.ranges.length > 1) {
     return false;
   }
-  const line = state.doc.lineAt(head);
-  // 光标必须在该行行尾(或行末 1 字符内):列表中间 Enter 交给默认换行。
-  // 行末 1 字符容差覆盖投影模式的选区映射差异(macOS 上光标可能停在
-  // 文本末字符而非精确行尾)。
-  if (head < line.to - 1 && !/^\s*$/.test(state.sliceDoc(head, line.to))) {
+  const { state } = view;
+  const range = state.selection.main;
+  if (!range.empty) {
     return false;
   }
-  const target = selectedListTargetOnLine(state, line.from, line.to);
-  if (!target) {
-    return false;
-  }
-  const { record, marker, lineFrom } = target;
-
-  const taskRecord = state
-    .field(markdownRangeIndexField)
-    .overlapping(line.from, line.to)
-    .find((item) => item.kind === "task" && item.fullRange.from >= lineFrom);
-  const taskMarker = taskRecord?.markerRanges[0];
-
-  // 检查列表项是否有正文内容
-  const contentStart = taskMarker ? taskMarker.to : marker.to;
-  const itemContent = state.sliceDoc(contentStart, line.to).trim();
-
-  // 空列表项回车（两次回车退出列表）：
-  // 若有缩进则缩进降级，若为顶层列表项则清除 marker 回到普通段落
-  if (itemContent.length === 0) {
-    const indentRemoval = removableListIndent(state, target);
-    if (indentRemoval) {
-      dispatch(
-        state.update({
-          changes: { from: indentRemoval.from, to: indentRemoval.to, insert: "" },
-          annotations: authorizeWysiwygProtectedChange.of(true),
-          userEvent: "delete.dedent",
-        }),
-      );
-      return true;
-    }
-    // 无缩进可降：清除整行列表 marker 与前缀，退出列表
-    dispatch(
+  const hardBreak = hardBreakFeaturesActive(state)
+    ? hardBreakDeletionRange(state, range.head, direction)
+    : null;
+  if (hardBreak) {
+    view.dispatch(
       state.update({
-        changes: { from: lineFrom, to: line.to, insert: "" },
-        selection: EditorSelection.cursor(lineFrom),
-        annotations: authorizeWysiwygProtectedChange.of(true),
-        userEvent: "delete.dedent",
+        changes: { from: hardBreak.from, to: hardBreak.to },
+        selection: EditorSelection.cursor(hardBreak.from),
+        annotations: [authorizeWysiwygProtectedChange.of(true)],
+        userEvent: direction === "backward" ? "delete.backward" : "delete.forward",
+        scrollIntoView: true,
       }),
     );
     return true;
   }
-
-  const indentation = state.sliceDoc(lineFrom, marker.from);
-  let markerText = state.sliceDoc(marker.from, marker.to);
-  // marker 后的分隔空白(如 "- " 的空格;ListMark 范围不含分隔符)
-  const afterMarker = state.sliceDoc(marker.to, line.to);
-  const separator = /^[ \t]*/.exec(afterMarker)?.[0] ?? "";
-  markerText += separator;
-  if (record.kind === "list-item-ordered") {
-    // 有序列表:序号递增(只替换数字部分,保留 marker 后的空格)
-    markerText = markerText.replace(
-      /^(\d+)([.)])/,
-      (_match, number: string, suffix: string) => `${Number(number) + 1}${suffix}`,
-    );
+  const join = paragraphJoinPlan(state, range, direction);
+  if (!join) {
+    return false;
   }
-  // 任务项:续行补 checkbox,保持任务列表语义
-  if (taskMarker) {
-    // 新任务行默认未勾选(不沿用原行的勾选状态)
-    const taskText = state.sliceDoc(taskMarker.from, taskMarker.to);
-    markerText += taskText.replace(/\[[ xX]\]/, "[ ]");
-    // checkbox 后的分隔空格
-    const afterTask = state.sliceDoc(taskMarker.to, line.to);
-    markerText += /^[ \t]*/.exec(afterTask)?.[0] ?? "";
-  }
-  // 插入位置固定为行末(不受 head 偏差影响:光标可能停在文本末字符上,
-  // 但续行必须从行末换行,否则会把末字符拆到新行)
-  const insertAt = line.to;
-  const insert = `\n${indentation}${markerText}`;
-  dispatch(
+  view.dispatch(
     state.update({
-      changes: { from: insertAt, insert },
-      selection: EditorSelection.cursor(insertAt + insert.length),
-      annotations: authorizeWysiwygProtectedChange.of(true),
-      userEvent: "input.insertLine",
+      changes: join.changes,
+      selection: join.selection,
+      // 合并会跨过引用 / 列表记录边界，与其余结构命令一样显式授权。
+      annotations: [authorizeWysiwygProtectedChange.of(true)],
+      userEvent: join.userEvent,
+      scrollIntoView: true,
     }),
   );
   return true;

@@ -158,8 +158,11 @@ test.describe("Virtual Trailing Line E2E", () => {
     await replaceDocument(page, table);
 
     await page.evaluate(() => window.__CODEMIRROR_EDITOR_E2E__?.setSelection(0, 0));
-    // 标题 → 空行 → 整表原子选中 → 离开整表：3 次 ArrowDown。
-    for (let i = 0; i < 3; i += 1) await page.keyboard.press("ArrowDown");
+    // 标题 → 折叠的分隔行 → 表格首格（一次 ArrowDown 直接进格）→ Escape 退出单元格
+    // → ArrowDown 落到文末虚拟行。
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("ArrowDown");
 
     await expect(page.locator(".cm-virtual-trailing-line--active")).toHaveCount(1);
     expect((await diagnostics(page)).renderer?.markdown).toBe(table);
@@ -381,27 +384,33 @@ test.describe("Virtual Trailing Line E2E", () => {
     await page.keyboard.type("> text");
     expect(await readMarkdown(page)).toBe("> text");
 
+    // Enter 语义已统一为「非空引用段 → 同引用新段落」（> text / > / > ）。
     await page.keyboard.press("Enter");
-    expect(await readMarkdown(page)).toBe("> text\n> ");
-    await page.keyboard.press("Enter");
-    expect(await readMarkdown(page)).toBe("> text\n");
-
-    // 文末真实空行：Enter 再开一行，Backspace 删回。
+    expect(await readMarkdown(page)).toBe("> text\n>\n> ");
+    // 空引用段 Enter 退出一层：回收本次生成的空引用行，只留一个外层空行。
     await page.keyboard.press("Enter");
     expect(await readMarkdown(page)).toBe("> text\n\n");
-    await page.keyboard.press("Backspace");
-    expect(await readMarkdown(page)).toBe("> text\n");
 
-    // ArrowLeft 回到引用行尾（空光标），不得整块选中引用。
-    await page.keyboard.press("ArrowLeft");
-    const selection = await page.evaluate(() => {
-      const renderer = window.__CODEMIRROR_EDITOR_E2E__?.getDiagnostics().renderer;
-      return { from: renderer?.selectionAnchor ?? -1, to: renderer?.selectionHead ?? -1 };
-    });
-    expect(selection).toEqual({ from: 6, to: 6 });
-    // 引用行尾的 Backspace 是原生删字符（不是被吞掉、也不是删 marker）。
+    // 文末真实空行：Enter 再开一行，Backspace 删回（虚拟行键位不得吞键）。
+    await page.keyboard.press("Enter");
+    expect(await readMarkdown(page)).toBe("> text\n\n\n");
     await page.keyboard.press("Backspace");
-    expect(await readMarkdown(page)).toBe("> tex\n");
+    expect(await readMarkdown(page)).toBe("> text\n\n");
+
+    // 从文末空行按真实 ArrowLeft 落位：不得整块选中引用（空光标 + 文档不变）。
+    const selectionOf = () =>
+      page.evaluate(() => {
+        const renderer = window.__CODEMIRROR_EDITOR_E2E__?.getDiagnostics().renderer;
+        return { from: renderer?.selectionAnchor ?? -1, to: renderer?.selectionHead ?? -1 };
+      });
+    // 文末那条空行是折叠的分隔行（不可停靠）：真实左键落到它上面后会被吸附回
+    // 引用内容行尾（6），不会停在分隔行上。
+    await page.keyboard.press("ArrowLeft");
+    await expect.poll(selectionOf).toEqual({ from: 6, to: 6 });
+    expect(await readMarkdown(page)).toBe("> text\n\n");
+    // 引用内容行尾的 Backspace 是原生删字符（不是被吞掉、也不是删 marker）。
+    await page.keyboard.press("Backspace");
+    expect(await readMarkdown(page)).toBe("> tex\n\n");
   });
 
   // 回归：光标在虚拟行上时 WYSIWYG → 源码 → WYSIWYG 原路切回，激活态必须恢复，

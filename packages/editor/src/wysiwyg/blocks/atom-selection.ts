@@ -13,6 +13,9 @@ import type { MarkdownRangeRecord } from "@md-editor/plugin-sdk/syntax";
 import { hasCurrentSourceFingerprint, isDefaultAtomRecord } from "./default-atom.ts";
 import { clearWysiwygAtomSelectionEffect, selectWysiwygAtomEffect } from "../state/types.ts";
 import { hasWysiwygProjectionFeature, wysiwygProjectionField } from "../state/projection-field.ts";
+import { isBlockLandingLine, separatorLineSet } from "../editing/paragraph-separator.ts";
+import { nativeVerticalMove, separatorVerticalTarget } from "../editing/separator-navigation.ts";
+import { focusTableCellForRecord } from "../widgets/table/focus.ts";
 
 type SelectableAtom = MarkdownRangeRecord;
 type DeletableAtom = MarkdownRangeRecord & {
@@ -53,6 +56,7 @@ export function moveAtomVertically(view: EditorView, direction: "backward" | "fo
     return false;
   }
 
+  // 整块选中态统一点亮（表格也一样：Esc 退出单元格后回到「整表选中」需要它）。
   const effects: StateEffect<unknown>[] = [clearWysiwygAtomSelectionEffect.of(null)];
   effects.push(
     ...resolved
@@ -74,6 +78,14 @@ export function moveAtomVertically(view: EditorView, direction: "backward" | "fo
       userEvent: "select",
     }),
   );
+  // 表格的可落点在单元格里（不是整表选区）：原子选中后直接进入首格（或上次编辑的格）。
+  // 只做 DOM 聚焦（不额外派发事务），窄 view 适配器没有 DOM 时自然 no-op。
+  if (view.state.selection.ranges.length === 1) {
+    const table = resolved.find((target) => isTableTarget(target));
+    if (table?.kind === "select") {
+      focusTableCellForRecord(view, table.atom.id);
+    }
+  }
   return true;
 }
 
@@ -422,13 +434,31 @@ function movementTarget(
   };
 }
 
+/** 视觉移动的目标是否是「表格原子选中」（表格的真落点在单元格里）。 */
+function isTableTarget(target: VerticalMovementTarget): boolean {
+  return target.kind === "select" && target.atom.kind === "table";
+}
+
 function verticalMovementTarget(
   view: EditorView,
   range: SelectionRange,
   direction: "backward" | "forward",
 ): VerticalMovementTarget | null {
+  const forward = direction === "forward";
+
+  // 整块原子选中态：退出选中并把相邻的折叠分隔行一次跨过（落在相邻段落的边界上）。
   if (!range.empty) {
-    return null;
+    const selected = exactlySelectedAtom(view.state, range);
+    if (!selected) {
+      return null;
+    }
+    const boundary = forward ? selected.fullRange.to : selected.fullRange.from;
+    const collapsed = EditorSelection.cursor(boundary);
+    // 原生移动（连续跨过折叠行）是唯一保留像素目标列的落点，边界规则也基于它判断。
+    const separators = separatorLineSet(view.state);
+    const move = nativeVerticalMove(view, collapsed, direction, separators);
+    const skip = separatorVerticalTarget(view.state, collapsed, move, direction, separators);
+    return skip ? { kind: "navigate", selection: skip } : null;
   }
 
   // Quote / Alert boundary navigation also reveals editable header source.
@@ -437,30 +467,50 @@ function verticalMovementTarget(
     return { kind: "navigate", selection: quoteTarget };
   }
 
-  const moved = view.moveVertically(range, direction === "forward");
+  // 折叠行不在光标序列里：同方向继续原生移动，直到落在非折叠行上 —— 这等价于用户过去
+  // 按的「第二次方向键」，因此块自身（表格 / 代码 / widget）的落点语义完全不变，
+  // 只是少了一次停在不可见行上的按键。连续原生移动保留像素目标列与软折行落点。
+  const separators = separatorLineSet(view.state);
+  const move = nativeVerticalMove(view, range, direction, separators);
+  const landing = move.landing;
+  const separatorTarget = separatorVerticalTarget(view.state, range, move, direction, separators);
+  const anchor = separatorTarget ?? landing;
   const atoms = view.state
     .field(markdownRangeIndexField)
     .records.filter((record) => isKeyboardProjectedAtom(record, view.state))
-    .filter((record) => verticalMoveHitsAtom(record, range, moved, direction));
+    .filter((record) => verticalMoveHitsAtom(record, range, landing, direction));
   if (atoms.length !== 1) {
-    return { kind: "native", selection: moved };
+    if (!separatorTarget) {
+      return { kind: "native", selection: landing };
+    }
+    // 落入整块专用块（代码 / 数学 / 指令 / MDX / Frontmatter）时用块自身的落点，
+    // 普通正文行才用「段首 ↑ → 上一段末 / 段末 ↓ → 下一段首」的边界规则。
+    if (
+      isBlockLandingLine(view.state, separatorTarget.head) &&
+      landing.head !== separatorTarget.head
+    ) {
+      return { kind: "navigate", selection: landing };
+    }
+    return { kind: "navigate", selection: separatorTarget };
   }
 
   const atom = atoms[0];
+  // 目标列沿用原生落点（分隔行跳跃只改落点行，不改用户横向落点）。
+  const goalColumn = landing.goalColumn ?? anchor.goalColumn;
+  const atomAnchor = EditorSelection.cursor(anchor.head, anchor.assoc, undefined, goalColumn);
   if (!isKeyboardRevealAtom(atom, view.state)) {
     return {
       kind: "select",
       atom,
-      selection:
-        direction === "forward"
-          ? EditorSelection.range(atom.fullRange.from, atom.fullRange.to, moved.goalColumn)
-          : EditorSelection.range(atom.fullRange.to, atom.fullRange.from, moved.goalColumn),
+      selection: forward
+        ? EditorSelection.range(atom.fullRange.from, atom.fullRange.to, goalColumn)
+        : EditorSelection.range(atom.fullRange.to, atom.fullRange.from, goalColumn),
     };
   }
   return {
     kind: "reveal-source",
     // Native movement may skip the entire widget; its landing side is not the entry side.
-    selection: revealedSourceCursor(atom, direction, moved),
+    selection: revealedSourceCursor(atom, direction, atomAnchor),
   };
 }
 

@@ -280,6 +280,10 @@ function convertInlineTokens(tokens?: Token[]): InlineToken[] | undefined {
         });
         break;
       }
+      case "br":
+        // 硬换行：保留 token 身份，由发射器输出 `<br />`（不能当普通文本转义）。
+        result.push({ type: "br", raw: t.raw });
+        break;
       case "escape":
       default:
         result.push({

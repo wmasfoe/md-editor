@@ -1,4 +1,5 @@
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
+import { MOD_KEY } from "./editor-e2e-helpers";
 
 const TABLE_MARKDOWN = [
   "Before table.",
@@ -362,11 +363,11 @@ test.describe("CodeMirror M3 table interaction surface", () => {
   test("B5: whole-table atom selection deletes exactly and restores on undo", async ({ page }) => {
     await loadTable(page, TABLE_MARKDOWN);
 
-    // 光标在表格上方一行，按两次 ArrowDown 进入表格块 → 整表原子选中。
-    // （第一次 ArrowDown 落到表格上方空行，第二次才进入表格块。）
+    // 光标在表格上方一行：空行是折叠的分隔行，一次 ArrowDown 直接进入表格首格；
+    // 单元格内 Cmd/Ctrl+A 把整表原子选中（表格的可落点是单元格，不是整表选区）。
     await clickLineText(page, lineWithText(page, "Before table."), "Before table.");
     await page.keyboard.press("ArrowDown");
-    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press(`${MOD_KEY}+a`);
     await expect(widget(page)).toHaveAttribute("aria-selected", "true");
     await expect(widget(page)).toHaveClass(/cm-md-table-widget--selected/u);
 
@@ -397,7 +398,7 @@ test.describe("CodeMirror M3 table interaction surface", () => {
     // 打字等价替换。
     await clickLineText(page, lineWithText(page, "Before table."), "Before table.");
     await page.keyboard.press("ArrowDown");
-    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press(`${MOD_KEY}+a`);
     await expect(widget(page)).toHaveAttribute("aria-selected", "true");
     await page.keyboard.type("replacement");
     await expect
@@ -412,7 +413,7 @@ test.describe("CodeMirror M3 table interaction surface", () => {
     // 粘贴等价替换。
     await clickLineText(page, lineWithText(page, "Before table."), "Before table.");
     await page.keyboard.press("ArrowDown");
-    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press(`${MOD_KEY}+a`);
     await expect(widget(page)).toHaveAttribute("aria-selected", "true");
     await page.evaluate(() => navigator.clipboard.writeText("pasted"));
     await page.locator(".cm-content").press(PASTE_KEY);

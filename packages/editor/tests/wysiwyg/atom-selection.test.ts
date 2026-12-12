@@ -538,9 +538,8 @@ describe("WYSIWYG atom selection commands", () => {
           ? { anchor: table.fullRange.from, head: table.fullRange.to }
           : { anchor: table.fullRange.to, head: table.fullRange.from },
       );
-      expect(inspectWysiwygProjection(state)).toMatchObject({
-        selectedAtomIds: [table.id],
-      });
+      // 整表选中态照常点亮（真实浏览器里还会同时把焦点送进首个单元格，Esc 可退回选中态）。
+      expect(inspectWysiwygProjection(state).selectedAtomIds).toEqual([table.id]);
     },
   );
 

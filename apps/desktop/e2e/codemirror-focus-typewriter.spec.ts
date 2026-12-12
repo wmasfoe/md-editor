@@ -320,7 +320,7 @@ test.describe("D-2 专注模式 / 打字机模式（真实 desktop app）", () =
     // 关键步骤：移动光标 = 仅 selection 变化的一次更新（ViewPlugin.apply() 会重跑）。
     // 修复前该分支对**普通行**也 remove() 装饰集写下的 cm-md-focus-dim/active，
     // 而 CM 的 tile attrs 不会重放 → 非活动块整片静默失去压暗（HIGH-1）。
-    await page.keyboard.press("ArrowDown");
+    // 段落之间的空行是折叠的分隔行（不在光标序列里）：一次 ArrowDown 直接到段落乙。
     await page.keyboard.press("ArrowDown");
     await expect(page.locator(".cm-md-focus-active"), "活动块应迁移到段落乙").toContainText(
       "段落乙",

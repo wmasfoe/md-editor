@@ -23,7 +23,8 @@ export type TokenType =
   | "inline_code"
   | "math_inline"
   | "link"
-  | "image";
+  | "image"
+  | "br";
 
 export interface BaseToken {
   type: TokenType;
@@ -147,6 +148,11 @@ export interface InlineCodeToken extends BaseToken {
   code: string;
 }
 
+/** CommonMark / GFM 硬换行（`\` + 换行、行尾双空格 + 换行）：导出为 `<br />`。 */
+export interface LineBreakToken extends BaseToken {
+  type: "br";
+}
+
 export interface MathInlineToken extends BaseToken {
   type: "math_inline";
   math: string;
@@ -177,7 +183,8 @@ export type InlineToken =
   | InlineCodeToken
   | MathInlineToken
   | LinkToken
-  | ImageToken;
+  | ImageToken
+  | LineBreakToken;
 
 export type BlockToken =
   | HeadingToken

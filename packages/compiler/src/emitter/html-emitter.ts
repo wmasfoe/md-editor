@@ -158,6 +158,9 @@ export function emitHtml(tokens: StaticToken[], options: EmitHtmlOptions = {}): 
         return custom?.highlight ? custom.highlight(token, next) : next();
       }
 
+      case "br":
+        return "<br />";
+
       case "inline_code": {
         const next = () => {
           const escaped = escapeHtml(token.code);

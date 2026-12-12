@@ -312,7 +312,8 @@ export function useDocumentActionsController({
       let savedCurrentDocument = false;
       const access = getRendererPorts();
       if (access.status === "available") {
-        access.ports.flushPendingEdits?.();
+        // 真正的落盘路径：提交单元格编辑，并回收本编辑器写入的段末悬空硬换行标记。
+        access.ports.flushPendingEdits?.({ normalizeHardBreaks: true });
       }
       await runFileAction(
         forceDialog ? "正在另存为" : "正在保存",

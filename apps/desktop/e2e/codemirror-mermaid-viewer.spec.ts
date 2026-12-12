@@ -331,11 +331,16 @@ test.describe("Mermaid 图表查看与编辑解耦", () => {
 
     await setCaret(page, PROSE_DOC.indexOf("段落一。") + "段落一。".length);
     await page.keyboard.press("Enter");
-    expect(await readDoc(page)).toContain("段落一。\n");
+    // 正文非空段 Enter = 真实分段（两个段落），见规范 §二.1。
+    const afterParagraph = await readDoc(page);
+    expect(afterParagraph).toContain("段落一。\n\n");
 
-    await setCaret(page, PROSE_DOC.indexOf("- 项目一") + "- 项目一".length);
+    // 第一次 Enter 新增了分隔空行，列表项在文档里的偏移已经改变；用当前文档重算光标，
+    // 不要沿用旧文档的 index（否则光标会落在 `项|目一` 之间把列表项拆开）。
+    const listItem = "- 项目一";
+    await setCaret(page, afterParagraph.indexOf(listItem) + listItem.length);
     await page.keyboard.press("Enter");
-    expect(await readDoc(page)).toContain("- 项目一\n- ");
+    expect(await readDoc(page)).toContain(`${listItem}\n- `);
   });
 
   test("AC18: Mod+K 互斥（先关查看器、面板照常打开）与 Mod-/ 真实效果", async ({ page }) => {

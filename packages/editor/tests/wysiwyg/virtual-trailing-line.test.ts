@@ -539,7 +539,8 @@ describe("Virtual Trailing Line", () => {
         pressKey(view, "Enter");
         expect(view.state.doc.toString()).toBe("> text\n\n");
 
-        // Backspace 删掉文末真实空行（不是 no-op）。
+        // Backspace 删掉文末真实空行（不是 no-op）。这里空行在引用**之外**（裸空行），
+        // 与引用内容行跨容器，交回原生删除：先删一条换行，再删引用行内容。
         pressKey(view, "Backspace");
         expect(view.state.doc.toString()).toBe("> text\n");
         pressKey(view, "Backspace");
@@ -670,17 +671,12 @@ describe("Virtual Trailing Line", () => {
 
         pressKey(view, "Enter");
         expect(view.state.doc.toString()).toBe(`${snippet}\n`);
+        // 文末分段一次撤掉：跨过折叠分隔行回到块末（不再留下一条空行）。
         pressKey(view, "Backspace");
-        expect(view.state.doc.toString()).toBe(snippet);
+        expect(view.state.doc.toString()).toBe(snippet.slice(0, -1));
         // Delete 在 doc.length 上原生无内容可删：放行且不改变文档。
         view.dispatch({ selection: EditorSelection.cursor(view.state.doc.length) });
         pressKey(view, "Delete");
-        expect(view.state.doc.toString()).toBe(snippet);
-        // 单换行激活态下的 Backspace（与引用用例同构）：虚拟行重新点亮后
-        // 放行给原生删除，文末真实空行被删掉（文档不再以 \n 结尾）。
-        // 守住整行 widget 下方激活态的 Backspace 放行。
-        expect(view.state.field(virtualTrailingLineActiveField)).toBe(true);
-        pressKey(view, "Backspace");
         expect(view.state.doc.toString()).toBe(snippet.slice(0, -1));
       } finally {
         destroy();

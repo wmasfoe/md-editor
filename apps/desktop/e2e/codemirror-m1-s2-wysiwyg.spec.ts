@@ -253,7 +253,8 @@ test.describe("CodeMirror M1/S2 link, image, and thematic-break surface", () => 
     // 程序化定位到 First item 行末前 1 字符(文本内):macOS 上精确行尾
     // 源码位置会落在投影边界/保护区,Enter 后变更被吞(文档完全不变);
     // 文本内位置避开该边界,fallback 的行末 1 字符容差覆盖此偏差
-    const firstItemLineEnd = firstItemFrom + "First item".length - 1;
+    // Enter 现在严格按光标位置拆分（不再有「行末前 1 字符」容差）：这里用真正的行尾。
+    const firstItemLineEnd = firstItemFrom + "First item".length;
     await page.evaluate(
       ([from]) => window.__MD_EDITOR_E2E__!.setSelection(from, from),
       [firstItemLineEnd],
@@ -267,9 +268,10 @@ test.describe("CodeMirror M1/S2 link, image, and thematic-break surface", () => 
     // Enter 续行(结构命令)在 markdown 层面验证:macOS headless 的投影
     // DOM 渲染、输入注入与 selection 坐标映射(显示/源码坐标)都有平台
     // 差异,markdown 是同步可靠的断言层(输入位置由 E03b 覆盖)。
+    // 新同级项插在该项**子树之后**：子列表归属保持不变（不再把子项挪给新的空项）。
     await expect
       .poll(async () => (await diagnostics(page)).renderer!.markdown)
-      .toContain("- First item\n- ");
+      .toContain("- First item\n  - Nested item\n- ");
     // 撤销续行,恢复原始文档
     await content.press(UNDO_KEY);
     await expect.poll(async () => (await diagnostics(page)).renderer!.markdown).toBe(CORE_MARKDOWN);
@@ -555,10 +557,8 @@ test.describe("CodeMirror M1/S2 link, image, and thematic-break surface", () => 
         await clickLineText(page, lineWithText(page, startingText), startingText);
         const content = page.locator(".cm-content");
         await content.press(direction === "forward" ? "End" : "Home");
+        // 段落之间的空行是折叠的分隔行（不在光标序列里）：一次方向键直接落到分隔线块。
         await content.press(direction === "forward" ? "ArrowDown" : "ArrowUp");
-        if (direction === "forward") {
-          await content.press("ArrowDown");
-        }
 
         await expect(thematicBreak).toHaveAttribute("aria-selected", "true");
         await expect(thematicBreak).toHaveClass(/cm-md-thematic-break-widget--selected/u);
