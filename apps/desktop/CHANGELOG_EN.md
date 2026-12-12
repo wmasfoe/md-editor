@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.29.2 - 2026-12-12
+
+- Rebuilt the collapsed sidebar: the panel slides out as one sheet and the edge handle fades in, with no flight path. Fixed the handle not appearing on the first hover, clicks on the left edge being ignored while the sidebar animates, and the resting hit zone swallowing clicks at the editor's left edge
+- Collapse announcements and focus hand-back are reliable now: every collapse is announced, and focus no longer falls back to the top of the page when it sat on the title-bar collapse button, the drawer overlay or the edge handle; with no document open it lands on the edge handle
+- Hover and keyboard-selected backgrounds are back in menus and lists: the title-bar "More actions" and document-metric menus highlight the active item again, and the current file-tree row, search hit and outline item show their selected capsule
+- The current file row shows a visible focus ring when reached with the keyboard
+- The code block toolbar is localised (Select / Copy / Copied / Copy failed) and the copy status clears itself after about 1.5 seconds
+- The narrow-window drawer closes with Escape, and keyboard focus no longer escapes into the dimmed editor behind the overlay
+- The image viewer's close button now sits below the title bar instead of covering the top-bar buttons
+- The mode toggle announces the action only, without contradicting a pressed state
+- Image assets can be renamed from the file tree, and the asset preview follows renames and deletes
+
 ## 0.29.1 - 2026-12-10 (#353)
 
 - Settings field labels no longer collapse to one character per line; long hints such as Endpoint and the image asset directory stay on one line and fixed-width controls are back to 220px
