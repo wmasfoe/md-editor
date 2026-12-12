@@ -167,6 +167,11 @@ export const WYSIWYG_DOMAIN_MEMBERS = {
     "head-level-control.ts",
     "virtual-trailing-line.ts",
     "prose-hard-break.ts",
+    // 顶层正文 Enter 分段与段距折叠（事项 69）：结构判定 / Enter 与反演 / 操作身份 / 装饰导航。
+    "prose-block.ts",
+    "prose-enter.ts",
+    "prose-pending.ts",
+    "prose-separator.ts",
   ],
   input: [
     "plain-text-input.ts",

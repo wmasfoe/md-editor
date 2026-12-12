@@ -46,6 +46,8 @@ import {
   trackedProseHardBreakField,
 } from "./editing/prose-hard-break.ts";
 import { proseHardBreakPresentationExtension } from "./projections/hard-break-projection.ts";
+import { proseEnterExtension } from "./editing/prose-enter.ts";
+import { proseSeparatorExtension } from "./editing/prose-separator.ts";
 
 export function createWysiwygProjectionExtensions(
   features: readonly WysiwygProjectionFeature[],
@@ -110,6 +112,14 @@ export function createWysiwygProjectionExtensions(
     // 两者都是独立 ViewPlugin，不进 layoutDecorations → 不参与 G004 map-vs-rebuild 判定。
     focusModeExtension,
     typewriterModeExtension,
+    // 顶层正文的 Enter 分段手感（事项 69）：段落分隔折叠成段距、折叠行不可停靠、
+    // 紧跟新分段的一次 Backspace 完整回到 Enter 之前。只覆盖顶层普通正文段 ——
+    // 引用 / 列表 / 标题 / 表格 / 代码 / MDX / 源码模式各自保持既有行为。
+    // 装配位置有意义：排在 `createMarkdownStructuredCommandExtensions()`（列表 / 引用 /
+    // 表格 / 原子）之后，结构命令先命中；排在 `virtualTrailingLineExtension`（文末虚拟行）
+    // 之前，本项不接管时文末虚拟行仍能兜底。
+    proseEnterExtension,
+    proseSeparatorExtension,
     virtualTrailingLineExtension,
   ];
 }

@@ -329,10 +329,14 @@ test.describe("Mermaid 图表查看与编辑解耦", () => {
     await openFullApp(page);
     await loadDoc(page, PROSE_DOC);
 
+    // 顶层正文的 Enter 现在写出段落分隔（见 docs/agent/specs/
+    // prose_paragraph_enter_and_separator_spec.md）；本用例守的是「列表 Enter 仍是续行、
+    // 区块级 Enter 没有被换成整块 keymap」，两半各自独立重载文档以免偏移相互影响。
     await setCaret(page, PROSE_DOC.indexOf("段落一。") + "段落一。".length);
     await page.keyboard.press("Enter");
-    expect(await readDoc(page)).toContain("段落一。\n");
+    expect(await readDoc(page)).toContain("段落一。\n\n");
 
+    await loadDoc(page, PROSE_DOC);
     await setCaret(page, PROSE_DOC.indexOf("- 项目一") + "- 项目一".length);
     await page.keyboard.press("Enter");
     expect(await readDoc(page)).toContain("- 项目一\n- ");
