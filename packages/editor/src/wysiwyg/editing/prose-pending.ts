@@ -74,26 +74,32 @@ function mapChain(chain: ProseEnterChain, changes: ChangeDesc): ProseEnterChain 
   };
 }
 
-/** 链要求的整体换行原文（`firstBreaks + ones` 条连续换行）。 */
-export function chainBreaks(state: EditorState, chain: ProseEnterChain): string {
-  return state.lineBreak.repeat(chain.firstBreaks + chain.ones);
-}
-
-/** 链覆盖区间的结束位置（不含）。 */
-export function chainEnd(state: EditorState, chain: ProseEnterChain): number {
-  return chain.gapStart + chainBreaks(state, chain).length;
-}
-
-/** 链的换行字节是否仍是本次写入的那一串（且从一条行末开始）。 */
+/**
+ * 链的换行字节是否仍是本次写入的那一串（且从一条行末开始）。
+ *
+ * **常数开销、零分配**：不 `repeat` 出整段换行字符串、也不 `sliceDoc` 整段区间（长链上那等于
+ * 每次事务都分配并读一条几百字符的字符串）。CodeMirror 的 `Text` 内部只把 `\n` 当行分隔
+ * （`\r\n` / `\r` 在入文档时就已归一，`state.lineBreak` 恒为 `"\n"`），因此
+ * 「`[gapStart, end)` 整段都是逻辑换行」等价于：
+ *
+ * 1. `gapStart` 落在一条行的行末；`end` 落在一条行的行首；
+ * 2. 两条行的**行号差**恰好等于换行条数（中间每一行因此都是空行）。
+ *
+ * 两个条件一起还蕴含区间长度恰好是 `换行条数 × lineBreak.length`，无需比较字符内容。
+ */
 export function chainBytesIntact(state: EditorState, chain: ProseEnterChain): boolean {
-  const end = chainEnd(state, chain);
-  if (chain.gapStart < 0 || end > state.doc.length || chain.ones < 0) {
+  const doc = state.doc;
+  const total = chain.firstBreaks + chain.ones;
+  const end = chain.gapStart + total * state.lineBreak.length;
+  if (chain.gapStart < 0 || chain.ones < 0 || end > doc.length) {
     return false;
   }
-  if (state.sliceDoc(chain.gapStart, end) !== chainBreaks(state, chain)) {
+  const startLine = doc.lineAt(chain.gapStart);
+  if (startLine.to !== chain.gapStart) {
     return false;
   }
-  return state.doc.lineAt(chain.gapStart).to === chain.gapStart;
+  const endLine = doc.lineAt(end);
+  return endLine.from === end && endLine.number - startLine.number === total;
 }
 
 /** 首条 run 在区间里的起点：段末布局在前端，段首布局在 1 段之后。 */
@@ -162,15 +168,21 @@ export const proseEnterChainsField = StateField.define<readonly ProseEnterChain[
     return [];
   },
   update(chains, transaction) {
-    const mapped = transaction.docChanged
-      ? chains.map((chain) => mapChain(chain, transaction.changes))
-      : chains;
-    let next = mapped.filter((chain) => chainBytesIntact(transaction.state, chain));
+    // 本次命令写回的整份集合（Enter / Backspace）：坐标已是新文档坐标，直接以它为准，
+    // 不再映射旧集合（省掉一次与按键次数无关、但完全可以避免的遍历）。
+    let replacement: readonly ProseEnterChain[] | null = null;
     for (const effect of transaction.effects) {
       if (effect.is(setProseEnterChainsEffect)) {
-        next = effect.value.filter((chain) => chainBytesIntact(transaction.state, chain));
+        replacement = effect.value;
       }
     }
+    // 只移动光标 / 与链无关的事务：**一个字节都不核对**，直接返回旧字段
+    // （长连按之后仅移动光标不该再触碰整条链）。
+    if (replacement === null && !transaction.docChanged) {
+      return chains;
+    }
+    const mapped = replacement ?? chains.map((chain) => mapChain(chain, transaction.changes));
+    const next = mapped.filter((chain) => chainBytesIntact(transaction.state, chain));
     const changed =
       next.length !== chains.length || next.some((chain, index) => chain !== chains[index]);
     return changed ? next : chains;

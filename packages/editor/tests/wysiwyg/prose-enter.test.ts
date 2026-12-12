@@ -9,7 +9,7 @@ import { defaultKeymap, history, insertNewlineAndIndent, redo, undo } from "@cod
 import { markdown } from "@codemirror/lang-markdown";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { provideWysiwygDiagnostics, WysiwygDiagnostics } from "../../src/diagnostics.ts";
 import { M1_MARKDOWN_EXTENSIONS } from "../../src/markdown/extensions.ts";
 import { markdownRangeIndexField } from "../../src/markdown/range-index.ts";
@@ -42,6 +42,19 @@ import {
  * 极不稳定；而分段语义本身是 `EditorState → 计划 → 单个事务` 的纯函数，直接断言计划与事务
  * 结果既精确又不依赖事件模拟。键位优先级另有一条顺序断言（`describe("键位装配")`）。
  */
+
+/** 统计「跨越整条链」的 `sliceDoc` 调用次数（旧实现每次事务都会整段读一次）。 */
+function spanningReads(spy: { mock: { calls: unknown[][] } }, chainLength: number): number {
+  let count = 0;
+  for (const call of spy.mock.calls) {
+    const from = call[0] as number;
+    const to = (call[1] as number | undefined) ?? from;
+    if (to - from >= chainLength) {
+      count += 1;
+    }
+  }
+  return count;
+}
 
 function createHarness(doc: string, cursor = doc.length, mode: "wysiwyg" | "source" = "wysiwyg") {
   const diagnostics = new WysiwygDiagnostics();
@@ -684,6 +697,60 @@ describe("连续 Enter 的紧凑链：次数不设上限，容量只限制「不
     expect(harness.pressBackspace()).toBe(true);
     expect(harness.state.doc.toString()).not.toBe(before);
     expect(harness.caret()).toBeLessThan(caret);
+    harness.destroy();
+  });
+});
+
+describe("长链的性能边界：选择事务不读链字节，真实改写只做行号核验", () => {
+  it("120 次连按：移动光标不触碰整条链，键入改写也只做常数核验", () => {
+    const harness = createHarness("123", 3);
+    for (let index = 0; index < 120; index += 1) {
+      expect(harness.pressEnter()).toBe(true);
+    }
+    const chains = proseEnterChains(harness.state);
+    expect(chains).toHaveLength(1);
+    const chain = chains[0];
+    const chainLength = chain.firstBreaks + chain.ones;
+    expect(harness.state.doc.length).toBe(3 + chainLength);
+
+    const sliceDoc = vi.spyOn(EditorState.prototype, "sliceDoc");
+    try {
+      // 只移动光标（不改文档）：链一个字节都不该读，且字段原样保留。
+      harness.view.dispatch({ selection: EditorSelection.single(5) });
+      expect(spanningReads(sliceDoc, chainLength)).toBe(0);
+      expect(proseEnterChains(harness.state)).toEqual(chains);
+
+      // 真实改写（在链中间插入内容）：链退役，同样不整段切片。
+      sliceDoc.mockClear();
+      harness.view.dispatch({
+        changes: { from: chain.gapStart + 1, insert: "Z" },
+        selection: EditorSelection.single(chain.gapStart + 1),
+        userEvent: "input.type",
+      });
+      expect(proseEnterChains(harness.state)).toHaveLength(0);
+      expect(spanningReads(sliceDoc, chainLength)).toBe(0);
+    } finally {
+      sliceDoc.mockRestore();
+    }
+    harness.destroy();
+  });
+
+  it("undo 之后链连同几何一起回来（真实改写仍安全）", () => {
+    const harness = createHarness("123", 3);
+    for (let index = 0; index < 9; index += 1) {
+      expect(harness.pressEnter()).toBe(true);
+    }
+    const chain = proseEnterChains(harness.state)[0];
+    const before = harness.state.doc.toString();
+    harness.view.dispatch({
+      changes: { from: chain.gapStart + 1, insert: "Z" },
+      selection: EditorSelection.single(chain.gapStart + 1),
+      userEvent: "input.type",
+    });
+    expect(proseEnterChains(harness.state)).toHaveLength(0);
+    expect(undo(harness.view)).toBe(true);
+    expect(harness.state.doc.toString()).toBe(before);
+    expect(proseEnterChains(harness.state)).toHaveLength(1);
     harness.destroy();
   });
 });

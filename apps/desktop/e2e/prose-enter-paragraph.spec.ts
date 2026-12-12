@@ -501,6 +501,33 @@ test.describe("顶层正文 Enter 分段（真实键盘 / 鼠标）", () => {
     }
   });
 
+  test("长链勘验：120 次连按后仅移动光标不改变链，回到 frontier 仍逐步退完", async ({ page }) => {
+    await openApp(page);
+    await loadDoc(page, "123");
+    await setCaret(page, 3);
+    const snapshots = [{ doc: "123", caret: 3 }];
+    for (let index = 0; index < 120; index += 1) {
+      await page.keyboard.press("Enter");
+      snapshots.push(await docAndCaret(page));
+    }
+    const frontier = snapshots.at(-1)!.caret;
+    expect(frontier).toBe(124);
+    // 只移动光标（选择事务，不改文档）：往返若干次，源码与链都不变。
+    for (let round = 0; round < 5; round += 1) {
+      await setCaret(page, 0);
+      await setCaret(page, frontier);
+    }
+    expect(await readDoc(page)).toBe(snapshots.at(-1)!.doc);
+    expect(await selectionHead(page)).toBe(frontier);
+    // 回到 frontier 逐步退格：每一步仍落回上一份快照。
+    for (let index = 120; index > 0; index -= 1) {
+      await page.keyboard.press("Backspace");
+      const now = await docAndCaret(page);
+      expect(now.doc, `第 ${index} 次退格`).toBe(snapshots[index - 1].doc);
+      expect(now.caret, `第 ${index} 次退格落点`).toBe(snapshots[index - 1].caret);
+    }
+  });
+
   test("缺陷 3：硬换行反斜杠前后的三种落点与一次退格（手写反斜杠字节不变）", async ({ page }) => {
     await openApp(page);
     const hardBreak = "A\\\nB";
