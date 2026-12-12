@@ -206,10 +206,10 @@ test.describe("#3 当前打开文件行键盘聚焦有可见指示（WCAG 2.4.7�
   });
 });
 
-test.describe("#5 窄窗（<960px）抽屉：Esc 关闭、主区 inert、焦点回入口", () => {
+test.describe("#5 窄窗（<960px）抽屉：Esc 关闭、主区 inert、焦点不落 body", () => {
   test.use({ viewport: { width: 880, height: 700 } });
 
-  test("Esc 关闭抽屉、主区解除 inert、焦点落回侧栏入口", async ({ page }) => {
+  test("Esc 关闭抽屉、主区解除 inert、焦点交给编辑器而非 body", async ({ page }) => {
     await openFixturesWorkspace(page);
     const editorSection = page.locator('section[aria-label="Markdown 编辑器"]');
     const aside = page.locator("aside").first();
@@ -235,7 +235,16 @@ test.describe("#5 窄窗（<960px）抽屉：Esc 关闭、主区 inert、焦点�
     await page.keyboard.press("Escape");
     await expect(aside, "Esc 必须关闭抽屉（#5 回归）").toHaveAttribute("aria-hidden", "true");
     await expect(editorSection, "关闭后主区必须解除 inert").not.toHaveAttribute("inert");
-    await expect(page.locator('[data-testid="title-bar-sidebar-toggle"]')).toBeFocused();
+    // 焦点去向归 `sidebar-focus.ts` + `SidebarCollapseAnnouncer` 统一所有（#357 引入）：
+    // 折叠后顶栏「收起侧栏」按钮直接不渲染，因此「回到侧栏入口」在折叠态没有落点，
+    // 契约改为「交给编辑器，永不落 body」——这里按新契约断言，比原来只盯一颗按钮更严。
+    await expect
+      .poll(() => page.evaluate(() => document.activeElement?.className ?? ""))
+      .toContain("cm-content");
+    expect(
+      await page.evaluate(() => document.activeElement === document.body),
+      "收起后焦点不得停在 body（#5 回归）",
+    ).toBe(false);
   });
 });
 
