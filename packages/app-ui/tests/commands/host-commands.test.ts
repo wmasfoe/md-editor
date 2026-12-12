@@ -150,6 +150,9 @@ describe("createHostCommandsFeature", () => {
       { document: undefined as never, actions: {} },
       "command-palette",
     );
+    // registry 固定用 en-US collation 排序（不跟随进程 locale），断言必须同一口径，
+    // 否则在 zh_CN 等 locale 下会误报失败。
+    const collator = new Intl.Collator("en-US");
 
     expect(palette.map((command) => command.id).toSorted()).toEqual(
       listed.map((command) => command.id).toSorted(),
@@ -159,9 +162,9 @@ describe("createHostCommandsFeature", () => {
       const previous = palette[index - 1];
       const current = palette[index];
       const ordered =
-        (previous.group ?? "").localeCompare(current.group ?? "") < 0 ||
-        ((previous.group ?? "").localeCompare(current.group ?? "") === 0 &&
-          previous.title.localeCompare(current.title) <= 0);
+        collator.compare(previous.group ?? "", current.group ?? "") < 0 ||
+        (collator.compare(previous.group ?? "", current.group ?? "") === 0 &&
+          collator.compare(previous.title, current.title) <= 0);
       expect(ordered, `${previous.id} 应排在 ${current.id} 之前`).toBe(true);
     }
     // 注册顺序（file.* 打头）不得泄漏到面板顺序里（"AI" 组排最前）
