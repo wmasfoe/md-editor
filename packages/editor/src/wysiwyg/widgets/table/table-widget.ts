@@ -16,12 +16,13 @@ import {
   insertTableColumn,
   setTableColumnAlignment,
 } from "../../editing/table-editing.ts";
-import { openTableMenu, closeTableMenu } from "./dom.ts";
+import { closeTableMenu, insertCellLineBreak, openTableMenu, setCellEditorText } from "./dom.ts";
 import { buildTableWidgetSkeleton } from "./dom-build.ts";
 import {
   editingCellByDom,
   addressFromCell,
   commitCellOnFocusOut,
+  extractCellEditorText,
   flushCellCommit,
   hasUncommittedCellInput,
   sourceCellText,
@@ -311,8 +312,9 @@ export class TableGridWidget extends WidgetType {
       for (const cell of selected) {
         const row = cell.dataset.rowKind === "header" ? 0 : Number(cell.dataset.rowIndex) + 1;
         const col = Number(cell.dataset.colIndex);
-        const text =
-          cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor")?.innerText ?? "";
+        // 与单元格提交共用同一棵 DOM 遍历：只有真实换行节点在复制时输出空格；
+        // 代码/转义/链接目的地里的字面 `<br>` 保持原样，也不泄露临时光标锚点。
+        const text = extractCellEditorText(cell, { lineBreak: "space" });
         const values = rows.get(row) ?? new Map<number, string>();
         values.set(col, text);
         rows.set(row, values);
@@ -399,6 +401,23 @@ export class TableGridWidget extends WidgetType {
       }
     };
 
+    /**
+     * 单元格内的 IME 组合态：三闸合一。
+     *
+     * `keyEvent.isComposing` = 真实浏览器 IME 键事件标志；`view.composing` = CM6 组合态；
+     * **compositionGuardRanges** = 渲染层 `domEventObservers(compositionstart)` →
+     * `startWysiwygCompositionGuardEffect` 设的选区护栏（E19 的 `setCompositionActive` seam
+     * 正是走这条路径）。三者与 CM6 腿 `canEscapeBracket` 对称，Enter / Tab 共用同一判定，
+     * 避免两条腿各自演化（「防提取逻辑漂移」）。
+     */
+    const isCellComposing = (keyEvent: KeyboardEvent): boolean => {
+      if (keyEvent.isComposing || view.composing) {
+        return true;
+      }
+      const projection = view.state.field(wysiwygProjectionField, false);
+      return (projection?.compositionGuardRanges.length ?? 0) > 0;
+    };
+
     const keydown: EventListener = (event) => {
       const keyEvent = event as KeyboardEvent;
       const cell = cellElementFromEvent(event);
@@ -406,8 +425,21 @@ export class TableGridWidget extends WidgetType {
         return;
       }
       if (keyEvent.key === "Enter") {
+        // IME 组合中的 Enter 属于输入法（选词 / 上屏），一律放行原生行为：
+        // 否则组合期的上屏键会被当成「提交并跳格」，输入法候选框直接丢字。
+        if (isCellComposing(keyEvent)) {
+          return;
+        }
         keyEvent.preventDefault();
         keyEvent.stopPropagation();
+        if (keyEvent.shiftKey && !keyEvent.altKey && !keyEvent.metaKey && !keyEvent.ctrlKey) {
+          // 单元格内换行：GFM 表格唯一合法的表示是内联 `<br>`，源码保持一条物理行。
+          // 只拦「无其它修饰键的 Shift+Enter」；Ctrl/Cmd/Alt(+Shift)+Enter 保持既有回车行为。
+          const editor =
+            cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor") ?? cell;
+          insertCellLineBreak(editor);
+          return;
+        }
         flushCellCommit(view, wrapper, cell, currentValue().recordId);
         // 最后一行 Enter：退出表格并在下方新增段落续写正文（不再卡在单元格里）。
         const address = addressFromCell(cell, currentValue().recordId);
@@ -434,12 +466,11 @@ export class TableGridWidget extends WidgetType {
         // 设的选区护栏（E19 的 setCompositionActive seam 正是走这条路径）——
         // 三者与 CM6 腿 `canEscapeBracket` 对称（评审原文：“and the cell equivalent of
         // compositionGuardRanges”）。
-        const projection = view.state.field(wysiwygProjectionField, false);
-        const compositionGuarded = (projection?.compositionGuardRanges.length ?? 0) > 0;
-        // 三闸合一的**真实值**：既用于早退，也作为 arbiter 的 composing 输入。
-        // 不得只传 `keyEvent.isComposing`：早退之后它恒为 false，会丢掉
-        // `view.composing` / `compositionGuardRanges` 两条闸的信息（信息丢失型 smell）。
-        const composing = keyEvent.isComposing || view.composing || compositionGuarded;
+        // 三闸合一的**真实值**（与 Enter 腿共用同一个判定函数）：既用于早退，
+        // 也作为 arbiter 的 composing 输入。不得只传 `keyEvent.isComposing`：早退之后
+        // 它恒为 false，会丢掉 `view.composing` / `compositionGuardRanges` 两条闸的信息
+        // （信息丢失型 smell）。
+        const composing = isCellComposing(keyEvent);
         if (composing) {
           // 组合期：**阻断我方链**（Tab 不得冒泡进 CM6 keymap，轮1 concern-6 的 dispatch 级契约前置保障），
           // 并**消费该键**（preventDefault）。
@@ -557,7 +588,7 @@ export class TableGridWidget extends WidgetType {
           const editor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor");
           const originalText = sourceCellText(currentValue(), address);
           if (editor) {
-            editor.textContent = originalText;
+            setCellEditorText(editor, originalText);
           } else {
             cell.textContent = originalText;
           }
@@ -712,7 +743,7 @@ export class TableGridWidget extends WidgetType {
     headerCells.forEach((cell, index) => {
       const editor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor");
       if (editor && dom.ownerDocument.activeElement !== editor) {
-        editor.textContent = this.value.headerCells[index] ?? "";
+        setCellEditorText(editor, this.value.headerCells[index] ?? "");
       } else if (!editor && dom.ownerDocument.activeElement !== cell) {
         cell.textContent = this.value.headerCells[index] ?? "";
       }
@@ -723,7 +754,7 @@ export class TableGridWidget extends WidgetType {
       cells.forEach((cell, colIndex) => {
         const editor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor");
         if (editor && dom.ownerDocument.activeElement !== editor) {
-          editor.textContent = sourceRow[colIndex] ?? "";
+          setCellEditorText(editor, sourceRow[colIndex] ?? "");
         } else if (!editor && dom.ownerDocument.activeElement !== cell) {
           cell.textContent = sourceRow[colIndex] ?? "";
         }

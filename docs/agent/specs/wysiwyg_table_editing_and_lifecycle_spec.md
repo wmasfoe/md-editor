@@ -72,3 +72,28 @@
 - 单测 `packages/editor/tests/wysiwyg/widgets/table-overflow.test.ts`（判定口径与状态同步）；
 - e2e `apps/desktop/e2e/codemirror-m3-table-overflow.spec.ts`（编辑区无横向滚动、手柄可点、
   列宽拖拽生效且不写源码、窗口变窄后状态切换）。
+
+### 6. 单元格内换行不变量（Shift+Enter → 内联 `<br>`）
+
+GFM 表格的一行只能是**一条物理行**，单元格里的换行唯一合法表示是内联 `<br>`。
+因此「单元格内换行」不是源码换行，而是**内联 HTML 标记**，读写两侧必须共用一套口径：
+
+- **写**：`Shift+Enter`（无 Ctrl/Cmd/Alt 修饰）只在单元格编辑区光标处插入
+  `<br data-md-cell-line-break>`，**不派发源码事务**；提交仍由 Enter / Tab / 失焦触发。
+  普通 Enter（末行退出表格）、Tab 仲裁、`Ctrl/Cmd/Alt(+Shift)+Enter` 的既有行为不变。
+- **读**：源码里的 `<br>` / `<br/>` / `<br />`（大小写不敏感、**无属性**）渲染为真实换行元素；
+  识别走仓库同一个 Lezer 解析器（`splitCellSource`），因此代码 span、转义、链接目的地、
+  `&lt;br&gt;` 字面实体、带属性 `<br class="…">` 都**不是**换行。
+- **提交保真**：抽取（`extractCellEditorText`）把换行元素回收成**源码原拼写**
+  （`<br />` 不会被改写成 `<br>`），因此「只改相邻文字」是零字节变更；
+  浏览器 filler `<br>` 与粘贴/输入法带入的裸换行仍按基线压成空格。
+- **光标占位**：换行后插入的锚点（`.cm-md-table-widget__cell-caret-anchor`）里，
+  占位元素带 `data-md-cell-caret-placeholder` 且不可编辑；序列化只剔除该元素，
+  用户在锚点内输入的字符（**包括用户自己的零宽空格**）必须逐字节保留，也不得泄漏进 TSV 复制。
+- **IME**：组合期 Enter 与 Tab 共用同一「三闸」判定（`keyEvent.isComposing` /
+  `view.composing` / `compositionGuardRanges`），组合期不提交、不跳格、不插换行。
+
+回归锁：
+- 单测 `packages/editor/tests/wysiwyg/table-cell-line-break.test.ts`；
+- 编译器 `packages/compiler/tests/table-cell-line-break.test.ts`（导出 HTML 侧保真）；
+- e2e `apps/desktop/e2e/table-cell-line-break.spec.ts`（真实键盘 + DOM 行盒）。
