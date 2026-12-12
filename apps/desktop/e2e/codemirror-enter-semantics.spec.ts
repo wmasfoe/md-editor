@@ -1,6 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
 import { MOD_KEY } from "./editor-e2e-helpers";
 
+/** 重做键：CodeMirror 默认键位在 macOS 是 Mod-Shift-z，其它平台是 Mod-y（既有 spec 同款）。 */
+const REDO_KEY = process.platform === "darwin" ? "Meta+Shift+z" : "Control+y";
+
 /**
  * Enter / Shift+Enter 块级语义的桌面 E2E（真实键盘输入）。
  *
@@ -1210,7 +1213,7 @@ test.describe("Enter / Shift+Enter 块级语义（桌面 e2e 壳）", () => {
     expect(await caret(page)).toBe(5);
     const afterUndo = await lineMetrics(page);
     expect(Math.abs(afterUndo[4].top - afterEnter[4].top)).toBeLessThanOrEqual(0.5);
-    await page.keyboard.press(`${MOD_KEY}+Shift+z`);
+    await page.keyboard.press(REDO_KEY);
     expect(await readDoc(page)).toBe("123\n\nX\n\n456");
     expect(await caret(page)).toBe(6);
 
