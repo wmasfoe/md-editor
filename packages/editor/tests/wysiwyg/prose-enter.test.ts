@@ -5,7 +5,7 @@ if (typeof Range !== "undefined" && !Range.prototype.getClientRects) {
   Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
   Range.prototype.getBoundingClientRect = () => new DOMRect();
 }
-import { defaultKeymap, history, redo, undo } from "@codemirror/commands";
+import { defaultKeymap, history, insertNewlineAndIndent, redo, undo } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
@@ -504,8 +504,168 @@ describe("键位装配：Enter / Backspace 的派发顺序", () => {
   });
 });
 
-describe("Enter 计划对文档的映射（不依赖语法树的长解析）", () => {
-  it("计划给出插入区间、换行条数与块下方落点", () => {
+describe("缺陷 1：段首插段后，下方已有段与手写空行的几何稳定", () => {
+  it("123\\n\\n|456：本次结构分隔是光标下一行，键入首字后交回结构规则", () => {
+    const harness = createHarness("123\n\n456", 5);
+    expect(harness.pressEnter()).toBe(true);
+    expect(harness.state.doc.toString()).toBe("123\n\n\n\n456");
+    expect(harness.caret()).toBe(5);
+    // 结构规则折第 2 行；本次结构分隔是光标（第 3 行）紧下面的第 4 行。
+    expect(isProseSeparatorLine(harness.state, 2)).toBe(true);
+    expect(pendingSeparatorLines(harness.state)).toEqual([harness.state.doc.line(4).from]);
+    harness.type("X");
+    expect(harness.state.doc.toString()).toBe("123\n\nX\n\n456");
+    // 键入后两段间隙各自折叠 —— 与键入前折的是**同一行**，所以 456 的行顶不变。
+    expect(pendingSeparatorLines(harness.state)).toEqual([]);
+    expect(isProseSeparatorLine(harness.state, 2)).toBe(true);
+    expect(isProseSeparatorLine(harness.state, 4)).toBe(true);
+    harness.destroy();
+  });
+
+  it("|456（文首）：同样只折光标下一行", () => {
+    const harness = createHarness("456", 0);
+    expect(harness.pressEnter()).toBe(true);
+    expect(harness.state.doc.toString()).toBe("\n\n456");
+    expect(pendingSeparatorLines(harness.state)).toEqual([1]);
+    harness.type("X");
+    expect(harness.state.doc.toString()).toBe("X\n\n456");
+    expect(pendingSeparatorLines(harness.state)).toEqual([]);
+    expect(isProseSeparatorLine(harness.state, 2)).toBe(true);
+    harness.destroy();
+  });
+
+  it("123\\n\\n\\n|456：用户手写的空行保持整行高，只折本次结构分隔", () => {
+    const harness = createHarness("123\n\n\n456", 6);
+    expect(harness.pressEnter()).toBe(true);
+    expect(harness.state.doc.toString()).toBe("123\n\n\n\n\n456");
+    expect(harness.caret()).toBe(6);
+    // 第 2 行是结构分隔，第 3 行是用户手写的空行（不折），本次结构分隔是第 5 行。
+    expect(isProseSeparatorLine(harness.state, 2)).toBe(true);
+    expect(isProseSeparatorLine(harness.state, 3)).toBe(false);
+    expect(pendingSeparatorLines(harness.state)).toEqual([harness.state.doc.line(5).from]);
+    harness.destroy();
+  });
+
+  it("> 123\\n\\n|456：引用与正文之间的空行不折，只折本次结构分隔", () => {
+    const harness = createHarness("> 123\n\n456", 7);
+    expect(harness.pressEnter()).toBe(true);
+    expect(harness.state.doc.toString()).toBe("> 123\n\n\n\n456");
+    expect(harness.caret()).toBe(7);
+    expect(isProseSeparatorLine(harness.state, 2)).toBe(false);
+    expect(pendingSeparatorLines(harness.state)).toEqual([harness.state.doc.line(4).from]);
+    harness.destroy();
+  });
+});
+
+describe("缺陷 2：连续 Enter 与逐次 Backspace 互逆", () => {
+  const cases: Array<{ name: string; doc: string; cursor: number; enters: number }> = [
+    { name: "文末 2 次", doc: "123", cursor: 3, enters: 2 },
+    { name: "文末 3 次", doc: "123", cursor: 3, enters: 3 },
+    { name: "两段之间 2 次", doc: "123\n\n456", cursor: 3, enters: 2 },
+    { name: "两段之间 3 次", doc: "123\n\n456", cursor: 3, enters: 3 },
+    { name: "有手写空行 2 次", doc: "123\n\n\n456", cursor: 3, enters: 2 },
+    { name: "文首段首 2 次", doc: "123", cursor: 0, enters: 2 },
+    { name: "第二段段首 2 次", doc: "123\n\n456", cursor: 5, enters: 2 },
+  ];
+  it.each(cases)("$name", (item) => {
+    const harness = createHarness(item.doc, item.cursor);
+    for (let index = 0; index < item.enters; index += 1) {
+      expect(harness.pressEnter(), `第 ${index + 1} 次 Enter`).toBe(true);
+    }
+    expect(harness.state.doc.toString()).not.toBe(item.doc);
+    for (let index = 0; index < item.enters; index += 1) {
+      expect(harness.pressBackspace(), `第 ${index + 1} 次 Backspace`).toBe(true);
+    }
+    expect(harness.state.doc.toString()).toBe(item.doc);
+    expect(harness.caret()).toBe(item.cursor);
+    harness.destroy();
+  });
+
+  it("键入首字后撤销：身份随可逆历史效果回来，一次退格仍回到 Enter 之前", () => {
+    const harness = createHarness("123", 3);
+    harness.pressEnter();
+    harness.type("X");
+    expect(harness.state.doc.toString()).toBe("123\n\nX");
+    expect(undo(harness.view)).toBe(true);
+    expect(harness.state.doc.toString()).toBe("123\n\n");
+    expect(harness.pressBackspace()).toBe(true);
+    expect(harness.state.doc.toString()).toBe("123");
+    expect(harness.caret()).toBe(3);
+    harness.destroy();
+  });
+
+  it("段首插段后键入首字：身份退役，撤销后仍可一次退格还原", () => {
+    const harness = createHarness("123\n\n456", 5);
+    harness.pressEnter();
+    harness.type("X");
+    expect(harness.state.doc.toString()).toBe("123\n\nX\n\n456");
+    expect(undo(harness.view)).toBe(true);
+    expect(harness.state.doc.toString()).toBe("123\n\n\n\n456");
+    expect(harness.caret()).toBe(5);
+    expect(harness.pressBackspace()).toBe(true);
+    expect(harness.state.doc.toString()).toBe("123\n\n456");
+    expect(harness.caret()).toBe(5);
+    harness.destroy();
+  });
+
+  it("在新段里键入首字后先删字：身份仍在，再退格仍回到 Enter 之前", () => {
+    const harness = createHarness("123", 3);
+    harness.pressEnter();
+    harness.type("X");
+    expect(proseBackspacePlan(harness.state)).toBeNull();
+    // 模拟原生退格删掉首字（本 harness 只驱动本模块的命令）。
+    harness.view.dispatch({
+      changes: { from: 5, to: 6, insert: "" },
+      selection: EditorSelection.single(5),
+      userEvent: "delete.backward",
+    });
+    expect(harness.pressBackspace()).toBe(true);
+    expect(harness.state.doc.toString()).toBe("123");
+    expect(harness.caret()).toBe(3);
+    harness.destroy();
+  });
+});
+
+describe("缺陷 3：硬换行的反斜杠与换行之间按 Enter", () => {
+  const HARD_BREAK = "A\\\nB";
+
+  it("反斜杠之前（offset 1）交回原生：不改写手写反斜杠", () => {
+    const harness = createHarness(HARD_BREAK, 1);
+    expect(proseEnterPlan(harness.state)).toBeNull();
+    harness.destroy();
+  });
+
+  it("反斜杠之后、换行之前（offset 2）：字节与原生一致，光标进新段并可一次退格还原", () => {
+    const harness = createHarness(HARD_BREAK, 2);
+    expect(harness.pressEnter()).toBe(true);
+    // 字节与原生 Enter 完全一致：手写反斜杠与它后面的换行都在。
+    expect(harness.state.doc.toString()).toBe("A\\\n\nB");
+    // 光标落在新段首字符之前，不再被不可停靠规则吸回上一行末尾。
+    expect(harness.caret()).toBe(4);
+    expect(isProseSeparatorLine(harness.state, 2)).toBe(true);
+    expect(harness.pressBackspace()).toBe(true);
+    expect(harness.state.doc.toString()).toBe(HARD_BREAK);
+    expect(harness.caret()).toBe(2);
+    harness.destroy();
+  });
+
+  it("换行之后（offset 3）：走既有原生换行，落点与几何同样正确", () => {
+    const harness = createHarness(HARD_BREAK, 3);
+    // 字面记录（`raw-fallback` 闭区间）仍覆盖到行尾，本模块不接管；原生行为必须保持正确。
+    expect(proseEnterPlan(harness.state)).toBeNull();
+    insertNewlineAndIndent({
+      state: harness.state,
+      dispatch: (transaction) => harness.view.dispatch(transaction),
+    });
+    expect(harness.state.doc.toString()).toBe("A\\\n\nB");
+    expect(harness.caret()).toBe(4);
+    expect(isProseSeparatorLine(harness.state, 2)).toBe(true);
+    harness.destroy();
+  });
+});
+
+describe("Enter 计划：插入区间、换行条数与光标落点", () => {
+  it("两段之间的段末", () => {
     const state = bareState("123\n\n456");
     const plan = proseEnterPlan(state, EditorSelection.single(3).main);
     expect(plan).not.toBeNull();
@@ -513,6 +673,13 @@ describe("Enter 计划对文档的映射（不依赖语法树的长解析）", (
     expect(plan!.insert).toBe("\n\n");
     expect(plan!.breaks).toBe(2);
     expect(plan!.caret).toBe(5);
-    expect(plan!.blockBelow).toBe(7);
+  });
+
+  it("段首：插入点即新段落点", () => {
+    const state = bareState("123\n\n456");
+    const plan = proseEnterPlan(state, EditorSelection.single(5).main);
+    expect(plan!.from).toBe(5);
+    expect(plan!.caret).toBe(5);
+    expect(plan!.breaks).toBe(2);
   });
 });

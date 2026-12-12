@@ -136,6 +136,32 @@ export function isBlankLineText(text: string): boolean {
   return text.trim().length === 0;
 }
 
+/**
+ * 光标是否正好夹在**硬换行的反斜杠与换行之间**（`A\` + 换行 + `B` 里反斜杠之后那一格）。
+ *
+ * 语法树把这个组合解析成行内 `HardBreak`，range-index 也给它一条 `raw-fallback` 记录（它确实
+ * 按原文显示）。这条记录会命中「字面块」判定，但这里不是块级字面块：段落照样可以在这里分段，
+ * 且字节与原生 Enter 完全一致（换行已经存在，只补另一条）—— 2026-12 修复：此前这种位置会
+ * 退回原生换行，原生落点又把光标停在分隔空行上、被不可停靠规则吸回上一行末尾。
+ *
+ * 只放行真正贴着硬换行反斜杠的这一侧：紧贴反斜杠之前、以及非硬换行（`\\` 转义）的位置保持
+ * 既有路径，不改任何其他硬换行规则。
+ */
+function caretBetweenHardBreakEscape(state: EditorState, pos: number, tree: Tree): boolean {
+  const lineBreak = state.lineBreak;
+  if (pos <= 0 || pos + lineBreak.length > state.doc.length) {
+    return false;
+  }
+  if (state.sliceDoc(pos - 1, pos) !== "\\") {
+    return false;
+  }
+  if (state.sliceDoc(pos, pos + lineBreak.length) !== lineBreak) {
+    return false;
+  }
+  const innermost = tree.resolveInner(pos, -1);
+  return innermost.name === "HardBreak" || innermost.parent?.name === "HardBreak";
+}
+
 /** 一个顶层普通正文段（`Document` 的直接 `Paragraph` 子块）。 */
 export interface ProseParagraph {
   readonly node: SyntaxNode;
@@ -151,14 +177,17 @@ export function proseParagraphAt(state: EditorState, pos: number): ProseParagrap
   if (state.field(editorModeField, false) === "source") {
     return null;
   }
-  if (insideLiteralRecord(state, pos)) {
-    return null;
-  }
   if (isBlankLineText(state.doc.lineAt(pos).text)) {
     return null;
   }
+  const literal = insideLiteralRecord(state, pos);
   const tree = syntaxTreeUpTo(state, pos);
   if (!tree) {
+    return null;
+  }
+  // 字面块（代码 / 表格 / HTML / MDX / Frontmatter…）里 Enter 不得切段；唯一例外是光标正
+  // 夹在硬换行的反斜杠与换行之间（见 `caretBetweenHardBreakEscape`）。
+  if (literal && !caretBetweenHardBreakEscape(state, pos, tree)) {
     return null;
   }
   const block = topLevelBlockAt(tree, pos);

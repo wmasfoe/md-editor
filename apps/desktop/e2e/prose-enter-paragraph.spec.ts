@@ -40,6 +40,15 @@ async function settle(page: Page): Promise<void> {
   );
 }
 
+/** 按文本找一条可视行（几何断言用）。 */
+function lineWith(boxes: readonly LineBox[], needle: string): LineBox {
+  const found = boxes.find((line) => line.text.startsWith(needle));
+  if (!found) {
+    throw new Error(`找不到可视行 ${needle}`);
+  }
+  return found;
+}
+
 async function lineBoxes(page: Page): Promise<readonly LineBox[]> {
   await settle(page);
   return page.evaluate(() =>
@@ -341,6 +350,135 @@ test.describe("顶层正文 Enter 分段（真实键盘 / 鼠标）", () => {
     await page.keyboard.press("Enter");
     // main 的既有标题语义：结束标题并落到下一行（不写段落分隔空行）。
     expect(await readDoc(page)).toBe("# 123\n");
+  });
+
+  test("缺陷 1：段首插段后，下方已有段与手写空行的几何都不跳（真实键盘）", async ({ page }) => {
+    await openApp(page);
+    const cases = [
+      { doc: "123\n\n456", caret: 5, label: "两段之间" },
+      { doc: "456", caret: 0, label: "文首" },
+      { doc: "> 123\n\n456", caret: 7, label: "引用之后" },
+    ] as const;
+    for (const item of cases) {
+      await loadDoc(page, item.doc);
+      await setCaret(page, item.caret);
+      await page.keyboard.press("Enter");
+      const beforeTyping = await lineBoxes(page);
+      const caretBefore = await caretRect(page);
+      await page.keyboard.type("X");
+      const afterTyping = await lineBoxes(page);
+      const caretAfter = await caretRect(page);
+      // 下方已有段的可视行顶：首字前后偏移 ≤ 0.5px。
+      expect(
+        Math.abs(lineWith(afterTyping, "456").top - lineWith(beforeTyping, "456").top),
+        `${item.label}：下方段行顶不得跳动`,
+      ).toBeLessThanOrEqual(0.5);
+      // 新段行顶：首字前后 ≤ 0.5px。
+      expect(
+        Math.abs(caretAfter!.top - caretBefore!.top),
+        `${item.label}：新段行顶不得跳动`,
+      ).toBeLessThanOrEqual(0.5);
+    }
+  });
+
+  test("缺陷 1：含手写空行时段首插段 —— 手写空行保持整行高且可停靠，只有本次结构分隔折叠", async ({
+    page,
+  }) => {
+    await openApp(page);
+    await loadDoc(page, "123\n\n\n456");
+    await setCaret(page, 6);
+    await page.keyboard.press("Enter");
+    expect(await readDoc(page)).toBe("123\n\n\n\n\n456");
+    expect(await selectionHead(page)).toBe(6);
+
+    const boxes = await lineBoxes(page);
+    const textLine = boxes.find((line) => line.text === "123")!;
+    const folded = boxes.filter((line) => line.separator !== null);
+    // 两条折叠行：结构分隔（第 2 行）与本次结构分隔（第 5 行）；第 3 行是用户手写的空行。
+    expect(folded).toHaveLength(2);
+    const blankLines = boxes.filter((line) => line.text.trim() === "");
+    expect(blankLines).toHaveLength(4);
+    const handwritten = blankLines[1];
+    expect(Math.abs(handwritten.height - textLine.height)).toBeLessThanOrEqual(0.5);
+    expect(handwritten.separator).toBeNull();
+    // 本次结构分隔（第 5 行）才是折叠的那一条，手写空行在它之前。
+    expect(blankLines[3].separator).not.toBeNull();
+    expect(blankLines[0].separator).not.toBeNull();
+
+    // 导航：↑ 先停在手写空行上（可停靠），再 ↑ 才跨过折叠行落到上一段行首
+    // （像素目标列为 0，所以是行首而不是段末）。
+    await page.keyboard.press("ArrowUp");
+    expect(await selectionHead(page)).toBe(5);
+    await page.keyboard.press("ArrowUp");
+    expect(await selectionHead(page)).toBe(0);
+  });
+
+  test("缺陷 2：连续 Enter 与逐次 Backspace 互逆（文末 / 两段之间 / 手写空行）", async ({
+    page,
+  }) => {
+    await openApp(page);
+    const cases = [
+      { doc: "123", caret: 3, enters: 2 },
+      { doc: "123", caret: 3, enters: 3 },
+      { doc: "123\n\n456", caret: 3, enters: 2 },
+      { doc: "123\n\n\n456", caret: 3, enters: 2 },
+      { doc: "123", caret: 0, enters: 2 },
+      { doc: "123\n\n456", caret: 5, enters: 2 },
+    ] as const;
+    for (const item of cases) {
+      await loadDoc(page, item.doc);
+      await setCaret(page, item.caret);
+      for (let index = 0; index < item.enters; index += 1) {
+        await page.keyboard.press("Enter");
+      }
+      expect(await readDoc(page)).not.toBe(item.doc);
+      for (let index = 0; index < item.enters; index += 1) {
+        await page.keyboard.press("Backspace");
+      }
+      // 同次数退格必须逐字节回到原字节与光标。
+      expect(await readDoc(page), `${JSON.stringify(item.doc)} ×${item.enters}`).toBe(item.doc);
+      expect(await selectionHead(page)).toBe(item.caret);
+    }
+  });
+
+  test("缺陷 2：键入首字后撤销，再退格仍完整回到 Enter 之前", async ({ page }) => {
+    await openApp(page);
+    for (const item of [
+      { doc: "123", caret: 3 },
+      { doc: "123\n\n456", caret: 5 },
+    ] as const) {
+      await loadDoc(page, item.doc);
+      await setCaret(page, item.caret);
+      await page.keyboard.press("Enter");
+      await page.keyboard.type("X");
+      await page.waitForTimeout(650);
+      await page.keyboard.press(`${MOD_KEY}+z`);
+      expect(await readDoc(page)).not.toBe(item.doc);
+      await page.keyboard.press("Backspace");
+      expect(await readDoc(page)).toBe(item.doc);
+      expect(await selectionHead(page)).toBe(item.caret);
+    }
+  });
+
+  test("缺陷 3：硬换行反斜杠前后的三种落点与一次退格（手写反斜杠字节不变）", async ({ page }) => {
+    await openApp(page);
+    const hardBreak = "A\\\nB";
+    const cases = [
+      { caret: 1, after: "A\n\\\nB", head: 2 },
+      { caret: 2, after: "A\\\n\nB", head: 4 },
+      { caret: 3, after: "A\\\n\nB", head: 4 },
+    ] as const;
+    for (const item of cases) {
+      await loadDoc(page, hardBreak);
+      await setCaret(page, item.caret);
+      await page.keyboard.press("Enter");
+      expect(await readDoc(page), `offset ${item.caret}`).toBe(item.after);
+      // 关键回归：光标不得被不可停靠规则吸回上一行末尾。
+      expect(await selectionHead(page), `offset ${item.caret} 落点`).toBe(item.head);
+      await page.keyboard.press("Backspace");
+      expect(await readDoc(page), `offset ${item.caret} 退格`).toBe(hardBreak);
+      expect(await selectionHead(page)).toBe(item.caret);
+    }
   });
 
   test("长文档：正文键入与滚动保持增量（不新增同步全文扫描）", async ({ page }) => {

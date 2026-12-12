@@ -19,6 +19,12 @@
  * 最后一行是「不写多余空行」的关键：光标正好落在一条已有换行的一侧时，那条换行本身就是
  * 两条分隔换行中的一条，再补两条就会写出 `123\n\n\n456`（多一条可停靠空行）。
  *
+ * ## 连续 Enter
+ *
+ * 在「本次 Enter 新建的空段」上再按 Enter，与 main 一样只写一条空行（字节完全一致），
+ * 但同样记下**本次身份** —— 否则连按两次 Enter 只能逐次退格还原一次（第二次退格退回
+ * 原生行为，只删一个换行）。身份只认「光标正是我上次留下的落点」，不凭空行形状推测来源。
+ *
  * ## 为什么 Backspace 要在这里反演
  *
  * 段落分隔被折叠成段距之后，原生 Backspace 只会删掉一个换行，留下一个半拆开的中间态
@@ -43,10 +49,10 @@ import {
   addProseEnterEntryEffect,
   dropProseEnterEntryEffect,
   entryBytesIntact,
-  nextBlockStart,
   proseEnterEntries,
   proseEnterEntryField,
   proseEnterEntryInvertedEffects,
+  proseEnterEntryTransactionExtender,
   type ProseEnterEntry,
 } from "./prose-pending.ts";
 
@@ -61,8 +67,6 @@ export interface ProseEnterPlan {
   readonly breaks: number;
   /** Enter 之后的光标落点。 */
   readonly caret: number;
-  /** Enter 之后新段下方紧随的顶层块起点（`null` = 文末新段）。 */
-  readonly blockBelow: number | null;
 }
 
 /** 一次 Enter 分段的 Backspace 反演计划。 */
@@ -74,7 +78,7 @@ export interface ProseBackspacePlan {
 }
 
 /**
- * 计算一次 Enter 的分段计划；不在顶层普通正文段里时返回 `null`（调用方交回既有键位）。
+ * 计算一次**段落内**分段计划；不在顶层普通正文段里时返回 `null`（调用方交回既有键位）。
  *
  * 全部改动只有一个插入区间，光标与操作身份在同一事务里给出 —— 一次撤销即可整体回退。
  */
@@ -90,16 +94,57 @@ export function proseEnterPlan(
     return null;
   }
   const insertAt = range.head;
-  const below = nextBlockStart(paragraph);
-  const split = splitInsertion(state, paragraph, insertAt, below === null);
+  const split = splitInsertion(state, paragraph, insertAt, !hasFollowingBlock(paragraph));
   return {
     from: insertAt,
     insert: split.insert,
     selection: EditorSelection.single(split.caret),
     breaks: split.breaks,
     caret: split.caret,
-    blockBelow: below === null ? null : mapInsertion(below, insertAt, split.insert.length),
   };
+}
+
+/**
+ * 在**本次 Enter 新建的空段**上再按一次 Enter 的计划。
+ *
+ * 写入与 `insertNewlineAndIndent` 完全相同（零长度空行行首补一条换行，顶层没有缩进可续），
+ * 唯一区别是记下本次身份，让「连按 N 次 Enter → 连按 N 次 Backspace」逐次还原。
+ * 身份只认「光标正是我上次留下的落点且字节未改」，不凭空行形状推测来源；没有身份时返回
+ * `null`（用户手写的空行仍走既有键位）。
+ */
+export function proseBlankLineEnterPlan(
+  state: EditorState,
+  range = state.selection.main,
+): ProseEnterPlan | null {
+  if (!range.empty) {
+    return null;
+  }
+  const doc = state.doc;
+  const line = doc.lineAt(range.head);
+  if (line.from !== range.head || line.text !== "") {
+    return null;
+  }
+  const lineBreak = state.lineBreak;
+  for (const entry of proseEnterEntries(state).toReversed()) {
+    if (entry.caret !== range.head) {
+      continue;
+    }
+    if (!entryBytesIntact(state, entry)) {
+      continue;
+    }
+    // 与退格反演同一形状判据：本次写入的换行必须从行末开始。
+    if (doc.lineAt(entry.from).to !== entry.from) {
+      continue;
+    }
+    return {
+      from: range.head,
+      insert: lineBreak,
+      breaks: 1,
+      caret: range.head + lineBreak.length,
+      selection: EditorSelection.single(range.head + lineBreak.length),
+    };
+  }
+  return null;
 }
 
 /**
@@ -136,7 +181,7 @@ function splitInsertion(
       breaks: trailingBreak ? 1 : 2,
     };
   }
-  // 后半从一条已有换行开始（光标在行末、下一行仍是同段续行）：它充当第二条换行。
+  // 后半从一条已有换行开始（光标在行末、下一行仍是同段续行 / 硬换行的换行前）：它充当第二条换行。
   if (after.startsWith(lineBreak)) {
     return {
       insert: lineBreak,
@@ -151,9 +196,14 @@ function splitInsertion(
   return { insert: `${lineBreak}${lineBreak}`, caret: insertAt + lineBreak.length * 2, breaks: 2 };
 }
 
-/** 纯插入事务把 `position` 映射到新文档坐标（插入点之后的整体后移）。 */
-function mapInsertion(position: number, insertAt: number, insertLength: number): number {
-  return position >= insertAt ? position + insertLength : position;
+/** 该段之后是否还有下一个顶层块（`Document` 的直接子块）。 */
+function hasFollowingBlock(paragraph: ProseParagraph): boolean {
+  for (let node = paragraph.node.nextSibling; node; node = node.nextSibling) {
+    if (node.name !== "QuoteMark" && node.name !== "ListMark" && node.name !== "HeaderMark") {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -173,6 +223,7 @@ export function proseBackspacePlan(state: EditorState): ProseBackspacePlan | nul
     return null;
   }
   const doc = state.doc;
+  // 由新到旧：连续 Enter 时先撤最近那一次（每次身份只覆盖自己写入的换行）。
   for (const entry of proseEnterEntries(state).toReversed()) {
     // 光标必须仍在 Enter 留下的那个位置：用户一旦在其中输入 / 移动，交回原生退格。
     if (entry.caret !== range.head) {
@@ -208,7 +259,6 @@ export function dispatchProseEnterPlan(view: EditorView, plan: ProseEnterPlan): 
     to: plan.from + plan.insert.length,
     breaks: plan.breaks,
     caret: plan.caret,
-    blockBelow: plan.blockBelow,
   };
   view.dispatch(
     view.state.update({
@@ -243,7 +293,7 @@ export function dispatchProseBackspacePlan(view: EditorView, plan: ProseBackspac
   );
 }
 
-/** Enter：顶层普通正文段内写段落分隔；其余场景交回既有键位。 */
+/** Enter：段落内写段落分隔 / 在新段空行上续一条空行；其余场景交回既有键位。 */
 export const proseEnterCommand: Command = (view) => {
   if (view.composing) {
     return false;
@@ -252,7 +302,7 @@ export const proseEnterCommand: Command = (view) => {
   if (view.state.selection.ranges.length !== 1) {
     return false;
   }
-  const plan = proseEnterPlan(view.state);
+  const plan = proseEnterPlan(view.state) ?? proseBlankLineEnterPlan(view.state);
   if (!plan) {
     return false;
   }
@@ -292,6 +342,7 @@ export const proseEnterKeymap = Prec.highest(
 /** Enter 分段完整扩展包（身份字段 + 撤销反演 + 键位）。 */
 export const proseEnterExtension = [
   proseEnterEntryField,
+  proseEnterEntryTransactionExtender,
   proseEnterEntryInvertedEffects,
   proseEnterKeymap,
 ];
