@@ -80,6 +80,24 @@ describe("G007 command registry palette 查询", () => {
     expect(groupA).toEqual(["Alpha", "Beta"]);
   });
 
+  it("C3b: 分组顺序与进程 locale 无关（固定 en-US collation，不随 LANG 漂移）", () => {
+    const registry = createCommandRegistry();
+    // 分组名必须是中文：默认 collation 在 zh_CN 下把汉字排在拉丁字母之前，
+    // 纯 ASCII 分组名无论怎么排都对，这条断言就抓不到回退成 localeCompare 的实现。
+    const groups: [string, string][] = [
+      ["cmd.settings", "设置"],
+      ["cmd.file", "文件"],
+      ["cmd.view", "视图"],
+      ["cmd.ai", "AI"],
+    ];
+    for (const [id, group] of groups) {
+      registry.register(command(id, { group, title: group, placement: ["command-palette"] }));
+    }
+
+    const palette = registry.listAvailable(createContext(), "command-palette");
+    expect(palette.map((entry) => entry.group)).toEqual(["AI", "文件", "视图", "设置"]);
+  });
+
   it("C6: 无 placement 的命令不进入任何 UI 查询", () => {
     const registry = createCommandRegistry();
     registry.register(command("cmd.hidden"));

@@ -196,6 +196,13 @@ export interface EditorRuntimeInput {
   readonly features?: FeatureRegistry;
 }
 
+/**
+ * 命令面板顺序必须与进程 locale 无关：默认 collation 在 zh_CN 下会把汉字排在拉丁字母之前，
+ * 于是同一版本在不同机器上给出不同的分组顺序（宿主的契约是拉丁分组在最前）。
+ * 固定 en-US collation 后 cross-locale 得到同一顺序，分组顺序不再随 LANG 漂移。
+ */
+const COMMAND_ORDER_COLLATOR = new Intl.Collator("en-US");
+
 export function createCommandRegistry(): CommandRegistry {
   const commands = new Map<string, CommandDescriptor>();
 
@@ -259,8 +266,8 @@ export function createCommandRegistry(): CommandRegistry {
       return Object.freeze(
         [...available].toSorted(
           (left, right) =>
-            (left.group ?? "").localeCompare(right.group ?? "") ||
-            left.title.localeCompare(right.title),
+            COMMAND_ORDER_COLLATOR.compare(left.group ?? "", right.group ?? "") ||
+            COMMAND_ORDER_COLLATOR.compare(left.title, right.title),
         ),
       );
     },

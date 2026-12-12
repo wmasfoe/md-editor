@@ -106,6 +106,12 @@ jobs:
       - name: Run unit tests
         run: pnpm test
 
+      # 命令面板分组顺序必须与进程 locale 无关。默认 collation 在 zh_CN 下会把汉字
+      # 排在拉丁字母之前，只有中文 locale 才能暴露“回退成 localeCompare”的实现，
+      # 纯 ASCII locale 下两种实现同序，等于没有回归保护。
+      - name: Run palette ordering tests under a zh_CN locale
+        run: LANG=zh_CN.UTF-8 pnpm --filter @md-editor/core --filter @md-editor/app-ui test
+
       - name: Verify npm tarball consumers
         run: pnpm verify:packages
 

@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -33,6 +33,11 @@ export const AARCH64_UPDATE_INFORMATION =
 const GTK_PLUGIN_ORIGINAL_LINE =
   'env LINUXDEPLOY_PLUGIN_MODE=1 "$LINUXDEPLOY" --appdir="$APPDIR" "${LIBRARIES[@]}"';
 const GTK_PLUGIN_PATCHED_LINE = `${GTK_PLUGIN_ORIGINAL_LINE} --exclude-library ${EXCLUDED_LIBRARY}`;
+
+/** GNU coreutils installs every applet as `<prefix><applet>` beside `gnucp`. */
+export const GNU_COREUTILS_PREFIX = "gnu";
+const APPLET_NAME = /^[A-Za-z0-9[.]+$/u;
+const UUTILS_MARKER = /uutils/iu;
 
 function defaultCacheDir() {
   if (process.env.XDG_CACHE_HOME) return path.join(process.env.XDG_CACHE_HOME, "tauri");
@@ -241,6 +246,123 @@ export function patchGtkPluginScript(source) {
     GTK_PLUGIN_ORIGINAL_LINE,
     `# Inkpoint: libwayland-client.so.0 must come from the host (AppImage excludelist).\n${GTK_PLUGIN_PATCHED_LINE}`,
   );
+}
+
+export function isUutilsCoreutils(versionOutput) {
+  return UUTILS_MARKER.test(String(versionOutput ?? ""));
+}
+
+/** Absolute path of the first executable named `name` on `pathEnv`, or null. */
+export function findExecutableOnPath(name, pathEnv = process.env.PATH) {
+  for (const directory of String(pathEnv ?? "").split(path.delimiter)) {
+    if (!directory) continue;
+    const candidate = path.join(directory, name);
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK);
+      return candidate;
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
+/**
+ * `cp (GNU coreutils) 9.10` etc. The version banner is the only portable way to
+ * tell a GNU applet apart from an unrelated binary that merely sits in the same
+ * directory under a `gnu` name (gnuplot, gnugo, gnuchess, …).
+ */
+const GNU_COREUTILS_BANNER = /GNU coreutils/iu;
+
+function reportsGnuCoreutils(executable) {
+  const result = spawnSync(executable, ["--version"], { encoding: "utf8" });
+  return GNU_COREUTILS_BANNER.test(`${result.stdout ?? ""}${result.stderr ?? ""}`);
+}
+
+/** Applets published as `<prefix><applet>` inside `gnuBinDir`, confirmed by their version banner. */
+export function gnuCoreutilsApplets(
+  gnuBinDir,
+  { prefix = GNU_COREUTILS_PREFIX, probe = reportsGnuCoreutils } = {},
+) {
+  return fs
+    .readdirSync(gnuBinDir)
+    .filter((name) => name.length > prefix.length && name.startsWith(prefix))
+    .filter((name) => APPLET_NAME.test(name.slice(prefix.length)))
+    .filter((name) => {
+      const candidate = path.join(gnuBinDir, name);
+      try {
+        fs.accessSync(candidate, fs.constants.X_OK);
+      } catch {
+        return false;
+      }
+      return probe(candidate);
+    })
+    .map((name) => ({ applet: name.slice(prefix.length), target: path.join(gnuBinDir, name) }))
+    .toSorted((left, right) => left.applet.localeCompare(right.applet));
+}
+
+/**
+ * Symlinks every GNU coreutils applet into `shimDir` under its plain name, so
+ * prepending `shimDir` to PATH gives bundling scripts GNU `cp`, `mkdir`, …
+ * The directory is rebuilt from scratch: a stale link left by an older GNU
+ * coreutils that no longer ships an applet would otherwise sit on PATH and
+ * swallow that command name (execvp stops at a dangling link).
+ * Returns the linked applet names.
+ */
+export function writeGnuCoreutilsShim(gnuBinDir, shimDir, { probe } = {}) {
+  const applets = gnuCoreutilsApplets(gnuBinDir, { probe });
+  if (applets.length === 0) {
+    throw new Error(
+      `No GNU coreutils applets found in ${gnuBinDir} (expected gnucp, gnumkdir, …).`,
+    );
+  }
+
+  // Only ever `~/.cache/md-editor/gnu-coreutils-shim`, owned by this build step.
+  fs.rmSync(shimDir, { recursive: true, force: true });
+  fs.mkdirSync(shimDir, { recursive: true, mode: 0o755 });
+  for (const { applet, target } of applets) {
+    fs.symlinkSync(target, path.join(shimDir, applet));
+  }
+  return applets.map(({ applet }) => applet);
+}
+
+function defaultCoreutilsShimDir() {
+  const cacheRoot = process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache");
+  return path.join(cacheRoot, "md-editor", "gnu-coreutils-shim");
+}
+
+/**
+ * Ubuntu 25.10+ ships uutils coreutils as `/usr/bin/cp`. That implementation
+ * drops the destination prefix when `--parents` copies an absolute directory,
+ * so linuxdeploy-plugin-gtk's `copy_tree` copies /usr/share/glib-2.0/schemas
+ * onto itself and the AppImage build aborts with "are the same file".
+ * GNU coreutils stays installed beside it under a `gnu` prefix (gnucp,
+ * gnumkdir, …), so a PATH shim mapping the plain applet names back to the GNU
+ * binaries keeps third-party bundling scripts on the semantics they assume.
+ * Returns null when the host already ships GNU coreutils.
+ */
+export function prepareGnuCoreutilsShim({
+  pathEnv = process.env.PATH,
+  shimDir = defaultCoreutilsShimDir(),
+  platform = process.platform,
+  readVersion = (executable) =>
+    spawnSync(executable, ["--version"], { encoding: "utf8" }).stdout ?? "",
+  probe = reportsGnuCoreutils,
+} = {}) {
+  if (platform !== "linux") return null;
+
+  const cpPath = findExecutableOnPath("cp", pathEnv);
+  if (!cpPath || !isUutilsCoreutils(readVersion(cpPath))) return null;
+
+  const gnuCp = findExecutableOnPath(`${GNU_COREUTILS_PREFIX}cp`, pathEnv);
+  if (!gnuCp) {
+    throw new Error(
+      `\`cp\` resolves to uutils coreutils (${cpPath}) and its \`--parents\` handling breaks the AppImage GTK plugin, but no GNU coreutils binary (gnucp) was found on PATH. Install GNU coreutils (e.g. \`apt install gnu-coreutils\`).`,
+    );
+  }
+
+  const applets = writeGnuCoreutilsShim(path.dirname(gnuCp), shimDir, { probe });
+  return { shimDir, gnuCp, applets };
 }
 
 function compileWithGcc(args) {
