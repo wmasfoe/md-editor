@@ -151,6 +151,14 @@ class ProseHardBreakPresentation {
   }
 
   update(update: ViewUpdate): void {
+    // 组字期间只 map 不重建：替换装饰会重建被组合的 DOM 节点，直接取消输入法
+    // （与 `state/visible-marks.ts` 的 G004 P0-2 同一条结论）。组字结束后
+    // `docChanged` 会带来下一次重建。
+    if (update.view.composing) {
+      this.decorations = this.decorations.map(update.changes);
+      this.atoms = this.decorations;
+      return;
+    }
     const modeChanged =
       update.startState.field(editorModeField, false) !==
       update.state.field(editorModeField, false);
@@ -253,13 +261,14 @@ export function canonicalizeProseHardBreakSelection(view: EditorView): void {
   });
 }
 
-/** 粘贴 / 拖放前收敛落点（返回 false：不拦截事件本身）。 */
+/**
+ * 粘贴前收敛落点（返回 false：不拦截事件本身）。
+ *
+ * 只挂 `paste`：粘贴目标就是当前选区，收敛有效。拖放的落点来自鼠标坐标
+ * （`posAtCoords`），与选区无关，收敛不适用。
+ */
 export const proseHardBreakInsertionDOMHandlers: Extension = EditorView.domEventHandlers({
   paste(_event, view) {
-    canonicalizeProseHardBreakSelection(view);
-    return false;
-  },
-  drop(_event, view) {
     canonicalizeProseHardBreakSelection(view);
     return false;
   },

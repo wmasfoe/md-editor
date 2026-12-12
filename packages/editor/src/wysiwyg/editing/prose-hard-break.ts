@@ -78,9 +78,10 @@ import {
   type Extension,
   type Text,
 } from "@codemirror/state";
-import { keymap, type EditorView } from "@codemirror/view";
+import { keymap, ViewPlugin, type EditorView, type ViewUpdate } from "@codemirror/view";
 import type { Parser, SyntaxNode } from "@lezer/common";
 import { editorModeField, setEditorModeEffect } from "../../mode.ts";
+import { proseHardBreakMarkerBefore } from "../projections/hard-break-projection.ts";
 import { authorizeWysiwygProtectedChange } from "../state/change-authorization.ts";
 import { wysiwygProjectionField } from "../state/projection-field.ts";
 
@@ -95,10 +96,13 @@ const LINE_BREAK = "\n";
  * 分析用语法树：优先复用已被推进的解析上下文，超时回落到快照树。
  *
  * 与 `markdown/range-index.ts` 同口径 —— 索引本身已经在每个事务后
- * `ensureSyntaxTree(doc.length, 5000)`，这里给一个小预算只是拿「已就绪的那棵树」。
+ * `ensureSyntaxTree(doc.length, 5000)`，这里 **0 预算**只取「已就绪的那棵树」，绝不为了
+ * 一次按键在 keydown 里同步解析大文档。拿不到时退化成快照树：`paragraph.to` 可能偏小，
+ * 而偏小最坏只会让我们把「段末」判成「段中」（写 `\` + 换行而不是裸换行），
+ * 待处理边界机制本身会把这类偏差自纠回来，不会产出字面反斜杠。
  */
 function analysisTree(state: EditorState) {
-  return ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
+  return ensureSyntaxTree(state, state.doc.length, 0) ?? syntaxTree(state);
 }
 
 /**
@@ -437,12 +441,18 @@ function resolvePendingBoundary(
 /**
  * 标记所在两行窗口（新文档坐标），用于把重算限制在被改动的范围上。
  *
- * `position` 是反斜杠本身。换行还在时窗口跨「前一行 + 续行」；换行被删掉（行首 Backspace
- * 之后的 `A\B`）时窗口退化成所在的那一行 —— 那时判据必然为假，反斜杠要被回收。
+ * `position` 是反斜杠本身。**换行还在**（`position + 1` 处真的是 `\n`）时窗口跨
+ * 「前一行 + 续行」；换行被删掉时窗口退化成所在的那一行 —— 那时判据必然为假，反斜杠要被回收。
+ *
+ * 判据必须看**字符**而不是 `lineAt(position).to === position + 1`：反斜杠落在文档最后一行的
+ * 末位时（一次事务把「换行 + 续行」全删掉之后就是这样）该行的 `to` 也等于 `position + 1`，
+ * 但 `position + 2` 已经越过 `doc.length`，`lineAt` 会直接抛 `RangeError`。
  */
 function markerWindow(doc: Text, position: number): { from: number; to: number } {
   const previous = doc.lineAt(position);
-  if (previous.to !== position + 1) {
+  const hasLineBreak =
+    position + 1 < doc.length && doc.sliceString(position + 1, position + 2) === LINE_BREAK;
+  if (!hasLineBreak) {
     return { from: previous.from, to: previous.to };
   }
   return { from: previous.from, to: doc.lineAt(position + 2).to };
@@ -457,10 +467,11 @@ function markerWindow(doc: Text, position: number): { from: number; to: number }
 function collectInvalidMarkerChanges(
   transaction: Transaction,
   marks: readonly TrackedProseHardBreak[],
-): PendingChange[] {
+): { readonly changes: readonly PendingChange[]; readonly unmarked: readonly symbol[] } {
   const doc = transaction.newDoc;
   const ranges = changedRanges(transaction);
   const changes: PendingChange[] = [];
+  const unmarked: symbol[] = [];
   for (const mark of marks) {
     const position = transaction.changes.mapPos(mark.position, 1);
     if (doc.sliceString(position, position + 1) !== "\\") {
@@ -474,9 +485,12 @@ function collectInvalidMarkerChanges(
     const paragraphFrom = transaction.changes.mapPos(mark.paragraphFrom, -1);
     if (!trackedMarkerStillFormsHardBreak(transaction.startState, doc, paragraphFrom, position)) {
       changes.push({ from: position, to: position + 1 });
+      // 必须显式注销：字段丢标记是「自发清理」，不进历史；只有同一个事务里的 unmark
+      // 才能让 `invertedEffects` 在撤销时把标记登记回来（否则撤销后没人再回收它）。
+      unmarked.push(mark.id);
     }
   }
-  return changes;
+  return { changes, unmarked };
 }
 
 /**
@@ -503,10 +517,16 @@ export const proseHardBreakTransactionFilter: Extension = EditorState.transactio
       return transaction;
     }
 
+    // 组字期间既不改文档也不回收：CM6 在 `view.composing` 期间照样派发带 changes 的
+    // `input.type.compose` 事务，此时插字符 / 重建装饰都可能取消输入法。待处理边界推迟到
+    // 组字结束（`proseHardBreakCompositionCommitPlugin`）再提交。
+    const composing =
+      (state.field(wysiwygProjectionField, false)?.compositionGuardRanges.length ?? 0) > 0;
+
     const effects: StateEffect<unknown>[] = [];
     const changes: PendingChange[] = [];
     if (boundary) {
-      if (resolvePendingBoundary(transaction, boundary) === "commit") {
+      if (!composing && resolvePendingBoundary(transaction, boundary) === "commit") {
         changes.push({ from: boundary.newline, insert: "\\" });
         effects.push(
           markProseHardBreakEffect.of([
@@ -518,16 +538,17 @@ export const proseHardBreakTransactionFilter: Extension = EditorState.transactio
           ]),
           clearPendingProseHardBreakEffect.of(null),
         );
-      } else {
+      } else if (!composing) {
         effects.push(clearPendingProseHardBreakEffect.of(null));
       }
     }
 
-    // 组字期间不回收：IME 会反复改写组合区，中途的瞬时空串不代表用户删掉了续行。
-    const composing =
-      (state.field(wysiwygProjectionField, false)?.compositionGuardRanges.length ?? 0) > 0;
     if (!composing && marks.length > 0) {
-      changes.push(...collectInvalidMarkerChanges(transaction, marks));
+      const healed = collectInvalidMarkerChanges(transaction, marks);
+      changes.push(...healed.changes);
+      if (healed.unmarked.length > 0) {
+        effects.push(unmarkProseHardBreakEffect.of(healed.unmarked));
+      }
     }
 
     if (changes.length === 0 && effects.length === 0) {
@@ -566,7 +587,10 @@ export function insertProseHardBreak(view: EditorView): boolean {
   if (!main.empty) {
     return false;
   }
-  const caret = main.head;
+  // `End` / `Cmd+→` 会把光标停在「视觉行尾 = 隐藏反斜杠之后、行末换行之前」，那里键入会被
+  // 反斜杠转义（键入路径有 inputHandler 兜底，键位命令没有）。这里先把落点归一到反斜杠之前。
+  const marker = proseHardBreakMarkerBefore(state, main.head);
+  const caret = marker ? marker.from : main.head;
   const paragraph = topLevelProseParagraphAt(state, caret);
   if (!paragraph || caret > paragraph.to) {
     return false;
@@ -617,4 +641,95 @@ export const proseHardBreakModeExtender: Extension = EditorState.transactionExte
 
 export const proseHardBreakKeymap: Extension = Prec.highest(
   keymap.of([{ key: "Shift-Enter", run: insertProseHardBreak }]),
+);
+
+/**
+ * 把待处理边界补成硬换行（组字结束后的补提交也走这里，保证写出的字节只有一处定义）。
+ *
+ * 判据不成立时只清掉意图，绝不写标记 —— 与过滤器里的提交分支同一条规则。
+ */
+function commitPendingBoundary(view: EditorView, userEvent: string): boolean {
+  const { state } = view;
+  if (state.field(editorModeField, false) === "source") {
+    return false;
+  }
+  const boundary = pendingProseHardBreak(state);
+  if (!boundary) {
+    return false;
+  }
+  const fits = pendingBoundaryBecomesHardBreak(
+    state,
+    state.doc,
+    boundary.paragraphFrom,
+    boundary.newline,
+  );
+  if (!fits) {
+    view.dispatch({
+      effects: clearPendingProseHardBreakEffect.of(null),
+      annotations: Transaction.addToHistory.of(false),
+      userEvent,
+    });
+    return false;
+  }
+  view.dispatch({
+    changes: { from: boundary.newline, insert: "\\" },
+    effects: [
+      markProseHardBreakEffect.of([
+        {
+          id: Symbol("prose-hard-break"),
+          position: boundary.newline,
+          paragraphFrom: boundary.paragraphFrom,
+        },
+      ]),
+      clearPendingProseHardBreakEffect.of(null),
+    ],
+    annotations: [Transaction.addToHistory.of(true), authorizeWysiwygProtectedChange.of(true)],
+    userEvent,
+  });
+  return true;
+}
+
+/**
+ * 组字结束后的补提交。
+ *
+ * 组字期间过滤器不改文档（见 `proseHardBreakTransactionFilter`），真实 IME 上屏的那次
+ * `input.type.compose` 事务因此只会留下待处理边界；这里在 `compositionGuardRanges`
+ * 由「非空 → 空」的那一帧把边界补上。`userEvent` 仍写 `input.type.compose`
+ * —— CodeMirror 的历史合并规则会把连写的 `input.type.compose` 永远并进上一条事件，
+ * 于是「IME 上屏 + 反斜杠」依旧是一次撤销。
+ */
+class ProseHardBreakCompositionCommit {
+  #scheduled = false;
+
+  update(update: ViewUpdate): void {
+    const before = update.startState.field(wysiwygProjectionField, false);
+    const after = update.state.field(wysiwygProjectionField, false);
+    if ((before?.compositionGuardRanges.length ?? 0) === 0) {
+      return;
+    }
+    if ((after?.compositionGuardRanges.length ?? 0) > 0) {
+      return;
+    }
+    if (!pendingProseHardBreak(update.state)) {
+      return;
+    }
+    // `EditorView.update` 在插件 update 期间是被禁止的；推到微任务里再派发。
+    // `commitPendingBoundary` 重新读当前 state，因此这段时间里的其它编辑不会被覆盖。
+    if (this.#scheduled) {
+      return;
+    }
+    this.#scheduled = true;
+    const view = update.view;
+    queueMicrotask(() => {
+      this.#scheduled = false;
+      if (!view.dom.isConnected) {
+        return;
+      }
+      commitPendingBoundary(view, "input.type.compose");
+    });
+  }
+}
+
+export const proseHardBreakCompositionCommitPlugin: Extension = ViewPlugin.fromClass(
+  ProseHardBreakCompositionCommit,
 );

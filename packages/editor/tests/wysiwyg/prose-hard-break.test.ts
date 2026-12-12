@@ -3,18 +3,29 @@ import { markdown } from "@codemirror/lang-markdown";
 import {
   defaultKeymap,
   history,
+  invertedEffects,
   isolateHistory,
   redo,
   undo,
   undoDepth,
 } from "@codemirror/commands";
-import { EditorSelection, EditorState, type TransactionSpec } from "@codemirror/state";
+import {
+  EditorSelection,
+  EditorState,
+  StateEffect,
+  StateField,
+  type TransactionSpec,
+} from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { beforeAll, describe, expect, it } from "vitest";
 import { WysiwygDiagnostics, provideWysiwygDiagnostics } from "../../src/diagnostics.ts";
 import { M1_MARKDOWN_EXTENSIONS } from "../../src/markdown/extensions.ts";
 import { markdownRangeIndexField } from "../../src/markdown/range-index.ts";
 import { editorModeField, setEditorModeEffect } from "../../src/mode.ts";
+import {
+  endWysiwygCompositionGuardEffect,
+  startWysiwygCompositionGuardEffect,
+} from "../../src/wysiwyg/state/types.ts";
 import { createWysiwygProjectionExtensions } from "../../src/wysiwyg/index.ts";
 import { createMarkdownStructuredCommandExtensions } from "../../src/wysiwyg/editing/markdown-commands.ts";
 import {
@@ -138,6 +149,29 @@ function typeText(view: EditorView, text: string, userEvent = "input.type"): voi
   });
 }
 
+function pressDelete(view: EditorView): boolean {
+  view.focus();
+  const event = new KeyboardEvent("keydown", { key: "Delete", bubbles: true, cancelable: true });
+  view.contentDOM.dispatchEvent(event);
+  return event.defaultPrevented;
+}
+
+/**
+ * 文档里是否存在「字面反斜杠」（即反斜杠没有构成硬换行）。
+ *
+ * 判据用真实语法的等价物：每个 `\` 后面必须紧跟换行，且它是该行最后一个字符。
+ */
+function fragmentHtmlHasLiteralBackslash(source: string): boolean {
+  const lines = source.split("\n");
+  return lines.some((line, index) => {
+    if (!line.endsWith("\\")) {
+      return false;
+    }
+    // 最后一个字符是反斜杠，但它后面没有换行（文档最后一行）⇒ 字面字符。
+    return index === lines.length - 1;
+  });
+}
+
 /** 既有入口（`insertNewlineAndIndent`）在光标处插入一个裸换行的结果。 */
 function insertNewlineAt(doc: string, caret: number): string {
   return `${doc.slice(0, caret)}\n${doc.slice(caret)}`;
@@ -199,17 +233,68 @@ describe("CodeMirror contract proofs (this feature depends on them)", () => {
 
   /**
    * 过滤器追加的 changes 与 effects 属于**同一个历史事件**：一次撤销同时撤回
-   * 反斜杠与首字，重做一起恢复。这正是「反斜杠必须与首字同一事务」的验收基础。
+   * 反斜杠与首字，重做一起恢复。
+   *
+   * 必须真的装一个返回 `[tr, {changes, effects}]` 的过滤器 —— 只「插一个反斜杠再 undo」
+   * 测不到这条语义（拆成两个事件时它照样会绿）。
    */
   it("filter-added changes and effects share one history event and survive undo/redo", () => {
-    const harness = mount("AB\n", { extra: [] });
+    const mark = StateEffect.define<number>({ map: (value, changes) => changes.mapPos(value, 1) });
+    const unmarkAll = StateEffect.define<null>();
+    const marks = StateField.define<readonly number[]>({
+      create: () => [],
+      update(value, transaction) {
+        let next = transaction.docChanged
+          ? value.map((position) => transaction.changes.mapPos(position, 1))
+          : value;
+        for (const effect of transaction.effects) {
+          if (effect.is(mark) && !next.includes(effect.value)) next = [...next, effect.value];
+          if (effect.is(unmarkAll)) next = [];
+        }
+        return next;
+      },
+    });
+    // 反演必须**双向**：只写 mark → unmark 时，重做后的标记集合会永久变空。
+    const inverse = invertedEffects.of((transaction) => {
+      const inverseEffects: StateEffect<unknown>[] = [];
+      const before = transaction.startState.field(marks, false) ?? [];
+      for (const effect of transaction.effects) {
+        if (effect.is(mark)) {
+          inverseEffects.push(unmarkAll.of(null));
+        } else if (effect.is(unmarkAll) && before.length > 0) {
+          inverseEffects.push(mark.of(before[0] as number));
+        }
+      }
+      return inverseEffects;
+    });
+    const addMarker = EditorState.transactionFilter.of((transaction) =>
+      transaction.docChanged
+        ? [
+            transaction,
+            {
+              changes: { from: 2, insert: "\\" },
+              effects: mark.of(2),
+            },
+          ]
+        : transaction,
+    );
+    const harness = mount("AB\n", { extra: [marks, inverse, addMarker] });
     try {
-      harness.view.dispatch({ changes: { from: 2, insert: "\\" }, userEvent: "input.type" });
-      expect(harness.doc).toBe("AB\\\n");
+      harness.view.dispatch({
+        changes: { from: 3, insert: "X" },
+        selection: EditorSelection.cursor(4),
+        userEvent: "input.type",
+      });
+      expect(harness.doc).toBe("AB\\\nX");
+      expect(harness.selection.head).toBe(5);
+      expect(harness.state.field(marks)).toEqual([2]);
       undo(harness.view);
       expect(harness.doc).toBe("AB\n");
+      expect(harness.state.field(marks)).toEqual([]);
       redo(harness.view);
-      expect(harness.doc).toBe("AB\\\n");
+      expect(harness.doc).toBe("AB\\\nX");
+      // 重做必须把 effect 一起补回来，否则标记集合永久变空。
+      expect(harness.state.field(marks)).toEqual([2]);
     } finally {
       harness.destroy();
     }
@@ -834,6 +919,166 @@ describe("syntax predicates", () => {
     } finally {
       pending.destroy();
       marked.destroy();
+    }
+  });
+});
+
+describe("review regressions", () => {
+  /**
+   * 一次事务把「换行 + 续行」一起删掉时，反斜杠会落到文档最后一行的末位。
+   * 旧实现用 `lineAt(position).to === position + 1` 判断「后面跟着换行」，在这种文档里
+   * 会去做 `lineAt(position + 2)` 而抛 `RangeError`，把整次 Backspace 变成静默失败。
+   */
+  it("deleting the line break together with the continuation never throws", () => {
+    const harness = mount("A\nB");
+    try {
+      harness.view.dispatch({ selection: EditorSelection.cursor(3) });
+      pressShiftEnter(harness.view);
+      expect(harness.doc).toBe("A\nB\n");
+      typeText(harness.view, "C");
+      expect(harness.doc).toBe("A\nB\\\nC");
+
+      // 选中「换行 + C」整段删掉：反斜杠成为文档最后一个字符。
+      expect(() =>
+        harness.view.dispatch({
+          changes: { from: 4, to: 6 },
+          selection: EditorSelection.cursor(4),
+          userEvent: "delete.backward",
+        }),
+      ).not.toThrow();
+      expect(harness.doc).toBe("A\nB");
+      expect(trackedProseHardBreaks(harness.state)).toEqual([]);
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("keeps a backslash-only trailing line safe to delete", () => {
+    const harness = mount("A\\\nB");
+    try {
+      // 直接删掉续行与它前面的换行：合规实现不能抛，也不能留字面反斜杠。
+      expect(() =>
+        harness.view.dispatch({
+          changes: { from: 2, to: harness.doc.length },
+          selection: EditorSelection.cursor(2),
+          userEvent: "delete.backward",
+        }),
+      ).not.toThrow();
+      expect(harness.doc).toBe("A\\");
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  /**
+   * 自愈删掉反斜杠时必须**显式注销**标记：否则撤销恢复的只是字符，标记集合永久为空，
+   * 再落一次同样的键就没人回收，文件里会留下可见的字面反斜杠。
+   */
+  it("restores the tracked marker when a heal is undone", () => {
+    const harness = mount("A");
+    try {
+      pressShiftEnter(harness.view);
+      typeText(harness.view, "*");
+      expect(harness.doc).toBe("A\\\n*");
+      expect(trackedProseHardBreaks(harness.state)).toHaveLength(1);
+      harness.view.dispatch({
+        annotations: [isolateHistory.of("full")],
+        changes: { from: harness.selection.head, insert: " x" },
+        selection: EditorSelection.cursor(harness.selection.head + 2),
+        userEvent: "input.type",
+      });
+      expect(harness.doc).toBe("A\n* x");
+      expect(trackedProseHardBreaks(harness.state)).toEqual([]);
+
+      undo(harness.view);
+      expect(harness.doc).toBe("A\\\n*");
+      // 标记必须跟着回来，否则后续自愈失效。
+      expect(trackedProseHardBreaks(harness.state)).toHaveLength(1);
+
+      typeText(harness.view, " x");
+      expect(harness.doc).toBe("A\n* x");
+      expect(trackedProseHardBreaks(harness.state)).toEqual([]);
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  /**
+   * `End` / `Cmd+→` 会停在「视觉行尾 = 隐藏反斜杠之后、行末换行之前」。
+   * 键位命令必须先把落点归一到反斜杠之前，否则会在已有反斜杠后面再插一个 `\` + 换行，
+   * 导出成 `<p>A\</p>`（可见字面反斜杠）并丢掉原来那条硬换行。
+   */
+  it("normalizes the caret when Shift+Enter fires right after the hidden marker", () => {
+    const harness = mount("A\\\nB");
+    try {
+      // `End` 的落点：`\` 之后、`\n` 之前。
+      harness.view.dispatch({ selection: EditorSelection.cursor(2) });
+      expect(pressShiftEnter(harness.view)).toBe(true);
+      expect(harness.doc).not.toMatch(/(^|[^\\])\\(\\\\)*\\[^\n]/);
+      // 两个反斜杠都必须是真硬换行（每行行尾各一个）。
+      expect(proseHardBreakMarkerRanges(harness.state, 0, harness.state.doc.length)).toHaveLength(
+        2,
+      );
+      expect(fragmentHtmlHasLiteralBackslash(harness.doc)).toBe(false);
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("keeps forward Delete after End free of literal backslashes", () => {
+    const harness = mount("A");
+    try {
+      pressShiftEnter(harness.view);
+      typeText(harness.view, "B");
+      expect(harness.doc).toBe("A\\\nB");
+      // `End` 的落点：`\` 之后、`\n` 之前。
+      harness.view.dispatch({ selection: EditorSelection.cursor(2) });
+      pressDelete(harness.view);
+      // 前向删除把两行合并，受追踪的反斜杠在同一事务里被回收 —— 不留可见字面反斜杠。
+      expect(harness.doc).toBe("AB");
+      expect(trackedProseHardBreaks(harness.state)).toEqual([]);
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  /**
+   * 组字期间（`compositionGuardRanges` 非空）过滤器不得改文档 —— CM6 在 composing 期间
+   * 照样派发带 changes 的 `input.type.compose` 事务，此时插字符会取消输入法。
+   * 待处理边界要推迟到组字结束那一帧再补。
+   */
+  it("defers the pending commit until the composition guard clears", async () => {
+    const harness = mount("A");
+    try {
+      pressShiftEnter(harness.view);
+      expect(harness.doc).toBe("A\n");
+      harness.view.dispatch({
+        effects: startWysiwygCompositionGuardEffect.of([
+          { from: 2, to: 2, kind: "deferred-code" } as never,
+        ]),
+      });
+      // 组字期间上屏的事务：只留待处理边界，不改文档。
+      harness.view.dispatch({
+        changes: { from: 2, insert: "漢" },
+        selection: EditorSelection.cursor(3),
+        userEvent: "input.type.compose",
+      });
+      expect(harness.doc).toBe("A\n漢");
+      expect(trackedProseHardBreaks(harness.state)).toEqual([]);
+      expect(pendingProseHardBreak(harness.state)).not.toBeNull();
+
+      // 组字结束：插件在微任务里把反斜杠补上（update 期间不允许 dispatch）。
+      harness.view.dispatch({ effects: endWysiwygCompositionGuardEffect.of(null) });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(harness.doc).toBe("A\\\n漢");
+      expect(trackedProseHardBreaks(harness.state)).toHaveLength(1);
+      expect(pendingProseHardBreak(harness.state)).toBeNull();
+      // 组字上屏 + 反斜杠仍是一次撤销（`input.type.compose` 永远并进上一条事件）。
+      undo(harness.view);
+      expect(harness.doc).toBe("A");
+    } finally {
+      harness.destroy();
     }
   });
 });

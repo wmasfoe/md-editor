@@ -349,6 +349,48 @@ test.describe("正文 Shift+Enter 硬换行", () => {
     expect(await exportHtml(await readDoc(page))).toContain("<br />");
   });
 
+  test("End 落在隐藏标记之后时 Shift+Enter 不写字面反斜杠", async ({ page }) => {
+    await load(page, "A\\\nB");
+    // `End` 的落点：隐藏反斜杠之后、行末换行之前（原子范围只挡字符移动，不挡行边界命令）。
+    await placeCaret(page, 2);
+    await page.keyboard.press("Shift+Enter");
+    await expect.poll(() => readDoc(page)).toBe("A\\\n\\\nB");
+    // 两个反斜杠都必须是真的硬换行，导出里不能出现字面反斜杠。
+    const fragment = fragmentHtml(await readDoc(page));
+    expect(fragment).toContain("<br />");
+    expect(fragment.replace(/<br \/>/g, "")).not.toContain("\\");
+  });
+
+  test("End 落点上的 Delete 合并且不留字面反斜杠", async ({ page }) => {
+    await load(page, "A");
+    await placeCaret(page, 1);
+    await page.keyboard.press("Shift+Enter");
+    await page.keyboard.type("B");
+    await expect.poll(() => readDoc(page)).toBe("A\\\nB");
+    await placeCaret(page, 2);
+    await page.keyboard.press("Delete");
+    await expect.poll(() => readDoc(page)).toBe("AB");
+    expect(fragmentHtml(await readDoc(page))).not.toContain("\\");
+  });
+
+  test("一次删掉换行与续行不会崩，也不留标记", async ({ page }) => {
+    await load(page, "A\nB");
+    await placeCaret(page, 3);
+    await page.keyboard.press("Shift+Enter");
+    await expect.poll(() => readDoc(page)).toBe("A\nB\n");
+    await page.keyboard.type("C");
+    await expect.poll(() => readDoc(page)).toBe("A\nB\\\nC");
+    // 选中「换行 + C」整段删掉：反斜杠会落到文档最后一行的末位。
+    await page.evaluate(() => window.__CODEMIRROR_EDITOR_E2E__!.setSelection(4, 6));
+    // 超过历史合并窗口，让删除与上一步键入各自成为一条撤销步。
+    await page.waitForTimeout(650);
+    await page.keyboard.press("Backspace");
+    await expect.poll(() => readDoc(page)).toBe("A\nB");
+    // 撤销能精确恢复这一步。
+    await page.keyboard.press(UNDO_KEY);
+    await expect.poll(() => readDoc(page)).toBe("A\nB\\\nC");
+  });
+
   test("完整桌面壳（真实 app 桥）里同样生效", async ({ page }) => {
     // harness 面挂的是同一个 CodeMirrorEditor 组件；这里再走一次真实桌面 app 挂载，
     // 证明宿主根扩展（real root extensions + 真实 renderer）这条路径也生效。

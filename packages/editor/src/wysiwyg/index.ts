@@ -38,6 +38,7 @@ import { visibleMarkdownMarksPlugin } from "./state/visible-marks.ts";
 import { virtualTrailingLineExtension } from "./editing/virtual-trailing-line.ts";
 import {
   pendingProseHardBreakField,
+  proseHardBreakCompositionCommitPlugin,
   proseHardBreakInvertedEffects,
   proseHardBreakKeymap,
   proseHardBreakModeExtender,
@@ -82,6 +83,7 @@ export function createWysiwygProjectionExtensions(
     proseHardBreakTransactionFilter,
     proseHardBreakKeymap,
     proseHardBreakPresentationExtension,
+    proseHardBreakCompositionCommitPlugin,
     markdownParseProgressPlugin,
     codeBlockEmptyBodyInputHandler,
     codeBlockEmptyBodyPointerHandler,
