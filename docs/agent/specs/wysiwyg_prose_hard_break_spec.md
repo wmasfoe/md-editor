@@ -7,6 +7,8 @@
 相关代码：
 
 - `packages/editor/src/wysiwyg/editing/prose-hard-break.ts`（语义：待处理边界、追踪标记、事务过滤、`Shift-Enter` 键位）
+- `packages/editor/src/markdown/prose-hard-break-syntax.ts`（纯语法判据：段落定位、三个硬换行判据；
+  抽出来是为了把上面那个文件压在 800 行结构硬约束以内）
 - `packages/editor/src/wysiwyg/projections/hard-break-projection.ts`（呈现：零宽替换 + 原子范围 + 落点规范化）
 - `packages/editor/tests/wysiwyg/prose-hard-break.test.ts`（单测，含 CodeMirror 引擎契约实验）
 - `apps/desktop/e2e/prose-hard-break.spec.ts`（真实键盘 Chromium / WebKit）
@@ -122,9 +124,14 @@ HTML / 分隔线 / Setext 下划线）；一旦如此，段落会在反斜杠处
    待处理形态**的那些逆转（顶层段落末行 + 空续行 + 非源码模式）：撤销「补反斜杠」与撤销
    「首字让意图失效」都满足，redo 回到带标记的文档、外部整篇替换后再撤销、以及两步输入被合并进
    同一条历史事件的撤销（一并回到 `A`，裸换行也不在了）都不满足，因此不会把意图带进别的文档。
-5. **解析树滞后一帧**：零宽替换依赖语法树。极大文档里解析未覆盖到该处时，反斜杠可能闪一帧再隐藏
-   （与其它行内标记同一机制，`ensureSyntaxTree(..., 0)` 不阻塞渲染）。键位命令里的段落解析
-   同样是 0 预算；拿不到新树时最坏只会把「段末」判成「段中」，待处理边界机制会自纠。
+5. **解析树滞后一帧**：零宽替换只读**快照树**（`syntaxTree`），解析推进由 `markdownRangeIndexField`
+   单点负责（每个事务后推进到 `doc.length`），装饰插件只在树身份变化时重建。极大文档里解析未覆盖
+   到该处时反斜杠可能闪一帧再隐藏（与其它行内标记同一机制）。
+   ⚠️ 不要在这个装饰插件里调 `ensureSyntaxTree`：它会临时改写 `ParseContext.viewport` 再复原，
+   对**嵌套代码块语言**（promise 支撑的 skipping parser）是多余的 viewport 抖动 —— 实测会让
+   `codemirror-m2-language-loading` 在 CI 上拿不到 `tok-*` 装饰。
+   键位命令里的段落解析同样是 0 预算；拿不到新树时最坏只会把「段末」判成「段中」，待处理边界
+   机制会自纠。
 6. **IME 是仿真**：组字期间过滤器**不改文档**（`compositionGuardRanges` 非空即跳过提交与回收，
    装饰只 map 不重建），待处理边界推迟到 guard 由「非空 → 空」的那一帧由
    `proseHardBreakCompositionCommitPlugin` 补提交。e2e 用
