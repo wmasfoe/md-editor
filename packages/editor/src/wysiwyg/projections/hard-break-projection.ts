@@ -32,7 +32,7 @@
  * （粘贴 / 拖放）在事件开头收敛到反斜杠之前 —— 只改落点，不接管事件本身。
  */
 
-import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
+import { syntaxTree } from "@codemirror/language";
 import { EditorSelection, Transaction, type EditorState, type Extension } from "@codemirror/state";
 import {
   Decoration,
@@ -70,8 +70,10 @@ function insideParagraph(node: SyntaxNode | null): boolean {
 /**
  * `[from, to)` 内需要隐藏的硬换行反斜杠。
  *
- * 解析树不够新时给 0 预算（不阻塞渲染）：拿不到就只渲染已知部分，
- * 解析覆盖度推进或文档变化时插件会重建。
+ * 只读**快照树**（`syntaxTree`），不在这里 `ensureSyntaxTree`：解析推进由
+ * `markdownRangeIndexField`（每个事务后 `ensureSyntaxTree(doc.length, 5000)`）单点负责，
+ * 而 `ensureSyntaxTree` 会临时改写 `ParseContext.viewport` 再复原 —— 对**嵌套代码块语言**
+ * 的异步解析来说是多余的 viewport 抖动。插件在树身份变化时会重建，解析推进自然跟上。
  */
 export function proseHardBreakMarkerRanges(
   state: EditorState,
@@ -86,7 +88,7 @@ export function proseHardBreakMarkerRanges(
   if (start >= end) {
     return [];
   }
-  const tree = ensureSyntaxTree(state, end, 0) ?? syntaxTree(state);
+  const tree = syntaxTree(state);
   const ranges: ProseHardBreakMarkerRange[] = [];
   tree.iterate({
     from: start,
