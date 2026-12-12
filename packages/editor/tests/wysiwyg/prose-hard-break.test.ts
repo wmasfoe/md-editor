@@ -1,0 +1,864 @@
+// @vitest-environment jsdom
+import { markdown } from "@codemirror/lang-markdown";
+import {
+  defaultKeymap,
+  history,
+  isolateHistory,
+  redo,
+  undo,
+  undoDepth,
+} from "@codemirror/commands";
+import { EditorSelection, EditorState, type TransactionSpec } from "@codemirror/state";
+import { EditorView, keymap } from "@codemirror/view";
+import { beforeAll, describe, expect, it } from "vitest";
+import { WysiwygDiagnostics, provideWysiwygDiagnostics } from "../../src/diagnostics.ts";
+import { M1_MARKDOWN_EXTENSIONS } from "../../src/markdown/extensions.ts";
+import { markdownRangeIndexField } from "../../src/markdown/range-index.ts";
+import { editorModeField, setEditorModeEffect } from "../../src/mode.ts";
+import { createWysiwygProjectionExtensions } from "../../src/wysiwyg/index.ts";
+import { createMarkdownStructuredCommandExtensions } from "../../src/wysiwyg/editing/markdown-commands.ts";
+import {
+  insertProseHardBreak,
+  pendingBoundaryBecomesHardBreak,
+  pendingProseHardBreak,
+  topLevelProseParagraphAt,
+  trackedProseHardBreaks,
+  trackedMarkerStillFormsHardBreak,
+} from "../../src/wysiwyg/editing/prose-hard-break.ts";
+import {
+  handleProseHardBreakTyping,
+  proseHardBreakMarkerBefore,
+  proseHardBreakMarkerRanges,
+} from "../../src/wysiwyg/projections/hard-break-projection.ts";
+import { preloadOptionalModules } from "../../src/module-loader.ts";
+
+if (typeof Range !== "undefined" && !Range.prototype.getClientRects) {
+  Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+  Range.prototype.getBoundingClientRect = () => new DOMRect();
+}
+
+interface HarnessOptions {
+  readonly mode?: "wysiwyg" | "source";
+  readonly extra?: readonly unknown[];
+  readonly caret?: number;
+}
+
+/** 与生产根扩展同构的最小装配：语言 + 模式 + 投影族 + 键位 + 历史。 */
+function mount(doc: string, options: HarnessOptions = {}) {
+  const diagnostics = new WysiwygDiagnostics();
+  const caret = options.caret ?? doc.length;
+  let state = EditorState.create({
+    doc,
+    selection: EditorSelection.cursor(caret),
+    extensions: [
+      history(),
+      markdown({ extensions: M1_MARKDOWN_EXTENSIONS }),
+      provideWysiwygDiagnostics(diagnostics),
+      editorModeField,
+      markdownRangeIndexField,
+      EditorState.allowMultipleSelections.of(true),
+      createWysiwygProjectionExtensions(["html", "tables", "thematic-breaks"]),
+      createMarkdownStructuredCommandExtensions(),
+      keymap.of(defaultKeymap),
+      ...((options.extra ?? []) as never[]),
+    ],
+  });
+  if (options.mode === "source") {
+    state = state.update({ effects: setEditorModeEffect.of("source") }).state;
+  }
+  const parent = document.createElement("div");
+  document.body.appendChild(parent);
+  const view = new EditorView({ state, parent });
+  return {
+    view,
+    get state() {
+      return view.state;
+    },
+    get doc() {
+      return view.state.doc.toString();
+    },
+    get selection() {
+      const main = view.state.selection.main;
+      return { from: main.from, to: main.to, head: main.head };
+    },
+    destroy() {
+      view.destroy();
+      parent.remove();
+    },
+  };
+}
+
+/** 真实键盘事件（`Shift+Enter` 由当前编辑器键位表决定是否消费）。 */
+function pressShiftEnter(view: EditorView): boolean {
+  view.focus();
+  const event = new KeyboardEvent("keydown", {
+    key: "Enter",
+    shiftKey: true,
+    bubbles: true,
+    cancelable: true,
+  });
+  view.contentDOM.dispatchEvent(event);
+  return event.defaultPrevented;
+}
+
+function pressEnter(view: EditorView): boolean {
+  view.focus();
+  const event = new KeyboardEvent("keydown", {
+    key: "Enter",
+    bubbles: true,
+    cancelable: true,
+  });
+  view.contentDOM.dispatchEvent(event);
+  return event.defaultPrevented;
+}
+
+function pressBackspace(view: EditorView): boolean {
+  view.focus();
+  const event = new KeyboardEvent("keydown", {
+    key: "Backspace",
+    bubbles: true,
+    cancelable: true,
+  });
+  view.contentDOM.dispatchEvent(event);
+  return event.defaultPrevented;
+}
+
+/**
+ * 模拟一次「用户在续行首字键入」。
+ *
+ * 浏览器里这条路径是 CM6 的 DOM 观察器派发的 `input.type` 事务（`inputHandler` 不参与），
+ * 因此这里直接派发同形事务 —— 我们验证的正是「事务层」的覆盖，而不是 DOM 事件层。
+ */
+function typeText(view: EditorView, text: string, userEvent = "input.type"): void {
+  const main = view.state.selection.main;
+  view.dispatch({
+    changes: { from: main.from, to: main.to, insert: text },
+    selection: EditorSelection.cursor(main.from + text.length),
+    userEvent,
+  });
+}
+
+/** 既有入口（`insertNewlineAndIndent`）在光标处插入一个裸换行的结果。 */
+function insertNewlineAt(doc: string, caret: number): string {
+  return `${doc.slice(0, caret)}\n${doc.slice(caret)}`;
+}
+
+/** 当前视图里可见的正文行文本（`.cm-line` 的 textContent，已应用替换装饰）。 */
+function visibleLines(view: EditorView): readonly string[] {
+  return [...view.contentDOM.querySelectorAll(".cm-line")].map(
+    (element) => element.textContent ?? "",
+  );
+}
+
+beforeAll(async () => {
+  await preloadOptionalModules();
+});
+
+describe("CodeMirror contract proofs (this feature depends on them)", () => {
+  /**
+   * `EditorState.transactionFilter` 的返回值就是**整条事务的新 spec**，从零解析。
+   * 返回 `null` 等价于空 spec ⇒ 事务被整条丢弃。
+   *
+   * 这条契约决定了本模块的所有早退分支都必须原样返回 `transaction`。
+   */
+  it("returning null from a transaction filter silently drops the transaction", () => {
+    // 类型上必须返回 spec；运行时 `null` 会被当作空 spec —— 这正是要固化的契约。
+    const dropEverything = EditorState.transactionFilter.of(
+      () => null as unknown as TransactionSpec,
+    );
+    const harness = mount("AB", { extra: [dropEverything] });
+    try {
+      harness.view.dispatch({ changes: { from: 2, insert: "X" } });
+      expect(harness.doc).toBe("AB");
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  /**
+   * `[transaction, extra]` 数组形态：`extra.changes` 用**原文档坐标**，原事务的
+   * changes 与选区会被自动映射。这就是「补一个反斜杠但不改变这次输入」的实现基础。
+   */
+  it("extra specs use original coordinates and remap the original change and selection", () => {
+    const insertMarker = EditorState.transactionFilter.of((transaction) =>
+      transaction.docChanged ? [transaction, { changes: { from: 2, insert: "\\" } }] : transaction,
+    );
+    const harness = mount("AB\n", { extra: [insertMarker] });
+    try {
+      harness.view.dispatch({
+        changes: { from: 3, insert: "X" },
+        selection: EditorSelection.cursor(4),
+      });
+      // 原文档坐标 2 插 `\`；用户键入的 X 被映射到 4；光标 4 → 5。
+      expect(harness.doc).toBe("AB\\\nX");
+      expect(harness.selection.head).toBe(5);
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  /**
+   * 过滤器追加的 changes 与 effects 属于**同一个历史事件**：一次撤销同时撤回
+   * 反斜杠与首字，重做一起恢复。这正是「反斜杠必须与首字同一事务」的验收基础。
+   */
+  it("filter-added changes and effects share one history event and survive undo/redo", () => {
+    const harness = mount("AB\n", { extra: [] });
+    try {
+      harness.view.dispatch({ changes: { from: 2, insert: "\\" }, userEvent: "input.type" });
+      expect(harness.doc).toBe("AB\\\n");
+      undo(harness.view);
+      expect(harness.doc).toBe("AB\n");
+      redo(harness.view);
+      expect(harness.doc).toBe("AB\\\n");
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  /**
+   * 撤销 / 重做事务带 `filter: false`，**不会**经过 `transactionFilter`。
+   * 因此撤销恢复反斜杠时，本模块的「判据失效回收」不会反过来把它再删掉。
+   */
+  it("undo/redo transactions bypass transaction filters", () => {
+    const seen: string[] = [];
+    const probe = EditorState.transactionFilter.of((transaction) => {
+      seen.push(transaction.isUserEvent("undo") ? "undo" : "other");
+      return transaction;
+    });
+    const harness = mount("AB", { extra: [probe] });
+    try {
+      harness.view.dispatch({ changes: { from: 2, insert: "X" }, userEvent: "input.type" });
+      undo(harness.view);
+      expect(harness.doc).toBe("AB");
+      // 撤销事务没有进入过滤器：过滤器只见过那次键入。
+      expect(seen).toEqual(["other"]);
+    } finally {
+      harness.destroy();
+    }
+  });
+});
+
+describe("Shift+Enter at the end of a top-level paragraph", () => {
+  it("writes a bare line break and keeps the document free of backslashes", () => {
+    const harness = mount("A");
+    try {
+      expect(pressShiftEnter(harness.view)).toBe(true);
+      expect(harness.doc).toBe("A\n");
+      expect(harness.selection.head).toBe(2);
+      expect(pendingProseHardBreak(harness.state)).toEqual({ newline: 1, paragraphFrom: 0 });
+      expect(trackedProseHardBreaks(harness.state)).toEqual([]);
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("adds the backslash in the same transaction as the first continuation character", () => {
+    const harness = mount("A");
+    try {
+      pressShiftEnter(harness.view);
+      const before = undoDepth(harness.state);
+      // 一次 dispatch = 一条事务；断言这条事务同时落下反斜杠与首字。
+      const seen: string[] = [];
+      harness.view.dispatch({
+        annotations: [isolateHistory.of("full")],
+        effects: EditorView.announce.of("probe"),
+        userEvent: "select",
+      });
+      seen.length = 0;
+      typeText(harness.view, "B");
+      expect(harness.doc).toBe("A\\\nB");
+      expect(harness.selection.head).toBe(4);
+      expect(pendingProseHardBreak(harness.state)).toBeNull();
+      const marks = trackedProseHardBreaks(harness.state);
+      expect(marks).toHaveLength(1);
+      expect(marks[0]?.position).toBe(1);
+      // 一条事务一步历史（选区事务不进历史）。
+      expect(undoDepth(harness.state)).toBe(before + 1);
+      void seen;
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("keeps the backslash and the typed character in one undo step", () => {
+    const harness = mount("A");
+    try {
+      pressShiftEnter(harness.view);
+      typeText(harness.view, "B");
+      expect(harness.doc).toBe("A\\\nB");
+      undo(harness.view);
+      // 反斜杠与首字同属一次输入事件（Shift+Enter 的换行也在同一组里）。
+      expect(harness.doc).toBe("A");
+      redo(harness.view);
+      expect(harness.doc).toBe("A\\\nB");
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("leaves a plain paragraph break when Shift+Enter is pressed twice", () => {
+    const harness = mount("A");
+    try {
+      pressShiftEnter(harness.view);
+      // 新行是空行：交回默认入口，与当前主线的结果一致。
+      pressShiftEnter(harness.view);
+      expect(harness.doc).toBe("A\n\n");
+      expect(pendingProseHardBreak(harness.state)).toBeNull();
+      typeText(harness.view, "B");
+      expect(harness.doc).toBe("A\n\nB");
+      expect(trackedProseHardBreaks(harness.state)).toEqual([]);
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("leaves a plain paragraph break when Enter is pressed on the new line", () => {
+    const harness = mount("A");
+    try {
+      pressShiftEnter(harness.view);
+      pressEnter(harness.view);
+      expect(harness.doc).toBe("A\n\n");
+      expect(pendingProseHardBreak(harness.state)).toBeNull();
+      typeText(harness.view, "B");
+      expect(harness.doc).toBe("A\n\nB");
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("itemizes the empty-new-line boundary for a nested-looking continuation", () => {
+    const harness = mount("A\n\nC");
+    try {
+      harness.view.dispatch({ selection: EditorSelection.cursor(1) });
+      pressShiftEnter(harness.view);
+      expect(harness.doc).toBe("A\n\n\nC");
+      typeText(harness.view, "B");
+      expect(harness.doc).toBe("A\\\nB\n\nC");
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("survives consecutive backspaces and keeps one undo step per key", () => {
+    const harness = mount("A");
+    try {
+      pressShiftEnter(harness.view);
+      typeText(harness.view, "B");
+      expect(harness.doc).toBe("A\\\nB");
+      // 光标移到续行行首（视觉上紧跟在隐藏标记之后）。
+      harness.view.dispatch({ selection: EditorSelection.cursor(3) });
+      // 行首退格：原生删掉换行，反斜杠在同一次事务里被回收 → 两行合并，光标停在接缝。
+      pressBackspace(harness.view);
+      expect(harness.doc).toBe("AB");
+      expect(harness.selection.head).toBe(1);
+      expect(trackedProseHardBreaks(harness.state)).toEqual([]);
+      // 接缝上再退格就是普通退格。
+      pressBackspace(harness.view);
+      expect(harness.doc).toBe("B");
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("cancels the pending break with a single Backspace on the empty new line", () => {
+    const harness = mount("A");
+    try {
+      pressShiftEnter(harness.view);
+      expect(harness.doc).toBe("A\n");
+      pressBackspace(harness.view);
+      expect(harness.doc).toBe("A");
+      expect(pendingProseHardBreak(harness.state)).toBeNull();
+    } finally {
+      harness.destroy();
+    }
+  });
+});
+
+describe("Shift+Enter in the middle of a paragraph", () => {
+  it("writes the backslash immediately and leaves the caret after the break", () => {
+    const harness = mount("AB", { caret: 1 });
+    try {
+      expect(pressShiftEnter(harness.view)).toBe(true);
+      expect(harness.doc).toBe("A\\\nB");
+      expect(harness.selection.head).toBe(3);
+      expect(pendingProseHardBreak(harness.state)).toBeNull();
+      // 段中写入不登记追踪标记：它当场就是真硬换行。
+      expect(trackedProseHardBreaks(harness.state)).toEqual([]);
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("writes one hard break per press inside a multi-line paragraph", () => {
+    const harness = mount("A\nB", { caret: 1 });
+    try {
+      pressShiftEnter(harness.view);
+      expect(harness.doc).toBe("A\\\n\nB");
+    } finally {
+      harness.destroy();
+    }
+  });
+});
+
+describe("intent invalidation by parsed structure", () => {
+  it("does not write a backslash when the new line becomes a heading", () => {
+    const harness = mount("A");
+    try {
+      pressShiftEnter(harness.view);
+      typeText(harness.view, "# B");
+      expect(harness.doc).toBe("A\n# B");
+      expect(trackedProseHardBreaks(harness.state)).toEqual([]);
+      expect(pendingProseHardBreak(harness.state)).toBeNull();
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("does not write a backslash when the new line becomes a list item", () => {
+    const harness = mount("A");
+    try {
+      pressShiftEnter(harness.view);
+      typeText(harness.view, "- B");
+      expect(harness.doc).toBe("A\n- B");
+      expect(trackedProseHardBreaks(harness.state)).toEqual([]);
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("does not write a backslash when the new line becomes a blockquote", () => {
+    const harness = mount("A");
+    try {
+      pressShiftEnter(harness.view);
+      typeText(harness.view, "> B");
+      expect(harness.doc).toBe("A\n> B");
+      expect(trackedProseHardBreaks(harness.state)).toEqual([]);
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("does not write a backslash when the new line becomes a fenced code block", () => {
+    const harness = mount("A");
+    try {
+      pressShiftEnter(harness.view);
+      typeText(harness.view, "```");
+      expect(harness.doc).toBe("A\n```");
+      expect(trackedProseHardBreaks(harness.state)).toEqual([]);
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("does not write a backslash when the new line turns the paragraph into a setext heading", () => {
+    const harness = mount("A");
+    try {
+      pressShiftEnter(harness.view);
+      typeText(harness.view, "---");
+      expect(harness.doc).toBe("A\n---");
+      expect(trackedProseHardBreaks(harness.state)).toEqual([]);
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("writes the backslash for an ambiguous first character that still continues the paragraph", () => {
+    // 单个 `*` 是「空列表项」，不能打断段落：此时续行确实还是同一段。
+    const harness = mount("A");
+    try {
+      pressShiftEnter(harness.view);
+      typeText(harness.view, "*");
+      expect(harness.doc).toBe("A\\\n*");
+      expect(trackedProseHardBreaks(harness.state)).toHaveLength(1);
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("heals the marker when later input turns the continuation into a list", () => {
+    const harness = mount("A");
+    try {
+      pressShiftEnter(harness.view);
+      typeText(harness.view, "*");
+      expect(harness.doc).toBe("A\\\n*");
+      typeText(harness.view, " x");
+      // 续行变成真正的列表项：反斜杠在同一次事务里被回收，不留悬空 <br />。
+      expect(harness.doc).toBe("A\n* x");
+      expect(trackedProseHardBreaks(harness.state)).toEqual([]);
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("heals the marker when the continuation content is deleted", () => {
+    const harness = mount("A");
+    try {
+      pressShiftEnter(harness.view);
+      typeText(harness.view, "B");
+      expect(harness.doc).toBe("A\\\nB");
+      harness.view.dispatch({
+        changes: { from: 3, to: 4 },
+        selection: EditorSelection.cursor(3),
+        userEvent: "delete.backward",
+      });
+      expect(harness.doc).toBe("A\n");
+      expect(trackedProseHardBreaks(harness.state)).toEqual([]);
+    } finally {
+      harness.destroy();
+    }
+  });
+});
+
+describe("input paths that must commit the marker", () => {
+  it("commits on a committed IME composition transaction", () => {
+    const harness = mount("A");
+    try {
+      pressShiftEnter(harness.view);
+      typeText(harness.view, "漢字", "input.type.compose");
+      expect(harness.doc).toBe("A\\\n漢字");
+      expect(trackedProseHardBreaks(harness.state)).toHaveLength(1);
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("commits on plain-text paste", () => {
+    const harness = mount("A");
+    try {
+      pressShiftEnter(harness.view);
+      typeText(harness.view, "pasted", "input.paste");
+      expect(harness.doc).toBe("A\\\npasted");
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("does not commit when the paste collapses the continuation into a blank line", () => {
+    const harness = mount("A");
+    try {
+      pressShiftEnter(harness.view);
+      typeText(harness.view, "\n\n", "input.paste");
+      expect(harness.doc).toBe("A\n\n\n");
+      expect(trackedProseHardBreaks(harness.state)).toEqual([]);
+      expect(pendingProseHardBreak(harness.state)).toBeNull();
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("keeps the marker through an unrelated edit in another paragraph", () => {
+    const harness = mount("A\n\nC");
+    try {
+      harness.view.dispatch({ selection: EditorSelection.cursor(1) });
+      pressShiftEnter(harness.view);
+      typeText(harness.view, "B");
+      expect(harness.doc).toBe("A\\\nB\n\nC");
+      harness.view.dispatch({
+        changes: { from: 7, insert: "!" },
+        selection: EditorSelection.cursor(8),
+        userEvent: "input.type",
+      });
+      expect(harness.doc).toBe("A\\\nB\n\nC!");
+      expect(trackedProseHardBreaks(harness.state)).toHaveLength(1);
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("drops the intent when the next edit happens on another line", () => {
+    const harness = mount("A\n\nC");
+    try {
+      harness.view.dispatch({ selection: EditorSelection.cursor(1) });
+      pressShiftEnter(harness.view);
+      harness.view.dispatch({
+        changes: { from: 5, insert: "!" },
+        selection: EditorSelection.cursor(6),
+        userEvent: "input.type",
+      });
+      expect(harness.doc).toBe("A\n\n\nC!");
+      expect(pendingProseHardBreak(harness.state)).toBeNull();
+      expect(trackedProseHardBreaks(harness.state)).toEqual([]);
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("drops the intent when an external edit replaces the whole document", () => {
+    const harness = mount("A");
+    try {
+      pressShiftEnter(harness.view);
+      harness.view.dispatch({
+        changes: { from: 0, to: harness.doc.length, insert: "total\\\nreplacement" },
+        selection: EditorSelection.cursor(0),
+      });
+      expect(harness.doc).toBe("total\\\nreplacement");
+      expect(pendingProseHardBreak(harness.state)).toBeNull();
+      // 外部文档里那条反斜杠不是我们写的：不追踪、不回收。
+      expect(trackedProseHardBreaks(harness.state)).toEqual([]);
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("drops the intent when switching to source mode", () => {
+    const harness = mount("A");
+    try {
+      pressShiftEnter(harness.view);
+      expect(pendingProseHardBreak(harness.state)).not.toBeNull();
+      harness.view.dispatch({ effects: setEditorModeEffect.of("source") });
+      expect(pendingProseHardBreak(harness.state)).toBeNull();
+      harness.view.dispatch({ effects: setEditorModeEffect.of("wysiwyg") });
+      typeText(harness.view, "B");
+      expect(harness.doc).toBe("A\nB");
+      expect(trackedProseHardBreaks(harness.state)).toEqual([]);
+    } finally {
+      harness.destroy();
+    }
+  });
+});
+
+describe("entry points that must keep the current behaviour", () => {
+  const cases: ReadonlyArray<{
+    readonly name: string;
+    readonly doc: string;
+    readonly caret: number;
+  }> = [
+    { name: "blockquote", doc: "> q", caret: 3 },
+    { name: "unordered list item", doc: "- i", caret: 3 },
+    { name: "ATX heading", doc: "# H", caret: 3 },
+    { name: "fenced code block", doc: "```\nx\n```", caret: 9 },
+    { name: "table cell", doc: "| a | b |\n| --- | --- |\n| 1 | 2 |", caret: 4 },
+    { name: "blank line between paragraphs", doc: "A\n\nC", caret: 2 },
+    { name: "trailing empty line", doc: "A\n", caret: 2 },
+    { name: "empty document", doc: "", caret: 0 },
+  ];
+
+  for (const testCase of cases) {
+    it(`does not take over Shift+Enter in: ${testCase.name}`, () => {
+      const harness = mount(testCase.doc, { caret: testCase.caret });
+      try {
+        // 命令层不接管。
+        expect(insertProseHardBreak(harness.view)).toBe(false);
+        // 键位层交回既有绑定，且不产生任何反斜杠 / 待处理边界 / 追踪标记。
+        pressShiftEnter(harness.view);
+        expect(harness.doc).not.toContain("\\");
+        expect(pendingProseHardBreak(harness.state)).toBeNull();
+        expect(trackedProseHardBreaks(harness.state)).toEqual([]);
+      } finally {
+        harness.destroy();
+      }
+    });
+  }
+
+  /**
+   * 普通换行对照：这三处既有的 Shift-Enter 行为是「光标处插一个裸换行」，
+   * 本改动必须与当前主线逐字节一致。
+   */
+  const plainNewlineCases: ReadonlyArray<{
+    readonly name: string;
+    readonly doc: string;
+    readonly caret: number;
+  }> = [
+    { name: "trailing empty line", doc: "A\n", caret: 2 },
+    { name: "empty document", doc: "", caret: 0 },
+    { name: "blockquote line end", doc: "> q", caret: 3 },
+    { name: "list item line end", doc: "- i", caret: 3 },
+  ];
+
+  for (const testCase of plainNewlineCases) {
+    it(`keeps the plain-newline fallback for: ${testCase.name}`, () => {
+      const harness = mount(testCase.doc, { caret: testCase.caret });
+      try {
+        pressShiftEnter(harness.view);
+        expect(harness.doc).toBe(insertNewlineAt(testCase.doc, testCase.caret));
+      } finally {
+        harness.destroy();
+      }
+    });
+  }
+
+  it("does not take over a non-empty selection", () => {
+    const harness = mount("AB\nCD");
+    try {
+      harness.view.dispatch({ selection: EditorSelection.range(1, 4) });
+      expect(insertProseHardBreak(harness.view)).toBe(false);
+      expect(harness.doc).toBe("AB\nCD");
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("does not take over a multi-cursor selection", () => {
+    const harness = mount("AB");
+    try {
+      harness.view.dispatch({
+        selection: EditorSelection.create([EditorSelection.cursor(1), EditorSelection.cursor(2)]),
+      });
+      expect(harness.view.state.selection.ranges.length).toBe(2);
+      expect(insertProseHardBreak(harness.view)).toBe(false);
+      expect(harness.doc).toBe("AB");
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("does nothing in source mode", () => {
+    const harness = mount("A", { mode: "source" });
+    try {
+      expect(insertProseHardBreak(harness.view)).toBe(false);
+      expect(harness.doc).toBe("A");
+    } finally {
+      harness.destroy();
+    }
+  });
+});
+
+describe("display: hiding the marker", () => {
+  it("hides the backslash of a prose hard break only", () => {
+    const harness = mount("A\\\nB");
+    try {
+      expect(proseHardBreakMarkerRanges(harness.state, 0, harness.state.doc.length)).toEqual([
+        { from: 1, to: 2 },
+      ]);
+      expect(visibleLines(harness.view)).toEqual(["A", "B"]);
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("never hides a literal trailing backslash", () => {
+    // `路径 D:\` 是段末的字面反斜杠，不是硬换行。
+    const harness = mount("路径 D:\\");
+    try {
+      expect(proseHardBreakMarkerRanges(harness.state, 0, harness.state.doc.length)).toEqual([]);
+      expect(visibleLines(harness.view).join("")).toContain("\\");
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("keeps the marker visible in source mode", () => {
+    const harness = mount("A\\\nB", { mode: "source" });
+    try {
+      expect(proseHardBreakMarkerRanges(harness.state, 0, harness.state.doc.length)).toEqual([]);
+      expect(visibleLines(harness.view).join("\n")).toContain("\\");
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("does not hide hard breaks inside headings, tables or code blocks", () => {
+    const doc = [
+      "Setext one",
+      "and two\\",
+      "more",
+      "=======",
+      "",
+      "| cell\\",
+      "| --- |",
+      "| a |",
+      "",
+      "```",
+      "code\\",
+      "```",
+      "",
+    ].join("\n");
+    const harness = mount(doc);
+    try {
+      expect(proseHardBreakMarkerRanges(harness.state, 0, harness.state.doc.length)).toEqual([]);
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("hides a hand-written backslash hard break as well", () => {
+    const harness = mount("甲\\\n乙\n\n丙\\\n丁");
+    try {
+      expect(proseHardBreakMarkerRanges(harness.state, 0, harness.state.doc.length)).toEqual([
+        { from: 1, to: 2 },
+        { from: 7, to: 8 },
+      ]);
+    } finally {
+      harness.destroy();
+    }
+  });
+});
+
+describe("caret landing after the hidden marker", () => {
+  it("redirects typing that lands right after the hidden backslash", () => {
+    const harness = mount("A\\\nB");
+    try {
+      // 视觉行尾的第二个落点：位于 `\` 之后、换行之前。
+      harness.view.dispatch({ selection: EditorSelection.cursor(2) });
+      expect(proseHardBreakMarkerBefore(harness.state, 2)).toEqual({ from: 1, to: 2 });
+      // 真实键入路径由 inputHandler 接管；这里直接走同一入口验证收敛结果。
+      expect(handleProseHardBreakTyping(harness.view, 2, 2, "X")).toBe(true);
+      expect(harness.doc).toBe("AX\\\nB");
+      expect(harness.selection.head).toBe(2);
+    } finally {
+      harness.destroy();
+    }
+  });
+});
+
+describe("syntax predicates", () => {
+  it("finds only top-level prose paragraphs", () => {
+    const harness = mount("# H\n\npara\n\n> q\n\n- i");
+    try {
+      expect(topLevelProseParagraphAt(harness.state, 6)?.name).toBe("Paragraph");
+      expect(topLevelProseParagraphAt(harness.state, 1)).toBeNull();
+      expect(topLevelProseParagraphAt(harness.state, 10)).toBeNull();
+      expect(topLevelProseParagraphAt(harness.state, 16)).toBeNull();
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("rejects a boundary whose continuation line is empty", () => {
+    const harness = mount("A\n");
+    try {
+      expect(pendingBoundaryBecomesHardBreak(harness.state, harness.state.doc, 0, 1)).toBe(false);
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("accepts an indented lazy continuation (indented code cannot interrupt a paragraph)", () => {
+    const pending = mount("A\n    code");
+    const marked = mount("A\\\n    code");
+    try {
+      // 待处理边界：`A\n`（还没有反斜杠），边界是那条换行。
+      expect(pendingBoundaryBecomesHardBreak(pending.state, pending.state.doc, 0, 1)).toBe(true);
+      // 已登记标记：`A\` + 换行，反斜杠在 1、换行在 2。
+      expect(trackedMarkerStillFormsHardBreak(marked.state, marked.state.doc, 0, 1)).toBe(true);
+    } finally {
+      pending.destroy();
+      marked.destroy();
+    }
+  });
+});
+
+describe("history depth accounting", () => {
+  it("keeps the paragraph-end path at one extra history entry per key", () => {
+    const harness = mount("A");
+    try {
+      const base = undoDepth(harness.state);
+      pressShiftEnter(harness.view);
+      harness.view.dispatch({
+        annotations: [isolateHistory.of("full")],
+        selection: EditorSelection.cursor(2),
+        userEvent: "select",
+      });
+      expect(undoDepth(harness.state)).toBe(base + 1);
+      typeText(harness.view, "B");
+      // 键入事件被 isolateHistory 前的选区事务隔开，独立成一步。
+      expect(undoDepth(harness.state)).toBe(base + 2);
+      undo(harness.view);
+      expect(harness.doc).toBe("A\n");
+      undo(harness.view);
+      expect(harness.doc).toBe("A");
+    } finally {
+      harness.destroy();
+    }
+  });
+});

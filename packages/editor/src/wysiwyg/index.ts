@@ -36,6 +36,15 @@ import { tableProjectionTheme } from "./projections/table-projection.ts";
 import { blockReplacementTheme } from "./blocks/block-replacement.ts";
 import { visibleMarkdownMarksPlugin } from "./state/visible-marks.ts";
 import { virtualTrailingLineExtension } from "./editing/virtual-trailing-line.ts";
+import {
+  pendingProseHardBreakField,
+  proseHardBreakInvertedEffects,
+  proseHardBreakKeymap,
+  proseHardBreakModeExtender,
+  proseHardBreakTransactionFilter,
+  trackedProseHardBreakField,
+} from "./editing/prose-hard-break.ts";
+import { proseHardBreakPresentationExtension } from "./projections/hard-break-projection.ts";
 
 export function createWysiwygProjectionExtensions(
   features: readonly WysiwygProjectionFeature[],
@@ -62,6 +71,17 @@ export function createWysiwygProjectionExtensions(
     visibleRangesProbePlugin,
     visibleMarkdownMarksPlugin,
     wysiwygChangeProtection,
+    // 正文 Shift+Enter 硬换行（CommonMark `\` + 换行）。
+    // 过滤器必须挂在 `wysiwygChangeProtection` **之后**：`transactionFilter` 从后往前执行，
+    // 这样保护层校验的是补完反斜杠的最终 changes，而不是只看用户那一笔。
+    // 撤销/重做事务带 `filter: false` 不进过滤器，反斜杠才能被原样恢复。
+    pendingProseHardBreakField,
+    trackedProseHardBreakField,
+    proseHardBreakInvertedEffects,
+    proseHardBreakModeExtender,
+    proseHardBreakTransactionFilter,
+    proseHardBreakKeymap,
+    proseHardBreakPresentationExtension,
     markdownParseProgressPlugin,
     codeBlockEmptyBodyInputHandler,
     codeBlockEmptyBodyPointerHandler,

@@ -152,6 +152,7 @@ export const WYSIWYG_DOMAIN_MEMBERS = {
     "code-block-projection.ts",
     "link-projection.ts",
     "inline-heading.ts",
+    "hard-break-projection.ts",
   ],
   editing: [
     "table-editing.ts",
@@ -165,6 +166,7 @@ export const WYSIWYG_DOMAIN_MEMBERS = {
     "task-toggle.ts",
     "head-level-control.ts",
     "virtual-trailing-line.ts",
+    "prose-hard-break.ts",
   ],
   input: [
     "plain-text-input.ts",
