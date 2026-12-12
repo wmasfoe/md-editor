@@ -358,7 +358,15 @@ function isExistingSeparatorLine(text: string, outerDepth: number): boolean {
   return parsed !== null && parsed.layers.length <= outerDepth && /^[ \t]*$/u.test(parsed.content);
 }
 
-/** 与编辑器同构的 Markdown 解析器（仅用于退出时的后文合并探针，不参与建树）。 */
+/**
+ * 退出探针专用的 Markdown 解析器（不参与建树、不进入渲染管线）。
+ *
+ * 只配仓库自带语法（`M1_MARKDOWN_EXTENSIONS`），**刻意不接入**渲染层插件的语法注册表
+ * （`syntaxRegistry.getMarkdownExtensions()`）——编辑层依赖渲染层会把依赖方向倒过来。
+ * 这个偏差只会让探针更保守：缺少插件块（公式 / directive / mermaid）时，那些行在探针里
+ * 只是普通段落，于是被判为「后文会与本行合并」→ 多补一条空行（无害）；反向（插件让真实解析器
+ * 合并、而探针判为自成一块）不成立——插件只**新增**块级语法，不会去掉基座语法。
+ */
 const separatorProbeParser = parser.configure(M1_MARKDOWN_EXTENSIONS);
 
 /**

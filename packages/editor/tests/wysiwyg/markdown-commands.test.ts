@@ -614,6 +614,18 @@ describe("renderer-owned Markdown structured commands", () => {
       expect(docText(h)).toBe("> 123\n\n456\n\nAfter");
     });
 
+    it("下方 Setext 下划线会把新段落吞成标题时也补下方分隔", () => {
+      const h = harness("> 甲\n> \n===", 6);
+      h.pressEnter();
+      expect(docText(h)).toBe("> 甲\n\n\n\n===");
+      expect(caretAt(h)).toBe(5);
+      h.type("Z");
+      // 键入的 Z 是独立段落，不会被下方的 `===` 吸收成 Setext 标题。
+      expect(docText(h)).toBe("> 甲\n\nZ\n\n===");
+      expect(quoteOwnershipOf("> 甲\n\nZ\n\n===", "Z")).toBe("outside");
+      expect(rootBlockKinds("> 甲\n\nZ\n\n===")).toEqual(["blockquote", "paragraph", "paragraph"]);
+    });
+
     it("下方已自成一块时不补空行（ATX 标题 / 列表）", () => {
       const heading = harness("> 123\n> \n# 标题", 8);
       heading.pressEnter();
@@ -710,7 +722,12 @@ function enterKeydown(): KeyboardEvent {
   } as unknown as KeyboardEvent;
 }
 
-/** 用仓库解析器（CommonMark）确认根级块类型：防止「源码看起来分开、解析却是一段或仍在引用里」。 */
+/**
+ * 用仓库解析器确认根级块类型：防止「源码看起来分开、解析却是一段或仍在引用里」。
+ *
+ * 这里刻意是纯 CommonMark（不装 GFM）：本文件只断言 paragraph / blockquote 边界，两者语义
+ * 在 CommonMark 与 GFM 下一致；涉及表格等 GFM 块时不要拿本助手比块类型。
+ */
 function rootBlockKinds(source: string): readonly string[] {
   return fromMarkdown(source).children.map((node) => node.type);
 }
