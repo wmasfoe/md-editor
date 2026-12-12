@@ -241,48 +241,70 @@ function isBlockquoteCandidate(view: EditorView): boolean {
 
 /**
  * 引用行 Enter 处理：
- * - 空引用行（marker 之后只剩空白，含多层嵌套）：退出**一层**引用，并在一次事务里
- *   跨引用层写足分隔（见 `planQuoteExit`）；源码模式保持既有的清行行为；
- * - 非空引用行行末：自动续行（插入 `\n` + 本行首个 marker 前缀）。
+ * - 非空引用行行末：自动续行（插入 `\n` + 本行首层 marker 前缀）；
+ * - 空引用行（WYSIWYG：marker 之后只剩空白，含多层嵌套）：退出**一层**引用，并在一次事务里
+ *   跨引用层写足分隔（见 `planQuoteExit`）；
+ * - 源码模式：**完整沿用旧流程**（只剥首层 marker 后决定清行还是续行），不参与逐层判空与分隔
+ *   补齐 —— 否则 `> > ` 在源码下会被当成「全部 marker」而洗掉整行（实测回归）。
  */
 function handleBlockquoteEnter(view: EditorView): boolean {
   const { state, dispatch } = view;
-  const { head } = state.selection.main;
-  const line = state.doc.lineAt(head);
-  // 逐层解析：嵌套的空引用行（`> > `）不能被「只剥一层」的正则误当成非空续行。
-  const quote = parseQuoteLayers(line.text);
-  if (!quote) {
+  const line = state.doc.lineAt(state.selection.main.head);
+  // 逐层解析只服务所见即所得的退出路径：源码模式没有隔离子层可言，保持旧按键。
+  const quote =
+    state.field(editorModeField, false) === "source" ? null : parseQuoteLayers(line.text);
+  const plan =
+    quote === null || quote.content.trim().length > 0
+      ? planLegacyQuoteEnter(line)
+      : planQuoteExit(state, line, quote);
+  if (!plan) {
     return false;
   }
-
-  // 空引用行：退出引用。源码模式保持既有按键（整行清除），不做所见即所得的分隔补齐。
-  if (quote.content.trim().length === 0) {
-    const planned =
-      state.field(editorModeField, false) === "source" ? null : planQuoteExit(state, line, quote);
-    dispatch(
-      state.update({
-        changes: planned?.changes ?? { from: line.from, to: line.to, insert: "" },
-        selection: EditorSelection.cursor(planned?.caret ?? line.from),
-        annotations: authorizeWysiwygProtectedChange.of(true),
-        userEvent: "delete.dedent",
-      }),
-    );
-    return true;
-  }
-
-  // 非空引用行行末：自动续行（沿用既有规则：只续本行首个 marker）
-  const prefix = `${quote.indent}${quote.layers[0]}`;
-  const insert = `\n${prefix}`;
-  const insertAt = line.to;
   dispatch(
     state.update({
-      changes: { from: insertAt, insert },
-      selection: EditorSelection.cursor(insertAt + insert.length),
+      changes: plan.changes,
+      selection: EditorSelection.cursor(plan.caret),
       annotations: authorizeWysiwygProtectedChange.of(true),
-      userEvent: "input.insertLine",
+      userEvent: plan.userEvent,
     }),
   );
   return true;
+}
+
+/** 引用行 Enter 的写入计划：一次事务的变更区间、光标落点与 userEvent。 */
+interface BlockquoteEnterPlan {
+  readonly changes: { readonly from: number; readonly to?: number; readonly insert: string };
+  /** 写入后的光标位置。 */
+  readonly caret: number;
+  readonly userEvent: "delete.dedent" | "input.insertLine";
+}
+
+/**
+ * 旧流程（只剥首层 marker）：
+ * - 首层 marker 之后没有正文 → 清行退出引用；
+ * - 否则 → 插入 `\n` + 首层 marker 前缀续行。
+ *
+ * 源码模式完整用它（与原实现逐字节一致）；所见即所得模式仍用它处理非空行与解析不了的前缀。
+ */
+function planLegacyQuoteEnter(line: Line): BlockquoteEnterPlan | null {
+  const match = /^(\s*> ?)(.*)$/.exec(line.text);
+  if (!match) {
+    return null;
+  }
+  const prefix = match[1];
+  if (match[2].trim().length === 0) {
+    return {
+      changes: { from: line.from, to: line.to, insert: "" },
+      caret: line.from,
+      userEvent: "delete.dedent",
+    };
+  }
+  const insert = `\n${prefix}`;
+  return {
+    changes: { from: line.to, insert },
+    caret: line.to + insert.length,
+    userEvent: "input.insertLine",
+  };
 }
 
 /**
@@ -390,12 +412,6 @@ function quoteExitNeedsSeparatorBelow(
   return followingBlockMergesIntoNewLine(state, nextLineNumber, caretPrefix);
 }
 
-interface QuoteExitPlan {
-  readonly changes: { readonly from: number; readonly to: number; readonly insert: string };
-  /** 退出后光标位置（新内容起点）。 */
-  readonly caret: number;
-}
-
 /**
  * 规划「空引用行 Enter」的退出写入：一次事务内退**一层**引用，并把光标落到新内容起点。
  *
@@ -408,7 +424,7 @@ interface QuoteExitPlan {
  * 3. **单事务 + 单光标**：整次退出（含上方分隔、下方分隔、光标）只派发一个 transaction，
  *    一次撤销即可整体回退。
  */
-function planQuoteExit(state: EditorState, line: Line, quote: QuoteLayers): QuoteExitPlan {
+function planQuoteExit(state: EditorState, line: Line, quote: QuoteLayers): BlockquoteEnterPlan {
   const lineBreak = state.lineBreak;
   const depth = quote.layers.length;
   const outerLayers = quote.layers.slice(0, depth - 1);
@@ -430,7 +446,7 @@ function planQuoteExit(state: EditorState, line: Line, quote: QuoteLayers): Quot
 
   // 2) 整篇只有这几行 marker（无前置内容也无后文）时不留多余空行，直接回到空正文。
   if (caretPrefix.length === 0 && from === 0 && line.to >= state.doc.length) {
-    return { changes: { from: 0, to: line.to, insert: "" }, caret: 0 };
+    return { changes: { from: 0, to: line.to, insert: "" }, caret: 0, userEvent: "delete.dedent" };
   }
 
   // 3) 顶层退出时，紧邻下方的裸空行可以直接当光标行（不再多插一条换行）：
@@ -448,7 +464,11 @@ function planQuoteExit(state: EditorState, line: Line, quote: QuoteLayers): Quot
     )
   ) {
     // 删完 marker 行后，下一行整体左移到 `from + lineBreak.length`，即新光标位。
-    return { changes: { from, to: line.to, insert: "" }, caret: from + lineBreak.length };
+    return {
+      changes: { from, to: line.to, insert: "" },
+      caret: from + lineBreak.length,
+      userEvent: "delete.dedent",
+    };
   }
 
   // 4) 常规写入：上行分隔 + 光标行（保留外层 marker），下方需要时再补一条分隔。
@@ -464,6 +484,7 @@ function planQuoteExit(state: EditorState, line: Line, quote: QuoteLayers): Quot
   return {
     changes: { from, to: line.to, insert },
     caret: from + separator.length + lineBreak.length + caretPrefix.length,
+    userEvent: "delete.dedent",
   };
 }
 

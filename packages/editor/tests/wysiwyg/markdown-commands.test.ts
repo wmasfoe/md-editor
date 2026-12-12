@@ -659,6 +659,25 @@ describe("renderer-owned Markdown structured commands", () => {
       expect(caretAt(h)).toBe(6);
     });
 
+    it("源码模式嵌套空行仍按旧流程续行（只剥首层，不清整行）", () => {
+      // 回归：逐层判空只服务所见即所得。若让它先于源码模式分支，`> > ` 会被当成
+      // 「全部 marker」而洗掉整行（实测回归：基线 `> > 123\n> > \n> ` vs 错版本 `> > 123\n`）。
+      const emptyInner = harness("> > 123\n> > ", 12, "source");
+      expect(emptyInner.pressEnter()).toBe(true);
+      expect(docText(emptyInner)).toBe("> > 123\n> > \n> ");
+      expect(caretAt(emptyInner)).toBe(15);
+
+      // 非空嵌套行：源码模式同样只续首层 marker（基线行为）。
+      const contentInner = harness("> > 123", 7, "source");
+      expect(contentInner.pressEnter()).toBe(true);
+      expect(docText(contentInner)).toBe("> > 123\n> ");
+
+      // 对照：同一行在 WYSIWYG 下逐层判空，只退一层。
+      const wysiwyg = harness("> > 123\n> > ", 12);
+      expect(wysiwyg.pressEnter()).toBe(true);
+      expect(docText(wysiwyg)).toBe("> > 123\n>\n> ");
+    });
+
     it("非空引用行 Enter 仍走既有续行（不本次改造）", () => {
       const topLevel = harness("> 123", 5);
       expect(topLevel.pressEnter()).toBe(true);

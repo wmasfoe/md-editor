@@ -189,4 +189,18 @@ test.describe("引用行 Enter 的退出边界（真实键盘）", () => {
     expect(await readDoc(page)).toBe("> 123\n\n\nAfter");
     expect(await selectionHead(page)).toBe(6);
   });
+
+  test("源码模式嵌套空行仍按旧流程续行（只剥首层，不清整行）", async ({ page }) => {
+    await openApp(page);
+    const source = "> > 123\n> > ";
+    await loadDoc(page, source);
+    await runCommand(page, "Toggle Source Mode");
+    expect(await rendererMode(page)).toBe("source");
+    await setCaret(page, source.length);
+
+    // 基线行为：只剥首层 marker 判空（`> ` 后仍有 `>`），所以继续而不是清行。
+    await pressEnter(page);
+    expect(await readDoc(page)).toBe("> > 123\n> > \n> ");
+    expect(await selectionHead(page)).toBe(15);
+  });
 });
