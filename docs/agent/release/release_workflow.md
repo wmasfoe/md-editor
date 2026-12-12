@@ -196,6 +196,7 @@ curl -s https://download.jiaqi.im/api/inkpoint/releases | head -c 400
 - latest 路由：`/desktop/linux/latest` 与 `/desktop/linux-deb/latest` 默认 x64；ARM 用户走 `/desktop/linux-arm64/latest` 与 `/desktop/linux-deb-arm64/latest`。Worker 绝不跨架构回退（同扩展名仅剩异架构包时才兜底）。
 - 架构识别必须同时处理 `aarch64` 与 `arm64`（`aarch64` 不含 `arm64` 子串）：`router.ts` 的 `isArm64AssetName` / `isX64AssetName` 为唯一口径，`sync` 脚本与 manifest 脚本各自镜像该逻辑。
 - 线上数据恢复：存量 `version.json` 的 x64 槽位可能指向 ARM 包，随下一次桌面发版重建 manifest 自动修复；紧急时可手动重跑 manifest 脚本并上传 R2。
+- 宿主 coreutils 兼容：`ubuntu-latest`/`ubuntu-22.04`/`ubuntu-24.04-arm` 仍是 GNU coreutils，但 Ubuntu 25.10+ 把 `cp` 换成了 uutils coreutils。uutils 的 `cp --parents` 在处理绝对路径目录源时会丢掉 `--target-directory` 前缀，使得 linuxdeploy-plugin-gtk 的 `copy_tree` 把 `/usr/share/glib-2.0/schemas` 拷到自身并报 `are the same file`，整个 AppImage 打包中断。`scripts/release/appimage-catalog.mjs` 的 `prepareGnuCoreutilsShim()` 会检测这一点（读 `cp --version` 是否含 `uutils`），把同名 GNU 二进制（`gnucp`、`gnumkdir` …，即 Ubuntu 的 `gnu-coreutils` 包）软链到 `~/.cache/md-editor/gnu-coreutils-shim` 并前置到 `PATH`；宿主已是 GNU coreutils 时返回 `null`、完全不动 `PATH`。因此 Linux 本机构建只要求安装 `gnu-coreutils`，无需改 `cp` 系统默认项。
 
 ## 相关文件索引
 

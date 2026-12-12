@@ -15,18 +15,24 @@ import {
   WRAPPER_MARKER,
   WRAPPER_SOURCE,
   expectedUpdateInformation,
+  findExecutableOnPath,
+  gnuCoreutilsApplets,
+  isUutilsCoreutils,
   linuxdeployCacheName,
   patchGtkPluginScript,
+  prepareGnuCoreutilsShim,
   prepareLinuxDeployTools,
   prependLibraryDirectory,
   readAppImageUpdateInformation,
   readZsyncFilename,
   updateInformationForArch,
+  writeGnuCoreutilsShim,
 } from "./appimage-catalog.mjs";
 import { validateEmbeddedUpdateInformation } from "./validate-appimage.mjs";
 
 const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../..");
 const linuxGcc = process.platform === "linux" && hasCommand("gcc");
+const win32 = process.platform === "win32";
 
 function hasCommand(command) {
   return spawnSync("sh", ["-c", `command -v ${command}`], { encoding: "utf8" }).status === 0;
@@ -118,6 +124,79 @@ test("sidecar library directory is prepended to LD_LIBRARY_PATH", () => {
     prependLibraryDirectory("/exec-daemon/tmux-root/lib", "/opt/binaries"),
     "/opt/binaries:/exec-daemon/tmux-root/lib",
   );
+});
+
+test("uutils coreutils is detected from the cp version banner", () => {
+  assert.equal(isUutilsCoreutils("cp (uutils coreutils) 0.12.0\n"), true);
+  assert.equal(isUutilsCoreutils("cp (GNU coreutils) 9.10\n"), false);
+  assert.equal(isUutilsCoreutils(""), false);
+  assert.equal(isUutilsCoreutils(undefined), false);
+});
+
+/** Hosts that ship uutils coreutils keep GNU applets behind a `gnu` prefix. */
+test("GNU coreutils applets are shimmed back to their plain names", { skip: win32 }, () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "inkpoint-gnu-coreutils-"));
+  const gnuBinDir = path.join(root, "bin");
+  const shimDir = path.join(root, "shim");
+  fs.mkdirSync(gnuBinDir);
+  for (const name of ["gnucp", "gnumkdir", "gnu[", "gnunote", "notgnu"]) {
+    fs.writeFileSync(path.join(gnuBinDir, name), "#!/bin/sh\n", { mode: 0o755 });
+  }
+  fs.chmodSync(path.join(gnuBinDir, "gnunote"), 0o644);
+
+  assert.deepEqual(
+    gnuCoreutilsApplets(gnuBinDir).map(({ applet }) => applet),
+    ["[", "cp", "mkdir"],
+  );
+
+  assert.deepEqual(writeGnuCoreutilsShim(gnuBinDir, shimDir), ["[", "cp", "mkdir"]);
+  assert.equal(
+    fs.realpathSync(path.join(shimDir, "cp")),
+    path.join(fs.realpathSync(gnuBinDir), "gnucp"),
+  );
+  // Re-running keeps the shim idempotent instead of failing on existing links.
+  assert.deepEqual(writeGnuCoreutilsShim(gnuBinDir, shimDir), ["[", "cp", "mkdir"]);
+  assert.equal(findExecutableOnPath("cp", shimDir), path.join(shimDir, "cp"));
+  assert.equal(findExecutableOnPath("cp", ""), null);
+
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+const uutilsVersion = () => "cp (uutils coreutils) 0.12.0\n";
+const gnuVersion = () => "cp (GNU coreutils) 9.10\n";
+
+test("the GNU shim is only installed when the host cp is uutils coreutils", { skip: win32 }, () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "inkpoint-gnu-shim-plan-"));
+  const pathEnv = path.join(root, "bin");
+  const shimDir = path.join(root, "shim");
+  fs.mkdirSync(pathEnv);
+  for (const name of ["cp", "gnucp"]) {
+    fs.writeFileSync(path.join(pathEnv, name), "#!/bin/sh\n", { mode: 0o755 });
+  }
+
+  assert.equal(prepareGnuCoreutilsShim({ pathEnv, shimDir, readVersion: gnuVersion }), null);
+  assert.equal(
+    prepareGnuCoreutilsShim({
+      pathEnv,
+      shimDir,
+      platform: "darwin",
+      readVersion: uutilsVersion,
+    }),
+    null,
+  );
+
+  const prepared = prepareGnuCoreutilsShim({ pathEnv, shimDir, readVersion: uutilsVersion });
+  assert.equal(prepared.shimDir, shimDir);
+  assert.equal(prepared.gnuCp, path.join(pathEnv, "gnucp"));
+  assert.deepEqual(prepared.applets, ["cp"]);
+
+  fs.rmSync(path.join(pathEnv, "gnucp"));
+  assert.throws(
+    () => prepareGnuCoreutilsShim({ pathEnv, shimDir, readVersion: uutilsVersion }),
+    /apt install gnu-coreutils/u,
+  );
+
+  fs.rmSync(root, { recursive: true, force: true });
 });
 
 test("GTK plugin patch adds the exclude flag once", () => {

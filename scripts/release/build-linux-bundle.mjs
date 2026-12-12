@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   ensureAppImageZsyncFiles,
+  prepareGnuCoreutilsShim,
   prepareLinuxDeployTools,
   prependLibraryDirectory,
   updateInformationForArch,
@@ -30,6 +31,17 @@ const prepared = prepareLinuxDeployTools();
 if (!prepared) fail("Failed to prepare the linuxdeploy wrapper.");
 console.log(`Prepared linuxdeploy wrapper: ${prepared.cachePath}`);
 
+// The GTK plugin and appimagetool hooks are shell scripts written for GNU
+// coreutils. Hosts whose `cp` is uutils coreutils copy /usr/share/glib-2.0/
+// schemas onto itself and abort the bundle, so the GNU applets are surfaced
+// first on PATH when the host needs it.
+const coreutilsShim = prepareGnuCoreutilsShim();
+if (coreutilsShim) {
+  console.log(
+    `Host cp is uutils coreutils; prepending GNU coreutils shim ${coreutilsShim.shimDir} (${coreutilsShim.applets.length} applets).`,
+  );
+}
+
 // Embedded before appimagetool runs, which is also before minisign. Do not
 // repack the AppImage afterwards: that would invalidate the updater signature.
 const updateInformation = updateInformationForArch();
@@ -42,6 +54,9 @@ const env = {
   NO_STRIP: process.env.NO_STRIP ?? "true",
   APPIMAGE_EXTRACT_AND_RUN: "1",
   LD_LIBRARY_PATH: libraryPath,
+  PATH: coreutilsShim
+    ? [coreutilsShim.shimDir, process.env.PATH].filter(Boolean).join(path.delimiter)
+    : process.env.PATH,
   LDAI_UPDATE_INFORMATION: updateInformation,
   UPDATE_INFORMATION: updateInformation,
   LDAI_UPD_INFO: updateInformation,
