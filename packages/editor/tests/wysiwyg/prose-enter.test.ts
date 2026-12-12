@@ -378,6 +378,21 @@ describe("Backspace 反演：紧跟新分段一次按键完整回到 Enter 之�
     harness.destroy();
   });
 
+  it("撤销 Backspace 反演后身份仍在：再按一次仍完整回到 Enter 之前", () => {
+    const harness = createHarness("123\n\n456", 3);
+    harness.pressEnter();
+    expect(harness.pressBackspace()).toBe(true);
+    expect(harness.state.doc.toString()).toBe("123\n\n456");
+    expect(undo(harness.view)).toBe(true);
+    expect(harness.state.doc.toString()).toBe("123\n\n\n\n456");
+    expect(harness.caret()).toBe(5);
+    // 身份的 invertedEffects 反演把「被删掉的本次身份」装回来了。
+    expect(harness.pressBackspace()).toBe(true);
+    expect(harness.state.doc.toString()).toBe("123\n\n456");
+    expect(harness.caret()).toBe(3);
+    harness.destroy();
+  });
+
   it("输入过内容后不再接管（交回原生退格）", () => {
     const harness = createHarness("123", 3);
     harness.pressEnter();
