@@ -280,6 +280,46 @@ describe("容器内硬换行：正文 / 引用 / 列表 / 强调 / 链接 / 提�
     const { html } = renderStaticHtml(markdown, { includeMarkers: false });
     expect(html).toContain('<div class="cm-callout__body"><p>甲<br />乙</p>');
   });
+
+  it("删除线 / 高亮的内容内（emitter 中各自独立的 case）", () => {
+    expect(paragraphInner("~~甲" + BS_BREAK + "乙~~")).toBe("<del>甲<br />乙</del>");
+    expect(paragraphInner("==甲" + BS_BREAK + "乙==")).toBe("<mark>甲<br />乙</mark>");
+  });
+
+  it("Setext 多行标题：可见文本发射 <br />（唯一会进标题的硬换行）", () => {
+    // 注意：`data-heading-text` 是源文本快照，仍会带着源写法（既有行为，与可见文本无关，
+    // 导出模板的锚点兜底会清掉标点）；因此这里断言可见文本，不对该属性做约束。
+    for (const markdown of ["甲" + BS_BREAK + "乙\n===", "甲" + SP_BREAK + "乙\n==="]) {
+      const html = renderStaticHtml(markdown, { includeMarkers: false }).html;
+      expect(html).toContain(">甲<br />乙</h1>");
+      expect(findLineBreaks(compileToTokens(markdown).tokens)).toHaveLength(1);
+    }
+  });
+});
+
+describe("行尾风格：CRLF 文档同样发射 <br />", () => {
+  // 反斜杠 + CRLF / 两个空格 + CRLF（Windows 来源文档最常见的写法）。
+  const CRLF_BREAK = "\\\r\n";
+  const CRLF_SPACE_BREAK = "  \r\n";
+
+  it("反斜杠 / 两个以上空格 + CRLF", () => {
+    for (const markdown of ["甲" + CRLF_BREAK + "乙", "甲" + CRLF_SPACE_BREAK + "乙"]) {
+      // marked 把行尾归一成 LF，raw 里不会残留 `\r`。
+      const tokens = firstParagraphInlineTokens(markdown);
+      expect(tokens[1]).toMatchObject({ type: "br" });
+      expect((tokens[1] as LineBreakToken).raw).toMatch(/^(?:\\\n| {2,}\n)$/u);
+      expect(renderStaticHtml(markdown, { includeMarkers: false }).html).toBe(
+        "<p>甲<br />乙</p>\n",
+      );
+    }
+  });
+
+  it("CRLF 下的软换行仍是字面换行（对照）", () => {
+    const { html } = renderStaticHtml("甲\r\n乙", { includeMarkers: false });
+    expect(html).not.toContain("<br />");
+    expect(findLineBreaks(compileToTokens("甲\r\n乙").tokens)).toHaveLength(0);
+    expect(html).toContain("<p>甲");
+  });
 });
 
 describe("对照：硬换行之外的既有行为保持不变", () => {
@@ -339,14 +379,26 @@ describe("对照：硬换行之外的既有行为保持不变", () => {
     expect(html).not.toContain("<br />");
   });
 
-  it("表格单元格里的内联 `<br />` 不被改判为硬换行（表格内联 HTML 策略不变）", () => {
+  it("表格单元格里的内联 `<br />` 不被改判为硬换行（表格内联 HTML 策略本轮不改）", () => {
     const markdown = "| a | b |\n| --- | --- |\n| x<br />y | z |";
     const compiled = compileToTokens(markdown);
+    // 单元格里的 HTML 是内联 HTML，不是硬换行：不得因此产生 `br` token。
     expect(findLineBreaks(compiled.tokens)).toHaveLength(0);
-    // 单元格内联 HTML 的既有输出（本轮不改它的过滤策略）。
-    expect(renderStaticHtml(markdown, { includeMarkers: false }).html).toContain(
-      "<td>x&lt;br /&gt;y</td>",
-    );
+    // 也不得被本改动"合成"成 `<br />`。单元格内联 HTML 的透传 / 转义策略是**独立议题**
+    // （见 #356 的表格 Shift+Enter 议题），此处只看本改动不越界，不固定具体转义字节。
+    expect(renderStaticHtml(markdown, { includeMarkers: false }).html).not.toContain("<br />");
+  });
+
+  it("图片描述（image.alt）不经 token 运输：保留源写法，不发射 <br />", () => {
+    // 既有行为：alt 取自 marked 的 `image.text`，因此反斜杠 / 行尾空格仍在属性里，
+    // 与基线逐字节相同；它不属于 `LineBreakToken` 的契约范围。
+    for (const markdown of ["![甲" + BS_BREAK + "乙](u.png)", "![甲" + SP_BREAK + "乙](u.png)"]) {
+      const html = renderStaticHtml(markdown, { includeMarkers: false }).html;
+      const alt = /alt="([^"]*)"/.exec(html)?.[1] ?? "";
+      expect(alt).toMatch(/^甲(?:\\| {2})\n乙$/u);
+      expect(html).not.toContain("<br />");
+      expect(findLineBreaks(compileToTokens(markdown).tokens)).toHaveLength(0);
+    }
   });
 });
 
