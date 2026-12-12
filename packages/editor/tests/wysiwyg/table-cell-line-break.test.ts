@@ -229,6 +229,14 @@ describe("提交：换行回收为源码原拼写，零字节变更", () => {
     expect(extractCellEditorText(cell)).toBe("上 下");
   });
 
+  it("转义管道 / 内联代码 / 零宽空格与换行共存时不丢字符", () => {
+    const { cell, editor } = createCell();
+    const source = "a\\|b`c<d>`e<br>f\u200bg";
+    setCellEditorText(editor, source);
+    expect(editor.querySelectorAll("br")).toHaveLength(1);
+    expect(extractCellEditorText(cell)).toBe(source);
+  });
+
   it("块级粘贴 DOM 以单个空格保留分隔，不把多块拼成一段", () => {
     const { cell, editor } = createCell();
     const first = document.createElement("div");
