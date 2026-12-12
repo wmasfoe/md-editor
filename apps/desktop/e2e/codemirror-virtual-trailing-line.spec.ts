@@ -384,6 +384,10 @@ test.describe("Virtual Trailing Line E2E", () => {
     await page.keyboard.press("Enter");
     expect(await readMarkdown(page)).toBe("> text\n> ");
     await page.keyboard.press("Enter");
+    // 退出引用：先留一条分隔 + 文末真实空行作为光标行（不再把光标落在紧跟 `> text` 的那一行，
+    // 那里键入的字符会被惰性续行吞回引用）。删掉多余那一行即与旧几何一致。
+    expect(await readMarkdown(page)).toBe("> text\n\n");
+    await page.keyboard.press("Backspace");
     expect(await readMarkdown(page)).toBe("> text\n");
 
     // 文末真实空行：Enter 再开一行，Backspace 删回。

@@ -9,13 +9,17 @@ import {
   type StateCommand,
 } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
+import { runScopeHandlers } from "@codemirror/view";
+import { parser } from "@lezer/markdown";
+import { fromMarkdown } from "mdast-util-from-markdown";
 import { describe, expect, it, vi } from "vitest";
 import { markdownRangeIndexField } from "../../src/markdown/range-index.ts";
 import { M1_MARKDOWN_EXTENSIONS } from "../../src/markdown/extensions.ts";
-import { editorModeField } from "../../src/mode.ts";
+import { createModeExtensions, editorModeField } from "../../src/mode.ts";
 import { wysiwygChangeProtection } from "../../src/wysiwyg/state/change-protection.ts";
 import {
   continueMarkdownMarkup,
+  createMarkdownStructuredCommandExtensions,
   deleteMarkdownMarkupBackward,
   indentMarkdownList,
   insertListContinuationFallback,
@@ -463,4 +467,262 @@ describe("renderer-owned Markdown structured commands", () => {
       expect(result.doc).toBe(doc);
     });
   });
+
+  /**
+   * 引用行 Enter 的退出边界（`handleBlockquoteEnter` 只由结构化 keymap 调用，必须走真实按键链）。
+   *
+   * 缺陷本体：空引用行的旧写法只把本行清成空行、光标留在紧跟 `> 甲` 的下一行，于是键入的正文
+   * 被 GFM/CommonMark 当成引用的惰性续行（lazy continuation）吞回引用（实测 `> 123\n456\n> \n\nAfter`）。
+   */
+  describe("引用行 Enter 的退出边界", () => {
+    interface EnterHarness {
+      readonly state: EditorState;
+      /** 走 keymap facet 的真实 Enter 派发；false = 交回默认换行。 */
+      pressEnter(): boolean;
+      type(text: string): void;
+      undo(): void;
+      redo(): void;
+      transactions(): number;
+    }
+
+    function harness(
+      doc: string,
+      head: number,
+      mode: "wysiwyg" | "source" = "wysiwyg",
+    ): EnterHarness {
+      let state = EditorState.create({
+        doc,
+        selection: EditorSelection.cursor(head),
+        extensions: [
+          history(),
+          EditorState.allowMultipleSelections.of(true),
+          markdown({ extensions: M1_MARKDOWN_EXTENSIONS, addKeymap: false }),
+          indentUnit.of("  "),
+          editorModeField,
+          createModeExtensions(mode),
+          markdownRangeIndexField,
+          configureWysiwygProjectionFeatures(["blocks"]),
+          wysiwygProjectionField,
+          wysiwygChangeProtection,
+          createMarkdownStructuredCommandExtensions(),
+        ],
+      });
+      let transactionCount = 0;
+      const view = {
+        composing: false,
+        get state() {
+          return state;
+        },
+        dispatch(transaction: Transaction) {
+          transactionCount += 1;
+          state = transaction.state;
+        },
+      } as unknown as EditorView;
+      return {
+        get state() {
+          return state;
+        },
+        pressEnter: () => runScopeHandlers(view, enterKeydown(), "editor"),
+        type(input) {
+          const at = state.selection.main.head;
+          state = state.update({
+            changes: { from: at, insert: input },
+            selection: EditorSelection.cursor(at + input.length),
+            userEvent: "input.type",
+          }).state;
+        },
+        undo: () => void undo(view),
+        redo: () => void redo(view),
+        transactions: () => transactionCount,
+      };
+    }
+
+    it("主复现：引用退出后键入的正文不再被惰性续行吞进引用", () => {
+      const h = harness("> 123\n\nAfter", 5);
+      // 非空引用行：沿用 main 的续行
+      expect(h.pressEnter()).toBe(true);
+      expect(docText(h)).toBe("> 123\n> \n\nAfter");
+      // 空引用行：一次事务内退出，光标落在「上方分隔之后的新行起点」
+      expect(h.pressEnter()).toBe(true);
+      expect(h.transactions()).toBe(2);
+      expect(docText(h)).toBe("> 123\n\n\n\nAfter");
+      expect(caretAt(h)).toBe(7);
+      h.type("456");
+      expect(docText(h)).toBe("> 123\n\n456\n\nAfter");
+      // 解析断言：456 是根级段落，不再属于引用
+      expect(rootBlockKinds("> 123\n\n456\n\nAfter")).toEqual([
+        "blockquote",
+        "paragraph",
+        "paragraph",
+      ]);
+      // 再次 Enter：已无引用前缀可续，交回默认换行（不重建退出的引用）
+      expect(h.pressEnter()).toBe(false);
+      expect(docText(h)).toBe("> 123\n\n456\n\nAfter");
+    });
+
+    it("顶层退出：上方留一条分隔，光标落到文末并能直接键入", () => {
+      const h = harness("> 123\n> ", 8);
+      expect(h.pressEnter()).toBe(true);
+      expect(docText(h)).toBe("> 123\n\n");
+      expect(caretAt(h)).toBe(docText(h).length);
+      h.type("456");
+      expect(docText(h)).toBe("> 123\n\n456");
+      expect(rootBlockKinds("> 123\n\n456")).toEqual(["blockquote", "paragraph"]);
+    });
+
+    it("文末已以换行结尾时，下方裸空行直接复用为光标行（不多写空行）", () => {
+      const h = harness("> 123\n> \n", 8);
+      expect(h.pressEnter()).toBe(true);
+      expect(docText(h)).toBe("> 123\n\n");
+      expect(caretAt(h)).toBe(7);
+      h.type("456");
+      expect(docText(h)).toBe("> 123\n\n456");
+      expect(quoteOwnershipOf("> 123\n\n456", "456")).toBe("outside");
+    });
+
+    it("嵌套 marker-only 行只退出一层，后续文字进入外层引用", () => {
+      const h = harness("> > 123\n> > ", 12);
+      expect(h.pressEnter()).toBe(true);
+      expect(docText(h)).toBe("> > 123\n>\n> ");
+      expect(caretAt(h)).toBe(12);
+      h.type("后续");
+      expect(docText(h)).toBe("> > 123\n>\n> 后续");
+      expect(rootBlockKinds("> > 123\n>\n> 后续")).toEqual(["blockquote"]);
+      expect(outerQuoteChildKinds("> > 123\n>\n> 后续")).toEqual(["blockquote", "paragraph"]);
+    });
+
+    it("已有分隔时复用：连续 marker-only 行一并回收，不叠空行也不留额外 marker", () => {
+      const h = harness("> 123\n> \n> ", 11);
+      expect(h.pressEnter()).toBe(true);
+      expect(docText(h)).toBe("> 123\n\n");
+      expect(caretAt(h)).toBe(7);
+    });
+
+    it("下方已有明确空段时原样保留（不增不删）", () => {
+      const h = harness("> 123\n> \n\nAfter", 8);
+      h.pressEnter();
+      // 既有 `\n\n` 一字未动，只在光标行上方补分隔
+      expect(docText(h)).toBe("> 123\n\n\n\nAfter");
+      expect(caretAt(h)).toBe(7);
+    });
+
+    it("下方正文会与本行合并时补齐下方分隔", () => {
+      const h = harness("> 123\n> \nAfter", 8);
+      h.pressEnter();
+      expect(docText(h)).toBe("> 123\n\n\n\nAfter");
+      h.type("456");
+      expect(docText(h)).toBe("> 123\n\n456\n\nAfter");
+    });
+
+    it("下方已自成一块时不补空行（ATX 标题 / 列表）", () => {
+      const heading = harness("> 123\n> \n# 标题", 8);
+      heading.pressEnter();
+      expect(docText(heading)).toBe("> 123\n\n\n# 标题");
+      const list = harness("> 123\n> \n- 项", 8);
+      list.pressEnter();
+      expect(docText(list)).toBe("> 123\n\n\n- 项");
+    });
+
+    it("外层引用退出：有无已有 `>` 分隔结果等价（幂等复用）", () => {
+      const withoutSeparator = harness("> > 甲\n> > \n> 后续。", 10);
+      withoutSeparator.pressEnter();
+      expect(docText(withoutSeparator)).toBe("> > 甲\n>\n> \n>\n> 后续。");
+      withoutSeparator.type("乙");
+      expect(docText(withoutSeparator)).toBe("> > 甲\n>\n> 乙\n>\n> 后续。");
+      expect(outerQuoteChildKinds("> > 甲\n>\n> 乙\n>\n> 后续。")).toEqual([
+        "blockquote",
+        "paragraph",
+        "paragraph",
+      ]);
+      const withSeparator = harness("> > 甲\n> > \n>\n> 后续。", 10);
+      withSeparator.pressEnter();
+      expect(docText(withSeparator)).toBe("> > 甲\n>\n> \n>\n> 后续。");
+    });
+
+    it("一次撤销整体回退退出与光标，重做可再回", () => {
+      const h = harness("> 123\n> \n\nAfter", 8);
+      h.pressEnter();
+      expect(docText(h)).toBe("> 123\n\n\n\nAfter");
+      expect(caretAt(h)).toBe(7);
+      h.undo();
+      expect(docText(h)).toBe("> 123\n> \n\nAfter");
+      expect(caretAt(h)).toBe(8);
+      h.redo();
+      expect(docText(h)).toBe("> 123\n\n\n\nAfter");
+      expect(caretAt(h)).toBe(7);
+    });
+
+    it("源码模式保持原按键：整行清除与光标落点不变", () => {
+      const h = harness("> 123\n> \n\nAfter", 8, "source");
+      h.pressEnter();
+      expect(docText(h)).toBe("> 123\n\n\nAfter");
+      expect(caretAt(h)).toBe(6);
+    });
+
+    it("非空引用行 Enter 仍走既有续行（不本次改造）", () => {
+      const topLevel = harness("> 123", 5);
+      expect(topLevel.pressEnter()).toBe(true);
+      expect(docText(topLevel)).toBe("> 123\n> ");
+      const nested = harness("> > 123", 7);
+      expect(nested.pressEnter()).toBe(true);
+      expect(docText(nested)).toBe("> > 123\n> ");
+    });
+
+    it("整篇只有 marker 行时回到空正文，不留多余空行", () => {
+      const h = harness("> ", 2);
+      expect(h.pressEnter()).toBe(true);
+      expect(docText(h)).toBe("");
+      expect(caretAt(h)).toBe(0);
+    });
+  });
 });
+
+/** 真实按键派发所需的 keydown 形状（node 环境下无 KeyboardEvent 构造器）。 */
+function enterKeydown(): KeyboardEvent {
+  return {
+    key: "Enter",
+    keyCode: 13,
+    ctrlKey: false,
+    metaKey: false,
+    shiftKey: false,
+    altKey: false,
+    preventDefault() {},
+    stopPropagation() {},
+  } as unknown as KeyboardEvent;
+}
+
+/** 用仓库解析器（CommonMark）确认根级块类型：防止「源码看起来分开、解析却是一段或仍在引用里」。 */
+function rootBlockKinds(source: string): readonly string[] {
+  return fromMarkdown(source).children.map((node) => node.type);
+}
+
+/** 外层引用里的子块类型（验证同一外层引用内依次是内层引用、段落、段落）。 */
+function outerQuoteChildKinds(source: string): readonly string[] {
+  const quote = fromMarkdown(source).children.find((node) => node.type === "blockquote");
+  const children = (quote as { children?: readonly { type: string }[] } | undefined)?.children;
+  return children ? children.map((node) => node.type) : [];
+}
+
+/** 引用退出用例的读值口子：当前源码与光标。 */
+function docText(harness: { readonly state: EditorState }): string {
+  return harness.state.doc.toString();
+}
+
+function caretAt(harness: { readonly state: EditorState }): number {
+  return harness.state.selection.main.head;
+}
+
+/** 用仓库解析器（CommonMark）断言 needle 是否仍落在 Blockquote 里。 */
+function quoteOwnershipOf(source: string, needle: string): "quote" | "outside" {
+  const at = source.indexOf(needle);
+  expect(at, `源码中找不到 ${needle}`).toBeGreaterThanOrEqual(0);
+  const ranges: { from: number; to: number }[] = [];
+  parser.parse(source).iterate({
+    enter(node) {
+      if (node.name === "Blockquote") {
+        ranges.push({ from: node.from, to: node.to });
+      }
+    },
+  });
+  return ranges.some((range) => at >= range.from && at < range.to) ? "quote" : "outside";
+}
