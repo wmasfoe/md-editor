@@ -46,14 +46,18 @@ import { editorModeField } from "../../mode.ts";
 import { authorizeWysiwygProtectedChange } from "../state/change-authorization.ts";
 import { proseParagraphAt, type ProseParagraph } from "./prose-block.ts";
 import {
-  addProseEnterEntryEffect,
-  dropProseEnterEntryEffect,
-  entryBytesIntact,
-  proseEnterEntries,
-  proseEnterEntryField,
-  proseEnterEntryInvertedEffects,
-  proseEnterEntryTransactionExtender,
-  type ProseEnterEntry,
+  chainBytesIntact,
+  firstRunStart,
+  newProseEnterChainId,
+  proseEnterChains,
+  proseEnterChainsField,
+  proseEnterChainsInvertedEffects,
+  proseEnterChainsTransactionExtender,
+  setProseEnterChainsEffect,
+  withAppendedChain,
+  withExtendedChain,
+  withoutChain,
+  type ProseEnterChain,
 } from "./prose-pending.ts";
 
 /** 一次 Enter 分段的编辑计划：改什么、光标去哪、以及本次写入的操作身份。 */
@@ -67,6 +71,8 @@ export interface ProseEnterPlan {
   readonly breaks: number;
   /** Enter 之后的光标落点。 */
   readonly caret: number;
+  /** 本次 Enter 之后应当生效的链集合（与文档同一事务写入）。 */
+  readonly chains: readonly ProseEnterChain[];
 }
 
 /** 一次 Enter 分段的 Backspace 反演计划。 */
@@ -74,7 +80,8 @@ export interface ProseBackspacePlan {
   readonly from: number;
   readonly to: number;
   readonly selection: EditorSelection;
-  readonly entryId: symbol;
+  /** 回退之后应当生效的链集合（与文档同一事务写入）。 */
+  readonly chains: readonly ProseEnterChain[];
 }
 
 /**
@@ -95,12 +102,22 @@ export function proseEnterPlan(
   }
   const insertAt = range.head;
   const split = splitInsertion(state, paragraph, insertAt, !hasFollowingBlock(paragraph));
+  const chain: ProseEnterChain = {
+    id: newProseEnterChainId(),
+    gapStart: insertAt,
+    firstBreaks: split.breaks,
+    // 段首插段时新段落在原段之前，首条 run 位于整条链区间的尾端。
+    firstAtStart: !split.atParagraphStart,
+    ones: 0,
+    caret: split.caret,
+  };
   return {
     from: insertAt,
     insert: split.insert,
     selection: EditorSelection.single(split.caret),
     breaks: split.breaks,
     caret: split.caret,
+    chains: withAppendedChain(proseEnterChains(state), chain),
   };
 }
 
@@ -125,23 +142,24 @@ export function proseBlankLineEnterPlan(
     return null;
   }
   const lineBreak = state.lineBreak;
-  for (const entry of proseEnterEntries(state).toReversed()) {
-    if (entry.caret !== range.head) {
+  const chains = proseEnterChains(state);
+  for (const chain of chains.toReversed()) {
+    if (chain.caret !== range.head) {
       continue;
     }
-    if (!entryBytesIntact(state, entry)) {
+    if (!chainBytesIntact(state, chain)) {
       continue;
     }
-    // 与退格反演同一形状判据：本次写入的换行必须从行末开始。
-    if (doc.lineAt(entry.from).to !== entry.from) {
-      continue;
-    }
+    const nextCaret = range.head + lineBreak.length;
+    // 两种布局下新换行都落在 frontier，`gapStart` 不动、`ones` 与 frontier 各前进一位。
+    const extended: ProseEnterChain = { ...chain, ones: chain.ones + 1, caret: nextCaret };
     return {
       from: range.head,
       insert: lineBreak,
       breaks: 1,
-      caret: range.head + lineBreak.length,
-      selection: EditorSelection.single(range.head + lineBreak.length),
+      caret: nextCaret,
+      selection: EditorSelection.single(nextCaret),
+      chains: withExtendedChain(chains, chain, extended),
     };
   }
   return null;
@@ -163,13 +181,18 @@ function splitInsertion(
   paragraph: ProseParagraph,
   insertAt: number,
   atDocumentEnd: boolean,
-): { insert: string; caret: number; breaks: number } {
+): { insert: string; caret: number; breaks: number; atParagraphStart: boolean } {
   const lineBreak = state.lineBreak;
   const before = state.sliceDoc(paragraph.from, insertAt);
   const after = state.sliceDoc(insertAt, Math.min(paragraph.to, state.doc.length));
   // 段首：前半为空 —— 光标停在**新段本身**（插入点），两条换行都落在它下方。
   if (before.trim().length === 0) {
-    return { insert: `${lineBreak}${lineBreak}`, caret: insertAt, breaks: 2 };
+    return {
+      insert: `${lineBreak}${lineBreak}`,
+      caret: insertAt,
+      breaks: 2,
+      atParagraphStart: true,
+    };
   }
   // 段末：后半为空 —— 新段是光标下方那条空行，两条换行都必需。
   if (after.trim().length === 0) {
@@ -179,6 +202,7 @@ function splitInsertion(
       insert: trailingBreak ? lineBreak : `${lineBreak}${lineBreak}`,
       caret: insertAt + lineBreak.length * 2,
       breaks: trailingBreak ? 1 : 2,
+      atParagraphStart: false,
     };
   }
   // 后半从一条已有换行开始（光标在行末、下一行仍是同段续行 / 硬换行的换行前）：它充当第二条换行。
@@ -187,13 +211,24 @@ function splitInsertion(
       insert: lineBreak,
       caret: insertAt + lineBreak.length * 2,
       breaks: 1,
+      atParagraphStart: false,
     };
   }
   // 前半以一条已有换行结束（光标在续行行首）：它充当第一条换行。
   if (before.endsWith(lineBreak)) {
-    return { insert: lineBreak, caret: insertAt + lineBreak.length, breaks: 1 };
+    return {
+      insert: lineBreak,
+      caret: insertAt + lineBreak.length,
+      breaks: 1,
+      atParagraphStart: false,
+    };
   }
-  return { insert: `${lineBreak}${lineBreak}`, caret: insertAt + lineBreak.length * 2, breaks: 2 };
+  return {
+    insert: `${lineBreak}${lineBreak}`,
+    caret: insertAt + lineBreak.length * 2,
+    breaks: 2,
+    atParagraphStart: false,
+  };
 }
 
 /** 该段之后是否还有下一个顶层块（`Document` 的直接子块）。 */
@@ -223,29 +258,56 @@ export function proseBackspacePlan(state: EditorState): ProseBackspacePlan | nul
     return null;
   }
   const doc = state.doc;
-  // 由新到旧：连续 Enter 时先撤最近那一次（每次身份只覆盖自己写入的换行）。
-  for (const entry of proseEnterEntries(state).toReversed()) {
-    // 光标必须仍在 Enter 留下的那个位置：用户一旦在其中输入 / 移动，交回原生退格。
-    if (entry.caret !== range.head) {
+  const lineBreak = state.lineBreak;
+  const chains = proseEnterChains(state);
+  // 由新到旧：连续 Enter 时先撤最近那一次（每次只回退链的一位）。
+  for (const chain of chains.toReversed()) {
+    // 光标必须仍在 Enter 留下的 frontier 上：用户一旦移动，交回原生退格。
+    if (chain.caret !== range.head) {
       continue;
     }
-    if (!entryBytesIntact(state, entry)) {
-      continue;
-    }
-    // 删除从行末开始：整段换行一次撤掉，不留半个空行。
-    if (doc.lineAt(entry.from).to !== entry.from) {
+    if (!chainBytesIntact(state, chain)) {
       continue;
     }
     // 光标必须停在一条行的行首：段中的分段落在后段首字符之前，段末 / 段首落在空段上，
     // 两种落点都是行首。行首之外意味着位置被别的操作挪动过，交回原生退格。
-    if (doc.lineAt(entry.caret).from !== entry.caret) {
+    if (doc.lineAt(chain.caret).from !== chain.caret) {
+      continue;
+    }
+    if (chain.ones > 0) {
+      // 还有「之后按的 Enter」：退掉最新那一条换行（它紧在 frontier 之前）。
+      const from = chain.caret - lineBreak.length;
+      if (from < chain.gapStart || state.sliceDoc(from, chain.caret) !== lineBreak) {
+        continue;
+      }
+      if (doc.lineAt(from).to !== from) {
+        continue;
+      }
+      return {
+        from,
+        to: chain.caret,
+        selection: EditorSelection.single(from),
+        chains: withExtendedChain(chains, chain, {
+          ...chain,
+          ones: chain.ones - 1,
+          caret: from,
+        }),
+      };
+    }
+    // 只剩首条 run：整段删掉，光标回到首条 Enter 的插入点（= run 起点）。
+    const from = firstRunStart(chain, lineBreak.length);
+    const to = from + lineBreak.length * chain.firstBreaks;
+    if (to > doc.length || state.sliceDoc(from, to) !== lineBreak.repeat(chain.firstBreaks)) {
+      continue;
+    }
+    if (doc.lineAt(from).to !== from || doc.lineAt(to).from !== to) {
       continue;
     }
     return {
-      from: entry.from,
-      to: entry.to,
-      selection: EditorSelection.single(entry.from),
-      entryId: entry.id,
+      from,
+      to,
+      selection: EditorSelection.single(from),
+      chains: withoutChain(chains, chain),
     };
   }
   return null;
@@ -253,18 +315,11 @@ export function proseBackspacePlan(state: EditorState): ProseBackspacePlan | nul
 
 /** 把 Enter 计划落成一个事务（分段 + 操作身份 + 独立撤销项）。 */
 export function dispatchProseEnterPlan(view: EditorView, plan: ProseEnterPlan): void {
-  const entry: ProseEnterEntry = {
-    id: Symbol("prose-enter"),
-    from: plan.from,
-    to: plan.from + plan.insert.length,
-    breaks: plan.breaks,
-    caret: plan.caret,
-  };
   view.dispatch(
     view.state.update({
       changes: { from: plan.from, insert: plan.insert },
       selection: plan.selection,
-      effects: addProseEnterEntryEffect.of(entry),
+      effects: setProseEnterChainsEffect.of(plan.chains),
       annotations: [
         // 结构改动显式授权：正文不在受保护区间里，但按仓库惯例（dispatch 注解护栏）
         // 落地为显式授权，避免将来受保护范围扩张时被静默拦截。
@@ -285,7 +340,7 @@ export function dispatchProseBackspacePlan(view: EditorView, plan: ProseBackspac
     view.state.update({
       changes: { from: plan.from, to: plan.to, insert: "" },
       selection: plan.selection,
-      effects: dropProseEnterEntryEffect.of([plan.entryId]),
+      effects: setProseEnterChainsEffect.of(plan.chains),
       annotations: [authorizeWysiwygProtectedChange.of(true), isolateHistory.of("full")],
       userEvent: "delete.backward",
       scrollIntoView: true,
@@ -341,8 +396,8 @@ export const proseEnterKeymap = Prec.highest(
 
 /** Enter 分段完整扩展包（身份字段 + 撤销反演 + 键位）。 */
 export const proseEnterExtension = [
-  proseEnterEntryField,
-  proseEnterEntryTransactionExtender,
-  proseEnterEntryInvertedEffects,
+  proseEnterChainsField,
+  proseEnterChainsTransactionExtender,
+  proseEnterChainsInvertedEffects,
   proseEnterKeymap,
 ];

@@ -25,7 +25,11 @@ import {
   isProseSeparatorLine,
   proseSeparatorTarget,
 } from "../../src/wysiwyg/editing/prose-block.ts";
-import { pendingSeparatorLines } from "../../src/wysiwyg/editing/prose-pending.ts";
+import {
+  MAX_PROSE_ENTER_CHAINS,
+  pendingSeparatorLines,
+  proseEnterChains,
+} from "../../src/wysiwyg/editing/prose-pending.ts";
 import {
   caretOnProseSeparator,
   snapSelectionOffProseSeparators,
@@ -622,6 +626,64 @@ describe("缺陷 2：连续 Enter 与逐次 Backspace 互逆", () => {
     expect(harness.pressBackspace()).toBe(true);
     expect(harness.state.doc.toString()).toBe("123");
     expect(harness.caret()).toBe(3);
+    harness.destroy();
+  });
+});
+
+describe("连续 Enter 的紧凑链：次数不设上限，容量只限制「不同间隙」的条数", () => {
+  it("40 次 Enter 后 40 次 Backspace 逐步回退（同一条链，不随次数增长记录）", () => {
+    const harness = createHarness("123", 3);
+    const snapshots = [{ doc: harness.state.doc.toString(), caret: harness.caret() }];
+    for (let index = 0; index < 40; index += 1) {
+      expect(harness.pressEnter()).toBe(true);
+      snapshots.push({ doc: harness.state.doc.toString(), caret: harness.caret() });
+    }
+    // 同一次连按始终只占一条链：记录数与按键次数无关。
+    expect(proseEnterChains(harness.state)).toHaveLength(1);
+    for (let index = 40; index > 0; index -= 1) {
+      expect(harness.pressBackspace()).toBe(true);
+      expect(harness.state.doc.toString()).toBe(snapshots[index - 1].doc);
+      expect(harness.caret()).toBe(snapshots[index - 1].caret);
+    }
+    expect(harness.state.doc.toString()).toBe("123");
+    harness.destroy();
+  });
+
+  it("段中分行 + 段首插段 + 空行续行（两条链）同样逐步还原", () => {
+    const harness = createHarness("ABCDEF GHIJKL", 7);
+    const snapshots = [{ doc: harness.state.doc.toString(), caret: harness.caret() }];
+    for (let index = 0; index < 12; index += 1) {
+      expect(harness.pressEnter()).toBe(true);
+      snapshots.push({ doc: harness.state.doc.toString(), caret: harness.caret() });
+    }
+    expect(proseEnterChains(harness.state).length).toBeLessThanOrEqual(2);
+    for (let index = 12; index > 0; index -= 1) {
+      expect(harness.pressBackspace()).toBe(true);
+      expect(harness.state.doc.toString()).toBe(snapshots[index - 1].doc);
+      expect(harness.caret()).toBe(snapshots[index - 1].caret);
+    }
+    expect(harness.state.doc.toString()).toBe("ABCDEF GHIJKL");
+    harness.destroy();
+  });
+
+  it("不同间隙各自成链：链数受上限约束，最新一条仍完整可退", () => {
+    const harness = createHarness("a\n\nb\n\nc\n\nd\n\ne\n\nf\n\ng\n\nh\n\ni\n\nj", 1);
+    const positions = [1, 6, 11, 16, 21, 26, 31, 36, 41, 46];
+    for (const position of positions) {
+      // 每个间隙各按一次 Enter（模拟「光标移到别处再按」的长期积累）。
+      harness.view.dispatch({ selection: EditorSelection.single(position) });
+      const adjusted = harness.state.doc.toString();
+      const at = Math.min(position, adjusted.length);
+      harness.view.dispatch({ selection: EditorSelection.single(at) });
+      harness.pressEnter();
+    }
+    expect(proseEnterChains(harness.state).length).toBeLessThanOrEqual(MAX_PROSE_ENTER_CHAINS);
+    // 最新那条链（光标所在处）退格一次仍完整回到 Enter 之前。
+    const before = harness.state.doc.toString();
+    const caret = harness.caret();
+    expect(harness.pressBackspace()).toBe(true);
+    expect(harness.state.doc.toString()).not.toBe(before);
+    expect(harness.caret()).toBeLessThan(caret);
     harness.destroy();
   });
 });

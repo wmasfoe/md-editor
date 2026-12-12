@@ -49,6 +49,14 @@ function lineWith(boxes: readonly LineBox[], needle: string): LineBox {
   return found;
 }
 
+/** 一次往返同时取「源码 + 光标」，用于逐步快照断言。 */
+async function docAndCaret(page: Page): Promise<{ doc: string; caret: number }> {
+  return page.evaluate(() => {
+    const renderer = window.__MD_EDITOR_E2E__?.getDiagnostics().renderer;
+    return { doc: renderer?.markdown ?? "", caret: renderer?.selectionHead ?? -1 };
+  });
+}
+
 async function lineBoxes(page: Page): Promise<readonly LineBox[]> {
   await settle(page);
   return page.evaluate(() =>
@@ -457,6 +465,39 @@ test.describe("顶层正文 Enter 分段（真实键盘 / 鼠标）", () => {
       await page.keyboard.press("Backspace");
       expect(await readDoc(page)).toBe(item.doc);
       expect(await selectionHead(page)).toBe(item.caret);
+    }
+  });
+
+  test("连续 Enter ×9 与 ×12：文末 / 第一段末 / 第二段段首都能逐步回退", async ({ page }) => {
+    await openApp(page);
+    const scenarios = [
+      { label: "文末", doc: "123", caret: 3 },
+      { label: "第一段末", doc: "123\n\n456", caret: 3 },
+      { label: "第二段段首", doc: "123\n\n456", caret: 5 },
+    ] as const;
+    for (const count of [9, 12] as const) {
+      for (const item of scenarios) {
+        await loadDoc(page, item.doc);
+        await setCaret(page, item.caret);
+        // 每按一次 Enter 记一份快照；退格必须逐步落回上一份快照（源码 + 光标）。
+        const snapshots = [{ doc: item.doc, caret: item.caret }];
+        for (let index = 0; index < count; index += 1) {
+          await page.keyboard.press("Enter");
+          snapshots.push(await docAndCaret(page));
+        }
+        expect(snapshots.at(-1)!.doc.length).toBeGreaterThan(item.doc.length);
+        expect(snapshots.at(-1)!.caret).not.toBe(item.caret);
+        for (let index = count; index > 0; index -= 1) {
+          await page.keyboard.press("Backspace");
+          const now = await docAndCaret(page);
+          expect(now.doc, `${item.label} ×${count} 第 ${index} 次退格`).toBe(
+            snapshots[index - 1].doc,
+          );
+          expect(now.caret, `${item.label} ×${count} 第 ${index} 次退格落点`).toBe(
+            snapshots[index - 1].caret,
+          );
+        }
+      }
     }
   });
 
