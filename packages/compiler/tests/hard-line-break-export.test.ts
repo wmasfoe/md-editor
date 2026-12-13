@@ -62,6 +62,10 @@ function findLineBreaks(nodes: readonly unknown[]): LineBreakToken[] {
     for (const value of Object.values(record)) {
       if (Array.isArray(value)) {
         found.push(...findLineBreaks(value));
+      } else if (value && typeof value === "object") {
+        // 嵌套容器（如表格的 `rows: TableCellToken[][]`）里，数组元素本身也是数组：
+        // 只递归 Array 值会漏掉内层 `[[cell]]`，这里对单个对象同样向下走。
+        found.push(...findLineBreaks([value]));
       }
     }
   }
@@ -379,14 +383,22 @@ describe("对照：硬换行之外的既有行为保持不变", () => {
     expect(html).not.toContain("<br />");
   });
 
-  it("表格单元格里的内联 `<br />` 不被改判为硬换行（表格内联 HTML 策略本轮不改）", () => {
+  it("表格单元格里的无属性 `<br />` 是换行（表格内联 HTML 策略已随表格换行议题放宽）", () => {
     const markdown = "| a | b |\n| --- | --- |\n| x<br />y | z |";
     const compiled = compileToTokens(markdown);
-    // 单元格里的 HTML 是内联 HTML，不是硬换行：不得因此产生 `br` token。
-    expect(findLineBreaks(compiled.tokens)).toHaveLength(0);
-    // 也不得被本改动"合成"成 `<br />`。单元格内联 HTML 的透传 / 转义策略是**独立议题**
-    // （见 #356 的表格 Shift+Enter 议题），此处只看本改动不越界，不固定具体转义字节。
-    expect(renderStaticHtml(markdown, { includeMarkers: false }).html).not.toContain("<br />");
+    // 单元格里**无属性**的内联 `<br>` 就是换行本身：产生 `br` token，导出为 `<br />`。
+    expect(findLineBreaks(compiled.tokens)).toHaveLength(1);
+    expect(renderStaticHtml(markdown, { includeMarkers: false }).html).toContain("<br />");
+    // 但放宽只针对「表格单元格 + 无属性 br」这一个精确条件，其它原始 HTML 仍按基线转义。
+    for (const source of [
+      '| a | b |\n| --- | --- |\n| x<br class="k">y | z |',
+      "| a | b |\n| --- | --- |\n| x<span>y</span> | z |",
+    ]) {
+      expect(findLineBreaks(compileToTokens(source).tokens)).toHaveLength(0);
+      expect(renderStaticHtml(source, { includeMarkers: false }).html).not.toContain("<br />");
+    }
+    // 表格外的内联 HTML 不在本议题范围内：段内 `<br>` 仍是转义文本（与基线逐字节一致）。
+    expect(paragraphInner("x<br />y")).toBe("x&lt;br /&gt;y");
   });
 
   it("图片描述（image.alt）不经 token 运输：保留源写法，不发射 <br />", () => {

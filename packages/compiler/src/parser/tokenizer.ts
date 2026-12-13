@@ -191,9 +191,36 @@ function createMarkedLexer(): Marked {
 const markedLexer = createMarkedLexer();
 
 /**
+ * 内联 token 的上下文。
+ *
+ * `inTableCell`：当前内联内容属于**表格单元格**（GFM 表格里唯一允许的换行是内联 `<br>`）。
+ * 该上下文在单元格入口带入，并在强调 / 删除线 / 高亮 / 链接等内联容器内**继续传递** ——
+ * 只作用于表格单元格等于整棵内联子树，而不是只看顶层 token。
+ */
+interface InlineContext {
+  readonly inTableCell?: boolean;
+}
+
+/**
+ * 表格单元格里唯一算「换行」的内联 HTML：无属性 `<br>` 的三种合法拼写。
+ *
+ * 必须**按解析出的 HTML token** 判定（不是对原始字符串做全局替换）：
+ * `` `a<br>b` `` 是代码 span、`[l](<br>)` 是链接目的地、`a\<br>b` 是被转义的文本、
+ * `&lt;br&gt;` 是字面实体 —— 它们都不是内联 HTML，也就不可能命中这里。
+ * 带属性（`<br class="x">`）的标签同样不算：它不是「无属性 br」，不得被放行成换行。
+ */
+const TABLE_CELL_LINE_BREAK_TAG = /^<br\s*\/?>$/iu;
+
+/** 表格单元格内联上下文（共享同一个只读对象，避免每格分配）。 */
+const TABLE_CELL_CONTEXT: InlineContext = Object.freeze({ inTableCell: true });
+
+/**
  * Converts Marked inline tokens to StaticToken[]
  */
-function convertInlineTokens(tokens?: Token[]): InlineToken[] | undefined {
+function convertInlineTokens(
+  tokens?: Token[],
+  context: InlineContext = {},
+): InlineToken[] | undefined {
   if (!tokens || tokens.length === 0) return undefined;
 
   const result: InlineToken[] = [];
@@ -212,7 +239,7 @@ function convertInlineTokens(tokens?: Token[]): InlineToken[] | undefined {
           type: "bold",
           raw: t.raw,
           text: (t as Tokens.Strong).text,
-          tokens: convertInlineTokens((t as Tokens.Strong).tokens),
+          tokens: convertInlineTokens((t as Tokens.Strong).tokens, context),
         });
         break;
       case "em":
@@ -220,7 +247,7 @@ function convertInlineTokens(tokens?: Token[]): InlineToken[] | undefined {
           type: "italic",
           raw: t.raw,
           text: (t as Tokens.Em).text,
-          tokens: convertInlineTokens((t as Tokens.Em).tokens),
+          tokens: convertInlineTokens((t as Tokens.Em).tokens, context),
         });
         break;
       case "del":
@@ -228,7 +255,7 @@ function convertInlineTokens(tokens?: Token[]): InlineToken[] | undefined {
           type: "strikethrough",
           raw: t.raw,
           text: (t as Tokens.Del).text,
-          tokens: convertInlineTokens((t as Tokens.Del).tokens),
+          tokens: convertInlineTokens((t as Tokens.Del).tokens, context),
         });
         break;
       case "highlight": {
@@ -237,7 +264,7 @@ function convertInlineTokens(tokens?: Token[]): InlineToken[] | undefined {
           type: "highlight",
           raw: hToken.raw,
           text: hToken.text,
-          tokens: convertInlineTokens(hToken.tokens),
+          tokens: convertInlineTokens(hToken.tokens, context),
         });
         break;
       }
@@ -265,7 +292,7 @@ function convertInlineTokens(tokens?: Token[]): InlineToken[] | undefined {
           href: link.href,
           title: link.title ?? undefined,
           text: link.text,
-          tokens: convertInlineTokens(link.tokens),
+          tokens: convertInlineTokens(link.tokens, context),
         });
         break;
       }
@@ -277,6 +304,22 @@ function convertInlineTokens(tokens?: Token[]): InlineToken[] | undefined {
           href: img.href,
           title: img.title ?? undefined,
           alt: img.text,
+        });
+        break;
+      }
+      case "html": {
+        // 表格单元格里的无属性 `<br>` 是**换行本身**（GFM 表格不承载源码换行），
+        // 转成 `br` token 后由 HTML 发射器输出 `<br />`。
+        // 其它任何内联 HTML（带属性 br、span、任意标签）与表格外的内联 HTML 一律保持
+        // 基线策略：降级成转义文本，**不放行原始 HTML**。
+        if (context.inTableCell === true && TABLE_CELL_LINE_BREAK_TAG.test(t.raw)) {
+          result.push({ type: "br", raw: t.raw });
+          break;
+        }
+        result.push({
+          type: "text",
+          raw: t.raw,
+          text: (t as { text?: string }).text ?? t.raw,
         });
         break;
       }
@@ -470,13 +513,13 @@ function convertBlockTokens(
         const tb = t as Tokens.Table;
         const header: TableCellToken[] = tb.header.map((cell) => ({
           text: cell.text,
-          tokens: convertInlineTokens(cell.tokens),
+          tokens: convertInlineTokens(cell.tokens, TABLE_CELL_CONTEXT),
           align: tb.align[headerAlignIndex(tb, cell)] ?? null,
         }));
         const rows: TableCellToken[][] = tb.rows.map((row) =>
           row.map((cell, colIdx) => ({
             text: cell.text,
-            tokens: convertInlineTokens(cell.tokens),
+            tokens: convertInlineTokens(cell.tokens, TABLE_CELL_CONTEXT),
             align: tb.align[colIdx] ?? null,
           })),
         );

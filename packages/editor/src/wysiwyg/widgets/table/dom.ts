@@ -1,5 +1,7 @@
 /** DOM construction and action-menu presentation for table widgets. */
+import { parser } from "@lezer/markdown";
 import type { MarkdownTableCellAlignment } from "@md-editor/plugin-sdk/syntax";
+import { M1_MARKDOWN_EXTENSIONS } from "../../../markdown/extensions.ts";
 import type { TableRowKind } from "../../editing/table-editing.ts";
 import type { TableGridValue } from "./table-widget.ts";
 
@@ -44,7 +46,7 @@ export function createEditableCell(
   // 其余文档内 widget（折叠按钮 / HTML / MDX / 分割线 / default-atom / 表格 wrapper / 图片）
   // 均已是 tabindex="-1"；此处补上以保持一致。程序化 `focus()` 不受影响。
   editor.tabIndex = -1;
-  editor.textContent = text;
+  setCellEditorText(editor, text);
   cell.append(editor);
 
   // A dedicated gutter keeps column resizing separate from text editing and
@@ -208,4 +210,162 @@ export function closeTableMenu(
     menu.hidden = true;
     document.removeEventListener("click", documentClick, true);
   }
+}
+
+/**
+ * GFM 表格单元格内唯一合法的换行表示：内联 `<br>`。
+ *
+ * 表格单元格在 Markdown 里只有**一条物理行**（`serializeTableRow` 会把 `\n` 压成空格），
+ * 所以单元格内的多行展示必须落在这个内联 HTML 上，而不是源码换行。
+ *
+ * 识别按 Markdown 语义（仓库同一个 Lezer 解析器 + M1 扩展），不是手写正则：
+ * `` `a<br>b` `` 是 InlineCode、`[link](<br>)` 的 `<br>` 是 Link 目的地、`a\<br>b`
+ * 的 `<br>` 被转义成字面文本 —— 这三者都不是换行。只有 inline HTMLTag 且拼写严格为
+ * `<br>` / `<br/>` / `<br />`（大小写不敏感，无属性）才是真实换行。
+ *
+ * 解析时给正文加一个无语义前缀 `x `，让单元格内容走「行内」解析路径；HTMLTag 的偏移
+ * 减去前缀长度即映射回单元格原始位置。
+ */
+const CELL_INLINE_PREFIX = "x ";
+const CELL_BREAK_TAG = /^<br\s*\/?>$/iu;
+const cellSourceParser = parser.configure(M1_MARKDOWN_EXTENSIONS);
+
+/**
+ * `data-md-cell-line-break`：本模块写入的真实换行节点。
+ * 没有该属性（浏览器 filler `<br>` / 富文本粘贴带入的 `<br>`）不按换行回写，
+ * 与基线「换行压成空格」的提交语义保持一致。
+ */
+export const CELL_LINE_BREAK_ATTRIBUTE = "data-md-cell-line-break";
+/** 真实换行在源码里的原始拼写（`<br />` / `<BR>` …）：只改相邻文字时不得改写旧字节。 */
+export const CELL_LINE_BREAK_SOURCE_ATTRIBUTE = "data-md-cell-line-break-source";
+/**
+ * Shift+Enter 后的光标锚点：一个非可编辑占位元素 + 其后一个空文本节点作为真正的落点。
+ * 占位只给浏览器一个稳定的第二行位置，**不是用户字符**，序列化时按元素整体剔除。
+ */
+export const CELL_CARET_ANCHOR_CLASS = "cm-md-table-widget__cell-caret-anchor";
+/** 光标锚点里的占位标记：只识别本模块自己插入的占位，不剥任何用户字符。 */
+export const CELL_CARET_PLACEHOLDER_ATTRIBUTE = "data-md-cell-caret-placeholder";
+
+type CellSegment =
+  | { readonly kind: "text"; readonly value: string }
+  | { readonly kind: "break"; readonly source: string };
+
+/** 把单元格源码切成「字面文本 / 内联换行」片段（真换行按解析出的 HTMLTag 判定）。 */
+export function splitCellSource(text: string): readonly CellSegment[] {
+  // 绝大多数单元格没有 `<`：连解析都不启动（渲染 300 篇文档时这是热路径）。
+  if (!text.includes("<")) {
+    return [{ kind: "text", value: text }];
+  }
+  const breaks: { readonly from: number; readonly to: number; readonly source: string }[] = [];
+  const tree = cellSourceParser.parse(CELL_INLINE_PREFIX + text);
+  tree.iterate({
+    enter(node) {
+      if (node.name !== "HTMLTag") {
+        return;
+      }
+      const from = node.from - CELL_INLINE_PREFIX.length;
+      const to = node.to - CELL_INLINE_PREFIX.length;
+      if (from < 0 || to > text.length) {
+        return;
+      }
+      const source = text.slice(from, to);
+      if (CELL_BREAK_TAG.test(source)) {
+        breaks.push({ from, to, source });
+      }
+    },
+  });
+  if (breaks.length === 0) {
+    return [{ kind: "text", value: text }];
+  }
+  const segments: CellSegment[] = [];
+  let cursor = 0;
+  for (const lineBreak of breaks) {
+    if (lineBreak.from < cursor) {
+      continue;
+    }
+    if (lineBreak.from > cursor) {
+      segments.push({ kind: "text", value: text.slice(cursor, lineBreak.from) });
+    }
+    segments.push({ kind: "break", source: lineBreak.source });
+    cursor = lineBreak.to;
+  }
+  if (cursor < text.length) {
+    segments.push({ kind: "text", value: text.slice(cursor) });
+  }
+  return segments;
+}
+
+/** 单元格编辑区当前显示的源码文本（`setCellEditorText` 写入的原文），用于零变更判定。 */
+const cellEditorSourceByDom = new WeakMap<HTMLElement, string>();
+
+/** 读取单元格编辑区最近一次写入的源码文本（无记录时为 null）。 */
+export function getCellEditorSource(editor: HTMLElement): string | null {
+  return cellEditorSourceByDom.get(editor) ?? null;
+}
+
+/**
+ * 把单元格源码文本写入可编辑区：真实 `<br>` 渲染为换行，代码/转义/链接里的同名文本保持字面。
+ *
+ * 渲染路径只有这一处入口（骨架构建 / widget 复用 / Escape 取消 / 源码同步），
+ * 避免某条路径只写 `textContent` 而把换行退化成字面 `<br>`。
+ */
+export function setCellEditorText(editor: HTMLElement, text: string): void {
+  cellEditorSourceByDom.set(editor, text);
+  const segments = splitCellSource(text);
+  if (segments.every((segment) => segment.kind === "text")) {
+    editor.textContent = text;
+    return;
+  }
+  const document = editor.ownerDocument;
+  editor.replaceChildren();
+  for (const segment of segments) {
+    if (segment.kind === "text") {
+      if (segment.value.length > 0) {
+        editor.append(document.createTextNode(segment.value));
+      }
+      continue;
+    }
+    editor.append(createCellLineBreakElement(document, segment.source));
+  }
+}
+
+function createCellLineBreakElement(document: Document, source: string): HTMLBRElement {
+  const br = document.createElement("br");
+  br.setAttribute(CELL_LINE_BREAK_ATTRIBUTE, "true");
+  br.setAttribute(CELL_LINE_BREAK_SOURCE_ATTRIBUTE, source);
+  return br;
+}
+
+/**
+ * 在单元格编辑区当前光标处插入一个换行（以 `<br>` 表示），并把光标放到换行后的第二行。
+ *
+ * 最后一个 `insertNode` 之后必须重建范围：`Range.insertNode()` 会把原 range 收缩到插入点
+ * 之前，直接 `setStart` 到新节点上才等价于「光标落在换行之后」。
+ */
+export function insertCellLineBreak(editor: HTMLElement): void {
+  const document = editor.ownerDocument;
+  const selection = document.getSelection();
+  const br = createCellLineBreakElement(document, "<br>");
+  const anchor = document.createElement("span");
+  anchor.className = CELL_CARET_ANCHOR_CLASS;
+  const placeholder = document.createElement("span");
+  placeholder.setAttribute(CELL_CARET_PLACEHOLDER_ATTRIBUTE, "true");
+  // 显式写属性（等同于 `contentEditable = "false"` 的属性形式）：占位不可编辑，
+  // 浏览器不会把用户输入塞进占位里，序列化时再按其标记整体剔除。
+  placeholder.setAttribute("contenteditable", "false");
+  placeholder.append(document.createTextNode("\u200b"));
+  const caretHome = document.createTextNode("");
+  anchor.append(placeholder, caretHome);
+  if (!selection || selection.rangeCount === 0 || !editor.contains(selection.anchorNode)) {
+    editor.append(br, anchor);
+    return;
+  }
+  const range = selection.getRangeAt(0);
+  range.deleteContents();
+  range.insertNode(br);
+  br.after(anchor);
+  range.setStart(caretHome, 0);
+  range.collapse(true);
+  selection.removeAllRanges();
+  selection.addRange(range);
 }
