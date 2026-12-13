@@ -26,6 +26,7 @@ import type { EditorState } from "@codemirror/state";
 import type { SyntaxNode, Tree } from "@lezer/common";
 import { markdownRangeIndexField } from "../../markdown/range-index.ts";
 import { editorModeField } from "../../mode.ts";
+import { pendingProseHardBreak } from "./prose-hard-break.ts";
 
 /**
  * 字面块 / 专有块的 range-index 记录种类。
@@ -234,6 +235,14 @@ export function isProseSeparatorLine(state: EditorState, lineNumber: number): bo
   }
   // 文末那条「零长度幽灵行」本身就是可编辑落点（Enter 新建的空段），永远不折。
   if (line.from === doc.length) {
+    return false;
+  }
+  // Shift+Enter 刚写下的裸硬换行还挂着「待确认边界」时，它下面那一行是**续写落点**：
+  // 反斜杠确认后正文就写在这一行，它不是承担段落结构分隔的空行。
+  // 折掉它会把光标吸附回上一段末，#364「先裸换行后补标记」的续写就会并回上一行，
+  // 所以待确认期间一律不折（确认成内容行后它本来就不再是空行，折叠语义自然恢复）。
+  const pendingBreak = pendingProseHardBreak(state);
+  if (pendingBreak && pendingBreak.newline + 1 === line.from) {
     return false;
   }
   const previous = doc.line(lineNumber - 1);
