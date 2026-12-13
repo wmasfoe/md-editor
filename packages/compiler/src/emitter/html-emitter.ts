@@ -158,6 +158,11 @@ export function emitHtml(tokens: StaticToken[], options: EmitHtmlOptions = {}): 
         return custom?.highlight ? custom.highlight(token, next) : next();
       }
 
+      case "br":
+        // 硬换行是段内的真实换行（CommonMark §6.7），导出为 `<br />`；
+        // 它没有可见文本，也不参与 `includeMarkers` 的语法标记包装。
+        return "<br />";
+
       case "inline_code": {
         const next = () => {
           const escaped = escapeHtml(token.code);
