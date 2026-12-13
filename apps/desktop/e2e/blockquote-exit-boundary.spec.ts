@@ -75,11 +75,14 @@ test.describe("引用行 Enter 的退出边界（真实键盘）", () => {
     expect(typed).toBe("> 123\n\n456\n\nAfter");
     expect(quoteOwnership(typed, "456")).toBe("outside");
 
-    // 再次 Enter + 键入：不重建退出的引用
+    // 再次 Enter + 键入：不重建退出的引用。
+    // 注：顶层正文的 Enter 现在写出段落分隔（`456\n\n789`，见 docs/agent/specs/
+    // prose_paragraph_enter_and_separator_spec.md）；本用例守的是「不重建引用」，
+    // 段落分隔不影响这一结论。
     await pressEnter(page);
     await page.keyboard.type("789");
     const continued = await readDoc(page);
-    expect(continued).toBe("> 123\n\n456\n789\n\nAfter");
+    expect(continued).toBe("> 123\n\n456\n\n789\n\nAfter");
     expect(continued).not.toContain("\n> ");
     expect(quoteOwnership(continued, "789")).toBe("outside");
   });
@@ -152,8 +155,8 @@ test.describe("引用行 Enter 的退出边界（真实键盘）", () => {
     await pressEnter(page);
     await page.keyboard.type("丙");
     const continued = await readDoc(page);
-    // 后续普通 Enter 走 main 的既有规则（普通换行，不另起空段）
-    expect(continued).toBe("开头段落\n\n> 引用文字\n\n乙\n丙\n\n后续正文。\n");
+    // 后续 Enter 落在顶层正文段里：按本项语义写出段落分隔（不是软换行）。
+    expect(continued).toBe("开头段落\n\n> 引用文字\n\n乙\n\n丙\n\n后续正文。\n");
     expect(continued).not.toContain("\n> 乙");
     expect(quoteOwnership(continued, "丙")).toBe("outside");
   });

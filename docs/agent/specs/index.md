@@ -21,6 +21,7 @@
 - 编辑器交互契约规范（Tab 归属 / 链接类文本与打开通路 / 图片视频口径，含踩坑与用例缺口）： [editor_interaction_tab_and_links_spec.md](./editor_interaction_tab_and_links_spec.md)
 - CJK 友好强调契约规范（`**加粗**` / `~~删除~~` / `==高亮==` 的中文标点邻接、两引擎映射与已知边界）： [cjk_friendly_emphasis_spec.md](./cjk_friendly_emphasis_spec.md)
 - 桌面端系统文件打开契约（文件关联与对话框扩展名、macOS 冷/热启动队列、Windows/Linux 新进程限制、未保存保护与安装包验收）： [desktop_system_file_open_spec.md](./desktop_system_file_open_spec.md)
+- 顶层正文 Enter 分段与段距折叠规范（Enter 写段落分隔、折承担结构分隔的第一条空行、折叠行不可停靠、紧跟新分段的一次 Backspace 反演与操作身份生命周期）： [prose_paragraph_enter_and_separator_spec.md](./prose_paragraph_enter_and_separator_spec.md)
 
 ## 历史归档 (Archive)
 
@@ -41,6 +42,8 @@
 - 涉及在文档末尾（`doc.length`）放置块级 widget、排查文末块下方多一行/少一行、或升级 `@codemirror/view` 时，先读 CM6 块级 widget 的文末落脚行规范。
 - 涉及 HTML 块的源码展开与折叠（`html-projection.ts`）、HTML 预览挂载与点击（`html-block-widget.ts`）、注释块，或 HTML 块贴文末时与虚拟行的光标归属时，先读 HTML 块源码展开与预览规范。
 - 新增或修改断言光标位置、按键接管、`.cm-content` 行结构的测试，或为某个修复补回归测试时，先读编辑器交互测试的区分力规范。
+- 涉及顶层正文的 Enter / Backspace、段落分隔空行的显示（段距 / 折叠行）、`data-md-prose-separator` 装饰、折叠行的上下键与鼠标落点，或改动 `prose-*.ts` 与 `proseEnterEntryField` 时，先读顶层正文 Enter 分段与段距折叠规范。
+- 给折叠行 / 段距调数值、改 `--theme-editor-paragraph-spacing` 或扩展折叠到标题 / 列表 / 引用前后时，同样先读该规范（尤其是「已知限制」与「段距必须大于文字基线行距」两条）。
 - 涉及**给块级行/块级 widget 提供垂直间距**、改块级 `height` / `box-sizing` / `padding` / 行高、新增整行块级 widget，
   或排查「滚动后点击位置与光标落点不一致 / 光标落到隔壁行」时，先读 CM6 高度图与点击落点保真规范。
 - 涉及双模式（WYSIWYG <-> Source）切换时视口滚动跳动、长文档光标居中保持或往返无损记忆时，先读编辑器模式切换视口滚动与光标几何定位规范。

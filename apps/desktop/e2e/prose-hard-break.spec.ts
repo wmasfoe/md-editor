@@ -118,13 +118,16 @@ test.describe("正文 Shift+Enter 硬换行", () => {
     expect(fragmentHtml(await readDoc(page))).not.toContain("\\");
   });
 
-  test("普通 Enter 对照：仍是软换行，不写反斜杠", async ({ page }) => {
+  test("普通 Enter 对照：写段落分隔，不写反斜杠", async ({ page }) => {
     await load(page, "A");
     await placeCaret(page, 1);
     await page.keyboard.press("Enter");
-    await expect.poll(() => readDoc(page)).toBe("A\n");
+    // 顶层正文裸 Enter 写的是段落分隔（两条换行，见事项 69），不是软换行。
+    await expect.poll(() => readDoc(page)).toBe("A\n\n");
     await page.keyboard.type("B");
-    await expect.poll(() => readDoc(page)).toBe("A\nB");
+    await expect.poll(() => readDoc(page)).toBe("A\n\nB");
+    // 本用例的原始意图不变：普通 Enter 永远不写硬换行反斜杠。
+    expect(await readDoc(page)).not.toContain("\\");
 
     const html = await exportHtml(await readDoc(page));
     expect(html).not.toContain("<br />");
