@@ -1,0 +1,90 @@
+# GFM 删除线与扩展自动链接规范（§6.5 删除线 / §6.9 自动链接扩展）
+
+用途：记录 GFM 0.29-gfm 行内规范在本仓库两个引擎（lezer 语法树 / marked 静态渲染）上的落点、
+不可变量与已知分歧。**改动删除线定界符解析、裸 `mailto:` / `xmpp:` 自动链接或自动链接投影前先读本文件。**
+
+规范来源：<https://github.github.com/gfm/#strikethrough-extension->（#491–493）、
+<https://github.github.com/gfm/#autolinks-extension->（#622–635）。
+
+---
+
+## 1. 删除线（GFM §6.5）
+
+| 规则 | 规范样例 | 约定 |
+| --- | --- | --- |
+| 一或两个波浪号的**匹配**配对 | #491 | `~there~` 与 `~~Hi~~` 都转 `<del>`；长度必须相等（`~a~~b~` 不是一对） |
+| 段落边界 | #492 | 跨段不解析 |
+| 三个及以上波浪号 | #493 | 整段保持字面文本（`~~~not~~~` 不产生删除线） |
+
+参考实现：cmark-gfm `extensions/strikethrough.c`（`delims == 1 || delims == 2` 才 push 定界符；
+`insert()` 校验 opener / closer 长度相等）。
+
+### 1.1 两个引擎的落点
+
+| 引擎 | 落点 | 实现要点 |
+| --- | --- | --- |
+| lezer（编辑器） | `packages/plugin-sdk/src/cjk-flanking.ts` → `cjkFriendlyStrikethroughMarkdownExtension` | 按名替换 GFM `Strikethrough` 解析器；只在波浪号 run 起点判定、run 长度 ≥3 直接 `-1`；**单 / 双波浪号用两个不同的 `DelimiterType` 对象**（lezer 的 `resolveMarkers` 只按类型身份配对，不看长度） |
+| marked（导出 / 移动端阅读器 / QuickLook） | `packages/compiler/src/parser/tokenizer.ts` 的 `marked-cjk-friendly` `del` 覆盖 | 上游已同时支持 `~` 与 `~~` 且比较长度；本仓库只补 **HTML marker 回显**（见下） |
+| 静态 HTML marker | `packages/compiler/src/emitter/html-emitter.ts` | `cm-md-marker--strikethrough` 的文本取 `token.raw` 开头真实波浪号 run（`~` 或 `~~`），不得写死 `~~` |
+
+保留项（不得回归）：CJK 双波浪号邻接（`中~~「删除」~~文`）、中文标点 flanking 放宽、
+`_` / `__` 词内限制、`~~~` 围栏代码块语义。这些属 [CJK 友好强调规范](./cjk_friendly_emphasis_spec.md)。
+
+> 顺带修复（同一解析器）：lezer 内置 `Strikethrough` 在逐字符重试下会把 `~~~not~~~`
+> 的中间两个 `~` 配成 `~~not~~`。只在 run 起点判定 + 拒绝 ≥3 run 后该缺陷消失。
+
+## 2. 扩展自动链接（GFM §6.9）
+
+### 2.1 裸 `mailto:` / `xmpp:`（样例 #633–635）
+
+| 规则 | 约定 |
+| --- | --- |
+| 协议 | 仅小写 `mailto:` 与 `xmpp:`（`xmpp:` 可带 `/resource`） |
+| 邮箱 | local `[A-Za-z0-9._+-]+` + `@` + domain（`[A-Za-z0-9_-]`，`.` 分隔，**至少一个句点**） |
+| 末尾边界 | 末尾 `.` 不计入；末尾 `-` / `_` 整段不成立（#633）；`mailto:…/` 的 `/` 在链接外 |
+| xmpp 资源段 | `/` + `[A-Za-z0-9@.]+`（#634）；再出现 `/` 即止（#635 `xmpp:…/txt/bin` 只链到 `/txt`） |
+| 目的地 | 链接文本本身（协议前缀已是完整 scheme，**不再**补 `mailto:`；不得从 `@` 截断成裸邮箱） |
+
+落点：`packages/compiler/src/parser/gfm-autolink.ts`（`gfmProtocolAutolinkExtension`，marked inline
+extension，独立于 marked 自带的 `url` tokenizer），在 `tokenizer.ts` 的 `createMarkedLexer()` 里
+`marked.use(...)` 挂载。
+
+编辑器侧由 `@lezer/markdown` 的 GFM `Autolink` 提供（`M1_MARKDOWN_EXTENSIONS` 的 `GFM` 里），
+同一批样例的范围与 marked 一致；**未改动 lezer 内置 Autolink**。
+
+### 2.2 不二次 linkify
+
+- 显式链接 / 图片文本（`[mailto:…](url)`、`![…](url)`）：marked 扩展的 tokenizer 必须检查
+  `this.lexer.state.inLink`（与 marked 自带 `url` 同口径），否则产出嵌套 `<a>`。
+- 行内代码 / 围栏代码：解析器层面本就隔离。
+- 转义：`mailto\:foo@bar.baz` 的 `\:` 吃掉协议冒号，只剩裸邮箱自动链接；
+  `\mailto:foo@bar.baz` 里 `\m` 不是转义（`m` 非 ASCII 标点），仍是协议自动链接。
+
+### 2.3 与可点击安全策略的边界（不合并）
+
+语法/投影只决定**范围与目的地**；「能不能点开」由宿主协议白名单单独决定
+（`isSafeLinkTarget`：仅 `http` / `https` / `mailto` 与相对路径，见
+[编辑器交互契约规范](./editor_interaction_tab_and_links_spec.md)）。
+
+因此 `xmpp:` 在编辑器里是可识别的 autolink 记录（有 `.cm-md-link`），但**没有 `<a href>`、不可直接打开**；
+**不得**为了「能点」而给白名单加协议。`mailto:` 在本白名单内，编辑器会渲染 `<a href="mailto:…">`。
+
+## 3. 验证矩阵（改这块必须重跑）
+
+1. `packages/editor/tests/markdown/gfm-inline-conformance.test.ts` —— lezer 侧的 #491–493、#622–635
+   与不二次 linkify。
+2. `packages/compiler/tests/gfm-inline-conformance.test.ts` —— marked 侧同一批样例的语义 HTML
+   （`includeMarkers: false`）与 `compileToTokens` 的 `{ raw, href }` token 覆盖。
+3. 已有回归：`packages/editor/tests/markdown/cjk-friendly-emphasis.test.ts`、
+   `packages/compiler/tests/cjk-emphasis.test.ts`、`packages/compiler/tests/render-html.test.ts`。
+4. 浏览器实测（Playwright，Chromium + WebKit）：编辑器内 `.cm-md-strikethrough` 的 `line-through`
+   范围、`~~~not~~~` 不被划掉、`a[href]` 与目的地。
+
+## 4. 已知分歧与限制（记录，不掩盖）
+
+| 项 | 现状 | 原因 |
+| --- | --- | --- |
+| 协议前置边界 | 编辑器按 `prev !== \w` 判定；marked 自带 `www.` / `http(s)://` 的 `url` 无边界检查（`xwww.a.com` 在导出里仍会链） | 既有实现差异，本次只让**裸协议**自动链接按 `prev !== \w` 与编辑器对齐 |
+| 编辑器 autolink 的 `href` | `www.…` / 裸邮箱记录的 `href` 是原文本（缺 `http://` / `mailto:` 前缀）；`mailto:` / `xmpp:` 原文本已是完整 scheme | 既有 `linkDestinationFromRecord` 回退口径，本次未改，避免影响既有导航行为 |
+| `~a~~b~` / `~~a~b~~` 等混合长度 | 两引擎一致（外层配对、内层字面），但与 cmark-gfm 的 `goto done` 路径未必逐一相同 | 规范只给 #491–493，未定义混合长度；以两引擎一致优先 |
+| xmpp 资源段末尾 `.` | `xmpp:…/txt.` 的 `.` 计入资源段（两引擎一致） | 规范只定义邮箱末尾 `.`，未定义资源段末尾 |

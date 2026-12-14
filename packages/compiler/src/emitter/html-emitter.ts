@@ -7,6 +7,9 @@ import { generateLegacyHeadingSlug } from "../parser/tokenizer.ts";
 
 const defaultThematicBreak = () => "<hr />\n";
 
+/** GFM 删除线的开头波浪号 run（`~` 或 `~~`），用于回显与源码一致的 marker 文本。 */
+const STRIKETHROUGH_MARKER = /^~+/u;
+
 export interface EmitHtmlOptions {
   /**
    * Include CodeMirror syntax markers (.cm-md-marker)
@@ -138,7 +141,10 @@ export function emitHtml(tokens: StaticToken[], options: EmitHtmlOptions = {}): 
             ? token.tokens.map(renderInline).join("")
             : escapeHtml(token.text);
           if (includeMarkers) {
-            return `<span class="cm-md-marker cm-md-marker--strikethrough">~~</span><del class="cm-md-inline cm-md-strikethrough">${inner}</del><span class="cm-md-marker cm-md-marker--strikethrough">~~</span>`;
+            // GFM 删除线同时接受 `~x~` 与 `~~x~~`（#491）：marker 必须取源码里真实的波浪号
+            // run，写死 `~~` 会把 `~there~` 回显成 `~~there~~`，与用户输入不符。
+            const marker = STRIKETHROUGH_MARKER.exec(token.raw)?.[0] ?? "~~";
+            return `<span class="cm-md-marker cm-md-marker--strikethrough">${marker}</span><del class="cm-md-inline cm-md-strikethrough">${inner}</del><span class="cm-md-marker cm-md-marker--strikethrough">${marker}</span>`;
           }
           return `<del>${inner}</del>`;
         };
