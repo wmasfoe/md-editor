@@ -9,6 +9,7 @@ import {
   type FrontmatterSourceRange,
 } from "@md-editor/markdown-fidelity";
 import {
+  getFrontmatterDecisionRange,
   resolveFrontmatterMetadata,
   type FrontmatterMetadataResolution,
 } from "@md-editor/markdown-fidelity/frontmatter";
@@ -118,12 +119,21 @@ function frontmatterBoundaryEnd(
 
 export interface FrontmatterPriorityExpansion {
   /**
-   * 旧/新头部都是未受编辑影响的**闭合围栏候选**：语义判定与 frontmatter 记录可原样复用，
+   * 文首判定范围未受编辑影响且旧/新都是闭合候选或无候选：旧 frontmatter 记录可原样复用，
    * 本次增量无需解析 YAML，build 也不应重复创建 frontmatter 记录。
    */
   readonly preserveFrontmatterRecord: boolean;
-  /** 已算出的新文档语义判定，供同一次增量构建复用，避免二次解析 YAML。 */
+  /** 已算出的新文档语义判定（含未闭合候选复用上次判定），供 build 复用避免二次解析。 */
   readonly newResolution?: FrontmatterMetadataResolution;
+}
+
+function freezeResolution(
+  resolution: FrontmatterMetadataResolution,
+): FrontmatterMetadataResolution {
+  return Object.freeze({
+    ...resolution,
+    diagnostics: Object.freeze([...resolution.diagnostics]),
+  });
 }
 
 /**
@@ -134,10 +144,11 @@ export interface FrontmatterPriorityExpansion {
  * 旧的 4 字符判断区，也必须丢弃旧 Markdown 记录（HR/Setext/标题）并重建新记录。
  *
  * 性能约束（每次按键路径）：
- * - 旧文档状态直接取上一次索引的 frontmatter 记录（`previousKind`），不再解析旧 YAML；
- * - 旧/新都是闭合围栏候选且编辑完全落在候选块之外时直接复用旧记录，完全不解析 YAML；
- * - 其余情况只解析一次新文档，并把结果交给同一次 build 复用；
- * - `resolveFrontmatterMetadata` 本身不收集高亮 token，且无显式键候选行时不跑 YAML。
+ * - 旧记录态直接取上一次索引的 frontmatter 记录（`previousKind`），不解析旧 YAML；
+ * - 编辑未触达 `getFrontmatterDecisionRange` 且围栏状态未变时复用上次判定：
+ *   闭合/无候选直接保留旧记录且不解析 YAML；未闭合候选按上次 kind 构造等价判定
+ *   （不解析整篇 YAML），普通 Markdown 仅在常规脏区间内重建；
+ * - 其余情况只解析一次新文档（未闭合候选只检查文首映射起始行），并交给 build 复用。
  */
 export function expandFrontmatterPriorityRanges(
   oldSource: string,
@@ -149,9 +160,25 @@ export function expandFrontmatterPriorityRanges(
 ): FrontmatterPriorityExpansion {
   const oldRaw = findFrontmatterSourceRange(oldSource);
   const newRaw = findFrontmatterSourceRange(newSource);
-  if (oldRaw?.status === "closed" && newRaw?.status === "closed") {
-    const touchesHead = changes.some(({ oldRange }) => rangesTouch(oldRange, oldRaw.fullRange));
-    if (!touchesHead) {
+  const sameRawStatus = (oldRaw?.status ?? null) === (newRaw?.status ?? null);
+  if (sameRawStatus) {
+    const decisionRange = getFrontmatterDecisionRange(oldSource);
+    const touchesDecision = changes.some(({ oldRange }) => rangesTouch(oldRange, decisionRange));
+    if (!touchesDecision) {
+      if (oldRaw?.status === "unterminated") {
+        // 未闭合候选：文首未触碰 ⇒ 上次判定仍然成立；记录 fullRange/指纹随新文档变化，
+        // 由 build 用这份轻量判定重建记录（不解析整篇 YAML，也不扩整篇脏区间）。
+        const status = previousKind === "unterminated" ? "unterminated" : "not-metadata";
+        return {
+          preserveFrontmatterRecord: false,
+          newResolution: freezeResolution({
+            status,
+            range: newRaw,
+            hasExplicitKey: previousKind === "unterminated",
+            diagnostics: [],
+          }),
+        };
+      }
       return { preserveFrontmatterRecord: true };
     }
   }
@@ -164,15 +191,23 @@ export function expandFrontmatterPriorityRanges(
     preserveFrontmatterRecord: false,
     newResolution,
   };
-  const touchedBoundary = changes.some(({ oldRange }) =>
-    rangesTouch(oldRange, { from: 0, to: oldBoundary }),
-  );
-  if (!touchedBoundary && previousKind === newKind) {
+  const kindChanged = previousKind !== newKind;
+  if (!kindChanged) {
+    if (previousKind === "unterminated") {
+      // 未闭合草稿前后都屏蔽整篇，Markdown 记录无增删，只需重建 frontmatter 记录。
+      return expansion;
+    }
+    const touchedBoundary = changes.some(({ oldRange }) =>
+      rangesTouch(oldRange, { from: 0, to: oldBoundary }),
+    );
+    if (!touchedBoundary) {
+      return expansion;
+    }
+    insertMergedRange(oldDirty, { from: 0, to: oldBoundary });
+    insertMergedRange(newDirty, { from: 0, to: newBoundary });
     return expansion;
   }
-  const kindChanged = previousKind !== newKind;
-  const oldSpansWholeDocument =
-    kindChanged && (previousKind === "unterminated" || newKind === "unterminated");
+  const oldSpansWholeDocument = previousKind === "unterminated" || newKind === "unterminated";
   insertMergedRange(oldDirty, {
     from: 0,
     to: oldSpansWholeDocument ? oldSource.length : oldBoundary,

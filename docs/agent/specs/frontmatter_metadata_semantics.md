@@ -18,7 +18,7 @@ Baz
 ## 分层契约
 
 1. **原始围栏范围（不变）**：`@md-editor/markdown-fidelity` 主入口的 `findFrontmatterSourceRange` / `splitFrontmatter` 仍只按行结构返回 `closed` / `unterminated` 的精确 `opening / content / closing / full` 范围，**不解析、不校验、不重排 YAML**。已有调用方与范围契约保持不变。
-2. **语义判定（新增专用子入口）**：`@md-editor/markdown-fidelity/frontmatter` 导出 `resolveFrontmatterMetadata` / `isFrontmatterMetadata` / `analyzeFrontmatterYamlContent`，与编辑器诊断共用同一份 `@lezer/yaml` 解析逻辑。主入口不引用该解析器，避免拖累只用范围/大纲等纯文本能力的消费者。
+2. **语义判定（新增专用子入口）**：`@md-editor/markdown-fidelity/frontmatter` 导出 `resolveFrontmatterMetadata` / `isFrontmatterMetadata` / `analyzeFrontmatterYamlContent` / `getFrontmatterDecisionRange`，与编辑器诊断共用同一份 `@lezer/yaml` 解析逻辑。主入口不引用该解析器，避免拖累只用范围/大纲等纯文本能力的消费者。
 
 ## 状态判定
 
@@ -32,6 +32,8 @@ Baz
 
 - 「显式键证据」= 树中存在带 `Key` 子节点且 key 文本去引号后非空、并且该 `Pair` 含 `:` 分隔符的 `Pair`。`[unclosed` 这类错误恢复产生的伪 `Pair(Key, ⚠)` 没有 `:`，不算证据。
 - 空键（`:` / `""`）不算非空键；`title: [unclosed` 有显式键且有错误 → `invalid`。
+- **文首映射起始筛查（有界）**：跳过前导空行与 YAML 注释行后，第一条有效行必须是带非空键的映射起始行 —— `key:` / `key: value`（允许键内含冒号，如 `og:image`、`dc:title`）、复杂键 `? key`（后续含 `:`）或流式映射 `{...}`（含 `:`）。URL 行（`https://…` 冒号后是 `/`）、普通正文、序列项 `- key: value`、空键不算起点。命中后才进入 YAML 解析；闭合块由 `@lezer/yaml` 给出权威映射 / 错误诊断。
+- **未闭合候选不解析整篇 YAML**：文首命中映射起始即判 `unterminated`（显式键保留编辑器「Unterminated YAML」诊断），普通正文即使后续出现 `Key: value` 也按 Markdown 处理且不跑 YAML。
 - 关闭围栏在 EOF（`---\ntitle: End\n---` 无尾随换行）与 CRLF 输入均合法；语义范围坐标基于归一化换行，compiler 剥离时按原文行数重新定位围栏行，`frontmatterRaw` 不被改写。
 
 ## 编辑器增量索引
@@ -46,18 +48,20 @@ Baz
 
 语义判定引入 `@lezer/yaml` 后，不能把整篇 YAML 解析带进每次按键：
 
-- `resolveFrontmatterMetadata` 只做状态判定：解析一次树并计算映射 / 显式 key / 错误诊断，
-  **不收集也不排序高亮 token**；高亮 token 只在编辑器 `analyzeFrontmatterYaml` 适配层需要时由
-  `analyzeFrontmatterYamlContent` 收集。
-- 快速否定：不存在任何显式键候选行（行首 key 后紧跟 `:` 且 `:` 后为空白/行尾、复杂键 `? `、
-  或流式映射 `{...}` 含冒号）时直接判 `not-metadata`，不跑 YAML —— `---\nFoo\n---`、
-  `---\n# Heading`、未闭合且无键的普通 Markdown 不再整篇解析。
-- `expandFrontmatterPriorityRanges` 不解析旧文档 YAML：旧记录态直接取上一次索引的
-  `frontmatter` 记录（`Frontmatter` / `FrontmatterUnterminated`）；旧/新都是闭合围栏候选且
-  编辑完全落在候选块之外时直接返回 `preserveFrontmatterRecord`，不解析、由 `mapRecord`
-  复用旧记录（build 也跳过重建与解析）。
+- `resolveFrontmatterMetadata` 只做状态判定：闭合块才解析一次树并计算映射 / 显式 key /
+  错误诊断，**不收集也不排序高亮 token**；高亮 token 只在编辑器 `analyzeFrontmatterYaml`
+  适配层需要时由 `analyzeFrontmatterYamlContent` 收集。
+- 有界文首筛查见上节：`---\nFoo\n---`、`---\n# Heading`、URL / 普通正文即使后续出现
+  `Key: value` 都直接判 `not-metadata`，不跑 YAML；未闭合候选完全不解析整篇 YAML。
+- `expandFrontmatterPriorityRanges` 不解析旧文档：旧记录态直接取上一次索引的 `frontmatter`
+  记录；编辑未触达 `getFrontmatterDecisionRange(oldSource)` 且围栏状态未变时复用上次判定：
+  闭合 / 无候选直接 `preserveFrontmatterRecord`（`mapRecord` 复用旧记录、build 跳过解析），
+  未闭合候选按上次 kind 构造等价轻量判定（build 只重建覆盖全文的记录，不扩整篇脏区间）。
 - 其余增量场景只解析一次新文档，并把 `newResolution` 传给同一次 `buildMarkdownRangeIndex`
   复用，不再二次解析。
+- **顺序约束**：`expandFrontmatterPriorityRanges` 必须在 `oldDirty → newDirty` 映射**之前**
+  调用 —— 文首插入空格使围栏失效、Undo 恢复时，expand 扩出的旧坐标脏区间必须再映射进
+  newDirty，否则新坐标下的 Markdown 记录会漏重建。
 
 ## 已知分歧（历史原始围栏 API，未在本契约内迁移）
 
@@ -73,7 +77,7 @@ Baz
 
 ## 验证点
 
-- `packages/markdown-fidelity/tests/frontmatter-metadata.test.ts`：raw 合同不变、状态矩阵、CRLF / EOF、相对 token 与诊断、伪 key、预览改写门禁。
-- `packages/editor/tests/markdown/range-index.test.ts`：语义记录、关闭围栏 EOF、无效 / 未闭合记录、普通 Markdown ↔ 元数据 ↔ 普通 Markdown 增量与全量一致、元数据 ↔ 无效往返、普通 Markdown → 未闭合 keyed YAML、未闭合 keyed YAML 补关闭围栏后恢复后续 Markdown 记录、闭合块尾部编辑复用旧记录、失焦事务（清 `typedBoundary`）不改记录。
+- `packages/markdown-fidelity/tests/frontmatter-metadata.test.ts`：raw 合同不变、状态矩阵、CRLF / EOF、`og:image` / `dc:title` 等含冒号键与错误诊断、URL / 普通正文不误判、文首 decision range、相对 token 与诊断、伪 key。
+- `packages/editor/tests/markdown/range-index.test.ts`：语义记录、关闭围栏 EOF、无效 / 未闭合记录、普通 Markdown ↔ 元数据 ↔ 普通 Markdown 增量与全量一致、元数据 ↔ 无效往返、文首插空格 / 恢复与真实 metadata 转换增量等于全量、普通 Markdown → 未闭合 keyed YAML、未闭合 keyed YAML 补关闭围栏后恢复后续 Markdown 记录、闭合块尾部编辑复用旧记录、失焦事务（清 `typedBoundary`）不改记录。
 - `packages/editor/tests/wysiwyg/frontmatter-projection.test.ts`：`--- / Foo / ---` 无 frontmatter 装饰、输入编辑 + 失焦后面板保持。
 - `packages/compiler/tests/commonmark-block-export.test.ts`：CM #96 完整 HTML、有效元数据（LF / CRLF / EOF）剥离、无效 / 未闭合 / 标量 / 序列留下原文。

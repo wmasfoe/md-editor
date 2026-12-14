@@ -749,6 +749,34 @@ describe("frontmatter 语义判定与增量重建", () => {
     expect(blurred.field(markdownRangeIndexField)).toBe(typedIndex);
   });
 
+  it("文首插入空格使围栏失效、恢复后增量索引与全量重建一致", () => {
+    for (const { original, expectedFrontmatter } of [
+      { original: "---\nFoo\n---\nBar", expectedFrontmatter: 0 },
+      { original: "---\ntitle: x\n---\nBar", expectedFrontmatter: 1 },
+    ]) {
+      const harness = createIndexHarness(original);
+      const inserted = harness.state.update({ changes: { from: 0, insert: " " } });
+      const next = inserted.state.field(markdownRangeIndexField);
+      expect(comparable(next)).toEqual(
+        comparable(
+          buildMarkdownRangeIndex(inserted.state.doc.toString(), syntaxTree(inserted.state)),
+        ),
+      );
+      expect(next.byKind("frontmatter")).toEqual([]);
+
+      // Undo 等价的删除空格事务：回到原始文档语义。
+      const restored = inserted.state.update({ changes: { from: 0, to: 1 } });
+      const finalIndex = restored.state.field(markdownRangeIndexField);
+      expect(restored.state.doc.toString()).toBe(original);
+      expect(comparable(finalIndex)).toEqual(
+        comparable(
+          buildMarkdownRangeIndex(restored.state.doc.toString(), syntaxTree(restored.state)),
+        ),
+      );
+      expect(finalIndex.byKind("frontmatter")).toHaveLength(expectedFrontmatter);
+    }
+  });
+
   it("普通 Markdown → 未闭合 keyed YAML 的增量切换与全量重建一致", () => {
     const start = "---\nFoo\n";
     const harness = createIndexHarness(start);

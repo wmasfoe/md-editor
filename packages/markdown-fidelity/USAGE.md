@@ -136,7 +136,7 @@ not.
 | --- | --- |
 | `rewriteMarkdownImageSourcesForPreview`, `restoreMarkdownImageSources`, `createMarkdownImageSrcResolver` | Relative ↔ preview image sources. |
 | `splitFrontmatter`, `findFrontmatterSourceRange` | Parse a front matter block and locate it in source (raw ranges, no YAML parsing). |
-| `@md-editor/markdown-fidelity/frontmatter`: `resolveFrontmatterMetadata`, `isFrontmatterMetadata`, `analyzeFrontmatterYamlContent` | Semantic front matter判定: only valid closed keyed YAML mappings count as metadata. |
+| `@md-editor/markdown-fidelity/frontmatter`: `resolveFrontmatterMetadata`, `isFrontmatterMetadata`, `analyzeFrontmatterYamlContent`, `getFrontmatterDecisionRange` | Semantic front matter判定: only valid closed keyed YAML mappings count as metadata. |
 | `rewriteRawBlocksForPreview`, `restoreRawBlocksFromPreview`, `isLikelyMdxBlock` | Protect MDX/HTML while previewing. |
 | `extractHeadingOutline`, `findActiveHeadingIdForLine`, `headingAnchorSlug`, `resolveHeadingAnchor` | Outline and anchors. |
 | `serializeRoundTrip` | Round-trip check with an explicit normalization boundary. |

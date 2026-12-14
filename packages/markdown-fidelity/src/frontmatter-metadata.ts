@@ -60,6 +60,12 @@ export interface FrontmatterMetadataResolution {
   readonly diagnostics: readonly FrontmatterYamlDiagnostic[];
 }
 
+/** 语义判定依赖的文首范围（增量更新时用于判断是否需要重新判定）。 */
+export interface FrontmatterDecisionRange {
+  readonly from: number;
+  readonly to: number;
+}
+
 type YamlTree = ReturnType<typeof yamlParser.parse>;
 type YamlNode = YamlTree["topNode"];
 
@@ -94,26 +100,98 @@ function inspectYamlTree(
   };
 }
 
+interface YamlHeadInspection {
+  readonly isMappingStart: boolean;
+  readonly hasExplicitKey: boolean;
+  /** content 内首个有效行结尾的偏移（全是空行 / 注释时为 content.length）。 */
+  readonly headEndOffset: number;
+}
+
 /**
- * 快速否定：不存在任何 YAML 显式键候选行时，不解析整篇 YAML。
+ * 单行是否是可识别的 YAML 映射键起始（允许键内含冒号，如 `og:image`、`dc:title`）。
  *
- * 显式键 / keyed 映射必然出现「行首 key 后跟 `:` 且 `:` 后为空白 / 行尾」（或复杂键
- * `? `、或流式映射 `{...}` 内含冒号）。`---\nFoo\n---`、`---\n# Heading`、
- * 未闭合的普通正文（如 `---\n# Heading\n…`）因此不会整篇跑 `@lezer/yaml`。
- * 该判定只用于「跳过」：命中时仍交给 YAML 解析器给出权威结论。
+ * 规则贴近 YAML 块映射语法：键后必须是「`:` + 空白 / 行尾」的分隔符；URL
+ * （`http://…` 冒号后是 `/`）与普通正文不会被当成键。空键 `:` / `""`、序列项
+ * `- x` 不算映射起点。
  */
-function mayCarryExplicitKey(content: string): boolean {
-  if (
-    /^[ \t]*(?:\?(?:[ \t]|$)|(?:["'][^"'\n]*["']|[^\s#][^:\n]*?)[ \t]*:(?=[ \t]|$))/mu.test(content)
-  ) {
-    return true;
+function inspectSignificantYamlLine(
+  line: string,
+  content: string,
+  headEndOffset: number,
+): YamlHeadInspection {
+  if (line.startsWith("-") && (line.length === 1 || /^-[ \t]/u.test(line))) {
+    return { isMappingStart: false, hasExplicitKey: false, headEndOffset };
   }
-  // 流式映射 `{"a": 1}` 的 key 不在行首。
-  return content.trimStart().startsWith("{") && content.includes(":");
+  if (line.startsWith("{")) {
+    // 流式映射 {a: 1}：键不在行首，含冒号才可能是映射。
+    const hasMapping = content.includes(":");
+    return { isMappingStart: hasMapping, hasExplicitKey: hasMapping, headEndOffset };
+  }
+  if (/^\?(?:[ \t]|$)/u.test(line)) {
+    // 复杂键 `? key` 需要后续 `: value` 行才算显式键。
+    const hasMapping = content.includes(":");
+    return { isMappingStart: hasMapping, hasExplicitKey: hasMapping, headEndOffset };
+  }
+  const keyMatch = /^(?:"([^"\n]*)"|'([^'\n]*)'|([^\s#:][^\n]*?))[ \t]*:(?=[ \t]|$)/u.exec(line);
+  if (!keyMatch) {
+    return { isMappingStart: false, hasExplicitKey: false, headEndOffset };
+  }
+  const key = (keyMatch[1] ?? keyMatch[2] ?? keyMatch[3] ?? "").trim();
+  if (key.length === 0) {
+    return { isMappingStart: false, hasExplicitKey: false, headEndOffset };
+  }
+  return { isMappingStart: true, hasExplicitKey: true, headEndOffset };
+}
+
+/**
+ * 检查 content 文首是否有可识别的 YAML 映射起始：跳过前导空行与 YAML 注释行后，
+ * 第一条有效行必须是带非空键的映射行（`key:` / `key: value`、`? key` 或 `{...}`）。
+ *
+ * 这是**有界 O(文首行)** 的检查，不解析整篇 YAML：未闭合候选的正文里即使后续出现
+ * `Key: value`，只要第一条有效行是普通正文就不会被当成 frontmatter 草稿。
+ */
+function inspectYamlHead(content: string): YamlHeadInspection {
+  let offset = 0;
+  while (offset <= content.length) {
+    const newline = content.indexOf("\n", offset);
+    const lineEnd = newline === -1 ? content.length : newline;
+    const trimmed = content.slice(offset, lineEnd).trim();
+    if (trimmed.length > 0 && !trimmed.startsWith("#")) {
+      return inspectSignificantYamlLine(trimmed, content, lineEnd);
+    }
+    if (newline === -1) break;
+    offset = newline + 1;
+  }
+  return { isMappingStart: false, hasExplicitKey: false, headEndOffset: content.length };
+}
+
+/**
+ * 语义判定依赖的文首范围：增量编辑只要不触达该范围即可复用上一次判定。
+ *
+ * - 无围栏候选：只覆盖文档开头判断区（最多 4 字节）；
+ * - 闭合围栏候选：整个闭合块（YAML 内容与两条围栏）；
+ * - 未闭合候选：开围栏 + 前导注释 / 首个有效 YAML 行（不覆盖后续正文）。
+ */
+export function getFrontmatterDecisionRange(markdown: string): FrontmatterDecisionRange {
+  const range = findFrontmatterSourceRange(markdown);
+  if (!range) {
+    return Object.freeze({ from: 0, to: Math.min(4, markdown.length) });
+  }
+  if (range.status === "closed") {
+    return Object.freeze({ from: range.fullRange.from, to: range.fullRange.to });
+  }
+  const head = inspectYamlHead(range.content);
+  return Object.freeze({
+    from: 0,
+    to: Math.min(markdown.length, range.contentRange.from + head.headEndOffset),
+  });
 }
 
 /**
  * 语义判定：给定完整 Markdown 文档，返回 frontmatter 状态与原始范围。
+ *
+ * 性能口径：只做有界文首检查；未闭合候选不再为分类解析整篇 YAML（明确含键的未闭合
+ * 草稿直接判 `unterminated`，仅闭合块才交给 `@lezer/yaml` 做权威映射 / 错误判定）。
  */
 export function resolveFrontmatterMetadata(markdown: string): FrontmatterMetadataResolution {
   const range = findFrontmatterSourceRange(markdown);
@@ -126,7 +204,8 @@ export function resolveFrontmatterMetadata(markdown: string): FrontmatterMetadat
     });
   }
 
-  if (!mayCarryExplicitKey(range.content)) {
+  const head = inspectYamlHead(range.content);
+  if (!head.isMappingStart) {
     return Object.freeze({
       status: "not-metadata",
       range,
@@ -135,7 +214,17 @@ export function resolveFrontmatterMetadata(markdown: string): FrontmatterMetadat
     });
   }
 
-  // 状态判定不收集高亮 token：只解析一次树并计算映射 / 显式 key / 错误诊断。
+  if (range.status === "unterminated") {
+    // 未闭合草稿：文首是带键映射即保留「未闭合」诊断状态；无需解析整篇 YAML。
+    return Object.freeze({
+      status: "unterminated",
+      range,
+      hasExplicitKey: head.hasExplicitKey,
+      diagnostics: Object.freeze([]),
+    });
+  }
+
+  // 闭合块（范围由关闭围栏限定）：状态判定不收集高亮 token，只解析一次树。
   const analysis = inspectYamlTree(yamlParser.parse(range.content), range.content);
   const status = classifyFrontmatter(range, analysis);
   return Object.freeze({
@@ -158,10 +247,6 @@ function classifyFrontmatter(
     "hasExplicitKey" | "isKeyedMapping" | "diagnostics"
   >,
 ): FrontmatterMetadataStatus {
-  if (range.status === "unterminated") {
-    // 未闭合但带显式 key：保留编辑器「未闭合 YAML」诊断交互；否则只是普通 Markdown。
-    return analysis.hasExplicitKey ? "unterminated" : "not-metadata";
-  }
   if (analysis.diagnostics.length === 0 && analysis.isKeyedMapping) {
     return "metadata";
   }

@@ -360,6 +360,23 @@ function updateMarkdownRangeIndex(
       expandNewDirtyRange(transaction.newDoc, newRange, newTopLevelRanges),
     ),
   );
+  const previousFrontmatter = previous.byKind("frontmatter")[0];
+  const previousFrontmatterKind: "closed" | "unterminated" | null = previousFrontmatter
+    ? previousFrontmatter.nodeName === "FrontmatterUnterminated"
+      ? "unterminated"
+      : "closed"
+    : null;
+  // 必须在 oldDirty → newDirty 映射**之前**扩展文首优先级脏区间：否则
+  // expand 新写入 oldDirty 的头部范围不会被映射进 newDirty，文首插入/撤销
+  // （如 ` ---` 使围栏失效再撤销）会漏重建新坐标下的 Markdown 记录。
+  const frontmatterExpansion = expandFrontmatterPriorityRanges(
+    oldSource,
+    newSource,
+    changedRanges,
+    oldDirty,
+    newDirty,
+    previousFrontmatterKind,
+  );
   // 将 oldDirty 映射到新文档并入 newDirty。删除表格末行时，newRange 可能落在
   // 剩余 Table 节点之外，若不映射会漏 rebuild，导致 range-index 丢表。
   for (const range of oldDirty) {
@@ -371,20 +388,6 @@ function updateMarkdownRangeIndex(
       );
     }
   }
-  const previousFrontmatter = previous.byKind("frontmatter")[0];
-  const previousFrontmatterKind: "closed" | "unterminated" | null = previousFrontmatter
-    ? previousFrontmatter.nodeName === "FrontmatterUnterminated"
-      ? "unterminated"
-      : "closed"
-    : null;
-  const frontmatterExpansion = expandFrontmatterPriorityRanges(
-    oldSource,
-    newSource,
-    changedRanges,
-    oldDirty,
-    newDirty,
-    previousFrontmatterKind,
-  );
   getWysiwygDiagnostics(transaction.state)?.recordDirtyBlockRebuild(newDirty);
 
   // 复用未受影响的记录。

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { findFrontmatterSourceRange, splitFrontmatter } from "../src/index.ts";
 import {
   analyzeFrontmatterYamlContent,
+  getFrontmatterDecisionRange,
   isFrontmatterMetadata,
   resolveFrontmatterMetadata,
 } from "../src/frontmatter-metadata.ts";
@@ -116,6 +117,53 @@ describe("frontmatter metadata classification", () => {
         "not-metadata",
       ]);
     }
+  });
+
+  it("accepts keys containing colons (og:image / dc:title) and reports their YAML errors", () => {
+    for (const markdown of [
+      "---\nog:image: /cover.png\n---\n# H\n",
+      '---\ndc:title: "Post"\ndc:creator: Inkpoint\n---\n',
+      "---\n# comment\nog:image: /cover.png\n---\n",
+    ]) {
+      expect([markdown, resolveFrontmatterMetadata(markdown).status]).toEqual([
+        markdown,
+        "metadata",
+      ]);
+    }
+    const invalid = resolveFrontmatterMetadata("---\nog:image: [invalid\n---\n");
+    expect(invalid.status).toBe("invalid");
+    expect(invalid.hasExplicitKey).toBe(true);
+    expect(invalid.diagnostics.length).toBeGreaterThan(0);
+
+    // 未闭合草稿同样按文首映射起始识别并保留未闭合状态（不解析整篇 YAML）。
+    const draft = resolveFrontmatterMetadata("---\nog:image: /cover.png\nbody text\n");
+    expect(draft.status).toBe("unterminated");
+    expect(draft.hasExplicitKey).toBe(true);
+  });
+
+  it("does not misjudge URLs or plain prose, even when a Key: value appears later", () => {
+    for (const markdown of [
+      "---\nhttps://example.com/cover.png\n---\n",
+      "---\nSee https://example.com for details\n---\n",
+      "---\nSome prose paragraph\n\nKey: value\n---\n# H\n",
+      "---\nSome prose paragraph\n\nKey: value\n# still open\n",
+      "---\n\nSome prose paragraph\n\nKey: value\n",
+      "---\n- Key: value\n---\n",
+      "---\nhttp://example.com:8080/path\n---\n",
+    ]) {
+      const resolution = resolveFrontmatterMetadata(markdown);
+      expect([markdown, resolution.status]).toEqual([markdown, "not-metadata"]);
+      expect([markdown, resolution.hasExplicitKey]).toEqual([markdown, false]);
+    }
+  });
+
+  it("reports the bounded decision range used by incremental updates", () => {
+    const closed = "---\ntitle: x\n---\n\nBody\n";
+    expect(getFrontmatterDecisionRange(closed)).toEqual({ from: 0, to: 16 });
+    const unterminated = "---\n# comment\nog:image: /x\n" + "body\n".repeat(100);
+    const headEnd = unterminated.indexOf("og:image: /x") + "og:image: /x".length;
+    expect(getFrontmatterDecisionRange(unterminated)).toEqual({ from: 0, to: headEnd });
+    expect(getFrontmatterDecisionRange("# Title\n\nBody\n")).toEqual({ from: 0, to: 4 });
   });
 
   it("reports content-relative YAML tokens and clamped diagnostics", () => {

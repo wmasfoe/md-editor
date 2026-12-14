@@ -1226,13 +1226,17 @@
     },
     "@md-editor/markdown-fidelity/frontmatter": {
       "budget": {
-        "total": 9,
-        "values": 3
+        "total": 11,
+        "values": 4
       },
       "exports": [
         {
           "name": "analyzeFrontmatterYamlContent",
           "kind": "value"
+        },
+        {
+          "name": "FrontmatterDecisionRange",
+          "kind": "type"
         },
         {
           "name": "FrontmatterMetadataResolution",
@@ -1257,6 +1261,10 @@
         {
           "name": "FrontmatterYamlTokenKind",
           "kind": "type"
+        },
+        {
+          "name": "getFrontmatterDecisionRange",
+          "kind": "value"
         },
         {
           "name": "isFrontmatterMetadata",
