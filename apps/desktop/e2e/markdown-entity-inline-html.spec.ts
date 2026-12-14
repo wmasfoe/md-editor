@@ -253,6 +253,72 @@ test.describe("生产 HTML（exportDocumentHtml）与浏览器渲染", () => {
     expect(await paragraph.evaluate((element) => element.querySelectorAll("br").length)).toBe(1);
   });
 
+  test("Markdown 图片路径（相对 / POSIX / Windows 盘符）仍进入 resolveImageDataUrl 并内联成图", async ({
+    page,
+  }) => {
+    const markdown = [
+      "![rel](./assets/logo.png)",
+      "",
+      "![posix](/tmp/a.png)",
+      "",
+      "![win1](C:/Users/me/a.png)",
+      "",
+      "![win2](C:\\Users\\me\\b.png)",
+      "",
+    ].join("\n");
+    const resolved: string[] = [];
+    const result = await exportDocumentHtml(markdown, {
+      resolveImageDataUrl: async (src) => {
+        resolved.push(src);
+        return "data:image/png;base64,QQ==";
+      },
+    });
+    expect(resolved).toEqual([
+      "./assets/logo.png",
+      "/tmp/a.png",
+      "C:/Users/me/a.png",
+      "C:\\Users\\me\\b.png",
+    ]);
+    expect(result.standaloneHtml.match(/src="data:image\/png;base64,QQ=="/gu) ?? []).toHaveLength(
+      4,
+    );
+    // linked 保留原始路径
+    expect(result.linkedHtml).toContain('src="C:/Users/me/a.png"');
+
+    await page.setContent(result.standaloneHtml);
+    const images = page.locator("#content img");
+    await expect(images).toHaveCount(4);
+    // 4 张图都真实加载成功（naturalWidth > 0），说明内联 data URL 有效
+    const loaded = await page.evaluate(() =>
+      [...document.querySelectorAll("#content img")].map((img) => ({
+        src: (img as HTMLImageElement).src.slice(0, 24),
+        complete: (img as HTMLImageElement).complete,
+      })),
+    );
+    expect(loaded.every((item) => item.complete && item.src.startsWith("data:image/png"))).toBe(
+      true,
+    );
+  });
+
+  test("Markdown 链接保留标准 href（xmpp/ftp/tel/协议相对），只挡脚本 scheme", async ({ page }) => {
+    const html = await exportHtml(
+      "[t](tel:+1) [f](ftp://x) [x](xmpp:foo@bar) [p](//cdn/x) [j](javascript&#58;alert(1))\n",
+    );
+    expect(html).toContain('href="tel:+1"');
+    expect(html).toContain('href="ftp://x"');
+    expect(html).toContain('href="xmpp:foo@bar"');
+    expect(html).toContain('href="//cdn/x"');
+    expect(html).toContain("<a>j</a>");
+    expect(html).not.toContain("javascript:");
+
+    await page.setContent(html);
+    // 浏览器里危险链接不是可点击的 <a href>
+    const anchors = await page.evaluate(() =>
+      [...document.querySelectorAll("#content a")].map((a) => a.getAttribute("href")),
+    );
+    expect(anchors).toEqual(["tel:+1", "ftp://x", "xmpp:foo@bar", "//cdn/x", null]);
+  });
+
   test("表格内无属性 <br> 三种拼写是换行；带属性与实体拼写仍是字面", async () => {
     const html = await exportHtml(
       "| a |\n| --- |\n| A<br>B<br/>C<br />D |\n| &lt;br&gt; |\n| <kbd>K</kbd> |\n",

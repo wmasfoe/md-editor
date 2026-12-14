@@ -178,18 +178,53 @@ describe("链接目的地与标题的实体解码", () => {
     expect(bare).toContain(">www.example.com/a?b=1&amp;amp;c=2</a>");
   });
 
-  it("Markdown 链接与图片执行同一 URL 策略：越界 scheme 与协议相对不落 href/src", () => {
-    // tel:/ftp:/sms: 与协议相对此前可导出，现与编辑区 `isSafeLinkTarget` 同规收紧（写入 changeset）
-    for (const markdown of ["[x](tel:+1)", "[y](ftp://x)", "[z](sms:1)", "[w](//cdn/x)"]) {
+  it("Markdown 链接保留标准 href（xmpp/ftp/tel/协议相对等），只挡脚本与 data scheme", () => {
+    // CommonMark/GFM 允许的标准 scheme 与相对写法必须保留（raw HTML allowlist 规则不套到 Markdown 上）
+    for (const [markdown, expectedHref] of [
+      ["[x](tel:+1)", "tel:+1"],
+      ["[y](ftp://x)", "ftp://x"],
+      ["[z](sms:1)", "sms:1"],
+      ["[w](//cdn/x)", "//cdn/x"],
+      ["[x](xmpp:foo@bar)", "xmpp:foo@bar"],
+      ["<xmpp:foo@bar>", "xmpp:foo@bar"],
+      ["<ftp://x>", "ftp://x"],
+    ] as const) {
+      expect(render(markdown)).toContain(`href="${expectedHref}"`);
+    }
+    // 脚本/数据 scheme（含实体拼出的）不落 href
+    for (const markdown of [
+      "[x](javascript:alert(1))",
+      "[x](javascript&#58;alert(1))",
+      "[x](vbscript:msgbox)",
+      "[x](data:text/html,<script>)",
+    ]) {
       const html = render(markdown);
       expect(html).not.toContain("href=");
       expect(html).toContain("</a>");
     }
-    expect(render("![i](&#106;avascript:alert(1))")).not.toContain("src=");
-    expect(render("![i](data:image/svg+xml,x)")).not.toContain("src=");
-    expect(render("![i](//cdn/a.png)")).not.toContain("src=");
-    expect(render("![i](data:image/png;base64,AAA)")).toContain('src="data:image/png;base64,AAA"');
-    expect(render("![i](/ok.png)")).toContain('src="/ok.png"');
+  });
+
+  it("Markdown 图片保留相对/POSIX/Windows 盘符与常规协议，只挡脚本与危险 data", () => {
+    for (const [markdown, expectedSrc] of [
+      ["![i](/ok.png)", "/ok.png"],
+      ["![i](assets/a.png)", "assets/a.png"],
+      ["![i](C:/Users/a.png)", "C:/Users/a.png"],
+      ["![i](C:\\Users\\a.png)", "C:\\Users\\a.png"],
+      ["![i](https://a.com/a.png)", "https://a.com/a.png"],
+      ["![i](//cdn/a.png)", "//cdn/a.png"],
+      ["![i](data:image/png;base64,AAA)", "data:image/png;base64,AAA"],
+    ] as const) {
+      expect(render(markdown)).toContain(`src="${expectedSrc}"`);
+    }
+    for (const markdown of [
+      "![i](&#106;avascript:alert(1))",
+      "![i](javascript:alert(1))",
+      "![i](vbscript:x)",
+      "![i](data:text/html,<b>)",
+      "![i](data:image/svg+xml,x)",
+    ]) {
+      expect(render(markdown)).not.toContain("src=");
+    }
   });
 
   it("标题里的实体解码不影响链接文本的实体解码", () => {

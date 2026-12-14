@@ -78,10 +78,11 @@
 - 带属性、白名单外、危险标签**一律保留源码且不执行**；`<a href>`/`<img src>` 不投影（不在可编辑区引入外部资源）；
 - 表格单元格规则不变：只有无属性 `<br>` 的三种拼写算换行，其余仍是转义文本（表格 worker 消费同一规则，本模块不碰表格）。
 
-### Markdown 链接 / 图片也过同一 URL 策略
+### Markdown 链接 / 图片：只挡脚本与危险 data（与 raw HTML 策略不同）
 
-`html-emitter.ts` 的 `link` 与 `image` 分支对已解码的 `href` / `src` 调用 `decideSafeUrlAttribute`（与 raw HTML 同一份判定）：
-`tel:`/`ftp:`/`sms:`/协议相对 `//` 不再输出 `href`/`src`，实体混淆或 `data:image/svg+xml` 目的地被丢弃。这是从「导出原样输出」有意收紧到 `isSafeLinkTarget` 口径，已写入 changeset。
+Markdown 语法是文档作者自己的 URL，CommonMark / GFM 允许任意标准 scheme，导出必须保留（`xmpp:`、`ftp:`、`mailto:`、`tel:`、`sms:`、协议相对 `//cdn`、相对路径、POSIX 绝对路径，以及 Windows 盘符路径 `C:/...` / `C:\...` —— 后者必须保留才能进入 `resolveImageDataUrl` 内联成图）。
+`emitter/markdown-url.ts` 只在浏览器口径归一化（去控制字符/HTML 注释）后挡 `javascript:` / `vbscript:`，链接再挡 `data:`，图片 `data:` 仅放行 `data:image/*` 且非 svg；因此实体拼出的 `&#106;avascript:` 不会变成可点击/可加载的危险 scheme，而 GFM 自动链接（含 xmpp）与常见协议不受影响。
+**raw HTML 的 D5 allowlist（`decideSafeUrlAttribute`，拒协议相对、只放行 http/https/mailto/asset…）保持原样，编辑区的打开协议策略也不动。**
 
 ## 3. 改这块之前的检查清单
 

@@ -5,8 +5,8 @@ import { getCalloutSvg } from "@md-editor/plugin-sdk/callout";
 import type { StaticCustomRenderer } from "./custom-renderer.ts";
 import { generateLegacyHeadingSlug } from "../parser/tokenizer.ts";
 import { rewriteRawHtml } from "../html/raw-html.ts";
-import { decideSafeUrlAttribute } from "@md-editor/shared/html-safety";
 import { decodeMarkdownEntities } from "@md-editor/shared/html-entities";
+import { isSafeMarkdownImageSrc, isSafeMarkdownLinkHref } from "./markdown-url.ts";
 
 const defaultThematicBreak = () => "<hr />\n";
 
@@ -197,12 +197,11 @@ export function emitHtml(tokens: StaticToken[], options: EmitHtmlOptions = {}): 
             ? token.tokens.map(renderInline).join("")
             : escapeHtml(token.text);
           const titleAttr = token.title ? ` title="${escapeHtml(token.title)}"` : "";
-          // 目的地已经实体解码，落 HTML 前按同一套 URL 策略过闸（编辑区 `isSafeLinkTarget`
-          // 与 raw HTML 白名单同规）：`javascript:`/`data:`/`file:`/协议相对一律不出 href，
-          // 避免实体解码把文本变成可点击的危险 scheme（也避免放宽既有链接语义）。
-          const hrefAllowed =
-            decideSafeUrlAttribute("href", token.href, (value) => value) === "keep";
-          const hrefAttr = hrefAllowed ? ` href="${escapeHtml(token.href)}"` : "";
+          // Markdown 链接保留 CommonMark/GFM 允许的标准 href（xmpp/ftp/tel/相对路径/协议相对…），
+          // 只挡脚本与 data: scheme：实体解码能把 `&#106;avascript:` 变成可点击的危险链接。
+          const hrefAttr = isSafeMarkdownLinkHref(token.href)
+            ? ` href="${escapeHtml(token.href)}"`
+            : "";
           return `<a${hrefAttr}${titleAttr}>${inner}</a>`;
         };
         return custom?.link ? custom.link(token, next) : next();
@@ -212,10 +211,11 @@ export function emitHtml(tokens: StaticToken[], options: EmitHtmlOptions = {}): 
         const next = () => {
           const altAttr = token.alt ? ` alt="${escapeHtml(token.alt)}"` : "";
           const titleAttr = token.title ? ` title="${escapeHtml(token.title)}"` : "";
-          // 与 raw HTML `<img src>` 同一 URL 策略：实体解码把 `&#106;avascript:` 变成真
-          // scheme 时不输出 src（`data:image/svg+xml` 等拒绝项同样不落 src）。
-          const srcAllowed = decideSafeUrlAttribute("src", token.href, (value) => value) === "keep";
-          const srcAttr = srcAllowed ? ` src="${escapeHtml(token.href)}"` : "";
+          // Markdown 图片保留相对/POSIX/Windows 盘符路径与常规协议（供导出解析器内联），
+          // 只挡 `javascript:`/`vbscript:` 与非图片 `data:`（含 svg）。
+          const srcAttr = isSafeMarkdownImageSrc(token.href)
+            ? ` src="${escapeHtml(token.href)}"`
+            : "";
           return `<img${srcAttr}${altAttr}${titleAttr} />`;
         };
         return custom?.image ? custom.image(token, next) : next();
