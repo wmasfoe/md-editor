@@ -1688,6 +1688,86 @@
         }
       ]
     },
+    "@md-editor/shared/html-entities": {
+      "budget": {
+        "total": 2,
+        "values": 2
+      },
+      "exports": [
+        {
+          "name": "decodeHtmlAttributeValue",
+          "kind": "value"
+        },
+        {
+          "name": "decodeMarkdownEntities",
+          "kind": "value"
+        }
+      ]
+    },
+    "@md-editor/shared/html-safety": {
+      "budget": {
+        "total": 14,
+        "values": 13
+      },
+      "exports": [
+        {
+          "name": "ALLOWED_HTML_ATTRS",
+          "kind": "value"
+        },
+        {
+          "name": "ALLOWED_HTML_TAGS",
+          "kind": "value"
+        },
+        {
+          "name": "ALLOWED_IMAGE_PROTOCOLS",
+          "kind": "value"
+        },
+        {
+          "name": "ALLOWED_LINK_PROTOCOLS",
+          "kind": "value"
+        },
+        {
+          "name": "allowedHtmlAttrsFor",
+          "kind": "value"
+        },
+        {
+          "name": "decideSafeUrlAttribute",
+          "kind": "value"
+        },
+        {
+          "name": "DENIED_HTML_ATTR_PREFIXES",
+          "kind": "value"
+        },
+        {
+          "name": "DENIED_HTML_ATTRS",
+          "kind": "value"
+        },
+        {
+          "name": "isAllowedDataImage",
+          "kind": "value"
+        },
+        {
+          "name": "isAllowedHtmlTag",
+          "kind": "value"
+        },
+        {
+          "name": "isAllowedImageSrc",
+          "kind": "value"
+        },
+        {
+          "name": "isAllowedLinkProtocol",
+          "kind": "value"
+        },
+        {
+          "name": "isDeniedHtmlAttr",
+          "kind": "value"
+        },
+        {
+          "name": "SafeUrlAttributeDecision",
+          "kind": "type"
+        }
+      ]
+    },
     "@md-editor/shared/mdx": {
       "budget": {
         "total": 7,

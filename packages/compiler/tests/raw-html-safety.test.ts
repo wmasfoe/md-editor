@@ -1,0 +1,234 @@
+/**
+ * @file raw-html-safety.test.ts
+ * @description 生产 HTML 的 raw HTML 安全策略回归（行内 + 块级同一入口）。
+ *
+ * 策略来源：
+ * - GFM 0.29 §6.11「Disallowed Raw HTML」例 657（cmark-gfm `extensions/tagfilter.c`）：
+ *   9 个 raw-text 危险标签把开头 `<` 换成 `&lt;`；
+ * - 编辑区 D5 白名单（`@md-editor/shared/html-safety`，与 `sanitize-html` 清洗同源）：
+ *   只放行登记过的标签与属性、协议按白名单判定、拒绝属性恒拒；
+ * - 程序必须在**无 DOM** 的 Node / WebKit-JSCore（Quick Look）里同步执行。
+ */
+import { describe, expect, it } from "vitest";
+import { renderStaticHtml } from "../src/index.ts";
+
+function render(markdown: string): string {
+  return renderStaticHtml(markdown, { includeMarkers: false }).html;
+}
+
+describe("GFM 例 657：Disallowed Raw HTML / tagfilter", () => {
+  it("9 个 raw-text 标签按 GFM 期望改写，其余标签保持 HTML", () => {
+    const markdown =
+      "<strong> <title> <style> <em>\n\n<blockquote>\n  <xmp> is disallowed.  <XMP> is also disallowed.\n</blockquote>\n";
+    const expected =
+      "<p><strong> &lt;title> &lt;style> <em></p>\n<blockquote>\n  &lt;xmp> is disallowed.  &lt;XMP> is also disallowed.\n</blockquote>\n";
+    expect(render(markdown)).toBe(expected);
+  });
+
+  it("黑名单逐项、大小写不敏感（含闭合标签与自闭合）", () => {
+    const blocked = [
+      "title",
+      "textarea",
+      "style",
+      "xmp",
+      "iframe",
+      "noembed",
+      "noframes",
+      "script",
+      "plaintext",
+    ];
+    for (const tag of blocked) {
+      expect(render(`<${tag}>x`)).toContain(`&lt;${tag}>`);
+      expect(render(`<${tag.toUpperCase()}>x`)).toContain(`&lt;${tag.toUpperCase()}>`);
+      expect(render(`</${tag}>`)).toContain(`&lt;/${tag}>`);
+      expect(render(`<${tag}/>`)).toContain(`&lt;${tag}/>`);
+    }
+  });
+
+  it("块级 script / iframe 不再直通（执行面关闭）", () => {
+    expect(render("<script>\nalert(1)\n</script>")).toBe("&lt;script>\nalert(1)\n&lt;/script>");
+    expect(render('<iframe src="https://evil.com"></iframe>')).toBe(
+      '&lt;iframe src="https://evil.com">&lt;/iframe>',
+    );
+  });
+});
+
+describe("正文安全内联标签（白名单内）", () => {
+  it("A<br>B 的三种拼写都渲染为换行元素", () => {
+    expect(render("A<br>B")).toBe("<p>A<br>B</p>\n");
+    expect(render("A<br/>B")).toBe("<p>A<br />B</p>\n");
+    expect(render("A<br />B")).toBe("<p>A<br />B</p>\n");
+  });
+
+  it("kbd / u / sup / sub / del / s / span / small / mark / code 均按 HTML 输出", () => {
+    expect(render("press <kbd>Cmd</kbd>")).toBe("<p>press <kbd>Cmd</kbd></p>\n");
+    expect(render("this is <u>under</u>")).toBe("<p>this is <u>under</u></p>\n");
+    expect(render("x<sup>2</sup> y<sub>1</sub>")).toBe("<p>x<sup>2</sup> y<sub>1</sub></p>\n");
+    expect(render("a<del>b</del>c<s>d</s>")).toBe("<p>a<del>b</del>c<s>d</s></p>\n");
+    expect(render('<span title="x">s</span>')).toBe('<p><span title="x">s</span></p>\n');
+    expect(render("<mark>m</mark>")).toBe("<p><mark>m</mark></p>\n");
+    expect(render("<code>c</code>")).toBe("<p><code>c</code></p>\n");
+  });
+
+  it("尊重 Markdown 内联子结构：标签包住的行内语法照常渲染", () => {
+    expect(render("<kbd>**Bold**</kbd>")).toBe("<p><kbd><strong>Bold</strong></kbd></p>\n");
+    expect(render("<u>*it*</u>")).toBe("<p><u><em>it</em></u></p>\n");
+    expect(render("<u>`code`</u>")).toBe("<p><u><code>code</code></u></p>\n");
+    expect(render("<kbd>a &amp; b</kbd>")).toBe("<p><kbd>a &amp; b</kbd></p>\n");
+  });
+
+  it("白名单标签也受协议约束（内联 a[href]）", () => {
+    expect(render('<a href="https://ok.example/x">ok</a>')).toBe(
+      '<p><a href="https://ok.example/x">ok</a></p>\n',
+    );
+    expect(render('<a href="mailto:a@b.c">mail</a>')).toContain('href="mailto:a@b.c"');
+    expect(render('<a href="/relative">rel</a>')).toContain('href="/relative"');
+  });
+});
+
+describe("危险标签与危险属性（不放宽既有策略）", () => {
+  it("白名单外标签整标签按文本转义（不丢内容、不执行）", () => {
+    expect(render("<object data=x>y</object>")).toBe(
+      "<p>&lt;object data=x&gt;y&lt;/object&gt;</p>\n",
+    );
+    expect(render("<svg><circle r=1 /></svg>")).toContain("&lt;svg&gt;");
+    expect(render("<form><input></form>")).toContain("&lt;form&gt;");
+    expect(render("<button>x</button>")).toContain("&lt;button&gt;");
+  });
+
+  it("拒绝属性（class/id/style/srcdoc/data-*/on*）恒被剥离，标签保留", () => {
+    expect(render('<span class="c" id="i" style="color:red" data-x="1" onclick="x">s</span>')).toBe(
+      "<p><span>s</span></p>\n",
+    );
+    expect(render('<div title="T" class="mine">x</div>')).toBe('<div title="T">x</div>');
+  });
+
+  it("允许属性之外一律 fail-closed（未登记属性如 `width`/`height` 被剥离）", () => {
+    expect(render('<img src="x.png" alt="a" title="t" width="10" height="10">')).toBe(
+      '<img src="x.png" alt="a" title="t">',
+    );
+  });
+
+  it("链接协议：javascript:/data:/file:/vbscript: 及协议相对一律移除 href", () => {
+    for (const href of [
+      "javascript:alert(1)",
+      "data:text/html,<script>",
+      "file:///etc/passwd",
+      "vbscript:x",
+      "//evil.example/x",
+      "/\\evil.example/x",
+    ]) {
+      const html = render(`<a href="${href}">click</a>`);
+      expect(html).toContain("<a>click</a>");
+      expect(html).not.toContain("href=");
+    }
+  });
+
+  it("实体/制表符/注释混淆的 javascript: 先解再判，仍然拒绝", () => {
+    for (const value of [
+      "&#106;avascript:alert(1)",
+      "&#106avascript:alert(1)",
+      "&#x6a;avascript&#x3a;alert(1)",
+      "java\tscript:alert(1)",
+      "java\nscript:alert(1)",
+      " javascript:alert(1)",
+      "ja<!-- -->vascript:alert(1)",
+    ]) {
+      const html = render(`<a href="${value}">click</a>`);
+      expect(html).not.toContain("href=");
+    }
+  });
+
+  it("图片协议：data:image 非 svg 保留，svg 载荷整标签剔除，协议相对移除 src", () => {
+    expect(render('<img src="data:image/png;base64,AAA" alt="a">')).toBe(
+      '<img src="data:image/png;base64,AAA" alt="a">',
+    );
+    const svg = render('<img src="data:image/svg+xml;base64,AAA">');
+    expect(svg).not.toContain("<img");
+    expect(svg).toContain("&lt;img");
+    const protocolRelative = render('<img src="//evil.example/a.png">');
+    expect(protocolRelative).toBe("<img>");
+    expect(render('<img src="asset://localhost/a.png">')).toContain(
+      'src="asset://localhost/a.png"',
+    );
+  });
+
+  it("属性值按浏览器口径解码后重新转义（不产生属性注入）", () => {
+    expect(render('<span title="A &amp; &quot;B&quot;">s</span>')).toBe(
+      '<p><span title="A &amp; &quot;B&quot;">s</span></p>\n',
+    );
+    // 引号走私进属性外的尝试被转义
+    const smuggled = render(`<span title="x&quot; onclick=&quot;alert(1)">s</span>`);
+    expect(smuggled).toBe('<p><span title="x&quot; onclick=&quot;alert(1)">s</span></p>\n');
+    expect(smuggled).not.toContain('" onclick=');
+  });
+
+  it("禁用标签内的 `<` 不会在文本里复活成标签", () => {
+    const html = render('<object data="<script>alert(1)</script>">x</object>');
+    expect(html).not.toContain("<script>");
+    expect(html).toContain("&lt;script&gt;");
+  });
+});
+
+describe("块级 raw HTML 与注释", () => {
+  it("块级白名单标签保留并清洗属性", () => {
+    expect(render('<div title="T" class="c" onclick="x">\nhi\n</div>')).toBe(
+      '<div title="T">\nhi\n</div>',
+    );
+  });
+
+  it("块内 script 被 tagfilter 降级为文本", () => {
+    const html = render('<div title="T">\n<script>alert(1)</script>\n</div>');
+    expect(html).toBe('<div title="T">\n&lt;script>alert(1)&lt;/script>\n</div>');
+  });
+
+  it("块内文本的实体与 `<` 保持安全：`&amp;` 原样、无法识别的 `<` 转义", () => {
+    expect(render("<div>\nA &amp; B < 3\n</div>")).toBe("<div>\nA &amp; B &lt; 3\n</div>");
+  });
+
+  it("注释不进入生产 HTML 的视觉正文（行内与块级）", () => {
+    expect(render("before <!-- note --> after")).toBe("<p>before  after</p>\n");
+    expect(render("<!-- 作者笔记 -->\n\ntext")).toBe("<p>text</p>\n");
+    expect(render("<div>\n<!-- inner -->\nhi\n</div>")).toBe("<div>\n\nhi\n</div>");
+    // 未闭合的 `<!--` 不是合法注释令牌（CommonMark 要求 `-->` 收口）→ 按字面文本转义可见。
+    expect(render("a <!-- tail")).toBe("<p>a &lt;!-- tail</p>\n");
+  });
+
+  it("声明 / 处理指令按文本转义（可见但无害）", () => {
+    expect(render("<!DOCTYPE html>\n\ntext")).toContain("&lt;!DOCTYPE html&gt;");
+  });
+});
+
+describe("表格单元格既有约定保持不变（表格 worker 消费同一规则）", () => {
+  it("无属性 br 三种拼写仍是换行", () => {
+    const html = render("| a |\n| --- |\n| A<br>B<br/>C<br />D |");
+    expect(html).toContain("<td>A<br />B<br />C<br />D</td>");
+  });
+
+  it("带属性 br / 其它标签在单元格里仍是转义文本", () => {
+    const withAttr = render('| a |\n| --- |\n| A<br class="x">B |');
+    expect(withAttr).toContain("<td>A&lt;br class=&quot;x&quot;&gt;B</td>");
+    expect(withAttr).not.toContain("<br />");
+    const kbd = render("| a |\n| --- |\n| <kbd>K</kbd> |");
+    expect(kbd).toContain("<td>&lt;kbd&gt;K&lt;/kbd&gt;</td>");
+  });
+
+  it("代码跨度 / 反斜杠转义 / 实体在单元格里不变成换行", () => {
+    expect(render("| a |\n| --- |\n| `x<br>y` |")).toContain(
+      ["<td><code>x", "&lt;br&gt;y</code></td>"].join(""),
+    );
+    expect(render("| a |\n| --- |\n| a\\<br>b |")).toContain("<td>a&lt;br&gt;b</td>");
+    const entity = render("| a |\n| --- |\n| &lt;br&gt; |");
+    expect(entity).toContain("<td>&lt;br&gt;</td>");
+    expect(entity).not.toContain("<br />");
+  });
+});
+
+describe("无 DOM 跨环境", () => {
+  it("Node 环境（无 document/window）直接渲染", () => {
+    expect(typeof (globalThis as { document?: unknown }).document).toBe("undefined");
+    expect(render("A<br>B <kbd>K</kbd> <script>x</script>")).toBe(
+      "<p>A<br>B <kbd>K</kbd> &lt;script>x&lt;/script></p>\n",
+    );
+  });
+});

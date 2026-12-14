@@ -1,4 +1,5 @@
 import { createHeadingSlugAllocator, slugifyHeading } from "@md-editor/shared";
+import { decodeMarkdownEntities } from "@md-editor/shared/html-entities";
 import { Marked, Tokenizer, type MarkedExtension, type Token, type Tokens } from "marked";
 import markedCjkFriendly from "marked-cjk-friendly";
 import type {
@@ -10,6 +11,7 @@ import type {
   TableCellToken,
 } from "../tokens/types.ts";
 import { defaultCalloutTitle } from "@md-editor/plugin-sdk/callout";
+import { createEntityAwareLinkExtension } from "./link-entities.ts";
 
 /**
  * Extracts first Heading 1 from Markdown as document title
@@ -92,6 +94,9 @@ function createMarkedLexer(): Marked {
   const marked = new Marked();
 
   marked.use(createCjkFriendlyTokenizerExtension());
+  // 链接目的地/标题的实体解码必须在词法层看原文完成（marked 已先去反斜杠转义），
+  // 否则会把 `\&amp;` 这类转义输入二次解码。见 `link-entities.ts`。
+  marked.use(createEntityAwareLinkExtension());
 
   marked.use({
     gfm: true,
@@ -228,17 +233,20 @@ function convertInlineTokens(
   for (const t of tokens) {
     switch (t.type) {
       case "text":
+        // CommonMark §2.5：实体引用在**语义层**解码一次（文本输出时仍照常转义）。
+        // marked 的文本令牌保留实体原文（`&amp;`），直接 escape 会变成 `&amp;amp;`；
+        // 代码跨度/块不走这条路径，反斜杠转义（`\&`）也已由 marked 拆成 escape 令牌，不受影响。
         result.push({
           type: "text",
           raw: t.raw,
-          text: (t as Tokens.Text).text,
+          text: decodeMarkdownEntities((t as Tokens.Text).text),
         });
         break;
       case "strong":
         result.push({
           type: "bold",
           raw: t.raw,
-          text: (t as Tokens.Strong).text,
+          text: decodeMarkdownEntities((t as Tokens.Strong).text),
           tokens: convertInlineTokens((t as Tokens.Strong).tokens, context),
         });
         break;
@@ -246,7 +254,7 @@ function convertInlineTokens(
         result.push({
           type: "italic",
           raw: t.raw,
-          text: (t as Tokens.Em).text,
+          text: decodeMarkdownEntities((t as Tokens.Em).text),
           tokens: convertInlineTokens((t as Tokens.Em).tokens, context),
         });
         break;
@@ -254,7 +262,7 @@ function convertInlineTokens(
         result.push({
           type: "strikethrough",
           raw: t.raw,
-          text: (t as Tokens.Del).text,
+          text: decodeMarkdownEntities((t as Tokens.Del).text),
           tokens: convertInlineTokens((t as Tokens.Del).tokens, context),
         });
         break;
@@ -263,7 +271,7 @@ function convertInlineTokens(
         result.push({
           type: "highlight",
           raw: hToken.raw,
-          text: hToken.text,
+          text: decodeMarkdownEntities(hToken.text),
           tokens: convertInlineTokens(hToken.tokens, context),
         });
         break;
@@ -310,19 +318,35 @@ function convertInlineTokens(
       case "html": {
         // 表格单元格里的无属性 `<br>` 是**换行本身**（GFM 表格不承载源码换行），
         // 转成 `br` token 后由 HTML 发射器输出 `<br />`。
-        // 其它任何内联 HTML（带属性 br、span、任意标签）与表格外的内联 HTML 一律保持
-        // 基线策略：降级成转义文本，**不放行原始 HTML**。
-        if (context.inTableCell === true && TABLE_CELL_LINE_BREAK_TAG.test(t.raw)) {
-          result.push({ type: "br", raw: t.raw });
+        // 表格单元格内其它任何内联 HTML（带属性 br、kbd、span、任意标签）保持既有表格约定：
+        // 降级成转义文本，由表格 worker 在其投影里消费同一规则。
+        if (context.inTableCell === true) {
+          if (TABLE_CELL_LINE_BREAK_TAG.test(t.raw)) {
+            result.push({ type: "br", raw: t.raw });
+            break;
+          }
+          result.push({
+            type: "text",
+            raw: t.raw,
+            text: (t as { text?: string }).text ?? t.raw,
+          });
           break;
         }
+        // 正文内联 raw HTML：保留原文交给发射器按 GFM tagfilter + 白名单清洗
+        // （与块级 html_block 同一入口，见 `html/raw-html.ts`）。注释在发射时被剔除，
+        // 因此不产生可见正文。
+        result.push({ type: "inline_html", raw: t.raw });
+        break;
+      }
+      case "escape":
+        // 反斜杠转义（`\*`、`\&`…）：marked 已给出被转义的那个字面字符。
+        // 它不参与实体识别（`\&amp;` 是字面 `&amp;`），因此**不得**再解实体。
         result.push({
           type: "text",
           raw: t.raw,
           text: (t as { text?: string }).text ?? t.raw,
         });
         break;
-      }
       case "br":
         // CommonMark §6.7 硬换行（`\` + 换行 / 行尾两个以上空格 + 换行）。
         // **必须显式保留 token 身份**：一旦落到下面的 default 分支，`raw`（`"\\\n"` /
@@ -330,7 +354,6 @@ function convertInlineTokens(
         // `<br>` 丢失，段内换行在浏览器里塌成空格（实测基线即如此）。
         result.push({ type: "br", raw: t.raw });
         break;
-      case "escape":
       default:
         result.push({
           type: "text",
@@ -420,12 +443,15 @@ function convertBlockTokens(
     switch (t.type) {
       case "heading": {
         const h = t as Tokens.Heading;
-        const plain = h.text.replace(/<[^>]+>/g, "").trim();
+        // 标题的可见文本（salt 与 `data-heading-text` 的源）：实体同样只在语义层解一次，
+        // 否则 `# A&amp;B` 的锚点会按字面 `amp` 算。”
+        const headingText = decodeMarkdownEntities(h.text);
+        const plain = headingText.replace(/<[^>]+>/g, "").trim();
         result.push({
           type: "heading",
           raw: h.raw,
           level: h.depth as 1 | 2 | 3 | 4 | 5 | 6,
-          text: h.text,
+          text: headingText,
           id: allocateSlug(plain),
           tokens: convertInlineTokens(h.tokens),
         });

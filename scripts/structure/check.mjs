@@ -153,6 +153,9 @@ export const WYSIWYG_DOMAIN_MEMBERS = {
     "link-projection.ts",
     "inline-heading.ts",
     "hard-break-projection.ts",
+    // 正文 HTML 实体与安全行内 HTML 的呈现投影（CommonMark §2.5 / GFM tagfilter）。
+    "entity-projection.ts",
+    "inline-html-projection.ts",
   ],
   editing: [
     "table-editing.ts",

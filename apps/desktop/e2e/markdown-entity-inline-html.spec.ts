@@ -1,0 +1,240 @@
+import { expect, test, type Page } from "@playwright/test";
+import { exportDocumentHtml, renderFragmentHtml } from "@md-editor/compiler";
+
+/**
+ * 正文 Markdown 实体（CommonMark §2.5）与安全行内 HTML（GFM 0.29 §6.11 tagfilter + D5 白名单）
+ * 的跨引擎 E2E：编辑区（harness 真实 WYSIWYG）+ 生产导出 HTML（`exportDocumentHtml`）。
+ *
+ * 覆盖：
+ * - `A<br>B`：编辑区不显示 `<br>` 源文本而是真实换行；生产 HTML 输出 `<br>`；文档字节往返不变；
+ * - `<kbd>Cmd</kbd>` / `<u>under</u>`：编辑区按语义呈现（类名 + 样式），光标进入恢复源码；
+ * - `A&amp;B`：编辑区显示解码后的 `&`，光标进入显示 `&amp;`；导出只解码一次（不双转义）；
+ * - 两种硬换行拼法（`\`+换行、行尾双空格+换行）导出都是 `<br />`；
+ * - 危险 raw HTML（`<script>`）被 tagfilter 降级为文本、不执行；
+ * - 注释（`<!-- -->`）不进入生产 HTML 的可视正文。
+ *
+ * 默认项目只跑 chromium（CI 只装 chromium）；跨引擎用
+ * `PLAYWRIGHT_WEBKIT=1 pnpm --filter @md-editor/desktop exec playwright test
+ * markdown-entity-inline-html --project=webkit`。
+ */
+
+const HARNESS_URL = "/?surface=codemirror-editor";
+
+async function openHarness(page: Page): Promise<void> {
+  await page.goto(HARNESS_URL);
+  await expect(page.locator(".cm-editor")).toHaveCount(1);
+  await expect
+    .poll(() => page.evaluate(() => window.__CODEMIRROR_EDITOR_E2E__?.isReady()))
+    .toBe(true);
+}
+
+async function load(page: Page, markdown: string): Promise<void> {
+  await page.evaluate(
+    (value) => window.__CODEMIRROR_EDITOR_E2E__!.replaceDocument(value, "wysiwyg"),
+    markdown,
+  );
+  await expect.poll(() => readDoc(page)).toBe(markdown);
+}
+
+async function readDoc(page: Page): Promise<string> {
+  return page.evaluate(
+    () => window.__CODEMIRROR_EDITOR_E2E__?.getDiagnostics().renderer?.markdown ?? "",
+  );
+}
+
+async function placeCaret(page: Page, offset: number): Promise<void> {
+  await page.evaluate(
+    (value) => window.__CODEMIRROR_EDITOR_E2E__?.setSelection(value, value),
+    offset,
+  );
+}
+
+/** 可见行文本（已应用替换装饰后的 DOM 文本）。 */
+async function visibleLines(page: Page): Promise<readonly string[]> {
+  return page.evaluate(() =>
+    [...document.querySelectorAll(".cm-content .cm-line")].map(
+      (element) => element.textContent ?? "",
+    ),
+  );
+}
+
+/** 生产导出：与导出控制器同一入口（标准 HTML，保持相对资源引用）。 */
+async function exportHtml(markdown: string): Promise<string> {
+  const result = await exportDocumentHtml(markdown);
+  return result.linkedHtml;
+}
+
+test.beforeEach(async ({ page }) => {
+  await openHarness(page);
+});
+
+test.describe("编辑区：安全行内 HTML 投影", () => {
+  test("A<br>B 渲染为真实换行，源码字节不变，光标进入显示源标签", async ({ page }) => {
+    const markdown = "A<br>B";
+    await load(page, markdown);
+    await placeCaret(page, 0);
+
+    // 非激活态：源标签被替换成真实 <br>，行文本里没有 `<br>` 字样。
+    await expect
+      .poll(() => page.evaluate(() => document.querySelectorAll(".cm-content br").length))
+      .toBe(1);
+    expect((await visibleLines(page)).join("")).not.toContain("<br>");
+    // 一个 `.cm-line` 里是 `A<br>B`：文本仍是 `AB`（`<br>` 是换行元素，不是文本）。
+    expect(await visibleLines(page)).toEqual(["AB"]);
+    expect(await readDoc(page)).toBe(markdown);
+
+    // 光标进入标签范围 → 恢复源码，可直接编辑。
+    await placeCaret(page, 2);
+    await expect.poll(async () => (await visibleLines(page)).join("")).toContain("<br>");
+    expect(await readDoc(page)).toBe(markdown);
+    // 退出后恢复换行呈现。
+    await placeCaret(page, 0);
+    await expect.poll(async () => (await visibleLines(page)).join("")).not.toContain("<br>");
+  });
+
+  test("<kbd> 与 <u> 按语义呈现，光标进入恢复源码", async ({ page }) => {
+    const markdown = "press <kbd>Cmd</kbd> and <u>under</u>";
+    await load(page, markdown);
+    await placeCaret(page, 0);
+
+    const kbd = page.locator(".cm-content .cm-md-inline-html--kbd");
+    const underline = page.locator(".cm-content .cm-md-inline-html--u");
+    await expect(kbd).toHaveText("Cmd");
+    await expect(underline).toHaveText("under");
+    // 源标签被隐藏（不在可见行文本里）。
+    expect((await visibleLines(page)).join("")).not.toContain("<kbd>");
+    expect((await visibleLines(page)).join("")).not.toContain("<u>");
+    // `<u>` 是真实下划线样式（语义呈现，而不是只加了个类名）。
+    expect(
+      await underline.evaluate((element) => getComputedStyle(element).textDecorationLine),
+    ).toContain("underline");
+
+    // 光标进入 <kbd> 内容 → 该对显形为源码。
+    const inside = markdown.indexOf("Cmd") + 1;
+    await placeCaret(page, inside);
+    await expect.poll(async () => (await visibleLines(page)).join("")).toContain("<kbd>Cmd</kbd>");
+    // `<u>` 仍保持呈现（互不干扰）。
+    await expect(underline).toHaveText("under");
+    expect(await readDoc(page)).toBe(markdown);
+  });
+
+  test("带属性 / 白名单外标签不投影（源码原样可见，不执行）", async ({ page }) => {
+    const markdown = '<span class="c">s</span> <script>alert(1)</script>';
+    await load(page, markdown);
+    await placeCaret(page, 0);
+
+    expect((await visibleLines(page)).join("")).toContain('<span class="c">');
+    expect((await visibleLines(page)).join("")).toContain("<script>");
+    expect(await page.evaluate(() => document.querySelectorAll(".cm-content script").length)).toBe(
+      0,
+    );
+    expect(await readDoc(page)).toBe(markdown);
+  });
+});
+
+test.describe("编辑区：实体视觉投影", () => {
+  test("A&amp;B 显示解码后的字符，光标进入显示源码", async ({ page }) => {
+    const markdown = "A&amp;B &copy;";
+    await load(page, markdown);
+    await placeCaret(page, 0);
+
+    const entity = page.locator(".cm-content .cm-md-entity");
+    await expect(entity).toHaveCount(2);
+    await expect(entity.first()).toHaveText("&");
+    await expect(entity.nth(1)).toHaveText("©");
+    expect((await visibleLines(page)).join("")).toBe("A&B ©");
+    expect(await readDoc(page)).toBe(markdown);
+
+    // 光标进入 `&amp;` 内部 → 恢复源码。
+    await placeCaret(page, 3);
+    await expect.poll(async () => (await visibleLines(page)).join("")).toContain("A&amp;B");
+    expect(await readDoc(page)).toBe(markdown);
+
+    // 源码模式：字节照常可见。
+    await page.evaluate(() => window.__CODEMIRROR_EDITOR_E2E__?.setMode("source"));
+    await expect.poll(async () => (await visibleLines(page)).join("")).toContain("A&amp;B &copy;");
+    // 回到 wysiwyg 并把光标移出实体：恢复解码后的呈现。
+    await page.evaluate(() => window.__CODEMIRROR_EDITOR_E2E__?.setMode("wysiwyg"));
+    await placeCaret(page, 0);
+    await expect.poll(async () => (await visibleLines(page)).join("")).toContain("A&B");
+  });
+});
+
+test.describe("生产 HTML（exportDocumentHtml）与浏览器渲染", () => {
+  test("行内安全标签、实体、tagfilter 与注释", async ({ page }) => {
+    const markdown = [
+      "A<br>B",
+      "",
+      "press <kbd>Cmd</kbd> and <u>under</u>",
+      "",
+      "A&amp;B &amp;amp; &copy; &MadeUpEntity;",
+      "",
+      "before <!-- 不可见 --> after",
+      "",
+      "<script>window.__xss = 1</script>",
+      "",
+    ].join("\n");
+    const html = await exportHtml(markdown);
+
+    // 换行与安全标签
+    expect(html).toContain("<p>A<br>B</p>");
+    expect(html).toContain("<kbd>Cmd</kbd>");
+    expect(html).toContain("<u>under</u>");
+    // 实体只解一次：`&amp;` → `&amp;`（文本 `&`）、`&amp;amp;` → `&amp;amp;`（文本 `&amp;`）
+    expect(html).toContain("A&amp;B &amp;amp; © &amp;MadeUpEntity;");
+    expect(html).not.toContain("&amp;amp;B");
+    // 注释不进入视觉正文
+    expect(html).not.toContain("不可见");
+    // tagfilter：script 开头 `<` 变 `&lt;`，不产生可执行脚本
+    expect(html).toContain("&lt;script>window.__xss = 1&lt;/script>");
+
+    // 在真实浏览器里渲染生产 HTML 并核对 DOM 结果（预览面）。
+    // 注意：导出模板自带锚点跳转脚本（合法），因此断言的是「没有任何脚本携带用户载荷」。
+    await page.setContent(html);
+    expect(
+      await page.evaluate(() =>
+        [...document.querySelectorAll("script")].some((element) =>
+          (element.textContent ?? "").includes("__xss"),
+        ),
+      ),
+    ).toBe(false);
+    expect(await page.evaluate(() => (window as { __xss?: number }).__xss)).toBeUndefined();
+    expect(await page.locator("kbd").textContent()).toBe("Cmd");
+    expect(
+      await page.locator("u").evaluate((element) => getComputedStyle(element).textDecorationLine),
+    ).toContain("underline");
+    const firstParagraph = page.locator("p").first();
+    expect(await firstParagraph.evaluate((element) => element.querySelectorAll("br").length)).toBe(
+      1,
+    );
+    // 有真实换行：段落高度明显大于单行行高。
+    const metrics = await firstParagraph.evaluate((element) => ({
+      height: element.getBoundingClientRect().height,
+      lineHeight: Number.parseFloat(getComputedStyle(element).lineHeight) || 24,
+    }));
+    expect(metrics.height).toBeGreaterThan(metrics.lineHeight * 1.5);
+    // 文本是解码后的字符（只解一次）
+    expect(await page.locator("p", { hasText: "A&B &amp; ©" }).count()).toBe(1);
+  });
+
+  test("两种硬换行拼法导出都是 <br />", async ({ page }) => {
+    for (const markdown of ["A\\\nB\n", "A  \nB\n"]) {
+      const html = await exportHtml(markdown);
+      expect(html, JSON.stringify(markdown)).toContain("<p>A<br />B</p>");
+      expect(renderFragmentHtml(markdown, { includeMarkers: false })).toContain("<p>A<br />B</p>");
+    }
+    // 浏览器渲染：硬换行确实断行
+    await page.setContent(await exportHtml("A\\\nB\n"));
+    const paragraph = page.locator("p").first();
+    expect(await paragraph.evaluate((element) => element.querySelectorAll("br").length)).toBe(1);
+  });
+
+  test("表格内无属性 <br> 三种拼写是换行；带属性与实体拼写仍是字面", async () => {
+    const html = await exportHtml(
+      "| a |\n| --- |\n| A<br>B<br/>C<br />D |\n| &lt;br&gt; |\n| <kbd>K</kbd> |\n",
+    );
+    expect(html).toContain("<td>A<br />B<br />C<br />D</td>");
+    expect(html).toContain("<td>&lt;br&gt;</td>");
+    expect(html).toContain("<td>&lt;kbd&gt;K&lt;/kbd&gt;</td>");
+  });
+});

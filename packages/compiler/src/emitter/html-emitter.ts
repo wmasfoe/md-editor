@@ -4,6 +4,8 @@ import { renderMathToString } from "./math-render.ts";
 import { getCalloutSvg } from "@md-editor/plugin-sdk/callout";
 import type { StaticCustomRenderer } from "./custom-renderer.ts";
 import { generateLegacyHeadingSlug } from "../parser/tokenizer.ts";
+import { rewriteRawHtml } from "../html/raw-html.ts";
+import { decideSafeUrlAttribute } from "@md-editor/shared/html-safety";
 
 const defaultThematicBreak = () => "<hr />\n";
 
@@ -163,6 +165,12 @@ export function emitHtml(tokens: StaticToken[], options: EmitHtmlOptions = {}): 
         // 它没有可见文本，也不参与 `includeMarkers` 的语法标记包装。
         return "<br />";
 
+      case "inline_html":
+        // 行内 raw HTML：GFM tagfilter + 白名单清洗（与块级 html_block 同一策略）。
+        // 白名单标签（br / kbd / u / span / strong / em / sup / sub / del …）按 HTML 输出，
+        // 其余降级为字面文本，注释不进入正文。**不得**再 escape 一次结果。
+        return rewriteRawHtml(token.raw);
+
       case "inline_code": {
         const next = () => {
           const escaped = escapeHtml(token.code);
@@ -188,7 +196,13 @@ export function emitHtml(tokens: StaticToken[], options: EmitHtmlOptions = {}): 
             ? token.tokens.map(renderInline).join("")
             : escapeHtml(token.text);
           const titleAttr = token.title ? ` title="${escapeHtml(token.title)}"` : "";
-          return `<a href="${escapeHtml(token.href)}"${titleAttr}>${inner}</a>`;
+          // 目的地已经实体解码，落 HTML 前按同一套 URL 策略过闸（编辑区 `isSafeLinkTarget`
+          // 与 raw HTML 白名单同规）：`javascript:`/`data:`/`file:`/协议相对一律不出 href，
+          // 避免实体解码把文本变成可点击的危险 scheme（也避免放宽既有链接语义）。
+          const hrefAllowed =
+            decideSafeUrlAttribute("href", token.href, (value) => value) === "keep";
+          const hrefAttr = hrefAllowed ? ` href="${escapeHtml(token.href)}"` : "";
+          return `<a${hrefAttr}${titleAttr}>${inner}</a>`;
         };
         return custom?.link ? custom.link(token, next) : next();
       }
@@ -335,7 +349,9 @@ export function emitHtml(tokens: StaticToken[], options: EmitHtmlOptions = {}): 
           : defaultThematicBreak();
 
       case "html_block": {
-        const next = () => token.text;
+        // 块级 raw HTML 不再直通：与行内同一条重写路径（tagfilter + 白名单清洗 + 注释剔除），
+        // 否则 `<script>`/`<iframe>` 块会原样执行，`<div class=… onclick=…>` 也会原样放行。
+        const next = () => rewriteRawHtml(token.text);
         return custom?.htmlBlock ? custom.htmlBlock(token, next) : next();
       }
 

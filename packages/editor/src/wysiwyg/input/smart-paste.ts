@@ -25,7 +25,7 @@ import type { SyntaxNode } from "@lezer/common";
 import type TurndownService from "turndown";
 
 import { getOptionalModule } from "../../module-loader.ts";
-import { isAllowedImageSrc, isAllowedLinkProtocol } from "../../markdown/html-whitelist.ts";
+import { isAllowedImageSrc, isAllowedLinkProtocol } from "@md-editor/shared/html-safety";
 import { markdownRangeIndexField } from "../../markdown/range-index.ts";
 import { authorizeWysiwygProtectedChange } from "../state/change-authorization.ts";
 import { wysiwygProjectionField } from "../state/projection-field.ts";
