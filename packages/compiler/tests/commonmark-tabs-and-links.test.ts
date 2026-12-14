@@ -3,6 +3,7 @@ import {
   compileToTokens,
   exportDocumentHtml,
   renderStaticHtml,
+  type BlockquoteToken,
   type ImageToken,
   type ParagraphToken,
 } from "../src/index.ts";
@@ -18,6 +19,9 @@ function stripHljsPreserveWhitespace(html: string): string {
   });
 }
 
+/**
+ * 仅规范化标签间排版差异，绝不吞掉 `<p>` 内、`<h1>` 内或 `<br />` 后的正文前导空白。
+ */
 function normalizeStructuralHtml(html: string): string {
   const preBlocks: string[] = [];
   let normalized = stripHljsPreserveWhitespace(html).replace(
@@ -33,12 +37,10 @@ function normalizeStructuralHtml(html: string): string {
     .replace(/<a id="[^"]*" class="heading-anchor-alias" aria-hidden="true"><\/a>/g, "")
     .replace(/<(h[1-6])\b[^>]*>/g, "<$1>")
     .replace(/\sclass="[^"]*"/g, "")
-    .replace(/<br\s*\/?>/g, "<br>")
+    .replace(/<br\s*\/?>\n?/g, "<br>")
     .replace(/<hr\s*\/?>/g, "<hr>")
-    .replace(/<br>\s*/g, "<br>")
     .replace(/\s+(<\/?(?:ul|ol|li|blockquote|pre|p|h[1-6]|hr)\b)/g, "$1")
-    .replace(/(<\/?(?:ul|ol|li|blockquote|p|h[1-6]|hr)[^>]*>)\s+/g, "$1")
-    .replace(/>\s+</g, "><")
+    .replace(/(<\/?(?:ul|ol|li|blockquote|h[1-6]|hr)[^>]*>)\s+/g, "$1")
     .replace(/>\s+(__PRE_BLOCK_\d+__)/g, ">$1")
     .replace(/(__PRE_BLOCK_\d+__)\s+</g, "$1<")
     .trim();
@@ -120,11 +122,39 @@ describe("CommonMark 0.31.2 §2.2 Tabs (#1–#11) 与引文/代码缩进边界",
     });
   }
 
-  it("引文内 > 后可选 1 列与 Tab 制表位边界计算精确", () => {
-    // `> ` 占用 2 列，后续 `\t` 只展开到第 4 列（仅 2 列，不足 4 列），必须保持段落而非代码块
+  it("引文内 > 后可选 1 列与 Tab 制表位边界计算精确，虚拟空格绝不泄漏到段落正文", () => {
+    // `> \tfoo` 与 `>\tfoo` 的段落内容都不得携带前导空格或 Tab
+    expect(renderStaticHtml("> \tfoo\n", { includeMarkers: false }).html).toBe(
+      "<blockquote>\n<p>foo</p>\n</blockquote>\n",
+    );
+    expect(renderStaticHtml(">\tfoo\n", { includeMarkers: false }).html).toBe(
+      "<blockquote>\n<p>foo</p>\n</blockquote>\n",
+    );
+    const bqToken = compileToTokens(">\tfoo\n").tokens[0] as BlockquoteToken;
+    const innerPara = bqToken.tokens?.[0] as ParagraphToken;
+    expect(innerPara.text).toBe("foo");
+
+    // `> ` / `>  ` 后接 Tab 遇到标题 / 列表 / 嵌套引文 / 分隔线 / 围栏代码时正确识别块结构
     expect(
-      normalizeStructuralHtml(renderStaticHtml("> \tfoo\n", { includeMarkers: false }).html),
-    ).toBe("<blockquote><p>foo</p></blockquote>");
+      normalizeStructuralHtml(renderStaticHtml("> \t# Foo\n", { includeMarkers: false }).html),
+    ).toBe("<blockquote><h1>Foo</h1></blockquote>");
+    expect(
+      normalizeStructuralHtml(renderStaticHtml(">  \t# Foo\n", { includeMarkers: false }).html),
+    ).toBe("<blockquote><h1>Foo</h1></blockquote>");
+    expect(
+      normalizeStructuralHtml(renderStaticHtml("> \t- foo\n", { includeMarkers: false }).html),
+    ).toBe("<blockquote><ul><li>foo</li></ul></blockquote>");
+    expect(
+      normalizeStructuralHtml(renderStaticHtml("> \t> bar\n", { includeMarkers: false }).html),
+    ).toBe("<blockquote><blockquote><p>bar</p></blockquote></blockquote>");
+    expect(
+      normalizeStructuralHtml(renderStaticHtml("> \t---\n", { includeMarkers: false }).html),
+    ).toBe("<blockquote><hr></blockquote>");
+    expect(
+      normalizeStructuralHtml(
+        renderStaticHtml("> \t```\n> \ta\n> \t```\n", { includeMarkers: false }).html,
+      ),
+    ).toBe("<blockquote><pre><code>a</code></pre></blockquote>");
 
     // `>\t  foo`：`>`(1) + `\t`(3-1=2) + `  `(2) = 4 列缩进 → 代码块 `foo`
     expect(
@@ -158,26 +188,29 @@ describe("CommonMark 0.31.2 §2.2 Tabs (#1–#11) 与引文/代码缩进边界",
       ),
     ).toBe("<blockquote><pre><code>  a</code></pre></blockquote>");
 
+    // 0 缩进开围栏后紧跟 `> \ta`：正文的 `\t` 原样保留（不展开成空格）
+    expect(
+      normalizeStructuralHtml(
+        renderStaticHtml("> ```\n> \ta\n> ```\n", { includeMarkers: false }).html,
+      ),
+    ).toBe("<blockquote><pre><code>\ta</code></pre></blockquote>");
+
     expect(
       normalizeStructuralHtml(
         renderStaticHtml(">\t```\n>\t\t\ta\n>\t```\n", { includeMarkers: false }).html,
       ),
     ).toBe("<blockquote><pre><code>\t\ta</code></pre></blockquote>");
 
-    // 懒续行与硬换行（#362 / #364）
-    expect(
-      normalizeStructuralHtml(renderStaticHtml(">\tfoo\nbar\n", { includeMarkers: false }).html),
-    ).toBe("<blockquote><p>foo\nbar</p></blockquote>");
-    expect(
-      normalizeStructuralHtml(
-        renderStaticHtml(">\tfoo\\\n>\tbar\n", { includeMarkers: false }).html,
-      ),
-    ).toBe("<blockquote><p>foo<br>bar</p></blockquote>");
-    expect(
-      normalizeStructuralHtml(
-        renderStaticHtml(">\tfoo  \n>\tbar\n", { includeMarkers: false }).html,
-      ),
-    ).toBe("<blockquote><p>foo<br>bar</p></blockquote>");
+    // 懒续行与硬换行（#362 / #364）：硬换行前后绝不泄漏前导空格
+    expect(renderStaticHtml(">\tfoo\nbar\n", { includeMarkers: false }).html).toBe(
+      "<blockquote>\n<p>foo\nbar</p>\n</blockquote>\n",
+    );
+    expect(renderStaticHtml(">\tfoo\\\n>\tbar\n", { includeMarkers: false }).html).toBe(
+      "<blockquote>\n<p>foo<br />bar</p>\n</blockquote>\n",
+    );
+    expect(renderStaticHtml(">\tfoo  \n>\tbar\n", { includeMarkers: false }).html).toBe(
+      "<blockquote>\n<p>foo<br />bar</p>\n</blockquote>\n",
+    );
   });
 
   it("缩进代码块内空行与段落续行缩进 Tab 保持规范行为", () => {
@@ -214,7 +247,6 @@ describe("CommonMark 0.31.2 §6.3/§6.4 深层嵌套括号链接 (#512 / #520 / 
     const img = para.tokens?.[0] as ImageToken & { tokens?: unknown[] };
     expect(img.type).toBe("image");
     expect(img.href).toBe("uri3");
-    // 确认 Marked token 内保留的嵌套结构：只有内层 `[foo](uri1)` 成为 link，外层 `[...](uri2)` 退为纯文本
     expect(img.raw).toBe("![[[foo](uri1)](uri2)](uri3)");
   });
 
@@ -224,13 +256,25 @@ describe("CommonMark 0.31.2 §6.3/§6.4 深层嵌套括号链接 (#512 / #520 / 
     expect(html).toContain('<a href="/uri">link [foo [bar]]</a>');
   });
 
+  it("缓存按 lexer 与当前 inline pass 栈帧严格隔离，不污染后续段落或同段后续链接", () => {
+    // 复现：前段含较长嵌套标签触发递归 inlineTokens 后，后段较短深层链接不得命中旧缓存
+    const twoParagraphs = "[ [b [c]] very long trailing text here ](/u)\n\n[x[y[z]]](/v)";
+    expect(renderStaticHtml(twoParagraphs, { includeMarkers: false }).html).toBe(
+      '<p><a href="/u"> [b [c]] very long trailing text here </a></p>\n<p><a href="/v">x[y[z]]</a></p>\n',
+    );
+
+    // 同段内先经历强调递归中的长嵌套标签，后接另一深层链接
+    const sameParagraphWithEm = "*[ [b [c]] very long trailing text here ](/u)* [x[y[z]]](/v)";
+    expect(renderStaticHtml(sameParagraphWithEm, { includeMarkers: false }).html).toBe(
+      '<p><em><a href="/u"> [b [c]] very long trailing text here </a></em> <a href="/v">x[y[z]]</a></p>\n',
+    );
+  });
+
   it("兼容转义括号、含括号的 code span、尖括号目的地与 title", () => {
-    // `\[` 已转义，若后续多出一个未配对 `]`，整体按规范不构成链接
     expect(renderStaticHtml("[link \\[foo [bar]]](/uri)", { includeMarkers: false }).html).toBe(
       "<p>[link [foo [bar]]](/uri)</p>\n",
     );
 
-    // `\[` 已转义且其余括号平衡（2 层嵌套），外层正常成链
     expect(renderStaticHtml("[link \\[foo [b [c]]](/uri)", { includeMarkers: false }).html).toBe(
       '<p><a href="/uri">link [foo [b [c]]</a></p>\n',
     );
@@ -254,18 +298,15 @@ describe("CommonMark 0.31.2 §6.3/§6.4 深层嵌套括号链接 (#512 / #520 / 
     ).toBe('<p><a href="https://example.com/a b" title="My Title">link [foo [bar]]</a></p>\n');
   });
 
-  it("无效/空引用、原本合法单层链接、多个连续链接与嵌套链接拒绝规则", () => {
-    // 缺失定义：最外层不匹配，降级为纯文本（或内层合法链接）
+  it("无效/空引用、原本合法单层链接、多个连续链接与图片内链接拒绝外层规则", () => {
     expect(renderStaticHtml("[link [foo [bar]]][missing]", { includeMarkers: false }).html).toBe(
       "<p>[link [foo [bar]]][missing]</p>\n",
     );
 
-    // 折叠空引用不允许标签内含未转义 `[`
     expect(renderStaticHtml("[link [foo [bar]]][]", { includeMarkers: false }).html).toBe(
       "<p>[link [foo [bar]]][]</p>\n",
     );
 
-    // 原生单层 fast path 保持不变
     expect(renderStaticHtml("[link [bar]](/uri)", { includeMarkers: false }).html).toBe(
       '<p><a href="/uri">link [bar]</a></p>\n',
     );
@@ -273,17 +314,27 @@ describe("CommonMark 0.31.2 §6.3/§6.4 深层嵌套括号链接 (#512 / #520 / 
       '<p>[<a href="u1">a</a>](u2)</p>\n',
     );
 
-    // 普通链接内包含真实链接时拒绝外层，保留内层
     expect(renderStaticHtml("[outer [inner [x]](/u1)](/u2)", { includeMarkers: false }).html).toBe(
       '<p>[outer <a href="/u1">inner [x]</a>](/u2)</p>\n',
     );
 
-    // 图片含内层链接时再被普通链接包裹：外层普通链接拒绝
+    // 关键回归：无论内层图片走 fast path（单层 `![alt [a](b)](u1)`）还是慢路径（多层 `![[[foo](uri1)](uri2)](uri3)`），
+    // 只要图片描述内含方括号链接，外层普通链接必须被拒绝
+    expect(renderStaticHtml("[![alt [a](b)](u1)](u2)", { includeMarkers: false }).html).toMatch(
+      /^<p>\[<img src="u1"[^>]*>\]\(u2\)<\/p>\n$/,
+    );
+    expect(
+      renderStaticHtml("[![alt [a](b)][r1]](u2)\n\n[r1]: u1", { includeMarkers: false }).html,
+    ).toContain('[<img src="u1"');
     expect(
       renderStaticHtml("[![[[foo](uri1)](uri2)](uri3)](uri4)", { includeMarkers: false }).html,
     ).toMatch(/^<p>\[<img src="uri3"[^>]*>\]\(uri4\)<\/p>\n$/);
 
-    // 多个连续深层与普通链接混排
+    // 对照：图片内仅为尖括号 autolink 时，外层链接依然合法（对齐 CommonMark §6.3）
+    expect(
+      renderStaticHtml("[![alt <https://a.com>](u1)](u2)", { includeMarkers: false }).html,
+    ).toMatch(/^<p><a href="u2"><img src="u1"[^>]*><\/a><\/p>\n$/);
+
     const multi = "[a [b [c]]](/u1) and [d](/u2) and [e [f [g]]][r]\n\n[r]: /u3";
     const multiHtml = renderStaticHtml(multi, { includeMarkers: false }).html;
     expect(multiHtml).toContain('<a href="/u1">a [b [c]]</a>');
