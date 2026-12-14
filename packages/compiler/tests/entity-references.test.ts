@@ -235,22 +235,50 @@ describe("链接目的地与标题的实体解码", () => {
 });
 
 describe("标题文本与锚点的实体语义", () => {
-  it("标题可见文本与 `data-heading-text` 用解码后的文字", () => {
+  it("标题可见文本解码实体，但 id / legacy alias / data-heading-text 保持 beta 已发布口径", () => {
+    // 可见文本必须解码（`&amp;` 显示成 `&`），否则「所见 ≠ 导出」。
     const { html } = renderStaticHtml("# A&amp;B", { includeMarkers: false });
-    expect(html).toContain('data-heading-text="A&amp;B"');
-    // 锚点按可见文本（`&` 是符号被丢弃）计算，不含字面 `amp`。
-    expect(html).toContain('id="ab"');
+    expect(html).toContain(">A&amp;B</h1>");
+    // 锚点分配与已发布版本逐字一致（CommonMark 不规定标题 id，不能因本 PR 让旧深链失效）：
+    // id 仍按源码拼写算，legacy alias 也照旧输出。
+    expect(html).toContain('id="aampb"');
+    expect(html).toContain('id="a-amp-b"');
+    expect(html).toContain('data-heading-text="A&amp;amp;B"');
+    // 绝不再出现「解码后重算 slug」产生的 `id="ab"`。
+    expect(html).not.toContain('id="ab"');
   });
 
-  it("实体写出的尖括号在标题里是文本，不被当作 HTML 标签剥掉（先剥标签再解实体）", () => {
+  it("实体拼出的尖括号不改变锚点分配（仍按源码拼写剥标签后计算）", () => {
+    // beta 口径：`&lt;b&gt;` 不是标签，因此整串都参与 slug。
     const { html } = renderStaticHtml("# A &lt;b&gt; B", { includeMarkers: false });
-    expect(html).toContain('data-heading-text="A &lt;b&gt; B"');
-    expect(html).toContain('id="a-b"');
+    expect(html).toContain('id="a-ltbgt-b"');
+    expect(html).toContain(">A &lt;b&gt; B</h1>");
     const onlyTag = renderStaticHtml("# &lt;script&gt;", { includeMarkers: false }).html;
-    expect(onlyTag).toContain('data-heading-text="&lt;script&gt;"');
+    expect(onlyTag).toContain('id="ltscriptgt"');
+    expect(onlyTag).toContain(">&lt;script&gt;</h1>");
     // 真实 HTML 标签仍被剥离（既有行为不变）
     const realTag = renderStaticHtml("# A <b>B</b> C", { includeMarkers: false }).html;
     expect(realTag).toContain('data-heading-text="A B C"');
+    expect(realTag).toContain('id="a-b-c"');
+  });
+
+  it("重复标题的去重后缀与 beta 一致（`-1` 递增，实体不影响计数）", () => {
+    const { html } = renderStaticHtml("# A&amp;B\n\n# A&amp;B\n\n# A&amp;B", {
+      includeMarkers: false,
+    });
+    const ids = [...html.matchAll(/<h1 id="([^"]+)"/gu)].map((match) => match[1]);
+    expect(ids).toEqual(["aampb", "aampb-1", "aampb-2"]);
+    // legacy alias 全文档只输出一次（既有去重规则不变）。
+    expect([...html.matchAll(/class="heading-anchor-alias"/gu)]).toHaveLength(1);
+  });
+
+  it("大纲 id 与导出 id 对含实体的标题保持同源", () => {
+    // 大纲（markdown-fidelity）与导出（compiler）都必须给出 beta 的 `aampb`，
+    // 否则文档内 `#aampb` 链接会指向不存在的 id。
+    const markdown = "# A&amp;B\n\n## A&amp;B";
+    const { html } = renderStaticHtml(markdown, { includeMarkers: false });
+    const exportedIds = [...html.matchAll(/<h[1-6] id="([^"]+)"/gu)].map((match) => match[1]);
+    expect(exportedIds).toEqual(["aampb", "aampb-1"]);
   });
 
   it("token 树里文本 token 是解码后的语义文本", () => {

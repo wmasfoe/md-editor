@@ -33,6 +33,24 @@
 1. **文本 / 标题文本**（`parser/tokenizer.ts`）：`decodeMarkdownEntities` 后再由 emitter `escapeHtml`。`escape` 令牌（反斜杠转义产物）**不**解码。令牌的 `.text` 字段保持源码拼写（与 `.raw` 同口径，供结构化消费者）；渲染用的解码发生在文本令牌上，标题的 slug / `data-heading-text` 先剥真实 HTML 标签再解实体（`# A &lt;b&gt; B` 的 `<b>` 是文本，不能当标签删掉）。自动链接与 GFM 裸 URL 的文本/目的地是字面 URL（CommonMark §6.5，不识别实体），不走解码，避免可见文本与 href 分叉。
 2. **链接目的地与标题**（`parser/link-entities.ts`）：不能对 marked 的 `href`/`title` 再解一次 —— marked 已先去反斜杠转义，二次解码会把 `[x](a\&amp;b)` 错成 `a&b`，并可能把实体拼出的 `javascript&#58;` 变成可执行 scheme。做法是用 marked 的规则正则取回**原文切片**，单趟按「转义 → 实体」扫描；扫描前用「只去转义」的结果与 marked 产物核对，不一致就退回不解码（fail-safe）。引用式定义的查找要**递归**下钻 blockquote / 列表项等嵌套容器（合法定义位置）。
 
+### 标题锚点：与已发布版本逐字一致（不要「顺带修」）
+
+CommonMark **不规定**标题 id。实体解码只作用于渲染出的可见文本，`id` / legacy alias /
+`data-heading-text` 一律继续按**源码拼写**（剥掉真实 HTML 标签后）计算：
+
+| 输入 | id | legacy alias | 可见文本 |
+| --- | --- | --- | --- |
+| `# A&amp;B` | `aampb` | `a-amp-b` | `A&B` |
+| `# A &amp; B` | `a-amp-b` | （无） | `A & B` |
+| `# A&amp;B` ×2 | `aampb`、`aampb-1` | 首个标题的 `a-amp-b` | 两段都显示 `A&B` |
+
+因此 beta 已发出的深链（`#aampb`、`#a-amp-b`）继续有效。**不要**改成「先解实体再算 slug」：
+那会让 `id` 变成 `ab`、旧链接 404，而且等于新增了一条 CommonMark 没有规定的 slug 规则。
+`data-heading-text` 必须与 id 同源，否则导出模板里的锚点兜底匹配（`templates/document.ts`）
+会与真实 id 分叉。
+
+legacy alias 的既有去重规则不变：与任何标题的真实 id 冲突、或已被前一个标题用掉时不输出。
+
 ### 编辑区的落点
 
 `packages/editor/src/wysiwyg/projections/entity-projection.ts`：
@@ -62,7 +80,8 @@
 
 1. **GFM tagfilter**：`title`/`textarea`/`style`/`xmp`/`iframe`/`noembed`/`noframes`/`script`/`plaintext`（大小写不敏感）只把开头 `<` 换成 `&lt;`，其余字符保留（与 GFM #657 期望输出逐字一致），同时转义 `&` 与后续 `<` 防在文本语境里复活。
    - **行内上下文只放行行内子集**（`INLINE_HTML_TAGS`：`a b br code del em i img kbd mark s small span strong sub sup u`），块级结构标签（`div`/`p`/`pre`/`h1`-`h6`/`blockquote`/`ul`/`ol`/`li`/`hr`）只在 `html_block` 路径放行；`</div>`、`<pre>` 写进段落必须降级为文本，否则会提前关掉导出模板容器或把余下文档吞进预格式块；
-   - **配对**：行内由 tokenizer 的平衡栈校验（游离闭标签、错配降级为文本；未闭合的开标签按 CommonMark/GFM #657 保持原样）；块级只输出本块内已开过的闭标签。
+   - **行内配对**：由 tokenizer 的平衡栈校验。错配闭标签降级为文本；**未闭合的开标签也降级为文本**（跨块不变量，见下节），只有 GFM #657 允许省略结束标签的格式标签（`strong`/`em`/`b`/`i`）保持原始序列；
+   - **块级配对按 HTML 可选结束标签规则**（HTML 标准 §13.1.2.4）：`li` 遇到下一个 `li`、`p` 遇到块级开始标签时先补 `</li>`/`</p>`；块结束时补齐仍在栈上的可省略元素；闭标签出现时若栈顶是可省略元素（`p`/`li`）且目标在更内层，先补齐这些隐式闭合元素再闭合目标（`<div><p>x</div>` 输出 `<div><p>x</p></div>`）。中间隔着**不可省略**元素（`span`/`div`）时仍按文本转义，不伪造结构（`<div><span>x</div>` 的 `</div>` 仍是 `&lt;/div&gt;`）。
 2. **白名单**：白名单外标签整标签按文本转义（作者能看到没被放行、也不丢内容）；白名单标签只保留登记且未被拒绝的属性；`href`/`src` 走 `decideSafeUrlAttribute`；`data:image/svg+xml` 类整标签剔除。
 3. **注释**（`<!-- … -->`）不进入生产 HTML 的视觉正文（只有找到 `-->` 才按注释吞并；未闭合的 `<!--` 按文本转义，绝不吞掉块内余下内容）；声明/PI 按文本转义。
 4. 调用点：emitter 的 `html_block` 与新增的 `inline_html` 令牌（`parser/tokenizer.ts` 在非表格单元格上下文把 marked 的 `html` 令牌映射为 `inline_html`）。代码块/代码跨度不经过本路径。
@@ -77,6 +96,28 @@
 - 光标/选区触及整对即恢复源码，外层显形带动内层；外层未闭合时内层（含 `<br>`）不投影；
 - 带属性、白名单外、危险标签**一律保留源码且不执行**；`<a href>`/`<img src>` 不投影（不在可编辑区引入外部资源）；
 - 表格单元格规则不变：只有无属性 `<br>` 的三种拼写算换行，其余仍是转义文本（表格 worker 消费同一规则，本模块不碰表格）。
+
+### 跨块不变量：未闭合 / 错配的行内标签不得吸收下一块
+
+行内 HTML 令牌天然按**内联容器**（段落 / 标题 / 表格单元格 / 列表项文本）切分。因此
+「令牌数组结束时仍未闭合」就等于「跨块」—— 一律降级成字面文本（`A<u>B` → `A&lt;u&gt;B`），
+否则浏览器会把后续整个文档吞进该元素，格式与链接延伸到下一段。
+
+| 输入 | 输出 | 理由 |
+| --- | --- | --- |
+| `A<u>B` | `A&lt;u&gt;B` | 未闭合且不可省略结束标签 |
+| `A<a href="x">B` | `A&lt;a href=&quot;x&quot;&gt;B` | 同上（链接会延伸成整篇） |
+| `A<kbd>B` | `A&lt;kbd&gt;B` | 同上 |
+| `A<u>B</kbd>C` | `A&lt;u&gt;B&lt;/kbd&gt;C` | 错配嵌套：两侧都降级 |
+| `A<strong>B` | `A<strong>B` | **GFM #657** 允许省略结束标签，浏览器在块边界闭合，不跨块 |
+
+`strong`/`em`/`b`/`i` 是唯一例外（`ALLOWS_IMPLICIT_INLINE_CLOSE`）：GFM 例 657 的期望输出
+就是原始序列 `<p><strong> &lt;title> &lt;style> <em></p>`。这一处**显式保留**为 HTML 序列化
+差异：本仓库不会为它们补写 `</strong>`/`</em>`。
+
+编辑区的行内投影口径一致：只对**同一个内联容器**内可验证配对的标签出投影，错配/未闭合/外层
+未闭合一律保留源码不投影（`inline-html-projection.ts`），因此不存在「编辑区显示格式、导出却
+吞掉下一段」的分叉。
 
 ### Markdown 链接 / 图片：只挡脚本与危险 data（与 raw HTML 策略不同）
 

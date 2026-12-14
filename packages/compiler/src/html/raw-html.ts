@@ -63,6 +63,53 @@ export const INLINE_HTML_TAGS: ReadonlySet<string> = new Set([
 /** HTML 空元素（无闭合标签；平衡栈不压入）。 */
 const VOID_HTML_TAGS: ReadonlySet<string> = new Set(["br", "hr", "img"]);
 
+/**
+ * 省略结束标签的规则（HTML 标准 §13.1.2.4 "Optional tags"）。
+ *
+ * 这些元素**本来就可以不写结束标签**，浏览器按固定规则自动闭合。只收录本仓库 D5 白名单里
+ * 会出现、且规则明确、可以无歧义判定的两个（`li` / `p`）——`dt`/`dd`/`option` 虽然同属
+ * 「可省略结束标签」，但它们的容器（`dl`/`select`）不在白名单里，永远到不了这里。
+ *
+ * - `li`：下一个 `<li>` 开始、或父元素（`ul`/`ol`）结束时闭合；
+ * - `p`：遇到**任何**块级元素的开始标签、或父元素结束时闭合（HTML 的 "close a p element"）。
+ *
+ * `closesOn` 返回 true 表示「遇到该开始标签时，栈顶这个元素应当先被闭合」。
+ */
+const OPTIONAL_END_TAGS: Readonly<
+  Record<string, { readonly closesOn: (next: string) => boolean }>
+> = {
+  li: { closesOn: (next) => next === "li" },
+  // HTML 的 "close a p element" 对几乎所有块级开始标签生效；这里用白名单内的块级集合近似，
+  // 加上 `p` 自身（`<p>a<p>b` 是两段，不是嵌套）。
+  p: { closesOn: (next) => BLOCK_LEVEL_HTML_TAGS.has(next) },
+};
+
+/** 白名单内的块级容器标签（用于「遇到块级开始标签时自动闭合 p」）。 */
+const BLOCK_LEVEL_HTML_TAGS: ReadonlySet<string> = new Set([
+  "blockquote",
+  "div",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "hr",
+  "li",
+  "ol",
+  "p",
+  "pre",
+  "ul",
+]);
+
+/**
+ * 父元素结束时必须一并闭合的后代（HTML 的 "generate implied end tags" 子集）。
+ *
+ * `<div><p>x</div>` 里 `</div>` 出现时，`p` 本来就已经被隐式闭合；若只在栈里精确匹配
+ * `div`，就会把这个合法的写法判成「游离闭标签」并转义，丢掉正确的容器结构。
+ */
+const IMPLIED_END_TAGS: ReadonlySet<string> = new Set(["li", "p"]);
+
 /** 重写上下文：行内单标签与块级整块共享同一规则，但允许的标签集合不同。 */
 export type RawHtmlMode = "inline" | "block";
 
@@ -133,6 +180,23 @@ export function rewriteRawHtml(raw: string, mode: RawHtmlMode = "block"): string
     }
     output += renderHtmlToken(token, { mode, allowedTags, openStack });
     cursor = token.end;
+  }
+  // 块级整块结束时，把仍然可省略结束标签的元素补齐（`<p>a<p>b` 的末段、`<ul>` 里最后一个 `li`），
+  // 让输出始终是平衡的容器结构；不可省略的元素保持作者原样（浏览器在父元素结束时自行闭合）。
+  if (mode === "block") {
+    output += closeImpliedEndTagsAtEnd(openStack);
+  }
+  return output;
+}
+
+/** 整块结束：只补齐可省略结束标签的元素，其余保持原样。 */
+function closeImpliedEndTagsAtEnd(openStack: string[]): string {
+  let output = "";
+  while (openStack.length > 0) {
+    const top = openStack.at(-1)!;
+    if (!(top in OPTIONAL_END_TAGS)) break;
+    openStack.pop();
+    output += `</${top}>`;
   }
   return output;
 }
@@ -323,25 +387,76 @@ function renderHtmlToken(token: RawHtmlToken, context: RenderContext): string {
     return escapeHtml(token.raw);
   }
   if (token.kind === "end") {
-    // 块级上下文里只放行「本块内已输出过对应开标签」的闭标签：游离的 `</div>` 会关掉导出
-    // 模板容器或提前结束外层元素。行内上下文的配对由 tokenizer 的平衡栈保证。
+    // 块级上下文里只放行「本块内确实开过、且中间没有尚未闭合的更内层元素」的闭标签：
+    // 游离的 `</div>` 会关掉导出模板容器或提前结束外层元素。
     if (context.mode === "block") {
-      if (context.openStack.at(-1) !== token.name) {
-        return escapeHtml(token.raw);
-      }
-      context.openStack.pop();
+      return renderBlockEndTag(token, context);
     }
     return `</${token.name}>`;
   }
+  // 省略结束标签的元素（`<li>a<li>b`、`<p>x<p>y`）在遇到下一个兄弟/块级开始标签时
+  // 先按 HTML 规则补齐结束标签，保证输出的是正确嵌套的容器结构，而不是把它们当嵌套。
+  const impliedClosers = context.mode === "block" ? closeImpliedEndTags(token.name, context) : "";
   const attributes = renderAllowedAttributes(token.name, token.attributes);
   if (attributes === null) {
     // 协议兜底（与编辑区 exclusiveFilter 同规）：整标签剔除，按文本展示原文。
-    return escapeHtml(token.raw);
+    // 注意：被剔除的标签不压栈，因此也不产生对应的结束标签。
+    return impliedClosers + escapeHtml(token.raw);
   }
   if (!token.selfClosing && !VOID_HTML_TAGS.has(token.name)) {
     context.openStack.push(token.name);
   }
-  return `<${token.name}${attributes}${token.selfClosing ? " /" : ""}>`;
+  return `${impliedClosers}<${token.name}${attributes}${token.selfClosing ? " /" : ""}>`;
+}
+
+/**
+ * 块级闭标签：按 HTML 的隐式闭合语义处理。
+ *
+ * - 栈顶正好是该标签 → 正常闭合；
+ * - 栈顶是**可省略结束标签**的元素（`p`/`li`/`dt`/`dd`）且该闭标签在更内层能找到 →
+ *   先把这些隐式闭合的元素补齐 `</p>` 等再闭合目标（`<div><p>x</div>` 是合法 HTML）；
+ * - 其它情况（游离闭标签、跨越未闭合的 `span`/`div` 等）→ 转义成文本，不伪造结构。
+ */
+function renderBlockEndTag(token: RawHtmlToken, context: RenderContext): string {
+  const stack = context.openStack;
+  if (stack.at(-1) === token.name) {
+    stack.pop();
+    return `</${token.name}>`;
+  }
+  // 只有在「中间的每一层都可省略结束标签」时才允许补齐，避免把 `</div>` 穿过
+  // 未闭合的 `<span>` 当成有效闭标签（那会伪造出作者没写的结构）。
+  let implied = 0;
+  for (let index = stack.length - 1; index >= 0; index -= 1) {
+    const name = stack[index]!;
+    if (name === token.name) break;
+    if (!IMPLIED_END_TAGS.has(name)) return escapeHtml(token.raw);
+    implied += 1;
+  }
+  if (stack.length - implied - 1 < 0 || stack[stack.length - implied - 1] !== token.name) {
+    return escapeHtml(token.raw);
+  }
+  let output = "";
+  for (let count = 0; count < implied; count += 1) {
+    output += `</${stack.pop()}>`;
+  }
+  stack.pop();
+  return `${output}</${token.name}>`;
+}
+
+/**
+ * 遇到开始标签时，把栈顶可省略结束标签的元素按 HTML 规则补齐并弹出。
+ * 返回需要在**本开始标签之前**输出的结束标签串。
+ */
+function closeImpliedEndTags(nextTagName: string, context: RenderContext): string {
+  let output = "";
+  for (;;) {
+    const top = context.openStack.at(-1);
+    if (!top) return output;
+    const rule = OPTIONAL_END_TAGS[top];
+    if (!rule || !rule.closesOn(nextTagName)) return output;
+    context.openStack.pop();
+    output += `</${top}>`;
+  }
 }
 
 /**

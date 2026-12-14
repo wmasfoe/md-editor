@@ -82,10 +82,37 @@ describe("正文安全内联标签（白名单内）", () => {
     expect(render("A<pre>B")).toBe("<p>A&lt;pre&gt;B</p>\n");
     expect(render("A<div>B</div>C")).toBe("<p>A&lt;div&gt;B&lt;/div&gt;C</p>\n");
     expect(render("A<p>B</p>C")).toBe("<p>A&lt;p&gt;B&lt;/p&gt;C</p>\n");
-    // 行内白名单标签正常配对；游离闭标签降级为文本；GFM 允许未闭合开标签保持原始（例 657）
+    // 行内白名单标签正常配对；游离闭标签与未闭合开标签都降级为文本（不跨块泄漏）。
     expect(render("A<u>x</u>B")).toBe("<p>A<u>x</u>B</p>\n");
     expect(render("A</u>B")).toBe("<p>A&lt;/u&gt;B</p>\n");
-    expect(render("A<u>B")).toBe("<p>A<u>B</p>\n");
+    expect(render("A<u>B")).toBe("<p>A&lt;u&gt;B</p>\n");
+  });
+
+  it("块级白名单内合法的省略结束标签按 HTML 语义补齐容器", () => {
+    // HTML 标准 §13.1.2.4：li 的下一个 li 开始即闭合前一个；ul 结束时闭合末尾 li。
+    expect(render("<ul>\n<li>a\n<li>b\n</ul>")).toBe("<ul>\n<li>a\n</li><li>b\n</li></ul>");
+    // p 遇到块级开始标签即闭合，因此 <div><p>x</div> 里的 </div> 是合法闭标签（不能转义）。
+    expect(render("<div><p>x</div>")).toBe("<div><p>x</p></div>");
+    // 显式写全的写法逐字不变（不额外插入结束标签）。
+    expect(render("<ul>\n<li>a</li>\n<li>b</li>\n</ul>")).toBe(
+      "<ul>\n<li>a</li>\n<li>b</li>\n</ul>",
+    );
+    // `<p>a<p>b` 是两段而不是嵌套。
+    expect(render("<p>a<p>b")).toBe("<p>a</p><p>b</p>");
+    // `ol` 同规则；`hr` 是空元素，不参与配对。
+    expect(render("<ol>\n<li>a\n<li>b\n</ol>")).toBe("<ol>\n<li>a\n</li><li>b\n</li></ol>");
+    expect(render("<div>\n<hr>\n</div>")).toBe("<div>\n<hr>\n</div>");
+  });
+
+  it("省略结束标签的补齐只作用于可省略元素，不把游离闭标签变成有效", () => {
+    // 中间隔着不可省略的 span：`</div>` 仍按文本转义，不伪造结构。
+    expect(render("<div><span>x</div>")).toBe("<div><span>x&lt;/div&gt;");
+    // 完全游离的闭标签仍是文本。
+    expect(render("A</div>B")).toBe("<p>A&lt;/div&gt;B</p>\n");
+    // 跨层闭合不可省略元素（`</div>` 穿未闭合的 `span`）也不放行。
+    expect(render("<div><span>x</div>")).toBe("<div><span>x&lt;/div&gt;");
+    // 写全的嵌套结构逐字保留。
+    expect(render("<div><span>x</span></div>")).toBe("<div><span>x</span></div>");
   });
 
   it("块级上下文里游离闭标签不输出（只放行本块已开过的标签）", () => {
@@ -93,6 +120,31 @@ describe("正文安全内联标签（白名单内）", () => {
     expect(html).not.toContain("</span>");
     expect(html).toContain("&lt;/span&gt;");
     expect(html).toContain("</div>");
+  });
+
+  it("行内未闭合的 a/u/kbd 不跨块延伸（降级为字面文本，不吞掉下一段）", () => {
+    // 未闭合的行内标签若原样输出，浏览器会把后续整篇文档吞进该元素。
+    expect(render("A<u>B\n\nnext para")).toBe("<p>A&lt;u&gt;B</p>\n<p>next para</p>\n");
+    expect(render("A<kbd>B\n\nnext para")).toBe("<p>A&lt;kbd&gt;B</p>\n<p>next para</p>\n");
+    expect(render('A<a href="https://x.com">B\n\nnext para')).toBe(
+      "<p>A&lt;a href=&quot;https://x.com&quot;&gt;B</p>\n<p>next para</p>\n",
+    );
+    // 错配嵌套：开标签与错配闭标签都降级，格式不外溢。
+    expect(render("A<u>B</kbd>C\n\nnext para")).toBe(
+      "<p>A&lt;u&gt;B&lt;/kbd&gt;C</p>\n<p>next para</p>\n",
+    );
+    // 正确闭合的行内标签仍按语义输出（对照组）。
+    expect(render("A<u>B</u>C\n\nnext para")).toBe("<p>A<u>B</u>C</p>\n<p>next para</p>\n");
+  });
+
+  it("GFM 例 657 的 strong/em 允许省略结束标签，保持原始序列与可视语义", () => {
+    // 这一处与「未闭合行内标签降级」刻意不同：strong/em 的结束标签在 HTML 里可省略，
+    // 浏览器在块边界自行闭合，不会跨块吸收内容；GFM 例 657 的期望输出正是原始序列。
+    expect(render("<strong> <title> <style> <em>")).toBe(
+      "<p><strong> &lt;title> &lt;style> <em></p>\n",
+    );
+    // `<b>`/`<i>` 同属可省略结束标签的格式标签。
+    expect(render("<b>x <i>y")).toBe("<p><b>x <i>y</p>\n");
   });
 
   it("白名单标签也受协议约束（内联 a[href]）", () => {

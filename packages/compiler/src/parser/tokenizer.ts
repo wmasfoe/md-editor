@@ -222,6 +222,13 @@ interface InlineContext {
  */
 const TABLE_CELL_LINE_BREAK_TAG = /^<br\s*\/?>$/iu;
 
+/**
+ * GFM 例 657 要求保持原始序列的内联标签：`<strong>` / `<em>` 的结束标签在 HTML 里可以省略，
+ * 浏览器会在块边界自行闭合，因此未闭合也不算「跨块泄漏」。除此之外的内联标签
+ * （`a`/`u`/`kbd`/`del`/`span`…）未闭合一律降级，否则格式与链接会吞掉后续段落。
+ */
+const ALLOWS_IMPLICIT_INLINE_CLOSE: ReadonlySet<string> = new Set(["strong", "em", "b", "i"]);
+
 /** 表格单元格内联上下文（共享同一个只读对象，避免每格分配）。 */
 const TABLE_CELL_CONTEXT: InlineContext = Object.freeze({ inTableCell: true });
 
@@ -384,10 +391,16 @@ function convertInlineTokens(
 }
 
 /**
- * 行内 HTML 开闭配对（同一内联令牌数组内，按源顺序栈匹配）：
+ * 行内 HTML 开闭配对（**只在一个内联令牌数组内**，按源顺序栈匹配）：
  * - 白名单行内子集之外（含块级 `div`/`pre`/`p`…）、错配、未闭合的开/闭标签一律降级成文本令牌
  *   （发射时转义显示），绝不把游离的 `</div>` 或未闭合的 `<pre>` 放给生产 HTML；
  * - 注释 / 声明不参与配对（注释在发射时剔除，声明按文本转义）。
+ *
+ * **跨块泄漏是这里的核心不变量**：未闭合的 `<u>`/`<a>`/`<kbd>` 若原样输出，浏览器会把后续
+ * 整个文档吞进该元素（格式与链接延伸到下一段）。令牌数组天然按内联容器（段落 / 标题 /
+ * 表格单元格 / 列表项文本）切分，因此「在数组结束时仍未闭合」就等于「跨块」—— 一律降级成
+ * 字面文本。GFM 例 657 的 `<strong>`/`<em>` 属于白名单内联子集且**允许省略结束标签**，
+ * 按 GFM 输出保持原始序列（浏览器会自行在 `<p>` 结束处闭合，不会跨块），不在此降级。
  */
 function balanceInlineHtmlTokens(tokens: InlineToken[]): void {
   const openStack: Array<{ name: string; index: number }> = [];
@@ -419,6 +432,13 @@ function balanceInlineHtmlTokens(tokens: InlineToken[]): void {
       continue;
     }
     openStack.pop();
+  }
+  // 数组结束仍未闭合 → 跨块（或本段内根本没闭合）：降级成字面文本，绝不延伸到下一块。
+  // 例外：GFM 例 657 明确允许 `<strong>`/`<em>` 省略结束标签并保持原始序列。
+  for (const unclosed of openStack) {
+    if (ALLOWS_IMPLICIT_INLINE_CLOSE.has(unclosed.name)) continue;
+    const token = tokens[unclosed.index];
+    if (token) tokens[unclosed.index] = { type: "text", raw: token.raw, text: token.raw };
   }
 }
 
@@ -498,9 +518,11 @@ function convertBlockTokens(
     switch (t.type) {
       case "heading": {
         const h = t as Tokens.Heading;
-        // 标题的 `.text` 与其它令牌一致保留源码拼写；锚点/可见文本（slug、`data-heading-text`）
-        // 按「先剥离真实 HTML 标签，再解实体」计算 —— 反过来会把实体写出的 `<b>` 当标签删掉。
-        const plain = decodeMarkdownEntities(h.text.replace(/<[^>]+>/g, "")).trim();
+        // 锚点分配**必须与已发布版本逐字一致**：CommonMark 不规定标题 id，beta 已发出的
+        // 深链（`#aampb`、`#a-amp-b`）不能因为本 PR 解码实体而失效。因此 slug 仍按**源码
+        // 拼写**（剥掉真实 HTML 标签后）计算，实体解码只作用于渲染出的可见文本
+        // （`tokens` 里的文本令牌）—— 两者互不影响，也不新增任何 slug 规则。
+        const plain = h.text.replace(/<[^>]+>/g, "").trim();
         result.push({
           type: "heading",
           raw: h.raw,

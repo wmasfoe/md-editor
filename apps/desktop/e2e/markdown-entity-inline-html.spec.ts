@@ -241,6 +241,124 @@ test.describe("生产 HTML（exportDocumentHtml）与浏览器渲染", () => {
     );
   });
 
+  test("未闭合 / 错配的行内标签不跨块吸收下一段内容", async ({ page }) => {
+    const markdown = [
+      "A<u>B",
+      "",
+      "next para one",
+      "",
+      'A<a href="https://x.com">B',
+      "",
+      "next para two",
+      "",
+      "A<kbd>B",
+      "",
+      "next para three",
+      "",
+      "A<u>B</kbd>C",
+      "",
+      "next para four",
+      "",
+      "A<strong>B",
+      "",
+      "next para five",
+      "",
+    ].join("\n");
+    const html = await exportHtml(markdown);
+    // 未闭合的 a/u/kbd 与错配嵌套降级为字面文本（不产生会延伸的元素）
+    expect(html).toContain("<p>A&lt;u&gt;B</p>");
+    expect(html).toContain("<p>A&lt;a href=&quot;https://x.com&quot;&gt;B</p>");
+    expect(html).toContain("<p>A&lt;kbd&gt;B</p>");
+    expect(html).toContain("<p>A&lt;u&gt;B&lt;/kbd&gt;C</p>");
+    // GFM #657 允许的 strong 省略结束标签保持原始序列
+    expect(html).toContain("<p>A<strong>B</p>");
+
+    await page.setContent(html);
+    // 关键断言：每一段只包含自己的文字，没有任何段落被上一段的格式/链接吞掉。
+    const paragraphs = await page.evaluate(() =>
+      [...document.querySelectorAll("#content p")].map((p) => ({
+        text: p.textContent ?? "",
+        // 元素内的行内标签不应把下一段文字包含进来
+        inlineText: [...p.querySelectorAll("u,a,kbd,strong")].map((e) => e.textContent ?? ""),
+      })),
+    );
+    const expectedTexts = [
+      "A<u>B",
+      "next para one",
+      'A<a href="https://x.com">B',
+      "next para two",
+      "A<kbd>B",
+      "next para three",
+      "A<u>B</kbd>C",
+      "next para four",
+      "AB",
+      "next para five",
+    ];
+    expect(paragraphs.map((item) => item.text)).toEqual(expectedTexts);
+    // 任何行内元素的内容都不得包含下一段的文字
+    for (const item of paragraphs) {
+      for (const inline of item.inlineText) {
+        expect(inline).not.toContain("next para");
+      }
+    }
+    // `next para` 段落里不得残留任何行内格式元素
+    const nextParas = await page.evaluate(() =>
+      [...document.querySelectorAll("#content p")]
+        .filter((p) => (p.textContent ?? "").startsWith("next para"))
+        .map((p) => p.querySelectorAll("u,a,kbd,strong").length),
+    );
+    expect(nextParas).toEqual([0, 0, 0, 0, 0]);
+  });
+
+  test("块级省略结束标签按 HTML 语义补齐为正确容器（不把合法写法降级）", async ({ page }) => {
+    const html = await exportHtml(
+      "<ul>\n<li>a\n<li>b\n</ul>\n\n<div><p>x</div>\n\n<div><span>y</div>\n",
+    );
+    // li 的下一个 li / ul 结束即闭合；<div><p>x</div> 里的 </div> 合法
+    expect(html).toContain("<ul>\n<li>a\n</li><li>b\n</li></ul>");
+    expect(html).toContain("<div><p>x</p></div>");
+    // 中间隔着不可省略的 span 时，`</div>` 仍是文本（不伪造结构）
+    expect(html).toContain("&lt;/div&gt;");
+
+    await page.setContent(html);
+    const structure = await page.evaluate(() => ({
+      listItems: document.querySelectorAll("#content ul > li").length,
+      nestedListItems: document.querySelectorAll("#content ul li ul li").length,
+      divParagraphs: document.querySelectorAll("#content div > p").length,
+    }));
+    // 两个 li 是 ul 的直接子元素（不是嵌套），div 里是 p
+    expect(structure.listItems).toBe(2);
+    expect(structure.nestedListItems).toBe(0);
+    expect(structure.divParagraphs).toBe(1);
+  });
+
+  test("含实体标题保留 beta 的 id / alias，可见文本仍解码", async ({ page }) => {
+    // 单标题：id 按源码拼写（aampb），legacy alias 照旧输出（a-amp-b），可见文本解码。
+    const single = await exportHtml("# A&amp;B\n");
+    expect(single).toContain('<h1 id="aampb"');
+    expect(single).toContain('<a id="a-amp-b" class="heading-anchor-alias"');
+    expect(single).toContain(">A&amp;B</h1>");
+    // 不得出现「解码后重算」的 id
+    expect(single).not.toContain('id="ab"');
+
+    // 重复标题：`-1` 去重与 beta 一致；alias 与其它标题真实 id 冲突时按既有规则抑制。
+    const multi = await exportHtml("# A&amp;B\n\n# A&amp;B\n\n## A &amp; B\n");
+    expect(multi).toContain('<h1 id="aampb"');
+    expect(multi).toContain('<h1 id="aampb-1"');
+    expect(multi).toContain('<h2 id="a-amp-b"');
+    // 别名与 `## A &amp; B` 的真实 id 冲突时按既有规则抑制（模板 CSS 里的类名不算）。
+    expect(multi).not.toContain('class="heading-anchor-alias"');
+
+    await page.setContent(multi);
+    // 旧深链仍能解析到标题（真实 id 都在 DOM 里）
+    const resolved = await page.evaluate(() => {
+      const ids = ["aampb", "aampb-1", "a-amp-b"];
+      return ids.map((id) => Boolean(document.getElementById(id)));
+    });
+    expect(resolved).toEqual([true, true, true]);
+    expect(await page.locator("#content h1").count()).toBe(2);
+  });
+
   test("两种硬换行拼法导出都是 <br />", async ({ page }) => {
     for (const markdown of ["A\\\nB\n", "A  \nB\n"]) {
       const html = await exportHtml(markdown);

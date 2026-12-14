@@ -5,7 +5,6 @@ import { getCalloutSvg } from "@md-editor/plugin-sdk/callout";
 import type { StaticCustomRenderer } from "./custom-renderer.ts";
 import { generateLegacyHeadingSlug } from "../parser/tokenizer.ts";
 import { rewriteRawHtml } from "../html/raw-html.ts";
-import { decodeMarkdownEntities } from "@md-editor/shared/html-entities";
 import { isSafeMarkdownImageSrc, isSafeMarkdownLinkHref } from "./markdown-url.ts";
 
 const defaultThematicBreak = () => "<hr />\n";
@@ -233,8 +232,9 @@ export function emitHtml(tokens: StaticToken[], options: EmitHtmlOptions = {}): 
           const inner = token.tokens
             ? token.tokens.map(renderInline).join("")
             : escapeHtml(token.text);
-          // 先剥离真实 HTML 标签再解实体：实体写出的 `<b>` 是文本，不能当标签删掉。
-          const plainText = decodeMarkdownEntities(token.text.replace(/<[^>]+>/g, "")).trim();
+          // `data-heading-text` 与 id / legacy alias 同口径（源码拼写、剥掉真实 HTML 标签）：
+          // 三者必须同源，否则模板里的锚点兜底匹配会与 id 分叉。实体解码只发生在可见文本。
+          const plainText = token.text.replace(/<[^>]+>/g, "").trim();
           const idAttr = token.id ? ` id="${escapeHtml(token.id)}"` : "";
           const legacySlug = generateLegacyHeadingSlug(plainText);
           // 只在「与自身 id 不同」「不与任何标题的真实 id 冲突」「尚未输出过同名别名」
