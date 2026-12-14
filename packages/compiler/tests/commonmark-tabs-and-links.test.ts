@@ -4,7 +4,9 @@ import {
   exportDocumentHtml,
   renderStaticHtml,
   type BlockquoteToken,
+  type CalloutToken,
   type ImageToken,
+  type ListToken,
   type ParagraphToken,
 } from "../src/index.ts";
 
@@ -131,7 +133,11 @@ describe("CommonMark 0.31.2 §2.2 Tabs (#1–#11) 与引文/代码缩进边界",
       "<blockquote>\n<p>foo</p>\n</blockquote>\n",
     );
     const bqToken = compileToTokens(">\tfoo\n").tokens[0] as BlockquoteToken;
+    expect(bqToken.raw).toBe(">\tfoo\n");
+    expect(bqToken.text).toBe("foo");
     const innerPara = bqToken.tokens?.[0] as ParagraphToken;
+    expect(innerPara.raw).toBe("foo");
+    expect(innerPara.text).toBe("foo");
     expect(innerPara.tokens).toEqual([expect.objectContaining({ type: "text", text: "foo" })]);
 
     // `> ` / `>  ` 后接 Tab 遇到标题 / 列表 / 嵌套引文 / 分隔线 / 围栏代码时正确识别块结构
@@ -248,6 +254,13 @@ describe("CommonMark 0.31.2 §2.2 Tabs (#1–#11) 与引文/代码缩进边界",
         ">\t```\n>\ta\n> \t    ```\n",
         "<blockquote><pre><code>a\n    ```</code></pre></blockquote>",
       ],
+      // 闭合围栏仅计连续同种围栏符长度，尾随空白不得计入围栏长度
+      [">\t````\n>\t``` \n>\ta\n", "<blockquote><pre><code>``` \na</code></pre></blockquote>"],
+      [">\t````\n>\t```\t\n>\ta\n", "<blockquote><pre><code>```\t\na</code></pre></blockquote>"],
+      [">\t~~~~\n>\t~~  \n>\ta\n", "<blockquote><pre><code>~~  \na</code></pre></blockquote>"],
+      // 长度不少于开栏且后缀仅空白的闭合行应正常闭合
+      [">\t````\n>\t  a\n>\t````   \n", "<blockquote><pre><code>  a</code></pre></blockquote>"],
+      [">\t~~~~\n>\t  a\n>\t~~~~ \t\n", "<blockquote><pre><code>  a</code></pre></blockquote>"],
     ];
     for (const [markdown, expected] of preCases) {
       expect(
@@ -338,6 +351,88 @@ describe("CommonMark 0.31.2 §2.2 Tabs (#1–#11) 与引文/代码缩进边界",
     expect(renderStaticHtml(">\tfoo\n>\t  `bar` baz\n", { includeMarkers: false }).html).toBe(
       "<blockquote>\n<p>foo\n<code>bar</code> baz</p>\n</blockquote>\n",
     );
+  });
+
+  it("公开 AST 字段保留真实前导空格与 Tab、两列嵌套、紧凑列表及 CalloutToken.bodyText 契约", () => {
+    // 1. `>\tfoo\n>\t  bar`：仅去除 `>\t` 合成 padding，保留真实两个空格
+    const realSpacesMd = ">\tfoo\n>\t  bar\n";
+    const realSpacesBq = compileToTokens(realSpacesMd).tokens[0] as BlockquoteToken;
+    const realSpacesPara = realSpacesBq.tokens?.[0] as ParagraphToken;
+    expect(realSpacesBq.raw).toBe(realSpacesMd);
+    expect(realSpacesBq.text).toBe("foo\n  bar");
+    expect(realSpacesPara.text).toBe("foo\n  bar");
+    expect(realSpacesPara.raw).toBe("foo\n  bar");
+
+    // 2. `>\tfoo\n>\t\t\tbar`：保留引文标记分隔后实际两个 Tab
+    const realTabsMd = ">\tfoo\n>\t\t\tbar\n";
+    const realTabsBq = compileToTokens(realTabsMd).tokens[0] as BlockquoteToken;
+    const realTabsPara = realTabsBq.tokens?.[0] as ParagraphToken;
+    expect(realTabsBq.raw).toBe(realTabsMd);
+    expect(realTabsBq.text).toBe("foo\n\t\tbar");
+    expect(realTabsPara.text).toBe("foo\n\t\tbar");
+    expect(realTabsPara.raw).toBe("foo\n\t\tbar");
+
+    // 3. 真实两列嵌套与紧凑并列列表（loose: false）及代码空格/Tab 保留
+    const nestedTightBq = compileToTokens(">\t- a\n>\t  - b\n").tokens[0] as BlockquoteToken;
+    const nestedList = nestedTightBq.tokens?.[0] as ListToken;
+    expect(nestedList.items[0]?.loose).toBe(false);
+    expect(
+      normalizeStructuralHtml(
+        renderStaticHtml(">\t- a\n>\t  - b\n", { includeMarkers: false }).html,
+      ),
+    ).toBe("<blockquote><ul><li>a<ul><li>b</li></ul></li></ul></blockquote>");
+
+    const siblingTightBq = compileToTokens(">\t- a\n>\t- b\n").tokens[0] as BlockquoteToken;
+    const siblingList = siblingTightBq.tokens?.[0] as ListToken;
+    expect(siblingList.items).toHaveLength(2);
+    expect(siblingList.items.every((item) => item.loose === false)).toBe(true);
+
+    expect(
+      normalizeStructuralHtml(
+        renderStaticHtml(">\t```\n>\t  code\n>\t\tindented\n>\t```\n", {
+          includeMarkers: false,
+        }).html,
+      ),
+    ).toBe("<blockquote><pre><code>  code\n\tindented</code></pre></blockquote>");
+
+    // 4. Tab 提示块：并列两项输出两个直系 <li> 且 CalloutToken.bodyText === "- item\n- item2"
+    const calloutMd = ">\t[!NOTE]\n>\t- item\n>\t- item2\n";
+    const compiled = compileToTokens(calloutMd);
+    const callout = compiled.tokens[0] as CalloutToken;
+    expect(callout.type).toBe("callout");
+    expect(callout.bodyText).toBe("- item\n- item2");
+    const list = callout.tokens?.[0] as ListToken;
+    expect(list.items).toHaveLength(2);
+    const rendered = renderStaticHtml(calloutMd, { includeMarkers: false }).html;
+    expect(rendered).toContain("<ul>\n<li>item</li>\n<li>item2</li>\n</ul>");
+
+    // `> \t` 保留作者显式写出的 `\t`：CalloutToken.bodyText 保留第二行 `\t`（组合 #368 已解析子树给出两直系 <li>）
+    const spaceTabCallout = compileToTokens("> \t[!NOTE]\n> \t- item\n> \t- item2\n")
+      .tokens[0] as CalloutToken;
+    expect(spaceTabCallout.type).toBe("callout");
+    expect(spaceTabCallout.bodyText).toBe("- item\n\t- item2");
+
+    // 5. Tab 提示块内真实两列嵌套：保持 nesting 且 bodyText 含真实两空格
+    const nestedCalloutMd = ">\t[!NOTE]\n>\t- item\n>\t  - subitem\n";
+    const nestedCallout = compileToTokens(nestedCalloutMd).tokens[0] as CalloutToken;
+    expect(nestedCallout.type).toBe("callout");
+    expect(nestedCallout.bodyText).toBe("- item\n  - subitem");
+    expect(
+      normalizeStructuralHtml(renderStaticHtml(nestedCalloutMd, { includeMarkers: false }).html),
+    ).toContain("<ul><li>item<ul><li>subitem</li></ul></li></ul>");
+
+    // 6. lazy continuation：后续懒续行与恢复引文行均不得被回写截断
+    for (const [lazyMd, expectedText] of [
+      [">\tfoo\nlazy\n", "foo\nlazy"],
+      [">\tfoo\nlazy\n>\tbar\n", "foo\nlazy\nbar"],
+    ] as const) {
+      const lazyBq = compileToTokens(lazyMd).tokens[0] as BlockquoteToken;
+      const lazyPara = lazyBq.tokens?.[0] as ParagraphToken;
+      expect(lazyBq.raw).toBe(lazyMd);
+      expect(lazyBq.text).toBe(expectedText);
+      expect(lazyPara.raw).toBe(expectedText);
+      expect(lazyPara.text).toBe(expectedText);
+    }
   });
 });
 

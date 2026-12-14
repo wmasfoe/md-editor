@@ -1,28 +1,35 @@
-import { Tokenizer, type Lexer, type MarkedExtension, type Token } from "marked";
+import { Tokenizer, type Lexer, type MarkedExtension, type Token, type Tokens } from "marked";
 
 /**
  * CommonMark 0.31.2 §2.2 Tab 缩进与引文制表位统一适配器。
  *
- * 设计要点：
  * 1. 缩进代码块（`code`）：按 4 列制表位消耗前导缩进，修复 `  \t` 等仅剥离 2 空格的问题（CM `#2`）；
- * 2. 引文块（`blockquote`）：剥离 ` {0,3}>` 与可选 1 列，跨边界 Tab 转虚拟空格并保留原始未展开行与列偏移；
- *    向块 lexer 统一移交列对齐后的行（仅展开前导结构缩进与列表标记后短制表位），
- *    让内置 `heading`、`lheading`、`def`、`hr`、`list`、`table`、`html` 均直接按真实列数解析，
- *    无需为单个块级 token 复制多套规则；
- * 3. 代码块与围栏（`code` / `fences`）：从保留的原始行与列偏移按真实列数剥离缩进，完整保留正文 Tab 与未闭合末行；
- * 4. 段落与文本行内内容：仅移除自然语言 `text` token 的虚拟/软换行前导缩进，
- *    将原始切片直接送入共享 `inlineTokens`，完整保留跨行 `codespan` 中的真实空格与 Tab。
+ * 2. 引文块（`blockquote`）：区分 `rawRestLines`（剥离 ` {0,3}>` 与可选 1 列后的真实源文本）、
+ *    `rawLines`（保留跨边界 `virtualSpaces` 供列计算与行内 `codespan` 使用）和列对齐块输入；
+ *    lexer 完成后仅恢复对外 `blockquote.text` 与 `paragraph`/`text`/`lheading` 的 `.raw`/`.text`，
+ *    不篡改 `blockTokens` 消费中的长度，也不重建 `list`/`code`/`inline` token 树；
+ * 3. 围栏代码块（`fences`）：闭合围栏仅统计连续同种围栏符长度（不计尾随空白），未闭合保留末行正文；
+ * 4. 行内文本：沿用共享 `inlineQueue` 与 `rawLines`，仅清理自然语言 `text` token 的行首/续行空白，
+ *    完整保留跨行 `codespan` 中的真实空格与 Tab。
  */
 
 interface BlockquoteLineContext {
   readonly text: string;
   readonly rawLines: readonly string[];
+  readonly rawRestLines: readonly string[];
   readonly lineOffsets: readonly number[];
   readonly lineStarts: readonly number[];
 }
 
 interface InlineWalkState {
   atLineStart: boolean;
+}
+
+interface BlockquoteInlineCleanupMeta {
+  readonly blockToken: { raw: string; text: string };
+  readonly rawRestText: string;
+  readonly isLheading: boolean;
+  readonly underlineRestLine?: string;
 }
 
 const defaultCode = Tokenizer.prototype.code;
@@ -32,7 +39,14 @@ const defaultText = Tokenizer.prototype.text;
 const defaultLheading = Tokenizer.prototype.lheading;
 
 const blockquoteContextStacks = new WeakMap<Tokenizer, BlockquoteLineContext[]>();
-const markedTabInlineTokens = new WeakSet<Token[]>();
+const pendingBlockquoteTextRestores = new WeakMap<
+  Tokenizer,
+  Array<{
+    readonly token: Tokens.Blockquote;
+    readonly ownContexts: readonly BlockquoteLineContext[];
+  }>
+>();
+const tabInlineCleanupMeta = new WeakMap<Token[], BlockquoteInlineCleanupMeta>();
 const tabWrappedLexers = new WeakSet<Lexer>();
 
 const BLOCKQUOTE_TAB_MARKER_RE = /^ {0,3}>(?: {0,3}>)* *\t/m;
@@ -41,8 +55,8 @@ const BLANK_LINE_RE = /^[ \t]*$/;
 const LEADING_WS_RE = /^[ \t]+/;
 const LIST_MARKER_AFTER_INDENT_RE = /^([*+-]|\d{1,9}[.)])([ \t]+)(.*)$/;
 const FENCE_OPEN_RE = /^( {0,3})(`{3,}|~{3,})([^\n]*)$/;
-const BACKTICK_CLOSE_RE = /^`+[ \t]*$/;
-const TILDE_CLOSE_RE = /^~+[ \t]*$/;
+const BACKTICK_CLOSE_RE = /^(`+)[ \t]*$/;
+const TILDE_CLOSE_RE = /^(~+)[ \t]*$/;
 
 /** 计算行首空白在给定起始列 `startCol` 下占据的列数。 */
 function countIndentColumns(line: string, startCol = 0): number {
@@ -192,7 +206,8 @@ function resolveContextSliceForSrc(
 
 /**
  * 按 CommonMark §2.2 / §5.1 规则剥离单行 ` {0,3}>` 与可选 1 列：
- * 若 `>` 后紧跟 `\t`，消耗其中 1 列并将剩余列转为 `virtualSpaces`，后续内容原样保留在 `rawRest`。
+ * - `rawRest`：严格剥离 quote 标记与可选 1 列后的原始作者文本；
+ * - `rawLine`：补上跨 Tab 产生的 `virtualSpaces`，供列计算和跨行 `codespan` 使用。
  */
 function stripBlockquoteMarkerLine(
   line: string,
@@ -239,12 +254,6 @@ function stripBlockquoteMarkerLine(
   };
 }
 
-/**
- * 为块 lexer 生成列对齐后的行文本：
- * - 从真实 `colOffset + virtualSpaces` 展开行首结构缩进中的 Tab；
- * - 若 0–3 列缩进后紧跟列表标记且标记后存在 Tab，按真实 `markerEndCol` 展开至多 5 列（1 列分隔 + 4 列代码缩进），
- *   使内置 `list` 在含空格再 Tab（如 `> \t-\t\tfoo`）场景下也能得到精确列数。
- */
 function expandBlockquoteLineForLexer(
   rawRest: string,
   virtualSpaces: number,
@@ -278,6 +287,7 @@ function stripBlockquoteLinesWithContext(
 ): BlockquoteLineContext {
   const inputLines = input.split("\n");
   const rawLines: string[] = [];
+  const rawRestLines: string[] = [];
   const expandedLines: string[] = [];
   const lineOffsets: number[] = [];
 
@@ -285,6 +295,7 @@ function stripBlockquoteLinesWithContext(
     const startCol = parentOffsets?.[lineStartBase + i] ?? 0;
     const stripped = stripBlockquoteMarkerLine(inputLines[i]!, startCol);
     rawLines.push(stripped.rawLine);
+    rawRestLines.push(stripped.rawRest);
     expandedLines.push(
       expandBlockquoteLineForLexer(stripped.rawRest, stripped.virtualSpaces, stripped.colOffset),
     );
@@ -295,6 +306,7 @@ function stripBlockquoteLinesWithContext(
   return {
     text,
     rawLines,
+    rawRestLines,
     lineOffsets,
     lineStarts: computeLineStarts(text),
   };
@@ -335,7 +347,6 @@ function stripProseVirtualIndentInTokens(tokens: Token[], state: InlineWalkState
     }
 
     if ("tokens" in token && Array.isArray(token.tokens) && token.tokens.length > 0) {
-      // 进入强调/链接等内联容器时起始符号本身已占列，仅在内部遇到 br 或换行时清理后续前导空白
       const innerState: InlineWalkState = { atLineStart: false };
       stripProseVirtualIndentInTokens(token.tokens, innerState);
       state.atLineStart = false;
@@ -354,18 +365,31 @@ function ensureTabInlineWrapper(lexer: Lexer): void {
   let activeTopPassDepth = 0;
 
   lexer.inlineTokens = function wrappedTabInlineTokens(src: string, tokens: Token[] = []): Token[] {
-    const isTopTarget = activeTopPassDepth === 0 && markedTabInlineTokens.has(tokens);
-    if (isTopTarget) {
+    const meta = activeTopPassDepth === 0 ? tabInlineCleanupMeta.get(tokens) : undefined;
+    if (meta) {
       activeTopPassDepth += 1;
     }
     try {
       const out = prevInlineTokens.call(this, src, tokens);
-      if (isTopTarget) {
+      if (meta) {
         stripProseVirtualIndentInTokens(out, { atLineStart: true });
+        if (meta.isLheading) {
+          meta.blockToken.text = meta.rawRestText.trim();
+          const full = meta.underlineRestLine
+            ? `${meta.rawRestText}\n${meta.underlineRestLine}`
+            : meta.rawRestText;
+          meta.blockToken.raw = meta.blockToken.raw.endsWith("\n") ? full + "\n" : full;
+        } else {
+          // 在 blockTokens 完全结束后恢复对外 `.text`/`.raw`，避免影响 tokenization 消费长度
+          meta.blockToken.text = meta.rawRestText;
+          meta.blockToken.raw = meta.blockToken.raw.endsWith("\n")
+            ? meta.rawRestText + "\n"
+            : meta.rawRestText;
+        }
       }
       return out;
     } finally {
-      if (isTopTarget) {
+      if (meta) {
         activeTopPassDepth -= 1;
       }
     }
@@ -392,12 +416,16 @@ function registerTabBlockquoteInline<T extends { raw: string; text: string; toke
   }
 
   ensureTabInlineWrapper(tokenizer.lexer);
-  if (token.tokens) {
-    markedTabInlineTokens.add(token.tokens);
-  }
 
   const slice = resolveContextSliceForSrc(tokenizer, src);
   if (!slice) {
+    if (token.tokens) {
+      tabInlineCleanupMeta.set(token.tokens, {
+        blockToken: token,
+        rawRestText: token.text,
+        isLheading: false,
+      });
+    }
     return token;
   }
 
@@ -412,7 +440,77 @@ function registerTabBlockquoteInline<T extends { raw: string; text: string; toke
     queued.src = rawInlineText;
   }
 
+  if (token.tokens) {
+    const rawRestText = slice.ctx.rawRestLines
+      .slice(slice.startLine, slice.startLine + contentLineCount)
+      .join("\n");
+    const underlineRestLine =
+      trailingNonContentLines > 0
+        ? (slice.ctx.rawRestLines[slice.startLine + contentLineCount] ?? "")
+        : undefined;
+    tabInlineCleanupMeta.set(token.tokens, {
+      blockToken: token,
+      rawRestText,
+      isLheading: trailingNonContentLines > 0,
+      underlineRestLine,
+    });
+  }
+
   return token;
+}
+
+function flushPendingBlockquoteTextRestores(tokenizer: Tokenizer): void {
+  const queue = pendingBlockquoteTextRestores.get(tokenizer);
+  if (!queue || queue.length === 0) return;
+
+  while (queue.length > 0) {
+    const { token, ownContexts } = queue.pop()!;
+    if (ownContexts.length === 0) continue;
+
+    const mergedExpandedText = ownContexts.map((ctx) => ctx.text).join("\n");
+    const mergedRawLines = ownContexts.flatMap((ctx) => ctx.rawLines);
+    const mergedRawRestLines = ownContexts.flatMap((ctx) => ctx.rawRestLines);
+    const mergedLineStarts = computeLineStarts(mergedExpandedText);
+
+    token.text = mergedRawRestLines.join("\n");
+
+    if (!token.tokens) continue;
+    let cursor = 0;
+    for (const child of token.tokens) {
+      if (child.type !== "paragraph" && child.type !== "lheading") {
+        continue;
+      }
+      const childWithText = child as { raw: string; text: string; tokens?: Token[] };
+      const idx = mergedExpandedText.indexOf(childWithText.text, cursor);
+      if (idx === -1 || !childWithText.tokens) {
+        continue;
+      }
+      cursor = idx + childWithText.text.length;
+      const startLine = findLineIndexAtOffset(mergedLineStarts, idx);
+      const isLheading = child.type === "lheading";
+      const lineCount = childWithText.text.split("\n").length;
+
+      const rawInlineText = mergedRawLines.slice(startLine, startLine + lineCount).join("\n");
+      for (let q = tokenizer.lexer.inlineQueue.length - 1; q >= 0; q -= 1) {
+        const queued = tokenizer.lexer.inlineQueue[q]!;
+        if (queued.tokens === childWithText.tokens) {
+          queued.src = rawInlineText;
+          break;
+        }
+      }
+
+      const rawRestText = mergedRawRestLines.slice(startLine, startLine + lineCount).join("\n");
+      const underlineRestLine = isLheading
+        ? (mergedRawRestLines[startLine + lineCount] ?? "")
+        : undefined;
+      tabInlineCleanupMeta.set(childWithText.tokens, {
+        blockToken: childWithText,
+        rawRestText,
+        isLheading,
+        underlineRestLine,
+      });
+    }
+  }
 }
 
 /**
@@ -521,7 +619,9 @@ export function createCommonMarkTabExtension(
           continue;
         }
         const afterWs = rawLine.replace(LEADING_WS_RE, "");
-        if (afterWs[0] === fenceChar && afterWs.length >= fenceLen && closePattern.test(afterWs)) {
+        const closeMatch = closePattern.exec(afterWs);
+        // 闭合围栏长度仅统计连续同种围栏符，绝不计入尾随空白
+        if (closeMatch && closeMatch[1]!.length >= fenceLen) {
           closeRelIdx = relIdx;
           break;
         }
@@ -577,6 +677,7 @@ export function createCommonMarkTabExtension(
 
       const stack = getContextStack(this);
       const stackBaseLength = stack.length;
+      const ownContexts: BlockquoteLineContext[] = [];
       const originalOther = this.rules.other;
       const sourceLines = match[0].split("\n");
       let chunkLineCursor = 0;
@@ -596,6 +697,7 @@ export function createCommonMarkTabExtension(
           const ctx = stripBlockquoteLinesWithContext(input, parentOffsets, lineStartBase);
           chunkLineCursor = lineStartBase + linesOfInput.length;
           stack.push(ctx);
+          ownContexts.push(ctx);
           return ctx.text;
         },
       };
@@ -606,8 +708,23 @@ export function createCommonMarkTabExtension(
       };
 
       try {
-        return defaultBlockquote.call(this, src);
+        const token = defaultBlockquote.call(this, src);
+        if (token && ownContexts.length > 0) {
+          let pending = pendingBlockquoteTextRestores.get(this);
+          if (!pending) {
+            pending = [];
+            pendingBlockquoteTextRestores.set(this, pending);
+          }
+          pending.push({ token, ownContexts });
+        }
+        if (stackBaseLength === 0) {
+          flushPendingBlockquoteTextRestores(this);
+        }
+        return token;
       } finally {
+        if (stackBaseLength === 0) {
+          pendingBlockquoteTextRestores.delete(this);
+        }
         this.rules.other = originalOther;
         stack.length = stackBaseLength;
       }
