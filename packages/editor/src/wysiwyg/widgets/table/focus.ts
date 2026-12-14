@@ -4,7 +4,7 @@ import { markdownRangeIndexField } from "../../../markdown/range-index.ts";
 import { clearWysiwygAtomSelectionEffect } from "../../state/types.ts";
 import type { TableCellAddress } from "../../editing/table-editing.ts";
 import type { TableGridValue } from "./table-widget.ts";
-import { cssEscape } from "./dom.ts";
+import { activateCellEditor, cssEscape } from "./dom.ts";
 
 /** 最近一次退出编辑的单元格地址（按 recordId 记忆），供 Tab/Enter 重新进入。 */
 export const lastEditingCellByRecordId = new Map<string, TableCellAddress>();
@@ -34,9 +34,36 @@ export function focusTableCellForRecord(view: EditorView, recordId: string): HTM
     return null;
   }
   const editor = target.querySelector?.<HTMLElement>(".cm-md-table-widget__cell-editor") ?? target;
+  activateCellEditor(editor);
   editor.focus?.();
   selectElementContents(editor);
   return target;
+}
+
+/**
+ * 指针按下时的单元格编辑准备：非激活格式 DOM 先切回精确源码再聚焦。
+ * 必须在浏览器默认焦点/光标放置前同步执行，否则光标会落在被替换的格式节点上。
+ */
+export function prepareCellEditorForPointer(target: EventTarget | null): void {
+  if (!target || (typeof Element !== "undefined" && !(target instanceof Element))) {
+    return;
+  }
+  const element = target as Element;
+  if (element.closest?.(".cm-md-table-widget__resize-grip")) {
+    return;
+  }
+  const editor =
+    element.closest?.<HTMLElement>(".cm-md-table-widget__cell-editor") ??
+    element
+      .closest?.<HTMLElement>(".cm-md-table-widget__cell")
+      ?.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor");
+  if (!editor) {
+    return;
+  }
+  activateCellEditor(editor);
+  if (target !== editor) {
+    editor.focus();
+  }
 }
 
 /**
@@ -97,6 +124,7 @@ export function moveCellFocus(
   const next = cells[nextIndex];
   if (next) {
     const editor = next.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor") ?? next;
+    activateCellEditor(editor);
     editor.focus();
     selectElementContents(editor);
   }

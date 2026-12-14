@@ -16,14 +16,22 @@ import {
   insertTableColumn,
   setTableColumnAlignment,
 } from "../../editing/table-editing.ts";
-import { closeTableMenu, insertCellLineBreak, openTableMenu, setCellEditorText } from "./dom.ts";
+import {
+  activateCellEditor,
+  closeTableMenu,
+  insertCellLineBreak,
+  openTableMenu,
+  setCellEditorFormattedText,
+  setCellEditorText,
+} from "./dom.ts";
 import { buildTableWidgetSkeleton } from "./dom-build.ts";
 import {
   editingCellByDom,
   addressFromCell,
   commitCellOnFocusOut,
-  extractCellEditorText,
+  extractCellCopyText,
   flushCellCommit,
+  formatCellAfterEdit,
   hasUncommittedCellInput,
   sourceCellText,
 } from "./commit.ts";
@@ -35,6 +43,7 @@ import {
   equalStrings,
   cellElementFromEvent,
   moveCellFocus,
+  prepareCellEditorForPointer,
   selectElementContents,
   updateTableGridDom,
 } from "./focus.ts";
@@ -192,14 +201,8 @@ export class TableGridWidget extends WidgetType {
             delete wrapper.dataset.selectionMoved;
             startPointerTracking();
           }
-          const editor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor");
-          if (
-            editor &&
-            target !== editor &&
-            !(target as HTMLElement).closest?.(".cm-md-table-widget__resize-grip")
-          ) {
-            editor.focus();
-          }
+          // 格式显示态先切回精确源码再落光标，避免编辑在格式节点上丢字。
+          prepareCellEditorForPointer(target);
         }
         return;
       }
@@ -312,9 +315,9 @@ export class TableGridWidget extends WidgetType {
       for (const cell of selected) {
         const row = cell.dataset.rowKind === "header" ? 0 : Number(cell.dataset.rowIndex) + 1;
         const col = Number(cell.dataset.colIndex);
-        // 与单元格提交共用同一棵 DOM 遍历：只有真实换行节点在复制时输出空格；
+        // 同单元格提交共用同一棵 DOM 遍历：只有真实换行节点在复制时输出空格；
         // 代码/转义/链接目的地里的字面 `<br>` 保持原样，也不泄露临时光标锚点。
-        const text = extractCellEditorText(cell, { lineBreak: "space" });
+        const text = extractCellCopyText(cell);
         const values = rows.get(row) ?? new Map<number, string>();
         values.set(col, text);
         rows.set(row, values);
@@ -358,6 +361,7 @@ export class TableGridWidget extends WidgetType {
       if (!focusedEditor) {
         return;
       }
+      activateCellEditor(focusedEditor as HTMLElement);
       // IME/组合期不得搬动编辑器状态：会打断单元格内的组合与会话内 DOM 光标
       //（CI 实测 E19「组合期 Tab 不跳出」因此失败，本地因时序巧合未复现）。
       const projection = view.state.field(wysiwygProjectionField, false);
@@ -392,6 +396,7 @@ export class TableGridWidget extends WidgetType {
       //    并因 doc 变更清掉待处理的 AI 建议（D-1 PM-4 硬闸门）。
       // 无输入变化时仍需更新“最近编辑单元格”记忆，保持 Tab/Enter 重进语义不变。
       commitCellOnFocusOut(view, wrapper, cell, currentValue());
+      formatCellAfterEdit(cell);
       if (!next || !wrapper.contains(next as Node)) {
         wrapper
           .querySelectorAll(".cm-md-table-widget__cell--range-selected")
@@ -743,7 +748,7 @@ export class TableGridWidget extends WidgetType {
     headerCells.forEach((cell, index) => {
       const editor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor");
       if (editor && dom.ownerDocument.activeElement !== editor) {
-        setCellEditorText(editor, this.value.headerCells[index] ?? "");
+        setCellEditorFormattedText(editor, this.value.headerCells[index] ?? "");
       } else if (!editor && dom.ownerDocument.activeElement !== cell) {
         cell.textContent = this.value.headerCells[index] ?? "";
       }
@@ -754,7 +759,7 @@ export class TableGridWidget extends WidgetType {
       cells.forEach((cell, colIndex) => {
         const editor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor");
         if (editor && dom.ownerDocument.activeElement !== editor) {
-          setCellEditorText(editor, sourceRow[colIndex] ?? "");
+          setCellEditorFormattedText(editor, sourceRow[colIndex] ?? "");
         } else if (!editor && dom.ownerDocument.activeElement !== cell) {
           cell.textContent = sourceRow[colIndex] ?? "";
         }

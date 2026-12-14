@@ -1,5 +1,7 @@
-import type { EditorState, Range } from "@codemirror/state";
+import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
+import type { EditorState, Range, Text } from "@codemirror/state";
 import { Decoration, WidgetType, type EditorView } from "@codemirror/view";
+import type { SyntaxNode, Tree } from "@lezer/common";
 import { getWysiwygDiagnostics, type WysiwygDiagnostics } from "../../diagnostics.ts";
 import type { MarkdownRangeRecord, SourceRange } from "@md-editor/plugin-sdk/syntax";
 import { toggleTaskMarkerAt } from "../editing/task-toggle.ts";
@@ -17,6 +19,7 @@ type BlockRecord = MarkdownRangeRecord & { readonly kind: BlockKind };
 export function buildBlockLayoutDecorations(
   record: MarkdownRangeRecord,
   state: EditorState,
+  active = false,
 ): readonly Range<Decoration>[] {
   if (
     record.parserCoverage !== "complete" ||
@@ -127,7 +130,7 @@ export function buildBlockLayoutDecorations(
               checked: isCheckedTaskMarker(state.sliceDoc(marker.from, marker.to)),
               diagnostics: getWysiwygDiagnostics(state),
             })
-          : new BlockMarkerWidget(record.kind, visibleMarker(state, record, marker));
+          : new BlockMarkerWidget(record.kind, visibleMarker(state, record, marker, active));
       decorations.push(
         Decoration.replace({
           widget,
@@ -315,16 +318,121 @@ function isCheckedTaskMarker(marker: string): boolean {
 }
 
 function visibleMarker(
-  state: { sliceDoc(from: number, to: number): string },
+  state: EditorState,
   record: Exclude<BlockRecord, { kind: "quote" | "task" }>,
   marker: SourceRange,
+  active: boolean,
 ): string {
   if (record.kind === "list-item-unordered") {
     return "•";
   }
-  return state.sliceDoc(marker.from, marker.to);
+  const source = state.sliceDoc(marker.from, marker.to);
+  // 激活（光标/选区落入该项）显示源码真实字节；非激活显示父列表起点 + 项索引的编号。
+  if (active) {
+    return source;
+  }
+  return orderedListMarkerLabels(state).get(marker.from) ?? source;
 }
 
 function blockLineClass(kind: BlockRecord["kind"]): string {
   return `cm-md-block-line cm-md-block-line--${kind}`;
+}
+
+/**
+ * 非激活态有序列表编号：父列表**首个列表项实际起点** + 项内索引（CommonMark §5.2/§5.3）。
+ *
+ * - 有序列表的 start number 取自第一项标记（`003.` → 3，`0.` → 0），后续项输入号被忽略；
+ * - 嵌套列表各有自己的起点；不同分隔符（`.` / `)`）或跨容器（列表被其它块隔开）各自从头计。
+ *
+ * 禁止按显示行号或为每一项重复扫描全列表：此处按语法树**单次遍历**建立
+ * `markerFrom -> 显示标签` 映射，并以语法树对象为键缓存（同一份文档/树只算一次），
+ * 投影层每个列表项只是 O(1) 查表。源码字节零改动：标签只用于 `BlockMarkerWidget` 显示。
+ */
+interface OrderedListContext {
+  readonly start: number;
+  count: number;
+}
+
+interface NumberingCacheEntry {
+  readonly doc: Text;
+  readonly labels: ReadonlyMap<number, string>;
+}
+
+const numberingCache = new WeakMap<Tree, NumberingCacheEntry>();
+
+/**
+ * 当前文档里「有序列表项标记起点 → 非激活显示标签」映射。
+ * 未收录的标记（解析未覆盖/非有序列表）由调用方回退到源码原文（fail-closed）。
+ */
+export function orderedListMarkerLabels(state: EditorState): ReadonlyMap<number, string> {
+  const tree = ensureSyntaxTree(state, state.doc.length, 0) ?? syntaxTree(state);
+  const cached = numberingCache.get(tree);
+  if (cached && cached.doc === state.doc) {
+    return cached.labels;
+  }
+  const labels = buildOrderedListMarkerLabels(tree, state.doc);
+  numberingCache.set(tree, { doc: state.doc, labels });
+  return labels;
+}
+
+function buildOrderedListMarkerLabels(tree: Tree, doc: Text): ReadonlyMap<number, string> {
+  const labels = new Map<number, string>();
+  const contexts: Array<OrderedListContext | null> = [];
+  tree.iterate({
+    enter(node) {
+      if (node.name === "BulletList") {
+        contexts.push(null);
+        return;
+      }
+      if (node.name === "OrderedList") {
+        contexts.push(createOrderedListContext(node.node, doc));
+        return;
+      }
+      if (node.name !== "ListItem") {
+        return;
+      }
+      const context = contexts[contexts.length - 1];
+      if (!context) {
+        return;
+      }
+      const mark = directListChild(node.node, "ListMark");
+      if (!mark) {
+        return;
+      }
+      const delimiter = doc.sliceString(mark.from, mark.to).at(-1);
+      if (delimiter !== "." && delimiter !== ")") {
+        return;
+      }
+      labels.set(mark.from, `${context.start + context.count}${delimiter}`);
+      context.count += 1;
+    },
+    leave(node) {
+      if (node.name === "OrderedList" || node.name === "BulletList") {
+        contexts.pop();
+      }
+    },
+  });
+  return labels;
+}
+
+function createOrderedListContext(node: SyntaxNode, source: Text): OrderedListContext | null {
+  const firstItem = directListChild(node, "ListItem");
+  const mark = firstItem ? directListChild(firstItem, "ListMark") : null;
+  if (!mark) {
+    return null;
+  }
+  const match = /^(\d{1,9})([.)])$/u.exec(source.sliceString(mark.from, mark.to));
+  if (!match) {
+    return null;
+  }
+  return { start: Number.parseInt(match[1]!, 10), count: 0 };
+}
+
+function directListChild(node: SyntaxNode, name: string): SyntaxNode | null {
+  for (let child = node.firstChild; child; child = child.nextSibling) {
+    if (child.name === name) {
+      return child;
+    }
+  }
+  return null;
 }

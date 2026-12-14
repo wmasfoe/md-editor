@@ -120,7 +120,7 @@ function buildLayoutDecorationsForRecord(
       record.kind === "list-item-ordered" ||
       record.kind === "task")
   ) {
-    return buildBlockLayoutDecorations(record, state);
+    return buildBlockLayoutDecorations(record, state, activeSyntaxIds.includes(record.id));
   }
   if (
     state.facet(configuredProjectionFeatures).includes("blocks") &&
