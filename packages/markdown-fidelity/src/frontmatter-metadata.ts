@@ -65,16 +65,51 @@ type YamlNode = YamlTree["topNode"];
 
 /**
  * 解析 frontmatter content 的 YAML：语法错误、显式 key 证据、顶层映射判定与高亮 token。
+ *
+ * 仅编辑器高亮 / 诊断适配层需要 tokens；状态判定走下面的核心路径，不收集也不排序 token。
  */
 export function analyzeFrontmatterYamlContent(content: string): FrontmatterYamlContentAnalysis {
   const tree = yamlParser.parse(content);
-  const { hasExplicitKey, isKeyedMapping } = inspectMapping(tree, content);
+  const core = inspectYamlTree(tree, content);
   return Object.freeze({
+    ...core,
+    tokens: collectYamlTokens(tree),
+  });
+}
+
+/** 语义判定只需要状态证据与错误诊断，不构造高亮 token（每次按键的增量路径使用）。 */
+function inspectYamlTree(
+  tree: YamlTree,
+  content: string,
+): {
+  hasExplicitKey: boolean;
+  isKeyedMapping: boolean;
+  diagnostics: readonly FrontmatterYamlDiagnostic[];
+} {
+  const { hasExplicitKey, isKeyedMapping } = inspectMapping(tree, content);
+  return {
     hasExplicitKey,
     isKeyedMapping,
     diagnostics: freezeDiagnostics(collectYamlDiagnostics(tree, content)),
-    tokens: collectYamlTokens(tree),
-  });
+  };
+}
+
+/**
+ * 快速否定：不存在任何 YAML 显式键候选行时，不解析整篇 YAML。
+ *
+ * 显式键 / keyed 映射必然出现「行首 key 后跟 `:` 且 `:` 后为空白 / 行尾」（或复杂键
+ * `? `、或流式映射 `{...}` 内含冒号）。`---\nFoo\n---`、`---\n# Heading`、
+ * 未闭合的普通正文（如 `---\n# Heading\n…`）因此不会整篇跑 `@lezer/yaml`。
+ * 该判定只用于「跳过」：命中时仍交给 YAML 解析器给出权威结论。
+ */
+function mayCarryExplicitKey(content: string): boolean {
+  if (
+    /^[ \t]*(?:\?(?:[ \t]|$)|(?:["'][^"'\n]*["']|[^\s#][^:\n]*?)[ \t]*:(?=[ \t]|$))/mu.test(content)
+  ) {
+    return true;
+  }
+  // 流式映射 `{"a": 1}` 的 key 不在行首。
+  return content.trimStart().startsWith("{") && content.includes(":");
 }
 
 /**
@@ -91,7 +126,17 @@ export function resolveFrontmatterMetadata(markdown: string): FrontmatterMetadat
     });
   }
 
-  const analysis = analyzeFrontmatterYamlContent(range.content);
+  if (!mayCarryExplicitKey(range.content)) {
+    return Object.freeze({
+      status: "not-metadata",
+      range,
+      hasExplicitKey: false,
+      diagnostics: Object.freeze([]),
+    });
+  }
+
+  // 状态判定不收集高亮 token：只解析一次树并计算映射 / 显式 key / 错误诊断。
+  const analysis = inspectYamlTree(yamlParser.parse(range.content), range.content);
   const status = classifyFrontmatter(range, analysis);
   return Object.freeze({
     status,
@@ -108,7 +153,10 @@ export function isFrontmatterMetadata(markdown: string): boolean {
 
 function classifyFrontmatter(
   range: FrontmatterSourceRange,
-  analysis: FrontmatterYamlContentAnalysis,
+  analysis: Pick<
+    FrontmatterYamlContentAnalysis,
+    "hasExplicitKey" | "isKeyedMapping" | "diagnostics"
+  >,
 ): FrontmatterMetadataStatus {
   if (range.status === "unterminated") {
     // 未闭合但带显式 key：保留编辑器「未闭合 YAML」诊断交互；否则只是普通 Markdown。

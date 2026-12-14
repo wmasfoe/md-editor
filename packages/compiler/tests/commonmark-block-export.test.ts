@@ -289,4 +289,16 @@ describe("callout AST 兼容旧契约", () => {
     expect(callout.bodyText).toBe("body line");
     expect(callout.tokens?.[0]).toMatchObject({ type: "paragraph", text: "body line" });
   });
+
+  it("多块 callout 的公开 bodyText 保持旧口径（整块去 `>` 后标记行之后的内容）", () => {
+    const multi = compileToTokens("> [!NOTE] Custom\n>\n> para\n>\n> - a\n> - b\n")
+      .tokens[0] as CalloutToken;
+    expect(multi.title).toBe("Custom");
+    expect(multi.bodyText).toBe("para\n\n- a\n- b");
+    expect(multi.tokens?.map((token) => token.type)).toEqual(["paragraph", "list"]);
+
+    const afterBlank = compileToTokens("> [!NOTE]\n>\n> para\n").tokens[0] as CalloutToken;
+    expect(afterBlank.bodyText).toBe("para");
+    expect(afterBlank.tokens?.[0]).toMatchObject({ type: "paragraph", text: "para" });
+  });
 });

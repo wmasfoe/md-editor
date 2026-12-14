@@ -748,6 +748,75 @@ describe("frontmatter 语义判定与增量重建", () => {
     }).state;
     expect(blurred.field(markdownRangeIndexField)).toBe(typedIndex);
   });
+
+  it("普通 Markdown → 未闭合 keyed YAML 的增量切换与全量重建一致", () => {
+    const start = "---\nFoo\n";
+    const harness = createIndexHarness(start);
+    expect(harness.index.byKind("frontmatter")).toEqual([]);
+
+    // 在 >4 的位置输入 `: x`：语义从 not-metadata 变为 unterminated（整篇已屏蔽）。
+    const toUnterminated = harness.state.update({
+      changes: { from: 4, to: 7, insert: "Foo: x" },
+    });
+    const next = toUnterminated.state.field(markdownRangeIndexField);
+    expect(resolveFrontmatterMetadata(toUnterminated.state.doc.toString()).status).toBe(
+      "unterminated",
+    );
+    expect(next.byKind("frontmatter")).toHaveLength(1);
+    expect(next.byKind("frontmatter")[0]?.renderPolicy).toBe("raw-fallback");
+    expect(comparable(next)).toEqual(
+      comparable(
+        buildMarkdownRangeIndex(
+          toUnterminated.state.doc.toString(),
+          syntaxTree(toUnterminated.state),
+        ),
+      ),
+    );
+  });
+
+  it("未闭合 keyed YAML 补上关闭围栏后恢复后续 Markdown 记录并与全量一致", () => {
+    const start = "---\ntitle: Missing\n# Section\n";
+    const harness = createIndexHarness(start);
+    const initial = harness.index.byKind("frontmatter");
+    expect(initial).toHaveLength(1);
+    expect(initial[0]?.renderPolicy).toBe("raw-fallback");
+    expect(initial[0]?.fullRange.to).toBe(start.length);
+    // 未闭合 frontmatter 覆盖整篇：被屏蔽的 `# Section` 不产出 Markdown 标题记录。
+    expect(harness.index.byKind("heading-atx")).toEqual([]);
+
+    const appended = "---\n# After\n";
+    const toMetadata = harness.state.update({
+      changes: { from: start.length, insert: appended },
+    });
+    const next = toMetadata.state.field(markdownRangeIndexField);
+    const doc = toMetadata.state.doc.toString();
+    expect(resolveFrontmatterMetadata(doc).status).toBe("metadata");
+    const record = next.byKind("frontmatter");
+    expect(record).toHaveLength(1);
+    expect(record[0]?.nodeName).toBe("Frontmatter");
+    expect(record[0]?.renderPolicy).toBe("frontmatter-panel");
+    const heading = next.byKind("heading-atx");
+    expect(heading).toHaveLength(1);
+    expect(doc.slice(heading[0].fullRange.from, heading[0].fullRange.to)).toContain("# After");
+    expect(comparable(next)).toEqual(
+      comparable(buildMarkdownRangeIndex(doc, syntaxTree(toMetadata.state))),
+    );
+  });
+
+  it("闭合元数据块的尾部编辑复用旧 frontmatter 记录且与全量重建一致", () => {
+    const doc = "---\ntitle: x\n---\n\nTail paragraph.\n";
+    const harness = createIndexHarness(doc);
+    const before = harness.index.byKind("frontmatter")[0];
+    expect(before).toBeDefined();
+
+    const tail = doc.indexOf("Tail");
+    const edited = harness.state.update({ changes: { from: tail, insert: "New " } });
+    const next = edited.state.field(markdownRangeIndexField);
+    expect(next.byKind("frontmatter")[0]).toEqual(before);
+    expect(comparable(next)).toEqual(
+      comparable(buildMarkdownRangeIndex(edited.state.doc.toString(), syntaxTree(edited.state))),
+    );
+  });
 });
 
 describe("增量更新不得阻塞解析（性能契约）", () => {

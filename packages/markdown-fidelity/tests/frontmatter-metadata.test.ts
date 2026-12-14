@@ -103,8 +103,14 @@ describe("frontmatter metadata classification", () => {
       expect(resolution.range?.status).toBe("unterminated");
     }
 
-    // 未闭合但没有显式 key / 错误恢复伪 key 的普通正文按 Markdown。
-    for (const markdown of ["---\n# Heading\n", "---\nFoo\n", "---\n[unclosed\n"]) {
+    // 未闭合但没有显式 key / 错误恢复伪 key 的普通正文按 Markdown
+    //（含正文里带 URL 冒号等非键值行的快速否定路径）。
+    for (const markdown of [
+      "---\n# Heading\n",
+      "---\nFoo\n",
+      "---\n[unclosed\n",
+      "---\n# Heading\n\nVisit http://example.com without keys\n",
+    ]) {
       expect([markdown, resolveFrontmatterMetadata(markdown).status]).toEqual([
         markdown,
         "not-metadata",

@@ -42,9 +42,38 @@ Baz
   - 仅当旧/新任一侧是已识别的 `unterminated` frontmatter 时才扩到全文，普通 `---` 开头的 Markdown 继续按局部增量重建，避免整篇重解析。
 - `analyzeFrontmatterYaml` 保持编辑器 API（绝对偏移、`frontmatter-unterminated` 诊断、冻结结果），内部只做相对 → 绝对偏移换算，解析与错误钳制/去重/高亮 token 均来自共享子入口。
 
+## 性能约束（每次按键的增量路径）
+
+语义判定引入 `@lezer/yaml` 后，不能把整篇 YAML 解析带进每次按键：
+
+- `resolveFrontmatterMetadata` 只做状态判定：解析一次树并计算映射 / 显式 key / 错误诊断，
+  **不收集也不排序高亮 token**；高亮 token 只在编辑器 `analyzeFrontmatterYaml` 适配层需要时由
+  `analyzeFrontmatterYamlContent` 收集。
+- 快速否定：不存在任何显式键候选行（行首 key 后紧跟 `:` 且 `:` 后为空白/行尾、复杂键 `? `、
+  或流式映射 `{...}` 含冒号）时直接判 `not-metadata`，不跑 YAML —— `---\nFoo\n---`、
+  `---\n# Heading`、未闭合且无键的普通 Markdown 不再整篇解析。
+- `expandFrontmatterPriorityRanges` 不解析旧文档 YAML：旧记录态直接取上一次索引的
+  `frontmatter` 记录（`Frontmatter` / `FrontmatterUnterminated`）；旧/新都是闭合围栏候选且
+  编辑完全落在候选块之外时直接返回 `preserveFrontmatterRecord`，不解析、由 `mapRecord`
+  复用旧记录（build 也跳过重建与解析）。
+- 其余增量场景只解析一次新文档，并把 `newResolution` 传给同一次 `buildMarkdownRangeIndex`
+  复用，不再二次解析。
+
+## 已知分歧（历史原始围栏 API，未在本契约内迁移）
+
+以下历史公开 API 仍保持原始围栏口径（不解析 YAML），与本语义判定不同；它们当前在仓库内
+没有生产调用方，仅保留原合同以免破坏外部兼容：
+
+- `@md-editor/markdown-fidelity` 的 `rewriteRawBlocksForPreview` 仍用原始 `---` 围栏正则把
+  文首块改写为托管 yaml 围栏；
+- `@md-editor/core` 的 `collectRawFragments` 仍按原始 `---` 围栏收集 frontmatter 切片。
+
+新的渲染 / 预览 / 导出路径必须使用 `@md-editor/markdown-fidelity/frontmatter` 的语义判定，
+不要调用这两条历史路径来判断 frontmatter。
+
 ## 验证点
 
 - `packages/markdown-fidelity/tests/frontmatter-metadata.test.ts`：raw 合同不变、状态矩阵、CRLF / EOF、相对 token 与诊断、伪 key、预览改写门禁。
-- `packages/editor/tests/markdown/range-index.test.ts`：语义记录、关闭围栏 EOF、无效 / 未闭合记录、普通 Markdown ↔ 元数据 ↔ 普通 Markdown 增量与全量一致、元数据 ↔ 无效往返、失焦事务（清 `typedBoundary`）不改记录。
+- `packages/editor/tests/markdown/range-index.test.ts`：语义记录、关闭围栏 EOF、无效 / 未闭合记录、普通 Markdown ↔ 元数据 ↔ 普通 Markdown 增量与全量一致、元数据 ↔ 无效往返、普通 Markdown → 未闭合 keyed YAML、未闭合 keyed YAML 补关闭围栏后恢复后续 Markdown 记录、闭合块尾部编辑复用旧记录、失焦事务（清 `typedBoundary`）不改记录。
 - `packages/editor/tests/wysiwyg/frontmatter-projection.test.ts`：`--- / Foo / ---` 无 frontmatter 装饰、输入编辑 + 失焦后面板保持。
 - `packages/compiler/tests/commonmark-block-export.test.ts`：CM #96 完整 HTML、有效元数据（LF / CRLF / EOF）剥离、无效 / 未闭合 / 标量 / 序列留下原文。

@@ -13,17 +13,13 @@
  */
 
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
-import {
-  Facet,
-  StateEffect,
-  StateField,
-  type ChangeDesc,
-  type Text,
-  type Transaction,
-} from "@codemirror/state";
+import { Facet, StateEffect, StateField, type Text, type Transaction } from "@codemirror/state";
 import type { SyntaxNode, Tree } from "@lezer/common";
 import type { FrontmatterSourceRange } from "@md-editor/markdown-fidelity";
-import { resolveFrontmatterMetadata } from "@md-editor/markdown-fidelity/frontmatter";
+import {
+  resolveFrontmatterMetadata,
+  type FrontmatterMetadataResolution,
+} from "@md-editor/markdown-fidelity/frontmatter";
 import { getWysiwygDiagnostics } from "../diagnostics.ts";
 import type { MdxJsxElement } from "./mdx-parse.ts";
 import { getMarkdownNodePolicy } from "./node-policy.ts";
@@ -59,8 +55,9 @@ import {
 import { resolveAlertMetadata } from "./extractors/alert.ts";
 import { coverageOfTree, projectCoverage } from "./coverage.ts";
 import { mergeSortedRecords } from "./record-merge.ts";
-import { createCodeBlockMetadata, mapCodeBlockMetadata } from "./extractors/code-block.ts";
-import { createTableBlockMetadata, mapTableBlockMetadata } from "./extractors/table.ts";
+import { createCodeBlockMetadata } from "./extractors/code-block.ts";
+import { createTableBlockMetadata } from "./extractors/table.ts";
+import { mapRecord } from "./extractors/record-map.ts";
 import {
   createFrontmatterRecord,
   expandFrontmatterPriorityRanges,
@@ -82,6 +79,10 @@ export interface MarkdownRangeIndexBuildOptions {
   readonly mdxMode?: boolean;
   /** 外部语法扩展插件注册中心 */
   readonly pluginRegistry?: SyntaxPluginRegistry;
+  /** 增量调用方已算出的 frontmatter 语义判定；提供时不再重复解析 YAML */
+  readonly frontmatterResolution?: FrontmatterMetadataResolution;
+  /** 头部未受编辑影响：调用方已复用旧 frontmatter 记录，此处不重建也不解析 YAML */
+  readonly preserveFrontmatterRecord?: boolean;
 }
 
 /**
@@ -291,7 +292,10 @@ export function buildMarkdownRangeIndex(
   };
   // 只有语义上有效的元数据 / 带 key 的无效或未闭合 YAML 才作为 frontmatter 记录；
   // 文首 `---` 分隔线、Setext 标题与普通正文继续由 Markdown 投影处理。
-  const frontmatter = frontmatterRecordRange(resolveFrontmatterMetadata(source));
+  // 增量调用方已复用旧记录或已算出判定时，直接复用，避免每次按键重复解析 YAML。
+  const frontmatter = options.preserveFrontmatterRecord
+    ? null
+    : frontmatterRecordRange(options.frontmatterResolution ?? resolveFrontmatterMetadata(source));
   const records: MarkdownRangeRecord[] = [];
   // MDX 组件(micromark 无 acorn)优先于 CM6 HTMLBlock/HTMLTag:
   // `<Callout>` 会被 lang-markdown 当成 HTML 节点,由 mdx-jsx record 接管。
@@ -367,7 +371,20 @@ function updateMarkdownRangeIndex(
       );
     }
   }
-  expandFrontmatterPriorityRanges(oldSource, newSource, changedRanges, oldDirty, newDirty);
+  const previousFrontmatter = previous.byKind("frontmatter")[0];
+  const previousFrontmatterKind: "closed" | "unterminated" | null = previousFrontmatter
+    ? previousFrontmatter.nodeName === "FrontmatterUnterminated"
+      ? "unterminated"
+      : "closed"
+    : null;
+  const frontmatterExpansion = expandFrontmatterPriorityRanges(
+    oldSource,
+    newSource,
+    changedRanges,
+    oldDirty,
+    newDirty,
+    previousFrontmatterKind,
+  );
   getWysiwygDiagnostics(transaction.state)?.recordDirtyBlockRebuild(newDirty);
 
   // 复用未受影响的记录。
@@ -382,7 +399,10 @@ function updateMarkdownRangeIndex(
   // （单调映射 + 单点插入不会让两条记录的先后关系反转）。
   const mapped: MarkdownRangeRecord[] = [];
   for (const record of previous.records) {
-    if (record.kind === "frontmatter" || touchesAny(record.blockRange, oldDirty)) {
+    if (
+      (record.kind === "frontmatter" && !frontmatterExpansion.preserveFrontmatterRecord) ||
+      touchesAny(record.blockRange, oldDirty)
+    ) {
       continue;
     }
     const nextRecord = mapRecord(record, transaction.changes, newSource);
@@ -402,6 +422,8 @@ function updateMarkdownRangeIndex(
     includeRanges: newDirty,
     mdxMode: transaction.state.facet(mdxModeFacet),
     pluginRegistry: transaction.state.facet(syntaxPluginRegistryFacet),
+    frontmatterResolution: frontmatterExpansion.newResolution,
+    preserveFrontmatterRecord: frontmatterExpansion.preserveFrontmatterRecord,
   });
   // 两段都已按 `compareRecords` 有序，做一次线性归并而不是逐条插入排序。
   const records = mergeSortedRecords(mapped, rebuilt.records);
@@ -561,81 +583,6 @@ function createParserRecord(
     ...(alert ? { alert } : {}),
     ...(customMetadata ? { metadata: customMetadata } : {}),
   });
-}
-
-/**
- * 增量映射单条记录：检查位置映射后源码文本指纹是否保持一致。
- */
-function mapRecord(
-  record: MarkdownRangeRecord,
-  changes: ChangeDesc,
-  newSource: string,
-): MarkdownRangeRecord | null {
-  const fullRange = mapRange(record.fullRange, changes);
-  if (!fullRange) {
-    return null;
-  }
-  if (
-    fingerprintSource(newSource.slice(fullRange.from, fullRange.to)) !== record.sourceFingerprint
-  ) {
-    return null;
-  }
-  const lineRange = mapRange(record.lineRange, changes);
-  const blockRange = mapRange(record.blockRange, changes);
-  if (!lineRange || !blockRange) {
-    return null;
-  }
-  const contentRange = record.contentRange ? mapRange(record.contentRange, changes) : null;
-  const markerRanges = record.markerRanges.map((range) => mapRange(range, changes));
-  const segments = record.segments.map((segment) => {
-    const range = mapRange(segment, changes);
-    return range ? { ...range, role: segment.role } : null;
-  });
-  const codeBlock = record.codeBlock
-    ? mapCodeBlockMetadata(record.codeBlock, changes, newSource)
-    : undefined;
-  const graphicalCodeBlock = record.graphicalCodeBlock
-    ? mapGraphicalCodeBlockMetadata(record.graphicalCodeBlock, changes)
-    : undefined;
-  const tableBlock = record.tableBlock
-    ? mapTableBlockMetadata(record.tableBlock, changes, newSource)
-    : undefined;
-  if (
-    (record.contentRange && !contentRange) ||
-    markerRanges.some((range) => !range) ||
-    segments.some((segment) => !segment) ||
-    (record.codeBlock && !codeBlock) ||
-    (record.graphicalCodeBlock && !graphicalCodeBlock) ||
-    (record.tableBlock && !tableBlock)
-  ) {
-    return null;
-  }
-  return freezeRecord({
-    ...record,
-    fullRange,
-    lineRange,
-    blockRange,
-    contentRange,
-    markerRanges: markerRanges as SourceRange[],
-    segments: segments as MarkdownRangeSegment[],
-    ...(codeBlock ? { codeBlock } : {}),
-    ...(graphicalCodeBlock ? { graphicalCodeBlock } : {}),
-    ...(tableBlock ? { tableBlock } : {}),
-  });
-}
-
-function mapGraphicalCodeBlockMetadata(
-  metadata: MarkdownGraphicalCodeBlockMetadata,
-  changes: ChangeDesc,
-): MarkdownGraphicalCodeBlockMetadata | null {
-  const bodyRange = mapRange(metadata.bodyRange, changes);
-  const openingFenceRange = mapRange(metadata.openingFenceRange, changes);
-  const closingFenceRange = metadata.closingFenceRange
-    ? mapRange(metadata.closingFenceRange, changes)
-    : null;
-  if (!bodyRange || !openingFenceRange || (metadata.closingFenceRange && !closingFenceRange))
-    return null;
-  return { ...metadata, bodyRange, openingFenceRange, closingFenceRange };
 }
 
 /**

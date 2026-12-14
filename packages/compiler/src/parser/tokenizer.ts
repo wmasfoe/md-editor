@@ -246,7 +246,10 @@ function convertBlockquoteToCallout(
   if (!first || first.type !== "paragraph") return undefined;
 
   const paragraph = first as Tokens.Paragraph;
-  const match = CALLOUT_MARKER.exec(paragraph.text);
+  // 检测 / 标题 / 公开 AST 字段 `bodyText` 保持旧口径（基于整个引用块去掉 `>` 后的文本，
+  // 多块正文如 `> [!NOTE] T\n>\n> para` 的 bodyText 仍是 `para`）；
+  // 正文子树则取自已解析 token（见下）。
+  const match = CALLOUT_MARKER.exec(bq.text.trim());
   if (!match) return undefined;
 
   const calloutType = match[1]?.toLowerCase() ?? "info";
@@ -254,7 +257,9 @@ function convertBlockquoteToCallout(
   const bodyText = (match[3] ?? "").trim();
 
   const bodyTokens: Token[] = [];
-  const remainder = match[3];
+  // 只有标记行与正文同一段时，该段剩余文本需要用共享 links 的内联解析单独产出一个
+  // 段落 token；标记行后另起段落 / 列表等块已原样在 tokens.slice(markerIndex + 1) 中。
+  const remainder = CALLOUT_MARKER.exec(paragraph.text)?.[3];
   if (remainder && remainder.trim().length > 0) {
     bodyTokens.push({
       type: "paragraph",
