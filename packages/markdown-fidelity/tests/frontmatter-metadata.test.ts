@@ -161,7 +161,7 @@ describe("frontmatter metadata classification", () => {
     const closed = "---\ntitle: x\n---\n\nBody\n";
     expect(getFrontmatterDecisionRange(closed)).toEqual({ from: 0, to: 16 });
     const unterminated = "---\n# comment\nog:image: /x\n" + "body\n".repeat(100);
-    const headEnd = unterminated.indexOf("og:image: /x") + "og:image: /x".length;
+    const headEnd = unterminated.indexOf("og:image: /x") + "og:image: /x".length + 1; // 含行尾换行
     expect(getFrontmatterDecisionRange(unterminated)).toEqual({ from: 0, to: headEnd });
     expect(getFrontmatterDecisionRange("# Title\n\nBody\n")).toEqual({ from: 0, to: 4 });
   });

@@ -123,14 +123,23 @@ function inspectSignificantYamlLine(
     return { isMappingStart: false, hasExplicitKey: false, headEndOffset };
   }
   if (line.startsWith("{")) {
-    // 流式映射 {a: 1}：键不在行首，含冒号才可能是映射。
+    // 流式映射 {a: 1}：键不在行首，含冒号才可能是映射；多行流式结构可能跨行，
+    // 判定范围保守覆盖整段内容（只在未闭合草稿场景出现，不跑 YAML）。
     const hasMapping = content.includes(":");
-    return { isMappingStart: hasMapping, hasExplicitKey: hasMapping, headEndOffset };
+    return {
+      isMappingStart: hasMapping,
+      hasExplicitKey: hasMapping,
+      headEndOffset: content.length,
+    };
   }
   if (/^\?(?:[ \t]|$)/u.test(line)) {
-    // 复杂键 `? key` 需要后续 `: value` 行才算显式键。
+    // 复杂键 `? key` 的显式键在后续 `: value` 行，判定范围保守覆盖整段内容。
     const hasMapping = content.includes(":");
-    return { isMappingStart: hasMapping, hasExplicitKey: hasMapping, headEndOffset };
+    return {
+      isMappingStart: hasMapping,
+      hasExplicitKey: hasMapping,
+      headEndOffset: content.length,
+    };
   }
   const keyMatch = /^(?:"([^"\n]*)"|'([^'\n]*)'|([^\s#:][^\n]*?))[ \t]*:(?=[ \t]|$)/u.exec(line);
   if (!keyMatch) {
@@ -157,7 +166,10 @@ function inspectYamlHead(content: string): YamlHeadInspection {
     const lineEnd = newline === -1 ? content.length : newline;
     const trimmed = content.slice(offset, lineEnd).trim();
     if (trimmed.length > 0 && !trimmed.startsWith("#")) {
-      return inspectSignificantYamlLine(trimmed, content, lineEnd);
+      // 判定范围包含首个有效行**及其行尾换行**：从行尾换行处开始的删除（把两行并成
+      // 非键值行）也属于触达文首判定，避免增量沿用过期判定。
+      const headEndOffset = newline === -1 ? content.length : newline + 1;
+      return inspectSignificantYamlLine(trimmed, content, headEndOffset);
     }
     if (newline === -1) break;
     offset = newline + 1;

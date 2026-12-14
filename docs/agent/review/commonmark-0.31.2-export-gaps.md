@@ -11,7 +11,7 @@
 
 ## 本轮结果（compiler 导出）
 
-基线测量在 `origin/beta`（`34b161b1`）的独立 worktree 上完成，结果在最终头 `083b73a5` 复核：
+基线测量在 `origin/beta`（`34b161b1`）的独立 worktree 上完成；逐例数据与生成时的 source head 记录在 [commonmark-tabs-1-11-report.json](./commonmark-tabs-1-11-report.json)，本文件不再重复粘贴会随分支移动而漂移的 head SHA：
 
 | 规范 | 基线 | 本轮后 | 净改善 |
 | --- | --- | --- | --- |

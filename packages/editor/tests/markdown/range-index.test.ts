@@ -802,6 +802,26 @@ describe("frontmatter 语义判定与增量重建", () => {
     );
   });
 
+  it("未闭合草稿行尾换行处删除导致文首不再是键值时增量与全量一致", () => {
+    const start = "---\ntitle:\nbody text\n";
+    const harness = createIndexHarness(start);
+    expect(harness.index.byKind("frontmatter")).toHaveLength(1);
+    expect(harness.index.byKind("frontmatter")[0]?.renderPolicy).toBe("raw-fallback");
+
+    const newlineAt = start.indexOf("title:") + "title:".length;
+    const deleted = harness.state.update({
+      changes: { from: newlineAt, to: newlineAt + 1 },
+    });
+    const doc = deleted.state.doc.toString();
+    expect(doc).toBe("---\ntitle:body text\n");
+    expect(resolveFrontmatterMetadata(doc).status).toBe("not-metadata");
+    const next = deleted.state.field(markdownRangeIndexField);
+    expect(next.byKind("frontmatter")).toEqual([]);
+    expect(comparable(next)).toEqual(
+      comparable(buildMarkdownRangeIndex(doc, syntaxTree(deleted.state))),
+    );
+  });
+
   it("未闭合 keyed YAML 补上关闭围栏后恢复后续 Markdown 记录并与全量一致", () => {
     const start = "---\ntitle: Missing\n# Section\n";
     const harness = createIndexHarness(start);
