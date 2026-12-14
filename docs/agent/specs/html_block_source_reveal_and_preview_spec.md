@@ -50,7 +50,7 @@
 1. 清洗后的字符串再经 `DOMParser` 重建节点，**不使用 `innerHTML`**。
 2. 重建时丢弃：`script` / `iframe` / `object` / `embed`；所有 `on*` 属性；`href` / `src` 中以 `javascript:` / `vbscript:` 开头的值（先 `trim`，大小写不敏感）。
 3. 没有 `DOMParser` 的宿主退化为纯文本，绝不回退到 `innerHTML`。
-4. 这是字符串白名单清洗之后的**第二层纵深防御**，不替代白名单清洗（`markdown/html-sanitize.ts` / `html-whitelist.ts`）。白名单拒绝的结构（表单控件、`<table>` 等）仍显示占位卡片。
+4. 这是字符串白名单清洗之后的**第二层纵深防御**，不替代白名单清洗（`markdown/html-sanitize.ts` + `@md-editor/shared/html-safety` 的 D5 清单）。白名单拒绝的结构（表单控件、`<table>` 等）仍显示占位卡片。
 
 ### E. HTML 块与虚拟空行谁拥有 `doc.length` 的光标
 
