@@ -10,6 +10,7 @@ import type {
   TableCellToken,
 } from "../tokens/types.ts";
 import { defaultCalloutTitle } from "@md-editor/plugin-sdk/callout";
+import { createCommonMarkTabAndLinkExtension } from "./commonmark-tabs-links.ts";
 
 /**
  * Extracts first Heading 1 from Markdown as document title
@@ -92,6 +93,7 @@ function createMarkedLexer(): Marked {
   const marked = new Marked();
 
   marked.use(createCjkFriendlyTokenizerExtension());
+  marked.use(createCommonMarkTabAndLinkExtension());
 
   marked.use({
     gfm: true,
