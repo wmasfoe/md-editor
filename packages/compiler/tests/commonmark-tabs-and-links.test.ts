@@ -132,7 +132,7 @@ describe("CommonMark 0.31.2 §2.2 Tabs (#1–#11) 与引文/代码缩进边界",
     );
     const bqToken = compileToTokens(">\tfoo\n").tokens[0] as BlockquoteToken;
     const innerPara = bqToken.tokens?.[0] as ParagraphToken;
-    expect(innerPara.text).toBe("foo");
+    expect(innerPara.tokens).toEqual([expect.objectContaining({ type: "text", text: "foo" })]);
 
     // `> ` / `>  ` 后接 Tab 遇到标题 / 列表 / 嵌套引文 / 分隔线 / 围栏代码时正确识别块结构
     expect(
@@ -228,6 +228,116 @@ describe("CommonMark 0.31.2 §2.2 Tabs (#1–#11) 与引文/代码缩进边界",
     const para = renderStaticHtml("foo\n  \tbar\n", { includeMarkers: false }).html;
     expect(para).not.toContain("<pre>");
     expect(para).toContain("<p>foo\n");
+  });
+
+  it("引文内未闭合围栏保留最后真实正文，闭合围栏严格检验缩进 0–3 列/同符号/长度与后缀空白", () => {
+    const preCases: ReadonlyArray<[string, string]> = [
+      [">\t```\n>\ta\n", "<blockquote><pre><code>a</code></pre></blockquote>"],
+      [">\t```\n>\ta\n>\tb\n", "<blockquote><pre><code>a\nb</code></pre></blockquote>"],
+      [">\t```\n>\t```foo\n", "<blockquote><pre><code>```foo</code></pre></blockquote>"],
+      [
+        "> \t```\n> \ta\n> \t```foo\n",
+        "<blockquote><pre><code>a\n```foo</code></pre></blockquote>",
+      ],
+      [">\t~~~~\n>\t~~~\n>\ta\n", "<blockquote><pre><code>~~~\na</code></pre></blockquote>"],
+      [
+        ">   \t```\n>   \ta\n>   \t```\n",
+        "<blockquote><pre><code>  ```\n  a\n  ```</code></pre></blockquote>",
+      ],
+      [
+        ">\t```\n>\ta\n> \t    ```\n",
+        "<blockquote><pre><code>a\n    ```</code></pre></blockquote>",
+      ],
+    ];
+    for (const [markdown, expected] of preCases) {
+      expect(
+        normalizeStructuralHtml(renderStaticHtml(markdown, { includeMarkers: false }).html),
+      ).toBe(expected);
+    }
+  });
+
+  it("引文跨 Tab 虚拟列统一交给块 lexer：含空格再 Tab 的 Setext、引用定义、嵌套与混合列表列数精确", () => {
+    expect(
+      normalizeStructuralHtml(
+        renderStaticHtml("> \tFoo\n> \t===\n", { includeMarkers: false }).html,
+      ),
+    ).toBe("<blockquote><h1>Foo</h1></blockquote>");
+
+    expect(
+      normalizeStructuralHtml(
+        renderStaticHtml("> \tFoo\n> \t---\n", { includeMarkers: false }).html,
+      ),
+    ).toBe("<blockquote><h2>Foo</h2></blockquote>");
+
+    const defHtml = renderStaticHtml("> \t[ref]: /u\n>\n> \t[ref]\n", {
+      includeMarkers: false,
+    }).html;
+    expect(defHtml).toContain("<blockquote>");
+    expect(defHtml).toContain('<a href="/u">ref</a>');
+
+    expect(
+      normalizeStructuralHtml(
+        renderStaticHtml("> \t- foo\n> \t\t- bar\n", { includeMarkers: false }).html,
+      ),
+    ).toBe("<blockquote><ul><li>foo<ul><li>bar</li></ul></li></ul></blockquote>");
+
+    expect(
+      normalizeStructuralHtml(
+        renderStaticHtml(">\t- a\n> \t- b\n", { includeMarkers: false }).html,
+      ),
+    ).toBe("<blockquote><ul><li>a</li><li>b</li></ul></blockquote>");
+
+    expect(
+      normalizeStructuralHtml(renderStaticHtml("> \t-\t\tfoo\n", { includeMarkers: false }).html),
+    ).toBe("<blockquote><ul><li><pre><code>  foo</code></pre></li></ul></blockquote>");
+
+    expect(
+      normalizeStructuralHtml(
+        renderStaticHtml(">\t-\ta\n>\t\t-\tb\n>\t\t\t-\tc\n", { includeMarkers: false }).html,
+      ),
+    ).toBe("<blockquote><ul><li>a<ul><li>b<ul><li>c</li></ul></li></ul></li></ul></blockquote>");
+
+    // `>  \tfoo` 在引文内仅占 2 列（< 4），按段落而非缩进代码块解析；`>   \tfoo` 占 6 列，保留 2 空格
+    expect(renderStaticHtml(">  \tfoo\n", { includeMarkers: false }).html).toBe(
+      "<blockquote>\n<p>foo</p>\n</blockquote>\n",
+    );
+    expect(
+      normalizeStructuralHtml(renderStaticHtml(">   \tfoo\n", { includeMarkers: false }).html),
+    ).toBe("<blockquote><pre><code>  foo</code></pre></blockquote>");
+  });
+
+  it("仅移除自然语言文本的虚拟/续行前导缩进，完整保留跨行 code span 中的原始有效空格与 Tab", () => {
+    expect(renderStaticHtml(">\tfoo `code\n>\t  bar` baz\n", { includeMarkers: false }).html).toBe(
+      "<blockquote>\n<p>foo <code>code     bar</code> baz</p>\n</blockquote>\n",
+    );
+
+    expect(renderStaticHtml(">\tfoo `code\n>\t\tbar` baz\n", { includeMarkers: false }).html).toBe(
+      "<blockquote>\n<p>foo <code>code   \tbar</code> baz</p>\n</blockquote>\n",
+    );
+
+    expect(renderStaticHtml("> foo `a\n> \tb`\n", { includeMarkers: false }).html).toBe(
+      "<blockquote>\n<p>foo <code>a \tb</code></p>\n</blockquote>\n",
+    );
+
+    expect(renderStaticHtml(">\t- item `code\n>\t    bar`\n", { includeMarkers: false }).html).toBe(
+      "<blockquote>\n<ul>\n<li>item <code>code   bar</code></li>\n</ul>\n</blockquote>\n",
+    );
+
+    expect(renderStaticHtml(">\tfoo\n>\t  bar\n", { includeMarkers: false }).html).toBe(
+      "<blockquote>\n<p>foo\nbar</p>\n</blockquote>\n",
+    );
+
+    expect(renderStaticHtml(">\tfoo  \n>\t  bar\n", { includeMarkers: false }).html).toBe(
+      "<blockquote>\n<p>foo<br />bar</p>\n</blockquote>\n",
+    );
+
+    expect(renderStaticHtml(">\t*em  \n>\t  more*\n", { includeMarkers: false }).html).toBe(
+      "<blockquote>\n<p><em>em<br />more</em></p>\n</blockquote>\n",
+    );
+
+    expect(renderStaticHtml(">\tfoo\n>\t  `bar` baz\n", { includeMarkers: false }).html).toBe(
+      "<blockquote>\n<p>foo\n<code>bar</code> baz</p>\n</blockquote>\n",
+    );
   });
 });
 

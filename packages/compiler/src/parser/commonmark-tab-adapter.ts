@@ -1,37 +1,50 @@
-import { Tokenizer, type MarkedExtension } from "marked";
+import { Tokenizer, type Lexer, type MarkedExtension, type Token } from "marked";
 
 /**
- * CommonMark 0.31.2 §2.2 Tab 缩进与引文制表位对齐适配器。
+ * CommonMark 0.31.2 §2.2 Tab 缩进与引文制表位统一适配器。
  *
- * 仅处理：
+ * 设计要点：
  * 1. 缩进代码块（`code`）：按 4 列制表位消耗前导缩进，修复 `  \t` 等仅剥离 2 空格的问题（CM `#2`）；
- * 2. 引文块（`blockquote`）及其内部块头：仅剥离 ` {0,3}>` 与可选 1 列，跨边界 Tab 转虚拟空格并记录列偏移，
- *    短 Tab 结构展开只用于识别块头（`#`/`-`/`>`/围栏/分隔线），绝不泄漏到段落正文或围栏正文。
+ * 2. 引文块（`blockquote`）：剥离 ` {0,3}>` 与可选 1 列，跨边界 Tab 转虚拟空格并保留原始未展开行与列偏移；
+ *    向块 lexer 统一移交列对齐后的行（仅展开前导结构缩进与列表标记后短制表位），
+ *    让内置 `heading`、`lheading`、`def`、`hr`、`list`、`table`、`html` 均直接按真实列数解析，
+ *    无需为单个块级 token 复制多套规则；
+ * 3. 代码块与围栏（`code` / `fences`）：从保留的原始行与列偏移按真实列数剥离缩进，完整保留正文 Tab 与未闭合末行；
+ * 4. 段落与文本行内内容：仅移除自然语言 `text` token 的虚拟/软换行前导缩进，
+ *    将原始切片直接送入共享 `inlineTokens`，完整保留跨行 `codespan` 中的真实空格与 Tab。
  */
 
 interface BlockquoteLineContext {
   readonly text: string;
+  readonly rawLines: readonly string[];
   readonly lineOffsets: readonly number[];
   readonly lineStarts: readonly number[];
 }
 
+interface InlineWalkState {
+  atLineStart: boolean;
+}
+
 const defaultCode = Tokenizer.prototype.code;
-const defaultFences = Tokenizer.prototype.fences;
-const defaultHeading = Tokenizer.prototype.heading;
-const defaultHr = Tokenizer.prototype.hr;
 const defaultBlockquote = Tokenizer.prototype.blockquote;
-const defaultList = Tokenizer.prototype.list;
 const defaultParagraph = Tokenizer.prototype.paragraph;
 const defaultText = Tokenizer.prototype.text;
+const defaultLheading = Tokenizer.prototype.lheading;
 
 const blockquoteContextStacks = new WeakMap<Tokenizer, BlockquoteLineContext[]>();
+const markedTabInlineTokens = new WeakSet<Token[]>();
+const tabWrappedLexers = new WeakSet<Lexer>();
 
 const BLOCKQUOTE_TAB_MARKER_RE = /^ {0,3}>(?: {0,3}>)* *\t/m;
 const BLOCKQUOTE_LEADING_MARKER_RE = /^( {0,3})>/;
 const BLANK_LINE_RE = /^[ \t]*$/;
-const LEADING_TAB_WS_RE = /^[ \t]*\t/;
 const LEADING_WS_RE = /^[ \t]+/;
+const LIST_MARKER_AFTER_INDENT_RE = /^([*+-]|\d{1,9}[.)])([ \t]+)(.*)$/;
+const FENCE_OPEN_RE = /^( {0,3})(`{3,}|~{3,})([^\n]*)$/;
+const BACKTICK_CLOSE_RE = /^`+[ \t]*$/;
+const TILDE_CLOSE_RE = /^~+[ \t]*$/;
 
+/** 计算行首空白在给定起始列 `startCol` 下占据的列数。 */
 function countIndentColumns(line: string, startCol = 0): number {
   let col = startCol;
   for (let i = 0; i < line.length; i += 1) {
@@ -48,7 +61,7 @@ function countIndentColumns(line: string, startCol = 0): number {
 }
 
 /**
- * 从单行开头消耗最多 `maxCols` 列缩进（Tab 按 4 列对齐；跨边界时剩余列补为空格），保留后续内容 Tab。
+ * 从单行开头消耗最多 `maxCols` 列缩进（Tab 按 4 列对齐；跨边界时剩余列补为空格），保留后续正文 Tab。
  */
 function stripColumnsUpTo(line: string, maxCols: number, startCol = 0): string {
   if (maxCols <= 0 || line.length === 0) return line;
@@ -68,8 +81,7 @@ function stripColumnsUpTo(line: string, maxCols: number, startCol = 0): string {
         consumed += tabWidth;
         i += 1;
       } else {
-        const used = maxCols - consumed;
-        const remaining = tabWidth - used;
+        const remaining = tabWidth - (maxCols - consumed);
         return " ".repeat(remaining) + line.slice(i + 1);
       }
     } else {
@@ -77,6 +89,37 @@ function stripColumnsUpTo(line: string, maxCols: number, startCol = 0): string {
     }
   }
   return line.slice(i);
+}
+
+/** 将从起始列 `startCol` 开始的一段连续空白 `[ \t]` 展开为空格，同时返回展开后的列位置。 */
+function expandWsFromColumn(
+  ws: string,
+  startCol: number,
+  maxExpandCols = Number.POSITIVE_INFINITY,
+): { readonly expanded: string; readonly endCol: number } {
+  let col = startCol;
+  let expandedCols = 0;
+  let out = "";
+  for (let i = 0; i < ws.length; i += 1) {
+    if (expandedCols >= maxExpandCols) {
+      return { expanded: out + ws.slice(i), endCol: col };
+    }
+    const ch = ws[i];
+    if (ch === " ") {
+      out += " ";
+      col += 1;
+      expandedCols += 1;
+    } else if (ch === "\t") {
+      const tabWidth = 4 - (col % 4);
+      out += " ".repeat(tabWidth);
+      col += tabWidth;
+      expandedCols += tabWidth;
+    } else {
+      out += ws.slice(i);
+      break;
+    }
+  }
+  return { expanded: out, endCol: col };
 }
 
 function rtrimIndentedCodeRaw(raw: string): string {
@@ -120,7 +163,13 @@ function getContextStack(tokenizer: Tokenizer): BlockquoteLineContext[] {
   return stack;
 }
 
-function resolveLineOffsetsForSrc(tokenizer: Tokenizer, src: string): readonly number[] | null {
+/**
+ * 依据块 lexer 当前传入的 `src` 在栈顶向下反查引文上下文及其起始行号。
+ */
+function resolveContextSliceForSrc(
+  tokenizer: Tokenizer,
+  src: string,
+): { readonly ctx: BlockquoteLineContext; readonly startLine: number } | null {
   const stack = blockquoteContextStacks.get(tokenizer);
   if (!stack || stack.length === 0) return null;
 
@@ -133,140 +182,237 @@ function resolveLineOffsetsForSrc(tokenizer: Tokenizer, src: string): readonly n
     if (startOffset !== 0 && ctx.text.charCodeAt(startOffset - 1) !== 10) {
       continue;
     }
-    const startLine = findLineIndexAtOffset(ctx.lineStarts, startOffset);
-    return ctx.lineOffsets.slice(startLine);
+    return {
+      ctx,
+      startLine: findLineIndexAtOffset(ctx.lineStarts, startOffset),
+    };
   }
   return null;
 }
 
+/**
+ * 按 CommonMark §2.2 / §5.1 规则剥离单行 ` {0,3}>` 与可选 1 列：
+ * 若 `>` 后紧跟 `\t`，消耗其中 1 列并将剩余列转为 `virtualSpaces`，后续内容原样保留在 `rawRest`。
+ */
 function stripBlockquoteMarkerLine(
   line: string,
   startCol: number,
-): { readonly text: string; readonly colOffset: number } {
+): {
+  readonly rawLine: string;
+  readonly rawRest: string;
+  readonly virtualSpaces: number;
+  readonly colOffset: number;
+} {
   const match = BLOCKQUOTE_LEADING_MARKER_RE.exec(line);
   if (!match) {
-    return { text: line, colOffset: startCol };
+    return { rawLine: line, rawRest: line, virtualSpaces: 0, colOffset: startCol };
   }
   const afterGtIdx = match[1]!.length + 1;
   const colAfterGt = startCol + afterGtIdx;
   const nextChar = line[afterGtIdx];
   if (nextChar === " ") {
+    const rawRest = line.slice(afterGtIdx + 1);
     return {
-      text: line.slice(afterGtIdx + 1),
+      rawLine: rawRest,
+      rawRest,
+      virtualSpaces: 0,
       colOffset: colAfterGt + 1,
     };
   }
   if (nextChar === "\t") {
     const tabWidth = 4 - (colAfterGt % 4);
     const virtualSpaces = tabWidth - 1;
+    const rawRest = line.slice(afterGtIdx + 1);
     return {
-      text: (virtualSpaces > 0 ? " ".repeat(virtualSpaces) : "") + line.slice(afterGtIdx + 1),
+      rawLine: (virtualSpaces > 0 ? " ".repeat(virtualSpaces) : "") + rawRest,
+      rawRest,
+      virtualSpaces,
       colOffset: colAfterGt + 1,
     };
   }
+  const rawRest = line.slice(afterGtIdx);
   return {
-    text: line.slice(afterGtIdx),
+    rawLine: rawRest,
+    rawRest,
+    virtualSpaces: 0,
     colOffset: colAfterGt,
   };
 }
 
-function stripBlockquoteLinesWithOffsets(
+/**
+ * 为块 lexer 生成列对齐后的行文本：
+ * - 从真实 `colOffset + virtualSpaces` 展开行首结构缩进中的 Tab；
+ * - 若 0–3 列缩进后紧跟列表标记且标记后存在 Tab，按真实 `markerEndCol` 展开至多 5 列（1 列分隔 + 4 列代码缩进），
+ *   使内置 `list` 在含空格再 Tab（如 `> \t-\t\tfoo`）场景下也能得到精确列数。
+ */
+function expandBlockquoteLineForLexer(
+  rawRest: string,
+  virtualSpaces: number,
+  colOffset: number,
+): string {
+  const virtualPrefix = virtualSpaces > 0 ? " ".repeat(virtualSpaces) : "";
+  const colAfterVirtual = colOffset + virtualSpaces;
+
+  const wsMatch = LEADING_WS_RE.exec(rawRest);
+  const ws = wsMatch ? wsMatch[0] : "";
+  const { expanded: expandedWs, endCol: colAfterWs } = expandWsFromColumn(ws, colAfterVirtual);
+  const tail = rawRest.slice(ws.length);
+
+  const listMatch = LIST_MARKER_AFTER_INDENT_RE.exec(tail);
+  if (listMatch && listMatch[2]!.includes("\t")) {
+    const marker = listMatch[1]!;
+    const postWs = listMatch[2]!;
+    const afterMarker = listMatch[3]!;
+    const markerEndCol = colAfterWs + marker.length;
+    const { expanded: expandedPostWs } = expandWsFromColumn(postWs, markerEndCol, 5);
+    return virtualPrefix + expandedWs + marker + expandedPostWs + afterMarker;
+  }
+
+  return virtualPrefix + expandedWs + tail;
+}
+
+function stripBlockquoteLinesWithContext(
   input: string,
   parentOffsets: readonly number[] | null,
   lineStartBase = 0,
 ): BlockquoteLineContext {
-  const rawLines = input.split("\n");
-  const strippedLines: string[] = [];
+  const inputLines = input.split("\n");
+  const rawLines: string[] = [];
+  const expandedLines: string[] = [];
   const lineOffsets: number[] = [];
 
-  for (let i = 0; i < rawLines.length; i += 1) {
+  for (let i = 0; i < inputLines.length; i += 1) {
     const startCol = parentOffsets?.[lineStartBase + i] ?? 0;
-    const stripped = stripBlockquoteMarkerLine(rawLines[i]!, startCol);
-    strippedLines.push(stripped.text);
+    const stripped = stripBlockquoteMarkerLine(inputLines[i]!, startCol);
+    rawLines.push(stripped.rawLine);
+    expandedLines.push(
+      expandBlockquoteLineForLexer(stripped.rawRest, stripped.virtualSpaces, stripped.colOffset),
+    );
     lineOffsets.push(stripped.colOffset);
   }
 
-  const text = strippedLines.join("\n");
+  const text = expandedLines.join("\n");
   return {
     text,
+    rawLines,
     lineOffsets,
     lineStarts: computeLineStarts(text),
   };
 }
 
-function expandShortLeadingTabFirstLine(
-  src: string,
-  col0: number,
-): { readonly expandedSrc: string; readonly delta: number } | null {
-  const nlIdx = src.indexOf("\n");
-  const firstLine = nlIdx === -1 ? src : src.slice(0, nlIdx);
-  if (!LEADING_TAB_WS_RE.test(firstLine)) {
-    return null;
+/**
+ * 仅清理自然语言 `text` token 中的行首虚拟/续行前导缩进，
+ * 绝不修改 `codespan`、`br`、`html`、`escape` 等非自然语言文本节点。
+ */
+function stripProseVirtualIndentInTokens(tokens: Token[], state: InlineWalkState): void {
+  for (const token of tokens) {
+    if (token.type === "text") {
+      const textToken = token as Token & { text: string };
+      let nextText = textToken.text;
+      if (state.atLineStart) {
+        nextText = nextText.replace(LEADING_WS_RE, "");
+      }
+      if (nextText.includes("\n")) {
+        nextText = nextText.replace(/\n[ \t]+/g, "\n");
+      }
+      textToken.text = nextText;
+      if (nextText.endsWith("\n")) {
+        state.atLineStart = true;
+      } else if (nextText.length > 0) {
+        state.atLineStart = false;
+      }
+      continue;
+    }
+
+    if (token.type === "br") {
+      state.atLineStart = true;
+      continue;
+    }
+
+    if (token.type === "codespan" || token.type === "escape" || token.type === "html") {
+      state.atLineStart = false;
+      continue;
+    }
+
+    if ("tokens" in token && Array.isArray(token.tokens) && token.tokens.length > 0) {
+      // 进入强调/链接等内联容器时起始符号本身已占列，仅在内部遇到 br 或换行时清理后续前导空白
+      const innerState: InlineWalkState = { atLineStart: false };
+      stripProseVirtualIndentInTokens(token.tokens, innerState);
+      state.atLineStart = false;
+      continue;
+    }
+
+    state.atLineStart = false;
   }
-  const indentCols = countIndentColumns(firstLine, col0);
-  if (indentCols >= 4) {
-    return null;
-  }
-  const wsMatch = LEADING_WS_RE.exec(firstLine);
-  if (!wsMatch) {
-    return null;
-  }
-  const wsLen = wsMatch[0].length;
-  return {
-    expandedSrc: " ".repeat(indentCols) + src.slice(wsLen),
-    delta: indentCols - wsLen,
+}
+
+function ensureTabInlineWrapper(lexer: Lexer): void {
+  if (tabWrappedLexers.has(lexer)) return;
+  tabWrappedLexers.add(lexer);
+
+  const prevInlineTokens = lexer.inlineTokens;
+  let activeTopPassDepth = 0;
+
+  lexer.inlineTokens = function wrappedTabInlineTokens(src: string, tokens: Token[] = []): Token[] {
+    const isTopTarget = activeTopPassDepth === 0 && markedTabInlineTokens.has(tokens);
+    if (isTopTarget) {
+      activeTopPassDepth += 1;
+    }
+    try {
+      const out = prevInlineTokens.call(this, src, tokens);
+      if (isTopTarget) {
+        stripProseVirtualIndentInTokens(out, { atLineStart: true });
+      }
+      return out;
+    } finally {
+      if (isTopTarget) {
+        activeTopPassDepth -= 1;
+      }
+    }
   };
 }
 
-function runWithShortTabFirstLine<T extends { raw: string }>(
-  tokenizer: Tokenizer,
-  src: string,
-  delegate: (effectiveSrc: string) => T | undefined,
-): T | false | undefined {
-  const lineOffsets = resolveLineOffsetsForSrc(tokenizer, src);
-  if (!lineOffsets) return false;
-  const expanded = expandShortLeadingTabFirstLine(src, lineOffsets[0] ?? 0);
-  if (!expanded) return false;
-  const token = delegate(expanded.expandedSrc);
-  if (!token) return undefined;
-  return {
-    ...token,
-    raw: src.slice(0, token.raw.length - expanded.delta),
-  };
+function countConsumedLines(raw: string): number {
+  const lines = raw.split("\n");
+  return raw.endsWith("\n") ? lines.length - 1 : lines.length;
 }
 
-function trimLeadingWhitespacePerLine(text: string): string {
-  if (!LEADING_WS_RE.test(text) && !/\n[ \t]+/.test(text)) {
-    return text;
-  }
-  return text
-    .split("\n")
-    .map((line) => line.replace(LEADING_WS_RE, ""))
-    .join("\n");
-}
-
-function normalizeParagraphTextInTabBlockquote<T extends { text: string; tokens?: unknown[] }>(
+function registerTabBlockquoteInline<T extends { raw: string; text: string; tokens?: Token[] }>(
   tokenizer: Tokenizer,
   src: string,
   delegate: (input: string) => T | undefined,
-): T | false | undefined {
+  trailingNonContentLines = 0,
+): T | undefined {
+  const token = delegate(src);
+  if (!token) return undefined;
+
   const stack = blockquoteContextStacks.get(tokenizer);
   if (!stack || stack.length === 0) {
-    return false;
-  }
-  const token = delegate(src);
-  if (!token) {
     return token;
   }
-  const trimmed = trimLeadingWhitespacePerLine(token.text);
-  if (trimmed === token.text) {
+
+  ensureTabInlineWrapper(tokenizer.lexer);
+  if (token.tokens) {
+    markedTabInlineTokens.add(token.tokens);
+  }
+
+  const slice = resolveContextSliceForSrc(tokenizer, src);
+  if (!slice) {
     return token;
   }
+
+  const totalLines = countConsumedLines(token.raw);
+  const contentLineCount = Math.max(0, totalLines - trailingNonContentLines);
+  const rawInlineText = slice.ctx.rawLines
+    .slice(slice.startLine, slice.startLine + contentLineCount)
+    .join("\n");
+
   const queued = tokenizer.lexer.inlineQueue.at(-1);
   if (queued && queued.tokens === token.tokens) {
-    queued.src = trimmed;
+    queued.src = rawInlineText;
   }
-  return { ...token, text: trimmed };
+
+  return token;
 }
 
 /**
@@ -278,8 +424,9 @@ export function createCommonMarkTabExtension(
 ): MarkedExtension["tokenizer"] {
   return {
     code(src: string) {
-      const lineOffsets = resolveLineOffsetsForSrc(this, src);
-      if (!lineOffsets) {
+      onBlockStart(this);
+      const slice = resolveContextSliceForSrc(this, src);
+      if (!slice) {
         const token = defaultCode.call(this, src);
         if (!token || token.codeBlockStyle !== "indented") {
           return token;
@@ -291,20 +438,23 @@ export function createCommonMarkTabExtension(
         return fixedText === token.text ? token : { ...token, text: fixedText };
       }
 
-      const lines = src.split("\n");
-      if (countIndentColumns(lines[0] ?? "", lineOffsets[0] ?? 0) < 4) {
+      const { ctx, startLine } = slice;
+      const expandedLines = src.split("\n");
+      const firstRaw = ctx.rawLines[startLine] ?? "";
+      if (countIndentColumns(firstRaw, ctx.lineOffsets[startLine] ?? 0) < 4) {
         return undefined;
       }
 
       let lastContentLineIdx = -1;
       let endIdx = 0;
-      for (let i = 0; i < lines.length; i += 1) {
-        const line = lines[i]!;
-        if (BLANK_LINE_RE.test(line)) {
+      for (let i = 0; i < expandedLines.length; i += 1) {
+        const rawLine = ctx.rawLines[startLine + i] ?? expandedLines[i] ?? "";
+        const colOffset = ctx.lineOffsets[startLine + i] ?? 0;
+        if (BLANK_LINE_RE.test(rawLine)) {
           endIdx = i + 1;
           continue;
         }
-        if (countIndentColumns(line, lineOffsets[i] ?? 0) >= 4) {
+        if (countIndentColumns(rawLine, colOffset) >= 4) {
           lastContentLineIdx = i;
           endIdx = i + 1;
         } else {
@@ -316,12 +466,17 @@ export function createCommonMarkTabExtension(
         return undefined;
       }
 
-      let raw = endIdx < lines.length ? lines.slice(0, endIdx).join("\n") + "\n" : src;
+      let raw =
+        endIdx < expandedLines.length ? expandedLines.slice(0, endIdx).join("\n") + "\n" : src;
       raw = rtrimIndentedCodeRaw(raw);
 
-      const rawLines = raw.split("\n");
-      const text = rawLines
-        .map((line, idx) => stripColumnsUpTo(line, 4, lineOffsets[idx] ?? 0))
+      const consumedLines = raw.split("\n");
+      const text = consumedLines
+        .map((_, idx) => {
+          const rawLine = ctx.rawLines[startLine + idx] ?? "";
+          const colOffset = ctx.lineOffsets[startLine + idx] ?? 0;
+          return stripColumnsUpTo(rawLine, 4, colOffset);
+        })
         .join("\n");
 
       return {
@@ -333,165 +488,90 @@ export function createCommonMarkTabExtension(
     },
 
     fences(src: string) {
-      const lineOffsets = resolveLineOffsetsForSrc(this, src);
-      if (!lineOffsets) {
+      onBlockStart(this);
+      const slice = resolveContextSliceForSrc(this, src);
+      if (!slice) {
         return false;
       }
-      const firstExpansion = expandShortLeadingTabFirstLine(src, lineOffsets[0] ?? 0);
-      if (!firstExpansion) {
-        const firstLine = src.split("\n", 1)[0] ?? "";
-        const fenceIndent = /^ {1,3}/.exec(firstLine)?.[0].length ?? 0;
-        if (fenceIndent === 0 || !/^ {1,3}(?:`{3,}|~{3,})/.test(firstLine)) {
-          return false;
-        }
-        const token = defaultFences.call(this, src);
-        if (!token) {
-          return false;
-        }
-        const rawLines = token.raw.split("\n");
-        const bodyLines = rawLines.slice(1, rawLines.length - 1);
-        const adjustedBody = bodyLines
-          .map((line, idx) => stripColumnsUpTo(line, fenceIndent, lineOffsets[idx + 1] ?? 0))
-          .join("\n");
-        return adjustedBody === token.text ? token : { ...token, text: adjustedBody };
-      }
 
-      const origLines = src.split("\n");
-      const openExpanded = firstExpansion.expandedSrc.split("\n", 1)[0] ?? "";
-      const fenceMatch = /^ {0,3}(`{3,}|~{3,})/.exec(openExpanded);
-      if (!fenceMatch) {
+      const { ctx, startLine } = slice;
+      const srcLines = src.split("\n");
+      const openLine = srcLines[0] ?? "";
+      const openMatch = FENCE_OPEN_RE.exec(openLine);
+      if (!openMatch) {
         return false;
       }
-      const fenceChar = fenceMatch[1]![0]!;
-      const fenceLen = fenceMatch[1]!.length;
-      const fenceIndent = /^ {0,3}/.exec(openExpanded)?.[0].length ?? 0;
 
-      const normalizedLines = [openExpanded];
-      for (let i = 1; i < origLines.length; i += 1) {
-        const line = origLines[i]!;
-        const indentCols = countIndentColumns(line, lineOffsets[i] ?? 0);
-        if (indentCols < 4 && LEADING_TAB_WS_RE.test(line)) {
-          const trimmed = line.replace(LEADING_WS_RE, "");
-          if (trimmed.startsWith(fenceChar.repeat(fenceLen)) && /^[`~]+[ \t]*$/.test(trimmed)) {
-            normalizedLines.push(" ".repeat(indentCols) + trimmed);
-            continue;
-          }
-        }
-        normalizedLines.push(line);
-      }
-
-      const token = defaultFences.call(this, normalizedLines.join("\n"));
-      if (!token) {
+      const fenceIndent = openMatch[1]!.length;
+      const fenceMarker = openMatch[2]!;
+      const fenceChar = fenceMarker[0]!;
+      const fenceLen = fenceMarker.length;
+      const infoRaw = openMatch[3] ?? "";
+      if (fenceChar === "`" && infoRaw.includes("`")) {
         return false;
       }
-      const consumedLines = token.raw.split("\n").length;
-      const hasTrailingNewline = token.raw.endsWith("\n");
-      const hasClosingFence =
-        origLines[consumedLines - (hasTrailingNewline ? 2 : 1)]
-          ?.replace(LEADING_WS_RE, "")
-          .startsWith(fenceChar.repeat(fenceLen)) ?? false;
-      const bodyEnd =
-        consumedLines - (hasTrailingNewline ? (hasClosingFence ? 2 : 1) : hasClosingFence ? 1 : 0);
-      const adjustedBody = origLines
-        .slice(1, bodyEnd)
-        .map((line, idx) => stripColumnsUpTo(line, fenceIndent, lineOffsets[idx + 1] ?? 0))
+
+      const closePattern = fenceChar === "`" ? BACKTICK_CLOSE_RE : TILDE_CLOSE_RE;
+      let closeRelIdx = -1;
+      for (let relIdx = 1; relIdx < srcLines.length; relIdx += 1) {
+        const rawLine = ctx.rawLines[startLine + relIdx] ?? srcLines[relIdx] ?? "";
+        const colOffset = ctx.lineOffsets[startLine + relIdx] ?? 0;
+        const indentCols = countIndentColumns(rawLine, colOffset);
+        if (indentCols > 3) {
+          continue;
+        }
+        const afterWs = rawLine.replace(LEADING_WS_RE, "");
+        if (afterWs[0] === fenceChar && afterWs.length >= fenceLen && closePattern.test(afterWs)) {
+          closeRelIdx = relIdx;
+          break;
+        }
+      }
+
+      const raw = closeRelIdx !== -1 ? srcLines.slice(0, closeRelIdx + 1).join("\n") : src;
+      const bodyEndRelIdx = closeRelIdx !== -1 ? closeRelIdx : srcLines.length;
+      const text = ctx.rawLines
+        .slice(startLine + 1, startLine + bodyEndRelIdx)
+        .map((line, offset) =>
+          stripColumnsUpTo(line, fenceIndent, ctx.lineOffsets[startLine + 1 + offset] ?? 0),
+        )
         .join("\n");
-      const realRaw =
-        origLines.slice(0, consumedLines - (hasTrailingNewline ? 1 : 0)).join("\n") +
-        (hasTrailingNewline ? "\n" : "");
+
+      const lang = infoRaw
+        ? infoRaw.trim().replace(this.rules.inline.anyPunctuation, "$1")
+        : infoRaw;
+
       return {
-        ...token,
-        raw: realRaw,
-        text: adjustedBody,
+        type: "code",
+        raw,
+        lang,
+        text,
       };
     },
 
-    heading(src: string) {
+    heading() {
       onBlockStart(this);
-      return runWithShortTabFirstLine(this, src, (effectiveSrc) =>
-        defaultHeading.call(this, effectiveSrc),
-      );
+      return false;
     },
 
-    hr(src: string) {
-      return runWithShortTabFirstLine(this, src, (effectiveSrc) =>
-        defaultHr.call(this, effectiveSrc),
-      );
-    },
-
-    list(src: string) {
+    list() {
       onBlockStart(this);
-      const lineOffsets = resolveLineOffsetsForSrc(this, src);
-      if (!lineOffsets) return false;
-      const firstExpansion = expandShortLeadingTabFirstLine(src, lineOffsets[0] ?? 0);
-      if (!firstExpansion) return false;
-
-      const origLines = src.split("\n");
-      const expandedLines = [firstExpansion.expandedSrc.split("\n", 1)[0] ?? ""];
-      const lineDeltas = [firstExpansion.delta];
-      for (let i = 1; i < origLines.length; i += 1) {
-        const line = origLines[i]!;
-        const indentCols = countIndentColumns(line, lineOffsets[i] ?? 0);
-        if (indentCols < 4 && /^[ \t]*\t(?:[*+-]|\d{1,9}[.)])(?:[ \t]|$)/.test(line)) {
-          const wsLen = LEADING_WS_RE.exec(line)![0].length;
-          expandedLines.push(" ".repeat(indentCols) + line.slice(wsLen));
-          lineDeltas.push(indentCols - wsLen);
-        } else {
-          expandedLines.push(line);
-          lineDeltas.push(0);
-        }
-      }
-
-      const token = defaultList.call(this, expandedLines.join("\n"));
-      if (!token) return undefined;
-      const consumedLines = token.raw.split("\n").length;
-      const totalDelta = lineDeltas.slice(0, consumedLines).reduce((sum, delta) => sum + delta, 0);
-      return {
-        ...token,
-        raw: src.slice(0, token.raw.length - totalDelta),
-      };
+      return false;
     },
 
     blockquote(src: string) {
       onBlockStart(this);
-      const parentOffsets = resolveLineOffsetsForSrc(this, src);
-      let effectiveSrc = src;
-      let effectiveOffsets = parentOffsets;
-      let restoredByLineCount = false;
+      const parentSlice = resolveContextSliceForSrc(this, src);
+      const parentOffsets = parentSlice
+        ? parentSlice.ctx.lineOffsets.slice(parentSlice.startLine)
+        : null;
 
-      if (parentOffsets && LEADING_TAB_WS_RE.test(src.split("\n", 1)[0] ?? "")) {
-        const origLines = src.split("\n");
-        const firstIndent = countIndentColumns(origLines[0] ?? "", parentOffsets[0] ?? 0);
-        if (firstIndent < 4 && /^[ \t]*\t>/.test(origLines[0] ?? "")) {
-          const normalizedLines: string[] = [];
-          const normalizedOffsets: number[] = [];
-          for (let i = 0; i < origLines.length; i += 1) {
-            const line = origLines[i]!;
-            const col = parentOffsets[i] ?? 0;
-            const indent = countIndentColumns(line, col);
-            if (indent < 4 && /^[ \t]*\t>/.test(line)) {
-              const wsLen = LEADING_WS_RE.exec(line)![0].length;
-              normalizedLines.push(" ".repeat(indent) + line.slice(wsLen));
-              normalizedOffsets.push(col);
-            } else {
-              normalizedLines.push(line);
-              normalizedOffsets.push(col);
-            }
-          }
-          effectiveSrc = normalizedLines.join("\n");
-          effectiveOffsets = normalizedOffsets;
-          restoredByLineCount = true;
-        }
-      }
-
-      const match = this.rules.block.blockquote.exec(effectiveSrc);
+      const match = this.rules.block.blockquote.exec(src);
       if (!match) {
         return false;
       }
 
-      const hasParentShift =
-        effectiveOffsets !== null && effectiveOffsets.some((col) => col % 4 !== 0);
-      if (!hasParentShift && !BLOCKQUOTE_TAB_MARKER_RE.test(match[0]) && !restoredByLineCount) {
+      const hasParentShift = parentOffsets !== null && parentOffsets.some((col) => col % 4 !== 0);
+      if (!hasParentShift && !BLOCKQUOTE_TAB_MARKER_RE.test(match[0])) {
         return false;
       }
 
@@ -513,7 +593,7 @@ export function createCommonMarkTabExtension(
               }
             }
           }
-          const ctx = stripBlockquoteLinesWithOffsets(input, effectiveOffsets, lineStartBase);
+          const ctx = stripBlockquoteLinesWithContext(input, parentOffsets, lineStartBase);
           chunkLineCursor = lineStartBase + linesOfInput.length;
           stack.push(ctx);
           return ctx.text;
@@ -526,15 +606,7 @@ export function createCommonMarkTabExtension(
       };
 
       try {
-        const token = defaultBlockquote.call(this, effectiveSrc);
-        if (!token || !restoredByLineCount) {
-          return token;
-        }
-        const lineCount = token.raw.split("\n").length;
-        return {
-          ...token,
-          raw: src.split("\n").slice(0, lineCount).join("\n"),
-        };
+        return defaultBlockquote.call(this, src);
       } finally {
         this.rules.other = originalOther;
         stack.length = stackBaseLength;
@@ -543,15 +615,21 @@ export function createCommonMarkTabExtension(
 
     paragraph(src: string) {
       onBlockStart(this);
-      return normalizeParagraphTextInTabBlockquote(this, src, (input) =>
-        defaultParagraph.call(this, input),
-      );
+      return registerTabBlockquoteInline(this, src, (input) => defaultParagraph.call(this, input));
     },
 
     text(src: string) {
       onBlockStart(this);
-      return normalizeParagraphTextInTabBlockquote(this, src, (input) =>
-        defaultText.call(this, input),
+      return registerTabBlockquoteInline(this, src, (input) => defaultText.call(this, input));
+    },
+
+    lheading(src: string) {
+      onBlockStart(this);
+      return registerTabBlockquoteInline(
+        this,
+        src,
+        (input) => defaultLheading.call(this, input),
+        1,
       );
     },
   };
