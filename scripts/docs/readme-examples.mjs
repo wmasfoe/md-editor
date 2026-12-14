@@ -99,6 +99,9 @@ const PATHS = {
   "@md-editor/plugin-host/github": ["packages/plugin-host/src/github.ts"],
   "@md-editor/plugin-host/mdx": ["packages/plugin-host/src/mdx.ts"],
   "@md-editor/markdown-fidelity": ["packages/markdown-fidelity/src/index.ts"],
+  "@md-editor/markdown-fidelity/frontmatter": [
+    "packages/markdown-fidelity/src/frontmatter-metadata.ts",
+  ],
   "@md-editor/shared": ["packages/shared/src/index.ts"],
 };
 

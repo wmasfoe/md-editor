@@ -1224,6 +1224,50 @@
         }
       ]
     },
+    "@md-editor/markdown-fidelity/frontmatter": {
+      "budget": {
+        "total": 9,
+        "values": 3
+      },
+      "exports": [
+        {
+          "name": "analyzeFrontmatterYamlContent",
+          "kind": "value"
+        },
+        {
+          "name": "FrontmatterMetadataResolution",
+          "kind": "type"
+        },
+        {
+          "name": "FrontmatterMetadataStatus",
+          "kind": "type"
+        },
+        {
+          "name": "FrontmatterYamlContentAnalysis",
+          "kind": "type"
+        },
+        {
+          "name": "FrontmatterYamlDiagnostic",
+          "kind": "type"
+        },
+        {
+          "name": "FrontmatterYamlToken",
+          "kind": "type"
+        },
+        {
+          "name": "FrontmatterYamlTokenKind",
+          "kind": "type"
+        },
+        {
+          "name": "isFrontmatterMetadata",
+          "kind": "value"
+        },
+        {
+          "name": "resolveFrontmatterMetadata",
+          "kind": "value"
+        }
+      ]
+    },
     "@md-editor/plugin-host": {
       "budget": {
         "total": 11,

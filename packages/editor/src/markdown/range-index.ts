@@ -22,10 +22,8 @@ import {
   type Transaction,
 } from "@codemirror/state";
 import type { SyntaxNode, Tree } from "@lezer/common";
-import {
-  findFrontmatterSourceRange,
-  type FrontmatterSourceRange,
-} from "@md-editor/markdown-fidelity";
+import type { FrontmatterSourceRange } from "@md-editor/markdown-fidelity";
+import { resolveFrontmatterMetadata } from "@md-editor/markdown-fidelity/frontmatter";
 import { getWysiwygDiagnostics } from "../diagnostics.ts";
 import type { MdxJsxElement } from "./mdx-parse.ts";
 import { getMarkdownNodePolicy } from "./node-policy.ts";
@@ -66,6 +64,7 @@ import { createTableBlockMetadata, mapTableBlockMetadata } from "./extractors/ta
 import {
   createFrontmatterRecord,
   expandFrontmatterPriorityRanges,
+  frontmatterRecordRange,
 } from "./extractors/frontmatter.ts";
 import { collectMdxElements, createMdxRecord } from "./extractors/mdx.ts";
 
@@ -290,7 +289,9 @@ export function buildMarkdownRangeIndex(
     to: Math.min(tree.length, source.length),
     complete: tree.length >= source.length,
   };
-  const frontmatter = findFrontmatterSourceRange(source);
+  // 只有语义上有效的元数据 / 带 key 的无效或未闭合 YAML 才作为 frontmatter 记录；
+  // 文首 `---` 分隔线、Setext 标题与普通正文继续由 Markdown 投影处理。
+  const frontmatter = frontmatterRecordRange(resolveFrontmatterMetadata(source));
   const records: MarkdownRangeRecord[] = [];
   // MDX 组件(micromark 无 acorn)优先于 CM6 HTMLBlock/HTMLTag:
   // `<Callout>` 会被 lang-markdown 当成 HTML 节点,由 mdx-jsx record 接管。

@@ -15,6 +15,7 @@ import {
   wysiwygProjectionField,
 } from "../../src/wysiwyg/state/projection-field.ts";
 import { FrontmatterHeaderWidget } from "../../src/wysiwyg/widgets/frontmatter-header-widget.ts";
+import { clearWysiwygTypedBoundaryEffect } from "../../src/wysiwyg/state/types.ts";
 
 const DOCUMENT = [
   "---",
@@ -237,6 +238,42 @@ describe("Frontmatter projection", () => {
     const insertAt = source.indexOf("Missing");
     const edited = unterminated.update({ changes: { from: insertAt, insert: "still " } }).state;
     expect(edited.doc.toString()).toBe(source.replace("Missing", "still Missing"));
+  });
+
+  it("treats `---` + plain text + `---` as Markdown, not Frontmatter (CommonMark #96)", () => {
+    const plain = ["---", "Foo", "---", "Bar", "---", "Baz", ""].join("\n");
+    const { state } = createState(plain);
+    expect(state.field(markdownRangeIndexField).byKind("frontmatter")).toEqual([]);
+    const layout = decorations(
+      state.field(wysiwygProjectionField).layoutDecorations,
+      state.doc.length,
+    );
+    expect(layout.filter((item) => item.role.startsWith("frontmatter"))).toEqual([]);
+    expect(layout.some((item) => item.role === "frontmatter-yaml-key")).toBe(false);
+    expect(inspectWysiwygProjection(state).protectedRanges).toEqual([]);
+  });
+
+  it("keeps the metadata panel through typed edits and blur (typedBoundary cleared)", () => {
+    const { state } = createState();
+    const titleFrom = DOCUMENT.indexOf("Exact title");
+    const typed = state.update({
+      changes: { from: titleFrom, to: titleFrom + "Exact title".length, insert: "Edited title" },
+      selection: EditorSelection.cursor(titleFrom + "Edited title".length),
+      userEvent: "input.type",
+    }).state;
+    expect(typed.field(markdownRangeIndexField).byKind("frontmatter")).toHaveLength(1);
+
+    const blurred = typed.update({ effects: clearWysiwygTypedBoundaryEffect.of(null) }).state;
+    const records = blurred.field(markdownRangeIndexField).byKind("frontmatter");
+    expect(records).toHaveLength(1);
+    expect(records[0]?.renderPolicy).toBe("frontmatter-panel");
+    const layout = decorations(
+      blurred.field(wysiwygProjectionField).layoutDecorations,
+      blurred.doc.length,
+    );
+    expect(layout.filter((item) => item.role === "frontmatter-header")).toHaveLength(1);
+    expect(layout.some((item) => item.role === "frontmatter-yaml-key")).toBe(true);
+    expect(blurred.doc.toString()).toContain('title: "Edited title"');
   });
 
   it("does not treat later delimiters, HTML, or MDX as Frontmatter", () => {

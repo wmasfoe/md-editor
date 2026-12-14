@@ -2,6 +2,7 @@ import { markdown } from "@codemirror/lang-markdown";
 import { syntaxTree, syntaxTreeAvailable } from "@codemirror/language";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { findFrontmatterSourceRange } from "@md-editor/markdown-fidelity";
+import { resolveFrontmatterMetadata } from "@md-editor/markdown-fidelity/frontmatter";
 import { describe, expect, it } from "vitest";
 import {
   provideWysiwygDiagnostics,
@@ -9,6 +10,7 @@ import {
   type WysiwygDiagnosticsSnapshot,
 } from "../../src/diagnostics.ts";
 import { setEditorModeEffect } from "../../src/mode.ts";
+import { clearWysiwygTypedBoundaryEffect } from "../../src/wysiwyg/state/types.ts";
 import {
   analyzeFrontmatterYaml,
   getFrontmatterYamlDiagnostics,
@@ -571,7 +573,7 @@ describe("M3 table parser range index", () => {
 });
 
 describe("renderer-owned Frontmatter YAML diagnostics", () => {
-  it("keeps YAML validation out of markdown-fidelity and offsets renderer diagnostics", () => {
+  it("delegates YAML analysis to the shared frontmatter entry and offsets renderer diagnostics", () => {
     const valid = findFrontmatterSourceRange("---\ntitle: Valid\n---\n");
     const invalidSource = "---\ntitle: [invalid\n---\n";
     const invalid = findFrontmatterSourceRange(invalidSource);
@@ -630,6 +632,121 @@ describe("renderer-owned Frontmatter YAML diagnostics", () => {
     expect(
       diagnostics.every((item) => invalidSource.slice(item.from, item.to).trim().length > 0),
     ).toBe(true);
+  });
+});
+
+describe("frontmatter 语义判定与增量重建", () => {
+  it("普通 Markdown 文首分隔线 / Setext 不产出 frontmatter 记录，保留 Markdown 记录", () => {
+    const harness = createIndexHarness("---\nFoo\n---\nBar\n---\nBaz\n");
+    expect(harness.index.byKind("frontmatter")).toEqual([]);
+    expect(harness.index.byKind("thematic-break").length).toBeGreaterThanOrEqual(1);
+    expect(harness.index.byKind("heading-setext")).toHaveLength(2);
+
+    const headingOnly = createIndexHarness("---\n# Heading\n").index;
+    expect(headingOnly.byKind("frontmatter")).toEqual([]);
+    expect(headingOnly.byKind("thematic-break")).toHaveLength(1);
+    expect(headingOnly.byKind("heading-atx")).toHaveLength(1);
+  });
+
+  it("关闭围栏在 EOF 的有效元数据仍作为 frontmatter；带 key 的无效 / 未闭合保留诊断记录", () => {
+    const eof = createIndexHarness("---\ntitle: End\n---").index.byKind("frontmatter");
+    expect(eof).toHaveLength(1);
+    expect(eof[0]).toMatchObject({ nodeName: "Frontmatter", renderPolicy: "frontmatter-panel" });
+
+    const invalid = createIndexHarness("---\ntitle: [invalid\n---\n").index.byKind("frontmatter");
+    expect(invalid).toHaveLength(1);
+    expect(invalid[0]?.renderPolicy).toBe("frontmatter-panel");
+
+    const unterminated = createIndexHarness("---\ntitle: Missing\n").index.byKind("frontmatter");
+    expect(unterminated).toHaveLength(1);
+    expect(unterminated[0]?.renderPolicy).toBe("raw-fallback");
+    expect(resolveFrontmatterMetadata("---\ntitle: Missing\n").status).toBe("unterminated");
+  });
+
+  it("普通 Markdown → 元数据 → 普通 Markdown 的增量切换与全量重建结果一致", () => {
+    const plain = "---\nFoo\n---\nBar\n---\nBaz\n";
+    const harness = createIndexHarness(plain);
+    expect(harness.index.byKind("frontmatter")).toEqual([]);
+
+    // `Foo` → `title: Foo`：语义从 not-metadata 切换为 metadata，编辑落在块内。
+    const toMetadata = harness.state.update({
+      changes: { from: 4, to: 7, insert: "title: Foo" },
+    });
+    const metadataIndex = toMetadata.state.field(markdownRangeIndexField);
+    expect(metadataIndex.byKind("frontmatter")).toHaveLength(1);
+    expect(metadataIndex.byKind("frontmatter")[0]?.renderPolicy).toBe("frontmatter-panel");
+    expect(metadataIndex.byKind("thematic-break")).toEqual([]);
+    // 第一块成为 frontmatter 后，剩余的 `Bar\n---` 仍是 Setext 标题。
+    expect(metadataIndex.byKind("heading-setext")).toHaveLength(1);
+    expect(comparable(metadataIndex)).toEqual(
+      comparable(
+        buildMarkdownRangeIndex(toMetadata.state.doc.toString(), syntaxTree(toMetadata.state)),
+      ),
+    );
+
+    // 逆向切回普通 Markdown：删掉 `title: ` 前缀。
+    const metadataText = toMetadata.state.doc.toString();
+    const titleStart = metadataText.indexOf("title: ");
+    const toPlain = toMetadata.state.update({
+      changes: { from: titleStart, to: titleStart + "title: ".length },
+    });
+    const plainAgain = toPlain.state.field(markdownRangeIndexField);
+    expect(plainAgain.byKind("frontmatter")).toEqual([]);
+    expect(plainAgain.byKind("thematic-break")).toHaveLength(1);
+    expect(plainAgain.byKind("heading-setext")).toHaveLength(2);
+    expect(comparable(plainAgain)).toEqual(
+      comparable(buildMarkdownRangeIndex(toPlain.state.doc.toString(), syntaxTree(toPlain.state))),
+    );
+  });
+
+  it("元数据 ↔ 无效 YAML 的增量切换保留诊断记录且与全量一致", () => {
+    const valid = "---\ntitle: ok\n---\n# Body\n";
+    const harness = createIndexHarness(valid);
+    expect(harness.index.byKind("frontmatter")).toHaveLength(1);
+
+    const okStart = valid.indexOf("ok");
+    const broken = harness.state.update({
+      changes: { from: okStart, to: okStart + 2, insert: "[invalid" },
+    });
+    const brokenIndex = broken.state.field(markdownRangeIndexField);
+    expect(brokenIndex.byKind("frontmatter")).toHaveLength(1);
+    expect(brokenIndex.byKind("frontmatter")[0]?.renderPolicy).toBe("frontmatter-panel");
+    expect(resolveFrontmatterMetadata(broken.state.doc.toString()).status).toBe("invalid");
+    expect(comparable(brokenIndex)).toEqual(
+      comparable(buildMarkdownRangeIndex(broken.state.doc.toString(), syntaxTree(broken.state))),
+    );
+
+    const invalidText = broken.state.doc.toString();
+    const invalidStart = invalidText.indexOf("[invalid");
+    const repaired = broken.state.update({
+      changes: { from: invalidStart, to: invalidStart + "[invalid".length, insert: "ok" },
+    });
+    const repairedIndex = repaired.state.field(markdownRangeIndexField);
+    expect(resolveFrontmatterMetadata(repaired.state.doc.toString()).status).toBe("metadata");
+    expect(repairedIndex.byKind("frontmatter")).toHaveLength(1);
+    expect(comparable(repairedIndex)).toEqual(
+      comparable(
+        buildMarkdownRangeIndex(repaired.state.doc.toString(), syntaxTree(repaired.state)),
+      ),
+    );
+  });
+
+  it("关闭围栏在 EOF 与失焦编辑不改变 frontmatter 记录和 Markdown 投影", () => {
+    const eof = createIndexHarness("---\ntitle: End\n---");
+    const titleAt = 11;
+    const typed = eof.state.update({
+      changes: { from: titleAt, to: titleAt + 3, insert: "Final" },
+      selection: EditorSelection.cursor(titleAt + 5),
+      userEvent: "input.type",
+    });
+    const typedIndex = typed.state.field(markdownRangeIndexField);
+    expect(resolveFrontmatterMetadata(typed.state.doc.toString()).status).toBe("metadata");
+    expect(typedIndex.byKind("frontmatter")).toHaveLength(1);
+    // 失焦事务（清 typedBoundary）不触发重新解析，frontmatter 记录保持稳定。
+    const blurred = typed.state.update({
+      effects: clearWysiwygTypedBoundaryEffect.of(null),
+    }).state;
+    expect(blurred.field(markdownRangeIndexField)).toBe(typedIndex);
   });
 });
 
