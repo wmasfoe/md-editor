@@ -10,3 +10,8 @@ Decode HTML character references once, in the semantic layer, and stop double-es
 `@md-editor/compiler` now decodes text tokens and heading text before escaping (so `A&amp;B` renders as `A&B`, not `A&amp;amp;B`), and decodes link destinations and titles from the raw source slice in a single left-to-right pass, so backslash escapes still win over references (`[x](a\&amp;b)` keeps the literal `&amp;`) and an entity-built `javascript:` scheme is still rejected by the URL policy instead of becoming a clickable link.
 
 `@md-editor/editor` shows decoded character references as their literal character in WYSIWYG and restores the source text (`&amp;`, `&#65;`) as soon as the caret or selection touches the reference, so the bytes on disk are never rewritten. Source mode keeps showing the raw spelling.
+
+Two compatibility notes:
+
+- Heading anchors for headings containing character references now follow the decoded visible text (`# A&amp;B` yields `ab` instead of `aampb`, and its legacy alias `a-b` instead of `a-amp-b`). Existing deep links using the old alias will not resolve.
+- Markdown link destinations and image sources now go through the same URL policy as raw HTML (`isSafeLinkTarget` / `decideSafeUrlAttribute`): `tel:`, `ftp:`, `sms:` and protocol-relative `//` values no longer emit `href`/`src`, and entity-obfuscated or `data:image/svg+xml` destinations are dropped. Previously the export emitted every scheme verbatim, so this is a deliberate tightening rather than a loosening.

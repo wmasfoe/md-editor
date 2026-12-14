@@ -77,6 +77,24 @@ describe("正文安全内联标签（白名单内）", () => {
     expect(render("<kbd>a &amp; b</kbd>")).toBe("<p><kbd>a &amp; b</kbd></p>\n");
   });
 
+  it("行内上下文不放行块级结构标签：游离闭标签与块级开标签都降级成文本（不破坏导出结构）", () => {
+    expect(render("A</div>B\n\nnext para")).toBe("<p>A&lt;/div&gt;B</p>\n<p>next para</p>\n");
+    expect(render("A<pre>B")).toBe("<p>A&lt;pre&gt;B</p>\n");
+    expect(render("A<div>B</div>C")).toBe("<p>A&lt;div&gt;B&lt;/div&gt;C</p>\n");
+    expect(render("A<p>B</p>C")).toBe("<p>A&lt;p&gt;B&lt;/p&gt;C</p>\n");
+    // 行内白名单标签正常配对；游离闭标签降级为文本；GFM 允许未闭合开标签保持原始（例 657）
+    expect(render("A<u>x</u>B")).toBe("<p>A<u>x</u>B</p>\n");
+    expect(render("A</u>B")).toBe("<p>A&lt;/u&gt;B</p>\n");
+    expect(render("A<u>B")).toBe("<p>A<u>B</p>\n");
+  });
+
+  it("块级上下文里游离闭标签不输出（只放行本块已开过的标签）", () => {
+    const html = render("<div>\n</span>\n</div>");
+    expect(html).not.toContain("</span>");
+    expect(html).toContain("&lt;/span&gt;");
+    expect(html).toContain("</div>");
+  });
+
   it("白名单标签也受协议约束（内联 a[href]）", () => {
     expect(render('<a href="https://ok.example/x">ok</a>')).toBe(
       '<p><a href="https://ok.example/x">ok</a></p>\n',
@@ -184,6 +202,13 @@ describe("块级 raw HTML 与注释", () => {
 
   it("块内文本的实体与 `<` 保持安全：`&amp;` 原样、无法识别的 `<` 转义", () => {
     expect(render("<div>\nA &amp; B < 3\n</div>")).toBe("<div>\nA &amp; B &lt; 3\n</div>");
+  });
+
+  it("块级未闭合 `<!--` 不吞掉余下内容（按文本转义，后续标签照常处理）", () => {
+    const html = render("<div>\ntext <!-- unterminated\nmore text\n</div>");
+    expect(html).toBe("<div>\ntext &lt;!-- unterminated\nmore text\n</div>");
+    expect(html).toContain("more text");
+    expect(html).toContain("</div>");
   });
 
   it("注释不进入生产 HTML 的视觉正文（行内与块级）", () => {

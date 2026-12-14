@@ -12,6 +12,7 @@ import type {
 } from "../tokens/types.ts";
 import { defaultCalloutTitle } from "@md-editor/plugin-sdk/callout";
 import { createEntityAwareLinkExtension } from "./link-entities.ts";
+import { classifyRawHtmlTag, INLINE_HTML_TAGS, isTagfilterBlockedTag } from "../html/raw-html.ts";
 
 /**
  * Extracts first Heading 1 from Markdown as document title
@@ -204,6 +205,11 @@ const markedLexer = createMarkedLexer();
  */
 interface InlineContext {
   readonly inTableCell?: boolean;
+  /**
+   * 是否对文本令牌做实体解码（默认 true）。自动链接 / GFM 裸 URL 的可见文本是**字面 URL**
+   * （CommonMark §6.5：autolink 内不识别实体），必须关闭解码，否则可见文本与 href 会分叉。
+   */
+  readonly decodeEntities?: boolean;
 }
 
 /**
@@ -232,21 +238,24 @@ function convertInlineTokens(
 
   for (const t of tokens) {
     switch (t.type) {
-      case "text":
-        // CommonMark §2.5：实体引用在**语义层**解码一次（文本输出时仍照常转义）。
+      case "text": {
+        // CommonMark §2.5：实体引用在**语义层**解码一次（渲染文本输出时仍照常转义）。
         // marked 的文本令牌保留实体原文（`&amp;`），直接 escape 会变成 `&amp;amp;`；
         // 代码跨度/块不走这条路径，反斜杠转义（`\&`）也已由 marked 拆成 escape 令牌，不受影响。
+        // 自动链接 / GFM 裸 URL 的文本是字面 URL：不解析实体（与 href 保持一致）。
+        const text = (t as Tokens.Text).text;
         result.push({
           type: "text",
           raw: t.raw,
-          text: decodeMarkdownEntities((t as Tokens.Text).text),
+          text: context.decodeEntities === false ? text : decodeMarkdownEntities(text),
         });
         break;
+      }
       case "strong":
         result.push({
           type: "bold",
           raw: t.raw,
-          text: decodeMarkdownEntities((t as Tokens.Strong).text),
+          text: (t as Tokens.Strong).text,
           tokens: convertInlineTokens((t as Tokens.Strong).tokens, context),
         });
         break;
@@ -254,7 +263,7 @@ function convertInlineTokens(
         result.push({
           type: "italic",
           raw: t.raw,
-          text: decodeMarkdownEntities((t as Tokens.Em).text),
+          text: (t as Tokens.Em).text,
           tokens: convertInlineTokens((t as Tokens.Em).tokens, context),
         });
         break;
@@ -262,7 +271,7 @@ function convertInlineTokens(
         result.push({
           type: "strikethrough",
           raw: t.raw,
-          text: decodeMarkdownEntities((t as Tokens.Del).text),
+          text: (t as Tokens.Del).text,
           tokens: convertInlineTokens((t as Tokens.Del).tokens, context),
         });
         break;
@@ -271,7 +280,7 @@ function convertInlineTokens(
         result.push({
           type: "highlight",
           raw: hToken.raw,
-          text: decodeMarkdownEntities(hToken.text),
+          text: hToken.text,
           tokens: convertInlineTokens(hToken.tokens, context),
         });
         break;
@@ -294,13 +303,19 @@ function convertInlineTokens(
       }
       case "link": {
         const link = t as Tokens.Link;
+        // 自动链接（`<https://…>`）与 GFM 裸 URL 的原文不含 `[`：它们的文本是字面 URL，
+        // 不参与实体解码（CommonMark §6.5；否则可见文本解码、href 不解码会分叉）。
+        const literalLink = !link.raw.includes("[");
+        const linkContext: InlineContext = literalLink
+          ? { ...context, decodeEntities: false }
+          : context;
         result.push({
           type: "link",
           raw: link.raw,
           href: link.href,
           title: link.title ?? undefined,
           text: link.text,
-          tokens: convertInlineTokens(link.tokens, context),
+          tokens: convertInlineTokens(link.tokens, linkContext),
         });
         break;
       }
@@ -364,7 +379,47 @@ function convertInlineTokens(
     }
   }
 
+  balanceInlineHtmlTokens(result);
   return result;
+}
+
+/**
+ * 行内 HTML 开闭配对（同一内联令牌数组内，按源顺序栈匹配）：
+ * - 白名单行内子集之外（含块级 `div`/`pre`/`p`…）、错配、未闭合的开/闭标签一律降级成文本令牌
+ *   （发射时转义显示），绝不把游离的 `</div>` 或未闭合的 `<pre>` 放给生产 HTML；
+ * - 注释 / 声明不参与配对（注释在发射时剔除，声明按文本转义）。
+ */
+function balanceInlineHtmlTokens(tokens: InlineToken[]): void {
+  const openStack: Array<{ name: string; index: number }> = [];
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    if (!token || token.type !== "inline_html") continue;
+    const classification = classifyRawHtmlTag(token.raw);
+    if (!classification) {
+      tokens[index] = { type: "text", raw: token.raw, text: token.raw };
+      continue;
+    }
+    if (classification.kind === "comment" || classification.kind === "declaration") {
+      continue;
+    }
+    // GFM tagfilter 黑名单交给发射器按“只把开头 < 换成 &lt;”精确改写（GFM 例 657）。
+    if (isTagfilterBlockedTag(classification.name)) continue;
+    if (!INLINE_HTML_TAGS.has(classification.name)) {
+      tokens[index] = { type: "text", raw: token.raw, text: token.raw };
+      continue;
+    }
+    if (classification.kind === "open") {
+      openStack.push({ name: classification.name, index });
+      continue;
+    }
+    if (classification.kind === "selfClosing") continue;
+    const top = openStack.at(-1);
+    if (!top || top.name !== classification.name) {
+      tokens[index] = { type: "text", raw: token.raw, text: token.raw };
+      continue;
+    }
+    openStack.pop();
+  }
 }
 
 /**
@@ -443,15 +498,14 @@ function convertBlockTokens(
     switch (t.type) {
       case "heading": {
         const h = t as Tokens.Heading;
-        // 标题的可见文本（salt 与 `data-heading-text` 的源）：实体同样只在语义层解一次，
-        // 否则 `# A&amp;B` 的锚点会按字面 `amp` 算。”
-        const headingText = decodeMarkdownEntities(h.text);
-        const plain = headingText.replace(/<[^>]+>/g, "").trim();
+        // 标题的 `.text` 与其它令牌一致保留源码拼写；锚点/可见文本（slug、`data-heading-text`）
+        // 按「先剥离真实 HTML 标签，再解实体」计算 —— 反过来会把实体写出的 `<b>` 当标签删掉。
+        const plain = decodeMarkdownEntities(h.text.replace(/<[^>]+>/g, "")).trim();
         result.push({
           type: "heading",
           raw: h.raw,
           level: h.depth as 1 | 2 | 3 | 4 | 5 | 6,
-          text: headingText,
+          text: h.text,
           id: allocateSlug(plain),
           tokens: convertInlineTokens(h.tokens),
         });

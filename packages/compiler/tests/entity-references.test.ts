@@ -161,6 +161,37 @@ describe("链接目的地与标题的实体解码", () => {
     );
   });
 
+  it("嵌套在引用块 / 列表项里的引用式定义同样解码", () => {
+    for (const markdown of ["> [r]: a&amp;b\n\n[x][r]", "- [r]: a&amp;b\n\n[x][r]"]) {
+      const html = render(markdown);
+      const href = /<a href="([^"]*)"/u.exec(html)?.[1];
+      expect(href).toBe("a&amp;b");
+    }
+  });
+
+  it("自动链接 / GFM 裸 URL 的字面 URL 不解析实体（文本与 href 一致，CommonMark §6.5）", () => {
+    const autolink = render("<https://a.com/?a=1&amp;b=2>");
+    expect(autolink).toContain('href="https://a.com/?a=1&amp;amp;b=2"');
+    expect(autolink).toContain(">https://a.com/?a=1&amp;amp;b=2</a>");
+    const bare = render("www.example.com/a?b=1&amp;c=2");
+    expect(bare).toContain('href="http://www.example.com/a?b=1&amp;amp;c=2"');
+    expect(bare).toContain(">www.example.com/a?b=1&amp;amp;c=2</a>");
+  });
+
+  it("Markdown 链接与图片执行同一 URL 策略：越界 scheme 与协议相对不落 href/src", () => {
+    // tel:/ftp:/sms: 与协议相对此前可导出，现与编辑区 `isSafeLinkTarget` 同规收紧（写入 changeset）
+    for (const markdown of ["[x](tel:+1)", "[y](ftp://x)", "[z](sms:1)", "[w](//cdn/x)"]) {
+      const html = render(markdown);
+      expect(html).not.toContain("href=");
+      expect(html).toContain("</a>");
+    }
+    expect(render("![i](&#106;avascript:alert(1))")).not.toContain("src=");
+    expect(render("![i](data:image/svg+xml,x)")).not.toContain("src=");
+    expect(render("![i](//cdn/a.png)")).not.toContain("src=");
+    expect(render("![i](data:image/png;base64,AAA)")).toContain('src="data:image/png;base64,AAA"');
+    expect(render("![i](/ok.png)")).toContain('src="/ok.png"');
+  });
+
   it("标题里的实体解码不影响链接文本的实体解码", () => {
     const html = render('[a&amp;b](/u "t&amp;t")');
     expect(html).toContain(">a&amp;b</a>");
@@ -174,6 +205,17 @@ describe("标题文本与锚点的实体语义", () => {
     expect(html).toContain('data-heading-text="A&amp;B"');
     // 锚点按可见文本（`&` 是符号被丢弃）计算，不含字面 `amp`。
     expect(html).toContain('id="ab"');
+  });
+
+  it("实体写出的尖括号在标题里是文本，不被当作 HTML 标签剥掉（先剥标签再解实体）", () => {
+    const { html } = renderStaticHtml("# A &lt;b&gt; B", { includeMarkers: false });
+    expect(html).toContain('data-heading-text="A &lt;b&gt; B"');
+    expect(html).toContain('id="a-b"');
+    const onlyTag = renderStaticHtml("# &lt;script&gt;", { includeMarkers: false }).html;
+    expect(onlyTag).toContain('data-heading-text="&lt;script&gt;"');
+    // 真实 HTML 标签仍被剥离（既有行为不变）
+    const realTag = renderStaticHtml("# A <b>B</b> C", { includeMarkers: false }).html;
+    expect(realTag).toContain('data-heading-text="A B C"');
   });
 
   it("token 树里文本 token 是解码后的语义文本", () => {

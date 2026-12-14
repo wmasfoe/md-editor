@@ -6,6 +6,7 @@ import type { StaticCustomRenderer } from "./custom-renderer.ts";
 import { generateLegacyHeadingSlug } from "../parser/tokenizer.ts";
 import { rewriteRawHtml } from "../html/raw-html.ts";
 import { decideSafeUrlAttribute } from "@md-editor/shared/html-safety";
+import { decodeMarkdownEntities } from "@md-editor/shared/html-entities";
 
 const defaultThematicBreak = () => "<hr />\n";
 
@@ -169,7 +170,7 @@ export function emitHtml(tokens: StaticToken[], options: EmitHtmlOptions = {}): 
         // 行内 raw HTML：GFM tagfilter + 白名单清洗（与块级 html_block 同一策略）。
         // 白名单标签（br / kbd / u / span / strong / em / sup / sub / del …）按 HTML 输出，
         // 其余降级为字面文本，注释不进入正文。**不得**再 escape 一次结果。
-        return rewriteRawHtml(token.raw);
+        return rewriteRawHtml(token.raw, "inline");
 
       case "inline_code": {
         const next = () => {
@@ -211,7 +212,11 @@ export function emitHtml(tokens: StaticToken[], options: EmitHtmlOptions = {}): 
         const next = () => {
           const altAttr = token.alt ? ` alt="${escapeHtml(token.alt)}"` : "";
           const titleAttr = token.title ? ` title="${escapeHtml(token.title)}"` : "";
-          return `<img src="${escapeHtml(token.href)}"${altAttr}${titleAttr} />`;
+          // 与 raw HTML `<img src>` 同一 URL 策略：实体解码把 `&#106;avascript:` 变成真
+          // scheme 时不输出 src（`data:image/svg+xml` 等拒绝项同样不落 src）。
+          const srcAllowed = decideSafeUrlAttribute("src", token.href, (value) => value) === "keep";
+          const srcAttr = srcAllowed ? ` src="${escapeHtml(token.href)}"` : "";
+          return `<img${srcAttr}${altAttr}${titleAttr} />`;
         };
         return custom?.image ? custom.image(token, next) : next();
       }
@@ -228,7 +233,8 @@ export function emitHtml(tokens: StaticToken[], options: EmitHtmlOptions = {}): 
           const inner = token.tokens
             ? token.tokens.map(renderInline).join("")
             : escapeHtml(token.text);
-          const plainText = token.text.replace(/<[^>]+>/g, "").trim();
+          // 先剥离真实 HTML 标签再解实体：实体写出的 `<b>` 是文本，不能当标签删掉。
+          const plainText = decodeMarkdownEntities(token.text.replace(/<[^>]+>/g, "")).trim();
           const idAttr = token.id ? ` id="${escapeHtml(token.id)}"` : "";
           const legacySlug = generateLegacyHeadingSlug(plainText);
           // 只在「与自身 id 不同」「不与任何标题的真实 id 冲突」「尚未输出过同名别名」
@@ -351,7 +357,7 @@ export function emitHtml(tokens: StaticToken[], options: EmitHtmlOptions = {}): 
       case "html_block": {
         // 块级 raw HTML 不再直通：与行内同一条重写路径（tagfilter + 白名单清洗 + 注释剔除），
         // 否则 `<script>`/`<iframe>` 块会原样执行，`<div class=… onclick=…>` 也会原样放行。
-        const next = () => rewriteRawHtml(token.text);
+        const next = () => rewriteRawHtml(token.text, "block");
         return custom?.htmlBlock ? custom.htmlBlock(token, next) : next();
       }
 

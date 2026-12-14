@@ -33,6 +33,45 @@ import {
 } from "@md-editor/shared/html-safety";
 import { escapeHtml } from "../emitter/highlight-code.ts";
 
+/**
+ * 行内 raw HTML 允许的安全子集（D5 白名单 ∩ 行内短语语义）。
+ *
+ * 块级结构标签（`p`/`div`/`h1`-`h6`/`blockquote`/`pre`/`ul`/`ol`/`li`/`hr`）只在 `html_block`
+ * 路径放行：写进段落里的 `</div>`、`<pre>` 会关掉导出模板的容器或把余下文档吞进预格式块，
+ * 必须在行内上下文降级成文本（与编辑区 `INLINE_PROJECTION_TAGS` 同一边界，另加 `a`/`img`/`code`）。
+ */
+export const INLINE_HTML_TAGS: ReadonlySet<string> = new Set([
+  "a",
+  "b",
+  "br",
+  "code",
+  "del",
+  "em",
+  "i",
+  "img",
+  "kbd",
+  "mark",
+  "s",
+  "small",
+  "span",
+  "strong",
+  "sub",
+  "sup",
+  "u",
+]);
+
+/** HTML 空元素（无闭合标签；平衡栈不压入）。 */
+const VOID_HTML_TAGS: ReadonlySet<string> = new Set(["br", "hr", "img"]);
+
+/** 重写上下文：行内单标签与块级整块共享同一规则，但允许的标签集合不同。 */
+export type RawHtmlMode = "inline" | "block";
+
+/** 行内 HTML 令牌的分类（供 tokenizer 做开闭配对，与重写器共用同一份解析）。 */
+export interface RawHtmlTagClassification {
+  readonly kind: "open" | "end" | "selfClosing" | "comment" | "declaration";
+  readonly name: string;
+}
+
 /** GFM tagfilter 黑名单（与 cmark-gfm `extensions/tagfilter.c` 逐项一致）。 */
 const TAGFILTER_BLOCKED_TAGS: ReadonlySet<string> = new Set([
   "title",
@@ -45,6 +84,11 @@ const TAGFILTER_BLOCKED_TAGS: ReadonlySet<string> = new Set([
   "script",
   "plaintext",
 ]);
+
+/** 是否命中 GFM tagfilter 黑名单（行内/块级共用；tokenizer 需据此把标签原样交给发射器改写）。 */
+export function isTagfilterBlockedTag(name: string): boolean {
+  return TAGFILTER_BLOCKED_TAGS.has(name.toLowerCase());
+}
 
 interface RawHtmlAttribute {
   readonly name: string;
@@ -69,7 +113,9 @@ const WHITESPACE_PATTERN = /\s/u;
  * 文本节点（HTML 块里标签之间的内容）按原样输出——那是 HTML 源码文本，实体与空白由浏览器
  * 处理；只有无法识别为标签的 `<` 会被转义成 `&lt;`（fail-closed）。
  */
-export function rewriteRawHtml(raw: string): string {
+export function rewriteRawHtml(raw: string, mode: RawHtmlMode = "block"): string {
+  const allowedTags = mode === "inline" ? INLINE_HTML_TAGS : null;
+  const openStack: string[] = [];
   let output = "";
   let cursor = 0;
   while (cursor < raw.length) {
@@ -85,17 +131,35 @@ export function rewriteRawHtml(raw: string): string {
       cursor = next + 1;
       continue;
     }
-    output += renderHtmlToken(token);
+    output += renderHtmlToken(token, { mode, allowedTags, openStack });
     cursor = token.end;
   }
   return output;
 }
 
+/**
+ * 对单个行内 HTML 令牌做分类（tokenizer 用它做开闭配对；与重写器共享同一解析）。
+ * 不是标签（无法识别 / 未闭合）时返回 null。
+ */
+export function classifyRawHtmlTag(raw: string): RawHtmlTagClassification | null {
+  const token = readHtmlToken(raw, 0);
+  if (!token || token.end !== raw.length) return null;
+  if (token.kind === "comment") return { kind: "comment", name: "" };
+  if (token.kind === "declaration") return { kind: "declaration", name: "" };
+  if (token.kind === "end") return { kind: "end", name: token.name };
+  if (token.selfClosing || VOID_HTML_TAGS.has(token.name)) {
+    return { kind: "selfClosing", name: token.name };
+  }
+  return { kind: "open", name: token.name };
+}
+
 /** 识别 `start` 处开始的 HTML 令牌；不是标签时返回 null（调用方转义该 `<`）。 */
 function readHtmlToken(source: string, start: number): RawHtmlToken | null {
   if (source.startsWith("<!--", start)) {
+    // 未闭合的 `<!--` 不是注释令牌：交回调用方把 `<` 转义，绝不吞掉块内余下内容。
     const close = source.indexOf("-->", start + 4);
-    const end = close === -1 ? source.length : close + 3;
+    if (close === -1) return null;
+    const end = close + 3;
     return {
       kind: "comment",
       name: "",
@@ -107,12 +171,13 @@ function readHtmlToken(source: string, start: number): RawHtmlToken | null {
   }
   if (source.startsWith("<![CDATA[", start)) {
     const close = source.indexOf("]]>", start + 9);
-    const end = close === -1 ? source.length : close + 3;
-    return declarationToken(source, start, end);
+    if (close === -1) return null;
+    return declarationToken(source, start, close + 3);
   }
   if (source.startsWith("<!", start) || source.startsWith("<?", start)) {
     const close = source.indexOf(">", start + 2);
-    return declarationToken(source, start, close === -1 ? source.length : close + 1);
+    if (close === -1) return null;
+    return declarationToken(source, start, close + 1);
   }
   const afterBracket = start + 1;
   if (source[afterBracket] === "/") {
@@ -236,7 +301,13 @@ function parseAttributes(source: string): readonly RawHtmlAttribute[] {
   return attributes;
 }
 
-function renderHtmlToken(token: RawHtmlToken): string {
+interface RenderContext {
+  readonly mode: RawHtmlMode;
+  readonly allowedTags: ReadonlySet<string> | null;
+  readonly openStack: string[];
+}
+
+function renderHtmlToken(token: RawHtmlToken, context: RenderContext): string {
   if (token.kind === "comment") {
     // 注释是作者笔记，不是可渲染内容：不进入生产 HTML 的视觉正文。
     return "";
@@ -247,16 +318,28 @@ function renderHtmlToken(token: RawHtmlToken): string {
   if (TAGFILTER_BLOCKED_TAGS.has(token.name)) {
     return escapeTagFilteredTag(token.raw);
   }
-  if (!isAllowedHtmlTag(token.name)) {
+  const allowedByMode = context.allowedTags ? context.allowedTags.has(token.name) : true;
+  if (!allowedByMode || !isAllowedHtmlTag(token.name)) {
     return escapeHtml(token.raw);
   }
   if (token.kind === "end") {
+    // 块级上下文里只放行「本块内已输出过对应开标签」的闭标签：游离的 `</div>` 会关掉导出
+    // 模板容器或提前结束外层元素。行内上下文的配对由 tokenizer 的平衡栈保证。
+    if (context.mode === "block") {
+      if (context.openStack.at(-1) !== token.name) {
+        return escapeHtml(token.raw);
+      }
+      context.openStack.pop();
+    }
     return `</${token.name}>`;
   }
   const attributes = renderAllowedAttributes(token.name, token.attributes);
   if (attributes === null) {
     // 协议兜底（与编辑区 exclusiveFilter 同规）：整标签剔除，按文本展示原文。
     return escapeHtml(token.raw);
+  }
+  if (!token.selfClosing && !VOID_HTML_TAGS.has(token.name)) {
+    context.openStack.push(token.name);
   }
   return `<${token.name}${attributes}${token.selfClosing ? " /" : ""}>`;
 }

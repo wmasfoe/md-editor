@@ -26,12 +26,12 @@
 - `decodeMarkdownEntities(text)` — CommonMark 语义，供编译器 tokenizer 与编辑区投影使用；
 - `decodeHtmlAttributeValue(value)` — **浏览器属性语义**（数字引用可不带分号、遗留命名引用也解）。只用于 raw HTML 属性的安全判定，不可用于正文语义。
 
-为什么独立子入口：完整 HTML5 命名实体表（约 26 KB 原始 / 11 KB gzip）不能让只用 `ok`/`err`、`slugifyHeading` 的消费者承担。解码器来自 `entities` 的 `decodeHTMLStrict`（成熟实现），仓库不自行维护实体表。
+为什么独立子入口：完整 HTML5 命名实体表（约 26 KB 原始 / 11 KB gzip）不能让只用 `ok`/`err`、`slugifyHeading` 的消费者承担；`shared` 主入口与不引用该子入口的消费者零增量，**但编辑区的实体投影本身需要同步解码器**，所以桌面 boot bundle 会包含实体表（`pnpm test:bundle` 的 boot gzip 基线随之刷新：+21.6 KB），这是有意取舍而非泄漏到无关入口。解码器来自 `entities` 的 `decodeHTMLStrict`（成熟实现），仓库不自行维护实体表。
 
-### 编译器的两处落点
+### 编译器的落点
 
-1. **文本 / 标题文本**（`parser/tokenizer.ts`）：`decodeMarkdownEntities` 后再由 emitter `escapeHtml`。`escape` 令牌（反斜杠转义产物）**不**解码。
-2. **链接目的地与标题**（`parser/link-entities.ts`）：不能对 marked 的 `href`/`title` 再解一次 —— marked 已先去反斜杠转义，二次解码会把 `[x](a\&amp;b)` 错成 `a&b`，并可能把实体拼出的 `javascript&#58;` 变成可执行 scheme。做法是用 marked 的规则正则取回**原文切片**，单趟按「转义 → 实体」扫描；扫描前用「只去转义」的结果与 marked 产物核对，不一致就退回不解码（fail-safe）。
+1. **文本 / 标题文本**（`parser/tokenizer.ts`）：`decodeMarkdownEntities` 后再由 emitter `escapeHtml`。`escape` 令牌（反斜杠转义产物）**不**解码。令牌的 `.text` 字段保持源码拼写（与 `.raw` 同口径，供结构化消费者）；渲染用的解码发生在文本令牌上，标题的 slug / `data-heading-text` 先剥真实 HTML 标签再解实体（`# A &lt;b&gt; B` 的 `<b>` 是文本，不能当标签删掉）。自动链接与 GFM 裸 URL 的文本/目的地是字面 URL（CommonMark §6.5，不识别实体），不走解码，避免可见文本与 href 分叉。
+2. **链接目的地与标题**（`parser/link-entities.ts`）：不能对 marked 的 `href`/`title` 再解一次 —— marked 已先去反斜杠转义，二次解码会把 `[x](a\&amp;b)` 错成 `a&b`，并可能把实体拼出的 `javascript&#58;` 变成可执行 scheme。做法是用 marked 的规则正则取回**原文切片**，单趟按「转义 → 实体」扫描；扫描前用「只去转义」的结果与 marked 产物核对，不一致就退回不解码（fail-safe）。引用式定义的查找要**递归**下钻 blockquote / 列表项等嵌套容器（合法定义位置）。
 
 ### 编辑区的落点
 
@@ -58,11 +58,13 @@
 
 ### 生产 HTML 的落点
 
-`packages/compiler/src/html/raw-html.ts`（纯字符串、**无 DOM**，Node / Worker / Quick Look 同步可跑）：
+`packages/compiler/src/html/raw-html.ts`（纯字符串、**无 DOM**，Node / Worker / Quick Look 同步可跑；行内与块级共用重写器，但允许的标签集合不同）：
 
 1. **GFM tagfilter**：`title`/`textarea`/`style`/`xmp`/`iframe`/`noembed`/`noframes`/`script`/`plaintext`（大小写不敏感）只把开头 `<` 换成 `&lt;`，其余字符保留（与 GFM #657 期望输出逐字一致），同时转义 `&` 与后续 `<` 防在文本语境里复活。
+   - **行内上下文只放行行内子集**（`INLINE_HTML_TAGS`：`a b br code del em i img kbd mark s small span strong sub sup u`），块级结构标签（`div`/`p`/`pre`/`h1`-`h6`/`blockquote`/`ul`/`ol`/`li`/`hr`）只在 `html_block` 路径放行；`</div>`、`<pre>` 写进段落必须降级为文本，否则会提前关掉导出模板容器或把余下文档吞进预格式块；
+   - **配对**：行内由 tokenizer 的平衡栈校验（游离闭标签、错配降级为文本；未闭合的开标签按 CommonMark/GFM #657 保持原样）；块级只输出本块内已开过的闭标签。
 2. **白名单**：白名单外标签整标签按文本转义（作者能看到没被放行、也不丢内容）；白名单标签只保留登记且未被拒绝的属性；`href`/`src` 走 `decideSafeUrlAttribute`；`data:image/svg+xml` 类整标签剔除。
-3. **注释**（`<!-- … -->`）不进入生产 HTML 的视觉正文；声明/PI 按文本转义。
+3. **注释**（`<!-- … -->`）不进入生产 HTML 的视觉正文（只有找到 `-->` 才按注释吞并；未闭合的 `<!--` 按文本转义，绝不吞掉块内余下内容）；声明/PI 按文本转义。
 4. 调用点：emitter 的 `html_block` 与新增的 `inline_html` 令牌（`parser/tokenizer.ts` 在非表格单元格上下文把 marked 的 `html` 令牌映射为 `inline_html`）。代码块/代码跨度不经过本路径。
 
 ### 编辑区的落点
@@ -71,9 +73,15 @@
 
 - 只投影**无属性 + 白名单安全子集**（`br`/`kbd`/`u`/`s`/`del`/`sup`/`sub`/`small`/`mark`/`strong`/`em`/`b`/`i`/`span`）；
 - 成对标签按**同一内联容器**内的栈配对，错配 / 未闭合不投影（fail-closed）；`<br>` 三种拼写直接呈现换行；
-- 光标/选区触及整对即恢复源码，外层显形带动内层；
+- 配对**以整个内联容器（父节点）为单位收集**，不按可见区裁剪：一对标签跨出视口时，只露开标签或闭标签一侧也保持完整投影（否则会露出 `</u>` 源码并丢样式）；
+- 光标/选区触及整对即恢复源码，外层显形带动内层；外层未闭合时内层（含 `<br>`）不投影；
 - 带属性、白名单外、危险标签**一律保留源码且不执行**；`<a href>`/`<img src>` 不投影（不在可编辑区引入外部资源）；
 - 表格单元格规则不变：只有无属性 `<br>` 的三种拼写算换行，其余仍是转义文本（表格 worker 消费同一规则，本模块不碰表格）。
+
+### Markdown 链接 / 图片也过同一 URL 策略
+
+`html-emitter.ts` 的 `link` 与 `image` 分支对已解码的 `href` / `src` 调用 `decideSafeUrlAttribute`（与 raw HTML 同一份判定）：
+`tel:`/`ftp:`/`sms:`/协议相对 `//` 不再输出 `href`/`src`，实体混淆或 `data:image/svg+xml` 目的地被丢弃。这是从「导出原样输出」有意收紧到 `isSafeLinkTarget` 口径，已写入 changeset。
 
 ## 3. 改这块之前的检查清单
 

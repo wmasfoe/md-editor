@@ -83,6 +83,27 @@ describe("行内 HTML 投影的范围与配对", () => {
     expect(projections("K</kbd>")).toHaveLength(0);
   });
 
+  it("未闭合外层里的 `<br>` 不投影（与未闭合不投影的约定一致）", () => {
+    expect(projections("<u><br>x")).toHaveLength(0);
+    // 外层闭合时 `<br>` 照常投影
+    const ok = projections("<u><br>x</u>");
+    expect(ok.map((item) => item.name)).toEqual(["u", "br"]);
+  });
+
+  it("成对标签跨出可见区时仍按整个内联容器收集（只露闭标签一侧也不半截显形）", () => {
+    const doc = "start <u>long text</u> end";
+    const state = createState(doc, 0);
+    const from = doc.indexOf("</u>");
+    const items = collectInlineHtmlProjections(state, from, doc.length);
+    const underline = items.find((item) => item.name === "u");
+    expect(underline).toBeDefined();
+    expect(underline!.open).toEqual({ from: 6, to: 9 });
+    expect(underline!.close).toEqual({ from: 18, to: 22 });
+    // 只露开标签一侧同样能拿到整对
+    const left = collectInlineHtmlProjections(state, 0, 9).find((item) => item.name === "u");
+    expect(left).toBeDefined();
+  });
+
   it("嵌套白名单标签各自成对", () => {
     const doc = "<kbd><u>x</u></kbd>";
     const items = projections(doc);
@@ -114,6 +135,21 @@ describe("光标进入恢复源码", () => {
     const items = projections(doc, outerContent);
     expect(items.find((item) => item.name === "u")?.active).toBe(true);
     expect(items.find((item) => item.name === "kbd")?.active).toBe(true);
+  });
+
+  it("跨可见区的一对在闭标签侧仍完整呈现（不露出 `</u>` 源码）", () => {
+    const doc = "start <u>long text</u> end";
+    const state = createState(doc, 0);
+    const closeStart = doc.indexOf("</u>");
+    const items = collectInlineHtmlProjections(state, closeStart, doc.length);
+    const decorations = buildInlineHtmlDecorations(items);
+    // 开闭标记都被替换隐藏 + 内容有样式 mark；可见区外的开标签替换不影响渲染
+    expect(decorations.size).toBeGreaterThanOrEqual(3);
+    let markClass = "";
+    decorations.between(0, doc.length, (_from, _to, value) => {
+      if (typeof value.spec.class === "string") markClass = value.spec.class;
+    });
+    expect(markClass).toContain("cm-md-inline-html--u");
   });
 
   it("范围选区覆盖标签即激活", () => {

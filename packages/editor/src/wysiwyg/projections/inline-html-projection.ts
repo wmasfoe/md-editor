@@ -151,32 +151,63 @@ export function collectInlineHtmlProjections(
   for (const tags of groups.values()) {
     projections.push(...projectGroup(state, tags));
   }
-  return projections.toSorted((left, right) => left.open.from - right.open.from);
+  return projections
+    .filter((projection) => overlapsRange(projection, start, end))
+    .toSorted((left, right) => left.open.from - right.open.from);
 }
 
+/**
+ * 配对必须以**整个内联容器（父节点）**为单位收集，不能只看可见区：
+ * 一对 `<u>`/`</u>` 跨出视口时，只收集可见一侧会得到 0 条投影 —— 滚动到只露闭标签时
+ * 源码 `</u>` 会露出来、内容样式也丢。先找出可见区触及的 `HTMLTag` 的父节点，
+ * 再把每个父节点的全部子标签收进来配对。
+ */
 function collectTagsByParent(
   state: EditorState,
   from: number,
   to: number,
 ): Map<SyntaxNode, ParsedInlineHtmlTag[]> {
-  const groups = new Map<SyntaxNode, ParsedInlineHtmlTag[]>();
   const tree = syntaxTree(state);
+  const parentKeys = new Map<string, SyntaxNode>();
   tree.iterate({
     from,
     to,
     enter(node) {
       if (node.name !== "HTMLTag") return;
       const parent = node.node.parent;
-      if (!parent) return;
-      const raw = state.sliceDoc(node.from, node.to);
-      const parsed = parseInlineHtmlTag(raw, { from: node.from, to: node.to });
-      if (!parsed) return;
-      const list = groups.get(parent);
-      if (list) list.push(parsed);
-      else groups.set(parent, [parsed]);
+      if (parent) parentKeys.set(nodeKey(parent), parent);
     },
   });
+  const groups = new Map<SyntaxNode, ParsedInlineHtmlTag[]>();
+  for (const parent of parentKeys.values()) {
+    const key = nodeKey(parent);
+    tree.iterate({
+      from: parent.from,
+      to: parent.to,
+      enter(node) {
+        if (node.name !== "HTMLTag") return;
+        const childParent = node.node.parent;
+        if (!childParent || nodeKey(childParent) !== key) return;
+        const raw = state.sliceDoc(node.from, node.to);
+        const parsed = parseInlineHtmlTag(raw, { from: node.from, to: node.to });
+        if (!parsed) return;
+        const list = groups.get(parent);
+        if (list) list.push(parsed);
+        else groups.set(parent, [parsed]);
+      },
+    });
+  }
   return groups;
+}
+
+/** 语法树节点身份键：同一节点的不同包装实例对象身份不同，必须用位置+名字比较。 */
+function nodeKey(node: SyntaxNode): string {
+  return `${node.from}:${node.to}:${node.name}`;
+}
+
+function overlapsRange(projection: InlineHtmlProjection, from: number, to: number): boolean {
+  const end = projection.close?.to ?? projection.open.to;
+  return projection.open.from <= to && end >= from;
 }
 
 function projectGroup(
@@ -221,8 +252,10 @@ function projectGroup(
     pairs.push(pair);
   }
 
+  // 外层未闭合（frame.pair 仍为 null）时，内层标签/换行不投影：保留源码，不做半截呈现。
+  const validPairs = pairs.filter((pair) => ancestorsClosed(pair.frame));
   // 外层显形时内层一并显形：否则会出现「外层源码可见、内层标签被隐藏」的半截呈现。
-  for (const pair of pairs) {
+  for (const pair of validPairs) {
     for (let frame = pair.frame; frame; frame = frame.parent) {
       if (frame.pair?.active) {
         pair.active = true;
@@ -230,7 +263,14 @@ function projectGroup(
       }
     }
   }
-  return pairs.map(toProjection);
+  return validPairs.map(toProjection);
+}
+
+function ancestorsClosed(frame: PairFrame | null): boolean {
+  for (let current = frame; current; current = current.parent) {
+    if (current.pair === null) return false;
+  }
+  return true;
 }
 
 function toProjection(pair: PendingPair): InlineHtmlProjection {

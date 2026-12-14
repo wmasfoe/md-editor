@@ -217,6 +217,30 @@ test.describe("生产 HTML（exportDocumentHtml）与浏览器渲染", () => {
     expect(await page.locator("p", { hasText: "A&B &amp; ©" }).count()).toBe(1);
   });
 
+  test("行内块级标签与游离闭标签降级为文本，导出结构不被关闭或吞并", async ({ page }) => {
+    const html = await exportHtml(
+      "A</div>B\n\nnext para\n\nA<pre>B\n\nA<div>B</div>C\n\nA<u>x</u>B\n",
+    );
+    expect(html).not.toMatch(/<p>[^<]*<\/div>/u);
+    expect(html).toContain("<p>A&lt;/div&gt;B</p>");
+    expect(html).toContain("<p>A&lt;pre&gt;B</p>");
+    expect(html).toContain("<p>A&lt;div&gt;B&lt;/div&gt;C</p>");
+    expect(html).toContain("<p>A<u>x</u>B</p>");
+
+    await page.setContent(html);
+    // `#content` 容器仍包住后续段落：游离 `</div>` 没有关掉导出容器。
+    const nextInContent = await page.evaluate(() => {
+      const content = document.querySelector("#content");
+      if (!content) return false;
+      return [...content.querySelectorAll("p")].some((p) => p.textContent === "next para");
+    });
+    expect(nextInContent).toBe(true);
+    // 段落里没有真 `<pre>`/`<div>` 元素（`<pre>` 否则会把后续文档吞进预格式块）。
+    expect(await page.evaluate(() => document.querySelectorAll("p pre, p div, p p").length)).toBe(
+      0,
+    );
+  });
+
   test("两种硬换行拼法导出都是 <br />", async ({ page }) => {
     for (const markdown of ["A\\\nB\n", "A  \nB\n"]) {
       const html = await exportHtml(markdown);

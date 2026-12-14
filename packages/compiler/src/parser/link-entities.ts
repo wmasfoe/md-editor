@@ -28,7 +28,7 @@
  */
 
 import { decodeMarkdownEntities } from "@md-editor/shared/html-entities";
-import type { MarkedExtension, Tokens, TokensList } from "marked";
+import type { MarkedExtension, Token, Tokens, TokensList } from "marked";
 
 /** ASCII 标点（CommonMark §2.4 可作为反斜杠转义对象的 32 个字符）。 */
 const ASCII_PUNCTUATION_PATTERN = /[\u0021-\u002F\u003A-\u0040\u005B-\u0060\u007B-\u007E]/u;
@@ -176,13 +176,47 @@ function isEscapedAt(source: string, index: number): boolean {
   return backslashes % 2 === 1;
 }
 
-/** 在块级令牌流里按标签找第一条链接定义（marked 只登记同名标签的第一次定义）。 */
-function findDefinition(tokens: TokensList, label: string): Tokens.Def | null {
-  for (const token of tokens) {
-    if (token.type !== "def") continue;
-    const definition = token as Tokens.Def;
-    if (normalizeReferenceLabel(definition.tag ?? "") === label) {
-      return definition;
+/**
+ * 在块级令牌流里按标签找第一条链接定义（marked 只登记同名标签的第一次定义）。
+ *
+ * 定义可以写在 blockquote / 列表项里（合法 CommonMark 位置），marked 会把 `def` 令牌
+ * 放在嵌套容器的 `tokens` / `items` 下 —— 必须递归查找，否则嵌套定义退回未解码原文。
+ */
+function findDefinition(tokens: TokensList | readonly Token[], label: string): Tokens.Def | null {
+  const queue: Array<readonly Token[]> = [tokens];
+  const seen = new Set<object>();
+  while (queue.length > 0) {
+    const list = queue.shift()!;
+    for (const token of list) {
+      if (!token || typeof token !== "object" || seen.has(token)) continue;
+      seen.add(token);
+      if (token.type === "def") {
+        const definition = token as Tokens.Def;
+        if (normalizeReferenceLabel(definition.tag ?? "") === label) {
+          return definition;
+        }
+        continue;
+      }
+      const container = token as unknown as {
+        tokens?: readonly Token[];
+        items?: readonly Token[];
+        header?: ReadonlyArray<{ tokens?: readonly Token[] }>;
+        rows?: ReadonlyArray<ReadonlyArray<{ tokens?: readonly Token[] }>>;
+      };
+      if (Array.isArray(container.tokens)) queue.push(container.tokens);
+      if (Array.isArray(container.items)) queue.push(container.items);
+      if (Array.isArray(container.header)) {
+        for (const cell of container.header) {
+          if (Array.isArray(cell.tokens)) queue.push(cell.tokens);
+        }
+      }
+      if (Array.isArray(container.rows)) {
+        for (const row of container.rows) {
+          for (const cell of row) {
+            if (Array.isArray(cell.tokens)) queue.push(cell.tokens);
+          }
+        }
+      }
     }
   }
   return null;
