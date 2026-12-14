@@ -223,11 +223,24 @@ interface InlineContext {
 const TABLE_CELL_LINE_BREAK_TAG = /^<br\s*\/?>$/iu;
 
 /**
- * GFM 例 657 要求保持原始序列的内联标签：`<strong>` / `<em>` 的结束标签在 HTML 里可以省略，
- * 浏览器会在块边界自行闭合，因此未闭合也不算「跨块泄漏」。除此之外的内联标签
- * （`a`/`u`/`kbd`/`del`/`span`…）未闭合一律降级，否则格式与链接会吞掉后续段落。
+ * 行内格式标签（`strong`/`em`/`b`/`i`）：源串未闭合时**保留为 HTML 元素**，并在所属内联
+ * 容器末尾按栈逆序**补上显式结束标签**（封边）。
+ *
+ * 为什么不能「让浏览器在块边界自己闭合」：HTML 的格式化元素会进入 active formatting
+ * elements 列表，跨块时浏览器会**重建**它们，未闭合的 `<strong>` 会把样式带到下一段 /
+ * 列表项 / 引用里（实测 Chromium & WebKit：`<ul><li>A<strong>B</li><li>next</li></ul>` 的
+ * 第二个 `li` 被套上 `<strong>`）。因此必须在容器边界封边，而不是依赖浏览器行为。
+ *
+ * GFM 例 657（`<strong> <title> <style> <em>`）用的正是这两个标签：它们保留为 HTML 元素
+ * 并与 tagfilter 共存，唯一的差异是容器末尾多了 `</em></strong>`（见规范文档的「序列化差异」）。
+ * 其余行内标签（`a`/`u`/`kbd`/`del`/`span`…）未闭合时**降级成字面文本**，绝不封边放行。
  */
-const ALLOWS_IMPLICIT_INLINE_CLOSE: ReadonlySet<string> = new Set(["strong", "em", "b", "i"]);
+const INLINE_FORMAT_TAGS: ReadonlySet<string> = new Set(["strong", "em", "b", "i"]);
+
+/** 容器末尾为未闭合格式标尺补上的结束标签令牌（逆序：内层先闭）。 */
+function closingTagToken(name: string): InlineToken {
+  return { type: "inline_html", raw: `</${name}>` };
+}
 
 /** 表格单元格内联上下文（共享同一个只读对象，避免每格分配）。 */
 const TABLE_CELL_CONTEXT: InlineContext = Object.freeze({ inTableCell: true });
@@ -396,11 +409,12 @@ function convertInlineTokens(
  *   （发射时转义显示），绝不把游离的 `</div>` 或未闭合的 `<pre>` 放给生产 HTML；
  * - 注释 / 声明不参与配对（注释在发射时剔除，声明按文本转义）。
  *
- * **跨块泄漏是这里的核心不变量**：未闭合的 `<u>`/`<a>`/`<kbd>` 若原样输出，浏览器会把后续
- * 整个文档吞进该元素（格式与链接延伸到下一段）。令牌数组天然按内联容器（段落 / 标题 /
- * 表格单元格 / 列表项文本）切分，因此「在数组结束时仍未闭合」就等于「跨块」—— 一律降级成
- * 字面文本。GFM 例 657 的 `<strong>`/`<em>` 属于白名单内联子集且**允许省略结束标签**，
- * 按 GFM 输出保持原始序列（浏览器会自行在 `<p>` 结束处闭合，不会跨块），不在此降级。
+ * **跨块泄漏是这里的核心不变量**：未闭合的行内标签若原样输出，浏览器会把后续内容吞进该
+ * 元素（格式与链接延伸到下一段 / 列表项 / 引用）。令牌数组天然按内联容器（段落 / 标题 /
+ * 表格单元格 / 列表项文本）切分，因此「在数组结束时仍未闭合」就等于「跨块」：
+ * - 行内格式标签（`strong`/`em`/`b`/`i`）保留为 HTML 元素，并在**容器末尾补上显式结束标签**
+ *  （按栈逆序，内层先闭）—— 不能指望浏览器在块边界自行闭合，格式化元素会被跨块重建；
+ * - 其余标签（`a`/`u`/`kbd`/`del`/`span`…）一律降级成字面文本，绝不封边放行。
  */
 function balanceInlineHtmlTokens(tokens: InlineToken[]): void {
   const openStack: Array<{ name: string; index: number }> = [];
@@ -433,12 +447,21 @@ function balanceInlineHtmlTokens(tokens: InlineToken[]): void {
     }
     openStack.pop();
   }
-  // 数组结束仍未闭合 → 跨块（或本段内根本没闭合）：降级成字面文本，绝不延伸到下一块。
-  // 例外：GFM 例 657 明确允许 `<strong>`/`<em>` 省略结束标签并保持原始序列。
+  // 数组结束仍未闭合 → 跨块（或本段内根本没闭合）。两类处理：
+  // 1）行内格式标签保留为 HTML 元素，并在容器末尾按栈**逆序**补上显式结束标签（封边）；
+  // 2）其余标签降级成字面文本，绝不延伸到下一块。
+  // 注意：这里不特判任何官方样例 —— GFM 例 657 的 `<strong>`/`<em>` 走的正是这条通用规则。
+  const pendingClosers: string[] = [];
   for (const unclosed of openStack) {
-    if (ALLOWS_IMPLICIT_INLINE_CLOSE.has(unclosed.name)) continue;
+    if (INLINE_FORMAT_TAGS.has(unclosed.name)) {
+      pendingClosers.push(unclosed.name);
+      continue;
+    }
     const token = tokens[unclosed.index];
     if (token) tokens[unclosed.index] = { type: "text", raw: token.raw, text: token.raw };
+  }
+  for (const name of pendingClosers.toReversed()) {
+    tokens.push(closingTagToken(name));
   }
 }
 

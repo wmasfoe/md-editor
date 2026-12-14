@@ -270,8 +270,8 @@ test.describe("生产 HTML（exportDocumentHtml）与浏览器渲染", () => {
     expect(html).toContain("<p>A&lt;a href=&quot;https://x.com&quot;&gt;B</p>");
     expect(html).toContain("<p>A&lt;kbd&gt;B</p>");
     expect(html).toContain("<p>A&lt;u&gt;B&lt;/kbd&gt;C</p>");
-    // GFM #657 允许的 strong 省略结束标签保持原始序列
-    expect(html).toContain("<p>A<strong>B</p>");
+    // 行内格式标签在容器末尾补闭标签封边（不依赖浏览器跨块重建）
+    expect(html).toContain("<p>A<strong>B</strong></p>");
 
     await page.setContent(html);
     // 关键断言：每一段只包含自己的文字，没有任何段落被上一段的格式/链接吞掉。
@@ -462,6 +462,114 @@ test.describe("生产 HTML（exportDocumentHtml）与浏览器渲染", () => {
 
     await page.setContent(html);
     expect(await page.evaluate(() => document.querySelectorAll("#content table").length)).toBe(0);
+  });
+
+  test("四种行内格式首段有样式、后段无样式，GFM 屏蔽标签仍为字面文本", async ({ page }) => {
+    const markdown = [
+      "A<strong>b",
+      "",
+      "next strong",
+      "",
+      "A<em>b",
+      "",
+      "next em",
+      "",
+      "A<b>b",
+      "",
+      "next b",
+      "",
+      "A<i>b",
+      "",
+      "next i",
+      "",
+      "<strong> <title> <style> <em>",
+      "",
+      "next gfm657",
+      "",
+    ].join("\n");
+    const html = await exportHtml(markdown);
+    // 首段有样式，后段没有样式元素
+    expect(html).toContain("<p>A<strong>b</strong></p>");
+    expect(html).toContain("<p>A<em>b</em></p>");
+    expect(html).toContain("<p>A<b>b</b></p>");
+    expect(html).toContain("<p>A<i>b</i></p>");
+    // GFM #657 的强/斜体仍出现，但被 tagfilter 的 title/style 是字面文本
+    expect(html).toContain("&lt;title>");
+    expect(html).toContain("&lt;style>");
+
+    await page.setContent(html);
+    const result = await page.evaluate(() => {
+      const ps = [...document.querySelectorAll("#content p")].map((p) => ({
+        text: p.textContent ?? "",
+        strong: p.querySelectorAll("strong").length,
+        em: p.querySelectorAll("em").length,
+        b: p.querySelectorAll("b").length,
+        i: p.querySelectorAll("i").length,
+      }));
+      return ps;
+    });
+    const expectClean = ["next strong", "next em", "next b", "next i", "next gfm657"];
+    for (const item of result) {
+      if (expectClean.includes(item.text)) {
+        expect(item.strong, item.text).toBe(0);
+        expect(item.em, item.text).toBe(0);
+        expect(item.b, item.text).toBe(0);
+        expect(item.i, item.text).toBe(0);
+      }
+    }
+    // 首段确实带样式
+    expect(result.find((item) => item.text === "Ab")?.strong).toBe(1);
+    // GFM #657 段落：屏蔽标签是字面文本，不产生真实 title/style 元素
+    expect(
+      await page.evaluate(
+        () => document.querySelectorAll("#content title, #content style, #content xmp").length,
+      ),
+    ).toBe(0);
+    expect(
+      await page.evaluate(() => document.querySelectorAll("#content strong").length),
+    ).toBeGreaterThan(0);
+  });
+
+  test("单元格内嵌套表格保留层次，省略结束的 tfoot 可随 </table> 闭合", async ({ page }) => {
+    const markdown = [
+      "<table><tr><td><table><tr><td>inner</td></tr></table>outer</td><td>sibling</td></tr></table>",
+      "",
+      "after nested",
+      "",
+      "<table><thead><tr><th>h</th></tr></thead><tbody><tr><td>a</td></tr></tbody><tfoot><tr><td>f</table>",
+      "",
+      "after tfoot",
+      "",
+    ].join("\n");
+    const html = await exportHtml(markdown);
+    expect(html).toContain(
+      "<table><tr><td><table><tr><td>inner</td></tr></table>outer</td><td>sibling</td></tr></table>",
+    );
+    expect(html).toContain("</tfoot></table>");
+
+    await page.setContent(html);
+    const summary = await page.evaluate(() => {
+      const content = document.querySelector("#content");
+      if (!content) return null;
+      const outer = content.querySelector("table");
+      return {
+        tables: content.querySelectorAll("table").length,
+        outerCells: outer ? [...outer.children].map((el) => el.tagName) : [],
+        firstCellText: outer ? (outer.querySelector("td")?.textContent ?? "") : "",
+        nestedTablesInFirstCell: outer ? outer.querySelectorAll("td table").length : 0,
+        tfootCells: content.querySelectorAll("tfoot td").length,
+        paragraphs: [...content.querySelectorAll("p")].map((p) => p.textContent),
+        paragraphsInsideTable: content.querySelectorAll("table p").length,
+      };
+    });
+    expect(summary).not.toBeNull();
+    expect(summary!.tables).toBe(3);
+    expect(summary!.nestedTablesInFirstCell).toBe(1);
+    expect(summary!.firstCellText).toContain("inner");
+    expect(summary!.firstCellText).toContain("outer");
+    expect(summary!.tfootCells).toBe(1);
+    expect(summary!.paragraphs).toEqual(["after nested", "after tfoot"]);
+    expect(summary!.paragraphsInsideTable).toBe(0);
   });
 
   test("两种硬换行拼法导出都是 <br />", async ({ page }) => {

@@ -20,9 +20,26 @@ describe("GFM 例 657：Disallowed Raw HTML / tagfilter", () => {
   it("9 个 raw-text 标签按 GFM 期望改写，其余标签保持 HTML", () => {
     const markdown =
       "<strong> <title> <style> <em>\n\n<blockquote>\n  <xmp> is disallowed.  <XMP> is also disallowed.\n</blockquote>\n";
-    const expected =
-      "<p><strong> &lt;title> &lt;style> <em></p>\n<blockquote>\n  &lt;xmp> is disallowed.  &lt;XMP> is also disallowed.\n</blockquote>\n";
-    expect(render(markdown)).toBe(expected);
+    const html = render(markdown);
+    // tagfilter 语义：黑名单标签只把开头 `<` 换成 `&lt;`，`>` 仍是字面。
+    expect(html).toContain("&lt;title>");
+    expect(html).toContain("&lt;style>");
+    expect(html).toContain("&lt;xmp>");
+    expect(html).toContain("&lt;XMP>");
+    // 其余（strong / em / blockquote）仍是真实 HTML。
+    expect(html).toContain("<blockquote>");
+    expect(html).toContain("<strong>");
+    expect(html).toContain("<em>");
+    // **序列化差异**（有意，不是特判样例）：GFM 的期望输出把 strong/em 的结束标签省略为
+    // `<p><strong> &lt;title> &lt;style> <em></p>`；本仓库在容器末尾按栈逆序**补闭标签**封边
+    // （`</em></strong>`），否则 HTML 的 active formatting elements 会跨块重建，把样式带到
+    // 下一段 / 列表项 / 引用里。语义与可视结果相同，只是序列化更严格。
+    expect(html).toBe(
+      "<p><strong> &lt;title> &lt;style> <em></em></strong></p>\n<blockquote>\n  &lt;xmp> is disallowed.  &lt;XMP> is also disallowed.\n</blockquote>\n",
+    );
+    expect(html).not.toMatch(/<p><strong> &lt;title> &lt;style> <em>\s*<\/p>/u);
+    // 块引用里的内容独立成块：每个 `</p>` / `</blockquote>` 都配平。
+    expect(html.split("</p>").length).toBeGreaterThan(1);
   });
 
   it("黑名单逐项、大小写不敏感（含闭合标签与自闭合）", () => {
@@ -137,14 +154,48 @@ describe("正文安全内联标签（白名单内）", () => {
     expect(render("A<u>B</u>C\n\nnext para")).toBe("<p>A<u>B</u>C</p>\n<p>next para</p>\n");
   });
 
-  it("GFM 例 657 的 strong/em 允许省略结束标签，保持原始序列与可视语义", () => {
-    // 这一处与「未闭合行内标签降级」刻意不同：strong/em 的结束标签在 HTML 里可省略，
-    // 浏览器在块边界自行闭合，不会跨块吸收内容；GFM 例 657 的期望输出正是原始序列。
+  it("未闭合的行内格式标签在容器末尾按栈逆序补闭标签封边（不跨块）", () => {
+    // 语义：strong/em/b/i 保留为 HTML 元素（不能用「可省略结束标签」当理由放任未闭合 ——
+    // HTML 的 active formatting elements 会跨块重建，把样式带进下一段/列表项/引用）。
     expect(render("<strong> <title> <style> <em>")).toBe(
-      "<p><strong> &lt;title> &lt;style> <em></p>\n",
+      "<p><strong> &lt;title> &lt;style> <em></em></strong></p>\n",
     );
-    // `<b>`/`<i>` 同属可省略结束标签的格式标签。
-    expect(render("<b>x <i>y")).toBe("<p><b>x <i>y</p>\n");
+    // 嵌套未闭合：内层先闭（栈逆序）。
+    expect(render("<b><i>x")).toBe("<p><b><i>x</i></b></p>\n");
+    expect(render("A<strong><em>B\n\nnext para")).toBe(
+      "<p>A<strong><em>B</em></strong></p>\n<p>next para</p>\n",
+    );
+    // 已闭合的不受影响。
+    expect(render("A<strong>B</strong>")).toBe("<p>A<strong>B</strong></p>\n");
+    // 段尾封边不吸收下一段：下一段的 <p> 里不含任何 strong/em。
+    const html = render("A<strong>B\n\nnext para");
+    expect(html.match(/<strong>/gu)).toHaveLength(1);
+    expect(html.match(/<\/strong>/gu)).toHaveLength(1);
+  });
+
+  it("非格式行内标签未闭合仍降级为字面文本（保守策略不变）", () => {
+    for (const [markdown, expected] of [
+      ["A<u>B", "<p>A&lt;u&gt;B</p>\n"],
+      ["A<kbd>B", "<p>A&lt;kbd&gt;B</p>\n"],
+      ['A<a href="https://x.com">B', "<p>A&lt;a href=&quot;https://x.com&quot;&gt;B</p>\n"],
+      ["A<span>B", "<p>A&lt;span&gt;B</p>\n"],
+      ["A<del>B", "<p>A&lt;del&gt;B</p>\n"],
+    ] as const) {
+      expect(render(markdown)).toBe(expected);
+    }
+  });
+
+  it("嵌套 / 错配的格式标签组合：只封边可验证的部分，其余降级", () => {
+    // 内层 u 未闭合：u 降级、strong 封边。
+    expect(render("<strong><u>a</strong>")).toBe(
+      "<p><strong>&lt;u&gt;a&lt;/strong&gt;</strong></p>\n",
+    );
+    // 外层 u 降级，内层 strong 封边。
+    expect(render("<u><strong>a</u>")).toBe("<p>&lt;u&gt;<strong>a&lt;/u&gt;</strong></p>\n");
+    // 错配的 </strong> 降级为文本，em/strong 仍按栈逆序封边。
+    expect(render("<strong><em>a</strong>b")).toBe(
+      "<p><strong><em>a&lt;/strong&gt;b</em></strong></p>\n",
+    );
   });
 
   it("白名单标签也受协议约束（内联 a[href]）", () => {
@@ -302,6 +353,40 @@ describe("静态导出复用安全的表格结构（仅块级导出路径）", (
     // td/tr 的结束标签可省略：按 HTML 规则补齐为正确结构
     expect(render("<table><tr><td>a<td>b<tr><td>c<td>d</table>\n")).toBe(
       "<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>\n",
+    );
+  });
+
+  it("单元格内嵌套表格留在原单元格里（开始标签不关闭当前 td/th/tr）", () => {
+    const html = render(
+      "<table><tr><td><table><tr><td>inner</td></tr></table>outer</td><td>sibling</td></tr></table>\n",
+    );
+    // 外层 td 仍是外层表格的单元格，嵌套表在它内部；`outer` 与 `sibling` 留在原位。
+    expect(html).toBe(
+      "<table><tr><td><table><tr><td>inner</td></tr></table>outer</td><td>sibling</td></tr></table>\n",
+    );
+    // 省略结束标签的嵌套表同样保留层次（`</table>` 只闭合**内层**那张表）。
+    expect(
+      render("<table><tr><td><table><tr><td>inner<tr><td>inner2</table>outer<td>sibling</table>\n"),
+    ).toBe(
+      "<table><tr><td><table><tr><td>inner</td></tr><tr><td>inner2</td></tr></table>outer</td><td>sibling</td></tr></table>\n",
+    );
+  });
+
+  it("可省略结束标签的 tfoot 随 </table> 闭合（不把 </table> 转义）", () => {
+    expect(
+      render(
+        "<table><thead><tr><th>h</th></tr></thead><tbody><tr><td>a</td></tr></tbody><tfoot><tr><td>f</table>\n",
+      ),
+    ).toBe(
+      "<table><thead><tr><th>h</th></tr></thead><tbody><tr><td>a</td></tr></tbody><tfoot><tr><td>f</td></tr></tfoot></table>\n",
+    );
+    // 省略 </tfoot> 也要在 </table> 前补齐，且不能把后面的段落吞进表格。
+    const html = render("<table><tr><td>a</td></tr><tfoot><tr><td>f</table>\n\nafter\n");
+    expect(html).toContain("</tr></tfoot></table>");
+    expect(html).toContain("</table><p>after</p>");
+    // 显式写全的 tfoot 逐字不变。
+    expect(render("<table><tfoot><tr><td>f</td></tr></tfoot><tr><td>a</td></tr></table>\n")).toBe(
+      "<table><tfoot><tr><td>f</td></tr></tfoot><tr><td>a</td></tr></table>\n",
     );
   });
 

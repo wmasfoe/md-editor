@@ -111,12 +111,14 @@ const BLOCK_LEVEL_HTML_TAGS: ReadonlySet<string> = new Set([
 const IMPLIED_END_TAGS: ReadonlySet<string> = new Set([
   "li",
   "p",
-  // 表格结构里 td/th/tr 的结束标签同样可省略（`<tr><td>a<td>b</tr>`）。
+  // 表格结构里 td/th/tr/thead/tbody/tfoot 的结束标签同样可省略：
+  // `<tr><td>a<td>b</tr>`、以及省略掉的 `<tfoot>` 必须能随 `</table>` 一起闭合。
   "td",
   "th",
   "tr",
   "thead",
   "tbody",
+  "tfoot",
 ]);
 
 /**
@@ -145,11 +147,22 @@ const STATIC_TABLE_TAGS: ReadonlySet<string> = new Set([
   "td",
 ]);
 
-/** 表格结构里可以省略结束标签的元素（HTML §13.1.2.4：td/th/tr 等）。 */
+/**
+ * **开始标签触发**的表格隐式结束规则（HTML §13.1.2.4「可选结束标签」）。
+ *
+ * 键是当前栈顶元素，值列出「遇到这些开始标签时先闭合栈顶」。
+ *
+ * ⚠️ 这里**刻意不含 `table`**：作者可以在单元格内嵌一张表（`<td><table>…</table>…</td>`），
+ * 浏览器把新 `<table>` 放进当前 `td` 里而不是关闭它。若把 `table` 当成触发词，嵌套表会被
+ * 拆成外层单元格提前闭合、内层表掉到 `<tr>` 外面 —— 结构直接错位。
+ *
+ * `table` 只在**父表格结束**时补齐（`</table>` 闭合 td/th/tr/thead/tbody/tfoot，见
+ * `IMPLIED_END_TAGS` + `renderBlockEndTag`），两条规则刻意分开。
+ */
 const TABLE_OPTIONAL_END_TAGS: Readonly<Record<string, readonly string[]>> = {
-  td: ["td", "th", "tr", "tbody", "tfoot", "thead", "table"],
-  th: ["td", "th", "tr", "tbody", "tfoot", "thead", "table"],
-  tr: ["tr", "tbody", "tfoot", "thead", "table"],
+  td: ["td", "th", "tr", "tbody", "tfoot", "thead"],
+  th: ["td", "th", "tr", "tbody", "tfoot", "thead"],
+  tr: ["tr", "tbody", "tfoot", "thead"],
   thead: ["tbody", "tfoot"],
   tbody: ["tbody", "tfoot"],
   tfoot: [],

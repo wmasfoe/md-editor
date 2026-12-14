@@ -118,6 +118,17 @@ beta 的导出把 `html_block` **原样直通**，所以 CommonMark #149 / #160 
 `#191` 与 beta 行为一致：marked 把缩进的 `<td>` 解析成**缩进代码块**，所以它本来就是代码，
 不是被本 PR 转义的。
 
+**两条隐式结束规则必须分开**（否则会拆散嵌套表）：
+
+| 规则 | 触发 | 内容 |
+| --- | --- | --- |
+| 开始标签触发 | 遇到新的开始标签 | `TABLE_OPTIONAL_END_TAGS`：`td`/`th` 遇 `td`/`th`/`tr`/`tbody`/`thead`/`tfoot` 闭合；`tr` 遇 `tr`/`tbody`/`thead`/`tfoot` 闭合……**刻意不含 `table`** |
+| 父表格结束补齐 | 遇到 `</table>` | `IMPLIED_END_TAGS`（含 `td`/`th`/`tr`/`thead`/`tbody`/`tfoot`）先补齐这些可省略元素，再闭合表 |
+
+`<table>` 开始标签**不关闭**当前 `td`/`th`/`tr`：作者可以在单元格里嵌一张表
+（`<td><table>…</table>outer</td>`），嵌套表留在原单元格，外层后续单元格与段落留在原位。
+省略 `</tfoot>` 时，`</table>` 能把它一起闭合（`tfoot` 也在 `IMPLIED_END_TAGS` 里）。
+
 ### 跨块不变量：未闭合 / 错配的行内标签不得吸收下一块
 
 行内 HTML 令牌天然按**内联容器**（段落 / 标题 / 表格单元格 / 列表项文本）切分。因此
@@ -130,11 +141,21 @@ beta 的导出把 `html_block` **原样直通**，所以 CommonMark #149 / #160 
 | `A<a href="x">B` | `A&lt;a href=&quot;x&quot;&gt;B` | 同上（链接会延伸成整篇） |
 | `A<kbd>B` | `A&lt;kbd&gt;B` | 同上 |
 | `A<u>B</kbd>C` | `A&lt;u&gt;B&lt;/kbd&gt;C` | 错配嵌套：两侧都降级 |
-| `A<strong>B` | `A<strong>B` | **GFM #657** 允许省略结束标签，浏览器在块边界闭合，不跨块 |
+| `A<strong>B` | `A<strong>B</strong>` | 容器末尾补闭标签封边（格式标签不降级，按栈逆序补闭） |
+| `A<strong><em>B` | `A<strong><em>B</em></strong>` | 嵌套未闭合：内层先闭 |
 
-`strong`/`em`/`b`/`i` 是唯一例外（`ALLOWS_IMPLICIT_INLINE_CLOSE`）：GFM 例 657 的期望输出
-就是原始序列 `<p><strong> &lt;title> &lt;style> <em></p>`。这一处**显式保留**为 HTML 序列化
-差异：本仓库不会为它们补写 `</strong>`/`</em>`。
+`strong`/`em`/`b`/`i` 是唯一例外（`INLINE_FORMAT_TAGS`）：它们**不能**用「结束标签可省略」
+当理由放任未闭合 —— HTML 的 active formatting elements 会跨块**重建**，未闭合的 `<strong>`
+会把样式带进下一段 / 列表项 / 引用（实测 Chromium & WebKit：
+`<ul><li>A<strong>B</li><li>next</li></ul>` 的第二个 `li` 被套上 `<strong>`）。
+因此它们在**所属内联容器末尾按栈逆序补上显式结束标签**（封边）：
+`<strong><em>B` → `<strong><em>B</em></strong>`；下一段 / 标题 / 列表 / 引用不受影响。
+
+> **GFM 例 657 的序列化差异**（有意，通用规则，不特判样例）：GFM 的期望输出是
+> `<p><strong> &lt;title> &lt;style> <em></p>`（省略 strong/em 的结束标签）；本仓库输出
+> `<p><strong> &lt;title> &lt;style> <em></em></strong></p>` —— 多了 `</em></strong>`。
+> tagfilter 语义（`&lt;title>` / `&lt;style>` / `&lt;xmp>` 只换开头 `<`）与可视结果完全一致，
+> 只是序列化更严格、不会跨块泄漏。
 
 编辑区的行内投影口径一致：只对**同一个内联容器**内可验证配对的标签出投影，错配/未闭合/外层
 未闭合一律保留源码不投影（`inline-html-projection.ts`），因此不存在「编辑区显示格式、导出却
