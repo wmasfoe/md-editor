@@ -57,4 +57,6 @@
 | 10 | `#\tFoo\n` | `<h1>Foo</h1>` | 同期望（额外标题 `id` 属产品扩展） | `heading{depth:1, text:"Foo"}` | 通过 |
 | 11 | `*\t*\t*\t\n` | `<hr />` | 同期望 | `hr` | 通过 |
 
+结构化逐例数据（input / expected / actual / markedTokens / compilerTokens / classification）见 [commonmark-tabs-1-11-report.json](./commonmark-tabs-1-11-report.json)。
+
 结论：解码规范 `→` 后 11 条中 9 条已通过（装饰差异已按口径排除），仅 `#2`、`#6` 为真实制表位缩进内容差异（不是块结构差异，也不是 HTML 装饰）；与早先已确认的 `#2 / #6` 一致。marked 18 只在列表首行局部调用 `expandTabs`，没有块感知的通用制表位展开；全局按行展开前导 tab 会改写围栏 / 缩进代码的正文（用户可见回归），因此本 PR 不做全局预处理，Tab 核心解析归独立事项。
