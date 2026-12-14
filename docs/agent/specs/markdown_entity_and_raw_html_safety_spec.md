@@ -97,6 +97,27 @@ legacy alias 的既有去重规则不变：与任何标题的真实 id 冲突、
 - 带属性、白名单外、危险标签**一律保留源码且不执行**；`<a href>`/`<img src>` 不投影（不在可编辑区引入外部资源）；
 - 表格单元格规则不变：只有无属性 `<br>` 的三种拼写算换行，其余仍是转义文本（表格 worker 消费同一规则，本模块不碰表格）。
 
+### 静态导出的表格结构（仅块级导出路径）
+
+beta 的导出把 `html_block` **原样直通**，所以 CommonMark #149 / #160 与日常
+`<table><thead>…` 的静态表格能渲染；收紧为白名单清洗后它们被整体转义成源码 —— 这是用户可见
+回归，必须修回来。做法是**只在块级静态导出**放行表格结构：
+
+| 项 | 规则 |
+| --- | --- |
+| 标签 | `table` / `caption` / `thead` / `tbody` / `tfoot` / `tr` / `th` / `td`（**不含** `colgroup`/`col`：无有效用例，且会引入列宽属性面） |
+| 归属 | 常量 `STATIC_TABLE_TAGS` 在 `packages/compiler/src/html/raw-html.ts`；**不进入** `@md-editor/shared/html-safety` 的 `ALLOWED_HTML_TAGS` |
+| 影响面 | 仅 `mode === "block"`。行内上下文、编辑区白名单、表格单元格策略、其它标签/属性一概不变（`A<table>B` 仍是 `A&lt;table&gt;B`） |
+| 属性 | 维持默认策略（除 `a`/`img` 外只有 `title`）；额外只允许 `td`/`th` 上**可验证正整数**的 `colspan`/`rowspan`（`^[1-9][0-9]{0,3}$`，`0`/负数/小数/超长一律丢弃，表格以外不接受） |
+| 不放宽 | 表单系、`iframe`/`object`/`embed`、事件属性、`class`/`id`/`style` 仍按原策略拒绝；`script` 仍走 GFM tagfilter |
+
+**跨 token 状态**：CommonMark #190 的 `<table>` / `<tr>` / `<td>` 是各自独立的 `html_block`
+（空行分隔），合法的容器横跨多个 token。因此 `emitHtml` 在文档级顺序渲染时串起块级开标签栈
+（`rewriteRawHtmlWithState` 返回 `openStack`），让 `</tr>`/`</table>` 不被当成游离闭标签；
+表格结构标签**不在段末补齐**（允许跨块延续），非表格的可省略元素仍就地补齐。
+`#191` 与 beta 行为一致：marked 把缩进的 `<td>` 解析成**缩进代码块**，所以它本来就是代码，
+不是被本 PR 转义的。
+
 ### 跨块不变量：未闭合 / 错配的行内标签不得吸收下一块
 
 行内 HTML 令牌天然按**内联容器**（段落 / 标题 / 表格单元格 / 列表项文本）切分。因此

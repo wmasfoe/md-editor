@@ -359,6 +359,111 @@ test.describe("生产 HTML（exportDocumentHtml）与浏览器渲染", () => {
     expect(await page.locator("#content h1").count()).toBe(2);
   });
 
+  test("以前能导出的安全静态表格仍渲染为 table（CM #149/#160/#190、日常 thead）", async ({
+    page,
+  }) => {
+    const markdown = [
+      "<table>",
+      "  <tr>",
+      "    <td>",
+      "           hi",
+      "    </td>",
+      "  </tr>",
+      "</table>",
+      "",
+      "after one",
+      "",
+      "<table><tr><td>",
+      "foo",
+      "</td></tr></table>",
+      "",
+      "after two",
+      "",
+      "<table>",
+      "",
+      "<tr>",
+      "",
+      "<td>",
+      "Hi",
+      "</td>",
+      "",
+      "</tr>",
+      "",
+      "</table>",
+      "",
+      "after three",
+      "",
+      "<table><thead><tr><th>head</th></tr></thead><tbody><tr><td>cell</td></tr></tbody></table>",
+      "",
+      "after four",
+      "",
+    ].join("\n");
+    const html = await exportHtml(markdown);
+    expect(html).not.toContain("&lt;table&gt;");
+    expect(html).not.toContain("&lt;td&gt;");
+    expect(html).toContain("<table>");
+    expect(html).toContain("<thead>");
+
+    await page.setContent(html);
+    const summary = await page.evaluate(() => {
+      const content = document.querySelector("#content");
+      return {
+        tables: document.querySelectorAll("#content table").length,
+        cells: document.querySelectorAll("#content td, #content th").length,
+        headers: document.querySelectorAll("#content thead th").length,
+        // 后续段落必须仍在容器内，且不是任何表格的子节点（不被吞进表格）
+        paragraphs: [...document.querySelectorAll("#content p")].map((p) => p.textContent),
+        paragraphsInsideTables: document.querySelectorAll("#content table p").length,
+        contentExists: Boolean(content),
+      };
+    });
+    expect(summary.contentExists).toBe(true);
+    expect(summary.tables).toBe(4);
+    expect(summary.headers).toBe(1);
+    expect(summary.cells).toBeGreaterThanOrEqual(5);
+    expect(summary.paragraphs).toEqual(["after one", "after two", "after three", "after four"]);
+    expect(summary.paragraphsInsideTables).toBe(0);
+  });
+
+  test("表格跨度只接受正整数，危险结构仍被挡", async ({ page }) => {
+    const html = await exportHtml(
+      '<table><tr><td colspan="2" rowspan="3">x</td><td colspan="0">y</td><td onclick="a">z</td></tr></table>\n',
+    );
+    expect(html).toContain('colspan="2"');
+    expect(html).toContain('rowspan="3"');
+    expect(html).not.toContain('colspan="0"');
+    expect(html).not.toContain("onclick");
+
+    await page.setContent(html);
+    const cells = await page.evaluate(() =>
+      [...document.querySelectorAll("#content td")].map((td) => ({
+        colspan: td.getAttribute("colspan"),
+        rowspan: td.getAttribute("rowspan"),
+        text: td.textContent,
+      })),
+    );
+    expect(cells).toEqual([
+      { colspan: "2", rowspan: "3", text: "x" },
+      { colspan: null, rowspan: null, text: "y" },
+      { colspan: null, rowspan: null, text: "z" },
+    ]);
+    // 跨度真实生效（Chromium/WebKit 都会把 colspan=2 的格子算成两列）
+    const colspanCells = await page.evaluate(() => {
+      const td = document.querySelector("#content td[colspan]");
+      return td ? (td as HTMLTableCellElement).colSpan : 0;
+    });
+    expect(colspanCells).toBe(2);
+  });
+
+  test("行内上下文与编辑区白名单不放行表格标签", async ({ page }) => {
+    const html = await exportHtml("A<table>B\n\nA<td>B\n");
+    expect(html).toContain("<p>A&lt;table&gt;B</p>");
+    expect(html).toContain("<p>A&lt;td&gt;B</p>");
+
+    await page.setContent(html);
+    expect(await page.evaluate(() => document.querySelectorAll("#content table").length)).toBe(0);
+  });
+
   test("两种硬换行拼法导出都是 <br />", async ({ page }) => {
     for (const markdown of ["A\\\nB\n", "A  \nB\n"]) {
       const html = await exportHtml(markdown);

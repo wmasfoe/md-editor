@@ -108,7 +108,52 @@ const BLOCK_LEVEL_HTML_TAGS: ReadonlySet<string> = new Set([
  * `<div><p>x</div>` 里 `</div>` 出现时，`p` 本来就已经被隐式闭合；若只在栈里精确匹配
  * `div`，就会把这个合法的写法判成「游离闭标签」并转义，丢掉正确的容器结构。
  */
-const IMPLIED_END_TAGS: ReadonlySet<string> = new Set(["li", "p"]);
+const IMPLIED_END_TAGS: ReadonlySet<string> = new Set([
+  "li",
+  "p",
+  // 表格结构里 td/th/tr 的结束标签同样可省略（`<tr><td>a<td>b</tr>`）。
+  "td",
+  "th",
+  "tr",
+  "thead",
+  "tbody",
+]);
+
+/**
+ * 静态导出的表格结构标签（**只**在块级 raw HTML 上下文放行）。
+ *
+ * 背景：beta 的导出把 `html_block` 原样直通，因此 CommonMark 示例 #149 / #160 与日常
+ * `<table><thead>…` 的静态表格能正常渲染；本 PR 收紧为白名单清洗后，表格标签不在 D5 白名单里
+ * （编辑区把它们当「不支持的结构」整块占位），于是被整体转义成源码 —— 用户可见回归。
+ *
+ * 这里的取舍**只影响生产 HTML 导出**：
+ * - 不加入 `@md-editor/shared/html-safety` 的 `ALLOWED_HTML_TAGS`，因此编辑区白名单、
+ *   表格单元格策略、行内上下文一概不变（行内仍把 `<table>` 转义成文本）；
+ * - 只列结构与表格语义必需的标签，不含 `form`/`fieldset`/`input`/`button`/`select` 等表单系，
+ *   也不含 `iframe`/`object`/`embed`/`script`/`style`；
+ * - 属性策略维持默认（除 `a`/`img` 外只有 `title`），额外只允许 `td`/`th` 上**可验证的整数**
+ *   `colspan`/`rowspan`（见 `renderAllowedAttributes`）。
+ */
+const STATIC_TABLE_TAGS: ReadonlySet<string> = new Set([
+  "table",
+  "caption",
+  "thead",
+  "tbody",
+  "tfoot",
+  "tr",
+  "th",
+  "td",
+]);
+
+/** 表格结构里可以省略结束标签的元素（HTML §13.1.2.4：td/th/tr 等）。 */
+const TABLE_OPTIONAL_END_TAGS: Readonly<Record<string, readonly string[]>> = {
+  td: ["td", "th", "tr", "tbody", "tfoot", "thead", "table"],
+  th: ["td", "th", "tr", "tbody", "tfoot", "thead", "table"],
+  tr: ["tr", "tbody", "tfoot", "thead", "table"],
+  thead: ["tbody", "tfoot"],
+  tbody: ["tbody", "tfoot"],
+  tfoot: [],
+};
 
 /** 重写上下文：行内单标签与块级整块共享同一规则，但允许的标签集合不同。 */
 export type RawHtmlMode = "inline" | "block";
@@ -160,9 +205,31 @@ const WHITESPACE_PATTERN = /\s/u;
  * 文本节点（HTML 块里标签之间的内容）按原样输出——那是 HTML 源码文本，实体与空白由浏览器
  * 处理；只有无法识别为标签的 `<` 会被转义成 `&lt;`（fail-closed）。
  */
-export function rewriteRawHtml(raw: string, mode: RawHtmlMode = "block"): string {
+export function rewriteRawHtml(
+  raw: string,
+  mode: RawHtmlMode = "block",
+  /**
+   * 跨 token 延续的块级开标签栈（同一文档里相邻 `html_block` 之间的合法容器，
+   * 例如 CommonMark #190 的 `<table>` / `<tr>` / `<td>` 各自独立成块）。
+   */
+  carriedStack?: readonly string[],
+): string {
+  return rewriteRawHtmlWithState(raw, mode, carriedStack).html;
+}
+
+/**
+ * 带跨 token 状态的块级重写（发射器在文档级串起相邻 `html_block` 时使用）。
+ *
+ * 返回本段输出与**仍未闭合**的块级标签栈：表格结构标签允许跨块延续，其余可省略结束标签
+ * 在本段末尾就地补齐（`<p>a<p>b`、`<ul>` 的最后一个 `li`）。
+ */
+export function rewriteRawHtmlWithState(
+  raw: string,
+  mode: RawHtmlMode = "block",
+  carriedStack?: readonly string[],
+): { readonly html: string; readonly openStack: readonly string[] } {
   const allowedTags = mode === "inline" ? INLINE_HTML_TAGS : null;
-  const openStack: string[] = [];
+  const openStack: string[] = carriedStack ? [...carriedStack] : [];
   let output = "";
   let cursor = 0;
   while (cursor < raw.length) {
@@ -181,12 +248,13 @@ export function rewriteRawHtml(raw: string, mode: RawHtmlMode = "block"): string
     output += renderHtmlToken(token, { mode, allowedTags, openStack });
     cursor = token.end;
   }
-  // 块级整块结束时，把仍然可省略结束标签的元素补齐（`<p>a<p>b` 的末段、`<ul>` 里最后一个 `li`），
-  // 让输出始终是平衡的容器结构；不可省略的元素保持作者原样（浏览器在父元素结束时自行闭合）。
+  // 块级整块结束时：**表格结构标签跨 token 延续**（CommonMark #190 里 `<table>`/`<tr>`/`<td>`
+  // 是各自独立的 html_block），因此保留在栈上交给下一段；其余可省略元素就地补齐
+  // （`<p>a<p>b` 的末段、`<ul>` 里最后一个 `li`）。
   if (mode === "block") {
     output += closeImpliedEndTagsAtEnd(openStack);
   }
-  return output;
+  return { html: output, openStack: Object.freeze([...openStack]) };
 }
 
 /** 整块结束：只补齐可省略结束标签的元素，其余保持原样。 */
@@ -194,6 +262,8 @@ function closeImpliedEndTagsAtEnd(openStack: string[]): string {
   let output = "";
   while (openStack.length > 0) {
     const top = openStack.at(-1)!;
+    // 表格结构标签允许跨 token 延续（CommonMark #190/#191），不在段末补齐。
+    if (STATIC_TABLE_TAGS.has(top)) break;
     if (!(top in OPTIONAL_END_TAGS)) break;
     openStack.pop();
     output += `</${top}>`;
@@ -382,9 +452,15 @@ function renderHtmlToken(token: RawHtmlToken, context: RenderContext): string {
   if (TAGFILTER_BLOCKED_TAGS.has(token.name)) {
     return escapeTagFilteredTag(token.raw);
   }
-  const allowedByMode = context.allowedTags ? context.allowedTags.has(token.name) : true;
+  const allowedByMode = context.allowedTags
+    ? context.allowedTags.has(token.name)
+    : STATIC_TABLE_TAGS.has(token.name) || isAllowedHtmlTag(token.name);
   if (!allowedByMode || !isAllowedHtmlTag(token.name)) {
-    return escapeHtml(token.raw);
+    // 块级：表格结构标签不在 D5 白名单里（编辑区把它们当不支持结构），但生产导出必须能渲染
+    // 以前能渲染的安全静态表格，因此单独放行 STATIC_TABLE_TAGS。
+    if (!(context.mode === "block" && STATIC_TABLE_TAGS.has(token.name))) {
+      return escapeHtml(token.raw);
+    }
   }
   if (token.kind === "end") {
     // 块级上下文里只放行「本块内确实开过、且中间没有尚未闭合的更内层元素」的闭标签：
@@ -452,8 +528,9 @@ function closeImpliedEndTags(nextTagName: string, context: RenderContext): strin
   for (;;) {
     const top = context.openStack.at(-1);
     if (!top) return output;
+    const closesOnTable = TABLE_OPTIONAL_END_TAGS[top]?.includes(nextTagName) ?? false;
     const rule = OPTIONAL_END_TAGS[top];
-    if (!rule || !rule.closesOn(nextTagName)) return output;
+    if (!closesOnTable && (!rule || !rule.closesOn(nextTagName))) return output;
     context.openStack.pop();
     output += `</${top}>`;
   }
@@ -471,6 +548,21 @@ function escapeTagFilteredTag(rawTag: string): string {
 /**
  * 只输出白名单登记且未被协议判定拒绝的属性；`null` 表示需要整标签剔除。
  */
+/**
+ * 表格单元格上的整数跨度属性（`colspan`/`rowspan`）。
+ *
+ * 只允许**可验证的正整数**（`1`–`1000`，与 HTML 规范的上限量级一致）；`0`、负数、小数、
+ * 非数字、超长值一律丢弃。表格以外的标签不接受这两个属性。
+ */
+const TABLE_SPAN_ATTRS: ReadonlySet<string> = new Set(["colspan", "rowspan"]);
+const TABLE_SPAN_TAGS: ReadonlySet<string> = new Set(["td", "th"]);
+const TABLE_SPAN_PATTERN = /^[1-9][0-9]{0,3}$/u;
+
+/** 该标签 + 属性是否属于「表格跨度」这一受控扩展（不进入通用白名单）。 */
+function isAllowedTableSpan(tagName: string, attributeName: string): boolean {
+  return TABLE_SPAN_TAGS.has(tagName) && TABLE_SPAN_ATTRS.has(attributeName);
+}
+
 function renderAllowedAttributes(
   tagName: string,
   attributes: readonly RawHtmlAttribute[],
@@ -481,8 +573,16 @@ function renderAllowedAttributes(
   for (const attribute of attributes) {
     if (emitted.has(attribute.name)) continue;
     if (isDeniedHtmlAttr(attribute.name)) continue;
-    if (!allowed.includes(attribute.name)) continue;
+    const tableSpan = isAllowedTableSpan(tagName, attribute.name);
+    if (!allowed.includes(attribute.name) && !tableSpan) continue;
     if (attribute.value === null) continue;
+    if (tableSpan) {
+      const value = decodeHtmlAttributeValue(attribute.value).trim();
+      if (!TABLE_SPAN_PATTERN.test(value)) continue;
+      emitted.add(attribute.name);
+      output += ` ${attribute.name}="${value}"`;
+      continue;
+    }
     const decision = decideSafeUrlAttribute(
       attribute.name,
       attribute.value,

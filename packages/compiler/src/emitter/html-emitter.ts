@@ -4,7 +4,7 @@ import { renderMathToString } from "./math-render.ts";
 import { getCalloutSvg } from "@md-editor/plugin-sdk/callout";
 import type { StaticCustomRenderer } from "./custom-renderer.ts";
 import { generateLegacyHeadingSlug } from "../parser/tokenizer.ts";
-import { rewriteRawHtml } from "../html/raw-html.ts";
+import { rewriteRawHtml, rewriteRawHtmlWithState } from "../html/raw-html.ts";
 import { isSafeMarkdownImageSrc, isSafeMarkdownLinkHref } from "./markdown-url.ts";
 
 const defaultThematicBreak = () => "<hr />\n";
@@ -100,6 +100,14 @@ export function emitHtml(tokens: StaticToken[], options: EmitHtmlOptions = {}): 
    * 因此每个别名在**全文档内只输出一次**，后来的直接跳过（不报错，标题本身不受影响）。
    */
   const emittedAliases = new Set<string>();
+
+  /**
+   * 块级 raw HTML 跨 token 的开标签栈。
+   *
+   * 只在**文档级顺序渲染**里有效：渲染是惰性回调，但 `tokens.map(renderToken)` 按文档顺序
+   * 逐块调用，因此相邻 `html_block` 之间能正确延续。它不跨文档、也不跨 `emitHtml` 调用。
+   */
+  let blockHtmlOpenStack: readonly string[] = Object.freeze([]);
 
   function renderInline(token: InlineToken): string {
     switch (token.type) {
@@ -357,7 +365,15 @@ export function emitHtml(tokens: StaticToken[], options: EmitHtmlOptions = {}): 
       case "html_block": {
         // 块级 raw HTML 不再直通：与行内同一条重写路径（tagfilter + 白名单清洗 + 注释剔除），
         // 否则 `<script>`/`<iframe>` 块会原样执行，`<div class=… onclick=…>` 也会原样放行。
-        const next = () => rewriteRawHtml(token.text, "block");
+        //
+        // **跨 token 状态**：CommonMark #190 里 `<table>` / `<tr>` / `<td>` 是各自独立的
+        // html_block（空行分隔），合法的容器会横跨多个 token。因此文档级串起相邻 html_block
+        // 的开标签栈，让表格结构能正确闭合；非表格的可省略元素仍在段末就地补齐。
+        const next = () => {
+          const state = rewriteRawHtmlWithState(token.text, "block", blockHtmlOpenStack);
+          blockHtmlOpenStack = state.openStack;
+          return state.html;
+        };
         return custom?.htmlBlock ? custom.htmlBlock(token, next) : next();
       }
 

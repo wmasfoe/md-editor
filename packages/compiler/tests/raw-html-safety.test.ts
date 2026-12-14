@@ -276,6 +276,93 @@ describe("块级 raw HTML 与注释", () => {
   });
 });
 
+describe("静态导出复用安全的表格结构（仅块级导出路径）", () => {
+  it("CommonMark #149 / #160 / #190 的普通静态表格仍然渲染为 table", () => {
+    // #149
+    expect(
+      render("<table>\n  <tr>\n    <td>\n           hi\n    </td>\n  </tr>\n</table>\n\nokay.\n"),
+    ).toBe("<table>\n  <tr>\n    <td>\n           hi\n    </td>\n  </tr>\n</table><p>okay.</p>\n");
+    // #160
+    expect(render("<table><tr><td>\nfoo\n</td></tr></table>\n")).toBe(
+      "<table><tr><td>\nfoo\n</td></tr></table>\n",
+    );
+    // #190：`<table>` / `<tr>` / `<td>` 是各自独立的 html_block（空行分隔），
+    // 跨 token 的开标签栈必须延续，否则 `</tr>`/`</table>` 会被当成游离闭标签转义。
+    expect(render("<table>\n\n<tr>\n\n<td>\nHi\n</td>\n\n</tr>\n\n</table>\n")).toBe(
+      "<table><tr><td>\nHi\n</td></tr></table>\n",
+    );
+  });
+
+  it("日常 thead/tbody 结构与省略结束标签", () => {
+    expect(
+      render(
+        "<table><thead><tr><th>a</th></tr></thead><tbody><tr><td>b</td></tr></tbody></table>\n",
+      ),
+    ).toBe("<table><thead><tr><th>a</th></tr></thead><tbody><tr><td>b</td></tr></tbody></table>\n");
+    // td/tr 的结束标签可省略：按 HTML 规则补齐为正确结构
+    expect(render("<table><tr><td>a<td>b<tr><td>c<td>d</table>\n")).toBe(
+      "<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>\n",
+    );
+  });
+
+  it("表格后续段落不被吞进表格", () => {
+    const html = render("<table><tr><td>x</td></tr></table>\n\nafter\n");
+    expect(html).toContain("</table><p>after</p>");
+  });
+
+  it("colspan/rowspan 只允许可验证的正整数，其余属性照旧被剥离", () => {
+    expect(render('<table><tr><td colspan="2" rowspan="3">x</td></tr></table>\n')).toBe(
+      '<table><tr><td colspan="2" rowspan="3">x</td></tr></table>\n',
+    );
+    for (const bad of [
+      'colspan="0"',
+      'colspan="-1"',
+      'colspan="1.5"',
+      'colspan="abc"',
+      'colspan="12345"',
+    ]) {
+      const html = render(`<table><tr><td ${bad}>x</td></tr></table>\n`);
+      expect(html).toBe("<table><tr><td>x</td></tr></table>\n");
+    }
+    // 表格以外的标签不接受跨度属性
+    expect(render('<div colspan="2">x</div>')).toBe("<div>x</div>");
+  });
+
+  it("表格结构不绕过既有安全检查（表单/事件属性/脚本仍被挡）", () => {
+    expect(render("<table><tr><td><input></td></tr></table>\n")).toBe(
+      "<table><tr><td>&lt;input&gt;</td></tr></table>\n",
+    );
+    expect(render('<table><tr><td onclick="x">w</td></tr></table>\n')).toBe(
+      "<table><tr><td>w</td></tr></table>\n",
+    );
+    expect(render('<table class="c"><tr><td>x</td></tr></table>\n')).toBe(
+      "<table><tr><td>x</td></tr></table>\n",
+    );
+    // script 仍被 tagfilter 降级为文本
+    const scripted = render("<table><tr><td><script>alert(1)</script></td></tr></table>\n");
+    expect(scripted).not.toContain("<script>");
+    expect(scripted).toContain("&lt;script>");
+    // iframe 属 GFM tagfilter 黑名单：只把开头 `<` 换成 `&lt;`（与 GFM #657 逐字一致）
+    expect(render("<table><tr><td><iframe></td></tr></table>\n")).toContain("&lt;iframe>");
+    // object/embed 不在白名单：整标签按文本转义
+    for (const tag of ["object", "embed"]) {
+      expect(render(`<table><tr><td><${tag}></td></tr></table>\n`)).toContain(`&lt;${tag}&gt;`);
+    }
+  });
+
+  it("行内上下文仍不放行表格标签（只影响块级导出）", () => {
+    expect(render("A<table>B")).toBe("<p>A&lt;table&gt;B</p>\n");
+    expect(render("A<td>B")).toBe("<p>A&lt;td&gt;B</p>\n");
+  });
+
+  it("游离的表格闭标签仍按文本转义（不伪造结构）", () => {
+    expect(render("A</table>B")).toBe("<p>A&lt;/table&gt;B</p>\n");
+    expect(render("<td>x</td>")).toBe("<td>x</td>");
+    // `td` 的结束标签可省略：`</tr>` 出现时先补齐 `</td>`（HTML 的隐式闭合），不伪造结构。
+    expect(render("<tr><td>x</tr>")).toBe("<tr><td>x</td></tr>");
+  });
+});
+
 describe("表格单元格既有约定保持不变（表格 worker 消费同一规则）", () => {
   it("无属性 br 三种拼写仍是换行", () => {
     const html = render("| a |\n| --- |\n| A<br>B<br/>C<br />D |");
