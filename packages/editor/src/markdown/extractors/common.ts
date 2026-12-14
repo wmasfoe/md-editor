@@ -251,6 +251,32 @@ export function collectMarkerRanges(
 }
 
 /**
+ * 解析记录的真实范围。
+ *
+ * 只对**裸自动链接**（`kind: autolink` + `nodeName === "URL"`）补一条 GFM §6.9 / cmark-gfm
+ * `autolink_delim` 口径：末尾连续的 `.` 全部不计入链接。`@lezer/markdown` 的邮箱分支只裁一个
+ * 结尾点（`mailto:a@b.c..` 的 `URL` 节点落在 `mailto:a@b.c.`），静态导出按规范裁全部；
+ * 在记录层补齐同一规则，使编辑区的链接范围 / href / 可视范围与导出一致。
+ *
+ * 尖括号 `Autolink` 的范围由 `<…>` 界定，不做裁剪；显式链接（`kind: link`）的目的地原样保留。
+ */
+export function resolveRecordFullRange(
+  node: SyntaxNode,
+  source: string,
+  policy: MarkdownNodePolicy,
+): SourceRange {
+  const fullRange = nodeRange(node);
+  if (policy.kind !== "autolink" || node.name !== "URL") {
+    return fullRange;
+  }
+  let end = fullRange.to;
+  while (end > fullRange.from && source[end - 1] === ".") {
+    end--;
+  }
+  return { from: fullRange.from, to: end };
+}
+
+/**
  * 根据节点的策略策略（contentStrategy）计算内容区间。
  */
 export function resolveContentRange(

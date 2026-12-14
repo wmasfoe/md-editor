@@ -9,6 +9,7 @@ import { parser as markdownParser } from "@lezer/markdown";
 import { describe, expect, it } from "vitest";
 import { getMarkdownNodePolicy } from "../../src/markdown/node-policy.ts";
 import { M1_MARKDOWN_EXTENSIONS } from "../../src/markdown/extensions.ts";
+import { buildMarkdownRangeIndex } from "../../src/markdown/range-index.ts";
 
 const parser = markdownParser.configure(M1_MARKDOWN_EXTENSIONS);
 
@@ -34,6 +35,14 @@ function strikethroughSpans(source: string): string[] {
 
 function urlSpans(source: string): string[] {
   return spans(source, URL_NODES);
+}
+
+/** 编辑器记录的自动链接范围（投影 / 点击实际使用的区间）。 */
+function autolinkRecordTexts(source: string): string[] {
+  const index = buildMarkdownRangeIndex(source, parser.parse(source));
+  return index.records
+    .filter((record) => record.kind === "autolink")
+    .map((record) => source.slice(record.fullRange.from, record.fullRange.to));
 }
 
 describe("GFM §6.5 删除线（样例 #491–493，编辑区语法树）", () => {
@@ -174,7 +183,11 @@ describe("GFM §6.9 扩展自动链接（样例 #622–635，编辑区语法树�
     expect(urlSpans("mailto:a@b.c._")).toEqual([]);
   });
 
-  it("末尾连续多个 `.` 只裁一个（与导出裁全部的已知分歧，锁定现状）", () => {
+  it("末尾连续多个 `.` 在记录层按 GFM 全部裁剪（与静态导出一致）", () => {
+    expect(autolinkRecordTexts("mailto:a@b.c..")).toEqual(["mailto:a@b.c"]);
+    expect(autolinkRecordTexts("foo@bar.com..")).toEqual(["foo@bar.com"]);
+    expect(autolinkRecordTexts("xmpp:foo@bar.baz/txt.")).toEqual(["xmpp:foo@bar.baz/txt"]);
+    // 语法树节点层 lezer 的邮箱分支仍只裁一个点（第三方核心缺口）；行为一致性由记录层补齐。
     expect(urlSpans("mailto:a@b.c..")).toEqual(["mailto:a@b.c."]);
   });
 });

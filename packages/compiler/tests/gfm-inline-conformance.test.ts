@@ -287,8 +287,12 @@ describe("GFM §6.9 自动链接的边界、转义与不二次 linkify", () => {
     );
     // 与 lezer 已知分歧：末尾连续多个 `.` 本引擎按 cmark 口径全部裁掉，编辑区只裁一个。
     expect(html("mailto:a@b.c..")).toBe('<p><a href="mailto:a@b.c">mailto:a@b.c</a>..</p>\n');
+    // 资源段末尾的点同样按 GFM `autolink_delim` 不计入（编辑器记录层同一规则）。
     expect(html("xmpp:foo@bar.baz/txt.")).toBe(
-      '<p><a href="xmpp:foo@bar.baz/txt.">xmpp:foo@bar.baz/txt.</a></p>\n',
+      '<p><a href="xmpp:foo@bar.baz/txt">xmpp:foo@bar.baz/txt</a>.</p>\n',
+    );
+    expect(html("xmpp:foo@bar.baz/txt..")).toBe(
+      '<p><a href="xmpp:foo@bar.baz/txt">xmpp:foo@bar.baz/txt</a>..</p>\n',
     );
     expect(html("xmpp:foo@bar.baz/")).toBe(
       '<p><a href="xmpp:foo@bar.baz">xmpp:foo@bar.baz</a>/</p>\n',

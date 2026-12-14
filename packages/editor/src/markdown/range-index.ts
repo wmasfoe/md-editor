@@ -55,6 +55,7 @@ import {
   nodeRange,
   rangesTouch,
   resolveContentRange,
+  resolveRecordFullRange,
   touchesAny,
   unionRanges,
 } from "./extractors/common.ts";
@@ -503,7 +504,7 @@ function createParserRecord(
   coverage: MarkdownParseCoverage,
   pluginRegistry?: SyntaxPluginRegistry,
 ): MarkdownRangeRecord {
-  const fullRange = nodeRange(node);
+  const fullRange = resolveRecordFullRange(node, source, policy);
   const children = directChildren(node);
   const markerRanges = collectMarkerRanges(node, children, policy);
   const customMetadata = pluginRegistry?.extractMetadata(node.name, node, source, children);

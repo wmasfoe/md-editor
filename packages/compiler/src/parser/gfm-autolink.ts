@@ -125,11 +125,16 @@ function scanProtocolAutolink(src: string): ProtocolAutolinkScan | null {
   // 5) xmpp 才有的可选资源段：`/` + [alnum@.]+（#634）；再出现 `/` 即止（#635）。
   //    空的资源段（`xmpp:foo@bar.baz/`）不吞掉那个 `/`，与编辑区 lezer 的范围一致。
   if (protocol === "xmpp:" && src[end] === "/") {
+    const resourceStart = end;
     let resourceEnd = end + 1;
     while (resourceEnd < src.length && XMPP_RESOURCE.test(src[resourceEnd] ?? "")) {
       resourceEnd++;
     }
-    if (resourceEnd > end + 1) {
+    if (resourceEnd > resourceStart + 1) {
+      // 资源段末尾连续的 `.` 按 GFM `autolink_delim` 不计入（与编辑器记录层同一规则）。
+      while (resourceEnd > resourceStart + 1 && src[resourceEnd - 1] === ".") {
+        resourceEnd--;
+      }
       end = resourceEnd;
     }
   }

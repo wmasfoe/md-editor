@@ -85,6 +85,25 @@ export function referenceDefinitionUrl(
   return null;
 }
 
+/**
+ * GFM §6.9 自动链接的目的地补全。
+ *
+ * 裸 `www.…` 的 scheme 是 `http://`（规范：「The scheme http will be inserted automatically」），
+ * 裸邮箱（无 scheme 且含 `@`）的 scheme 是 `mailto:` —— 语法树里它们只留下链接文本。
+ * 不补全的话，编辑器会把 `www.commonmark.org` 当成**相对路径**（`<a href>` 与
+ * `window.open` 都会解析到当前站点下），与静态导出的 `http://…` 不一致。
+ * 已有 scheme 的（`http(s):` / `mailto:` / `xmpp:`）原样返回。
+ */
+function resolveAutolinkDestination(raw: string): string {
+  if (raw.startsWith("www.")) {
+    return `http://${raw}`;
+  }
+  if (raw.includes("@") && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/u.test(raw)) {
+    return `mailto:${raw}`;
+  }
+  return raw;
+}
+
 /** 从 record 的 destination segment 提取链接 URL(无则 null) */
 export function linkDestinationFromRecord(
   record: MarkdownRangeRecord,
@@ -102,7 +121,9 @@ export function linkDestinationFromRecord(
     ? doc.sliceString(destination.from, destination.to).trim()
     : doc.sliceString(record.fullRange.from, record.fullRange.to).trim();
   // 角括号包裹的 URL(如 <https://example.com>)去掉尖括号
-  return raw.startsWith("<") && raw.endsWith(">") ? raw.slice(1, -1) : raw;
+  const withoutAngles = raw.startsWith("<") && raw.endsWith(">") ? raw.slice(1, -1) : raw;
+  // 自动链接（裸 URL / 尖括号 autolink）按 GFM §6.9 补齐 scheme；显式链接目的地原样使用。
+  return record.kind === "autolink" ? resolveAutolinkDestination(withoutAngles) : withoutAngles;
 }
 
 /**

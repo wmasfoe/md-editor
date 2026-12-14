@@ -52,6 +52,30 @@ extension，独立于 marked 自带的 `url` tokenizer），在 `tokenizer.ts` �
 编辑器侧由 `@lezer/markdown` 的 GFM `Autolink` 提供（`M1_MARKDOWN_EXTENSIONS` 的 `GFM` 里），
 同一批样例的范围与 marked 一致；**未改动 lezer 内置 Autolink**。
 
+### 2.1.1 目的地补全（编辑器投影）
+
+编辑器语法树里裸自动链接只留下链接**文本**（没有 scheme）。`linkDestinationFromRecord`
+对 `kind: "autolink"` 的记录按 GFM §6.9 补全目的地：
+
+| 链接文本形态 | 目的地 |
+| --- | --- |
+| `www.…` | `http://` + 原文本（规范：The scheme http will be inserted automatically） |
+| 裸邮箱（含 `@` 且无 scheme） | `mailto:` + 原文本 |
+| 已有 scheme（`http(s):` / `mailto:` / `xmpp:`） | 原文本 |
+| 显式链接 `[label](dest)` | 原样（**不**补全） |
+
+不补全的话，`<a href="www.commonmark.org">` 与 `window.open("www.commonmark.org")` 会被浏览器按
+**当前站点的相对路径**解析，与静态导出的 `http://…` 不一致（浏览器断言见
+`apps/desktop/e2e/codemirror-gfm-inline-conformance.spec.ts`）。
+
+### 2.1.2 末尾连续 `.`（统一规则）
+
+GFM / cmark-gfm `autolink_delim` 口径：自动链接末尾连续的 `.` **全部**不计入链接。
+- 导出（marked）：邮箱与协议候选由 `gfm-autolink.ts` 裁剪；xmpp 资源段末尾的 `.` 同样裁剪。
+- 编辑器：`@lezer/markdown` 的邮箱分支只裁一个结尾点（`mailto:a@b.c..` 的 URL 节点落在
+  `mailto:a@b.c.`）。`createParserRecord` 对裸 `URL` 节点的记录范围补齐同一规则，使**链接记录 /
+href / 可视范围**与静态导出一致。语法树节点层仍会多含一个点（第三方核心缺口，见 §4）。
+
 ### 2.2 不二次 linkify
 
 - 显式链接 / 图片文本（`[mailto:…](url)`、`![…](url)`）：marked 扩展的 tokenizer 必须检查
@@ -80,6 +104,9 @@ extension，独立于 marked 自带的 `url` tokenizer），在 `tokenizer.ts` �
 否则选中 `~text~` 再按一次会被包成 `~~~text~~~`（#493 三个以上不转换，删除线直接消失）。
 包裹时仍输出主写法 `~~`；检测时长的定界符优先（`~~` 先于 `~`）。
 
+移动端原生工具栏（`apps/mobile/core/src/lib/strikethrough-toggle.ts`）复用**同一套语义**：
+选中全文或仅选中内部文本时解包 `~…~` / `~~…~~`，否则用 `~~` 包裹；空选区保持原命令行为（插入 `~~~~`）。
+
 ### 2.5 删除线的转义与 run 起点
 
 波浪号 run 的「起点」判定必须排除**被转义的** `~`：`\~~~a~~` 里第一个 `~` 属于 `\~` 转义，
@@ -102,8 +129,11 @@ extension，独立于 marked 自带的 `url` tokenizer），在 `tokenizer.ts` �
 | 项 | 现状 | 原因 |
 | --- | --- | --- |
 | 协议前置边界 | 编辑器按 `prev !== \w` 判定；marked 自带 `www.` / `http(s)://` 的 `url` 无边界检查（`xwww.a.com` 在导出里仍会链） | 既有实现差异，本次只让**裸协议**自动链接按 `prev !== \w` 与编辑器对齐 |
-| 编辑器 autolink 的 `href` | `www.…` / 裸邮箱记录的 `href` 是原文本（缺 `http://` / `mailto:` 前缀）；`mailto:` / `xmpp:` 原文本已是完整 scheme | 既有 `linkDestinationFromRecord` 回退口径，本次未改，避免影响既有导航行为 |
-| 末尾连续多个 `.` | 导出按 cmark 口径裁掉全部（`mailto:a@b.c..` → `mailto:a@b.c`）；编辑区 lezer 只裁一个（→ `mailto:a@b.c.`） | `@lezer/markdown` 的 `autolinkEmailEnd` 只裁一个点，本次未改内置 `Autolink` |
+| 末尾连续多个 `.`（语法树节点） | 记录 / href / 可视范围与静态导出已统一（全部裁剪）；但 `@lezer/markdown` 的 `URL` 节点本身仍只少一个点（`mailto:a@b.c..` 的节点是 `mailto:a@b.c.`） | `@lezer/markdown` 的 `autolinkEmailEnd` 只裁一个点；要改节点层必须替换内置 `Autolink`（第三方 parser 核心），待定 |
 | 裸邮箱（无协议）末尾 `-` / `_` | 导出 marked 内置 `url` 会回溯截断（`foo@bar.com-` → `foo@bar.co`）；编辑区不链 | 既有 marked 邮箱正则行为，本次只封掉裸协议候选的回退，未改裸邮箱 |
 | `~a~~b~` / `~~a~b~~` 等混合长度 | 两引擎一致（外层配对、内层字面），但与 cmark-gfm 的 `goto done` 路径未必逐一相同 | 规范只给 #491–493，未定义混合长度；以两引擎一致优先 |
-| xmpp 资源段末尾 `.` | `xmpp:…/txt.` 的 `.` 计入资源段（两引擎一致） | 规范只定义邮箱末尾 `.`，未定义资源段末尾 |
+
+> 最小实测（提供给协调人决断是否改第三方 parser 核心）：
+> `mailto:a@b.c..` 在编辑器的 `URL` 节点文本为 `mailto:a@b.c.`（`urlSpans()` 用例锁定），
+> 而 `autolinkRecordTexts()` 与静态导出均为 `mailto:a@b.c`；同一差异也存在于裸邮箱
+> `foo@bar.com..`（节点 `foo@bar.com.`，记录/导出 `foo@bar.com`）。
