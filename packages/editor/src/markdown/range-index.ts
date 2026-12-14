@@ -51,9 +51,9 @@ import {
   lineRangeForSource,
   mapRange,
   mergeRanges,
-  metadataRole,
   nodeRange,
   rangesTouch,
+  buildRecordSegments,
   resolveContentRange,
   resolveRecordFullRange,
   touchesAny,
@@ -511,9 +511,16 @@ function createParserRecord(
   const directive =
     (customMetadata?.directive as MarkdownDirectiveMetadata | undefined) ?? undefined;
   const alert = policy.kind === "quote" ? resolveAlertMetadata(node, source) : undefined;
-  const contentRange =
+  const resolvedContentRange =
     pluginRegistry?.resolveContentRange(node.name, node, source, children, markerRanges) ??
     resolveContentRange(node, children, markerRanges, policy, source);
+  const { contentRange, segments } = buildRecordSegments(
+    node,
+    children,
+    markerRanges,
+    resolvedContentRange,
+    fullRange,
+  );
   const parserCoverage = fullRange.to <= coverage.to ? "complete" : "partial";
   const codeBlock =
     node.name === "FencedCode" || node.name === "CodeBlock"
@@ -524,19 +531,6 @@ function createParserRecord(
     undefined;
   const tableBlock =
     node.name === "Table" ? createTableBlockMetadata(node, children, source) : undefined;
-  const segments: MarkdownRangeSegment[] = markerRanges.map((range) => ({
-    ...range,
-    role: "marker",
-  }));
-  if (contentRange) {
-    segments.push({ ...contentRange, role: "content" });
-  }
-  for (const child of children) {
-    const role = metadataRole(child.name);
-    if (role) {
-      segments.push({ ...nodeRange(child), role });
-    }
-  }
   const fingerprint = fingerprintSource(source.slice(fullRange.from, fullRange.to));
   return freezeRecord({
     id: `${policy.kind}:${fullRange.from}:${fullRange.to}:${fingerprint}`,

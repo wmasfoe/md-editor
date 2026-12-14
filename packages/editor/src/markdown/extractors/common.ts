@@ -12,6 +12,7 @@ import type {
   MarkdownCodeBlockLineFingerprint,
   MarkdownDirectiveMetadata,
   MarkdownRangeRecord,
+  MarkdownRangeSegment,
   MarkdownRangeSegmentRole,
   SourceRange,
 } from "@md-editor/plugin-sdk/syntax";
@@ -277,6 +278,24 @@ export function resolveRecordFullRange(
 }
 
 /**
+ * 将内容区间收敛到记录范围之内。
+ *
+ * 记录不变量：`contentRange ⊆ fullRange`（且 `segments` 里的 `content` 段与之一致）。
+ * 自动链接记录会在 `resolveRecordFullRange()` 里裁掉末尾的 `.`（GFM `autolink_delim`），
+ * 但 `contentStrategy: "full"` / `"url"` 仍按**原始节点**算内容区间，于是内容 / 标签
+ * 会比记录多出一个尾点（`contentRange.to > fullRange.to`）—— DOM 链接标签带着那个点，
+ * 而导出不带。所有记录统一在这里收敛，不再让各策略自己记得裁剪。
+ */
+export function clampRangeTo(range: SourceRange | null, bounds: SourceRange): SourceRange | null {
+  if (!range) {
+    return null;
+  }
+  const from = Math.max(range.from, bounds.from);
+  const to = Math.min(range.to, bounds.to);
+  return to >= from ? { from, to } : null;
+}
+
+/**
  * 根据节点的策略策略（contentStrategy）计算内容区间。
  */
 export function resolveContentRange(
@@ -318,6 +337,39 @@ export function resolveContentRange(
       return null;
   }
   return null;
+}
+
+/**
+ * 构建记录的内容区间与 `segments`（marker / content / metadata 角色）。
+ *
+ * 统一在这里做范围收敛，让各调用方不必记得裁剪：
+ * 1. `contentRange` 必须落在记录范围内（自动链接记录的 `fullRange` 已裁掉末尾 `.`，
+ *    而 `contentStrategy: "full"` / `"url"` 仍按原始节点算内容区间）；
+ * 2. 子节点派生的 metadata segment 同样不得越出记录范围。
+ */
+export function buildRecordSegments(
+  node: SyntaxNode,
+  children: readonly SyntaxNode[],
+  markerRanges: readonly SourceRange[],
+  contentRange: SourceRange | null,
+  bounds: SourceRange,
+): { contentRange: SourceRange | null; segments: MarkdownRangeSegment[] } {
+  const clampedContent = clampRangeTo(contentRange, bounds);
+  const segments: MarkdownRangeSegment[] = markerRanges.map((range) => ({
+    ...range,
+    role: "marker",
+  }));
+  if (clampedContent) {
+    segments.push({ ...clampedContent, role: "content" });
+  }
+  for (const child of children) {
+    const role = metadataRole(child.name);
+    const segmentRange = role ? clampRangeTo(nodeRange(child), bounds) : null;
+    if (role && segmentRange) {
+      segments.push({ ...segmentRange, role });
+    }
+  }
+  return { contentRange: clampedContent, segments };
 }
 
 /**

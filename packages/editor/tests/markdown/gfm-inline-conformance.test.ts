@@ -190,4 +190,22 @@ describe("GFM §6.9 扩展自动链接（样例 #622–635，编辑区语法树�
     // 语法树节点层 lezer 的邮箱分支仍只裁一个点（第三方核心缺口）；行为一致性由记录层补齐。
     expect(urlSpans("mailto:a@b.c..")).toEqual(["mailto:a@b.c."]);
   });
+
+  it("自动链接记录的 contentRange 必须落在 fullRange 内（标签 / 可视范围不得多带尾点）", () => {
+    // 回归：`resolveRecordFullRange()` 裁了 `fullRange`，但 `contentStrategy: "full"` 仍按原始
+    // 节点算内容区间 ⇒ 曾经的 `contentRange.to > fullRange.to`，DOM 链接标签带着尾点。
+    for (const source of ["mailto:a@b.c..", "foo@bar.com..", "xmpp:foo@bar.baz/txt."]) {
+      const index = buildMarkdownRangeIndex(source, parser.parse(source));
+      const records = index.records.filter((record) => record.kind === "autolink");
+      expect(records.length).toBe(1);
+      const record = records[0]!;
+      expect(record.contentRange).not.toBeNull();
+      expect(record.contentRange!.to).toBe(record.fullRange.to);
+      expect(record.contentRange!.from).toBeGreaterThanOrEqual(record.fullRange.from);
+      for (const segment of record.segments) {
+        expect(segment.from).toBeGreaterThanOrEqual(record.fullRange.from);
+        expect(segment.to).toBeLessThanOrEqual(record.fullRange.to);
+      }
+    }
+  });
 });

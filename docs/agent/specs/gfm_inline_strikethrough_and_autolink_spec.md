@@ -73,8 +73,15 @@ extension，独立于 marked 自带的 `url` tokenizer），在 `tokenizer.ts` �
 GFM / cmark-gfm `autolink_delim` 口径：自动链接末尾连续的 `.` **全部**不计入链接。
 - 导出（marked）：邮箱与协议候选由 `gfm-autolink.ts` 裁剪；xmpp 资源段末尾的 `.` 同样裁剪。
 - 编辑器：`@lezer/markdown` 的邮箱分支只裁一个结尾点（`mailto:a@b.c..` 的 URL 节点落在
-  `mailto:a@b.c.`）。`createParserRecord` 对裸 `URL` 节点的记录范围补齐同一规则，使**链接记录 /
-href / 可视范围**与静态导出一致。语法树节点层仍会多含一个点（第三方核心缺口，见 §4）。
+  `mailto:a@b.c.`）。`resolveRecordFullRange()` 对裸 `URL` 节点的**记录范围**补齐同一规则，
+  并由 `clampRangeTo()` 把 `contentRange` 与 `segments` 一并收敛到记录范围内（记录不变量
+  `contentRange ⊆ fullRange`）—— 否则链接标签会多带一个尾点（`contentRange.to > fullRange.to`）。
+  语法树节点层仍会多含一个点（第三方核心缺口，见 §4）。
+
+**xmpp 资源段只剩尾点**（`xmpp:foo@bar.baz/.`）：按 cmark 的扫描顺序，`/` 已算进邮箱文本，
+`autolink_delim` 只裁尾部 `.` ⇒ 链接停在 `xmpp:foo@bar.baz/`（`/` 在链接**内**）。
+而没有资源字符的 `xmpp:foo@bar.baz/` 的 `/` 在链接**外**。两者与编辑区 lezer 一致，
+用例锁定在 `packages/compiler/tests/gfm-inline-conformance.test.ts` 最后一组。
 
 ### 2.2 不二次 linkify
 

@@ -91,4 +91,22 @@ test.describe("GFM 行内规范（删除线 + 扩展自动链接）", () => {
       .poll(() => openedLinks(page))
       .toEqual(["http://www.commonmark.org", "mailto:foo@bar.baz"]);
   });
+
+  test("自动链接尾点：链接标签与 href 都不含尾点（与导出一致）", async ({ page }) => {
+    await openHarness(page);
+    await replaceDocument(page, "mailto:a@b.c..\n\nxmpp:foo@bar.baz/txt.\n");
+
+    // 链接标签文本不带尾点（记录层裁剪后 contentRange 与 fullRange 一致）。
+    const mailtoLink = page.locator(".cm-md-link").filter({ hasText: /^mailto:a@b\.c$/u });
+    await expect(mailtoLink).toHaveCount(1);
+    await expect(mailtoLink).toHaveText("mailto:a@b.c");
+    await expect(mailtoLink).toHaveAttribute("href", "mailto:a@b.c");
+
+    const xmppLink = page.locator(".cm-md-link").filter({ hasText: /^xmpp:foo@bar\.baz\/txt$/u });
+    await expect(xmppLink).toHaveCount(1);
+    await expect(xmppLink).toHaveText("xmpp:foo@bar.baz/txt");
+
+    // 尾点仍作为普通文本留在链接外。
+    await expect(page.locator(".cm-content")).toContainText("mailto:a@b.c..");
+  });
 });

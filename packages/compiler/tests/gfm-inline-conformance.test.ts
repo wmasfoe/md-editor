@@ -312,3 +312,24 @@ describe("GFM §6.9 自动链接的边界、转义与不二次 linkify", () => {
     expect(matchProtocolAutolink("xmpp:foo@bar.baz/txt/bin")?.raw).toBe("xmpp:foo@bar.baz/txt");
   });
 });
+
+describe("GFM §6.9 xmpp 资源段裁剪的边界（spec §4 锁定）", () => {
+  it("资源段只剩尾点时，`/` 留在链接内（与 cmark autolink_delim 一致）", () => {
+    // cmark-gfm 的 xmpp 扫描把 `/` 算进邮箱文本，autolink_delim 只裁尾部 `.`
+    // ⇒ 链接停在 `/`。编辑器记录层同一结果（`contentRange.to === fullRange.to`）。
+    expect(matchProtocolAutolink("xmpp:foo@bar.baz/.")?.raw).toBe("xmpp:foo@bar.baz/");
+    expect(html("xmpp:foo@bar.baz/.")).toBe(
+      '<p><a href="xmpp:foo@bar.baz/">xmpp:foo@bar.baz/</a>.</p>\n',
+    );
+    expect(html("xmpp:foo@bar.baz/..")).toBe(
+      '<p><a href="xmpp:foo@bar.baz/">xmpp:foo@bar.baz/</a>..</p>\n',
+    );
+  });
+
+  it("没有资源字符时 `xmpp:…/` 的 `/` 留在链接外（两引擎一致）", () => {
+    expect(matchProtocolAutolink("xmpp:foo@bar.baz/")?.raw).toBe("xmpp:foo@bar.baz");
+    expect(html("xmpp:foo@bar.baz/")).toBe(
+      '<p><a href="xmpp:foo@bar.baz">xmpp:foo@bar.baz</a>/</p>\n',
+    );
+  });
+});
