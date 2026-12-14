@@ -43,10 +43,10 @@ import {
   equalStrings,
   cellElementFromEvent,
   moveCellFocus,
-  prepareCellEditorForPointer,
   selectElementContents,
   updateTableGridDom,
 } from "./focus.ts";
+import { prepareCellEditorForPointer } from "./pointer-caret.ts";
 
 /**
  * 可视化表格网格数据。单元格文本来自源码行切分（GFM 管道表格），
@@ -202,7 +202,7 @@ export class TableGridWidget extends WidgetType {
             startPointerTracking();
           }
           // 格式显示态先切回精确源码再落光标，避免编辑在格式节点上丢字。
-          prepareCellEditorForPointer(target);
+          prepareCellEditorForPointer(event);
         }
         return;
       }

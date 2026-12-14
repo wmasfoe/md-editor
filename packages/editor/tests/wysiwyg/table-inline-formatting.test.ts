@@ -27,10 +27,14 @@ import {
   activateCellEditor,
   getCellEditorDisplayMode,
   getCellEditorSource,
+  placeCellEditorCaretAtSourceOffset,
   setCellEditorFormattedText,
   setCellEditorText,
 } from "../../src/wysiwyg/widgets/table/dom.ts";
-import { buildFormattedCellNodes } from "../../src/wysiwyg/widgets/table/inline-content.ts";
+import {
+  buildFormattedCellNodes,
+  mapCellFormattedPointToSource,
+} from "../../src/wysiwyg/widgets/table/inline-content.ts";
 import {
   extractCellCopyText,
   flushCellCommit,
@@ -169,6 +173,23 @@ describe("表格行内格式渲染（安全 DOM）", () => {
     }
   });
 
+  it("尖括号包裹的链接目的地按现有 Markdown 目的地解释去掉尖括号后再做安全校验", () => {
+    const container = renderContainer(
+      "[绝对](<https://example.com/path?q=1>) [相对](</docs/a.md>) [坏](<javascript:alert(1)>)",
+    );
+    try {
+      const anchors = [...container.querySelectorAll("a")];
+      expect(anchors).toHaveLength(3);
+      expect(anchors[0]!.getAttribute("href")).toBe("https://example.com/path?q=1");
+      expect(anchors[1]!.getAttribute("href")).toBe("/docs/a.md");
+      // 尖括号包裹的 javascript: 同样被安全校验拒绝。
+      expect(anchors[2]!.getAttribute("href")).toBeNull();
+      expect(anchors[2]!.textContent).toBe("坏");
+    } finally {
+      container.remove();
+    }
+  });
+
   it("不安全链接协议只显示标签文本、不写 href；原始 HTML 不注入 DOM", () => {
     const unsafe = renderContainer("[click](javascript:alert(1))");
     const html = renderContainer("a<img src=x onerror=alert(1)>b");
@@ -232,6 +253,69 @@ describe("格式显示态与源码编辑态切换", () => {
       expect(getCellEditorDisplayMode(editor)).toBe("source");
       expect(editor.dataset.cellDisplay).toBe("source");
       expect(editor.textContent).toBe("plain text");
+    } finally {
+      cell.remove();
+    }
+  });
+
+  it("格式化细胞按格式 DOM 落点映射回精确源码偏移（跳过隐藏定界符）", () => {
+    const { editor, cell } = createEditor();
+    try {
+      setCellEditorFormattedText(editor, "**粗体** 与 *斜体*");
+      const strongText = editor.querySelector("strong")!.firstChild as Text;
+      const middleText = [...editor.childNodes].find(
+        (node) => node.nodeType === 3 && (node as Text).data.includes("与"),
+      ) as Text;
+      const emText = editor.querySelector("em")!.firstChild as Text;
+      const docWithCaret = document as unknown as {
+        caretPositionFromPoint?: (
+          x: number,
+          y: number,
+        ) => { readonly offsetNode: Node; readonly offset: number };
+      };
+      const original = docWithCaret.caretPositionFromPoint;
+      docWithCaret.caretPositionFromPoint = (x, y) => {
+        if (x === 0) return { offsetNode: strongText, offset: 1 };
+        if (x === 1) return { offsetNode: middleText, offset: 1 };
+        return { offsetNode: emText, offset: y };
+      };
+      try {
+        // `**粗体**` 内容起点为 2：strong 文本第 1 个字符 → 2 + 1 = 3。
+        expect(mapCellFormattedPointToSource(editor, 0, 0)).toBe(3);
+        // ` 与 ` 文本节点覆盖源码 6..9：'与' → 6 + 1 = 7。
+        expect(mapCellFormattedPointToSource(editor, 1, 0)).toBe(7);
+        // `*斜体*` 内容覆盖源码 10..12：第 1 个字符 → 10 + 1 = 11。
+        expect(mapCellFormattedPointToSource(editor, 2, 1)).toBe(11);
+      } finally {
+        if (original === undefined) {
+          delete docWithCaret.caretPositionFromPoint;
+        } else {
+          docWithCaret.caretPositionFromPoint = original;
+        }
+      }
+    } finally {
+      cell.remove();
+    }
+  });
+
+  it("源码态按单元格源码偏移显式放置光标（含 <br> 元素映射）", () => {
+    const { editor, cell } = createEditor();
+    try {
+      setCellEditorFormattedText(editor, "**粗体** 与 *斜体*");
+      activateCellEditor(editor);
+      expect(placeCellEditorCaretAtSourceOffset(editor, 3)).toBe(true);
+      const selection = document.getSelection()!;
+      expect(selection.anchorNode).toBe(editor.firstChild);
+      expect(selection.anchorOffset).toBe(3);
+
+      setCellEditorText(editor, "上<br>下");
+      expect(placeCellEditorCaretAtSourceOffset(editor, 1)).toBe(true);
+      expect(document.getSelection()!.anchorNode).toBe(editor.firstChild);
+      expect(document.getSelection()!.anchorOffset).toBe(1);
+      // 偏移 5 = 越过 `<br>`（1..5），落在换行后的文本起点。
+      expect(placeCellEditorCaretAtSourceOffset(editor, 5)).toBe(true);
+      expect(document.getSelection()!.anchorNode).toBe(editor);
+      expect(document.getSelection()!.anchorOffset).toBe(2);
     } finally {
       cell.remove();
     }

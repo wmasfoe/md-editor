@@ -41,32 +41,6 @@ export function focusTableCellForRecord(view: EditorView, recordId: string): HTM
 }
 
 /**
- * 指针按下时的单元格编辑准备：非激活格式 DOM 先切回精确源码再聚焦。
- * 必须在浏览器默认焦点/光标放置前同步执行，否则光标会落在被替换的格式节点上。
- */
-export function prepareCellEditorForPointer(target: EventTarget | null): void {
-  if (!target || (typeof Element !== "undefined" && !(target instanceof Element))) {
-    return;
-  }
-  const element = target as Element;
-  if (element.closest?.(".cm-md-table-widget__resize-grip")) {
-    return;
-  }
-  const editor =
-    element.closest?.<HTMLElement>(".cm-md-table-widget__cell-editor") ??
-    element
-      .closest?.<HTMLElement>(".cm-md-table-widget__cell")
-      ?.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor");
-  if (!editor) {
-    return;
-  }
-  activateCellEditor(editor);
-  if (target !== editor) {
-    editor.focus();
-  }
-}
-
-/**
  * 整表原子选中态下进入单元格编辑（Tab/Enter）。
  * 命中条件：主选区恰好等于某个 table record 的 fullRange。
  */

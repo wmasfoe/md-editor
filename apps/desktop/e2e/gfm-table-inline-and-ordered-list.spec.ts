@@ -18,7 +18,7 @@ const FORMATTED_TABLE = [
   "| 名称 | 说明 |",
   "| :--- | ---: |",
   "| **粗体** 与 *斜体* | ~~删除~~ 与 `代码` |",
-  "| [链接](https://example.com) | 上<br>下 |",
+  "| [链接](<https://example.com/path>) | 上<br>下 |",
   "",
 ].join("\n");
 
@@ -153,7 +153,8 @@ test.describe("GFM 表格行内格式与有序列表编号", () => {
     await expect(body10).toHaveAttribute("data-cell-display", "formatted");
     const anchor = body10.locator("a.cm-md-link-label");
     await expect(anchor).toHaveText("链接");
-    await expect(anchor).toHaveAttribute("href", "https://example.com");
+    // 尖括号包裹的目的地按现有 Markdown 目的地解释去掉尖括号，再通过安全校验写入绝对 href。
+    await expect(anchor).toHaveAttribute("href", "https://example.com/path");
 
     // 原有无属性 <br> 在格式态渲染为真实换行元素并保留源码拼写。
     await expect(body11).toHaveAttribute("data-cell-display", "formatted");
@@ -180,7 +181,7 @@ test.describe("GFM 表格行内格式与有序列表编号", () => {
     const linkCell = cellEditor(page, "body", 1, 0);
     await linkCell.click();
     await expect(linkCell).toHaveAttribute("data-cell-display", "source");
-    await expect(linkCell).toHaveText("[链接](https://example.com)");
+    await expect(linkCell).toHaveText("[链接](<https://example.com/path>)");
     await cellEditor(page, "header", 0, 1).click();
     await expect(linkCell).toHaveAttribute("data-cell-display", "formatted");
     expect(await readDoc(page)).toBe(FORMATTED_TABLE);
@@ -189,7 +190,8 @@ test.describe("GFM 表格行内格式与有序列表编号", () => {
     await expect(cell).toHaveAttribute("data-cell-display", "source");
     await expect(cell).toHaveText("**粗体** 与 *斜体*");
     await expect(cell.locator("strong")).toHaveCount(0);
-    await page.keyboard.press("End");
+    // 用显式 DOM Range 落到内容末尾（WebKit 的 End 键是系统滚动键，不移动 contenteditable 光标）。
+    await caretToEditorEnd(cell);
     await page.keyboard.type("!");
     // 点击其它格触发提交与失焦恢复格式。
     await cellEditor(page, "header", 0, 1).click();
@@ -204,6 +206,59 @@ test.describe("GFM 表格行内格式与有序列表编号", () => {
     await saveAs(page, "/fixtures/gfm-table-inline-saved.md");
     expect(await persisted(page, "/fixtures/gfm-table-inline-saved.md")).toBe(expected);
     expect(await persisted(page, "/fixtures/gfm-table-inline-saved.md")).toContain("**粗体**");
+  });
+
+  test("格式化单元格点击按屏幕落点映射精确源码偏移，单元格内拖选不回归", async ({ page }) => {
+    const path = "/fixtures/gfm-table-pointer-map.md";
+    await loadDocument(page, FORMATTED_TABLE, path);
+    const cell = cellEditor(page, "body", 0, 0);
+
+    // 点在格式 DOM 第一个字符「粗」的最左缘：映射回源码时位于 `**` 之后（偏移 2），
+    // 而不是切换布局后浏览器按同坐标重新命中得到的位置。
+    const clickPoint = await cell.evaluate((element) => {
+      const strong = element.querySelector("strong")!;
+      const text = strong.firstChild!;
+      const range = document.createRange();
+      range.setStart(text, 0);
+      range.setEnd(text, 1);
+      const rect = range.getBoundingClientRect();
+      return { x: rect.left + 1, y: rect.top + rect.height / 2 };
+    });
+    await page.mouse.click(clickPoint.x, clickPoint.y);
+    await expect(cell).toHaveAttribute("data-cell-display", "source");
+    await page.keyboard.type("X");
+    await cellEditor(page, "header", 0, 1).click();
+    await expect
+      .poll(() => readDoc(page))
+      .toBe(FORMATTED_TABLE.replace("**粗体** 与 *斜体*", "**X粗体** 与 *斜体*"));
+
+    // 单元格内拖选：鼠标/笔走自定义 extend（pointerdown 阻止默认覆盖映射落点后仍能扩选）。
+    await loadDocument(page, FORMATTED_TABLE, path);
+    const dragCell = cellEditor(page, "body", 0, 0);
+    const dragBox = await dragCell.evaluate((element) => {
+      const strong = element.querySelector("strong")!;
+      const em = element.querySelector("em")!;
+      const firstRange = document.createRange();
+      firstRange.selectNodeContents(strong);
+      const lastRange = document.createRange();
+      lastRange.selectNodeContents(em);
+      const start = firstRange.getBoundingClientRect();
+      const end = lastRange.getBoundingClientRect();
+      return {
+        startX: start.left + 1,
+        startY: start.top + start.height / 2,
+        endX: end.right - 2,
+        endY: end.top + end.height / 2,
+      };
+    });
+    await page.mouse.move(dragBox.startX, dragBox.startY);
+    await page.mouse.down();
+    await page.mouse.move(dragBox.endX, dragBox.endY, { steps: 8 });
+    await page.mouse.up();
+    await expect(dragCell).toHaveAttribute("data-cell-display", "source");
+    const selected = await page.evaluate(() => window.getSelection()?.toString() ?? "");
+    expect(selected.length).toBeGreaterThan(0);
+    expect(await readDoc(page)).toBe(FORMATTED_TABLE);
   });
 
   test("表头固定列数：少列补空、多列不显示，超列源码在打开/保存/编辑别格时保留", async ({

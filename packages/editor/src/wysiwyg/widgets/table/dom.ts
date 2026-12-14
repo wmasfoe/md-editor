@@ -313,6 +313,49 @@ export function activateCellEditor(editor: HTMLElement): boolean {
 }
 
 /**
+ * 在源码编辑态按**单元格源码偏移**显式放置折叠光标（指针落点映射用）。
+ *
+ * 源码态 DOM 由 `splitCellSource` 生成：文本节点 + 带源码拼写的 `<br>` 元素；
+ * 这里按同一片段序列还原「源码偏移 → DOM 边界」，使 pointerdown 映射的落点不依赖
+ * 浏览器在切换后布局上的二次命中（隐藏的 Markdown 定界符会让命中偏移漂移）。
+ */
+export function placeCellEditorCaretAtSourceOffset(editor: HTMLElement, offset: number): boolean {
+  const source = getCellEditorSource(editor);
+  const document = editor.ownerDocument;
+  const selection = document.getSelection?.();
+  if (source === null || !selection) {
+    return false;
+  }
+  const clamped = Math.max(0, Math.min(offset, source.length));
+  const range = document.createRange();
+  let childIndex = 0;
+  let sourcePos = 0;
+  for (const segment of splitCellSource(source)) {
+    const length = segment.kind === "text" ? segment.value.length : segment.source.length;
+    if (clamped <= sourcePos + length) {
+      const child = editor.childNodes[childIndex];
+      if (segment.kind === "text" && child && child.nodeType === 3) {
+        range.setStart(child, clamped - sourcePos);
+      } else {
+        // `<br>` 元素：偏移落在其源码拼写内时按前后边界处理，不能落进元素内部。
+        range.setStart(editor, clamped > sourcePos ? childIndex + 1 : childIndex);
+      }
+      range.collapse(true);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      return true;
+    }
+    sourcePos += length;
+    childIndex += segment.kind === "text" && segment.value.length === 0 ? 0 : 1;
+  }
+  range.setStart(editor, editor.childNodes.length);
+  range.collapse(true);
+  selection.removeAllRanges();
+  selection.addRange(range);
+  return true;
+}
+
+/**
  * 在单元格编辑区当前光标处插入一个换行（以 `<br>` 表示），并把光标放到换行后的第二行。
  *
  * 最后一个 `insertNode` 之后必须重建范围：`Range.insertNode()` 会把原 range 收缩到插入点

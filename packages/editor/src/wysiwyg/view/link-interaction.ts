@@ -101,8 +101,18 @@ export function linkDestinationFromRecord(
   const raw = destination
     ? doc.sliceString(destination.from, destination.to).trim()
     : doc.sliceString(record.fullRange.from, record.fullRange.to).trim();
-  // 角括号包裹的 URL(如 <https://example.com>)去掉尖括号
-  return raw.startsWith("<") && raw.endsWith(">") ? raw.slice(1, -1) : raw;
+  return interpretMarkdownLinkDestination(raw);
+}
+
+/**
+ * 解释 Markdown 链接目的地源码片段：去掉包裹整段目的地的尖括号（`<https://…>`）。
+ * 与渲染层/引用抽取共用的现有语义保持一致；协议安全校验仍由 {@link isSafeLinkTarget} 负责。
+ */
+export function interpretMarkdownLinkDestination(raw: string): string {
+  const trimmed = raw.trim();
+  return trimmed.startsWith("<") && trimmed.endsWith(">") && trimmed.length >= 2
+    ? trimmed.slice(1, -1)
+    : trimmed;
 }
 
 /**

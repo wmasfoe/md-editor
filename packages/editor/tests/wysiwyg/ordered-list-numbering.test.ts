@@ -111,6 +111,32 @@ describe("非激活有序列表编号（父列表首项起点 + 项索引）", (
     expect(orderedLabels(allActive)).toEqual(["5.", "9.", "9."]);
   });
 
+  it("光标进入嵌套子项时外层编号保持递增（只有该项自身段落激活才显示源码字节）", () => {
+    const doc = "5. first\n9. second\n   7. inner a\n   9. inner b\n\nParagraph\n";
+    // 光标在段落里：全部非激活，按各自父列表首项起点递增。
+    const inactive = createState(doc, EditorSelection.cursor(doc.indexOf("Paragraph") + 1));
+    expect(orderedLabels(inactive)).toEqual(["5.", "6.", "7.", "8."]);
+    // 光标进入内层第二项（源码 `9.`）：外层第二项仍显示递增编号 `6.` 而不是源码 `9.`；
+    // 只有真正被激活的内层项显示源码真实字节 `9.`（计算编号应为 8.）。
+    const nestedActive = createState(doc, EditorSelection.cursor(doc.indexOf("inner b") + 1));
+    expect(orderedLabels(nestedActive)).toEqual(["5.", "6.", "7.", "9."]);
+    // 光标落在外层第二项自身的段落内：外层显示源码 `9.`，内层非激活显示计算编号。
+    const outerActive = createState(doc, EditorSelection.cursor(doc.indexOf("second") + 1));
+    expect(orderedLabels(outerActive)).toEqual(["5.", "9.", "7.", "8."]);
+    expect(nestedActive.doc.toString()).toBe(doc);
+  });
+
+  it("文档变化产生新语法树快照后缓存的编号映射刷新", () => {
+    const doc = "5. a\n9. b\n\nParagraph\n";
+    const first = createState(doc, EditorSelection.cursor(doc.length));
+    expect(orderedLabels(first)).toEqual(["5.", "6."]);
+    const inserted = first.update({
+      changes: { from: 0, insert: "2. zero\n" },
+    }).state;
+    // 插入后仍是一个有序列表（同 delimiter）：起点变为 2，旧项顺延。
+    expect(orderedLabels(inserted)).toEqual(["2.", "3.", "4."]);
+  });
+
   it("显示编号不修改文档源码，且同一状态复用缓存的编号映射", () => {
     const doc = "1. a\n1. b\n1. c\n\n";
     const state = createState(doc);
