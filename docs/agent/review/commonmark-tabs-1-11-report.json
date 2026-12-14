@@ -3,7 +3,9 @@
   "measurement": {
     "note": "Spec example text uses the character → to represent a tab; the report input/expected values are the decoded real-tab strings. actual is renderStaticHtml(markdown, { includeMarkers: false }) from @md-editor/compiler at fix/commonmark-compiler-block-structure.",
     "tabDecoded": true,
-    "comparator": "docs/agent/review/commonmark-0.31.2-export-gaps.md measurement rules (hljs span decoration ignored, code content whitespace compared exactly except one trailing newline before </code>)"
+    "comparator": "docs/agent/review/commonmark-0.31.2-export-gaps.md measurement rules (hljs span decoration ignored, code content whitespace compared exactly except one trailing newline before </code>)",
+    "compilerHeadSha": "c3d22f3cd274a74482271941a4838a13ecd24ad0",
+    "compilerBranch": "fix/commonmark-compiler-block-structure"
   },
   "summary": {
     "total": 11,
