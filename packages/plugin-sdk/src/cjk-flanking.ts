@@ -52,6 +52,7 @@ type CharacterCategory = ReturnType<typeof classifyCharacter>;
 const ASTERISK = 42;
 const UNDERSCORE = 95;
 const TILDE = 126;
+const BACKSLASH = 92;
 
 /** 定界符种类：`_` 额外禁止词内开合，其余（`*`、`~`、插件自定义 `=`）只做 flanking 判定。 */
 export type DelimiterMarker = "*" | "_" | "~" | "=";
@@ -186,6 +187,25 @@ const STRIKETHROUGH_DELIMITER_DOUBLE = Object.freeze({
 const MAX_STRIKETHROUGH_DELIMITER_LENGTH = 2;
 
 /**
+ * 判断 `position` 之前的那个 `~` 是否与它属于同一个**未转义**的波浪号 run。
+ *
+ * 只看前一个字符是不是 `~` 不够：`\~~~a~~` 里第一个 `~` 被 `\~` 转义吃掉（属于 Escape 元素），
+ * 后面的 `~~a~~` 是一个独立的合法 run；若把转义的 `~` 也算进 run，就会整段拒绝而丢掉删除线
+ * （实测：`\~~~a~~` 与 `\~~a~` 在当前解析器下没有删除线，而导出 marked 有）。
+ * 判定按反斜杠奇偶：奇数个 `\` ⇒ 前一个 `~` 已被转义。
+ */
+function continuesUnescapedTildeRun(cx: InlineContext, position: number): boolean {
+  if (position <= cx.offset || cx.char(position - 1) !== TILDE) {
+    return false;
+  }
+  let backslashes = 0;
+  for (let i = position - 2; i >= cx.offset && cx.char(i) === BACKSLASH; i--) {
+    backslashes++;
+  }
+  return backslashes % 2 === 0;
+}
+
+/**
  * CJK 友好的 GFM 删除线解析器替换实现（`~文字~` 与 `~~文字~~`）。
  *
  * 与强调共用同一套 flanking 判定：波浪号的错误配对（如 `中~~「删除」~~文`）与 `**` 同源。
@@ -205,7 +225,7 @@ export const cjkFriendlyStrikethroughMarkdownExtension: MarkdownConfig = Object.
         }
         // 只在波浪号 run 的**起点**判定。否则 `~~~x~~~` 会被从第二个 `~` 起重新当成
         // `~~x~~`（lezer 内置解析器实测就产出了 `~~not~~`），违反 GFM #493。
-        if (position > cx.offset && cx.char(position - 1) === TILDE) {
+        if (continuesUnescapedTildeRun(cx, position)) {
           return -1;
         }
         let runEnd = position + 1;

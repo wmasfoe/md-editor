@@ -254,6 +254,18 @@ describe("GFM §6.9 自动链接的边界、转义与不二次 linkify", () => {
     ]);
   });
 
+  it("无效的协议候选（末尾 `-` / `_`）整段保持字面，不被 marked 内置 `url` 截断成错误收件人", () => {
+    // #632/#633：`-` / `_` 结尾的地址不成立；若扩展直接退出，marked 的邮箱正则会从 `@`
+    // 回溯出截断地址（`user@host.co`）甚至给 `xmpp:` 配上 `mailto:` 目的地。
+    expect(html("mailto:user@host.com-")).toBe("<p>mailto:user@host.com-</p>\n");
+    expect(html("xmpp:user@host.name_")).toBe("<p>xmpp:user@host.name_</p>\n");
+    expect(html("mailto:a@b.c._")).toBe("<p>mailto:a@b.c._</p>\n");
+    // 同段里的后续合法链接不受影响。
+    expect(html("mailto:a@b.c- and www.x.com")).toBe(
+      '<p>mailto:a@b.c- and <a href="http://www.x.com">www.x.com</a></p>\n',
+    );
+  });
+
   it("CJK 语境：中文标点 / 汉字紧邻仍识别协议自动链接", () => {
     expect(html("中文mailto:foo@bar.baz")).toBe(
       '<p>中文<a href="mailto:foo@bar.baz">mailto:foo@bar.baz</a></p>\n',
@@ -273,12 +285,19 @@ describe("GFM §6.9 自动链接的边界、转义与不二次 linkify", () => {
     expect(html("Mail me at mailto:foo@bar.baz.")).toBe(
       '<p>Mail me at <a href="mailto:foo@bar.baz">mailto:foo@bar.baz</a>.</p>\n',
     );
+    // 与 lezer 已知分歧：末尾连续多个 `.` 本引擎按 cmark 口径全部裁掉，编辑区只裁一个。
+    expect(html("mailto:a@b.c..")).toBe('<p><a href="mailto:a@b.c">mailto:a@b.c</a>..</p>\n');
     expect(html("xmpp:foo@bar.baz/txt.")).toBe(
       '<p><a href="xmpp:foo@bar.baz/txt.">xmpp:foo@bar.baz/txt.</a></p>\n',
     );
     expect(html("xmpp:foo@bar.baz/")).toBe(
       '<p><a href="xmpp:foo@bar.baz">xmpp:foo@bar.baz</a>/</p>\n',
     );
+  });
+
+  it("转义后的波浪号紧邻合法 run 时不得吞掉删除线（`\\~~~a~~` / `\\~~a~`）", () => {
+    expect(html("\\~~~a~~")).toBe("<p>~<del>a</del></p>\n");
+    expect(html("\\~~a~")).toBe("<p>~<del>a</del></p>\n");
   });
 
   it("matchProtocolAutolink 只接受带合法域名的协议范围", () => {

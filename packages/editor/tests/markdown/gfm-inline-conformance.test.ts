@@ -61,6 +61,13 @@ describe("GFM §6.5 删除线（样例 #491–493，编辑区语法树）", () =
     expect(strikethroughSpans("\\~a\\~")).toEqual([]);
   });
 
+  it("转义后的波浪号紧邻合法 run 时不得吞掉删除线（`\\~~~a~~` / `\\~~a~`）", () => {
+    expect(strikethroughSpans("\\~~~a~~")).toEqual(["~~a~~"]);
+    expect(strikethroughSpans("\\~~a~")).toEqual(["~a~"]);
+    // 双反斜杠是字面 `\`，后面的 `~~~` 仍是 3+ run（不转换）。
+    expect(strikethroughSpans("\\\\~~~a~~")).toEqual([]);
+  });
+
   it("保留已发布的 CJK 单 / 双波浪号邻接行为", () => {
     expect(strikethroughSpans("中~「删除」~文")).toEqual(["~「删除」~"]);
     expect(strikethroughSpans("中~~「删除」~~文")).toEqual(["~~「删除」~~"]);
@@ -159,5 +166,15 @@ describe("GFM §6.9 扩展自动链接（样例 #622–635，编辑区语法树�
 
   it("转义协议冒号后只剩裸邮箱范围", () => {
     expect(urlSpans("mailto\\:foo@bar.baz")).toEqual(["foo@bar.baz"]);
+  });
+
+  it("无效收尾的协议候选不产生 URL 节点（#633 `-` / `_`）", () => {
+    expect(urlSpans("mailto:user@host.com-")).toEqual([]);
+    expect(urlSpans("xmpp:user@host.name_")).toEqual([]);
+    expect(urlSpans("mailto:a@b.c._")).toEqual([]);
+  });
+
+  it("末尾连续多个 `.` 只裁一个（与导出裁全部的已知分歧，锁定现状）", () => {
+    expect(urlSpans("mailto:a@b.c..")).toEqual(["mailto:a@b.c."]);
   });
 });

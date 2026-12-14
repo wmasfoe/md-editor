@@ -59,6 +59,11 @@ extension，独立于 marked 自带的 `url` tokenizer），在 `tokenizer.ts` �
 - 行内代码 / 围栏代码：解析器层面本就隔离。
 - 转义：`mailto\:foo@bar.baz` 的 `\:` 吃掉协议冒号，只剩裸邮箱自动链接；
   `\mailto:foo@bar.baz` 里 `\m` 不是转义（`m` 非 ASCII 标点），仍是协议自动链接。
+- **无效协议候选必须整段吃掉**：`mailto:user@host.com-` / `xmpp:user@host.name_` /
+  `mailto:a@b.c._` 按 #632/#633 整段不成立，但若扩展直接返回 `undefined`，marked 内置 `url` 的
+  邮箱分支会从 `@` 二次匹配并回溯，把 `user@host.com-` 截成 `user@host.co`（甚至给 `xmpp:`
+  配上 `mailto:` 目的地）。所以 `gfm-autolink.ts` 对「协议 + 邮箱形状但不合法收尾」的候选
+  产出等长的 `text` token（与编辑区 lezer 对这些输入不产生 URL 节点一致）。
 
 ### 2.3 与可点击安全策略的边界（不合并）
 
@@ -68,6 +73,18 @@ extension，独立于 marked 自带的 `url` tokenizer），在 `tokenizer.ts` �
 
 因此 `xmpp:` 在编辑器里是可识别的 autolink 记录（有 `.cm-md-link`），但**没有 `<a href>`、不可直接打开**；
 **不得**为了「能点」而给白名单加协议。`mailto:` 在本白名单内，编辑器会渲染 `<a href="mailto:…">`。
+
+### 2.4 删除线格式化命令
+
+`toggleStrikethrough` 仍需识别并解包单波浪号写法：`toggleInlineMarkup("~~", { alternateDelimiters: ["~"] })`。
+否则选中 `~text~` 再按一次会被包成 `~~~text~~~`（#493 三个以上不转换，删除线直接消失）。
+包裹时仍输出主写法 `~~`；检测时长的定界符优先（`~~` 先于 `~`）。
+
+### 2.5 删除线的转义与 run 起点
+
+波浪号 run 的「起点」判定必须排除**被转义的** `~`：`\~~~a~~` 里第一个 `~` 属于 `\~` 转义，
+后面的 `~~a~~` 是独立合法 run（同理 `\~~a~` → `~a~`）。判定按反斜杠奇偶（奇数 ⇒ 已转义），
+不得只看前一个字符是不是 `~`。
 
 ## 3. 验证矩阵（改这块必须重跑）
 
@@ -86,5 +103,7 @@ extension，独立于 marked 自带的 `url` tokenizer），在 `tokenizer.ts` �
 | --- | --- | --- |
 | 协议前置边界 | 编辑器按 `prev !== \w` 判定；marked 自带 `www.` / `http(s)://` 的 `url` 无边界检查（`xwww.a.com` 在导出里仍会链） | 既有实现差异，本次只让**裸协议**自动链接按 `prev !== \w` 与编辑器对齐 |
 | 编辑器 autolink 的 `href` | `www.…` / 裸邮箱记录的 `href` 是原文本（缺 `http://` / `mailto:` 前缀）；`mailto:` / `xmpp:` 原文本已是完整 scheme | 既有 `linkDestinationFromRecord` 回退口径，本次未改，避免影响既有导航行为 |
+| 末尾连续多个 `.` | 导出按 cmark 口径裁掉全部（`mailto:a@b.c..` → `mailto:a@b.c`）；编辑区 lezer 只裁一个（→ `mailto:a@b.c.`） | `@lezer/markdown` 的 `autolinkEmailEnd` 只裁一个点，本次未改内置 `Autolink` |
+| 裸邮箱（无协议）末尾 `-` / `_` | 导出 marked 内置 `url` 会回溯截断（`foo@bar.com-` → `foo@bar.co`）；编辑区不链 | 既有 marked 邮箱正则行为，本次只封掉裸协议候选的回退，未改裸邮箱 |
 | `~a~~b~` / `~~a~b~~` 等混合长度 | 两引擎一致（外层配对、内层字面），但与 cmark-gfm 的 `goto done` 路径未必逐一相同 | 规范只给 #491–493，未定义混合长度；以两引擎一致优先 |
 | xmpp 资源段末尾 `.` | `xmpp:…/txt.` 的 `.` 计入资源段（两引擎一致） | 规范只定义邮箱末尾 `.`，未定义资源段末尾 |

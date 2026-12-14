@@ -65,12 +65,20 @@ export interface ProtocolAutolinkMatch {
 }
 
 /**
- * 判定 `src` 开头是否为一个 GFM §6.9 协议自动链接，并返回其完整范围。
+ * 协议自动链接候选的扫描结果。
  *
- * @param src - 候选位置起始的剩余源码（必须**恰好**以 `mailto:` / `xmpp:` 开头）。
- * @returns 命中时的协议与完整原文；不命中返回 `null`。
+ * `valid=false` 表示「协议 + 邮箱形状但不满足 GFM 的合法收尾」：它仍要占位（吃掉整段候选），
+ * 否则落回 marked 内置 `url` 的邮箱分支会从 `@` 截断并回溯。
  */
-export function matchProtocolAutolink(src: string): ProtocolAutolinkMatch | null {
+interface ProtocolAutolinkScan {
+  readonly protocol: Protocol;
+  /** 候选在 `src` 里的结束位置（无效候选吃掉整个扫描段，含末尾的 `-` / `_` / `.`）。 */
+  readonly end: number;
+  readonly valid: boolean;
+}
+
+/** 共享扫描器：判定 `src` 开头的协议 + 邮箱候选及其范围。 */
+function scanProtocolAutolink(src: string): ProtocolAutolinkScan | null {
   const protocol = PROTOCOLS.find((candidate) => src.startsWith(candidate));
   if (!protocol) {
     return null;
@@ -98,23 +106,20 @@ export function matchProtocolAutolink(src: string): ProtocolAutolinkMatch | null
     }
     break;
   }
+  const candidateEnd = pos;
 
   // 3) 末尾只允许 `.` 且不计入地址（#633 `mailto:a.b-c_d@a.b.`）；`-` / `_` 结尾则整段无效。
-  let end = pos;
+  let end = candidateEnd;
   while (end > domainStart && src[end - 1] === ".") {
     end--;
   }
-  if (end === domainStart) {
-    return null;
-  }
-  const last = src[end - 1] ?? "";
-  if (last === "-" || last === "_") {
-    return null;
-  }
+  const last = end > domainStart ? (src[end - 1] ?? "") : "";
 
   // 4) domain 至少有一个句点（GFM：There must be at least one period）。
-  if (!src.slice(domainStart, end).includes(".")) {
-    return null;
+  const valid =
+    end > domainStart && last !== "-" && last !== "_" && src.slice(domainStart, end).includes(".");
+  if (!valid) {
+    return { protocol, end: candidateEnd, valid: false };
   }
 
   // 5) xmpp 才有的可选资源段：`/` + [alnum@.]+（#634）；再出现 `/` 即止（#635）。
@@ -129,7 +134,21 @@ export function matchProtocolAutolink(src: string): ProtocolAutolinkMatch | null
     }
   }
 
-  return { protocol, raw: src.slice(0, end) };
+  return { protocol, end, valid: true };
+}
+
+/**
+ * 判定 `src` 开头是否为一个合法的 GFM §6.9 协议自动链接，并返回其完整范围。
+ *
+ * @param src - 候选位置起始的剩余源码（必须**恰好**以 `mailto:` / `xmpp:` 开头）。
+ * @returns 命中时的协议与完整原文；不命中（含无效收尾）返回 `null`。
+ */
+export function matchProtocolAutolink(src: string): ProtocolAutolinkMatch | null {
+  const scan = scanProtocolAutolink(src);
+  if (!scan?.valid) {
+    return null;
+  }
+  return { protocol: scan.protocol, raw: src.slice(0, scan.end) };
 }
 
 /** 取当前 inline 输入里「前一个字符」：来自已产出 token 的 raw 末尾（markdown 的转义/语法已在那之前切好）。 */
@@ -165,19 +184,27 @@ export const gfmProtocolAutolinkExtension: MarkedExtension = {
         if (this.lexer.state.inLink) {
           return undefined;
         }
-        if (WORD_CHAR.test(previousRawChar(tokens as readonly { raw?: string }[]))) {
+        const scan = scanProtocolAutolink(src);
+        if (!scan) {
           return undefined;
         }
-        const match = matchProtocolAutolink(src);
-        if (!match) {
+        const raw = src.slice(0, scan.end);
+
+        if (!scan.valid) {
+          // 无效的协议候选整段按字面文本吃掉：若直接返回 undefined，marked 内置 `url` 的邮箱
+          // 分支会从 `@` 起重新匹配并回溯，把 `mailto:user@host.com-` 截成
+          // `user@host.co`（甚至给 `xmpp:` 配上一个 `mailto:` 目的地）。
+          return { type: "text", raw, text: raw };
+        }
+        if (WORD_CHAR.test(previousRawChar(tokens as readonly { raw?: string }[]))) {
           return undefined;
         }
         return {
           type: "link",
-          raw: match.raw,
-          href: match.raw,
-          text: match.raw,
-          tokens: [{ type: "text", raw: match.raw, text: match.raw }],
+          raw,
+          href: raw,
+          text: raw,
+          tokens: [{ type: "text", raw, text: raw }],
         };
       },
     } satisfies TokenizerExtension,
