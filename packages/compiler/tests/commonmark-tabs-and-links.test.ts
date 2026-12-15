@@ -410,11 +410,24 @@ describe("CommonMark 0.31.2 §2.2 Tabs (#1–#11) 与引文/代码缩进边界",
     expect(rendered).toContain("<ul>\n<li>item</li>\n<li>item2</li>\n</ul>");
 
     // `> \t` 保留作者显式写出的 `\t`：
-    // 1) 合并顺序依赖（#368 cf75b256 -> #370）：standalone 下因 tokenizer.ts 仍重解析 bodyText 而保留列表并识别 callout（不退于 beta），
-    //    合入 #368 已解析 bq.tokens 子树机制后自然产生两个直系 <li>item</li> / <li>item2</li>，不向 #370 复制 #368 实现。
+    // 1) 合并依赖顺序（#368 cf75b256 先于 #370，且 #368 的 fenceIndent/referenceIdentifier 扩展须先于 createCommonMarkTabAndLinkExtension 注册）：
+    //    - 正式单测锁定共同契约：callout 识别、`raw`、`bodyText === "- item\n\t- item2"`，以及无提示头的 `> \t- item\n> \t- item2\n` 在 Tab 适配器下已解析为两个同级 <li>；
+    //    - standalone 仅含 #370 时因 `tokenizer.ts` 仍对 `bodyText` 无列偏移重解析而暂时呈嵌套结构（不把 #368 实现复制到 #370，也不在正式单测锁死缺陷层级，以免合入 #368 时冲突）；
+    //    - 合入 #368 cf75b256（基于已解析 `bq.tokens` 子树构建 Callout）后，带提示头 HTML 即直接输出两个同级 <li>。
+    const spaceTabListBq = compileToTokens("> \t- item\n> \t- item2\n")
+      .tokens[0] as BlockquoteToken;
+    const spaceTabSiblingList = spaceTabListBq.tokens?.[0] as ListToken | undefined;
+    expect(spaceTabSiblingList?.items).toHaveLength(2);
+    expect(spaceTabSiblingList?.items[0]?.text).toBe("item");
+    expect(spaceTabSiblingList?.items[1]?.text).toBe("item2");
+    expect(renderStaticHtml("> \t- item\n> \t- item2\n", { includeMarkers: false }).html).toBe(
+      "<blockquote>\n<ul>\n<li>item</li>\n<li>item2</li>\n</ul>\n</blockquote>\n",
+    );
+
     const spaceTabCalloutMd = "> \t[!NOTE]\n> \t- item\n> \t- item2\n";
     const spaceTabCallout = compileToTokens(spaceTabCalloutMd).tokens[0] as CalloutToken;
     expect(spaceTabCallout.type).toBe("callout");
+    expect(spaceTabCallout.raw).toBe(spaceTabCalloutMd);
     expect(spaceTabCallout.bodyText).toBe("- item\n\t- item2");
     const spaceTabCalloutHtml = renderStaticHtml(spaceTabCalloutMd, { includeMarkers: false }).html;
     expect(spaceTabCalloutHtml).toContain("cm-callout--note");
@@ -627,6 +640,115 @@ describe("CommonMark 0.31.2 §2.2 Tabs (#1–#11) 与引文/代码缩进边界",
     expect(renderStaticHtml(">\tfoo\n>\t\tbar\nlazy\n", { includeMarkers: false }).html).toBe(
       "<blockquote>\n<p>foo\nbar\nlazy</p>\n</blockquote>\n",
     );
+  });
+
+  it("引文缩进代码块仅消费真实代码行，绝不将后续块级首行吞入 code_block.code", () => {
+    // 1. 单行代码后立即接段落、标题、列表：code_block.code 不包含后续块字符且后续块只出现一次
+    for (const [md, expectedBlockHtml] of [
+      [">\t\tcode\n>\tlazy\n", "<p>lazy</p>"],
+      [">\t\tcode\n>\tpara\n", "<p>para</p>"],
+      [">\t\tcode\n>\t# head\n", '<h1 id="head" data-heading-text="head">head</h1>'],
+      [">\t\tcode\n>\t- item\n", "<ul>\n<li>item</li>\n</ul>"],
+    ] as const) {
+      const bq = compileToTokens(md).tokens[0] as BlockquoteToken;
+      expect(bq.tokens?.[0]).toMatchObject({ type: "code_block", code: "  code\n" });
+      expect(bq.tokens).toHaveLength(2);
+      const html = stripHljsPreserveWhitespace(
+        renderStaticHtml(md, { includeMarkers: false }).html,
+      );
+      expect(html).toBe(
+        `<blockquote>\n<pre><code>  code</code></pre>\n${expectedBlockHtml}\n</blockquote>\n`,
+      );
+    }
+
+    // 2. 两行代码后接段落
+    const twoLineMd = ">\t\tcode\n>\t\tsecond\n>\tpara\n";
+    const twoLineBq = compileToTokens(twoLineMd).tokens[0] as BlockquoteToken;
+    expect(twoLineBq.tokens?.[0]).toMatchObject({ type: "code_block", code: "  code\n  second\n" });
+    expect(twoLineBq.tokens).toHaveLength(2);
+    expect(
+      stripHljsPreserveWhitespace(renderStaticHtml(twoLineMd, { includeMarkers: false }).html),
+    ).toBe("<blockquote>\n<pre><code>  code\n  second</code></pre>\n<p>para</p>\n</blockquote>\n");
+
+    // 3. 嵌套引文内缩进代码后接段落
+    const nestedCodeParaMd = ">>\t\tcode\n>>\tlazy\n";
+    const nestedOuter = compileToTokens(nestedCodeParaMd).tokens[0] as BlockquoteToken;
+    const nestedInner = nestedOuter.tokens?.[0] as BlockquoteToken;
+    expect(nestedInner.tokens?.[0]).toMatchObject({ type: "code_block", code: " code\n" });
+    expect(nestedInner.tokens).toHaveLength(2);
+    expect(
+      stripHljsPreserveWhitespace(
+        renderStaticHtml(nestedCodeParaMd, { includeMarkers: false }).html,
+      ),
+    ).toBe(
+      "<blockquote>\n<blockquote>\n<pre><code> code</code></pre>\n<p>lazy</p>\n</blockquote>\n</blockquote>\n",
+    );
+
+    // 4. 含内部空行后接段落 + 最后缩进空行边界
+    const internalBlankMd = ">\t\tcode\n>\n>\t\tsecond\n>\tpara\n";
+    const internalBlankBq = compileToTokens(internalBlankMd).tokens[0] as BlockquoteToken;
+    expect(internalBlankBq.tokens?.[0]).toMatchObject({
+      type: "code_block",
+      code: "  code\n\n  second\n",
+    });
+    expect(
+      stripHljsPreserveWhitespace(
+        renderStaticHtml(internalBlankMd, { includeMarkers: false }).html,
+      ),
+    ).toBe(
+      "<blockquote>\n<pre><code>  code\n\n  second</code></pre>\n<p>para</p>\n</blockquote>\n",
+    );
+
+    // 最后缩进空行：`>\t  \n` 4 列剥离后仅留单换行（后接段落时缩进空行裁剪为 "  code"）；`>\t\t\n` 有 6 列（超出 2 空格）按 micromark 保留
+    const trailingFourColBlankBq = compileToTokens(">\t\tcode\n>\t  \n")
+      .tokens[0] as BlockquoteToken;
+    expect(trailingFourColBlankBq.tokens?.[0]).toMatchObject({
+      type: "code_block",
+      code: "  code\n",
+    });
+    expect(
+      stripHljsPreserveWhitespace(
+        renderStaticHtml(">\t\tcode\n>\t  \n", { includeMarkers: false }).html,
+      ),
+    ).toBe("<blockquote>\n<pre><code>  code</code></pre>\n</blockquote>\n");
+
+    const trailingFourColBeforeParaBq = compileToTokens(">\t\tcode\n>\t  \n>\tpara\n")
+      .tokens[0] as BlockquoteToken;
+    expect(trailingFourColBeforeParaBq.tokens?.[0]).toMatchObject({
+      type: "code_block",
+      code: "  code",
+    });
+    expect(
+      stripHljsPreserveWhitespace(
+        renderStaticHtml(">\t\tcode\n>\t  \n>\tpara\n", { includeMarkers: false }).html,
+      ),
+    ).toBe("<blockquote>\n<pre><code>  code</code></pre>\n<p>para</p>\n</blockquote>\n");
+
+    const trailingSixColBlankBq = compileToTokens(">\t\tcode\n>\t\t\n")
+      .tokens[0] as BlockquoteToken;
+    expect(trailingSixColBlankBq.tokens?.[0]).toMatchObject({
+      type: "code_block",
+      code: "  code\n  ",
+    });
+    expect(
+      stripHljsPreserveWhitespace(
+        renderStaticHtml(">\t\tcode\n>\t\t\n", { includeMarkers: false }).html,
+      ),
+    ).toBe("<blockquote>\n<pre><code>  code\n  </code></pre>\n</blockquote>\n");
+
+    // 5. 最后块有/无行尾换行（顶层保留 `\n` 差异，引文内由 quote `rtrim` 剥离末尾换行后均为 `"  code"`）
+    const withoutEofNl = compileToTokens(">\t\tcode").tokens[0] as BlockquoteToken;
+    const withEofNl = compileToTokens(">\t\tcode\n").tokens[0] as BlockquoteToken;
+    expect(withoutEofNl.tokens?.[0]).toMatchObject({ type: "code_block", code: "  code" });
+    expect(withEofNl.tokens?.[0]).toMatchObject({ type: "code_block", code: "  code" });
+    expect(compileToTokens("  \tcode").tokens[0]).toMatchObject({
+      type: "code_block",
+      code: "code",
+    });
+    expect(compileToTokens("  \tcode\n").tokens[0]).toMatchObject({
+      type: "code_block",
+      code: "code\n",
+    });
   });
 });
 

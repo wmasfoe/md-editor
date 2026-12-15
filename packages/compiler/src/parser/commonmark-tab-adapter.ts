@@ -787,14 +787,15 @@ export function createCommonMarkTabExtension(
         endIdx < expandedLines.length ? expandedLines.slice(0, endIdx).join("\n") + "\n" : src;
       raw = rtrimIndentedCodeRaw(raw);
 
-      const consumedLines = raw.split("\n");
-      const text = consumedLines
-        .map((_, idx) => {
-          const rawLine = ctx.rawLines[startLine + idx] ?? "";
-          const colOffset = ctx.lineOffsets[startLine + idx] ?? 0;
-          return stripColumnsUpTo(rawLine, 4, colOffset);
-        })
-        .join("\n");
+      // 仅按 `raw` 实际消费的行数读取 `ctx.rawLines`，防止末尾 `\n` 拆出的空哨兵误读下一块首行
+      const lineCount = countConsumedLines(raw);
+      const bodyLines: string[] = [];
+      for (let idx = 0; idx < lineCount; idx += 1) {
+        const rawLine = ctx.rawLines[startLine + idx] ?? "";
+        const colOffset = ctx.lineOffsets[startLine + idx] ?? 0;
+        bodyLines.push(stripColumnsUpTo(rawLine, 4, colOffset));
+      }
+      const text = raw.endsWith("\n") ? `${bodyLines.join("\n")}\n` : bodyLines.join("\n");
 
       return {
         type: "code",
