@@ -906,3 +906,221 @@ describe("CommonMark 0.31.2 §6.3/§6.4 深层嵌套括号链接 (#512 / #520 / 
     );
   });
 });
+
+describe("Tab 引文内 math_block / directive_container 边界与源码映射", () => {
+  it("Tab 与 space+Tab 引文中的闭合 $$ 数学块正常识别且无多余 br", () => {
+    for (const [md, expectedRaw, expectedBqText] of [
+      [">\t$$\n>\tx\n>\t$$\n", "$$\nx\n$$", "$$\nx\n$$"],
+      ["> \t$$\n> \tx\n> \t$$\n", "\t$$\n\tx\n\t$$", "\t$$\n\tx\n\t$$"],
+      [">\t$$\n> \tx\n>\t$$\n", "$$\n\tx\n$$", "$$\n\tx\n$$"],
+    ] as const) {
+      const { html } = renderStaticHtml(md, { includeMarkers: false });
+      expect(html).toContain('class="cm-md-math-block math-display"');
+      expect(html).toContain('class="katex-display"');
+      expect(html).not.toContain("<br");
+
+      const bq = compileToTokens(md).tokens[0] as BlockquoteToken;
+      expect(bq.text).toBe(expectedBqText);
+      expect(bq.tokens).toHaveLength(1);
+      expect(bq.tokens?.[0]).toMatchObject({
+        type: "math_block",
+        raw: expectedRaw,
+        math: "x",
+      });
+    }
+  });
+
+  it("Tab 与 space+Tab 引文中的 directive_container（含普通正文与列表主体）保留真实 bodyText 与单层列表", () => {
+    const simpleMd = ">\t:::tip t\n>\tbody\n>\t:::\n";
+    const simpleHtml = renderStaticHtml(simpleMd, { includeMarkers: false }).html;
+    expect(simpleHtml).toContain('class="cm-callout cm-callout--tip"');
+    expect(simpleHtml).toContain("<p>body</p>");
+    expect(simpleHtml).not.toContain("<br");
+
+    const simpleBq = compileToTokens(simpleMd).tokens[0] as BlockquoteToken;
+    expect(simpleBq.tokens?.[0]).toMatchObject({
+      type: "callout",
+      raw: ":::tip t\nbody\n:::",
+      calloutType: "tip",
+      title: "t",
+      bodyText: "body",
+    });
+
+    const listCases = [
+      {
+        md: "> \t:::tip t\n> \t- item\n> \t- item2\n> \t:::\n",
+        raw: "\t:::tip t\n\t- item\n\t- item2\n\t:::",
+        bodyText: "\t- item\n\t- item2",
+        listRaw: "\t- item\n\t- item2",
+      },
+      {
+        md: ">\t:::tip t\n>\t- item\n>\t- item2\n>\t:::\n",
+        raw: ":::tip t\n- item\n- item2\n:::",
+        bodyText: "- item\n- item2",
+        listRaw: "- item\n- item2",
+      },
+    ];
+
+    for (const item of listCases) {
+      const html = renderStaticHtml(item.md, { includeMarkers: false }).html;
+      expect(html).toContain('class="cm-callout cm-callout--tip"');
+      expect(html).toContain(
+        '<div class="cm-callout__body"><ul>\n<li>item</li>\n<li>item2</li>\n</ul>',
+      );
+      expect(html).not.toContain("<br");
+
+      const bq = compileToTokens(item.md).tokens[0] as BlockquoteToken;
+      const callout = bq.tokens?.[0] as {
+        type: string;
+        raw: string;
+        calloutType: string;
+        title: string;
+        bodyText: string;
+        tokens?: Array<{ type: string; raw: string; items?: unknown[] }>;
+      };
+      expect(callout.type).toBe("callout");
+      expect(callout.raw).toBe(item.raw);
+      expect(callout.calloutType).toBe("tip");
+      expect(callout.title).toBe("t");
+      expect(callout.bodyText).toBe(item.bodyText);
+      expect(callout.tokens?.[0]?.type).toBe("list");
+      expect(callout.tokens?.[0]?.raw).toBe(item.listRaw);
+      expect(callout.tokens?.[0]?.items).toHaveLength(2);
+    }
+  });
+
+  it("未闭合 $$ / ::: 与前置段落不从行中截断且不注入多余 br，前置段落亦无合成缩进", () => {
+    expect(renderStaticHtml(">\t$$\nlazy\n", { includeMarkers: false }).html).toBe(
+      "<blockquote>\n<p>$$\nlazy</p>\n</blockquote>\n",
+    );
+    expect(renderStaticHtml("> \t$$\nlazy\n", { includeMarkers: false }).html).toBe(
+      "<blockquote>\n<p>$$\nlazy</p>\n</blockquote>\n",
+    );
+    expect(renderStaticHtml(">\t:::tip t\nlazy\n", { includeMarkers: false }).html).toBe(
+      "<blockquote>\n<p>:::tip t\nlazy</p>\n</blockquote>\n",
+    );
+    expect(renderStaticHtml(">\tpara\n>\t$$\nlazy\n", { includeMarkers: false }).html).toBe(
+      "<blockquote>\n<p>para\n$$\nlazy</p>\n</blockquote>\n",
+    );
+
+    for (const [md, secondType] of [
+      [">\tpara\n>\t$$\n>\tx\n>\t$$\n", "math_block"],
+      [">\tpara\n>\t:::tip t\n>\tbody\n>\t:::\n", "callout"],
+    ] as const) {
+      const html = renderStaticHtml(md, { includeMarkers: false }).html;
+      expect(html).toContain("<p>para</p>");
+      expect(html).not.toContain("<br");
+      const bq = compileToTokens(md).tokens[0] as BlockquoteToken;
+      expect(bq.tokens?.[0]).toMatchObject({
+        type: "paragraph",
+        raw: "para\n",
+        text: "para",
+      });
+      expect(bq.tokens?.[1]?.type).toBe(secondType);
+    }
+  });
+
+  it("尊重 4+ 列缩进代码、围栏代码块跳过规则与 list_item / 嵌套引文作用域隔离", () => {
+    // 4+ 列缩进的 $$ / ::: 保持缩进代码块语义，闭合符达到 4+ 列时不闭合外层块
+    expect(
+      stripHljsPreserveWhitespace(
+        renderStaticHtml(">\t  $$\n>\tx\n>\t  $$\n", { includeMarkers: false }).html,
+      ),
+    ).toBe("<blockquote>\n<pre><code>$$</code></pre>\n<p>x\n$$</p>\n</blockquote>\n");
+    expect(renderStaticHtml(">\t$$\n>\tx\n>\t  $$\n", { includeMarkers: false }).html).toBe(
+      "<blockquote>\n<p>$$\nx\n$$</p>\n</blockquote>\n",
+    );
+    expect(
+      stripHljsPreserveWhitespace(
+        renderStaticHtml(">\t  :::tip t\n>\tbody\n>\t  :::\n", { includeMarkers: false }).html,
+      ),
+    ).toBe("<blockquote>\n<pre><code>:::tip t</code></pre>\n<p>body\n:::</p>\n</blockquote>\n");
+
+    // 围栏代码块内的 $$ / ::: 不触发截断；围栏之后的完整闭合 $$ 仍正常识别
+    const fenceThenMath = ">\tpara\n>\t```\n>\t$$\n>\t```\n>\t$$\n>\tx\n>\t$$\n";
+    const fenceThenMathHtml = stripHljsPreserveWhitespace(
+      renderStaticHtml(fenceThenMath, { includeMarkers: false }).html,
+    );
+    expect(fenceThenMathHtml).toContain("<p>para</p>\n<pre><code>$$</code></pre>");
+    expect(fenceThenMathHtml).toContain('class="cm-md-math-block math-display"');
+    const fenceBq = compileToTokens(fenceThenMath).tokens[0] as BlockquoteToken;
+    expect(fenceBq.tokens?.map((t) => t.type)).toEqual(["paragraph", "code_block", "math_block"]);
+
+    // 嵌套引文与 list_item 内的数学块/指令保持各自层级
+    const nestedMathHtml = renderStaticHtml(">>\t$$\n>>\tx\n>>\t$$\n", {
+      includeMarkers: false,
+    }).html;
+    expect(nestedMathHtml).toContain('<blockquote>\n<blockquote>\n<div class="cm-md-math-block');
+    const nestedDirHtml = renderStaticHtml(">\t>\t:::tip t\n>\t>\tbody\n>\t>\t:::\n", {
+      includeMarkers: false,
+    }).html;
+    expect(nestedDirHtml).toContain(
+      '<blockquote>\n<blockquote>\n<div class="cm-callout cm-callout--tip"',
+    );
+
+    const listItemMathBq = compileToTokens(">\t- item\n>\n>\t  $$\n>\t  x\n>\t  $$\n")
+      .tokens[0] as BlockquoteToken;
+    expect(listItemMathBq.tokens?.[0]?.type).toBe("list");
+
+    // 重复文本跨多层嵌套引文、列表项、容器指令与不同列偏移代码块时，作用域缓存不得串帧
+    const repeatedNestedDoc = [
+      ">\tdup",
+      ">",
+      ">\t\tcode",
+      ">",
+      ">\t>\tdup",
+      ">\t>",
+      ">\t>\t\tcode",
+      ">\t>",
+      ">\t>\t- dup",
+      ">\t>",
+      ">\t>\t:::tip dup",
+      ">\t>\tdup",
+      ">\t>\t:::",
+    ].join("\n");
+    const repeatedBq = compileToTokens(repeatedNestedDoc).tokens[0] as BlockquoteToken;
+    expect(repeatedBq.tokens?.[0]).toMatchObject({ type: "paragraph", text: "dup" });
+    expect(repeatedBq.tokens?.[1]).toMatchObject({ type: "code_block", code: "  code" });
+    const innerBq = repeatedBq.tokens?.[2] as BlockquoteToken;
+    expect(innerBq.type).toBe("blockquote");
+    expect(innerBq.tokens?.[0]).toMatchObject({ type: "paragraph", text: "dup" });
+    expect(innerBq.tokens?.[1]).toMatchObject({ type: "code_block", code: "  code" });
+    expect(innerBq.tokens?.[2]?.type).toBe("list");
+    expect(innerBq.tokens?.[3]).toMatchObject({
+      type: "callout",
+      title: "dup",
+      bodyText: "dup",
+    });
+
+    // 顶层扩展与行内公式保持原样
+    expect(renderStaticHtml("$$\nx\n$$\n", { includeMarkers: false }).html).toContain(
+      "katex-display",
+    );
+    expect(renderStaticHtml(":::tip t\nbody\n:::\n", { includeMarkers: false }).html).toContain(
+      'class="cm-callout cm-callout--tip"',
+    );
+    expect(renderStaticHtml(">\tinline $E=mc^2$ text\n", { includeMarkers: false }).html).toContain(
+      "katex",
+    );
+  });
+
+  it("千行以上 Tab 引文普通段落与未闭合扩展保持线性时间，不出现二次扫描退化", () => {
+    const plainParas =
+      Array.from({ length: 1024 }, (_, i) => `>\tparagraph ${i}`).join("\n>\n") + "\n";
+    const mixed =
+      Array.from(
+        { length: 512 },
+        (_, i) => `>\tparagraph ${i}\n>\n>\t:::tip t${i}\n>\tbody ${i}`,
+      ).join("\n>\n") + "\n";
+    const unclosedMath =
+      Array.from({ length: 1024 }, (_, i) => `>\t$$\n>\tpara ${i}`).join("\n>\n") + "\n";
+
+    const start = performance.now();
+    for (const input of [plainParas, mixed, unclosedMath]) {
+      const { tokens } = compileToTokens(input);
+      expect(tokens).toHaveLength(1);
+      expect(tokens[0]?.type).toBe("blockquote");
+    }
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
+});
