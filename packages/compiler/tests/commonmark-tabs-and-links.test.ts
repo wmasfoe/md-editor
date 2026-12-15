@@ -456,7 +456,7 @@ describe("CommonMark 0.31.2 §2.2 Tabs (#1–#11) 与引文/代码缩进边界",
     const listLazyBq = compileToTokens(listLazyMd).tokens[0] as BlockquoteToken;
     const listLazyList = listLazyBq.tokens?.[0] as ListToken;
     expect(listLazyBq.raw).toBe(listLazyMd);
-    expect(listLazyBq.text).toBe("- item\ncontinued\n");
+    expect(listLazyBq.text).toBe("- item\ncontinued");
     expect(listLazyList.raw).toBe("- item\ncontinued");
     expect(listLazyList.items[0]?.text).toBe("item\ncontinued");
     expect(renderStaticHtml(listLazyMd, { includeMarkers: false }).html).toBe(
@@ -473,14 +473,28 @@ describe("CommonMark 0.31.2 §2.2 Tabs (#1–#11) 与引文/代码缩进边界",
     expect(calloutLazyHtml).toContain("cm-callout--note");
     expect(calloutLazyHtml).toContain("<ul>\n<li>item\ncontinued</li>\n</ul>");
 
-    // 3. 列表懒续行后接同级列表行：保留两端文本且不丢失 `continued`
+    // 3. 两条同标记同层列表项跨无标记续行归入同一 <ul>（对齐 micromark）；
+    //    不同分隔符与真实空行导致的 tight/loose 仍由 Marked 原规则决定
     const listLazyPairMd = ">\t- item\ncontinued\n>\t- item2\n";
     const listLazyPairBq = compileToTokens(listLazyPairMd).tokens[0] as BlockquoteToken;
-    expect(listLazyPairBq.text).toBe("- item\ncontinued\n\n- item2");
-    expect((listLazyPairBq.tokens?.[0] as ListToken | undefined)?.items[0]?.text).toBe(
-      "item\ncontinued",
+    expect(listLazyPairBq.raw).toBe(listLazyPairMd);
+    expect(listLazyPairBq.text).toBe("- item\ncontinued\n- item2");
+    const mergedList = listLazyPairBq.tokens?.[0] as ListToken | undefined;
+    expect(listLazyPairBq.tokens).toHaveLength(1);
+    expect(mergedList?.items[0]?.text).toBe("item\ncontinued");
+    expect(mergedList?.items[1]?.text).toBe("item2");
+    expect(renderStaticHtml(listLazyPairMd, { includeMarkers: false }).html).toBe(
+      "<blockquote>\n<ul>\n<li>item\ncontinued</li>\n<li>item2</li>\n</ul>\n</blockquote>\n",
     );
-    expect((listLazyPairBq.tokens?.[1] as ListToken | undefined)?.items[0]?.text).toBe("item2");
+    expect(renderStaticHtml(">\t- a\nlazy\n>\t- b\n", { includeMarkers: false }).html).toBe(
+      "<blockquote>\n<ul>\n<li>a\nlazy</li>\n<li>b</li>\n</ul>\n</blockquote>\n",
+    );
+    expect(renderStaticHtml(">\t- a\n>\n>\t- b\n", { includeMarkers: false }).html).toBe(
+      "<blockquote>\n<ul>\n<li><p>a</p>\n</li>\n<li><p>b</p>\n</li>\n</ul>\n</blockquote>\n",
+    );
+    expect(renderStaticHtml(">\t- a\ncontinued\n>\t* b\n", { includeMarkers: false }).html).toBe(
+      "<blockquote>\n<ul>\n<li>a\ncontinued</li>\n</ul>\n<ul>\n<li>b</li>\n</ul>\n</blockquote>\n",
+    );
 
     // 4. 嵌套引文深度回落：内层无合成空格，外层无重复正文
     const dropDepthMd = ">>\tfoo\n>\tbar\n";
@@ -510,19 +524,93 @@ describe("CommonMark 0.31.2 §2.2 Tabs (#1–#11) 与引文/代码缩进边界",
       "<blockquote>\n<blockquote>\n<p>foo\nlazy</p>\n</blockquote>\n</blockquote>\n",
     );
 
-    // 5. 狭化 fallback 保护单层非列表 Tab 修复：
-    //    引文缩进代码保留 2 空格、4+ 列 `-` 代码不误判为列表、ATX 标题保持解析、软换行后不泄漏额外 Tab
-    const codeOutsideHtml = stripHljsPreserveWhitespace(
-      renderStaticHtml(">\t\tfoo\noutside\n", { includeMarkers: false }).html,
+    // 5. 混合 Tab 引文与局部续行：
+    //    列表懒续行与后续跨行 codespan（5 空格）共存、嵌套引文回落与后续 2 空格代码共存、嵌套列表子 ul、4–5 列列表符号代码不误判
+    const mixedListCodespanMd = ">\t- item\ncontinued\n>\n>\tfoo `code\n>\t  bar`\n";
+    const mixedListCodespanBq = compileToTokens(mixedListCodespanMd).tokens[0] as BlockquoteToken;
+    expect(mixedListCodespanBq.raw).toBe(mixedListCodespanMd);
+    expect(mixedListCodespanBq.text).toBe("- item\ncontinued\n\nfoo `code\n  bar`");
+    expect(renderStaticHtml(mixedListCodespanMd, { includeMarkers: false }).html).toBe(
+      "<blockquote>\n<ul>\n<li>item\ncontinued</li>\n</ul>\n<p>foo <code>code     bar</code></p>\n</blockquote>\n",
     );
-    expect(codeOutsideHtml).toContain("<pre><code>  foo</code></pre>");
-    expect(codeOutsideHtml).toContain("</blockquote>\n<p>outside</p>");
 
-    const codeDashOutsideHtml = stripHljsPreserveWhitespace(
-      renderStaticHtml(">\t\t- item\noutside\n", { includeMarkers: false }).html,
+    const mixedDropCodeMd = ">>\tfoo\n>\tbar\n>\n>\t\tcode\n";
+    const mixedDropCodeOuter = compileToTokens(mixedDropCodeMd).tokens[0] as BlockquoteToken;
+    const mixedDropCodeInner = mixedDropCodeOuter.tokens?.[0] as BlockquoteToken;
+    expect(mixedDropCodeOuter.raw).toBe(mixedDropCodeMd);
+    expect(mixedDropCodeInner.text).toBe("foo\nbar");
+    expect(
+      stripHljsPreserveWhitespace(
+        renderStaticHtml(mixedDropCodeMd, { includeMarkers: false }).html,
+      ),
+    ).toBe(
+      "<blockquote>\n<blockquote>\n<p>foo\nbar</p>\n</blockquote>\n<pre><code>  code</code></pre>\n</blockquote>\n",
     );
-    expect(codeDashOutsideHtml).toContain("<pre><code>  - item</code></pre>");
-    expect(codeDashOutsideHtml).toContain("</blockquote>\n<p>outside</p>");
+
+    const nestedListAfterLazyMd = ">\t- item\ncontinued\n>\t\t- nested\n";
+    const nestedListAfterLazyBq = compileToTokens(nestedListAfterLazyMd)
+      .tokens[0] as BlockquoteToken;
+    expect(nestedListAfterLazyBq.raw).toBe(nestedListAfterLazyMd);
+    expect(
+      normalizeStructuralHtml(
+        renderStaticHtml(nestedListAfterLazyMd, { includeMarkers: false }).html,
+      ),
+    ).toBe("<blockquote><ul><li>item\ncontinued<ul><li>nested</li></ul></li></ul></blockquote>");
+
+    // 4–5 列缩进的 `-`/`*`/`1.` 属于缩进代码块，无 `>` 续行落在引文外，绝不误判成列表
+    for (const [indentedMd, expectedCodeText, expectedOutside] of [
+      [">\t  - item\ncontinued\n", "- item", "continued"],
+      [">\t   - item\ncontinued\n", " - item", "continued"],
+      [">\t  * item\ncontinued\n", "* item", "continued"],
+      [">\t  1. item\ncontinued\n", "1. item", "continued"],
+      [">\t\tfoo\noutside\n", "  foo", "outside"],
+      [">\t\t- item\noutside\n", "  - item", "outside"],
+    ] as const) {
+      const tokens = compileToTokens(indentedMd).tokens;
+      const bq = tokens[0] as BlockquoteToken;
+      const outsidePara = tokens[1] as ParagraphToken;
+      expect(bq.tokens?.[0]?.type).toBe("code_block");
+      expect(outsidePara.type).toBe("paragraph");
+      expect(outsidePara.text).toBe(expectedOutside);
+      const html = stripHljsPreserveWhitespace(
+        renderStaticHtml(indentedMd, { includeMarkers: false }).html,
+      );
+      expect(html).not.toContain("<ul>");
+      expect(html).not.toContain("<ol>");
+      expect(html).toContain(`<pre><code>${expectedCodeText}</code></pre>`);
+      expect(html).toContain(`</blockquote>\n<p>${expectedOutside}</p>`);
+    }
+
+    // 6. 相同文本在不同层级重复、标题后无标记行、列表/嵌套引文/Tab 代码正反序与未闭合围栏混合
+    expect(renderStaticHtml(">\tfoo\n>\n>\t> foo\nlazy\n", { includeMarkers: false }).html).toBe(
+      "<blockquote>\n<p>foo</p>\n<blockquote>\n<p>foo\nlazy</p>\n</blockquote>\n</blockquote>\n",
+    );
+    expect(renderStaticHtml(">\tfoo\n>\t> foo\n>\tfoo\n", { includeMarkers: false }).html).toBe(
+      "<blockquote>\n<p>foo</p>\n<blockquote>\n<p>foo\nfoo</p>\n</blockquote>\n</blockquote>\n",
+    );
+    expect(renderStaticHtml(">\t- foo\nfoo\n>\n>\tfoo\n", { includeMarkers: false }).html).toBe(
+      "<blockquote>\n<ul>\n<li>foo\nfoo</li>\n</ul>\n<p>foo</p>\n</blockquote>\n",
+    );
+
+    const forwardMixed = ">\t- item\ncontinued\n>\n>\t> nested\n>\n>\t\tcode\n";
+    const reverseMixed = ">\t\tcode\n>\n>\t> nested\n>\n>\t- item\ncontinued\n";
+    expect(
+      normalizeStructuralHtml(renderStaticHtml(forwardMixed, { includeMarkers: false }).html),
+    ).toBe(
+      "<blockquote><ul><li>item\ncontinued</li></ul><blockquote><p>nested</p></blockquote><pre><code>  code</code></pre></blockquote>",
+    );
+    expect(
+      normalizeStructuralHtml(renderStaticHtml(reverseMixed, { includeMarkers: false }).html),
+    ).toBe(
+      "<blockquote><pre><code>  code</code></pre><blockquote><p>nested</p></blockquote><ul><li>item\ncontinued</li></ul></blockquote>",
+    );
+    expect(
+      stripHljsPreserveWhitespace(
+        renderStaticHtml(">\t```\n>\tunclosed\n>\n>\t- item\ncontinued\n", {
+          includeMarkers: false,
+        }).html,
+      ),
+    ).toContain("<pre><code>unclosed\n\n- item</code></pre>\n</blockquote>\n<p>continued</p>");
 
     const headingLazyBq = compileToTokens(">\t# head\noutside\n").tokens[0] as BlockquoteToken;
     expect(headingLazyBq.tokens?.[0]?.type).toBe("heading");

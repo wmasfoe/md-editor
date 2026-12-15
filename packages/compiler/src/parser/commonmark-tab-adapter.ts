@@ -14,11 +14,21 @@ import { Tokenizer, type Lexer, type MarkedExtension, type Token, type Tokens } 
  */
 
 interface BlockquoteLineContext {
+  readonly baseLine: number;
   readonly text: string;
   readonly rawLines: readonly string[];
   readonly rawRestLines: readonly string[];
   readonly lineOffsets: readonly number[];
   readonly lineStarts: readonly number[];
+}
+
+interface MappedBlockquoteLine {
+  readonly sourceLine: string;
+  readonly rawRest: string;
+  readonly rawLine: string;
+  readonly expanded: string;
+  readonly colOffset: number;
+  readonly hadMarker: boolean;
 }
 
 interface InlineWalkState {
@@ -35,33 +45,33 @@ interface BlockquoteInlineCleanupMeta {
 
 const defaultCode = Tokenizer.prototype.code;
 const defaultBlockquote = Tokenizer.prototype.blockquote;
+const defaultList = Tokenizer.prototype.list;
 const defaultParagraph = Tokenizer.prototype.paragraph;
 const defaultText = Tokenizer.prototype.text;
 const defaultLheading = Tokenizer.prototype.lheading;
 
 const blockquoteContextStacks = new WeakMap<Tokenizer, BlockquoteLineContext[]>();
-const pendingBlockquoteTextRestores = new WeakMap<
+const listStackFloors = new WeakMap<Tokenizer, number[]>();
+const tokenStartLines = new WeakMap<Token, number>();
+const pendingNestedBlockquoteRawRestores = new WeakMap<
   Tokenizer,
-  Array<{
-    readonly token: Tokens.Blockquote;
-    readonly ownContexts: readonly BlockquoteLineContext[];
-  }>
+  Array<{ readonly token: Tokens.Blockquote; readonly publicRaw: string }>
 >();
 const tabInlineCleanupMeta = new WeakMap<Token[], BlockquoteInlineCleanupMeta>();
 const tabWrappedLexers = new WeakSet<Lexer>();
-const baseRulesOther = new WeakMap<Tokenizer, Tokenizer["rules"]["other"]>();
 
 const BLOCKQUOTE_TAB_MARKER_RE = /^ {0,3}>(?: {0,3}>)* *\t/m;
 const BLOCKQUOTE_LEADING_MARKER_RE = /^( {0,3})>/;
 const BLANK_LINE_RE = /^[ \t]*$/;
 const LEADING_WS_RE = /^[ \t]+/;
 const LIST_MARKER_AFTER_INDENT_RE = /^([*+-]|\d{1,9}[.)])([ \t]+)(.*)$/;
-const QUOTE_LIST_CANDIDATE_RE = /^[ \t]*(?:[*+-]|\d{1,9}[.)])(?:[ \t]|$)/;
 const FENCE_OPEN_RE = /^( {0,3})(`{3,}|~{3,})([^\n]*)$/;
 const BACKTICK_CLOSE_RE = /^(`+)[ \t]*$/;
 const TILDE_CLOSE_RE = /^(~+)[ \t]*$/;
 
-/** 计算行首空白在给定起始列 `startCol` 下占据的列数。 */
+/**
+ * 计算行首空白相对 `startCol` 的缩进列数（返回值已是相对列差，不可再减 `startCol`）。
+ */
 function countIndentColumns(line: string, startCol = 0): number {
   let col = startCol;
   for (let i = 0; i < line.length; i += 1) {
@@ -189,8 +199,9 @@ function resolveContextSliceForSrc(
 ): { readonly ctx: BlockquoteLineContext; readonly startLine: number } | null {
   const stack = blockquoteContextStacks.get(tokenizer);
   if (!stack || stack.length === 0) return null;
+  const floor = listStackFloors.get(tokenizer)?.at(-1) ?? 0;
 
-  for (let idx = stack.length - 1; idx >= 0; idx -= 1) {
+  for (let idx = stack.length - 1; idx >= floor; idx -= 1) {
     const ctx = stack[idx]!;
     if (src.length > ctx.text.length || !ctx.text.endsWith(src)) {
       continue;
@@ -283,34 +294,61 @@ function expandBlockquoteLineForLexer(
   return virtualPrefix + expandedWs + tail;
 }
 
-function stripBlockquoteLinesWithContext(
-  input: string,
-  parentOffsets: readonly number[] | null,
-  lineStartBase = 0,
-): BlockquoteLineContext {
-  const inputLines = input.split("\n");
-  const rawLines: string[] = [];
-  const rawRestLines: string[] = [];
-  const expandedLines: string[] = [];
-  const lineOffsets: number[] = [];
-
-  for (let i = 0; i < inputLines.length; i += 1) {
-    const startCol = parentOffsets?.[lineStartBase + i] ?? 0;
-    const stripped = stripBlockquoteMarkerLine(inputLines[i]!, startCol);
-    rawLines.push(stripped.rawLine);
-    rawRestLines.push(stripped.rawRest);
-    expandedLines.push(
-      expandBlockquoteLineForLexer(stripped.rawRest, stripped.virtualSpaces, stripped.colOffset),
-    );
-    lineOffsets.push(stripped.colOffset);
+function buildBlockquoteSourceMap(
+  rawLinesAll: readonly string[],
+  parentSlice: { readonly ctx: BlockquoteLineContext; readonly startLine: number } | null,
+): MappedBlockquoteLine[] {
+  const mapped: MappedBlockquoteLine[] = [];
+  for (let i = 0; i < rawLinesAll.length; i += 1) {
+    const inputLine = rawLinesAll[i]!;
+    const startCol = parentSlice
+      ? (parentSlice.ctx.lineOffsets[parentSlice.startLine + i] ?? 0)
+      : 0;
+    const trueSourceLine = parentSlice
+      ? (parentSlice.ctx.rawRestLines[parentSlice.startLine + i] ?? inputLine)
+      : inputLine;
+    const hadMarker = BLOCKQUOTE_LEADING_MARKER_RE.test(inputLine);
+    if (!hadMarker) {
+      mapped.push({
+        sourceLine: trueSourceLine,
+        rawRest: trueSourceLine,
+        rawLine: inputLine,
+        expanded: inputLine,
+        colOffset: startCol,
+        hadMarker: false,
+      });
+      continue;
+    }
+    const stripped = stripBlockquoteMarkerLine(inputLine, startCol);
+    mapped.push({
+      sourceLine: trueSourceLine,
+      rawRest: stripped.rawRest,
+      rawLine: stripped.rawLine,
+      expanded: expandBlockquoteLineForLexer(
+        stripped.rawRest,
+        stripped.virtualSpaces,
+        stripped.colOffset,
+      ),
+      colOffset: stripped.colOffset,
+      hadMarker: true,
+    });
   }
+  return mapped;
+}
 
-  const text = expandedLines.join("\n");
+function buildContextFromMappedLines(
+  lines: readonly MappedBlockquoteLine[],
+  baseLine: number,
+  overrideExpanded?: readonly string[],
+): BlockquoteLineContext {
+  const expanded = overrideExpanded ?? lines.map((line) => line.expanded);
+  const text = expanded.join("\n");
   return {
+    baseLine,
     text,
-    rawLines,
-    rawRestLines,
-    lineOffsets,
+    rawLines: lines.map((line) => line.rawLine),
+    rawRestLines: lines.map((line) => line.rawRest),
+    lineOffsets: lines.map((line) => line.colOffset),
     lineStarts: computeLineStarts(text),
   };
 }
@@ -404,7 +442,9 @@ function countConsumedLines(raw: string): number {
   return raw.endsWith("\n") ? lines.length - 1 : lines.length;
 }
 
-function registerTabBlockquoteInline<T extends { raw: string; text: string; tokens?: Token[] }>(
+function registerTabBlockquoteInline<
+  T extends { type: string; raw: string; text: string; tokens?: Token[] },
+>(
   tokenizer: Tokenizer,
   src: string,
   delegate: (input: string) => T | undefined,
@@ -435,6 +475,7 @@ function registerTabBlockquoteInline<T extends { raw: string; text: string; toke
 
   const totalLines = countConsumedLines(token.raw);
   const contentLineCount = Math.max(0, totalLines - trailingNonContentLines);
+  tokenStartLines.set(token as Token, slice.ctx.baseLine + slice.startLine);
   const rawInlineText = slice.ctx.rawLines
     .slice(slice.startLine, slice.startLine + contentLineCount)
     .join("\n");
@@ -464,157 +505,230 @@ function registerTabBlockquoteInline<T extends { raw: string; text: string; toke
   return token;
 }
 
-function findLineBoundedOffset(haystack: string, needle: string, fromIndex: number): number {
-  let pos = fromIndex;
-  while (pos <= haystack.length) {
-    const idx = haystack.indexOf(needle, pos);
-    if (idx === -1) return -1;
-    const end = idx + needle.length;
-    const atStart = idx === 0 || haystack.charCodeAt(idx - 1) === 10;
-    const atEnd = end === haystack.length || haystack.charCodeAt(end) === 10;
-    if (atStart && atEnd) {
-      return idx;
-    }
-    pos = idx + 1;
+/**
+ * 当 `blockTokens` 将无 `>` 懒续行合并入前一个 `paragraph` / `text` 时，
+ * 按其记录的精确起始行同步更新 `inlineQueue` 与对外 `.raw`/`.text` 映射，避免按文本猜测冲突。
+ */
+function syncMergedLazyBlockToken(
+  tokenizer: Tokenizer,
+  prevToken: Token | undefined,
+  prevText: string | undefined,
+  mappedLines: readonly MappedBlockquoteLine[],
+): void {
+  if (
+    !prevToken ||
+    prevText === undefined ||
+    (prevToken.type !== "paragraph" && prevToken.type !== "text")
+  ) {
+    return;
   }
-  return -1;
+  const tokenWithText = prevToken as { raw: string; text: string; tokens?: Token[] };
+  if (tokenWithText.text === prevText || !tokenWithText.tokens) {
+    return;
+  }
+  const startLine = tokenStartLines.get(prevToken);
+  if (startLine === undefined) {
+    return;
+  }
+  const lineCount = countConsumedLines(tokenWithText.text);
+  const rawInlineText = mappedLines
+    .slice(startLine, startLine + lineCount)
+    .map((line) => line.rawLine)
+    .join("\n");
+
+  for (let q = tokenizer.lexer.inlineQueue.length - 1; q >= 0; q -= 1) {
+    const queued = tokenizer.lexer.inlineQueue[q]!;
+    if (queued.tokens === tokenWithText.tokens) {
+      queued.src = rawInlineText;
+      break;
+    }
+  }
+
+  tabInlineCleanupMeta.set(tokenWithText.tokens, {
+    blockToken: tokenWithText,
+    expandedText: tokenWithText.text,
+    rawRestText: mappedLines
+      .slice(startLine, startLine + lineCount)
+      .map((line) => line.rawRest)
+      .join("\n"),
+    isLheading: false,
+  });
 }
 
-function flushPendingBlockquoteTextRestores(tokenizer: Tokenizer): void {
-  const queue = pendingBlockquoteTextRestores.get(tokenizer);
+function flushPendingNestedBlockquoteRawRestores(tokenizer: Tokenizer): void {
+  const queue = pendingNestedBlockquoteRawRestores.get(tokenizer);
   if (!queue || queue.length === 0) return;
-
   while (queue.length > 0) {
-    const { token, ownContexts } = queue.pop()!;
-    if (ownContexts.length === 0) continue;
-
-    const mergedExpandedText = ownContexts.map((ctx) => ctx.text).join("\n");
-    const mergedRawLines = ownContexts.flatMap((ctx) => ctx.rawLines);
-    const mergedRawRestLines = ownContexts.flatMap((ctx) => ctx.rawRestLines);
-    const mergedLineStarts = computeLineStarts(mergedExpandedText);
-
-    token.text = mergedRawRestLines.join("\n");
-
-    if (!token.tokens) continue;
-    let cursor = 0;
-    for (const child of token.tokens) {
-      if (child.type === "space") {
-        continue;
-      }
-      if (child.type !== "paragraph" && child.type !== "lheading") {
-        const rawIdx = mergedExpandedText.indexOf(child.raw, cursor);
-        if (rawIdx !== -1) {
-          cursor = rawIdx + child.raw.length;
-        }
-        continue;
-      }
-
-      const childWithText = child as { raw: string; text: string; tokens?: Token[] };
-      const existingMeta = childWithText.tokens
-        ? tabInlineCleanupMeta.get(childWithText.tokens)
-        : undefined;
-      if (existingMeta && childWithText.text === existingMeta.expandedText) {
-        const idx = findLineBoundedOffset(mergedExpandedText, childWithText.text, cursor);
-        if (idx !== -1) {
-          cursor = idx + childWithText.text.length;
-        }
-        continue;
-      }
-
-      // 仅当 Marked 追加懒续行导致段落文本增长时，才在整行边界重新映射完整跨度
-      const idx = findLineBoundedOffset(mergedExpandedText, childWithText.text, cursor);
-      if (idx === -1 || !childWithText.tokens) {
-        continue;
-      }
-      cursor = idx + childWithText.text.length;
-      const startLine = findLineIndexAtOffset(mergedLineStarts, idx);
-      const isLheading = child.type === "lheading";
-      const lineCount = childWithText.text.split("\n").length;
-
-      const rawInlineText = mergedRawLines.slice(startLine, startLine + lineCount).join("\n");
-      for (let q = tokenizer.lexer.inlineQueue.length - 1; q >= 0; q -= 1) {
-        const queued = tokenizer.lexer.inlineQueue[q]!;
-        if (queued.tokens === childWithText.tokens) {
-          queued.src = rawInlineText;
-          break;
-        }
-      }
-
-      const rawRestText = mergedRawRestLines.slice(startLine, startLine + lineCount).join("\n");
-      const underlineRestLine = isLheading
-        ? (mergedRawRestLines[startLine + lineCount] ?? "")
-        : undefined;
-      tabInlineCleanupMeta.set(childWithText.tokens, {
-        blockToken: childWithText,
-        expandedText: childWithText.text,
-        rawRestText,
-        isLheading,
-        underlineRestLine,
-      });
-    }
+    const item = queue.pop()!;
+    item.token.raw = item.publicRaw;
   }
-}
-
-/** 剥离单行连续 ` {0,3}>` 前缀，返回嵌套层数及剥离后的首行内容与起始列。 */
-function inspectLeadingQuoteLine(
-  line: string,
-  startCol = 0,
-): { readonly depth: number; readonly content: string; readonly contentCol: number } {
-  let content = line;
-  let contentCol = startCol;
-  let depth = 0;
-  while (BLOCKQUOTE_LEADING_MARKER_RE.test(content)) {
-    depth += 1;
-    const stripped = stripBlockquoteMarkerLine(content, contentCol);
-    content = stripped.rawLine;
-    contentCol = stripped.colOffset;
-  }
-  return { depth, content, contentCol };
+  pendingNestedBlockquoteRawRestores.delete(tokenizer);
 }
 
 /**
- * 仅在嵌套引文层级回落（`depth < prevDepth`）、嵌套引文遇无 `>` 懒续行（`prevDepth > 1`）
- * 或非缩进代码的列表候选后遇无 `>` 懒续行时交回 Marked 基线，避免撤销单层代码/标题/段落的 Tab 修复。
+ * 仅对含 Tab 或继承非零列偏移的引文运行的按行源码映射协调器：
+ * 保持普通引文走 Marked 原路径，对显式标记与懒续行分支复用现有 `blockTokens`/`list`/`blockquote`，
+ * 并确保消耗判断长度与公开 `raw`/`text` 严格分离。
  */
-function hasLazyOrQuoteDepthDrop(
-  rawMatch: string,
-  parentOffsets: readonly number[] | null,
-): boolean {
-  const lines = rawMatch.replace(/\n+$/, "").split("\n");
-  let prevDepth = 0;
-  let hasListCandidate = false;
-  for (let i = 0; i < lines.length; i += 1) {
-    const { depth, content, contentCol } = inspectLeadingQuoteLine(
-      lines[i] ?? "",
-      parentOffsets?.[i] ?? 0,
-    );
-    if (depth === 0) {
-      if (prevDepth > 1 || hasListCandidate) return true;
-      continue;
-    }
-    if (depth < prevDepth) return true;
-    prevDepth = depth;
-    const indentCols = countIndentColumns(content, contentCol) - contentCol;
-    if (indentCols < 4 && QUOTE_LIST_CANDIDATE_RE.test(content)) {
-      hasListCandidate = true;
-    }
-  }
-  return false;
-}
-
-/** 嵌套在外层 Tab quote 内做早退时，临时恢复基准 `rules.other`，防止外层替换器误用于内层。 */
-function fallbackDefaultBlockquote(
+function tokenizeTabBlockquote(
   tokenizer: Tokenizer,
-  src: string,
-  baseOther: Tokenizer["rules"]["other"],
-): Tokens.Blockquote | false | undefined {
-  if (tokenizer.rules.other === baseOther) return false;
-  const savedOther = tokenizer.rules.other;
-  tokenizer.rules.other = baseOther;
+  rawLinesAll: readonly string[],
+  parentSlice: { readonly ctx: BlockquoteLineContext; readonly startLine: number } | null,
+): Tokens.Blockquote {
+  const stack = getContextStack(tokenizer);
+  const stackBaseLength = stack.length;
+  const mappedLines = buildBlockquoteSourceMap(rawLinesAll, parentSlice);
+  const totalLines = mappedLines.length;
+  const tokens: Token[] = [];
+  let pos = 0;
+  let consumedEnd = 0;
+
   try {
-    return defaultBlockquote.call(tokenizer, src);
+    while (pos < totalLines) {
+      const chunkStart = pos;
+      let sawMarker = false;
+      let end = pos;
+      while (end < totalLines) {
+        if (mappedLines[end]!.hadMarker) {
+          sawMarker = true;
+          end += 1;
+        } else if (!sawMarker) {
+          end += 1;
+        } else {
+          break;
+        }
+      }
+      pos = end;
+      consumedEnd = end;
+
+      const chunkSlice = mappedLines.slice(chunkStart, end);
+      const chunkExpanded = chunkSlice.map((line, relIdx) => {
+        // 对非 `>` 懒续行保留 Marked `blockquoteSetextReplace`（避免惰性 `---` 误成 Setext 标题）
+        if (relIdx > 0 && !line.hadMarker) {
+          return line.expanded.replace(/^ {0,3}((?:=+|-+) *)$/, "    $1");
+        }
+        return line.expanded;
+      });
+      const chunkCtx = buildContextFromMappedLines(chunkSlice, chunkStart, chunkExpanded);
+      stack.push(chunkCtx);
+
+      const prevTail = tokens.at(-1);
+      const prevTailText =
+        prevTail && (prevTail.type === "paragraph" || prevTail.type === "text")
+          ? prevTail.text
+          : undefined;
+      const topState = tokenizer.lexer.state.top;
+      tokenizer.lexer.state.top = true;
+      try {
+        tokenizer.lexer.blockTokens(chunkCtx.text, tokens, true);
+      } finally {
+        tokenizer.lexer.state.top = topState;
+        stack.pop();
+      }
+      syncMergedLazyBlockToken(tokenizer, prevTail, prevTailText, mappedLines);
+
+      if (pos >= totalLines) {
+        break;
+      }
+
+      const lastToken = tokens.at(-1);
+      if (lastToken?.type === "code") {
+        break;
+      }
+
+      if (lastToken?.type === "blockquote") {
+        const bqStartLine = tokenStartLines.get(lastToken) ?? chunkStart;
+        const tailCtx = buildContextFromMappedLines(mappedLines.slice(bqStartLine), bqStartLine);
+        stack.push(tailCtx);
+        let nextBq: Tokens.Blockquote | undefined;
+        try {
+          nextBq = tokenizer.blockquote(tailCtx.text) as Tokens.Blockquote | undefined;
+        } finally {
+          stack.pop();
+        }
+        if (nextBq) {
+          const nextEnd = bqStartLine + countConsumedLines(nextBq.raw);
+          if (nextEnd > pos) {
+            tokens[tokens.length - 1] = nextBq;
+            pos = nextEnd;
+            consumedEnd = nextEnd;
+          }
+        }
+        break;
+      }
+
+      if (lastToken?.type === "list") {
+        const listStartLine = tokenStartLines.get(lastToken) ?? chunkStart;
+        const tailCtx = buildContextFromMappedLines(
+          mappedLines.slice(listStartLine),
+          listStartLine,
+        );
+        stack.push(tailCtx);
+        let nextList: Tokens.List | undefined;
+        try {
+          nextList = tokenizer.list(tailCtx.text) as Tokens.List | undefined;
+        } finally {
+          stack.pop();
+        }
+        if (nextList) {
+          const nextEnd = listStartLine + countConsumedLines(nextList.raw);
+          if (nextEnd > pos) {
+            tokens[tokens.length - 1] = nextList;
+            pos = nextEnd;
+            consumedEnd = nextEnd;
+          }
+        }
+        continue;
+      }
+    }
+
+    // `blockTokens` 消费结束后，把直接子 `list` 的对外 `.raw` 恢复为去除 quote 虚拟空格的源行切片
+    for (const child of tokens) {
+      if (child.type !== "list") continue;
+      const listStartLine = tokenStartLines.get(child);
+      if (listStartLine === undefined) continue;
+      const listLines = countConsumedLines(child.raw);
+      const restored = mappedLines
+        .slice(listStartLine, listStartLine + listLines)
+        .map((line) => line.rawRest)
+        .join("\n");
+      child.raw = child.raw.endsWith("\n") ? `${restored}\n` : restored;
+    }
+
+    const publicRaw = mappedLines
+      .slice(0, consumedEnd)
+      .map((line) => line.sourceLine)
+      .join("\n");
+    const internalRaw = rawLinesAll.slice(0, consumedEnd).join("\n");
+    const text = mappedLines
+      .slice(0, consumedEnd)
+      .map((line) => line.rawRest)
+      .join("\n");
+
+    const result: Tokens.Blockquote = {
+      type: "blockquote",
+      raw: parentSlice ? internalRaw : publicRaw,
+      tokens,
+      text,
+    };
+
+    if (parentSlice) {
+      let pending = pendingNestedBlockquoteRawRestores.get(tokenizer);
+      if (!pending) {
+        pending = [];
+        pendingNestedBlockquoteRawRestores.set(tokenizer, pending);
+      }
+      pending.push({ token: result, publicRaw });
+    } else if (stackBaseLength === 0) {
+      flushPendingNestedBlockquoteRawRestores(tokenizer);
+    }
+
+    return result;
   } finally {
-    tokenizer.rules.other = savedOther;
+    if (stackBaseLength === 0) {
+      pendingNestedBlockquoteRawRestores.delete(tokenizer);
+    }
+    stack.length = stackBaseLength;
   }
 }
 
@@ -758,18 +872,33 @@ export function createCommonMarkTabExtension(
       return false;
     },
 
-    list() {
+    list(src: string) {
       onBlockStart(this);
-      return false;
+      const stack = blockquoteContextStacks.get(this);
+      if (!stack || stack.length === 0) {
+        return false;
+      }
+      const slice = resolveContextSliceForSrc(this, src);
+      let floors = listStackFloors.get(this);
+      if (!floors) {
+        floors = [];
+        listStackFloors.set(this, floors);
+      }
+      // 隔离 list_item 内部解析，防止 item.text 与外层 quote 上下文尾缀巧合匹配
+      floors.push(stack.length);
+      try {
+        const token = defaultList.call(this, src);
+        if (token && slice) {
+          tokenStartLines.set(token as Token, slice.ctx.baseLine + slice.startLine);
+        }
+        return token;
+      } finally {
+        floors.pop();
+      }
     },
 
     blockquote(src: string) {
       onBlockStart(this);
-      let baseOther = baseRulesOther.get(this);
-      if (!baseOther) {
-        baseOther = this.rules.other;
-        baseRulesOther.set(this, baseOther);
-      }
       const parentSlice = resolveContextSliceForSrc(this, src);
       const parentOffsets = parentSlice
         ? parentSlice.ctx.lineOffsets.slice(parentSlice.startLine)
@@ -779,66 +908,23 @@ export function createCommonMarkTabExtension(
       if (!match) return false;
 
       const hasParentShift = parentOffsets !== null && parentOffsets.some((col) => col % 4 !== 0);
-      if (
-        (!hasParentShift && !BLOCKQUOTE_TAB_MARKER_RE.test(match[0])) ||
-        hasLazyOrQuoteDepthDrop(match[0], parentOffsets)
-      ) {
-        return fallbackDefaultBlockquote(this, src, baseOther);
-      }
-
-      const stack = getContextStack(this);
-      const stackBaseLength = stack.length;
-      const ownContexts: BlockquoteLineContext[] = [];
-      const originalOther = this.rules.other;
-      const sourceLines = match[0].split("\n");
-      let chunkLineCursor = 0;
-
-      const tabAwareReplacer = {
-        [Symbol.replace](input: string): string {
-          const linesOfInput = input.split("\n");
-          let lineStartBase = chunkLineCursor;
-          if (linesOfInput[0] !== undefined && sourceLines[chunkLineCursor] !== linesOfInput[0]) {
-            for (let probe = chunkLineCursor; probe < sourceLines.length; probe += 1) {
-              if (sourceLines[probe] === linesOfInput[0]) {
-                lineStartBase = probe;
-                break;
-              }
-            }
-          }
-          const ctx = stripBlockquoteLinesWithContext(input, parentOffsets, lineStartBase);
-          chunkLineCursor = lineStartBase + linesOfInput.length;
-          stack.push(ctx);
-          ownContexts.push(ctx);
-          return ctx.text;
-        },
-      };
-
-      this.rules.other = {
-        ...originalOther,
-        blockquoteSetextReplace2: tabAwareReplacer as unknown as RegExp,
-      };
-
-      try {
-        const token = defaultBlockquote.call(this, src);
-        if (token && ownContexts.length > 0) {
-          let pending = pendingBlockquoteTextRestores.get(this);
-          if (!pending) {
-            pending = [];
-            pendingBlockquoteTextRestores.set(this, pending);
-          }
-          pending.push({ token, ownContexts });
+      if (!hasParentShift && !BLOCKQUOTE_TAB_MARKER_RE.test(match[0])) {
+        if (!parentSlice) {
+          return false;
         }
-        if (stackBaseLength === 0) {
-          flushPendingBlockquoteTextRestores(this);
+        const token = defaultBlockquote.call(this, src);
+        if (token) {
+          tokenStartLines.set(token, parentSlice.ctx.baseLine + parentSlice.startLine);
         }
         return token;
-      } finally {
-        if (stackBaseLength === 0) {
-          pendingBlockquoteTextRestores.delete(this);
-        }
-        this.rules.other = originalOther;
-        stack.length = stackBaseLength;
       }
+
+      const rawLinesAll = match[0].replace(/\n+$/, "").split("\n");
+      const token = tokenizeTabBlockquote(this, rawLinesAll, parentSlice);
+      if (parentSlice) {
+        tokenStartLines.set(token, parentSlice.ctx.baseLine + parentSlice.startLine);
+      }
+      return token;
     },
 
     paragraph(src: string) {
