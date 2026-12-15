@@ -282,11 +282,14 @@ describe("CommonMark 0.31.2 §2.2 Tabs (#1–#11) 与引文/代码缩进边界",
       ),
     ).toBe("<blockquote><h2>Foo</h2></blockquote>");
 
-    const defHtml = renderStaticHtml("> \t[ref]: /u\n>\n> \t[ref]\n", {
-      includeMarkers: false,
-    }).html;
+    const defMd = "> \t[ref]: /u\n>\n> \t[ref]\n";
+    const defHtml = renderStaticHtml(defMd, { includeMarkers: false }).html;
     expect(defHtml).toContain("<blockquote>");
     expect(defHtml).toContain('<a href="/u">ref</a>');
+    const defBq = compileToTokens(defMd).tokens[0] as BlockquoteToken;
+    const defRefPara = defBq.tokens?.at(-1) as ParagraphToken;
+    expect(defRefPara.raw).toBe("\t[ref]");
+    expect(defRefPara.text).toBe("\t[ref]");
 
     expect(
       normalizeStructuralHtml(

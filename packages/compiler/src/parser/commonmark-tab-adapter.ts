@@ -27,6 +27,7 @@ interface InlineWalkState {
 
 interface BlockquoteInlineCleanupMeta {
   readonly blockToken: { raw: string; text: string };
+  readonly expandedText: string;
   readonly rawRestText: string;
   readonly isLheading: boolean;
   readonly underlineRestLine?: string;
@@ -422,6 +423,7 @@ function registerTabBlockquoteInline<T extends { raw: string; text: string; toke
     if (token.tokens) {
       tabInlineCleanupMeta.set(token.tokens, {
         blockToken: token,
+        expandedText: token.text,
         rawRestText: token.text,
         isLheading: false,
       });
@@ -450,6 +452,7 @@ function registerTabBlockquoteInline<T extends { raw: string; text: string; toke
         : undefined;
     tabInlineCleanupMeta.set(token.tokens, {
       blockToken: token,
+      expandedText: token.text,
       rawRestText,
       isLheading: trailingNonContentLines > 0,
       underlineRestLine,
@@ -457,6 +460,22 @@ function registerTabBlockquoteInline<T extends { raw: string; text: string; toke
   }
 
   return token;
+}
+
+function findLineBoundedOffset(haystack: string, needle: string, fromIndex: number): number {
+  let pos = fromIndex;
+  while (pos <= haystack.length) {
+    const idx = haystack.indexOf(needle, pos);
+    if (idx === -1) return -1;
+    const end = idx + needle.length;
+    const atStart = idx === 0 || haystack.charCodeAt(idx - 1) === 10;
+    const atEnd = end === haystack.length || haystack.charCodeAt(end) === 10;
+    if (atStart && atEnd) {
+      return idx;
+    }
+    pos = idx + 1;
+  }
+  return -1;
 }
 
 function flushPendingBlockquoteTextRestores(tokenizer: Tokenizer): void {
@@ -477,11 +496,31 @@ function flushPendingBlockquoteTextRestores(tokenizer: Tokenizer): void {
     if (!token.tokens) continue;
     let cursor = 0;
     for (const child of token.tokens) {
-      if (child.type !== "paragraph" && child.type !== "lheading") {
+      if (child.type === "space") {
         continue;
       }
+      if (child.type !== "paragraph" && child.type !== "lheading") {
+        const rawIdx = mergedExpandedText.indexOf(child.raw, cursor);
+        if (rawIdx !== -1) {
+          cursor = rawIdx + child.raw.length;
+        }
+        continue;
+      }
+
       const childWithText = child as { raw: string; text: string; tokens?: Token[] };
-      const idx = mergedExpandedText.indexOf(childWithText.text, cursor);
+      const existingMeta = childWithText.tokens
+        ? tabInlineCleanupMeta.get(childWithText.tokens)
+        : undefined;
+      if (existingMeta && childWithText.text === existingMeta.expandedText) {
+        const idx = findLineBoundedOffset(mergedExpandedText, childWithText.text, cursor);
+        if (idx !== -1) {
+          cursor = idx + childWithText.text.length;
+        }
+        continue;
+      }
+
+      // 仅当 Marked 追加懒续行导致段落文本增长时，才在整行边界重新映射完整跨度
+      const idx = findLineBoundedOffset(mergedExpandedText, childWithText.text, cursor);
       if (idx === -1 || !childWithText.tokens) {
         continue;
       }
@@ -505,6 +544,7 @@ function flushPendingBlockquoteTextRestores(tokenizer: Tokenizer): void {
         : undefined;
       tabInlineCleanupMeta.set(childWithText.tokens, {
         blockToken: childWithText,
+        expandedText: childWithText.text,
         rawRestText,
         isLheading,
         underlineRestLine,
