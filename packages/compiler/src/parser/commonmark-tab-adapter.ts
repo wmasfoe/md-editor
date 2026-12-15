@@ -49,12 +49,14 @@ const pendingBlockquoteTextRestores = new WeakMap<
 >();
 const tabInlineCleanupMeta = new WeakMap<Token[], BlockquoteInlineCleanupMeta>();
 const tabWrappedLexers = new WeakSet<Lexer>();
+const baseRulesOther = new WeakMap<Tokenizer, Tokenizer["rules"]["other"]>();
 
 const BLOCKQUOTE_TAB_MARKER_RE = /^ {0,3}>(?: {0,3}>)* *\t/m;
 const BLOCKQUOTE_LEADING_MARKER_RE = /^( {0,3})>/;
 const BLANK_LINE_RE = /^[ \t]*$/;
 const LEADING_WS_RE = /^[ \t]+/;
 const LIST_MARKER_AFTER_INDENT_RE = /^([*+-]|\d{1,9}[.)])([ \t]+)(.*)$/;
+const QUOTE_LIST_CANDIDATE_RE = /^[ \t]*(?:[*+-]|\d{1,9}[.)])(?:[ \t]|$)/;
 const FENCE_OPEN_RE = /^( {0,3})(`{3,}|~{3,})([^\n]*)$/;
 const BACKTICK_CLOSE_RE = /^(`+)[ \t]*$/;
 const TILDE_CLOSE_RE = /^(~+)[ \t]*$/;
@@ -553,6 +555,69 @@ function flushPendingBlockquoteTextRestores(tokenizer: Tokenizer): void {
   }
 }
 
+/** 剥离单行连续 ` {0,3}>` 前缀，返回嵌套层数及剥离后的首行内容与起始列。 */
+function inspectLeadingQuoteLine(
+  line: string,
+  startCol = 0,
+): { readonly depth: number; readonly content: string; readonly contentCol: number } {
+  let content = line;
+  let contentCol = startCol;
+  let depth = 0;
+  while (BLOCKQUOTE_LEADING_MARKER_RE.test(content)) {
+    depth += 1;
+    const stripped = stripBlockquoteMarkerLine(content, contentCol);
+    content = stripped.rawLine;
+    contentCol = stripped.colOffset;
+  }
+  return { depth, content, contentCol };
+}
+
+/**
+ * 仅在嵌套引文层级回落（`depth < prevDepth`）、嵌套引文遇无 `>` 懒续行（`prevDepth > 1`）
+ * 或非缩进代码的列表候选后遇无 `>` 懒续行时交回 Marked 基线，避免撤销单层代码/标题/段落的 Tab 修复。
+ */
+function hasLazyOrQuoteDepthDrop(
+  rawMatch: string,
+  parentOffsets: readonly number[] | null,
+): boolean {
+  const lines = rawMatch.replace(/\n+$/, "").split("\n");
+  let prevDepth = 0;
+  let hasListCandidate = false;
+  for (let i = 0; i < lines.length; i += 1) {
+    const { depth, content, contentCol } = inspectLeadingQuoteLine(
+      lines[i] ?? "",
+      parentOffsets?.[i] ?? 0,
+    );
+    if (depth === 0) {
+      if (prevDepth > 1 || hasListCandidate) return true;
+      continue;
+    }
+    if (depth < prevDepth) return true;
+    prevDepth = depth;
+    const indentCols = countIndentColumns(content, contentCol) - contentCol;
+    if (indentCols < 4 && QUOTE_LIST_CANDIDATE_RE.test(content)) {
+      hasListCandidate = true;
+    }
+  }
+  return false;
+}
+
+/** 嵌套在外层 Tab quote 内做早退时，临时恢复基准 `rules.other`，防止外层替换器误用于内层。 */
+function fallbackDefaultBlockquote(
+  tokenizer: Tokenizer,
+  src: string,
+  baseOther: Tokenizer["rules"]["other"],
+): Tokens.Blockquote | false | undefined {
+  if (tokenizer.rules.other === baseOther) return false;
+  const savedOther = tokenizer.rules.other;
+  tokenizer.rules.other = baseOther;
+  try {
+    return defaultBlockquote.call(tokenizer, src);
+  } finally {
+    tokenizer.rules.other = savedOther;
+  }
+}
+
 /**
  * 创建 CommonMark Tab 缩进与引文制表位适配的 Marked 扩展。
  * `onBlockStart` 用于在进入任何 inline pass 前为共享 `lexer` 挂载栈帧追踪。
@@ -700,19 +765,25 @@ export function createCommonMarkTabExtension(
 
     blockquote(src: string) {
       onBlockStart(this);
+      let baseOther = baseRulesOther.get(this);
+      if (!baseOther) {
+        baseOther = this.rules.other;
+        baseRulesOther.set(this, baseOther);
+      }
       const parentSlice = resolveContextSliceForSrc(this, src);
       const parentOffsets = parentSlice
         ? parentSlice.ctx.lineOffsets.slice(parentSlice.startLine)
         : null;
 
       const match = this.rules.block.blockquote.exec(src);
-      if (!match) {
-        return false;
-      }
+      if (!match) return false;
 
       const hasParentShift = parentOffsets !== null && parentOffsets.some((col) => col % 4 !== 0);
-      if (!hasParentShift && !BLOCKQUOTE_TAB_MARKER_RE.test(match[0])) {
-        return false;
+      if (
+        (!hasParentShift && !BLOCKQUOTE_TAB_MARKER_RE.test(match[0])) ||
+        hasLazyOrQuoteDepthDrop(match[0], parentOffsets)
+      ) {
+        return fallbackDefaultBlockquote(this, src, baseOther);
       }
 
       const stack = getContextStack(this);
