@@ -17,9 +17,9 @@ import {
 import { createCommonMarkTabAndLinkExtension } from "./commonmark-tabs-links.ts";
 
 const MATH_BLOCK_OPEN_RE = /^\$\$[ \t]*$/;
-const MATH_BLOCK_CLOSE_RE = /^\$\$[ \t]*$/;
+const MATH_BLOCK_CLOSE_RE = /^\$\$/;
 const DIRECTIVE_OPEN_RE = /^:::([a-zA-Z0-9_-]+)(?:[ \t]+([^\r\n]+))?$/;
-const DIRECTIVE_CLOSE_RE = /^:::[ \t]*$/;
+const DIRECTIVE_CLOSE_RE = /^:::/;
 
 /**
  * Extracts first Heading 1 from Markdown as document title

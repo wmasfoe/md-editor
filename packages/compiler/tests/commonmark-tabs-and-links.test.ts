@@ -1104,7 +1104,283 @@ describe("Tab 引文内 math_block / directive_container 边界与源码映射",
     );
   });
 
-  it("千行以上 Tab 引文普通段落与未闭合扩展保持线性时间，不出现二次扫描退化", () => {
+  it("$$extra / :::extra 与尾随空白在顶层/普通引文/Tab/space+Tab 下闭合语义一致且无 KaTeX 错误", () => {
+    // 1. 顶层 / 普通 `> ` / `>\t` / `> \t` 并排：`$$extra`（有/无后续 `$$`）与 `$$   ` 尾随空白
+    const mathExtraWithFollow = [
+      {
+        md: "$$\nx\n$$extra\n$$\n",
+        inQuote: false,
+        raw: "$$\nx\n$$",
+        tailRaw: "extra\n$$\n",
+        tailText: "extra\n$$",
+      },
+      {
+        md: "> $$\n> x\n> $$extra\n> $$\n",
+        inQuote: true,
+        raw: "$$\nx\n$$",
+        tailRaw: "extra\n$$",
+        tailText: "extra\n$$",
+      },
+      {
+        md: ">\t$$\n>\tx\n>\t$$extra\n>\t$$\n",
+        inQuote: true,
+        raw: "$$\nx\n$$",
+        tailRaw: "extra\n$$",
+        tailText: "extra\n$$",
+      },
+      {
+        md: "> \t$$\n> \tx\n> \t$$extra\n> \t$$\n",
+        inQuote: true,
+        raw: "\t$$\n\tx\n\t$$",
+        tailRaw: "extra\n\t$$",
+        tailText: "extra\n\t$$",
+      },
+    ] as const;
+
+    for (const item of mathExtraWithFollow) {
+      const html = renderStaticHtml(item.md, { includeMarkers: false }).html;
+      expect(html).toContain('class="cm-md-math-block math-display"');
+      expect(html).toContain('class="katex-display"');
+      expect(html).not.toContain("katex-error");
+      expect(html).not.toContain("#cc0000");
+      expect(html).not.toContain("<br");
+      expect(html).toContain("<p>extra\n$$</p>");
+
+      const rootTokens = compileToTokens(item.md).tokens;
+      const children = item.inQuote
+        ? ((rootTokens[0] as BlockquoteToken).tokens ?? [])
+        : rootTokens;
+      expect(children).toHaveLength(2);
+      expect(children[0]).toMatchObject({ type: "math_block", raw: item.raw, math: "x" });
+      expect(children[1]).toMatchObject({
+        type: "paragraph",
+        raw: item.tailRaw,
+        text: item.tailText,
+      });
+    }
+
+    // 2. 无后续闭合的 `$$extra` 与 `:::extra` 同样在首个定界符末端闭合，不回落整段为纯文本
+    for (const [md, inQuote, expectedRaw] of [
+      ["$$\nx\n$$extra\n", false, "$$\nx\n$$"],
+      ["> $$\n> x\n> $$extra\n", true, "$$\nx\n$$"],
+      [">\t$$\n>\tx\n>\t$$extra\n", true, "$$\nx\n$$"],
+      ["> \t$$\n> \tx\n> \t$$extra\n", true, "\t$$\n\tx\n\t$$"],
+    ] as const) {
+      const html = renderStaticHtml(md, { includeMarkers: false }).html;
+      expect(html).toContain('class="katex-display"');
+      expect(html).not.toContain("katex-error");
+      expect(html).not.toContain("<br");
+      expect(html).toContain("<p>extra</p>");
+      expect(html.match(/extra/g)).toHaveLength(1);
+
+      const rootTokens = compileToTokens(md).tokens;
+      const children = inQuote ? ((rootTokens[0] as BlockquoteToken).tokens ?? []) : rootTokens;
+      expect(children).toHaveLength(2);
+      expect(children[0]).toMatchObject({ type: "math_block", raw: expectedRaw, math: "x" });
+      expect(children[1]).toMatchObject({ type: "paragraph", text: "extra" });
+    }
+
+    const directiveCases = [
+      {
+        md: ":::tip t\nbody\n:::extra\n:::\n",
+        inQuote: false,
+        raw: ":::tip t\nbody\n:::",
+        bodyText: "body",
+        tailText: "extra\n:::",
+      },
+      {
+        md: "> :::tip t\n> body\n> :::extra\n> :::\n",
+        inQuote: true,
+        raw: ":::tip t\nbody\n:::",
+        bodyText: "body",
+        tailText: "extra\n:::",
+      },
+      {
+        md: ">\t:::tip t\n>\tbody\n>\t:::extra\n>\t:::\n",
+        inQuote: true,
+        raw: ":::tip t\nbody\n:::",
+        bodyText: "body",
+        tailText: "extra\n:::",
+      },
+      {
+        md: "> \t:::tip t\n> \tbody\n> \t:::extra\n> \t:::\n",
+        inQuote: true,
+        raw: "\t:::tip t\n\tbody\n\t:::",
+        bodyText: "\tbody",
+        tailText: "extra\n\t:::",
+      },
+      {
+        md: ":::tip t\nbody\n:::extra\n",
+        inQuote: false,
+        raw: ":::tip t\nbody\n:::",
+        bodyText: "body",
+        tailText: "extra",
+      },
+      {
+        md: "> :::tip t\n> body\n> :::extra\n",
+        inQuote: true,
+        raw: ":::tip t\nbody\n:::",
+        bodyText: "body",
+        tailText: "extra",
+      },
+      {
+        md: ">\t:::tip t\n>\tbody\n>\t:::extra\n",
+        inQuote: true,
+        raw: ":::tip t\nbody\n:::",
+        bodyText: "body",
+        tailText: "extra",
+      },
+      {
+        md: "> \t:::tip t\n> \tbody\n> \t:::extra\n",
+        inQuote: true,
+        raw: "\t:::tip t\n\tbody\n\t:::",
+        bodyText: "\tbody",
+        tailText: "extra",
+      },
+    ] as const;
+
+    for (const item of directiveCases) {
+      const html = renderStaticHtml(item.md, { includeMarkers: false }).html;
+      expect(html).toContain('class="cm-callout cm-callout--tip"');
+      expect(html).toContain("<p>body</p>");
+      expect(html).not.toContain("<br");
+      expect(html).toContain(`<p>${item.tailText.replace("\n\t", "\n")}</p>`);
+      expect(html.match(/extra/g)).toHaveLength(1);
+
+      const rootTokens = compileToTokens(item.md).tokens;
+      const children = item.inQuote
+        ? ((rootTokens[0] as BlockquoteToken).tokens ?? [])
+        : rootTokens;
+      expect(children).toHaveLength(2);
+      expect(children[0]).toMatchObject({
+        type: "callout",
+        raw: item.raw,
+        calloutType: "tip",
+        title: "t",
+        bodyText: item.bodyText,
+      });
+      expect(children[1]).toMatchObject({ type: "paragraph", text: item.tailText });
+    }
+
+    // 3. 尾随空白不进入 matched raw，且后续段落正常继续
+    for (const [md, inQuote, expectedRaw] of [
+      ["$$\nx\n$$   \ny\n", false, "$$\nx\n$$"],
+      ["> $$\n> x\n> $$   \n> y\n", true, "$$\nx\n$$"],
+      [">\t$$\n>\tx\n>\t$$   \n>\ty\n", true, "$$\nx\n$$"],
+      ["> \t$$\n> \tx\n> \t$$   \n> \ty\n", true, "\t$$\n\tx\n\t$$"],
+    ] as const) {
+      const rootTokens = compileToTokens(md).tokens;
+      const children = inQuote ? ((rootTokens[0] as BlockquoteToken).tokens ?? []) : rootTokens;
+      expect(children).toHaveLength(2);
+      expect(children[0]).toMatchObject({ type: "math_block", raw: expectedRaw, math: "x" });
+      expect(children[1]).toMatchObject({ type: "paragraph" });
+      expect(renderStaticHtml(md, { includeMarkers: false }).html).toContain("<p>y</p>");
+    }
+
+    for (const [md, inQuote, expectedRaw] of [
+      [":::tip t\nbody\n:::   \ny\n", false, ":::tip t\nbody\n:::"],
+      ["> :::tip t\n> body\n> :::   \n> y\n", true, ":::tip t\nbody\n:::"],
+      [">\t:::tip t\n>\tbody\n>\t:::   \n>\ty\n", true, ":::tip t\nbody\n:::"],
+      ["> \t:::tip t\n> \tbody\n> \t:::   \n> \ty\n", true, "\t:::tip t\n\tbody\n\t:::"],
+    ] as const) {
+      const rootTokens = compileToTokens(md).tokens;
+      const children = inQuote ? ((rootTokens[0] as BlockquoteToken).tokens ?? []) : rootTokens;
+      expect(children).toHaveLength(2);
+      expect(children[0]).toMatchObject({ type: "callout", raw: expectedRaw });
+      expect(children[1]).toMatchObject({ type: "paragraph" });
+      expect(renderStaticHtml(md, { includeMarkers: false }).html).toContain("<p>y</p>");
+    }
+  });
+
+  it("闭合行尾部可正常进入合法块级规则、代码缩进与嵌套作用域", () => {
+    // 1. 尾部进入块级标题、列表、同线第二个扩展及后续完整 math_block
+    const headingAfterMath = compileToTokens(">\t$$\n>\tx\n>\t$$ # head\n")
+      .tokens[0] as BlockquoteToken;
+    expect(headingAfterMath.tokens?.map((t) => t.type)).toEqual(["math_block", "heading"]);
+    expect(
+      renderStaticHtml(">\t$$\n>\tx\n>\t$$ # head\n", { includeMarkers: false }).html,
+    ).toContain(">head</h1>");
+
+    const listAfterMath = compileToTokens(">\t$$\n>\tx\n>\t$$ - item\n>\t- item2\n")
+      .tokens[0] as BlockquoteToken;
+    expect(listAfterMath.tokens?.map((t) => t.type)).toEqual(["math_block", "list"]);
+    expect(listAfterMath.tokens?.[1]).toMatchObject({
+      type: "list",
+      raw: " - item\n- item2",
+    });
+
+    const directiveAfterMath = compileToTokens(">\t$$\n>\tx\n>\t$$:::tip t\n>\tbody\n>\t:::\n")
+      .tokens[0] as BlockquoteToken;
+    expect(directiveAfterMath.tokens?.map((t) => t.type)).toEqual(["math_block", "callout"]);
+
+    const mathAfterExtra = compileToTokens(">\t$$\n>\tx\n>\t$$extra\n>\t$$\n>\ty\n>\t$$\n")
+      .tokens[0] as BlockquoteToken;
+    expect(mathAfterExtra.tokens?.map((t) => t.type)).toEqual([
+      "math_block",
+      "paragraph",
+      "math_block",
+    ]);
+    expect(mathAfterExtra.tokens?.[2]).toMatchObject({ type: "math_block", math: "y" });
+
+    // 2. 尾部按真实列数进入缩进代码块（`$$` 位于列 6：4 空格 / `\t  ` 为代码，单独 `\t` 仅 2 列仍为段落）及跨行 codespan
+    const code4Spaces = compileToTokens(">\t$$\n>\tx\n>\t$$    code\n")
+      .tokens[0] as BlockquoteToken;
+    expect(code4Spaces.tokens?.[1]).toMatchObject({ type: "code_block", code: "code" });
+
+    const codeTabAtCol6 = compileToTokens(">\t$$\n>\tx\n>\t$$\t  code\n")
+      .tokens[0] as BlockquoteToken;
+    expect(codeTabAtCol6.tokens?.[1]).toMatchObject({ type: "code_block", code: "code" });
+
+    const paraShortTabAtCol6 = compileToTokens(">\t$$\n>\tx\n>\t$$\tcode\n")
+      .tokens[0] as BlockquoteToken;
+    expect(paraShortTabAtCol6.tokens?.[1]).toMatchObject({
+      type: "paragraph",
+      text: "\tcode",
+    });
+
+    const codespanTailHtml = renderStaticHtml(">\t$$\n>\tx\n>\t$$`code\n>\t  bar`\n", {
+      includeMarkers: false,
+    }).html;
+    expect(codespanTailHtml).toContain("<code>code     bar</code>");
+
+    // 3. 嵌套作用域：双层引文、directive 容器内部及 list_item 内均保持严格对齐，且 4+ 列闭合行仍拒收
+    const nestedQuoteMath = compileToTokens(">>\t$$\n>>\tx\n>>\t$$extra\n>>\t$$\n")
+      .tokens[0] as BlockquoteToken;
+    const innerBq = nestedQuoteMath.tokens?.[0] as BlockquoteToken;
+    expect(innerBq.tokens?.map((t) => t.type)).toEqual(["math_block", "paragraph"]);
+    expect(innerBq.tokens?.[1]).toMatchObject({
+      type: "paragraph",
+      raw: "extra\n$$",
+      text: "extra\n$$",
+    });
+
+    const nestedDirectiveMath = compileToTokens(
+      ">\t:::tip t\n>\t$$\n>\tx\n>\t$$extra\n>\t$$\n>\t:::\n",
+    ).tokens[0] as BlockquoteToken;
+    const callout = nestedDirectiveMath.tokens?.[0] as CalloutToken;
+    expect(callout.tokens?.map((t) => t.type)).toEqual(["math_block", "paragraph"]);
+    expect(callout.tokens?.[1]).toMatchObject({
+      type: "paragraph",
+      raw: "extra\n$$",
+      text: "extra\n$$",
+    });
+
+    const listItemMath = compileToTokens(">\t- item\n>\n>\t  $$\n>\t  x\n>\t  $$extra\n>\t  $$\n")
+      .tokens[0] as BlockquoteToken;
+    const listItem = (listItemMath.tokens?.[0] as ListToken | undefined)?.items[0]!;
+    expect(listItem.tokens?.map((t) => t.type)).toEqual(["paragraph", "math_block", "paragraph"]);
+    expect(listItem.tokens?.[2]).toMatchObject({
+      type: "paragraph",
+      raw: "extra\n$$",
+      text: "extra\n$$",
+    });
+
+    expect(renderStaticHtml(">\t$$\n>\tx\n>\t  $$extra\n", { includeMarkers: false }).html).toBe(
+      "<blockquote>\n<p>$$\nx\n$$extra</p>\n</blockquote>\n",
+    );
+  });
+
+  it("千行以上 Tab 引文普通段落、有效与未闭合扩展保持线性时间，不出现二次扫描退化", () => {
     const plainParas =
       Array.from({ length: 1024 }, (_, i) => `>\tparagraph ${i}`).join("\n>\n") + "\n";
     const mixed =
@@ -1114,9 +1390,11 @@ describe("Tab 引文内 math_block / directive_container 边界与源码映射",
       ).join("\n>\n") + "\n";
     const unclosedMath =
       Array.from({ length: 1024 }, (_, i) => `>\t$$\n>\tpara ${i}`).join("\n>\n") + "\n";
+    const validMath =
+      Array.from({ length: 1024 }, (_, i) => `>\t$$\n>\tx_${i}\n>\t$$`).join("\n>\n") + "\n";
 
     const start = performance.now();
-    for (const input of [plainParas, mixed, unclosedMath]) {
+    for (const input of [plainParas, mixed, unclosedMath, validMath]) {
       const { tokens } = compileToTokens(input);
       expect(tokens).toHaveLength(1);
       expect(tokens[0]?.type).toBe("blockquote");

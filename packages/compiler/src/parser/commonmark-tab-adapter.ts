@@ -14,11 +14,14 @@ import {
   listStackFloors,
   pendingTokenRawRestores,
   resolveContextSliceForSrc,
+  restoreListTokenRaws,
   rtrimIndentedCodeRaw,
   stripColumnsUpTo,
+  tokenInlineFirstLines,
   tokenStartLines,
   trustedBlockContexts,
   type BlockquoteLineContext,
+  type ResolvedContextSlice,
 } from "./commonmark-tab-context.ts";
 
 /**
@@ -53,6 +56,8 @@ interface BlockquoteInlineCleanupMeta {
   readonly rawRestText: string;
   readonly isLheading: boolean;
   readonly underlineRestLine?: string;
+  readonly startsMidLine?: boolean;
+  readonly skipTextRestore?: boolean;
 }
 
 const defaultCode = Tokenizer.prototype.code;
@@ -148,16 +153,20 @@ function expandBlockquoteLineForLexer(
 
 function buildBlockquoteSourceMap(
   rawLinesAll: readonly string[],
-  parentSlice: { readonly ctx: BlockquoteLineContext; readonly startLine: number } | null,
+  parentSlice: ResolvedContextSlice | null,
 ): MappedBlockquoteLine[] {
   const mapped: MappedBlockquoteLine[] = [];
   for (let i = 0; i < rawLinesAll.length; i += 1) {
     const inputLine = rawLinesAll[i]!;
     const startCol = parentSlice
-      ? (parentSlice.ctx.lineOffsets[parentSlice.startLine + i] ?? 0)
+      ? i === 0
+        ? parentSlice.firstColOffset
+        : (parentSlice.ctx.lineOffsets[parentSlice.startLine + i] ?? 0)
       : 0;
     const trueSourceLine = parentSlice
-      ? (parentSlice.ctx.rawRestLines[parentSlice.startLine + i] ?? inputLine)
+      ? i === 0
+        ? parentSlice.firstRawRest
+        : (parentSlice.ctx.rawRestLines[parentSlice.startLine + i] ?? inputLine)
       : inputLine;
     const hadMarker = BLOCKQUOTE_LEADING_MARKER_RE.test(inputLine);
     if (!hadMarker) {
@@ -318,19 +327,21 @@ function ensureTabLexerWrappers(lexer: Lexer): void {
     try {
       const out = prevInlineTokens.call(this, src, tokens);
       if (meta) {
-        stripProseVirtualIndentInTokens(out, { atLineStart: true });
-        if (meta.isLheading) {
-          meta.blockToken.text = meta.rawRestText.trim();
-          const full = meta.underlineRestLine
-            ? `${meta.rawRestText}\n${meta.underlineRestLine}`
-            : meta.rawRestText;
-          meta.blockToken.raw = meta.blockToken.raw.endsWith("\n") ? full + "\n" : full;
-        } else {
-          // 在 blockTokens 完全结束后恢复对外 `.text`/`.raw`，避免影响 tokenization 消费长度
-          meta.blockToken.text = meta.rawRestText;
-          meta.blockToken.raw = meta.blockToken.raw.endsWith("\n")
-            ? meta.rawRestText + "\n"
-            : meta.rawRestText;
+        stripProseVirtualIndentInTokens(out, { atLineStart: !meta.startsMidLine });
+        if (!meta.skipTextRestore) {
+          if (meta.isLheading) {
+            meta.blockToken.text = meta.rawRestText.trim();
+            const full = meta.underlineRestLine
+              ? `${meta.rawRestText}\n${meta.underlineRestLine}`
+              : meta.rawRestText;
+            meta.blockToken.raw = meta.blockToken.raw.endsWith("\n") ? full + "\n" : full;
+          } else {
+            // 在 blockTokens 完全结束后恢复对外 `.text`/`.raw`，避免影响 tokenization 消费长度
+            meta.blockToken.text = meta.rawRestText;
+            meta.blockToken.raw = meta.blockToken.raw.endsWith("\n")
+              ? meta.rawRestText + "\n"
+              : meta.rawRestText;
+          }
         }
       }
       return out;
@@ -368,6 +379,7 @@ function registerTabBlockquoteInline<
         expandedText: token.text,
         rawRestText: token.text,
         isLheading: false,
+        skipTextRestore: true,
       });
     }
     return token;
@@ -376,9 +388,22 @@ function registerTabBlockquoteInline<
   const totalLines = countConsumedLines(token.raw);
   const contentLineCount = Math.max(0, totalLines - trailingNonContentLines);
   tokenStartLines.set(token as Token, slice.ctx.baseLine + slice.startLine);
-  const rawInlineText = slice.ctx.rawLines
-    .slice(slice.startLine, slice.startLine + contentLineCount)
-    .join("\n");
+  if (slice.isInlineResume) {
+    tokenInlineFirstLines.set(token as Token, {
+      rawLine: slice.firstRawLine,
+      rawRest: slice.firstRawRest,
+      colOffset: slice.firstColOffset,
+    });
+  }
+  const rawInlineText =
+    contentLineCount === 0
+      ? ""
+      : contentLineCount === 1
+        ? slice.firstRawLine
+        : [
+            slice.firstRawLine,
+            ...slice.ctx.rawLines.slice(slice.startLine + 1, slice.startLine + contentLineCount),
+          ].join("\n");
 
   const queued = tokenizer.lexer.inlineQueue.at(-1);
   if (queued && queued.tokens === token.tokens) {
@@ -386,9 +411,18 @@ function registerTabBlockquoteInline<
   }
 
   if (token.tokens) {
-    const rawRestText = slice.ctx.rawRestLines
-      .slice(slice.startLine, slice.startLine + contentLineCount)
-      .join("\n");
+    const rawRestText =
+      contentLineCount === 0
+        ? ""
+        : contentLineCount === 1
+          ? slice.firstRawRest
+          : [
+              slice.firstRawRest,
+              ...slice.ctx.rawRestLines.slice(
+                slice.startLine + 1,
+                slice.startLine + contentLineCount,
+              ),
+            ].join("\n");
     const underlineRestLine =
       trailingNonContentLines > 0
         ? (slice.ctx.rawRestLines[slice.startLine + contentLineCount] ?? "")
@@ -399,6 +433,7 @@ function registerTabBlockquoteInline<
       rawRestText,
       isLheading: trailingNonContentLines > 0,
       underlineRestLine,
+      startsMidLine: slice.isInlineResume,
     });
   }
 
@@ -431,10 +466,17 @@ function syncMergedLazyBlockToken(
     return;
   }
   const lineCount = countConsumedLines(tokenWithText.text);
-  const rawInlineText = mappedLines
-    .slice(startLine, startLine + lineCount)
-    .map((line) => line.rawLine)
-    .join("\n");
+  const firstOverride = tokenInlineFirstLines.get(prevToken);
+  const rawInlineText =
+    firstOverride && lineCount >= 1
+      ? [
+          firstOverride.rawLine,
+          ...mappedLines.slice(startLine + 1, startLine + lineCount).map((line) => line.rawLine),
+        ].join("\n")
+      : mappedLines
+          .slice(startLine, startLine + lineCount)
+          .map((line) => line.rawLine)
+          .join("\n");
 
   for (let q = tokenizer.lexer.inlineQueue.length - 1; q >= 0; q -= 1) {
     const queued = tokenizer.lexer.inlineQueue[q]!;
@@ -444,14 +486,23 @@ function syncMergedLazyBlockToken(
     }
   }
 
+  const rawRestText =
+    firstOverride && lineCount >= 1
+      ? [
+          firstOverride.rawRest,
+          ...mappedLines.slice(startLine + 1, startLine + lineCount).map((line) => line.rawRest),
+        ].join("\n")
+      : mappedLines
+          .slice(startLine, startLine + lineCount)
+          .map((line) => line.rawRest)
+          .join("\n");
+
   tabInlineCleanupMeta.set(tokenWithText.tokens, {
     blockToken: tokenWithText,
     expandedText: tokenWithText.text,
-    rawRestText: mappedLines
-      .slice(startLine, startLine + lineCount)
-      .map((line) => line.rawRest)
-      .join("\n"),
+    rawRestText,
     isLheading: false,
+    startsMidLine: firstOverride !== undefined,
   });
 }
 
@@ -465,6 +516,29 @@ function flushPendingTokenRawRestores(tokenizer: Tokenizer): void {
   pendingTokenRawRestores.delete(tokenizer);
 }
 
+function buildTailContextForToken(
+  mappedLines: readonly MappedBlockquoteLine[],
+  startLine: number,
+  token: Token,
+): BlockquoteLineContext {
+  const slice = mappedLines.slice(startLine);
+  const firstOverride = tokenInlineFirstLines.get(token);
+  if (!firstOverride || slice.length === 0) {
+    return buildContextFromMappedLines(slice, startLine);
+  }
+  const overridden = [
+    {
+      ...slice[0]!,
+      rawLine: firstOverride.rawLine,
+      rawRest: firstOverride.rawRest,
+      expanded: firstOverride.rawLine,
+      colOffset: firstOverride.colOffset,
+    },
+    ...slice.slice(1),
+  ];
+  return buildContextFromMappedLines(overridden, startLine);
+}
+
 /**
  * 仅对含 Tab 或继承非零列偏移的引文运行的按行源码映射协调器：
  * 保持普通引文走 Marked 原路径，对显式标记与懒续行分支复用现有 `blockTokens`/`list`/`blockquote`，
@@ -473,7 +547,7 @@ function flushPendingTokenRawRestores(tokenizer: Tokenizer): void {
 function tokenizeTabBlockquote(
   tokenizer: Tokenizer,
   rawLinesAll: readonly string[],
-  parentSlice: { readonly ctx: BlockquoteLineContext; readonly startLine: number } | null,
+  parentSlice: ResolvedContextSlice | null,
 ): Tokens.Blockquote {
   ensureTabLexerWrappers(tokenizer.lexer);
   const stack = getContextStack(tokenizer);
@@ -541,7 +615,7 @@ function tokenizeTabBlockquote(
 
       if (lastToken?.type === "blockquote") {
         const bqStartLine = tokenStartLines.get(lastToken) ?? chunkStart;
-        const tailCtx = buildContextFromMappedLines(mappedLines.slice(bqStartLine), bqStartLine);
+        const tailCtx = buildTailContextForToken(mappedLines, bqStartLine, lastToken);
         stack.push(tailCtx);
         let nextBq: Tokens.Blockquote | undefined;
         try {
@@ -552,6 +626,10 @@ function tokenizeTabBlockquote(
         if (nextBq) {
           const nextEnd = bqStartLine + countConsumedLines(nextBq.raw);
           if (nextEnd > pos) {
+            const firstOverride = tokenInlineFirstLines.get(lastToken);
+            if (firstOverride) {
+              tokenInlineFirstLines.set(nextBq, firstOverride);
+            }
             tokens[tokens.length - 1] = nextBq;
             pos = nextEnd;
             consumedEnd = nextEnd;
@@ -562,10 +640,7 @@ function tokenizeTabBlockquote(
 
       if (lastToken?.type === "list") {
         const listStartLine = tokenStartLines.get(lastToken) ?? chunkStart;
-        const tailCtx = buildContextFromMappedLines(
-          mappedLines.slice(listStartLine),
-          listStartLine,
-        );
+        const tailCtx = buildTailContextForToken(mappedLines, listStartLine, lastToken);
         stack.push(tailCtx);
         let nextList: Tokens.List | undefined;
         try {
@@ -576,6 +651,10 @@ function tokenizeTabBlockquote(
         if (nextList) {
           const nextEnd = listStartLine + countConsumedLines(nextList.raw);
           if (nextEnd > pos) {
+            const firstOverride = tokenInlineFirstLines.get(lastToken);
+            if (firstOverride) {
+              tokenInlineFirstLines.set(nextList, firstOverride);
+            }
             tokens[tokens.length - 1] = nextList;
             pos = nextEnd;
             consumedEnd = nextEnd;
@@ -586,16 +665,12 @@ function tokenizeTabBlockquote(
     }
 
     // `blockTokens` 消费结束后，把直接子 `list` 的对外 `.raw` 恢复为去除 quote 虚拟空格的源行切片
-    for (const child of tokens) {
-      if (child.type !== "list") continue;
-      const listStartLine = tokenStartLines.get(child);
-      if (listStartLine === undefined) continue;
-      const listLines = countConsumedLines(child.raw);
-      const restored = mappedLines
-        .slice(listStartLine, listStartLine + listLines)
-        .map((line) => line.rawRest)
-        .join("\n");
-      child.raw = child.raw.endsWith("\n") ? `${restored}\n` : restored;
+    if (tokens.some((child) => child.type === "list")) {
+      restoreListTokenRaws(
+        tokens,
+        mappedLines.map((line) => line.rawRest),
+        0,
+      );
     }
 
     const publicRaw = mappedLines
@@ -658,9 +733,8 @@ export function createCommonMarkTabExtension(
         return fixedText === token.text ? token : { ...token, text: fixedText };
       }
 
-      const { ctx, startLine } = slice;
-      const firstRaw = ctx.rawLines[startLine] ?? "";
-      if (countIndentColumns(firstRaw, ctx.lineOffsets[startLine] ?? 0) < 4) {
+      const { ctx, startLine, firstRawLine, firstColOffset } = slice;
+      if (countIndentColumns(firstRawLine, firstColOffset) < 4) {
         return undefined;
       }
       const expandedLines = src.split("\n");
@@ -668,8 +742,9 @@ export function createCommonMarkTabExtension(
       let lastContentLineIdx = -1;
       let endIdx = 0;
       for (let i = 0; i < expandedLines.length; i += 1) {
-        const rawLine = ctx.rawLines[startLine + i] ?? expandedLines[i] ?? "";
-        const colOffset = ctx.lineOffsets[startLine + i] ?? 0;
+        const rawLine =
+          i === 0 ? firstRawLine : (ctx.rawLines[startLine + i] ?? expandedLines[i] ?? "");
+        const colOffset = i === 0 ? firstColOffset : (ctx.lineOffsets[startLine + i] ?? 0);
         if (BLANK_LINE_RE.test(rawLine)) {
           endIdx = i + 1;
           continue;
@@ -694,8 +769,8 @@ export function createCommonMarkTabExtension(
       const lineCount = countConsumedLines(raw);
       const bodyLines: string[] = [];
       for (let idx = 0; idx < lineCount; idx += 1) {
-        const rawLine = ctx.rawLines[startLine + idx] ?? "";
-        const colOffset = ctx.lineOffsets[startLine + idx] ?? 0;
+        const rawLine = idx === 0 ? firstRawLine : (ctx.rawLines[startLine + idx] ?? "");
+        const colOffset = idx === 0 ? firstColOffset : (ctx.lineOffsets[startLine + idx] ?? 0);
         bodyLines.push(stripColumnsUpTo(rawLine, 4, colOffset));
       }
       const text = raw.endsWith("\n") ? `${bodyLines.join("\n")}\n` : bodyLines.join("\n");
@@ -796,6 +871,13 @@ export function createCommonMarkTabExtension(
         const token = defaultList.call(this, src);
         if (token && slice) {
           tokenStartLines.set(token as Token, slice.ctx.baseLine + slice.startLine);
+          if (slice.isInlineResume) {
+            tokenInlineFirstLines.set(token as Token, {
+              rawLine: slice.firstRawLine,
+              rawRest: slice.firstRawRest,
+              colOffset: slice.firstColOffset,
+            });
+          }
         }
         return token;
       } finally {
@@ -806,14 +888,24 @@ export function createCommonMarkTabExtension(
     blockquote(src: string) {
       onBlockStart(this);
       const parentSlice = resolveContextSliceForSrc(this, src);
-      const parentOffsets = parentSlice
-        ? parentSlice.ctx.lineOffsets.slice(parentSlice.startLine)
-        : null;
 
       const match = this.rules.block.blockquote.exec(src);
       if (!match) return false;
 
-      const hasParentShift = parentOffsets !== null && parentOffsets.some((col) => col % 4 !== 0);
+      let hasParentShift = false;
+      if (parentSlice) {
+        if (parentSlice.firstColOffset % 4 !== 0) {
+          hasParentShift = true;
+        } else {
+          const offsets = parentSlice.ctx.lineOffsets;
+          for (let i = parentSlice.startLine + 1; i < offsets.length; i += 1) {
+            if ((offsets[i] ?? 0) % 4 !== 0) {
+              hasParentShift = true;
+              break;
+            }
+          }
+        }
+      }
       if (!hasParentShift && !BLOCKQUOTE_TAB_MARKER_RE.test(match[0])) {
         if (!parentSlice) {
           return false;

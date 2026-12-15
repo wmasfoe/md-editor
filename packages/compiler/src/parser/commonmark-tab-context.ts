@@ -25,15 +25,42 @@ export type TabBlockquoteExtensionMatch =
       readonly registerPublicRaw: (token: { raw: string }) => void;
     };
 
+export interface InlineFirstLineOverride {
+  readonly rawLine: string;
+  readonly rawRest: string;
+  readonly colOffset: number;
+}
+
+export interface ResolvedContextSlice {
+  readonly ctx: BlockquoteLineContext;
+  readonly startLine: number;
+  readonly startOffset: number;
+  readonly firstRawLine: string;
+  readonly firstRawRest: string;
+  readonly firstColOffset: number;
+  readonly isInlineResume: boolean;
+}
+
+interface InlineResumeState {
+  readonly ctx: BlockquoteLineContext;
+  readonly lineIdx: number;
+  readonly resumeOffset: number;
+  readonly rawLineRest: string;
+  readonly rawRestRest: string;
+  readonly colOffset: number;
+}
+
 export const blockquoteContextStacks = new WeakMap<Tokenizer, BlockquoteLineContext[]>();
 export const listStackFloors = new WeakMap<Tokenizer, number[]>();
 export const tokenStartLines = new WeakMap<Token, number>();
+export const tokenInlineFirstLines = new WeakMap<Token, InlineFirstLineOverride>();
 export const expectedBlockTokensSrc = new WeakMap<Lexer, string>();
 export const trustedBlockContexts = new WeakMap<Tokenizer, BlockquoteLineContext>();
 export const pendingTokenRawRestores = new WeakMap<
   Tokenizer,
   Array<{ readonly token: { raw: string }; readonly publicRaw: string }>
 >();
+const inlineResumeByCtx = new WeakMap<BlockquoteLineContext, InlineResumeState>();
 const lastStartBlockContext = new WeakMap<
   Tokenizer,
   {
@@ -43,6 +70,7 @@ const lastStartBlockContext = new WeakMap<
     readonly topCtx: BlockquoteLineContext;
     readonly stackLen: number;
     readonly floor: number;
+    readonly resume?: InlineResumeState;
   }
 >();
 const lastResolvedSrcLookup = new WeakMap<
@@ -54,7 +82,7 @@ const lastResolvedSrcLookup = new WeakMap<
     readonly stackLen: number;
     readonly floor: number;
     readonly src: string;
-    readonly startLine: number;
+    readonly slice: ResolvedContextSlice;
   }
 >();
 const lastResolvedStartLookup = new WeakMap<
@@ -68,6 +96,7 @@ const lastResolvedStartLookup = new WeakMap<
     readonly startSrc: string;
     readonly startOffset: number;
     readonly lineIdx: number;
+    readonly resume?: InlineResumeState;
   }
 >();
 
@@ -230,13 +259,72 @@ function matchesContextBoundaryHead(text: string, suffix: string, startOffset: n
   return nl === -1 || text.charCodeAt(startOffset + nl) === 10;
 }
 
+export function countLeadingWsLen(text: string): number {
+  let len = 0;
+  while (len < text.length) {
+    const code = text.charCodeAt(len);
+    if (code !== 32 && code !== 9) break;
+    len += 1;
+  }
+  return len;
+}
+
+export function restoreListTokenRaws(
+  tokens: readonly Token[],
+  rawRestLines: readonly string[],
+  baseLine = 0,
+): void {
+  for (const child of tokens) {
+    if (child.type !== "list") continue;
+    const listStartLine = tokenStartLines.get(child);
+    if (listStartLine === undefined) continue;
+    const relStart = listStartLine - baseLine;
+    const listLines = countConsumedLines(child.raw);
+    const firstOverride = tokenInlineFirstLines.get(child);
+    const restored = firstOverride
+      ? [firstOverride.rawRest, ...rawRestLines.slice(relStart + 1, relStart + listLines)].join(
+          "\n",
+        )
+      : rawRestLines.slice(relStart, relStart + listLines).join("\n");
+    child.raw = child.raw.endsWith("\n") ? `${restored}\n` : restored;
+  }
+}
+
+function buildResolvedSlice(
+  ctx: BlockquoteLineContext,
+  startLine: number,
+  startOffset: number,
+  resume?: InlineResumeState,
+): ResolvedContextSlice {
+  if (resume) {
+    return {
+      ctx,
+      startLine,
+      startOffset,
+      firstRawLine: resume.rawLineRest,
+      firstRawRest: resume.rawRestRest,
+      firstColOffset: resume.colOffset,
+      isInlineResume: true,
+    };
+  }
+  return {
+    ctx,
+    startLine,
+    startOffset,
+    firstRawLine: ctx.rawLines[startLine] ?? "",
+    firstRawRest: ctx.rawRestLines[startLine] ?? "",
+    firstColOffset: ctx.lineOffsets[startLine] ?? 0,
+    isInlineResume: false,
+  };
+}
+
 /**
  * 依据块 lexer 当前传入的 `src` 在栈顶向下反查引文上下文及其起始行号。
  */
 export function resolveContextSliceForSrc(
   tokenizer: Tokenizer,
   src: string,
-): { readonly ctx: BlockquoteLineContext; readonly startLine: number } | null {
+): ResolvedContextSlice | null {
   const stack = blockquoteContextStacks.get(tokenizer);
   if (!stack || stack.length === 0) return null;
   const floor = listStackFloors.get(tokenizer)?.at(-1) ?? 0;
@@ -254,7 +342,7 @@ export function resolveContextSliceForSrc(
     stack[cached.stackIdx] === cached.ctx
   ) {
     lastStartBlockContext.delete(tokenizer);
-    return { ctx: cached.ctx, startLine: cached.startLine };
+    return cached.slice;
   }
 
   // 当 `startBlock` 截断传给 `paragraph(i)` 的前缀 `i = e.substring(0, o + 1)` 时，优先通过最近记录的起点精准复原映射
@@ -277,10 +365,12 @@ export function resolveContextSliceForSrc(
             ctx.text.charCodeAt(endOffset - 1) === 10 ||
             ctx.text.charCodeAt(endOffset) === 10)
         ) {
-          return {
+          return buildResolvedSlice(
             ctx,
-            startLine: startPending.lineIdx,
-          };
+            startPending.lineIdx,
+            startPending.startOffset,
+            startPending.resume,
+          );
         }
         break;
       }
@@ -293,7 +383,14 @@ export function resolveContextSliceForSrc(
       continue;
     }
     const startOffset = ctx.text.length - src.length;
-    if (startOffset !== 0 && ctx.text.charCodeAt(startOffset - 1) !== 10) {
+    const atLineStart = startOffset === 0 || ctx.text.charCodeAt(startOffset - 1) === 10;
+    const activeResume = inlineResumeByCtx.get(ctx);
+    // 仅放行由真实闭合定界符末端注册的这一条行内恢复位置，其余非行首偏移一律拒绝
+    const matchedResume =
+      !atLineStart && activeResume && activeResume.resumeOffset === startOffset
+        ? activeResume
+        : undefined;
+    if (!atLineStart && !matchedResume) {
       continue;
     }
     if (!matchesContextBoundaryHead(ctx.text, src, startOffset)) {
@@ -304,7 +401,13 @@ export function resolveContextSliceForSrc(
     if (!isTrustedTop && !ctx.text.endsWith(src)) {
       continue;
     }
-    const startLine = findLineIndexAtOffset(ctx.lineStarts, startOffset);
+    if (activeResume && startOffset > activeResume.resumeOffset) {
+      inlineResumeByCtx.delete(ctx);
+    }
+    const startLine = matchedResume
+      ? matchedResume.lineIdx
+      : findLineIndexAtOffset(ctx.lineStarts, startOffset);
+    const slice = buildResolvedSlice(ctx, startLine, startOffset, matchedResume);
     lastResolvedSrcLookup.set(tokenizer, {
       ctx,
       stackIdx: idx,
@@ -312,9 +415,9 @@ export function resolveContextSliceForSrc(
       stackLen: stack.length,
       floor,
       src,
-      startLine,
+      slice,
     });
-    return { ctx, startLine };
+    return slice;
   }
   return null;
 }
@@ -332,6 +435,7 @@ function resolveContextSliceForStart(
   readonly topCtx: BlockquoteLineContext;
   readonly stackLen: number;
   readonly floor: number;
+  readonly resume?: InlineResumeState;
 } | null {
   if (startSrc.length === 0) return null;
   const stack = blockquoteContextStacks.get(tokenizer);
@@ -357,6 +461,7 @@ function resolveContextSliceForStart(
       topCtx,
       stackLen: stack.length,
       floor,
+      resume: cached.resume,
     };
   }
 
@@ -366,7 +471,13 @@ function resolveContextSliceForStart(
       continue;
     }
     const startOffset = ctx.text.length - startSrc.length - 1;
-    if (startOffset !== 0 && ctx.text.charCodeAt(startOffset - 1) !== 10) {
+    const atLineStart = startOffset === 0 || ctx.text.charCodeAt(startOffset - 1) === 10;
+    const activeResume = inlineResumeByCtx.get(ctx);
+    const matchedResume =
+      !atLineStart && activeResume && activeResume.resumeOffset === startOffset
+        ? activeResume
+        : undefined;
+    if (!atLineStart && !matchedResume) {
       continue;
     }
     if (!matchesContextBoundaryHead(ctx.text, startSrc, startOffset + 1)) {
@@ -376,7 +487,9 @@ function resolveContextSliceForStart(
     if (!isTrustedTop && !ctx.text.endsWith(startSrc)) {
       continue;
     }
-    const lineIdx = findLineIndexAtOffset(ctx.lineStarts, startOffset);
+    const lineIdx = matchedResume
+      ? matchedResume.lineIdx
+      : findLineIndexAtOffset(ctx.lineStarts, startOffset);
     lastResolvedStartLookup.set(tokenizer, {
       ctx,
       stackIdx: idx,
@@ -386,6 +499,7 @@ function resolveContextSliceForStart(
       startSrc,
       startOffset,
       lineIdx,
+      resume: matchedResume,
     });
     return {
       ctx,
@@ -394,6 +508,7 @@ function resolveContextSliceForStart(
       topCtx,
       stackLen: stack.length,
       floor,
+      resume: matchedResume,
     };
   }
   return null;
@@ -529,7 +644,7 @@ export function findTabBlockquoteExtensionStart(
     return -1;
   }
 
-  const { ctx, startOffset, lineIdx, topCtx, stackLen, floor } = slice;
+  const { ctx, startOffset, lineIdx, topCtx, stackLen, floor, resume } = slice;
   if (lineIdx + 1 >= ctx.rawLines.length) {
     return -1;
   }
@@ -539,14 +654,23 @@ export function findTabBlockquoteExtensionStart(
     return -1;
   }
 
-  lastStartBlockContext.set(tokenizer, { ctx, startOffset, lineIdx, topCtx, stackLen, floor });
+  lastStartBlockContext.set(tokenizer, {
+    ctx,
+    startOffset,
+    lineIdx,
+    topCtx,
+    stackLen,
+    floor,
+    resume,
+  });
   return ctx.lineStarts[nextOpenIdx]! - (startOffset + 1);
 }
 
 /**
  * 供 `math_block` / `directive_container` 的 `tokenizer(src)` 使用：
  * - 不在活动 Tab 引文切片内返回 `null`（交回默认 Col-0 正则逻辑）；
- * - 在 Tab 引文切片内按真实列 `0–3` 匹配开闭定界符，隔离递归块解析上下文并延迟恢复对外 `.raw`。
+ * - 在 Tab 引文切片内按真实列 `0–3` 匹配开闭定界符，并在闭合行仅消费到定界符末端，
+ *   保持尾随空白与同行后缀交由同一词法循环继续解析，同时隔离递归块解析上下文并延迟恢复对外 `.raw`。
  */
 export function matchTabBlockquoteFencedExtension(
   lexer: Lexer,
@@ -563,9 +687,21 @@ export function matchTabBlockquoteFencedExtension(
     return null;
   }
 
-  const { ctx, startLine } = slice;
+  const {
+    ctx,
+    startLine,
+    startOffset,
+    firstRawLine,
+    firstRawRest,
+    firstColOffset,
+    isInlineResume,
+  } = slice;
   const index = getExtensionLineIndex(ctx, openPattern, closePattern);
-  if (!index.candidateOpen[startLine]) {
+  if (!isInlineResume) {
+    if (!index.candidateOpen[startLine]) {
+      return { matched: false };
+    }
+  } else if (countIndentColumns(firstRawLine, firstColOffset) > 3) {
     return { matched: false };
   }
 
@@ -575,22 +711,63 @@ export function matchTabBlockquoteFencedExtension(
     return { matched: false };
   }
 
-  const openAfterWs = (ctx.rawLines[startLine] ?? "").replace(LEADING_WS_RE, "");
+  const openAfterWs = firstRawLine.replace(LEADING_WS_RE, "");
   const openMatch = openPattern.exec(openAfterWs);
   if (!openMatch) {
     return { matched: false };
   }
 
-  const closeRelIdx = closeIdx - startLine;
-  const srcLines = src.split("\n");
-  if (closeRelIdx >= srcLines.length) {
+  const openNewlineRel = src.indexOf("\n");
+  const closeStartOffset = ctx.lineStarts[closeIdx];
+  if (openNewlineRel === -1 || closeStartOffset === undefined) {
+    return { matched: false };
+  }
+  const closeRelOffset = closeStartOffset - startOffset;
+  if (closeRelOffset <= openNewlineRel || closeRelOffset >= src.length) {
     return { matched: false };
   }
 
-  const raw = srcLines.slice(0, closeRelIdx + 1).join("\n");
-  const publicRaw = ctx.rawRestLines.slice(startLine, closeIdx + 1).join("\n");
+  const closeLineEndRel = src.indexOf("\n", closeRelOffset);
+  const closeExpandedLine =
+    closeLineEndRel === -1 ? src.slice(closeRelOffset) : src.slice(closeRelOffset, closeLineEndRel);
+  const closeExpandedWsLen = countLeadingWsLen(closeExpandedLine);
+  const closeExec = closePattern.exec(closeExpandedLine.slice(closeExpandedWsLen));
+  if (!closeExec) {
+    return { matched: false };
+  }
+
+  const delimLen = closeExec[0].length;
+  const closeEndRel = closeRelOffset + closeExpandedWsLen + delimLen;
+  if (closeEndRel > src.length) {
+    return { matched: false };
+  }
+
+  const raw = src.slice(0, closeEndRel);
+  const bodyExpanded = src.slice(openNewlineRel + 1, closeRelOffset - 1);
+
+  const closeRestLine = ctx.rawRestLines[closeIdx] ?? "";
+  const closeRestWsLen = countLeadingWsLen(closeRestLine);
+  const closeRestPrefix = closeRestLine.slice(0, closeRestWsLen + delimLen);
   const bodyRawRest = ctx.rawRestLines.slice(startLine + 1, closeIdx).join("\n");
-  const bodyExpanded = srcLines.slice(1, closeRelIdx).join("\n");
+  const publicRaw = `${firstRawRest}\n${bodyRawRest}\n${closeRestPrefix}`;
+
+  const closeEndOffset = startOffset + closeEndRel;
+  if (closeEndOffset < ctx.text.length && ctx.text.charCodeAt(closeEndOffset) !== 10) {
+    const closeRawLine = ctx.rawLines[closeIdx] ?? "";
+    const closeRawWsLen = countLeadingWsLen(closeRawLine);
+    const closeLineColOffset = ctx.lineOffsets[closeIdx] ?? 0;
+    inlineResumeByCtx.set(ctx, {
+      ctx,
+      lineIdx: closeIdx,
+      resumeOffset: closeEndOffset,
+      rawLineRest: closeRawLine.slice(closeRawWsLen + delimLen),
+      rawRestRest: closeRestLine.slice(closeRestWsLen + delimLen),
+      colOffset:
+        closeLineColOffset + countIndentColumns(closeRawLine, closeLineColOffset) + delimLen,
+    });
+  } else {
+    inlineResumeByCtx.delete(ctx);
+  }
 
   const runBody = (parse: (expandedInput: string) => Token[]): Token[] => {
     const stack = getContextStack(tokenizer);
@@ -617,18 +794,10 @@ export function matchTabBlockquoteFencedExtension(
     expectedBlockTokensSrc.set(lexer, bodyExpanded);
     try {
       const tokens = parse(bodyExpanded);
-      for (const child of tokens) {
-        if (child.type !== "list") continue;
-        const listStartLine = tokenStartLines.get(child);
-        if (listStartLine === undefined) continue;
-        const listLines = countConsumedLines(child.raw);
-        const restored = bodyRawRestLines
-          .slice(listStartLine, listStartLine + listLines)
-          .join("\n");
-        child.raw = child.raw.endsWith("\n") ? `${restored}\n` : restored;
-      }
+      restoreListTokenRaws(tokens, bodyRawRestLines, 0);
       return tokens;
     } finally {
+      inlineResumeByCtx.delete(bodyCtx);
       expectedBlockTokensSrc.delete(lexer);
       lastStartBlockContext.delete(tokenizer);
       stack.length = baseStackLen;
