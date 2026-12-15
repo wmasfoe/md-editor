@@ -127,6 +127,29 @@ async function caretToEditorEnd(editor: Locator): Promise<void> {
   });
 }
 
+/** 取格式 DOM 指定元素内第一个字符的落点（真实触屏坐标；可指定字形内水平比例）。 */
+async function firstCharTapPoint(
+  cell: Locator,
+  selector: string,
+  horizontalFraction = 0,
+): Promise<{ x: number; y: number }> {
+  return cell.evaluate(
+    (element, target) => {
+      const node = element.querySelector(target.selector)!;
+      const text = node.firstChild!;
+      const range = document.createRange();
+      range.setStart(text, 0);
+      range.setEnd(text, 1);
+      const rect = range.getBoundingClientRect();
+      return {
+        x: rect.left + Math.max(1, rect.width * target.fraction),
+        y: rect.top + rect.height / 2,
+      };
+    },
+    { selector, fraction: horizontalFraction },
+  );
+}
+
 test.describe("GFM 表格行内格式与有序列表编号", () => {
   test.beforeEach(async ({ page }) => {
     await page.goto("/");
@@ -385,5 +408,56 @@ test.describe("GFM 表格行内格式与有序列表编号", () => {
 
     await selectOffsets(page, LIST_DOC.indexOf("Paragraph") + 2);
     await expect.poll(() => orderedMarkerLabels(page)).toEqual(LIST_LABELS);
+  });
+});
+
+test.describe("触屏首次激活（hasTouch）", () => {
+  test.use({ hasTouch: true });
+
+  test.beforeEach(async ({ page }) => {
+    await page.goto("/");
+    await expect(page.locator("#welcome-title")).toBeVisible();
+  });
+
+  test("触屏 tap 格式单元格首字后键入不被兼容鼠标覆盖，失焦并保存核对源码", async ({ page }) => {
+    await loadDocument(page, FORMATTED_TABLE, "/fixtures/gfm-table-touch-activation.md");
+    const cell = cellEditor(page, "body", 0, 0);
+    const point = await firstCharTapPoint(cell, "strong");
+    await page.touchscreen.tap(point.x, point.y);
+    await expect(cell).toHaveAttribute("data-cell-display", "source");
+    await page.keyboard.type("X");
+    // 失焦提交（点击表头另一格）并保存核对 Markdown。
+    await cellEditor(page, "header", 0, 1).click();
+    const expected = FORMATTED_TABLE.replace("**粗体** 与 *斜体*", "**X粗体** 与 *斜体*");
+    await expect.poll(() => readDoc(page)).toBe(expected);
+    await saveAs(page, "/fixtures/gfm-table-touch-saved.md");
+    expect(await persisted(page, "/fixtures/gfm-table-touch-saved.md")).toBe(expected);
+  });
+
+  test("触屏 tap 非首样式后重新激活，下一次鼠标主键映射不被误吃", async ({ page }) => {
+    await loadDocument(page, FORMATTED_TABLE, "/fixtures/gfm-table-touch-reactivate.md");
+    const cell = cellEditor(page, "body", 0, 0);
+
+    // 非首位置 / 另一种样式：斜体首字（源码 `*斜体*` 的内容起点）。
+    const italicPoint = await firstCharTapPoint(cell, "em", 0.5);
+    await page.touchscreen.tap(italicPoint.x, italicPoint.y);
+    await expect(cell).toHaveAttribute("data-cell-display", "source");
+    await page.keyboard.type("Y");
+    await cellEditor(page, "header", 0, 1).click();
+    const afterTouch = FORMATTED_TABLE.replace("*斜体*", "*Y斜体*");
+    await expect.poll(() => readDoc(page)).toBe(afterTouch);
+    await expect(cell).toHaveAttribute("data-cell-display", "formatted");
+
+    // 重新激活后改用鼠标主键点击粗体首字：映射落点必须仍然生效，且未被上一次触屏的
+    // 兼容鼠标抑制逻辑误吃。
+    const boldPoint = await firstCharTapPoint(cell, "strong");
+    await page.mouse.click(boldPoint.x, boldPoint.y);
+    await expect(cell).toHaveAttribute("data-cell-display", "source");
+    await page.keyboard.type("Z");
+    await cellEditor(page, "header", 0, 1).click();
+    const expected = afterTouch.replace("**粗体**", "**Z粗体**");
+    await expect.poll(() => readDoc(page)).toBe(expected);
+    await saveAs(page, "/fixtures/gfm-table-touch-reactivate-saved.md");
+    expect(await persisted(page, "/fixtures/gfm-table-touch-reactivate-saved.md")).toBe(expected);
   });
 });

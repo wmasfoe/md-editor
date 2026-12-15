@@ -1,7 +1,7 @@
 /**
  * @file pointer-caret.ts
  * @description 表格单元格指针激活：格式显示态按屏幕落点映射回源码偏移、显式放置光标，
- * 并为鼠标/笔保持单元格内拖选（触屏与键盘保持原生行为）。
+ * 并抑制同一手势的兼容鼠标事件覆盖落点；鼠标/笔保持格内拖选，触屏保留自然滚动，键盘不变。
  *
  * 为什么不能只切 DOM 再让浏览器默认落点：
  * 格式显示态隐藏了 Markdown 定界符（`**` / `` ` `` / `[](...)`），切换成源码 DOM 后
@@ -22,8 +22,12 @@ let activeDragCleanup: (() => void) | null = null;
  * 指针按下时的单元格编辑准备：
  * - 源码态：沿用既有焦点行为；
  * - 格式显示态：先按当前屏幕落点映射精确源码偏移，再切回源码并显式放置光标；
- *   鼠标/笔主键阻止默认（避免原生 mousedown 覆盖映射落点）并自管拖选；
- *   触屏/非主键不阻止默认，保留原生手势与触屏选择行为。
+ *   主指针（鼠标/笔/首次触屏 tap）成功后取消本次可取消的 pointerdown 默认动作：
+ *   按 W3C Pointer Events 3 §11 这抑制同一手势随后合成的兼容 mousedown/mouseup 命中，
+ *   不覆盖已映射的落点；§8 说明该取消不关闭滚动/缩放（由 touch-action 决定）。
+ *   鼠标/笔继续自管格内拖选；触屏不做自定义拖选，返回以保留原生手势。
+ *   非主键保留原生行为；按钮/手柄/菜单/缩放抓手由上层排除，不进入本函数。
+ *   已经处于源码态的单元格直接提前返回，不拦截任何原生触屏/鼠标/键盘行为。
  */
 export function prepareCellEditorForPointer(event: Event): void {
   const target = event.target;
@@ -72,11 +76,18 @@ export function prepareCellEditorForPointer(event: Event): void {
   activateCellEditor(editor);
   editor.focus();
   placeCellEditorCaretAtSourceOffset(editor, sourceOffset);
-  if (!primary || pointerType === "touch") {
+  if (!primary) {
     return;
   }
-  // 阻止默认的 mousedown 焦点/命中覆盖显式映射落点；拖选由本模块接管（见下）。
+  // 取消本次可取消的 pointerdown 默认动作：
+  // - 鼠标/笔：避免原生 mousedown 命中覆盖显式映射落点（拖选改为本模块接管）；
+  // - 触屏：抑制同一手势后续合成的兼容 mousedown/mouseup 把落点覆盖回旧命中
+  //   （W3C Pointer Events 3 §11）；不阻止滚动/缩放（§8，取决于 touch-action）。
   event.preventDefault();
+  if (pointerType === "touch") {
+    // 触屏不做自定义拖选，保留原生手势与选择行为。
+    return;
+  }
   beginInCellDragSelection(editor, pointer.pointerId);
 }
 

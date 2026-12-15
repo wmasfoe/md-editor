@@ -40,6 +40,7 @@ import {
   flushCellCommit,
   hasUncommittedCellInput,
 } from "../../src/wysiwyg/widgets/table/commit.ts";
+import { prepareCellEditorForPointer } from "../../src/wysiwyg/widgets/table/pointer-caret.ts";
 import {
   TableGridWidget,
   type TableGridValue,
@@ -295,6 +296,111 @@ describe("格式显示态与源码编辑态切换", () => {
       }
     } finally {
       cell.remove();
+    }
+  });
+
+  it("触屏首次激活格式化格取消 pointerdown 默认（抑制兼容鼠标覆盖）且仅限映射成功的主指针", () => {
+    const { editor, cell } = createEditor();
+    try {
+      setCellEditorFormattedText(editor, "**粗体** 与 *斜体*");
+      const strongText = editor.querySelector("strong")!.firstChild as Text;
+      let prevented = false;
+      const event = {
+        target: editor,
+        clientX: 10,
+        clientY: 10,
+        pointerType: "touch",
+        button: 0,
+        isPrimary: true,
+        preventDefault() {
+          prevented = true;
+        },
+      } as unknown as Event;
+      const docWithCaret = document as unknown as {
+        caretPositionFromPoint?: (
+          x: number,
+          y: number,
+        ) => { readonly offsetNode: Node; readonly offset: number };
+      };
+      const original = docWithCaret.caretPositionFromPoint;
+      docWithCaret.caretPositionFromPoint = () => ({ offsetNode: strongText, offset: 0 });
+      try {
+        prepareCellEditorForPointer(event);
+        expect(prevented).toBe(true);
+        expect(getCellEditorDisplayMode(editor)).toBe("source");
+        expect(document.getSelection()!.anchorNode).toBe(editor.firstChild);
+        expect(document.getSelection()!.anchorOffset).toBe(2);
+      } finally {
+        if (original === undefined) {
+          delete docWithCaret.caretPositionFromPoint;
+        } else {
+          docWithCaret.caretPositionFromPoint = original;
+        }
+      }
+
+      // 已激活（源码态）单元格：同样触屏 tap 不再被拦截，保留原生选择/输入行为。
+      prevented = false;
+      prepareCellEditorForPointer({
+        target: editor,
+        clientX: 10,
+        clientY: 10,
+        pointerType: "touch",
+        button: 0,
+        isPrimary: true,
+        preventDefault() {
+          prevented = true;
+        },
+      } as unknown as Event);
+      expect(prevented).toBe(false);
+
+      // 非主键（右键）：不拦截默认。
+      setCellEditorFormattedText(editor, "**粗体** 与 *斜体*");
+      prevented = false;
+      docWithCaret.caretPositionFromPoint = () => ({ offsetNode: strongText, offset: 0 });
+      try {
+        prepareCellEditorForPointer({
+          target: editor,
+          clientX: 10,
+          clientY: 10,
+          pointerType: "mouse",
+          button: 2,
+          isPrimary: true,
+          preventDefault() {
+            prevented = true;
+          },
+        } as unknown as Event);
+        expect(prevented).toBe(false);
+      } finally {
+        if (original === undefined) {
+          delete docWithCaret.caretPositionFromPoint;
+        } else {
+          docWithCaret.caretPositionFromPoint = original;
+        }
+      }
+    } finally {
+      cell.remove();
+    }
+  });
+
+  it("格式化表头内的列操作按钮 pointerdown 不进入映射激活分支，按钮默认行为不被取消", () => {
+    const table = createTableView("| **H** | B |\n| --- | --- |\n| 1 | 2 |");
+    const widget = new TableGridWidget(
+      gridValue({ recordId: table.recordId, headerCells: ["**H**", "B"] }),
+    );
+    const dom = widget.toDOM(table.view) as HTMLElement;
+    document.body.append(dom);
+    try {
+      const editor = dom.querySelector<HTMLElement>(
+        'th[data-col-index="0"] .cm-md-table-widget__cell-editor',
+      )!;
+      expect(getCellEditorDisplayMode(editor)).toBe("formatted");
+      const button = dom.querySelector<HTMLElement>("[data-table-toggle='col']")!;
+      const event = new MouseEvent("pointerdown", { bubbles: true, cancelable: true });
+      button.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+      expect(getCellEditorDisplayMode(editor)).toBe("formatted");
+    } finally {
+      dom.remove();
     }
   });
 
