@@ -8,6 +8,7 @@ import {
   computeLineStarts,
   countConsumedLines,
   countIndentColumns,
+  countLeadingWsLen,
   expectedBlockTokensSrc,
   expandWsFromColumn,
   getContextStack,
@@ -783,6 +784,41 @@ function tokenizeTabBlockquote(
 }
 
 /**
+ * `isAfterInlineResume` 的 html 块按作者 `rawRest` 行视图构造解析输入：
+ * 仅按作者列偏移 `colOffset` 展开行首空白（不含引文虚拟空格），
+ * 使 `>\t` 得 `<pre>`、`> \t` 得 `  <pre>` 且不被误判为列 0 缩进代码；
+ * 同时保持 `isInlineResume` 紧邻恢复行原路径不变。
+ */
+function buildAfterInlineResumeHtmlLines(
+  srcLines: readonly string[],
+  slice: ResolvedContextSlice,
+): string[] {
+  const endsWithNewline = srcLines.length > 0 && srcLines[srcLines.length - 1] === "";
+  return srcLines.map((srcLine, relIdx) => {
+    if (endsWithNewline && relIdx === srcLines.length - 1) return "";
+    const { rawRest, colOffset } = resolveSliceLine(slice, relIdx, srcLine);
+    const wsMatch = LEADING_WS_RE.exec(rawRest);
+    if (!wsMatch) return rawRest;
+    const ws = wsMatch[0];
+    const { expanded } = expandWsFromColumn(ws, colOffset);
+    return `${expanded}${rawRest.slice(ws.length)}`;
+  });
+}
+
+/**
+ * 作者行视图相对原 `src` 逐行移除的引文虚拟空格长度：
+ * 原 `src` 与对齐行均只展开前导空白，故按两者前导空白字符数之差还原 `src` 消费边界。
+ */
+function computeAfterInlineResumeRemovedLens(
+  srcLines: readonly string[],
+  alignedLines: readonly string[],
+): number[] {
+  return srcLines.map((srcLine, relIdx) =>
+    Math.max(0, countLeadingWsLen(srcLine) - countLeadingWsLen(alignedLines[relIdx] ?? "")),
+  );
+}
+
+/**
  * 创建 CommonMark Tab 缩进与引文制表位适配的 Marked 扩展。
  * `onBlockStart` 用于在进入任何 inline pass 前为共享 `lexer` 挂载栈帧追踪。
  */
@@ -1053,6 +1089,18 @@ export function createCommonMarkTabExtension(
       const slice = resolveContextSliceForSrc(this, src);
       if (!needsAuthorRawRestore(slice) || !HTML_LINE_START_RE.test(src)) {
         return false;
+      }
+      if (slice.isAfterInlineResume && !slice.isInlineResume) {
+        const srcLines = src.split("\n");
+        const alignedLines = buildAfterInlineResumeHtmlLines(srcLines, slice);
+        const token = defaultHtml.call(this, alignedLines.join("\n"));
+        if (!token) {
+          return false;
+        }
+        const removedLens = computeAfterInlineResumeRemovedLens(srcLines, alignedLines);
+        token.raw = mapAlignedRawToSrc(token.raw, srcLines, removedLens);
+        queueDeferredTokenRawRestore(this, token, slice, src);
+        return token;
       }
       const runResult = runWithAlignedInlineResume(
         src,

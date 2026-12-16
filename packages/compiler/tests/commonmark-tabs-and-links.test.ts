@@ -2328,6 +2328,59 @@ describe("Tab 引文内 math_block / directive_container 边界与源码映射",
     }
   });
 
+  it("空行之后（isAfterInlineResume）HTML 块按作者行视图解析，text 与渲染 HTML 对齐基线", () => {
+    for (const ext of [
+      { open: "$$\nx\n$$", firstType: "math_block" },
+      { open: ":::tip\nx\n:::", firstType: "callout" },
+    ] as const) {
+      const htmlBodies = [
+        ["", "<pre>", "code", "</pre>"],
+        ["", "<div>", "x", "</div>"],
+      ] as const;
+      const htmlBlockOf = (md: string): HtmlBlockToken => {
+        const bq = compileToTokens(md).tokens[0] as BlockquoteToken;
+        expect(bq.tokens?.[0]?.type).toBe(ext.firstType);
+        expect(bq.tokens?.[1]?.type).toBe("list");
+        const htmlBlock = bq.tokens?.[2];
+        expect(htmlBlock?.type).toBe("html_block");
+        return htmlBlock as HtmlBlockToken;
+      };
+
+      for (const body of htmlBodies) {
+        // `> ` 普通引文基线：同结构 markdown 现算
+        const plainMd = inlineResumeListBlock(ext.open, "> ", body);
+        const plainBlock = htmlBlockOf(plainMd);
+        const plainHtml = renderStaticHtml(plainMd, { includeMarkers: false }).html;
+
+        // `>\t`：raw、text、渲染 HTML 均与 `> ` 基线逐字一致，不携带引文虚拟空格
+        const tabMd = inlineResumeListBlock(ext.open, ">\t", body);
+        const tabBlock = htmlBlockOf(tabMd);
+        expect(tabBlock.raw).toBe(plainBlock.raw);
+        expect(tabBlock.text).toBe(plainBlock.text);
+        expect(renderStaticHtml(tabMd, { includeMarkers: false }).html).toBe(plainHtml);
+
+        // `> \t`：raw 保留作者真实 Tab；text/HTML 与 `>` 后 3 空格普通引文基线一致（2 列内容缩进）
+        const spTabMd = inlineResumeListBlock(ext.open, "> \t", body);
+        const spTabBlock = htmlBlockOf(spTabMd);
+        const contentLines = body.filter((line) => line !== "");
+        expect(spTabBlock.raw).toBe(contentLines.map((line) => `\t${line}`).join("\n"));
+
+        // 等价普通引文基线：同一结构仅把该 HTML 块正文改为 `>` 后 3 空格（2 列内容缩进）
+        const spTabLines = spTabMd.split("\n");
+        const indentedBlockMd = [
+          ...spTabLines.slice(0, spTabLines.length - 1 - body.length),
+          ...body.map((line) => (line === "" ? ">" : `>   ${line}`)),
+          "",
+        ].join("\n");
+        const indentedBlock = htmlBlockOf(indentedBlockMd);
+        expect(spTabBlock.text).toBe(indentedBlock.text);
+        expect(renderStaticHtml(spTabMd, { includeMarkers: false }).html).toBe(
+          renderStaticHtml(indentedBlockMd, { includeMarkers: false }).html,
+        );
+      }
+    }
+  });
+
   it("千行以上 Tab 引文普通段落、有效与未闭合扩展保持线性时间，不出现二次扫描退化", () => {
     const plainParas =
       Array.from({ length: 1024 }, (_, i) => `>\tparagraph ${i}`).join("\n>\n") + "\n";
