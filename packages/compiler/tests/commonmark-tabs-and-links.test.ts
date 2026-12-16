@@ -5,9 +5,13 @@ import {
   renderStaticHtml,
   type BlockquoteToken,
   type CalloutToken,
+  type CodeBlockToken,
+  type HeadingToken,
+  type HtmlBlockToken,
   type ImageToken,
   type ListToken,
   type ParagraphToken,
+  type TableToken,
 } from "../src/index.ts";
 
 /**
@@ -1908,6 +1912,190 @@ describe("Tab 引文内 math_block / directive_container 边界与源码映射",
         renderStaticHtml("> $$\n> x\n> $$    code\n>     more\n", { includeMarkers: false }).html,
       ),
     ).toContain("<pre><code>code\nmore</code></pre>");
+  });
+
+  it("$$ / ::: 同线 1–3 空格 Setext 标题只修剪 inline 边界并保持文本/导出/outline 一致", () => {
+    for (const ext of [
+      { open: "$$\nx\n$$", firstType: "math_block" },
+      { open: ":::tip\nx\n:::", firstType: "callout" },
+    ] as const) {
+      for (const prefix of [">\t", "> \t"] as const) {
+        for (const spaces of [" ", "  ", "   "] as const) {
+          const plainMd = quotePrefixedBlock(ext.open, "> ", `${spaces}Title\n> ${spaces}=====\n`);
+          const tabMd = quotePrefixedBlock(
+            ext.open,
+            prefix,
+            `${spaces}Title\n${prefix}${spaces}=====\n`,
+          );
+
+          const tabBq = compileToTokens(tabMd).tokens[0] as BlockquoteToken;
+          expect(tabBq.tokens?.map((t) => t.type)).toEqual([ext.firstType, "heading"]);
+          const heading = tabBq.tokens?.[1] as HeadingToken;
+          expect(heading.text).toBe("Title");
+          expect(heading.id).toBe("title");
+          expect(heading.tokens).toEqual([{ type: "text", raw: "Title", text: "Title" }]);
+          expect(heading.raw).toBe(
+            `${spaces}Title\n${prefix === "> \t" ? "\t" : ""}${spaces}=====`,
+          );
+
+          const plainHtml = renderStaticHtml(plainMd, { includeMarkers: false }).html;
+          const tabHtml = renderStaticHtml(tabMd, { includeMarkers: false }).html;
+          expect(tabHtml).toBe(plainHtml);
+          expect(tabHtml).toContain('<h1 id="title" data-heading-text="Title">Title</h1>');
+        }
+      }
+
+      // 保持内部真实换行与跨行行内代码内容，同时修剪 Setext 外边界空白；普通段落不被 trim
+      const multilineCodeMd = quotePrefixedBlock(
+        ext.open,
+        ">\t",
+        "  a `code\n>\t  b`  \n>\t  =====\n",
+      );
+      const multilineCodeHeading = (compileToTokens(multilineCodeMd).tokens[0] as BlockquoteToken)
+        .tokens?.[1] as HeadingToken;
+      expect(multilineCodeHeading.text).toBe("a `code\n  b`");
+      expect(multilineCodeHeading.tokens).toEqual([
+        { type: "text", raw: "a ", text: "a " },
+        { type: "inline_code", raw: "`code\n  b`", code: "code   b" },
+      ]);
+      expect(renderStaticHtml(multilineCodeMd, { includeMarkers: false }).html).toContain(
+        '<h1 id="a-code-b" data-heading-text="a `code\n  b`">a <code>code   b</code></h1>',
+      );
+
+      const multilineBreakMd = quotePrefixedBlock(ext.open, ">\t", "  a\\\n>\t  b  \n>\t  =====\n");
+      const multilineBreakHeading = (compileToTokens(multilineBreakMd).tokens[0] as BlockquoteToken)
+        .tokens?.[1] as HeadingToken;
+      expect(multilineBreakHeading.tokens).toEqual([
+        { type: "text", raw: "a", text: "a" },
+        { type: "br", raw: "\\\n" },
+        { type: "text", raw: "  b", text: "b" },
+      ]);
+      expect(renderStaticHtml(multilineBreakMd, { includeMarkers: false }).html).toContain(
+        '<h1 id="a-b" data-heading-text="a\\\n  b">a<br />b</h1>',
+      );
+
+      // 普通段落不误 trim 前导空格
+      const plainParaMd = quotePrefixedBlock(ext.open, ">\t", "  para\n");
+      const plainPara = (compileToTokens(plainParaMd).tokens[0] as BlockquoteToken)
+        .tokens?.[1] as ParagraphToken;
+      expect(plainPara.text).toBe("  para");
+    }
+  });
+
+  it("同线恢复缩进/围栏代码、GFM table 与 HTML 块的公开 raw 映回作者 rawRest 且保留后续块与 text", () => {
+    for (const ext of [
+      { open: "$$\nx\n$$", firstType: "math_block" },
+      { open: ":::tip\nx\n:::", firstType: "callout" },
+    ] as const) {
+      for (const prefix of [">\t", "> \t"] as const) {
+        const contPrefix = prefix === "> \t" ? "\t" : "";
+
+        // 1. 缩进代码块：续行无合成空格、保留真实 Tab，且末尾空白裁剪与后续标题只出现一次
+        const indentedMd = quotePrefixedBlock(
+          ext.open,
+          prefix,
+          `    code\n${prefix}      more\n${prefix}# after\n`,
+        );
+        const indentedBq = compileToTokens(indentedMd).tokens[0] as BlockquoteToken;
+        expect(indentedBq.tokens?.map((t) => t.type)).toEqual([
+          ext.firstType,
+          "code_block",
+          "heading",
+        ]);
+        expect(indentedBq.tokens?.[1] as CodeBlockToken).toMatchObject({
+          type: "code_block",
+          raw: `    code\n${contPrefix}      more\n`,
+          code: "code\n  more\n",
+        });
+        expect(indentedBq.tokens?.[2] as HeadingToken).toMatchObject({
+          type: "heading",
+          text: "after",
+        });
+
+        const indentedRtrimMd = quotePrefixedBlock(
+          ext.open,
+          prefix,
+          `    code\n${prefix}\n${prefix}# after\n`,
+        );
+        const indentedRtrimBq = compileToTokens(indentedRtrimMd).tokens[0] as BlockquoteToken;
+        expect(indentedRtrimBq.tokens?.map((t) => t.type)).toEqual([
+          ext.firstType,
+          "code_block",
+          "heading",
+        ]);
+        expect(indentedRtrimBq.tokens?.[1]).toMatchObject({
+          type: "code_block",
+          raw: "    code",
+        });
+
+        // 2. 围栏代码块（闭合 + 未闭合）：续行/闭合行还原作者 rawRest，后续标题只出现一次
+        const fencedClosedMd = quotePrefixedBlock(
+          ext.open,
+          prefix,
+          `   \`\`\`\n${prefix}   code\n${prefix}   \`\`\`\n${prefix}# after\n`,
+        );
+        const fencedClosedBq = compileToTokens(fencedClosedMd).tokens[0] as BlockquoteToken;
+        expect(fencedClosedBq.tokens?.map((t) => t.type)).toEqual([
+          ext.firstType,
+          "code_block",
+          "heading",
+        ]);
+        expect(fencedClosedBq.tokens?.[1] as CodeBlockToken).toMatchObject({
+          type: "code_block",
+          raw: `   \`\`\`\n${contPrefix}   code\n${contPrefix}   \`\`\``,
+          code: "code",
+        });
+
+        const fencedUnclosedMd = quotePrefixedBlock(
+          ext.open,
+          prefix,
+          `   \`\`\`\n${prefix}   code\n`,
+        );
+        const fencedUnclosedBq = compileToTokens(fencedUnclosedMd).tokens[0] as BlockquoteToken;
+        expect(fencedUnclosedBq.tokens?.[1]).toMatchObject({
+          type: "code_block",
+          raw: `   \`\`\`\n${contPrefix}   code`,
+        });
+
+        // 3. GFM table：公开 raw 映回 rawRest，后续标题只出现一次，导出 HTML 一致
+        const tableMd = quotePrefixedBlock(
+          ext.open,
+          prefix,
+          `| a | b |\n${prefix}| - | - |\n${prefix}| 1 | 2 |\n${prefix}# after\n`,
+        );
+        const tablePlainMd = quotePrefixedBlock(
+          ext.open,
+          "> ",
+          "| a | b |\n> | - | - |\n> | 1 | 2 |\n> # after\n",
+        );
+        const tableBq = compileToTokens(tableMd).tokens[0] as BlockquoteToken;
+        expect(tableBq.tokens?.map((t) => t.type)).toEqual([ext.firstType, "table", "heading"]);
+        expect(tableBq.tokens?.[1] as TableToken).toMatchObject({
+          type: "table",
+          raw: `| a | b |\n${contPrefix}| - | - |\n${contPrefix}| 1 | 2 |`,
+        });
+        expect(renderStaticHtml(tableMd, { includeMarkers: false }).html).toBe(
+          renderStaticHtml(tablePlainMd, { includeMarkers: false }).html,
+        );
+
+        // 4. HTML 块：公开 raw 保留作者真实 Tab，t.text 与 HTML 导出保持逐字不变
+        const htmlMd = quotePrefixedBlock(
+          ext.open,
+          prefix,
+          `<div>\n${prefix}\ta\n${prefix}</div>\n${prefix}\n${prefix}# after\n`,
+        );
+        const htmlBq = compileToTokens(htmlMd).tokens[0] as BlockquoteToken;
+        expect(htmlBq.tokens?.map((t) => t.type)).toEqual([ext.firstType, "html_block", "heading"]);
+        expect(htmlBq.tokens?.[1] as HtmlBlockToken).toMatchObject({
+          type: "html_block",
+          raw: `<div>\n${contPrefix}\ta\n${contPrefix}</div>`,
+          text: "<div>\n    a\n</div>",
+        });
+        const renderedHtml = renderStaticHtml(htmlMd, { includeMarkers: false }).html;
+        expect(renderedHtml).toContain("<div>\n    a\n</div>");
+        expect(renderedHtml.match(/<h1 id="after"/g)).toHaveLength(1);
+      }
+    }
   });
 
   it("千行以上 Tab 引文普通段落、有效与未闭合扩展保持线性时间，不出现二次扫描退化", () => {

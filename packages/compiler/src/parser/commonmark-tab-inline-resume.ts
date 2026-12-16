@@ -207,6 +207,48 @@ export function runWithAlignedInlineResume<T extends { raw: string }>(
 }
 
 /**
+ * 将同线恢复块消费的 `raw` 按行数与最后一行未消费尾部长度映回 `resolveSliceLine(...).rawRest`，
+ * 剥离合成缩进空格并保留 `> 空格+TAB` 续行中的真实 Tab。
+ */
+export function mapInlineResumeRawToRest(
+  consumedRaw: string,
+  slice: ResolvedContextSlice,
+  src: string,
+  alignedLines?: readonly string[],
+  startRelLine = 0,
+): { readonly mappedRaw: string; readonly consumedLineCount: number } {
+  if (consumedRaw.length === 0) {
+    return { mappedRaw: "", consumedLineCount: 0 };
+  }
+  const endsWithNewline = consumedRaw.endsWith("\n");
+  const rawLines = endsWithNewline ? consumedRaw.slice(0, -1).split("\n") : consumedRaw.split("\n");
+  const lineCount = rawLines.length;
+  const mappedLines: string[] = [];
+
+  for (let rel = 0; rel < lineCount; rel += 1) {
+    const lineIdx = startRelLine + rel;
+    const authorLine = resolveSliceLine(slice, lineIdx, rawLines[rel]!).rawRest;
+    if (rel === lineCount - 1 && !endsWithNewline) {
+      const refLine =
+        (alignedLines ? alignedLines[lineIdx] : getLineAt(src, lineIdx)) ?? rawLines[rel]!;
+      const trimmedTail = Math.max(0, refLine.length - rawLines[rel]!.length);
+      mappedLines.push(
+        trimmedTail > 0 && trimmedTail <= authorLine.length
+          ? authorLine.slice(0, authorLine.length - trimmedTail)
+          : authorLine,
+      );
+    } else {
+      mappedLines.push(authorLine);
+    }
+  }
+
+  return {
+    mappedRaw: endsWithNewline ? `${mappedLines.join("\n")}\n` : mappedLines.join("\n"),
+    consumedLineCount: lineCount,
+  };
+}
+
+/**
  * 将同线触发 `list` 的逐个 `list_item.raw` 映回剥离引文标记后的作者源码（`firstRawRest` / `rawRestLines`），
  * 避免 `>TAB` 虚拟空格泄漏到 `list_item.raw`，同时保留 `> 空格+TAB` 续行中的真实前导 Tab。
  */
@@ -219,32 +261,14 @@ export function restoreInlineResumeListItemRaws(
   let curLine = 0;
   for (let idx = 0; idx < items.length; idx += 1) {
     const item = items[idx]!;
-    const endsWithNewline = item.raw.endsWith("\n");
-    const itemRawLines = endsWithNewline ? item.raw.slice(0, -1).split("\n") : item.raw.split("\n");
-    const lineCount = itemRawLines.length;
-    const mappedLines: string[] = [];
-
-    for (let rel = 0; rel < lineCount; rel += 1) {
-      const lineIdx = curLine + rel;
-      const authorLine =
-        lineIdx === 0
-          ? slice.firstRawRest
-          : (slice.ctx.rawRestLines[slice.startLine + lineIdx] ?? itemRawLines[rel]!);
-      if (rel === lineCount - 1 && !endsWithNewline) {
-        const alignedLine =
-          (alignedLines ? alignedLines[lineIdx] : getLineAt(src, lineIdx)) ?? itemRawLines[rel]!;
-        const trimmedTail = Math.max(0, alignedLine.length - itemRawLines[rel]!.length);
-        mappedLines.push(
-          trimmedTail > 0 && trimmedTail <= authorLine.length
-            ? authorLine.slice(0, authorLine.length - trimmedTail)
-            : authorLine,
-        );
-      } else {
-        mappedLines.push(authorLine);
-      }
-    }
-
-    item.raw = endsWithNewline ? `${mappedLines.join("\n")}\n` : mappedLines.join("\n");
-    curLine += lineCount;
+    const { mappedRaw, consumedLineCount } = mapInlineResumeRawToRest(
+      item.raw,
+      slice,
+      src,
+      alignedLines,
+      curLine,
+    );
+    item.raw = mappedRaw;
+    curLine += consumedLineCount;
   }
 }

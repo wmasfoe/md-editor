@@ -27,6 +27,7 @@ import {
 import {
   alignInlineResumeInput,
   mapAlignedRawToSrc,
+  mapInlineResumeRawToRest,
   queuePendingTokenRawRestore,
   resolveSliceLine,
   restoreInlineResumeListItemRaws,
@@ -405,6 +406,7 @@ function registerTabBlockquoteInline<
       indentCols: slice.inlineResumeIndentCols,
     });
   }
+  const isLheading = trailingNonContentLines > 0;
   const rawInlineText =
     contentLineCount === 0
       ? ""
@@ -415,7 +417,8 @@ function registerTabBlockquoteInline<
 
   const queued = tokenizer.lexer.inlineQueue.at(-1);
   if (queued && queued.tokens === token.tokens) {
-    queued.src = rawInlineText;
+    // 仅对 Setext 标题修剪首尾行内边界空白，保持内部换行与 codespan 原样，不改普通段落
+    queued.src = isLheading ? rawInlineText.trim() : rawInlineText;
   }
 
   if (token.tokens) {
@@ -426,15 +429,14 @@ function registerTabBlockquoteInline<
             { length: contentLineCount },
             (_, idx) => resolveSliceLine(slice, idx).rawRest,
           ).join("\n");
-    const underlineRestLine =
-      trailingNonContentLines > 0
-        ? (slice.ctx.rawRestLines[slice.startLine + contentLineCount] ?? "")
-        : undefined;
+    const underlineRestLine = isLheading
+      ? (slice.ctx.rawRestLines[slice.startLine + contentLineCount] ?? "")
+      : undefined;
     tabInlineCleanupMeta.set(token.tokens, {
       blockToken: token,
       expandedText: token.text,
       rawRestText,
-      isLheading: trailingNonContentLines > 0,
+      isLheading,
       underlineRestLine,
       startsMidLine: slice.isInlineResume,
     });
@@ -777,12 +779,17 @@ export function createCommonMarkTabExtension(
       }
       const text = raw.endsWith("\n") ? `${bodyLines.join("\n")}\n` : bodyLines.join("\n");
 
-      return {
+      const token: Tokens.Code = {
         type: "code",
         raw,
         codeBlockStyle: "indented",
         text,
       };
+      if (slice.isInlineResume) {
+        const { mappedRaw } = mapInlineResumeRawToRest(raw, slice, src);
+        queuePendingTokenRawRestore(this, token, mappedRaw);
+      }
+      return token;
     },
 
     fences(src: string) {
@@ -844,12 +851,17 @@ export function createCommonMarkTabExtension(
         ? infoRaw.trim().replace(this.rules.inline.anyPunctuation, "$1")
         : infoRaw;
 
-      return {
+      const token: Tokens.Code = {
         type: "code",
         raw,
         lang,
         text,
       };
+      if (slice.isInlineResume) {
+        const { mappedRaw } = mapInlineResumeRawToRest(raw, slice, src);
+        queuePendingTokenRawRestore(this, token, mappedRaw);
+      }
+      return token;
     },
 
     heading() {
@@ -983,9 +995,13 @@ export function createCommonMarkTabExtension(
       if (!runResult) {
         return false;
       }
-      if (runResult.aligned) {
-        queuePendingTokenRawRestore(this, runResult.token, runResult.alignedRaw);
-      }
+      const { mappedRaw } = mapInlineResumeRawToRest(
+        runResult.alignedRaw,
+        slice,
+        src,
+        runResult.aligned?.alignedLines,
+      );
+      queuePendingTokenRawRestore(this, runResult.token, mappedRaw);
       return runResult.token;
     },
 
@@ -1001,7 +1017,17 @@ export function createCommonMarkTabExtension(
         (_alignedLine, _prevBlank, isBlank) => isBlank,
         (alignedInput) => defaultTable.call(this, alignedInput),
       );
-      return runResult?.token ?? false;
+      if (!runResult) {
+        return false;
+      }
+      const { mappedRaw } = mapInlineResumeRawToRest(
+        runResult.alignedRaw,
+        slice,
+        src,
+        runResult.aligned?.alignedLines,
+      );
+      queuePendingTokenRawRestore(this, runResult.token, mappedRaw);
+      return runResult.token;
     },
 
     paragraph(src: string) {
