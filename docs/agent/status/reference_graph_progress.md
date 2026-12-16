@@ -20,7 +20,7 @@
 
 ### 步骤 3 · 侧栏关系模式（提交 `9ebbea5c`）
 
-- `SidebarMode` 扩为 `files | outline | graph`；`AppSidebar` 顶栏改为 3 × 28 px 分段控件（`aria-pressed`），保留 40 px 工具行与搜索入口。
+- 现状：`SidebarMode` 为 `files | outline` 两态；`AppSidebar` 顶栏为 44 px（`h-11`），右侧是「文件 / 大纲」两个 28 px 无边框图标钮、分隔线与搜索开关三个独立按钮（各自带 `aria-pressed`），不是提交 `9ebbea5c` 时的 `files | outline | graph` 三态与 40 px 工具行上的 3 × 28 px 分段控件。图谱已从侧栏迁到主编辑区：`graphOpen` 时在文档画布渲染 `ReferenceGraphSurface`（详见下文「PR #329 第五轮 · 主编辑区图谱」）。
 - 桌面专有 `createDesktopSidebarFeature()` 注册 `view.showGraph`（默认 `Mod-Alt-G`），进 `S1_REGISTERED_COMMAND_IDS`，不进共享 `HOST_COMMANDS`。
 - 四语言补齐 `sidebar.graph*`、`graph.*`、`commands.titles.view.showGraph`。
 
