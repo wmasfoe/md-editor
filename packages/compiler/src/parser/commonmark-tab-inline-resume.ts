@@ -207,10 +207,11 @@ export function runWithAlignedInlineResume<T extends { raw: string }>(
 }
 
 /**
- * 将同线恢复块消费的 `raw` 按行数与最后一行未消费尾部长度映回 `resolveSliceLine(...).rawRest`，
- * 剥离合成缩进空格并保留 `> 空格+TAB` 续行中的真实 Tab。
+ * 将块消费的 `raw`（lexer 使用的 expanded 坐标）按行数与最后一行未消费尾部长度映回
+ * `resolveSliceLine(...).rawRest`：剥离引文虚拟空格，并保留 `> 空格+TAB` 续行中的真实 Tab。
+ * 同线恢复起点本身与恢复点之后的后续块共用本函数。
  */
-export function mapInlineResumeRawToRest(
+export function mapRawToAuthorRest(
   consumedRaw: string,
   slice: ResolvedContextSlice,
   src: string,
@@ -249,10 +250,10 @@ export function mapInlineResumeRawToRest(
 }
 
 /**
- * 将同线触发 `list` 的逐个 `list_item.raw` 映回剥离引文标记后的作者源码（`firstRawRest` / `rawRestLines`），
+ * 将逐个 `list_item.raw` 映回剥离引文标记后的作者源码（`firstRawRest` / `rawRestLines`）：
  * 避免 `>TAB` 虚拟空格泄漏到 `list_item.raw`，同时保留 `> 空格+TAB` 续行中的真实前导 Tab。
  */
-export function restoreInlineResumeListItemRaws(
+export function restoreAuthorListItemRaws(
   items: Tokens.ListItem[],
   slice: ResolvedContextSlice,
   src: string,
@@ -261,7 +262,7 @@ export function restoreInlineResumeListItemRaws(
   let curLine = 0;
   for (let idx = 0; idx < items.length; idx += 1) {
     const item = items[idx]!;
-    const { mappedRaw, consumedLineCount } = mapInlineResumeRawToRest(
+    const { mappedRaw, consumedLineCount } = mapRawToAuthorRest(
       item.raw,
       slice,
       src,

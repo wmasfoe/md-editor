@@ -64,6 +64,35 @@ function quotePrefixedBlock(extOpen: string, prefix: string, tail: string): stri
     .join("\n")}${tail}`;
 }
 
+/**
+ * 构造同线恢复列表结构：闭合定界符同行开启 `- item`，随后 `- item2` 与待测块逐行带同一引文前缀
+ * （空行只留 `>`）。`>\t` 续行带 2 个引文虚拟空格，`> \t` 续行带真实 Tab。
+ */
+function inlineResumeListBlock(
+  extOpen: string,
+  prefix: string,
+  bodyLines: readonly string[],
+): string {
+  const markerOnly = prefix.trimEnd();
+  const openLines = extOpen.split("\n");
+  const closeLine = openLines.pop()!;
+  const prefixLine = (line: string) => (line === "" ? markerOnly : `${prefix}${line}`);
+  return (
+    [
+      ...openLines.map(prefixLine),
+      `${prefix}${closeLine}- item`,
+      prefixLine("- item2"),
+      ...bodyLines.map(prefixLine),
+    ].join("\n") + "\n"
+  );
+}
+
+/** 提取块级引文直接子块中的同 chunk 后续块（跳过前导的扩展块与列表），仅保留类型与公开 `raw`。 */
+function blockquoteTrailingRawBlocks(markdown: string): Array<{ type: string; raw: string }> {
+  const bq = compileToTokens(markdown).tokens[0] as BlockquoteToken;
+  return (bq.tokens ?? []).slice(2).map((token) => ({ type: token.type, raw: token.raw }));
+}
+
 describe("CommonMark 0.31.2 §2.2 Tabs (#1–#11) 与引文/代码缩进边界", () => {
   const TAB_SPEC_CASES: ReadonlyArray<{
     readonly example: number;
@@ -2094,6 +2123,139 @@ describe("Tab 引文内 math_block / directive_container 边界与源码映射",
         const renderedHtml = renderStaticHtml(htmlMd, { includeMarkers: false }).html;
         expect(renderedHtml).toContain("<div>\n    a\n</div>");
         expect(renderedHtml.match(/<h1 id="after"/g)).toHaveLength(1);
+      }
+    }
+  });
+
+  it("同线恢复列表之后的同 chunk 后续块公开 raw 映回作者源码，与普通引文基线逐字一致", () => {
+    interface RawBlock {
+      readonly type: string;
+      readonly raw: string;
+    }
+    interface RawCase {
+      readonly name: string;
+      readonly body: readonly string[];
+      /** `>\t` 前缀（与普通 `> ` 引文基线逐字一致）应产出的后续块类型与公开 raw。 */
+      readonly expected: readonly RawBlock[];
+      /** `> \t` 前缀：作者 `rawRest` 保留续行真实 Tab，每行行首多一个 `\t`。 */
+      readonly expectedWithTab: readonly RawBlock[];
+      /**
+       * 仅当 Tab 前缀不改变可见文本时（heading/fence/table/paragraph 等）校验 HTML 与 `> ` 基线相等。
+       * HTML 块与缩进代码块的 `text` 本就按 expanded 列展开（既有行为，不在本修复范围），
+       * 因此只校验它们的 `.raw`，不在此断言 HTML 相等。
+       */
+      readonly htmlMatchesPlain?: boolean;
+    }
+    const cases: readonly RawCase[] = [
+      {
+        name: "ATX 标题",
+        body: ["# head"],
+        expected: [{ type: "heading", raw: "# head" }],
+        expectedWithTab: [{ type: "heading", raw: "\t# head" }],
+        htmlMatchesPlain: true,
+      },
+      {
+        name: "围栏代码块",
+        body: ["", "```", "code", "```"],
+        expected: [{ type: "code_block", raw: "```\ncode\n```" }],
+        expectedWithTab: [{ type: "code_block", raw: "\t```\n\tcode\n\t```" }],
+        htmlMatchesPlain: true,
+      },
+      {
+        name: "带语言与真实 Tab 的围栏代码块",
+        body: ["", "```ts", "a\tb", "```"],
+        expected: [{ type: "code_block", raw: "```ts\na\tb\n```" }],
+        expectedWithTab: [{ type: "code_block", raw: "\t```ts\n\ta\tb\n\t```" }],
+        htmlMatchesPlain: true,
+      },
+      {
+        name: "缩进代码块",
+        body: ["# head", "", "    code"],
+        expected: [
+          { type: "heading", raw: "# head" },
+          { type: "code_block", raw: "    code" },
+        ],
+        expectedWithTab: [
+          { type: "heading", raw: "\t# head" },
+          { type: "code_block", raw: "\t    code" },
+        ],
+      },
+      {
+        name: "GFM 表格",
+        body: ["", "| a | b |", "| - | - |", "| 1 | 2 |"],
+        expected: [{ type: "table", raw: "| a | b |\n| - | - |\n| 1 | 2 |" }],
+        expectedWithTab: [{ type: "table", raw: "\t| a | b |\n\t| - | - |\n\t| 1 | 2 |" }],
+        htmlMatchesPlain: true,
+      },
+      {
+        name: "分隔线",
+        body: ["---"],
+        expected: [{ type: "thematic_break", raw: "---" }],
+        expectedWithTab: [{ type: "thematic_break", raw: "\t---" }],
+        htmlMatchesPlain: true,
+      },
+      {
+        name: "标题后接段落与表格",
+        body: ["# head", "", "para", "", "| a |", "| - |", "| 1 |"],
+        expected: [
+          { type: "heading", raw: "# head" },
+          { type: "paragraph", raw: "para" },
+          { type: "table", raw: "| a |\n| - |\n| 1 |" },
+        ],
+        expectedWithTab: [
+          { type: "heading", raw: "\t# head" },
+          { type: "paragraph", raw: "\tpara" },
+          { type: "table", raw: "\t| a |\n\t| - |\n\t| 1 |" },
+        ],
+        htmlMatchesPlain: true,
+      },
+      {
+        // 链接定义 token 在 AST 中按 paragraph 输出，公开 raw 同样需映回作者源码
+        name: "链接定义",
+        body: ["", "[ref]: /url"],
+        expected: [{ type: "paragraph", raw: "[ref]: /url" }],
+        expectedWithTab: [{ type: "paragraph", raw: "\t[ref]: /url" }],
+        htmlMatchesPlain: true,
+      },
+      {
+        name: "HTML 块",
+        body: ["", "<div>", "x", "</div>"],
+        expected: [{ type: "html_block", raw: "<div>\nx\n</div>" }],
+        expectedWithTab: [{ type: "html_block", raw: "\t<div>\n\tx\n\t</div>" }],
+      },
+    ];
+
+    for (const ext of [
+      { open: "$$\nx\n$$", firstType: "math_block" },
+      { open: ":::tip\nx\n:::", firstType: "callout" },
+    ] as const) {
+      for (const item of cases) {
+        const tabMd = inlineResumeListBlock(ext.open, ">\t", item.body);
+        const tabBq = compileToTokens(tabMd).tokens[0] as BlockquoteToken;
+        expect(tabBq.tokens?.[0]?.type).toBe(ext.firstType);
+        expect(tabBq.tokens?.[1]?.type).toBe("list");
+        expect(blockquoteTrailingRawBlocks(tabMd)).toEqual(item.expected);
+
+        // 普通 `> ` 引文基线：相同作者文本下的公开 raw 必须逐字一致
+        const plainMd = inlineResumeListBlock(ext.open, "> ", item.body);
+        expect(blockquoteTrailingRawBlocks(plainMd)).toEqual(item.expected);
+
+        // `> \t` 前缀：保留作者真实 Tab，不含引文虚拟空格
+        const spTabMd = inlineResumeListBlock(ext.open, "> \t", item.body);
+        expect(blockquoteTrailingRawBlocks(spTabMd)).toEqual(item.expectedWithTab);
+      }
+
+      // 可见输出不变：Tab 前缀只补齐引文虚拟空格，HTML 与 `> ` 基线逐字一致
+      for (const item of cases.filter((entry) => entry.htmlMatchesPlain)) {
+        const htmlOf = (body: readonly string[]) =>
+          renderStaticHtml(inlineResumeListBlock(ext.open, ">\t", body), {
+            includeMarkers: false,
+          }).html;
+        const plainHtmlOf = (body: readonly string[]) =>
+          renderStaticHtml(inlineResumeListBlock(ext.open, "> ", body), {
+            includeMarkers: false,
+          }).html;
+        expect(htmlOf(item.body)).toBe(plainHtmlOf(item.body));
       }
     }
   });

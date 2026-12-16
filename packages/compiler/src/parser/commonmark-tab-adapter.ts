@@ -27,10 +27,10 @@ import {
 import {
   alignInlineResumeInput,
   mapAlignedRawToSrc,
-  mapInlineResumeRawToRest,
+  mapRawToAuthorRest,
   queuePendingTokenRawRestore,
   resolveSliceLine,
-  restoreInlineResumeListItemRaws,
+  restoreAuthorListItemRaws,
   runWithAlignedInlineResume,
 } from "./commonmark-tab-inline-resume.ts";
 
@@ -42,6 +42,9 @@ import {
  *    `rawLines`（保留跨边界 `virtualSpaces` 供列计算与行内 `codespan` 使用）和列对齐块输入；
  *    lexer 完成后仅恢复对外 `blockquote.text` 与 `paragraph`/`text`/`lheading` 的 `.raw`/`.text`，
  *    不篡改 `blockTokens` 消费中的长度，也不重建 `list`/`code`/`inline` token 树；
+ *    其余块（`code`/`fences`/`heading`/`hr`/`table`/`html`/`def`/`list`）只在处于同线恢复点
+ *    （`isInlineResume`）或其后的同一 ctx 后续块（`isAfterInlineResume`，解析输入仍带虚拟空格）时，
+ *    才把公开 `.raw` 映回作者 `rawRest` 行视图，保证与普通 `> ` 引文基线逐字一致；
  * 3. 围栏代码块（`fences`）：闭合围栏仅统计连续同种围栏符长度（不计尾随空白），未闭合保留末行正文；
  * 4. 行内文本：沿用共享 `inlineQueue` 与 `rawLines`，仅清理自然语言 `text` token 的行首/续行空白，
  *    完整保留跨行 `codespan` 中的真实空格与 Tab。
@@ -78,6 +81,9 @@ const defaultTable = Tokenizer.prototype.table;
 const defaultParagraph = Tokenizer.prototype.paragraph;
 const defaultText = Tokenizer.prototype.text;
 const defaultLheading = Tokenizer.prototype.lheading;
+const defaultHeading = Tokenizer.prototype.heading;
+const defaultHr = Tokenizer.prototype.hr;
+const defaultDef = Tokenizer.prototype.def;
 
 const tabInlineCleanupMeta = new WeakMap<Token[], BlockquoteInlineCleanupMeta>();
 const tabWrappedLexers = new WeakSet<Lexer>();
@@ -361,6 +367,37 @@ function ensureTabLexerWrappers(lexer: Lexer): void {
       }
     }
   };
+}
+
+/**
+ * 需要把公开 `raw` 映回作者 `rawRest` 行视图的块：
+ * 同线恢复起点本身（`isInlineResume`），以及同一 ctx 内恢复点之后的全部后续块（`isAfterInlineResume`）。
+ * 两类块的解析输入都带引文虚拟空格，只有可见文本（`text`/inline tokens）需要这份 expanded 视图。
+ */
+function needsAuthorRawRestore(slice: ResolvedContextSlice | null): slice is ResolvedContextSlice {
+  return slice !== null && (slice.isInlineResume || slice.isAfterInlineResume);
+}
+
+/**
+ * 恢复点之后的普通块（ATX 标题 / 分隔线等）默认 tokenizer 不做源码映射：
+ * 先用默认实现产出 token，再把公开 `raw` 按 ctx 行映回作者 `rawRest`；其余情况交回默认实现（`false`）。
+ */
+function tokenizeBlockWithAuthorRaw<T extends { raw: string }>(
+  tokenizer: Tokenizer,
+  src: string,
+  runDefault: (this: Tokenizer, src: string) => T | undefined,
+): T | false {
+  const slice = resolveContextSliceForSrc(tokenizer, src);
+  if (!slice?.isAfterInlineResume) {
+    return false;
+  }
+  const token = runDefault.call(tokenizer, src);
+  if (!token) {
+    return false;
+  }
+  const { mappedRaw } = mapRawToAuthorRest(token.raw, slice, src);
+  queuePendingTokenRawRestore(tokenizer, token, mappedRaw);
+  return token;
 }
 
 function registerTabBlockquoteInline<
@@ -785,8 +822,8 @@ export function createCommonMarkTabExtension(
         codeBlockStyle: "indented",
         text,
       };
-      if (slice.isInlineResume) {
-        const { mappedRaw } = mapInlineResumeRawToRest(raw, slice, src);
+      if (needsAuthorRawRestore(slice)) {
+        const { mappedRaw } = mapRawToAuthorRest(raw, slice, src);
         queuePendingTokenRawRestore(this, token, mappedRaw);
       }
       return token;
@@ -857,16 +894,26 @@ export function createCommonMarkTabExtension(
         lang,
         text,
       };
-      if (slice.isInlineResume) {
-        const { mappedRaw } = mapInlineResumeRawToRest(raw, slice, src);
+      if (needsAuthorRawRestore(slice)) {
+        const { mappedRaw } = mapRawToAuthorRest(raw, slice, src);
         queuePendingTokenRawRestore(this, token, mappedRaw);
       }
       return token;
     },
 
-    heading() {
+    heading(src: string) {
       onBlockStart(this);
-      return false;
+      return tokenizeBlockWithAuthorRaw(this, src, defaultHeading);
+    },
+
+    hr(src: string) {
+      onBlockStart(this);
+      return tokenizeBlockWithAuthorRaw(this, src, defaultHr);
+    },
+
+    def(src: string) {
+      onBlockStart(this);
+      return tokenizeBlockWithAuthorRaw(this, src, defaultDef);
     },
 
     list(src: string) {
@@ -899,13 +946,8 @@ export function createCommonMarkTabExtension(
         );
         const token = runResult?.token;
         if (token && slice) {
-          if (slice.isInlineResume) {
-            restoreInlineResumeListItemRaws(
-              token.items,
-              slice,
-              src,
-              runResult?.aligned?.alignedLines,
-            );
+          if (needsAuthorRawRestore(slice)) {
+            restoreAuthorListItemRaws(token.items, slice, src, runResult?.aligned?.alignedLines);
           }
           tokenStartLines.set(token as Token, slice.ctx.baseLine + slice.startLine);
           if (slice.isInlineResume) {
@@ -983,7 +1025,7 @@ export function createCommonMarkTabExtension(
     html(src: string) {
       onBlockStart(this);
       const slice = resolveContextSliceForSrc(this, src);
-      if (!slice?.isInlineResume || !HTML_LINE_START_RE.test(src)) {
+      if (!needsAuthorRawRestore(slice) || !HTML_LINE_START_RE.test(src)) {
         return false;
       }
       const runResult = runWithAlignedInlineResume(
@@ -995,7 +1037,7 @@ export function createCommonMarkTabExtension(
       if (!runResult) {
         return false;
       }
-      const { mappedRaw } = mapInlineResumeRawToRest(
+      const { mappedRaw } = mapRawToAuthorRest(
         runResult.alignedRaw,
         slice,
         src,
@@ -1008,7 +1050,7 @@ export function createCommonMarkTabExtension(
     table(src: string) {
       onBlockStart(this);
       const slice = resolveContextSliceForSrc(this, src);
-      if (!slice?.isInlineResume || !src.includes("\n")) {
+      if (!needsAuthorRawRestore(slice) || !src.includes("\n")) {
         return false;
       }
       const runResult = runWithAlignedInlineResume(
@@ -1020,7 +1062,7 @@ export function createCommonMarkTabExtension(
       if (!runResult) {
         return false;
       }
-      const { mappedRaw } = mapInlineResumeRawToRest(
+      const { mappedRaw } = mapRawToAuthorRest(
         runResult.alignedRaw,
         slice,
         src,

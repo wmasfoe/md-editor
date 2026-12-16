@@ -43,6 +43,12 @@ export interface ResolvedContextSlice {
   readonly firstColOffset: number;
   readonly isInlineResume: boolean;
   readonly inlineResumeIndentCols: number;
+  /**
+   * 起始行位于同一 ctx 内首次同线恢复点之后（非恢复起点本身）。
+   * 这些块的解析输入仍是补了引文虚拟空格的 expanded 视图，因此公开 `raw` 必须映回作者 `rawRest` 行视图，
+   * 否则 `>\t` 前缀会把 `{0,2}` 个合成空格泄漏到 AST。
+   */
+  readonly isAfterInlineResume: boolean;
 }
 
 interface InlineResumeState {
@@ -66,6 +72,12 @@ export const pendingTokenRawRestores = new WeakMap<
   Array<{ readonly token: { raw: string }; readonly publicRaw: string }>
 >();
 const inlineResumeByCtx = new WeakMap<BlockquoteLineContext, InlineResumeState>();
+/**
+ * 每个引文上下文内首次出现同线恢复（闭合定界符同行继续）的行号。
+ * 该行之后的块不再处于恢复起点（`inlineResumeByCtx` 会被消费），但仍需按作者 `rawRest` 恢复公开 `raw`，
+ * 因此单独记录最早的恢复行号，供 `buildResolvedSlice` 判定 `isAfterInlineResume`。
+ */
+const inlineResumeOrigins = new WeakMap<BlockquoteLineContext, number>();
 const lastStartBlockContext = new WeakMap<
   Tokenizer,
   {
@@ -328,9 +340,11 @@ function buildResolvedSlice(
       firstColOffset: resume.colOffset,
       isInlineResume: true,
       inlineResumeIndentCols: resume.indentCols,
+      isAfterInlineResume: false,
     };
   }
   const tailIndentCols = startLine === 0 ? ctx.firstLineInlineResumeIndentCols : undefined;
+  const resumeOrigin = inlineResumeOrigins.get(ctx);
   return {
     ctx,
     startLine,
@@ -340,6 +354,7 @@ function buildResolvedSlice(
     firstColOffset: ctx.lineOffsets[startLine] ?? 0,
     isInlineResume: tailIndentCols !== undefined,
     inlineResumeIndentCols: tailIndentCols ?? 0,
+    isAfterInlineResume: resumeOrigin !== undefined && startLine > resumeOrigin,
   };
 }
 
@@ -791,6 +806,10 @@ export function matchTabBlockquoteFencedExtension(
       colOffset: closeLineColOffset + closeIndentCols + delimLen,
       indentCols: closeIndentCols,
     });
+    const resumeOrigin = inlineResumeOrigins.get(ctx);
+    if (resumeOrigin === undefined || closeIdx < resumeOrigin) {
+      inlineResumeOrigins.set(ctx, closeIdx);
+    }
   } else {
     inlineResumeByCtx.delete(ctx);
   }
