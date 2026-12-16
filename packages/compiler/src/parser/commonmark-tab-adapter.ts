@@ -73,6 +73,7 @@ const tabWrappedLexers = new WeakSet<Lexer>();
 const BLOCKQUOTE_TAB_MARKER_RE = /^ {0,3}>(?: {0,3}>)* *\t/m;
 const BLOCKQUOTE_LEADING_MARKER_RE = /^( {0,3})>/;
 const LIST_MARKER_AFTER_INDENT_RE = /^([*+-]|\d{1,9}[.)])([ \t]+)(.*)$/;
+const LIST_LINE_START_RE = /^ {0,3}(?:[*+-]|\d{1,9}[.)])(?:[ \t]|$)/;
 const FENCE_OPEN_RE = /^( {0,3})(`{3,}|~{3,})([^\n]*)$/;
 
 /**
@@ -201,6 +202,7 @@ function buildContextFromMappedLines(
   lines: readonly MappedBlockquoteLine[],
   baseLine: number,
   overrideExpanded?: readonly string[],
+  firstLineInlineResumeIndentCols?: number,
 ): BlockquoteLineContext {
   const expanded = overrideExpanded ?? lines.map((line) => line.expanded);
   const text = expanded.join("\n");
@@ -211,6 +213,8 @@ function buildContextFromMappedLines(
     rawRestLines: lines.map((line) => line.rawRest),
     lineOffsets: lines.map((line) => line.colOffset),
     lineStarts: computeLineStarts(text),
+    lineHadMarker: lines.map((line) => line.hadMarker),
+    firstLineInlineResumeIndentCols,
   };
 }
 
@@ -393,6 +397,7 @@ function registerTabBlockquoteInline<
       rawLine: slice.firstRawLine,
       rawRest: slice.firstRawRest,
       colOffset: slice.firstColOffset,
+      indentCols: slice.inlineResumeIndentCols,
     });
   }
   const rawInlineText =
@@ -536,7 +541,157 @@ function buildTailContextForToken(
     },
     ...slice.slice(1),
   ];
-  return buildContextFromMappedLines(overridden, startLine);
+  return buildContextFromMappedLines(overridden, startLine, undefined, firstOverride.indentCols);
+}
+
+/**
+ * 按行扫描闭合行余部触发的 `list` 输入，仅对带本层 `>` 标记的后续续行剥离最多 `closeIndentCols` 个前导空格；
+ * 一旦遇到空行后不可能继续列表的行（缩进 < 2 列且非列表标记），立即停止扫描以避免对长文档做 O(N^2) 切分。
+ */
+function alignInlineResumeListInput(
+  src: string,
+  slice: ResolvedContextSlice,
+): {
+  readonly alignedSrc: string;
+  readonly alignedLines: readonly string[];
+  readonly srcLines: readonly string[];
+  readonly removedLens: readonly number[];
+} | null {
+  const stripCols = slice.inlineResumeIndentCols;
+  const firstNl = src.indexOf("\n");
+  if (!slice.isInlineResume || stripCols <= 0 || firstNl === -1) {
+    return null;
+  }
+  const firstLine = src.slice(0, firstNl);
+  const srcLines: string[] = [firstLine];
+  const alignedLines: string[] = [firstLine];
+  const removedLens: number[] = [0];
+  let changed = false;
+  let prevBlank = false;
+  let lineIdx = 1;
+  let pos = firstNl + 1;
+
+  while (pos <= src.length) {
+    const nextNl = src.indexOf("\n", pos);
+    const line = nextNl === -1 ? src.slice(pos) : src.slice(pos, nextNl);
+    const ctxLineIdx = slice.startLine + lineIdx;
+    const hadMarker = slice.ctx.lineHadMarker
+      ? (slice.ctx.lineHadMarker[ctxLineIdx] ?? true)
+      : true;
+    let removed = 0;
+    if (hadMarker) {
+      while (removed < stripCols && line.charCodeAt(removed) === 32) {
+        removed += 1;
+      }
+    }
+    const aligned = removed > 0 ? line.slice(removed) : line;
+    if (removed > 0) {
+      changed = true;
+    }
+
+    srcLines.push(line);
+    alignedLines.push(aligned);
+    removedLens.push(removed);
+
+    const isBlank = BLANK_LINE_RE.test(aligned);
+    if (
+      prevBlank &&
+      !isBlank &&
+      countIndentColumns(aligned, 0) < 2 &&
+      !LIST_LINE_START_RE.test(aligned)
+    ) {
+      break;
+    }
+    prevBlank = isBlank;
+
+    if (nextNl === -1) {
+      break;
+    }
+    pos = nextNl + 1;
+    lineIdx += 1;
+  }
+
+  if (!changed) {
+    return null;
+  }
+  return {
+    alignedSrc: alignedLines.join("\n"),
+    alignedLines,
+    srcLines,
+    removedLens,
+  };
+}
+
+function getLineAt(src: string, targetLineIdx: number): string {
+  let pos = 0;
+  for (let i = 0; i < targetLineIdx; i += 1) {
+    const nl = src.indexOf("\n", pos);
+    if (nl === -1) return "";
+    pos = nl + 1;
+  }
+  const end = src.indexOf("\n", pos);
+  return end === -1 ? src.slice(pos) : src.slice(pos, end);
+}
+
+/**
+ * 按移除前缀长度将 `defaultList` 基于对齐输入消费出的 `raw` 换回原 `src` 消费边界，
+ * 确保 `blockTokens` 切片未消费的后续块（如标题、段落、下一个扩展）不错位。
+ */
+function mapAlignedListRawToSrc(
+  alignedRaw: string,
+  srcLines: readonly string[],
+  removedLens: readonly number[],
+): string {
+  const rawLines = alignedRaw.split("\n");
+  const lastIdx = rawLines.length - 1;
+  if (lastIdx === 0) {
+    return alignedRaw;
+  }
+  const lastConsumedLen = removedLens[lastIdx]! + rawLines[lastIdx]!.length;
+  return `${srcLines.slice(0, lastIdx).join("\n")}\n${srcLines[lastIdx]!.slice(0, lastConsumedLen)}`;
+}
+
+/**
+ * 将同线触发 `list` 的逐个 `list_item.raw` 映回剥离引文标记后的作者源码（`firstRawRest` / `rawRestLines`），
+ * 避免 `>TAB` 虚拟空格泄漏到 `list_item.raw`，同时保留 `> 空格+TAB` 续行中的真实前导 Tab。
+ */
+function restoreInlineResumeListItemRaws(
+  items: Tokens.ListItem[],
+  slice: ResolvedContextSlice,
+  src: string,
+  alignedLines?: readonly string[],
+): void {
+  let curLine = 0;
+  for (let idx = 0; idx < items.length; idx += 1) {
+    const item = items[idx]!;
+    const endsWithNewline = item.raw.endsWith("\n");
+    const itemRawLines = endsWithNewline ? item.raw.slice(0, -1).split("\n") : item.raw.split("\n");
+    const lineCount = itemRawLines.length;
+    const mappedLines: string[] = [];
+
+    for (let rel = 0; rel < lineCount; rel += 1) {
+      const lineIdx = curLine + rel;
+      const authorLine =
+        lineIdx === 0
+          ? slice.firstRawRest
+          : (slice.ctx.rawRestLines[slice.startLine + lineIdx] ?? itemRawLines[rel]!);
+      if (rel === lineCount - 1 && !endsWithNewline) {
+        const alignedLine =
+          (alignedLines ? alignedLines[lineIdx] : getLineAt(src, lineIdx)) ?? itemRawLines[rel]!;
+        const trimmedTail = Math.max(0, alignedLine.length - itemRawLines[rel]!.length);
+        mappedLines.push(
+          trimmedTail > 0 && trimmedTail <= authorLine.length
+            ? authorLine.slice(0, authorLine.length - trimmedTail)
+            : authorLine,
+        );
+      } else {
+        mappedLines.push(authorLine);
+      }
+    }
+
+    item.raw = endsWithNewline ? `${mappedLines.join("\n")}\n` : mappedLines.join("\n");
+    curLine += lineCount;
+  }
 }
 
 /**
@@ -860,6 +1015,11 @@ export function createCommonMarkTabExtension(
         return false;
       }
       const slice = resolveContextSliceForSrc(this, src);
+      if (slice?.isInlineResume && !this.rules.block.list.test(src)) {
+        return undefined;
+      }
+      const aligned = slice?.isInlineResume ? alignInlineResumeListInput(src, slice) : null;
+      const listInput = aligned ? aligned.alignedSrc : src;
       let floors = listStackFloors.get(this);
       if (!floors) {
         floors = [];
@@ -868,14 +1028,21 @@ export function createCommonMarkTabExtension(
       // 隔离 list_item 内部解析，防止 item.text 与外层 quote 上下文尾缀巧合匹配
       floors.push(stack.length);
       try {
-        const token = defaultList.call(this, src);
+        const token = defaultList.call(this, listInput);
         if (token && slice) {
+          if (aligned) {
+            token.raw = mapAlignedListRawToSrc(token.raw, aligned.srcLines, aligned.removedLens);
+          }
+          if (slice.isInlineResume) {
+            restoreInlineResumeListItemRaws(token.items, slice, src, aligned?.alignedLines);
+          }
           tokenStartLines.set(token as Token, slice.ctx.baseLine + slice.startLine);
           if (slice.isInlineResume) {
             tokenInlineFirstLines.set(token as Token, {
               rawLine: slice.firstRawLine,
               rawRest: slice.firstRawRest,
               colOffset: slice.firstColOffset,
+              indentCols: slice.inlineResumeIndentCols,
             });
           }
         }

@@ -1380,6 +1380,226 @@ describe("Tab 引文内 math_block / directive_container 边界与源码映射",
     );
   });
 
+  it("闭合行内余部触发 list 时在 $$ / ::: × > / >\\t / > \\t × -/*/+ / 有序 × 0/1/2 空格下与普通引文结构/DOM 一致且 raw 映回作者文本", () => {
+    const extensions = [
+      { name: "math", open: "$$\nx\n$$", firstType: "math_block" },
+      { name: "directive", open: ":::tip t\nbody\n:::", firstType: "callout" },
+    ] as const;
+
+    const listShapes = [
+      {
+        tail: (p: string) => `- item\n${p}- item2`,
+        ordered: false,
+        expectedItem0Raw: "- item\n",
+        expectedRestPrefix: "",
+      },
+      {
+        tail: (p: string) => `* item\n${p}* item2`,
+        ordered: false,
+        expectedItem0Raw: "* item\n",
+        expectedRestPrefix: "",
+      },
+      {
+        tail: (p: string) => `+ item\n${p}+ item2`,
+        ordered: false,
+        expectedItem0Raw: "+ item\n",
+        expectedRestPrefix: "",
+      },
+      {
+        tail: (p: string) => `1. item\n${p}2. item2`,
+        ordered: true,
+        expectedItem0Raw: "1. item\n",
+        expectedRestPrefix: "",
+      },
+      {
+        tail: (p: string) => `1) item\n${p}2) item2`,
+        ordered: true,
+        expectedItem0Raw: "1) item\n",
+        expectedRestPrefix: "",
+      },
+      {
+        tail: (p: string) => ` - item\n${p}- item2`,
+        ordered: false,
+        expectedItem0Raw: " - item\n",
+        expectedRestPrefix: "",
+      },
+      {
+        tail: (p: string) => `  - item\n${p}- item2`,
+        ordered: false,
+        expectedItem0Raw: "  - item\n",
+        expectedRestPrefix: "",
+      },
+      {
+        tail: (p: string) => `- item\n${p}\n${p}- item2`,
+        ordered: false,
+        expectedItem0Raw: null,
+        expectedRestPrefix: "",
+      },
+    ] as const;
+
+    for (const ext of extensions) {
+      for (const shape of listShapes) {
+        const plainPrefix = "> ";
+        const plainMd = `${ext.open
+          .split("\n")
+          .map((l) => `${plainPrefix}${l}`)
+          .join("\n")}${shape.tail(plainPrefix)}\n`;
+        const plainHtml = normalizeStructuralHtml(
+          renderStaticHtml(plainMd, { includeMarkers: false }).html,
+        );
+        const plainBq = compileToTokens(plainMd).tokens[0] as BlockquoteToken;
+        const plainList = plainBq.tokens?.[1] as ListToken;
+        expect(plainBq.tokens?.map((t) => t.type)).toEqual([ext.firstType, "list"]);
+        expect(plainList.ordered).toBe(shape.ordered);
+        expect(plainList.items).toHaveLength(2);
+
+        for (const prefix of [">\t", "> \t"] as const) {
+          const md = `${ext.open
+            .split("\n")
+            .map((l) => `${prefix}${l}`)
+            .join("\n")}${shape.tail(prefix)}\n`;
+          const html = normalizeStructuralHtml(
+            renderStaticHtml(md, { includeMarkers: false }).html,
+          );
+          expect(html).toBe(plainHtml);
+
+          const bq = compileToTokens(md).tokens[0] as BlockquoteToken;
+          expect(bq.tokens?.map((t) => t.type)).toEqual([ext.firstType, "list"]);
+          const list = bq.tokens?.[1] as ListToken;
+          expect(list.ordered).toBe(shape.ordered);
+          expect(list.items).toHaveLength(2);
+          const expectedTabPrefix = prefix === "> \t" ? "\t" : "";
+          const expectedItem0Raw = shape.expectedItem0Raw ?? `- item\n${expectedTabPrefix}\n`;
+          expect(list.items[0]?.raw).toBe(expectedItem0Raw);
+          expect(list.items[1]?.raw).toBe(
+            `${expectedTabPrefix}${shape.tail("").split("\n").at(-1)!}`,
+          );
+          expect(list.raw).toBe(`${list.items[0]!.raw}${list.items[1]!.raw}`);
+        }
+      }
+    }
+  });
+
+  it("闭合行内余部 list 支持混合前缀、基线 3、lazy/显式续行、真实缩进子项、代码与未消费后续块", () => {
+    // 1. 混合前缀续行按实际列对齐，各 item.raw 保留各自作者文本
+    const mixedMd =
+      [
+        ">\t$$",
+        ">\tx",
+        ">\t$$- item",
+        "> \t- item2",
+        ">   - item3",
+        ">  - item4",
+        "> - item5",
+      ].join("\n") + "\n";
+    const mixedPlainMd =
+      ["> $$", "> x", "> $$- item", "> - item2", "> - item3", "> - item4", "> - item5"].join("\n") +
+      "\n";
+    expect(renderStaticHtml(mixedMd, { includeMarkers: false }).html).toBe(
+      renderStaticHtml(mixedPlainMd, { includeMarkers: false }).html,
+    );
+    const mixedList = (compileToTokens(mixedMd).tokens[0] as BlockquoteToken)
+      .tokens?.[1] as ListToken;
+    expect(mixedList.items.map((i) => i.raw)).toEqual([
+      "- item\n",
+      "\t- item2\n",
+      "  - item3\n",
+      " - item4\n",
+      "- item5",
+    ]);
+
+    // 2. `>TAB` 后闭合前有 1 个实空格时基线为 3（+1 列同级，+2 列才进真实子项）
+    const baseline3Sibling = compileToTokens(">\t $$\n>\t x\n>\t $$- item\n>\t  - sub\n")
+      .tokens[0] as BlockquoteToken;
+    const baseline3SiblingList = baseline3Sibling.tokens?.[1] as ListToken;
+    expect(baseline3SiblingList.items).toHaveLength(2);
+    expect(baseline3SiblingList.items.map((i) => i.raw)).toEqual(["- item\n", "  - sub"]);
+
+    const baseline3Nested = compileToTokens(">\t $$\n>\t x\n>\t $$- item\n>\t   - sub\n")
+      .tokens[0] as BlockquoteToken;
+    const baseline3NestedList = baseline3Nested.tokens?.[1] as ListToken;
+    expect(baseline3NestedList.items).toHaveLength(1);
+    expect(baseline3NestedList.items[0]?.raw).toBe("- item\n   - sub");
+    expect(baseline3NestedList.items[0]?.tokens?.map((t) => t.type)).toEqual(["text", "list"]);
+
+    // 3. 真实缩进子项与列表内围栏/缩进代码块（保留真实 Tab）及后续标题/段落/公式
+    for (const prefix of [">\t", "> \t"] as const) {
+      const subMd = `${prefix}$$\n${prefix}x\n${prefix}$$- item\n${prefix}  - sub\n`;
+      const subPlainMd = "> $$\n> x\n> $$- item\n>   - sub\n";
+      expect(normalizeStructuralHtml(renderStaticHtml(subMd, { includeMarkers: false }).html)).toBe(
+        normalizeStructuralHtml(renderStaticHtml(subPlainMd, { includeMarkers: false }).html),
+      );
+      const subList = (compileToTokens(subMd).tokens[0] as BlockquoteToken)
+        .tokens?.[1] as ListToken;
+      expect(subList.items).toHaveLength(1);
+      expect(subList.items[0]?.tokens?.map((t) => t.type)).toEqual(["text", "list"]);
+      expect(subList.items[0]?.raw).toBe(
+        prefix === "> \t" ? "- item\n\t  - sub" : "- item\n  - sub",
+      );
+
+      const fencedInListMd = `${prefix}$$\n${prefix}x\n${prefix}$$- item\n${prefix}  \`\`\`ts\n${prefix}  a\tb\n${prefix}  \`\`\`\n`;
+      const fencedPlainMd = "> $$\n> x\n> $$- item\n>   ```ts\n>   a\tb\n>   ```\n";
+      expect(renderStaticHtml(fencedInListMd, { includeMarkers: false }).html).toBe(
+        renderStaticHtml(fencedPlainMd, { includeMarkers: false }).html,
+      );
+      const fencedList = (compileToTokens(fencedInListMd).tokens[0] as BlockquoteToken)
+        .tokens?.[1] as ListToken;
+      expect(fencedList.items[0]?.raw).toBe(
+        prefix === "> \t"
+          ? "- item\n\t  ```ts\n\t  a\tb\n\t  ```"
+          : "- item\n  ```ts\n  a\tb\n  ```",
+      );
+    }
+
+    const indentedCodeListMd = ">\t$$\n>\tx\n>\t$$- item\n>\n>\t      a\tb\n";
+    const indentedCodePlainMd = "> $$\n> x\n> $$- item\n>\n>       a\tb\n";
+    expect(renderStaticHtml(indentedCodeListMd, { includeMarkers: false }).html).toBe(
+      renderStaticHtml(indentedCodePlainMd, { includeMarkers: false }).html,
+    );
+    const indentedCodeList = (compileToTokens(indentedCodeListMd).tokens[0] as BlockquoteToken)
+      .tokens?.[1] as ListToken;
+    expect(indentedCodeList.items[0]?.raw).toBe("- item\n\n      a\tb");
+
+    // 4. lazy 续行与引文继续（初次 list 与 tokenizeTabBlockquote 继续保持一致，与同前缀无扩展 Tab 列表一致）
+    const lazyThenQuoteMd = ">\t$$\n>\tx\n>\t$$- item\n  lazy\n>\t- item2\n";
+    const lazyThenQuoteNoExtMd = ">\t- item\n  lazy\n>\t- item2\n";
+    const lazyThenQuoteHtml = renderStaticHtml(lazyThenQuoteMd, { includeMarkers: false }).html;
+    const lazyThenQuoteNoExtHtml = renderStaticHtml(lazyThenQuoteNoExtMd, {
+      includeMarkers: false,
+    }).html;
+    expect(lazyThenQuoteHtml).toContain("<ul>\n<li>item\nlazy</li>\n<li>item2</li>\n</ul>");
+    expect(lazyThenQuoteNoExtHtml).toContain("<ul>\n<li>item\nlazy</li>\n<li>item2</li>\n</ul>");
+    const lazyThenQuoteList = (compileToTokens(lazyThenQuoteMd).tokens[0] as BlockquoteToken)
+      .tokens?.[1] as ListToken;
+    expect(lazyThenQuoteList.items.map((i) => i.raw)).toEqual(["- item\n  lazy\n", "- item2"]);
+
+    const lazyTailOnlyMd = ">\t$$\n>\tx\n>\t$$- item\n  lazy\n";
+    const lazyTailOnlyPlainMd = "> $$\n> x\n> $$- item\n  lazy\n";
+    expect(renderStaticHtml(lazyTailOnlyMd, { includeMarkers: false }).html).toBe(
+      renderStaticHtml(lazyTailOnlyPlainMd, { includeMarkers: false }).html,
+    );
+
+    const lazyListBreak = compileToTokens(">\t$$\n>\tx\n>\t$$- item\n- item2\n");
+    expect(lazyListBreak.tokens).toHaveLength(2);
+    expect((lazyListBreak.tokens[0] as BlockquoteToken).tokens?.map((t) => t.type)).toEqual([
+      "math_block",
+      "list",
+    ]);
+    expect(lazyListBreak.tokens[1]).toMatchObject({ type: "list", raw: "- item2\n" });
+
+    // 5. 未消费的后续标题、段落与第二个扩展从原 src 准确切片
+    const trailingHeadingBq = compileToTokens(">\t$$\n>\tx\n>\t$$- item\n>\t- item2\n>\t# head\n")
+      .tokens[0] as BlockquoteToken;
+    expect(trailingHeadingBq.tokens?.map((t) => t.type)).toEqual(["math_block", "list", "heading"]);
+    expect(trailingHeadingBq.tokens?.[2]).toMatchObject({ type: "heading", text: "head" });
+
+    const trailingMathBq = compileToTokens(
+      ">\t$$\n>\tx\n>\t$$- item\n>\t- item2\n>\n>\t$$\n>\ty\n>\t$$\n",
+    ).tokens[0] as BlockquoteToken;
+    expect(trailingMathBq.tokens?.map((t) => t.type)).toEqual(["math_block", "list", "math_block"]);
+    expect(trailingMathBq.tokens?.[2]).toMatchObject({ type: "math_block", math: "y" });
+  });
+
   it("千行以上 Tab 引文普通段落、有效与未闭合扩展保持线性时间，不出现二次扫描退化", () => {
     const plainParas =
       Array.from({ length: 1024 }, (_, i) => `>\tparagraph ${i}`).join("\n>\n") + "\n";
@@ -1392,9 +1612,14 @@ describe("Tab 引文内 math_block / directive_container 边界与源码映射",
       Array.from({ length: 1024 }, (_, i) => `>\t$$\n>\tpara ${i}`).join("\n>\n") + "\n";
     const validMath =
       Array.from({ length: 1024 }, (_, i) => `>\t$$\n>\tx_${i}\n>\t$$`).join("\n>\n") + "\n";
+    const inlineListMath =
+      Array.from(
+        { length: 1024 },
+        (_, i) => `>\t$$\n>\tx_${i}\n>\t$$- item_${i}\n>\t- item2_${i}`,
+      ).join("\n>\n") + "\n";
 
     const start = performance.now();
-    for (const input of [plainParas, mixed, unclosedMath, validMath]) {
+    for (const input of [plainParas, mixed, unclosedMath, validMath, inlineListMath]) {
       const { tokens } = compileToTokens(input);
       expect(tokens).toHaveLength(1);
       expect(tokens[0]?.type).toBe("blockquote");

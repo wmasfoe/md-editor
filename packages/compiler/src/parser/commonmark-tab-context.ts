@@ -12,6 +12,8 @@ export interface BlockquoteLineContext {
   readonly rawRestLines: readonly string[];
   readonly lineOffsets: readonly number[];
   readonly lineStarts: readonly number[];
+  readonly lineHadMarker?: readonly boolean[];
+  readonly firstLineInlineResumeIndentCols?: number;
 }
 
 export type TabBlockquoteExtensionMatch =
@@ -29,6 +31,7 @@ export interface InlineFirstLineOverride {
   readonly rawLine: string;
   readonly rawRest: string;
   readonly colOffset: number;
+  readonly indentCols: number;
 }
 
 export interface ResolvedContextSlice {
@@ -39,6 +42,7 @@ export interface ResolvedContextSlice {
   readonly firstRawRest: string;
   readonly firstColOffset: number;
   readonly isInlineResume: boolean;
+  readonly inlineResumeIndentCols: number;
 }
 
 interface InlineResumeState {
@@ -48,6 +52,7 @@ interface InlineResumeState {
   readonly rawLineRest: string;
   readonly rawRestRest: string;
   readonly colOffset: number;
+  readonly indentCols: number;
 }
 
 export const blockquoteContextStacks = new WeakMap<Tokenizer, BlockquoteLineContext[]>();
@@ -305,8 +310,10 @@ function buildResolvedSlice(
       firstRawRest: resume.rawRestRest,
       firstColOffset: resume.colOffset,
       isInlineResume: true,
+      inlineResumeIndentCols: resume.indentCols,
     };
   }
+  const tailIndentCols = startLine === 0 ? ctx.firstLineInlineResumeIndentCols : undefined;
   return {
     ctx,
     startLine,
@@ -314,7 +321,8 @@ function buildResolvedSlice(
     firstRawLine: ctx.rawLines[startLine] ?? "",
     firstRawRest: ctx.rawRestLines[startLine] ?? "",
     firstColOffset: ctx.lineOffsets[startLine] ?? 0,
-    isInlineResume: false,
+    isInlineResume: tailIndentCols !== undefined,
+    inlineResumeIndentCols: tailIndentCols ?? 0,
   };
 }
 
@@ -756,14 +764,15 @@ export function matchTabBlockquoteFencedExtension(
     const closeRawLine = ctx.rawLines[closeIdx] ?? "";
     const closeRawWsLen = countLeadingWsLen(closeRawLine);
     const closeLineColOffset = ctx.lineOffsets[closeIdx] ?? 0;
+    const closeIndentCols = countIndentColumns(closeRawLine, closeLineColOffset);
     inlineResumeByCtx.set(ctx, {
       ctx,
       lineIdx: closeIdx,
       resumeOffset: closeEndOffset,
       rawLineRest: closeRawLine.slice(closeRawWsLen + delimLen),
       rawRestRest: closeRestLine.slice(closeRestWsLen + delimLen),
-      colOffset:
-        closeLineColOffset + countIndentColumns(closeRawLine, closeLineColOffset) + delimLen,
+      colOffset: closeLineColOffset + closeIndentCols + delimLen,
+      indentCols: closeIndentCols,
     });
   } else {
     inlineResumeByCtx.delete(ctx);
@@ -787,6 +796,7 @@ export function matchTabBlockquoteFencedExtension(
       rawRestLines: bodyRawRestLines,
       lineOffsets: bodyLineOffsets,
       lineStarts: computeLineStarts(bodyExpanded),
+      lineHadMarker: ctx.lineHadMarker?.slice(startLine + 1, closeIdx),
     };
     // 将子上下文边界置于 `bodyCtx` 之下，防止内层匹配误回落到外层 quote
     floors.push(baseStackLen);
