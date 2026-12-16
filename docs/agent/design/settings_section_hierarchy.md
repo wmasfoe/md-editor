@@ -2,7 +2,7 @@
 
 用途：定义 Inkpoint 设置页「一级分组 → 组内字段」的当前视觉契约，说明 `packages/app-ui/src/components/settings/settings-styles.ts` 里各令牌的职责与不能改回的做法。改动设置页样式、新增设置分组或新增设置面板前先读本文；机器可读的事实来源是 `settings-styles.ts`、根目录 `DESIGN.md` §5.4 与桌面 e2e `S-LAYOUT-5` / `S-FIELD-*`。
 
-- 状态：已实现。当前契约为 **Apple Grouped Inset Card**：`13px / 600` 一级分组标题、1px 发丝线行分隔、`220px` 控件列、`<560px` 堆叠（桌面设置七个分区 + Web 弹窗六个分区 + uTools 弹窗五个分区）
+- 状态：已实现。当前契约为 **Apple Grouped Inset Card**：`13px / 600` 一级分组标题、1px 发丝线行分隔、`220px` 控件列、`<560px` 堆叠（当前落地范围为桌面设置七个分区与 Web / uTools 的共享面板；宿主自有旧分区见「已知例外」）
 - 历史背景：见文末「历史背景（已废弃，仅存档）」；旧的平铺设置页、16px 标题、无卡片与 760px 断点已不再是契约
 - 不改变：设置项集合、既有分组语义与顺序、保存行为
 
@@ -39,7 +39,7 @@
 1. **先分组、后字段**：一级分组标题 `13px / 600`，字段标签 `13px / 500`；两者同字号，层级靠 **600 > 500 的字重差 + 分组卡片与 24px 组间留白** 表达，禁止把分组标题缩回旧的 `14px / 400` / `16px / 600` 或靠加大字号破坏 13px 体系。
 2. **组内小标题更轻**：分组内部已有子块时用 `settingsSubsectionTitleClassName`，不要把分组内所有标签一律加粗。
 3. **有真实组才建组**：分组标题只加在语义上真实的一级分组上；单组短页（如「外观」「快捷键」）保留一个标题即可，不强行拆分。
-4. **克制的 Apple Grouped Inset Card 装饰**：一级分组必须包在 `settingsCardClassName`（`rounded-xl` + `--theme-card-bg` + `0.5px --theme-hairline` 外环与极弱投影）中，卡片内相邻行只用 `settingsRowDividerClassName` 的 1px `--theme-hairline-soft` 发丝线分隔（左右内缩 14px，不画通栏硬线）；不新增额外图标、徽章、渐变或第二层阴影，颜色只用既有 `--theme-*` 令牌。
+4. **克制的 Apple Grouped Inset Card 装饰**：除「已知例外」列出的宿主自有分区外，一级分组必须包在 `settingsCardClassName`（`rounded-xl` + `--theme-card-bg` + `0.5px --theme-hairline` 外环与极弱投影）中，卡片内相邻行只用 `settingsRowDividerClassName` 的 1px `--theme-hairline-soft` 发丝线分隔（左右内缩 14px，不画通栏硬线）；不新增额外图标、徽章、渐变或第二层阴影，颜色只用既有 `--theme-*` 令牌。
 5. **不缩小控件**：输入框 / 下拉框 / 小按钮保持 `h-8`（32px），开关保持 `36×20px`，步进控件维持 32px 槽高与点击区，行最小高度 46px；不要退回旧版 `h-[30px] rounded-[5px]` 强边框或缩小控件来换层级。
 6. **共享作用域**：令牌由 `app-ui/settings` 提供，桌面、Web、uTools 共用；改令牌前先确认三个宿主都不出现换行、溢出或层级反转；宿主自有分区尚未迁移的旧写法见「已知例外」。
 7. **窄窗不靠 overflow 藏内容**：分组堆叠层的 `[&>*]:min-w-0` 让网格项可收缩（否则 `auto` 轨道被最小内容宽度撑宽）；共享字段行统一用 `max-[560px]:flex-col max-[560px]:items-stretch max-[560px]:gap-2` 在 `<560px` 堆叠、标签在控件上方，控件列用 `max-[560px]:w-full` 铺满；只允许内容面板纵向滚动，`scrollWidth` 必须等于 `clientWidth`。`max-[760px]:grid-cols-1` 只存在于 Web 弹窗 AI 段、uTools AI 面板与桌面 `ExternalPluginCard` 等宿主自有旧写法，**不是共享字段行**，不得复制回来。
@@ -49,7 +49,7 @@
 
 - 桌面与 Web 的根字号是 16px，上表的 24px / 8px 按原值落地。
 - `apps/utools/src/styles.css` 把 `:root` 设为 `font-size: 15px`（该端既有密度），Tailwind 的 rem 间距随之 ×0.9375：uTools 的组间距离为 **22.5px**（`gap-4` 15px + 上下 `py-1` 各 3.75px）、标题 `mb-2` 为 **7.5px**、左缩进 `ml-1` 为 **3.75px**；字号用像素值（`text-[13px]` / `text-[12px]`），仍为 13px / 600 与 13px / 500、说明 12px。这是宿主根字号缩放，不是宿主样式变体，令牌与比例保持一致。
-- `UtoolsAiSettingsPanel` 与 `SettingsModal` 直接引用 `settingsSectionTitleClassName` / `settingsDescriptionClassName` / `settingsFieldLabelClassName`，不再维护本地近似标题令牌。
+- `UtoolsAiSettingsPanel` 直接引用 `settingsSectionTitleClassName` / `settingsDescriptionClassName` / `settingsFieldLabelClassName`；`SettingsModal` 引用标题与说明令牌（字段标签由共享面板内部消费）；`WebSettingsDialog` 同时引用这三者。它们都不再维护本地近似标题令牌。
 
 ## 已知例外
 
@@ -62,7 +62,7 @@
 ## 验收
 
 - 桌面 e2e `apps/desktop/e2e/settings-window-layout.spec.ts`：
-  - `S-LAYOUT-5`：断言分组标题 `13px / 600`、相对卡片左缩进 4px、字段标签 `13px / 500` 且字重低于标题；卡片 `rounded-xl`（12px）+ `--theme-card-bg` + 0.5px 发丝外环；组内行最小 46px、行间距 0、1px 发丝分隔线（左右内缩 14px、alpha ≤ 0.08）；编辑器页组间 24px，AI 页同样满足 Grouped Inset Card 且组间 ≥16px。
+  - `S-LAYOUT-5`：断言分组标题 `13px / 600`、相对卡片左缩进 4px、字段标签 `13px / 500` 且字重低于标题；卡片圆角 12px、背景非透明、shadow 含 `0.5px` 发丝外环（实现 token 为 `--theme-card-bg` + `--theme-hairline`）；组内行最小 46px、行间距 0、1px 发丝分隔线（左右内缩 14px、alpha ≤ 0.08）；编辑器页组间 24px，AI 页同样满足 Grouped Inset Card 且组间 ≥16px。
   - `S-FIELD-1`：`1100 / 900 / 760` 宽度下固定控件列统一 220px（±1px），字段标签全部单行；外观页控件列 `display: grid`、行间距 8px。
   - `S-FIELD-2`：`1100 / 760`（≥560px）下 7 个设置页的字段行标签都不被压窄，且字段行总数 ≥10。
   - `S-FIELD-3`：`520px`（<560px）下 7 个设置页横向溢出 ≤0，编辑器「正文字体」控件列随行堆叠并铺满（行宽 − 28px 内边距）。
