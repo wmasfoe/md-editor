@@ -28,6 +28,8 @@ import {
   alignInlineResumeInput,
   mapAlignedRawToSrc,
   mapRawToAuthorRest,
+  queueDeferredLineRawRestore,
+  queueDeferredTokenRawRestore,
   queuePendingTokenRawRestore,
   resolveSliceLine,
   restoreAuthorListItemRaws,
@@ -395,8 +397,7 @@ function tokenizeBlockWithAuthorRaw<T extends { raw: string }>(
   if (!token) {
     return false;
   }
-  const { mappedRaw } = mapRawToAuthorRest(token.raw, slice, src);
-  queuePendingTokenRawRestore(tokenizer, token, mappedRaw);
+  queueDeferredTokenRawRestore(tokenizer, token, slice, src);
   return token;
 }
 
@@ -554,12 +555,30 @@ function syncMergedLazyBlockToken(
   });
 }
 
+/**
+ * 在 `blockTokens` 结束后统一落盘公开 `raw`：`authorRest` 项按 token 当前 raw 延迟映射，
+ * 保留 marked 经 `space` 合并追加的行尾换行，使相邻块 raw 与普通引文基线逐字节一致。
+ */
 function flushPendingTokenRawRestores(tokenizer: Tokenizer): void {
   const queue = pendingTokenRawRestores.get(tokenizer);
   if (!queue || queue.length === 0) return;
   while (queue.length > 0) {
     const item = queue.pop()!;
-    item.token.raw = item.publicRaw;
+    if ("publicRaw" in item) {
+      item.token.raw = item.publicRaw;
+    } else if ("authorLines" in item) {
+      const restored = item.authorLines
+        .slice(0, Math.min(countConsumedLines(item.token.raw), item.authorLines.length))
+        .join("\n");
+      item.token.raw = item.token.raw.endsWith("\n") ? `${restored}\n` : restored;
+    } else {
+      item.token.raw = mapRawToAuthorRest(
+        item.token.raw,
+        item.authorRest.slice,
+        item.authorRest.src,
+        item.authorRest.alignedLines,
+      ).mappedRaw;
+    }
   }
   pendingTokenRawRestores.delete(tokenizer);
 }
@@ -740,7 +759,16 @@ function tokenizeTabBlockquote(
     };
 
     if (parentSlice) {
-      queuePendingTokenRawRestore(tokenizer, result, publicRaw);
+      if (parentSlice.isInlineResume || parentSlice.isAfterInlineResume) {
+        // 恢复点及其后的嵌套引文：延迟按行数换成作者行视图，保留块尾经 `space` 合并的换行
+        queueDeferredLineRawRestore(
+          tokenizer,
+          result,
+          mappedLines.slice(0, consumedEnd).map((line) => line.sourceLine),
+        );
+      } else {
+        queuePendingTokenRawRestore(tokenizer, result, publicRaw);
+      }
     } else if (stackBaseLength === 0) {
       flushPendingTokenRawRestores(tokenizer);
     }
@@ -823,8 +851,7 @@ export function createCommonMarkTabExtension(
         text,
       };
       if (needsAuthorRawRestore(slice)) {
-        const { mappedRaw } = mapRawToAuthorRest(raw, slice, src);
-        queuePendingTokenRawRestore(this, token, mappedRaw);
+        queueDeferredTokenRawRestore(this, token, slice, src);
       }
       return token;
     },
@@ -895,8 +922,7 @@ export function createCommonMarkTabExtension(
         text,
       };
       if (needsAuthorRawRestore(slice)) {
-        const { mappedRaw } = mapRawToAuthorRest(raw, slice, src);
-        queuePendingTokenRawRestore(this, token, mappedRaw);
+        queueDeferredTokenRawRestore(this, token, slice, src);
       }
       return token;
     },
@@ -1037,13 +1063,13 @@ export function createCommonMarkTabExtension(
       if (!runResult) {
         return false;
       }
-      const { mappedRaw } = mapRawToAuthorRest(
-        runResult.alignedRaw,
+      queueDeferredTokenRawRestore(
+        this,
+        runResult.token,
         slice,
         src,
         runResult.aligned?.alignedLines,
       );
-      queuePendingTokenRawRestore(this, runResult.token, mappedRaw);
       return runResult.token;
     },
 
@@ -1062,13 +1088,13 @@ export function createCommonMarkTabExtension(
       if (!runResult) {
         return false;
       }
-      const { mappedRaw } = mapRawToAuthorRest(
-        runResult.alignedRaw,
+      queueDeferredTokenRawRestore(
+        this,
+        runResult.token,
         slice,
         src,
         runResult.aligned?.alignedLines,
       );
-      queuePendingTokenRawRestore(this, runResult.token, mappedRaw);
       return runResult.token;
     },
 

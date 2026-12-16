@@ -47,6 +47,46 @@ export function queuePendingTokenRawRestore(
 }
 
 /**
+ * 延迟到 flush 时再按 token 当前 raw 映回作者 `rawRest` 行视图：
+ * marked 会把后续 `space` 合并的单行换行追加到前一个 token 的 `raw` 上，
+ * 落盘时再映射才能保留该行尾换行，使相邻块也与普通 `> ` 引文基线逐字节一致。
+ * 当前 raw 已是作者行视图（无引文虚拟空格）时不入队：后续只可能追加兼容的换行。
+ */
+export function queueDeferredTokenRawRestore(
+  tokenizer: Tokenizer,
+  token: { raw: string },
+  slice: ResolvedContextSlice,
+  src: string,
+  alignedLines?: readonly string[],
+): void {
+  const { mappedRaw } = mapRawToAuthorRest(token.raw, slice, src, alignedLines);
+  if (mappedRaw === token.raw) return;
+  let pending = pendingTokenRawRestores.get(tokenizer);
+  if (!pending) {
+    pending = [];
+    pendingTokenRawRestores.set(tokenizer, pending);
+  }
+  pending.push({ token, authorRest: { slice, src, alignedLines } });
+}
+
+/**
+ * 整行消费的块（如嵌套引文）延迟到 flush 再按行数换成 author 行视图，
+ * 保留 `space` 合并追加的行尾换行。
+ */
+export function queueDeferredLineRawRestore(
+  tokenizer: Tokenizer,
+  token: { raw: string },
+  authorLines: readonly string[],
+): void {
+  let pending = pendingTokenRawRestores.get(tokenizer);
+  if (!pending) {
+    pending = [];
+    pendingTokenRawRestores.set(tokenizer, pending);
+  }
+  pending.push({ token, authorLines });
+}
+
+/**
  * 共享列/行视图：返回切片内第 `relIdx` 行对齐后的 `rawLine`/`colOffset` 与作者原始 `rawRest`。
  * 仅当 `slice.isInlineResume` 为真、非首行（`relIdx >= 1`）且该行确实带本层引用标记时，
  * 才按原绝对列 `lineOffsets` 剥离 `slice.inlineResumeIndentCols` 个结构前导列。

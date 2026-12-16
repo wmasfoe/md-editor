@@ -67,10 +67,26 @@ export const tokenStartLines = new WeakMap<Token, number>();
 export const tokenInlineFirstLines = new WeakMap<Token, InlineFirstLineOverride>();
 export const expectedBlockTokensSrc = new WeakMap<Lexer, string>();
 export const trustedBlockContexts = new WeakMap<Tokenizer, BlockquoteLineContext>();
-export const pendingTokenRawRestores = new WeakMap<
-  Tokenizer,
-  Array<{ readonly token: { raw: string }; readonly publicRaw: string }>
->();
+/**
+ * 延迟到 `blockTokens` 与 `space` 合并都结束后再落盘公开 `raw` 的队列项：
+ * - `publicRaw`：已知的最终 raw（如嵌套引文按 ctx 行拼接的作者视图）；
+ * - `authorRest`：按 token 当时的 raw 映回作者 `rawRest` 行视图，
+ *   保留 marked 后续合并进来的行尾换行，使相邻块也与普通引文基线逐字一致；
+ * - `authorLines`：按行数换成 author 行视图（嵌套引文等以整行为单位消费的块），同样保留行尾换行。
+ */
+export type PendingTokenRawRestore =
+  | { readonly token: { raw: string }; readonly publicRaw: string }
+  | {
+      readonly token: { raw: string };
+      readonly authorRest: {
+        readonly slice: ResolvedContextSlice;
+        readonly src: string;
+        /** `isInlineResume` 经同线对齐后消费时，用于计算末行未消费尾长的对齐行视图。 */
+        readonly alignedLines?: readonly string[];
+      };
+    }
+  | { readonly token: { raw: string }; readonly authorLines: readonly string[] };
+export const pendingTokenRawRestores = new WeakMap<Tokenizer, PendingTokenRawRestore[]>();
 const inlineResumeByCtx = new WeakMap<BlockquoteLineContext, InlineResumeState>();
 /**
  * 每个引文上下文内首次出现同线恢复（闭合定界符同行继续）的行号。

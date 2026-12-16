@@ -2058,6 +2058,7 @@ describe("Tab 引文内 math_block / directive_container 边界与源码映射",
         });
 
         // 2. 围栏代码块（闭合 + 未闭合）：续行/闭合行还原作者 rawRest，后续标题只出现一次
+        //    相邻后续块时块尾换行由 marked `space` 合并追加，raw 保留该行尾以与普通引文基线逐字一致
         const fencedClosedMd = quotePrefixedBlock(
           ext.open,
           prefix,
@@ -2071,7 +2072,7 @@ describe("Tab 引文内 math_block / directive_container 边界与源码映射",
         ]);
         expect(fencedClosedBq.tokens?.[1] as CodeBlockToken).toMatchObject({
           type: "code_block",
-          raw: `   \`\`\`\n${contPrefix}   code\n${contPrefix}   \`\`\``,
+          raw: `   \`\`\`\n${contPrefix}   code\n${contPrefix}   \`\`\`\n`,
           code: "code",
         });
 
@@ -2101,7 +2102,7 @@ describe("Tab 引文内 math_block / directive_container 边界与源码映射",
         expect(tableBq.tokens?.map((t) => t.type)).toEqual([ext.firstType, "table", "heading"]);
         expect(tableBq.tokens?.[1] as TableToken).toMatchObject({
           type: "table",
-          raw: `| a | b |\n${contPrefix}| - | - |\n${contPrefix}| 1 | 2 |`,
+          raw: `| a | b |\n${contPrefix}| - | - |\n${contPrefix}| 1 | 2 |\n`,
         });
         expect(renderStaticHtml(tableMd, { includeMarkers: false }).html).toBe(
           renderStaticHtml(tablePlainMd, { includeMarkers: false }).html,
@@ -2215,6 +2216,73 @@ describe("Tab 引文内 math_block / directive_container 边界与源码映射",
         body: ["", "[ref]: /url"],
         expected: [{ type: "paragraph", raw: "[ref]: /url" }],
         expectedWithTab: [{ type: "paragraph", raw: "\t[ref]: /url" }],
+        htmlMatchesPlain: true,
+      },
+      {
+        // 相邻后续块（无空行）：块尾单个换行由 marked 的 `space` 合并追加到前一块 raw，
+        // 恢复后的 raw 必须保留该换行，才能与普通 `> ` 引文基线逐字一致
+        name: "相邻：ATX 标题 + 围栏代码块",
+        body: ["# head", "```", "code", "```"],
+        expected: [
+          { type: "heading", raw: "# head\n" },
+          { type: "code_block", raw: "```\ncode\n```" },
+        ],
+        expectedWithTab: [
+          { type: "heading", raw: "\t# head\n" },
+          { type: "code_block", raw: "\t```\n\tcode\n\t```" },
+        ],
+        htmlMatchesPlain: true,
+      },
+      {
+        name: "相邻：围栏代码块 + ATX 标题",
+        body: ["```", "code", "```", "# head"],
+        expected: [
+          { type: "code_block", raw: "```\ncode\n```\n" },
+          { type: "heading", raw: "# head" },
+        ],
+        expectedWithTab: [
+          { type: "code_block", raw: "\t```\n\tcode\n\t```\n" },
+          { type: "heading", raw: "\t# head" },
+        ],
+        htmlMatchesPlain: true,
+      },
+      {
+        name: "相邻：ATX 标题 + 段落",
+        body: ["# head", "para"],
+        expected: [
+          { type: "heading", raw: "# head\n" },
+          { type: "paragraph", raw: "para" },
+        ],
+        expectedWithTab: [
+          { type: "heading", raw: "\t# head\n" },
+          { type: "paragraph", raw: "\tpara" },
+        ],
+        htmlMatchesPlain: true,
+      },
+      {
+        name: "相邻：ATX 标题 + 分隔线",
+        body: ["# head", "---"],
+        expected: [
+          { type: "heading", raw: "# head\n" },
+          { type: "thematic_break", raw: "---" },
+        ],
+        expectedWithTab: [
+          { type: "heading", raw: "\t# head\n" },
+          { type: "thematic_break", raw: "\t---" },
+        ],
+        htmlMatchesPlain: true,
+      },
+      {
+        name: "相邻：嵌套引文 + ATX 标题",
+        body: ["", "> nested", "# after"],
+        expected: [
+          { type: "blockquote", raw: "> nested\n" },
+          { type: "heading", raw: "# after" },
+        ],
+        expectedWithTab: [
+          { type: "blockquote", raw: "\t> nested\n" },
+          { type: "heading", raw: "\t# after" },
+        ],
         htmlMatchesPlain: true,
       },
       {
