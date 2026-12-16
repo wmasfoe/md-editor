@@ -138,10 +138,17 @@ export function countIndentColumns(line: string, startCol = 0): number {
 }
 
 /**
- * 从单行开头消耗最多 `maxCols` 列缩进（Tab 按 4 列对齐；跨边界时剩余列补为空格），保留后续正文 Tab。
+ * 从单行开头消耗最多 `maxCols` 列缩进（Tab 按 4 列对齐；跨边界时剩余列补为空格），
+ * 同时返回消耗后的新列偏移与保留后续正文 Tab 的余下文本。
  */
-export function stripColumnsUpTo(line: string, maxCols: number, startCol = 0): string {
-  if (maxCols <= 0 || line.length === 0) return line;
+export function stripColumnsWithOffset(
+  line: string,
+  maxCols: number,
+  startCol = 0,
+): { readonly line: string; readonly colOffset: number } {
+  if (maxCols <= 0 || line.length === 0) {
+    return { line, colOffset: startCol };
+  }
   let col = startCol;
   let consumed = 0;
   let i = 0;
@@ -159,13 +166,23 @@ export function stripColumnsUpTo(line: string, maxCols: number, startCol = 0): s
         i += 1;
       } else {
         const remaining = tabWidth - (maxCols - consumed);
-        return " ".repeat(remaining) + line.slice(i + 1);
+        return {
+          line: " ".repeat(remaining) + line.slice(i + 1),
+          colOffset: startCol + maxCols,
+        };
       }
     } else {
       break;
     }
   }
-  return line.slice(i);
+  return { line: line.slice(i), colOffset: startCol + consumed };
+}
+
+/**
+ * 从单行开头消耗最多 `maxCols` 列缩进（Tab 按 4 列对齐；跨边界时剩余列补为空格），保留后续正文 Tab。
+ */
+export function stripColumnsUpTo(line: string, maxCols: number, startCol = 0): string {
+  return stripColumnsWithOffset(line, maxCols, startCol).line;
 }
 
 /** 将从起始列 `startCol` 开始的一段连续空白 `[ \t]` 展开为空格，同时返回展开后的列位置。 */

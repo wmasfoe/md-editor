@@ -17,12 +17,21 @@ import {
   restoreListTokenRaws,
   rtrimIndentedCodeRaw,
   stripColumnsUpTo,
+  stripColumnsWithOffset,
   tokenInlineFirstLines,
   tokenStartLines,
   trustedBlockContexts,
   type BlockquoteLineContext,
   type ResolvedContextSlice,
 } from "./commonmark-tab-context.ts";
+import {
+  alignInlineResumeInput,
+  mapAlignedRawToSrc,
+  queuePendingTokenRawRestore,
+  resolveSliceLine,
+  restoreInlineResumeListItemRaws,
+  runWithAlignedInlineResume,
+} from "./commonmark-tab-inline-resume.ts";
 
 /**
  * CommonMark 0.31.2 §2.2 Tab 缩进与引文制表位统一适配器。
@@ -63,6 +72,8 @@ interface BlockquoteInlineCleanupMeta {
 const defaultCode = Tokenizer.prototype.code;
 const defaultBlockquote = Tokenizer.prototype.blockquote;
 const defaultList = Tokenizer.prototype.list;
+const defaultHtml = Tokenizer.prototype.html;
+const defaultTable = Tokenizer.prototype.table;
 const defaultParagraph = Tokenizer.prototype.paragraph;
 const defaultText = Tokenizer.prototype.text;
 const defaultLheading = Tokenizer.prototype.lheading;
@@ -74,6 +85,7 @@ const BLOCKQUOTE_TAB_MARKER_RE = /^ {0,3}>(?: {0,3}>)* *\t/m;
 const BLOCKQUOTE_LEADING_MARKER_RE = /^( {0,3})>/;
 const LIST_MARKER_AFTER_INDENT_RE = /^([*+-]|\d{1,9}[.)])([ \t]+)(.*)$/;
 const LIST_LINE_START_RE = /^ {0,3}(?:[*+-]|\d{1,9}[.)])(?:[ \t]|$)/;
+const HTML_LINE_START_RE = /^ {0,3}</;
 const FENCE_OPEN_RE = /^( {0,3})(`{3,}|~{3,})([^\n]*)$/;
 
 /**
@@ -159,16 +171,9 @@ function buildBlockquoteSourceMap(
   const mapped: MappedBlockquoteLine[] = [];
   for (let i = 0; i < rawLinesAll.length; i += 1) {
     const inputLine = rawLinesAll[i]!;
-    const startCol = parentSlice
-      ? i === 0
-        ? parentSlice.firstColOffset
-        : (parentSlice.ctx.lineOffsets[parentSlice.startLine + i] ?? 0)
-      : 0;
-    const trueSourceLine = parentSlice
-      ? i === 0
-        ? parentSlice.firstRawRest
-        : (parentSlice.ctx.rawRestLines[parentSlice.startLine + i] ?? inputLine)
-      : inputLine;
+    const sliceLine = parentSlice ? resolveSliceLine(parentSlice, i, inputLine) : null;
+    const startCol = sliceLine ? sliceLine.colOffset : 0;
+    const trueSourceLine = sliceLine ? sliceLine.rawRest : inputLine;
     const hadMarker = BLOCKQUOTE_LEADING_MARKER_RE.test(inputLine);
     if (!hadMarker) {
       mapped.push({
@@ -403,12 +408,10 @@ function registerTabBlockquoteInline<
   const rawInlineText =
     contentLineCount === 0
       ? ""
-      : contentLineCount === 1
-        ? slice.firstRawLine
-        : [
-            slice.firstRawLine,
-            ...slice.ctx.rawLines.slice(slice.startLine + 1, slice.startLine + contentLineCount),
-          ].join("\n");
+      : Array.from(
+          { length: contentLineCount },
+          (_, idx) => resolveSliceLine(slice, idx).rawLine,
+        ).join("\n");
 
   const queued = tokenizer.lexer.inlineQueue.at(-1);
   if (queued && queued.tokens === token.tokens) {
@@ -419,15 +422,10 @@ function registerTabBlockquoteInline<
     const rawRestText =
       contentLineCount === 0
         ? ""
-        : contentLineCount === 1
-          ? slice.firstRawRest
-          : [
-              slice.firstRawRest,
-              ...slice.ctx.rawRestLines.slice(
-                slice.startLine + 1,
-                slice.startLine + contentLineCount,
-              ),
-            ].join("\n");
+        : Array.from(
+            { length: contentLineCount },
+            (_, idx) => resolveSliceLine(slice, idx).rawRest,
+          ).join("\n");
     const underlineRestLine =
       trailingNonContentLines > 0
         ? (slice.ctx.rawRestLines[slice.startLine + contentLineCount] ?? "")
@@ -476,7 +474,13 @@ function syncMergedLazyBlockToken(
     firstOverride && lineCount >= 1
       ? [
           firstOverride.rawLine,
-          ...mappedLines.slice(startLine + 1, startLine + lineCount).map((line) => line.rawLine),
+          ...mappedLines.slice(startLine + 1, startLine + lineCount).map((line) => {
+            if (firstOverride.indentCols <= 0 || !line.hadMarker) {
+              return line.rawLine;
+            }
+            return stripColumnsWithOffset(line.rawLine, firstOverride.indentCols, line.colOffset)
+              .line;
+          }),
         ].join("\n")
       : mappedLines
           .slice(startLine, startLine + lineCount)
@@ -545,156 +549,6 @@ function buildTailContextForToken(
 }
 
 /**
- * 按行扫描闭合行余部触发的 `list` 输入，仅对带本层 `>` 标记的后续续行剥离最多 `closeIndentCols` 个前导空格；
- * 一旦遇到空行后不可能继续列表的行（缩进 < 2 列且非列表标记），立即停止扫描以避免对长文档做 O(N^2) 切分。
- */
-function alignInlineResumeListInput(
-  src: string,
-  slice: ResolvedContextSlice,
-): {
-  readonly alignedSrc: string;
-  readonly alignedLines: readonly string[];
-  readonly srcLines: readonly string[];
-  readonly removedLens: readonly number[];
-} | null {
-  const stripCols = slice.inlineResumeIndentCols;
-  const firstNl = src.indexOf("\n");
-  if (!slice.isInlineResume || stripCols <= 0 || firstNl === -1) {
-    return null;
-  }
-  const firstLine = src.slice(0, firstNl);
-  const srcLines: string[] = [firstLine];
-  const alignedLines: string[] = [firstLine];
-  const removedLens: number[] = [0];
-  let changed = false;
-  let prevBlank = false;
-  let lineIdx = 1;
-  let pos = firstNl + 1;
-
-  while (pos <= src.length) {
-    const nextNl = src.indexOf("\n", pos);
-    const line = nextNl === -1 ? src.slice(pos) : src.slice(pos, nextNl);
-    const ctxLineIdx = slice.startLine + lineIdx;
-    const hadMarker = slice.ctx.lineHadMarker
-      ? (slice.ctx.lineHadMarker[ctxLineIdx] ?? true)
-      : true;
-    let removed = 0;
-    if (hadMarker) {
-      while (removed < stripCols && line.charCodeAt(removed) === 32) {
-        removed += 1;
-      }
-    }
-    const aligned = removed > 0 ? line.slice(removed) : line;
-    if (removed > 0) {
-      changed = true;
-    }
-
-    srcLines.push(line);
-    alignedLines.push(aligned);
-    removedLens.push(removed);
-
-    const isBlank = BLANK_LINE_RE.test(aligned);
-    if (
-      prevBlank &&
-      !isBlank &&
-      countIndentColumns(aligned, 0) < 2 &&
-      !LIST_LINE_START_RE.test(aligned)
-    ) {
-      break;
-    }
-    prevBlank = isBlank;
-
-    if (nextNl === -1) {
-      break;
-    }
-    pos = nextNl + 1;
-    lineIdx += 1;
-  }
-
-  if (!changed) {
-    return null;
-  }
-  return {
-    alignedSrc: alignedLines.join("\n"),
-    alignedLines,
-    srcLines,
-    removedLens,
-  };
-}
-
-function getLineAt(src: string, targetLineIdx: number): string {
-  let pos = 0;
-  for (let i = 0; i < targetLineIdx; i += 1) {
-    const nl = src.indexOf("\n", pos);
-    if (nl === -1) return "";
-    pos = nl + 1;
-  }
-  const end = src.indexOf("\n", pos);
-  return end === -1 ? src.slice(pos) : src.slice(pos, end);
-}
-
-/**
- * 按移除前缀长度将 `defaultList` 基于对齐输入消费出的 `raw` 换回原 `src` 消费边界，
- * 确保 `blockTokens` 切片未消费的后续块（如标题、段落、下一个扩展）不错位。
- */
-function mapAlignedListRawToSrc(
-  alignedRaw: string,
-  srcLines: readonly string[],
-  removedLens: readonly number[],
-): string {
-  const rawLines = alignedRaw.split("\n");
-  const lastIdx = rawLines.length - 1;
-  if (lastIdx === 0) {
-    return alignedRaw;
-  }
-  const lastConsumedLen = removedLens[lastIdx]! + rawLines[lastIdx]!.length;
-  return `${srcLines.slice(0, lastIdx).join("\n")}\n${srcLines[lastIdx]!.slice(0, lastConsumedLen)}`;
-}
-
-/**
- * 将同线触发 `list` 的逐个 `list_item.raw` 映回剥离引文标记后的作者源码（`firstRawRest` / `rawRestLines`），
- * 避免 `>TAB` 虚拟空格泄漏到 `list_item.raw`，同时保留 `> 空格+TAB` 续行中的真实前导 Tab。
- */
-function restoreInlineResumeListItemRaws(
-  items: Tokens.ListItem[],
-  slice: ResolvedContextSlice,
-  src: string,
-  alignedLines?: readonly string[],
-): void {
-  let curLine = 0;
-  for (let idx = 0; idx < items.length; idx += 1) {
-    const item = items[idx]!;
-    const endsWithNewline = item.raw.endsWith("\n");
-    const itemRawLines = endsWithNewline ? item.raw.slice(0, -1).split("\n") : item.raw.split("\n");
-    const lineCount = itemRawLines.length;
-    const mappedLines: string[] = [];
-
-    for (let rel = 0; rel < lineCount; rel += 1) {
-      const lineIdx = curLine + rel;
-      const authorLine =
-        lineIdx === 0
-          ? slice.firstRawRest
-          : (slice.ctx.rawRestLines[slice.startLine + lineIdx] ?? itemRawLines[rel]!);
-      if (rel === lineCount - 1 && !endsWithNewline) {
-        const alignedLine =
-          (alignedLines ? alignedLines[lineIdx] : getLineAt(src, lineIdx)) ?? itemRawLines[rel]!;
-        const trimmedTail = Math.max(0, alignedLine.length - itemRawLines[rel]!.length);
-        mappedLines.push(
-          trimmedTail > 0 && trimmedTail <= authorLine.length
-            ? authorLine.slice(0, authorLine.length - trimmedTail)
-            : authorLine,
-        );
-      } else {
-        mappedLines.push(authorLine);
-      }
-    }
-
-    item.raw = endsWithNewline ? `${mappedLines.join("\n")}\n` : mappedLines.join("\n");
-    curLine += lineCount;
-  }
-}
-
-/**
  * 仅对含 Tab 或继承非零列偏移的引文运行的按行源码映射协调器：
  * 保持普通引文走 Marked 原路径，对显式标记与懒续行分支复用现有 `blockTokens`/`list`/`blockquote`，
  * 并确保消耗判断长度与公开 `raw`/`text` 严格分离。
@@ -703,6 +557,7 @@ function tokenizeTabBlockquote(
   tokenizer: Tokenizer,
   rawLinesAll: readonly string[],
   parentSlice: ResolvedContextSlice | null,
+  alignedSrcLines?: readonly string[],
 ): Tokens.Blockquote {
   ensureTabLexerWrappers(tokenizer.lexer);
   const stack = getContextStack(tokenizer);
@@ -832,7 +687,7 @@ function tokenizeTabBlockquote(
       .slice(0, consumedEnd)
       .map((line) => line.sourceLine)
       .join("\n");
-    const internalRaw = rawLinesAll.slice(0, consumedEnd).join("\n");
+    const internalRaw = (alignedSrcLines ?? rawLinesAll).slice(0, consumedEnd).join("\n");
     const text = mappedLines
       .slice(0, consumedEnd)
       .map((line) => line.rawRest)
@@ -846,12 +701,7 @@ function tokenizeTabBlockquote(
     };
 
     if (parentSlice) {
-      let pending = pendingTokenRawRestores.get(tokenizer);
-      if (!pending) {
-        pending = [];
-        pendingTokenRawRestores.set(tokenizer, pending);
-      }
-      pending.push({ token: result, publicRaw });
+      queuePendingTokenRawRestore(tokenizer, result, publicRaw);
     } else if (stackBaseLength === 0) {
       flushPendingTokenRawRestores(tokenizer);
     }
@@ -888,7 +738,7 @@ export function createCommonMarkTabExtension(
         return fixedText === token.text ? token : { ...token, text: fixedText };
       }
 
-      const { ctx, startLine, firstRawLine, firstColOffset } = slice;
+      const { firstRawLine, firstColOffset } = slice;
       if (countIndentColumns(firstRawLine, firstColOffset) < 4) {
         return undefined;
       }
@@ -897,9 +747,7 @@ export function createCommonMarkTabExtension(
       let lastContentLineIdx = -1;
       let endIdx = 0;
       for (let i = 0; i < expandedLines.length; i += 1) {
-        const rawLine =
-          i === 0 ? firstRawLine : (ctx.rawLines[startLine + i] ?? expandedLines[i] ?? "");
-        const colOffset = i === 0 ? firstColOffset : (ctx.lineOffsets[startLine + i] ?? 0);
+        const { rawLine, colOffset } = resolveSliceLine(slice, i, expandedLines[i] ?? "");
         if (BLANK_LINE_RE.test(rawLine)) {
           endIdx = i + 1;
           continue;
@@ -920,12 +768,11 @@ export function createCommonMarkTabExtension(
         endIdx < expandedLines.length ? expandedLines.slice(0, endIdx).join("\n") + "\n" : src;
       raw = rtrimIndentedCodeRaw(raw);
 
-      // 仅按 `raw` 实际消费的行数读取 `ctx.rawLines`，防止末尾 `\n` 拆出的空哨兵误读下一块首行
+      // 仅按 `raw` 实际消费的行数读取共享列/行视图，防止末尾 `\n` 拆出的空哨兵误读下一块首行
       const lineCount = countConsumedLines(raw);
       const bodyLines: string[] = [];
       for (let idx = 0; idx < lineCount; idx += 1) {
-        const rawLine = idx === 0 ? firstRawLine : (ctx.rawLines[startLine + idx] ?? "");
-        const colOffset = idx === 0 ? firstColOffset : (ctx.lineOffsets[startLine + idx] ?? 0);
+        const { rawLine, colOffset } = resolveSliceLine(slice, idx, "");
         bodyLines.push(stripColumnsUpTo(rawLine, 4, colOffset));
       }
       const text = raw.endsWith("\n") ? `${bodyLines.join("\n")}\n` : bodyLines.join("\n");
@@ -967,8 +814,7 @@ export function createCommonMarkTabExtension(
       const closePattern = fenceChar === "`" ? BACKTICK_CLOSE_RE : TILDE_CLOSE_RE;
       let closeRelIdx = -1;
       for (let relIdx = 1; relIdx < srcLines.length; relIdx += 1) {
-        const rawLine = ctx.rawLines[startLine + relIdx] ?? srcLines[relIdx] ?? "";
-        const colOffset = ctx.lineOffsets[startLine + relIdx] ?? 0;
+        const { rawLine, colOffset } = resolveSliceLine(slice, relIdx, srcLines[relIdx] ?? "");
         const indentCols = countIndentColumns(rawLine, colOffset);
         if (indentCols > 3) {
           continue;
@@ -983,13 +829,16 @@ export function createCommonMarkTabExtension(
       }
 
       const raw = closeRelIdx !== -1 ? srcLines.slice(0, closeRelIdx + 1).join("\n") : src;
-      const bodyEndRelIdx = closeRelIdx !== -1 ? closeRelIdx : srcLines.length;
-      const text = ctx.rawLines
-        .slice(startLine + 1, startLine + bodyEndRelIdx)
-        .map((line, offset) =>
-          stripColumnsUpTo(line, fenceIndent, ctx.lineOffsets[startLine + 1 + offset] ?? 0),
-        )
-        .join("\n");
+      const bodyEndRelIdx =
+        closeRelIdx !== -1
+          ? closeRelIdx
+          : Math.min(srcLines.length, ctx.rawLines.length - startLine);
+      const bodyLines: string[] = [];
+      for (let relIdx = 1; relIdx < bodyEndRelIdx; relIdx += 1) {
+        const { rawLine, colOffset } = resolveSliceLine(slice, relIdx, "");
+        bodyLines.push(stripColumnsUpTo(rawLine, fenceIndent, colOffset));
+      }
+      const text = bodyLines.join("\n");
 
       const lang = infoRaw
         ? infoRaw.trim().replace(this.rules.inline.anyPunctuation, "$1")
@@ -1018,8 +867,6 @@ export function createCommonMarkTabExtension(
       if (slice?.isInlineResume && !this.rules.block.list.test(src)) {
         return undefined;
       }
-      const aligned = slice?.isInlineResume ? alignInlineResumeListInput(src, slice) : null;
-      const listInput = aligned ? aligned.alignedSrc : src;
       let floors = listStackFloors.get(this);
       if (!floors) {
         floors = [];
@@ -1028,13 +875,25 @@ export function createCommonMarkTabExtension(
       // 隔离 list_item 内部解析，防止 item.text 与外层 quote 上下文尾缀巧合匹配
       floors.push(stack.length);
       try {
-        const token = defaultList.call(this, listInput);
+        const runResult = runWithAlignedInlineResume(
+          src,
+          slice,
+          (alignedLine, prevBlank, isBlank) =>
+            prevBlank &&
+            !isBlank &&
+            countIndentColumns(alignedLine, 0) < 2 &&
+            !LIST_LINE_START_RE.test(alignedLine),
+          (listInput) => defaultList.call(this, listInput),
+        );
+        const token = runResult?.token;
         if (token && slice) {
-          if (aligned) {
-            token.raw = mapAlignedListRawToSrc(token.raw, aligned.srcLines, aligned.removedLens);
-          }
           if (slice.isInlineResume) {
-            restoreInlineResumeListItemRaws(token.items, slice, src, aligned?.alignedLines);
+            restoreInlineResumeListItemRaws(
+              token.items,
+              slice,
+              src,
+              runResult?.aligned?.alignedLines,
+            );
           }
           tokenStartLines.set(token as Token, slice.ctx.baseLine + slice.startLine);
           if (slice.isInlineResume) {
@@ -1055,8 +914,20 @@ export function createCommonMarkTabExtension(
     blockquote(src: string) {
       onBlockStart(this);
       const parentSlice = resolveContextSliceForSrc(this, src);
+      const firstNl = src.indexOf("\n");
+      const firstLine = firstNl === -1 ? src : src.slice(0, firstNl);
+      const aligned =
+        parentSlice?.isInlineResume && BLOCKQUOTE_LEADING_MARKER_RE.test(firstLine)
+          ? alignInlineResumeInput(
+              src,
+              parentSlice,
+              (alignedLine, prevBlank, isBlank) =>
+                prevBlank && !isBlank && !BLOCKQUOTE_LEADING_MARKER_RE.test(alignedLine),
+            )
+          : null;
+      const blockquoteInput = aligned ? aligned.alignedSrc : src;
 
-      const match = this.rules.block.blockquote.exec(src);
+      const match = this.rules.block.blockquote.exec(blockquoteInput);
       if (!match) return false;
 
       let hasParentShift = false;
@@ -1077,19 +948,60 @@ export function createCommonMarkTabExtension(
         if (!parentSlice) {
           return false;
         }
-        const token = defaultBlockquote.call(this, src);
+        const token = defaultBlockquote.call(this, blockquoteInput);
         if (token) {
+          if (aligned) {
+            const publicRaw = token.raw;
+            token.raw = mapAlignedRawToSrc(publicRaw, aligned.srcLines, aligned.removedLens);
+            queuePendingTokenRawRestore(this, token, publicRaw);
+          }
           tokenStartLines.set(token, parentSlice.ctx.baseLine + parentSlice.startLine);
         }
         return token;
       }
 
       const rawLinesAll = match[0].replace(/\n+$/, "").split("\n");
-      const token = tokenizeTabBlockquote(this, rawLinesAll, parentSlice);
+      const token = tokenizeTabBlockquote(this, rawLinesAll, parentSlice, aligned?.srcLines);
       if (parentSlice) {
         tokenStartLines.set(token, parentSlice.ctx.baseLine + parentSlice.startLine);
       }
       return token;
+    },
+
+    html(src: string) {
+      onBlockStart(this);
+      const slice = resolveContextSliceForSrc(this, src);
+      if (!slice?.isInlineResume || !HTML_LINE_START_RE.test(src)) {
+        return false;
+      }
+      const runResult = runWithAlignedInlineResume(
+        src,
+        slice,
+        () => false,
+        (alignedInput) => defaultHtml.call(this, alignedInput),
+      );
+      if (!runResult) {
+        return false;
+      }
+      if (runResult.aligned) {
+        queuePendingTokenRawRestore(this, runResult.token, runResult.alignedRaw);
+      }
+      return runResult.token;
+    },
+
+    table(src: string) {
+      onBlockStart(this);
+      const slice = resolveContextSliceForSrc(this, src);
+      if (!slice?.isInlineResume || !src.includes("\n")) {
+        return false;
+      }
+      const runResult = runWithAlignedInlineResume(
+        src,
+        slice,
+        (_alignedLine, _prevBlank, isBlank) => isBlank,
+        (alignedInput) => defaultTable.call(this, alignedInput),
+      );
+      return runResult?.token ?? false;
     },
 
     paragraph(src: string) {
@@ -1107,7 +1019,16 @@ export function createCommonMarkTabExtension(
       return registerTabBlockquoteInline(
         this,
         src,
-        (input) => defaultLheading.call(this, input),
+        (input) => {
+          const slice = resolveContextSliceForSrc(this, input);
+          const runResult = runWithAlignedInlineResume(
+            input,
+            slice,
+            (_alignedLine, _prevBlank, isBlank) => isBlank,
+            (alignedInput) => defaultLheading.call(this, alignedInput),
+          );
+          return runResult?.token;
+        },
         1,
       );
     },

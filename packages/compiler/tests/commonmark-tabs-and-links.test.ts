@@ -53,6 +53,13 @@ function normalizeStructuralHtml(html: string): string {
   return normalized;
 }
 
+function quotePrefixedBlock(extOpen: string, prefix: string, tail: string): string {
+  return `${extOpen
+    .split("\n")
+    .map((line) => `${prefix}${line}`)
+    .join("\n")}${tail}`;
+}
+
 describe("CommonMark 0.31.2 §2.2 Tabs (#1–#11) 与引文/代码缩进边界", () => {
   const TAB_SPEC_CASES: ReadonlyArray<{
     readonly example: number;
@@ -1341,7 +1348,11 @@ describe("Tab 引文内 math_block / directive_container 边界与源码映射",
     const codespanTailHtml = renderStaticHtml(">\t$$\n>\tx\n>\t$$`code\n>\t  bar`\n", {
       includeMarkers: false,
     }).html;
-    expect(codespanTailHtml).toContain("<code>code     bar</code>");
+    const plainCodespanTailHtml = renderStaticHtml("> $$\n> x\n> $$`code\n>   bar`\n", {
+      includeMarkers: false,
+    }).html;
+    expect(codespanTailHtml).toContain("<code>code   bar</code>");
+    expect(codespanTailHtml).toBe(plainCodespanTailHtml);
 
     // 3. 嵌套作用域：双层引文、directive 容器内部及 list_item 内均保持严格对齐，且 4+ 列闭合行仍拒收
     const nestedQuoteMath = compileToTokens(">>\t$$\n>>\tx\n>>\t$$extra\n>>\t$$\n")
@@ -1598,6 +1609,305 @@ describe("Tab 引文内 math_block / directive_container 边界与源码映射",
     ).tokens[0] as BlockquoteToken;
     expect(trailingMathBq.tokens?.map((t) => t.type)).toEqual(["math_block", "list", "math_block"]);
     expect(trailingMathBq.tokens?.[2]).toMatchObject({ type: "math_block", math: "y" });
+  });
+
+  it("闭合行同线开启多行缩进代码、0/3列围栏、嵌套引文与跨行 codespan 在 $$ / ::: × >\\t / > \\t 下与普通引文一致且后续块保持原列", () => {
+    const extensions = [
+      { name: "math", open: "$$\nx\n$$", firstType: "math_block" },
+      { name: "directive", open: ":::tip t\nbody\n:::", firstType: "callout" },
+    ] as const;
+
+    for (const ext of extensions) {
+      // 1. 多行缩进代码块：4 列续行（code\nmore）、6 列续行（code\n  more）、真实 Tab 与不足 4 列后续段落
+      for (const prefix of [">\t", "> \t"] as const) {
+        const indented4Plain = quotePrefixedBlock(ext.open, "> ", "    code\n>     more\n");
+        const indented4Tab = quotePrefixedBlock(ext.open, prefix, `    code\n${prefix}    more\n`);
+        expect(renderStaticHtml(indented4Tab, { includeMarkers: false }).html).toBe(
+          renderStaticHtml(indented4Plain, { includeMarkers: false }).html,
+        );
+        const indented4Bq = compileToTokens(indented4Tab).tokens[0] as BlockquoteToken;
+        expect(indented4Bq.tokens?.[1]).toMatchObject({
+          type: "code_block",
+          code: "code\nmore",
+        });
+
+        const indented6Plain = quotePrefixedBlock(ext.open, "> ", "    code\n>       more\n");
+        const indented6Tab = quotePrefixedBlock(
+          ext.open,
+          prefix,
+          `    code\n${prefix}      more\n`,
+        );
+        expect(renderStaticHtml(indented6Tab, { includeMarkers: false }).html).toBe(
+          renderStaticHtml(indented6Plain, { includeMarkers: false }).html,
+        );
+        const indented6Bq = compileToTokens(indented6Tab).tokens[0] as BlockquoteToken;
+        expect(indented6Bq.tokens?.[1]).toMatchObject({
+          type: "code_block",
+          code: "code\n  more",
+        });
+
+        // 真实 Tab：续行 `\tmore` 恰好 4 列剥完；`    \tmore` 保留正文中真实 `\t`；`  \tmore` 在 col 4 展开为 4 列
+        const realTabExact = quotePrefixedBlock(ext.open, prefix, `    code\n${prefix}\tmore\n`);
+        expect(
+          (compileToTokens(realTabExact).tokens[0] as BlockquoteToken).tokens?.[1],
+        ).toMatchObject({
+          type: "code_block",
+          code: "code\nmore",
+        });
+
+        const realTabPreserved = quotePrefixedBlock(
+          ext.open,
+          prefix,
+          `    code\n${prefix}    \tmore\n`,
+        );
+        expect(
+          (compileToTokens(realTabPreserved).tokens[0] as BlockquoteToken).tokens?.[1],
+        ).toMatchObject({
+          type: "code_block",
+          code: "code\n\tmore",
+        });
+
+        const mixedSpaceTab = quotePrefixedBlock(ext.open, prefix, `    code\n${prefix}  \tmore\n`);
+        expect(
+          (compileToTokens(mixedSpaceTab).tokens[0] as BlockquoteToken).tokens?.[1],
+        ).toMatchObject({
+          type: "code_block",
+          code: "code\nmore",
+        });
+
+        // 真实额外缩进 + 后续不足 4 列的段落（`> para` / `>\t para` 均输出 `<p>para</p>`）
+        const trailingParaPlain = quotePrefixedBlock(
+          ext.open,
+          "> ",
+          "    code\n>       more\n> para\n",
+        );
+        const trailingParaMd = quotePrefixedBlock(
+          ext.open,
+          prefix,
+          `    code\n${prefix}      more\n${prefix} para\n`,
+        );
+        expect(renderStaticHtml(trailingParaMd, { includeMarkers: false }).html).toBe(
+          renderStaticHtml(trailingParaPlain, { includeMarkers: false }).html,
+        );
+        const trailingParaBq = compileToTokens(trailingParaMd).tokens[0] as BlockquoteToken;
+        expect(trailingParaBq.tokens?.map((t) => t.type)).toEqual([
+          ext.firstType,
+          "code_block",
+          "paragraph",
+        ]);
+        expect(trailingParaBq.tokens?.[1]).toMatchObject({
+          type: "code_block",
+          code: "code\n  more\n",
+        });
+        expect(trailingParaBq.tokens?.[2]).toMatchObject({
+          type: "paragraph",
+          text: prefix === "> \t" ? "\t para" : " para",
+        });
+        expect(renderStaticHtml(trailingParaMd, { includeMarkers: false }).html).toContain(
+          "<p>para</p>",
+        );
+      }
+
+      // 闭合定界符前再带 1 实空格（基线 3）：续行 1+4 实空格得 code\nmore，
+      // 后续 `>\t \tpara` 相对基线 3 在 col 5->8 仅 3 列而断开首个代码块，并作为后续独立块按原列（col 2->8 共 6 列）进入第二个代码块 `"  para"`；
+      // 真正不足 4 列的 `>\t para`（3 列）则正常成为段落。
+      const extraIndentCodeMd = quotePrefixedBlock(
+        ext.open,
+        ">\t ",
+        "    code\n>\t     more\n>\t \tpara\n",
+      );
+      const extraIndentCodeBq = compileToTokens(extraIndentCodeMd).tokens[0] as BlockquoteToken;
+      expect(extraIndentCodeBq.tokens?.map((t) => t.type)).toEqual([
+        ext.firstType,
+        "code_block",
+        "code_block",
+      ]);
+      expect(extraIndentCodeBq.tokens?.[1]).toMatchObject({
+        type: "code_block",
+        code: "code\nmore\n",
+      });
+      expect(extraIndentCodeBq.tokens?.[2]).toMatchObject({
+        type: "code_block",
+        code: "  para",
+      });
+
+      const extraIndentThenParaMd = quotePrefixedBlock(
+        ext.open,
+        ">\t ",
+        "    code\n>\t     more\n>\t para\n",
+      );
+      const extraIndentThenParaBq = compileToTokens(extraIndentThenParaMd)
+        .tokens[0] as BlockquoteToken;
+      expect(extraIndentThenParaBq.tokens?.map((t) => t.type)).toEqual([
+        ext.firstType,
+        "code_block",
+        "paragraph",
+      ]);
+      expect(extraIndentThenParaBq.tokens?.[1]).toMatchObject({
+        type: "code_block",
+        code: "code\nmore\n",
+      });
+      expect(renderStaticHtml(extraIndentThenParaMd, { includeMarkers: false }).html).toContain(
+        "<p>para</p>",
+      );
+
+      // 2. 0 列与 3 列同线围栏代码块（含真实 Tab、闭合、后续段落与后续嵌套引文）
+      for (const prefix of [">\t", "> \t"] as const) {
+        const fence0Plain = quotePrefixedBlock(ext.open, "> ", "```\n>   code\n> ```\n> after\n");
+        const fence0Tab = quotePrefixedBlock(
+          ext.open,
+          prefix,
+          `\`\`\`\n${prefix}  code\n${prefix}\`\`\`\n${prefix}after\n`,
+        );
+        expect(renderStaticHtml(fence0Tab, { includeMarkers: false }).html).toBe(
+          renderStaticHtml(fence0Plain, { includeMarkers: false }).html,
+        );
+        const fence0Bq = compileToTokens(fence0Tab).tokens[0] as BlockquoteToken;
+        expect(fence0Bq.tokens?.map((t) => t.type)).toEqual([
+          ext.firstType,
+          "code_block",
+          "paragraph",
+        ]);
+        expect(fence0Bq.tokens?.[1]).toMatchObject({ type: "code_block", code: "  code" });
+        expect(renderStaticHtml(fence0Tab, { includeMarkers: false }).html).toContain(
+          "<p>after</p>",
+        );
+
+        const fence3Plain = quotePrefixedBlock(
+          ext.open,
+          "> ",
+          "   ```\n>    code\n>    ```\n> > nested\n",
+        );
+        const fence3Tab = quotePrefixedBlock(
+          ext.open,
+          prefix,
+          `   \`\`\`\n${prefix}   code\n${prefix}   \`\`\`\n${prefix}> nested\n`,
+        );
+        expect(renderStaticHtml(fence3Tab, { includeMarkers: false }).html).toBe(
+          renderStaticHtml(fence3Plain, { includeMarkers: false }).html,
+        );
+        const fence3Bq = compileToTokens(fence3Tab).tokens[0] as BlockquoteToken;
+        expect(fence3Bq.tokens?.map((t) => t.type)).toEqual([
+          ext.firstType,
+          "code_block",
+          "blockquote",
+        ]);
+        expect(fence3Bq.tokens?.[1]).toMatchObject({ type: "code_block", code: "code" });
+        expect((fence3Bq.tokens?.[2] as BlockquoteToken | undefined)?.tokens?.[0]).toMatchObject({
+          type: "paragraph",
+          text: "nested",
+        });
+
+        // 3 列围栏内真实 Tab（`\tcode` 在 col 4 展开后剥 3 列余 1 空格；4 列空格+``` 不应提前闭合）
+        const fence3TabBodyMd = quotePrefixedBlock(
+          ext.open,
+          prefix,
+          `   \`\`\`\n${prefix}\tcode\n${prefix}    \`\`\`\n${prefix}   \`\`\`\n`,
+        );
+        const fence3TabBodyBq = compileToTokens(fence3TabBodyMd).tokens[0] as BlockquoteToken;
+        expect(fence3TabBodyBq.tokens?.map((t) => t.type)).toEqual([ext.firstType, "code_block"]);
+        expect(fence3TabBodyBq.tokens?.[1]).toMatchObject({
+          type: "code_block",
+          code: " code\n ```",
+        });
+      }
+
+      // 3. 嵌套 blockquote：同线 `   > nested` 接 `   > more` 保持为单个嵌套块（而非第二行退化成字面 `> more`），
+      // 嵌套块内部空行 `   >` 也保持两段同属该嵌套块
+      for (const prefix of [">\t", "> \t"] as const) {
+        const nestedPlain = quotePrefixedBlock(
+          ext.open,
+          "> ",
+          "   > nested\n>    > more\n>    >\n>    > para2\n",
+        );
+        const nestedTab = quotePrefixedBlock(
+          ext.open,
+          prefix,
+          `   > nested\n${prefix}   > more\n${prefix}   >\n${prefix}   > para2\n`,
+        );
+        expect(renderStaticHtml(nestedTab, { includeMarkers: false }).html).toBe(
+          renderStaticHtml(nestedPlain, { includeMarkers: false }).html,
+        );
+        const nestedOuter = compileToTokens(nestedTab).tokens[0] as BlockquoteToken;
+        expect(nestedOuter.tokens?.map((t) => t.type)).toEqual([ext.firstType, "blockquote"]);
+        const nestedInner = nestedOuter.tokens?.[1] as BlockquoteToken;
+        expect(nestedInner.tokens?.map((t) => t.type)).toEqual(["paragraph", "paragraph"]);
+        expect(nestedInner.tokens?.[0]).toMatchObject({ type: "paragraph", text: "nested\nmore" });
+        expect(nestedInner.tokens?.[1]).toMatchObject({ type: "paragraph", text: "para2" });
+      }
+
+      // 嵌套 blockquote 结束后，后续独立块仍按原 `>\t` 列解析（`>\t  code_after` 为 4 列缩进代码）
+      const nestedThenCodeMd = quotePrefixedBlock(
+        ext.open,
+        ">\t",
+        "   > nested\n>\t   > more\n>\n>\t  code_after\n",
+      );
+      const nestedThenCodeBq = compileToTokens(nestedThenCodeMd).tokens[0] as BlockquoteToken;
+      expect(nestedThenCodeBq.tokens?.map((t) => t.type)).toEqual([
+        ext.firstType,
+        "blockquote",
+        "code_block",
+      ]);
+      expect(nestedThenCodeBq.tokens?.[2]).toMatchObject({
+        type: "code_block",
+        code: "code_after",
+      });
+
+      // 4. 同线段落跨行 codespan：``a `one`` + 5 实空格 + ``two` `` 保持 6 空格（非 8 空格）
+      for (const prefix of [">\t", "> \t"] as const) {
+        const codespanPlain = quotePrefixedBlock(ext.open, "> ", "a `one\n>      two`\n");
+        const codespanTab = quotePrefixedBlock(ext.open, prefix, `a \`one\n${prefix}     two\`\n`);
+        const plainHtml = renderStaticHtml(codespanPlain, { includeMarkers: false }).html;
+        const tabHtml = renderStaticHtml(codespanTab, { includeMarkers: false }).html;
+        expect(tabHtml).toContain("<code>one      two</code>");
+        expect(tabHtml).toBe(plainHtml);
+      }
+
+      // codespan 内真实 Tab（保留作者 Tab）与懒续行混合
+      const codespanRealTabMd = quotePrefixedBlock(ext.open, ">\t", "a `one\n>\t\ttwo`\n");
+      expect(renderStaticHtml(codespanRealTabMd, { includeMarkers: false }).html).toContain(
+        "<code>one \ttwo</code>",
+      );
+      const codespanLazyMd = quotePrefixedBlock(ext.open, ">\t", "a `one\n>\t     two\n  three`\n");
+      expect(renderStaticHtml(codespanLazyMd, { includeMarkers: false }).html).toContain(
+        "<code>one      two   three</code>",
+      );
+
+      // 5. 同线 Setext 标题、GFM 表格与双层 `>>\t` 嵌套作用域
+      const lheadingTabMd = quotePrefixedBlock(ext.open, ">\t", "title\n>\t   ===\n");
+      expect(renderStaticHtml(lheadingTabMd, { includeMarkers: false }).html).toContain(
+        ">title</h1>",
+      );
+      const tablePlainMd = quotePrefixedBlock(
+        ext.open,
+        "> ",
+        "   | a | b |\n>    | - | - |\n>    | 1 | 2 |\n",
+      );
+      const tableTabMd = quotePrefixedBlock(
+        ext.open,
+        ">\t",
+        "   | a | b |\n>\t   | - | - |\n>\t   | 1 | 2 |\n",
+      );
+      expect(renderStaticHtml(tableTabMd, { includeMarkers: false }).html).toBe(
+        renderStaticHtml(tablePlainMd, { includeMarkers: false }).html,
+      );
+    }
+
+    const doubleQuoteFenceMd = ">>\t$$\n>>\tx\n>>\t$$   ```\n>>\t   code\n>>\t   ```\n";
+    const doubleQuoteOuter = compileToTokens(doubleQuoteFenceMd).tokens[0] as BlockquoteToken;
+    const doubleQuoteInner = doubleQuoteOuter.tokens?.[0] as BlockquoteToken;
+    expect(doubleQuoteInner.tokens?.map((t) => t.type)).toEqual(["math_block", "code_block"]);
+    expect(doubleQuoteInner.tokens?.[1]).toMatchObject({ type: "code_block", code: "code" });
+
+    // 顶层与普通引文不回归
+    expect(renderStaticHtml("$$\nx\n$$    code\n    more\n", { includeMarkers: false }).html).toBe(
+      renderStaticHtml("$$\nx\n$$\n\n    code\n    more\n", { includeMarkers: false }).html,
+    );
+    expect(
+      stripHljsPreserveWhitespace(
+        renderStaticHtml("> $$\n> x\n> $$    code\n>     more\n", { includeMarkers: false }).html,
+      ),
+    ).toContain("<pre><code>code\nmore</code></pre>");
   });
 
   it("千行以上 Tab 引文普通段落、有效与未闭合扩展保持线性时间，不出现二次扫描退化", () => {
