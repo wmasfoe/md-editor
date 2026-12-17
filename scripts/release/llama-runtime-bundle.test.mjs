@@ -444,6 +444,8 @@ test("independent runtime release workflow builds on four native runners and pub
     publishBlock,
     /if: github\.event_name == 'workflow_dispatch' && inputs\.publish == true && inputs\.runtime_version != '' && inputs\.llama_cpp_tag != ''/u,
   );
+  assert.match(publishBlock, /concurrency:\n\s+group: release-local-ai-runtime-publish/u);
+  assert.match(publishBlock, /concurrency:[\s\S]*?cancel-in-progress: false/u);
   for (const jobId of [
     "build-macos",
     "build-linux-x64",

@@ -188,6 +188,10 @@ jobs:
     name: Publish runtime manifest and archives
     # 仅手动触发、显式开启 publish 且发布输入齐全时才签名/上传 R2；PR 与 dry-run 只跑构建校验。
     if: github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.runtime_version != '' && inputs.llama_cpp_tag != ''
+    # 固定并发组，避免不同 ref 的发布 job 同时写同一 R2 manifest/归档。
+    concurrency:
+      group: release-local-ai-runtime-publish
+      cancel-in-progress: false
     needs:
       - build-macos
       - build-linux-x64
