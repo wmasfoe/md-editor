@@ -116,13 +116,73 @@ test("ignores blank authentication environment values", () => {
   );
 });
 
-test("release workflow grants id-token write and does not pass static npm tokens", () => {
-  const workflow = readFileSync(
+function readReleaseWorkflow() {
+  return readFileSync(
     new URL("../../.github/workflows/release-npm-packages.yml", import.meta.url),
     "utf8",
   );
+}
+
+function getChangesetsActionBlock(workflow) {
+  const lines = workflow.split("\n");
+  const usesIndex = lines.findIndex((line) => /^\s+uses:\s*changesets\/action@/.test(line));
+  assert.notEqual(usesIndex, -1, "workflow 缺少 changesets/action 步骤");
+  const usesIndent = lines[usesIndex].match(/^(\s*)/)[1].length;
+  const block = [];
+  for (let index = usesIndex; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (index > usesIndex) {
+      if (/^\S/.test(line)) break;
+      const lineIndent = line.match(/^(\s*)/)[1].length;
+      if (/^\s*-\s+name:/.test(line) && lineIndent < usesIndent) break;
+    }
+    block.push(line);
+  }
+  return block.join("\n");
+}
+
+test("release workflow grants id-token write and does not pass static npm tokens", () => {
+  const workflow = readReleaseWorkflow();
+  assert.match(workflow, /^\s+contents:\s*write\s*$/m);
+  assert.match(workflow, /^\s+pull-requests:\s*write\s*$/m);
   assert.match(workflow, /^\s+id-token:\s*write\s*$/m);
-  assert.match(workflow, /^\s+GITHUB_TOKEN:\s*\$\{\{\s*secrets\.GITHUB_TOKEN\s*\}\}\s*$/m);
   assert.doesNotMatch(workflow, /^\s*(?:NPM_TOKEN|NODE_AUTH_TOKEN):/m);
   assert.doesNotMatch(workflow, /secrets\.NPM_TOKEN/);
+});
+
+test("release workflow pins changesets/action v2.2.0 with v2 input names", () => {
+  const workflow = readReleaseWorkflow();
+  const actionBlock = getChangesetsActionBlock(workflow);
+  assert.match(workflow, /^\s+uses:\s*changesets\/action@v2\.2\.0\s*$/m);
+  assert.doesNotMatch(workflow, /uses:\s*changesets\/action@(?!v2\.2\.0\b)/);
+
+  assert.match(actionBlock, /^\s+version-script:\s*pnpm changeset:version\s*$/m);
+  assert.match(actionBlock, /^\s+publish-script:\s*pnpm release:packages\s*$/m);
+  assert.match(actionBlock, /^\s+pr-title:\s*"chore\(release\): version npm packages"\s*$/m);
+  assert.match(actionBlock, /^\s+commit-message:\s*"chore\(release\): version npm packages"\s*$/m);
+  assert.match(actionBlock, /^\s+create-github-releases:\s*true\s*$/m);
+  assert.match(actionBlock, /^\s+push-git-tags:\s*true\s*$/m);
+  assert.match(actionBlock, /^\s+push-with-git-cli:\s*true\s*$/m);
+  assert.match(actionBlock, /^\s+github-token:\s*\$\{\{\s*secrets\.GITHUB_TOKEN\s*\}\}\s*$/m);
+
+  // v2 遇到旧输入名会直接失败，且不再从 GITHUB_TOKEN env 读取 token（与输入不一致会报错）。
+  for (const legacyInput of [
+    "publish",
+    "version",
+    "title",
+    "commit",
+    "branch",
+    "prDraft",
+    "createGithubReleases",
+    "commitMode",
+    "commit-mode",
+    "setupGitUser",
+  ]) {
+    assert.doesNotMatch(
+      actionBlock,
+      new RegExp(`^\\s+${legacyInput}:`, "m"),
+      `workflow 仍在使用 changesets/action v1 输入名: ${legacyInput}`,
+    );
+  }
+  assert.doesNotMatch(actionBlock, /^\s+GITHUB_TOKEN:/m);
 });

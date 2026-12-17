@@ -143,6 +143,9 @@ function run() {
   execFileSync("pnpm", ["verify:packages"], { cwd: root, stdio: "inherit", env: process.env });
 
   console.log("==> Publishing updated packages via Changesets...");
+  // Changesets v3 将 `git-tag` 等发布事件以 NDJSON 写入 CHANGESETS_OUTPUT 指向的文件；
+  // changesets/action v2 会为自定义 publish script 注入该变量，因此必须原样透传环境
+  // （同时保留 npm Trusted Publishing 依赖的 OIDC 环境变量）。
   execFileSync("pnpm", ["exec", "changeset", "publish"], {
     cwd: root,
     stdio: "inherit",

@@ -4,7 +4,9 @@
 
 ## 1. 方案背景与发布边界
 
-针对此前手动修改 `package.json`、手动撰写中英文 Changelog 并通过本地终端执行 `pnpm publish` 繁琐且易出错的问题，仓库采用 **Changesets (`@changesets/cli` + `changesets/action`)** 实现自动化版本管理。
+针对此前手动修改 `package.json`、手动撰写中英文 Changelog 并通过本地终端执行 `pnpm publish` 繁琐且易出错的问题，仓库采用 **Changesets (`@changesets/cli` v3 + `changesets/action@v2.2.0`)** 实现自动化版本管理。
+
+> **版本配套约束**：Changesets CLI v3 必须搭配 `changesets/action` v2（本仓库固定 `v2.2.0`）。`changesets/action@v1` 通过解析 publish 命令 stdout 中的旧版 `New tag: @pkg@version` 行判断已发布包，而 Changesets v3 不再输出该行，改为把 `git-tag` 等事件以 NDJSON 写入 `CHANGESETS_OUTPUT` 文件；继续使用 v1 会导致 action 认为没有发布任何包，不推送 git tag、不创建 GitHub Release，且 `published` 输出恒为 `false`。
 
 ### 适用包范围
 Changesets 仅接管对外发布的 **6 个公开核心子包**：
@@ -97,7 +99,12 @@ npm 自动发布使用 **Trusted Publishing（OIDC）**，不再需要长期有�
    * 合并后，流水线将自动执行：
      1. 产物构建与独立消费者打包验证（`pnpm verify:packages`）；
      2. 执行发布（`changeset publish` 通过 `pnpm publish` 上传至 npm registry，使用 OIDC Trusted Publishing，自动化脚本在 OIDC 环境下跳过 `npm whoami` 预检）；
-     3. 自动生成对应的 Git Tags（如 `@md-editor/editor@0.2.0`）。
+     3. Changesets v3 在本地创建 `@md-editor/<包>@<版本>` **annotated git tag**，`changesets/action` v2 读取 `CHANGESETS_OUTPUT` 事件后推送这些 tag，并自动创建同名 GitHub Release（Release 正文取对应版本 `CHANGELOG.md` 条目）；
+     4. 上述行为依赖 workflow 显式配置 `create-github-releases: true`、`push-git-tags: true` 与 `push-with-git-cli: true`：v1 默认通过 Git CLI 推送，v2 默认改用 GitHub API（只创建 lightweight ref，不保留 annotated tag），因此本仓库显式开启 `push-with-git-cli` 以保持既有行为与 annotated tag 语义。
+
+> **自定义 publish script 与 `CHANGESETS_OUTPUT`**：`changesets/action` v2 会为自定义 `publish-script`（本仓库为 `pnpm release:packages` → `scripts/packages/publish.mjs`）注入 `CHANGESETS_OUTPUT` 环境变量。脚本调用 `changeset publish` 时必须原样透传该变量（`scripts/packages/publish.mjs` 通过 `env: process.env` 继承全部环境变量），否则 Changesets v3 不会写出 `git-tag` 事件，action 只能告警且无法推送 tag 或创建 GitHub Release。
+
+> **凭证与输入名对照（v1 → v2）**：v2 通过 `github-token` 输入读取 token（未显式传入时默认 `${{ github.token }}`），不再从 workflow 的 `GITHUB_TOKEN` 环境变量读取；若 env 与输入值不一致会直接报错，因此本仓库在 `with` 中显式传 `github-token: ${{ secrets.GITHUB_TOKEN }}` 而不设置旧 env block。action 内部会把该 token 注入 version / publish 脚本的执行环境，并用它创建 Version PR、推送 tag 和创建 Release。其余输入名改为 `version-script`（原 `version`）、`publish-script`（原 `publish`）、`pr-title`（原 `title`）、`commit-message`（原 `commit`）；继续使用 v1 输入名会被 v2 直接拒绝。npm 发布仍走 OIDC Trusted Publishing，不配置 `NPM_TOKEN` / `NODE_AUTH_TOKEN`。
 
 ---
 
