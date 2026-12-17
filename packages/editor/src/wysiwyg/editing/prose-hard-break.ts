@@ -24,12 +24,10 @@
  * 段中 `Shift+Enter`（光标之后还有同段内容）不需要待处理状态：`\` 立刻就是真硬换行，
  * 一次事务写 `\` + 换行即可。
  *
- * 光标停在**已有软换行**（单个 LF）的行末时不能先写 `\`：那会把 `\` 与后面的空行拆成
- * 字面反斜杠。这里同样只插入一条裸换行、把新插入的换行登记成待处理边界，让原始 LF
- * 与被它分隔的后文留在原位；首字确认后再把 `\` 补到**新插入的**换行之前。
- *
- * 所有 `Shift+Enter` 换行事务都带 `scrollIntoView: true`：由 CodeMirror 自己的测量与
- * `nearest` 滚动策略在文档变化后露出新落点，不靠下一次键入或定时器补救。
+ * 光标停在**已有软换行**（单个 LF）行末时同样只插裸换行并登记待处理边界（保留原 LF 与后文），
+ * 首字确认后再把 `\` 补到**新插入的**换行之前。所有 `Shift+Enter` 换行事务都带
+ * `scrollIntoView: true`，由 CodeMirror 自己的测量与 `nearest` 滚动策略在文档变化后露出
+ * 新落点，不靠下一次键入或定时器补救。
  *
  * ## 为什么用 transactionFilter 而不是 inputHandler
  *
@@ -211,11 +209,13 @@ export function pendingProseHardBreak(state: EditorState): PendingProseHardBreak
 // 已确认硬换行（本模块写入的反斜杠）
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** 本模块写入的一条硬换行反斜杠：稳定身份 + 当前位置 + 所属段落起点。 */
+/** 本模块写入的一条硬换行反斜杠：稳定身份 + 当前位置 + 所属段落起点 + 同次创建的换行身份。 */
 export interface TrackedProseHardBreak {
   readonly id: symbol;
   readonly position: number;
   readonly paragraphFrom: number;
+  /** 同一次操作创建的换行位置；该换行被删除/替换后为 `null`（身份失效，不能当用户换行）。 */
+  readonly newline: number | null;
 }
 
 /** 登记已确认硬换行。位置 / 段落起点都是**结果文档**坐标。 */
@@ -225,6 +225,7 @@ export const markProseHardBreakEffect = StateEffect.define<readonly TrackedProse
       id: mark.id,
       position: changes.mapPos(mark.position, 1),
       paragraphFrom: changes.mapPos(mark.paragraphFrom, -1),
+      newline: mark.newline === null ? null : changes.mapPos(mark.newline, 1, MapMode.TrackAfter),
     })),
 });
 
@@ -247,14 +248,25 @@ export const trackedProseHardBreakField = StateField.define<readonly TrackedPros
     const state = transaction.state;
     const isBackslash = (mark: TrackedProseHardBreak): boolean =>
       state.sliceDoc(mark.position, mark.position + 1) === "\\";
+    const isLineBreak = (mark: TrackedProseHardBreak): boolean =>
+      mark.newline !== null &&
+      mark.newline >= 0 &&
+      mark.newline < state.doc.length &&
+      state.sliceDoc(mark.newline, mark.newline + 1) === PROSE_LINE_BREAK;
+    const normalize = (mark: TrackedProseHardBreak): TrackedProseHardBreak =>
+      isLineBreak(mark) || mark.newline === null ? mark : { ...mark, newline: null };
     const mapped = transaction.docChanged
       ? marks.map((mark) => ({
           id: mark.id,
           position: transaction.changes.mapPos(mark.position, 1),
           paragraphFrom: transaction.changes.mapPos(mark.paragraphFrom, -1),
+          newline:
+            mark.newline === null
+              ? null
+              : transaction.changes.mapPos(mark.newline, 1, MapMode.TrackAfter),
         }))
       : marks;
-    let next = mapped.filter((mark) => !removed.has(mark.id) && isBackslash(mark));
+    let next = mapped.filter((mark) => !removed.has(mark.id) && isBackslash(mark)).map(normalize);
     let changed = next.length !== marks.length || next.some((mark, i) => mark !== marks[i]);
     for (const effect of transaction.effects) {
       if (!effect.is(markProseHardBreakEffect)) {
@@ -264,7 +276,7 @@ export const trackedProseHardBreakField = StateField.define<readonly TrackedPros
         if (next.some((item) => item.id === mark.id) || !isBackslash(mark)) {
           continue;
         }
-        next = [...next, mark];
+        next = [...next, normalize(mark)];
         changed = true;
       }
     }
@@ -402,23 +414,77 @@ function markerWindow(doc: Text, position: number): { from: number; to: number }
   return { from: previous.from, to: doc.lineAt(position + 2).to };
 }
 
-/**
- * 回收失效标记：判据不再成立（续行被删空 / 续行变成了新块 / 反斜杠被挪出行尾）时，
- * 在**同一个事务**里删掉那个反斜杠，撤销一次就同时恢复。
- *
- * 只在改动触及标记所在两行时重算 —— 别的段落的键入不会触发片段解析。
- */
+/** 续行被删空后是否该恢复待输入边界：只认本模块创建的换行身份、空续行与位于行首的单光标。 */
+function pendingAfterContinuationCleared(
+  transaction: Transaction,
+  mark: TrackedProseHardBreak,
+  position: number,
+  paragraphFrom: number,
+  ranges: ReturnType<typeof changedRanges>,
+): { readonly newline: number; readonly paragraphFrom: number } | null {
+  const startDoc = transaction.startState.doc;
+  if (
+    mark.newline === null ||
+    mark.newline !== mark.position + 1 ||
+    startDoc.sliceString(mark.position, mark.newline + 1) !== `\\${PROSE_LINE_BREAK}`
+  ) {
+    return null;
+  }
+  const newline = transaction.changes.mapPos(mark.newline, 1, MapMode.TrackAfter);
+  const doc = transaction.newDoc;
+  if (
+    newline === null ||
+    newline !== position + 1 ||
+    doc.sliceString(newline, newline + 1) !== PROSE_LINE_BREAK
+  ) {
+    return null;
+  }
+  const continuation = doc.lineAt(newline + 1);
+  const selection = transaction.newSelection;
+  const atTarget =
+    continuation.from === newline + 1 &&
+    continuation.text.length === 0 &&
+    selection.ranges.length === 1 &&
+    selection.main.empty &&
+    selection.main.head === newline + 1;
+  const range = ranges[0];
+  const singleStart = transaction.startState.selection.ranges.length === 1 && ranges.length === 1;
+  if (!atTarget || !singleStart || !range) {
+    return null;
+  }
+  const startContinuation = startDoc.lineAt(mark.newline + 1);
+  if (
+    range.toA <= range.fromA ||
+    range.fromB !== range.toB ||
+    range.fromA <= mark.newline ||
+    startContinuation.from !== mark.newline + 1 ||
+    range.toA > startContinuation.to
+  ) {
+    return null;
+  }
+  return { newline, paragraphFrom };
+}
+
+/** 回收失效标记（续行删空 / 变新块 / 反斜杠失位）：同一事务删掉反斜杠并显式注销；若确属本模块
+ * 创建的硬换行被删空且光标在空续行行首，同一事务恢复待输入边界。只在改动触及标记两行时重算。 */
 function collectInvalidMarkerChanges(
   transaction: Transaction,
   marks: readonly TrackedProseHardBreak[],
-): { readonly changes: readonly PendingChange[]; readonly unmarked: readonly symbol[] } {
+  allowPendingRestore: boolean,
+): {
+  readonly changes: readonly PendingChange[];
+  readonly unmarked: readonly symbol[];
+  readonly pending: PendingProseHardBreak | null;
+} {
   const doc = transaction.newDoc;
   const ranges = changedRanges(transaction);
   const changes: PendingChange[] = [];
   const unmarked: symbol[] = [];
+  const healedPositions: number[] = [];
+  const pendingCandidates: Array<{ readonly newline: number; readonly paragraphFrom: number }> = [];
   for (const mark of marks) {
-    const position = transaction.changes.mapPos(mark.position, 1);
-    if (doc.sliceString(position, position + 1) !== "\\") {
+    const position = transaction.changes.mapPos(mark.position, 1, MapMode.TrackAfter);
+    if (position === null || doc.sliceString(position, position + 1) !== "\\") {
       continue; // 反斜杠已被本次改动删掉：字段会自发失联，无需再删字符。
     }
     const window = markerWindow(doc, position);
@@ -428,13 +494,35 @@ function collectInvalidMarkerChanges(
     }
     const paragraphFrom = transaction.changes.mapPos(mark.paragraphFrom, -1);
     if (!trackedMarkerStillFormsHardBreak(transaction.startState, doc, paragraphFrom, position)) {
-      changes.push({ from: position, to: position + 1 });
-      // 必须显式注销：字段丢标记是「自发清理」，不进历史；只有同一个事务里的 unmark
-      // 才能让 `invertedEffects` 在撤销时把标记登记回来（否则撤销后没人再回收它）。
+      // 追加 changes 是原文档坐标；原标记字符仍在该偏移，由合并事务映射到当前位置。
+      changes.push({ from: mark.position, to: mark.position + 1 });
       unmarked.push(mark.id);
+      healedPositions.push(position);
+      if (allowPendingRestore) {
+        const candidate = pendingAfterContinuationCleared(
+          transaction,
+          mark,
+          position,
+          paragraphFrom,
+          ranges,
+        );
+        if (candidate) {
+          pendingCandidates.push(candidate);
+        }
+      }
     }
   }
-  return { changes, unmarked };
+  let pending: PendingProseHardBreak | null = null;
+  if (pendingCandidates.length === 1) {
+    const candidate = pendingCandidates[0]!;
+    const deletedBefore = (position: number): number =>
+      healedPositions.filter((marker) => marker < position).length;
+    pending = {
+      newline: candidate.newline - deletedBefore(candidate.newline),
+      paragraphFrom: candidate.paragraphFrom - deletedBefore(candidate.paragraphFrom),
+    };
+  }
+  return { changes, unmarked, pending };
 }
 
 /**
@@ -478,6 +566,7 @@ export const proseHardBreakTransactionFilter: Extension = EditorState.transactio
               id: Symbol("prose-hard-break"),
               position: boundary.newline,
               paragraphFrom: transaction.changes.mapPos(boundary.paragraphFrom, -1),
+              newline: boundary.newline + 1,
             },
           ]),
           clearPendingProseHardBreakEffect.of(null),
@@ -488,10 +577,13 @@ export const proseHardBreakTransactionFilter: Extension = EditorState.transactio
     }
 
     if (!composing && marks.length > 0) {
-      const healed = collectInvalidMarkerChanges(transaction, marks);
+      const healed = collectInvalidMarkerChanges(transaction, marks, boundary === null);
       changes.push(...healed.changes);
       if (healed.unmarked.length > 0) {
         effects.push(unmarkProseHardBreakEffect.of(healed.unmarked));
+      }
+      if (healed.pending) {
+        effects.push(beginPendingProseHardBreakEffect.of(healed.pending));
       }
     }
 
@@ -568,6 +660,7 @@ export function insertProseHardBreak(view: EditorView): boolean {
           id: Symbol("prose-hard-break"),
           position: caret,
           paragraphFrom: paragraph.from,
+          newline: caret + 1,
         },
       ]),
       // 与其它 WYSIWYG 结构写入一致：显式进历史 + 显式授权保护层。
@@ -650,6 +743,7 @@ function commitPendingBoundary(view: EditorView, userEvent: string): boolean {
           id: Symbol("prose-hard-break"),
           position: boundary.newline,
           paragraphFrom: boundary.paragraphFrom,
+          newline: boundary.newline + 1,
         },
       ]),
       clearPendingProseHardBreakEffect.of(null),

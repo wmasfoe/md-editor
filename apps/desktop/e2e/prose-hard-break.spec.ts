@@ -936,4 +936,294 @@ test.describe("正文 Shift+Enter：软换行续写与长文光标可见性", ()
       writeEvidence(testInfo, scenario.key, evidence);
     });
   }
+
+  test("真实桌面文件桥：退格删空续行恢复待输入（单 LF 中文、撤销重做与保存重开）", async ({
+    page,
+  }, testInfo) => {
+    const tempPath = "/fixtures/prose-hard-break-caret-beta-backspace.md";
+    const otherPath = "/fixtures/prose-hard-break-caret-beta-backspace-other.md";
+    const documents = { [tempPath]: "甲\n乙", [otherPath]: "其他\n" };
+    await openFullApp(page);
+    await page.evaluate((docs) => {
+      window.__MD_EDITOR_E2E__!.setWorkspaceFiles(docs);
+    }, documents);
+    await page.evaluate((path) => window.__MD_EDITOR_E2E__!.openFixture(path), tempPath);
+    await expect.poll(() => readAppDoc(page, "app")).toBe("甲\n乙");
+
+    const head = (): Promise<number> =>
+      page.evaluate(() => window.__MD_EDITOR_E2E__!.getDiagnostics().renderer?.selectionHead ?? -1);
+    const persisted = (): Promise<string | null> =>
+      page.evaluate((path) => window.__MD_EDITOR_E2E__!.readPersistedMarkdown(path), tempPath);
+    const evidence: Record<string, unknown> = { tempPath, initial: await readAppDoc(page, "app") };
+
+    await setCaret(page, 1, "app");
+    await page.keyboard.press("Shift+Enter");
+    await expect.poll(() => readAppDoc(page, "app")).toBe("甲\n\n乙");
+    await expect.poll(head).toBe(2);
+    await page.waitForTimeout(120);
+    await settlePaint(page);
+    const afterShift = await readCaretGeometry(page);
+    evidence.afterShift = {
+      markdown: await readAppDoc(page, "app"),
+      head: await head(),
+      afterShift,
+    };
+
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.save());
+    await expect.poll(persisted).toBe("甲\n\n乙");
+
+    await page.keyboard.insertText("新");
+    await expect.poll(() => readAppDoc(page, "app")).toBe("甲\\\n新\n乙");
+    await expect.poll(head).toBe(4);
+    await page.waitForTimeout(650);
+    await page.keyboard.press("Backspace");
+    await expect.poll(() => readAppDoc(page, "app")).toBe("甲\n\n乙");
+    await expect.poll(head).toBe(2);
+    await settlePaint(page);
+    const afterDelete = await readCaretGeometry(page);
+    expect(
+      Math.abs((afterDelete.cursor?.top ?? -1) - (afterShift.cursor?.top ?? -2)),
+      "删空最后字后光标留在新行，不跳回上一行",
+    ).toBeLessThanOrEqual(1);
+    evidence.afterDelete = {
+      markdown: await readAppDoc(page, "app"),
+      head: await head(),
+      afterDelete,
+    };
+
+    await page.keyboard.press(UNDO_KEY);
+    await expect.poll(() => readAppDoc(page, "app")).toBe("甲\\\n新\n乙");
+    await expect.poll(head).toBe(4);
+    evidence.afterUndo = { markdown: await readAppDoc(page, "app"), head: await head() };
+    await page.keyboard.press(REDO_KEY);
+    await expect.poll(() => readAppDoc(page, "app")).toBe("甲\n\n乙");
+    await expect.poll(head).toBe(2);
+    evidence.afterRedo = { markdown: await readAppDoc(page, "app"), head: await head() };
+
+    await page.keyboard.insertText("改");
+    await expect.poll(() => readAppDoc(page, "app")).toBe("甲\\\n改\n乙");
+    await expect.poll(head).toBe(4);
+    await page.keyboard.press("Backspace");
+    await expect.poll(() => readAppDoc(page, "app")).toBe("甲\n\n乙");
+    await expect.poll(head).toBe(2);
+    await page.keyboard.press("Backspace");
+    await expect.poll(() => readAppDoc(page, "app")).toBe("甲\n乙");
+    await expect.poll(head).toBe(1);
+    evidence.afterCancel = { markdown: await readAppDoc(page, "app"), head: await head() };
+
+    await page.keyboard.press("Shift+Enter");
+    await expect.poll(() => readAppDoc(page, "app")).toBe("甲\n\n乙");
+    await page.keyboard.insertText("改");
+    await expect.poll(() => readAppDoc(page, "app")).toBe("甲\\\n改\n乙");
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.save());
+    await expect.poll(persisted).toBe("甲\\\n改\n乙");
+    await page.evaluate((path) => window.__MD_EDITOR_E2E__!.openFixture(path), otherPath);
+    await expect.poll(() => readAppDoc(page, "app")).toBe("其他\n");
+    await page.evaluate((path) => window.__MD_EDITOR_E2E__!.openFixture(path), tempPath);
+    await expect.poll(() => readAppDoc(page, "app")).toBe("甲\\\n改\n乙");
+    evidence.persisted = await persisted();
+    evidence.reopened = await readAppDoc(page, "app");
+    writeEvidence(testInfo, "bridge-backspace-single-lf", evidence);
+  });
+
+  test("真实桌面文件桥：双 LF ASCII、无后文与跨行/字面反斜杠不误标", async ({ page }, testInfo) => {
+    const doublePath = "/fixtures/prose-hard-break-caret-beta-double.md";
+    const noTailPath = "/fixtures/prose-hard-break-caret-beta-no-tail.md";
+    const literalPath = "/fixtures/prose-hard-break-caret-beta-literal.md";
+    const crossPath = "/fixtures/prose-hard-break-caret-beta-cross.md";
+    const tailPath = "/fixtures/prose-hard-break-caret-beta-tail.md";
+    const documents = {
+      [doublePath]: "AB\n\nCD",
+      [noTailPath]: "Q",
+      [literalPath]: "甲\\\n乙",
+      [crossPath]: "甲\n乙",
+      [tailPath]: "甲乙\n丙丁",
+    };
+    await openFullApp(page);
+    await page.evaluate((docs) => {
+      window.__MD_EDITOR_E2E__!.setWorkspaceFiles(docs);
+    }, documents);
+    const loadCase = async (path: string, markdown: string): Promise<void> => {
+      await page.evaluate(
+        ({ value, target }) => window.__MD_EDITOR_E2E__!.replaceDocument(value, target, "wysiwyg"),
+        { value: markdown, target: path },
+      );
+      await expect.poll(() => readAppDoc(page, "app")).toBe(markdown);
+    };
+    const head = (): Promise<number> =>
+      page.evaluate(() => window.__MD_EDITOR_E2E__!.getDiagnostics().renderer?.selectionHead ?? -1);
+    const evidence: Record<string, unknown> = {};
+
+    await loadCase(doublePath, "AB\n\nCD");
+    await setCaret(page, 2, "app");
+    await page.keyboard.press("Shift+Enter");
+    await expect.poll(() => readAppDoc(page, "app")).toBe("AB\n\n\nCD");
+    await expect.poll(head).toBe(3);
+    await page.keyboard.insertText("x");
+    await expect.poll(() => readAppDoc(page, "app")).toBe("AB\\\nx\n\nCD");
+    await page.keyboard.press("Backspace");
+    await expect.poll(() => readAppDoc(page, "app")).toBe("AB\n\n\nCD");
+    await expect.poll(head).toBe(3);
+    await page.keyboard.insertText("y");
+    await expect.poll(() => readAppDoc(page, "app")).toBe("AB\\\ny\n\nCD");
+    await page.keyboard.press("Backspace");
+    await expect.poll(() => readAppDoc(page, "app")).toBe("AB\n\n\nCD");
+    await expect.poll(head).toBe(3);
+    await page.keyboard.press("Backspace");
+    await expect.poll(() => readAppDoc(page, "app")).toBe("AB\n\nCD");
+    await expect.poll(head).toBe(2);
+    evidence.double = { markdown: await readAppDoc(page, "app"), head: await head() };
+
+    await loadCase(noTailPath, "Q");
+    await setCaret(page, 1, "app");
+    await page.keyboard.press("Shift+Enter");
+    await expect.poll(() => readAppDoc(page, "app")).toBe("Q\n");
+    await expect.poll(head).toBe(2);
+    await page.keyboard.insertText("新");
+    await expect.poll(() => readAppDoc(page, "app")).toBe("Q\\\n新");
+    await page.keyboard.press("Backspace");
+    await expect.poll(() => readAppDoc(page, "app")).toBe("Q\n");
+    await expect.poll(head).toBe(2);
+    await page.keyboard.insertText("改");
+    await expect.poll(() => readAppDoc(page, "app")).toBe("Q\\\n改");
+    await page.keyboard.press("Backspace");
+    await expect.poll(() => readAppDoc(page, "app")).toBe("Q\n");
+    await expect.poll(head).toBe(2);
+    await page.keyboard.press("Backspace");
+    await expect.poll(() => readAppDoc(page, "app")).toBe("Q");
+    await expect.poll(head).toBe(1);
+    evidence.noTail = { markdown: await readAppDoc(page, "app"), head: await head() };
+
+    await loadCase(tailPath, "甲乙\n丙丁");
+    await setCaret(page, 2, "app");
+    await page.keyboard.press("Shift+Enter");
+    await expect.poll(() => readAppDoc(page, "app")).toBe("甲乙\n\n丙丁");
+    await expect.poll(head).toBe(3);
+    await page.keyboard.insertText("x");
+    await expect.poll(() => readAppDoc(page, "app")).toBe("甲乙\\\nx\n丙丁");
+    await expect.poll(head).toBe(5);
+    await page.keyboard.press("Backspace");
+    await expect.poll(() => readAppDoc(page, "app")).toBe("甲乙\n\n丙丁");
+    await expect.poll(head).toBe(3);
+    await page.keyboard.insertText("改");
+    await expect.poll(() => readAppDoc(page, "app")).toBe("甲乙\\\n改\n丙丁");
+    await page.keyboard.press("Backspace");
+    await expect.poll(() => readAppDoc(page, "app")).toBe("甲乙\n\n丙丁");
+    await expect.poll(head).toBe(3);
+    await page.keyboard.press("Backspace");
+    await expect.poll(() => readAppDoc(page, "app")).toBe("甲乙\n丙丁");
+    await expect.poll(head).toBe(2);
+    evidence.tail = { markdown: await readAppDoc(page, "app"), head: await head() };
+
+    await loadCase(literalPath, "甲\\\n乙");
+    await setCaret(page, 4, "app");
+    await page.keyboard.press("Backspace");
+    await expect.poll(() => readAppDoc(page, "app")).toBe("甲\\\n");
+    await expect.poll(head).toBe(3);
+    await page.keyboard.insertText("改");
+    await expect.poll(() => readAppDoc(page, "app")).toBe("甲\\\n改");
+    evidence.literal = { markdown: await readAppDoc(page, "app"), head: await head() };
+
+    await loadCase(crossPath, "甲\n乙");
+    await setCaret(page, 1, "app");
+    await page.keyboard.press("Shift+Enter");
+    await expect.poll(() => readAppDoc(page, "app")).toBe("甲\n\n乙");
+    await page.keyboard.insertText("新");
+    await expect.poll(() => readAppDoc(page, "app")).toBe("甲\\\n新\n乙");
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.setSelection(2, 4));
+    await page.keyboard.press("Backspace");
+    await expect.poll(() => readAppDoc(page, "app")).toBe("甲\\\n乙");
+    await setCaret(page, 4, "app");
+    await page.keyboard.press("Backspace");
+    await expect.poll(() => readAppDoc(page, "app")).toBe("甲\n");
+    await expect.poll(head).toBe(2);
+    await page.keyboard.insertText("改");
+    await expect.poll(() => readAppDoc(page, "app")).toBe("甲\n改");
+    evidence.crossLine = { markdown: await readAppDoc(page, "app"), head: await head() };
+    writeEvidence(testInfo, "bridge-backspace-cases", evidence);
+  });
+
+  test("420 行单 LF：删空续行后恢复待输入目标与文末/中段可见性", async ({ page }, testInfo) => {
+    const head = (): Promise<number> =>
+      page.evaluate(() => window.__MD_EDITOR_E2E__!.getDiagnostics().renderer?.selectionHead ?? -1);
+    const evidence: Record<string, unknown> = {};
+
+    await openLongSoftDocument(page);
+    await setCaret(page, LONG_SOFT_DOC.length, "app");
+    await page.waitForTimeout(250);
+    await settlePaint(page);
+    await page.keyboard.press("Shift+Enter");
+    await expect.poll(() => readAppDoc(page, "app")).toBe(`${LONG_SOFT_DOC}\n`);
+    await page.waitForTimeout(150);
+    await settlePaint(page);
+    const afterShiftEnd = await readCaretGeometry(page);
+    await page.keyboard.insertText("新");
+    await expect.poll(() => readAppDoc(page, "app")).toBe(`${LONG_SOFT_DOC}\\\n新`);
+    await page.waitForTimeout(650);
+    await page.keyboard.press("Backspace");
+    await expect.poll(() => readAppDoc(page, "app")).toBe(`${LONG_SOFT_DOC}\n`);
+    await expect.poll(head).toBe(LONG_SOFT_DOC.length + 1);
+    await settlePaint(page);
+    const afterDeleteEnd = await readCaretGeometry(page);
+    expect(afterDeleteEnd.cursor!.top).toBeGreaterThanOrEqual(afterDeleteEnd.scroller.top);
+    expect(afterDeleteEnd.cursor!.bottom).toBeLessThanOrEqual(afterDeleteEnd.scroller.bottom);
+    expect(afterDeleteEnd.selectionHead).toBe(LONG_SOFT_DOC.length + 1);
+    expect(
+      Math.abs(afterDeleteEnd.cursor!.top - afterShiftEnd.cursor!.top),
+      "文末删空后光标留在目标空行，不跳回上一行",
+    ).toBeLessThanOrEqual(1);
+    await page.keyboard.insertText("改");
+    await expect.poll(() => readAppDoc(page, "app")).toBe(`${LONG_SOFT_DOC}\\\n改`);
+    await page.keyboard.press("Backspace");
+    await expect.poll(() => readAppDoc(page, "app")).toBe(`${LONG_SOFT_DOC}\n`);
+    await expect.poll(head).toBe(LONG_SOFT_DOC.length + 1);
+    await page.keyboard.press("Backspace");
+    await expect.poll(() => readAppDoc(page, "app")).toBe(LONG_SOFT_DOC);
+    await expect.poll(head).toBe(LONG_SOFT_DOC.length);
+    await settlePaint(page);
+    const afterCancelEnd = await readCaretGeometry(page);
+    expect(afterCancelEnd.cursor!.top).toBeGreaterThanOrEqual(afterCancelEnd.scroller.top);
+    expect(afterCancelEnd.cursor!.bottom).toBeLessThanOrEqual(afterCancelEnd.scroller.bottom);
+    evidence.end = { afterShiftEnd, afterDeleteEnd, afterCancelEnd };
+
+    await openLongSoftDocument(page);
+    const targetOffset = lineEndOffset(LONG_SOFT_DOC, 210);
+    await setCaret(page, targetOffset, "app");
+    await page.waitForTimeout(250);
+    await centerCaretInViewport(page);
+    await settlePaint(page);
+    const preMid = await readCaretGeometry(page);
+    await page.keyboard.press("Shift+Enter");
+    await expect
+      .poll(() => readAppDoc(page, "app"))
+      .toBe(`${LONG_SOFT_DOC.slice(0, targetOffset)}\n${LONG_SOFT_DOC.slice(targetOffset)}`);
+    await page.keyboard.insertText("新");
+    await expect
+      .poll(() => readAppDoc(page, "app"))
+      .toBe(`${LONG_SOFT_DOC.slice(0, targetOffset)}\\\n新${LONG_SOFT_DOC.slice(targetOffset)}`);
+    await page.keyboard.press("Backspace");
+    await expect
+      .poll(() => readAppDoc(page, "app"))
+      .toBe(`${LONG_SOFT_DOC.slice(0, targetOffset)}\n${LONG_SOFT_DOC.slice(targetOffset)}`);
+    await expect.poll(head).toBe(targetOffset + 1);
+    await settlePaint(page);
+    const afterDeleteMid = await readCaretGeometry(page);
+    expect(afterDeleteMid.scrollTop, "中段删空后视口不滚").toBe(preMid.scrollTop);
+    expect(afterDeleteMid.cursor!.top).toBeGreaterThanOrEqual(afterDeleteMid.scroller.top);
+    expect(afterDeleteMid.cursor!.bottom).toBeLessThanOrEqual(afterDeleteMid.scroller.bottom);
+    await page.keyboard.insertText("改");
+    await expect
+      .poll(() => readAppDoc(page, "app"))
+      .toBe(`${LONG_SOFT_DOC.slice(0, targetOffset)}\\\n改${LONG_SOFT_DOC.slice(targetOffset)}`);
+    await page.keyboard.press("Backspace");
+    await expect
+      .poll(() => readAppDoc(page, "app"))
+      .toBe(`${LONG_SOFT_DOC.slice(0, targetOffset)}\n${LONG_SOFT_DOC.slice(targetOffset)}`);
+    await expect.poll(head).toBe(targetOffset + 1);
+    await page.keyboard.press("Backspace");
+    await expect.poll(() => readAppDoc(page, "app")).toBe(LONG_SOFT_DOC);
+    await expect.poll(head).toBe(targetOffset);
+    evidence.middle = { preMid, afterDeleteMid };
+    writeEvidence(testInfo, "backspace-420-lines", evidence);
+  });
 });

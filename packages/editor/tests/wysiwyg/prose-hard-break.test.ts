@@ -1480,6 +1480,328 @@ describe("existing soft line break inside a paragraph (single LF)", () => {
   });
 });
 
+describe("clearing a confirmed continuation restores its pending break", () => {
+  it("tracks the created newline identity alongside the marker", () => {
+    const harness = mount("甲\n乙", { caret: 1 });
+    try {
+      pressShiftEnter(harness.view);
+      typeText(harness.view, "新");
+      const marks = trackedProseHardBreaks(harness.state);
+      expect(marks).toHaveLength(1);
+      expect(marks[0]?.position).toBe(1);
+      expect(marks[0]?.newline).toBe(2);
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("restores pending on single LF, supports re-confirm and cancel, and keeps original bytes", async () => {
+    const harness = mount("甲\n乙", { caret: 1 });
+    try {
+      pressShiftEnter(harness.view);
+      await settleSelectionGuard();
+      typeText(harness.view, "新");
+      expect(harness.doc).toBe("甲\\\n新\n乙");
+      expect(harness.selection.head).toBe(4);
+
+      pressBackspace(harness.view);
+      expect(harness.doc).toBe("甲\n\n乙");
+      await settleSelectionGuard();
+      expect(harness.selection.head, "删空后必须回到新行首而不是被吸回上一行").toBe(2);
+      expect(pendingProseHardBreak(harness.state)).toEqual({ newline: 1, paragraphFrom: 0 });
+      expect(trackedProseHardBreaks(harness.state)).toEqual([]);
+
+      typeText(harness.view, "改");
+      expect(harness.doc).toBe("甲\\\n改\n乙");
+      expect(harness.selection.head).toBe(4);
+      expect(pendingProseHardBreak(harness.state)).toBeNull();
+      expect(trackedProseHardBreaks(harness.state)[0]?.newline).toBe(2);
+
+      pressBackspace(harness.view);
+      expect(harness.doc).toBe("甲\n\n乙");
+      await settleSelectionGuard();
+      expect(harness.selection.head).toBe(2);
+      expect(pendingProseHardBreak(harness.state)).toEqual({ newline: 1, paragraphFrom: 0 });
+
+      pressBackspace(harness.view);
+      expect(harness.doc).toBe("甲\n乙");
+      expect(harness.selection.head).toBe(1);
+      expect(pendingProseHardBreak(harness.state)).toBeNull();
+      await settleSelectionGuard();
+      expect(harness.selection.head).toBe(1);
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("preserves both original LFs in an initial double-LF paragraph", async () => {
+    const harness = mount("甲\n\n乙", { caret: 1 });
+    try {
+      pressShiftEnter(harness.view);
+      expect(harness.doc).toBe("甲\n\n\n乙");
+      await settleSelectionGuard();
+      expect(harness.selection.head).toBe(2);
+      typeText(harness.view, "新");
+      expect(harness.doc).toBe("甲\\\n新\n\n乙");
+      expect(trackedProseHardBreaks(harness.state)[0]?.newline).toBe(2);
+
+      pressBackspace(harness.view);
+      expect(harness.doc).toBe("甲\n\n\n乙");
+      await settleSelectionGuard();
+      expect(harness.selection.head).toBe(2);
+      expect(pendingProseHardBreak(harness.state)).toEqual({ newline: 1, paragraphFrom: 0 });
+
+      typeText(harness.view, "改");
+      expect(harness.doc).toBe("甲\\\n改\n\n乙");
+      expect(trackedProseHardBreaks(harness.state)[0]?.newline).toBe(2);
+      pressBackspace(harness.view);
+      expect(harness.doc).toBe("甲\n\n\n乙");
+      await settleSelectionGuard();
+      expect(harness.selection.head).toBe(2);
+      pressBackspace(harness.view);
+      expect(harness.doc).toBe("甲\n\n乙");
+      expect(harness.selection.head).toBe(1);
+      expect(pendingProseHardBreak(harness.state)).toBeNull();
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("handles ASCII and deletes a multi-character continuation one key at a time", async () => {
+    const harness = mount("AB\nCD", { caret: 2 });
+    try {
+      pressShiftEnter(harness.view);
+      await settleSelectionGuard();
+      expect(harness.doc).toBe("AB\n\nCD");
+      typeText(harness.view, "xy");
+      expect(harness.doc).toBe("AB\\\nxy\nCD");
+
+      pressBackspace(harness.view);
+      expect(harness.doc).toBe("AB\\\nx\nCD");
+      expect(pendingProseHardBreak(harness.state)).toBeNull();
+      expect(trackedProseHardBreaks(harness.state)[0]?.newline).toBe(3);
+
+      pressBackspace(harness.view);
+      expect(harness.doc).toBe("AB\n\nCD");
+      await settleSelectionGuard();
+      expect(harness.selection.head).toBe(3);
+      expect(pendingProseHardBreak(harness.state)).toEqual({ newline: 2, paragraphFrom: 0 });
+
+      typeText(harness.view, "Z");
+      expect(harness.doc).toBe("AB\\\nZ\nCD");
+      pressBackspace(harness.view);
+      expect(harness.doc).toBe("AB\n\nCD");
+      await settleSelectionGuard();
+      expect(harness.selection.head).toBe(3);
+      pressBackspace(harness.view);
+      expect(harness.doc).toBe("AB\nCD");
+      expect(harness.selection.head).toBe(2);
+      expect(pendingProseHardBreak(harness.state)).toBeNull();
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("restores pending at document end without following text", async () => {
+    const harness = mount("甲", { caret: 1 });
+    try {
+      pressShiftEnter(harness.view);
+      await settleSelectionGuard();
+      expect(harness.doc).toBe("甲\n");
+      typeText(harness.view, "新");
+      expect(harness.doc).toBe("甲\\\n新");
+      pressBackspace(harness.view);
+      expect(harness.doc).toBe("甲\n");
+      expect(harness.selection.head).toBe(2);
+      expect(pendingProseHardBreak(harness.state)).toEqual({ newline: 1, paragraphFrom: 0 });
+
+      typeText(harness.view, "改");
+      expect(harness.doc).toBe("甲\\\n改");
+      pressBackspace(harness.view);
+      expect(harness.doc).toBe("甲\n");
+      expect(harness.selection.head).toBe(2);
+      expect(pendingProseHardBreak(harness.state)).toEqual({ newline: 1, paragraphFrom: 0 });
+      pressBackspace(harness.view);
+      expect(harness.doc).toBe("甲");
+      expect(harness.selection.head).toBe(1);
+      expect(pendingProseHardBreak(harness.state)).toBeNull();
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("undo/redo across the restore keeps marker and pending state in sync", async () => {
+    const harness = mount("甲\n乙", { caret: 1 });
+    try {
+      pressShiftEnter(harness.view);
+      await settleSelectionGuard();
+      separateHistory(harness);
+      typeText(harness.view, "新");
+      expect(harness.doc).toBe("甲\\\n新\n乙");
+
+      separateHistory(harness);
+      pressBackspace(harness.view);
+      expect(harness.doc).toBe("甲\n\n乙");
+      await settleSelectionGuard();
+      expect(harness.selection.head).toBe(2);
+      expect(pendingProseHardBreak(harness.state)).toEqual({ newline: 1, paragraphFrom: 0 });
+
+      undo(harness.view);
+      expect(harness.doc).toBe("甲\\\n新\n乙");
+      expect(harness.selection.head).toBe(4);
+      expect(pendingProseHardBreak(harness.state)).toBeNull();
+      expect(trackedProseHardBreaks(harness.state)).toHaveLength(1);
+      expect(trackedProseHardBreaks(harness.state)[0]?.newline).toBe(2);
+
+      redo(harness.view);
+      expect(harness.doc).toBe("甲\n\n乙");
+      await settleSelectionGuard();
+      expect(harness.selection.head).toBe(2);
+      expect(pendingProseHardBreak(harness.state)).toEqual({ newline: 1, paragraphFrom: 0 });
+      expect(trackedProseHardBreaks(harness.state)).toEqual([]);
+
+      // 在恢复的待输入边界上重输首字后再撤销：回到恢复后的待处理形态。
+      separateHistory(harness);
+      typeText(harness.view, "改");
+      expect(harness.doc).toBe("甲\\\n改\n乙");
+      undo(harness.view);
+      expect(harness.doc).toBe("甲\n\n乙");
+      await settleSelectionGuard();
+      expect(harness.selection.head).toBe(2);
+      expect(pendingProseHardBreak(harness.state)).toEqual({ newline: 1, paragraphFrom: 0 });
+      redo(harness.view);
+      expect(harness.doc).toBe("甲\\\n改\n乙");
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("undoing the cancel of a restored pending boundary restores the pending target", async () => {
+    const harness = mount("甲\n乙", { caret: 1 });
+    try {
+      pressShiftEnter(harness.view);
+      await settleSelectionGuard();
+      typeText(harness.view, "新");
+      pressBackspace(harness.view);
+      await settleSelectionGuard();
+      expect(pendingProseHardBreak(harness.state)).toEqual({ newline: 1, paragraphFrom: 0 });
+      separateHistory(harness);
+      pressBackspace(harness.view);
+      expect(harness.doc).toBe("甲\n乙");
+      expect(pendingProseHardBreak(harness.state)).toBeNull();
+      undo(harness.view);
+      expect(harness.doc).toBe("甲\n\n乙");
+      await settleSelectionGuard();
+      expect(harness.selection.head).toBe(2);
+      expect(pendingProseHardBreak(harness.state)).toEqual({ newline: 1, paragraphFrom: 0 });
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("keeps newline identity mapped across edits before the marker", async () => {
+    const harness = mount("甲\n乙", { caret: 1 });
+    try {
+      pressShiftEnter(harness.view);
+      await settleSelectionGuard();
+      typeText(harness.view, "新");
+      harness.view.dispatch({
+        changes: { from: 0, insert: "X" },
+        userEvent: "input.type",
+      });
+      expect(harness.doc).toBe("X甲\\\n新\n乙");
+      expect(trackedProseHardBreaks(harness.state)[0]?.position).toBe(2);
+      expect(trackedProseHardBreaks(harness.state)[0]?.newline).toBe(3);
+      pressBackspace(harness.view);
+      expect(harness.doc).toBe("X甲\n\n乙");
+      await settleSelectionGuard();
+      expect(harness.selection.head).toBe(3);
+      expect(pendingProseHardBreak(harness.state)).toEqual({ newline: 2, paragraphFrom: 0 });
+    } finally {
+      harness.destroy();
+    }
+  });
+
+  it("rejects cross-line deletion of the created newline or trailing LF", async () => {
+    const created = mount("甲\n乙", { caret: 1 });
+    try {
+      pressShiftEnter(created.view);
+      await settleSelectionGuard();
+      typeText(created.view, "新");
+      created.view.dispatch({
+        changes: { from: 2, to: 4 },
+        selection: EditorSelection.cursor(2),
+        userEvent: "delete.backward",
+      });
+      expect(created.doc).toBe("甲\\\n乙");
+      expect(pendingProseHardBreak(created.state)).toBeNull();
+      expect(trackedProseHardBreaks(created.state)[0]?.newline).toBeNull();
+      created.view.dispatch({
+        changes: { from: 3, to: 4 },
+        selection: EditorSelection.cursor(3),
+        userEvent: "delete.backward",
+      });
+      expect(created.doc).toBe("甲\n");
+      expect(pendingProseHardBreak(created.state)).toBeNull();
+      expect(trackedProseHardBreaks(created.state)).toEqual([]);
+    } finally {
+      created.destroy();
+    }
+
+    const trailing = mount("甲\n\n乙", { caret: 1 });
+    try {
+      pressShiftEnter(trailing.view);
+      await settleSelectionGuard();
+      typeText(trailing.view, "新");
+      expect(trailing.doc).toBe("甲\\\n新\n\n乙");
+      trailing.view.dispatch({
+        changes: { from: 3, to: 5 },
+        selection: EditorSelection.cursor(3),
+        userEvent: "delete.backward",
+      });
+      expect(trailing.doc).toBe("甲\n\n乙");
+      expect(pendingProseHardBreak(trailing.state)).toBeNull();
+      expect(trackedProseHardBreaks(trailing.state)).toEqual([]);
+    } finally {
+      trailing.destroy();
+    }
+  });
+
+  it("does not restore pending after a block transition, literal backslash, or normal text deletion", async () => {
+    const block = mount("甲\n乙", { caret: 1 });
+    try {
+      pressShiftEnter(block.view);
+      await settleSelectionGuard();
+      typeText(block.view, "*");
+      expect(block.doc).toBe("甲\\\n*\n乙");
+      typeText(block.view, " x");
+      expect(block.doc).toBe("甲\n* x\n乙");
+      expect(trackedProseHardBreaks(block.state)).toEqual([]);
+      expect(pendingProseHardBreak(block.state)).toBeNull();
+      block.view.dispatch({
+        changes: { from: 2, to: 5 },
+        selection: EditorSelection.cursor(2),
+        userEvent: "delete.backward",
+      });
+      expect(block.doc).toBe("甲\n\n乙");
+      expect(pendingProseHardBreak(block.state)).toBeNull();
+      expect(trackedProseHardBreaks(block.state)).toEqual([]);
+    } finally {
+      block.destroy();
+    }
+
+    const literal = mount("甲\\\n乙");
+    try {
+      pressBackspace(literal.view);
+      expect(literal.doc).toBe("甲\\\n");
+      expect(pendingProseHardBreak(literal.state)).toBeNull();
+      expect(trackedProseHardBreaks(literal.state)).toEqual([]);
+    } finally {
+      literal.destroy();
+    }
+  });
+});
+
 describe("history depth accounting", () => {
   it("keeps the paragraph-end path at one extra history entry per key", () => {
     const harness = mount("A");
