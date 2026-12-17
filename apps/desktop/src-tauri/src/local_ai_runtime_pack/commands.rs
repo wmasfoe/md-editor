@@ -407,12 +407,15 @@ async fn run_download_pipeline(
     let install_manifest = manifest.clone();
     let install_archive = part_path.clone();
     let install_app = app.clone();
+    let install_cancel = Arc::clone(&cancel);
     let install_result = tauri::async_runtime::spawn_blocking(move || {
+        let is_cancelled = || install_cancel.load(Ordering::SeqCst);
         install_staged_runtime(
             &install_root,
             &install_manifest,
             platform_key,
             &install_archive,
+            &is_cancelled,
             || {
                 stop_local_ai_runtime(&install_app);
                 Ok(())
@@ -459,6 +462,26 @@ pub(crate) async fn cancel_local_ai_runtime_download(
     Ok(status)
 }
 
+async fn wait_for_delete_ready(
+    state: &LocalAiRuntimePackState,
+    wait_timeout: Duration,
+) -> Result<(), LocalAiRuntimeError> {
+    if let Some(cancel) = state.cancel_active_download() {
+        cancel.store(true, Ordering::SeqCst);
+        let deadline = Instant::now() + wait_timeout;
+        while state.active_download().is_some() && Instant::now() < deadline {
+            sleep(Duration::from_millis(50)).await;
+        }
+        if state.active_download().is_some() {
+            return Err(LocalAiRuntimeError::new(
+                RuntimeErrorCode::Busy,
+                "本地推理运行时仍在下载，请取消下载后再删除。",
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub(crate) async fn delete_local_ai_runtime(
     app: AppHandle,
@@ -468,19 +491,9 @@ pub(crate) async fn delete_local_ai_runtime(
     let root = runtime_root()?;
     state.set_deleting(true);
 
-    if let Some(cancel) = state.cancel_active_download() {
-        cancel.store(true, Ordering::SeqCst);
-        let deadline = Instant::now() + CANCEL_WAIT_TIMEOUT;
-        while state.active_download().is_some() && Instant::now() < deadline {
-            sleep(Duration::from_millis(50)).await;
-        }
-        if state.active_download().is_some() {
-            state.set_deleting(false);
-            return Err(LocalAiRuntimeError::new(
-                RuntimeErrorCode::Busy,
-                "本地推理运行时仍在下载，请取消下载后再删除。",
-            ));
-        }
+    if let Err(error) = wait_for_delete_ready(&state, CANCEL_WAIT_TIMEOUT).await {
+        state.set_deleting(false);
+        return Err(error);
     }
 
     let delete_app = app.clone();
@@ -512,4 +525,49 @@ pub(crate) async fn delete_local_ai_runtime(
     let status = offline_status_for_current_platform(&root, &state);
     emit_status(&app, &status);
     Ok(status)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn download_claim_is_exclusive_and_deleting_blocks_new_downloads() {
+        let state = LocalAiRuntimePackState::default();
+        let cancel = match state.claim_download() {
+            DownloadClaim::Claimed(cancel) => cancel,
+            _ => panic!("首次下载应成功占用活动下载槽"),
+        };
+        state.update_download_manifest("llama-b9789-r1", 4096, 1);
+        state.update_downloaded_bytes(1024);
+        match state.claim_download() {
+            DownloadClaim::AlreadyActive(active) => {
+                assert_eq!(active.runtime_version, "llama-b9789-r1");
+                assert_eq!(active.archive_size_bytes, 4096);
+                assert_eq!(active.downloaded_bytes, 1024);
+                assert_eq!(active.cli_contract_version, 1);
+            }
+            _ => panic!("下载进行中再次下载应返回当前活动下载视图"),
+        }
+        state.clear_active_download();
+        state.set_deleting(true);
+        assert!(matches!(state.claim_download(), DownloadClaim::Deleting));
+        state.set_deleting(false);
+        assert!(matches!(state.claim_download(), DownloadClaim::Claimed(_)));
+        assert!(!cancel.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn delete_during_active_download_returns_busy_and_requests_cancel() {
+        let state = LocalAiRuntimePackState::default();
+        let cancel = match state.claim_download() {
+            DownloadClaim::Claimed(cancel) => cancel,
+            _ => panic!("首次下载应成功占用活动下载槽"),
+        };
+        let error = tauri::async_runtime::block_on(wait_for_delete_ready(&state, Duration::ZERO))
+            .unwrap_err();
+        assert_eq!(error.code, RuntimeErrorCode::Busy);
+        assert!(error.message.contains("仍在下载"));
+        assert!(cancel.load(Ordering::SeqCst));
+        assert!(state.active_download().is_some());
+    }
 }

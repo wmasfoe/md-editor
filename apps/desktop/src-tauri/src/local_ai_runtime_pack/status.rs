@@ -244,9 +244,7 @@ pub(crate) fn downloading_status(
         && !active.runtime_version.is_empty()
         && status.installed_version.as_deref() != Some(active.runtime_version.as_str());
     status.archive_size_bytes = active.archive_size_bytes;
-    status.downloaded_bytes = active
-        .downloaded_bytes
-        .min(active.archive_size_bytes.max(active.downloaded_bytes));
+    status.downloaded_bytes = active.downloaded_bytes;
     if active.cli_contract_version > 0 {
         status.cli_contract_version = Some(active.cli_contract_version);
     }
@@ -399,6 +397,16 @@ mod tests {
         assert_eq!(status.status, STATUS_DOWNLOADING);
         assert_eq!(status.downloaded_bytes, 1024);
         assert_eq!(status.archive_size_bytes, 4096);
+        let unknown_size = ActiveDownloadView {
+            archive_size_bytes: 0,
+            downloaded_bytes: 512,
+            ..active.clone()
+        };
+        assert_eq!(
+            downloading_status("macos-aarch64", &ready("llama-b9789-r1"), &unknown_size)
+                .downloaded_bytes,
+            512
+        );
         assert!(status.has_update);
         assert_eq!(status.installed_version.as_deref(), Some("llama-b9789-r1"));
         assert_eq!(status.latest_version.as_deref(), Some("llama-b9789-r2"));

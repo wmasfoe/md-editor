@@ -399,3 +399,49 @@ where
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct TempDir(std::path::PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "md-editor-runtime-http-{label}-{}-{nanos}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn download_archive_observes_cancellation_before_network_request() {
+        let temp = TempDir::new("cancel");
+        let part_path = temp.0.join(".downloads").join("runtime.tar.gz.part");
+        let error = tauri::async_runtime::block_on(download_archive_file(
+            "https://download.jiaqi.im/inkpoint/ai/runtime/llama-b9789-r1/llama-b9789-r1-test.tar.gz",
+            16,
+            &"a".repeat(64),
+            &part_path,
+            &|| true,
+            |_, _| {},
+        ))
+        .unwrap_err();
+        assert_eq!(error.code, RuntimeErrorCode::DownloadCancelled);
+        assert!(!part_path.exists());
+    }
+}

@@ -90,6 +90,14 @@ describe("LocalAiRuntimeCard", () => {
     expect(text).toContain("25%");
     expect(text).toContain("256 B");
     expect(text).toContain("1.0 KB");
+    const progressbar = container?.querySelector<HTMLElement>('[role="progressbar"]');
+    expect(progressbar).not.toBeNull();
+    expect(progressbar?.getAttribute("aria-valuenow")).toBe("25");
+    expect(progressbar?.getAttribute("aria-valuemin")).toBe("0");
+    expect(progressbar?.getAttribute("aria-valuemax")).toBe("100");
+    const status = container?.querySelector<HTMLElement>('[role="status"]');
+    expect(status?.getAttribute("aria-live")).toBe("polite");
+    expect(status?.textContent).toContain("下载中");
     await act(async () => findButton("取消下载").click());
     expect(props.onCancelDownload).toHaveBeenCalledTimes(1);
   });
@@ -109,7 +117,17 @@ describe("LocalAiRuntimeCard", () => {
     expect(text).toContain("已安装");
     expect(text).toContain("llama-b9789-r1");
     expect(text).toContain("7.8 KB");
+    const status = container?.querySelector<HTMLElement>('[role="status"]');
+    expect(status?.textContent).toContain("已安装");
     await act(async () => findButton("删除运行时").click());
+    expect(props.onDelete).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain("删除本地推理运行时？");
+    expect(document.body.textContent).toContain("llama-b9789-r1");
+    expect(document.body.textContent).toContain("7.8 KB");
+    await act(async () => findButton("取消").click());
+    expect(props.onDelete).not.toHaveBeenCalled();
+    await act(async () => findButton("删除运行时").click());
+    await act(async () => findButton("确认删除").click());
     expect(props.onDelete).toHaveBeenCalledTimes(1);
   });
 
@@ -157,8 +175,9 @@ describe("LocalAiRuntimeCard", () => {
       }),
     });
     expect(container?.textContent).toContain("不兼容");
-    expect(container?.textContent).toContain("不兼容");
     await act(async () => findButton("删除运行时").click());
+    expect(incompatible.onDelete).not.toHaveBeenCalled();
+    await act(async () => findButton("确认删除").click());
     expect(incompatible.onDelete).toHaveBeenCalledTimes(1);
   });
 });

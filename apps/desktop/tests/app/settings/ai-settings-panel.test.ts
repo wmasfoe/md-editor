@@ -136,14 +136,18 @@ describe("AI settings local runtime card", () => {
         }),
       );
     });
-    // 迁移提示与运行时文案在按需 chunk 中加载，等待懒加载完成（把异步解析包在 act 内）。
+    // 迁移提示与运行时文案在按需 chunk 中加载：先等模块转换完成，再由 act 刷新 Suspense。
+    await act(async () => {
+      await import("../../../src/components/settings/LocalAiRuntimeNotices");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
     for (
       let attempt = 0;
-      attempt < 10 && !container?.querySelector("[data-local-ai-runtime-notice]");
+      attempt < 20 && !container?.querySelector("[data-local-ai-runtime-notice]");
       attempt += 1
     ) {
       await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 0));
+        await new Promise((resolve) => setTimeout(resolve, 5));
       });
     }
     const text = container?.textContent ?? "";

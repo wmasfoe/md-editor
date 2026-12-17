@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { Dialog, DialogBackdrop, DialogPanel, DialogTitle } from "@headlessui/react";
 import {
   ArrowDownTrayIcon,
   CircleStackIcon,
@@ -7,7 +6,11 @@ import {
   TagIcon,
 } from "@heroicons/react/24/outline";
 import { useTranslation } from "@md-editor/i18n";
-import { dialogButtonClassName, primaryDialogButtonClassName } from "@md-editor/app-ui";
+import {
+  ConfirmActionDialog,
+  type ConfirmationChoice,
+  type ConfirmationState,
+} from "@md-editor/app-ui";
 import {
   settingsCardClassName,
   settingsDangerTextButtonClassName,
@@ -39,7 +42,7 @@ export interface LocalAiRuntimeCardProps {
   readonly onDelete?: () => void;
 }
 
-type ConfirmAction = "install" | "update";
+type ConfirmAction = "install" | "update" | "delete";
 
 function statusLabelKey(status: LocalAiRuntimeStatusKind | "loading"): string {
   switch (status) {
@@ -100,23 +103,49 @@ export function LocalAiRuntimeCard({
     ? translate(errorKey)
     : status?.errorMessage || translate("settings.ai.localRuntime.errorFallback");
 
-  const confirmTitle =
-    pendingAction === "update"
-      ? translate("settings.ai.localRuntime.confirmUpdateTitle")
-      : translate("settings.ai.localRuntime.confirmTitle");
-  const confirmLabel =
-    pendingAction === "update"
-      ? translate("settings.ai.localRuntime.confirmUpdateAction")
-      : translate("settings.ai.localRuntime.confirmAction");
   const confirmSizeSuffix = archiveSizeBytes > 0 ? ` · ${formatByteSize(archiveSizeBytes)}` : "";
+  const confirmDownloadDescription = `${translate("settings.ai.localRuntime.confirmBody", {
+    version: latestVersion ?? "",
+    size: confirmSizeSuffix,
+  })}\n\ndownload.jiaqi.im`;
+  const confirmation: ConfirmationState | null =
+    pendingAction === null
+      ? null
+      : pendingAction === "delete"
+        ? {
+            title: translate("settings.ai.localRuntime.confirmDeleteTitle"),
+            description: translate("settings.ai.localRuntime.confirmDeleteBody", {
+              version: installedVersion ?? "—",
+              size: installedSizeBytes > 0 ? formatByteSize(installedSizeBytes) : "—",
+            }),
+            confirmLabel: translate("settings.ai.localRuntime.confirmDeleteAction"),
+            destructive: true,
+          }
+        : pendingAction === "update"
+          ? {
+              title: translate("settings.ai.localRuntime.confirmUpdateTitle"),
+              description: confirmDownloadDescription,
+              confirmLabel: translate("settings.ai.localRuntime.confirmUpdateAction"),
+            }
+          : {
+              title: translate("settings.ai.localRuntime.confirmTitle"),
+              description: confirmDownloadDescription,
+              confirmLabel: translate("settings.ai.localRuntime.confirmAction"),
+            };
 
   const openConfirm = (action: ConfirmAction) => {
     if (busy) return;
     setPendingAction(action);
   };
 
-  const confirmDownload = () => {
+  const resolveConfirmation = (choice: ConfirmationChoice) => {
+    const action = pendingAction;
     setPendingAction(null);
+    if (choice !== "confirm" || action === null || busy) return;
+    if (action === "delete") {
+      onDelete?.();
+      return;
+    }
     onDownload?.();
   };
 
@@ -142,7 +171,12 @@ export function LocalAiRuntimeCard({
                 >
                   {translate("settings.ai.localRuntime.title")}
                 </h3>
-                <span className="inline-flex shrink-0 items-center rounded-full bg-[var(--theme-control-hover)] px-2 py-0.5 text-[11px] font-medium text-[var(--theme-title)]">
+                <span
+                  role="status"
+                  aria-live="polite"
+                  aria-atomic="true"
+                  className="inline-flex shrink-0 items-center rounded-full bg-[var(--theme-control-hover)] px-2 py-0.5 text-[11px] font-medium text-[var(--theme-title)]"
+                >
                   {translate(statusLabelKey(statusKind))}
                 </span>
               </div>
@@ -235,7 +269,19 @@ export function LocalAiRuntimeCard({
                     : formatByteSize(downloadedBytes)}
                 </span>
               </div>
-              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--theme-border)]">
+              <div
+                role="progressbar"
+                aria-label={translate("settings.ai.localRuntime.statusDownloading")}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={progressPercent}
+                aria-valuetext={
+                  archiveSizeBytes > 0
+                    ? `${progressPercent}%`
+                    : translate("settings.ai.localRuntime.downloadingUnknown")
+                }
+                className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--theme-border)]"
+              >
                 <div
                   className="h-full bg-[var(--theme-primary)]"
                   style={{ width: `${progressPercent}%` }}
@@ -280,7 +326,7 @@ export function LocalAiRuntimeCard({
               <button
                 type="button"
                 className={settingsDangerTextButtonClassName}
-                onClick={onDelete}
+                onClick={() => openConfirm("delete")}
                 disabled={busy || !onDelete}
               >
                 {translate("settings.ai.localRuntime.deleteAction")}
@@ -305,7 +351,7 @@ export function LocalAiRuntimeCard({
                 <button
                   type="button"
                   className={settingsDangerTextButtonClassName}
-                  onClick={onDelete}
+                  onClick={() => openConfirm("delete")}
                   disabled={busy || !onDelete}
                 >
                   {translate("settings.ai.localRuntime.deleteAction")}
@@ -323,7 +369,7 @@ export function LocalAiRuntimeCard({
                 <button
                   type="button"
                   className={settingsDangerTextButtonClassName}
-                  onClick={onDelete}
+                  onClick={() => openConfirm("delete")}
                   disabled={busy || !onDelete}
                 >
                   {translate("settings.ai.localRuntime.deleteAction")}
@@ -347,7 +393,7 @@ export function LocalAiRuntimeCard({
                   <button
                     type="button"
                     className={settingsDangerTextButtonClassName}
-                    onClick={onDelete}
+                    onClick={() => openConfirm("delete")}
                     disabled={busy || !onDelete}
                   >
                     {translate("settings.ai.localRuntime.deleteAction")}
@@ -359,45 +405,7 @@ export function LocalAiRuntimeCard({
         </div>
       </section>
 
-      <Dialog
-        open={pendingAction !== null}
-        onClose={busy ? () => {} : () => setPendingAction(null)}
-        className="fixed inset-0 z-[80]"
-      >
-        <DialogBackdrop className="fixed inset-0 bg-[rgba(18,16,14,0.18)]" />
-        <div className="fixed inset-0 grid place-items-center p-4">
-          <DialogPanel className="ink-glass-surface ink-pop-in w-[min(460px,calc(100vw-2rem))] rounded-xl border-0 p-5">
-            <DialogTitle className="m-0 mb-3 text-[15px] font-medium leading-[1.4] text-[var(--theme-title)]">
-              {confirmTitle}
-            </DialogTitle>
-            <p className="mb-3 text-[13px] leading-[1.5] text-[var(--theme-text)]">
-              {translate("settings.ai.localRuntime.confirmBody", {
-                version: latestVersion ?? "",
-                size: confirmSizeSuffix,
-              })}
-            </p>
-            <p className="mb-4 text-[12px] text-[var(--theme-muted)]">download.jiaqi.im</p>
-            <div className="flex justify-end gap-2.5">
-              <button
-                type="button"
-                className={dialogButtonClassName}
-                disabled={busy}
-                onClick={() => setPendingAction(null)}
-              >
-                {t("common.cancel")}
-              </button>
-              <button
-                type="button"
-                className={primaryDialogButtonClassName}
-                disabled={busy}
-                onClick={confirmDownload}
-              >
-                {confirmLabel}
-              </button>
-            </div>
-          </DialogPanel>
-        </div>
-      </Dialog>
+      <ConfirmActionDialog confirmation={confirmation} onResolve={resolveConfirmation} />
     </>
   );
 }

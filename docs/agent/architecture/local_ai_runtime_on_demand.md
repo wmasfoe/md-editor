@@ -100,8 +100,8 @@
 - **解析路径两级**：`local_ai_runtime.rs::resolve_llama_server_path` 只保留 `MD_EDITOR_LLAMA_SERVER_PATH` 开发覆盖 -> `<app-data>/ai/runtime/current.json` 指向的激活版本目录下的 `llama-server`（或 `.exe`）；已移除 resource_dir / current_exe 扫描兜底。
 - **运行库路径 prepend**：`apply_runtime_library_paths` 将运行时目录 prepend 到既有环境变量（Linux `LD_LIBRARY_PATH`、Windows `PATH`、macOS 开发辅助 `DYLD_LIBRARY_PATH`），绝不整体覆盖清空系统 PATH；无法合并时保留继承环境不变。macOS 运行时仍与动态库同目录、通过 `@loader_path` 加载。
 - **Linux glibc / 动态后端**：Linux 归档由发布侧按目标 glibc 基线构建并随包携带所需动态库；客户端解压后通过 `LD_LIBRARY_PATH` prepend 加载同目录动态库。缺失依赖或平台不匹配时由运行时缺失/损坏/不兼容错误码报告，不尝试在线补装系统库。
-- **并发与取消**：同一时刻只允许一个下载任务；重复点击返回当前下载状态而不启动第二条流水线；删除进行中拒绝新下载。取消写入取消标记，下载循环最多 250ms 内响应；取消/失败会清理 `.downloads` 与 `.staging`，状态回到原有本地状态（未安装或已安装旧版本）。
-- **失败策略**：最终失败/取消统一清理临时下载与 staging；归档 SHA-256 或大小不符时立即删除临时归档；安装失败保留旧版本目录与旧 `current.json`（同版本覆盖失败也回滚旧目录）。
+- **并发与取消**：同一时刻只允许一个下载任务；重复点击返回当前下载状态而不启动第二条流水线；删除进行中拒绝新下载，下载仍在进行时删除返回 `local-ai-runtime-busy`。取消写入取消标记，下载循环最多 250ms 内响应；解压、激活前停机与版本/指针切换阶段也检查同一取消标记，取消时快速中止安装并回滚，不等待取消超时、也不会在取消后完成安装；取消/失败会清理 `.downloads` 与 `.staging`，状态回到原有本地状态（未安装或已安装旧版本）。
+- **失败策略**：最终失败/取消统一清理临时下载与 staging；归档 SHA-256 或大小不符时立即删除临时归档；安装失败保留旧版本目录与旧 `current.json`（同版本覆盖失败也回滚旧目录）；激活回滚本身若失败（例如恢复旧版本目录失败），其错误会追加到返回的结构化错误信息中，不会被静默忽略。
 - **停机**：更新激活前与删除前调用 `LocalAiRuntimeManager::stop_runtime()`（kill + wait 子进程退出）；Windows 删除目录遇文件锁重试 5 次（150ms 间隔）并返回清晰错误。
 
 ### 3.1 结构化错误码
@@ -121,7 +121,8 @@ Tauri 命令错误采用 untagged 信封：运行时错误序列化为 `{ "code"
 - 运行时卡片 `apps/desktop/src/components/settings/LocalAiRuntimeCard.tsx` 只出现在 AI 设置页（`AiSettingsPanel`），不进入外部插件设置页。
 - 首屏体积约束：运行时卡片、老用户迁移提示（`LocalAiRuntimeNotices.tsx`）、设置页控制器（`local-ai-runtime-controller.ts`）、结构化错误提示（`local-ai-request-error.ts`）、跨窗口设置目标导航（`local-ai-runtime-settings-target.ts`）与四语言运行时专用文案（`local-ai-runtime-i18n.ts`，加载时用 i18next `addResourceBundle` 注册）全部放入独立按需 chunk；AI 设置面板本身也在切换到 AI 标签时按需加载，保证 boot gzip 包体不增长。
 - 状态覆盖：未安装（展示清单已知下载大小、官方来源 `download.jiaqi.im`、下载按钮）、下载中（进度条/字节/取消）、已安装（版本、占用、删除）、需更新（已安装→最新版本、更新、删除）、错误（错误信息、重试）、不兼容（本地化说明、可删除旧版本）。
-- 下载与更新均先弹出组件内确认对话框（显示版本、大小、来源），确认后才调用 `download_local_ai_runtime`；首次渲染与点击按钮本身不会自动下载。
+- 下载、更新与删除均先弹出确认对话框（复用项目现有 `ConfirmActionDialog`）：下载/更新显示版本、大小、来源，确认后才调用 `download_local_ai_runtime`；删除显示已安装版本与占用空间，确认后才调用 `delete_local_ai_runtime`，并说明本地模型文件不会被删除；首次渲染与点击按钮本身不会自动下载或删除。
+- 下载进度条暴露 `role="progressbar"` 与 `aria-valuemin`/`aria-valuemax`/`aria-valuenow`；状态徽标使用 `role="status"` 与 `aria-live="polite"`，下载状态变化与完成由 live region 播报。
 - 老用户已下载模型但缺运行时：运行时卡片与设置页提示显示「运行时已拆分为独立组件，安装后可继续使用已有模型，无需重新下载模型。」；风格学习开启且模型可用但运行时缺失时同样提示，不改变模型文件。
 - 状态归一化与错误码工具在 `apps/desktop/src/app/ai/local-ai-runtime-state.ts`（首屏只消费错误码/就绪判定时走极小的 `local-ai-error-code.ts` 与 `local-ai-runtime-ready.ts`），Tauri 桥接在 `apps/desktop/src/app/ai/local-ai-runtime.ts`；`desktopLocalAiInvokeImpl` 包装错误时保留 `.code` 字段。
 
@@ -137,8 +138,9 @@ cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --lib
 
 - `local_ai_runtime_pack::manifest::tests`：有效签名通过/篡改拒绝/错误公钥拒绝、URL 精确白名单与重定向策略、schema/契约版本拒绝、路径与文件名安全校验。
 - `local_ai_runtime_pack::archive::tests`：有效归档解压与可执行位（0o755/0o644）、路径穿越/绝对路径、符号/硬链接/目录条目、多余/缺失/重复条目、大小与 SHA-256 不符拒绝。
-- `local_ai_runtime_pack::install::tests`：解压校验流水线与激活前停机回调、指针写入失败/同版本覆盖失败回滚并保留旧版、成功清理旧版本与 staging。
+- `local_ai_runtime_pack::install::tests`：解压校验流水线与激活前停机回调、指针写入失败/同版本覆盖失败回滚并保留旧版、安装/激活阶段取消保留旧版并清理 staging、回滚失败写入错误信息、成功清理旧版本与 staging。
 - `local_ai_runtime_pack::storage::tests`：`current.json` 原子写入无残留、缺失/损坏/不兼容/就绪状态、删除整个运行时根目录与临时清理。
+- `local_ai_runtime_pack::http::tests` / `archive::tests` / `commands::tests`：下载取消标记、解压过程取消、下载并发占用与删除进行中 `Busy` 状态。
 - `local_ai_runtime::tests`：两级路径解析、缺失/损坏/不兼容错误码、`PATH`/`LD_LIBRARY_PATH` prepend 回归。
 - `local_ai_runtime_pack::error::tests`：结构化 `{code,message}` 与普通字符串错误序列化契约。
 - `fixtures/manifest_signature.json` 为固定测试 minisign 密钥/签名夹具（非生产密钥）。

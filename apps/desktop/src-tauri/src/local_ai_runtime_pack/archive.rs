@@ -56,7 +56,11 @@ pub(crate) fn extract_runtime_archive(
     archive_path: &Path,
     staging_dir: &Path,
     files: &[RuntimeFileEntry],
+    is_cancelled: &dyn Fn() -> bool,
 ) -> Result<u64, LocalAiRuntimeError> {
+    if is_cancelled() {
+        return Err(LocalAiRuntimeError::cancelled("本地推理运行时安装已取消。"));
+    }
     let expected: HashMap<&str, &RuntimeFileEntry> = files
         .iter()
         .map(|file| (file.path.as_str(), file))
@@ -83,6 +87,9 @@ pub(crate) fn extract_runtime_archive(
     let mut total_bytes: u64 = 0;
 
     for entry in entries {
+        if is_cancelled() {
+            return Err(LocalAiRuntimeError::cancelled("本地推理运行时安装已取消。"));
+        }
         let mut entry = entry.map_err(|error| {
             LocalAiRuntimeError::archive_invalid(format!("解析归档条目失败：{error}"))
         })?;
@@ -142,6 +149,9 @@ pub(crate) fn extract_runtime_archive(
         let mut written: u64 = 0;
         let mut buffer = [0_u8; COPY_BUFFER_SIZE];
         loop {
+            if is_cancelled() {
+                return Err(LocalAiRuntimeError::cancelled("本地推理运行时安装已取消。"));
+            }
             let read = entry.read(&mut buffer).map_err(|error| {
                 LocalAiRuntimeError::archive_invalid(format!("读取条目 {path} 失败：{error}"))
             })?;
@@ -313,7 +323,7 @@ mod tests {
             file_entry("libllama.0.dylib", library, false),
         ];
         let staging = temp.0.join("staging");
-        let total = extract_runtime_archive(&archive, &staging, &files).unwrap();
+        let total = extract_runtime_archive(&archive, &staging, &files, &|| false).unwrap();
         assert_eq!(total, (server.len() + library.len()) as u64);
         assert_eq!(fs::read(staging.join("llama-server")).unwrap(), server);
         assert_eq!(fs::read(staging.join("libllama.0.dylib")).unwrap(), library);
@@ -346,7 +356,7 @@ mod tests {
                 append_raw(builder, bad_name, EntryType::Regular, "", b"server");
             });
             let staging = temp.0.join(format!("staging-{}", bad_name.len()));
-            let error = extract_runtime_archive(&archive, &staging, &files).unwrap_err();
+            let error = extract_runtime_archive(&archive, &staging, &files, &|| false).unwrap_err();
             assert_eq!(
                 error.code,
                 super::super::error::RuntimeErrorCode::ArchiveInvalid
@@ -365,7 +375,7 @@ mod tests {
             });
             let staging = temp.0.join("staging-link");
             let _ = fs::remove_dir_all(&staging);
-            assert!(extract_runtime_archive(&archive, &staging, &files).is_err());
+            assert!(extract_runtime_archive(&archive, &staging, &files, &|| false).is_err());
         }
 
         let archive = temp.0.join("dir.tar.gz");
@@ -374,7 +384,7 @@ mod tests {
         });
         let staging = temp.0.join("staging-dir");
         let _ = fs::remove_dir_all(&staging);
-        assert!(extract_runtime_archive(&archive, &staging, &files).is_err());
+        assert!(extract_runtime_archive(&archive, &staging, &files, &|| false).is_err());
     }
 
     #[test]
@@ -393,6 +403,7 @@ mod tests {
             &archive,
             &staging,
             &[file_entry("llama-server", server, true)],
+            &|| false,
         )
         .unwrap_err();
         assert_eq!(
@@ -413,6 +424,7 @@ mod tests {
                 file_entry("llama-server", server, true),
                 file_entry("libllama.so", b"lib", false),
             ],
+            &|| false,
         )
         .unwrap_err();
         assert!(error.message.contains("缺少"));
@@ -428,6 +440,7 @@ mod tests {
             &archive,
             &staging,
             &[file_entry("llama-server", server, true)],
+            &|| false,
         )
         .unwrap_err();
         assert!(error.message.contains("重复"));
@@ -440,7 +453,7 @@ mod tests {
         let staging = temp.0.join("staging-size");
         let mut wrong_size = file_entry("llama-server", server, true);
         wrong_size.size_bytes += 1;
-        assert!(extract_runtime_archive(&archive, &staging, &[wrong_size]).is_err());
+        assert!(extract_runtime_archive(&archive, &staging, &[wrong_size], &|| false).is_err());
 
         // 哈希不符
         let staging = temp.0.join("staging-sha");
@@ -450,6 +463,38 @@ mod tests {
             sha256: "0".repeat(64),
             executable: true,
         };
-        assert!(extract_runtime_archive(&archive, &staging, &[wrong_sha]).is_err());
+        assert!(extract_runtime_archive(&archive, &staging, &[wrong_sha], &|| false).is_err());
+    }
+
+    #[test]
+    fn cancels_extraction_when_cancellation_flag_is_set() {
+        let temp = TempDir::new("cancel");
+        let archive = temp.0.join("runtime.tar.gz");
+        let server = b"llama-server-binary";
+        create_archive(&archive, |builder| {
+            append_file(builder, "llama-server", server);
+        });
+        let files = vec![file_entry("llama-server", server, true)];
+
+        let staging = temp.0.join("staging-immediate-cancel");
+        let error = extract_runtime_archive(&archive, &staging, &files, &|| true).unwrap_err();
+        assert_eq!(
+            error.code,
+            super::super::error::RuntimeErrorCode::DownloadCancelled
+        );
+        assert!(!staging.join("llama-server").exists());
+
+        let staging = temp.0.join("staging-mid-cancel");
+        let calls = std::cell::Cell::new(0);
+        let is_cancelled = || {
+            let call = calls.get();
+            calls.set(call + 1);
+            call >= 1
+        };
+        let error = extract_runtime_archive(&archive, &staging, &files, &is_cancelled).unwrap_err();
+        assert_eq!(
+            error.code,
+            super::super::error::RuntimeErrorCode::DownloadCancelled
+        );
     }
 }

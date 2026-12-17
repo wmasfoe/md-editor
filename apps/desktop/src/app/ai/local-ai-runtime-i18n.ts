@@ -38,6 +38,10 @@ export const LOCAL_AI_RUNTIME_MESSAGES = {
       "The official runtime component ({{version}}{{size}}) will be downloaded from download.jiaqi.im and verified. Nothing is downloaded until you confirm.",
     confirmAction: "Confirm download",
     confirmUpdateAction: "Confirm update",
+    confirmDeleteTitle: "Delete the local inference runtime?",
+    confirmDeleteBody:
+      "This removes the installed runtime {{version}} ({{size}}). Local model files are kept, and the runtime can be downloaded again later.",
+    confirmDeleteAction: "Confirm delete",
     installedVersion: "Version {{version}}",
     upgradePath: "Installed {{installed}} → latest {{latest}}",
     errorMissing:
@@ -80,6 +84,10 @@ export const LOCAL_AI_RUNTIME_MESSAGES = {
       "将从 download.jiaqi.im 下载并验证官方运行时组件（{{version}}{{size}}）。只有确认后才会开始下载。",
     confirmAction: "确认下载",
     confirmUpdateAction: "确认更新",
+    confirmDeleteTitle: "删除本地推理运行时？",
+    confirmDeleteBody:
+      "将删除已安装的运行时 {{version}}（占用 {{size}}），本地模型文件不会被删除。之后可重新下载安装运行时。",
+    confirmDeleteAction: "确认删除",
     installedVersion: "版本 {{version}}",
     upgradePath: "已安装 {{installed}} → 最新 {{latest}}",
     errorMissing: "本地推理运行时尚未安装，请前往 AI 设置的本地推理运行时卡片安装。",
@@ -120,6 +128,10 @@ export const LOCAL_AI_RUNTIME_MESSAGES = {
       "將從 download.jiaqi.im 下載並驗證官方執行階段元件（{{version}}{{size}}）。只有確認後才會開始下載。",
     confirmAction: "確認下載",
     confirmUpdateAction: "確認更新",
+    confirmDeleteTitle: "刪除本機推論執行階段？",
+    confirmDeleteBody:
+      "將刪除已安裝的執行階段 {{version}}（佔用 {{size}}），本機模型檔案不會被刪除。之後可重新下載安裝執行階段。",
+    confirmDeleteAction: "確認刪除",
     installedVersion: "版本 {{version}}",
     upgradePath: "已安裝 {{installed}} → 最新 {{latest}}",
     errorMissing: "本機推論執行階段尚未安裝，請前往 AI 設定中的本機推論執行階段卡片安裝。",
@@ -161,6 +173,10 @@ export const LOCAL_AI_RUNTIME_MESSAGES = {
       "download.jiaqi.im から公式ランタイムコンポーネント（{{version}}{{size}}）をダウンロードして検証します。確認するまでダウンロードは開始されません。",
     confirmAction: "ダウンロードを確認",
     confirmUpdateAction: "更新を確認",
+    confirmDeleteTitle: "ローカル推論ランタイムを削除しますか？",
+    confirmDeleteBody:
+      "インストール済みのランタイム {{version}}（使用容量 {{size}}）を削除します。ローカルモデルのファイルは削除されません。後から再インストールできます。",
+    confirmDeleteAction: "削除を確認",
     installedVersion: "バージョン {{version}}",
     upgradePath: "インストール済み {{installed}} → 最新 {{latest}}",
     errorMissing:

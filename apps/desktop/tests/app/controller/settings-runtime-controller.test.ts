@@ -124,13 +124,17 @@ function renderController() {
   act(() => root.render(createElement(Probe)));
 }
 
-// 运行时控制器通过动态 import 按需加载，等待其完成初始状态读取。
+// 运行时控制器通过动态 import 按需加载：先等模块转换完成，再等待初始状态读取落地。
 async function flushRuntimeController() {
-  for (let attempt = 0; attempt < 10; attempt += 1) {
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
+  await act(async () => {
+    await import("../../../src/app/ai/local-ai-runtime-controller");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  for (let attempt = 0; attempt < 100; attempt += 1) {
     if (mocks.readStatus.mock.calls.length > 0 && latest.localAiRuntimeStatus) return;
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    });
   }
 }
 
