@@ -31,9 +31,8 @@ import { useSettingsController } from "../app/controller/useSettingsController";
 import { useToast } from "../app/controller/useToast";
 import { EditorToast } from "../app/AppWindowChrome";
 import { ExternalPluginSettings } from "./settings/ExternalPluginSettings";
-import { AiSettingsPanel } from "./settings/AiSettingsPanel";
-import { StyleLearningSettings } from "./settings/style-learning/StyleLearningSettings";
 import { STANDARD_LOCAL_MODEL_ID } from "@md-editor/ai";
+import { isLocalAiRuntimeReady } from "../app/ai/local-ai-runtime-ready";
 import { UpdateSettingsPanel } from "./settings/UpdateSettingsPanel";
 import { isVersionSkipped } from "../app/updates/presentation";
 import { openExternalTarget } from "../desktop/link-service";
@@ -46,6 +45,17 @@ import { safeUnlisten } from "../desktop/safe-unlisten";
 // 联网状态，因此始终渲染；懒加载只为把它留在按需分包里（首屏预算不变）。
 const McpBridgeSettings = lazy(() =>
   import("./settings/McpBridgeSettings").then((m) => ({ default: m.McpBridgeSettings })),
+);
+
+// AI 设置页内容只在用户切换到 AI 标签时按需加载：其中的运行时卡片/迁移提示、
+// 本地模型设置与写作偏好面板都留在独立 chunk，不占首屏启动包。
+const AiSettingsPanel = lazy(() =>
+  import("./settings/AiSettingsPanel").then((m) => ({ default: m.AiSettingsPanel })),
+);
+const StyleLearningSettings = lazy(() =>
+  import("./settings/style-learning/StyleLearningSettings").then((m) => ({
+    default: m.StyleLearningSettings,
+  })),
 );
 
 interface SettingsPageProps {
@@ -253,30 +263,46 @@ export function SettingsPage({
         icon: <SparklesIcon className="size-4 stroke-[1.5]" aria-hidden="true" />,
         panel: (
           <>
-            <AiSettingsPanel
-              aiSettingsDraft={ctrl.aiSettingsDraft}
-              isLocalModelActionPending={ctrl.isLocalModelActionPending}
-              allModelStatuses={ctrl.allModelStatuses}
-              systemSpecs={ctrl.systemSpecs}
-              isCheckingModelUpdates={ctrl.isCheckingModelUpdates}
-              onChangeAiSettings={ctrl.setAiSettingsDraft}
-              onDownloadLocalModel={ctrl.downloadLocalModel}
-              onCancelLocalModelDownload={ctrl.cancelLocalModelDownload}
-              onDeleteLocalModel={ctrl.deleteLocalModel}
-              onCheckModelUpdates={ctrl.checkLocalModelUpdates}
-            />
+            <Suspense fallback={null}>
+              <AiSettingsPanel
+                aiSettingsDraft={ctrl.aiSettingsDraft}
+                isLocalModelActionPending={ctrl.isLocalModelActionPending}
+                allModelStatuses={ctrl.allModelStatuses}
+                systemSpecs={ctrl.systemSpecs}
+                isCheckingModelUpdates={ctrl.isCheckingModelUpdates}
+                onChangeAiSettings={ctrl.setAiSettingsDraft}
+                onDownloadLocalModel={ctrl.downloadLocalModel}
+                onCancelLocalModelDownload={ctrl.cancelLocalModelDownload}
+                onDeleteLocalModel={ctrl.deleteLocalModel}
+                onCheckModelUpdates={ctrl.checkLocalModelUpdates}
+                localAiRuntimeStatus={ctrl.localAiRuntimeStatus}
+                isLocalRuntimeActionPending={ctrl.isLocalRuntimeActionPending}
+                isCheckingRuntimeUpdate={ctrl.isCheckingRuntimeUpdate}
+                onCheckLocalRuntimeUpdate={() => void ctrl.checkLocalRuntimeUpdate()}
+                onDownloadLocalRuntime={() => void ctrl.downloadLocalRuntime()}
+                onCancelLocalRuntimeDownload={() => void ctrl.cancelLocalRuntimeDownload()}
+                onDeleteLocalRuntime={() => void ctrl.deleteLocalRuntime()}
+              />
+            </Suspense>
             {/* 本地 MCP 连接：与 AI 提供商/密钥/内置模型开关无关，任何 AI 配置下都可用 */}
             <Suspense fallback={null}>
               <McpBridgeSettings settings={ctrl.mcpBridgeDraft} onChange={ctrl.setMcpBridgeDraft} />
             </Suspense>
-            <StyleLearningSettings
-              aiSettingsDraft={ctrl.aiSettingsDraft}
-              onChangeAiSettings={ctrl.setAiSettingsDraft}
-              standardModelReady={
-                ctrl.allModelStatuses[STANDARD_LOCAL_MODEL_ID]?.status === "available"
-              }
-              onDownloadStandardModel={ctrl.downloadLocalModel}
-            />
+            <Suspense fallback={null}>
+              <StyleLearningSettings
+                aiSettingsDraft={ctrl.aiSettingsDraft}
+                onChangeAiSettings={ctrl.setAiSettingsDraft}
+                standardModelReady={
+                  ctrl.allModelStatuses[STANDARD_LOCAL_MODEL_ID]?.status === "available"
+                }
+                runtimeReady={
+                  ctrl.localAiRuntimeStatus
+                    ? isLocalAiRuntimeReady(ctrl.localAiRuntimeStatus)
+                    : undefined
+                }
+                onDownloadStandardModel={ctrl.downloadLocalModel}
+              />
+            </Suspense>
           </>
         ),
       },
@@ -355,6 +381,30 @@ export function SettingsPage({
       updateStatus,
     ],
   );
+
+  // 跨窗口跳转到「AI 设置 → 本地推理运行时」卡片（导航模块按需加载）
+  const aiTabIndex = tabs.findIndex((tab) => tab.id === "ai");
+  useEffect(() => {
+    let disposed = false;
+    let stop: (() => void) | undefined;
+    void import("../app/settings/local-ai-runtime-settings-target")
+      .then((module) => {
+        if (disposed) return;
+        stop = module.subscribeToLocalAiRuntimeSettingsTarget({
+          surface,
+          onSelectAiTab: () => {
+            if (aiTabIndex >= 0) setSelectedTabIndex(aiTabIndex);
+          },
+        });
+      })
+      .catch((error: unknown) => {
+        console.debug("[tauri] load settings target navigation failed:", error);
+      });
+    return () => {
+      disposed = true;
+      stop?.();
+    };
+  }, [aiTabIndex, surface]);
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col">

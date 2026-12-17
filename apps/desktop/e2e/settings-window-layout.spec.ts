@@ -481,6 +481,15 @@ interface FieldRowMeasurement {
   readonly controlColumnRowGap: string;
 }
 
+/** 等待选中的设置页内容就绪：AI 页的面板与写作偏好区块按需加载，需等它们挂载后再测量。 */
+async function waitForSelectedTabContent(page: Page, tab: string): Promise<void> {
+  await expect(page.locator("[role='tabpanel'][data-headlessui-state~='selected']")).toBeVisible();
+  if (tab === "AI") {
+    await expect(page.getByRole("heading", { name: "AI 设置", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "写作偏好", exact: true })).toBeVisible();
+  }
+}
+
 /** 读出当前选中设置页里所有「左侧标签 + 右侧控件」字段行的布局矩形。 */
 async function measureFieldRows(page: Page): Promise<FieldRowMeasurement[]> {
   return page.evaluate(() => {
@@ -580,6 +589,7 @@ test.describe("settings window: field row control column", () => {
 
       for (const [tab, label] of FIXED_CONTROL_ROWS) {
         await page.getByRole("tab", { name: tab, exact: true }).click();
+        await waitForSelectedTabContent(page, tab);
         const rows = await measureFieldRows(page);
         const row = rows.find((entry) => entry.label === label);
         expect(row, `${viewport.width}px / ${tab} 页缺少字段行「${label}」`).toBeTruthy();
@@ -616,9 +626,7 @@ test.describe("settings window: field row control column", () => {
       let measured = 0;
       for (const tab of ALL_SETTINGS_TABS) {
         await page.getByRole("tab", { name: tab, exact: true }).click();
-        await expect(
-          page.locator("[role='tabpanel'][data-headlessui-state~='selected']"),
-        ).toBeVisible();
+        await waitForSelectedTabContent(page, tab);
         const rows = await measureFieldRows(page);
         measured += rows.length;
         assertLabelsNotSqueezed(rows);
@@ -634,6 +642,7 @@ test.describe("settings window: field row control column", () => {
 
     for (const tab of ALL_SETTINGS_TABS) {
       await page.getByRole("tab", { name: tab, exact: true }).click();
+      await waitForSelectedTabContent(page, tab);
       const overflow = await page.evaluate(
         () => document.documentElement.scrollWidth - window.innerWidth,
       );

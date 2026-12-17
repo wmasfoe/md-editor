@@ -23,7 +23,8 @@
 - 设置窗口信息结构与字号契约（标题归属、分区/分组顺序、字号跨模式生效与数值步进控件）： [settings_window_information_architecture.md](./settings_window_information_architecture.md)
   记录「设置」标题只由宿主标题栏绘制、骨架仅保留 sr-only 标题；编辑器分区按「排版 → 显示 → 规范检查 → 图片资源」排序；字号复用 `editor.wysiwygFontSize`（13–22，默认 17）并在两种编辑模式、即时预览与持久化链路上保持一致。
 - MDX 官方组件分层方案： [mdx_component_plugin_architecture.md](./mdx_component_plugin_architecture.md)
-- 本地小模型接入方案（含 macOS runtime 动态库布局、ad-hoc 签名例外与验证方式）： [local_ai_model_integration_plan.md](./local_ai_model_integration_plan.md)
+- 本地小模型接入方案（含多档位模型、按需运行时组件、GBNF 与微调路线）： [local_ai_model_integration_plan.md](./local_ai_model_integration_plan.md)
+- 本地推理运行时按需组件（清单验签、HTTPS 白名单、纯 Rust 安全解压、目录布局、结构化错误码、前后端交互与测试入口）： [local_ai_runtime_on_demand.md](./local_ai_runtime_on_demand.md)
 - 端侧专属小模型 (SLM) 紧凑协议与客户端对接规范： [slm_compact_protocol_and_client_integration.md](./slm_compact_protocol_and_client_integration.md)
 - Desktop Editor Actions Context（Provider 依赖型动作的组织规范）： [desktop_editor_actions_context.md](./desktop_editor_actions_context.md)
 - WYSIWYG 内联可删除语法标记（Milkdown 路线 D 历史实现）+ 编辑器视觉优化记录： [inline_syntax_markers_and_visual_refresh.md](./inline_syntax_markers_and_visual_refresh.md)

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { Suspense, lazy, useMemo, useState } from "react";
 import {
   CheckCircleIcon,
   CpuChipIcon,
@@ -24,6 +24,17 @@ import {
   type LocalAiModelCommandStatus,
   type SystemSpecs,
 } from "../../app/ai/local-ai-model";
+import { isLocalAiRuntimeReady } from "../../app/ai/local-ai-runtime-ready";
+import type { LocalAiRuntimeStatus } from "../../app/ai/local-ai-runtime-state";
+// 本地推理运行时卡片、迁移提示与专用文案均按需加载，避免压入首屏主包。
+const LocalAiRuntimeCard = lazy(() =>
+  import("./LocalAiRuntimeCard").then((module) => ({ default: module.LocalAiRuntimeCard })),
+);
+const LocalAiRuntimeSplitNotice = lazy(() =>
+  import("./LocalAiRuntimeNotices").then((module) => ({
+    default: module.LocalAiRuntimeSplitNotice,
+  })),
+);
 import {
   formatByteSize,
   isRemoteAiProvider,
@@ -60,6 +71,13 @@ interface AiSettingsPanelProps {
   readonly onCancelLocalModelDownload: (modelId?: string) => void;
   readonly onDeleteLocalModel: (modelId?: string) => void;
   readonly onCheckModelUpdates?: () => void;
+  readonly localAiRuntimeStatus?: LocalAiRuntimeStatus | null;
+  readonly isLocalRuntimeActionPending?: boolean;
+  readonly isCheckingRuntimeUpdate?: boolean;
+  readonly onCheckLocalRuntimeUpdate?: () => void;
+  readonly onDownloadLocalRuntime?: () => void;
+  readonly onCancelLocalRuntimeDownload?: () => void;
+  readonly onDeleteLocalRuntime?: () => void;
 }
 
 export function AiSettingsPanel({
@@ -73,8 +91,18 @@ export function AiSettingsPanel({
   onCancelLocalModelDownload,
   onDeleteLocalModel,
   onCheckModelUpdates,
+  localAiRuntimeStatus = null,
+  isLocalRuntimeActionPending = false,
+  isCheckingRuntimeUpdate = false,
+  onCheckLocalRuntimeUpdate,
+  onDownloadLocalRuntime,
+  onCancelLocalRuntimeDownload,
+  onDeleteLocalRuntime,
 }: AiSettingsPanelProps) {
   const { t } = useTranslation();
+  const hasDownloadedModel =
+    aiSettingsDraft.localModel.status === "available" ||
+    Object.values(allModelStatuses).some((status) => status.status === "available");
   return (
     <section className={settingsModuleClassName} aria-labelledby="ai-settings-title">
       <h2 id="ai-settings-title" className={settingsSectionTitleClassName}>
@@ -160,6 +188,7 @@ export function AiSettingsPanel({
             allModelStatuses={allModelStatuses}
             systemSpecs={systemSpecs}
             isCheckingModelUpdates={isCheckingModelUpdates}
+            localAiRuntimeStatus={localAiRuntimeStatus}
             onChangeAiSettings={onChangeAiSettings}
             onDownloadLocalModel={onDownloadLocalModel}
             onCancelLocalModelDownload={onCancelLocalModelDownload}
@@ -167,6 +196,19 @@ export function AiSettingsPanel({
             onCheckModelUpdates={onCheckModelUpdates}
           />
         )}
+        {/* 本地推理运行时按需组件安装卡片：只出现在 AI 设置页，不进入外部插件体系 */}
+        <Suspense fallback={null}>
+          <LocalAiRuntimeCard
+            status={localAiRuntimeStatus}
+            busy={isLocalRuntimeActionPending}
+            isCheckingUpdate={isCheckingRuntimeUpdate}
+            hasDownloadedModel={hasDownloadedModel}
+            onCheckUpdate={onCheckLocalRuntimeUpdate}
+            onDownload={onDownloadLocalRuntime}
+            onCancelDownload={onCancelLocalRuntimeDownload}
+            onDelete={onDeleteLocalRuntime}
+          />
+        </Suspense>
       </div>
     </section>
   );
@@ -351,6 +393,7 @@ interface LocalAiSettingsProps extends Pick<
   | "onCancelLocalModelDownload"
   | "onDeleteLocalModel"
   | "onCheckModelUpdates"
+  | "localAiRuntimeStatus"
 > {}
 
 function LocalAiSettings({
@@ -359,6 +402,7 @@ function LocalAiSettings({
   allModelStatuses = {},
   systemSpecs = null,
   isCheckingModelUpdates = false,
+  localAiRuntimeStatus = null,
   onChangeAiSettings,
   onDownloadLocalModel,
   onCancelLocalModelDownload,
@@ -366,6 +410,10 @@ function LocalAiSettings({
   onCheckModelUpdates,
 }: LocalAiSettingsProps) {
   const { t } = useTranslation();
+  const runtimeReady = isLocalAiRuntimeReady(localAiRuntimeStatus);
+  const hasDownloadedModel =
+    aiSettingsDraft.localModel.status === "available" ||
+    Object.values(allModelStatuses).some((status) => status.status === "available");
   const recommendedId = getRecommendedModelId(systemSpecs);
   // 动态模型目录：以后端 catalog（远程 manifest）返回的档位为准，
   // 内置目录只用于兜底排序与缺失元数据，不再作为渲染的唯一来源。
@@ -410,6 +458,12 @@ function LocalAiSettings({
           ) : null}
         </div>
       </div>
+
+      {localAiRuntimeStatus && !runtimeReady && hasDownloadedModel ? (
+        <Suspense fallback={null}>
+          <LocalAiRuntimeSplitNotice />
+        </Suspense>
+      ) : null}
 
       {/* 动态模型档位选择卡片网格（来源：后端 Model Catalog，内置目录仅兜底） */}
       <div className="grid grid-cols-3 gap-3 max-[980px]:grid-cols-2 max-[640px]:grid-cols-1">

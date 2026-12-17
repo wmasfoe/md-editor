@@ -50,6 +50,17 @@ export const MAX_CLASSIFY_PER_RUN = 60;
 /** Rust 侧拒绝切换正在使用的其他模型时返回的错误 */
 export const STYLE_RUNTIME_BUSY_ERROR = "local-ai-busy";
 
+/**
+ * 本地推理运行时缺失/损坏/不兼容的结构化错误码（与桌面端 Rust 契约一致）。
+ * 后台风格学习遇到这些错误时静默跳过本轮，不向用户弹窗、不计入失败上报。
+ */
+const LOCAL_AI_RUNTIME_UNAVAILABLE_ERROR_CODES: ReadonlySet<string> = new Set([
+  "local-ai-runtime-missing",
+  "local-ai-runtime-incompatible",
+  "local-ai-runtime-corrupt",
+  "local-ai-runtime-unsupported-platform",
+]);
+
 export type StyleLearningStatus =
   /** 没有变化，也没有到汇总时机 */
   | "idle"
@@ -63,6 +74,8 @@ export type StyleLearningStatus =
   | "discarded"
   /** 本地 runtime 正在使用其他模型，放弃本次空闲窗口 */
   | "busy"
+  /** 本地推理运行时未安装/不可用，静默跳过本轮（不打扰用户） */
+  | "skipped"
   | "failed";
 
 export interface StyleLearningOutcome {
@@ -389,7 +402,7 @@ export class StyleLearningEngine {
     rootPath: string,
     labelled: Map<string, StyleSampleRecord["labels"]>,
     signal: AbortSignal | undefined,
-  ): Promise<"ok" | { status: "preempted" | "busy" | "failed"; error?: string }> {
+  ): Promise<"ok" | { status: "preempted" | "busy" | "skipped" | "failed"; error?: string }> {
     for (const sample of samples) {
       try {
         const paragraphs =
@@ -413,6 +426,10 @@ export class StyleLearningEngine {
         }
         if (errorMessage(error).includes(STYLE_RUNTIME_BUSY_ERROR)) {
           return { status: "busy" };
+        }
+        if (isLocalRuntimeUnavailableError(error)) {
+          // 缺少/损坏/不兼容运行时属于预期环境状态：后台任务静默跳过。
+          return { status: "skipped" };
         }
         return { status: "failed", error: errorMessage(error) };
       }
@@ -543,6 +560,14 @@ function throwIfAborted(signal: AbortSignal | undefined): void {
 
 function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError";
+}
+
+function isLocalRuntimeUnavailableError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) {
+    return false;
+  }
+  const code = (error as { code?: unknown }).code;
+  return typeof code === "string" && LOCAL_AI_RUNTIME_UNAVAILABLE_ERROR_CODES.has(code);
 }
 
 function errorMessage(error: unknown): string {

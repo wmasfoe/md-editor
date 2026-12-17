@@ -11,6 +11,7 @@ mod history_diff;
 mod local_ai_completion;
 mod local_ai_model;
 mod local_ai_runtime;
+mod local_ai_runtime_pack;
 mod mcp_bridge;
 mod platform_contract;
 mod plugin_storage;
@@ -55,6 +56,10 @@ use local_ai_completion::{cancel_local_ai_request, request_local_ai_continuation
 use local_ai_model::{
     cancel_local_ai_model_download, check_local_ai_model_updates, delete_local_ai_model,
     download_local_ai_model, get_all_local_ai_models_status, get_local_ai_model_status,
+};
+use local_ai_runtime_pack::{
+    cancel_local_ai_runtime_download, check_local_ai_runtime_update, delete_local_ai_runtime,
+    download_local_ai_runtime, get_local_ai_runtime_status, LocalAiRuntimePackState,
 };
 use mcp_bridge::{
     mcp_bridge_respond, mcp_bridge_status, start_mcp_bridge, stop_mcp_bridge, McpBridgeState,
@@ -150,6 +155,7 @@ pub fn run() {
         .manage(DocumentWatcherState::default())
         .manage(StyleLearningScope::default())
         .manage(local_ai_runtime::LocalAiRuntimeState::default())
+        .manage(LocalAiRuntimePackState::default())
         // 本地 MCP 桥：仅当用户在设置中显式开启时由前端启动（Rust 不持久化开关）。
         .manage(McpBridgeState::default())
         // D-2：View 菜单勾选态镜像状态（app_menu::set_mode_menu_checked 写入，build_app_menu 读取）
@@ -255,6 +261,11 @@ pub fn run() {
             download_local_ai_model,
             cancel_local_ai_model_download,
             delete_local_ai_model,
+            get_local_ai_runtime_status,
+            check_local_ai_runtime_update,
+            download_local_ai_runtime,
+            cancel_local_ai_runtime_download,
+            delete_local_ai_runtime,
             cancel_local_ai_request,
             request_local_ai_continuation,
             open_settings_window,

@@ -237,8 +237,14 @@ export class StyleLearningCoordinator {
         void captureStyleLearningError(new Error(outcome.error));
       }
       if (controller.signal.aborted) return;
-      // 被抢占、模型忙、失败或刚更新了样本（可能还需继续分类）时稍后再试；学完或无变化时等下一个变化。
-      if (outcome.status !== "idle" && outcome.status !== "learned") this.pending = true;
+      // 被抢占、模型忙、失败或刚更新了样本（可能还需继续分类）时稍后再试；学完、无变化或运行时不可用静默跳过时等下一个触发。
+      if (
+        outcome.status !== "idle" &&
+        outcome.status !== "learned" &&
+        outcome.status !== "skipped"
+      ) {
+        this.pending = true;
+      }
       this.consecutiveFailures = outcome.status === "failed" ? this.consecutiveFailures + 1 : 0;
       // 只把真正写入磁盘的文档交给宿主；被丢弃或被抢占的轮次不能覆盖内存中的最新数据。
       if (outcome.document) {

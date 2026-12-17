@@ -6,7 +6,7 @@
  *
  * 开关属于 AI 设置草稿，随“保存”一起持久化；画像与排除列表是本地学习数据，修改立即生效。
  */
-import { useMemo, useState } from "react";
+import { Suspense, lazy, useMemo, useState } from "react";
 import { useTranslation } from "@md-editor/i18n";
 import { STANDARD_LOCAL_MODEL_ID, isLiteLocalModel, type AiSettings } from "@md-editor/ai";
 import {
@@ -55,11 +55,19 @@ import { useStyleLearningRoot } from "../../../app/ai/style-learning/use-style-l
 import { useOptionalDesktopEditorActions } from "../../../app/context/DesktopEditorActionsContext";
 import { useToastStore } from "../../../app/stores/toast-store";
 
+const LocalAiRuntimeStyleLearningNotice = lazy(() =>
+  import("../LocalAiRuntimeNotices").then((module) => ({
+    default: module.LocalAiRuntimeStyleLearningNotice,
+  })),
+);
+
 export interface StyleLearningSettingsProps {
   readonly aiSettingsDraft: AiSettings;
   readonly onChangeAiSettings: (settings: AiSettings) => void;
   /** 本地 Standard 模型是否已下载可用 */
   readonly standardModelReady: boolean;
+  /** 本地推理运行时是否可用；未加载（undefined）时不展示提示避免首帧闪烁 */
+  readonly runtimeReady?: boolean;
   readonly onDownloadStandardModel: (modelId: string) => void;
 }
 
@@ -91,6 +99,7 @@ export function StyleLearningSettings({
   aiSettingsDraft,
   onChangeAiSettings,
   standardModelReady,
+  runtimeReady,
   onDownloadStandardModel,
 }: StyleLearningSettingsProps) {
   const { t } = useTranslation();
@@ -133,6 +142,12 @@ export function StyleLearningSettings({
             </label>
           ) : null}
         </div>
+
+        {styleLearning.enabled && standardModelReady && runtimeReady === false ? (
+          <Suspense fallback={null}>
+            <LocalAiRuntimeStyleLearningNotice />
+          </Suspense>
+        ) : null}
 
         {styleLearning.enabled && !standardModelReady ? (
           <div className={`${settingsCardClassName} ${settingsRowClassName}`} role="status">
