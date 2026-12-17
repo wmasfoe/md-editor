@@ -361,6 +361,14 @@ pub(crate) fn unique_nanos() -> u128 {
 mod tests {
     use super::*;
 
+    const WRONG_PLATFORM_KEY: &str = "other-platform";
+
+    /// 当前测试进程对应的平台 key；存储测试必须覆盖真实当前平台，不能硬编码某一平台。
+    fn test_platform_key() -> &'static str {
+        super::super::manifest::current_platform_key()
+            .expect("本地推理运行时存储测试需要受支持的平台")
+    }
+
     struct TempDir(PathBuf);
 
     impl TempDir {
@@ -401,7 +409,7 @@ mod tests {
     #[test]
     fn writes_pointer_atomically_and_leaves_no_temp_file() {
         let temp = TempDir::new("pointer");
-        let pointer = RuntimePointer::new("llama-b9789-r1", 1, "macos-aarch64", 1024);
+        let pointer = RuntimePointer::new("llama-b9789-r1", 1, test_platform_key(), 1024);
         write_runtime_pointer(&temp.0, &pointer).unwrap();
 
         let entries: Vec<String> = fs::read_dir(&temp.0)
@@ -421,12 +429,12 @@ mod tests {
     fn inspect_reports_missing_corrupt_incompatible_and_ready_states() {
         let temp = TempDir::new("inspect");
         assert!(matches!(
-            inspect_installed(&temp.0, "macos-aarch64"),
+            inspect_installed(&temp.0, test_platform_key()),
             InstalledInspection::NotInstalled
         ));
 
         fs::write(temp.0.join(CURRENT_POINTER_FILE_NAME), "{not valid").unwrap();
-        let corrupt = inspect_installed(&temp.0, "macos-aarch64");
+        let corrupt = inspect_installed(&temp.0, test_platform_key());
         match corrupt {
             InstalledInspection::Corrupt { error, .. } => {
                 assert_eq!(error.code, RuntimeErrorCode::Corrupt)
@@ -435,8 +443,8 @@ mod tests {
         }
 
         let temp = TempDir::new("incompatible");
-        install_fake_version(&temp.0, "llama-b9789-r1", "macos-aarch64", 2);
-        match inspect_installed(&temp.0, "macos-aarch64") {
+        install_fake_version(&temp.0, "llama-b9789-r1", test_platform_key(), 2);
+        match inspect_installed(&temp.0, test_platform_key()) {
             InstalledInspection::Incompatible { error, pointer, .. } => {
                 assert_eq!(error.code, RuntimeErrorCode::Incompatible);
                 assert!(pointer.is_some());
@@ -447,8 +455,8 @@ mod tests {
         assert_eq!(error.code, RuntimeErrorCode::Incompatible);
 
         let temp = TempDir::new("wrong-platform");
-        install_fake_version(&temp.0, "llama-b9789-r1", "linux-x86_64", 1);
-        match inspect_installed(&temp.0, "macos-aarch64") {
+        install_fake_version(&temp.0, "llama-b9789-r1", WRONG_PLATFORM_KEY, 1);
+        match inspect_installed(&temp.0, test_platform_key()) {
             InstalledInspection::Incompatible { error, .. } => {
                 assert_eq!(error.code, RuntimeErrorCode::Incompatible)
             }
@@ -456,9 +464,9 @@ mod tests {
         }
 
         let temp = TempDir::new("missing-dir");
-        install_fake_version(&temp.0, "llama-b9789-r1", "macos-aarch64", 1);
+        install_fake_version(&temp.0, "llama-b9789-r1", test_platform_key(), 1);
         fs::remove_dir_all(temp.0.join("llama-b9789-r1")).unwrap();
-        match inspect_installed(&temp.0, "macos-aarch64") {
+        match inspect_installed(&temp.0, test_platform_key()) {
             InstalledInspection::Corrupt { error, .. } => {
                 assert_eq!(error.code, RuntimeErrorCode::Corrupt)
             }
@@ -470,8 +478,8 @@ mod tests {
         );
 
         let temp = TempDir::new("ready");
-        install_fake_version(&temp.0, "llama-b9789-r1", "macos-aarch64", 1);
-        match inspect_installed(&temp.0, "macos-aarch64") {
+        install_fake_version(&temp.0, "llama-b9789-r1", test_platform_key(), 1);
+        match inspect_installed(&temp.0, test_platform_key()) {
             InstalledInspection::Ready {
                 pointer,
                 directory,
@@ -503,7 +511,7 @@ mod tests {
     #[test]
     fn cleanup_temp_removes_only_staging_and_downloads() {
         let temp = TempDir::new("cleanup");
-        install_fake_version(&temp.0, "llama-b9789-r1", "macos-aarch64", 1);
+        install_fake_version(&temp.0, "llama-b9789-r1", test_platform_key(), 1);
         fs::create_dir_all(temp.0.join(STAGING_DIR_NAME).join("x")).unwrap();
         fs::create_dir_all(temp.0.join(DOWNLOAD_DIR_NAME)).unwrap();
         fs::write(temp.0.join(DOWNLOAD_DIR_NAME).join("a.part"), b"part").unwrap();
@@ -520,12 +528,12 @@ mod tests {
         let temp = TempDir::new("delete");
         let root = temp.0.join("ai").join("runtime");
         fs::create_dir_all(&root).unwrap();
-        install_fake_version(&root, "llama-b9789-r1", "macos-aarch64", 1);
+        install_fake_version(&root, "llama-b9789-r1", test_platform_key(), 1);
         fs::create_dir_all(root.join(STAGING_DIR_NAME)).unwrap();
         remove_runtime_root(&root).unwrap();
         assert!(!root.exists());
         assert!(matches!(
-            inspect_installed(&root, "macos-aarch64"),
+            inspect_installed(&root, test_platform_key()),
             InstalledInspection::NotInstalled
         ));
         remove_runtime_root(&root).unwrap();

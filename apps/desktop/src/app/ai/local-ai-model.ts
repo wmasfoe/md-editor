@@ -14,7 +14,7 @@ import {
   type LocalAiModelCommandStatus,
   type SystemSpecs,
 } from "./local-ai-model-state";
-import { getLocalAiErrorCode } from "./local-ai-runtime-state";
+import { getLocalAiErrorCode } from "./local-ai-error-code";
 
 export type { LocalAiModelCommandStatus, SystemSpecs } from "./local-ai-model-state";
 export {

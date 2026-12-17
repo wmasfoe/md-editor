@@ -136,8 +136,17 @@ describe("AI settings local runtime card", () => {
         }),
       );
     });
+    // 迁移提示与运行时文案在按需 chunk 中加载，等待懒加载完成（把异步解析包在 act 内）。
+    for (
+      let attempt = 0;
+      attempt < 10 && !container?.querySelector("[data-local-ai-runtime-notice]");
+      attempt += 1
+    ) {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    }
     const text = container?.textContent ?? "";
-    expect(container?.querySelector("[data-local-ai-runtime-notice]")).not.toBeNull();
     expect(text).toContain("运行时已拆分为独立组件，安装后可继续使用已有模型，无需重新下载模型。");
     expect(runtimeCardProps.current).toMatchObject({
       hasDownloadedModel: true,

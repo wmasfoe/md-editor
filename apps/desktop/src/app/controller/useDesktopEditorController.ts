@@ -25,7 +25,6 @@ import { runtime } from "../runtime/editor-runtime";
 import { useDocumentSourceNavigation } from "./use-document-source-navigation";
 import { recentFilesStore } from "./recent-files-store";
 import { desktopAiService } from "../ai/desktop-ai-service.ts";
-import { presentAiRequestError } from "../ai/local-ai-request-error";
 import { isDiscardProtectionRequired } from "@md-editor/core";
 import { checkPendingDraft } from "./session-controller";
 import {
@@ -104,18 +103,18 @@ export function useDesktopEditorController({
   const { getRendererPorts, jumpToMarkdownFragment } = useEditorUiActions();
 
   // 用户主动发起的本地推理失败时按结构化错误码处理：缺少/损坏/不兼容运行时引导到 AI 设置页卡片，
-  // 绝不自动下载运行时。
+  // 绝不自动下载运行时；错误提示与设置页导航按需加载，避免压入首屏启动包。
   const showAiRequestError = useCallback(
     (error: unknown, fallbackMessage = "AI 请求失败。") => {
-      presentAiRequestError(
-        error,
-        {
-          translate: (key) => (t as unknown as (key: string) => string)(key),
-          showToast,
-          openSettings,
-        },
-        fallbackMessage,
-      );
+      const translate = (key: string) => (t as unknown as (key: string) => string)(key);
+      import("../ai/local-ai-request-error")
+        .then(({ presentAiRequestError }) =>
+          presentAiRequestError(error, { translate, showToast, openSettings }, fallbackMessage),
+        )
+        .catch((loadError: unknown) => {
+          console.debug("[ai] load local ai request error presenter failed:", loadError);
+          showToast(fallbackMessage);
+        });
     },
     [openSettings, showToast, t],
   );

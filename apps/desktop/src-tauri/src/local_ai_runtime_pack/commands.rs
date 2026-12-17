@@ -485,15 +485,19 @@ pub(crate) async fn delete_local_ai_runtime(
 
     let delete_app = app.clone();
     let delete_root = root.clone();
-    let delete_result = tauri::async_runtime::spawn_blocking(move || {
+    let delete_result = match tauri::async_runtime::spawn_blocking(move || {
         stop_local_ai_runtime(&delete_app);
         cleanup_temp_directories(&delete_root);
         remove_runtime_root(&delete_root)
     })
     .await
-    .map_err(|error| {
-        LocalAiRuntimeError::delete_failed(format!("删除运行时任务异常终止：{error}"))
-    })?;
+    {
+        Ok(result) => result,
+        Err(error) => Err(LocalAiRuntimeError::delete_failed(format!(
+            "删除运行时任务异常终止：{error}"
+        ))),
+    };
+    // 无论删除任务是正常失败还是任务异常终止，都必须释放删除中标记，避免后续下载被永久拒绝。
     state.set_deleting(false);
 
     if let Err(error) = delete_result {

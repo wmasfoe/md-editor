@@ -18,11 +18,14 @@ import {
   settingsSmallButtonClassName,
 } from "@md-editor/app-ui/settings";
 import { formatByteSize } from "./settingsUtils";
+import { registerLocalAiRuntimeTranslations } from "../../app/ai/local-ai-runtime-i18n";
 import {
   localAiRuntimeErrorTranslationKey,
   type LocalAiRuntimeStatus,
   type LocalAiRuntimeStatusKind,
 } from "../../app/ai/local-ai-runtime-state";
+
+registerLocalAiRuntimeTranslations();
 
 export interface LocalAiRuntimeCardProps {
   readonly status: LocalAiRuntimeStatus | null;
@@ -71,6 +74,7 @@ export function LocalAiRuntimeCard({
   onCancelDownload,
   onDelete,
 }: LocalAiRuntimeCardProps) {
+  registerLocalAiRuntimeTranslations();
   const { t } = useTranslation();
   const translate = t as unknown as (key: string, options?: Record<string, unknown>) => string;
   const [pendingAction, setPendingAction] = useState<ConfirmAction | null>(null);
@@ -94,16 +98,16 @@ export function LocalAiRuntimeCard({
   const errorKey = localAiRuntimeErrorTranslationKey(status?.errorCode);
   const errorText = errorKey
     ? translate(errorKey)
-    : status?.errorMessage || t("settings.ai.localRuntime.errorFallback");
+    : status?.errorMessage || translate("settings.ai.localRuntime.errorFallback");
 
   const confirmTitle =
     pendingAction === "update"
-      ? t("settings.ai.localRuntime.confirmUpdateTitle")
-      : t("settings.ai.localRuntime.confirmTitle");
+      ? translate("settings.ai.localRuntime.confirmUpdateTitle")
+      : translate("settings.ai.localRuntime.confirmTitle");
   const confirmLabel =
     pendingAction === "update"
-      ? t("settings.ai.localRuntime.confirmUpdateAction")
-      : t("settings.ai.localRuntime.confirmAction");
+      ? translate("settings.ai.localRuntime.confirmUpdateAction")
+      : translate("settings.ai.localRuntime.confirmAction");
   const confirmSizeSuffix = archiveSizeBytes > 0 ? ` · ${formatByteSize(archiveSizeBytes)}` : "";
 
   const openConfirm = (action: ConfirmAction) => {
@@ -136,14 +140,14 @@ export function LocalAiRuntimeCard({
                   id="local-ai-runtime-title"
                   className="m-0 text-[13px] font-medium leading-[1.35] text-[var(--theme-title)]"
                 >
-                  {t("settings.ai.localRuntime.title")}
+                  {translate("settings.ai.localRuntime.title")}
                 </h3>
                 <span className="inline-flex shrink-0 items-center rounded-full bg-[var(--theme-control-hover)] px-2 py-0.5 text-[11px] font-medium text-[var(--theme-title)]">
                   {translate(statusLabelKey(statusKind))}
                 </span>
               </div>
               <p className={`mt-1 ${settingsRowDescClassName}`}>
-                {t("settings.ai.localRuntime.desc")}
+                {translate("settings.ai.localRuntime.desc")}
               </p>
             </div>
           </div>
@@ -154,8 +158,8 @@ export function LocalAiRuntimeCard({
             disabled={busy || isDownloading || isCheckingUpdate || !onCheckUpdate}
           >
             {isCheckingUpdate
-              ? t("settings.ai.localRuntime.checkingUpdate")
-              : t("settings.ai.localRuntime.checkUpdate")}
+              ? translate("settings.ai.localRuntime.checkingUpdate")
+              : translate("settings.ai.localRuntime.checkUpdate")}
           </button>
         </div>
 
@@ -164,18 +168,18 @@ export function LocalAiRuntimeCard({
             {status?.platform && status.platform !== "unknown" ? (
               <span className="inline-flex items-center gap-1">
                 <ServerStackIcon className="size-3.5 shrink-0" aria-hidden="true" />
-                {t("settings.ai.localRuntime.platformLabel")}: {status.platform}
+                {translate("settings.ai.localRuntime.platformLabel")}: {status.platform}
               </span>
             ) : null}
             {latestVersion || installedVersion ? (
               <span className="inline-flex items-center gap-1">
                 <TagIcon className="size-3.5 shrink-0" aria-hidden="true" />
                 {isUpdateAvailable && installedVersion && latestVersion
-                  ? t("settings.ai.localRuntime.upgradePath", {
+                  ? translate("settings.ai.localRuntime.upgradePath", {
                       installed: installedVersion,
                       latest: latestVersion,
                     })
-                  : t("settings.ai.localRuntime.installedVersion", {
+                  : translate("settings.ai.localRuntime.installedVersion", {
                       version: (installedVersion ?? latestVersion)?.replace(/^[vV]/, "") ?? "",
                     })}
               </span>
@@ -183,14 +187,14 @@ export function LocalAiRuntimeCard({
             {archiveSizeBytes > 0 ? (
               <span className="inline-flex items-center gap-1">
                 <ArrowDownTrayIcon className="size-3.5 shrink-0" aria-hidden="true" />
-                {t("settings.ai.localRuntime.downloadSizeLabel")}:{" "}
+                {translate("settings.ai.localRuntime.downloadSizeLabel")}:{" "}
                 {formatByteSize(archiveSizeBytes)}
               </span>
             ) : null}
             {installedSizeBytes > 0 ? (
               <span className="inline-flex items-center gap-1">
                 <CircleStackIcon className="size-3.5 shrink-0" aria-hidden="true" />
-                {t("settings.ai.localRuntime.installedSizeLabel")}:{" "}
+                {translate("settings.ai.localRuntime.installedSizeLabel")}:{" "}
                 {formatByteSize(installedSizeBytes)}
               </span>
             ) : null}
@@ -199,7 +203,7 @@ export function LocalAiRuntimeCard({
 
           {statusKind === "loading" ? (
             <p className={`m-0 ${settingsRowDescClassName}`}>
-              {t("settings.ai.localRuntime.loading")}
+              {translate("settings.ai.localRuntime.loading")}
             </p>
           ) : null}
 
@@ -211,7 +215,7 @@ export function LocalAiRuntimeCard({
 
           {!runtimeReady && hasDownloadedModel && statusKind !== "downloading" ? (
             <p className="m-0 mb-3 rounded-lg bg-[var(--theme-bg-muted)] px-3 py-2 text-xs leading-normal text-[var(--theme-text)]">
-              {t("settings.ai.localRuntime.splitNotice")}
+              {translate("settings.ai.localRuntime.splitNotice")}
             </p>
           ) : null}
 
@@ -220,10 +224,10 @@ export function LocalAiRuntimeCard({
               <div className="flex items-center justify-between gap-2 text-[11.5px]">
                 <span className="font-medium text-[var(--theme-primary)]">
                   {archiveSizeBytes > 0
-                    ? t("settings.ai.localRuntime.downloadingProgress", {
+                    ? translate("settings.ai.localRuntime.downloadingProgress", {
                         progress: progressPercent,
                       })
-                    : t("settings.ai.localRuntime.downloadingUnknown")}
+                    : translate("settings.ai.localRuntime.downloadingUnknown")}
                 </span>
                 <span className="text-[11px] tabular-nums text-[var(--theme-muted)]">
                   {archiveSizeBytes > 0
@@ -244,7 +248,7 @@ export function LocalAiRuntimeCard({
                   onClick={onCancelDownload}
                   disabled={busy || !onCancelDownload}
                 >
-                  {t("settings.ai.localRuntime.cancelDownload")}
+                  {translate("settings.ai.localRuntime.cancelDownload")}
                 </button>
               </div>
             </div>
@@ -253,7 +257,7 @@ export function LocalAiRuntimeCard({
           {statusKind === "not-installed" ? (
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className={`m-0 min-w-0 flex-1 ${settingsRowDescClassName}`}>
-                {t("settings.ai.localRuntime.notInstalledHint")}
+                {translate("settings.ai.localRuntime.notInstalledHint")}
               </p>
               <button
                 type="button"
@@ -261,7 +265,7 @@ export function LocalAiRuntimeCard({
                 onClick={() => openConfirm("install")}
                 disabled={busy || isCheckingUpdate || !onDownload}
               >
-                {t("settings.ai.localRuntime.downloadAction")}
+                {translate("settings.ai.localRuntime.downloadAction")}
               </button>
             </div>
           ) : null}
@@ -269,7 +273,7 @@ export function LocalAiRuntimeCard({
           {isInstalled ? (
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className={`m-0 min-w-0 flex-1 ${settingsRowDescClassName}`}>
-                {t("settings.ai.localRuntime.installedVersion", {
+                {translate("settings.ai.localRuntime.installedVersion", {
                   version: installedVersion ?? "—",
                 })}
               </p>
@@ -279,7 +283,7 @@ export function LocalAiRuntimeCard({
                 onClick={onDelete}
                 disabled={busy || !onDelete}
               >
-                {t("settings.ai.localRuntime.deleteAction")}
+                {translate("settings.ai.localRuntime.deleteAction")}
               </button>
             </div>
           ) : null}
@@ -287,7 +291,7 @@ export function LocalAiRuntimeCard({
           {isUpdateAvailable ? (
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className={`m-0 min-w-0 flex-1 ${settingsRowDescClassName}`}>
-                {t("settings.ai.localRuntime.updateAction")}
+                {translate("settings.ai.localRuntime.updateAction")}
               </p>
               <div className="flex items-center gap-2">
                 <button
@@ -296,7 +300,7 @@ export function LocalAiRuntimeCard({
                   onClick={() => openConfirm("update")}
                   disabled={busy || isCheckingUpdate || !onDownload}
                 >
-                  {t("settings.ai.localRuntime.updateAction")}
+                  {translate("settings.ai.localRuntime.updateAction")}
                 </button>
                 <button
                   type="button"
@@ -304,7 +308,7 @@ export function LocalAiRuntimeCard({
                   onClick={onDelete}
                   disabled={busy || !onDelete}
                 >
-                  {t("settings.ai.localRuntime.deleteAction")}
+                  {translate("settings.ai.localRuntime.deleteAction")}
                 </button>
               </div>
             </div>
@@ -313,7 +317,7 @@ export function LocalAiRuntimeCard({
           {statusKind === "incompatible" ? (
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className={`m-0 min-w-0 flex-1 ${settingsRowDescClassName}`}>
-                {t("settings.ai.localRuntime.errorIncompatible")}
+                {translate("settings.ai.localRuntime.errorIncompatible")}
               </p>
               {hasInstalledVersion ? (
                 <button
@@ -322,7 +326,7 @@ export function LocalAiRuntimeCard({
                   onClick={onDelete}
                   disabled={busy || !onDelete}
                 >
-                  {t("settings.ai.localRuntime.deleteAction")}
+                  {translate("settings.ai.localRuntime.deleteAction")}
                 </button>
               ) : null}
             </div>
@@ -337,7 +341,7 @@ export function LocalAiRuntimeCard({
                   onClick={onCheckUpdate}
                   disabled={busy || isCheckingUpdate || !onCheckUpdate}
                 >
-                  {t("settings.ai.localRuntime.retryAction")}
+                  {translate("settings.ai.localRuntime.retryAction")}
                 </button>
                 {hasInstalledVersion ? (
                   <button
@@ -346,7 +350,7 @@ export function LocalAiRuntimeCard({
                     onClick={onDelete}
                     disabled={busy || !onDelete}
                   >
-                    {t("settings.ai.localRuntime.deleteAction")}
+                    {translate("settings.ai.localRuntime.deleteAction")}
                   </button>
                 ) : null}
               </div>
@@ -367,7 +371,7 @@ export function LocalAiRuntimeCard({
               {confirmTitle}
             </DialogTitle>
             <p className="mb-3 text-[13px] leading-[1.5] text-[var(--theme-text)]">
-              {t("settings.ai.localRuntime.confirmBody", {
+              {translate("settings.ai.localRuntime.confirmBody", {
                 version: latestVersion ?? "",
                 size: confirmSizeSuffix,
               })}

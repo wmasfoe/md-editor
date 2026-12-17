@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { getLocalAiErrorCode } from "../../../src/app/ai/local-ai-error-code";
+import { isLocalAiRuntimeReady } from "../../../src/app/ai/local-ai-runtime-ready";
 import {
   buildLocalAiRuntimeErrorStatus,
   createDefaultLocalAiRuntimeStatus,
-  getLocalAiErrorCode,
-  isLocalAiRuntimeReady,
   isLocalAiRuntimeUnavailableCode,
   isLocalAiRuntimeUnavailableError,
   localAiRuntimeErrorNotice,

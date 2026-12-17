@@ -6,10 +6,11 @@
  */
 
 import type { ToastAction } from "../stores/toast-store";
-import { openAiRuntimeSettings } from "../settings/settings-navigation";
+import { openAiRuntimeSettings } from "../settings/local-ai-runtime-settings-target";
+import { getLocalAiErrorCode } from "./local-ai-error-code";
+import { registerLocalAiRuntimeTranslations } from "./local-ai-runtime-i18n";
 import {
   formatLocalAiErrorMessage,
-  getLocalAiErrorCode,
   isLocalAiRuntimeUnavailableCode,
   localAiRuntimeErrorTranslationKey,
 } from "./local-ai-runtime-state";
@@ -25,6 +26,7 @@ export function presentAiRequestError(
   presenter: AiRequestErrorPresenter,
   fallbackMessage = "AI 请求失败。",
 ): void {
+  registerLocalAiRuntimeTranslations();
   const code = getLocalAiErrorCode(error);
   if (isLocalAiRuntimeUnavailableCode(code)) {
     const key = localAiRuntimeErrorTranslationKey(code);

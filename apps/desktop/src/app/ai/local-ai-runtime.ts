@@ -17,13 +17,13 @@ import {
 } from "./local-ai-runtime-state";
 
 export type { LocalAiRuntimeStatus, LocalAiRuntimeStatusKind } from "./local-ai-runtime-state";
+export { getLocalAiErrorCode } from "./local-ai-error-code";
+export { isLocalAiRuntimeReady } from "./local-ai-runtime-ready";
 export {
   LOCAL_AI_RUNTIME_PROGRESS_EVENT,
   buildLocalAiRuntimeErrorStatus,
   createDefaultLocalAiRuntimeStatus,
   formatLocalAiErrorMessage,
-  getLocalAiErrorCode,
-  isLocalAiRuntimeReady,
   isLocalAiRuntimeUnavailableCode,
   isLocalAiRuntimeUnavailableError,
   localAiRuntimeErrorNotice,

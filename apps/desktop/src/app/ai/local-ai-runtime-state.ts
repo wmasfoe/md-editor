@@ -5,6 +5,8 @@
  * 错误识别只读取 `code` 字段，不对错误文案做字符串匹配。
  */
 
+import { getLocalAiErrorCode } from "./local-ai-error-code";
+
 export const LOCAL_AI_RUNTIME_PROGRESS_EVENT = "local-ai-runtime-progress";
 
 export type LocalAiRuntimeStatusKind =
@@ -81,25 +83,6 @@ export function toLocalAiRuntimeStatus(
     errorCode: normalizeNullableString(input?.errorCode),
     errorMessage: normalizeNullableString(input?.errorMessage),
   };
-}
-
-export function isLocalAiRuntimeReady(status: LocalAiRuntimeStatus | null | undefined): boolean {
-  return status?.status === "installed" || status?.status === "update-available";
-}
-
-export function getLocalAiErrorCode(error: unknown): string | null {
-  if (typeof error !== "object" || error === null) {
-    return null;
-  }
-  const code = (error as { code?: unknown }).code;
-  if (typeof code === "string" && code.trim()) {
-    return code.trim();
-  }
-  const cause = (error as { cause?: unknown }).cause;
-  if (cause && cause !== error) {
-    return getLocalAiErrorCode(cause);
-  }
-  return null;
 }
 
 export function isLocalAiRuntimeUnavailableCode(code: string | null | undefined): boolean {

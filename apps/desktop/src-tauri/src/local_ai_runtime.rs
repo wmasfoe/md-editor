@@ -201,16 +201,16 @@ impl LocalAiRuntimeManager {
         self.stop_runtime();
 
         let port = pick_available_localhost_port()?;
-        let sidecar_path = resolve_llama_server_path()?;
+        let server_path = resolve_llama_server_path()?;
         let args = build_llama_server_args(model, port);
         let has_lora_adapters = args.iter().any(|arg| arg == "--lora");
-        let mut command = Command::new(&sidecar_path);
+        let mut command = Command::new(&server_path);
         command
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
-        if let Some(parent) = sidecar_path.parent() {
+        if let Some(parent) = server_path.parent() {
             command.current_dir(parent);
         }
         #[cfg(windows)]
@@ -219,13 +219,13 @@ impl LocalAiRuntimeManager {
             const CREATE_NO_WINDOW: u32 = 0x08000000;
             command.creation_flags(CREATE_NO_WINDOW);
         }
-        apply_runtime_library_paths(&mut command, &sidecar_path);
+        apply_runtime_library_paths(&mut command, &server_path);
 
         let mut child = command.spawn().map_err(|error| {
             LocalAiError::Message(format!(
                 "本地推理 runtime 启动失败：{}（{}）",
                 error,
-                sidecar_path.display()
+                server_path.display()
             ))
         })?;
 
@@ -620,8 +620,8 @@ fn merge_prepended_paths(existing: Option<&OsStr>, prepend: &[PathBuf]) -> Optio
 
 // 运行时动态库与 llama-server 同目录（macOS @loader_path、Linux LD_LIBRARY_PATH、Windows PATH）。
 // macOS 的 DYLD_LIBRARY_PATH 仅作开发辅助；发行运行时使用 @loader_path 加载自身依赖。
-fn apply_runtime_library_paths(command: &mut Command, sidecar_path: &Path) {
-    let Some(parent) = sidecar_path.parent() else {
+fn apply_runtime_library_paths(command: &mut Command, server_path: &Path) {
+    let Some(parent) = server_path.parent() else {
         return;
     };
 
@@ -1245,10 +1245,8 @@ mod tests {
             override_path
         );
 
-        let Some(platform_key) = crate::local_ai_runtime_pack::manifest::current_platform_key()
-        else {
-            return;
-        };
+        let platform_key = crate::local_ai_runtime_pack::manifest::current_platform_key()
+            .expect("本地推理运行时路径测试需要受支持的平台");
         let version = "llama-b9789-r1";
         let version_dir = root.0.join(version);
         std::fs::create_dir_all(&version_dir).unwrap();
@@ -1273,10 +1271,8 @@ mod tests {
             RuntimeErrorCode::Corrupt
         );
 
-        let Some(platform_key) = crate::local_ai_runtime_pack::manifest::current_platform_key()
-        else {
-            return;
-        };
+        let platform_key = crate::local_ai_runtime_pack::manifest::current_platform_key()
+            .expect("本地推理运行时路径测试需要受支持的平台");
         let version = "llama-b9789-r1";
         let version_dir = root.0.join(version);
         std::fs::create_dir_all(&version_dir).unwrap();
@@ -1335,10 +1331,10 @@ mod tests {
     #[test]
     fn apply_runtime_library_paths_sets_prepended_env_for_current_platform() {
         let temp = RuntimeTempDir::new("env");
-        let sidecar = temp.0.join(runtime_storage::llama_server_binary_name());
-        std::fs::write(&sidecar, b"server").unwrap();
-        let mut command = Command::new(&sidecar);
-        apply_runtime_library_paths(&mut command, &sidecar);
+        let server = temp.0.join(runtime_storage::llama_server_binary_name());
+        std::fs::write(&server, b"server").unwrap();
+        let mut command = Command::new(&server);
+        apply_runtime_library_paths(&mut command, &server);
 
         #[cfg(target_os = "macos")]
         let variable = "DYLD_LIBRARY_PATH";

@@ -24,10 +24,16 @@ import {
   type LocalAiModelCommandStatus,
   type SystemSpecs,
 } from "../../app/ai/local-ai-model";
-import { isLocalAiRuntimeReady, type LocalAiRuntimeStatus } from "../../app/ai/local-ai-runtime";
-// 本地推理运行时卡片按需加载，避免把安装对话框与状态 UI 压入首屏主包。
+import { isLocalAiRuntimeReady } from "../../app/ai/local-ai-runtime-ready";
+import type { LocalAiRuntimeStatus } from "../../app/ai/local-ai-runtime-state";
+// 本地推理运行时卡片、迁移提示与专用文案均按需加载，避免压入首屏主包。
 const LocalAiRuntimeCard = lazy(() =>
   import("./LocalAiRuntimeCard").then((module) => ({ default: module.LocalAiRuntimeCard })),
+);
+const LocalAiRuntimeSplitNotice = lazy(() =>
+  import("./LocalAiRuntimeNotices").then((module) => ({
+    default: module.LocalAiRuntimeSplitNotice,
+  })),
 );
 import {
   formatByteSize,
@@ -454,30 +460,9 @@ function LocalAiSettings({
       </div>
 
       {localAiRuntimeStatus && !runtimeReady && hasDownloadedModel ? (
-        <div
-          className={`${settingsCardClassName} flex flex-wrap items-center justify-between gap-3 px-3.5 py-3`}
-          role="status"
-          data-local-ai-runtime-notice
-        >
-          <div className="flex min-w-0 flex-1 items-start gap-2">
-            <ExclamationCircleIcon
-              className="mt-0.5 size-4 shrink-0 text-[var(--theme-primary)]"
-              aria-hidden="true"
-            />
-            <div className="min-w-0">
-              <p className="m-0 text-[12px] leading-[1.5] text-[var(--theme-text)]">
-                {t("settings.ai.localRuntime.splitNotice")}
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            className={settingsSmallButtonClassName}
-            onClick={scrollToRuntimeCard}
-          >
-            {t("settings.ai.localRuntime.scrollToRuntimeAction")}
-          </button>
-        </div>
+        <Suspense fallback={null}>
+          <LocalAiRuntimeSplitNotice />
+        </Suspense>
       ) : null}
 
       {/* 动态模型档位选择卡片网格（来源：后端 Model Catalog，内置目录仅兜底） */}
@@ -776,13 +761,6 @@ function LocalAiSettings({
       </p>
     </div>
   );
-}
-
-function scrollToRuntimeCard() {
-  const card = document.getElementById("local-ai-runtime-card");
-  if (card && typeof card.scrollIntoView === "function") {
-    card.scrollIntoView({ block: "center", behavior: "smooth" });
-  }
 }
 
 function formatModelVersionTag(version: string | null | undefined): string | null {

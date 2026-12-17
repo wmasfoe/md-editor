@@ -124,6 +124,16 @@ function renderController() {
   act(() => root.render(createElement(Probe)));
 }
 
+// 运行时控制器通过动态 import 按需加载，等待其完成初始状态读取。
+async function flushRuntimeController() {
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    if (mocks.readStatus.mock.calls.length > 0 && latest.localAiRuntimeStatus) return;
+  }
+}
+
 beforeEach(async () => {
   await changeLanguage("zh");
   loadedSettings.current = createDefaultSettings();
@@ -155,9 +165,7 @@ afterEach(() => {
 describe("settings controller local runtime actions", () => {
   it("loads status, applies progress events, check/update/cancel/delete results", async () => {
     renderController();
-    await act(async () => {
-      await Promise.resolve();
-    });
+    await flushRuntimeController();
     expect(mocks.readStatus).toHaveBeenCalledTimes(1);
     expect(latest.localAiRuntimeStatus?.status).toBe("not-installed");
     expect(latest.isCheckingRuntimeUpdate).toBe(false);
@@ -203,9 +211,7 @@ describe("settings controller local runtime actions", () => {
 
   it("projects structured runtime error codes onto card status without string matching", async () => {
     renderController();
-    await act(async () => {
-      await Promise.resolve();
-    });
+    await flushRuntimeController();
     mocks.checkUpdate.mockRejectedValueOnce({
       code: "local-ai-runtime-corrupt",
       message: "corrupted files",
@@ -229,9 +235,7 @@ describe("settings controller local runtime actions", () => {
 
   it("ignores download-cancelled rejections so cancel status stays clean", async () => {
     renderController();
-    await act(async () => {
-      await Promise.resolve();
-    });
+    await flushRuntimeController();
     await act(async () => {
       await latest.cancelLocalRuntimeDownload();
     });

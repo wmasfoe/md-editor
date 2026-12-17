@@ -119,10 +119,11 @@ Tauri 命令错误采用 untagged 信封：运行时错误序列化为 `{ "code"
 ## 4. 前端交互
 
 - 运行时卡片 `apps/desktop/src/components/settings/LocalAiRuntimeCard.tsx` 只出现在 AI 设置页（`AiSettingsPanel`），不进入外部插件设置页。
+- 首屏体积约束：运行时卡片、老用户迁移提示（`LocalAiRuntimeNotices.tsx`）、设置页控制器（`local-ai-runtime-controller.ts`）、结构化错误提示（`local-ai-request-error.ts`）、跨窗口设置目标导航（`local-ai-runtime-settings-target.ts`）与四语言运行时专用文案（`local-ai-runtime-i18n.ts`，加载时用 i18next `addResourceBundle` 注册）全部放入独立按需 chunk；AI 设置面板本身也在切换到 AI 标签时按需加载，保证 boot gzip 包体不增长。
 - 状态覆盖：未安装（展示清单已知下载大小、官方来源 `download.jiaqi.im`、下载按钮）、下载中（进度条/字节/取消）、已安装（版本、占用、删除）、需更新（已安装→最新版本、更新、删除）、错误（错误信息、重试）、不兼容（本地化说明、可删除旧版本）。
 - 下载与更新均先弹出组件内确认对话框（显示版本、大小、来源），确认后才调用 `download_local_ai_runtime`；首次渲染与点击按钮本身不会自动下载。
 - 老用户已下载模型但缺运行时：运行时卡片与设置页提示显示「运行时已拆分为独立组件，安装后可继续使用已有模型，无需重新下载模型。」；风格学习开启且模型可用但运行时缺失时同样提示，不改变模型文件。
-- 状态归一化与错误码工具在 `apps/desktop/src/app/ai/local-ai-runtime-state.ts`，Tauri 桥接在 `apps/desktop/src/app/ai/local-ai-runtime.ts`；`desktopLocalAiInvokeImpl` 包装错误时保留 `.code` 字段。
+- 状态归一化与错误码工具在 `apps/desktop/src/app/ai/local-ai-runtime-state.ts`（首屏只消费错误码/就绪判定时走极小的 `local-ai-error-code.ts` 与 `local-ai-runtime-ready.ts`），Tauri 桥接在 `apps/desktop/src/app/ai/local-ai-runtime.ts`；`desktopLocalAiInvokeImpl` 包装错误时保留 `.code` 字段。
 
 ## 5. 测试入口
 
@@ -165,4 +166,4 @@ cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
 ## 6. 未验证项与边界
 
 - 没有真实 `download.jiaqi.im` 端到端下载与三平台真机交叉编译条件；网络下载、Range 续传、Windows 文件锁重试与 Linux 动态库加载由单测/纯函数与逻辑覆盖，发布前仍需在 macOS arm64、Linux x86_64/aarch64、Windows x86_64 真机验证实际清单与归档。
-- 发布/分发侧（`.github/workflows/**`、`scripts/release/**`、`infra/distribution-worker/**`、`tauri.conf.json` / `tauri.macos.conf.json` / `binaries/**`）的打包移除与 R2 发布由独立工作项负责；本分支保留当前随包配置以保证单独通过 CI。
+- 发布/分发侧（`.github/workflows/**`、`scripts/release/**`、`infra/distribution-worker/**`、`tauri.conf.json` / `tauri.macos.conf.json` / `binaries/**`）的打包移除与 R2 发布由独立 PR（#378）负责，两者需配套发布；本分支保留当前随包配置以保证单独通过 CI，`build.rs` 占位逻辑的清理待 #378 合入后再追加。
