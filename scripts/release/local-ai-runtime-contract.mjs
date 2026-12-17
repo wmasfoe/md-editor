@@ -1,3 +1,5 @@
+import crypto from "node:crypto";
+
 /**
  * @file local-ai-runtime-contract.mjs
  * @description 本地推理运行时（llama.cpp）按需分发的共享契约：平台常量、公开 URL / R2 key、
@@ -526,4 +528,158 @@ function pathBasename(filePath) {
   const normalized = filePath.replaceAll("\\", "/");
   const index = normalized.lastIndexOf("/");
   return index === -1 ? normalized : normalized.slice(index + 1);
+}
+
+function decodeMinisignBase64(value, label) {
+  const cleaned = String(value).replace(/\s+/gu, "");
+  if (!/^[A-Za-z0-9+/]+={0,2}$/u.test(cleaned)) {
+    throw new Error(`Invalid base64 in ${label}`);
+  }
+  return Buffer.from(cleaned, "base64");
+}
+
+/**
+ * 解析 minisign 公钥（支持 tauri.conf.json `plugins.updater.pubkey` 的外层 base64 包装，
+ * 也支持 `.pub` 文本或直接 42 字节 base64）。返回 keyId 与 32 字节 Ed25519 公钥。
+ */
+export function parseMinisignPublicKey(publicKeyInput) {
+  if (typeof publicKeyInput !== "string" || publicKeyInput.trim().length === 0) {
+    throw new Error("Minisign public key is required");
+  }
+  const trimmed = publicKeyInput.trim();
+  let raw;
+  if (trimmed.includes("\n") || trimmed.startsWith("untrusted comment:")) {
+    const lines = trimmed
+      .split(/\r?\n/u)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const keyLine = lines.find((line) => !line.startsWith("untrusted comment:"));
+    if (!keyLine) throw new Error("Minisign public key text has no key line");
+    raw = decodeMinisignBase64(keyLine, "minisign public key line");
+  } else {
+    const decoded = decodeMinisignBase64(trimmed, "minisign public key");
+    if (decoded.length === 42) {
+      raw = decoded;
+    } else {
+      const text = decoded.toString("utf8").trim();
+      const lines = text
+        .split(/\r?\n/u)
+        .map((line) => line.trim())
+        .filter(Boolean);
+      const keyLine = lines.find((line) => !line.startsWith("untrusted comment:"));
+      if (!keyLine) {
+        throw new Error("Minisign public key wrapper does not contain a key line");
+      }
+      raw = decodeMinisignBase64(keyLine, "minisign public key line");
+    }
+  }
+  if (raw.length !== 42) {
+    throw new Error(`Invalid minisign public key length ${raw.length}; expected 42 bytes`);
+  }
+  const algorithm = [raw[0], raw[1]];
+  if (!(
+    (algorithm[0] === 0x45 && algorithm[1] === 0x64) ||
+    (algorithm[0] === 0x45 && algorithm[1] === 0x44)
+  )) {
+    throw new Error("Unsupported minisign public key algorithm");
+  }
+  return {
+    keyId: raw.subarray(2, 10),
+    publicKey: raw.subarray(10, 42),
+    isPrehashed: algorithm[0] === 0x45 && algorithm[1] === 0x44,
+  };
+}
+
+/** 解析 Tauri `.sig` 文件内容（外层 base64 包装的 4 行 minisign 签名文本）。 */
+export function parseMinisignSignatureText(signatureText) {
+  if (typeof signatureText !== "string" || signatureText.trim().length === 0) {
+    throw new Error("Minisign signature is required");
+  }
+  const trimmed = signatureText.trim();
+  let text = trimmed;
+  if (!text.includes("trusted comment:")) {
+    text = decodeMinisignBase64(text, "minisign signature").toString("utf8");
+  }
+  const lines = text
+    .split(/\r?\n/u)
+    .map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line));
+  while (lines.length > 0 && lines.at(-1) === "") lines.pop();
+  if (lines.length < 4) {
+    throw new Error(`Invalid minisign signature: expected 4 lines, got ${lines.length}`);
+  }
+  const [untrustedComment, signatureLine, trustedCommentLine, globalSignatureLine] = lines;
+  if (!untrustedComment.startsWith("untrusted comment:")) {
+    throw new Error("Invalid minisign signature: missing untrusted comment line");
+  }
+  if (!trustedCommentLine.startsWith("trusted comment: ")) {
+    throw new Error("Invalid minisign signature: missing trusted comment line");
+  }
+  const signatureBox = decodeMinisignBase64(signatureLine, "minisign signature");
+  if (signatureBox.length !== 74) {
+    throw new Error(`Invalid minisign signature length ${signatureBox.length}; expected 74 bytes`);
+  }
+  const globalSignature = decodeMinisignBase64(globalSignatureLine, "minisign global signature");
+  if (globalSignature.length !== 64) {
+    throw new Error(
+      `Invalid minisign global signature length ${globalSignature.length}; expected 64 bytes`,
+    );
+  }
+  const algorithm = [signatureBox[0], signatureBox[1]];
+  let prehashed;
+  if (algorithm[0] === 0x45 && algorithm[1] === 0x64) prehashed = false;
+  else if (algorithm[0] === 0x45 && algorithm[1] === 0x44) prehashed = true;
+  else throw new Error("Unsupported minisign signature algorithm");
+  return {
+    keyId: signatureBox.subarray(2, 10),
+    signature: signatureBox.subarray(10, 74),
+    trustedCommentLine,
+    trustedComment: trustedCommentLine.slice("trusted comment: ".length),
+    globalSignature,
+    prehashed,
+  };
+}
+
+/**
+ * 用 App 内置 updater 公钥验证 manifest.json 的 minisign 签名（含 trusted comment 的
+ * 全局签名），与 tauri-plugin-updater 的 minisign-verify 校验语义一致：
+ * - 预哈希模式（ED）对文件 BLAKE2b-512 摘要签名，legacy 模式（Ed）对原始字节签名；
+ * - 再验证 signature(64B) + trusted comment 正文的全局 Ed25519 签名；
+ * - key id 必须匹配，且 trusted comment 必须引用 `file:manifest.json`。
+ */
+export function verifyMinisignSignature({ data, signatureText, publicKey }) {
+  if (!Buffer.isBuffer(data)) {
+    throw new Error("Signature verification requires a Buffer payload");
+  }
+  const key = typeof publicKey === "string" ? parseMinisignPublicKey(publicKey) : publicKey;
+  if (!key || !Buffer.isBuffer(key.publicKey) || !Buffer.isBuffer(key.keyId)) {
+    throw new Error("Invalid parsed minisign public key");
+  }
+  const signature = parseMinisignSignatureText(signatureText);
+  if (!key.keyId.equals(signature.keyId)) {
+    throw new Error("Minisign signature key id does not match the App updater public key");
+  }
+  if (!signature.trustedComment.includes("file:manifest.json")) {
+    throw new Error("Minisign trusted comment does not reference file:manifest.json");
+  }
+  const signedMessage = signature.prehashed
+    ? crypto.createHash("blake2b512").update(data).digest()
+    : data;
+  const ed25519Key = crypto.createPublicKey({
+    key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), key.publicKey]),
+    format: "der",
+    type: "spki",
+  });
+  const signatureOk = crypto.verify(null, signedMessage, ed25519Key, signature.signature);
+  if (!signatureOk) {
+    throw new Error("Minisign manifest signature does not match the App updater public key");
+  }
+  const globalMessage = Buffer.concat([
+    signature.signature,
+    Buffer.from(signature.trustedComment, "utf8"),
+  ]);
+  const globalOk = crypto.verify(null, globalMessage, ed25519Key, signature.globalSignature);
+  if (!globalOk) {
+    throw new Error("Minisign global signature verification failed");
+  }
+  return { trustedComment: signature.trustedComment, keyId: signature.keyId.toString("hex") };
 }

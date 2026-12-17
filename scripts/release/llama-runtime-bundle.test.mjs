@@ -275,6 +275,7 @@ test("Linux and Windows closures include dlopen CPU backends and enforce runtime
     "libggml-base.so.0",
     "libggml-cpu-x64.so",
     "libggml-cpu-haswell.so",
+    "libggml-extra.so.0",
   ]) {
     writeFixtureFile(linuxDir, name);
   }
@@ -283,7 +284,9 @@ test("Linux and Windows closures include dlopen CPU backends and enforce runtime
     "libllama-server-impl.so": ["libggml-base.so.0", "libssl.so.3", "libcrypto.so.3"],
     "libggml-base.so.0": ["libgomp.so.1"],
     "libggml-cpu-x64.so": ["libggml-base.so.0"],
-    "libggml-cpu-haswell.so": ["libggml-base.so.0"],
+    // 动态后端依赖静态闭包之外的本地库，验证队列会继续 drain 其依赖。
+    "libggml-cpu-haswell.so": ["libggml-base.so.0", "libggml-extra.so.0"],
+    "libggml-extra.so.0": ["libgomp.so.1"],
   };
   const linuxResolved = resolveLinuxRuntimeFiles({
     upstreamDir: linuxDir,
@@ -295,6 +298,7 @@ test("Linux and Windows closures include dlopen CPU backends and enforce runtime
       "libggml-base.so.0",
       "libggml-cpu-haswell.so",
       "libggml-cpu-x64.so",
+      "libggml-extra.so.0",
       "libllama-server-impl.so",
       "llama-server",
     ],
@@ -390,6 +394,12 @@ test("independent runtime release workflow builds on four native runners and pub
   assert.match(workflow, /^name: Release Local AI Runtime$/mu);
   assert.match(workflow, /^on:\n  workflow_dispatch:/mu);
   assert.doesNotMatch(workflow, /^\s{2}push:/mu);
+  // PR 上只对涉及 runtime 构建/发布脚本与本 workflow 的改动触发 build-only 验证。
+  assert.match(workflow, /^\s{2}pull_request:\n\s{4}paths:/mu);
+  assert.match(workflow, /- "\.github\/workflows\/release-local-ai-runtime\.yml"/u);
+  assert.match(workflow, /- "scripts\/release\/local-ai-runtime-\*\.mjs"/u);
+  assert.match(workflow, /- "scripts\/release\/build-local-ai-runtime\.mjs"/u);
+  assert.match(workflow, /- "scripts\/release\/publish-local-ai-runtime\.mjs"/u);
   assert.match(workflow, /permissions:\n  contents: read/mu);
   assert.match(workflow, /runtime_version:[\s\S]*?default: llama-b9789-r1/u);
   assert.match(workflow, /llama_cpp_tag:[\s\S]*?default: b9789/u);
@@ -417,6 +427,11 @@ test("independent runtime release workflow builds on four native runners and pub
 
   const publishBlock = workflow.split(/^  publish:/mu)[1] ?? "";
   assert.notEqual(publishBlock, "");
+  // publish job 只在 workflow_dispatch 且发布输入齐全时运行，PR 触发不会上传 R2。
+  assert.match(
+    publishBlock,
+    /if: github\.event_name == 'workflow_dispatch' && inputs\.runtime_version != '' && inputs\.llama_cpp_tag != ''/u,
+  );
   for (const jobId of [
     "build-macos",
     "build-linux-x64",

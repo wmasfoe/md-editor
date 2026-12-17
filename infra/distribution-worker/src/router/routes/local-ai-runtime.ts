@@ -2,7 +2,7 @@
  * @file local-ai-runtime.ts
  * @description 本地推理运行时（llama.cpp）按需下载分发路由。
  *
- * 公开契约（与桌面端运行时下载器、scripts/release/local-ai-runtime-contract.mjs 保持一致）：
+ * 公开契约（与桌面端运行时下载器（配套 PR #379）、scripts/release/local-ai-runtime-contract.mjs 保持一致）：
  * - `GET /inkpoint/ai/runtime/manifest.json`：运行时清单，短缓存，发版后主动 purge；
  * - `GET /inkpoint/ai/runtime/manifest.json.sig`：清单的 Tauri minisign 签名，短缓存；
  * - `GET /inkpoint/ai/runtime/<runtimeVersion>/<runtimeVersion>-<platformKey>.tar.gz`：

@@ -2,11 +2,16 @@ name: Release Local AI Runtime
 
 # 本地推理运行时（llama.cpp：llama-server + 动态库）独立发版流水线。
 # 与桌面端 v* / desktop-v* tag 完全解耦：桌面 App 不再随包携带运行时，
-# 用户在 App 内开启本地推理后按需从 download.jiaqi.im 下载并校验。
+# 用户在 App 内开启本地推理后按需从 download.jiaqi.im 下载并校验
+# （客户端下载/验签实现见配套 PR #379，两 PR 需一起合并/发布）。
 #
-# 四个原生平台 job 并行构建/校验各自的最小运行时归档：
-# - 不允许 continue-on-error：任何平台失败都不会发布 manifest；
-# - publish 必须先等四个平台 artifact 齐全，再签 manifest 并上传 R2。
+# 触发策略：
+# - workflow_dispatch：四个原生平台 job 并行构建/校验并上传 artifact，
+#   全部成功后由 publish job 签 manifest 并发布到 R2；
+# - pull_request（仅涉及 runtime 构建/发布脚本、本 workflow、签名配置的路径）：
+#   同样在四个原生 runner 上 build-only 生成 artifact，不签不发 R2、不需要发布 secrets，
+#   用于在 PR 阶段验证各平台原生依赖闭包/探针；无关 PR 不触发。
+# - 不允许 continue-on-error：任何平台失败都不会发布 manifest。
 on:
   workflow_dispatch:
     inputs:
@@ -20,10 +25,20 @@ on:
         required: true
         default: b9789
         type: string
+  pull_request:
+    paths:
+      - ".github/workflows/release-local-ai-runtime.yml"
+      - "scripts/release/build-local-ai-runtime.mjs"
+      - "scripts/release/publish-local-ai-runtime.mjs"
+      - "scripts/release/local-ai-runtime-*.mjs"
+      - "scripts/release/llama-runtime-bundle.test.mjs"
+      - "scripts/release/LICENSE.vc-runtime.txt"
+      - "apps/desktop/src-tauri/entitlements.plist"
+      - "apps/desktop/src-tauri/tauri.conf.json"
 
 concurrency:
   group: release-local-ai-runtime-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -63,6 +78,7 @@ jobs:
           name: local-ai-runtime-macos-aarch64
           path: dist-local-ai-runtime
           if-no-files-found: error
+          retention-days: 7
 
   build-linux-x64:
     name: Build runtime (linux-x86_64)
@@ -94,6 +110,7 @@ jobs:
           name: local-ai-runtime-linux-x86_64
           path: dist-local-ai-runtime
           if-no-files-found: error
+          retention-days: 7
 
   build-linux-arm64:
     name: Build runtime (linux-aarch64)
@@ -125,6 +142,7 @@ jobs:
           name: local-ai-runtime-linux-aarch64
           path: dist-local-ai-runtime
           if-no-files-found: error
+          retention-days: 7
 
   build-windows-x64:
     name: Build runtime (windows-x86_64)
@@ -156,9 +174,12 @@ jobs:
           name: local-ai-runtime-windows-x86_64
           path: dist-local-ai-runtime
           if-no-files-found: error
+          retention-days: 7
 
   publish:
     name: Publish runtime manifest and archives
+    # 仅手动触发且发布输入齐全时才会签名/上传 R2；PR 触发只跑四平台 build-only 验证。
+    if: github.event_name == 'workflow_dispatch' && inputs.runtime_version != '' && inputs.llama_cpp_tag != ''
     needs:
       - build-macos
       - build-linux-x64

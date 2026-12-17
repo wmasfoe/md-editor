@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -24,6 +25,7 @@ import {
   compareCodeUnits,
   normalizePlatformManifestEntry,
   normalizeRuntimeManifest,
+  parseMinisignPublicKey,
   runtimeArchiveName,
   runtimeArchiveR2Key,
   runtimeArchiveUrl,
@@ -35,6 +37,7 @@ import {
   runtimeUpstreamArchiveName,
   runtimeUpstreamAssetUrl,
   serializeRuntimeManifest,
+  verifyMinisignSignature,
 } from "./local-ai-runtime-contract.mjs";
 import {
   buildDeterministicTar,
@@ -46,9 +49,16 @@ import {
   writeRuntimeArchive,
 } from "./local-ai-runtime-tar.mjs";
 import {
+  assertRuntimeArchivesAbsent,
+  buildR2ObjectApiUrl,
+  executeUploadPlan,
+  findExistingRuntimeArchiveKeys,
+  loadAppUpdaterPublicKey,
   loadRuntimePublishInputs,
   renderRuntimeJobSummary,
+  runPublish,
   validateTauriSignatureText,
+  verifyManifestSignatureWithAppKey,
 } from "./publish-local-ai-runtime.mjs";
 
 const SHA_A = "a".repeat(64);
@@ -139,6 +149,46 @@ function createCompleteFixture(t) {
     });
   }
   return { rootDir, inputDir, runtimeVersion, platforms };
+}
+
+/** 生成真实 Ed25519 minisign 密钥对与签名器（仅测试运行时生成，不落盘/不入库）。 */
+function createTestMinisignSigner({ keyIdHex = "0123456789abcdef" } = {}) {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
+  const spki = publicKey.export({ format: "der", type: "spki" });
+  const rawPublicKey = spki.subarray(spki.length - 32);
+  const keyId = Buffer.from(keyIdHex, "hex");
+  assert.equal(keyId.length, 8);
+  const publicKeyBox = Buffer.concat([Buffer.from("Ed", "ascii"), keyId, rawPublicKey]);
+  assert.equal(publicKeyBox.length, 42);
+  const publicKeyLine = publicKeyBox.toString("base64");
+  const publicKeyText = `untrusted comment: minisign public key: ${keyIdHex.toUpperCase()}\n${publicKeyLine}\n`;
+  const tauriPubkey = Buffer.from(publicKeyText, "utf8").toString("base64");
+
+  const sign = (data, { fileName = "manifest.json", prehashed = true } = {}) => {
+    const signedPayload = prehashed ? crypto.createHash("blake2b512").update(data).digest() : data;
+    const rawSignature = crypto.sign(null, signedPayload, privateKey);
+    const signatureBox = Buffer.concat([
+      Buffer.from(prehashed ? "ED" : "Ed", "ascii"),
+      keyId,
+      rawSignature,
+    ]);
+    const trustedComment = `timestamp:1797513730\tfile:${fileName}`;
+    const globalSignature = crypto.sign(
+      null,
+      Buffer.concat([rawSignature, Buffer.from(trustedComment, "utf8")]),
+      privateKey,
+    );
+    const text = [
+      "untrusted comment: signature from tauri secret key",
+      signatureBox.toString("base64"),
+      `trusted comment: ${trustedComment}`,
+      globalSignature.toString("base64"),
+      "",
+    ].join("\n");
+    return Buffer.from(text, "utf8").toString("base64");
+  };
+
+  return { keyId, keyIdHex, publicKeyText, tauriPubkey, sign };
 }
 
 test("runtime contract exports frozen defaults and stable URL / R2 key mappings", () => {
@@ -864,4 +914,474 @@ test("Windows manifest entries with bundled VC++ runtime require the VC runtime 
       ),
     /missing LICENSE\.vc-runtime\.txt/u,
   );
+});
+
+test("R2 preflight refuses existing immutable archives and fails closed on check errors", async () => {
+  const runtimeVersion = DEFAULT_RUNTIME_VERSION;
+  const expectedKeys = RUNTIME_PLATFORM_KEYS.map((platformKey) =>
+    runtimeArchiveR2Key(runtimeVersion, platformKey),
+  );
+  assert.equal(
+    buildR2ObjectApiUrl({
+      accountId: "acc123",
+      bucket: "inkpoint-releases",
+      key: expectedKeys[0],
+    }),
+    `https://api.cloudflare.com/client/v4/accounts/acc123/r2/buckets/inkpoint-releases/objects/${expectedKeys[0]}`,
+  );
+  assert.throws(
+    () =>
+      buildR2ObjectApiUrl({
+        accountId: "bad/account",
+        bucket: "inkpoint-releases",
+        key: expectedKeys[0],
+      }),
+    /Invalid Cloudflare account id/u,
+  );
+
+  const requestedUrls = [];
+  const existingKey = expectedKeys[1];
+  const existingResult = await findExistingRuntimeArchiveKeys({
+    bucket: "inkpoint-releases",
+    runtimeVersion,
+    accountId: "acc123",
+    apiToken: "test-token",
+    fetchImpl: async (url, init) => {
+      requestedUrls.push({ url, init });
+      return new Response(null, { status: url.endsWith(existingKey) ? 200 : 404 });
+    },
+  });
+  assert.deepEqual(existingResult.checkedKeys, expectedKeys);
+  assert.deepEqual(existingResult.existingKeys, [existingKey]);
+  assert.equal(requestedUrls.length, RUNTIME_PLATFORM_KEYS.length);
+  for (const request of requestedUrls) {
+    assert.equal(request.init.method, "GET");
+    assert.equal(request.init.headers.Authorization, "Bearer test-token");
+  }
+  await assert.rejects(
+    () =>
+      assertRuntimeArchivesAbsent({
+        bucket: "inkpoint-releases",
+        runtimeVersion,
+        accountId: "acc123",
+        apiToken: "test-token",
+        fetchImpl: async (url) =>
+          new Response(null, { status: url.endsWith(existingKey) ? 200 : 404 }),
+      }),
+    new RegExp(
+      `Refusing to publish runtime .*${existingKey.replaceAll("/", "\\/")}.*bump runtime_version`,
+      "u",
+    ),
+  );
+
+  const absent = await assertRuntimeArchivesAbsent({
+    bucket: "inkpoint-releases",
+    runtimeVersion,
+    accountId: "acc123",
+    apiToken: "test-token",
+    fetchImpl: async () => new Response(null, { status: 404 }),
+  });
+  assert.deepEqual(absent.existingKeys, []);
+  assert.deepEqual(absent.checkedKeys, expectedKeys);
+
+  // 非 404 的 API 错误必须 fail closed，不能误判为不存在而继续上传。
+  await assert.rejects(
+    () =>
+      findExistingRuntimeArchiveKeys({
+        bucket: "inkpoint-releases",
+        runtimeVersion,
+        accountId: "acc123",
+        apiToken: "test-token",
+        fetchImpl: async () => new Response("denied", { status: 403 }),
+      }),
+    /HTTP 403 denied/u,
+  );
+  await assert.rejects(
+    () =>
+      findExistingRuntimeArchiveKeys({
+        bucket: "inkpoint-releases",
+        runtimeVersion,
+        accountId: "acc123",
+        apiToken: "test-token",
+        fetchImpl: async () => {
+          throw new Error("network down");
+        },
+      }),
+    /network down/u,
+  );
+});
+
+test("minisign public key parsing and verification accept real Ed25519 signatures and reject tampering", (t) => {
+  const signer = createTestMinisignSigner();
+  const payload = Buffer.from('{"schemaVersion":1}\n', "utf8");
+  const signature = signer.sign(payload);
+
+  const parsedFromTauriWrapper = parseMinisignPublicKey(signer.tauriPubkey);
+  assert.equal(parsedFromTauriWrapper.keyId.toString("hex"), signer.keyIdHex);
+  assert.equal(parsedFromTauriWrapper.publicKey.length, 32);
+  assert.equal(parsedFromTauriWrapper.isPrehashed, false);
+  const parsedFromPubText = parseMinisignPublicKey(signer.publicKeyText);
+  assert.equal(parsedFromPubText.keyId.toString("hex"), signer.keyIdHex);
+  const keyLine = signer.publicKeyText.trim().split("\n").at(-1);
+  const parsedFromKeyLine = parseMinisignPublicKey(keyLine);
+  assert.equal(parsedFromKeyLine.keyId.toString("hex"), signer.keyIdHex);
+
+  const verified = verifyMinisignSignature({
+    data: payload,
+    signatureText: signature,
+    publicKey: signer.tauriPubkey,
+  });
+  assert.equal(verified.keyId, signer.keyIdHex);
+  assert.equal(verified.trustedComment, "timestamp:1797513730\tfile:manifest.json");
+
+  // legacy 非预哈希签名（Ed）同样兼容。
+  const legacySignature = signer.sign(payload, { prehashed: false });
+  assert.equal(
+    verifyMinisignSignature({
+      data: payload,
+      signatureText: legacySignature,
+      publicKey: signer.publicKeyText,
+    }).keyId,
+    signer.keyIdHex,
+  );
+
+  // 载荷被篡改。
+  assert.throws(
+    () =>
+      verifyMinisignSignature({
+        data: Buffer.from('{"schemaVersion":2}\n', "utf8"),
+        signatureText: signature,
+        publicKey: signer.tauriPubkey,
+      }),
+    /does not match the App updater public key/u,
+  );
+  // 公钥不匹配（不同 key id 与相同 key id 两种都要拒绝）。
+  const otherSigner = createTestMinisignSigner({ keyIdHex: "fedcba9876543210" });
+  assert.throws(
+    () =>
+      verifyMinisignSignature({
+        data: payload,
+        signatureText: signature,
+        publicKey: otherSigner.tauriPubkey,
+      }),
+    /key id does not match/u,
+  );
+  const sameIdWrongKey = createTestMinisignSigner({ keyIdHex: signer.keyIdHex });
+  assert.throws(
+    () =>
+      verifyMinisignSignature({
+        data: payload,
+        signatureText: signature,
+        publicKey: sameIdWrongKey.tauriPubkey,
+      }),
+    /does not match the App updater public key/u,
+  );
+  // trusted comment 必须指向 manifest.json。
+  assert.throws(
+    () =>
+      verifyMinisignSignature({
+        data: payload,
+        signatureText: signer.sign(payload, { fileName: "other.json" }),
+        publicKey: signer.tauriPubkey,
+      }),
+    /does not reference file:manifest\.json/u,
+  );
+  // 篡改签名字节或全局签名。
+  const decodedSig = Buffer.from(
+    Buffer.from(signature, "base64").toString("utf8").trimEnd().split("\n")[1],
+    "base64",
+  );
+  decodedSig[10] ^= 0xff;
+  const tamperedSigText = Buffer.from(
+    Buffer.from(signature, "base64")
+      .toString("utf8")
+      .trimEnd()
+      .split("\n")
+      .map((line, index) => (index === 1 ? decodedSig.toString("base64") : line))
+      .join("\n") + "\n",
+    "utf8",
+  ).toString("base64");
+  assert.throws(
+    () =>
+      verifyMinisignSignature({
+        data: payload,
+        signatureText: tamperedSigText,
+        publicKey: signer.tauriPubkey,
+      }),
+    /does not match the App updater public key/u,
+  );
+  const globalTampered = Buffer.from(signature, "base64").toString("utf8").trimEnd().split("\n");
+  const globalLine = Buffer.from(globalTampered[3], "base64");
+  globalLine[0] ^= 0xff;
+  globalTampered[3] = globalLine.toString("base64");
+  const tamperedGlobalText = Buffer.from(`${globalTampered.join("\n")}\n`, "utf8").toString(
+    "base64",
+  );
+  assert.throws(
+    () =>
+      verifyMinisignSignature({
+        data: payload,
+        signatureText: tamperedGlobalText,
+        publicKey: signer.tauriPubkey,
+      }),
+    /global signature verification failed/u,
+  );
+  // 损坏的输入。
+  assert.throws(() => parseMinisignPublicKey(""), /required/u);
+  assert.throws(() => parseMinisignPublicKey("not base64!!!"), /Invalid base64/u);
+  assert.throws(
+    () => parseMinisignPublicKey(Buffer.from("short").toString("base64")),
+    /Invalid minisign public key/u,
+  );
+  assert.throws(
+    () =>
+      verifyMinisignSignature({
+        data: "not-buffer",
+        signatureText: signature,
+        publicKey: signer.tauriPubkey,
+      }),
+    /requires a Buffer payload/u,
+  );
+
+  // 从临时 tauri.conf.json 读取 updater 公钥并做端到端验签。
+  const root = makeTempDir(t);
+  const configPath = path.join(root, "tauri.conf.json");
+  fs.writeFileSync(
+    configPath,
+    JSON.stringify({ plugins: { updater: { pubkey: signer.tauriPubkey } } }),
+  );
+  assert.equal(loadAppUpdaterPublicKey({ configPath }), signer.tauriPubkey);
+  assert.equal(
+    verifyManifestSignatureWithAppKey({
+      manifestBytes: payload,
+      signatureText: signature,
+      publicKey: loadAppUpdaterPublicKey({ configPath }),
+    }).keyId,
+    signer.keyIdHex,
+  );
+  fs.writeFileSync(configPath, JSON.stringify({ plugins: { updater: {} } }));
+  assert.throws(() => loadAppUpdaterPublicKey({ configPath }), /Missing plugins\.updater\.pubkey/u);
+});
+
+test("publish flow rejects duplicate archives, verifies signatures before upload and writes summary only on success", async (t) => {
+  const fixture = createCompleteFixture(t);
+  const signer = createTestMinisignSigner();
+  const outputDir = path.join(fixture.rootDir, "publish-out");
+  const summaryPath = path.join(fixture.rootDir, "summary.md");
+  const baseOptions = {
+    inputDir: fixture.inputDir,
+    outputDir,
+    runtimeVersion: fixture.runtimeVersion,
+    llamaCppTag: DEFAULT_LLAMA_CPP_TAG,
+    bucket: "inkpoint-releases",
+    dryRun: false,
+    skipPurge: true,
+    help: false,
+  };
+  const env = {
+    TAURI_SIGNING_PRIVATE_KEY: "test-private-key",
+    TAURI_SIGNING_PRIVATE_KEY_PASSWORD: "",
+    CLOUDFLARE_API_TOKEN: "test-token",
+    CLOUDFLARE_ACCOUNT_ID: "acc123",
+  };
+
+  const makeSpawn = ({ failOnUploadIndex, signatureFile = "manifest.json" } = {}) => {
+    const calls = [];
+    let uploadCount = 0;
+    const spawnSyncImpl = (command, args) => {
+      calls.push({ command, args });
+      if (args.includes("signer") && args.includes("sign")) {
+        const manifestPath = args.at(-1);
+        const data = fs.readFileSync(manifestPath);
+        fs.writeFileSync(`${manifestPath}.sig`, signer.sign(data, { fileName: signatureFile }));
+        return { status: 0 };
+      }
+      if (args.includes("put")) {
+        uploadCount += 1;
+        if (failOnUploadIndex === uploadCount) {
+          return { status: 1 };
+        }
+      }
+      return { status: 0 };
+    };
+    return { calls, spawnSyncImpl };
+  };
+
+  // 1) dry-run 不访问网络、不签名/上传，也不写“已发布” summary。
+  const dryRunFetchCalls = [];
+  const dryRunSpawn = makeSpawn();
+  const dryRunResult = await runPublish(
+    { ...baseOptions, dryRun: true },
+    {
+      env,
+      spawnSyncImpl: dryRunSpawn.spawnSyncImpl,
+      fetchImpl: async (...args) => {
+        dryRunFetchCalls.push(args);
+        return new Response(null, { status: 404 });
+      },
+      publicKey: signer.tauriPubkey,
+      summaryPath,
+    },
+  );
+  assert.equal(dryRunResult.dryRun, true);
+  assert.equal(dryRunSpawn.calls.length, 0);
+  assert.equal(dryRunFetchCalls.length, 0);
+  assert.equal(fs.existsSync(summaryPath), false);
+
+  // 2) 归档已存在时拒绝发布：不上传任何对象、不写 summary。
+  const duplicateSpawn = makeSpawn();
+  const duplicateUploadCalls = [];
+  await assert.rejects(
+    () =>
+      runPublish(baseOptions, {
+        env,
+        spawnSyncImpl: (command, args) => {
+          const result = duplicateSpawn.spawnSyncImpl(command, args);
+          if (args.includes("put")) duplicateUploadCalls.push(args);
+          return result;
+        },
+        fetchImpl: async (url) =>
+          new Response(null, {
+            status: url.endsWith(
+              runtimeArchiveR2Key(fixture.runtimeVersion, RUNTIME_PLATFORM_KEYS[0]),
+            )
+              ? 200
+              : 404,
+          }),
+        publicKey: signer.tauriPubkey,
+        summaryPath,
+      }),
+    /Refusing to publish runtime/u,
+  );
+  assert.equal(duplicateUploadCalls.length, 0);
+  assert.equal(fs.existsSync(summaryPath), false);
+
+  // 3) 签名与 App 公钥不匹配（错公钥/错文件名）时不得上传、不写 summary。
+  const wrongKeySpawn = makeSpawn();
+  const wrongKeyUploadCalls = [];
+  await assert.rejects(
+    () =>
+      runPublish(baseOptions, {
+        env,
+        spawnSyncImpl: (command, args) => {
+          const result = wrongKeySpawn.spawnSyncImpl(command, args);
+          if (args.includes("put")) wrongKeyUploadCalls.push(args);
+          return result;
+        },
+        fetchImpl: async () => new Response(null, { status: 404 }),
+        publicKey: createTestMinisignSigner({ keyIdHex: "aaaaaaaaaaaaaaaa" }).tauriPubkey,
+        summaryPath,
+      }),
+    /key id does not match|does not match the App updater public key/u,
+  );
+  assert.equal(wrongKeyUploadCalls.length, 0);
+  assert.equal(fs.existsSync(summaryPath), false);
+
+  const wrongFileSpawn = makeSpawn({ signatureFile: "other.json" });
+  await assert.rejects(
+    () =>
+      runPublish(baseOptions, {
+        env,
+        spawnSyncImpl: wrongFileSpawn.spawnSyncImpl,
+        fetchImpl: async () => new Response(null, { status: 404 }),
+        publicKey: signer.tauriPubkey,
+        summaryPath,
+      }),
+    /does not look like|does not reference file:manifest\.json/u,
+  );
+  assert.equal(fs.existsSync(summaryPath), false);
+
+  // 4) 上传归档失败时立即中止，不会继续上传 manifest/sig，也不写 summary。
+  const failureSpawn = makeSpawn({ failOnUploadIndex: 2 });
+  await assert.rejects(
+    () =>
+      runPublish(baseOptions, {
+        env,
+        spawnSyncImpl: failureSpawn.spawnSyncImpl,
+        fetchImpl: async () => new Response(null, { status: 404 }),
+        publicKey: signer.tauriPubkey,
+        summaryPath,
+      }),
+    /Upload failed for inkpoint\/ai\/runtime\/llama-b9789-r1\/llama-b9789-r1-linux-x86_64\.tar\.gz/u,
+  );
+  const failurePutKeys = failureSpawn.calls
+    .filter((call) => call.args.includes("put"))
+    .map((call) => call.args[4]);
+  assert.deepEqual(
+    failurePutKeys,
+    RUNTIME_PLATFORM_KEYS.slice(0, 2).map(
+      (platformKey) =>
+        `inkpoint-releases/${runtimeArchiveR2Key(fixture.runtimeVersion, platformKey)}`,
+    ),
+  );
+  assert.equal(
+    failurePutKeys.some(
+      (key) => key.endsWith("manifest.json") || key.endsWith("manifest.json.sig"),
+    ),
+    false,
+  );
+  assert.equal(fs.existsSync(summaryPath), false);
+
+  // 5) 全部成功：四平台归档按序上传，manifest 与 sig 最后上传，之后才写 summary。
+  const successSpawn = makeSpawn();
+  const successFetchCalls = [];
+  const result = await runPublish(baseOptions, {
+    env,
+    spawnSyncImpl: successSpawn.spawnSyncImpl,
+    fetchImpl: async (url) => {
+      successFetchCalls.push(url);
+      return new Response(null, { status: 404 });
+    },
+    publicKey: signer.tauriPubkey,
+    summaryPath,
+  });
+  assert.equal(result.dryRun, false);
+  assert.equal(successFetchCalls.length, RUNTIME_PLATFORM_KEYS.length);
+  const putKeys = successSpawn.calls
+    .filter((call) => call.args.includes("put"))
+    .map((call) => call.args[4]);
+  assert.deepEqual(putKeys, [
+    ...RUNTIME_PLATFORM_KEYS.map(
+      (platformKey) =>
+        `inkpoint-releases/${runtimeArchiveR2Key(fixture.runtimeVersion, platformKey)}`,
+    ),
+    "inkpoint-releases/inkpoint/ai/runtime/manifest.json",
+    "inkpoint-releases/inkpoint/ai/runtime/manifest.json.sig",
+  ]);
+  const summary = fs.readFileSync(summaryPath, "utf8");
+  assert.match(summary, /## Local AI Runtime published/u);
+  assert.match(summary, /llama-b9789-r1-windows-x86_64\.tar\.gz/u);
+  assert.equal(fs.existsSync(path.join(outputDir, "manifest.json.sig")), true);
+
+  // 6) executeUploadPlan 在上传失败时返回前已中止，不会执行后续步骤。
+  const executedSteps = [];
+  assert.throws(
+    () =>
+      executeUploadPlan(
+        [
+          { kind: "archive", platformKey: "a", r2Key: "k1", command: "npx", args: ["put", "k1"] },
+          {
+            kind: "manifest",
+            r2Key: "manifest",
+            command: "npx",
+            args: ["put", "manifest"],
+          },
+          {
+            kind: "manifest-signature",
+            r2Key: "sig",
+            command: "npx",
+            args: ["put", "sig"],
+          },
+        ],
+        {
+          env,
+          spawnSyncImpl: (command, args) => {
+            executedSteps.push(args[1]);
+            return { status: args[1] === "manifest" ? 1 : 0 };
+          },
+        },
+      ),
+    /Upload failed/u,
+  );
+  assert.deepEqual(executedSteps, ["k1", "manifest"]);
 });

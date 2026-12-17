@@ -283,6 +283,7 @@ test("Linux DT_NEEDED parsing and closure include dynamic ggml-cpu backend libra
     "libggml-base.so.0",
     "libggml-cpu-x64.so",
     "libggml-cpu-haswell.so",
+    "libbackend-extra.so.1",
     "libunused.so.1",
   ]) {
     writeFile(upstreamDir, name);
@@ -293,10 +294,10 @@ test("Linux DT_NEEDED parsing and closure include dynamic ggml-cpu backend libra
     "libllama.so.0": ["libggml-base.so.0", "libm.so.6"],
     "libggml-base.so.0": ["libgomp.so.1"],
     "libggml-cpu-x64.so": ["libggml-base.so.0", "libgcc_s.so.1"],
-    "libggml-cpu-haswell.so": ["libggml-base.so.1", "libgomp.so.1"],
+    // 动态后端依赖 server 静态闭包之外的本地库，必须被递归解析并收入归档。
+    "libggml-cpu-haswell.so": ["libggml-base.so.0", "libbackend-extra.so.1", "libgomp.so.1"],
+    "libbackend-extra.so.1": ["libgomp.so.1"],
   };
-  // 修正 haswell 对 base.so.0 的依赖，确保所有动态后端也能完成闭包校验。
-  needed["libggml-cpu-haswell.so"] = ["libggml-base.so.0", "libgomp.so.1"];
   const resolved = resolveLinuxRuntimeFiles({
     upstreamDir,
     readNeeded: (sourcePath) => needed[path.basename(sourcePath)] ?? [],
@@ -304,6 +305,7 @@ test("Linux DT_NEEDED parsing and closure include dynamic ggml-cpu backend libra
   assert.deepEqual(
     resolved.map((file) => file.name),
     [
+      "libbackend-extra.so.1",
       "libggml-base.so.0",
       "libggml-cpu-haswell.so",
       "libggml-cpu-x64.so",
@@ -311,6 +313,19 @@ test("Linux DT_NEEDED parsing and closure include dynamic ggml-cpu backend libra
       "libllama.so.0",
       "llama-server",
     ],
+  );
+
+  // 动态后端依赖闭包外且未随上游提供的本地库时必须直接失败。
+  assert.throws(
+    () =>
+      resolveLinuxRuntimeFiles({
+        upstreamDir,
+        readNeeded: (sourcePath) =>
+          path.basename(sourcePath) === "libggml-cpu-haswell.so"
+            ? ["libmissing-backend-dep.so.1"]
+            : [],
+      }),
+    /Unsupported non-system Linux dependency libmissing-backend-dep\.so\.1 referenced by libggml-cpu-haswell\.so/u,
   );
 
   assert.throws(

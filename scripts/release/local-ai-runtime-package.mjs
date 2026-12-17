@@ -282,6 +282,22 @@ export function resolveLinuxRuntimeFiles({
   };
 
   addLocalFile(serverName, "runtime entry");
+
+  // 动态后端库（如 libggml-cpu-haswell.so）由 ggml 运行时 dlopen，不在 DT_NEEDED 里，必须显式收入。
+  // 必须在 drain 队列前加入，这样后端自身的 DT_NEEDED（可能引用 server 静态闭包之外的本地库）
+  // 也会被递归解析并收入归档，避免发布缺依赖的后端。
+  const upstreamEntries = fs
+    .readdirSync(rawRoot)
+    .toSorted(compareCodeUnits)
+    .filter((name) => dynamicBackendPattern.test(name));
+  for (const backendName of upstreamEntries) {
+    if (files.has(backendName)) continue;
+    const candidate = path.join(rawRoot, backendName);
+    const stat = fs.statSync(candidate);
+    if (!stat.isFile()) continue;
+    addLocalFile(backendName, "dynamic CPU backend");
+  }
+
   while (queue.length > 0) {
     const [name, sourcePath] = queue.shift();
     const needed = readNeeded(sourcePath);
@@ -296,19 +312,6 @@ export function resolveLinuxRuntimeFiles({
         `Unsupported non-system Linux dependency ${dependency} referenced by ${name} is not present in upstream archive`,
       );
     }
-  }
-
-  // 动态后端库（如 libggml-cpu-haswell.so）由 ggml 运行时 dlopen，不在 DT_NEEDED 里，必须显式收入。
-  const upstreamEntries = fs
-    .readdirSync(rawRoot)
-    .toSorted(compareCodeUnits)
-    .filter((name) => dynamicBackendPattern.test(name));
-  for (const backendName of upstreamEntries) {
-    if (files.has(backendName)) continue;
-    const candidate = path.join(rawRoot, backendName);
-    const stat = fs.statSync(candidate);
-    if (!stat.isFile()) continue;
-    addLocalFile(backendName, "dynamic CPU backend");
   }
 
   return [...files.entries()]

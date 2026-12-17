@@ -472,10 +472,17 @@ function verifyStagedWindowsImports(stagingDir, vcRuntimeMode) {
   );
 }
 
-function runProbe({ stagingDir, executableName, args, env, timeoutMs = 60_000 }) {
+function runProbe({
+  stagingDir,
+  executableName,
+  args,
+  env,
+  cwd = os.tmpdir(),
+  timeoutMs = 60_000,
+}) {
   const executablePath = path.join(stagingDir, executableName);
   const result = spawnSync(executablePath, args, {
-    cwd: os.tmpdir(),
+    cwd,
     env,
     encoding: "utf8",
     timeout: timeoutMs,
@@ -500,9 +507,11 @@ ${result.stderr ?? ""}`,
 
 function runNativeProbes({ platformKey, stagingDir, serverName, baseEnv }) {
   const env = buildProbeEnv({ platformKey, stagingDir, baseEnv });
+  // 在全新的空临时目录执行探针，避免依赖 runner 当前工作目录/已装运行库。
+  const probeCwd = fs.mkdtempSync(path.join(os.tmpdir(), "inkpoint-runtime-probe-"));
   if (platformKey === "windows-x86_64") {
     log(
-      "Running Windows probe with minimal PATH (staging dir + System32) and VC/VS/SDK env removed",
+      "Running Windows probe with minimal PATH (staging dir + System32), empty temp cwd and VC/VS/SDK env removed",
     );
   }
   const readOnly = platformKey === "macos-aarch64" || platformKey.startsWith("linux-");
@@ -515,6 +524,7 @@ function runNativeProbes({ platformKey, stagingDir, serverName, baseEnv }) {
       executableName: serverName,
       args: ["--version"],
       env,
+      cwd: probeCwd,
     });
     const versionOutput = `${versionResult.stdout}${versionResult.stderr}`;
     if (!/version:/iu.test(versionOutput)) {
@@ -528,6 +538,7 @@ function runNativeProbes({ platformKey, stagingDir, serverName, baseEnv }) {
       executableName: serverName,
       args: ["--list-devices"],
       env,
+      cwd: probeCwd,
     });
     const devicesOutput = `${devicesResult.stdout}${devicesResult.stderr}`.trim();
     log(`${serverName} --list-devices: ${devicesOutput.split(/\r?\n/u).join(" | ")}`);
@@ -535,6 +546,7 @@ function runNativeProbes({ platformKey, stagingDir, serverName, baseEnv }) {
     if (readOnly) {
       fs.chmodSync(stagingDir, 0o755);
     }
+    fs.rmSync(probeCwd, { recursive: true, force: true });
   }
 }
 
