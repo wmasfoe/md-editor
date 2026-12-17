@@ -52,6 +52,30 @@ console.log(block?.raw.trim(), block?.body.trim(), range?.status, range?.content
 `splitFrontmatter` returns `null` when the block is unterminated, so preview code can fall back to
 showing the raw text instead of eating the document.
 
+The raw helpers never parse YAML. To decide whether a leading `---` block is actually renderable
+metadata (and safe to fold or strip), use the dedicated frontmatter entry — the same one the editor
+diagnostics and `@md-editor/compiler` export use:
+
+<!-- readme-check -->
+```ts
+import {
+  analyzeFrontmatterYamlContent,
+  resolveFrontmatterMetadata,
+} from "@md-editor/markdown-fidelity/frontmatter";
+
+const metadata = resolveFrontmatterMetadata("---\ntitle: Hello\n---\n# Body\n");
+const plain = resolveFrontmatterMetadata("---\nFoo\n---\n# Body\n");
+
+console.log(metadata.status, metadata.range?.content); // "metadata", "title: Hello\n"
+console.log(plain.status); // "not-metadata" (stays Markdown: hr + setext heading)
+console.log(analyzeFrontmatterYamlContent("title: [unclosed\n").diagnostics.length > 0);
+```
+
+Status contract: `metadata` (closed + no YAML errors + top-level mapping with a non-empty key),
+`invalid` (closed + explicit key + YAML errors), `unterminated` (missing closing fence + explicit
+key), `not-metadata` (plain Markdown), `none` (no leading fence). Only `metadata` is stripped on
+export; `invalid` / `unterminated` keep the raw source and produce editor diagnostics.
+
 ## Protected blocks
 
 MDX and HTML blocks must survive an editor round trip byte-for-byte, even while they render as
@@ -111,7 +135,8 @@ not.
 | Export | Purpose |
 | --- | --- |
 | `rewriteMarkdownImageSourcesForPreview`, `restoreMarkdownImageSources`, `createMarkdownImageSrcResolver` | Relative ↔ preview image sources. |
-| `splitFrontmatter`, `findFrontmatterSourceRange` | Parse a front matter block and locate it in source. |
+| `splitFrontmatter`, `findFrontmatterSourceRange` | Parse a front matter block and locate it in source (raw ranges, no YAML parsing). |
+| `@md-editor/markdown-fidelity/frontmatter`: `resolveFrontmatterMetadata`, `isFrontmatterMetadata`, `analyzeFrontmatterYamlContent`, `getFrontmatterDecisionRange` | Semantic front matter判定: only valid closed keyed YAML mappings count as metadata. |
 | `rewriteRawBlocksForPreview`, `restoreRawBlocksFromPreview`, `isLikelyMdxBlock` | Protect MDX/HTML while previewing. |
 | `extractHeadingOutline`, `findActiveHeadingIdForLine`, `headingAnchorSlug`, `resolveHeadingAnchor` | Outline and anchors. |
 | `serializeRoundTrip` | Round-trip check with an explicit normalization boundary. |

@@ -44,7 +44,6 @@
     "@lezer/common": "catalog:",
     "@lezer/highlight": "1.2.3",
     "@lezer/markdown": "catalog:",
-    "@lezer/yaml": "^1.0.4",
     "@md-editor/core": "workspace:*",
     "@md-editor/markdown-fidelity": "workspace:*",
     "@md-editor/shared": "workspace:*",
