@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.30.0 - 2026-12-17 (#379, #378)
+
+- Desktop installers no longer bundle the llama.cpp runtime and are much smaller; enabling local inference now offers an on-demand runtime component
+- Added a Local inference runtime card in AI settings with version, download size and disk usage, plus download, cancel, update and confirmed delete
+- Runtime downloads verify the signed manifest and SHA-256, support resume and safe extraction, and report clear errors; background style analysis skips quietly when the runtime is missing
+- Existing local models are kept and work again once the runtime is installed
+
 ## 0.29.2 - 2026-12-12
 
 - Rebuilt the collapsed sidebar: the panel slides out as one sheet and the edge handle fades in, with no flight path. Fixed the handle not appearing on the first hover, clicks on the left edge being ignored while the sidebar animates, and the resting hit zone swallowing clicks at the editor's left edge
