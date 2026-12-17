@@ -12,6 +12,17 @@ import {
   type LocalAiModelCommandStatus,
   type SystemSpecs,
 } from "../ai/local-ai-model";
+import {
+  buildLocalAiRuntimeErrorStatus,
+  cancelLocalAiRuntimeDownload,
+  checkLocalAiRuntimeUpdate,
+  deleteLocalAiRuntime,
+  downloadLocalAiRuntime,
+  getLocalAiErrorCode,
+  listenToLocalAiRuntimeProgress,
+  readLocalAiRuntimeStatus,
+  type LocalAiRuntimeStatus,
+} from "../ai/local-ai-runtime";
 
 import {
   hideCurrentSettingsWindow,
@@ -119,6 +130,11 @@ export function useSettingsController({
     Record<string, LocalAiModelCommandStatus>
   >({});
   const [isCheckingModelUpdates, setIsCheckingModelUpdates] = useState(false);
+  const [localAiRuntimeStatus, setLocalAiRuntimeStatus] = useState<LocalAiRuntimeStatus | null>(
+    null,
+  );
+  const [isLocalRuntimeActionPending, setIsLocalRuntimeActionPending] = useState(false);
+  const [isCheckingRuntimeUpdate, setIsCheckingRuntimeUpdate] = useState(false);
   const hasInitialized = useRef(false);
   // 热复用：原生侧只负责「通知 + 兜底」，窗口何时可见由前端的 reveal 决定；
   // 每次 settings-window-shown 事件推进一个请求号，layout effect 据此重新承担一次 reveal。
@@ -146,6 +162,15 @@ export function useSettingsController({
         setAllModelStatuses(map);
       }
     });
+    void readLocalAiRuntimeStatus()
+      .then((status) => {
+        if (!cancelled) setLocalAiRuntimeStatus(status);
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setLocalAiRuntimeStatus((current) => buildLocalAiRuntimeErrorStatus(current, error));
+        }
+      });
     return () => {
       cancelled = true;
     };
@@ -305,6 +330,90 @@ export function useSettingsController({
       }
     });
   }, [applyLocalModelStatus]);
+
+  // 本地推理运行时下载进度监听
+  useEffect(() => {
+    return listenToLocalAiRuntimeProgress((status) => {
+      setLocalAiRuntimeStatus(status);
+    });
+  }, []);
+
+  const checkLocalRuntimeUpdate = useCallback(async () => {
+    setIsCheckingRuntimeUpdate(true);
+    try {
+      const status = await checkLocalAiRuntimeUpdate();
+      setLocalAiRuntimeStatus(status);
+    } catch (error) {
+      setLocalAiRuntimeStatus((current) => buildLocalAiRuntimeErrorStatus(current, error));
+    } finally {
+      setIsCheckingRuntimeUpdate(false);
+    }
+  }, []);
+
+  const downloadLocalRuntime = useCallback(async () => {
+    setIsLocalRuntimeActionPending(true);
+    try {
+      setLocalAiRuntimeStatus((current) =>
+        current
+          ? {
+              ...current,
+              status: "downloading",
+              downloadedBytes: 0,
+              errorCode: null,
+              errorMessage: null,
+            }
+          : current,
+      );
+      const status = await downloadLocalAiRuntime();
+      setLocalAiRuntimeStatus(status);
+    } catch (error) {
+      if (getLocalAiErrorCode(error) === "local-ai-runtime-download-cancelled") {
+        // 取消不显示为错误；重新读取本地状态，避免停在乐观的 downloading 状态。
+        try {
+          setLocalAiRuntimeStatus(await readLocalAiRuntimeStatus());
+        } catch {
+          setLocalAiRuntimeStatus((current) =>
+            current
+              ? {
+                  ...current,
+                  status: current.installedVersion ? "installed" : "not-installed",
+                  downloadedBytes: 0,
+                }
+              : current,
+          );
+        }
+        return;
+      }
+      setLocalAiRuntimeStatus((current) => buildLocalAiRuntimeErrorStatus(current, error));
+    } finally {
+      setIsLocalRuntimeActionPending(false);
+    }
+  }, []);
+
+  const cancelLocalRuntimeDownload = useCallback(async () => {
+    setIsLocalRuntimeActionPending(true);
+    try {
+      const status = await cancelLocalAiRuntimeDownload();
+      setLocalAiRuntimeStatus(status);
+    } catch (error) {
+      setLocalAiRuntimeStatus((current) => buildLocalAiRuntimeErrorStatus(current, error));
+    } finally {
+      setIsLocalRuntimeActionPending(false);
+    }
+  }, []);
+
+  const deleteLocalRuntime = useCallback(async () => {
+    setIsLocalRuntimeActionPending(true);
+    try {
+      const status = await deleteLocalAiRuntime();
+      setLocalAiRuntimeStatus(status);
+      showToast(t("settings.ai.localRuntime.deletedToast"));
+    } catch (error) {
+      setLocalAiRuntimeStatus((current) => buildLocalAiRuntimeErrorStatus(current, error));
+    } finally {
+      setIsLocalRuntimeActionPending(false);
+    }
+  }, [showToast, t]);
 
   const changeLanguageDraft = useCallback(
     (nextLang: AppSettings["language"]) => {
@@ -636,6 +745,9 @@ export function useSettingsController({
     systemSpecs,
     allModelStatuses,
     isCheckingModelUpdates,
+    localAiRuntimeStatus,
+    isLocalRuntimeActionPending,
+    isCheckingRuntimeUpdate,
     settingsErrorMessage,
     isSavingSettings,
     setAssetsDirectoryDraft,
@@ -659,6 +771,10 @@ export function useSettingsController({
     cancelLocalModelDownload,
     deleteLocalModel,
     checkLocalModelUpdates,
+    checkLocalRuntimeUpdate,
+    downloadLocalRuntime,
+    cancelLocalRuntimeDownload,
+    deleteLocalRuntime,
     runUpdateCheck,
     installUpdate,
   };

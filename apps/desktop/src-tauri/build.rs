@@ -108,8 +108,31 @@ fn ensure_pdf_exporter_binary() {
     }
 }
 
+/// 从 `tauri.conf.json` 读取 updater 公钥并注入编译期常量。
+/// 本地推理运行时清单签名与 Tauri updater 共用同一把 minisign 公钥，
+/// 这里只读取配置、不修改配置，也不在 Rust 源码里重复硬编码公钥值。
+fn embed_updater_pubkey() {
+    println!("cargo:rerun-if-changed=tauri.conf.json");
+    let manifest_dir = env::var("CARGO_MANIFEST_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("."));
+    let config_path = manifest_dir.join("tauri.conf.json");
+    let pubkey = fs::read_to_string(&config_path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|config| {
+            config
+                .pointer("/plugins/updater/pubkey")
+                .and_then(|value| value.as_str())
+                .map(|value| value.to_string())
+        })
+        .unwrap_or_default();
+    println!("cargo:rustc-env=INKPOINT_UPDATER_PUBKEY={pubkey}");
+}
+
 fn main() {
     ensure_external_bin_placeholders();
     ensure_pdf_exporter_binary();
+    embed_updater_pubkey();
     tauri_build::build();
 }

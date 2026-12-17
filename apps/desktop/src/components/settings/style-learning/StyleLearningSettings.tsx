@@ -60,6 +60,8 @@ export interface StyleLearningSettingsProps {
   readonly onChangeAiSettings: (settings: AiSettings) => void;
   /** 本地 Standard 模型是否已下载可用 */
   readonly standardModelReady: boolean;
+  /** 本地推理运行时是否可用；未加载（undefined）时不展示提示避免首帧闪烁 */
+  readonly runtimeReady?: boolean;
   readonly onDownloadStandardModel: (modelId: string) => void;
 }
 
@@ -91,6 +93,7 @@ export function StyleLearningSettings({
   aiSettingsDraft,
   onChangeAiSettings,
   standardModelReady,
+  runtimeReady,
   onDownloadStandardModel,
 }: StyleLearningSettingsProps) {
   const { t } = useTranslation();
@@ -133,6 +136,14 @@ export function StyleLearningSettings({
             </label>
           ) : null}
         </div>
+
+        {styleLearning.enabled && standardModelReady && runtimeReady === false ? (
+          <div className={`${settingsCardClassName} ${settingsRowClassName}`} role="status">
+            <p className={`m-0 min-w-0 flex-1 ${settingsRowDescClassName}`}>
+              {t("settings.ai.localRuntime.splitNotice")}
+            </p>
+          </div>
+        ) : null}
 
         {styleLearning.enabled && !standardModelReady ? (
           <div className={`${settingsCardClassName} ${settingsRowClassName}`} role="status">

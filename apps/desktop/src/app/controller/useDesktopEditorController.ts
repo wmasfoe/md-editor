@@ -25,6 +25,7 @@ import { runtime } from "../runtime/editor-runtime";
 import { useDocumentSourceNavigation } from "./use-document-source-navigation";
 import { recentFilesStore } from "./recent-files-store";
 import { desktopAiService } from "../ai/desktop-ai-service.ts";
+import { presentAiRequestError } from "../ai/local-ai-request-error";
 import { isDiscardProtectionRequired } from "@md-editor/core";
 import { checkPendingDraft } from "./session-controller";
 import {
@@ -63,10 +64,11 @@ import { setSidebarVisible, toggleSidebarVisible } from "./sidebar-visibility";
 import { isUpdateActionBusy, shouldShowEditorUpdateAction } from "../updates/update-status";
 import { listenUpdateCommands } from "../updates/update-bridge";
 import type { DesktopEditorActions } from "../context/DesktopEditorActionsContext";
+import type { ToastAction } from "../stores/toast-store";
 
 export interface UseDesktopEditorControllerInput {
   readonly fileService: RuntimeFileService;
-  readonly showToast: (message: string | null) => void;
+  readonly showToast: (message: string | null, action?: ToastAction, durationMs?: number) => void;
 }
 
 function dispatchEditorFormattingCommand(id: string, ports: CodeMirrorEditorPorts): boolean {
@@ -100,6 +102,23 @@ export function useDesktopEditorController({
   const snapshot = useDocumentSnapshot();
   const { t } = useTranslation();
   const { getRendererPorts, jumpToMarkdownFragment } = useEditorUiActions();
+
+  // 用户主动发起的本地推理失败时按结构化错误码处理：缺少/损坏/不兼容运行时引导到 AI 设置页卡片，
+  // 绝不自动下载运行时。
+  const showAiRequestError = useCallback(
+    (error: unknown, fallbackMessage = "AI 请求失败。") => {
+      presentAiRequestError(
+        error,
+        {
+          translate: (key) => (t as unknown as (key: string) => string)(key),
+          showToast,
+          openSettings,
+        },
+        fallbackMessage,
+      );
+    },
+    [openSettings, showToast, t],
+  );
 
   const requestConfirmation = useConfirmationStore((state) => state.requestConfirmation);
   const hasPendingConfirmation = useConfirmationStore((state) => state.hasPendingConfirmation);
@@ -445,15 +464,7 @@ export function useDesktopEditorController({
           if (import.meta.env.DEV) {
             console.error("AI 续写请求失败:", error);
           }
-          const message =
-            typeof error === "string"
-              ? error
-              : error instanceof Error
-                ? error.message
-                : typeof error === "object" && error !== null && "message" in error
-                  ? String((error as { message: unknown }).message)
-                  : "AI 请求失败。";
-          showToast(message);
+          showAiRequestError(error);
         }
       },
       fixAiGrammar: async () => {
@@ -549,15 +560,7 @@ export function useDesktopEditorController({
           if (import.meta.env.DEV) {
             console.error("AI 语法修复请求失败:", error);
           }
-          const message =
-            typeof error === "string"
-              ? error
-              : error instanceof Error
-                ? error.message
-                : typeof error === "object" && error !== null && "message" in error
-                  ? String((error as { message: unknown }).message)
-                  : "AI 请求失败。";
-          showToast(message);
+          showAiRequestError(error);
         }
       },
       toggleSourceMode,
@@ -635,6 +638,7 @@ export function useDesktopEditorController({
       openSettings,
       saveDocument,
       settings,
+      showAiRequestError,
       showToast,
       snapshot,
       switchMode,

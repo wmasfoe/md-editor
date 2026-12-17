@@ -5,10 +5,25 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_AI_SETTINGS, type AiSettings } from "@md-editor/ai";
 import { changeLanguage } from "@md-editor/i18n";
 import { AiSettingsPanel } from "../../../src/components/settings/AiSettingsPanel";
+import { toLocalAiRuntimeStatus } from "../../../src/app/ai/local-ai-runtime-state";
 
 vi.mock("../../../src/app/ai/desktop-ai-service", () => ({
   desktopAiService: { testConnection: vi.fn() },
 }));
+
+const runtimeCardProps = vi.hoisted(() => ({ current: null as Record<string, unknown> | null }));
+vi.mock("../../../src/components/settings/LocalAiRuntimeCard", async () => {
+  const { createElement: h } = await import("react");
+  return {
+    LocalAiRuntimeCard: (props: Record<string, unknown>) => {
+      runtimeCardProps.current = props;
+      return h("div", {
+        "data-local-ai-runtime-card": true,
+        "data-has-model": String(Boolean(props.hasDownloadedModel)),
+      });
+    },
+  };
+});
 
 let root: Root | undefined;
 let container: HTMLDivElement | undefined;
@@ -73,5 +88,61 @@ describe("AI settings background processing", () => {
     await act(async () => checkbox?.click());
     expect(changes).toHaveBeenLastCalledWith(initialSettings);
     expect(checkbox?.checked).toBe(false);
+  });
+});
+
+describe("AI settings local runtime card", () => {
+  it("shows the runtime card with migration notice and passes runtime handlers only in AI settings", async () => {
+    const onDownloadRuntime = vi.fn();
+    const initialSettings: AiSettings = { ...DEFAULT_AI_SETTINGS, provider: "local" };
+    await act(async () => {
+      root?.render(
+        createElement(AiSettingsPanel, {
+          aiSettingsDraft: initialSettings,
+          isLocalModelActionPending: false,
+          allModelStatuses: {
+            "md-editor-writer-standard": {
+              modelId: "md-editor-writer-standard",
+              displayName: "Standard (Google Gemma 4 E2B)",
+              description: "标准模型",
+              tier: "standard",
+              isRecommended: false,
+              version: "v1.4.0",
+              latestVersion: "v1.4.0",
+              hasUpdate: false,
+              isAvailableTier: true,
+              status: "available",
+              downloadedBytes: 100,
+              totalBytes: 100,
+              path: "/tmp/model.gguf",
+              error: null,
+              enabled: true,
+            } as never,
+          },
+          localAiRuntimeStatus: toLocalAiRuntimeStatus({
+            platform: "macos-aarch64",
+            status: "not-installed",
+            latestVersion: "llama-b9789-r1",
+            archiveSizeBytes: 2 * 1024 * 1024,
+          }),
+          onDownloadLocalRuntime: onDownloadRuntime,
+          onCheckLocalRuntimeUpdate: vi.fn(),
+          onCancelLocalRuntimeDownload: vi.fn(),
+          onDeleteLocalRuntime: vi.fn(),
+          onChangeAiSettings: vi.fn(),
+          onDownloadLocalModel: vi.fn(),
+          onCancelLocalModelDownload: vi.fn(),
+          onDeleteLocalModel: vi.fn(),
+        }),
+      );
+    });
+    const text = container?.textContent ?? "";
+    expect(container?.querySelector("[data-local-ai-runtime-notice]")).not.toBeNull();
+    expect(text).toContain("运行时已拆分为独立组件，安装后可继续使用已有模型，无需重新下载模型。");
+    expect(runtimeCardProps.current).toMatchObject({
+      hasDownloadedModel: true,
+    });
+    expect(typeof runtimeCardProps.current?.onDownload).toBe("function");
+    expect(runtimeCardProps.current?.onDownload).toBe(onDownloadRuntime);
   });
 });

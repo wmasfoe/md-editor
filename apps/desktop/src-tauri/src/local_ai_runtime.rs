@@ -1,6 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     env,
+    ffi::{OsStr, OsString},
     io::{Read, Write},
     net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
@@ -14,11 +15,12 @@ use std::{
 };
 
 use serde_json::Value;
-use tauri::{AppHandle, Manager};
 
 use crate::local_ai_model::LocalAiModelFile;
-
-const LLAMA_SERVER_BINARY_NAME: &str = "llama-server";
+use crate::local_ai_runtime_pack::{
+    error::{LocalAiError, LocalAiRuntimeError},
+    storage as runtime_storage,
+};
 const LOCAL_AI_HOST: &str = "127.0.0.1";
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 const HEALTH_CHECK_TIMEOUT: Duration = Duration::from_secs(1);
@@ -188,10 +190,9 @@ impl LocalAiRuntimeManager {
 
     pub(crate) fn ensure_ready(
         &mut self,
-        app: &AppHandle,
         model: &LocalAiModelFile,
         is_cancelled: &dyn Fn() -> bool,
-    ) -> Result<LocalAiRuntimeEndpoint, String> {
+    ) -> Result<LocalAiRuntimeEndpoint, LocalAiError> {
         if let Some(endpoint) = self.reusable_endpoint(model)? {
             return Ok(endpoint);
         }
@@ -200,7 +201,7 @@ impl LocalAiRuntimeManager {
         self.stop_runtime();
 
         let port = pick_available_localhost_port()?;
-        let sidecar_path = resolve_llama_server_path(app)?;
+        let sidecar_path = resolve_llama_server_path()?;
         let args = build_llama_server_args(model, port);
         let has_lora_adapters = args.iter().any(|arg| arg == "--lora");
         let mut command = Command::new(&sidecar_path);
@@ -221,11 +222,11 @@ impl LocalAiRuntimeManager {
         apply_runtime_library_paths(&mut command, &sidecar_path);
 
         let mut child = command.spawn().map_err(|error| {
-            format!(
+            LocalAiError::Message(format!(
                 "本地推理 runtime 启动失败：{}（{}）",
                 error,
                 sidecar_path.display()
-            )
+            ))
         })?;
 
         ACTIVE_LLAMA_PID.store(child.id(), Ordering::SeqCst);
@@ -574,47 +575,51 @@ fn pick_available_localhost_port() -> Result<u16, String> {
     Ok(port)
 }
 
-fn resolve_llama_server_path(app: &AppHandle) -> Result<PathBuf, String> {
-    if let Ok(path) = env::var("MD_EDITOR_LLAMA_SERVER_PATH") {
-        let path = PathBuf::from(path);
+fn resolve_llama_server_path() -> Result<PathBuf, LocalAiRuntimeError> {
+    let env_override = env::var_os("MD_EDITOR_LLAMA_SERVER_PATH").map(PathBuf::from);
+    let root = runtime_storage::runtime_root()?;
+    resolve_llama_server_path_in(&root, env_override)
+}
+
+/// 两级解析：`MD_EDITOR_LLAMA_SERVER_PATH` 开发覆盖 -> `<app-data>/ai/runtime/` 中
+/// `current.json` 指向的激活版本目录下的 llama-server。移除随包资源目录扫描兜底。
+fn resolve_llama_server_path_in(
+    root: &Path,
+    env_override: Option<PathBuf>,
+) -> Result<PathBuf, LocalAiRuntimeError> {
+    if let Some(path) = env_override {
         if path.is_file() {
             return Ok(path);
         }
     }
+    runtime_storage::active_llama_server_path(root)
+}
 
-    let file_name = sidecar_resource_file_name();
-    let mut candidates = Vec::new();
-    if let Ok(resource_dir) = app.path().resource_dir() {
-        candidates.push(resource_dir.join(&file_name));
-        candidates.push(resource_dir.join("local-ai-runtime").join(&file_name));
-    }
-    if let Ok(exe) = env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            candidates.push(parent.join(&file_name));
+/// 将运行时目录 prepend 到已有环境变量，绝不整体覆盖清空系统 PATH / LD_LIBRARY_PATH。
+fn prepend_env_paths(command: &mut Command, variable: &str, directories: &[PathBuf]) {
+    let existing = env::var_os(variable);
+    let Some(merged) = merge_prepended_paths(existing.as_deref(), directories) else {
+        // 无法合并时保持继承环境不变，宁可缺少附加库目录也不清空系统 PATH。
+        return;
+    };
+    command.env(variable, merged);
+}
+
+fn merge_prepended_paths(existing: Option<&OsStr>, prepend: &[PathBuf]) -> Option<OsString> {
+    let mut entries: Vec<PathBuf> = Vec::new();
+    for directory in prepend {
+        if !entries.contains(directory) {
+            entries.push(directory.clone());
         }
     }
-
-    candidates
-        .into_iter()
-        .find(|path| path.is_file())
-        .ok_or_else(|| {
-            format!(
-                "本地推理 runtime 未打包：找不到 {file_name}。请确认 llama-server sidecar 已随 App 打包。"
-            )
-        })
-}
-
-fn sidecar_resource_file_name() -> String {
-    if cfg!(target_os = "windows") {
-        format!("{LLAMA_SERVER_BINARY_NAME}.exe")
-    } else {
-        LLAMA_SERVER_BINARY_NAME.to_string()
+    if let Some(existing) = existing {
+        entries.extend(env::split_paths(existing).filter(|path| !path.as_os_str().is_empty()));
     }
+    env::join_paths(entries).ok()
 }
 
-// Bundled macOS dylibs live beside the sidecar before signing (tauri.macos.conf.json).
-// These environment paths support development and external runtimes; startup never writes
-// into the installed app, and the signed sidecar resolves its own @loader_path dependencies.
+// 运行时动态库与 llama-server 同目录（macOS @loader_path、Linux LD_LIBRARY_PATH、Windows PATH）。
+// macOS 的 DYLD_LIBRARY_PATH 仅作开发辅助；发行运行时使用 @loader_path 加载自身依赖。
 fn apply_runtime_library_paths(command: &mut Command, sidecar_path: &Path) {
     let Some(parent) = sidecar_path.parent() else {
         return;
@@ -637,23 +642,19 @@ fn apply_runtime_library_paths(command: &mut Command, sidecar_path: &Path) {
             .join("llama-runtime-macos-arm64"),
     ];
     for dir in candidate_subdirs {
-        if dir.is_dir() {
+        if dir.is_dir() && !library_dirs.contains(&dir) {
             library_dirs.push(dir);
         }
     }
 
-    let Ok(joined_paths) = env::join_paths(library_dirs) else {
-        return;
-    };
-
     #[cfg(target_os = "macos")]
-    command.env("DYLD_LIBRARY_PATH", joined_paths);
+    prepend_env_paths(command, "DYLD_LIBRARY_PATH", &library_dirs);
 
     #[cfg(target_os = "linux")]
-    command.env("LD_LIBRARY_PATH", joined_paths);
+    prepend_env_paths(command, "LD_LIBRARY_PATH", &library_dirs);
 
     #[cfg(target_os = "windows")]
-    command.env("PATH", joined_paths);
+    prepend_env_paths(command, "PATH", &library_dirs);
 }
 
 #[derive(Debug)]
@@ -875,6 +876,7 @@ fn truncate_for_error(body: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::local_ai_runtime_pack::error::RuntimeErrorCode;
 
     #[test]
     fn style_analysis_never_enables_any_lora_adapter() {
@@ -1206,5 +1208,159 @@ mod tests {
     fn terminate_all_cleans_up_without_panic() {
         let state = LocalAiRuntimeState::default();
         terminate_all_runtimes(&state);
+    }
+
+    struct RuntimeTempDir(PathBuf);
+
+    impl RuntimeTempDir {
+        fn new(label: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "md-editor-runtime-resolve-{label}-{}-{}",
+                std::process::id(),
+                runtime_storage::unique_nanos()
+            ));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for RuntimeTempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn resolves_llama_server_from_dev_override_or_current_pointer_only() {
+        let root = RuntimeTempDir::new("root");
+        let missing = resolve_llama_server_path_in(&root.0, None).unwrap_err();
+        assert_eq!(missing.code, RuntimeErrorCode::Missing);
+
+        // 开发覆盖优先于 current.json。
+        let override_dir = RuntimeTempDir::new("override");
+        let override_path = override_dir.0.join("llama-server-dev");
+        std::fs::write(&override_path, b"dev").unwrap();
+        assert_eq!(
+            resolve_llama_server_path_in(&root.0, Some(override_path.clone())).unwrap(),
+            override_path
+        );
+
+        let Some(platform_key) = crate::local_ai_runtime_pack::manifest::current_platform_key()
+        else {
+            return;
+        };
+        let version = "llama-b9789-r1";
+        let version_dir = root.0.join(version);
+        std::fs::create_dir_all(&version_dir).unwrap();
+        let binary = version_dir.join(runtime_storage::llama_server_binary_name());
+        std::fs::write(&binary, b"server").unwrap();
+        runtime_storage::write_runtime_pointer(
+            &root.0,
+            &runtime_storage::RuntimePointer::new(version, 1, platform_key, 1024),
+        )
+        .unwrap();
+        assert_eq!(resolve_llama_server_path_in(&root.0, None).unwrap(), binary);
+    }
+
+    #[test]
+    fn reports_structured_codes_for_corrupt_and_incompatible_runtime() {
+        let root = RuntimeTempDir::new("codes");
+        std::fs::write(root.0.join("current.json"), "{broken").unwrap();
+        assert_eq!(
+            resolve_llama_server_path_in(&root.0, None)
+                .unwrap_err()
+                .code,
+            RuntimeErrorCode::Corrupt
+        );
+
+        let Some(platform_key) = crate::local_ai_runtime_pack::manifest::current_platform_key()
+        else {
+            return;
+        };
+        let version = "llama-b9789-r1";
+        let version_dir = root.0.join(version);
+        std::fs::create_dir_all(&version_dir).unwrap();
+        std::fs::write(
+            version_dir.join(runtime_storage::llama_server_binary_name()),
+            b"server",
+        )
+        .unwrap();
+        runtime_storage::write_runtime_pointer(
+            &root.0,
+            &runtime_storage::RuntimePointer {
+                runtime_version: version.to_string(),
+                installed_at: "2026-01-01T00:00:00Z".to_string(),
+                cli_contract_version: Some(2),
+                platform: Some(platform_key.to_string()),
+                archive_size_bytes: Some(10),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_llama_server_path_in(&root.0, None)
+                .unwrap_err()
+                .code,
+            RuntimeErrorCode::Incompatible
+        );
+    }
+
+    #[test]
+    fn library_path_merge_prepends_runtime_without_dropping_existing_entries() {
+        // 覆盖 POSIX PATH / LD_LIBRARY_PATH 与 Windows PATH 共用的合并逻辑。
+        let runtime_dir = PathBuf::from("/runtime/libs");
+        let existing = env::join_paths([
+            PathBuf::from("/usr/local/bin"),
+            PathBuf::from("/usr/bin"),
+            PathBuf::from("/bin"),
+        ])
+        .unwrap();
+        let merged =
+            merge_prepended_paths(Some(&existing), std::slice::from_ref(&runtime_dir)).unwrap();
+        let entries: Vec<PathBuf> = env::split_paths(&merged).collect();
+        assert_eq!(
+            entries,
+            vec![
+                runtime_dir.clone(),
+                PathBuf::from("/usr/local/bin"),
+                PathBuf::from("/usr/bin"),
+                PathBuf::from("/bin"),
+            ]
+        );
+
+        let only_runtime = merge_prepended_paths(None, std::slice::from_ref(&runtime_dir)).unwrap();
+        let entries: Vec<PathBuf> = env::split_paths(&only_runtime).collect();
+        assert_eq!(entries, vec![PathBuf::from("/runtime/libs")]);
+    }
+
+    #[test]
+    fn apply_runtime_library_paths_sets_prepended_env_for_current_platform() {
+        let temp = RuntimeTempDir::new("env");
+        let sidecar = temp.0.join(runtime_storage::llama_server_binary_name());
+        std::fs::write(&sidecar, b"server").unwrap();
+        let mut command = Command::new(&sidecar);
+        apply_runtime_library_paths(&mut command, &sidecar);
+
+        #[cfg(target_os = "macos")]
+        let variable = "DYLD_LIBRARY_PATH";
+        #[cfg(target_os = "linux")]
+        let variable = "LD_LIBRARY_PATH";
+        #[cfg(target_os = "windows")]
+        let variable = "PATH";
+
+        let env_value = command
+            .get_envs()
+            .find(|(name, _)| *name == variable)
+            .and_then(|(_, value)| value)
+            .expect("运行时库路径环境变量应被设置");
+        let existing = env::var_os(variable);
+        let expected =
+            merge_prepended_paths(existing.as_deref(), std::slice::from_ref(&temp.0)).unwrap();
+        assert_eq!(env_value, expected.as_os_str());
+        let entries: Vec<PathBuf> = env::split_paths(env_value).collect();
+        assert_eq!(entries.first(), Some(&temp.0));
+        if let Some(existing) = existing {
+            let existing_entries: Vec<PathBuf> = env::split_paths(&existing).collect();
+            assert_eq!(&entries[1..], existing_entries.as_slice());
+        }
     }
 }

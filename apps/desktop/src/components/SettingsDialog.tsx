@@ -1,5 +1,5 @@
 import { useTranslation } from "@md-editor/i18n";
-import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDownTrayIcon,
   Cog6ToothIcon,
@@ -10,6 +10,7 @@ import {
   SunIcon,
 } from "@heroicons/react/24/outline";
 import { isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   SettingsShell,
@@ -34,6 +35,13 @@ import { ExternalPluginSettings } from "./settings/ExternalPluginSettings";
 import { AiSettingsPanel } from "./settings/AiSettingsPanel";
 import { StyleLearningSettings } from "./settings/style-learning/StyleLearningSettings";
 import { STANDARD_LOCAL_MODEL_ID } from "@md-editor/ai";
+import { isLocalAiRuntimeReady } from "../app/ai/local-ai-runtime";
+import {
+  SETTINGS_TARGET_EVENT,
+  consumeSettingsTarget,
+  type SettingsTarget,
+} from "../app/settings/settings-navigation";
+import { listenToSettingsWindowShown } from "../desktop/settings-window";
 import { UpdateSettingsPanel } from "./settings/UpdateSettingsPanel";
 import { isVersionSkipped } from "../app/updates/presentation";
 import { openExternalTarget } from "../desktop/link-service";
@@ -264,6 +272,13 @@ export function SettingsPage({
               onCancelLocalModelDownload={ctrl.cancelLocalModelDownload}
               onDeleteLocalModel={ctrl.deleteLocalModel}
               onCheckModelUpdates={ctrl.checkLocalModelUpdates}
+              localAiRuntimeStatus={ctrl.localAiRuntimeStatus}
+              isLocalRuntimeActionPending={ctrl.isLocalRuntimeActionPending}
+              isCheckingRuntimeUpdate={ctrl.isCheckingRuntimeUpdate}
+              onCheckLocalRuntimeUpdate={() => void ctrl.checkLocalRuntimeUpdate()}
+              onDownloadLocalRuntime={() => void ctrl.downloadLocalRuntime()}
+              onCancelLocalRuntimeDownload={() => void ctrl.cancelLocalRuntimeDownload()}
+              onDeleteLocalRuntime={() => void ctrl.deleteLocalRuntime()}
             />
             {/* 本地 MCP 连接：与 AI 提供商/密钥/内置模型开关无关，任何 AI 配置下都可用 */}
             <Suspense fallback={null}>
@@ -274,6 +289,11 @@ export function SettingsPage({
               onChangeAiSettings={ctrl.setAiSettingsDraft}
               standardModelReady={
                 ctrl.allModelStatuses[STANDARD_LOCAL_MODEL_ID]?.status === "available"
+              }
+              runtimeReady={
+                ctrl.localAiRuntimeStatus
+                  ? isLocalAiRuntimeReady(ctrl.localAiRuntimeStatus)
+                  : undefined
               }
               onDownloadStandardModel={ctrl.downloadLocalModel}
             />
@@ -355,6 +375,61 @@ export function SettingsPage({
       updateStatus,
     ],
   );
+
+  // 跨窗口跳转到「AI 设置 → 本地推理运行时」卡片
+  const aiTabIndex = tabs.findIndex((tab) => tab.id === "ai");
+  const applySettingsTarget = useCallback(
+    (target: SettingsTarget | null) => {
+      if (target !== "ai-runtime") return;
+      if (aiTabIndex >= 0) setSelectedTabIndex(aiTabIndex);
+      const scroll = () => {
+        const card = document.getElementById("local-ai-runtime-card");
+        if (card && typeof card.scrollIntoView === "function") {
+          card.scrollIntoView({ block: "center", behavior: "smooth" });
+        }
+      };
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => requestAnimationFrame(scroll));
+      } else {
+        globalThis.setTimeout?.(scroll, 0);
+      }
+    },
+    [aiTabIndex],
+  );
+  useEffect(() => {
+    applySettingsTarget(consumeSettingsTarget());
+    const stopShown =
+      surface === "settings-window"
+        ? listenToSettingsWindowShown(() => applySettingsTarget(consumeSettingsTarget()))
+        : undefined;
+    let disposed = false;
+    let unlisten: (() => void | Promise<void>) | undefined;
+    if (isTauri()) {
+      void listen<{ target?: string }>(SETTINGS_TARGET_EVENT, (event) => {
+        if (event.payload?.target === "ai-runtime") {
+          consumeSettingsTarget();
+          applySettingsTarget("ai-runtime");
+        }
+      })
+        .then((dispose) => {
+          if (disposed) {
+            safeUnlisten(dispose);
+            return;
+          }
+          unlisten = dispose;
+        })
+        .catch((error: unknown) => {
+          console.debug("[tauri] listen to settings target failed:", error);
+        });
+    }
+    return () => {
+      disposed = true;
+      const fn = unlisten;
+      unlisten = undefined;
+      safeUnlisten(fn);
+      stopShown?.();
+    };
+  }, [applySettingsTarget, surface]);
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col">

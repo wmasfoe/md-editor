@@ -202,6 +202,27 @@ describe("style learning engine", () => {
     expect(host.document!.workspaces[0]!.roundCount).toBe(0);
   });
 
+  it("skips background classification silently when the local runtime is unavailable", async () => {
+    for (const code of [
+      "local-ai-runtime-missing",
+      "local-ai-runtime-incompatible",
+      "local-ai-runtime-corrupt",
+    ]) {
+      const runtimeError = Object.assign(new Error("本地推理运行时不可用"), { code });
+      const { engine, host } = setup({
+        files: 6,
+        output: async () => {
+          throw runtimeError;
+        },
+      });
+      const outcome = await engine.run();
+      expect(outcome.status).toBe("skipped");
+      expect(outcome.error).toBeUndefined();
+      expect(outcome.document).toBeUndefined();
+      expect(host.document!.workspaces[0]!.roundCount).toBe(0);
+    }
+  });
+
   it("U-EN-4: a preempted chunk is discarded and no partial round is written", async () => {
     let release!: () => void;
     const started = new Promise<void>((resolve) => (release = resolve));
