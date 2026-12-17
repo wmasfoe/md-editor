@@ -1,10 +1,10 @@
-import { history, redo, undo } from "@codemirror/commands";
+import { history, isolateHistory, redo, undo } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
 import { indentUnit } from "@codemirror/language";
 import { EditorSelection, EditorState, Transaction, type TransactionSpec } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { runScopeHandlers } from "@codemirror/view";
-import { parser } from "@lezer/markdown";
+import { GFM, parser } from "@lezer/markdown";
 import { describe, expect, it } from "vitest";
 import { M1_MARKDOWN_EXTENSIONS } from "../../src/markdown/extensions.ts";
 import { markdownRangeIndexField } from "../../src/markdown/range-index.ts";
@@ -24,6 +24,7 @@ import {
 } from "../../src/wysiwyg/editing/container-line-break.ts";
 
 const markdownParser = parser.configure(M1_MARKDOWN_EXTENSIONS);
+const gfmParser = parser.configure(GFM);
 
 interface HardBreakContext {
   readonly at: number;
@@ -50,6 +51,25 @@ function hardBreakContexts(source: string): readonly HardBreakContext[] {
         } else if (current.name === "Task") {
           task = true;
         }
+      }
+      contexts.push({ at: node.from, quoteDepth, listItems, task });
+    },
+  });
+  return contexts;
+}
+
+function gfmHardBreakContexts(source: string): readonly HardBreakContext[] {
+  const contexts: HardBreakContext[] = [];
+  gfmParser.parse(source).iterate({
+    enter(node) {
+      if (node.name !== "HardBreak") return;
+      let quoteDepth = 0;
+      let listItems = 0;
+      let task = false;
+      for (let current = node.node.parent; current; current = current.parent) {
+        if (current.name === "Blockquote") quoteDepth += 1;
+        else if (current.name === "ListItem") listItems += 1;
+        else if (current.name === "Task") task = true;
       }
       contexts.push({ at: node.from, quoteDepth, listItems, task });
     },
@@ -383,4 +403,141 @@ describe("container Shift+Enter hard breaks", () => {
     expect(h.state.doc.toString()).toBe("> 甲\n");
     expect(pendingContainerHardBreak(h.state)).toBeNull();
   });
+
+  it.each([
+    {
+      name: "unordered parent",
+      source: "- 外\n  - 甲",
+      afterShift: "- 外\n  - 甲\n    ",
+      expected: "- 外\n  - 甲\\\n    乙",
+    },
+    {
+      name: "ordered parent",
+      source: "10. 外\n    - 甲",
+      afterShift: "10. 外\n    - 甲\n      ",
+      expected: "10. 外\n    - 甲\\\n      乙",
+    },
+  ])(
+    "nested list parses actual outer ancestors for pending commit ($name)",
+    ({ source, afterShift, expected }) => {
+      const h = createHarness(source);
+      expect(h.pressShiftEnter()).toBe(true);
+      expect(h.state.doc.toString()).toBe(afterShift);
+      expect(h.state.selection.main.head).toBe(afterShift.length);
+      h.type("乙");
+      expect(h.state.doc.toString()).toBe(expected);
+      expect(h.state.selection.main.head).toBe(expected.length);
+      expect(gfmHardBreakContexts(expected)).toEqual([
+        { at: expected.indexOf("\\"), quoteDepth: 0, listItems: 2, task: false },
+      ]);
+      expect(containerTotals(expected)).toEqual({ quote: 0, listItem: 2, task: 0 });
+    },
+  );
+
+  it.each([
+    {
+      source: "> 甲",
+      afterShift: "> 甲\n> ",
+      afterType: "> 甲\\\n> 乙",
+      afterDelete: "> 甲\n> ",
+      afterRetype: "> 甲\\\n> 丙",
+    },
+    {
+      source: "- 甲",
+      afterShift: "- 甲\n  ",
+      afterType: "- 甲\\\n  乙",
+      afterDelete: "- 甲\n  ",
+      afterRetype: "- 甲\\\n  丙",
+    },
+  ])(
+    "deleting continuation content restores pending state safely for $source",
+    async ({ source, afterShift, afterType, afterDelete, afterRetype }) => {
+      const h = createHarness(source);
+      expect(h.pressShiftEnter()).toBe(true);
+      expect(h.state.doc.toString()).toBe(afterShift);
+      h.type("乙");
+      expect(h.state.doc.toString()).toBe(afterType);
+      await new Promise((resolve) => setTimeout(resolve, 650));
+      const end = h.state.doc.length;
+      h.view.dispatch(
+        h.state.update({
+          changes: { from: end - 1, to: end },
+          selection: EditorSelection.cursor(end - 1),
+          annotations: [isolateHistory.of("full")],
+          userEvent: "delete.backward",
+        }),
+      );
+      expect(h.state.doc.toString()).toBe(afterDelete);
+      expect(pendingContainerHardBreak(h.state)).not.toBeNull();
+      expect(trackedContainerHardBreaks(h.state)).toEqual([]);
+      h.type("丙");
+      expect(h.state.doc.toString()).toBe(afterRetype);
+      expect(trackedContainerHardBreaks(h.state)).toHaveLength(1);
+      expect(pendingContainerHardBreak(h.state)).toBeNull();
+
+      h.undo();
+      expect(h.state.doc.toString()).toBe(afterDelete);
+      expect(pendingContainerHardBreak(h.state)).not.toBeNull();
+      h.undo();
+      expect(h.state.doc.toString()).toBe(afterType);
+      expect(trackedContainerHardBreaks(h.state)).toHaveLength(1);
+      expect(pendingContainerHardBreak(h.state)).toBeNull();
+      h.redo();
+      expect(h.state.doc.toString()).toBe(afterDelete);
+      expect(pendingContainerHardBreak(h.state)).not.toBeNull();
+      h.redo();
+      expect(h.state.doc.toString()).toBe(afterRetype);
+      expect(trackedContainerHardBreaks(h.state)).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    {
+      name: "quote",
+      source: "> 甲\n> 后文",
+      caret: 3,
+      afterShift: "> 甲\n> \n> 后文",
+      afterShiftCaret: 6,
+      expected: "> 甲\\\n> 乙\n> 后文",
+      context: { quoteDepth: 1, listItems: 0, task: false },
+      totals: { quote: 1, listItem: 0, task: 0 },
+    },
+    {
+      name: "list",
+      source: "- 甲\n  后文",
+      caret: 3,
+      afterShift: "- 甲\n  \n  后文",
+      afterShiftCaret: 6,
+      expected: "- 甲\\\n  乙\n  后文",
+      context: { quoteDepth: 0, listItems: 1, task: false },
+      totals: { quote: 0, listItem: 1, task: 0 },
+    },
+  ])(
+    "existing line break before following text is reused as pending boundary ($name)",
+    ({ source, caret, afterShift, afterShiftCaret, expected, context, totals }) => {
+      const h = createHarness(source, caret);
+      expect(h.pressShiftEnter()).toBe(true);
+      expect(h.state.doc.toString()).toBe(afterShift);
+      expect(h.state.selection.main.head).toBe(afterShiftCaret);
+      h.type("乙");
+      expect(h.state.doc.toString()).toBe(expected);
+      expect(gfmHardBreakContexts(expected)).toEqual([{ at: expected.indexOf("\\"), ...context }]);
+      expect(containerTotals(expected)).toEqual(totals);
+
+      const yi = expected.indexOf("乙");
+      h.view.dispatch(
+        h.state.update({
+          changes: { from: yi, to: yi + 1 },
+          selection: EditorSelection.cursor(yi),
+          userEvent: "delete.backward",
+        }),
+      );
+      expect(pendingContainerHardBreak(h.state)).not.toBeNull();
+      h.type("丙");
+      const retyped = expected.replace("乙", "丙");
+      expect(h.state.doc.toString()).toBe(retyped);
+      expect(h.state.doc.toString().match(/\\/g)).toHaveLength(1);
+      expect(retyped.endsWith("\n> 后文") || retyped.endsWith("\n  后文")).toBe(true);
+    },
+  );
 });

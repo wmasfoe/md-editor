@@ -137,6 +137,20 @@ test.describe("container hard breaks and nested quote Enter (real keyboard)", ()
         context: { quoteDepth: 1, listItems: 1, task: true },
         totals: { quote: 1, listItems: 1, task: 1 },
       },
+      {
+        source: "- 外\n  - 甲",
+        afterShift: "- 外\n  - 甲\n    ",
+        expected: "- 外\n  - 甲\\\n    乙",
+        context: { quoteDepth: 0, listItems: 2, task: false },
+        totals: { quote: 0, listItems: 2, task: 0 },
+      },
+      {
+        source: "10. 外\n    - 甲",
+        afterShift: "10. 外\n    - 甲\n      ",
+        expected: "10. 外\n    - 甲\\\n      乙",
+        context: { quoteDepth: 0, listItems: 2, task: false },
+        totals: { quote: 0, listItems: 2, task: 0 },
+      },
     ];
     for (const item of cases) {
       await loadAndCaret(page, item.source, item.source.length);
@@ -323,6 +337,53 @@ test.describe("container hard breaks and nested quote Enter (real keyboard)", ()
     await expect.poll(() => readDoc(page)).toBe("> 甲\n> ");
   });
 
+  test("deleting auto-created continuation restores pending break; existing LF stays soft", async ({
+    page,
+  }) => {
+    const cases = [
+      {
+        source: "> 甲\n> 后文",
+        afterShift: "> 甲\n> \n> 后文",
+        afterType: "> 甲\\\n> 乙\n> 后文",
+        afterDelete: "> 甲\n> \n> 后文",
+        afterRetype: "> 甲\\\n> 丙\n> 后文",
+        path: "/fixtures/container-line-break-retype-quote.md",
+      },
+      {
+        source: "- 甲\n  后文",
+        afterShift: "- 甲\n  \n  后文",
+        afterType: "- 甲\\\n  乙\n  后文",
+        afterDelete: "- 甲\n  \n  后文",
+        afterRetype: "- 甲\\\n  丙\n  后文",
+        path: "/fixtures/container-line-break-retype-list.md",
+      },
+    ];
+    for (const item of cases) {
+      await loadAndCaret(page, item.source, 3);
+      await page.keyboard.press("Shift+Enter");
+      await expect.poll(() => readDoc(page)).toBe(item.afterShift);
+      expect(await selectionHead(page)).toBe(6);
+      await page.keyboard.type("乙");
+      await expect.poll(() => readDoc(page)).toBe(item.afterType);
+      await page.keyboard.press("Backspace");
+      await expect.poll(() => readDoc(page)).toBe(item.afterDelete);
+      await page.keyboard.type("丙");
+      await expect.poll(() => readDoc(page)).toBe(item.afterRetype);
+      expect(item.afterRetype.match(/\\/g) ?? []).toHaveLength(1);
+      expect(item.afterRetype.endsWith("\n> 后文") || item.afterRetype.endsWith("\n  后文")).toBe(
+        true,
+      );
+      const html = renderFragmentHtml(item.afterRetype);
+      expect(html).toMatch(/<br\s*\/?>/);
+      expect(html.match(/<br\s*\/?>/g) ?? []).toHaveLength(1);
+
+      await saveAs(page, item.path);
+      await expect.poll(() => persisted(page, item.path)).toBe(item.afterRetype);
+      await loadDoc(page, item.afterRetype);
+      expect(await readDoc(page)).toBe(item.afterRetype);
+    }
+  });
+
   test("source mode keeps the old first-layer quote Enter semantics", async ({ page }) => {
     await loadDoc(page, "> > 123");
     await page.evaluate(() => window.__MD_EDITOR_E2E__!.setMode("source"));
@@ -361,6 +422,83 @@ test.describe("container hard breaks and nested quote Enter (real keyboard)", ()
       expect(await readDoc(page)).not.toContain("\\");
       await page.evaluate(() => window.__MD_EDITOR_E2E__!.setCompositionActive(false));
     }
+  });
+
+  test("end-of-document container breaks scroll the caret into view immediately", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 780 });
+    const sentences = Array.from({ length: 418 }, (_, index) => `第${index + 1}句。`).join("\n\n");
+    const cases = [
+      { last: "> 甲", key: "Shift+Enter", suffix: "\n> ", typedSuffix: "\\\n> 乙" },
+      { last: "- 甲", key: "Shift+Enter", suffix: "\n  ", typedSuffix: "\\\n  乙" },
+      { last: "- [ ] 甲", key: "Shift+Enter", suffix: "\n      ", typedSuffix: "\\\n      乙" },
+      { last: "> > 甲", key: "Enter", suffix: "\n> > ", typedSuffix: "\n> > 乙" },
+    ];
+    for (const item of cases) {
+      const source = `${sentences}\n\n${item.last}`;
+      await loadDoc(page, source);
+      await setCaret(page, source.length);
+      await expect.poll(() => selectionHead(page)).toBe(source.length);
+      await page.waitForTimeout(150);
+      await page.keyboard.press(item.key);
+      await expect.poll(() => readDoc(page)).toBe(`${source}${item.suffix}`);
+      await page.waitForTimeout(750);
+      const after = await page.evaluate(() => {
+        const cursors = [...document.querySelectorAll(".cm-cursor")];
+        const cursor = cursors[0]?.getBoundingClientRect();
+        const scroller = document.querySelector(".cm-scroller");
+        const lastLine = [...document.querySelectorAll(".cm-content .cm-line")].at(-1);
+        const lineRect = lastLine?.getBoundingClientRect();
+        return {
+          cursorCount: cursors.length,
+          cursorTop: cursor?.top ?? Number.NaN,
+          cursorBottom: cursor?.bottom ?? Number.NaN,
+          lineTop: lineRect?.top ?? Number.NaN,
+          lineBottom: lineRect?.bottom ?? Number.NaN,
+          viewportBottom: window.innerHeight,
+          scrollTop: scroller?.scrollTop ?? -1,
+          scrollHeight: scroller?.scrollHeight ?? -1,
+        };
+      });
+      expect(after.cursorTop, JSON.stringify(after)).toBeGreaterThanOrEqual(0);
+      expect(after.cursorBottom, JSON.stringify(after)).toBeLessThanOrEqual(
+        after.viewportBottom + 0.5,
+      );
+      const scrollBeforeType = after.scrollTop;
+      await page.keyboard.type("乙");
+      await expect.poll(() => readDoc(page)).toBe(`${source}${item.typedSuffix}`);
+      await page.waitForTimeout(100);
+      const scrollAfterType = await page.evaluate(
+        () => document.querySelector(".cm-scroller")?.scrollTop ?? -1,
+      );
+      expect(Math.abs(scrollAfterType - scrollBeforeType)).toBeLessThanOrEqual(1);
+    }
+
+    // 中段容器换行：光标行本来就在视口内时，原生 scrollIntoView 不得产生滚动跳变。
+    const midSource = `${sentences.slice(0, 200)}\n\n> 甲\n\n${sentences.slice(200)}`;
+    await loadAndCaret(page, midSource, midSource.indexOf("> 甲") + 3);
+    await page.evaluate(() => {
+      const line = [...document.querySelectorAll(".cm-content .cm-line")].find(
+        (element) => element.textContent?.trim() === "甲",
+      );
+      const scroller = document.querySelector<HTMLElement>(".cm-scroller");
+      if (!line || !scroller) return;
+      const lineRect = line.getBoundingClientRect();
+      const scrollerRect = scroller.getBoundingClientRect();
+      scroller.scrollTop += lineRect.top - (scrollerRect.top + scrollerRect.height / 2);
+    });
+    await page.waitForTimeout(150);
+    const midBefore = await page.evaluate(
+      () => document.querySelector(".cm-scroller")?.scrollTop ?? -1,
+    );
+    await page.keyboard.press("Shift+Enter");
+    await expect.poll(() => readDoc(page)).toBe(midSource.replace("> 甲\n\n", "> 甲\n> \n\n"));
+    await page.waitForTimeout(300);
+    const midAfter = await page.evaluate(
+      () => document.querySelector(".cm-scroller")?.scrollTop ?? -1,
+    );
+    expect(Math.abs(midAfter - midBefore)).toBeLessThanOrEqual(1);
   });
 
   test("save through the desktop file bridge and reopen keeps container breaks", async ({

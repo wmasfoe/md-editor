@@ -4,7 +4,7 @@
  * 续行首字落入时以解析器校验后补反斜杠；独立状态 / 过滤 / 历史反演不复用正文硬换行字段。
  */
 import { invertedEffects } from "@codemirror/commands";
-import { ensureSyntaxTree, language, syntaxTree } from "@codemirror/language";
+import { syntaxTree } from "@codemirror/language";
 import {
   EditorSelection,
   EditorState,
@@ -21,220 +21,23 @@ import {
   type DecorationSet,
   type ViewUpdate,
 } from "@codemirror/view";
-import type { SyntaxNode } from "@lezer/common";
 import type { SourceRange } from "@md-editor/plugin-sdk/syntax";
 import { editorModeField, setEditorModeEffect } from "../../mode.ts";
 import { authorizeWysiwygProtectedChange } from "../state/change-authorization.ts";
 import { wysiwygProjectionField } from "../state/projection-field.ts";
+import {
+  buildContinuationPrefix,
+  fragmentHasContainerHardBreak,
+  hasAncestorName,
+  resolveContainerOwner,
+} from "./container-line-break-syntax.ts";
 const LINE_BREAK = "\n";
-type ContainerKind = "quote" | "list-item" | "task";
-function containerKind(node: SyntaxNode): ContainerKind | null {
-  if (node.name === "Blockquote") return "quote";
-  if (node.name === "ListItem") return "list-item";
-  if (node.name === "Task") return "task";
-  return null;
-}
-function directChild(node: SyntaxNode, name: string): SyntaxNode | null {
-  for (let child = node.firstChild; child; child = child.nextSibling) {
-    if (child.name === name) return child;
-  }
-  return null;
-}
-function hasAncestorName(node: SyntaxNode, name: string): boolean {
-  for (let current = node.parent; current; current = current.parent) {
-    if (current.name === name) return true;
-  }
-  return false;
-}
-/** Markdown 列宽：制表符按 4 列停靠展开。 */
-function columnsAt(lineText: string, offset: number): number {
-  let columns = 0;
-  const limit = Math.max(0, Math.min(offset, lineText.length));
-  for (let index = 0; index < limit; index += 1) {
-    columns += lineText[index] === "\t" ? 4 - (columns % 4) : 1;
-  }
-  return columns;
-}
-/** 解析用语法树：读已推进的快照，没有时退回 `syntaxTree`（与正文硬换行同口径）。 */
-function analysisTree(state: EditorState) {
-  return ensureSyntaxTree(state, state.doc.length, 0) ?? syntaxTree(state);
-}
-interface ContainerOwner {
-  readonly owner: SyntaxNode;
-  /** 由外到内的容器节点（含 Task 自身）。 */
-  readonly containers: readonly SyntaxNode[];
-  readonly signature: string;
-  /** 最内层容器起始行的行首偏移：校验片段解析上下文起点。 */
-  readonly anchor: number;
-  readonly contentStart: number;
-}
-function buildOwnerChain(
-  owner: SyntaxNode,
-): Omit<ContainerOwner, "anchor" | "contentStart"> | null {
-  const innerToOuter: SyntaxNode[] = owner.name === "Task" ? [owner] : [];
-  let reachedDocument = false;
-  for (let ancestor = owner.parent; ancestor; ancestor = ancestor.parent) {
-    if (ancestor.name === "Document") {
-      reachedDocument = true;
-      break;
-    }
-    if (containerKind(ancestor)) {
-      innerToOuter.push(ancestor);
-      continue;
-    }
-    if (
-      ancestor.name === "Paragraph" ||
-      ancestor.name === "BulletList" ||
-      ancestor.name === "OrderedList"
-    ) {
-      continue;
-    }
-    return null;
-  }
-  if (!reachedDocument || innerToOuter.length === 0) return null;
-  const containers = innerToOuter.toReversed();
-  const signatures = containers.map((node) => containerKind(node)!);
-  if (!signatures.some((kind) => kind === "quote" || kind === "list-item")) return null;
-  return { owner, containers, signature: signatures.join("/") };
-}
-function horizontalSpaceEnd(state: EditorState, from: number, lineTo: number): number {
-  let end = from;
-  while (end < lineTo) {
-    const char = state.sliceDoc(end, end + 1);
-    if (char !== " " && char !== "\t") break;
-    end += 1;
-  }
-  return end;
-}
-function resolveContainerOwner(state: EditorState, caret: number): ContainerOwner | null {
-  const tree = analysisTree(state);
-  const line = state.doc.lineAt(Math.max(0, Math.min(caret, state.doc.length)));
-  const candidates: SyntaxNode[] = [];
-  tree.iterate({
-    from: line.from,
-    to: line.to,
-    enter(node) {
-      if (
-        (node.name === "Paragraph" || node.name === "Task") &&
-        node.from <= caret &&
-        caret <= node.to
-      ) {
-        candidates.push(node.node);
-      }
-    },
-  });
-  candidates.sort((left, right) => left.to - left.from - (right.to - right.from));
-  for (const owner of candidates) {
-    const chain = buildOwnerChain(owner);
-    if (!chain) continue;
-    let contentStart = owner.from;
-    if (owner.name === "Task") {
-      const taskMarker = directChild(owner, "TaskMarker");
-      if (!taskMarker) continue;
-      const markerLine = state.doc.lineAt(taskMarker.to);
-      contentStart = horizontalSpaceEnd(state, taskMarker.to, markerLine.to);
-      if (caret < contentStart || caret > owner.to) continue;
-      if (state.sliceDoc(contentStart, owner.to).trim().length === 0) continue;
-    } else {
-      if (caret < owner.from || caret > owner.to) continue;
-      if (state.sliceDoc(owner.from, owner.to).trim().length === 0) continue;
-    }
-    const innermost = chain.containers[chain.containers.length - 1];
-    const anchor = state.doc.lineAt(innermost.from).from;
-    return { ...chain, anchor, contentStart };
-  }
-  return null;
-}
-/**
- * 按实际容器路径生成续行前缀：
- * - 引用层保留 `>` 标记（含至多一个水平分隔空白）；
- * - 列表 / 任务层把 marker 及其后水平空白替换为同列宽的空格（任务不复制复选框）。
- */
-function buildContinuationPrefix(
-  state: EditorState,
-  containers: readonly SyntaxNode[],
-): string | null {
-  let prefix = "";
-  let columns = 0;
-  for (const node of containers) {
-    const kind = containerKind(node);
-    if (!kind) return null;
-    const markerName =
-      kind === "quote" ? "QuoteMark" : kind === "list-item" ? "ListMark" : "TaskMarker";
-    const marker = directChild(node, markerName);
-    if (!marker) return null;
-    const line = state.doc.lineAt(marker.from);
-    const markerOffset = marker.from - line.from;
-    const markerColumn = columnsAt(line.text, markerOffset);
-    if (markerColumn > columns) {
-      prefix += " ".repeat(markerColumn - columns);
-      columns = markerColumn;
-    }
-    if (kind === "quote") {
-      const markerText = state.sliceDoc(marker.from, marker.to);
-      const following = state.sliceDoc(marker.to, marker.to + 1);
-      const token =
-        following === " " || following === "\t" ? `${markerText}${following}` : markerText;
-      prefix += token;
-      columns = columnsAt(line.text, markerOffset + token.length);
-      continue;
-    }
-    const targetColumn = columnsAt(
-      line.text,
-      horizontalSpaceEnd(state, marker.to, line.to) - line.from,
-    );
-    if (targetColumn < columns) return null;
-    if (targetColumn > columns) {
-      prefix += " ".repeat(targetColumn - columns);
-      columns = targetColumn;
-    }
-  }
-  return prefix.length > 0 ? prefix : null;
-}
-function containerSignatureOfNode(node: SyntaxNode): string | null {
-  const kinds: ContainerKind[] = [];
-  for (let current = node.parent; current; current = current.parent) {
-    const kind = containerKind(current);
-    if (kind) {
-      kinds.push(kind);
-      continue;
-    }
-    if (
-      current.name === "Paragraph" ||
-      current.name === "BulletList" ||
-      current.name === "OrderedList" ||
-      current.name === "Document"
-    ) {
-      continue;
-    }
-    return null;
-  }
-  return kinds.toReversed().join("/");
-}
-function fragmentHasContainerHardBreak(
-  state: EditorState,
-  fragment: string,
-  backslashOffset: number,
-  expectedSignature: string,
-): boolean {
-  const parser = state.facet(language)?.parser;
-  if (!parser) return false;
-  let found = false;
-  parser.parse(fragment).iterate({
-    enter(node) {
-      if (found || node.name !== "HardBreak") return;
-      if (node.from !== backslashOffset || node.to !== backslashOffset + 2) return;
-      if (fragment.slice(node.from, node.from + 1) !== "\\") return;
-      if (containerSignatureOfNode(node.node) === expectedSignature) found = true;
-    },
-  });
-  return found;
-}
 export interface ContainerPendingHardBreak {
   readonly newline: number;
   readonly anchor: number;
   readonly signature: string;
   readonly prefix: string;
+  readonly contextPrefix: string;
 }
 const beginContainerPendingHardBreakEffect = StateEffect.define<ContainerPendingHardBreak>();
 const clearContainerPendingHardBreakEffect = StateEffect.define<null>();
@@ -297,6 +100,8 @@ export interface TrackedContainerHardBreak {
   readonly position: number;
   readonly anchor: number;
   readonly signature: string;
+  readonly prefix: string;
+  readonly contextPrefix: string;
 }
 const markContainerHardBreakEffect = StateEffect.define<readonly TrackedContainerHardBreak[]>({
   map: (marks, changes) =>
@@ -305,6 +110,8 @@ const markContainerHardBreakEffect = StateEffect.define<readonly TrackedContaine
       position: changes.mapPos(mark.position, 1),
       anchor: changes.mapPos(mark.anchor, -1),
       signature: mark.signature,
+      prefix: mark.prefix,
+      contextPrefix: mark.contextPrefix,
     })),
 });
 const unmarkContainerHardBreakEffect = StateEffect.define<readonly symbol[]>();
@@ -330,6 +137,8 @@ export const containerTrackedHardBreakField = StateField.define<
           position: transaction.changes.mapPos(mark.position, 1),
           anchor: transaction.changes.mapPos(mark.anchor, -1),
           signature: mark.signature,
+          prefix: mark.prefix,
+          contextPrefix: mark.contextPrefix,
         }))
       : marks;
     let next = mapped.filter((mark) => !removed.has(mark.id) && isBackslash(mark));
@@ -391,6 +200,7 @@ function pendingCommitFragment(
   doc: Text,
   newline: number,
   anchor: number,
+  contextPrefix: string,
 ): { readonly fragment: string; readonly offset: number } | null {
   if (newline < 0 || newline >= doc.length) return null;
   if (doc.sliceString(newline, newline + 1) !== LINE_BREAK) return null;
@@ -399,7 +209,11 @@ function pendingCommitFragment(
   const continuation = doc.lineAt(newline + 1);
   if (continuation.from !== newline + 1) return null;
   const head = doc.sliceString(anchorLine.from, newline);
-  return { fragment: `${head}\\\n${continuation.text}`, offset: head.length };
+  const contextHeader = contextPrefix ? `${contextPrefix}\n` : "";
+  return {
+    fragment: `${contextHeader}${head}\\\n${continuation.text}`,
+    offset: contextHeader.length + head.length,
+  };
 }
 function pendingBoundaryCanCommit(
   transaction: Transaction,
@@ -415,6 +229,7 @@ function pendingBoundaryCanCommit(
     transaction.newDoc,
     transaction.changes.mapPos(boundary.newline, -1),
     transaction.changes.mapPos(boundary.anchor, -1),
+    boundary.contextPrefix,
   );
   return (
     proposed !== null &&
@@ -439,6 +254,7 @@ function trackedMarkerStillValid(
   anchorLineFrom: number,
   position: number,
   signature: string,
+  contextPrefix: string,
 ): boolean {
   if (doc.sliceString(position, position + 1) !== "\\") return false;
   if (position + 1 >= doc.length || doc.sliceString(position + 1, position + 2) !== LINE_BREAK) {
@@ -446,8 +262,14 @@ function trackedMarkerStillValid(
   }
   const continuation = doc.lineAt(position + 2);
   if (continuation.from !== position + 2) return false;
+  const contextHeader = contextPrefix ? `${contextPrefix}\n` : "";
   const fragment = doc.sliceString(anchorLineFrom, continuation.to);
-  return fragmentHasContainerHardBreak(startState, fragment, position - anchorLineFrom, signature);
+  return fragmentHasContainerHardBreak(
+    startState,
+    `${contextHeader}${fragment}`,
+    contextHeader.length + position - anchorLineFrom,
+    signature,
+  );
 }
 function collectInvalidContainerMarkers(
   transaction: Transaction,
@@ -457,6 +279,7 @@ function collectInvalidContainerMarkers(
   const ranges = changedRanges(transaction);
   const changes: PendingDocChange[] = [];
   const unmarked: symbol[] = [];
+  let restoredPending: ContainerPendingHardBreak | null = null;
   for (const mark of marks) {
     const position = transaction.changes.mapPos(mark.position, 1);
     if (doc.sliceString(position, position + 1) !== "\\") continue;
@@ -464,13 +287,36 @@ function collectInvalidContainerMarkers(
     if (!ranges.some((range) => range.toB >= window.from && range.fromB <= window.to)) continue;
     const anchorLineFrom = doc.lineAt(transaction.changes.mapPos(mark.anchor, -1)).from;
     if (
-      trackedMarkerStillValid(transaction.startState, doc, anchorLineFrom, position, mark.signature)
+      trackedMarkerStillValid(
+        transaction.startState,
+        doc,
+        anchorLineFrom,
+        position,
+        mark.signature,
+        mark.contextPrefix,
+      )
     )
       continue;
     changes.push({ from: position, to: position + 1 });
     unmarked.push(mark.id);
+    if (
+      !restoredPending &&
+      position + 1 < doc.length &&
+      doc.sliceString(position + 1, position + 2) === LINE_BREAK
+    ) {
+      const continuation = doc.lineAt(position + 2);
+      if (continuation.from === position + 2 && continuation.text === mark.prefix) {
+        restoredPending = {
+          newline: position,
+          anchor: anchorLineFrom,
+          signature: mark.signature,
+          prefix: mark.prefix,
+          contextPrefix: mark.contextPrefix,
+        };
+      }
+    }
   }
-  return { changes, unmarked };
+  return { changes, unmarked, restoredPending };
 }
 export const containerHardBreakTransactionFilter: Extension = EditorState.transactionFilter.of(
   (transaction) => {
@@ -494,6 +340,8 @@ export const containerHardBreakTransactionFilter: Extension = EditorState.transa
               position: boundary.newline,
               anchor: transaction.changes.mapPos(boundary.anchor, -1),
               signature: boundary.signature,
+              prefix: boundary.prefix,
+              contextPrefix: boundary.contextPrefix,
             },
           ]),
           clearContainerPendingHardBreakEffect.of(null),
@@ -507,6 +355,9 @@ export const containerHardBreakTransactionFilter: Extension = EditorState.transa
       changes.push(...healed.changes);
       if (healed.unmarked.length > 0)
         effects.push(unmarkContainerHardBreakEffect.of(healed.unmarked));
+      if (!boundary && healed.restoredPending) {
+        effects.push(beginContainerPendingHardBreakEffect.of(healed.restoredPending));
+      }
     }
     if (changes.length === 0 && effects.length === 0) return transaction;
     return [
@@ -652,7 +503,12 @@ function commitContainerPending(view: EditorView, userEvent: string): boolean {
   if (state.field(editorModeField, false) === "source") return false;
   const boundary = pendingContainerHardBreak(state);
   if (!boundary) return false;
-  const proposed = pendingCommitFragment(state.doc, boundary.newline, boundary.anchor);
+  const proposed = pendingCommitFragment(
+    state.doc,
+    boundary.newline,
+    boundary.anchor,
+    boundary.contextPrefix,
+  );
   const fits =
     proposed !== null &&
     fragmentHasContainerHardBreak(state, proposed.fragment, proposed.offset, boundary.signature);
@@ -676,6 +532,8 @@ function commitContainerPending(view: EditorView, userEvent: string): boolean {
             position: boundary.newline,
             anchor: state.doc.lineAt(boundary.anchor).from,
             signature: boundary.signature,
+            prefix: boundary.prefix,
+            contextPrefix: boundary.contextPrefix,
           },
         ]),
         clearContainerPendingHardBreakEffect.of(null),
@@ -721,7 +579,8 @@ export function insertContainerHardBreak(view: EditorView): boolean {
   if (!target) return false;
   const prefix = buildContinuationPrefix(state, target.containers);
   if (!prefix) return false;
-  if (caret === target.owner.to) {
+  const line = state.doc.lineAt(caret);
+  if (caret === target.owner.to || caret === line.to) {
     const insert = `${LINE_BREAK}${prefix}`;
     view.dispatch(
       state.update({
@@ -732,21 +591,24 @@ export function insertContainerHardBreak(view: EditorView): boolean {
           anchor: target.anchor,
           signature: target.signature,
           prefix,
+          contextPrefix: target.contextPrefix,
         }),
         annotations: [Transaction.addToHistory.of(true), authorizeWysiwygProtectedChange.of(true)],
         userEvent: "input.type",
+        scrollIntoView: true,
       }),
     );
     return true;
   }
   const anchorLineFrom = state.doc.lineAt(target.anchor).from;
+  const contextHeader = target.contextPrefix ? `${target.contextPrefix}\n` : "";
   const head = state.doc.sliceString(anchorLineFrom, caret);
   const tail = state.doc.sliceString(caret, target.owner.to);
   if (
     fragmentHasContainerHardBreak(
       state,
-      `${head}\\\n${prefix}${tail}`,
-      head.length,
+      `${contextHeader}${head}\\\n${prefix}${tail}`,
+      contextHeader.length + head.length,
       target.signature,
     )
   ) {
@@ -760,10 +622,13 @@ export function insertContainerHardBreak(view: EditorView): boolean {
             position: caret,
             anchor: anchorLineFrom,
             signature: target.signature,
+            prefix,
+            contextPrefix: target.contextPrefix,
           },
         ]),
         annotations: [Transaction.addToHistory.of(true), authorizeWysiwygProtectedChange.of(true)],
         userEvent: "input.type",
+        scrollIntoView: true,
       }),
     );
     return true;
@@ -775,6 +640,7 @@ export function insertContainerHardBreak(view: EditorView): boolean {
       selection: EditorSelection.cursor(caret + 1 + prefix.length),
       annotations: [Transaction.addToHistory.of(true), authorizeWysiwygProtectedChange.of(true)],
       userEvent: "input.type",
+      scrollIntoView: true,
     }),
   );
   return true;

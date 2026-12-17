@@ -277,6 +277,7 @@ function handleBlockquoteEnter(view: EditorView): boolean {
       selection: EditorSelection.cursor(plan.caret),
       annotations: authorizeWysiwygProtectedChange.of(true),
       userEvent: plan.userEvent,
+      scrollIntoView: true,
     }),
   );
   return true;
