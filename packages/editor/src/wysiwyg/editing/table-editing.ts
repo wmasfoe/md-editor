@@ -8,8 +8,10 @@ import type {
   MarkdownTableBlockMetadata,
 } from "@md-editor/plugin-sdk/syntax";
 import {
+  resolveTableRowBounds,
   splitTableRowCells,
   splitTableRowCellsWithOffsets,
+  type TableRowCellOffset,
 } from "../projections/table-projection.ts";
 
 export type TableRowKind = "header" | "body";
@@ -296,44 +298,128 @@ function buildCellReplacement(
   const lineText = state.sliceDoc(rowRange.from, rowRange.to);
   const encodedCell = escapeTableCellText(nextText);
   const segments = splitTableRowCellsWithOffsets(lineText, table.hasLeadingPipes);
+  const nextLine = buildCellRowLine(lineText, segments, address.colIndex, encodedCell);
+  return buildMinimalLineChange(rowRange.from, lineText, nextLine);
+}
 
-  // 已有目标格：按源范围只替换该格文本，其余格、外侧管道、边界空白与超列字段逐字节保留。
-  // segments 中已包含原始转义字节，encodedCell 只对用户刚编辑的内容补一次转义。
-  const target = segments[address.colIndex];
-  if (target) {
-    return {
-      from: rowRange.from + target.from,
-      to: rowRange.from + target.to,
-      insert: encodedCell,
-    };
+interface TableRowLineEdit {
+  readonly from: number;
+  readonly to: number;
+  readonly insert: string;
+}
+
+/** 修改后的单元格值是否以奇数个反斜杠结尾（紧邻分隔管道会把它转义掉）。 */
+function hasOddTrailingBackslashes(text: string): boolean {
+  let count = 0;
+  for (let index = text.length - 1; index >= 0 && text[index] === "\\"; index -= 1) {
+    count += 1;
   }
+  return count % 2 === 1;
+}
 
-  // 缺失列（短行补格）：沿用已有行原始字节，仅在行尾管道位/行末补出缺失单元格，
-  // 目标格之后的表头外字段若存在则不会走到这里（其 segments 长度已覆盖目标列）。
-  const missingCells = Array.from(
-    { length: address.colIndex - segments.length + 1 },
-    (_, offset) => (segments.length + offset === address.colIndex ? encodedCell : ""),
-  );
-  const rowEnd = trimEndOffset(lineText);
-  const hasTrailingPipe = rowEnd > 0 && lineText[rowEnd - 1] === "|";
-  const insert = hasTrailingPipe
-    ? missingCells.map((cell) => ` ${cell} |`).join("")
-    : ` | ${missingCells.join(" | ")}`;
-  const insertionOffset = segments.length === 0 ? 0 : rowEnd;
+/** 按坐标把不重叠的行内编辑应用到原始源码，未触及字节原样保留。 */
+function applyTableRowLineEdits(line: string, edits: readonly TableRowLineEdit[]): string {
+  const ordered = edits.toSorted((left, right) => left.from - right.from || left.to - right.to);
+  let result = "";
+  let cursor = 0;
+  for (const edit of ordered) {
+    if (edit.from < cursor) {
+      throw new Error("Overlapping table row line edits");
+    }
+    result += line.slice(cursor, edit.from) + edit.insert;
+    cursor = edit.to;
+  }
+  result += line.slice(cursor);
+  return result;
+}
+
+/** 只把实际变化的最小连续区间交给 CM6，保留两侧未改字节与历史/选区映射。 */
+function buildMinimalLineChange(
+  rowFrom: number,
+  previousLine: string,
+  nextLine: string,
+): { readonly from: number; readonly to: number; readonly insert: string } {
+  if (previousLine === nextLine) {
+    return { from: rowFrom, to: rowFrom, insert: "" };
+  }
+  let prefix = 0;
+  const maxPrefix = Math.min(previousLine.length, nextLine.length);
+  while (prefix < maxPrefix && previousLine[prefix] === nextLine[prefix]) {
+    prefix += 1;
+  }
+  let suffix = 0;
+  const maxSuffix = Math.min(previousLine.length - prefix, nextLine.length - prefix);
+  while (
+    suffix < maxSuffix &&
+    previousLine[previousLine.length - 1 - suffix] === nextLine[nextLine.length - 1 - suffix]
+  ) {
+    suffix += 1;
+  }
   return {
-    from: rowRange.from + insertionOffset,
-    to: rowRange.from + insertionOffset,
-    insert,
+    from: rowFrom + prefix,
+    to: rowFrom + previousLine.length - suffix,
+    insert: nextLine.slice(prefix, nextLine.length - suffix),
   };
 }
 
-/** 行尾边界空白起点：补列插入必须放在它之前，避免把既有行尾空白卷进单元格内容。 */
-function trimEndOffset(lineText: string): number {
-  let end = lineText.length;
-  while (end > 0 && /\s/u.test(lineText[end - 1]!)) {
-    end -= 1;
+/**
+ * 计算目标单元格提交后的整行源码。
+ *
+ * 解析边界与 `splitTableRowCellsWithOffsets` 共用 `resolveTableRowBounds`（按本行首尾与
+ * 反斜杠奇偶判定），只对目标格/必要边界做最小编辑，其余字段与空白逐字节保留：
+ * - 奇数结尾反斜杠紧贴分隔管道时补一个安全空格，避免把列分隔符转义掉；
+ * - 清空首格/末格且缺少对应外管道时补外管道，避免空单元格被解析成列位移或末格丢失；
+ * - 短行补格沿用本行是否有真正尾管道，并保留缺列补齐与后续字段。
+ */
+function buildCellRowLine(
+  lineText: string,
+  segments: readonly TableRowCellOffset[],
+  colIndex: number,
+  encodedCell: string,
+): string {
+  const bounds = resolveTableRowBounds(lineText);
+  const edits: TableRowLineEdit[] = [];
+  const target = segments[colIndex];
+
+  if (target) {
+    edits.push({ from: target.from, to: target.to, insert: encodedCell });
+    if (
+      encodedCell.length > 0 &&
+      lineText[target.to] === "|" &&
+      hasOddTrailingBackslashes(encodedCell)
+    ) {
+      edits.push({ from: target.to, to: target.to, insert: " " });
+    }
+
+    const firstCellText = colIndex === 0 ? encodedCell : (segments[0]?.text ?? "");
+    if (firstCellText.length === 0 && !bounds.hasLeadingPipe) {
+      edits.push({ from: bounds.contentStart, to: bounds.contentStart, insert: "|" });
+    }
+    if (colIndex === segments.length - 1 && encodedCell.length === 0 && !bounds.hasTrailingPipe) {
+      edits.push({ from: bounds.contentEnd, to: bounds.contentEnd, insert: "|" });
+    }
+    return applyTableRowLineEdits(lineText, edits);
   }
-  return end;
+
+  // 缺失列（短行补格）：目标格及中间缺失格只追加到本行真正的内容末尾/尾外管道之后。
+  if (segments.length === 0) {
+    const cells = Array.from({ length: colIndex + 1 }, (_, index) =>
+      index === colIndex ? encodedCell : "",
+    );
+    return serializeTableRow(cells, true);
+  }
+
+  const missingCells = Array.from({ length: colIndex - segments.length + 1 }, (_, offset) =>
+    segments.length + offset === colIndex ? encodedCell : "",
+  );
+  const append = bounds.hasTrailingPipe
+    ? missingCells.map((cell) => ` ${cell} |`).join("")
+    : ` | ${missingCells.join(" | ")}${encodedCell.length === 0 ? " |" : ""}`;
+  edits.push({ from: bounds.contentEnd, to: bounds.contentEnd, insert: append });
+  if ((segments[0]?.text ?? "").length === 0 && !bounds.hasLeadingPipe) {
+    edits.push({ from: bounds.contentStart, to: bounds.contentStart, insert: "|" });
+  }
+  return applyTableRowLineEdits(lineText, edits);
 }
 
 function rowInsertColumnChange(

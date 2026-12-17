@@ -11,6 +11,11 @@ import {
   insertTableColumn,
 } from "../../src/wysiwyg/editing/table-editing.ts";
 import {
+  resolveTableRowBounds,
+  splitTableRowCells,
+  splitTableRowCellsWithOffsets,
+} from "../../src/wysiwyg/projections/table-projection.ts";
+import {
   configureWysiwygProjectionFeatures,
   wysiwygProjectionField,
 } from "../../src/wysiwyg/state/projection-field.ts";
@@ -216,5 +221,119 @@ describe("表格单元格竖线转义保真（table-cell-pipe-preservation）", 
     const deleted = createTableView("| A | B | C |\n| --- | --- | --- |\n| 甲a\\|b | 乙 | 丙 |");
     expect(deleteTableColumn(deleted.view, deleted.tableId(), 1)).toBe(true);
     expect(deleted.doc).toBe("| A | C |\n| --- | --- |\n| 甲a\\|b | 丙 |");
+  });
+});
+
+describe("表格行边界按本行判定（外管道奇偶与混用）", () => {
+  it("尾随转义竖线属于单元格内容而不是行尾外管道", () => {
+    expect(splitTableRowCells("甲 | 乙\\|", false)).toEqual(["甲", "乙\\|"]);
+    expect(splitTableRowCells("甲\\|", false)).toEqual(["甲\\|"]);
+    expect(splitTableRowCells("甲\\\\|", false)).toEqual(["甲\\\\"]);
+    expect(splitTableRowCellsWithOffsets("甲 | 乙\\|", false).map((cell) => cell.text)).toEqual([
+      "甲",
+      "乙\\|",
+    ]);
+    expect(resolveTableRowBounds("甲 | 乙\\|")).toMatchObject({ hasTrailingPipe: false });
+    expect(resolveTableRowBounds("甲 | 乙\\| |")).toMatchObject({ hasTrailingPipe: true });
+  });
+
+  it("首尾外管道按本行识别，不依赖表头样式", () => {
+    expect(splitTableRowCells("|甲|乙|", false)).toEqual(["甲", "乙"]);
+    expect(splitTableRowCells("甲 | 乙", true)).toEqual(["甲", "乙"]);
+    expect(splitTableRowCells("|甲|乙", true)).toEqual(["甲", "乙"]);
+    expect(splitTableRowCells("甲|乙|", false)).toEqual(["甲", "乙"]);
+    expect(splitTableRowCellsWithOffsets("|甲|乙|", false).map((cell) => cell.text)).toEqual([
+      "甲",
+      "乙",
+    ]);
+  });
+
+  it("① 紧凑行末反斜杠紧贴列分隔时补安全空格；偶数反斜杠或已有空格不补", () => {
+    const odd = createTableView("A | B\n--- | ---\n甲|乙");
+    commitBodyCell(odd, 0, 0, "甲\\");
+    expect(odd.doc).toBe("A | B\n--- | ---\n甲\\ |乙");
+
+    const even = createTableView("A | B\n--- | ---\n甲|乙");
+    commitBodyCell(even, 0, 0, "甲\\\\");
+    expect(even.doc).toBe("A | B\n--- | ---\n甲\\\\|乙");
+
+    const spaced = createTableView("A | B\n--- | ---\n甲 | 乙");
+    commitBodyCell(spaced, 0, 0, "甲\\");
+    expect(spaced.doc).toBe("A | B\n--- | ---\n甲\\ | 乙");
+  });
+
+  it("② 末格以已转义管道结尾时追加内容不把它当行尾，且重复提交幂等", () => {
+    const table = createTableView("A | B\n--- | ---\n甲 | 乙\\|");
+    commitBodyCell(table, 0, 1, "乙\\|变");
+    expect(table.doc).toBe("A | B\n--- | ---\n甲 | 乙\\|变");
+    const dispatches = table.dispatchCount;
+    commitBodyCell(table, 0, 1, "乙\\|变");
+    expect(table.doc).toBe("A | B\n--- | ---\n甲 | 乙\\|变");
+    expect(table.dispatchCount).toBe(dispatches);
+  });
+
+  it("③ 短行以转义管道结尾时补真实分隔符，重复提交不重复追加或混入首格", () => {
+    const table = createTableView("A | B\n--- | ---\n甲\\|");
+    commitBodyCell(table, 0, 1, "乙");
+    expect(table.doc).toBe("A | B\n--- | ---\n甲\\| | 乙");
+    const dispatches = table.dispatchCount;
+    commitBodyCell(table, 0, 1, "乙");
+    expect(table.doc).toBe("A | B\n--- | ---\n甲\\| | 乙");
+    expect(table.dispatchCount).toBe(dispatches);
+
+    const withLeading = createTableView("A | B\n--- | ---\n|甲\\|");
+    commitBodyCell(withLeading, 0, 1, "乙");
+    expect(withLeading.doc).toBe("A | B\n--- | ---\n|甲\\| | 乙");
+  });
+
+  it("④ 清空首格/末格按需补外管道，已有格字节与中间空格保留", () => {
+    const clearFirst = createTableView("A | B\n--- | ---\n甲 | 乙");
+    commitBodyCell(clearFirst, 0, 0, "");
+    expect(clearFirst.doc).toBe("A | B\n--- | ---\n| | 乙");
+
+    const clearLast = createTableView("A | B\n--- | ---\n甲 | 乙");
+    commitBodyCell(clearLast, 0, 1, "");
+    expect(clearLast.doc).toBe("A | B\n--- | ---\n甲 | |");
+
+    const compactFirst = createTableView("A | B\n--- | ---\n甲|乙");
+    commitBodyCell(compactFirst, 0, 0, "");
+    expect(compactFirst.doc).toBe("A | B\n--- | ---\n||乙");
+
+    const compactLast = createTableView("A | B\n--- | ---\n甲|乙");
+    commitBodyCell(compactLast, 0, 1, "");
+    expect(compactLast.doc).toBe("A | B\n--- | ---\n甲||");
+
+    const escapedSecond = createTableView("A | B\n--- | ---\n甲 | 乙\\|");
+    commitBodyCell(escapedSecond, 0, 0, "");
+    expect(escapedSecond.doc).toBe("A | B\n--- | ---\n| | 乙\\|");
+
+    const withPipes = createTableView("| A | B | C |\n| --- | --- | --- |\n| 甲 | 乙 | 丙 |");
+    commitBodyCell(withPipes, 0, 0, "");
+    expect(withPipes.doc).toBe("| A | B | C |\n| --- | --- | --- |\n|  | 乙 | 丙 |");
+    commitBodyCell(withPipes, 0, 2, "");
+    expect(withPipes.doc).toBe("| A | B | C |\n| --- | --- | --- |\n|  | 乙 |  |");
+
+    const middle = createTableView("A | B | C\n--- | --- | ---\n甲 | 乙 | 丙");
+    commitBodyCell(middle, 0, 1, "");
+    expect(middle.doc).toBe("A | B | C\n--- | --- | ---\n甲 |  | 丙");
+  });
+
+  it("⑤ 表头无外管道但正文带外管道时不产生空首格，混用各行边界保留", () => {
+    const table = createTableView("A | B\n--- | ---\n|甲|乙|");
+    commitBodyCell(table, 0, 0, "甲x");
+    expect(table.doc).toBe("A | B\n--- | ---\n|甲x|乙|");
+    commitBodyCell(table, 0, 1, "乙变");
+    expect(table.doc).toBe("A | B\n--- | ---\n|甲x|乙变|");
+
+    const reverse = createTableView("| A | B |\n| --- | --- |\n甲 | 乙");
+    commitBodyCell(reverse, 0, 0, "甲x");
+    expect(reverse.doc).toBe("| A | B |\n| --- | --- |\n甲x | 乙");
+
+    const mixed = createTableView("A | B\n--- | ---\n|甲|乙\n丙|丁|\n|戊|己|\n庚|辛");
+    commitBodyCell(mixed, 0, 0, "甲1");
+    commitBodyCell(mixed, 1, 1, "丁1");
+    commitBodyCell(mixed, 2, 0, "戊1");
+    commitBodyCell(mixed, 3, 1, "辛1");
+    expect(mixed.doc).toBe("A | B\n--- | ---\n|甲1|乙\n丙|丁1|\n|戊1|己|\n庚|辛1");
   });
 });

@@ -61,6 +61,12 @@ async function caretToCellEnd(editor: Locator): Promise<void> {
   });
 }
 
+async function appendCellText(page: Page, editor: Locator, text: string): Promise<void> {
+  await editor.click();
+  await caretToCellEnd(editor);
+  await page.keyboard.type(text);
+}
+
 async function activeCellInfo(page: Page) {
   return page.evaluate(() => {
     const active = document.activeElement as HTMLElement | null;
@@ -138,10 +144,40 @@ function slashesBeforePipe(count: number, suffix: string): string {
   return `${"\\".repeat(count)}|${suffix}`;
 }
 
+function backslashes(count: number): string {
+  return String.fromCharCode(92).repeat(count);
+}
+
+async function clearCellContent(page: Page, editor: Locator): Promise<void> {
+  await editor.click();
+  await editor.evaluate((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const selection = document.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    (element as HTMLElement).focus();
+  });
+  await page.keyboard.press("Backspace");
+}
+
+async function reopenDocument(page: Page, path: string, content: string): Promise<void> {
+  await page.evaluate(
+    async ([target, saved]) => {
+      const bridge = window.__MD_EDITOR_E2E__!;
+      bridge.setWorkspaceFiles({ [target as string]: saved as string });
+      await bridge.openFixture(target as string);
+    },
+    [path, content] as const,
+  );
+  await expect.poll(() => readDoc(page)).toBe(content);
+  await expect(page.locator("table.cm-md-table-widget__grid")).toHaveCount(1);
+}
+
 test.describe("表格单元格竖线转义保真", () => {
   test.beforeEach(async ({ context, page }) => {
     await page.goto("/");
-    await expect(page.locator("#welcome-title")).toBeVisible();
+    await expect(page.locator("#welcome-title")).toBeVisible({ timeout: 120_000 });
     const origin = new URL(page.url()).origin;
     for (const permission of ["clipboard-read", "clipboard-write"] as const) {
       await context.grantPermissions([permission], { origin }).catch(() => undefined);
@@ -527,6 +563,329 @@ test.describe("表格单元格竖线转义保真", () => {
     expect(gfmTableRows(await readDoc(page))).toEqual([
       ["A", "B"],
       ["甲x", "乙y"],
+    ]);
+  });
+
+  test("① 紧凑行末反斜杠紧贴分隔补安全空格，偶数反斜杠与已有空格对照", async ({ page }) => {
+    const slash = backslashes(1);
+    const compactPath = "/fixtures/table-pipe-r2-compact-backslash.md";
+    const compactDoc = `A | B
+--- | ---
+甲|乙`;
+    await loadDocument(page, compactDoc, compactPath);
+    const compactFirst = cellEditor(page, "body", 0, 0);
+    await appendCellText(page, compactFirst, slash);
+    await saveWithKeyboard(page);
+    const compactExpected = `A | B
+--- | ---
+甲${slash} |乙`;
+    await expect.poll(() => readDoc(page)).toBe(compactExpected);
+    await expect.poll(() => persisted(page, compactPath)).toBe(compactExpected);
+    expect(await tableShape(page)).toEqual({ headers: 2, rows: 1, bodyCells: 2 });
+    expect(gfmTableRows(compactExpected)).toEqual([
+      ["A", "B"],
+      [`甲${slash}`, "乙"],
+    ]);
+    await reopenDocument(page, compactPath, compactExpected);
+    expect(await cellEditor(page, "body", 0, 0).textContent()).toBe(`甲${slash}`);
+    expect(await cellEditor(page, "body", 0, 1).textContent()).toBe("乙");
+
+    const evenPath = "/fixtures/table-pipe-r2-even-backslash.md";
+    await loadDocument(page, compactDoc, evenPath);
+    await appendCellText(page, cellEditor(page, "body", 0, 0), backslashes(2));
+    await saveWithKeyboard(page);
+    const evenExpected = `A | B
+--- | ---
+甲${backslashes(2)}|乙`;
+    await expect.poll(() => readDoc(page)).toBe(evenExpected);
+    await expect.poll(() => persisted(page, evenPath)).toBe(evenExpected);
+    expect(gfmTableRows(evenExpected)).toEqual([
+      ["A", "B"],
+      [`甲${slash}`, "乙"],
+    ]);
+
+    const spacedPath = "/fixtures/table-pipe-r2-spaced-backslash.md";
+    await loadDocument(
+      page,
+      `A | B
+--- | ---
+甲 | 乙`,
+      spacedPath,
+    );
+    await appendCellText(page, cellEditor(page, "body", 0, 0), slash);
+    await saveWithKeyboard(page);
+    const spacedExpected = `A | B
+--- | ---
+甲${slash} | 乙`;
+    await expect.poll(() => readDoc(page)).toBe(spacedExpected);
+    await expect.poll(() => persisted(page, spacedPath)).toBe(spacedExpected);
+    expect(gfmTableRows(spacedExpected)).toEqual([
+      ["A", "B"],
+      [`甲${slash}`, "乙"],
+    ]);
+  });
+
+  test("② 末格尾部已转义管道保留为内容，追加保存重开不误判行尾", async ({ page }) => {
+    const slash = backslashes(1);
+    const path = "/fixtures/table-pipe-r2-escaped-tail.md";
+    const markdown = `A | B
+--- | ---
+甲 | 乙${slash}|`;
+    await loadDocument(page, markdown, path);
+    expect(await tableShape(page)).toEqual({ headers: 2, rows: 1, bodyCells: 2 });
+    const second = cellEditor(page, "body", 0, 1);
+    await appendCellText(page, second, "变");
+    await saveWithKeyboard(page);
+    const expected = `A | B
+--- | ---
+甲 | 乙${slash}|变`;
+    await expect.poll(() => readDoc(page)).toBe(expected);
+    await expect.poll(() => persisted(page, path)).toBe(expected);
+    expect(gfmTableRows(expected)).toEqual([
+      ["A", "B"],
+      ["甲", "乙|变"],
+    ]);
+    await reopenDocument(page, path, expected);
+    expect(await cellEditor(page, "body", 0, 0).textContent()).toBe("甲");
+    expect(await cellEditor(page, "body", 0, 1).textContent()).toContain("乙");
+    expect(await cellEditor(page, "body", 0, 1).textContent()).toContain("变");
+  });
+
+  test("③ 短行以转义管道结尾时补第二格并重复保存不混入首格", async ({ page }) => {
+    const slash = backslashes(1);
+    const path = "/fixtures/table-pipe-r2-short-tail.md";
+    const markdown = `A | B
+--- | ---
+甲${slash}|`;
+    await loadDocument(page, markdown, path);
+    const firstBefore = await cellEditor(page, "body", 0, 0).textContent();
+    expect(firstBefore).toContain("甲");
+    expect(firstBefore).toContain("|");
+    expect(await cellEditor(page, "body", 0, 1).textContent()).toBe("");
+    const second = cellEditor(page, "body", 0, 1);
+    await appendCellText(page, second, "乙");
+    await saveWithKeyboard(page);
+    await saveWithKeyboard(page);
+    const expected = `A | B
+--- | ---
+甲${slash}| | 乙`;
+    await expect.poll(() => readDoc(page)).toBe(expected);
+    await expect.poll(() => persisted(page, path)).toBe(expected);
+    expect(await tableShape(page)).toEqual({ headers: 2, rows: 1, bodyCells: 2 });
+    expect(gfmTableRows(expected)).toEqual([
+      ["A", "B"],
+      ["甲|", "乙"],
+    ]);
+    await reopenDocument(page, path, expected);
+    const firstAfter = await cellEditor(page, "body", 0, 0).textContent();
+    expect(firstAfter).toContain("甲");
+    expect(firstAfter).toContain("|");
+    expect(await cellEditor(page, "body", 0, 1).textContent()).toBe("乙");
+    const secondAgain = cellEditor(page, "body", 0, 1);
+    await appendCellText(page, secondAgain, "丙");
+    await saveWithKeyboard(page);
+    const edited = `A | B
+--- | ---
+甲${slash}| | 乙丙`;
+    await expect.poll(() => readDoc(page)).toBe(edited);
+    await expect.poll(() => persisted(page, path)).toBe(edited);
+    expect(gfmTableRows(edited)).toEqual([
+      ["A", "B"],
+      ["甲|", "乙丙"],
+    ]);
+  });
+
+  test("④ 清空首格时按需补外管道，保留次格与已有转义字节", async ({ page }) => {
+    const slash = backslashes(1);
+    const path = "/fixtures/table-pipe-r2-clear-first.md";
+    const markdown = `A | B
+--- | ---
+甲 | 乙`;
+    await loadDocument(page, markdown, path);
+    await clearCellContent(page, cellEditor(page, "body", 0, 0));
+    await saveWithKeyboard(page);
+    const expected = `A | B
+--- | ---
+| | 乙`;
+    await expect.poll(() => readDoc(page)).toBe(expected);
+    await expect.poll(() => persisted(page, path)).toBe(expected);
+    expect(await tableShape(page)).toEqual({ headers: 2, rows: 1, bodyCells: 2 });
+    expect(gfmTableRows(expected)).toEqual([
+      ["A", "B"],
+      ["", "乙"],
+    ]);
+    await reopenDocument(page, path, expected);
+    expect(await cellEditor(page, "body", 0, 0).textContent()).toBe("");
+    expect(await cellEditor(page, "body", 0, 1).textContent()).toBe("乙");
+
+    const compactPath = "/fixtures/table-pipe-r2-clear-first-compact.md";
+    await loadDocument(
+      page,
+      `A | B
+--- | ---
+甲|乙`,
+      compactPath,
+    );
+    await clearCellContent(page, cellEditor(page, "body", 0, 0));
+    await saveWithKeyboard(page);
+    const compactExpected = `A | B
+--- | ---
+||乙`;
+    await expect.poll(() => readDoc(page)).toBe(compactExpected);
+    await expect.poll(() => persisted(page, compactPath)).toBe(compactExpected);
+    expect(gfmTableRows(compactExpected)).toEqual([
+      ["A", "B"],
+      ["", "乙"],
+    ]);
+
+    const escapedPath = "/fixtures/table-pipe-r2-clear-first-escaped.md";
+    await loadDocument(
+      page,
+      `A | B
+--- | ---
+甲 | 乙${slash}|`,
+      escapedPath,
+    );
+    await clearCellContent(page, cellEditor(page, "body", 0, 0));
+    await saveWithKeyboard(page);
+    const escapedExpected = `A | B
+--- | ---
+| | 乙${slash}|`;
+    await expect.poll(() => readDoc(page)).toBe(escapedExpected);
+    expect(gfmTableRows(escapedExpected)).toEqual([
+      ["A", "B"],
+      ["", "乙|"],
+    ]);
+  });
+
+  test("④ 清空末格时按需补尾外管道，首格与外部 GFM 列不位移", async ({ page }) => {
+    const path = "/fixtures/table-pipe-r2-clear-last.md";
+    const markdown = `A | B
+--- | ---
+甲 | 乙`;
+    await loadDocument(page, markdown, path);
+    await clearCellContent(page, cellEditor(page, "body", 0, 1));
+    await saveWithKeyboard(page);
+    const expected = `A | B
+--- | ---
+甲 | |`;
+    await expect.poll(() => readDoc(page)).toBe(expected);
+    await expect.poll(() => persisted(page, path)).toBe(expected);
+    expect(await tableShape(page)).toEqual({ headers: 2, rows: 1, bodyCells: 2 });
+    expect(gfmTableRows(expected)).toEqual([
+      ["A", "B"],
+      ["甲", ""],
+    ]);
+    await reopenDocument(page, path, expected);
+    expect(await cellEditor(page, "body", 0, 0).textContent()).toBe("甲");
+    expect(await cellEditor(page, "body", 0, 1).textContent()).toBe("");
+
+    const compactPath = "/fixtures/table-pipe-r2-clear-last-compact.md";
+    await loadDocument(
+      page,
+      `A | B
+--- | ---
+甲|乙`,
+      compactPath,
+    );
+    await clearCellContent(page, cellEditor(page, "body", 0, 1));
+    await saveWithKeyboard(page);
+    const compactExpected = `A | B
+--- | ---
+甲||`;
+    await expect.poll(() => readDoc(page)).toBe(compactExpected);
+    await expect.poll(() => persisted(page, compactPath)).toBe(compactExpected);
+    expect(gfmTableRows(compactExpected)).toEqual([
+      ["A", "B"],
+      ["甲", ""],
+    ]);
+  });
+
+  test("⑤ 表头与正文外管道混用：按行解析并保留各行边界编辑保存", async ({ page }) => {
+    const path = "/fixtures/table-pipe-r2-mixed-outer.md";
+    const markdown = `A | B
+--- | ---
+|甲|乙|`;
+    await loadDocument(page, markdown, path);
+    expect(await cellEditor(page, "body", 0, 0).textContent()).toBe("甲");
+    expect(await cellEditor(page, "body", 0, 1).textContent()).toBe("乙");
+    await appendCellText(page, cellEditor(page, "body", 0, 0), "1");
+    await saveWithKeyboard(page);
+    const expected = `A | B
+--- | ---
+|甲1|乙|`;
+    await expect.poll(() => readDoc(page)).toBe(expected);
+    await expect.poll(() => persisted(page, path)).toBe(expected);
+    expect(await tableShape(page)).toEqual({ headers: 2, rows: 1, bodyCells: 2 });
+    expect(gfmTableRows(expected)).toEqual([
+      ["A", "B"],
+      ["甲1", "乙"],
+    ]);
+    await reopenDocument(page, path, expected);
+    expect(await cellEditor(page, "body", 0, 0).textContent()).toBe("甲1");
+    expect(await cellEditor(page, "body", 0, 1).textContent()).toBe("乙");
+
+    const reversePath = "/fixtures/table-pipe-r2-reverse-mixed.md";
+    const reverseMarkdown = `| A | B |
+| --- | --- |
+甲 | 乙`;
+    await loadDocument(page, reverseMarkdown, reversePath);
+    expect(await cellEditor(page, "body", 0, 0).textContent()).toBe("甲");
+    expect(await cellEditor(page, "body", 0, 1).textContent()).toBe("乙");
+    await appendCellText(page, cellEditor(page, "body", 0, 1), "2");
+    await saveWithKeyboard(page);
+    const reverseExpected = `| A | B |
+| --- | --- |
+甲 | 乙2`;
+    await expect.poll(() => readDoc(page)).toBe(reverseExpected);
+    await expect.poll(() => persisted(page, reversePath)).toBe(reverseExpected);
+    expect(gfmTableRows(reverseExpected)).toEqual([
+      ["A", "B"],
+      ["甲", "乙2"],
+    ]);
+
+    const mixedPath = "/fixtures/table-pipe-r2-mixed-rows.md";
+    const mixedMarkdown = `A | B
+--- | ---
+|甲|乙
+丙|丁|
+|戊|己|
+庚|辛`;
+    await loadDocument(page, mixedMarkdown, mixedPath);
+    expect(await tableShape(page)).toEqual({ headers: 2, rows: 4, bodyCells: 8 });
+    const initialCells = [
+      ["甲", "乙"],
+      ["丙", "丁"],
+      ["戊", "己"],
+      ["庚", "辛"],
+    ];
+    for (let row = 0; row < initialCells.length; row += 1) {
+      for (let col = 0; col < 2; col += 1) {
+        expect(await cellEditor(page, "body", row, col).textContent()).toBe(
+          initialCells[row]![col],
+        );
+      }
+    }
+    await appendCellText(page, cellEditor(page, "body", 0, 0), "1");
+    await appendCellText(page, cellEditor(page, "body", 1, 1), "改");
+    await appendCellText(page, cellEditor(page, "body", 2, 0), "2");
+    await appendCellText(page, cellEditor(page, "body", 3, 1), "3");
+    await saveWithKeyboard(page);
+    const mixedExpected = `A | B
+--- | ---
+|甲1|乙
+丙|丁改|
+|戊2|己|
+庚|辛3`;
+    await expect.poll(() => readDoc(page)).toBe(mixedExpected);
+    await expect.poll(() => persisted(page, mixedPath)).toBe(mixedExpected);
+    expect(await tableShape(page)).toEqual({ headers: 2, rows: 4, bodyCells: 8 });
+    expect(gfmTableRows(mixedExpected)).toEqual([
+      ["A", "B"],
+      ["甲1", "乙"],
+      ["丙", "丁改"],
+      ["戊2", "己"],
+      ["庚", "辛3"],
     ]);
   });
 });
