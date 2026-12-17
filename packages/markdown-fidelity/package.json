@@ -4,7 +4,8 @@
   "license": "GPL-3.0-or-later",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./frontmatter": "./src/frontmatter-metadata.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
@@ -13,6 +14,7 @@
     "prepack": "pnpm build"
   },
   "dependencies": {
+    "@lezer/yaml": "^1.0.4",
     "@md-editor/shared": "workspace:*"
   },
   "devDependencies": {
@@ -30,6 +32,10 @@
       ".": {
         "types": "./dist/index.d.ts",
         "default": "./dist/index.js"
+      },
+      "./frontmatter": {
+        "types": "./dist/frontmatter-metadata.d.ts",
+        "default": "./dist/frontmatter-metadata.js"
       }
     }
   },

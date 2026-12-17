@@ -1,9 +1,12 @@
 /** DOM construction and action-menu presentation for table widgets. */
-import { parser } from "@lezer/markdown";
 import type { MarkdownTableCellAlignment } from "@md-editor/plugin-sdk/syntax";
-import { M1_MARKDOWN_EXTENSIONS } from "../../../markdown/extensions.ts";
 import type { TableRowKind } from "../../editing/table-editing.ts";
 import type { TableGridValue } from "./table-widget.ts";
+import {
+  buildFormattedCellNodes,
+  createCellLineBreakElement,
+  splitCellSource,
+} from "./inline-content.ts";
 
 export function cssEscape(value: string): string {
   return value.replace(/["\\]/g, "\\$&");
@@ -46,7 +49,8 @@ export function createEditableCell(
   // 其余文档内 widget（折叠按钮 / HTML / MDX / 分割线 / default-atom / 表格 wrapper / 图片）
   // 均已是 tabindex="-1"；此处补上以保持一致。程序化 `focus()` 不受影响。
   editor.tabIndex = -1;
-  setCellEditorText(editor, text);
+  // 非激活态直接显示行内格式（不是点进去才看得见内容）。
+  setCellEditorFormattedText(editor, text);
   cell.append(editor);
 
   // A dedicated gutter keeps column resizing separate from text editing and
@@ -217,27 +221,9 @@ export function closeTableMenu(
  *
  * 表格单元格在 Markdown 里只有**一条物理行**（`serializeTableRow` 会把 `\n` 压成空格），
  * 所以单元格内的多行展示必须落在这个内联 HTML 上，而不是源码换行。
- *
- * 识别按 Markdown 语义（仓库同一个 Lezer 解析器 + M1 扩展），不是手写正则：
- * `` `a<br>b` `` 是 InlineCode、`[link](<br>)` 的 `<br>` 是 Link 目的地、`a\<br>b`
- * 的 `<br>` 被转义成字面文本 —— 这三者都不是换行。只有 inline HTMLTag 且拼写严格为
- * `<br>` / `<br/>` / `<br />`（大小写不敏感，无属性）才是真实换行。
- *
- * 解析时给正文加一个无语义前缀 `x `，让单元格内容走「行内」解析路径；HTMLTag 的偏移
- * 减去前缀长度即映射回单元格原始位置。
+ * 识别规则与格式化渲染统一在 `inline-content.ts`（同一个 Lezer 解析器 + M1 扩展）。
  */
-const CELL_INLINE_PREFIX = "x ";
-const CELL_BREAK_TAG = /^<br\s*\/?>$/iu;
-const cellSourceParser = parser.configure(M1_MARKDOWN_EXTENSIONS);
 
-/**
- * `data-md-cell-line-break`：本模块写入的真实换行节点。
- * 没有该属性（浏览器 filler `<br>` / 富文本粘贴带入的 `<br>`）不按换行回写，
- * 与基线「换行压成空格」的提交语义保持一致。
- */
-export const CELL_LINE_BREAK_ATTRIBUTE = "data-md-cell-line-break";
-/** 真实换行在源码里的原始拼写（`<br />` / `<BR>` …）：只改相邻文字时不得改写旧字节。 */
-export const CELL_LINE_BREAK_SOURCE_ATTRIBUTE = "data-md-cell-line-break-source";
 /**
  * Shift+Enter 后的光标锚点：一个非可编辑占位元素 + 其后一个空文本节点作为真正的落点。
  * 占位只给浏览器一个稳定的第二行位置，**不是用户字符**，序列化时按元素整体剔除。
@@ -246,71 +232,34 @@ export const CELL_CARET_ANCHOR_CLASS = "cm-md-table-widget__cell-caret-anchor";
 /** 光标锚点里的占位标记：只识别本模块自己插入的占位，不剥任何用户字符。 */
 export const CELL_CARET_PLACEHOLDER_ATTRIBUTE = "data-md-cell-caret-placeholder";
 
-type CellSegment =
-  | { readonly kind: "text"; readonly value: string }
-  | { readonly kind: "break"; readonly source: string };
+/** 单元格编辑区显示模式：`source` = 精确源码编辑态，`formatted` = 非激活格式显示态。 */
+export type CellEditorDisplayMode = "source" | "formatted";
 
-/** 把单元格源码切成「字面文本 / 内联换行」片段（真换行按解析出的 HTMLTag 判定）。 */
-export function splitCellSource(text: string): readonly CellSegment[] {
-  // 绝大多数单元格没有 `<`：连解析都不启动（渲染 300 篇文档时这是热路径）。
-  if (!text.includes("<")) {
-    return [{ kind: "text", value: text }];
-  }
-  const breaks: { readonly from: number; readonly to: number; readonly source: string }[] = [];
-  const tree = cellSourceParser.parse(CELL_INLINE_PREFIX + text);
-  tree.iterate({
-    enter(node) {
-      if (node.name !== "HTMLTag") {
-        return;
-      }
-      const from = node.from - CELL_INLINE_PREFIX.length;
-      const to = node.to - CELL_INLINE_PREFIX.length;
-      if (from < 0 || to > text.length) {
-        return;
-      }
-      const source = text.slice(from, to);
-      if (CELL_BREAK_TAG.test(source)) {
-        breaks.push({ from, to, source });
-      }
-    },
-  });
-  if (breaks.length === 0) {
-    return [{ kind: "text", value: text }];
-  }
-  const segments: CellSegment[] = [];
-  let cursor = 0;
-  for (const lineBreak of breaks) {
-    if (lineBreak.from < cursor) {
-      continue;
-    }
-    if (lineBreak.from > cursor) {
-      segments.push({ kind: "text", value: text.slice(cursor, lineBreak.from) });
-    }
-    segments.push({ kind: "break", source: lineBreak.source });
-    cursor = lineBreak.to;
-  }
-  if (cursor < text.length) {
-    segments.push({ kind: "text", value: text.slice(cursor) });
-  }
-  return segments;
+interface CellEditorContentState {
+  /** 单元格源码原文（格式化显示态下仍完整保留，用于激活编辑 / 零变更判定）。 */
+  readonly source: string;
+  readonly mode: CellEditorDisplayMode;
 }
 
-/** 单元格编辑区当前显示的源码文本（`setCellEditorText` 写入的原文），用于零变更判定。 */
-const cellEditorSourceByDom = new WeakMap<HTMLElement, string>();
+const cellEditorContentByDom = new WeakMap<HTMLElement, CellEditorContentState>();
 
 /** 读取单元格编辑区最近一次写入的源码文本（无记录时为 null）。 */
 export function getCellEditorSource(editor: HTMLElement): string | null {
-  return cellEditorSourceByDom.get(editor) ?? null;
+  return cellEditorContentByDom.get(editor)?.source ?? null;
+}
+
+/** 读取单元格编辑区当前显示模式（未初始化时为 null）。 */
+export function getCellEditorDisplayMode(editor: HTMLElement): CellEditorDisplayMode | null {
+  return cellEditorContentByDom.get(editor)?.mode ?? null;
 }
 
 /**
- * 把单元格源码文本写入可编辑区：真实 `<br>` 渲染为换行，代码/转义/链接里的同名文本保持字面。
- *
- * 渲染路径只有这一处入口（骨架构建 / widget 复用 / Escape 取消 / 源码同步），
- * 避免某条路径只写 `textContent` 而把换行退化成字面 `<br>`。
+ * 把单元格源码文本写入可编辑区（**源码编辑态**）：真实 `<br>` 渲染为换行，
+ * 代码/转义/链接里的同名文本保持字面。
  */
 export function setCellEditorText(editor: HTMLElement, text: string): void {
-  cellEditorSourceByDom.set(editor, text);
+  cellEditorContentByDom.set(editor, { source: text, mode: "source" });
+  editor.dataset.cellDisplay = "source";
   const segments = splitCellSource(text);
   if (segments.every((segment) => segment.kind === "text")) {
     editor.textContent = text;
@@ -329,11 +278,81 @@ export function setCellEditorText(editor: HTMLElement, text: string): void {
   }
 }
 
-function createCellLineBreakElement(document: Document, source: string): HTMLBRElement {
-  const br = document.createElement("br");
-  br.setAttribute(CELL_LINE_BREAK_ATTRIBUTE, "true");
-  br.setAttribute(CELL_LINE_BREAK_SOURCE_ATTRIBUTE, source);
-  return br;
+/**
+ * 把单元格源码文本渲染为**非激活的格式显示态**：
+ * 粗体 / 斜体 / 删除线 / 行内代码 / 普通链接与 `<br>` 以安全 DOM 呈现，源码另存于 WeakMap。
+ */
+export function setCellEditorFormattedText(editor: HTMLElement, text: string): void {
+  const document = editor.ownerDocument;
+  const nodes =
+    typeof document?.createTextNode === "function" ? buildFormattedCellNodes(document, text) : null;
+  // 无可渲染行内格式（纯文本/测试替身）：显示与源码逐字节一致，保持源码态，
+  // 不重建 DOM（不扰动光标/选区/撤回链）。
+  if (!nodes || !nodes.some((node) => node.nodeType === 1)) {
+    cellEditorContentByDom.set(editor, { source: text, mode: "source" });
+    editor.dataset.cellDisplay = "source";
+    editor.textContent = text;
+    return;
+  }
+  cellEditorContentByDom.set(editor, { source: text, mode: "formatted" });
+  editor.dataset.cellDisplay = "formatted";
+  editor.replaceChildren(...nodes);
+}
+
+/**
+ * 进入编辑：把格式显示态切回精确源码（幂等）。返回是否发生了切换。
+ * 必须在读取/放置光标与任何输入前调用，避免在格式 DOM 上编辑后丢字。
+ */
+export function activateCellEditor(editor: HTMLElement): boolean {
+  const state = cellEditorContentByDom.get(editor);
+  if (!state || state.mode === "source") {
+    return false;
+  }
+  setCellEditorText(editor, state.source);
+  return true;
+}
+
+/**
+ * 在源码编辑态按**单元格源码偏移**显式放置折叠光标（指针落点映射用）。
+ *
+ * 源码态 DOM 由 `splitCellSource` 生成：文本节点 + 带源码拼写的 `<br>` 元素；
+ * 这里按同一片段序列还原「源码偏移 → DOM 边界」，使 pointerdown 映射的落点不依赖
+ * 浏览器在切换后布局上的二次命中（隐藏的 Markdown 定界符会让命中偏移漂移）。
+ */
+export function placeCellEditorCaretAtSourceOffset(editor: HTMLElement, offset: number): boolean {
+  const source = getCellEditorSource(editor);
+  const document = editor.ownerDocument;
+  const selection = document.getSelection?.();
+  if (source === null || !selection) {
+    return false;
+  }
+  const clamped = Math.max(0, Math.min(offset, source.length));
+  const range = document.createRange();
+  let childIndex = 0;
+  let sourcePos = 0;
+  for (const segment of splitCellSource(source)) {
+    const length = segment.kind === "text" ? segment.value.length : segment.source.length;
+    if (clamped <= sourcePos + length) {
+      const child = editor.childNodes[childIndex];
+      if (segment.kind === "text" && child && child.nodeType === 3) {
+        range.setStart(child, clamped - sourcePos);
+      } else {
+        // `<br>` 元素：偏移落在其源码拼写内时按前后边界处理，不能落进元素内部。
+        range.setStart(editor, clamped > sourcePos ? childIndex + 1 : childIndex);
+      }
+      range.collapse(true);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      return true;
+    }
+    sourcePos += length;
+    childIndex += segment.kind === "text" && segment.value.length === 0 ? 0 : 1;
+  }
+  range.setStart(editor, editor.childNodes.length);
+  range.collapse(true);
+  selection.removeAllRanges();
+  selection.addRange(range);
+  return true;
 }
 
 /**

@@ -123,6 +123,39 @@ describe("Markdown Inline Formatting Commands", () => {
     expect(r3.state.doc.toString()).toBe("==highlight==");
   });
 
+  it("unwraps single-tilde strikethrough (~text~) without corrupting it into ~~~text~~~", () => {
+    // 选中整段 `~strike~`（GFM #491 单波浪号写法）再切换 ⇒ 解包。
+    const whole = runCommand(
+      toggleStrikethrough,
+      createState("~strike~", EditorSelection.range(0, "~strike~".length)),
+    );
+    expect(whole.handled).toBe(true);
+    expect(whole.state.doc.toString()).toBe("strike");
+
+    // 选区只包住单波浪号内部文本（外部包裹检测）。
+    const inner = runCommand(
+      toggleStrikethrough,
+      createState("~strike~", EditorSelection.range(1, "~strike~".length - 1)),
+    );
+    expect(inner.state.doc.toString()).toBe("strike");
+
+    // 双波浪号仍按原语义解包（主写法优先）。
+    const doubled = runCommand(
+      toggleStrikethrough,
+      createState("~~strike~~", EditorSelection.range(0, "~~strike~~".length)),
+    );
+    expect(doubled.state.doc.toString()).toBe("strike");
+
+    // 纯文本包裹依旧用主写法 `~~`，再次切换回到纯文本。
+    const wrapped = runCommand(
+      toggleStrikethrough,
+      createState("strike", EditorSelection.range(0, "strike".length)),
+    );
+    expect(wrapped.state.doc.toString()).toBe("~~strike~~");
+    const rewrapped = runCommand(toggleStrikethrough, wrapped.state);
+    expect(rewrapped.state.doc.toString()).toBe("strike");
+  });
+
   it("wraps and unwraps links [text](url)", () => {
     const state = createState("click here", EditorSelection.range(0, 10));
     const res1 = runCommand(insertOrWrapLink, state);

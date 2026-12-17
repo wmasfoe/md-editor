@@ -402,13 +402,12 @@ describe("对照：硬换行之外的既有行为保持不变", () => {
     expect(paragraphInner("x<br />y")).toBe("x<br />y");
   });
 
-  it("图片描述（image.alt）不经 token 运输：保留源写法，不发射 <br />", () => {
-    // 既有行为：alt 取自 marked 的 `image.text`，因此反斜杠 / 行尾空格仍在属性里，
-    // 与基线逐字节相同；它不属于 `LineBreakToken` 的契约范围。
+  it("图片描述的硬换行不贡献 alt 文本，也不发射 <br />", () => {
+    // alt 现取自内联 token 纯文本（见 alt 专项回归）；硬换行是标记，不是可见文本。
     for (const markdown of ["![甲" + BS_BREAK + "乙](u.png)", "![甲" + SP_BREAK + "乙](u.png)"]) {
       const html = renderStaticHtml(markdown, { includeMarkers: false }).html;
       const alt = /alt="([^"]*)"/.exec(html)?.[1] ?? "";
-      expect(alt).toMatch(/^甲(?:\\| {2})\n乙$/u);
+      expect(alt).toBe("甲乙");
       expect(html).not.toContain("<br />");
       expect(findLineBreaks(compileToTokens(markdown).tokens)).toHaveLength(0);
     }

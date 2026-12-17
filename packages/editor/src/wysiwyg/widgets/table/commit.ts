@@ -6,10 +6,15 @@ import { lastEditingCellByRecordId } from "./focus.ts";
 import {
   CELL_CARET_ANCHOR_CLASS,
   CELL_CARET_PLACEHOLDER_ATTRIBUTE,
+  getCellEditorDisplayMode,
+  getCellEditorSource,
+  setCellEditorFormattedText,
+} from "./dom.ts";
+import {
   CELL_LINE_BREAK_ATTRIBUTE,
   CELL_LINE_BREAK_SOURCE_ATTRIBUTE,
-  getCellEditorSource,
-} from "./dom.ts";
+  splitCellSource,
+} from "./inline-content.ts";
 
 /** 正在编辑的单元格地址；blur 时提交，避免 updateDOM 打断输入。 */
 export const editingCellByDom = new WeakMap<HTMLElement, TableCellAddress>();
@@ -38,6 +43,41 @@ export function extractCellEditorText(cell: HTMLElement, options: CellExtractOpt
     .replace(/\u00a0/g, " ")
     .replace(/\r?\n/g, " ")
     .trim();
+}
+
+/**
+ * 跨格复制（TSV）用的单元格文本。
+ *
+ * 非激活单元格处于格式显示态（标记已隐藏），剪贴板仍沿用既有语义：
+ * 复制单元格的**源码文本**，只把单元格内换行（`<br>`）压成空格，不把显示文本当成源码。
+ */
+export function extractCellCopyText(cell: HTMLElement): string {
+  const editor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor") ?? cell;
+  if (getCellEditorDisplayMode(editor) === "formatted") {
+    const source = getCellEditorSource(editor) ?? "";
+    return splitCellSource(source)
+      .map((segment) => (segment.kind === "break" ? " " : segment.value))
+      .join("")
+      .replace(/\u00a0/g, " ")
+      .replace(/\r?\n/g, " ")
+      .trim();
+  }
+  return extractCellEditorText(cell, { lineBreak: "space" });
+}
+
+/**
+ * 失焦/结束编辑后回到非激活格式显示态（幂等；DOM 已重建或被移除时跳过）。
+ * 仅从源码态读取当前待提交文本，格式化态下绝不反向抽取显示文本。
+ */
+export function formatCellAfterEdit(cell: HTMLElement): void {
+  const editor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor");
+  if (!editor || !cell.isConnected) {
+    return;
+  }
+  if (getCellEditorDisplayMode(editor) === "formatted") {
+    return;
+  }
+  setCellEditorFormattedText(editor, extractCellEditorText(cell));
 }
 
 /** 块级元素序列化时补一个分隔空格，避免富文本粘贴把多个块直接拼成一段。 */
@@ -147,19 +187,28 @@ function serializeCellEditorText(node: Node, mode: CellLineBreakMode): string {
  * 未提交的 cell DOM 输入静默丢失；E18 无输入故套件不绿不了（评审批次新边）。
  */
 export function hasUncommittedCellInput(cell: HTMLElement, value: TableGridValue): boolean {
+  const editor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor") ?? cell;
+  // 格式显示态没有用户输入：不得把显示文本当成未提交输入回写源码。
+  if (getCellEditorDisplayMode(editor) === "formatted") {
+    return false;
+  }
   const address = addressFromCell(cell, value.recordId);
   if (!address) {
     return false;
   }
+  const sourceRow = value.bodyRows[address.rowIndex];
   const committed =
     address.rowKind === "header"
       ? value.headerCells[address.colIndex]
-      : value.bodyRows[address.rowIndex]?.[address.colIndex];
+      : sourceRow === undefined
+        ? undefined
+        : (sourceRow[address.colIndex] ?? "");
   if (committed === undefined) {
     return false;
   }
   // 真实换行在抽取时保留源码原拼写（`<br />` / `<BR>`），所以这里可以逐字节比较：
   // 用户只改相邻文字时不会把合法标记改写成另一种拼写，也不会漏记真正的修改。
+  // 短行补空列的单元格 `committed` 按空串计：在补空格里输入必须能提交。
   return extractCellEditorText(cell) !== committed;
 }
 
@@ -173,8 +222,14 @@ export function flushCellCommit(
   if (!address) {
     return;
   }
-  const text = extractCellEditorText(cell);
   const editor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor") ?? cell;
+  // 格式显示态绝不回写源码（激活编辑才是唯一写入口）。
+  if (getCellEditorDisplayMode(editor) === "formatted") {
+    lastEditingCellByRecordId.set(recordId, address);
+    editingCellByDom.delete(wrapper);
+    return;
+  }
+  const text = extractCellEditorText(cell);
   const original = getCellEditorSource(editor);
   // 语义无变化（含 `<br />` 只差拼写）时不回写源码：Escape / 空提交 / 保存 / 模式切换
   // 都不得改写旧字节，也不得让零变更的 Enter/Tab 触发文档事务（AI 建议闸门 D-1 PM-4）。

@@ -36,7 +36,7 @@ GitHub / GFM 同样不复现中文标点邻接的加粗。因此这是**有意�
 | 非 CJK 文本 | 解析结果与标准 CommonMark **完全一致**（纯增量兼容，不是全域放宽） |
 | 未定义情形 | 邻接孤立/残缺变体选择符时，规范标注为 **Unspecified**（各方实现允许不同） |
 
-覆盖的定界符语法：`*` / `**`（斜体 / 加粗）、`~~`（GFM 删除线）、`==`（本仓库的高亮扩展）。
+覆盖的定界符语法：`*` / `**`（斜体 / 加粗）、`~~`（GFM 删除线，另见 GFM §6.5 的单 `~` 配对）、`==`（本仓库的高亮扩展）。
 
 ## 3. 引擎落点（唯一事实来源与各引擎映射）
 
@@ -44,9 +44,12 @@ GitHub / GFM 同样不复现中文标点邻接的加粗。因此这是**有意�
 
 | 引擎 | 落点 | 说明 |
 | --- | --- | --- |
-| lezer 语法树（WYSIWYG 编辑器） | `packages/editor/src/markdown/cjk-friendly-emphasis.ts` | 按名替换 `Emphasis` 与 GFM `Strikethrough` 行内解析器；`M1_MARKDOWN_EXTENSIONS` 统一挂载（必须在 `GFM` 之后） |
+| lezer 语法树（WYSIWYG 编辑器） | `packages/plugin-sdk/src/cjk-flanking.ts` | 按名替换 `Emphasis` 与 GFM `Strikethrough` 行内解析器；`M1_MARKDOWN_EXTENSIONS` 统一挂载（必须在 `GFM` 之后） |
 | 共享判定函数 | `resolveCjkFriendlyDelimiterSides()` + `readDelimiterNeighbors()`（同上文件，经包入口导出） | `==高亮==` 等自定义定界符直接复用，不再各自复刻标点正则 |
-| marked（静态渲染 / 移动端阅读器 / QuickLook） | `packages/compiler/src/parser/tokenizer.ts` | 接入 `marked-cjk-friendly`，但**只接管 `*` 家族与 `~~`**；`_` / `__` 交回 marked 默认实现 |
+| marked（静态渲染 / 移动端阅读器 / QuickLook） | `packages/compiler/src/parser/tokenizer.ts` | 接入 `marked-cjk-friendly`，但**只接管 `*` 家族与删除线（`~` / `~~`）**；`_` / `__` 交回 marked 默认实现 |
+
+删除线在编辑器侧同时接受单 / 双波浪号（GFM §6.5 #491–493），详见
+[GFM 删除线与自动链接规范](./gfm_inline_strikethrough_and_autolink_spec.md)。
 
 依赖与版本下限：
 

@@ -703,6 +703,9 @@ importers:
 
   packages/compiler:
     dependencies:
+      '@md-editor/markdown-fidelity':
+        specifier: workspace:*
+        version: link:../markdown-fidelity
       '@md-editor/plugin-sdk':
         specifier: workspace:*
         version: link:../plugin-sdk
@@ -721,10 +724,10 @@ importers:
       marked-cjk-friendly:
         specifier: 0.1.2
         version: 0.1.2(marked@18.0.11)
+      micromark-util-normalize-identifier:
+        specifier: ^2.0.1
+        version: 2.0.1
     devDependencies:
-      '@md-editor/markdown-fidelity':
-        specifier: workspace:*
-        version: link:../markdown-fidelity
       '@types/katex':
         specifier: 'catalog:'
         version: 0.16.8
@@ -816,9 +819,6 @@ importers:
       '@lezer/markdown':
         specifier: 'catalog:'
         version: 1.8.0
-      '@lezer/yaml':
-        specifier: ^1.0.4
-        version: 1.0.4
       '@md-editor/core':
         specifier: workspace:*
         version: link:../core
@@ -936,6 +936,9 @@ importers:
 
   packages/markdown-fidelity:
     dependencies:
+      '@lezer/yaml':
+        specifier: ^1.0.4
+        version: 1.0.4
       '@md-editor/shared':
         specifier: workspace:*
         version: link:../shared

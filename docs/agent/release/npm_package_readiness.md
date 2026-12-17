@@ -121,7 +121,7 @@ Mermaid 原始运行时与 Turndown 服务是内部实现，移除未使用的�
 
 - plugin-sdk 已发布，本轮只验证本地产物，不执行重复发布。
 - ai、app-ui、changelog、file-system、i18n、mdx-plugins 保持 private；消费者验证仅打包公开包，并拒绝公开包依赖 private 包。
-- markdown-fidelity 是 editor 的直接依赖；compiler 不依赖它。保留 editor 的正常包依赖意味着其发布闭包必须包含 fidelity。
+- markdown-fidelity 是 editor 与 compiler 的直接依赖；compiler 仅经 `/frontmatter` 子入口复用 YAML 语义判定（该子入口带 `@lezer/yaml` 运行时依赖），主入口仍不依赖 YAML parser。保留两边的正常包依赖意味着发布闭包必须包含 fidelity 及其 yaml 解析依赖。
 - 路径以 file-system 为职责归属：先锁定盘符、Windows 扩展前缀、UNC、POSIX 根目录、大小写及路径边界，再迁移调用方并删除旧实现和别名。
 - 折叠状态持久化复用现有 file-system 实现，保留存储故障不阻断编辑的已有契约。
 - 文末测试覆盖 Mermaid、引用/列表中的块、真实空行、源码模式、首次输入与 undo。核心层统一维护块边界和物化行为，插件不依赖 editor 实现。

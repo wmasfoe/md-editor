@@ -1,0 +1,538 @@
+{
+  "spec": "CommonMark 0.31.2 spec.txt examples #1-#11 (Tabs)",
+  "measurement": {
+    "note": "Spec example text uses the character → to represent a tab; the report input/expected values are the decoded real-tab strings. actual is renderStaticHtml(markdown, { includeMarkers: false }) from @md-editor/compiler at fix/commonmark-compiler-block-structure.",
+    "tabDecoded": true,
+    "comparator": "docs/agent/review/commonmark-0.31.2-export-gaps.md measurement rules (hljs span decoration ignored, code content whitespace compared exactly except one trailing newline before </code>)",
+    "compilerHeadSha": "c3d22f3cd274a74482271941a4838a13ecd24ad0",
+    "compilerBranch": "fix/commonmark-compiler-block-structure"
+  },
+  "summary": {
+    "total": 11,
+    "pass": 9,
+    "failed": [2, 6]
+  },
+  "examples": [
+    {
+      "index": 1,
+      "pass": true,
+      "classification": {
+        "pass": true,
+        "category": "pass",
+        "note": "marked indented-code tokenizer strips the leading tab; inner tabs preserved. hljs spans are product decoration."
+      },
+      "input": "\tfoo\tbaz\t\tbim\n",
+      "expectedHtml": "<pre><code>foo\tbaz\t\tbim\n</code></pre>\n",
+      "actualHtml": "<pre><code class=\"hljs language-mipsasm\">foo\t<span class=\"hljs-keyword\">baz\t</span>\t<span class=\"hljs-keyword\">bim\n</span></code></pre>\n",
+      "markedTokens": [
+        {
+          "type": "code",
+          "text": "foo\tbaz\t\tbim\n"
+        }
+      ],
+      "compilerTokens": [
+        {
+          "type": "code_block"
+        }
+      ]
+    },
+    {
+      "index": 2,
+      "pass": false,
+      "classification": {
+        "pass": false,
+        "category": "real-content-whitespace",
+        "note": "`  \\t` must expand to column 4 and strip all 4 columns of indentation; marked codeRemoveIndent matches ` {1,4}` first, strips only the 2 spaces, and leaves the leading tab inside the code content. Block structure (indented code) is correct; this is a real content whitespace difference, not HTML decoration."
+      },
+      "input": "  \tfoo\tbaz\t\tbim\n",
+      "expectedHtml": "<pre><code>foo\tbaz\t\tbim\n</code></pre>\n",
+      "actualHtml": "<pre><code class=\"hljs language-mipsasm\">\tfoo\t<span class=\"hljs-keyword\">baz\t</span>\t<span class=\"hljs-keyword\">bim\n</span></code></pre>\n",
+      "markedTokens": [
+        {
+          "type": "code",
+          "text": "\tfoo\tbaz\t\tbim\n"
+        }
+      ],
+      "compilerTokens": [
+        {
+          "type": "code_block"
+        }
+      ]
+    },
+    {
+      "index": 3,
+      "pass": true,
+      "classification": {
+        "pass": true,
+        "category": "pass",
+        "note": "Two 4-space indented lines; inner tabs preserved literally. hljs spans are decoration."
+      },
+      "input": "    a\ta\n    ὐ\ta\n",
+      "expectedHtml": "<pre><code>a\ta\nὐ\ta\n</code></pre>\n",
+      "actualHtml": "<pre><code class=\"hljs language-css\"><span class=\"hljs-selector-tag\">a</span>\t<span class=\"hljs-selector-tag\">a</span>\nὐ\t<span class=\"hljs-selector-tag\">a</span>\n</code></pre>\n",
+      "markedTokens": [
+        {
+          "type": "code",
+          "text": "a\ta\nὐ\ta\n"
+        }
+      ],
+      "compilerTokens": [
+        {
+          "type": "code_block"
+        }
+      ]
+    },
+    {
+      "index": 4,
+      "pass": true,
+      "classification": {
+        "pass": true,
+        "category": "pass",
+        "note": "Leading tab line is a paragraph continuation inside the list item; structure matches (only <li><p> newline equivalence)."
+      },
+      "input": "  - foo\n\n\tbar\n",
+      "expectedHtml": "<ul>\n<li>\n<p>foo</p>\n<p>bar</p>\n</li>\n</ul>\n",
+      "actualHtml": "<ul>\n<li><p>foo</p>\n<p>bar</p>\n</li>\n</ul>\n",
+      "markedTokens": [
+        {
+          "type": "list",
+          "ordered": false,
+          "start": "",
+          "items": [
+            {
+              "type": "list_item",
+              "text": "foo\n\nbar",
+              "children": [
+                {
+                  "type": "paragraph",
+                  "text": "foo",
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "foo"
+                    }
+                  ]
+                },
+                {
+                  "type": "space"
+                },
+                {
+                  "type": "paragraph",
+                  "text": "bar",
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "bar"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "compilerTokens": [
+        {
+          "type": "list",
+          "ordered": false,
+          "items": [
+            {
+              "type": "list_item",
+              "text": "foo\n\nbar",
+              "children": [
+                {
+                  "type": "paragraph",
+                  "text": "foo",
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "foo"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "text": "bar",
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "bar"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "index": 5,
+      "pass": true,
+      "classification": {
+        "pass": true,
+        "category": "pass",
+        "note": "Two leading tabs give code content `  bar` inside list item, matching expected after hljs decoration removal."
+      },
+      "input": "- foo\n\n\t\tbar\n",
+      "expectedHtml": "<ul>\n<li>\n<p>foo</p>\n<pre><code>  bar\n</code></pre>\n</li>\n</ul>\n",
+      "actualHtml": "<ul>\n<li><p>foo</p>\n<pre><code class=\"hljs language-ebnf\"><span class=\"hljs-attribute\">  bar</span></code></pre>\n</li>\n</ul>\n",
+      "markedTokens": [
+        {
+          "type": "list",
+          "ordered": false,
+          "start": "",
+          "items": [
+            {
+              "type": "list_item",
+              "text": "foo\n\n      bar",
+              "children": [
+                {
+                  "type": "paragraph",
+                  "text": "foo",
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "foo"
+                    }
+                  ]
+                },
+                {
+                  "type": "space"
+                },
+                {
+                  "type": "code",
+                  "text": "  bar"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "compilerTokens": [
+        {
+          "type": "list",
+          "ordered": false,
+          "items": [
+            {
+              "type": "list_item",
+              "text": "foo\n\n      bar",
+              "children": [
+                {
+                  "type": "paragraph",
+                  "text": "foo",
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "foo"
+                    }
+                  ]
+                },
+                {
+                  "type": "code_block"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "index": 6,
+      "pass": false,
+      "classification": {
+        "pass": false,
+        "category": "real-content-whitespace",
+        "note": "After `>`, two tabs expand to columns 4 and 8, leaving code content `  foo` inside the blockquote; marked keeps one tab as content indentation marker and emits code content `foo` (missing two spaces and trailing newline). Block types match (blockquote > code); real content whitespace difference, not HTML decoration."
+      },
+      "input": ">\t\tfoo\n",
+      "expectedHtml": "<blockquote>\n<pre><code>  foo\n</code></pre>\n</blockquote>\n",
+      "actualHtml": "<blockquote>\n<pre><code class=\"hljs language-ebnf\"><span class=\"hljs-attribute\">foo</span></code></pre>\n</blockquote>\n",
+      "markedTokens": [
+        {
+          "type": "blockquote",
+          "text": "\tfoo",
+          "children": [
+            {
+              "type": "code",
+              "text": "foo"
+            }
+          ]
+        }
+      ],
+      "compilerTokens": [
+        {
+          "type": "blockquote",
+          "text": "\tfoo",
+          "children": [
+            {
+              "type": "code_block"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "index": 7,
+      "pass": true,
+      "classification": {
+        "pass": true,
+        "category": "pass",
+        "note": "marked list tokenizer calls expandTabs on the first line; code content `  foo` matches."
+      },
+      "input": "-\t\tfoo\n",
+      "expectedHtml": "<ul>\n<li>\n<pre><code>  foo\n</code></pre>\n</li>\n</ul>\n",
+      "actualHtml": "<ul>\n<li><pre><code class=\"hljs language-ebnf\"><span class=\"hljs-attribute\">  foo</span></code></pre>\n</li>\n</ul>\n",
+      "markedTokens": [
+        {
+          "type": "list",
+          "ordered": false,
+          "start": "",
+          "items": [
+            {
+              "type": "list_item",
+              "text": "      foo",
+              "children": [
+                {
+                  "type": "code",
+                  "text": "  foo"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "compilerTokens": [
+        {
+          "type": "list",
+          "ordered": false,
+          "items": [
+            {
+              "type": "list_item",
+              "text": "      foo",
+              "children": [
+                {
+                  "type": "code_block"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "index": 8,
+      "pass": true,
+      "classification": {
+        "pass": true,
+        "category": "pass",
+        "note": "Leading tab continuation line is stripped as indented-code indentation; content `foo\\nbar\\n` matches (hljs spans are decoration)."
+      },
+      "input": "    foo\n\tbar\n",
+      "expectedHtml": "<pre><code>foo\nbar\n</code></pre>\n",
+      "actualHtml": "<pre><code class=\"hljs language-ebnf\"><span class=\"hljs-attribute\">foo\nbar</span>\n</code></pre>\n",
+      "markedTokens": [
+        {
+          "type": "code",
+          "text": "foo\nbar\n"
+        }
+      ],
+      "compilerTokens": [
+        {
+          "type": "code_block"
+        }
+      ]
+    },
+    {
+      "index": 9,
+      "pass": true,
+      "classification": {
+        "pass": true,
+        "category": "pass",
+        "note": "Three-level nested list matches; marked already converts the tab-prefixed list marker indentation."
+      },
+      "input": " - foo\n   - bar\n\t - baz\n",
+      "expectedHtml": "<ul>\n<li>foo\n<ul>\n<li>bar\n<ul>\n<li>baz</li>\n</ul>\n</li>\n</ul>\n</li>\n</ul>\n",
+      "actualHtml": "<ul>\n<li>foo<ul>\n<li>bar<ul>\n<li>baz</li>\n</ul>\n</li>\n</ul>\n</li>\n</ul>\n",
+      "markedTokens": [
+        {
+          "type": "list",
+          "ordered": false,
+          "start": "",
+          "items": [
+            {
+              "type": "list_item",
+              "text": "foo\n- bar\n  - baz",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "foo",
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "foo"
+                    }
+                  ]
+                },
+                {
+                  "type": "list",
+                  "ordered": false,
+                  "start": "",
+                  "items": [
+                    {
+                      "type": "list_item",
+                      "text": "bar\n- baz",
+                      "children": [
+                        {
+                          "type": "text",
+                          "text": "bar",
+                          "children": [
+                            {
+                              "type": "text",
+                              "text": "bar"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "list",
+                          "ordered": false,
+                          "start": "",
+                          "items": [
+                            {
+                              "type": "list_item",
+                              "text": "baz",
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "text": "baz",
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "text": "baz"
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "compilerTokens": [
+        {
+          "type": "list",
+          "ordered": false,
+          "items": [
+            {
+              "type": "list_item",
+              "text": "foo\n- bar\n  - baz",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "foo"
+                },
+                {
+                  "type": "list",
+                  "ordered": false,
+                  "items": [
+                    {
+                      "type": "list_item",
+                      "text": "bar\n- baz",
+                      "children": [
+                        {
+                          "type": "text",
+                          "text": "bar"
+                        },
+                        {
+                          "type": "list",
+                          "ordered": false,
+                          "items": [
+                            {
+                              "type": "list_item",
+                              "text": "baz",
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "text": "baz"
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "index": 10,
+      "pass": true,
+      "classification": {
+        "pass": true,
+        "category": "pass",
+        "note": "Tab after `#` is accepted as separator; heading text `Foo` matches."
+      },
+      "input": "#\tFoo\n",
+      "expectedHtml": "<h1>Foo</h1>\n",
+      "actualHtml": "<h1 id=\"foo\" data-heading-text=\"Foo\">Foo</h1>\n",
+      "markedTokens": [
+        {
+          "type": "heading",
+          "text": "Foo",
+          "children": [
+            {
+              "type": "text",
+              "text": "Foo"
+            }
+          ]
+        }
+      ],
+      "compilerTokens": [
+        {
+          "type": "heading",
+          "text": "Foo",
+          "children": [
+            {
+              "type": "text",
+              "text": "Foo"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "index": 11,
+      "pass": true,
+      "classification": {
+        "pass": true,
+        "category": "pass",
+        "note": "Tabs are accepted as whitespace between thematic-break markers; emits `<hr />`."
+      },
+      "input": "*\t*\t*\t\n",
+      "expectedHtml": "<hr />\n",
+      "actualHtml": "<hr />\n",
+      "markedTokens": [
+        {
+          "type": "hr"
+        }
+      ],
+      "compilerTokens": [
+        {
+          "type": "thematic_break"
+        }
+      ]
+    }
+  ]
+}

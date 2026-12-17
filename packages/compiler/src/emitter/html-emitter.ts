@@ -9,6 +9,9 @@ import { isSafeMarkdownImageSrc, isSafeMarkdownLinkHref } from "./markdown-url.t
 
 const defaultThematicBreak = () => "<hr />\n";
 
+/** GFM 删除线的开头波浪号 run（`~` 或 `~~`），用于回显与源码一致的 marker 文本。 */
+const STRIKETHROUGH_MARKER = /^~+/u;
+
 export interface EmitHtmlOptions {
   /**
    * Include CodeMirror syntax markers (.cm-md-marker)
@@ -148,7 +151,10 @@ export function emitHtml(tokens: StaticToken[], options: EmitHtmlOptions = {}): 
             ? token.tokens.map(renderInline).join("")
             : escapeHtml(token.text);
           if (includeMarkers) {
-            return `<span class="cm-md-marker cm-md-marker--strikethrough">~~</span><del class="cm-md-inline cm-md-strikethrough">${inner}</del><span class="cm-md-marker cm-md-marker--strikethrough">~~</span>`;
+            // GFM 删除线同时接受 `~x~` 与 `~~x~~`（#491）：marker 必须取源码里真实的波浪号
+            // run，写死 `~~` 会把 `~there~` 回显成 `~~there~~`，与用户输入不符。
+            const marker = STRIKETHROUGH_MARKER.exec(token.raw)?.[0] ?? "~~";
+            return `<span class="cm-md-marker cm-md-marker--strikethrough">${marker}</span><del class="cm-md-inline cm-md-strikethrough">${inner}</del><span class="cm-md-marker cm-md-marker--strikethrough">${marker}</span>`;
           }
           return `<del>${inner}</del>`;
         };
@@ -216,7 +222,8 @@ export function emitHtml(tokens: StaticToken[], options: EmitHtmlOptions = {}): 
 
       case "image": {
         const next = () => {
-          const altAttr = token.alt ? ` alt="${escapeHtml(token.alt)}"` : "";
+          // CommonMark §6.4：`alt` 始终存在；空描述输出显式 `alt=""`。
+          const altAttr = ` alt="${escapeHtml(token.alt ?? "")}"`;
           const titleAttr = token.title ? ` title="${escapeHtml(token.title)}"` : "";
           // Markdown 图片保留相对/POSIX/Windows 盘符路径与常规协议（供导出解析器内联），
           // 只挡 `javascript:`/`vbscript:` 与非图片 `data:`（含 svg）。
@@ -347,8 +354,11 @@ export function emitHtml(tokens: StaticToken[], options: EmitHtmlOptions = {}): 
       case "list": {
         const next = () => {
           const tag = token.ordered ? "ol" : "ul";
+          // CommonMark §5.3：只有有序列表且起点不为 1 时输出 `start`；起点 0 必须保留。
           const startAttr =
-            token.ordered && token.start && token.start !== 1 ? ` start="${token.start}"` : "";
+            token.ordered && typeof token.start === "number" && token.start !== 1
+              ? ` start="${token.start}"`
+              : "";
           const isTaskList = token.items.some((item) => item.task);
           const classAttr = isTaskList ? ' class="contains-task-list"' : "";
           const itemsHtml = token.items.map((item) => renderListItem(item)).join("");
