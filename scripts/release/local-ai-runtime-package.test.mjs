@@ -574,19 +574,37 @@ test("findVcRuntimeDllDirectory prefers the latest non-onecore x64 redist and re
   const onecoreDir = path.join(msvcRoot, "14.29.30133", "onecore", "x64", "Microsoft.VC142.CRT");
   const olderDesktopDir = path.join(msvcRoot, "14.38.33135", "x64", "Microsoft.VC143.CRT");
   const latestDesktopDir = path.join(msvcRoot, "14.44.35207", "x64", "Microsoft.VC143.CRT");
+  const latestSpectreDir = path.join(
+    msvcRoot,
+    "14.44.35207",
+    "spectre",
+    "x64",
+    "Microsoft.VC143.CRT",
+  );
   writeDlls(onecoreDir);
   writeDlls(olderDesktopDir);
   writeDlls(latestDesktopDir);
+  writeDlls(latestSpectreDir);
 
   assert.equal(findVcRuntimeDllDirectory(msvcRoot), latestDesktopDir);
   assert.equal(
-    selectPreferredVcRuntimeDirectory([olderDesktopDir, latestDesktopDir, onecoreDir]),
+    selectPreferredVcRuntimeDirectory([olderDesktopDir, latestSpectreDir, onecoreDir]),
+    latestSpectreDir,
+  );
+  assert.equal(
+    selectPreferredVcRuntimeDirectory([
+      olderDesktopDir,
+      latestDesktopDir,
+      latestSpectreDir,
+      onecoreDir,
+    ]),
     latestDesktopDir,
   );
 
   // 只有 onecore 变体时不能误用，必须返回 null 让构建失败。
   fs.rmSync(olderDesktopDir, { recursive: true, force: true });
   fs.rmSync(latestDesktopDir, { recursive: true, force: true });
+  fs.rmSync(latestSpectreDir, { recursive: true, force: true });
   assert.equal(findVcRuntimeDllDirectory(msvcRoot), null);
 });
 

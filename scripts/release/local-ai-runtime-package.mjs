@@ -494,6 +494,7 @@ export function isVcRuntimeDll(name) {
  * 返回最佳候选的绝对路径或 null。
  */
 const EXCLUDED_VC_REDIST_SEGMENTS = new Set(["onecore", "store"]);
+const PENALIZED_VC_REDIST_SEGMENTS = new Set(["spectre"]);
 
 function splitPathSegments(filePath) {
   return path
@@ -529,6 +530,14 @@ function compareVcRuntimeDirectoryPreference(left, right) {
   } else if (rightVersion) {
     return 1;
   }
+  // 同版本下优先标准桌面 redist，而不是 spectre 插桩变体。
+  const leftPenalized = splitPathSegments(left).some((segment) =>
+    PENALIZED_VC_REDIST_SEGMENTS.has(segment.toLowerCase()),
+  );
+  const rightPenalized = splitPathSegments(right).some((segment) =>
+    PENALIZED_VC_REDIST_SEGMENTS.has(segment.toLowerCase()),
+  );
+  if (leftPenalized !== rightPenalized) return leftPenalized ? 1 : -1;
   return compareCodeUnits(left, right);
 }
 
