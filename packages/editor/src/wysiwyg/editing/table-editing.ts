@@ -23,8 +23,8 @@ export interface TableCellAddress {
 }
 
 /**
- * 将单元格文本序列化为 GFM 管道行。
- * 单元格内的 `|` 转义为 `\|`，避免破坏列边界。
+ * 将单元格文本序列化为 GFM 管道行（用于整行构造与结构操作）。
+ * 单元内的 `|` 按连续反斜杠上下文合法转义一次，已编码的 `\|` 不再重复转义。
  */
 export function serializeTableRow(cells: readonly string[], hasLeadingPipes: boolean): string {
   const escaped = cells.map((cell) => escapeTableCellText(cell));
@@ -32,8 +32,35 @@ export function serializeTableRow(cells: readonly string[], hasLeadingPipes: boo
   return hasLeadingPipes ? `| ${body} |` : body;
 }
 
+/**
+ * 转义单元格内容中的裸竖线，同时保留源码中已正确的 `\|`。
+ *
+ * GFM 先按未转义竖线切列，再解析行内语法；反斜杠按奇偶耗尽，
+ * 因此只有「紧邻竖线前的连续反斜杠为偶数」时该竖线才是裸竖线，需要补一个反斜杠。
+ * 奇数时已转义，保持原字节；这样 `|`、`\\|`、`\\\\|` 各只补一次，`\|`、`\\\|` 不重复。
+ */
 export function escapeTableCellText(text: string): string {
-  return text.replace(/\|/g, "\\|").replace(/\r?\n/g, " ").trim();
+  const singleLine = text.replace(/\r?\n/g, " ");
+  let escaped = "";
+  let backslashRun = 0;
+  for (const char of singleLine) {
+    if (char === "\\") {
+      escaped += char;
+      backslashRun += 1;
+      continue;
+    }
+    if (char === "|") {
+      if (backslashRun % 2 === 0) {
+        escaped += "\\";
+      }
+      escaped += char;
+      backslashRun = 0;
+      continue;
+    }
+    escaped += char;
+    backslashRun = 0;
+  }
+  return escaped.trim();
 }
 
 export function commitTableCell(
@@ -267,47 +294,46 @@ function buildCellReplacement(
     return null;
   }
   const lineText = state.sliceDoc(rowRange.from, rowRange.to);
-  const cells = [...splitTableRowCells(lineText, table.hasLeadingPipes)];
-  while (cells.length <= address.colIndex) {
-    cells.push("");
+  const encodedCell = escapeTableCellText(nextText);
+  const segments = splitTableRowCellsWithOffsets(lineText, table.hasLeadingPipes);
+
+  // 已有目标格：按源范围只替换该格文本，其余格、外侧管道、边界空白与超列字段逐字节保留。
+  // segments 中已包含原始转义字节，encodedCell 只对用户刚编辑的内容补一次转义。
+  const target = segments[address.colIndex];
+  if (target) {
+    return {
+      from: rowRange.from + target.from,
+      to: rowRange.from + target.to,
+      insert: encodedCell,
+    };
   }
-  // serializeTableRow 负责转义；此处只写入原始单元格文本。
-  cells[address.colIndex] = nextText.replace(/\r?\n/g, " ").trim();
-  const insert = buildCellRowInsert(table, lineText, cells, address.colIndex);
-  return { from: rowRange.from, to: rowRange.to, insert };
+
+  // 缺失列（短行补格）：沿用已有行原始字节，仅在行尾管道位/行末补出缺失单元格，
+  // 目标格之后的表头外字段若存在则不会走到这里（其 segments 长度已覆盖目标列）。
+  const missingCells = Array.from(
+    { length: address.colIndex - segments.length + 1 },
+    (_, offset) => (segments.length + offset === address.colIndex ? encodedCell : ""),
+  );
+  const rowEnd = trimEndOffset(lineText);
+  const hasTrailingPipe = rowEnd > 0 && lineText[rowEnd - 1] === "|";
+  const insert = hasTrailingPipe
+    ? missingCells.map((cell) => ` ${cell} |`).join("")
+    : ` | ${missingCells.join(" | ")}`;
+  const insertionOffset = segments.length === 0 ? 0 : rowEnd;
+  return {
+    from: rowRange.from + insertionOffset,
+    to: rowRange.from + insertionOffset,
+    insert,
+  };
 }
 
-/**
- * 只重写被编辑单元格及其之前（表头列范围内）的规范列，**原样保留**超出表头列数的
- * 源码字段（GFM #200：正文行可以比表头多列，显示时忽略不能等于可以丢掉源码）。
- * 行内列数不超过表头列数时保持既有整行规范化语义（含补空列）。
- */
-function buildCellRowInsert(
-  table: MarkdownTableBlockMetadata,
-  lineText: string,
-  cells: readonly string[],
-  editedColIndex: number,
-): string {
-  const columnCount = table.columnCount;
-  if (columnCount > 0 && cells.length > columnCount && editedColIndex < columnCount) {
-    const segments = splitTableRowCellsWithOffsets(lineText, table.hasLeadingPipes);
-    const boundary = segments[columnCount - 1];
-    if (segments.length > columnCount && boundary) {
-      if (table.hasLeadingPipes) {
-        // 有前导管道：规范化前缀自带尾部管道，尾段从该管道之后开始（保留其后的原始字段）。
-        const pipeIndex = lineText.indexOf("|", boundary.to);
-        if (pipeIndex >= 0) {
-          return (
-            serializeTableRow(cells.slice(0, columnCount), true) + lineText.slice(pipeIndex + 1)
-          );
-        }
-      } else {
-        // 无前导管道：前缀没有尾部管道，尾段从最后一个表头列文本之后开始（含分隔管道）。
-        return serializeTableRow(cells.slice(0, columnCount), false) + lineText.slice(boundary.to);
-      }
-    }
+/** 行尾边界空白起点：补列插入必须放在它之前，避免把既有行尾空白卷进单元格内容。 */
+function trimEndOffset(lineText: string): number {
+  let end = lineText.length;
+  while (end > 0 && /\s/u.test(lineText[end - 1]!)) {
+    end -= 1;
   }
-  return serializeTableRow(cells, table.hasLeadingPipes);
+  return end;
 }
 
 function rowInsertColumnChange(
