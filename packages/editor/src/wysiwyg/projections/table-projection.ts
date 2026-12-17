@@ -143,3 +143,69 @@ export function splitTableRowCells(line: string, hasLeadingPipes: boolean): read
   cells.push(buffer.trim());
   return cells;
 }
+
+/** 行内某个单元格的原始文本区间（trim 去空白后，坐标相对传入的整行源码）。 */
+export interface TableRowCellOffset {
+  readonly from: number;
+  readonly to: number;
+  readonly text: string;
+}
+
+/**
+ * 与 `splitTableRowCells` 完全同语义的**带偏移**切分（escaped `\|` 不拆列）。
+ * 供编辑回写时只替换目标单元格，原样保留同行的其余单元格（尤其是超出表头列的源码字段）。
+ */
+export function splitTableRowCellsWithOffsets(
+  line: string,
+  hasLeadingPipes: boolean,
+): readonly TableRowCellOffset[] {
+  let start = 0;
+  let end = line.length;
+  while (start < end && /\s/u.test(line[start]!)) {
+    start += 1;
+  }
+  while (end > start && /\s/u.test(line[end - 1]!)) {
+    end -= 1;
+  }
+  if (start >= end) {
+    return [];
+  }
+  if (hasLeadingPipes && line[start] === "|") {
+    start += 1;
+  }
+  if (line[end - 1] === "|") {
+    end -= 1;
+  }
+  const cells: TableRowCellOffset[] = [];
+  let segmentStart = start;
+  let escaped = false;
+  for (let index = start; index < end; index += 1) {
+    const char = line[index]!;
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (char === "\\") {
+      escaped = true;
+      continue;
+    }
+    if (char === "|") {
+      cells.push(trimCellOffset(line, segmentStart, index));
+      segmentStart = index + 1;
+    }
+  }
+  cells.push(trimCellOffset(line, segmentStart, end));
+  return cells;
+}
+
+function trimCellOffset(line: string, from: number, to: number): TableRowCellOffset {
+  let start = from;
+  let end = to;
+  while (start < end && /\s/u.test(line[start]!)) {
+    start += 1;
+  }
+  while (end > start && /\s/u.test(line[end - 1]!)) {
+    end -= 1;
+  }
+  return { from: start, to: end, text: line.slice(start, end) };
+}

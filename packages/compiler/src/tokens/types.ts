@@ -154,9 +154,7 @@ export interface InlineCodeToken extends BaseToken {
  * 只保留 token 身份和源写法 `raw`（`"\\\n"` / `"  \n"`）：下游需要区分
  * 「这里是一次真实换行」和「一段普通文本」，HTML 发射器据此输出 `<br />`。
  * 反斜杠与行尾空格都是**标记**，不属于可见文本：凡经本 token 运输的渲染路径
- * （`emitHtml` 与结构化消费者）都不得把它们当文本输出。
- * 已知例外：图片描述（`image.alt`）走 marked 的 `image.text`，**不经过** inline token，
- * 因此不在本契约范围内（既有行为，本轮未改）。
+ * （`emitHtml`、`alt` 纯文本收集与结构化消费者）都不得把它们当文本输出。
  */
 export interface LineBreakToken extends BaseToken {
   type: "br";
@@ -180,6 +178,7 @@ export interface ImageToken extends BaseToken {
   type: "image";
   href: string;
   title?: string;
+  /** 图片描述的纯文本（CommonMark §6.4），空描述为 ""。 */
   alt?: string;
 }
 

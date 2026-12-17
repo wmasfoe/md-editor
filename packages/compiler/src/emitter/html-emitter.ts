@@ -201,7 +201,8 @@ export function emitHtml(tokens: StaticToken[], options: EmitHtmlOptions = {}): 
 
       case "image": {
         const next = () => {
-          const altAttr = token.alt ? ` alt="${escapeHtml(token.alt)}"` : "";
+          // CommonMark §6.4：`alt` 始终存在；空描述输出显式 `alt=""`。
+          const altAttr = ` alt="${escapeHtml(token.alt ?? "")}"`;
           const titleAttr = token.title ? ` title="${escapeHtml(token.title)}"` : "";
           return `<img src="${escapeHtml(token.href)}"${altAttr}${titleAttr} />`;
         };
@@ -325,8 +326,11 @@ export function emitHtml(tokens: StaticToken[], options: EmitHtmlOptions = {}): 
       case "list": {
         const next = () => {
           const tag = token.ordered ? "ol" : "ul";
+          // CommonMark §5.3：只有有序列表且起点不为 1 时输出 `start`；起点 0 必须保留。
           const startAttr =
-            token.ordered && token.start && token.start !== 1 ? ` start="${token.start}"` : "";
+            token.ordered && typeof token.start === "number" && token.start !== 1
+              ? ` start="${token.start}"`
+              : "";
           const isTaskList = token.items.some((item) => item.task);
           const classAttr = isTaskList ? ' class="contains-task-list"' : "";
           const itemsHtml = token.items.map((item) => renderListItem(item)).join("");

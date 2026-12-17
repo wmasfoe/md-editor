@@ -3,8 +3,8 @@ import { markdown } from "@codemirror/lang-markdown";
 import { EditorState } from "@codemirror/state";
 import type { Tree, TreeCursor } from "@lezer/common";
 import { parser as markdownParser } from "@lezer/markdown";
-import { parser as yamlParser } from "@lezer/yaml";
 import { createDocumentState, switchEditorModeSafely } from "@md-editor/core";
+import { analyzeFrontmatterYamlContent } from "@md-editor/markdown-fidelity/frontmatter";
 import { describe, expect, it } from "vitest";
 import { M1_MARKDOWN_FIXTURES, getM1MarkdownFixture } from "../../src/markdown/fixtures.ts";
 import { M1_MARKDOWN_EXTENSIONS } from "../../src/markdown/extensions.ts";
@@ -88,7 +88,7 @@ describe("M1 Markdown fixture baseline", () => {
     }
 
     const yaml = "title: M1 fixture\ntags:\n  - editor\n";
-    expect(yamlParser.parse(yaml).length).toBe(yaml.length);
+    expect(analyzeFrontmatterYamlContent(yaml).diagnostics).toEqual([]);
   });
 
   it("keeps one view and state epoch across new-fixture mode paths", () => {

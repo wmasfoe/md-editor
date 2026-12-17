@@ -1,14 +1,29 @@
 import { createHeadingSlugAllocator, slugifyHeading } from "@md-editor/shared";
-import { Marked, Tokenizer, type MarkedExtension, type Token, type Tokens } from "marked";
+import {
+  Marked,
+  Tokenizer,
+  type Links,
+  type MarkedExtension,
+  type Token,
+  type Tokens,
+} from "marked";
 import markedCjkFriendly from "marked-cjk-friendly";
+import {
+  createFenceIndentTokenizerExtension,
+  createReferenceIdentifierTokenizerExtension,
+  inlineTokensToPlainText,
+  normalizeCodeLang,
+} from "./commonmark-compat.ts";
 import type {
   BlockToken,
+  CalloutToken,
   CompileResult,
   InlineToken,
   ListItemToken,
   StaticToken,
   TableCellToken,
 } from "../tokens/types.ts";
+import { resolveFrontmatterMetadata } from "@md-editor/markdown-fidelity/frontmatter";
 import { defaultCalloutTitle } from "@md-editor/plugin-sdk/callout";
 import { gfmProtocolAutolinkExtension } from "./gfm-autolink.ts";
 
@@ -93,6 +108,8 @@ function createMarkedLexer(): Marked {
   const marked = new Marked();
 
   marked.use(createCjkFriendlyTokenizerExtension());
+  marked.use(createFenceIndentTokenizerExtension());
+  marked.use(createReferenceIdentifierTokenizerExtension());
 
   // GFM §6.9 裸协议自动链接（`mailto:` / `xmpp:`）：独立挂载点，不改动 marked 的 url tokenizer。
   marked.use(gfmProtocolAutolinkExtension);
@@ -193,6 +210,79 @@ function createMarkedLexer(): Marked {
 }
 
 const markedLexer = createMarkedLexer();
+
+/**
+ * 用**文档同一张链接引用表**解析一段内联内容。
+ *
+ * `markedLexer.lexer()` 每次都会新建 Lexer，`links` 从空开始；callout 正文如果
+ * 单独重新 lex，既看不到文档其它位置的定义，自己内部的定义也无法回传给文档。
+ * 这里复用文档的 `links` 对象（marked 的 `TokensList.links`），让链接引用定义按
+ * 文档顺序首次胜出，前后引用都能解析。
+ */
+function lexInlineWithLinks(markdown: string, links: Links): Token[] {
+  const lexer = new markedLexer.Lexer(markedLexer.defaults);
+  lexer.tokens.links = links;
+  return lexer.inlineTokens(markdown);
+}
+
+/** GFM Alert / callout 标记行：`[!TYPE]` 加可选同行标题。只允许出现在引用块首块。 */
+const CALLOUT_MARKER =
+  /^[ \t]*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION|INFO|DANGER)\](?:[ \t]+([^\r\n]+))?(?:\r?\n([\s\S]*))?$/i;
+
+/**
+ * 把引用块转换成 callout / GFM Alert，不是 callout 时返回 undefined。
+ *
+ * 正文取自**已解析的引用块子树**：定义已在文档 lex 阶段按顺序登记到 `links`，
+ * 因此 callout 内外的引用互相可见。标记行与正文同一段时（中间没有空行/其它块），
+ * 该段剩余文本用共享 `links` 做内联解析，保持「段落续行」语义（不会被误判成代码块）。
+ */
+function convertBlockquoteToCallout(
+  bq: Tokens.Blockquote,
+  allocateSlug: (source: string) => string,
+  links: Links,
+): CalloutToken | undefined {
+  const tokens = bq.tokens;
+  if (!tokens || tokens.length === 0) return undefined;
+
+  // 引用块开头的空行 token（`>\n> [!NOTE]`）此前被 `text.trim()` 忽略，这里同样跳过。
+  const markerIndex = tokens.findIndex((token) => token.type !== "space");
+  const first = markerIndex === -1 ? undefined : tokens[markerIndex];
+  if (!first || first.type !== "paragraph") return undefined;
+
+  const paragraph = first as Tokens.Paragraph;
+  // 检测 / 标题 / 公开 AST 字段 `bodyText` 保持旧口径（基于整个引用块去掉 `>` 后的文本，
+  // 多块正文如 `> [!NOTE] T\n>\n> para` 的 bodyText 仍是 `para`）；
+  // 正文子树则取自已解析 token（见下）。
+  const match = CALLOUT_MARKER.exec(bq.text.trim());
+  if (!match) return undefined;
+
+  const calloutType = match[1]?.toLowerCase() ?? "info";
+  const customTitle = match[2]?.trim();
+  const bodyText = (match[3] ?? "").trim();
+
+  const bodyTokens: Token[] = [];
+  // 只有标记行与正文同一段时，该段剩余文本需要用共享 links 的内联解析单独产出一个
+  // 段落 token；标记行后另起段落 / 列表等块已原样在 tokens.slice(markerIndex + 1) 中。
+  const remainder = CALLOUT_MARKER.exec(paragraph.text)?.[3];
+  if (remainder && remainder.trim().length > 0) {
+    bodyTokens.push({
+      type: "paragraph",
+      raw: remainder,
+      text: remainder,
+      tokens: lexInlineWithLinks(remainder, links),
+    } as Token);
+  }
+  bodyTokens.push(...tokens.slice(markerIndex + 1));
+
+  return {
+    type: "callout",
+    raw: bq.raw,
+    calloutType,
+    title: customTitle || defaultCalloutTitle(calloutType),
+    bodyText,
+    tokens: convertBlockTokens(bodyTokens, allocateSlug, links),
+  };
+}
 
 /**
  * 内联 token 的上下文。
@@ -307,7 +397,8 @@ function convertInlineTokens(
           raw: img.raw,
           href: img.href,
           title: img.title ?? undefined,
-          alt: img.text,
+          // CommonMark §6.4：alt 取已解析描述 token 的纯文本，空描述为 ""。
+          alt: inlineTokensToPlainText(img.tokens, img.text),
         });
         break;
       }
@@ -353,7 +444,7 @@ function convertInlineTokens(
  */
 function convertListItemTokens(
   tokens: Token[],
-  loose?: boolean,
+  loose: boolean | undefined,
   /**
    * 文档级 slug 分配器。
    *
@@ -362,6 +453,7 @@ function convertListItemTokens(
    * 于是 `# A` + `- # A` 产出两个相同的 `id="a"`（实测）。
    */
   allocateSlug: (source: string) => string = createHeadingSlugAllocator(),
+  links: Links = Object.create(null),
 ): StaticToken[] {
   const result: StaticToken[] = [];
 
@@ -390,7 +482,7 @@ function convertListItemTokens(
       continue;
     }
     // 4. 其他块级节点（如 paragraph, list, code, blockquote, table 等）走常规块转换
-    const blocks = convertBlockTokens([t], allocateSlug);
+    const blocks = convertBlockTokens([t], allocateSlug, links);
     // 若当前列表项为紧凑模式且块仅为单个普通段落，将其展开为纯内联 token，防止在 <li> 中产生多余 <p> 标签引发换行和边距
     if (!loose && blocks.length === 1 && blocks[0].type === "paragraph") {
       const p = blocks[0];
@@ -417,6 +509,7 @@ function convertListItemTokens(
 function convertBlockTokens(
   tokens: Token[],
   allocateSlug: (source: string) => string = createHeadingSlugAllocator(),
+  links: Links = Object.create(null),
 ): BlockToken[] {
   const result: BlockToken[] = [];
 
@@ -451,37 +544,21 @@ function convertBlockTokens(
           type: "code_block",
           raw: c.raw,
           code: c.text,
-          lang: c.lang || undefined,
+          lang: normalizeCodeLang(c.lang),
         });
         break;
       }
       case "blockquote": {
         const bq = t as Tokens.Blockquote;
-        const trimmed = bq.text.trim();
-        const calloutMatch = trimmed.match(
-          /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION|INFO|DANGER)\](?:[ \t]+([^\r\n]+))?(?:\r?\n([\s\S]*))?$/i,
-        );
-        if (calloutMatch) {
-          const rawType = calloutMatch[1]?.toLowerCase() ?? "info";
-          const customTitle = calloutMatch[2]?.trim();
-          const title = customTitle || defaultCalloutTitle(rawType);
-          const bodyText = (calloutMatch[3] ?? "").trim();
-          const innerTokens = bodyText ? markedLexer.lexer(bodyText) : [];
-
-          result.push({
-            type: "callout",
-            raw: bq.raw,
-            calloutType: rawType,
-            title,
-            bodyText,
-            tokens: convertBlockTokens(innerTokens, allocateSlug),
-          });
+        const callout = convertBlockquoteToCallout(bq, allocateSlug, links);
+        if (callout) {
+          result.push(callout);
         } else {
           result.push({
             type: "blockquote",
             raw: bq.raw,
             text: bq.text,
-            tokens: bq.tokens ? convertBlockTokens(bq.tokens, allocateSlug) : undefined,
+            tokens: bq.tokens ? convertBlockTokens(bq.tokens, allocateSlug, links) : undefined,
           });
         }
         break;
@@ -500,10 +577,15 @@ function convertBlockTokens(
           calloutType: dc.directiveType,
           title,
           bodyText: dc.body,
-          tokens: dc.tokens ? convertBlockTokens(dc.tokens, allocateSlug) : undefined,
+          tokens: dc.tokens ? convertBlockTokens(dc.tokens, allocateSlug, links) : undefined,
         });
         break;
       }
+      case "def":
+        // CommonMark §4.7：链接引用定义是文档级元数据，不是可见块，不输出任何内容。
+        // marked 已在 blockTokens 阶段按文档顺序把定义登记进 `tokens.links`
+        //（首次定义胜出），这里只需丢弃 token；直接使用它的正文解析会得到错误链接。
+        break;
       case "math_block": {
         const mb = t as Token & { text: string };
         result.push({
@@ -545,14 +627,16 @@ function convertBlockTokens(
           loose: item.loose,
           text: item.text,
           tokens: item.tokens
-            ? convertListItemTokens(item.tokens, item.loose, allocateSlug)
+            ? convertListItemTokens(item.tokens, item.loose, allocateSlug, links)
             : undefined,
         }));
         result.push({
           type: "list",
           raw: lst.raw,
           ordered: lst.ordered,
-          start: lst.start ? Number(lst.start) : undefined,
+          // CommonMark §5.3：有序列表起始编号必须保留 —— `0.` 的 0 不是「缺省」，
+          // 旧写法 `lst.start ? ... : undefined` 会把 0 当 falsy 丢掉（CM #267）。
+          start: lst.ordered && typeof lst.start === "number" ? lst.start : undefined,
           items,
         });
         break;
@@ -590,6 +674,37 @@ function headerAlignIndex(table: Tokens.Table, cell: Tokens.TableCell): number {
   return table.header.indexOf(cell);
 }
 
+/**
+ * 仅当语义判定为有效 YAML 元数据时剥离文首块，返回原文写法（不改写 CRLF）的
+ * frontmatterRaw 与正文。语义判定坐标基于归一化换行，这里按**原文行数**重新定位
+ * 围栏行，避免 CRLF 文档剥错偏移；关闭围栏在 EOF（无尾随换行）同样合法。
+ */
+function stripFrontmatterMetadata(content: string): { raw: string; body: string } | null {
+  const resolution = resolveFrontmatterMetadata(content);
+  if (resolution.status !== "metadata" || !resolution.range) return null;
+  const range = resolution.range;
+  if (range.status !== "closed") return null;
+  const normalizedLineCount = (range.raw.match(/\n/g)?.length ?? 0) + 1;
+  const lineStarts: number[] = [0];
+  for (let index = 0; index < content.length; index += 1) {
+    const char = content[index];
+    if (char === "\n") {
+      lineStarts.push(index + 1);
+    } else if (char === "\r") {
+      if (content[index + 1] === "\n") index += 1;
+      lineStarts.push(index + 1);
+    }
+  }
+  const contentStart = lineStarts[1];
+  const closingLineStart = lineStarts[normalizedLineCount - 1];
+  if (contentStart === undefined || closingLineStart === undefined) return null;
+  const bodyStart = lineStarts[normalizedLineCount] ?? content.length;
+  return {
+    raw: content.slice(contentStart, closingLineStart).replace(/(?:\r\n|\r|\n)$/u, ""),
+    body: content.slice(bodyStart),
+  };
+}
+
 export interface TokenizeOptions {
   /** Document title override */
   title?: string;
@@ -618,12 +733,13 @@ export function tokenizeMarkdown(markdown: string, options: TokenizeOptions = {}
     isTruncated = true;
   }
 
-  // Extract frontmatter if present
+  // 仅「闭合、YAML 无错、顶层映射且有非空键」的元数据 frontmatter 才作为静态元数据剥离；
+  // 文首分隔线 / Setext 标题 / 普通正文 / 无效或未闭合 YAML 都按 Markdown 原文留下。
   let frontmatterRaw: string | undefined;
-  const fmMatch = content.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n/);
-  if (fmMatch) {
-    frontmatterRaw = fmMatch[1];
-    content = content.slice(fmMatch[0].length);
+  const frontmatter = stripFrontmatterMetadata(content);
+  if (frontmatter) {
+    frontmatterRaw = frontmatter.raw;
+    content = frontmatter.body;
   }
 
   if (isTruncated) {
@@ -642,7 +758,11 @@ export function tokenizeMarkdown(markdown: string, options: TokenizeOptions = {}
   }
 
   const markedTokens = markedLexer.lexer(content);
-  const staticTokens = convertBlockTokens(markedTokens, createHeadingSlugAllocator());
+  const staticTokens = convertBlockTokens(
+    markedTokens,
+    createHeadingSlugAllocator(),
+    markedTokens.links,
+  );
 
   return {
     tokens: staticTokens,

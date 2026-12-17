@@ -63,10 +63,11 @@ export function buildTableWidgetSkeleton(
   grid.append(tableHead);
 
   const tableBody = document.createElement("tbody");
+  // GFM 表格列数由表头行固定（表头与分隔行列数一致才会被识别为表格，见 GFM #199）：
+  // 正文行少列补空、多列忽略不显示，但源码仍完整保留在记录里、不因显示而丢字段（GFM #200）。
+  const columnCount = value.headerCells.length;
   value.bodyRows.forEach((row, rowIndex) => {
     const tr = document.createElement("tr");
-    // 列数以表头/正文/对齐三者最大值为准：正文行可能比表头短（GFM 允许省略尾随单元格）。
-    const columnCount = Math.max(value.headerCells.length, row.length, value.alignments.length);
     for (let colIndex = 0; colIndex < columnCount; colIndex += 1) {
       const cell = createEditableCell(
         document,

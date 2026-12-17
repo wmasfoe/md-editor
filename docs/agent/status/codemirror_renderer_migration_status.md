@@ -135,8 +135,8 @@ MDX 注入链路同步收口：renderer 定义最小查找接口 `MdxComponentLo
 
 ## M1-FM / S5-FM-only 自动化实现记录
 
-- `markdown-fidelity` 只识别 offset 0 的 closed/unterminated Frontmatter 并返回精确 opening/content/closing/raw 范围；它不依赖 YAML parser，也不承担渲染或诊断。
-- `editor` 直接依赖 `@lezer/yaml`。`frontmatter-yaml.ts` 产生不可变 token/diagnostic ranges，并对 EOF/空白解析错误做可见范围钳制与去重。
+- `markdown-fidelity` 的主入口保留原始围栏范围契约（offset 0 的 closed/unterminated 精确 opening/content/closing/raw 范围，不解析 YAML）；专用子入口 `@md-editor/markdown-fidelity/frontmatter` 负责语义判定（仅闭合、无错、带非空键的顶层映射是元数据），并复用 `@lezer/yaml`（2026-12-15 更新：此前语义判定与解析器在 editor 侧）。
+- `editor` 不再直接依赖 `@lezer/yaml`：`frontmatter-yaml.ts` 经 `/frontmatter` 子入口复用同一解析器，只把相对 content 的 token/diagnostic 换算为绝对偏移并补未闭合诊断。
 - `frontmatter-projection.ts` 只消费 range-index 中的 `frontmatter` record：opening fence 替换为 `Frontmatter` header Widget，closing fence 隐藏，YAML body 仍是同一 `.cm-content` 中的原始可编辑文本；fence ranges 同时进入 atomic/protected ranges。
 - panel 没有 `input`、`textarea`、嵌套 `.cm-editor` 或第二套 history/selection/IME 状态。YAML body 输入是普通 CM6 transaction，undo/redo 与 source mode 继续使用主 `EditorState`。
 - invalid YAML 显示 `YAML error` 并保留可编辑原文；unterminated top matter 显示 `Unterminated`，不降级成 HR/Setext。后置 `---`、相邻 HTML 和 MDX 不进入 Frontmatter 路径。

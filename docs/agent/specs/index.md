@@ -23,6 +23,7 @@
 - GFM 删除线与扩展自动链接规范（`~` / `~~` 删除线 #491–493、裸 `mailto:` / `xmpp:` 自动链接 #622–635、两引擎落点与已知分歧）： [gfm_inline_strikethrough_and_autolink_spec.md](./gfm_inline_strikethrough_and_autolink_spec.md)
 - 桌面端系统文件打开契约（文件关联与对话框扩展名、macOS 冷/热启动队列、Windows/Linux 新进程限制、未保存保护与安装包验收）： [desktop_system_file_open_spec.md](./desktop_system_file_open_spec.md)
 - 顶层正文 Enter 分段与段距折叠规范（Enter 写段落分隔、折承担结构分隔的第一条空行、折叠行不可停靠、紧跟新分段的一次 Backspace 反演与操作身份生命周期）： [prose_paragraph_enter_and_separator_spec.md](./prose_paragraph_enter_and_separator_spec.md)
+- Frontmatter 语义判定与编辑器 / 导出契约（原始围栏范围 API、`/frontmatter` 语义状态机、仅有效 keyed YAML 映射折叠/剥离、带 key 的无效 / 未闭合诊断与原文保留、增量索引切换）： [frontmatter_metadata_semantics.md](./frontmatter_metadata_semantics.md)
 
 ## 历史归档 (Archive)
 
@@ -55,6 +56,7 @@
 - 涉及单 / 双波浪号删除线（`~x~` / `~~x~~` / 3+ 不转换）、裸 `mailto:` / `xmpp:` 自动链接、
   `gfm-autolink.ts` 或 GFM §6.9 样例时，先读 GFM 删除线与扩展自动链接规范。
 - 涉及桌面文件关联、Tauri `RunEvent::Opened`、启动参数、原生待打开队列或系统打开文件的未保存保护时，先读桌面端系统文件打开契约。
+- 涉及文首 `---` 块、`findFrontmatterSourceRange` / `resolveFrontmatterMetadata`、Frontmatter 折叠面板、YAML 诊断或导出剥离时，先读 Frontmatter 语义判定与编辑器 / 导出契约。
 - 涉及早期 Milkdown / ProseMirror 历史问题排查时，可按需进入 [archive/index.md](./archive/index.md) 查阅归档规范。
 - 新增棘手问题时，优先放在本目录，并在本文件写清楚触发阅读的改动范围。
 
