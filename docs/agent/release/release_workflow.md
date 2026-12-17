@@ -11,6 +11,7 @@
   - 校验通过后创建或更新 GitHub Release；
   - stable 版本继续把产物同步到公开 `wmasfoe/homebrew-tap` Release，并同步 tap cask、安装脚本和应用内更新 manifest；
   - desktop 发布成功后，workflow 会通过 `pnpm release:site` 自动触发官网 changelog 发布。
+  - **不再随包携带本地推理运行时**：`llama-server` 与动态库由独立的 `release-local-ai-runtime.yml` 按需分发，用户开启本地推理后再下载，不会随桌面安装包静默分发。
 - **Web 发版（方案 A：Vercel CLI 预构建发布）**：
   - 核心入口为 `pnpm release:web`（`scripts/web/deploy-web.mjs`）；
   - `apps/web/vercel.json` 显式设置 `"git": { "deploymentEnabled": false }`，关闭 PR 合并与 push 触发的自动部署；
@@ -118,6 +119,88 @@ curl -s https://download.jiaqi.im/api/inkpoint/releases | head -c 400
 - 事故记录（2026-10-17）：旧查找只匹配 `*x64*.nsis.zip|*.zip` → Windows 自 0.12.x 起收不到应用内更新；
   （2026-11-08）Linux 签名早已生成但从未上传、也从未写入清单 → Linux 从未收到过应用内更新。
 
+## 本地推理运行时按需分发（Local AI Runtime）
+
+桌面安装包不再内置 llama.cpp 运行时（`llama-server` + 动态库 + `LICENSE.llama.cpp`），
+改为由独立 workflow 构建/签名/发布，App 在用户明确开启本地推理后再按需下载，
+下载源固定为 `https://download.jiaqi.im`（不向 UI 暴露任意第三方源）。
+
+### 发布物与公开契约
+
+- 清单：`https://download.jiaqi.im/inkpoint/ai/runtime/manifest.json`
+- 签名：`https://download.jiaqi.im/inkpoint/ai/runtime/manifest.json.sig`
+- 归档：`https://download.jiaqi.im/inkpoint/ai/runtime/<runtimeVersion>/<archiveName>`
+- R2 key 与公开路径一一对应：`inkpoint/ai/runtime/manifest.json`、`inkpoint/ai/runtime/manifest.json.sig`、
+  `inkpoint/ai/runtime/<runtimeVersion>/<archiveName>`。
+- `runtimeVersion` 默认 `llama-b9789-r1`（对应 llama.cpp tag 默认 `b9789`），格式 `^[a-z0-9][a-z0-9.-]*$`；
+  平台 key 固定为 `macos-aarch64`、`linux-x86_64`、`linux-aarch64`、`windows-x86_64`；
+  归档名 `<runtimeVersion>-<platformKey>.tar.gz`。
+- `manifest.json` 为 UTF-8 JSON：`schemaVersion: 1`、`runtimeVersion`、`llamaCppTag`、`cliContractVersion: 1`、
+  `platforms.<platformKey>`（`archive`、`url`、`sizeBytes`、`sha256`、`files[]`）。`files[].path` 是归档根目录相对路径（正斜杠），
+  归档条目必须正好是这些文件（全部在根目录，无目录项/额外文件/符号链接/硬链接）；
+  `executable: true` 只能标在各平台 `llama-server`（Windows 为 `llama-server.exe`）上，且必须包含 `LICENSE.llama.cpp`。
+- 清单与签名由既有共享 Tauri minisign 密钥签名：`TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`
+  （与 updater 同一把密钥，公钥即 `tauri.conf.json` 的 `plugins.updater.pubkey`）。
+  签名覆盖 `manifest.json` 的精确字节；`manifest.json.sig` 由 `tauri signer sign manifest.json` 产出。
+- 发布顺序：四个平台归档全部成功上传 R2 后，最后才上传 `manifest.json` 与 `manifest.json.sig`；
+  本地校验任一失败都不会进入上传步骤。归档不可变不 purge，`scripts/release/purge-download-cache.mjs` 仅 purge 清单与签名两个可变 URL。
+
+### 构建与发布流程
+
+- 唯一 workflow：`.github/workflows/release-local-ai-runtime.yml`（`workflow_dispatch` 输入 `runtime_version` 默认 `llama-b9789-r1`、
+  `llama_cpp_tag` 默认 `b9789`；与桌面端 `v*` tag / `release-desktop.yml` 完全解耦，权限 `contents: read`）。
+- 四个原生平台 job 并行构建并上传 artifact，均不设 `continue-on-error`，任一失败都不会发布：
+  - `macos-latest`（校验 `uname -m == arm64`）→ `build-local-ai-runtime.mjs --platform macos-aarch64`
+  - `ubuntu-22.04`（x86_64）→ `--platform linux-x86_64`
+  - `ubuntu-24.04-arm`（aarch64）→ `--platform linux-aarch64`
+  - `windows-latest`（AMD64）→ `--platform windows-x86_64`
+- `publish` job 跑在 `ubuntu-latest`，`needs` 全部四个构建 job：下载 artifact → 运行
+  `scripts/release/publish-local-ai-runtime.mjs` 校验四平台条目/归档完整性 → 组装确定性 `manifest.json` →
+  用 `pnpm --filter @md-editor/desktop exec tauri signer sign manifest.json` 生成签名 →
+  `npx wrangler r2 object put <bucket>/<key> --file ... --remote` 先上传四个归档、再上传清单与签名 → 触发 purge。
+  secrets 沿用桌面发版：`CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID`、`CLOUDFLARE_ZONE_ID`、`PURGE_TOKEN`、
+  `R2_BUCKET_NAME`（默认 `inkpoint-releases`）、`TAURI_SIGNING_PRIVATE_KEY`、`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`；
+  缺失或命令失败会直接让发布 job 失败（不静默跳过）。
+- 本地脚本用法：
+
+```bash
+# 在对应原生平台打包单个平台（默认当前 host；可用 --upstream-archive / --license-file 复用本地缓存）
+node scripts/release/build-local-ai-runtime.mjs --platform macos-aarch64 --output-dir dist-local-ai-runtime
+# 校验输入并生成 manifest.json（不签不上传）
+node scripts/release/publish-local-ai-runtime.mjs --input-dir runtime-artifacts --output-dir dist-local-ai-runtime-publish --dry-run
+```
+
+### 原生平台校验与安全约束
+
+- **确定性归档**：`scripts/release/local-ai-runtime-tar.mjs` 用纯 Node 写出固定 ustar 头 + gzip 的 `.tar.gz`
+  （条目按路径代码单元排序、mtime/uid/gid=0、server 0755 其余 0644、根目录扁平、无目录/符号链接/硬链接），
+  避免 Windows runner 路径/编码/时间戳差异，manifest 生成可复现；发布前会解包逐项比对 `files[].path/sizeBytes/sha256/executable` 与归档大小/SHA-256。
+- **macOS (`macos-aarch64`)**：只允许在 macOS arm64 原生 runner 构建；从上游归档解析 `llama-server` 的 `otool -L` 传递闭包，
+  只允许 `@rpath` / `@loader_path` / `@executable_path` 与系统库路径，符号链接解引用后以依赖引用名落盘。
+  打包前对 server 与所有 dylib 执行 `codesign --force --sign - --options runtime --entitlements apps/desktop/src-tauri/entitlements.plist`
+  并 `codesign --verify --strict`；签名后再次用 `otool -L` 校验闭包完整；清空 `DYLD_*` 且暂存目录 `chmod 555` 后执行
+  `llama-server --version` 与 `llama-server --list-devices`。
+- **Linux (`linux-x86_64` / `linux-aarch64`)**：只在对应原生架构 runner 构建；用 `readelf -d` / `objdump -p` 解析 DT_NEEDED 闭包，
+  并额外收入全部运行时 dlopen 的 `libggml-cpu-*.so` 后端库（不能只靠静态闭包遗漏）。
+  执行探针时自行把暂存目录前置到 `LD_LIBRARY_PATH`、目录只读后运行 `--version` 与 `--list-devices`；
+  用 `readelf -V` / `objdump -T` 扫描最高 GLIBC 符号版本并记录，超基线直接失败停止发布：
+  - `linux-x86_64` ≤ `GLIBC_2.35`（Ubuntu 22.04 基线）
+  - `linux-aarch64` ≤ `GLIBC_2.39`（Ubuntu 24.04 基线）
+- **Windows (`windows-x86_64`)**：纯 JS 解析 PE 导入表计算静态闭包，并收入全部 `ggml-cpu-*.dll` 动态后端 DLL；
+  仅允许 Windows 系统 DLL 与显式随包提供的 VC++ 运行库，不允许静默依赖宿主已安装的 VC++ 运行库。
+  上游 `llama-b*-bin-win-cpu-x64.zip` 的 DLL 依赖 `MSVCP140.dll` / `VCRUNTIME140.dll` / `VCRUNTIME140_1.dll`，
+  构建脚本默认从 runner 的 Visual C++ Redistributable（`Microsoft.VC*.CRT` 目录）收集这三个 DLL 一并打入归档（`--vc-runtime-mode bundle`）；
+  收集不到会失败退出（也可显式传 `--vc-runtime-dir`）。`vcRuntimeMode=system` 仅作为显式选项保留，会在日志记录宿主依赖。
+  在 Windows runner 上实际执行 `llama-server.exe --version` 与 `--list-devices` 验证 DLL 闭包。
+- 桌面 App 侧已移除随包 runtime：`apps/desktop/src-tauri/tauri.conf.json` 无 `externalBin`，
+  `tauri.macos.conf.json` 仅保留 QuickLook appex 映射与 entitlements；`apps/desktop/src-tauri/binaries/` 不再提交 llama 文件，
+  `prepare-llama-runtime.mjs` 已删除，`release-desktop.yml` / `build-desktop.yml` / `release-beta.yml` 均不再准备 llama sidecar 或设置相关 `LD_LIBRARY_PATH`。
+- Worker 侧新增路由（`infra/distribution-worker/src/router/routes/local-ai-runtime.ts`，注册早于旧目录/下载路由）：
+  `GET /inkpoint/ai/runtime/manifest.json` 与 `.sig` 读固定 R2 key 并短缓存（`max-age=60`，发版后 purge）；
+  `GET /inkpoint/ai/runtime/<version>/<archive>` 严格校验版本与已知平台归档名，只读 R2 同路径，返回 `application/gzip`、
+  不可变长缓存并支持 Range 206/416，缺失返回 404 JSON，不回源 GitHub、不代理任意 URL、不计入桌面下载统计；
+  前缀下非法路径直接 404，不会串到历史 `/:app/:version/:filename` 路由。
+
 ## CI 拓扑与并行策略
 
 两个入口 workflow 的分工与并行约束（改这里之前先读这一节，否则容易把已验证的工作重新串到关键路径上，
@@ -128,7 +211,7 @@ curl -s https://download.jiaqi.im/api/inkpoint/releases | head -c 400
 - 独立并行 job：`Lint & Format`、`Typecheck`、`Unit Tests`、`Rust Validation (macOS|Linux|Windows)`、`Release Script Tests (macOS)`、`Web Diagram E2E`、`Build Linux AppImage`。
 - 桌面端浏览器 E2E 是 PR CI 的最长链路（曾占单 job 12m27s 中的 9m29s），因此拆成 `Browser E2E (1..N/N)` 的 Playwright `--shard` 分片并行 job；
   分片由 `matrix.shard` 列表决定，`--shard=<n>/${{ strategy.job-total }}` 自动跟随，失败时上传 `playwright-report-shard-<n>`（含 trace）。
-- **PR CI 只有 2 个 macOS 槽位**：`Release Script Tests (macOS)`（只跑 `llama-runtime-bundle.test.mjs`，因为它依赖 `otool`/`codesign`）与
+- **PR CI 只有 2 个 macOS 槽位**：`Release Script Tests (macOS)`（只跑 `llama-runtime-bundle.test.mjs`，验证本地推理运行时打包契约、确定性归档 fixture、依赖闭包纯逻辑、桌面配置裁剪与独立 runtime workflow 门禁；不依赖仓库提交的二进制或真实下载，`otool`/`codesign`/只读探针等原生校验由 `release-local-ai-runtime.yml` 对应原生 job 执行）与
   `Rust Validation (macOS)`。其余 job 跑在 `ubuntu-latest`（`Build Linux AppImage` 用 `ubuntu-22.04`，
   `Rust Validation (Windows)` 用 `windows-latest`）。
   `ubuntu-24.04-arm` 只出现在 `release-desktop.yml` 的 Linux ARM64 构建里，PR CI 不用。
@@ -208,6 +291,11 @@ curl -s https://download.jiaqi.im/api/inkpoint/releases | head -c 400
 - `.github/workflows/release-web.yml`: `web-v*` tag 触发的 Web 端 GitHub Release 与部署工作流。
 - `.github/workflows/release-utools.yml`: uTools PR 构建产物和 `utools-v*` tag GitHub Release 工作流。
 - `.github/workflows/release-beta.yml`: `beta` 分支 push 触发的桌面端 beta 预发布构建入口。
+- `.github/workflows/release-local-ai-runtime.yml`: 本地推理运行时独立的四平台原生构建/签名/R2 发布 workflow（`workflow_dispatch`）。
+- `scripts/release/build-local-ai-runtime.mjs`: 单平台 llama.cpp 运行时最小闭包下载、原生校验（macOS 签名/闭包/只读探针、Linux GLIBC 基线、Windows PE 导入与 VC++ 运行库）与确定性 `.tar.gz`/平台 manifest 条目生成。
+- `scripts/release/publish-local-ai-runtime.mjs`: 四平台条目校验、确定性 `manifest.json` 组装、Tauri CLI 签名、按序上传 R2 与缓存 purge。
+- `scripts/release/local-ai-runtime-contract.mjs` / `local-ai-runtime-tar.mjs` / `local-ai-runtime-package.mjs`: 运行时 URL/R2 key/manifest 契约、确定性 tar.gz 读写校验、平台依赖闭包与探针环境纯逻辑。
+- `scripts/release/llama-runtime-bundle.test.mjs`: 运行时打包/分发契约回归测试（node 内置模块 + 合成 fixture，不依赖 committed 二进制或网络）。
 - `scripts/release/version-desktop.mjs`: 同步更新 desktop package、Tauri config、Cargo manifest 的版本号（root package 保持 `0.0.0` 容器占位），并更新 `apps/desktop/CHANGELOG.md`。
 - `scripts/release/publish-desktop.mjs`: 交互式桌面端发版编排脚本。
 - `scripts/release/version-web.mjs`: 更新 `apps/web/package.json` 与 `apps/web/CHANGELOG.md`。

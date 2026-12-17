@@ -21,6 +21,9 @@ export const PURGE_PATHS = [
   "/api/inkpoint/android/releases",
   "/api/inkpoint/desktop/releases",
   "/inkpoint/desktop/updater.json",
+  // 本地推理运行时清单与签名是短缓存可变对象，发版后必须主动失效；归档不可变不纳入 purge。
+  "/inkpoint/ai/runtime/manifest.json",
+  "/inkpoint/ai/runtime/manifest.json.sig",
 ];
 
 export function resolvePurgeUrls(domains = DEFAULT_DOMAINS, paths = PURGE_PATHS) {

@@ -1,0 +1,551 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import {
+  RUNTIME_LICENSE_FILE_NAME,
+  RUNTIME_PLATFORMS,
+  compareCodeUnits,
+} from "./local-ai-runtime-contract.mjs";
+import {
+  assertGlibcWithinBaseline,
+  assertNativeRuntimePlatform,
+  buildProbeEnv,
+  compareDottedVersions,
+  findVcRuntimeDllDirectory,
+  isAllowedLinuxSystemLibrary,
+  maxSymbolVersion,
+  parseElfNeededOutput,
+  parseElfVersionTokens,
+  parseMachODependencies,
+  parsePeImports,
+  prependEnvPath,
+  resolveHostPlatformKey,
+  resolveLinuxRuntimeFiles,
+  resolveMacRuntimeFiles,
+  resolveWindowsRuntimeFiles,
+  stageRuntimeFiles,
+} from "./local-ai-runtime-package.mjs";
+
+function makeTempDir(t, prefix = "inkpoint-local-ai-runtime-package-test-") {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  t.after(() => {
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  return directory;
+}
+
+function writeFile(directory, name, content = name) {
+  const filePath = path.join(directory, name);
+  fs.writeFileSync(filePath, content);
+  return filePath;
+}
+
+/** 生成最小 PE32+ 文件，带一个 .rdata 导入目录和给定 DLL 名列表，用于单测纯 JS 导入表解析器。 */
+function buildSyntheticPe(imports) {
+  const peOffset = 0x40;
+  const optionalOffset = peOffset + 24;
+  const optionalSize = 240;
+  const sectionOffset = optionalOffset + optionalSize;
+  const rawOffset = 0x200;
+  const rva = 0x1000;
+  const descriptorCount = imports.length + 1;
+  const namesStart = descriptorCount * 20;
+  const namesBytes = imports.reduce((sum, name) => sum + Buffer.byteLength(name) + 1, 0);
+  const rawSize = Math.max(0x400, namesStart + namesBytes);
+  const buffer = Buffer.alloc(rawOffset + rawSize, 0);
+
+  buffer.write("MZ", 0, "ascii");
+  buffer.writeUInt32LE(peOffset, 0x3c);
+  buffer.write("PE\0\0", peOffset, "latin1");
+  const coff = peOffset + 4;
+  buffer.writeUInt16LE(0x8664, coff);
+  buffer.writeUInt16LE(1, coff + 2);
+  buffer.writeUInt16LE(optionalSize, coff + 16);
+  buffer.writeUInt16LE(0x22, coff + 18);
+  buffer.writeUInt16LE(0x20b, optionalOffset);
+  buffer.writeUInt32LE(16, optionalOffset + 108);
+  buffer.writeUInt32LE(rva, optionalOffset + 112 + 8);
+  buffer.writeUInt32LE(0x100, optionalOffset + 112 + 12);
+  buffer.write(".rdata", sectionOffset, "ascii");
+  buffer.writeUInt32LE(rawSize, sectionOffset + 8);
+  buffer.writeUInt32LE(rva, sectionOffset + 12);
+  buffer.writeUInt32LE(rawSize, sectionOffset + 16);
+  buffer.writeUInt32LE(rawOffset, sectionOffset + 20);
+
+  let nameOffset = namesStart;
+  for (const [index, name] of imports.entries()) {
+    const descriptor = rawOffset + index * 20;
+    buffer.writeUInt32LE(1, descriptor);
+    buffer.writeUInt32LE(rva + nameOffset, descriptor + 12);
+    buffer.writeUInt32LE(1, descriptor + 16);
+    buffer.write(name, rawOffset + nameOffset, "latin1");
+    nameOffset += Buffer.byteLength(name) + 1;
+  }
+  return buffer;
+}
+
+test("host platform mapping and native platform assertion are strict", () => {
+  assert.equal(resolveHostPlatformKey("darwin", "arm64"), "macos-aarch64");
+  assert.equal(resolveHostPlatformKey("linux", "x64"), "linux-x86_64");
+  assert.equal(resolveHostPlatformKey("linux", "x86_64"), "linux-x86_64");
+  assert.equal(resolveHostPlatformKey("linux", "arm64"), "linux-aarch64");
+  assert.equal(resolveHostPlatformKey("win32", "x64"), "windows-x86_64");
+  assert.throws(() => resolveHostPlatformKey("darwin", "x64"), /Unsupported host platform/u);
+  assert.throws(() => resolveHostPlatformKey("linux", "ia32"), /Unsupported host platform/u);
+
+  assert.equal(
+    assertNativeRuntimePlatform("macos-aarch64", { platform: "darwin", arch: "arm64" }).serverName,
+    "llama-server",
+  );
+  assert.equal(
+    assertNativeRuntimePlatform("windows-x86_64", { platform: "win32", arch: "x64" }).serverName,
+    "llama-server.exe",
+  );
+  assert.throws(
+    () => assertNativeRuntimePlatform("macos-aarch64", { platform: "linux", arch: "x64" }),
+    /must be built on its native darwin\/arm64 runner/u,
+  );
+  assert.throws(
+    () => assertNativeRuntimePlatform("linux-aarch64", { platform: "linux", arch: "x64" }),
+    /must be built on its native linux\/arm64 runner/u,
+  );
+});
+
+test("probe environment strips DYLD_* and prepends LD_LIBRARY_PATH without breaking existing entries", () => {
+  assert.equal(prependEnvPath(undefined, "/tmp/stage", ":"), "/tmp/stage");
+  assert.equal(prependEnvPath("", "/tmp/stage", ":"), "/tmp/stage");
+  assert.equal(prependEnvPath("/tmp/stage", "/tmp/stage", ":"), "/tmp/stage");
+  assert.equal(
+    prependEnvPath("/opt/existing:/tmp/stage", "/tmp/stage", ":"),
+    "/opt/existing:/tmp/stage",
+  );
+  assert.equal(prependEnvPath("/opt/a", "/tmp/stage", ":"), "/tmp/stage:/opt/a");
+
+  const linuxEnv = buildProbeEnv({
+    platformKey: "linux-x86_64",
+    stagingDir: "/tmp/stage",
+    delimiter: ":",
+    baseEnv: {
+      PATH: "/usr/bin",
+      DYLD_INSERT_LIBRARIES: "/evil.dylib",
+      DYLD_LIBRARY_PATH: "/evil",
+      LD_LIBRARY_PATH: "/opt/existing",
+    },
+  });
+  assert.equal(linuxEnv.PATH, "/usr/bin");
+  assert.equal(linuxEnv.LD_LIBRARY_PATH, "/tmp/stage:/opt/existing");
+  assert.equal(
+    Object.keys(linuxEnv).some((key) => key.startsWith("DYLD_")),
+    false,
+  );
+
+  const macEnv = buildProbeEnv({
+    platformKey: "macos-aarch64",
+    stagingDir: "/tmp/stage",
+    baseEnv: { PATH: "/usr/bin", DYLD_FALLBACK_LIBRARY_PATH: "/evil" },
+  });
+  assert.equal(
+    Object.keys(macEnv).some((key) => key.startsWith("DYLD_")),
+    false,
+  );
+  assert.equal("LD_LIBRARY_PATH" in macEnv, false);
+});
+
+test("macOS otool parsing and transitive closure resolution enforce flat @rpath closure", (t) => {
+  const otoolOutput = [
+    "/tmp/llama-server:",
+    "\t@rpath/liba.dylib (compatibility version 0.0.0, current version 0.0.0)",
+    "\t@rpath/libtmd.0.dylib (compatibility version 0.0.0, current version 0.0.0)",
+    "\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1356.0.0)",
+    "\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5026.5.4)",
+  ].join("\n");
+  assert.deepEqual(parseMachODependencies(otoolOutput), [
+    "@rpath/liba.dylib",
+    "@rpath/libtmd.0.dylib",
+    "/usr/lib/libSystem.B.dylib",
+    "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation",
+  ]);
+
+  const root = makeTempDir(t);
+  const upstreamDir = path.join(root, "upstream");
+  fs.mkdirSync(upstreamDir);
+  writeFile(upstreamDir, "llama-server");
+  writeFile(upstreamDir, "liba.dylib");
+  writeFile(upstreamDir, "libb.dylib");
+  writeFile(upstreamDir, "unused.dylib");
+  const deps = {
+    "llama-server": [
+      "@rpath/liba.dylib",
+      "@rpath/liba.dylib",
+      "/usr/lib/libSystem.B.dylib",
+      "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation",
+    ],
+    "liba.dylib": ["@rpath/liba.dylib", "@rpath/libb.dylib"],
+    "libb.dylib": ["@rpath/libb.dylib", "/usr/lib/libc++.1.dylib"],
+  };
+  const resolved = resolveMacRuntimeFiles({
+    upstreamDir,
+    readDependencies: (sourcePath) => deps[path.basename(sourcePath)] ?? [],
+  });
+  assert.deepEqual(
+    resolved.map((file) => file.name),
+    ["liba.dylib", "libb.dylib", "llama-server"],
+  );
+  assert.equal(
+    resolved.find((file) => file.name === "unused.dylib"),
+    undefined,
+  );
+
+  assert.throws(
+    () =>
+      resolveMacRuntimeFiles({
+        upstreamDir,
+        readDependencies: () => ["@rpath/libmissing.dylib"],
+      }),
+    /Missing macOS runtime dependency/u,
+  );
+  assert.throws(
+    () =>
+      resolveMacRuntimeFiles({
+        upstreamDir,
+        readDependencies: () => ["/opt/homebrew/lib/libfoo.dylib"],
+      }),
+    /Unsupported non-system macOS dependency/u,
+  );
+  assert.throws(
+    () =>
+      resolveMacRuntimeFiles({
+        upstreamDir,
+        readDependencies: () => ["@rpath/nested/liba.dylib"],
+      }),
+    /Nested macOS runtime dependency/u,
+  );
+});
+
+test("Linux DT_NEEDED parsing and closure include dynamic ggml-cpu backend libraries", (t) => {
+  const readelfOutput = [
+    "0x0000000000000001 (NEEDED)             Shared library: [libllama-server-impl.so]",
+    "0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]",
+    "0x0000000000000001 (NEEDED)             Shared library: [libllama-server-impl.so]",
+  ].join("\n");
+  assert.deepEqual(parseElfNeededOutput(readelfOutput), ["libc.so.6", "libllama-server-impl.so"]);
+  const objdumpOutput = ["  NEEDED       libllama-so.so", "  NEEDED       libc.so.6"].join("\n");
+  assert.deepEqual(parseElfNeededOutput(objdumpOutput), ["libc.so.6", "libllama-so.so"]);
+  assert.equal(isAllowedLinuxSystemLibrary("libssl.so.3"), true);
+  assert.equal(isAllowedLinuxSystemLibrary("ld-linux-x86-64.so.2"), true);
+  assert.equal(isAllowedLinuxSystemLibrary("libweird.so.1"), false);
+
+  const upstreamDir = makeTempDir(t);
+  for (const name of [
+    "llama-server",
+    "libllama-server-impl.so",
+    "libllama.so.0",
+    "libggml-base.so.0",
+    "libggml-cpu-x64.so",
+    "libggml-cpu-haswell.so",
+    "libunused.so.1",
+  ]) {
+    writeFile(upstreamDir, name);
+  }
+  const needed = {
+    "llama-server": ["libllama-server-impl.so", "libc.so.6", "libstdc++.so.6"],
+    "libllama-server-impl.so": ["libllama.so.0", "libggml-base.so.0", "libssl.so.3"],
+    "libllama.so.0": ["libggml-base.so.0", "libm.so.6"],
+    "libggml-base.so.0": ["libgomp.so.1"],
+    "libggml-cpu-x64.so": ["libggml-base.so.0", "libgcc_s.so.1"],
+    "libggml-cpu-haswell.so": ["libggml-base.so.1", "libgomp.so.1"],
+  };
+  // 修正 haswell 对 base.so.0 的依赖，确保所有动态后端也能完成闭包校验。
+  needed["libggml-cpu-haswell.so"] = ["libggml-base.so.0", "libgomp.so.1"];
+  const resolved = resolveLinuxRuntimeFiles({
+    upstreamDir,
+    readNeeded: (sourcePath) => needed[path.basename(sourcePath)] ?? [],
+  });
+  assert.deepEqual(
+    resolved.map((file) => file.name),
+    [
+      "libggml-base.so.0",
+      "libggml-cpu-haswell.so",
+      "libggml-cpu-x64.so",
+      "libllama-server-impl.so",
+      "libllama.so.0",
+      "llama-server",
+    ],
+  );
+
+  assert.throws(
+    () =>
+      resolveLinuxRuntimeFiles({
+        upstreamDir,
+        readNeeded: () => ["libweird.so.1"],
+      }),
+    /Unsupported non-system Linux dependency libweird\.so\.1/u,
+  );
+});
+
+test("ELF version token parsing and GLIBC baselines enforce x64 2.35 / arm64 2.39", () => {
+  const readelfVersionOutput = [
+    "Version needs section '.gnu.version_r' contains 2 entries:",
+    "  0x0010:   Name: GLIBC_2.34  Flags: none  Version: 5",
+    "  0x0010:   Name: GLIBC_2.2.5  Flags: none  Version: 3",
+    "  0x0010:   Name: GLIBCXX_3.4.30  Flags: none  Version: 4",
+    "  0x0010:   Name: GOMP_4.5  Flags: none  Version: 2",
+  ].join("\n");
+  const tokens = parseElfVersionTokens(readelfVersionOutput);
+  assert.deepEqual([...tokens.glibc].toSorted(compareCodeUnits), ["GLIBC_2.2.5", "GLIBC_2.34"]);
+  assert.deepEqual([...tokens.glibcxx], ["GLIBCXX_3.4.30"]);
+  assert.deepEqual([...tokens.gomp], ["GOMP_4.5"]);
+  assert.equal(maxSymbolVersion(tokens.glibc, "GLIBC_"), "2.34");
+  assert.equal(maxSymbolVersion(tokens.glibcxx, "GLIBCXX_"), "3.4.30");
+
+  const objdumpTokens = parseElfVersionTokens(
+    "0000000000000000      DF *UND* 0000000000000000  (GLIBC_2.38) memcpy\n",
+  );
+  assert.equal(maxSymbolVersion(objdumpTokens.glibc, "GLIBC_"), "2.38");
+
+  assert.equal(compareDottedVersions("2.34", "2.35"), -1);
+  assert.equal(compareDottedVersions("2.38", "2.39"), -1);
+  assert.equal(compareDottedVersions("2.9", "2.34"), -1);
+  assert.equal(compareDottedVersions("2.34", "2.34.0"), 0);
+  assert.throws(() => compareDottedVersions("x.y", "2.34"), /Invalid version string/u);
+
+  const x64Ok = assertGlibcWithinBaseline({
+    platformKey: "linux-x86_64",
+    glibcTokens: new Set(["GLIBC_2.34", "GLIBC_2.17"]),
+  });
+  assert.deepEqual(x64Ok, { maxGlibc: "2.34", baseline: "2.35" });
+  assert.throws(
+    () =>
+      assertGlibcWithinBaseline({
+        platformKey: "linux-x86_64",
+        glibcTokens: new Set(["GLIBC_2.36"]),
+      }),
+    /Linux GLIBC baseline exceeded for linux-x86_64/u,
+  );
+  assert.deepEqual(
+    assertGlibcWithinBaseline({
+      platformKey: "linux-aarch64",
+      glibcTokens: new Set(["GLIBC_2.38"]),
+    }),
+    { maxGlibc: "2.38", baseline: "2.39" },
+  );
+  assert.throws(
+    () =>
+      assertGlibcWithinBaseline({
+        platformKey: "linux-aarch64",
+        glibcTokens: new Set(["GLIBC_2.40"]),
+      }),
+    /Linux GLIBC baseline exceeded for linux-aarch64/u,
+  );
+  assert.throws(
+    () =>
+      assertGlibcWithinBaseline({
+        platformKey: "linux-x86_64",
+        glibcTokens: new Set(),
+      }),
+    /No GLIBC symbol versions found/u,
+  );
+  assert.throws(
+    () =>
+      assertGlibcWithinBaseline({
+        platformKey: "macos-aarch64",
+        glibcTokens: new Set(["GLIBC_2.34"]),
+      }),
+    /no Linux GLIBC baseline configured/u,
+  );
+});
+
+test("pure JS PE import parser reads PE32+ import directories and rejects malformed files", () => {
+  const buffer = buildSyntheticPe(["KERNEL32.dll", "MSVCP140.dll", "vcruntime140.dll"]);
+  assert.deepEqual(parsePeImports(buffer), ["kernel32.dll", "msvcp140.dll", "vcruntime140.dll"]);
+  const emptyBuffer = buildSyntheticPe([]);
+  assert.deepEqual(parsePeImports(emptyBuffer), []);
+
+  assert.throws(() => parsePeImports(Buffer.alloc(8)), /out-of-bounds DOS header/u);
+  const badMx = Buffer.from(buffer);
+  badMx.writeUInt16LE(0, 0);
+  assert.throws(() => parsePeImports(badMx), /missing MZ header/u);
+  const truncated = buffer.subarray(0, 0x80);
+  assert.throws(() => parsePeImports(truncated), /Malformed PE file/u);
+});
+
+test("Windows closure bundles dynamic ggml-cpu DLLs and VC++ runtime DLLs when required", (t) => {
+  const root = makeTempDir(t);
+  const upstreamDir = path.join(root, "upstream");
+  const vcRuntimeDir = path.join(root, "vs-redist", "x64", "Microsoft.VC143.CRT");
+  fs.mkdirSync(upstreamDir, { recursive: true });
+  fs.mkdirSync(vcRuntimeDir, { recursive: true });
+  for (const name of [
+    "llama-server.exe",
+    "llama-server-impl.dll",
+    "ggml-base.dll",
+    "ggml.dll",
+    "libomp140.x86_64.dll",
+    "ggml-cpu-haswell.dll",
+    "ggml-cpu-x64.dll",
+    "unused-cli-impl.dll",
+  ]) {
+    writeFile(upstreamDir, name);
+  }
+  for (const name of ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"]) {
+    writeFile(vcRuntimeDir, name);
+  }
+  const imports = {
+    "llama-server.exe": ["KERNEL32.dll", "VCRUNTIME140.dll", "llama-server-impl.dll"],
+    "llama-server-impl.dll": [
+      "MSVCP140.dll",
+      "VCRUNTIME140.dll",
+      "VCRUNTIME140_1.dll",
+      "ggml-base.dll",
+      "ggml.dll",
+      "KERNEL32.dll",
+      "api-ms-win-crt-runtime-l1-1-0.dll",
+    ],
+    "ggml-base.dll": ["VCRUNTIME140.dll", "libomp140.x86_64.dll", "PSAPI.DLL"],
+    "ggml.dll": ["ggml-base.dll", "VCRUNTIME140.dll"],
+    "libomp140.x86_64.dll": ["VCRUNTIME140.dll", "VCRUNTIME140_1.dll"],
+    "ggml-cpu-haswell.dll": ["ggml-base.dll", "VCRUNTIME140.dll", "libomp140.x86_64.dll"],
+    "ggml-cpu-x64.dll": ["ggml-base.dll", "VCRUNTIME140.dll", "libomp140.x86_64.dll"],
+  };
+  const readImports = (sourcePath) => imports[path.basename(sourcePath)] ?? [];
+
+  const bundled = resolveWindowsRuntimeFiles({
+    upstreamDir,
+    readImports,
+    vcRuntimeMode: "bundle",
+    vcRuntimeDir,
+  });
+  assert.deepEqual(
+    bundled.files.map((file) => file.name),
+    [
+      "ggml-base.dll",
+      "ggml-cpu-haswell.dll",
+      "ggml-cpu-x64.dll",
+      "ggml.dll",
+      "libomp140.x86_64.dll",
+      "llama-server-impl.dll",
+      "llama-server.exe",
+      "msvcp140.dll",
+      "vcruntime140.dll",
+      "vcruntime140_1.dll",
+    ],
+  );
+  assert.deepEqual(bundled.bundledVcRuntimeDlls, [
+    "msvcp140.dll",
+    "vcruntime140.dll",
+    "vcruntime140_1.dll",
+  ]);
+  assert.deepEqual(bundled.systemVcRuntimeDlls, []);
+  assert.deepEqual(bundled.systemDependencies, ["kernel32.dll", "psapi.dll"]);
+  assert.equal(
+    bundled.files.some((file) => file.name === "unused-cli-impl.dll"),
+    false,
+  );
+
+  const systemMode = resolveWindowsRuntimeFiles({
+    upstreamDir,
+    readImports,
+    vcRuntimeMode: "system",
+  });
+  assert.equal(
+    systemMode.files.some((file) => /vcruntime|msvcp/iu.test(file.name)),
+    false,
+  );
+  assert.deepEqual(systemMode.systemVcRuntimeDlls, [
+    "msvcp140.dll",
+    "vcruntime140.dll",
+    "vcruntime140_1.dll",
+  ]);
+  assert.deepEqual(systemMode.bundledVcRuntimeDlls, []);
+
+  assert.throws(
+    () =>
+      resolveWindowsRuntimeFiles({
+        upstreamDir,
+        readImports,
+        vcRuntimeMode: "bundle",
+        vcRuntimeDir: undefined,
+      }),
+    /Missing VC\+\+ runtime DLL/u,
+  );
+
+  const unknownRoot = path.join(root, "unknown");
+  fs.mkdirSync(unknownRoot);
+  writeFile(unknownRoot, "llama-server.exe");
+  assert.throws(
+    () =>
+      resolveWindowsRuntimeFiles({
+        upstreamDir: unknownRoot,
+        readImports: () => ["KERNEL32.dll", "libunknown.dll"],
+        vcRuntimeMode: "system",
+      }),
+    /Unsupported non-system Windows DLL dependency libunknown\.dll/u,
+  );
+  assert.throws(
+    () =>
+      resolveWindowsRuntimeFiles({
+        upstreamDir: unknownRoot,
+        readImports: () => ["KERNEL32.dll"],
+        vcRuntimeMode: "invalid",
+      }),
+    /Invalid vcRuntimeMode/u,
+  );
+
+  assert.equal(findVcRuntimeDllDirectory(path.join(root, "vs-redist")), vcRuntimeDir);
+  assert.equal(findVcRuntimeDllDirectory(path.join(root, "missing")), null);
+  fs.rmSync(path.join(vcRuntimeDir, "vcruntime140_1.dll"));
+  assert.equal(findVcRuntimeDllDirectory(path.join(root, "vs-redist")), null);
+});
+
+test("stageRuntimeFiles copies regular files with deterministic modes and license", (t) => {
+  const root = makeTempDir(t);
+  const sourceDir = path.join(root, "source");
+  fs.mkdirSync(sourceDir);
+  const serverPath = writeFile(sourceDir, "llama-server", "server");
+  const libPath = writeFile(sourceDir, "libllama.0.dylib", "lib");
+  const licensePath = writeFile(sourceDir, "LICENSE", "MIT License\nPermission is hereby granted");
+  const stagingDir = path.join(root, "staged");
+
+  const staged = stageRuntimeFiles({
+    files: [
+      { name: "llama-server", sourcePath: serverPath },
+      { name: "libllama.0.dylib", sourcePath: libPath },
+    ],
+    stagingDir,
+    serverName: "llama-server",
+    licenseSourcePath: licensePath,
+  });
+  assert.deepEqual(staged.files, [RUNTIME_LICENSE_FILE_NAME, "libllama.0.dylib", "llama-server"]);
+  assert.deepEqual([...staged.executablePaths], ["llama-server"]);
+  assert.equal(fs.statSync(path.join(stagingDir, "llama-server")).mode & 0o777, 0o755);
+  assert.equal(fs.statSync(path.join(stagingDir, "libllama.0.dylib")).mode & 0o777, 0o644);
+  assert.equal(fs.statSync(path.join(stagingDir, RUNTIME_LICENSE_FILE_NAME)).mode & 0o777, 0o644);
+  assert.equal(
+    fs.readFileSync(path.join(stagingDir, RUNTIME_LICENSE_FILE_NAME), "utf8"),
+    "MIT License\nPermission is hereby granted",
+  );
+
+  assert.throws(
+    () =>
+      stageRuntimeFiles({
+        files: [{ name: "libllama.0.dylib", sourcePath: libPath }],
+        stagingDir: path.join(root, "missing-server"),
+        serverName: "llama-server",
+        licenseSourcePath: licensePath,
+      }),
+    /missing llama-server/u,
+  );
+  assert.throws(
+    () =>
+      stageRuntimeFiles({
+        files: [{ name: "llama-server", sourcePath: serverPath }],
+        stagingDir: path.join(root, "missing-license"),
+        serverName: "llama-server",
+        licenseSourcePath: path.join(root, "does-not-exist"),
+      }),
+    /LICENSE\.llama\.cpp source is required/u,
+  );
+  assert.equal(RUNTIME_PLATFORMS["windows-x86_64"].serverName, "llama-server.exe");
+});

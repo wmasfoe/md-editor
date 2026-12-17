@@ -36,7 +36,6 @@
   "bundle": {
     "active": true,
     "targets": "all",
-    "externalBin": ["binaries/llama-server"],
     "resources": [],
     "category": "Productivity",
     "copyright": "Copyright © 2026 Inkpoint Contributors",

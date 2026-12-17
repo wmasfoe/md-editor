@@ -16,6 +16,8 @@ Installers are served from the same domain as the manifests that list them, so a
 | `/<app>/android/latest` | The latest published Android APK |
 | `/<app>/ios/latest` | The latest published unsigned iOS IPA, when `version.json` has an iOS entry |
 | `/<app>/<version>/<file>` | A specific file from a specific version |
+| `/inkpoint/ai/runtime/manifest.json`, `manifest.json.sig` | Local AI runtime manifest and its Tauri minisign signature (short cache, purged on release) |
+| `/inkpoint/ai/runtime/<version>/<version>-<platform>.tar.gz` | Immutable local AI runtime archive (Range supported, `application/gzip`); platforms: `macos-aarch64`, `linux-x86_64`, `linux-aarch64`, `windows-x86_64` |
 | `/api/<app>/version.json` | The latest version of each platform |
 | `/api/<app>/releases` | The full release history, with `/api/<app>/android/releases` and similar per-platform lists |
 | `/<app>/`, `/<app>/<platform>/`, `/releases` | A plain directory-style index of versions |
@@ -34,13 +36,15 @@ The version history tries three sources in order, so the page still works when o
 
 After a release uploads new files, CI calls `POST /api/purge-cache` and the Cloudflare purge API, so the new version appears at once. Downloads are counted in a D1 database (`DOWNLOAD_ANALYTICS`, see `migrations/`).
 
+The local AI runtime is released independently by `.github/workflows/release-local-ai-runtime.yml`. Its routes only read fixed keys under `inkpoint/ai/runtime/` in R2, never proxy GitHub or arbitrary URLs, and do not write desktop download analytics. Runtime archives are immutable; only `manifest.json` / `manifest.json.sig` are included in `scripts/release/purge-download-cache.mjs`.
+
 ## Layout
 
 ```
 infra/distribution-worker/
 ├── src/
 │   ├── index.ts                   # Worker entry
-│   ├── router.ts, router/         # route matching: system, catalog, latest-artifacts, manifest-api
+│   ├── router.ts, router/         # route matching: local-ai-runtime, system, catalog, latest-artifacts, manifest-api
 │   ├── distribution/              # GitHub release and asset handling, streaming responses
 │   ├── releases/                  # building the release list, version comparison
 │   ├── portal.ts                  # the directory-style HTML index

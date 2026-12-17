@@ -155,9 +155,6 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Prepare llama runtime sidecar
-        run: node scripts/release/prepare-llama-runtime.mjs --target x86_64-unknown-linux-gnu
-
       - name: Build workspace packages
         run: pnpm -r --sort build
 
@@ -165,7 +162,6 @@ jobs:
         env:
           NO_STRIP: "true"
           APPIMAGE_EXTRACT_AND_RUN: "1"
-          LD_LIBRARY_PATH: "${{ github.workspace }}/apps/desktop/src-tauri/binaries"
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
           SENTRY_ORG: ${{ vars.SENTRY_ORG }}
           SENTRY_PROJECT: ${{ vars.SENTRY_PROJECT }}
@@ -212,9 +208,6 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
-
-      - name: Prepare llama runtime sidecar
-        run: node scripts/release/prepare-llama-runtime.mjs --target x86_64-pc-windows-msvc
 
       - name: Build workspace packages
         run: pnpm -r --sort build
