@@ -2211,11 +2211,12 @@ describe("Tab 引文内 math_block / directive_container 边界与源码映射",
         htmlMatchesPlain: true,
       },
       {
-        // 链接定义 token 在 AST 中按 paragraph 输出，公开 raw 同样需映回作者源码
+        // CommonMark §4.7：链接引用定义是文档级元数据，#368 起 AST 不再产出 `def`/
+        // `paragraph` token，因此同 chunk 后续块列表为空（普通引文基线与 Tab 前缀一致）。
         name: "链接定义",
         body: ["", "[ref]: /url"],
-        expected: [{ type: "paragraph", raw: "[ref]: /url" }],
-        expectedWithTab: [{ type: "paragraph", raw: "\t[ref]: /url" }],
+        expected: [],
+        expectedWithTab: [],
         htmlMatchesPlain: true,
       },
       {

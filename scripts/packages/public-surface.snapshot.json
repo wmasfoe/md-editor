@@ -1224,6 +1224,58 @@
         }
       ]
     },
+    "@md-editor/markdown-fidelity/frontmatter": {
+      "budget": {
+        "total": 11,
+        "values": 4
+      },
+      "exports": [
+        {
+          "name": "analyzeFrontmatterYamlContent",
+          "kind": "value"
+        },
+        {
+          "name": "FrontmatterDecisionRange",
+          "kind": "type"
+        },
+        {
+          "name": "FrontmatterMetadataResolution",
+          "kind": "type"
+        },
+        {
+          "name": "FrontmatterMetadataStatus",
+          "kind": "type"
+        },
+        {
+          "name": "FrontmatterYamlContentAnalysis",
+          "kind": "type"
+        },
+        {
+          "name": "FrontmatterYamlDiagnostic",
+          "kind": "type"
+        },
+        {
+          "name": "FrontmatterYamlToken",
+          "kind": "type"
+        },
+        {
+          "name": "FrontmatterYamlTokenKind",
+          "kind": "type"
+        },
+        {
+          "name": "getFrontmatterDecisionRange",
+          "kind": "value"
+        },
+        {
+          "name": "isFrontmatterMetadata",
+          "kind": "value"
+        },
+        {
+          "name": "resolveFrontmatterMetadata",
+          "kind": "value"
+        }
+      ]
+    },
     "@md-editor/plugin-host": {
       "budget": {
         "total": 11,
@@ -1685,6 +1737,86 @@
         {
           "name": "slugifyHeading",
           "kind": "value"
+        }
+      ]
+    },
+    "@md-editor/shared/html-entities": {
+      "budget": {
+        "total": 2,
+        "values": 2
+      },
+      "exports": [
+        {
+          "name": "decodeHtmlAttributeValue",
+          "kind": "value"
+        },
+        {
+          "name": "decodeMarkdownEntities",
+          "kind": "value"
+        }
+      ]
+    },
+    "@md-editor/shared/html-safety": {
+      "budget": {
+        "total": 14,
+        "values": 13
+      },
+      "exports": [
+        {
+          "name": "ALLOWED_HTML_ATTRS",
+          "kind": "value"
+        },
+        {
+          "name": "ALLOWED_HTML_TAGS",
+          "kind": "value"
+        },
+        {
+          "name": "ALLOWED_IMAGE_PROTOCOLS",
+          "kind": "value"
+        },
+        {
+          "name": "ALLOWED_LINK_PROTOCOLS",
+          "kind": "value"
+        },
+        {
+          "name": "allowedHtmlAttrsFor",
+          "kind": "value"
+        },
+        {
+          "name": "decideSafeUrlAttribute",
+          "kind": "value"
+        },
+        {
+          "name": "DENIED_HTML_ATTR_PREFIXES",
+          "kind": "value"
+        },
+        {
+          "name": "DENIED_HTML_ATTRS",
+          "kind": "value"
+        },
+        {
+          "name": "isAllowedDataImage",
+          "kind": "value"
+        },
+        {
+          "name": "isAllowedHtmlTag",
+          "kind": "value"
+        },
+        {
+          "name": "isAllowedImageSrc",
+          "kind": "value"
+        },
+        {
+          "name": "isAllowedLinkProtocol",
+          "kind": "value"
+        },
+        {
+          "name": "isDeniedHtmlAttr",
+          "kind": "value"
+        },
+        {
+          "name": "SafeUrlAttributeDecision",
+          "kind": "type"
         }
       ]
     },

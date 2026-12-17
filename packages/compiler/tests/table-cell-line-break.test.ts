@@ -221,10 +221,12 @@ describe("表格单元格换行：默认渲染器输出", () => {
     expect(escaped).toContain("<td>a&lt;br&gt;b</td>");
     expect(escaped).not.toContain("<br />");
 
+    // 实体在语义层只解一次：`&lt;br&gt;` 是**文本** `<br>`，不是内联 HTML token，
+    // 因此输出仍是转义后的字面 `&lt;br&gt;`（不会变成换行，也不再出现旧的二次转义）。
     const entity = renderStaticHtml(tableWithCell("&lt;br&gt;"), {
       includeMarkers: false,
     }).html;
-    expect(entity).toContain("<td>&amp;lt;br&amp;gt;</td>");
+    expect(entity).toContain("<td>&lt;br&gt;</td>");
     expect(entity).not.toContain("<br />");
   });
 

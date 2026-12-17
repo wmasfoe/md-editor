@@ -4,7 +4,7 @@ import { markdownRangeIndexField } from "../../../markdown/range-index.ts";
 import { clearWysiwygAtomSelectionEffect } from "../../state/types.ts";
 import type { TableCellAddress } from "../../editing/table-editing.ts";
 import type { TableGridValue } from "./table-widget.ts";
-import { cssEscape } from "./dom.ts";
+import { activateCellEditor, cssEscape } from "./dom.ts";
 
 /** 最近一次退出编辑的单元格地址（按 recordId 记忆），供 Tab/Enter 重新进入。 */
 export const lastEditingCellByRecordId = new Map<string, TableCellAddress>();
@@ -34,6 +34,7 @@ export function focusTableCellForRecord(view: EditorView, recordId: string): HTM
     return null;
   }
   const editor = target.querySelector?.<HTMLElement>(".cm-md-table-widget__cell-editor") ?? target;
+  activateCellEditor(editor);
   editor.focus?.();
   selectElementContents(editor);
   return target;
@@ -97,6 +98,7 @@ export function moveCellFocus(
   const next = cells[nextIndex];
   if (next) {
     const editor = next.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor") ?? next;
+    activateCellEditor(editor);
     editor.focus();
     selectElementContents(editor);
   }

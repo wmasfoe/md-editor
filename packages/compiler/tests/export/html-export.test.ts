@@ -37,6 +37,37 @@ describe("html-export", () => {
     expect(result.linkedHtml).toContain("<!doctype html>");
   });
 
+  it("resolves relative, POSIX and Windows drive image paths through resolveImageDataUrl", async () => {
+    const markdown = [
+      "![rel](./assets/logo.png)",
+      "",
+      "![posix](/tmp/a.png)",
+      "",
+      "![win1](C:/Users/me/a.png)",
+      "",
+      "![win2](C:\\Users\\me\\b.png)",
+      "",
+    ].join("\n");
+    const resolved: string[] = [];
+    const result = await exportDocumentHtml(markdown, {
+      resolveImageDataUrl: async (src) => {
+        resolved.push(src);
+        return "data:image/png;base64,QQ==";
+      },
+    });
+    expect(resolved).toEqual([
+      "./assets/logo.png",
+      "/tmp/a.png",
+      "C:/Users/me/a.png",
+      "C:\\Users\\me\\b.png",
+    ]);
+    expect(result.standaloneHtml).toContain('src="data:image/png;base64,QQ=="');
+    expect(result.standaloneHtml).not.toContain("C:/Users/me/a.png");
+    // linked 保留原始路径（供导出后资源相对引用）
+    expect(result.linkedHtml).toContain('src="C:/Users/me/a.png"');
+    expect(result.linkedHtml).toContain('src="C:\\Users\\me\\b.png"');
+  });
+
   it("injects custom printPageCss into @media print", async () => {
     const md = "# Printable Note";
     const result = await exportDocumentHtml(md, {

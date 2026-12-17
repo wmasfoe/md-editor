@@ -4,8 +4,13 @@ import { renderMathToString } from "./math-render.ts";
 import { getCalloutSvg } from "@md-editor/plugin-sdk/callout";
 import type { StaticCustomRenderer } from "./custom-renderer.ts";
 import { generateLegacyHeadingSlug } from "../parser/tokenizer.ts";
+import { rewriteRawHtml, rewriteRawHtmlWithState } from "../html/raw-html.ts";
+import { isSafeMarkdownImageSrc, isSafeMarkdownLinkHref } from "./markdown-url.ts";
 
 const defaultThematicBreak = () => "<hr />\n";
+
+/** GFM 删除线的开头波浪号 run（`~` 或 `~~`），用于回显与源码一致的 marker 文本。 */
+const STRIKETHROUGH_MARKER = /^~+/u;
 
 export interface EmitHtmlOptions {
   /**
@@ -99,6 +104,14 @@ export function emitHtml(tokens: StaticToken[], options: EmitHtmlOptions = {}): 
    */
   const emittedAliases = new Set<string>();
 
+  /**
+   * 块级 raw HTML 跨 token 的开标签栈。
+   *
+   * 只在**文档级顺序渲染**里有效：渲染是惰性回调，但 `tokens.map(renderToken)` 按文档顺序
+   * 逐块调用，因此相邻 `html_block` 之间能正确延续。它不跨文档、也不跨 `emitHtml` 调用。
+   */
+  let blockHtmlOpenStack: readonly string[] = Object.freeze([]);
+
   function renderInline(token: InlineToken): string {
     switch (token.type) {
       case "text":
@@ -138,7 +151,10 @@ export function emitHtml(tokens: StaticToken[], options: EmitHtmlOptions = {}): 
             ? token.tokens.map(renderInline).join("")
             : escapeHtml(token.text);
           if (includeMarkers) {
-            return `<span class="cm-md-marker cm-md-marker--strikethrough">~~</span><del class="cm-md-inline cm-md-strikethrough">${inner}</del><span class="cm-md-marker cm-md-marker--strikethrough">~~</span>`;
+            // GFM 删除线同时接受 `~x~` 与 `~~x~~`（#491）：marker 必须取源码里真实的波浪号
+            // run，写死 `~~` 会把 `~there~` 回显成 `~~there~~`，与用户输入不符。
+            const marker = STRIKETHROUGH_MARKER.exec(token.raw)?.[0] ?? "~~";
+            return `<span class="cm-md-marker cm-md-marker--strikethrough">${marker}</span><del class="cm-md-inline cm-md-strikethrough">${inner}</del><span class="cm-md-marker cm-md-marker--strikethrough">${marker}</span>`;
           }
           return `<del>${inner}</del>`;
         };
@@ -162,6 +178,12 @@ export function emitHtml(tokens: StaticToken[], options: EmitHtmlOptions = {}): 
         // 硬换行是段内的真实换行（CommonMark §6.7），导出为 `<br />`；
         // 它没有可见文本，也不参与 `includeMarkers` 的语法标记包装。
         return "<br />";
+
+      case "inline_html":
+        // 行内 raw HTML：GFM tagfilter + 白名单清洗（与块级 html_block 同一策略）。
+        // 白名单标签（br / kbd / u / span / strong / em / sup / sub / del …）按 HTML 输出，
+        // 其余降级为字面文本，注释不进入正文。**不得**再 escape 一次结果。
+        return rewriteRawHtml(token.raw, "inline");
 
       case "inline_code": {
         const next = () => {
@@ -188,16 +210,27 @@ export function emitHtml(tokens: StaticToken[], options: EmitHtmlOptions = {}): 
             ? token.tokens.map(renderInline).join("")
             : escapeHtml(token.text);
           const titleAttr = token.title ? ` title="${escapeHtml(token.title)}"` : "";
-          return `<a href="${escapeHtml(token.href)}"${titleAttr}>${inner}</a>`;
+          // Markdown 链接保留 CommonMark/GFM 允许的标准 href（xmpp/ftp/tel/相对路径/协议相对…），
+          // 只挡脚本与 data: scheme：实体解码能把 `&#106;avascript:` 变成可点击的危险链接。
+          const hrefAttr = isSafeMarkdownLinkHref(token.href)
+            ? ` href="${escapeHtml(token.href)}"`
+            : "";
+          return `<a${hrefAttr}${titleAttr}>${inner}</a>`;
         };
         return custom?.link ? custom.link(token, next) : next();
       }
 
       case "image": {
         const next = () => {
-          const altAttr = token.alt ? ` alt="${escapeHtml(token.alt)}"` : "";
+          // CommonMark §6.4：`alt` 始终存在；空描述输出显式 `alt=""`。
+          const altAttr = ` alt="${escapeHtml(token.alt ?? "")}"`;
           const titleAttr = token.title ? ` title="${escapeHtml(token.title)}"` : "";
-          return `<img src="${escapeHtml(token.href)}"${altAttr}${titleAttr} />`;
+          // Markdown 图片保留相对/POSIX/Windows 盘符路径与常规协议（供导出解析器内联），
+          // 只挡 `javascript:`/`vbscript:` 与非图片 `data:`（含 svg）。
+          const srcAttr = isSafeMarkdownImageSrc(token.href)
+            ? ` src="${escapeHtml(token.href)}"`
+            : "";
+          return `<img${srcAttr}${altAttr}${titleAttr} />`;
         };
         return custom?.image ? custom.image(token, next) : next();
       }
@@ -214,6 +247,8 @@ export function emitHtml(tokens: StaticToken[], options: EmitHtmlOptions = {}): 
           const inner = token.tokens
             ? token.tokens.map(renderInline).join("")
             : escapeHtml(token.text);
+          // `data-heading-text` 与 id / legacy alias 同口径（源码拼写、剥掉真实 HTML 标签）：
+          // 三者必须同源，否则模板里的锚点兜底匹配会与 id 分叉。实体解码只发生在可见文本。
           const plainText = token.text.replace(/<[^>]+>/g, "").trim();
           const idAttr = token.id ? ` id="${escapeHtml(token.id)}"` : "";
           const legacySlug = generateLegacyHeadingSlug(plainText);
@@ -319,8 +354,11 @@ export function emitHtml(tokens: StaticToken[], options: EmitHtmlOptions = {}): 
       case "list": {
         const next = () => {
           const tag = token.ordered ? "ol" : "ul";
+          // CommonMark §5.3：只有有序列表且起点不为 1 时输出 `start`；起点 0 必须保留。
           const startAttr =
-            token.ordered && token.start && token.start !== 1 ? ` start="${token.start}"` : "";
+            token.ordered && typeof token.start === "number" && token.start !== 1
+              ? ` start="${token.start}"`
+              : "";
           const isTaskList = token.items.some((item) => item.task);
           const classAttr = isTaskList ? ' class="contains-task-list"' : "";
           const itemsHtml = token.items.map((item) => renderListItem(item)).join("");
@@ -335,7 +373,17 @@ export function emitHtml(tokens: StaticToken[], options: EmitHtmlOptions = {}): 
           : defaultThematicBreak();
 
       case "html_block": {
-        const next = () => token.text;
+        // 块级 raw HTML 不再直通：与行内同一条重写路径（tagfilter + 白名单清洗 + 注释剔除），
+        // 否则 `<script>`/`<iframe>` 块会原样执行，`<div class=… onclick=…>` 也会原样放行。
+        //
+        // **跨 token 状态**：CommonMark #190 里 `<table>` / `<tr>` / `<td>` 是各自独立的
+        // html_block（空行分隔），合法的容器会横跨多个 token。因此文档级串起相邻 html_block
+        // 的开标签栈，让表格结构能正确闭合；非表格的可省略元素仍在段末就地补齐。
+        const next = () => {
+          const state = rewriteRawHtmlWithState(token.text, "block", blockHtmlOpenStack);
+          blockHtmlOpenStack = state.openStack;
+          return state.html;
+        };
         return custom?.htmlBlock ? custom.htmlBlock(token, next) : next();
       }
 

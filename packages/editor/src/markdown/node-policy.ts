@@ -170,6 +170,18 @@ const POLICIES: Readonly<Record<string, MarkdownNodePolicy>> = Object.freeze({
     markerNodeNames: [],
     contentStrategy: "full",
   }),
+  Entity: definePolicy({
+    // HTML 实体（`&amp;` / `&#65;`）：源码里是标记，可见语义是解码后的字符。
+    // 视觉投影在 `wysiwyg/projections/entity-projection.ts`（激活态恢复源码可编辑）；
+    // 这里只声明它是普通行内文本——可停靠、可编辑，不是原子，也不走原子删除。
+    kind: "raw-fallback",
+    renderPolicy: "raw-fallback",
+    editPolicy: "native",
+    interactionPolicy: "text",
+    priority: 44,
+    markerNodeNames: [],
+    contentStrategy: "full",
+  }),
   Footnote: definePolicy({
     kind: "footnote",
     renderPolicy: "source-only-atom",

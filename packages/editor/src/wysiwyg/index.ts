@@ -46,6 +46,7 @@ import {
   trackedProseHardBreakField,
 } from "./editing/prose-hard-break.ts";
 import { proseHardBreakPresentationExtension } from "./projections/hard-break-projection.ts";
+import { inlineHtmlProjectionPlugin } from "./projections/inline-html-projection.ts";
 import { proseEnterExtension } from "./editing/prose-enter.ts";
 import { proseSeparatorExtension } from "./editing/prose-separator.ts";
 
@@ -86,6 +87,10 @@ export function createWysiwygProjectionExtensions(
     proseHardBreakKeymap,
     proseHardBreakPresentationExtension,
     proseHardBreakCompositionCommitPlugin,
+    // 正文安全行内 HTML（`<br>`/`<kbd>`/`<u>` …）的呈现投影：独立 ViewPlugin，
+    // 不进 layoutDecorations（配对需要看同一内联容器里的兄弟标签）。只投影无属性白名单子集，
+    // 光标进入（选区触及）即恢复源码。
+    inlineHtmlProjectionPlugin,
     markdownParseProgressPlugin,
     codeBlockEmptyBodyInputHandler,
     codeBlockEmptyBodyPointerHandler,

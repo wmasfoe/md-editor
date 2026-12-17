@@ -24,7 +24,8 @@ export type TokenType =
   | "math_inline"
   | "link"
   | "image"
-  | "br";
+  | "br"
+  | "inline_html";
 
 export interface BaseToken {
   type: TokenType;
@@ -154,9 +155,7 @@ export interface InlineCodeToken extends BaseToken {
  * 只保留 token 身份和源写法 `raw`（`"\\\n"` / `"  \n"`）：下游需要区分
  * 「这里是一次真实换行」和「一段普通文本」，HTML 发射器据此输出 `<br />`。
  * 反斜杠与行尾空格都是**标记**，不属于可见文本：凡经本 token 运输的渲染路径
- * （`emitHtml` 与结构化消费者）都不得把它们当文本输出。
- * 已知例外：图片描述（`image.alt`）走 marked 的 `image.text`，**不经过** inline token，
- * 因此不在本契约范围内（既有行为，本轮未改）。
+ * （`emitHtml`、`alt` 纯文本收集与结构化消费者）都不得把它们当文本输出。
  */
 export interface LineBreakToken extends BaseToken {
   type: "br";
@@ -180,7 +179,20 @@ export interface ImageToken extends BaseToken {
   type: "image";
   href: string;
   title?: string;
+  /** 图片描述的纯文本（CommonMark §6.4），空描述为 ""。 */
   alt?: string;
+}
+
+/**
+ * 行内 raw HTML 标签（CommonMark §6.6）。
+ *
+ * 只保留源码 `raw`：安全归一化（GFM tagfilter + 白名单清洗，见 `html/raw-html.ts`）
+ * 在**生产 HTML 发射时**统一执行，因此结构化消费者拿到的仍是作者原文，
+ * 不会把安全策略腌进 AST。表格单元格不产出本 token（只允许无属性 `<br>`，
+ * 由表格约定单独处理——见 `tokenizer.ts` 的 `TABLE_CELL_LINE_BREAK_TAG`）。
+ */
+export interface InlineHtmlToken extends BaseToken {
+  type: "inline_html";
 }
 
 export type InlineToken =
@@ -193,7 +205,8 @@ export type InlineToken =
   | MathInlineToken
   | LinkToken
   | ImageToken
-  | LineBreakToken;
+  | LineBreakToken
+  | InlineHtmlToken;
 
 export type BlockToken =
   | HeadingToken
