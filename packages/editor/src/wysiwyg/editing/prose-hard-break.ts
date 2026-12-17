@@ -24,6 +24,13 @@
  * 段中 `Shift+Enter`（光标之后还有同段内容）不需要待处理状态：`\` 立刻就是真硬换行，
  * 一次事务写 `\` + 换行即可。
  *
+ * 光标停在**已有软换行**（单个 LF）的行末时不能先写 `\`：那会把 `\` 与后面的空行拆成
+ * 字面反斜杠。这里同样只插入一条裸换行、把新插入的换行登记成待处理边界，让原始 LF
+ * 与被它分隔的后文留在原位；首字确认后再把 `\` 补到**新插入的**换行之前。
+ *
+ * 所有 `Shift+Enter` 换行事务都带 `scrollIntoView: true`：由 CodeMirror 自己的测量与
+ * `nearest` 滚动策略在文档变化后露出新落点，不靠下一次键入或定时器补救。
+ *
  * ## 为什么用 transactionFilter 而不是 inputHandler
  *
  * 需求是「键入内容、纯文本粘贴、已提交 IME 都要覆盖，且反斜杠必须与首字**同一历史事务**」。
@@ -70,6 +77,7 @@ import { invertedEffects } from "@codemirror/commands";
 import {
   EditorState,
   EditorSelection,
+  MapMode,
   Prec,
   StateEffect,
   StateField,
@@ -169,10 +177,16 @@ export const pendingProseHardBreakField = StateField.define<PendingProseHardBrea
       }
     }
     if (!replaced && next && transaction.docChanged) {
-      next = {
-        newline: transaction.changes.mapPos(next.newline, -1),
-        paragraphFrom: transaction.changes.mapPos(next.paragraphFrom, -1),
-      };
+      // `TrackAfter`：删到边界换行本身（例如新行首 Backspace 取消本次意图）时返回 null，
+      // 不能把相邻的原始 LF 误认成刚写下的待处理边界。
+      const newline = transaction.changes.mapPos(next.newline, -1, MapMode.TrackAfter);
+      next =
+        newline === null
+          ? null
+          : {
+              newline,
+              paragraphFrom: transaction.changes.mapPos(next.paragraphFrom, -1),
+            };
     }
     if (
       next &&
@@ -526,7 +540,11 @@ export function insertProseHardBreak(view: EditorView): boolean {
     return false;
   }
 
-  if (caret < paragraph.to) {
+  // 光标正贴在一条已有换行之前（段内软换行）：`\` + 换行会先制造空行让 `\` 退化成
+  // 字面字符，因此与段末同路 —— 只插一条裸换行并登记待处理边界，原有 LF 与被它
+  // 分隔的后文一个字节都不动；首字确认后只在新插入的换行前补 `\`。
+  const beforeExistingLineBreak = state.sliceDoc(caret, caret + 1) === PROSE_LINE_BREAK;
+  if (caret < paragraph.to && !beforeExistingLineBreak) {
     if (!interiorSplitFormsHardBreak(state, paragraph.from, caret, paragraph.to)) {
       // 保守回退：切分之后接不住硬换行（后半段会变成新块，或无法证明构成硬换行）。
       // 只写裸换行 —— 与默认入口的落点、历史与光标一致，且**绝不**写下会变成字面字符的
@@ -536,6 +554,7 @@ export function insertProseHardBreak(view: EditorView): boolean {
         selection: EditorSelection.cursor(caret + 1),
         annotations: [Transaction.addToHistory.of(true), authorizeWysiwygProtectedChange.of(true)],
         userEvent: "input.type",
+        scrollIntoView: true,
       });
       return true;
     }
@@ -555,11 +574,12 @@ export function insertProseHardBreak(view: EditorView): boolean {
       // 注解必须写在这里（`dispatch-annotation-convention.test.ts` 静态扫描字面量）。
       annotations: [Transaction.addToHistory.of(true), authorizeWysiwygProtectedChange.of(true)],
       userEvent: "input.type",
+      scrollIntoView: true,
     });
     return true;
   }
 
-  // 段末：只写裸换行，并登记待处理边界。文档此刻与「普通换行」完全一致。
+  // 段末或已有软换行前：只写裸换行，并登记待处理边界。文档此刻与「普通换行」完全一致。
   view.dispatch({
     changes: { from: caret, insert: PROSE_LINE_BREAK },
     selection: EditorSelection.cursor(caret + 1),
@@ -569,6 +589,7 @@ export function insertProseHardBreak(view: EditorView): boolean {
     }),
     annotations: [Transaction.addToHistory.of(true), authorizeWysiwygProtectedChange.of(true)],
     userEvent: "input.type",
+    scrollIntoView: true,
   });
   return true;
 }

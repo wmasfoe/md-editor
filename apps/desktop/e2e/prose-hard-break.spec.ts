@@ -1,4 +1,6 @@
-import { expect, test, type Page } from "@playwright/test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import { exportDocumentHtml, renderFragmentHtml } from "@md-editor/compiler";
 import { loadDoc, openFullApp, readDoc as readAppDoc, setCaret } from "./editor-e2e-helpers";
 
@@ -520,4 +522,418 @@ test.describe("正文 Shift+Enter 硬换行", () => {
     await expect.poll(() => readAppDoc(page, "app")).toBe("第一行\\\n第二行\n\n路径 D:\\");
     expect(await readAppDoc(page, "app")).not.toBe("");
   });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 已有单个 LF 的续行 + 1280×780 长文光标可见性（真实桌面 app）
+// ─────────────────────────────────────────────────────────────────────────────
+
+const LONG_SOFT_DOC = Array.from({ length: 420 }, (_, index) => `第${index + 1}行短正文`).join(
+  "\n",
+);
+const TEMP_CARET_DOC_PATH = "/fixtures/prose-hard-break-caret-beta-e2e.md";
+
+interface CaretGeometry {
+  readonly scrollTop: number;
+  readonly scrollHeight: number;
+  readonly clientHeight: number;
+  readonly scroller: { readonly top: number; readonly bottom: number; readonly height: number };
+  readonly cursor: {
+    readonly top: number;
+    readonly bottom: number;
+    readonly height: number;
+  } | null;
+  readonly selectionAnchor: number;
+  readonly selectionHead: number;
+  readonly focused: boolean;
+  readonly markdown: string;
+}
+
+interface CaretFrame {
+  readonly t: number;
+  readonly scrollTop: number;
+  readonly scrollHeight: number;
+  readonly clientHeight: number;
+  readonly scrollerTop: number | null;
+  readonly scrollerBottom: number | null;
+  readonly cursorTop: number | null;
+  readonly cursorBottom: number | null;
+  readonly selectionAnchor: number;
+  readonly selectionHead: number;
+  readonly markdownLength: number;
+}
+
+interface CaptureProbe {
+  active: boolean;
+  frames: CaretFrame[];
+}
+
+function lineEndOffset(doc: string, lineNumber: number): number {
+  const lines = doc.split("\n");
+  let offset = 0;
+  for (let index = 0; index < lineNumber - 1; index += 1) {
+    offset += (lines[index] ?? "").length + 1;
+  }
+  return offset + (lines[lineNumber - 1] ?? "").length;
+}
+
+async function settlePaint(page: Page): Promise<void> {
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      }),
+  );
+}
+
+async function openLongSoftDocument(page: Page): Promise<void> {
+  await openFullApp(page);
+  await page.evaluate(
+    ({ doc, path }) => window.__MD_EDITOR_E2E__!.replaceDocument(doc, path, "wysiwyg"),
+    { doc: LONG_SOFT_DOC, path: TEMP_CARET_DOC_PATH },
+  );
+  await expect.poll(() => readAppDoc(page, "app")).toBe(LONG_SOFT_DOC);
+}
+
+async function readCaretGeometry(page: Page): Promise<CaretGeometry> {
+  return page.evaluate(() => {
+    const scroller = document.querySelector<HTMLElement>(".cm-scroller");
+    const cursor = document.querySelector<HTMLElement>(".cm-cursor, .cm-cursor-primary");
+    if (!scroller || !cursor) {
+      throw new Error("editor geometry is unavailable");
+    }
+    const scrollerRect = scroller.getBoundingClientRect();
+    const cursorRect = cursor.getBoundingClientRect();
+    const renderer = window.__MD_EDITOR_E2E__!.getDiagnostics().renderer;
+    return {
+      scrollTop: scroller.scrollTop,
+      scrollHeight: scroller.scrollHeight,
+      clientHeight: scroller.clientHeight,
+      scroller: {
+        top: scrollerRect.top,
+        bottom: scrollerRect.bottom,
+        height: scrollerRect.height,
+      },
+      cursor: {
+        top: cursorRect.top,
+        bottom: cursorRect.bottom,
+        height: cursorRect.height,
+      },
+      selectionAnchor: renderer?.selectionAnchor ?? -1,
+      selectionHead: renderer?.selectionHead ?? -1,
+      focused: renderer?.focused ?? false,
+      markdown: renderer?.markdown ?? "",
+    };
+  });
+}
+
+async function startCaretFrameCapture(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const holder = window as unknown as { __proseCaretCapture?: CaptureProbe };
+    const frames: CaretFrame[] = [];
+    const probe: CaptureProbe = { active: true, frames };
+    holder.__proseCaretCapture = probe;
+    const started = performance.now();
+    const tick = (): void => {
+      if (!probe.active) {
+        return;
+      }
+      const scroller = document.querySelector<HTMLElement>(".cm-scroller");
+      const cursor = document.querySelector<HTMLElement>(".cm-cursor, .cm-cursor-primary");
+      const scrollerRect = scroller?.getBoundingClientRect();
+      const cursorRect = cursor?.getBoundingClientRect();
+      const renderer = window.__MD_EDITOR_E2E__?.getDiagnostics().renderer;
+      frames.push({
+        t: performance.now() - started,
+        scrollTop: scroller?.scrollTop ?? -1,
+        scrollHeight: scroller?.scrollHeight ?? -1,
+        clientHeight: scroller?.clientHeight ?? -1,
+        scrollerTop: scrollerRect?.top ?? null,
+        scrollerBottom: scrollerRect?.bottom ?? null,
+        cursorTop: cursorRect?.top ?? null,
+        cursorBottom: cursorRect?.bottom ?? null,
+        selectionAnchor: renderer?.selectionAnchor ?? -1,
+        selectionHead: renderer?.selectionHead ?? -1,
+        markdownLength: renderer?.markdown.length ?? -1,
+      });
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+}
+
+async function stopCaretFrameCapture(page: Page): Promise<readonly CaretFrame[]> {
+  return page.evaluate(() => {
+    const holder = window as unknown as { __proseCaretCapture?: CaptureProbe };
+    const probe = holder.__proseCaretCapture;
+    if (!probe) {
+      return [];
+    }
+    probe.active = false;
+    return probe.frames;
+  });
+}
+
+/** 把光标放到视口垂直中央附近（中段对照：离上下边都远，不得触发无关滚动）。 */
+async function centerCaretInViewport(page: Page): Promise<void> {
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const centered = await page.evaluate(() => {
+      const scroller = document.querySelector<HTMLElement>(".cm-scroller");
+      const cursor = document.querySelector<HTMLElement>(".cm-cursor, .cm-cursor-primary");
+      if (!scroller || !cursor) {
+        throw new Error("editor geometry is unavailable");
+      }
+      const scrollerRect = scroller.getBoundingClientRect();
+      const cursorRect = cursor.getBoundingClientRect();
+      const delta =
+        cursorRect.top + cursorRect.height / 2 - (scrollerRect.top + scrollerRect.height / 2);
+      if (Math.abs(delta) > 2) {
+        scroller.scrollTop += delta;
+      }
+      return Math.abs(delta) <= 2;
+    });
+    await page.waitForTimeout(120);
+    await settlePaint(page);
+    if (centered) {
+      return;
+    }
+  }
+}
+
+async function toggleViewMode(page: Page, commandId: string): Promise<void> {
+  await page.evaluate(async (id) => {
+    await window.__MD_EDITOR_E2E__!.dispatchCommand(id);
+  }, commandId);
+}
+
+function writeEvidence(testInfo: TestInfo, name: string, value: unknown): void {
+  const directory = process.env.PROSE_CARET_EVIDENCE_DIR;
+  if (!directory) {
+    return;
+  }
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(
+    join(directory, `${testInfo.project.name}-${name}.json`),
+    JSON.stringify(value, null, 2),
+  );
+}
+
+test.describe("正文 Shift+Enter：软换行续写与长文光标可见性", () => {
+  test.use({ viewport: { width: 1280, height: 780 } });
+
+  test("真实桌面文件桥：单个 LF、中文输入、撤销与保存重开", async ({ page }, testInfo) => {
+    const tempPath = "/fixtures/prose-hard-break-caret-beta-save.md";
+    const otherPath = "/fixtures/prose-hard-break-caret-beta-other.md";
+    await openFullApp(page);
+    await page.evaluate(
+      ({ target, other }) => {
+        window.__MD_EDITOR_E2E__!.setWorkspaceFiles({
+          [target]: "甲\n乙",
+          [other]: "其他\n",
+        });
+      },
+      { target: tempPath, other: otherPath },
+    );
+    await page.evaluate((path) => window.__MD_EDITOR_E2E__!.openFixture(path), tempPath);
+    await expect.poll(() => readAppDoc(page, "app")).toBe("甲\n乙");
+
+    const head = (): Promise<number> =>
+      page.evaluate(() => window.__MD_EDITOR_E2E__!.getDiagnostics().renderer?.selectionHead ?? -1);
+    const persisted = (): Promise<string | null> =>
+      page.evaluate((path) => window.__MD_EDITOR_E2E__!.readPersistedMarkdown(path), tempPath);
+    const evidence: Record<string, unknown> = { tempPath, initial: await readAppDoc(page, "app") };
+
+    await setCaret(page, 1, "app");
+    await page.keyboard.press("Shift+Enter");
+    await expect.poll(() => readAppDoc(page, "app")).toBe("甲\n\n乙");
+    await expect.poll(head).toBe(2);
+    evidence.afterShift = { markdown: await readAppDoc(page, "app"), selectionHead: await head() };
+
+    // 未续写前保存：只保留裸换行，不落悬空反斜杠。
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.save());
+    await expect.poll(persisted).toBe("甲\n\n乙");
+    evidence.persistedPending = await persisted();
+
+    // 超过历史合并窗口：让首字成为独立一步，撤销可精确回到待续写状态。
+    await page.waitForTimeout(650);
+    await page.keyboard.insertText("新");
+    await expect.poll(() => readAppDoc(page, "app")).toBe("甲\\\n新\n乙");
+    await expect.poll(head).toBe(4);
+    evidence.afterType = { markdown: await readAppDoc(page, "app"), selectionHead: await head() };
+
+    await page.keyboard.press(UNDO_KEY);
+    await expect.poll(() => readAppDoc(page, "app")).toBe("甲\n\n乙");
+    evidence.afterUndo = { markdown: await readAppDoc(page, "app"), selectionHead: await head() };
+    await page.keyboard.press(REDO_KEY);
+    await expect.poll(() => readAppDoc(page, "app")).toBe("甲\\\n新\n乙");
+    evidence.afterRedo = { markdown: await readAppDoc(page, "app"), selectionHead: await head() };
+
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.save());
+    await expect.poll(persisted).toBe("甲\\\n新\n乙");
+    evidence.persistedFinal = await persisted();
+
+    // 离开再重开：保存的字节原样恢复，原始 LF 与后文不丢。
+    await page.evaluate((path) => window.__MD_EDITOR_E2E__!.openFixture(path), otherPath);
+    await expect.poll(() => readAppDoc(page, "app")).toBe("其他\n");
+    await page.evaluate((path) => window.__MD_EDITOR_E2E__!.openFixture(path), tempPath);
+    await expect.poll(() => readAppDoc(page, "app")).toBe("甲\\\n新\n乙");
+    evidence.reopenedMarkdown = await readAppDoc(page, "app");
+
+    await testInfo.attach(`prose-hard-break-caret-${testInfo.project.name}-bridge.json`, {
+      body: JSON.stringify(evidence, null, 2),
+      contentType: "application/json",
+    });
+    writeEvidence(testInfo, "bridge", evidence);
+  });
+
+  const scenarios = [
+    { key: "end-default", position: "end", mode: "default" },
+    { key: "end-focus", position: "end", mode: "focus" },
+    { key: "end-typewriter", position: "end", mode: "typewriter" },
+    { key: "middle-default", position: "middle", mode: "default" },
+    { key: "middle-focus", position: "middle", mode: "focus" },
+    { key: "middle-typewriter", position: "middle", mode: "typewriter" },
+  ] as const;
+
+  for (const scenario of scenarios) {
+    test(`420 行单 LF 正文：${scenario.key}`, async ({ page }, testInfo) => {
+      await openLongSoftDocument(page);
+      if (scenario.mode === "focus") {
+        await toggleViewMode(page, "view.toggleFocusMode");
+        await expect(page.locator(".cm-md-focus-mode")).toHaveCount(1);
+      } else if (scenario.mode === "typewriter") {
+        await toggleViewMode(page, "view.toggleTypewriterMode");
+        await expect
+          .poll(() => page.evaluate(() => window.__MD_EDITOR_E2E__!.getModeMenuChecks().typewriter))
+          .toBe(true);
+      }
+
+      const targetOffset =
+        scenario.position === "end" ? LONG_SOFT_DOC.length : lineEndOffset(LONG_SOFT_DOC, 210);
+      await setCaret(page, targetOffset, "app");
+      await page.waitForTimeout(scenario.mode === "typewriter" ? 450 : 250);
+      if (scenario.position === "middle") {
+        if (scenario.mode === "typewriter") {
+          await expect
+            .poll(async () => {
+              const geometry = await readCaretGeometry(page);
+              if (!geometry.cursor) {
+                return 999;
+              }
+              return Math.abs(
+                geometry.cursor.top +
+                  geometry.cursor.height / 2 -
+                  (geometry.scroller.top + geometry.scroller.height / 2),
+              );
+            })
+            .toBeLessThan(20);
+        } else {
+          await centerCaretInViewport(page);
+        }
+      }
+      await settlePaint(page);
+      const pre = await readCaretGeometry(page);
+      expect(pre.focused, "既有焦点保持").toBe(true);
+      expect(Math.abs(pre.scroller.bottom - 780), "1280×780 下 scroller 底边").toBeLessThanOrEqual(
+        1,
+      );
+      if (scenario.position === "end") {
+        expect(pre.cursor, "前置：光标存在").not.toBeNull();
+        if (scenario.mode === "typewriter") {
+          // 打字机模式在文末会自己把视口滚到末行居中位；前置只要求光标本来可见。
+          expect(pre.cursor!.top).toBeGreaterThanOrEqual(pre.scroller.top);
+          expect(pre.cursor!.bottom).toBeLessThanOrEqual(pre.scroller.bottom);
+        } else {
+          const bottomGap = pre.scroller.bottom - (pre.cursor?.bottom ?? 0);
+          expect(bottomGap, "前置：光标距底约 5px").toBeGreaterThanOrEqual(0);
+          expect(bottomGap, "前置：光标距底约 5px").toBeLessThanOrEqual(10);
+        }
+      }
+
+      await startCaretFrameCapture(page);
+      await page.keyboard.press("Shift+Enter");
+      await page.waitForTimeout(750);
+      const frames = await stopCaretFrameCapture(page);
+      const post = await readCaretGeometry(page);
+
+      const expectedAfterShift =
+        scenario.position === "end"
+          ? `${LONG_SOFT_DOC}\n`
+          : `${LONG_SOFT_DOC.slice(0, targetOffset)}\n${LONG_SOFT_DOC.slice(targetOffset)}`;
+      expect(post.markdown).toBe(expectedAfterShift);
+      expect(post.selectionAnchor, "光标立即落在新行首").toBe(targetOffset + 1);
+      expect(post.selectionHead, "光标立即落在新行首").toBe(targetOffset + 1);
+      expect(post.focused, "不抢焦点").toBe(true);
+      expect(post.cursor).not.toBeNull();
+      expect(post.cursor!.top, "750ms 内无需首字输入即完整可见").toBeGreaterThanOrEqual(
+        post.scroller.top,
+      );
+      expect(post.cursor!.bottom, "750ms 内无需首字输入即完整可见").toBeLessThanOrEqual(
+        post.scroller.bottom,
+      );
+
+      if (scenario.position === "end") {
+        expect(post.scrollTop, "换行事务本身滚动以露出新行").toBeGreaterThan(pre.scrollTop + 15);
+        if (scenario.mode === "typewriter") {
+          // 打字机模式保持光标行屏幕位置稳定（文档变长只把视口往前推一行高）。
+          expect(
+            Math.abs(post.cursor!.top - pre.cursor!.top),
+            "打字机模式光标行不跳",
+          ).toBeLessThanOrEqual(3);
+        }
+        const lastFrame = frames.at(-1);
+        expect(lastFrame, "逐帧采样存在终帧").toBeDefined();
+        expect(lastFrame!.scrollTop, "无需等首字输入就已滚动").toBe(post.scrollTop);
+        expect(lastFrame!.cursorBottom ?? Infinity).toBeLessThanOrEqual(780);
+      } else if (scenario.mode === "typewriter") {
+        // 打字机模式在 docChanged 时主动把新光标行居中（与默认/专注的区别）。
+        expect(post.scrollTop, "打字机重新居中会移动视口").toBeGreaterThan(pre.scrollTop + 10);
+        const centerDelta = Math.abs(
+          post.cursor!.top +
+            post.cursor!.height / 2 -
+            (post.scroller.top + post.scroller.height / 2),
+        );
+        expect(centerDelta, "打字机模式光标行居中").toBeLessThan(20);
+      } else {
+        expect(post.scrollTop, "视口中段不得无故滚动").toBe(pre.scrollTop);
+        for (const frame of frames) {
+          expect(frame.scrollTop, "逐帧视口中段保持不动").toBe(pre.scrollTop);
+        }
+      }
+
+      // 首字确认：反斜杠补在插入的换行前，用户原有 LF 与后文保持不变。
+      await page.keyboard.insertText("新");
+      await page.waitForTimeout(150);
+      const afterType = await readCaretGeometry(page);
+      const expectedAfterType =
+        scenario.position === "end"
+          ? `${LONG_SOFT_DOC}\\\n新`
+          : `${LONG_SOFT_DOC.slice(0, targetOffset)}\\\n新${LONG_SOFT_DOC.slice(targetOffset)}`;
+      expect(afterType.markdown).toBe(expectedAfterType);
+      expect(afterType.selectionAnchor).toBe(targetOffset + 3);
+      expect(afterType.selectionHead).toBe(targetOffset + 3);
+      expect(afterType.cursor!.top).toBeGreaterThanOrEqual(afterType.scroller.top);
+      expect(afterType.cursor!.bottom).toBeLessThanOrEqual(afterType.scroller.bottom);
+
+      const evidence = {
+        project: testInfo.project.name,
+        scenario: scenario.key,
+        viewport: page.viewportSize(),
+        sourceLength: LONG_SOFT_DOC.length,
+        targetOffset,
+        pre,
+        post,
+        afterType,
+        frameCount: frames.length,
+        firstFrame: frames[0] ?? null,
+        lastFrame: frames.at(-1) ?? null,
+        frames,
+      };
+      await testInfo.attach(`prose-caret-${scenario.key}-${testInfo.project.name}.json`, {
+        body: JSON.stringify(evidence, null, 2),
+        contentType: "application/json",
+      });
+      writeEvidence(testInfo, scenario.key, evidence);
+    });
+  }
 });
