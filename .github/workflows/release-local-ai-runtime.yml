@@ -6,11 +6,12 @@ name: Release Local AI Runtime
 # （客户端下载/验签实现见配套 PR #379，两 PR 需一起合并/发布）。
 #
 # 触发策略：
-# - workflow_dispatch：四个原生平台 job 并行构建/校验并上传 artifact，
-#   全部成功后由 publish job 签 manifest 并发布到 R2；
+# - workflow_dispatch：四个原生平台 job 并行构建/校验并上传 artifact；输入 `publish` 默认 false（dry-run，
+#   只构建校验不签名/不传 R2），显式设 `publish=true` 且发布输入齐全时才由 publish job 签 manifest 并发布到 R2；
 # - pull_request（仅涉及 runtime 构建/发布脚本、本 workflow、签名配置的路径）：
-#   同样在四个原生 runner 上 build-only 生成 artifact，不签不发 R2、不需要发布 secrets，
-#   用于在 PR 阶段验证各平台原生依赖闭包/探针；无关 PR 不触发。
+#   在 Linux x64 / Linux arm64 / Windows x64 三个原生 runner 上 build-only 生成 artifact，不签不发 R2、
+#   不需要发布 secrets；macOS runner 不参与 PR 触发（避免挤占紧张的 macOS PR CI 槽位），
+#   macOS 原生构建由 workflow_dispatch（含 dry-run）或本机原生验证覆盖；无关 PR 不触发。
 # - 不允许 continue-on-error：任何平台失败都不会发布 manifest。
 on:
   workflow_dispatch:
@@ -25,6 +26,11 @@ on:
         required: true
         default: b9789
         type: string
+      publish:
+        description: "Publish signed manifest and archives to R2 (false = dry-run build/verify only)"
+        required: false
+        default: false
+        type: boolean
   pull_request:
     paths:
       - ".github/workflows/release-local-ai-runtime.yml"
@@ -50,6 +56,8 @@ env:
 jobs:
   build-macos:
     name: Build runtime (macos-aarch64)
+    # macOS runtime 原生构建只在 workflow_dispatch（含 dry-run）运行，不占 PR CI 的 macOS 槽位。
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     steps:
       - name: Checkout
@@ -178,8 +186,8 @@ jobs:
 
   publish:
     name: Publish runtime manifest and archives
-    # 仅手动触发且发布输入齐全时才会签名/上传 R2；PR 触发只跑四平台 build-only 验证。
-    if: github.event_name == 'workflow_dispatch' && inputs.runtime_version != '' && inputs.llama_cpp_tag != ''
+    # 仅手动触发、显式开启 publish 且发布输入齐全时才签名/上传 R2；PR 与 dry-run 只跑构建校验。
+    if: github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.runtime_version != '' && inputs.llama_cpp_tag != ''
     needs:
       - build-macos
       - build-linux-x64

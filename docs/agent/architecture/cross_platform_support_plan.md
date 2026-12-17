@@ -125,8 +125,8 @@ flowchart TD
     - 同步更新公开 `wmasfoe/homebrew-tap`（Cask、`install-md-editor.sh`、`install-md-editor.ps1`、`md-editor-latest.json`）。
     - 触发官网 changelog 发布。
 - **Local AI Runtime 独立发布工作流 (`.github/workflows/release-local-ai-runtime.yml`)**：
-  - `workflow_dispatch` 在四个原生 runner（macOS arm64、Linux x64、Linux arm64、Windows x64）构建/校验 runtime 归档，全部成功后签 manifest 并上传 R2；
-  - 涉及 runtime 脚本/签名配置的 PR 仅触发四平台 build-only 产物验证（不签名、不传 R2、不需要发布 secrets）。
+  - `workflow_dispatch` 在四个原生 runner（macOS arm64、Linux x64、Linux arm64、Windows x64）构建/校验 runtime 归档；`publish` 输入默认 `false`（dry-run，不签名/不传 R2），显式 `publish=true` 且四平台全部成功后才签 manifest 并上传 R2；
+  - 涉及 runtime 脚本/签名配置的 PR 仅触发 Linux x64/arm64 + Windows x64 build-only 产物验证（不签名、不传 R2、不需要发布 secrets），macOS runtime 构建不进 PR 触发以避免挤占 macOS 槽位。
 
 ### 3.6 官网展示适配 (`apps/site/`)
 - 首页下载区用**平台切换器**收敛入口，不要把 macOS / Linux / Windows 的主按钮和安装命令并排铺开。

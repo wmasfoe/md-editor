@@ -4,7 +4,7 @@
 
 ## 目标与路由契约
 
-- **PR**：由 `.github/workflows/build-desktop.yml`、`build-site.yml`、`release-utools.yml` 与按路径触发的 `release-local-ai-runtime.yml` 执行各自范围的 lint、typecheck、test、构建或版本一致性校验；uTools workflow 会保留短期发布目录产物；runtime workflow 仅在涉及 runtime 构建/发布脚本或签名配置时运行四平台 build-only 验证。
+- **PR**：由 `.github/workflows/build-desktop.yml`、`build-site.yml`、`release-utools.yml` 与按路径触发的 `release-local-ai-runtime.yml` 执行各自范围的 lint、typecheck、test、构建或版本一致性校验；uTools workflow 会保留短期发布目录产物；runtime workflow 仅在涉及 runtime 构建/发布脚本或签名配置时运行 Linux x64/arm64 + Windows x64 build-only 验证（macOS runtime 构建不进 PR 触发，避免挤占 macOS 槽位）。
 - **Desktop 发版（`v*` tag）**：
   - 由 `.github/workflows/release-desktop.yml` 先校验版本、tag 和 updater signing secret，再执行校验与 release-only 构建；
   - macOS 构建 DMG 及 signed updater artifact，Linux 构建 AppImage 与 DEB，Windows 构建 NSIS EXE；
@@ -155,14 +155,17 @@ curl -s https://download.jiaqi.im/api/inkpoint/releases | head -c 400
 ### 构建与发布流程
 
 - 唯一 workflow：`.github/workflows/release-local-ai-runtime.yml`（`workflow_dispatch` 输入 `runtime_version` 默认 `llama-b9789-r1`、
-  `llama_cpp_tag` 默认 `b9789`；与桌面端 `v*` tag / `release-desktop.yml` 完全解耦，权限 `contents: read`）。
+  `llama_cpp_tag` 默认 `b9789`、`publish` 布尔输入默认 `false`；`publish=false` 为 dry-run，四平台都构建校验并上传短期 artifact，但不签名、不传 R2；
+  与桌面端 `v*` tag / `release-desktop.yml` 完全解耦，权限 `contents: read`）。
   同时支持 `pull_request` 按 `paths` 过滤触发（仅当改动涉及 `scripts/release/build-local-ai-runtime.mjs`、
   `publish-local-ai-runtime.mjs`、`local-ai-runtime-*.mjs`、`LICENSE.vc-runtime.txt`、本 workflow、`entitlements.plist`
-  或 `tauri.conf.json` 时）：四个原生 runner 仍只做 build-only 构建/校验并上传短期 artifact，不签名、不传 R2、不需要发布 secrets；
-  `publish` job 带 `if: github.event_name == 'workflow_dispatch' && inputs.runtime_version != '' && inputs.llama_cpp_tag != ''`，
-  仅在手动触发且发布输入齐全时运行。
+  或 `tauri.conf.json` 时）：只在 Linux x64 / Linux arm64 / Windows x64 三个原生 runner 做 build-only 构建/校验并上传短期 artifact，
+  不签名、不传 R2、不需要发布 secrets；macOS runtime 构建 job 带 `if: github.event_name == 'workflow_dispatch'`，
+  不占 PR CI 的 macOS 槽位（PR 阶段 macOS 原生构建由本机原生验证覆盖，合入后可用 dry-run dispatch 验证四平台）。
+  `publish` job 带 `if: github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.runtime_version != '' && inputs.llama_cpp_tag != ''`，
+  仅在手动触发、显式开启 `publish` 且发布输入齐全时运行。
 - 四个原生平台 job 并行构建并上传 artifact，均不设 `continue-on-error`，任一失败都不会发布：
-  - `macos-latest`（校验 `uname -m == arm64`）→ `build-local-ai-runtime.mjs --platform macos-aarch64`
+  - `macos-latest`（校验 `uname -m == arm64`，仅 `workflow_dispatch`）→ `build-local-ai-runtime.mjs --platform macos-aarch64`
   - `ubuntu-22.04`（x86_64）→ `--platform linux-x86_64`
   - `ubuntu-24.04-arm`（aarch64）→ `--platform linux-aarch64`
   - `windows-latest`（AMD64）→ `--platform windows-x86_64`
@@ -236,7 +239,7 @@ node scripts/release/publish-local-ai-runtime.mjs --input-dir runtime-artifacts 
   `Rust Validation (macOS)`。其余 job 跑在 `ubuntu-latest`（`Build Linux AppImage` 用 `ubuntu-22.04`，
   `Rust Validation (Windows)` 用 `windows-latest`）。
   `ubuntu-24.04-arm` 不在 `build-desktop.yml` 的 PR CI 里（仅 `release-desktop.yml` 的 Linux ARM64 构建与按路径过滤的
-  `release-local-ai-runtime.yml` 原生 runtime 验证使用）。
+  `release-local-ai-runtime.yml` 的 Linux arm64 runtime build-only 验证使用；macOS runtime 构建不进 PR 触发）。
   这么分的根因是 macOS runner 容量紧张：排队满 15m01s 会被 GitHub 直接取消，曾把 `Browser E2E` 与 `v0.28.1` 的发布打挂。
 - 桌面端浏览器 E2E 现在跑在 `ubuntu-latest`（`vite --mode e2e` 的浏览器态，不需要 macOS 环境），
   所以 **E2E spec 里禁止硬编码 `Meta+…`**：统一用 `apps/desktop/e2e/editor-e2e-helpers.ts` 的 `MOD_KEY`，
@@ -313,7 +316,7 @@ node scripts/release/publish-local-ai-runtime.mjs --input-dir runtime-artifacts 
 - `.github/workflows/release-web.yml`: `web-v*` tag 触发的 Web 端 GitHub Release 与部署工作流。
 - `.github/workflows/release-utools.yml`: uTools PR 构建产物和 `utools-v*` tag GitHub Release 工作流。
 - `.github/workflows/release-beta.yml`: `beta` 分支 push 触发的桌面端 beta 预发布构建入口。
-- `.github/workflows/release-local-ai-runtime.yml`: 本地推理运行时独立的四平台原生构建/签名/R2 发布 workflow（`workflow_dispatch` 发布；相关 PR 路径触发四平台 build-only 验证，不传 R2）。
+- `.github/workflows/release-local-ai-runtime.yml`: 本地推理运行时独立的四平台原生构建/签名/R2 发布 workflow（`workflow_dispatch` 默认 `publish=false` dry-run 验证四平台，显式 `publish=true` 才上传 R2；相关 PR 路径仅触发 Linux x64/arm64 + Windows x64 build-only 验证，不占 macOS PR 槽位）。
 - `scripts/release/build-local-ai-runtime.mjs`: 单平台 llama.cpp 运行时最小闭包下载、原生校验（macOS 签名/闭包/只读探针、Linux GLIBC 基线、Windows PE 导入与 VC++ 运行库）与确定性 `.tar.gz`/平台 manifest 条目生成。
 - `scripts/release/publish-local-ai-runtime.mjs`: 四平台条目校验、确定性 `manifest.json` 组装、Tauri CLI 签名 + App updater 公钥验签、不可变归档 R2 预检、按序上传 R2、缓存 purge 与成功后 job summary。
 - `scripts/release/local-ai-runtime-contract.mjs` / `local-ai-runtime-tar.mjs` / `local-ai-runtime-package.mjs`: 运行时 URL/R2 key/manifest 契约、确定性 tar.gz 读写校验、平台依赖闭包与探针环境纯逻辑。

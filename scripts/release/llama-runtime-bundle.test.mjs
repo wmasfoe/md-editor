@@ -403,6 +403,8 @@ test("independent runtime release workflow builds on four native runners and pub
   assert.match(workflow, /permissions:\n  contents: read/mu);
   assert.match(workflow, /runtime_version:[\s\S]*?default: llama-b9789-r1/u);
   assert.match(workflow, /llama_cpp_tag:[\s\S]*?default: b9789/u);
+  assert.match(workflow, /publish:[\s\S]*?default: false/u);
+  assert.match(workflow, /publish:[\s\S]*?type: boolean/u);
   assert.doesNotMatch(workflow, /^\s*continue-on-error\s*:/mu, "四平台构建任一失败都必须阻塞发布");
 
   const expectedRunners = [
@@ -422,15 +424,25 @@ test("independent runtime release workflow builds on four native runners and pub
       `${jobId} 未上传 local-ai-runtime-${platformKey} artifact`,
     );
   }
+  // macOS runtime 原生构建只在 workflow_dispatch（含 dry-run）运行，不占 PR 的 macOS 槽位。
+  const buildMacosBlock =
+    workflow.split(/^  build-macos:/mu)[1]?.split(/^  build-linux-x64:/mu)[0] ?? "";
+  assert.match(buildMacosBlock, /if: github\.event_name == 'workflow_dispatch'/u);
+  for (const jobId of ["build-linux-x64", "build-linux-arm64", "build-windows-x64"]) {
+    const block =
+      workflow.split(new RegExp(`^  ${jobId}:`, "mu"))[1]?.split(/^  [a-z0-9-]+:/mu)[0] ?? "";
+    assert.notEqual(block, "", `${jobId} job block not found`);
+    assert.doesNotMatch(block, /if: github\.event_name == 'workflow_dispatch'/u);
+  }
   assert.match(workflow, /uname -m/u);
   assert.match(workflow, /PROCESSOR_ARCHITECTURE/u);
 
   const publishBlock = workflow.split(/^  publish:/mu)[1] ?? "";
   assert.notEqual(publishBlock, "");
-  // publish job 只在 workflow_dispatch 且发布输入齐全时运行，PR 触发不会上传 R2。
+  // publish job 只在 workflow_dispatch + 显式 publish + 输入齐全时运行，PR/dry-run 不会上传 R2。
   assert.match(
     publishBlock,
-    /if: github\.event_name == 'workflow_dispatch' && inputs\.runtime_version != '' && inputs\.llama_cpp_tag != ''/u,
+    /if: github\.event_name == 'workflow_dispatch' && inputs\.publish == true && inputs\.runtime_version != '' && inputs\.llama_cpp_tag != ''/u,
   );
   for (const jobId of [
     "build-macos",
