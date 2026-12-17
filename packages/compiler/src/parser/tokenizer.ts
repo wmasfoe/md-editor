@@ -26,9 +26,19 @@ import type {
 } from "../tokens/types.ts";
 import { resolveFrontmatterMetadata } from "@md-editor/markdown-fidelity/frontmatter";
 import { defaultCalloutTitle } from "@md-editor/plugin-sdk/callout";
+import {
+  findTabBlockquoteExtensionStart,
+  matchTabBlockquoteFencedExtension,
+} from "./commonmark-tab-context.ts";
+import { createCommonMarkTabAndLinkExtension } from "./commonmark-tabs-links.ts";
 import { createEntityAwareLinkExtension } from "./link-entities.ts";
 import { classifyRawHtmlTag, INLINE_HTML_TAGS, isTagfilterBlockedTag } from "../html/raw-html.ts";
 import { gfmProtocolAutolinkExtension } from "./gfm-autolink.ts";
+
+const MATH_BLOCK_OPEN_RE = /^\$\$[ \t]*$/;
+const MATH_BLOCK_CLOSE_RE = /^\$\$/;
+const DIRECTIVE_OPEN_RE = /^:::([a-zA-Z0-9_-]+)(?:[ \t]+([^\r\n]+))?$/;
+const DIRECTIVE_CLOSE_RE = /^:::/;
 
 /**
  * Extracts first Heading 1 from Markdown as document title
@@ -113,6 +123,8 @@ function createMarkedLexer(): Marked {
   marked.use(createCjkFriendlyTokenizerExtension());
   marked.use(createFenceIndentTokenizerExtension());
   marked.use(createReferenceIdentifierTokenizerExtension());
+  // #370 tab 扩展注册顺序：fence/ref (#368) 之后、实体 (#369) 之前。
+  marked.use(createCommonMarkTabAndLinkExtension());
 
   // 链接目的地/标题的实体解码必须在词法层看原文完成（marked 已先去反斜杠转义），
   // 否则会把 `\&amp;` 这类转义输入二次解码。见 `link-entities.ts`。
@@ -130,9 +142,36 @@ function createMarkedLexer(): Marked {
         name: "math_block",
         level: "block",
         start(src: string) {
+          const tabStart = findTabBlockquoteExtensionStart(
+            this.lexer,
+            src,
+            MATH_BLOCK_OPEN_RE,
+            MATH_BLOCK_CLOSE_RE,
+          );
+          if (tabStart !== null) {
+            return tabStart;
+          }
           return src.indexOf("$$");
         },
         tokenizer(src: string) {
+          const tabMatch = matchTabBlockquoteFencedExtension(
+            this.lexer,
+            src,
+            MATH_BLOCK_OPEN_RE,
+            MATH_BLOCK_CLOSE_RE,
+          );
+          if (tabMatch !== null) {
+            if (!tabMatch.matched) {
+              return undefined;
+            }
+            const token = {
+              type: "math_block",
+              raw: tabMatch.raw,
+              text: tabMatch.bodyRawRest.trim(),
+            };
+            tabMatch.registerPublicRaw(token);
+            return token;
+          }
           const match = /^\$\$[\r\n]+([\s\S]*?)[\r\n]+\$\$/.exec(src);
           if (match) {
             return {
@@ -188,9 +227,42 @@ function createMarkedLexer(): Marked {
         name: "directive_container",
         level: "block",
         start(src: string) {
+          const tabStart = findTabBlockquoteExtensionStart(
+            this.lexer,
+            src,
+            DIRECTIVE_OPEN_RE,
+            DIRECTIVE_CLOSE_RE,
+          );
+          if (tabStart !== null) {
+            return tabStart;
+          }
           return src.indexOf(":::");
         },
         tokenizer(src: string) {
+          const tabMatch = matchTabBlockquoteFencedExtension(
+            this.lexer,
+            src,
+            DIRECTIVE_OPEN_RE,
+            DIRECTIVE_CLOSE_RE,
+          );
+          if (tabMatch !== null) {
+            if (!tabMatch.matched) {
+              return undefined;
+            }
+            const directiveType = tabMatch.openMatch[1]!.toLowerCase();
+            const customTitle = (tabMatch.openMatch[2] || "").trim();
+            const body = tabMatch.bodyRawRest;
+            const token = {
+              type: "directive_container",
+              raw: tabMatch.raw,
+              directiveType,
+              title: customTitle,
+              body,
+              tokens: tabMatch.runBody((bodyExpanded) => this.lexer.blockTokens(bodyExpanded)),
+            };
+            tabMatch.registerPublicRaw(token);
+            return token;
+          }
           const match = /^:::([a-zA-Z0-9_-]+)(?:[ \t]+([^\r\n]+))?[\r\n]+([\s\S]*?)[\r\n]+:::/.exec(
             src,
           );
