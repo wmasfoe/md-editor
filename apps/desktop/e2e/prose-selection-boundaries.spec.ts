@@ -598,4 +598,238 @@ test.describe("正文隐藏分隔边界的选区导航", () => {
     await page.keyboard.press(`${MOD_KEY}+z`);
     await expect.poll(() => readDoc(page)).toBe("甲乙\n\n戊丙丁");
   });
+
+  test("纵向短行硬换行：↓/↑ 停在可见短行中后反斜杠前，不跳行且保留目标列", async ({ page }) => {
+    const source = "上面一行长文本\n中\\\n下面一行长文本";
+    await openWorkspaceFile(page, { [TARGET_PATH]: source }, TARGET_PATH);
+    expect((await uiState(page)).lines.map((line) => line.text)).toEqual([
+      "上面一行长文本",
+      "中",
+      "下面一行长文本",
+    ]);
+
+    await setCaret(page, 7);
+    const start = await uiState(page);
+    expect(start.anchor).toBe(7);
+    expect(start.head).toBe(7);
+    expectCaretOnLine(start, "上面一行长文本");
+
+    await page.keyboard.press("ArrowDown");
+    const down = await expectSelection(page, { anchor: 9, head: 9, markdown: source });
+    expectCaretOnLine(down, "中");
+
+    await page.keyboard.press("ArrowUp");
+    const up = await expectSelection(page, { anchor: 7, head: 7, markdown: source });
+    expectCaretOnLine(up, "上面一行长文本");
+    expect(Math.abs(up.caret!.x - start.caret!.x)).toBeLessThanOrEqual(1);
+
+    await setCaret(page, 18);
+    const end = await uiState(page);
+    expect(end.anchor).toBe(18);
+    expect(end.head).toBe(18);
+    expectCaretOnLine(end, "下面一行长文本");
+
+    await page.keyboard.press("ArrowUp");
+    const upFromEnd = await expectSelection(page, { anchor: 9, head: 9, markdown: source });
+    expectCaretOnLine(upFromEnd, "中");
+
+    await page.keyboard.press("ArrowDown");
+    const downBack = await expectSelection(page, { anchor: 18, head: 18, markdown: source });
+    expectCaretOnLine(downBack, "下面一行长文本");
+    expect(Math.abs(downBack.caret!.x - end.caret!.x)).toBeLessThanOrEqual(1);
+  });
+
+  test("纵向短行硬换行：Shift 扩选与反向回缩保留锚点并回到锚点折叠", async ({ page }) => {
+    const source = "上面一行长文本\n中\\\n下面一行长文本";
+    await openWorkspaceFile(page, { [TARGET_PATH]: source }, TARGET_PATH);
+
+    await setCaret(page, 7);
+    await page.keyboard.press("Shift+ArrowDown");
+    const extended = await expectSelection(page, { anchor: 7, head: 9, markdown: source });
+    expectCaretOnLine(extended, "中");
+    await page.keyboard.press("Shift+ArrowUp");
+    const collapsed = await expectSelection(page, {
+      anchor: 7,
+      head: 7,
+      empty: true,
+      markdown: source,
+    });
+    expectCaretOnLine(collapsed, "上面一行长文本");
+
+    await setCaret(page, 18);
+    await page.keyboard.press("Shift+ArrowUp");
+    const extendedUp = await expectSelection(page, { anchor: 18, head: 9, markdown: source });
+    expectCaretOnLine(extendedUp, "中");
+    await page.keyboard.press("Shift+ArrowDown");
+    const collapsedDown = await expectSelection(page, {
+      anchor: 18,
+      head: 18,
+      empty: true,
+      markdown: source,
+    });
+    expectCaretOnLine(collapsedDown, "下面一行长文本");
+
+    // 同一个方向连续两下：先到短行可见停靠点，再到下一行，不一次跨两行。
+    await setCaret(page, 7);
+    await page.keyboard.press("Shift+ArrowDown");
+    await expectSelection(page, { anchor: 7, head: 9, markdown: source });
+    await page.keyboard.press("Shift+ArrowDown");
+    const second = await expectSelection(page, { anchor: 7, head: 18, markdown: source });
+    expectCaretOnLine(second, "下面一行长文本");
+    await page.keyboard.press("Shift+ArrowUp");
+    await expectSelection(page, { anchor: 7, head: 9, markdown: source });
+    await page.keyboard.press("Shift+ArrowUp");
+    await expectSelection(page, { anchor: 7, head: 7, empty: true, markdown: source });
+  });
+
+  test("连续短行硬换行：每次纵向步进只跨一条硬换行，不连跳多行", async ({ page }) => {
+    const source = "上面一行长文本\n中\\\n短\\\n下面一行长文本";
+    await openWorkspaceFile(page, { [TARGET_PATH]: source }, TARGET_PATH);
+    expect((await uiState(page)).lines.map((line) => line.text)).toEqual([
+      "上面一行长文本",
+      "中",
+      "短",
+      "下面一行长文本",
+    ]);
+
+    await setCaret(page, 7);
+    const start = await uiState(page);
+    await page.keyboard.press("ArrowDown");
+    const downOne = await expectSelection(page, { anchor: 9, head: 9, markdown: source });
+    expectCaretOnLine(downOne, "中");
+    await page.keyboard.press("ArrowDown");
+    const downTwo = await expectSelection(page, { anchor: 12, head: 12, markdown: source });
+    expectCaretOnLine(downTwo, "短");
+    await page.keyboard.press("ArrowDown");
+    const downThree = await expectSelection(page, { anchor: 21, head: 21, markdown: source });
+    expectCaretOnLine(downThree, "下面一行长文本");
+
+    await setCaret(page, 21);
+    await page.keyboard.press("ArrowUp");
+    const upOne = await expectSelection(page, { anchor: 12, head: 12, markdown: source });
+    expectCaretOnLine(upOne, "短");
+    await page.keyboard.press("ArrowUp");
+    const upTwo = await expectSelection(page, { anchor: 9, head: 9, markdown: source });
+    expectCaretOnLine(upTwo, "中");
+    await page.keyboard.press("ArrowUp");
+    const upThree = await expectSelection(page, { anchor: 7, head: 7, markdown: source });
+    expectCaretOnLine(upThree, "上面一行长文本");
+    expect(Math.abs(upThree.caret!.x - start.caret!.x)).toBeLessThanOrEqual(1);
+
+    await setCaret(page, 7);
+    await page.keyboard.press("Shift+ArrowDown");
+    const extendedOne = await expectSelection(page, { anchor: 7, head: 9, markdown: source });
+    expectCaretOnLine(extendedOne, "中");
+    await page.keyboard.press("Shift+ArrowDown");
+    const extendedTwo = await expectSelection(page, { anchor: 7, head: 12, markdown: source });
+    expectCaretOnLine(extendedTwo, "短");
+    await page.keyboard.press("Shift+ArrowDown");
+    const extendedBottom = await expectSelection(page, {
+      anchor: 7,
+      head: 21,
+      markdown: source,
+    });
+    expectCaretOnLine(extendedBottom, "下面一行长文本");
+    await page.keyboard.press("Shift+ArrowUp");
+    const retractOne = await expectSelection(page, { anchor: 7, head: 12, markdown: source });
+    expectCaretOnLine(retractOne, "短");
+    await page.keyboard.press("Shift+ArrowUp");
+    const retractTwo = await expectSelection(page, { anchor: 7, head: 9, markdown: source });
+    expectCaretOnLine(retractTwo, "中");
+    await page.keyboard.press("Shift+ArrowUp");
+    await expectSelection(page, { anchor: 7, head: 7, empty: true, markdown: source });
+  });
+
+  test("折叠分隔后紧接短行：跳过折叠行后仍停在短行反斜杠之前", async ({ page }) => {
+    const source = "甲乙\n\n中\\\n下面一行长文本";
+    await openWorkspaceFile(page, { [TARGET_PATH]: source }, TARGET_PATH);
+    expect((await uiState(page)).lines.map((line) => line.text)).toEqual([
+      "甲乙",
+      "",
+      "中",
+      "下面一行长文本",
+    ]);
+
+    await setCaret(page, 2);
+    await page.keyboard.press("ArrowDown");
+    const down = await expectSelection(page, { anchor: 5, head: 5, markdown: source });
+    expectCaretOnLine(down, "中");
+
+    await setCaret(page, 14);
+    await page.keyboard.press("ArrowUp");
+    const upOne = await expectSelection(page, { anchor: 5, head: 5, markdown: source });
+    expectCaretOnLine(upOne, "中");
+    await page.keyboard.press("ArrowUp");
+    const upTwo = await expectSelection(page, { anchor: 2, head: 2, markdown: source });
+    expectCaretOnLine(upTwo, "甲乙");
+
+    await setCaret(page, 2);
+    await page.keyboard.press("Shift+ArrowDown");
+    const extended = await expectSelection(page, { anchor: 2, head: 5, markdown: source });
+    expectCaretOnLine(extended, "中");
+    await page.keyboard.press("Shift+ArrowUp");
+    await expectSelection(page, { anchor: 2, head: 2, empty: true, markdown: source });
+  });
+
+  test("对照：单 LF 与行尾双空格软/硬换行的纵向导航保持既有行为", async ({ page }) => {
+    const singleLf = "上面一行长文本\n中\n下面一行长文本";
+    await openWorkspaceFile(page, { [TARGET_PATH]: singleLf }, TARGET_PATH);
+    await setCaret(page, 7);
+    const lfStart = await uiState(page);
+    await page.keyboard.press("ArrowDown");
+    const lfDown = await expectSelection(page, { anchor: 9, head: 9, markdown: singleLf });
+    expectCaretOnLine(lfDown, "中");
+    await page.keyboard.press("ArrowUp");
+    const lfUp = await expectSelection(page, { anchor: 7, head: 7, markdown: singleLf });
+    expectCaretOnLine(lfUp, "上面一行长文本");
+    expect(Math.abs(lfUp.caret!.x - lfStart.caret!.x)).toBeLessThanOrEqual(1);
+
+    await setCaret(page, 17);
+    await page.keyboard.press("ArrowUp");
+    const lfUpFromEnd = await expectSelection(page, { anchor: 9, head: 9, markdown: singleLf });
+    expectCaretOnLine(lfUpFromEnd, "中");
+    await page.keyboard.press("ArrowDown");
+    await expectSelection(page, { anchor: 17, head: 17, markdown: singleLf });
+
+    await setCaret(page, 7);
+    await page.keyboard.press("Shift+ArrowDown");
+    const lfExtended = await expectSelection(page, { anchor: 7, head: 9, markdown: singleLf });
+    expectCaretOnLine(lfExtended, "中");
+    await page.keyboard.press("Shift+ArrowUp");
+    await expectSelection(page, { anchor: 7, head: 7, empty: true, markdown: singleLf });
+
+    const doubleSpace = "上面一行长文本\n中  \n下面一行长文本";
+    await openWorkspaceFile(page, { [TARGET_PATH]: doubleSpace }, TARGET_PATH);
+    await setCaret(page, 7);
+    const spaceStart = await uiState(page);
+    await page.keyboard.press("ArrowDown");
+    const spaceDown = await expectSelection(page, { anchor: 11, head: 11, markdown: doubleSpace });
+    expectCaretOnLine(spaceDown, "中  ");
+    await page.keyboard.press("ArrowUp");
+    const spaceUp = await expectSelection(page, { anchor: 7, head: 7, markdown: doubleSpace });
+    expectCaretOnLine(spaceUp, "上面一行长文本");
+    expect(Math.abs(spaceUp.caret!.x - spaceStart.caret!.x)).toBeLessThanOrEqual(1);
+
+    await setCaret(page, 19);
+    await page.keyboard.press("ArrowUp");
+    const spaceUpFromEnd = await expectSelection(page, {
+      anchor: 11,
+      head: 11,
+      markdown: doubleSpace,
+    });
+    expectCaretOnLine(spaceUpFromEnd, "中  ");
+    await page.keyboard.press("ArrowDown");
+    await expectSelection(page, { anchor: 19, head: 19, markdown: doubleSpace });
+
+    await setCaret(page, 7);
+    await page.keyboard.press("Shift+ArrowDown");
+    const spaceExtended = await expectSelection(page, {
+      anchor: 7,
+      head: 11,
+      markdown: doubleSpace,
+    });
+    expectCaretOnLine(spaceExtended, "中  ");
+    await page.keyboard.press("Shift+ArrowUp");
+    await expectSelection(page, { anchor: 7, head: 7, empty: true, markdown: doubleSpace });
+  });
 });

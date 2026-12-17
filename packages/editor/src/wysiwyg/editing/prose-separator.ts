@@ -666,9 +666,23 @@ const horizontalCommand =
  * 视觉竖线上，反向按键也回不到原字符位。连续的原生移动天然保留目标列。
  *
  * 只干预**明确命中**隐藏边界的移动：原生命令没有落在隐藏行上时返回 `false`，交回原生
- * （含软折行内部的上下移动、手写可停靠空行、块自身落点）。Shift 扩选保留 anchor，落点
- * 回到 anchor 时直接折叠成光标；不回退到「额外移动一步」伪造结果。
+ * （含软折行内部的上下移动、手写可停靠空行、块自身落点）。**整行折叠的分隔行**才继续用
+ * 原生 `moveVertically` 跨过；**可见短行的隐藏硬换行标记**只把落点归一到该行反斜杠之前
+ * （`marker.from`）并立即停止，不论向上还是向下都不再多跨一行。Shift 扩选保留 anchor，
+ * 落点回到 anchor 时直接折叠成光标；不回退到「额外移动一步」伪造结果。
  */
+function cursorBeforeHardBreakMarker(
+  marker: { readonly from: number },
+  stepped: SelectionRange,
+): SelectionRange {
+  return EditorSelection.cursor(
+    marker.from,
+    stepped.assoc,
+    stepped.bidiLevel ?? undefined,
+    stepped.goalColumn,
+  );
+}
+
 function moveVerticallyAcrossSeparators(
   view: EditorView,
   forward: boolean,
@@ -688,19 +702,32 @@ function moveVerticallyAcrossSeparators(
     return false;
   }
   const stepped = view.moveVertically(range, forward);
-  if (stepped.head === range.head || !isHiddenProseNavigationPosition(state, stepped.head)) {
+  if (stepped.head === range.head) {
     return false;
   }
-  let landing = stepped;
-  while (isHiddenProseNavigationPosition(state, landing.head)) {
-    const next = view.moveVertically(landing, forward);
-    if (next.head === landing.head) {
-      // 同方向已无可停靠行：交回原生，由选区守卫兜底吸附。
-      return false;
+  // 原生纵向步进落在可见行的隐藏硬换行标记内部（反斜杠之后、LF 之前）：无论向上还是向下，
+  // 都直接落到该行反斜杠之前（marker.from）并停止，绝不把这一行当成折叠行继续跨过去。
+  const steppedMarker = proseHardBreakMarkerBefore(state, stepped.head);
+  let landing: SelectionRange;
+  if (steppedMarker) {
+    landing = cursorBeforeHardBreakMarker(steppedMarker, stepped);
+  } else if (caretOnProseSeparator(state, stepped.head)) {
+    // 只有确实落在整行折叠的分隔行上才继续原生 moveVertically；遇到短行隐藏标记立刻停靠。
+    landing = stepped;
+    while (caretOnProseSeparator(state, landing.head)) {
+      const next = view.moveVertically(landing, forward);
+      if (next.head === landing.head) {
+        // 同方向已无可停靠行：交回原生，由选区守卫兜底吸附。
+        return false;
+      }
+      const nextMarker = proseHardBreakMarkerBefore(state, next.head);
+      if (nextMarker) {
+        landing = cursorBeforeHardBreakMarker(nextMarker, next);
+        break;
+      }
+      landing = next;
     }
-    landing = next;
-  }
-  if (landing.head === stepped.head) {
+  } else {
     return false;
   }
   const resolved = extend
