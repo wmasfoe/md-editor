@@ -16,6 +16,7 @@ import {
 } from "../projections/html-projection.ts";
 import { buildHeadingLayoutDecorations } from "../projections/inline-heading.ts";
 import { buildLinkMediaLayoutDecorations } from "../projections/link-projection.ts";
+import { buildEntityLayoutDecorations } from "../projections/entity-projection.ts";
 import { buildBlockLayoutDecorations } from "../projections/list-projection.ts";
 import { buildMdxLayoutDecorations, isProjectableMdx } from "../projections/mdx-projection.ts";
 import {
@@ -143,6 +144,14 @@ function buildLayoutDecorationsForRecord(
   }
   if (record.nodeName === "CommentBlock") {
     return buildCommentLayoutDecorations(record, state);
+  }
+  // HTML 实体（`&amp;` / `&#65;`）：非激活态显示解码后的字面字符，光标进入恢复源码。
+  // 与行内标记同属「行内呈现」能力，跟随 `inline-styles` 特性开关。
+  if (
+    record.nodeName === "Entity" &&
+    state.facet(configuredProjectionFeatures).includes("inline-styles")
+  ) {
+    return buildEntityLayoutDecorations(record, activeSyntaxIds.includes(record.id), state);
   }
   if (state.facet(configuredProjectionFeatures).includes("html") && isProjectableHtml(record)) {
     return buildHtmlLayoutDecorations(

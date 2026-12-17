@@ -19,9 +19,9 @@ import {
   isAllowedImageSrc,
   isAllowedLinkProtocol,
   isDeniedHtmlAttr,
-} from "./html-whitelist";
+} from "@md-editor/shared/html-safety";
 
-export const HTML_WHITELIST_VERSION = "m4-d5-v1";
+export const HTML_WHITELIST_VERSION = "m4-d5-v2";
 
 const UNSUPPORTED_HTML_BLOCK_TAGS = new Set([
   "table",

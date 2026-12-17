@@ -1,0 +1,86 @@
+[
+  {
+    "example": 25,
+    "section": "Entity and numeric character references",
+    "markdown": "&nbsp; &amp; &copy; &AElig; &Dcaron;\n&frac34; &HilbertSpace; &DifferentialD;\n&ClockwiseContourIntegral; &ngE;\n",
+    "html": "<p>  &amp; © Æ Ď\n¾ ℋ ⅆ\n∲ ≧̸</p>\n"
+  },
+  {
+    "example": 26,
+    "section": "Entity and numeric character references",
+    "markdown": "&#35; &#1234; &#992; &#0;\n",
+    "html": "<p># Ӓ Ϡ �</p>\n"
+  },
+  {
+    "example": 27,
+    "section": "Entity and numeric character references",
+    "markdown": "&#X22; &#XD06; &#xcab;\n",
+    "html": "<p>&quot; ആ ಫ</p>\n"
+  },
+  {
+    "example": 28,
+    "section": "Entity and numeric character references",
+    "markdown": "&nbsp &x; &#; &#x;\n&#87654321;\n&#abcdef0;\n&ThisIsNotDefined; &hi?;\n",
+    "html": "<p>&amp;nbsp &amp;x; &amp;#; &amp;#x;\n&amp;#87654321;\n&amp;#abcdef0;\n&amp;ThisIsNotDefined; &amp;hi?;</p>\n"
+  },
+  {
+    "example": 29,
+    "section": "Entity and numeric character references",
+    "markdown": "&copy\n",
+    "html": "<p>&amp;copy</p>\n"
+  },
+  {
+    "example": 30,
+    "section": "Entity and numeric character references",
+    "markdown": "&MadeUpEntity;\n",
+    "html": "<p>&amp;MadeUpEntity;</p>\n"
+  },
+  {
+    "example": 31,
+    "section": "Entity and numeric character references",
+    "markdown": "<a href=\"&ouml;&ouml;.html\">\n",
+    "html": "<a href=\"&ouml;&ouml;.html\">\n"
+  },
+  {
+    "example": 32,
+    "section": "Entity and numeric character references",
+    "markdown": "[foo](/f&ouml;&ouml; \"f&ouml;&ouml;\")\n",
+    "html": "<p><a href=\"/f%C3%B6%C3%B6\" title=\"föö\">foo</a></p>\n"
+  },
+  {
+    "example": 33,
+    "section": "Entity and numeric character references",
+    "markdown": "[foo]\n\n[foo]: /f&ouml;&ouml; \"f&ouml;&ouml;\"\n",
+    "html": "<p><a href=\"/f%C3%B6%C3%B6\" title=\"föö\">foo</a></p>\n"
+  },
+  {
+    "example": 34,
+    "section": "Entity and numeric character references",
+    "markdown": "``` f&ouml;&ouml;\nfoo\n```\n",
+    "html": "<pre><code class=\"language-föö\">foo\n</code></pre>\n"
+  },
+  {
+    "example": 35,
+    "section": "Entity and numeric character references",
+    "markdown": "`f&ouml;&ouml;`\n",
+    "html": "<p><code>f&amp;ouml;&amp;ouml;</code></p>\n"
+  },
+  {
+    "example": 36,
+    "section": "Entity and numeric character references",
+    "markdown": "    f&ouml;f&ouml;\n",
+    "html": "<pre><code>f&amp;ouml;f&amp;ouml;\n</code></pre>\n"
+  },
+  {
+    "example": 37,
+    "section": "Entity and numeric character references",
+    "markdown": "&#42;foo&#42;\n*foo*\n",
+    "html": "<p>*foo*\n<em>foo</em></p>\n"
+  },
+  {
+    "example": 38,
+    "section": "Entity and numeric character references",
+    "markdown": "&#42; foo\n\n* foo\n",
+    "html": "<p>* foo</p>\n<ul>\n<li>foo</li>\n</ul>\n"
+  }
+]

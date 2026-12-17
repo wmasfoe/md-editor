@@ -18,7 +18,7 @@ import {
   isAllowedImageSrc,
   isAllowedLinkProtocol,
   isDeniedHtmlAttr,
-} from "../../src/markdown/html-whitelist";
+} from "@md-editor/shared/html-safety";
 import {
   isEmptySanitizedHtml,
   sanitizeHtmlBlock,
@@ -58,9 +58,11 @@ describe("U-SANITIZE 白名单常量精确匹配 D5 清单", () => {
       "i",
       "u",
       "s",
+      "del",
       "sub",
       "sup",
       "small",
+      "kbd",
       "mark",
     ]);
     // 明确不含块级结构/危险标签

@@ -5,13 +5,18 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./mdx": "./src/mdx.ts"
+    "./mdx": "./src/mdx.ts",
+    "./html-entities": "./src/html-entities.ts",
+    "./html-safety": "./src/html-safety.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run --passWithNoTests",
     "build": "node ../../scripts/packages/build.mjs",
     "prepack": "pnpm build"
+  },
+  "dependencies": {
+    "entities": "catalog:"
   },
   "devDependencies": {
     "typescript": "catalog:",
@@ -32,6 +37,14 @@
       "./mdx": {
         "types": "./dist/mdx.d.ts",
         "default": "./dist/mdx.js"
+      },
+      "./html-entities": {
+        "types": "./dist/html-entities.d.ts",
+        "default": "./dist/html-entities.js"
+      },
+      "./html-safety": {
+        "types": "./dist/html-safety.d.ts",
+        "default": "./dist/html-safety.js"
       }
     }
   },

@@ -24,7 +24,8 @@ export type TokenType =
   | "math_inline"
   | "link"
   | "image"
-  | "br";
+  | "br"
+  | "inline_html";
 
 export interface BaseToken {
   type: TokenType;
@@ -182,6 +183,18 @@ export interface ImageToken extends BaseToken {
   alt?: string;
 }
 
+/**
+ * 行内 raw HTML 标签（CommonMark §6.6）。
+ *
+ * 只保留源码 `raw`：安全归一化（GFM tagfilter + 白名单清洗，见 `html/raw-html.ts`）
+ * 在**生产 HTML 发射时**统一执行，因此结构化消费者拿到的仍是作者原文，
+ * 不会把安全策略腌进 AST。表格单元格不产出本 token（只允许无属性 `<br>`，
+ * 由表格约定单独处理——见 `tokenizer.ts` 的 `TABLE_CELL_LINE_BREAK_TAG`）。
+ */
+export interface InlineHtmlToken extends BaseToken {
+  type: "inline_html";
+}
+
 export type InlineToken =
   | TextToken
   | BoldToken
@@ -192,7 +205,8 @@ export type InlineToken =
   | MathInlineToken
   | LinkToken
   | ImageToken
-  | LineBreakToken;
+  | LineBreakToken
+  | InlineHtmlToken;
 
 export type BlockToken =
   | HeadingToken

@@ -397,8 +397,9 @@ describe("对照：硬换行之外的既有行为保持不变", () => {
       expect(findLineBreaks(compileToTokens(source).tokens)).toHaveLength(0);
       expect(renderStaticHtml(source, { includeMarkers: false }).html).not.toContain("<br />");
     }
-    // 表格外的内联 HTML 不在本议题范围内：段内 `<br>` 仍是转义文本（与基线逐字节一致）。
-    expect(paragraphInner("x<br />y")).toBe("x&lt;br /&gt;y");
+    // 表格外的 `<br>` 走正文安全内联 HTML 投影（本 lane）：`br` 在白名单内，
+    // 段落里输出真实 `<br />`，与表格单元格得到同一个换行元素。
+    expect(paragraphInner("x<br />y")).toBe("x<br />y");
   });
 
   it("图片描述的硬换行不贡献 alt 文本，也不发射 <br />", () => {

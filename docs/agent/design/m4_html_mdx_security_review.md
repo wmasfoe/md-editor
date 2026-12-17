@@ -79,7 +79,8 @@
 
 ## 5. 白名单形态（D5，落代码即此清单）
 
-- tags：`p div span h1 h2 h3 h4 h5 h6 blockquote pre code br hr ul ol li a img strong em b i u s sub sup small mark`（**不含** table 系、form 系、iframe/object/embed/script/style/link/meta、svg/math/input/button、xmp）。
+- tags：`p div span h1 h2 h3 h4 h5 h6 blockquote pre code br hr ul ol li a img strong em b i u s del sub sup small kbd mark`（**不含** table 系、form 系、iframe/object/embed/script/style/link/meta、svg/math/input/button、xmp）。
+  - 2026-12-18 增补 `kbd` 与 `del`：CommonMark/GFM 正文最常见的安全内联标签（按键与删除线语义，属性仍只有 `title`）。实现已整体迁到 `@md-editor/shared/html-safety`（`packages/editor/src/markdown/html-whitelist.ts` 已删除，无 re-export），编辑区与 `@md-editor/compiler` 的生产 HTML 共用这一份。
 - attributes：`a[href,title]`、`img[src,alt,title]`、其余标签显式登记 `title`（逐标签写入 `allowedAttributes`）；拒绝 class/id/style/data-*/on*/srcdoc/width/height。
 - **双轨拒绝语义**：①已登记标签属性级剥离（拒绝属性移除、标签保留）；②`exclusiveFilter` 兜底（漏配标签命中拒绝属性 → 整标签剔除；`data-*`/`on*` 前缀无条件硬拒）。
 - 协议：`http/https/mailto/asset/data-image` 白名单；拒绝 `javascript:`/`data:text/html`/`file://`/`data-svg`。

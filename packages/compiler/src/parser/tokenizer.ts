@@ -1,4 +1,5 @@
 import { createHeadingSlugAllocator, slugifyHeading } from "@md-editor/shared";
+import { decodeMarkdownEntities } from "@md-editor/shared/html-entities";
 import {
   Marked,
   Tokenizer,
@@ -25,6 +26,8 @@ import type {
 } from "../tokens/types.ts";
 import { resolveFrontmatterMetadata } from "@md-editor/markdown-fidelity/frontmatter";
 import { defaultCalloutTitle } from "@md-editor/plugin-sdk/callout";
+import { createEntityAwareLinkExtension } from "./link-entities.ts";
+import { classifyRawHtmlTag, INLINE_HTML_TAGS, isTagfilterBlockedTag } from "../html/raw-html.ts";
 import { gfmProtocolAutolinkExtension } from "./gfm-autolink.ts";
 
 /**
@@ -110,6 +113,10 @@ function createMarkedLexer(): Marked {
   marked.use(createCjkFriendlyTokenizerExtension());
   marked.use(createFenceIndentTokenizerExtension());
   marked.use(createReferenceIdentifierTokenizerExtension());
+
+  // 链接目的地/标题的实体解码必须在词法层看原文完成（marked 已先去反斜杠转义），
+  // 否则会把 `\&amp;` 这类转义输入二次解码。见 `link-entities.ts`。
+  marked.use(createEntityAwareLinkExtension());
 
   // GFM §6.9 裸协议自动链接（`mailto:` / `xmpp:`）：独立挂载点，不改动 marked 的 url tokenizer。
   marked.use(gfmProtocolAutolinkExtension);
@@ -293,6 +300,11 @@ function convertBlockquoteToCallout(
  */
 interface InlineContext {
   readonly inTableCell?: boolean;
+  /**
+   * 是否对文本令牌做实体解码（默认 true）。自动链接 / GFM 裸 URL 的可见文本是**字面 URL**
+   * （CommonMark §6.5：autolink 内不识别实体），必须关闭解码，否则可见文本与 href 会分叉。
+   */
+  readonly decodeEntities?: boolean;
 }
 
 /**
@@ -304,6 +316,26 @@ interface InlineContext {
  * 带属性（`<br class="x">`）的标签同样不算：它不是「无属性 br」，不得被放行成换行。
  */
 const TABLE_CELL_LINE_BREAK_TAG = /^<br\s*\/?>$/iu;
+
+/**
+ * 行内格式标签（`strong`/`em`/`b`/`i`）：源串未闭合时**保留为 HTML 元素**，并在所属内联
+ * 容器末尾按栈逆序**补上显式结束标签**（封边）。
+ *
+ * 为什么不能「让浏览器在块边界自己闭合」：HTML 的格式化元素会进入 active formatting
+ * elements 列表，跨块时浏览器会**重建**它们，未闭合的 `<strong>` 会把样式带到下一段 /
+ * 列表项 / 引用里（实测 Chromium & WebKit：`<ul><li>A<strong>B</li><li>next</li></ul>` 的
+ * 第二个 `li` 被套上 `<strong>`）。因此必须在容器边界封边，而不是依赖浏览器行为。
+ *
+ * GFM 例 657（`<strong> <title> <style> <em>`）用的正是这两个标签：它们保留为 HTML 元素
+ * 并与 tagfilter 共存，唯一的差异是容器末尾多了 `</em></strong>`（见规范文档的「序列化差异」）。
+ * 其余行内标签（`a`/`u`/`kbd`/`del`/`span`…）未闭合时**降级成字面文本**，绝不封边放行。
+ */
+const INLINE_FORMAT_TAGS: ReadonlySet<string> = new Set(["strong", "em", "b", "i"]);
+
+/** 容器末尾为未闭合格式标尺补上的结束标签令牌（逆序：内层先闭）。 */
+function closingTagToken(name: string): InlineToken {
+  return { type: "inline_html", raw: `</${name}>` };
+}
 
 /** 表格单元格内联上下文（共享同一个只读对象，避免每格分配）。 */
 const TABLE_CELL_CONTEXT: InlineContext = Object.freeze({ inTableCell: true });
@@ -321,13 +353,19 @@ function convertInlineTokens(
 
   for (const t of tokens) {
     switch (t.type) {
-      case "text":
+      case "text": {
+        // CommonMark §2.5：实体引用在**语义层**解码一次（渲染文本输出时仍照常转义）。
+        // marked 的文本令牌保留实体原文（`&amp;`），直接 escape 会变成 `&amp;amp;`；
+        // 代码跨度/块不走这条路径，反斜杠转义（`\&`）也已由 marked 拆成 escape 令牌，不受影响。
+        // 自动链接 / GFM 裸 URL 的文本是字面 URL：不解析实体（与 href 保持一致）。
+        const text = (t as Tokens.Text).text;
         result.push({
           type: "text",
           raw: t.raw,
-          text: (t as Tokens.Text).text,
+          text: context.decodeEntities === false ? text : decodeMarkdownEntities(text),
         });
         break;
+      }
       case "strong":
         result.push({
           type: "bold",
@@ -380,13 +418,19 @@ function convertInlineTokens(
       }
       case "link": {
         const link = t as Tokens.Link;
+        // 自动链接（`<https://…>`）与 GFM 裸 URL 的原文不含 `[`：它们的文本是字面 URL，
+        // 不参与实体解码（CommonMark §6.5；否则可见文本解码、href 不解码会分叉）。
+        const literalLink = !link.raw.includes("[");
+        const linkContext: InlineContext = literalLink
+          ? { ...context, decodeEntities: false }
+          : context;
         result.push({
           type: "link",
           raw: link.raw,
           href: link.href,
           title: link.title ?? undefined,
           text: link.text,
-          tokens: convertInlineTokens(link.tokens, context),
+          tokens: convertInlineTokens(link.tokens, linkContext),
         });
         break;
       }
@@ -405,19 +449,35 @@ function convertInlineTokens(
       case "html": {
         // 表格单元格里的无属性 `<br>` 是**换行本身**（GFM 表格不承载源码换行），
         // 转成 `br` token 后由 HTML 发射器输出 `<br />`。
-        // 其它任何内联 HTML（带属性 br、span、任意标签）与表格外的内联 HTML 一律保持
-        // 基线策略：降级成转义文本，**不放行原始 HTML**。
-        if (context.inTableCell === true && TABLE_CELL_LINE_BREAK_TAG.test(t.raw)) {
-          result.push({ type: "br", raw: t.raw });
+        // 表格单元格内其它任何内联 HTML（带属性 br、kbd、span、任意标签）保持既有表格约定：
+        // 降级成转义文本，由表格 worker 在其投影里消费同一规则。
+        if (context.inTableCell === true) {
+          if (TABLE_CELL_LINE_BREAK_TAG.test(t.raw)) {
+            result.push({ type: "br", raw: t.raw });
+            break;
+          }
+          result.push({
+            type: "text",
+            raw: t.raw,
+            text: (t as { text?: string }).text ?? t.raw,
+          });
           break;
         }
+        // 正文内联 raw HTML：保留原文交给发射器按 GFM tagfilter + 白名单清洗
+        // （与块级 html_block 同一入口，见 `html/raw-html.ts`）。注释在发射时被剔除，
+        // 因此不产生可见正文。
+        result.push({ type: "inline_html", raw: t.raw });
+        break;
+      }
+      case "escape":
+        // 反斜杠转义（`\*`、`\&`…）：marked 已给出被转义的那个字面字符。
+        // 它不参与实体识别（`\&amp;` 是字面 `&amp;`），因此**不得**再解实体。
         result.push({
           type: "text",
           raw: t.raw,
           text: (t as { text?: string }).text ?? t.raw,
         });
         break;
-      }
       case "br":
         // CommonMark §6.7 硬换行（`\` + 换行 / 行尾两个以上空格 + 换行）。
         // **必须显式保留 token 身份**：一旦落到下面的 default 分支，`raw`（`"\\\n"` /
@@ -425,7 +485,6 @@ function convertInlineTokens(
         // `<br>` 丢失，段内换行在浏览器里塌成空格（实测基线即如此）。
         result.push({ type: "br", raw: t.raw });
         break;
-      case "escape":
       default:
         result.push({
           type: "text",
@@ -436,7 +495,70 @@ function convertInlineTokens(
     }
   }
 
+  balanceInlineHtmlTokens(result);
   return result;
+}
+
+/**
+ * 行内 HTML 开闭配对（**只在一个内联令牌数组内**，按源顺序栈匹配）：
+ * - 白名单行内子集之外（含块级 `div`/`pre`/`p`…）、错配、未闭合的开/闭标签一律降级成文本令牌
+ *   （发射时转义显示），绝不把游离的 `</div>` 或未闭合的 `<pre>` 放给生产 HTML；
+ * - 注释 / 声明不参与配对（注释在发射时剔除，声明按文本转义）。
+ *
+ * **跨块泄漏是这里的核心不变量**：未闭合的行内标签若原样输出，浏览器会把后续内容吞进该
+ * 元素（格式与链接延伸到下一段 / 列表项 / 引用）。令牌数组天然按内联容器（段落 / 标题 /
+ * 表格单元格 / 列表项文本）切分，因此「在数组结束时仍未闭合」就等于「跨块」：
+ * - 行内格式标签（`strong`/`em`/`b`/`i`）保留为 HTML 元素，并在**容器末尾补上显式结束标签**
+ *  （按栈逆序，内层先闭）—— 不能指望浏览器在块边界自行闭合，格式化元素会被跨块重建；
+ * - 其余标签（`a`/`u`/`kbd`/`del`/`span`…）一律降级成字面文本，绝不封边放行。
+ */
+function balanceInlineHtmlTokens(tokens: InlineToken[]): void {
+  const openStack: Array<{ name: string; index: number }> = [];
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    if (!token || token.type !== "inline_html") continue;
+    const classification = classifyRawHtmlTag(token.raw);
+    if (!classification) {
+      tokens[index] = { type: "text", raw: token.raw, text: token.raw };
+      continue;
+    }
+    if (classification.kind === "comment" || classification.kind === "declaration") {
+      continue;
+    }
+    // GFM tagfilter 黑名单交给发射器按“只把开头 < 换成 &lt;”精确改写（GFM 例 657）。
+    if (isTagfilterBlockedTag(classification.name)) continue;
+    if (!INLINE_HTML_TAGS.has(classification.name)) {
+      tokens[index] = { type: "text", raw: token.raw, text: token.raw };
+      continue;
+    }
+    if (classification.kind === "open") {
+      openStack.push({ name: classification.name, index });
+      continue;
+    }
+    if (classification.kind === "selfClosing") continue;
+    const top = openStack.at(-1);
+    if (!top || top.name !== classification.name) {
+      tokens[index] = { type: "text", raw: token.raw, text: token.raw };
+      continue;
+    }
+    openStack.pop();
+  }
+  // 数组结束仍未闭合 → 跨块（或本段内根本没闭合）。两类处理：
+  // 1）行内格式标签保留为 HTML 元素，并在容器末尾按栈**逆序**补上显式结束标签（封边）；
+  // 2）其余标签降级成字面文本，绝不延伸到下一块。
+  // 注意：这里不特判任何官方样例 —— GFM 例 657 的 `<strong>`/`<em>` 走的正是这条通用规则。
+  const pendingClosers: string[] = [];
+  for (const unclosed of openStack) {
+    if (INLINE_FORMAT_TAGS.has(unclosed.name)) {
+      pendingClosers.push(unclosed.name);
+      continue;
+    }
+    const token = tokens[unclosed.index];
+    if (token) tokens[unclosed.index] = { type: "text", raw: token.raw, text: token.raw };
+  }
+  for (const name of pendingClosers.toReversed()) {
+    tokens.push(closingTagToken(name));
+  }
 }
 
 /**
@@ -517,6 +639,10 @@ function convertBlockTokens(
     switch (t.type) {
       case "heading": {
         const h = t as Tokens.Heading;
+        // 锚点分配**必须与已发布版本逐字一致**：CommonMark 不规定标题 id，beta 已发出的
+        // 深链（`#aampb`、`#a-amp-b`）不能因为本 PR 解码实体而失效。因此 slug 仍按**源码
+        // 拼写**（剥掉真实 HTML 标签后）计算，实体解码只作用于渲染出的可见文本
+        // （`tokens` 里的文本令牌）—— 两者互不影响，也不新增任何 slug 规则。
         const plain = h.text.replace(/<[^>]+>/g, "").trim();
         result.push({
           type: "heading",

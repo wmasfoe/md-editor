@@ -174,6 +174,68 @@ export const coreEditorCss = String.raw`
     monospace
   );
 }
+/* 正文安全行内 HTML 的呈现投影（inline-html-projection.ts）。
+   只表达标签自身的语义（kbd / u / del / sup / sub / mark 等），不引入新配色变量：
+   需要底色的地方复用既有的内联代码/高亮变量，其余靠排版属性。 */
+.cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-inline-html--kbd {
+  border-radius: 4px;
+  padding: 0.06em 0.36em;
+  background: var(--theme-inline-code-bg, var(--theme-code-bg, rgba(34, 29, 24, 0.06)));
+  font-family: var(
+    --theme-mono-font,
+    ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    Monaco,
+    Consolas,
+    monospace
+  );
+  font-size: 0.92em;
+}
+.cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-inline-html--u {
+  text-decoration: underline;
+  text-underline-offset: 0.16em;
+}
+.cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-inline-html--s,
+.cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-inline-html--del {
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+}
+.cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-inline-html--sup {
+  font-size: 0.74em;
+  vertical-align: super;
+  line-height: 0;
+}
+.cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-inline-html--sub {
+  font-size: 0.74em;
+  vertical-align: sub;
+  line-height: 0;
+}
+.cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-inline-html--small {
+  font-size: 0.86em;
+}
+.cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-inline-html--mark {
+  background-color: var(--theme-highlight-bg, rgba(253, 224, 71, 0.38));
+  color: var(--theme-highlight-text, inherit);
+  border-radius: 3px;
+  padding: 0.08em 0.2em;
+}
+:root.dark .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-inline-html--mark,
+.dark .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-inline-html--mark {
+  background-color: var(--theme-highlight-bg, rgba(234, 179, 8, 0.28));
+}
+.cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-inline-html--strong,
+.cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-inline-html--b {
+  font-weight: var(--theme-bold-font-weight, 700);
+}
+.cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-inline-html--em,
+.cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-inline-html--i {
+  font-style: italic;
+}
+/* 实体投影：解码后的字面字符保持正文字形（不额外着色，避免与正文视觉分层冲突）。 */
+.cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-entity {
+  font-variant-ligatures: none;
+}
 .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-heading {
   font-family: var(--theme-heading-font, var(--theme-font, inherit));
   color: var(--theme-title, #111827);

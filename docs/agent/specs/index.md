@@ -24,6 +24,7 @@
 - 桌面端系统文件打开契约（文件关联与对话框扩展名、macOS 冷/热启动队列、Windows/Linux 新进程限制、未保存保护与安装包验收）： [desktop_system_file_open_spec.md](./desktop_system_file_open_spec.md)
 - 顶层正文 Enter 分段与段距折叠规范（Enter 写段落分隔、折承担结构分隔的第一条空行、折叠行不可停靠、紧跟新分段的一次 Backspace 反演与操作身份生命周期）： [prose_paragraph_enter_and_separator_spec.md](./prose_paragraph_enter_and_separator_spec.md)
 - Frontmatter 语义判定与编辑器 / 导出契约（原始围栏范围 API、`/frontmatter` 语义状态机、仅有效 keyed YAML 映射折叠/剥离、带 key 的无效 / 未闭合诊断与原文保留、增量索引切换）： [frontmatter_metadata_semantics.md](./frontmatter_metadata_semantics.md)
+- 正文实体与安全行内 HTML 规范（CommonMark §2.5 实体只在语义层解码一次、链接目的地/标题的转义优先、GFM §6.11 tagfilter 与 D5 白名单的行内/块级统一清洗、编辑区实体与无属性内联标签投影）： [markdown_entity_and_raw_html_safety_spec.md](./markdown_entity_and_raw_html_safety_spec.md)
 
 ## 历史归档 (Archive)
 
@@ -43,6 +44,7 @@
 - 涉及文档末尾是表格 / HTML 块 / 分割线 / MDX 时的光标落点、文末虚拟空行（`virtual-trailing-line.ts`）或改动 `virtualTrailingLineActiveField` 时，先读文末虚拟空行规范。
 - 涉及在文档末尾（`doc.length`）放置块级 widget、排查文末块下方多一行/少一行、或升级 `@codemirror/view` 时，先读 CM6 块级 widget 的文末落脚行规范。
 - 涉及 HTML 块的源码展开与折叠（`html-projection.ts`）、HTML 预览挂载与点击（`html-block-widget.ts`）、注释块，或 HTML 块贴文末时与虚拟行的光标归属时，先读 HTML 块源码展开与预览规范。
+- 涉及 HTML 实体（`&amp;` / `&#65;` / `&copy;`）、`&` 在导出里被转义成 `&amp;amp;`、链接目的地或标题里的实体、`raw-html.ts` / `inline-html-projection.ts` / `entity-projection.ts`、GFM tagfilter 或 HTML 白名单（`@md-editor/shared/html-safety`）时，先读正文实体与安全行内 HTML 规范。
 - 新增或修改断言光标位置、按键接管、`.cm-content` 行结构的测试，或为某个修复补回归测试时，先读编辑器交互测试的区分力规范。
 - 涉及顶层正文的 Enter / Backspace、段落分隔空行的显示（段距 / 折叠行）、`data-md-prose-separator` 装饰、折叠行的上下键与鼠标落点，或改动 `prose-*.ts` 与 `proseEnterEntryField` 时，先读顶层正文 Enter 分段与段距折叠规范。
 - 给折叠行 / 段距调数值、改 `--theme-editor-paragraph-spacing` 或扩展折叠到标题 / 列表 / 引用前后时，同样先读该规范（尤其是「已知限制」与「段距必须大于文字基线行距」两条）。
