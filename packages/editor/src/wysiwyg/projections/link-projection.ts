@@ -8,7 +8,11 @@ import type { EditorState, Range } from "@codemirror/state";
 import { Decoration } from "@codemirror/view";
 import { getWysiwygDiagnostics } from "../../diagnostics.ts";
 import type { MarkdownRangeRecord, SourceRange } from "@md-editor/plugin-sdk/syntax";
-import { buildLinkLabelDecoration, linkDestinationFromRecord } from "../view/link-interaction.ts";
+import {
+  buildLinkLabelDecoration,
+  interpretMarkdownLinkDestination,
+  linkDestinationFromRecord,
+} from "../view/link-interaction.ts";
 import { buildWholeLineBlockReplacement } from "../blocks/block-replacement.ts";
 import { resolveImagePreview } from "../view/image-resolver.ts";
 import { ImageWidget } from "../widgets/image-widget.ts";
@@ -181,17 +185,13 @@ function imageResolveInput(
   const title = record.segments.find((segment) => segment.role === "title");
   return {
     source: destination
-      ? stripAngleDestination(state.sliceDoc(destination.from, destination.to))
+      ? interpretMarkdownLinkDestination(state.sliceDoc(destination.from, destination.to))
       : "",
     alt: record.contentRange
       ? state.sliceDoc(record.contentRange.from, record.contentRange.to)
       : "",
     title: title ? stripTitleDelimiter(state.sliceDoc(title.from, title.to)) : null,
   };
-}
-
-function stripAngleDestination(source: string): string {
-  return source.startsWith("<") && source.endsWith(">") ? source.slice(1, -1) : source;
 }
 
 function stripTitleDelimiter(title: string): string {

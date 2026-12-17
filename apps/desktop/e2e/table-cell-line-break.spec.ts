@@ -300,8 +300,15 @@ test.describe("表格单元格内换行（Shift+Enter → 内联 <br>）", () =>
 
     const codeCell = await cellGeometry(cellEditor(page, "body", 0, 0));
     expect(codeCell.brCount).toBe(0);
-    expect(codeCell.text).toBe("`a<br>b`");
-    expect(codeCell.lineTops).toHaveLength(1);
+    // 非激活态显示行内格式（inline code 不显示反引号），且代码里的 `<br>` 仍是字面。
+    expect(codeCell.text).toBe("a<br>b");
+    await expect(cellEditor(page, "body", 0, 0).locator("code.cm-md-inline-code")).toHaveText(
+      "a<br>b",
+    );
+    // 格式元素（inline code 的 padding/背景）在 WebKit 上可让行盒 top 相差 1px：
+    // 无换行的真判据是行盒跨度仍在同一行内，而不是 top 数值绝对相等。
+    expect(codeCell.lineTops.length).toBeGreaterThan(0);
+    expect(Math.max(...codeCell.lineTops) - Math.min(...codeCell.lineTops)).toBeLessThan(4);
 
     const escapedCell = await cellGeometry(cellEditor(page, "body", 0, 1));
     expect(escapedCell.brCount).toBe(0);

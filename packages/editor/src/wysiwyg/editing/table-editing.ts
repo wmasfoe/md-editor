@@ -7,7 +7,10 @@ import type {
   MarkdownTableCellAlignment,
   MarkdownTableBlockMetadata,
 } from "@md-editor/plugin-sdk/syntax";
-import { splitTableRowCells } from "../projections/table-projection.ts";
+import {
+  splitTableRowCells,
+  splitTableRowCellsWithOffsets,
+} from "../projections/table-projection.ts";
 
 export type TableRowKind = "header" | "body";
 
@@ -270,11 +273,41 @@ function buildCellReplacement(
   }
   // serializeTableRow 负责转义；此处只写入原始单元格文本。
   cells[address.colIndex] = nextText.replace(/\r?\n/g, " ").trim();
-  return {
-    from: rowRange.from,
-    to: rowRange.to,
-    insert: serializeTableRow(cells, table.hasLeadingPipes),
-  };
+  const insert = buildCellRowInsert(table, lineText, cells, address.colIndex);
+  return { from: rowRange.from, to: rowRange.to, insert };
+}
+
+/**
+ * 只重写被编辑单元格及其之前（表头列范围内）的规范列，**原样保留**超出表头列数的
+ * 源码字段（GFM #200：正文行可以比表头多列，显示时忽略不能等于可以丢掉源码）。
+ * 行内列数不超过表头列数时保持既有整行规范化语义（含补空列）。
+ */
+function buildCellRowInsert(
+  table: MarkdownTableBlockMetadata,
+  lineText: string,
+  cells: readonly string[],
+  editedColIndex: number,
+): string {
+  const columnCount = table.columnCount;
+  if (columnCount > 0 && cells.length > columnCount && editedColIndex < columnCount) {
+    const segments = splitTableRowCellsWithOffsets(lineText, table.hasLeadingPipes);
+    const boundary = segments[columnCount - 1];
+    if (segments.length > columnCount && boundary) {
+      if (table.hasLeadingPipes) {
+        // 有前导管道：规范化前缀自带尾部管道，尾段从该管道之后开始（保留其后的原始字段）。
+        const pipeIndex = lineText.indexOf("|", boundary.to);
+        if (pipeIndex >= 0) {
+          return (
+            serializeTableRow(cells.slice(0, columnCount), true) + lineText.slice(pipeIndex + 1)
+          );
+        }
+      } else {
+        // 无前导管道：前缀没有尾部管道，尾段从最后一个表头列文本之后开始（含分隔管道）。
+        return serializeTableRow(cells.slice(0, columnCount), false) + lineText.slice(boundary.to);
+      }
+    }
+  }
+  return serializeTableRow(cells, table.hasLeadingPipes);
 }
 
 function rowInsertColumnChange(

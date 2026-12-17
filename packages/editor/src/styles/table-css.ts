@@ -134,6 +134,14 @@ export const tableCss = String.raw`
   white-space: pre-wrap;
   word-break: break-word;
 }
+/*
+ * 非激活格式显示态：内部格式节点（strong/em/del/code/a/br）不拦截指针。
+ * 命中目标始终是整格编辑器，于是 pointerdown 能先同步切回精确源码，
+ * 再由浏览器默认行为在新内容上落光标（不会点进格式节点内部或触发链接导航）。
+ */
+.cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-table-widget__cell-editor[data-cell-display="formatted"] > * {
+  pointer-events: none;
+}
 .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-table-widget__grid th.cm-md-table-widget__cell {
   font-weight: 500;
   color: var(--theme-muted, currentColor);
