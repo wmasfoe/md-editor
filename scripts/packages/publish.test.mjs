@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
@@ -113,4 +114,15 @@ test("ignores blank authentication environment values", () => {
     }),
     NPM_AUTH_MODE.NONE,
   );
+});
+
+test("release workflow grants id-token write and does not pass static npm tokens", () => {
+  const workflow = readFileSync(
+    new URL("../../.github/workflows/release-npm-packages.yml", import.meta.url),
+    "utf8",
+  );
+  assert.match(workflow, /^\s+id-token:\s*write\s*$/m);
+  assert.match(workflow, /^\s+GITHUB_TOKEN:\s*\$\{\{\s*secrets\.GITHUB_TOKEN\s*\}\}\s*$/m);
+  assert.doesNotMatch(workflow, /^\s*(?:NPM_TOKEN|NODE_AUTH_TOKEN):/m);
+  assert.doesNotMatch(workflow, /secrets\.NPM_TOKEN/);
 });

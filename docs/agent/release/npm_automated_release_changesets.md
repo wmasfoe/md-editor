@@ -82,11 +82,12 @@ npm 自动发布使用 **Trusted Publishing（OIDC）**，不再需要长期有�
    * `@md-editor/plugin-host`
 
 注意事项：
-* 新建的 Trusted Publisher 配置必须在 **2 天**内完成首次成功发布，否则配置会过期失效，需要删除后重新创建并尽快完成首次发布；
+* 新建的 Trusted Publisher 配置必须在 **2 天**内完成首次成功发布，否则配置会过期失效，需要删除后重新创建并尽快完成首次发布；请优先配置本轮即将发布（存在未发布 changeset）的包，其余包可在各自下次发版前再配置（若提前配置后超过 2 天未发布，删除后重建即可）；
 * 不再需要仓库 Secret `NPM_TOKEN`（旧 Secret 可在 **Settings → Secrets and variables → Actions** 中删除）；workflow 通过 job 级 `id-token: write` 权限与 GitHub Actions OIDC 自动换取短时 token 发布（本地或非 OIDC 环境仍可用 `NPM_TOKEN` / `NODE_AUTH_TOKEN` 走 token 发布）；
 * Trusted Publishing 要求 Node >= 22.14 且 npm CLI >= 11.5.1；本仓库 Changesets v3 的发布工具实际调用 `pnpm publish`（不经过全局 npm CLI），`pnpm >= 11.1.3` 原生支持 OIDC，workflow 已固定 `pnpm@11.6.0`。通过 `npm dist-tag` 命令使用 OIDC 需要 npm CLI >= 11.21.0（当前发布流程不调用该命令）；
 * provenance 由 GitHub Actions + OIDC 自动生成，无需手动传 `--provenance`；
-* 6 个公开包 `package.json` 的 `repository.url` 均指向 `https://github.com/wmasfoe/md-editor.git`，需与上述 Trusted Publisher 配置的 GitHub 仓库保持一致。
+* 6 个公开包 `package.json` 的 `repository.url` 均指向 `https://github.com/wmasfoe/md-editor.git`，需与上述 Trusted Publisher 配置的 GitHub 仓库保持一致；
+* OIDC 发布跳过 `npm whoami` 预检；若某个包的 Trusted Publisher 漏配、workflow 文件名写错或配置过期，token 交换会在构建之后才失败，且 Changesets 并行发布多个包时可能部分成功、部分失败。此时修正配置后重新运行 workflow 即可（已发布的版本会被自动跳过）。
 
 ### 第二步：自动化汇总与正式发布
 1. **自动生成版本 PR**：
