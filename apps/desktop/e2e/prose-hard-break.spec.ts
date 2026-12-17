@@ -263,14 +263,14 @@ test.describe("正文 Shift+Enter 硬换行", () => {
     expect(await readDoc(page)).toBe("A");
   });
 
-  test("引用 / 列表 / 标题 / 代码块入口保持原样", async ({ page }) => {
+  test("引用 / 列表走容器续行，标题 / 代码块入口保持原样", async ({ page }) => {
     const cases: ReadonlyArray<{
       readonly doc: string;
       readonly caret: number;
       readonly expected: string;
     }> = [
-      { doc: "> q", caret: 3, expected: "> q\n" },
-      { doc: "- i", caret: 3, expected: "- i\n" },
+      { doc: "> q", caret: 3, expected: "> q\n> " },
+      { doc: "- i", caret: 3, expected: "- i\n  " },
       { doc: "# H", caret: 3, expected: "# H\n" },
       { doc: "```\nx\n```", caret: 9, expected: "```\nx\n```\n" },
     ];

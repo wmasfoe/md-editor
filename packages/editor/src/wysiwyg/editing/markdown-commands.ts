@@ -29,6 +29,7 @@ import {
 import { wysiwygProjectionField } from "../state/projection-field.ts";
 import { toggleSelectedTasks as toggleSelectedTasksBase } from "./task-toggle.ts";
 import { enterSelectedTableCell } from "../widgets/table/index.ts";
+import { containerLineBreakExtension, insertContainerHardBreak } from "./container-line-break.ts";
 
 export { toggleTaskMarkerAt } from "./task-toggle.ts";
 
@@ -50,53 +51,61 @@ export function structuredTab(view: EditorView): boolean {
 }
 
 export function createMarkdownStructuredCommandExtensions() {
-  return Prec.highest(
-    keymap.of([
-      {
-        key: "Enter",
-        run: (view) => {
-          // 列表项行末场景始终用确定性 fallback:官方 insertNewlineContinueMarkup
-          // 在投影模式下行为不稳定(有时抛语法树上下文异常,有时在非行末位置
-          // 插入导致文本拆词),fallback 从 range-index 记录生成续行,插入点固定
-          // 行末,跨平台一致。
-          if (isListContinuationCandidate(view)) {
-            return insertListContinuationFallback(view);
-          }
-          if (isBlockquoteCandidate(view)) {
-            return handleBlockquoteEnter(view);
-          }
-          let tableResult = false;
-          let markupResult = false;
-          try {
-            tableResult = enterSelectedTableCell(view);
-            markupResult = viewCommand(continueMarkdownMarkup)(view);
-          } catch {
-            // 官方命令在投影模式下偶发抛异常(语法树上下文栈空);
-            // 非列表场景下静默放行默认换行
-          }
-          return tableResult || markupResult;
+  return [
+    Prec.highest(
+      keymap.of([
+        {
+          key: "Enter",
+          run: (view) => {
+            // 组字期间不劫持 Enter（确认候选 / 上屏由输入法自然处理）。
+            if (view.composing || !canRunStructuredCommand(view.state)) {
+              return false;
+            }
+            // 列表项行末场景始终用确定性 fallback:官方 insertNewlineContinueMarkup
+            // 在投影模式下行为不稳定(有时抛语法树上下文异常,有时在非行末位置
+            // 插入导致文本拆词),fallback 从 range-index 记录生成续行,插入点固定
+            // 行末,跨平台一致。
+            if (isListContinuationCandidate(view)) {
+              return insertListContinuationFallback(view);
+            }
+            if (isBlockquoteCandidate(view)) {
+              return handleBlockquoteEnter(view);
+            }
+            let tableResult = false;
+            let markupResult = false;
+            try {
+              tableResult = enterSelectedTableCell(view);
+              markupResult = viewCommand(continueMarkdownMarkup)(view);
+            } catch {
+              // 官方命令在投影模式下偶发抛异常(语法树上下文栈空);
+              // 非列表场景下静默放行默认换行
+            }
+            return tableResult || markupResult;
+          },
         },
-      },
-      { key: "Backspace", run: viewCommand(deleteMarkdownMarkupBackward) },
-      { key: "Delete", run: viewCommand(deleteMarkdownAtomForward) },
-      { key: "ArrowLeft", run: viewCommand(selectMarkdownAtomBackward) },
-      { key: "ArrowRight", run: viewCommand(selectMarkdownAtomForward) },
-      { key: "ArrowUp", run: moveMarkdownAtomUp },
-      { key: "ArrowDown", run: moveMarkdownAtomDown },
-      { key: "Escape", run: viewCommand(clearMarkdownAtomSelection) },
-      // D-MB：Tab 已收敛到统一 Tab arbiter（tab-arbiter-command.ts）——
-      // 「表格跳格 / 列表层级」作为结构尾动作由纯决策函数按 D2 全序调度。
-      {
-        key: "Shift-Tab",
-        run: (view) =>
-          enterSelectedTableCell(view) ||
-          viewCommand(outdentMarkdownList)(view) ||
-          // 兜底：普通段落的行级反缩进（列表/表格已在前两步消费；自己消费按键以免焦点离开编辑器）
-          removeIndent(view),
-      },
-      { key: "Space", run: viewCommand(toggleSelectedTasks) },
-    ]),
-  );
+        { key: "Backspace", run: viewCommand(deleteMarkdownMarkupBackward) },
+        { key: "Delete", run: viewCommand(deleteMarkdownAtomForward) },
+        { key: "ArrowLeft", run: viewCommand(selectMarkdownAtomBackward) },
+        { key: "ArrowRight", run: viewCommand(selectMarkdownAtomForward) },
+        { key: "ArrowUp", run: moveMarkdownAtomUp },
+        { key: "ArrowDown", run: moveMarkdownAtomDown },
+        { key: "Escape", run: viewCommand(clearMarkdownAtomSelection) },
+        // D-MB：Tab 已收敛到统一 Tab arbiter（tab-arbiter-command.ts）——
+        // 「表格跳格 / 列表层级」作为结构尾动作由纯决策函数按 D2 全序调度。
+        {
+          key: "Shift-Tab",
+          run: (view) =>
+            enterSelectedTableCell(view) ||
+            viewCommand(outdentMarkdownList)(view) ||
+            // 兜底：普通段落的行级反缩进（列表/表格已在前两步消费；自己消费按键以免焦点离开编辑器）
+            removeIndent(view),
+        },
+        { key: "Space", run: viewCommand(toggleSelectedTasks) },
+        { key: "Shift-Enter", run: insertContainerHardBreak },
+      ]),
+    ),
+    containerLineBreakExtension,
+  ];
 }
 
 function guarded(command: StateCommand): StateCommand {
@@ -254,9 +263,11 @@ function handleBlockquoteEnter(view: EditorView): boolean {
   const quote =
     state.field(editorModeField, false) === "source" ? null : parseQuoteLayers(line.text);
   const plan =
-    quote === null || quote.content.trim().length > 0
+    quote === null
       ? planLegacyQuoteEnter(line)
-      : planQuoteExit(state, line, quote);
+      : quote.content.trim().length > 0
+        ? planQuoteContinuation(line, quote)
+        : planQuoteExit(state, line, quote);
   if (!plan) {
     return false;
   }
@@ -308,6 +319,20 @@ function planLegacyQuoteEnter(line: Line): BlockquoteEnterPlan | null {
 }
 
 /**
+ * 所见即所得非空引用行续行：保留行首缩进与**全部层**引用标记（`> > 引用` 续成 `> > `），
+ * 不再只续首层。空标记行仍交给 `planQuoteExit` 逐层退出。
+ */
+function planQuoteContinuation(line: Line, quote: QuoteLayers): BlockquoteEnterPlan {
+  const prefix = `${quote.indent}${quote.layers.join("")}`;
+  const insert = `\n${prefix}`;
+  return {
+    changes: { from: line.to, insert },
+    caret: line.to + insert.length,
+    userEvent: "input.insertLine",
+  };
+}
+
+/**
  * 引用行前缀的逐层结构：行首缩进 + 由外到内每层的 `>` marker 文本（含其后至多一个分隔空白）。
  */
 interface QuoteLayers {
@@ -328,12 +353,16 @@ function parseQuoteLayers(text: string): QuoteLayers | null {
   const layers: string[] = [];
   let index = indent.length;
   for (;;) {
-    const marker = QUOTE_MARKER.exec(text.slice(index));
+    // 嵌套层之间允许至多 3 列缩进（CommonMark 引用内容本身可缩进 1–3 列后再起 `>`），
+    // 保留这段间隔到对应层标记之前；超过 3 列属于内容缩进，不算新的一层。
+    const gapMatch = layers.length === 0 ? null : /^[ \t]{1,3}(?=>)/u.exec(text.slice(index));
+    const gap = gapMatch?.[0] ?? "";
+    const marker = QUOTE_MARKER.exec(text.slice(index + gap.length));
     if (!marker) {
       break;
     }
-    layers.push(marker[0]);
-    index += marker[0].length;
+    layers.push(`${gap}${marker[0]}`);
+    index += gap.length + marker[0].length;
   }
   return layers.length === 0 ? null : { indent, layers, content: text.slice(index) };
 }

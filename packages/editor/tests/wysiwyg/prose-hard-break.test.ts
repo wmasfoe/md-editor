@@ -829,8 +829,8 @@ describe("entry points that must keep the current behaviour", () => {
   }
 
   /**
-   * 普通换行对照：这三处既有的 Shift-Enter 行为是「光标处插一个裸换行」，
-   * 本改动必须与当前主线逐字节一致。
+   * 普通换行对照：这两处既有的 Shift-Enter 行为是「光标处插一个裸换行」，
+   * 本改动必须与当前主线逐字节一致（引用 / 列表已移交 container-line-break 容器键位）。
    */
   const plainNewlineCases: ReadonlyArray<{
     readonly name: string;
@@ -839,8 +839,6 @@ describe("entry points that must keep the current behaviour", () => {
   }> = [
     { name: "trailing empty line", doc: "A\n", caret: 2 },
     { name: "empty document", doc: "", caret: 0 },
-    { name: "blockquote line end", doc: "> q", caret: 3 },
-    { name: "list item line end", doc: "- i", caret: 3 },
   ];
 
   for (const testCase of plainNewlineCases) {
@@ -849,6 +847,53 @@ describe("entry points that must keep the current behaviour", () => {
       try {
         pressShiftEnter(harness.view);
         expect(harness.doc).toBe(insertNewlineAt(testCase.doc, testCase.caret));
+      } finally {
+        harness.destroy();
+      }
+    });
+  }
+
+  /**
+   * 容器键位用例（从普通换行对照移出）：引用与列表的 Shift+Enter 由
+   * `container-line-break` 接管，仍写同一容器内的反斜杠硬换行（不是顶层正文裸换行），
+   * 光标落在续行前缀之后。
+   */
+  const containerKeyCases: ReadonlyArray<{
+    readonly name: string;
+    readonly doc: string;
+    readonly caret: number;
+    readonly afterShift: string;
+    readonly afterType: string;
+  }> = [
+    {
+      name: "blockquote line end",
+      doc: "> q",
+      caret: 3,
+      afterShift: "> q\n> ",
+      afterType: "> q\\\n> 乙",
+    },
+    {
+      name: "list item line end",
+      doc: "- i",
+      caret: 3,
+      afterShift: "- i\n  ",
+      afterType: "- i\\\n  乙",
+    },
+  ];
+
+  for (const testCase of containerKeyCases) {
+    it(`continues Shift+Enter inside the container for: ${testCase.name}`, () => {
+      const harness = mount(testCase.doc, { caret: testCase.caret });
+      try {
+        expect(insertProseHardBreak(harness.view)).toBe(false);
+        expect(pressShiftEnter(harness.view)).toBe(true);
+        expect(harness.doc).toBe(testCase.afterShift);
+        expect(harness.selection.head).toBe(testCase.afterShift.length);
+        typeText(harness.view, "乙");
+        expect(harness.doc).toBe(testCase.afterType);
+        expect(harness.selection.head).toBe(testCase.afterType.length);
+        expect(pendingProseHardBreak(harness.state)).toBeNull();
+        expect(trackedProseHardBreaks(harness.state)).toEqual([]);
       } finally {
         harness.destroy();
       }

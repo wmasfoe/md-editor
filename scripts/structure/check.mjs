@@ -175,6 +175,7 @@ export const WYSIWYG_DOMAIN_MEMBERS = {
     "prose-enter.ts",
     "prose-pending.ts",
     "prose-separator.ts",
+    "container-line-break.ts",
   ],
   input: [
     "plain-text-input.ts",

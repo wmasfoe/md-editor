@@ -1,0 +1,386 @@
+import { history, redo, undo } from "@codemirror/commands";
+import { markdown } from "@codemirror/lang-markdown";
+import { indentUnit } from "@codemirror/language";
+import { EditorSelection, EditorState, Transaction, type TransactionSpec } from "@codemirror/state";
+import type { EditorView } from "@codemirror/view";
+import { runScopeHandlers } from "@codemirror/view";
+import { parser } from "@lezer/markdown";
+import { describe, expect, it } from "vitest";
+import { M1_MARKDOWN_EXTENSIONS } from "../../src/markdown/extensions.ts";
+import { markdownRangeIndexField } from "../../src/markdown/range-index.ts";
+import { codeBlockLineNumbersField } from "../../src/wysiwyg/projections/code-block-projection.ts";
+import { createModeExtensions, editorModeField } from "../../src/mode.ts";
+import { authorizeWysiwygProtectedChange } from "../../src/wysiwyg/state/change-authorization.ts";
+import { wysiwygChangeProtection } from "../../src/wysiwyg/state/change-protection.ts";
+import {
+  configureWysiwygProjectionFeatures,
+  wysiwygProjectionField,
+} from "../../src/wysiwyg/state/projection-field.ts";
+import { startWysiwygCompositionGuardEffect } from "../../src/wysiwyg/state/types.ts";
+import { createMarkdownStructuredCommandExtensions } from "../../src/wysiwyg/editing/markdown-commands.ts";
+import {
+  pendingContainerHardBreak,
+  trackedContainerHardBreaks,
+} from "../../src/wysiwyg/editing/container-line-break.ts";
+
+const markdownParser = parser.configure(M1_MARKDOWN_EXTENSIONS);
+
+interface HardBreakContext {
+  readonly at: number;
+  readonly quoteDepth: number;
+  readonly listItems: number;
+  readonly task: boolean;
+}
+
+function hardBreakContexts(source: string): readonly HardBreakContext[] {
+  const contexts: HardBreakContext[] = [];
+  markdownParser.parse(source).iterate({
+    enter(node) {
+      if (node.name !== "HardBreak") {
+        return;
+      }
+      let quoteDepth = 0;
+      let listItems = 0;
+      let task = false;
+      for (let current = node.node.parent; current; current = current.parent) {
+        if (current.name === "Blockquote") {
+          quoteDepth += 1;
+        } else if (current.name === "ListItem") {
+          listItems += 1;
+        } else if (current.name === "Task") {
+          task = true;
+        }
+      }
+      contexts.push({ at: node.from, quoteDepth, listItems, task });
+    },
+  });
+  return contexts;
+}
+
+function containerTotals(source: string): { quote: number; listItem: number; task: number } {
+  let quote = 0;
+  let listItem = 0;
+  let task = 0;
+  markdownParser.parse(source).iterate({
+    enter(node) {
+      if (node.name === "Blockquote") {
+        quote += 1;
+      } else if (node.name === "ListItem") {
+        listItem += 1;
+      } else if (node.name === "Task") {
+        task += 1;
+      }
+    },
+  });
+  return { quote, listItem, task };
+}
+
+interface Harness {
+  readonly state: EditorState;
+  readonly view: EditorView;
+  pressShiftEnter(): boolean;
+  pressEnter(): boolean;
+  pressBackspace(): boolean;
+  type(text: string): void;
+  transactionCount(): number;
+  undo(): void;
+  redo(): void;
+  setCompositionActive(active: boolean): void;
+}
+
+function keydown(key: string, shiftKey: boolean): KeyboardEvent {
+  return {
+    key,
+    keyCode: key === "Enter" ? 13 : key === "Backspace" ? 8 : 0,
+    ctrlKey: false,
+    metaKey: false,
+    shiftKey,
+    altKey: false,
+    preventDefault() {},
+    stopPropagation() {},
+  } as unknown as KeyboardEvent;
+}
+
+function createHarness(
+  doc: string,
+  caret: number | EditorSelection = doc.length,
+  mode: "wysiwyg" | "source" = "wysiwyg",
+): Harness {
+  let state = EditorState.create({
+    doc,
+    selection: typeof caret === "number" ? EditorSelection.cursor(caret) : caret,
+    extensions: [
+      history(),
+      EditorState.allowMultipleSelections.of(true),
+      markdown({ extensions: M1_MARKDOWN_EXTENSIONS, addKeymap: false }),
+      indentUnit.of("  "),
+      editorModeField,
+      createModeExtensions(mode),
+      markdownRangeIndexField,
+      codeBlockLineNumbersField,
+      configureWysiwygProjectionFeatures(["blocks"]),
+      wysiwygProjectionField,
+      wysiwygChangeProtection,
+      createMarkdownStructuredCommandExtensions(),
+    ],
+  });
+  let transactionCount = 0;
+  let composing = false;
+  const view = {
+    get state() {
+      return state;
+    },
+    get composing() {
+      return composing;
+    },
+    dispatch(spec: TransactionSpec | Transaction) {
+      transactionCount += 1;
+      state = spec instanceof Transaction ? spec.state : state.update(spec).state;
+    },
+    focus() {},
+  } as unknown as EditorView;
+
+  return {
+    get state() {
+      return state;
+    },
+    get view() {
+      return view;
+    },
+    pressShiftEnter: () => runScopeHandlers(view, keydown("Enter", true), "editor"),
+    pressEnter: () => runScopeHandlers(view, keydown("Enter", false), "editor"),
+    pressBackspace: () => runScopeHandlers(view, keydown("Backspace", false), "editor"),
+    type(text) {
+      const main = state.selection.main;
+      state = state.update({
+        changes: { from: main.from, to: main.to, insert: text },
+        selection: EditorSelection.cursor(main.from + text.length),
+        userEvent: "input.type",
+      }).state;
+      transactionCount += 1;
+    },
+    transactionCount: () => transactionCount,
+    undo: () => void undo(view),
+    redo: () => void redo(view),
+    setCompositionActive(active) {
+      composing = active;
+      state = state.update({
+        effects: startWysiwygCompositionGuardEffect.of(
+          active ? [{ from: state.selection.main.head, to: state.selection.main.head }] : [],
+        ),
+        annotations: Transaction.addToHistory.of(false),
+      }).state;
+    },
+  };
+}
+
+describe("container Shift+Enter hard breaks", () => {
+  it("continuation in a quote keeps the full quote marker and forms a HardBreak inside the same paragraph", () => {
+    const h = createHarness("> 甲");
+    expect(h.pressShiftEnter()).toBe(true);
+    expect(h.state.doc.toString()).toBe("> 甲\n> ");
+    expect(h.state.selection.main.head).toBe(6);
+
+    h.type("乙");
+    expect(h.state.doc.toString()).toBe("> 甲\\\n> 乙");
+    expect(h.state.selection.main.head).toBe(8);
+    expect(hardBreakContexts(h.state.doc.toString())).toEqual([
+      { at: 3, quoteDepth: 1, listItems: 0, task: false },
+    ]);
+    expect(containerTotals(h.state.doc.toString())).toEqual({ quote: 1, listItem: 0, task: 0 });
+  });
+
+  it.each([
+    ["unordered list", "- 甲", "- 甲\n  ", "- 甲\\\n  乙", 0, 1, false],
+    ["ordered list", "10. 甲", "10. 甲\n    ", "10. 甲\\\n    乙", 0, 1, false],
+    ["multi-digit ordered list", "100) 甲", "100) 甲\n     ", "100) 甲\\\n     乙", 0, 1, false],
+    ["nested unordered list", "- - 甲", "- - 甲\n    ", "- - 甲\\\n    乙", 0, 2, false],
+    ["nested quote", "> > > 甲", "> > > 甲\n> > > ", "> > > 甲\\\n> > > 乙", 3, 0, false],
+    ["nested quote without spaces", ">>甲", ">>甲\n>>", ">>甲\\\n>>乙", 2, 0, false],
+    ["list inside quote", "> - 甲", "> - 甲\n>   ", "> - 甲\\\n>   乙", 1, 1, false],
+    ["quote inside list", "- > 甲", "- > 甲\n  > ", "- > 甲\\\n  > 乙", 1, 1, false],
+    ["ordered quote inside list", "1. > 甲", "1. > 甲\n   > ", "1. > 甲\\\n   > 乙", 1, 1, false],
+    ["task item", "- [ ] 甲", "- [ ] 甲\n      ", "- [ ] 甲\\\n      乙", 0, 1, true],
+    [
+      "nested task inside quote",
+      "> - [ ] 甲",
+      "> - [ ] 甲\n>       ",
+      "> - [ ] 甲\\\n>       乙",
+      1,
+      1,
+      true,
+    ],
+  ])(
+    "continuation in %s indents to the content column without creating a new item",
+    (_name, source, afterShift, expected, quoteDepth, listItems, task) => {
+      const h = createHarness(source);
+      expect(h.pressShiftEnter()).toBe(true);
+      expect(h.state.doc.toString()).toBe(afterShift);
+      expect(h.state.selection.main.head).toBe(afterShift.length);
+
+      h.type("乙");
+      expect(h.state.doc.toString()).toBe(expected);
+      expect(hardBreakContexts(expected)).toEqual([
+        { at: expected.indexOf("\\"), quoteDepth, listItems, task },
+      ]);
+      expect(h.state.selection.main.head).toBe(expected.length);
+      expect(expected.match(/\[[ xX]\]/g) ?? (task ? [] : [])).toHaveLength(task ? 1 : 0);
+    },
+  );
+
+  it("mid-paragraph Shift+Enter keeps the tail inside the same container", () => {
+    const list = createHarness("- 甲乙", 3);
+    expect(list.pressShiftEnter()).toBe(true);
+    expect(list.state.doc.toString()).toBe("- 甲\\\n  乙");
+    expect(list.state.selection.main.head).toBe(7);
+    expect(hardBreakContexts(list.state.doc.toString())).toEqual([
+      { at: 3, quoteDepth: 0, listItems: 1, task: false },
+    ]);
+    expect(containerTotals(list.state.doc.toString())).toEqual({
+      quote: 0,
+      listItem: 1,
+      task: 0,
+    });
+
+    const quote = createHarness("> 甲乙", 3);
+    expect(quote.pressShiftEnter()).toBe(true);
+    expect(quote.state.doc.toString()).toBe("> 甲\\\n> 乙");
+    expect(quote.state.selection.main.head).toBe(7);
+    expect(containerTotals(quote.state.doc.toString())).toEqual({
+      quote: 1,
+      listItem: 0,
+      task: 0,
+    });
+
+    const task = createHarness("- [ ] 甲乙", 7);
+    expect(task.pressShiftEnter()).toBe(true);
+    expect(task.state.doc.toString()).toBe("- [ ] 甲\\\n      乙");
+    expect(task.state.selection.main.head).toBe(15);
+    expect(hardBreakContexts(task.state.doc.toString())).toEqual([
+      { at: 7, quoteDepth: 0, listItems: 1, task: true },
+    ]);
+    expect(containerTotals(task.state.doc.toString())).toEqual({
+      quote: 0,
+      listItem: 1,
+      task: 1,
+    });
+  });
+
+  it("does not hijack Shift+Enter during composition or guarded input", () => {
+    const composing = createHarness("> 甲");
+    composing.setCompositionActive(true);
+    expect(composing.pressShiftEnter()).toBe(false);
+    expect(composing.state.doc.toString()).toBe("> 甲");
+    expect(composing.pressEnter()).toBe(false);
+    expect(composing.state.doc.toString()).toBe("> 甲");
+
+    const list = createHarness("- 甲");
+    list.setCompositionActive(true);
+    expect(list.pressShiftEnter()).toBe(false);
+    expect(list.state.doc.toString()).toBe("- 甲");
+    expect(list.pressEnter()).toBe(false);
+    expect(list.state.doc.toString()).toBe("- 甲");
+  });
+
+  it("ignores selections, source mode, and non-container blocks", () => {
+    const selected = createHarness("- 甲", EditorSelection.create([EditorSelection.range(2, 3)]));
+    expect(selected.pressShiftEnter()).toBe(false);
+    expect(selected.state.doc.toString()).toBe("- 甲");
+
+    const sourceMode = createHarness("- 甲", 3, "source");
+    expect(sourceMode.pressShiftEnter()).toBe(false);
+    expect(sourceMode.state.doc.toString()).toBe("- 甲");
+
+    const code = createHarness("```\n- 甲\n```", 8);
+    expect(code.pressShiftEnter()).toBe(false);
+    expect(code.state.doc.toString()).toBe("```\n- 甲\n```");
+  });
+
+  it("rolls back a container backslash when the continuation becomes a new block", () => {
+    const quote = createHarness("> 甲");
+    expect(quote.pressShiftEnter()).toBe(true);
+    quote.type("*");
+    expect(quote.state.doc.toString()).toBe("> 甲\\\n> *");
+    quote.type(" x");
+    expect(quote.state.doc.toString()).toBe("> 甲\n> * x");
+    expect(hardBreakContexts(quote.state.doc.toString())).toEqual([]);
+
+    const list = createHarness("- 甲乙", 3);
+    expect(list.pressShiftEnter()).toBe(true);
+    expect(list.state.doc.toString()).toBe("- 甲\\\n  乙");
+    list.type("# ");
+    expect(list.state.doc.toString()).toBe("- 甲\n  # 乙");
+    expect(hardBreakContexts(list.state.doc.toString())).toEqual([]);
+  });
+
+  it("undo and redo cover immediate mid-paragraph and deferred end-of-paragraph breaks", async () => {
+    const mid = createHarness("- 甲乙", 3);
+    expect(mid.pressShiftEnter()).toBe(true);
+    expect(mid.state.doc.toString()).toBe("- 甲\\\n  乙");
+    mid.undo();
+    expect(mid.state.doc.toString()).toBe("- 甲乙");
+    expect(mid.state.selection.main.head).toBe(3);
+    mid.redo();
+    expect(mid.state.doc.toString()).toBe("- 甲\\\n  乙");
+    expect(mid.state.selection.main.head).toBe(7);
+
+    const end = createHarness("> 甲");
+    expect(end.pressShiftEnter()).toBe(true);
+    // Separate history events so the deferred commit can be undone independently.
+    await new Promise((resolve) => setTimeout(resolve, 650));
+    end.type("乙");
+    expect(end.state.doc.toString()).toBe("> 甲\\\n> 乙");
+    end.undo();
+    expect(end.state.doc.toString()).toBe("> 甲\n> ");
+    expect(end.state.selection.main.head).toBe(6);
+    end.type("丙");
+    expect(end.state.doc.toString()).toBe("> 甲\\\n> 丙");
+    end.undo();
+    expect(end.state.doc.toString()).toBe("> 甲\n> ");
+    end.undo();
+    expect(end.state.doc.toString()).toBe("> 甲");
+    end.redo();
+    expect(end.state.doc.toString()).toBe("> 甲\n> ");
+  });
+
+  it("heals a committed marker when continuation content is deleted, and history restores it", async () => {
+    const h = createHarness("> 甲");
+    expect(h.pressShiftEnter()).toBe(true);
+    h.type("乙");
+    expect(h.state.doc.toString()).toBe("> 甲\\\n> 乙");
+    expect(trackedContainerHardBreaks(h.state)).toHaveLength(1);
+    await new Promise((resolve) => setTimeout(resolve, 650));
+
+    h.view.dispatch(
+      h.state.update({
+        changes: { from: 7, to: 8 },
+        selection: EditorSelection.cursor(7),
+        userEvent: "delete.backward",
+      }),
+    );
+    expect(h.state.doc.toString()).toBe("> 甲\n> ");
+    expect(trackedContainerHardBreaks(h.state)).toEqual([]);
+    h.undo();
+    expect(h.state.doc.toString()).toBe("> 甲\\\n> 乙");
+    expect(trackedContainerHardBreaks(h.state)).toHaveLength(1);
+    h.redo();
+    expect(h.state.doc.toString()).toBe("> 甲\n> ");
+  });
+
+  it("clears a pending marker when the empty continuation prefix is deleted", () => {
+    const h = createHarness("> 甲");
+    expect(h.pressShiftEnter()).toBe(true);
+    expect(h.state.doc.toString()).toBe("> 甲\n> ");
+    expect(pendingContainerHardBreak(h.state)).not.toBeNull();
+    h.view.dispatch(
+      h.state.update({
+        changes: { from: 4, to: 6 },
+        selection: EditorSelection.cursor(4),
+        annotations: authorizeWysiwygProtectedChange.of(true),
+        userEvent: "delete.backward",
+      }),
+    );
+    expect(h.state.doc.toString()).toBe("> 甲\n");
+    expect(pendingContainerHardBreak(h.state)).toBeNull();
+  });
+});
