@@ -488,12 +488,56 @@ export function isVcRuntimeDll(name) {
 }
 
 /**
- * 递归查找 VC++ 可再分发目录（`x64/Microsoft.VC*.CRT`）中包含所需运行时 DLL 的目录。
- * 返回排序后的绝对路径或 null。
+ * 递归查找 VC++ 可再分发目录（`<version>/x64/Microsoft.VC*.CRT`）中包含所需运行时 DLL 的目录。
+ * 只接受桌面应用的 x64 redist 目录：父目录必须名为 `x64`，排除 `onecore`/`store` 等变体，
+ * 并在多个候选目录中优先选择版本号更高的 MSVC redistributable。
+ * 返回最佳候选的绝对路径或 null。
  */
-/** 只接受位于 `.../x64/<Microsoft.VC*.CRT>` 的 redist 目录。 */
+const EXCLUDED_VC_REDIST_SEGMENTS = new Set(["onecore", "store"]);
+
+function splitPathSegments(filePath) {
+  return path
+    .resolve(filePath)
+    .split(/[\\/]+/u)
+    .filter(Boolean);
+}
+
 function isX64RedistDirectory(directory) {
-  return path.basename(path.dirname(path.resolve(directory))).toLowerCase() === "x64";
+  const resolved = path.resolve(directory);
+  if (path.basename(path.dirname(resolved)).toLowerCase() !== "x64") return false;
+  if (!/^Microsoft\.VC.*\.CRT$/iu.test(path.basename(resolved))) return false;
+  const segments = splitPathSegments(resolved).map((segment) => segment.toLowerCase());
+  return !segments.some((segment) => EXCLUDED_VC_REDIST_SEGMENTS.has(segment));
+}
+
+function extractMsvcRedistVersion(directory) {
+  const segments = splitPathSegments(directory);
+  for (let index = segments.length - 1; index >= 0; index -= 1) {
+    if (/^\d+(?:\.\d+)+$/u.test(segments[index])) return segments[index];
+  }
+  return null;
+}
+
+function compareVcRuntimeDirectoryPreference(left, right) {
+  const leftVersion = extractMsvcRedistVersion(left);
+  const rightVersion = extractMsvcRedistVersion(right);
+  if (leftVersion && rightVersion) {
+    const versionOrder = compareDottedVersions(leftVersion, rightVersion);
+    if (versionOrder !== 0) return -versionOrder;
+  } else if (leftVersion) {
+    return -1;
+  } else if (rightVersion) {
+    return 1;
+  }
+  return compareCodeUnits(left, right);
+}
+
+export function selectPreferredVcRuntimeDirectory(directories) {
+  const unique = [...new Set(directories.filter((directory) => Boolean(directory)))].map((dir) =>
+    path.resolve(dir),
+  );
+  if (unique.length === 0) return null;
+  return unique.toSorted(compareVcRuntimeDirectoryPreference)[0];
 }
 
 export function findVcRuntimeDllDirectory(
@@ -521,7 +565,6 @@ export function findVcRuntimeDllDirectory(
     } catch {
       return;
     }
-    // 只接受 x64 redist 目录（其父目录必须名为 x64），绝不从 x86/其它架构取 DLL。
     if (isX64RedistDirectory(directory) && hasAll(directory)) {
       matches.push(path.resolve(directory));
     }
@@ -531,8 +574,7 @@ export function findVcRuntimeDllDirectory(
     }
   };
   walk(rootDir, 0);
-  if (matches.length === 0) return null;
-  return matches.toSorted(compareCodeUnits)[0];
+  return selectPreferredVcRuntimeDirectory(matches);
 }
 
 function buildVcRuntimeSourceMap(vcRuntimeDir) {

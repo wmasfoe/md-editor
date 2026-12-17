@@ -27,6 +27,7 @@ import {
   resolveLinuxRuntimeFiles,
   resolveMacRuntimeFiles,
   resolveWindowsRuntimeFiles,
+  selectPreferredVcRuntimeDirectory,
   stageRuntimeFiles,
 } from "./local-ai-runtime-package.mjs";
 
@@ -560,6 +561,33 @@ test("Windows closure bundles dynamic ggml-cpu DLLs and VC++ runtime DLLs when r
     null,
     "x64 redist 缺文件时不得回退到 x86 目录",
   );
+});
+
+test("findVcRuntimeDllDirectory prefers the latest non-onecore x64 redist and rejects onecore-only trees", (t) => {
+  const root = makeTempDir(t);
+  const msvcRoot = path.join(root, "MSVC");
+  const requiredDlls = ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"];
+  const writeDlls = (directory) => {
+    fs.mkdirSync(directory, { recursive: true });
+    for (const name of requiredDlls) writeFile(directory, name, `${directory}:${name}`);
+  };
+  const onecoreDir = path.join(msvcRoot, "14.29.30133", "onecore", "x64", "Microsoft.VC142.CRT");
+  const olderDesktopDir = path.join(msvcRoot, "14.38.33135", "x64", "Microsoft.VC143.CRT");
+  const latestDesktopDir = path.join(msvcRoot, "14.44.35207", "x64", "Microsoft.VC143.CRT");
+  writeDlls(onecoreDir);
+  writeDlls(olderDesktopDir);
+  writeDlls(latestDesktopDir);
+
+  assert.equal(findVcRuntimeDllDirectory(msvcRoot), latestDesktopDir);
+  assert.equal(
+    selectPreferredVcRuntimeDirectory([olderDesktopDir, latestDesktopDir, onecoreDir]),
+    latestDesktopDir,
+  );
+
+  // 只有 onecore 变体时不能误用，必须返回 null 让构建失败。
+  fs.rmSync(olderDesktopDir, { recursive: true, force: true });
+  fs.rmSync(latestDesktopDir, { recursive: true, force: true });
+  assert.equal(findVcRuntimeDllDirectory(msvcRoot), null);
 });
 
 test("stageRuntimeFiles copies regular files with deterministic modes and license", (t) => {

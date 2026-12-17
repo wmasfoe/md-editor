@@ -61,6 +61,7 @@ import {
   resolveLinuxRuntimeFiles,
   resolveMacRuntimeFiles,
   resolveWindowsRuntimeFiles,
+  selectPreferredVcRuntimeDirectory,
   stageRuntimeFiles,
   assertGlibcWithinBaseline,
 } from "./local-ai-runtime-package.mjs";
@@ -292,18 +293,21 @@ function resolveVcRuntimeDirectory(explicitDir) {
     if (fs.existsSync(vswhere)) {
       const output = runChecked(
         vswhere,
-        ["-latest", "-products", "*", "-property", "installationPath"],
+        ["-all", "-products", "*", "-property", "installationPath"],
         { capture: true },
       );
-      const installPath = output
+      const installPaths = output
         .split(/\r?\n/u)
         .map((line) => line.trim())
-        .find(Boolean);
-      if (installPath) {
+        .filter(Boolean);
+      const candidates = [];
+      for (const installPath of installPaths) {
         const redistRoot = path.join(installPath, "VC", "Redist", "MSVC");
         const resolved = findVcRuntimeDllDirectory(redistRoot);
-        if (resolved) return resolved;
+        if (resolved) candidates.push(resolved);
       }
+      const preferred = selectPreferredVcRuntimeDirectory(candidates);
+      if (preferred) return preferred;
     }
   }
   throw new Error(
