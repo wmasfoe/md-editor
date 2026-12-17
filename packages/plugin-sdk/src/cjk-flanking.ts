@@ -52,6 +52,7 @@ type CharacterCategory = ReturnType<typeof classifyCharacter>;
 const ASTERISK = 42;
 const UNDERSCORE = 95;
 const TILDE = 126;
+const BACKSLASH = 92;
 
 /** 定界符种类：`_` 额外禁止词内开合，其余（`*`、`~`、插件自定义 `=`）只做 flanking 判定。 */
 export type DelimiterMarker = "*" | "_" | "~" | "=";
@@ -157,34 +158,95 @@ export const cjkFriendlyEmphasisMarkdownExtension: MarkdownConfig = Object.freez
   ]),
 });
 
-/** GFM `Strikethrough` 的定界符类型；节点名由 `GFM` 扩展定义，此处按名重建。 */
-const STRIKETHROUGH_DELIMITER = Object.freeze({
+/**
+ * GFM `Strikethrough` 的定界符类型；节点名由 `GFM` 扩展定义，此处按名重建。
+ *
+ * **单 / 双波浪号必须用两个不同的类型对象**：`InlineContext.resolveMarkers` 只按
+ * `DelimiterType` 身份配对，不看 run 长度。若共用一个类型，`~a~~` 这种长度不等的两个 run
+ * 也会配对；而 GFM 要求「a matching pair of one or two tildes」，长度必须相等
+ * （参考实现 cmark-gfm `extensions/strikethrough.c` 的 `insert()` 显式比较
+ * `opener->inl_text->as.literal.len != closer->inl_text->as.literal.len`）。
+ */
+const STRIKETHROUGH_DELIMITER_SINGLE = Object.freeze({
+  resolve: "Strikethrough",
+  mark: "StrikethroughMark",
+});
+
+/** 双波浪号的定界符类型（与单波浪号类型不同 ⇒ 长度不等的 run 不会配对）。 */
+const STRIKETHROUGH_DELIMITER_DOUBLE = Object.freeze({
   resolve: "Strikethrough",
   mark: "StrikethroughMark",
 });
 
 /**
- * CJK 友好的 GFM 删除线解析器替换实现（`~~文字~~`）。
+ * GFM 删除线允许的波浪号 run 长度上限。
  *
- * 与强调共用同一套 flanking 判定：`~~` 的错误配对（如 `中~~「删除」~~文`）与 `**` 同源。
+ * 规范只承认「matching pair of one or two tildes」，三个及以上一律不转换（#493）；
+ * 参考实现 cmark-gfm 对 `delims == 1 || delims == 2` 之外的情况根本不 push 定界符。
+ */
+const MAX_STRIKETHROUGH_DELIMITER_LENGTH = 2;
+
+/**
+ * 判断 `position` 之前的那个 `~` 是否与它属于同一个**未转义**的波浪号 run。
+ *
+ * 只看前一个字符是不是 `~` 不够：`\~~~a~~` 里第一个 `~` 被 `\~` 转义吃掉（属于 Escape 元素），
+ * 后面的 `~~a~~` 是一个独立的合法 run；若把转义的 `~` 也算进 run，就会整段拒绝而丢掉删除线
+ * （实测：`\~~~a~~` 与 `\~~a~` 在当前解析器下没有删除线，而导出 marked 有）。
+ * 判定按反斜杠奇偶：奇数个 `\` ⇒ 前一个 `~` 已被转义。
+ */
+function continuesUnescapedTildeRun(cx: InlineContext, position: number): boolean {
+  if (position <= cx.offset || cx.char(position - 1) !== TILDE) {
+    return false;
+  }
+  let backslashes = 0;
+  for (let i = position - 2; i >= cx.offset && cx.char(i) === BACKSLASH; i--) {
+    backslashes++;
+  }
+  return backslashes % 2 === 0;
+}
+
+/**
+ * CJK 友好的 GFM 删除线解析器替换实现（`~文字~` 与 `~~文字~~`）。
+ *
+ * 与强调共用同一套 flanking 判定：波浪号的错误配对（如 `中~~「删除」~~文`）与 `**` 同源。
  * 需要 `GFM` 扩展在本扩展之前配置，否则 `Strikethrough` 节点类型不存在。
+ *
+ * 单 / 双波浪号都走同一个入口：`Marked` 侧的 CJK 扩展（`marked-cjk-friendly`）本来就同时
+ * 接受 `~` 与 `~~`，若编辑器只认 `~~`，同一篇文档在「编辑器所见」与「导出/阅读器所得」之间
+ * 会静默分歧（`~x~` 在导出里是删除线、在编辑器里是字面波浪号）。
  */
 export const cjkFriendlyStrikethroughMarkdownExtension: MarkdownConfig = Object.freeze({
   parseInline: Object.freeze([
     Object.freeze({
       name: "Strikethrough",
       parse(cx: InlineContext, next: number, position: number) {
-        if (next !== TILDE || cx.char(position + 1) !== TILDE || cx.char(position + 2) === TILDE) {
+        if (next !== TILDE) {
+          return -1;
+        }
+        // 只在波浪号 run 的**起点**判定。否则 `~~~x~~~` 会被从第二个 `~` 起重新当成
+        // `~~x~~`（lezer 内置解析器实测就产出了 `~~not~~`），违反 GFM #493。
+        if (continuesUnescapedTildeRun(cx, position)) {
+          return -1;
+        }
+        let runEnd = position + 1;
+        while (cx.char(runEnd) === TILDE) {
+          runEnd++;
+        }
+        const length = runEnd - position;
+        // GFM #493：三个及以上波浪号不产生删除线，整段保持字面文本。
+        if (length > MAX_STRIKETHROUGH_DELIMITER_LENGTH) {
           return -1;
         }
         const sides = resolveCjkFriendlyDelimiterSides(
           "~",
-          readDelimiterNeighbors(cx, position, position + 2),
+          readDelimiterNeighbors(cx, position, runEnd),
         );
         return cx.addDelimiter(
-          STRIKETHROUGH_DELIMITER,
+          length === MAX_STRIKETHROUGH_DELIMITER_LENGTH
+            ? STRIKETHROUGH_DELIMITER_DOUBLE
+            : STRIKETHROUGH_DELIMITER_SINGLE,
           position,
-          position + 2,
+          runEnd,
           sides.canOpen,
           sides.canClose,
         );

@@ -137,3 +137,57 @@ describe("链接交互:label 装饰", () => {
     expect(buildLinkLabelDecoration(record, "https://example.com")).toBeNull();
   });
 });
+
+describe("链接交互:自动链接目的地的 GFM §6.9 补全", () => {
+  /** 裸 URL / 尖括号 autolink 记录：无 destination segment，范围即链接文本。 */
+  function autolinkRecord(from: number, to: number): MarkdownRangeRecord {
+    return linkRecord({
+      id: `autolink:${from}:${to}:fp`,
+      kind: "autolink",
+      nodeName: "URL",
+      fullRange: { from, to },
+      lineRange: { from, to },
+      blockRange: { from, to },
+      contentRange: { from, to },
+      markerRanges: [],
+      segments: [{ from, to, role: "content" }],
+      renderPolicy: "raw-fallback",
+      editPolicy: "native",
+      interactionPolicy: "text",
+      priority: 50,
+    });
+  }
+
+  it("裸 www. 自动链接补 http://（否则会被当成站点相对路径）", () => {
+    source = "www.commonmark.org";
+    expect(linkDestinationFromRecord(autolinkRecord(0, source.length), TEXT)).toBe(
+      "http://www.commonmark.org",
+    );
+  });
+
+  it("裸邮箱补 mailto:", () => {
+    source = "foo@bar.baz";
+    expect(linkDestinationFromRecord(autolinkRecord(0, source.length), TEXT)).toBe(
+      "mailto:foo@bar.baz",
+    );
+  });
+
+  it("已有 scheme 的 mailto: / xmpp: 原样返回", () => {
+    source = "mailto:foo@bar.baz";
+    expect(linkDestinationFromRecord(autolinkRecord(0, source.length), TEXT)).toBe(
+      "mailto:foo@bar.baz",
+    );
+    source = "xmpp:foo@bar.baz/txt";
+    expect(linkDestinationFromRecord(autolinkRecord(0, source.length), TEXT)).toBe(
+      "xmpp:foo@bar.baz/txt",
+    );
+  });
+
+  it("显式链接目的地不补全（www./裸邮箱原样使用）", () => {
+    source = "[text](www.example.com)";
+    const record = linkRecord({
+      segments: [{ from: 7, to: 22, role: "destination" }],
+    });
+    expect(linkDestinationFromRecord(record, TEXT)).toBe("www.example.com");
+  });
+});

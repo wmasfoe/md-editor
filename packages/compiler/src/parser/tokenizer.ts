@@ -23,8 +23,9 @@ import type {
   StaticToken,
   TableCellToken,
 } from "../tokens/types.ts";
-import { defaultCalloutTitle } from "@md-editor/plugin-sdk/callout";
 import { resolveFrontmatterMetadata } from "@md-editor/markdown-fidelity/frontmatter";
+import { defaultCalloutTitle } from "@md-editor/plugin-sdk/callout";
+import { gfmProtocolAutolinkExtension } from "./gfm-autolink.ts";
 
 /**
  * Extracts first Heading 1 from Markdown as document title
@@ -109,6 +110,9 @@ function createMarkedLexer(): Marked {
   marked.use(createCjkFriendlyTokenizerExtension());
   marked.use(createFenceIndentTokenizerExtension());
   marked.use(createReferenceIdentifierTokenizerExtension());
+
+  // GFM §6.9 裸协议自动链接（`mailto:` / `xmpp:`）：独立挂载点，不改动 marked 的 url tokenizer。
+  marked.use(gfmProtocolAutolinkExtension);
 
   marked.use({
     gfm: true,

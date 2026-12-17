@@ -36,15 +36,26 @@ export function viewFormattingCommand(command: StateCommand): Command {
 
 /**
  * 切换行内标记包裹（如 **粗体**、*斜体*、~~删除线~~、`行内代码`、==高亮==）
+ *
+ * @param delimiter 主定界符（包裹时使用）
+ * @param options.alternateDelimiters 额外识别的等价写法（仅用于解包 / 外部包裹检测）。
+ *   例：GFM 删除线同时接受 `~` 与 `~~`（#491），主写法 `~~` + 等价写法 `~`。
  */
 export function toggleInlineMarkup(
   delimiter: string,
-  options: { readonly closingDelimiter?: string } = {},
+  options: {
+    readonly closingDelimiter?: string;
+    readonly alternateDelimiters?: readonly string[];
+  } = {},
 ): StateCommand {
   const openDelim = delimiter;
   const closeDelim = options.closingDelimiter ?? delimiter;
   const openLen = openDelim.length;
-  const closeLen = closeDelim.length;
+  // 长的定界符在前，避免 `~~` 被当成两个单字符 `~` 部分匹配。
+  const delimiterPairs: readonly { readonly open: string; readonly close: string }[] = [
+    { open: openDelim, close: closeDelim },
+    ...(options.alternateDelimiters ?? []).map((alt) => ({ open: alt, close: alt })),
+  ].toSorted((a, b) => b.open.length - a.open.length);
 
   return ({ state, dispatch }) => {
     const changes: { from: number; to: number; insert: string }[] = [];
@@ -57,13 +68,23 @@ export function toggleInlineMarkup(
       if (range.empty) {
         const pos = range.from;
         // 检查光标是否正好处于 delimiter 内侧：delim|delim
-        const before = state.sliceDoc(Math.max(0, pos - openLen), pos);
-        const after = state.sliceDoc(pos, Math.min(state.doc.length, pos + closeLen));
+        const wrappedPair = delimiterPairs.find(
+          (pair) =>
+            state.sliceDoc(Math.max(0, pos - pair.open.length), pos) === pair.open &&
+            state.sliceDoc(pos, Math.min(state.doc.length, pos + pair.close.length)) === pair.close,
+        );
 
-        if (before === openDelim && after === closeDelim) {
+        if (wrappedPair) {
           // 解包：删除前后定界符
-          changes.push({ from: pos - openLen, to: pos + closeLen, insert: "" });
-          newRanges.push({ anchor: pos - openLen, head: pos - openLen });
+          changes.push({
+            from: pos - wrappedPair.open.length,
+            to: pos + wrappedPair.close.length,
+            insert: "",
+          });
+          newRanges.push({
+            anchor: pos - wrappedPair.open.length,
+            head: pos - wrappedPair.open.length,
+          });
         } else {
           // 插入一对定界符，并将光标置于其中
           changes.push({ from: pos, to: pos, insert: `${openDelim}${closeDelim}` });
@@ -74,25 +95,41 @@ export function toggleInlineMarkup(
         const to = range.to;
         const selectedText = state.sliceDoc(from, to);
 
-        // 1. 选区本身是否首尾自带有 delimiter
-        if (
-          selectedText.length >= openLen + closeLen &&
-          selectedText.startsWith(openDelim) &&
-          selectedText.endsWith(closeDelim)
-        ) {
-          const unwrapped = selectedText.slice(openLen, selectedText.length - closeLen);
+        // 1. 选区本身是否首尾自带有 delimiter（含等价写法，如 `~text~`）
+        const selfWrappedPair = delimiterPairs.find(
+          (pair) =>
+            selectedText.length >= pair.open.length + pair.close.length &&
+            selectedText.startsWith(pair.open) &&
+            selectedText.endsWith(pair.close),
+        );
+        if (selfWrappedPair) {
+          const unwrapped = selectedText.slice(
+            selfWrappedPair.open.length,
+            selectedText.length - selfWrappedPair.close.length,
+          );
           changes.push({ from, to, insert: unwrapped });
           newRanges.push({ anchor: from, head: from + unwrapped.length });
           continue;
         }
 
         // 2. 选区外部是否被 delimiter 紧密包裹
-        const outerBefore = state.sliceDoc(Math.max(0, from - openLen), from);
-        const outerAfter = state.sliceDoc(to, Math.min(state.doc.length, to + closeLen));
-
-        if (outerBefore === openDelim && outerAfter === closeDelim) {
-          changes.push({ from: from - openLen, to: to + closeLen, insert: selectedText });
-          newRanges.push({ anchor: from - openLen, head: from - openLen + selectedText.length });
+        const outerWrappedPair = delimiterPairs.find(
+          (pair) =>
+            state.sliceDoc(Math.max(0, from - pair.open.length), from) === pair.open &&
+            state.sliceDoc(to, Math.min(state.doc.length, to + pair.close.length)) === pair.close,
+        );
+        if (outerWrappedPair) {
+          const outerOpenLength = outerWrappedPair.open.length;
+          const outerCloseLength = outerWrappedPair.close.length;
+          changes.push({
+            from: from - outerOpenLength,
+            to: to + outerCloseLength,
+            insert: selectedText,
+          });
+          newRanges.push({
+            anchor: from - outerOpenLength,
+            head: from - outerOpenLength + selectedText.length,
+          });
           continue;
         }
 
@@ -495,7 +532,11 @@ export const toggleBold: StateCommand = guarded(toggleInlineMarkup("**"));
 /** @internal */
 export const toggleItalic: StateCommand = guarded(toggleInlineMarkup("*"));
 /** @internal */
-export const toggleStrikethrough: StateCommand = guarded(toggleInlineMarkup("~~"));
+export const toggleStrikethrough: StateCommand = guarded(
+  // GFM 删除线同时接受单 / 双波浪号（§6.5 #491）：解包 / 外部包裹检测必须一并识别 `~`，
+  // 否则选中 `~there~` 再按一次会包成 `~~~there~~~`（按 #493 三个以上不转换，删除线直接消失）。
+  toggleInlineMarkup("~~", { alternateDelimiters: ["~"] }),
+);
 /** @internal */
 export const toggleInlineCode: StateCommand = guarded(toggleInlineMarkup("`"));
 /** @internal */

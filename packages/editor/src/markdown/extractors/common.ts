@@ -12,6 +12,7 @@ import type {
   MarkdownCodeBlockLineFingerprint,
   MarkdownDirectiveMetadata,
   MarkdownRangeRecord,
+  MarkdownRangeSegment,
   MarkdownRangeSegmentRole,
   SourceRange,
 } from "@md-editor/plugin-sdk/syntax";
@@ -251,6 +252,50 @@ export function collectMarkerRanges(
 }
 
 /**
+ * 解析记录的真实范围。
+ *
+ * 只对**裸自动链接**（`kind: autolink` + `nodeName === "URL"`）补一条 GFM §6.9 / cmark-gfm
+ * `autolink_delim` 口径：末尾连续的 `.` 全部不计入链接。`@lezer/markdown` 的邮箱分支只裁一个
+ * 结尾点（`mailto:a@b.c..` 的 `URL` 节点落在 `mailto:a@b.c.`），静态导出按规范裁全部；
+ * 在记录层补齐同一规则，使编辑区的链接范围 / href / 可视范围与导出一致。
+ *
+ * 尖括号 `Autolink` 的范围由 `<…>` 界定，不做裁剪；显式链接（`kind: link`）的目的地原样保留。
+ */
+export function resolveRecordFullRange(
+  node: SyntaxNode,
+  source: string,
+  policy: MarkdownNodePolicy,
+): SourceRange {
+  const fullRange = nodeRange(node);
+  if (policy.kind !== "autolink" || node.name !== "URL") {
+    return fullRange;
+  }
+  let end = fullRange.to;
+  while (end > fullRange.from && source[end - 1] === ".") {
+    end--;
+  }
+  return { from: fullRange.from, to: end };
+}
+
+/**
+ * 将内容区间收敛到记录范围之内。
+ *
+ * 记录不变量：`contentRange ⊆ fullRange`（且 `segments` 里的 `content` 段与之一致）。
+ * 自动链接记录会在 `resolveRecordFullRange()` 里裁掉末尾的 `.`（GFM `autolink_delim`），
+ * 但 `contentStrategy: "full"` / `"url"` 仍按**原始节点**算内容区间，于是内容 / 标签
+ * 会比记录多出一个尾点（`contentRange.to > fullRange.to`）—— DOM 链接标签带着那个点，
+ * 而导出不带。所有记录统一在这里收敛，不再让各策略自己记得裁剪。
+ */
+export function clampRangeTo(range: SourceRange | null, bounds: SourceRange): SourceRange | null {
+  if (!range) {
+    return null;
+  }
+  const from = Math.max(range.from, bounds.from);
+  const to = Math.min(range.to, bounds.to);
+  return to >= from ? { from, to } : null;
+}
+
+/**
  * 根据节点的策略策略（contentStrategy）计算内容区间。
  */
 export function resolveContentRange(
@@ -292,6 +337,39 @@ export function resolveContentRange(
       return null;
   }
   return null;
+}
+
+/**
+ * 构建记录的内容区间与 `segments`（marker / content / metadata 角色）。
+ *
+ * 统一在这里做范围收敛，让各调用方不必记得裁剪：
+ * 1. `contentRange` 必须落在记录范围内（自动链接记录的 `fullRange` 已裁掉末尾 `.`，
+ *    而 `contentStrategy: "full"` / `"url"` 仍按原始节点算内容区间）；
+ * 2. 子节点派生的 metadata segment 同样不得越出记录范围。
+ */
+export function buildRecordSegments(
+  node: SyntaxNode,
+  children: readonly SyntaxNode[],
+  markerRanges: readonly SourceRange[],
+  contentRange: SourceRange | null,
+  bounds: SourceRange,
+): { contentRange: SourceRange | null; segments: MarkdownRangeSegment[] } {
+  const clampedContent = clampRangeTo(contentRange, bounds);
+  const segments: MarkdownRangeSegment[] = markerRanges.map((range) => ({
+    ...range,
+    role: "marker",
+  }));
+  if (clampedContent) {
+    segments.push({ ...clampedContent, role: "content" });
+  }
+  for (const child of children) {
+    const role = metadataRole(child.name);
+    const segmentRange = role ? clampRangeTo(nodeRange(child), bounds) : null;
+    if (role && segmentRange) {
+      segments.push({ ...segmentRange, role });
+    }
+  }
+  return { contentRange: clampedContent, segments };
 }
 
 /**

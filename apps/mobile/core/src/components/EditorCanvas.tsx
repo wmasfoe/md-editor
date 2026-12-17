@@ -10,6 +10,7 @@ import {
 } from "@md-editor/syntax-plugins";
 import { bridge, type MarkdownCommand } from "../bridge/index.ts";
 import { extractOutline } from "../lib/plugin-renderer.ts";
+import { toggleStrikethroughMarkdown } from "../lib/strikethrough-toggle.ts";
 
 export interface EditorCanvasProps {
   initialContent: string;
@@ -42,9 +43,8 @@ function computeFormattedMarkdown(
       cursorOffset = selectedText ? replacement.length : 1;
       break;
     case "strikethrough":
-      replacement = selectedText ? `~~${selectedText}~~` : "~~~~";
-      cursorOffset = selectedText ? replacement.length : 2;
-      break;
+      // 删除线带单 / 双波浪号两套写法（GFM #491），走与桌面端 toggleStrikethrough 一致的切换语义。
+      return toggleStrikethroughMarkdown(currentMarkdown, from, to);
     case "inlineCode":
       replacement = selectedText ? `\`${selectedText}\`` : "``";
       cursorOffset = selectedText ? replacement.length : 1;

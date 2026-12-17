@@ -30,7 +30,6 @@ import type {
   MarkdownDirectiveMetadata,
   MarkdownGraphicalCodeBlockMetadata,
   MarkdownRangeRecord,
-  MarkdownRangeSegment,
   MarkdownSyntaxKind,
   SourceRange,
 } from "@md-editor/plugin-sdk/syntax";
@@ -45,10 +44,11 @@ import {
   lineRangeForSource,
   mapRange,
   mergeRanges,
-  metadataRole,
   nodeRange,
   rangesTouch,
+  buildRecordSegments,
   resolveContentRange,
+  resolveRecordFullRange,
   touchesAny,
   unionRanges,
 } from "./extractors/common.ts";
@@ -529,16 +529,23 @@ function createParserRecord(
   coverage: MarkdownParseCoverage,
   pluginRegistry?: SyntaxPluginRegistry,
 ): MarkdownRangeRecord {
-  const fullRange = nodeRange(node);
+  const fullRange = resolveRecordFullRange(node, source, policy);
   const children = directChildren(node);
   const markerRanges = collectMarkerRanges(node, children, policy);
   const customMetadata = pluginRegistry?.extractMetadata(node.name, node, source, children);
   const directive =
     (customMetadata?.directive as MarkdownDirectiveMetadata | undefined) ?? undefined;
   const alert = policy.kind === "quote" ? resolveAlertMetadata(node, source) : undefined;
-  const contentRange =
+  const resolvedContentRange =
     pluginRegistry?.resolveContentRange(node.name, node, source, children, markerRanges) ??
     resolveContentRange(node, children, markerRanges, policy, source);
+  const { contentRange, segments } = buildRecordSegments(
+    node,
+    children,
+    markerRanges,
+    resolvedContentRange,
+    fullRange,
+  );
   const parserCoverage = fullRange.to <= coverage.to ? "complete" : "partial";
   const codeBlock =
     node.name === "FencedCode" || node.name === "CodeBlock"
@@ -549,19 +556,6 @@ function createParserRecord(
     undefined;
   const tableBlock =
     node.name === "Table" ? createTableBlockMetadata(node, children, source) : undefined;
-  const segments: MarkdownRangeSegment[] = markerRanges.map((range) => ({
-    ...range,
-    role: "marker",
-  }));
-  if (contentRange) {
-    segments.push({ ...contentRange, role: "content" });
-  }
-  for (const child of children) {
-    const role = metadataRole(child.name);
-    if (role) {
-      segments.push({ ...nodeRange(child), role });
-    }
-  }
   const fingerprint = fingerprintSource(source.slice(fullRange.from, fullRange.to));
   return freezeRecord({
     id: `${policy.kind}:${fullRange.from}:${fullRange.to}:${fingerprint}`,
