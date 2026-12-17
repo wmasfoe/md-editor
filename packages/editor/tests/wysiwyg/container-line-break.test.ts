@@ -19,6 +19,7 @@ import {
 import { startWysiwygCompositionGuardEffect } from "../../src/wysiwyg/state/types.ts";
 import { createMarkdownStructuredCommandExtensions } from "../../src/wysiwyg/editing/markdown-commands.ts";
 import {
+  deleteContainerContinuationBackward,
   pendingContainerHardBreak,
   trackedContainerHardBreaks,
 } from "../../src/wysiwyg/editing/container-line-break.ts";
@@ -540,4 +541,235 @@ describe("container Shift+Enter hard breaks", () => {
       expect(retyped.endsWith("\n> 后文") || retyped.endsWith("\n  后文")).toBe(true);
     },
   );
+
+  it.each([
+    {
+      name: "quote",
+      source: "> 甲乙",
+      cut: 3,
+      afterShift: "> 甲\\\n> 乙",
+      afterShiftCaret: 7,
+    },
+    {
+      name: "unordered list",
+      source: "- 甲乙",
+      cut: 3,
+      afterShift: "- 甲\\\n  乙",
+      afterShiftCaret: 7,
+    },
+    {
+      name: "ordered list",
+      source: "10. 甲乙",
+      cut: 5,
+      afterShift: "10. 甲\\\n    乙",
+      afterShiftCaret: 11,
+    },
+    {
+      name: "task item",
+      source: "- [ ] 甲乙",
+      cut: 7,
+      afterShift: "- [ ] 甲\\\n      乙",
+      afterShiftCaret: 15,
+    },
+    {
+      name: "nested list",
+      source: "- 外\n  - 甲乙",
+      cut: 9,
+      afterShift: "- 外\n  - 甲\\\n    乙",
+      afterShiftCaret: 15,
+    },
+  ])(
+    "one Backspace cancels an auto mid-paragraph continuation atomically ($name)",
+    ({ source, cut, afterShift, afterShiftCaret }) => {
+      const h = createHarness(source, cut);
+      expect(h.pressShiftEnter()).toBe(true);
+      expect(h.state.doc.toString()).toBe(afterShift);
+      expect(h.state.selection.main.head).toBe(afterShiftCaret);
+      expect(trackedContainerHardBreaks(h.state)).toHaveLength(1);
+      expect(h.pressBackspace()).toBe(true);
+      expect(h.state.doc.toString()).toBe(source);
+      expect(h.state.selection.main.head).toBe(cut);
+      expect(trackedContainerHardBreaks(h.state)).toEqual([]);
+      expect(pendingContainerHardBreak(h.state)).toBeNull();
+
+      h.undo();
+      expect(h.state.doc.toString()).toBe(afterShift);
+      expect(h.state.selection.main.head).toBe(afterShiftCaret);
+      expect(trackedContainerHardBreaks(h.state)).toHaveLength(1);
+      h.redo();
+      expect(h.state.doc.toString()).toBe(source);
+      expect(h.state.selection.main.head).toBe(cut);
+    },
+  );
+
+  it.each([
+    { name: "quote", source: "> 甲", prefix: "> " },
+    { name: "unordered list", source: "- 甲", prefix: "  " },
+    { name: "ordered list", source: "10. 甲", prefix: "    " },
+    { name: "task item", source: "- [ ] 甲", prefix: "      " },
+    { name: "nested list", source: "- 外\n  - 甲", prefix: "    " },
+  ])(
+    "immediate Backspace on an empty auto continuation restores the source without extra blank line ($name)",
+    ({ source, prefix }) => {
+      const h = createHarness(source);
+      expect(h.pressShiftEnter()).toBe(true);
+      const afterShift = `${source}\n${prefix}`;
+      expect(h.state.doc.toString()).toBe(afterShift);
+      expect(h.state.selection.main.head).toBe(afterShift.length);
+      expect(pendingContainerHardBreak(h.state)).not.toBeNull();
+      expect(h.pressBackspace()).toBe(true);
+      expect(h.state.doc.toString()).toBe(source);
+      expect(h.state.selection.main.head).toBe(source.length);
+      expect(pendingContainerHardBreak(h.state)).toBeNull();
+      h.undo();
+      expect(h.state.doc.toString()).toBe(afterShift);
+      expect(pendingContainerHardBreak(h.state)).not.toBeNull();
+      h.redo();
+      expect(h.state.doc.toString()).toBe(source);
+    },
+  );
+
+  it.each([
+    { name: "quote", source: "> 甲\n> 尾", afterShift: "> 甲\n> \n> 尾" },
+    { name: "list", source: "- 甲\n  尾", afterShift: "- 甲\n  \n  尾" },
+  ])(
+    "immediate Backspace reuses the existing LF before following text ($name)",
+    ({ source, afterShift }) => {
+      const h = createHarness(source, 3);
+      expect(h.pressShiftEnter()).toBe(true);
+      expect(h.state.doc.toString()).toBe(afterShift);
+      expect(h.state.selection.main.head).toBe(6);
+      expect(pendingContainerHardBreak(h.state)).not.toBeNull();
+      expect(h.pressBackspace()).toBe(true);
+      expect(h.state.doc.toString()).toBe(source);
+      expect(h.state.selection.main.head).toBe(3);
+      expect(pendingContainerHardBreak(h.state)).toBeNull();
+    },
+  );
+
+  it.each([
+    { source: "> 甲", afterType: "> 甲\\\n> 乙", afterDelete: "> 甲\n> " },
+    { source: "- 甲", afterType: "- 甲\\\n  乙", afterDelete: "- 甲\n  " },
+    { source: "- [ ] 甲", afterType: "- [ ] 甲\\\n      乙", afterDelete: "- [ ] 甲\n      " },
+  ])(
+    "deleting typed continuation content keeps pending; the next Backspace cancels it ($source)",
+    ({ source, afterType, afterDelete }) => {
+      const h = createHarness(source);
+      expect(h.pressShiftEnter()).toBe(true);
+      h.type("乙");
+      expect(h.state.doc.toString()).toBe(afterType);
+      const end = h.state.doc.length;
+      h.view.dispatch(
+        h.state.update({
+          changes: { from: end - 1, to: end },
+          selection: EditorSelection.cursor(end - 1),
+          userEvent: "delete.backward",
+        }),
+      );
+      expect(h.state.doc.toString()).toBe(afterDelete);
+      expect(pendingContainerHardBreak(h.state)).not.toBeNull();
+      expect(h.pressBackspace()).toBe(true);
+      expect(h.state.doc.toString()).toBe(source);
+      expect(h.state.selection.main.head).toBe(source.length);
+      expect(pendingContainerHardBreak(h.state)).toBeNull();
+    },
+  );
+
+  it("typed continuation before an existing following line keeps the LF and cancels in one Backspace", () => {
+    const source = "> 甲\n> 后文";
+    const h = createHarness(source, 3);
+    expect(h.pressShiftEnter()).toBe(true);
+    h.type("乙");
+    expect(h.state.doc.toString()).toBe("> 甲\\\n> 乙\n> 后文");
+    const yi = h.state.doc.toString().indexOf("乙");
+    h.view.dispatch(
+      h.state.update({
+        changes: { from: yi, to: yi + 1 },
+        selection: EditorSelection.cursor(yi),
+        userEvent: "delete.backward",
+      }),
+    );
+    expect(h.state.doc.toString()).toBe("> 甲\n> \n> 后文");
+    expect(pendingContainerHardBreak(h.state)).not.toBeNull();
+    expect(h.pressBackspace()).toBe(true);
+    expect(h.state.doc.toString()).toBe(source);
+    expect(h.state.selection.main.head).toBe(3);
+    expect(pendingContainerHardBreak(h.state)).toBeNull();
+  });
+
+  it("does not treat hand-written or ordinary Enter text as an auto continuation", () => {
+    const literal = createHarness("> 甲\\\n> 乙", 7);
+    expect(deleteContainerContinuationBackward(literal.view)).toBe(false);
+    expect(literal.state.doc.toString()).toBe("> 甲\\\n> 乙");
+    literal.pressBackspace();
+    expect(literal.state.doc.toString()).not.toBe("> 甲乙");
+
+    const handwrittenQuote = createHarness("> 甲\n> 乙", 6);
+    expect(deleteContainerContinuationBackward(handwrittenQuote.view)).toBe(false);
+    handwrittenQuote.pressBackspace();
+    expect(handwrittenQuote.state.doc.toString()).toBe("> 甲\n乙");
+    expect(handwrittenQuote.state.selection.main.head).toBe(4);
+
+    const normalQuoteEnter = createHarness("> 甲", 3);
+    expect(normalQuoteEnter.pressEnter()).toBe(true);
+    expect(normalQuoteEnter.state.doc.toString()).toBe("> 甲\n> ");
+    expect(pendingContainerHardBreak(normalQuoteEnter.state)).toBeNull();
+    expect(trackedContainerHardBreaks(normalQuoteEnter.state)).toEqual([]);
+    expect(deleteContainerContinuationBackward(normalQuoteEnter.view)).toBe(false);
+    normalQuoteEnter.pressBackspace();
+    expect(normalQuoteEnter.state.doc.toString()).toBe("> 甲\n");
+
+    const normalListEnter = createHarness("- 甲", 3);
+    expect(normalListEnter.pressEnter()).toBe(true);
+    expect(normalListEnter.state.doc.toString()).toBe("- 甲\n- ");
+    expect(pendingContainerHardBreak(normalListEnter.state)).toBeNull();
+    expect(trackedContainerHardBreaks(normalListEnter.state)).toEqual([]);
+    expect(deleteContainerContinuationBackward(normalListEnter.view)).toBe(false);
+  });
+
+  it("stays out of source mode, compositions, selections, and invalidated identities", () => {
+    const source = createHarness("> 甲", 3, "source");
+    expect(source.pressShiftEnter()).toBe(false);
+    expect(deleteContainerContinuationBackward(source.view)).toBe(false);
+    expect(source.state.doc.toString()).toBe("> 甲");
+
+    const selected = createHarness("> 甲乙", 3);
+    expect(selected.pressShiftEnter()).toBe(true);
+    selected.view.dispatch(
+      selected.state.update({
+        selection: EditorSelection.range(5, 7),
+        annotations: [Transaction.addToHistory.of(false)],
+      }),
+    );
+    expect(deleteContainerContinuationBackward(selected.view)).toBe(false);
+    expect(selected.state.doc.toString()).toBe("> 甲\\\n> 乙");
+
+    const multi = createHarness("> 甲乙", 3);
+    expect(multi.pressShiftEnter()).toBe(true);
+    multi.view.dispatch(
+      multi.state.update({
+        selection: EditorSelection.create([EditorSelection.cursor(7), EditorSelection.cursor(3)]),
+        annotations: [Transaction.addToHistory.of(false)],
+      }),
+    );
+    expect(deleteContainerContinuationBackward(multi.view)).toBe(false);
+
+    const composing = createHarness("> 甲乙", 3);
+    expect(composing.pressShiftEnter()).toBe(true);
+    composing.setCompositionActive(true);
+    expect(deleteContainerContinuationBackward(composing.view)).toBe(false);
+    expect(composing.state.doc.toString()).toBe("> 甲\\\n> 乙");
+
+    const invalidated = createHarness("> 甲乙", 3);
+    expect(invalidated.pressShiftEnter()).toBe(true);
+    invalidated.view.dispatch(
+      invalidated.state.update({
+        changes: { from: 5, to: 7, insert: "  " },
+        selection: EditorSelection.cursor(7),
+        annotations: [authorizeWysiwygProtectedChange.of(true)],
+        userEvent: "input.type",
+      }),
+    );
+    expect(deleteContainerContinuationBackward(invalidated.view)).toBe(false);
+  });
 });

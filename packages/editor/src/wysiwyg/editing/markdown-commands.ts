@@ -29,7 +29,11 @@ import {
 import { wysiwygProjectionField } from "../state/projection-field.ts";
 import { toggleSelectedTasks as toggleSelectedTasksBase } from "./task-toggle.ts";
 import { enterSelectedTableCell } from "../widgets/table/index.ts";
-import { containerLineBreakExtension, insertContainerHardBreak } from "./container-line-break.ts";
+import {
+  containerLineBreakExtension,
+  deleteContainerContinuationBackward,
+  insertContainerHardBreak,
+} from "./container-line-break.ts";
 
 export { toggleTaskMarkerAt } from "./task-toggle.ts";
 
@@ -83,7 +87,12 @@ export function createMarkdownStructuredCommandExtensions() {
             return tableResult || markupResult;
           },
         },
-        { key: "Backspace", run: viewCommand(deleteMarkdownMarkupBackward) },
+        {
+          key: "Backspace",
+          run: (view) =>
+            deleteContainerContinuationBackward(view) ||
+            viewCommand(deleteMarkdownMarkupBackward)(view),
+        },
         { key: "Delete", run: viewCommand(deleteMarkdownAtomForward) },
         { key: "ArrowLeft", run: viewCommand(selectMarkdownAtomBackward) },
         { key: "ArrowRight", run: viewCommand(selectMarkdownAtomForward) },

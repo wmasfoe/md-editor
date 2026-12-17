@@ -3,7 +3,7 @@
  * @description WYSIWYG 引用 / 列表 / 任务项容器内的 Shift+Enter 硬换行：段末裸换行 + 待处理边界，
  * 续行首字落入时以解析器校验后补反斜杠；独立状态 / 过滤 / 历史反演不复用正文硬换行字段。
  */
-import { invertedEffects } from "@codemirror/commands";
+import { invertedEffects, isolateHistory } from "@codemirror/commands";
 import { syntaxTree } from "@codemirror/language";
 import {
   EditorSelection,
@@ -640,6 +640,92 @@ export function insertContainerHardBreak(view: EditorView): boolean {
       selection: EditorSelection.cursor(caret + 1 + prefix.length),
       annotations: [Transaction.addToHistory.of(true), authorizeWysiwygProtectedChange.of(true)],
       userEvent: "input.type",
+      scrollIntoView: true,
+    }),
+  );
+  return true;
+}
+interface ContainerContinuationCancellation {
+  readonly from: number;
+  readonly to: number;
+  readonly clearPending?: boolean;
+  readonly markId?: symbol;
+}
+function canDeleteContainerContinuationBackward(view: EditorView, state: EditorState): boolean {
+  if (view.composing) return false;
+  if (state.field(editorModeField, false) === "source") return false;
+  const projection = state.field(wysiwygProjectionField, false);
+  if (projection && projection.compositionGuardRanges.length > 0) return false;
+  if (state.selection.ranges.length !== 1) return false;
+  return state.selection.main.empty;
+}
+function pendingContinuationCancellationAt(
+  state: EditorState,
+  caret: number,
+): ContainerContinuationCancellation | null {
+  const boundary = pendingContainerHardBreak(state);
+  if (!boundary || boundary.prefix.length === 0) return null;
+  if (!containerPendingStillShaped(state, boundary)) return null;
+  const end = boundary.newline + 1 + boundary.prefix.length;
+  if (caret !== end) return null;
+  return { from: boundary.newline, to: end, clearPending: true };
+}
+function trackedContinuationCancellationAt(
+  state: EditorState,
+  caret: number,
+): ContainerContinuationCancellation | null {
+  const doc = state.doc;
+  for (const mark of trackedContainerHardBreaks(state)) {
+    if (mark.prefix.length === 0) continue;
+    const end = mark.position + 2 + mark.prefix.length;
+    if (caret !== end) continue;
+    if (doc.lineAt(mark.anchor).from !== mark.anchor) continue;
+    if (doc.sliceString(mark.position, mark.position + 1) !== "\\") continue;
+    if (doc.sliceString(mark.position + 1, mark.position + 2) !== LINE_BREAK) continue;
+    const continuation = doc.lineAt(mark.position + 2);
+    if (continuation.from !== mark.position + 2) continue;
+    if (doc.sliceString(mark.position + 2, end) !== mark.prefix) continue;
+    if (
+      !trackedMarkerStillValid(
+        state,
+        doc,
+        mark.anchor,
+        mark.position,
+        mark.signature,
+        mark.contextPrefix,
+      )
+    )
+      continue;
+    return { from: mark.position, to: end, markId: mark.id };
+  }
+  return null;
+}
+export function deleteContainerContinuationBackward(view: EditorView): boolean {
+  const { state } = view;
+  if (!canDeleteContainerContinuationBackward(view, state)) return false;
+  const caret = state.selection.main.head;
+  const cancellation =
+    pendingContinuationCancellationAt(state, caret) ??
+    trackedContinuationCancellationAt(state, caret);
+  if (!cancellation) return false;
+  const effects: StateEffect<unknown>[] = [];
+  if (cancellation.clearPending) {
+    effects.push(clearContainerPendingHardBreakEffect.of(null));
+  }
+  if (cancellation.markId !== undefined) {
+    effects.push(unmarkContainerHardBreakEffect.of([cancellation.markId]));
+  }
+  view.dispatch(
+    state.update({
+      changes: { from: cancellation.from, to: cancellation.to, insert: "" },
+      selection: EditorSelection.cursor(cancellation.from),
+      effects,
+      annotations: [
+        Transaction.addToHistory.of(true),
+        authorizeWysiwygProtectedChange.of(true),
+        isolateHistory.of("full"),
+      ],
+      userEvent: "delete.backward",
       scrollIntoView: true,
     }),
   );

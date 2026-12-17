@@ -268,17 +268,17 @@ test.describe("container hard breaks and nested quote Enter (real keyboard)", ()
       {
         source: "> 甲",
         broken: "> 甲\\\n> 乙",
-        steps: ["> 甲\n> ", "> 甲\n", "> 甲"],
+        steps: ["> 甲\n> ", "> 甲"],
       },
       {
         source: "- 甲",
         broken: "- 甲\\\n  乙",
-        steps: ["- 甲\n  ", "- 甲\n", "- 甲"],
+        steps: ["- 甲\n  ", "- 甲"],
       },
       {
         source: "- [ ] 甲",
         broken: "- [ ] 甲\\\n      乙",
-        steps: ["- [ ] 甲\n      ", "- [ ] 甲\n", "- [ ] 甲"],
+        steps: ["- [ ] 甲\n      ", "- [ ] 甲"],
       },
     ];
     for (const item of cases) {
@@ -292,6 +292,7 @@ test.describe("container hard breaks and nested quote Enter (real keyboard)", ()
         await expect.poll(() => readDoc(page)).toBe(expected);
         expect((await visibleLines(page)).join("\n")).not.toContain("\\");
       }
+      expect(await readDoc(page)).toBe(item.source);
       expect(containerTotals(item.source)).toEqual(
         item.source.includes("[ ]")
           ? { quote: 0, listItems: 1, task: 1 }
@@ -307,12 +308,155 @@ test.describe("container hard breaks and nested quote Enter (real keyboard)", ()
     await expect.poll(() => readDoc(page)).toBe("- 甲\\\n  乙");
     await setCaret(page, 7);
     await page.keyboard.press("Backspace");
-    await expect.poll(() => readDoc(page)).toBe("- 甲\\\n乙");
-    await page.keyboard.press("Backspace");
     await expect.poll(() => readDoc(page)).toBe("- 甲乙");
+    expect(await selectionHead(page)).toBe(3);
     expect((await visibleLines(page)).join("\n")).not.toContain("\\");
     const html = renderFragmentHtml("- 甲乙");
     expect(html).not.toMatch(/<br\s*\/?>/);
+  });
+
+  test("one Backspace atomically cancels auto continuation in mid, end, and existing-LF cases", async ({
+    page,
+  }) => {
+    const midCases = [
+      { source: "> 甲乙", cut: 3, shifted: "> 甲\\\n> 乙", shiftedCaret: 7 },
+      { source: "- 甲乙", cut: 3, shifted: "- 甲\\\n  乙", shiftedCaret: 7 },
+      { source: "10. 甲乙", cut: 5, shifted: "10. 甲\\\n    乙", shiftedCaret: 11 },
+      { source: "- [ ] 甲乙", cut: 7, shifted: "- [ ] 甲\\\n      乙", shiftedCaret: 15 },
+      {
+        source: "- 外\n  - 甲乙",
+        cut: 9,
+        shifted: "- 外\n  - 甲\\\n    乙",
+        shiftedCaret: 15,
+      },
+    ];
+    for (const item of midCases) {
+      await loadAndCaret(page, item.source, item.cut);
+      await page.keyboard.press("Shift+Enter");
+      await expect.poll(() => readDoc(page)).toBe(item.shifted);
+      expect(await selectionHead(page)).toBe(item.shiftedCaret);
+      await page.keyboard.press("Backspace");
+      await expect.poll(() => readDoc(page)).toBe(item.source);
+      expect(await selectionHead(page)).toBe(item.cut);
+      expect((await visibleLines(page)).join("\n")).not.toContain("\\");
+    }
+
+    // 段中一次撤销/重做恢复切分与取消结果。
+    await loadAndCaret(page, "> 甲乙", 3);
+    await page.keyboard.press("Shift+Enter");
+    await expect.poll(() => readDoc(page)).toBe("> 甲\\\n> 乙");
+    await page.keyboard.press("Backspace");
+    await expect.poll(() => readDoc(page)).toBe("> 甲乙");
+    await page.keyboard.press(`${MOD_KEY}+z`);
+    await expect.poll(() => readDoc(page)).toBe("> 甲\\\n> 乙");
+    expect(await selectionHead(page)).toBe(7);
+    await page.keyboard.press(`${MOD_KEY}+Shift+z`);
+    await expect.poll(() => readDoc(page)).toBe("> 甲乙");
+    expect(await selectionHead(page)).toBe(3);
+
+    const endCases = [
+      { source: "> 甲", suffix: "\n> " },
+      { source: "- 甲", suffix: "\n  " },
+      { source: "10. 甲", suffix: "\n    " },
+      { source: "- [ ] 甲", suffix: "\n      " },
+      { source: "- 外\n  - 甲", suffix: "\n    " },
+    ];
+    for (const item of endCases) {
+      await loadAndCaret(page, item.source, item.source.length);
+      await page.keyboard.press("Shift+Enter");
+      const shifted = `${item.source}${item.suffix}`;
+      await expect.poll(() => readDoc(page)).toBe(shifted);
+      expect(await selectionHead(page)).toBe(shifted.length);
+      await page.keyboard.press("Backspace");
+      await expect.poll(() => readDoc(page)).toBe(item.source);
+      expect(await selectionHead(page)).toBe(item.source.length);
+      expect((await visibleLines(page)).join("\n")).not.toContain("\\");
+    }
+
+    for (const item of [
+      { source: "> 甲\n> 尾", shifted: "> 甲\n> \n> 尾" },
+      { source: "- 甲\n  尾", shifted: "- 甲\n  \n  尾" },
+    ]) {
+      await loadAndCaret(page, item.source, 3);
+      await page.keyboard.press("Shift+Enter");
+      await expect.poll(() => readDoc(page)).toBe(item.shifted);
+      expect(await selectionHead(page)).toBe(6);
+      await page.keyboard.press("Backspace");
+      await expect.poll(() => readDoc(page)).toBe(item.source);
+      expect(await selectionHead(page)).toBe(3);
+    }
+
+    // 已键入首字后再退格删空：第一次只回到 pending，第二次才取消自动换行；
+    // 中间仍可改输新首字重建硬换行。
+    await loadAndCaret(page, "> 甲", 3);
+    await page.keyboard.press("Shift+Enter");
+    await page.keyboard.type("乙");
+    await expect.poll(() => readDoc(page)).toBe("> 甲\\\n> 乙");
+    await page.keyboard.press("Backspace");
+    await expect.poll(() => readDoc(page)).toBe("> 甲\n> ");
+    expect(await selectionHead(page)).toBe(6);
+    await page.keyboard.type("丙");
+    await expect.poll(() => readDoc(page)).toBe("> 甲\\\n> 丙");
+    await page.keyboard.press("Backspace");
+    await expect.poll(() => readDoc(page)).toBe("> 甲\n> ");
+    await page.keyboard.press("Backspace");
+    await expect.poll(() => readDoc(page)).toBe("> 甲");
+    expect(await selectionHead(page)).toBe(3);
+
+    // 已有下一行：先删自定义续行后保留原 LF 与后文，再退一次才取消自动换行。
+    await loadAndCaret(page, "> 甲\n> 尾", 3);
+    await page.keyboard.press("Shift+Enter");
+    await page.keyboard.type("乙");
+    await expect.poll(() => readDoc(page)).toBe("> 甲\\\n> 乙\n> 尾");
+    await page.keyboard.press("Backspace");
+    await expect.poll(() => readDoc(page)).toBe("> 甲\n> \n> 尾");
+    await page.keyboard.press("Backspace");
+    await expect.poll(() => readDoc(page)).toBe("> 甲\n> 尾");
+    expect(await selectionHead(page)).toBe(3);
+
+    // 保存重开：原子取消后的字节必须是原始文档。
+    const path = "/fixtures/container-line-break-atomic-saved.md";
+    await loadAndCaret(page, "> 甲乙", 3);
+    await page.keyboard.press("Shift+Enter");
+    await page.keyboard.press("Backspace");
+    await expect.poll(() => readDoc(page)).toBe("> 甲乙");
+    await saveAs(page, path);
+    await expect.poll(() => persisted(page, path)).toBe("> 甲乙");
+    await loadDoc(page, "> 甲乙");
+    expect(await readDoc(page)).toBe("> 甲乙");
+  });
+
+  test("hand-written, normal Enter, and source-mode Backspace keep generic paths", async ({
+    page,
+  }) => {
+    await loadAndCaret(page, "> 甲\\\n> 乙", 7);
+    await page.keyboard.press("Backspace");
+    const literalAfter = await readDoc(page);
+    expect(literalAfter).not.toBe("> 甲乙");
+    expect(literalAfter).toContain("\\");
+
+    await loadAndCaret(page, "> 甲\n> 乙", 6);
+    await page.keyboard.press("Backspace");
+    await expect.poll(() => readDoc(page)).toBe("> 甲\n乙");
+
+    await loadAndCaret(page, "> 甲", 3);
+    await page.keyboard.press("Enter");
+    await expect.poll(() => readDoc(page)).toBe("> 甲\n> ");
+    await page.keyboard.press("Backspace");
+    await expect.poll(() => readDoc(page)).toBe("> 甲\n");
+
+    await loadDoc(page, "> 甲\\\n> 乙");
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.setMode("source"));
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.__MD_EDITOR_E2E__!.getDiagnostics().renderer?.mode ?? ""),
+      )
+      .toBe("source");
+    await setCaret(page, 7);
+    await page.keyboard.press("Backspace");
+    const sourceAfter = await readDoc(page);
+    expect(sourceAfter).not.toBe("> 甲乙");
+    expect(sourceAfter).toContain("\\");
   });
 
   test("deferred end-of-paragraph break undo / redo through real keyboard", async ({ page }) => {
@@ -411,15 +555,15 @@ test.describe("container hard breaks and nested quote Enter (real keyboard)", ()
       await loadAndCaret(page, source, source.length);
       await page.evaluate(() => window.__MD_EDITOR_E2E__!.setCompositionActive(true));
       await page.keyboard.press("Enter");
-      // 交回浏览器默认路径（Chromium 插入普通换行 / WebKit 保持原样）：
-      // 不出现引用续行 `> `、列表 marker 或硬换行标记。
-      await expect
-        .poll(async () => {
-          const current = await readDoc(page);
-          return current === source || current === `${source}\n`;
-        })
-        .toBe(true);
-      expect(await readDoc(page)).not.toContain("\\");
+      await page.waitForTimeout(150);
+      // 交回浏览器默认路径（Chromium 普通换行 / WebKit 可能插入 1–2 个裸换行）：
+      // 只允许追加裸 LF，不得出现引用续行 `> `、列表缩进/marker 或硬换行反斜杠。
+      const current = await readDoc(page);
+      expect(current.startsWith(source)).toBe(true);
+      expect(current.slice(source.length).replace(/\n/g, "")).toBe("");
+      expect(current).not.toContain("\\");
+      expect(current.slice(source.length)).not.toContain("> ");
+      expect(current.slice(source.length)).not.toContain("- ");
       await page.evaluate(() => window.__MD_EDITOR_E2E__!.setCompositionActive(false));
     }
   });
