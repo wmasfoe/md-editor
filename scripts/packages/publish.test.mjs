@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
@@ -7,6 +9,7 @@ import {
   getPendingPublishPackages,
   NPM_AUTH_MODE,
   PUBLISHED_PACKAGE_DIRS,
+  run,
 } from "./publish.mjs";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
@@ -140,6 +143,81 @@ function getChangesetsActionBlock(workflow) {
   }
   return block.join("\n");
 }
+
+test("forwards CHANGESETS_OUTPUT and OIDC env to changeset publish", () => {
+  const env = {
+    ACTIONS_ID_TOKEN_REQUEST_URL: "https://token.actions.githubusercontent.com/oidc",
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN: "placeholder-token",
+    CHANGESETS_OUTPUT: "/tmp/changesets-output-test.ndjson",
+  };
+  const calls = [];
+  const execFileSyncImpl = (command, args, options) => {
+    calls.push({ command, args, options });
+    if (command === "npm" && args[0] === "view") {
+      throw Object.assign(new Error("not found"), {
+        stdout: JSON.stringify({ error: { code: "E404" } }),
+      });
+    }
+    return Buffer.from("");
+  };
+
+  run({
+    env,
+    rootDir: root,
+    execFileSyncImpl,
+    logger: { log() {}, error() {} },
+    exit: () => {
+      throw new Error("unexpected exit");
+    },
+  });
+
+  const publishCall = calls.find(
+    ({ command, args }) => command === "pnpm" && args[0] === "exec" && args[1] === "changeset",
+  );
+  assert.ok(publishCall, "should invoke changeset publish");
+  assert.equal(publishCall.options.env, env);
+  assert.equal(publishCall.options.env.CHANGESETS_OUTPUT, "/tmp/changesets-output-test.ndjson");
+  assert.equal(
+    publishCall.options.env.ACTIONS_ID_TOKEN_REQUEST_URL,
+    "https://token.actions.githubusercontent.com/oidc",
+  );
+});
+
+test("creates an empty CHANGESETS_OUTPUT file when there are no pending packages", () => {
+  const dir = mkdtempSync(join(tmpdir(), "md-editor-publish-test-"));
+  const outputPath = join(dir, "changesets-output.ndjson");
+  const versionsByName = new Map(
+    PUBLISHED_PACKAGE_DIRS.map((pkgDir) => {
+      const manifest = JSON.parse(
+        readFileSync(join(root, "packages", pkgDir, "package.json"), "utf8"),
+      );
+      return [manifest.name, manifest.version];
+    }),
+  );
+  const calls = [];
+  try {
+    run({
+      env: { CHANGESETS_OUTPUT: outputPath },
+      rootDir: root,
+      execFileSyncImpl: (command, args, options) => {
+        calls.push({ command, args, options });
+        assert.equal(command, "npm");
+        assert.equal(args[0], "view");
+        return JSON.stringify([versionsByName.get(args[1])]);
+      },
+      logger: { log() {}, error() {} },
+      exit: () => {
+        throw new Error("unexpected exit");
+      },
+    });
+
+    assert.equal(calls.length, PUBLISHED_PACKAGE_DIRS.length);
+    assert.equal(existsSync(outputPath), true);
+    assert.equal(readFileSync(outputPath, "utf8"), "");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("release workflow grants id-token write and does not pass static npm tokens", () => {
   const workflow = readReleaseWorkflow();

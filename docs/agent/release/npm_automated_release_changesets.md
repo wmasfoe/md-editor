@@ -89,7 +89,7 @@ npm 自动发布使用 **Trusted Publishing（OIDC）**，不再需要长期有�
 * Trusted Publishing 要求 Node >= 22.14 且 npm CLI >= 11.5.1；本仓库 Changesets v3 的发布工具实际调用 `pnpm publish`（不经过全局 npm CLI），`pnpm >= 11.1.3` 原生支持 OIDC，workflow 已固定 `pnpm@11.6.0`。通过 `npm dist-tag` 命令使用 OIDC 需要 npm CLI >= 11.21.0（当前发布流程不调用该命令）；
 * provenance 由 GitHub Actions + OIDC 自动生成，无需手动传 `--provenance`；
 * 6 个公开包 `package.json` 的 `repository.url` 均指向 `https://github.com/wmasfoe/md-editor.git`，需与上述 Trusted Publisher 配置的 GitHub 仓库保持一致；
-* OIDC 发布跳过 `npm whoami` 预检；若某个包的 Trusted Publisher 漏配、workflow 文件名写错或配置过期，token 交换会在构建之后才失败，且 Changesets 并行发布多个包时可能部分成功、部分失败。此时修正配置后重新运行 workflow 即可（已发布的版本会被自动跳过）。
+* OIDC 发布跳过 `npm whoami` 预检；若某个包的 Trusted Publisher 漏配、workflow 文件名写错或配置过期，token 交换会在构建之后才失败，且 Changesets 并行发布多个包时可能部分成功、部分失败。此时修正配置后重新运行 workflow 可补发尚未发布的版本（已发布版本会被自动跳过）；但已成功发布版本的 tag 推送或 GitHub Release 创建如果失败，重跑不会补建，需按下方「手工回填 tag 与 GitHub Release」处理。
 
 ### 第二步：自动化汇总与正式发布
 1. **自动生成版本 PR**：
@@ -102,7 +102,16 @@ npm 自动发布使用 **Trusted Publishing（OIDC）**，不再需要长期有�
      3. Changesets v3 在本地创建 `@md-editor/<包>@<版本>` **annotated git tag**，`changesets/action` v2 读取 `CHANGESETS_OUTPUT` 事件后推送这些 tag，并自动创建同名 GitHub Release（Release 正文取对应版本 `CHANGELOG.md` 条目）；
      4. 上述行为依赖 workflow 显式配置 `create-github-releases: true`、`push-git-tags: true` 与 `push-with-git-cli: true`：v1 默认通过 Git CLI 推送，v2 默认改用 GitHub API（只创建 lightweight ref，不保留 annotated tag），因此本仓库显式开启 `push-with-git-cli` 以保持既有行为与 annotated tag 语义。
 
-> **自定义 publish script 与 `CHANGESETS_OUTPUT`**：`changesets/action` v2 会为自定义 `publish-script`（本仓库为 `pnpm release:packages` → `scripts/packages/publish.mjs`）注入 `CHANGESETS_OUTPUT` 环境变量。脚本调用 `changeset publish` 时必须原样透传该变量（`scripts/packages/publish.mjs` 通过 `env: process.env` 继承全部环境变量），否则 Changesets v3 不会写出 `git-tag` 事件，action 只能告警且无法推送 tag 或创建 GitHub Release。
+> **自定义 publish script 与 `CHANGESETS_OUTPUT`**：`changesets/action` v2 会为自定义 `publish-script`（本仓库为 `pnpm release:packages` → `scripts/packages/publish.mjs`）注入 `CHANGESETS_OUTPUT` 环境变量。脚本调用 `changeset publish` 时必须原样透传该变量（`scripts/packages/publish.mjs` 通过 `env: process.env` 继承全部环境变量），否则 Changesets v3 不会写出 `git-tag` 事件，action 只能告警且无法推送 tag 或创建 GitHub Release。没有待发布版本时，脚本会在提前返回前创建空的 `CHANGESETS_OUTPUT` 文件，避免 action v2 在每次非发版 push / 重跑时输出「读取不到 changesets output」的误导性告警。
+
+> **手工回填 tag 与 GitHub Release**：Changesets v3 只为本轮实际发布的版本写出 `git-tag` 事件，`changesets/action` v2 也只处理这些事件；且 `scripts/packages/publish.mjs` 发现 npm 上已存在对应版本时会跳过发布。因此如果 npm publish 已成功但后续 tag 推送或 GitHub Release 创建失败，单纯重跑 workflow 不会补建缺失的 tag / Release。此时需对相应发布提交手工补建 annotated tag 与 Release：
+>
+> ```bash
+> git tag -a "@md-editor/<包>@<版本>" <发布提交> -m "@md-editor/<包>@<版本>"
+> git push origin "@md-editor/<包>@<版本>"
+> ```
+>
+> 并在 GitHub Releases 页面基于对应版本 `CHANGELOG.md` 条目手工创建同名 Release。2026-12-17 的 `@md-editor/core@0.10.1` 与 `@md-editor/editor@0.11.4` 已按此方式补建（指向发布提交 `4d4f29f`）。
 
 > **凭证与输入名对照（v1 → v2）**：v2 通过 `github-token` 输入读取 token（未显式传入时默认 `${{ github.token }}`），不再从 workflow 的 `GITHUB_TOKEN` 环境变量读取；若 env 与输入值不一致会直接报错，因此本仓库在 `with` 中显式传 `github-token: ${{ secrets.GITHUB_TOKEN }}` 而不设置旧 env block。action 内部会把该 token 注入 version / publish 脚本的执行环境，并用它创建 Version PR、推送 tag 和创建 Release。其余输入名改为 `version-script`（原 `version`）、`publish-script`（原 `publish`）、`pr-title`（原 `title`）、`commit-message`（原 `commit`）；继续使用 v1 输入名会被 v2 直接拒绝。npm 发布仍走 OIDC Trusted Publishing，不配置 `NPM_TOKEN` / `NODE_AUTH_TOKEN`。
 
