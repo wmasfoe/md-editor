@@ -62,12 +62,31 @@ Changesets 采用 **「变更意图声明（Intent-based）」** 机制，**不�
 
 ## 4. 维护者发版流程与凭证配置
 
-### 第一步：配置 GitHub Actions Secret（一次性配置）
-在 GitHub 仓库管理后台：
-1. 进入 **Settings -> Secrets and variables -> Actions**；
-2. 新增 Repository Secret：
-   * **Name**: `NPM_TOKEN`
-   * **Value**: 具备 `@md-editor` 组织发布权限的 npm Access Token（推荐 Automation 或 Granular Access Token 类型）。
+### 第一步：在 npmjs.com 配置 Trusted Publisher（一次性配置）
+npm 自动发布使用 **Trusted Publishing（OIDC）**，不再需要长期有效的 `NPM_TOKEN`。需要对以下 6 个公开包**逐个**在 npmjs.com 配置 Trusted Publisher：
+
+1. 打开 **npmjs.com → Packages → 对应的包 → Settings → Trusted publishing**；
+2. 点击 **Add trusted publisher**，选择 **GitHub Actions**；
+3. 填写以下字段（所有字段区分大小写，必须与 workflow 完全一致）：
+   * **Organization or user**: `wmasfoe`
+   * **Repository**: `md-editor`
+   * **Workflow filename**: `release-npm-packages.yml`（只填文件名，含 `.yml` 后缀）
+   * **Environment name**: 留空（本 workflow 未使用 GitHub Environment）
+   * **Allowed actions**: 勾选允许 `npm publish`（如需在 workflow 中通过 `npm dist-tag` 管理 dist-tag，再额外开启 `npm dist-tag`；本仓库 Changesets 通过 `pnpm publish --tag` 发布，保持发布权限即可）
+4. 对以下 6 个公开包重复上述配置：
+   * `@md-editor/core`
+   * `@md-editor/editor`
+   * `@md-editor/plugin-sdk`
+   * `@md-editor/shared`
+   * `@md-editor/markdown-fidelity`
+   * `@md-editor/plugin-host`
+
+注意事项：
+* 新建的 Trusted Publisher 配置必须在 **2 天**内完成首次成功发布，否则配置会过期失效，需要删除后重新创建并尽快完成首次发布；
+* 不再需要仓库 Secret `NPM_TOKEN`（旧 Secret 可在 **Settings → Secrets and variables → Actions** 中删除）；workflow 通过 job 级 `id-token: write` 权限与 GitHub Actions OIDC 自动换取短时 token 发布（本地或非 OIDC 环境仍可用 `NPM_TOKEN` / `NODE_AUTH_TOKEN` 走 token 发布）；
+* Trusted Publishing 要求 Node >= 22.14 且 npm CLI >= 11.5.1；本仓库 Changesets v3 的发布工具实际调用 `pnpm publish`（不经过全局 npm CLI），`pnpm >= 11.1.3` 原生支持 OIDC，workflow 已固定 `pnpm@11.6.0`。通过 `npm dist-tag` 命令使用 OIDC 需要 npm CLI >= 11.21.0（当前发布流程不调用该命令）；
+* provenance 由 GitHub Actions + OIDC 自动生成，无需手动传 `--provenance`；
+* 6 个公开包 `package.json` 的 `repository.url` 均指向 `https://github.com/wmasfoe/md-editor.git`，需与上述 Trusted Publisher 配置的 GitHub 仓库保持一致。
 
 ### 第二步：自动化汇总与正式发布
 1. **自动生成版本 PR**：
@@ -76,7 +95,7 @@ Changesets 采用 **「变更意图声明（Intent-based）」** 机制，**不�
    * 当准备对外发版时，维护者只需**审核并合并该 Version PR**；
    * 合并后，流水线将自动执行：
      1. 产物构建与独立消费者打包验证（`pnpm verify:packages`）；
-     2. 执行发布（`changeset publish` 上传至 npm registry）；
+     2. 执行发布（`changeset publish` 通过 `pnpm publish` 上传至 npm registry，使用 OIDC Trusted Publishing，自动化脚本在 OIDC 环境下跳过 `npm whoami` 预检）；
      3. 自动生成对应的 Git Tags（如 `@md-editor/editor@0.2.0`）。
 
 ---

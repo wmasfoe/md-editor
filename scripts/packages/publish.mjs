@@ -14,6 +14,38 @@ export const PUBLISHED_PACKAGE_DIRS = [
   "plugin-host",
 ];
 
+export const NPM_AUTH_MODE = Object.freeze({
+  OIDC: "oidc",
+  TOKEN: "token",
+  NONE: "none",
+});
+
+function hasEnvValue(value) {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+/**
+ * Detect how publishing should authenticate to the npm registry.
+ *
+ * Trusted Publishing (OIDC) takes precedence over static tokens, matching npm CLI and
+ * `pnpm publish` behavior. GitHub Actions exposes `ACTIONS_ID_TOKEN_REQUEST_URL` and
+ * `ACTIONS_ID_TOKEN_REQUEST_TOKEN` when the job has the `id-token: write` permission;
+ * GitLab CI and CircleCI expose `NPM_ID_TOKEN` after configuring the npm OIDC audience.
+ */
+export function detectNpmAuthMode(env = process.env) {
+  if (
+    (hasEnvValue(env.ACTIONS_ID_TOKEN_REQUEST_URL) &&
+      hasEnvValue(env.ACTIONS_ID_TOKEN_REQUEST_TOKEN)) ||
+    hasEnvValue(env.NPM_ID_TOKEN)
+  ) {
+    return NPM_AUTH_MODE.OIDC;
+  }
+  if (hasEnvValue(env.NPM_TOKEN) || hasEnvValue(env.NODE_AUTH_TOKEN)) {
+    return NPM_AUTH_MODE.TOKEN;
+  }
+  return NPM_AUTH_MODE.NONE;
+}
+
 /**
  * Check which public packages have a local version not yet published on the npm registry.
  */
@@ -56,8 +88,10 @@ export function getPendingPublishPackages(rootDir = root, runNpm = execFileSync)
 }
 
 function run() {
+  const authMode = detectNpmAuthMode(process.env);
+
   // Ensure npm authentication environment variables are mapped for both pnpm and npm.
-  if (process.env.NPM_TOKEN && !process.env.NODE_AUTH_TOKEN) {
+  if (authMode === NPM_AUTH_MODE.TOKEN && process.env.NPM_TOKEN && !process.env.NODE_AUTH_TOKEN) {
     process.env.NODE_AUTH_TOKEN = process.env.NPM_TOKEN;
   }
 
@@ -72,20 +106,35 @@ function run() {
       pending.map((p) => `${p.name}@${p.version}`).join(", "),
   );
 
-  // Validate npm registry authentication before expensive build and pack steps
-  console.log("==> Verifying npm registry authentication...");
-  try {
-    const whoami = execFileSync("npm", ["whoami", "--registry", "https://registry.npmjs.org"], {
-      cwd: root,
-      encoding: "utf8",
-      stdio: ["pipe", "pipe", "pipe"],
-      env: process.env,
-    });
-    console.log(`==> Authenticated as: ${whoami.trim()}`);
-  } catch (err) {
+  // Validate npm registry authentication before expensive build and pack steps.
+  // Trusted Publishing (OIDC) cannot be validated with `npm whoami`: the CLI has no
+  // static token, and whoami does not check OIDC publish permissions.
+  if (authMode === NPM_AUTH_MODE.OIDC) {
+    console.log(
+      "==> Using npm Trusted Publishing (OIDC). Skipping npm whoami authentication check.",
+    );
+  } else if (authMode === NPM_AUTH_MODE.TOKEN) {
+    console.log("==> Verifying npm registry authentication...");
+    try {
+      const whoami = execFileSync("npm", ["whoami", "--registry", "https://registry.npmjs.org"], {
+        cwd: root,
+        encoding: "utf8",
+        stdio: ["pipe", "pipe", "pipe"],
+        env: process.env,
+      });
+      console.log(`==> Authenticated as: ${whoami.trim()}`);
+    } catch (err) {
+      console.error(
+        "==> Failed to authenticate with npm registry. Ensure NODE_AUTH_TOKEN or NPM_TOKEN is valid.",
+        err.message,
+      );
+      process.exit(1);
+    }
+  } else {
     console.error(
-      "==> Failed to authenticate with npm registry. Ensure NPM_TOKEN is valid.",
-      err.message,
+      "==> No npm authentication configured. Publish from a CI environment with npm " +
+        "Trusted Publishing (OIDC) enabled (GitHub Actions job permission `id-token: write`), " +
+        "or set NPM_TOKEN / NODE_AUTH_TOKEN for token-based publishing.",
     );
     process.exit(1);
   }
