@@ -8,8 +8,16 @@
  * 2. 下载 llama.cpp 官方 release 归档与 LICENSE（支持 --upstream-archive / --license-file 本地复用）；
  * 3. 解析最小运行时依赖闭包（macOS otool / Linux readelf / Windows PE 导入表 + 动态后端库）；
  * 4. 原生校验：macOS ad-hoc 签名 + 只读无 DYLD 探针；Linux 只读探针 + GLIBC 基线检查；
- *    Windows 导入表闭合检查 + 原生探针；
+ *    Windows 全量 PE 导入表闭合检查 + 最小 PATH/临时环境探针；
  * 5. 写出确定性 `.tar.gz` 与 `<platformKey>.json`（manifest 条目）。
+ *
+ * Windows VC++ 运行库说明：llama.cpp 官方 b9789 Windows x64 预编译 DLL 依赖 MSVCP140.dll /
+ * VCRUNTIME140.dll / VCRUNTIME140_1.dll，而上游 zip 不包含它们。构建脚本默认采用 Microsoft
+ * 支持的 app-local 部署方式：仅从 runner 上 Visual C++ Redistributable 的 x64
+ * `Microsoft.VC*.CRT` 目录原样复制这三个 DLL 到 runtime 归档根目录（与 llama-server.exe 同级），
+ * 生成 `LICENSE.vc-runtime.txt`（记录来源目录、MSVC redistributable 版本与各 DLL FileVersion）
+ * 并列入 manifest；归档与 manifest 逐文件记录/校验 sizeBytes + sha256。若找不到 x64 redists
+ * 或 VC DLL 缺失则直接失败，不静默依赖宿主已安装运行库（`--vc-runtime-mode system` 仅作显式覆写）。
  *
  * 本地用法：
  *   node scripts/release/build-local-ai-runtime.mjs --platform macos-aarch64 --output-dir dist-local-ai-runtime
@@ -48,6 +56,7 @@ import {
   parseElfVersionTokens,
   parseMachODependencies,
   parsePeImports,
+  renderVcRuntimeNotice,
   resolveHostPlatformKey,
   resolveLinuxRuntimeFiles,
   resolveMacRuntimeFiles,
@@ -64,6 +73,7 @@ import {
 
 const scriptPath = fileURLToPath(import.meta.url);
 const repoRoot = path.resolve(path.dirname(scriptPath), "../..");
+const vcRuntimeNoticeTemplatePath = path.join(path.dirname(scriptPath), "LICENSE.vc-runtime.txt");
 
 export function parseBuildArgs(argv) {
   const options = {
@@ -301,6 +311,41 @@ function resolveVcRuntimeDirectory(explicitDir) {
   );
 }
 
+/** 从 x64 Microsoft.VC*.CRT 路径提取来源描述与 MSVC redistributable 版本，写入归档声明。 */
+function describeVcRuntimeSource(vcRuntimeDirectory) {
+  const parts = vcRuntimeDirectory.replaceAll("\\", "/").split("/").filter(Boolean);
+  const crtDirectoryName = parts.at(-1) ?? "Microsoft.VC*.CRT";
+  const x64Index = parts.findLastIndex((part) => part.toLowerCase() === "x64");
+  const candidateVersion = x64Index > 0 ? parts[x64Index - 1] : undefined;
+  const redistributableVersion =
+    candidateVersion && /^\d+(?:\.\d+)+$/u.test(candidateVersion) ? candidateVersion : "unknown";
+  return `Microsoft Visual C++ Redistributable x64 (${crtDirectoryName}, MSVC redistributable version ${redistributableVersion}) installed with Visual Studio on the Windows build runner`;
+}
+
+/** 读取 Windows PE 的 FileVersion（仅 win32 真实构建时调用，写入 LICENSE.vc-runtime.txt）。 */
+function readWindowsFileVersion(filePath) {
+  if (process.platform !== "win32") return "unknown";
+  try {
+    const escaped = filePath.replaceAll("'", "''");
+    const output = execFileSync(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        `(Get-Item -LiteralPath '${escaped}').VersionInfo.FileVersion`,
+      ],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
+    );
+    return output.trim().split(/\r?\n/u)[0]?.trim() || "unknown";
+  } catch (error) {
+    log(
+      `Warning: could not read FileVersion for ${path.basename(filePath)}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return "unknown";
+  }
+}
+
 function verifyStagedMachOClosure(stagingDir) {
   const names = new Set(fs.readdirSync(stagingDir));
   for (const name of names) {
@@ -398,15 +443,13 @@ function scanLinuxGlibc(stagingDir, platformKey) {
 }
 
 function verifyStagedWindowsImports(stagingDir, vcRuntimeMode) {
-  const stagedNames = new Set(
-    fs
-      .readdirSync(stagingDir)
-      .filter((name) => name !== "LICENSE.llama.cpp")
-      .map((name) => name.toLowerCase()),
-  );
+  const stagedBinaryNames = fs
+    .readdirSync(stagingDir)
+    .filter((name) => /\.(?:exe|dll)$/iu.test(name))
+    .map((name) => name.toLowerCase());
+  const stagedNames = new Set(stagedBinaryNames);
   const systemDependencies = new Set();
   for (const name of fs.readdirSync(stagingDir).toSorted(compareCodeUnits)) {
-    if (name === "LICENSE.llama.cpp") continue;
     if (!/\.(?:exe|dll)$/iu.test(name)) continue;
     const imports = parsePeImports(fs.readFileSync(path.join(stagingDir, name)));
     for (const imported of imports) {
@@ -425,7 +468,7 @@ function verifyStagedWindowsImports(stagingDir, vcRuntimeMode) {
     }
   }
   log(
-    `Windows DLL import check passed: bundled=${stagedNames.size} system=${[...systemDependencies].toSorted(compareCodeUnits).join(", ") || "none"}`,
+    `Windows DLL import closure check passed: bundledBinaries=${stagedBinaryNames.length} (${stagedBinaryNames.join(", ")}) osDlls=${[...systemDependencies].toSorted(compareCodeUnits).join(", ") || "none"}`,
   );
 }
 
@@ -457,6 +500,11 @@ ${result.stderr ?? ""}`,
 
 function runNativeProbes({ platformKey, stagingDir, serverName, baseEnv }) {
   const env = buildProbeEnv({ platformKey, stagingDir, baseEnv });
+  if (platformKey === "windows-x86_64") {
+    log(
+      "Running Windows probe with minimal PATH (staging dir + System32) and VC/VS/SDK env removed",
+    );
+  }
   const readOnly = platformKey === "macos-aarch64" || platformKey.startsWith("linux-");
   if (readOnly) {
     fs.chmodSync(stagingDir, 0o555);
@@ -617,6 +665,7 @@ export async function main(argv = process.argv.slice(2)) {
 
     let closureFiles;
     let resolutionMeta = {};
+    let extraRuntimeFiles = [];
     if (platformKey === "macos-aarch64") {
       closureFiles = resolveMacRuntimeFiles({
         upstreamDir,
@@ -653,6 +702,37 @@ export async function main(argv = process.argv.slice(2)) {
       log(
         `Windows closure: files=${resolved.files.length} bundledVcRuntime=[${resolved.bundledVcRuntimeDlls.join(", ") || "none"}] systemVcRuntime=[${resolved.systemVcRuntimeDlls.join(", ") || "none"}] system=[${resolved.systemDependencies.join(", ") || "none"}]`,
       );
+      const vcRuntimeFiles = resolved.files.filter((file) => isVcRuntimeDll(file.name));
+      if (vcRuntimeFiles.length > 0) {
+        if (!vcRuntimeDir) {
+          throw new Error(
+            "Bundled VC++ runtime DLLs require an x64 Microsoft.VC*.CRT source directory",
+          );
+        }
+        const sourceDescription = describeVcRuntimeSource(vcRuntimeDir);
+        const noticeFiles = vcRuntimeFiles.map((file) => ({
+          name: file.name,
+          version: readWindowsFileVersion(file.sourcePath),
+        }));
+        const noticeTemplate = fs.readFileSync(vcRuntimeNoticeTemplatePath, "utf8");
+        const noticeContent = renderVcRuntimeNotice({
+          noticeTemplate,
+          runtimeVersion: options.runtimeVersion,
+          llamaCppTag: options.llamaCppTag,
+          platformKey,
+          vcRuntimeDirectory: vcRuntimeDir,
+          sourceDescription,
+          files: noticeFiles,
+        });
+        extraRuntimeFiles = [{ name: resolved.vcRuntimeLicenseFile, content: noticeContent }];
+        log(`VC++ runtime source: ${sourceDescription}`);
+        log(`VC++ runtime directory (x64 only): ${vcRuntimeDir}`);
+        log(
+          `VC++ runtime notice ${resolved.vcRuntimeLicenseFile} will be added to manifest/archive with versions: ${noticeFiles
+            .map((file) => `${file.name}=${file.version}`)
+            .join(", ")}`,
+        );
+      }
     }
 
     log(
@@ -665,6 +745,7 @@ export async function main(argv = process.argv.slice(2)) {
       stagingDir,
       serverName,
       licenseSourcePath,
+      extraFiles: extraRuntimeFiles,
     });
 
     const verification = nativeVerification({

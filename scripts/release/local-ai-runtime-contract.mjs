@@ -17,6 +17,20 @@ export const RUNTIME_DOWNLOAD_ORIGIN = "https://download.jiaqi.im";
 export const RUNTIME_PUBLIC_PREFIX = "/inkpoint/ai/runtime";
 export const RUNTIME_R2_PREFIX = "inkpoint/ai/runtime";
 export const RUNTIME_LICENSE_FILE_NAME = "LICENSE.llama.cpp";
+export const RUNTIME_VC_RUNTIME_LICENSE_FILE_NAME = "LICENSE.vc-runtime.txt";
+export const RUNTIME_VC_RUNTIME_DLL_NAMES = Object.freeze([
+  "msvcp140.dll",
+  "msvcp140_1.dll",
+  "msvcp140_2.dll",
+  "msvcp140_atomic_wait.dll",
+  "msvcp140_codecvt_ids.dll",
+  "vcruntime140.dll",
+  "vcruntime140_1.dll",
+  "vcruntime140_threads.dll",
+  "concrt140.dll",
+  "vccorlib140.dll",
+  "mfc140u.dll",
+]);
 export const RUNTIME_DEFAULT_BUCKET = "inkpoint-releases";
 export const RUNTIME_LLAMA_CPP_REPO = "ggml-org/llama.cpp";
 export const RUNTIME_LLAMA_CPP_RELEASE_BASE_URL = `https://github.com/${RUNTIME_LLAMA_CPP_REPO}/releases/download`;
@@ -102,6 +116,10 @@ export function assertRuntimePlatformKey(value) {
     );
   }
   return value;
+}
+
+export function isVcRuntimeDllName(value) {
+  return RUNTIME_VC_RUNTIME_DLL_NAMES.includes(String(value).toLowerCase());
 }
 
 /**
@@ -299,6 +317,15 @@ export function normalizePlatformManifestEntry(
   }
   if (!seen.has(RUNTIME_LICENSE_FILE_NAME)) {
     throw new Error(`Manifest entry ${platformKey} must include ${RUNTIME_LICENSE_FILE_NAME}`);
+  }
+  // Windows 归档若包含随包的 Microsoft VC++ 运行库 DLL，必须同时携带再分发声明文件。
+  if (
+    files.some((file) => isVcRuntimeDllName(file.path)) &&
+    !seen.has(RUNTIME_VC_RUNTIME_LICENSE_FILE_NAME)
+  ) {
+    throw new Error(
+      `Manifest entry ${platformKey} bundles Microsoft VC++ runtime DLLs but is missing ${RUNTIME_VC_RUNTIME_LICENSE_FILE_NAME}`,
+    );
   }
 
   return {

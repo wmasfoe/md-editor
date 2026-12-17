@@ -12,6 +12,7 @@ import {
   RUNTIME_MANIFEST_SCHEMA_VERSION,
   RUNTIME_PLATFORM_KEYS,
   RUNTIME_PLATFORMS,
+  RUNTIME_VC_RUNTIME_LICENSE_FILE_NAME,
   assertLlamaCppTag,
   assertRuntimePlatformKey,
   assertRuntimeVersion,
@@ -780,4 +781,87 @@ test("signature text, summary rendering and compareCodeUnits stay deterministic"
   assert.equal(compareCodeUnits("a", "a"), 0);
   assert.equal(compareCodeUnits("a", "b"), -1);
   assert.equal(compareCodeUnits("b", "a"), 1);
+});
+
+test("Windows manifest entries with bundled VC++ runtime require the VC runtime notice and per-file hashes", (t) => {
+  const platformKey = "windows-x86_64";
+  const entry = makeEntry(platformKey);
+  entry.files.push(
+    { path: "msvcp140.dll", sizeBytes: 10, sha256: SHA_A },
+    { path: "vcruntime140.dll", sizeBytes: 11, sha256: SHA_B },
+  );
+  assert.throws(
+    () =>
+      normalizePlatformManifestEntry(entry, {
+        platformKey,
+        runtimeVersion: DEFAULT_RUNTIME_VERSION,
+      }),
+    /bundles Microsoft VC\+\+ runtime DLLs but is missing LICENSE\.vc-runtime\.txt/u,
+  );
+  entry.files.push({
+    path: RUNTIME_VC_RUNTIME_LICENSE_FILE_NAME,
+    sizeBytes: 12,
+    sha256: SHA_C,
+  });
+  const normalized = normalizePlatformManifestEntry(entry, {
+    platformKey,
+    runtimeVersion: DEFAULT_RUNTIME_VERSION,
+  });
+  assert.equal(
+    normalized.files.some((file) => file.path === RUNTIME_VC_RUNTIME_LICENSE_FILE_NAME),
+    true,
+  );
+  assert.equal(
+    normalized.files.every((file) => /^[0-9a-f]{64}$/u.test(file.sha256)),
+    true,
+  );
+
+  // 归档与 manifest 逐文件列出并校验 sha256/size；缺少声明文件时被 manifest 校验拒绝。
+  const root = makeTempDir(t);
+  const filesDir = path.join(root, "windows-files");
+  fs.mkdirSync(filesDir);
+  fs.writeFileSync(path.join(filesDir, "llama-server.exe"), "server");
+  fs.writeFileSync(path.join(filesDir, "msvcp140.dll"), "vc-dll");
+  fs.writeFileSync(
+    path.join(filesDir, RUNTIME_LICENSE_FILE_NAME),
+    "MIT License\nPermission is hereby granted",
+  );
+  fs.writeFileSync(
+    path.join(filesDir, RUNTIME_VC_RUNTIME_LICENSE_FILE_NAME),
+    "Microsoft Visual C++ Redistributable notice\n",
+  );
+  const archivePath = path.join(root, "windows.tar.gz");
+  const archived = writeRuntimeArchive({
+    filesDir,
+    archivePath,
+    executablePaths: ["llama-server.exe"],
+  });
+  const rawEntry = {
+    archive: runtimeArchiveName("llama-b9789-r1", platformKey),
+    url: runtimeArchiveUrl("llama-b9789-r1", platformKey),
+    sizeBytes: archived.archiveSizeBytes,
+    sha256: archived.archiveSha256,
+    files: archived.files,
+  };
+  const archiveEntry = normalizePlatformManifestEntry(rawEntry, {
+    platformKey,
+    runtimeVersion: "llama-b9789-r1",
+  });
+  assert.equal(
+    verifyRuntimeArchiveFile({ archivePath, entry: archiveEntry, platformKey }).length,
+    4,
+  );
+  assert.throws(
+    () =>
+      normalizePlatformManifestEntry(
+        {
+          ...rawEntry,
+          files: archived.files.filter(
+            (file) => file.path !== RUNTIME_VC_RUNTIME_LICENSE_FILE_NAME,
+          ),
+        },
+        { platformKey, runtimeVersion: "llama-b9789-r1" },
+      ),
+    /missing LICENSE\.vc-runtime\.txt/u,
+  );
 });

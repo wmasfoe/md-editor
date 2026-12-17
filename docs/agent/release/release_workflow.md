@@ -188,10 +188,18 @@ node scripts/release/publish-local-ai-runtime.mjs --input-dir runtime-artifacts 
   - `linux-aarch64` ≤ `GLIBC_2.39`（Ubuntu 24.04 基线）
 - **Windows (`windows-x86_64`)**：纯 JS 解析 PE 导入表计算静态闭包，并收入全部 `ggml-cpu-*.dll` 动态后端 DLL；
   仅允许 Windows 系统 DLL 与显式随包提供的 VC++ 运行库，不允许静默依赖宿主已安装的 VC++ 运行库。
-  上游 `llama-b*-bin-win-cpu-x64.zip` 的 DLL 依赖 `MSVCP140.dll` / `VCRUNTIME140.dll` / `VCRUNTIME140_1.dll`，
-  构建脚本默认从 runner 的 Visual C++ Redistributable（`Microsoft.VC*.CRT` 目录）收集这三个 DLL 一并打入归档（`--vc-runtime-mode bundle`）；
-  收集不到会失败退出（也可显式传 `--vc-runtime-dir`）。`vcRuntimeMode=system` 仅作为显式选项保留，会在日志记录宿主依赖。
-  在 Windows runner 上实际执行 `llama-server.exe --version` 与 `--list-devices` 验证 DLL 闭包。
+  上游 `llama-b9789-bin-win-cpu-x64.zip` 的 `llama-server.exe` 与全部 DLL 依赖 `MSVCP140.dll` / `VCRUNTIME140.dll` / `VCRUNTIME140_1.dll`，
+  而 zip 自身不包含它们。构建脚本采用 Microsoft 支持的 **app-local 部署**：只从 runner 上 Visual C++ Redistributable 的
+  **x64** `Microsoft.VC*.CRT` 目录（通过 `vswhere` 定位 Visual Studio 安装，目录父级必须名为 `x64`，绝不从 x86/其它架构取文件）
+  原样复制这三个 DLL 到 runtime 归档根目录（`--vc-runtime-mode bundle` 为默认；收集不到会直接失败，也可显式传 `--vc-runtime-dir`）。
+  同时生成 `LICENSE.vc-runtime.txt`（模板 `scripts/release/LICENSE.vc-runtime.txt`）并写入归档与 manifest：头部记录
+  runtime 版本、llama.cpp tag、x64 redist 来源目录/`Microsoft.VC*.CRT`/MSVC redistributable 版本，以及三个 DLL 的
+  `FileVersion`（由 runner 上 PowerShell 读取 `VersionInfo.FileVersion`）；归档与 manifest 逐文件列出并校验
+  `sizeBytes`/`sha256`（包含 VC runtime DLL 与声明文件）。构建前会用导入表检查确认 `llama-server.exe` 与全部随包 DLL
+  （含动态 CPU 后端与 VC runtime）的非系统导入闭包完全由随包 DLL 满足；随后在隔离临时目录、最小化 `PATH`
+  （仅暂存目录 + `System32`）并移除 `VC*`/`VS*`/`INCLUDE`/`LIB`/SDK 环境变量的干净环境中执行
+  `llama-server.exe --version` 与 `--list-devices`，避免借用 runner 已装运行库。`vcRuntimeMode=system` 仅作为显式覆写保留
+  （不放宽默认 `bundle` 策略，且在日志记录宿主依赖）。
 - 桌面 App 侧已移除随包 runtime：`apps/desktop/src-tauri/tauri.conf.json` 无 `externalBin`，
   `tauri.macos.conf.json` 仅保留 QuickLook appex 映射与 entitlements；`apps/desktop/src-tauri/binaries/` 不再提交 llama 文件，
   `prepare-llama-runtime.mjs` 已删除，`release-desktop.yml` / `build-desktop.yml` / `release-beta.yml` 均不再准备 llama sidecar 或设置相关 `LD_LIBRARY_PATH`。
@@ -296,6 +304,7 @@ node scripts/release/publish-local-ai-runtime.mjs --input-dir runtime-artifacts 
 - `scripts/release/publish-local-ai-runtime.mjs`: 四平台条目校验、确定性 `manifest.json` 组装、Tauri CLI 签名、按序上传 R2 与缓存 purge。
 - `scripts/release/local-ai-runtime-contract.mjs` / `local-ai-runtime-tar.mjs` / `local-ai-runtime-package.mjs`: 运行时 URL/R2 key/manifest 契约、确定性 tar.gz 读写校验、平台依赖闭包与探针环境纯逻辑。
 - `scripts/release/llama-runtime-bundle.test.mjs`: 运行时打包/分发契约回归测试（node 内置模块 + 合成 fixture，不依赖 committed 二进制或网络）。
+- `scripts/release/LICENSE.vc-runtime.txt`: Windows 归档内 `LICENSE.vc-runtime.txt` 的 Microsoft Visual C++ Redistributable app-local 再分发声明正文模板；构建脚本在头部追加来源目录、版本与各 DLL FileVersion。
 - `scripts/release/version-desktop.mjs`: 同步更新 desktop package、Tauri config、Cargo manifest 的版本号（root package 保持 `0.0.0` 容器占位），并更新 `apps/desktop/CHANGELOG.md`。
 - `scripts/release/publish-desktop.mjs`: 交互式桌面端发版编排脚本。
 - `scripts/release/version-web.mjs`: 更新 `apps/web/package.json` 与 `apps/web/CHANGELOG.md`。

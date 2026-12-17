@@ -20,6 +20,7 @@ import {
   RUNTIME_LICENSE_FILE_NAME,
   RUNTIME_PLATFORM_KEYS,
   RUNTIME_PLATFORMS,
+  RUNTIME_VC_RUNTIME_LICENSE_FILE_NAME,
   normalizePlatformManifestEntry,
   runtimeArchiveName,
   runtimeArchiveUrl,
@@ -495,4 +496,61 @@ test("runtime manifest schema fixed contract values and purge coverage", () => {
   assert.match(purgeSource, /"\/inkpoint\/ai\/runtime\/manifest\.json"/u);
   assert.match(purgeSource, /"\/inkpoint\/ai\/runtime\/manifest\.json\.sig"/u);
   assert.doesNotMatch(purgeSource, /\.tar\.gz/u);
+});
+
+test("Windows VC++ runtime redistribution notice is shipped in repo and enforced in manifest contract", () => {
+  const noticeTemplate = readRepoFile("scripts/release/LICENSE.vc-runtime.txt");
+  assert.match(noticeTemplate, /Microsoft Visual C\+\+ Redistributable/u);
+  assert.match(noticeTemplate, /app-locally/u);
+  assert.match(noticeTemplate, /msvcp140\.dll/u);
+  assert.match(noticeTemplate, /vcruntime140\.dll/u);
+  assert.match(noticeTemplate, /vcruntime140_1\.dll/u);
+
+  const platformKey = "windows-x86_64";
+  const serverName = RUNTIME_PLATFORMS[platformKey].serverName;
+  const baseEntry = {
+    archive: runtimeArchiveName(DEFAULT_RUNTIME_VERSION, platformKey),
+    url: runtimeArchiveUrl(DEFAULT_RUNTIME_VERSION, platformKey),
+    sizeBytes: 1024,
+    sha256: "a".repeat(64),
+    files: [
+      { path: serverName, sizeBytes: 100, sha256: "b".repeat(64), executable: true },
+      { path: RUNTIME_LICENSE_FILE_NAME, sizeBytes: 50, sha256: "c".repeat(64) },
+    ],
+  };
+  const withVcRuntime = {
+    ...baseEntry,
+    files: [
+      ...baseEntry.files,
+      { path: "msvcp140.dll", sizeBytes: 20, sha256: "d".repeat(64) },
+      { path: "vcruntime140.dll", sizeBytes: 21, sha256: "e".repeat(64) },
+    ],
+  };
+  assert.throws(
+    () =>
+      normalizePlatformManifestEntry(withVcRuntime, {
+        platformKey,
+        runtimeVersion: DEFAULT_RUNTIME_VERSION,
+      }),
+    /missing LICENSE\.vc-runtime\.txt/u,
+  );
+  const normalized = normalizePlatformManifestEntry(
+    {
+      ...withVcRuntime,
+      files: [
+        ...withVcRuntime.files,
+        {
+          path: RUNTIME_VC_RUNTIME_LICENSE_FILE_NAME,
+          sizeBytes: 500,
+          sha256: "f".repeat(64),
+        },
+      ],
+    },
+    { platformKey, runtimeVersion: DEFAULT_RUNTIME_VERSION },
+  );
+  const noticeEntry = normalized.files.find(
+    (file) => file.path === RUNTIME_VC_RUNTIME_LICENSE_FILE_NAME,
+  );
+  assert.ok(noticeEntry);
+  assert.match(noticeEntry.sha256, /^[0-9a-f]{64}$/u);
 });

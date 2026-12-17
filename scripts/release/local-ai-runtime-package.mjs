@@ -10,6 +10,8 @@
  *   `libggml-cpu-*.so` 动态后端库；系统库按白名单放行，未知依赖直接失败。
  * - Windows：解析 PE 导入表计算静态闭包，并额外收入全部 `ggml-cpu-*.dll` 动态后端；
  *   仅允许 Windows 系统 DLL 与显式打包的 VC++ 运行库（缺失时失败，不静默依赖宿主）。
+ *   随包的 VC++ 运行库仅来自 x64 `Microsoft.VC*.CRT` redistributable 目录（app-local），
+ *   并在归档/manifest 中附带 `LICENSE.vc-runtime.txt`（来源目录、版本与 FileVersion 记录）。
  *
  * 本模块的解析函数均支持注入读取器，便于单元测试在不依赖真实二进制的情况下覆盖闭包逻辑；
  * 真正的签名、执行探针与 GLIBC 扫描在 build-local-ai-runtime.mjs 中调用并记录。
@@ -21,6 +23,8 @@ import {
   RUNTIME_LICENSE_FILE_NAME,
   RUNTIME_PLATFORMS,
   RUNTIME_PLATFORM_KEYS,
+  RUNTIME_VC_RUNTIME_DLL_NAMES,
+  RUNTIME_VC_RUNTIME_LICENSE_FILE_NAME,
   assertRuntimePlatformKey,
   assertSafeRuntimeFileName,
   compareCodeUnits,
@@ -86,6 +90,20 @@ export function buildProbeEnv({
   }
   if (platformKey.startsWith("linux-")) {
     env.LD_LIBRARY_PATH = prependEnvPath(env.LD_LIBRARY_PATH, stagingDir, delimiter);
+  }
+  if (platformKey === "windows-x86_64") {
+    // 探针在隔离的临时目录中执行：只保留最小 Windows 系统环境变量，
+    // 去掉 Visual Studio/VC++/SDK/构建工具环境变量，并把 PATH 收窄为
+    // “暂存目录 + 系统 System32”，避免借用 runner 已安装的 VC++ runtime 或工具链目录。
+    const allowed =
+      /^(?:SystemRoot|SystemDrive|windir|TEMP|TMP|TMPDIR|USERPROFILE|APPDATA|LOCALAPPDATA|PROGRAMDATA|PROGRAMFILES|PROGRAMFILES\(X86\)|COMMONPROGRAMFILES|OS|PROCESSOR_ARCHITECTURE|PROCESSOR_ARCHITEW6432|NUMBER_OF_PROCESSORS|COMSPEC|PATHEXT)$/iu;
+    const minimalEnv = {};
+    for (const [key, value] of Object.entries(baseEnv)) {
+      if (allowed.test(key)) minimalEnv[key] = value;
+    }
+    const systemRoot = baseEnv.SystemRoot || baseEnv.SYSTEMROOT || baseEnv.windir || "C:\\Windows";
+    minimalEnv.PATH = [stagingDir, path.win32.join(systemRoot, "System32")].join(delimiter);
+    return minimalEnv;
   }
   return env;
 }
@@ -408,19 +426,7 @@ export function parsePeImports(buffer) {
   return [...names].toSorted(compareCodeUnits);
 }
 
-const VC_RUNTIME_DLL_NAMES = new Set([
-  "msvcp140.dll",
-  "msvcp140_1.dll",
-  "msvcp140_2.dll",
-  "msvcp140_atomic_wait.dll",
-  "msvcp140_codecvt_ids.dll",
-  "vcruntime140.dll",
-  "vcruntime140_1.dll",
-  "vcruntime140_threads.dll",
-  "concrt140.dll",
-  "vccorlib140.dll",
-  "mfc140u.dll",
-]);
+const VC_RUNTIME_DLL_NAMES = new Set(RUNTIME_VC_RUNTIME_DLL_NAMES);
 
 const WINDOWS_SYSTEM_DLL_NAMES = new Set([
   "advapi32.dll",
@@ -482,6 +488,11 @@ export function isVcRuntimeDll(name) {
  * 递归查找 VC++ 可再分发目录（`x64/Microsoft.VC*.CRT`）中包含所需运行时 DLL 的目录。
  * 返回排序后的绝对路径或 null。
  */
+/** 只接受位于 `.../x64/<Microsoft.VC*.CRT>` 的 redist 目录。 */
+function isX64RedistDirectory(directory) {
+  return path.basename(path.dirname(path.resolve(directory))).toLowerCase() === "x64";
+}
+
 export function findVcRuntimeDllDirectory(
   rootDir,
   requiredNames = DEFAULT_VC_RUNTIME_DLLS,
@@ -507,7 +518,8 @@ export function findVcRuntimeDllDirectory(
     } catch {
       return;
     }
-    if (hasAll(directory)) {
+    // 只接受 x64 redist 目录（其父目录必须名为 x64），绝不从 x86/其它架构取 DLL。
+    if (isX64RedistDirectory(directory) && hasAll(directory)) {
       matches.push(path.resolve(directory));
     }
     for (const entry of entries) {
@@ -634,6 +646,8 @@ export function resolveWindowsRuntimeFiles({
     vcRuntimeMode,
     bundledVcRuntimeDlls,
     systemVcRuntimeDlls: [...systemVcRuntimeDlls].toSorted(compareCodeUnits),
+    vcRuntimeSourceDirectory: vcRuntimeDir ? path.resolve(vcRuntimeDir) : undefined,
+    vcRuntimeLicenseFile: RUNTIME_VC_RUNTIME_LICENSE_FILE_NAME,
   };
 }
 
@@ -647,6 +661,7 @@ export function stageRuntimeFiles({
   serverName,
   licenseSourcePath,
   licenseFileName = RUNTIME_LICENSE_FILE_NAME,
+  extraFiles = [],
 }) {
   fs.mkdirSync(stagingDir, { recursive: true });
   const existing = fs.readdirSync(stagingDir);
@@ -676,10 +691,60 @@ export function stageRuntimeFiles({
   fs.copyFileSync(licenseSourcePath, licenseDestination);
   fs.chmodSync(licenseDestination, 0o644);
 
+  const writtenNames = [...names, licenseFileName];
+  for (const extraFile of extraFiles) {
+    const extraName = assertSafeRuntimeFileName(extraFile.name);
+    if (writtenNames.includes(extraName)) {
+      throw new Error(`Duplicate runtime staging file: ${extraName}`);
+    }
+    if (typeof extraFile.content !== "string" || extraFile.content.length === 0) {
+      throw new Error(`Extra runtime file ${extraName} must have non-empty text content`);
+    }
+    const extraDestination = path.join(stagingDir, extraName);
+    fs.writeFileSync(extraDestination, extraFile.content, "utf8");
+    fs.chmodSync(extraDestination, 0o644);
+    writtenNames.push(extraName);
+  }
+
   return {
     executablePaths: new Set([serverName]),
-    files: [...names, licenseFileName].toSorted(compareCodeUnits),
+    files: writtenNames.toSorted(compareCodeUnits),
   };
+}
+
+/**
+ * 生成随 Windows runtime 归档打包的 VC++ runtime 再分发声明文本：
+ * 头部记录 runtime 版本、llama.cpp tag、x64 redist 来源目录与各 DLL 的 FileVersion，
+ * 主体为仓库内 `scripts/release/LICENSE.vc-runtime.txt` 的声明正文。
+ */
+export function renderVcRuntimeNotice({
+  noticeTemplate,
+  runtimeVersion,
+  llamaCppTag,
+  platformKey,
+  vcRuntimeDirectory,
+  sourceDescription,
+  files,
+}) {
+  if (typeof noticeTemplate !== "string" || noticeTemplate.trim().length === 0) {
+    throw new Error("VC++ runtime notice template is required");
+  }
+  if (!Array.isArray(files) || files.length === 0) {
+    throw new Error("VC++ runtime notice requires at least one bundled DLL entry");
+  }
+  const fileLines = files
+    .toSorted((left, right) => compareCodeUnits(left.name, right.name))
+    .map((file) => `  - ${file.name} (FileVersion: ${file.version || "unknown"})`);
+  const header = [
+    `Local AI runtime: ${runtimeVersion} (llama.cpp ${llamaCppTag}, platform ${platformKey})`,
+    `Microsoft Visual C++ Redistributable source: ${sourceDescription}`,
+    `Source directory (x64 Microsoft.VC*.CRT): ${vcRuntimeDirectory}`,
+    "Packaging: app-local deployment; files copied unmodified into the runtime archive root",
+    "Bundled Microsoft runtime DLLs and file versions:",
+    ...fileLines,
+    `Manifest file listing: every entry below is listed with sizeBytes + sha256 in manifest.json`,
+  ].join("\n");
+  return `${header}\n\n${noticeTemplate.trimEnd()}\n`;
 }
 
 /** 解析 readelf -V / objdump -T 输出中的符号版本 token（如 GLIBC_2.34、GLIBCXX_3.4.30）。 */

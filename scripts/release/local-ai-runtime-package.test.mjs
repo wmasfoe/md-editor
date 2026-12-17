@@ -6,6 +6,7 @@ import test from "node:test";
 import {
   RUNTIME_LICENSE_FILE_NAME,
   RUNTIME_PLATFORMS,
+  RUNTIME_VC_RUNTIME_LICENSE_FILE_NAME,
   compareCodeUnits,
 } from "./local-ai-runtime-contract.mjs";
 import {
@@ -21,6 +22,7 @@ import {
   parseMachODependencies,
   parsePeImports,
   prependEnvPath,
+  renderVcRuntimeNotice,
   resolveHostPlatformKey,
   resolveLinuxRuntimeFiles,
   resolveMacRuntimeFiles,
@@ -151,6 +153,42 @@ test("probe environment strips DYLD_* and prepends LD_LIBRARY_PATH without break
     false,
   );
   assert.equal("LD_LIBRARY_PATH" in macEnv, false);
+
+  const windowsEnv = buildProbeEnv({
+    platformKey: "windows-x86_64",
+    stagingDir: "C:\\temp\\runtime-stage",
+    delimiter: ";",
+    baseEnv: {
+      SystemRoot: "C:\\Windows",
+      WINDIR: "C:\\Windows",
+      Path: "C:\\Program Files\\Microsoft Visual Studio\\VC\\bin;C:\\Windows\\System32",
+      VCINSTALLDIR: "C:\\VS",
+      VCToolsRedistDir: "C:\\VS\\Redist",
+      VSINSTALLDIR: "C:\\VS",
+      INCLUDE: "C:\\SDK\\include",
+      LIB: "C:\\SDK\\lib",
+      VisualStudioVersion: "17.0",
+      RANDOM_BUILD_VAR: "should-not-leak",
+      TEMP: "C:\\Temp",
+      USERPROFILE: "C:\\Users\\runner",
+    },
+  });
+  assert.equal(windowsEnv.PATH, "C:\\temp\\runtime-stage;C:\\Windows\\System32");
+  assert.equal(Object.keys(windowsEnv).filter((key) => key.toUpperCase() === "PATH").length, 1);
+  assert.equal(windowsEnv.SystemRoot, "C:\\Windows");
+  assert.equal(windowsEnv.TEMP, "C:\\Temp");
+  assert.equal(windowsEnv.USERPROFILE, "C:\\Users\\runner");
+  for (const key of [
+    "VCINSTALLDIR",
+    "VCToolsRedistDir",
+    "VSINSTALLDIR",
+    "VisualStudioVersion",
+    "RANDOM_BUILD_VAR",
+    "INCLUDE",
+    "LIB",
+  ]) {
+    assert.equal(key in windowsEnv, false, `${key} should be removed from Windows probe env`);
+  }
 });
 
 test("macOS otool parsing and transitive closure resolution enforce flat @rpath closure", (t) => {
@@ -392,6 +430,12 @@ test("Windows closure bundles dynamic ggml-cpu DLLs and VC++ runtime DLLs when r
   for (const name of ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"]) {
     writeFile(vcRuntimeDir, name);
   }
+  // x86 目录即使齐全也不允许被选用。
+  const x86Dir = path.join(root, "vs-redist", "x86", "Microsoft.VC143.CRT");
+  fs.mkdirSync(x86Dir, { recursive: true });
+  for (const name of ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"]) {
+    writeFile(x86Dir, name);
+  }
   const imports = {
     "llama-server.exe": ["KERNEL32.dll", "VCRUNTIME140.dll", "llama-server-impl.dll"],
     "llama-server-impl.dll": [
@@ -496,7 +540,11 @@ test("Windows closure bundles dynamic ggml-cpu DLLs and VC++ runtime DLLs when r
   assert.equal(findVcRuntimeDllDirectory(path.join(root, "vs-redist")), vcRuntimeDir);
   assert.equal(findVcRuntimeDllDirectory(path.join(root, "missing")), null);
   fs.rmSync(path.join(vcRuntimeDir, "vcruntime140_1.dll"));
-  assert.equal(findVcRuntimeDllDirectory(path.join(root, "vs-redist")), null);
+  assert.equal(
+    findVcRuntimeDllDirectory(path.join(root, "vs-redist")),
+    null,
+    "x64 redist 缺文件时不得回退到 x86 目录",
+  );
 });
 
 test("stageRuntimeFiles copies regular files with deterministic modes and license", (t) => {
@@ -548,4 +596,89 @@ test("stageRuntimeFiles copies regular files with deterministic modes and licens
     /LICENSE\.llama\.cpp source is required/u,
   );
   assert.equal(RUNTIME_PLATFORMS["windows-x86_64"].serverName, "llama-server.exe");
+});
+
+test("stageRuntimeFiles can add VC++ runtime notice and renderVcRuntimeNotice records source/version", (t) => {
+  const root = makeTempDir(t);
+  const sourceDir = path.join(root, "source");
+  fs.mkdirSync(sourceDir);
+  const serverPath = writeFile(sourceDir, "llama-server.exe", "server");
+  const vcPath = writeFile(sourceDir, "msvcp140.dll", "vc-dll");
+  const licensePath = writeFile(sourceDir, "LICENSE", "MIT License\nPermission is hereby granted");
+  const stagingDir = path.join(root, "staged");
+
+  const staged = stageRuntimeFiles({
+    files: [
+      { name: "llama-server.exe", sourcePath: serverPath },
+      { name: "msvcp140.dll", sourcePath: vcPath },
+    ],
+    stagingDir,
+    serverName: "llama-server.exe",
+    licenseSourcePath: licensePath,
+    extraFiles: [{ name: RUNTIME_VC_RUNTIME_LICENSE_FILE_NAME, content: "VC runtime notice\n" }],
+  });
+  assert.deepEqual(staged.files, [
+    RUNTIME_LICENSE_FILE_NAME,
+    RUNTIME_VC_RUNTIME_LICENSE_FILE_NAME,
+    "llama-server.exe",
+    "msvcp140.dll",
+  ]);
+  assert.equal(
+    fs.statSync(path.join(stagingDir, RUNTIME_VC_RUNTIME_LICENSE_FILE_NAME)).mode & 0o777,
+    0o644,
+  );
+  assert.equal(
+    fs.readFileSync(path.join(stagingDir, RUNTIME_VC_RUNTIME_LICENSE_FILE_NAME), "utf8"),
+    "VC runtime notice\n",
+  );
+
+  const notice = renderVcRuntimeNotice({
+    noticeTemplate: "Static Microsoft redistribution notice body\n",
+    runtimeVersion: "llama-b9789-r1",
+    llamaCppTag: "b9789",
+    platformKey: "windows-x86_64",
+    vcRuntimeDirectory: "C:\\VS\\VC\\Redist\\MSVC\\14.44.35207\\x64\\Microsoft.VC143.CRT",
+    sourceDescription:
+      "Microsoft Visual C++ Redistributable x64 (Microsoft.VC143.CRT, MSVC redistributable version 14.44.35207) installed with Visual Studio on the Windows build runner",
+    files: [
+      { name: "vcruntime140.dll", version: "14.44.35207.1" },
+      { name: "msvcp140.dll", version: "14.44.35207.1" },
+    ],
+  });
+  assert.match(
+    notice,
+    /Local AI runtime: llama-b9789-r1 \(llama\.cpp b9789, platform windows-x86_64\)/u,
+  );
+  assert.match(notice, /MSVC redistributable version 14\.44\.35207/u);
+  assert.match(notice, /x64\\Microsoft\.VC143\.CRT/u);
+  assert.match(notice, /- msvcp140\.dll \(FileVersion: 14\.44\.35207\.1\)/u);
+  assert.match(notice, /- vcruntime140\.dll \(FileVersion: 14\.44\.35207\.1\)/u);
+  assert.match(notice, /Static Microsoft redistribution notice body/u);
+  assert.ok(notice.indexOf("msvcp140.dll") < notice.indexOf("vcruntime140.dll"));
+  assert.throws(
+    () =>
+      renderVcRuntimeNotice({
+        noticeTemplate: "",
+        runtimeVersion: "llama-b9789-r1",
+        llamaCppTag: "b9789",
+        platformKey: "windows-x86_64",
+        vcRuntimeDirectory: "C:\\x64\\Microsoft.VC143.CRT",
+        sourceDescription: "source",
+        files: [{ name: "msvcp140.dll", version: "1" }],
+      }),
+    /notice template is required/u,
+  );
+  assert.throws(
+    () =>
+      renderVcRuntimeNotice({
+        noticeTemplate: "body",
+        runtimeVersion: "llama-b9789-r1",
+        llamaCppTag: "b9789",
+        platformKey: "windows-x86_64",
+        vcRuntimeDirectory: "C:\\x64\\Microsoft.VC143.CRT",
+        sourceDescription: "source",
+        files: [],
+      }),
+    /at least one bundled DLL entry/u,
+  );
 });
