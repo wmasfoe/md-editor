@@ -130,11 +130,10 @@ jobs:
       - name: Validate release version files
         run: node scripts/release/validate-release-version.mjs
 
-  # 这个 job 只保留 macOS 专属的发布脚本断言，因此必须留在 macOS runner：
-  # `llama-runtime-bundle.test.mjs` 是 `test:release` 里唯一依赖 darwin 的文件
-  # （拆包用 `otool -L`、签名用 arm64 `codesign`、并真实启动 `llama-server`），
-  # 在 ubuntu 的 Unit Tests job 里会被 `skip: process.platform !== "darwin"` 跳过，
-  # 一旦不单独跑，`tauri.macos.conf.json` 的裁剪改动在 CI 中就没有任何验证。
+  # 发布脚本测试在 macOS runner 上单独复跑，覆盖本地 AI 运行时打包契约与
+  # `tauri.macos.conf.json` 的裁剪/QuickLook 映射断言：这些断言在 PR CI 的 macOS
+  # 槽位上执行，不依赖仓库内提交的 llama 二进制，也不做网络下载；真实的
+  # `otool`/`codesign`/只读探针校验由 `release-local-ai-runtime.yml` 的原生 job 执行。
   #
   # 只跑这一个文件而不是 `pnpm test:release`：其余 `scripts/release/*.test.mjs` 与
   # `scripts/mobile/*.test.mjs` 已在 `Unit Tests`（ubuntu）里执行过，重复跑只会
@@ -345,14 +344,10 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Prepare llama runtime sidecar
-        run: node scripts/release/prepare-llama-runtime.mjs
-
       - name: Build Linux app
         env:
           NO_STRIP: "true"
           APPIMAGE_EXTRACT_AND_RUN: "1"
-          LD_LIBRARY_PATH: "${{ github.workspace }}/apps/desktop/src-tauri/binaries"
         run: pnpm build:linux
 
       - name: Assert no shipped sourcemaps
@@ -477,14 +472,10 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Prepare llama runtime sidecar
-        run: node scripts/release/prepare-llama-runtime.mjs
-
       - name: Build app
         env:
           NO_STRIP: "true"
           APPIMAGE_EXTRACT_AND_RUN: "1"
-          LD_LIBRARY_PATH: "${{ github.workspace }}/apps/desktop/src-tauri/binaries"
         run: ${{ matrix.platform.build_cmd }}
 
       - name: Assert no shipped sourcemaps

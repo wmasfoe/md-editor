@@ -20,9 +20,10 @@
      irm https://raw.githubusercontent.com/wmasfoe/homebrew-tap/main/install-md-editor.ps1 | iex
      ```
      自动检测处理器架构（`AMD64` vs `ARM64`），下载 NSIS 安装包并静默安装至用户目录。
-3. **Local AI Sidecar 架构一致性**：
-   - 保持与 macOS 一致的安装包内置 Sidecar 模式。
-   - 通过 CI 准备脚本 `scripts/release/prepare-llama-runtime.mjs`，在构建打包前按 Target Triple 拉取官方 `llama-server` 预编译二进制打入安装包。
+3. **Local AI Runtime 按需分发一致性**：
+   - 桌面安装包不再随包携带 llama.cpp 运行时（`llama-server` + 动态库 + `LICENSE.llama.cpp`）；运行时作为独立、不可变、签名的原生组件由 `.github/workflows/release-local-ai-runtime.yml` 构建并发布到 `https://download.jiaqi.im/inkpoint/ai/runtime/`。
+   - 发布侧脚本：`scripts/release/build-local-ai-runtime.mjs`（各平台原生构建/依赖闭包/探针/确定性归档）与 `scripts/release/publish-local-ai-runtime.mjs`（四平台校验、manifest 签名与 App 公钥验签、不可变归档预检、按序上传 R2）。
+   - 桌面端按需下载/验签由配套 PR #379（`feature/on-demand-local-ai-runtime`）实现；合并与发布时两个 PR 必须配套上线。
    - 代码层保持缺省时的优雅降级与防御性容错。
 
 ---
@@ -35,7 +36,7 @@ flowchart TD
         Branch["Git 分支: feature/cross-platform-support"]
         TauriConf["tauri.conf.json (多平台 Bundle 配置)"]
         RustSrc["Rust 壳层跨平台适配 (Window Chrome, Menu, Commands)"]
-        SidecarScript["scripts/release/prepare-llama-runtime.mjs"]
+        RuntimeScript["scripts/release/build-local-ai-runtime.mjs + publish-local-ai-runtime.mjs"]
         InstallSh["scripts/release/write-install-script.mjs"]
         InstallPs["scripts/release/write-install-script-windows.mjs"]
     end
@@ -44,6 +45,7 @@ flowchart TD
         MacOSJob["macOS Runner (arm64) -> DMG + Updater"]
         LinuxJob["Ubuntu Runner (x64 / aarch64) -> AppImage + Deb"]
         WinJob["Windows Runner (x64 / arm64) -> NSIS Exe + Zip"]
+        RuntimeJob["Release Local AI Runtime (4 native runners) -> R2 download.jiaqi.im"]
     end
 
     subgraph Dist["分发与安装渠道"]
@@ -55,7 +57,7 @@ flowchart TD
     Branch --> TauriConf
     Branch --> RustSrc
     TauriConf --> CI
-    SidecarScript --> CI
+    RuntimeScript --> RuntimeJob
     CI --> GHRelease
     CI --> TapRepo
     InstallSh --> TapRepo
@@ -87,11 +89,11 @@ flowchart TD
 - `apps/desktop/src-tauri/src/app_menu.rs`：
   - 确保菜单栏在 Windows / Linux 原生菜单中不展示 macOS 专属的 App 菜单项，仅保留标准 File / Edit / View / Settings。
 
-### 3.3 Local AI Runtime 准备脚本 (`scripts/release/prepare-llama-runtime.mjs`)
-- 职责：根据传入的 `--target`（如 `x86_64-unknown-linux-gnu`、`aarch64-unknown-linux-gnu`、`x86_64-pc-windows-msvc`、`aarch64-pc-windows-msvc`、`aarch64-apple-darwin`）：
-  1. 下载对应 release 的 `llama.cpp` 预编译压缩包。
-  2. 解压并将 `llama-server` / `llama-server.exe` 放置于 `apps/desktop/src-tauri/binaries/`。
-  3. 赋予可执行权限，供 `tauri build` 打包进资源目录。
+### 3.3 Local AI Runtime 构建与按需分发脚本 (`scripts/release/build-local-ai-runtime.mjs` / `publish-local-ai-runtime.mjs`)
+- 运行时不再随桌面安装包分发；旧的随包准备脚本 `scripts/release/prepare-llama-runtime.mjs` 已删除，`apps/desktop/src-tauri/binaries/` 不再提交 llama 文件。
+- 构建脚本 `scripts/release/build-local-ai-runtime.mjs`：按 `--platform`（`darwin-aarch64`、`linux-x86_64`、`linux-aarch64`、`windows-x86_64`）在对应原生 runner 上下载 llama.cpp 官方 release 与 LICENSE，解析最小运行时闭包（macOS `otool -L`、Linux `readelf` DT_NEEDED + 全部动态 `libggml-cpu-*.so` 后端、Windows PE 导入表 + 全部 `ggml-cpu-*.dll` 后端与 x64 VC++ Redistributable app-local DLL），执行原生校验（macOS ad-hoc hardened runtime 签名与只读探针、Linux 只读探针与 GLIBC 基线、Windows 干净 PATH/空临时目录探针）后产出确定性 `.tar.gz` 与平台 manifest 条目。
+- 发布脚本 `scripts/release/publish-local-ai-runtime.mjs`：汇总四平台条目生成 `manifest.json`，用 Tauri CLI 签名并用 `tauri.conf.json` 的 updater 公钥验签；上传前预检四平台归档 R2 key 未占用（已存在则拒绝并要求新的 `runtime_version`）；按“四平台归档 → manifest.json → manifest.json.sig”顺序上传，全部成功后触发 purge 并写 job summary。
+- 分发侧：`infra/distribution-worker/src/router/routes/local-ai-runtime.ts` 提供 `/inkpoint/ai/runtime/manifest.json`、`.sig` 与 `<version>/<archive>`；桌面端下载/验签由配套 PR #379 实现，两个 PR 需一起合并/发布。
 
 ### 3.4 终端一键安装脚本生成器
 - **`scripts/release/write-install-script.mjs`**：
@@ -122,6 +124,9 @@ flowchart TD
     - 上传全部安装包至 GitHub Release。
     - 同步更新公开 `wmasfoe/homebrew-tap`（Cask、`install-md-editor.sh`、`install-md-editor.ps1`、`md-editor-latest.json`）。
     - 触发官网 changelog 发布。
+- **Local AI Runtime 独立发布工作流 (`.github/workflows/release-local-ai-runtime.yml`)**：
+  - `workflow_dispatch` 在四个原生 runner（macOS arm64、Linux x64、Linux arm64、Windows x64）构建/校验 runtime 归档；`publish` 输入默认 `false`（dry-run，不签名/不传 R2），显式 `publish=true` 且四平台全部成功后才签 manifest 并上传 R2；
+  - 涉及 runtime 脚本/签名配置的 PR 仅触发 Linux x64/arm64 + Windows x64 build-only 产物验证（不签名、不传 R2、不需要发布 secrets），macOS runtime 构建不进 PR 触发以避免挤占 macOS 槽位。
 
 ### 3.6 官网展示适配 (`apps/site/`)
 - 首页下载区用**平台切换器**收敛入口，不要把 macOS / Linux / Windows 的主按钮和安装命令并排铺开。
