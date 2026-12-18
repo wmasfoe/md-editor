@@ -45,6 +45,7 @@ import { editorModeField } from "../../mode.ts";
 import { isBlankLineText, isProseSeparatorLine, proseSeparatorTarget } from "./prose-block.ts";
 import { pendingSeparatorLines } from "./prose-pending.ts";
 import { proseHardBreakMarkerBefore } from "../projections/hard-break-projection.ts";
+import { containerTaskHardBreakMarkerBefore } from "./container-line-break.ts";
 
 /**
  * 折叠行的显示：宿主正文行高 + 段落间距 token。
@@ -173,6 +174,20 @@ const separatorDecorationPlugin = ViewPlugin.fromClass(ProseSeparatorDecorationV
 // 折叠行不可落点：鼠标点击重定向 + 选区吸附
 // ─────────────────────────────────────────────────────────────────────────────
 
+/**
+ * 当前隐藏硬换行标记（正文段落或任务项）：复用两套投影的唯一范围识别，
+ * 让横向/纵向导航与选区吸附使用同一可见边界口径。
+ */
+function hiddenHardBreakMarkerBefore(
+  state: EditorState,
+  position: number,
+): { readonly from: number; readonly to: number } | null {
+  return (
+    proseHardBreakMarkerBefore(state, position) ??
+    containerTaskHardBreakMarkerBefore(state, position)
+  );
+}
+
 /** 选区导航的移动方向（文档位置增减，不是按键名）。 */
 export type ProseNavigationDirection = "backward" | "forward";
 
@@ -181,7 +196,8 @@ export type ProseNavigationDirection = "backward" | "forward";
  * 它的换行之间的那个「反斜杠之后、换行之前」位置。
  *
  * 两类边界都只在 WYSIWYG 显示层存在，源码模式一律不生效。判定复用各投影层已有的唯一口径
- * （`caretOnProseSeparator` / `proseHardBreakMarkerBefore`），不按字符形状另猜一套。
+ * （`caretOnProseSeparator` 与 `hiddenHardBreakMarkerBefore`：正文段落及任务项硬换行），
+ * 不按字符形状另猜一套。
  */
 export function isHiddenProseNavigationPosition(state: EditorState, position: number): boolean {
   if (state.field(editorModeField, false) === "source") {
@@ -193,9 +209,9 @@ export function isHiddenProseNavigationPosition(state: EditorState, position: nu
   if (caretOnProseSeparator(state, position)) {
     return true;
   }
-  // `proseHardBreakMarkerBefore` 在位置前一个字符不是 `\` 时 O(1) 早退；只有被当作
+  // `hiddenHardBreakMarkerBefore` 在位置前一个字符不是 `\` 时 O(1) 早退；只有被当作
   // 硬换行隐藏、且后面紧贴换行的那个位置才属于边界内部，反斜杠之前（2）与换行之后（4）都可停靠。
-  return proseHardBreakMarkerBefore(state, position) !== null;
+  return hiddenHardBreakMarkerBefore(state, position) !== null;
 }
 
 /** 便宜的前置过滤：只有空行或紧跟反斜杠的位置才可能命中隐藏边界。 */
@@ -228,7 +244,7 @@ export function resolveProseNavigationLanding(
   // 防御异常文档结构导致的死循环：最多跨过全文档行数 + 1 个隐藏边界。
   const maxSteps = state.doc.lines + 1;
   for (let step = 0; step < maxSteps; step += 1) {
-    const marker = proseHardBreakMarkerBefore(state, current);
+    const marker = hiddenHardBreakMarkerBefore(state, current);
     if (marker) {
       current =
         direction === "forward"
@@ -299,7 +315,7 @@ export function snapSelectionOffProseSeparators(
       return true;
     }
     return (
-      options?.resolveHardBreak !== false && proseHardBreakMarkerBefore(state, position) !== null
+      options?.resolveHardBreak !== false && hiddenHardBreakMarkerBefore(state, position) !== null
     );
   };
   const resolve = (position: number, direction: ProseNavigationDirection): number =>
@@ -707,7 +723,7 @@ function moveVerticallyAcrossSeparators(
   }
   // 原生纵向步进落在可见行的隐藏硬换行标记内部（反斜杠之后、LF 之前）：无论向上还是向下，
   // 都直接落到该行反斜杠之前（marker.from）并停止，绝不把这一行当成折叠行继续跨过去。
-  const steppedMarker = proseHardBreakMarkerBefore(state, stepped.head);
+  const steppedMarker = hiddenHardBreakMarkerBefore(state, stepped.head);
   let landing: SelectionRange;
   if (steppedMarker) {
     landing = cursorBeforeHardBreakMarker(steppedMarker, stepped);
@@ -720,7 +736,7 @@ function moveVerticallyAcrossSeparators(
         // 同方向已无可停靠行：交回原生，由选区守卫兜底吸附。
         return false;
       }
-      const nextMarker = proseHardBreakMarkerBefore(state, next.head);
+      const nextMarker = hiddenHardBreakMarkerBefore(state, next.head);
       if (nextMarker) {
         landing = cursorBeforeHardBreakMarker(nextMarker, next);
         break;

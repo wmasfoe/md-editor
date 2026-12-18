@@ -15,7 +15,11 @@ import { M1_MARKDOWN_EXTENSIONS } from "../../src/markdown/extensions.ts";
 import { markdownRangeIndexField } from "../../src/markdown/range-index.ts";
 import { editorModeField, setEditorModeEffect } from "../../src/mode.ts";
 import { createWysiwygProjectionExtensions } from "../../src/wysiwyg/index.ts";
-import { snapSelectionOffProseSeparators } from "../../src/wysiwyg/editing/prose-separator.ts";
+import {
+  isHiddenProseNavigationPosition,
+  resolveProseNavigationLanding,
+  snapSelectionOffProseSeparators,
+} from "../../src/wysiwyg/editing/prose-separator.ts";
 
 /**
  * 正文隐藏分隔边界的选区导航回归（顶层正文段之间的折叠空行 + 隐藏硬换行标记）。
@@ -334,5 +338,95 @@ describe("双向扩展 / 回缩的选区落点与折叠", () => {
     harness.dispatchSelection(emptySelection(3));
     expect(harness.state.selection.main.head).toBe(4);
     harness.destroy();
+  });
+});
+
+describe("任务项隐藏硬换行标记的选区导航边界", () => {
+  it.each([
+    { name: "unchecked task", source: "- [ ] 甲\\\n      乙" },
+    { name: "checked task", source: "- [x] 甲\\\n      乙" },
+    { name: "task inside quote", source: "> - [ ] 甲\\\n>       乙" },
+    { name: "ordinary list control", source: "- 甲\\\n  乙" },
+  ])("treats task hard-break backslash as one hidden boundary ($name)", ({ source }) => {
+    const slash = source.indexOf("\\");
+    expect(slash).toBeGreaterThan(0);
+    const hidden = slash + 1;
+    const nextLineStart = slash + 2;
+    const harness = createHarness(source, emptySelection(slash));
+    const state = harness.state;
+    expect(isHiddenProseNavigationPosition(state, slash)).toBe(false);
+    expect(isHiddenProseNavigationPosition(state, hidden)).toBe(true);
+    expect(resolveProseNavigationLanding(state, hidden, "forward")).toBe(nextLineStart);
+    expect(resolveProseNavigationLanding(state, hidden, "backward")).toBe(slash);
+
+    const forward = snapSelectionOffProseSeparators(
+      state,
+      emptySelection(hidden),
+      "below",
+      emptySelection(slash),
+      { resolveHardBreak: true },
+    );
+    expect(forward?.main.head).toBe(nextLineStart);
+    const backward = snapSelectionOffProseSeparators(
+      state,
+      emptySelection(hidden),
+      "above",
+      emptySelection(nextLineStart),
+      { resolveHardBreak: true },
+    );
+    expect(backward?.main.head).toBe(slash);
+
+    const extended = snapSelectionOffProseSeparators(
+      state,
+      singleRange(slash, hidden),
+      "below",
+      emptySelection(slash),
+      { resolveHardBreak: true },
+    );
+    expect(extended?.main.anchor).toBe(slash);
+    expect(extended?.main.head).toBe(nextLineStart);
+    const collapsed = snapSelectionOffProseSeparators(
+      state,
+      singleRange(slash, hidden),
+      "above",
+      singleRange(slash, nextLineStart),
+      { resolveHardBreak: true },
+    );
+    expect(collapsed?.main.anchor).toBe(slash);
+    expect(collapsed?.main.head).toBe(slash);
+    expect(collapsed?.main.empty).toBe(true);
+    expect(harness.state.doc.toString()).toBe(source);
+    harness.destroy();
+  });
+
+  it("does not treat handwritten backslash or source-mode task text as hidden boundary", () => {
+    const literal = createHarness("- [ ] 甲\\丙", emptySelection(8));
+    expect(isHiddenProseNavigationPosition(literal.state, 8)).toBe(false);
+    expect(
+      snapSelectionOffProseSeparators(
+        literal.state,
+        emptySelection(8),
+        "below",
+        emptySelection(7),
+        {
+          resolveHardBreak: true,
+        },
+      ),
+    ).toBeNull();
+    literal.destroy();
+
+    const sourceMode = createHarness("- [ ] 甲\\\n      乙", emptySelection(7));
+    sourceMode.view.dispatch({ effects: setEditorModeEffect.of("source") });
+    expect(isHiddenProseNavigationPosition(sourceMode.state, 8)).toBe(false);
+    expect(
+      snapSelectionOffProseSeparators(
+        sourceMode.state,
+        emptySelection(8),
+        "below",
+        emptySelection(7),
+        { resolveHardBreak: true },
+      ),
+    ).toBeNull();
+    sourceMode.destroy();
   });
 });

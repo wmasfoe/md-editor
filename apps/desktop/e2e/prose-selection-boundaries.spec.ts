@@ -452,6 +452,124 @@ test.describe("正文隐藏分隔边界的选区导航", () => {
     expectCaretOnLine(collapsed, "甲乙");
   });
 
+  test("任务项硬换行：左右一步跨过隐藏反斜杠，Shift 往返折叠，保存重开", async ({ page }) => {
+    const cases = [
+      { name: "unchecked", source: "- [ ] 甲", afterType: "- [ ] 甲\\\n      乙" },
+      { name: "checked", source: "- [x] 甲", afterType: "- [x] 甲\\\n      乙" },
+      {
+        name: "task inside quote",
+        source: "> - [ ] 甲",
+        afterType: "> - [ ] 甲\\\n>       乙",
+      },
+    ];
+    for (const item of cases) {
+      await openWorkspaceFile(
+        page,
+        { [TARGET_PATH]: item.source, [OTHER_PATH]: "其他\n" },
+        TARGET_PATH,
+      );
+      await setCaret(page, item.source.length);
+      await page.keyboard.press("Shift+Enter");
+      await page.keyboard.type("乙");
+      await expect.poll(() => readDoc(page)).toBe(item.afterType);
+      const slash = item.afterType.indexOf("\\");
+      const nextLineStart = slash + 2;
+      await setCaret(page, slash);
+      await page.keyboard.press("ArrowRight");
+      const next = await expectSelection(page, {
+        anchor: nextLineStart,
+        head: nextLineStart,
+        markdown: item.afterType,
+      });
+      expect(next.caret).not.toBeNull();
+      expect(next.lines.some((line) => line.text.includes("乙"))).toBe(true);
+      await page.keyboard.press("ArrowLeft");
+      const previous = await expectSelection(page, {
+        anchor: slash,
+        head: slash,
+        markdown: item.afterType,
+      });
+      expect(previous.caret).not.toBeNull();
+      await page.keyboard.press("Shift+ArrowRight");
+      const extended = await expectSelection(page, {
+        anchor: slash,
+        head: nextLineStart,
+        markdown: item.afterType,
+      });
+      expect(extended.head).toBe(nextLineStart);
+      await page.keyboard.press("Shift+ArrowLeft");
+      const collapsed = await expectSelection(page, {
+        anchor: slash,
+        head: slash,
+        empty: true,
+        markdown: item.afterType,
+      });
+      expect(collapsed.empty).toBe(true);
+    }
+
+    // 普通列表对照：与任务项一样一步跨过隐藏边界。
+    const listDoc = "- 甲\\\n  乙";
+    await openWorkspaceFile(page, { [TARGET_PATH]: listDoc }, TARGET_PATH);
+    const listSlash = listDoc.indexOf("\\");
+    await setCaret(page, listSlash);
+    await page.keyboard.press("ArrowRight");
+    await expectSelection(page, {
+      anchor: listSlash + 2,
+      head: listSlash + 2,
+      markdown: listDoc,
+    });
+    await page.keyboard.press("ArrowLeft");
+    await expectSelection(page, { anchor: listSlash, head: listSlash, markdown: listDoc });
+
+    // 连续短行任务项：上下逐行停靠在隐藏反斜杠之前。
+    const stacked = "- [ ] 上面一行长文本\\\n      中\\\n      短\\\n      下面一行长文本";
+    await openWorkspaceFile(page, { [TARGET_PATH]: stacked }, TARGET_PATH);
+    const slash1 = stacked.indexOf("\\");
+    const slash2 = stacked.indexOf("\\", slash1 + 1);
+    const slash3 = stacked.indexOf("\\", slash2 + 1);
+    await setCaret(page, slash1);
+    await page.keyboard.press("ArrowDown");
+    await expectSelection(page, { anchor: slash2, head: slash2, markdown: stacked });
+    await page.keyboard.press("ArrowDown");
+    await expectSelection(page, { anchor: slash3, head: slash3, markdown: stacked });
+    await page.keyboard.press("ArrowUp");
+    await expectSelection(page, { anchor: slash2, head: slash2, markdown: stacked });
+    await page.keyboard.press("ArrowUp");
+    await expectSelection(page, { anchor: slash1, head: slash1, markdown: stacked });
+
+    // 源码模式与手写字面反斜杠不跳过。
+    await openWorkspaceFile(page, { [TARGET_PATH]: "- [ ] 甲\\丙" }, TARGET_PATH);
+    await setCaret(page, 7);
+    await page.keyboard.press("ArrowRight");
+    await expectSelection(page, { anchor: 8, head: 8, markdown: "- [ ] 甲\\丙" });
+    await page.keyboard.press("ArrowLeft");
+    await expectSelection(page, { anchor: 7, head: 7, markdown: "- [ ] 甲\\丙" });
+
+    const sourceDoc = "- [ ] 甲\\\n      乙";
+    await openWorkspaceFile(page, { [TARGET_PATH]: sourceDoc }, TARGET_PATH);
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.setMode("source"));
+    await setCaret(page, 7);
+    await page.keyboard.press("ArrowRight");
+    await expectSelection(page, { anchor: 8, head: 8, markdown: sourceDoc });
+
+    // 真实文件桥保存重开（未勾选任务）。
+    const savedDoc = "- [ ] 甲\\\n      乙";
+    await openWorkspaceFile(page, { [TARGET_PATH]: savedDoc, [OTHER_PATH]: "其他\n" }, TARGET_PATH);
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.save());
+    await expect
+      .poll(() =>
+        page.evaluate((path) => window.__MD_EDITOR_E2E__!.readPersistedMarkdown(path), TARGET_PATH),
+      )
+      .toBe(savedDoc);
+    await page.evaluate((path) => window.__MD_EDITOR_E2E__!.openFixture(path), OTHER_PATH);
+    await expect.poll(() => readDoc(page)).toBe("其他\n");
+    await page.evaluate((path) => window.__MD_EDITOR_E2E__!.openFixture(path), TARGET_PATH);
+    await expect.poll(() => readDoc(page)).toBe(savedDoc);
+    await setCaret(page, 7);
+    await page.keyboard.press("ArrowRight");
+    await expectSelection(page, { anchor: 9, head: 9, markdown: savedDoc });
+  });
+
   test("手写字面反斜杠不被跳过", async ({ page }) => {
     await openWorkspaceFile(page, { [TARGET_PATH]: "甲乙\\丙丁" }, TARGET_PATH);
     await setCaret(page, 2);
