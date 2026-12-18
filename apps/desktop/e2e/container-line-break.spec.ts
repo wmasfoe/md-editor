@@ -666,4 +666,52 @@ test.describe("container hard breaks and nested quote Enter (real keyboard)", ()
     expect(containerTotals(expected)).toEqual({ quote: 1, listItems: 1, task: 1 });
     expect(renderFragmentHtml(expected).match(/type="checkbox"/g) ?? []).toHaveLength(1);
   });
+
+  test("real keyboard: deleting container markup before committed break heals backslash, undo/redo, save/reopen", async ({
+    page,
+  }) => {
+    const cases = [
+      {
+        name: "quote",
+        source: "> 甲",
+        afterType: "> 甲\\\n> 乙",
+        markerLength: 2,
+        healed: "甲\n> 乙",
+        path: "/fixtures/container-marker-prefix-heal-quote.md",
+      },
+      {
+        name: "list",
+        source: "- 甲",
+        afterType: "- 甲\\\n  乙",
+        markerLength: 2,
+        healed: "甲\n  乙",
+        path: "/fixtures/container-marker-prefix-heal-list.md",
+      },
+    ];
+    for (const item of cases) {
+      await loadAndCaret(page, item.source, item.source.length);
+      await page.keyboard.press("Shift+Enter");
+      await page.keyboard.type("乙");
+      await expect.poll(() => readDoc(page)).toBe(item.afterType);
+      await page.waitForTimeout(650);
+      await setCaret(page, item.markerLength);
+      await expect.poll(() => selectionHead(page)).toBe(item.markerLength);
+      await page.keyboard.press("Backspace");
+      await expect.poll(() => readDoc(page)).toBe(item.healed);
+      expect((await visibleLines(page)).join("\n")).not.toContain("\\");
+
+      await page.keyboard.press(`${MOD_KEY}+z`);
+      await expect.poll(() => readDoc(page)).toBe(item.afterType);
+      await page.keyboard.press(`${MOD_KEY}+Shift+z`);
+      await expect.poll(() => readDoc(page)).toBe(item.healed);
+
+      await saveAs(page, item.path);
+      await expect.poll(() => persisted(page, item.path)).toBe(item.healed);
+      await loadDoc(page, item.afterType);
+      expect(await readDoc(page)).toBe(item.afterType);
+      expect((await visibleLines(page)).join("\n")).not.toContain("\\");
+      await loadDoc(page, item.healed);
+      expect(await readDoc(page)).toBe(item.healed);
+    }
+  });
 });

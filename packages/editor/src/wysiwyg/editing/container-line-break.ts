@@ -279,10 +279,18 @@ function collectInvalidContainerMarkers(
   const ranges = changedRanges(transaction);
   const changes: PendingDocChange[] = [];
   const unmarked: symbol[] = [];
-  let restoredPending: ContainerPendingHardBreak | null = null;
+  const healedPositions: number[] = [];
+  const pendingCandidates: Array<{
+    readonly newline: number;
+    readonly anchor: number;
+    readonly mark: TrackedContainerHardBreak;
+  }> = [];
   for (const mark of marks) {
     const position = transaction.changes.mapPos(mark.position, 1);
-    if (doc.sliceString(position, position + 1) !== "\\") continue;
+    const mappedEnd = transaction.changes.mapPos(mark.position + 1, -1);
+    // 只处理原标记字节完整存活的情况（未被替换/删除）；追加 spec 的 changes 按原文档坐标解析，
+    // 必须回写 mark.position，才能经用户改动映射后删到原反斜杠而不是误删其它字节。
+    if (mappedEnd !== position + 1 || doc.sliceString(position, mappedEnd) !== "\\") continue;
     const window = markerWindow(doc, position);
     if (!ranges.some((range) => range.toB >= window.from && range.fromB <= window.to)) continue;
     const anchorLineFrom = doc.lineAt(transaction.changes.mapPos(mark.anchor, -1)).from;
@@ -297,26 +305,34 @@ function collectInvalidContainerMarkers(
       )
     )
       continue;
-    changes.push({ from: position, to: position + 1 });
+    changes.push({ from: mark.position, to: mark.position + 1 });
     unmarked.push(mark.id);
-    if (
-      !restoredPending &&
-      position + 1 < doc.length &&
-      doc.sliceString(position + 1, position + 2) === LINE_BREAK
-    ) {
+    healedPositions.push(position);
+    if (position + 1 < doc.length && doc.sliceString(position + 1, position + 2) === LINE_BREAK) {
       const continuation = doc.lineAt(position + 2);
       if (continuation.from === position + 2 && continuation.text === mark.prefix) {
-        restoredPending = {
+        pendingCandidates.push({
           newline: position,
           anchor: anchorLineFrom,
-          signature: mark.signature,
-          prefix: mark.prefix,
-          contextPrefix: mark.contextPrefix,
-        };
+          mark,
+        });
       }
     }
   }
-  return { changes, unmarked, restoredPending };
+  let restoredPending: ContainerPendingHardBreak | null = null;
+  if (pendingCandidates.length === 1) {
+    const candidate = pendingCandidates[0]!;
+    const deletedBefore = (position: number): number =>
+      healedPositions.filter((marker) => marker < position).length;
+    restoredPending = {
+      newline: candidate.newline - deletedBefore(candidate.newline),
+      anchor: candidate.anchor - deletedBefore(candidate.anchor),
+      signature: candidate.mark.signature,
+      prefix: candidate.mark.prefix,
+      contextPrefix: candidate.mark.contextPrefix,
+    };
+  }
+  return { changes, unmarked, restoredPending, healedPositions };
 }
 export const containerHardBreakTransactionFilter: Extension = EditorState.transactionFilter.of(
   (transaction) => {
@@ -330,6 +346,14 @@ export const containerHardBreakTransactionFilter: Extension = EditorState.transa
       (state.field(wysiwygProjectionField, false)?.compositionGuardRanges.length ?? 0) > 0;
     const effects: StateEffect<unknown>[] = [];
     const changes: PendingDocChange[] = [];
+    const healed =
+      !composing && marks.length > 0 ? collectInvalidContainerMarkers(transaction, marks) : null;
+    const healedPositions = healed?.healedPositions ?? [];
+    // 结果 effect 的值不做隐式坐标映射：同一事务额外删除的标记字节会让后续位置前移，
+    // 需按 healedPositions 修正到最终文档坐标（与 prose-hard-break 的 deletedBefore 同口径）。
+    const deletedBefore = (position: number): number =>
+      healedPositions.filter((marker) => marker < position).length;
+    const finalPosition = (position: number): number => position - deletedBefore(position);
     if (boundary && !composing) {
       if (pendingBoundaryCanCommit(transaction, boundary)) {
         changes.push({ from: boundary.newline, insert: "\\" });
@@ -337,8 +361,8 @@ export const containerHardBreakTransactionFilter: Extension = EditorState.transa
           markContainerHardBreakEffect.of([
             {
               id: Symbol("container-hard-break"),
-              position: boundary.newline,
-              anchor: transaction.changes.mapPos(boundary.anchor, -1),
+              position: finalPosition(transaction.changes.mapPos(boundary.newline, -1)),
+              anchor: finalPosition(transaction.changes.mapPos(boundary.anchor, -1)),
               signature: boundary.signature,
               prefix: boundary.prefix,
               contextPrefix: boundary.contextPrefix,
@@ -350,8 +374,7 @@ export const containerHardBreakTransactionFilter: Extension = EditorState.transa
         effects.push(clearContainerPendingHardBreakEffect.of(null));
       }
     }
-    if (!composing && marks.length > 0) {
-      const healed = collectInvalidContainerMarkers(transaction, marks);
+    if (healed) {
       changes.push(...healed.changes);
       if (healed.unmarked.length > 0)
         effects.push(unmarkContainerHardBreakEffect.of(healed.unmarked));
@@ -448,7 +471,10 @@ const containerTaskHardBreakPresentationPlugin: Extension = ViewPlugin.fromClass
       EditorView.atomicRanges.of((view) => view.plugin(plugin)?.atoms ?? Decoration.none),
   },
 );
-function taskHardBreakMarkerBefore(state: EditorState, position: number): SourceRange | null {
+export function containerTaskHardBreakMarkerBefore(
+  state: EditorState,
+  position: number,
+): SourceRange | null {
   if (position <= 0 || state.sliceDoc(position - 1, position) !== "\\") return null;
   return (
     containerTaskHardBreakMarkerRanges(state, position - 2, position).find(
@@ -458,7 +484,7 @@ function taskHardBreakMarkerBefore(state: EditorState, position: number): Source
 }
 function hiddenContainerHardBreakBefore(state: EditorState, position: number): SourceRange | null {
   if (position <= 0 || state.sliceDoc(position - 1, position) !== "\\") return null;
-  const taskMarker = taskHardBreakMarkerBefore(state, position);
+  const taskMarker = containerTaskHardBreakMarkerBefore(state, position);
   if (taskMarker) return taskMarker;
   let marker: SourceRange | null = null;
   syntaxTree(state).iterate({
@@ -482,7 +508,7 @@ export function handleContainerHardBreakTyping(
   text: string,
 ): boolean {
   if (view.composing || text === "" || text.includes(LINE_BREAK) || from !== to) return false;
-  const marker = taskHardBreakMarkerBefore(view.state, from);
+  const marker = containerTaskHardBreakMarkerBefore(view.state, from);
   if (!marker) return false;
   const { state } = view;
   view.dispatch(
