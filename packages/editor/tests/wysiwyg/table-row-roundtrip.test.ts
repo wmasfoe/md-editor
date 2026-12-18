@@ -20,16 +20,13 @@ function roundTrip(row: string, leading: boolean): string {
  * |---|---|---|
  * | 规范行（无 padding） | ✅ | 同文本提交确为 no-op（`commitTableCell` 的两道守卫生效） |
  * | padded / 尾随空格 | ❌ 被规范化 | **同文本提交会改文档** → PM-4 顺序契约**不可豁免** |
- * | 转义竖线 `\|` | ❌ **被二次转义** | 🔴 **新发现缺陷**，见下 |
+ * | 转义竖线 `\|` | ✅ | 已有正确转义不再重复（见下） |
  *
- * ## 🔴 新发现缺陷（超出 S1 范围，已登记为独立待办）
+ * ## 转义竖线回归锁
  *
- * `splitTableRowCells` **不**反转义 `\|`，而 `serializeTableRow` 的 `escapeTableCellText`
- * 会**再转义**一次 → 含转义竖线的单元格每 commit 一次就多一个反斜杠（数据膨胀）。
- * 例：`a \| b` → `a \\| b` → `a \\\\| b` …
- *
- * 本文件把它锁成特征化断言，使修复前后的差异可被二分定位。**不在 S1 内修**（超出范围、
- * 会污染 diff），已按 P5「先锁行为再改」留痕。
+ * `splitTableRowCells` 返回的是已编码源码片段（保留 `\|`），`serializeTableRow` 的
+ * `escapeTableCellText` 按反斜杠奇偶识别裸竖线：只对未转义竖线补一次 `\`，
+ * 已编码的 `\|` / `\\\|` 保持原字节，不再出现反斜杠倍增。
  */
 describe("PM-4 举证：表格行往返恒等（serializeTableRow ∘ splitTableRowCells）", () => {
   it("规范行（无前导管道）往返恒等 → 同文本提交是 no-op", () => {
@@ -54,9 +51,13 @@ describe("PM-4 举证：表格行往返恒等（serializeTableRow ∘ splitTable
     expect(roundTrip("| a  | b |", true)).toBe("| a | b |");
   });
 
-  it("🔴 特征化：转义竖线被二次转义（新发现缺陷，修复前锁定现状）", () => {
-    // splitTableRowCells 不反转义 → serializeTableRow 再转义 → 反斜杠倍增
-    expect(roundTrip("| a \\| b | c |", true)).toBe("| a \\\\| b | c |");
+  it("转义竖线往返保持单层转义（已有正确转义不重复）", () => {
+    // splitTableRowCells 保留源码片段；serializeTableRow 按奇偶只转义裸竖线。
+    expect(roundTrip("| a \\| b | c |", true)).toBe("| a \\| b | c |");
+    const alreadyEscapedPipe = `${"\\".repeat(3)}| b`;
+    expect(roundTrip(`| a ${alreadyEscapedPipe} | c |`, true)).toBe(
+      `| a ${alreadyEscapedPipe} | c |`,
+    );
     expect(splitTableRowCells("| a \\| b | c |", true)).toEqual(["a \\| b", "c"]);
   });
 

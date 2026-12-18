@@ -107,41 +107,87 @@ function buildTableGridValue(
 }
 
 /**
- * 按 GFM 管道语义切分一行表格源码：先去掉行首/行尾可选管道，
- * 再按未转义的 `|` 切分，并 trim 每格空白。
+ * 单行表格源码的边界解析结果（坐标相对传入的整行源码，`contentStart/End` 已 trim 行首尾空白）。
+ * 每个管道是否外边界只看**本行**：行首（trim 后）的 `|` 是前置外管道；行尾 `|` 只有在
+ * 前面连续反斜杠为偶数（未被转义）时才是可选尾外管道，奇数是单元格内容里的 `\|`。
  */
-export function splitTableRowCells(line: string, hasLeadingPipes: boolean): readonly string[] {
-  let trimmed = line.trim();
-  if (!trimmed) {
-    return [];
+export interface TableRowBounds {
+  readonly contentStart: number;
+  readonly contentEnd: number;
+  readonly cellStart: number;
+  readonly cellEnd: number;
+  readonly hasLeadingPipe: boolean;
+  readonly hasTrailingPipe: boolean;
+}
+
+/** 判断 `line[pipeIndex]` 的 `|` 是否被紧邻的奇数个反斜杠转义。 */
+function isEscapedTablePipe(line: string, pipeIndex: number): boolean {
+  let backslashes = 0;
+  for (let index = pipeIndex - 1; index >= 0 && line[index] === "\\"; index -= 1) {
+    backslashes += 1;
   }
-  if (hasLeadingPipes) {
-    trimmed = trimmed.replace(/^\|/, "");
+  return backslashes % 2 === 1;
+}
+
+/** 按本行源码判定真正的外边界管道（不依赖表头样式）。 */
+export function resolveTableRowBounds(line: string): TableRowBounds {
+  let contentStart = 0;
+  let contentEnd = line.length;
+  while (contentStart < contentEnd && /\s/u.test(line[contentStart]!)) {
+    contentStart += 1;
   }
-  trimmed = trimmed.replace(/\|$/, "");
-  const cells: string[] = [];
-  let buffer = "";
-  let escaped = false;
-  for (const char of trimmed) {
-    if (escaped) {
-      buffer += char;
-      escaped = false;
-      continue;
-    }
-    if (char === "\\") {
-      escaped = true;
-      buffer += char;
-      continue;
-    }
-    if (char === "|") {
-      cells.push(buffer.trim());
-      buffer = "";
-      continue;
-    }
-    buffer += char;
+  while (contentEnd > contentStart && /\s/u.test(line[contentEnd - 1]!)) {
+    contentEnd -= 1;
   }
-  cells.push(buffer.trim());
-  return cells;
+  if (contentStart >= contentEnd) {
+    return {
+      contentStart,
+      contentEnd,
+      cellStart: contentStart,
+      cellEnd: contentEnd,
+      hasLeadingPipe: false,
+      hasTrailingPipe: false,
+    };
+  }
+
+  let cellStart = contentStart;
+  let hasLeadingPipe = false;
+  if (line[cellStart] === "|") {
+    hasLeadingPipe = true;
+    cellStart += 1;
+  }
+
+  let cellEnd = contentEnd;
+  let hasTrailingPipe = false;
+  const trailingIndex = contentEnd - 1;
+  if (
+    trailingIndex >= cellStart &&
+    line[trailingIndex] === "|" &&
+    !isEscapedTablePipe(line, trailingIndex)
+  ) {
+    hasTrailingPipe = true;
+    cellEnd = trailingIndex;
+  }
+
+  return {
+    contentStart,
+    contentEnd,
+    cellStart,
+    cellEnd,
+    hasLeadingPipe,
+    hasTrailingPipe,
+  };
+}
+
+/**
+ * 按 GFM 管道语义切分一行表格源码：按本行去掉可选首尾外管道，
+ * 再按未转义的 `|` 切分，并 trim 每格空白。
+ *
+ * `_hasLeadingPipes` 仅保留调用签名兼容；行边界由 `resolveTableRowBounds` 按本行判定，
+ * 避免表头样式与正文行混用时错切首格或误把行尾 `\|` 当外管道。
+ */
+export function splitTableRowCells(line: string, _hasLeadingPipes?: boolean): readonly string[] {
+  return splitTableRowCellsWithOffsets(line, _hasLeadingPipes).map((cell) => cell.text);
 }
 
 /** 行内某个单元格的原始文本区间（trim 去空白后，坐标相对传入的整行源码）。 */
@@ -157,29 +203,17 @@ export interface TableRowCellOffset {
  */
 export function splitTableRowCellsWithOffsets(
   line: string,
-  hasLeadingPipes: boolean,
+  _hasLeadingPipes?: boolean,
 ): readonly TableRowCellOffset[] {
-  let start = 0;
-  let end = line.length;
-  while (start < end && /\s/u.test(line[start]!)) {
-    start += 1;
-  }
-  while (end > start && /\s/u.test(line[end - 1]!)) {
-    end -= 1;
-  }
-  if (start >= end) {
+  const bounds = resolveTableRowBounds(line);
+  if (bounds.contentStart >= bounds.contentEnd) {
     return [];
   }
-  if (hasLeadingPipes && line[start] === "|") {
-    start += 1;
-  }
-  if (line[end - 1] === "|") {
-    end -= 1;
-  }
+
   const cells: TableRowCellOffset[] = [];
-  let segmentStart = start;
+  let segmentStart = bounds.cellStart;
   let escaped = false;
-  for (let index = start; index < end; index += 1) {
+  for (let index = bounds.cellStart; index < bounds.cellEnd; index += 1) {
     const char = line[index]!;
     if (escaped) {
       escaped = false;
@@ -194,7 +228,7 @@ export function splitTableRowCellsWithOffsets(
       segmentStart = index + 1;
     }
   }
-  cells.push(trimCellOffset(line, segmentStart, end));
+  cells.push(trimCellOffset(line, segmentStart, bounds.cellEnd));
   return cells;
 }
 

@@ -11,6 +11,7 @@ import {
 import type { EditorView } from "@codemirror/view";
 import { runScopeHandlers } from "@codemirror/view";
 import { parser } from "@lezer/markdown";
+import type { SyntaxNode } from "@lezer/common";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { describe, expect, it, vi } from "vitest";
 import { markdownRangeIndexField } from "../../src/markdown/range-index.ts";
@@ -690,13 +691,43 @@ describe("renderer-owned Markdown structured commands", () => {
       expect(docText(wysiwyg)).toBe("> > 123\n>\n> ");
     });
 
-    it("非空引用行 Enter 仍走既有续行（不本次改造）", () => {
+    it("非空引用行 Enter 保留完整嵌套深度与缩进（单层结果不变）", () => {
       const topLevel = harness("> 123", 5);
       expect(topLevel.pressEnter()).toBe(true);
       expect(docText(topLevel)).toBe("> 123\n> ");
+
       const nested = harness("> > 123", 7);
       expect(nested.pressEnter()).toBe(true);
-      expect(docText(nested)).toBe("> > 123\n> ");
+      expect(docText(nested)).toBe("> > 123\n> > ");
+      expect(caretAt(nested)).toBe(12);
+
+      const indented = harness("  >  > 123", 10);
+      expect(indented.pressEnter()).toBe(true);
+      expect(docText(indented)).toBe("  >  > 123\n  >  > ");
+      expect(caretAt(indented)).toBe(18);
+    });
+
+    it("嵌套非空引用续行后再 Enter 只退一层并写足分隔", () => {
+      const twoLayers = harness("> > 甲", 5);
+      expect(twoLayers.pressEnter()).toBe(true);
+      expect(docText(twoLayers)).toBe("> > 甲\n> > ");
+      expect(twoLayers.pressEnter()).toBe(true);
+      expect(docText(twoLayers)).toBe("> > 甲\n>\n> ");
+      expect(caretAt(twoLayers)).toBe(10);
+      twoLayers.type("乙");
+      expect(docText(twoLayers)).toBe("> > 甲\n>\n> 乙");
+      expect(outerQuoteChildKinds("> > 甲\n>\n> 乙")).toEqual(["blockquote", "paragraph"]);
+
+      const threeLayers = harness("> > > 甲", 7);
+      expect(threeLayers.pressEnter()).toBe(true);
+      expect(docText(threeLayers)).toBe("> > > 甲\n> > > ");
+      expect(threeLayers.pressEnter()).toBe(true);
+      expect(docText(threeLayers)).toBe("> > > 甲\n> >\n> > ");
+      expect(caretAt(threeLayers)).toBe(16);
+      threeLayers.type("乙");
+      expect(docText(threeLayers)).toBe("> > > 甲\n> >\n> > 乙");
+      expect(quoteDepthOf("> > > 甲\n> >\n> > 乙", "甲")).toBe(3);
+      expect(quoteDepthOf("> > > 甲\n> >\n> > 乙", "乙")).toBe(2);
     });
 
     it("整篇只有 marker 行时回到空正文，不留多余空行", () => {
@@ -761,4 +792,17 @@ function quoteOwnershipOf(source: string, needle: string): "quote" | "outside" {
     },
   });
   return ranges.some((range) => at >= range.from && at < range.to) ? "quote" : "outside";
+}
+/** 用仓库解析器（CommonMark）读某个 needle 所在的引用嵌套层数。 */
+function quoteDepthOf(source: string, needle: string): number {
+  const at = source.indexOf(needle);
+  expect(at, `源码中找不到 ${needle}`).toBeGreaterThanOrEqual(0);
+  let depth = 0;
+  const tree = parser.parse(source);
+  for (let node: SyntaxNode | null = tree.resolveInner(at, 1); node; node = node.parent) {
+    if (node.name === "Blockquote") {
+      depth += 1;
+    }
+  }
+  return depth;
 }

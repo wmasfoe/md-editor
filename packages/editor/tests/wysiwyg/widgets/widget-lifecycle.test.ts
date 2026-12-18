@@ -616,14 +616,14 @@ describe("table widget DOM lifecycle", () => {
     } as unknown as FocusEvent);
     expect(state.doc.toString()).toBe("|  a  | b |\n| - | - |\n|  c  | d |\n");
 
-    // 2) 存在未提交输入：失焦必须回写（沿用既有整行规范化语义）。
+    // 2) 存在未提交输入：失焦必须回写，但只替换目标格，保留既有边界空白。
     editor.textContent = "cc";
     dom.dispatch("focusin", { target: editor } as unknown as FocusEvent);
     dom.dispatch("focusout", {
       target: editor,
       relatedTarget: null,
     } as unknown as FocusEvent);
-    expect(state.doc.toString()).toBe("|  a  | b |\n| - | - |\n| cc | d |\n");
+    expect(state.doc.toString()).toBe("|  a  | b |\n| - | - |\n|  cc  | d |\n");
   });
 
   it("renders an editable grid with Notion-style block handles and a lazy action menu", () => {
