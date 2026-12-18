@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { MOD_KEY, loadDoc, openFullApp, readDoc, setCaret } from "./editor-e2e-helpers";
+import { MOD_KEY, loadDoc, readDoc, setCaret } from "./editor-e2e-helpers";
 
 /**
  * 正文隐藏分隔边界的选区导航（真实键盘 + 桌面 E2E 文件桥）。
@@ -138,7 +138,8 @@ async function openWorkspaceFile(
   files: Record<string, string>,
   target: string,
 ): Promise<void> {
-  await openFullApp(page);
+  await page.goto("/");
+  await expect(page.locator("#welcome-title")).toBeVisible({ timeout: 120_000 });
   await page.evaluate(
     async ({ documents, path }) => {
       const bridge = window.__MD_EDITOR_E2E__!;
