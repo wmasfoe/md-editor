@@ -1,9 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
 import { renderFragmentHtml } from "@md-editor/compiler";
 import { GFM, parser } from "@lezer/markdown";
+import { MOD_KEY, loadDoc, openFullApp as openApp, readDoc, setCaret } from "./editor-e2e-helpers";
 
 const markdownParser = parser.configure(GFM);
-import { MOD_KEY, loadDoc, openFullApp as openApp, readDoc, setCaret } from "./editor-e2e-helpers";
+const REDO_KEY = process.platform === "darwin" ? "Meta+Shift+z" : "Control+y";
 
 /**
  * 引用 / 列表 / 任务项内的 Shift+Enter 硬换行与嵌套引用 Enter 深度。
@@ -188,7 +189,7 @@ test.describe("container hard breaks and nested quote Enter (real keyboard)", ()
     await page.keyboard.press(`${MOD_KEY}+z`);
     await expect.poll(() => readDoc(page)).toBe(source);
     expect(await selectionHead(page)).toBe(3);
-    await page.keyboard.press(`${MOD_KEY}+Shift+z`);
+    await page.keyboard.press(REDO_KEY);
     await expect.poll(() => readDoc(page)).toBe("- 甲\\\n  乙");
 
     await loadAndCaret(page, "> 甲乙", 3);
@@ -350,7 +351,7 @@ test.describe("container hard breaks and nested quote Enter (real keyboard)", ()
     await page.keyboard.press(`${MOD_KEY}+z`);
     await expect.poll(() => readDoc(page)).toBe("> 甲\\\n> 乙");
     expect(await selectionHead(page)).toBe(7);
-    await page.keyboard.press(`${MOD_KEY}+Shift+z`);
+    await page.keyboard.press(REDO_KEY);
     await expect.poll(() => readDoc(page)).toBe("> 甲乙");
     expect(await selectionHead(page)).toBe(3);
 
@@ -477,7 +478,7 @@ test.describe("container hard breaks and nested quote Enter (real keyboard)", ()
     await expect.poll(() => readDoc(page)).toBe("> 甲\n> ");
     await page.keyboard.press(`${MOD_KEY}+z`);
     await expect.poll(() => readDoc(page)).toBe("> 甲");
-    await page.keyboard.press(`${MOD_KEY}+Shift+z`);
+    await page.keyboard.press(REDO_KEY);
     await expect.poll(() => readDoc(page)).toBe("> 甲\n> ");
   });
 
@@ -702,7 +703,7 @@ test.describe("container hard breaks and nested quote Enter (real keyboard)", ()
 
       await page.keyboard.press(`${MOD_KEY}+z`);
       await expect.poll(() => readDoc(page)).toBe(item.afterType);
-      await page.keyboard.press(`${MOD_KEY}+Shift+z`);
+      await page.keyboard.press(REDO_KEY);
       await expect.poll(() => readDoc(page)).toBe(item.healed);
 
       await saveAs(page, item.path);
