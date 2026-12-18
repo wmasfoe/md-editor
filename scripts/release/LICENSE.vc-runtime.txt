@@ -1,0 +1,23 @@
+Microsoft Visual C++ Redistributable - app-local redistribution notice
+======================================================================
+
+Inkpoint's Windows local AI runtime archive bundles the Microsoft Visual C++
+Redistributable runtime DLLs required by the official llama.cpp Windows
+release builds (llama-server.exe and its ggml/llama DLLs). These files are
+distributed app-locally next to llama-server.exe under Microsoft's Visual
+Studio 2022 redistributable license terms, copied unmodified from the x64
+Microsoft.VC*.CRT directory installed with Visual Studio on the Windows
+build runner.
+
+Bundled Microsoft runtime files:
+  - msvcp140.dll
+  - vcruntime140.dll
+  - vcruntime140_1.dll
+
+The generated header above records the exact runtime version, source
+directory and file versions. Per-file sizes and SHA-256 digests are listed in
+the signed manifest.json for this archive.
+
+Microsoft license terms and redistributable guidance:
+  https://visualstudio.microsoft.com/license-terms/
+  https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist

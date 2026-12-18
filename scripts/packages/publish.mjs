@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -13,6 +13,38 @@ export const PUBLISHED_PACKAGE_DIRS = [
   "markdown-fidelity",
   "plugin-host",
 ];
+
+export const NPM_AUTH_MODE = Object.freeze({
+  OIDC: "oidc",
+  TOKEN: "token",
+  NONE: "none",
+});
+
+function hasEnvValue(value) {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+/**
+ * Detect how publishing should authenticate to the npm registry.
+ *
+ * Trusted Publishing (OIDC) takes precedence over static tokens, matching npm CLI and
+ * `pnpm publish` behavior. GitHub Actions exposes `ACTIONS_ID_TOKEN_REQUEST_URL` and
+ * `ACTIONS_ID_TOKEN_REQUEST_TOKEN` when the job has the `id-token: write` permission;
+ * GitLab CI and CircleCI expose `NPM_ID_TOKEN` after configuring the npm OIDC audience.
+ */
+export function detectNpmAuthMode(env = process.env) {
+  if (
+    (hasEnvValue(env.ACTIONS_ID_TOKEN_REQUEST_URL) &&
+      hasEnvValue(env.ACTIONS_ID_TOKEN_REQUEST_TOKEN)) ||
+    hasEnvValue(env.NPM_ID_TOKEN)
+  ) {
+    return NPM_AUTH_MODE.OIDC;
+  }
+  if (hasEnvValue(env.NPM_TOKEN) || hasEnvValue(env.NODE_AUTH_TOKEN)) {
+    return NPM_AUTH_MODE.TOKEN;
+  }
+  return NPM_AUTH_MODE.NONE;
+}
 
 /**
  * Check which public packages have a local version not yet published on the npm registry.
@@ -55,49 +87,96 @@ export function getPendingPublishPackages(rootDir = root, runNpm = execFileSync)
   return pending;
 }
 
-function run() {
+/**
+ * Create an empty CHANGESETS_OUTPUT file when there is nothing to publish.
+ *
+ * changesets/action v2 injects CHANGESETS_OUTPUT for custom publish scripts and always
+ * reads it afterward. Skipping `changeset publish` without creating the file makes the
+ * action emit a misleading warning on every push/rerun with no pending packages.
+ */
+function ensureChangesetsOutputFile(env) {
+  const outputPath = env.CHANGESETS_OUTPUT;
+  if (!hasEnvValue(outputPath)) return;
+  mkdirSync(dirname(outputPath), { recursive: true });
+  appendFileSync(outputPath, "");
+}
+
+export function run({
+  env = process.env,
+  rootDir = root,
+  execFileSyncImpl = execFileSync,
+  logger = console,
+  exit = process.exit,
+} = {}) {
+  const authMode = detectNpmAuthMode(env);
+
   // Ensure npm authentication environment variables are mapped for both pnpm and npm.
-  if (process.env.NPM_TOKEN && !process.env.NODE_AUTH_TOKEN) {
-    process.env.NODE_AUTH_TOKEN = process.env.NPM_TOKEN;
+  if (authMode === NPM_AUTH_MODE.TOKEN && env.NPM_TOKEN && !env.NODE_AUTH_TOKEN) {
+    env.NODE_AUTH_TOKEN = env.NPM_TOKEN;
   }
 
-  const pending = getPendingPublishPackages(root);
+  const pending = getPendingPublishPackages(rootDir, execFileSyncImpl);
   if (pending.length === 0) {
-    console.log("==> No packages have new unpublished versions on npm registry. Skipping release.");
+    ensureChangesetsOutputFile(env);
+    logger.log("==> No packages have new unpublished versions on npm registry. Skipping release.");
     return;
   }
 
-  console.log(
+  logger.log(
     `==> Detected ${pending.length} package(s) pending publication: ` +
       pending.map((p) => `${p.name}@${p.version}`).join(", "),
   );
 
-  // Validate npm registry authentication before expensive build and pack steps
-  console.log("==> Verifying npm registry authentication...");
-  try {
-    const whoami = execFileSync("npm", ["whoami", "--registry", "https://registry.npmjs.org"], {
-      cwd: root,
-      encoding: "utf8",
-      stdio: ["pipe", "pipe", "pipe"],
-      env: process.env,
-    });
-    console.log(`==> Authenticated as: ${whoami.trim()}`);
-  } catch (err) {
-    console.error(
-      "==> Failed to authenticate with npm registry. Ensure NPM_TOKEN is valid.",
-      err.message,
+  // Validate npm registry authentication before expensive build and pack steps.
+  // Trusted Publishing (OIDC) cannot be validated with `npm whoami`: the CLI has no
+  // static token, and whoami does not check OIDC publish permissions.
+  if (authMode === NPM_AUTH_MODE.OIDC) {
+    logger.log(
+      "==> Using npm Trusted Publishing (OIDC). Skipping npm whoami authentication check.",
     );
-    process.exit(1);
+  } else if (authMode === NPM_AUTH_MODE.TOKEN) {
+    logger.log("==> Verifying npm registry authentication...");
+    try {
+      const whoami = execFileSyncImpl(
+        "npm",
+        ["whoami", "--registry", "https://registry.npmjs.org"],
+        {
+          cwd: rootDir,
+          encoding: "utf8",
+          stdio: ["pipe", "pipe", "pipe"],
+          env,
+        },
+      );
+      logger.log(`==> Authenticated as: ${whoami.trim()}`);
+    } catch (err) {
+      logger.error(
+        "==> Failed to authenticate with npm registry. Ensure NODE_AUTH_TOKEN or NPM_TOKEN is valid.",
+        err.message,
+      );
+      exit(1);
+      return;
+    }
+  } else {
+    logger.error(
+      "==> No npm authentication configured. Publish from a CI environment with npm " +
+        "Trusted Publishing (OIDC) enabled (GitHub Actions job permission `id-token: write`), " +
+        "or set NPM_TOKEN / NODE_AUTH_TOKEN for token-based publishing.",
+    );
+    exit(1);
+    return;
   }
 
-  console.log("==> Running package build and distribution verification...");
-  execFileSync("pnpm", ["verify:packages"], { cwd: root, stdio: "inherit", env: process.env });
+  logger.log("==> Running package build and distribution verification...");
+  execFileSyncImpl("pnpm", ["verify:packages"], { cwd: rootDir, stdio: "inherit", env });
 
-  console.log("==> Publishing updated packages via Changesets...");
-  execFileSync("pnpm", ["exec", "changeset", "publish"], {
-    cwd: root,
+  logger.log("==> Publishing updated packages via Changesets...");
+  // Changesets v3 将 `git-tag` 等发布事件以 NDJSON 写入 CHANGESETS_OUTPUT 指向的文件；
+  // changesets/action v2 会为自定义 publish script 注入该变量，因此必须原样透传环境
+  // （同时保留 npm Trusted Publishing 依赖的 OIDC 环境变量）。
+  execFileSyncImpl("pnpm", ["exec", "changeset", "publish"], {
+    cwd: rootDir,
     stdio: "inherit",
-    env: process.env,
+    env,
   });
 }
 

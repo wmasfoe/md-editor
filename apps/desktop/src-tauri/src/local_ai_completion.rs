@@ -2,7 +2,7 @@ use std::{sync::Arc, time::Duration};
 
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tauri::{AppHandle, State};
+use tauri::State;
 
 use crate::{
     local_ai_model::get_available_local_ai_model,
@@ -10,6 +10,7 @@ use crate::{
         post_chat_completion, post_raw_completion, schedule_idle_shutdown, LocalAiRuntimeState,
         LocalAiTask, LOCAL_AI_BUSY_ERROR,
     },
+    local_ai_runtime_pack::error::LocalAiError,
 };
 
 #[derive(Deserialize, serde::Serialize, Clone)]
@@ -46,17 +47,15 @@ pub(crate) fn cancel_local_ai_request(
 
 #[tauri::command]
 pub(crate) async fn request_local_ai_continuation(
-    app: AppHandle,
     runtime: State<'_, LocalAiRuntimeState>,
     options: LocalAiContinuationOptions,
-) -> Result<String, String> {
+) -> Result<String, LocalAiError> {
     let model = get_available_local_ai_model(options.model_id.as_deref())?;
     let max_tokens = options.max_tokens.unwrap_or(model.default_max_tokens);
     let (is_raw, request) = build_local_ai_request(&model.model_id, max_tokens, &options)?;
 
     let runtime_manager = runtime.manager();
     let runtime_state_clone = (*runtime).clone();
-    let app_handle = app.clone();
     let model_for_runtime = model.clone();
     let task = options.task;
     let request_id = options.request_id;
@@ -80,76 +79,78 @@ pub(crate) async fn request_local_ai_continuation(
         }
     }
 
-    let response_body = tauri::async_runtime::spawn_blocking(move || {
-        let idle_manager = Arc::clone(&runtime_manager);
+    let response_body =
+        tauri::async_runtime::spawn_blocking(move || -> Result<String, LocalAiError> {
+            let idle_manager = Arc::clone(&runtime_manager);
 
-        // 细粒度并发锁优化：仅在启动环境检查与 LoRA 适配器切换期间短时间持有锁，
-        // 耗时的网络通信阶段在无锁状态下运行，允许并行 slot 通信并即时响应取消指令
-        let endpoint = {
-            let mut runtime = runtime_manager
-                .lock()
-                .map_err(|_| "本地推理 runtime 状态锁已损坏。".to_string())?;
-            // 风格学习不能杀掉正在服务用户的其他模型，交给 TS 侧放弃本次空闲窗口。
-            if task == Some(LocalAiTask::StyleAnalysis)
-                && runtime.is_other_model_hot(&model_for_runtime.model_id)
-            {
-                return Err(LOCAL_AI_BUSY_ERROR.to_string());
-            }
-            let cancel_state = runtime_state_clone.clone();
-            let cancel_id = request_id.clone();
-            let is_cancelled = move || {
-                cancel_id
-                    .as_deref()
-                    .is_some_and(|id| cancel_state.is_cancelled(id))
-            };
-            let ep = match runtime.ensure_ready(&app_handle, &model_for_runtime, &is_cancelled) {
-                Ok(ep) => ep,
-                Err(err) => {
-                    // 冷加载期间被取消的请求没有注册连接，需要在这里清掉取消标记。
-                    if let Some(id) = request_id.as_deref() {
-                        runtime_state_clone.clear_cancelled(id);
-                    }
-                    eprintln!("[Local AI Error] ensure_ready 启动服务失败: {err}");
-                    return Err(err);
+            // 细粒度并发锁优化：仅在启动环境检查与 LoRA 适配器切换期间短时间持有锁，
+            // 耗时的网络通信阶段在无锁状态下运行，允许并行 slot 通信并即时响应取消指令
+            let endpoint = {
+                let mut runtime = runtime_manager
+                    .lock()
+                    .map_err(|_| "本地推理 runtime 状态锁已损坏。".to_string())?;
+                // 风格学习不能杀掉正在服务用户的其他模型，交给 TS 侧放弃本次空闲窗口。
+                if task == Some(LocalAiTask::StyleAnalysis)
+                    && runtime.is_other_model_hot(&model_for_runtime.model_id)
+                {
+                    return Err(LocalAiError::Message(LOCAL_AI_BUSY_ERROR.to_string()));
                 }
+                let cancel_state = runtime_state_clone.clone();
+                let cancel_id = request_id.clone();
+                let is_cancelled = move || {
+                    cancel_id
+                        .as_deref()
+                        .is_some_and(|id| cancel_state.is_cancelled(id))
+                };
+                let ep = match runtime.ensure_ready(&model_for_runtime, &is_cancelled) {
+                    Ok(ep) => ep,
+                    Err(err) => {
+                        // 冷加载期间被取消的请求没有注册连接，需要在这里清掉取消标记。
+                        if let Some(id) = request_id.as_deref() {
+                            runtime_state_clone.clear_cancelled(id);
+                        }
+                        eprintln!("[Local AI Error] ensure_ready 启动服务失败: {err}");
+                        return Err(err);
+                    }
+                };
+                runtime.activate_lora_adapter(ep.port, task)?;
+                runtime.mark_used();
+                ep
             };
-            runtime.activate_lora_adapter(ep.port, task)?;
-            runtime.mark_used();
-            ep
-        };
 
-        let response = if is_raw {
-            post_raw_completion(
-                endpoint.port,
-                &request,
-                Duration::from_secs(120),
-                request_id.as_deref(),
-                Some(&runtime_state_clone),
-                task,
-            )
-        } else {
-            post_chat_completion(
-                endpoint.port,
-                &request,
-                Duration::from_secs(120),
-                request_id.as_deref(),
-                Some(&runtime_state_clone),
-                task,
-            )
-        };
+            let response = if is_raw {
+                post_raw_completion(
+                    endpoint.port,
+                    &request,
+                    Duration::from_secs(120),
+                    request_id.as_deref(),
+                    Some(&runtime_state_clone),
+                    task,
+                )
+            } else {
+                post_chat_completion(
+                    endpoint.port,
+                    &request,
+                    Duration::from_secs(120),
+                    request_id.as_deref(),
+                    Some(&runtime_state_clone),
+                    task,
+                )
+            }
+            .map_err(LocalAiError::Message);
 
-        if let Err(err) = &response {
-            eprintln!("[Local AI Error] 请求本地推理服务接口失败: {err}");
-        }
+            if let Err(err) = &response {
+                eprintln!("[Local AI Error] 请求本地推理服务接口失败: {err}");
+            }
 
-        if let Ok(mut runtime) = runtime_manager.lock() {
-            runtime.mark_used();
-        }
-        schedule_idle_shutdown(idle_manager);
-        response
-    })
-    .await
-    .map_err(|error| format!("本地推理 runtime 任务失败：{error}"))??;
+            if let Ok(mut runtime) = runtime_manager.lock() {
+                runtime.mark_used();
+            }
+            schedule_idle_shutdown(idle_manager);
+            response
+        })
+        .await
+        .map_err(|error| LocalAiError::Message(format!("本地推理 runtime 任务失败：{error}")))??;
 
     let content = extract_local_ai_completion_content(&response_body)?;
 

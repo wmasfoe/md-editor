@@ -1,0 +1,6 @@
+{
+  "manifest": "{\"schemaVersion\":1,\"runtimeVersion\":\"llama-b9789-r1\",\"llamaCppTag\":\"b9789\",\"cliContractVersion\":1,\"platforms\":{\"macos-aarch64\":{\"archive\":\"llama-b9789-r1-macos-aarch64.tar.gz\",\"url\":\"https://download.jiaqi.im/inkpoint/ai/runtime/llama-b9789-r1/llama-b9789-r1-macos-aarch64.tar.gz\",\"sizeBytes\":1024,\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"files\":[{\"path\":\"llama-server\",\"sizeBytes\":512,\"sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"executable\":true}]}}}",
+  "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXkgRklYMDAwMDEKUldSR1NWZ3dNREF3TVlsVFU5MExFR1dnWVRCQXI0WTBFRmorQ29zMWp6WVJ6MWVtR3IwY3VvR0MK",
+  "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIG1pbmlzaWduIHNlY3JldCBrZXkKUlVSR1NWZ3dNREF3TWZiMkJHRThBYnVoSUcwdW9pakZnN0xHaGtwNndoMmEwZmdRU2lYaCtZQTMwcko3TkhjZngwZUJoNldKMUtQNzlIV3FtWW5yemQvTGs4YU9sWGh2TndBPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzAwMDAwMDAwCWZpbGU6bWFuaWZlc3QuanNvbgo2aU1raDVLam9xZ2xkT0lURVBMa0QxS2kyeTF4cGJ2MnhsQXZOYThBZTFBMUJ5VW0xM3o4VE1sMnpIY0haM2ZFMytTVXJlOUFPQ0JCUXJwMFVoSUpEZz09Cg==",
+  "wrongPubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXkgRklYMDAwMDEKUldSR1NWZ3dNREF3TVVSSW90Zk1hVng4UVlFNFBaQkJFQ3d5a01MVkpIQ1k5WXgySlRWbDZZUWoK"
+}

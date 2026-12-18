@@ -12,6 +12,7 @@ import type { Env } from "./types.ts";
 import { createRouterContext } from "./router/context.ts";
 import { handleCatalogRoutes } from "./router/routes/catalog.ts";
 import { handleLatestArtifactsRoutes } from "./router/routes/latest-artifacts.ts";
+import { handleLocalAiRuntimeRoutes } from "./router/routes/local-ai-runtime.ts";
 import { handleManifestApiRoutes } from "./router/routes/manifest-api.ts";
 import { handleSystemRoutes } from "./router/routes/system.ts";
 
@@ -29,6 +30,13 @@ export async function handleRequest(
   const { context, cachedResponse } = await createRouterContext(request, env, ctx);
   if (cachedResponse) {
     return cachedResponse;
+  }
+
+  // 本地推理运行时按需下载：必须早于目录/旧下载路由匹配，避免 /inkpoint/ai/runtime/...
+  // 被 `/:app/:version/:filename` 等规则误解；该路由族自行拒绝前缀下的非法子路径。
+  const localAiRuntimeResponse = await handleLocalAiRuntimeRoutes(context);
+  if (localAiRuntimeResponse) {
+    return localAiRuntimeResponse;
   }
 
   const systemResponse = await handleSystemRoutes(context);

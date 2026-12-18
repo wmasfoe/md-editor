@@ -12,6 +12,13 @@ describe("purge-download-cache", () => {
   it("exports default domains and paths", () => {
     assert.ok(DEFAULT_DOMAINS.length >= 2);
     assert.ok(PURGE_PATHS.includes("/api/inkpoint/version.json"));
+    assert.ok(PURGE_PATHS.includes("/inkpoint/ai/runtime/manifest.json"));
+    assert.ok(PURGE_PATHS.includes("/inkpoint/ai/runtime/manifest.json.sig"));
+    assert.equal(
+      PURGE_PATHS.some((path) => path.endsWith(".tar.gz")),
+      false,
+      "不可变运行时归档不纳入 purge",
+    );
   });
 
   it("resolves unique purge URLs across domains", () => {

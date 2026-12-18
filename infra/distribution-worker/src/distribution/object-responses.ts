@@ -164,6 +164,9 @@ export async function serveR2Object(
   const headers = new Headers();
   object.writeHttpMetadata(headers);
   applyR2ResponseHeaders(headers, object.httpEtag, contentType, isImmutable);
+  if (typeof object.size === "number" && Number.isFinite(object.size)) {
+    headers.set("Content-Length", String(object.size));
+  }
 
   if (customFileName) {
     headers.set(

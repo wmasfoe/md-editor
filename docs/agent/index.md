@@ -6,7 +6,7 @@
 
 - 产品需求、路线与竞品分析（含 VMark 能力现状、AI 隐私边界和风格学习实现）： [product/index.md](./product/index.md)
 - 设计规范（含 Inkpoint「macOS 原生纸墨风（无边框静默控件 + 克制磨砂浮层）」唯一权威设计体系、宣纸/炭焙令牌、新增页面一致性手册与编辑器提示卡片约束；旧液态玻璃控件做法已下线）： [design/index.md](./design/index.md)
-- 技术架构、能力边界与方案（含文档保存与图片插入职责契约及 IME 延迟限制、GitHub 外部插件、用户命令快捷键与跨窗口即时冲突校验、SDK/host、AI Harness/本地 SLM 接口契约、macOS 本地推理打包与签名、PR3 模块拆分与结构护栏）： [architecture/index.md](./architecture/index.md)
+- 技术架构、能力边界与方案（含文档保存与图片插入职责契约及 IME 延迟限制、GitHub 外部插件、用户命令快捷键与跨窗口即时冲突校验、SDK/host、AI Harness/本地 SLM 接口契约、本地推理运行时按需下载与清单验签、PR3 模块拆分与结构护栏）： [architecture/index.md](./architecture/index.md)
 - 实现状态、迁移进度、Beta 缺口与阶段验证记录（含 Mermaid 可视化编辑 P0、默认布局验收、探针依赖升级维护及 CM6 S6 EditorView 性能实测）： [status/index.md](./status/index.md)
 - 高风险行为规范（编辑器交互、正文 Shift+Enter 硬换行与行尾反斜杠、macOS 桌面全选、桌面系统文件打开及平台限制契约）： [specs/index.md](./specs/index.md)
 - 发布与仓库流程： [release/index.md](./release/index.md)

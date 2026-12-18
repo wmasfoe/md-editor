@@ -1,6 +1,6 @@
 [package]
 name = "md-editor"
-version = "0.29.2"
+version = "0.30.0"
 description = "Daily-usable Markdown and MDX-compatible desktop editor."
 authors = ["md-editor contributors"]
 edition = "2021"
@@ -18,6 +18,7 @@ path = "src/main.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+serde_json = "1"
 
 [dependencies]
 tauri = { version = "2", features = ["protocol-asset"] }
@@ -33,6 +34,17 @@ notify-debouncer-mini = "0.4"
 sha2 = "0.10"
 walkdir = "2"
 similar = "2"
+# 本地推理运行时按需下载：纯 Rust HTTP（复用 tauri-plugin-updater 的 reqwest/rustls 组合）、
+# minisign 清单验签、纯 Rust tar.gz 解压与 URL 解析。版本均与 Cargo.lock 中已有 crate 对齐。
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+minisign-verify = "0.2"
+base64 = "0.22"
+flate2 = "1"
+tar = "0.4"
+url = "2"
+futures-util = "0.3"
+tokio = { version = "1", default-features = false, features = ["time"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"

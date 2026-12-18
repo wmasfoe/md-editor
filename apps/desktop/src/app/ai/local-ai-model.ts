@@ -14,6 +14,7 @@ import {
   type LocalAiModelCommandStatus,
   type SystemSpecs,
 } from "./local-ai-model-state";
+import { getLocalAiErrorCode } from "./local-ai-error-code";
 
 export type { LocalAiModelCommandStatus, SystemSpecs } from "./local-ai-model-state";
 export {
@@ -151,8 +152,16 @@ export const desktopLocalAiInvokeImpl = async (
       console.groupEnd();
     }
 
-    // 始终归一化包装为标准 Error 对象，确保外层能够直接获取具体的错误消息，避免被降级成通用提示
-    throw new Error(errorMessage, { cause: rawError });
+    // 始终归一化包装为标准 Error 对象，并保留结构化错误码（如 local-ai-runtime-*），
+    // 供调用方按 code 分支处理而不做文案匹配。
+    const structuredCode = getLocalAiErrorCode(rawError);
+    const normalizedError = new Error(errorMessage, { cause: rawError }) as Error & {
+      code?: string;
+    };
+    if (structuredCode) {
+      normalizedError.code = structuredCode;
+    }
+    throw normalizedError;
   }
 };
 

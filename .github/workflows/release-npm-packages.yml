@@ -17,6 +17,9 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      # npm Trusted Publishing（OIDC）：Changesets v3 在本仓库实际调用 `pnpm publish`，
+      # 由 pnpm 自行通过 GitHub Actions OIDC 换取短时发布 token，无需 NPM_TOKEN。
+      id-token: write
 
     steps:
       - name: Checkout Repository
@@ -24,6 +27,10 @@ jobs:
         with:
           fetch-depth: 0
 
+      # 固定 pnpm 11.6.0：pnpm >= 11.1.3 原生支持 npm Trusted Publishing（OIDC），
+      # 并修复 actions/setup-node 写入的未解析 `_authToken` 占位符导致 OIDC 发布失败的问题。
+      # Changesets v3 通过 @manypkg/get-packages 检测到本仓库为 pnpm 工作区后调用 `pnpm publish`，
+      # 不经过全局 npm CLI（npm 11.21.0 的 dist-tag OIDC 版本要求不适用于该发布路径）。
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
         with:
@@ -41,13 +48,23 @@ jobs:
 
       - name: Create Release Pull Request or Publish to NPM
         id: changesets
-        uses: changesets/action@v1
+        # Changesets v3 必须搭配 changesets/action v2：v1 解析旧版 publish stdout 的
+        # `New tag:` 行，无法读取 Changesets v3 写入 CHANGESETS_OUTPUT 的发布事件，
+        # 因此不会推送 tag / 创建 GitHub Release，且 published 输出恒为 false。
+        uses: changesets/action@v2.2.0
         with:
-          version: pnpm changeset:version
-          publish: pnpm release:packages
-          title: "chore(release): version npm packages"
-          commit: "chore(release): version npm packages"
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          # v2 将 v1 的 version / publish / title / commit 输入依次更名为：
+          # version-script / publish-script / pr-title / commit-message。
+          version-script: pnpm changeset:version
+          publish-script: pnpm release:packages
+          pr-title: "chore(release): version npm packages"
+          commit-message: "chore(release): version npm packages"
+          # 与 v1 默认 commitMode: git-cli 行为保持一致：通过 Git CLI 推送版本分支，
+          # 并推送 Changesets v3 在本地创建的 annotated tag（GitHub API 方式只创建 lightweight ref）。
+          push-with-git-cli: true
+          create-github-releases: true
+          push-git-tags: true
+          # v2 仅通过 github-token 输入读取 token（默认 ${{ github.token }}）；
+          # workflow 的 GITHUB_TOKEN env 不再配置 action，且与输入不一致时会直接报错。
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          # 发布认证由 GitHub Actions OIDC（id-token: write）提供，无需 NPM_TOKEN / NODE_AUTH_TOKEN。

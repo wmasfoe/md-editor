@@ -121,6 +121,8 @@ export async function handleSystemRoutes(context: RouterContext): Promise<Respon
             versionManifest: "/api/:app/version.json",
             desktopUpdater: "/:app/desktop/updater.json",
             desktopLatest: "/:app/desktop/:platform/latest",
+            localAiRuntimeManifest: "/inkpoint/ai/runtime/manifest.json",
+            localAiRuntimeArchive: "/inkpoint/ai/runtime/:version/:archive",
             androidLatest: "/:app/android/latest",
             iosLatest: "/:app/ios/latest",
             githubMirror: "/gh/:org/:repo/releases/download/:tag/:filename",

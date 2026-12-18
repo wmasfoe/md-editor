@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { LocalInferenceRequest } from "@md-editor/ai";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { desktopLocalAiBridge } from "../src/app/ai/local-ai-model";
+import { isLocalAiRuntimeUnavailableError } from "../src/app/ai/local-ai-runtime-state";
 import requests from "./fixtures/local-ai-inference-requests.json";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(), isTauri: vi.fn(() => true) }));
@@ -91,6 +92,20 @@ describe("local AI bridge contract shared with Rust", () => {
     await desktopLocalAiBridge(requests[0]!.options as LocalInferenceRequest);
 
     expect(log.mock.calls.some((call) => JSON.stringify(call).includes("普通输出"))).toBe(true);
+  });
+
+  it("preserves structured runtime error codes on rejected native inference", async () => {
+    vi.mocked(invoke).mockRejectedValueOnce({
+      code: "local-ai-runtime-missing",
+      message: "本地推理运行时尚未安装，请在 AI 设置中下载安装本地推理运行时。",
+    });
+
+    const error = await desktopLocalAiBridge(requests[0]!.options as LocalInferenceRequest).catch(
+      (value: unknown) => value,
+    );
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error & { code?: string }).code).toBe("local-ai-runtime-missing");
+    expect(isLocalAiRuntimeUnavailableError(error)).toBe(true);
   });
 
   it("rejects browser preview before invoking native inference", async () => {

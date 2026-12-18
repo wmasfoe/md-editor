@@ -1,6 +1,6 @@
 # 本地小模型接入方案
 
-用途：记录 AI 本地小模型的产品边界、技术架构、多档位规划、硬件检测、模型生命周期管理（下载/更新/删除）、GBNF 结构化约束解码及后续二次开发微调方案。后续实现 `provider: "local"`、模型管理器、sidecar 推理进程、本地 AI 调用链路时先读本文件。
+用途：记录 AI 本地小模型的产品边界、技术架构、多档位规划、硬件检测、模型生命周期管理（下载/更新/删除）、GBNF 结构化约束解码及后续二次开发微调方案。后续实现 `provider: "local"`、模型管理器、按需推理运行时组件、本地 AI 调用链路时先读本文件。
 
 ## 1. 目标与边界
 
@@ -39,24 +39,25 @@ React / app-ui (Claude & Open Design 规范)
 Tauri Rust
   ├── system_info.rs：CPU 架构、核心数与物理内存大小采集
   ├── local_ai_model.rs：多模型 Manifest、版本检测 (has_update)、下载/更新、校验、删除
-  ├── local_ai_runtime.rs：llama-server sidecar 生命周期、端口管理、空闲释放、删除时优雅终止
+  ├── local_ai_runtime_pack/：llama.cpp 运行时按需组件（清单验签、HTTP 下载、纯 Rust 安全解压、原子激活、删除与非静默安装状态）
+  ├── local_ai_runtime.rs：llama-server 进程生命周期、端口管理、空闲释放、删除/更新时优雅终止与运行库路径 prepend
   └── local_ai_completion.rs：GBNF / 严格 JSON Schema 请求构造与响应解析
 
-Bundled sidecar + downloaded models
-  ├── llama-server sidecar：随 App 打包二进制
+On-demand runtime + downloaded models
+  ├── llama.cpp runtime component：用户确认后下载至 <app-data>/ai/runtime/<runtimeVersion>/，current.json 指向激活版本
   └── GGUF models：用户下载至 <app-data>/ai/models/<model-id>/model.gguf
 ```
 
-### macOS runtime 打包契约
+完整冻结契约、安全措施、错误码与测试入口见 [本地推理运行时按需组件](./local_ai_runtime_on_demand.md)。
 
-- `llama-server` 的 `LC_RPATH` 为 `@loader_path`；sidecar 及其依赖实际链接的 10 个 `.dylib` 通过 `tauri.macos.conf.json` 的 `bundle.macOS.files` 放到 `Contents/MacOS/`，与 sidecar 同级。许可证保留在 `Contents/Resources/`，不能把包含许可证的整个目录映射到 `MacOS/`，否则 codesign 会把非代码文件当成待校验的嵌套代码。
-- 不在运行时向 `.app` 内复制依赖；安装目录可能只读，且复制会改变已签名的 bundle。`DYLD_LIBRARY_PATH` 只辅助开发环境，不承担发行包加载依赖的职责。
-- 当前使用 ad-hoc 签名（`signingIdentity: "-"`），没有 Team ID。`entitlements.plist` 中的 `com.apple.security.cs.disable-library-validation` 允许 hardened sidecar 加载随附的 llama.cpp 动态库；Tauri 将此 entitlement 同时应用于主程序和 sidecar，其余 hardened runtime 保护保持启用。未来切换 Developer ID 时，应使用同一身份签署全部 dylib 并移除此例外。
-- 更新 vendored runtime 时，根据新 sidecar 的递归 Mach-O 依赖同步更新 `bundle.macOS.files`；保留对应 install name，并用已安装模型验证实际推理。`scripts/release/llama-runtime-bundle.test.mjs` 校验完整依赖，并在 macOS arm64 上签名、移除 DYLD 环境变量后从只读目录执行 `llama-server --version`；实际发包仍需验证 Tauri 生成的 `.app`。
+### 本地推理运行时按需组件契约
 
-2026-11-20 在 macOS arm64 上以同一份 v0.23.4 应用对比，仅调整随包动态库集合。两份应用使用相同 ad-hoc 签名参数和 UDZO 压缩。应用文件总字节由 76,578,980 降至 46,311,658，测试 DMG 由 33,399,870 降至 21,993,566。精简副本通过 `codesign --verify --deep --strict`。另外从精简清单暂存并签名的 sidecar 加载了已安装的 Standard GGUF，使用本地回环接口实际生成 3 个 token。磁盘映像体积随压缩参数和应用版本变化。
-
-依据：[Tauri macOS 配置](https://v2.tauri.app/reference/config/#macconfig)、[Apple Library Validation entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.cs.disable-library-validation)。
+- llama.cpp runtime（`llama-server` 与动态库）不再作为随包 sidecar 打包进桌面安装包，而是拆分为独立原生组件：只在用户于 AI 设置页「本地推理运行时」卡片中明确确认后，从 `https://download.jiaqi.im/inkpoint/ai/runtime/` 下载与安装；不会静默下载，也不进入外部 JS 插件体系。
+- 清单 `manifest.json` 与签名 `manifest.json.sig` 先按 Tauri updater 同一套 minisign 公钥与 `verify_signature` 逻辑验签，再解析 JSON；归档 URL 必须与 `https://download.jiaqi.im/inkpoint/ai/runtime/<runtimeVersion>/<archive>` 精确匹配，请求与重定向只允许 `https://download.jiaqi.im` 同源 HTTPS。
+- 归档（`.tar.gz`）由纯 Rust 解压到 `<app-data>/ai/runtime/.staging/`，逐文件校验清单大小与 SHA-256，拒绝绝对路径、`..`、符号/硬链接、目录项、重复与清单外条目；全部通过后才原子切换到 `<app-data>/ai/runtime/<runtimeVersion>/` 并原子写入 `current.json`。
+- 平台 key 固定为 `macos-aarch64`、`linux-x86_64`、`linux-aarch64`、`windows-x86_64`。Linux 运行时动态库与 `llama-server` 同目录，启动时把运行时目录 prepend 到既有 `LD_LIBRARY_PATH`；Windows prepend 到既有 `PATH`；macOS 保持 `@loader_path` 与同目录动态库，`DYLD_LIBRARY_PATH` 仅辅助开发。任何情况都不整体覆盖系统环境变量。Linux 归档的 glibc 基线与动态库依赖由发布侧构建产物保证，客户端侧只负责路径注入与缺失/损坏/不兼容时的结构化错误码。
+- 更新、删除或激活运行时前必须调用 `LocalAiRuntimeManager::stop_runtime()` 并等待子进程退出；Windows 文件锁使用短重试与清晰错误提示。
+- 历史随包 macOS sidecar 方案与打包说明已由本按需组件取代；发布/分发侧配置迁移与 `tauri.macos.conf.json` 调整在独立工作项中完成，客户端契约以 [本地推理运行时按需组件](./local_ai_runtime_on_demand.md) 为准。
 
 ---
 
@@ -84,7 +85,7 @@ Bundled sidecar + downloaded models
    - 主按钮高亮显示为【更新模型】；
    - 点击后后台下载 `download.tmp`，SHA256 校验通过后，先调用 `stop_runtime_if_model` 终止旧模型进程，再原子重命名覆盖 `model.gguf` 并更新本地 `manifest.json`。
 4. **删除模型**：
-   - 终止正在运行该模型的 sidecar 进程，释放文件句柄；
+   - 终止正在运行该模型的 llama-server 进程，释放文件句柄；
    - 彻底删除 `<app-data>/ai/models/<model-id>` 目录，释放磁盘空间；
    - 状态重置为 `not-downloaded`。
 5. **手动检查更新**：
