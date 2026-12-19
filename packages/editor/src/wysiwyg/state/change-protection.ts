@@ -34,6 +34,16 @@ export const wysiwygChangeProtection: Extension = EditorState.transactionFilter.
   },
 );
 
+/**
+ * 先问保护层的粘贴写入判定：受保护语义下粘贴不得绕过保护层。
+ *
+ * 调用方先用它判定已构造的事务，只有允许时才带授权注解落地：授权不是无条件放行，
+ * 而是「保护层已确认这次变更不碰受保护区」之后的显式声明。
+ */
+export function isWysiwygPasteAllowed(transaction: Transaction): boolean {
+  return isWysiwygChangeAllowed(transaction);
+}
+
 export function isWysiwygChangeAllowed(transaction: Transaction): boolean {
   if (
     !transaction.docChanged ||

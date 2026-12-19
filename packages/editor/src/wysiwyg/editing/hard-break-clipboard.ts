@@ -30,6 +30,7 @@ import {
 import { markdownRangeIndexField } from "../../markdown/range-index.ts";
 import { editorModeField } from "../../mode.ts";
 import { authorizeWysiwygProtectedChange } from "../state/change-authorization.ts";
+import { isWysiwygPasteAllowed } from "../state/change-protection.ts";
 import {
   hardBreakPlainText,
   lineBreakProjectionField,
@@ -148,6 +149,26 @@ function buildCopyPlan(
   };
 }
 
+/**
+ * 行模式单行的自有载荷：同行已有硬换行时去掉断尾标记，其余保持原文。
+ *
+ * 无选区复制的是单条物理行，末行标记不会携带下行内容：保留它只会把新行降级为软换行
+ * 或露出源码，所以只在同行已有真实硬换行时剥离。纯文本与载荷都由已验证的
+ * `markdownLinewiseHardBreakPlainText` 推导，两者按构造一致。
+ */
+function linewiseLinePayload(
+  state: EditorState,
+  line: { readonly from: number; readonly to: number },
+): { readonly markdown: string; readonly plain: string } {
+  const markdownSlice = state.sliceDoc(line.from, line.to);
+  const plain = linewisePlainText(state, line);
+  if (!plain.includes("\n")) {
+    return { markdown: markdownSlice, plain };
+  }
+  const markdown = trimLinewiseDanglingMarkers(markdownSlice);
+  return { markdown, plain: markdownLinewiseHardBreakPlainText(markdown) };
+}
+
 /** 收集复制内容：普通选区逐段映射纯文本；空选区按 CodeMirror 行模式复制整行。 */
 function buildCopyPlanFromSelection(state: EditorState): CopyPlan | null {
   const doc = state.doc;
@@ -173,8 +194,9 @@ function buildCopyPlanFromSelection(state: EditorState): CopyPlan | null {
       continue;
     }
     lastLine = line.number;
-    plainParts.push(linewisePlainText(state, line));
-    markdownParts.push(state.sliceDoc(line.from, line.to));
+    const payload = linewiseLinePayload(state, line);
+    plainParts.push(payload.plain);
+    markdownParts.push(payload.markdown);
     ranges.push({ from: line.from, to: Math.min(doc.length, line.to + 1) });
   }
   return buildCopyPlan(state, plainParts, markdownParts, ranges, true);
@@ -354,6 +376,41 @@ function choosePasteMarkdown(
   return null;
 }
 
+/**
+ * 行模式载荷中跨在**同一物理行内部**的硬换行原文；没有时返回 `null`。
+ *
+ * 判据只用载荷自身已验证的换行纯文本（`markdownLinewiseHardBreakPlainText`，与投影同源）：
+ * 该行真实可见纯文本包含内部 LF 时才存在行内换行；行尾标记（`甲\\`、`甲  `、`甲<br>`）
+ * 由整行复制追加的行尾 LF 提供真实换行，不产生内部 LF。代码、转义与属性内的尖括号
+ * 都不参与判定，因此不会误判。
+ */
+function linewiseInlineMarkdown(markdown: string): string | null {
+  return markdownLinewiseHardBreakPlainText(markdown).includes("\n")
+    ? trimLinewiseDanglingMarkers(markdown)
+    : null;
+}
+
+/**
+ * 去掉行模式载荷末尾的断尾标记（行尾反斜杠 / 两个以上空格 / 行尾换行标签）。
+ *
+ * 这些标记在整行复制时不会携带下行内容，额外制造硬换行只会把新行变成软换行或露出源码，
+ * 所以同行已有硬换行时只保留同行原文、丢弃断尾标记。判据同样只用已验证的纯文本：
+ * 从后向前找到第一个“纯文本与整行模式一致”的前缀，它就是去掉断尾标记的原文。
+ */
+function trimLinewiseDanglingMarkers(markdown: string): string {
+  const target = markdownLinewiseHardBreakPlainText(markdown);
+  if (markdownHardBreakPlainText(markdown) === target) {
+    return markdown;
+  }
+  for (let end = markdown.length - 1; end >= 0; end -= 1) {
+    const candidate = markdown.slice(0, end);
+    if (markdownHardBreakPlainText(candidate) === target) {
+      return candidate;
+    }
+  }
+  return markdown;
+}
+
 export function handleHardBreakPaste(event: ClipboardEvent, view: EditorView): boolean {
   const state = view.state;
   if (view.composing || !isWysiwyg(state) || state.readOnly || eventTargetsTable(event)) {
@@ -392,42 +449,75 @@ export function handleHardBreakPaste(event: ClipboardEvent, view: EditorView): b
     return false;
   }
   if (linewise) {
-    if (state.selection.ranges.some((range) => !range.empty)) {
-      const replaced = state.changeByRange((range) => ({
-        changes: { from: range.from, to: range.to, insert: plain },
-        range: EditorSelection.cursor(range.from + plain.length),
-      }));
-      view.dispatch(
-        state.update({
-          changes: replaced.changes,
-          selection: replaced.selection,
-          scrollIntoView: true,
-          userEvent: "input.paste",
-          annotations: [Transaction.addToHistory.of(true)],
-        }),
-      );
-      return true;
-    }
-    let lastLine = -1;
-    const linewiseChanges = state.changeByRange((range) => {
-      const line = state.doc.lineAt(range.from);
-      if (line.from === lastLine) {
-        return { range };
+    // 行内硬换行（同一物理行内的 `<br>` / 反斜杠）随整行复制时，纯文本插入会把标签降级成软换行。
+    // 这类载荷仍走带目标上下文校验的原文保留路径，其余整行复制保持纯文本语义。
+    // 载荷末尾的断尾标记（行尾反斜杠 / 双空格 / 行尾标签）没有携带下行内容，
+    // 只保留同行原有硬换行，不额外制造硬换行也不露出源码。
+    const inlinePayload = linewiseInlineMarkdown(markdown);
+    const replaced = state.changeByRange((range) => {
+      if (inlinePayload !== null) {
+        const inlinePlain = markdownHardBreakPlainText(inlinePayload);
+        if (!range.empty) {
+          const adapted = choosePasteMarkdown(
+            state,
+            range,
+            inlinePayload,
+            inlinePlain,
+            sourcePrefixes,
+          );
+          const insert = adapted ?? plain;
+          return {
+            changes: { from: range.from, to: range.to, insert },
+            range: EditorSelection.cursor(range.from + insert.length),
+          };
+        }
+        const line = state.doc.lineAt(range.from);
+        const adapted = choosePasteMarkdown(
+          state,
+          { from: line.from, to: line.from },
+          inlinePayload,
+          inlinePlain,
+          sourcePrefixes,
+        );
+        if (adapted !== null) {
+          const insert = `${adapted}${state.lineBreak}`;
+          return {
+            changes: { from: line.from, insert },
+            range: EditorSelection.cursor(line.from + insert.length, -1),
+          };
+        }
       }
-      lastLine = line.from;
+      if (!range.empty) {
+        return {
+          changes: { from: range.from, to: range.to, insert: plain },
+          range: EditorSelection.cursor(range.from + plain.length),
+        };
+      }
+      const line = state.doc.lineAt(range.from);
       const insert = `${plain}${state.lineBreak}`;
       return {
         changes: { from: line.from, insert },
         range: EditorSelection.cursor(line.from + insert.length, -1),
       };
     });
+    const linewiseTransaction = state.update({
+      changes: replaced.changes,
+      selection: replaced.selection,
+      scrollIntoView: true,
+      userEvent: "input.paste",
+      annotations: [Transaction.addToHistory.of(true)],
+    });
+    // 先问保护层：受保护语义（表格 / 围栏代码 / HTML / MDX 块）下粘贴不得绕过保护层。
+    if (!isWysiwygPasteAllowed(linewiseTransaction)) {
+      return true;
+    }
     view.dispatch(
       state.update({
-        changes: linewiseChanges.changes,
-        selection: linewiseChanges.selection,
+        changes: replaced.changes,
+        selection: replaced.selection,
         scrollIntoView: true,
         userEvent: "input.paste",
-        annotations: [Transaction.addToHistory.of(true)],
+        annotations: [Transaction.addToHistory.of(true), authorizeWysiwygProtectedChange.of(true)],
       }),
     );
     return true;

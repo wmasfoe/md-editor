@@ -877,7 +877,8 @@ describe("hard break editing semantics", () => {
 
     const inlineTagLine = copyLine("甲<br>乙\n\n后文", 1);
     expect(inlineTagLine.getData("text/plain")).toBe("甲\n乙");
-    expect(pasteAt("头\n尾", 2, 2, inlineTagLine).state().doc.toString()).toBe("头\n甲\n乙\n尾");
+    // 行内标签随整行复制时保留原写法，不再降级为软换行。
+    expect(pasteAt("头\n尾", 2, 2, inlineTagLine).state().doc.toString()).toBe("头\n甲<br>乙\n尾");
 
     const plainLine = createHarness(createState("甲乙\n后文", EditorSelection.cursor(1)));
     const plainClipboard = fakeClipboard();
@@ -892,7 +893,84 @@ describe("hard break editing semantics", () => {
     expect(runUndo(cutHarness.state()).doc.toString()).toBe("甲\\\n乙\n\n后文");
   });
 
-  it("plain copy, cut undo, source mode and mismatched private payload behave safely", () => {
+  it("keeps inline hard breaks from linewise copies and drops dangling markers", () => {
+    const copyLine = (doc: string, cursor = 1) => {
+      const harness = createHarness(createState(doc, EditorSelection.cursor(cursor)));
+      const clipboard = fakeClipboard();
+      expect(handleCopyOrCut(copyEvent("copy", clipboard), harness.view)).toBe(true);
+      return clipboard;
+    };
+    const pasteInto = (doc: string, from: number, clipboard: FakeClipboard) => {
+      const harness = createHarness(createState(doc, EditorSelection.cursor(from)));
+      expect(handleHardBreakPaste(copyEvent("paste", clipboard), harness.view)).toBe(true);
+      return harness.state().doc.toString();
+    };
+
+    // 行内标签（含大小写/属性/连续）保留原写法；纯文本只给真实换行。
+    for (const [source, expectedMarkdown] of [
+      ["甲<br>乙", "甲<br>乙"],
+      ["甲<BR />乙", "甲<BR />乙"],
+      ["甲<br><br/>乙", "甲<br><br/>乙"],
+      ['甲<Br title="a>b"/>乙', '甲<Br title="a>b"/>乙'],
+    ] as const) {
+      const clipboard = copyLine(source);
+      expect(JSON.parse(clipboard.getData(HARD_BREAK_CLIPBOARD_MIME))).toMatchObject({
+        v: 1,
+        markdown: expectedMarkdown,
+        linewise: true,
+      });
+      expect(pasteInto("头\n尾", 2, clipboard)).toBe(`头\n${expectedMarkdown}\n尾`);
+      expect(pasteInto("", 0, clipboard)).toBe(`${expectedMarkdown}\n`);
+    }
+
+    // 同一行既有行内硬换行又以硬换行标记结尾：保留行内，丢弃断尾标记。
+    for (const source of ['甲<Br title="a>b"/>乙\\', "甲<BR />乙  ", "甲<br>乙<br>"]) {
+      const clipboard = copyLine(source);
+      expect(clipboard.getData("text/plain")).toBe("甲\n乙");
+      expect(JSON.parse(clipboard.getData(HARD_BREAK_CLIPBOARD_MIME)).markdown).toBe(
+        source.startsWith("甲<Br")
+          ? '甲<Br title="a>b"/>乙'
+          : source.startsWith("甲<BR")
+            ? "甲<BR />乙"
+            : "甲<br>乙",
+      );
+      expect(pasteInto("头\n尾", 2, clipboard)).not.toContain("\\");
+      expect(pasteInto("头\n尾", 2, clipboard)).toBe(
+        `头\n甲\n乙\n尾`.replace(
+          "甲\n乙",
+          source.startsWith("甲<Br")
+            ? '甲<Br title="a>b"/>乙'
+            : source.startsWith("甲<BR")
+              ? "甲<BR />乙"
+              : "甲<br>乙",
+        ),
+      );
+    }
+
+    // 代码/转义/路径里的尖括号与字面反斜杠不得被当成硬换行。
+    for (const doc of ["甲`<br>`乙", "甲\\乙", "甲\\", "甲  "]) {
+      const harness = createHarness(createState(doc, EditorSelection.cursor(1)));
+      const clipboard = fakeClipboard();
+      expect(handleCopyOrCut(copyEvent("copy", clipboard), harness.view)).toBe(false);
+      expect(clipboard.entries()).toEqual({});
+    }
+
+    // 行尾标记的单行复制仍不额外制造硬换行、不露源码。
+    for (const [source, expectedMarkdown] of [
+      ["甲\\\n乙", "甲\\"],
+      ["甲  \n乙", "甲  "],
+      ["甲<br>\n乙", "甲<br>"],
+    ] as const) {
+      const clipboard = copyLine(source);
+      expect(clipboard.getData("text/plain")).toBe("甲");
+      expect(JSON.parse(clipboard.getData(HARD_BREAK_CLIPBOARD_MIME)).markdown).toBe(
+        expectedMarkdown,
+      );
+      expect(pasteInto("头\n尾", 2, clipboard)).toBe("头\n甲\n尾");
+    }
+  });
+
+  it("keeps plain copy, cut undo, source mode and mismatched private payload behave safely", () => {
     const plainState = createHarness(createState("甲\n乙", EditorSelection.range(0, 3)));
     const plainClipboard = fakeClipboard();
     expect(handleCopyOrCut(copyEvent("copy", plainClipboard), plainState.view)).toBe(false);
