@@ -12,6 +12,7 @@ import {
 } from "../../src/wysiwyg/state/projection-field.ts";
 import {
   commitTableCell,
+  commitTableCellRange,
   deleteTableBodyRow,
   deleteTableColumn,
   exitTableWithParagraph,
@@ -245,15 +246,27 @@ class MockDOMElement {
     this.classList._classes = new Set(val.split(/\s+/).filter(Boolean));
   }
 
-  append(...nodes: (MockDOMElement | string)[]) {
+  append(...nodes: (MockDOMElement | MockTextNode | string)[]) {
     for (const n of nodes) {
       if (typeof n === "string") {
         this.textContent += n;
+      } else if (n instanceof MockTextNode) {
+        this.textContent += n.textContent;
+        n.parentElement = this;
       } else {
         n.parentElement = this;
         this.children.push(n);
       }
     }
+  }
+
+  get childNodes(): (MockDOMElement | MockTextNode)[] {
+    const nodes: (MockDOMElement | MockTextNode)[] = [];
+    if (this.textContent) {
+      nodes.push(new MockTextNode(this.textContent));
+    }
+    nodes.push(...this.children);
+    return nodes;
   }
 
   appendChild(child: MockDOMElement) {
@@ -269,7 +282,7 @@ class MockDOMElement {
     }
   }
 
-  replaceChildren(...nodes: (MockDOMElement | string)[]) {
+  replaceChildren(...nodes: (MockDOMElement | MockTextNode | string)[]) {
     this.children.forEach((c) => {
       c.parentElement = null;
     });
@@ -436,11 +449,21 @@ class MockDOMElement {
   }
 }
 
+/** 最小文本节点桩：单元格 DOM 只含文本节点与 `<br>` 元素（见 cell-dom.ts）。 */
+class MockTextNode {
+  readonly nodeType = 3;
+  parentElement: MockDOMElement | null = null;
+  constructor(public textContent: string) {}
+}
+
 class MockDocument {
   activeElement: MockDOMElement | null = null;
   #listeners: Record<string, EventListener[]> = {};
   createElement(tag: string): MockDOMElement {
     return new MockDOMElement(tag, this);
+  }
+  createTextNode(text: string): unknown {
+    return new MockTextNode(text);
   }
   createRange() {
     return {
@@ -793,5 +816,90 @@ describe("table cell commit preserves untouched source (数据完整性)", () =>
     expect(commit(doc, { rowKind: "body", rowIndex: 0, colIndex: 2 }, "z")).toBe(
       "| a | b | c |\n| --- | --- | --- |\n| 1 | | z |",
     );
+  });
+});
+
+describe("矩形粘贴（commitTableCellRange）单事务规划", () => {
+  function setup(doc: string) {
+    const { view, getState } = createView(doc);
+    const table = getState().field(markdownRangeIndexField).byKind("table")[0];
+    return { view, getState, table };
+  }
+
+  it("2×2 矩形一次写入：保留另一格原写法，转义与格内换行都正确", () => {
+    const doc = "| A | B |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n\n后文";
+    const { view, getState, table } = setup(doc);
+    expect(
+      commitTableCellRange(
+        view,
+        { recordId: table.id, rowKind: "body", rowIndex: 0, colIndex: 0 },
+        [
+          ["春\n秋", '甲"乙'],
+          ["A|B", "C"],
+        ],
+      ),
+    ).toBe("applied");
+    expect(getState().doc.toString()).toBe(
+      '| A | B |\n| --- | --- |\n| 春<br>秋 | 甲"乙 |\n| A\\|B | C |\n\n后文',
+    );
+  });
+
+  it("行数不足时与既有行变更同事务补行（不会先改后补丢失首格）", () => {
+    const doc = "| A | B |\n| --- | --- |\n| 甲 | 乙 |\n\n后文";
+    const { view, getState, table } = setup(doc);
+    expect(
+      commitTableCellRange(
+        view,
+        { recordId: table.id, rowKind: "body", rowIndex: 0, colIndex: 0 },
+        [
+          ["春\n秋", '甲"乙'],
+          ["A|B", "C"],
+        ],
+      ),
+    ).toBe("applied");
+    expect(getState().doc.toString()).toBe(
+      '| A | B |\n| --- | --- |\n| 春<br>秋 | 甲"乙 |\n| A\\|B | C |\n\n后文',
+    );
+  });
+
+  it("短行缺尾格时按行聚合补列，已有列不被拆散", () => {
+    const doc = "| A | B | C |\n| --- | --- | --- |\n| 甲 |\n\n后文";
+    const { view, getState, table } = setup(doc);
+    expect(
+      commitTableCellRange(
+        view,
+        { recordId: table.id, rowKind: "body", rowIndex: 0, colIndex: 0 },
+        [["A", "B", "C"]],
+      ),
+    ).toBe("applied");
+    expect(getState().doc.toString()).toBe(
+      "| A | B | C |\n| --- | --- | --- |\n| A | B | C |\n\n后文",
+    );
+  });
+
+  it("超出剩余列数时返回 too-wide 且不改文档（不截断数据）", () => {
+    const doc = "| A | B |\n| --- | --- |\n| 甲 | 乙 |\n\n后文";
+    const { view, getState, table } = setup(doc);
+    expect(
+      commitTableCellRange(
+        view,
+        { recordId: table.id, rowKind: "body", rowIndex: 0, colIndex: 1 },
+        [["壹", "贰"]],
+      ),
+    ).toBe("too-wide");
+    expect(getState().doc.toString()).toBe(doc);
+  });
+
+  it("内容与现值一致时不发事务", () => {
+    const doc = "| A | B |\n| --- | --- |\n| 甲 | 乙 |\n\n后文";
+    const { view, getState, table } = setup(doc);
+    expect(
+      commitTableCellRange(
+        view,
+        { recordId: table.id, rowKind: "body", rowIndex: 0, colIndex: 0 },
+        [["甲", "乙"]],
+      ),
+    ).toBe("unchanged");
+    expect(getState().doc.toString()).toBe(doc);
   });
 });

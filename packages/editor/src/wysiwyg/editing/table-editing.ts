@@ -15,6 +15,7 @@ import {
   splitTableRowCellSpans,
   splitTableRowCells,
 } from "../widgets/table/cell-text.ts";
+import { normalizeCellLineBreaks } from "../widgets/table/line-break-tags.ts";
 
 export type TableRowKind = "header" | "body";
 
@@ -250,6 +251,162 @@ export function setTableColumnAlignment(
 }
 
 /**
+ * 把矩形数据写回表格：**一次规划、一次 dispatch**。
+ *
+ * 为什么必须单事务：补行 + 改格若分成多次 dispatch，中间那次会让 range-index 记录
+ * 重建，后续变更按旧坐标写入，结果只剩“旧值 + 空行”（实测缺陷）。这里用原始行跨度
+ * 一次性规划全部变更，缺尾格的补齐按行聚合（同一行只插一次），撤销一步恢复。
+ *
+ * 列数固定：粘贴宽度超出剩余列时**不截掉数据**，返回 `"too-wide"` 让调用方整体退为
+ * 本格普通文本粘贴；绝静默覆盖邻格或丢内容。
+ *
+ * @returns `"applied"` 已写入；`"unchanged"` 无需改动；`"too-wide"` 列数不足
+ */
+export function commitTableCellRange(
+  view: EditorView,
+  start: TableCellAddress,
+  rows: readonly (readonly string[])[],
+): "applied" | "unchanged" | "too-wide" {
+  const record = view.state.field(markdownRangeIndexField).get(start.recordId);
+  const table = record?.tableBlock;
+  if (!record || !table || rows.length === 0) {
+    return "unchanged";
+  }
+  const widest = rows.reduce((max, row) => Math.max(max, row.length), 0);
+  if (start.colIndex + widest > table.columnCount) {
+    return "too-wide";
+  }
+  const state = view.state;
+  const startRowIndex = start.rowKind === "header" ? 0 : start.rowIndex + 1;
+  const existingRows = table.bodyRowRanges.length + 1; // 含表头
+  const columnCount = Math.max(table.columnCount, 1);
+
+  const changes: { readonly from: number; readonly to: number; readonly insert: string }[] = [];
+
+  rows.forEach((cells, rowOffset) => {
+    const absoluteRow = startRowIndex + rowOffset;
+    const rowRange =
+      absoluteRow === 0 ? table.headerRowRange : (table.bodyRowRanges[absoluteRow - 1] ?? null);
+    if (!rowRange) {
+      return;
+    }
+    changes.push(...planRowChanges(state, rowRange, start.colIndex, cells));
+  });
+
+  if (startRowIndex + rows.length > existingRows) {
+    const appended = planAppendedRows(
+      state,
+      table,
+      startRowIndex,
+      start.colIndex,
+      rows,
+      existingRows,
+      columnCount,
+    );
+    if (appended) {
+      changes.push(appended);
+    }
+  }
+
+  if (changes.length === 0) {
+    return "unchanged";
+  }
+  view.dispatch({
+    changes,
+    annotations: [Transaction.addToHistory.of(true), authorizeWysiwygProtectedChange.of(true)],
+    userEvent: "input.paste",
+  });
+  return "applied";
+}
+
+/** 在一行内按原始跨度规划目标列的写入（同一行多个变更合并成一次替换）。 */
+function planRowChanges(
+  state: EditorState,
+  rowRange: { readonly from: number; readonly to: number },
+  startCol: number,
+  cells: readonly string[],
+): readonly { readonly from: number; readonly to: number; readonly insert: string }[] {
+  const lineText = state.sliceDoc(rowRange.from, rowRange.to);
+  const spans = splitTableRowCellSpans(lineText);
+  const changes: { readonly from: number; readonly to: number; readonly insert: string }[] = [];
+  const missingCells: string[] = [];
+  cells.forEach((cellText, colOffset) => {
+    const colIndex = startCol + colOffset;
+    const encoded = encodeTableCellDisplay(normalizeCellLineBreaks(cellText));
+    const span = spans[colIndex];
+    if (!span) {
+      // 本行缺尾格：收集起来按行聚合补齐（只追加、不动既有写法）。
+      missingCells.push(encoded);
+      return;
+    }
+    if (span.raw !== "" && decodeTableCellSource(span.raw) === cellText) {
+      return;
+    }
+    if (span.raw === "") {
+      changes.push({
+        from: rowRange.from + span.regionFrom,
+        to: rowRange.from + span.regionTo,
+        insert: ` ${encoded} `,
+      });
+      return;
+    }
+    changes.push({ from: rowRange.from + span.from, to: rowRange.from + span.to, insert: encoded });
+  });
+
+  if (missingCells.length > 0) {
+    const trimmed = lineText.replace(/\s+$/u, "");
+    const hasTrailingPipe = trimmed.endsWith("|");
+    const insertAt = rowRange.from + trimmed.length;
+    // 已有尾管道：`| 甲 |` + ` B | C |`；无尾管道：`| 甲` + ` | B | C`。
+    const insert = hasTrailingPipe
+      ? missingCells.map((cell) => ` ${cell} |`).join("")
+      : missingCells.map((cell) => ` | ${cell}`).join("");
+    changes.push({ from: insertAt, to: insertAt, insert });
+  }
+  return changes;
+}
+
+/** 规划需要新追加的正文行（一次插入，避免多事务重建记录）。 */
+function planAppendedRows(
+  state: EditorState,
+  table: MarkdownTableBlockMetadata,
+  startRowIndex: number,
+  startCol: number,
+  rows: readonly (readonly string[])[],
+  existingRows: number,
+  columnCount: number,
+): { readonly from: number; readonly to: number; readonly insert: string } | null {
+  const newRows: string[] = [];
+  rows.forEach((cells, rowOffset) => {
+    // 只把落到既有行号之外的那些行追加进来；已有行由 planRowChanges 原地改写。
+    if (startRowIndex + rowOffset < existingRows) {
+      return;
+    }
+    const filled = Array.from({ length: columnCount }, (_, colIndex) => {
+      const offset = colIndex - startCol;
+      return offset >= 0 && offset < cells.length ? cells[offset]! : "";
+    });
+    newRows.push(serializeTableRow(filled, table.hasLeadingPipes));
+  });
+  if (newRows.length === 0) {
+    return null;
+  }
+  const lastRange = table.bodyRowRanges.at(-1) ?? table.delimiterRowRange;
+  if (!lastRange) {
+    return null;
+  }
+  const line = state.doc.lineAt(Math.min(lastRange.to, state.doc.length));
+  const needsBreak = line.to >= state.doc.length || state.sliceDoc(line.to, line.to + 1) !== "\n";
+  const insertAt = needsBreak ? line.to : line.to + 1;
+  const body = newRows.join("\n");
+  return {
+    from: insertAt,
+    to: insertAt,
+    insert: needsBreak ? `\n${body}\n` : `${body}\n`,
+  };
+}
+
+/**
  * 只重写目标单元格的源码跨度。
  *
  * 未改动的单元格、对齐、行内空白与转义写法逐字保留：绝不整行重序列化
@@ -275,7 +432,9 @@ function buildCellReplacement(
   }
   const lineText = state.sliceDoc(rowRange.from, rowRange.to);
   const spans = splitTableRowCellSpans(lineText);
-  const encoded = encodeTableCellDisplay(nextText);
+  // 展示文本里的真实换行（Shift+Enter / 粘贴多行）在表格源码里必须是 `<br>`，
+  // 尾巴保持一条物理行；已有的 `<BR />` 等写法由 normalizeCellLineBreaks 原样保留。
+  const encoded = encodeTableCellDisplay(normalizeCellLineBreaks(nextText));
   const span = spans[address.colIndex];
   // 可见内容未变 ⇒ 不发写入事务。
   //

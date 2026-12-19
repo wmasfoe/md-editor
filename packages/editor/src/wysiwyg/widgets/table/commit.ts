@@ -3,21 +3,26 @@ import type { EditorView } from "@codemirror/view";
 import { commitTableCell, type TableCellAddress } from "../../editing/table-editing.ts";
 import type { TableGridValue } from "./table-widget.ts";
 import { lastEditingCellByRecordId } from "./focus.ts";
+import { readCellEditorContent } from "./cell-dom.ts";
+import { normalizeCellLineBreaks } from "./line-break-tags.ts";
 
 /** 正在编辑的单元格地址；blur 时提交，避免 updateDOM 打断输入。 */
 export const editingCellByDom = new WeakMap<HTMLElement, TableCellAddress>();
 
 /**
  * 从 cell 编辑器抽取待提交文本（flushCellCommit 与 M4 pending 判定**共用**，防提取逻辑漂移）。
+ *
+ * 单元格内的视觉换行写成 `<br>`：表格源码必须保持一条物理行，真实换行会把表格截断。
+ * 读取走 `readCellEditorContent`（文本 + `<br>` → `甲<br>乙`），再统一规范化换行写法，
+ * 因此“点了不改”提交回来的文本与源码解码值一致，不会产生文档变更。
  */
 export function extractCellEditorText(cell: HTMLElement): string {
   const editor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor") ?? cell;
-  const clone = editor.cloneNode(true) as HTMLElement;
-  clone.querySelectorAll(".cm-md-table-widget__handle").forEach((handle) => handle.remove());
-  return (clone.innerText || clone.textContent || "")
-    .replace(/\u00a0/g, " ")
-    .replace(/\r?\n/g, " ")
-    .trim();
+  return normalizeCellLineBreaks(
+    readCellEditorContent(editor)
+      .replace(/\u00a0/g, " ")
+      .replace(/\r\n?/g, "\n"),
+  ).trim();
 }
 
 /**

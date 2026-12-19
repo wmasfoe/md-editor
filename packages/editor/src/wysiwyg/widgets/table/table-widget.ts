@@ -17,6 +17,10 @@ import {
   setTableColumnAlignment,
 } from "../../editing/table-editing.ts";
 import { openTableMenu, closeTableMenu } from "./dom.ts";
+import { setCellEditorContent } from "./cell-dom.ts";
+import { insertCellLineBreak, redoCellLineBreak, undoCellLineBreak } from "./cell-line-break.ts";
+
+import { handleCellCopy, handleCellPaste } from "./cell-clipboard.ts";
 import { buildTableWidgetSkeleton } from "./dom-build.ts";
 import {
   editingCellByDom,
@@ -57,6 +61,7 @@ interface TableWidgetListeners {
   readonly pointerup: EventListener;
   readonly pointercancel: EventListener;
   readonly copy: EventListener;
+  readonly paste: EventListener;
   readonly dragstart: EventListener;
   readonly focusin: EventListener;
   readonly focusout: EventListener;
@@ -303,32 +308,11 @@ export class TableGridWidget extends WidgetType {
       document.removeEventListener("pointercancel", pointercancel);
     };
     const copy: EventListener = (event) => {
-      const selected = [
-        ...wrapper.querySelectorAll<HTMLElement>(".cm-md-table-widget__cell--range-selected"),
-      ];
-      if (selected.length < 2) return;
-      const rows = new Map<number, Map<number, string>>();
-      for (const cell of selected) {
-        const row = cell.dataset.rowKind === "header" ? 0 : Number(cell.dataset.rowIndex) + 1;
-        const col = Number(cell.dataset.colIndex);
-        const text =
-          cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor")?.innerText ?? "";
-        const values = rows.get(row) ?? new Map<number, string>();
-        values.set(col, text);
-        rows.set(row, values);
-      }
-      const orderedRows = [...rows.entries()].toSorted(([left], [right]) => left - right);
-      const tsv = orderedRows
-        .map(([, values]) =>
-          [...values.entries()]
-            .toSorted(([left], [right]) => left - right)
-            .map(([, text]) => text)
-            .join("\t"),
-        )
-        .join("\n");
-      (event as ClipboardEvent).clipboardData?.setData("text/plain", tsv);
-      event.preventDefault();
-      event.stopPropagation();
+      handleCellCopy(event, wrapper);
+    };
+
+    const paste: EventListener = (event) => {
+      handleCellPaste(event, view, wrapper, currentValue().recordId);
     };
 
     const focusin: EventListener = (event) => {
@@ -403,6 +387,48 @@ export class TableGridWidget extends WidgetType {
       const keyEvent = event as KeyboardEvent;
       const cell = cellElementFromEvent(event);
       if (!cell) {
+        return;
+      }
+      // 单元格内撤销/重做：优先撤回我们自己的换行插入（浏览器原生历史不覆盖手插节点），
+      // 没有可撤回的换行时返回 false，交回浏览器 / CM6 原生撤销，普通文字历史不受影响。
+      const modKey = keyEvent.metaKey || keyEvent.ctrlKey;
+      if (modKey && (keyEvent.key === "z" || keyEvent.key === "Z")) {
+        const editor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor") ?? cell;
+        const handled = keyEvent.shiftKey ? redoCellLineBreak(editor) : undoCellLineBreak(editor);
+        if (handled) {
+          keyEvent.preventDefault();
+          keyEvent.stopPropagation();
+          return;
+        }
+        return;
+      }
+      if (modKey && (keyEvent.key === "y" || keyEvent.key === "Y")) {
+        const editor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor") ?? cell;
+        if (redoCellLineBreak(editor)) {
+          keyEvent.preventDefault();
+          keyEvent.stopPropagation();
+          return;
+        }
+        return;
+      }
+      if (keyEvent.key === "Enter" && keyEvent.shiftKey) {
+        // Shift+Enter：在**同一单元格内**插入视觉换行（Markdown 写成 `<br>`，
+        // 表格源码仍是一条物理行）。纯 DOM 操作、零文档变更：提交仍由既有的
+        // 失焦 / Tab / Enter / 保存 flush 路径完成，撤销栈与“未提交输入”判定不受影响。
+        // IME 组合期放行原生行为（与 Tab 分支同一三闸：真实 IME 标志、CM6 组合态、
+        // 渲染层 compositionGuardRanges）。组合期插行会打断候选上屏并让未提交文本错位。
+        const shiftComposition = view.state.field(wysiwygProjectionField, false);
+        if (
+          keyEvent.isComposing ||
+          view.composing ||
+          (shiftComposition?.compositionGuardRanges.length ?? 0) > 0
+        ) {
+          return;
+        }
+        keyEvent.preventDefault();
+        keyEvent.stopPropagation();
+        const editor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor") ?? cell;
+        insertCellLineBreak(editor);
         return;
       }
       if (keyEvent.key === "Enter") {
@@ -556,11 +582,7 @@ export class TableGridWidget extends WidgetType {
         if (address) {
           const editor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor");
           const originalText = sourceCellText(currentValue(), address);
-          if (editor) {
-            editor.textContent = originalText;
-          } else {
-            cell.textContent = originalText;
-          }
+          setCellEditorContent(editor ?? cell, originalText);
           lastEditingCellByRecordId.set(currentValue().recordId, address);
         }
         editingCellByDom.delete(wrapper);
@@ -658,6 +680,7 @@ export class TableGridWidget extends WidgetType {
 
     wrapper.addEventListener("pointerdown", pointerdown);
     wrapper.addEventListener("copy", copy);
+    wrapper.addEventListener("paste", paste);
     wrapper.addEventListener("dragstart", preventNativeTableTextDrag);
     wrapper.addEventListener("focusin", focusin);
     wrapper.addEventListener("focusout", focusout);
@@ -669,6 +692,7 @@ export class TableGridWidget extends WidgetType {
       pointerup,
       pointercancel,
       copy,
+      paste,
       dragstart: preventNativeTableTextDrag,
       focusin,
       focusout,
@@ -712,9 +736,9 @@ export class TableGridWidget extends WidgetType {
     headerCells.forEach((cell, index) => {
       const editor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor");
       if (editor && dom.ownerDocument.activeElement !== editor) {
-        editor.textContent = this.value.headerCells[index] ?? "";
+        setCellEditorContent(editor, this.value.headerCells[index] ?? "");
       } else if (!editor && dom.ownerDocument.activeElement !== cell) {
-        cell.textContent = this.value.headerCells[index] ?? "";
+        setCellEditorContent(cell as HTMLElement, this.value.headerCells[index] ?? "");
       }
     });
     bodyRows.forEach((row, rowIndex) => {
@@ -723,9 +747,9 @@ export class TableGridWidget extends WidgetType {
       cells.forEach((cell, colIndex) => {
         const editor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor");
         if (editor && dom.ownerDocument.activeElement !== editor) {
-          editor.textContent = sourceRow[colIndex] ?? "";
+          setCellEditorContent(editor, sourceRow[colIndex] ?? "");
         } else if (!editor && dom.ownerDocument.activeElement !== cell) {
-          cell.textContent = sourceRow[colIndex] ?? "";
+          setCellEditorContent(cell as HTMLElement, sourceRow[colIndex] ?? "");
         }
         const alignment = this.value.alignments[colIndex] ?? "none";
         (cell as HTMLElement).style.textAlign = alignment === "none" ? "" : alignment;
@@ -747,6 +771,7 @@ export class TableGridWidget extends WidgetType {
       dom.ownerDocument.removeEventListener("pointerup", listeners.pointerup);
       dom.ownerDocument.removeEventListener("pointercancel", listeners.pointercancel);
       dom.removeEventListener("copy", listeners.copy);
+      dom.removeEventListener("paste", listeners.paste);
       dom.removeEventListener("dragstart", listeners.dragstart);
       dom.removeEventListener("focusin", listeners.focusin);
       dom.removeEventListener("focusout", listeners.focusout);
