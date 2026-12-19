@@ -1,0 +1,247 @@
+/**
+ * @file container-exit.ts
+ * @description 引用 / 列表容器的退出规划与退出后「一次 Backspace 原位还原」。
+ *
+ * ## 退出语义（已确认口径）
+ * 当空容器行（如 `> `、`- `、`1. `、`- [ ] ` 的顶层项）按 Enter 退出为正文段落时：
+ * - 光标不能落到会被 lazy continuation 吸回的位置，而应落在一个真正的正文新段空行上；
+ * - 新段空行上方必须有空行把它与容器内容隔开（否则 Markdown 会 lazy continuation 吸回），
+ *   下方若已有内容也必须留空行隔开；
+ * - 合理复用已有空行、不改其他已有空行或后文；嵌套逐层退出由列表 outdent / 引用续行完成。
+ *
+ * 规划方式：清空当前容器行后，其自身成为容器后的第一个空行。按其后已有空行数量补齐所需
+ * 「分隔空行」（有后续内容需 3 个空行：上分隔 / 新段行 / 下分隔；文末需 2 个空行：上分隔 /
+ * 新段行），不删除任何已有空行；最后把光标放到新段行行首。
+ *
+ * ## 还原提示
+ * 退出事务同时写入最近一次退出前的逆变更与光标位置。紧接着在新的段首按一次 Backspace 时，
+ * 直接应用逆变更，无损回到「退出前容器末尾」，保留后文、已有空行及原本文末换行。
+ * 任何后续文档或选区改动都会清除该提示，因此已输入正文后不会误删用户文字。
+ */
+
+import { isolateHistory } from "@codemirror/commands";
+import {
+  EditorSelection,
+  type ChangeSpec,
+  type EditorState,
+  type Extension,
+  type Line,
+  type StateCommand,
+  StateEffect,
+  StateField,
+} from "@codemirror/state";
+import { authorizeWysiwygProtectedChange } from "../state/change-authorization.ts";
+import { isBlankDocumentLine } from "../projections/paragraph-separator-projection.ts";
+
+export interface ContainerExitRestoreHint {
+  /** 在退出后的文档坐标中撤销本次退出的变更（恢复退出前原文）。 */
+  readonly inverseChanges: readonly ChangeSpec[];
+  /** 还原时应恢复的选区（退出前容器内容行行末）。 */
+  readonly restoreSelection: EditorSelection;
+  /** 退出后光标位置，用于确认用户「立即」按了 Backspace 而未移动光标。 */
+  readonly exitCursor: number;
+}
+
+export const setContainerExitRestoreEffect = StateEffect.define<ContainerExitRestoreHint | null>();
+
+/**
+ * 标记「刚刚通过 Enter 续行创建了一个空容器行」。
+ * 仅用于判断紧随其后的退出是否属于同一组连续 Enter：若是，退出后的 Backspace 还原应去掉
+ * 这次自动续行产生的空标记行；若空标记行是文档原有内容，则保持原样还原。
+ */
+export const setContainerContinuationMarkerEffect = StateEffect.define<boolean>();
+
+export const containerContinuationMarkerField = StateField.define<boolean>({
+  create() {
+    return false;
+  },
+  update(previous, transaction) {
+    let next = previous;
+    let touched = false;
+    for (const effect of transaction.effects) {
+      if (effect.is(setContainerContinuationMarkerEffect)) {
+        next = effect.value;
+        touched = true;
+      }
+    }
+    if (touched) {
+      return next;
+    }
+    if (transaction.docChanged || transaction.selection) {
+      return false;
+    }
+    return previous;
+  },
+});
+
+export const containerExitRestoreField = StateField.define<ContainerExitRestoreHint | null>({
+  create() {
+    return null;
+  },
+  update(previous, transaction) {
+    let next = previous;
+    let touchedEffect = false;
+    for (const effect of transaction.effects) {
+      if (effect.is(setContainerExitRestoreEffect)) {
+        next = effect.value;
+        touchedEffect = true;
+      }
+    }
+    if (touchedEffect) {
+      return next;
+    }
+    // 除本次退出本身外，任何文档或选区改动都使还原提示失效。
+    if (transaction.docChanged || transaction.selection) {
+      return null;
+    }
+    return previous;
+  },
+});
+
+export interface ContainerExitPlan {
+  readonly specs: readonly ChangeSpec[];
+  readonly selection: EditorSelection;
+  readonly restore: ContainerExitRestoreHint;
+}
+
+/**
+ * 规划退出当前空容器行：清空标记文本、补齐上下分隔空行、把光标放在新段空行行首。
+ * 首行没有可分隔的上方容器内容时返回 null，由调用方退回简单清空路径。
+ */
+/** 仅由引用标记与空白组成的空引用行（如 `>`、`> `、`> >`）。 */
+function isEmptyQuoteMarkerLine(line: Line): boolean {
+  return /^[ \t]*(?:>[ \t]*)+$/u.test(line.text);
+}
+
+export function planContainerExit(
+  state: EditorState,
+  line: Line,
+  options: {
+    readonly collapseContinuationLine?: boolean;
+    /** 退出顶层引用时吸收紧邻上方的空引用行（嵌套退出一层留下的分隔行）。 */
+    readonly absorbPrecedingEmptyQuoteLines?: boolean;
+  } = {},
+): ContainerExitPlan | null {
+  const doc = state.doc;
+  if (line.number <= 1) {
+    return null;
+  }
+  let firstRemovedLineNumber = line.number;
+  if (options.absorbPrecedingEmptyQuoteLines === true) {
+    let candidate = line.number - 1;
+    while (candidate >= 1 && isEmptyQuoteMarkerLine(doc.line(candidate))) {
+      firstRemovedLineNumber = candidate;
+      candidate -= 1;
+    }
+  }
+  const previousLineNumber = firstRemovedLineNumber - 1;
+  if (previousLineNumber < 1) {
+    return null;
+  }
+  const previousLine = doc.line(previousLineNumber);
+  const removeStart = doc.line(firstRemovedLineNumber).from;
+  let followingBlankLineCount = 0;
+  let probeLineNumber = line.number + 1;
+  while (probeLineNumber <= doc.lines && isBlankDocumentLine(doc.line(probeLineNumber))) {
+    followingBlankLineCount += 1;
+    probeLineNumber += 1;
+  }
+  const hasNextContent = probeLineNumber <= doc.lines;
+  // 清空当前行后，它自身成为容器后的第一个空行。
+  const postClearBlankLineCount = 1 + followingBlankLineCount;
+  // 统一用「一个换行」替换空容器行（及其上方吸收的空引用行）：既清掉容器标记，又把该行
+  // 变成新段上方的分隔空行；既有空行/末尾换行全部留在新段行之后。
+  const specs: ChangeSpec[] = [{ from: removeStart, to: line.to, insert: "\n" }];
+  if (hasNextContent) {
+    // 替换后再补下分隔空行，使「上分隔 / 新段行 / 下分隔」三行齐全且不删除已有空行。
+    const afterReplaceBlankLineCount = postClearBlankLineCount + 1;
+    const missingBlankLines = Math.max(0, 3 - afterReplaceBlankLineCount);
+    if (missingBlankLines > 0) {
+      const insertAt = doc.line(probeLineNumber).from;
+      specs.push({ from: insertAt, to: insertAt, insert: "\n".repeat(missingBlankLines) });
+    }
+  }
+  const cursorLineNumber = previousLine.number + 2;
+  const changes = state.changes(specs);
+  const newDoc = changes.apply(doc);
+  const cursorLine = newDoc.line(Math.max(1, Math.min(cursorLineNumber, newDoc.lines)));
+  const selection = EditorSelection.single(cursorLine.from);
+
+  // 还原目标：默认回到退出前文档（可能保留原有空容器标记行）；
+  // 若空容器行是紧邻上一步 Enter 续行刚创建的，则一并去掉该自动续行，回到最初容器末尾。
+  const restoreTargetDoc = options.collapseContinuationLine
+    ? state.changes([{ from: previousLine.to, to: line.to, insert: "" }]).apply(doc)
+    : doc;
+  const exitText = newDoc.toString();
+  const restoreText = restoreTargetDoc.toString();
+  let commonPrefix = 0;
+  while (
+    commonPrefix < exitText.length &&
+    commonPrefix < restoreText.length &&
+    exitText.charCodeAt(commonPrefix) === restoreText.charCodeAt(commonPrefix)
+  ) {
+    commonPrefix += 1;
+  }
+  let commonSuffix = 0;
+  while (
+    commonPrefix + commonSuffix < exitText.length &&
+    commonPrefix + commonSuffix < restoreText.length &&
+    exitText.charCodeAt(exitText.length - 1 - commonSuffix) ===
+      restoreText.charCodeAt(restoreText.length - 1 - commonSuffix)
+  ) {
+    commonSuffix += 1;
+  }
+  const restoreChanges: ChangeSpec[] =
+    commonPrefix === exitText.length && commonPrefix === restoreText.length
+      ? []
+      : [
+          {
+            from: commonPrefix,
+            to: exitText.length - commonSuffix,
+            insert: restoreText.slice(commonPrefix, restoreText.length - commonSuffix),
+          },
+        ];
+  const restore: ContainerExitRestoreHint = {
+    inverseChanges: restoreChanges,
+    restoreSelection: EditorSelection.single(previousLine.to),
+    exitCursor: selection.main.head,
+  };
+  return { specs, selection, restore };
+}
+
+/** 退出后立即按一次 Backspace：无损回到退出前容器末尾。 */
+export const restoreContainerExitBackward: StateCommand = ({ state, dispatch }) => {
+  const hint = state.field(containerExitRestoreField, false) ?? null;
+  if (!hint) {
+    return false;
+  }
+  const selection = state.selection;
+  if (selection.ranges.length !== 1) {
+    return false;
+  }
+  const range = selection.main;
+  if (!range.empty || range.head !== hint.exitCursor) {
+    return false;
+  }
+  dispatch(
+    state.update({
+      changes: hint.inverseChanges as ChangeSpec[],
+      selection: hint.restoreSelection,
+      scrollIntoView: true,
+      userEvent: "delete.backward",
+      effects: setContainerExitRestoreEffect.of(null),
+      annotations: [authorizeWysiwygProtectedChange.of(true), isolateHistory.of("full")],
+    }),
+  );
+  return true;
+};
+
+/** 投影扩展入口：挂载最近一次容器退出还原提示字段。 */
+export function createContainerExitRestoreExtension(): Extension {
+  return [containerExitRestoreField, containerContinuationMarkerField];
+}
+
+/** 测试/诊断：读取当前是否持有可用的容器退出还原提示。 */
+export function inspectContainerExitRestore(state: EditorState): ContainerExitRestoreHint | null {
+  return state.field(containerExitRestoreField, false) ?? null;
+}

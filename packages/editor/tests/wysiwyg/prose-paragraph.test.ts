@@ -27,6 +27,11 @@ import {
   inspectParagraphSeparators,
   paragraphSeparatorField,
 } from "../../src/wysiwyg/projections/paragraph-separator-projection.ts";
+import {
+  containerContinuationMarkerField,
+  containerExitRestoreField,
+} from "../../src/wysiwyg/editing/container-exit.ts";
+import { proseSplitStateField } from "../../src/wysiwyg/editing/prose-split.ts";
 
 interface CommandResult {
   readonly handled: boolean;
@@ -54,7 +59,10 @@ function createState(
       codeBlockLineNumbersField,
       configureWysiwygProjectionFeatures(["blocks"]),
       wysiwygProjectionField,
+      proseSplitStateField,
       paragraphSeparatorField,
+      containerExitRestoreField,
+      containerContinuationMarkerField,
       wysiwygChangeProtection,
     ],
   });
@@ -164,6 +172,46 @@ describe("正文 Enter 分段（空行分段）", () => {
   it("源码模式不产生正文分段", () => {
     const state = createState("甲", EditorSelection.cursor(1), "source");
     expect(runCommand(state, proseEnterCommand())).toMatchObject({ handled: false, state });
+  });
+
+  it("末尾已有后文时段首空行与新段空行都按段落边界投影，且两段分隔行都压 0.8", () => {
+    const state = createState("甲\n\n丙", EditorSelection.cursor(1));
+    const afterEnter = runCommand(state, proseEnterCommand()).state;
+    expect(afterEnter.doc.toString()).toBe("甲\n\n\n\n丙");
+    expect(afterEnter.selection.main.head).toBe(3);
+    expect(inspectParagraphSeparators(afterEnter)).toEqual([
+      afterEnter.doc.line(2).from,
+      afterEnter.doc.line(4).from,
+    ]);
+
+    const typed = afterEnter.update({
+      changes: { from: 3, insert: "乙" },
+      selection: EditorSelection.cursor(4),
+      userEvent: "input.type",
+    }).state;
+    expect(typed.doc.toString()).toBe("甲\n\n乙\n\n丙");
+    expect(inspectParagraphSeparators(typed)).toEqual([
+      typed.doc.line(2).from,
+      typed.doc.line(4).from,
+    ]);
+  });
+
+  it("末尾已有后文时 Enter 后立即 Backspace 原位还原；已输入正文后不误还原", () => {
+    const state = createState("甲\n\n丙", EditorSelection.cursor(1));
+    const afterEnter = runCommand(state, proseEnterCommand()).state;
+    const restored = runCommand(afterEnter, deleteMarkdownMarkupBackward);
+    expect(restored).toMatchObject({ handled: true, transactionCount: 1 });
+    expect(restored.state.doc.toString()).toBe("甲\n\n丙");
+    expect(restored.state.selection.main.head).toBe(1);
+
+    const typed = afterEnter.update({
+      changes: { from: 3, insert: "乙" },
+      selection: EditorSelection.cursor(4),
+      userEvent: "input.type",
+    }).state;
+    const structuredBackspace = runCommand(typed, deleteMarkdownMarkupBackward);
+    expect(structuredBackspace.handled).toBe(false);
+    expect(structuredBackspace.state.doc.toString()).toBe("甲\n\n乙\n\n丙");
   });
 
   it("既有 continueMarkdownMarkup 仍可用且正文 Enter 命令独立工作", () => {

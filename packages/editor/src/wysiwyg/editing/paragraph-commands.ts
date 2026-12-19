@@ -14,7 +14,8 @@
  * 历史栈整体撤销/重做。
  */
 
-import { EditorSelection, type StateCommand } from "@codemirror/state";
+import { isolateHistory } from "@codemirror/commands";
+import { type ChangeSpec, EditorSelection, type StateCommand } from "@codemirror/state";
 import { editorModeField } from "../../mode.ts";
 import { authorizeWysiwygProtectedChange } from "../state/change-authorization.ts";
 import {
@@ -25,6 +26,11 @@ import {
   separatorLineAfterParagraphEnd,
   separatorLineBeforeParagraphStart,
 } from "../projections/paragraph-separator-projection.ts";
+import {
+  proseSplitStateField,
+  setProseSplitStateEffect,
+  type ProseSplitRestoreHint,
+} from "./prose-split.ts";
 
 function isWysiwygMode(state: Parameters<StateCommand>[0]["state"]): boolean {
   return state.field(editorModeField, false) === "wysiwyg";
@@ -100,11 +106,70 @@ export const insertProseParagraphBreak: StateCommand = ({ state, dispatch }) => 
   if (byRange.changes.empty) {
     return false;
   }
+  // 记录「刚刚分出的新段空行」及立即还原提示：投影按新段首行对待这些空行以稳定
+  // 首字符输入前后的 1.8 倍基线位置；紧随其后的 Backspace 则一次性原位还原。
+  const newDoc = byRange.changes.apply(state.doc);
+  const freshParagraphStarts: number[] = [];
+  for (const range of byRange.selection.ranges) {
+    const line = newDoc.lineAt(Math.max(0, Math.min(range.head, newDoc.length)));
+    if (isBlankDocumentLine(line)) {
+      freshParagraphStarts.push(line.from);
+    }
+  }
+  const inverseChanges: ChangeSpec[] = [];
+  byRange.changes.iterChanges((fromA, toA, fromB, toB) => {
+    inverseChanges.push({
+      from: fromB,
+      to: toB,
+      insert: state.doc.sliceString(fromA, toA),
+    });
+  });
+  const restore: ProseSplitRestoreHint = {
+    inverseChanges,
+    restoreSelection: state.selection,
+    exitCursor: byRange.selection.main.head,
+  };
   dispatch(
-    state.update(byRange, {
+    state.update({
+      changes: byRange.changes,
+      selection: byRange.selection,
       scrollIntoView: true,
       userEvent: "input",
-      annotations: authorizeWysiwygProtectedChange.of(true),
+      effects: setProseSplitStateEffect.of({
+        freshParagraphStarts: Object.freeze(freshParagraphStarts),
+        restore,
+      }),
+      annotations: [authorizeWysiwygProtectedChange.of(true), isolateHistory.of("full")],
+    }),
+  );
+  return true;
+};
+
+/**
+ * 正文 Enter 分段后的立即 Backspace：一次事务原位还原到分段前的文档与选区。
+ * 仅当用户尚未移动光标/未做任何改动（提示仍有效）时生效，因此不会误删已输入文字。
+ */
+export const restoreProseSplitBackward: StateCommand = ({ state, dispatch }) => {
+  const hint = state.field(proseSplitStateField, false)?.restore ?? null;
+  if (!hint) {
+    return false;
+  }
+  const selection = state.selection;
+  if (selection.ranges.length !== 1) {
+    return false;
+  }
+  const range = selection.main;
+  if (!range.empty || range.head !== hint.exitCursor) {
+    return false;
+  }
+  dispatch(
+    state.update({
+      changes: hint.inverseChanges as ChangeSpec[],
+      selection: hint.restoreSelection,
+      scrollIntoView: true,
+      userEvent: "delete.backward",
+      effects: setProseSplitStateEffect.of(null),
+      annotations: [authorizeWysiwygProtectedChange.of(true), isolateHistory.of("full")],
     }),
   );
   return true;
@@ -149,7 +214,7 @@ export const deleteProseParagraphSeparatorBackward: StateCommand = ({ state, dis
         selection: EditorSelection.cursor(head - 1),
         scrollIntoView: true,
         userEvent: "delete.backward",
-        annotations: authorizeWysiwygProtectedChange.of(true),
+        annotations: [authorizeWysiwygProtectedChange.of(true), isolateHistory.of("full")],
       }),
     );
     return true;
@@ -162,7 +227,7 @@ export const deleteProseParagraphSeparatorBackward: StateCommand = ({ state, dis
       selection: EditorSelection.cursor(previousLineEnd),
       scrollIntoView: true,
       userEvent: "delete.backward",
-      annotations: authorizeWysiwygProtectedChange.of(true),
+      annotations: [authorizeWysiwygProtectedChange.of(true), isolateHistory.of("full")],
     }),
   );
   return true;
@@ -202,7 +267,7 @@ export const deleteProseParagraphSeparatorForward: StateCommand = ({ state, disp
         selection: EditorSelection.cursor(line.to),
         scrollIntoView: true,
         userEvent: "delete.forward",
-        annotations: authorizeWysiwygProtectedChange.of(true),
+        annotations: [authorizeWysiwygProtectedChange.of(true), isolateHistory.of("full")],
       }),
     );
     return true;
@@ -215,7 +280,7 @@ export const deleteProseParagraphSeparatorForward: StateCommand = ({ state, disp
       selection: EditorSelection.cursor(line.to),
       scrollIntoView: true,
       userEvent: "delete.forward",
-      annotations: authorizeWysiwygProtectedChange.of(true),
+      annotations: [authorizeWysiwygProtectedChange.of(true), isolateHistory.of("full")],
     }),
   );
   return true;

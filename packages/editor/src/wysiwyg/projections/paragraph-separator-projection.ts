@@ -30,6 +30,7 @@ import { Decoration, EditorView, type DecorationSet } from "@codemirror/view";
 import { markdownRangeIndexField } from "../../markdown/range-index.ts";
 import { isPlainTextInput } from "../input/plain-text-input.ts";
 import { editorModeField } from "../../mode.ts";
+import { freshProseParagraphStarts, proseSplitStateField } from "../editing/prose-split.ts";
 
 /** 分隔空行行装饰 class；具体高度由编辑器样式表按主题行高 × 0.8 渲染。 */
 export const PARAGRAPH_SEPARATOR_CLASS = "cm-md-prose-paragraph-separator";
@@ -93,6 +94,23 @@ export function isProseParagraphLine(state: EditorState, line: Line): boolean {
 }
 
 /**
+ * 刚由正文 Enter 产生、尚未输入文字的新段空行：投影时按「新段首行」对待
+ * （不是分隔空行），使输入首字前后都保持 1.8 倍基线距离。
+ */
+function isFreshParagraphAnchor(freshStarts: ReadonlySet<number>, line: Line): boolean {
+  return isBlankDocumentLine(line) && freshStarts.has(line.from);
+}
+
+/** 段落锚点：正文内容行或刚分出的新段空行。 */
+function isParagraphAnchorLine(
+  state: EditorState,
+  line: Line,
+  freshStarts: ReadonlySet<number>,
+): boolean {
+  return isProseParagraphLine(state, line) || isFreshParagraphAnchor(freshStarts, line);
+}
+
+/**
  * 行尾是否带显式硬换行标记（未转义的反斜杠，或至少两个 ASCII 行尾空格）。
  * 这类换行由硬换行路径优先接管；正文分段命令必须让出该路径。
  */
@@ -122,9 +140,14 @@ export function separatorLineBeforeParagraphStart(
   if (paragraphLineNumber < 2 || paragraphLineNumber > doc.lines) {
     return null;
   }
+  const freshStarts = freshProseParagraphStarts(state);
   const paragraphLine = doc.line(paragraphLineNumber);
   const pendingEmptyLine = paragraphLineNumber === doc.lines && isBlankDocumentLine(paragraphLine);
-  if (!pendingEmptyLine && !isProseParagraphLine(state, paragraphLine)) {
+  if (
+    !pendingEmptyLine &&
+    !isProseParagraphLine(state, paragraphLine) &&
+    !isFreshParagraphAnchor(freshStarts, paragraphLine)
+  ) {
     return null;
   }
   const separatorLineNumber = paragraphLineNumber - 1;
@@ -133,13 +156,17 @@ export function separatorLineBeforeParagraphStart(
     return null;
   }
   let previousLineNumber = separatorLineNumber - 1;
-  while (previousLineNumber >= 1 && isBlankDocumentLine(doc.line(previousLineNumber))) {
+  while (previousLineNumber >= 1) {
+    const previousLine = doc.line(previousLineNumber);
+    if (!isBlankDocumentLine(previousLine) || freshStarts.has(previousLine.from)) {
+      break;
+    }
     previousLineNumber -= 1;
   }
   if (previousLineNumber < 1) {
     return null;
   }
-  if (!isProseParagraphLine(state, doc.line(previousLineNumber))) {
+  if (!isParagraphAnchorLine(state, doc.line(previousLineNumber), freshStarts)) {
     return null;
   }
   return separatorLineNumber;
@@ -158,19 +185,22 @@ export function separatorLineAfterParagraphEnd(
   if (paragraphLineNumber < 1 || paragraphLineNumber >= doc.lines) {
     return null;
   }
+  const freshStarts = freshProseParagraphStarts(state);
   const paragraphLine = doc.line(paragraphLineNumber);
-  if (!isProseParagraphLine(state, paragraphLine)) {
+  if (!isParagraphAnchorLine(state, paragraphLine, freshStarts)) {
     return null;
   }
   const firstBlankLineNumber = paragraphLineNumber + 1;
-  if (!isBlankDocumentLine(doc.line(firstBlankLineNumber))) {
+  const firstBlankLine = doc.line(firstBlankLineNumber);
+  if (!isBlankDocumentLine(firstBlankLine) || freshStarts.has(firstBlankLine.from)) {
     return null;
   }
   let lastBlankLineNumber = firstBlankLineNumber;
-  while (
-    lastBlankLineNumber + 1 <= doc.lines &&
-    isBlankDocumentLine(doc.line(lastBlankLineNumber + 1))
-  ) {
+  while (lastBlankLineNumber + 1 <= doc.lines) {
+    const candidate = doc.line(lastBlankLineNumber + 1);
+    if (!isBlankDocumentLine(candidate) || freshStarts.has(candidate.from)) {
+      break;
+    }
     lastBlankLineNumber += 1;
   }
   if (lastBlankLineNumber === doc.lines) {
@@ -179,7 +209,7 @@ export function separatorLineAfterParagraphEnd(
     return separatorLineNumber >= firstBlankLineNumber ? separatorLineNumber : null;
   }
   const nextLine = doc.line(lastBlankLineNumber + 1);
-  if (!isProseParagraphLine(state, nextLine)) {
+  if (!isParagraphAnchorLine(state, nextLine, freshStarts)) {
     return null;
   }
   return lastBlankLineNumber;
@@ -188,23 +218,30 @@ export function separatorLineAfterParagraphEnd(
 /** 收集当前文档全部结构分隔空行行号（升序）。 */
 export function findStructuralParagraphSeparators(state: EditorState): readonly number[] {
   const doc = state.doc;
+  const freshStarts = freshProseParagraphStarts(state);
   const separators: number[] = [];
   let lineNumber = 1;
   while (lineNumber <= doc.lines) {
-    if (!isBlankDocumentLine(doc.line(lineNumber))) {
+    const currentLine = doc.line(lineNumber);
+    // 新段空行是「正在输入的段落首行」，不参与分隔空行段。
+    if (!isBlankDocumentLine(currentLine) || freshStarts.has(currentLine.from)) {
       lineNumber += 1;
       continue;
     }
-    // 找到连续空行段 [start, end]
+    // 找到连续空行段 [start, end]（遇到新段空行即断开）
     const blankStart = lineNumber;
     let blankEnd = lineNumber;
-    while (blankEnd + 1 <= doc.lines && isBlankDocumentLine(doc.line(blankEnd + 1))) {
+    while (blankEnd + 1 <= doc.lines) {
+      const candidate = doc.line(blankEnd + 1);
+      if (!isBlankDocumentLine(candidate) || freshStarts.has(candidate.from)) {
+        break;
+      }
       blankEnd += 1;
     }
     let separatorLineNumber: number | null = null;
     if (blankEnd < doc.lines) {
       const nextLine = doc.line(blankEnd + 1);
-      if (isProseParagraphLine(state, nextLine)) {
+      if (isParagraphAnchorLine(state, nextLine, freshStarts)) {
         separatorLineNumber = blankEnd;
       }
     } else if (blankEnd - 1 >= blankStart) {
@@ -215,7 +252,7 @@ export function findStructuralParagraphSeparators(state: EditorState): readonly 
       const previousContentLineNumber = blankStart - 1;
       if (
         previousContentLineNumber >= 1 &&
-        isProseParagraphLine(state, doc.line(previousContentLineNumber))
+        isParagraphAnchorLine(state, doc.line(previousContentLineNumber), freshStarts)
       ) {
         separators.push(separatorLineNumber);
       }
@@ -314,6 +351,12 @@ function plainTextInsertPreservesSeparators(transaction: Transaction): boolean {
     !transaction.docChanged ||
     transaction.isUserEvent("undo") ||
     transaction.isUserEvent("redo")
+  ) {
+    return false;
+  }
+  if (
+    (transaction.startState.field(proseSplitStateField, false)?.freshParagraphStarts.length ?? 0) >
+    0
   ) {
     return false;
   }

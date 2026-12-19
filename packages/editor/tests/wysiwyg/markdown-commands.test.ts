@@ -428,7 +428,8 @@ describe("renderer-owned Markdown structured commands", () => {
       const head = doc.indexOf("- \n") + 2; // 空列表项末尾
       const result = runFallback(doc, head);
       expect(result.handled).toBe(true);
-      expect(result.doc).toBe("- 甲\n\n");
+      // 退出到正文新段：保留原有文末换行，并生成上分隔空行 + 新段空行。
+      expect(result.doc).toBe("- 甲\n\n\n");
     });
 
     it("光标在空任务项行末 Enter 清除 marker 退出列表", () => {
@@ -436,7 +437,7 @@ describe("renderer-owned Markdown structured commands", () => {
       const head = doc.indexOf("- [ ] \n") + 6; // 空任务项末尾
       const result = runFallback(doc, head);
       expect(result.handled).toBe(true);
-      expect(result.doc).toBe("- [ ] 甲\n\n");
+      expect(result.doc).toBe("- [ ] 甲\n\n\n");
     });
 
     it("光标在带缩进的空列表项行末 Enter 缩进降级", () => {
