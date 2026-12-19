@@ -9,55 +9,21 @@
  * - 末尾换行额外补一个受控填充 `<br>` 撑出新行行盒（见 `cell-dom.ts`）；
  * - 光标位置由 DOM Range 精确设置到新行行首，浏览器随后键入的字符落在新行。
  *
- * ## 为什么需要自己的撤销栈
+ * ## 撤销由谁负责
  *
- * 单元格是 `contenteditable`，浏览器的原生撤销历史在 Chromium / WebKit 上都不覆盖
- * 我们手动插入的节点（实测：Shift+Enter 后 Cmd+Z 不会撤回换行，反而把光标处的文字删掉），
- * 而文档级 CM6 历史只记录已提交的源码。因此这里维护一份**按单元格**的换行撤销栈：
- *
- * - 每次插入换行压入一条“换行元素 + 填充元素”记录；
- * - Cmd/Ctrl+Z 优先撤回最近一次未提交的换行，没有可撤回换行时返回 false，
- *   交回浏览器/CM6 原生撤销；
- * - Cmd/Ctrl+Shift+Z（及 Ctrl+Y）重做。
- *
- * 只覆盖本模块自己的操作，普通文字输入的历史完全不动。
+ * 换行插入、文字输入、退格/删除、替换都进入 `cell-history.ts` 的**单一**按单元格
+ * 逻辑历史（以逻辑内容 + 光标/选区为准）。本模块只做 DOM 插入，不持有任何撤销栈，
+ * 避免出现“换行历史”和“文字历史”两套并行顺序。
  */
 import { createLineBoxFiller, isLineBoxFiller } from "./cell-dom.ts";
 
 const NODE_TEXT = 3;
 const NODE_ELEMENT = 1;
 
-/** 单次换行插入的可撤回记录。 */
-interface BreakInsertion {
-  readonly br: Element;
-  readonly filler: Element | null;
-}
-
-const insertionHistoryByEditor = new WeakMap<HTMLElement, BreakInsertion[]>();
-const redoHistoryByEditor = new WeakMap<HTMLElement, BreakInsertion[]>();
-
 function removeNode(target: Node | null): void {
   if (target?.parentNode) {
     target.parentNode.removeChild(target);
   }
-}
-
-function historyFor(editor: HTMLElement): BreakInsertion[] {
-  let history = insertionHistoryByEditor.get(editor);
-  if (!history) {
-    history = [];
-    insertionHistoryByEditor.set(editor, history);
-  }
-  return history;
-}
-
-function redoFor(editor: HTMLElement): BreakInsertion[] {
-  let redo = redoHistoryByEditor.get(editor);
-  if (!redo) {
-    redo = [];
-    redoHistoryByEditor.set(editor, redo);
-  }
-  return redo;
 }
 
 /** 光标在编辑区内的位置：容器节点 + 偏移。 */
@@ -173,66 +139,12 @@ export function insertCellLineBreak(editor: HTMLElement): boolean {
   insertRange.collapse(true);
   insertRange.insertNode(br);
 
-  let filler: Element | null = null;
   if (atEnd) {
     // 末尾换行：补填充 <br> 撑出新行行盒（读取时被跳过）。
-    filler = createLineBoxFiller(document);
+    const filler = createLineBoxFiller(document);
     br.after(filler);
   }
   // 新行行首：语义 `<br>` 之后（光标位于填充 `<br>` 之前，键入落在新行）。
   writeCaretAfter(editor, br);
-
-  redoFor(editor).length = 0;
-  historyFor(editor).push({ br, filler });
-  return true;
-}
-
-/** 撤回最近一次未提交的换行插入。 */
-export function undoCellLineBreak(editor: HTMLElement): boolean {
-  const history = historyFor(editor);
-  const entry = history.pop();
-  if (!entry) {
-    return false;
-  }
-  removeNode(entry.filler);
-  removeNode(entry.br);
-  redoFor(editor).push(entry);
-  const document = editor.ownerDocument;
-  const selection = document.defaultView?.getSelection?.() ?? null;
-  if (selection) {
-    const caret = document.createRange();
-    caret.selectNodeContents(editor);
-    caret.collapse(false);
-    selection.removeAllRanges();
-    selection.addRange(caret);
-  }
-  return true;
-}
-
-/** 重做最近一次被撤回的换行插入。 */
-export function redoCellLineBreak(editor: HTMLElement): boolean {
-  const redo = redoFor(editor);
-  const entry = redo.pop();
-  if (!entry) {
-    return false;
-  }
-  const document = editor.ownerDocument;
-  const append = document.createRange();
-  append.selectNodeContents(editor);
-  append.collapse(false);
-  // 若内容已有末尾填充 `<br>`，复用它的位置插入语义 `<br>` 与新的填充。
-  const last = editor.lastChild;
-  if (last && isLineBoxFiller(last)) {
-    removeNode(last);
-  }
-  const br = document.createElement("br");
-  append.insertNode(br);
-  const filler = createLineBoxFiller(document);
-  br.after(filler);
-  writeCaretAfter(editor, br);
-
-  // 记录本次重做，后续撤销仍能撤回它。
-  historyFor(editor).push({ br, filler });
-  void entry;
   return true;
 }

@@ -200,16 +200,19 @@ describe("单元格内 Shift+Enter 换行与撤销", () => {
   });
 
   it("撤销撤回换行、重做恢复换行", async () => {
-    const { insertCellLineBreak, redoCellLineBreak, undoCellLineBreak } =
+    const { insertCellLineBreak } =
       await import("../../src/wysiwyg/widgets/table/cell-line-break.ts");
+    const { applyCellHistoryEdit, undoCellHistory, redoCellHistory, prepareCellHistory } =
+      await import("../../src/wysiwyg/widgets/table/cell-history.ts");
     const editor = makeFocusedEditor("甲");
     placeCaretAtEnd(editor);
-    expect(insertCellLineBreak(editor)).toBe(true);
+    prepareCellHistory(editor);
+    expect(applyCellHistoryEdit(editor, "break", () => insertCellLineBreak(editor))).toBe(true);
     expect(readCellEditorContent(editor)).toBe("甲<br>");
-    expect(undoCellLineBreak(editor)).toBe(true);
+    expect(undoCellHistory(editor)).toBe(true);
     expect(readCellEditorContent(editor)).toBe("甲");
-    expect(undoCellLineBreak(editor)).toBe(false);
-    expect(redoCellLineBreak(editor)).toBe(true);
+    expect(undoCellHistory(editor)).toBe(false);
+    expect(redoCellHistory(editor)).toBe(true);
     expect(readCellEditorContent(editor)).toBe("甲<br>");
     editor.remove();
   });

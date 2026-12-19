@@ -18,6 +18,7 @@ import { commitTableCellRange, type TableCellAddress } from "../../editing/table
 import { readCellEditorContent, setCellEditorContent } from "./cell-dom.ts";
 import { CELL_RANGE_MIME, parseCellRangeTsv, serializeCellRangeTsv } from "./cell-range-tsv.ts";
 import { normalizeCellLineBreaks, splitCellVisualLines } from "./line-break-tags.ts";
+import { resetCellHistory } from "./cell-history.ts";
 import { addressFromCell, editingCellByDom } from "./commit.ts";
 import { cellElementFromEvent } from "./focus.ts";
 
@@ -111,6 +112,7 @@ export function handleCellPaste(
     const pastedFirst = range[0]?.[0];
     if (pastedFirst !== undefined) {
       setCellEditorContent(anchorEditor, normalizeCellLineBreaks(pastedFirst));
+      resetCellHistory(anchorEditor);
     }
     editingCellByDom.delete(wrapper);
   }

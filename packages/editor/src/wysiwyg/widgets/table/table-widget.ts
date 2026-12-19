@@ -18,7 +18,14 @@ import {
 } from "../../editing/table-editing.ts";
 import { openTableMenu, closeTableMenu } from "./dom.ts";
 import { setCellEditorContent } from "./cell-dom.ts";
-import { insertCellLineBreak, redoCellLineBreak, undoCellLineBreak } from "./cell-line-break.ts";
+import { insertCellLineBreak } from "./cell-line-break.ts";
+import {
+  applyCellHistoryEdit,
+  attachCellHistoryListeners,
+  handleCellHistoryKeydown,
+  prepareCellHistory,
+  resetCellHistory,
+} from "./cell-history.ts";
 
 import { handleCellCopy, handleCellPaste } from "./cell-clipboard.ts";
 import { buildTableWidgetSkeleton } from "./dom-build.ts";
@@ -66,6 +73,7 @@ interface TableWidgetListeners {
   readonly focusin: EventListener;
   readonly focusout: EventListener;
   readonly keydown: EventListener;
+  readonly stopCellHistory: () => void;
   readonly actionClick: EventListener;
   readonly documentClick: EventListener;
 }
@@ -340,6 +348,8 @@ export class TableGridWidget extends WidgetType {
       if (!focusedEditor) {
         return;
       }
+      // 建立该单元格的单一撤销历史基准（内容 + 光标位置）。
+      prepareCellHistory(focusedEditor as HTMLElement);
       // IME/组合期不得搬动编辑器状态：会打断单元格内的组合与会话内 DOM 光标
       //（CI 实测 E19「组合期 Tab 不跳出」因此失败，本地因时序巧合未复现）。
       const projection = view.state.field(wysiwygProjectionField, false);
@@ -368,6 +378,11 @@ export class TableGridWidget extends WidgetType {
         return;
       }
       cell.classList.remove("cm-md-table-widget__cell--editing");
+      const leavingEditor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor");
+      if (leavingEditor) {
+        // 结束本次编辑会话：离焦提交后的撤销属于文档级 CM6 历史，不再保留未提交历史。
+        resetCellHistory(leavingEditor);
+      }
       // 仅在**确有未提交输入**时回写源码：
       // 1. 无输入变化的焦点转移（如注入 AI 建议时的 `view.focus()`）不应产生文档变更；
       // 2. 否则 `buildCellReplacement` 会把 padded 行整行重序列化（零文本变更契约被破坏），
@@ -389,26 +404,15 @@ export class TableGridWidget extends WidgetType {
       if (!cell) {
         return;
       }
-      // 单元格内撤销/重做：优先撤回我们自己的换行插入（浏览器原生历史不覆盖手插节点），
-      // 没有可撤回的换行时返回 false，交回浏览器 / CM6 原生撤销，普通文字历史不受影响。
-      const modKey = keyEvent.metaKey || keyEvent.ctrlKey;
-      if (modKey && (keyEvent.key === "z" || keyEvent.key === "Z")) {
-        const editor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor") ?? cell;
-        const handled = keyEvent.shiftKey ? redoCellLineBreak(editor) : undoCellLineBreak(editor);
-        if (handled) {
-          keyEvent.preventDefault();
-          keyEvent.stopPropagation();
-          return;
-        }
-        return;
-      }
-      if (modKey && (keyEvent.key === "y" || keyEvent.key === "Y")) {
-        const editor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor") ?? cell;
-        if (redoCellLineBreak(editor)) {
-          keyEvent.preventDefault();
-          keyEvent.stopPropagation();
-          return;
-        }
+      // 单元格内撤销/重做：统一走按单元格的逻辑内容历史（换行与文字同一时间顺序）。
+      // composing 时放行浏览器（IME 自行处理）；否则总是接管并阻止冒泡，避免第二套原生顺序。
+      const undoProjection = view.state.field(wysiwygProjectionField, false);
+      const composingForUndo =
+        keyEvent.isComposing ||
+        view.composing ||
+        (undoProjection?.compositionGuardRanges.length ?? 0) > 0;
+      const undoCell = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor") ?? cell;
+      if (handleCellHistoryKeydown(keyEvent, undoCell, composingForUndo)) {
         return;
       }
       if (keyEvent.key === "Enter" && keyEvent.shiftKey) {
@@ -428,7 +432,8 @@ export class TableGridWidget extends WidgetType {
         keyEvent.preventDefault();
         keyEvent.stopPropagation();
         const editor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor") ?? cell;
-        insertCellLineBreak(editor);
+        // 换行插入作为独立撤销步骤进入该单元格的统一历史。
+        applyCellHistoryEdit(editor, "break", () => insertCellLineBreak(editor));
         return;
       }
       if (keyEvent.key === "Enter") {
@@ -583,6 +588,7 @@ export class TableGridWidget extends WidgetType {
           const editor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor");
           const originalText = sourceCellText(currentValue(), address);
           setCellEditorContent(editor ?? cell, originalText);
+          resetCellHistory(editor ?? cell);
           lastEditingCellByRecordId.set(currentValue().recordId, address);
         }
         editingCellByDom.delete(wrapper);
@@ -685,6 +691,7 @@ export class TableGridWidget extends WidgetType {
     wrapper.addEventListener("focusin", focusin);
     wrapper.addEventListener("focusout", focusout);
     wrapper.addEventListener("keydown", keydown);
+    const stopCellHistory = attachCellHistoryListeners(wrapper);
     wrapper.addEventListener("click", actionClick);
     listenersByDom.set(wrapper, {
       pointerdown,
@@ -697,6 +704,7 @@ export class TableGridWidget extends WidgetType {
       focusin,
       focusout,
       keydown,
+      stopCellHistory,
       actionClick,
       documentClick,
     });
@@ -737,8 +745,10 @@ export class TableGridWidget extends WidgetType {
       const editor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor");
       if (editor && dom.ownerDocument.activeElement !== editor) {
         setCellEditorContent(editor, this.value.headerCells[index] ?? "");
+        resetCellHistory(editor);
       } else if (!editor && dom.ownerDocument.activeElement !== cell) {
         setCellEditorContent(cell as HTMLElement, this.value.headerCells[index] ?? "");
+        resetCellHistory(cell as HTMLElement);
       }
     });
     bodyRows.forEach((row, rowIndex) => {
@@ -748,8 +758,10 @@ export class TableGridWidget extends WidgetType {
         const editor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor");
         if (editor && dom.ownerDocument.activeElement !== editor) {
           setCellEditorContent(editor, sourceRow[colIndex] ?? "");
+          resetCellHistory(editor);
         } else if (!editor && dom.ownerDocument.activeElement !== cell) {
           setCellEditorContent(cell as HTMLElement, sourceRow[colIndex] ?? "");
+          resetCellHistory(cell as HTMLElement);
         }
         const alignment = this.value.alignments[colIndex] ?? "none";
         (cell as HTMLElement).style.textAlign = alignment === "none" ? "" : alignment;
@@ -776,6 +788,7 @@ export class TableGridWidget extends WidgetType {
       dom.removeEventListener("focusin", listeners.focusin);
       dom.removeEventListener("focusout", listeners.focusout);
       dom.removeEventListener("keydown", listeners.keydown);
+      listeners.stopCellHistory();
       dom.removeEventListener("click", listeners.actionClick);
       dom.ownerDocument.removeEventListener("click", listeners.documentClick, true);
       listenersByDom.delete(dom);

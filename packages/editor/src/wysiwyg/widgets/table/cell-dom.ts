@@ -149,3 +149,250 @@ export function readCellEditorContent(editor: HTMLElement): string {
   lines.push(current);
   return lines.join("");
 }
+
+/**
+ * 视觉坐标：文本节点每字符计 1，语义 `<br>` 计 1（换行），填充 `<br>` 计 0。
+ * 该坐标与 `findLineBreakSegments` 的展示文本一一对应（每个有效换行 = 1 个字符），
+ * 是撤销历史保存光标/选区位置的稳定表示（不依赖会被替换的 DOM 节点引用）。
+ */
+function visualLengthOfNode(node: Node): number {
+  if (node.nodeType === NODE_TEXT) {
+    return (node.textContent ?? "").length;
+  }
+  if (node.nodeType !== NODE_ELEMENT) {
+    return 0;
+  }
+  const element = node as HTMLElement;
+  const tag = element.tagName?.toUpperCase?.() ?? "";
+  if (tag === "BR") {
+    return isLineBoxFiller(element) ? 0 : 1;
+  }
+  let total = 0;
+  for (const child of element.childNodes) {
+    total += visualLengthOfNode(child);
+  }
+  return total;
+}
+
+/** 编辑区当前内容的视觉长度。 */
+export function cellVisualLength(editor: HTMLElement): number {
+  return visualLengthOfNode(editor);
+}
+
+/** `node` 之前的全部视觉长度（沿父链累加前置兄弟）。 */
+function visualOffsetBefore(editor: HTMLElement, node: Node): number {
+  let offset = 0;
+  let current: Node | null = node;
+  while (current && current !== editor) {
+    const parent: Node | null = current.parentNode;
+    if (!parent) {
+      return offset;
+    }
+    for (const sibling of parent.childNodes) {
+      if (sibling === current) {
+        break;
+      }
+      offset += visualLengthOfNode(sibling);
+    }
+    current = parent;
+  }
+  return offset;
+}
+
+/** 把 DOM 边界 (node, offset) 换算成视觉坐标。 */
+function boundaryOffset(editor: HTMLElement, node: Node, offset: number): number | null {
+  if (node !== editor && !editor.contains(node)) {
+    return null;
+  }
+  let position = visualOffsetBefore(editor, node);
+  if (node.nodeType === NODE_TEXT) {
+    return position + Math.min(offset, (node.textContent ?? "").length);
+  }
+  if (node.nodeType === NODE_ELEMENT) {
+    const limit = Math.min(offset, node.childNodes.length);
+    for (let index = 0; index < limit; index += 1) {
+      const child = node.childNodes[index];
+      if (child) {
+        position += visualLengthOfNode(child);
+      }
+    }
+    return position;
+  }
+  return null;
+}
+
+/** 读取编辑区当前选区的视觉坐标（保持 anchor/head 方向）。 */
+export function readCellVisualSelection(
+  editor: HTMLElement,
+): { readonly anchor: number; readonly head: number } | null {
+  const selection = editor.ownerDocument.defaultView?.getSelection?.() ?? null;
+  if (
+    !selection ||
+    typeof selection.getRangeAt !== "function" ||
+    (selection.rangeCount ?? 0) === 0
+  ) {
+    return null;
+  }
+  let range: Range;
+  try {
+    range = selection.getRangeAt(0);
+  } catch {
+    return null;
+  }
+  if (!range) {
+    return null;
+  }
+  const anchorNode = selection.anchorNode ?? range.startContainer;
+  const anchorOffset =
+    selection.anchorNode === null || selection.anchorNode === undefined
+      ? range.startOffset
+      : selection.anchorOffset;
+  const focusNode = selection.focusNode ?? range.endContainer;
+  const focusOffset =
+    selection.focusNode === null || selection.focusNode === undefined
+      ? range.endOffset
+      : selection.focusOffset;
+  if (!anchorNode || !focusNode) {
+    return null;
+  }
+  const anchor = boundaryOffset(editor, anchorNode, anchorOffset);
+  const head = boundaryOffset(editor, focusNode, focusOffset);
+  if (anchor === null || head === null) {
+    return null;
+  }
+  return { anchor, head };
+}
+
+/** 在节点内按视觉坐标定位 DOM 边界。 */
+function locateVisualOffset(
+  node: Node,
+  target: number,
+  state: { position: number },
+): { readonly node: Node; readonly offset: number } | null {
+  if (node.nodeType === NODE_TEXT) {
+    const length = (node.textContent ?? "").length;
+    if (target >= state.position && target <= state.position + length) {
+      return { node, offset: target - state.position };
+    }
+    state.position += length;
+    return null;
+  }
+  if (node.nodeType !== NODE_ELEMENT) {
+    return null;
+  }
+  const element = node as HTMLElement;
+  const tag = element.tagName?.toUpperCase?.() ?? "";
+  if (tag === "BR") {
+    if (isLineBoxFiller(element)) {
+      return null;
+    }
+    if (target === state.position) {
+      const parent = element.parentNode;
+      if (!parent) {
+        return null;
+      }
+      const index = Array.prototype.indexOf.call(parent.childNodes, element);
+      return { node: parent, offset: index };
+    }
+    state.position += 1;
+    return null;
+  }
+  for (const child of element.childNodes) {
+    const found = locateVisualOffset(child, target, state);
+    if (found) {
+      return found;
+    }
+  }
+  return null;
+}
+
+/** 内容末尾的 DOM 边界（跳过填充 `<br>`，优先落在最后一个真实节点之后）。 */
+function locateContentEnd(node: Node): { readonly node: Node; readonly offset: number } | null {
+  for (let index = node.childNodes.length - 1; index >= 0; index -= 1) {
+    const child = node.childNodes[index];
+    if (!child) {
+      continue;
+    }
+    if (child.nodeType === NODE_TEXT) {
+      return { node: child, offset: (child.textContent ?? "").length };
+    }
+    if (child.nodeType !== NODE_ELEMENT) {
+      continue;
+    }
+    const element = child as HTMLElement;
+    const tag = element.tagName?.toUpperCase?.() ?? "";
+    if (tag === "BR") {
+      if (isLineBoxFiller(element)) {
+        continue;
+      }
+      const parent = element.parentNode;
+      if (parent) {
+        return {
+          node: parent,
+          offset: Array.prototype.indexOf.call(parent.childNodes, element) + 1,
+        };
+      }
+      continue;
+    }
+    const nested = locateContentEnd(element);
+    if (nested) {
+      return nested;
+    }
+  }
+  return null;
+}
+
+/** 按视觉坐标写入选区（anchor→head，保留方向）。 */
+export function writeCellVisualSelection(
+  editor: HTMLElement,
+  anchor: number,
+  head: number,
+): boolean {
+  const document = editor.ownerDocument;
+  const selection = document.defaultView?.getSelection?.() ?? null;
+  if (!selection) {
+    return false;
+  }
+  const total = cellVisualLength(editor);
+  const clamp = (value: number): number => Math.max(0, Math.min(total, Math.round(value)));
+  const resolve = (target: number): { readonly node: Node; readonly offset: number } | null => {
+    const clamped = clamp(target);
+    if (clamped >= total) {
+      return locateContentEnd(editor) ?? { node: editor, offset: editor.childNodes.length };
+    }
+    return locateVisualOffset(editor, clamped, { position: 0 });
+  };
+  const anchorPosition = resolve(anchor);
+  const headPosition = resolve(head);
+  if (!anchorPosition || !headPosition) {
+    return false;
+  }
+  try {
+    selection.removeAllRanges();
+    const baseAndExtent = selection as Selection & {
+      setBaseAndExtent?: (aNode: Node, aOffset: number, fNode: Node, fOffset: number) => void;
+    };
+    if (typeof baseAndExtent.setBaseAndExtent === "function") {
+      baseAndExtent.setBaseAndExtent(
+        anchorPosition.node,
+        anchorPosition.offset,
+        headPosition.node,
+        headPosition.offset,
+      );
+      return true;
+    }
+    const range = document.createRange();
+    range.setStart(anchorPosition.node, anchorPosition.offset);
+    range.collapse(true);
+    selection.addRange(range);
+    if (
+      (anchor !== head || anchorPosition.node !== headPosition.node) &&
+      typeof selection.extend === "function"
+    ) {
+      selection.extend(headPosition.node, headPosition.offset);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
