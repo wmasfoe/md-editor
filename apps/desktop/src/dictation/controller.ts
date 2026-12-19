@@ -91,7 +91,14 @@ export class DictationController {
   #state: DictationViewState;
   #session: Session | null = null;
   #prepareToken = 0;
-  #enableRequest: { readonly locale: DictationLocale } | null = null;
+  #enableRequest: {
+    readonly locale: DictationLocale;
+    readonly previous: {
+      readonly permissionStatus: DictationViewState["permissionStatus"];
+      readonly permissionErrorCode: DictationErrorCode | null;
+      readonly permissionRequested: boolean;
+    };
+  } | null = null;
   #pendingButtonHold: object | null = null;
   #applying = false;
   readonly #feedback: DictationFeedbackTimers;
@@ -187,8 +194,9 @@ export class DictationController {
     if (this.#enableRequest) {
       // The user switched language while an enable request was waiting on the
       // system prompt: target the latest language and ignore the old result.
+      const previous = this.#enableRequest.previous;
       this.#enableRequest = null;
-      void this.#enableWithPermission();
+      void this.#enableWithPermission(previous);
       return;
     }
     void this.refreshPermission(false);
@@ -208,15 +216,36 @@ export class DictationController {
     if (!enabled) {
       const pending = this.#enableRequest !== null;
       if (!pending && !this.#prefs.bodyLongPressEnabled && !this.#state.enablePending) return;
+      const previous = this.#enableRequest?.previous ?? null;
       this.#enableRequest = null;
       this.#feedback.clearPermissionNotice();
       this.#persist({ ...this.#prefs, bodyLongPressEnabled: false, hintDismissed: true });
+      // Canceling a pending authorization must leave an actionable permission
+      // state (never "unknown + permissionRequested" with no Allow/Retry).
+      const restore = pending
+        ? {
+            permissionStatus:
+              previous !== null && previous.permissionStatus !== "checking"
+                ? previous.permissionStatus
+                : ("unknown" as const),
+            permissionErrorCode:
+              previous !== null && previous.permissionStatus !== "checking"
+                ? previous.permissionErrorCode
+                : null,
+            permissionRequested:
+              previous !== null &&
+              previous.permissionStatus !== "checking" &&
+              previous.permissionStatus !== "unknown"
+                ? previous.permissionRequested
+                : false,
+          }
+        : {};
       this.#emit({
         enabled: false,
         enablePending: false,
         hintDismissed: true,
         permissionNotice: null,
-        ...(pending ? { permissionStatus: "unknown", permissionErrorCode: null } : {}),
+        ...restore,
       });
       this.#cancelCurrent("disabled");
       return;
@@ -231,9 +260,21 @@ export class DictationController {
     void this.#enableWithPermission();
   }
 
-  async #enableWithPermission(): Promise<void> {
-    const request = { locale: this.#state.locale };
+  async #enableWithPermission(previousOverride?: {
+    readonly permissionStatus: DictationViewState["permissionStatus"];
+    readonly permissionErrorCode: DictationErrorCode | null;
+    readonly permissionRequested: boolean;
+  }): Promise<void> {
+    const previous = previousOverride ?? {
+      permissionStatus: this.#state.permissionStatus,
+      permissionErrorCode: this.#state.permissionErrorCode,
+      permissionRequested: this.#state.permissionRequested,
+    };
+    const request = { locale: this.#state.locale, previous };
     this.#enableRequest = request;
+    // Invalidate any earlier passive probe so it cannot overwrite this
+    // explicit request when it resolves.
+    this.#prepareToken += 1;
     this.#feedback.clearPermissionNotice();
     this.#emit({
       permissionStatus: "checking",
@@ -615,9 +656,9 @@ export class DictationController {
         this.#finishFailure(session, "stale");
         return;
       }
-      const context = this.#options.editor.resolveContext(target);
       let formatted: string;
       try {
+        const context = this.#options.editor.resolveContext(target);
         formatted = this.#options.format({
           text,
           locale: session.locale,

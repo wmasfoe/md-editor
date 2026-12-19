@@ -633,6 +633,60 @@ test.describe("independent mic entry and permission flow", () => {
     ).toMatchObject({ bodyLongPressEnabled: true });
     await expect(page.locator('[data-testid="dictation-retry"]')).toBeVisible();
   });
+
+  test("canceling a pending enable request restores the actionable Allow entry", async ({
+    page,
+  }) => {
+    const trigger = await openDictation(page, {
+      markdown: "正文\n",
+      filename: "cancel-enable.md",
+    });
+    await page.evaluate(() =>
+      window.__MD_EDITOR_E2E__!.dictation.setPrepareStatus("permissionRequired"),
+    );
+    await trigger.click();
+    const popover = page.locator('[data-testid="dictation-popover"]');
+    await expect(popover).toBeVisible();
+    await expect(page.locator('[data-testid="dictation-allow"]')).toBeVisible();
+    await page.evaluate(() => {
+      window.__MD_EDITOR_E2E__!.dictation.setPrepareStatus("ready");
+      window.__MD_EDITOR_E2E__!.dictation.setPrepareDelay(500);
+    });
+    await page.locator('[data-testid="dictation-enabled-toggle"]').click();
+    await expect(page.locator('[data-testid="dictation-enabled-toggle"]')).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    // Clicking the pending switch cancels the in-flight enable request.
+    await page.locator('[data-testid="dictation-enabled-toggle"]').click();
+    await expect(page.locator('[data-testid="dictation-enabled-toggle"]')).toHaveAttribute(
+      "aria-checked",
+      "false",
+    );
+    await expect(page.locator('[data-testid="dictation-allow"]')).toBeVisible();
+    await expect(page.locator('[data-testid="dictation-permission-status"]')).toContainText(
+      "开启时需允许使用麦克风和语音识别",
+    );
+    const requestAccessCalls = (await getCalls(page)).prepare.filter((call) => call.requestAccess);
+    expect(requestAccessCalls).toHaveLength(1);
+    await page.waitForTimeout(700);
+    // The late grant must not enable the switch, start recording or drop Allow.
+    await expect(page.locator('[data-testid="dictation-enabled-toggle"]')).toHaveAttribute(
+      "aria-checked",
+      "false",
+    );
+    await expect(page.locator('[data-testid="dictation-allow"]')).toBeVisible();
+    expect((await getCalls(page)).start).toHaveLength(0);
+    expect(
+      await page.evaluate(
+        () =>
+          JSON.parse(localStorage.getItem("inkpoint-dictation-preferences") ?? "{}")
+            .bodyLongPressEnabled ?? false,
+      ),
+    ).toBe(false);
+    await expect(page.locator('[data-testid="dictation-allow"]')).toBeVisible();
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.dictation.setPrepareDelay(0));
+  });
 });
 
 test.describe("body hold-to-talk editor integration", () => {
@@ -913,6 +967,50 @@ test.describe("body hold-to-talk editor integration", () => {
     expect((await getCalls(page)).start).toHaveLength(0);
     await page.mouse.up();
     expect(trigger).toBeTruthy();
+  });
+
+  test("converts punctuation inside list items but leaves real code raw", async ({ page }) => {
+    const initial = "- \n\n```text\n\n```\n";
+    const phrase = "说好了,明天一起出发?";
+    const trigger = await openDictation(page, {
+      markdown: initial,
+      filename: "punctuation-context.md",
+      mode: "source",
+    });
+    await enableDictation(page, trigger);
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.dictation.reset());
+
+    const listPosition = 2;
+    await setSelection(page, listPosition);
+    let point = await caretPoint(page);
+    await page.mouse.move(point.x, point.y);
+    await page.mouse.down();
+    await expect.poll(async () => (await getCalls(page)).start.length, { timeout: 4_000 }).toBe(1);
+    let sessionId = (await page.evaluate(() =>
+      window.__MD_EDITOR_E2E__!.dictation.getLastSessionId(),
+    ))!;
+    await emit(page, sessionId, { type: "listening" });
+    await page.mouse.up();
+    await emit(page, sessionId, { type: "final", text: phrase });
+    const afterList = "- 说好了，明天一起出发？\n\n```text\n\n```\n";
+    await expect.poll(() => readMarkdown(page)).toBe(afterList);
+    await page.keyboard.press(UNDO_KEY);
+    await expect.poll(() => readMarkdown(page)).toBe(initial);
+
+    const codePosition = initial.indexOf("```text\n") + "```text\n".length;
+    await setSelection(page, codePosition);
+    point = await caretPoint(page);
+    await page.mouse.move(point.x, point.y);
+    await page.mouse.down();
+    await expect.poll(async () => (await getCalls(page)).start.length, { timeout: 4_000 }).toBe(2);
+    sessionId = (await page.evaluate(() =>
+      window.__MD_EDITOR_E2E__!.dictation.getLastSessionId(),
+    ))!;
+    await emit(page, sessionId, { type: "listening" });
+    await page.mouse.up();
+    await emit(page, sessionId, { type: "final", text: phrase });
+    const afterCode = initial.replace("```text\n\n", `\`\`\`text\n${phrase}\n`);
+    await expect.poll(() => readMarkdown(page)).toBe(afterCode);
   });
 });
 

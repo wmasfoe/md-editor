@@ -827,6 +827,69 @@ describe("DictationController permissions, hints and preferences", () => {
   });
 });
 
+describe("DictationController recovery paths", () => {
+  it("recovers when context resolution throws during final handling", async () => {
+    const env = setup();
+    env.editor.resolveContext.mockImplementationOnce(() => {
+      throw new Error("context failed");
+    });
+    const sessionId = await startListening(env);
+    env.controller.handleRelease("body");
+    env.bridge.emit(sessionId, { type: "final", text: "你好" });
+    expect(env.editor.commit).not.toHaveBeenCalled();
+    expect(env.controller.getState()).toMatchObject({ phase: "error", errorCode: "failed" });
+    env.clock.advance(DICTATION_ERROR_SHOW_MS);
+    expect(env.controller.getState().phase).toBe("idle");
+    // A later valid session still works after the formatting failure.
+    env.editor.resolveContext.mockImplementation(() => "prose");
+    const next = await startListening(env);
+    env.controller.handleRelease("body");
+    env.bridge.emit(next, { type: "final", text: "再来" });
+    expect(env.editor.commit).toHaveBeenCalledTimes(1);
+  });
+
+  it("restores an actionable permission state when a pending enable is cancelled", async () => {
+    const env = setup();
+    let resolvePrepare: ((status: DictationPrepareStatus) => void) | null = null;
+    env.bridge.prepareImpl = () =>
+      new Promise((resolve) => {
+        resolvePrepare = resolve;
+      });
+    env.controller.setEnabled(true);
+    expect(env.controller.getState()).toMatchObject({
+      enablePending: true,
+      permissionStatus: "checking",
+      permissionRequested: true,
+    });
+    env.controller.setEnabled(false);
+    const recovered = env.controller.getState();
+    expect(recovered).toMatchObject({
+      enabled: false,
+      enablePending: false,
+      permissionStatus: "unknown",
+      permissionRequested: false,
+    });
+    // The pre-request explanation + Allow entry are available again.
+    expect(
+      dictationPermissionCopy(
+        recovered.permissionStatus,
+        recovered.permissionErrorCode,
+        recovered.permissionRequested,
+      ),
+    ).toBe("开启时需允许使用麦克风和语音识别");
+    expect(env.bridge.prepareCalls).toEqual([{ locale: "zh-CN", requestAccess: true }]);
+    expect(env.bridge.startCalls).toHaveLength(0);
+    resolvePrepare!("ready");
+    await flushMicrotasks();
+    expect(env.controller.getState()).toMatchObject({
+      enabled: false,
+      permissionStatus: "unknown",
+      permissionRequested: false,
+    });
+    expect(env.bridge.startCalls).toHaveLength(0);
+  });
+});
+
 describe("DictationController explicit permission flow", () => {
   it("keeps an in-flight enable request authoritative against passive rechecks", async () => {
     const env = setup();

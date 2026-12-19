@@ -4,6 +4,7 @@ import {
   inspectDictationContext,
   readDictationSurroundingText,
 } from "../../src/dictation/markdown-context";
+import { formatDictation } from "../../src/dictation/format-dictation";
 
 describe("readDictationSurroundingText", () => {
   it("reads prefix and suffix on the same line without including the selection", () => {
@@ -135,5 +136,163 @@ describe("classifyDictationContext", () => {
     expect(classifyDictationContext(markdown, inHeading, inHeading)).toBe("heading");
     const prose = markdown.indexOf("After") + 2;
     expect(classifyDictationContext(markdown, prose, prose)).toBe("prose");
+  });
+});
+
+describe("classifyDictationContext CommonMark indentation cases", () => {
+  const cases: ReadonlyArray<
+    readonly [string, string, string, "prose" | "heading" | "code" | "inline"]
+  > = [
+    ["nest", "- 父项\n    - 子项", "子项", "inline"],
+    ["list continuation", "- 第一项\n    续行内容", "续行内容", "inline"],
+    ["paragraph cont", "段落第一行\n    缩进续行\n", "缩进续行", "prose"],
+    ["indented code", "引言\n\n    代码\n", "代码", "code"],
+    ["isolated tab", "\t这是代码\n", "这是代码", "code"],
+    ["unordered list fenced", "- 父项\n\n      代码\n", "代码", "code"],
+    ["list nested 2", "- 父项\n  - 子项", "子项", "inline"],
+    ["ordered list", "1. 父项\n    1. 子项", "子项", "inline"],
+    ["quoted list", "> - 父项\n>     - 子项", "子项", "inline"],
+    ["tab soft", "正文\n\t这里还是正文", "这里还是正文", "prose"],
+    ["split heading", "普通段落\n\n    # 代码行\n", "代码行", "code"],
+    ["fence ordinary", "```text\n    - 代码行\n```", "代码行", "code"],
+  ];
+
+  for (const [name, markdown, phrase, expected] of cases) {
+    it(`classifies ${name} selections and collapsed cursors`, () => {
+      const from = markdown.indexOf(phrase);
+      expect(from).toBeGreaterThanOrEqual(0);
+      const to = from + phrase.length;
+      expect(classifyDictationContext(markdown, from, to)).toBe(expected);
+      const middle = from + Math.floor(phrase.length / 2);
+      expect(classifyDictationContext(markdown, middle, middle)).toBe(expected);
+    });
+  }
+
+  it("keeps multi-line selections inside one list item or table inline", () => {
+    const list = "- 第一行\n    第二行\n- 其他项\n";
+    expect(classifyDictationContext(list, 2, list.indexOf("第二行") + 3)).toBe("inline");
+    const table = "| a | b |\n| --- | --- |\n| one | two |\n| three | four |\n";
+    expect(classifyDictationContext(table, 2, table.indexOf("three") + 5)).toBe("inline");
+  });
+
+  it("stays conservative across different blocks and preserves long fences", () => {
+    const blocks = "段落一\n\n段落二\n";
+    expect(classifyDictationContext(blocks, 1, blocks.indexOf("段落二") + 2)).toBe("prose");
+    const listAndProse = "- 列表\n\n普通段落\n";
+    expect(classifyDictationContext(listAndProse, 2, listAndProse.indexOf("普通段落") + 3)).toBe(
+      "prose",
+    );
+  });
+});
+
+describe("classifyDictationContext syntax-tree reference fixtures", () => {
+  const fixtures: ReadonlyArray<
+    readonly [string, string, string, "prose" | "heading" | "code" | "inline"]
+  > = [
+    ["multi-item", "- 任务一\n  补充说明", "任务一\n  补充说明", "inline"],
+    ["multi-ordered", "1. 任务一\n   补充说明", "任务一\n   补充说明", "inline"],
+    [
+      "multi-table",
+      "| 位置 | 任务 |\n| --- | --- |\n| 北门 | 清点 |\n| 南门 | 引导 |",
+      "清点 |\n| 南门",
+      "inline",
+    ],
+    ["multi-code", "正文 `代码\n换行` 继续", "代码\n换行", "inline"],
+    ["multi-link", "正文 [链接\n内容](https://example.com/) 继续", "链接\n内容", "inline"],
+    ["loose list", "- 第一项\n\n    续行", "续行", "inline"],
+    ["loose second list code", "1. 第一项\n\n       代码", "代码", "code"],
+    ["quoted line", "> 文字\n>     正文", "正文", "prose"],
+    ["quoted code", "> 文字\n>\n>     代码", "代码", "code"],
+    ["after heading", "# 标题\n    代码", "代码", "code"],
+    ["after rule", "---\n    代码", "代码", "code"],
+    ["continued paragraph", "第一行\n第二行\n    第三行", "第三行", "prose"],
+    ["task list", "- [ ] 父任务\n    - [x] 完成", "完成", "inline"],
+    ["multi-paragraph", "首段\n\n次段", "首段\n\n次段", "prose"],
+    ["multi-item-distinct", "- 任务1\n- 任务2", "任务1\n- 任务2", "prose"],
+    ["preformatted list", "    - 代码块", "代码块", "code"],
+    ["nested code fence", "- 项目\n  ```js\n  let a = 2;\n  ```", "let a", "code"],
+    ["list heading", "- 父项\n    ## 子标题", "子标题", "heading"],
+    ["ordered continued", "15. 设备\n    再试", "再试", "inline"],
+    ["quoted code fence", "> ~~~\n> 示例\n> ~~~", "示例", "code"],
+  ];
+
+  for (const [name, markdown, phrase, expected] of fixtures) {
+    it(`classifies ${name} selections and mid-phrase cursors`, () => {
+      const from = markdown.indexOf(phrase);
+      expect(from).toBeGreaterThanOrEqual(0);
+      const to = from + phrase.length;
+      expect(classifyDictationContext(markdown, from, to)).toBe(expected);
+      // A collapsed cursor inside one of two distinct list items is that item's
+      // inline context even though a selection spanning both items is prose.
+      const cursorExpected = name === "multi-item-distinct" ? "inline" : expected;
+      for (const offset of new Set([from + Math.floor(phrase.length / 2), from + 1, to - 1])) {
+        expect(classifyDictationContext(markdown, offset, offset)).toBe(cursorExpected);
+      }
+    });
+  }
+});
+
+describe("dictation context punctuation handoff", () => {
+  it("converts Chinese punctuation in inline list text but leaves real code untouched", () => {
+    const phrase = "说好了,明天一起出发?";
+    const listMarkdown = `- ${phrase}\n`;
+    const listFrom = listMarkdown.indexOf(phrase);
+    const listContext = classifyDictationContext(listMarkdown, listFrom, listFrom + phrase.length);
+    expect(listContext).toBe("inline");
+    const listSurrounding = readDictationSurroundingText(
+      listMarkdown,
+      listFrom,
+      listFrom + phrase.length,
+    );
+    expect(
+      formatDictation({
+        text: phrase,
+        locale: "zh-CN",
+        before: listSurrounding.before,
+        after: listSurrounding.after,
+        context: listContext,
+      }),
+    ).toBe("说好了，明天一起出发？");
+
+    const codeMarkdown = `\`\`\`text\n${phrase}\n\`\`\`\n`;
+    const codeFrom = codeMarkdown.indexOf(phrase);
+    const codeContext = classifyDictationContext(codeMarkdown, codeFrom, codeFrom + phrase.length);
+    expect(codeContext).toBe("code");
+    const codeSurrounding = readDictationSurroundingText(
+      codeMarkdown,
+      codeFrom,
+      codeFrom + phrase.length,
+    );
+    expect(
+      formatDictation({
+        text: phrase,
+        locale: "zh-CN",
+        before: codeSurrounding.before,
+        after: codeSurrounding.after,
+        context: codeContext,
+      }),
+    ).toBe(phrase);
+  });
+
+  it("does not append sentence punctuation for multi-line inline code/link selections", () => {
+    for (const markdown of [
+      "正文 [链接\n内容](https://example.com/) 继续",
+      "正文 `代码\n换行` 继续",
+    ]) {
+      const phrase = markdown.includes("链接") ? "链接\n内容" : "代码\n换行";
+      const from = markdown.indexOf(phrase);
+      const to = from + phrase.length;
+      expect(classifyDictationContext(markdown, from, to)).toBe("inline");
+      const surrounding = readDictationSurroundingText(markdown, from, to);
+      const formatted = formatDictation({
+        text: "检查结果",
+        locale: "zh-CN",
+        before: surrounding.before,
+        after: surrounding.after,
+        context: "inline",
+      });
+      expect(formatted.endsWith("。")).toBe(false);
+      expect(formatted).toContain("检查结果");
+    }
   });
 });
