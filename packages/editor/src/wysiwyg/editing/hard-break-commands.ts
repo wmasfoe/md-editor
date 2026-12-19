@@ -27,6 +27,7 @@ import { parser as lezerMarkdownParser } from "@lezer/markdown";
 import { M1_MARKDOWN_EXTENSIONS } from "../../markdown/extensions.ts";
 import { continuationPrefixAt } from "../../markdown/line-break-container-prefix.ts";
 import { hardBreakContinuationLengths } from "../../markdown/line-break-continuation.ts";
+import { isEffectiveHardBreakRecord } from "../../markdown/line-break-real.ts";
 import { markdownRangeIndexField } from "../../markdown/range-index.ts";
 import { editorModeField } from "../../mode.ts";
 import { authorizeWysiwygProtectedChange } from "../state/change-authorization.ts";
@@ -601,7 +602,8 @@ export function handleHardBreakBackspace(view: EditorView): boolean {
     (candidate) =>
       candidate.nodeName === "HardBreak" &&
       candidate.parserCoverage === "complete" &&
-      candidate.fullRange.to === line.from,
+      candidate.fullRange.to === line.from &&
+      isEffectiveHardBreakRecord(state, candidate),
   );
   if (!record) {
     return false;
@@ -667,7 +669,10 @@ export function handleHardBreakDelete(view: EditorView): boolean {
   }
   const doc = state.doc;
   const records = index.records.filter(
-    (candidate) => candidate.nodeName === "HardBreak" && candidate.parserCoverage === "complete",
+    (candidate) =>
+      candidate.nodeName === "HardBreak" &&
+      candidate.parserCoverage === "complete" &&
+      isEffectiveHardBreakRecord(state, candidate),
   );
   // 1) 光标正处在上行末尾（刚在硬换行标记前）：一次合并断行与下行续行前缀。
   const followingBreak = records.find((record) => record.fullRange.from === head);

@@ -37,6 +37,20 @@ describe("hard break plain text conversion", () => {
     expect(markdownHardBreakPlainText("甲\n    乙")).toBe("甲\n    乙");
   });
 
+  it("keeps literal markers before a standalone tag outside an ended container", () => {
+    expect(markdownHardBreakPlainText("- 甲\\\n<br>")).toBe("- 甲\\");
+    expect(markdownHardBreakPlainText("- 甲  \n<br>")).toBe("- 甲  ");
+    expect(markdownHardBreakPlainText("> 甲\\\n<br>")).toBe("> 甲\\");
+    expect(markdownHardBreakPlainText("> - 甲\\\n> <br>")).toBe("> - 甲\\");
+    expect(markdownHardBreakPlainText("- > 甲\\\n  <br>")).toBe("- > 甲\\");
+    expect(markdownHardBreakPlainText("- 甲\\\n  <br>")).toBe("- 甲\n\n");
+    expect(markdownHardBreakPlainText("> 甲\\\n> <br>")).toBe("> 甲\n\n");
+    expect(markdownHardBreakPlainText("> - 甲\\\n>   <br>")).toBe("> - 甲\n\n");
+    expect(markdownHardBreakPlainText("- 甲\\\n<br>乙")).toBe("- 甲\n\n乙");
+    expect(markdownHardBreakPlainText("- 甲\\\n<br><br>")).toBe("- 甲\n\n\n");
+    expect(markdownHardBreakPlainText("甲\\\n<br>")).toBe("甲\n\n");
+  });
+
   it("leaves literal escapes, code, soft breaks and literal slashes unchanged", () => {
     for (const source of [
       "甲\\乙",

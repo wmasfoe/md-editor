@@ -490,6 +490,26 @@ describe("hard break editing semantics", () => {
     expect(runUndo(splitLower.state()).doc.toString()).toBe("甲  \n乙");
   });
 
+  it("does not delete or protect literal markers before a standalone tag outside an ended container", () => {
+    const back = createHarness(createState("- 甲\\\n<br>", EditorSelection.cursor(5)));
+    expect(handleHardBreakBackspace(back.view)).toBe(false);
+    expect(back.state().doc.toString()).toBe("- 甲\\\n<br>");
+
+    const forward = createHarness(createState("- 甲\\\n<br>", EditorSelection.cursor(3)));
+    expect(handleHardBreakDelete(forward.view)).toBe(false);
+    expect(forward.state().doc.toString()).toBe("- 甲\\\n<br>");
+
+    const protect = createHarness(createState("- 甲\\\n<br>", EditorSelection.range(5, 9)));
+    protect.view.dispatch(
+      protect.view.state.update({
+        changes: { from: 5, to: 9, insert: "" },
+        selection: EditorSelection.cursor(5),
+        userEvent: "delete",
+      }),
+    );
+    expect(protect.state().doc.toString()).toBe("- 甲\\\n");
+  });
+
   it("does not rewrite literal markers, source mode or whole-document replacement", () => {
     const literal = createHarness(createState("甲\\\n\n乙", EditorSelection.range(4, 5)));
     literal.view.dispatch(

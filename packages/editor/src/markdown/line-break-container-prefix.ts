@@ -47,15 +47,19 @@ function prefixContribution(doc: EditorState["doc"], record: MarkdownRangeRecord
 }
 
 /**
- * 读取当前位置所属真实容器链的续行前缀；索引缺失时才退回行文本判定。
- * 没有容器覆盖时返回空串（不把续行正文误当标记）。
+ * 读取当前位置所属真实容器链的逐层续行前缀组件（外层到内层）。
+ * 没有容器覆盖时返回空数组（不把续行正文误当标记）。
  */
-export function continuationPrefixAt(state: EditorState, position: number): string {
+export function continuationPrefixComponentsAt(
+  state: EditorState,
+  position: number,
+): readonly string[] {
   const doc = state.doc;
   const clamped = clampPosition(position, doc.length);
   const index = state.field(markdownRangeIndexField, false);
   if (!index) {
-    return continuationPrefixForText(doc.lineAt(clamped).text);
+    const fallback = continuationPrefixForText(doc.lineAt(clamped).text);
+    return fallback.length > 0 ? [fallback] : [];
   }
   const containers = index
     .overlapping(clamped, clamped)
@@ -69,12 +73,12 @@ export function continuationPrefixAt(state: EditorState, position: number): stri
       (left, right) =>
         left.fullRange.from - right.fullRange.from || right.fullRange.to - left.fullRange.to,
     );
-  if (containers.length === 0) {
-    return "";
-  }
-  let prefix = "";
-  for (const record of containers) {
-    prefix += prefixContribution(doc, record);
-  }
-  return prefix;
+  return containers
+    .map((record) => prefixContribution(doc, record))
+    .filter((component) => component.length > 0);
+}
+
+/** 读取当前位置所属真实容器链的续行前缀；索引缺失时才退回行文本判定。 */
+export function continuationPrefixAt(state: EditorState, position: number): string {
+  return continuationPrefixComponentsAt(state, position).join("");
 }

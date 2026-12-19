@@ -339,6 +339,66 @@ describe("hard break display projection", () => {
     expect(hardBreakPlainText(soft.state, 0, 8)).toBe("甲\n     乙");
   });
 
+  it("keeps literal markers before a standalone tag outside an ended container", () => {
+    const listLazy = inspect("- 甲\\\n<br>");
+    expect(listLazy.decorations).toMatchObject([{ from: 4, to: 9, role: "hard-break-tag-hidden" }]);
+    expect(listLazy.decorations).not.toMatchObject([
+      expect.objectContaining({ role: "hard-break-marker-hidden" }),
+    ]);
+    expect(hardBreakPlainText(listLazy.state, 0, 9)).toBe("- 甲\\");
+
+    const listSpacesLazy = inspect("- 甲  \n<br>");
+    expect(listSpacesLazy.decorations).toMatchObject([
+      { from: 5, to: 10, role: "hard-break-tag-hidden" },
+    ]);
+    expect(hardBreakPlainText(listSpacesLazy.state, 0, 10)).toBe("- 甲  ");
+
+    const quoteLazy = inspect("> 甲\\\n<br>");
+    expect(quoteLazy.decorations).toMatchObject([
+      { from: 4, to: 9, role: "hard-break-tag-hidden" },
+    ]);
+    expect(hardBreakPlainText(quoteLazy.state, 0, 9)).toBe("> 甲\\");
+
+    const deepPartial = inspect("> - 甲\\\n> <br>");
+    expect(deepPartial.decorations).toMatchObject([
+      { from: 6, to: 13, role: "hard-break-tag-hidden" },
+    ]);
+    expect(hardBreakPlainText(deepPartial.state, 0, 13)).toBe("> - 甲\\");
+
+    const listQuoteLazy = inspect("- > 甲\\\n  <br>");
+    expect(listQuoteLazy.decorations).toMatchObject([
+      { from: 6, to: 13, role: "hard-break-tag-hidden" },
+    ]);
+    expect(hardBreakPlainText(listQuoteLazy.state, 0, 13)).toBe("- > 甲\\");
+
+    const attrsLazy = inspect('- 甲\\\n<BR title="x" />  ');
+    expect(attrsLazy.decorations).toMatchObject([
+      { from: 4, to: 21, role: "hard-break-tag-hidden" },
+    ]);
+    expect(hardBreakPlainText(attrsLazy.state, 2, attrsLazy.state.doc.length)).toBe("甲\\  ");
+  });
+
+  it("keeps real hard breaks inside continued containers or with a non-single tag line", () => {
+    for (const [doc, markers] of [
+      ["- 甲\\\n  <br>", 2],
+      ["> 甲\\\n> <br>", 2],
+      ["> - 甲\\\n>   <br>", 2],
+      ['- 甲\\\n  <BR title="x" />', 2],
+      ["- 甲\\\n<br>乙", 2],
+      ["- 甲\\\n<br><br>", 3],
+      ["甲\\\n<br>", 2],
+    ] as const) {
+      const result = inspect(doc);
+      expect(result.decorations).toMatchObject([
+        { role: "hard-break-marker-hidden" },
+        ...Array.from({ length: markers - 1 }, () => ({ role: "hard-break-widget" })),
+      ]);
+    }
+    expect(hardBreakPlainText(inspect("- 甲\\\n  <br>").state, 0, 11)).toBe("- 甲\n\n");
+    expect(hardBreakPlainText(inspect("- 甲\\\n<br>乙").state, 0, 10)).toBe("- 甲\n\n乙");
+    expect(hardBreakPlainText(inspect("- 甲\\\n<br><br>").state, 0, 13)).toBe("- 甲\n\n\n");
+  });
+
   it("produces no decorations in source mode", () => {
     const result = inspect("甲<br>乙", { source: true });
     expect(result.decorations).toEqual([]);

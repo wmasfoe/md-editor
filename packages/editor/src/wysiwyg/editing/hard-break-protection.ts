@@ -21,6 +21,7 @@ import type { SyntaxNode } from "@lezer/common";
 import { parser as lezerMarkdownParser } from "@lezer/markdown";
 import { M1_MARKDOWN_EXTENSIONS } from "../../markdown/extensions.ts";
 import { hardBreakContinuationLengths } from "../../markdown/line-break-continuation.ts";
+import { isEffectiveHardBreakRecord } from "../../markdown/line-break-real.ts";
 import { markdownRangeIndexField, type MarkdownRangeIndex } from "../../markdown/range-index.ts";
 import { editorModeField } from "../../mode.ts";
 import type { MarkdownRangeRecord } from "@md-editor/plugin-sdk/syntax";
@@ -92,6 +93,7 @@ function collectCandidateBreaks(
       if (
         record.nodeName === "HardBreak" &&
         record.parserCoverage === "complete" &&
+        isEffectiveHardBreakRecord(state, record) &&
         !candidates.has(record.id)
       ) {
         candidates.set(record.id, record);

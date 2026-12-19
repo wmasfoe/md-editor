@@ -16,8 +16,35 @@ import { M1_MARKDOWN_EXTENSIONS } from "./extensions.ts";
 import { continuationPrefixForText } from "./line-break-prefix.ts";
 import { hardBreakContinuationLengths } from "./line-break-continuation.ts";
 import { matchLineBreakLedHtmlBlock } from "./line-break-html-block.ts";
+import {
+  containerComponentsForNode,
+  isContainerEndedStandaloneBreakTag,
+} from "./line-break-real-pure.ts";
 
 const plainTextParser = lezerMarkdownParser.configure(M1_MARKDOWN_EXTENSIONS);
+
+/** 收集因容器作用域结束而属于字面内容的 HardBreak 节点键（原源码坐标）。 */
+function suppressedHardBreakKeys(source: string): ReadonlySet<string> {
+  const keys = new Set<string>();
+  const visit = (node: SyntaxNode): void => {
+    if (node.name === "HardBreak") {
+      const components = containerComponentsForNode(source, node);
+      if (components.length > 0) {
+        const nextEnd = source.indexOf("\n", node.to);
+        const nextLineText = source.slice(node.to, nextEnd === -1 ? source.length : nextEnd);
+        if (isContainerEndedStandaloneBreakTag(nextLineText, components)) {
+          keys.add(`${node.from}:${node.to}`);
+        }
+      }
+      return;
+    }
+    for (let child = node.firstChild; child; child = child.nextSibling) {
+      visit(child);
+    }
+  };
+  visit(plainTextParser.parse(source).topNode);
+  return keys;
+}
 
 interface PlainReplacement {
   readonly from: number;
@@ -66,6 +93,31 @@ interface BreakSpan {
 interface TagPlanContext {
   readonly hardBreaks: readonly BreakSpan[];
   readonly lineBreakTags: readonly BreakSpan[];
+  readonly hiddenMarkers: readonly BreakSpan[];
+}
+
+const HIDDEN_MARKER_NODE_NAMES: ReadonlySet<string> = new Set([
+  "QuoteMark",
+  "ListMark",
+  "TaskMarker",
+  "HeaderMark",
+]);
+
+function isOnlyHiddenPrefixText(
+  source: string,
+  lineFrom: number,
+  tagFrom: number,
+  markers: readonly BreakSpan[],
+): boolean {
+  for (let position = lineFrom; position < tagFrom; position += 1) {
+    if (/\s/u.test(source[position] ?? "")) {
+      continue;
+    }
+    if (!markers.some((marker) => marker.from <= position && marker.to > position)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function previousLineClaimsNewline(
@@ -113,11 +165,10 @@ function planTagReplacement(
   if (tagTo > line.to || source.slice(tagFrom, tagTo).includes("\n")) {
     return null;
   }
-  const before = source.slice(line.from, tagFrom);
   const after = source.slice(tagTo, line.to);
   const lineText = source.slice(line.from, line.to);
   const required = continuationPrefixForText(lineText);
-  const atLineStart = before.trim().length === 0;
+  const atLineStart = isOnlyHiddenPrefixText(source, line.from, tagFrom, context.hiddenMarkers);
   const atLineEnd = after.trim().length === 0;
   const hasPreviousLine = line.from > 0;
   const hasNextLine = line.to < source.length;
@@ -204,11 +255,18 @@ function buildPlainText(source: string, fragmentMode: boolean): string {
   // 让「甲\n> 乙」这类选区片段也能形成可识别的硬换行（位置长度不变）。
   const parseSource = fragmentMode ? maskFragmentQuotePrefixes(source) : source;
   const tree = plainTextParser.parse(parseSource).topNode;
+  const suppressed = suppressedHardBreakKeys(source);
   const hardBreaks: BreakSpan[] = [];
   const lineBreakTags: BreakSpan[] = [];
+  const hiddenMarkers: BreakSpan[] = [];
   const collect = (node: SyntaxNode): void => {
+    if (HIDDEN_MARKER_NODE_NAMES.has(node.name)) {
+      hiddenMarkers.push({ from: node.from, to: node.to });
+    }
     if (node.name === "HardBreak") {
-      hardBreaks.push({ from: node.from, to: node.to });
+      if (!suppressed.has(`${node.from}:${node.to}`)) {
+        hardBreaks.push({ from: node.from, to: node.to });
+      }
       return;
     }
     if (node.name === "HTMLTag") {
@@ -230,11 +288,11 @@ function buildPlainText(source: string, fragmentMode: boolean): string {
     }
   };
   collect(tree);
-  const context: TagPlanContext = { hardBreaks, lineBreakTags };
+  const context: TagPlanContext = { hardBreaks, lineBreakTags, hiddenMarkers };
   const replacements: PlainReplacement[] = [];
   const visit = (node: SyntaxNode): void => {
     if (node.name === "HardBreak") {
-      if (node.from < node.to) {
+      if (!suppressed.has(`${node.from}:${node.to}`) && node.from < node.to) {
         const matched = fragmentMode
           ? matchedFragmentContinuationPrefixLength(source, node.to)
           : hardBreakPlainContinuationLength(source, lineStarts, node.from, node.to);
@@ -338,14 +396,17 @@ export function hardBreakFragmentSites(source: string): readonly HardBreakFragme
     return [];
   }
   const parseSource = maskFragmentQuotePrefixes(source);
+  const suppressed = suppressedHardBreakKeys(source);
   const out: HardBreakFragmentSite[] = [];
   const visit = (node: SyntaxNode): void => {
     if (node.name === "HardBreak") {
-      out.push({
-        from: node.from,
-        to: node.to,
-        markerLength: node.to - node.from,
-      });
+      if (!suppressed.has(`${node.from}:${node.to}`)) {
+        out.push({
+          from: node.from,
+          to: node.to,
+          markerLength: node.to - node.from,
+        });
+      }
       return;
     }
     for (let child = node.firstChild; child; child = child.nextSibling) {

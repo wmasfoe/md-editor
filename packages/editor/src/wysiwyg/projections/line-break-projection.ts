@@ -18,6 +18,7 @@ import { isLineBreakHtmlTag } from "@md-editor/shared/internals";
 import { continuationPrefixForText } from "../../markdown/line-break-prefix.ts";
 import { matchLineBreakLedHtmlBlock } from "../../markdown/line-break-html-block.ts";
 import { hardBreakContinuationLengths } from "../../markdown/line-break-continuation.ts";
+import { isEffectiveHardBreakRecord } from "../../markdown/line-break-real.ts";
 import type { MarkdownRangeRecord } from "@md-editor/plugin-sdk/syntax";
 import { markdownRangeIndexField, type MarkdownRangeIndex } from "../../markdown/range-index.ts";
 import { editorModeField } from "../../mode.ts";
@@ -238,6 +239,9 @@ function planForRecord(
 
 /** 反斜杠 / 两个以上空格硬换行：隐藏换行前的标记，保留真实换行。 */
 function planHardBreak(record: MarkdownRangeRecord, state: EditorState): LineBreakPlan | null {
+  if (!isEffectiveHardBreakRecord(state, record)) {
+    return null;
+  }
   const from = record.fullRange.from;
   const to = record.fullRange.to;
   const raw = state.sliceDoc(from, to);
@@ -318,14 +322,19 @@ function planStandaloneHtmlBreakBlock(
 }
 
 /** 是否有完整 HardBreak 记录的物理换行正好结束在 `lineFrom` 之前。 */
-function hasHardBreakEndingAt(index: MarkdownRangeIndex, lineFrom: number): boolean {
+function hasHardBreakEndingAt(
+  index: MarkdownRangeIndex,
+  state: EditorState,
+  lineFrom: number,
+): boolean {
   return index
     .touching(lineFrom, lineFrom)
     .some(
       (record) =>
         record.nodeName === "HardBreak" &&
         record.parserCoverage === "complete" &&
-        record.fullRange.to === lineFrom,
+        record.fullRange.to === lineFrom &&
+        isEffectiveHardBreakRecord(state, record),
     );
 }
 
@@ -344,7 +353,7 @@ function previousLineClaimsNewline(
   if (lineFrom <= 0) {
     return false;
   }
-  if (hasHardBreakEndingAt(index, lineFrom)) {
+  if (hasHardBreakEndingAt(index, state, lineFrom)) {
     return true;
   }
   const doc = state.doc;
@@ -387,7 +396,8 @@ function hasHardBreakAfterTagOnLine(
         record.parserCoverage === "complete" &&
         record.fullRange.from >= tagTo &&
         record.fullRange.to === lineTo + 1 &&
-        state.sliceDoc(tagTo, record.fullRange.from).trim().length === 0,
+        state.sliceDoc(tagTo, record.fullRange.from).trim().length === 0 &&
+        isEffectiveHardBreakRecord(state, record),
     );
 }
 
