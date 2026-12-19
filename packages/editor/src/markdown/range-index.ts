@@ -29,7 +29,7 @@ import {
 import { isLineBreakHtmlTag } from "@md-editor/shared";
 import { getWysiwygDiagnostics } from "../diagnostics.ts";
 import type { MdxJsxElement } from "./mdx-parse.ts";
-import { getMarkdownNodePolicy, LINE_BREAK_HTML_BLOCK_POLICY } from "./node-policy.ts";
+import { LINE_BREAK_HTML_BLOCK_POLICY } from "./node-policy.ts";
 import { SyntaxPluginRegistry } from "@md-editor/plugin-sdk/syntax";
 import type {
   MarkdownNodePolicy,
@@ -69,6 +69,7 @@ import {
   expandFrontmatterPriorityRanges,
 } from "./extractors/frontmatter.ts";
 import { collectMdxElements, createMdxRecord } from "./extractors/mdx.ts";
+import * as reference from "./reference-definition-sync.ts";
 
 /**
  * 构建 Markdown 范围索引的配置选项。
@@ -84,6 +85,8 @@ export interface MarkdownRangeIndexBuildOptions {
   readonly mdxMode?: boolean;
   /** 外部语法扩展插件注册中心 */
   readonly pluginRegistry?: SyntaxPluginRegistry;
+  /** 增量构建时复用/预计算的引用定义上下文（缺省时从当前语法树全量采集）。 */
+  readonly referenceContext?: reference.ReferenceBuildContext;
 }
 
 /**
@@ -103,7 +106,6 @@ export class MarkdownRangeIndex {
   readonly #prefixMaximumEnds: readonly number[];
   /** ID 到记录的快速映射表 */
   readonly #recordsById: ReadonlyMap<string, MarkdownRangeRecord>;
-
   constructor(
     records: readonly MarkdownRangeRecord[],
     coverage: MarkdownParseCoverage,
@@ -292,6 +294,7 @@ export function buildMarkdownRangeIndex(
     complete: tree.length >= source.length,
   };
   const frontmatter = findFrontmatterSourceRange(source);
+  const pass = reference.pass(source, tree, options.referenceContext);
   const records: MarkdownRangeRecord[] = [];
   // MDX 组件(micromark 无 acorn)优先于 CM6 HTMLBlock/HTMLTag:
   // `<Callout>` 会被 lang-markdown 当成 HTML 节点,由 mdx-jsx record 接管。
@@ -308,6 +311,7 @@ export function buildMarkdownRangeIndex(
     { from: 0, to: Math.min(tree.length, source.length) },
     records,
     mdxElements,
+    pass,
     options.pluginRegistry,
   );
   if (frontmatter) {
@@ -316,7 +320,8 @@ export function buildMarkdownRangeIndex(
   for (const element of mdxElements) {
     insertRecord(records, createMdxRecord(element, source, coverage));
   }
-  return new MarkdownRangeIndex(records, coverage, source.length, options.version ?? 1);
+  const index = new MarkdownRangeIndex(records, coverage, source.length, options.version ?? 1);
+  return reference.attach(index, pass.finish());
 }
 
 /**
@@ -368,6 +373,7 @@ function updateMarkdownRangeIndex(
     }
   }
   expandFrontmatterPriorityRanges(oldSource, newSource, changedRanges, oldDirty, newDirty);
+  const referenceUpdate = reference.sync(previous, transaction, tree, oldDirty, newDirty);
   getWysiwygDiagnostics(transaction.state)?.recordDirtyBlockRebuild(newDirty);
 
   // 复用未受影响的记录。
@@ -402,11 +408,13 @@ function updateMarkdownRangeIndex(
     includeRanges: newDirty,
     mdxMode: transaction.state.facet(mdxModeFacet),
     pluginRegistry: transaction.state.facet(syntaxPluginRegistryFacet),
+    referenceContext: referenceUpdate,
   });
   // 两段都已按 `compareRecords` 有序，做一次线性归并而不是逐条插入排序。
   const records = mergeSortedRecords(mapped, rebuilt.records);
   getWysiwygDiagnostics(transaction.state)?.recordMappedRanges(mapped.length);
-  return new MarkdownRangeIndex(records, coverage, newSource.length, previous.version + 1);
+  const index = new MarkdownRangeIndex(records, coverage, newSource.length, previous.version + 1);
+  return reference.attach(index, reference.of(rebuilt));
 }
 
 function requiresCompleteParse(transaction: Transaction, previous: MarkdownRangeIndex): boolean {
@@ -446,6 +454,7 @@ function visitParserNode(
   blockRange: SourceRange,
   output: MarkdownRangeRecord[],
   mdxElements: readonly MdxJsxElement[],
+  pass: reference.ReferenceBuildPass,
   pluginRegistry?: SyntaxPluginRegistry,
 ): void {
   for (let child = node.firstChild; child; child = child.nextSibling) {
@@ -467,12 +476,7 @@ function visitParserNode(
       const policy =
         child.name === "HTMLBlock" && isStandaloneLineBreakHtmlBlock(source, nodeRange(child))
           ? LINE_BREAK_HTML_BLOCK_POLICY
-          : getMarkdownNodePolicy(
-              child.name,
-              child.parent?.name ?? null,
-              directChildren(child).map((directChild) => directChild.name),
-              pluginRegistry,
-            );
+          : pass.policyFor(child, source, childBlockRange, pluginRegistry);
       if (policy) {
         insertRecord(
           output,
@@ -500,6 +504,7 @@ function visitParserNode(
       childBlockRange,
       output,
       mdxElements,
+      pass,
       pluginRegistry,
     );
   }

@@ -1,6 +1,8 @@
 import { Facet, Prec, type EditorState, type Extension, type Range } from "@codemirror/state";
 import { Decoration, EditorView, keymap } from "@codemirror/view";
 import { markdownRangeIndexField } from "../../markdown/range-index.ts";
+import { referenceUseLabel } from "../../markdown/reference-definitions.ts";
+import { of as referenceOf } from "../../markdown/reference-definition-sync.ts";
 import type { MarkdownRangeRecord } from "@md-editor/plugin-sdk/syntax";
 
 /**
@@ -40,49 +42,27 @@ export function isSafeLinkTarget(url: string): boolean {
   return !trimmed.startsWith("//");
 }
 
-/** 规范化引用标签（去方括号、折叠空白、大小写不敏感 —— 对齐 CommonMark 的 label 匹配） */
-function normalizeReferenceLabel(raw: string): string {
-  return raw
-    .replace(/^\[|\]$/g, "")
-    .trim()
-    .replace(/\s+/g, " ")
-    .toLowerCase();
-}
-
 /**
- * 引用式链接（`[点我][ref]`）按**标签**到 `reference-definition`（`[ref]: URL`）里取 URL。
- * 语义依据：引用式链接自身不含 URL，URL 写在别处的定义里（CommonMark §4.7/§4.8）。
+ * 引用式链接（`[查看][r]`、`[r][]`、`[r]`）按**归一化标签**到文档级引用定义索引里取 URL。
+ * 语义依据：引用式链接自身不含 URL，URL 写在别处的定义里（CommonMark §4.7/§4.8）：
+ * - 完整引用 `[text][label]` 用 `LinkLabel`；
+ * - 折叠 `[text][]` 的标签为空时回退到链接文字；
+ * - 简写 `[label]` 没有 `LinkLabel`，也使用链接文字；
+ * - 文档内重名定义取首个（索引由范围索引层按位置顺序首个优先构建）。
  */
 export function referenceDefinitionUrl(
   state: EditorState,
   record: MarkdownRangeRecord,
 ): string | null {
   const index = state.field(markdownRangeIndexField, false);
-  const referenceLabelSegment = record.segments.find((segment) => segment.role === "label");
-  if (!index || !referenceLabelSegment) {
+  if (!index) {
     return null;
   }
-  const wanted = normalizeReferenceLabel(
-    state.sliceDoc(referenceLabelSegment.from, referenceLabelSegment.to),
-  );
+  const wanted = referenceUseLabel(record, state.doc);
   if (!wanted) {
     return null;
   }
-  for (const candidate of index.records) {
-    if (candidate.kind !== "reference-definition") {
-      continue;
-    }
-    const labelSegment = candidate.segments.find((segment) => segment.role === "label");
-    const destinationSegment = candidate.segments.find((segment) => segment.role === "destination");
-    if (!labelSegment || !destinationSegment) {
-      continue;
-    }
-    const label = normalizeReferenceLabel(state.sliceDoc(labelSegment.from, labelSegment.to));
-    if (label === wanted) {
-      return state.sliceDoc(destinationSegment.from, destinationSegment.to).trim();
-    }
-  }
-  return null;
+  return referenceOf(index).definitions.get(wanted)?.destination ?? null;
 }
 
 /** 从 record 的 destination segment 提取链接 URL(无则 null) */

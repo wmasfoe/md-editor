@@ -322,11 +322,21 @@ export const LINE_BREAK_HTML_BLOCK_POLICY = definePolicy({
   contentStrategy: "full",
 });
 
+/** 节点策略判定所需的文档级上下文（超出纯语法形状的部分）。 */
+export interface MarkdownNodePolicyContext {
+  /**
+   * 简写引用式链接 `[label]` 的归一化标签在文档引用定义索引中命中了有效定义。
+   * 由范围索引层查表后传入；纯形态判断（`[label]` 单对括号）本身不足以判定引用。
+   */
+  readonly shortcutReferenceDefined?: boolean;
+}
+
 export function getMarkdownNodePolicy(
   nodeName: string,
   parentName: string | null = null,
   childNodeNames: readonly string[] = [],
   pluginRegistry?: { getNodePolicy(name: string): MarkdownNodePolicy | null },
+  context?: MarkdownNodePolicyContext,
 ): MarkdownNodePolicy | null {
   const pluginPolicy = pluginRegistry?.getNodePolicy(nodeName);
   if (pluginPolicy) {
@@ -354,7 +364,14 @@ export function getMarkdownNodePolicy(
     if (isInlineLinkOrImage(childNodeNames)) {
       return POLICIES["Link"];
     }
-    // 单括号如 [1] 或 [hello]，没有 URL 也没有 LinkLabel，作为普通文本不干预
+    // 简写引用式链接 `[label]`：只有文档内命中有效定义时才识别为引用；
+    // 未定义的 `[1]` / `[hello]` 保持普通文本（无记录、不拦截编辑）。
+    if (
+      context?.shortcutReferenceDefined &&
+      childNodeNames.filter((name) => name === "LinkMark").length === 2
+    ) {
+      return REFERENCE_LINK_POLICY;
+    }
     return null;
   }
   if (nodeName === "Image") {

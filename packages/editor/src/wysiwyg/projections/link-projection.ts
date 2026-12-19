@@ -45,7 +45,16 @@ export function buildLinkMediaLayoutDecorations(
   // 引用式链接（`[点我][ref]`）：只显示标签，`[ref]` 与括号按链接语义隐藏；
   // href 由**定义**解析得到（未解析到定义时不产出标签装饰 ⇒ 无样式无 href，fail-closed）。
   if (record.kind === "reference-link") {
-    return active ? [] : buildHiddenLinkFragments(record, "hidden", state.doc, state);
+    if (active) {
+      return [];
+    }
+    // 缺少有效定义时 fail-closed：保持原文（连方括号一起可见可编辑），
+    // 不隐藏标记、不挂链接 class/href，避免变成可点的伪链接。
+    const url = linkDestinationFromRecord(record, state.doc, state);
+    if (url === null) {
+      return [];
+    }
+    return buildHiddenLinkFragments(record, "hidden", state.doc, state);
   }
   if (record.kind === "image" && record.renderPolicy === "image-widget") {
     return [buildImageDecoration(record, state, active, selected)];

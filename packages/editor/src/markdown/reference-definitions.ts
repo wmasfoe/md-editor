@@ -1,0 +1,272 @@
+/**
+ * @file reference-definitions.ts
+ * @description 文档级引用定义索引（`[label]: destination`）与链接标签归一化。
+ *
+ * 职责边界：
+ * - 纯解析层：不依赖 DOM、编辑器状态或范围记录；输入是源码 + Lezer 语法树（或记录 + 源码）。
+ * - 供范围索引在构建/增量更新时判定「简写引用 `[label]` 是否命中有效定义」；
+ * - 供链接投影/交互层按归一化标签查目的地（首个定义优先、大小写与空白归一）。
+ *
+ * 代码块、转义、行内代码里的「伪定义/伪引用」不会出现在语法树的 `LinkReference` / 简写
+ * `Link` 节点里，因此天然不进入索引与识别路径。
+ */
+
+import type { SyntaxNode, Tree } from "@lezer/common";
+import type { MarkdownRangeRecord, SourceRange } from "@md-editor/plugin-sdk/syntax";
+
+/** 采集/解析到的单条引用定义（标签已归一化，目的地已去尖括号与首尾空白）。 */
+export interface ReferenceDefinitionEntry {
+  /** 归一化标签（小写、折叠空白、去外层方括号）。 */
+  readonly label: string;
+  /** 定义目的地原文（已去 `<…>` 包裹与首尾空白）。 */
+  readonly destination: string;
+  /** 定义节点在源码中的完整范围（`[label]: dest` 的语法节点区间）。 */
+  readonly sourceRange: SourceRange;
+  /** 定义所在顶层语法块范围；用于增量更新时判断定义是否被编辑。 */
+  readonly blockRange: SourceRange;
+}
+
+/** 归一化标签 → 文档内**首个**有效定义。 */
+export type ReferenceDefinitionIndex = ReadonlyMap<string, ReferenceDefinitionEntry>;
+
+/** 简写引用候选 `[label]`（无论当前是否存在定义都记录，供定义增删时定向失效）。 */
+export interface ShortcutReferenceCandidate {
+  /** 归一化标签。 */
+  readonly label: string;
+  /** 简写 Link 节点范围。 */
+  readonly sourceRange: SourceRange;
+  /** 所在顶层语法块范围。 */
+  readonly blockRange: SourceRange;
+}
+
+export interface ReferenceDefinitionState {
+  readonly entries: readonly ReferenceDefinitionEntry[];
+  readonly definitions: ReferenceDefinitionIndex;
+  readonly signature: string;
+}
+
+/**
+ * 归一化引用标签（对齐 CommonMark label 匹配规则）：
+ * 去外层方括号、折叠内部连续空白为单个空格、去首尾空白、大小写不敏感。
+ */
+export function normalizeReferenceLabel(raw: string): string {
+  return raw
+    .replace(/^\[|\]$/gu, "")
+    .trim()
+    .replace(/\s+/gu, " ")
+    .toLowerCase();
+}
+
+/** 去掉定义目的地两侧的尖括号包裹（`<https://…>` → `https://…`）。 */
+export function normalizeReferenceDestination(raw: string): string {
+  const trimmed = raw.trim();
+  return trimmed.length >= 2 && trimmed.startsWith("<") && trimmed.endsWith(">")
+    ? trimmed.slice(1, -1)
+    : trimmed;
+}
+
+function sourceRangeOf(node: { readonly from: number; readonly to: number }): SourceRange {
+  return { from: node.from, to: node.to };
+}
+
+function topLevelBlockRange(node: SyntaxNode): SourceRange {
+  let current = node;
+  while (current.parent && current.parent.name !== "Document") {
+    current = current.parent;
+  }
+  return sourceRangeOf(current);
+}
+
+function directChild(node: SyntaxNode, name: string): SyntaxNode | null {
+  for (let child = node.firstChild; child; child = child.nextSibling) {
+    if (child.name === name) {
+      return child;
+    }
+  }
+  return null;
+}
+
+/**
+ * 从 `LinkReference` 语法节点读取一条有效定义；缺少标签或目的地节点时返回 `null`。
+ * 标签为空（`[]: url`）不算合法定义。
+ */
+function readDefinitionNode(
+  node: SyntaxNode,
+  source: string,
+  blockRange?: SourceRange,
+): ReferenceDefinitionEntry | null {
+  const labelNode = directChild(node, "LinkLabel");
+  const urlNode = directChild(node, "URL");
+  if (!labelNode || !urlNode) {
+    return null;
+  }
+  const label = normalizeReferenceLabel(source.slice(labelNode.from, labelNode.to));
+  if (!label) {
+    return null;
+  }
+  return {
+    label,
+    destination: normalizeReferenceDestination(source.slice(urlNode.from, urlNode.to)),
+    sourceRange: sourceRangeOf(node),
+    blockRange: blockRange ?? topLevelBlockRange(node),
+  };
+}
+
+/**
+ * 扫描语法树中的引用定义（可限定到 `ranges`，用于增量更新时只扫描脏区）。
+ * 返回按源码位置升序、按位置去重后的全部有效定义（含重名定义，供「首个优先」重建）。
+ */
+export function collectReferenceDefinitions(
+  source: string,
+  tree: Tree,
+  ranges?: readonly SourceRange[],
+): ReferenceDefinitionEntry[] {
+  const entriesByFrom = new Map<number, ReferenceDefinitionEntry>();
+  const scan = (range?: SourceRange): void => {
+    tree.iterate({
+      ...(range ? { from: range.from, to: range.to } : {}),
+      enter(node) {
+        if (node.name !== "LinkReference") {
+          return;
+        }
+        const entry = readDefinitionNode(node.node, source);
+        if (entry && !entriesByFrom.has(entry.sourceRange.from)) {
+          entriesByFrom.set(entry.sourceRange.from, entry);
+        }
+        return false;
+      },
+    });
+  };
+  if (!ranges) {
+    scan();
+  } else {
+    for (const range of ranges) {
+      scan(range);
+    }
+  }
+  return [...entriesByFrom.values()].toSorted(
+    (left, right) => left.sourceRange.from - right.sourceRange.from,
+  );
+}
+
+/** 按文档顺序合并（并去重）引用定义条目。 */
+export function mergeReferenceDefinitionEntries(
+  entries: readonly ReferenceDefinitionEntry[],
+): ReferenceDefinitionEntry[] {
+  const byRange = new Map<string, ReferenceDefinitionEntry>();
+  for (const entry of entries) {
+    const key = `${entry.sourceRange.from}:${entry.sourceRange.to}`;
+    if (!byRange.has(key)) {
+      byRange.set(key, entry);
+    }
+  }
+  return [...byRange.values()].toSorted(
+    (left, right) => left.sourceRange.from - right.sourceRange.from,
+  );
+}
+
+/** 由全部定义条目构建「首个定义优先」的归一化标签索引。 */
+export function indexReferenceDefinitions(
+  entries: readonly ReferenceDefinitionEntry[],
+): ReferenceDefinitionIndex {
+  const definitions = new Map<string, ReferenceDefinitionEntry>();
+  for (const entry of entries) {
+    if (!definitions.has(entry.label)) {
+      definitions.set(entry.label, entry);
+    }
+  }
+  return definitions;
+}
+
+/** 引号定义索引签名：用于投影层检测定义目的地变化并重算引用式链接装饰。 */
+export function referenceDefinitionSignature(definitions: ReferenceDefinitionIndex): string {
+  return JSON.stringify([...definitions.values()].map((entry) => [entry.label, entry.destination]));
+}
+
+/** 组装可冻结的引用定义状态。 */
+export function createReferenceDefinitionState(
+  entries: readonly ReferenceDefinitionEntry[],
+): ReferenceDefinitionState {
+  const definitions = indexReferenceDefinitions(entries);
+  return {
+    entries,
+    definitions,
+    signature: referenceDefinitionSignature(definitions),
+  };
+}
+
+/** 记录某标签集合中哪些标签在旧/新定义索引中的存在性发生变化。 */
+export function changedReferenceDefinitionLabels(
+  previous: ReferenceDefinitionIndex,
+  next: ReferenceDefinitionIndex,
+): ReadonlySet<string> {
+  const changed = new Set<string>();
+  for (const label of previous.keys()) {
+    if (!next.has(label)) {
+      changed.add(label);
+    }
+  }
+  for (const label of next.keys()) {
+    if (!previous.has(label)) {
+      changed.add(label);
+    }
+  }
+  return changed;
+}
+
+/**
+ * 识别简写引用形态的 `Link` 节点（`[label]`：恰好两个 `LinkMark`，无 URL / LinkTitle / LinkLabel），
+ * 返回归一化标签；不是该形态（行内链接、完整/折叠引用、图片、空标签）时返回 `null`。
+ */
+export function readShortcutReferenceLabel(
+  node: SyntaxNode,
+  children: readonly SyntaxNode[],
+  source: string,
+): string | null {
+  if (node.name !== "Link") {
+    return null;
+  }
+  let marks = 0;
+  let open: SyntaxNode | null = null;
+  let close: SyntaxNode | null = null;
+  for (const child of children) {
+    if (child.name === "URL" || child.name === "LinkTitle" || child.name === "LinkLabel") {
+      return null;
+    }
+    if (child.name === "LinkMark") {
+      marks += 1;
+      open ??= child;
+      close = child;
+    }
+  }
+  if (marks !== 2 || !open || !close) {
+    return null;
+  }
+  const label = normalizeReferenceLabel(source.slice(open.to, close.from));
+  return label || null;
+}
+
+/**
+ * 解析一条引用式使用记录的有效标签：
+ * - 完整引用 `[text][label]` 用 `LinkLabel`（`label` segment）；
+ * - 折叠 `[text][]` 的 label 为空时回退到链接文字（`contentRange`，对齐 CommonMark）；
+ * - 简写 `[label]` 没有 `LinkLabel`，直接用链接文字。
+ */
+export function referenceUseLabel(
+  record: MarkdownRangeRecord,
+  doc: { sliceString(from: number, to: number): string },
+): string | null {
+  const labelSegment = record.segments.find((segment) => segment.role === "label");
+  if (labelSegment) {
+    const normalized = normalizeReferenceLabel(doc.sliceString(labelSegment.from, labelSegment.to));
+    if (normalized) {
+      return normalized;
+    }
+  }
+  const content = record.contentRange;
+  if (!content) {
+    return null;
+  }
+  const normalized = normalizeReferenceLabel(doc.sliceString(content.from, content.to));
+  return normalized || null;
+}
