@@ -21,14 +21,13 @@ import type { SyntaxNode } from "@lezer/common";
 import { parser as lezerMarkdownParser } from "@lezer/markdown";
 import { M1_MARKDOWN_EXTENSIONS } from "../../markdown/extensions.ts";
 import { hardBreakContinuationLengths } from "../../markdown/line-break-continuation.ts";
+import { guardedLineBreakInsert } from "../../markdown/line-break-guard.ts";
 import { isEffectiveHardBreakRecord } from "../../markdown/line-break-real.ts";
 import { markdownRangeIndexField, type MarkdownRangeIndex } from "../../markdown/range-index.ts";
 import { editorModeField } from "../../mode.ts";
 import type { MarkdownRangeRecord } from "@md-editor/plugin-sdk/syntax";
 import { authorizeWysiwygProtectedChange } from "../state/change-authorization.ts";
 import { setProseSplitStateEffect } from "./prose-split.ts";
-
-const CONTROLLED_LINE_BREAK_TAG = "<br>";
 
 const hardBreakProtectionParser = lezerMarkdownParser.configure(M1_MARKDOWN_EXTENSIONS);
 
@@ -163,7 +162,11 @@ function buildReplacementChange(
     return { from: newFrom, to: newMarkerEnd, insert: "" };
   }
   const replaceEnd = continuationPrefixEnd(transaction.newDoc, newFrom, newTo);
-  return { from: newFrom, to: replaceEnd, insert: CONTROLLED_LINE_BREAK_TAG };
+  return {
+    from: newFrom,
+    to: replaceEnd,
+    insert: guardedLineBreakInsert(transaction.newDoc, newFrom).insert,
+  };
 }
 
 function protectedTransactionSpecs(

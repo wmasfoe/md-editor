@@ -324,6 +324,67 @@ describe("hard break editing semantics", () => {
     expect(path.state().doc.toString()).toBe("C:\\work\\乙");
   });
 
+  it("guards controlled <br> insertion after odd backslash runs across fallback paths", () => {
+    const pending = createHarness(createState("甲\\  ", EditorSelection.cursor(4)));
+    expect(handleHardBreakEnter(pending.view)).toBe(true);
+    expect(pending.state().doc.toString()).toBe("甲\\ <br>");
+    expect(pending.state().field(hardBreakSessionField)).toMatchObject([
+      { from: 3, to: 7, guard: 1 },
+    ]);
+
+    const pendingTriple = createHarness(createState("甲\\\\\\  ", EditorSelection.cursor(6)));
+    expect(handleHardBreakEnter(pendingTriple.view)).toBe(true);
+    expect(pendingTriple.state().doc.toString()).toBe("甲\\\\\\ <br>");
+
+    const pendingEven = createHarness(createState("甲\\\\  ", EditorSelection.cursor(5)));
+    expect(handleHardBreakEnter(pendingEven.view)).toBe(true);
+    expect(pendingEven.state().doc.toString()).toBe("甲\\\\<br>");
+
+    const handwritten = createHarness(createState("甲\\    ", EditorSelection.cursor(6)));
+    expect(handleHardBreakEnter(handwritten.view)).toBe(true);
+    expect(handwritten.state().doc.toString()).toBe("甲\\ <br>");
+    expect(typeText(handwritten, "乙")).toBe(true);
+    expect(handwritten.state().doc.toString()).toBe("甲\\     \n乙");
+
+    const del = createHarness(createState("甲\\  \n乙", EditorSelection.cursor(5)));
+    expect(handleHardBreakDelete(del.view)).toBe(true);
+    expect(del.state().doc.toString()).toBe("甲\\ <br>");
+
+    const back = createHarness(createState("甲\\  \n乙", EditorSelection.cursor(6)));
+    expect(handleHardBreakBackspace(back.view)).toBe(true);
+    expect(back.state().doc.toString()).toBe("甲\\ <br>");
+
+    const selected = createHarness(createState("甲\\  \n乙", EditorSelection.range(5, 6)));
+    selected.view.dispatch(
+      selected.view.state.update({
+        changes: { from: 5, to: 6, insert: "" },
+        selection: EditorSelection.cursor(5),
+        userEvent: "delete",
+      }),
+    );
+    expect(selected.state().doc.toString()).toBe("甲\\ <br>");
+
+    const block = createHarness(createState("甲\\  \n乙", EditorSelection.cursor(5)));
+    block.view.dispatch(
+      block.view.state.update({
+        changes: { from: 5, insert: "# " },
+        selection: EditorSelection.cursor(7),
+        userEvent: "input.type",
+      }),
+    );
+    expect(block.state().doc.toString()).toBe("甲\\ <br># 乙");
+
+    const evenProtected = createHarness(createState("甲\\\\  \n乙", EditorSelection.range(6, 7)));
+    evenProtected.view.dispatch(
+      evenProtected.view.state.update({
+        changes: { from: 6, to: 7, insert: "" },
+        selection: EditorSelection.cursor(6),
+        userEvent: "delete",
+      }),
+    );
+    expect(evenProtected.state().doc.toString()).toBe("甲\\\\<br>");
+  });
+
   it("leaves literal backslashes, opened documents and source mode untouched", () => {
     for (const doc of ["甲\\", "C:\\work\\", "甲\\\n", "甲\\\n\n乙", "`甲\\ <br>乙`"]) {
       const harness = createHarness(createState(doc, EditorSelection.cursor(doc.length)));
