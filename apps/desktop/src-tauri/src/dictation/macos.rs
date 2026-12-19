@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::{CStr, CString},
     os::raw::{c_char, c_int, c_void},
     ptr,
@@ -87,15 +87,33 @@ impl Drop for SessionHandle {
     }
 }
 
+#[derive(Default)]
+struct NativeBackendState {
+    handles: HashMap<u64, Arc<SessionHandle>>,
+    /// Token was cancelled while its native `start` call was still in flight;
+    /// a late successful start must cancel/release itself before exposing a
+    /// handle, so a timed-out/cancelled startup can never keep capturing.
+    cancel_before_handle: HashSet<u64>,
+}
+
 pub(crate) struct NativeBackend {
-    handles: Mutex<HashMap<u64, Arc<SessionHandle>>>,
+    /// Serializes the FFI start entry point; hardware capture is exclusive.
+    start_lock: Mutex<()>,
+    state: Mutex<NativeBackendState>,
 }
 
 impl NativeBackend {
     pub(crate) fn new() -> Self {
         Self {
-            handles: Mutex::new(HashMap::new()),
+            start_lock: Mutex::new(()),
+            state: Mutex::new(NativeBackendState::default()),
         }
+    }
+
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, NativeBackendState> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }
 
@@ -204,6 +222,15 @@ impl Backend for NativeBackend {
         let Ok(locale) = CString::new(locale) else {
             return Err(DictationError::Unsupported);
         };
+        let _start_guard = self
+            .start_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // If cancellation was recorded before the native call even began, do
+        // not open a native controller at all.
+        if self.lock_state().cancel_before_handle.remove(&token) {
+            return Err(DictationError::Cancelled);
+        }
         let context = Arc::into_raw(Arc::new(SessionContext { emitter })) as *mut c_void;
         let mut raw_handle: *mut NativeSessionHandle = ptr::null_mut();
         let code = unsafe {
@@ -218,27 +245,38 @@ impl Backend for NativeBackend {
         };
         if code != NATIVE_STATUS_READY {
             // The native bridge owns and destroys context on every failure path.
+            self.lock_state().cancel_before_handle.remove(&token);
             return Err(DictationError::from_native_code(code));
         }
         if raw_handle.is_null() {
+            self.lock_state().cancel_before_handle.remove(&token);
             return Err(DictationError::Failed);
         }
         let handle = Arc::new(SessionHandle { raw: raw_handle });
-        let mut handles = self
-            .handles
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        handles.insert(token, handle);
+        let cancelled_during_start = {
+            let mut state = self.lock_state();
+            let cancelled = state.cancel_before_handle.remove(&token);
+            if !cancelled {
+                state.handles.insert(token, Arc::clone(&handle));
+            }
+            cancelled
+        };
+        if cancelled_during_start {
+            // Cancelled while FFI start was in flight: release at this safe
+            // point without ever exposing the handle to session logic.
+            unsafe {
+                ink_dictation_cancel(handle.raw);
+            }
+            drop(handle);
+            return Err(DictationError::Cancelled);
+        }
         Ok(())
     }
 
     fn stop_capture(&self, token: u64) {
         let handle = {
-            let handles = self
-                .handles
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            handles.get(&token).cloned()
+            let state = self.lock_state();
+            state.handles.get(&token).cloned()
         };
         if let Some(handle) = handle {
             unsafe {
@@ -249,11 +287,16 @@ impl Backend for NativeBackend {
 
     fn cancel(&self, token: u64) {
         let handle = {
-            let mut handles = self
-                .handles
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            handles.remove(&token)
+            let mut state = self.lock_state();
+            if let Some(handle) = state.handles.remove(&token) {
+                Some(handle)
+            } else {
+                // No handle yet: either the native start is still running or
+                // this token was already cancelled. Remembering the token lets
+                // a late successful start cancel itself at its safe point.
+                state.cancel_before_handle.insert(token);
+                None
+            }
         };
         if let Some(handle) = handle {
             unsafe {

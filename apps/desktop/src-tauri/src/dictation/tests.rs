@@ -5,9 +5,13 @@
 //! replays synthetic events, so the permission/terminal/cancel/race behavior is
 //! verifiable on any machine (including non-macOS CI).
 
-use std::sync::{
-    atomic::{AtomicUsize, Ordering},
-    Arc, Condvar, Mutex,
+use std::{
+    process::Command,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc, Arc, Condvar, Mutex,
+    },
+    time::{Duration, Instant},
 };
 
 use super::service::{
@@ -79,6 +83,8 @@ struct MockShared {
     start_error: Mutex<Option<DictationError>>,
     /// Optional gate that suspends `start` mid-flight.
     start_gate: Mutex<Option<Arc<StartGate>>>,
+    /// Number of `start` calls that have returned (Ok or Err).
+    start_finished: AtomicUsize,
 }
 
 impl Default for MockShared {
@@ -95,6 +101,7 @@ impl Default for MockShared {
             defer_access: Mutex::new(false),
             start_error: Mutex::new(None),
             start_gate: Mutex::new(None),
+            start_finished: AtomicUsize::new(0),
         }
     }
 }
@@ -129,11 +136,13 @@ impl MockBackend {
         *self.shared.defer_access.lock().unwrap() = true;
     }
 
+    fn take_deferred(&self) -> Vec<PrepareCompletion> {
+        let mut deferred = self.shared.deferred.lock().unwrap();
+        std::mem::take(&mut *deferred)
+    }
+
     fn resolve_deferred(&self) {
-        let pending: Vec<PrepareCompletion> = {
-            let mut deferred = self.shared.deferred.lock().unwrap();
-            std::mem::take(&mut *deferred)
-        };
+        let pending = self.take_deferred();
         let status = *self.shared.access_status.lock().unwrap();
         for completion in pending {
             completion(status);
@@ -142,6 +151,10 @@ impl MockBackend {
 
     fn set_start_error(&self, error: DictationError) {
         *self.shared.start_error.lock().unwrap() = Some(error);
+    }
+
+    fn clear_start_error(&self) {
+        *self.shared.start_error.lock().unwrap() = None;
     }
 
     fn install_start_gate(&self) -> Arc<StartGate> {
@@ -159,6 +172,10 @@ impl MockBackend {
 
     fn access_calls(&self) -> usize {
         self.shared.access_calls.load(Ordering::SeqCst)
+    }
+
+    fn start_finished(&self) -> usize {
+        self.shared.start_finished.load(Ordering::SeqCst)
     }
 
     fn stopped(&self) -> Vec<u64> {
@@ -199,14 +216,16 @@ impl Backend for MockBackend {
             .lock()
             .unwrap()
             .push(format!("start:{locale}"));
-        if let Some(error) = *self.shared.start_error.lock().unwrap() {
-            return Err(error);
-        }
         *self.shared.emitter.lock().unwrap() = Some(emitter);
         let _ = token;
         let gate = self.shared.start_gate.lock().unwrap().clone();
         if let Some(gate) = gate {
             gate.enter_and_wait();
+        }
+        let error = *self.shared.start_error.lock().unwrap();
+        self.shared.start_finished.fetch_add(1, Ordering::SeqCst);
+        if let Some(error) = error {
+            return Err(error);
         }
         Ok(())
     }
@@ -239,10 +258,53 @@ fn fast_timeout_service(backend: &MockBackend) -> DictationService<MockBackend> 
     DictationService::new(
         backend.clone(),
         Timeouts {
-            hard: std::time::Duration::from_millis(150),
-            finalization: std::time::Duration::from_millis(120),
+            hard: Duration::from_millis(150),
+            finalization: Duration::from_millis(120),
+            ..Timeouts::default()
         },
     )
+}
+
+fn prepare_timeout_service(
+    backend: &MockBackend,
+    prepare_wait: Duration,
+) -> DictationService<MockBackend> {
+    DictationService::new(
+        backend.clone(),
+        Timeouts {
+            prepare_wait,
+            ..Timeouts::default()
+        },
+    )
+}
+
+fn wait_until(mut predicate: impl FnMut() -> bool, what: &str) {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !predicate() {
+        if Instant::now() >= deadline {
+            panic!("timed out waiting for {what}");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Starts after an abandoned native startup has finished its cleanup barrier.
+fn start_session_after_busy_clears(
+    service: &DictationService<MockBackend>,
+    session_id: &str,
+) -> Arc<Mutex<Vec<DictationEvent>>> {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let (sink, events) = recorder();
+        let epoch = service.focus_epoch("main");
+        match service.start(session_id, "main", "zh-CN", epoch, sink) {
+            Ok(()) => return events,
+            Err(DictationError::Busy) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(error) => panic!("unexpected start error while waiting for cleanup: {error:?}"),
+        }
+    }
 }
 
 /// Starts `session_id` on `main` with a fresh recorder. Tokens are assigned
@@ -419,6 +481,187 @@ fn prepare_reports_denial_after_the_user_declines() {
         DictationError::MicrophoneDenied
     );
     assert_eq!(backend.access_calls(), 1);
+}
+
+#[test]
+fn prepare_timeout_releases_coalesced_waiters_and_retry_starts_new_flow() {
+    let backend = MockBackend::with_status(DictationStatus::PermissionRequired);
+    backend.defer_access();
+    let service = prepare_timeout_service(&backend, Duration::from_millis(80));
+    let results = Arc::new(Mutex::new(Vec::new()));
+    for _ in 0..2 {
+        let results = Arc::clone(&results);
+        service.prepare(
+            "en-US",
+            true,
+            Box::new(move |status| results.lock().unwrap().push(status)),
+        );
+    }
+    assert_eq!(backend.access_calls(), 1, "coalesced into one prompt");
+    assert!(results.lock().unwrap().is_empty());
+
+    wait_until(
+        || results.lock().unwrap().len() == 2,
+        "prepare timeout completes waiters",
+    );
+    assert_eq!(
+        *results.lock().unwrap(),
+        vec![DictationStatus::Unavailable, DictationStatus::Unavailable]
+    );
+    assert_eq!(
+        backend.access_calls(),
+        1,
+        "timeout itself must not trigger another prompt"
+    );
+
+    // Explicit retry after the bounded timeout starts one fresh native request.
+    let retry = Arc::new(Mutex::new(None));
+    let retry_clone = Arc::clone(&retry);
+    service.prepare(
+        "en-US",
+        true,
+        Box::new(move |status| *retry_clone.lock().unwrap() = Some(status)),
+    );
+    assert_eq!(backend.access_calls(), 2, "retry starts a new flow");
+    assert!(retry.lock().unwrap().is_none());
+
+    let deferred = backend.take_deferred();
+    assert_eq!(deferred.len(), 2, "old + retry completions");
+    let mut deferred = deferred.into_iter();
+    let old_callback = deferred.next().unwrap();
+    let new_callback = deferred.next().unwrap();
+    old_callback(DictationStatus::Ready);
+    assert!(
+        retry.lock().unwrap().is_none(),
+        "late callback from the expired flow must not take or wake the retry"
+    );
+    assert_eq!(
+        backend.access_calls(),
+        2,
+        "late callback must not trigger another prompt"
+    );
+
+    new_callback(DictationStatus::Ready);
+    assert_eq!(*retry.lock().unwrap(), Some(DictationStatus::Ready));
+    assert_eq!(
+        results.lock().unwrap().len(),
+        2,
+        "retry must not resurrect old waiters"
+    );
+}
+
+#[test]
+fn prepare_timeout_ignores_late_callback_before_retry() {
+    let backend = MockBackend::with_status(DictationStatus::PermissionRequired);
+    backend.defer_access();
+    let service = prepare_timeout_service(&backend, Duration::from_millis(60));
+    let results = Arc::new(Mutex::new(Vec::new()));
+    let results_clone = Arc::clone(&results);
+    service.prepare(
+        "en-US",
+        true,
+        Box::new(move |status| results_clone.lock().unwrap().push(status)),
+    );
+    wait_until(
+        || results.lock().unwrap().len() == 1,
+        "prepare timeout completes waiter",
+    );
+    assert_eq!(*results.lock().unwrap(), vec![DictationStatus::Unavailable]);
+    let deferred = backend.take_deferred();
+    assert_eq!(deferred.len(), 1);
+    deferred.into_iter().next().unwrap()(DictationStatus::Ready);
+    assert_eq!(
+        *results.lock().unwrap(),
+        vec![DictationStatus::Unavailable],
+        "late callback after timeout must not wake or replace the expired batch"
+    );
+    assert_eq!(backend.access_calls(), 1);
+
+    // Retrying after the late stale callback still works.
+    let retry = Arc::new(Mutex::new(None));
+    let retry_clone = Arc::clone(&retry);
+    service.prepare(
+        "en-US",
+        true,
+        Box::new(move |status| *retry_clone.lock().unwrap() = Some(status)),
+    );
+    assert_eq!(backend.access_calls(), 2);
+    backend.resolve_deferred();
+    assert_eq!(*retry.lock().unwrap(), Some(DictationStatus::Ready));
+}
+
+#[test]
+fn shutdown_releases_prepare_waiters_and_allows_retry() {
+    let backend = MockBackend::with_status(DictationStatus::PermissionRequired);
+    backend.defer_access();
+    let service = prepare_timeout_service(&backend, Duration::from_secs(60));
+    let results = Arc::new(Mutex::new(Vec::new()));
+    let results_clone = Arc::clone(&results);
+    service.prepare(
+        "en-US",
+        true,
+        Box::new(move |status| results_clone.lock().unwrap().push(status)),
+    );
+    assert_eq!(backend.access_calls(), 1);
+    service.shutdown();
+    wait_until(
+        || results.lock().unwrap().len() == 1,
+        "shutdown releases prepare waiters",
+    );
+    assert_eq!(*results.lock().unwrap(), vec![DictationStatus::Unavailable]);
+    let old_callback = backend.take_deferred().into_iter().next().unwrap();
+    old_callback(DictationStatus::Ready);
+    assert_eq!(
+        *results.lock().unwrap(),
+        vec![DictationStatus::Unavailable],
+        "late callback after shutdown must be ignored"
+    );
+    assert_eq!(backend.access_calls(), 1);
+
+    let retry = Arc::new(Mutex::new(None));
+    let retry_clone = Arc::clone(&retry);
+    service.prepare(
+        "en-US",
+        true,
+        Box::new(move |status| *retry_clone.lock().unwrap() = Some(status)),
+    );
+    assert_eq!(backend.access_calls(), 2, "retry after shutdown is allowed");
+    backend.resolve_deferred();
+    assert_eq!(*retry.lock().unwrap(), Some(DictationStatus::Ready));
+}
+
+#[test]
+fn expire_prepare_flow_is_bounded_idempotent_and_retryable() {
+    let backend = MockBackend::with_status(DictationStatus::PermissionRequired);
+    backend.defer_access();
+    let service = prepare_timeout_service(&backend, Duration::from_secs(60));
+    let results = Arc::new(Mutex::new(Vec::new()));
+    let results_clone = Arc::clone(&results);
+    service.prepare(
+        "en-US",
+        true,
+        Box::new(move |status| results_clone.lock().unwrap().push(status)),
+    );
+    assert!(service.expire_prepare_flow());
+    assert_eq!(*results.lock().unwrap(), vec![DictationStatus::Unavailable]);
+    assert!(
+        !service.expire_prepare_flow(),
+        "expiring an already released flow is a no-op"
+    );
+    let old_callback = backend.take_deferred().into_iter().next().unwrap();
+    old_callback(DictationStatus::Ready);
+    assert_eq!(*results.lock().unwrap(), vec![DictationStatus::Unavailable]);
+
+    let retry = Arc::new(Mutex::new(None));
+    let retry_clone = Arc::clone(&retry);
+    service.prepare(
+        "en-US",
+        true,
+        Box::new(move |status| *retry_clone.lock().unwrap() = Some(status)),
+    );
+    assert_eq!(backend.access_calls(), 2);
+    backend.resolve_deferred();
+    assert_eq!(*retry.lock().unwrap(), Some(DictationStatus::Ready));
 }
 
 #[test]
@@ -931,18 +1174,33 @@ fn focus_loss_during_native_startup_cancels_the_session() {
     let (sink, events) = recorder();
     let epoch = service.focus_epoch("main");
     let start_service = service.clone();
-    let join = std::thread::spawn(move || start_service.start("s1", "main", "zh-CN", epoch, sink));
+    let (tx, rx) = mpsc::channel();
+    let join = std::thread::spawn(move || {
+        tx.send(start_service.start("s1", "main", "zh-CN", epoch, sink))
+            .unwrap();
+    });
     gate.wait_entered();
     service.cancel_for_source("main");
-    gate.release();
-    let error = join.join().expect("start thread must not panic");
-    assert_eq!(error.unwrap_err(), DictationError::Cancelled);
+    // The caller rejects promptly while the native startup is still blocked.
+    let result = rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("start caller must be notified of focus-loss abort");
+    join.join().expect("start thread must not panic");
+    assert_eq!(result.unwrap_err(), DictationError::Cancelled);
     assert!(
         events.lock().unwrap().is_empty(),
         "no listening event when cancelled during startup"
     );
-    assert_eq!(backend.cancelled(), vec![1], "native handle released");
+    assert_eq!(
+        backend.cancelled().len(),
+        0,
+        "native cleanup waits for the safe point after startup returns"
+    );
+
+    gate.release();
+    wait_until(|| backend.cancelled() == vec![1], "late startup cleanup");
     assert!(backend.stopped().is_empty());
+    assert!(events.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -953,22 +1211,33 @@ fn cancel_during_startup_releases_resources_and_allows_next_session() {
     let (sink, events) = recorder();
     let epoch = service.focus_epoch("main");
     let start_service = service.clone();
-    let join = std::thread::spawn(move || start_service.start("s1", "main", "zh-CN", epoch, sink));
+    let (tx, rx) = mpsc::channel();
+    let join = std::thread::spawn(move || {
+        tx.send(start_service.start("s1", "main", "zh-CN", epoch, sink))
+            .unwrap();
+    });
     gate.wait_entered();
     // Dictation activated and deactivated before native startup finished.
     service.stop("s1", "main", true).unwrap();
+    // The start caller is released immediately instead of hanging on the
+    // blocked native call.
+    let result = rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("stop(cancel=true) must release the blocked start caller");
+    join.join().expect("start thread must not panic");
+    assert_eq!(result.unwrap_err(), DictationError::Cancelled);
     assert_eq!(
         backend.cancelled().len(),
         0,
-        "cancel waits for startup to finish before releasing the handle"
+        "native cleanup waits for the blocked startup to return at its safe point"
     );
-    gate.release();
-    let result = join.join().expect("start thread must not panic");
-    assert_eq!(result.unwrap_err(), DictationError::Cancelled);
-    assert_eq!(backend.cancelled(), vec![1]);
     assert!(events.lock().unwrap().is_empty());
 
-    let second = start_session(&service, "s2");
+    gate.release();
+    wait_until(|| backend.cancelled() == vec![1], "late startup cleanup");
+    assert!(events.lock().unwrap().is_empty());
+
+    let second = start_session_after_busy_clears(&service, "s2");
     assert_eq!(second.lock().unwrap()[0], DictationEvent::Listening);
     backend.emit(
         2,
@@ -981,6 +1250,253 @@ fn cancel_during_startup_releases_resources_and_allows_next_session() {
         second.lock().unwrap().last(),
         Some(DictationEvent::Final { .. })
     ));
+}
+
+#[test]
+fn blocked_native_start_times_out_and_cleans_late_success() {
+    let backend = MockBackend::new();
+    let gate = backend.install_start_gate();
+    let service = fast_timeout_service(&backend);
+    let (sink, events) = recorder();
+    let epoch = service.focus_epoch("main");
+    let start_service = service.clone();
+    let (tx, rx) = mpsc::channel();
+    let join = std::thread::spawn(move || {
+        tx.send(start_service.start("s1", "main", "zh-CN", epoch, sink))
+            .unwrap();
+    });
+    gate.wait_entered();
+    let result = rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("blocked native start must reject on hard timeout");
+    join.join().expect("start thread must not panic");
+    assert_eq!(result.unwrap_err(), DictationError::Timeout);
+    assert!(
+        events.lock().unwrap().is_empty(),
+        "no event before startup succeeds; start rejection is the single terminal"
+    );
+    assert!(
+        backend.cancelled().is_empty(),
+        "native cleanup waits for the blocked startup to return at a safe point"
+    );
+    assert!(backend.stopped().is_empty());
+
+    // Hardware exclusivity: while the abandoned native startup is still in
+    // flight, a new start must not run a second native startup concurrently.
+    let (second_sink, second_events) = recorder();
+    let error = service
+        .start(
+            "s2",
+            "main",
+            "zh-CN",
+            service.focus_epoch("main"),
+            second_sink,
+        )
+        .unwrap_err();
+    assert_eq!(error, DictationError::Busy);
+    assert!(second_events.lock().unwrap().is_empty());
+
+    // The old startup eventually returns success: it must be cancelled
+    // immediately at the safe point, never emit listening, and never affect a
+    // later session.
+    gate.release();
+    wait_until(
+        || backend.cancelled() == vec![1],
+        "late native start success cleanup",
+    );
+    assert!(events.lock().unwrap().is_empty());
+    backend.emit(1, NativeEvent::Partial("stale".to_string()));
+    backend.emit(
+        1,
+        NativeEvent::Final {
+            text: "stale".to_string(),
+            segments: vec![],
+        },
+    );
+    assert!(events.lock().unwrap().is_empty());
+
+    let fresh = start_session_after_busy_clears(&service, "s3");
+    assert_eq!(fresh.lock().unwrap()[0], DictationEvent::Listening);
+    backend.emit(2, NativeEvent::Partial("fresh".to_string()));
+    assert_eq!(
+        *fresh.lock().unwrap(),
+        vec![
+            DictationEvent::Listening,
+            DictationEvent::Partial {
+                text: "fresh".to_string()
+            }
+        ]
+    );
+    assert!(events.lock().unwrap().is_empty());
+    assert_eq!(backend.cancelled(), vec![1], "late success cleaned once");
+}
+
+#[test]
+fn cancel_during_blocked_native_start_rejects_once_and_cleans_late_success() {
+    let backend = MockBackend::new();
+    let gate = backend.install_start_gate();
+    let service = service(&backend);
+    let (sink, events) = recorder();
+    let epoch = service.focus_epoch("main");
+    let start_service = service.clone();
+    let (tx, rx) = mpsc::channel();
+    let join = std::thread::spawn(move || {
+        tx.send(start_service.start("s1", "main", "zh-CN", epoch, sink))
+            .unwrap();
+    });
+    gate.wait_entered();
+    service.stop("s1", "main", true).unwrap();
+    let result = rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("cancel must release the blocked start caller");
+    join.join().expect("start thread must not panic");
+    assert_eq!(result.unwrap_err(), DictationError::Cancelled);
+    assert!(events.lock().unwrap().is_empty());
+    assert!(backend.cancelled().is_empty());
+
+    let (busy_sink, busy_events) = recorder();
+    assert_eq!(
+        service
+            .start(
+                "busy",
+                "main",
+                "zh-CN",
+                service.focus_epoch("main"),
+                busy_sink
+            )
+            .unwrap_err(),
+        DictationError::Busy
+    );
+    assert!(busy_events.lock().unwrap().is_empty());
+
+    gate.release();
+    wait_until(
+        || backend.cancelled() == vec![1],
+        "cancelled late native start cleanup",
+    );
+    assert!(events.lock().unwrap().is_empty());
+
+    let fresh = start_session_after_busy_clears(&service, "s2");
+    assert_eq!(fresh.lock().unwrap()[0], DictationEvent::Listening);
+    backend.emit(2, NativeEvent::Partial("fresh".to_string()));
+    assert_eq!(fresh.lock().unwrap().len(), 2);
+    assert!(events.lock().unwrap().is_empty());
+}
+
+#[test]
+fn shutdown_during_blocked_native_start_rejects_once_and_cleans_late_success() {
+    let backend = MockBackend::new();
+    let gate = backend.install_start_gate();
+    let service = service(&backend);
+    let (sink, events) = recorder();
+    let epoch = service.focus_epoch("main");
+    let start_service = service.clone();
+    let (tx, rx) = mpsc::channel();
+    let join = std::thread::spawn(move || {
+        tx.send(start_service.start("s1", "main", "zh-CN", epoch, sink))
+            .unwrap();
+    });
+    gate.wait_entered();
+    service.shutdown();
+    let result = rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("shutdown must release the blocked start caller");
+    join.join().expect("start thread must not panic");
+    assert_eq!(result.unwrap_err(), DictationError::Cancelled);
+    assert!(events.lock().unwrap().is_empty());
+    assert!(backend.cancelled().is_empty());
+
+    let (busy_sink, busy_events) = recorder();
+    assert_eq!(
+        service
+            .start(
+                "busy",
+                "main",
+                "zh-CN",
+                service.focus_epoch("main"),
+                busy_sink
+            )
+            .unwrap_err(),
+        DictationError::Busy
+    );
+    assert!(busy_events.lock().unwrap().is_empty());
+
+    gate.release();
+    wait_until(
+        || backend.cancelled() == vec![1],
+        "shutdown late native start cleanup",
+    );
+    assert!(events.lock().unwrap().is_empty());
+
+    // Shutdown is not a permanent lock-out: subsequent explicit start works
+    // once the abandoned native startup has been cleaned up.
+    let fresh = start_session_after_busy_clears(&service, "s2");
+    assert_eq!(fresh.lock().unwrap()[0], DictationEvent::Listening);
+    backend.emit(
+        2,
+        NativeEvent::Final {
+            text: "ok".to_string(),
+            segments: vec![],
+        },
+    );
+    assert!(matches!(
+        fresh.lock().unwrap().last(),
+        Some(DictationEvent::Final { .. })
+    ));
+}
+
+#[test]
+fn blocked_native_start_late_error_clears_busy_without_cancel() {
+    let backend = MockBackend::new();
+    let gate = backend.install_start_gate();
+    let service = fast_timeout_service(&backend);
+    let (sink, events) = recorder();
+    let epoch = service.focus_epoch("main");
+    let start_service = service.clone();
+    let (tx, rx) = mpsc::channel();
+    let join = std::thread::spawn(move || {
+        tx.send(start_service.start("s1", "main", "zh-CN", epoch, sink))
+            .unwrap();
+    });
+    gate.wait_entered();
+    let result = rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("blocked start must reject on hard timeout");
+    join.join().expect("start thread must not panic");
+    assert_eq!(result.unwrap_err(), DictationError::Timeout);
+    assert!(events.lock().unwrap().is_empty());
+    assert!(backend.cancelled().is_empty());
+
+    backend.set_start_error(DictationError::Failed);
+    gate.release();
+    wait_until(
+        || backend.start_finished() == 1,
+        "late native failure returned",
+    );
+    backend.clear_start_error();
+
+    // The abandoned native start failed on its own: no handle exists, so no
+    // cancel is required, and the startup barrier must clear so a new session
+    // can start with a fresh token.
+    let fresh = start_session_after_busy_clears(&service, "s2");
+    assert_eq!(fresh.lock().unwrap()[0], DictationEvent::Listening);
+    assert!(
+        backend.cancelled().is_empty(),
+        "late native failure must not trigger cancel"
+    );
+    assert_eq!(backend.start_finished(), 2, "fresh start ran");
+
+    backend.emit(2, NativeEvent::Partial("fresh".to_string()));
+    assert_eq!(
+        *fresh.lock().unwrap(),
+        vec![
+            DictationEvent::Listening,
+            DictationEvent::Partial {
+                text: "fresh".to_string()
+            }
+        ]
+    );
+    assert!(events.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -1160,4 +1676,231 @@ fn native_codes_map_to_the_shared_strings() {
         DictationError::Cancelled
     );
     assert_eq!(DictationError::from_native_code(-1), DictationError::Failed);
+}
+
+// ---------------------------------------------------------------------------
+// Build-script target selection (executable isolated regression)
+// ---------------------------------------------------------------------------
+
+struct TempProbeDir(std::path::PathBuf);
+
+impl Drop for TempProbeDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn lock_crate_version(lock: &str, name: &str) -> Option<String> {
+    let header = format!("name = \"{name}\"");
+    let mut found = false;
+    for line in lock.lines() {
+        let trimmed = line.trim();
+        if trimmed == header {
+            found = true;
+            continue;
+        }
+        if found {
+            if let Some(version) = trimmed
+                .strip_prefix("version = \"")
+                .and_then(|value| value.strip_suffix('"'))
+            {
+                return Some(version.to_string());
+            }
+            if trimmed.is_empty() {
+                found = false;
+            }
+        }
+    }
+    None
+}
+
+fn find_probe_output(target_dir: &std::path::Path, prefix: &str) -> Option<String> {
+    let build_dir = target_dir.join("debug").join("build");
+    let entries = std::fs::read_dir(build_dir).ok()?;
+    for entry in entries.flatten() {
+        if !entry.file_name().to_string_lossy().starts_with(prefix) {
+            continue;
+        }
+        if let Ok(text) = std::fs::read_to_string(entry.path().join("output")) {
+            if text.contains("INK_PROBE_") {
+                return Some(text);
+            }
+        }
+    }
+    None
+}
+
+fn find_named_file(dir: &std::path::Path, needle: &str) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.file_name().is_some_and(|name| name == needle) {
+            return true;
+        }
+        if path.is_dir() && find_named_file(&path, needle) {
+            return true;
+        }
+    }
+    false
+}
+
+fn run_probe_cargo(dir: &std::path::Path, target_dir: &std::path::Path) {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+    let output = Command::new(cargo)
+        .args(["build", "--offline", "--quiet"])
+        .current_dir(dir)
+        .env("CARGO_TARGET_DIR", target_dir)
+        .env("CARGO_NET_OFFLINE", "true")
+        .env("CARGO_BUILD_JOBS", "2")
+        .output()
+        .expect("failed to spawn isolated build-script probe");
+    assert!(
+        output.status.success(),
+        "probe build failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn write_probe_package(dir: &std::path::Path, name: &str, cc_version: &str, build_rs: &str) {
+    std::fs::create_dir_all(dir.join("src")).expect("create probe dirs");
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2021\"\npublish = false\n\n[build-dependencies]\ncc = \"={cc_version}\"\n"
+        ),
+    )
+    .expect("write probe Cargo.toml");
+    std::fs::write(dir.join("src/lib.rs"), "").expect("write probe lib.rs");
+    std::fs::write(dir.join("build.rs"), build_rs).expect("write probe build.rs");
+}
+
+#[test]
+fn build_script_target_selection_is_executably_gated_to_macos() {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let support_path = manifest_dir.join("src/dictation/macos_bridge/build_support.rs");
+    assert!(support_path.is_file());
+    // The real build script must delegate to the shared target-gated helper
+    // (the executable probe below then exercises that exact helper).
+    let build_script =
+        std::fs::read_to_string(manifest_dir.join("build.rs")).expect("read build.rs");
+    assert!(build_script.contains("mod dictation_bridge_build;"));
+    assert!(build_script.contains("dictation_bridge_build::compile_macos_dictation_bridge();"));
+    let lock = std::fs::read_to_string(manifest_dir.join("Cargo.lock"))
+        .expect("read workspace Cargo.lock");
+    let cc_version = lock_crate_version(&lock, "cc").expect("cc version in workspace Cargo.lock");
+
+    let root =
+        std::env::temp_dir().join(format!("ink-dictation-build-probe-{}", std::process::id()));
+    let _guard = TempProbeDir(root.clone());
+    let _ = std::fs::remove_dir_all(&root);
+    let target_dir = root.join("target");
+
+    // 1) Non-macOS targets: the real build-script helper must compile (so
+    // cc::Build resolves) and must not invoke cc nor emit bridge link/rerun
+    // directives for linux/windows/freebsd/unknown.
+    let nonmac_dir = root.join("nonmac");
+    let nonmac_build_rs = r#"
+#[path = __SUPPORT_PATH__]
+mod build_support;
+
+fn main() {
+    let manifest_dir = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    for target_os in ["linux", "windows", "freebsd", ""] {
+        std::env::set_var("CARGO_CFG_TARGET_OS", target_os);
+        build_support::compile_macos_dictation_bridge();
+        build_support::compile_macos_dictation_bridge_for_target(target_os, &manifest_dir);
+    }
+    println!("cargo:warning=INK_PROBE_NON_MACOS_DONE");
+}
+"#
+    .replace(
+        "__SUPPORT_PATH__",
+        &format!("{:?}", support_path.to_string_lossy()),
+    );
+    write_probe_package(
+        &nonmac_dir,
+        "ink-dictation-build-probe-nonmac",
+        &cc_version,
+        &nonmac_build_rs,
+    );
+    run_probe_cargo(&nonmac_dir, &target_dir);
+    let nonmac_output = find_probe_output(&target_dir, "ink-dictation-build-probe-nonmac-")
+        .expect("non-macOS probe build script output");
+    assert!(nonmac_output.contains("INK_PROBE_NON_MACOS_DONE"));
+    assert!(!nonmac_output.contains("cargo:rustc-link-"));
+    assert!(!nonmac_output.contains("cargo:rerun-if-changed="));
+    assert!(!nonmac_output.contains("ink_dictation_bridge"));
+    let probe_build_root = target_dir.join("debug").join("build");
+    for entry in std::fs::read_dir(&probe_build_root)
+        .expect("read probe build dir")
+        .flatten()
+    {
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with("ink-dictation-build-probe-nonmac-")
+        {
+            assert!(
+                !find_named_file(&entry.path(), "libink_dictation_bridge.a"),
+                "non-macOS target must not compile the ObjC bridge"
+            );
+        }
+    }
+
+    // 2) macOS target (only executable on a macOS host): the same helper
+    // compiles the ObjC source via cc and emits the expected link/rerun
+    // directives, proving the macOS branch and cc invocation still work.
+    #[cfg(target_os = "macos")]
+    {
+        let mac_dir = root.join("mac");
+        let bridge_dir = mac_dir.join("src/dictation/macos_bridge");
+        std::fs::create_dir_all(&bridge_dir).expect("create fake bridge dir");
+        std::fs::write(
+            bridge_dir.join("ink_dictation.h"),
+            "int ink_probe_symbol(void);\n",
+        )
+        .expect("write fake header");
+        std::fs::write(
+            bridge_dir.join("ink_dictation.m"),
+            "#include \"ink_dictation.h\"\nint ink_probe_symbol(void) { return 1; }\n",
+        )
+        .expect("write fake source");
+        let mac_build_rs = r#"
+#[path = __SUPPORT_PATH__]
+mod build_support;
+
+fn main() {
+    std::env::set_var("CARGO_CFG_TARGET_OS", "macos");
+    build_support::compile_macos_dictation_bridge();
+    println!("cargo:warning=INK_PROBE_MACOS_DONE");
+}
+"#
+        .replace(
+            "__SUPPORT_PATH__",
+            &format!("{:?}", support_path.to_string_lossy()),
+        );
+        write_probe_package(
+            &mac_dir,
+            "ink-dictation-build-probe-macos",
+            &cc_version,
+            &mac_build_rs,
+        );
+        run_probe_cargo(&mac_dir, &target_dir);
+        let mac_output = find_probe_output(&target_dir, "ink-dictation-build-probe-macos-")
+            .expect("macOS probe build script output");
+        assert!(mac_output.contains("INK_PROBE_MACOS_DONE"));
+        assert!(mac_output.contains("cargo:rerun-if-changed="));
+        assert!(mac_output.contains("ink_dictation.m"));
+        assert!(mac_output.contains("cargo:rustc-link-lib=framework=Foundation"));
+        assert!(mac_output.contains("cargo:rustc-link-lib=framework=AVFoundation"));
+        assert!(mac_output.contains("cargo:rustc-link-arg=-weak_framework"));
+        assert!(mac_output.contains("cargo:rustc-link-arg=Speech"));
+        assert!(
+            find_named_file(&probe_build_root, "libink_dictation_bridge.a"),
+            "macOS target must compile the ObjC bridge static library"
+        );
+    }
 }

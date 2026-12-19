@@ -62,10 +62,13 @@ fn require_editor_window(window: &tauri::WebviewWindow) -> Result<String, String
     }
 }
 
-/// Hang guard for `dictation_prepare`. The native permission prompt itself can
-/// stay open as long as the user likes, so this only protects against a lost
-/// completion (for example a shutdown that dropped the queued waiters).
-const PREPARE_ANSWER_GUARD: std::time::Duration = std::time::Duration::from_secs(300);
+/// Hang guard for `dictation_prepare`. Kept just above the service's bounded
+/// prepare-flow timeout so the service normally completes waiters and releases
+/// the slot first; this guard is only a safety net for a lost completion or
+/// timer. On expiry it also asks the service to release the stale flow so the
+/// next explicit prepare can start fresh.
+const PREPARE_ANSWER_GUARD: std::time::Duration =
+    service::DEFAULT_PREPARE_TIMEOUT.saturating_add(std::time::Duration::from_secs(5));
 
 #[tauri::command]
 pub(crate) async fn dictation_prepare(
@@ -76,6 +79,7 @@ pub(crate) async fn dictation_prepare(
 ) -> Result<String, String> {
     require_foreground_editor(&window)?;
     let service = state.inner().clone();
+    let guard_service = service.clone();
     let (sender, mut receiver) = tauri::async_runtime::channel::<types::DictationStatus>(1);
     tauri::async_runtime::spawn_blocking(move || {
         service.prepare(
@@ -91,7 +95,10 @@ pub(crate) async fn dictation_prepare(
     match tokio::time::timeout(PREPARE_ANSWER_GUARD, receiver.recv()).await {
         Ok(Some(status)) => Ok(status.as_str().to_string()),
         Ok(None) => Err(DictationError::Failed.as_str().to_string()),
-        Err(_) => Err(DictationError::Unavailable.as_str().to_string()),
+        Err(_) => {
+            guard_service.expire_prepare_flow();
+            Err(DictationError::Unavailable.as_str().to_string())
+        }
     }
 }
 
@@ -134,6 +141,9 @@ pub(crate) async fn dictation_stop(
 }
 
 /// Called from window focus-loss / destroy events; runs off the main thread.
+/// Dictation only opens capture on macOS, so non-macOS event handlers skip the
+/// spawn entirely.
+#[cfg(target_os = "macos")]
 pub(crate) fn cancel_for_window(state: &DictationState, source_label: String) {
     let service = state.clone();
     tauri::async_runtime::spawn_blocking(move || {

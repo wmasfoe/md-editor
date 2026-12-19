@@ -190,13 +190,19 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // 原生听写绑定来源窗口：失焦或销毁时立即取消，禁止后台继续采集。
-            if matches!(
-                event,
-                tauri::WindowEvent::Focused(false) | tauri::WindowEvent::Destroyed
-            ) {
-                if let Some(state) = window.app_handle().try_state::<dictation::DictationState>() {
-                    dictation::cancel_for_window(&state, window.label().to_owned());
+            // 原生听写仅在 macOS 采集：失焦或销毁时立即取消，禁止后台继续采集。
+            // 非 macOS 没有可运行的会话，避免每次窗口事件都白做一次 spawn_blocking。
+            #[cfg(target_os = "macos")]
+            {
+                if matches!(
+                    event,
+                    tauri::WindowEvent::Focused(false) | tauri::WindowEvent::Destroyed
+                ) {
+                    if let Some(state) =
+                        window.app_handle().try_state::<dictation::DictationState>()
+                    {
+                        dictation::cancel_for_window(&state, window.label().to_owned());
+                    }
                 }
             }
 

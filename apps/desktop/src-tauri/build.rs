@@ -92,31 +92,15 @@ fn embed_updater_pubkey() {
     println!("cargo:rustc-env=INKPOINT_UPDATER_PUBKEY={pubkey}");
 }
 
-/// Builds the macOS-only Objective-C dictation bridge into a static library.
-/// Uses a 10.13 deployment target and weak-links Speech (introduced in 10.15)
-/// so the app minimum system version is never raised.
-fn compile_macos_dictation_bridge() {
-    if cfg!(target_os = "macos") {
-        println!("cargo:rerun-if-changed=src/dictation/macos_bridge/ink_dictation.h");
-        println!("cargo:rerun-if-changed=src/dictation/macos_bridge/ink_dictation.m");
-        cc::Build::new()
-            .include("src/dictation/macos_bridge")
-            .file("src/dictation/macos_bridge/ink_dictation.m")
-            .flag("-fobjc-arc")
-            .flag("-fblocks")
-            .flag("-mmacosx-version-min=10.13")
-            .compile("ink_dictation_bridge");
-
-        println!("cargo:rustc-link-lib=framework=Foundation");
-        println!("cargo:rustc-link-lib=framework=AVFoundation");
-        println!("cargo:rustc-link-arg=-weak_framework");
-        println!("cargo:rustc-link-arg=Speech");
-    }
-}
+#[path = "src/dictation/macos_bridge/build_support.rs"]
+mod dictation_bridge_build;
 
 fn main() {
     ensure_pdf_exporter_binary();
-    compile_macos_dictation_bridge();
+    // Target selection lives in the shared helper (`CARGO_CFG_TARGET_OS`), not
+    // in host `cfg!(target_os)`. `cc` is a normal build-dependency so this
+    // compiles on non-macOS hosts/targets too.
+    dictation_bridge_build::compile_macos_dictation_bridge();
     embed_updater_pubkey();
     tauri_build::build();
 }
