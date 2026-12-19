@@ -211,6 +211,52 @@ describe("hard break display projection", () => {
     expect(mixed.decorations).toEqual([]);
   });
 
+  it("merges a soft newline with an inline closing marker after a break tag", () => {
+    // `**甲<br>**\n乙` 这类形状：物理换行已经断开一行，标签不能再叠一次断行（行高不能翻倍）。
+    for (const doc of [
+      "**甲<br>**\n乙",
+      "*甲<br>*\n乙",
+      "~~甲<br>~~\n乙",
+      "[甲<br>](./x)\n乙",
+      "[**甲<br>**](./x)\n乙",
+    ]) {
+      const result = inspect(doc);
+      expect(result.decorations).toHaveLength(1);
+      const [deco] = result.decorations;
+      // 只隐藏标签，不再额外产出挂件断行；紧随的物理换行负责断行。
+      expect(deco?.role).toBe("hard-break-tag-hidden");
+      expect(deco?.widget).toBeInstanceOf(HiddenBreakMarkerWidget);
+      expectHidden(deco, "stay");
+      // 原子范围只覆盖标签本身，两侧格式标记仍可编辑。
+      expect(result.atomic[0]).toMatchObject({ from: deco?.from, to: deco?.to });
+      // 纯文本只给一个真实换行。
+      const plain = hardBreakPlainText(result.state, 0, result.state.doc.length);
+      expect(plain.split("\n").length - 1).toBe(1);
+      expect(plain).not.toContain("<");
+    }
+  });
+
+  it("keeps the extra line for literal or doubled breaks next to inline markers", () => {
+    // 反例：没有匹配的开标记（`甲<br>**`）、两个空格形成第二个合法硬换行。
+    const literal = inspect("甲<br>**\n乙");
+    expect(literal.decorations).toMatchObject([{ role: "hard-break-widget" }]);
+
+    const doubled = inspect("**甲<br>**  \n乙");
+    expect(doubled.decorations).toMatchObject([
+      { role: "hard-break-widget" },
+      { role: "hard-break-marker-hidden" },
+    ]);
+    // 两次真实断行：纯文本保留两个换行。
+    expect(
+      hardBreakPlainText(doubled.state, 0, doubled.state.doc.length).split("\n").length - 1,
+    ).toBe(2);
+
+    // 行首标签（`甲\n**<br>乙**`）必须自己断行，并完整保留格式标记。
+    const leading = inspect("甲\n**<br>乙**");
+    expect(leading.decorations).toMatchObject([{ role: "hard-break-tag-hidden" }]);
+    expect(hardBreakPlainText(leading.state, 0, leading.state.doc.length)).toBe("甲\n**乙**");
+  });
+
   it("keeps both breaks when a real HardBreak or another <br> is adjacent", () => {
     const tagThenSpaces = inspect("甲<br>  \n乙");
     expect(tagThenSpaces.decorations).toMatchObject([

@@ -339,6 +339,60 @@ describe("hard break editing semantics", () => {
     expect(manual.state().doc.toString()).toBe("甲<br>");
   });
 
+  it("merges a break across adjacent inline format markers in one undoable step", () => {
+    /** 在指定位置按 Backspace / Delete，返回结果与一次撤销后的文档。 */
+    const press = (doc: string, head: number, key: "back" | "forward") => {
+      const harness = createHarness(createState(doc, EditorSelection.cursor(head)));
+      const handled =
+        key === "back"
+          ? handleHardBreakBackspace(harness.view)
+          : handleHardBreakDelete(harness.view);
+      return {
+        handled,
+        doc: harness.state().doc.toString(),
+        undone: runUndo(harness.state()).doc.toString(),
+      };
+    };
+
+    // 换行在格式闭合标记之前：`**甲<br>**\n乙`，两个方向都得到 `**甲**乙`。
+    for (const [doc, expected] of [
+      ["**甲<br>**\n乙", "**甲**乙"],
+      ["*甲<br>*\n乙", "*甲*乙"],
+      ["~~甲<br>~~\n乙", "~~甲~~乙"],
+      ["[甲<br>](./x)\n乙", "[甲](./x)乙"],
+    ] as const) {
+      const back = press(doc, doc.indexOf("乙"), "back");
+      expect(back.handled).toBe(true);
+      expect(back.doc).toBe(expected);
+      expect(back.undone).toBe(doc);
+
+      const forward = press(doc, doc.indexOf("甲") + 1, "forward");
+      expect(forward.handled).toBe(true);
+      expect(forward.doc).toBe(expected);
+      expect(forward.undone).toBe(doc);
+    }
+
+    // 软换行后紧跟行首标签：`甲\n**<br>乙**` → `甲**乙**`，开闭标记全保留。
+    for (const [doc, expected] of [
+      ["甲\n**<br>乙**", "甲**乙**"],
+      ["甲\n[<br>乙](./x)", "甲[乙](./x)"],
+    ] as const) {
+      const back = press(doc, doc.indexOf("乙"), "back");
+      expect(back.handled).toBe(true);
+      expect(back.doc).toBe(expected);
+      expect(back.undone).toBe(doc);
+
+      const forward = press(doc, doc.indexOf("甲") + 1, "forward");
+      expect(forward.handled).toBe(true);
+      expect(forward.doc).toBe(expected);
+      expect(forward.undone).toBe(doc);
+    }
+
+    // 反例：没有匹配的开标记（`甲<br>**`）不得吞掉普通字符。
+    const literal = press("甲<br>**\n乙", 3, "back");
+    expect(literal.doc).not.toBe("甲**乙");
+  });
+
   it("protects orphaned hard breaks on Backspace/Delete in one transaction", () => {
     const slashBack = createHarness(createState("甲\\\n乙", EditorSelection.cursor(4)));
     expect(handleHardBreakBackspace(slashBack.view)).toBe(true);

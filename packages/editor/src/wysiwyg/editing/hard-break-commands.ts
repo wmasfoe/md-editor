@@ -30,6 +30,11 @@ import {
   hasVisibleDocumentContent,
 } from "../../markdown/line-break-container-prefix.ts";
 import { isContainerHardBreakBoundary } from "./hard-break-continuation-boundary.ts";
+import { shouldCheckBlockInvalidation } from "./hard-break-block-invalidation.ts";
+import {
+  inlineBoundaryDeletionRange,
+  multilineTagDeletionRange,
+} from "./hard-break-deletion-range.ts";
 import { hardBreakContinuationLengths } from "../../markdown/line-break-continuation.ts";
 import { guardedLineBreakInsert, LINE_BREAK_TAG } from "../../markdown/line-break-guard.ts";
 import { isEffectiveHardBreakRecord } from "../../markdown/line-break-real.ts";
@@ -40,7 +45,6 @@ import { hardBreakProtectionExtension } from "./hard-break-protection.ts";
 import { setProseSplitStateEffect } from "./prose-split.ts";
 
 const HARD_BREAK_INSERT = "\\\n";
-const BLOCK_INTERRUPT_TAIL_LIMIT = 12;
 
 interface TextChange {
   readonly from: number;
@@ -483,35 +487,6 @@ export function handleHardBreakInput(
   return true;
 }
 
-function shouldCheckBlockInvalidation(
-  candidateDoc: Text,
-  breakFrom: number,
-  breakTo: number,
-  changeFrom: number,
-  text: string,
-): boolean {
-  // 仅当变更落在硬换行后的下一行附近（可能改变块起始语法）时才解析校验，避免每次按键全量解析。
-  const line = candidateDoc.lineAt(Math.min(breakTo, candidateDoc.length));
-  if (changeFrom < line.from - 1 || changeFrom > line.to) {
-    return false;
-  }
-  if (text.includes("\n") || text.includes("\r")) {
-    return true;
-  }
-  const prefixLength = approximateHiddenLinePrefixLength(candidateDoc, line.from, line.to);
-  const visibleBefore = Math.max(0, changeFrom - line.from - prefixLength);
-  return visibleBefore <= BLOCK_INTERRUPT_TAIL_LIMIT || breakTo === line.from;
-}
-
-/** 预筛专用：粗略估计行首隐藏/标记字符长度，避免每次按键都全量解析。 */
-function approximateHiddenLinePrefixLength(doc: Text, lineFrom: number, lineTo: number): number {
-  let index = lineFrom;
-  while (index < lineTo && /[ \t>*+-]|\d/u.test(doc.sliceString(index, index + 1))) {
-    index += 1;
-  }
-  return index - lineFrom;
-}
-
 /**
  * 普通 Enter 遇上用户刚手打的合法硬换行标记（行尾/行中反斜杠或两个以上空格）：
  * 与 Shift+Enter 一致，有安全后文时保留用户写法直接拆行；无后文时先安全写为 `<br>`，
@@ -647,6 +622,11 @@ export function handleHardBreakBackspace(view: EditorView): boolean {
       "delete.backward",
     );
   }
+  const mergedBackward =
+    multilineTagDeletionRange(state, head, "backward") ?? inlineBoundaryDeletionRange(state, head);
+  if (mergedBackward) {
+    return dispatchDeleteHardBreak(view, mergedBackward, mergedBackward.from, "delete.backward");
+  }
   const index = state.field(markdownRangeIndexField, false);
   if (!index) {
     return false;
@@ -717,6 +697,11 @@ export function handleHardBreakDelete(view: EditorView): boolean {
       start,
       "delete.forward",
     );
+  }
+  const mergedForward =
+    multilineTagDeletionRange(state, head, "forward") ?? inlineBoundaryDeletionRange(state, head);
+  if (mergedForward) {
+    return dispatchDeleteHardBreak(view, mergedForward, mergedForward.from, "delete.forward");
   }
   const index = state.field(markdownRangeIndexField, false);
   if (!index) {

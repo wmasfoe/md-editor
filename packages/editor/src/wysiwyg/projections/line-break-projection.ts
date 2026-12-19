@@ -494,6 +494,11 @@ function buildHtmlBreakPlan(
   const line = doc.lineAt(from);
   const atLineStart = isOnlyHiddenPrefix(index, doc, line.from, from);
   const atLineEnd = doc.sliceString(to, line.to).trim().length === 0;
+  // 标签后只剩外层行内记录的闭合部分（`**甲<br>**`、`[甲<br>](./x)`）：
+  // 物理换行仍承担本行断行，标签按行尾语义只隐藏自身，不再叠一次断行。
+  // 仅用于原本会产出挂件的行内标签，不改变行首/行尾/独占行的既有分支。
+  const closingTail =
+    !atLineStart && !atLineEnd && isOnlyInlineClosingMarkers(index, doc, to, line.to);
   const hasPreviousLine = line.from > 0;
   const hasNextLine = line.to < doc.length;
   if (atLineStart && atLineEnd) {
@@ -626,6 +631,22 @@ function buildHtmlBreakPlan(
       role: HTML_BREAK_TAG_ROLE,
     };
   }
+  if (closingTail) {
+    // 标签后只剩外层行内记录的闭合部分（`**甲<br>**`、`[甲<br>](./x)`）：
+    // 紧随的物理换行负责断行，标签自身不产断行。装饰与纯文本都只覆盖标签本身
+    // （闭合标记与物理换行都在范围之外，照常可编辑、照常计入纯文本）。
+    return {
+      from,
+      to,
+      widget: false,
+      hiddenAfter: "stay",
+      atomicFrom: from,
+      atomicTo: to,
+      plain: { from, to, text: "" },
+      recordId: record.id,
+      role: HTML_BREAK_TAG_ROLE,
+    };
+  }
   // 行内 `<br>`：用受控 `<br>` 挂件提供视觉断行。
   return {
     from,
@@ -718,4 +739,60 @@ function isOnlyHiddenPrefix(
     }
   }
   return true;
+}
+
+/** 包裹换行标签、且闭合部分在标签之后的行内格式类型。 */
+const INLINE_FORMAT_KINDS: ReadonlySet<string> = new Set([
+  "bold",
+  "italic",
+  "strikethrough",
+  "link",
+  "reference-link",
+]);
+
+/**
+ * 标签后是否只剩外层行内记录的闭合部分（`**`、`*`、`~~`、`](./x)` 等）。
+ *
+ * `**甲<br>**`、`[甲<br>](./x)` 这类形状里物理换行仍承担本行断行，标签不能再叠一次。
+ * 只承认真实记录的外层范围与内容区，不靠字符白名单猜文本：
+ * `甲<br>**`（无外层记录）与 `**甲<br>**  `（后有两个空格构成第二个硬换行）都不在此列。
+ */
+function isOnlyInlineClosingMarkers(
+  index: MarkdownRangeIndex,
+  doc: EditorState["doc"],
+  from: number,
+  lineTo: number,
+): boolean {
+  if (doc.sliceString(from, lineTo).trim().length === 0) {
+    return false;
+  }
+  if (hasHardBreakWithin(index, from, lineTo)) {
+    return false;
+  }
+  return index.overlapping(from, from).some((record) => {
+    // 只看**包裹**这个标签的外层行内格式/链接记录；标签自身、容器与块级记录都不算。
+    if (!INLINE_FORMAT_KINDS.has(record.kind) || record.contentRange === null) {
+      return false;
+    }
+    if (record.fullRange.from >= from || record.fullRange.to < from) {
+      return false;
+    }
+    return doc.sliceString(record.fullRange.to, lineTo).trim().length === 0;
+  });
+}
+
+/**
+ * 区间内是否有**额外的**真实 HardBreak（如标签后紧跟两个空格形成的第二个硬换行）。
+ * 只认从 `from` 之后开始的记录，标签自身的记录不计入。
+ */
+function hasHardBreakWithin(index: MarkdownRangeIndex, from: number, to: number): boolean {
+  return index
+    .overlapping(from, to)
+    .some(
+      (record) =>
+        record.nodeName === "HardBreak" &&
+        record.parserCoverage === "complete" &&
+        record.fullRange.from > from &&
+        record.fullRange.to <= to + 1,
+    );
 }
