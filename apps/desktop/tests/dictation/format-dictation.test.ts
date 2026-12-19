@@ -987,6 +987,127 @@ const BOUNDARY_SYMBOL_REGRESSION_CASES: Case[] = [
   },
 ];
 
+const TECHNICAL_TOKEN_PAUSE_CASES: Case[] = [
+  {
+    name: "时间中文字后 620ms 停顿仍可断句",
+    overrides: {
+      text: "今天下午3:30开会我们下周再讨论",
+      pauses: [{ offset: 10, ms: 620 }],
+    },
+    expected: "今天下午3:30开会，我们下周再讨论。",
+  },
+  {
+    name: "时间结尾与下个汉字之间停顿可断句",
+    overrides: {
+      text: "明天下午3:30我们一起出发",
+      pauses: [{ offset: 8, ms: 650 }],
+    },
+    expected: "明天下午3:30，我们一起出发。",
+  },
+  {
+    name: "时间后 720ms 停顿可断句",
+    overrides: {
+      text: "请明天3:30到场我们下周再讨论",
+      pauses: [{ offset: 9, ms: 720 }],
+    },
+    expected: "请明天3:30到场，我们下周再讨论。",
+  },
+  {
+    name: "时间后的长停顿按问句语气升级为问号",
+    overrides: {
+      text: "我们可以周一10:30开会吗我在楼下等你",
+      pauses: [{ offset: 14, ms: 1250 }],
+    },
+    expected: "我们可以周一10:30开会吗？我在楼下等你。",
+  },
+  {
+    name: "小数金额后停顿仍可断句",
+    overrides: {
+      text: "今天12.50元买的我们下周再讨论",
+      pauses: [{ offset: 10, ms: 650 }],
+    },
+    expected: "今天12.50元买的，我们下周再讨论。",
+  },
+  {
+    name: "版本号后停顿仍可断句",
+    overrides: {
+      text: "版本号是 v0.30.0今天发布我们下周再讨论",
+      pauses: [{ offset: 16, ms: 650 }],
+    },
+    expected: "版本号是 v0.30.0今天发布，我们下周再讨论。",
+  },
+  {
+    name: "时间后的长停顿按陈述语句升级为句号",
+    overrides: {
+      text: "今天下午3:30开会我在楼下等你",
+      pauses: [{ offset: 10, ms: 1250 }],
+    },
+    expected: "今天下午3:30开会。我在楼下等你。",
+  },
+  {
+    name: "带空格 URL 后中文停顿可断句",
+    overrides: {
+      text: "今天在 https://example.com 上见过我们下周再讨论",
+      pauses: [{ offset: 27, ms: 650 }],
+    },
+    expected: "今天在 https://example.com 上见过，我们下周再讨论。",
+  },
+  {
+    name: "直接粘连 URL 后的中文停顿可断句且不吞 URL",
+    overrides: {
+      text: "今天在 https://example.com上见过我们下周再讨论",
+      pauses: [{ offset: 26, ms: 650 }],
+    },
+    expected: "今天在 https://example.com 上见过，我们下周再讨论。",
+  },
+  {
+    name: "中文后紧邻的相对路径点号保持路径",
+    overrides: { text: "请查看./src/index.ts是否存在" },
+    expected: "请查看./src/index.ts 是否存在。",
+  },
+  {
+    name: "中文后紧邻的上级相对路径点号保持路径",
+    overrides: { text: "请查看../src/index.ts是否存在" },
+    expected: "请查看../src/index.ts 是否存在。",
+  },
+  {
+    name: "中文后紧邻的反斜杠相对路径点号保持路径",
+    overrides: { text: "请查看.\\src\\index.ts是否存在" },
+    expected: "请查看.\\src\\index.ts 是否存在。",
+  },
+  {
+    name: "中文句末半角句点在闭单引号前仍转全角",
+    overrides: { text: "他说‘今天下雨了.’" },
+    expected: "他说‘今天下雨了。’",
+  },
+];
+
+const INTERNAL_PAUSE_PROTECTION_CASES: Array<{ name: string; text: string; token: string }> = [
+  { name: "时间", text: "今天下午3:30开会", token: "3:30" },
+  { name: "小数", text: "今天12.50元买的", token: "12.50" },
+  { name: "版本号", text: "版本号是 v0.30.0今天发布", token: "v0.30.0" },
+  { name: "日期", text: "日期是2026-12-20下午三点", token: "2026-12-20" },
+  {
+    name: "URL 路径",
+    text: "请访问https://example.com/path然后回来",
+    token: "https://example.com/path",
+  },
+  { name: "邮箱", text: "联系support@example.com然后回复", token: "support@example.com" },
+  { name: "相对路径", text: "查看./src/index.ts是否存在", token: "./src/index.ts" },
+  { name: "Windows 路径", text: "打开C:\\Users\\a看看", token: "C:\\Users\\a" },
+  {
+    name: "Markdown 链接",
+    text: "见[文档](https://a.com/x,y)说明",
+    token: "[文档](https://a.com/x,y)",
+  },
+  { name: "行内代码", text: "运行`npm run test`然后检查结果", token: "`npm run test`" },
+  { name: "加粗", text: "这是**重点内容**很重要", token: "**重点内容**" },
+  { name: "删除线", text: "这是~~删除内容~~很重要", token: "~~删除内容~~" },
+  { name: "双下划线加粗", text: "这是__重点内容__很重要", token: "__重点内容__" },
+  { name: "星号斜体", text: "这是*重点内容*很重要", token: "*重点内容*" },
+  { name: "下划线斜体", text: "这是_重点内容_很重要", token: "_重点内容_" },
+];
+
 const ALL_CASES: Case[] = [
   ...NULL_OR_BLANK_CASES,
   ...CHINESE_PROSE_CASES,
@@ -1000,6 +1121,7 @@ const ALL_CASES: Case[] = [
   ...CLOSED_AND_QUOTE_CASES,
   ...HEADING_AND_CONTINUATION_CASES,
   ...BOUNDARY_SYMBOL_REGRESSION_CASES,
+  ...TECHNICAL_TOKEN_PAUSE_CASES,
 ];
 
 describe("formatDictation 表驱动行为", () => {
@@ -1043,6 +1165,44 @@ describe("formatDictation 幂等性", () => {
     const second = formatDictation({ ...params, text: first });
     expect(first).toBe(" hello ");
     expect(second).toBe(first);
+  });
+});
+
+describe("formatDictation 技术串内部停顿保护", () => {
+  it.each(INTERNAL_PAUSE_PROTECTION_CASES)(
+    "$name 内部任意位置停顿（600/900ms）均不插标点",
+    ({ text, token }) => {
+      const start = text.indexOf(token);
+      const failures: string[] = [];
+      for (const context of ["prose", "heading", "inline"] as const) {
+        const baseline = formatDictation(input({ text, context }));
+        expect(baseline).toContain(token);
+        for (let index = start + 1; index < start + token.length; index += 1) {
+          for (const ms of [600, 900]) {
+            const result = formatDictation(
+              input({ text, context, pauses: [{ offset: index, ms }] }),
+            );
+            if (result !== baseline) {
+              failures.push(`${context} offset=${index} ms=${ms} => ${result}`);
+            }
+          }
+        }
+      }
+      expect(failures).toEqual([]);
+    },
+  );
+
+  it.each([
+    { name: "数字与中文单位粘连", text: "今天12.50元买的", offset: 7 },
+    { name: "整数与量词粘连", text: "今天买了3个苹果", offset: 5 },
+    { name: "前缀字与数字粘连", text: "这是第3章内容", offset: 3 },
+  ])("$name 处不插标点", ({ text, offset }) => {
+    for (const context of ["prose", "heading", "inline"] as const) {
+      const baseline = formatDictation(input({ text, context }));
+      for (const ms of [600, 900]) {
+        expect(formatDictation(input({ text, context, pauses: [{ offset, ms }] }))).toBe(baseline);
+      }
+    }
   });
 });
 

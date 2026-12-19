@@ -12,7 +12,7 @@ import {
   isAsciiLetter,
   isCjk,
   isContentChar,
-  isProtectedPosition,
+  isProtectedBoundary,
   isPunctuationChar,
   isWhitespace,
   isWordChar,
@@ -35,6 +35,41 @@ export type PunctuationStyle = "cjk" | "latin";
 
 /** 使用全角标点的中文/日文 locale 主语言标签。 */
 const CJK_STYLE_LOCALES = new Set(["zh", "ja"]);
+
+/** 中文句末半角点号可转全角时，后面允许出现的收尾/空白字符（不含路径 / 与省略号等）。 */
+const SENTENCE_DOT_FOLLOWERS = new Set([
+  " ",
+  "\t",
+  "\n",
+  "\r",
+  "\u3000",
+  "”",
+  '"',
+  "’",
+  "'",
+  "」",
+  "』",
+  "）",
+  ")",
+  "】",
+  "]",
+  "}",
+  ">",
+  "》",
+]);
+
+/** 数字后紧邻这些量词/单位时视为数字单位粘连，不在中间插标点。 */
+const CJK_NUMERIC_UNIT_CHARS = new Set(
+  "个元块角分秒天年月日岁次米克斤升吨寸尺厘毫公千小万亿时章节期号名人位台件本张条只瓶杯页行级度倍周",
+);
+
+/** 数字前紧邻这些前缀字时视为“第3/约5”粘连，不在中间插标点。 */
+const CJK_NUMERIC_PREFIX_CHARS = new Set("第约共近超满高长宽深重至达有需");
+
+function isGluedNumericBoundary(prev: string, next: string): boolean {
+  if (CJK_NUMERIC_PREFIX_CHARS.has(prev) && isAsciiDigit(next)) return true;
+  return isAsciiDigit(prev) && CJK_NUMERIC_UNIT_CHARS.has(next);
+}
 
 /** 半角 → 全角映射（仅中文/日文风格下、且紧邻中日韩字符时转换）。 */
 const HALF_TO_FULL: Record<string, string> = {
@@ -135,12 +170,10 @@ export function convertPunctuation(text: string, style: PunctuationStyle): strin
       continue;
     }
 
-    // 句末半角句点：仅当紧跟在中文后、且后面是结尾/空白/标点时转为“。”
-    // （句中的点如“例子.中国”、版本、文件名、省略号保持原样，避免破坏受保护片段）。
+    // 句末半角句点：仅当紧跟在中文后、且后面是结尾/空白/收尾引号或括号时转为“。”
+    // （./、../ 相对路径、版本/小数/省略号、文件名与 URL 点号保持原样）。
     if (ch === "." && isCjk(prev)) {
-      const startsEllipsisOrDotRun = next === "." || next === "…";
-      const atEnd =
-        !startsEllipsisOrDotRun && (next === "" || isWhitespace(next) || isPunctuationChar(next));
+      const atEnd = next === "" || SENTENCE_DOT_FOLLOWERS.has(next);
       if (atEnd) out[i] = "。";
     }
   }
@@ -207,11 +240,13 @@ function canInsertPauseMark(text: string, index: number): boolean {
     if (nextContentIndex >= text.length) return false;
     const nextContent = text[nextContentIndex];
     if (isPunctuationChar(nextContent) || !isContentChar(nextContent)) return false;
+    if (isAsciiDigit(prev) && CJK_NUMERIC_UNIT_CHARS.has(nextContent)) return false;
   } else {
     if (isPunctuationChar(next) || !isContentChar(next)) return false;
     if (isWordChar(prev) && isWordChar(next)) return false;
+    if (isGluedNumericBoundary(prev, next)) return false;
   }
-  return !isProtectedPosition(text, index);
+  return !isProtectedBoundary(text, index);
 }
 
 function startsWithAny(text: string, prefixes: ReadonlyArray<string>): boolean {

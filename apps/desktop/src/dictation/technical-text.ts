@@ -104,6 +104,182 @@ function insideInlineCode(text: string, offset: number): boolean {
   return fences % 2 === 1;
 }
 
+/** 受保护片段在 text 中的半开区间 [start, end)。 */
+interface ProtectedSpan {
+  start: number;
+  end: number;
+}
+
+function addSpan(spans: ProtectedSpan[], start: number, end: number): void {
+  if (start < end) spans.push({ start, end });
+}
+
+function isCovered(spans: ReadonlyArray<ProtectedSpan>, index: number): boolean {
+  return spans.some((span) => index >= span.start && index < span.end);
+}
+
+/** 保护成对反引号行内代码；未闭合时保守保护到文末。 */
+function addInlineCodeSpans(text: string, spans: ProtectedSpan[]): void {
+  let index = 0;
+  while (index < text.length) {
+    if (text[index] !== "`") {
+      index += 1;
+      continue;
+    }
+    let fenceLength = 1;
+    while (text[index + fenceLength] === "`") fenceLength += 1;
+    const fence = "`".repeat(fenceLength);
+    const close = text.indexOf(fence, index + fenceLength);
+    if (close < 0) {
+      addSpan(spans, index, text.length);
+      break;
+    }
+    addSpan(spans, index, close + fenceLength);
+    index = close + fenceLength;
+  }
+}
+
+/** 保护 Markdown 链接/图片/引用式链接整体（含标签与目标），避免在语法内部插标点。 */
+function addMarkdownLinkSpans(text: string, spans: ProtectedSpan[]): void {
+  for (let index = 0; index + 1 < text.length; index += 1) {
+    const isInline = text[index] === "]" && text[index + 1] === "(";
+    const isReference = text[index] === "]" && text[index + 1] === "[";
+    if (!isInline && !isReference) continue;
+
+    let open = -1;
+    for (let j = index - 1; j >= 0; j -= 1) {
+      if (text[j] === "\n") break;
+      if (text[j] === "[") {
+        open = j;
+        break;
+      }
+    }
+    if (open < 0) continue;
+
+    let end = text.length;
+    if (isInline) {
+      let depth = 1;
+      let j = index + 2;
+      while (j < text.length) {
+        if (text[j] === "(") depth += 1;
+        else if (text[j] === ")") {
+          depth -= 1;
+          if (depth === 0) {
+            end = j + 1;
+            break;
+          }
+        }
+        j += 1;
+      }
+    } else {
+      const close = text.indexOf("]", index + 2);
+      if (close >= 0) end = close + 1;
+    }
+    const start = open > 0 && text[open - 1] === "!" ? open - 1 : open;
+    addSpan(spans, start, end);
+  }
+}
+
+/** 保护带 scheme 的 URL 本体（含 query 里的逗号等），遇到空白/非 ASCII 即停。 */
+function addUrlSpans(text: string, spans: ProtectedSpan[]): void {
+  let from = 0;
+  while (from < text.length) {
+    const index = text.indexOf("://", from);
+    if (index < 0) break;
+    let start = index - 1;
+    while (start >= 0) {
+      const ch = text[start];
+      const schemeChar = isWordChar(ch) || ch === "+" || ch === "." || ch === "-";
+      if (!schemeChar) break;
+      start -= 1;
+    }
+    start += 1;
+    let end = index + 3;
+    while (end < text.length) {
+      const ch = text[end];
+      const code = ch.charCodeAt(0);
+      if (ch.length !== 1 || code <= 32 || code > 126) break;
+      if (ch === "<" || ch === ">" || ch === '"' || ch === "`") break;
+      end += 1;
+    }
+    if (start < index) addSpan(spans, start, end);
+    from = end;
+  }
+}
+
+/** 数字/版本/时间/日期/小数/路径/邮箱等的技术字符集合（不含逗号/分号/感叹号等句读）。 */
+const TECHNICAL_RUN_EXTRA = "._-+:/\\@#%=&~?";
+
+function isTechnicalRunChar(ch: string): boolean {
+  return ch.length === 1 && (isWordChar(ch) || TECHNICAL_RUN_EXTRA.includes(ch));
+}
+
+function isProtectedRunToken(token: string): boolean {
+  if (!token) return false;
+  if (isLinkLikeToken(token)) return true;
+  if (token.includes("#") && token.length > 1) return true;
+  if (token.startsWith(".") && token.length > 1 && isWordChar(token[1])) return true;
+  if (hasNumericPunctuationToken(token)) return true;
+  return hasLetterDotToken(token);
+}
+
+/**
+ * 扫描技术串本体（URL/路径/邮箱/版本/时间/日期/小数/文件名/标签等）。
+ * 只按 ASCII 技术字符切段，不把相邻的汉字一并吞进受保护区间。
+ */
+function addTechnicalRunSpans(text: string, spans: ProtectedSpan[]): void {
+  let index = 0;
+  while (index < text.length) {
+    if (!isTechnicalRunChar(text[index])) {
+      index += 1;
+      continue;
+    }
+    let end = index + 1;
+    while (end < text.length && isTechnicalRunChar(text[end])) end += 1;
+    if (isProtectedRunToken(text.slice(index, end))) addSpan(spans, index, end);
+    index = end;
+  }
+}
+
+const PAIRED_MARKDOWN_MARKERS = ["**", "~~", "__", "*", "_"];
+
+/** 保护成对的 Markdown 加粗/删除线/斜体/下划线标记整体；跳过已在技术串或代码内的标记。 */
+function addPairedMarkerSpans(text: string, spans: ProtectedSpan[]): void {
+  for (const marker of PAIRED_MARKDOWN_MARKERS) {
+    let from = 0;
+    while (from < text.length) {
+      const open = text.indexOf(marker, from);
+      if (open < 0) break;
+      if (isCovered(spans, open) || (open > 0 && isWordChar(text[open - 1]))) {
+        from = open + 1;
+        continue;
+      }
+      const close = text.indexOf(marker, open + marker.length);
+      if (close < 0) break;
+      if (close === open + marker.length || isCovered(spans, close)) {
+        from = open + 1;
+        continue;
+      }
+      if (close + marker.length < text.length && isWordChar(text[close + marker.length])) {
+        from = close + marker.length;
+        continue;
+      }
+      addSpan(spans, open, close + marker.length);
+      from = close + marker.length;
+    }
+  }
+}
+
+function collectProtectedSpans(text: string): ProtectedSpan[] {
+  const spans: ProtectedSpan[] = [];
+  addInlineCodeSpans(text, spans);
+  addMarkdownLinkSpans(text, spans);
+  addUrlSpans(text, spans);
+  addTechnicalRunSpans(text, spans);
+  addPairedMarkerSpans(text, spans);
+  return spans;
+}
+
 /** 词内是否含“数字旁的点/冒号/逗号/斜杠/连字符”（小数、版本、时间、日期、路径）。 */
 function hasNumericPunctuationToken(token: string): boolean {
   for (let i = 0; i < token.length; i += 1) {
@@ -160,11 +336,21 @@ function isProtectedToken(token: string): boolean {
 }
 
 /**
- * 停顿位置是否落在受保护片段（URL、邮箱、路径、Markdown 链接/标签、行内代码、数字时间、
- * 文件名）内。
+ * 字符位置 `offset` 是否落在受保护片段（URL、邮箱、路径、Markdown 链接/标签/强调、
+ * 行内代码、数字时间、版本、小数、文件名）内。
  */
 export function isProtectedPosition(text: string, offset: number): boolean {
-  return insideInlineCode(text, offset) || isProtectedToken(tokenAround(text, offset));
+  if (offset < 0 || offset >= text.length) return false;
+  return isCovered(collectProtectedSpans(text), offset);
+}
+
+/**
+ * 在 `text[index - 1]` 与 `text[index]` 之间插入停顿标点时，是否落在受保护片段内部。
+ * 只看区间严格内部：技术串/加粗/链接/代码结束后的边界（如“3:30|我们”）允许断句。
+ */
+export function isProtectedBoundary(text: string, index: number): boolean {
+  if (index <= 0 || index >= text.length) return false;
+  return collectProtectedSpans(text).some((span) => index > span.start && index < span.end);
 }
 
 /**
