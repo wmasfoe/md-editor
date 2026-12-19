@@ -18,7 +18,6 @@ import {
   StateEffect,
   StateField,
   type ChangeDesc,
-  type Text,
   type Transaction,
 } from "@codemirror/state";
 import type { SyntaxNode, Tree } from "@lezer/common";
@@ -48,16 +47,13 @@ import {
   freezeRecord,
   insertMergedRange,
   insertRecord,
-  lineRangeForDocument,
   lineRangeForSource,
   mapRange,
   mergeRanges,
   metadataRole,
   nodeRange,
-  rangesTouch,
   resolveContentRange,
   touchesAny,
-  unionRanges,
 } from "./extractors/common.ts";
 import { resolveAlertMetadata } from "./extractors/alert.ts";
 import { coverageOfTree, projectCoverage } from "./coverage.ts";
