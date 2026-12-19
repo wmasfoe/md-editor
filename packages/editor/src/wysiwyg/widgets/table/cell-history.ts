@@ -109,9 +109,14 @@ function normalizeEditorForHistory(editor: HTMLElement): void {
   if (!hasUnsupportedElement(editor)) {
     return;
   }
+  // 先在块级 DOM 上按同一视觉行语义记录选区，再改写成规范的文本 + <br> DOM，
+  // 最后按视觉坐标还原光标/选区：不跳光标、不吞行、不丢文字。
+  const selection = readCellVisualSelection(editor);
   const content = readCellEditorContent(editor);
   setCellEditorContent(editor, content);
-  // 规范化后旧选区失效：把光标落到内容末尾（视觉坐标不依赖节点引用）。
+  if (selection && writeCellVisualSelection(editor, selection.anchor, selection.head)) {
+    return;
+  }
   let length = 0;
   for (const segment of findLineBreakSegments(content)) {
     length += segment.kind === "break" ? 1 : segment.text.length;

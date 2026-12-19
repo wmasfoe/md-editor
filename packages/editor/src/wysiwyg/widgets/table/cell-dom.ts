@@ -94,129 +94,314 @@ export function setCellEditorContent(editor: HTMLElement, text: string): void {
 }
 
 /**
- * 从编辑区读回单元格源码单元文本。
- *
- * - 文本节点按原样拼接（行内代码、转义与用户内容里的 U+200B 都保留）；
- * - 既有 `<br>` 还原它自己的原始写法；用户新插入的 `<br>` 写 `<br>`；
- * - 填充 `<br>` 跳过（不产生换行）；
- * - 浏览器合成的块级元素视为视觉行边界（每个块 = 一行）；
- * - 行内元素（`<span>` 等浏览器格式化残留）只取其文本内容。
+ * 浏览器在 contenteditable 里合成的块级元素（视觉行边界）。
+ * 见 `readCellEditorContent` 的视觉行分隔规则。
  */
-export function readCellEditorContent(editor: HTMLElement): string {
-  const lines: string[] = [];
-  let current = "";
+function isBlockElementTag(tag: string): boolean {
+  return BLOCK_TAGS.has(tag);
+}
 
-  const visit = (node: Node): void => {
-    if (node.nodeType === NODE_TEXT) {
-      current += node.textContent ?? "";
-      return;
+/** 子树是否含有会产出内容的节点（非空文本、语义 `<br>` 或块元素）。 */
+function subtreeHasEmittedContent(element: Element): boolean {
+  for (const child of element.childNodes) {
+    if (child.nodeType === NODE_TEXT) {
+      if ((child.textContent ?? "").length > 0) {
+        return true;
+      }
+      continue;
     }
-    if (node.nodeType !== NODE_ELEMENT) {
-      return;
+    if (child.nodeType !== NODE_ELEMENT) {
+      continue;
     }
-    const element = node as HTMLElement;
-    const tag = element.tagName?.toUpperCase?.() ?? "";
+    const el = child as HTMLElement;
+    const tag = el.tagName?.toUpperCase?.() ?? "";
     if (tag === "BR") {
-      if (fillerBreaks.has(element)) {
-        return;
+      if (!isLineBoxFiller(el)) {
+        return true;
       }
-      lines.push(current);
-      current = breakSourceByElement.get(element) ?? LINE_BREAK_SOURCE;
-      return;
+      continue;
     }
-    if (BLOCK_TAGS.has(tag)) {
-      if (current) {
-        lines.push(current);
-        current = "";
-      }
-      for (const child of element.childNodes) {
-        visit(child);
-      }
-      if (current) {
-        lines.push(current);
-        current = "";
-      }
-      return;
+    if (isBlockElementTag(tag) || subtreeHasEmittedContent(el)) {
+      return true;
     }
-    for (const child of element.childNodes) {
-      visit(child);
-    }
-  };
-
-  for (const child of editor.childNodes) {
-    visit(child);
   }
-  lines.push(current);
-  return lines.join("");
+  return false;
 }
 
 /**
- * 视觉坐标：文本节点每字符计 1，语义 `<br>` 计 1（换行），填充 `<br>` 计 0。
- * 该坐标与 `findLineBreakSegments` 的展示文本一一对应（每个有效换行 = 1 个字符），
- * 是撤销历史保存光标/选区位置的稳定表示（不依赖会被替换的 DOM 节点引用）。
+ * 空行盒占位判定：块级元素里唯一的内容是一个语义 `<br>`（其余只有空文本/行盒填充），
+ * 且没有嵌套块级元素。浏览器用 `<div><br></div>` 表示一个空视觉行：这个 BR 只负责
+ * 撑出行盒，不能算作真实换行。
  */
-function visualLengthOfNode(node: Node): number {
-  if (node.nodeType === NODE_TEXT) {
-    return (node.textContent ?? "").length;
-  }
-  if (node.nodeType !== NODE_ELEMENT) {
-    return 0;
-  }
-  const element = node as HTMLElement;
-  const tag = element.tagName?.toUpperCase?.() ?? "";
-  if (tag === "BR") {
-    return isLineBoxFiller(element) ? 0 : 1;
-  }
-  let total = 0;
-  for (const child of element.childNodes) {
-    total += visualLengthOfNode(child);
-  }
-  return total;
-}
-
-/** 编辑区当前内容的视觉长度。 */
-export function cellVisualLength(editor: HTMLElement): number {
-  return visualLengthOfNode(editor);
-}
-
-/** `node` 之前的全部视觉长度（沿父链累加前置兄弟）。 */
-function visualOffsetBefore(editor: HTMLElement, node: Node): number {
-  let offset = 0;
-  let current: Node | null = node;
-  while (current && current !== editor) {
-    const parent: Node | null = current.parentNode;
-    if (!parent) {
-      return offset;
+function isSinglePlaceholderBrBlock(block: Element): boolean {
+  let semanticBrCount = 0;
+  const visit = (node: Node): boolean => {
+    if (node.nodeType === NODE_TEXT) {
+      return (node.textContent ?? "").length === 0;
     }
-    for (const sibling of parent.childNodes) {
-      if (sibling === current) {
-        break;
+    if (node.nodeType !== NODE_ELEMENT) {
+      return true;
+    }
+    const el = node as HTMLElement;
+    const tag = el.tagName?.toUpperCase?.() ?? "";
+    if (tag === "BR") {
+      if (isLineBoxFiller(el)) {
+        return true;
       }
-      offset += visualLengthOfNode(sibling);
+      semanticBrCount += 1;
+      return semanticBrCount <= 1;
     }
-    current = parent;
+    if (isBlockElementTag(tag)) {
+      return false;
+    }
+    for (const child of el.childNodes) {
+      if (!visit(child)) {
+        return false;
+      }
+    }
+    return true;
+  };
+  for (const child of block.childNodes) {
+    if (!visit(child)) {
+      return false;
+    }
   }
-  return offset;
+  return semanticBrCount === 1;
 }
 
-/** 把 DOM 边界 (node, offset) 换算成视觉坐标。 */
-function boundaryOffset(editor: HTMLElement, node: Node, offset: number): number | null {
+interface WeightedAnchor {
+  readonly node: Node;
+  readonly offset: number;
+  readonly priority: number;
+}
+
+interface CellDomFlow {
+  readonly content: string;
+  readonly visualLength: number;
+  readonly textStart: Map<Node, number>;
+  readonly boundaryVisual: Map<Node, readonly number[]>;
+  readonly anchors: readonly (WeightedAnchor | undefined)[];
+}
+
+/**
+ * 统一的 DOM → 视觉行遍历（`readCellEditorContent` 与全部选区坐标共用，避免语义漂移）。
+ *
+ * ## 视觉行分隔规则（明确、可单测）
+ *
+ * 1. 文本节点原样保留（含文本 LF、U+200B、竖线）；每个字符占 1 个视觉单位。
+ * 2. 语义 `<br>` 是真实换行（1 个视觉单位），写回它自己的原始标签文本；行盒填充
+ *    `<br>`（模块私有标记）不产生内容也不占视觉单位。
+ * 3. 浏览器合成的块级元素（DIV/P/LI/TR）：
+ *    - 块与相邻行内内容之间插入一行分隔；
+ *    - 连续块之间各占一行（相邻块之间插入一行分隔）；
+ *    - 文档开头/结尾没有额外空行分隔；
+ *    - 块内部按同一规则递归（例如 `<div>甲<br>乙</div>` → `甲<br>乙`）。
+ * 4. 空行盒：块子树没有其它内容、仅含一个用于占位的 `<br>`（`<div><br></div>`）时，
+ *    该 BR **不**变成真实换行；块本身代表一个空视觉行，因此该块与相邻内容/块之间
+ *    的分隔会自然形成真实空行（相邻占位块 → 多个空行）。
+ * 5. 空块（无子节点/只剩空文本）同样代表一个空视觉行。
+ * 6. 不解析 HTML、不注入 innerHTML；所有标签写法来自私有 WeakMap 或受控 `<br>`。
+ */
+function buildCellDomFlow(editor: HTMLElement, withMap: boolean): CellDomFlow {
+  const parts: string[] = [];
+  let visualPosition = 0;
+  const textStart = new Map<Node, number>();
+  const boundaryVisual = new Map<Node, readonly number[]>();
+  const anchors: (WeightedAnchor | undefined)[] = [];
+
+  const setAnchor = (position: number, node: Node, offset: number, priority: number): void => {
+    if (!withMap) {
+      return;
+    }
+    const current = anchors[position];
+    if (!current || priority > current.priority) {
+      anchors[position] = { node, offset, priority };
+    }
+  };
+
+  const appendTextNode = (node: Text, text: string): void => {
+    const startPosition = visualPosition;
+    if (withMap) {
+      textStart.set(node, startPosition);
+      for (let offset = 0; offset <= text.length; offset += 1) {
+        setAnchor(startPosition + offset, node, offset, 2);
+      }
+    }
+    parts.push(text);
+    visualPosition += text.length;
+  };
+
+  const appendNativeBreak = (element: Element, parent: Node, index: number): void => {
+    const raw = breakSourceByElement.get(element) ?? LINE_BREAK_SOURCE;
+    setAnchor(visualPosition, parent, index, 1);
+    parts.push(raw);
+    visualPosition += 1;
+    setAnchor(visualPosition, parent, index + 1, 1);
+  };
+
+  const appendBlockSeparator = (container: Node, childIndex: number): void => {
+    setAnchor(visualPosition, container, childIndex, 1);
+    parts.push(LINE_BREAK_SOURCE);
+    visualPosition += 1;
+    setAnchor(visualPosition, container, childIndex, 1);
+  };
+
+  const recordSkippedElement = (element: Element): void => {
+    if (!withMap) {
+      return;
+    }
+    const bounds = Array.from({ length: element.childNodes.length + 1 }, () => visualPosition);
+    boundaryVisual.set(element, bounds);
+    for (const child of element.childNodes) {
+      if (child.nodeType === NODE_TEXT) {
+        textStart.set(child, visualPosition);
+      } else if (child.nodeType === NODE_ELEMENT) {
+        recordSkippedElement(child as Element);
+      }
+    }
+  };
+
+  const emitChildren = (container: Node): void => {
+    const children = container.childNodes;
+    const bounds = withMap
+      ? Array.from({ length: children.length + 1 }, () => visualPosition)
+      : null;
+    if (bounds) {
+      boundaryVisual.set(container, bounds);
+    }
+    let lastKind: "block" | "inline" | null = null;
+
+    for (let index = 0; index < children.length; index += 1) {
+      const child = children[index]!;
+      if (bounds) {
+        bounds[index] = visualPosition;
+      }
+      if (child.nodeType === NODE_TEXT) {
+        const text = child.textContent ?? "";
+        if (text.length === 0) {
+          if (withMap) {
+            textStart.set(child, visualPosition);
+          }
+          continue;
+        }
+        if (lastKind === "block") {
+          appendBlockSeparator(container, index);
+        }
+        appendTextNode(child as Text, text);
+        lastKind = "inline";
+        continue;
+      }
+      if (child.nodeType !== NODE_ELEMENT) {
+        continue;
+      }
+      const element = child as HTMLElement;
+      const tag = element.tagName?.toUpperCase?.() ?? "";
+      if (tag === "BR") {
+        if (isLineBoxFiller(element)) {
+          continue;
+        }
+        if (lastKind === "block") {
+          appendBlockSeparator(container, index);
+        }
+        const parent = element.parentNode ?? container;
+        const elementIndex = Array.prototype.indexOf.call(parent.childNodes, element);
+        appendNativeBreak(element, parent, elementIndex);
+        lastKind = "inline";
+        continue;
+      }
+      if (isBlockElementTag(tag)) {
+        if (lastKind !== null) {
+          appendBlockSeparator(container, index);
+        }
+        emitBlock(element);
+        lastKind = "block";
+        continue;
+      }
+      // 行内元素：透明展开；没有任何可产出内容时整体忽略，避免制造幽灵行。
+      if (!subtreeHasEmittedContent(element)) {
+        recordSkippedElement(element);
+        continue;
+      }
+      if (lastKind === "block") {
+        appendBlockSeparator(container, index);
+      }
+      emitChildren(element);
+      lastKind = "inline";
+    }
+    if (bounds) {
+      bounds[children.length] = visualPosition;
+    }
+  };
+
+  const emitBlock = (block: HTMLElement): void => {
+    const bounds = withMap
+      ? Array.from({ length: block.childNodes.length + 1 }, () => visualPosition)
+      : null;
+    if (bounds) {
+      boundaryVisual.set(block, bounds);
+    }
+    if (isSinglePlaceholderBrBlock(block) || !subtreeHasEmittedContent(block)) {
+      // 空行盒：占位 BR 不成为真实换行；块本身提供一个空视觉行（位置在当前分隔之后）。
+      setAnchor(visualPosition, block, 0, 2);
+      return;
+    }
+    emitChildren(block);
+  };
+
+  emitChildren(editor);
+  if (withMap && anchors[0] === undefined) {
+    anchors[0] = { node: editor, offset: 0, priority: 0 };
+  }
+  return {
+    content: parts.join(""),
+    visualLength: visualPosition,
+    textStart,
+    boundaryVisual,
+    anchors,
+  };
+}
+
+/**
+ * 从编辑区读回单元格源码单元文本。
+ *
+ * 视觉行分隔规则见 `buildCellDomFlow`：块级 DIV/P 与相邻行内内容之间、连续块之间
+ * 各产生一个 `<br>` 视觉行分隔；`<div><br></div>` 这类空行盒里的占位 BR 不产生
+ * 额外换行；原生 `<br>`（保留原始写法）与文本 LF 不丢失、不重复；文本竖线、U+200B
+ * 原样保留；不执行 HTML、不用 innerHTML。
+ */
+export function readCellEditorContent(editor: HTMLElement): string {
+  return buildCellDomFlow(editor, false).content;
+}
+
+/** 编辑区当前内容的视觉长度（文本逐字符计 1，有效换行计 1，行盒填充/占位不计）。 */
+export function cellVisualLength(editor: HTMLElement): number {
+  return buildCellDomFlow(editor, false).visualLength;
+}
+
+/** 把 DOM 边界 (node, offset) 换算成视觉坐标（与读取同一套视觉行规则）。 */
+function boundaryOffset(
+  editor: HTMLElement,
+  flow: CellDomFlow,
+  node: Node,
+  offset: number,
+): number | null {
   if (node !== editor && !editor.contains(node)) {
     return null;
   }
-  let position = visualOffsetBefore(editor, node);
   if (node.nodeType === NODE_TEXT) {
-    return position + Math.min(offset, (node.textContent ?? "").length);
+    const start = flow.textStart.get(node);
+    if (start === undefined) {
+      return null;
+    }
+    return start + Math.min(offset, (node.textContent ?? "").length);
   }
   if (node.nodeType === NODE_ELEMENT) {
-    const limit = Math.min(offset, node.childNodes.length);
-    for (let index = 0; index < limit; index += 1) {
-      const child = node.childNodes[index];
-      if (child) {
-        position += visualLengthOfNode(child);
-      }
+    const bounds = flow.boundaryVisual.get(node);
+    if (!bounds) {
+      return null;
     }
-    return position;
+    const clamped = Math.max(0, Math.min(offset, (node as Element).childNodes.length));
+    return bounds[clamped] ?? null;
   }
   return null;
 }
@@ -255,58 +440,16 @@ export function readCellVisualSelection(
   if (!anchorNode || !focusNode) {
     return null;
   }
-  const anchor = boundaryOffset(editor, anchorNode, anchorOffset);
-  const head = boundaryOffset(editor, focusNode, focusOffset);
+  const flow = buildCellDomFlow(editor, true);
+  const anchor = boundaryOffset(editor, flow, anchorNode, anchorOffset);
+  const head = boundaryOffset(editor, flow, focusNode, focusOffset);
   if (anchor === null || head === null) {
     return null;
   }
   return { anchor, head };
 }
 
-/** 在节点内按视觉坐标定位 DOM 边界。 */
-function locateVisualOffset(
-  node: Node,
-  target: number,
-  state: { position: number },
-): { readonly node: Node; readonly offset: number } | null {
-  if (node.nodeType === NODE_TEXT) {
-    const length = (node.textContent ?? "").length;
-    if (target >= state.position && target <= state.position + length) {
-      return { node, offset: target - state.position };
-    }
-    state.position += length;
-    return null;
-  }
-  if (node.nodeType !== NODE_ELEMENT) {
-    return null;
-  }
-  const element = node as HTMLElement;
-  const tag = element.tagName?.toUpperCase?.() ?? "";
-  if (tag === "BR") {
-    if (isLineBoxFiller(element)) {
-      return null;
-    }
-    if (target === state.position) {
-      const parent = element.parentNode;
-      if (!parent) {
-        return null;
-      }
-      const index = Array.prototype.indexOf.call(parent.childNodes, element);
-      return { node: parent, offset: index };
-    }
-    state.position += 1;
-    return null;
-  }
-  for (const child of element.childNodes) {
-    const found = locateVisualOffset(child, target, state);
-    if (found) {
-      return found;
-    }
-  }
-  return null;
-}
-
-/** 内容末尾的 DOM 边界（跳过填充 `<br>`，优先落在最后一个真实节点之后）。 */
+/** 内容末尾的 DOM 边界兜底（跳过行盒填充，优先落在最后一个真实节点之后）。 */
 function locateContentEnd(node: Node): { readonly node: Node; readonly offset: number } | null {
   for (let index = node.childNodes.length - 1; index >= 0; index -= 1) {
     const child = node.childNodes[index];
@@ -342,7 +485,7 @@ function locateContentEnd(node: Node): { readonly node: Node; readonly offset: n
   return null;
 }
 
-/** 按视觉坐标写入选区（anchor→head，保留方向）。 */
+/** 按视觉坐标写入选区（anchor→head，保留方向；与读取共用视觉行规则）。 */
 export function writeCellVisualSelection(
   editor: HTMLElement,
   anchor: number,
@@ -353,14 +496,19 @@ export function writeCellVisualSelection(
   if (!selection) {
     return false;
   }
-  const total = cellVisualLength(editor);
+  const flow = buildCellDomFlow(editor, true);
+  const total = flow.visualLength;
   const clamp = (value: number): number => Math.max(0, Math.min(total, Math.round(value)));
   const resolve = (target: number): { readonly node: Node; readonly offset: number } | null => {
     const clamped = clamp(target);
+    const anchorEntry = flow.anchors[clamped];
+    if (anchorEntry) {
+      return { node: anchorEntry.node, offset: anchorEntry.offset };
+    }
     if (clamped >= total) {
       return locateContentEnd(editor) ?? { node: editor, offset: editor.childNodes.length };
     }
-    return locateVisualOffset(editor, clamped, { position: 0 });
+    return null;
   };
   const anchorPosition = resolve(anchor);
   const headPosition = resolve(head);

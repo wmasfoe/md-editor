@@ -16,10 +16,13 @@ import {
   splitCellVisualLines,
 } from "../../src/wysiwyg/widgets/table/line-break-tags.ts";
 import {
+  cellVisualLength,
   createLineBoxFiller,
   isLineBoxFiller,
   readCellEditorContent,
+  readCellVisualSelection,
   setCellEditorContent,
+  writeCellVisualSelection,
 } from "../../src/wysiwyg/widgets/table/cell-dom.ts";
 import {
   parseCellRangeTsv,
@@ -213,6 +216,280 @@ describe("单元格内 Shift+Enter 换行与撤销", () => {
     expect(undoCellHistory(editor)).toBe(false);
     expect(redoCellHistory(editor)).toBe(true);
     expect(readCellEditorContent(editor)).toBe("甲<br>");
+    editor.remove();
+  });
+});
+
+function createBlockFixture(html: string): HTMLElement {
+  const editor = document.createElement("div");
+  editor.className = "cm-md-table-widget__cell-editor";
+  editor.contentEditable = "plaintext-only";
+  document.body.append(editor);
+  // 仅测试夹具构造浏览器形态 DOM；生产读取不解析 HTML、不用 innerHTML 注入。
+  editor.innerHTML = html;
+  editor.focus();
+  return editor;
+}
+
+function findTextNode(editor: HTMLElement, needle: string): Text {
+  const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+  let node: Node | null;
+  while ((node = walker.nextNode()) !== null) {
+    if ((node.textContent ?? "").includes(needle)) {
+      return node as Text;
+    }
+  }
+  throw new Error(`text node not found: ${needle}`);
+}
+
+function placeCaret(editor: HTMLElement, node: Node, offset: number): void {
+  const range = document.createRange();
+  range.setStart(node, offset);
+  range.collapse(true);
+  const selection = window.getSelection();
+  selection?.removeAllRanges();
+  selection?.addRange(range);
+}
+
+describe("浏览器块级视觉行分隔与选区语义", () => {
+  it("独立块、相邻行内内容、连续块各占一行（明确分隔规则）", () => {
+    const cases: readonly (readonly [string, string])[] = [
+      ["<div>甲</div><div>乙</div>", "甲<br>乙"],
+      ["甲<div>乙</div>", "甲<br>乙"],
+      ["<div>甲</div>乙", "甲<br>乙"],
+      ["甲<div>乙</div>丙", "甲<br>乙<br>丙"],
+      ["<div>甲</div><div>乙</div><div>丙</div>", "甲<br>乙<br>丙"],
+      ["甲<div>乙</div><div>丙</div>丁", "甲<br>乙<br>丙<br>丁"],
+      ["<div>甲<br>乙</div>", "甲<br>乙"],
+      ["甲<br>乙", "甲<br>乙"],
+    ];
+    for (const [html, expected] of cases) {
+      const editor = createBlockFixture(html);
+      expect(readCellEditorContent(editor)).toBe(expected);
+      editor.remove();
+    }
+  });
+
+  it("空行盒：单个占位 BR 不变真实换行，相邻占位块形成真实空行", () => {
+    const cases: readonly (readonly [string, string])[] = [
+      ["甲<div><br></div>", "甲<br>"],
+      ["甲<div><br></div><div><br></div>", "甲<br><br>"],
+      ["<div>甲</div><div><br></div><div>乙</div>", "甲<br><br>乙"],
+      ["<div><br></div>", ""],
+      ["<div><br></div><div><br></div>", "<br>"],
+      ["<div><br></div>乙", "<br>乙"],
+      ["甲<div></div>乙", "甲<br><br>乙"],
+      ["甲<div><p><br></p></div>乙", "甲<br><br>乙"],
+    ];
+    for (const [html, expected] of cases) {
+      const editor = createBlockFixture(html);
+      expect(readCellEditorContent(editor)).toBe(expected);
+      editor.remove();
+    }
+  });
+
+  it("真实多行输入形态：行首、行尾、连续换行与原 BR 不丢失不重复", () => {
+    const cases: readonly (readonly [string, string])[] = [
+      ["甲<br>乙丙<div>丁</div>", "甲<br>乙丙<br>丁"],
+      ["甲<br>乙丙<div><br></div><div>丁</div>", "甲<br>乙丙<br><br>丁"],
+      ["甲<br>乙丙<div><br></div>", "甲<br>乙丙<br>"],
+      ["甲<br>乙<div>丁</div>", "甲<br>乙<br>丁"],
+      ["甲<br>乙<div><br></div><div><br></div>", "甲<br>乙<br><br>"],
+      ["甲<div>乙<br></div>", "甲<br>乙<br>"],
+      ["<div>甲<br><br></div>", "甲<br><br>"],
+    ];
+    for (const [html, expected] of cases) {
+      const editor = createBlockFixture(html);
+      expect(readCellEditorContent(editor)).toBe(expected);
+      editor.remove();
+    }
+  });
+
+  it("旧标签大小写/属性写法、文本竖线、U+200B 与文本 LF 原样保留", () => {
+    const editor = createBlockFixture("");
+    setCellEditorContent(editor, "甲<Br />乙");
+    const flow = document.createElement("div");
+    flow.textContent = "丙|三\u200b丁";
+    editor.append(flow);
+    expect(readCellEditorContent(editor)).toBe("甲<Br />乙<br>丙|三\u200b丁");
+    editor.remove();
+
+    // 安全属性写法（原标签）保留；文本 LF 不被拆散/复制。
+    const safe = createBlockFixture("");
+    setCellEditorContent(safe, '甲<br title="旧>值">乙');
+    const block = document.createElement("div");
+    block.textContent = "丙\n丁";
+    safe.append(block);
+    expect(readCellEditorContent(safe)).toBe('甲<br title="旧>值">乙<br>丙\n丁');
+    safe.remove();
+  });
+
+  it("行内元素透明展开，空行内元素不制造幽灵行；字面尖括号文本不被执行", () => {
+    const editor = createBlockFixture("甲<span>乙</span>丙");
+    expect(readCellEditorContent(editor)).toBe("甲乙丙");
+    editor.innerHTML = "甲<span></span>乙";
+    expect(readCellEditorContent(editor)).toBe("甲乙");
+    editor.innerHTML = "";
+    editor.append(document.createTextNode("甲<img src=x onerror=alert(1)>乙"));
+    expect(readCellEditorContent(editor)).toBe("甲<img src=x onerror=alert(1)>乙");
+    expect(editor.querySelector("img")).toBeNull();
+    editor.remove();
+  });
+
+  it("视觉坐标与读取同一语义：块分隔占 1 单位，占位 BR 占 0", () => {
+    const cases: readonly (readonly [string, number])[] = [
+      ["甲<div>乙</div>", 3],
+      ["甲<div><br></div>乙", 4],
+      ["<div>甲</div><div>乙</div>", 3],
+      ["甲<div><br></div><div><br></div>", 3],
+      ["甲<br>乙", 3],
+      ["甲<Br />乙", 3],
+    ];
+    for (const [html, expected] of cases) {
+      const editor = createBlockFixture(html);
+      expect(cellVisualLength(editor)).toBe(expected);
+      editor.remove();
+    }
+  });
+
+  it("选区读取与写回对块 DOM 往返一致（含块内、空行、行首/行尾）", () => {
+    const editor = createBlockFixture("甲<div><br></div>乙");
+    // 视觉文本：甲(0-1)、块分隔(1-2)、空行(2)、块分隔(2-3)、乙(3-4)
+    const firstText = findTextNode(editor, "甲");
+    const lastText = findTextNode(editor, "乙");
+    const middleBlock = editor.querySelector("div")!;
+
+    placeCaret(editor, firstText, 1);
+    expect(readCellVisualSelection(editor)).toEqual({ anchor: 1, head: 1 });
+    placeCaret(editor, middleBlock, 0);
+    expect(readCellVisualSelection(editor)).toEqual({ anchor: 2, head: 2 });
+    placeCaret(editor, lastText, 0);
+    expect(readCellVisualSelection(editor)).toEqual({ anchor: 3, head: 3 });
+    placeCaret(editor, lastText, 1);
+    expect(readCellVisualSelection(editor)).toEqual({ anchor: 4, head: 4 });
+
+    const total = cellVisualLength(editor);
+    expect(total).toBe(4);
+    for (let target = 0; target <= total; target += 1) {
+      expect(writeCellVisualSelection(editor, target, target)).toBe(true);
+      expect(readCellVisualSelection(editor)).toEqual({
+        anchor: target,
+        head: target,
+      });
+    }
+    // 选区方向保持（anchor > head）。
+    expect(writeCellVisualSelection(editor, 4, 1)).toBe(true);
+    expect(readCellVisualSelection(editor)).toEqual({ anchor: 4, head: 1 });
+    editor.remove();
+  });
+
+  it("规范化 DOM（历史）保留块内行与光标，不吞行、不跳光标", async () => {
+    const {
+      applyCellHistoryEdit,
+      handleCellBeforeInput,
+      handleCellInput,
+      prepareCellHistory,
+      redoCellHistory,
+      undoCellHistory,
+    } = await import("../../src/wysiwyg/widgets/table/cell-history.ts");
+    const editor = createBlockFixture("");
+    setCellEditorContent(editor, "甲<Br />乙");
+    editor.focus();
+    placeCaret(editor, findTextNode(editor, "乙"), 1);
+    prepareCellHistory(editor);
+
+    // 模拟浏览器多行输入：DOM 变成块级结构，光标落在最后一行末尾。
+    handleCellBeforeInput({
+      target: editor,
+      inputType: "insertText",
+      isComposing: false,
+    } as unknown as Event);
+    // 保留原 `<Br />` 元素对象（原写法在私有 WeakMap），只替换周围文本并追加块，
+    // 与浏览器原生多行输入对既有节点的影响一致。
+    const originalBr = editor.querySelector("br")!;
+    const emptyLine = document.createElement("div");
+    emptyLine.append(document.createElement("br"));
+    const lastLine = document.createElement("div");
+    lastLine.textContent = "丁";
+    editor.replaceChildren(
+      document.createTextNode("甲"),
+      originalBr,
+      document.createTextNode("乙丙"),
+      emptyLine,
+      lastLine,
+    );
+    placeCaret(editor, findTextNode(editor, "丁"), 1);
+    handleCellInput({
+      target: editor,
+      inputType: "insertText",
+      isComposing: false,
+    } as unknown as Event);
+
+    expect(readCellEditorContent(editor)).toBe("甲<Br />乙丙<br><br>丁");
+    expect(editor.querySelectorAll("div").length).toBe(0);
+    expect(readCellVisualSelection(editor)).toEqual({ anchor: 7, head: 7 });
+
+    // 撤销精确回到输入前（原标签原样、无换行丢失），重做恢复多行。
+    expect(undoCellHistory(editor)).toBe(true);
+    expect(readCellEditorContent(editor)).toBe("甲<Br />乙");
+    expect(redoCellHistory(editor)).toBe(true);
+    expect(readCellEditorContent(editor)).toBe("甲<Br />乙丙<br><br>丁");
+    expect(readCellVisualSelection(editor)).toEqual({ anchor: 7, head: 7 });
+
+    // 方向保留的选区快照在规范化后同样还原。
+    writeCellVisualSelection(editor, 7, 2);
+    applyCellHistoryEdit(editor, "other", () => {
+      editor.append(document.createTextNode("x"));
+      return true;
+    });
+    expect(undoCellHistory(editor)).toBe(true);
+    expect(readCellEditorContent(editor)).toBe("甲<Br />乙丙<br><br>丁");
+    editor.remove();
+  });
+
+  it("IME 组合上屏产生块级 DOM：归一不吞行/不跳光标，按一次撤销处理", async () => {
+    const {
+      handleCellCompositionEnd,
+      handleCellCompositionStart,
+      handleCellInput,
+      prepareCellHistory,
+      redoCellHistory,
+      undoCellHistory,
+    } = await import("../../src/wysiwyg/widgets/table/cell-history.ts");
+    const editor = createBlockFixture("");
+    setCellEditorContent(editor, "甲<br>乙");
+    editor.focus();
+    placeCaret(editor, findTextNode(editor, "乙"), 1);
+    prepareCellHistory(editor);
+
+    handleCellCompositionStart({ target: editor } as unknown as Event);
+    const br = editor.querySelector("br")!;
+    const nextLine = document.createElement("div");
+    nextLine.textContent = "丁";
+    editor.replaceChildren(
+      document.createTextNode("甲"),
+      br,
+      document.createTextNode("乙丙"),
+      nextLine,
+    );
+    placeCaret(editor, findTextNode(editor, "丁"), 1);
+    // 组合期的 input 事件不单独记步。
+    handleCellInput({
+      target: editor,
+      inputType: "insertCompositionText",
+      isComposing: true,
+    } as unknown as Event);
+    handleCellCompositionEnd({ target: editor } as unknown as Event);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(readCellEditorContent(editor)).toBe("甲<br>乙丙<br>丁");
+    expect(editor.querySelectorAll("div").length).toBe(0);
+    expect(readCellVisualSelection(editor)).toEqual({ anchor: 6, head: 6 });
+
+    expect(undoCellHistory(editor)).toBe(true);
+    expect(readCellEditorContent(editor)).toBe("甲<br>乙");
+    expect(redoCellHistory(editor)).toBe(true);
+    expect(readCellEditorContent(editor)).toBe("甲<br>乙丙<br>丁");
     editor.remove();
   });
 });
