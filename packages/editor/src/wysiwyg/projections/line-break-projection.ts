@@ -21,6 +21,7 @@ import { matchLineBreakLedHtmlBlock } from "../../markdown/line-break-html-block
 import { hardBreakContinuationLengths } from "../../markdown/line-break-continuation.ts";
 import { isEffectiveHardBreakRecord } from "../../markdown/line-break-real.ts";
 import type { MarkdownRangeRecord } from "@md-editor/plugin-sdk/syntax";
+import { isOnlyInlineSyntax } from "../../markdown/line-break-inline-coverage.ts";
 import { INLINE_FORMAT_KINDS } from "../../markdown/line-break-inline-format.ts";
 import { markdownRangeIndexField, type MarkdownRangeIndex } from "../../markdown/range-index.ts";
 import { editorModeField } from "../../mode.ts";
@@ -769,7 +770,13 @@ function isOnlyInlineClosingMarkers(
     if (record.fullRange.from >= from || record.fullRange.to < from) {
       return false;
     }
-    return doc.sliceString(record.fullRange.to, lineTo).trim().length === 0;
+    // 标签必须结束在该记录内容区的末尾：之后只剩闭合标记与目的地。
+    // `[甲<br>乙](./xy)` 里 `乙` 仍在内容区内，不属此列（那里需要真实断行）。
+    if (record.contentRange.to !== from) {
+      return false;
+    }
+    // 且标签之后到行尾只能剩语法（闭合标记 / 链接目的地 / 空白）。
+    return isOnlyInlineSyntax(index, doc, from, lineTo);
   });
 }
 

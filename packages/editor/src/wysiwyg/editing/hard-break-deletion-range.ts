@@ -13,6 +13,7 @@
 import type { EditorState } from "@codemirror/state";
 import { isLineBreakHtmlTag } from "@md-editor/shared/internals";
 import { continuationPrefixAt } from "../../markdown/line-break-container-prefix.ts";
+import { isOnlyInlineSyntax } from "../../markdown/line-break-inline-coverage.ts";
 import { INLINE_FORMAT_KINDS } from "../../markdown/line-break-inline-format.ts";
 import { markdownRangeIndexField, type MarkdownRangeIndex } from "../../markdown/range-index.ts";
 
@@ -63,7 +64,11 @@ export function inlineBoundaryDeletionRange(
     // 把上一行的物理换行与标签一起删掉，保留开闭标记。
     if (enclosesTag(index, from, to)) {
       const wrapper = enclosingInlineRange(index, from, to);
-      if (wrapper && doc.lineAt(wrapper.from).number <= line.number) {
+      // 标签前后两侧都必须是纯语法（开标记 / 闭合标记 / 允许忽略的空白与前缀），
+      // 中间夹着正文时不能把邻近的 LF 一起吞掉（`[甲<br>乙](./x)`、`先**甲<br>乙**`）。
+      // 标签之后必须只剩语法（闭合标记/地址/空白）；中间夹正文时不得吞邻近 LF。
+      const syntaxOnly = hasOnlySyntaxAfterTag(index, doc, to, line.to);
+      if (syntaxOnly && wrapper && doc.lineAt(wrapper.from).number <= line.number) {
         // 只删「上一行的物理换行 + 标签」，保留标签前的开标记：
         // `甲\n**<br>乙**` → `甲**乙**`。用「上一行行尾 → 标签末尾，替换成开标记原文」
         // 表达，而不是把开标记一起删掉。
@@ -111,6 +116,10 @@ export function inlineBoundaryDeletionRange(
       continue;
     }
     if (doc.sliceString(to, line.to).trim().length === 0) {
+      continue;
+    }
+    // 标签与闭合标记之间不得有真实正文。
+    if (!hasOnlySyntaxAfterTag(index, doc, to, line.to)) {
       continue;
     }
     if (!isOnlyEnclosingTail(index, doc, to, line.to, from)) {
@@ -233,7 +242,25 @@ function isOnlyEnclosingTail(
   });
 }
 
-/** 包裹标签的外层行内记录范围（优先最内层）。 */
+/** 标签之后到行尾是否只有语法（闭合标记、链接地址、允许忽略的空白）。 */
+function hasOnlySyntaxAfterTag(
+  index: MarkdownRangeIndex,
+  doc: EditorState["doc"],
+  tagTo: number,
+  lineTo: number,
+): boolean {
+  const after = doc.sliceString(tagTo, lineTo);
+  if (after.trim().length === 0) {
+    return true;
+  }
+  return isOnlyInlineSyntax(index, doc, tagTo, lineTo);
+}
+
+/**
+ * 包裹标签的外层行内记录范围（取最外层）。
+ *
+ * 取最外层是因为 `[**乙**](./xy)` 里最内层是粗体，只保留它会丢掉链接的 `[` 与目的地。
+ */
 function enclosingInlineRange(
   index: MarkdownRangeIndex,
   from: number,
@@ -248,7 +275,6 @@ function enclosingInlineRange(
         record.fullRange.from <= from &&
         record.fullRange.to >= to,
     )
-    // 取**最外层**包裹：`[**乙**](./xy)` 里最内层是粗体，只保留它会丢掉链接的 `[`。
     .toSorted((left, right) => left.fullRange.from - right.fullRange.from)[0];
   return wrapper ? { from: wrapper.fullRange.from, to: wrapper.fullRange.to } : null;
 }

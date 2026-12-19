@@ -236,6 +236,26 @@ describe("hard break display projection", () => {
     }
   });
 
+  it("does not swallow the neighbouring newline when real text sits inside the markers", () => {
+    // 正文夹在标签与闭合标记之间：标签必须自己产出断行，不能与相邻物理换行绑定。
+    for (const doc of [
+      "[甲<br>乙](./xy)\n\n后文",
+      "**甲<br>乙**\n\n后文",
+      "*甲<br>乙*\n\n后文",
+      "~~甲<br>乙~~\n\n后文",
+      "先\n**甲<br>乙**\n\n后文",
+    ]) {
+      const result = inspect(doc);
+      expect(result.decorations).toHaveLength(1);
+      expect(result.decorations[0]?.role).toBe("hard-break-widget");
+      // 纯文本只把标签换成一个 LF，段落空行与后文完整保留。
+      const plain = hardBreakPlainText(result.state, 0, result.state.doc.length);
+      expect(plain).toContain("甲\n乙");
+      expect(plain.endsWith("\n\n后文")).toBe(true);
+      expect(plain).not.toContain("<");
+    }
+  });
+
   it("keeps the extra line for literal or doubled breaks next to inline markers", () => {
     // 反例：没有匹配的开标记（`甲<br>**`）、两个空格形成第二个合法硬换行。
     const literal = inspect("甲<br>**\n乙");
