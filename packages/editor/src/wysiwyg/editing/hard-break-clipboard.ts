@@ -126,7 +126,7 @@ function parsePayload(raw: string): string | null {
   return null;
 }
 
-function handleCopyOrCut(event: ClipboardEvent, view: EditorView): boolean {
+export function handleCopyOrCut(event: ClipboardEvent, view: EditorView): boolean {
   const state = view.state;
   if (!isWysiwyg(state) || state.readOnly || eventTargetsTable(event)) {
     return false;
@@ -229,7 +229,7 @@ function choosePasteMarkdown(
   return null;
 }
 
-function handleHardBreakPaste(event: ClipboardEvent, view: EditorView): boolean {
+export function handleHardBreakPaste(event: ClipboardEvent, view: EditorView): boolean {
   const state = view.state;
   if (view.composing || !isWysiwyg(state) || state.readOnly || eventTargetsTable(event)) {
     return false;

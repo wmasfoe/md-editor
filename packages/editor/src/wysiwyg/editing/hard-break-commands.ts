@@ -247,7 +247,7 @@ function endsWithUnescapedBackslash(doc: Text, position: number): boolean {
   return backslashes % 2 === 1;
 }
 
-function insertHardBreak(view: EditorView): boolean {
+export function insertHardBreak(view: EditorView): boolean {
   const state = view.state;
   if (view.composing || !isWysiwygState(state)) {
     return false;
@@ -317,7 +317,12 @@ function insertHardBreak(view: EditorView): boolean {
  * 1. 光标紧跟会话创建的 `<br>` 时，若 `\\\n<prefix>输入` 能安全表达，则同事务改写为反斜杠写法；
  * 2. 本次会话创建的反斜杠硬换行若被后续输入破坏（如键出列表/标题前缀），同事务回退为 `<br>`。
  */
-function handleHardBreakInput(view: EditorView, from: number, to: number, text: string): boolean {
+export function handleHardBreakInput(
+  view: EditorView,
+  from: number,
+  to: number,
+  text: string,
+): boolean {
   const state = view.state;
   if (view.composing || text.length === 0 || !isWysiwygState(state)) {
     return false;
@@ -456,7 +461,7 @@ function hiddenLinePrefixLengthLengthFromDoc(doc: Text, lineFrom: number, lineTo
  * 与 Shift+Enter 一致，有安全后文时保留用户写法直接拆行；无后文时先安全写为 `<br>`，
  * 并把用户原标记写法记入本次会话，输入后文时同事务恢复。
  */
-function handleHardBreakEnter(view: EditorView): boolean {
+export function handleHardBreakEnter(view: EditorView): boolean {
   const state = view.state;
   if (view.composing || !isWysiwygState(state)) {
     return false;
@@ -543,7 +548,7 @@ function dispatchDeleteHardBreak(
 }
 
 /** Backspace：下行开头（含续行前缀）一次合并；删除下行最后一个字导致硬换行失效时同事务转为 `<br>`。 */
-function handleHardBreakBackspace(view: EditorView): boolean {
+export function handleHardBreakBackspace(view: EditorView): boolean {
   const state = view.state;
   if (view.composing || !isWysiwygState(state)) {
     return false;
@@ -611,7 +616,7 @@ function handleHardBreakBackspace(view: EditorView): boolean {
 }
 
 /** Delete：上行末尾一次合并；或删除下行最后一个字时同事务转为 `<br>`。 */
-function handleHardBreakDelete(view: EditorView): boolean {
+export function handleHardBreakDelete(view: EditorView): boolean {
   const state = view.state;
   if (view.composing || !isWysiwygState(state)) {
     return false;

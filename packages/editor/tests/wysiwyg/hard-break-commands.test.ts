@@ -1,0 +1,405 @@
+// @vitest-environment jsdom
+import { history, undo } from "@codemirror/commands";
+import { markdown } from "@codemirror/lang-markdown";
+import { indentUnit } from "@codemirror/language";
+import {
+  EditorSelection,
+  EditorState,
+  type SelectionRange,
+  type Transaction,
+  type TransactionSpec,
+} from "@codemirror/state";
+import type { DecorationSet, EditorView } from "@codemirror/view";
+import { describe, expect, it } from "vitest";
+import { M1_MARKDOWN_EXTENSIONS } from "../../src/markdown/extensions.ts";
+import { markdownRangeIndexField } from "../../src/markdown/range-index.ts";
+import { createModeExtensions, editorModeField } from "../../src/mode.ts";
+import { wysiwygChangeProtection } from "../../src/wysiwyg/state/change-protection.ts";
+import {
+  configureWysiwygProjectionFeatures,
+  wysiwygProjectionField,
+} from "../../src/wysiwyg/state/projection-field.ts";
+import { lineBreakProjectionField } from "../../src/wysiwyg/projections/line-break-projection.ts";
+import {
+  handleHardBreakBackspace,
+  handleHardBreakDelete,
+  handleHardBreakEnter,
+  handleHardBreakInput,
+  hardBreakSessionField,
+  insertHardBreak,
+} from "../../src/wysiwyg/editing/hard-break-commands.ts";
+import {
+  HARD_BREAK_CLIPBOARD_MIME,
+  handleCopyOrCut,
+  handleHardBreakPaste,
+} from "../../src/wysiwyg/editing/hard-break-clipboard.ts";
+
+interface FakeClipboard {
+  clearData(): void;
+  setData(type: string, value: string): void;
+  getData(type: string): string;
+  readonly types: readonly string[];
+}
+
+function createState(
+  doc: string,
+  selection: EditorSelection | SelectionRange = EditorSelection.cursor(doc.length),
+  mode: "wysiwyg" | "source" = "wysiwyg",
+): EditorState {
+  return EditorState.create({
+    doc,
+    selection,
+    extensions: [
+      history(),
+      markdown({ extensions: M1_MARKDOWN_EXTENSIONS, addKeymap: false }),
+      indentUnit.of("  "),
+      editorModeField,
+      createModeExtensions(mode),
+      markdownRangeIndexField,
+      configureWysiwygProjectionFeatures([]),
+      wysiwygProjectionField,
+      lineBreakProjectionField,
+      hardBreakSessionField,
+      wysiwygChangeProtection,
+    ],
+  });
+}
+
+interface Harness {
+  readonly view: EditorView;
+  readonly state: () => EditorState;
+  readonly transactions: () => readonly Transaction[];
+}
+
+function createHarness(state: EditorState): Harness {
+  let current = state;
+  const transactions: Transaction[] = [];
+  const view = {
+    get state() {
+      return current;
+    },
+    composing: false,
+    dispatch(spec: Transaction | TransactionSpec) {
+      const transaction =
+        spec instanceof Object && "startState" in spec
+          ? (spec as Transaction)
+          : current.update(spec as TransactionSpec);
+      current = transaction.state;
+      transactions.push(transaction);
+    },
+    focus() {},
+  } as unknown as EditorView;
+  return { view, state: () => current, transactions: () => transactions };
+}
+
+function setSelection(harness: Harness, anchor: number, head = anchor): void {
+  harness.view.dispatch(
+    harness.view.state.update({ selection: EditorSelection.single(anchor, head) }),
+  );
+}
+
+function typeText(harness: Harness, text: string): boolean {
+  const head = harness.view.state.selection.main.head;
+  const handled = handleHardBreakInput(harness.view, head, head, text);
+  if (!handled) {
+    harness.view.dispatch(
+      harness.view.state.update({
+        changes: { from: head, insert: text },
+        selection: EditorSelection.cursor(head + text.length),
+        userEvent: "input.type",
+      }),
+    );
+  }
+  return handled;
+}
+
+function fakeClipboard(): FakeClipboard & { entries(): Record<string, string> } {
+  const store = new Map<string, string>();
+  return {
+    clearData() {
+      store.clear();
+    },
+    setData(type, value) {
+      store.set(type, value);
+    },
+    getData(type) {
+      return store.get(type) ?? "";
+    },
+    get types() {
+      return [...store.keys()];
+    },
+    entries() {
+      return Object.fromEntries(store);
+    },
+  };
+}
+
+function copyEvent(type: "copy" | "cut" | "paste", clipboard: FakeClipboard): ClipboardEvent {
+  return { type, target: null, clipboardData: clipboard } as unknown as ClipboardEvent;
+}
+
+function runUndo(state: EditorState): EditorState {
+  let next = state;
+  undo({
+    state,
+    dispatch(transaction) {
+      next = transaction.state;
+    },
+  });
+  return next;
+}
+
+describe("hard break editing semantics", () => {
+  it("Shift+Enter in the middle of a paragraph writes a backslash hard break and can undo", () => {
+    const harness = createHarness(createState("甲乙", EditorSelection.cursor(1)));
+    expect(insertHardBreak(harness.view)).toBe(true);
+    expect(harness.state().doc.toString()).toBe("甲\\\n乙");
+    expect(harness.state().selection.main.head).toBe(3);
+    expect(undoStateText(harness.state())).toBe("甲乙");
+  });
+
+  it("Shift+Enter at paragraph end inserts pending <br>, typing converts back in one step", () => {
+    const harness = createHarness(createState("甲", EditorSelection.cursor(1)));
+    expect(insertHardBreak(harness.view)).toBe(true);
+    expect(harness.state().doc.toString()).toBe("甲<br>");
+    expect(harness.state().field(hardBreakSessionField)).toMatchObject([
+      { kind: "tag", expected: "<br>", markerText: "\\" },
+    ]);
+    expect(typeText(harness, "乙")).toBe(true);
+    expect(harness.state().doc.toString()).toBe("甲\\\n乙");
+    expect(harness.state().selection.main.head).toBe(4);
+    expect(harness.state().field(hardBreakSessionField)).toMatchObject([
+      { kind: "slash", expected: "\\\n" },
+    ]);
+  });
+
+  it("keeps <br> for block syntax and reverts an already converted marker when it breaks", () => {
+    const harness = createHarness(createState("甲", EditorSelection.cursor(1)));
+    expect(insertHardBreak(harness.view)).toBe(true);
+    typeText(harness, "1");
+    expect(harness.state().doc.toString()).toBe("甲\\\n1");
+    typeText(harness, ".");
+    expect(harness.state().doc.toString()).toBe("甲\\\n1.");
+    expect(typeText(harness, " ")).toBe(false);
+    expect(harness.state().doc.toString()).toBe("甲\\\n1. ");
+    expect(typeText(harness, "乙")).toBe(true);
+    expect(harness.state().doc.toString()).toBe("甲<br>1. 乙");
+  });
+
+  it("keeps pending tag when next text would start a new block", () => {
+    const harness = createHarness(createState("甲", EditorSelection.cursor(1)));
+    expect(insertHardBreak(harness.view)).toBe(true);
+    typeText(harness, "#");
+    typeText(harness, " ");
+    typeText(harness, "乙");
+    expect(harness.state().doc.toString()).toBe("甲<br># 乙");
+  });
+
+  it("quote/list Shift+Enter stays in the same item with continuation prefix atomic range", () => {
+    const quote = createHarness(createState("> 甲", EditorSelection.cursor(3)));
+    expect(insertHardBreak(quote.view)).toBe(true);
+    expect(quote.state().doc.toString()).toBe("> 甲<br>");
+    expect(typeText(quote, "乙")).toBe(true);
+    expect(quote.state().doc.toString()).toBe("> 甲\\\n> 乙");
+    const projection = quote.state().field(lineBreakProjectionField);
+    const atomic = collectRanges(projection.atomicRanges, 8);
+    expect(atomic).toContainEqual({ from: 3, to: 7 });
+
+    const list = createHarness(createState("- 甲", EditorSelection.cursor(3)));
+    expect(insertHardBreak(list.view)).toBe(true);
+    expect(typeText(list, "乙")).toBe(true);
+    expect(list.state().doc.toString()).toBe("- 甲\\\n  乙");
+    expect(
+      collectRanges(list.state().field(lineBreakProjectionField).atomicRanges, 7),
+    ).toContainEqual({ from: 3, to: 7 });
+  });
+
+  it("handles manually typed markers with Enter: line end, middle, quote/list and spaces", () => {
+    const slash = createHarness(createState("甲\\", EditorSelection.cursor(2)));
+    expect(handleHardBreakEnter(slash.view)).toBe(true);
+    expect(slash.state().doc.toString()).toBe("甲<br>");
+    expect(typeText(slash, "乙")).toBe(true);
+    expect(slash.state().doc.toString()).toBe("甲\\\n乙");
+
+    const mid = createHarness(createState("甲\\乙", EditorSelection.cursor(2)));
+    expect(handleHardBreakEnter(mid.view)).toBe(true);
+    expect(mid.state().doc.toString()).toBe("甲\\\n乙");
+    expect(mid.state().selection.main.head).toBe(3);
+
+    const spaces = createHarness(createState("甲  ", EditorSelection.cursor(3)));
+    expect(handleHardBreakEnter(spaces.view)).toBe(true);
+    expect(spaces.state().doc.toString()).toBe("甲<br>");
+    expect(typeText(spaces, "乙")).toBe(true);
+    expect(spaces.state().doc.toString()).toBe("甲  \n乙");
+
+    const quote = createHarness(createState("> 甲  ", EditorSelection.cursor(5)));
+    expect(handleHardBreakEnter(quote.view)).toBe(true);
+    expect(quote.state().doc.toString()).toBe("> 甲<br>");
+    expect(typeText(quote, "乙")).toBe(true);
+    expect(quote.state().doc.toString()).toBe("> 甲  \n> 乙");
+
+    const list = createHarness(createState("- 甲", EditorSelection.cursor(3)));
+    const pending = createHarness(createState("- 甲\\", EditorSelection.cursor(4)));
+    expect(handleHardBreakEnter(pending.view)).toBe(true);
+    expect(pending.state().doc.toString()).toBe("- 甲<br>");
+    expect(typeText(pending, "乙")).toBe(true);
+    expect(pending.state().doc.toString()).toBe("- 甲\\\n  乙");
+    expect(list.state().doc.toString()).toBe("- 甲");
+  });
+
+  it("protects orphaned hard breaks on Backspace/Delete in one transaction", () => {
+    const slashBack = createHarness(createState("甲\\\n乙", EditorSelection.cursor(4)));
+    expect(handleHardBreakBackspace(slashBack.view)).toBe(true);
+    expect(slashBack.state().doc.toString()).toBe("甲<br>");
+    expect(slashBack.state().selection.main.head).toBe(5);
+
+    const spacesBack = createHarness(createState("甲  \n乙", EditorSelection.cursor(5)));
+    expect(handleHardBreakBackspace(spacesBack.view)).toBe(true);
+    expect(spacesBack.state().doc.toString()).toBe("甲<br>");
+
+    const forward = createHarness(createState("甲\\\n乙", EditorSelection.cursor(3)));
+    expect(handleHardBreakDelete(forward.view)).toBe(true);
+    expect(forward.state().doc.toString()).toBe("甲<br>");
+    expect(forward.state().selection.main.head).toBe(5);
+
+    const quote = createHarness(createState("> 甲\\\n> 乙", EditorSelection.cursor(8)));
+    expect(handleHardBreakBackspace(quote.view)).toBe(true);
+    expect(quote.state().doc.toString()).toBe("> 甲<br>");
+
+    const list = createHarness(createState("- 甲  \n  乙", EditorSelection.cursor(9)));
+    expect(handleHardBreakBackspace(list.view)).toBe(true);
+    expect(list.state().doc.toString()).toBe("- 甲<br>");
+  });
+
+  it("cleans up the anti-escape guard space on Backspace/Delete and preserves undo", () => {
+    for (const action of ["Backspace", "Delete", "undo"] as const) {
+      const harness = createHarness(createState("甲\\乙", EditorSelection.cursor(2)));
+      expect(insertHardBreak(harness.view)).toBe(true);
+      expect(harness.state().doc.toString()).toBe("甲\\ <br>乙");
+      expect(harness.state().selection.main.head).toBe(7);
+      if (action === "Backspace") {
+        expect(handleHardBreakBackspace(harness.view)).toBe(true);
+        expect(harness.state().doc.toString()).toBe("甲\\乙");
+        expect(harness.state().selection.main.head).toBe(2);
+      } else if (action === "Delete") {
+        setSelection(harness, 3);
+        expect(handleHardBreakDelete(harness.view)).toBe(true);
+        expect(harness.state().doc.toString()).toBe("甲\\乙");
+        expect(harness.state().selection.main.head).toBe(2);
+      } else {
+        const restored = runUndo(harness.state());
+        expect(restored.doc.toString()).toBe("甲\\乙");
+        expect(restored.selection.main.head).toBe(2);
+      }
+    }
+    const path = createHarness(createState("C:\\work\\乙", EditorSelection.cursor(8)));
+    expect(insertHardBreak(path.view)).toBe(true);
+    expect(path.state().doc.toString()).toBe("C:\\work\\ <br>乙");
+    expect(handleHardBreakBackspace(path.view)).toBe(true);
+    expect(path.state().doc.toString()).toBe("C:\\work\\乙");
+  });
+
+  it("leaves literal backslashes, opened documents and source mode untouched", () => {
+    for (const doc of ["甲\\", "C:\\work\\", "甲\\\n", "甲\\\n\n乙", "`甲\\ <br>乙`"]) {
+      const harness = createHarness(createState(doc, EditorSelection.cursor(doc.length)));
+      expect(handleHardBreakBackspace(harness.view)).toBe(false);
+      expect(handleHardBreakDelete(harness.view)).toBe(false);
+      expect(harness.state().doc.toString()).toBe(doc);
+    }
+    const reopened = createHarness(createState("甲<br>", EditorSelection.cursor(5)));
+    expect(reopened.state().field(hardBreakSessionField)).toEqual([]);
+    expect(handleHardBreakInput(reopened.view, 5, 5, "乙")).toBe(false);
+    const source = createHarness(createState("甲", EditorSelection.cursor(1), "source"));
+    expect(insertHardBreak(source.view)).toBe(false);
+    expect(handleHardBreakEnter(source.view)).toBe(false);
+    const table = createHarness(createState("| A |\n|---|\n| 甲 |", EditorSelection.cursor(14)));
+    expect(insertHardBreak(table.view)).toBe(false);
+    const inlineCode = createHarness(createState("`甲`", EditorSelection.cursor(2)));
+    expect(insertHardBreak(inlineCode.view)).toBe(false);
+  });
+
+  it("keeps composing input untouched and resets session state on document replacement", () => {
+    const harness = createHarness(createState("甲", EditorSelection.cursor(1)));
+    expect(insertHardBreak(harness.view)).toBe(true);
+    (harness.view as unknown as { composing: boolean }).composing = true;
+    expect(handleHardBreakInput(harness.view, 5, 5, "乙")).toBe(false);
+    expect(harness.state().doc.toString()).toBe("甲<br>");
+    (harness.view as unknown as { composing: boolean }).composing = false;
+    harness.view.dispatch(
+      harness.view.state.update({
+        changes: { from: 0, to: harness.state().doc.length, insert: "别的" },
+      }),
+    );
+    expect(harness.state().field(hardBreakSessionField)).toEqual([]);
+    const ordinary = createHarness(createState("甲乙", EditorSelection.cursor(1)));
+    expect(handleHardBreakInput(ordinary.view, 1, 1, "丙")).toBe(false);
+  });
+
+  it("copies real line breaks and restores internal fragments/payloads contextually", () => {
+    const sourceDoc = "> 甲\\\n> 乙";
+    const source = createHarness(createState(sourceDoc, EditorSelection.range(2, 8)));
+    const clipboard = fakeClipboard();
+    expect(handleCopyOrCut(copyEvent("copy", clipboard), source.view)).toBe(true);
+    expect(clipboard.getData("text/plain")).toBe("甲\n乙");
+    expect(JSON.parse(clipboard.getData(HARD_BREAK_CLIPBOARD_MIME))).toMatchObject({
+      v: 1,
+      markdown: "甲\\\n> 乙",
+    });
+
+    const same = createHarness(createState("> 替换", EditorSelection.range(2, 4)));
+    expect(handleHardBreakPaste(copyEvent("paste", clipboard), same.view)).toBe(true);
+    expect(same.state().doc.toString()).toBe(sourceDoc);
+
+    const normal = createHarness(createState("头尾", EditorSelection.cursor(1)));
+    expect(handleHardBreakPaste(copyEvent("paste", clipboard), normal.view)).toBe(true);
+    expect(normal.state().doc.toString()).toBe("头甲\\\n乙尾");
+
+    const heading = createHarness(createState("# 替换", EditorSelection.range(2, 4)));
+    expect(handleHardBreakPaste(copyEvent("paste", clipboard), heading.view)).toBe(true);
+    expect(heading.state().doc.toString()).toBe("# 甲<br>乙");
+  });
+
+  it("plain copy, cut undo, source mode and mismatched private payload behave safely", () => {
+    const plainState = createHarness(createState("甲\n乙", EditorSelection.range(0, 3)));
+    const plainClipboard = fakeClipboard();
+    expect(handleCopyOrCut(copyEvent("copy", plainClipboard), plainState.view)).toBe(false);
+    expect(plainClipboard.entries()).toEqual({});
+
+    const cutState = createHarness(createState("甲\\\n乙", EditorSelection.range(0, 4)));
+    const cutClipboard = fakeClipboard();
+    expect(handleCopyOrCut(copyEvent("cut", cutClipboard), cutState.view)).toBe(true);
+    expect(cutClipboard.getData("text/plain")).toBe("甲\n乙");
+    expect(cutState.state().doc.toString()).toBe("");
+    expect(runUndo(cutState.state()).doc.toString()).toBe("甲\\\n乙");
+
+    const source = createHarness(createState("甲\\\n乙", EditorSelection.range(0, 4), "source"));
+    const sourceClipboard = fakeClipboard();
+    expect(handleCopyOrCut(copyEvent("copy", sourceClipboard), source.view)).toBe(false);
+
+    const forged = fakeClipboard();
+    forged.setData("text/plain", "甲X乙");
+    forged.setData(HARD_BREAK_CLIPBOARD_MIME, JSON.stringify({ v: 1, markdown: "甲\\\n> 乙" }));
+    const target = createHarness(createState("头尾", EditorSelection.cursor(1)));
+    expect(handleHardBreakPaste(copyEvent("paste", forged), target.view)).toBe(false);
+    expect(target.state().doc.toString()).toBe("头尾");
+  });
+});
+
+function collectRanges(set: DecorationSet, length: number): { from: number; to: number }[] {
+  const out: { from: number; to: number }[] = [];
+  set.between(0, length, (from, to) => {
+    out.push({ from, to });
+  });
+  return out;
+}
+
+function undoStateText(state: EditorState): string {
+  let next = state;
+  undo({
+    state,
+    dispatch(transaction) {
+      next = transaction.state;
+    },
+  });
+  return next.doc.toString();
+}

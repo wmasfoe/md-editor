@@ -10,6 +10,7 @@ import {
   HardBreakWidget,
   HiddenBreakMarkerWidget,
   createLineBreakProjectionExtensions,
+  hardBreakPlainText,
   lineBreakProjectionField,
 } from "../../src/wysiwyg/projections/line-break-projection.ts";
 
@@ -193,6 +194,19 @@ describe("hard break display projection", () => {
       expect(result.decorations).toEqual([]);
       expect(result.atomic).toEqual([]);
     }
+  });
+
+  it("extends atomic ranges and plain text over structural continuation prefixes", () => {
+    const quote = inspect("> 甲\\\n> 乙");
+    expect(quote.atomic).toMatchObject([{ from: 3, to: 7 }]);
+    expect(hardBreakPlainText(quote.state, 2, 8)).toBe("甲\n乙");
+
+    const list = inspect("- 甲  \n  乙");
+    expect(list.atomic).toMatchObject([{ from: 3, to: 8 }]);
+    expect(hardBreakPlainText(list.state, 2, 9)).toBe("甲\n乙");
+
+    const inline = inspect("甲<br>乙");
+    expect(hardBreakPlainText(inline.state, 0, 6)).toBe("甲\n乙");
   });
 
   it("produces no decorations in source mode", () => {
