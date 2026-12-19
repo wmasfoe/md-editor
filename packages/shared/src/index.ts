@@ -32,6 +32,8 @@ export {
   slugifyHeading,
 } from "./heading-slug.ts";
 
+export { isLineBreakHtmlTag } from "./line-break.ts";
+
 /**
  * 可释放句柄。放在 `shared` 而不是契约包：这是跨包通用的最小协议，
  * 让 `core` 这类无 UI 包不必为了一个 3 行类型把 CodeMirror 的 peer 拖进安装图。

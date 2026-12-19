@@ -1,4 +1,4 @@
-import { createHeadingSlugAllocator, slugifyHeading } from "@md-editor/shared";
+import { createHeadingSlugAllocator, isLineBreakHtmlTag, slugifyHeading } from "@md-editor/shared";
 import { Marked, Tokenizer, type MarkedExtension, type Token, type Tokens } from "marked";
 import markedCjkFriendly from "marked-cjk-friendly";
 import type {
@@ -278,6 +278,31 @@ function convertInlineTokens(tokens?: Token[]): InlineToken[] | undefined {
           title: img.title ?? undefined,
           alt: img.text,
         });
+        break;
+      }
+      case "br":
+        // marked 词法 `br`（行尾反斜杠 / 两个及以上空格）：语义硬换行，不得退化为文本
+        result.push({
+          type: "br",
+          raw: t.raw,
+        });
+        break;
+      case "html": {
+        const htmlToken = t as Tokens.HTML;
+        // 仅当整个 token 恰好是一个合法 `<br>` 标签时才视为硬换行（属性不透传）；
+        // 其它行内 HTML 维持原有的转义文本行为，不启用任意 HTML。
+        if (isLineBreakHtmlTag(htmlToken.raw)) {
+          result.push({
+            type: "br",
+            raw: htmlToken.raw,
+          });
+        } else {
+          result.push({
+            type: "text",
+            raw: htmlToken.raw,
+            text: (htmlToken as { text?: string }).text ?? htmlToken.raw,
+          });
+        }
         break;
       }
       case "escape":

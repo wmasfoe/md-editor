@@ -1,0 +1,426 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  compileToTokens,
+  exportDocumentHtml,
+  renderFragmentHtml,
+  renderStaticHtml,
+  type BrToken,
+  type InlineToken,
+  type ParagraphToken,
+  type TextToken,
+} from "../src/index.ts";
+
+function render(markdown: string): string {
+  return renderStaticHtml(markdown, { includeMarkers: false }).html;
+}
+
+function firstParagraphTokens(markdown: string): InlineToken[] {
+  const paragraph = compileToTokens(markdown).tokens.find(
+    (token): token is ParagraphToken => token.type === "paragraph",
+  );
+  return paragraph?.tokens ?? [];
+}
+
+/** 递归收集 token 树里的所有 br（覆盖列表、表格、引用、强调、链接等容器） */
+function collectBrTokens(tokens: readonly unknown[]): BrToken[] {
+  const out: BrToken[] = [];
+  const walk = (nodes: readonly unknown[]): void => {
+    for (const node of nodes) {
+      if (!node || typeof node !== "object") continue;
+      const token = node as {
+        type?: string;
+        tokens?: unknown[];
+        items?: { tokens?: unknown[] }[];
+        header?: { tokens?: unknown[] }[];
+        rows?: { tokens?: unknown[] }[][];
+      };
+      if (token.type === "br") out.push(token as BrToken);
+      if (Array.isArray(token.tokens)) walk(token.tokens);
+      if (Array.isArray(token.items)) {
+        for (const item of token.items) if (item.tokens) walk(item.tokens);
+      }
+      if (Array.isArray(token.header)) {
+        for (const cell of token.header) if (cell.tokens) walk(cell.tokens);
+      }
+      if (Array.isArray(token.rows)) {
+        for (const row of token.rows) {
+          for (const cell of row) if (cell.tokens) walk(cell.tokens);
+        }
+      }
+    }
+  };
+  walk(tokens);
+  return out;
+}
+
+describe("marked 词法 br：CommonMark / GFM 硬换行", () => {
+  it.each([
+    ["行尾反斜杠", "甲\\\n乙", "\\\n"],
+    ["行尾两个空格", "甲  \n乙", "  \n"],
+    ["行尾多个空格", "甲    \n乙", "    \n"],
+    ["CRLF 反斜杠", "甲\\\r\n乙", "\\\n"],
+    ["CRLF 两空格", "甲  \r\n乙", "  \n"],
+    ["CR(旧 Mac) 反斜杠", "甲\\\r乙", "\\\n"],
+  ])("%s → 保留为语义 br，不退化为 text", (_name, markdown, expectedRaw) => {
+    const tokens = firstParagraphTokens(markdown);
+    expect(tokens.map((token) => token.type)).toEqual(["text", "br", "text"]);
+    const br = tokens.find((token): token is BrToken => token.type === "br");
+    expect(br?.raw).toBe(expectedRaw);
+    // 硬换行标记不得落进普通文本：两侧文本只保留正文
+    const textTokens = tokens.filter((token): token is TextToken => token.type === "text");
+    expect(textTokens.map((token) => token.text)).toEqual(["甲", "乙"]);
+    expect(render(markdown)).toBe("<p>甲<br />\n乙</p>\n");
+  });
+
+  it("多行硬换行逐处保留，混用两种写法时各成一个 br", () => {
+    const mixed = "甲  \n乙\\\n丙";
+    expect(collectBrTokens(compileToTokens(mixed).tokens).map((t) => t.raw)).toEqual([
+      "  \n",
+      "\\\n",
+    ]);
+    expect(render(mixed)).toBe("<p>甲<br />\n乙<br />\n丙</p>\n");
+  });
+});
+
+describe("GFM 行内原始 HTML br：合法标签只发射受控换行", () => {
+  it.each([
+    ["<br>"],
+    ["<BR>"],
+    ["<Br>"],
+    ["<br/>"],
+    ["<br />"],
+    ["<br  />"],
+    ["<br\t/>"],
+    ["<br >"],
+    ['<br class="x">'],
+    ['<br title="a>b">'],
+    ['<br onclick="alert(1)" style="color:red">'],
+    ['<br\nclass="x">'],
+  ])("识别 %j 为受控换行并保留 raw", (tag) => {
+    const markdown = `甲${tag}乙`;
+    const tokens = firstParagraphTokens(markdown);
+    expect(tokens.map((token) => token.type)).toEqual(["text", "br", "text"]);
+    expect((tokens[1] as BrToken).raw).toBe(tag);
+    expect(render(markdown)).toBe("<p>甲<br />\n乙</p>\n");
+    // 属性不透传、原始大小写不自证
+    const html = render(markdown);
+    expect(html).not.toContain("onclick");
+    expect(html).not.toContain("style");
+    expect(html).not.toContain("class");
+    expect(html).not.toContain("<BR");
+  });
+
+  it("独立成行的合法 br（HTML 块）同样规范为受控换行", () => {
+    expect(render("<br>\n")).toBe("<br />\n");
+    expect(render("<BR />\n")).toBe("<br />\n");
+    expect(render('<br class="x" onclick="y">\n')).toBe("<br />\n");
+    expect(render("<br>\n<br>\n")).toBe("<br />\n<br />\n");
+    expect(collectBrTokens(compileToTokens("<br>\n").tokens)).toEqual([]);
+  });
+
+  it("段落内独立行的 br 命中，且不吞掉后续内容", () => {
+    expect(render("甲\n<br>\n乙")).toBe("<p>甲\n<br />\n\n乙</p>\n");
+    expect(render('甲\n<br class="x">\n乙')).toBe("<p>甲\n<br />\n\n乙</p>\n");
+  });
+
+  it("其它 HTML 块维持原有块级透传策略，不误判为换行", () => {
+    expect(render("<div>\n<br>\n</div>\n")).toBe("<div>\n<br>\n</div>\n");
+    expect(render("<div>甲<br>乙</div>")).toBe("<div>甲<br>乙</div>");
+  });
+});
+
+describe("不误判：代码、转义、实体、其它 HTML、属性伪 br", () => {
+  it("行内代码与代码块里的 br 保持字面量", () => {
+    const inline = render("`甲<br>乙`");
+    expect(inline).toBe("<p><code>甲&lt;br&gt;乙</code></p>\n");
+    expect(collectBrTokens(compileToTokens("`甲<br>乙`").tokens)).toEqual([]);
+
+    const fence = compileToTokens("```\n甲<br>乙\n甲\\\n乙\n```");
+    expect(fence.tokens[0]?.type).toBe("code_block");
+    expect(collectBrTokens(fence.tokens)).toEqual([]);
+    expect(render("```\n甲<br>乙\n```")).toContain("甲");
+  });
+
+  it("反斜杠转义 < 后的伪 br 与转义 > 都保持文本", () => {
+    expect(render("甲\\<br>乙")).toBe("<p>甲&lt;br&gt;乙</p>\n");
+    expect(render("甲\\<br\\>乙")).toBe("<p>甲&lt;br&gt;乙</p>\n");
+    expect(collectBrTokens(compileToTokens("甲\\<br>乙").tokens)).toEqual([]);
+    expect(collectBrTokens(compileToTokens("甲\\<br\\>乙").tokens)).toEqual([]);
+  });
+
+  it("实体写法的 br 不解码为标签", () => {
+    expect(render("甲&lt;br&gt;乙")).toBe("<p>甲&amp;lt;br&amp;gt;乙</p>\n");
+    expect(render("甲&#60;br&#62;乙")).toBe("<p>甲&amp;#60;br&amp;#62;乙</p>\n");
+    expect(collectBrTokens(compileToTokens("甲&lt;br&gt;乙").tokens)).toEqual([]);
+  });
+
+  it.each([
+    ["甲<b>乙</b>", "&lt;b&gt;"],
+    ["甲<hr>乙", "&lt;hr&gt;"],
+    ["甲<brx>乙", "&lt;brx&gt;"],
+    ["甲</br>乙", "&lt;/br&gt;"],
+    ["甲<!-- <br> -->乙", "&lt;!--"],
+    ['甲<span title="<br>">x</span>乙', "&lt;span"],
+    ['甲<a title="甲<br>乙">x</a>乙', "&lt;a"],
+  ])("其它标签 / 闭合标签 / 属性内伪 br 不误判：%j", (markdown, escapedMarker) => {
+    const tokens = firstParagraphTokens(markdown);
+    expect(tokens.some((token) => token.type === "br")).toBe(false);
+    const html = render(markdown);
+    expect(html).toContain(escapedMarker);
+    expect(html).not.toContain("<br />");
+  });
+
+  it("非法 br 写法（斜杠后带属性、未闭合、标签外内容）不识别", () => {
+    for (const markdown of ['甲<br/ class="x">乙', "甲<br 乙", "甲<br"]) {
+      expect(collectBrTokens(compileToTokens(markdown).tokens)).toEqual([]);
+      expect(render(markdown)).not.toContain("<br />");
+    }
+  });
+
+  it("链接 title 里的伪 br 只作为转义属性输出", () => {
+    const markdown = '[甲](/x "<br>")';
+    expect(collectBrTokens(compileToTokens(markdown).tokens)).toEqual([]);
+    expect(render(markdown)).toBe('<p><a href="/x" title="&lt;br&gt;">甲</a></p>\n');
+  });
+
+  it("CommonMark 规范 #642/#643：属性里跨行的硬换行不产生 br", () => {
+    expect(render('<a href="foo  \nbar">\n')).toBe(
+      "<p>&lt;a href=&quot;foo  \nbar&quot;&gt;</p>\n",
+    );
+    expect(render('<a href="foo\\\nbar">\n')).toBe(
+      "<p>&lt;a href=&quot;foo\\\nbar&quot;&gt;</p>\n",
+    );
+    expect(collectBrTokens(compileToTokens('<a href="foo  \nbar">\n').tokens)).toEqual([]);
+  });
+});
+
+describe("反斜杠奇偶与块末反斜杠", () => {
+  it.each([
+    ["1 个：硬换行", "甲\\\n乙", 1, "<p>甲<br />\n乙</p>\n"],
+    ["2 个：字面反斜杠 + 软换行", "甲\\\\\n乙", 0, "<p>甲\\\n乙</p>\n"],
+    ["3 个：字面反斜杠 + 硬换行", "甲\\\\\\\n乙", 1, "<p>甲\\<br />\n乙</p>\n"],
+    ["4 个：两个字面反斜杠 + 软换行", "甲\\\\\\\\\n乙", 0, "<p>甲\\\\\n乙</p>\n"],
+    ["5 个：两个字面反斜杠 + 硬换行", "甲\\\\\\\\\\\n乙", 1, "<p>甲\\\\<br />\n乙</p>\n"],
+    ["反斜杠 + 空格：字面", "甲\\ \n乙", 0, "<p>甲\\ \n乙</p>\n"],
+    ["反斜杠 + 两个空格：字面反斜杠 + 硬换行", "甲\\  \n乙", 1, "<p>甲\\<br />\n乙</p>\n"],
+  ])("%s", (_name, markdown, expectedBrCount, expectedHtml) => {
+    expect(collectBrTokens(compileToTokens(markdown).tokens)).toHaveLength(expectedBrCount);
+    expect(render(markdown)).toBe(expectedHtml);
+  });
+
+  it("块末反斜杠保持字面：段落、标题、Setext、列表", () => {
+    expect(render("甲\\")).toBe("<p>甲\\</p>\n");
+    expect(render("甲\\\n")).toBe("<p>甲\\</p>\n");
+    expect(render("甲\\\n\n乙")).toBe("<p>甲\\</p>\n<p>乙</p>\n");
+    expect(render("甲\\\n# 乙")).toBe('<p>甲\\</p>\n<h1 id="乙" data-heading-text="乙">乙</h1>\n');
+    expect(render("# 甲\\\n乙")).toBe(
+      '<h1 id="甲" data-heading-text="甲\\">甲\\</h1>\n<p>乙</p>\n',
+    );
+    expect(render("甲\\\n---\n乙")).toBe(
+      '<h2 id="甲" data-heading-text="甲\\">甲\\</h2>\n<p>乙</p>\n',
+    );
+    expect(render("- 甲\\")).toBe("<ul>\n<li>甲\\</li>\n</ul>\n");
+    for (const markdown of ["甲\\", "# 甲\\\n乙", "甲\\\n---\n乙", "- 甲\\"]) {
+      expect(collectBrTokens(compileToTokens(markdown).tokens)).toEqual([]);
+    }
+  });
+});
+
+describe("软换行保持原文语义", () => {
+  it("单个换行与行尾单空格不产生 br", () => {
+    expect(firstParagraphTokens("甲\n乙").map((token) => token.type)).toEqual(["text"]);
+    expect(render("甲\n乙")).toBe("<p>甲\n乙</p>\n");
+    expect(render("甲 \n乙")).toBe("<p>甲 \n乙</p>\n");
+    expect(render("甲\t\n乙")).toBe("<p>甲\t\n乙</p>\n");
+    expect(collectBrTokens(compileToTokens("甲 \n乙").tokens)).toEqual([]);
+  });
+
+  it("空行分段不产生 br", () => {
+    expect(render("甲\n\n乙")).toBe("<p>甲</p>\n<p>乙</p>\n");
+    expect(collectBrTokens(compileToTokens("甲\n\n乙").tokens)).toEqual([]);
+  });
+});
+
+describe("强调、链接、引用、列表与表格上下文", () => {
+  it("强调 / 删除线内部保留硬换行", () => {
+    expect(render("*甲\\\n乙*")).toBe("<p><em>甲<br />\n乙</em></p>\n");
+    expect(render("**甲  \n乙**")).toBe("<p><strong>甲<br />\n乙</strong></p>\n");
+    expect(render("**甲<br>乙**")).toBe("<p><strong>甲<br />\n乙</strong></p>\n");
+    expect(render("~~甲\\\n乙~~")).toBe("<p><del>甲<br />\n乙</del></p>\n");
+    for (const markdown of ["*甲\\\n乙*", "**甲  \n乙**", "**甲<br>乙**", "~~甲\\\n乙~~"]) {
+      expect(collectBrTokens(compileToTokens(markdown).tokens)).toHaveLength(1);
+    }
+  });
+
+  it("链接文字内部保留硬换行", () => {
+    expect(render("[甲\\\n乙](/x)")).toBe('<p><a href="/x">甲<br />\n乙</a></p>\n');
+    expect(render("[甲<br>乙](/x)")).toBe('<p><a href="/x">甲<br />\n乙</a></p>\n');
+    expect(collectBrTokens(compileToTokens("[甲<br>乙](/x)").tokens)).toHaveLength(1);
+  });
+
+  it("引用与惰性续行", () => {
+    expect(render("> 甲\\\n> 乙")).toBe("<blockquote>\n<p>甲<br />\n乙</p>\n</blockquote>\n");
+    expect(render("> 甲  \n乙")).toBe("<blockquote>\n<p>甲<br />\n乙</p>\n</blockquote>\n");
+    expect(render("> 甲<br>乙")).toBe("<blockquote>\n<p>甲<br />\n乙</p>\n</blockquote>\n");
+    expect(collectBrTokens(compileToTokens("> 甲<br>乙").tokens)).toHaveLength(1);
+  });
+
+  it("紧凑 / 宽松 / 有序 / 任务列表都保留硬换行", () => {
+    expect(render("- 甲\\\n  乙")).toBe("<ul>\n<li>甲<br />\n乙</li>\n</ul>\n");
+    expect(render("- 甲<br>乙")).toBe("<ul>\n<li>甲<br />\n乙</li>\n</ul>\n");
+    expect(render("1. 甲\\\n   乙")).toBe("<ol>\n<li>甲<br />\n乙</li>\n</ol>\n");
+    expect(render("- 甲\\\n  乙\n\n- 丙")).toBe(
+      "<ul>\n<li><p>甲<br />\n乙</p>\n</li>\n<li><p>丙</p>\n</li>\n</ul>\n",
+    );
+    expect(render("- [x] 甲  \n  乙")).toContain("甲<br />\n乙</li>");
+    expect(render("- [ ] 甲<br>乙")).toContain("甲<br />\n乙</li>");
+    for (const markdown of ["- 甲\\\n  乙", "- [ ] 甲<br>乙", "- 甲\\\n  乙\n\n- 丙"]) {
+      expect(collectBrTokens(compileToTokens(markdown).tokens)).toHaveLength(1);
+    }
+  });
+
+  it("表格单元格内保留硬换行；转义竖线与代码不受影响", () => {
+    const cellBr = "| A | B |\n| --- | --- |\n| 甲<br>乙 | 2 |";
+    expect(render(cellBr)).toContain("<td>甲<br />\n乙</td>");
+    expect(collectBrTokens(compileToTokens(cellBr).tokens)).toHaveLength(1);
+
+    const headerBr = "| A<br>B |\n| --- |\n| C |";
+    expect(render(headerBr)).toContain("<th>A<br />\nB</th>");
+
+    const pipeAndBr = "| A | B |\n| --- | --- |\n| a\\|b<br>c | 2 |";
+    expect(render(pipeAndBr)).toContain("<td>a|b<br />\nc</td>");
+
+    const pipeOnly = "| A | B |\n| --- | --- |\n| a\\|b | 2 |";
+    expect(render(pipeOnly)).toContain("<td>a|b</td>");
+    expect(collectBrTokens(compileToTokens(pipeOnly).tokens)).toEqual([]);
+
+    const pipeCode = "| A | B |\n| --- | --- |\n| `a\\|b` | 2 |";
+    expect(render(pipeCode)).toContain("<td><code>a|b</code></td>");
+
+    const cellEscaped = "| A | B |\n| --- | --- |\n| 甲\\<br>乙 | 2 |";
+    expect(render(cellEscaped)).toContain("<td>甲&lt;br&gt;乙</td>");
+    expect(collectBrTokens(compileToTokens(cellEscaped).tokens)).toEqual([]);
+
+    const cellCode = "| A | B |\n| --- | --- |\n| `甲<br>乙` | 2 |";
+    expect(render(cellCode)).toContain("<td><code>甲&lt;br&gt;乙</code></td>");
+    expect(collectBrTokens(compileToTokens(cellCode).tokens)).toEqual([]);
+
+    const cellAttr = '| A |\n| --- |\n| 甲<br class="x" onclick="y">乙 |';
+    const cellAttrHtml = render(cellAttr);
+    expect(cellAttrHtml).toContain("<td>甲<br />\n乙</td>");
+    expect(cellAttrHtml).not.toContain("onclick");
+    expect(cellAttrHtml).not.toContain("class");
+  });
+
+  it("行内混写：强调、原始 br、反斜杠混用", () => {
+    expect(render("甲<br>**乙**<br>丙")).toBe("<p>甲<br />\n<strong>乙</strong><br />\n丙</p>\n");
+    expect(render("甲  \n<br>\n乙\\\n丙")).toBe("<p>甲<br />\n<br />\n\n乙<br />\n丙</p>\n");
+    expect(collectBrTokens(compileToTokens("甲  \n<br>\n乙\\\n丙").tokens)).toHaveLength(3);
+  });
+});
+
+describe("HTML 片段与两种文档导出一致", () => {
+  const docs = [
+    "甲\\\n乙",
+    "甲  \n乙",
+    "甲<br>乙",
+    '甲<br class="x" onclick="y">乙',
+    "> 甲\\\n> 乙",
+    "- 甲  \n  乙",
+    "| A | B |\n| --- | --- |\n| 甲<br>乙 | 2 |",
+    "甲\n<br>\n乙",
+    "<br>\n",
+  ];
+
+  it.each(docs)("片段 / linked / standalone 三处输出一致：%j", async (markdown) => {
+    const fragment = renderFragmentHtml(markdown);
+    expect(fragment).toContain("<br />\n");
+    expect(renderStaticHtml(markdown, { includeMarkers: false }).html).toBe(fragment);
+    // 默认 includeMarkers=true 时换行标记也不应露出
+    expect(renderStaticHtml(markdown).html).toBe(fragment);
+
+    const { linkedHtml, standaloneHtml } = await exportDocumentHtml(markdown);
+    expect(linkedHtml).toContain(fragment);
+    expect(standaloneHtml).toContain(fragment);
+  });
+});
+
+describe("受控换行与注入风险", () => {
+  it("原始 br 上的任意属性都不透传、不执行", () => {
+    const payloads = [
+      '<br onclick="alert(1)">',
+      '<br style="position:fixed" onmouseover="x()">',
+      '<br class="x" id="y" title="z" data-a="b">',
+      "<BR ONLOAD=alert(1)>",
+      '<br src="javascript:alert(1)">',
+    ];
+    for (const tag of payloads) {
+      const html = render(`甲${tag}乙`);
+      expect(html).toBe("<p>甲<br />\n乙</p>\n");
+      for (const forbidden of [
+        "alert",
+        "onclick",
+        "onload",
+        "onmouseover",
+        "style",
+        "class",
+        "id=",
+        "title=",
+        "javascript",
+      ]) {
+        expect(html.toLowerCase()).not.toContain(forbidden);
+      }
+    }
+  });
+
+  it("br 旁边出现的其它标签仍按原有策略转义为文本", () => {
+    const script = render("甲<br><script>alert(1)</script>乙");
+    expect(script).toContain("<br />\n");
+    expect(script).not.toContain("<script>");
+    expect(script).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+
+    const img = render("甲<br/><img src=x onerror=alert(1)>乙");
+    expect(img).toContain("<br />\n");
+    expect(img).not.toContain("<img");
+    expect(img).toContain("&lt;img src=x onerror=alert(1)&gt;");
+  });
+});
+
+describe("AST 契约与自定义渲染器", () => {
+  it("br token 保留原始写法，类型可并入 InlineToken", () => {
+    for (const [markdown, expectedRaw] of [
+      ["甲<BR>乙", "<BR>"],
+      ["甲<br/>乙", "<br/>"],
+      ["甲<br />乙", "<br />"],
+      ['甲<br class="x">乙', '<br class="x">'],
+      ["甲\\\n乙", "\\\n"],
+      ["甲  \n乙", "  \n"],
+    ] as const) {
+      const br = firstParagraphTokens(markdown).find(
+        (token): token is BrToken => token.type === "br",
+      );
+      expect(br).toEqual({ type: "br", raw: expectedRaw });
+    }
+  });
+
+  it("customRenderer.br 可拦截默认的受控换行输出", () => {
+    const html = renderStaticHtml("甲<br>乙", {
+      includeMarkers: false,
+      customRenderer: {
+        br: (token, next) => (token.raw === "<br>" ? `<br data-custom />` : next()),
+      },
+    }).html;
+    expect(html).toBe("<p>甲<br data-custom />乙</p>\n");
+  });
+
+  it("customRenderer.htmlBlock 的 next() 默认返回受控换行", () => {
+    const html = renderStaticHtml("<br>\n", {
+      includeMarkers: false,
+      customRenderer: {
+        htmlBlock: (_token, next) => next(),
+      },
+    }).html;
+    expect(html).toBe("<br />\n");
+  });
+});

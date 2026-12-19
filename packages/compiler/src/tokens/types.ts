@@ -23,7 +23,8 @@ export type TokenType =
   | "inline_code"
   | "math_inline"
   | "link"
-  | "image";
+  | "image"
+  | "br";
 
 export interface BaseToken {
   type: TokenType;
@@ -168,6 +169,19 @@ export interface ImageToken extends BaseToken {
   alt?: string;
 }
 
+/**
+ * 语义硬换行（段内换行）。
+ *
+ * 来源：
+ * - CommonMark 硬换行：行尾反斜杠或行尾两个及以上空格（marked 词法 `br`）；
+ * - 已被解析为行内原始 HTML 的合法 `<br>` 标签（大小写、空白、自闭合、属性写法各异）。
+ *
+ * `raw` 保留原始源码写法；发射器只输出受控换行元素，不透传任何属性。
+ */
+export interface BrToken extends BaseToken {
+  type: "br";
+}
+
 export type InlineToken =
   | TextToken
   | BoldToken
@@ -177,7 +191,8 @@ export type InlineToken =
   | InlineCodeToken
   | MathInlineToken
   | LinkToken
-  | ImageToken;
+  | ImageToken
+  | BrToken;
 
 export type BlockToken =
   | HeadingToken

@@ -4,8 +4,27 @@ import { renderMathToString } from "./math-render.ts";
 import { getCalloutSvg } from "@md-editor/plugin-sdk/callout";
 import type { StaticCustomRenderer } from "./custom-renderer.ts";
 import { generateLegacyHeadingSlug } from "../parser/tokenizer.ts";
+import { isLineBreakHtmlTag } from "@md-editor/shared";
 
 const defaultThematicBreak = () => "<hr />\n";
+
+/** 受控换行元素：与 CommonMark 规范硬换行输出（`<br />\n`）保持一致。 */
+const CONTROLLED_LINE_BREAK = "<br />\n";
+
+/**
+ * 仅当 HTML 块的内容全部由「纯合法 `<br>` 标签行」组成时，返回受控换行输出；
+ * 其余 HTML 块返回 null，保持原有块级原始 HTML 透传策略，不误判其它 HTML。
+ */
+function renderLineBreakOnlyHtmlBlock(raw: string): string | null {
+  let html = "";
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (!isLineBreakHtmlTag(trimmed)) return null;
+    html += CONTROLLED_LINE_BREAK;
+  }
+  return html.length > 0 ? html : null;
+}
 
 export interface EmitHtmlOptions {
   /**
@@ -197,6 +216,12 @@ export function emitHtml(tokens: StaticToken[], options: EmitHtmlOptions = {}): 
         return custom?.image ? custom.image(token, next) : next();
       }
 
+      case "br": {
+        // 硬换行只发射受控换行元素：不保留原始标签写法，也不透传任何属性
+        const next = () => CONTROLLED_LINE_BREAK;
+        return custom?.br ? custom.br(token, next) : next();
+      }
+
       default:
         return escapeHtml((token as { raw?: string }).raw ?? "");
     }
@@ -330,7 +355,7 @@ export function emitHtml(tokens: StaticToken[], options: EmitHtmlOptions = {}): 
           : defaultThematicBreak();
 
       case "html_block": {
-        const next = () => token.text;
+        const next = () => renderLineBreakOnlyHtmlBlock(token.text) ?? token.text;
         return custom?.htmlBlock ? custom.htmlBlock(token, next) : next();
       }
 
