@@ -1,10 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { serializeTableRow } from "../../src/wysiwyg/editing/table-editing.ts";
-import { splitTableRowCells } from "../../src/wysiwyg/projections/table-projection.ts";
+import {
+  decodeTableCellSource,
+  encodeTableCellDisplay,
+  splitTableRowCells,
+} from "../../src/wysiwyg/widgets/table/cell-text.ts";
 
 /** `serializeTableRow ∘ splitTableRowCells` 行往返 */
-function roundTrip(row: string, leading: boolean): string {
-  return serializeTableRow(splitTableRowCells(row, leading), leading);
+function roundTrip(row: string): string {
+  return serializeTableRow(splitTableRowCells(row), rowHasLeading(row));
+}
+
+function rowHasLeading(row: string): boolean {
+  return row.trimStart().startsWith("|");
 }
 
 /**
@@ -20,49 +28,68 @@ function roundTrip(row: string, leading: boolean): string {
  * |---|---|---|
  * | 规范行（无 padding） | ✅ | 同文本提交确为 no-op（`commitTableCell` 的两道守卫生效） |
  * | padded / 尾随空格 | ❌ 被规范化 | **同文本提交会改文档** → PM-4 顺序契约**不可豁免** |
- * | 转义竖线 `\|` | ❌ **被二次转义** | 🔴 **新发现缺陷**，见下 |
+ * | 转义竖线 `\|` | ✅ | 修复后不再二次转义（见下） |
  *
- * ## 🔴 新发现缺陷（超出 S1 范围，已登记为独立待办）
+ * ## 已修复：转义竖线的二次转义（数据损坏）
  *
- * `splitTableRowCells` **不**反转义 `\|`，而 `serializeTableRow` 的 `escapeTableCellText`
- * 会**再转义**一次 → 含转义竖线的单元格每 commit 一次就多一个反斜杠（数据膨胀）。
- * 例：`a \| b` → `a \\| b` → `a \\\\| b` …
+ * 旧实现里 `splitTableRowCells` 不反转义 `\|`，而 `serializeTableRow` 的
+ * `escapeTableCellText` 会**再转义**一次 → 含转义竖线的单元格每 commit 一次就多一个
+ * 反斜杠（`a \| b` → `a \\| b` → `a \\\\| b` …）。
  *
- * 本文件把它锁成特征化断言，使修复前后的差异可被二分定位。**不在 S1 内修**（超出范围、
- * 会污染 diff），已按 P5「先锁行为再改」留痕。
+ * 现在职责拆开：`split` 输出**源码**单元文本，`serialize` 只给**未转义**管道补反斜杠，
+ * 已转义写法保持原样。展示层用 `decodeTableCellSource` 解码，写入用
+ * `encodeTableCellDisplay` 编码，两者互逆。
+ *
+ * 但「规范行往返恒等」仍不等于「全局恒等」：非规范 padded 行依旧会被规范化，
+ * 因此 PM-4 的『跳出先于 commit』硬契约**继续强制**，不得以本举证为由豁免。
  */
 describe("PM-4 举证：表格行往返恒等（serializeTableRow ∘ splitTableRowCells）", () => {
   it("规范行（无前导管道）往返恒等 → 同文本提交是 no-op", () => {
-    expect(roundTrip("a | b", false)).toBe("a | b");
+    expect(roundTrip("a | b")).toBe("a | b");
   });
 
   it("规范行（有前导管道）往返恒等 → 同文本提交是 no-op", () => {
-    expect(roundTrip("| a | b |", true)).toBe("| a | b |");
+    expect(roundTrip("| a | b |")).toBe("| a | b |");
   });
 
   it("🔴 非规范 padded 行被静默规范化 → PM-4 顺序契约不可豁免", () => {
     // E10/T20-cell 同款夹具
-    expect(roundTrip("|  a  | b |", true)).toBe("| a | b |");
-    expect(roundTrip("|  a  | b |", true)).not.toBe("|  a  | b |");
+    expect(roundTrip("|  a  | b |")).toBe("| a | b |");
+    expect(roundTrip("|  a  | b |")).not.toBe("|  a  | b |");
   });
 
   it("🔴 全 padded 行同样被规范化", () => {
-    expect(roundTrip("|  a  |  b  |", true)).toBe("| a | b |");
+    expect(roundTrip("|  a  |  b  |")).toBe("| a | b |");
   });
 
   it("🔴 尾随空格单元格同样被规范化", () => {
-    expect(roundTrip("| a  | b |", true)).toBe("| a | b |");
+    expect(roundTrip("| a  | b |")).toBe("| a | b |");
   });
 
-  it("🔴 特征化：转义竖线被二次转义（新发现缺陷，修复前锁定现状）", () => {
-    // splitTableRowCells 不反转义 → serializeTableRow 再转义 → 反斜杠倍增
-    expect(roundTrip("| a \\| b | c |", true)).toBe("| a \\\\| b | c |");
-    expect(splitTableRowCells("| a \\| b | c |", true)).toEqual(["a \\| b", "c"]);
+  it("转义竖线往返恒等（二次转义缺陷已修复，反斜杠不得倍增）", () => {
+    expect(roundTrip("| a \\| b | c |")).toBe("| a \\| b | c |");
+    expect(splitTableRowCells("| a \\| b | c |")).toEqual(["a \\| b", "c"]);
+    // 反复往返保持稳定（每次 commit 不得让反斜杠继续增长）。
+    let row = "| a \\| b | c |";
+    for (let pass = 0; pass < 5; pass += 1) {
+      row = roundTrip(row);
+    }
+    expect(row).toBe("| a \\| b | c |");
+  });
+
+  it("展示文本与源码文本互逆（解码/编码对称）", () => {
+    const samples = ["a|b", "a\\|b", "a\\\\|b", "a\\b", "plain", "a\\*b|c"];
+    for (const display of samples) {
+      const encoded = encodeTableCellDisplay(display);
+      expect(decodeTableCellSource(encoded)).toBe(display);
+      // 编码结果里的 `|` 一律被奇数个反斜杠前缀保护，可安全作为单元格源码。
+      expect(splitTableRowCells(`| ${encoded} | tail |`)).toEqual([encoded, "tail"]);
+    }
   });
 
   it("契约结论：PM-4 的『跳出先于 commit』是硬契约，不得以本举证为由豁免", () => {
-    const canonical = roundTrip("| a | b |", true);
-    const padded = roundTrip("|  a  | b |", true);
+    const canonical = roundTrip("| a | b |");
+    const padded = roundTrip("|  a  | b |");
     // 规范行恒等 ≠ 全局恒等：非规范行存在，故顺序契约必须保持强制
     expect(canonical).toBe("| a | b |");
     expect(padded).not.toBe("|  a  | b |");

@@ -720,3 +720,60 @@ describe("TableGridWidget DOM structure and pending edits flush", () => {
     expect(flushedCount).toBe(1);
   });
 });
+
+describe("table cell commit preserves untouched source (数据完整性)", () => {
+  function commit(
+    doc: string,
+    address: Omit<Parameters<typeof commitTableCell>[1], "recordId">,
+    nextText: string,
+  ): string {
+    const { view, getState } = createView(doc);
+    const table = getState().field(markdownRangeIndexField).byKind("table")[0];
+    expect(commitTableCell(view, { recordId: table.id, ...address } as never, nextText)).toBe(true);
+    return getState().doc.toString();
+  }
+
+  it("只改目标单元格跨度：邻格、对齐、行内空白逐字保留", () => {
+    const doc = "|  a  | b |\n| :-- | --: |\n|  1  | 2 |";
+    expect(commit(doc, { rowKind: "body", rowIndex: 0, colIndex: 1 }, "edited")).toBe(
+      "|  a  | b |\n| :-- | --: |\n|  1  | edited |",
+    );
+  });
+
+  it("重复保存同一格不再增长反斜杠（原 a\\|b 行只点邻格保存不变）", () => {
+    const doc = "| a\\|b | 2 |\n| --- | --- |\n| x | y |";
+    // 只提交邻格，且提交内容与源码解码值一致 ⇒ 文档必须逐字不变。
+    expect(commit(doc, { rowKind: "header", rowIndex: 0, colIndex: 1 }, "2")).toBe(doc);
+    expect(commit(doc, { rowKind: "body", rowIndex: 0, colIndex: 0 }, "x")).toBe(doc);
+  });
+
+  it("在 a\\|b 邻格输入新值后，原格仍只有一层转义", () => {
+    const doc = "| a\\|b | 2 |\n| --- | --- |\n| x | y |";
+    const next = commit(doc, { rowKind: "header", rowIndex: 0, colIndex: 1 }, "3");
+    expect(next).toBe("| a\\|b | 3 |\n| --- | --- |\n| x | y |");
+    expect(next.match(/\\\|/gu)?.length).toBe(1);
+  });
+
+  it("输入字面竖线只编码一次，反复保存保持稳定", () => {
+    const doc = "| a | 2 |\n| --- | --- |\n| x | y |";
+    const once = commit(doc, { rowKind: "header", rowIndex: 0, colIndex: 0 }, "a|b");
+    expect(once).toBe("| a\\|b | 2 |\n| --- | --- |\n| x | y |");
+    // 展示文本解码后仍是 a|b，再保存一次不得继续加反斜杠。
+    expect(commit(once, { rowKind: "header", rowIndex: 0, colIndex: 0 }, "a|b")).toBe(once);
+  });
+
+  it("空单元格写入时保留该行的空白风格", () => {
+    const doc = "| a |  |\n| --- | --- |\n| x | y |";
+    expect(commit(doc, { rowKind: "header", rowIndex: 0, colIndex: 1 }, "b")).toBe(
+      "| a | b |\n| --- | --- |\n| x | y |",
+    );
+  });
+
+  it("短行补列时保留未修改源码，不重写已有单元格写法", () => {
+    // GFM 允许省略尾随单元格；补齐只追加缺失的列。
+    const doc = "| a | b | c |\n| --- | --- | --- |\n| 1 |";
+    expect(commit(doc, { rowKind: "body", rowIndex: 0, colIndex: 2 }, "z")).toBe(
+      "| a | b | c |\n| --- | --- | --- |\n| 1 | | z |",
+    );
+  });
+});

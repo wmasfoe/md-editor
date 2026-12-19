@@ -7,7 +7,13 @@ import type {
   MarkdownTableCellAlignment,
   MarkdownTableBlockMetadata,
 } from "@md-editor/plugin-sdk/syntax";
-import { splitTableRowCells } from "../projections/table-projection.ts";
+import {
+  encodeTableCellDisplay,
+  escapeTableCellText,
+  rowHasLeadingPipe,
+  splitTableRowCellSpans,
+  splitTableRowCells,
+} from "../widgets/table/cell-text.ts";
 
 export type TableRowKind = "header" | "body";
 
@@ -21,16 +27,12 @@ export interface TableCellAddress {
 
 /**
  * 将单元格文本序列化为 GFM 管道行。
- * 单元格内的 `|` 转义为 `\|`，避免破坏列边界。
+ * 输入是**源码单元文本**（未解码的转义写法）：未转义管道补反斜杠，已转义的保持不变。
  */
 export function serializeTableRow(cells: readonly string[], hasLeadingPipes: boolean): string {
   const escaped = cells.map((cell) => escapeTableCellText(cell));
   const body = escaped.join(" | ");
   return hasLeadingPipes ? `| ${body} |` : body;
-}
-
-export function escapeTableCellText(text: string): string {
-  return text.replace(/\|/g, "\\|").replace(/\r?\n/g, " ").trim();
 }
 
 export function commitTableCell(
@@ -229,7 +231,7 @@ export function setTableColumnAlignment(
     return false;
   }
   const lineText = view.state.sliceDoc(table.delimiterRowRange.from, table.delimiterRowRange.to);
-  const cells = [...splitTableRowCells(lineText, table.hasLeadingPipes)];
+  const cells = [...splitTableRowCells(lineText)];
   while (cells.length <= colIndex) {
     cells.push("");
   }
@@ -238,7 +240,7 @@ export function setTableColumnAlignment(
     changes: {
       from: table.delimiterRowRange.from,
       to: table.delimiterRowRange.to,
-      insert: serializeTableRow(cells, table.hasLeadingPipes),
+      insert: serializeTableRow(cells, rowHasLeadingPipe(lineText)),
     },
     annotations: [Transaction.addToHistory.of(true), authorizeWysiwygProtectedChange.of(true)],
     userEvent: "input.type",
@@ -246,6 +248,13 @@ export function setTableColumnAlignment(
   return true;
 }
 
+/**
+ * 只重写目标单元格的源码跨度。
+ *
+ * 未改动的单元格、对齐、行内空白与转义写法逐字保留：绝不整行重序列化
+ * （历史缺陷：整行重建会规范化 padded 空白，并把已有的 `\|` 再转义一次）。
+ * 目标列超出本行已有单元格数时，在行尾补空单元格到该列再写入。
+ */
 function buildCellReplacement(
   state: EditorState,
   record: MarkdownRangeRecord,
@@ -264,16 +273,36 @@ function buildCellReplacement(
     return null;
   }
   const lineText = state.sliceDoc(rowRange.from, rowRange.to);
-  const cells = [...splitTableRowCells(lineText, table.hasLeadingPipes)];
-  while (cells.length <= address.colIndex) {
-    cells.push("");
+  const spans = splitTableRowCellSpans(lineText);
+  const encoded = encodeTableCellDisplay(nextText);
+  const span = spans[address.colIndex];
+  if (!span) {
+    // 该行比目标列短（GFM 允许省略尾随单元格）：在行尾补齐缺失列后写入。
+    // 只追加新文本，已存在的单元格源码（含转义、空白、两端管道）一律不动。
+    if (spans.length === 0) {
+      return null;
+    }
+    const missing = address.colIndex - spans.length;
+    const trimmed = lineText.replace(/\s+$/u, "");
+    const hasTrailingPipe = trimmed.endsWith("|");
+    const insertAt = rowRange.from + trimmed.length;
+    const insert = `${missing > 0 ? " |".repeat(missing) : ""} ${encoded}${
+      hasTrailingPipe ? " |" : ""
+    }`;
+    return { from: insertAt, to: insertAt, insert };
   }
-  // serializeTableRow 负责转义；此处只写入原始单元格文本。
-  cells[address.colIndex] = nextText.replace(/\r?\n/g, " ").trim();
+  if (span.raw === "") {
+    // 空单元格：替换整个原始区域（含两侧填充空白），保持与相邻单元格相同的留白风格。
+    return {
+      from: rowRange.from + span.regionFrom,
+      to: rowRange.from + span.regionTo,
+      insert: ` ${encoded} `,
+    };
+  }
   return {
-    from: rowRange.from,
-    to: rowRange.to,
-    insert: serializeTableRow(cells, table.hasLeadingPipes),
+    from: rowRange.from + span.from,
+    to: rowRange.from + span.to,
+    insert: encoded,
   };
 }
 
@@ -285,7 +314,7 @@ function rowInsertColumnChange(
   cellText: string,
 ): readonly { readonly from: number; readonly to: number; readonly insert: string }[] {
   const lineText = state.sliceDoc(rowRange.from, rowRange.to);
-  const cells = [...splitTableRowCells(lineText, table.hasLeadingPipes)];
+  const cells = [...splitTableRowCells(lineText)];
   while (cells.length < table.columnCount) {
     cells.push("");
   }
@@ -294,7 +323,7 @@ function rowInsertColumnChange(
     {
       from: rowRange.from,
       to: rowRange.to,
-      insert: serializeTableRow(cells, table.hasLeadingPipes),
+      insert: serializeTableRow(cells, rowHasLeadingPipe(lineText)),
     },
   ];
 }
@@ -306,7 +335,7 @@ function rowDeleteColumnChange(
   colIndex: number,
 ): readonly { readonly from: number; readonly to: number; readonly insert: string }[] {
   const lineText = state.sliceDoc(rowRange.from, rowRange.to);
-  const cells = [...splitTableRowCells(lineText, table.hasLeadingPipes)];
+  const cells = [...splitTableRowCells(lineText)];
   if (colIndex >= cells.length) {
     return [];
   }
@@ -315,7 +344,7 @@ function rowDeleteColumnChange(
     {
       from: rowRange.from,
       to: rowRange.to,
-      insert: serializeTableRow(cells, table.hasLeadingPipes),
+      insert: serializeTableRow(cells, rowHasLeadingPipe(lineText)),
     },
   ];
 }

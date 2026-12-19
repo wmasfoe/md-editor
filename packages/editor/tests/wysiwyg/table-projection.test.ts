@@ -14,8 +14,11 @@ import {
   inspectWysiwygProjection,
   wysiwygProjectionField,
 } from "../../src/wysiwyg/state/projection-field.ts";
-import { serializeTableRow, escapeTableCellText } from "../../src/wysiwyg/editing/table-editing.ts";
-import { splitTableRowCells } from "../../src/wysiwyg/projections/table-projection.ts";
+import { serializeTableRow } from "../../src/wysiwyg/editing/table-editing.ts";
+import {
+  escapeTableCellText,
+  splitTableRowCells,
+} from "../../src/wysiwyg/widgets/table/cell-text.ts";
 import { findLayoutDecorationsForTesting } from "../../src/testing.ts";
 
 interface ProjectionHarness {
@@ -133,25 +136,44 @@ describe("M3 table projection", () => {
 
 describe("M3 table row cell splitting", () => {
   it("splits a leading-pipes row into trimmed cells", () => {
-    expect(splitTableRowCells("| a | b | c |", true)).toEqual(["a", "b", "c"]);
+    expect(splitTableRowCells("| a | b | c |")).toEqual(["a", "b", "c"]);
   });
 
   it("keeps escaped pipes inside a cell", () => {
-    expect(splitTableRowCells("| a\\|b | c |", true)).toEqual(["a\\|b", "c"]);
+    expect(splitTableRowCells("| a\\|b | c |")).toEqual(["a\\|b", "c"]);
   });
 
   it("handles a row without leading pipes", () => {
-    expect(splitTableRowCells("a | b", false)).toEqual(["a", "b"]);
+    expect(splitTableRowCells("a | b")).toEqual(["a", "b"]);
   });
 
   it("trims surrounding whitespace from cells", () => {
-    expect(splitTableRowCells("|  a  |  b  |", true)).toEqual(["a", "b"]);
+    expect(splitTableRowCells("|  a  |  b  |")).toEqual(["a", "b"]);
   });
 
   it("preserves empty cells in row splitting", () => {
-    expect(splitTableRowCells("|  |  |", true)).toEqual(["", ""]);
-    expect(splitTableRowCells("| |", true)).toEqual([""]);
-    expect(splitTableRowCells("| a | | b |", true)).toEqual(["a", "", "b"]);
+    expect(splitTableRowCells("|  |  |")).toEqual(["", ""]);
+    expect(splitTableRowCells("| |")).toEqual([""]);
+    expect(splitTableRowCells("| a | | b |")).toEqual(["a", "", "b"]);
+  });
+
+  it("两端管道逐行判定：表头无首管道时，带首管道的 body 行不得多出幽灵列", () => {
+    // GFM 允许前后管道混用；`hasLeadingPipes` 只取自表头/分隔行。
+    const source = "A | B\n--- | ---\n| a\\|b | 2 |\nx | y";
+    const { state, index } = createTableHarness(source);
+    const table = index.byKind("table")[0];
+    expect(table).toBeDefined();
+    expect(table.tableBlock?.columnCount).toBe(2);
+    expect(table.tableBlock?.hasLeadingPipes).toBe(false);
+
+    const bodyRows = table.tableBlock!.bodyRowRanges.map((range) =>
+      splitTableRowCells(state.sliceDoc(range.from, range.to)),
+    );
+    // 首行带首管道 → 2 格；末行无首管道 → 同样 2 格。任一行都不得出现空首列。
+    expect(bodyRows).toEqual([
+      ["a\\|b", "2"],
+      ["x", "y"],
+    ]);
   });
 });
 
