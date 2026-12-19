@@ -250,18 +250,20 @@ test.describe("CodeMirror M1/S2 link, image, and thematic-break surface", () => 
     await content.press("Shift+Tab");
     await expect.poll(async () => (await diagnostics(page)).renderer!.markdown).toBe(CORE_MARKDOWN);
 
-    // 程序化定位到 First item 行末前 1 字符(文本内):macOS 上精确行尾
-    // 源码位置会落在投影边界/保护区,Enter 后变更被吞(文档完全不变);
-    // 文本内位置避开该边界,fallback 的行末 1 字符容差覆盖此偏差
-    const firstItemLineEnd = firstItemFrom + "First item".length - 1;
+    // 程序化定位到 First item 的真实行尾：旧代码的「末字符容差」曾把末字符前的位置
+    // 误判为行尾；产品改为按真实光标拆分后，续行用例必须按实际文本长度定位到行尾。
+    const firstItemLineEnd = firstItemFrom + "First item".length;
     await page.evaluate(
       ([from]) => window.__MD_EDITOR_E2E__!.setSelection(from, from),
       [firstItemLineEnd],
     );
-    // 确认选区已落位再按键(组合负载下 setSelection 与按键之间偶发竞态)
+    // 确认真实选区已落位再按键(组合负载下 setSelection 与按键之间偶发竞态)
     await expect
-      .poll(async () => (await diagnostics(page)).renderer!.selectionAnchor)
-      .toBe(firstItemLineEnd);
+      .poll(async () => (await diagnostics(page)).renderer)
+      .toMatchObject({
+        selectionAnchor: firstItemLineEnd,
+        selectionHead: firstItemLineEnd,
+      });
     await page.locator(".cm-content").focus();
     await content.press("Enter");
     // Enter 续行(结构命令)在 markdown 层面验证:macOS headless 的投影
@@ -289,6 +291,40 @@ test.describe("CodeMirror M1/S2 link, image, and thematic-break surface", () => 
       .toContain("First item\n  - Nested item");
     await content.press(UNDO_KEY);
     await expect.poll(async () => (await diagnostics(page)).renderer!.markdown).toBe(CORE_MARKDOWN);
+  });
+
+  test("E03c: Enter before the last character splits the list item at the real caret and undo restores", async ({
+    page,
+  }) => {
+    const markdown = "- First item\n";
+    await loadMarkdown(page, markdown);
+    const content = page.locator(".cm-content");
+    const itemFrom = markdown.indexOf("First item");
+    const beforeLastChar = itemFrom + "First ite".length;
+    await page.evaluate(
+      ([from]) => window.__MD_EDITOR_E2E__!.setSelection(from, from),
+      [beforeLastChar],
+    );
+    await expect
+      .poll(async () => (await diagnostics(page)).renderer)
+      .toMatchObject({
+        selectionAnchor: beforeLastChar,
+        selectionHead: beforeLastChar,
+      });
+    await page.locator(".cm-content").focus();
+    await content.press("Enter");
+    await expect
+      .poll(async () => (await diagnostics(page)).renderer!.markdown)
+      .toBe("- First ite\n- m\n");
+    const splitRenderer = (await diagnostics(page)).renderer!;
+    const nextItemContentStart = beforeLastChar + "\n- ".length;
+    expect(splitRenderer.selectionAnchor).toBe(nextItemContentStart);
+    expect(splitRenderer.selectionHead).toBe(nextItemContentStart);
+    await content.press(UNDO_KEY);
+    await expect.poll(async () => (await diagnostics(page)).renderer!.markdown).toBe(markdown);
+    const restoredRenderer = (await diagnostics(page)).renderer!;
+    expect(restoredRenderer.selectionAnchor).toBe(beforeLastChar);
+    expect(restoredRenderer.selectionHead).toBe(beforeLastChar);
   });
 
   test("E03b: DOM input from a hidden list marker maps to visible content", async ({ page }) => {
