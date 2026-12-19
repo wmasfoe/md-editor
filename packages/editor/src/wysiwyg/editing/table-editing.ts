@@ -12,6 +12,7 @@ import {
   encodeTableCellDisplay,
   escapeTableCellText,
   rowHasLeadingPipe,
+  rowHasTrailingPipe,
   splitTableRowCellSpans,
   splitTableRowCells,
 } from "../widgets/table/cell-text.ts";
@@ -329,14 +330,14 @@ function planRowChanges(
   const lineText = state.sliceDoc(rowRange.from, rowRange.to);
   const spans = splitTableRowCellSpans(lineText);
   const changes: { readonly from: number; readonly to: number; readonly insert: string }[] = [];
-  const missingCells: string[] = [];
+  const missingCells = new Map<number, string>();
   cells.forEach((cellText, colOffset) => {
     const colIndex = startCol + colOffset;
     const encoded = encodeTableCellDisplay(normalizeCellLineBreaks(cellText));
     const span = spans[colIndex];
     if (!span) {
-      // 本行缺尾格：收集起来按行聚合补齐（只追加、不动既有写法）。
-      missingCells.push(encoded);
+      // 本行缺尾格：按真实目标列记录，稍后补齐中间所有空列并一次追加。
+      missingCells.set(colIndex, encoded);
       return;
     }
     if (span.raw !== "" && decodeTableCellSource(span.raw) === cellText) {
@@ -353,17 +354,40 @@ function planRowChanges(
     changes.push({ from: rowRange.from + span.from, to: rowRange.from + span.to, insert: encoded });
   });
 
-  if (missingCells.length > 0) {
-    const trimmed = lineText.replace(/\s+$/u, "");
-    const hasTrailingPipe = trimmed.endsWith("|");
-    const insertAt = rowRange.from + trimmed.length;
-    // 已有尾管道：`| 甲 |` + ` B | C |`；无尾管道：`| 甲` + ` | B | C`。
-    const insert = hasTrailingPipe
-      ? missingCells.map((cell) => ` ${cell} |`).join("")
-      : missingCells.map((cell) => ` | ${cell}`).join("");
-    changes.push({ from: insertAt, to: insertAt, insert });
+  if (missingCells.size > 0) {
+    let lastCol = 0;
+    for (const col of missingCells.keys()) {
+      if (col > lastCol) {
+        lastCol = col;
+      }
+    }
+    const values: string[] = [];
+    for (let col = spans.length; col <= lastCol; col += 1) {
+      values.push(missingCells.get(col) ?? "");
+    }
+    changes.push({
+      from: rowRange.to,
+      to: rowRange.to,
+      insert: serializeAppendedCells(rowHasTrailingPipe(lineText), values),
+    });
   }
   return changes;
+}
+
+/**
+ * 为缺尾格的短行追加新单元格（按原行是否有真实尾管道选择分隔风格）。
+ *
+ * `values` 必须覆盖从已有单元格数到最后一个写入列的连续列（缺口用空串占位）。
+ * - 有尾管道：`| 1 |` + ` 2 |`；空列也占位 `  |`，保持行尾管道风格；
+ * - 无尾管道：`| 1` + ` | 2`；空列 ` | `，不新增尾管道。
+ */
+function serializeAppendedCells(hasTrailingPipe: boolean, values: readonly string[]): string {
+  if (values.length === 0) {
+    return "";
+  }
+  return hasTrailingPipe
+    ? values.map((value) => ` ${value} |`).join("")
+    : values.map((value) => ` | ${value}`).join("");
 }
 
 /** 规划需要新追加的正文行（一次插入，避免多事务重建记录）。 */
@@ -447,19 +471,18 @@ function buildCellReplacement(
     return { from: rowRange.from, to: rowRange.from, insert: "" };
   }
   if (!span) {
-    // 该行比目标列短（GFM 允许省略尾随单元格）：在行尾补齐缺失列后写入。
-    // 只追加新文本，已存在的单元格源码（含转义、空白、两端管道）一律不动。
+    // 该行比目标列短（GFM 允许省略尾随单元格）：按真实列跨度补齐中间全部空边界，
+    // 在原行字节之后追加（行尾空白/转义/管道风格全部保留），一次跨度替换写入。
     if (spans.length === 0) {
       return null;
     }
-    const missing = address.colIndex - spans.length;
-    const trimmed = lineText.replace(/\s+$/u, "");
-    const hasTrailingPipe = trimmed.endsWith("|");
-    const insertAt = rowRange.from + trimmed.length;
-    const insert = `${missing > 0 ? " |".repeat(missing) : ""} ${encoded}${
-      hasTrailingPipe ? " |" : ""
-    }`;
-    return { from: insertAt, to: insertAt, insert };
+    const values = Array.from({ length: address.colIndex - spans.length + 1 }, () => "");
+    values[values.length - 1] = encoded;
+    return {
+      from: rowRange.to,
+      to: rowRange.to,
+      insert: serializeAppendedCells(rowHasTrailingPipe(lineText), values),
+    };
   }
   if (span.raw === "") {
     // 空单元格：替换整个原始区域（含两侧填充空白），保持与相邻单元格相同的留白风格。

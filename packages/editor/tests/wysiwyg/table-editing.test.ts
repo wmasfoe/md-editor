@@ -21,6 +21,7 @@ import {
   setTableColumnAlignment,
 } from "../../src/wysiwyg/editing/table-editing.ts";
 import { TableGridWidget, flushActiveTableCell } from "../../src/wysiwyg/widgets/table/index.ts";
+import { hasUncommittedCellInput } from "../../src/wysiwyg/widgets/table/commit.ts";
 import { wysiwygChangeProtection } from "../../src/wysiwyg/state/change-protection.ts";
 import {
   createCodeMirrorRendererWithFactory,
@@ -686,6 +687,31 @@ describe("TableGridWidget DOM structure and pending edits flush", () => {
     expect(flushActiveTableCell(view)).toBe(false);
   });
 
+  it("missing trailing cells report real input as uncommitted and untouched clicks as clean", () => {
+    const doc = "| A | B | C |\n| --- | --- | --- |\n| 1 |";
+    const { view } = createDomView(doc);
+    const table = view.state.field(markdownRangeIndexField).byKind("table")[0];
+    const value = {
+      recordId: table.id,
+      selected: false,
+      headerCells: ["A", "B", "C"],
+      bodyRows: [["1"]],
+      alignments: ["none", "none", "none"] as const,
+      diagnostics: new WysiwygDiagnostics(),
+    };
+    const widget = new TableGridWidget(value);
+    const widgetDom = widget.toDOM(view) as unknown as MockDOMElement;
+    const bodyCells = widgetDom.querySelectorAll("td.cm-md-table-widget__cell");
+    expect(bodyCells).toHaveLength(3);
+    const missingCell = bodyCells[1]!;
+    const missingEditor = missingCell.querySelector(".cm-md-table-widget__cell-editor")!;
+    // 省略尾格：空 DOM 与可见空串一致 ⇒ 只点不改不提交。
+    expect(hasUncommittedCellInput(missingCell as unknown as HTMLElement, value)).toBe(false);
+    // 真实输入后必须被识别为未提交，失焦/保存才会写回。
+    missingEditor.textContent = "2";
+    expect(hasUncommittedCellInput(missingCell as unknown as HTMLElement, value)).toBe(true);
+  });
+
   it("delegates flushPendingEdits from renderer to view adapter and respects destruction", () => {
     const mockDoc = new MockDocument();
     let flushedCount = 0;
@@ -814,7 +840,7 @@ describe("table cell commit preserves untouched source (数据完整性)", () =>
     // GFM 允许省略尾随单元格；补齐只追加缺失的列。
     const doc = "| a | b | c |\n| --- | --- | --- |\n| 1 |";
     expect(commit(doc, { rowKind: "body", rowIndex: 0, colIndex: 2 }, "z")).toBe(
-      "| a | b | c |\n| --- | --- | --- |\n| 1 | | z |",
+      "| a | b | c |\n| --- | --- | --- |\n| 1 |  | z |",
     );
   });
 });
@@ -901,5 +927,87 @@ describe("矩形粘贴（commitTableCellRange）单事务规划", () => {
       ),
     ).toBe("unchanged");
     expect(getState().doc.toString()).toBe(doc);
+  });
+});
+
+describe("缺尾格短行写入（真跨度、尾管道风格与转义）", () => {
+  function commit(
+    doc: string,
+    address: Omit<Parameters<typeof commitTableCell>[1], "recordId">,
+    nextText: string,
+  ): string {
+    const { view, getState } = createView(doc);
+    const table = getState().field(markdownRangeIndexField).byKind("table")[0];
+    expect(commitTableCell(view, { recordId: table.id, ...address } as never, nextText)).toBe(true);
+    return getState().doc.toString();
+  }
+  const head = "| A | B | C |\n| --- | --- | --- |\n";
+  const tail = "\n| 左 | 中 | 右 |";
+
+  it("无尾管道短行按跨度补齐空格边界，不新增尾管道", () => {
+    expect(commit(`${head}| 1${tail}`, { rowKind: "body", rowIndex: 0, colIndex: 1 }, "2")).toBe(
+      `${head}| 1 | 2${tail}`,
+    );
+    expect(commit(`${head}| 1${tail}`, { rowKind: "body", rowIndex: 0, colIndex: 2 }, "3")).toBe(
+      `${head}| 1 |  | 3${tail}`,
+    );
+  });
+
+  it("有尾管道短行保留尾管道风格并补齐空列边界", () => {
+    expect(commit(`${head}| 1 |${tail}`, { rowKind: "body", rowIndex: 0, colIndex: 1 }, "2")).toBe(
+      `${head}| 1 | 2 |${tail}`,
+    );
+    expect(commit(`${head}| 1 |${tail}`, { rowKind: "body", rowIndex: 0, colIndex: 2 }, "3")).toBe(
+      `${head}| 1 |  | 3 |${tail}`,
+    );
+  });
+
+  it("无首管道多格短行、前导空白与行尾空白原字节保留", () => {
+    expect(commit(`${head}1 | 2${tail}`, { rowKind: "body", rowIndex: 0, colIndex: 2 }, "3")).toBe(
+      `${head}1 | 2 | 3${tail}`,
+    );
+    expect(
+      commit(`${head}  | 1   ${tail}`, { rowKind: "body", rowIndex: 0, colIndex: 1 }, "2"),
+    ).toBe(`${head}  | 1    | 2${tail}`);
+  });
+
+  it("转义竖线与尾管道真判定：转义 | 不视为尾管道、不二次转义", () => {
+    expect(commit(`${head}| a\\|${tail}`, { rowKind: "body", rowIndex: 0, colIndex: 1 }, "2")).toBe(
+      `${head}| a\\| | 2${tail}`,
+    );
+    expect(
+      commit(`${head}| a\\|b${tail}`, { rowKind: "body", rowIndex: 0, colIndex: 2 }, "3"),
+    ).toBe(`${head}| a\\|b |  | 3${tail}`);
+  });
+
+  it("矩形粘贴跨缺失列时补齐中间空列且保留其它行字节", () => {
+    const doc = "| A | B | C |\n| --- | --- | --- |\n| 1\n| x | y |";
+    const { view, getState } = createView(doc);
+    const table = getState().field(markdownRangeIndexField).byKind("table")[0]!;
+    expect(
+      commitTableCellRange(
+        view,
+        { recordId: table.id, rowKind: "body", rowIndex: 0, colIndex: 2 },
+        [["3"]],
+      ),
+    ).toBe("applied");
+    expect(getState().doc.toString()).toBe(
+      "| A | B | C |\n| --- | --- | --- |\n| 1 |  | 3\n| x | y |",
+    );
+
+    const { view: view2, getState: getState2 } = createView(
+      "| A | B | C |\n| --- | --- | --- |\n| 1 |\n| x | y | z |",
+    );
+    const table2 = getState2().field(markdownRangeIndexField).byKind("table")[0]!;
+    expect(
+      commitTableCellRange(
+        view2,
+        { recordId: table2.id, rowKind: "body", rowIndex: 0, colIndex: 1 },
+        [["2", "3"]],
+      ),
+    ).toBe("applied");
+    expect(getState2().doc.toString()).toBe(
+      "| A | B | C |\n| --- | --- | --- |\n| 1 | 2 | 3 |\n| x | y | z |",
+    );
   });
 });

@@ -47,6 +47,27 @@ function isEscapedAt(text: string, index: number): boolean {
   return backslashes % 2 === 1;
 }
 
+/** 该行源码是否以未转义的 `|` 结尾（忽略行尾空白；与 `splitTableRowCellSpans` 的尾部管道剥离一致）。 */
+export function rowHasTrailingPipe(line: string): boolean {
+  let contentStart = 0;
+  let contentEnd = line.length;
+  while (contentStart < contentEnd && CELL_WHITESPACE.test(line[contentStart] ?? "")) {
+    contentStart += 1;
+  }
+  while (contentEnd > contentStart && CELL_WHITESPACE.test(line[contentEnd - 1] ?? "")) {
+    contentEnd -= 1;
+  }
+  if (contentStart >= contentEnd) {
+    return false;
+  }
+  if (line[contentStart] === "|") {
+    contentStart += 1;
+  }
+  return (
+    contentEnd > contentStart && line[contentEnd - 1] === "|" && !isEscapedAt(line, contentEnd - 1)
+  );
+}
+
 /** 该行源码是否以未转义的 `|` 开头（GFM 两端管道可选，且逐行独立）。 */
 export function rowHasLeadingPipe(line: string): boolean {
   let index = 0;

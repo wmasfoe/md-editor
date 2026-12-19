@@ -35,13 +35,13 @@ export function hasUncommittedCellInput(cell: HTMLElement, value: TableGridValue
   if (!address) {
     return false;
   }
+  // GFM 允许短行省略尾随单元格：缺失格的可见内容就是空串。
+  // 若仍按 undefined 直接返回 false，用户在缺失格里真实输入后失焦会静默丢失；
+  // 空内容与空串比较为未提交，点击不改也不会补列（写入端同样有无变化守卫）。
   const committed =
-    address.rowKind === "header"
+    (address.rowKind === "header"
       ? value.headerCells[address.colIndex]
-      : value.bodyRows[address.rowIndex]?.[address.colIndex];
-  if (committed === undefined) {
-    return false;
-  }
+      : value.bodyRows[address.rowIndex]?.[address.colIndex]) ?? "";
   return extractCellEditorText(cell) !== committed;
 }
 
