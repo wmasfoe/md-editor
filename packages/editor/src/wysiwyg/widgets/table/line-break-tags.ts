@@ -21,98 +21,14 @@
  *
  * ## 为什么不用正则量词
  *
- * 属性语法用正则表达会遇到嵌套重复量词（`(?:\s+(?:[^<>"']+|"...")*)*`）带来的回溯风险，
- * 并且很容易误判 `<br 3>`、`<br / >` 这类非法写法。这里改成一次线性扫描。
+ * 标签语法统一复用 `@md-editor/shared` 的 `matchLineBreakHtmlTagPrefix`，
+ * 不在本模块重复维护属性/空白/自闭合判定。
  */
+
+import { matchLineBreakHtmlTagPrefix } from "@md-editor/shared";
 
 /** 行内换行标签在**新建**换行时写入的形式（已有标签保持原写法）。 */
 export const LINE_BREAK_SOURCE = "<br>";
-
-const NODE_CHAR_WHITESPACE = /\s/u;
-const ATTRIBUTE_NAME_START = /[A-Za-z_:]/u;
-const ATTRIBUTE_NAME_REST = /[A-Za-z0-9_.:-]/u;
-const UNQUOTED_VALUE = /[^ \t\n\r\f"'>/=]/u;
-
-/**
- * 从 `raw` 开头匹配一个完整的行内换行标签，返回**原始写法**；不是标签时返回 null。
- *
- * 合法写法：`<br>`、`<br/>`、`<br />`、`<BR>`，以及带标准属性的形式
- * （如 `<br title="a>b">`）。属性名必须是 HTML 属性名（不能以数字开头，故 `<br 3>` 不合法）；
- * 斜杠后必须紧跟 `>`（故 `<br / >` 不合法）。
- *
- * 纯线性扫描，无回溯。集成时可整体替换为 `@md-editor/shared` 的同名实现。
- */
-export function matchLineBreakHtmlTagPrefix(raw: string): string | null {
-  if (raw.length < 4 || raw[0] !== "<") {
-    return null;
-  }
-  if ((raw[1] ?? "").toLowerCase() !== "b" || (raw[2] ?? "").toLowerCase() !== "r") {
-    return null;
-  }
-  let index = 3;
-  const next = raw[index] ?? "";
-  // 标签名必须恰好是 br：`<brx>`、`<br3>` 都不是换行标签。
-  if (next !== ">" && next !== "/" && !NODE_CHAR_WHITESPACE.test(next)) {
-    return null;
-  }
-  while (index < raw.length) {
-    const ch = raw[index] ?? "";
-    if (NODE_CHAR_WHITESPACE.test(ch)) {
-      index += 1;
-      continue;
-    }
-    if (ch === ">") {
-      return raw.slice(0, index + 1);
-    }
-    if (ch === "/") {
-      return raw[index + 1] === ">" ? raw.slice(0, index + 2) : null;
-    }
-    // 属性名
-    if (!ATTRIBUTE_NAME_START.test(ch)) {
-      return null;
-    }
-    index += 1;
-    while (index < raw.length && ATTRIBUTE_NAME_REST.test(raw[index] ?? "")) {
-      index += 1;
-    }
-    // 可选 `= value`
-    let probe = index;
-    while (probe < raw.length && NODE_CHAR_WHITESPACE.test(raw[probe] ?? "")) {
-      probe += 1;
-    }
-    if (raw[probe] !== "=") {
-      continue;
-    }
-    index = probe + 1;
-    while (index < raw.length && NODE_CHAR_WHITESPACE.test(raw[index] ?? "")) {
-      index += 1;
-    }
-    const quote = raw[index] ?? "";
-    if (quote === '"' || quote === "'") {
-      const close = raw.indexOf(quote, index + 1);
-      if (close === -1) {
-        return null;
-      }
-      index = close + 1;
-      continue;
-    }
-    const valueStart = index;
-    while (index < raw.length && UNQUOTED_VALUE.test(raw[index] ?? "")) {
-      index += 1;
-    }
-    if (index === valueStart) {
-      return null;
-    }
-  }
-  return null;
-}
-
-/**
- * `raw` 是否**整体**是一个行内换行标签（集成时由 `@md-editor/shared` 提供同名实现）。
- */
-export function isLineBreakHtmlTag(raw: string): boolean {
-  return matchLineBreakHtmlTagPrefix(raw) === raw;
-}
 
 /** 单元格文本中的一个片段：文本段或换行（换行保留原始写法）。 */
 export type CellSegment =
