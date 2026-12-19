@@ -64,9 +64,11 @@
 | `injectEditorStyles` | `@md-editor/editor/internals` | 样式接管逃生通道；正式入口是 `theme` 与 `injectStyles:false` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `insertCodeBlock` | `@md-editor/editor/internals` | 当前无外部消费者，且未通过三条官方通道暴露；需要时按晋级规则提升 | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `insertOrWrapLink` | `@md-editor/editor/internals` | 格式化命令的底层实现；正式入口是 `ports.executeFormatting` 或 core 的命令注册表 | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
+| `isLineBreakHtmlTag` | `@md-editor/shared/internals` | 行内 HTML 换行标签判定；仅供编辑器与编译器共用同一语法，避免各自复刻正则 | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `isValidUrl` | `@md-editor/editor/internals` | 输入辅助/搜索面板实现；命中路径由 ports 与默认扩展组装 | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `lintLiquidTheme` | `@md-editor/editor/internals` | lint 实现细节；正式入口是 `ports.runDocumentLint` 与命令 `lint.run` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `markdownRangeIndexField` | `@md-editor/editor/internals` | 投影状态端口；写语法插件不需要读它（插件通过 `MarkdownSyntaxPlugin` 契约接入） | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
+| `matchLineBreakHtmlTagPrefix` | `@md-editor/shared/internals` | 行内 HTML 换行标签的前缀判定；仅供编辑器与编译器共用同一语法，避免各自复刻正则 | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `ModePortResult` | `@md-editor/editor/internals` | `@md-editor/core` 的类型再导出；宿主应直接从 core 导入，避免两处定义漂移 | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `ModeReceipt` | `@md-editor/editor/internals` | `@md-editor/core` 的类型再导出；宿主应直接从 core 导入，避免两处定义漂移 | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `ModeRequest` | `@md-editor/editor/internals` | `@md-editor/core` 的类型再导出；宿主应直接从 core 导入，避免两处定义漂移 | 出现 ≥2 个真实外部需求时提升为语义化正式 API |

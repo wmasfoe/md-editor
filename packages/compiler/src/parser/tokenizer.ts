@@ -1,4 +1,5 @@
-import { createHeadingSlugAllocator, isLineBreakHtmlTag, slugifyHeading } from "@md-editor/shared";
+import { createHeadingSlugAllocator, slugifyHeading } from "@md-editor/shared";
+import { isLineBreakHtmlTag } from "@md-editor/shared/internals";
 import { Marked, Tokenizer, type MarkedExtension, type Token, type Tokens } from "marked";
 import markedCjkFriendly from "marked-cjk-friendly";
 import type {

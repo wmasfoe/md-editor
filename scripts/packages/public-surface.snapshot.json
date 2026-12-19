@@ -1688,6 +1688,22 @@
         }
       ]
     },
+    "@md-editor/shared/internals": {
+      "budget": {
+        "total": 2,
+        "values": 2
+      },
+      "exports": [
+        {
+          "name": "isLineBreakHtmlTag",
+          "kind": "value"
+        },
+        {
+          "name": "matchLineBreakHtmlTagPrefix",
+          "kind": "value"
+        }
+      ]
+    },
     "@md-editor/shared/mdx": {
       "budget": {
         "total": 7,

@@ -41,6 +41,7 @@ const LINE_BREAK_HTML_TAG_PREFIX = new RegExp(`^${LINE_BREAK_HTML_TAG_BODY}`, "i
  * 判断一段源码是否恰好是一个合法的 HTML 换行标签 `<br>`。
  *
  * 精确全串契约：标签之外出现任何字符（`<br>foo`、`甲<br>乙`）都返回 `false`。
+ * @internal 仅供仓库内编辑器与编译器经 `@md-editor/shared/internals` 共用。
  */
 export function isLineBreakHtmlTag(raw: string): boolean {
   return LINE_BREAK_HTML_TAG.test(raw);
@@ -57,6 +58,7 @@ export function isLineBreakHtmlTag(raw: string): boolean {
  * - 非法写法返回 `null`，且**不会**退而求其次地截断吞掉后文
  *   （`</br>甲`、`<brx>甲`、`<br / >甲`、未闭合的 `<br a="x` 都是 `null`）；
  * - 与 `isLineBreakHtmlTag` 共用 `LINE_BREAK_HTML_TAG_BODY`，两者不会出现语法漂移。
+ * @internal 仅供仓库内编辑器与编译器经 `@md-editor/shared/internals` 共用。
  */
 export function matchLineBreakHtmlTagPrefix(raw: string): string | null {
   return LINE_BREAK_HTML_TAG_PREFIX.exec(raw)?.[0] ?? null;

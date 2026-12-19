@@ -5,7 +5,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./mdx": "./src/mdx.ts"
+    "./mdx": "./src/mdx.ts",
+    "./internals": "./src/internals.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
@@ -32,6 +33,10 @@
       "./mdx": {
         "types": "./dist/mdx.d.ts",
         "default": "./dist/mdx.js"
+      },
+      "./internals": {
+        "types": "./dist/internals.d.ts",
+        "default": "./dist/internals.js"
       }
     }
   },

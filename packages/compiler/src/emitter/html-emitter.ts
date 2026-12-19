@@ -6,7 +6,7 @@ import type { StaticCustomRenderer } from "./custom-renderer.ts";
 import { generateLegacyHeadingSlug } from "../parser/tokenizer.ts";
 import { decodeCharacterReferences } from "../parser/character-references.ts";
 import { encodeLinkDestination, escapeHtmlAttribute, introducesDangerousProtocol } from "./url.ts";
-import { isLineBreakHtmlTag } from "@md-editor/shared";
+import { isLineBreakHtmlTag } from "@md-editor/shared/internals";
 
 const defaultThematicBreak = () => "<hr />\n";
 

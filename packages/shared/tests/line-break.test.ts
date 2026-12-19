@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import { isLineBreakHtmlTag, matchLineBreakHtmlTagPrefix } from "../src/index.ts";
+import { isLineBreakHtmlTag, matchLineBreakHtmlTagPrefix } from "../src/internals.ts";
 
-describe("isLineBreakHtmlTag（shared 主入口导出）", () => {
+describe("isLineBreakHtmlTag（shared /internals 入口导出）", () => {
   const accepted = [
     "<br>",
     "<BR>",
