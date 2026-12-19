@@ -25,7 +25,11 @@ import { EditorView, keymap } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 import { parser as lezerMarkdownParser } from "@lezer/markdown";
 import { M1_MARKDOWN_EXTENSIONS } from "../../markdown/extensions.ts";
-import { continuationPrefixAt } from "../../markdown/line-break-container-prefix.ts";
+import {
+  continuationPrefixAt,
+  continuationPrefixComponentsAt,
+  hasVisibleDocumentContent,
+} from "../../markdown/line-break-container-prefix.ts";
 import { hardBreakContinuationLengths } from "../../markdown/line-break-continuation.ts";
 import { guardedLineBreakInsert, LINE_BREAK_TAG } from "../../markdown/line-break-guard.ts";
 import { isEffectiveHardBreakRecord } from "../../markdown/line-break-real.ts";
@@ -33,6 +37,7 @@ import { markdownRangeIndexField } from "../../markdown/range-index.ts";
 import { editorModeField } from "../../mode.ts";
 import { authorizeWysiwygProtectedChange } from "../state/change-authorization.ts";
 import { hardBreakProtectionExtension } from "./hard-break-protection.ts";
+import { setProseSplitStateEffect } from "./prose-split.ts";
 
 const HARD_BREAK_INSERT = "\\\n";
 const BLOCK_INTERRUPT_TAIL_LIMIT = 12;
@@ -248,7 +253,26 @@ function trailingHardBreakMarker(before: string): TrailingHardBreakMarker | null
   return count % 2 === 1 ? { text: "\\" } : null;
 }
 
-export function insertHardBreak(view: EditorView): boolean {
+function restoreOnBackspaceEffect(
+  state: EditorState,
+  from: number,
+  insertedLength: number,
+  exitCursor: number,
+): StateEffect<unknown> {
+  return setProseSplitStateEffect.of({
+    freshParagraphStarts: Object.freeze([]),
+    restore: {
+      inverseChanges: [{ from, to: from + insertedLength, insert: "" }],
+      restoreSelection: state.selection,
+      exitCursor,
+    },
+  });
+}
+
+export function insertHardBreak(
+  view: EditorView,
+  options: { readonly restoreOnBackspace?: boolean } = {},
+): boolean {
   const state = view.state;
   if (view.composing || !isWysiwygState(state)) {
     return false;
@@ -274,13 +298,25 @@ export function insertHardBreak(view: EditorView): boolean {
           selection: EditorSelection.cursor(range.from + inserted.length),
           scrollIntoView: true,
           userEvent: "input.insertLine",
-          effects: addHardBreakSessionEntryEffect.of({
-            from: range.from,
-            to: range.from + inserted.length,
-            kind: "slash",
-            expected: inserted,
-            markerText: "\\",
-          }),
+          effects: [
+            addHardBreakSessionEntryEffect.of({
+              from: range.from,
+              to: range.from + inserted.length,
+              kind: "slash",
+              expected: inserted,
+              markerText: "\\",
+            }),
+            ...(options.restoreOnBackspace
+              ? [
+                  restoreOnBackspaceEffect(
+                    state,
+                    range.from,
+                    inserted.length,
+                    range.from + inserted.length,
+                  ),
+                ]
+              : []),
+          ],
           annotations: [authorizeWysiwygProtectedChange.of(true), isolateHistory.of("full")],
         }),
       );
@@ -299,15 +335,20 @@ export function insertHardBreak(view: EditorView): boolean {
       selection: EditorSelection.cursor(tagTo),
       scrollIntoView: true,
       userEvent: "input.insertLine",
-      effects: addHardBreakSessionEntryEffect.of({
-        from: tagFrom,
-        to: tagTo,
-        kind: "tag",
-        expected: LINE_BREAK_TAG,
-        markerText: "\\",
-        continuationPrefix: prefix,
-        ...(guarded.guard > 0 ? { guard: guarded.guard } : {}),
-      }),
+      effects: [
+        addHardBreakSessionEntryEffect.of({
+          from: tagFrom,
+          to: tagTo,
+          kind: "tag",
+          expected: LINE_BREAK_TAG,
+          markerText: "\\",
+          continuationPrefix: prefix,
+          ...(guarded.guard > 0 ? { guard: guarded.guard } : {}),
+        }),
+        ...(options.restoreOnBackspace
+          ? [restoreOnBackspaceEffect(state, range.from, insertedTag.length, tagTo)]
+          : []),
+      ],
       annotations: [authorizeWysiwygProtectedChange.of(true), isolateHistory.of("full")],
     }),
   );
@@ -472,6 +513,45 @@ function approximateHiddenLinePrefixLength(doc: Text, lineFrom: number, lineTo: 
 }
 
 /**
+ * 容器内既有硬换行后的下一行内容起点：无选区，前面是真实 HardBreak，
+ * 同一容器链，光标前无可见正文而光标后仍有正文。
+ */
+function isContainerHardBreakBoundary(state: EditorState, head: number): boolean {
+  const doc = state.doc;
+  const line = doc.lineAt(head);
+  if (hasVisibleDocumentContent(state, line.from, head)) {
+    return false;
+  }
+  if (!hasVisibleDocumentContent(state, head, line.to)) {
+    return false;
+  }
+  const components = continuationPrefixComponentsAt(state, head);
+  if (components.length === 0) {
+    return false;
+  }
+  const index = state.field(markdownRangeIndexField, false);
+  if (!index) {
+    return false;
+  }
+  const targetKey = components.join("");
+  return index.touching(line.from, line.from).some((record) => {
+    if (
+      record.nodeName !== "HardBreak" ||
+      record.parserCoverage !== "complete" ||
+      record.fullRange.to !== line.from ||
+      !isEffectiveHardBreakRecord(state, record)
+    ) {
+      return false;
+    }
+    const previousLine = doc.lineAt(record.fullRange.from);
+    if (!hasVisibleDocumentContent(state, previousLine.from, record.fullRange.from)) {
+      return false;
+    }
+    return continuationPrefixComponentsAt(state, record.fullRange.from).join("") === targetKey;
+  });
+}
+
+/**
  * 普通 Enter 遇上用户刚手打的合法硬换行标记（行尾/行中反斜杠或两个以上空格）：
  * 与 Shift+Enter 一致，有安全后文时保留用户写法直接拆行；无后文时先安全写为 `<br>`，
  * 并把用户原标记写法记入本次会话，输入后文时同事务恢复。
@@ -490,12 +570,19 @@ export function handleHardBreakEnter(view: EditorView): boolean {
   }
   const doc = state.doc;
   const head = range.head;
+  if (isContainerHardBreakBoundary(state, head)) {
+    return insertHardBreak(view, { restoreOnBackspace: true });
+  }
   const line = doc.lineAt(head);
   const marker = trailingHardBreakMarker(doc.sliceString(line.from, head));
   if (!marker) {
     return false;
   }
   const markerFrom = head - marker.text.length;
+  // 续行缩进 / 容器前缀 / 仅空白不算真实内容尾部的手打标记。
+  if (!hasVisibleDocumentContent(state, line.from, markerFrom)) {
+    return false;
+  }
   const prefix = continuationPrefixAt(state, head);
   const hasFollowingContent = doc.sliceString(head, line.to).trim().length > 0;
   if (hasFollowingContent) {

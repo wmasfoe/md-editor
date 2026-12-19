@@ -21,7 +21,12 @@ import {
 } from "../../src/wysiwyg/state/projection-field.ts";
 import { lineBreakProjectionField } from "../../src/wysiwyg/projections/line-break-projection.ts";
 import { hardBreakProtectionExtension } from "../../src/wysiwyg/editing/hard-break-protection.ts";
-import { setProseSplitStateEffect } from "../../src/wysiwyg/editing/prose-split.ts";
+import {
+  proseSplitStateField,
+  setProseSplitStateEffect,
+} from "../../src/wysiwyg/editing/prose-split.ts";
+
+import { restoreProseSplitBackward } from "../../src/wysiwyg/editing/paragraph-commands.ts";
 import {
   handleHardBreakBackspace,
   handleHardBreakDelete,
@@ -62,6 +67,7 @@ function createState(
       wysiwygProjectionField,
       lineBreakProjectionField,
       hardBreakSessionField,
+      proseSplitStateField,
       hardBreakProtectionExtension,
       wysiwygChangeProtection,
     ],
@@ -268,6 +274,69 @@ describe("hard break editing semantics", () => {
       expect(typeText(harness, "丙")).toBe(true);
       expect(harness.state().doc.toString()).toBe(expected);
     }
+  });
+
+  /** 容器内既有硬换行后的续行起点：显式反斜杠、双空格、lazy 续行都按同一语义。 */
+  const CONTAINER_CONTINUATION_CASES: readonly [doc: string, expected: string, typed: string][] = [
+    ["- 甲\\\n  乙丁丙", "- 甲\\\n  \\\n  乙丁丙", "- 甲\\\n  \\\n  中乙丁丙"],
+    ["- 甲\\\n乙丁丙", "- 甲\\\n\\\n  乙丁丙", "- 甲\\\n\\\n  中乙丁丙"],
+    ["- 甲  \n乙丁丙", "- 甲  \n\\\n  乙丁丙", "- 甲  \n\\\n  中乙丁丙"],
+    ["> > 甲\\\n> > 乙丁丙", "> > 甲\\\n> > \\\n> > 乙丁丙", "> > 甲\\\n> > \\\n> > 中乙丁丙"],
+    ["> - 甲\\\n>   乙丁丙", "> - 甲\\\n>   \\\n>   乙丁丙", "> - 甲\\\n>   \\\n>   中乙丁丙"],
+  ];
+
+  it("opens a visible continuation break on Enter after existing container hard breaks", () => {
+    for (const [doc, expected, typed] of CONTAINER_CONTINUATION_CASES) {
+      const head = doc.indexOf("乙");
+      const harness = createHarness(createState(doc, EditorSelection.cursor(head)));
+      expect(handleHardBreakEnter(harness.view)).toBe(true);
+      expect(harness.state().doc.toString()).toBe(expected);
+      expect(runUndo(harness.state()).doc.toString()).toBe(doc);
+      typeText(harness, "中");
+      expect(harness.state().doc.toString()).toBe(typed);
+    }
+  });
+
+  it("restores the continuation boundary in one Backspace and in one undo", () => {
+    for (const [doc] of CONTAINER_CONTINUATION_CASES) {
+      const head = doc.indexOf("乙");
+      const harness = createHarness(createState(doc, EditorSelection.cursor(head)));
+      expect(handleHardBreakEnter(harness.view)).toBe(true);
+      expect(handleHardBreakBackspace(harness.view)).toBe(true);
+      expect(harness.state().doc.toString()).toBe(doc);
+      expect(harness.state().selection.main.head).toBe(head);
+    }
+  });
+
+  it("falls back to the prose split restore at the continuation boundary", () => {
+    for (const [doc] of CONTAINER_CONTINUATION_CASES) {
+      const head = doc.indexOf("乙");
+      const harness = createHarness(createState(doc, EditorSelection.cursor(head)));
+      expect(handleHardBreakEnter(harness.view)).toBe(true);
+      const restored = restoreProseSplitBackward({
+        state: harness.state(),
+        dispatch(transaction) {
+          harness.view.dispatch(transaction);
+        },
+      });
+      expect(restored).toBe(true);
+      expect(harness.state().doc.toString()).toBe(doc);
+      expect(harness.state().selection.main.head).toBe(head);
+    }
+  });
+
+  it("keeps a non-hard-break continuation indent out of manual markers", () => {
+    // 非硬换行的续行缩进不是手打双空格标记：普通 Enter 不产生空行、不吞缩进。
+    for (const doc of ["- 甲\n  乙丁", "> 甲\n> 乙丁", "- 甲\n乙丁"]) {
+      const head = doc.indexOf("乙");
+      const harness = createHarness(createState(doc, EditorSelection.cursor(head)));
+      expect(handleHardBreakEnter(harness.view)).toBe(false);
+      expect(harness.state().doc.toString()).toBe(doc);
+    }
+    // 只有空白/容器标记的行尾两个空格仍算真实内容尾部的手打标记（保留原行为）。
+    const manual = createHarness(createState("甲  ", EditorSelection.cursor(3)));
+    expect(handleHardBreakEnter(manual.view)).toBe(true);
+    expect(manual.state().doc.toString()).toBe("甲<br>");
   });
 
   it("protects orphaned hard breaks on Backspace/Delete in one transaction", () => {

@@ -82,3 +82,28 @@ export function continuationPrefixComponentsAt(
 export function continuationPrefixAt(state: EditorState, position: number): string {
   return continuationPrefixComponentsAt(state, position).join("");
 }
+
+/** 区间内是否含真实可见内容（ASCII 空白与真实容器/标题标记之外的非空白字符）。 */
+export function hasVisibleDocumentContent(state: EditorState, from: number, to: number): boolean {
+  const doc = state.doc;
+  const index = state.field(markdownRangeIndexField, false);
+  const start = clampPosition(from, doc.length);
+  const end = clampPosition(to, doc.length);
+  for (let position = start; position < end; position += 1) {
+    const character = doc.sliceString(position, position + 1);
+    if (character === " " || character === "\t" || character === "\r" || character === "\n") {
+      continue;
+    }
+    if (
+      !index ||
+      !index
+        .touching(position, position)
+        .some((record) =>
+          record.markerRanges.some((marker) => marker.from <= position && position < marker.to),
+        )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
