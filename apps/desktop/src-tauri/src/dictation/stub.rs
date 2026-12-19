@@ -1,4 +1,4 @@
-use super::service::{Backend, EventEmitter, PrepareCompletion};
+use super::service::{Backend, EventEmitter, PrepareCompletion, StartCancelSignal};
 use super::types::{DictationError, DictationStatus};
 
 /// Non-macOS stub: keeps the Tauri command surface compiling without touching
@@ -25,6 +25,7 @@ impl Backend for StubBackend {
         &self,
         _token: u64,
         _locale: &str,
+        _cancel: StartCancelSignal,
         _emitter: EventEmitter,
     ) -> Result<(), DictationError> {
         Err(DictationError::Unsupported)
