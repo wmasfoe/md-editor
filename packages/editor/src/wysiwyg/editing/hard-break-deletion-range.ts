@@ -43,7 +43,10 @@ export type DeletionRange = {
  * 只使用语法树已确认的行内记录边界，不把格式标记当普通字符吞：
  * 中间的真实内容与其它语法全部保留。
  */
-export function inlineBoundaryDeletionRange(state: EditorState, head: number): DeletionRange | null {
+export function inlineBoundaryDeletionRange(
+  state: EditorState,
+  head: number,
+): DeletionRange | null {
   const index = state.field(markdownRangeIndexField, false);
   if (!index) {
     return null;
@@ -68,7 +71,7 @@ export function inlineBoundaryDeletionRange(state: EditorState, head: number): D
     // 把上一行的物理换行与标签一起删掉，保留开闭标记。
     if (enclosesTag(index, from, to)) {
       const wrapper = enclosingInlineRange(index, from, to);
-      if (wrapper && wrapper.from <= line.from) {
+      if (wrapper && doc.lineAt(wrapper.from).number <= line.number) {
         // 只删「上一行的物理换行 + 标签」，保留标签前的开标记：
         // `甲\n**<br>乙**` → `甲**乙**`。用「上一行行尾 → 标签末尾，替换成开标记原文」
         // 表达，而不是把开标记一起删掉。
@@ -118,7 +121,7 @@ export function inlineBoundaryDeletionRange(state: EditorState, head: number): D
     if (doc.sliceString(to, line.to).trim().length === 0) {
       continue;
     }
-    if (!isOnlyEnclosingTail(index, doc, to, line.to)) {
+    if (!isOnlyEnclosingTail(index, doc, to, line.to, from)) {
       continue;
     }
     if (line.to >= doc.length) {
@@ -127,9 +130,16 @@ export function inlineBoundaryDeletionRange(state: EditorState, head: number): D
     }
     // 删除「标签 + 该物理换行」，但把中间的闭合标记原样保留：
     // `**甲<br>**\n乙` → `**甲**乙`。闭合标记位于 `to..line.to`，不能一并删掉。
-    const closing = doc.sliceString(to, line.to);
-    const atTailHead = head === line.to + 1 || head === from;
-    if (!atTailHead || closing.length === 0) {
+    // 标签后是闭合标记；其后的行尾空白最多一个 ASCII 空格（`**甲<br>** \n乙`）。
+    // 单个空格不构成额外硬换行，可随本次合并一并忽略；两个以上空格是另一条
+    // 合法硬换行（`**甲<br>**  \n乙`），必须保留两行距离。
+    const tailText = doc.sliceString(to, line.to);
+    if (/ {2,}$/u.test(tailText)) {
+      continue;
+    }
+
+    const closing = tailText.replace(/ ?$/u, "");
+    if (closing.length === 0) {
       continue;
     }
     // 下一行的容器续行前缀（如 `> ` / 列表缩进）随本次合并一起吞掉，
@@ -137,10 +147,10 @@ export function inlineBoundaryDeletionRange(state: EditorState, head: number): D
     const nextLine = doc.lineAt(line.to + 1);
     const prefixEnd = nextLine.from + continuationPrefixAt(state, nextLine.from).length;
     const rangeEnd = Math.min(prefixEnd, nextLine.to);
-    // Backspace 落在下一行内容起点（续行前缀之后），Delete 落在标签前。
-    // 容器内续行前缀之后的光标也属同一位置，所以按“不超过 rangeEnd”判断。
+    // Backspace 落在下一行内容起点（含容器续行前缀之后），Delete 落在标签前。
+    // 用整段范围判断，容器前缀不会把光标推到范围之外。
     const atRangeHead =
-      (head >= line.to + 1 && head <= rangeEnd) || head === from;
+      (head >= line.to + 1 && head <= Math.max(rangeEnd, nextLine.to)) || head === from;
     if (atRangeHead && isSingleEditableRange(state, { from, to: rangeEnd })) {
       return { from, to: rangeEnd, insert: closing };
     }
@@ -205,17 +215,29 @@ export function multilineTagDeletionRange(
 function isOnlyEnclosingTail(
   index: MarkdownRangeIndex,
   doc: EditorState["doc"],
-  from: number,
-  to: number,
+  tagTo: number,
+  lineTo: number,
+  tagFrom: number,
 ): boolean {
-  if (from >= to) {
+  if (tagTo >= lineTo) {
     return true;
   }
-  return index.overlapping(from, to).some((record) => {
-    if (!INLINE_FORMAT_KINDS.has(record.kind) || record.fullRange.to < to) {
+  // `from..to` 必须落在外层行内记录之内（闭合部分本身），记录结束不得越过行尾；
+  // 记录后允许最多一个 ASCII 空格（`**甲<br>** \n乙` 里那个空格不构成硬换行）。
+  const line = doc.lineAt(tagTo);
+  const tail = doc.sliceString(tagTo, line.to);
+  if (/ {2,}$/u.test(tail)) {
+    return false;
+  }
+  return index.overlapping(tagFrom, tagTo).some((record) => {
+    if (!INLINE_FORMAT_KINDS.has(record.kind)) {
       return false;
     }
-    return doc.sliceString(to, record.fullRange.to).trim().length === 0;
+    return (
+      record.fullRange.from <= tagFrom &&
+      record.fullRange.to >= tagTo &&
+      record.fullRange.to <= line.to
+    );
   });
 }
 
@@ -234,7 +256,8 @@ function enclosingInlineRange(
         record.fullRange.from <= from &&
         record.fullRange.to >= to,
     )
-    .toSorted((left, right) => right.fullRange.from - left.fullRange.from)[0];
+    // 取**最外层**包裹：`[**乙**](./xy)` 里最内层是粗体，只保留它会丢掉链接的 `[`。
+    .toSorted((left, right) => left.fullRange.from - right.fullRange.from)[0];
   return wrapper ? { from: wrapper.fullRange.from, to: wrapper.fullRange.to } : null;
 }
 
