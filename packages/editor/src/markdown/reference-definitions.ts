@@ -12,7 +12,8 @@
  */
 
 import type { SyntaxNode, Tree } from "@lezer/common";
-import { decodeString } from "micromark-util-decode-string";
+import { characterEntities } from "character-entities";
+import { decodeNumericCharacterReference } from "micromark-util-decode-numeric-character-reference";
 import type { MarkdownRangeRecord, SourceRange } from "@md-editor/plugin-sdk/syntax";
 
 /** 采集/解析到的单条引用定义（标签已归一化，目的地已去尖括号与首尾空白）。 */
@@ -59,6 +60,40 @@ export function normalizeReferenceLabel(raw: string): string {
 }
 
 /**
+ * Markdown 字符串中的单次转义/字符引用匹配：
+ * - 反斜杠转义 ASCII 标点（CommonMark 可转义标点集合）；
+ * - 十进制 `&#` 1–7 位 / 十六进制 `&#x` 1–6 位数字引用（超长不匹配，按字面保留）；
+ * - 具名字符引用 `&name;`（1–31 位字母数字，名称查表仍区分大小写）。
+ * 一次 `replace` 完成解码，产出文本不会再次被扫描（`&amp;amp;` → `&amp;`）。
+ */
+const CHARACTER_ESCAPE_OR_REFERENCE =
+  /\\([!-/:-@[-`{-~])|&(#(?:\d{1,7}|x[\da-f]{1,6})|[\da-z]{1,31});/gi;
+
+/**
+ * 解析单个转义/字符引用匹配。实体表与数字引用解码器均为纯数据/纯函数实现，
+ * 不访问 DOM（Worker / Quick Look / Node 均可运行）。
+ */
+function decodeCharacterEscapeOrReference(
+  match: string,
+  escaped: string | undefined,
+  reference: string | undefined,
+): string {
+  if (escaped !== undefined) {
+    return escaped;
+  }
+  if (reference === undefined) {
+    return match;
+  }
+  if (reference.charCodeAt(0) === 35 /* '#' */) {
+    const second = reference.charCodeAt(1);
+    // 'x' / 'X' 前缀表示十六进制，其余为十进制。
+    const hex = second === 120 || second === 88;
+    return decodeNumericCharacterReference(reference.slice(hex ? 2 : 1), hex ? 16 : 10);
+  }
+  return Object.hasOwn(characterEntities, reference) ? characterEntities[reference] : match;
+}
+
+/**
  * 规范化定义目的地：去首尾空白与两侧尖括号包裹，再按 Markdown 字符串规则**单次**
  * 反转义/解码字符实体（`doc\(1\).md` → `doc(1).md`、`/a?x=1&amp;y=2` → `/a?x=1&y=2`）。
  * 仅用于解析得到的链接目标；源码原文与定义标题保持不动。
@@ -69,7 +104,7 @@ export function normalizeReferenceDestination(raw: string): string {
     trimmed.length >= 2 && trimmed.startsWith("<") && trimmed.endsWith(">")
       ? trimmed.slice(1, -1)
       : trimmed;
-  return decodeString(unwrapped);
+  return unwrapped.replace(CHARACTER_ESCAPE_OR_REFERENCE, decodeCharacterEscapeOrReference);
 }
 
 function sourceRangeOf(node: { readonly from: number; readonly to: number }): SourceRange {

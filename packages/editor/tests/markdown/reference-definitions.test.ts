@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { parser as markdownParser } from "@lezer/markdown";
 import { describe, expect, it } from "vitest";
 import { M1_MARKDOWN_EXTENSIONS } from "../../src/markdown/extensions.ts";
@@ -18,6 +19,23 @@ function definitionsOf(source: string) {
 }
 
 describe("引用定义标签归一化与文档级索引", () => {
+  it("解码实现不依赖 DOM（Worker / Node / 浏览器导出条件均可运行）", () => {
+    const source = readFileSync(
+      new URL("../../src/markdown/reference-definitions.ts", import.meta.url),
+      "utf8",
+    );
+    const manifest = JSON.parse(
+      readFileSync(new URL("../../package.json", import.meta.url), "utf8"),
+    ) as { dependencies?: Record<string, string> };
+    expect(source).not.toMatch(/micromark-util-decode-string|decode-named-character-reference/);
+    expect(source).not.toMatch(/\bdocument\b/);
+    expect(manifest.dependencies).toMatchObject({
+      "character-entities": "2.0.2",
+      "micromark-util-decode-numeric-character-reference": "2.0.2",
+    });
+    expect(manifest.dependencies).not.toHaveProperty("micromark-util-decode-string");
+  });
+
   it("归一化大小写与空白，去掉目的地外层尖括号", () => {
     expect(normalizeReferenceLabel("[A   b]")).toBe("a b");
     expect(normalizeReferenceLabel("  Hello\tWorld  ")).toBe("hello world");
@@ -31,6 +49,20 @@ describe("引用定义标签归一化与文档级索引", () => {
     expect(normalizeReferenceDestination("/doc?x=1&amp;y=2")).toBe("/doc?x=1&y=2");
     expect(normalizeReferenceDestination("/a&amp;amp;b")).toBe("/a&amp;b");
     expect(normalizeReferenceDestination("\\&amp;")).toBe("&amp;");
+    // 仅 CommonMark 可转义 ASCII 标点；字母前反斜杠保留。
+    expect(normalizeReferenceDestination("a\\*b\\~c\\a")).toBe("a*b~c\\a");
+    // 具名实体按表精确匹配（区分大小写）；未知名称维持字面量。
+    expect(normalizeReferenceDestination("&amp;&COPY;&Amp;&unknown;&semi;")).toBe(
+      "&©&Amp;&unknown;;",
+    );
+    // 十进制 1–7 位 / 十六进制 1–6 位（`x`/`X` 前缀均可）；超长或边界非法按规范处理。
+    expect(normalizeReferenceDestination("&#106;avascript:alert(1)")).toBe("javascript:alert(1)");
+    expect(normalizeReferenceDestination("&#x6A;&#X6a;")).toBe("jj");
+    expect(normalizeReferenceDestination("&#12345678;")).toBe("&#12345678;");
+    expect(normalizeReferenceDestination("&#x1234567;")).toBe("&#x1234567;");
+    expect(normalizeReferenceDestination("&#55296;&#1114112;&#0;")).toBe("\uFFFD\uFFFD\uFFFD");
+    // 解码出的控制字符保留给上层安全校验（新行来自 `&#10;`）。
+    expect(normalizeReferenceDestination("/a&#10;b")).toBe("/a\nb");
   });
 
   it("采集文档内全部有效定义：首个定义优先，代码围栏内的伪定义不算", () => {
