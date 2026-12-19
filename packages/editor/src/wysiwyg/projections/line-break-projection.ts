@@ -293,11 +293,19 @@ interface LineBreakPlan {
   readonly role: string;
 }
 
+export interface PlainBreakReplacement {
+  readonly from: number;
+  readonly to: number;
+  /** 纯文本复制时该源码范围应替换成的内容（隐藏标记为空串，同行 `<br>` 为一个换行） */
+  readonly text: string;
+}
+
 export interface LineBreakProjectionState {
   readonly mode: "wysiwyg" | "source";
   readonly rangeIndexVersion: number;
   readonly decorations: DecorationSet;
   readonly atomicRanges: DecorationSet;
+  readonly plainReplacements: readonly PlainBreakReplacement[];
 }
 
 /**
@@ -327,6 +335,11 @@ export const lineBreakProjectionField = StateField.define<LineBreakProjectionSta
         rangeIndexVersion: index?.version ?? previous.rangeIndexVersion,
         decorations: previous.decorations.map(transaction.changes),
         atomicRanges: previous.atomicRanges.map(transaction.changes),
+        plainReplacements: previous.plainReplacements.map((replacement) => ({
+          from: transaction.changes.mapPos(replacement.from, 1),
+          to: transaction.changes.mapPos(replacement.to, -1),
+          text: replacement.text,
+        })),
       };
     }
     return compileLineBreakProjection(state);
@@ -351,6 +364,7 @@ function compileLineBreakProjection(state: EditorState): LineBreakProjectionStat
   }
   const decorations: Range<Decoration>[] = [];
   const atomicRanges: Range<Decoration>[] = [];
+  const plainReplacements: PlainBreakReplacement[] = [];
   for (const record of index.records) {
     if (record.parserCoverage !== "complete") {
       continue;
@@ -375,13 +389,45 @@ function compileLineBreakProjection(state: EditorState): LineBreakProjectionStat
         wysiwygRole: ATOMIC_ROLE,
       }).range(plan.atomicFrom, plan.atomicTo),
     );
+    plainReplacements.push({
+      from: plan.from,
+      to: plan.to,
+      text: plan.widget ? "\n" : "",
+    });
   }
   return Object.freeze({
     mode,
     rangeIndexVersion: index.version,
     decorations: decorations.length ? Decoration.set(decorations, true) : Decoration.none,
     atomicRanges: atomicRanges.length ? Decoration.set(atomicRanges, true) : Decoration.none,
+    plainReplacements: Object.freeze(plainReplacements),
   });
+}
+
+/**
+ * 把编辑器源码范围映射成普通复制的纯文本：硬换行标记换成真实换行，
+ * 其它字符逐字保留；只替换完全落在范围内的投影片段（部分重叠保留原文）。
+ */
+export function hardBreakPlainText(state: EditorState, from: number, to: number): string {
+  const replacements = state.field(lineBreakProjectionField, false)?.plainReplacements ?? [];
+  let out = "";
+  let position = from;
+  for (const replacement of replacements) {
+    if (replacement.to <= from) {
+      continue;
+    }
+    if (replacement.from >= to) {
+      break;
+    }
+    if (replacement.from < from || replacement.to > to) {
+      continue;
+    }
+    out += state.sliceDoc(position, replacement.from);
+    out += replacement.text;
+    position = replacement.to;
+  }
+  out += state.sliceDoc(position, to);
+  return out;
 }
 
 function emptyProjection(mode: "wysiwyg" | "source", version: number): LineBreakProjectionState {
@@ -390,6 +436,7 @@ function emptyProjection(mode: "wysiwyg" | "source", version: number): LineBreak
     rangeIndexVersion: version,
     decorations: Decoration.none,
     atomicRanges: Decoration.none,
+    plainReplacements: Object.freeze([]),
   });
 }
 
