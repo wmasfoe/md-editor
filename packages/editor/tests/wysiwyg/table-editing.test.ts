@@ -1011,3 +1011,144 @@ describe("缺尾格短行写入（真跨度、尾管道风格与转义）", () =
     );
   });
 });
+
+describe("表格单元格保护空格（奇数反斜杠 + 单空格 + 有效 br）", () => {
+  function setup(doc: string) {
+    const { view, getState } = createView(doc);
+    const table = getState().field(markdownRangeIndexField).byKind("table")[0]!;
+    return { view, getState, table };
+  }
+
+  it("已有保护空格旧文档：未改动逐字不变，改邻格/本格其它文字保留原空格与标签写法", () => {
+    const head = "| A | B |\n| --- | --- |\n";
+    const tail = "\n\n后文";
+    const doc = `${head}| C:\\ <BR />乙 | 邻\\|格 |${tail}`;
+    {
+      const { view, getState, table } = setup(doc);
+      // 内容与可见值一致：不发事务、原文逐字不变（含保护空格与 `<BR />` 大小写）。
+      expect(
+        commitTableCell(
+          view,
+          { recordId: table.id, rowKind: "body", rowIndex: 0, colIndex: 0 },
+          "C:\\ <BR />乙",
+        ),
+      ).toBe(true);
+      expect(getState().doc.toString()).toBe(doc);
+
+      // 修改同格其它文字：保护空格与标签写法保留。
+      expect(
+        commitTableCell(
+          view,
+          { recordId: table.id, rowKind: "body", rowIndex: 0, colIndex: 0 },
+          "C:\\ <BR />乙丙",
+        ),
+      ).toBe(true);
+      expect(getState().doc.toString()).toBe(`${head}| C:\\ <BR />乙丙 | 邻\\|格 |${tail}`);
+    }
+    {
+      // 修改邻格：原格字节（保护空格/转义/标签）一律保留。
+      const { view, getState, table } = setup(doc);
+      expect(
+        commitTableCell(
+          view,
+          { recordId: table.id, rowKind: "body", rowIndex: 0, colIndex: 1 },
+          "新",
+        ),
+      ).toBe(true);
+      expect(getState().doc.toString()).toBe(`${head}| C:\\ <BR />乙 | 新 |${tail}`);
+    }
+    {
+      // 3 个反斜杠 + 带属性旧标签同样保留原写法。
+      const attrDoc = `${head}| C:\\\\\\ <Br title="x>y"/>乙 | 邻 |${tail}`;
+      const { view, getState, table } = setup(attrDoc);
+      expect(
+        commitTableCell(
+          view,
+          { recordId: table.id, rowKind: "body", rowIndex: 0, colIndex: 0 },
+          'C:\\\\\\ <Br title="x>y"/>乙丙',
+        ),
+      ).toBe(true);
+      expect(getState().doc.toString()).toBe(
+        `${head}| C:\\\\\\ <Br title="x>y"/>乙丙 | 邻 |${tail}`,
+      );
+    }
+  });
+
+  it("新真实换行：奇数尾部反斜杠写保护空格，偶数/普通不加", () => {
+    const head = "| A | B |\n| --- | --- |\n";
+    const tail = "\n\n后文";
+    {
+      const { view, getState, table } = setup(`${head}| C:\\ | 邻 |${tail}`);
+      expect(
+        commitTableCell(
+          view,
+          { recordId: table.id, rowKind: "body", rowIndex: 0, colIndex: 0 },
+          "C:\\\n乙",
+        ),
+      ).toBe(true);
+      expect(getState().doc.toString()).toBe(`${head}| C:\\ <br>乙 | 邻 |${tail}`);
+    }
+    {
+      // 已带保护空格的显示源码（提取层输出）写回仍只一份保护空格。
+      const { view, getState, table } = setup(`${head}| C:\\ | 邻 |${tail}`);
+      expect(
+        commitTableCell(
+          view,
+          { recordId: table.id, rowKind: "body", rowIndex: 0, colIndex: 0 },
+          "C:\\ <br>乙",
+        ),
+      ).toBe(true);
+      expect(getState().doc.toString()).toBe(`${head}| C:\\ <br>乙 | 邻 |${tail}`);
+    }
+    {
+      const { view, getState, table } = setup(`${head}| C:\\\\ | 邻 |${tail}`);
+      expect(
+        commitTableCell(
+          view,
+          { recordId: table.id, rowKind: "body", rowIndex: 0, colIndex: 0 },
+          "C:\\\\\n乙",
+        ),
+      ).toBe(true);
+      expect(getState().doc.toString()).toBe(`${head}| C:\\\\<br>乙 | 邻 |${tail}`);
+    }
+    {
+      const { view, getState, table } = setup(`${head}| 甲 | 邻 |${tail}`);
+      expect(
+        commitTableCell(
+          view,
+          { recordId: table.id, rowKind: "body", rowIndex: 0, colIndex: 0 },
+          "甲\n乙",
+        ),
+      ).toBe(true);
+      expect(getState().doc.toString()).toBe(`${head}| 甲<br>乙 | 邻 |${tail}`);
+    }
+  });
+
+  it("删除逻辑换行：保护空格一并删除且不吞反斜杠/后文；重新加回仍带保护空格", () => {
+    const head = "| A | B |\n| --- | --- |\n";
+    const tail = "\n\n后文";
+    const guardedDoc = `${head}| C:\\ <BR />乙 | 邻 |${tail}`;
+    {
+      const { view, getState, table } = setup(guardedDoc);
+      expect(
+        commitTableCell(
+          view,
+          { recordId: table.id, rowKind: "body", rowIndex: 0, colIndex: 0 },
+          "C:\\乙",
+        ),
+      ).toBe(true);
+      expect(getState().doc.toString()).toBe(`${head}| C:\\乙 | 邻 |${tail}`);
+    }
+    {
+      const { view, getState, table } = setup(`${head}| C:\\乙 | 邻 |${tail}`);
+      expect(
+        commitTableCell(
+          view,
+          { recordId: table.id, rowKind: "body", rowIndex: 0, colIndex: 0 },
+          "C:\\\n乙",
+        ),
+      ).toBe(true);
+      expect(getState().doc.toString()).toBe(`${head}| C:\\ <br>乙 | 邻 |${tail}`);
+    }
+  });
+});

@@ -205,6 +205,8 @@ interface CellDomFlow {
 function buildCellDomFlow(editor: HTMLElement, withMap: boolean): CellDomFlow {
   const parts: string[] = [];
   let visualPosition = 0;
+  // 当前已输出文本末尾连续字面反斜杠数（换行会重置），用于给新换行补保护空格。
+  let trailingBackslashes = 0;
   const textStart = new Map<Node, number>();
   const boundaryVisual = new Map<Node, readonly number[]>();
   const anchors: (WeightedAnchor | undefined)[] = [];
@@ -229,19 +231,39 @@ function buildCellDomFlow(editor: HTMLElement, withMap: boolean): CellDomFlow {
     }
     parts.push(text);
     visualPosition += text.length;
+    let trailingRun = 0;
+    for (let index = text.length - 1; index >= 0 && text[index] === "\\"; index -= 1) {
+      trailingRun += 1;
+    }
+    trailingBackslashes =
+      trailingRun === text.length ? trailingBackslashes + trailingRun : trailingRun;
+  };
+
+  /**
+   * 换行标签源码写法：既有保护空格（raw 前导空格）原样保留；新换行若紧接奇数个
+   * 字面反斜杠则补一个 ASCII 保护空格（否则 `<br>` 会被反斜杠转义成字面文本）。
+   * 该空格只属于换行源码跨度，不进入 DOM 文本/视觉选区/普通复制。
+   */
+  const guardedBreakRaw = (raw: string): string => {
+    if (raw.startsWith(" ") || trailingBackslashes % 2 === 0) {
+      return raw;
+    }
+    return ` ${raw}`;
   };
 
   const appendNativeBreak = (element: Element, parent: Node, index: number): void => {
-    const raw = breakSourceByElement.get(element) ?? LINE_BREAK_SOURCE;
+    const raw = guardedBreakRaw(breakSourceByElement.get(element) ?? LINE_BREAK_SOURCE);
     setAnchor(visualPosition, parent, index, 1);
     parts.push(raw);
+    trailingBackslashes = 0;
     visualPosition += 1;
     setAnchor(visualPosition, parent, index + 1, 1);
   };
 
   const appendBlockSeparator = (container: Node, childIndex: number): void => {
     setAnchor(visualPosition, container, childIndex, 1);
-    parts.push(LINE_BREAK_SOURCE);
+    parts.push(guardedBreakRaw(LINE_BREAK_SOURCE));
+    trailingBackslashes = 0;
     visualPosition += 1;
     setAnchor(visualPosition, container, childIndex, 1);
   };

@@ -12,6 +12,7 @@ import { describe, expect, it } from "vitest";
 import { isLineBreakHtmlTag, matchLineBreakHtmlTagPrefix } from "@md-editor/shared/internals";
 import {
   LINE_BREAK_SOURCE,
+  findLineBreakSegments,
   normalizeCellLineBreaks,
   splitCellVisualLines,
 } from "../../src/wysiwyg/widgets/table/line-break-tags.ts";
@@ -490,6 +491,249 @@ describe("浏览器块级视觉行分隔与选区语义", () => {
     expect(readCellEditorContent(editor)).toBe("甲<br>乙");
     expect(redoCellHistory(editor)).toBe(true);
     expect(readCellEditorContent(editor)).toBe("甲<br>乙丙<br>丁");
+    editor.remove();
+  });
+});
+
+describe("保护空格：奇数反斜杠 + 单 ASCII 空格 + 有效换行标签", () => {
+  it("严格模式识别为同一换行源码跨度，显示/拆行不含保护空格并保留标签原写法", () => {
+    expect(findLineBreakSegments("C:\\ <br>乙")).toEqual([
+      { kind: "text", text: "C:\\" },
+      { kind: "break", raw: " <br>" },
+      { kind: "text", text: "乙" },
+    ]);
+    expect(splitCellVisualLines("C:\\ <br>乙")).toEqual(["C:\\", "乙"]);
+    expect(splitCellVisualLines("C:\\\\\\ <BR />乙")).toEqual(["C:\\\\\\", "乙"]);
+    expect(splitCellVisualLines('C:\\ <Br title="x>y"/>乙')).toEqual(["C:\\", "乙"]);
+    expect(splitCellVisualLines("C:\\ <br>")).toEqual(["C:\\", ""]);
+    expect(normalizeCellLineBreaks("C:\\ <BR />乙")).toBe("C:\\ <BR />乙");
+    expect(normalizeCellLineBreaks('C:\\ <Br title="x>y"/>乙')).toBe('C:\\ <Br title="x>y"/>乙');
+  });
+
+  it("反例：偶数反斜杠、多空格、Tab、全角空格、转义标签、代码、实体、不合法标签都不吞空格", () => {
+    // 偶数反斜杠 + 单空格：空格是真实文本，不是保护空格。
+    expect(findLineBreakSegments("C:\\\\ <br>乙")).toEqual([
+      { kind: "text", text: "C:\\\\ " },
+      { kind: "break", raw: "<br>" },
+      { kind: "text", text: "乙" },
+    ]);
+    expect(splitCellVisualLines("C:\\\\ <br>乙")).toEqual(["C:\\\\ ", "乙"]);
+    // 多空格 / Tab / 全角空格：全部保留为文本。
+    expect(splitCellVisualLines("C:\\  <br>乙")).toEqual(["C:\\  ", "乙"]);
+    expect(splitCellVisualLines("C:\\\t<br>乙")).toEqual(["C:\\\t", "乙"]);
+    expect(splitCellVisualLines("C:\\\u3000<br>乙")).toEqual(["C:\\\u3000", "乙"]);
+    // 转义标签、行内代码、实体、不合法标签：不产生换行也不丢空格。
+    expect(splitCellVisualLines("C:\\<br>乙")).toEqual(["C:\\<br>乙"]);
+    expect(splitCellVisualLines("`C:\\ <br>`乙")).toEqual(["`C:\\ <br>`乙"]);
+    expect(splitCellVisualLines("C:\\ &lt;br&gt;乙")).toEqual(["C:\\ &lt;br&gt;乙"]);
+    expect(splitCellVisualLines("C:\\ <brX>乙")).toEqual(["C:\\ <brX>乙"]);
+    for (const sample of [
+      "C:\\\\ <br>乙",
+      "C:\\  <br>乙",
+      "C:\\\t<br>乙",
+      "C:\\\u3000<br>乙",
+      "C:\\<br>乙",
+      "`C:\\ <br>`乙",
+      "C:\\ &lt;br&gt;乙",
+      "C:\\ <brX>乙",
+    ]) {
+      expect(normalizeCellLineBreaks(sample)).toBe(sample);
+    }
+  });
+
+  it("新换行紧邻奇数反斜杠写保护空格；偶数/普通不加；幂等且代码内不加", () => {
+    expect(normalizeCellLineBreaks("C:\\\n乙")).toBe("C:\\ <br>乙");
+    expect(normalizeCellLineBreaks("C:\\\r\n乙")).toBe("C:\\ <br>乙");
+    expect(normalizeCellLineBreaks("C:\\\\\n乙")).toBe("C:\\\\<br>乙");
+    expect(normalizeCellLineBreaks("甲\n乙")).toBe("甲<br>乙");
+    const guarded = normalizeCellLineBreaks("C:\\\n乙");
+    expect(normalizeCellLineBreaks(guarded)).toBe(guarded);
+    // 代码内不是可保护的真实换行，不插入保护空格。
+    expect(normalizeCellLineBreaks("`C:\\\n乙`")).toBe("`C:\\<br>乙`");
+  });
+
+  it("DOM 读写隐藏保护空格、保留标签写法，视觉长度与选区偏移一致", () => {
+    const editor = createBlockFixture("");
+    setCellEditorContent(editor, "C:\\ <BR />乙");
+    expect(editor.textContent).toBe("C:\\乙");
+    expect(editor.querySelectorAll("br").length).toBe(1);
+    expect(readCellEditorContent(editor)).toBe("C:\\ <BR />乙");
+    // 普通复制走视觉行拆分：只保留反斜杠和一个真实换行，不露保护空格。
+    expect(splitCellVisualLines(readCellEditorContent(editor)).join("\n")).toBe("C:\\\n乙");
+    expect(cellVisualLength(editor)).toBe(5);
+
+    const textNode = findTextNode(editor, "C:\\");
+    const yiNode = findTextNode(editor, "乙");
+    placeCaret(editor, textNode, 3);
+    expect(readCellVisualSelection(editor)).toEqual({ anchor: 3, head: 3 });
+    placeCaret(editor, yiNode, 0);
+    expect(readCellVisualSelection(editor)).toEqual({ anchor: 4, head: 4 });
+    placeCaret(editor, yiNode, 1);
+    expect(readCellVisualSelection(editor)).toEqual({ anchor: 5, head: 5 });
+
+    for (let target = 0; target <= 5; target += 1) {
+      expect(writeCellVisualSelection(editor, target, target)).toBe(true);
+      expect(readCellVisualSelection(editor)).toEqual({ anchor: target, head: target });
+    }
+    editor.remove();
+  });
+
+  it("新插入换行在奇数反斜杠 DOM 后读回保护空格，不进入 DOM 文本", async () => {
+    const { applyCellHistoryEdit, prepareCellHistory } =
+      await import("../../src/wysiwyg/widgets/table/cell-history.ts");
+    const { insertCellLineBreak } =
+      await import("../../src/wysiwyg/widgets/table/cell-line-break.ts");
+    const editor = createBlockFixture("");
+    setCellEditorContent(editor, "C:\\");
+    editor.focus();
+    placeCaret(editor, findTextNode(editor, "C:\\"), 3);
+    prepareCellHistory(editor);
+    expect(applyCellHistoryEdit(editor, "break", () => insertCellLineBreak(editor))).toBe(true);
+    expect(editor.textContent).toBe("C:\\");
+    expect(editor.querySelectorAll("br").length).toBe(2); // 语义 br + 行盒填充
+    expect(readCellEditorContent(editor)).toBe("C:\\ <br>");
+    expect(splitCellVisualLines(readCellEditorContent(editor))).toEqual(["C:\\", ""]);
+    editor.remove();
+  });
+
+  it("同格粘贴相同视觉文本不改写 DOM/源码/历史，保留原保护空格与标签写法", async () => {
+    const { handleCellPaste } = await import("../../src/wysiwyg/widgets/table/cell-clipboard.ts");
+    const wrapper = document.createElement("div");
+    wrapper.className = "cm-md-table-widget";
+    const cell = document.createElement("td");
+    cell.className = "cm-md-table-widget__cell";
+    cell.dataset.rowKind = "body";
+    cell.dataset.rowIndex = "0";
+    cell.dataset.colIndex = "0";
+    const editor = document.createElement("div");
+    editor.className = "cm-md-table-widget__cell-editor";
+    editor.contentEditable = "plaintext-only";
+    cell.append(editor);
+    wrapper.append(cell);
+    document.body.append(wrapper);
+    setCellEditorContent(editor, "C:\\ <BR />乙");
+    editor.focus();
+    const range = document.createRange();
+    range.selectNodeContents(editor);
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    const beforeDom = editor.innerHTML;
+    const beforeSelection = readCellVisualSelection(editor);
+    expect(beforeSelection).toEqual({ anchor: 0, head: 5 });
+
+    let prevented = false;
+    let stopped = false;
+    const event = {
+      target: editor,
+      clipboardData: {
+        getData: (type: string) => (type === "text/plain" ? "C:\\\n乙" : ""),
+      },
+      preventDefault: () => {
+        prevented = true;
+      },
+      stopPropagation: () => {
+        stopped = true;
+      },
+    };
+    expect(handleCellPaste(event as unknown as Event, {} as never, wrapper, "table:1")).toBe(true);
+    expect(prevented).toBe(true);
+    expect(stopped).toBe(true);
+    expect(editor.innerHTML).toBe(beforeDom);
+    expect(readCellEditorContent(editor)).toBe("C:\\ <BR />乙");
+    expect(readCellVisualSelection(editor)).toEqual({ anchor: 5, head: 5 });
+
+    // 不同内容不走同内容短路（交回默认插入路径）。
+    let otherPrevented = false;
+    const otherEvent = {
+      target: editor,
+      clipboardData: {
+        getData: (type: string) => (type === "text/plain" ? "C:\\\n丙" : ""),
+      },
+      preventDefault: () => {
+        otherPrevented = true;
+      },
+      stopPropagation: () => {},
+    };
+    expect(handleCellPaste(otherEvent as unknown as Event, {} as never, wrapper, "table:1")).toBe(
+      false,
+    );
+    expect(otherPrevented).toBe(false);
+    expect(editor.innerHTML).toBe(beforeDom);
+    wrapper.remove();
+  });
+
+  it("DOM 侧三种换行形态（原生 br / 块分隔 / 空行盒）都在奇数反斜杠后补保护空格", () => {
+    // 浏览器原生插入的 <br>、块级 DIV 分隔、空行盒占位 BR 是三条独立产出路径，
+    // 都必须走同一保护判定：否则保存后 `<` 被反斜杠转义、换行丢失（本用例锁定的缺陷）。
+    const read = (html: string): string => {
+      const editor = createBlockFixture(html);
+      const content = readCellEditorContent(editor);
+      editor.remove();
+      return content;
+    };
+    // 1 个 / 3 个（奇数）反斜杠 → 保护空格；2 个（偶数）→ 不加。
+    expect(read("C:\\<br>乙")).toBe("C:\\ <br>乙");
+    expect(read("C:\\<div>乙</div>")).toBe("C:\\ <br>乙");
+    expect(read("C:\\<div><br></div>")).toBe("C:\\ <br>");
+    expect(read("C:\\\\\\<br>乙")).toBe("C:\\\\\\ <br>乙");
+    expect(read("C:\\\\<br>乙")).toBe("C:\\\\<br>乙");
+    expect(read("C:\\\\<div>乙</div>")).toBe("C:\\\\<br>乙");
+    // 普通文本不加保护空格。
+    expect(read("甲<br>乙")).toBe("甲<br>乙");
+    expect(read("甲<div>乙</div>")).toBe("甲<br>乙");
+    // 既有保护空格（源码写法）经 setCellEditorContent 往返后只有一份，不叠加。
+    const guarded = createBlockFixture("");
+    setCellEditorContent(guarded, "C:\\ <BR />乙");
+    expect(readCellEditorContent(guarded)).toBe("C:\\ <BR />乙");
+    guarded.remove();
+    // 反斜杠被别的文本隔开时不算尾部 run。
+    expect(read("C:\\ 甲<div>乙</div>")).toBe("C:\\ 甲<br>乙");
+  });
+
+  it("退格合并删除逻辑换行时保护空格一并删除，保留反斜杠与后文，撤销恢复", async () => {
+    const {
+      handleCellBeforeInput,
+      handleCellInput,
+      prepareCellHistory,
+      redoCellHistory,
+      undoCellHistory,
+    } = await import("../../src/wysiwyg/widgets/table/cell-history.ts");
+    const editor = createBlockFixture("");
+    setCellEditorContent(editor, "C:\\ <BR />乙");
+    editor.focus();
+    const textNode = findTextNode(editor, "C:\\");
+    const yiNode = findTextNode(editor, "乙");
+    placeCaret(editor, yiNode, 0);
+    prepareCellHistory(editor);
+
+    handleCellBeforeInput({
+      target: editor,
+      inputType: "deleteContentBackward",
+      isComposing: false,
+    } as unknown as Event);
+    // 浏览器退格在行首删除语义 <br>（行盒填充/BR 节点），合并为同一行。
+    const semanticBr = [...editor.querySelectorAll("br")].find((br) => !isLineBoxFiller(br))!;
+    semanticBr.remove();
+    // 合并相邻文本节点，模拟浏览器退格后的单行 DOM。
+    textNode.textContent = "C:\\乙";
+    yiNode.remove();
+    editor.replaceChildren(textNode);
+    placeCaret(editor, textNode, 4);
+    handleCellInput({
+      target: editor,
+      inputType: "deleteContentBackward",
+      isComposing: false,
+    } as unknown as Event);
+    expect(readCellEditorContent(editor)).toBe("C:\\乙");
+    expect(editor.textContent).toBe("C:\\乙");
+
+    expect(undoCellHistory(editor)).toBe(true);
+    expect(readCellEditorContent(editor)).toBe("C:\\ <BR />乙");
+    expect(editor.textContent).toBe("C:\\乙");
+    expect(redoCellHistory(editor)).toBe(true);
+    expect(readCellEditorContent(editor)).toBe("C:\\乙");
+    expect(editor.textContent).toBe("C:\\乙");
     editor.remove();
   });
 });

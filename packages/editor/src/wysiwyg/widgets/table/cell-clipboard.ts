@@ -15,7 +15,12 @@
  */
 import type { EditorView } from "@codemirror/view";
 import { commitTableCellRange, type TableCellAddress } from "../../editing/table-editing.ts";
-import { readCellEditorContent, setCellEditorContent } from "./cell-dom.ts";
+import {
+  readCellEditorContent,
+  readCellVisualSelection,
+  setCellEditorContent,
+  writeCellVisualSelection,
+} from "./cell-dom.ts";
 import { CELL_RANGE_MIME, parseCellRangeTsv, serializeCellRangeTsv } from "./cell-range-tsv.ts";
 import { normalizeCellLineBreaks, splitCellVisualLines } from "./line-break-tags.ts";
 import { resetCellHistory } from "./cell-history.ts";
@@ -71,6 +76,32 @@ export function handleCellCopy(event: Event, wrapper: HTMLElement): void {
   event.stopPropagation();
 }
 
+/**
+ * 单格原位粘贴相同内容：按无正文变化处理，不放行浏览器默认粘贴。
+ *
+ * 浏览器默认粘贴会重建单元格 DOM，丢掉既有标签原写法（`<BR />`）与保护空格，
+ * 甚至多出末尾换行。若把剪贴板纯文本替换当前选区后，视觉文本与现状逐字相同，
+ * 则不产生任何 DOM/源码/历史变化，仅把光标落到替换后的自然落点（选中内容末尾）。
+ */
+function handleSameContentCellPaste(event: Event, anchor: HTMLElement, plain: string): boolean {
+  const editor = anchor.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor") ?? anchor;
+  const selection = readCellVisualSelection(editor);
+  if (!selection) {
+    return false;
+  }
+  const visualText = splitCellVisualLines(readCellEditorContent(editor)).join("\n");
+  const normalized = plain.replace(/\r\n?/gu, "\n");
+  const start = Math.min(selection.anchor, selection.head);
+  const end = Math.max(selection.anchor, selection.head);
+  if (visualText.slice(0, start) + normalized + visualText.slice(end) !== visualText) {
+    return false;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  writeCellVisualSelection(editor, start + normalized.length, start + normalized.length);
+  return true;
+}
+
 /** 粘贴：矩形粘贴（非矩形 / 列数不足时返回 false，由调用方放行浏览器默认行为）。 */
 export function handleCellPaste(
   event: Event,
@@ -81,6 +112,10 @@ export function handleCellPaste(
   const clipboard = (event as ClipboardEvent).clipboardData;
   const plain = clipboard?.getData("text/plain") ?? "";
   if (!plain) return false;
+  const anchor = cellElementFromEvent(event);
+  if (anchor && handleSameContentCellPaste(event, anchor, plain)) {
+    return true;
+  }
   // 只有**确实构成矩形**的剪贴板才走矩形粘贴：
   // - 应用内矩形选区（带 `CELL_RANGE_MIME`，一列多行也能识别），或
   // - 外部表格文本里有列分隔符（制表符）。
@@ -92,7 +127,6 @@ export function handleCellPaste(
   // 单格引号内的制表符仍是单格（被引号包住），不会误判。
   const hasMultipleColumns = range.some((row) => row.length > 1);
   if (!internal && !hasMultipleColumns) return false;
-  const anchor = cellElementFromEvent(event);
   if (!anchor) return false;
   const address: TableCellAddress | null = addressFromCell(anchor, recordId);
   if (!address) return false;
