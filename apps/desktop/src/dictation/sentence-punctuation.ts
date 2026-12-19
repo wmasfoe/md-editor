@@ -58,17 +58,166 @@ const SENTENCE_DOT_FOLLOWERS = new Set([
   "》",
 ]);
 
-/** 数字后紧邻这些量词/单位时视为数字单位粘连，不在中间插标点。 */
+/** 中文数字字符（用于“三点”“五折”“半小时”等中文数量/时间写法）。 */
+const CJK_NUMERAL_CHARS = new Set("零一二三四五六七八九十百千万亿两半");
+
+/** 数字后紧邻这些量词/单位时视为数字+单位/复合时间结构内部，不在中间插标点。 */
 const CJK_NUMERIC_UNIT_CHARS = new Set(
-  "个元块角分秒天年月日岁次米克斤升吨寸尺厘毫公千小万亿时章节期号名人位台件本张条只瓶杯页行级度倍周",
+  "个元块角分秒天年月日岁次米克斤升吨寸尺厘毫公千小万亿时点时刻折层辆章节期号名人位台件本张条只瓶杯页行级度倍周",
 );
 
-/** 数字前紧邻这些前缀字时视为“第3/约5”粘连，不在中间插标点。 */
-const CJK_NUMERIC_PREFIX_CHARS = new Set("第约共近超满高长宽深重至达有需");
+/** 单位/时间后续字：分钟、小时、小时、个小时、公里、厘米、毫升、刻钟等。 */
+const NUMERIC_UNIT_COMPOUND_NEXT: Record<string, string> = {
+  点: "半钟整",
+  时: "半钟整刻",
+  分: "钟",
+  秒: "钟",
+  刻: "钟",
+  小: "时",
+  个: "人月小",
+  公: "里斤",
+  厘: "米",
+  毫: "米升",
+  千: "米克",
+};
 
-function isGluedNumericBoundary(prev: string, next: string): boolean {
-  if (CJK_NUMERIC_PREFIX_CHARS.has(prev) && isAsciiDigit(next)) return true;
-  return isAsciiDigit(prev) && CJK_NUMERIC_UNIT_CHARS.has(next);
+/** 数量/时间短语内部默认不放行；只有明确独立子句且明显停顿（≥900ms）才例外。 */
+const INDEPENDENT_CLAUSE_PAUSE_MS = 900;
+
+/** 数数前文（“我数到10”）+“天+状态谓语”且长停顿时可放行为独立子句。 */
+const COUNTING_CUES = ["数到", "数了", "数完", "数数", "数着", "点数", "清点", "查数"];
+const DAY_STATE_PREFIXES = [
+  "就",
+  "快",
+  "已经",
+  "已",
+  "渐渐",
+  "终于",
+  "都",
+  "也",
+  "又",
+  "要",
+  "该",
+  "马上",
+  "突然",
+  "一下",
+];
+const DAY_STATE_CHARS = new Set("黑亮冷热晚暗晴阴雨雪风暖凉干湿雾霜露");
+
+/** 前文以这些悬空字收尾时不算已经结束，不放行“时间+见”独立子句。 */
+const DANGLING_LAST_CHARS = new Set(
+  "共约近超过第的地得和与及或把被将向从对为于在是到至了着给让使跟比像如若",
+);
+
+function isNumericChar(ch: string): boolean {
+  return isAsciiDigit(ch) || CJK_NUMERAL_CHARS.has(ch);
+}
+
+/** 数字/时间表达式内部边界：数字↔数字、数字↔单位、时间单位→分钟/数字、量词复合后缀。 */
+function isInsideNumericExpression(prev: string, next: string): boolean {
+  if (isNumericChar(prev) && (isNumericChar(next) || CJK_NUMERIC_UNIT_CHARS.has(next))) {
+    return true;
+  }
+  const compounds = NUMERIC_UNIT_COMPOUND_NEXT[prev];
+  if (compounds && compounds.includes(next)) return true;
+  if (prev === "点" || prev === "时") {
+    return isNumericChar(next) || CJK_NUMERIC_UNIT_CHARS.has(next) || next === "整";
+  }
+  return false;
+}
+
+/** 解析起点处的时间表达式（3:30、3点、3点半、3时30分、三点等），返回结束下标；不成形返回 -1。 */
+function timeExpressionEnd(text: string, start: number): number {
+  let index = start;
+  const first = text[index] ?? "";
+  if (isAsciiDigit(first)) {
+    while (isAsciiDigit(text[index] ?? "")) index += 1;
+    if (text[index] === ":") {
+      const minuteStart = index + 1;
+      let minuteEnd = minuteStart;
+      while (isAsciiDigit(text[minuteEnd] ?? "")) minuteEnd += 1;
+      return minuteEnd > minuteStart ? minuteEnd : -1;
+    }
+  } else if (CJK_NUMERAL_CHARS.has(first)) {
+    while (CJK_NUMERAL_CHARS.has(text[index] ?? "")) index += 1;
+  } else {
+    return -1;
+  }
+
+  const unit = text[index] ?? "";
+  if (unit !== "点" && unit !== "时") return -1;
+  index += 1;
+  if (text[index] === "半") {
+    index += 1;
+  } else if (
+    (text[index] === "一" || text[index] === "三" || text[index] === "两") &&
+    text[index + 1] === "刻"
+  ) {
+    index += 2;
+  } else if (isAsciiDigit(text[index] ?? "")) {
+    while (isAsciiDigit(text[index] ?? "")) index += 1;
+    if (text[index] === "分") index += 1;
+  } else if (CJK_NUMERAL_CHARS.has(text[index] ?? "")) {
+    while (CJK_NUMERAL_CHARS.has(text[index] ?? "")) index += 1;
+    if (text[index] === "分") index += 1;
+  }
+  if (text[index] === "整" || text[index] === "钟") index += 1;
+  return index;
+}
+
+/** 前文已结束（非空且不以悬空连接/量词字收尾）。 */
+function looksLikeFinishedClause(left: string): boolean {
+  const trimmed = left.trimEnd();
+  if (!trimmed) return false;
+  return !DANGLING_LAST_CHARS.has(trimmed.slice(-1));
+}
+
+/** 明确独立子句“时间+见/再见”，且明显停顿 ≥900ms 时可放开数量边界。 */
+function allowsTimeSeeClauseBreak(
+  text: string,
+  index: number,
+  nextStart: number,
+  ms: number,
+): boolean {
+  if (ms < INDEPENDENT_CLAUSE_PAUSE_MS) return false;
+  if (!looksLikeFinishedClause(text.slice(0, index))) return false;
+  const end = timeExpressionEnd(text, nextStart);
+  if (end < 0) return false;
+  const rest = text.slice(end);
+  return rest.startsWith("见") || rest.startsWith("再见");
+}
+
+/** 数数前文 + “天+状态谓语”，明显停顿 ≥900ms 时可放开“10|天”数量边界。 */
+function allowsCountedDayClauseBreak(text: string, index: number, ms: number): boolean {
+  if (ms < INDEPENDENT_CLAUSE_PAUSE_MS) return false;
+  const left = text.slice(0, index).trimEnd();
+  if (!COUNTING_CUES.some((cue) => left.includes(cue))) return false;
+  const right = text.slice(index).trimStart();
+  if (!right.startsWith("天")) return false;
+  const predicate = right.slice(1);
+  if (!predicate) return false;
+  if (DAY_STATE_PREFIXES.some((prefix) => predicate.startsWith(prefix))) return true;
+  return predicate.includes("了") || DAY_STATE_CHARS.has(predicate[0] ?? "");
+}
+
+/** 停顿是否落在数量/时间短语内部或紧邻其前，且没有满足独立子句例外。 */
+function isBlockedQuantityBoundary(
+  text: string,
+  index: number,
+  prev: string,
+  nextContent: string,
+  nextContentIndex: number,
+  ms: number,
+): boolean {
+  if (isInsideNumericExpression(prev, nextContent)) {
+    if (nextContent === "天" && allowsCountedDayClauseBreak(text, index, ms)) return false;
+    return true;
+  }
+  if (isNumericChar(nextContent)) {
+    if (allowsTimeSeeClauseBreak(text, index, nextContentIndex, ms)) return false;
+    return true;
+  }
+  return false;
 }
 
 /** 半角 → 全角映射（仅中文/日文风格下、且紧邻中日韩字符时转换）。 */
@@ -225,26 +374,26 @@ function resolvePauseInsertIndex(text: string, offset: number): number {
  * - 若直接相邻，两侧需要都是实词字符，但英文/数字词内不插；
  * - 不在受保护片段（URL、邮箱、文件名、数字等）内。
  */
-function canInsertPauseMark(text: string, index: number): boolean {
+function canInsertPauseMark(text: string, index: number, ms: number): boolean {
   if (index <= 0 || index >= text.length) return false;
   const prev = text[index - 1] ?? "";
   if (!prev || isWhitespace(prev) || isPunctuationChar(prev) || !isContentChar(prev)) return false;
 
   const next = text[index] ?? "";
   if (!next) return false;
+  let nextContentIndex = index;
   if (isWhitespace(next)) {
-    let nextContentIndex = index;
     while (nextContentIndex < text.length && isWhitespace(text[nextContentIndex])) {
       nextContentIndex += 1;
     }
     if (nextContentIndex >= text.length) return false;
-    const nextContent = text[nextContentIndex];
-    if (isPunctuationChar(nextContent) || !isContentChar(nextContent)) return false;
-    if (isAsciiDigit(prev) && CJK_NUMERIC_UNIT_CHARS.has(nextContent)) return false;
-  } else {
-    if (isPunctuationChar(next) || !isContentChar(next)) return false;
-    if (isWordChar(prev) && isWordChar(next)) return false;
-    if (isGluedNumericBoundary(prev, next)) return false;
+  } else if (isWordChar(prev) && isWordChar(next)) {
+    return false;
+  }
+  const nextContent = text[nextContentIndex] ?? "";
+  if (!nextContent || isPunctuationChar(nextContent) || !isContentChar(nextContent)) return false;
+  if (isBlockedQuantityBoundary(text, index, prev, nextContent, nextContentIndex, ms)) {
+    return false;
   }
   return !isProtectedBoundary(text, index);
 }
@@ -401,7 +550,7 @@ export function applyPausePunctuation(
   const marks = new Map<number, string>();
   for (const pause of normalized) {
     const index = resolvePauseInsertIndex(text, pause.offset);
-    if (!canInsertPauseMark(text, index)) continue;
+    if (!canInsertPauseMark(text, index, pause.ms)) continue;
     marks.set(index, choosePauseMark(text, index, style, pause.ms));
   }
   if (marks.size === 0) return text;

@@ -1108,6 +1108,121 @@ const INTERNAL_PAUSE_PROTECTION_CASES: Array<{ name: string; text: string; token
   { name: "下划线斜体", text: "这是_重点内容_很重要", token: "_重点内容_" },
 ];
 
+const QUANTITY_CLAUSE_BOUNDARY_CASES: Case[] = [
+  {
+    name: "数到 10 后 900ms 停顿按独立天状态子句放行",
+    overrides: { text: "我数到10天就黑了", pauses: [{ offset: 5, ms: 900 }] },
+    expected: "我数到10，天就黑了。",
+  },
+  {
+    name: "我还没有后 900ms 停顿接时间+见独立子句",
+    overrides: { text: "我还没有3点见", pauses: [{ offset: 4, ms: 900 }] },
+    expected: "我还没有，3点见。",
+  },
+  {
+    name: "下午3|点 650ms 停顿不放行",
+    overrides: { text: "下午3点开会我们下周再讨论", pauses: [{ offset: 3, ms: 650 }] },
+    expected: "下午3点开会我们下周再讨论。",
+  },
+  {
+    name: "我们下午3|点 660ms 停顿不放行",
+    overrides: { text: "我们下午3点开会", pauses: [{ offset: 5, ms: 660 }] },
+    expected: "我们下午3点开会。",
+  },
+  {
+    name: "我订了2|辆 650ms 停顿不放行",
+    overrides: { text: "我订了2辆车", pauses: [{ offset: 4, ms: 650 }] },
+    expected: "我订了2辆车。",
+  },
+  {
+    name: "这件衣服打5|折 650ms 停顿不放行",
+    overrides: { text: "这件衣服打5折", pauses: [{ offset: 6, ms: 650 }] },
+    expected: "这件衣服打5折。",
+  },
+  {
+    name: "会场在10|层 650ms 停顿不放行",
+    overrides: { text: "会场在10层", pauses: [{ offset: 5, ms: 650 }] },
+    expected: "会场在10层",
+  },
+  {
+    name: "今天下午3时|30分 620ms 停顿不放行",
+    overrides: { text: "今天下午3时30分见", pauses: [{ offset: 6, ms: 620 }] },
+    expected: "今天下午3时30分见。",
+  },
+  {
+    name: "今天下午3点|30分 620ms 停顿不放行",
+    overrides: { text: "今天下午3点30分见", pauses: [{ offset: 6, ms: 620 }] },
+    expected: "今天下午3点30分见。",
+  },
+  {
+    name: "下午3点|半 850ms 停顿不放行",
+    overrides: { text: "下午3点半开会", pauses: [{ offset: 4, ms: 850 }] },
+    expected: "下午3点半开会。",
+  },
+  {
+    name: "完整时间表达式 3点半 后 590ms 停顿放行",
+    overrides: {
+      text: "今天下午3点半我们下周再讨论",
+      pauses: [{ offset: 7, ms: 590 }],
+    },
+    expected: "今天下午3点半，我们下周再讨论。",
+  },
+  {
+    name: "提前10|分钟 650ms 停顿不放行",
+    overrides: { text: "提前10分钟到场", pauses: [{ offset: 4, ms: 650 }] },
+    expected: "提前10分钟到场。",
+  },
+  {
+    name: "一共|3个人 1200ms 停顿不放行",
+    overrides: { text: "一共3个人", pauses: [{ offset: 2, ms: 1200 }] },
+    expected: "一共3个人",
+  },
+  {
+    name: "数到 10 后 1320ms 停顿按独立天状态子句放行",
+    overrides: { text: "我数到10天就黑了", pauses: [{ offset: 5, ms: 1320 }] },
+    expected: "我数到10，天就黑了。",
+  },
+  {
+    name: "还要等10|天 1300ms 停顿仍不放行",
+    overrides: {
+      text: "还要等10天才能出发",
+      pauses: [{ offset: 5, ms: 1300 }],
+    },
+    expected: "还要等10天才能出发。",
+  },
+  {
+    name: "上次是3|天 650ms 停顿不放行",
+    overrides: { text: "上次是3天以后", pauses: [{ offset: 4, ms: 650 }] },
+    expected: "上次是3天以后。",
+  },
+  {
+    name: "那时我还没有后 1380ms 停顿接时间+见独立子句",
+    overrides: { text: "那时我还没有3点见", pauses: [{ offset: 6, ms: 1380 }] },
+    expected: "那时我还没有，3点见。",
+  },
+];
+
+const QUANTITY_INTERNAL_PAUSE_CASES: Array<{ name: string; left: string; right: string }> = [
+  { name: "下午3|点", left: "下午3", right: "点开会" },
+  { name: "下午3点|半", left: "下午3点", right: "半出发" },
+  { name: "上午10点|30分", left: "上午10点", right: "30分集合" },
+  { name: "上午10时|30分", left: "上午10时", right: "30分集合" },
+  { name: "现在9时30分|10秒", left: "现在9时30分", right: "10秒" },
+  { name: "下午2点|一刻", left: "下午2点", right: "一刻再来" },
+  { name: "会议在10|层", left: "会议在10", right: "层" },
+  { name: "汽车一共有2|辆", left: "汽车一共有2", right: "辆" },
+  { name: "这件外套打5|折", left: "这件外套打5", right: "折" },
+  { name: "至少提前10|分钟", left: "至少提前10", right: "分钟到场" },
+  { name: "请等3|秒", left: "请等3", right: "秒再点" },
+  { name: "还要等10|天", left: "还要等10", right: "天才能出发" },
+  { name: "总共有|3个名额", left: "总共有", right: "3个名额" },
+  { name: "明天3 |点见", left: "明天3", right: " 点见" },
+  { name: "明天3时 |30分见", left: "明天3时 ", right: "30分见" },
+  { name: "明天3点 |半见", left: "明天3点 ", right: "半见" },
+  { name: "明天3点30|分见", left: "明天3点30", right: "分见" },
+  { name: "一共|3个人", left: "一共", right: "3个人" },
+];
+
 const ALL_CASES: Case[] = [
   ...NULL_OR_BLANK_CASES,
   ...CHINESE_PROSE_CASES,
@@ -1122,6 +1237,7 @@ const ALL_CASES: Case[] = [
   ...HEADING_AND_CONTINUATION_CASES,
   ...BOUNDARY_SYMBOL_REGRESSION_CASES,
   ...TECHNICAL_TOKEN_PAUSE_CASES,
+  ...QUANTITY_CLAUSE_BOUNDARY_CASES,
 ];
 
 describe("formatDictation 表驱动行为", () => {
@@ -1166,6 +1282,20 @@ describe("formatDictation 幂等性", () => {
     expect(first).toBe(" hello ");
     expect(second).toBe(first);
   });
+});
+
+describe("formatDictation 数量/时间短语内部停顿保真", () => {
+  it.each(QUANTITY_INTERNAL_PAUSE_CASES)(
+    "$name 在 650/1250ms 停顿下与无停顿结果一致",
+    ({ left, right }) => {
+      const text = `${left}${right}`;
+      const baseline = formatDictation(input({ text }));
+      for (const ms of [650, 1250]) {
+        const result = formatDictation(input({ text, pauses: [{ offset: left.length, ms }] }));
+        expect(result).toBe(baseline);
+      }
+    },
+  );
 });
 
 describe("formatDictation 技术串内部停顿保护", () => {
