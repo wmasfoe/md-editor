@@ -199,17 +199,25 @@ function convertInlineTokens(tokens?: Token[]): InlineToken[] | undefined {
   if (!tokens || tokens.length === 0) return undefined;
 
   const result: InlineToken[] = [];
+  // CommonMark 6.7：硬换行后下一行行首空白被忽略。仅对真实词法硬换行 `br`
+  //（行尾两空格以上 / 反斜杠 + LF）生效；HTML 的 `<br>` 是 `html` token，不在此列。
+  let afterHardBreak = false;
 
   for (const t of tokens) {
     switch (t.type) {
-      case "text":
+      case "text": {
+        const rawText = (t as Tokens.Text).text;
+        // 必须在字符引用解码之前只剪掉源码行首的 ASCII 空格/Tab：`&#32;`、`&nbsp;`
+        // 是正文内容，不能被当成缩进；`raw` 保留源码区间不动。
+        const text = afterHardBreak ? rawText.replace(/^[ \t]+/, "") : rawText;
         result.push({
           type: "text",
           raw: t.raw,
           // 普通文本是字符引用的语法角色：按语义解码一次（代码、转义、原生 HTML 不走这里）
-          text: decodeCharacterReferences((t as Tokens.Text).text),
+          text: decodeCharacterReferences(text),
         });
         break;
+      }
       case "strong":
         result.push({
           type: "bold",
@@ -329,6 +337,7 @@ function convertInlineTokens(tokens?: Token[]): InlineToken[] | undefined {
         });
         break;
     }
+    afterHardBreak = t.type === "br";
   }
 
   return result;

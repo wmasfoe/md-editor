@@ -430,3 +430,65 @@ describe("AST 契约与自定义渲染器", () => {
     expect(html).toBe("<br />\n");
   });
 });
+
+describe("硬换行后下一行行首空白（CommonMark 6.7 示例 636/637）", () => {
+  it.each([
+    ["两空格硬换行（示例 636）", "foo  \n     bar\n"],
+    ["反斜杠硬换行（示例 637）", "foo\\\n     bar\n"],
+    ["空格与 Tab 混合缩进", "foo  \n \t  bar\n"],
+  ])("%s：行首 ASCII 空白被忽略", (_name, markdown) => {
+    expect(render(markdown)).toBe("<p>foo<br />\nbar</p>\n");
+  });
+
+  it("Tab 后只忽略 ASCII 空白，全角空格保留", () => {
+    expect(render("foo  \n\t\u3000bar\n")).toBe("<p>foo<br />\n\u3000bar</p>\n");
+    expect(render("foo\\\n \t\u3000bar\n")).toBe("<p>foo<br />\n\u3000bar</p>\n");
+    expect(render("foo  \n\u3000\u3000bar\n")).toBe("<p>foo<br />\n\u3000\u3000bar</p>\n");
+  });
+
+  it("先剪源码空白再解码：&#32; / &nbsp; 属于正文保留", () => {
+    expect(render("foo  \n&#32;&#32;bar\n")).toBe("<p>foo<br />\n  bar</p>\n");
+    expect(render("foo  \n&nbsp;bar\n")).toBe("<p>foo<br />\n\u00a0bar</p>\n");
+    // 源码缩进被忽略，但实体空格保留
+    expect(render("foo  \n  &#32;bar\n")).toBe("<p>foo<br />\n bar</p>\n");
+  });
+
+  it("软换行与原有 HTML <br> 后的字面空格不处理", () => {
+    expect(render("foo\n     bar\n")).toBe("<p>foo\n     bar</p>\n");
+    expect(render("foo<br />     bar\n")).toBe("<p>foo<br />\n     bar</p>\n");
+    expect(render("foo<br />\n     bar\n")).toBe("<p>foo<br />\n\n     bar</p>\n");
+  });
+
+  it("行内代码与代码块保持字面空白", () => {
+    expect(render("`foo  \n     bar`\n")).toBe("<p><code>foo        bar</code></p>\n");
+    expect(render("```\nfoo  \n     bar\n```\n")).toContain("foo  \n     bar");
+  });
+
+  it("只作用于硬换行后的那一行，不改结构边界", () => {
+    // 每个硬换行各自忽略下一行行首空白
+    expect(render("foo  \n     bar  \n     baz\n")).toBe("<p>foo<br />\nbar<br />\nbaz</p>\n");
+    // 硬换行之后的软换行行首空白保留
+    expect(render("foo  \n     bar\n     baz\n")).toBe("<p>foo<br />\nbar\n     baz</p>\n");
+    // 连续硬换行后同样生效
+    expect(render("foo  \n\\\n   bar\n")).toBe("<p>foo<br />\n<br />\nbar</p>\n");
+    // 空白-only 文本节点被剪空，不留下多余空格
+    expect(render("foo  \n   *bar*\n")).toBe("<p>foo<br />\n<em>bar</em></p>\n");
+    // 引用、列表、强调、链接内部同样成立
+    expect(render("> foo  \n>      bar\n")).toBe(
+      "<blockquote>\n<p>foo<br />\nbar</p>\n</blockquote>\n",
+    );
+    expect(render("- foo  \n       bar\n")).toBe("<ul>\n<li>foo<br />\nbar</li>\n</ul>\n");
+    expect(render("**foo  \n   bar**\n")).toBe("<p><strong>foo<br />\nbar</strong></p>\n");
+    expect(render("[foo  \n   bar](/x)\n")).toBe('<p><a href="/x">foo<br />\nbar</a></p>\n');
+  });
+
+  it("保留源码区间：text 剪空白，raw 原样保留", () => {
+    const paragraph = compileToTokens("foo  \n     bar\n").tokens[0];
+    expect(paragraph).toMatchObject({ type: "paragraph", raw: "foo  \n     bar\n" });
+    expect(firstParagraphTokens("foo  \n     bar\n")).toEqual([
+      { type: "text", raw: "foo", text: "foo" },
+      { type: "br", raw: "  \n" },
+      { type: "text", raw: "     bar", text: "bar" },
+    ]);
+  });
+});
