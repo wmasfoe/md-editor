@@ -372,7 +372,8 @@ describe("hard break editing semantics", () => {
       expect(forward.undone).toBe(doc);
     }
 
-    // 软换行后紧跟行首标签：`甲\n**<br>乙**` → `甲**乙**`，开闭标记全保留。
+    // 软换行后紧跟行首标签（开标记紧贴标签、标签后是正文）：`甲\n**<br>乙**`。
+    // 标签与闭合标记之间有正文 `乙`，因此只删「软换行 + 标签」，不跨行吞正文。
     for (const [doc, expected] of [
       ["甲\n**<br>乙**", "甲**乙**"],
       ["甲\n[<br>乙](./x)", "甲[乙](./x)"],
@@ -381,16 +382,22 @@ describe("hard break editing semantics", () => {
       expect(back.handled).toBe(true);
       expect(back.doc).toBe(expected);
       expect(back.undone).toBe(doc);
-
-      const forward = press(doc, doc.indexOf("甲") + 1, "forward");
-      expect(forward.handled).toBe(true);
-      expect(forward.doc).toBe(expected);
-      expect(forward.undone).toBe(doc);
     }
 
     // 反例：没有匹配的开标记（`甲<br>**`）不得吞掉普通字符。
     const literal = press("甲<br>**\n乙", 3, "back");
     expect(literal.doc).not.toBe("甲**乙");
+
+    // 反例：正文夹在标签与闭合标记之间（`**甲<br>乙**`）时不得跨行合并：
+    // 邻行 LF、正文与段落分隔一个字都不碰（正向与退格都是）。
+    for (const doc of ["**甲<br>乙**\n\n后文", "[甲<br>乙](./x)\n\n后文"]) {
+      const forward = press(doc, doc.indexOf("甲") + 1, "forward");
+      expect(forward.doc).toBe(doc);
+      const backward = press(doc, doc.indexOf("乙"), "back");
+      expect(backward.doc).toBe(doc);
+      // 段落分隔与后文必须原样保留。
+      expect(forward.doc.endsWith("\n\n后文")).toBe(true);
+    }
   });
 
   it("protects orphaned hard breaks on Backspace/Delete in one transaction", () => {

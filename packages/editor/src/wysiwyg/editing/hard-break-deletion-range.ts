@@ -58,16 +58,22 @@ export function inlineBoundaryDeletionRange(
       continue;
     }
     // 行首标签：软换行 + 行首标签 → 删到上一行行尾。
+    // 「行首」包含「行首只有开标记」的情形（`甲\n**<br>乙**` 里 `<br>` 前只有 `**`）。
     const line = doc.lineAt(from);
-    const atLineStart = doc.sliceString(line.from, from).trim().length === 0;
+    // 行首判定：剥掉容器续行前缀后，标签之前只剩行内语法（开标记）。
+    const linePrefix = continuationPrefixAt(state, line.from);
+    const contentStart = line.from + linePrefix.length;
+    const atLineStart = contentStart <= from && isOnlyInlineSyntax(index, doc, contentStart, from);
     // 标签被外层行内格式/链接包裹，且该包裹**从上一行开始**（`甲\n**<br>乙**`）：
     // 把上一行的物理换行与标签一起删掉，保留开闭标记。
     if (enclosesTag(index, from, to)) {
       const wrapper = enclosingInlineRange(index, from, to);
-      // 标签前后两侧都必须是纯语法（开标记 / 闭合标记 / 允许忽略的空白与前缀），
-      // 中间夹着正文时不能把邻近的 LF 一起吞掉（`[甲<br>乙](./x)`、`先**甲<br>乙**`）。
-      // 标签之后必须只剩语法（闭合标记/地址/空白）；中间夹正文时不得吞邻近 LF。
-      const syntaxOnly = hasOnlySyntaxAfterTag(index, doc, to, line.to);
+      // 只有标签前后都是纯语法（开标记 / 闭合标记 / 目的地 / 允许忽略的空白）时才允许
+      // 跨行合并；中间夹着正文时必须只删该次换行自身，邻行 LF 与正文一字不碰
+      // （`**甲<br>乙**` 里 `乙` 是正文）。
+      const syntaxOnly =
+        hasOnlySyntaxBeforeTag(state, index, from) &&
+        hasOnlySyntaxAfterTag(index, doc, to, line.to);
       if (syntaxOnly && wrapper && doc.lineAt(wrapper.from).number <= line.number) {
         // 只删「上一行的物理换行 + 标签」，保留标签前的开标记：
         // `甲\n**<br>乙**` → `甲**乙**`。用「上一行行尾 → 标签末尾，替换成开标记原文」
@@ -99,13 +105,18 @@ export function inlineBoundaryDeletionRange(
         continue;
       }
       const previousLine = doc.lineAt(line.from - 1);
-      // 光标落在标签自身或紧随其后（同一行内、且在行尾闭合标记之前）都算贴边。
-      const atLabelHead = head >= from && head <= line.to;
+      // Backspace：光标贴在标签之后到行尾之间。
+      // Delete：光标在上一行行尾（即软换行之前），删掉软换行与标签。
+      const atLabelHead =
+        head >= from ? head <= line.to : head >= previousLine.to && head <= previousLine.to + 1;
       if (!atLabelHead) {
         continue;
       }
-      const range = { from: previousLine.to, to, insert: "" };
-      if (isSingleEditableRange(state, range)) {
+      // 保留标签前的开标记：用「上一行行尾 → 标签末尾，替换成开标记原文」表达。
+      const wrapper = enclosingInlineRange(index, from, to);
+      const opening = wrapper ? doc.sliceString(wrapper.from, from) : "";
+      const range = { from: previousLine.to, to, insert: opening };
+      if (isSingleEditableRange(state, { from: previousLine.to, to })) {
         return range;
       }
       continue;
@@ -146,12 +157,12 @@ export function inlineBoundaryDeletionRange(
     // 下一行的容器续行前缀（如 `> ` / 列表缩进）随本次合并一起吞掉，
     // 否则会残留 `> **甲**> 乙` 这种双前缀。保留本行自己的前缀即可。
     const nextLine = doc.lineAt(line.to + 1);
-    const prefixEnd = nextLine.from + continuationPrefixAt(state, nextLine.from).length;
-    const rangeEnd = Math.min(prefixEnd, nextLine.to);
+    // 只吞掉下一行的**容器续行前缀**，绝不进入下一行的正文。
+    const prefixLength = continuationPrefixAt(state, nextLine.from).length;
+    const rangeEnd = nextLine.from + Math.min(prefixLength, nextLine.length);
     // Backspace 落在下一行内容起点（含容器续行前缀之后），Delete 落在标签前。
-    // 用整段范围判断，容器前缀不会把光标推到范围之外。
-    const atRangeHead =
-      (head >= line.to + 1 && head <= Math.max(rangeEnd, nextLine.to)) || head === from;
+    // 只删到「下一行内容起点」：下一行的正文一个字都不碰。
+    const atRangeHead = (head >= line.to + 1 && head <= rangeEnd) || head === from;
     if (atRangeHead && isSingleEditableRange(state, { from, to: rangeEnd })) {
       return { from, to: rangeEnd, insert: closing };
     }
@@ -240,6 +251,29 @@ function isOnlyEnclosingTail(
       record.fullRange.to <= line.to
     );
   });
+}
+
+/**
+ * 标签之前（同一行内、开标记之后）是否只有语法。
+ *
+ * `**甲<br>乙**` 里 `<br>` 前是正文 `甲`（位于开标记与标签之间），返回 false——
+ * 这种形状不能跨行合并，只能删该次换行自身。
+ */
+function hasOnlySyntaxBeforeTag(
+  state: EditorState,
+  index: MarkdownRangeIndex,
+  tagFrom: number,
+): boolean {
+  const doc = state.doc;
+  const line = doc.lineAt(tagFrom);
+  const prefix = continuationPrefixAt(state, line.from);
+  const start = line.from + prefix.length;
+  if (start >= tagFrom) {
+    return true;
+  }
+  // 开标记与标签之间必须没有正文。`**甲<br>**` 里 `甲` 是正文，返回 false；
+  // `**<br>乙**` 里开标记紧贴标签，返回 true。
+  return isOnlyInlineSyntax(index, doc, start, tagFrom);
 }
 
 /** 标签之后到行尾是否只有语法（闭合标记、链接地址、允许忽略的空白）。 */

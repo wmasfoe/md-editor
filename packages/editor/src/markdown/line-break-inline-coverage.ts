@@ -35,10 +35,19 @@ export function isOnlyInlineSyntax(
     if (!INLINE_FORMAT_KINDS.has(record.kind)) {
       continue;
     }
-    const start = Math.max(record.fullRange.from, from) - from;
-    const end = Math.min(record.fullRange.to, to) - from;
-    for (let position = start; position < end; position += 1) {
-      covered[position] = true;
+    // 只把该记录**语法部分**计入：开/闭标记、目的地/引用 id 等。
+    // 记录的 `contentRange` 是**内容**（正文），绝不能整段当成语法覆盖，
+    // 否则 `**甲<br>乙**` 里的正文 `乙` 会被误判为「只剩闭合标记」。
+    const content = record.contentRange;
+    for (const marker of record.markerRanges) {
+      markCovered(covered, marker.from, marker.to, from, to);
+    }
+    if (content) {
+      // 内容区之外的记录剩余部分（链接目的地、引用 id、转义）属语法。
+      markCovered(covered, record.fullRange.from, content.from, from, to);
+      markCovered(covered, content.to, record.fullRange.to, from, to);
+    } else {
+      markCovered(covered, record.fullRange.from, record.fullRange.to, from, to);
     }
   }
   for (let position = 0; position < text.length; position += 1) {
@@ -47,4 +56,19 @@ export function isOnlyInlineSyntax(
     }
   }
   return true;
+}
+
+/** 把 `[markerFrom, markerTo)` 与查询区间的交集标记为「语法已覆盖」。 */
+function markCovered(
+  covered: boolean[],
+  markerFrom: number,
+  markerTo: number,
+  from: number,
+  to: number,
+): void {
+  const start = Math.max(markerFrom, from) - from;
+  const end = Math.min(markerTo, to) - from;
+  for (let position = start; position < end; position += 1) {
+    covered[position] = true;
+  }
 }
