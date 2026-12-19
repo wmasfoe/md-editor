@@ -136,9 +136,11 @@ export function convertPunctuation(text: string, style: PunctuationStyle): strin
     }
 
     // 句末半角句点：仅当紧跟在中文后、且后面是结尾/空白/标点时转为“。”
-    // （句中的点如“例子.中国”、版本、文件名保持原样，避免破坏受保护片段）。
+    // （句中的点如“例子.中国”、版本、文件名、省略号保持原样，避免破坏受保护片段）。
     if (ch === "." && isCjk(prev)) {
-      const atEnd = next === "" || isWhitespace(next) || isPunctuationChar(next);
+      const startsEllipsisOrDotRun = next === "." || next === "…";
+      const atEnd =
+        !startsEllipsisOrDotRun && (next === "" || isWhitespace(next) || isPunctuationChar(next));
       if (atEnd) out[i] = "。";
     }
   }

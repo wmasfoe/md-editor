@@ -152,6 +152,8 @@ export function isLinkLikePosition(text: string, offset: number): boolean {
 function isProtectedToken(token: string): boolean {
   if (!token) return false;
   if (isLinkLikeToken(token)) return true;
+  // 点号开头的隐藏文件/相对路径（.gitignore、.env）同样不当作句号。
+  if (token.startsWith(".") && token.length > 1 && isWordChar(token[1])) return true;
   if (token.includes("![") || token.includes("#") || token.includes("`")) return true;
   if (hasNumericPunctuationToken(token)) return true;
   return hasLetterDotToken(token);

@@ -821,6 +821,172 @@ const HEADING_AND_CONTINUATION_CASES: Case[] = [
   },
 ];
 
+const BOUNDARY_SYMBOL_REGRESSION_CASES: Case[] = [
+  {
+    name: "冒号之后的中文括号",
+    overrides: { text: "（注意）先保存", before: "步骤如下：" },
+    expected: "（注意）先保存。",
+  },
+  {
+    name: "冒号之后的中文引号",
+    overrides: { text: "“你好”", before: "他说：" },
+    expected: "“你好”",
+  },
+  {
+    name: "冒号后保留问号引号",
+    overrides: { text: "“明天开会吗？”", before: "他问：" },
+    expected: "“明天开会吗？”",
+  },
+  {
+    name: "保留闭合括号",
+    overrides: { text: "请核对（附件）", after: "，再提交。" },
+    expected: "请核对（附件）",
+  },
+  {
+    name: "保留闭合引号",
+    overrides: { text: "“你好”", after: "，然后离开。" },
+    expected: "“你好”",
+  },
+  {
+    name: "标题引号",
+    overrides: { text: "《春日》", before: "书名：", context: "inline" },
+    expected: "《春日》",
+  },
+  {
+    name: "括号英文",
+    overrides: {
+      text: "(optional)",
+      before: "Note: ",
+      after: ", then continue.",
+      locale: "en-US",
+      context: "inline",
+    },
+    expected: "(optional)",
+  },
+  {
+    name: "英文双引",
+    overrides: {
+      text: "“Hello!”",
+      before: "She said: ",
+      after: ", then left.",
+      locale: "en-US",
+      context: "inline",
+    },
+    expected: "“Hello!”",
+  },
+  {
+    name: "引号嵌套",
+    overrides: {
+      text: "「这本书《你好》」",
+      before: "请读：",
+      after: "，然后离开。",
+      context: "inline",
+    },
+    expected: "「这本书《你好》」",
+  },
+  {
+    name: "保留问号引号",
+    overrides: { text: "“你好吗？”", before: "他说：", after: "，不等回答。" },
+    expected: "“你好吗？”",
+  },
+  {
+    name: "相邻同样句号",
+    overrides: { text: "你早。", after: "。" },
+    expected: "你早",
+  },
+  {
+    name: "相邻同样逗号",
+    overrides: { text: "，我们再走", before: "先做好，" },
+    expected: "我们再走",
+  },
+  {
+    name: "方括号与反引号",
+    overrides: {
+      text: "[docs](./readme.md)",
+      before: "说明：",
+      after: "，接着读。",
+      context: "inline",
+    },
+    expected: "[docs](./readme.md)",
+  },
+  {
+    name: "英文单引号",
+    overrides: {
+      text: "'hello'",
+      before: "Say: ",
+      after: ", please.",
+      locale: "en-US",
+      context: "inline",
+    },
+    expected: "'hello'",
+  },
+  {
+    name: "中文书名号",
+    overrides: {
+      text: "《月亮和六便士》",
+      before: "我喜欢：",
+      after: "。",
+      context: "inline",
+    },
+    expected: "《月亮和六便士》",
+  },
+  {
+    name: "行内代码符号在边界保留",
+    overrides: { text: "`npm test`", before: "说明：", after: "，接着读。", context: "inline" },
+    expected: "`npm test`",
+  },
+  {
+    name: "引号内感叹号后接逗号不被删除",
+    overrides: { text: "“太好了！”", before: "他说：", after: "，然后走了。" },
+    expected: "“太好了！”",
+  },
+  {
+    name: "未加引号的语义问号后接逗号不被删除",
+    overrides: { text: "真的吗？", after: "，不等回答。" },
+    expected: "真的吗？",
+  },
+  {
+    name: "相邻同样感叹号才去重",
+    overrides: { text: "太好了！", after: "！" },
+    expected: "太好了",
+  },
+  {
+    name: "半角全角逗号边界重复同样去重",
+    overrides: { text: "，我们再走", before: "先做好," },
+    expected: "我们再走",
+  },
+  {
+    name: "句中插入保留引号内的句号",
+    overrides: { text: "他说“北京。”", before: "我在", after: "工作。" },
+    expected: "他说“北京。”",
+  },
+  {
+    name: "句中插入保留括号内的句号",
+    overrides: { text: "（见附件。）", before: "我在", after: "工作。" },
+    expected: "（见附件。）",
+  },
+  {
+    name: "缩写结尾不因边界句号去重被截断",
+    overrides: { locale: "en-US", text: "e.g.", after: "." },
+    expected: "e.g.",
+  },
+  {
+    name: "省略号不因边界句号去重被截短",
+    overrides: { text: "等等...", after: "." },
+    expected: "等等...",
+  },
+  {
+    name: "点号开头的隐藏文件名不因边界句号去重被截断",
+    overrides: { locale: "en-US", before: "See.", text: ".gitignore" },
+    expected: ".gitignore",
+  },
+  {
+    name: "版本号结尾不因边界句号去重被破坏",
+    overrides: { locale: "en-US", text: "v1.2.", after: "." },
+    expected: "v1.2.",
+  },
+];
+
 const ALL_CASES: Case[] = [
   ...NULL_OR_BLANK_CASES,
   ...CHINESE_PROSE_CASES,
@@ -833,6 +999,7 @@ const ALL_CASES: Case[] = [
   ...CJK_SPACE_AND_MARKDOWN_CASES,
   ...CLOSED_AND_QUOTE_CASES,
   ...HEADING_AND_CONTINUATION_CASES,
+  ...BOUNDARY_SYMBOL_REGRESSION_CASES,
 ];
 
 describe("formatDictation 表驱动行为", () => {
@@ -876,6 +1043,73 @@ describe("formatDictation 幂等性", () => {
     const second = formatDictation({ ...params, text: first });
     expect(first).toBe(" hello ");
     expect(second).toBe(first);
+  });
+});
+
+describe("formatDictation 成对符号保真", () => {
+  const wrappers: ReadonlyArray<readonly [string, string]> = [
+    ["（", "）"],
+    ["(", ")"],
+    ["“", "”"],
+    ["'", "'"],
+    ['"', '"'],
+    ["「", "」"],
+    ["『", "』"],
+    ["《", "》"],
+    ["[", "]"],
+    ["{", "}"],
+    ["`", "`"],
+    ["**", "**"],
+    ["~~", "~~"],
+    ["【", "】"],
+    ["‘", "’"],
+  ];
+  const localeMatrix = [
+    {
+      locale: "zh-CN",
+      inners: ["普通内容", "真的吗？", "太好了！"],
+      boundaries: [
+        { before: "", after: "" },
+        { before: "步骤如下：", after: "" },
+        { before: "先做好，", after: "" },
+        { before: "", after: "，再提交。" },
+        { before: "", after: "。结束" },
+        { before: "步骤如下：", after: "，再提交。" },
+      ],
+    },
+    {
+      locale: "en-US",
+      inners: ["plain text", "really?", "great!"],
+      boundaries: [
+        { before: "", after: "" },
+        { before: "Steps: ", after: "" },
+        { before: "First, ", after: "" },
+        { before: "", after: ", then continue." },
+        { before: "", after: ". Done" },
+        { before: "Steps: ", after: ", then continue." },
+      ],
+    },
+  ];
+
+  it("15 组外层符号 × 6 种前后标点 × 3 种内文 × 中英 = 540 组合原样保留", () => {
+    const failures: string[] = [];
+    let total = 0;
+    for (const { locale, inners, boundaries } of localeMatrix) {
+      for (const [open, close] of wrappers) {
+        for (const inner of inners) {
+          const wrapped = `${open}${inner}${close}`;
+          for (const { before, after } of boundaries) {
+            total += 1;
+            const result = formatDictation({ ...BASE, locale, before, after, text: wrapped });
+            if (result !== wrapped) {
+              failures.push(`${locale} ${wrapped} [${before}|${after}] => ${result}`);
+            }
+          }
+        }
+      }
+    }
+    expect(total).toBe(540);
+    expect(failures).toEqual([]);
   });
 });
 

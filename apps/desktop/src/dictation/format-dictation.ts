@@ -22,6 +22,7 @@ import {
   isAsciiLetter,
   isCjk,
   isLinkLikePosition,
+  isProtectedPosition,
   isPunctuationChar,
   isWhitespace,
   isWordChar,
@@ -137,40 +138,62 @@ function normalizeSpacesAroundCjkPunctuation(text: string): string {
 }
 
 /**
- * 标点与相邻原文重复时只调整插入片段：
- * - `before` 已以可衔接标点结尾且片段以标点开头 → 去掉片段开头的标点；
- * - `after` 已以可衔接标点开头且片段以标点结尾 → 去掉片段结尾的标点。
- * 引号/括号不参与去重：`before` 的 “ 与 `after` 的 ” 不是重复标点。
+ * 边界去重只处理“同一句读符号”的重复，不碰引号/括弧/书名号/反引号与 Markdown 结构。
+ * 半角→全角仅用于宽度归一比较；“.” 不映射为 “。”，避免误删独立的文件/数字字号开头。
+ */
+const DUPLICATE_PUNCTUATION_KEY: Record<string, string> = {
+  ",": "，",
+  ";": "；",
+  ":": "：",
+  "!": "！",
+  "?": "？",
+};
+
+function isDuplicateBoundaryPunctuation(left: string, right: string): boolean {
+  if (!JOIN_PUNCTUATION.has(left) || !JOIN_PUNCTUATION.has(right)) return false;
+  return (DUPLICATE_PUNCTUATION_KEY[left] ?? left) === (DUPLICATE_PUNCTUATION_KEY[right] ?? right);
+}
+
+/**
+ * 标点与相邻原文重复时只调整插入片段，并且只看片段最外侧的字面字符：
+ * - `before` 末尾与片段开头是同一个句读符号 → 去掉片段开头的重复符号；
+ * - `after` 开头与片段末尾是同一个句读符号 → 去掉片段末尾的重复符号。
+ * 引号/括号/书名号/反引号以及引号内的 ? ! 不算重复标点，一律保留。
  */
 function stripBoundaryDuplicates(core: string, before: string, after: string): string {
   let result = core;
   const prev = before.trimEnd().slice(-1);
   const next = after.trimStart()[0] ?? "";
 
-  if (prev && JOIN_PUNCTUATION.has(prev) && isPunctuationChar(result[0] ?? "")) {
+  if (
+    prev &&
+    result &&
+    isDuplicateBoundaryPunctuation(prev, result[0]) &&
+    !isProtectedPosition(result, 0)
+  ) {
     result = result.slice(1).trimStart();
   }
   if (!result) return result;
 
-  const lastIndex = lastSignificantIndex(result);
-  const lastChar = lastIndex >= 0 ? result[lastIndex] : "";
-  if (next && JOIN_PUNCTUATION.has(next) && isPunctuationChar(lastChar)) {
-    result = (result.slice(0, lastIndex) + result.slice(lastIndex + 1)).trimEnd();
+  const lastIndex = result.length - 1;
+  const last = result.slice(-1);
+  const trailingProtected = result.endsWith("..") || isProtectedPosition(result, lastIndex);
+  if (next && last && !trailingProtected && isDuplicateBoundaryPunctuation(next, last)) {
+    result = result.slice(0, -1).trimEnd();
   }
   return result;
 }
 
 /**
  * 句中插入：模型自带的句末标点（“北京。”插到“我在|工作。”之间）会让句子断开，
- * 只去掉本片段末尾的句末标点；`after` 以标点/引号开头时不需要处理。
+ * 只去掉本片段字面末尾的句末标点；若末尾是引号/括号等闭合符，不删除其内部标点。
  */
 function stripTrailingTerminalForContinuation(core: string, after: string): string {
   const next = after.trimStart()[0] ?? "";
   if (!next || isPunctuationChar(next)) return core;
-  const lastIndex = lastSignificantIndex(core);
-  if (lastIndex < 0) return core;
-  if (!TERMINAL_PUNCTUATION.has(core[lastIndex])) return core;
-  return (core.slice(0, lastIndex) + core.slice(lastIndex + 1)).trimEnd();
+  const last = core.slice(-1);
+  if (!TERMINAL_PUNCTUATION.has(last)) return core;
+  return core.slice(0, -1).trimEnd();
 }
 
 /** 标题里的模型句点可以去掉；问号、感叹号以及缩写（e.g.）/版本号里的句点保留。 */
