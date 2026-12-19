@@ -17,6 +17,7 @@ import { wysiwygChangeProtection } from "../../src/wysiwyg/state/change-protecti
 import {
   continueMarkdownMarkup,
   deleteMarkdownMarkupBackward,
+  handleContinuationLineEnter,
   indentMarkdownList,
   insertListContinuationFallback,
   outdentMarkdownList,
@@ -81,6 +82,37 @@ function runCommand(state: EditorState, command: StateCommand): CommandResult {
     },
   });
   return { handled, state: nextState, transactionCount, userEvents };
+}
+
+interface ContinuationResult {
+  readonly handled: boolean;
+  readonly state: EditorState;
+  readonly transactionCount: number;
+}
+
+function runContinuationEnter(state: EditorState): ContinuationResult {
+  let nextState = state;
+  let transactionCount = 0;
+  const view = {
+    get state() {
+      return state;
+    },
+    dispatch(transaction: Transaction) {
+      transactionCount += 1;
+      nextState = transaction.state;
+    },
+  } as unknown as EditorView;
+  const handled = handleContinuationLineEnter(view);
+  return { handled, state: nextState, transactionCount };
+}
+
+function typeAtCursor(state: EditorState, text: string): EditorState {
+  const head = state.selection.main.head;
+  return state.update({
+    changes: { from: head, insert: text },
+    selection: EditorSelection.cursor(head + text.length),
+    userEvent: "input.type",
+  }).state;
 }
 
 describe("renderer-owned Markdown structured commands", () => {
@@ -463,5 +495,139 @@ describe("renderer-owned Markdown structured commands", () => {
       expect(result.handled).toBe(false);
       expect(result.doc).toBe(doc);
     });
+  });
+});
+
+describe("普通 Enter 在列表/任务/引用续行上的标准续行前缀", () => {
+  it.each([
+    ["ul hard break lazy", "- 头甲\\\n乙", "- 头甲\\\n乙\n  "],
+    ["ul soft lazy", "- 头甲\n乙丁", "- 头甲\n乙丁\n  "],
+    ["ul double-space hard break", "- 头甲  \n乙", "- 头甲  \n乙\n  "],
+    ["ul hard break explicit", "- 头甲\\\n  乙丁", "- 头甲\\\n  乙丁\n  "],
+    ["ol hard break lazy", "10. 头甲\\\n乙", "10. 头甲\\\n乙\n    "],
+    ["ol explicit", "10. 头甲\\\n    乙丁", "10. 头甲\\\n    乙丁\n    "],
+    ["task hard break lazy", "- [x] 头甲\\\n乙", "- [x] 头甲\\\n乙\n  "],
+    ["task explicit", "- [x] 头甲\\\n  乙丁戊", "- [x] 头甲\\\n  乙丁戊\n  "],
+    ["quote hard break lazy", "> 头甲\\\n乙", "> 头甲\\\n乙\n> "],
+    ["quote soft lazy", "> 头甲\n乙丁", "> 头甲\n乙丁\n> "],
+    ["nested quote lazy", "> > 头甲\\\n乙", "> > 头甲\\\n乙\n> > "],
+    ["nested quote explicit", "> > 头甲\\\n> > 乙丁", "> > 头甲\\\n> > 乙丁\n> > "],
+    ["quote list lazy", "> - 头甲\\\n乙丁", "> - 头甲\\\n乙丁\n>   "],
+    ["quote list explicit", "> - 头甲\\\n>   乙丁", "> - 头甲\\\n>   乙丁\n>   "],
+    ["nested list lazy", "- 春\n  - 头甲\\\n乙丁戊己庚", "- 春\n  - 头甲\\\n乙丁戊己庚\n    "],
+    ["nested list explicit", "- 春\n  - 头甲\\\n    乙丁", "- 春\n  - 头甲\\\n    乙丁\n    "],
+  ])("%s：行尾 Enter 补标准前缀并在新行继续输入", (_name, doc, expectedAfter) => {
+    const result = runContinuationEnter(createState(doc, EditorSelection.cursor(doc.length)));
+    expect(result).toMatchObject({ handled: true, transactionCount: 1 });
+    expect(result.state.doc.toString()).toBe(expectedAfter);
+    expect(result.state.selection.main.head).toBe(expectedAfter.length);
+    const typed = typeAtCursor(result.state, "丙");
+    expect(typed.doc.toString()).toBe(`${expectedAfter}丙`);
+    expect(typed.selection.main.head).toBe(expectedAfter.length + 1);
+  });
+
+  it("保留原有硬换行/空白与前文并精确在真实光标处拆行", () => {
+    const listDoc = "- 甲\\\n乙丁丙";
+    const listLineFrom = listDoc.indexOf("乙");
+    const middle = runContinuationEnter(
+      createState(listDoc, EditorSelection.cursor(listLineFrom + 1)),
+    );
+    expect(middle.handled).toBe(true);
+    expect(middle.state.doc.toString()).toBe("- 甲\\\n乙\n  丁丙");
+    expect(middle.state.selection.main.head).toBe(middle.state.doc.toString().indexOf("丁丙"));
+    expect(typeAtCursor(middle.state, "中").doc.toString()).toBe("- 甲\\\n乙\n  中丁丙");
+
+    const quoteDoc = "> > 甲\\\n乙丁丙";
+    const quoteLineFrom = quoteDoc.indexOf("乙");
+    const quoteMiddle = runContinuationEnter(
+      createState(quoteDoc, EditorSelection.cursor(quoteLineFrom + 1)),
+    );
+    expect(quoteMiddle.state.doc.toString()).toBe("> > 甲\\\n乙\n> > 丁丙");
+    expect(typeAtCursor(quoteMiddle.state, "中").doc.toString()).toBe("> > 甲\\\n乙\n> > 中丁丙");
+
+    const deepDoc = "> - 甲\\\n>   乙丁丙";
+    const deepLineFrom = deepDoc.indexOf("乙");
+    const deepMiddle = runContinuationEnter(
+      createState(deepDoc, EditorSelection.cursor(deepLineFrom + 1)),
+    );
+    expect(deepMiddle.state.doc.toString()).toBe("> - 甲\\\n>   乙\n>   丁丙");
+    expect(typeAtCursor(deepMiddle.state, "中").doc.toString()).toBe(
+      "> - 甲\\\n>   乙\n>   中丁丙",
+    );
+  });
+
+  it("行首选区/替换选区在真实选区处拆行并补标准前缀", () => {
+    const explicitStartDoc = "- 甲\\\n  乙丁丙";
+    const explicitStart = runContinuationEnter(
+      createState(explicitStartDoc, EditorSelection.cursor(explicitStartDoc.indexOf("乙"))),
+    );
+    expect(explicitStart.state.doc.toString()).toBe("- 甲\\\n  \n  乙丁丙");
+    expect(typeAtCursor(explicitStart.state, "中").doc.toString()).toBe("- 甲\\\n  \n  中乙丁丙");
+
+    const lazyStartDoc = "- 甲\\\n乙丁丙";
+    const lazyStart = runContinuationEnter(
+      createState(lazyStartDoc, EditorSelection.cursor(lazyStartDoc.indexOf("乙"))),
+    );
+    expect(lazyStart.state.doc.toString()).toBe("- 甲\\\n\n  乙丁丙");
+    expect(typeAtCursor(lazyStart.state, "中").doc.toString()).toBe("- 甲\\\n\n  中乙丁丙");
+
+    const replaceDoc = "- 甲\\\n乙丁丙";
+    const replaceAt = replaceDoc.indexOf("丁");
+    const replaced = runContinuationEnter(
+      createState(replaceDoc, EditorSelection.range(replaceAt, replaceAt + 1)),
+    );
+    expect(replaced.state.doc.toString()).toBe("- 甲\\\n乙\n  丙");
+    expect(typeAtCursor(replaced.state, "中").doc.toString()).toBe("- 甲\\\n乙\n  中丙");
+
+    const reverseDoc = "> > 甲\\\n> > 乙丁丙";
+    const reverseAt = reverseDoc.indexOf("丁");
+    const reversed = runContinuationEnter(
+      createState(reverseDoc, EditorSelection.single(reverseAt + 1, reverseAt)),
+    );
+    expect(reversed.state.doc.toString()).toBe("> > 甲\\\n> > 乙\n> > 丙");
+    expect(typeAtCursor(reversed.state, "中").doc.toString()).toBe("> > 甲\\\n> > 乙\n> > 中丙");
+  });
+
+  it("撤销精确恢复原始文档与选区，且不产生多余事务", () => {
+    const doc = "- 头甲\\\n乙丁";
+    const original = createState(doc, EditorSelection.cursor(doc.length));
+    const entered = runContinuationEnter(original);
+    expect(entered.state.doc.toString()).toBe("- 头甲\\\n乙丁\n  ");
+    const undone = runCommand(entered.state, undo);
+    expect(undone).toMatchObject({ handled: true, transactionCount: 1 });
+    expect(undone.state.doc.toString()).toBe(doc);
+    expect(undone.state.selection.main.head).toBe(doc.length);
+
+    const selectionDoc = "- 甲\\\n乙丁丙";
+    const selectionAt = selectionDoc.indexOf("丁");
+    const selectionSelection = EditorSelection.range(selectionAt, selectionAt + 1);
+    const selectionOriginal = createState(selectionDoc, selectionSelection);
+    const selectionEntered = runContinuationEnter(selectionOriginal);
+    expect(selectionEntered.state.doc.toString()).toBe("- 甲\\\n乙\n  丙");
+    const selectionUndone = runCommand(selectionEntered.state, undo);
+    expect(selectionUndone.state.doc.toString()).toBe(selectionDoc);
+    expect(selectionUndone.state.selection.ranges).toHaveLength(1);
+    expect(selectionUndone.state.selection.main.from).toBe(selectionAt);
+    expect(selectionUndone.state.selection.main.to).toBe(selectionAt + 1);
+  });
+
+  it.each([
+    ["first-line ul", "- 头甲"],
+    ["first-line ordered", "10. 头甲"],
+    ["first-line task", "- [x] 头甲"],
+    ["first-line quote", "> 头甲"],
+    ["first-line nested quote", "> > 头甲"],
+    ["first-line quote list", "> - 头甲"],
+    ["empty list marker line", "- 头甲\n- "],
+    ["empty quote marker line", "> 头甲\n> "],
+    ["quoted list exit empty quote line", "> - 甲\n>\n> "],
+    ["inner list marker line", "- 春\n  - 头甲"],
+    ["ordinary paragraph line", "甲\n乙"],
+  ])("%s 不接管，保留既定首行续项/空标记退出路径", (_name, doc) => {
+    const state = createState(doc, EditorSelection.cursor(doc.length));
+    const result = runContinuationEnter(state);
+    expect(result.handled).toBe(false);
+    expect(result.transactionCount).toBe(0);
+    expect(result.state).toBe(state);
   });
 });

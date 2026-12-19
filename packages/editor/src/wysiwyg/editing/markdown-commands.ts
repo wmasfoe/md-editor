@@ -79,6 +79,9 @@ export function createMarkdownStructuredCommandExtensions() {
           if (isListContinuationCandidate(view)) {
             return insertListContinuationFallback(view);
           }
+          if (handleContinuationLineEnter(view)) {
+            return true;
+          }
           if (isBlockquoteCandidate(view)) {
             return handleBlockquoteEnter(view);
           }
@@ -325,6 +328,165 @@ function dispatchContainerExit(
     }),
   );
   return true;
+}
+
+/**
+ * 非首行列表/任务/引用续行的确定性 Enter 处理。
+ *
+ * 续行（lazy continuation 或带缩进的显式续行）的列表 marker 位于更早的物理行，
+ * 现有 selectedListTargetOnLine 只认当前行 marker，导致落入官方
+ * insertNewlineContinueMarkup 后截断当前行内容。这里按 range-index 实际所属容器
+ * 校验当前物理行：
+ * - 仅当列表项 marker 位于更早物理行时接管（显式 marker 首行仍走既有续项/退出）；
+ * - 非空续行绝不删除正文，始终在真实光标/单行选区处插入换行与标准续行前缀；
+ * - 引用每层补 `> `；列表按所属项宽度缩进（task 仅按列表 marker 宽度，不计 checkbox；
+ *   嵌套列表累计外层缩进；引用内列表保留完整引用层前缀）。
+ *
+ * 纯 lazy 引用续行（当前行没有显式 `> ` 前缀）由所属引用层数补全每层 `> `；
+ * 首行显式引用与真实空标记行的续项/退出仍交由既有 handleBlockquoteEnter 处理。
+ */
+const LIST_CONTINUATION_RECORD_KINDS: ReadonlySet<string> = new Set([
+  "list-item-unordered",
+  "list-item-ordered",
+]);
+const NON_CONTINUATION_BLOCK_RECORD_KINDS: ReadonlySet<string> = new Set([
+  "frontmatter",
+  "deferred-code",
+  "deferred-table",
+  "table",
+  "html",
+  "mdx-jsx",
+]);
+
+interface ListContinuationOwner {
+  readonly marker: SourceRange;
+  readonly markerLine: Line;
+  readonly recordFrom: number;
+}
+
+function recordsOnLine(state: EditorState, line: Line): readonly MarkdownRangeRecord[] {
+  return state.field(markdownRangeIndexField).overlapping(line.from, line.to);
+}
+
+function innermostListContinuationOwner(
+  state: EditorState,
+  line: Line,
+  records: readonly MarkdownRangeRecord[],
+): ListContinuationOwner | null {
+  const doc = state.doc;
+  let best: ListContinuationOwner | null = null;
+  for (const record of records) {
+    if (!LIST_CONTINUATION_RECORD_KINDS.has(record.kind)) {
+      continue;
+    }
+    const markerLineFrom = doc.lineAt(record.fullRange.from).from;
+    const marker = record.markerRanges.find(
+      (candidate) => doc.lineAt(candidate.from).from === markerLineFrom,
+    );
+    if (!marker) {
+      continue;
+    }
+    if (best === null || record.fullRange.from > best.recordFrom) {
+      best = { marker, markerLine: doc.lineAt(marker.from), recordFrom: record.fullRange.from };
+    }
+  }
+  return best;
+}
+
+function listContinuationPrefix(
+  state: EditorState,
+  owner: ListContinuationOwner,
+  quoteRecords: readonly MarkdownRangeRecord[],
+): string {
+  const wrappingQuoteDepth = quoteRecords.filter((record) =>
+    record.markerRanges.some((marker) => marker.from < owner.marker.from),
+  ).length;
+  const beforeMarker = state.sliceDoc(owner.markerLine.from, owner.marker.from);
+  const lineQuotePrefix = parseQuoteLinePrefix(beforeMarker);
+  const indentInsideQuote = beforeMarker.slice(lineQuotePrefix?.prefix.length ?? 0);
+  const markerText = state.sliceDoc(owner.marker.from, owner.marker.to);
+  const afterMarker = state.sliceDoc(owner.marker.to, owner.markerLine.to);
+  const separator = /^[ \t]*/u.exec(afterMarker)?.[0] ?? "";
+  const indentWidth = indentInsideQuote.length + markerText.length + separator.length;
+  return `${"> ".repeat(wrappingQuoteDepth)}${" ".repeat(indentWidth)}`;
+}
+
+function quoteContinuationPrefix(
+  state: EditorState,
+  line: Line,
+  quoteRecords: readonly MarkdownRangeRecord[],
+): string | null {
+  if (quoteRecords.length === 0) {
+    return null;
+  }
+  // 当前行不是任何引用容器的后续物理行时（首行显式引用），交回既有 quote handler。
+  const isContinuationLine = quoteRecords.some(
+    (record) => state.doc.lineAt(record.fullRange.from).from < line.from,
+  );
+  if (!isContinuationLine) {
+    return null;
+  }
+  return "> ".repeat(quoteRecords.length);
+}
+
+function dispatchContinuationLineEnter(
+  target: { readonly state: EditorState; readonly dispatch: EditorView["dispatch"] },
+  range: { readonly from: number; readonly to: number },
+  prefix: string,
+): boolean {
+  const { state, dispatch } = target;
+  const insert = `\n${prefix}`;
+  dispatch(
+    state.update({
+      changes: { from: range.from, to: range.to, insert },
+      selection: EditorSelection.cursor(range.from + insert.length),
+      scrollIntoView: true,
+      userEvent: "input.insertLine",
+      annotations: [authorizeWysiwygProtectedChange.of(true), isolateHistory.of("full")],
+    }),
+  );
+  return true;
+}
+
+/** 普通 Enter 在非首行列表/任务/引用续行上的确定性拆行（不删除任何正文）。 */
+export function handleContinuationLineEnter(view: EditorView): boolean {
+  const { state } = view;
+  if (state.selection.ranges.length !== 1) {
+    return false;
+  }
+  const range = state.selection.main;
+  const doc = state.doc;
+  const line = doc.lineAt(range.from);
+  if (doc.lineAt(range.to).number !== line.number) {
+    return false;
+  }
+  const records = recordsOnLine(state, line);
+  if (records.some((record) => NON_CONTINUATION_BLOCK_RECORD_KINDS.has(record.kind))) {
+    return false;
+  }
+  // 真实空标记行（引用前缀后无正文，例如退出列表后留下的 `> `）必须走既有
+  // 容器退出路径，不能被当作非首行续行补前缀。
+  const explicitQuote = parseQuoteLinePrefix(line.text);
+  if (explicitQuote && explicitQuote.content.trim().length === 0) {
+    return false;
+  }
+  const quoteRecords = records.filter((record) => record.kind === "quote");
+  const owner = innermostListContinuationOwner(state, line, records);
+  if (owner) {
+    if (owner.markerLine.from === line.from) {
+      return false;
+    }
+    return dispatchContinuationLineEnter(
+      view,
+      range,
+      listContinuationPrefix(state, owner, quoteRecords),
+    );
+  }
+  const quotePrefix = quoteContinuationPrefix(state, line, quoteRecords);
+  if (quotePrefix === null) {
+    return false;
+  }
+  return dispatchContinuationLineEnter(view, range, quotePrefix);
 }
 
 /**
