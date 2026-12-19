@@ -1,6 +1,6 @@
 import { createHeadingSlugAllocator, slugifyHeading } from "@md-editor/shared";
 import { isLineBreakHtmlTag } from "@md-editor/shared/internals";
-import { Marked, Tokenizer, type MarkedExtension, type Token, type Tokens } from "marked";
+import { Marked, Lexer, Tokenizer, type MarkedExtension, type Token, type Tokens } from "marked";
 import markedCjkFriendly from "marked-cjk-friendly";
 import type {
   BlockToken,
@@ -191,6 +191,40 @@ function createMarkedLexer(): Marked {
 }
 
 const markedLexer = createMarkedLexer();
+
+/** 行尾是否为真实 CommonMark 硬换行：奇数个反斜杠，或两个及以上空格。 */
+function hasHardBreakAtEnd(text: string): boolean {
+  let backslashes = 0;
+  for (let i = text.length - 1; i >= 0 && text[i] === "\\"; i -= 1) backslashes += 1;
+  return backslashes % 2 === 1 || / {2,}$/.test(text);
+}
+
+/**
+ * marked 在列表项等非顶层块上下文里，会把「行尾硬换行 + 独占一行的 `<br>`」拆成
+ * text/paragraph（行尾换行只补进 raw、没进 .text）+ html 块，导致行尾硬换行标记失效。
+ * 仅在真实硬换行与合法 br 标签都成立时，用现有行内 lexer 重新解析这两行；
+ * 其余情况（字面反斜杠、软换行、非 br 的 HTML）一律返回 null 保持原义。
+ */
+function relexHardBreakBeforeLineBreakTag(
+  rawText: string,
+  text: string,
+  next: Token | undefined,
+): Token[] | null {
+  if (!next || next.type !== "html") return null;
+  const tag = (next as Tokens.HTML).raw.trim();
+  if (!isLineBreakHtmlTag(tag)) return null;
+  if (rawText !== `${text}\n` || !hasHardBreakAtEnd(text)) return null;
+  return Lexer.lexInline(`${rawText}${tag}`, markedLexer.defaults);
+}
+
+/**
+ * blockquote 的 raw 中若出现未带 `>` 的惰性行、且整行恰好是合法 `<br>` 标签，
+ * 说明 marked 把一个不应惰性续行的独立标签行吞进了引用；此时其内部列表项的
+ * text + html 拆分不是「项内硬换行 + 独立 br」场景，不能套用上面的合并。
+ */
+function hasLazyLineBreakTagLine(raw: string): boolean {
+  return raw.split("\n").some((line) => !/^ {0,3}>/.test(line) && isLineBreakHtmlTag(line.trim()));
+}
 
 /**
  * Converts Marked inline tokens to StaticToken[]
@@ -415,10 +449,12 @@ function convertListItemTokens(
    * 于是 `# A` + `- # A` 产出两个相同的 `id="a"`（实测）。
    */
   allocateSlug: (source: string) => string = createHeadingSlugAllocator(),
+  allowLineBreakTagRepair = true,
 ): StaticToken[] {
   const result: StaticToken[] = [];
 
-  for (const t of tokens) {
+  for (let i = 0; i < tokens.length; i += 1) {
+    const t = tokens[i] as Token;
     // 1. 任务列表复选框标记符：已由 ListItemToken 的 task/checked 属性全权托管，此处跳过以避免被降级为额外段落文本
     if (t.type === "checkbox") {
       continue;
@@ -430,6 +466,14 @@ function convertListItemTokens(
     // 3. 紧凑列表文本行：marked 在紧凑模式下会将行内标记包装于 Tokens.Text 中
     if (t.type === "text") {
       const txt = t as Tokens.Text;
+      const repaired = allowLineBreakTagRepair
+        ? relexHardBreakBeforeLineBreakTag(txt.raw, txt.text, tokens[i + 1])
+        : null;
+      if (repaired) {
+        result.push(...(convertInlineTokens(repaired) ?? []));
+        i += 1;
+        continue;
+      }
       const inlines = convertInlineTokens(txt.tokens);
       if (inlines && inlines.length > 0) {
         result.push(...inlines);
@@ -442,8 +486,25 @@ function convertListItemTokens(
       }
       continue;
     }
-    // 4. 其他块级节点（如 paragraph, list, code, blockquote, table 等）走常规块转换
-    const blocks = convertBlockTokens([t], allocateSlug);
+    // 4. 宽松列表的段内硬换行 + 独立 `<br>` 行同样被拆成 paragraph + html 块（\n仅补进 raw）
+    if (t.type === "paragraph") {
+      const para = t as Tokens.Paragraph;
+      const repaired = allowLineBreakTagRepair
+        ? relexHardBreakBeforeLineBreakTag(para.raw, para.text, tokens[i + 1])
+        : null;
+      if (repaired) {
+        result.push({
+          type: "paragraph",
+          raw: para.raw,
+          text: para.text,
+          tokens: convertInlineTokens(repaired),
+        });
+        i += 1;
+        continue;
+      }
+    }
+    // 5. 其他块级节点（如 paragraph, list, code, blockquote, table 等）走常规块转换
+    const blocks = convertBlockTokens([t], allocateSlug, allowLineBreakTagRepair);
     // 若当前列表项为紧凑模式且块仅为单个普通段落，将其展开为纯内联 token，防止在 <li> 中产生多余 <p> 标签引发换行和边距
     if (!loose && blocks.length === 1 && blocks[0].type === "paragraph") {
       const p = blocks[0];
@@ -470,6 +531,7 @@ function convertListItemTokens(
 function convertBlockTokens(
   tokens: Token[],
   allocateSlug: (source: string) => string = createHeadingSlugAllocator(),
+  allowLineBreakTagRepair = true,
 ): BlockToken[] {
   const result: BlockToken[] = [];
 
@@ -527,14 +589,20 @@ function convertBlockTokens(
             calloutType: rawType,
             title,
             bodyText,
-            tokens: convertBlockTokens(innerTokens, allocateSlug),
+            tokens: convertBlockTokens(innerTokens, allocateSlug, allowLineBreakTagRepair),
           });
         } else {
           result.push({
             type: "blockquote",
             raw: bq.raw,
             text: bq.text,
-            tokens: bq.tokens ? convertBlockTokens(bq.tokens, allocateSlug) : undefined,
+            tokens: bq.tokens
+              ? convertBlockTokens(
+                  bq.tokens,
+                  allocateSlug,
+                  allowLineBreakTagRepair && !hasLazyLineBreakTagLine(bq.raw),
+                )
+              : undefined,
           });
         }
         break;
@@ -553,7 +621,9 @@ function convertBlockTokens(
           calloutType: dc.directiveType,
           title,
           bodyText: dc.body,
-          tokens: dc.tokens ? convertBlockTokens(dc.tokens, allocateSlug) : undefined,
+          tokens: dc.tokens
+            ? convertBlockTokens(dc.tokens, allocateSlug, allowLineBreakTagRepair)
+            : undefined,
         });
         break;
       }
@@ -598,7 +668,7 @@ function convertBlockTokens(
           loose: item.loose,
           text: item.text,
           tokens: item.tokens
-            ? convertListItemTokens(item.tokens, item.loose, allocateSlug)
+            ? convertListItemTokens(item.tokens, item.loose, allocateSlug, allowLineBreakTagRepair)
             : undefined,
         }));
         result.push({

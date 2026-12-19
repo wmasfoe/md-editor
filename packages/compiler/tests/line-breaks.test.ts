@@ -492,3 +492,44 @@ describe("硬换行后下一行行首空白（CommonMark 6.7 示例 636/637）",
     ]);
   });
 });
+
+describe("列表项内硬换行后独立 br 标签行（marked 拆成 text/paragraph + html 块）", () => {
+  it.each([
+    ["反斜杠硬换行", "- 甲\\\n  <br>"],
+    ["两空格硬换行", "- 甲  \n  <br>"],
+    ["大写自闭合标签", "- 甲\\\n  <BR />"],
+    ["有序列表", "10. 甲\\\n    <br>"],
+    ["任务列表", "- [x] 甲\\\n  <br>"],
+  ])("%s：行尾硬换行与标签各自成为 br", (_name, markdown) => {
+    expect(render(markdown)).toContain("甲<br />\n<br />\n");
+    expect(collectBrTokens(compileToTokens(markdown).tokens)).toHaveLength(2);
+  });
+
+  it("引用内列表与嵌套列表同样修复", () => {
+    expect(render("> - 甲\\\n>   <br>")).toBe(
+      "<blockquote>\n<ul>\n<li>甲<br />\n<br />\n</li>\n</ul>\n</blockquote>\n",
+    );
+    expect(render("- 父\n  - 甲\\\n    <br>")).toBe(
+      "<ul>\n<li>父<ul>\n<li>甲<br />\n<br />\n</li>\n</ul>\n</li>\n</ul>\n",
+    );
+  });
+
+  it("宽松列表项同样修复", () => {
+    expect(render("- 甲\\\n  <br>\n\n- 乙")).toBe(
+      "<ul>\n<li><p>甲<br />\n<br />\n</p>\n</li>\n<li><p>乙</p>\n</li>\n</ul>\n",
+    );
+  });
+
+  it("无硬换行、软换行、字面反斜杠与块外独立标签保持原义", () => {
+    // 惰性独立标签在块外：原字面反斜杠保留，标签是块外 HTML
+    expect(render("- 甲\\\n<br>")).toBe("<ul>\n<li>甲\\</li>\n</ul>\n<br />\n");
+    expect(render("- 甲  \n<br>")).toBe("<ul>\n<li>甲</li>\n</ul>\n<br />\n");
+    // 引用内惰性吞入的独立标签不套用修复
+    expect(render("> - 甲\\\n  <br>")).toBe(
+      "<blockquote>\n<ul>\n<li>甲\\<br />\n</li>\n</ul>\n</blockquote>\n",
+    );
+    // 非 br 的 HTML 标签、单空格软换行不产生额外 br
+    expect(render("- 甲\\\n  <span>")).toBe("<ul>\n<li>甲\\<span></li>\n</ul>\n");
+    expect(render("- 甲 \n  <br>")).toBe("<ul>\n<li>甲 <br />\n</li>\n</ul>\n");
+  });
+});
