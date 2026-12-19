@@ -463,7 +463,18 @@ function scanLines(markdown: string, targetLineStarts: ReadonlySet<number>): Map
     if (listStack.length > 0) {
       const top = listStack[listStack.length - 1];
       if (indent < top.contentIndent) {
+        // A fence line may legally interrupt a list item's paragraph when it
+        // opens inside any still-applicable outer container (or at root),
+        // measured relative to that container's content indent.
+        const fenceOpening = parseFenceOpening(rest);
+        const opensOuterFence =
+          fenceOpening !== null &&
+          (indent <= 3 ||
+            listStack.some(
+              (frame) => indent >= frame.contentIndent && indent - frame.contentIndent <= 3,
+            ));
         const lazyContinuation =
+          !opensOuterFence &&
           top.paragraphActive &&
           !top.blankSinceContent &&
           listMarker === null &&

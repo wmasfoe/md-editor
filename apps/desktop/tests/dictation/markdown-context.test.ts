@@ -352,3 +352,32 @@ describe("classifyDictationContext relative fences inside list/quote containers"
     expect(classifyDictationContext(markdown, after, after + 3)).toBe("prose");
   });
 });
+
+describe("classifyDictationContext fence interruption of list lazy continuation", () => {
+  const fixtures: ReadonlyArray<
+    readonly [string, string, string, "prose" | "heading" | "code" | "inline"]
+  > = [
+    ["back to root", "- 项目\n```js\nconst a = 1;\n```\n", "const a", "code"],
+    ["leave child", "- 项目\n  - 子项\n  ```js\n  const a = 1;\n  ```\n", "const a", "code"],
+    ["two-level exits", "- 项目\n    - 子项\n```js\nconst a = 1;\n```\n", "const a", "code"],
+    ["exit root restored", "- 项目\n```js\nconst a = 1;\n```\n普通段落\n", "普通段落", "prose"],
+    [
+      "deep parent",
+      "- 项目\n    - 子项\n        - 更多\n    ```js\n    const a = 1;\n    ```\n",
+      "const a",
+      "code",
+    ],
+    ["root tilde", "2. 项目\n~~~\n代码内容\n~~~", "代码内容", "code"],
+    ["ordinary lazy continuation", "- 项目\n普通延续", "普通延续", "inline"],
+  ];
+
+  for (const [name, markdown, phrase, expected] of fixtures) {
+    it(`classifies ${name}`, () => {
+      const from = markdown.indexOf(phrase);
+      expect(from).toBeGreaterThanOrEqual(0);
+      expect(classifyDictationContext(markdown, from, from + phrase.length)).toBe(expected);
+      const middle = from + Math.floor(phrase.length / 2);
+      expect(classifyDictationContext(markdown, middle, middle)).toBe(expected);
+    });
+  }
+});

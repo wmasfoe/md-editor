@@ -63,7 +63,7 @@ const CJK_NUMERAL_CHARS = new Set("零一二三四五六七八九十百千万亿
 
 /** 数字后紧邻这些量词/单位时视为数字+单位/复合时间结构内部，不在中间插标点。 */
 const CJK_NUMERIC_UNIT_CHARS = new Set(
-  "个元块角分秒天年月日岁次米克斤升吨寸尺厘毫公千小万亿时点时刻折层辆章节期号名人位台件本张条只瓶杯页行级度倍周",
+  "个元块角分秒天年月日岁次米克斤升吨寸尺厘毫公千小万亿时点时刻折层辆章节期号名人位台件本张条只瓶杯页行级度倍周种份家项套座间根支把",
 );
 
 /** 单位/时间后续字：分钟、小时、小时、个小时、公里、厘米、毫升、刻钟等。 */
@@ -113,14 +113,39 @@ function isNumericChar(ch: string): boolean {
   return isAsciiDigit(ch) || CJK_NUMERAL_CHARS.has(ch);
 }
 
+/**
+ * Whether the character before `prev` (at insertion `index`) is grounded in a
+ * numeral/quantity prefix. Allows one space and a short unit chain such as
+ * “半个小时” so compound time words are not mistaken for ordinary word ends.
+ */
+function hasNumericPrefix(text: string, index: number): boolean {
+  let cursor = index - 2;
+  if (cursor >= 0 && text[cursor] === " ") cursor -= 1;
+  for (let hops = 0; hops < 3 && cursor >= 0; hops += 1) {
+    const ch = text[cursor] ?? "";
+    if (isNumericChar(ch)) return true;
+    if (!CJK_NUMERIC_UNIT_CHARS.has(ch)) return false;
+    cursor -= 1;
+    if (cursor >= 0 && text[cursor] === " ") cursor -= 1;
+  }
+  return false;
+}
+
 /** 数字/时间表达式内部边界：数字↔数字、数字↔单位、时间单位→分钟/数字、量词复合后缀。 */
-function isInsideNumericExpression(prev: string, next: string): boolean {
+function isInsideNumericExpression(
+  text: string,
+  index: number,
+  prev: string,
+  next: string,
+): boolean {
   if (isNumericChar(prev) && (isNumericChar(next) || CJK_NUMERIC_UNIT_CHARS.has(next))) {
     return true;
   }
   const compounds = NUMERIC_UNIT_COMPOUND_NEXT[prev];
-  if (compounds && compounds.includes(next)) return true;
-  if (prev === "点" || prev === "时") {
+  if (compounds && compounds.includes(next) && hasNumericPrefix(text, index)) {
+    return true;
+  }
+  if ((prev === "点" || prev === "时") && hasNumericPrefix(text, index)) {
     return isNumericChar(next) || CJK_NUMERIC_UNIT_CHARS.has(next) || next === "整";
   }
   return false;
@@ -209,7 +234,7 @@ function isBlockedQuantityBoundary(
   nextContentIndex: number,
   ms: number,
 ): boolean {
-  if (isInsideNumericExpression(prev, nextContent)) {
+  if (isInsideNumericExpression(text, index, prev, nextContent)) {
     if (nextContent === "天" && allowsCountedDayClauseBreak(text, index, ms)) return false;
     return true;
   }

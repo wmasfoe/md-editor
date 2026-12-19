@@ -1221,6 +1221,12 @@ const QUANTITY_INTERNAL_PAUSE_CASES: Array<{ name: string; left: string; right: 
   { name: "明天3点 |半见", left: "明天3点 ", right: "半见" },
   { name: "明天3点30|分见", left: "明天3点30", right: "分见" },
   { name: "一共|3个人", left: "一共", right: "3个人" },
+  { name: "这需要一|个月时间", left: "这需要一", right: "个月时间" },
+  { name: "这需要一个|月时间", left: "这需要一个", right: "月时间" },
+  { name: "下午3点|整出发", left: "下午3点", right: "整出发" },
+  { name: "建议3|种方案", left: "建议3", right: "种方案" },
+  { name: "准备2|份文件", left: "准备2", right: "份文件" },
+  { name: "加入一|家公司", left: "加入一", right: "家公司" },
 ];
 
 const ALL_CASES: Case[] = [
@@ -1428,5 +1434,36 @@ describe("formatDictation 运行时异常输入", () => {
       text: "今天下雨了我们改天再去",
     });
     expect(result).toBe("今天下雨了我们改天再去");
+  });
+});
+
+describe("formatDictation 数量/时间复合词误判守卫", () => {
+  it.each([
+    {
+      name: "重点|整体",
+      text: "这是重点整体方案",
+      offset: 4,
+      expected: "这是重点，整体方案。",
+    },
+    {
+      name: "胆小|时间",
+      text: "他有些胆小时间久了就好",
+      offset: 5,
+      expected: "他有些胆小，时间久了就好。",
+    },
+    {
+      name: "这个|月底",
+      text: "这个月底前完成",
+      offset: 2,
+      expected: "这个，月底前完成。",
+    },
+    {
+      name: "重点|本人",
+      text: "这是重点本人要注意",
+      offset: 4,
+      expected: "这是重点，本人要注意。",
+    },
+  ])("$name 650ms 停顿按普通断句处理", ({ text, offset, expected }) => {
+    expect(formatDictation(input({ text, pauses: [{ offset, ms: 650 }] }))).toBe(expected);
   });
 });
