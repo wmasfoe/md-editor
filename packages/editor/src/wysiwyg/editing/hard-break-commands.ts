@@ -1,0 +1,577 @@
+/**
+ * @file hard-break-commands.ts
+ * @description 硬换行编辑语义：Shift+Enter 同段硬换行、本次会话待完成换行的回写转换，
+ * 以及删空/改块导致硬换行失效时的同事务保护。
+ *
+ * 边界：
+ * - 仅编辑层；不接管普通 Enter（由 markdown-commands / paragraph-commands 负责）；
+ * - 表格单元格内换行由表格组件自己处理（本模块跳过 table / code / 行内代码等上下文）；
+ * - 会话状态只记录本次由 Shift+Enter 创建的换行；文档整体替换或切到源码模式即清空，
+ *   打开既有文档不重写已有 `<br>` / 反斜杠写法。
+ */
+
+import { isolateHistory } from "@codemirror/commands";
+import {
+  ChangeSet,
+  EditorSelection,
+  type EditorState,
+  type Extension,
+  Prec,
+  StateEffect,
+  StateField,
+  type Text,
+} from "@codemirror/state";
+import { EditorView, keymap } from "@codemirror/view";
+import type { SyntaxNode } from "@lezer/common";
+import { parser as lezerMarkdownParser } from "@lezer/markdown";
+import { M1_MARKDOWN_EXTENSIONS } from "../../markdown/extensions.ts";
+import { markdownRangeIndexField } from "../../markdown/range-index.ts";
+import { editorModeField } from "../../mode.ts";
+import { hiddenLinePrefixLength } from "../projections/line-break-projection.ts";
+import { authorizeWysiwygProtectedChange } from "../state/change-authorization.ts";
+
+const LINE_BREAK_TAG = "<br>";
+const HARD_BREAK_INSERT = "\\\n";
+const QUOTE_PREFIX = /^(?:[ \t]*>[ \t]?)+/u;
+const LIST_MARKER = /^([ \t]*)([-+*]|\d+[.)])([ \t]+)/u;
+const BLOCK_INTERRUPT_TAIL_LIMIT = 12;
+
+interface TextChange {
+  readonly from: number;
+  readonly to: number;
+  readonly insert: string;
+}
+
+/** 用于确认 `\\\n<prefix>` 是否真的解析成硬换行（复用编辑器同一套 Markdown 扩展）。 */
+const hardBreakSafetyParser = lezerMarkdownParser.configure(M1_MARKDOWN_EXTENSIONS);
+
+export interface HardBreakSessionEntry {
+  readonly from: number;
+  readonly to: number;
+  readonly kind: "tag" | "slash";
+  /** 创建/转换时写入的源码原文（`<br>` 或 `\\\n` + 续行前缀） */
+  readonly expected: string;
+}
+
+const EMPTY_SESSION: readonly HardBreakSessionEntry[] = Object.freeze([]);
+
+const setHardBreakSessionEffect = StateEffect.define<readonly HardBreakSessionEntry[]>();
+const addHardBreakSessionEntryEffect = StateEffect.define<HardBreakSessionEntry>();
+
+/**
+ * 本次会话由 Shift+Enter 创建的换行（`<br>` 与已转换的反斜杠换行）。
+ * 文档整体替换 / 切源码模式清空；普通编辑仅映射位置并校验原文仍然存在。
+ */
+export const hardBreakSessionField = StateField.define<readonly HardBreakSessionEntry[]>({
+  create() {
+    return EMPTY_SESSION;
+  },
+  update(entries, transaction) {
+    if ((transaction.state.field(editorModeField, false) ?? "wysiwyg") === "source") {
+      return EMPTY_SESSION;
+    }
+    const setEffect = transaction.effects.find((effect) => effect.is(setHardBreakSessionEffect));
+    if (setEffect) {
+      return freezeEntries(validateEntries(setEffect.value, transaction.newDoc));
+    }
+    if (!transaction.docChanged) {
+      return entries;
+    }
+    if (replacesWholeDocument(transaction)) {
+      return EMPTY_SESSION;
+    }
+    const mapped = mapSessionEntries(entries, transaction.changes, transaction.newDoc);
+    const additions = transaction.effects.flatMap((effect) =>
+      effect.is(addHardBreakSessionEntryEffect) ? [effect.value] : [],
+    );
+    if (additions.length === 0) {
+      return mapped;
+    }
+    return freezeEntries(validateEntries([...mapped, ...additions], transaction.newDoc));
+  },
+});
+
+function replacesWholeDocument(transaction: {
+  readonly changes: ChangeSet;
+  readonly startState: EditorState;
+}): boolean {
+  const length = transaction.startState.doc.length;
+  if (length === 0) {
+    return false;
+  }
+  let whole = false;
+  transaction.changes.iterChangedRanges((fromA, toA) => {
+    if (fromA === 0 && toA === length) {
+      whole = true;
+    }
+  });
+  return whole;
+}
+
+function mapSessionEntries(
+  entries: readonly HardBreakSessionEntry[],
+  changes: ChangeSet,
+  newDoc: Text,
+): readonly HardBreakSessionEntry[] {
+  const out: HardBreakSessionEntry[] = [];
+  for (const entry of entries) {
+    const from = changes.mapPos(entry.from, 1);
+    const to = changes.mapPos(entry.to, -1);
+    if (to > from) {
+      out.push({ ...entry, from, to });
+    }
+  }
+  return freezeEntries(validateEntries(out, newDoc));
+}
+
+function validateEntries(
+  entries: readonly HardBreakSessionEntry[],
+  doc: Text,
+): readonly HardBreakSessionEntry[] {
+  return entries.filter(
+    (entry) =>
+      entry.to > entry.from &&
+      entry.to <= doc.length &&
+      doc.sliceString(entry.from, entry.to) === entry.expected,
+  );
+}
+
+function freezeEntries(
+  entries: readonly HardBreakSessionEntry[],
+): readonly HardBreakSessionEntry[] {
+  if (entries.length === 0) {
+    return EMPTY_SESSION;
+  }
+  return Object.freeze(
+    entries.toSorted((left, right) => left.from - right.from).map((entry) => Object.freeze(entry)),
+  );
+}
+
+function isWysiwygState(state: EditorState): boolean {
+  return (state.field(editorModeField, false) ?? "wysiwyg") === "wysiwyg";
+}
+
+/** 表格 / 代码 / 行内代码 / frontmatter / 整块 HTML 与 MDX 不走普通正文硬换行语义。 */
+function isEditableHardBreakContext(state: EditorState, from: number, to: number): boolean {
+  const index = state.field(markdownRangeIndexField, false);
+  if (!index) {
+    return true;
+  }
+  return !index.overlapping(from, to).some((record) => {
+    switch (record.kind) {
+      case "table":
+      case "deferred-code":
+      case "inline-code":
+      case "frontmatter":
+      case "html":
+      case "mdx-jsx":
+        return true;
+      default:
+        return false;
+    }
+  });
+}
+
+/** 计算续行前缀：保留引用层级，列表项按内容列缩进（任务列表与父列表同列）。 */
+export function continuationPrefixForLine(line: { readonly text: string }): string {
+  const quote = QUOTE_PREFIX.exec(line.text)?.[0] ?? "";
+  const rest = line.text.slice(quote.length);
+  const listMatch = LIST_MARKER.exec(rest);
+  if (!listMatch) {
+    return quote;
+  }
+  const [, indent, marker, separator] = listMatch;
+  return `${quote}${" ".repeat((indent?.length ?? 0) + (marker?.length ?? 0) + (separator?.length ?? 0))}`;
+}
+
+function findHardBreak(
+  node: SyntaxNode,
+  breakStart: number,
+): { readonly parent: SyntaxNode | null } | null {
+  if (node.name === "HardBreak" && node.from === breakStart && node.to === breakStart + 2) {
+    return { parent: node.parent };
+  }
+  for (let child = node.firstChild; child; child = child.nextSibling) {
+    const found = findHardBreak(child, breakStart);
+    if (found) {
+      return found;
+    }
+  }
+  return null;
+}
+
+/** 候选文档是否在 `breakStart` 处形成真实硬换行，且换行后的正文仍属于同一父节点。 */
+export function hasSafeHardBreak(
+  source: string,
+  breakStart: number,
+  prefixLength: number,
+): boolean {
+  const tree = hardBreakSafetyParser.parse(source);
+  const found = findHardBreak(tree.topNode, breakStart);
+  if (!found?.parent) {
+    return false;
+  }
+  return found.parent.to >= breakStart + 2 + prefixLength + 1;
+}
+
+function endsWithUnescapedBackslash(doc: Text, position: number): boolean {
+  let backslashes = 0;
+  for (let index = position - 1; index >= 0; index -= 1) {
+    if (doc.sliceString(index, index + 1) !== "\\") {
+      break;
+    }
+    backslashes += 1;
+  }
+  return backslashes % 2 === 1;
+}
+
+function insertHardBreak(view: EditorView): boolean {
+  const state = view.state;
+  if (view.composing || !isWysiwygState(state)) {
+    return false;
+  }
+  if (state.selection.ranges.length !== 1) {
+    return false;
+  }
+  const range = state.selection.main;
+  if (!isEditableHardBreakContext(state, range.from, range.to)) {
+    return false;
+  }
+  const doc = state.doc;
+  const line = doc.lineAt(range.from);
+  const prefix = continuationPrefixForLine(line);
+  const hasFollowingContent = doc.sliceString(range.to, line.to).trim().length > 0;
+  if (hasFollowingContent) {
+    const inserted = `${HARD_BREAK_INSERT}${prefix}`;
+    const candidate = doc.sliceString(0, range.from) + inserted + doc.sliceString(range.to);
+    if (hasSafeHardBreak(candidate, range.from, prefix.length)) {
+      view.dispatch(
+        state.update({
+          changes: { from: range.from, to: range.to, insert: inserted },
+          selection: EditorSelection.cursor(range.from + inserted.length),
+          scrollIntoView: true,
+          userEvent: "input.insertLine",
+          effects: addHardBreakSessionEntryEffect.of({
+            from: range.from,
+            to: range.from + inserted.length,
+            kind: "slash",
+            expected: inserted,
+          }),
+          annotations: [authorizeWysiwygProtectedChange.of(true), isolateHistory.of("full")],
+        }),
+      );
+      return true;
+    }
+  }
+  // 段末（或反斜杠写法不安全）先保存为 `<br>`：立即显示下一行，输入后文再安全回写。
+  // 紧贴未转义反斜杠后直接插 `<br>` 会被反斜杠转义成字面文本，先垫一个空格保持标签有效。
+  const needsSpaceGuard = endsWithUnescapedBackslash(doc, range.from);
+  const insertedTag = needsSpaceGuard ? ` ${LINE_BREAK_TAG}` : LINE_BREAK_TAG;
+  const tagFrom = range.from + (needsSpaceGuard ? 1 : 0);
+  const tagTo = tagFrom + LINE_BREAK_TAG.length;
+  view.dispatch(
+    state.update({
+      changes: { from: range.from, to: range.to, insert: insertedTag },
+      selection: EditorSelection.cursor(tagTo),
+      scrollIntoView: true,
+      userEvent: "input.insertLine",
+      effects: addHardBreakSessionEntryEffect.of({
+        from: tagFrom,
+        to: tagTo,
+        kind: "tag",
+        expected: LINE_BREAK_TAG,
+      }),
+      annotations: [authorizeWysiwygProtectedChange.of(true), isolateHistory.of("full")],
+    }),
+  );
+  return true;
+}
+
+/**
+ * 输入拦截：
+ * 1. 光标紧跟会话创建的 `<br>` 时，若 `\\\n<prefix>输入` 能安全表达，则同事务改写为反斜杠写法；
+ * 2. 本次会话创建的反斜杠硬换行若被后续输入破坏（如键出列表/标题前缀），同事务回退为 `<br>`。
+ */
+function handleHardBreakInput(view: EditorView, from: number, to: number, text: string): boolean {
+  const state = view.state;
+  if (view.composing || text.length === 0 || !isWysiwygState(state)) {
+    return false;
+  }
+  const entries = state.field(hardBreakSessionField, false);
+  if (!entries || entries.length === 0) {
+    return false;
+  }
+  if (!isEditableHardBreakContext(state, from, to)) {
+    return false;
+  }
+  const doc = state.doc;
+  const tagEntry =
+    from === to ? entries.find((entry) => entry.kind === "tag" && entry.to === from) : undefined;
+  if (tagEntry) {
+    const line = doc.lineAt(tagEntry.from);
+    const prefix = continuationPrefixForLine(line);
+    const slashText = `${HARD_BREAK_INSERT}${prefix}`;
+    const candidate = doc.sliceString(0, tagEntry.from) + slashText + text + doc.sliceString(to);
+    if (hasSafeHardBreak(candidate, tagEntry.from, prefix.length)) {
+      const insert = `${slashText}${text}`;
+      const changeSpec: TextChange = { from: tagEntry.from, to: tagEntry.to, insert };
+      const changes = state.changes(changeSpec);
+      const newDoc = changes.apply(doc);
+      const nextEntries = [
+        ...mapSessionEntries(entries, changes, newDoc),
+        {
+          from: tagEntry.from,
+          to: tagEntry.from + slashText.length,
+          kind: "slash" as const,
+          expected: slashText,
+        },
+      ];
+      view.dispatch(
+        state.update({
+          changes: changeSpec,
+          selection: EditorSelection.cursor(tagEntry.from + insert.length),
+          scrollIntoView: true,
+          userEvent: "input.type",
+          effects: setHardBreakSessionEffect.of(nextEntries),
+          annotations: [authorizeWysiwygProtectedChange.of(true)],
+        }),
+      );
+      return true;
+    }
+  }
+
+  const baseSpec: TextChange = { from, to, insert: text };
+  const baseChanges = state.changes(baseSpec);
+  const candidateDoc = baseChanges.apply(doc);
+  const candidateText = candidateDoc.toString();
+  const revertChanges: TextChange[] = [];
+  for (const entry of entries) {
+    if (entry.kind !== "slash") {
+      continue;
+    }
+    const mappedFrom = baseChanges.mapPos(entry.from, 1);
+    const mappedTo = baseChanges.mapPos(entry.to, -1);
+    if (
+      mappedTo <= mappedFrom ||
+      candidateDoc.sliceString(mappedFrom, mappedTo) !== entry.expected
+    ) {
+      continue;
+    }
+    if (shouldCheckBlockInvalidation(candidateDoc, mappedFrom, mappedTo, from, text)) {
+      const prefixLength = Math.max(0, entry.expected.length - 2);
+      if (!hasSafeHardBreak(candidateText, mappedFrom, prefixLength)) {
+        revertChanges.push({ from: mappedFrom, to: mappedTo, insert: LINE_BREAK_TAG });
+      }
+    }
+  }
+  if (revertChanges.length === 0) {
+    return false;
+  }
+  const revertSet = ChangeSet.of(revertChanges, candidateDoc.length);
+  const combined = baseChanges.compose(revertSet);
+  const finalDoc = combined.apply(doc);
+  const caret = revertSet.mapPos(from + text.length, 1);
+  const nextEntries = mapSessionEntries(entries, combined, finalDoc);
+  const addedTags: HardBreakSessionEntry[] = [];
+  for (const revert of revertChanges) {
+    const start = revertSet.mapPos(revert.from, -1);
+    const end = start + LINE_BREAK_TAG.length;
+    addedTags.push({ from: start, to: end, kind: "tag", expected: LINE_BREAK_TAG });
+  }
+  view.dispatch(
+    state.update({
+      changes: combined,
+      selection: EditorSelection.cursor(caret),
+      scrollIntoView: true,
+      userEvent: "input.type",
+      effects: setHardBreakSessionEffect.of([...nextEntries, ...addedTags]),
+      annotations: [authorizeWysiwygProtectedChange.of(true)],
+    }),
+  );
+  return true;
+}
+
+function shouldCheckBlockInvalidation(
+  candidateDoc: Text,
+  breakFrom: number,
+  breakTo: number,
+  changeFrom: number,
+  text: string,
+): boolean {
+  // 仅当变更落在硬换行后的下一行附近（可能改变块起始语法）时才解析校验，避免每次按键全量解析。
+  const line = candidateDoc.lineAt(Math.min(breakTo, candidateDoc.length));
+  if (changeFrom < line.from - 1 || changeFrom > line.to) {
+    return false;
+  }
+  if (text.includes("\n") || text.includes("\r")) {
+    return true;
+  }
+  const prefixLength = hiddenLinePrefixLengthLengthFromDoc(candidateDoc, line.from, line.to);
+  const visibleBefore = Math.max(0, changeFrom - line.from - prefixLength);
+  return visibleBefore <= BLOCK_INTERRUPT_TAIL_LIMIT || breakTo === line.from;
+}
+
+function hiddenLinePrefixLengthLengthFromDoc(doc: Text, lineFrom: number, lineTo: number): number {
+  // 会话回退只需粗略判断可见列；引用/列表续行由外部真实前缀判定兜底，这里不引用 EditorState。
+  let index = lineFrom;
+  while (index < lineTo && /[ \t>*+-]|\d/u.test(doc.sliceString(index, index + 1))) {
+    index += 1;
+  }
+  return index - lineFrom;
+}
+
+function dispatchDeleteHardBreak(
+  view: EditorView,
+  changes: TextChange,
+  cursor: number,
+  userEvent: string,
+): true {
+  const state = view.state;
+  view.dispatch(
+    state.update({
+      changes,
+      selection: EditorSelection.cursor(cursor),
+      scrollIntoView: true,
+      userEvent,
+      annotations: [authorizeWysiwygProtectedChange.of(true), isolateHistory.of("full")],
+    }),
+  );
+  return true;
+}
+
+/** Backspace：下行开头（含续行前缀）一次合并；删除下行最后一个字导致硬换行失效时同事务转为 `<br>`。 */
+function handleHardBreakBackspace(view: EditorView): boolean {
+  const state = view.state;
+  if (view.composing || !isWysiwygState(state)) {
+    return false;
+  }
+  if (state.selection.ranges.length !== 1) {
+    return false;
+  }
+  const range = state.selection.main;
+  if (!range.empty) {
+    return false;
+  }
+  const head = range.head;
+  if (!isEditableHardBreakContext(state, head, head)) {
+    return false;
+  }
+  const index = state.field(markdownRangeIndexField, false);
+  if (!index) {
+    return false;
+  }
+  const doc = state.doc;
+  const line = doc.lineAt(head);
+  const record = index.records.find(
+    (candidate) =>
+      candidate.nodeName === "HardBreak" &&
+      candidate.parserCoverage === "complete" &&
+      candidate.fullRange.to === line.from,
+  );
+  if (!record) {
+    return false;
+  }
+  const prefixEnd = line.from + hiddenLinePrefixLength(state, line.from, line.to);
+  if (head <= prefixEnd) {
+    return dispatchDeleteHardBreak(
+      view,
+      { from: record.fullRange.from, to: prefixEnd, insert: "" },
+      record.fullRange.from,
+      "delete.backward",
+    );
+  }
+  // 只在下行只剩最后一个字符、删除后会令硬换行失效时保护（其余交默认 Backspace）。
+  if (head - 1 === prefixEnd && head === line.to) {
+    return dispatchDeleteHardBreak(
+      view,
+      { from: record.fullRange.from, to: line.to, insert: LINE_BREAK_TAG },
+      record.fullRange.from + LINE_BREAK_TAG.length,
+      "delete.backward",
+    );
+  }
+  return false;
+}
+
+/** Delete：上行末尾一次合并；或删除下行最后一个字时同事务转为 `<br>`。 */
+function handleHardBreakDelete(view: EditorView): boolean {
+  const state = view.state;
+  if (view.composing || !isWysiwygState(state)) {
+    return false;
+  }
+  if (state.selection.ranges.length !== 1) {
+    return false;
+  }
+  const range = state.selection.main;
+  if (!range.empty) {
+    return false;
+  }
+  const head = range.head;
+  if (!isEditableHardBreakContext(state, head, head)) {
+    return false;
+  }
+  const index = state.field(markdownRangeIndexField, false);
+  if (!index) {
+    return false;
+  }
+  const doc = state.doc;
+  const records = index.records.filter(
+    (candidate) => candidate.nodeName === "HardBreak" && candidate.parserCoverage === "complete",
+  );
+  // 1) 光标正处在上行末尾（刚在硬换行标记前）：一次合并断行与下行续行前缀。
+  const followingBreak = records.find((record) => record.fullRange.from === head);
+  if (followingBreak) {
+    const nextLine = doc.lineAt(followingBreak.fullRange.to);
+    const prefixEnd = nextLine.from + hiddenLinePrefixLength(state, nextLine.from, nextLine.to);
+    if (prefixEnd > head) {
+      return dispatchDeleteHardBreak(
+        view,
+        { from: head, to: prefixEnd, insert: "" },
+        head,
+        "delete.forward",
+      );
+    }
+  }
+  // 2) 光标在下行内容起点，且下行只剩这一个字符：删除后同事务转 `<br>`。
+  const line = doc.lineAt(head);
+  const record = records.find((candidate) => candidate.fullRange.to === line.from);
+  if (!record) {
+    return false;
+  }
+  const prefixEnd = line.from + hiddenLinePrefixLength(state, line.from, line.to);
+  if (head === prefixEnd && head + 1 === line.to) {
+    return dispatchDeleteHardBreak(
+      view,
+      { from: record.fullRange.from, to: line.to, insert: LINE_BREAK_TAG },
+      record.fullRange.from + LINE_BREAK_TAG.length,
+      "delete.forward",
+    );
+  }
+  return false;
+}
+
+const hardBreakKeymap = Prec.highest(
+  keymap.of([
+    {
+      key: "Shift-Enter",
+      run: (view) => insertHardBreak(view),
+    },
+    {
+      key: "Backspace",
+      run: (view) => handleHardBreakBackspace(view),
+    },
+    {
+      key: "Delete",
+      run: (view) => handleHardBreakDelete(view),
+    },
+  ]),
+);
+
+const hardBreakInputHandler = EditorView.inputHandler.of((view, from, to, text) =>
+  handleHardBreakInput(view, from, to, text),
+);
+
+export const hardBreakEditingExtension: Extension = [
+  hardBreakSessionField,
+  hardBreakKeymap,
+  hardBreakInputHandler,
+];

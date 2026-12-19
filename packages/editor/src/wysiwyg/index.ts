@@ -14,6 +14,7 @@ import { inlineStyleMarkersField } from "./projections/inline-heading.ts";
 import { codeBlockLineNumberTheme } from "./editing/code-block-line-numbers.ts";
 import { wysiwygChangeProtection } from "./state/change-protection.ts";
 import { createMarkdownStructuredCommandExtensions } from "./editing/markdown-commands.ts";
+import { hardBreakEditingExtension } from "./editing/hard-break-commands.ts";
 import { createMarkdownFormattingKeymap } from "./editing/markdown-formatting.ts";
 import { smartPasteExtension } from "./input/smart-paste.ts";
 import { smartPairsExtension } from "./input/smart-pairs.ts";
@@ -91,6 +92,8 @@ export function createWysiwygProjectionExtensions(
     // H3（数组位置≠派发顺序）由构造消失：本数组里不再存在第二个 Tab 绑定。
     tabArbiterKeymap,
     createRobustMouseSelectionExtension(),
+    // Shift+Enter 硬换行 / 删空保护 / 本次会话待完成换行：排在普通 Enter 与默认键位之前。
+    hardBreakEditingExtension,
     createMarkdownStructuredCommandExtensions(),
     options.formattingKeymapCompartment
       ? options.formattingKeymapCompartment.of(

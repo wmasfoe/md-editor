@@ -170,6 +170,7 @@ export const WYSIWYG_DOMAIN_MEMBERS = {
     "paragraph-commands.ts",
     "container-exit.ts",
     "prose-split.ts",
+    "hard-break-commands.ts",
   ],
   input: [
     "plain-text-input.ts",

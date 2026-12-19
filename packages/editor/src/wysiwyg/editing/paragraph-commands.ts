@@ -57,12 +57,11 @@ function rangeEligibleForProseParagraphBreak(
   }
   if (range.empty) {
     const line = doc.lineAt(range.head);
-    // 行尾显式硬换行（未转义反斜杠 / 两个以上 ASCII 空格）由硬换行路径优先接管，这里让路。
-    if (range.head === line.to) {
-      const beforeCaret = line.text.slice(0, range.head - line.from);
-      if (hasTrailingHardBreakMarker(beforeCaret)) {
-        return false;
-      }
+    // 光标前是显式硬换行标记（未转义反斜杠 / 两个以上 ASCII 空格）时，回车只放入单个换行，
+    // 让该标记在拆分后真正构成硬换行（行中、行尾都适用）；这里交给硬换行/默认换行路径。
+    const beforeCaret = line.text.slice(0, range.head - line.from);
+    if (hasTrailingHardBreakMarker(beforeCaret)) {
+      return false;
     }
   }
   return true;
