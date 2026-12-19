@@ -3,6 +3,7 @@ import type { mdxJsxFromMarkdown as MdxJsxFromMarkdownFn } from "mdast-util-mdx-
 import type { mdxMd as MdxMdFn } from "micromark-extension-mdx-md";
 import type { mdxJsx as MdxJsxMicromarkFn } from "micromark-extension-mdx-jsx";
 
+import { isLineBreakHtmlTag } from "@md-editor/shared";
 import { getOptionalModule } from "../module-loader.ts";
 
 /**
@@ -93,28 +94,33 @@ export function parseMdxJsxElements(source: string): readonly MdxJsxElement[] {
     return [];
   }
   const elements: MdxJsxElement[] = [];
-  collect(root, elements);
+  collect(root, elements, source);
   return elements;
 }
 
-function collect(node: MdxAstNode, out: MdxJsxElement[]): void {
+function collect(node: MdxAstNode, out: MdxJsxElement[], source: string): void {
   if (node.type === "mdxJsxFlowElement" || node.type === "mdxJsxTextElement") {
-    const element = toElement(node);
+    const element = toElement(node, source);
     if (element) {
       out.push(element);
     }
   }
   for (const child of node.children ?? []) {
-    collect(child, out);
+    collect(child, out, source);
   }
 }
 
-function toElement(node: MdxAstNode): MdxJsxElement | null {
+function toElement(node: MdxAstNode, source: string): MdxJsxElement | null {
   const name = node.name;
   const from = node.position?.start?.offset;
   const to = node.position?.end?.offset;
   // 仅大写开头的组件名进入白名单求值;小写标签(script/div 等)走 HTML 路径
   if (!name || !COMPONENT_NAME_PATTERN.test(name) || from === undefined || to === undefined) {
+    return null;
+  }
+  // 普通 Markdown 里的合法换行标签（含 `<BR />` 这类大写写法）是 HTML 硬换行，
+  // 不是 MDX 组件；交给编辑器换行投影与 Lezer HTML 路径处理。
+  if (isLineBreakHtmlTag(source.slice(from, to))) {
     return null;
   }
   const attributes: MdxJsxAttribute[] = [];
@@ -143,7 +149,7 @@ function toElement(node: MdxAstNode): MdxJsxElement | null {
   const childrenTo = lastChild?.position?.end?.offset ?? -1;
   const childElements: MdxJsxElement[] = [];
   for (const child of children) {
-    collect(child, childElements);
+    collect(child, childElements, source);
   }
   return {
     name,

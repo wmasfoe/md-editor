@@ -31,6 +31,7 @@ import {
 } from "./state/projection-field.ts";
 import { type WysiwygProjectionFeature } from "./state/types.ts";
 import { htmlProjectionTheme, htmlSourceKeymap } from "./projections/html-projection.ts";
+import { lineBreakProjectionField } from "./projections/line-break-projection.ts";
 import { mdxProjectionTheme } from "./projections/mdx-projection.ts";
 import { tableProjectionTheme } from "./projections/table-projection.ts";
 import { blockReplacementTheme } from "./blocks/block-replacement.ts";
@@ -56,6 +57,8 @@ export function createWysiwygProjectionExtensions(
     tableProjectionTheme,
     htmlProjectionTheme,
     htmlSourceKeymap,
+    // 硬换行显示：独立 StateField 提供 decorations 与 atomicRanges（不动现有投影管线）。
+    lineBreakProjectionField,
     mdxProjectionTheme,
     wysiwygProjectionField,
     clearWysiwygTypedBoundaryOnBlur,

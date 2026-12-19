@@ -93,6 +93,15 @@ describe("MdxJsxElement 解析(micromark 无 acorn 模式)", () => {
     expect(elements[0]?.estree).toBeUndefined();
   });
 
+  it("C7: 合法换行 HTML 标签（含大写 <BR />）不按 MDX 组件解析", () => {
+    const source = ["甲<BR />乙", "", "<Br/>", "", "<Callout><BR /></Callout>"].join("\n");
+    const elements = parseMdxJsxElements(source);
+    expect(elementNames(elements)).toEqual([
+      `Callout@${source.indexOf("<Callout>")}-${source.length}`,
+    ]);
+    expect(elements[0]?.children).toEqual([]);
+  });
+
   it("C6: 嵌套 children 保留完整结构", () => {
     const source = [
       "<Panel>",
