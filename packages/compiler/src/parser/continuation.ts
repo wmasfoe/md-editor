@@ -36,11 +36,15 @@ const LIST_MARKER = /^([-+*]|\d{1,9}[.)])([ \t]+|$)/;
 const BLOCK_HTML =
   /^<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|meta|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?: +|\n|\/?>)|<(?:script|pre|style|textarea|!--)/i;
 const FENCE = /^(`{3,}|~{3,})/;
+/** 省略前缀续行到显式恢复前缀之间的有界扫描行数（防止长段扫描） */
+const MAX_LAZY_RESUME_LINES = 64;
 
 interface ParsedLine {
   readonly prefix: string;
   readonly content: string;
   readonly hasMarker: boolean;
+  readonly hasQuote: boolean;
+  readonly hasList: boolean;
 }
 
 /** 拆出行首容器前缀（引用/列表）与正文；列表标记折算为等宽空格作为续行缩进 */
@@ -48,6 +52,8 @@ function parseLine(line: string): ParsedLine {
   let index = 0;
   let prefix = "";
   let hasMarker = false;
+  let hasQuote = false;
+  let hasList = false;
   while (index < line.length) {
     let end = index;
     while (end < line.length && (line[end] === " " || line[end] === "\t")) end += 1;
@@ -60,6 +66,7 @@ function parseLine(line: string): ParsedLine {
       prefix += line[index + 1] === " " || line[index + 1] === "\t" ? "> " : ">";
       index += line[index + 1] === " " || line[index + 1] === "\t" ? 2 : 1;
       hasMarker = true;
+      hasQuote = true;
       continue;
     }
     const marker = LIST_MARKER.exec(line.slice(index));
@@ -67,11 +74,12 @@ function parseLine(line: string): ParsedLine {
       prefix += " ".repeat(marker[0].length);
       index += marker[0].length;
       hasMarker = true;
+      hasList = true;
       continue;
     }
     break;
   }
-  return { prefix, content: line.slice(index), hasMarker };
+  return { prefix, content: line.slice(index), hasMarker, hasQuote, hasList };
 }
 
 /** 行尾是真实 CommonMark 硬换行：奇数个反斜杠，或两个及以上 ASCII 空格 */
@@ -151,6 +159,7 @@ export function buildContinuationView(markdown: string): ContinuationView {
 
   let fence: { char: string; length: number } | null = null;
   let htmlKind: number | null = null;
+  let inMath = false;
   let pendingPrefix: string | null = null;
 
   for (let index = 0; index < lines.length; index += 1) {
@@ -176,6 +185,9 @@ export function buildContinuationView(markdown: string): ContinuationView {
       pendingPrefix = null;
       continue;
     }
+    const isMathBoundary = /^\$\$\s*$/.test(contentTrim);
+    const insideMath = inMath || isMathBoundary;
+    if (isMathBoundary) inMath = !inMath;
 
     if (pendingPrefix !== null) {
       const prefix = pendingPrefix;
@@ -192,6 +204,45 @@ export function buildContinuationView(markdown: string): ContinuationView {
         records.set(index, { viewLine: line, origLine, at: common, inserted });
         parsed = parseLine(line);
         contentTrim = parsed.content.replace(/^[ \t]+/, "");
+      }
+    }
+
+    // 引用 + 列表项内一段普通正文续行省略了前缀，随后又显式恢复到同一允许前缀：
+    // 有界扫描这段省略行，仅在其间全部是合法普通正文续写时补齐前缀，使后续显式
+    // 续行仍留在同一列表项；不满足（空行/块起始/Setext/纯引用等）则原样不动。
+    if (!insideMath && parsed.hasQuote && parsed.hasList && isLegalContinuation(parsed.content)) {
+      const resumePrefix = parsed.prefix;
+      const limit = Math.min(lines.length, index + 1 + MAX_LAZY_RESUME_LINES);
+      let resumeAt = -1;
+      for (let cursor = index + 1; cursor < limit; cursor += 1) {
+        const candidate = lines[cursor] as string;
+        const candidateParsed = parseLine(candidate);
+        if (
+          candidate !== "" &&
+          !/^[ \t]/.test(candidate) &&
+          !candidateParsed.hasMarker &&
+          isLegalContinuation(candidate)
+        ) {
+          continue;
+        }
+        if (
+          candidateParsed.hasQuote &&
+          !candidateParsed.hasList &&
+          candidateParsed.prefix === resumePrefix &&
+          isLegalContinuation(candidateParsed.content)
+        ) {
+          resumeAt = cursor;
+        }
+        break;
+      }
+      if (resumeAt > index + 1) {
+        for (let cursor = index + 1; cursor < resumeAt; cursor += 1) {
+          const origLine = lines[cursor] as string;
+          const viewLine = resumePrefix + origLine;
+          lines[cursor] = viewLine;
+          out[cursor] = viewLine;
+          records.set(cursor, { viewLine, origLine, at: 0, inserted: resumePrefix });
+        }
       }
     }
 

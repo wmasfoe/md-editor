@@ -711,3 +711,74 @@ describe("容器终止边界：空引用行 / 围栏行后的缺前缀正文保�
     ]);
   });
 });
+
+describe("引用内列表项：省略前缀续行后恢复显式容器前缀", () => {
+  it.each([
+    [
+      "单行省略后恢复",
+      "> - 头甲\n乙\n>   丙",
+      "<blockquote>\n<ul>\n<li>头甲\n乙\n丙</li>\n</ul>\n</blockquote>\n",
+    ],
+    [
+      "连续多行省略后恢复",
+      "> - 甲\n乙\n戊\n>   丙",
+      "<blockquote>\n<ul>\n<li>甲\n乙\n戊\n丙</li>\n</ul>\n</blockquote>\n",
+    ],
+    [
+      "嵌套引用 + 列表",
+      "> > - 甲\n戊\n> >   丙",
+      "<blockquote>\n<blockquote>\n<ul>\n<li>甲\n戊\n丙</li>\n</ul>\n</blockquote>\n</blockquote>\n",
+    ],
+    [
+      "有序列表",
+      "> 7. 甲\n乙\n戊\n>    丙",
+      '<blockquote>\n<ol start="7">\n<li>甲\n乙\n戊\n丙</li>\n</ol>\n</blockquote>\n',
+    ],
+  ])("%s：省略行补回前缀，丙仍留在同一项", (_name, markdown, expected) => {
+    expect(render(markdown)).toBe(expected);
+  });
+
+  it("续行含强调 / 行内代码 / 链接 / 任务列表", () => {
+    expect(render("> - [ ] 甲\n**乙**\n>   丙")).toBe(
+      '<blockquote>\n<ul class="contains-task-list">\n<li class="task-list-item"><input type="checkbox" disabled=""> 甲\n<strong>乙</strong>\n丙</li>\n</ul>\n</blockquote>\n',
+    );
+    expect(render("> - 甲\n`乙`\n>   丙")).toBe(
+      "<blockquote>\n<ul>\n<li>甲\n<code>乙</code>\n丙</li>\n</ul>\n</blockquote>\n",
+    );
+    expect(render("> - 甲\n[乙](./x)\n>   丙")).toBe(
+      '<blockquote>\n<ul>\n<li>甲\n<a href="./x">乙</a>\n丙</li>\n</ul>\n</blockquote>\n',
+    );
+    expect(render("> - 甲<br>\n乙\n>   丙")).toBe(
+      "<blockquote>\n<ul>\n<li>甲<br />\n\n乙\n丙</li>\n</ul>\n</blockquote>\n",
+    );
+  });
+
+  it("无列表 / 无显式恢复 / 空行 / Setext 中断保持原义", () => {
+    // 纯引用不补列表上下文
+    expect(render("> 甲\n乙\n>   丙")).toBe("<blockquote>\n<p>甲\n乙\n  丙</p>\n</blockquote>\n");
+    // 没有后续显式恢复前缀
+    expect(render("> - 甲\n乙")).toBe(
+      "<blockquote>\n<ul>\n<li>甲\n乙</li>\n</ul>\n</blockquote>\n",
+    );
+    // 空行分段
+    expect(render("> - 甲\n乙\n\n>   丙")).toBe(
+      "<blockquote>\n<ul>\n<li>甲\n乙</li>\n</ul>\n</blockquote>\n<blockquote>\n<p>  丙</p>\n</blockquote>\n",
+    );
+    // Setext 结构歧义不强行合并
+    expect(render("> - 甲\n乙\n===\n>   丙")).toContain("<h1");
+  });
+
+  it("保留原始 raw/text 与数学块内容", () => {
+    const quote = compileToTokens("> - 头甲\n乙\n戊\n>   丙").tokens[0];
+    expect(quote).toMatchObject({
+      type: "blockquote",
+      raw: "> - 头甲\n乙\n戊\n>   丙",
+      text: "- 头甲\n乙\n戊\n  丙",
+    });
+    const math = compileToTokens("$$\n> - 甲\n乙\n>   丙\n$$").tokens[0];
+    expect(math).toMatchObject({
+      type: "math_block",
+      math: "> - 甲\n乙\n>   丙",
+    });
+  });
+});
