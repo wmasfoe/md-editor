@@ -4,6 +4,8 @@ import { renderMathToString } from "./math-render.ts";
 import { getCalloutSvg } from "@md-editor/plugin-sdk/callout";
 import type { StaticCustomRenderer } from "./custom-renderer.ts";
 import { generateLegacyHeadingSlug } from "../parser/tokenizer.ts";
+import { decodeCharacterReferences } from "../parser/character-references.ts";
+import { encodeLinkDestination, escapeHtmlAttribute, introducesDangerousProtocol } from "./url.ts";
 import { isLineBreakHtmlTag } from "@md-editor/shared";
 
 const defaultThematicBreak = () => "<hr />\n";
@@ -12,18 +14,41 @@ const defaultThematicBreak = () => "<hr />\n";
 const CONTROLLED_LINE_BREAK = "<br />\n";
 
 /**
- * 仅当 HTML 块的内容全部由「纯合法 `<br>` 标签行」组成时，返回受控换行输出；
- * 其余 HTML 块返回 null，保持原有块级原始 HTML 透传策略，不误判其它 HTML。
+ * 计算链接 / 图片目的地的最终输出值。
+ *
+ * `decodeEntities` 由调用方按 token 语义决定：
+ * - 普通链接与图片目的地：字符引用是语法角色，需要解码一次（示例 32、503）；
+ * - 角括号 autolink 与裸 URL：源码就是地址，不解码（`&amp;` 在地址里是字面量）。
+ *
+ * 解码若新引入 `javascript:` / `vbscript:` / `data:` 这类协议，则放弃解码结果，
+ * 防止 `&#106;avascript:` 这类“看不见的”脚本协议。
  */
-function renderLineBreakOnlyHtmlBlock(raw: string): string | null {
+function resolveDestination(href: string, decodeEntities: boolean): string {
+  const decoded = decodeEntities ? decodeCharacterReferences(href) : href;
+  const safe = decodeEntities && introducesDangerousProtocol(decoded, href) ? href : decoded;
+  return escapeHtmlAttribute(encodeLinkDestination(safe));
+}
+
+/**
+ * 规范化一个 HTML 块的前导 br 行，其余内容逐字保留。
+ *
+ * marked 会把「首行是行内标签、后续行为普通文本」的连续行整体当作一个 HTML 块
+ * （CommonMark 6.6 HTML block type 7），于是 `<br title="x">\n字` 整块透传，
+ * 首行属性跟着漏出去。这里只把**开头连续、且每行恰好是一个合法 br 标签**的前缀
+ * 换成受控换行；一旦遇到非 br 行立即停止，后续内容原样保留，
+ * 不扫描块内其它 HTML，也不改变既有任意 HTML 策略。
+ */
+function normalizeLineBreakBlockPrefix(raw: string): string {
+  const lines = raw.split("\n");
+  let consumed = 0;
   let html = "";
-  for (const line of raw.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    if (!isLineBreakHtmlTag(trimmed)) return null;
+  for (const line of lines) {
+    if (!isLineBreakHtmlTag(line.trim())) break;
     html += CONTROLLED_LINE_BREAK;
+    consumed += 1;
   }
-  return html.length > 0 ? html : null;
+  if (consumed === 0) return raw;
+  return html + lines.slice(consumed).join("\n");
 }
 
 export interface EmitHtmlOptions {
@@ -201,17 +226,25 @@ export function emitHtml(tokens: StaticToken[], options: EmitHtmlOptions = {}): 
           const inner = token.tokens
             ? token.tokens.map(renderInline).join("")
             : escapeHtml(token.text);
-          const titleAttr = token.title ? ` title="${escapeHtml(token.title)}"` : "";
-          return `<a href="${escapeHtml(token.href)}"${titleAttr}>${inner}</a>`;
+          const href = resolveDestination(token.href, token.decodeEntities === true);
+          const titleAttr = token.title
+            ? ` title="${escapeHtmlAttribute(decodeCharacterReferences(token.title))}"`
+            : "";
+          return `<a href="${href}"${titleAttr}>${inner}</a>`;
         };
         return custom?.link ? custom.link(token, next) : next();
       }
 
       case "image": {
         const next = () => {
-          const altAttr = token.alt ? ` alt="${escapeHtml(token.alt)}"` : "";
-          const titleAttr = token.title ? ` title="${escapeHtml(token.title)}"` : "";
-          return `<img src="${escapeHtml(token.href)}"${altAttr}${titleAttr} />`;
+          // alt 已在词法阶段按 token 语义折叠为纯文本，这里不再全量解码
+          const altText = token.alt ?? "";
+          const altAttr = altText ? ` alt="${escapeHtmlAttribute(altText)}"` : "";
+          const src = resolveDestination(token.href, token.decodeEntities === true);
+          const titleAttr = token.title
+            ? ` title="${escapeHtmlAttribute(decodeCharacterReferences(token.title))}"`
+            : "";
+          return `<img src="${src}"${altAttr}${titleAttr} />`;
         };
         return custom?.image ? custom.image(token, next) : next();
       }
@@ -233,8 +266,11 @@ export function emitHtml(tokens: StaticToken[], options: EmitHtmlOptions = {}): 
         const next = () => {
           const inner = token.tokens
             ? token.tokens.map(renderInline).join("")
-            : escapeHtml(token.text);
-          const plainText = token.text.replace(/<[^>]+>/g, "").trim();
+            : escapeHtml(decodeCharacterReferences(token.text));
+          // 纯文本先解码字符引用再抽取（slug 与 data-heading-text 都基于可见文本）
+          const plainText = decodeCharacterReferences(token.text)
+            .replace(/<[^>]+>/g, "")
+            .trim();
           const idAttr = token.id ? ` id="${escapeHtml(token.id)}"` : "";
           const legacySlug = generateLegacyHeadingSlug(plainText);
           // 只在「与自身 id 不同」「不与任何标题的真实 id 冲突」「尚未输出过同名别名」
@@ -339,8 +375,11 @@ export function emitHtml(tokens: StaticToken[], options: EmitHtmlOptions = {}): 
       case "list": {
         const next = () => {
           const tag = token.ordered ? "ol" : "ul";
+          // `0` 是合法起始编号，不能被真值判断吞掉；`1` 与无序列表按规范省略 start。
           const startAttr =
-            token.ordered && token.start && token.start !== 1 ? ` start="${token.start}"` : "";
+            token.ordered && typeof token.start === "number" && token.start !== 1
+              ? ` start="${token.start}"`
+              : "";
           const isTaskList = token.items.some((item) => item.task);
           const classAttr = isTaskList ? ' class="contains-task-list"' : "";
           const itemsHtml = token.items.map((item) => renderListItem(item)).join("");
@@ -355,7 +394,7 @@ export function emitHtml(tokens: StaticToken[], options: EmitHtmlOptions = {}): 
           : defaultThematicBreak();
 
       case "html_block": {
-        const next = () => renderLineBreakOnlyHtmlBlock(token.text) ?? token.text;
+        const next = () => normalizeLineBreakBlockPrefix(token.text);
         return custom?.htmlBlock ? custom.htmlBlock(token, next) : next();
       }
 

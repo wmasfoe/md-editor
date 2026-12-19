@@ -10,6 +10,7 @@ import type {
   TableCellToken,
 } from "../tokens/types.ts";
 import { defaultCalloutTitle } from "@md-editor/plugin-sdk/callout";
+import { decodeCharacterReferences } from "./character-references.ts";
 
 /**
  * Extracts first Heading 1 from Markdown as document title
@@ -204,7 +205,8 @@ function convertInlineTokens(tokens?: Token[]): InlineToken[] | undefined {
         result.push({
           type: "text",
           raw: t.raw,
-          text: (t as Tokens.Text).text,
+          // 普通文本是字符引用的语法角色：按语义解码一次（代码、转义、原生 HTML 不走这里）
+          text: decodeCharacterReferences((t as Tokens.Text).text),
         });
         break;
       case "strong":
@@ -266,6 +268,8 @@ function convertInlineTokens(tokens?: Token[]): InlineToken[] | undefined {
           title: link.title ?? undefined,
           text: link.text,
           tokens: convertInlineTokens(link.tokens),
+          // 角括号 autolink 与裸 URL 的源码就是地址：不解码字符引用
+          decodeEntities: !isAutolinkToken(link),
         });
         break;
       }
@@ -276,7 +280,10 @@ function convertInlineTokens(tokens?: Token[]): InlineToken[] | undefined {
           raw: img.raw,
           href: img.href,
           title: img.title ?? undefined,
-          alt: img.text,
+          // alt 是纯文本语义：折叠行内标记，只保留文字（嵌套图片取内层描述）
+          alt: img.tokens && img.tokens.length > 0 ? toPlainText(img.tokens) : img.text,
+          // 图片语法的目的地总是 Markdown 语义，需要解码字符引用（示例 32、503 同口径）
+          decodeEntities: true,
         });
         break;
       }
@@ -306,17 +313,82 @@ function convertInlineTokens(tokens?: Token[]): InlineToken[] | undefined {
         break;
       }
       case "escape":
-      default:
+        // 反斜杠转义是字面量文本，不解码字符引用
         result.push({
           type: "text",
           raw: t.raw,
           text: (t as { text?: string }).text ?? t.raw,
         });
         break;
+      default:
+        result.push({
+          type: "text",
+          raw: t.raw,
+          text: decodeCharacterReferences((t as { text?: string }).text ?? t.raw),
+        });
+        break;
     }
   }
 
   return result;
+}
+
+/**
+ * 判断 marked 的 link token 是否来自角括号 autolink 或裸 URL。
+ *
+ * 这两类链接的 `raw` 与 `href` 就是源码地址本身（`<https://a?b&c>` / `https://a?b&c`），
+ * 因此地址里的 `&amp;` 是字面量，不能按 Markdown 字符引用解码。
+ * 显式链接语法 `[text](dest)` 的 `raw` 以 `[` 开头，不在此列。
+ */
+function isAutolinkToken(link: Tokens.Link): boolean {
+  const raw = link.raw.trim();
+  return raw.startsWith("<") || raw === link.href;
+}
+
+/**
+ * 把行内 token 树折叠为纯文本（用于图片 alt）。
+ *
+ * CommonMark 要求 alt 是「图片描述的文字内容」：强调、链接、嵌套图片等标记不进 alt，
+ * 只保留它们内部的文本（示例 573–591）。
+ *
+ * 字符引用在**各自的 token 语义**里处理：普通文本节点解码（`&amp;` → `&`），
+ * 代码跨度与反斜杠转义是字面量，保留原文（`` `&amp;` `` 与 `\&amp;` 不得变成 `&`）。
+ */
+function toPlainText(tokens?: Token[]): string {
+  if (!tokens || tokens.length === 0) return "";
+  let out = "";
+  for (const t of tokens) {
+    switch (t.type) {
+      case "text":
+        out += decodeCharacterReferences((t as Tokens.Text).text);
+        break;
+      case "codespan":
+        // 代码跨度是字面量：不解码字符引用
+        out += (t as Tokens.Codespan).text;
+        break;
+      case "escape":
+        // 显式转义是字面量：不解码字符引用
+        out += (t as { text?: string }).text ?? "";
+        break;
+      case "br":
+        out += " ";
+        break;
+      case "link":
+        out += toPlainText((t as Tokens.Link).tokens);
+        break;
+      case "image": {
+        const image = t as Tokens.Image;
+        out += toPlainText(image.tokens) || image.text;
+        break;
+      }
+      default:
+        out +=
+          toPlainText((t as { tokens?: Token[] }).tokens) ||
+          decodeCharacterReferences((t as { text?: string }).text ?? "");
+        break;
+    }
+  }
+  return out;
 }
 
 /**
@@ -523,7 +595,9 @@ function convertBlockTokens(
           type: "list",
           raw: lst.raw,
           ordered: lst.ordered,
-          start: lst.start ? Number(lst.start) : undefined,
+          // marked 对有序列表把起始编号放在 `start`，无序列表则是空字符串。
+          // 这里显式判类型而不是真值判断：`0` 是合法起始编号（CommonMark 示例 267）。
+          start: lst.ordered && typeof lst.start === "number" ? lst.start : undefined,
           items,
         });
         break;
@@ -533,6 +607,11 @@ function convertBlockTokens(
           type: "thematic_break",
           raw: t.raw,
         });
+        break;
+      case "def":
+        // 链接引用定义（`[label]: dest "title"`）是语法声明，不是可见内容：
+        // 已由 marked 登记进 `tokens.links` 供引用式链接/图片解析使用，这里只跳过输出。
+        // 未定义引用、非法定义与代码块里的同形文本都不是 `def` token，仍按原文显示。
         break;
       case "html":
         result.push({
