@@ -502,6 +502,13 @@ function MainApp({
               )}
             </div>
 
+            {/* 听写预览的非阻塞挂载点：位于正文区域之上、弹窗之下。 */}
+            <div
+              data-dictation-overlay-root
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 z-[20]"
+            />
+
             {/* 主编辑区图谱：与 AssetPreview 同一模式，覆盖编辑器但不卸载它。 */}
             {graphOpen ? (
               <div className="absolute inset-0 z-[6] flex min-h-0 flex-col">

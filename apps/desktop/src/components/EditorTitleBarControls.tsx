@@ -12,7 +12,7 @@
  * 5. 「更多操作」菜单：关系、导出、版本历史与侧栏显隐。
  */
 
-import { useMemo, useState, type ReactNode } from "react";
+import { lazy, Suspense, useMemo, useState, type ReactNode } from "react";
 import { calculateDocumentMetrics, type DocumentMetrics } from "@md-editor/editor";
 import { useTranslation } from "@md-editor/i18n";
 import {
@@ -55,6 +55,7 @@ import { useEditorUiActions, useEditorUiState } from "@md-editor/app-ui";
 import { editorUpdateActionLabel, editorUpdateShortLabel } from "./settings/settingsUtils";
 import { cx } from "../lib/cx";
 import { TitleBarHintedButton } from "./TitleBarHintedButton";
+import { isDictationPlatformSupported } from "../dictation/platform";
 
 /** 标题栏固定图标按钮（常驻可见；动态图标不使用这类槽位）。 */
 const titleBarButtonClassName =
@@ -63,6 +64,9 @@ const titleBarButtonClassName =
 /** 支持的文档度量指标列表 */
 const documentMetricKinds: readonly DocumentMetricKind[] = ["words", "lines", "characters"];
 
+// macOS 听写入口按需加载：其他平台不会下载听写/手势/预览代码。
+const DictationControlHost = lazy(() => import("../dictation/DictationControlHost"));
+
 /**
  * 编辑器标题栏控制组件。
  */
@@ -70,7 +74,7 @@ export function EditorTitleBarControls() {
   const { settings, updateStatus, updatePromptState } = useAppSettings();
   const { outline, activeOutlineId } = useEditorUiState();
   const { getRendererPorts, jumpToTocItem } = useEditorUiActions();
-  const { hasActiveDocument } = useDocumentUiStore();
+  const { hasActiveDocument, openedAsset } = useDocumentUiStore();
   const { runEditorUpdateAction, dispatchCommand } = useDesktopEditorActions();
   const { isSidebarVisible } = useSidebarStore();
   const openGraph = useReferenceGraphStore((state) => state.openGraph);
@@ -92,6 +96,7 @@ export function EditorTitleBarControls() {
 
   // 动态图标只在条件成立时出现，且按「先触发者在右」排序；固定图标保持常驻。
   const showAiActivity = settings.ai.enabled && aiBusy;
+  const dictationSupported = isDictationPlatformSupported();
   const dynamicActions = useDynamicTitleBarOrder({
     update: showUpdateAction,
     ai: showAiActivity,
@@ -113,6 +118,11 @@ export function EditorTitleBarControls() {
           <AiActivityIndicator key="ai" />
         ),
       )}
+      {hasActiveDocument && !openedAsset && dictationSupported ? (
+        <Suspense fallback={null}>
+          <DictationControlHost triggerClassName={titleBarButtonClassName} />
+        </Suspense>
+      ) : null}
       {hasActiveDocument ? (
         <>
           <DocumentMetricMenu

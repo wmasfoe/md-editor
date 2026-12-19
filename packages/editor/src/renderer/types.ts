@@ -241,6 +241,15 @@ export interface CodeMirrorRenderer {
     readonly head: number;
     readonly anchor: number;
   };
+  /** Optional read-only metadata for hosts that guard multi-cursor edits. */
+  getSelectionRangeCount?(): number;
+  /** Optional read-only caret rect for hosts that position non-blocking overlays. */
+  getSelectionClientRect?(): {
+    readonly top: number;
+    readonly bottom: number;
+    readonly left: number;
+    readonly right: number;
+  } | null;
   /**
    * 落地宿主已获用户授权的**选区替换**（AI 建议、外部桥接等）。
    *

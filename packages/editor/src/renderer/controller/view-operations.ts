@@ -184,6 +184,30 @@ export function readSelectionSnapshot(view: RendererViewAdapter): {
 }
 
 /**
+ * 只读选区元数据：选区数量 + 主光标头矩形。
+ *
+ * 两者都供宿主「多光标不整段替换」「浮层避让插入点」使用，一起读取可避免宿主
+ * 反复跨端口取值；无真实布局（state-only 测试适配器）时矩形为 null。
+ */
+export function readSelectionMetadata(view: RendererViewAdapter): {
+  readonly rangeCount: number;
+  readonly clientRect: {
+    readonly top: number;
+    readonly bottom: number;
+    readonly left: number;
+    readonly right: number;
+  } | null;
+} {
+  const coords = view.getCursorCoordinates?.(view.state.selection.main.head);
+  return {
+    rangeCount: view.state.selection.ranges.length,
+    clientRect: coords
+      ? { top: coords.top, bottom: coords.bottom, left: coords.left, right: coords.right }
+      : null,
+  };
+}
+
+/**
  * 设置编辑器选区(编辑器标准能力,供宿主定位/测试)。
  * from === to 时为光标;范围按文档长度钳制。
  */

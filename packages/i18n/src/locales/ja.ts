@@ -617,6 +617,80 @@ export const ja: TranslationSchema = {
       updateReady: "アップデートをインストール",
       updateRelaunch: "アプリを再起動",
     },
+    dictation: {
+      triggerLabel: "音声入力 · 本文を長押しして話す",
+      triggerRecordingLabel: "音声入力中 · 本文を長押しして話す",
+      triggerHint: "音声入力 · 本文を長押しして話す",
+      popoverTitle: "音声入力",
+      popoverDescription: "本文を長押しして話し、離すと書き込みます",
+      popoverSubtitle: "この Mac 内でのみ認識し、録音は保存しません",
+      localOnly: "認識はこの Mac 内でのみ行われます",
+      languageLabel: "音声入力の言語",
+      languageZh: "北京語",
+      languageEn: "アメリカ英語",
+      bodyLongPressLabel: "本文を長押しして音声入力",
+      bodyLongPressDescription:
+        "トラックパッドまたはマウスの左ボタンを約半秒押し続け、離すと書き込みます。",
+      enabledOn: "オン",
+      enabledOff: "オフ",
+      retry: "再試行",
+      permission: {
+        intro: "有効にするとマイクと音声認識の許可を求めます",
+        checking: "権限を確認しています…",
+        readyEnabled: "準備完了 · 本文で主ボタンを約半秒押し続けてください",
+        readyDisabled: "権限は準備完了 · 「本文を長押しして音声入力」をオンにしてください",
+        readyNotice: "準備完了 · 本文で主ボタンを約半秒押し続けてください",
+        permissionRequired:
+          "マイクと音声認識の権限が必要です。システムの確認で許可してから再試行してください。",
+        microphoneDenied:
+          "マイクの権限が拒否されました。システム設定 > プライバシーとセキュリティ > マイクで Inkpoint を許可し、再試行してください。",
+        speechDenied:
+          "音声認識の権限が拒否されました。システム設定 > プライバシーとセキュリティ > 音声認識で Inkpoint を許可し、再試行してください。",
+        unsupported:
+          "この Mac または選択した言語は本体内蔵の音声認識に対応していません。言語を切り替えるかシステムバージョンを確認して再試行してください。",
+        unavailable:
+          "本体内蔵の音声認識は一時的に利用できません。システムの音声認識設定を確認して再試行してください。",
+        failed: "音声入力の権限を確認できませんでした。再試行してください。",
+      },
+      status: {
+        preparing: "準備中…",
+        listeningPrompt: "話し始めてください",
+        listening: "音声を認識中…",
+        finalizing: "整文中…",
+        canceled: "キャンセルしました",
+        noSpeech: "音声を検出できませんでした。もう一度お試しください。",
+        hintHowToEnable: "音声入力がオフです · 上部のマイクボタンから有効にしてください",
+        written: "書き込みました",
+      },
+      hints: {
+        release: "離して書き込み",
+        escCancel: "Esc でキャンセル",
+        escClose: "Esc で閉じる",
+        permission: "上部のマイクボタンから権限を許可してください",
+      },
+      errors: {
+        permissionRequired: "マイクと音声認識の権限が必要です · マイクボタンから許可してください",
+        microphoneDenied:
+          "マイクが未許可です · システム設定で許可し、マイクボタンから再試行してください",
+        speechDenied:
+          "音声認識が未許可です · システム設定で許可し、マイクボタンから再試行してください",
+        unsupported:
+          "この Mac または言語は本体内蔵の音声入力に対応していません · マイクボタンから言語を変更してください",
+        unavailable: "本体内蔵の音声認識を利用できません · マイクボタンから再試行してください",
+        busy: "前回の音声入力がまだ終了していません。しばらくしてから再試行してください。",
+        noSpeech: "音声を検出できませんでした。もう一度お試しください。",
+        timeout: "音声入力がタイムアウトしました。再試行してください。",
+        failed: "音声入力に失敗しました。再試行してください。",
+        cancelled: "キャンセルしました",
+        stale: "内容が変わったため書き込みませんでした",
+        composing: "入力メソッドの変換中なので書き込みませんでした",
+        noEditor: "エディターを利用できないため書き込みませんでした",
+        blocked: "現在の画面では音声入力できません。本文に戻って再試行してください。",
+        default: "音声入力に失敗しました。再試行してください。",
+      },
+      previewAria: "音声入力の状態",
+    },
+
     codeBlock: {
       toolbarAria: "コードブロックの操作",
       languageAria: "コード言語",

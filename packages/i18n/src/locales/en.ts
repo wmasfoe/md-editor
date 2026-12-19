@@ -613,6 +613,81 @@ export const en: TranslationSchema = {
       updateReady: "Install Update",
       updateRelaunch: "Relaunch App",
     },
+    dictation: {
+      triggerLabel: "Voice Input · Hold in Body to Talk",
+      triggerRecordingLabel: "Voice input in progress · Hold in Body to Talk",
+      triggerHint: "Voice Input · Hold in Body to Talk",
+      popoverTitle: "Voice Input",
+      popoverDescription: "Hold in the body to talk; release to write",
+      popoverSubtitle: "Recognized on this Mac only. Recordings are not saved.",
+      localOnly: "Recognized only on this Mac",
+      languageLabel: "Dictation language",
+      languageZh: "Mandarin",
+      languageEn: "US English",
+      bodyLongPressLabel: "Hold in body to dictate",
+      bodyLongPressDescription:
+        "Hold the trackpad or the left mouse button for about half a second, then release to write.",
+      enabledOn: "On",
+      enabledOff: "Off",
+      retry: "Retry",
+      permission: {
+        intro: "Enabling asks for microphone and speech recognition access",
+        checking: "Checking permissions…",
+        readyEnabled: "Ready · Hold a primary press in the body for about half a second",
+        readyDisabled: "Permission ready · Turn on “Hold in body to dictate” to use it",
+        readyNotice: "Ready · Hold a primary press in the body for about half a second",
+        permissionRequired:
+          "Microphone and speech recognition access is required. Allow it in the system prompt, then retry.",
+        microphoneDenied:
+          "Microphone access was denied. Allow Inkpoint in System Settings > Privacy & Security > Microphone, then retry.",
+        speechDenied:
+          "Speech Recognition access was denied. Allow Inkpoint in System Settings > Privacy & Security > Speech Recognition, then retry.",
+        unsupported:
+          "This Mac or the selected dictation language does not support on-device speech recognition. Switch languages or check the system version, then retry.",
+        unavailable:
+          "On-device speech recognition is temporarily unavailable. Check the system speech settings, then retry.",
+        failed: "Could not check voice input permissions. Please retry.",
+      },
+      status: {
+        preparing: "Preparing…",
+        listeningPrompt: "Start speaking",
+        listening: "Listening…",
+        finalizing: "Finishing…",
+        canceled: "Canceled",
+        noSpeech: "No speech detected. Try again.",
+        hintHowToEnable: "Voice input is off · Click the mic button in the title bar to enable it",
+        written: "Written",
+      },
+      hints: {
+        release: "Release to write",
+        escCancel: "Esc to cancel",
+        escClose: "Esc to close",
+        permission: "Click the mic button to finish authorization",
+      },
+      errors: {
+        permissionRequired:
+          "Microphone and speech access required · Click the mic button to authorize",
+        microphoneDenied:
+          "Microphone not authorized · Allow it in System Settings, then retry from the mic button",
+        speechDenied:
+          "Speech Recognition not authorized · Allow it in System Settings, then retry from the mic button",
+        unsupported:
+          "This Mac or language does not support on-device dictation · Change language from the mic button",
+        unavailable: "On-device speech recognition is unavailable · Retry from the mic button",
+        busy: "The previous dictation has not finished yet. Try again shortly.",
+        noSpeech: "No speech detected. Try again.",
+        timeout: "Dictation timed out. Please retry.",
+        failed: "Voice input failed. Please retry.",
+        cancelled: "Canceled",
+        stale: "Content changed, so nothing was written",
+        composing: "The input method is composing, so nothing was written",
+        noEditor: "The editor is unavailable, so nothing was written",
+        blocked: "Dictation is unavailable on this surface. Return to the document and retry.",
+        default: "Voice input failed. Please retry.",
+      },
+      previewAria: "Voice input status",
+    },
+
     codeBlock: {
       toolbarAria: "Code block actions",
       languageAria: "Code language",
