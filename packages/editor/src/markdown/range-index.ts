@@ -64,7 +64,12 @@ import {
   createFrontmatterRecord,
   expandFrontmatterPriorityRanges,
 } from "./extractors/frontmatter.ts";
-import { collectMdxElements, createMdxRecord } from "./extractors/mdx.ts";
+import {
+  collectMdxCandidateRanges,
+  collectMdxElements,
+  createMdxRecord,
+  updateMdxCandidateRanges,
+} from "./extractors/mdx.ts";
 import * as reference from "./reference-definition-sync.ts";
 import {
   expandNewDirtyRange,
@@ -87,6 +92,8 @@ export interface MarkdownRangeIndexBuildOptions {
   readonly mdxMode?: boolean;
   /** 外部语法扩展插件注册中心 */
   readonly pluginRegistry?: SyntaxPluginRegistry;
+  /** 增量构建复用/更新后的 MDX 大写标签候选起点；非 MDX 为 null。 */
+  readonly mdxCandidateRanges?: readonly SourceRange[] | null;
   /** 增量构建时复用/预计算的引用定义上下文（缺省时从当前语法树全量采集）。 */
   readonly referenceContext?: reference.ReferenceBuildContext;
 }
@@ -108,16 +115,20 @@ export class MarkdownRangeIndex {
   readonly #prefixMaximumEnds: readonly number[];
   /** ID 到记录的快速映射表 */
   readonly #recordsById: ReadonlyMap<string, MarkdownRangeRecord>;
+  /** MDX 大写标签候选起点缓存；非 MDX 模式为 null。 */
+  readonly mdxCandidateRanges: readonly SourceRange[] | null;
   constructor(
     records: readonly MarkdownRangeRecord[],
     coverage: MarkdownParseCoverage,
     documentLength: number,
     version: number,
+    mdxCandidateRanges: readonly SourceRange[] | null = null,
   ) {
     this.records = Object.freeze([...records]);
     this.coverage = Object.freeze({ ...coverage });
     this.documentLength = documentLength;
     this.version = version;
+    this.mdxCandidateRanges = mdxCandidateRanges ? Object.freeze([...mdxCandidateRanges]) : null;
     const prefixMaximumEnds: number[] = [];
     const recordsById = new Map<string, MarkdownRangeRecord>();
     let maximumEnd = 0;
@@ -301,9 +312,13 @@ export function buildMarkdownRangeIndex(
   // MDX 组件(micromark 无 acorn)优先于 CM6 HTMLBlock/HTMLTag:
   // `<Callout>` 会被 lang-markdown 当成 HTML 节点,由 mdx-jsx record 接管。
   // 仅 MDX 模式启用;纯 Markdown 下大写标签是合法 HTML,保持 HTML 路径。
-  const mdxElements = options.mdxMode
-    ? collectMdxElements(source, options.includeRanges ?? null)
-    : [];
+  const mdxCandidateRanges = options.mdxMode
+    ? (options.mdxCandidateRanges ?? collectMdxCandidateRanges(source))
+    : null;
+  const mdxElements =
+    mdxCandidateRanges && mdxCandidateRanges.length > 0
+      ? collectMdxElements(source, options.includeRanges ?? null, mdxCandidateRanges)
+      : [];
   visitParserNode(
     tree.topNode,
     source,
@@ -322,7 +337,13 @@ export function buildMarkdownRangeIndex(
   for (const element of mdxElements) {
     insertRecord(records, createMdxRecord(element, source, coverage));
   }
-  const index = new MarkdownRangeIndex(records, coverage, source.length, options.version ?? 1);
+  const index = new MarkdownRangeIndex(
+    records,
+    coverage,
+    source.length,
+    options.version ?? 1,
+    mdxCandidateRanges,
+  );
   return reference.attach(index, pass.finish());
 }
 
@@ -376,6 +397,14 @@ function updateMarkdownRangeIndex(
   }
   expandFrontmatterPriorityRanges(oldSource, newSource, changedRanges, oldDirty, newDirty);
   const referenceUpdate = reference.sync(previous, transaction, tree, oldDirty, newDirty);
+  const mdxCandidates = transaction.state.facet(mdxModeFacet)
+    ? updateMdxCandidateRanges(
+        previous.mdxCandidateRanges,
+        transaction.changes,
+        newSource,
+        newDirty,
+      )
+    : null;
   getWysiwygDiagnostics(transaction.state)?.recordDirtyBlockRebuild(newDirty);
 
   // 复用未受影响的记录。
@@ -409,13 +438,20 @@ function updateMarkdownRangeIndex(
     version: previous.version + 1,
     includeRanges: newDirty,
     mdxMode: transaction.state.facet(mdxModeFacet),
+    mdxCandidateRanges: mdxCandidates,
     pluginRegistry: transaction.state.facet(syntaxPluginRegistryFacet),
     referenceContext: referenceUpdate,
   });
   // 两段都已按 `compareRecords` 有序，做一次线性归并而不是逐条插入排序。
   const records = mergeSortedRecords(mapped, rebuilt.records);
   getWysiwygDiagnostics(transaction.state)?.recordMappedRanges(mapped.length);
-  const index = new MarkdownRangeIndex(records, coverage, newSource.length, previous.version + 1);
+  const index = new MarkdownRangeIndex(
+    records,
+    coverage,
+    newSource.length,
+    previous.version + 1,
+    rebuilt.mdxCandidateRanges,
+  );
   return reference.attach(index, reference.of(rebuilt));
 }
 

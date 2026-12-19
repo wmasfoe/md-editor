@@ -26,6 +26,7 @@ import { useAppSettings } from "../app/settings-context";
 import { useDocumentSnapshot } from "../app/document-store";
 import { useDesktopEditorActions } from "../app/context/DesktopEditorActionsContext";
 import { resolvePreviewImageSrc } from "../lib/markdown-preview";
+import { resolveMdxDocumentMode } from "../lib/mdx-document-mode";
 import { bindDropImageListener } from "../app/events/drop-image-listener";
 import { bindPasteImageListener } from "../app/events/paste-image-listener";
 import type { PasteImageRuntime } from "../lib/paste-image";
@@ -141,10 +142,17 @@ export function DesktopCodeMirrorEditor({
     void openWysiwygLink(url);
   };
 
-  const isMdxDocument =
-    snapshot.filePath?.endsWith(".mdx") ||
-    !snapshot.filePath ||
-    /<\/?[A-Z]/.test(snapshot.markdown);
+  // `.mdx` 与未命名草稿保持原有 MDX 模式；`.md` 仅在含非合法换行标签的大写标签候选时开启。
+  const mdxModeKey = `${snapshot.filePath ?? ""}#${snapshot.documentGeneration}`;
+  const mdxModeCacheRef = useRef<{ key: string; value: boolean } | null>(null);
+  const mdxCacheKey = snapshot.markdown.length === 0 ? `${mdxModeKey}:empty` : mdxModeKey;
+  if (mdxModeCacheRef.current?.key !== mdxCacheKey) {
+    mdxModeCacheRef.current = {
+      key: mdxCacheKey,
+      value: resolveMdxDocumentMode(snapshot.filePath, snapshot.markdown),
+    };
+  }
+  const isMdxDocument = mdxModeCacheRef.current.value;
 
   // 声明式命名空间只放内置插件；外部插件经 useExternalSyntaxRegistration 走命令式通道
   // （`ports.addSyntaxPlugin`），这样切换内置插件开关时的全量替换不会静默注销外部插件。
