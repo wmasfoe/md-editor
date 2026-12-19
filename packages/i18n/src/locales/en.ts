@@ -618,24 +618,19 @@ export const en: TranslationSchema = {
       triggerRecordingLabel: "Voice input in progress · Hold in Body to Talk",
       triggerHint: "Voice Input · Hold in Body to Talk",
       popoverTitle: "Voice Input",
-      popoverDescription: "Hold in the body to talk; release to write",
       popoverSubtitle: "Recognized on this Mac only. Recordings are not saved.",
-      localOnly: "Recognized only on this Mac",
       languageLabel: "Dictation language",
       languageZh: "Mandarin",
       languageEn: "US English",
       bodyLongPressLabel: "Hold in body to dictate",
       bodyLongPressDescription:
         "Hold the trackpad or the left mouse button for about half a second, then release to write.",
-      enabledOn: "On",
-      enabledOff: "Off",
+      allow: "Allow dictation",
       retry: "Retry",
       permission: {
         intro: "Enabling asks for microphone and speech recognition access",
         checking: "Checking permissions…",
-        readyEnabled: "Ready · Hold a primary press in the body for about half a second",
-        readyDisabled: "Permission ready · Turn on “Hold in body to dictate” to use it",
-        readyNotice: "Ready · Hold a primary press in the body for about half a second",
+        readyNotice: "Ready · Hold the mic button, or hold Space when it has focus",
         permissionRequired:
           "Microphone and speech recognition access is required. Allow it in the system prompt, then retry.",
         microphoneDenied:
@@ -655,14 +650,13 @@ export const en: TranslationSchema = {
         finalizing: "Finishing…",
         canceled: "Canceled",
         noSpeech: "No speech detected. Try again.",
-        hintHowToEnable: "Voice input is off · Click the mic button in the title bar to enable it",
+        hintHowToEnable:
+          "Body hold-to-dictate is off · Click the mic button in the title bar to enable it",
         written: "Written",
       },
       hints: {
         release: "Release to write",
         escCancel: "Esc to cancel",
-        escClose: "Esc to close",
-        permission: "Click the mic button to finish authorization",
       },
       errors: {
         permissionRequired:
@@ -685,7 +679,6 @@ export const en: TranslationSchema = {
         blocked: "Dictation is unavailable on this surface. Return to the document and retry.",
         default: "Voice input failed. Please retry.",
       },
-      previewAria: "Voice input status",
     },
 
     codeBlock: {

@@ -117,7 +117,11 @@ async function openDictation(
     { theme: options.theme ?? "light", language: options.language ?? "zh" },
   );
   await page.goto("/", { waitUntil: "domcontentloaded" });
-  await expect.poll(() => page.evaluate(() => Boolean(window.__MD_EDITOR_E2E__))).toBe(true);
+  // The first page of a cold e2e dev server may spend extra time optimizing
+  // dependencies before the E2E bridge installs.
+  await expect
+    .poll(() => page.evaluate(() => Boolean(window.__MD_EDITOR_E2E__)), { timeout: 20_000 })
+    .toBe(true);
   await page.evaluate(() => window.__MD_EDITOR_E2E__!.dictation.reset());
   await page.evaluate(
     ({ markdown, filePath, mode }) =>
@@ -259,7 +263,7 @@ test.describe("macOS dictation entry and permission menu", () => {
       .poll(async () => (await getCalls(page)).prepare.at(-1))
       .toEqual({ locale: "zh-CN", requestAccess: true });
     await expect(page.locator('[data-testid="dictation-permission-status"]')).toContainText(
-      "已就绪 · 在正文按住主键约半秒开始说话",
+      "已就绪 · 长按麦克风听写，或聚焦按钮后按住空格",
     );
     expect((await getCalls(page)).start).toHaveLength(0);
     expect(
@@ -312,6 +316,7 @@ test.describe("macOS dictation entry and permission menu", () => {
       "重试",
     );
     await expect(page.locator('[data-testid="dictation-retry"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="dictation-allow"]')).toBeVisible();
     expect((await getCalls(page)).prepare.every((call) => !call.requestAccess)).toBe(true);
     await page.evaluate(() =>
       window.__MD_EDITOR_E2E__!.dictation.setPrepareStatus("microphoneDenied"),
@@ -343,7 +348,7 @@ test.describe("macOS dictation entry and permission menu", () => {
       .poll(async () => (await getCalls(page)).prepare.at(-1))
       .toEqual({ locale: "zh-CN", requestAccess: true });
     await expect(page.locator('[data-testid="dictation-permission-status"]')).toContainText(
-      "已就绪 · 在正文按住主键约半秒开始说话",
+      "已就绪 · 长按麦克风听写，或聚焦按钮后按住空格",
     );
     expect((await getCalls(page)).start).toHaveLength(0);
   });
@@ -389,6 +394,244 @@ test.describe("macOS dictation entry and permission menu", () => {
     await expect(page.locator('[data-testid="dictation-permission-status"]')).toHaveCount(0);
     await page.waitForTimeout(300);
     expect((await getCalls(page)).start).toHaveLength(0);
+  });
+});
+
+test.describe("independent mic entry and permission flow", () => {
+  test("Allow dictation enables mic/Space while the body switch stays off", async ({ page }) => {
+    const initial = "南门在这里\n";
+    const trigger = await openDictation(page, {
+      markdown: initial,
+      filename: "allow-entry.md",
+    });
+    await setSelection(page, 0, 2);
+    const selectedPoint = await caretPoint(page);
+    await page.evaluate(() =>
+      window.__MD_EDITOR_E2E__!.dictation.setPrepareStatus("permissionRequired"),
+    );
+    await trigger.click();
+    const popover = page.locator('[data-testid="dictation-popover"]');
+    await expect(popover).toBeVisible();
+    await expect(popover).toContainText("仅在本机识别，不保存录音");
+    await expect(popover).toContainText("按住触控板或鼠标左键约半秒，松开写入");
+    await expect(page.locator('[data-testid="dictation-permission-status"]')).toContainText(
+      "开启时需允许使用麦克风和语音识别",
+    );
+    await expect(page.locator('[data-testid="dictation-retry"]')).toHaveCount(0);
+
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.dictation.setPrepareStatus("ready"));
+    await page.locator('[data-testid="dictation-allow"]').click();
+    await expect
+      .poll(async () => (await getCalls(page)).prepare)
+      .toEqual([
+        { locale: "zh-CN", requestAccess: false },
+        { locale: "zh-CN", requestAccess: true },
+      ]);
+    await expect(page.locator('[data-testid="dictation-permission-status"]')).toContainText(
+      "已就绪 · 长按麦克风听写，或聚焦按钮后按住空格",
+    );
+    await expect(page.locator('[data-testid="dictation-enabled-toggle"]')).toHaveAttribute(
+      "aria-checked",
+      "false",
+    );
+    expect(
+      await page.evaluate(
+        () =>
+          JSON.parse(localStorage.getItem("inkpoint-dictation-preferences") ?? "{}")
+            .bodyLongPressEnabled ?? false,
+      ),
+    ).toBe(false);
+    expect((await getCalls(page)).start).toHaveLength(0);
+    // Transient ready notice disappears; steady ready shows no repeated copy.
+    await expect(page.locator('[data-testid="dictation-permission-status"]')).toHaveCount(0, {
+      timeout: 4_000,
+    });
+    await page.keyboard.press("Escape");
+    await expect(popover).toHaveCount(0);
+
+    // Mouse hold on the mic replaces the explicit selection with body switch off.
+    await page.mouse.move(selectedPoint.x, selectedPoint.y);
+    await setSelection(page, 0, 2);
+    const box = (await trigger.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await expect.poll(async () => (await getCalls(page)).start.length, { timeout: 4_000 }).toBe(1);
+    const sessionId = (await page.evaluate(() =>
+      window.__MD_EDITOR_E2E__!.dictation.getLastSessionId(),
+    ))!;
+    await emit(page, sessionId, { type: "listening" });
+    await expect(page.locator('[data-testid="dictation-preview"]')).toContainText("请开始说话");
+    await page.mouse.up();
+    await emit(page, sessionId, { type: "final", text: "北门" });
+    await expect.poll(() => readMarkdown(page)).toBe("北门在这里\n");
+    await expect(page.locator('[data-testid="dictation-popover"]')).toHaveCount(0);
+    const afterMic = await getRendererCounts(page);
+    expect(afterMic.undoDepth).toBe(1);
+    await page.keyboard.press(UNDO_KEY);
+    await expect.poll(() => readMarkdown(page)).toBe(initial);
+
+    // Space hold on the focused trigger works too, still with the body switch off.
+    await setSelection(page, initial.length - 1);
+    await trigger.focus();
+    await page.keyboard.down("Space");
+    await expect.poll(async () => (await getCalls(page)).start.length, { timeout: 4_000 }).toBe(2);
+    const spaceSession = (await page.evaluate(() =>
+      window.__MD_EDITOR_E2E__!.dictation.getLastSessionId(),
+    ))!;
+    await emit(page, spaceSession, { type: "listening" });
+    await page.keyboard.up("Space");
+    await emit(page, spaceSession, { type: "final", text: "end" });
+    await expect.poll(() => readMarkdown(page)).toBe("南门在这里 end\n");
+    await expect(page.locator('[data-testid="dictation-popover"]')).toHaveCount(0);
+    expect(
+      await page.evaluate(
+        () =>
+          JSON.parse(localStorage.getItem("inkpoint-dictation-preferences") ?? "{}")
+            .bodyLongPressEnabled ?? false,
+      ),
+    ).toBe(false);
+    // With permission granted but the body switch off, the first body hint is
+    // specifically about body hold-to-dictate.
+    await setSelection(page, 2);
+    const point = await caretPoint(page);
+    await page.mouse.move(point.x, point.y);
+    await page.mouse.down();
+    await expect
+      .poll(() => page.locator('[data-testid="dictation-preview"]').getAttribute("data-phase"))
+      .toBe("hint");
+    await expect(page.locator('[data-testid="dictation-preview"]')).toContainText(
+      "长按正文听写未开启 · 点击顶栏麦克风按钮开启",
+    );
+    await page.mouse.up();
+    await page.keyboard.press("Escape");
+  });
+
+  test("denied permission and keyboard/mouse hold guide to the menu without recording", async ({
+    page,
+  }) => {
+    const trigger = await openDictation(page, {
+      markdown: "正文\n",
+      filename: "denied-entry.md",
+    });
+    await page.evaluate(() =>
+      window.__MD_EDITOR_E2E__!.dictation.setPrepareStatus("microphoneDenied"),
+    );
+    await trigger.click();
+    const popover = page.locator('[data-testid="dictation-popover"]');
+    await expect(popover).toBeVisible();
+    await page.locator('[data-testid="dictation-allow"]').click();
+    await expect(page.locator('[data-testid="dictation-permission-status"]')).toContainText(
+      "麦克风权限已被拒绝",
+    );
+    await expect(page.locator('[data-testid="dictation-retry"]')).toBeVisible();
+    await expect(page.locator('[data-testid="dictation-enabled-toggle"]')).toHaveAttribute(
+      "aria-checked",
+      "false",
+    );
+    expect(
+      await page.evaluate(
+        () =>
+          JSON.parse(localStorage.getItem("inkpoint-dictation-preferences") ?? "{}")
+            .bodyLongPressEnabled ?? false,
+      ),
+    ).toBe(false);
+    const afterDenied = await getCalls(page);
+    expect(afterDenied.start).toHaveLength(0);
+    await page.keyboard.press("Escape");
+
+    // Space long hold with denied permission opens the menu instead of requesting.
+    await trigger.focus();
+    await page.keyboard.down("Space");
+    await page.waitForTimeout(600);
+    await page.keyboard.up("Space");
+    await expect(popover).toBeVisible();
+    expect((await getCalls(page)).start).toHaveLength(0);
+    expect((await getCalls(page)).prepare.filter((call) => call.requestAccess)).toHaveLength(1);
+    await page.keyboard.press("Escape");
+
+    // Mouse long hold likewise guides to the menu with no extra permission ask.
+    const box = (await trigger.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.waitForTimeout(600);
+    await page.mouse.up();
+    await expect(popover).toBeVisible();
+    expect((await getCalls(page)).start).toHaveLength(0);
+    expect((await getCalls(page)).prepare.filter((call) => call.requestAccess)).toHaveLength(1);
+  });
+
+  test("unknown permission on mic/Space probes passively and never auto-starts after release", async ({
+    page,
+  }) => {
+    const initial = "南门在这里\n";
+    const trigger = await openDictation(page, {
+      markdown: initial,
+      filename: "probe-entry.md",
+    });
+    // Fresh page: no popover ever opened, permission status still unknown.
+    expect((await getCalls(page)).prepare).toHaveLength(0);
+    await page.evaluate(() => {
+      window.__MD_EDITOR_E2E__!.dictation.setPrepareStatus("ready");
+      window.__MD_EDITOR_E2E__!.dictation.setPrepareDelay(500);
+    });
+    await setSelection(page, 2, 2);
+    const box = (await trigger.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    // Threshold (~450ms) probes with requestAccess:false only.
+    await expect
+      .poll(async () => (await getCalls(page)).prepare.length, { timeout: 3_000 })
+      .toBe(1);
+    expect((await getCalls(page)).prepare[0]).toEqual({
+      locale: "zh-CN",
+      requestAccess: false,
+    });
+    // Release well before the 500ms probe resolves.
+    await page.mouse.up();
+    await page.waitForTimeout(700);
+    expect((await getCalls(page)).start).toHaveLength(0);
+    await expect(page.locator('[data-testid="dictation-popover"]')).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    // A second hold now sees ready permission and records normally.
+    await setSelection(page, 0, 2);
+    const box2 = (await trigger.boundingBox())!;
+    await page.mouse.move(box2.x + box2.width / 2, box2.y + box2.height / 2);
+    await page.mouse.down();
+    await expect.poll(async () => (await getCalls(page)).start.length, { timeout: 4_000 }).toBe(1);
+    const sessionId = (await page.evaluate(() =>
+      window.__MD_EDITOR_E2E__!.dictation.getLastSessionId(),
+    ))!;
+    await emit(page, sessionId, { type: "listening" });
+    await page.mouse.up();
+    await emit(page, sessionId, { type: "final", text: "北门" });
+    await expect.poll(() => readMarkdown(page)).toBe("北门在这里\n");
+  });
+
+  test("separates body switch state from permission state after revocation", async ({ page }) => {
+    const trigger = await openDictation(page, {
+      markdown: "正文\n",
+      filename: "revoke.md",
+    });
+    await enableDictation(page, trigger);
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.dictation.setPrepareStatus("speechDenied"));
+    await trigger.click();
+    const popover = page.locator('[data-testid="dictation-popover"]');
+    await expect(popover).toBeVisible();
+    // Reopen performs a passive check and reports the revoked permission.
+    await expect(page.locator('[data-testid="dictation-permission-status"]')).toContainText(
+      "语音识别权限已被拒绝",
+    );
+    await expect(page.locator('[data-testid="dictation-enabled-toggle"]')).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    expect(
+      await page.evaluate(() =>
+        JSON.parse(localStorage.getItem("inkpoint-dictation-preferences") ?? "{}"),
+      ),
+    ).toMatchObject({ bodyLongPressEnabled: true });
+    await expect(page.locator('[data-testid="dictation-retry"]')).toBeVisible();
   });
 });
 
@@ -649,7 +892,7 @@ test.describe("body hold-to-talk editor integration", () => {
       .poll(() => page.locator('[data-testid="dictation-preview"]').getAttribute("data-phase"))
       .toBe("hint");
     await expect(page.locator('[data-testid="dictation-preview"]')).toContainText(
-      "语音输入未开启 · 点击顶栏麦克风按钮开启",
+      "长按正文听写未开启 · 点击顶栏麦克风按钮开启",
     );
     expect((await getCalls(page)).start).toHaveLength(0);
     await page.mouse.up();
@@ -710,6 +953,8 @@ test.describe("dictation interruption and race safety", () => {
       window.__MD_EDITOR_E2E__!.dictation.getLastSessionId(),
     ))!;
     await emit(page, secondSession, { type: "listening" });
+    // Hold past 300ms so the explicit cancel feedback is observable.
+    await page.waitForTimeout(350);
     await page.mouse.up();
     await expect(page.locator('[data-testid="dictation-preview"]')).toHaveAttribute(
       "data-phase",
@@ -1062,6 +1307,97 @@ test.describe("dictation interruption and race safety", () => {
     await page.keyboard.press("Escape");
     await page.mouse.up();
     expect(await readMarkdown(page)).toBe(initial);
+  });
+
+  test("hidden dialogs do not block editing, while becoming visible cancels immediately", async ({
+    page,
+  }) => {
+    const initial = "hello world\n";
+    const trigger = await openDictation(page, { markdown: initial, filename: "dialog.md" });
+    await enableDictation(page, trigger);
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.dictation.reset());
+    await page.evaluate(() => {
+      const hidden = document.createElement("div");
+      hidden.id = "hidden-session-dialog";
+      hidden.setAttribute("role", "dialog");
+      hidden.textContent = "Hidden dialog";
+      hidden.style.display = "none";
+      document.body.append(hidden);
+    });
+
+    await setSelection(page, 5);
+    let point = await caretPoint(page);
+    await page.mouse.move(point.x, point.y);
+    await page.mouse.down();
+    await expect.poll(async () => (await getCalls(page)).start.length, { timeout: 4_000 }).toBe(1);
+    let sessionId = (await page.evaluate(() =>
+      window.__MD_EDITOR_E2E__!.dictation.getLastSessionId(),
+    ))!;
+    await emit(page, sessionId, { type: "listening" });
+    // Preview/partial/level churn must not be mistaken for a blocking dialog.
+    await emit(page, sessionId, { type: "level", level: 0.4 });
+    await emit(page, sessionId, { type: "partial", text: "预览" });
+    await expect(page.locator('[data-testid="dictation-preview"]')).toBeVisible();
+    expect((await getCalls(page)).stop).toHaveLength(0);
+    // Making the existing hidden dialog visible cancels the active session.
+    await page.evaluate(() => {
+      const dialog = document.getElementById("hidden-session-dialog")!;
+      dialog.style.display = "block";
+    });
+    await expect
+      .poll(async () => (await getCalls(page)).stop.at(-1), { timeout: 3_000 })
+      .toEqual({ sessionId, cancel: true });
+    await emit(page, sessionId, { type: "final", text: "不应写入" });
+    expect(await readMarkdown(page)).toBe(initial);
+    await page.mouse.up();
+    await page.evaluate(() => document.getElementById("hidden-session-dialog")?.remove());
+
+    // Existing [hidden] dialog becoming visible also cancels.
+    await page.evaluate(() => {
+      const dialog = document.createElement("div");
+      dialog.id = "attr-hidden-dialog";
+      dialog.setAttribute("role", "dialog");
+      dialog.hidden = true;
+      dialog.textContent = "Hidden attribute";
+      document.body.append(dialog);
+    });
+    await setSelection(page, 5);
+    point = await caretPoint(page);
+    await page.mouse.move(point.x, point.y);
+    await page.mouse.down();
+    await expect.poll(async () => (await getCalls(page)).start.length, { timeout: 4_000 }).toBe(2);
+    sessionId = (await page.evaluate(() =>
+      window.__MD_EDITOR_E2E__!.dictation.getLastSessionId(),
+    ))!;
+    await emit(page, sessionId, { type: "listening" });
+    await page.evaluate(() => {
+      document.getElementById("attr-hidden-dialog")?.removeAttribute("hidden");
+    });
+    await expect
+      .poll(async () => (await getCalls(page)).stop.at(-1), { timeout: 3_000 })
+      .toEqual({ sessionId, cancel: true });
+    await emit(page, sessionId, { type: "final", text: "不应写入" });
+    expect(await readMarkdown(page)).toBe(initial);
+    await page.mouse.up();
+    await page.evaluate(() => document.getElementById("attr-hidden-dialog")?.remove());
+
+    // A visible dialog already present blocks the next body press entirely.
+    await page.evaluate(() => {
+      const dialog = document.createElement("div");
+      dialog.id = "visible-dialog";
+      dialog.setAttribute("role", "dialog");
+      dialog.style.cssText = "position:fixed;inset:20% auto auto 20%;width:200px;height:120px;";
+      dialog.textContent = "Visible dialog";
+      document.body.append(dialog);
+    });
+    await setSelection(page, 5);
+    point = await caretPoint(page);
+    await page.mouse.move(point.x, point.y);
+    await page.mouse.down();
+    await page.waitForTimeout(650);
+    await page.mouse.up();
+    expect((await getCalls(page)).start).toHaveLength(2);
+    await page.evaluate(() => document.getElementById("visible-dialog")?.remove());
   });
 });
 

@@ -7,7 +7,7 @@
  */
 import type { DocumentSnapshot, EditorMode } from "@md-editor/core";
 import type { DictationFormatContext, DictationPhase, SelectionClientRect } from "./types.ts";
-import { inspectDictationContext } from "./markdown-context.ts";
+import { classifyDictationContext, readDictationSurroundingText } from "./markdown-context.ts";
 
 export type DictationHoldSource = "body" | "button";
 
@@ -55,7 +55,6 @@ export interface DictationEditorTarget {
   readonly anchor: number;
   readonly before: string;
   readonly after: string;
-  readonly context: DictationFormatContext;
   readonly caretRect: SelectionClientRect | null;
 }
 
@@ -77,6 +76,11 @@ export interface DictationEditorAdapter {
   capture(source: DictationHoldSource): DictationCaptureResult;
   /** Revalidate editor identity, document version, selection and input state. */
   isTargetValid(target: DictationEditorTarget): boolean;
+  /**
+   * Resolve the Markdown context only when a valid final is about to be
+   * formatted/written; capture-time must stay a cheap same-line slice.
+   */
+  resolveContext(target: DictationEditorTarget): DictationFormatContext;
   /** Apply formatted text once through the editor transaction port. */
   commit(target: DictationEditorTarget, formatted: string): DictationCommitResult;
 }
@@ -94,6 +98,8 @@ export interface DesktopDictationEditorOptions {
   /** DOM focus hook; tests can inject a stable value. */
   readonly isBodyFocused?: () => boolean;
   readonly hasDocumentFocus?: () => boolean;
+  /** Test seam: defaults to the line-scanner context classifier. */
+  readonly classifyContext?: typeof classifyDictationContext;
 }
 
 function defaultIsBodyFocused(): boolean {
@@ -150,6 +156,7 @@ export function createDesktopDictationEditor(
 ): DictationEditorAdapter {
   const isBodyFocused = options.isBodyFocused ?? defaultIsBodyFocused;
   const hasDocumentFocus = options.hasDocumentFocus ?? defaultHasDocumentFocus;
+  const classifyContext = options.classifyContext ?? classifyDictationContext;
 
   function checkReady(
     source: DictationHoldSource,
@@ -201,7 +208,8 @@ export function createDesktopDictationEditor(
     ) {
       return { ok: false, reason: "mismatch" };
     }
-    const surrounding = inspectDictationContext(markdown, selection.from, selection.to);
+    // Capture stays cheap: same-line slices only, no document AST/line scan.
+    const surrounding = readDictationSurroundingText(markdown, selection.from, selection.to);
     const caretRect = selectionClientRect(ports);
     return {
       ok: true,
@@ -219,7 +227,6 @@ export function createDesktopDictationEditor(
         anchor: selection.anchor,
         before: surrounding.before,
         after: surrounding.after,
-        context: surrounding.context,
         caretRect,
       },
     };
@@ -244,6 +251,10 @@ export function createDesktopDictationEditor(
     if (selectionRangeCount(ports) !== 1) return false;
     const selection = ports.getSelectionSnapshot();
     return selectionMatches(selection, target);
+  }
+
+  function resolveContext(target: DictationEditorTarget): DictationFormatContext {
+    return classifyContext(target.markdown, target.from, target.to);
   }
 
   function commit(target: DictationEditorTarget, formatted: string): DictationCommitResult {
@@ -274,7 +285,7 @@ export function createDesktopDictationEditor(
     }
   }
 
-  return { canArm, capture, isTargetValid, commit };
+  return { canArm, capture, isTargetValid, resolveContext, commit };
 }
 
 /** Helper so UI can treat transient phases as non-blocking feedback. */

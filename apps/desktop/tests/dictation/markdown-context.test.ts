@@ -125,4 +125,15 @@ describe("classifyDictationContext", () => {
       context: "heading",
     });
   });
+
+  it("keeps fence and heading state across a large document with one line scan", () => {
+    const body = Array.from({ length: 6000 }, (_, index) => `Paragraph ${index + 1}.`).join("\n");
+    const markdown = `# Top\n\n\`\`\`js\n${body}\n\`\`\`\n\n# Tail heading\n\nAfter\n`;
+    const insideFence = markdown.indexOf("Paragraph 4200.");
+    expect(classifyDictationContext(markdown, insideFence, insideFence)).toBe("code");
+    const inHeading = markdown.indexOf("Tail heading") + 2;
+    expect(classifyDictationContext(markdown, inHeading, inHeading)).toBe("heading");
+    const prose = markdown.indexOf("After") + 2;
+    expect(classifyDictationContext(markdown, prose, prose)).toBe("prose");
+  });
 });

@@ -2,8 +2,12 @@
 export const DICTATION_HOLD_MS = 450;
 export const DICTATION_MOVE_TOLERANCE_PX = 6;
 export const DICTATION_MAX_HOLD_MS = 55_000;
-/** Shorter wait after the 55-second auto stop; native owns the independent cap. */
-export const DICTATION_AUTO_FINAL_TIMEOUT_MS = 1_500;
+/**
+ * Wait after the 55-second auto stop. Native owns an independent ~5s terminal
+ * limit, so the UI waits slightly longer and still accepts a valid final that
+ * arrives after 1.5s; Esc can cancel during the wait.
+ */
+export const DICTATION_AUTO_FINAL_TIMEOUT_MS = 6_000;
 /** Safety net for a normal release when the native side never delivers `final`. */
 export const DICTATION_STOP_FINAL_TIMEOUT_MS = 10_000;
 /** Very short, silent taps without any transcript should disappear quietly. */

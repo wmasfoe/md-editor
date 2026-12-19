@@ -20,9 +20,11 @@ export interface DictationPopoverProps {
   readonly permissionErrorCode: DictationErrorCode | null;
   readonly permissionNotice: "ready" | null;
   readonly permissionRequested: boolean;
+  readonly enablePending: boolean;
   readonly onSelectLocale: (locale: DictationLocale) => void;
   readonly onToggleEnabled: (enabled: boolean) => void;
-  readonly onRetry: () => void;
+  /** Explicit authorization action used by both "Allow dictation" and Retry. */
+  readonly onRequestAccess: () => void;
   readonly onClose: (reason: DictationPopoverCloseReason) => void;
 }
 
@@ -35,9 +37,10 @@ export function DictationPopover({
   permissionErrorCode,
   permissionNotice,
   permissionRequested,
+  enablePending,
   onSelectLocale,
   onToggleEnabled,
-  onRetry,
+  onRequestAccess,
   onClose,
 }: DictationPopoverProps) {
   const { t } = useTranslation();
@@ -75,11 +78,14 @@ export function DictationPopover({
     permissionRequested,
   );
   const showRetry = dictationNeedsRetry(permissionStatus, permissionRequested);
+  const showAllow =
+    !permissionRequested && permissionStatus !== "ready" && permissionStatus !== "checking";
   // Steady ready state needs no repeated copy: only the pre-request
   // explanation, checking, explicit authorization feedback, actionable problems
   // and transient readiness show.
   const showStatus = permissionStatus !== "ready" || permissionNotice === "ready";
   const permissionTone = showRetry ? "problem" : "info";
+  const enabledShown = enabled || enablePending;
 
   const onPanelKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.key !== "Tab") return;
@@ -171,17 +177,18 @@ export function DictationPopover({
           type="button"
           role="switch"
           data-testid="dictation-enabled-toggle"
-          aria-checked={enabled}
+          aria-checked={enabledShown}
           aria-label={t("editor.dictation.bodyLongPressLabel")}
-          onClick={() => onToggleEnabled(!enabled)}
+          aria-busy={enablePending || undefined}
+          onClick={() => onToggleEnabled(!enabledShown)}
           className={`relative h-5 w-9 shrink-0 rounded-full border-0 p-0 transition-colors duration-150 ease-out focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-primary)] motion-reduce:transition-none ${
-            enabled ? "bg-[var(--theme-primary)]" : "bg-[var(--theme-control-active)]"
+            enabledShown ? "bg-[var(--theme-primary)]" : "bg-[var(--theme-control-active)]"
           }`}
         >
           <span
             aria-hidden="true"
             className={`pointer-events-none absolute top-0.5 left-0.5 size-4 rounded-full bg-[var(--theme-surface)] shadow-[0_1px_2px_var(--theme-glass-outer)] transition-transform duration-150 ease-out motion-reduce:transition-none ${
-              enabled ? "translate-x-4" : "translate-x-0"
+              enabledShown ? "translate-x-4" : "translate-x-0"
             }`}
           />
         </button>
@@ -203,11 +210,21 @@ export function DictationPopover({
           >
             {statusText}
           </p>
+          {showAllow ? (
+            <button
+              type="button"
+              data-testid="dictation-allow"
+              onClick={onRequestAccess}
+              className="h-7 shrink-0 rounded-lg border-0 bg-transparent px-2 text-[12px] font-medium leading-none text-[var(--theme-primary)] transition-[background-color,transform] duration-120 ease-out hover:bg-[var(--theme-primary-soft)] active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] motion-reduce:transition-none"
+            >
+              {t("editor.dictation.allow")}
+            </button>
+          ) : null}
           {showRetry ? (
             <button
               type="button"
               data-testid="dictation-retry"
-              onClick={onRetry}
+              onClick={onRequestAccess}
               className="h-7 shrink-0 rounded-lg border-0 bg-transparent px-2 text-[12px] font-medium leading-none text-[var(--theme-primary)] transition-[background-color,transform] duration-120 ease-out hover:bg-[var(--theme-primary-soft)] active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] motion-reduce:transition-none"
             >
               {t("editor.dictation.retry")}

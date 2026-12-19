@@ -77,29 +77,29 @@ export function DictationPreview({
   const hadSpeechRef = useRef(false);
 
   const visible = state.phase !== "idle";
-  const hasSpeech =
-    state.phase === "listening" &&
-    (hadSpeechRef.current || state.partial.trim().length > 0 || state.level >= 0.08);
-  if (state.phase === "listening") {
-    if (state.partial.trim().length > 0 || state.level >= 0.08) {
-      hadSpeechRef.current = true;
-    }
-  } else if (state.phase === "idle" || state.phase === "preparing") {
-    hadSpeechRef.current = false;
-  }
-
-  if (state.phase !== "success" && state.phase !== "idle") {
-    previousVisualRef.current = {
-      phase: state.phase,
-      errorCode: state.errorCode,
-      hasSpeech: hadSpeechRef.current,
-    };
-  }
+  const hasSpeechNow = state.partial.trim().length > 0 || state.level >= 0.08;
+  const hasSpeech = state.phase === "listening" && (hadSpeechRef.current || hasSpeechNow);
   const visualPhase = state.phase === "success" ? previousVisualRef.current.phase : state.phase;
   const visualErrorCode =
     state.phase === "success" ? previousVisualRef.current.errorCode : state.errorCode;
   const visualHasSpeech =
     state.phase === "success" ? previousVisualRef.current.hasSpeech : hasSpeech;
+
+  // Refs that carry transient visual memory are updated after render only.
+  useEffect(() => {
+    if (state.phase === "listening") {
+      if (hasSpeechNow) hadSpeechRef.current = true;
+    } else if (state.phase === "idle" || state.phase === "preparing") {
+      hadSpeechRef.current = false;
+    }
+    if (state.phase !== "success" && state.phase !== "idle") {
+      previousVisualRef.current = {
+        phase: state.phase,
+        errorCode: state.errorCode,
+        hasSpeech,
+      };
+    }
+  }, [state.phase, state.partial, state.level, state.errorCode, hasSpeechNow, hasSpeech]);
 
   useEffect(() => {
     if (!visible) {

@@ -17,6 +17,7 @@ import { DictationPopover, type DictationPopoverCloseReason } from "./DictationP
 import { DictationPreview } from "./DictationPreview.tsx";
 import { useDictationSelector } from "./use-dictation-selector.ts";
 import { isSamePermissionSlice } from "./view-state.ts";
+import { watchVisibleDialogs } from "./blocking-dialogs.ts";
 import { TitleBarHintBubble, useTitleBarHint } from "../components/TitleBarHint.tsx";
 
 export interface MacDictationControlProps {
@@ -47,16 +48,17 @@ export function MacDictationControl({
   subscribeBlockingUi,
 }: MacDictationControlProps) {
   const { t, i18n } = useTranslation();
-  const controllerRef = useRef<DictationController | null>(null);
-  if (!controllerRef.current) {
-    controllerRef.current = new DictationController({
-      bridge,
-      format: formatter,
-      editor,
-      uiLocale: initialUiLocale ?? i18n.language ?? "zh",
-    });
-  }
-  const controller = controllerRef.current;
+  const openMenuRef = useRef<(() => void) | null>(null);
+  const [controller] = useState(
+    () =>
+      new DictationController({
+        bridge,
+        format: formatter,
+        editor,
+        uiLocale: initialUiLocale ?? i18n.language ?? "zh",
+        onRequestMenu: () => openMenuRef.current?.(),
+      }),
+  );
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const popoverOpenRef = useRef(false);
   const suppressArmRef = useRef(false);
@@ -78,6 +80,7 @@ export function MacDictationControl({
       enabled: state.enabled,
       permissionNotice: state.permissionNotice,
       permissionRequested: state.permissionRequested,
+      enablePending: state.enablePending,
     }),
     samePermission,
   );
@@ -132,21 +135,17 @@ export function MacDictationControl({
     window.addEventListener("blur", onBlur, false);
     document.addEventListener("visibilitychange", onVisibility, true);
     window.addEventListener("keydown", onKeyDown, true);
-    let observer: MutationObserver | null = null;
-    if (typeof MutationObserver !== "undefined" && typeof document !== "undefined") {
-      observer = new MutationObserver(cancelIfBlocked);
-      if (document.body) {
-        observer.observe(document.body, { childList: true, subtree: true });
-      }
-    }
+    const stopDialogWatch = watchVisibleDialogs(() => {
+      controller.cancelActive("dialog");
+    });
     return () => {
+      stopDialogWatch();
       unsubscribeBlocking?.();
       unsubscribeDocument();
       document.removeEventListener("selectionchange", onSelectionChange, true);
       window.removeEventListener("blur", onBlur, false);
       document.removeEventListener("visibilitychange", onVisibility, true);
       window.removeEventListener("keydown", onKeyDown, true);
-      observer?.disconnect();
     };
   }, [activeSession, controller, isBlocked, subscribeBlockingUi, subscribeDocumentChange]);
 
@@ -184,18 +183,28 @@ export function MacDictationControl({
     [setPopoverOpenSync],
   );
 
+  const openMenu = useCallback(() => {
+    if (popoverOpenRef.current) return;
+    // Opening the menu cancels any active/transient dictation state first.
+    controller.cancelActive("escape");
+    setPopoverOpenSync(true);
+    void controller.refreshPermission(false);
+  }, [controller, setPopoverOpenSync]);
   const handleTriggerClick = useCallback(() => {
     if (popoverOpenRef.current) {
       closePopover("trigger");
       return;
     }
-    // Opening the menu cancels any active/transient dictation state first.
-    controller.cancelActive("escape");
-    setPopoverOpenSync(true);
-    void controller.refreshPermission(false);
-  }, [closePopover, controller, setPopoverOpenSync]);
+    openMenu();
+  }, [closePopover, openMenu]);
   const handleTriggerClickRef = useRef(handleTriggerClick);
-  handleTriggerClickRef.current = handleTriggerClick;
+  // Refs that events read are updated after render, never during render.
+  useEffect(() => {
+    handleTriggerClickRef.current = handleTriggerClick;
+  }, [handleTriggerClick]);
+  useEffect(() => {
+    openMenuRef.current = openMenu;
+  }, [openMenu]);
 
   const handleSelectLocale = useCallback(
     (next: typeof locale) => {
@@ -209,7 +218,7 @@ export function MacDictationControl({
     },
     [controller],
   );
-  const handleRetry = useCallback(() => {
+  const handleRequestAccess = useCallback(() => {
     void controller.refreshPermission(true);
   }, [controller]);
 
@@ -284,18 +293,20 @@ export function MacDictationControl({
         permissionErrorCode={permission.permissionErrorCode}
         permissionNotice={permission.permissionNotice}
         permissionRequested={permission.permissionRequested}
+        enablePending={permission.enablePending}
         onSelectLocale={handleSelectLocale}
         onToggleEnabled={handleToggleEnabled}
-        onRetry={handleRetry}
+        onRequestAccess={handleRequestAccess}
         onClose={closePopover}
       />
     ),
     [
       closePopover,
-      handleRetry,
+      handleRequestAccess,
       handleSelectLocale,
       handleToggleEnabled,
       locale,
+      permission.enablePending,
       permission.enabled,
       permission.permissionErrorCode,
       permission.permissionNotice,

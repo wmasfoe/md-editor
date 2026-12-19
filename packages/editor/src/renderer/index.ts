@@ -19,7 +19,7 @@ import type { SelectionReplacementRequest } from "./controller/selection-replace
 import { applySelectionReplacement } from "./controller/selection-replacement.ts";
 import type { CjkTypographyPlan } from "../typography/cjk-typography.ts";
 import { applyCjkTypography, planCjkTypography } from "./controller/typography-ports.ts";
-import { readSelectionMetadata } from "./controller/view-operations.ts";
+import { readSelectionClientRect, readSelectionRangeCount } from "./controller/view-operations.ts";
 import { CodeMirrorRendererController } from "./controller.ts";
 import { DomRendererViewAdapter, controllerByRenderer } from "./view-adapter.ts";
 import type {
@@ -56,13 +56,6 @@ export type {
 } from "./types.ts";
 
 function createRendererFacade(controller: CodeMirrorRendererController): CodeMirrorRenderer {
-  // 只读选区元数据（数量 + 光标矩形）：销毁后返回空值，避免触碰已释放的视图布局。
-  const selectionMetadata = () => {
-    const context = controller.portContext();
-    return context.destroyed
-      ? { rangeCount: 0, clientRect: null }
-      : readSelectionMetadata(context.view);
-  };
   const renderer: CodeMirrorRenderer = Object.freeze({
     clientId: controller.clientId,
     sync: (event: DocumentStateEvent) => controller.sync(event),
@@ -106,8 +99,14 @@ function createRendererFacade(controller: CodeMirrorRendererController): CodeMir
       snapshot: Pick<DocumentSnapshot, "documentGeneration" | "contentRevision">,
     ) => controller.getDocumentMetrics(snapshot),
     getSelectionSnapshot: () => controller.getSelectionSnapshot(),
-    getSelectionRangeCount: () => selectionMetadata().rangeCount,
-    getSelectionClientRect: () => selectionMetadata().clientRect,
+    getSelectionRangeCount: () => {
+      const context = controller.portContext();
+      return context.destroyed ? 0 : readSelectionRangeCount(context.view);
+    },
+    getSelectionClientRect: () => {
+      const context = controller.portContext();
+      return context.destroyed ? null : readSelectionClientRect(context.view);
+    },
     applySelectionReplacement: (request: SelectionReplacementRequest) =>
       applySelectionReplacement(controller.portContext(), request),
     planCjkTypography: () => planCjkTypography(controller.portContext()),

@@ -184,27 +184,26 @@ export function readSelectionSnapshot(view: RendererViewAdapter): {
 }
 
 /**
- * 只读选区元数据：选区数量 + 主光标头矩形。
- *
- * 两者都供宿主「多光标不整段替换」「浮层避让插入点」使用，一起读取可避免宿主
- * 反复跨端口取值；无真实布局（state-only 测试适配器）时矩形为 null。
+ * 当前选区数量。只读 `selection.ranges.length`，绝不触发 `coordsAtPos` 布局计算，
+ * 供宿主在光标移动/高频校验时廉价判断多光标。
  */
-export function readSelectionMetadata(view: RendererViewAdapter): {
-  readonly rangeCount: number;
-  readonly clientRect: {
-    readonly top: number;
-    readonly bottom: number;
-    readonly left: number;
-    readonly right: number;
-  } | null;
-} {
+export function readSelectionRangeCount(view: RendererViewAdapter): number {
+  return view.state.selection.ranges.length;
+}
+
+/**
+ * 主选区光标头的客户端矩形。只有需要定位浮层时才调用；读取坐标会触发
+ * CodeMirror 测量，不能放进选区数量或声级类高频路径。无真实布局时为 null。
+ */
+export function readSelectionClientRect(view: RendererViewAdapter): {
+  readonly top: number;
+  readonly bottom: number;
+  readonly left: number;
+  readonly right: number;
+} | null {
   const coords = view.getCursorCoordinates?.(view.state.selection.main.head);
-  return {
-    rangeCount: view.state.selection.ranges.length,
-    clientRect: coords
-      ? { top: coords.top, bottom: coords.bottom, left: coords.left, right: coords.right }
-      : null,
-  };
+  if (!coords) return null;
+  return { top: coords.top, bottom: coords.bottom, left: coords.left, right: coords.right };
 }
 
 /**

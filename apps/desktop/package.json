@@ -14,7 +14,8 @@
     "tauri": "tauri",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "test:browser": "playwright test --config playwright.config.ts"
+    "test:browser": "playwright test --config playwright.config.ts",
+    "test:browser:dictation": "playwright test --config playwright.dictation.config.ts"
   },
   "dependencies": {
     "@headlessui/react": "catalog:",

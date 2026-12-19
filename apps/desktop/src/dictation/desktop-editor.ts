@@ -8,6 +8,7 @@ import { useConfirmationStore } from "../app/stores/confirmation-store";
 import { useCjkTypographyStore } from "../app/stores/cjk-typography-store";
 import { useExternalConflictStore } from "../app/stores/external-conflict-store";
 import { useLinkUpdateStore } from "../app/stores/link-update-store";
+import { hasVisibleDialog } from "./blocking-dialogs.ts";
 import type { DictationSelectionSnapshot } from "./editor-adapter.ts";
 
 /** True when a modal, overlay preview, graph or non-editor surface owns the workspace. */
@@ -27,7 +28,8 @@ export function isDesktopDictationBlocked(): boolean {
   if (useCjkTypographyStore.getState().plan !== null) return true;
   if (useExternalConflictStore.getState().review !== null) return true;
   if (useLinkUpdateStore.getState().dialogOpen) return true;
-  if (typeof document !== "undefined" && document.querySelector('[role="dialog"]')) return true;
+  // Hidden dialogs (display:none / [hidden]) must not block real editing.
+  if (typeof document !== "undefined" && hasVisibleDialog()) return true;
   return false;
 }
 

@@ -53,6 +53,7 @@ function createAdapter(
     readonly blocked?: boolean;
     readonly focused?: boolean;
     readonly documentFocus?: boolean;
+    readonly classifyContext?: (markdown: string, from: number, to: number) => "prose";
   } = {},
 ) {
   let currentSnapshot = options.snapshot ?? snapshot();
@@ -67,6 +68,7 @@ function createAdapter(
     isBlocked: () => blocked,
     isBodyFocused: () => focused,
     hasDocumentFocus: () => documentFocus,
+    ...(options.classifyContext ? { classifyContext: options.classifyContext } : {}),
   });
   return {
     adapter,
@@ -89,9 +91,10 @@ function createAdapter(
 }
 
 describe("dictation editor adapter", () => {
-  it("captures context and surrounding text from a collapsed body caret", () => {
+  it("captures same-line slices cheaply and resolves context only when writing", () => {
+    const classifyContext = vi.fn(() => "prose" as const);
     const { ports } = createPorts();
-    const { adapter } = createAdapter(ports);
+    const { adapter } = createAdapter(ports, { classifyContext });
     expect(adapter.canArm("body")).toBe(true);
     const result = adapter.capture("body");
     expect(result.ok).toBe(true);
@@ -102,12 +105,16 @@ describe("dictation editor adapter", () => {
       originalText: "",
       before: "Hello",
       after: " world",
-      context: "prose",
       documentGeneration: 1,
       contentRevision: 1,
       mode: "wysiwyg",
       caretRect: { top: 10, bottom: 30, left: 20, right: 21 },
     });
+    // Capture must not scan/parse the document; the final write resolves once.
+    expect(classifyContext).not.toHaveBeenCalled();
+    expect(adapter.resolveContext(result.target)).toBe("prose");
+    expect(classifyContext).toHaveBeenCalledTimes(1);
+    expect(classifyContext).toHaveBeenCalledWith("Hello world\n", 5, 5);
   });
 
   it("allows an explicit selection only for button holds", () => {
@@ -182,6 +189,24 @@ describe("dictation editor adapter", () => {
     const safe = createAdapter(throwing).adapter;
     const captured = safe.capture("body");
     expect(captured).toMatchObject({ ok: true, target: { caretRect: null } });
+  });
+
+  it("does not read caret rectangles during arm/validation checks", () => {
+    const rectSpy = vi.fn(() => ({ top: 1, bottom: 2, left: 3, right: 4 }));
+    const { ports } = createPorts({ getSelectionClientRect: rectSpy });
+    const env = createAdapter(ports);
+    expect(env.adapter.canArm("body")).toBe(true);
+    expect(env.adapter.canArm("button")).toBe(true);
+    const captured = env.adapter.capture("body");
+    expect(captured.ok).toBe(true);
+    if (!captured.ok) return;
+    rectSpy.mockClear();
+    expect(env.adapter.canArm("body")).toBe(true);
+    expect(env.adapter.isTargetValid(captured.target)).toBe(true);
+    expect(env.adapter.resolveContext(captured.target)).toBe("prose");
+    expect(rectSpy).not.toHaveBeenCalled();
+    expect(env.adapter.capture("body").ok).toBe(true);
+    expect(rectSpy).toHaveBeenCalledTimes(1);
   });
 
   it("invalidates targets on document, revision, mode, path, selection, focus and editor changes", () => {

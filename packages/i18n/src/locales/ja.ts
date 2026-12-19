@@ -622,24 +622,19 @@ export const ja: TranslationSchema = {
       triggerRecordingLabel: "音声入力中 · 本文を長押しして話す",
       triggerHint: "音声入力 · 本文を長押しして話す",
       popoverTitle: "音声入力",
-      popoverDescription: "本文を長押しして話し、離すと書き込みます",
       popoverSubtitle: "この Mac 内でのみ認識し、録音は保存しません",
-      localOnly: "認識はこの Mac 内でのみ行われます",
       languageLabel: "音声入力の言語",
       languageZh: "北京語",
       languageEn: "アメリカ英語",
       bodyLongPressLabel: "本文を長押しして音声入力",
       bodyLongPressDescription:
         "トラックパッドまたはマウスの左ボタンを約半秒押し続け、離すと書き込みます。",
-      enabledOn: "オン",
-      enabledOff: "オフ",
+      allow: "音声入力を許可",
       retry: "再試行",
       permission: {
         intro: "有効にするとマイクと音声認識の許可を求めます",
         checking: "権限を確認しています…",
-        readyEnabled: "準備完了 · 本文で主ボタンを約半秒押し続けてください",
-        readyDisabled: "権限は準備完了 · 「本文を長押しして音声入力」をオンにしてください",
-        readyNotice: "準備完了 · 本文で主ボタンを約半秒押し続けてください",
+        readyNotice: "準備完了 · マイクを長押し、またはボタンにフォーカスして Space を長押し",
         permissionRequired:
           "マイクと音声認識の権限が必要です。システムの確認で許可してから再試行してください。",
         microphoneDenied:
@@ -659,14 +654,13 @@ export const ja: TranslationSchema = {
         finalizing: "整文中…",
         canceled: "キャンセルしました",
         noSpeech: "音声を検出できませんでした。もう一度お試しください。",
-        hintHowToEnable: "音声入力がオフです · 上部のマイクボタンから有効にしてください",
+        hintHowToEnable:
+          "本文の長押し音声入力がオフです · 上部のマイクボタンから有効にしてください",
         written: "書き込みました",
       },
       hints: {
         release: "離して書き込み",
         escCancel: "Esc でキャンセル",
-        escClose: "Esc で閉じる",
-        permission: "上部のマイクボタンから権限を許可してください",
       },
       errors: {
         permissionRequired: "マイクと音声認識の権限が必要です · マイクボタンから許可してください",
@@ -688,7 +682,6 @@ export const ja: TranslationSchema = {
         blocked: "現在の画面では音声入力できません。本文に戻って再試行してください。",
         default: "音声入力に失敗しました。再試行してください。",
       },
-      previewAria: "音声入力の状態",
     },
 
     codeBlock: {

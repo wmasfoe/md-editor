@@ -13,7 +13,9 @@ import {
 import type {
   DictationBridge,
   DictationErrorCode,
+  DictationFailureCode,
   DictationLocale,
+  DictationPermissionStatus,
   DictationPrepareStatus,
 } from "./types.ts";
 
@@ -43,4 +45,16 @@ export async function probeDictationPermission(
       ? { status: code, failureCode: null }
       : { status: "unavailable", failureCode: code };
   }
+}
+
+/** UI-facing failure code for a body hold while permission is not ready. */
+export function permissionDisplayCode(
+  permissionStatus: DictationPermissionStatus,
+  permissionErrorCode: DictationErrorCode | null,
+): DictationFailureCode {
+  if (isDictationPrepareStatus(permissionStatus) && permissionStatus !== "ready") {
+    return permissionStatus;
+  }
+  if (permissionStatus === "failed") return permissionErrorCode ?? "failed";
+  return "blocked";
 }

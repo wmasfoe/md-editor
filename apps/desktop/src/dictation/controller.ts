@@ -16,7 +16,6 @@ import {
   DICTATION_ERROR_SHOW_MS,
   DICTATION_HINT_SHOW_MS,
   DICTATION_MAX_HOLD_MS,
-  DICTATION_READY_NOTICE_MS,
   DICTATION_NO_SPEECH_SHOW_MS,
   DICTATION_SHORT_SESSION_MS,
   DICTATION_STOP_FINAL_TIMEOUT_MS,
@@ -39,8 +38,14 @@ import type {
   DictationEditorTarget,
   DictationHoldSource,
 } from "./editor-adapter.ts";
-import { probeDictationPermission } from "./permission-probe.ts";
+import { DictationFeedbackTimers } from "./feedback-timers.ts";
+import { permissionDisplayCode, probeDictationPermission } from "./permission-probe.ts";
 import { createDictationSessionId } from "./session-id.ts";
+import {
+  clearSessionTimer,
+  clearSessionTimers,
+  type DictationSession as Session,
+} from "./session-state.ts";
 import {
   createInitialDictationState,
   mergeDictationState,
@@ -53,7 +58,7 @@ import type {
   DictationFailureCode,
   DictationFormatter,
   DictationLocale,
-  DictationPhase,
+  DictationPrepareStatus,
 } from "./types.ts";
 
 export type { DictationViewState } from "./view-state.ts";
@@ -70,21 +75,8 @@ export interface DictationControllerOptions {
   readonly clearTimer?: (handle: unknown) => void;
   readonly createId?: () => string;
   readonly onStateChange?: (state: DictationViewState) => void;
-}
-
-interface Session {
-  readonly id: string;
-  readonly token: object;
-  readonly source: DictationHoldSource;
-  readonly target: DictationEditorTarget;
-  readonly locale: DictationLocale;
-  readonly startedAt: number;
-  startResolved: boolean;
-  stopSent: boolean;
-  partial: string;
-  hadSpeechLevel: boolean;
-  maxTimer: unknown;
-  finalTimer: unknown;
+  /** Called when an active button hold has no usable permission and should open the menu. */
+  readonly onRequestMenu?: () => void;
 }
 
 export class DictationController {
@@ -99,9 +91,10 @@ export class DictationController {
   #state: DictationViewState;
   #session: Session | null = null;
   #prepareToken = 0;
-  #hideTimer: unknown = null;
-  #permissionNoticeTimer: unknown = null;
+  #enableRequest: { readonly locale: DictationLocale } | null = null;
+  #pendingButtonHold: object | null = null;
   #applying = false;
+  readonly #feedback: DictationFeedbackTimers;
 
   constructor(options: DictationControllerOptions) {
     this.#options = options;
@@ -126,6 +119,14 @@ export class DictationController {
       localePreference: this.#prefs.locale,
       enabled: this.#prefs.bodyLongPressEnabled,
       hintDismissed: this.#prefs.hintDismissed,
+    });
+    this.#feedback = new DictationFeedbackTimers({
+      setTimer: this.#setTimer,
+      clearTimer: this.#clearTimer,
+      emit: (patch) => this.#emit(patch),
+      hasSession: () => this.#session !== null,
+      getPhase: () => this.#state.phase,
+      getPermissionNotice: () => this.#state.permissionNotice,
     });
   }
 
@@ -183,68 +184,102 @@ export class DictationController {
     if (this.#prefs.locale === locale) return;
     this.#persist({ ...this.#prefs, locale });
     this.#emit({ locale, localePreference: locale });
+    if (this.#enableRequest) {
+      // The user switched language while an enable request was waiting on the
+      // system prompt: target the latest language and ignore the old result.
+      this.#enableRequest = null;
+      void this.#enableWithPermission();
+      return;
+    }
     void this.refreshPermission(false);
   }
 
   /**
    * Toggle the body long-press preference.
    *
-   * Enabling is the only explicit authorization entry: the opt-in is persisted
-   * **after** permission is actually granted. A denied / unsupported / failed
-   * first attempt keeps the switch off and leaves the reason plus Retry visible,
-   * so the stored preference never claims a capability the Mac did not grant.
+   * The mic button and its Space hold are an independent entry and do not
+   * depend on this preference. Enabling the body preference is an explicit
+   * authorization request: the opt-in is persisted **after** permission is
+   * actually granted; a denied/unsupported/failed attempt leaves it off with
+   * the reason + Retry visible. Toggling off while the request is pending
+   * cancels the pending authorization so a late grant cannot enable it.
    */
   setEnabled(enabled: boolean): void {
-    if (enabled === this.#prefs.bodyLongPressEnabled) return;
     if (!enabled) {
-      this.#clearPermissionNotice();
+      const pending = this.#enableRequest !== null;
+      if (!pending && !this.#prefs.bodyLongPressEnabled && !this.#state.enablePending) return;
+      this.#enableRequest = null;
+      this.#feedback.clearPermissionNotice();
       this.#persist({ ...this.#prefs, bodyLongPressEnabled: false, hintDismissed: true });
-      this.#emit({ enabled: false, hintDismissed: true, permissionNotice: null });
+      this.#emit({
+        enabled: false,
+        enablePending: false,
+        hintDismissed: true,
+        permissionNotice: null,
+        ...(pending ? { permissionStatus: "unknown", permissionErrorCode: null } : {}),
+      });
       this.#cancelCurrent("disabled");
+      return;
+    }
+    if (
+      this.#prefs.bodyLongPressEnabled ||
+      this.#enableRequest !== null ||
+      this.#state.enablePending
+    ) {
       return;
     }
     void this.#enableWithPermission();
   }
 
   async #enableWithPermission(): Promise<void> {
-    const token = ++this.#prepareToken;
-    const locale = this.#state.locale;
-    this.#clearPermissionNotice();
+    const request = { locale: this.#state.locale };
+    this.#enableRequest = request;
+    this.#feedback.clearPermissionNotice();
     this.#emit({
       permissionStatus: "checking",
       permissionErrorCode: null,
       permissionNotice: null,
       permissionRequested: true,
+      enablePending: true,
     });
     const { status, failureCode } = await probeDictationPermission(this.#options.bridge, {
-      locale,
+      locale: request.locale,
       requestAccess: true,
     });
-    if (token !== this.#prepareToken) return;
+    if (this.#enableRequest !== request) return;
+    this.#enableRequest = null;
     if (status === "ready") {
       this.#persist({ ...this.#prefs, bodyLongPressEnabled: true });
       this.#emit({
         enabled: true,
+        enablePending: false,
         permissionStatus: "ready",
         permissionErrorCode: null,
         permissionNotice: "ready",
       });
-      this.#schedulePermissionNoticeClear();
+      this.#feedback.schedulePermissionNoticeClear();
+      this.#settlePendingButtonHold(status);
       return;
     }
     this.#persist({ ...this.#prefs, bodyLongPressEnabled: false });
     this.#emit({
       enabled: false,
-      permissionStatus: status,
+      enablePending: false,
+      permissionStatus: failureCode === null ? status : "failed",
       permissionErrorCode: failureCode,
       permissionNotice: null,
     });
+    this.#settlePendingButtonHold(status);
   }
 
   async refreshPermission(requestAccess: boolean): Promise<void> {
+    // A passive recheck or reopening the menu must not supersede an in-flight
+    // explicit enable: otherwise authorization could succeed while the switch
+    // stays off. The enable request owns the result until it settles.
+    if (this.#enableRequest !== null) return;
     const token = ++this.#prepareToken;
     const locale = this.#state.locale;
-    this.#clearPermissionNotice();
+    this.#feedback.clearPermissionNotice();
     this.#emit({
       permissionStatus: "checking",
       permissionErrorCode: null,
@@ -262,36 +297,44 @@ export class DictationController {
         permissionErrorCode: failureCode,
         permissionNotice: null,
       });
+      this.#settlePendingButtonHold("unavailable");
       return;
     }
     const notice = requestAccess && status === "ready" ? "ready" : null;
     this.#emit({ permissionStatus: status, permissionErrorCode: null, permissionNotice: notice });
-    if (notice === "ready") this.#schedulePermissionNoticeClear();
+    if (notice === "ready") this.#feedback.schedulePermissionNoticeClear();
+    this.#settlePendingButtonHold(status);
   }
 
-  #schedulePermissionNoticeClear(): void {
-    this.#clearPermissionNotice();
-    this.#permissionNoticeTimer = this.#setTimer(() => {
-      this.#permissionNoticeTimer = null;
-      if (this.#state.permissionNotice === "ready") {
-        this.#emit({ permissionNotice: null });
-      }
-    }, DICTATION_READY_NOTICE_MS);
-  }
-
-  #clearPermissionNotice(): void {
-    if (this.#permissionNoticeTimer !== null) {
-      const handle = this.#permissionNoticeTimer;
-      this.#permissionNoticeTimer = null;
-      this.#clearTimer(handle);
+  /**
+   * A button/Space hold that began while permission was still unknown may wait
+   * for the passive probe result. Only an un-released hold may start on
+   * `ready`; anything else clears it and points the user to the menu.
+   */
+  #settlePendingButtonHold(status: DictationPrepareStatus): void {
+    const pending = this.#pendingButtonHold;
+    if (!pending) return;
+    this.#pendingButtonHold = null;
+    if (this.#session || this.#applying) return;
+    if (status === "ready") {
+      const captured = this.#options.editor.capture("button");
+      if (captured.ok) this.#startSession("button", captured.target);
+      return;
     }
+    this.#options.onRequestMenu?.();
   }
 
   /** True when a hold may begin at the pointer/key-down gate. */
   canArm(source: DictationHoldSource): boolean {
     if (this.#session || this.#applying) return false;
     if (source === "button") {
-      if (!this.#state.enabled || this.#state.permissionStatus !== "ready") return false;
+      const status = this.#state.permissionStatus;
+      if (status !== "ready" && status !== "unknown" && status !== "checking") return false;
+    } else if (!this.#state.enabled && this.#prefs.hintDismissed) {
+      // Once the one-time hint has been seen (or the body switch was turned
+      // off), body presses bypass the gesture entirely: no capture, no click
+      // swallowing, normal editing resumes.
+      return false;
     }
     return this.#options.editor.canArm(source);
   }
@@ -302,23 +345,34 @@ export class DictationController {
    */
   handleHoldStart(source: DictationHoldSource): boolean {
     if (this.#session || this.#applying) return false;
-    this.#clearHideTimer();
+    this.#feedback.clearHide();
     if (source === "body") {
       if (!this.#state.enabled) {
-        if (!this.#prefs.hintDismissed) {
-          this.#persist({ ...this.#prefs, hintDismissed: true });
-          this.#emit({ hintDismissed: true });
-          this.#showTransient("hint", DICTATION_HINT_SHOW_MS, null);
-        }
+        if (this.#prefs.hintDismissed) return false;
+        this.#persist({ ...this.#prefs, hintDismissed: true });
+        this.#emit({ hintDismissed: true });
+        this.#feedback.showTransient("hint", DICTATION_HINT_SHOW_MS, null);
         return true;
       }
       if (this.#state.permissionStatus !== "ready") {
-        const code = this.#permissionDisplayCode();
-        this.#showTransient("error", DICTATION_ERROR_SHOW_MS, code);
+        const code = permissionDisplayCode(
+          this.#state.permissionStatus,
+          this.#state.permissionErrorCode,
+        );
+        this.#feedback.showTransient("error", DICTATION_ERROR_SHOW_MS, code);
         return true;
       }
-    } else if (!this.#state.enabled || this.#state.permissionStatus !== "ready") {
-      return false;
+    } else {
+      const status = this.#state.permissionStatus;
+      if (status === "unknown" || status === "checking") {
+        if (this.#enableRequest !== null) return false;
+        if (this.#pendingButtonHold === null) {
+          this.#pendingButtonHold = {};
+          if (status === "unknown") void this.refreshPermission(false);
+        }
+        return true;
+      }
+      if (status !== "ready") return false;
     }
     const captured = this.#options.editor.capture(source);
     if (!captured.ok) {
@@ -335,7 +389,16 @@ export class DictationController {
   /** Called when the holding pointer/key is released. */
   handleRelease(source: DictationHoldSource): void {
     const session = this.#session;
-    if (!session || session.source !== source) return;
+    if (!session) {
+      if (source === "button" && this.#pendingButtonHold !== null) {
+        // Released before the passive permission probe answered: never
+        // auto-start later; point the user to the menu instead.
+        this.#pendingButtonHold = null;
+        this.#options.onRequestMenu?.();
+      }
+      return;
+    }
+    if (session.source !== source) return;
     if (this.#applying) return;
     const elapsed = this.#now() - session.startedAt;
     if (!session.startResolved) {
@@ -347,7 +410,7 @@ export class DictationController {
       return;
     }
     if (this.#state.phase === "preparing" || this.#state.phase === "listening") {
-      this.#clearSessionTimer(session, "maxTimer");
+      clearSessionTimer(session, "maxTimer", this.#clearTimer);
       this.#emit({ phase: "finalizing", level: 0 });
       this.#requestStop(session, false);
       this.#scheduleFinalTimeout(session, DICTATION_STOP_FINAL_TIMEOUT_MS);
@@ -360,6 +423,11 @@ export class DictationController {
    */
   cancelActive(reason = "canceled"): boolean {
     if (this.#applying) return false;
+    let canceledPending = false;
+    if (this.#pendingButtonHold !== null) {
+      this.#pendingButtonHold = null;
+      canceledPending = true;
+    }
     const session = this.#session;
     if (session) {
       const elapsed = this.#now() - session.startedAt;
@@ -369,8 +437,9 @@ export class DictationController {
       );
       return true;
     }
+    if (canceledPending) return true;
     if (reason === "escape" && this.#state.phase !== "idle") {
-      this.#clearHideTimer();
+      this.#feedback.clearHide();
       this.#emit({ phase: "idle", errorCode: null, partial: "", level: 0, caretRect: null });
       return true;
     }
@@ -380,8 +449,10 @@ export class DictationController {
   /** Stop everything when the React host unmounts. */
   dispose(): void {
     this.#prepareToken += 1;
-    this.#clearHideTimer();
-    this.#clearPermissionNotice();
+    this.#enableRequest = null;
+    this.#pendingButtonHold = null;
+    this.#feedback.clearHide();
+    this.#feedback.clearPermissionNotice();
     const session = this.#session;
     if (session) {
       this.#cleanupSession(session);
@@ -390,15 +461,8 @@ export class DictationController {
     this.#emit({ phase: "idle", errorCode: null, partial: "", level: 0, caretRect: null });
   }
 
-  #permissionDisplayCode(): DictationFailureCode {
-    const status = this.#state.permissionStatus;
-    if (isDictationPrepareStatus(status) && status !== "ready") return status;
-    if (status === "failed") return this.#state.permissionErrorCode ?? "failed";
-    return "blocked";
-  }
-
   #startSession(source: DictationHoldSource, target: DictationEditorTarget): void {
-    this.#clearHideTimer();
+    this.#feedback.clearHide();
     const session: Session = {
       id: this.#createId(),
       token: {},
@@ -530,7 +594,7 @@ export class DictationController {
       caretRect: null,
       ...permissionPatch,
     });
-    this.#scheduleHide(DICTATION_ERROR_SHOW_MS, "error");
+    this.#feedback.scheduleHide(DICTATION_ERROR_SHOW_MS, "error");
   }
 
   #handleFinal(
@@ -539,7 +603,7 @@ export class DictationController {
     pauses?: readonly { readonly offset: number; readonly ms: number }[],
   ): void {
     if (this.#session !== session) return;
-    this.#clearSessionTimers(session);
+    clearSessionTimers(session, this.#clearTimer);
     this.#applying = true;
     try {
       if (text.trim().length === 0) {
@@ -551,6 +615,7 @@ export class DictationController {
         this.#finishFailure(session, "stale");
         return;
       }
+      const context = this.#options.editor.resolveContext(target);
       let formatted: string;
       try {
         formatted = this.#options.format({
@@ -558,7 +623,7 @@ export class DictationController {
           locale: session.locale,
           before: target.before,
           after: target.after,
-          context: target.context,
+          context,
           ...(pauses ? { pauses } : {}),
         });
       } catch {
@@ -574,7 +639,7 @@ export class DictationController {
         case "applied": {
           this.#cleanupSession(session);
           this.#emit({ phase: "success", errorCode: null, level: 0 });
-          this.#scheduleHide(DICTATION_SUCCESS_FADE_MS, "success");
+          this.#feedback.scheduleHide(DICTATION_SUCCESS_FADE_MS, "success");
           return;
         }
         case "stale":
@@ -605,7 +670,7 @@ export class DictationController {
       level: 0,
       caretRect: null,
     });
-    this.#scheduleHide(DICTATION_ERROR_SHOW_MS, "error");
+    this.#feedback.scheduleHide(DICTATION_ERROR_SHOW_MS, "error");
   }
 
   #finishNoSpeech(session: Session): void {
@@ -614,7 +679,7 @@ export class DictationController {
     const hasText = session.partial.trim().length > 0;
     this.#cleanupSession(session);
     if (elapsed < DICTATION_SHORT_SESSION_MS && !hasText) {
-      this.#clearHideTimer();
+      this.#feedback.clearHide();
       this.#emit({ phase: "idle", errorCode: null, partial: "", level: 0, caretRect: null });
       return;
     }
@@ -625,7 +690,7 @@ export class DictationController {
       level: 0,
       caretRect: null,
     });
-    this.#scheduleHide(DICTATION_NO_SPEECH_SHOW_MS, "no-speech");
+    this.#feedback.scheduleHide(DICTATION_NO_SPEECH_SHOW_MS, "no-speech");
   }
 
   #finishCanceled(session: Session): void {
@@ -634,12 +699,12 @@ export class DictationController {
     const hasText = session.partial.trim().length > 0;
     this.#cleanupSession(session);
     if (elapsed < DICTATION_SHORT_SESSION_MS && !hasText) {
-      this.#clearHideTimer();
+      this.#feedback.clearHide();
       this.#emit({ phase: "idle", errorCode: null, partial: "", level: 0, caretRect: null });
       return;
     }
     this.#emit({ phase: "canceled", errorCode: null, partial: "", level: 0, caretRect: null });
-    this.#scheduleHide(DICTATION_CANCELED_SHOW_MS, "canceled");
+    this.#feedback.scheduleHide(DICTATION_CANCELED_SHOW_MS, "canceled");
   }
 
   #cancelSession(session: Session, silent: boolean): void {
@@ -647,11 +712,11 @@ export class DictationController {
     this.#cleanupSession(session);
     this.#sendStopBestEffort(session.id, true);
     if (silent) {
-      this.#clearHideTimer();
+      this.#feedback.clearHide();
       this.#emit({ phase: "idle", errorCode: null, partial: "", level: 0, caretRect: null });
     } else {
       this.#emit({ phase: "canceled", errorCode: null, partial: "", level: 0, caretRect: null });
-      this.#scheduleHide(DICTATION_CANCELED_SHOW_MS, "canceled");
+      this.#feedback.scheduleHide(DICTATION_CANCELED_SHOW_MS, "canceled");
     }
   }
 
@@ -697,7 +762,7 @@ export class DictationController {
   }
 
   #scheduleFinalTimeout(session: Session, ms: number): void {
-    this.#clearSessionTimer(session, "finalTimer");
+    clearSessionTimer(session, "finalTimer", this.#clearTimer);
     session.finalTimer = this.#setTimer(() => {
       session.finalTimer = null;
       if (this.#session !== session) return;
@@ -710,7 +775,7 @@ export class DictationController {
         level: 0,
         caretRect: null,
       });
-      this.#scheduleHide(DICTATION_ERROR_SHOW_MS, "error");
+      this.#feedback.scheduleHide(DICTATION_ERROR_SHOW_MS, "error");
     }, ms);
   }
 
@@ -725,50 +790,9 @@ export class DictationController {
   }
 
   #cleanupSession(session: Session): void {
-    this.#clearSessionTimers(session);
+    clearSessionTimers(session, this.#clearTimer);
     if (this.#session === session) {
       this.#session = null;
-    }
-  }
-
-  #clearSessionTimers(session: Session): void {
-    this.#clearSessionTimer(session, "maxTimer");
-    this.#clearSessionTimer(session, "finalTimer");
-  }
-
-  #clearSessionTimer(session: Session, key: "maxTimer" | "finalTimer"): void {
-    const handle = session[key];
-    if (handle !== null) {
-      session[key] = null;
-      this.#clearTimer(handle);
-    }
-  }
-
-  #showTransient(
-    phase: "hint" | "error",
-    ms: number,
-    errorCode: DictationFailureCode | null,
-  ): void {
-    this.#clearHideTimer();
-    this.#emit({ phase, errorCode, partial: "", level: 0, caretRect: null });
-    this.#scheduleHide(ms, phase);
-  }
-
-  #scheduleHide(ms: number, expectedPhase: DictationPhase): void {
-    this.#clearHideTimer();
-    this.#hideTimer = this.#setTimer(() => {
-      this.#hideTimer = null;
-      if (this.#session) return;
-      if (this.#state.phase !== expectedPhase) return;
-      this.#emit({ phase: "idle", errorCode: null, partial: "", level: 0, caretRect: null });
-    }, ms);
-  }
-
-  #clearHideTimer(): void {
-    if (this.#hideTimer !== null) {
-      const handle = this.#hideTimer;
-      this.#hideTimer = null;
-      this.#clearTimer(handle);
     }
   }
 }

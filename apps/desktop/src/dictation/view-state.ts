@@ -27,6 +27,8 @@ export interface DictationViewState {
   readonly locale: DictationLocale;
   readonly localePreference: DictationLocale | null;
   readonly enabled: boolean;
+  /** An explicit enable request is waiting for the system permission result. */
+  readonly enablePending: boolean;
   readonly hintDismissed: boolean;
   readonly partial: string;
   readonly level: number;
@@ -51,6 +53,7 @@ export function createInitialDictationState(input: InitialDictationStateInput): 
     locale: input.locale,
     localePreference: input.localePreference,
     enabled: input.enabled,
+    enablePending: false,
     hintDismissed: input.hintDismissed,
     partial: "",
     level: 0,
@@ -79,6 +82,7 @@ export function mergeDictationState(
     next.locale !== previous.locale ||
     next.localePreference !== previous.localePreference ||
     next.enabled !== previous.enabled ||
+    next.enablePending !== previous.enablePending ||
     next.hintDismissed !== previous.hintDismissed ||
     next.partial !== previous.partial ||
     next.level !== previous.level ||
@@ -93,6 +97,7 @@ export type DictationPermissionSlice = Pick<
   | "permissionStatus"
   | "permissionErrorCode"
   | "enabled"
+  | "enablePending"
   | "permissionNotice"
   | "permissionRequested"
 >;
@@ -105,6 +110,7 @@ export function isSamePermissionSlice(
     a.permissionStatus === b.permissionStatus &&
     a.permissionErrorCode === b.permissionErrorCode &&
     a.enabled === b.enabled &&
+    a.enablePending === b.enablePending &&
     a.permissionNotice === b.permissionNotice &&
     a.permissionRequested === b.permissionRequested
   );
