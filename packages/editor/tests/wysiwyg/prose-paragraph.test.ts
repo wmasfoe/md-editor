@@ -31,7 +31,10 @@ import {
   containerContinuationMarkerField,
   containerExitRestoreField,
 } from "../../src/wysiwyg/editing/container-exit.ts";
-import { proseSplitStateField } from "../../src/wysiwyg/editing/prose-split.ts";
+import {
+  containerExitParagraphField,
+  proseSplitStateField,
+} from "../../src/wysiwyg/editing/prose-split.ts";
 
 interface CommandResult {
   readonly handled: boolean;
@@ -60,6 +63,7 @@ function createState(
       configureWysiwygProjectionFeatures(["blocks"]),
       wysiwygProjectionField,
       proseSplitStateField,
+      containerExitParagraphField,
       paragraphSeparatorField,
       containerExitRestoreField,
       containerContinuationMarkerField,

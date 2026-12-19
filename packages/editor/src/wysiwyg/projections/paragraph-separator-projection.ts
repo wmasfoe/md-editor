@@ -30,7 +30,11 @@ import { Decoration, EditorView, type DecorationSet } from "@codemirror/view";
 import { markdownRangeIndexField } from "../../markdown/range-index.ts";
 import { isPlainTextInput } from "../input/plain-text-input.ts";
 import { editorModeField } from "../../mode.ts";
-import { freshProseParagraphStarts, proseSplitStateField } from "../editing/prose-split.ts";
+import {
+  containerExitParagraphContext,
+  freshProseParagraphStarts,
+  proseSplitStateField,
+} from "../editing/prose-split.ts";
 
 /** 分隔空行行装饰 class；具体高度由编辑器样式表按主题行高 × 0.8 渲染。 */
 export const PARAGRAPH_SEPARATOR_CLASS = "cm-md-prose-paragraph-separator";
@@ -215,6 +219,47 @@ export function separatorLineAfterParagraphEnd(
   return lastBlankLineNumber;
 }
 
+const EMPTY_SEPARATOR_LINES: readonly number[] = Object.freeze([]);
+
+/**
+ * 解析短期容器退出上下文形成的结构分隔行：仅返回仍为空白且与当前文档行关系
+ * 校验通过的上/下分隔行（打开旧文档或上下文已失效时为空，不改历史内容）。
+ */
+function collectContainerExitSeparatorLines(state: EditorState): readonly number[] {
+  const context = containerExitParagraphContext(state);
+  if (!context) {
+    return EMPTY_SEPARATOR_LINES;
+  }
+  const doc = state.doc;
+  const containerLine = doc.lineAt(Math.max(0, Math.min(context.containerLineFrom, doc.length)));
+  const upperPosition = Math.max(0, Math.min(context.upperSeparatorPosition, doc.length));
+  const upperLine = doc.lineAt(upperPosition);
+  if (
+    upperLine.from !== upperPosition ||
+    !isBlankDocumentLine(upperLine) ||
+    upperLine.number !== containerLine.number + 1
+  ) {
+    return EMPTY_SEPARATOR_LINES;
+  }
+  const anchorLine = doc.lineAt(Math.max(0, Math.min(context.paragraphAnchorPosition, doc.length)));
+  if (anchorLine.number <= upperLine.number) {
+    return EMPTY_SEPARATOR_LINES;
+  }
+  if (context.lowerSeparatorPosition === null) {
+    return [upperLine.number];
+  }
+  const lowerPosition = Math.max(0, Math.min(context.lowerSeparatorPosition, doc.length));
+  const lowerLine = doc.lineAt(lowerPosition);
+  if (
+    lowerLine.from !== lowerPosition ||
+    !isBlankDocumentLine(lowerLine) ||
+    lowerLine.number <= anchorLine.number
+  ) {
+    return [upperLine.number];
+  }
+  return [upperLine.number, lowerLine.number];
+}
+
 /** 收集当前文档全部结构分隔空行行号（升序）。 */
 export function findStructuralParagraphSeparators(state: EditorState): readonly number[] {
   const doc = state.doc;
@@ -259,7 +304,13 @@ export function findStructuralParagraphSeparators(state: EditorState): readonly 
     }
     lineNumber = blankEnd + 1;
   }
-  return separators;
+  const containerSeparators = collectContainerExitSeparatorLines(state);
+  if (containerSeparators.length === 0) {
+    return separators;
+  }
+  return [...new Set([...separators, ...containerSeparators])].toSorted(
+    (left, right) => left - right,
+  );
 }
 
 interface ParagraphSeparationState {

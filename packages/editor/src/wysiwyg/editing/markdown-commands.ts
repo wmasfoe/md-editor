@@ -42,6 +42,7 @@ import {
   setContainerContinuationMarkerEffect,
   setContainerExitRestoreEffect,
 } from "./container-exit.ts";
+import { setContainerExitParagraphContextEffect } from "./prose-split.ts";
 
 export { toggleTaskMarkerAt } from "./task-toggle.ts";
 
@@ -315,7 +316,10 @@ function dispatchContainerExit(
       changes: plan.specs as ChangeSpec[],
       selection: plan.selection,
       scrollIntoView: true,
-      effects: setContainerExitRestoreEffect.of(plan.restore),
+      effects: [
+        setContainerExitRestoreEffect.of(plan.restore),
+        setContainerExitParagraphContextEffect.of(plan.paragraphContext),
+      ],
       annotations: [authorizeWysiwygProtectedChange.of(true), isolateHistory.of("full")],
       userEvent: "delete.dedent",
     }),

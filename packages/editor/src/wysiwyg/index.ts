@@ -43,7 +43,7 @@ import { blockReplacementTheme } from "./blocks/block-replacement.ts";
 import { visibleMarkdownMarksPlugin } from "./state/visible-marks.ts";
 import { virtualTrailingLineExtension } from "./editing/virtual-trailing-line.ts";
 import { paragraphSeparatorField } from "./projections/paragraph-separator-projection.ts";
-import { proseSplitStateField } from "./editing/prose-split.ts";
+import { containerExitParagraphField, proseSplitStateField } from "./editing/prose-split.ts";
 import {
   containerContinuationMarkerField,
   containerExitRestoreField,
@@ -67,6 +67,7 @@ export function createWysiwygProjectionExtensions(
     blockReplacementTheme,
     paragraphSeparatorField,
     proseSplitStateField,
+    containerExitParagraphField,
     containerExitRestoreField,
     containerContinuationMarkerField,
     tableProjectionTheme,

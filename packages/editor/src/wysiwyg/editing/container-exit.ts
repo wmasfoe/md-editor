@@ -32,6 +32,7 @@ import {
 } from "@codemirror/state";
 import { authorizeWysiwygProtectedChange } from "../state/change-authorization.ts";
 import { isBlankDocumentLine } from "../projections/paragraph-separator-projection.ts";
+import type { ContainerExitParagraphContext } from "./prose-split.ts";
 
 export interface ContainerExitRestoreHint {
   /** 在退出后的文档坐标中撤销本次退出的变更（恢复退出前原文）。 */
@@ -102,6 +103,8 @@ export interface ContainerExitPlan {
   readonly specs: readonly ChangeSpec[];
   readonly selection: EditorSelection;
   readonly restore: ContainerExitRestoreHint;
+  /** 退出形成的结构分隔上下文，供结构分隔投影复用。 */
+  readonly paragraphContext: ContainerExitParagraphContext;
 }
 
 /**
@@ -166,6 +169,22 @@ export function planContainerExit(
   const newDoc = changes.apply(doc);
   const cursorLine = newDoc.line(Math.max(1, Math.min(cursorLineNumber, newDoc.lines)));
   const selection = EditorSelection.single(cursorLine.from);
+  const upperSeparatorLine = newDoc.line(Math.max(1, cursorLineNumber - 1));
+  // 下分隔行只认「下一段正文（非空行）之前的最后一个空行」；额外空行保持可停靠。
+  let lowerSeparatorLineNumber: number | null = null;
+  let nextContentLineNumber = cursorLine.number + 1;
+  while (
+    nextContentLineNumber <= newDoc.lines &&
+    isBlankDocumentLine(newDoc.line(nextContentLineNumber))
+  ) {
+    nextContentLineNumber += 1;
+  }
+  if (nextContentLineNumber <= newDoc.lines && nextContentLineNumber > cursorLine.number + 1) {
+    const candidateLowerLine = newDoc.line(nextContentLineNumber - 1);
+    if (isBlankDocumentLine(candidateLowerLine)) {
+      lowerSeparatorLineNumber = candidateLowerLine.number;
+    }
+  }
 
   // 还原目标：默认回到退出前文档（可能保留原有空容器标记行）；
   // 若空容器行是紧邻上一步 Enter 续行刚创建的，则一并去掉该自动续行，回到最初容器末尾。
@@ -206,7 +225,18 @@ export function planContainerExit(
     restoreSelection: EditorSelection.single(previousLine.to),
     exitCursor: selection.main.head,
   };
-  return { specs, selection, restore };
+  return {
+    specs,
+    selection,
+    restore,
+    paragraphContext: {
+      upperSeparatorPosition: upperSeparatorLine.from,
+      lowerSeparatorPosition:
+        lowerSeparatorLineNumber === null ? null : newDoc.line(lowerSeparatorLineNumber).from,
+      containerLineFrom: previousLine.from,
+      paragraphAnchorPosition: selection.main.head,
+    },
+  };
 }
 
 /** 退出后立即按一次 Backspace：无损回到退出前容器末尾。 */
