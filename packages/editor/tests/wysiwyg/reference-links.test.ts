@@ -146,6 +146,55 @@ describe("引用式链接：完整 / 折叠 / 简写共用文档级定义索引"
     ]);
   });
 
+  it("定义目标单次反转义/实体解码后用于展示 href 与实际打开目标", () => {
+    const doc = [
+      "[查看][r]、[甲][示例]、[p]",
+      "",
+      '[r]: /doc?x=1&amp;y=2 "标题 &amp; 说明"',
+      "",
+      "[示例]: <notes/hello world.md>",
+      "",
+      "[p]: doc\\(1\\).md",
+      "",
+    ].join("\n");
+    const { state } = createState(doc);
+    expect(linkLabels(state)).toEqual([
+      { text: "查看", href: "/doc?x=1&y=2", tagName: "a" },
+      { text: "甲", href: "notes/hello world.md", tagName: "a" },
+      { text: "p", href: "doc(1).md", tagName: "a" },
+    ]);
+    const records = state.field(markdownRangeIndexField).byKind("reference-link");
+    expect(records.map((record) => linkDestinationFromRecord(record, state.doc, state))).toEqual([
+      "/doc?x=1&y=2",
+      "notes/hello world.md",
+      "doc(1).md",
+    ]);
+    expect(state.doc.toString()).toBe(doc);
+    // 仅单次解码：`&amp;amp;` 解码为 `&amp;`，不再二次解码成 `&`。
+    const twice = createState("[q]\n\n[q]: /a&amp;amp;b\n");
+    expect(linkLabels(twice.state)).toEqual([{ text: "q", href: "/a&amp;b", tagName: "a" }]);
+  });
+
+  it("解码后的协议与控制字符仍过安全白名单：不生成可点击锚点", () => {
+    const unsafe = createState(
+      "[bad]、[ctl]\n\n[bad]: &#106;avascript:alert(1)\n\n[ctl]: /a&#10;b\n",
+    );
+    expect(linkLabels(unsafe.state)).toEqual([
+      { text: "bad", href: null, tagName: null },
+      { text: "ctl", href: null, tagName: null },
+    ]);
+    const records = unsafe.state.field(markdownRangeIndexField).byKind("reference-link");
+    expect(
+      records.map((record) => linkDestinationFromRecord(record, unsafe.state.doc, unsafe.state)),
+    ).toEqual(["javascript:alert(1)", "/a\nb"]);
+    for (const item of decorationView(unsafe.state).filter(
+      (entry) => entry.role === "link-label",
+    )) {
+      expect(item.tagName).toBeNull();
+      expect(item.href).toBeNull();
+    }
+  });
+
   it("激活态保留就地编辑：光标移入链接后显示源码、移出后恢复标签", () => {
     const doc = '[查看][r]、[r][]、[r]\n\n[r]: /doc "说明"\n';
     const { state } = createState(doc);

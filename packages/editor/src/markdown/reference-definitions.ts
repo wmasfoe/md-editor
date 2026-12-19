@@ -12,6 +12,7 @@
  */
 
 import type { SyntaxNode, Tree } from "@lezer/common";
+import { decodeString } from "micromark-util-decode-string";
 import type { MarkdownRangeRecord, SourceRange } from "@md-editor/plugin-sdk/syntax";
 
 /** 采集/解析到的单条引用定义（标签已归一化，目的地已去尖括号与首尾空白）。 */
@@ -57,12 +58,18 @@ export function normalizeReferenceLabel(raw: string): string {
     .toLowerCase();
 }
 
-/** 去掉定义目的地两侧的尖括号包裹（`<https://…>` → `https://…`）。 */
+/**
+ * 规范化定义目的地：去首尾空白与两侧尖括号包裹，再按 Markdown 字符串规则**单次**
+ * 反转义/解码字符实体（`doc\(1\).md` → `doc(1).md`、`/a?x=1&amp;y=2` → `/a?x=1&y=2`）。
+ * 仅用于解析得到的链接目标；源码原文与定义标题保持不动。
+ */
 export function normalizeReferenceDestination(raw: string): string {
   const trimmed = raw.trim();
-  return trimmed.length >= 2 && trimmed.startsWith("<") && trimmed.endsWith(">")
-    ? trimmed.slice(1, -1)
-    : trimmed;
+  const unwrapped =
+    trimmed.length >= 2 && trimmed.startsWith("<") && trimmed.endsWith(">")
+      ? trimmed.slice(1, -1)
+      : trimmed;
+  return decodeString(unwrapped);
 }
 
 function sourceRangeOf(node: { readonly from: number; readonly to: number }): SourceRange {

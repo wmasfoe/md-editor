@@ -26,10 +26,25 @@ export const openLinkTargetFacet = Facet.define<
   combine: (values) => values.at(-1) ?? null,
 });
 
+/** 是否含 ASCII/C1 控制字符（浏览器会裁掉或改写协议边界）。 */
+function hasControlCharacter(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** 链接可安全打开的 URL 判定:http/https/mailto 协议或相对路径(内部文件链接) */
 export function isSafeLinkTarget(url: string): boolean {
   const trimmed = url.trim();
   if (!trimmed || trimmed.length > 2048) {
+    return false;
+  }
+  // URL 中的控制字符会被浏览器忽略/改写协议边界（如 `java\nscript:`），一律拒绝。
+  if (hasControlCharacter(trimmed)) {
     return false;
   }
   // 显式协议:只放行常见安全协议

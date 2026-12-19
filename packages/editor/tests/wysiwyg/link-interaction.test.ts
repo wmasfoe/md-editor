@@ -57,6 +57,10 @@ describe("链接交互:安全白名单", () => {
     expect(isSafeLinkTarget("//evil.example.com")).toBe(false);
     expect(isSafeLinkTarget("")).toBe(false);
     expect(isSafeLinkTarget("   ")).toBe(false);
+    // 控制字符可被浏览器裁掉/改写协议边界（如 `java\nscript:`），一律 fail-closed。
+    expect(isSafeLinkTarget("java\nscript:alert(1)")).toBe(false);
+    expect(isSafeLinkTarget("java\tscript:alert(1)")).toBe(false);
+    expect(isSafeLinkTarget("https://example.com/a\u0000b")).toBe(false);
   });
 });
 

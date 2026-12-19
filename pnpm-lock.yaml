@@ -849,6 +849,9 @@ importers:
       micromark-extension-mdx-md:
         specifier: 2.0.0
         version: 2.0.0
+      micromark-util-decode-string:
+        specifier: 2.0.1
+        version: 2.0.1
       sanitize-html:
         specifier: 'catalog:'
         version: 2.17.6
