@@ -270,6 +270,72 @@ describe("正文段首 Backspace / 段尾 Delete 合并分段", () => {
     expect(mergedForward.state.selection.main.head).toBe(1);
   });
 
+  it("ASCII 空格/Tab 分隔行 Backspace/Delete 一次删除整行合并，额外空行逐行处理", () => {
+    for (const gap of [" ", "   ", "\t", " \t "]) {
+      const doc = `甲\n${gap}\n乙`;
+      const deleted = runCommand(
+        createState(doc, EditorSelection.cursor(1)),
+        deleteMarkdownContentForward,
+      );
+      expect(deleted).toMatchObject({ handled: true, transactionCount: 1 });
+      expect(deleted.state.doc.toString()).toBe("甲乙");
+      expect(deleted.state.selection.main.head).toBe(1);
+
+      const backspaced = runCommand(
+        createState(doc, EditorSelection.cursor(doc.length - 1)),
+        deleteMarkdownMarkupBackward,
+      );
+      expect(backspaced).toMatchObject({ handled: true, transactionCount: 1 });
+      expect(backspaced.state.doc.toString()).toBe("甲乙");
+      expect(backspaced.state.selection.main.head).toBe(1);
+    }
+
+    const multi = "甲\n \n  \n乙";
+    const deletedFirst = runCommand(
+      createState(multi, EditorSelection.cursor(1)),
+      deleteMarkdownContentForward,
+    );
+    expect(deletedFirst.state.doc.toString()).toBe("甲\n  \n乙");
+    expect(deletedFirst.state.selection.main.head).toBe(1);
+    const deletedSecond = runCommand(deletedFirst.state, deleteMarkdownContentForward);
+    expect(deletedSecond.state.doc.toString()).toBe("甲乙");
+    expect(deletedSecond.state.selection.main.head).toBe(1);
+
+    const backspacedLast = runCommand(
+      createState(multi, EditorSelection.cursor(multi.length - 1)),
+      deleteMarkdownMarkupBackward,
+    );
+    expect(backspacedLast.state.doc.toString()).toBe("甲\n \n乙");
+    expect(backspacedLast.state.selection.main.head).toBe(4);
+    const backspacedRemaining = runCommand(backspacedLast.state, deleteMarkdownMarkupBackward);
+    expect(backspacedRemaining.state.doc.toString()).toBe("甲乙");
+    expect(backspacedRemaining.state.selection.main.head).toBe(1);
+  });
+
+  it("含 Tab/混合空白分隔行删除后撤销/重做精确恢复原文与选区", () => {
+    const doc = "甲\n\t  \n \t\n乙";
+    const deleted = runCommand(
+      createState(doc, EditorSelection.cursor(1)),
+      deleteMarkdownContentForward,
+    );
+    expect(deleted.state.doc.toString()).toBe("甲\n \t\n乙");
+    const undone = runCommand(deleted.state, undo);
+    expect(undone.state.doc.toString()).toBe(doc);
+    expect(undone.state.selection.main.head).toBe(1);
+    const redone = runCommand(undone.state, redo);
+    expect(redone.state.doc.toString()).toBe("甲\n \t\n乙");
+
+    const tailDoc = "甲\n\t  \n \t\n乙";
+    const tailDeleted = runCommand(
+      createState(tailDoc, EditorSelection.cursor(tailDoc.length - 1)),
+      deleteMarkdownMarkupBackward,
+    );
+    expect(tailDeleted.state.doc.toString()).toBe("甲\n\t  \n乙");
+    const tailUndone = runCommand(tailDeleted.state, undo);
+    expect(tailUndone.state.doc.toString()).toBe(tailDoc);
+    expect(tailUndone.state.selection.main.head).toBe(tailDoc.length - 1);
+  });
+
   it("非段落边界不接管（普通退格 / 软换行行首 / 段中）", () => {
     const middle = createState("甲乙", EditorSelection.cursor(1));
     expect(runCommand(middle, deleteMarkdownMarkupBackward).handled).toBe(false);
@@ -313,6 +379,44 @@ describe("正文段落分隔投影", () => {
     expect(inspectParagraphSeparators(multiBlank)).toEqual([multiBlank.doc.line(3).from]);
     const extraBlank = createState("甲\n\n\n\n乙");
     expect(inspectParagraphSeparators(extraBlank)).toEqual([extraBlank.doc.line(4).from]);
+  });
+
+  it("ASCII 空格/Tab 分隔行原子范围覆盖整行，额外空行仅保护既定分隔行", () => {
+    const spaced = createState("甲\n   \n乙");
+    const spacedLine = spaced.doc.line(2);
+    expect(inspectParagraphSeparators(spaced)).toEqual([spacedLine.from]);
+    const spacedAtomic: number[] = [];
+    spaced.field(paragraphSeparatorField).atomicRanges.between(0, spaced.doc.length, (from, to) => {
+      spacedAtomic.push(from, to);
+    });
+    expect(spacedAtomic).toEqual([spacedLine.from - 1, spacedLine.to + 1]);
+
+    const tabbed = createState("甲\n \t\t\n乙");
+    const tabbedLine = tabbed.doc.line(2);
+    expect(inspectParagraphSeparators(tabbed)).toEqual([tabbedLine.from]);
+    const tabbedAtomic: number[] = [];
+    tabbed.field(paragraphSeparatorField).atomicRanges.between(0, tabbed.doc.length, (from, to) => {
+      tabbedAtomic.push(from, to);
+    });
+    expect(tabbedAtomic).toEqual([tabbedLine.from - 1, tabbedLine.to + 1]);
+
+    // 额外空行只保留紧邻下一段的那一行为结构分隔行；前面额外空白行不进入原子范围。
+    const multi = createState("甲\n \n  \n乙");
+    const multiSeparator = multi.doc.line(3);
+    expect(inspectParagraphSeparators(multi)).toEqual([multiSeparator.from]);
+    const multiAtomic: number[] = [];
+    multi.field(paragraphSeparatorField).atomicRanges.between(0, multi.doc.length, (from, to) => {
+      multiAtomic.push(from, to);
+    });
+    expect(multiAtomic).toEqual([multiSeparator.from - 1, multiSeparator.to + 1]);
+
+    // 全角空格与 NBSP 不属于 CommonMark 空行：不投影、不进入分隔保护。
+    expect(inspectParagraphSeparators(createState("甲\n\u3000\n乙"))).toEqual([]);
+    expect(inspectParagraphSeparators(createState("甲\n\u00a0\n乙"))).toEqual([]);
+    const fullWidth = createState("甲\n\u3000\n乙", EditorSelection.cursor(1));
+    expect(runCommand(fullWidth, deleteMarkdownContentForward).handled).toBe(false);
+    const nbsp = createState("甲\n\u00a0\n乙", EditorSelection.cursor(1));
+    expect(runCommand(nbsp, deleteMarkdownContentForward).handled).toBe(false);
   });
 
   it("分段后尚未输入下文时仍保留 1.8 倍间距：分隔行是上一空行，新段行正常", () => {

@@ -63,9 +63,9 @@ const NON_PROSE_RECORD_KINDS: ReadonlySet<string> = new Set([
   "reference-definition",
 ]);
 
-/** 空行判定（与 Markdown 空行一致：仅含空白字符）。 */
+/** 空行判定（与 CommonMark 空行一致：仅含 ASCII 空格或 Tab，不含全角空格/NBSP）。 */
 export function isBlankDocumentLine(line: Line): boolean {
-  return line.text.trim().length === 0;
+  return /^[ \t]*$/u.test(line.text);
 }
 
 /** 行是否落在特殊块（非正文段落上下文）内。 */
@@ -329,7 +329,8 @@ const paragraphSeparatorLineDecoration = Decoration.line({
 
 /**
  * 原子范围装饰不参与渲染，只用于 `EditorView.atomicRanges` 的几何跳过判定；
- * 跨换行是必要的——空行唯一的光标位置 line.from 必须严格落在范围内部。
+ * 必须覆盖分隔行整段（含行内 ASCII 空格/Tab），使行内所有光标位置严格落在范围内部；
+ * 两侧边界各外扩 1，保留上一段行尾与下一段行首的可停靠边界。
  */
 const paragraphSeparatorAtomicDecoration = Decoration.mark({});
 
@@ -355,9 +356,10 @@ function buildParallelSeparationState(
   const lineRanges: Range<Decoration>[] = [];
   const atomicRanges: Range<Decoration>[] = [];
   for (const start of separatorStarts) {
-    lineRanges.push(paragraphSeparatorLineDecoration.range(start));
-    const from = Math.max(0, start - 1);
-    const to = Math.min(state.doc.length, start + 1);
+    const line = state.doc.lineAt(start);
+    lineRanges.push(paragraphSeparatorLineDecoration.range(line.from));
+    const from = Math.max(0, line.from - 1);
+    const to = Math.min(state.doc.length, line.to + 1);
     if (to > from) {
       atomicRanges.push(paragraphSeparatorAtomicDecoration.range(from, to));
     }

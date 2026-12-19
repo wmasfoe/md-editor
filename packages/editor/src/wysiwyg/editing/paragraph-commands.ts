@@ -15,7 +15,7 @@
  */
 
 import { isolateHistory } from "@codemirror/commands";
-import { type ChangeSpec, EditorSelection, type StateCommand } from "@codemirror/state";
+import { type ChangeSpec, EditorSelection, type Line, type StateCommand } from "@codemirror/state";
 import { editorModeField } from "../../mode.ts";
 import { authorizeWysiwygProtectedChange } from "../state/change-authorization.ts";
 import {
@@ -34,6 +34,11 @@ import {
 
 function isWysiwygMode(state: Parameters<StateCommand>[0]["state"]): boolean {
   return state.field(editorModeField, false) === "wysiwyg";
+}
+
+/** 删除整行内容及其行末换行符时的结束偏移（EOF 无换行符时只到 line.to）。 */
+function lineRemovalEnd(state: Parameters<StateCommand>[0]["state"], line: Line): number {
+  return Math.min(state.doc.length, line.to + 1);
 }
 
 /** 选区经过的每一行都必须是正文段落行或空行，不能落在特殊块内，也不能碰到受保护结构。 */
@@ -205,12 +210,13 @@ export const deleteProseParagraphSeparatorBackward: StateCommand = ({ state, dis
   const previousLineNumber = separatorLineNumber - 1;
   const hasExtraBlankLineBeforeSeparator =
     previousLineNumber >= 1 && isBlankDocumentLine(state.doc.line(previousLineNumber));
+  const previousLine = state.doc.line(previousLineNumber);
   if (hasExtraBlankLineBeforeSeparator) {
-    // 只吃掉分隔空行这一行（保留上方刻意多留的空行）。
+    // 只吃掉分隔空行整行（含行内 ASCII 空白与一个 LF），保留上方刻意多留的空行。
     dispatch(
       state.update({
-        changes: { from: separatorLine.from, to: separatorLine.from + 1, insert: "" },
-        selection: EditorSelection.cursor(head - 1),
+        changes: { from: separatorLine.from, to: lineRemovalEnd(state, separatorLine), insert: "" },
+        selection: EditorSelection.cursor(separatorLine.from),
         scrollIntoView: true,
         userEvent: "delete.backward",
         annotations: [authorizeWysiwygProtectedChange.of(true), isolateHistory.of("full")],
@@ -218,8 +224,8 @@ export const deleteProseParagraphSeparatorBackward: StateCommand = ({ state, dis
     );
     return true;
   }
-  // 标准单空行分段：删除两个换行，光标回到上一段末行行尾。
-  const previousLineEnd = separatorLine.from - 1;
+  // 标准单空行分段：删除两个换行与分隔行整行空白，光标回到上一段末行行尾。
+  const previousLineEnd = previousLine.to;
   dispatch(
     state.update({
       changes: { from: previousLineEnd, to: head, insert: "" },
@@ -259,10 +265,15 @@ export const deleteProseParagraphSeparatorForward: StateCommand = ({ state, disp
   const separatorLine = state.doc.line(separatorLineNumber);
   const hasExtraBlankLineBeforeSeparator = separatorLineNumber > line.number + 1;
   if (hasExtraBlankLineBeforeSeparator) {
-    // 只吃掉段落后的第一个换行（少留一行），不吞掉靠后的空行。
+    // 只删除段落后的第一整行空行（含行内 ASCII 空白与一个 LF），不吞掉靠后的空行。
+    const firstBlankLine = state.doc.line(line.number + 1);
     dispatch(
       state.update({
-        changes: { from: line.to, to: line.to + 1, insert: "" },
+        changes: {
+          from: firstBlankLine.from,
+          to: lineRemovalEnd(state, firstBlankLine),
+          insert: "",
+        },
         selection: EditorSelection.cursor(line.to),
         scrollIntoView: true,
         userEvent: "delete.forward",
@@ -271,11 +282,10 @@ export const deleteProseParagraphSeparatorForward: StateCommand = ({ state, disp
     );
     return true;
   }
-  // 标准单空行分段：删除两个换行，光标留在上一段末行行尾。
-  const nextParagraphStart = separatorLine.from + 1;
+  // 标准单空行分段：删除两个换行与分隔行整行空白，光标留在上一段末行行尾。
   dispatch(
     state.update({
-      changes: { from: line.to, to: nextParagraphStart, insert: "" },
+      changes: { from: line.to, to: lineRemovalEnd(state, separatorLine), insert: "" },
       selection: EditorSelection.cursor(line.to),
       scrollIntoView: true,
       userEvent: "delete.forward",
