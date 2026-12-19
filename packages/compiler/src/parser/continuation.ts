@@ -1,3 +1,5 @@
+import { findTopLevelBoundaryLines } from "./container-boundary.ts";
+
 /**
  * 容器内硬换行续行的等价视图（供 marked 块级词法使用）。
  *
@@ -231,9 +233,17 @@ export function buildContinuationView(markdown: string): ContinuationView {
     return restored.size === 1 ? [...restored][0]! : line;
   };
 
-  const source = out
-    .map((line, index) => (rawLines[index]?.endsWith("\r") ? `${line}\r` : line))
-    .join("\n");
+  const boundaryLines = findTopLevelBoundaryLines(out);
+  const lineEntries: { line: string; cr: boolean }[] = [];
+  let boundaryCursor = 0;
+  for (let index = 0; index < out.length; index += 1) {
+    while (boundaryLines[boundaryCursor] === index) {
+      lineEntries.push({ line: "", cr: false });
+      boundaryCursor += 1;
+    }
+    lineEntries.push({ line: out[index] as string, cr: rawLines[index]?.endsWith("\r") ?? false });
+  }
+  const source = lineEntries.map(({ line, cr }) => (cr ? `${line}\r` : line)).join("\n");
 
   return {
     source,

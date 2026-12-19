@@ -1,6 +1,6 @@
 import { createHeadingSlugAllocator, slugifyHeading } from "@md-editor/shared";
 import { isLineBreakHtmlTag } from "@md-editor/shared/internals";
-import { Marked, Lexer, Tokenizer, type MarkedExtension, type Token, type Tokens } from "marked";
+import { Marked, Tokenizer, type MarkedExtension, type Token, type Tokens } from "marked";
 import markedCjkFriendly from "marked-cjk-friendly";
 import type {
   BlockToken,
@@ -13,6 +13,13 @@ import type {
 import { defaultCalloutTitle } from "@md-editor/plugin-sdk/callout";
 import { decodeCharacterReferences } from "./character-references.ts";
 import { buildContinuationView } from "./continuation.ts";
+import {
+  findContainerLeakLine,
+  findNestedBlockquoteLeak,
+  insertOuterBlockquoteBlank,
+} from "./container-boundary.ts";
+import { relexHardBreakBeforeLineBreakTag, hasLazyLineBreakTagLine } from "./hard-break-repair.ts";
+import { isAutolinkToken, toPlainText } from "./inline-text.ts";
 
 /**
  * Extracts first Heading 1 from Markdown as document title
@@ -193,38 +200,6 @@ function createMarkedLexer(): Marked {
 
 const markedLexer = createMarkedLexer();
 
-/** 行尾是否为真实 CommonMark 硬换行：奇数个反斜杠，或两个及以上空格。 */
-function hasHardBreakAtEnd(text: string): boolean {
-  let backslashes = 0;
-  for (let i = text.length - 1; i >= 0 && text[i] === "\\"; i -= 1) backslashes += 1;
-  return backslashes % 2 === 1 || / {2,}$/.test(text);
-}
-
-/**
- * marked 在列表项内会把「行尾硬换行 + 独占一行的 `<br>`」拆成 text/paragraph
- *（换行只补进 raw、未进 .text）+ html 块；仅在真实硬换行与合法 br 标签同时成立时，
- * 用现有行内 lexer 重解析这两行，其余情况返回 null 保持原义。
- */
-function relexHardBreakBeforeLineBreakTag(
-  rawText: string,
-  text: string,
-  next: Token | undefined,
-): Token[] | null {
-  if (!next || next.type !== "html") return null;
-  const tag = (next as Tokens.HTML).raw.trim();
-  if (!isLineBreakHtmlTag(tag)) return null;
-  if (rawText !== `${text}\n` || !hasHardBreakAtEnd(text)) return null;
-  return Lexer.lexInline(`${rawText}${tag}`, markedLexer.defaults);
-}
-
-/**
- * blockquote 的 raw 若含未带 `>` 且整行恰为合法 `<br>` 的惰性行，说明 marked 把
- * 不应惰性续行的独立标签吞进了引用，内部列表项的 text + html 拆分不能套用上面的合并。
- */
-function hasLazyLineBreakTagLine(raw: string): boolean {
-  return raw.split("\n").some((line) => !/^ {0,3}>/.test(line) && isLineBreakHtmlTag(line.trim()));
-}
-
 /**
  * Converts Marked inline tokens to StaticToken[]
  */
@@ -381,64 +356,6 @@ function convertInlineTokens(tokens?: Token[], decodeEntities = true): InlineTok
 }
 
 /**
- * 判断 marked 的 link token 是否来自自动链接（而非显式/引用链接）。
- *
- * marked 的自动链接形态：尖括号 `<...>`、裸 `http(s)://` / `ftp://`、`www.`
- * 与裸 email；它们的 raw 是源码地址本身（或 `www.` / email 原文），href 可能
- * 被 marked 补上 `http://` / `mailto:` 前缀，不能仅靠 raw === href 判断。
- * 显式与引用链接语法（`[text](dest)` / `[text][ref]` / `[text]`）的 raw 必以 `[` 开头。
- */
-function isAutolinkToken(link: Tokens.Link): boolean {
-  return !link.raw.startsWith("[");
-}
-
-/**
- * 把行内 token 树折叠为纯文本（用于图片 alt）。
- *
- * CommonMark 要求 alt 是「图片描述的文字内容」：强调、链接、嵌套图片等标记不进 alt，
- * 只保留它们内部的文本（示例 573–591）。
- *
- * 字符引用在**各自的 token 语义**里处理：普通文本节点解码（`&amp;` → `&`），
- * 代码跨度与反斜杠转义是字面量，保留原文（`` `&amp;` `` 与 `\&amp;` 不得变成 `&`）。
- */
-function toPlainText(tokens?: Token[]): string {
-  if (!tokens || tokens.length === 0) return "";
-  let out = "";
-  for (const t of tokens) {
-    switch (t.type) {
-      case "text":
-        out += decodeCharacterReferences((t as Tokens.Text).text);
-        break;
-      case "codespan":
-        // 代码跨度是字面量：不解码字符引用
-        out += (t as Tokens.Codespan).text;
-        break;
-      case "escape":
-        // 显式转义是字面量：不解码字符引用
-        out += (t as { text?: string }).text ?? "";
-        break;
-      case "br":
-        out += " ";
-        break;
-      case "link":
-        out += toPlainText((t as Tokens.Link).tokens);
-        break;
-      case "image": {
-        const image = t as Tokens.Image;
-        out += toPlainText(image.tokens) || image.text;
-        break;
-      }
-      default:
-        out +=
-          toPlainText((t as { tokens?: Token[] }).tokens) ||
-          decodeCharacterReferences((t as { text?: string }).text ?? "");
-        break;
-    }
-  }
-  return out;
-}
-
-/**
  * Converts Marked list item tokens to StaticToken[]
  */
 function convertListItemTokens(
@@ -471,7 +388,7 @@ function convertListItemTokens(
     if (t.type === "text") {
       const txt = t as Tokens.Text;
       const repaired = allowLineBreakTagRepair
-        ? relexHardBreakBeforeLineBreakTag(txt.raw, txt.text, tokens[i + 1])
+        ? relexHardBreakBeforeLineBreakTag(txt.raw, txt.text, tokens[i + 1], markedLexer.defaults)
         : null;
       if (repaired) {
         result.push(...(convertInlineTokens(repaired) ?? []));
@@ -494,7 +411,7 @@ function convertListItemTokens(
     if (t.type === "paragraph") {
       const para = t as Tokens.Paragraph;
       const repaired = allowLineBreakTagRepair
-        ? relexHardBreakBeforeLineBreakTag(para.raw, para.text, tokens[i + 1])
+        ? relexHardBreakBeforeLineBreakTag(para.raw, para.text, tokens[i + 1], markedLexer.defaults)
         : null;
       if (repaired) {
         result.push({
@@ -527,6 +444,19 @@ function convertListItemTokens(
   }
 
   return result;
+}
+
+/**
+ * 若容器 raw 的尾部混入了缺必要前缀的外部行，按第一个边界拆成前缀/后缀两段。
+ */
+function splitContainerLeak(
+  raw: string,
+  kind: "blockquote" | "list",
+): readonly [string, string] | null {
+  const leak = findContainerLeakLine(raw, kind);
+  if (leak <= 0) return null;
+  const lines = raw.split("\n");
+  return [lines.slice(0, leak).join("\n"), lines.slice(leak).join("\n")];
 }
 
 /**
@@ -577,6 +507,24 @@ function convertBlockTokens(
       }
       case "blockquote": {
         const bq = t as Tokens.Blockquote;
+        const leakedQuote = splitContainerLeak(bq.raw, "blockquote");
+        if (leakedQuote) {
+          result.push(
+            ...convertBlockTokens(
+              markedLexer.lexer(leakedQuote[0]),
+              allocateSlug,
+              allowLineBreakTagRepair,
+              restoreRaw,
+            ),
+            ...convertBlockTokens(
+              markedLexer.lexer(leakedQuote[1]),
+              allocateSlug,
+              allowLineBreakTagRepair,
+              restoreRaw,
+            ),
+          );
+          break;
+        }
         const trimmed = bq.text.trim();
         const calloutMatch = trimmed.match(
           /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION|INFO|DANGER)\](?:[ \t]+([^\r\n]+))?(?:\r?\n([\s\S]*))?$/i,
@@ -597,19 +545,40 @@ function convertBlockTokens(
             tokens: convertBlockTokens(innerTokens, allocateSlug, allowLineBreakTagRepair),
           });
         } else {
-          result.push({
-            type: "blockquote",
-            raw: restoreRaw(bq.raw),
-            text: restoreRaw(bq.text),
-            tokens: bq.tokens
-              ? convertBlockTokens(
-                  bq.tokens,
-                  allocateSlug,
-                  allowLineBreakTagRepair && !hasLazyLineBreakTagLine(bq.raw),
-                  restoreRaw,
-                )
-              : undefined,
-          });
+          const nestedLeak = findNestedBlockquoteLeak(bq.raw);
+          const fixedQuote =
+            nestedLeak > 0
+              ? (markedLexer
+                  .lexer(insertOuterBlockquoteBlank(bq.raw, nestedLeak))
+                  .find((token) => token.type === "blockquote") as Tokens.Blockquote | undefined)
+              : undefined;
+          if (fixedQuote) {
+            result.push({
+              type: "blockquote",
+              raw: restoreRaw(bq.raw),
+              text: restoreRaw(bq.text),
+              tokens: convertBlockTokens(
+                fixedQuote.tokens,
+                allocateSlug,
+                allowLineBreakTagRepair && !hasLazyLineBreakTagLine(bq.raw),
+                restoreRaw,
+              ),
+            });
+          } else {
+            result.push({
+              type: "blockquote",
+              raw: restoreRaw(bq.raw),
+              text: restoreRaw(bq.text),
+              tokens: bq.tokens
+                ? convertBlockTokens(
+                    bq.tokens,
+                    allocateSlug,
+                    allowLineBreakTagRepair && !hasLazyLineBreakTagLine(bq.raw),
+                    restoreRaw,
+                  )
+                : undefined,
+            });
+          }
         }
         break;
       }
@@ -666,6 +635,24 @@ function convertBlockTokens(
       }
       case "list": {
         const lst = t as Tokens.List;
+        const leakedList = splitContainerLeak(lst.raw, "list");
+        if (leakedList) {
+          result.push(
+            ...convertBlockTokens(
+              markedLexer.lexer(leakedList[0]),
+              allocateSlug,
+              allowLineBreakTagRepair,
+              restoreRaw,
+            ),
+            ...convertBlockTokens(
+              markedLexer.lexer(leakedList[1]),
+              allocateSlug,
+              allowLineBreakTagRepair,
+              restoreRaw,
+            ),
+          );
+          break;
+        }
         const items: ListItemToken[] = lst.items.map((item) => ({
           type: "list_item",
           raw: restoreRaw(item.raw),

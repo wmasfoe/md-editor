@@ -630,3 +630,84 @@ describe("容器内合法续行：仅补齐缺省的显式容器前缀", () => {
     );
   });
 });
+
+describe("容器终止边界：空引用行 / 围栏行后的缺前缀正文保留正确层级", () => {
+  it.each([
+    [
+      "> > 甲\n> > \n乙",
+      "<blockquote>\n<blockquote>\n<p>甲</p>\n</blockquote>\n</blockquote>\n<p>乙</p>\n",
+    ],
+    [
+      ">> 甲\n>>\n乙",
+      "<blockquote>\n<blockquote>\n<p>甲</p>\n</blockquote>\n</blockquote>\n<p>乙</p>\n",
+    ],
+    ["> - 甲\n>   \n乙", "<blockquote>\n<ul>\n<li>甲</li>\n</ul>\n</blockquote>\n<p>乙</p>\n"],
+    [
+      "> > - 甲\n> >   \n乙",
+      "<blockquote>\n<blockquote>\n<ul>\n<li>甲</li>\n</ul>\n</blockquote>\n</blockquote>\n<p>乙</p>\n",
+    ],
+    [
+      "> > 甲\n\n> > \n乙",
+      "<blockquote>\n<blockquote>\n<p>甲</p>\n</blockquote>\n</blockquote>\n<blockquote>\n<blockquote>\n</blockquote>\n</blockquote>\n<p>乙</p>\n",
+    ],
+    [
+      "> - 甲\n\n>   \n乙",
+      "<blockquote>\n<ul>\n<li>甲</li>\n</ul>\n</blockquote>\n<blockquote>\n</blockquote>\n<p>乙</p>\n",
+    ],
+    [
+      "> > 甲\n> > \n> > \n乙",
+      "<blockquote>\n<blockquote>\n<p>甲</p>\n</blockquote>\n</blockquote>\n<p>乙</p>\n",
+    ],
+  ])("空引用行后缺前缀的正文回到外层：%j", (markdown, expected) => {
+    expect(render(markdown)).toBe(expected);
+  });
+
+  it("仍有父引用前缀的续行保留父层级", () => {
+    expect(render("> > 甲\n> > \n> 乙")).toBe(
+      "<blockquote>\n<blockquote>\n<p>甲</p>\n</blockquote>\n<p>乙</p>\n</blockquote>\n",
+    );
+    expect(render("> > - 甲\n> >   \n> 乙")).toBe(
+      "<blockquote>\n<blockquote>\n<ul>\n<li>甲</li>\n</ul>\n</blockquote>\n<p>乙</p>\n</blockquote>\n",
+    );
+    expect(render("> - 甲\n>   \n> 乙")).toBe(
+      "<blockquote>\n<ul>\n<li>甲</li>\n</ul>\n<p>乙</p>\n</blockquote>\n",
+    );
+  });
+
+  it("围栏行后的缺前缀正文结束相应引用 / 列表层级", () => {
+    expect(render("> > 甲\n> > ~~~\n> > ~~~\n乙")).toContain(
+      "</blockquote>\n</blockquote>\n<p>乙</p>\n",
+    );
+    expect(render("> > 甲\n> > ~~~\n乙")).toContain("</blockquote>\n</blockquote>\n<p>乙</p>\n");
+    expect(render("> - 甲\n>   ~~~\n>   ~~~\n乙")).toContain("</blockquote>\n<p>乙</p>\n");
+    // 内层引用在围栏后结束，父引用层仍保留乙
+    expect(render("> > - 甲\n> >   ~~~\n> >   ~~~\n> 乙")).toContain(
+      "</blockquote>\n<p>乙</p>\n</blockquote>\n",
+    );
+  });
+
+  it("不截断合法 lazy 续行、紧列表、合法围栏与代码/HTML 上下文", () => {
+    expect(render("> 甲\n乙")).toBe("<blockquote>\n<p>甲\n乙</p>\n</blockquote>\n");
+    expect(render("> - 甲\n乙")).toBe(
+      "<blockquote>\n<ul>\n<li>甲\n乙</li>\n</ul>\n</blockquote>\n",
+    );
+    expect(render("> ~~~\n> 代码\n> ~~~\n")).toContain("代码");
+    // 顶格缩进围栏里的引用样式代码不插入空行
+    expect(render("  ```\naaa\n  aaa\naaa\n  ```\n")).not.toContain("\n\n");
+    expect(render("<!--\n> > 甲\n> >\n乙\n-->")).toBe("<!--\n> > 甲\n> >\n乙\n-->");
+    expect(render("> ```\n> > > 甲\n> > >\n> 乙\n> ```")).not.toContain("\n\n");
+  });
+
+  it("嵌套边界修复保留原始 raw", () => {
+    const md = "> > - 甲\n> >   ~~~\n> >   ~~~\n> 乙";
+    expect(compileToTokens(md).tokens[0]).toMatchObject({
+      type: "blockquote",
+      raw: md,
+    });
+    const split = compileToTokens("> > 甲\n> > \n乙").tokens;
+    expect(split).toMatchObject([
+      { type: "blockquote", raw: "> > 甲\n> > " },
+      { type: "paragraph", raw: "乙" },
+    ]);
+  });
+});
