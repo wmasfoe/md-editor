@@ -13,7 +13,13 @@
 
 import { EditorSelection, Transaction, type EditorState, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { continuationPrefixAt } from "../../markdown/line-break-container-prefix.ts";
 import {
+  adaptHardBreakFragmentContext,
+  validateHardBreakFragmentPrefixes,
+} from "../../markdown/line-break-fragment-context.ts";
+import {
+  hardBreakFragmentSites,
   inlineBrMarkdownFragment,
   markdownFragmentHardBreaksSurvive,
   markdownHardBreakFragmentPlainText,
@@ -38,6 +44,12 @@ interface CopyPlan {
   readonly markdown: string;
   readonly ranges: readonly CopyRange[];
   readonly linewise: boolean;
+  readonly sourcePrefixes: readonly string[] | undefined;
+}
+
+interface ParsedPayload {
+  readonly markdown: string;
+  readonly sourcePrefixes: readonly string[] | null;
 }
 
 function isWysiwyg(state: EditorState): boolean {
@@ -63,10 +75,59 @@ function selectionTouchesTable(state: EditorState): boolean {
   );
 }
 
+/** 从源文档真实容器推导每个片段硬换行对应的结构续行前缀；不自洽时省略该可选数据。 */
+function collectCopySourcePrefixes(
+  state: EditorState,
+  markdown: string,
+  markdownParts: readonly string[],
+  ranges: readonly CopyRange[],
+): readonly string[] | undefined {
+  const pieces: { readonly mdFrom: number; readonly srcFrom: number; readonly length: number }[] =
+    [];
+  let mdFrom = 0;
+  for (let index = 0; index < markdownParts.length; index += 1) {
+    const part = markdownParts[index] ?? "";
+    const range = ranges[index];
+    if (!range) {
+      return undefined;
+    }
+    pieces.push({ mdFrom, srcFrom: range.from, length: part.length });
+    mdFrom += part.length + state.lineBreak.length;
+  }
+  const prefixes: string[] = [];
+  for (const site of hardBreakFragmentSites(markdown)) {
+    const piece = pieces.find(
+      (candidate) =>
+        site.from >= candidate.mdFrom && site.from < candidate.mdFrom + candidate.length,
+    );
+    if (!piece) {
+      return undefined;
+    }
+    prefixes.push(continuationPrefixAt(state, piece.srcFrom + (site.from - piece.mdFrom)));
+  }
+  return validateHardBreakFragmentPrefixes(markdown, prefixes) ? prefixes : undefined;
+}
+
+function buildCopyPlan(
+  state: EditorState,
+  plainParts: readonly string[],
+  markdownParts: readonly string[],
+  ranges: readonly CopyRange[],
+  linewise: boolean,
+): CopyPlan {
+  const markdown = markdownParts.join(state.lineBreak);
+  return {
+    plain: plainParts.join(state.lineBreak),
+    markdown,
+    ranges,
+    linewise,
+    sourcePrefixes: collectCopySourcePrefixes(state, markdown, markdownParts, ranges),
+  };
+}
+
 /** 收集复制内容：普通选区逐段映射纯文本；空选区按 CodeMirror 行模式复制整行。 */
-function buildCopyPlan(state: EditorState): CopyPlan | null {
+function buildCopyPlanFromSelection(state: EditorState): CopyPlan | null {
   const doc = state.doc;
-  const separator = state.lineBreak;
   const nonEmpty = state.selection.ranges.filter((range) => !range.empty);
   if (nonEmpty.length > 0) {
     const plainParts: string[] = [];
@@ -77,12 +138,7 @@ function buildCopyPlan(state: EditorState): CopyPlan | null {
       markdownParts.push(state.sliceDoc(range.from, range.to));
       ranges.push({ from: range.from, to: range.to });
     }
-    return {
-      plain: plainParts.join(separator),
-      markdown: markdownParts.join(separator),
-      ranges,
-      linewise: false,
-    };
+    return buildCopyPlan(state, plainParts, markdownParts, ranges, false);
   }
   const plainParts: string[] = [];
   const markdownParts: string[] = [];
@@ -98,19 +154,18 @@ function buildCopyPlan(state: EditorState): CopyPlan | null {
     markdownParts.push(state.sliceDoc(line.from, line.to));
     ranges.push({ from: line.from, to: Math.min(doc.length, line.to + 1) });
   }
-  return {
-    plain: plainParts.join(separator),
-    markdown: markdownParts.join(separator),
-    ranges,
-    linewise: true,
-  };
+  return buildCopyPlan(state, plainParts, markdownParts, ranges, true);
 }
 
-function buildPayload(markdown: string): string {
-  return JSON.stringify({ v: PAYLOAD_VERSION, markdown });
+function buildPayload(markdown: string, sourcePrefixes: readonly string[] | undefined): string {
+  return JSON.stringify({
+    v: PAYLOAD_VERSION,
+    markdown,
+    ...(sourcePrefixes ? { sourcePrefixes } : {}),
+  });
 }
 
-function parsePayload(raw: string): string | null {
+function parsePayload(raw: string): ParsedPayload | null {
   try {
     const parsed: unknown = JSON.parse(raw);
     if (
@@ -119,7 +174,23 @@ function parsePayload(raw: string): string | null {
       (parsed as { v?: unknown }).v === PAYLOAD_VERSION &&
       typeof (parsed as { markdown?: unknown }).markdown === "string"
     ) {
-      return (parsed as { markdown: string }).markdown;
+      let sourcePrefixes: readonly string[] | null = null;
+      if (Object.hasOwn(parsed, "sourcePrefixes")) {
+        const value = (parsed as { sourcePrefixes?: unknown }).sourcePrefixes;
+        if (
+          !Array.isArray(value) ||
+          !value.every(
+            (entry): entry is string => typeof entry === "string" && /^[ \t>]*$/u.test(entry),
+          )
+        ) {
+          return null;
+        }
+        sourcePrefixes = value;
+      }
+      return {
+        markdown: (parsed as { markdown: string }).markdown,
+        sourcePrefixes,
+      };
     }
   } catch {
     return null;
@@ -139,7 +210,7 @@ export function handleCopyOrCut(event: ClipboardEvent, view: EditorView): boolea
   if (!data) {
     return false;
   }
-  const plan = buildCopyPlan(state);
+  const plan = buildCopyPlanFromSelection(state);
   if (!plan || plan.ranges.length === 0) {
     return false;
   }
@@ -153,7 +224,7 @@ export function handleCopyOrCut(event: ClipboardEvent, view: EditorView): boolea
   }
   data.clearData();
   data.setData("text/plain", plan.plain);
-  data.setData(HARD_BREAK_CLIPBOARD_MIME, buildPayload(plan.markdown));
+  data.setData(HARD_BREAK_CLIPBOARD_MIME, buildPayload(plan.markdown, plan.sourcePrefixes));
   if (event.type === "cut") {
     view.dispatch({
       changes: plan.ranges,
@@ -196,6 +267,7 @@ function choosePasteMarkdown(
   range: { readonly from: number; readonly to: number },
   markdown: string,
   plain: string,
+  sourcePrefixes: readonly string[] | null,
 ): string | null {
   const doc = state.doc;
   const prefixText = doc.sliceString(0, range.from);
@@ -212,7 +284,19 @@ function choosePasteMarkdown(
       markdownFragmentHardBreaksSurvive(candidate, range.from, fragment)
     );
   };
+  const adapted =
+    sourcePrefixes === null
+      ? null
+      : adaptHardBreakFragmentContext(
+          markdown,
+          sourcePrefixes,
+          continuationPrefixAt(state, range.from),
+        );
+  if (sourcePrefixes !== null && adapted === null) {
+    return null;
+  }
   const candidates = [
+    ...(adapted === null ? [] : [adapted]),
     markdown,
     portableMarkdownFragment(markdown),
     inlineBrMarkdownFragment(markdown),
@@ -243,10 +327,11 @@ export function handleHardBreakPaste(event: ClipboardEvent, view: EditorView): b
   if (!rawPayload) {
     return false;
   }
-  const markdown = parsePayload(rawPayload);
-  if (markdown === null || markdown.length === 0) {
+  const payload = parsePayload(rawPayload);
+  if (!payload || payload.markdown.length === 0) {
     return false;
   }
+  const { markdown, sourcePrefixes } = payload;
   // 自有载荷必须与随附的纯文本语义完全吻合（拒绝过期/拼凑/伪造的载荷）。
   // 选区片段可能缺少外层引用/列表前缀，用片段模式兜底再校验一次。
   const plain = data.getData("text/plain");
@@ -256,12 +341,15 @@ export function handleHardBreakPaste(event: ClipboardEvent, view: EditorView): b
   ) {
     return false;
   }
+  if (sourcePrefixes !== null && !validateHardBreakFragmentPrefixes(markdown, sourcePrefixes)) {
+    return false;
+  }
   if (!isEditablePasteContext(state)) {
     return false;
   }
   let failed = false;
   const changes = state.changeByRange((range) => {
-    const adapted = choosePasteMarkdown(state, range, markdown, plain);
+    const adapted = choosePasteMarkdown(state, range, markdown, plain, sourcePrefixes);
     if (adapted === null) {
       failed = true;
       return { range };

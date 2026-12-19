@@ -186,6 +186,10 @@ function hardBreakPlainContinuationLength(
   ).continuationLength;
 }
 
+function maskFragmentQuotePrefixes(source: string): string {
+  return source.replace(/^[ \t]*(?:>[ \t]?)+/gmu, (prefix) => " ".repeat(prefix.length));
+}
+
 function buildPlainText(source: string, fragmentMode: boolean): string {
   if (source.length === 0) {
     return source;
@@ -198,9 +202,7 @@ function buildPlainText(source: string, fragmentMode: boolean): string {
   }
   // 片段模式：选区可能缺少外层引用/列表前缀，先把行首引用标记等长替换为空格再解析，
   // 让「甲\n> 乙」这类选区片段也能形成可识别的硬换行（位置长度不变）。
-  const parseSource = fragmentMode
-    ? source.replace(/^[ \t]*(?:>[ \t]?)+/gmu, (prefix) => " ".repeat(prefix.length))
-    : source;
+  const parseSource = fragmentMode ? maskFragmentQuotePrefixes(source) : source;
   const tree = plainTextParser.parse(parseSource).topNode;
   const hardBreaks: BreakSpan[] = [];
   const lineBreakTags: BreakSpan[] = [];
@@ -323,21 +325,26 @@ interface FragmentHardBreak {
   readonly continuationPrefixLength: number;
 }
 
+/** 片段中可识别的硬换行节点（位置基于原片段，换行后起点为 `to`）。 */
+export interface HardBreakFragmentSite {
+  readonly from: number;
+  readonly to: number;
+  readonly markerLength: number;
+}
+
 /** 片段模式：把选区可能缺少外层容器前缀的源文本也识别出硬换行结构。 */
-function collectFragmentHardBreaks(source: string): readonly FragmentHardBreak[] {
+export function hardBreakFragmentSites(source: string): readonly HardBreakFragmentSite[] {
   if (source.length === 0) {
     return [];
   }
-  const parseSource = source.replace(/^[ \t]*(?:>[ \t]?)+/gmu, (prefix) =>
-    " ".repeat(prefix.length),
-  );
-  const out: FragmentHardBreak[] = [];
+  const parseSource = maskFragmentQuotePrefixes(source);
+  const out: HardBreakFragmentSite[] = [];
   const visit = (node: SyntaxNode): void => {
     if (node.name === "HardBreak") {
       out.push({
         from: node.from,
+        to: node.to,
         markerLength: node.to - node.from,
-        continuationPrefixLength: matchedFragmentContinuationPrefixLength(source, node.to),
       });
       return;
     }
@@ -347,6 +354,14 @@ function collectFragmentHardBreaks(source: string): readonly FragmentHardBreak[]
   };
   visit(plainTextParser.parse(parseSource).topNode);
   return out;
+}
+
+function collectFragmentHardBreaks(source: string): readonly FragmentHardBreak[] {
+  return hardBreakFragmentSites(source).map((site) => ({
+    from: site.from,
+    markerLength: site.markerLength,
+    continuationPrefixLength: matchedFragmentContinuationPrefixLength(source, site.to),
+  }));
 }
 
 /**

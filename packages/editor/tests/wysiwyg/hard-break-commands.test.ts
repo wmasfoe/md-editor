@@ -580,6 +580,119 @@ describe("hard break editing semantics", () => {
     expect(heading.state().doc.toString()).toBe("# 甲<br>乙");
   });
 
+  it("adapts internal hard-break paste to target container and strips source structure", () => {
+    const copyFrom = (doc: string, from: number, to: number) => {
+      const harness = createHarness(createState(doc, EditorSelection.range(from, to)));
+      const clipboard = fakeClipboard();
+      expect(handleCopyOrCut(copyEvent("copy", clipboard), harness.view)).toBe(true);
+      return clipboard;
+    };
+    const pasteInto = (doc: string, from: number, to: number, clipboard: FakeClipboard) => {
+      const harness = createHarness(createState(doc, EditorSelection.range(from, to)));
+      expect(handleHardBreakPaste(copyEvent("paste", clipboard), harness.view)).toBe(true);
+      return harness.state().doc.toString();
+    };
+
+    const listCopy = copyFrom("- 甲\\\n  乙", 2, 8);
+    expect(JSON.parse(listCopy.getData(HARD_BREAK_CLIPBOARD_MIME))).toMatchObject({
+      markdown: "甲\\\n  乙",
+      sourcePrefixes: ["  "],
+    });
+    expect(pasteInto("头尾", 1, 1, listCopy)).toBe("头甲\\\n乙尾");
+    expect(pasteInto("- 替换", 2, 4, listCopy)).toBe("- 甲\\\n  乙");
+
+    const plainCopy = copyFrom("甲\\\n乙", 0, 4);
+    expect(pasteInto("> 替换", 2, 4, plainCopy)).toBe("> 甲\\\n> 乙");
+    expect(pasteInto("- 替换", 2, 4, plainCopy)).toBe("- 甲\\\n  乙");
+    expect(pasteInto("10. 替换", 4, 6, plainCopy)).toBe("10. 甲\\\n    乙");
+    expect(pasteInto("- [x] 替换", 6, 8, plainCopy)).toBe("- [x] 甲\\\n  乙");
+    expect(pasteInto("> - 替换", 4, 6, plainCopy)).toBe("> - 甲\\\n>   乙");
+    expect(pasteInto(">替换", 1, 3, plainCopy)).toBe(">甲\\\n>乙");
+
+    const deepCopy = copyFrom("> - 甲\\\n>   乙", 4, 12);
+    expect(JSON.parse(deepCopy.getData(HARD_BREAK_CLIPBOARD_MIME))).toMatchObject({
+      sourcePrefixes: [">   "],
+    });
+    expect(pasteInto("头尾", 1, 1, deepCopy)).toBe("头甲\\\n乙尾");
+    expect(pasteInto("> 替换", 2, 4, deepCopy)).toBe("> 甲\\\n> 乙");
+  });
+
+  it("preserves same-container spacing verbatim and keeps whole-block copies intact", () => {
+    const copyFrom = (doc: string, from: number, to: number) => {
+      const harness = createHarness(createState(doc, EditorSelection.range(from, to)));
+      const clipboard = fakeClipboard();
+      expect(handleCopyOrCut(copyEvent("copy", clipboard), harness.view)).toBe(true);
+      return clipboard;
+    };
+    const pasteInto = (doc: string, from: number, to: number, clipboard: FakeClipboard) => {
+      const harness = createHarness(createState(doc, EditorSelection.range(from, to)));
+      expect(handleHardBreakPaste(copyEvent("paste", clipboard), harness.view)).toBe(true);
+      return harness.state().doc.toString();
+    };
+
+    const plainSpacing = copyFrom("甲\\\n \t 乙", 0, 7);
+    expect(pasteInto("头尾", 1, 1, plainSpacing)).toBe("头甲\\\n \t 乙尾");
+
+    const listDoc = "- 甲\\\n     \t乙";
+    const listSpacing = copyFrom(listDoc, 2, listDoc.length);
+    expect(pasteInto("- 替换", 2, 4, listSpacing)).toBe(listDoc);
+    expect(pasteInto("头尾", 1, 1, listSpacing)).toBe("头甲\\\n   \t乙尾");
+
+    const wholeList = copyFrom(listDoc, 0, listDoc.length);
+    expect(pasteInto("替换", 0, 2, wholeList)).toBe(listDoc);
+
+    const wholeQuoteDoc = "> 甲\\\n> 乙";
+    const wholeQuote = copyFrom(wholeQuoteDoc, 0, wholeQuoteDoc.length);
+    expect(pasteInto("替换", 0, 2, wholeQuote)).toBe(wholeQuoteDoc);
+
+    const attributedDoc = '- 甲<br title="a>b">乙';
+    const attributed = copyFrom(attributedDoc, 2, attributedDoc.length);
+    expect(pasteInto("头尾", 1, 1, attributed)).toBe('头甲<br title="a>b">乙尾');
+  });
+
+  it("keeps legacy payloads readable and rejects malformed optional prefix metadata", () => {
+    const pasteWithPayload = (
+      payloadMarkdown: string,
+      plain: string,
+      target: string,
+      from: number,
+      to: number,
+      optional: Record<string, unknown> = {},
+    ) => {
+      const clipboard = fakeClipboard();
+      clipboard.setData("text/plain", plain);
+      clipboard.setData(
+        HARD_BREAK_CLIPBOARD_MIME,
+        JSON.stringify({ v: 1, markdown: payloadMarkdown, ...optional }),
+      );
+      const harness = createHarness(createState(target, EditorSelection.range(from, to)));
+      const handled = handleHardBreakPaste(copyEvent("paste", clipboard), harness.view);
+      return { handled, doc: harness.state().doc.toString() };
+    };
+
+    expect(pasteWithPayload("甲\\\n乙", "甲\n乙", "头尾", 1, 1)).toEqual({
+      handled: true,
+      doc: "头甲\\\n乙尾",
+    });
+    expect(pasteWithPayload("甲\\\n> 乙", "甲\n乙", "头尾", 1, 1)).toEqual({
+      handled: true,
+      doc: "头甲\\\n乙尾",
+    });
+    expect(pasteWithPayload("甲\\\n乙", "甲\n乙", "头尾", 1, 1, { sourcePrefixes: "  " })).toEqual({
+      handled: false,
+      doc: "头尾",
+    });
+    expect(
+      pasteWithPayload("甲\\\n乙", "甲\n乙", "头尾", 1, 1, { sourcePrefixes: ["", ""] }),
+    ).toEqual({ handled: false, doc: "头尾" });
+    expect(pasteWithPayload("甲\\\n乙", "甲\n乙", "头尾", 1, 1, { sourcePrefixes: ["x"] })).toEqual(
+      { handled: false, doc: "头尾" },
+    );
+    expect(
+      pasteWithPayload("甲\\\n乙", "甲\n乙", "头尾", 1, 1, { sourcePrefixes: ["   "] }),
+    ).toEqual({ handled: false, doc: "头尾" });
+  });
+
   it("plain copy, cut undo, source mode and mismatched private payload behave safely", () => {
     const plainState = createHarness(createState("甲\n乙", EditorSelection.range(0, 3)));
     const plainClipboard = fakeClipboard();
