@@ -262,6 +262,83 @@ describe("hard break display projection", () => {
     expect(hardBreakPlainText(inline.state, 0, 6)).toBe("甲\n乙");
   });
 
+  it("hides and atomizes ASCII continuation whitespace after real HardBreaks", () => {
+    const slash = inspect("甲\\\n     乙");
+    expect(slash.decorations).toMatchObject([
+      { from: 1, to: 2, role: "hard-break-marker-hidden" },
+      { from: 3, to: 8, role: "hard-break-continuation-hidden" },
+    ]);
+    expectHidden(slash.decorations[1], "stay");
+    expect(slash.atomic).toMatchObject([{ from: 1, to: 8 }]);
+    expect(hardBreakPlainText(slash.state, 0, 9)).toBe("甲\n乙");
+
+    const mixedSpaces = inspect("甲  \n \t 乙");
+    expect(mixedSpaces.decorations).toMatchObject([
+      { from: 1, to: 3, role: "hard-break-marker-hidden" },
+      { from: 4, to: 7, role: "hard-break-continuation-hidden" },
+    ]);
+    expect(mixedSpaces.atomic).toMatchObject([{ from: 1, to: 7 }]);
+    expect(hardBreakPlainText(mixedSpaces.state, 0, 8)).toBe("甲\n乙");
+
+    const emphasis = inspect("*甲\\\n  乙*");
+    expect(emphasis.decorations).toMatchObject([
+      { from: 2, to: 3, role: "hard-break-marker-hidden" },
+      { from: 4, to: 6, role: "hard-break-continuation-hidden" },
+    ]);
+    expect(emphasis.atomic).toMatchObject([{ from: 2, to: 6 }]);
+    expect(hardBreakPlainText(emphasis.state, 1, 7)).toBe("甲\n乙");
+
+    const quote = inspect("> 甲\\\n>    乙");
+    expect(quote.decorations).toMatchObject([
+      { from: 3, to: 4, role: "hard-break-marker-hidden" },
+      { from: 7, to: 10, role: "hard-break-continuation-hidden" },
+    ]);
+    expect(quote.atomic).toMatchObject([{ from: 3, to: 10 }]);
+    expect(hardBreakPlainText(quote.state, 0, 11)).toBe("> 甲\n乙");
+
+    const list = inspect("- 甲\\\n     乙");
+    expect(list.decorations).toMatchObject([
+      { from: 3, to: 4, role: "hard-break-marker-hidden" },
+      { from: 7, to: 10, role: "hard-break-continuation-hidden" },
+    ]);
+    expect(list.atomic).toMatchObject([{ from: 3, to: 10 }]);
+    expect(hardBreakPlainText(list.state, 0, 11)).toBe("- 甲\n乙");
+  });
+
+  it("keeps non-ASCII spaces, entities, <br> and soft newlines untouched", () => {
+    const fullWidth = inspect("甲\\\n\u3000乙");
+    expect(fullWidth.decorations).toMatchObject([
+      { from: 1, to: 2, role: "hard-break-marker-hidden" },
+    ]);
+    expect(fullWidth.atomic).toMatchObject([{ from: 1, to: 3 }]);
+    expect(hardBreakPlainText(fullWidth.state, 0, 5)).toBe("甲\n\u3000乙");
+
+    const fullWidthAfterSpace = inspect("甲\\\n \u3000乙");
+    expect(fullWidthAfterSpace.decorations).toMatchObject([
+      { from: 1, to: 2, role: "hard-break-marker-hidden" },
+      { from: 3, to: 4, role: "hard-break-continuation-hidden" },
+    ]);
+    expect(fullWidthAfterSpace.atomic).toMatchObject([{ from: 1, to: 4 }]);
+    expect(hardBreakPlainText(fullWidthAfterSpace.state, 0, 6)).toBe("甲\n\u3000乙");
+
+    const entity = inspect("甲\\\n&#32;乙");
+    expect(entity.decorations).toMatchObject([
+      { from: 1, to: 2, role: "hard-break-marker-hidden" },
+    ]);
+    expect(entity.atomic).toMatchObject([{ from: 1, to: 3 }]);
+    expect(hardBreakPlainText(entity.state, 0, 9)).toBe("甲\n&#32;乙");
+
+    const br = inspect("甲<br>\n     乙");
+    expect(br.decorations).toMatchObject([{ from: 1, to: 5, role: "hard-break-tag-hidden" }]);
+    expect(br.atomic).toMatchObject([{ from: 1, to: 6 }]);
+    expect(hardBreakPlainText(br.state, 0, 12)).toBe("甲\n     乙");
+
+    const soft = inspect("甲\n     乙");
+    expect(soft.decorations).toEqual([]);
+    expect(soft.atomic).toEqual([]);
+    expect(hardBreakPlainText(soft.state, 0, 8)).toBe("甲\n     乙");
+  });
+
   it("produces no decorations in source mode", () => {
     const result = inspect("甲<br>乙", { source: true });
     expect(result.decorations).toEqual([]);

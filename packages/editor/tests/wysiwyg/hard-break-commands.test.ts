@@ -478,6 +478,40 @@ describe("hard break editing semantics", () => {
     expect(replaceAll.state().doc.toString()).toBe("新文");
   });
 
+  it("merges ASCII continuation whitespace in one Backspace/Delete and keeps non-ASCII content", () => {
+    const spacesBack = createHarness(createState("甲\\\n     乙", EditorSelection.cursor(8)));
+    expect(handleHardBreakBackspace(spacesBack.view)).toBe(true);
+    expect(spacesBack.state().doc.toString()).toBe("甲乙");
+    expect(runUndo(spacesBack.state()).doc.toString()).toBe("甲\\\n     乙");
+
+    const spacesForward = createHarness(createState("甲\\\n     乙", EditorSelection.cursor(1)));
+    expect(handleHardBreakDelete(spacesForward.view)).toBe(true);
+    expect(spacesForward.state().doc.toString()).toBe("甲乙");
+    expect(runUndo(spacesForward.state()).doc.toString()).toBe("甲\\\n     乙");
+
+    const quote = createHarness(createState("> 甲\\\n>    乙", EditorSelection.cursor(10)));
+    expect(handleHardBreakBackspace(quote.view)).toBe(true);
+    expect(quote.state().doc.toString()).toBe("> 甲乙");
+    expect(runUndo(quote.state()).doc.toString()).toBe("> 甲\\\n>    乙");
+
+    const list = createHarness(createState("- 甲  \n     乙", EditorSelection.cursor(10)));
+    expect(handleHardBreakBackspace(list.view)).toBe(true);
+    expect(list.state().doc.toString()).toBe("- 甲乙");
+    expect(runUndo(list.state()).doc.toString()).toBe("- 甲  \n     乙");
+
+    const fullWidth = createHarness(createState("甲\\\n\u3000乙", EditorSelection.cursor(4)));
+    expect(handleHardBreakBackspace(fullWidth.view)).toBe(false);
+    expect(fullWidth.state().doc.toString()).toBe("甲\\\n\u3000乙");
+
+    const fullWidthStart = createHarness(createState("甲\\\n\u3000乙", EditorSelection.cursor(3)));
+    expect(handleHardBreakBackspace(fullWidthStart.view)).toBe(true);
+    expect(fullWidthStart.state().doc.toString()).toBe("甲\u3000乙");
+
+    const entity = createHarness(createState("甲\\\n&#32;乙", EditorSelection.cursor(8)));
+    expect(handleHardBreakBackspace(entity.view)).toBe(false);
+    expect(entity.state().doc.toString()).toBe("甲\\\n&#32;乙");
+  });
+
   it("copies real line breaks and restores internal fragments/payloads contextually", () => {
     const sourceDoc = "> 甲\\\n> 乙";
     const source = createHarness(createState(sourceDoc, EditorSelection.range(2, 8)));

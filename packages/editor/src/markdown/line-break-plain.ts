@@ -14,6 +14,7 @@ import { parser as lezerMarkdownParser } from "@lezer/markdown";
 import { isLineBreakHtmlTag } from "@md-editor/shared/internals";
 import { M1_MARKDOWN_EXTENSIONS } from "./extensions.ts";
 import { continuationPrefixForText } from "./line-break-prefix.ts";
+import { hardBreakContinuationLengths } from "./line-break-continuation.ts";
 import { matchLineBreakLedHtmlBlock } from "./line-break-html-block.ts";
 
 const plainTextParser = lezerMarkdownParser.configure(M1_MARKDOWN_EXTENSIONS);
@@ -171,6 +172,20 @@ function matchedFragmentContinuationPrefixLength(source: string, start: number):
   return match?.[0].length ?? 0;
 }
 
+function hardBreakPlainContinuationLength(
+  source: string,
+  lineStarts: readonly number[],
+  breakFrom: number,
+  nextLineStart: number,
+): number {
+  const breakLine = lineAt(lineStarts, source.length, breakFrom);
+  const nextLine = lineAt(lineStarts, source.length, nextLineStart);
+  return hardBreakContinuationLengths(
+    source.slice(breakLine.from, breakLine.to),
+    source.slice(nextLine.from, nextLine.to),
+  ).continuationLength;
+}
+
 function buildPlainText(source: string, fragmentMode: boolean): string {
   if (source.length === 0) {
     return source;
@@ -220,16 +235,7 @@ function buildPlainText(source: string, fragmentMode: boolean): string {
       if (node.from < node.to) {
         const matched = fragmentMode
           ? matchedFragmentContinuationPrefixLength(source, node.to)
-          : matchedContinuationLength(
-              source,
-              continuationPrefixForText(
-                source.slice(
-                  lineAt(lineStarts, source.length, node.from).from,
-                  lineAt(lineStarts, source.length, node.from).to,
-                ),
-              ),
-              node.to,
-            );
+          : hardBreakPlainContinuationLength(source, lineStarts, node.from, node.to);
         replacements.push({ from: node.from, to: node.to + matched, insert: "\n" });
       }
       return;

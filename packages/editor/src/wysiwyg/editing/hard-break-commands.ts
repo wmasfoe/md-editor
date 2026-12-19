@@ -26,9 +26,9 @@ import type { SyntaxNode } from "@lezer/common";
 import { parser as lezerMarkdownParser } from "@lezer/markdown";
 import { M1_MARKDOWN_EXTENSIONS } from "../../markdown/extensions.ts";
 import { continuationPrefixForText } from "../../markdown/line-break-prefix.ts";
+import { hardBreakContinuationLengths } from "../../markdown/line-break-continuation.ts";
 import { markdownRangeIndexField } from "../../markdown/range-index.ts";
 import { editorModeField } from "../../mode.ts";
-import { hiddenLinePrefixLength } from "../projections/line-break-projection.ts";
 import { authorizeWysiwygProtectedChange } from "../state/change-authorization.ts";
 import { hardBreakProtectionExtension } from "./hard-break-protection.ts";
 
@@ -174,6 +174,19 @@ function isEditableHardBreakContext(state: EditorState, from: number, to: number
         return false;
     }
   });
+}
+
+/** 既有 HardBreak 记录的续行（结构前缀 + 额外 ASCII 空白）在下一行中的结束位置。 */
+function hardBreakContinuationEnd(
+  state: EditorState,
+  record: { readonly fullRange: { readonly from: number; readonly to: number } },
+): number {
+  const doc = state.doc;
+  const breakLine = doc.lineAt(record.fullRange.from);
+  const nextLine = doc.lineAt(record.fullRange.to);
+  return (
+    nextLine.from + hardBreakContinuationLengths(breakLine.text, nextLine.text).continuationLength
+  );
 }
 
 function findHardBreak(
@@ -590,7 +603,7 @@ export function handleHardBreakBackspace(view: EditorView): boolean {
   if (!record) {
     return false;
   }
-  const prefixEnd = line.from + hiddenLinePrefixLength(state, line.from, line.to);
+  const prefixEnd = hardBreakContinuationEnd(state, record);
   if (head <= prefixEnd) {
     return dispatchDeleteHardBreak(
       view,
@@ -656,8 +669,7 @@ export function handleHardBreakDelete(view: EditorView): boolean {
   // 1) 光标正处在上行末尾（刚在硬换行标记前）：一次合并断行与下行续行前缀。
   const followingBreak = records.find((record) => record.fullRange.from === head);
   if (followingBreak) {
-    const nextLine = doc.lineAt(followingBreak.fullRange.to);
-    const prefixEnd = nextLine.from + hiddenLinePrefixLength(state, nextLine.from, nextLine.to);
+    const prefixEnd = hardBreakContinuationEnd(state, followingBreak);
     if (prefixEnd > head) {
       return dispatchDeleteHardBreak(
         view,
@@ -673,7 +685,7 @@ export function handleHardBreakDelete(view: EditorView): boolean {
   if (!record) {
     return false;
   }
-  const prefixEnd = line.from + hiddenLinePrefixLength(state, line.from, line.to);
+  const prefixEnd = hardBreakContinuationEnd(state, record);
   if (head === prefixEnd && head + 1 === line.to) {
     return dispatchDeleteHardBreak(
       view,

@@ -26,6 +26,15 @@ describe("hard break plain text conversion", () => {
     expect(markdownHardBreakPlainText("甲\n\n<br>\n乙")).toBe("甲\n\n\n乙");
     expect(markdownHardBreakPlainText("甲<BR/>乙\\\n丙  \n丁")).toBe("甲\n乙\n丙\n丁");
     expect(markdownHardBreakPlainText("> 甲\\\n> 乙")).toBe("> 甲\n乙");
+    expect(markdownHardBreakPlainText("甲\\\n     乙")).toBe("甲\n乙");
+    expect(markdownHardBreakPlainText("甲  \n \t 乙")).toBe("甲\n乙");
+    expect(markdownHardBreakPlainText("> 甲\\\n>    乙")).toBe("> 甲\n乙");
+    expect(markdownHardBreakPlainText("- 甲\\\n     乙")).toBe("- 甲\n乙");
+    expect(markdownHardBreakPlainText("*甲\\\n  乙*")).toBe("*甲\n乙*");
+    expect(markdownHardBreakPlainText("甲\\\n\u3000乙")).toBe("甲\n\u3000乙");
+    expect(markdownHardBreakPlainText("甲\\\n&#32;乙")).toBe("甲\n&#32;乙");
+    expect(markdownHardBreakPlainText("甲<br>\n    乙")).toBe("甲\n    乙");
+    expect(markdownHardBreakPlainText("甲\n    乙")).toBe("甲\n    乙");
   });
 
   it("leaves literal escapes, code, soft breaks and literal slashes unchanged", () => {

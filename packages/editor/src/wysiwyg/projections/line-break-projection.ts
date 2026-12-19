@@ -17,6 +17,7 @@ import { Decoration, EditorView, type DecorationSet } from "@codemirror/view";
 import { isLineBreakHtmlTag } from "@md-editor/shared/internals";
 import { continuationPrefixForText } from "../../markdown/line-break-prefix.ts";
 import { matchLineBreakLedHtmlBlock } from "../../markdown/line-break-html-block.ts";
+import { hardBreakContinuationLengths } from "../../markdown/line-break-continuation.ts";
 import type { MarkdownRangeRecord } from "@md-editor/plugin-sdk/syntax";
 import { markdownRangeIndexField, type MarkdownRangeIndex } from "../../markdown/range-index.ts";
 import { editorModeField } from "../../mode.ts";
@@ -24,6 +25,7 @@ import { refreshWysiwygProjectionEffect } from "../state/types.ts";
 import { HardBreakWidget, HiddenBreakMarkerWidget } from "./line-break-widget.ts";
 
 const HARD_BREAK_MARKER_ROLE = "hard-break-marker-hidden";
+const HARD_BREAK_CONTINUATION_ROLE = "hard-break-continuation-hidden";
 const HTML_BREAK_TAG_ROLE = "hard-break-tag-hidden";
 const HTML_BREAK_WIDGET_ROLE = "hard-break-widget";
 const ATOMIC_ROLE = "hard-break-atomic";
@@ -47,6 +49,8 @@ interface LineBreakPlan {
   readonly trailing?: boolean;
   /** 仅隐藏标记时：标记之后的坐标落在下一行还是同一行 */
   readonly hiddenAfter?: "stay" | "next-row";
+  /** 真实硬换行后下一行额外 ASCII 空白的隐藏范围（容器前缀之后） */
+  readonly continuation?: { readonly from: number; readonly to: number };
   /** 纯文本复制替换范围（默认与装饰范围相同；硬换行含续行前缀时更宽） */
   readonly plain?: { readonly from: number; readonly to: number; readonly text: string };
   /** 光标必须整体跨过的范围（原子范围） */
@@ -146,6 +150,16 @@ function compileLineBreakProjection(state: EditorState): LineBreakProjectionStat
         wysiwygRole: plan.role,
       }).range(plan.from, plan.to),
     );
+    if (plan.continuation && plan.continuation.to > plan.continuation.from) {
+      decorations.push(
+        Decoration.replace({
+          widget: new HiddenBreakMarkerWidget("stay"),
+          inclusive: false,
+          wysiwygRecordId: plan.recordId,
+          wysiwygRole: HARD_BREAK_CONTINUATION_ROLE,
+        }).range(plan.continuation.from, plan.continuation.to),
+      );
+    }
     atomicRanges.push(
       Decoration.mark({
         wysiwygRecordId: plan.recordId,
@@ -236,18 +250,39 @@ function planHardBreak(record: MarkdownRangeRecord, state: EditorState): LineBre
     return null;
   }
   const line = state.doc.lineAt(from);
-  const continuationEnd = structuralContinuationEnd(state, line.text, to);
+  const continuation = hardBreakContinuation(state, line.text, to);
   return {
     from,
     to: markerTo,
     widget: false,
     hiddenAfter: "stay",
     atomicFrom: from,
-    atomicTo: continuationEnd,
-    plain: { from, to: continuationEnd, text: "\n" },
+    atomicTo: continuation.contentStart,
+    plain: { from, to: continuation.contentStart, text: "\n" },
+    ...(continuation.hiddenTo > continuation.hiddenFrom
+      ? { continuation: { from: continuation.hiddenFrom, to: continuation.hiddenTo } }
+      : {}),
     recordId: record.id,
     role: HARD_BREAK_MARKER_ROLE,
   };
+}
+
+/** 真实硬换行后下一行的容器前缀命中范围与额外 ASCII 空白（仅此范围可被隐藏）。 */
+function hardBreakContinuation(
+  state: EditorState,
+  breakLineText: string,
+  nextLineFrom: number,
+): { readonly hiddenFrom: number; readonly hiddenTo: number; readonly contentStart: number } {
+  const doc = state.doc;
+  const clampedFrom = Math.max(0, Math.min(nextLineFrom, doc.length));
+  const nextLine = doc.lineAt(clampedFrom);
+  if (nextLine.from !== clampedFrom) {
+    return { hiddenFrom: clampedFrom, hiddenTo: clampedFrom, contentStart: clampedFrom };
+  }
+  const lengths = hardBreakContinuationLengths(breakLineText, nextLine.text);
+  const hiddenFrom = nextLine.from + lengths.structuralLength;
+  const contentStart = nextLine.from + lengths.continuationLength;
+  return { hiddenFrom, hiddenTo: contentStart, contentStart };
 }
 
 /** 独立成块的合法换行标签（如单独一行的 `<br>`）：隐藏标签，不进 HTML 挂件/源码态。 */
