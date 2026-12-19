@@ -72,6 +72,15 @@ interface CellHistoryState {
   compositionBase: { readonly anchor: number; readonly head: number } | null;
 }
 
+/**
+ * 单元格编辑器元素 → 撤销/组字状态。
+ *
+ * §6.1 例外（已登记）：弱键生命周期元数据。`TableGridWidget` 是 DOM 的 owner，但撤销栈
+ * 必须跟着被销毁的编辑器元素一起消失，用 WeakMap 才能保证回收；若强行塞进 widget 实例，
+ * 已脱离文档的单元格会把状态泄漏到下一次渲染。重置条件：元素被回收即整条记录消失
+ * （`historyByEditor.delete` 在提交/销毁路径显式清理）；弱引用回收由引擎保证；
+ * 本模块只读写该侧表，不持有 DOM 本身，也不跨模块暴露。文档隔离：不与任何文档级索引共享。
+ */
 const historyByEditor = new WeakMap<HTMLElement, CellHistoryState>();
 
 /** 可合并的普通输入类别（连续键入 / 连续同向删除）。 */

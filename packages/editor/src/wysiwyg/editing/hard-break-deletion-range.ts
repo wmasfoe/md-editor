@@ -13,19 +13,11 @@
 import type { EditorState } from "@codemirror/state";
 import { isLineBreakHtmlTag } from "@md-editor/shared/internals";
 import { continuationPrefixAt } from "../../markdown/line-break-container-prefix.ts";
+import { INLINE_FORMAT_KINDS } from "../../markdown/line-break-inline-format.ts";
 import { markdownRangeIndexField, type MarkdownRangeIndex } from "../../markdown/range-index.ts";
 
-/** 包裹换行标签、且闭合部分在标签之后的行内格式类型。 */
-const INLINE_FORMAT_KINDS: ReadonlySet<string> = new Set([
-  "bold",
-  "italic",
-  "strikethrough",
-  "link",
-  "reference-link",
-]);
-
 /** 删除范围（`insert` 恒为空串，保持调用方语义单一）。 */
-export type DeletionRange = {
+type DeletionRange = {
   readonly from: number;
   readonly to: number;
   /** 替换文本；通常为空串，只有需要保留中间语法时才非空。 */

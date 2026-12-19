@@ -21,6 +21,7 @@ import { matchLineBreakLedHtmlBlock } from "../../markdown/line-break-html-block
 import { hardBreakContinuationLengths } from "../../markdown/line-break-continuation.ts";
 import { isEffectiveHardBreakRecord } from "../../markdown/line-break-real.ts";
 import type { MarkdownRangeRecord } from "@md-editor/plugin-sdk/syntax";
+import { INLINE_FORMAT_KINDS } from "../../markdown/line-break-inline-format.ts";
 import { markdownRangeIndexField, type MarkdownRangeIndex } from "../../markdown/range-index.ts";
 import { editorModeField } from "../../mode.ts";
 import { refreshWysiwygProjectionEffect } from "../state/types.ts";
@@ -740,15 +741,6 @@ function isOnlyHiddenPrefix(
   }
   return true;
 }
-
-/** 包裹换行标签、且闭合部分在标签之后的行内格式类型。 */
-const INLINE_FORMAT_KINDS: ReadonlySet<string> = new Set([
-  "bold",
-  "italic",
-  "strikethrough",
-  "link",
-  "reference-link",
-]);
 
 /**
  * 标签后是否只剩外层行内记录的闭合部分（`**`、`*`、`~~`、`](./x)` 等）。

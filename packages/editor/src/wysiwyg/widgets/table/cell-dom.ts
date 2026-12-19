@@ -37,10 +37,22 @@ const NODE_ELEMENT = 1;
 /** 浏览器在 contenteditable 里合成的块级元素（视觉行边界）。 */
 const BLOCK_TAGS = new Set(["DIV", "P", "LI", "TR"]);
 
-/** `<br>` 元素的原始标签写法（私有，不进 DOM 属性）。 */
+/**
+ * `<br>` 元素 → 原始标签写法（私有，不进 DOM 属性）。
+ *
+ * §6.1 例外（已登记）：弱键生命周期元数据。标签写法属于「这个 DOM 节点自己」的事实，
+ * 必须随节点销毁一起消失（写进 dataset 会污染内容、也会被外部 DOM 复制带走）；owner 仍是
+ * `TableGridWidget`，本模块只在把源码渲染成 DOM 时写入、读取时取回。重置条件：节点被回收；
+ * 弱引用回收由引擎保证；不跨文档共享。
+ */
 const breakSourceByElement = new WeakMap<Element, string>();
 
-/** 为撑出末尾空行而补的填充 `<br>`（读取时跳过，不算换行）。 */
+/**
+ * 为撑出末尾空行而补的填充 `<br>`（读取时跳过，不算换行）。
+ *
+ * §6.1 例外（已登记）：弱键生命周期元数据。填充节点与真实换行节点在 DOM 上完全同形，
+ * 只能靠侧表区分；随节点回收自动消失，不产生跨文档泄漏。
+ */
 const fillerBreaks = new WeakSet<Element>();
 
 /** 创建一个填充 `<br>`（只撑行盒，不表达换行）。 */

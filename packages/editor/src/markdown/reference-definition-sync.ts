@@ -55,7 +55,14 @@ const EMPTY_REFERENCE_INDEX_STATE: MarkdownRangeIndexReferenceState = Object.fre
   signature: "[]",
 });
 
-/** 范围索引实例 → 引用快照（WeakMap 侧表，不给索引类增加结构字段）。 */
+/**
+ * 范围索引实例 → 引用快照。
+ *
+ * §6.1 例外（已登记）：弱键生命周期元数据。owner 是 `MarkdownRangeIndex` 实例本身；
+ * 快照必须与索引同生共死（旧索引被替换后快照立即失效），且不能给索引类增加结构字段
+ * （那会把「引用解析」耦合进索引的数据形状）。重置条件：索引实例被回收；
+ * 弱引用回收由引擎保证；每个文档各自的索引互不影响。
+ */
 const referenceStates = new WeakMap<object, MarkdownRangeIndexReferenceState>();
 
 /** 为新建的范围索引挂接引用快照并原样返回。 */
