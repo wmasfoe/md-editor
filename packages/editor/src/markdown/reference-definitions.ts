@@ -13,7 +13,6 @@
 
 import type { SyntaxNode, Tree } from "@lezer/common";
 import { characterEntities } from "character-entities";
-import { decodeNumericCharacterReference } from "micromark-util-decode-numeric-character-reference";
 import type { MarkdownRangeRecord, SourceRange } from "@md-editor/plugin-sdk/syntax";
 
 /** 采集/解析到的单条引用定义（标签已归一化，目的地已去尖括号与首尾空白）。 */
@@ -69,9 +68,31 @@ export function normalizeReferenceLabel(raw: string): string {
 const CHARACTER_ESCAPE_OR_REFERENCE =
   /\\([!-/:-@[-`{-~])|&(#(?:\d{1,7}|x[\da-f]{1,6})|[\da-z]{1,31});/gi;
 
+const REPLACEMENT_CHARACTER = "\uFFFD";
+const MAX_CODE_POINT = 0x10ffff;
+const SURROGATE_START = 0xd800;
+const SURROGATE_END = 0xdfff;
+
 /**
- * 解析单个转义/字符引用匹配。实体表与数字引用解码器均为纯数据/纯函数实现，
- * 不访问 DOM（Worker / Quick Look / Node 均可运行）。
+ * 数字字符引用规范化（对齐 compiler 的 `normalizeCodePoint` 与 CommonMark §2.5）：
+ * 仅 U+0000、代理项、越界码点回退到 U+FFFD；其余合法 Unicode 码点（包括 C0/C1 控制与
+ * 非字符）原样保留，由上层链接安全校验决定是否可点击，不能用替换字符指向别的资源。
+ */
+function normalizeNumericCodePoint(codePoint: number): string {
+  if (
+    !Number.isFinite(codePoint) ||
+    codePoint === 0 ||
+    codePoint > MAX_CODE_POINT ||
+    (codePoint >= SURROGATE_START && codePoint <= SURROGATE_END)
+  ) {
+    return REPLACEMENT_CHARACTER;
+  }
+  return String.fromCodePoint(codePoint);
+}
+
+/**
+ * 解析单个转义/字符引用匹配。实体表为纯数据实现，不访问 DOM
+ * （Worker / Quick Look / Node 均可运行）。
  */
 function decodeCharacterEscapeOrReference(
   match: string,
@@ -86,9 +107,10 @@ function decodeCharacterEscapeOrReference(
   }
   if (reference.charCodeAt(0) === 35 /* '#' */) {
     const second = reference.charCodeAt(1);
-    // 'x' / 'X' 前缀表示十六进制，其余为十进制。
+    // 'x' / 'X' 前缀表示十六进制，其余为十进制（长度由上面的正则限定）。
     const hex = second === 120 || second === 88;
-    return decodeNumericCharacterReference(reference.slice(hex ? 2 : 1), hex ? 16 : 10);
+    const digits = reference.slice(hex ? 2 : 1);
+    return normalizeNumericCodePoint(Number.parseInt(digits, hex ? 16 : 10));
   }
   return Object.hasOwn(characterEntities, reference) ? characterEntities[reference] : match;
 }

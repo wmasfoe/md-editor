@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest";
 import { provideWysiwygDiagnostics, WysiwygDiagnostics } from "../../src/diagnostics.ts";
 import { M1_MARKDOWN_EXTENSIONS } from "../../src/markdown/extensions.ts";
 import { of as referenceOf } from "../../src/markdown/reference-definition-sync.ts";
+import { normalizeReferenceDestination } from "../../src/markdown/reference-definitions.ts";
 import {
   buildMarkdownRangeIndex,
   markdownRangeIndexField,
@@ -175,24 +176,74 @@ describe("引用式链接：完整 / 折叠 / 简写共用文档级定义索引"
     expect(linkLabels(twice.state)).toEqual([{ text: "q", href: "/a&amp;b", tagName: "a" }]);
   });
 
-  it("解码后的协议与控制字符仍过安全白名单：不生成可点击锚点", () => {
+  it("解码后的协议与控制字符仍过安全白名单：被拦截地址不激活且不改指他处", () => {
+    const controlSamples: readonly (readonly [string, string, string])[] = [
+      ["c01", "&#1;", "\u0001"],
+      ["c0a", "&#x0a;", "\n"],
+      ["c1f", "&#x1F;", "\u001F"],
+      ["c7f", "&#x7F;", "\u007F"],
+      ["c80", "&#x80;", "\u0080"],
+      ["c83", "&#x83;", "\u0083"],
+      ["c85", "&#x85;", "\u0085"],
+      ["c91", "&#x91;", "\u0091"],
+      ["c9f", "&#x9F;", "\u009F"],
+    ];
     const unsafe = createState(
-      "[bad]、[ctl]\n\n[bad]: &#106;avascript:alert(1)\n\n[ctl]: /a&#10;b\n",
+      [
+        "[bad]、[ctl]",
+        ...controlSamples.map(([label]) => `、[${label}]`),
+        "",
+        "[bad]: &#106;avascript:alert(1)",
+        "",
+        "[ctl]: /a&#10;b",
+        ...controlSamples.map(([label, entity]) => `\n[${label}]: /a${entity}b`),
+        "",
+      ].join("\n"),
     );
-    expect(linkLabels(unsafe.state)).toEqual([
+    const labels = linkLabels(unsafe.state);
+    expect(labels.slice(0, 2)).toEqual([
       { text: "bad", href: null, tagName: null },
       { text: "ctl", href: null, tagName: null },
     ]);
+    for (const [label, entity, character] of controlSamples) {
+      // 解码器保留控制字符（与 compiler 一致），不能偷偷换成 U+FFFD 指向别的地址。
+      expect(normalizeReferenceDestination(`/a${entity}b`)).toBe(`/a${character}b`);
+      // 安全白名单必须拦截：无 href、无 <a>。
+      expect(labels.find((entry) => entry.text === label)).toEqual({
+        text: label,
+        href: null,
+        tagName: null,
+      });
+    }
     const records = unsafe.state.field(markdownRangeIndexField).byKind("reference-link");
     expect(
       records.map((record) => linkDestinationFromRecord(record, unsafe.state.doc, unsafe.state)),
-    ).toEqual(["javascript:alert(1)", "/a\nb"]);
+    ).toEqual([
+      "javascript:alert(1)",
+      "/a\nb",
+      ...controlSamples.map(([, , character]) => `/a${character}b`),
+    ]);
     for (const item of decorationView(unsafe.state).filter(
       (entry) => entry.role === "link-label",
     )) {
       expect(item.tagName).toBeNull();
       expect(item.href).toBeNull();
     }
+  });
+
+  it("合法非控制 Unicode 码点（含 NBSP / 行分隔 / 非字符）保留码点而非替换字符", () => {
+    const doc =
+      "[nbsp]、[ls]、[nonchar]\n\n[nbsp]: https://example.org/f&#xA0;b\n\n[ls]: https://example.org/f&#x2028;b\n\n[nonchar]: https://example.org/f&#xFDD0;b\n";
+    const { state } = createState(doc);
+    expect(linkLabels(state)).toEqual([
+      { text: "nbsp", href: "https://example.org/f\u00A0b", tagName: "a" },
+      { text: "ls", href: "https://example.org/f\u2028b", tagName: "a" },
+      { text: "nonchar", href: "https://example.org/f\uFDD0b", tagName: "a" },
+    ]);
+    const records = state.field(markdownRangeIndexField).byKind("reference-link");
+    expect(records.map((record) => linkDestinationFromRecord(record, state.doc, state))).toEqual(
+      linkLabels(state).map((item) => item.href),
+    );
   });
 
   it("激活态保留就地编辑：光标移入链接后显示源码、移出后恢复标签", () => {

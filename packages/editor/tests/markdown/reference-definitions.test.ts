@@ -27,13 +27,15 @@ describe("引用定义标签归一化与文档级索引", () => {
     const manifest = JSON.parse(
       readFileSync(new URL("../../package.json", import.meta.url), "utf8"),
     ) as { dependencies?: Record<string, string> };
-    expect(source).not.toMatch(/micromark-util-decode-string|decode-named-character-reference/);
+    expect(source).not.toMatch(
+      /micromark-util-decode-string|micromark-util-decode-numeric-character-reference|decode-named-character-reference/,
+    );
     expect(source).not.toMatch(/\bdocument\b/);
-    expect(manifest.dependencies).toMatchObject({
-      "character-entities": "2.0.2",
-      "micromark-util-decode-numeric-character-reference": "2.0.2",
-    });
+    expect(manifest.dependencies).toMatchObject({ "character-entities": "2.0.2" });
     expect(manifest.dependencies).not.toHaveProperty("micromark-util-decode-string");
+    expect(manifest.dependencies).not.toHaveProperty(
+      "micromark-util-decode-numeric-character-reference",
+    );
   });
 
   it("归一化大小写与空白，去掉目的地外层尖括号", () => {
@@ -63,6 +65,43 @@ describe("引用定义标签归一化与文档级索引", () => {
     expect(normalizeReferenceDestination("&#55296;&#1114112;&#0;")).toBe("\uFFFD\uFFFD\uFFFD");
     // 解码出的控制字符保留给上层安全校验（新行来自 `&#10;`）。
     expect(normalizeReferenceDestination("/a&#10;b")).toBe("/a\nb");
+  });
+
+  it("数字字符引用对齐 compiler：仅 0/代理项/越界回退 U+FFFD，其余合法码点保留", () => {
+    // 与 compiler character-references.ts 的 normalizeCodePoint 口径一致：
+    // C0/C1 控制、非字符、最大码位等合法 Unicode 码点不被替换成 U+FFFD。
+    const preserved: readonly (readonly [string, string])[] = [
+      ["&#1;", "\u0001"],
+      ["&#x0a;", "\n"],
+      ["&#x1F;", "\u001F"],
+      ["&#x7F;", "\u007F"],
+      ["&#x80;", "\u0080"],
+      ["&#x83;", "\u0083"],
+      ["&#x85;", "\u0085"],
+      ["&#x91;", "\u0091"],
+      ["&#x9F;", "\u009F"],
+      ["&#xA0;", "\u00A0"],
+      ["&#x2028;", "\u2028"],
+      ["&#xFDD0;", "\uFDD0"],
+      ["&#xFFFE;", "\uFFFE"],
+      ["&#xFFFF;", "\uFFFF"],
+      ["&#x10FFFF;", "\u{10ffff}"],
+    ];
+    for (const [input, expected] of preserved) {
+      expect(normalizeReferenceDestination(input)).toBe(expected);
+    }
+    for (const input of [
+      "&#0;",
+      "&#x0;",
+      "&#xD800;",
+      "&#xDFFF;",
+      "&#55296;",
+      "&#x110000;",
+      "&#1114112;",
+    ]) {
+      expect(normalizeReferenceDestination(input)).toBe("\uFFFD");
+    }
+    expect(normalizeReferenceDestination("&#x1F600;&#128512;")).toBe("\u{1f600}\u{1f600}");
   });
 
   it("采集文档内全部有效定义：首个定义优先，代码围栏内的伪定义不算", () => {
