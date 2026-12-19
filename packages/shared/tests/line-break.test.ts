@@ -24,6 +24,9 @@ describe("isLineBreakHtmlTag（shared 主入口导出）", () => {
     '<br a="b/c">',
     "<br a=1/>",
     "<br a=1 />",
+    "<br _x=1>",
+    "<br :x=1>",
+    "<br data-x.y_z=1>",
     '<br onclick="alert(1)" style="color:red">',
   ];
 
@@ -49,6 +52,13 @@ describe("isLineBreakHtmlTag（shared 主入口导出）", () => {
     "<br =x>",
     "<br a= >",
     "<br a=>",
+    "<br 1a=x>",
+    "<br -a=x>",
+    "<br .a=x>",
+    "<br <a=x>",
+    "<br <>",
+    "<br <b>",
+    "<br a=1 <b>",
     "<br 乙",
     "<br",
     "<br >乙",
