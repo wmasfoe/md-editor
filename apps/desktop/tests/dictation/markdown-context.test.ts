@@ -296,3 +296,59 @@ describe("dictation context punctuation handoff", () => {
     }
   });
 });
+
+describe("classifyDictationContext relative fences inside list/quote containers", () => {
+  const fixtures: ReadonlyArray<
+    readonly [string, string, string, "prose" | "heading" | "code" | "inline"]
+  > = [
+    ["direct list fence", "- ```ts\n  let a\n  ```\n", "let a", "code"],
+    ["ordered direct fence", "25. ~~~ts\n    文字\n    ~~~\n", "文字", "code"],
+    [
+      "relative fence close within three columns",
+      "- 项目\n    ```\n  代码\n  ```\n  普通内容\n",
+      "普通内容",
+      "inline",
+    ],
+    ["too deep closer stays code", "- 小节\n    ~~~\n      ~~~\n    代码\n    ~~~", "代码", "code"],
+    ["quoted list fence exit", "> - 小节\n>     ~~~\n>     代码\n\n外部段落", "外部段落", "prose"],
+    ["quoted same-line fence", "> - ```\n>   代码\n>   ```", "代码", "code"],
+    [
+      "unclosed fence exits at sibling item",
+      "- 项目\n    ```\n    代码\n- 第二项\n",
+      "第二项",
+      "inline",
+    ],
+    ["list heading requires relative indent <= 3", "- 列表标题\n      # 续行", "续行", "inline"],
+    ["list indented heading after blank is code", "- 列表\n\n      ## 行首\n", "行首", "code"],
+  ];
+
+  for (const [name, markdown, phrase, expected] of fixtures) {
+    it(`classifies ${name}`, () => {
+      const from = markdown.indexOf(phrase);
+      expect(from).toBeGreaterThanOrEqual(0);
+      expect(classifyDictationContext(markdown, from, from + phrase.length)).toBe(expected);
+      const middle = from + Math.floor(phrase.length / 2);
+      expect(classifyDictationContext(markdown, middle, middle)).toBe(expected);
+    });
+  }
+
+  it("keeps nested list fenced code punctuation raw through the real formatter", () => {
+    const phrase = "说好了,明天一起出发?";
+    const markdown = `- 项目\n    \`\`\`text\n    ${phrase}\n    \`\`\`\n\n后一行\n`;
+    const from = markdown.indexOf(phrase);
+    const context = classifyDictationContext(markdown, from, from + phrase.length);
+    expect(context).toBe("code");
+    const surrounding = readDictationSurroundingText(markdown, from, from + phrase.length);
+    expect(
+      formatDictation({
+        text: phrase,
+        locale: "zh-CN",
+        before: surrounding.before,
+        after: surrounding.after,
+        context,
+      }),
+    ).toBe(phrase);
+    const after = markdown.indexOf("后一行");
+    expect(classifyDictationContext(markdown, after, after + 3)).toBe("prose");
+  });
+});

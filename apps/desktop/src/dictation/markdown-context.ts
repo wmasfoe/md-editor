@@ -76,6 +76,8 @@ interface FenceSpec {
   readonly char: "`" | "~";
   readonly length: number;
   readonly id: number;
+  /** List content indent when opened inside a list item; null for root fences. */
+  readonly containerIndent: number | null;
 }
 
 interface LineInfo {
@@ -109,9 +111,10 @@ function stripUpToThreeSpaces(line: string): string {
   return line.replace(/^ {0,3}/, "");
 }
 
-function fenceFromLine(line: string): { readonly char: "`" | "~"; readonly length: number } | null {
-  const content = stripUpToThreeSpaces(stripBlockquote(line));
-  const match = /^(`{3,}|~{3,})(.*)$/.exec(content);
+function parseFenceOpening(
+  text: string,
+): { readonly char: "`" | "~"; readonly length: number } | null {
+  const match = /^(`{3,}|~{3,})(.*)$/.exec(text);
   if (!match) return null;
   const marker = match[1];
   const char = marker[0] as "`" | "~";
@@ -119,11 +122,16 @@ function fenceFromLine(line: string): { readonly char: "`" | "~"; readonly lengt
   return { char, length: marker.length };
 }
 
-function isFenceClose(line: string, fence: FenceSpec): boolean {
-  const content = stripUpToThreeSpaces(stripBlockquote(line));
-  const match = /^(`{3,}|~{3,})[ \t]*$/.exec(content);
+function isFenceCloseText(text: string, fence: FenceSpec): boolean {
+  const match = /^(`{3,}|~{3,})[ \t]*$/.exec(text);
   if (!match) return false;
   return match[1][0] === fence.char && match[1].length >= fence.length;
+}
+
+function looksLikeFenceOpeningLine(line: string): boolean {
+  const stripped = stripBlockquote(line);
+  const { columns, rest } = measureLeading(stripped);
+  return columns <= 3 && parseFenceOpening(rest) !== null;
 }
 
 function isAtxHeading(line: string): boolean {
@@ -173,12 +181,16 @@ function measureLeading(line: string): { readonly columns: number; readonly rest
   return { columns, rest: line.slice(index) };
 }
 
-function parseListMarker(rest: string): { readonly contentWidth: number } | null {
+function parseListMarker(
+  rest: string,
+): { readonly contentWidth: number; readonly remainder: string } | null {
   const match = /^([-+*]|\d{1,9}[.)])([ \t]+|$)/.exec(rest);
   if (!match) return null;
   const marker = match[1];
   const spacing = match[2];
-  if (spacing.length === 0) return { contentWidth: marker.length + 1 };
+  if (spacing.length === 0) {
+    return { contentWidth: marker.length + 1, remainder: "" };
+  }
   let spacingColumns = 0;
   for (const ch of spacing) {
     if (ch === " ") spacingColumns += 1;
@@ -186,8 +198,16 @@ function parseListMarker(rest: string): { readonly contentWidth: number } | null
   }
   // CommonMark: 1-4 spaces after the marker set content indent; 5+ means one
   // space plus indented content inside the item (handled as continuation).
-  const effectiveSpacing = spacingColumns >= 5 ? 1 : spacingColumns;
-  return { contentWidth: marker.length + effectiveSpacing };
+  if (spacingColumns >= 5) {
+    return {
+      contentWidth: marker.length + 1,
+      remainder: rest.slice(marker.length + 1),
+    };
+  }
+  return {
+    contentWidth: marker.length + spacingColumns,
+    remainder: rest.slice(match[0].length),
+  };
 }
 
 /**
@@ -278,7 +298,7 @@ function paragraphEndOffset(markdown: string, startOffset: number): number {
     const lineEnd = newline === -1 ? length : newline;
     const text = markdown.slice(position, lineEnd);
     if (lines > 0 && text.trim().length === 0) return position;
-    if (lines > 0 && (isAtxHeading(text) || fenceFromLine(text) !== null)) return position;
+    if (lines > 0 && (isAtxHeading(text) || looksLikeFenceOpeningLine(text))) return position;
     if (position - startOffset > MAX_INLINE_BLOCK_CHARS) return position;
     lines += 1;
     if (newline === -1) return length;
@@ -342,7 +362,7 @@ function classifyLineInfo(
 /**
  * Single bounded line scan only up to the target lines (plus one lookahead for
  * Setext/table-header detection). Tracks CommonMark relative indentation for
- * lists and indented code, fenced code state, headings and tables.
+ * lists, indented code and blockquote/list fenced code containers.
  */
 function scanLines(markdown: string, targetLineStarts: ReadonlySet<number>): Map<number, LineInfo> {
   const targets = new Map<number, LineInfo>();
@@ -368,7 +388,14 @@ function scanLines(markdown: string, targetLineStarts: ReadonlySet<number>): Map
     previousLineInfo = info;
   };
 
-  while (lineStart <= length) {
+  const advanceLine = (newline: number): boolean => {
+    if (lineStart > maxTargetStart || newline === -1) return false;
+    position = newline + 1;
+    lineStart = position;
+    return true;
+  };
+
+  for (;;) {
     const newline = markdown.indexOf("\n", position);
     const lineEnd = newline === -1 ? length : newline;
     const rawText = markdown.slice(lineStart, lineEnd);
@@ -381,28 +408,36 @@ function scanLines(markdown: string, targetLineStarts: ReadonlySet<number>): Map
       tableId: null,
       proseId: null,
     };
-
-    if (activeFence) {
-      info.codeId = activeFence.id;
-      if (isFenceClose(rawText, activeFence)) activeFence = null;
-      record(info);
-      if (lineStart > maxTargetStart || newline === -1) break;
-      position = newline + 1;
-      lineStart = position;
-      continue;
-    }
-
     const stripped = stripBlockquote(rawText);
     const { columns: indent, rest } = measureLeading(stripped);
     const blank = rest.trim().length === 0;
+
+    if (activeFence) {
+      // A fence opened inside a list item ends when its container ends (e.g.
+      // another same-level list item before the fence was closed).
+      if (activeFence.containerIndent !== null && !blank && indent < activeFence.containerIndent) {
+        activeFence = null;
+        while (listStack.length > 0 && listStack[listStack.length - 1].contentIndent > indent) {
+          listStack.pop();
+        }
+      } else {
+        info.codeId = activeFence.id;
+        const relativeIndent =
+          activeFence.containerIndent === null ? indent : indent - activeFence.containerIndent;
+        if (relativeIndent <= 3 && isFenceCloseText(rest, activeFence)) {
+          activeFence = null;
+        }
+        record(info);
+        if (!advanceLine(newline)) break;
+        continue;
+      }
+    }
 
     if (indentedCode) {
       if (blank || indent >= indentedCode.containerIndent + 4) {
         info.codeId = indentedCode.id;
         record(info);
-        if (lineStart > maxTargetStart || newline === -1) break;
-        position = newline + 1;
-        lineStart = position;
+        if (!advanceLine(newline)) break;
         continue;
       }
       indentedCode = null;
@@ -417,24 +452,7 @@ function scanLines(markdown: string, targetLineStarts: ReadonlySet<number>): Map
         frame.blankSinceContent = true;
       }
       record(info);
-      if (lineStart > maxTargetStart || newline === -1) break;
-      position = newline + 1;
-      lineStart = position;
-      continue;
-    }
-
-    const openingFence = fenceFromLine(rawText);
-    if (openingFence) {
-      activeFence = { ...openingFence, id: lineStart };
-      info.codeId = lineStart;
-      rootParagraphActive = false;
-      rootParagraphId = null;
-      tableState = "none";
-      for (const frame of listStack) frame.paragraphActive = false;
-      record(info);
-      if (lineStart > maxTargetStart || newline === -1) break;
-      position = newline + 1;
-      lineStart = position;
+      if (!advanceLine(newline)) break;
       continue;
     }
 
@@ -456,9 +474,7 @@ function scanLines(markdown: string, targetLineStarts: ReadonlySet<number>): Map
           top.paragraphActive = true;
           top.blankSinceContent = false;
           record(info);
-          if (lineStart > maxTargetStart || newline === -1) break;
-          position = newline + 1;
-          lineStart = position;
+          if (!advanceLine(newline)) break;
           continue;
         }
         while (listStack.length > 0 && listStack[listStack.length - 1].contentIndent > indent) {
@@ -472,23 +488,47 @@ function scanLines(markdown: string, targetLineStarts: ReadonlySet<number>): Map
       const relativeIndent = indent - frame.contentIndent;
       if (listMarker !== null) {
         const contentIndent = indent + listMarker.contentWidth;
-        frame.paragraphActive = false;
-        frame.blankSinceContent = false;
-        listStack.push({
+        const nextFrame: ListFrame = {
           contentIndent,
           itemId: lineStart,
           paragraphActive: true,
           blankSinceContent: false,
-        });
-        info.listItemId = lineStart;
+        };
+        frame.paragraphActive = false;
+        frame.blankSinceContent = false;
+        listStack.push(nextFrame);
+        const markerContent = measureLeading(listMarker.remainder);
+        const openingFence =
+          markerContent.columns <= 3 ? parseFenceOpening(markerContent.rest) : null;
+        if (openingFence) {
+          activeFence = { ...openingFence, id: lineStart, containerIndent: contentIndent };
+          info.codeId = lineStart;
+          nextFrame.paragraphActive = false;
+          info.listItemId = null;
+        } else {
+          info.listItemId = lineStart;
+        }
         rootParagraphActive = false;
         rootParagraphId = null;
         tableState = "none";
         record(info);
-        if (lineStart > maxTargetStart || newline === -1) break;
-        position = newline + 1;
-        lineStart = position;
+        if (!advanceLine(newline)) break;
         continue;
+      }
+      if (relativeIndent <= 3) {
+        const openingFence = parseFenceOpening(rest);
+        if (openingFence) {
+          activeFence = { ...openingFence, id: lineStart, containerIndent: frame.contentIndent };
+          info.codeId = lineStart;
+          frame.paragraphActive = false;
+          frame.blankSinceContent = false;
+          rootParagraphActive = false;
+          rootParagraphId = null;
+          tableState = "none";
+          record(info);
+          if (!advanceLine(newline)) break;
+          continue;
+        }
       }
       if (relativeIndent >= 4 && (frame.blankSinceContent || !frame.paragraphActive)) {
         info.codeId = lineStart;
@@ -499,12 +539,10 @@ function scanLines(markdown: string, targetLineStarts: ReadonlySet<number>): Map
         rootParagraphId = null;
         tableState = "none";
         record(info);
-        if (lineStart > maxTargetStart || newline === -1) break;
-        position = newline + 1;
-        lineStart = position;
+        if (!advanceLine(newline)) break;
         continue;
       }
-      if (isAtxHeading(rest)) {
+      if (relativeIndent <= 3 && isAtxHeading(rest)) {
         info.headingId = lineStart;
         frame.paragraphActive = false;
         frame.blankSinceContent = false;
@@ -512,9 +550,7 @@ function scanLines(markdown: string, targetLineStarts: ReadonlySet<number>): Map
         rootParagraphId = null;
         tableState = "none";
         record(info);
-        if (lineStart > maxTargetStart || newline === -1) break;
-        position = newline + 1;
-        lineStart = position;
+        if (!advanceLine(newline)) break;
         continue;
       }
       info.listItemId = frame.itemId;
@@ -524,9 +560,7 @@ function scanLines(markdown: string, targetLineStarts: ReadonlySet<number>): Map
       rootParagraphId = null;
       tableState = "none";
       record(info);
-      if (lineStart > maxTargetStart || newline === -1) break;
-      position = newline + 1;
-      lineStart = position;
+      if (!advanceLine(newline)) break;
       continue;
     }
 
@@ -543,28 +577,46 @@ function scanLines(markdown: string, targetLineStarts: ReadonlySet<number>): Map
         tableState = "none";
         record(info);
       }
-      if (lineStart > maxTargetStart || newline === -1) break;
-      position = newline + 1;
-      lineStart = position;
+      if (!advanceLine(newline)) break;
+      continue;
+    }
+
+    const rootFence = indent <= 3 ? parseFenceOpening(rest) : null;
+    if (rootFence) {
+      activeFence = { ...rootFence, id: lineStart, containerIndent: null };
+      info.codeId = lineStart;
+      rootParagraphActive = false;
+      rootParagraphId = null;
+      tableState = "none";
+      record(info);
+      if (!advanceLine(newline)) break;
       continue;
     }
 
     if (listMarker !== null) {
       const contentIndent = indent + listMarker.contentWidth;
-      listStack.push({
+      const nextFrame: ListFrame = {
         contentIndent,
         itemId: lineStart,
         paragraphActive: true,
         blankSinceContent: false,
-      });
-      info.listItemId = lineStart;
+      };
+      listStack.push(nextFrame);
+      const markerContent = measureLeading(listMarker.remainder);
+      const openingFence =
+        markerContent.columns <= 3 ? parseFenceOpening(markerContent.rest) : null;
+      if (openingFence) {
+        activeFence = { ...openingFence, id: lineStart, containerIndent: contentIndent };
+        info.codeId = lineStart;
+        nextFrame.paragraphActive = false;
+      } else {
+        info.listItemId = lineStart;
+      }
       rootParagraphActive = false;
       rootParagraphId = null;
       tableState = "none";
       record(info);
-      if (lineStart > maxTargetStart || newline === -1) break;
-      position = newline + 1;
-      lineStart = position;
+      if (!advanceLine(newline)) break;
       continue;
     }
 
@@ -574,9 +626,7 @@ function scanLines(markdown: string, targetLineStarts: ReadonlySet<number>): Map
       rootParagraphId = null;
       tableState = "none";
       record(info);
-      if (lineStart > maxTargetStart || newline === -1) break;
-      position = newline + 1;
-      lineStart = position;
+      if (!advanceLine(newline)) break;
       continue;
     }
 
@@ -596,9 +646,7 @@ function scanLines(markdown: string, targetLineStarts: ReadonlySet<number>): Map
       rootParagraphId = null;
       tableState = "none";
       record(info);
-      if (lineStart > maxTargetStart || newline === -1) break;
-      position = newline + 1;
-      lineStart = position;
+      if (!advanceLine(newline)) break;
       continue;
     }
 
@@ -608,9 +656,7 @@ function scanLines(markdown: string, targetLineStarts: ReadonlySet<number>): Map
       rootParagraphId = null;
       tableState = "none";
       record(info);
-      if (lineStart > maxTargetStart || newline === -1) break;
-      position = newline + 1;
-      lineStart = position;
+      if (!advanceLine(newline)) break;
       continue;
     }
 
@@ -620,9 +666,7 @@ function scanLines(markdown: string, targetLineStarts: ReadonlySet<number>): Map
         rootParagraphActive = false;
         rootParagraphId = null;
         record(info);
-        if (lineStart > maxTargetStart || newline === -1) break;
-        position = newline + 1;
-        lineStart = position;
+        if (!advanceLine(newline)) break;
         continue;
       }
       tableState = "none";
@@ -642,9 +686,7 @@ function scanLines(markdown: string, targetLineStarts: ReadonlySet<number>): Map
       rootParagraphActive = false;
       rootParagraphId = null;
       record(info);
-      if (lineStart > maxTargetStart || newline === -1) break;
-      position = newline + 1;
-      lineStart = position;
+      if (!advanceLine(newline)) break;
       continue;
     }
 
@@ -660,9 +702,7 @@ function scanLines(markdown: string, targetLineStarts: ReadonlySet<number>): Map
       info.proseId = rootParagraphId;
       tableState = "header-candidate";
       record(info);
-      if (lineStart > maxTargetStart || newline === -1) break;
-      position = newline + 1;
-      lineStart = position;
+      if (!advanceLine(newline)) break;
       continue;
     }
 
@@ -673,9 +713,7 @@ function scanLines(markdown: string, targetLineStarts: ReadonlySet<number>): Map
     info.proseId = rootParagraphId;
     record(info);
 
-    if (lineStart > maxTargetStart || newline === -1) break;
-    position = newline + 1;
-    lineStart = position;
+    if (!advanceLine(newline)) break;
   }
   return targets;
 }
