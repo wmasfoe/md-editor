@@ -175,11 +175,6 @@ function isEditableHardBreakContext(state: EditorState, from: number, to: number
   });
 }
 
-/** 计算续行前缀：保留引用层级，列表项按内容列缩进（任务列表与父列表同列）。 */
-export function continuationPrefixForLine(line: { readonly text: string }): string {
-  return continuationPrefixForText(line.text);
-}
-
 function findHardBreak(
   node: SyntaxNode,
   breakStart: number,
@@ -205,7 +200,7 @@ function findHardBreak(
  * 候选文档是否在 `breakStart` 处形成真实硬换行，且换行后的正文仍属于同一父节点。
  * `markerLength` = 标记文本长度 + 换行符 1（反斜杠/两个空格为 3，四个空格为 5）。
  */
-export function hasSafeHardBreak(
+function hasSafeHardBreak(
   source: string,
   breakStart: number,
   prefixLength: number,
@@ -261,7 +256,7 @@ export function insertHardBreak(view: EditorView): boolean {
   }
   const doc = state.doc;
   const line = doc.lineAt(range.from);
-  const prefix = continuationPrefixForLine(line);
+  const prefix = continuationPrefixForText(line.text);
   const hasFollowingContent = doc.sliceString(range.to, line.to).trim().length > 0;
   if (hasFollowingContent) {
     const inserted = `${HARD_BREAK_INSERT}${prefix}`;
@@ -339,7 +334,7 @@ export function handleHardBreakInput(
     from === to ? entries.find((entry) => entry.kind === "tag" && entry.to === from) : undefined;
   if (tagEntry) {
     const line = doc.lineAt(tagEntry.from);
-    const prefix = continuationPrefixForLine(line);
+    const prefix = continuationPrefixForText(line.text);
     const markerText = tagEntry.markerText ?? "\\";
     const slashText = `${markerText}\n${prefix}`;
     const markerLength = markerText.length + 1;
@@ -442,13 +437,13 @@ function shouldCheckBlockInvalidation(
   if (text.includes("\n") || text.includes("\r")) {
     return true;
   }
-  const prefixLength = hiddenLinePrefixLengthLengthFromDoc(candidateDoc, line.from, line.to);
+  const prefixLength = approximateHiddenLinePrefixLength(candidateDoc, line.from, line.to);
   const visibleBefore = Math.max(0, changeFrom - line.from - prefixLength);
   return visibleBefore <= BLOCK_INTERRUPT_TAIL_LIMIT || breakTo === line.from;
 }
 
-function hiddenLinePrefixLengthLengthFromDoc(doc: Text, lineFrom: number, lineTo: number): number {
-  // 会话回退只需粗略判断可见列；引用/列表续行由外部真实前缀判定兜底，这里不引用 EditorState。
+/** 预筛专用：粗略估计行首隐藏/标记字符长度，避免每次按键都全量解析。 */
+function approximateHiddenLinePrefixLength(doc: Text, lineFrom: number, lineTo: number): number {
   let index = lineFrom;
   while (index < lineTo && /[ \t>*+-]|\d/u.test(doc.sliceString(index, index + 1))) {
     index += 1;
@@ -481,7 +476,7 @@ export function handleHardBreakEnter(view: EditorView): boolean {
     return false;
   }
   const markerFrom = head - marker.text.length;
-  const prefix = continuationPrefixForLine(line);
+  const prefix = continuationPrefixForText(line.text);
   const hasFollowingContent = doc.sliceString(head, line.to).trim().length > 0;
   if (hasFollowingContent) {
     const inserted = `\n${prefix}`;

@@ -7,7 +7,8 @@
  * - 源码模式不拦截（保留原文复制）；
  * - 表格组件内的复制/粘贴由表格自身处理；
  * - 只写入 text/plain 与自有 MIME，不写 text/html、不执行任何 HTML；
- * - 粘贴时只用自有载荷，且必须通过 `markdownHardBreakPlainText(markdown) === text/plain` 校验。
+ * - 粘贴时只用自有载荷，且必须通过 `markdownHardBreakPlainText`（含选区片段兜底）与
+ *   text/plain 的一致性校验；再按目标上下文挑选原文 / 可移植片段 / 受控 `<br>`。
  */
 
 import { EditorSelection, Transaction, type EditorState, type Extension } from "@codemirror/state";

@@ -154,7 +154,7 @@ function buildPlainText(source: string, fragmentMode: boolean): string {
         if (isLineBreakHtmlTag(raw)) {
           const plan = planTagReplacement(parseSource, lineStarts, node.from, node.to);
           if (plan) {
-            replacements.push(fragmentMode ? remapFragmentTagPlan(source, plan) : plan);
+            replacements.push(fragmentMode ? remapFragmentTagPlan(source, lineStarts, plan) : plan);
           }
         }
         return;
@@ -166,7 +166,7 @@ function buildPlainText(source: string, fragmentMode: boolean): string {
       const tagFrom = node.from + (raw.length - raw.trimStart().length);
       const plan = planTagReplacement(parseSource, lineStarts, tagFrom, tagFrom + trimmed.length);
       if (plan) {
-        replacements.push(fragmentMode ? remapFragmentTagPlan(source, plan) : plan);
+        replacements.push(fragmentMode ? remapFragmentTagPlan(source, lineStarts, plan) : plan);
       }
       return;
     }
@@ -194,15 +194,13 @@ function buildPlainText(source: string, fragmentMode: boolean): string {
 }
 
 /** 片段模式下标签计划按原源码续行前缀长度扩展（parseSource 的空白掩码不改变长度）。 */
-function remapFragmentTagPlan(source: string, plan: PlainReplacement): PlainReplacement {
+function remapFragmentTagPlan(
+  source: string,
+  lineStarts: readonly number[],
+  plan: PlainReplacement,
+): PlainReplacement {
   if (plan.insert !== "\n") {
     return plan;
-  }
-  const lineStarts: number[] = [0];
-  for (let index = 0; index < source.length; index += 1) {
-    if (source[index] === "\n") {
-      lineStarts.push(index + 1);
-    }
   }
   const line = lineAt(lineStarts, source.length, plan.from);
   if (line.to + 1 >= source.length) {
