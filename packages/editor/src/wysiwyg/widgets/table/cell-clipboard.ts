@@ -14,13 +14,19 @@
  *   避免失焦提交把老值写回（实测缺陷：首格被还原）。
  */
 import type { EditorView } from "@codemirror/view";
-import { commitTableCellRange, type TableCellAddress } from "../../editing/table-editing.ts";
+import { markdownRangeIndexField } from "../../../markdown/range-index.ts";
+import {
+  commitTableCellRange,
+  readTableCellSourceAt,
+  type TableCellAddress,
+} from "../../editing/table-editing.ts";
 import {
   readCellEditorContent,
   readCellVisualSelection,
   setCellEditorContent,
   writeCellVisualSelection,
 } from "./cell-dom.ts";
+import { decodeTableCellSource } from "./cell-text.ts";
 import { CELL_RANGE_MIME, parseCellRangeTsv, serializeCellRangeTsv } from "./cell-range-tsv.ts";
 import { normalizeCellLineBreaks, splitCellVisualLines } from "./line-break-tags.ts";
 import { resetCellHistory } from "./cell-history.ts";
@@ -131,6 +137,10 @@ export function handleCellPaste(
   const address: TableCellAddress | null = addressFromCell(anchor, recordId);
   if (!address) return false;
 
+  // 粘贴会重建 range-index 记录（id 含源码指纹），旧 id 提交后立即失效。
+  // 表格起点在“改格内容 / 追加行”这类粘贴中稳定，先记下来供提交后回读源码。
+  const tableStart = view.state.field(markdownRangeIndexField).get(address.recordId)?.tableBlock
+    ?.sourceBlockRange.from;
   const outcome = commitTableCellRange(view, address, range);
   if (outcome === "too-wide") {
     // 列数不足：不截断数据，整体退为本格普通文本粘贴（不拦截，交回浏览器默认行为）。
@@ -140,14 +150,26 @@ export function handleCellPaste(
   event.stopPropagation();
   if (outcome === "applied") {
     // 粘贴会重写本格源码：活动格在 updateDOM 里被跳过文本同步（防打断输入），
-    // 因此立刻用它自己的新值刷新 DOM，否则失焦提交会把老值写回（实测首格被还原成 1）。
+    // 因此必须立刻刷新它的 DOM，否则失焦提交会把老值写回（实测首格被还原成 1）。
+    //
+    // 刷新用的必须是**本次实际提交结果**，不能是剪贴板视觉文本。活动格若因“逻辑内容
+    // 与原格相同”被跳过（`A<BR />B` 贴到 `A<Br title="keep" />B`），源码仍是它自己的
+    // 原写法；此时若照剪贴板写成 `A<br>B`，DOM 就与源码不一致，失焦提交会再发一个事务
+    // 把首格单独改写（实测缺陷：contentRevision 1→2、一次撤销只回写法、另格变更撤不掉）。
+    // 回读源码并按同一条同内容判定：未改 ⇒ 保留它自己的准确 DOM/源码；
+    // 已改 ⇒ 按实际写入结果同步。`decodeTableCellSource` 只还原管道转义，
+    // 保留标签原写法与保护空格，正好是 DOM 需要的展示文本。
     const anchorEditor =
       anchor.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor") ?? anchor;
+    const committedSource =
+      tableStart === undefined ? null : readTableCellSourceAt(view.state, tableStart, address);
     const pastedFirst = range[0]?.[0];
-    if (pastedFirst !== undefined) {
+    if (committedSource !== null) {
+      setCellEditorContent(anchorEditor, decodeTableCellSource(committedSource));
+    } else if (pastedFirst !== undefined) {
       setCellEditorContent(anchorEditor, normalizeCellLineBreaks(pastedFirst));
-      resetCellHistory(anchorEditor);
     }
+    resetCellHistory(anchorEditor);
     editingCellByDom.delete(wrapper);
   }
   return true;

@@ -331,6 +331,42 @@ function cellSourceToVisualText(raw: string): string {
   return splitCellVisualLines(decodeTableCellSource(raw)).join("\n");
 }
 
+/**
+ * 读回某格的**源码单元文本**（矩形粘贴后同步活动格 DOM 用）。
+ *
+ * 为什么按表格起点定位而不是 `recordId`：粘贴 dispatch 后表格源码变了，记录按
+ * `kind:from:to:fingerprint` 重建，旧 id 立即失效；而表格起点在“改格内容 / 追加行”
+ * 这类粘贴中保持不变，因此按起点定位是稳定的。
+ *
+ * 返回的是源码原文（保留标签写法、转义与空白），供调用方判断“该格到底被写了没有”，
+ * 无需再复制一份同内容判定。
+ *
+ * @returns 源码单元原文；表格或该格不存在时 null
+ */
+export function readTableCellSourceAt(
+  state: EditorState,
+  tableStart: number,
+  address: Omit<TableCellAddress, "recordId">,
+): string | null {
+  const record = state
+    .field(markdownRangeIndexField)
+    .byKind("table")
+    .find((candidate) => candidate.tableBlock?.sourceBlockRange.from === tableStart);
+  const table = record?.tableBlock;
+  if (!table) {
+    return null;
+  }
+  const range =
+    address.rowKind === "header"
+      ? table.headerRowRange
+      : (table.bodyRowRanges[address.rowIndex] ?? null);
+  if (!range) {
+    return null;
+  }
+  const span = splitTableRowCellSpans(state.sliceDoc(range.from, range.to))[address.colIndex];
+  return span?.raw ?? null;
+}
+
 /** 在一行内按原始跨度规划目标列的写入（同一行多个变更合并成一次替换）。 */
 function planRowChanges(
   state: EditorState,
