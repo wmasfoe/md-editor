@@ -122,8 +122,12 @@ describe("applySelectionReplacement", () => {
 
   it("紧邻的用户输入不会被一起撤销：一次撤销只回退替换本身", () => {
     const { harness, changes } = createHarness("alpha beta gamma\n");
+    // 先制造一次真实的相邻用户输入历史，再回到原文本作为“替换前”状态。
+    // （同文本替换现在按无正文变化处理、不再发布 change，不能再用它充当历史锚点。）
+    harness.replaceAsUser("alpha beta gamma!\n");
     harness.replaceAsUser("alpha beta gamma\n");
     const typed = changes.at(-1);
+    expect(typed).toBe("alpha beta gamma\n");
     const versions = currentVersions(harness);
 
     expect(
