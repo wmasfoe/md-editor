@@ -9,6 +9,7 @@ const REDO_KEY = process.platform === "darwin" ? "Meta+Shift+z" : "Control+y";
 const SHOT_DIR =
   process.env.MD_DICTATION_SCREENSHOT_DIR ??
   path.join(os.tmpdir(), "inkpoint-dictation-screenshots");
+const TEST_CLOCK_BASE = new Date("2026-01-01T00:00:00.000Z");
 
 interface RendererState {
   readonly markdown: string;
@@ -93,6 +94,79 @@ async function caretPoint(page: Page): Promise<{ x: number; y: number }> {
   });
   if (!point) throw new Error("Caret rectangle is not measurable.");
   return point;
+}
+
+async function sourceLinePoint(
+  page: Page,
+  markdown: string,
+  position: number,
+): Promise<{ x: number; y: number }> {
+  const lineIndex = markdown.slice(0, position).split("\n").length - 1;
+  await expect
+    .poll(() =>
+      page.evaluate(
+        ({ lineIndex: targetLine, position: targetPosition }) => {
+          const renderer = window.__MD_EDITOR_E2E__!.getDiagnostics().renderer;
+          const line = document.querySelectorAll<HTMLElement>(".cm-line")[targetLine];
+          if (!renderer || !line) return false;
+          const rect = line.getBoundingClientRect();
+          return (
+            renderer.selectionAnchor === targetPosition &&
+            renderer.selectionHead === targetPosition &&
+            renderer.focused &&
+            rect.height > 0
+          );
+        },
+        { lineIndex, position },
+      ),
+    )
+    .toBe(true);
+  const point = await page.evaluate((targetLine) => {
+    const line = document.querySelectorAll<HTMLElement>(".cm-line")[targetLine];
+    if (!line) return null;
+    const rect = line.getBoundingClientRect();
+    if (rect.height <= 0) return null;
+    if ((line.textContent ?? "").length > 0) {
+      const selection = window.getSelection();
+      const rangeRect =
+        selection && selection.rangeCount > 0
+          ? selection.getRangeAt(0).getBoundingClientRect()
+          : null;
+      if (
+        rangeRect &&
+        rangeRect.height > 0 &&
+        rangeRect.top >= rect.top - 1 &&
+        rangeRect.bottom <= rect.bottom + 1
+      ) {
+        return {
+          x: rangeRect.left + Math.max(2, rangeRect.width / 2),
+          y: rangeRect.top + rangeRect.height / 2,
+        };
+      }
+      return { x: rect.right - 4, y: rect.top + rect.height / 2 };
+    }
+    return { x: rect.left + 8, y: rect.top + rect.height / 2 };
+  }, lineIndex);
+  if (!point) throw new Error("Source line point is not measurable.");
+  return point;
+}
+
+async function expectRendererSelectionAt(page: Page, position: number): Promise<void> {
+  await expect
+    .poll(async () => {
+      const renderer = await readRenderer(page);
+      return {
+        anchor: renderer.selectionAnchor,
+        head: renderer.selectionHead,
+        focused: renderer.focused,
+      };
+    })
+    .toEqual({ anchor: position, head: position, focused: true });
+}
+
+async function installPausedTestClock(page: Page): Promise<void> {
+  await page.clock.install({ time: TEST_CLOCK_BASE });
+  await page.clock.pauseAt(new Date(TEST_CLOCK_BASE.getTime() + 60_000));
 }
 
 async function openDictation(
@@ -648,33 +722,30 @@ test.describe("independent mic entry and permission flow", () => {
     const popover = page.locator('[data-testid="dictation-popover"]');
     await expect(popover).toBeVisible();
     await expect(page.locator('[data-testid="dictation-allow"]')).toBeVisible();
+    await installPausedTestClock(page);
     await page.evaluate(() => {
       window.__MD_EDITOR_E2E__!.dictation.setPrepareStatus("ready");
       window.__MD_EDITOR_E2E__!.dictation.setPrepareDelay(500);
     });
-    await page.locator('[data-testid="dictation-enabled-toggle"]').click();
-    await expect(page.locator('[data-testid="dictation-enabled-toggle"]')).toHaveAttribute(
-      "aria-checked",
-      "true",
-    );
-    // Clicking the pending switch cancels the in-flight enable request.
-    await page.locator('[data-testid="dictation-enabled-toggle"]').click();
-    await expect(page.locator('[data-testid="dictation-enabled-toggle"]')).toHaveAttribute(
-      "aria-checked",
-      "false",
-    );
+    const toggle = page.locator('[data-testid="dictation-enabled-toggle"]');
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-checked", "true");
+    // Clicking the pending switch cancels the in-flight enable request while
+    // the delayed fake preparation is still frozen on the test clock.
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-checked", "false");
     await expect(page.locator('[data-testid="dictation-allow"]')).toBeVisible();
     await expect(page.locator('[data-testid="dictation-permission-status"]')).toContainText(
       "开启时需允许使用麦克风和语音识别",
     );
     const requestAccessCalls = (await getCalls(page)).prepare.filter((call) => call.requestAccess);
     expect(requestAccessCalls).toHaveLength(1);
-    await page.waitForTimeout(700);
+    await page.clock.runFor(499);
+    await expect(toggle).toHaveAttribute("aria-checked", "false");
+    await page.clock.runFor(1);
+    await page.evaluate(() => Promise.resolve());
     // The late grant must not enable the switch, start recording or drop Allow.
-    await expect(page.locator('[data-testid="dictation-enabled-toggle"]')).toHaveAttribute(
-      "aria-checked",
-      "false",
-    );
+    await expect(toggle).toHaveAttribute("aria-checked", "false");
     await expect(page.locator('[data-testid="dictation-allow"]')).toBeVisible();
     expect((await getCalls(page)).start).toHaveLength(0);
     expect(
@@ -686,6 +757,7 @@ test.describe("independent mic entry and permission flow", () => {
     ).toBe(false);
     await expect(page.locator('[data-testid="dictation-allow"]')).toBeVisible();
     await page.evaluate(() => window.__MD_EDITOR_E2E__!.dictation.setPrepareDelay(0));
+    await page.clock.resume();
   });
 });
 
@@ -701,12 +773,19 @@ test.describe("body hold-to-talk editor integration", () => {
     const insertion = initial.indexOf("今天天气很好") + "今天天气很好".length;
     await setSelection(page, insertion);
     const point = await caretPoint(page);
+    await installPausedTestClock(page);
     await page.mouse.move(point.x, point.y);
     await page.mouse.down();
-    await page.waitForTimeout(250);
     expect((await getCalls(page)).start).toHaveLength(0);
     await expect(page.locator('[data-testid="dictation-preview"]')).toHaveCount(0);
-    await expect.poll(async () => (await getCalls(page)).start.length, { timeout: 3_000 }).toBe(1);
+    // The press timer is driven only by the controlled test clock, so slow
+    // host scheduling cannot turn the 450ms hold threshold into an early start.
+    await page.clock.runFor(449);
+    expect((await getCalls(page)).start).toHaveLength(0);
+    await expect(page.locator('[data-testid="dictation-preview"]')).toHaveCount(0);
+    await page.clock.runFor(1);
+    await expect.poll(async () => (await getCalls(page)).start.length).toBe(1);
+    await page.clock.resume();
     const sessionId = (await page.evaluate(() =>
       window.__MD_EDITOR_E2E__!.dictation.getLastSessionId(),
     ))!;
@@ -982,14 +1061,18 @@ test.describe("body hold-to-talk editor integration", () => {
 
     const listPosition = 2;
     await setSelection(page, listPosition);
-    let point = await caretPoint(page);
+    let point = await sourceLinePoint(page, initial, listPosition);
+    await expectRendererSelectionAt(page, listPosition);
     await page.mouse.move(point.x, point.y);
     await page.mouse.down();
+    await expectRendererSelectionAt(page, listPosition);
     await expect.poll(async () => (await getCalls(page)).start.length, { timeout: 4_000 }).toBe(1);
+    await expectRendererSelectionAt(page, listPosition);
     let sessionId = (await page.evaluate(() =>
       window.__MD_EDITOR_E2E__!.dictation.getLastSessionId(),
     ))!;
     await emit(page, sessionId, { type: "listening" });
+    await expectRendererSelectionAt(page, listPosition);
     await page.mouse.up();
     await emit(page, sessionId, { type: "final", text: phrase });
     const afterList = "- 说好了，明天一起出发？\n\n```text\n\n```\n";
@@ -999,14 +1082,18 @@ test.describe("body hold-to-talk editor integration", () => {
 
     const codePosition = initial.indexOf("```text\n") + "```text\n".length;
     await setSelection(page, codePosition);
-    point = await caretPoint(page);
+    point = await sourceLinePoint(page, initial, codePosition);
+    await expectRendererSelectionAt(page, codePosition);
     await page.mouse.move(point.x, point.y);
     await page.mouse.down();
+    await expectRendererSelectionAt(page, codePosition);
     await expect.poll(async () => (await getCalls(page)).start.length, { timeout: 4_000 }).toBe(2);
+    await expectRendererSelectionAt(page, codePosition);
     sessionId = (await page.evaluate(() =>
       window.__MD_EDITOR_E2E__!.dictation.getLastSessionId(),
     ))!;
     await emit(page, sessionId, { type: "listening" });
+    await expectRendererSelectionAt(page, codePosition);
     await page.mouse.up();
     await emit(page, sessionId, { type: "final", text: phrase });
     const afterCode = initial.replace("```text\n\n", `\`\`\`text\n${phrase}\n`);
