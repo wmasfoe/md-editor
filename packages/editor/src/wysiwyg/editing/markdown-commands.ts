@@ -20,6 +20,11 @@ import {
 import { wysiwygProjectionField } from "../state/projection-field.ts";
 import { toggleSelectedTasks as toggleSelectedTasksBase } from "./task-toggle.ts";
 import { enterSelectedTableCell } from "../widgets/table/index.ts";
+import {
+  deleteProseParagraphSeparatorBackward,
+  deleteProseParagraphSeparatorForward,
+  insertProseParagraphBreak,
+} from "./paragraph-commands.ts";
 
 export { toggleTaskMarkerAt } from "./task-toggle.ts";
 
@@ -31,6 +36,9 @@ const deleteMarkdownMarkupBackwardAuthorized =
 
 export const continueMarkdownMarkup: StateCommand = guarded(continueMarkdownMarkupAuthorized);
 export const toggleSelectedTasks: StateCommand = guarded(toggleSelectedTasksBase);
+
+/** 正文段落 Enter 分段（守卫：源码模式 / 特殊块 / 组合输入 / 手打硬换行自行让路）。 */
+const continueProseParagraph = viewCommand(guarded(insertProseParagraphBreak));
 
 /**
  * 结构尾动作（D2 全序第 5 步的 CM6 腿）：表格跳格 → 列表层级缩进。
@@ -56,6 +64,10 @@ export function createMarkdownStructuredCommandExtensions() {
           if (isBlockquoteCandidate(view)) {
             return handleBlockquoteEnter(view);
           }
+          // 正文段落：空行分段（两次换行），与 main 单次换行呈 1.8 倍基线距离。
+          if (continueProseParagraph(view)) {
+            return true;
+          }
           let tableResult = false;
           let markupResult = false;
           try {
@@ -69,7 +81,7 @@ export function createMarkdownStructuredCommandExtensions() {
         },
       },
       { key: "Backspace", run: viewCommand(deleteMarkdownMarkupBackward) },
-      { key: "Delete", run: viewCommand(deleteMarkdownAtomForward) },
+      { key: "Delete", run: viewCommand(deleteMarkdownContentForward) },
       { key: "ArrowLeft", run: viewCommand(selectMarkdownAtomBackward) },
       { key: "ArrowRight", run: viewCommand(selectMarkdownAtomForward) },
       { key: "ArrowUp", run: moveMarkdownAtomUp },
@@ -186,9 +198,16 @@ const deleteListMarkupBackward: StateCommand = (target) => {
 };
 
 export const deleteMarkdownMarkupBackward: StateCommand = guarded(
-  (target) => deleteSelectedAtomBackward(target) || deleteListMarkupBackward(target),
+  (target) =>
+    deleteSelectedAtomBackward(target) ||
+    deleteProseParagraphSeparatorBackward(target) ||
+    deleteListMarkupBackward(target),
 );
 export const deleteMarkdownAtomForward: StateCommand = guarded(deleteSelectedAtomForward);
+/** Delete 键统一入口：整原子向前删除优先，其次正文段尾分隔合并。 */
+export const deleteMarkdownContentForward: StateCommand = guarded(
+  (target) => deleteSelectedAtomForward(target) || deleteProseParagraphSeparatorForward(target),
+);
 export const selectMarkdownAtomBackward: StateCommand = guarded(selectAtomBackward);
 export const selectMarkdownAtomForward: StateCommand = guarded(selectAtomForward);
 export const moveMarkdownAtomUp: Command = (view) => moveAtomVertically(view, "backward");

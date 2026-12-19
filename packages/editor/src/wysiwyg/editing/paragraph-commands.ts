@@ -1,0 +1,222 @@
+/**
+ * @file paragraph-commands.ts
+ * @description 正文段落 Enter 分段、段首 Backspace / 段尾 Delete 合并（正文级结构化命令）。
+ *
+ * 仅处理顶层正文段落（不触碰引用 / 列表 / 表格 / 代码块 / 标题等特殊块、手打硬换行与源码模式）：
+ * - Enter：非空行（或行中 / 行尾）插入两次换行形成 Markdown 空行分段；光标已在新段开头
+ *   （行首）再次按 Enter 时只插入一次换行，每次只多留一行。空行上按 Enter 同样只加一行。
+ * - 选区非空：整体替换为段落分隔（两次换行），光标落新段行首。
+ * - Backspace：段首（或新段待输入空行行首）且上方紧邻结构分隔空行时，一次撤销一个分段；
+ *   若空行段里还有刻意保留的额外空行，只删分隔空行自身这一行，不吞掉其他空行。
+ * - Delete：段尾且下方紧邻结构分隔空行时，一次撤销一个分段；额外空行场景同样只删一行。
+ *
+ * 全部操作在单次事务内完成，附带 `authorizeWysiwygProtectedChange` 供变更保护放行，并可被
+ * 历史栈整体撤销/重做。
+ */
+
+import { EditorSelection, type StateCommand } from "@codemirror/state";
+import { editorModeField } from "../../mode.ts";
+import { authorizeWysiwygProtectedChange } from "../state/change-authorization.ts";
+import {
+  hasTrailingHardBreakMarker,
+  isBlankDocumentLine,
+  isProseParagraphLine,
+  lineInsideSpecialBlock,
+  separatorLineAfterParagraphEnd,
+  separatorLineBeforeParagraphStart,
+} from "../projections/paragraph-separator-projection.ts";
+
+function isWysiwygMode(state: Parameters<StateCommand>[0]["state"]): boolean {
+  return state.field(editorModeField, false) === "wysiwyg";
+}
+
+/** 选区经过的每一行都必须是正文段落行或空行，不能落在特殊块内，也不能碰到受保护结构。 */
+function rangeEligibleForProseParagraphBreak(
+  state: Parameters<StateCommand>[0]["state"],
+  range: {
+    readonly from: number;
+    readonly to: number;
+    readonly head: number;
+    readonly empty: boolean;
+  },
+): boolean {
+  const doc = state.doc;
+  const startLine = doc.lineAt(range.from);
+  const endLine = doc.lineAt(range.to);
+  for (let lineNumber = startLine.number; lineNumber <= endLine.number; lineNumber += 1) {
+    const line = doc.line(lineNumber);
+    if (lineInsideSpecialBlock(state, line)) {
+      return false;
+    }
+  }
+  if (range.empty) {
+    const line = doc.lineAt(range.head);
+    // 行尾显式硬换行（未转义反斜杠 / 两个以上 ASCII 空格）由硬换行路径优先接管，这里让路。
+    if (range.head === line.to) {
+      const beforeCaret = line.text.slice(0, range.head - line.from);
+      if (hasTrailingHardBreakMarker(beforeCaret)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+/**
+ * 正文 Enter：产生 Markdown 空行分段（两次换行）。返回 false 时交回既有结构化命令链。
+ */
+export const insertProseParagraphBreak: StateCommand = ({ state, dispatch }) => {
+  if (!isWysiwygMode(state)) {
+    return false;
+  }
+  const ranges = state.selection.ranges;
+  if (ranges.length === 0) {
+    return false;
+  }
+  for (const range of ranges) {
+    if (!rangeEligibleForProseParagraphBreak(state, range)) {
+      return false;
+    }
+  }
+
+  const byRange = state.changeByRange((range) => {
+    const line = state.doc.lineAt(range.from);
+    if (range.empty) {
+      const blankLine = isBlankDocumentLine(line);
+      // 行首（含新段开头、行内换行后的行首、Enter 刚分段后的新段行首）或空行：只多留一行。
+      const insert = blankLine || range.head === line.from ? "\n" : "\n\n";
+      return {
+        changes: { from: range.head, insert },
+        range: EditorSelection.cursor(range.head + insert.length),
+      };
+    }
+    // 选区被段落分隔替换：删除选中内容并留下空行分段。
+    return {
+      changes: { from: range.from, to: range.to, insert: "\n\n" },
+      range: EditorSelection.cursor(range.from + 2),
+    };
+  });
+
+  if (byRange.changes.empty) {
+    return false;
+  }
+  dispatch(
+    state.update(byRange, {
+      scrollIntoView: true,
+      userEvent: "input",
+      annotations: authorizeWysiwygProtectedChange.of(true),
+    }),
+  );
+  return true;
+};
+
+/**
+ * 正文段首 Backspace：一次撤销一个段落分段。
+ *
+ * - 若分隔空行上方还有刻意保留的额外空行：只删除分隔空行自身这一行，保留其他空行。
+ * - 否则删除整段分隔的两个换行，光标回到分段前（上一段末行行尾）的原位。
+ */
+export const deleteProseParagraphSeparatorBackward: StateCommand = ({ state, dispatch }) => {
+  if (!isWysiwygMode(state)) {
+    return false;
+  }
+  const selection = state.selection;
+  if (selection.ranges.length !== 1) {
+    return false;
+  }
+  const range = selection.main;
+  if (!range.empty) {
+    return false;
+  }
+  const head = range.head;
+  const line = state.doc.lineAt(head);
+  if (head !== line.from) {
+    return false;
+  }
+  const separatorLineNumber = separatorLineBeforeParagraphStart(state, line.number);
+  if (separatorLineNumber === null) {
+    return false;
+  }
+  const separatorLine = state.doc.line(separatorLineNumber);
+  const previousLineNumber = separatorLineNumber - 1;
+  const hasExtraBlankLineBeforeSeparator =
+    previousLineNumber >= 1 && isBlankDocumentLine(state.doc.line(previousLineNumber));
+  if (hasExtraBlankLineBeforeSeparator) {
+    // 只吃掉分隔空行这一行（保留上方刻意多留的空行）。
+    dispatch(
+      state.update({
+        changes: { from: separatorLine.from, to: separatorLine.from + 1, insert: "" },
+        selection: EditorSelection.cursor(head - 1),
+        scrollIntoView: true,
+        userEvent: "delete.backward",
+        annotations: authorizeWysiwygProtectedChange.of(true),
+      }),
+    );
+    return true;
+  }
+  // 标准单空行分段：删除两个换行，光标回到上一段末行行尾。
+  const previousLineEnd = separatorLine.from - 1;
+  dispatch(
+    state.update({
+      changes: { from: previousLineEnd, to: head, insert: "" },
+      selection: EditorSelection.cursor(previousLineEnd),
+      scrollIntoView: true,
+      userEvent: "delete.backward",
+      annotations: authorizeWysiwygProtectedChange.of(true),
+    }),
+  );
+  return true;
+};
+
+/**
+ * 正文段尾 Delete：一次撤销一个段落分段（与段首 Backspace 对称）。
+ */
+export const deleteProseParagraphSeparatorForward: StateCommand = ({ state, dispatch }) => {
+  if (!isWysiwygMode(state)) {
+    return false;
+  }
+  const selection = state.selection;
+  if (selection.ranges.length !== 1) {
+    return false;
+  }
+  const range = selection.main;
+  if (!range.empty) {
+    return false;
+  }
+  const head = range.head;
+  const line = state.doc.lineAt(head);
+  if (head !== line.to || !isProseParagraphLine(state, line)) {
+    return false;
+  }
+  const separatorLineNumber = separatorLineAfterParagraphEnd(state, line.number);
+  if (separatorLineNumber === null) {
+    return false;
+  }
+  const separatorLine = state.doc.line(separatorLineNumber);
+  const hasExtraBlankLineBeforeSeparator = separatorLineNumber > line.number + 1;
+  if (hasExtraBlankLineBeforeSeparator) {
+    // 只吃掉段落后的第一个换行（少留一行），不吞掉靠后的空行。
+    dispatch(
+      state.update({
+        changes: { from: line.to, to: line.to + 1, insert: "" },
+        selection: EditorSelection.cursor(line.to),
+        scrollIntoView: true,
+        userEvent: "delete.forward",
+        annotations: authorizeWysiwygProtectedChange.of(true),
+      }),
+    );
+    return true;
+  }
+  // 标准单空行分段：删除两个换行，光标留在上一段末行行尾。
+  const nextParagraphStart = separatorLine.from + 1;
+  dispatch(
+    state.update({
+      changes: { from: line.to, to: nextParagraphStart, insert: "" },
+      selection: EditorSelection.cursor(line.to),
+      scrollIntoView: true,
+      userEvent: "delete.forward",
+      annotations: authorizeWysiwygProtectedChange.of(true),
+    }),
+  );
+  return true;
+};
