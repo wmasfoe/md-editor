@@ -161,9 +161,10 @@ export interface LinkToken extends BaseToken {
   text: string;
   tokens?: InlineToken[];
   /**
-   * 目的地是否应按 Markdown 语义解码字符引用。
-   * 显式链接（`[a](/f&ouml;)`）为 `true`；角括号 autolink / 裸 URL 为 `false`，
-   * 因为它们源码就是地址，`&amp;` 在地址里是字面量。缺省视为 `false`（兼容旧 AST）。
+   * 目的地与标签文本是否应按 Markdown 语义解码字符引用。
+   * 显式/引用链接（`[a](/f&ouml;)`）为 `true`；自动链接（尖括号、裸 http(s)/ftp、
+   * `www.`、裸 email）为 `false`，因为它们源码就是地址，`&amp;` 在地址里是字面量。
+   * 缺省视为 `false`（兼容旧 AST）。
    */
   decodeEntities?: boolean;
 }

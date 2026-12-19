@@ -232,28 +232,89 @@ describe("链接目的地：实体解码 + URL 编码，且不降低现有防护
   });
 });
 
-describe("角括号 autolink 与裸 URL：地址里的 &amp; 保持原文", () => {
-  it("角括号 autolink 不解码地址中的实体", () => {
-    expect(render("<https://example.com/?a=&amp;b>")).toBe(
-      '<p><a href="https://example.com/?a=&amp;amp;b">https://example.com/?a=&amp;b</a></p>\n',
+describe("自动链接的字面语义：标签文字与目的地都不解码 URL 内实体", () => {
+  it.each([
+    [
+      "尖括号 http",
+      "<https://example.com/?a=&amp;b>",
+      '<a href="https://example.com/?a=&amp;amp;b">https://example.com/?a=&amp;amp;b</a>',
+    ],
+    [
+      "裸 http",
+      "https://example.com/?a=&amp;b",
+      '<a href="https://example.com/?a=&amp;amp;b">https://example.com/?a=&amp;amp;b</a>',
+    ],
+    [
+      "裸 https",
+      "http://example.com/?a=&amp;b",
+      '<a href="http://example.com/?a=&amp;amp;b">http://example.com/?a=&amp;amp;b</a>',
+    ],
+    [
+      "裸 ftp",
+      "ftp://example.com/?a=&amp;b",
+      '<a href="ftp://example.com/?a=&amp;amp;b">ftp://example.com/?a=&amp;amp;b</a>',
+    ],
+    [
+      "www 自动链接（补 http://）",
+      "www.example.com/?a=&amp;b",
+      '<a href="http://www.example.com/?a=&amp;amp;b">www.example.com/?a=&amp;amp;b</a>',
+    ],
+    [
+      "裸 email（补 mailto:）",
+      "foo@example.com",
+      '<a href="mailto:foo@example.com">foo@example.com</a>',
+    ],
+    ["尖括号 email", "<foo@example.com>", '<a href="mailto:foo@example.com">foo@example.com</a>'],
+  ])("%s：标签文字与 href 都保留字面实体", (_name, markdown, expectedLink) => {
+    expect(render(markdown)).toBe(`<p>${expectedLink}</p>\n`);
+  });
+
+  it("mailto: 前缀由 marked 拆为文本 + email 自动链接", () => {
+    expect(render("mailto:foo@example.org")).toBe(
+      '<p>mailto:<a href="mailto:foo@example.org">foo@example.org</a></p>\n',
     );
   });
 
-  it("裸 URL 不解码地址中的实体", () => {
-    expect(render("https://example.com/?a=&amp;b")).toBe(
-      '<p><a href="https://example.com/?a=&amp;amp;b">https://example.com/?a=&amp;b</a></p>\n',
-    );
-  });
-
-  it("普通 autolink 的 & 只做属性转义（规范示例 595）", () => {
+  it("普通 autolink 的 & 只做文本与属性转义（规范示例 595）", () => {
     expect(render("<https://foo.bar.baz/test?q=hello&id=22&boolean>")).toBe(
       '<p><a href="https://foo.bar.baz/test?q=hello&amp;id=22&amp;boolean">https://foo.bar.baz/test?q=hello&amp;id=22&amp;boolean</a></p>\n',
     );
   });
 
-  it("autolink token 标记为不解码，显式链接标记为解码", () => {
+  it("显式内联链接与引用式链接仍单次解码标签与目的地", () => {
+    expect(render("[t](https://x/?a=&amp;b)")).toBe('<p><a href="https://x/?a=&amp;b">t</a></p>\n');
+    expect(render("[t][r]\n\n[r]: https://x/?a=&amp;b")).toBe(
+      '<p><a href="https://x/?a=&amp;b">t</a></p>\n',
+    );
+    expect(render('[&amp; &copy;](/u?a=&amp;b "A &amp; B")')).toBe(
+      '<p><a href="/u?a=&amp;b" title="A &amp; B">&amp; ©</a></p>\n',
+    );
+    // 只解码一次：目的地的 &amp;amp; 得到 &amp; 再按属性转义
+    expect(render("[t](/a&amp;amp;b)")).toBe('<p><a href="/a&amp;amp;b">t</a></p>\n');
+  });
+
+  it("嵌套：强调内自动链接不解码，显式链接标签照常解码", () => {
+    expect(render("**<https://x/?a=&amp;>**")).toBe(
+      '<p><strong><a href="https://x/?a=&amp;amp;">https://x/?a=&amp;amp;</a></strong></p>\n',
+    );
+    expect(render("[**甲 &amp; 乙**](/u?x=&amp;)")).toBe(
+      '<p><a href="/u?x=&amp;"><strong>甲 &amp; 乙</strong></a></p>\n',
+    );
+  });
+
+  it("保留 URL 的 IPv6/中文/畸形百分号规则，自动链接不做实体解码", () => {
+    expect(render("<https://[::1]:1420/中文?x=%zz&amp;>")).toBe(
+      '<p><a href="https://[::1]:1420/%E4%B8%AD%E6%96%87?x=%25zz&amp;amp;">https://[::1]:1420/中文?x=%zz&amp;amp;</a></p>\n',
+    );
+    expect(render("[x](/中文%20a)")).toBe('<p><a href="/%E4%B8%AD%E6%96%87%20a">x</a></p>\n');
+  });
+
+  it("autolink token 标记为不解码（含 www/email/尖括号），显式链接标记为解码", () => {
     expect(firstInline<LinkToken>("<https://a?b&c>").decodeEntities).toBe(false);
     expect(firstInline<LinkToken>("https://a?b&c").decodeEntities).toBe(false);
+    expect(firstInline<LinkToken>("www.a.com/?x=&amp;").decodeEntities).toBe(false);
+    expect(firstInline<LinkToken>("foo@example.com").decodeEntities).toBe(false);
+    expect(firstInline<LinkToken>("<foo@example.com>").decodeEntities).toBe(false);
     expect(firstInline<LinkToken>("[t](/u&amp;)").decodeEntities).toBe(true);
     expect(firstInline<ImageToken>("![t](/u&amp;)").decodeEntities).toBe(true);
   });

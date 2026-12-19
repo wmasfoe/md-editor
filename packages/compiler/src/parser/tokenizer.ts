@@ -201,10 +201,9 @@ function hasHardBreakAtEnd(text: string): boolean {
 }
 
 /**
- * marked 在列表项等非顶层块上下文里，会把「行尾硬换行 + 独占一行的 `<br>`」拆成
- * text/paragraph（行尾换行只补进 raw、没进 .text）+ html 块，导致行尾硬换行标记失效。
- * 仅在真实硬换行与合法 br 标签都成立时，用现有行内 lexer 重新解析这两行；
- * 其余情况（字面反斜杠、软换行、非 br 的 HTML）一律返回 null 保持原义。
+ * marked 在列表项内会把「行尾硬换行 + 独占一行的 `<br>`」拆成 text/paragraph
+ *（换行只补进 raw、未进 .text）+ html 块；仅在真实硬换行与合法 br 标签同时成立时，
+ * 用现有行内 lexer 重解析这两行，其余情况返回 null 保持原义。
  */
 function relexHardBreakBeforeLineBreakTag(
   rawText: string,
@@ -219,9 +218,8 @@ function relexHardBreakBeforeLineBreakTag(
 }
 
 /**
- * blockquote 的 raw 中若出现未带 `>` 的惰性行、且整行恰好是合法 `<br>` 标签，
- * 说明 marked 把一个不应惰性续行的独立标签行吞进了引用；此时其内部列表项的
- * text + html 拆分不是「项内硬换行 + 独立 br」场景，不能套用上面的合并。
+ * blockquote 的 raw 若含未带 `>` 且整行恰为合法 `<br>` 的惰性行，说明 marked 把
+ * 不应惰性续行的独立标签吞进了引用，内部列表项的 text + html 拆分不能套用上面的合并。
  */
 function hasLazyLineBreakTagLine(raw: string): boolean {
   return raw.split("\n").some((line) => !/^ {0,3}>/.test(line) && isLineBreakHtmlTag(line.trim()));
@@ -230,7 +228,7 @@ function hasLazyLineBreakTagLine(raw: string): boolean {
 /**
  * Converts Marked inline tokens to StaticToken[]
  */
-function convertInlineTokens(tokens?: Token[]): InlineToken[] | undefined {
+function convertInlineTokens(tokens?: Token[], decodeEntities = true): InlineToken[] | undefined {
   if (!tokens || tokens.length === 0) return undefined;
 
   const result: InlineToken[] = [];
@@ -242,14 +240,14 @@ function convertInlineTokens(tokens?: Token[]): InlineToken[] | undefined {
     switch (t.type) {
       case "text": {
         const rawText = (t as Tokens.Text).text;
-        // 必须在字符引用解码之前只剪掉源码行首的 ASCII 空格/Tab：`&#32;`、`&nbsp;`
-        // 是正文内容，不能被当成缩进；`raw` 保留源码区间不动。
+        // 解码前只剪源码行首 ASCII 空格/Tab：`&#32;`、`&nbsp;` 是正文，`raw` 不动。
         const text = afterHardBreak ? rawText.replace(/^[ \t]+/, "") : rawText;
         result.push({
           type: "text",
           raw: t.raw,
-          // 普通文本是字符引用的语法角色：按语义解码一次（代码、转义、原生 HTML 不走这里）
-          text: decodeCharacterReferences(text),
+          // 普通文本是字符引用的语法角色：按语义解码一次（代码、转义、原生 HTML 不走这里）；
+          // 自动链接的子 text 是地址字面量，decodeEntities=false 时不解码。
+          text: decodeEntities ? decodeCharacterReferences(text) : text,
         });
         break;
       }
@@ -258,7 +256,7 @@ function convertInlineTokens(tokens?: Token[]): InlineToken[] | undefined {
           type: "bold",
           raw: t.raw,
           text: (t as Tokens.Strong).text,
-          tokens: convertInlineTokens((t as Tokens.Strong).tokens),
+          tokens: convertInlineTokens((t as Tokens.Strong).tokens, decodeEntities),
         });
         break;
       case "em":
@@ -266,7 +264,7 @@ function convertInlineTokens(tokens?: Token[]): InlineToken[] | undefined {
           type: "italic",
           raw: t.raw,
           text: (t as Tokens.Em).text,
-          tokens: convertInlineTokens((t as Tokens.Em).tokens),
+          tokens: convertInlineTokens((t as Tokens.Em).tokens, decodeEntities),
         });
         break;
       case "del":
@@ -274,7 +272,7 @@ function convertInlineTokens(tokens?: Token[]): InlineToken[] | undefined {
           type: "strikethrough",
           raw: t.raw,
           text: (t as Tokens.Del).text,
-          tokens: convertInlineTokens((t as Tokens.Del).tokens),
+          tokens: convertInlineTokens((t as Tokens.Del).tokens, decodeEntities),
         });
         break;
       case "highlight": {
@@ -283,7 +281,7 @@ function convertInlineTokens(tokens?: Token[]): InlineToken[] | undefined {
           type: "highlight",
           raw: hToken.raw,
           text: hToken.text,
-          tokens: convertInlineTokens(hToken.tokens),
+          tokens: convertInlineTokens(hToken.tokens, decodeEntities),
         });
         break;
       }
@@ -305,15 +303,17 @@ function convertInlineTokens(tokens?: Token[]): InlineToken[] | undefined {
       }
       case "link": {
         const link = t as Tokens.Link;
+        // marked 的自动链接（尖括号、裸 URL、www.、裸 email）源码就是地址，
+        // 标签文字与目的地都保持字面语义，子 text 同样不解码字符引用。
+        const decodeLinkEntities = !isAutolinkToken(link);
         result.push({
           type: "link",
           raw: link.raw,
           href: link.href,
           title: link.title ?? undefined,
           text: link.text,
-          tokens: convertInlineTokens(link.tokens),
-          // 角括号 autolink 与裸 URL 的源码就是地址：不解码字符引用
-          decodeEntities: !isAutolinkToken(link),
+          tokens: convertInlineTokens(link.tokens, decodeLinkEntities),
+          decodeEntities: decodeLinkEntities,
         });
         break;
       }
@@ -364,13 +364,15 @@ function convertInlineTokens(tokens?: Token[]): InlineToken[] | undefined {
           text: (t as { text?: string }).text ?? t.raw,
         });
         break;
-      default:
+      default: {
+        const text = (t as { text?: string }).text ?? t.raw;
         result.push({
           type: "text",
           raw: t.raw,
-          text: decodeCharacterReferences((t as { text?: string }).text ?? t.raw),
+          text: decodeEntities ? decodeCharacterReferences(text) : text,
         });
         break;
+      }
     }
     afterHardBreak = t.type === "br";
   }
@@ -379,15 +381,15 @@ function convertInlineTokens(tokens?: Token[]): InlineToken[] | undefined {
 }
 
 /**
- * 判断 marked 的 link token 是否来自角括号 autolink 或裸 URL。
+ * 判断 marked 的 link token 是否来自自动链接（而非显式/引用链接）。
  *
- * 这两类链接的 `raw` 与 `href` 就是源码地址本身（`<https://a?b&c>` / `https://a?b&c`），
- * 因此地址里的 `&amp;` 是字面量，不能按 Markdown 字符引用解码。
- * 显式链接语法 `[text](dest)` 的 `raw` 以 `[` 开头，不在此列。
+ * marked 的自动链接形态：尖括号 `<...>`、裸 `http(s)://` / `ftp://`、`www.`
+ * 与裸 email；它们的 raw 是源码地址本身（或 `www.` / email 原文），href 可能
+ * 被 marked 补上 `http://` / `mailto:` 前缀，不能仅靠 raw === href 判断。
+ * 显式与引用链接语法（`[text](dest)` / `[text][ref]` / `[text]`）的 raw 必以 `[` 开头。
  */
 function isAutolinkToken(link: Tokens.Link): boolean {
-  const raw = link.raw.trim();
-  return raw.startsWith("<") || raw === link.href;
+  return !link.raw.startsWith("[");
 }
 
 /**
