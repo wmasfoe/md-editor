@@ -25,7 +25,7 @@ import { EditorView, keymap } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 import { parser as lezerMarkdownParser } from "@lezer/markdown";
 import { M1_MARKDOWN_EXTENSIONS } from "../../markdown/extensions.ts";
-import { continuationPrefixForText } from "../../markdown/line-break-prefix.ts";
+import { continuationPrefixAt } from "../../markdown/line-break-container-prefix.ts";
 import { hardBreakContinuationLengths } from "../../markdown/line-break-continuation.ts";
 import { markdownRangeIndexField } from "../../markdown/range-index.ts";
 import { editorModeField } from "../../mode.ts";
@@ -55,6 +55,8 @@ export interface HardBreakSessionEntry {
   readonly markerText?: string;
   /** 为防止反斜杠转义而在 `<br>` 前补的保护空格数量（删除该换行时一并清除） */
   readonly guard?: number;
+  /** 创建待定 `<br>` 时所属真实容器的续行前缀（输入正文转回硬换行时复用） */
+  readonly continuationPrefix?: string;
 }
 
 const EMPTY_SESSION: readonly HardBreakSessionEntry[] = Object.freeze([]);
@@ -270,7 +272,7 @@ export function insertHardBreak(view: EditorView): boolean {
   }
   const doc = state.doc;
   const line = doc.lineAt(range.from);
-  const prefix = continuationPrefixForText(line.text);
+  const prefix = continuationPrefixAt(state, range.from);
   const hasFollowingContent = doc.sliceString(range.to, line.to).trim().length > 0;
   if (hasFollowingContent) {
     const inserted = `${HARD_BREAK_INSERT}${prefix}`;
@@ -313,6 +315,7 @@ export function insertHardBreak(view: EditorView): boolean {
         kind: "tag",
         expected: LINE_BREAK_TAG,
         markerText: "\\",
+        continuationPrefix: prefix,
         ...(needsSpaceGuard ? { guard: 1 } : {}),
       }),
       annotations: [authorizeWysiwygProtectedChange.of(true), isolateHistory.of("full")],
@@ -347,8 +350,7 @@ export function handleHardBreakInput(
   const tagEntry =
     from === to ? entries.find((entry) => entry.kind === "tag" && entry.to === from) : undefined;
   if (tagEntry) {
-    const line = doc.lineAt(tagEntry.from);
-    const prefix = continuationPrefixForText(line.text);
+    const prefix = tagEntry.continuationPrefix ?? continuationPrefixAt(state, tagEntry.from);
     const markerText = tagEntry.markerText ?? "\\";
     const slashText = `${markerText}\n${prefix}`;
     const markerLength = markerText.length + 1;
@@ -490,7 +492,7 @@ export function handleHardBreakEnter(view: EditorView): boolean {
     return false;
   }
   const markerFrom = head - marker.text.length;
-  const prefix = continuationPrefixForText(line.text);
+  const prefix = continuationPrefixAt(state, head);
   const hasFollowingContent = doc.sliceString(head, line.to).trim().length > 0;
   if (hasFollowingContent) {
     const inserted = `\n${prefix}`;
@@ -530,6 +532,7 @@ export function handleHardBreakEnter(view: EditorView): boolean {
         kind: "tag",
         expected: LINE_BREAK_TAG,
         markerText: marker.text,
+        continuationPrefix: prefix,
       }),
       annotations: [authorizeWysiwygProtectedChange.of(true), isolateHistory.of("full")],
     }),

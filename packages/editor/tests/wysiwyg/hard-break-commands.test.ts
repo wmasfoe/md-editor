@@ -250,6 +250,26 @@ describe("hard break editing semantics", () => {
     expect(list.state().doc.toString()).toBe("- 甲");
   });
 
+  it("continues real container prefixes on consecutive Shift+Enter, including lazy lines", () => {
+    for (const [doc, expected] of [
+      ["- 头甲\\\n  乙", "- 头甲\\\n  乙\\\n  丙"],
+      ["- 头甲\\\n乙", "- 头甲\\\n乙\\\n  丙"],
+      ["> 头甲\\\n乙", "> 头甲\\\n乙\\\n> 丙"],
+      ["> > 头甲\\\n> > 乙", "> > 头甲\\\n> > 乙\\\n> > 丙"],
+      [">头甲\\\n>乙", ">头甲\\\n>乙\\\n>丙"],
+      ["10. 头甲\\\n    乙", "10. 头甲\\\n    乙\\\n    丙"],
+      ["- [x] 头甲\\\n  乙", "- [x] 头甲\\\n  乙\\\n  丙"],
+      ["> - 头甲\\\n>   乙", "> - 头甲\\\n>   乙\\\n>   丙"],
+      ["> - 头甲\\\n乙", "> - 头甲\\\n乙\\\n>   丙"],
+      ["- 头甲\n  - 子乙", "- 头甲\n  - 子乙\\\n    丙"],
+    ]) {
+      const harness = createHarness(createState(doc, EditorSelection.cursor(doc.length)));
+      expect(insertHardBreak(harness.view)).toBe(true);
+      expect(typeText(harness, "丙")).toBe(true);
+      expect(harness.state().doc.toString()).toBe(expected);
+    }
+  });
+
   it("protects orphaned hard breaks on Backspace/Delete in one transaction", () => {
     const slashBack = createHarness(createState("甲\\\n乙", EditorSelection.cursor(4)));
     expect(handleHardBreakBackspace(slashBack.view)).toBe(true);

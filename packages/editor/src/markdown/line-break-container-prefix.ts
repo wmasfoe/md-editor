@@ -1,0 +1,80 @@
+/**
+ * @file line-break-container-prefix.ts
+ * @description 从真实 Markdown 容器范围索引推导新硬换行的续行前缀。
+ *
+ * 不靠当前行文本猜标记：列表续行/lazy 续行的行首可能没有 `- `，正文也可能以 `-`/`>` 开头。
+ * 只使用覆盖当前位置的 Blockquote / ListItem 记录，按外层到内层组合其前缀；
+ * 引用沿用容器首行的 `>` 写法与可选空白，列表按真实内容列补齐空格，任务项仍属其父列表项。
+ */
+
+import type { EditorState } from "@codemirror/state";
+import type { MarkdownRangeRecord } from "@md-editor/plugin-sdk/syntax";
+import { continuationPrefixForText } from "./line-break-prefix.ts";
+import { markdownRangeIndexField } from "./range-index.ts";
+
+const CONTAINER_KINDS: ReadonlySet<string> = new Set([
+  "quote",
+  "list-item-unordered",
+  "list-item-ordered",
+]);
+
+function clampPosition(position: number, length: number): number {
+  return Math.max(0, Math.min(position, length));
+}
+
+function prefixContribution(doc: EditorState["doc"], record: MarkdownRangeRecord): string {
+  const contentFrom = record.contentRange?.from;
+  if (contentFrom === undefined) {
+    return "";
+  }
+  if (record.kind === "quote") {
+    const firstLine = doc.lineAt(record.fullRange.from);
+    const marker = record.markerRanges
+      .filter((range) => doc.lineAt(range.from).number === firstLine.number)
+      .toSorted((left, right) => left.from - right.from)[0];
+    if (!marker) {
+      return doc.sliceString(record.fullRange.from, contentFrom);
+    }
+    let contribution = doc.sliceString(record.fullRange.from, marker.from);
+    contribution += doc.sliceString(marker.from, marker.to);
+    const nextCharacter = doc.sliceString(marker.to, Math.min(marker.to + 1, doc.length));
+    if (nextCharacter === " " || nextCharacter === "\t") {
+      contribution += nextCharacter;
+    }
+    return contribution;
+  }
+  return " ".repeat(Math.max(0, contentFrom - record.fullRange.from));
+}
+
+/**
+ * 读取当前位置所属真实容器链的续行前缀；索引缺失时才退回行文本判定。
+ * 没有容器覆盖时返回空串（不把续行正文误当标记）。
+ */
+export function continuationPrefixAt(state: EditorState, position: number): string {
+  const doc = state.doc;
+  const clamped = clampPosition(position, doc.length);
+  const index = state.field(markdownRangeIndexField, false);
+  if (!index) {
+    return continuationPrefixForText(doc.lineAt(clamped).text);
+  }
+  const containers = index
+    .overlapping(clamped, clamped)
+    .filter(
+      (record) =>
+        record.parserCoverage === "complete" &&
+        CONTAINER_KINDS.has(record.kind) &&
+        record.contentRange !== null,
+    )
+    .toSorted(
+      (left, right) =>
+        left.fullRange.from - right.fullRange.from || right.fullRange.to - left.fullRange.to,
+    );
+  if (containers.length === 0) {
+    return "";
+  }
+  let prefix = "";
+  for (const record of containers) {
+    prefix += prefixContribution(doc, record);
+  }
+  return prefix;
+}
