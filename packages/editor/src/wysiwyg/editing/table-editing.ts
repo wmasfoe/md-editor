@@ -8,6 +8,7 @@ import type {
   MarkdownTableBlockMetadata,
 } from "@md-editor/plugin-sdk/syntax";
 import {
+  decodeTableCellSource,
   encodeTableCellDisplay,
   escapeTableCellText,
   rowHasLeadingPipe,
@@ -276,6 +277,16 @@ function buildCellReplacement(
   const spans = splitTableRowCellSpans(lineText);
   const encoded = encodeTableCellDisplay(nextText);
   const span = spans[address.colIndex];
+  // 可见内容未变 ⇒ 不发写入事务。
+  //
+  // 目标格可能是“不存在”（GFM 允许省略尾随单元格）或“空白”（`|  |`）。这两种情况下
+  // 它的可见值都是空串：只点一下、不改字就保存时若照常补列，会把 `| a\|b |`
+  // 改写成 `| a\|b |  |`、把 `| a\|b |   |` 的三个空格改成两个——都是对原文的
+  // 无意义改写。只有当用户真的写了内容时才补列。
+  const currentVisible = span ? decodeTableCellSource(span.raw) : "";
+  if (nextText.trim() === currentVisible) {
+    return { from: rowRange.from, to: rowRange.from, insert: "" };
+  }
   if (!span) {
     // 该行比目标列短（GFM 允许省略尾随单元格）：在行尾补齐缺失列后写入。
     // 只追加新文本，已存在的单元格源码（含转义、空白、两端管道）一律不动。

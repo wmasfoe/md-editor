@@ -769,6 +769,24 @@ describe("table cell commit preserves untouched source (数据完整性)", () =>
     );
   });
 
+  it("省略尾格的短行：只点不改不补列，原文逐字不变", () => {
+    // 用户只点第二格、不输入就保存 ⇒ 不得凭空补出空格子。
+    const doc = "| A | B |\n| --- | --- |\n| a\\|b |\n\n末尾";
+    expect(commit(doc, { rowKind: "body", rowIndex: 0, colIndex: 1 }, "")).toBe(doc);
+  });
+
+  it("空白格的三格填充：不改字时原文逐字不变（不得归一为两格）", () => {
+    const doc = "| A | B |\n| --- | --- |\n| a\\|b |   |\n\n末尾";
+    expect(commit(doc, { rowKind: "body", rowIndex: 0, colIndex: 1 }, "")).toBe(doc);
+  });
+
+  it("空白格真正写入时才补内容，未修改单元格保持原写法", () => {
+    const doc = "| A | B |\n| --- | --- |\n| a\\|b |   |\n\n末尾";
+    expect(commit(doc, { rowKind: "body", rowIndex: 0, colIndex: 1 }, "2")).toBe(
+      "| A | B |\n| --- | --- |\n| a\\|b | 2 |\n\n末尾",
+    );
+  });
+
   it("短行补列时保留未修改源码，不重写已有单元格写法", () => {
     // GFM 允许省略尾随单元格；补齐只追加缺失的列。
     const doc = "| a | b | c |\n| --- | --- | --- |\n| 1 |";
