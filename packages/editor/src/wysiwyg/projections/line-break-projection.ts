@@ -14,7 +14,7 @@
 
 import { StateField, type EditorState, type Extension, type Range } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType, type DecorationSet } from "@codemirror/view";
-import { isLineBreakHtmlTag } from "@md-editor/shared";
+import { isLineBreakHtmlTag } from "@md-editor/shared/internals";
 import { continuationPrefixForText } from "../../markdown/line-break-prefix.ts";
 import type { MarkdownRangeRecord } from "@md-editor/plugin-sdk/syntax";
 import { markdownRangeIndexField, type MarkdownRangeIndex } from "../../markdown/range-index.ts";

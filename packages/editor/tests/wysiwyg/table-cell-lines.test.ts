@@ -9,7 +9,7 @@
  * - TSV 引号约定（格内换行/制表符/双引号不破坏矩形结构）。
  */
 import { describe, expect, it } from "vitest";
-import { isLineBreakHtmlTag, matchLineBreakHtmlTagPrefix } from "@md-editor/shared";
+import { isLineBreakHtmlTag, matchLineBreakHtmlTagPrefix } from "@md-editor/shared/internals";
 import {
   LINE_BREAK_SOURCE,
   normalizeCellLineBreaks,

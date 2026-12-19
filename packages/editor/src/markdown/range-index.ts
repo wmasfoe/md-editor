@@ -25,7 +25,7 @@ import {
   findFrontmatterSourceRange,
   type FrontmatterSourceRange,
 } from "@md-editor/markdown-fidelity";
-import { isLineBreakHtmlTag } from "@md-editor/shared";
+import { isLineBreakHtmlTag } from "@md-editor/shared/internals";
 import { getWysiwygDiagnostics } from "../diagnostics.ts";
 import type { MdxJsxElement } from "./mdx-parse.ts";
 import { LINE_BREAK_HTML_BLOCK_POLICY } from "./node-policy.ts";

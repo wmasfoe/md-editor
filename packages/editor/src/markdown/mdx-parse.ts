@@ -3,7 +3,7 @@ import type { mdxJsxFromMarkdown as MdxJsxFromMarkdownFn } from "mdast-util-mdx-
 import type { mdxMd as MdxMdFn } from "micromark-extension-mdx-md";
 import type { mdxJsx as MdxJsxMicromarkFn } from "micromark-extension-mdx-jsx";
 
-import { isLineBreakHtmlTag } from "@md-editor/shared";
+import { isLineBreakHtmlTag } from "@md-editor/shared/internals";
 import { getOptionalModule } from "../module-loader.ts";
 
 /**

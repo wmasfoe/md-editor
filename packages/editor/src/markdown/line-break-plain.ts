@@ -11,7 +11,7 @@
 
 import type { SyntaxNode } from "@lezer/common";
 import { parser as lezerMarkdownParser } from "@lezer/markdown";
-import { isLineBreakHtmlTag } from "@md-editor/shared";
+import { isLineBreakHtmlTag } from "@md-editor/shared/internals";
 import { M1_MARKDOWN_EXTENSIONS } from "./extensions.ts";
 import { continuationPrefixForText } from "./line-break-prefix.ts";
 

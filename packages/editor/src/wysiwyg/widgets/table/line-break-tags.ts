@@ -21,11 +21,11 @@
  *
  * ## 为什么不用正则量词
  *
- * 标签语法统一复用 `@md-editor/shared` 的 `matchLineBreakHtmlTagPrefix`，
+ * 标签语法统一复用 `@md-editor/shared/internals` 的 `matchLineBreakHtmlTagPrefix`，
  * 不在本模块重复维护属性/空白/自闭合判定。
  */
 
-import { matchLineBreakHtmlTagPrefix } from "@md-editor/shared";
+import { matchLineBreakHtmlTagPrefix } from "@md-editor/shared/internals";
 
 /** 行内换行标签在**新建**换行时写入的形式（已有标签保持原写法）。 */
 export const LINE_BREAK_SOURCE = "<br>";
