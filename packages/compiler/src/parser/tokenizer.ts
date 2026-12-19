@@ -12,6 +12,7 @@ import type {
 } from "../tokens/types.ts";
 import { defaultCalloutTitle } from "@md-editor/plugin-sdk/callout";
 import { decodeCharacterReferences } from "./character-references.ts";
+import { buildContinuationView } from "./continuation.ts";
 
 /**
  * Extracts first Heading 1 from Markdown as document title
@@ -450,6 +451,7 @@ function convertListItemTokens(
    */
   allocateSlug: (source: string) => string = createHeadingSlugAllocator(),
   allowLineBreakTagRepair = true,
+  restoreRaw: (raw: string) => string = (raw) => raw,
 ): StaticToken[] {
   const result: StaticToken[] = [];
 
@@ -504,7 +506,7 @@ function convertListItemTokens(
       }
     }
     // 5. 其他块级节点（如 paragraph, list, code, blockquote, table 等）走常规块转换
-    const blocks = convertBlockTokens([t], allocateSlug, allowLineBreakTagRepair);
+    const blocks = convertBlockTokens([t], allocateSlug, allowLineBreakTagRepair, restoreRaw);
     // 若当前列表项为紧凑模式且块仅为单个普通段落，将其展开为纯内联 token，防止在 <li> 中产生多余 <p> 标签引发换行和边距
     if (!loose && blocks.length === 1 && blocks[0].type === "paragraph") {
       const p = blocks[0];
@@ -532,6 +534,7 @@ function convertBlockTokens(
   tokens: Token[],
   allocateSlug: (source: string) => string = createHeadingSlugAllocator(),
   allowLineBreakTagRepair = true,
+  restoreRaw: (raw: string) => string = (raw) => raw,
 ): BlockToken[] {
   const result: BlockToken[] = [];
 
@@ -585,7 +588,7 @@ function convertBlockTokens(
 
           result.push({
             type: "callout",
-            raw: bq.raw,
+            raw: restoreRaw(bq.raw),
             calloutType: rawType,
             title,
             bodyText,
@@ -594,13 +597,14 @@ function convertBlockTokens(
         } else {
           result.push({
             type: "blockquote",
-            raw: bq.raw,
-            text: bq.text,
+            raw: restoreRaw(bq.raw),
+            text: restoreRaw(bq.text),
             tokens: bq.tokens
               ? convertBlockTokens(
                   bq.tokens,
                   allocateSlug,
                   allowLineBreakTagRepair && !hasLazyLineBreakTagLine(bq.raw),
+                  restoreRaw,
                 )
               : undefined,
           });
@@ -617,12 +621,12 @@ function convertBlockTokens(
         const title = dc.title || defaultCalloutTitle(dc.directiveType);
         result.push({
           type: "callout",
-          raw: dc.raw,
+          raw: restoreRaw(dc.raw),
           calloutType: dc.directiveType,
           title,
           bodyText: dc.body,
           tokens: dc.tokens
-            ? convertBlockTokens(dc.tokens, allocateSlug, allowLineBreakTagRepair)
+            ? convertBlockTokens(dc.tokens, allocateSlug, allowLineBreakTagRepair, restoreRaw)
             : undefined,
         });
         break;
@@ -662,18 +666,24 @@ function convertBlockTokens(
         const lst = t as Tokens.List;
         const items: ListItemToken[] = lst.items.map((item) => ({
           type: "list_item",
-          raw: item.raw,
+          raw: restoreRaw(item.raw),
           task: item.task,
           checked: item.checked,
           loose: item.loose,
-          text: item.text,
+          text: restoreRaw(item.text),
           tokens: item.tokens
-            ? convertListItemTokens(item.tokens, item.loose, allocateSlug, allowLineBreakTagRepair)
+            ? convertListItemTokens(
+                item.tokens,
+                item.loose,
+                allocateSlug,
+                allowLineBreakTagRepair,
+                restoreRaw,
+              )
             : undefined,
         }));
         result.push({
           type: "list",
-          raw: lst.raw,
+          raw: restoreRaw(lst.raw),
           ordered: lst.ordered,
           // marked 对有序列表把起始编号放在 `start`，无序列表则是空字符串。
           // 这里显式判类型而不是真值判断：`0` 是合法起始编号（CommonMark 示例 267）。
@@ -771,8 +781,14 @@ export function tokenizeMarkdown(markdown: string, options: TokenizeOptions = {}
     };
   }
 
-  const markedTokens = markedLexer.lexer(content);
-  const staticTokens = convertBlockTokens(markedTokens, createHeadingSlugAllocator());
+  const view = buildContinuationView(content);
+  const markedTokens = markedLexer.lexer(view.source);
+  const staticTokens = convertBlockTokens(
+    markedTokens,
+    createHeadingSlugAllocator(),
+    true,
+    view.restoreRaw,
+  );
 
   return {
     tokens: staticTokens,

@@ -533,3 +533,100 @@ describe("列表项内硬换行后独立 br 标签行（marked 拆成 text/parag
     expect(render("- 甲 \n  <br>")).toBe("<ul>\n<li>甲 <br />\n</li>\n</ul>\n");
   });
 });
+
+describe("容器内合法续行：仅补齐缺省的显式容器前缀", () => {
+  it.each([
+    [
+      "列表 + 惰性 <br> 行（反斜杠）",
+      "- 甲\\\n<br>乙",
+      "<ul>\n<li>甲<br />\n<br />\n乙</li>\n</ul>\n",
+    ],
+    [
+      "列表 + 惰性 <br> 行（两空格）",
+      "- 甲  \n<br>乙",
+      "<ul>\n<li>甲<br />\n<br />\n乙</li>\n</ul>\n",
+    ],
+    [
+      "带引号内 > 与大小写的标签",
+      '- 甲\\\n<br title="x > y">乙',
+      "<ul>\n<li>甲<br />\n<br />\n乙</li>\n</ul>\n",
+    ],
+    [
+      "双引用内列表",
+      "> > - 甲\\\n<br>乙",
+      "<blockquote>\n<blockquote>\n<ul>\n<li>甲<br />\n<br />\n乙</li>\n</ul>\n</blockquote>\n</blockquote>\n",
+    ],
+    [
+      "列表内引用",
+      "- > 甲\\\n<br>乙",
+      "<ul>\n<li><blockquote>\n<p>甲<br />\n<br />\n乙</p>\n</blockquote>\n</li>\n</ul>\n",
+    ],
+  ])("%s", (_name, markdown, expected) => {
+    expect(render(markdown)).toBe(expected);
+  });
+
+  it("引用 + 列表的合法续行保留在同一项（含多行与部分前缀）", () => {
+    expect(render("> - 甲  \n乙")).toBe(
+      "<blockquote>\n<ul>\n<li>甲<br />\n乙</li>\n</ul>\n</blockquote>\n",
+    );
+    expect(render("> - 甲\\\n乙\\\n>   丙")).toBe(
+      "<blockquote>\n<ul>\n<li>甲<br />\n乙<br />\n丙</li>\n</ul>\n</blockquote>\n",
+    );
+    expect(render("> > - 甲\\\n乙\\\n> >   丙")).toBe(
+      "<blockquote>\n<blockquote>\n<ul>\n<li>甲<br />\n乙<br />\n丙</li>\n</ul>\n</blockquote>\n</blockquote>\n",
+    );
+    expect(render("> - 甲  \n> <br>乙")).toBe(
+      "<blockquote>\n<ul>\n<li>甲<br />\n<br />\n乙</li>\n</ul>\n</blockquote>\n",
+    );
+    expect(render("> 10. 甲\\\n乙\\\n>     丙")).toBe(
+      '<blockquote>\n<ol start="10">\n<li>甲<br />\n乙<br />\n丙</li>\n</ol>\n</blockquote>\n',
+    );
+    expect(render("> - [x] 甲  \n乙  \n>   丙")).toContain("甲<br />\n乙<br />\n丙</li>");
+  });
+
+  it("仅首行是硬换行的连续行同样留在原列表项内", () => {
+    for (const markdown of ["> - 头甲\\\n乙\n>   丙", "> - 头甲  \n乙\n>   丙"]) {
+      expect(render(markdown)).toBe(
+        "<blockquote>\n<ul>\n<li>头甲<br />\n乙\n丙</li>\n</ul>\n</blockquote>\n",
+      );
+    }
+  });
+
+  it("保留真实 raw / text：容器与项文本还原为原始片段", () => {
+    const list = compileToTokens("- 甲  \n<br>乙").tokens[0] as {
+      type: string;
+      raw: string;
+      items: { raw: string; text: string }[];
+    };
+    expect(list).toMatchObject({ type: "list", raw: "- 甲  \n<br>乙" });
+    expect(list.items[0]).toMatchObject({ raw: "- 甲  \n<br>乙", text: "甲  \n<br>乙" });
+
+    expect(compileToTokens("> - 甲  \n乙").tokens[0]).toMatchObject({
+      type: "blockquote",
+      raw: "> - 甲  \n乙",
+      text: "- 甲  \n乙",
+    });
+
+    const nested = compileToTokens("- 父\n  - 甲  \n<br>乙").tokens[0] as {
+      raw: string;
+      items: { text: string }[];
+    };
+    expect(nested.raw).toBe("- 父\n  - 甲  \n<br>乙");
+    expect(nested.items[0]?.text).toBe("父\n- 甲  \n<br>乙");
+  });
+
+  it("围栏/HTML 块内不补前缀；标题与空行等非法续行保持原义", () => {
+    expect(render("> - 甲  \n>   ```\n>   代码\\\n>   乙\n>   ```")).toContain(
+      "</span>\n乙</code></pre>",
+    );
+    expect(render("> - 甲  \n>   <div>\n>   代码\\\n>   乙\n>   </div>")).toContain(
+      "<div>\n代码\\\n乙\n</div>",
+    );
+    expect(render("> - 甲\\\n# 标题")).toBe(
+      '<blockquote>\n<ul>\n<li>甲\\</li>\n</ul>\n</blockquote>\n<h1 id="标题" data-heading-text="标题">标题</h1>\n',
+    );
+    expect(render("> - 甲\\\n\n乙")).toBe(
+      "<blockquote>\n<ul>\n<li>甲\\</li>\n</ul>\n</blockquote>\n<p>乙</p>\n",
+    );
+  });
+});
