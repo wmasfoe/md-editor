@@ -21,7 +21,7 @@ import {
 import type { SyntaxNode } from "@lezer/common";
 import { parser as lezerMarkdownParser } from "@lezer/markdown";
 import { M1_MARKDOWN_EXTENSIONS } from "../../markdown/extensions.ts";
-import { continuationPrefixForText } from "../../markdown/line-break-prefix.ts";
+import { hardBreakContinuationLengths } from "../../markdown/line-break-continuation.ts";
 import { markdownRangeIndexField, type MarkdownRangeIndex } from "../../markdown/range-index.ts";
 import { editorModeField } from "../../mode.ts";
 import type { MarkdownRangeRecord } from "@md-editor/plugin-sdk/syntax";
@@ -143,29 +143,16 @@ function clampPosition(position: number, length: number): number {
   return Math.max(0, Math.min(position, length));
 }
 
-/** 新文档中换行后下一行的必续前缀长度（引用 `>` / 列表缩进等），用于清理暴露的多余前缀。 */
+/** 新文档中换行后下一行的容器前缀 + ASCII 续行空白结束位置，用于清理暴露的多余前缀。 */
 function continuationPrefixEnd(newDoc: EditorState["doc"], newFrom: number, newTo: number): number {
-  if (newTo === newDoc.length) {
-    return newTo;
-  }
   const nextLine = newDoc.lineAt(newTo);
   if (nextLine.from !== newTo) {
     return newTo;
   }
-  const required = continuationPrefixForText(newDoc.lineAt(newFrom).text);
-  if (required.length === 0) {
-    return newTo;
-  }
-  const text = newDoc.sliceString(nextLine.from, nextLine.to);
-  let matched = 0;
-  while (
-    matched < required.length &&
-    matched < text.length &&
-    text[matched] === required[matched]
-  ) {
-    matched += 1;
-  }
-  return newTo + matched;
+  const breakLine = newDoc.lineAt(newFrom);
+  return (
+    nextLine.from + hardBreakContinuationLengths(breakLine.text, nextLine.text).continuationLength
+  );
 }
 
 function paragraphReplacedLowerLine(

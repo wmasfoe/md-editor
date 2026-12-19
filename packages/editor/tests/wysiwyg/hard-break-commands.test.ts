@@ -398,6 +398,30 @@ describe("hard break editing semantics", () => {
     expect(runUndo(dropUpper.state()).doc.toString()).toBe("甲  \n乙");
   });
 
+  it("trims continuation ASCII whitespace when deleting lower content turns a break into <br>", () => {
+    const slash = createHarness(createState("甲\\\n     乙", EditorSelection.range(8, 9)));
+    slash.view.dispatch(
+      slash.view.state.update({
+        changes: { from: 8, to: 9, insert: "" },
+        selection: EditorSelection.cursor(8),
+        userEvent: "delete",
+      }),
+    );
+    expect(slash.state().doc.toString()).toBe("甲<br>");
+    expect(runUndo(slash.state()).doc.toString()).toBe("甲\\\n     乙");
+
+    const spaces = createHarness(createState("甲  \n     乙", EditorSelection.range(9, 10)));
+    spaces.view.dispatch(
+      spaces.view.state.update({
+        changes: { from: 9, to: 10, insert: "" },
+        selection: EditorSelection.cursor(9),
+        userEvent: "delete",
+      }),
+    );
+    expect(spaces.state().doc.toString()).toBe("甲<br>");
+    expect(runUndo(spaces.state()).doc.toString()).toBe("甲  \n     乙");
+  });
+
   it("keeps typed block syntax and turns paragraph Enter on an existing hard break into a paragraph", () => {
     const typedSlash = createHarness(createState("甲\\\n乙", EditorSelection.cursor(3)));
     typedSlash.view.dispatch(
