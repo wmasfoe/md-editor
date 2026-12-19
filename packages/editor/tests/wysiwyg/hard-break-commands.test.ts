@@ -774,6 +774,55 @@ describe("hard break editing semantics", () => {
     ).toEqual({ handled: false, doc: "头尾" });
   });
 
+  it("converts empty-selection linewise copy/cut and preserves linewise paste drop points", () => {
+    const copyLine = (doc: string, cursor: number) => {
+      const harness = createHarness(createState(doc, EditorSelection.cursor(cursor)));
+      const clipboard = fakeClipboard();
+      expect(handleCopyOrCut(copyEvent("copy", clipboard), harness.view)).toBe(true);
+      return clipboard;
+    };
+    const pasteAt = (doc: string, from: number, to: number, clipboard: FakeClipboard) => {
+      const harness = createHarness(createState(doc, EditorSelection.range(from, to)));
+      expect(handleHardBreakPaste(copyEvent("paste", clipboard), harness.view)).toBe(true);
+      return harness;
+    };
+
+    const slashLine = copyLine("甲\\\n乙\n\n后文", 1);
+    expect(slashLine.getData("text/plain")).toBe("甲");
+    expect(JSON.parse(slashLine.getData(HARD_BREAK_CLIPBOARD_MIME))).toMatchObject({
+      v: 1,
+      markdown: "甲\\",
+      linewise: true,
+    });
+    const pastedLine = pasteAt("头\n尾", 2, 2, slashLine);
+    expect(pastedLine.state().doc.toString()).toBe("头\n甲\n尾");
+    expect(pastedLine.state().selection.main.head).toBe(4);
+
+    const spacesLine = copyLine("甲  \n乙\n\n后文", 1);
+    expect(spacesLine.getData("text/plain")).toBe("甲");
+    expect(pasteAt("头\n尾", 0, 0, spacesLine).state().doc.toString()).toBe("甲\n头\n尾");
+
+    const tagLine = copyLine("甲<br>\n乙\n\n后文", 1);
+    expect(tagLine.getData("text/plain")).toBe("甲");
+    expect(pasteAt("头\n尾", 2, 2, tagLine).state().doc.toString()).toBe("头\n甲\n尾");
+
+    const inlineTagLine = copyLine("甲<br>乙\n\n后文", 1);
+    expect(inlineTagLine.getData("text/plain")).toBe("甲\n乙");
+    expect(pasteAt("头\n尾", 2, 2, inlineTagLine).state().doc.toString()).toBe("头\n甲\n乙\n尾");
+
+    const plainLine = createHarness(createState("甲乙\n后文", EditorSelection.cursor(1)));
+    const plainClipboard = fakeClipboard();
+    expect(handleCopyOrCut(copyEvent("copy", plainClipboard), plainLine.view)).toBe(false);
+    expect(plainClipboard.entries()).toEqual({});
+
+    const cutHarness = createHarness(createState("甲\\\n乙\n\n后文", EditorSelection.cursor(1)));
+    const cutClipboard = fakeClipboard();
+    expect(handleCopyOrCut(copyEvent("cut", cutClipboard), cutHarness.view)).toBe(true);
+    expect(cutClipboard.getData("text/plain")).toBe("甲");
+    expect(cutHarness.state().doc.toString()).toBe("乙\n\n后文");
+    expect(runUndo(cutHarness.state()).doc.toString()).toBe("甲\\\n乙\n\n后文");
+  });
+
   it("plain copy, cut undo, source mode and mismatched private payload behave safely", () => {
     const plainState = createHarness(createState("甲\n乙", EditorSelection.range(0, 3)));
     const plainClipboard = fakeClipboard();

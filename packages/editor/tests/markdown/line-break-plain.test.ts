@@ -4,6 +4,7 @@ import {
   markdownFragmentHardBreaksSurvive,
   markdownHardBreakFragmentPlainText,
   markdownHardBreakPlainText,
+  markdownLinewiseHardBreakPlainText,
   portableMarkdownFragment,
 } from "../../src/markdown/line-break-plain.ts";
 
@@ -72,6 +73,17 @@ describe("hard break plain text conversion", () => {
     expect(markdownHardBreakFragmentPlainText("甲  \n  乙")).toBe("甲\n乙");
     expect(markdownHardBreakFragmentPlainText("甲\\\n   乙")).toBe("甲\n乙");
     expect(markdownHardBreakFragmentPlainText("甲\\\n乙")).toBe("甲\n乙");
+  });
+
+  it("converts linewise copies without adding a terminating LF", () => {
+    expect(markdownLinewiseHardBreakPlainText("甲\\")).toBe("甲");
+    expect(markdownLinewiseHardBreakPlainText("甲  ")).toBe("甲");
+    expect(markdownLinewiseHardBreakPlainText("甲    ")).toBe("甲");
+    expect(markdownLinewiseHardBreakPlainText("甲<br>")).toBe("甲");
+    expect(markdownLinewiseHardBreakPlainText("甲<BR />乙")).toBe("甲\n乙");
+    expect(markdownLinewiseHardBreakPlainText("> 甲\\")).toBe("> 甲");
+    expect(markdownLinewiseHardBreakPlainText("- 甲  ")).toBe("- 甲");
+    expect(markdownLinewiseHardBreakPlainText("甲\\\\")).toBe("甲\\\\");
   });
 
   it("builds portable fragments and validates destination hard breaks", () => {

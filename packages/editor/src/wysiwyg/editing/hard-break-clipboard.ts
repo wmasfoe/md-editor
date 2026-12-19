@@ -24,12 +24,16 @@ import {
   markdownFragmentHardBreaksSurvive,
   markdownHardBreakFragmentPlainText,
   markdownHardBreakPlainText,
+  markdownLinewiseHardBreakPlainText,
   portableMarkdownFragment,
 } from "../../markdown/line-break-plain.ts";
 import { markdownRangeIndexField } from "../../markdown/range-index.ts";
 import { editorModeField } from "../../mode.ts";
 import { authorizeWysiwygProtectedChange } from "../state/change-authorization.ts";
-import { hardBreakPlainText } from "../projections/line-break-projection.ts";
+import {
+  hardBreakPlainText,
+  lineBreakProjectionField,
+} from "../projections/line-break-projection.ts";
 
 export const HARD_BREAK_CLIPBOARD_MIME = "application/x-inkpoint-markdown-selection";
 const PAYLOAD_VERSION = 1;
@@ -50,6 +54,7 @@ interface CopyPlan {
 interface ParsedPayload {
   readonly markdown: string;
   readonly sourcePrefixes: readonly string[] | null;
+  readonly linewise: boolean;
 }
 
 function isWysiwyg(state: EditorState): boolean {
@@ -108,6 +113,24 @@ function collectCopySourcePrefixes(
   return validateHardBreakFragmentPrefixes(markdown, prefixes) ? prefixes : undefined;
 }
 
+/** 空选区整行纯文本：覆盖行尾硬换行/标签跨到下一行续行前缀的 plain 替换，再去掉行终止符。 */
+function linewisePlainText(
+  state: EditorState,
+  line: { readonly from: number; readonly to: number },
+): string {
+  const doc = state.doc;
+  const lineEnd = line.to < doc.length ? line.to + 1 : line.to;
+  let end = lineEnd;
+  const replacements = state.field(lineBreakProjectionField, false)?.plainReplacements ?? [];
+  for (const replacement of replacements) {
+    if (replacement.from >= line.from && replacement.from < lineEnd && replacement.to > end) {
+      end = replacement.to;
+    }
+  }
+  const plain = hardBreakPlainText(state, line.from, Math.min(end, doc.length));
+  return plain.endsWith(state.lineBreak) ? plain.slice(0, -state.lineBreak.length) : plain;
+}
+
 function buildCopyPlan(
   state: EditorState,
   plainParts: readonly string[],
@@ -150,18 +173,23 @@ function buildCopyPlanFromSelection(state: EditorState): CopyPlan | null {
       continue;
     }
     lastLine = line.number;
-    plainParts.push(hardBreakPlainText(state, line.from, line.to));
+    plainParts.push(linewisePlainText(state, line));
     markdownParts.push(state.sliceDoc(line.from, line.to));
     ranges.push({ from: line.from, to: Math.min(doc.length, line.to + 1) });
   }
   return buildCopyPlan(state, plainParts, markdownParts, ranges, true);
 }
 
-function buildPayload(markdown: string, sourcePrefixes: readonly string[] | undefined): string {
+function buildPayload(
+  markdown: string,
+  sourcePrefixes: readonly string[] | undefined,
+  linewise: boolean,
+): string {
   return JSON.stringify({
     v: PAYLOAD_VERSION,
     markdown,
     ...(sourcePrefixes ? { sourcePrefixes } : {}),
+    ...(linewise ? { linewise: true } : {}),
   });
 }
 
@@ -187,9 +215,18 @@ function parsePayload(raw: string): ParsedPayload | null {
         }
         sourcePrefixes = value;
       }
+      let linewise = false;
+      if (Object.hasOwn(parsed, "linewise")) {
+        const value = (parsed as { linewise?: unknown }).linewise;
+        if (typeof value !== "boolean") {
+          return null;
+        }
+        linewise = value;
+      }
       return {
         markdown: (parsed as { markdown: string }).markdown,
         sourcePrefixes,
+        linewise,
       };
     }
   } catch {
@@ -218,19 +255,22 @@ export function handleCopyOrCut(event: ClipboardEvent, view: EditorView): boolea
   if (plan.plain === plan.markdown) {
     return false;
   }
-  // 行模式下若自有载荷无法通过语义校验（例如行尾孤立标记），交回原生路径。
-  if (plan.linewise && markdownHardBreakPlainText(plan.markdown) !== plan.plain) {
+  // 行模式下若自有载荷无法通过行尾语义校验，交回原生路径。
+  if (plan.linewise && markdownLinewiseHardBreakPlainText(plan.markdown) !== plan.plain) {
     return false;
   }
   data.clearData();
   data.setData("text/plain", plan.plain);
-  data.setData(HARD_BREAK_CLIPBOARD_MIME, buildPayload(plan.markdown, plan.sourcePrefixes));
+  data.setData(
+    HARD_BREAK_CLIPBOARD_MIME,
+    buildPayload(plan.markdown, plan.linewise ? undefined : plan.sourcePrefixes, plan.linewise),
+  );
   if (event.type === "cut") {
     view.dispatch({
       changes: plan.ranges,
       scrollIntoView: true,
       userEvent: "delete.cut",
-      annotations: [authorizeWysiwygProtectedChange.of(true)],
+      ...(plan.linewise ? {} : { annotations: [authorizeWysiwygProtectedChange.of(true)] }),
     });
   }
   return true;
@@ -331,11 +371,15 @@ export function handleHardBreakPaste(event: ClipboardEvent, view: EditorView): b
   if (!payload || payload.markdown.length === 0) {
     return false;
   }
-  const { markdown, sourcePrefixes } = payload;
+  const { markdown, sourcePrefixes, linewise } = payload;
   // 自有载荷必须与随附的纯文本语义完全吻合（拒绝过期/拼凑/伪造的载荷）。
   // 选区片段可能缺少外层引用/列表前缀，用片段模式兜底再校验一次。
   const plain = data.getData("text/plain");
-  if (
+  if (linewise) {
+    if (markdownLinewiseHardBreakPlainText(markdown) !== plain) {
+      return false;
+    }
+  } else if (
     markdownHardBreakPlainText(markdown) !== plain &&
     markdownHardBreakFragmentPlainText(markdown) !== plain
   ) {
@@ -346,6 +390,47 @@ export function handleHardBreakPaste(event: ClipboardEvent, view: EditorView): b
   }
   if (!isEditablePasteContext(state)) {
     return false;
+  }
+  if (linewise) {
+    if (state.selection.ranges.some((range) => !range.empty)) {
+      const replaced = state.changeByRange((range) => ({
+        changes: { from: range.from, to: range.to, insert: plain },
+        range: EditorSelection.cursor(range.from + plain.length),
+      }));
+      view.dispatch(
+        state.update({
+          changes: replaced.changes,
+          selection: replaced.selection,
+          scrollIntoView: true,
+          userEvent: "input.paste",
+          annotations: [Transaction.addToHistory.of(true)],
+        }),
+      );
+      return true;
+    }
+    let lastLine = -1;
+    const linewiseChanges = state.changeByRange((range) => {
+      const line = state.doc.lineAt(range.from);
+      if (line.from === lastLine) {
+        return { range };
+      }
+      lastLine = line.from;
+      const insert = `${plain}${state.lineBreak}`;
+      return {
+        changes: { from: line.from, insert },
+        range: EditorSelection.cursor(line.from + insert.length, -1),
+      };
+    });
+    view.dispatch(
+      state.update({
+        changes: linewiseChanges.changes,
+        selection: linewiseChanges.selection,
+        scrollIntoView: true,
+        userEvent: "input.paste",
+        annotations: [Transaction.addToHistory.of(true)],
+      }),
+    );
+    return true;
   }
   let failed = false;
   const changes = state.changeByRange((range) => {

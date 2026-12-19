@@ -367,6 +367,16 @@ function remapFragmentTagPlan(
   return { from: plan.from, to: Math.max(plan.to, line.to + 1 + extra), insert: "\n" };
 }
 
+/** 行模式选区（无终止 LF）的 Markdown 纯文本：解析时补一个虚拟后续行以识别行尾标记。 */
+export function markdownLinewiseHardBreakPlainText(markdown: string): string {
+  if (markdown.length === 0) {
+    return "";
+  }
+  const suffix = "\nX";
+  const converted = markdownHardBreakPlainText(`${markdown}${suffix}`);
+  return converted.endsWith(suffix) ? converted.slice(0, -suffix.length) : converted;
+}
+
 /** 将一段 Markdown 源码中的硬换行转换为纯文本实际换行；其余源码逐字保留。 */
 export function markdownHardBreakPlainText(source: string): string {
   return buildPlainText(source, false);
