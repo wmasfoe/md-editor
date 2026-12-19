@@ -221,3 +221,118 @@ export function markdownHardBreakPlainText(source: string): string {
 export function markdownHardBreakFragmentPlainText(source: string): string {
   return buildPlainText(source, true);
 }
+
+interface FragmentHardBreak {
+  readonly from: number;
+  readonly markerLength: number;
+  readonly continuationPrefixLength: number;
+}
+
+/** 片段模式：把选区可能缺少外层容器前缀的源文本也识别出硬换行结构。 */
+function collectFragmentHardBreaks(source: string): readonly FragmentHardBreak[] {
+  if (source.length === 0) {
+    return [];
+  }
+  const parseSource = source.replace(/^[ \t]*(?:>[ \t]?)+/gmu, (prefix) =>
+    " ".repeat(prefix.length),
+  );
+  const out: FragmentHardBreak[] = [];
+  const visit = (node: SyntaxNode): void => {
+    if (node.name === "HardBreak") {
+      out.push({
+        from: node.from,
+        markerLength: node.to - node.from,
+        continuationPrefixLength: matchedFragmentContinuationPrefixLength(source, node.to),
+      });
+      return;
+    }
+    for (let child = node.firstChild; child; child = child.nextSibling) {
+      visit(child);
+    }
+  };
+  visit(plainTextParser.parse(parseSource).topNode);
+  return out;
+}
+
+/**
+ * 片段的可移植 Markdown：只去掉语义硬换行后被选中的结构续行前缀，
+ * 保留标记写法（反斜杠 / 两空格 / 四空格）与其余原文。
+ */
+export function portableMarkdownFragment(source: string): string {
+  const breaks = collectFragmentHardBreaks(source);
+  if (breaks.length === 0) {
+    return source;
+  }
+  let out = "";
+  let position = 0;
+  for (const item of breaks) {
+    const prefixStart = item.from + item.markerLength;
+    const prefixEnd = prefixStart + item.continuationPrefixLength;
+    if (prefixStart < position || prefixEnd > source.length) {
+      continue;
+    }
+    out += source.slice(position, prefixStart);
+    position = prefixEnd;
+  }
+  out += source.slice(position);
+  return out;
+}
+
+/** 片段的受控 `<br>` 版：语义硬换行整体换成行内换行标签（单物理行，最安全）。 */
+export function inlineBrMarkdownFragment(source: string): string {
+  const breaks = collectFragmentHardBreaks(source);
+  if (breaks.length === 0) {
+    return source;
+  }
+  let out = "";
+  let position = 0;
+  for (const item of breaks) {
+    const end = item.from + item.markerLength + item.continuationPrefixLength;
+    if (item.from < position || end > source.length) {
+      continue;
+    }
+    out += source.slice(position, item.from);
+    out += "<br>";
+    position = end;
+  }
+  out += source.slice(position);
+  return out;
+}
+
+function findHardBreakNode(node: SyntaxNode, from: number, to: number): SyntaxNode | null {
+  if (node.name === "HardBreak" && node.from === from && node.to === to) {
+    return node;
+  }
+  for (let child = node.firstChild; child; child = child.nextSibling) {
+    const found = findHardBreakNode(child, from, to);
+    if (found) {
+      return found;
+    }
+  }
+  return null;
+}
+
+/**
+ * 粘贴目标候选文档里，片段的每个语义硬换行是否仍是真实硬换行（同一父块内、后有正文）。
+ * 片段没有硬换行（纯文本/行内 `<br>`）时返回 true。
+ */
+export function markdownFragmentHardBreaksSurvive(
+  candidateDocument: string,
+  insertFrom: number,
+  fragment: string,
+): boolean {
+  const breaks = collectFragmentHardBreaks(fragment);
+  if (breaks.length === 0) {
+    return true;
+  }
+  const tree = plainTextParser.parse(candidateDocument);
+  for (const item of breaks) {
+    const expectedFrom = insertFrom + item.from;
+    const expectedTo = expectedFrom + item.markerLength;
+    const node = findHardBreakNode(tree.topNode, expectedFrom, expectedTo);
+    if (!node?.parent || node.parent.to < expectedTo + 1) {
+      return false;
+    }
+  }
+  return true;
+}

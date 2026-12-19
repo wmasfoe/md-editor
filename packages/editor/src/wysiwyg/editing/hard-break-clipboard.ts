@@ -13,8 +13,11 @@
 import { EditorSelection, Transaction, type EditorState, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import {
+  inlineBrMarkdownFragment,
+  markdownFragmentHardBreaksSurvive,
   markdownHardBreakFragmentPlainText,
   markdownHardBreakPlainText,
+  portableMarkdownFragment,
 } from "../../markdown/line-break-plain.ts";
 import { markdownRangeIndexField } from "../../markdown/range-index.ts";
 import { editorModeField } from "../../mode.ts";
@@ -181,6 +184,51 @@ function isEditablePasteContext(state: EditorState): boolean {
   );
 }
 
+/**
+ * 在粘贴目标上下文中挑选可移植的 Markdown：
+ * 1. 原文在目标结构里仍能保持真实换行且纯文本一致 → 保留原文（同结构原位贴回、整块复制）；
+ * 2. 否则去掉片段携带的容器续行前缀（保留原标记写法）；
+ * 3. 仍不安全/有歧义（如标题、容器边界、触发块语法）→ 受控 `<br>` 保障同一段。
+ */
+function choosePasteMarkdown(
+  state: EditorState,
+  range: { readonly from: number; readonly to: number },
+  markdown: string,
+  plain: string,
+): string | null {
+  const doc = state.doc;
+  const prefixText = doc.sliceString(0, range.from);
+  const suffixText = doc.sliceString(range.to);
+  const expectedPlain =
+    markdownHardBreakPlainText(prefixText) + plain + markdownHardBreakPlainText(suffixText);
+  const matchesPlain = (fragment: string): boolean =>
+    markdownHardBreakFragmentPlainText(fragment) === plain ||
+    markdownHardBreakPlainText(fragment) === plain;
+  const validInDestination = (fragment: string): boolean => {
+    const candidate = prefixText + fragment + suffixText;
+    return (
+      markdownHardBreakPlainText(candidate) === expectedPlain &&
+      markdownFragmentHardBreaksSurvive(candidate, range.from, fragment)
+    );
+  };
+  const candidates = [
+    markdown,
+    portableMarkdownFragment(markdown),
+    inlineBrMarkdownFragment(markdown),
+  ];
+  const seen = new Set<string>();
+  for (const candidate of candidates) {
+    if (seen.has(candidate)) {
+      continue;
+    }
+    seen.add(candidate);
+    if (matchesPlain(candidate) && validInDestination(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
 function handleHardBreakPaste(event: ClipboardEvent, view: EditorView): boolean {
   const state = view.state;
   if (view.composing || !isWysiwyg(state) || state.readOnly || eventTargetsTable(event)) {
@@ -210,10 +258,21 @@ function handleHardBreakPaste(event: ClipboardEvent, view: EditorView): boolean 
   if (!isEditablePasteContext(state)) {
     return false;
   }
-  const changes = state.changeByRange((range) => ({
-    changes: { from: range.from, to: range.to, insert: markdown },
-    range: EditorSelection.cursor(range.from + markdown.length),
-  }));
+  let failed = false;
+  const changes = state.changeByRange((range) => {
+    const adapted = choosePasteMarkdown(state, range, markdown, plain);
+    if (adapted === null) {
+      failed = true;
+      return { range };
+    }
+    return {
+      changes: { from: range.from, to: range.to, insert: adapted },
+      range: EditorSelection.cursor(range.from + adapted.length),
+    };
+  });
+  if (failed) {
+    return false;
+  }
   view.dispatch(
     state.update({
       changes: changes.changes,
