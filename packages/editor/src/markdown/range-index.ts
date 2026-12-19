@@ -521,7 +521,10 @@ function visitParserNode(
         );
         if (
           policy.renderPolicy === "deferred-raw" ||
-          policy.renderPolicy === "raw-fallback" ||
+          // 引用式链接的文字是**行内内容**：它的 HTMLTag / HardBreak 子节点必须继续被访问，
+          // 否则 `[甲<br>乙][id]` 里的合法标签拿不到记录、投影与删除都不生效。
+          // 其它 raw-fallback（真正的原子块）仍然截断。
+          (policy.renderPolicy === "raw-fallback" && policy.kind !== "reference-link") ||
           policy.renderPolicy === "html-widget" ||
           // Tables claim a structured record but their cell content must not
           // be promoted to inline atom records. The same parse boundary

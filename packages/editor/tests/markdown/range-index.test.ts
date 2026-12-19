@@ -64,6 +64,34 @@ function comparable(index: MarkdownRangeIndex) {
 }
 
 describe("Markdown parser range index", () => {
+  it("keeps inline atoms inside reference-link text without touching definitions", () => {
+    // 引用式链接的文字是行内内容：其中的合法 <br> / 反斜杠 / 双空格必须有真实子记录，
+    // 否则投影与删除都不生效。定义本身与目的地保持字面，不产生行内记录。
+    for (const doc of [
+      "[甲<br>乙][id]\n\n[id]: ./xy",
+      "[甲<br>乙][]\n\n[甲<br>乙]: ./xy",
+      "[甲<br>乙]\n\n[甲<br>乙]: ./xy",
+      "[甲<br>乙][id]\n\n[id]: ./a<br>b",
+    ]) {
+      const { index } = createIndexHarness(doc);
+      const tags = index.records.filter((record) => record.nodeName === "HTMLTag");
+      expect(tags).toHaveLength(1);
+      expect(tags[0]).toMatchObject({ fullRange: { from: 2, to: 6 } });
+      // 定义记录保持原样：目的地里的 `<br>` 不得被当成行内标签（上面已断言只有 1 条 HTMLTag）。
+      const definition = index.records.find((record) => record.kind === "reference-definition");
+      expect(definition).toBeDefined();
+      const definitionText = doc.slice(definition!.fullRange.from, definition!.fullRange.to);
+      expect(definitionText.startsWith("[")).toBe(true);
+      expect(definitionText).toContain("]: ");
+    }
+
+    // 硬换行标记同样进入文字区间。
+    for (const doc of ["[甲\\\n乙][id]\n\n[id]: ./xy", "[甲  \n乙][id]\n\n[id]: ./xy"]) {
+      const { index } = createIndexHarness(doc);
+      expect(index.records.some((record) => record.nodeName === "HardBreak")).toBe(true);
+    }
+  });
+
   it("builds exact nested inline, link, image, heading, list, and atom segments", () => {
     const fixture = getM1MarkdownFixture("combined-m1-document");
     const { index } = createIndexHarness(fixture.markdown);
