@@ -152,6 +152,7 @@ export const WYSIWYG_DOMAIN_MEMBERS = {
     "code-block-projection.ts",
     "link-projection.ts",
     "inline-heading.ts",
+    "line-break-projection.ts",
   ],
   editing: [
     "table-editing.ts",
