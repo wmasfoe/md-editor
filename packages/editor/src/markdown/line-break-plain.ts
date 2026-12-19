@@ -13,6 +13,7 @@ import type { SyntaxNode } from "@lezer/common";
 import { parser as lezerMarkdownParser } from "@lezer/markdown";
 import { isLineBreakHtmlTag } from "@md-editor/shared";
 import { M1_MARKDOWN_EXTENSIONS } from "./extensions.ts";
+import { continuationPrefixForText } from "./line-break-prefix.ts";
 
 const plainTextParser = lezerMarkdownParser.configure(M1_MARKDOWN_EXTENSIONS);
 
@@ -43,6 +44,18 @@ function lineAt(lineStarts: readonly number[], sourceLength: number, position: n
   return { from, to: next === undefined ? sourceLength : next - 1 };
 }
 
+function matchedContinuationLength(source: string, required: string, start: number): number {
+  let matched = 0;
+  while (
+    matched < required.length &&
+    start + matched < source.length &&
+    source[start + matched] === required[matched]
+  ) {
+    matched += 1;
+  }
+  return matched;
+}
+
 function planTagReplacement(
   source: string,
   lineStarts: readonly number[],
@@ -55,6 +68,8 @@ function planTagReplacement(
   }
   const before = source.slice(line.from, tagFrom);
   const after = source.slice(tagTo, line.to);
+  const lineText = source.slice(line.from, line.to);
+  const required = continuationPrefixForText(lineText);
   const atLineStart = before.trim().length === 0;
   const atLineEnd = after.trim().length === 0;
   const hasPreviousLine = line.from > 0;
@@ -64,9 +79,17 @@ function planTagReplacement(
       if (!hasNextLine) {
         return { from: tagFrom, to: tagTo, insert: "\n" };
       }
-      return { from: tagFrom, to: tagTo, insert: "" };
+      const nextStart = line.to + 1;
+      const matched = matchedContinuationLength(source, required, nextStart);
+      return { from: tagFrom, to: nextStart + matched, insert: "\n" };
     }
-    return { from: line.from - 1, to: tagTo, insert: "" };
+    const nextStart = line.to + 1;
+    const matched = hasNextLine ? matchedContinuationLength(source, required, nextStart) : 0;
+    return {
+      from: line.from - 1,
+      to: hasNextLine ? nextStart + matched : tagTo,
+      insert: hasNextLine ? "\n" : "",
+    };
   }
   if (atLineStart && hasPreviousLine) {
     return { from: tagFrom, to: tagTo, insert: "" };
@@ -75,15 +98,22 @@ function planTagReplacement(
     if (!hasNextLine) {
       return { from: tagFrom, to: tagTo, insert: "\n" };
     }
-    return { from: tagFrom, to: tagTo, insert: "" };
+    const nextStart = line.to + 1;
+    const matched = matchedContinuationLength(source, required, nextStart);
+    return { from: tagFrom, to: nextStart + matched, insert: "\n" };
   }
   return { from: tagFrom, to: tagTo, insert: "\n" };
 }
 
-/**
- * 将一段 Markdown 源码中的硬换行转换为纯文本实际换行；其余源码逐字保留。
- */
-export function markdownHardBreakPlainText(source: string): string {
+function matchedFragmentContinuationPrefixLength(source: string, start: number): number {
+  const rest = source.slice(start);
+  const lineEnd = rest.indexOf("\n");
+  const lineText = lineEnd === -1 ? rest : rest.slice(0, lineEnd);
+  const match = /^[ \t]*(?:>[ \t]?)*[ \t]*/u.exec(lineText);
+  return match?.[0].length ?? 0;
+}
+
+function buildPlainText(source: string, fragmentMode: boolean): string {
   if (source.length === 0) {
     return source;
   }
@@ -93,21 +123,38 @@ export function markdownHardBreakPlainText(source: string): string {
       lineStarts.push(index + 1);
     }
   }
+  // 片段模式：选区可能缺少外层引用/列表前缀，先把行首引用标记等长替换为空格再解析，
+  // 让「甲\n> 乙」这类选区片段也能形成可识别的硬换行（位置长度不变）。
+  const parseSource = fragmentMode
+    ? source.replace(/^[ \t]*(?:>[ \t]?)+/gmu, (prefix) => " ".repeat(prefix.length))
+    : source;
   const replacements: PlainReplacement[] = [];
   const visit = (node: SyntaxNode): void => {
     if (node.name === "HardBreak") {
       if (node.from < node.to) {
-        replacements.push({ from: node.from, to: node.to, insert: "\n" });
+        const matched = fragmentMode
+          ? matchedFragmentContinuationPrefixLength(source, node.to)
+          : matchedContinuationLength(
+              source,
+              continuationPrefixForText(
+                source.slice(
+                  lineAt(lineStarts, source.length, node.from).from,
+                  lineAt(lineStarts, source.length, node.from).to,
+                ),
+              ),
+              node.to,
+            );
+        replacements.push({ from: node.from, to: node.to + matched, insert: "\n" });
       }
       return;
     }
     if (node.name === "HTMLTag" || node.name === "HTMLBlock") {
-      const raw = source.slice(node.from, node.to);
+      const raw = parseSource.slice(node.from, node.to);
       if (node.name === "HTMLTag") {
         if (isLineBreakHtmlTag(raw)) {
-          const plan = planTagReplacement(source, lineStarts, node.from, node.to);
+          const plan = planTagReplacement(parseSource, lineStarts, node.from, node.to);
           if (plan) {
-            replacements.push(plan);
+            replacements.push(fragmentMode ? remapFragmentTagPlan(source, plan) : plan);
           }
         }
         return;
@@ -117,9 +164,9 @@ export function markdownHardBreakPlainText(source: string): string {
         return;
       }
       const tagFrom = node.from + (raw.length - raw.trimStart().length);
-      const plan = planTagReplacement(source, lineStarts, tagFrom, tagFrom + trimmed.length);
+      const plan = planTagReplacement(parseSource, lineStarts, tagFrom, tagFrom + trimmed.length);
       if (plan) {
-        replacements.push(plan);
+        replacements.push(fragmentMode ? remapFragmentTagPlan(source, plan) : plan);
       }
       return;
     }
@@ -127,7 +174,7 @@ export function markdownHardBreakPlainText(source: string): string {
       visit(child);
     }
   };
-  visit(plainTextParser.parse(source).topNode);
+  visit(plainTextParser.parse(parseSource).topNode);
   if (replacements.length === 0) {
     return source;
   }
@@ -144,4 +191,33 @@ export function markdownHardBreakPlainText(source: string): string {
   }
   out += source.slice(position);
   return out;
+}
+
+/** 片段模式下标签计划按原源码续行前缀长度扩展（parseSource 的空白掩码不改变长度）。 */
+function remapFragmentTagPlan(source: string, plan: PlainReplacement): PlainReplacement {
+  if (plan.insert !== "\n") {
+    return plan;
+  }
+  const lineStarts: number[] = [0];
+  for (let index = 0; index < source.length; index += 1) {
+    if (source[index] === "\n") {
+      lineStarts.push(index + 1);
+    }
+  }
+  const line = lineAt(lineStarts, source.length, plan.from);
+  if (line.to + 1 >= source.length) {
+    return plan;
+  }
+  const extra = matchedFragmentContinuationPrefixLength(source, line.to + 1);
+  return { from: plan.from, to: Math.max(plan.to, line.to + 1 + extra), insert: "\n" };
+}
+
+/** 将一段 Markdown 源码中的硬换行转换为纯文本实际换行；其余源码逐字保留。 */
+export function markdownHardBreakPlainText(source: string): string {
+  return buildPlainText(source, false);
+}
+
+/** 选区片段（可能缺少外层容器前缀）的纯文本转换；仅用于剪贴板载荷语义校验兜底。 */
+export function markdownHardBreakFragmentPlainText(source: string): string {
+  return buildPlainText(source, true);
 }

@@ -15,6 +15,7 @@
 import { StateField, type EditorState, type Extension, type Range } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType, type DecorationSet } from "@codemirror/view";
 import { isLineBreakHtmlTag } from "@md-editor/shared";
+import { continuationPrefixForText } from "../../markdown/line-break-prefix.ts";
 import type { MarkdownRangeRecord } from "@md-editor/plugin-sdk/syntax";
 import { markdownRangeIndexField, type MarkdownRangeIndex } from "../../markdown/range-index.ts";
 import { editorModeField } from "../../mode.ts";
@@ -262,16 +263,17 @@ function beforeMarkerRect(dom: HTMLElement, line: Element): SimpleRect {
 }
 
 function nextRowRect(dom: HTMLElement, line: Element): SimpleRect {
+  const metrics = sampleTextMetrics(dom, line);
   const nextLine = nextLineElement(line);
   if (nextLine) {
-    const rect = firstContentRect(nextLine);
-    if (rect) {
-      return { left: rect.left, right: rect.left, top: rect.top, bottom: rect.bottom };
-    }
+    // 用下一物理行的行盒顶部 + 正常文本偏移，而不是下一行内部（段落分隔行被压成 0.8 高）
+    // 的内容矩形，避免硬换行后的光标取到被压缩分隔行的位置。
+    const nextRect = nextLine.getBoundingClientRect();
+    const top = nextRect.top + metrics.offset;
+    return { left: nextRect.left, right: nextRect.left, top, bottom: top + metrics.height };
   }
   const lineRect = line.getBoundingClientRect();
   const lineHeight = lineHeightOf(dom);
-  const metrics = sampleTextMetrics(dom, line);
   const top = lineRect.top + lineHeight + metrics.offset;
   return { left: lineRect.left, right: lineRect.left, top, bottom: top + metrics.height };
 }
@@ -286,6 +288,8 @@ interface LineBreakPlan {
   readonly trailing?: boolean;
   /** 仅隐藏标记时：标记之后的坐标落在下一行还是同一行 */
   readonly hiddenAfter?: "stay" | "next-row";
+  /** 纯文本复制替换范围（默认与装饰范围相同；硬换行含续行前缀时更宽） */
+  readonly plain?: { readonly from: number; readonly to: number; readonly text: string };
   /** 光标必须整体跨过的范围（原子范围） */
   readonly atomicFrom: number;
   readonly atomicTo: number;
@@ -389,11 +393,13 @@ function compileLineBreakProjection(state: EditorState): LineBreakProjectionStat
         wysiwygRole: ATOMIC_ROLE,
       }).range(plan.atomicFrom, plan.atomicTo),
     );
-    plainReplacements.push({
-      from: plan.from,
-      to: plan.to,
-      text: plan.widget ? "\n" : "",
-    });
+    plainReplacements.push(
+      plan.plain ?? {
+        from: plan.from,
+        to: plan.to,
+        text: plan.widget ? "\n" : "",
+      },
+    );
   }
   return Object.freeze({
     mode,
@@ -470,13 +476,16 @@ function planHardBreak(record: MarkdownRangeRecord, state: EditorState): LineBre
   if (markerTo <= from) {
     return null;
   }
+  const line = state.doc.lineAt(from);
+  const continuationEnd = structuralContinuationEnd(state, line.text, to);
   return {
     from,
     to: markerTo,
     widget: false,
     hiddenAfter: "stay",
     atomicFrom: from,
-    atomicTo: to,
+    atomicTo: continuationEnd,
+    plain: { from, to: continuationEnd, text: "\n" },
     recordId: record.id,
     role: HARD_BREAK_MARKER_ROLE,
   };
@@ -588,13 +597,15 @@ function buildHtmlBreakPlan(
       };
     }
     // 行尾 `<br>`：物理换行负责断行，只隐藏标签；标签后的光标落在下一行。
+    const continuationEnd = structuralContinuationEnd(state, line.text, line.to + 1);
     return {
       from,
       to,
       widget: false,
       hiddenAfter: "next-row",
       atomicFrom: from,
-      atomicTo: line.to + 1,
+      atomicTo: continuationEnd,
+      plain: { from, to: continuationEnd, text: "\n" },
       recordId: record.id,
       role: HTML_BREAK_TAG_ROLE,
     };
@@ -632,6 +643,37 @@ export function hiddenLinePrefixLength(
     length += 1;
   }
   return length;
+}
+
+/**
+ * 硬换行物理换行后的必要续行前缀（与所在行容器一致的部分）结束位置。
+ * 只吞掉结构上同一项必需的引用标记/缩进前缀，不吞刻意多余空格或普通正文。
+ */
+function structuralContinuationEnd(
+  state: EditorState,
+  breakLineText: string,
+  nextLineFrom: number,
+): number {
+  const doc = state.doc;
+  if (nextLineFrom > doc.length) {
+    return Math.min(nextLineFrom, doc.length);
+  }
+  const required = continuationPrefixForText(breakLineText);
+  if (required.length === 0) {
+    return nextLineFrom;
+  }
+  const nextLine = doc.lineAt(nextLineFrom);
+  if (nextLine.from !== nextLineFrom || nextLine.to <= nextLine.from) {
+    return nextLineFrom;
+  }
+  const hiddenLength = hiddenLinePrefixLength(state, nextLine.from, nextLine.to);
+  const max = Math.min(required.length, hiddenLength);
+  const text = doc.sliceString(nextLine.from, nextLine.to);
+  let matched = 0;
+  while (matched < max && text[matched] === required[matched]) {
+    matched += 1;
+  }
+  return nextLineFrom + matched;
 }
 
 /**

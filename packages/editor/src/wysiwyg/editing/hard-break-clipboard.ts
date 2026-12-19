@@ -12,7 +12,10 @@
 
 import { EditorSelection, Transaction, type EditorState, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { markdownHardBreakPlainText } from "../../markdown/line-break-plain.ts";
+import {
+  markdownHardBreakFragmentPlainText,
+  markdownHardBreakPlainText,
+} from "../../markdown/line-break-plain.ts";
 import { markdownRangeIndexField } from "../../markdown/range-index.ts";
 import { editorModeField } from "../../mode.ts";
 import { authorizeWysiwygProtectedChange } from "../state/change-authorization.ts";
@@ -196,7 +199,12 @@ function handleHardBreakPaste(event: ClipboardEvent, view: EditorView): boolean 
     return false;
   }
   // 自有载荷必须与随附的纯文本语义完全吻合（拒绝过期/拼凑/伪造的载荷）。
-  if (markdownHardBreakPlainText(markdown) !== data.getData("text/plain")) {
+  // 选区片段可能缺少外层引用/列表前缀，用片段模式兜底再校验一次。
+  const plain = data.getData("text/plain");
+  if (
+    markdownHardBreakPlainText(markdown) !== plain &&
+    markdownHardBreakFragmentPlainText(markdown) !== plain
+  ) {
     return false;
   }
   if (!isEditablePasteContext(state)) {
