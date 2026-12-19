@@ -1,4 +1,5 @@
 import { markdown } from "@codemirror/lang-markdown";
+import { history, redo, undo } from "@codemirror/commands";
 import { EditorSelection, EditorState, type StateEffect } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { describe, expect, it } from "vitest";
@@ -1150,5 +1151,127 @@ describe("表格单元格保护空格（奇数反斜杠 + 单空格 + 有效 br�
       ).toBe(true);
       expect(getState().doc.toString()).toBe(`${head}| C:\\ <br>乙 | 邻 |${tail}`);
     }
+  });
+});
+
+/**
+ * 带 `history()` 的桩 view（本包测试默认 node 环境，无 DOM），与 `createView` 同构。
+ * `createView` 没有 history，无法验证“一次可撤、重做还原”，故矩形粘贴用例单独组装。
+ */
+function createHistoryView(doc: string): { view: EditorView; text: () => string } {
+  let state = EditorState.create({
+    doc,
+    selection: EditorSelection.cursor(doc.length),
+    extensions: [
+      history(),
+      markdown({ extensions: M1_MARKDOWN_EXTENSIONS, addKeymap: false }),
+      editorModeField,
+      markdownRangeIndexField,
+      configureWysiwygProjectionFeatures(["tables"]),
+      wysiwygProjectionField,
+      wysiwygChangeProtection,
+    ],
+  });
+  const view = {
+    get state() {
+      return state;
+    },
+    dispatch(spec: Parameters<EditorState["update"]>[0] | ReturnType<EditorState["update"]>) {
+      state = ("state" in spec && spec.state ? spec : state.update(spec as never)).state;
+    },
+    destroy() {},
+  } as unknown as EditorView;
+  return { view, text: () => state.doc.toString() };
+}
+
+/** 表格首个正文格的地址（矩形粘贴起点）。 */
+function firstBodyCellAddress(view: EditorView) {
+  const table = view.state.field(markdownRangeIndexField).byKind("table")[0]!;
+  return { recordId: table.id, rowKind: "body" as const, rowIndex: 0, colIndex: 0 };
+}
+
+describe("矩形粘贴同内容保真（表格多格写入不重写未变格）", () => {
+  it("同内容回贴整片不写：标签原写法（大小写/属性）、保护空格、行内代码与转义字面逐字保留", () => {
+    // 矩形复制只带视觉文本（`甲\n乙`），源码里是 `甲<BR />乙`。若按源码文本比较，
+    // 两者永不相等，同内容回贴会把整片表格改写成标准 `<br>`（实测缺陷）。
+    const cases: readonly (readonly [string, string])[] = [
+      ["甲<BR />乙", "甲\n乙"],
+      ["甲<Br/>乙<br>丙", "甲\n乙\n丙"],
+      ['甲<Br title="x>y" />乙', "甲\n乙"],
+      ["`<br>`", "`<br>`"],
+      ["甲\\<br>乙", "甲\\<br>乙"],
+      ["C:\\ <BR />乙", "C:\\\n乙"],
+      ["C:\\  <br>乙", "C:\\  \n乙"],
+      ["甲<br>", "甲\n"],
+    ];
+    for (const [raw, visual] of cases) {
+      const doc = `| A | B |\n| --- | --- |\n| ${raw} | a\\|b |\n| 丙 | 丁 |\n\n后文`;
+      const { view, text } = createHistoryView(doc);
+      expect(
+        commitTableCellRange(view, firstBodyCellAddress(view), [
+          [visual, "a|b"],
+          ["丙", "丁"],
+        ]),
+      ).toBe("unchanged");
+      expect(text()).toBe(doc);
+      view.destroy();
+    }
+  });
+
+  it("仅一格不同：只重写该格，未变格的标签写法/转义/空白逐字不动", () => {
+    const doc = "| A | B |\n| --- | --- |\n| 甲<BR />乙 | a\\|b |\n| 丙 | 丁 |\n\n后文";
+    const { view, text } = createHistoryView(doc);
+    expect(
+      commitTableCellRange(view, firstBodyCellAddress(view), [
+        ["甲\n乙", "a|b"],
+        ["丙", "改"],
+      ]),
+    ).toBe("applied");
+    // 首格的 `<BR />` 与 `a\|b` 原样；只有第二行第二格变成「改」。
+    expect(text()).toBe("| A | B |\n| --- | --- |\n| 甲<BR />乙 | a\\|b |\n| 丙 | 改 |\n\n后文");
+    view.destroy();
+  });
+
+  it("内容不同的目标格照常写入，新换行用受控 <br> 标准写法", () => {
+    const doc = "| A | B |\n| --- | --- |\n| 甲<BR />乙 | a\\|b |\n\n后文";
+    const { view, text } = createHistoryView(doc);
+    expect(commitTableCellRange(view, firstBodyCellAddress(view), [["甲\n丙", "a|b"]])).toBe(
+      "applied",
+    );
+    expect(text()).toBe("| A | B |\n| --- | --- |\n| 甲<br>丙 | a\\|b |\n\n后文");
+    view.destroy();
+  });
+
+  it("追加新行保留格内换行（旧实现经 escapeTableCellText 把换行压成空格）", () => {
+    const doc = "| A | B |\n| --- | --- |\n| 甲<BR />乙 | a\\|b |\n\n后文";
+    const { view, text } = createHistoryView(doc);
+    expect(
+      commitTableCellRange(view, { ...firstBodyCellAddress(view), rowIndex: 1 }, [
+        ["甲\n乙", "a|b"],
+      ]),
+    ).toBe("applied");
+    // 既有行不动；新行写入视觉换行的标准写法。
+    expect(text()).toBe(
+      "| A | B |\n| --- | --- |\n| 甲<BR />乙 | a\\|b |\n| 甲<br>乙 | a\\|b |\n\n后文",
+    );
+    view.destroy();
+  });
+
+  it("异文写入只占一步历史：一次撤销回到原文，一次重做回到写入结果", () => {
+    const doc = "| A | B |\n| --- | --- |\n| 甲<BR />乙 | a\\|b |\n| 丙 | 丁 |\n\n后文";
+    const { view, text } = createHistoryView(doc);
+    expect(
+      commitTableCellRange(view, firstBodyCellAddress(view), [
+        ["甲\n乙", "改"],
+        ["丙", "丁"],
+      ]),
+    ).toBe("applied");
+    const written = text();
+    expect(written).toBe("| A | B |\n| --- | --- |\n| 甲<BR />乙 | 改 |\n| 丙 | 丁 |\n\n后文");
+    expect(undo(view)).toBe(true);
+    expect(text()).toBe(doc);
+    expect(redo(view)).toBe(true);
+    expect(text()).toBe(written);
+    view.destroy();
   });
 });
