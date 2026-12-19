@@ -112,6 +112,47 @@ describe("hard break display projection", () => {
     }
   });
 
+  it("projects a legal line-break tag that itself spans physical lines", () => {
+    // 标签自身跨行（属性或空白跨行），含引用/列表续行前缀与链接文字。
+    // 每例都只允许一个受控挂件、一个原子范围、一个纯文本 LF；原文全部保留。
+    for (const doc of [
+      "甲<BR\n />乙",
+      "甲<Br\n  title='test'/>乙",
+      "甲<br title='a\nb'>乙",
+      "甲<br title=\n 'test'>乙",
+      "甲<br\n title='a>b'\n />乙",
+      '> 甲<br\n>   title="test">乙',
+      '- 甲<br\n  title="test">乙',
+      "[甲<br\n  />乙](./n)",
+    ]) {
+      const result = inspect(doc);
+      expect(result.decorations).toHaveLength(1);
+      const [deco] = result.decorations;
+      expect(deco?.role).toBe("hard-break-widget");
+      expect(deco?.widget).toBeInstanceOf(HardBreakWidget);
+      expect(deco?.widget).toHaveProperty("lineBreaks", 1);
+      // 单个原子范围完整跨过标签本身（含跨行部分）。
+      expect(result.atomic).toHaveLength(1);
+      expect(result.atomic[0]).toMatchObject({ from: deco?.from, to: deco?.to });
+      // 纯文本只给一个真实换行，标签与属性不进文本。
+      const plain = hardBreakPlainText(result.state, 0, result.state.doc.length);
+      expect(plain.split("\n").length - 1).toBe(1);
+      expect(plain).not.toContain("<");
+      // 装饰只改显示，不改文档。
+      expect(result.state.doc.toString()).toBe(doc);
+    }
+  });
+
+  it("leaves unfinished or block-breaking tag shapes untouched", () => {
+    // tagLF 负例：第二行的 `>` 开始新引用，上一行是字面未完成标记，不得吞。
+    for (const doc of ["甲<br\n>乙", "甲<br\n乙", "甲<br\n\n乙", "甲`<br`\n乙", "甲\\<br\n>乙"]) {
+      const result = inspect(doc);
+      expect(result.decorations).toEqual([]);
+      expect(result.atomic).toEqual([]);
+      expect(hardBreakPlainText(result.state, 0, result.state.doc.length)).toBe(doc);
+    }
+  });
+
   it("does not add an extra blank line when <br> meets a soft newline", () => {
     // 行尾 <br>：物理换行负责断行，只隐藏标签；标签后光标落到下一行。
     const trailing = inspect("甲<br>\n乙");

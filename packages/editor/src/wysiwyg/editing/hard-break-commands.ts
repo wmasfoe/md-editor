@@ -27,9 +27,9 @@ import { parser as lezerMarkdownParser } from "@lezer/markdown";
 import { M1_MARKDOWN_EXTENSIONS } from "../../markdown/extensions.ts";
 import {
   continuationPrefixAt,
-  continuationPrefixComponentsAt,
   hasVisibleDocumentContent,
 } from "../../markdown/line-break-container-prefix.ts";
+import { isContainerHardBreakBoundary } from "./hard-break-continuation-boundary.ts";
 import { hardBreakContinuationLengths } from "../../markdown/line-break-continuation.ts";
 import { guardedLineBreakInsert, LINE_BREAK_TAG } from "../../markdown/line-break-guard.ts";
 import { isEffectiveHardBreakRecord } from "../../markdown/line-break-real.ts";
@@ -510,45 +510,6 @@ function approximateHiddenLinePrefixLength(doc: Text, lineFrom: number, lineTo: 
     index += 1;
   }
   return index - lineFrom;
-}
-
-/**
- * 容器内既有硬换行后的下一行内容起点：无选区，前面是真实 HardBreak，
- * 同一容器链，光标前无可见正文而光标后仍有正文。
- */
-function isContainerHardBreakBoundary(state: EditorState, head: number): boolean {
-  const doc = state.doc;
-  const line = doc.lineAt(head);
-  if (hasVisibleDocumentContent(state, line.from, head)) {
-    return false;
-  }
-  if (!hasVisibleDocumentContent(state, head, line.to)) {
-    return false;
-  }
-  const components = continuationPrefixComponentsAt(state, head);
-  if (components.length === 0) {
-    return false;
-  }
-  const index = state.field(markdownRangeIndexField, false);
-  if (!index) {
-    return false;
-  }
-  const targetKey = components.join("");
-  return index.touching(line.from, line.from).some((record) => {
-    if (
-      record.nodeName !== "HardBreak" ||
-      record.parserCoverage !== "complete" ||
-      record.fullRange.to !== line.from ||
-      !isEffectiveHardBreakRecord(state, record)
-    ) {
-      return false;
-    }
-    const previousLine = doc.lineAt(record.fullRange.from);
-    if (!hasVisibleDocumentContent(state, previousLine.from, record.fullRange.from)) {
-      return false;
-    }
-    return continuationPrefixComponentsAt(state, record.fullRange.from).join("") === targetKey;
-  });
 }
 
 /**

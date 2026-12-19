@@ -15,6 +15,7 @@
 import { StateField, type EditorState, type Extension, type Range } from "@codemirror/state";
 import { Decoration, EditorView, type DecorationSet } from "@codemirror/view";
 import { isLineBreakHtmlTag } from "@md-editor/shared/internals";
+import { continuationPrefixComponentsAt } from "../../markdown/line-break-container-prefix.ts";
 import { continuationPrefixForText } from "../../markdown/line-break-prefix.ts";
 import { matchLineBreakLedHtmlBlock } from "../../markdown/line-break-html-block.ts";
 import { hardBreakContinuationLengths } from "../../markdown/line-break-continuation.ts";
@@ -401,6 +402,73 @@ function hasHardBreakAfterTagOnLine(
     );
 }
 
+/**
+ * 跨行合法换行标签（标签自身跨物理行）的投影计划。
+ *
+ * 与行内 `<br>` 语义一致：整个标签原文（含被解析为结构的容器续行前缀）被一个受控挂件替换，
+ * 形成一个可跨物理行的原子范围与一个纯文本 LF。标签内容与属性永不进入 DOM，
+ * 原始 Markdown 全部保留（只做装饰，不改文档）。
+ */
+function planMultilineBreakTag(
+  record: MarkdownRangeRecord,
+  state: EditorState,
+  from: number,
+  to: number,
+): LineBreakPlan | null {
+  const doc = state.doc;
+  const lastLine = doc.lineAt(Math.max(from, to - 1));
+  // 跨行标签自带至少一次物理换行，但仍需自己产出第二次断行：
+  // 行内时挂件必须换行，行尾且无后文时还要靠零宽锚点撑出下一行。
+  const atLineEnd = doc.sliceString(to, lastLine.to).trim().length === 0;
+  const trailing = atLineEnd && lastLine.to >= doc.length;
+  return {
+    from,
+    to,
+    widget: true,
+    ...(trailing ? { trailing: true } : {}),
+    atomicFrom: from,
+    atomicTo: to,
+    plain: { from, to, text: "\n" },
+    recordId: record.id,
+    role: HTML_BREAK_WIDGET_ROLE,
+  };
+}
+
+/**
+ * 把跨行合法换行标签的原文归一成单行标签文本：按真实容器续行前缀逐行剥离。
+ *
+ * 引用/列表内的跨行标签在语法树里是单个 HTMLTag，但原文含真实容器标记
+ * （如 `>   `、列表缩进）。只剥离**结构上真实存在**的续行前缀，属性内容（含引号内的
+ * `>`、空格与换行）逐字保留，不跨全文正则、不猜测。
+ * 返回 `null` 表示无法确定（此时保留原样，宁可不处理也不吞后文）。
+ */
+function normalizeMultilineBreakTag(
+  state: EditorState,
+  index: MarkdownRangeIndex,
+  from: number,
+  to: number,
+): string | null {
+  const doc = state.doc;
+  const firstLine = doc.lineAt(from);
+  const lastLine = doc.lineAt(Math.max(from, to - 1));
+  if (lastLine.number === firstLine.number) {
+    return state.sliceDoc(from, to);
+  }
+  // 续行前缀来自**外层容器链**（标签自身位置），不是行首正文。
+  const components = continuationPrefixComponentsAt(state, from);
+  const prefix = components.join("");
+  let out = doc.sliceString(from, firstLine.to);
+  for (let number = firstLine.number + 1; number <= lastLine.number; number += 1) {
+    const line = doc.line(number);
+    const lineEnd = number === lastLine.number ? to : line.to;
+    const text = doc.sliceString(line.from, lineEnd);
+    const stripped =
+      prefix.length > 0 && text.startsWith(prefix) ? text.slice(prefix.length) : text;
+    out += `\n${stripped}`;
+  }
+  return out;
+}
+
 /** 行内 / 独占一行的 `<br>` 标签：只接受 `@md-editor/shared` 的整串精确判定。 */
 function buildHtmlBreakPlan(
   record: MarkdownRangeRecord,
@@ -409,15 +477,21 @@ function buildHtmlBreakPlan(
   from: number,
   to: number,
 ): LineBreakPlan | null {
-  if (!isLineBreakHtmlTag(state.sliceDoc(from, to))) {
-    return null;
-  }
   const doc = state.doc;
-  const line = doc.lineAt(from);
-  if (doc.lineAt(Math.max(from, to - 1)).number !== line.number) {
-    // 跨行的畸形标签不处理，保留原样（不猜测）。
+  const raw = state.sliceDoc(from, to);
+  const spansLines = doc.lineAt(Math.max(from, to - 1)).number !== doc.lineAt(from).number;
+  if (spansLines) {
+    // 合法换行标签自身跨行：按真实结构剥离容器续行前缀后再做整串判定。
+    const normalized = normalizeMultilineBreakTag(state, index, from, to);
+    if (normalized === null || !isLineBreakHtmlTag(normalized)) {
+      return null;
+    }
+    return planMultilineBreakTag(record, state, from, to);
+  }
+  if (!isLineBreakHtmlTag(raw)) {
     return null;
   }
+  const line = doc.lineAt(from);
   const atLineStart = isOnlyHiddenPrefix(index, doc, line.from, from);
   const atLineEnd = doc.sliceString(to, line.to).trim().length === 0;
   const hasPreviousLine = line.from > 0;

@@ -241,6 +241,25 @@ function maskFragmentQuotePrefixes(source: string): string {
   return source.replace(/^[ \t]*(?:>[ \t]?)+/gmu, (prefix) => " ".repeat(prefix.length));
 }
 
+/**
+ * 跨行合法换行标签的原文判定：按真实容器续行前缀逐行剥离后，剩余部分是否仍是单个合法标签。
+ *
+ * 引用/列表内的跨行标签原文含真实容器标记（如 `>   `、列表缩进），这些是结构而不是属性，
+ * 必须剥掉。引号内的 `>`、空格与换行逐字保留，不做全文正则、不猜测。
+ */
+function isMultilineBreakTagText(raw: string): boolean {
+  if (!/[\r\n]/u.test(raw)) {
+    return false;
+  }
+  const [firstLine = "", ...rest] = raw.split("\n");
+  if (rest.length === 0) {
+    return false;
+  }
+  // 续行前缀只可能是行首空白与引用标记；逐行去掉后再拼接判定。
+  const stripped = rest.map((line) => line.replace(/^[ \t]*(?:>[ \t]?)*/u, ""));
+  return isLineBreakHtmlTag([firstLine, ...stripped].join("\n"));
+}
+
 function buildPlainText(source: string, fragmentMode: boolean): string {
   if (source.length === 0) {
     return source;
@@ -270,7 +289,10 @@ function buildPlainText(source: string, fragmentMode: boolean): string {
       return;
     }
     if (node.name === "HTMLTag") {
-      if (isLineBreakHtmlTag(parseSource.slice(node.from, node.to))) {
+      if (
+        isLineBreakHtmlTag(parseSource.slice(node.from, node.to)) ||
+        isMultilineBreakTagText(parseSource.slice(node.from, node.to))
+      ) {
         lineBreakTags.push({ from: node.from, to: node.to });
       }
       return;
@@ -302,7 +324,12 @@ function buildPlainText(source: string, fragmentMode: boolean): string {
     }
     if (node.name === "HTMLTag") {
       const raw = parseSource.slice(node.from, node.to);
-      if (isLineBreakHtmlTag(raw)) {
+      if (isLineBreakHtmlTag(raw) || isMultilineBreakTagText(raw)) {
+        // 跨行标签整段归一成一个换行；单行标签仍走原有行首/行尾计划。
+        if (/[\r\n]/u.test(raw) && isMultilineBreakTagText(raw)) {
+          replacements.push({ from: node.from, to: node.to, insert: "\n" });
+          return;
+        }
         const plan = planTagReplacement(parseSource, lineStarts, node.from, node.to, context);
         if (plan) {
           replacements.push(fragmentMode ? remapFragmentTagPlan(source, lineStarts, plan) : plan);
