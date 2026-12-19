@@ -62,6 +62,14 @@ typedef void (*INKDictationDestroyCallback)(void *context);
 typedef void (*INKDictationPrepareCallback)(void *context, int32_t status);
 
 /*
+ * Synchronous cancellation probe invoked by the bridge at checkpoints before
+ * installing the audio tap and starting the audio engine. Non-zero means the
+ * startup was cancelled and must be aborted before opening the microphone.
+ * The context stays valid only for the duration of ink_dictation_start.
+ */
+typedef int32_t (*INKDictationCancelProbe)(void *context);
+
+/*
  * Non-prompting synchronous capability + authorization status check.
  * Never calls requestAuthorization/requestAccess; returns one of the prepare
  * status codes.
@@ -91,6 +99,8 @@ int32_t ink_dictation_start(
     INKDictationEventCallback event_callback,
     INKDictationDestroyCallback destroy_callback,
     void *context,
+    INKDictationCancelProbe cancel_probe,
+    void *cancel_context,
     INKDictationSession **out_handle);
 
 /* Stops capturing audio immediately and marks the request as ended; keeps the

@@ -5,22 +5,24 @@
 //! replays synthetic events, so the permission/terminal/cancel/race behavior is
 //! verifiable on any machine (including non-macOS CI).
 
-use std::{
-    process::Command,
-    sync::{
-        atomic::{AtomicUsize, Ordering},
-        mpsc, Arc, Condvar, Mutex,
-    },
-    time::{Duration, Instant},
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc, Condvar, Mutex,
 };
+use std::time::{Duration, Instant};
+
+#[path = "macos_bridge/build_support.rs"]
+mod build_support;
 
 use super::service::{
-    Backend, DictationService, EventEmitter, EventSink, PrepareCompletion, Timeouts,
+    Backend, DictationService, EventEmitter, EventSink, PrepareCompletion, StartCancelSignal,
+    Timeouts,
 };
 use super::types::{
     compute_pauses, is_plausible_bcp47_locale, is_valid_session_id, DictationError, DictationEvent,
     DictationStatus, NativeEvent, TranscriptionSegment,
 };
+use std::sync::mpsc;
 
 /// Lets a test suspend a `start` call in flight to exercise startup races.
 struct StartGate {
@@ -83,8 +85,12 @@ struct MockShared {
     start_error: Mutex<Option<DictationError>>,
     /// Optional gate that suspends `start` mid-flight.
     start_gate: Mutex<Option<Arc<StartGate>>>,
+    /// Optional gate that suspends `cancel` mid-flight.
+    cancel_gate: Mutex<Option<Arc<StartGate>>>,
     /// Number of `start` calls that have returned (Ok or Err).
     start_finished: AtomicUsize,
+    /// Number of times `backend.start` was entered.
+    start_calls: AtomicUsize,
 }
 
 impl Default for MockShared {
@@ -101,7 +107,9 @@ impl Default for MockShared {
             defer_access: Mutex::new(false),
             start_error: Mutex::new(None),
             start_gate: Mutex::new(None),
+            cancel_gate: Mutex::new(None),
             start_finished: AtomicUsize::new(0),
+            start_calls: AtomicUsize::new(0),
         }
     }
 }
@@ -163,6 +171,16 @@ impl MockBackend {
         gate
     }
 
+    fn install_cancel_gate(&self) -> Arc<StartGate> {
+        let gate = Arc::new(StartGate::new());
+        *self.shared.cancel_gate.lock().unwrap() = Some(Arc::clone(&gate));
+        gate
+    }
+
+    fn start_calls(&self) -> usize {
+        self.shared.start_calls.load(Ordering::SeqCst)
+    }
+
     fn emit(&self, token: u64, event: NativeEvent) {
         let emitter = self.shared.emitter.lock().unwrap().clone();
         if let Some(emitter) = emitter {
@@ -210,7 +228,14 @@ impl Backend for MockBackend {
         completion(*self.shared.access_status.lock().unwrap());
     }
 
-    fn start(&self, token: u64, locale: &str, emitter: EventEmitter) -> Result<(), DictationError> {
+    fn start(
+        &self,
+        token: u64,
+        locale: &str,
+        _cancel: StartCancelSignal,
+        emitter: EventEmitter,
+    ) -> Result<(), DictationError> {
+        self.shared.start_calls.fetch_add(1, Ordering::SeqCst);
         self.shared
             .locales
             .lock()
@@ -235,6 +260,10 @@ impl Backend for MockBackend {
     }
 
     fn cancel(&self, token: u64) {
+        let gate = self.shared.cancel_gate.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            gate.enter_and_wait();
+        }
         self.shared.cancelled.lock().unwrap().push(token);
     }
 }
@@ -402,7 +431,7 @@ fn prepare_without_request_reports_status_and_never_prompts() {
     let service = service(&backend);
     let seen = Arc::new(Mutex::new(None));
     let seen_clone = Arc::clone(&seen);
-    service.prepare(
+    let _ = service.prepare(
         "zh-CN",
         false,
         Box::new(move |status| *seen_clone.lock().unwrap() = Some(status)),
@@ -422,7 +451,7 @@ fn prepare_with_request_coalesces_concurrent_callers_into_one_prompt() {
     let results = Arc::new(Mutex::new(Vec::new()));
     for _ in 0..3 {
         let results = Arc::clone(&results);
-        service.prepare(
+        let _ = service.prepare(
             "en-US",
             true,
             Box::new(move |status| results.lock().unwrap().push(status)),
@@ -444,7 +473,7 @@ fn prepare_with_request_does_not_prompt_when_already_ready() {
     let service = service(&backend);
     let seen = Arc::new(Mutex::new(None));
     let seen_clone = Arc::clone(&seen);
-    service.prepare(
+    let _ = service.prepare(
         "en-US",
         true,
         Box::new(move |status| *seen_clone.lock().unwrap() = Some(status)),
@@ -460,7 +489,7 @@ fn prepare_reports_denial_after_the_user_declines() {
     let service = service(&backend);
     let seen = Arc::new(Mutex::new(None));
     let seen_clone = Arc::clone(&seen);
-    service.prepare(
+    let _ = service.prepare(
         "en-US",
         true,
         Box::new(move |status| *seen_clone.lock().unwrap() = Some(status)),
@@ -491,7 +520,7 @@ fn prepare_timeout_releases_coalesced_waiters_and_retry_starts_new_flow() {
     let results = Arc::new(Mutex::new(Vec::new()));
     for _ in 0..2 {
         let results = Arc::clone(&results);
-        service.prepare(
+        let _ = service.prepare(
             "en-US",
             true,
             Box::new(move |status| results.lock().unwrap().push(status)),
@@ -517,7 +546,7 @@ fn prepare_timeout_releases_coalesced_waiters_and_retry_starts_new_flow() {
     // Explicit retry after the bounded timeout starts one fresh native request.
     let retry = Arc::new(Mutex::new(None));
     let retry_clone = Arc::clone(&retry);
-    service.prepare(
+    let _ = service.prepare(
         "en-US",
         true,
         Box::new(move |status| *retry_clone.lock().unwrap() = Some(status)),
@@ -557,7 +586,7 @@ fn prepare_timeout_ignores_late_callback_before_retry() {
     let service = prepare_timeout_service(&backend, Duration::from_millis(60));
     let results = Arc::new(Mutex::new(Vec::new()));
     let results_clone = Arc::clone(&results);
-    service.prepare(
+    let _ = service.prepare(
         "en-US",
         true,
         Box::new(move |status| results_clone.lock().unwrap().push(status)),
@@ -580,7 +609,7 @@ fn prepare_timeout_ignores_late_callback_before_retry() {
     // Retrying after the late stale callback still works.
     let retry = Arc::new(Mutex::new(None));
     let retry_clone = Arc::clone(&retry);
-    service.prepare(
+    let _ = service.prepare(
         "en-US",
         true,
         Box::new(move |status| *retry_clone.lock().unwrap() = Some(status)),
@@ -597,7 +626,7 @@ fn shutdown_releases_prepare_waiters_and_allows_retry() {
     let service = prepare_timeout_service(&backend, Duration::from_secs(60));
     let results = Arc::new(Mutex::new(Vec::new()));
     let results_clone = Arc::clone(&results);
-    service.prepare(
+    let _ = service.prepare(
         "en-US",
         true,
         Box::new(move |status| results_clone.lock().unwrap().push(status)),
@@ -620,7 +649,7 @@ fn shutdown_releases_prepare_waiters_and_allows_retry() {
 
     let retry = Arc::new(Mutex::new(None));
     let retry_clone = Arc::clone(&retry);
-    service.prepare(
+    let _ = service.prepare(
         "en-US",
         true,
         Box::new(move |status| *retry_clone.lock().unwrap() = Some(status)),
@@ -637,15 +666,17 @@ fn expire_prepare_flow_is_bounded_idempotent_and_retryable() {
     let service = prepare_timeout_service(&backend, Duration::from_secs(60));
     let results = Arc::new(Mutex::new(Vec::new()));
     let results_clone = Arc::clone(&results);
-    service.prepare(
-        "en-US",
-        true,
-        Box::new(move |status| results_clone.lock().unwrap().push(status)),
-    );
-    assert!(service.expire_prepare_flow());
+    let flow_id = service
+        .prepare(
+            "en-US",
+            true,
+            Box::new(move |status| results_clone.lock().unwrap().push(status)),
+        )
+        .expect("flow must be created");
+    assert!(service.expire_prepare_flow(flow_id));
     assert_eq!(*results.lock().unwrap(), vec![DictationStatus::Unavailable]);
     assert!(
-        !service.expire_prepare_flow(),
+        !service.expire_prepare_flow(flow_id),
         "expiring an already released flow is a no-op"
     );
     let old_callback = backend.take_deferred().into_iter().next().unwrap();
@@ -654,7 +685,7 @@ fn expire_prepare_flow_is_bounded_idempotent_and_retryable() {
 
     let retry = Arc::new(Mutex::new(None));
     let retry_clone = Arc::clone(&retry);
-    service.prepare(
+    let _ = service.prepare(
         "en-US",
         true,
         Box::new(move |status| *retry_clone.lock().unwrap() = Some(status)),
@@ -665,12 +696,78 @@ fn expire_prepare_flow_is_bounded_idempotent_and_retryable() {
 }
 
 #[test]
+fn late_guard_expiry_for_old_flow_does_not_clear_new_active_prepare() {
+    let backend = MockBackend::with_status(DictationStatus::PermissionRequired);
+    backend.defer_access();
+    let service = prepare_timeout_service(&backend, Duration::from_millis(250));
+
+    let old_results = Arc::new(Mutex::new(Vec::new()));
+    let old_results_clone = Arc::clone(&old_results);
+    let old_flow_id = service
+        .prepare(
+            "en-US",
+            true,
+            Box::new(move |status| old_results_clone.lock().unwrap().push(status)),
+        )
+        .expect("old flow id");
+    wait_until(
+        || old_results.lock().unwrap().len() == 1,
+        "old prepare flow times out",
+    );
+    assert_eq!(
+        *old_results.lock().unwrap(),
+        vec![DictationStatus::Unavailable]
+    );
+
+    let new_results = Arc::new(Mutex::new(Vec::new()));
+    let new_results_clone = Arc::clone(&new_results);
+    let new_flow_id = service
+        .prepare(
+            "en-US",
+            true,
+            Box::new(move |status| new_results_clone.lock().unwrap().push(status)),
+        )
+        .expect("new flow id");
+    assert_ne!(old_flow_id, new_flow_id);
+    assert_eq!(backend.access_calls(), 2);
+    assert!(new_results.lock().unwrap().is_empty());
+
+    // The old command's answer guard finally expires late: it must be bound to
+    // the old flow id and must not clear or wake the new active flow.
+    assert!(!service.expire_prepare_flow(old_flow_id));
+    assert!(
+        new_results.lock().unwrap().is_empty(),
+        "old guard expiry must not release the new flow's waiters"
+    );
+    assert_eq!(backend.access_calls(), 2);
+
+    let deferred = backend.take_deferred();
+    assert_eq!(deferred.len(), 2, "old + new native completions");
+    let mut deferred = deferred.into_iter();
+    let old_callback = deferred.next().unwrap();
+    let new_callback = deferred.next().unwrap();
+    old_callback(DictationStatus::Unavailable);
+    assert!(new_results.lock().unwrap().is_empty());
+    new_callback(DictationStatus::Ready);
+    assert_eq!(
+        *new_results.lock().unwrap(),
+        vec![DictationStatus::Ready],
+        "new active authorization still completes normally"
+    );
+    assert_eq!(
+        *old_results.lock().unwrap(),
+        vec![DictationStatus::Unavailable],
+        "old waiters are not disturbed by the new flow"
+    );
+}
+
+#[test]
 fn prepare_rejects_invalid_locale_without_prompting() {
     let backend = MockBackend::with_status(DictationStatus::PermissionRequired);
     let service = service(&backend);
     let seen = Arc::new(Mutex::new(None));
     let seen_clone = Arc::clone(&seen);
-    service.prepare(
+    let _ = service.prepare(
         "",
         true,
         Box::new(move |status| *seen_clone.lock().unwrap() = Some(status)),
@@ -1500,6 +1597,148 @@ fn blocked_native_start_late_error_clears_busy_without_cancel() {
 }
 
 #[test]
+fn cancel_before_worker_enters_backend_start_skips_native_start() {
+    let backend = MockBackend::new();
+    let service = service(&backend);
+    let gate = service.install_start_entry_gate();
+    let (sink, events) = recorder();
+    let epoch = service.focus_epoch("main");
+    let start_service = service.clone();
+    let (tx, rx) = mpsc::channel();
+    let join = std::thread::spawn(move || {
+        tx.send(start_service.start("s1", "main", "zh-CN", epoch, sink))
+            .unwrap();
+    });
+    gate.wait_entered();
+    // Cancelled while the worker is spawned but paused before backend.start.
+    service.stop("s1", "main", true).unwrap();
+    let result = rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("cancel must release the start caller");
+    join.join().expect("start thread must not panic");
+    assert_eq!(result.unwrap_err(), DictationError::Cancelled);
+    assert_eq!(
+        backend.start_calls(),
+        0,
+        "cancelled startup must not enter backend.start at all"
+    );
+    assert!(events.lock().unwrap().is_empty());
+    assert!(backend.cancelled().is_empty());
+
+    // Releasing the paused worker runs its pre-start check, skips native start
+    // and frees the startup barrier so a fresh session can start.
+    gate.release();
+    let fresh = start_session_after_busy_clears(&service, "s2");
+    assert_eq!(
+        backend.start_calls(),
+        1,
+        "only the fresh session enters start"
+    );
+    assert_eq!(fresh.lock().unwrap()[0], DictationEvent::Listening);
+    backend.emit(2, NativeEvent::Partial("fresh".to_string()));
+    assert_eq!(
+        *fresh.lock().unwrap(),
+        vec![
+            DictationEvent::Listening,
+            DictationEvent::Partial {
+                text: "fresh".to_string()
+            }
+        ]
+    );
+    assert!(events.lock().unwrap().is_empty());
+}
+
+#[test]
+fn new_start_does_not_overlap_previous_terminal_cancel() {
+    let backend = MockBackend::new();
+    let service = service(&backend);
+    let _first = start_session(&service, "s1");
+    assert_eq!(backend.start_calls(), 1);
+
+    let cancel_gate = backend.install_cancel_gate();
+    let stop_service = service.clone();
+    let (tx, rx) = mpsc::channel();
+    let stop_thread = std::thread::spawn(move || {
+        tx.send(stop_service.stop("s1", "main", true)).unwrap();
+    });
+    cancel_gate.wait_entered();
+
+    // Active session is already taken and the native cancel is still running:
+    // a new start must be rejected instead of overlapping hardware cleanup.
+    let (sink, events) = recorder();
+    let error = service
+        .start("s2", "main", "zh-CN", service.focus_epoch("main"), sink)
+        .unwrap_err();
+    assert_eq!(error, DictationError::Busy);
+    assert_eq!(
+        backend.start_calls(),
+        1,
+        "new native start must not enter while old cancel is in flight"
+    );
+    assert!(events.lock().unwrap().is_empty());
+
+    cancel_gate.release();
+    rx.recv_timeout(Duration::from_secs(2))
+        .expect("stop must finish")
+        .unwrap();
+    stop_thread.join().expect("stop thread must not panic");
+    wait_until(
+        || backend.cancelled() == vec![1],
+        "old cancel finishes once",
+    );
+
+    let fresh = start_session_after_busy_clears(&service, "s2");
+    assert_eq!(backend.start_calls(), 2);
+    assert_eq!(fresh.lock().unwrap()[0], DictationEvent::Listening);
+}
+
+#[test]
+fn terminal_callback_cleanup_blocks_new_start_until_cancel_returns() {
+    let backend = MockBackend::new();
+    let service = service(&backend);
+    let first = start_session(&service, "s1");
+    let cancel_gate = backend.install_cancel_gate();
+    let emit_backend = backend.clone();
+    let emit_thread = std::thread::spawn(move || {
+        emit_backend.emit(
+            1,
+            NativeEvent::Final {
+                text: "done".to_string(),
+                segments: vec![],
+            },
+        );
+    });
+    cancel_gate.wait_entered();
+
+    let (sink, events) = recorder();
+    let error = service
+        .start("s2", "main", "zh-CN", service.focus_epoch("main"), sink)
+        .unwrap_err();
+    assert_eq!(error, DictationError::Busy);
+    assert_eq!(backend.start_calls(), 1);
+    assert!(events.lock().unwrap().is_empty());
+
+    cancel_gate.release();
+    emit_thread.join().expect("emit thread must not panic");
+    wait_until(
+        || backend.cancelled() == vec![1],
+        "terminal callback cleanup cancel",
+    );
+    wait_until(
+        || first.lock().unwrap().len() == 2,
+        "final event delivered after cleanup",
+    );
+    assert!(matches!(
+        first.lock().unwrap().last(),
+        Some(DictationEvent::Final { .. })
+    ));
+
+    let fresh = start_session_after_busy_clears(&service, "s2");
+    assert_eq!(backend.start_calls(), 2);
+    assert_eq!(fresh.lock().unwrap()[0], DictationEvent::Listening);
+}
+
+#[test]
 fn focus_loss_while_capturing_emits_cancelled_and_releases_native() {
     let backend = MockBackend::new();
     let service = service(&backend);
@@ -1679,228 +1918,60 @@ fn native_codes_map_to_the_shared_strings() {
 }
 
 // ---------------------------------------------------------------------------
-// Build-script target selection (executable isolated regression)
+// Build-script target selection (executable shared-plan regression)
 // ---------------------------------------------------------------------------
 
-struct TempProbeDir(std::path::PathBuf);
-
-impl Drop for TempProbeDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn lock_crate_version(lock: &str, name: &str) -> Option<String> {
-    let header = format!("name = \"{name}\"");
-    let mut found = false;
-    for line in lock.lines() {
-        let trimmed = line.trim();
-        if trimmed == header {
-            found = true;
-            continue;
-        }
-        if found {
-            if let Some(version) = trimmed
-                .strip_prefix("version = \"")
-                .and_then(|value| value.strip_suffix('"'))
-            {
-                return Some(version.to_string());
-            }
-            if trimmed.is_empty() {
-                found = false;
-            }
-        }
-    }
-    None
-}
-
-fn find_probe_output(target_dir: &std::path::Path, prefix: &str) -> Option<String> {
-    let build_dir = target_dir.join("debug").join("build");
-    let entries = std::fs::read_dir(build_dir).ok()?;
-    for entry in entries.flatten() {
-        if !entry.file_name().to_string_lossy().starts_with(prefix) {
-            continue;
-        }
-        if let Ok(text) = std::fs::read_to_string(entry.path().join("output")) {
-            if text.contains("INK_PROBE_") {
-                return Some(text);
-            }
-        }
-    }
-    None
-}
-
-fn find_named_file(dir: &std::path::Path, needle: &str) -> bool {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return false;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.file_name().is_some_and(|name| name == needle) {
-            return true;
-        }
-        if path.is_dir() && find_named_file(&path, needle) {
-            return true;
-        }
-    }
-    false
-}
-
-fn run_probe_cargo(dir: &std::path::Path, target_dir: &std::path::Path) {
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
-    let output = Command::new(cargo)
-        .args(["build", "--offline", "--quiet"])
-        .current_dir(dir)
-        .env("CARGO_TARGET_DIR", target_dir)
-        .env("CARGO_NET_OFFLINE", "true")
-        .env("CARGO_BUILD_JOBS", "2")
-        .output()
-        .expect("failed to spawn isolated build-script probe");
-    assert!(
-        output.status.success(),
-        "probe build failed\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
-fn write_probe_package(dir: &std::path::Path, name: &str, cc_version: &str, build_rs: &str) {
-    std::fs::create_dir_all(dir.join("src")).expect("create probe dirs");
-    std::fs::write(
-        dir.join("Cargo.toml"),
-        format!(
-            "[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2021\"\npublish = false\n\n[build-dependencies]\ncc = \"={cc_version}\"\n"
-        ),
-    )
-    .expect("write probe Cargo.toml");
-    std::fs::write(dir.join("src/lib.rs"), "").expect("write probe lib.rs");
-    std::fs::write(dir.join("build.rs"), build_rs).expect("write probe build.rs");
-}
-
 #[test]
-fn build_script_target_selection_is_executably_gated_to_macos() {
+fn build_support_selects_macos_bridge_by_target_os_and_early_returns_otherwise() {
     let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let support_path = manifest_dir.join("src/dictation/macos_bridge/build_support.rs");
-    assert!(support_path.is_file());
-    // The real build script must delegate to the shared target-gated helper
-    // (the executable probe below then exercises that exact helper).
-    let build_script =
-        std::fs::read_to_string(manifest_dir.join("build.rs")).expect("read build.rs");
-    assert!(build_script.contains("mod dictation_bridge_build;"));
-    assert!(build_script.contains("dictation_bridge_build::compile_macos_dictation_bridge();"));
-    let lock = std::fs::read_to_string(manifest_dir.join("Cargo.lock"))
-        .expect("read workspace Cargo.lock");
-    let cc_version = lock_crate_version(&lock, "cc").expect("cc version in workspace Cargo.lock");
-
-    let root =
-        std::env::temp_dir().join(format!("ink-dictation-build-probe-{}", std::process::id()));
-    let _guard = TempProbeDir(root.clone());
-    let _ = std::fs::remove_dir_all(&root);
-    let target_dir = root.join("target");
-
-    // 1) Non-macOS targets: the real build-script helper must compile (so
-    // cc::Build resolves) and must not invoke cc nor emit bridge link/rerun
-    // directives for linux/windows/freebsd/unknown.
-    let nonmac_dir = root.join("nonmac");
-    let nonmac_build_rs = r#"
-#[path = __SUPPORT_PATH__]
-mod build_support;
-
-fn main() {
-    let manifest_dir = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
-    for target_os in ["linux", "windows", "freebsd", ""] {
-        std::env::set_var("CARGO_CFG_TARGET_OS", target_os);
-        build_support::compile_macos_dictation_bridge();
-        build_support::compile_macos_dictation_bridge_for_target(target_os, &manifest_dir);
-    }
-    println!("cargo:warning=INK_PROBE_NON_MACOS_DONE");
-}
-"#
-    .replace(
-        "__SUPPORT_PATH__",
-        &format!("{:?}", support_path.to_string_lossy()),
-    );
-    write_probe_package(
-        &nonmac_dir,
-        "ink-dictation-build-probe-nonmac",
-        &cc_version,
-        &nonmac_build_rs,
-    );
-    run_probe_cargo(&nonmac_dir, &target_dir);
-    let nonmac_output = find_probe_output(&target_dir, "ink-dictation-build-probe-nonmac-")
-        .expect("non-macOS probe build script output");
-    assert!(nonmac_output.contains("INK_PROBE_NON_MACOS_DONE"));
-    assert!(!nonmac_output.contains("cargo:rustc-link-"));
-    assert!(!nonmac_output.contains("cargo:rerun-if-changed="));
-    assert!(!nonmac_output.contains("ink_dictation_bridge"));
-    let probe_build_root = target_dir.join("debug").join("build");
-    for entry in std::fs::read_dir(&probe_build_root)
-        .expect("read probe build dir")
-        .flatten()
-    {
-        if entry
-            .file_name()
-            .to_string_lossy()
-            .starts_with("ink-dictation-build-probe-nonmac-")
-        {
-            assert!(
-                !find_named_file(&entry.path(), "libink_dictation_bridge.a"),
-                "non-macOS target must not compile the ObjC bridge"
-            );
-        }
-    }
-
-    // 2) macOS target (only executable on a macOS host): the same helper
-    // compiles the ObjC source via cc and emits the expected link/rerun
-    // directives, proving the macOS branch and cc invocation still work.
-    #[cfg(target_os = "macos")]
-    {
-        let mac_dir = root.join("mac");
-        let bridge_dir = mac_dir.join("src/dictation/macos_bridge");
-        std::fs::create_dir_all(&bridge_dir).expect("create fake bridge dir");
-        std::fs::write(
-            bridge_dir.join("ink_dictation.h"),
-            "int ink_probe_symbol(void);\n",
-        )
-        .expect("write fake header");
-        std::fs::write(
-            bridge_dir.join("ink_dictation.m"),
-            "#include \"ink_dictation.h\"\nint ink_probe_symbol(void) { return 1; }\n",
-        )
-        .expect("write fake source");
-        let mac_build_rs = r#"
-#[path = __SUPPORT_PATH__]
-mod build_support;
-
-fn main() {
-    std::env::set_var("CARGO_CFG_TARGET_OS", "macos");
-    build_support::compile_macos_dictation_bridge();
-    println!("cargo:warning=INK_PROBE_MACOS_DONE");
-}
-"#
-        .replace(
-            "__SUPPORT_PATH__",
-            &format!("{:?}", support_path.to_string_lossy()),
+    for target_os in ["linux", "windows", "freebsd", "ios", ""] {
+        let mut simulated_builds = 0usize;
+        let ran = build_support::run_macos_bridge_build(target_os, manifest_dir, |_plan| {
+            simulated_builds += 1;
+        });
+        assert!(!ran, "target {target_os:?} must early-return");
+        assert_eq!(
+            simulated_builds, 0,
+            "target {target_os:?} must not invoke the bridge build step"
         );
-        write_probe_package(
-            &mac_dir,
-            "ink-dictation-build-probe-macos",
-            &cc_version,
-            &mac_build_rs,
-        );
-        run_probe_cargo(&mac_dir, &target_dir);
-        let mac_output = find_probe_output(&target_dir, "ink-dictation-build-probe-macos-")
-            .expect("macOS probe build script output");
-        assert!(mac_output.contains("INK_PROBE_MACOS_DONE"));
-        assert!(mac_output.contains("cargo:rerun-if-changed="));
-        assert!(mac_output.contains("ink_dictation.m"));
-        assert!(mac_output.contains("cargo:rustc-link-lib=framework=Foundation"));
-        assert!(mac_output.contains("cargo:rustc-link-lib=framework=AVFoundation"));
-        assert!(mac_output.contains("cargo:rustc-link-arg=-weak_framework"));
-        assert!(mac_output.contains("cargo:rustc-link-arg=Speech"));
         assert!(
-            find_named_file(&probe_build_root, "libink_dictation_bridge.a"),
-            "macOS target must compile the ObjC bridge static library"
+            build_support::macos_bridge_build_plan(target_os, manifest_dir).is_none(),
+            "target {target_os:?} must have no macOS bridge build plan"
         );
     }
+
+    let mut captured_plan = None;
+    let ran = build_support::run_macos_bridge_build("macos", manifest_dir, |plan| {
+        captured_plan = Some(plan.clone());
+    });
+    assert!(ran, "macOS target must run the bridge build step");
+    let plan = captured_plan.expect("macOS target must provide a build plan");
+    assert_eq!(
+        plan.bridge_dir,
+        manifest_dir.join("src/dictation/macos_bridge")
+    );
+    assert_eq!(
+        plan.source,
+        manifest_dir.join("src/dictation/macos_bridge/ink_dictation.m")
+    );
+    assert_eq!(
+        plan.header,
+        manifest_dir.join("src/dictation/macos_bridge/ink_dictation.h")
+    );
+    assert_eq!(plan.library_name, "ink_dictation_bridge");
+    assert!(plan.compile_flags.contains(&"-fobjc-arc"));
+    assert!(plan.compile_flags.contains(&"-fblocks"));
+    assert!(plan.compile_flags.contains(&"-mmacosx-version-min=10.13"));
+    assert!(plan
+        .link_directives
+        .contains(&"cargo:rustc-link-lib=framework=Foundation"));
+    assert!(plan
+        .link_directives
+        .contains(&"cargo:rustc-link-lib=framework=AVFoundation"));
+    assert!(plan
+        .link_directives
+        .contains(&"cargo:rustc-link-arg=-weak_framework"));
+    assert!(plan
+        .link_directives
+        .contains(&"cargo:rustc-link-arg=Speech"));
 }

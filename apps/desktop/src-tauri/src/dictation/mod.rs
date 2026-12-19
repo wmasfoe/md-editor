@@ -81,14 +81,14 @@ pub(crate) async fn dictation_prepare(
     let service = state.inner().clone();
     let guard_service = service.clone();
     let (sender, mut receiver) = tauri::async_runtime::channel::<types::DictationStatus>(1);
-    tauri::async_runtime::spawn_blocking(move || {
+    let flow_id = tauri::async_runtime::spawn_blocking(move || {
         service.prepare(
             &locale,
             request_access,
             Box::new(move |status| {
                 let _ = sender.try_send(status);
             }),
-        );
+        )
     })
     .await
     .map_err(|_| DictationError::Failed.as_str().to_string())?;
@@ -96,7 +96,9 @@ pub(crate) async fn dictation_prepare(
         Ok(Some(status)) => Ok(status.as_str().to_string()),
         Ok(None) => Err(DictationError::Failed.as_str().to_string()),
         Err(_) => {
-            guard_service.expire_prepare_flow();
+            if let Some(flow_id) = flow_id {
+                guard_service.expire_prepare_flow(flow_id);
+            }
             Err(DictationError::Unavailable.as_str().to_string())
         }
     }

@@ -39,6 +39,10 @@ static NSString *INKNormalizeLocaleIdentifier(NSString *identifier) {
     return [lowered stringByReplacingOccurrencesOfString:@"_" withString:@"-"];
 }
 
+static BOOL INKStartCancelled(INKDictationCancelProbe probe, void *context) {
+    return probe != NULL && probe(context) != 0;
+}
+
 static double INKComputeLevel(AVAudioPCMBuffer *buffer) {
     if (buffer == nil) {
         return 0.0;
@@ -249,7 +253,9 @@ API_AVAILABLE(macos(10.15))
                 eventCallback:(INKDictationEventCallback)eventCallback
               destroyCallback:(INKDictationDestroyCallback)destroyCallback
                       context:(void *)context;
-- (int32_t)startWithLocale:(NSString *)localeIdentifier;
+- (int32_t)startWithLocale:(NSString *)localeIdentifier
+               cancelProbe:(INKDictationCancelProbe)cancelProbe
+             cancelContext:(void *)cancelContext;
 - (void)stopCapture;
 - (void)cancel;
 @end
@@ -377,9 +383,14 @@ API_AVAILABLE(macos(10.15))
     }
 }
 
-- (int32_t)startWithLocale:(NSString *)localeIdentifier {
+- (int32_t)startWithLocale:(NSString *)localeIdentifier
+               cancelProbe:(INKDictationCancelProbe)cancelProbe
+             cancelContext:(void *)cancelContext {
     if (atomic_exchange(&_started, true)) {
         return INK_DICTATION_STATUS_BUSY;
+    }
+    if (INKStartCancelled(cancelProbe, cancelContext)) {
+        return INK_DICTATION_STATUS_CANCELLED;
     }
     if (![INKDictationSupport isLocaleSupported:localeIdentifier]) {
         return INK_DICTATION_STATUS_UNSUPPORTED;
@@ -403,6 +414,9 @@ API_AVAILABLE(macos(10.15))
     if ([AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeAudio] == nil) {
         return INK_DICTATION_STATUS_UNAVAILABLE;
     }
+    if (INKStartCancelled(cancelProbe, cancelContext)) {
+        return INK_DICTATION_STATUS_CANCELLED;
+    }
 
     @try {
         AVAudioEngine *engine = [[AVAudioEngine alloc] init];
@@ -410,6 +424,9 @@ API_AVAILABLE(macos(10.15))
         AVAudioFormat *format = [input outputFormatForBus:0];
         if (format == nil || format.sampleRate <= 0.0 || format.channelCount == 0) {
             return INK_DICTATION_STATUS_UNAVAILABLE;
+        }
+        if (INKStartCancelled(cancelProbe, cancelContext)) {
+            return INK_DICTATION_STATUS_CANCELLED;
         }
 
         recognizer.queue = _resultQueue;
@@ -442,6 +459,10 @@ API_AVAILABLE(macos(10.15))
             return INK_DICTATION_STATUS_FAILED;
         }
         _task = task;
+        if (INKStartCancelled(cancelProbe, cancelContext)) {
+            [self failStartCleanup];
+            return INK_DICTATION_STATUS_CANCELLED;
+        }
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
@@ -458,16 +479,32 @@ API_AVAILABLE(macos(10.15))
                          }];
 #pragma clang diagnostic pop
         _tapInstalled = YES;
+        if (INKStartCancelled(cancelProbe, cancelContext)) {
+            [self failStartCleanup];
+            return INK_DICTATION_STATUS_CANCELLED;
+        }
         [engine prepare];
+        if (INKStartCancelled(cancelProbe, cancelContext)) {
+            [self failStartCleanup];
+            return INK_DICTATION_STATUS_CANCELLED;
+        }
         [_audioLock lock];
         _acceptingAudio = YES;
         [_audioLock unlock];
+        if (INKStartCancelled(cancelProbe, cancelContext)) {
+            [self failStartCleanup];
+            return INK_DICTATION_STATUS_CANCELLED;
+        }
         NSError *startError = nil;
         if (![engine startAndReturnError:&startError]) {
             [self failStartCleanup];
             return INK_DICTATION_STATUS_FAILED;
         }
         _engineStarted = YES;
+        if (INKStartCancelled(cancelProbe, cancelContext)) {
+            [self failStartCleanup];
+            return INK_DICTATION_STATUS_CANCELLED;
+        }
 
         __weak typeof(self) weakObserverSelf = self;
         _configObserver =
@@ -835,6 +872,8 @@ int32_t ink_dictation_start(uint64_t token,
                             INKDictationEventCallback event_callback,
                             INKDictationDestroyCallback destroy_callback,
                             void *context,
+                            INKDictationCancelProbe cancel_probe,
+                            void *cancel_context,
                             INKDictationSession **out_handle) {
     if (out_handle != NULL) {
         *out_handle = NULL;
@@ -853,6 +892,10 @@ int32_t ink_dictation_start(uint64_t token,
             return INK_DICTATION_STATUS_UNSUPPORTED;
         }
         if (@available(macOS 10.15, *)) {
+            if (INKStartCancelled(cancel_probe, cancel_context)) {
+                destroy_callback(context);
+                return INK_DICTATION_STATUS_CANCELLED;
+            }
             INKDictationController *controller =
                 [[INKDictationController alloc] initWithToken:token
                                                 eventCallback:event_callback
@@ -862,7 +905,9 @@ int32_t ink_dictation_start(uint64_t token,
                 destroy_callback(context);
                 return INK_DICTATION_STATUS_FAILED;
             }
-            int32_t status = [controller startWithLocale:locale];
+            int32_t status = [controller startWithLocale:locale
+                                             cancelProbe:cancel_probe
+                                           cancelContext:cancel_context];
             if (status != INK_DICTATION_STATUS_READY) {
                 return status;
             }

@@ -95,12 +95,25 @@ fn embed_updater_pubkey() {
 #[path = "src/dictation/macos_bridge/build_support.rs"]
 mod dictation_bridge_build;
 
+fn compile_macos_dictation_bridge() {
+    // Target selection and the non-macOS early return live in the shared helper
+    // (`CARGO_CFG_TARGET_OS`), not in host `cfg!(target_os)`. `cc` is a normal
+    // build-dependency so `cc::Build` resolves on non-macOS hosts/targets too;
+    // the closure only runs for macOS targets.
+    dictation_bridge_build::run_macos_bridge_build_for_current_target(|plan| {
+        let mut build = cc::Build::new();
+        build.include(&plan.bridge_dir);
+        build.file(&plan.source);
+        for flag in plan.compile_flags {
+            build.flag(flag);
+        }
+        build.compile(plan.library_name);
+    });
+}
+
 fn main() {
     ensure_pdf_exporter_binary();
-    // Target selection lives in the shared helper (`CARGO_CFG_TARGET_OS`), not
-    // in host `cfg!(target_os)`. `cc` is a normal build-dependency so this
-    // compiles on non-macOS hosts/targets too.
-    dictation_bridge_build::compile_macos_dictation_bridge();
+    compile_macos_dictation_bridge();
     embed_updater_pubkey();
     tauri_build::build();
 }

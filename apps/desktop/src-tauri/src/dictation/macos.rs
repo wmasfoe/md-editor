@@ -3,10 +3,14 @@ use std::{
     ffi::{CStr, CString},
     os::raw::{c_char, c_int, c_void},
     ptr,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Condvar, Mutex, MutexGuard,
+    },
+    thread::ThreadId,
 };
 
-use super::service::{Backend, EventEmitter, PrepareCompletion};
+use super::service::{Backend, EventEmitter, PrepareCompletion, StartCancelSignal};
 use super::types::{DictationError, DictationStatus, NativeEvent, TranscriptionSegment};
 
 const NATIVE_STATUS_READY: i32 = 0;
@@ -41,6 +45,7 @@ type NativeEventCallback = extern "C" fn(
 
 type NativeDestroyCallback = extern "C" fn(context: *mut c_void);
 type NativePrepareCallback = extern "C" fn(context: *mut c_void, status: i32);
+type NativeCancelProbe = extern "C" fn(context: *mut c_void) -> c_int;
 
 extern "C" {
     fn ink_dictation_status(locale_utf8: *const c_char) -> c_int;
@@ -51,6 +56,8 @@ extern "C" {
         event_callback: NativeEventCallback,
         destroy_callback: NativeDestroyCallback,
         context: *mut c_void,
+        cancel_probe: NativeCancelProbe,
+        cancel_context: *mut c_void,
         out_handle: *mut *mut NativeSessionHandle,
     ) -> c_int;
     fn ink_dictation_stop_capture(session: *mut NativeSessionHandle);
@@ -68,6 +75,89 @@ struct SessionContext {
 
 struct SessionHandle {
     raw: *mut NativeSessionHandle,
+}
+
+extern "C" fn start_cancel_probe(context: *mut c_void) -> c_int {
+    if context.is_null() {
+        return 0;
+    }
+    let flag = unsafe { &*(context as *const AtomicBool) };
+    i32::from(flag.load(Ordering::SeqCst))
+}
+
+/// Reentrant mutual exclusion for native hardware operations (`start`,
+/// `stop_capture`, `cancel` + `release`). Different sessions/threads are
+/// serialized so old cancel/release and a new start never overlap. The same
+/// thread may re-enter (for example a synchronous callback triggered while
+/// `start` holds the lock); a re-entrant `cancel` then just records the pending
+/// cancellation instead of deadlocking on a non-reentrant mutex.
+struct HardwareOpsLockState {
+    owner: Option<ThreadId>,
+    depth: usize,
+}
+
+struct HardwareOpsLock {
+    state: Mutex<HardwareOpsLockState>,
+    available: Condvar,
+}
+
+impl HardwareOpsLock {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(HardwareOpsLockState {
+                owner: None,
+                depth: 0,
+            }),
+            available: Condvar::new(),
+        }
+    }
+
+    fn lock(&self) -> HardwareOpsGuard<'_> {
+        let me = std::thread::current().id();
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        loop {
+            match state.owner.as_ref() {
+                None => {
+                    state.owner = Some(me);
+                    state.depth = 1;
+                    break;
+                }
+                Some(owner) if owner == &me => {
+                    state.depth += 1;
+                    break;
+                }
+                Some(_) => {
+                    state = self
+                        .available
+                        .wait(state)
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                }
+            }
+        }
+        HardwareOpsGuard { lock: self }
+    }
+}
+
+struct HardwareOpsGuard<'a> {
+    lock: &'a HardwareOpsLock,
+}
+
+impl Drop for HardwareOpsGuard<'_> {
+    fn drop(&mut self) {
+        let mut state = self
+            .lock
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.depth = state.depth.saturating_sub(1);
+        if state.depth == 0 {
+            state.owner = None;
+            self.lock.available.notify_all();
+        }
+    }
 }
 
 // The native controller serializes its own state on a private serial queue and
@@ -97,23 +187,36 @@ struct NativeBackendState {
 }
 
 pub(crate) struct NativeBackend {
-    /// Serializes the FFI start entry point; hardware capture is exclusive.
-    start_lock: Mutex<()>,
+    /// Serializes native start, stop_capture, cancel and release calls.
+    ops: HardwareOpsLock,
     state: Mutex<NativeBackendState>,
 }
 
 impl NativeBackend {
     pub(crate) fn new() -> Self {
         Self {
-            start_lock: Mutex::new(()),
+            ops: HardwareOpsLock::new(),
             state: Mutex::new(NativeBackendState::default()),
         }
     }
 
-    fn lock_state(&self) -> std::sync::MutexGuard<'_, NativeBackendState> {
+    fn lock_state(&self) -> MutexGuard<'_, NativeBackendState> {
         self.state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+impl Drop for NativeBackend {
+    fn drop(&mut self) {
+        let handles: Vec<Arc<SessionHandle>> = {
+            let mut state = self.lock_state();
+            state.handles.drain().map(|(_, handle)| handle).collect()
+        };
+        if !handles.is_empty() {
+            let _ops = self.ops.lock();
+            drop(handles);
+        }
     }
 }
 
@@ -218,14 +321,20 @@ impl Backend for NativeBackend {
         }
     }
 
-    fn start(&self, token: u64, locale: &str, emitter: EventEmitter) -> Result<(), DictationError> {
+    fn start(
+        &self,
+        token: u64,
+        locale: &str,
+        cancel: StartCancelSignal,
+        emitter: EventEmitter,
+    ) -> Result<(), DictationError> {
         let Ok(locale) = CString::new(locale) else {
             return Err(DictationError::Unsupported);
         };
-        let _start_guard = self
-            .start_lock
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _ops = self.ops.lock();
+        if cancel.is_cancelled() {
+            return Err(DictationError::Cancelled);
+        }
         // If cancellation was recorded before the native call even began, do
         // not open a native controller at all.
         if self.lock_state().cancel_before_handle.remove(&token) {
@@ -240,6 +349,8 @@ impl Backend for NativeBackend {
                 event_callback,
                 destroy_callback,
                 context,
+                start_cancel_probe,
+                cancel.probe_context(),
                 &mut raw_handle,
             )
         };
@@ -255,15 +366,18 @@ impl Backend for NativeBackend {
         let handle = Arc::new(SessionHandle { raw: raw_handle });
         let cancelled_during_start = {
             let mut state = self.lock_state();
-            let cancelled = state.cancel_before_handle.remove(&token);
-            if !cancelled {
+            let pending = state.cancel_before_handle.remove(&token);
+            if cancel.is_cancelled() || pending {
+                true
+            } else {
                 state.handles.insert(token, Arc::clone(&handle));
+                false
             }
-            cancelled
         };
         if cancelled_during_start {
-            // Cancelled while FFI start was in flight: release at this safe
-            // point without ever exposing the handle to session logic.
+            // Cancelled while FFI start was in flight (or probe missed a late
+            // signal): release at this safe point under the ops lock without
+            // ever exposing the handle to session logic.
             unsafe {
                 ink_dictation_cancel(handle.raw);
             }
@@ -279,9 +393,11 @@ impl Backend for NativeBackend {
             state.handles.get(&token).cloned()
         };
         if let Some(handle) = handle {
+            let _ops = self.ops.lock();
             unsafe {
                 ink_dictation_stop_capture(handle.raw);
             }
+            drop(handle);
         }
     }
 
@@ -294,15 +410,56 @@ impl Backend for NativeBackend {
                 // No handle yet: either the native start is still running or
                 // this token was already cancelled. Remembering the token lets
                 // a late successful start cancel itself at its safe point.
+                // This path intentionally does not take `ops` so a synchronous
+                // callback re-entering cancel from the start thread cannot
+                // deadlock.
                 state.cancel_before_handle.insert(token);
                 None
             }
         };
         if let Some(handle) = handle {
+            let _ops = self.ops.lock();
             unsafe {
                 ink_dictation_cancel(handle.raw);
             }
             drop(handle);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::HardwareOpsLock;
+    use std::sync::{mpsc, Arc};
+    use std::time::Duration;
+
+    #[test]
+    fn hardware_ops_lock_serializes_threads_and_allows_same_thread_reentry() {
+        let lock = Arc::new(HardwareOpsLock::new());
+        let outer = lock.lock();
+        // Same-thread reentry (e.g. synchronous callback during start) must
+        // not deadlock.
+        let inner = lock.lock();
+
+        let (tx, rx) = mpsc::channel();
+        let thread_lock = Arc::clone(&lock);
+        let handle = std::thread::spawn(move || {
+            let _guard = thread_lock.lock();
+            tx.send(()).unwrap();
+        });
+
+        assert!(
+            rx.recv_timeout(Duration::from_millis(50)).is_err(),
+            "another thread must wait while ops lock is held"
+        );
+        drop(inner);
+        assert!(
+            rx.recv_timeout(Duration::from_millis(50)).is_err(),
+            "nested guard release must not release outer guard"
+        );
+        drop(outer);
+        rx.recv_timeout(Duration::from_secs(2))
+            .expect("waiting thread must acquire after full release");
+        handle.join().expect("thread must not panic");
     }
 }

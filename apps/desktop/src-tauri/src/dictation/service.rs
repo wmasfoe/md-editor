@@ -11,6 +11,7 @@ use super::types::{
     compute_pauses, is_plausible_bcp47_locale, is_valid_session_id, DictationError, DictationEvent,
     DictationStatus, NativeEvent,
 };
+use std::sync::atomic::AtomicBool;
 
 pub(crate) type PrepareCompletion = Box<dyn FnOnce(DictationStatus) + Send + 'static>;
 pub(crate) type EventSink = Arc<dyn Fn(DictationEvent) + Send + Sync + 'static>;
@@ -19,12 +20,96 @@ pub(crate) type EventSink = Arc<dyn Fn(DictationEvent) + Send + Sync + 'static>;
 /// session.
 pub(crate) type EventEmitter = Arc<dyn Fn(u64, NativeEvent) + Send + Sync + 'static>;
 
+/// Single cancellation signal created when a startup is reserved and shared
+/// with the startup worker and the native bridge. Abort paths (cancel, focus
+/// loss, timeout, shutdown) set it once; the worker checks it before entering
+/// `backend.start` and the macOS bridge checks it at checkpoints before
+/// installing the audio tap / starting the engine.
+#[derive(Clone)]
+pub(crate) struct StartCancelSignal {
+    cancelled: Arc<AtomicBool>,
+}
+
+impl StartCancelSignal {
+    fn new() -> Self {
+        Self {
+            cancelled: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    pub(crate) fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    /// Pointer to the atomic flag for the ObjC bridge's synchronous cancel
+    /// probe. Only valid while this signal (or a clone) is alive on the FFI
+    /// call stack.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn probe_context(&self) -> *mut std::ffi::c_void {
+        Arc::as_ptr(&self.cancelled) as *mut std::ffi::c_void
+    }
+}
+
+/// Test-only pause point between spawning the startup worker and its pre-start
+/// liveness check. Lets regressions deterministically cancel before
+/// `backend.start` is entered.
+#[cfg(test)]
+pub(crate) struct StartEntryGate {
+    entered: Mutex<bool>,
+    entered_cv: Condvar,
+    release: Mutex<bool>,
+    release_cv: Condvar,
+}
+
+#[cfg(test)]
+impl StartEntryGate {
+    fn new() -> Self {
+        Self {
+            entered: Mutex::new(false),
+            entered_cv: Condvar::new(),
+            release: Mutex::new(false),
+            release_cv: Condvar::new(),
+        }
+    }
+
+    fn enter_and_wait(&self) {
+        *self.entered.lock().unwrap() = true;
+        self.entered_cv.notify_all();
+        let mut released = self.release.lock().unwrap();
+        while !*released {
+            released = self.release_cv.wait(released).unwrap();
+        }
+    }
+
+    pub(crate) fn wait_entered(&self) {
+        let mut entered = self.entered.lock().unwrap();
+        while !*entered {
+            entered = self.entered_cv.wait(entered).unwrap();
+        }
+    }
+
+    pub(crate) fn release(&self) {
+        *self.release.lock().unwrap() = true;
+        self.release_cv.notify_all();
+    }
+}
+
 /// Narrow contract between the dictation state machine and the platform
 /// speech backend. Production uses the macOS ObjC bridge; tests use a mock.
 pub(crate) trait Backend: Send + Sync + 'static {
     fn status(&self, locale: &str) -> DictationStatus;
     fn request_access(&self, completion: PrepareCompletion);
-    fn start(&self, token: u64, locale: &str, emitter: EventEmitter) -> Result<(), DictationError>;
+    fn start(
+        &self,
+        token: u64,
+        locale: &str,
+        cancel: StartCancelSignal,
+        emitter: EventEmitter,
+    ) -> Result<(), DictationError>;
     fn stop_capture(&self, token: u64);
     fn cancel(&self, token: u64);
 }
@@ -142,6 +227,8 @@ struct ActiveSession {
     /// Set by the native-start worker when `backend.start` returns. While
     /// `None` and phase is `Starting`, the native call is still in flight.
     start_result: Option<Result<(), DictationError>>,
+    /// Cancellation signal handed to the startup worker and native bridge.
+    start_cancel: StartCancelSignal,
     pending_stop: bool,
     last_partial: Option<String>,
     pending_events: Vec<NativeEvent>,
@@ -174,6 +261,9 @@ struct ServiceState {
     /// hardware-exclusive native startups serialized even after a timed-out
     /// session is logically finished.
     startup_busy: bool,
+    /// Number of terminal native cancel/release operations still running.
+    /// A new start must not overlap hardware cleanup from a previous session.
+    cleanup_in_flight: usize,
     prepare_flow: Option<PrepareFlow>,
     next_prepare_id: u64,
     outbox: VecDeque<Outbound>,
@@ -186,6 +276,8 @@ struct ServiceInner<B: Backend> {
     state: Mutex<ServiceState>,
     /// Wakes a `start` caller when the native startup finishes or is aborted.
     start_cv: Condvar,
+    #[cfg(test)]
+    start_entry_gate: Mutex<Option<Arc<StartEntryGate>>>,
     // Serializes channel delivery without holding the state lock while sending
     // to the webview. Order is still defined by insertion into `outbox` under
     // the state lock.
@@ -283,6 +375,7 @@ fn apply_native_event_locked(
                 return None;
             }
             let session = state.active.take().expect("active session");
+            state.cleanup_in_flight += 1;
             if text.trim().is_empty() {
                 push_outbound(
                     state,
@@ -309,6 +402,7 @@ fn apply_native_event_locked(
                 return None;
             }
             let session = state.active.take().expect("active session");
+            state.cleanup_in_flight += 1;
             push_outbound(
                 state,
                 &session.sink,
@@ -348,7 +442,25 @@ fn schedule_prepare_timeout<B: Backend>(
     })
 }
 
+fn request_start_abort(session: &mut ActiveSession, error: DictationError) {
+    if session.start_abort.is_none() {
+        session.start_abort = Some(error);
+    }
+    session.start_cancel.cancel();
+}
+
 impl<B: Backend> ServiceInner<B> {
+    /// Runs a cancelled terminal session's native cleanup and releases the
+    /// cleanup barrier only after `backend.cancel` returns. Callers must have
+    /// incremented `cleanup_in_flight` under the state lock before handing the
+    /// token here.
+    fn release_session(inner: &Arc<Self>, token: u64) {
+        inner.backend.cancel(token);
+        let mut state = lock_state(inner);
+        state.cleanup_in_flight = state.cleanup_in_flight.saturating_sub(1);
+        inner.start_cv.notify_all();
+    }
+
     fn drain_outbox(inner: &Arc<Self>) {
         let _guard = inner
             .drain_lock
@@ -371,9 +483,52 @@ impl<B: Backend> ServiceInner<B> {
     /// gone and this worker owns the safe-point cleanup: a late native success
     /// is cancelled and released immediately, and the startup barrier is only
     /// released after that cleanup completes.
-    fn run_native_start(inner: Arc<Self>, token: u64, locale: String, emitter: EventEmitter) {
+    fn run_native_start(
+        inner: Arc<Self>,
+        token: u64,
+        locale: String,
+        cancel: StartCancelSignal,
+        emitter: EventEmitter,
+    ) {
+        // Test-only deterministic pause point between spawning the worker and
+        // the pre-start liveness check, used to prove cancellation before
+        // `backend.start` never enters it.
+        #[cfg(test)]
+        {
+            let gate = {
+                let mut slot = inner
+                    .start_entry_gate
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                slot.take()
+            };
+            if let Some(gate) = gate {
+                gate.enter_and_wait();
+            }
+        }
+
+        // Single pre-start check: the token must still be the active Starting
+        // session and the cancellation signal must not be set. If the startup
+        // was already cancelled/timed out/shut down, skip backend.start entirely
+        // and release the hardware barrier.
+        let expired = {
+            let state = lock_state(&inner);
+            let still_active = state.active.as_ref().is_some_and(|session| {
+                session.token == token
+                    && session.phase == Phase::Starting
+                    && session.start_abort.is_none()
+            });
+            !still_active || cancel.is_cancelled()
+        };
+        if expired {
+            let mut state = lock_state(&inner);
+            state.startup_busy = false;
+            inner.start_cv.notify_all();
+            return;
+        }
+
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            inner.backend.start(token, &locale, emitter)
+            inner.backend.start(token, &locale, cancel.clone(), emitter)
         }))
         .unwrap_or(Err(DictationError::Failed));
         let abandoned = {
@@ -394,7 +549,8 @@ impl<B: Backend> ServiceInner<B> {
         if abandoned {
             if result.is_ok() {
                 // Late success for a rejected startup: stop/release immediately
-                // so it can never capture in the background.
+                // so it can never capture in the background. `startup_busy`
+                // remains set until cleanup returns, keeping new starts out.
                 inner.backend.cancel(token);
             }
             let mut state = lock_state(&inner);
@@ -409,7 +565,7 @@ impl<B: Backend> ServiceInner<B> {
             apply_native_event_locked(&mut state, token, event)
         };
         if let Some(token) = cleanup {
-            inner.backend.cancel(token);
+            Self::release_session(inner, token);
         }
         Self::drain_outbox(inner);
     }
@@ -424,17 +580,16 @@ impl<B: Backend> ServiceInner<B> {
             match phase {
                 Phase::Starting => {
                     let session = state.active.as_mut().expect("active session");
-                    if session.start_abort.is_none() {
-                        // Applies even if the native start just returned: a
-                        // startup that consumed the whole hard budget must not
-                        // transition into unbounded capture.
-                        session.start_abort = Some(DictationError::Timeout);
-                        inner.start_cv.notify_all();
-                    }
+                    // Applies even if the native start just returned: a
+                    // startup that consumed the whole hard budget must not
+                    // transition into unbounded capture.
+                    request_start_abort(session, DictationError::Timeout);
+                    inner.start_cv.notify_all();
                     None
                 }
                 Phase::Running | Phase::Finishing => {
                     let session = state.active.take().expect("active session");
+                    state.cleanup_in_flight += 1;
                     let _ = kind;
                     push_outbound(
                         &mut state,
@@ -448,7 +603,7 @@ impl<B: Backend> ServiceInner<B> {
             }
         };
         if let Some(token) = cleanup {
-            inner.backend.cancel(token);
+            Self::release_session(inner, token);
         }
         Self::drain_outbox(inner);
     }
@@ -484,12 +639,15 @@ impl<B: Backend> DictationService<B> {
                 state: Mutex::new(ServiceState {
                     active: None,
                     startup_busy: false,
+                    cleanup_in_flight: 0,
                     prepare_flow: None,
                     next_prepare_id: 0,
                     outbox: VecDeque::new(),
                     focus_epochs: HashMap::new(),
                 }),
                 start_cv: Condvar::new(),
+                #[cfg(test)]
+                start_entry_gate: Mutex::new(None),
                 drain_lock: Mutex::new(()),
                 timeouts,
                 next_token: AtomicU64::new(0),
@@ -510,29 +668,42 @@ impl<B: Backend> DictationService<B> {
         state.focus_epochs.get(source_label).copied().unwrap_or(0)
     }
 
+    #[cfg(test)]
+    pub(crate) fn install_start_entry_gate(&self) -> Arc<StartEntryGate> {
+        let gate = Arc::new(StartEntryGate::new());
+        *self
+            .inner
+            .start_entry_gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::clone(&gate));
+        gate
+    }
+
     /// Checks capability/permissions without prompting. When `request_access`
     /// is true and the status is `permissionRequired`, coalesces concurrent
-    /// callers into one sequential native permission request.
+    /// callers into one sequential native permission request. Returns the id
+    /// of the coalesced flow this caller waits on, so a late command-level
+    /// guard expiry can be bound to exactly that flow.
     pub(crate) fn prepare(
         &self,
         locale: &str,
         request_access: bool,
         completion: PrepareCompletion,
-    ) {
+    ) -> Option<u64> {
         if !is_plausible_bcp47_locale(locale) {
             completion(DictationStatus::Unsupported);
-            return;
+            return None;
         }
         let status = self.inner.backend.status(locale);
         if !request_access || status != DictationStatus::PermissionRequired {
             completion(status);
-            return;
+            return None;
         }
-        let new_flow_id = {
+        let (flow_id, created) = {
             let mut state = lock_state(&self.inner);
             if let Some(flow) = state.prepare_flow.as_mut() {
                 flow.waiters.push(completion);
-                None
+                (flow.id, false)
             } else {
                 state.next_prepare_id = state.next_prepare_id.wrapping_add(1);
                 let flow_id = state.next_prepare_id;
@@ -546,52 +717,57 @@ impl<B: Backend> DictationService<B> {
                     _timer: timer,
                     waiters: vec![completion],
                 });
-                Some(flow_id)
+                (flow_id, true)
             }
         };
-        let Some(flow_id) = new_flow_id else {
-            return;
-        };
-        let weak = Arc::downgrade(&self.inner);
-        self.inner.backend.request_access(Box::new(move |status| {
-            let Some(inner) = weak.upgrade() else {
-                return;
-            };
-            let waiters = {
-                let mut state = lock_state(&inner);
-                let is_current = state
-                    .prepare_flow
-                    .as_ref()
-                    .is_some_and(|flow| flow.id == flow_id);
-                if !is_current {
-                    // Late callback from an expired/superseded flow: never take
-                    // or wake a newer batch and never trigger another prompt.
+        if created {
+            let weak = Arc::downgrade(&self.inner);
+            self.inner.backend.request_access(Box::new(move |status| {
+                let Some(inner) = weak.upgrade() else {
                     return;
+                };
+                let waiters = {
+                    let mut state = lock_state(&inner);
+                    let is_current = state
+                        .prepare_flow
+                        .as_ref()
+                        .is_some_and(|flow| flow.id == flow_id);
+                    if !is_current {
+                        // Late callback from an expired/superseded flow: never take
+                        // or wake a newer batch and never trigger another prompt.
+                        return;
+                    }
+                    state.prepare_flow.take().map(|flow| flow.waiters)
+                };
+                if let Some(waiters) = waiters {
+                    for waiter in waiters {
+                        waiter(status);
+                    }
                 }
-                state.prepare_flow.take().map(|flow| flow.waiters)
-            };
-            if let Some(waiters) = waiters {
-                for waiter in waiters {
-                    waiter(status);
-                }
-            }
-        }));
+            }));
+        }
+        Some(flow_id)
     }
 
     /// Safety net for the command-level answer guard: releases the pending
-    /// permission flow (if any) after the caller timed out. Later native
-    /// callbacks from that flow are ignored by generation, so a subsequent
-    /// explicit prepare can start a fresh request.
-    pub(crate) fn expire_prepare_flow(&self) -> bool {
+    /// permission flow only when its generation still matches `flow_id`. A
+    /// late expiry from an old command can never clear or wake a newer flow.
+    pub(crate) fn expire_prepare_flow(&self, flow_id: u64) -> bool {
         let waiters = {
             let mut state = lock_state(&self.inner);
-            match state.prepare_flow.take() {
-                Some(flow) => flow.waiters,
-                None => return false,
+            let is_current = state
+                .prepare_flow
+                .as_ref()
+                .is_some_and(|flow| flow.id == flow_id);
+            if !is_current {
+                return false;
             }
+            state.prepare_flow.take().map(|flow| flow.waiters)
         };
-        for waiter in waiters {
-            waiter(DictationStatus::Unavailable);
+        if let Some(waiters) = waiters {
+            for waiter in waiters {
+                waiter(DictationStatus::Unavailable);
+            }
         }
         true
     }
@@ -619,12 +795,13 @@ impl<B: Backend> DictationService<B> {
 
         let token;
         let start_deadline;
+        let worker_cancel;
         {
             let mut state = lock_state(&self.inner);
-            // A previous native startup may still be in flight even after its
-            // logical session timed out/cancelled. Never run two native
-            // startups concurrently: hardware capture is exclusive.
-            if state.startup_busy || state.active.is_some() {
+            // A previous native startup may still be in flight or a previous
+            // session's hardware cancel/release may still be running. Never
+            // overlap native hardware operations across sessions.
+            if state.startup_busy || state.active.is_some() || state.cleanup_in_flight > 0 {
                 return Err(DictationError::Busy);
             }
             let current_epoch = state.focus_epochs.get(source_label).copied().unwrap_or(0);
@@ -640,6 +817,8 @@ impl<B: Backend> DictationService<B> {
                 token,
                 TimerKind::Hard,
             );
+            let start_cancel = StartCancelSignal::new();
+            worker_cancel = start_cancel.clone();
             state.startup_busy = true;
             state.active = Some(ActiveSession {
                 token,
@@ -649,6 +828,7 @@ impl<B: Backend> DictationService<B> {
                 phase: Phase::Starting,
                 start_abort: None,
                 start_result: None,
+                start_cancel,
                 pending_stop: false,
                 last_partial: None,
                 pending_events: Vec::new(),
@@ -670,7 +850,13 @@ impl<B: Backend> DictationService<B> {
         let spawn_result = std::thread::Builder::new()
             .name("inkpoint-dictation-start".to_string())
             .spawn(move || {
-                ServiceInner::<B>::run_native_start(worker_inner, token, worker_locale, emitter);
+                ServiceInner::<B>::run_native_start(
+                    worker_inner,
+                    token,
+                    worker_locale,
+                    worker_cancel,
+                    emitter,
+                );
             });
         if spawn_result.is_err() {
             let mut state = lock_state(&self.inner);
@@ -721,9 +907,7 @@ impl<B: Backend> DictationService<B> {
                 let now = Instant::now();
                 if now >= start_deadline {
                     let session = state.active.as_mut().expect("active token checked");
-                    if session.start_abort.is_none() {
-                        session.start_abort = Some(DictationError::Timeout);
-                    }
+                    request_start_abort(session, DictationError::Timeout);
                     abort_code = Some(DictationError::Timeout);
                     break;
                 }
@@ -743,6 +927,7 @@ impl<B: Backend> DictationService<B> {
                     Some(Ok(())) => {
                         // Native start already succeeded and returned; the
                         // caller now owns cancelling and releasing it.
+                        state.cleanup_in_flight += 1;
                         cleanup_token = Some(token);
                     }
                     Some(Err(_)) => {
@@ -777,10 +962,12 @@ impl<B: Backend> DictationService<B> {
                         let session = state.active.as_mut().expect("active token checked");
                         if let Some(abort) = session.start_abort.take() {
                             let _ = state.active.take();
+                            state.cleanup_in_flight += 1;
                             abort_code = Some(abort);
                             cleanup_token = Some(token);
                         } else if current_epoch != session.start_epoch {
                             let _ = state.active.take();
+                            state.cleanup_in_flight += 1;
                             abort_code = Some(DictationError::Cancelled);
                             cleanup_token = Some(token);
                         } else {
@@ -816,7 +1003,7 @@ impl<B: Backend> DictationService<B> {
         }
 
         if let Some(token) = cleanup_token {
-            self.inner.backend.cancel(token);
+            ServiceInner::<B>::release_session(&self.inner, token);
             let mut state = lock_state(&self.inner);
             state.startup_busy = false;
             self.inner.start_cv.notify_all();
@@ -890,9 +1077,7 @@ impl<B: Backend> DictationService<B> {
                 match (phase, cancel) {
                     (Phase::Starting, true) => {
                         let session = state.active.as_mut().expect("active session");
-                        if session.start_abort.is_none() {
-                            session.start_abort = Some(DictationError::Cancelled);
-                        }
+                        request_start_abort(session, DictationError::Cancelled);
                         wake_start = true;
                     }
                     (Phase::Starting, false) => {
@@ -913,6 +1098,7 @@ impl<B: Backend> DictationService<B> {
                     }
                     (Phase::Running, true) | (Phase::Finishing, true) => {
                         let session = state.active.take().expect("active session");
+                        state.cleanup_in_flight += 1;
                         push_outbound(
                             &mut state,
                             &session.sink,
@@ -937,7 +1123,7 @@ impl<B: Backend> DictationService<B> {
             self.inner.backend.stop_capture(token);
         }
         if let Some(token) = cancel_token {
-            self.inner.backend.cancel(token);
+            ServiceInner::<B>::release_session(&self.inner, token);
         }
         self.drain();
         Ok(())
@@ -965,12 +1151,11 @@ impl<B: Backend> DictationService<B> {
                 let phase = state.active.as_ref().expect("active session").phase;
                 if phase == Phase::Starting {
                     let session = state.active.as_mut().expect("active session");
-                    if session.start_abort.is_none() {
-                        session.start_abort = Some(DictationError::Cancelled);
-                    }
+                    request_start_abort(session, DictationError::Cancelled);
                     wake_start = true;
                 } else {
                     let session = state.active.take().expect("active session");
+                    state.cleanup_in_flight += 1;
                     push_outbound(
                         &mut state,
                         &session.sink,
@@ -986,7 +1171,7 @@ impl<B: Backend> DictationService<B> {
             self.inner.start_cv.notify_all();
         }
         if let Some(token) = cancel_token {
-            self.inner.backend.cancel(token);
+            ServiceInner::<B>::release_session(&self.inner, token);
         }
         self.drain();
     }
@@ -1001,12 +1186,11 @@ impl<B: Backend> DictationService<B> {
             let prepare_waiters = state.prepare_flow.take().map(|flow| flow.waiters);
             if let Some(session) = state.active.as_mut() {
                 if session.phase == Phase::Starting {
-                    if session.start_abort.is_none() {
-                        session.start_abort = Some(DictationError::Cancelled);
-                    }
+                    request_start_abort(session, DictationError::Cancelled);
                     wake_start = true;
                 } else {
                     let session = state.active.take().expect("active session");
+                    state.cleanup_in_flight += 1;
                     cancel_token = Some(session.token);
                 }
             }
@@ -1016,7 +1200,7 @@ impl<B: Backend> DictationService<B> {
             self.inner.start_cv.notify_all();
         }
         if let Some(token) = cancel_token {
-            self.inner.backend.cancel(token);
+            ServiceInner::<B>::release_session(&self.inner, token);
         }
         if let Some(waiters) = prepare_waiters {
             for waiter in waiters {

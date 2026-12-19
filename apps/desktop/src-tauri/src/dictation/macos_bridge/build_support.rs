@@ -1,54 +1,88 @@
-//! Target selection and compilation for the macOS dictation ObjC bridge.
+//! Target selection and build plan for the macOS dictation ObjC bridge.
 //!
-//! Included by `build.rs` as a module. Kept in its own file so the executable
-//! build-script regression can include the exact same code in an isolated
-//! throwaway fixture.
+//! Included by `build.rs` (and by the unit tests) so target selection and the
+//! early-return path for non-macOS targets are directly executable without a
+//! nested Cargo build. The actual `cc::Build` invocation stays in `build.rs`.
 //!
 //! Build scripts compile for the *host*, so `cfg!(target_os = "macos")` would
 //! be wrong when cross-compiling. Cargo provides the target OS to build
 //! scripts as `CARGO_CFG_TARGET_OS`; only macOS targets compile and link the
-//! ObjC bridge. On every other target this module still compiles (and
-//! therefore resolves `cc::Build`), but never invokes it.
+//! ObjC bridge. On every other target the plan is `None`, so the build script
+//! returns before invoking `cc`.
 
 use std::env;
 use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MacosBridgeBuildPlan {
+    pub(crate) bridge_dir: PathBuf,
+    pub(crate) header: PathBuf,
+    pub(crate) source: PathBuf,
+    pub(crate) compile_flags: &'static [&'static str],
+    pub(crate) library_name: &'static str,
+    pub(crate) link_directives: &'static [&'static str],
+}
 
 pub(crate) fn target_os_is_macos(target_os: &str) -> bool {
     target_os == "macos"
 }
 
-/// Compiles and emits link directives for the ObjC bridge only when the actual
-/// Cargo target OS is macOS.
-pub(crate) fn compile_macos_dictation_bridge_for_target(target_os: &str, manifest_dir: &Path) {
+/// Returns the bridge build plan only for an actual macOS target.
+pub(crate) fn macos_bridge_build_plan(
+    target_os: &str,
+    manifest_dir: &Path,
+) -> Option<MacosBridgeBuildPlan> {
     if !target_os_is_macos(target_os) {
-        return;
+        return None;
     }
     let bridge_dir = manifest_dir.join("src/dictation/macos_bridge");
-    let header = bridge_dir.join("ink_dictation.h");
-    let source = bridge_dir.join("ink_dictation.m");
-    println!("cargo:rerun-if-changed={}", header.display());
-    println!("cargo:rerun-if-changed={}", source.display());
-
-    cc::Build::new()
-        .include(&bridge_dir)
-        .file(&source)
-        .flag("-fobjc-arc")
-        .flag("-fblocks")
-        .flag("-mmacosx-version-min=10.13")
-        .compile("ink_dictation_bridge");
-
-    // Weak-link Speech (macOS 10.15+) so the app deployment target stays 10.13.
-    println!("cargo:rustc-link-lib=framework=Foundation");
-    println!("cargo:rustc-link-lib=framework=AVFoundation");
-    println!("cargo:rustc-link-arg=-weak_framework");
-    println!("cargo:rustc-link-arg=Speech");
+    Some(MacosBridgeBuildPlan {
+        header: bridge_dir.join("ink_dictation.h"),
+        source: bridge_dir.join("ink_dictation.m"),
+        bridge_dir,
+        compile_flags: &["-fobjc-arc", "-fblocks", "-mmacosx-version-min=10.13"],
+        library_name: "ink_dictation_bridge",
+        // Weak-link Speech (macOS 10.15+) so the app deployment target stays 10.13.
+        link_directives: &[
+            "cargo:rustc-link-lib=framework=Foundation",
+            "cargo:rustc-link-lib=framework=AVFoundation",
+            "cargo:rustc-link-arg=-weak_framework",
+            "cargo:rustc-link-arg=Speech",
+        ],
+    })
 }
 
-/// Production entry point called by `build.rs`.
-pub(crate) fn compile_macos_dictation_bridge() {
+/// Runs the selected bridge build plan. Returns `false` (early return, build
+/// callback not invoked) for non-macOS targets. `build` performs the actual
+/// compile (production passes `cc::Build`; tests pass a simulated step).
+pub(crate) fn run_macos_bridge_build<F>(target_os: &str, manifest_dir: &Path, build: F) -> bool
+where
+    F: FnOnce(&MacosBridgeBuildPlan),
+{
+    let Some(plan) = macos_bridge_build_plan(target_os, manifest_dir) else {
+        return false;
+    };
+    println!("cargo:rerun-if-changed={}", plan.header.display());
+    println!("cargo:rerun-if-changed={}", plan.source.display());
+    build(&plan);
+    for directive in plan.link_directives {
+        println!("{directive}");
+    }
+    true
+}
+
+/// Production entry point called by `build.rs`. `target_os` comes from Cargo's
+/// `CARGO_CFG_TARGET_OS` (the actual target), never the host `cfg`.
+/// This file is also included by unit tests to exercise the shared selection
+/// logic directly; the unit-test build never calls this build-script wrapper.
+#[allow(dead_code)]
+pub(crate) fn run_macos_bridge_build_for_current_target<F>(build: F) -> bool
+where
+    F: FnOnce(&MacosBridgeBuildPlan),
+{
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let manifest_dir = env::var("CARGO_MANIFEST_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("."));
-    compile_macos_dictation_bridge_for_target(&target_os, &manifest_dir);
+    run_macos_bridge_build(&target_os, &manifest_dir, build)
 }
