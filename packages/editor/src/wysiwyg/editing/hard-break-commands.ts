@@ -30,6 +30,7 @@ import { markdownRangeIndexField } from "../../markdown/range-index.ts";
 import { editorModeField } from "../../mode.ts";
 import { hiddenLinePrefixLength } from "../projections/line-break-projection.ts";
 import { authorizeWysiwygProtectedChange } from "../state/change-authorization.ts";
+import { hardBreakProtectionExtension } from "./hard-break-protection.ts";
 
 const LINE_BREAK_TAG = "<br>";
 const HARD_BREAK_INSERT = "\\\n";
@@ -711,6 +712,7 @@ const hardBreakInputHandler = EditorView.inputHandler.of((view, from, to, text) 
 
 export const hardBreakEditingExtension: Extension = [
   hardBreakSessionField,
+  hardBreakProtectionExtension,
   hardBreakKeymap,
   hardBreakInputHandler,
 ];

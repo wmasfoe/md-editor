@@ -25,10 +25,10 @@ import {
   findFrontmatterSourceRange,
   type FrontmatterSourceRange,
 } from "@md-editor/markdown-fidelity";
-import { isLineBreakHtmlTag } from "@md-editor/shared/internals";
 import { getWysiwygDiagnostics } from "../diagnostics.ts";
 import type { MdxJsxElement } from "./mdx-parse.ts";
 import { LINE_BREAK_HTML_BLOCK_POLICY } from "./node-policy.ts";
+import { matchLineBreakLedHtmlBlock } from "./line-break-html-block.ts";
 import { SyntaxPluginRegistry } from "@md-editor/plugin-sdk/syntax";
 import type {
   MarkdownNodePolicy,
@@ -436,12 +436,11 @@ function requiresCompleteParse(transaction: Transaction, previous: MarkdownRange
 }
 
 /**
- * 独立成块的合法换行标签（如单独一行的 `<br>` / `<BR />`）。
- * 只有整块去掉首尾空白后正好是单个单行标签时才成立；混合 HTML 块保持原语义。
+ * 由合法换行标签引导的 HTMLBlock（独占一行的 `<br>`，或 `<br>\n普通正文`）。
+ * 混合 HTML 块（后续还含其它标签）保持原 HTML 投影语义。
  */
-function isStandaloneLineBreakHtmlBlock(source: string, range: SourceRange): boolean {
-  const trimmed = source.slice(range.from, range.to).trim();
-  return trimmed.length > 0 && !/[\r\n]/u.test(trimmed) && isLineBreakHtmlTag(trimmed);
+function isLineBreakHtmlBlockSource(source: string, range: SourceRange): boolean {
+  return matchLineBreakLedHtmlBlock(source.slice(range.from, range.to)) !== null;
 }
 
 /**
@@ -476,7 +475,7 @@ function visitParserNode(
     }
     if (!frontmatter || !sourceRangesOverlap(nodeRange(child), frontmatter.fullRange)) {
       const policy =
-        child.name === "HTMLBlock" && isStandaloneLineBreakHtmlBlock(source, nodeRange(child))
+        child.name === "HTMLBlock" && isLineBreakHtmlBlockSource(source, nodeRange(child))
           ? LINE_BREAK_HTML_BLOCK_POLICY
           : pass.policyFor(child, source, childBlockRange, pluginRegistry);
       if (policy) {

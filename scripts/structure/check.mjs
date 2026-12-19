@@ -153,6 +153,7 @@ export const WYSIWYG_DOMAIN_MEMBERS = {
     "link-projection.ts",
     "inline-heading.ts",
     "line-break-projection.ts",
+    "line-break-widget.ts",
     "paragraph-separator-projection.ts",
   ],
   editing: [
@@ -172,6 +173,7 @@ export const WYSIWYG_DOMAIN_MEMBERS = {
     "prose-split.ts",
     "hard-break-commands.ts",
     "hard-break-clipboard.ts",
+    "hard-break-protection.ts",
   ],
   input: [
     "plain-text-input.ts",

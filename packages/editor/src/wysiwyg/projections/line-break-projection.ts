@@ -13,127 +13,20 @@
  */
 
 import { StateField, type EditorState, type Extension, type Range } from "@codemirror/state";
-import { Decoration, EditorView, WidgetType, type DecorationSet } from "@codemirror/view";
+import { Decoration, EditorView, type DecorationSet } from "@codemirror/view";
 import { isLineBreakHtmlTag } from "@md-editor/shared/internals";
 import { continuationPrefixForText } from "../../markdown/line-break-prefix.ts";
+import { matchLineBreakLedHtmlBlock } from "../../markdown/line-break-html-block.ts";
 import type { MarkdownRangeRecord } from "@md-editor/plugin-sdk/syntax";
 import { markdownRangeIndexField, type MarkdownRangeIndex } from "../../markdown/range-index.ts";
 import { editorModeField } from "../../mode.ts";
 import { refreshWysiwygProjectionEffect } from "../state/types.ts";
+import { HardBreakWidget, HiddenBreakMarkerWidget } from "./line-break-widget.ts";
 
 const HARD_BREAK_MARKER_ROLE = "hard-break-marker-hidden";
 const HTML_BREAK_TAG_ROLE = "hard-break-tag-hidden";
 const HTML_BREAK_WIDGET_ROLE = "hard-break-widget";
 const ATOMIC_ROLE = "hard-break-atomic";
-
-interface SimpleRect {
-  readonly left: number;
-  readonly right: number;
-  readonly top: number;
-  readonly bottom: number;
-}
-
-interface TextRowMetrics {
-  /** 文本盒顶部相对所在 `.cm-line` 顶部的偏移 */
-  readonly offset: number;
-  /** 文本盒高度 */
-  readonly height: number;
-}
-
-/**
- * 受控的换行挂件：DOM 里只有一个 `<br>`，不携带任何用户属性。
- *
- * 外层用 `display: contents` 去掉自身的盒子：这样
- * - `getClientRects()` 为空，`posAtCoords` 不会把行尾空白区的点击吸附到挂件右侧（行尾）；
- * - 光标坐标由 `coordsAt` 按“断行前/后”给出，避免 `.cm-cursor` 停在上一行。
- */
-export class HardBreakWidget extends WidgetType {
-  constructor(readonly trailing = false) {
-    super();
-  }
-
-  override eq(other: HardBreakWidget): boolean {
-    return other.trailing === this.trailing;
-  }
-
-  override get lineBreaks(): number {
-    return 1;
-  }
-
-  override toDOM(view: EditorView): HTMLElement {
-    const document = view.dom.ownerDocument;
-    const wrapper = document.createElement("span");
-    wrapper.className = "cm-md-hard-break";
-    wrapper.setAttribute("aria-hidden", "true");
-    wrapper.appendChild(document.createElement("br"));
-    if (this.trailing) {
-      // 文末没有后文时，`<br>` 自己不撑出第二行（浏览器行尾 br 不占高）；
-      // 补一个零宽空格让第二行的行盒存在，光标才能落在真实的新行上。
-      const anchor = document.createElement("span");
-      anchor.setAttribute("aria-hidden", "true");
-      anchor.textContent = "\u200b";
-      wrapper.appendChild(anchor);
-    }
-    return wrapper;
-  }
-
-  override coordsAt(dom: HTMLElement, pos: number, _side: number) {
-    const marker = dom.firstElementChild;
-    const rect = (marker ?? dom).getBoundingClientRect();
-    if (pos <= 0) {
-      return { left: rect.right, right: rect.right, top: rect.top, bottom: rect.bottom };
-    }
-    const lineElement = dom.closest(".cm-line");
-    const lineHeight = lineHeightOf(dom);
-    const top = rect.top + lineHeight;
-    const next = nextVisibleRectInLine(dom);
-    const left = next?.left ?? lineElement?.getBoundingClientRect().left ?? rect.left;
-    return { left, right: left, top, bottom: top + rect.height };
-  }
-}
-
-/**
- * 仅隐藏标记时使用的挂件（硬换行标记 / 行首行尾 `<br>`）。
- * 同样 `display: contents` 避免参与 `posAtCoords` 命中；坐标按标记是否存在视觉断行给出。
- */
-export class HiddenBreakMarkerWidget extends WidgetType {
-  constructor(readonly after: "stay" | "next-row" = "stay") {
-    super();
-  }
-
-  override eq(other: HiddenBreakMarkerWidget): boolean {
-    return other.after === this.after;
-  }
-
-  override toDOM(view: EditorView): HTMLElement {
-    const wrapper = view.dom.ownerDocument.createElement("span");
-    wrapper.className = "cm-md-hard-break-hidden";
-    wrapper.setAttribute("aria-hidden", "true");
-    return wrapper;
-  }
-
-  override coordsAt(dom: HTMLElement, pos: number, _side: number): SimpleRect | null {
-    const line = dom.closest(".cm-line");
-    if (!line) {
-      return null;
-    }
-    if (pos <= 0) {
-      return beforeMarkerRect(dom, line);
-    }
-    if (this.after === "next-row") {
-      return nextRowRect(dom, line);
-    }
-    const next = nextVisibleRectInLine(dom);
-    if (next) {
-      return { left: next.left, right: next.left, top: next.top, bottom: next.bottom };
-    }
-    const prev = previousVisibleRect(dom);
-    if (prev) {
-      return { left: prev.right, right: prev.right, top: prev.top, bottom: prev.bottom };
-    }
-    return lineRowRect(dom, line);
-  }
-}
 
 export const lineBreakProjectionTheme = EditorView.baseTheme({
   ".cm-md-hard-break": {
@@ -143,140 +36,6 @@ export const lineBreakProjectionTheme = EditorView.baseTheme({
     display: "contents",
   },
 });
-
-function lineHeightOf(dom: HTMLElement): number {
-  const line = dom.closest(".cm-line");
-  if (line) {
-    const lineHeight = Number.parseFloat(getComputedStyle(line).lineHeight);
-    if (Number.isFinite(lineHeight) && lineHeight > 0) {
-      return lineHeight;
-    }
-  }
-  return dom.firstElementChild?.getBoundingClientRect().height || 0;
-}
-
-/** 收集节点在布局中的可见矩形（跳过零宽挂件缓冲 img，递归 display:contents 子节点）。 */
-function visibleRectsOf(node: Node): readonly DOMRect[] {
-  if (node.nodeType === Node.TEXT_NODE) {
-    const text = node as Text;
-    if (text.data.length === 0) {
-      return [];
-    }
-    const range = text.ownerDocument.createRange();
-    range.selectNodeContents(text);
-    return Array.from(range.getClientRects()).filter((rect) => rect.height > 0);
-  }
-  if (!(node instanceof HTMLElement)) {
-    return [];
-  }
-  if (node.classList.contains("cm-widgetBuffer")) {
-    return [];
-  }
-  const own = Array.from(node.getClientRects()).filter((rect) => rect.height > 0);
-  if (own.length > 0) {
-    return own;
-  }
-  const out: DOMRect[] = [];
-  for (const child of node.childNodes) {
-    out.push(...visibleRectsOf(child));
-  }
-  return out;
-}
-
-function lineContentRects(line: Element): readonly DOMRect[] {
-  const out: DOMRect[] = [];
-  for (const child of line.childNodes) {
-    out.push(...visibleRectsOf(child));
-  }
-  return out;
-}
-
-function previousVisibleRect(dom: HTMLElement): DOMRect | null {
-  for (let sibling = dom.previousSibling; sibling; sibling = sibling.previousSibling) {
-    const rects = visibleRectsOf(sibling);
-    const last = rects[rects.length - 1];
-    if (last) {
-      return last;
-    }
-  }
-  return null;
-}
-
-function nextVisibleRectInLine(dom: HTMLElement): DOMRect | null {
-  for (let sibling = dom.nextSibling; sibling; sibling = sibling.nextSibling) {
-    const rect = visibleRectsOf(sibling)[0];
-    if (rect) {
-      return rect;
-    }
-  }
-  return null;
-}
-
-function nextLineElement(line: Element): Element | null {
-  for (let sibling = line.nextElementSibling; sibling; sibling = sibling.nextElementSibling) {
-    if (sibling.classList.contains("cm-line")) {
-      return sibling;
-    }
-  }
-  return null;
-}
-
-/** 取某个 `.cm-line` 第一段可见内容矩形（空行里是 CM 自带的 `<br>`）。 */
-function firstContentRect(line: Element): DOMRect | null {
-  return lineContentRects(line)[0] ?? null;
-}
-
-/** 采样编辑器里正常文本行的高度与顶部偏移，供没有可见内容的行推算行盒。 */
-function sampleTextMetrics(dom: HTMLElement, line: Element): TextRowMetrics {
-  const lineHeight = lineHeightOf(dom);
-  const content = line.closest(".cm-content");
-  if (content) {
-    for (const candidate of content.querySelectorAll(".cm-line")) {
-      const rect = firstContentRect(candidate);
-      if (!rect) {
-        continue;
-      }
-      const lineRect = candidate.getBoundingClientRect();
-      return { offset: rect.top - lineRect.top, height: rect.height };
-    }
-  }
-  return { offset: 0, height: lineHeight };
-}
-
-function lineRowRect(dom: HTMLElement, line: Element): SimpleRect {
-  const lineRect = line.getBoundingClientRect();
-  const metrics = sampleTextMetrics(dom, line);
-  const top = lineRect.top + metrics.offset;
-  return { left: lineRect.left, right: lineRect.left, top, bottom: top + metrics.height };
-}
-
-function beforeMarkerRect(dom: HTMLElement, line: Element): SimpleRect {
-  const prev = previousVisibleRect(dom);
-  if (prev) {
-    return { left: prev.right, right: prev.right, top: prev.top, bottom: prev.bottom };
-  }
-  const next = nextVisibleRectInLine(dom);
-  if (next) {
-    return { left: next.left, right: next.left, top: next.top, bottom: next.bottom };
-  }
-  return lineRowRect(dom, line);
-}
-
-function nextRowRect(dom: HTMLElement, line: Element): SimpleRect {
-  const metrics = sampleTextMetrics(dom, line);
-  const nextLine = nextLineElement(line);
-  if (nextLine) {
-    // 用下一物理行的行盒顶部 + 正常文本偏移，而不是下一行内部（段落分隔行被压成 0.8 高）
-    // 的内容矩形，避免硬换行后的光标取到被压缩分隔行的位置。
-    const nextRect = nextLine.getBoundingClientRect();
-    const top = nextRect.top + metrics.offset;
-    return { left: nextRect.left, right: nextRect.left, top, bottom: top + metrics.height };
-  }
-  const lineRect = line.getBoundingClientRect();
-  const lineHeight = lineHeightOf(dom);
-  const top = lineRect.top + lineHeight + metrics.offset;
-  return { left: lineRect.left, right: lineRect.left, top, bottom: top + metrics.height };
-}
 
 interface LineBreakPlan {
   /** 需要隐藏/替换的源码范围 */
@@ -500,13 +259,101 @@ function planStandaloneHtmlBreakBlock(
   const from = record.fullRange.from;
   const to = record.fullRange.to;
   const raw = state.sliceDoc(from, to);
-  const trimmed = raw.trim();
-  // 含其它内容或多行的混合 HTML 块保持原有 HTML 投影语义。
-  if (trimmed.length === 0 || /[\r\n]/u.test(trimmed) || !isLineBreakHtmlTag(trimmed)) {
+  const block = matchLineBreakLedHtmlBlock(raw);
+  // 含其它 HTML 标签的混合 HTML 块保持原有 HTML 投影语义。
+  if (!block) {
     return null;
   }
-  const tagFrom = from + (raw.length - raw.trimStart().length);
-  return buildHtmlBreakPlan(record, state, index, tagFrom, tagFrom + trimmed.length);
+  const tagFrom = from + block.tagFrom;
+  const tagTo = from + block.tagTo;
+  if (!block.hasFollowingContent) {
+    return buildHtmlBreakPlan(record, state, index, tagFrom, tagTo);
+  }
+  // 标签后的物理换行已经提供断行：只隐藏前导标签，后续普通正文保持可编辑。
+  return {
+    from: tagFrom,
+    to: tagTo,
+    widget: false,
+    hiddenAfter: "stay",
+    atomicFrom: tagFrom,
+    atomicTo: tagTo,
+    recordId: record.id,
+    role: HTML_BREAK_TAG_ROLE,
+  };
+}
+
+/** 是否有完整 HardBreak 记录的物理换行正好结束在 `lineFrom` 之前。 */
+function hasHardBreakEndingAt(index: MarkdownRangeIndex, lineFrom: number): boolean {
+  return index
+    .touching(lineFrom, lineFrom)
+    .some(
+      (record) =>
+        record.nodeName === "HardBreak" &&
+        record.parserCoverage === "complete" &&
+        record.fullRange.to === lineFrom,
+    );
+}
+
+/**
+ * 上一行是否已经用自己的断行语义占用「上一行末尾的物理换行」：
+ * - 真 HardBreak（反斜杠 / 行尾空格）依赖该换行断行；
+ * - 上一行行尾/独占一行的合法 `<br>` 隐藏自身、依赖该换行断行。
+ *
+ * 此时相邻的新 `<br>` / 真 HardBreak 不能再吞掉这个换行，否则两次断行会被压成一次。
+ */
+function previousLineClaimsNewline(
+  index: MarkdownRangeIndex,
+  state: EditorState,
+  lineFrom: number,
+): boolean {
+  if (lineFrom <= 0) {
+    return false;
+  }
+  if (hasHardBreakEndingAt(index, lineFrom)) {
+    return true;
+  }
+  const doc = state.doc;
+  const previousLine = doc.lineAt(lineFrom - 1);
+  const previousText = doc.sliceString(previousLine.from, previousLine.to);
+  const trimmedEnd = previousLine.from + previousText.trimEnd().length;
+  return index.touching(previousLine.from, previousLine.to).some((record) => {
+    if (record.parserCoverage !== "complete") {
+      return false;
+    }
+    if (record.nodeName === "HTMLTag") {
+      const raw = doc.sliceString(record.fullRange.from, record.fullRange.to);
+      return record.fullRange.to === trimmedEnd && isLineBreakHtmlTag(raw);
+    }
+    if (record.nodeName === "HTMLBlock") {
+      const raw = doc.sliceString(record.fullRange.from, record.fullRange.to);
+      const block = matchLineBreakLedHtmlBlock(raw);
+      return (
+        block !== null &&
+        !block.hasFollowingContent &&
+        record.fullRange.from + block.tagTo === trimmedEnd
+      );
+    }
+    return false;
+  });
+}
+
+/** 同一行内，`tagTo` 之后是否有完整 HardBreak 接着断行（如 `<br>  \n`）。 */
+function hasHardBreakAfterTagOnLine(
+  index: MarkdownRangeIndex,
+  state: EditorState,
+  tagTo: number,
+  lineTo: number,
+): boolean {
+  return index
+    .touching(tagTo, lineTo)
+    .some(
+      (record) =>
+        record.nodeName === "HardBreak" &&
+        record.parserCoverage === "complete" &&
+        record.fullRange.from >= tagTo &&
+        record.fullRange.to === lineTo + 1 &&
+        state.sliceDoc(tagTo, record.fullRange.from).trim().length === 0,
+    );
 }
 
 /** 行内 / 独占一行的 `<br>` 标签：只接受 `@md-editor/shared` 的整串精确判定。 */
@@ -557,6 +404,32 @@ function buildHtmlBreakPlan(
         role: HTML_BREAK_TAG_ROLE,
       };
     }
+    if (previousLineClaimsNewline(index, state, line.from)) {
+      // 前一个物理换行已经承担上一行的断行（HardBreak 或行尾 `<br>`），
+      // 这里不能再吞掉它；保留当前标签自己的物理换行来提供第二次断行。
+      if (!hasNextLine) {
+        return {
+          from,
+          to,
+          widget: true,
+          trailing: true,
+          atomicFrom: from,
+          atomicTo: to,
+          recordId: record.id,
+          role: HTML_BREAK_WIDGET_ROLE,
+        };
+      }
+      return {
+        from,
+        to,
+        widget: false,
+        hiddenAfter: "stay",
+        atomicFrom: from,
+        atomicTo: to,
+        recordId: record.id,
+        role: HTML_BREAK_TAG_ROLE,
+      };
+    }
     // 独占一行：吞掉前一个物理换行，避免普通软换行 + `<br>` 在视觉上多出一行。
     return {
       from: line.from - 1,
@@ -570,6 +443,18 @@ function buildHtmlBreakPlan(
     };
   }
   if (atLineStart && hasPreviousLine) {
+    if (previousLineClaimsNewline(index, state, line.from)) {
+      // 上一行已经占用物理换行断行，行首 `<br>` 必须自己产出第二次断行。
+      return {
+        from,
+        to,
+        widget: true,
+        atomicFrom: from,
+        atomicTo: to,
+        recordId: record.id,
+        role: HTML_BREAK_WIDGET_ROLE,
+      };
+    }
     // 行首 `<br>`：上一行的物理换行已经提供断行，只隐藏标签本身。
     return {
       from,
@@ -590,6 +475,18 @@ function buildHtmlBreakPlan(
         to,
         widget: true,
         trailing: true,
+        atomicFrom: from,
+        atomicTo: to,
+        recordId: record.id,
+        role: HTML_BREAK_WIDGET_ROLE,
+      };
+    }
+    if (hasHardBreakAfterTagOnLine(index, state, to, line.to)) {
+      // `<br>  \n`：`<br>` 与后随硬换行各是一次真实断行，标签必须继续产出断行。
+      return {
+        from,
+        to,
+        widget: true,
         atomicFrom: from,
         atomicTo: to,
         recordId: record.id,

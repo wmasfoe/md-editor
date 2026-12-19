@@ -14,6 +14,7 @@ import { parser as lezerMarkdownParser } from "@lezer/markdown";
 import { isLineBreakHtmlTag } from "@md-editor/shared/internals";
 import { M1_MARKDOWN_EXTENSIONS } from "./extensions.ts";
 import { continuationPrefixForText } from "./line-break-prefix.ts";
+import { matchLineBreakLedHtmlBlock } from "./line-break-html-block.ts";
 
 const plainTextParser = lezerMarkdownParser.configure(M1_MARKDOWN_EXTENSIONS);
 
@@ -56,11 +57,56 @@ function matchedContinuationLength(source: string, required: string, start: numb
   return matched;
 }
 
+interface BreakSpan {
+  readonly from: number;
+  readonly to: number;
+}
+
+interface TagPlanContext {
+  readonly hardBreaks: readonly BreakSpan[];
+  readonly lineBreakTags: readonly BreakSpan[];
+}
+
+function previousLineClaimsNewline(
+  source: string,
+  lineStarts: readonly number[],
+  lineFrom: number,
+  context: TagPlanContext,
+): boolean {
+  if (lineFrom <= 0) {
+    return false;
+  }
+  if (context.hardBreaks.some((span) => span.to === lineFrom)) {
+    return true;
+  }
+  const previousLine = lineAt(lineStarts, source.length, lineFrom - 1);
+  const previousText = source.slice(previousLine.from, previousLine.to);
+  const trimmedEnd = previousLine.from + previousText.trimEnd().length;
+  return context.lineBreakTags.some(
+    (tag) => tag.to === trimmedEnd && tag.from >= previousLine.from && tag.from <= previousLine.to,
+  );
+}
+
+function hasHardBreakAfterTagOnLine(
+  source: string,
+  context: TagPlanContext,
+  tagTo: number,
+  lineTo: number,
+): boolean {
+  return context.hardBreaks.some(
+    (span) =>
+      span.from >= tagTo &&
+      span.to === lineTo + 1 &&
+      source.slice(tagTo, span.from).trim().length === 0,
+  );
+}
+
 function planTagReplacement(
   source: string,
   lineStarts: readonly number[],
   tagFrom: number,
   tagTo: number,
+  context: TagPlanContext,
 ): PlainReplacement | null {
   const line = lineAt(lineStarts, source.length, tagFrom);
   if (tagTo > line.to || source.slice(tagFrom, tagTo).includes("\n")) {
@@ -83,6 +129,12 @@ function planTagReplacement(
       const matched = matchedContinuationLength(source, required, nextStart);
       return { from: tagFrom, to: nextStart + matched, insert: "\n" };
     }
+    if (previousLineClaimsNewline(source, lineStarts, line.from, context)) {
+      if (!hasNextLine) {
+        return { from: tagFrom, to: tagTo, insert: "\n" };
+      }
+      return { from: tagFrom, to: tagTo, insert: "" };
+    }
     const nextStart = line.to + 1;
     const matched = hasNextLine ? matchedContinuationLength(source, required, nextStart) : 0;
     return {
@@ -92,10 +144,16 @@ function planTagReplacement(
     };
   }
   if (atLineStart && hasPreviousLine) {
+    if (previousLineClaimsNewline(source, lineStarts, line.from, context)) {
+      return { from: tagFrom, to: tagTo, insert: "\n" };
+    }
     return { from: tagFrom, to: tagTo, insert: "" };
   }
   if (atLineEnd) {
     if (!hasNextLine) {
+      return { from: tagFrom, to: tagTo, insert: "\n" };
+    }
+    if (hasHardBreakAfterTagOnLine(source, context, tagTo, line.to)) {
       return { from: tagFrom, to: tagTo, insert: "\n" };
     }
     const nextStart = line.to + 1;
@@ -128,6 +186,34 @@ function buildPlainText(source: string, fragmentMode: boolean): string {
   const parseSource = fragmentMode
     ? source.replace(/^[ \t]*(?:>[ \t]?)+/gmu, (prefix) => " ".repeat(prefix.length))
     : source;
+  const tree = plainTextParser.parse(parseSource).topNode;
+  const hardBreaks: BreakSpan[] = [];
+  const lineBreakTags: BreakSpan[] = [];
+  const collect = (node: SyntaxNode): void => {
+    if (node.name === "HardBreak") {
+      hardBreaks.push({ from: node.from, to: node.to });
+      return;
+    }
+    if (node.name === "HTMLTag") {
+      if (isLineBreakHtmlTag(parseSource.slice(node.from, node.to))) {
+        lineBreakTags.push({ from: node.from, to: node.to });
+      }
+      return;
+    }
+    if (node.name === "HTMLBlock") {
+      const raw = parseSource.slice(node.from, node.to);
+      const block = matchLineBreakLedHtmlBlock(raw);
+      if (block) {
+        lineBreakTags.push({ from: node.from + block.tagFrom, to: node.from + block.tagTo });
+      }
+      return;
+    }
+    for (let child = node.firstChild; child; child = child.nextSibling) {
+      collect(child);
+    }
+  };
+  collect(tree);
+  const context: TagPlanContext = { hardBreaks, lineBreakTags };
   const replacements: PlainReplacement[] = [];
   const visit = (node: SyntaxNode): void => {
     if (node.name === "HardBreak") {
@@ -148,25 +234,30 @@ function buildPlainText(source: string, fragmentMode: boolean): string {
       }
       return;
     }
-    if (node.name === "HTMLTag" || node.name === "HTMLBlock") {
+    if (node.name === "HTMLTag") {
       const raw = parseSource.slice(node.from, node.to);
-      if (node.name === "HTMLTag") {
-        if (isLineBreakHtmlTag(raw)) {
-          const plan = planTagReplacement(parseSource, lineStarts, node.from, node.to);
+      if (isLineBreakHtmlTag(raw)) {
+        const plan = planTagReplacement(parseSource, lineStarts, node.from, node.to, context);
+        if (plan) {
+          replacements.push(fragmentMode ? remapFragmentTagPlan(source, lineStarts, plan) : plan);
+        }
+      }
+      return;
+    }
+    if (node.name === "HTMLBlock") {
+      const raw = parseSource.slice(node.from, node.to);
+      const block = matchLineBreakLedHtmlBlock(raw);
+      if (block) {
+        const tagFrom = node.from + block.tagFrom;
+        const tagTo = node.from + block.tagTo;
+        if (block.hasFollowingContent) {
+          replacements.push({ from: tagFrom, to: tagTo, insert: "" });
+        } else {
+          const plan = planTagReplacement(parseSource, lineStarts, tagFrom, tagTo, context);
           if (plan) {
             replacements.push(fragmentMode ? remapFragmentTagPlan(source, lineStarts, plan) : plan);
           }
         }
-        return;
-      }
-      const trimmed = raw.trim();
-      if (trimmed.length === 0 || /[\r\n]/u.test(trimmed) || !isLineBreakHtmlTag(trimmed)) {
-        return;
-      }
-      const tagFrom = node.from + (raw.length - raw.trimStart().length);
-      const plan = planTagReplacement(parseSource, lineStarts, tagFrom, tagFrom + trimmed.length);
-      if (plan) {
-        replacements.push(fragmentMode ? remapFragmentTagPlan(source, lineStarts, plan) : plan);
       }
       return;
     }
@@ -174,7 +265,7 @@ function buildPlainText(source: string, fragmentMode: boolean): string {
       visit(child);
     }
   };
-  visit(plainTextParser.parse(parseSource).topNode);
+  visit(tree);
   if (replacements.length === 0) {
     return source;
   }

@@ -20,6 +20,8 @@ import {
   wysiwygProjectionField,
 } from "../../src/wysiwyg/state/projection-field.ts";
 import { lineBreakProjectionField } from "../../src/wysiwyg/projections/line-break-projection.ts";
+import { hardBreakProtectionFilter } from "../../src/wysiwyg/editing/hard-break-protection.ts";
+import { setProseSplitStateEffect } from "../../src/wysiwyg/editing/prose-split.ts";
 import {
   handleHardBreakBackspace,
   handleHardBreakDelete,
@@ -60,6 +62,7 @@ function createState(
       wysiwygProjectionField,
       lineBreakProjectionField,
       hardBreakSessionField,
+      hardBreakProtectionFilter,
       wysiwygChangeProtection,
     ],
   });
@@ -272,26 +275,28 @@ describe("hard break editing semantics", () => {
   });
 
   it("cleans up the anti-escape guard space on Backspace/Delete and preserves undo", () => {
-    for (const action of ["Backspace", "Delete", "undo"] as const) {
-      const harness = createHarness(createState("甲\\乙", EditorSelection.cursor(2)));
-      expect(insertHardBreak(harness.view)).toBe(true);
-      expect(harness.state().doc.toString()).toBe("甲\\ <br>乙");
-      expect(harness.state().selection.main.head).toBe(7);
-      if (action === "Backspace") {
-        expect(handleHardBreakBackspace(harness.view)).toBe(true);
-        expect(harness.state().doc.toString()).toBe("甲\\乙");
-        expect(harness.state().selection.main.head).toBe(2);
-      } else if (action === "Delete") {
-        setSelection(harness, 3);
-        expect(handleHardBreakDelete(harness.view)).toBe(true);
-        expect(harness.state().doc.toString()).toBe("甲\\乙");
-        expect(harness.state().selection.main.head).toBe(2);
-      } else {
-        const restored = runUndo(harness.state());
-        expect(restored.doc.toString()).toBe("甲\\乙");
-        expect(restored.selection.main.head).toBe(2);
-      }
-    }
+    const back = createHarness(createState("甲\\乙", EditorSelection.cursor(2)));
+    expect(insertHardBreak(back.view)).toBe(true);
+    expect(back.state().doc.toString()).toBe("甲\\ <br>乙");
+    expect(back.state().selection.main.head).toBe(7);
+    expect(handleHardBreakBackspace(back.view)).toBe(true);
+    expect(back.state().doc.toString()).toBe("甲\\乙");
+    expect(back.state().selection.main.head).toBe(2);
+
+    const del = createHarness(createState("甲\\乙", EditorSelection.cursor(2)));
+    expect(insertHardBreak(del.view)).toBe(true);
+    expect(del.state().doc.toString()).toBe("甲\\ <br>乙");
+    setSelection(del, 3);
+    expect(handleHardBreakDelete(del.view)).toBe(true);
+    expect(del.state().doc.toString()).toBe("甲\\乙");
+    expect(del.state().selection.main.head).toBe(2);
+
+    const undoHarness = createHarness(createState("甲\\乙", EditorSelection.cursor(2)));
+    expect(insertHardBreak(undoHarness.view)).toBe(true);
+    expect(undoHarness.state().doc.toString()).toBe("甲\\ <br>乙");
+    const restored = runUndo(undoHarness.state());
+    expect(restored.doc.toString()).toBe("甲\\乙");
+    expect(restored.selection.main.head).toBe(2);
     const path = createHarness(createState("C:\\work\\乙", EditorSelection.cursor(8)));
     expect(insertHardBreak(path.view)).toBe(true);
     expect(path.state().doc.toString()).toBe("C:\\work\\ <br>乙");
@@ -333,6 +338,144 @@ describe("hard break editing semantics", () => {
     expect(harness.state().field(hardBreakSessionField)).toEqual([]);
     const ordinary = createHarness(createState("甲乙", EditorSelection.cursor(1)));
     expect(handleHardBreakInput(ordinary.view, 1, 1, "丙")).toBe(false);
+  });
+
+  it("protects existing hard breaks when lower-line edits invalidate them", () => {
+    const slash = createHarness(createState("甲\\\n乙", EditorSelection.range(3, 4)));
+    slash.view.dispatch(
+      slash.view.state.update({
+        changes: { from: 3, to: 4, insert: "" },
+        selection: EditorSelection.cursor(3),
+        userEvent: "delete",
+      }),
+    );
+    expect(slash.state().doc.toString()).toBe("甲<br>");
+    expect(runUndo(slash.state()).doc.toString()).toBe("甲\\\n乙");
+
+    const spaces = createHarness(createState("甲  \n乙", EditorSelection.range(4, 5)));
+    spaces.view.dispatch(
+      spaces.view.state.update({
+        changes: { from: 4, to: 5, insert: "" },
+        selection: EditorSelection.cursor(4),
+        userEvent: "delete",
+      }),
+    );
+    expect(spaces.state().doc.toString()).toBe("甲<br>");
+    expect(runUndo(spaces.state()).doc.toString()).toBe("甲  \n乙");
+
+    const quote = createHarness(createState("> 甲\\\n> 乙", EditorSelection.range(7, 8)));
+    quote.view.dispatch(
+      quote.view.state.update({
+        changes: { from: 7, to: 8, insert: "" },
+        selection: EditorSelection.cursor(7),
+        userEvent: "delete",
+      }),
+    );
+    expect(quote.state().doc.toString()).toBe("> 甲<br>");
+    expect(runUndo(quote.state()).doc.toString()).toBe("> 甲\\\n> 乙");
+
+    const list = createHarness(createState("- 甲  \n  乙", EditorSelection.range(8, 9)));
+    list.view.dispatch(
+      list.view.state.update({
+        changes: { from: 8, to: 9, insert: "" },
+        selection: EditorSelection.cursor(8),
+        userEvent: "delete",
+      }),
+    );
+    expect(list.state().doc.toString()).toBe("- 甲<br>");
+    expect(runUndo(list.state()).doc.toString()).toBe("- 甲  \n  乙");
+
+    // 两空格硬换行删空上行后，行首空格会被 GFM 当缩进：局部转为受控 `<br>` 保留断行。
+    const dropUpper = createHarness(createState("甲  \n乙", EditorSelection.range(0, 1)));
+    dropUpper.view.dispatch(
+      dropUpper.view.state.update({
+        changes: { from: 0, to: 1, insert: "" },
+        selection: EditorSelection.cursor(0),
+        userEvent: "delete",
+      }),
+    );
+    expect(dropUpper.state().doc.toString()).toBe("<br>乙");
+    expect(runUndo(dropUpper.state()).doc.toString()).toBe("甲  \n乙");
+  });
+
+  it("keeps typed block syntax and turns paragraph Enter on an existing hard break into a paragraph", () => {
+    const typedSlash = createHarness(createState("甲\\\n乙", EditorSelection.cursor(3)));
+    typedSlash.view.dispatch(
+      typedSlash.view.state.update({
+        changes: { from: 3, insert: "# " },
+        selection: EditorSelection.cursor(5),
+        userEvent: "input.type",
+      }),
+    );
+    expect(typedSlash.state().doc.toString()).toBe("甲<br># 乙");
+    expect(runUndo(typedSlash.state()).doc.toString()).toBe("甲\\\n乙");
+
+    const typedSpaces = createHarness(createState("甲  \n乙", EditorSelection.cursor(4)));
+    typedSpaces.view.dispatch(
+      typedSpaces.view.state.update({
+        changes: { from: 4, insert: "# " },
+        selection: EditorSelection.cursor(6),
+        userEvent: "input.type",
+      }),
+    );
+    expect(typedSpaces.state().doc.toString()).toBe("甲<br># 乙");
+    expect(runUndo(typedSpaces.state()).doc.toString()).toBe("甲  \n乙");
+
+    const paraAfter = createHarness(createState("甲\\\n乙", EditorSelection.cursor(3)));
+    paraAfter.view.dispatch(
+      paraAfter.view.state.update({
+        changes: { from: 3, insert: "\n" },
+        selection: EditorSelection.cursor(4),
+        userEvent: "input",
+        effects: setProseSplitStateEffect.of(null),
+      }),
+    );
+    expect(paraAfter.state().doc.toString()).toBe("甲\n\n乙");
+    expect(runUndo(paraAfter.state()).doc.toString()).toBe("甲\\\n乙");
+
+    const splitLower = createHarness(createState("甲  \n乙", EditorSelection.range(4, 5)));
+    splitLower.view.dispatch(
+      splitLower.view.state.update({
+        changes: { from: 4, to: 5, insert: "\n\n" },
+        selection: EditorSelection.cursor(6),
+        userEvent: "input",
+        effects: setProseSplitStateEffect.of(null),
+      }),
+    );
+    expect(splitLower.state().doc.toString()).toBe("甲\n\n");
+    expect(runUndo(splitLower.state()).doc.toString()).toBe("甲  \n乙");
+  });
+
+  it("does not rewrite literal markers, source mode or whole-document replacement", () => {
+    const literal = createHarness(createState("甲\\\n\n乙", EditorSelection.range(4, 5)));
+    literal.view.dispatch(
+      literal.view.state.update({
+        changes: { from: 4, to: 5, insert: "" },
+        selection: EditorSelection.cursor(4),
+        userEvent: "delete",
+      }),
+    );
+    expect(literal.state().doc.toString()).toBe("甲\\\n\n");
+
+    const source = createHarness(createState("甲\\\n乙", EditorSelection.range(3, 4), "source"));
+    source.view.dispatch(
+      source.view.state.update({
+        changes: { from: 3, to: 4, insert: "" },
+        selection: EditorSelection.cursor(3),
+        userEvent: "delete",
+      }),
+    );
+    expect(source.state().doc.toString()).toBe("甲\\\n");
+
+    const replaceAll = createHarness(createState("甲\\\n乙", EditorSelection.range(0, 4)));
+    replaceAll.view.dispatch(
+      replaceAll.view.state.update({
+        changes: { from: 0, to: 4, insert: "新文" },
+        selection: EditorSelection.cursor(2),
+        userEvent: "input.paste",
+      }),
+    );
+    expect(replaceAll.state().doc.toString()).toBe("新文");
   });
 
   it("copies real line breaks and restores internal fragments/payloads contextually", () => {

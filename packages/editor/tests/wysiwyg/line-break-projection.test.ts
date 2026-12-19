@@ -7,12 +7,14 @@ import { M1_MARKDOWN_EXTENSIONS } from "../../src/markdown/extensions.ts";
 import { markdownRangeIndexField, mdxModeFacet } from "../../src/markdown/range-index.ts";
 import { createModeExtensions, editorModeField } from "../../src/mode.ts";
 import {
-  HardBreakWidget,
-  HiddenBreakMarkerWidget,
   createLineBreakProjectionExtensions,
   hardBreakPlainText,
   lineBreakProjectionField,
 } from "../../src/wysiwyg/projections/line-break-projection.ts";
+import {
+  HardBreakWidget,
+  HiddenBreakMarkerWidget,
+} from "../../src/wysiwyg/projections/line-break-widget.ts";
 
 interface DecorationInfo {
   readonly from: number;
@@ -154,10 +156,61 @@ describe("hard break display projection", () => {
     expectHidden(between.decorations[0], "next-row");
     expect(between.atomic).toMatchObject([{ from: 2, to: 8 }]);
 
-    // 混合 HTML 块保持原有 HTML 投影语义。
-    const mixed = inspect("甲\n\n<br>\n乙");
+    // 行首合法换行标签 + 后续普通文字：仍只隐藏标签，不退回 HTML/Esc 源码挂件。
+    const withProse = inspect("甲\n\n<br>\n乙");
+    expect(withProse.state.field(markdownRangeIndexField).byKind("html")).toEqual([]);
+    expect(withProse.decorations).toMatchObject([
+      { from: 3, to: 7, role: "hard-break-tag-hidden" },
+    ]);
+    expectHidden(withProse.decorations[0], "stay");
+
+    // 含其它 HTML 标签的真实混合 HTML 块保持原有 HTML 投影语义。
+    const mixed = inspect("甲\n\n<br>\n<div>x</div>\n乙");
     expect(mixed.state.field(markdownRangeIndexField).byKind("html")).toHaveLength(1);
     expect(mixed.decorations).toEqual([]);
+  });
+
+  it("keeps both breaks when a real HardBreak or another <br> is adjacent", () => {
+    const tagThenSpaces = inspect("甲<br>  \n乙");
+    expect(tagThenSpaces.decorations).toMatchObject([
+      { from: 1, to: 5, role: "hard-break-widget" },
+      { from: 5, to: 7, role: "hard-break-marker-hidden" },
+    ]);
+    expect(tagThenSpaces.decorations[0]?.widget).toBeInstanceOf(HardBreakWidget);
+    expectHidden(tagThenSpaces.decorations[1], "stay");
+    expect(hardBreakPlainText(tagThenSpaces.state, 0, 9)).toBe("甲\n\n乙");
+
+    const slashThenTag = inspect("甲\\\n<bR />乙");
+    expect(slashThenTag.decorations).toMatchObject([
+      { from: 1, to: 2, role: "hard-break-marker-hidden" },
+      { from: 3, to: 9, role: "hard-break-widget" },
+    ]);
+    expect(slashThenTag.decorations[1]?.widget).toBeInstanceOf(HardBreakWidget);
+    expect(hardBreakPlainText(slashThenTag.state, 0, 10)).toBe("甲\n\n乙");
+
+    const tagLineAfterSlash = inspect("甲\\\n<br>\n乙");
+    expect(tagLineAfterSlash.decorations).toMatchObject([
+      { from: 1, to: 2, role: "hard-break-marker-hidden" },
+      { from: 3, to: 7, role: "hard-break-tag-hidden" },
+    ]);
+    expectHidden(tagLineAfterSlash.decorations[1], "stay");
+    expect(hardBreakPlainText(tagLineAfterSlash.state, 0, 9)).toBe("甲\n\n乙");
+
+    const adjacentTags = inspect("甲<br>\n<br>\n乙");
+    expect(adjacentTags.decorations).toMatchObject([
+      { from: 1, to: 5, role: "hard-break-tag-hidden" },
+      { from: 6, to: 10, role: "hard-break-tag-hidden" },
+    ]);
+    expectHidden(adjacentTags.decorations[1], "stay");
+    expect(hardBreakPlainText(adjacentTags.state, 0, 12)).toBe("甲\n\n乙");
+
+    const adjacentTagWithContent = inspect("甲<br>\n<br>乙");
+    expect(adjacentTagWithContent.decorations).toMatchObject([
+      { from: 1, to: 5, role: "hard-break-tag-hidden" },
+      { from: 6, to: 10, role: "hard-break-widget" },
+    ]);
+    expect(adjacentTagWithContent.decorations[1]?.widget).toBeInstanceOf(HardBreakWidget);
+    expect(hardBreakPlainText(adjacentTagWithContent.state, 0, 11)).toBe("甲\n\n乙");
   });
 
   it("handles consecutive inline <br> tags", () => {

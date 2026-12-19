@@ -18,6 +18,12 @@ describe("hard break plain text conversion", () => {
     expect(markdownHardBreakPlainText("甲<br><br />乙")).toBe("甲\n\n乙");
     expect(markdownHardBreakPlainText("甲<br>\n乙")).toBe("甲\n乙");
     expect(markdownHardBreakPlainText("甲\n<br>\n乙")).toBe("甲\n乙");
+    expect(markdownHardBreakPlainText("甲<br>  \n乙")).toBe("甲\n\n乙");
+    expect(markdownHardBreakPlainText("甲\\\n<bR />乙")).toBe("甲\n\n乙");
+    expect(markdownHardBreakPlainText("甲\\\n<br>\n乙")).toBe("甲\n\n乙");
+    expect(markdownHardBreakPlainText("甲<br>\n<br>\n乙")).toBe("甲\n\n乙");
+    expect(markdownHardBreakPlainText("甲<br>\n<br>乙")).toBe("甲\n\n乙");
+    expect(markdownHardBreakPlainText("甲\n\n<br>\n乙")).toBe("甲\n\n\n乙");
     expect(markdownHardBreakPlainText("甲<BR/>乙\\\n丙  \n丁")).toBe("甲\n乙\n丙\n丁");
     expect(markdownHardBreakPlainText("> 甲\\\n> 乙")).toBe("> 甲\n乙");
   });
@@ -34,7 +40,7 @@ describe("hard break plain text conversion", () => {
       "甲<brx>乙",
       "甲</br>乙",
     ]) {
-      expect(markdownHardBreakPlainText(source), source).toBe(source);
+      expect(markdownHardBreakPlainText(source)).toBe(source);
     }
   });
 
