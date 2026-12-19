@@ -59,6 +59,22 @@ describe("链接引用定义（def）不进入正文", () => {
     expect((html.match(/<li>/g) ?? []).length).toBe(3);
   });
 
+  it("只含定义的列表项保留空 <li>，不把定义原文当正文", () => {
+    const html = render("- [r]: /doc\n\n[查看][r]");
+    expect(html).toBe('<ul>\n<li></li>\n</ul>\n<p><a href="/doc">查看</a></p>\n');
+    expect(html).not.toContain("[r]:");
+
+    expect(render("- [r]: /doc\n")).toBe("<ul>\n<li></li>\n</ul>\n");
+    expect(render("- [r]: /doc\n- b\n")).toBe("<ul>\n<li></li>\n<li>b</li>\n</ul>\n");
+  });
+
+  it("AST 区分「已确认无可见内容」与「无子节点信息」", () => {
+    const list = firstToken<ListToken>("- [r]: /doc\n- b\n");
+    // 只含定义的项：tokens 是明确的空数组
+    expect(list.items[0]?.tokens).toEqual([]);
+    expect(list.items[1]?.tokens?.length).toBeGreaterThan(0);
+  });
+
   it("标题行后紧跟定义：定义跳过，标题与引用保持（规范示例 214/215）", () => {
     expect(render("# [Foo]\n[foo]: /url\n> bar\n")).toContain('<a href="/url">Foo</a>');
     expect(render("# [Foo]\n[foo]: /url\n> bar\n")).not.toContain("[foo]:");
@@ -322,6 +338,44 @@ describe("片段与两种文档导出一致（第二阶段）", () => {
     const { linkedHtml, standaloneHtml } = await exportDocumentHtml(markdown);
     expect(linkedHtml).toContain(fragment);
     expect(standaloneHtml).toContain(fragment);
+  });
+});
+
+async function resolverInputs(markdown: string): Promise<string[]> {
+  const seen: string[] = [];
+  await exportDocumentHtml(markdown, {
+    resolveImageDataUrl: async (src) => {
+      seen.push(src);
+      return null;
+    },
+  });
+  return seen;
+}
+
+describe("图片导出的 resolver 输入（只反转一层 HTML 属性转义）", () => {
+  it("源码里的 &amp; 交给 resolver 时还原为单个 &", async () => {
+    expect(await resolverInputs("![图](./a&amp;b.png)")).toEqual(["./a&b.png"]);
+    // 直接写 & 的路径同样是单个 &
+    expect(await resolverInputs("![图](./a&b.png)")).toEqual(["./a&b.png"]);
+  });
+
+  it("不双重解码：&amp;amp; 只反转一层，仍保留 &amp;", async () => {
+    expect(await resolverInputs("![图](./a&amp;amp;b.png)")).toEqual(["./a&amp;b.png"]);
+  });
+
+  it("既有百分号编码不被改写", async () => {
+    expect(await resolverInputs("![图](./a%20b.png)")).toEqual(["./a%20b.png"]);
+  });
+
+  it("data / https / blob 地址不交给 resolver", async () => {
+    expect(await resolverInputs("![图](data:image/png;base64,AAA)")).toEqual([]);
+    expect(await resolverInputs("![图](https://x/a&amp;b.png)")).toEqual([]);
+    expect(await resolverInputs("![图](blob:abc)")).toEqual([]);
+  });
+
+  it("相对路径结构保持（不改成绝对路径）", async () => {
+    expect(await resolverInputs("![图](../img/a.png)")).toEqual(["../img/a.png"]);
+    expect(await resolverInputs("![图](/abs/a.png)")).toEqual(["/abs/a.png"]);
   });
 });
 

@@ -412,10 +412,10 @@ export function emitHtml(tokens: StaticToken[], options: EmitHtmlOptions = {}): 
 
   function renderListItem(item: ListItemToken): string {
     const next = () => {
-      const inner =
-        item.tokens && item.tokens.length > 0
-          ? item.tokens.map(renderToken).join("")
-          : escapeHtml(item.text);
+      // `tokens: []` 表示「结构层已确认该列表项没有可见内容」（如只含链接引用定义），
+      // 必须与 `tokens: undefined`（旧 AST / 无子节点信息，退回 text）区分开，
+      // 否则会把已跳过的定义原文当正文重新暴露出来。
+      const inner = item.tokens ? item.tokens.map(renderToken).join("") : escapeHtml(item.text);
 
       if (item.task) {
         const checkedAttr = item.checked ? ' checked="" disabled=""' : ' disabled=""';

@@ -149,10 +149,16 @@ describe("不误判：代码、转义、实体、其它 HTML、属性伪 br", ()
     expect(collectBrTokens(compileToTokens("甲\\<br\\>乙").tokens)).toEqual([]);
   });
 
-  it("实体写法的 br 不解码为标签", () => {
-    expect(render("甲&lt;br&gt;乙")).toBe("<p>甲&amp;lt;br&amp;gt;乙</p>\n");
-    expect(render("甲&#60;br&#62;乙")).toBe("<p>甲&amp;#60;br&amp;#62;乙</p>\n");
-    expect(collectBrTokens(compileToTokens("甲&lt;br&gt;乙").tokens)).toEqual([]);
+  it("实体写法的 br 只解码一次为字面文本，不会变成换行元素", () => {
+    // `&lt;br&gt;` 解码一次得到字面 `<br>`，再按文本转义输出，不得变成 <br /> 元素
+    expect(render("甲&lt;br&gt;乙")).toBe("<p>甲&lt;br&gt;乙</p>\n");
+    expect(render("甲&#60;br&#62;乙")).toBe("<p>甲&lt;br&gt;乙</p>\n");
+    // 只解码一次：`&amp;lt;` 得到 `&lt;` 文本，不会继续解码成 `<`
+    expect(render("甲&amp;lt;br&amp;gt;乙")).toBe("<p>甲&amp;lt;br&amp;gt;乙</p>\n");
+    for (const markdown of ["甲&lt;br&gt;乙", "甲&#60;br&#62;乙", "甲&amp;lt;br&amp;gt;乙"]) {
+      expect(collectBrTokens(compileToTokens(markdown).tokens)).toEqual([]);
+      expect(render(markdown)).not.toContain("<br />");
+    }
   });
 
   it.each([
