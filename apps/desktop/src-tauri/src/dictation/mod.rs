@@ -1,0 +1,149 @@
+use std::sync::Arc;
+
+use tauri::ipc::Channel;
+use tauri::Manager;
+
+use crate::platform_contract::MAIN_WINDOW_LABEL;
+
+#[cfg(target_os = "macos")]
+mod macos;
+mod service;
+#[cfg(not(target_os = "macos"))]
+mod stub;
+#[cfg(test)]
+mod tests;
+mod types;
+
+#[cfg(target_os = "macos")]
+pub(crate) use macos::NativeBackend as PlatformBackend;
+#[cfg(not(target_os = "macos"))]
+pub(crate) use stub::StubBackend as PlatformBackend;
+
+pub(crate) use service::{DictationService, Timeouts};
+pub(crate) use types::{DictationError, DictationEvent};
+
+pub(crate) type DictationState = DictationService<PlatformBackend>;
+
+pub(crate) fn create_state() -> DictationState {
+    DictationService::new(PlatformBackend::new(), Timeouts::default())
+}
+
+/// Only the main editor window, while focused, may drive dictation. Auxiliary
+/// windows (settings/about) and background windows are rejected.
+pub(crate) fn is_authorized_caller_window(label: &str, focused: bool) -> bool {
+    label == MAIN_WINDOW_LABEL && focused
+}
+
+fn sink_from_channel(channel: Channel<DictationEvent>) -> service::EventSink {
+    Arc::new(move |event| {
+        let _ = channel.send(event);
+    })
+}
+
+fn require_foreground_editor(window: &tauri::WebviewWindow) -> Result<String, String> {
+    let label = window.label();
+    let focused = window.is_focused().unwrap_or(false);
+    if is_authorized_caller_window(label, focused) {
+        Ok(label.to_owned())
+    } else {
+        Err(DictationError::Failed.as_str().to_string())
+    }
+}
+
+/// Stopping is always allowed from the main editor window (even if focus was
+/// just lost) so the microphone can be released promptly. The service still
+/// binds the session to its originating window label.
+fn require_editor_window(window: &tauri::WebviewWindow) -> Result<String, String> {
+    let label = window.label();
+    if label == MAIN_WINDOW_LABEL {
+        Ok(label.to_owned())
+    } else {
+        Err(DictationError::Failed.as_str().to_string())
+    }
+}
+
+/// Hang guard for `dictation_prepare`. The native permission prompt itself can
+/// stay open as long as the user likes, so this only protects against a lost
+/// completion (for example a shutdown that dropped the queued waiters).
+const PREPARE_ANSWER_GUARD: std::time::Duration = std::time::Duration::from_secs(300);
+
+#[tauri::command]
+pub(crate) async fn dictation_prepare(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, DictationState>,
+    locale: String,
+    request_access: bool,
+) -> Result<String, String> {
+    require_foreground_editor(&window)?;
+    let service = state.inner().clone();
+    let (sender, mut receiver) = tauri::async_runtime::channel::<types::DictationStatus>(1);
+    tauri::async_runtime::spawn_blocking(move || {
+        service.prepare(
+            &locale,
+            request_access,
+            Box::new(move |status| {
+                let _ = sender.try_send(status);
+            }),
+        );
+    })
+    .await
+    .map_err(|_| DictationError::Failed.as_str().to_string())?;
+    match tokio::time::timeout(PREPARE_ANSWER_GUARD, receiver.recv()).await {
+        Ok(Some(status)) => Ok(status.as_str().to_string()),
+        Ok(None) => Err(DictationError::Failed.as_str().to_string()),
+        Err(_) => Err(DictationError::Unavailable.as_str().to_string()),
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn dictation_start(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, DictationState>,
+    session_id: String,
+    locale: String,
+    on_event: Channel<DictationEvent>,
+) -> Result<(), String> {
+    let service = state.inner().clone();
+    // Capture the focus generation before checking focus, then pass it into the
+    // blocking start: a blur that lands while startup is queued invalidates the
+    // generation and prevents the microphone from opening in the background.
+    let focus_epoch = service.focus_epoch(window.label());
+    let source_label = require_foreground_editor(&window)?;
+    let sink = sink_from_channel(on_event);
+    tauri::async_runtime::spawn_blocking(move || {
+        service.start(&session_id, &source_label, &locale, focus_epoch, sink)
+    })
+    .await
+    .map_err(|_| DictationError::Failed.as_str().to_string())?
+    .map_err(|error| error.as_str().to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn dictation_stop(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, DictationState>,
+    session_id: String,
+    cancel: bool,
+) -> Result<(), String> {
+    let source_label = require_editor_window(&window)?;
+    let service = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || service.stop(&session_id, &source_label, cancel))
+        .await
+        .map_err(|_| DictationError::Failed.as_str().to_string())?
+        .map_err(|error| error.as_str().to_string())
+}
+
+/// Called from window focus-loss / destroy events; runs off the main thread.
+pub(crate) fn cancel_for_window(state: &DictationState, source_label: String) {
+    let service = state.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        service.cancel_for_source(&source_label);
+    });
+}
+
+/// Called from the app exit event to release the microphone before quitting.
+pub(crate) fn shutdown_for_app(app: &tauri::AppHandle) {
+    if let Some(state) = app.try_state::<DictationState>() {
+        state.shutdown();
+    }
+}

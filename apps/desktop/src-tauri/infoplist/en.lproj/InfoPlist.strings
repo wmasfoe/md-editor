@@ -1,0 +1,3 @@
+/* English fallback for macOS permission prompts. */
+"NSMicrophoneUsageDescription" = "Inkpoint uses the microphone while you press and hold to dictate into the current document.";
+"NSSpeechRecognitionUsageDescription" = "Inkpoint converts speech to text on this Mac. Dictation audio stays on your device.";

@@ -2,6 +2,7 @@ use tauri::{Emitter, Manager};
 
 mod about_window;
 mod app_menu;
+mod dictation;
 mod document_sync;
 mod document_watcher;
 mod file_commands;
@@ -150,6 +151,7 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(SaveCommitGate::default())
+        .manage(dictation::create_state())
         .manage(file_open::PendingFileOpens::default())
         .manage(FolderWatcherState::default())
         .manage(DocumentWatcherState::default())
@@ -188,6 +190,16 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            // 原生听写绑定来源窗口：失焦或销毁时立即取消，禁止后台继续采集。
+            if matches!(
+                event,
+                tauri::WindowEvent::Focused(false) | tauri::WindowEvent::Destroyed
+            ) {
+                if let Some(state) = window.app_handle().try_state::<dictation::DictationState>() {
+                    dictation::cancel_for_window(&state, window.label().to_owned());
+                }
+            }
+
             // 主窗口销毁时主动清理隐藏的设置/关于辅助窗口，防止热复用隐藏窗挂住整个进程退出。
             if window.label() == platform_contract::MAIN_WINDOW_LABEL
                 && matches!(event, tauri::WindowEvent::Destroyed)
@@ -293,7 +305,10 @@ pub fn run() {
             save_history_index,
             load_history_snapshot,
             save_history_snapshot,
-            delete_history_snapshot
+            delete_history_snapshot,
+            dictation::dictation_prepare,
+            dictation::dictation_start,
+            dictation::dictation_stop
         ])
         .build(tauri::generate_context!())
         .expect("error while building Inkpoint");
@@ -306,6 +321,7 @@ pub fn run() {
             }
         }
         tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. } => {
+            dictation::shutdown_for_app(app_handle);
             if let Some(runtime_state) =
                 app_handle.try_state::<local_ai_runtime::LocalAiRuntimeState>()
             {

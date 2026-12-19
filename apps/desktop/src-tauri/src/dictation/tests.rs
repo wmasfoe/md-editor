@@ -1,0 +1,1163 @@
+//! Native-layer tests for the macOS dictation state machine.
+//!
+//! These tests never touch the microphone, never prompt for permission and
+//! never run real speech recognition: they drive a mock [`Backend`] that
+//! replays synthetic events, so the permission/terminal/cancel/race behavior is
+//! verifiable on any machine (including non-macOS CI).
+
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc, Condvar, Mutex,
+};
+
+use super::service::{
+    Backend, DictationService, EventEmitter, EventSink, PrepareCompletion, Timeouts,
+};
+use super::types::{
+    compute_pauses, is_plausible_bcp47_locale, is_valid_session_id, DictationError, DictationEvent,
+    DictationStatus, NativeEvent, TranscriptionSegment,
+};
+
+/// Lets a test suspend a `start` call in flight to exercise startup races.
+struct StartGate {
+    entered: Mutex<bool>,
+    entered_cv: Condvar,
+    release: Mutex<bool>,
+    release_cv: Condvar,
+}
+
+impl StartGate {
+    fn new() -> Self {
+        Self {
+            entered: Mutex::new(false),
+            entered_cv: Condvar::new(),
+            release: Mutex::new(false),
+            release_cv: Condvar::new(),
+        }
+    }
+
+    fn enter_and_wait(&self) {
+        *self.entered.lock().unwrap() = true;
+        self.entered_cv.notify_all();
+        let mut released = self.release.lock().unwrap();
+        while !*released {
+            released = self.release_cv.wait(released).unwrap();
+        }
+    }
+
+    fn wait_entered(&self) {
+        let mut entered = self.entered.lock().unwrap();
+        while !*entered {
+            entered = self.entered_cv.wait(entered).unwrap();
+        }
+    }
+
+    fn release(&self) {
+        *self.release.lock().unwrap() = true;
+        self.release_cv.notify_all();
+    }
+}
+
+struct MockShared {
+    status: Mutex<DictationStatus>,
+    /// Status delivered to a `request_access` completion.
+    access_status: Mutex<DictationStatus>,
+    /// How many times `request_access` was invoked.
+    access_calls: AtomicUsize,
+    /// Locales observed by `status`/`start`.
+    locales: Mutex<Vec<String>>,
+    /// Tokens passed to `stop_capture`.
+    stopped: Mutex<Vec<u64>>,
+    /// Tokens passed to `cancel`.
+    cancelled: Mutex<Vec<u64>>,
+    /// Emitter of the most recent successful start.
+    emitter: Mutex<Option<EventEmitter>>,
+    /// Deferred prepare completions (when `defer_access` is set).
+    deferred: Mutex<Vec<PrepareCompletion>>,
+    defer_access: Mutex<bool>,
+    /// Start results to return; `None` means success.
+    start_error: Mutex<Option<DictationError>>,
+    /// Optional gate that suspends `start` mid-flight.
+    start_gate: Mutex<Option<Arc<StartGate>>>,
+}
+
+impl Default for MockShared {
+    fn default() -> Self {
+        Self {
+            status: Mutex::new(DictationStatus::Ready),
+            access_status: Mutex::new(DictationStatus::Ready),
+            access_calls: AtomicUsize::new(0),
+            locales: Mutex::new(Vec::new()),
+            stopped: Mutex::new(Vec::new()),
+            cancelled: Mutex::new(Vec::new()),
+            emitter: Mutex::new(None),
+            deferred: Mutex::new(Vec::new()),
+            defer_access: Mutex::new(false),
+            start_error: Mutex::new(None),
+            start_gate: Mutex::new(None),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct MockBackend {
+    shared: Arc<MockShared>,
+}
+
+impl MockBackend {
+    fn new() -> Self {
+        Self {
+            shared: Arc::new(MockShared::default()),
+        }
+    }
+
+    fn with_status(status: DictationStatus) -> Self {
+        let backend = Self::new();
+        *backend.shared.status.lock().unwrap() = status;
+        backend
+    }
+
+    fn set_status(&self, status: DictationStatus) {
+        *self.shared.status.lock().unwrap() = status;
+    }
+
+    fn set_access_status(&self, status: DictationStatus) {
+        *self.shared.access_status.lock().unwrap() = status;
+    }
+
+    fn defer_access(&self) {
+        *self.shared.defer_access.lock().unwrap() = true;
+    }
+
+    fn resolve_deferred(&self) {
+        let pending: Vec<PrepareCompletion> = {
+            let mut deferred = self.shared.deferred.lock().unwrap();
+            std::mem::take(&mut *deferred)
+        };
+        let status = *self.shared.access_status.lock().unwrap();
+        for completion in pending {
+            completion(status);
+        }
+    }
+
+    fn set_start_error(&self, error: DictationError) {
+        *self.shared.start_error.lock().unwrap() = Some(error);
+    }
+
+    fn install_start_gate(&self) -> Arc<StartGate> {
+        let gate = Arc::new(StartGate::new());
+        *self.shared.start_gate.lock().unwrap() = Some(Arc::clone(&gate));
+        gate
+    }
+
+    fn emit(&self, token: u64, event: NativeEvent) {
+        let emitter = self.shared.emitter.lock().unwrap().clone();
+        if let Some(emitter) = emitter {
+            emitter(token, event);
+        }
+    }
+
+    fn access_calls(&self) -> usize {
+        self.shared.access_calls.load(Ordering::SeqCst)
+    }
+
+    fn stopped(&self) -> Vec<u64> {
+        self.shared.stopped.lock().unwrap().clone()
+    }
+
+    fn cancelled(&self) -> Vec<u64> {
+        self.shared.cancelled.lock().unwrap().clone()
+    }
+
+    fn locales(&self) -> Vec<String> {
+        self.shared.locales.lock().unwrap().clone()
+    }
+}
+
+impl Backend for MockBackend {
+    fn status(&self, locale: &str) -> DictationStatus {
+        self.shared
+            .locales
+            .lock()
+            .unwrap()
+            .push(format!("status:{locale}"));
+        *self.shared.status.lock().unwrap()
+    }
+
+    fn request_access(&self, completion: PrepareCompletion) {
+        self.shared.access_calls.fetch_add(1, Ordering::SeqCst);
+        if *self.shared.defer_access.lock().unwrap() {
+            self.shared.deferred.lock().unwrap().push(completion);
+            return;
+        }
+        completion(*self.shared.access_status.lock().unwrap());
+    }
+
+    fn start(&self, token: u64, locale: &str, emitter: EventEmitter) -> Result<(), DictationError> {
+        self.shared
+            .locales
+            .lock()
+            .unwrap()
+            .push(format!("start:{locale}"));
+        if let Some(error) = *self.shared.start_error.lock().unwrap() {
+            return Err(error);
+        }
+        *self.shared.emitter.lock().unwrap() = Some(emitter);
+        let _ = token;
+        let gate = self.shared.start_gate.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            gate.enter_and_wait();
+        }
+        Ok(())
+    }
+
+    fn stop_capture(&self, token: u64) {
+        self.shared.stopped.lock().unwrap().push(token);
+    }
+
+    fn cancel(&self, token: u64) {
+        self.shared.cancelled.lock().unwrap().push(token);
+    }
+}
+
+fn recorder() -> (EventSink, Arc<Mutex<Vec<DictationEvent>>>) {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink_events = Arc::clone(&events);
+    let sink: EventSink = Arc::new(move |event| {
+        sink_events.lock().unwrap().push(event);
+    });
+    (sink, events)
+}
+
+/// Long timeouts for tests that must not race the safety timers.
+fn service(backend: &MockBackend) -> DictationService<MockBackend> {
+    DictationService::new(backend.clone(), Timeouts::default())
+}
+
+/// Short safety timers for the timeout-specific tests only.
+fn fast_timeout_service(backend: &MockBackend) -> DictationService<MockBackend> {
+    DictationService::new(
+        backend.clone(),
+        Timeouts {
+            hard: std::time::Duration::from_millis(150),
+            finalization: std::time::Duration::from_millis(120),
+        },
+    )
+}
+
+/// Starts `session_id` on `main` with a fresh recorder. Tokens are assigned
+/// sequentially by the service starting at 1, so the Nth session owns token N.
+fn start_session(
+    service: &DictationService<MockBackend>,
+    session_id: &str,
+) -> Arc<Mutex<Vec<DictationEvent>>> {
+    let (sink, events) = recorder();
+    let epoch = service.focus_epoch("main");
+    service
+        .start(session_id, "main", "zh-CN", epoch, sink)
+        .expect("start should succeed");
+    events
+}
+
+// ---------------------------------------------------------------------------
+// Locale / session id validation
+// ---------------------------------------------------------------------------
+
+#[test]
+fn accepts_supported_bcp47_tags() {
+    for locale in ["zh-CN", "en-US", "de-CH", "zh-Hans-CN", "es-419", "en"] {
+        assert!(
+            is_plausible_bcp47_locale(locale),
+            "{locale} should be valid"
+        );
+    }
+}
+
+#[test]
+fn rejects_malformed_locale_tags() {
+    for locale in [
+        "",
+        "-",
+        "zh--CN",
+        "zh CN",
+        "toolongprimarytag",
+        "中文",
+        "en-US\n",
+    ] {
+        assert!(
+            !is_plausible_bcp47_locale(locale),
+            "{locale:?} should be rejected"
+        );
+    }
+}
+
+#[test]
+fn rejects_invalid_session_ids() {
+    assert!(!is_valid_session_id(""));
+    assert!(!is_valid_session_id("has\u{1f}control"));
+    assert!(is_valid_session_id("a1b2c3d4-0000-4000-8000-000000000000"));
+}
+
+#[test]
+fn start_rejects_unsupported_locale_without_touching_backend() {
+    let backend = MockBackend::new();
+    let service = service(&backend);
+    let (sink, events) = recorder();
+    let error = service
+        .start(
+            "session-1",
+            "main",
+            "not a locale",
+            service.focus_epoch("main"),
+            sink,
+        )
+        .expect_err("must reject");
+    assert_eq!(error, DictationError::Unsupported);
+    assert!(events.lock().unwrap().is_empty());
+    assert!(backend.cancelled().is_empty());
+}
+
+#[test]
+fn start_rejects_empty_session_id() {
+    let backend = MockBackend::new();
+    let service = service(&backend);
+    let (sink, _events) = recorder();
+    assert_eq!(
+        service
+            .start("", "main", "zh-CN", service.focus_epoch("main"), sink)
+            .unwrap_err(),
+        DictationError::Failed
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Prepare / permissions
+// ---------------------------------------------------------------------------
+
+#[test]
+fn prepare_without_request_reports_status_and_never_prompts() {
+    let backend = MockBackend::with_status(DictationStatus::PermissionRequired);
+    let service = service(&backend);
+    let seen = Arc::new(Mutex::new(None));
+    let seen_clone = Arc::clone(&seen);
+    service.prepare(
+        "zh-CN",
+        false,
+        Box::new(move |status| *seen_clone.lock().unwrap() = Some(status)),
+    );
+    assert_eq!(
+        *seen.lock().unwrap(),
+        Some(DictationStatus::PermissionRequired)
+    );
+    assert_eq!(backend.access_calls(), 0, "false must never prompt");
+}
+
+#[test]
+fn prepare_with_request_coalesces_concurrent_callers_into_one_prompt() {
+    let backend = MockBackend::with_status(DictationStatus::PermissionRequired);
+    backend.defer_access();
+    let service = service(&backend);
+    let results = Arc::new(Mutex::new(Vec::new()));
+    for _ in 0..3 {
+        let results = Arc::clone(&results);
+        service.prepare(
+            "en-US",
+            true,
+            Box::new(move |status| results.lock().unwrap().push(status)),
+        );
+    }
+    assert_eq!(backend.access_calls(), 1, "one sequential prompt only");
+    assert!(results.lock().unwrap().is_empty());
+    backend.resolve_deferred();
+    let collected = results.lock().unwrap().clone();
+    assert_eq!(collected.len(), 3);
+    assert!(collected
+        .iter()
+        .all(|status| *status == DictationStatus::Ready));
+}
+
+#[test]
+fn prepare_with_request_does_not_prompt_when_already_ready() {
+    let backend = MockBackend::new();
+    let service = service(&backend);
+    let seen = Arc::new(Mutex::new(None));
+    let seen_clone = Arc::clone(&seen);
+    service.prepare(
+        "en-US",
+        true,
+        Box::new(move |status| *seen_clone.lock().unwrap() = Some(status)),
+    );
+    assert_eq!(*seen.lock().unwrap(), Some(DictationStatus::Ready));
+    assert_eq!(backend.access_calls(), 0);
+}
+
+#[test]
+fn prepare_reports_denial_after_the_user_declines() {
+    let backend = MockBackend::with_status(DictationStatus::PermissionRequired);
+    backend.set_access_status(DictationStatus::MicrophoneDenied);
+    let service = service(&backend);
+    let seen = Arc::new(Mutex::new(None));
+    let seen_clone = Arc::clone(&seen);
+    service.prepare(
+        "en-US",
+        true,
+        Box::new(move |status| *seen_clone.lock().unwrap() = Some(status)),
+    );
+    assert_eq!(
+        *seen.lock().unwrap(),
+        Some(DictationStatus::MicrophoneDenied)
+    );
+    assert_eq!(backend.access_calls(), 1);
+
+    // A denied microphone makes start refuse without prompting again.
+    backend.set_status(DictationStatus::MicrophoneDenied);
+    let (sink, _events) = recorder();
+    assert_eq!(
+        service
+            .start("s1", "main", "en-US", service.focus_epoch("main"), sink)
+            .unwrap_err(),
+        DictationError::MicrophoneDenied
+    );
+    assert_eq!(backend.access_calls(), 1);
+}
+
+#[test]
+fn prepare_rejects_invalid_locale_without_prompting() {
+    let backend = MockBackend::with_status(DictationStatus::PermissionRequired);
+    let service = service(&backend);
+    let seen = Arc::new(Mutex::new(None));
+    let seen_clone = Arc::clone(&seen);
+    service.prepare(
+        "",
+        true,
+        Box::new(move |status| *seen_clone.lock().unwrap() = Some(status)),
+    );
+    assert_eq!(*seen.lock().unwrap(), Some(DictationStatus::Unsupported));
+    assert_eq!(backend.access_calls(), 0);
+}
+
+#[test]
+fn start_never_requests_permission() {
+    let backend = MockBackend::with_status(DictationStatus::SpeechDenied);
+    let service = service(&backend);
+    let (sink, _events) = recorder();
+    let error = service
+        .start("s1", "main", "en-US", service.focus_epoch("main"), sink)
+        .unwrap_err();
+    assert_eq!(error, DictationError::SpeechDenied);
+    assert_eq!(backend.access_calls(), 0, "start must not prompt");
+}
+
+// ---------------------------------------------------------------------------
+// Session lifecycle
+// ---------------------------------------------------------------------------
+
+#[test]
+fn successful_start_emits_listening_then_partial_then_final() {
+    let backend = MockBackend::new();
+    let service = service(&backend);
+    let events = start_session(&service, "s1");
+    assert_eq!(events.lock().unwrap().len(), 1);
+    assert_eq!(events.lock().unwrap()[0], DictationEvent::Listening);
+
+    backend.emit(1, NativeEvent::Level(0.42));
+    backend.emit(1, NativeEvent::Partial("你好".to_string()));
+    backend.emit(
+        1,
+        NativeEvent::Final {
+            text: "你好世界".to_string(),
+            segments: vec![],
+        },
+    );
+
+    let events = events.lock().unwrap().clone();
+    assert_eq!(events[1], DictationEvent::Level { level: 0.42 });
+    assert_eq!(
+        events[2],
+        DictationEvent::Partial {
+            text: "你好".to_string()
+        }
+    );
+    assert_eq!(
+        events[3],
+        DictationEvent::Final {
+            text: "你好世界".to_string(),
+            pauses: None
+        }
+    );
+    assert_eq!(events.len(), 4, "exactly one terminal event");
+    assert_eq!(backend.cancelled().len(), 1, "native cleanup after final");
+}
+
+#[test]
+fn level_is_clamped_and_ignored_when_not_running() {
+    let backend = MockBackend::new();
+    let service = service(&backend);
+    let events = start_session(&service, "s1");
+    backend.emit(1, NativeEvent::Level(-3.0));
+    backend.emit(1, NativeEvent::Level(9.0));
+    backend.emit(1, NativeEvent::Level(f64::NAN));
+    let levels: Vec<f64> = events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|event| match event {
+            DictationEvent::Level { level } => Some(*level),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(levels, vec![0.0, 1.0]);
+}
+
+#[test]
+fn empty_final_is_reported_as_no_speech_not_final() {
+    let backend = MockBackend::new();
+    let service = service(&backend);
+    let events = start_session(&service, "s1");
+    backend.emit(
+        1,
+        NativeEvent::Final {
+            text: "   ".to_string(),
+            segments: vec![],
+        },
+    );
+    let events = events.lock().unwrap().clone();
+    assert!(matches!(
+        events.last(),
+        Some(DictationEvent::Error { code: "noSpeech" })
+    ));
+    assert!(!events
+        .iter()
+        .any(|event| matches!(event, DictationEvent::Final { .. })));
+}
+
+#[test]
+fn second_start_while_active_is_busy() {
+    let backend = MockBackend::new();
+    let service = service(&backend);
+    let _events = start_session(&service, "s1");
+    let (sink, _other) = recorder();
+    assert_eq!(
+        service
+            .start("s2", "main", "en-US", service.focus_epoch("main"), sink)
+            .unwrap_err(),
+        DictationError::Busy
+    );
+}
+
+#[test]
+fn stop_then_final_finishes_session_and_repeated_stop_is_noop() {
+    let backend = MockBackend::new();
+    let service = service(&backend);
+    let events = start_session(&service, "s1");
+    service.stop("s1", "main", false).unwrap();
+    assert_eq!(backend.stopped(), vec![1], "capture stopped immediately");
+    service.stop("s1", "main", false).unwrap();
+    assert_eq!(backend.stopped(), vec![1], "second stop must not re-stop");
+    backend.emit(
+        1,
+        NativeEvent::Final {
+            text: "done".to_string(),
+            segments: vec![],
+        },
+    );
+    assert!(matches!(
+        events.lock().unwrap().last(),
+        Some(DictationEvent::Final { .. })
+    ));
+    // Stale stop after completion is a no-op, never touches a new session.
+    service.stop("s1", "main", false).unwrap();
+    assert_eq!(backend.stopped(), vec![1]);
+}
+
+#[test]
+fn cancel_discards_results_and_emits_single_cancelled_error() {
+    let backend = MockBackend::new();
+    let service = service(&backend);
+    let events = start_session(&service, "s1");
+    service.stop("s1", "main", true).unwrap();
+    assert_eq!(backend.cancelled(), vec![1]);
+    assert!(
+        backend.stopped().is_empty(),
+        "cancel must not wait for final"
+    );
+
+    backend.emit(1, NativeEvent::Partial("late".to_string()));
+    backend.emit(
+        1,
+        NativeEvent::Final {
+            text: "late".to_string(),
+            segments: vec![],
+        },
+    );
+    let events = events.lock().unwrap().clone();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[1], DictationEvent::Error { code: "cancelled" });
+}
+
+#[test]
+fn stop_for_unknown_session_is_idempotent() {
+    let backend = MockBackend::new();
+    let service = service(&backend);
+    let _events = start_session(&service, "s1");
+    service.stop("other-session", "main", true).unwrap();
+    assert!(backend.cancelled().is_empty());
+    assert!(backend.stopped().is_empty());
+}
+
+#[test]
+fn stop_from_a_different_window_is_rejected() {
+    let backend = MockBackend::new();
+    let service = service(&backend);
+    let _events = start_session(&service, "s1");
+    assert_eq!(
+        service.stop("s1", "settings", false).unwrap_err(),
+        DictationError::Failed
+    );
+    assert!(backend.stopped().is_empty());
+}
+
+#[test]
+fn late_callbacks_from_a_previous_session_do_not_affect_the_new_one() {
+    let backend = MockBackend::new();
+    let service = service(&backend);
+    let _first = start_session(&service, "s1");
+    service.stop("s1", "main", true).unwrap();
+
+    let second_events = {
+        let (sink, events) = recorder();
+        service
+            .start("s2", "main", "en-US", service.focus_epoch("main"), sink)
+            .unwrap();
+        events
+    };
+    // Old token (1) events must be dropped; the new session owns token 2.
+    backend.emit(1, NativeEvent::Partial("stale".to_string()));
+    backend.emit(
+        1,
+        NativeEvent::Final {
+            text: "stale".to_string(),
+            segments: vec![],
+        },
+    );
+    assert_eq!(second_events.lock().unwrap().len(), 1);
+    assert_eq!(second_events.lock().unwrap()[0], DictationEvent::Listening);
+
+    backend.emit(2, NativeEvent::Partial("fresh".to_string()));
+    let events = second_events.lock().unwrap().clone();
+    assert_eq!(
+        events[1],
+        DictationEvent::Partial {
+            text: "fresh".to_string()
+        }
+    );
+}
+
+#[test]
+fn cancel_for_source_only_affects_the_owning_window() {
+    let backend = MockBackend::new();
+    let service = service(&backend);
+    let events = start_session(&service, "s1");
+    service.cancel_for_source("settings");
+    assert!(backend.cancelled().is_empty());
+    assert_eq!(events.lock().unwrap().len(), 1);
+
+    service.cancel_for_source("main");
+    assert_eq!(backend.cancelled(), vec![1]);
+    assert!(matches!(
+        events.lock().unwrap().last(),
+        Some(DictationEvent::Error { code: "cancelled" })
+    ));
+}
+
+#[test]
+fn start_failure_reports_error_and_releases_state() {
+    let backend = MockBackend::new();
+    backend.set_start_error(DictationError::MicrophoneDenied);
+    let service = service(&backend);
+    let (sink, events) = recorder();
+    let error = service
+        .start("s1", "main", "en-US", service.focus_epoch("main"), sink)
+        .unwrap_err();
+    assert_eq!(error, DictationError::MicrophoneDenied);
+    assert!(events.lock().unwrap().is_empty());
+
+    backend.set_start_error(DictationError::Failed);
+    let (sink, _events) = recorder();
+    // The state machine must not be stuck in "busy" after a failed start.
+    let error = service
+        .start("s2", "main", "en-US", service.focus_epoch("main"), sink)
+        .unwrap_err();
+    assert_eq!(error, DictationError::Failed);
+    assert!(
+        backend.cancelled().is_empty(),
+        "backend owns its own cleanup"
+    );
+}
+
+#[test]
+fn shutdown_releases_active_session_without_events() {
+    let backend = MockBackend::new();
+    let service = service(&backend);
+    let events = start_session(&service, "s1");
+    service.shutdown();
+    assert_eq!(backend.cancelled(), vec![1]);
+    assert_eq!(events.lock().unwrap().len(), 1, "no event on shutdown");
+    backend.emit(
+        1,
+        NativeEvent::Final {
+            text: "ignored".to_string(),
+            segments: vec![],
+        },
+    );
+    assert_eq!(events.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn hard_timeout_cancels_and_reports_timeout() {
+    let backend = MockBackend::new();
+    let service = fast_timeout_service(&backend);
+    let events = start_session(&service, "s1");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        if events.lock().unwrap().len() >= 2 || std::time::Instant::now() > deadline {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let events = events.lock().unwrap().clone();
+    assert!(
+        matches!(
+            events.last(),
+            Some(DictationEvent::Error { code: "timeout" })
+        ),
+        "unexpected events: {events:?}"
+    );
+    assert_eq!(backend.cancelled(), vec![1], "hard timeout releases native");
+}
+
+#[test]
+fn finalization_timeout_fires_when_final_never_arrives() {
+    let backend = MockBackend::new();
+    let service = fast_timeout_service(&backend);
+    let events = start_session(&service, "s1");
+    service.stop("s1", "main", false).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        if events.lock().unwrap().len() >= 2 || std::time::Instant::now() > deadline {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let events = events.lock().unwrap().clone();
+    assert!(
+        matches!(
+            events.last(),
+            Some(DictationEvent::Error { code: "timeout" })
+        ),
+        "unexpected events: {events:?}"
+    );
+    assert_eq!(backend.cancelled(), vec![1]);
+}
+
+#[test]
+fn final_arriving_before_stop_returns_does_not_duplicate_terminal() {
+    let backend = MockBackend::new();
+    let service = service(&backend);
+    let events = start_session(&service, "s1");
+    backend.emit(
+        1,
+        NativeEvent::Final {
+            text: "done".to_string(),
+            segments: vec![],
+        },
+    );
+    // The user releases the key after recognition already finished.
+    service.stop("s1", "main", false).unwrap();
+    service.stop("s1", "main", true).unwrap();
+    let events = events.lock().unwrap().clone();
+    let terminals = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                DictationEvent::Final { .. } | DictationEvent::Error { .. }
+            )
+        })
+        .count();
+    assert_eq!(terminals, 1, "exactly one terminal event: {events:?}");
+}
+
+#[test]
+fn events_are_delivered_only_to_the_owning_channel() {
+    let backend = MockBackend::new();
+    let service = service(&backend);
+    let first = start_session(&service, "s1");
+    backend.emit(1, NativeEvent::Partial("a".to_string()));
+    service.stop("s1", "main", true).unwrap();
+
+    let (sink, second) = recorder();
+    service
+        .start("s2", "main", "en-US", service.focus_epoch("main"), sink)
+        .unwrap();
+    backend.emit(2, NativeEvent::Partial("b".to_string()));
+
+    assert_eq!(
+        first.lock().unwrap().len(),
+        3,
+        "first channel only saw its own events"
+    );
+    assert_eq!(second.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn locales_reach_the_backend_verbatim() {
+    let backend = MockBackend::new();
+    let service = service(&backend);
+    let _events = start_session(&service, "s1");
+    assert_eq!(
+        backend.locales(),
+        vec!["status:zh-CN".to_string(), "start:zh-CN".to_string()],
+        "start checks capability and then forwards the requested locale"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Pause computation
+// ---------------------------------------------------------------------------
+
+fn segment(offset: usize, timestamp: f64, duration: f64) -> TranscriptionSegment {
+    TranscriptionSegment {
+        utf16_offset: offset,
+        timestamp,
+        duration,
+    }
+}
+
+#[test]
+fn computes_pauses_only_for_gaps_of_at_least_350ms() {
+    let text = "你好世界，今天很好";
+    let segments = vec![
+        segment(0, 0.0, 0.4),
+        segment(2, 0.6, 0.2), // gap 0.2s -> ignored
+        segment(5, 1.2, 0.3), // gap 0.4s -> 400 ms
+        segment(8, 1.5, 0.3), // gap 0.0s -> ignored
+    ];
+    let pauses = compute_pauses(text, &segments);
+    assert_eq!(pauses.len(), 1);
+    assert_eq!(pauses[0].offset, 5);
+    assert_eq!(pauses[0].ms, 400);
+}
+
+#[test]
+fn ignores_pauses_whose_offset_cannot_be_mapped() {
+    let text = "abc";
+    let segments = vec![
+        segment(0, 0.0, 0.2),
+        segment(99, 1.0, 0.2), // offset beyond the transcript
+        segment(0, 2.0, 0.2),  // offset not increasing
+    ];
+    assert!(compute_pauses(text, &segments).is_empty());
+}
+
+#[test]
+fn ignores_malformed_segment_timings() {
+    let text = "abcdef";
+    let segments = vec![
+        segment(0, f64::NAN, 0.2),
+        segment(1, 0.0, -1.0),
+        segment(2, f64::INFINITY, 0.2),
+    ];
+    assert!(compute_pauses(text, &segments).is_empty());
+}
+
+#[test]
+fn final_event_carries_pauses_from_native_segments() {
+    let backend = MockBackend::new();
+    let service = service(&backend);
+    let events = start_session(&service, "s1");
+    backend.emit(
+        1,
+        NativeEvent::Final {
+            text: "第一句。第二句".to_string(),
+            segments: vec![segment(0, 0.0, 0.5), segment(4, 1.2, 0.4)],
+        },
+    );
+    let events = events.lock().unwrap().clone();
+    match events.last().unwrap() {
+        DictationEvent::Final { pauses, .. } => {
+            let pauses = pauses.as_ref().expect("pauses should be present");
+            assert_eq!(pauses.len(), 1);
+            assert_eq!(pauses[0].offset, 4);
+            assert_eq!(pauses[0].ms, 700);
+        }
+        other => panic!("expected final, got {other:?}"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Focus / startup races
+// ---------------------------------------------------------------------------
+
+#[test]
+fn start_is_rejected_when_focus_was_lost_after_the_command_checked_it() {
+    let backend = MockBackend::new();
+    let service = service(&backend);
+    // The command captured the epoch, then the window lost focus before the
+    // blocking start task registered the session.
+    let stale_epoch = service.focus_epoch("main");
+    service.cancel_for_source("main");
+    let (sink, events) = recorder();
+    let error = service
+        .start("s1", "main", "zh-CN", stale_epoch, sink)
+        .unwrap_err();
+    assert_eq!(error, DictationError::Cancelled);
+    assert!(events.lock().unwrap().is_empty());
+    assert!(backend.cancelled().is_empty(), "capture never started");
+    assert!(
+        backend
+            .locales()
+            .iter()
+            .all(|entry| !entry.starts_with("start:")),
+        "native capture must not be started after blur"
+    );
+}
+
+#[test]
+fn focus_loss_during_native_startup_cancels_the_session() {
+    let backend = MockBackend::new();
+    let gate = backend.install_start_gate();
+    let service = service(&backend);
+    let (sink, events) = recorder();
+    let epoch = service.focus_epoch("main");
+    let start_service = service.clone();
+    let join = std::thread::spawn(move || start_service.start("s1", "main", "zh-CN", epoch, sink));
+    gate.wait_entered();
+    service.cancel_for_source("main");
+    gate.release();
+    let error = join.join().expect("start thread must not panic");
+    assert_eq!(error.unwrap_err(), DictationError::Cancelled);
+    assert!(
+        events.lock().unwrap().is_empty(),
+        "no listening event when cancelled during startup"
+    );
+    assert_eq!(backend.cancelled(), vec![1], "native handle released");
+    assert!(backend.stopped().is_empty());
+}
+
+#[test]
+fn cancel_during_startup_releases_resources_and_allows_next_session() {
+    let backend = MockBackend::new();
+    let gate = backend.install_start_gate();
+    let service = service(&backend);
+    let (sink, events) = recorder();
+    let epoch = service.focus_epoch("main");
+    let start_service = service.clone();
+    let join = std::thread::spawn(move || start_service.start("s1", "main", "zh-CN", epoch, sink));
+    gate.wait_entered();
+    // Dictation activated and deactivated before native startup finished.
+    service.stop("s1", "main", true).unwrap();
+    assert_eq!(
+        backend.cancelled().len(),
+        0,
+        "cancel waits for startup to finish before releasing the handle"
+    );
+    gate.release();
+    let result = join.join().expect("start thread must not panic");
+    assert_eq!(result.unwrap_err(), DictationError::Cancelled);
+    assert_eq!(backend.cancelled(), vec![1]);
+    assert!(events.lock().unwrap().is_empty());
+
+    let second = start_session(&service, "s2");
+    assert_eq!(second.lock().unwrap()[0], DictationEvent::Listening);
+    backend.emit(
+        2,
+        NativeEvent::Final {
+            text: "ok".to_string(),
+            segments: vec![],
+        },
+    );
+    assert!(matches!(
+        second.lock().unwrap().last(),
+        Some(DictationEvent::Final { .. })
+    ));
+}
+
+#[test]
+fn focus_loss_while_capturing_emits_cancelled_and_releases_native() {
+    let backend = MockBackend::new();
+    let service = service(&backend);
+    let events = start_session(&service, "s1");
+    service.cancel_for_source("main");
+    assert_eq!(backend.cancelled(), vec![1]);
+    let events = events.lock().unwrap().clone();
+    assert_eq!(
+        events.last(),
+        Some(&DictationEvent::Error { code: "cancelled" })
+    );
+    // A refocus does not revive the old session; callbacks stay ignored.
+    let new_epoch = service.focus_epoch("main");
+    let (sink, second) = recorder();
+    service
+        .start("s2", "main", "zh-CN", new_epoch, sink)
+        .unwrap();
+    backend.emit(
+        1,
+        NativeEvent::Final {
+            text: "stale".to_string(),
+            segments: vec![],
+        },
+    );
+    assert_eq!(second.lock().unwrap().len(), 1);
+}
+
+// ---------------------------------------------------------------------------
+// Window authorization
+// ---------------------------------------------------------------------------
+
+#[test]
+fn only_the_focused_main_window_may_drive_dictation() {
+    use super::is_authorized_caller_window;
+    assert!(is_authorized_caller_window("main", true));
+    assert!(!is_authorized_caller_window("main", false));
+    assert!(!is_authorized_caller_window("settings", true));
+    assert!(!is_authorized_caller_window("about", true));
+}
+
+// ---------------------------------------------------------------------------
+// Event serialization contract
+// ---------------------------------------------------------------------------
+
+#[test]
+fn event_payload_matches_the_frontend_contract() {
+    let listening = serde_json::to_value(DictationEvent::Listening).unwrap();
+    assert_eq!(listening, serde_json::json!({"type": "listening"}));
+
+    let level = serde_json::to_value(DictationEvent::Level { level: 0.5 }).unwrap();
+    assert_eq!(level, serde_json::json!({"type": "level", "level": 0.5}));
+
+    let partial = serde_json::to_value(DictationEvent::Partial {
+        text: "hi".to_string(),
+    })
+    .unwrap();
+    assert_eq!(
+        partial,
+        serde_json::json!({"type": "partial", "text": "hi"})
+    );
+
+    let final_event = serde_json::to_value(DictationEvent::Final {
+        text: "hi".to_string(),
+        pauses: None,
+    })
+    .unwrap();
+    assert_eq!(
+        final_event,
+        serde_json::json!({"type": "final", "text": "hi"})
+    );
+
+    let final_with_pauses = serde_json::to_value(DictationEvent::Final {
+        text: "hi".to_string(),
+        pauses: Some(vec![super::types::DictationPause { offset: 2, ms: 500 }]),
+    })
+    .unwrap();
+    assert_eq!(
+        final_with_pauses,
+        serde_json::json!({
+            "type": "final",
+            "text": "hi",
+            "pauses": [{"offset": 2, "ms": 500}]
+        })
+    );
+
+    let error = serde_json::to_value(DictationEvent::Error { code: "noSpeech" }).unwrap();
+    assert_eq!(
+        error,
+        serde_json::json!({"type": "error", "code": "noSpeech"})
+    );
+}
+
+#[test]
+fn status_and_error_strings_match_the_fixed_contract() {
+    let statuses = [
+        (DictationStatus::Ready, "ready"),
+        (DictationStatus::PermissionRequired, "permissionRequired"),
+        (DictationStatus::MicrophoneDenied, "microphoneDenied"),
+        (DictationStatus::SpeechDenied, "speechDenied"),
+        (DictationStatus::Unsupported, "unsupported"),
+        (DictationStatus::Unavailable, "unavailable"),
+    ];
+    for (status, expected) in statuses {
+        assert_eq!(status.as_str(), expected);
+    }
+    let errors = [
+        (DictationError::PermissionRequired, "permissionRequired"),
+        (DictationError::MicrophoneDenied, "microphoneDenied"),
+        (DictationError::SpeechDenied, "speechDenied"),
+        (DictationError::Unsupported, "unsupported"),
+        (DictationError::Unavailable, "unavailable"),
+        (DictationError::Busy, "busy"),
+        (DictationError::NoSpeech, "noSpeech"),
+        (DictationError::Timeout, "timeout"),
+        (DictationError::Failed, "failed"),
+        (DictationError::Cancelled, "cancelled"),
+    ];
+    for (error, expected) in errors {
+        assert_eq!(error.as_str(), expected);
+    }
+}
+
+#[test]
+fn macos_usage_descriptions_and_audio_input_entitlement_are_declared() {
+    let info_plist = include_str!("../../Info.plist");
+    assert!(
+        info_plist.contains("<key>NSMicrophoneUsageDescription</key>"),
+        "microphone usage description must be present"
+    );
+    assert!(
+        info_plist.contains("<key>NSSpeechRecognitionUsageDescription</key>"),
+        "speech recognition usage description must be present"
+    );
+    let entitlements = include_str!("../../entitlements.plist");
+    assert!(
+        entitlements.contains("<key>com.apple.security.device.audio-input</key>"),
+        "hardened runtime audio-input entitlement must be present"
+    );
+    // The signing configuration itself must never be relaxed to bypass TCC.
+    let macos_config = include_str!("../../tauri.macos.conf.json");
+    assert!(macos_config.contains("\"entitlements\": \"entitlements.plist\""));
+    assert!(!macos_config.contains("\"resources\""));
+
+    // Permission prompts are localized through macOS-only exact file mappings.
+    for locale in ["en", "zh-Hans", "zh-Hant", "ja"] {
+        let target = format!("Resources/{locale}.lproj/InfoPlist.strings");
+        let source = format!("infoplist/{locale}.lproj/InfoPlist.strings");
+        assert!(macos_config.contains(&format!("\"{target}\": \"{source}\"")));
+    }
+    for strings in [
+        include_str!("../../infoplist/en.lproj/InfoPlist.strings"),
+        include_str!("../../infoplist/zh-Hans.lproj/InfoPlist.strings"),
+        include_str!("../../infoplist/zh-Hant.lproj/InfoPlist.strings"),
+        include_str!("../../infoplist/ja.lproj/InfoPlist.strings"),
+    ] {
+        assert!(strings.contains("NSMicrophoneUsageDescription"));
+        assert!(strings.contains("NSSpeechRecognitionUsageDescription"));
+    }
+}
+
+#[test]
+fn native_codes_map_to_the_shared_strings() {
+    assert_eq!(
+        DictationStatus::from_native_code(1),
+        DictationStatus::PermissionRequired
+    );
+    assert_eq!(
+        DictationStatus::from_native_code(4),
+        DictationStatus::Unsupported
+    );
+    assert_eq!(DictationError::from_native_code(6), DictationError::Busy);
+    assert_eq!(
+        DictationError::from_native_code(10),
+        DictationError::Cancelled
+    );
+    assert_eq!(DictationError::from_native_code(-1), DictationError::Failed);
+}

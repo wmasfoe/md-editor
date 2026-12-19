@@ -1,0 +1,219 @@
+use serde::Serialize;
+
+/// Shared status/error codes returned by the native macOS bridge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DictationStatus {
+    Ready,
+    PermissionRequired,
+    MicrophoneDenied,
+    SpeechDenied,
+    Unsupported,
+    Unavailable,
+}
+
+impl DictationStatus {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::PermissionRequired => "permissionRequired",
+            Self::MicrophoneDenied => "microphoneDenied",
+            Self::SpeechDenied => "speechDenied",
+            Self::Unsupported => "unsupported",
+            Self::Unavailable => "unavailable",
+        }
+    }
+
+    /// Maps a non-ready status to the rejection code used by `dictation_start`.
+    pub(crate) fn to_error(self) -> Option<DictationError> {
+        match self {
+            Self::Ready => None,
+            Self::PermissionRequired => Some(DictationError::PermissionRequired),
+            Self::MicrophoneDenied => Some(DictationError::MicrophoneDenied),
+            Self::SpeechDenied => Some(DictationError::SpeechDenied),
+            Self::Unsupported => Some(DictationError::Unsupported),
+            Self::Unavailable => Some(DictationError::Unavailable),
+        }
+    }
+
+    pub(crate) fn from_native_code(code: i32) -> Self {
+        match code {
+            0 => Self::Ready,
+            1 => Self::PermissionRequired,
+            2 => Self::MicrophoneDenied,
+            3 => Self::SpeechDenied,
+            4 => Self::Unsupported,
+            _ => Self::Unavailable,
+        }
+    }
+}
+
+/// Error codes accepted by `dictation_start`/`dictation_stop` and error events.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DictationError {
+    PermissionRequired,
+    MicrophoneDenied,
+    SpeechDenied,
+    Unsupported,
+    Unavailable,
+    Busy,
+    NoSpeech,
+    Timeout,
+    Failed,
+    Cancelled,
+}
+
+impl DictationError {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::PermissionRequired => "permissionRequired",
+            Self::MicrophoneDenied => "microphoneDenied",
+            Self::SpeechDenied => "speechDenied",
+            Self::Unsupported => "unsupported",
+            Self::Unavailable => "unavailable",
+            Self::Busy => "busy",
+            Self::NoSpeech => "noSpeech",
+            Self::Timeout => "timeout",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    pub(crate) fn from_native_code(code: i32) -> Self {
+        match code {
+            1 => Self::PermissionRequired,
+            2 => Self::MicrophoneDenied,
+            3 => Self::SpeechDenied,
+            4 => Self::Unsupported,
+            5 => Self::Unavailable,
+            6 => Self::Busy,
+            7 => Self::NoSpeech,
+            8 => Self::Timeout,
+            10 => Self::Cancelled,
+            _ => Self::Failed,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub(crate) struct DictationPause {
+    /// UTF-16 code-unit offset of the first character after the pause in
+    /// `formattedString`.
+    pub offset: usize,
+    /// Duration of the pause between adjacent speech segments in milliseconds.
+    pub ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub(crate) enum DictationEvent {
+    Listening,
+    Level {
+        level: f64,
+    },
+    Partial {
+        text: String,
+    },
+    Final {
+        text: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pauses: Option<Vec<DictationPause>>,
+    },
+    Error {
+        code: &'static str,
+    },
+}
+
+/// Segment geometry provided by SFTranscriptionSegment. `utf16_offset` is the
+/// segment's `substringRange.location` inside the formatted transcript and the
+/// timestamps are seconds in the recognition audio stream.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TranscriptionSegment {
+    pub utf16_offset: usize,
+    pub timestamp: f64,
+    pub duration: f64,
+}
+
+/// Events emitted by a native/simulated backend for a single session token.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum NativeEvent {
+    Level(f64),
+    Partial(String),
+    Final {
+        text: String,
+        segments: Vec<TranscriptionSegment>,
+    },
+    Error(DictationError),
+}
+
+const PAUSE_THRESHOLD_SECS: f64 = 0.350;
+
+/// Computes reliable pauses (>= 350 ms) between adjacent speech segments.
+///
+/// Offsets are UTF-16 code-unit indices into `text`, matching
+/// `SFTranscriptionSegment.substringRange.location` and JavaScript string
+/// indexing. Malformed segments or offsets outside the transcript are ignored.
+pub(crate) fn compute_pauses(text: &str, segments: &[TranscriptionSegment]) -> Vec<DictationPause> {
+    let utf16_len = text.encode_utf16().count();
+    let mut pauses: Vec<DictationPause> = Vec::new();
+    let mut previous_valid: Option<TranscriptionSegment> = None;
+
+    for segment in segments {
+        if !segment.timestamp.is_finite() || !segment.duration.is_finite() || segment.duration < 0.0
+        {
+            continue;
+        }
+        if let Some(previous) = previous_valid {
+            let previous_end = previous.timestamp + previous.duration;
+            let gap = segment.timestamp - previous_end;
+            let offset = segment.utf16_offset;
+            let offset_is_usable = offset > previous.utf16_offset && offset < utf16_len;
+            if gap.is_finite() && gap >= PAUSE_THRESHOLD_SECS - 1e-9 && offset_is_usable {
+                let ms_rounded = (gap * 1000.0).round();
+                if ms_rounded.is_finite() && ms_rounded >= 350.0 {
+                    let offset_already_recorded = pauses
+                        .last()
+                        .is_some_and(|previous_pause| previous_pause.offset == offset);
+                    if !offset_already_recorded {
+                        pauses.push(DictationPause {
+                            offset,
+                            ms: ms_rounded as u64,
+                        });
+                    }
+                }
+            }
+        }
+        previous_valid = Some(*segment);
+    }
+
+    pauses
+}
+
+/// Plausible BCP 47 tag check used before reaching the macOS APIs.
+pub(crate) fn is_plausible_bcp47_locale(locale: &str) -> bool {
+    if locale.is_empty() || locale.len() > 64 || !locale.is_ascii() {
+        return false;
+    }
+    let mut subtags = locale.split('-');
+    let Some(primary) = subtags.next() else {
+        return false;
+    };
+    if !(1..=8).contains(&primary.len()) || !primary.bytes().all(|byte| byte.is_ascii_alphabetic())
+    {
+        return false;
+    }
+    for subtag in subtags {
+        if subtag.is_empty()
+            || subtag.len() > 8
+            || !subtag.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        {
+            return false;
+        }
+    }
+    true
+}
+
+pub(crate) fn is_valid_session_id(session_id: &str) -> bool {
+    !session_id.is_empty()
+        && session_id.len() <= 256
+        && !session_id.bytes().any(|byte| byte < 0x20 || byte == 0x7f)
+}

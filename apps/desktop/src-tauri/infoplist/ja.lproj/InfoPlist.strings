@@ -1,0 +1,3 @@
+/* 日本語の macOS 権限ダイアログ用文言。 */
+"NSMicrophoneUsageDescription" = "Inkpoint は、押しながら音声入力する間だけマイクを使用し、現在の書類にテキストを入力します。";
+"NSSpeechRecognitionUsageDescription" = "Inkpoint はこの Mac 上で音声をテキストに変換します。音声入力の音声はデバイスの外に送信されません。";
