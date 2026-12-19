@@ -8,6 +8,7 @@ import { markdownRangeIndexField, mdxModeFacet } from "../../src/markdown/range-
 import { createModeExtensions, editorModeField } from "../../src/mode.ts";
 import {
   HardBreakWidget,
+  HiddenBreakMarkerWidget,
   createLineBreakProjectionExtensions,
   lineBreakProjectionField,
 } from "../../src/wysiwyg/projections/line-break-projection.ts";
@@ -66,24 +67,30 @@ beforeAll(async () => {
   await preloadOptionalModules();
 });
 
+function expectHidden(decoration: DecorationInfo | undefined, after: "stay" | "next-row") {
+  expect(decoration?.widget).toBeInstanceOf(HiddenBreakMarkerWidget);
+  expect(decoration?.widget).toMatchObject({ after });
+}
+
 describe("hard break display projection", () => {
   it("hides backslash and multi-space markers while keeping the physical newline", () => {
     const slash = inspect("甲\\\n乙");
-    expect(slash.decorations).toMatchObject([
-      { from: 1, to: 2, role: "hard-break-marker-hidden", widget: undefined },
-    ]);
+    expect(slash.decorations).toMatchObject([{ from: 1, to: 2, role: "hard-break-marker-hidden" }]);
+    expectHidden(slash.decorations[0], "stay");
     expect(slash.atomic).toMatchObject([{ from: 1, to: 3 }]);
 
     const twoSpaces = inspect("甲  \n乙");
     expect(twoSpaces.decorations).toMatchObject([
-      { from: 1, to: 3, role: "hard-break-marker-hidden", widget: undefined },
+      { from: 1, to: 3, role: "hard-break-marker-hidden" },
     ]);
+    expectHidden(twoSpaces.decorations[0], "stay");
     expect(twoSpaces.atomic).toMatchObject([{ from: 1, to: 4 }]);
 
     const fourSpaces = inspect("甲    \n乙");
     expect(fourSpaces.decorations).toMatchObject([
-      { from: 1, to: 5, role: "hard-break-marker-hidden", widget: undefined },
+      { from: 1, to: 5, role: "hard-break-marker-hidden" },
     ]);
+    expectHidden(fourSpaces.decorations[0], "stay");
     expect(fourSpaces.atomic).toMatchObject([{ from: 1, to: 6 }]);
   });
 
@@ -96,40 +103,60 @@ describe("hard break display projection", () => {
       const [deco] = result.decorations;
       expect(deco).toMatchObject({ from: tagFrom, to: tagTo, role: "hard-break-widget" });
       expect(deco?.widget).toBeInstanceOf(HardBreakWidget);
+      expect(deco?.widget).toMatchObject({ trailing: false });
       expect(deco?.widget).toHaveProperty("lineBreaks", 1);
       expect(result.atomic).toMatchObject([{ from: tagFrom, to: tagTo }]);
     }
   });
 
   it("does not add an extra blank line when <br> meets a soft newline", () => {
-    // 行尾 <br>：物理换行负责断行，只隐藏标签。
+    // 行尾 <br>：物理换行负责断行，只隐藏标签；标签后光标落到下一行。
     const trailing = inspect("甲<br>\n乙");
-    expect(trailing.decorations).toMatchObject([
-      { from: 1, to: 5, role: "hard-break-tag-hidden", widget: undefined },
-    ]);
+    expect(trailing.decorations).toMatchObject([{ from: 1, to: 5, role: "hard-break-tag-hidden" }]);
+    expectHidden(trailing.decorations[0], "next-row");
     expect(trailing.atomic).toMatchObject([{ from: 1, to: 6 }]);
 
-    // 行首 <br>：上一行换行负责断行，只隐藏标签。
+    // 行首 <br>：上一行换行负责断行，只隐藏标签；光标保持在当前行。
     const leading = inspect("甲\n<br>乙");
-    expect(leading.decorations).toMatchObject([
-      { from: 2, to: 6, role: "hard-break-tag-hidden", widget: undefined },
-    ]);
+    expect(leading.decorations).toMatchObject([{ from: 2, to: 6, role: "hard-break-tag-hidden" }]);
+    expectHidden(leading.decorations[0], "stay");
     expect(leading.atomic).toMatchObject([{ from: 1, to: 6 }]);
 
     // 独占一行：吞掉前一个物理换行，整体只留一次断行。
     const ownLine = inspect("甲\n<br>\n乙");
-    expect(ownLine.decorations).toMatchObject([
-      { from: 1, to: 6, role: "hard-break-tag-hidden", widget: undefined },
-    ]);
+    expect(ownLine.decorations).toMatchObject([{ from: 1, to: 6, role: "hard-break-tag-hidden" }]);
+    expectHidden(ownLine.decorations[0], "next-row");
     expect(ownLine.atomic).toMatchObject([{ from: 1, to: 7 }]);
   });
 
-  it("hides a trailing <br> at document end without inventing content", () => {
+  it("renders a trailing <br> at document end as a real new line", () => {
     const trailingEnd = inspect("甲<br>");
-    expect(trailingEnd.decorations).toMatchObject([
-      { from: 1, to: 5, role: "hard-break-tag-hidden", widget: undefined },
-    ]);
+    expect(trailingEnd.decorations).toMatchObject([{ from: 1, to: 5, role: "hard-break-widget" }]);
+    expect(trailingEnd.decorations[0]?.widget).toBeInstanceOf(HardBreakWidget);
+    expect(trailingEnd.decorations[0]?.widget).toMatchObject({ trailing: true });
     expect(trailingEnd.atomic).toMatchObject([{ from: 1, to: 5 }]);
+  });
+
+  it("takes over standalone line-break HTML blocks without HTML source editing", () => {
+    const solo = inspect("<br>\n");
+    expect(solo.state.field(markdownRangeIndexField).byKind("html")).toEqual([]);
+    expect(solo.decorations).toMatchObject([{ from: 0, to: 4, role: "hard-break-tag-hidden" }]);
+    expectHidden(solo.decorations[0], "next-row");
+
+    const soloOnly = inspect("<br>");
+    expect(soloOnly.decorations[0]?.widget).toBeInstanceOf(HardBreakWidget);
+    expect(soloOnly.decorations[0]?.widget).toMatchObject({ trailing: true });
+
+    const between = inspect("甲\n\n<br>\n\n乙");
+    expect(between.state.field(markdownRangeIndexField).byKind("html")).toEqual([]);
+    expect(between.decorations).toMatchObject([{ from: 2, to: 7, role: "hard-break-tag-hidden" }]);
+    expectHidden(between.decorations[0], "next-row");
+    expect(between.atomic).toMatchObject([{ from: 2, to: 8 }]);
+
+    // 混合 HTML 块保持原有 HTML 投影语义。
+    const mixed = inspect("甲\n\n<br>\n乙");
+    expect(mixed.state.field(markdownRangeIndexField).byKind("html")).toHaveLength(1);
+    expect(mixed.decorations).toEqual([]);
   });
 
   it("handles consecutive inline <br> tags", () => {
