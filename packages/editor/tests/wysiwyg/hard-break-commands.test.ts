@@ -20,7 +20,7 @@ import {
   wysiwygProjectionField,
 } from "../../src/wysiwyg/state/projection-field.ts";
 import { lineBreakProjectionField } from "../../src/wysiwyg/projections/line-break-projection.ts";
-import { hardBreakProtectionFilter } from "../../src/wysiwyg/editing/hard-break-protection.ts";
+import { hardBreakProtectionExtension } from "../../src/wysiwyg/editing/hard-break-protection.ts";
 import { setProseSplitStateEffect } from "../../src/wysiwyg/editing/prose-split.ts";
 import {
   handleHardBreakBackspace,
@@ -62,7 +62,7 @@ function createState(
       wysiwygProjectionField,
       lineBreakProjectionField,
       hardBreakSessionField,
-      hardBreakProtectionFilter,
+      hardBreakProtectionExtension,
       wysiwygChangeProtection,
     ],
   });

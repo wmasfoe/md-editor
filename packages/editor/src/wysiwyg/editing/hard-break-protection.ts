@@ -14,7 +14,6 @@ import {
   ChangeSet,
   type Annotation,
   EditorState,
-  type Extension,
   type Transaction,
   type TransactionSpec,
 } from "@codemirror/state";
@@ -48,20 +47,6 @@ interface TextChange {
 type AnnotatedTransaction = Transaction & {
   readonly annotations?: readonly Annotation<unknown>[];
 };
-
-function replacesWholeDocument(transaction: Transaction): boolean {
-  const length = transaction.startState.doc.length;
-  if (length === 0) {
-    return false;
-  }
-  let whole = false;
-  transaction.changes.iterChangedRanges((fromA, toA) => {
-    if (fromA === 0 && toA === length) {
-      whole = true;
-    }
-  });
-  return whole;
-}
 
 function isWysiwygState(state: EditorState): boolean {
   return (state.field(editorModeField, false) ?? "wysiwyg") === "wysiwyg";
@@ -155,14 +140,6 @@ function continuationPrefixEnd(newDoc: EditorState["doc"], newFrom: number, newT
   );
 }
 
-function paragraphReplacedLowerLine(
-  record: MarkdownRangeRecord,
-  changed: readonly ChangedRange[],
-): boolean {
-  const boundary = record.fullRange.to;
-  return changed.some((change) => change.fromA === boundary && change.toA > boundary);
-}
-
 function buildReplacementChange(
   transaction: Transaction,
   record: MarkdownRangeRecord,
@@ -170,10 +147,13 @@ function buildReplacementChange(
   newMarkerEnd: number,
   newTo: number,
   changed: readonly ChangedRange[],
-): TextChange | null {
+): TextChange {
   const paragraphEffect = transaction.effects.some((effect) => effect.is(setProseSplitStateEffect));
   if (paragraphEffect) {
-    if (paragraphReplacedLowerLine(record, changed)) {
+    const replacedLowerLine = changed.some(
+      (change) => change.fromA === record.fullRange.to && change.toA > record.fullRange.to,
+    );
+    if (replacedLowerLine) {
       // 选区分段替换了下行：连同原换行一起移除，避免留下多余空行或字面标记。
       return { from: newFrom, to: newTo, insert: "" };
     }
@@ -188,9 +168,6 @@ function protectedTransactionSpecs(
   transaction: Transaction,
   replacements: readonly TextChange[],
 ): TransactionSpec[] {
-  if (replacements.length === 0) {
-    return [];
-  }
   const extraChanges = ChangeSet.of(replacements, transaction.newDoc.length);
   const inheritedAnnotations = ((transaction as AnnotatedTransaction).annotations ?? []).filter(
     (annotation) => annotation.type !== authorizeWysiwygProtectedChange,
@@ -212,14 +189,11 @@ function protectedTransactionSpecs(
 /**
  * 硬换行编辑保护事务过滤器：仅在 HardBreak 被本次编辑破坏后补充同事务修正。
  */
-export const hardBreakProtectionFilter = EditorState.transactionFilter.of((transaction) => {
+export const hardBreakProtectionExtension = EditorState.transactionFilter.of((transaction) => {
   if (!transaction.docChanged || !isWysiwygState(transaction.startState)) {
     return transaction;
   }
   if (transaction.isUserEvent("undo") || transaction.isUserEvent("redo")) {
-    return transaction;
-  }
-  if (replacesWholeDocument(transaction)) {
     return transaction;
   }
   const oldState = transaction.startState;
@@ -229,6 +203,12 @@ export const hardBreakProtectionFilter = EditorState.transactionFilter.of((trans
   }
   const changed = changedRangesOf(transaction);
   if (changed.length === 0) {
+    return transaction;
+  }
+  if (
+    oldState.doc.length > 0 &&
+    changed.some((change) => change.fromA === 0 && change.toA === oldState.doc.length)
+  ) {
     return transaction;
   }
   const candidates = collectCandidateBreaks(oldState, index, changed);
@@ -288,9 +268,7 @@ export const hardBreakProtectionFilter = EditorState.transactionFilter.of((trans
       newTo,
       changed,
     );
-    if (replacement && replacement.to >= replacement.from) {
-      replacements.push(replacement);
-    }
+    replacements.push(replacement);
   }
   if (replacements.length === 0) {
     return transaction;
@@ -305,8 +283,5 @@ export const hardBreakProtectionFilter = EditorState.transactionFilter.of((trans
     nonOverlapping.push(replacement);
     lastEnd = replacement.to;
   }
-  const specs = protectedTransactionSpecs(transaction, nonOverlapping);
-  return specs.length > 0 ? specs : transaction;
+  return protectedTransactionSpecs(transaction, nonOverlapping);
 });
-
-export const hardBreakProtectionExtension: Extension = hardBreakProtectionFilter;

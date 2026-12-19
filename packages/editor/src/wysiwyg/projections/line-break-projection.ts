@@ -558,11 +558,7 @@ function buildHtmlBreakPlan(
  * 行首隐藏前缀长度（空白 + 其它投影隐藏的块标记，如 `>` / `-`）。
  * 供硬换行按键与删空保护判断「下一行可见内容起点」。
  */
-export function hiddenLinePrefixLength(
-  state: EditorState,
-  lineFrom: number,
-  lineTo: number,
-): number {
+function hiddenLinePrefixLength(state: EditorState, lineFrom: number, lineTo: number): number {
   const index = state.field(markdownRangeIndexField, false);
   if (!index || lineTo <= lineFrom) {
     return 0;
