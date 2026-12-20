@@ -12,6 +12,7 @@
 
 import type { EditorState } from "@codemirror/state";
 import { isLineBreakHtmlTag } from "@md-editor/shared/internals";
+import { guardSpaceBefore } from "../../markdown/line-break-guard.ts";
 import { continuationPrefixAt } from "../../markdown/line-break-container-prefix.ts";
 import { isOnlyInlineSyntax } from "../../markdown/line-break-inline-coverage.ts";
 import { INLINE_FORMAT_KINDS } from "../../markdown/line-break-inline-format.ts";
@@ -210,10 +211,12 @@ export function multilineTagDeletionRange(
     if (!/[\r\n]/u.test(raw)) {
       continue;
     }
-    if (direction === "backward" ? to !== head : from !== head) {
+    // 防转义保护空格属于标记：删除时一并覆盖，否则会残留一个空格。
+    const guardFrom = guardSpaceBefore(doc.toString(), from)?.from ?? from;
+    if (direction === "backward" ? to !== head : guardFrom !== head) {
       continue;
     }
-    return { from, to, insert: "" };
+    return { from: guardFrom, to, insert: "" };
   }
   return null;
 }

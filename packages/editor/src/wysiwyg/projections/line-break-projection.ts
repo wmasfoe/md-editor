@@ -421,18 +421,18 @@ function planMultilineBreakTag(
 ): LineBreakPlan | null {
   const doc = state.doc;
   const lastLine = doc.lineAt(Math.max(from, to - 1));
-  // 跨行标签自带至少一次物理换行，但仍需自己产出第二次断行：
-  // 行内时挂件必须换行，行尾且无后文时还要靠零宽锚点撑出下一行。
+  // 跨行标签自带一次物理换行，但仍需自己产出第二次断行（行尾无后文时靠零宽锚点）。
   const atLineEnd = doc.sliceString(to, lastLine.to).trim().length === 0;
   const trailing = atLineEnd && lastLine.to >= doc.length;
+  const planFrom = guardStart(doc, from, from); // 保护空格属于标记，与单行标签同一规则
   return {
-    from,
+    from: planFrom,
     to,
     widget: true,
     ...(trailing ? { trailing: true } : {}),
-    atomicFrom: from,
+    atomicFrom: planFrom,
     atomicTo: to,
-    plain: { from, to, text: "\n" },
+    plain: { from: planFrom, to, text: "\n" },
     recordId: record.id,
     role: HTML_BREAK_WIDGET_ROLE,
   };

@@ -529,6 +529,30 @@ describe("hard break display projection", () => {
     }
   });
 
+  it("hides the guard space before a legal break tag that spans physical lines", () => {
+    // 跨物理行的合法换行标签（属性/空白跨行）同样复用同一套保护空格规则：
+    // 奇数个反斜杠 + 恰好一个 ASCII 空格 + 跨行标签，空格属于标记本身。
+    const ONE = String.fromCharCode(92);
+    const THREE = ONE.repeat(3);
+    const LF = String.fromCharCode(10);
+    const cases: readonly (readonly [string, number, string])[] = [
+      ["甲C:" + ONE + " <br" + LF + "/>乙", 4, "甲C:" + ONE + LF + "乙"],
+      ["甲C:" + THREE + " <br" + LF + "/>乙", 6, "甲C:" + THREE + LF + "乙"],
+      ["甲C:" + ONE + " <BR" + LF + ' title="前>后">乙', 4, "甲C:" + ONE + LF + "乙"],
+    ];
+    for (const [doc, guardFrom, expectedPlain] of cases) {
+      const result = inspect(doc);
+      expect(result.decorations).toHaveLength(1);
+      // 装饰与原子范围都从保护空格开始，整体覆盖「空格 + 跨行标签」。
+      expect(result.decorations[0]?.from).toBe(guardFrom);
+      expect(result.atomic[0]?.from).toBe(guardFrom);
+      // 纯文本只保留反斜杠与一个真实换行，不含保护空格。
+      expect(hardBreakPlainText(result.state, 0, result.state.doc.length)).toBe(expectedPlain);
+      // 原文逐字保留。
+      expect(result.state.doc.toString()).toBe(doc);
+    }
+  });
+
   it("keeps non-guard spaces, tabs, even backslash runs and code untouched", () => {
     // 只有「奇数个反斜杠 + 恰好一个空格」才是保护空格；其余一律保持原样。
     const BS = "\\";

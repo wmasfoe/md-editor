@@ -330,7 +330,9 @@ function buildPlainText(source: string, fragmentMode: boolean): string {
       if (isLineBreakHtmlTag(raw) || isMultilineBreakTagText(raw)) {
         // 跨行标签整段归一成一个换行；单行标签仍走原有行首/行尾计划。
         if (/[\r\n]/u.test(raw) && isMultilineBreakTagText(raw)) {
-          replacements.push({ from: node.from, to: node.to, insert: "\n" });
+          // 跨行标签同样可能带防转义保护空格：纯文本从它开始吞掉，与投影保持一致。
+          const guardFrom = guardSpaceBefore(source, node.from)?.from ?? node.from;
+          replacements.push({ from: guardFrom, to: node.to, insert: "\n" });
           return;
         }
         const plan = planTagReplacement(parseSource, lineStarts, node.from, node.to, context);
