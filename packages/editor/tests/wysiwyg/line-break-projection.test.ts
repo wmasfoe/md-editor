@@ -553,6 +553,43 @@ describe("hard break display projection", () => {
     }
   });
 
+  it("uses the same visual boundary for plain text on line-end and closing-tail tags", () => {
+    // 行尾标签与 closingTail 两个分支的 plain.from 必须与装饰/原子范围用同一视觉起点
+    // （含保护空格），否则普通复制会漏出一个 U+0020——路径/字面量会被破坏。
+    const ONE = String.fromCharCode(92);
+    const THREE = ONE.repeat(3);
+    const LF = String.fromCharCode(10);
+    const cases: readonly (readonly [string, string])[] = [
+      // 行尾标签 + 物理换行（非文末）
+      ["甲" + ONE + " <br>" + LF + "乙", "甲" + ONE + LF + "乙"],
+      ["甲" + ONE + " <BR />" + LF + "乙", "甲" + ONE + LF + "乙"],
+      ["甲" + THREE + " <br>" + LF + "乙", "甲" + THREE + LF + "乙"],
+      ["> 甲" + ONE + " <br>" + LF + "> 乙", "> 甲" + ONE + LF + "乙"],
+      ["- 甲" + ONE + " <br>" + LF + "  乙", "- 甲" + ONE + LF + "乙"],
+      // closingTail：标签后只剩闭合标记/地址
+      ["**甲" + ONE + " <br>**", "**甲" + ONE + "**"],
+      ["[甲" + ONE + " <br>](./x)", "[甲" + ONE + "](./x)"],
+      // 对照：行内形状与文末行尾
+      ["甲" + ONE + " <br>乙", "甲" + ONE + LF + "乙"],
+      ["甲" + ONE + " <br>", "甲" + ONE + LF],
+    ];
+    for (const [doc, expectedPlain] of cases) {
+      const result = inspect(doc);
+      expect(hardBreakPlainText(result.state, 0, result.state.doc.length)).toBe(expectedPlain);
+      // 源码原文逐字保留（只改显示）。
+      expect(result.state.doc.toString()).toBe(doc);
+    }
+    // 非保护空白与偶数反斜杠不得被这条规则吞掉。
+    for (const [doc, expectedPlain] of [
+      ["甲" + ONE + "  <br>" + LF + "乙", "甲" + ONE + "  " + LF + "乙"],
+      ["甲" + ONE + ONE + " <br>" + LF + "乙", "甲" + ONE + ONE + " " + LF + "乙"],
+    ] as const) {
+      expect(hardBreakPlainText(inspect(doc).state, 0, inspect(doc).state.doc.length)).toBe(
+        expectedPlain,
+      );
+    }
+  });
+
   it("keeps non-guard spaces, tabs, even backslash runs and code untouched", () => {
     // 只有「奇数个反斜杠 + 恰好一个空格」才是保护空格；其余一律保持原样。
     const BS = "\\";

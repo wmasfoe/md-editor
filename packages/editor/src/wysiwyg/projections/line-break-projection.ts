@@ -631,7 +631,7 @@ function buildHtmlBreakPlan(
       hiddenAfter: "next-row",
       atomicFrom: planFrom,
       atomicTo: continuationEnd,
-      plain: { from, to: continuationEnd, text: "\n" },
+      plain: { from: planFrom, to: continuationEnd, text: "\n" },
       recordId: record.id,
       role: HTML_BREAK_TAG_ROLE,
     };
@@ -647,7 +647,7 @@ function buildHtmlBreakPlan(
       hiddenAfter: "stay",
       atomicFrom: planFrom,
       atomicTo: to,
-      plain: { from, to, text: "" },
+      plain: { from: planFrom, to, text: "" },
       recordId: record.id,
       role: HTML_BREAK_TAG_ROLE,
     };
