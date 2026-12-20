@@ -185,15 +185,32 @@ describe("G-9 editor 内部使用 SDK 的同一个 SyntaxPluginRegistry 实现",
  * 上面的 `Pick<Props, …>` 只证明**类型**里有这四个键；组件是否真的把它们转给
  * `createCodeMirrorEditorBridge` 需要另一条断言。这里 mock 掉 bridge 工厂，
  * 直接检查它收到的实参 —— 删掉 `CodeMirrorEditor.tsx` 里的任何一行转发都会变红。
+ *
+ * ## 为什么还要 mock `setPortsMdxMode`
+ *
+ * 组件在 layout effect 里会调用**包内私有**的 `setPortsMdxMode(bridge.ports, mdxMode)`
+ * 来在已有视图上重配 MDX 配置槽。那个函数经 `getRendererForTesting(ports)` 校验
+ * ports 是否由本包创建（`rendererByPorts` 弱映射），而本测试为了观察 options 用
+ * 虚构 ports 替换了真实 bridge —— 虚构 ports 不在映射里，于是真实实现会抛
+ * 「The editor ports were not created by this package instance.」。
+ *
+ * 这是**测试替身不完整**，不是产品缺陷：真实产品里 ports 恒来自本包的
+ * `createCodeMirrorEditorBridge`，校验必然通过（`mdx-mode-reconfigure.test.ts`
+ * 覆盖了真实重配路径）。因此这里把该私有函数一并替换成可观察替身，既保留
+ * 「重配被调用」这条可判别断言，也不静默吞掉异常 —— 若组件不再调用它，下面的
+ * `mdxModeCalls` 断言会变红。
  */
 describe("M-9 props → bridge 的运行时转发", () => {
-  it("四个 props 原样进入 bridge options", async () => {
+  it("四个 props 原样进入 bridge options，且 MDX 重配被调用", async () => {
     const { createRoot } = await import("react-dom/client");
     const { createElement } = await import("react");
     const { CodeMirrorEditor } = await import("../src/react/index.ts");
     const { createDocumentState: createDoc } = await import("@md-editor/core");
 
     const received: Record<string, unknown>[] = [];
+    // 每次 layout effect 调用 `setPortsMdxMode` 都会记下 (ports 身份, enabled)，
+    // 用来断言「重配真的发生」以及「同值不重复触发」。
+    const mdxModeCalls: { ports: unknown; enabled: boolean }[] = [];
     const { vi } = await import("vitest");
     const actual = await import("../src/bridge.ts");
     // mock 必须提供组件在 layout effect 里会调用的端口方法，否则同进程内的
@@ -204,9 +221,16 @@ describe("M-9 props → bridge 的运行时转发", () => {
         get: () => () => undefined,
       },
     ) as never;
-    const spy = vi.spyOn(actual, "createCodeMirrorEditorBridge").mockImplementation((options) => {
-      received.push(options as unknown as Record<string, unknown>);
-      return { ports: noopPorts, destroy: () => undefined } as never;
+    const bridgeSpy = vi
+      .spyOn(actual, "createCodeMirrorEditorBridge")
+      .mockImplementation((options) => {
+        received.push(options as unknown as Record<string, unknown>);
+        return { ports: noopPorts, destroy: () => undefined } as never;
+      });
+    // 虚构 ports 不在 `rendererByPorts` 里，真实实现会抛错；替换成记录调用的替身。
+    const mdxModeSpy = vi.spyOn(actual, "setPortsMdxMode").mockImplementation((ports, enabled) => {
+      mdxModeCalls.push({ ports, enabled });
+      return { status: "applied" };
     });
 
     const container = globalThis.document.createElement("div");
@@ -231,8 +255,64 @@ describe("M-9 props → bridge 的运行时转发", () => {
       expect(options.styleNonce).toBe("props-nonce");
       expect(options.focusDimOpacity).toBe(0.42);
       expect(options.syntaxPluginHostPorts).toBe(hostPorts);
+
+      // 重配被真实调用：ports 就是 bridge 返回的那一份，且带上当前 mdxMode 值。
+      await vi.waitFor(() => expect(mdxModeCalls.length).toBeGreaterThan(0));
+      expect(mdxModeCalls[0]?.ports).toBe(noopPorts);
+      expect(mdxModeCalls[0]?.enabled).toBe(false);
     } finally {
-      spy.mockRestore();
+      mdxModeSpy.mockRestore();
+      bridgeSpy.mockRestore();
+      root.unmount();
+      container.remove();
+    }
+  });
+
+  it("mdxMode 同值重渲染不重复重配，值变化时按新值重配一次", async () => {
+    const { createRoot } = await import("react-dom/client");
+    const { createElement } = await import("react");
+    const { CodeMirrorEditor } = await import("../src/react/index.ts");
+    const { createDocumentState: createDoc } = await import("@md-editor/core");
+
+    const mdxModeCalls: { ports: unknown; enabled: boolean }[] = [];
+    const { vi } = await import("vitest");
+    const actual = await import("../src/bridge.ts");
+    const noopPorts = new Proxy({}, { get: () => () => undefined }) as never;
+    const bridgeSpy = vi
+      .spyOn(actual, "createCodeMirrorEditorBridge")
+      .mockImplementation(() => ({ ports: noopPorts, destroy: () => undefined }) as never);
+    const mdxModeSpy = vi.spyOn(actual, "setPortsMdxMode").mockImplementation((ports, enabled) => {
+      mdxModeCalls.push({ ports, enabled });
+      return { status: "applied" };
+    });
+
+    const container = globalThis.document.createElement("div");
+    globalThis.document.body.append(container);
+    const root = createRoot(container);
+    const doc = createDoc({ markdown: "alpha\n" });
+
+    try {
+      const renderWith = (mdxMode: boolean) =>
+        root.render(createElement(CodeMirrorEditor, { document: doc, mdxMode }));
+
+      // 首次挂载：effect 以初始值跑一次。
+      renderWith(false);
+      await vi.waitFor(() => expect(mdxModeCalls).toHaveLength(1));
+      expect(mdxModeCalls[0]?.enabled).toBe(false);
+
+      // 同值重渲染：依赖数组未变，effect 不再跑 —— 不产生额外重配。
+      renderWith(false);
+      renderWith(false);
+      await vi.waitFor(() => expect(mdxModeCalls).toHaveLength(1));
+
+      // 值真正变化：只多一次，且带新值。
+      renderWith(true);
+      await vi.waitFor(() => expect(mdxModeCalls).toHaveLength(2));
+      expect(mdxModeCalls[1]?.enabled).toBe(true);
+      expect(mdxModeCalls[1]?.ports).toBe(noopPorts);
+    } finally {
+      mdxModeSpy.mockRestore();
+      bridgeSpy.mockRestore();
       root.unmount();
       container.remove();
     }
