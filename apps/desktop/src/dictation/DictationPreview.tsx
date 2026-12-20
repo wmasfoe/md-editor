@@ -202,7 +202,12 @@ export function DictationPreview({
             data-testid="dictation-preview"
             data-phase={state.phase}
             data-placement={placement.mode}
-            aria-hidden="true"
+            /*
+             * 纯展示态对读屏器隐藏（状态由下方 sr-only 的 `dictation-live` 播报，避免重复）。
+             * 但权限错误态里有一个可聚焦的「打开设置」按钮：可聚焦内容不能落在
+             * `aria-hidden="true"` 容器内，否则违反 ARIA 规范、读屏器也拿不到它。
+             */
+            aria-hidden={settingsAction ? undefined : true}
             // 听写浮条压在正文之上：用主题不透明底面（而非半透明磨砂）避免旧正文透字，
             // 并用一圈发丝边在炭焙（深色）下与 #191715 正文区分；阴影与圆角沿用主题令牌。
             className={`ink-pop-in absolute z-20 max-w-full -translate-x-1/2 rounded-xl border-0 bg-[var(--theme-bg-muted)] px-3 py-2 text-[var(--theme-text)] shadow-[var(--theme-glass-shadow),0_0_0_0.5px_var(--theme-hairline)] transition-[opacity,transform] duration-120 ease-out motion-reduce:transition-none ${

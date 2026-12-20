@@ -550,6 +550,9 @@ test.describe("title-bar dictation activity indicator", () => {
     const openSettings = page.locator('[data-testid="dictation-open-settings"]');
     await expect(openSettings).toBeVisible();
     await expect(openSettings).toHaveText("打开设置");
+    // 含可聚焦按钮的浮条不得对整个容器 aria-hidden（否则读屏器拿不到按钮）。
+    await expect(preview).not.toHaveAttribute("aria-hidden", "true");
+    await expect(openSettings).toBeEnabled();
     await openSettings.click();
     // 浮条立刻消失，并跳到「设置 → 编辑器」的语音输入卡片。
     await expect(preview).toHaveCount(0);

@@ -66,6 +66,15 @@ export function DictationSettingsSection({ settings, onChange }: DictationSettin
 
   // 每次显式请求一个序号：取消（关掉开关）或切换语言时递增，迟到的结果直接丢弃。
   const requestSeqRef = useRef(0);
+  /**
+   * 当前最新的「显式授权」请求序号（`requestAccess: true`，即会弹系统授权框的那次）。
+   *
+   * 为什么需要它：macOS 的 TCC 授权框关闭后焦点回到设置窗口会立刻触发 `focus`，
+   * 而 `focus` 上的被动重查会自增序号、把在途的显式授权顶掉——结果就是用户点了
+   * 「允许」、授权其实成功了，开关却没打开。被动重查看到这里仍有在途显式请求时
+   * 必须直接跳过，绝不打断显式授权。
+   */
+  const explicitProbeSeqRef = useRef<number | null>(null);
   const readyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
   /**
@@ -142,12 +151,19 @@ export function DictationSettingsSection({ settings, onChange }: DictationSettin
         if (mountedRef.current) setPermission({ status: "unavailable", errorCode: null });
         return "unavailable";
       }
+      // 被动探测永远让位给在途的显式授权（唯一的不变量收在这里，所有被动调用方都受保护）：
+      // 它一旦自增序号就会把显式请求顶掉，让「用户点了允许却打不开开关」重现。
+      if (!requestAccess && explicitProbeSeqRef.current !== null) return null;
       const seq = ++requestSeqRef.current;
+      // 显式授权在途期间，窗口 focus / 设置窗口重新显示都不得插入被动重查。
+      if (requestAccess) explicitProbeSeqRef.current = seq;
       if (mountedRef.current) setPermission({ status: "checking", errorCode: null });
       const { status, failureCode } = await probeDictationPermission(target, {
         locale,
         requestAccess,
       });
+      // 只有仍然是「最新那次显式请求」时才清标记，避免把后来者的在途状态误清掉。
+      if (explicitProbeSeqRef.current === seq) explicitProbeSeqRef.current = null;
       if (!mountedRef.current || seq !== requestSeqRef.current) {
         // 已被取消（关掉开关）或已被更新的请求取代：不覆盖界面状态，也不让调用方继续。
         return null;
@@ -167,7 +183,12 @@ export function DictationSettingsSection({ settings, onChange }: DictationSettin
     let cancelled = false;
     const recheck = () => {
       if (cancelled) return;
-      void probe(resolveDictationLocale(settings.locale, uiLocale), false);
+      // 显式授权（开关开启 / 允许 / 重试 / 开启中切语言）在途时绝不插入被动重查：
+      // 用户刚在系统授权框点完「允许」时焦点会回到窗口并触发 focus，此时打断
+      // 显式请求会让授权成功却打不开开关。`probe` 里还有同一层兜底。
+      if (explicitProbeSeqRef.current !== null) return;
+      // 读最新草稿而不是闭包里的 props：切语言后再触发 focus 必须用新语言探测。
+      void probe(resolveDictationLocale(draftRef.current.locale, uiLocale), false);
     };
     recheck();
     window.addEventListener("focus", recheck, false);
@@ -185,13 +206,16 @@ export function DictationSettingsSection({ settings, onChange }: DictationSettin
       window.removeEventListener("focus", recheck, false);
       stopShown?.();
     };
-    // `settings.locale` 变化会由下面的语言切换路径主动重查，这里只负责挂载与窗口事件。
+    // 语言切换由 handleLocaleChange 主动重查，这里只负责挂载与窗口事件；
+    // 探测语言从 `draftRef` 现读，因此不需要把 `settings.locale` 放进依赖。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bridge, probe, uiLocale]);
 
   /** 关掉开关：立刻取消在途授权、清掉提示，草稿置为关闭。 */
   const disable = useCallback(() => {
     requestSeqRef.current += 1;
+    // 取消在途授权的同时清掉显式标记，否则之后的 focus 重查会被永久跳过。
+    explicitProbeSeqRef.current = null;
     setEnablePending(false);
     setReadyNotice(false);
     if (readyTimerRef.current !== null) {

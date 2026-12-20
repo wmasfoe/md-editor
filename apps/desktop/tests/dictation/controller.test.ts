@@ -833,6 +833,80 @@ describe("DictationController runtime permission loss", () => {
   });
 });
 
+describe("DictationController transient feedback dismissal", () => {
+  it("dismisses the permission error bar when the user opens settings from it", async () => {
+    // 浮条上的「打开设置」必须先把浮条关掉再跳转，否则设置页盖上来后错误还挂在下面。
+    const env = setup();
+    env.bridge.prepareImpl = async () => "microphoneDenied";
+    await enable(env);
+    expect(env.controller.handleHoldStart("body")).toBe(true);
+    expect(env.controller.getState()).toMatchObject({
+      phase: "error",
+      errorCode: "microphoneDenied",
+    });
+    expect(env.controller.cancelActive("settings")).toBe(true);
+    expect(env.controller.getState()).toMatchObject({ phase: "idle", errorCode: null });
+    // 已回到 idle，重复调用不再声称处理过任何东西。
+    expect(env.controller.cancelActive("settings")).toBe(false);
+  });
+
+  it("keeps Escape working and ignores unrelated reasons with no transient feedback", async () => {
+    const env = setup();
+    env.bridge.prepareImpl = async () => "speechDenied";
+    await enable(env);
+    expect(env.controller.handleHoldStart("body")).toBe(true);
+    // 其它 reason（blur / document / dialog…）在无会话时不得清掉错误浮条：
+    // 它们由宿主在会话期间调用，无会话时没有可取消的东西。
+    expect(env.controller.cancelActive("blur")).toBe(false);
+    expect(env.controller.getState().phase).toBe("error");
+    expect(env.controller.cancelActive("escape")).toBe(true);
+    expect(env.controller.getState().phase).toBe("idle");
+  });
+});
+
+describe("DictationController config-driven rechecks", () => {
+  it("rechecks passively when the language changes while already enabled", async () => {
+    const env = setup();
+    await enable(env);
+    expect(env.controller.getState()).toMatchObject({ enabled: true, locale: "zh-CN" });
+    expect(env.controller.getState().permissionStatus).toBe("ready");
+
+    env.bridge.prepareCalls.length = 0;
+    env.controller.syncExternalConfig({ enabled: true, locale: "en-US" });
+    await flushMicrotasks();
+    // 语言变了 ⇒ 必须用新语言重新被动检查，否则会拿旧语言的支持结论去启动。
+    expect(env.bridge.prepareCalls).toEqual([{ locale: "en-US", requestAccess: false }]);
+    expect(env.controller.getState()).toMatchObject({ enabled: true, locale: "en-US" });
+    expect(env.bridge.startCalls).toHaveLength(0);
+  });
+
+  it("rechecks passively when the permission is not ready even if nothing else changed", async () => {
+    const env = setup();
+    env.bridge.prepareImpl = async () => "microphoneDenied";
+    await enable(env);
+    expect(env.controller.getState().permissionStatus).toBe("microphoneDenied");
+
+    // 用户在系统设置里改回权限后回到应用：配置对象相同，但仍需重新确认。
+    env.bridge.prepareCalls.length = 0;
+    env.bridge.prepareImpl = async () => "ready";
+    env.controller.syncExternalConfig({ enabled: true, locale: null });
+    await flushMicrotasks();
+    expect(env.bridge.prepareCalls).toEqual([{ locale: "zh-CN", requestAccess: false }]);
+    expect(env.controller.getState().permissionStatus).toBe("ready");
+  });
+
+  it("does not recheck when an already-ready config is re-synced unchanged", async () => {
+    // 稳态下重复同步（父组件重渲染 / 跨窗口广播）不该产生额外探测。
+    const env = setup();
+    await enable(env);
+    expect(env.controller.getState().permissionStatus).toBe("ready");
+    env.bridge.prepareCalls.length = 0;
+    env.controller.syncExternalConfig({ enabled: true, locale: null });
+    await flushMicrotasks();
+    expect(env.bridge.prepareCalls).toHaveLength(0);
+  });
+});
+
 describe("DictationController privacy boundary", () => {
   it("never persists transcript text and never logs speech content", async () => {
     const spies = (["log", "info", "warn", "error", "debug"] as const).map((method) =>

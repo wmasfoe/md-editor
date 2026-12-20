@@ -195,14 +195,15 @@ export class DictationController {
       this.#emit({ enabled: false, locale, phase: "idle", errorCode: null, partial: "", level: 0 });
       return;
     }
-    const patch: Partial<DictationViewState> = { enabled: true, locale };
-    // 从「关闭 → 开启」是用户刚完成授权：重新被动检查一次，避免拿着旧结论去启动。
-    if (!previous.enabled) {
-      this.#emit(patch);
+    const localeChanged = locale !== this.#state.locale;
+    this.#emit({ enabled: true, locale });
+    // 三种情况都需要重新被动检查一次，否则会拿着过期结论去启动：
+    // - 刚在设置里从关闭切到开启（用户刚完成授权）；
+    // - 用户在设置里换了听写语言（新语言可能不支持 / 未授权）；
+    // - 上一次结论不是 ready（例如权限曾被撤销，用户在系统设置里改回来）。
+    if (!previous.enabled || localeChanged || this.#state.permissionStatus !== "ready") {
       void this.refreshPermission(false);
-      return;
     }
-    this.#emit(patch);
   }
 
   /**
@@ -289,7 +290,11 @@ export class DictationController {
 
   /**
    * Cancel an active session (Esc, blur, selection/document/modal change...).
-   * When no session is active, Escape also dismisses transient feedback.
+   *
+   * 两个 reason 在没有会话时也能关掉瞬态反馈：
+   * - `escape`：用户按 Esc 关闭浮条；
+   * - `settings`：用户点了浮条上的「打开设置」，浮条必须立刻消失再跳转，
+   *   否则设置页盖上来后错误浮条还挂在下面。
    */
   cancelActive(reason = "canceled"): boolean {
     if (this.#applying) return false;
@@ -302,7 +307,7 @@ export class DictationController {
       );
       return true;
     }
-    if (reason === "escape" && this.#state.phase !== "idle") {
+    if ((reason === "escape" || reason === "settings") && this.#state.phase !== "idle") {
       this.#feedback.clearHide();
       this.#emit({ phase: "idle", errorCode: null, partial: "", level: 0, caretRect: null });
       return true;

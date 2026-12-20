@@ -209,6 +209,139 @@ describe("enabling requires a granted permission", () => {
   });
 });
 
+describe("macOS authorization prompt focus race", () => {
+  it("keeps the enable result when the window regains focus while authorization is pending", async () => {
+    // 真实 macOS 行为：打开开关会弹系统授权框，用户点「允许」后焦点回到设置窗口，
+    // 触发 window `focus`。那次被动重查绝不能把在途的显式授权顶掉。
+    let resolvePrepare: ((status: string) => void) | null = null;
+    prepare.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvePrepare = resolve;
+        }),
+    );
+    const changes: AppDictationSettings[] = [];
+    const onChange = (next: AppDictationSettings) => {
+      changes.push(next);
+      render(next, onChange);
+    };
+    render({ enabled: false, locale: null }, onChange);
+    await settle();
+    prepare.mockClear();
+
+    act(() => toggle().click());
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(prepare).toHaveBeenLastCalledWith({ locale: "zh-CN", requestAccess: true });
+
+    // 授权框关闭、焦点回到窗口。
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    // 不得插入冲突的被动探测。
+    expect(prepare).toHaveBeenCalledTimes(1);
+
+    // 授权成功返回：开关必须真的打开。
+    await act(async () => {
+      resolvePrepare!("ready");
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(changes.at(-1)).toEqual({ enabled: true, locale: null });
+    expect(toggle().checked).toBe(true);
+    expect(prepare.mock.calls.every(([input]) => input.requestAccess === true)).toBe(true);
+  });
+
+  it("still rechecks passively after the explicit authorization settles", async () => {
+    // 显式授权结算后，focus 重查必须恢复工作（否则用户从系统设置改完权限回来永远不刷新）。
+    const changes: AppDictationSettings[] = [];
+    const onChange = (next: AppDictationSettings) => {
+      changes.push(next);
+      render(next, onChange);
+    };
+    render({ enabled: false, locale: null }, onChange);
+    await settle();
+    await act(async () => {
+      toggle().click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(changes.at(-1)).toEqual({ enabled: true, locale: null });
+
+    prepare.mockClear();
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(prepare).toHaveBeenCalledWith({ locale: "zh-CN", requestAccess: false });
+  });
+
+  it("rechecks with the freshly chosen language after switching while enabled", async () => {
+    // 切语言后 focus 重查不能拿旧语言的闭包值去探测。
+    const changes: AppDictationSettings[] = [];
+    const onChange = (next: AppDictationSettings) => {
+      changes.push(next);
+      render(next, onChange);
+    };
+    render({ enabled: true, locale: null }, onChange);
+    await settle();
+
+    await act(async () => {
+      const select = query("#dictation-language") as HTMLSelectElement;
+      select.value = "en-US";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    prepare.mockClear();
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(prepare).toHaveBeenCalledWith({ locale: "en-US", requestAccess: false });
+  });
+
+  it("resumes passive rechecks after the pending authorization is cancelled", async () => {
+    let resolvePrepare: ((status: string) => void) | null = null;
+    prepare.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvePrepare = resolve;
+        }),
+    );
+    const changes: AppDictationSettings[] = [];
+    const onChange = (next: AppDictationSettings) => {
+      changes.push(next);
+      render(next, onChange);
+    };
+    render({ enabled: false, locale: null }, onChange);
+    await settle();
+    prepare.mockClear();
+    act(() => toggle().click());
+    act(() => toggle().click());
+    expect(changes.at(-1)).toBeUndefined();
+
+    prepare.mockClear();
+    prepare.mockImplementation(async () => "ready");
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    // 取消后显式标记必须被清掉，被动重查照常工作。
+    expect(prepare).toHaveBeenCalledWith({ locale: "zh-CN", requestAccess: false });
+    await act(async () => {
+      resolvePrepare!("ready");
+      await Promise.resolve();
+    });
+    expect(changes.at(-1)).toBeUndefined();
+    expect(toggle().checked).toBe(false);
+  });
+});
+
 describe("language changes", () => {
   it("persists the explicit choice and passively rechecks the new language", async () => {
     const changes: AppDictationSettings[] = [];
