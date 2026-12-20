@@ -197,22 +197,23 @@ describe("GFM 表格：清透横向发丝线，告别四面网格", () => {
   });
 });
 
-describe("正文段落分隔空行：段间基线必须等于行高 × 1.4", () => {
+describe("正文段落分隔空行：段间基线必须等于行高 × 1.5", () => {
   const SEPARATOR = ".cm-md-editor.cm-editor .cm-line.cm-md-prose-paragraph-separator {";
 
-  it("分隔空行行高 = 主题行高 × 0.4，与正文 1 行相加得 1.4 倍基线（普通 Enter 段间距）", () => {
+  it("分隔空行行高 = 主题行高 × 0.5，与正文 1 行相加得 1.5 倍基线（普通 Enter 段间距）", () => {
     const body = ruleBody(coreEditorCss, SEPARATOR);
-    // 1 行正文 + 0.4 行分隔 = 1.4 倍行高；Shift+Enter 软换行不经过该行装饰，仍为 1.0。
+    // 1 行正文 + 0.5 行分隔 = 1.5 倍行高；Shift+Enter 软换行不经过该行装饰，仍为 1.0。
     expect(body).toMatch(
-      /line-height:\s*calc\(var\(--theme-editor-line-height, 1\.62\) \* 0\.4\);/u,
+      /line-height:\s*calc\(var\(--theme-editor-line-height, 1\.62\) \* 0\.5\);/u,
     );
     // 高度图契约：只压缩行高，不得用 margin/padding 伪造间距。
     expect(body).not.toMatch(/margin|padding/u);
   });
 
-  it("不得回退到旧的 0.2 倍（1.2 倍基线）或 0.8 倍（1.8 倍基线）", () => {
+  it("不得回退到 0.2（1.2 倍）、0.4（1.4 倍）或 0.8（1.8 倍）基线", () => {
     const body = ruleBody(coreEditorCss, SEPARATOR);
     expect(body).not.toMatch(/\*\s*0\.2\)/u);
+    expect(body).not.toMatch(/\*\s*0\.4\)/u);
     expect(body).not.toMatch(/\*\s*0\.8\)/u);
   });
 });

@@ -4,8 +4,8 @@
  *
  * 背景（见已确认方案与协调口径）：
  * - 正文 Enter 一次在 Markdown 中产生空行分段（两次换行）；上一段末行到下一段首行的
- *   基线距离必须等于 main 单次换行的 1.4 倍，随字号缩放，且不得叠加段前/段后留白。
- *   单个空行「本身」就是分隔行：把分隔空行行高压到 0.4 倍，相加即 1 + 0.4 = 1.4 倍。
+ *   基线距离必须等于 main 单次换行的 1.5 倍，随字号缩放，且不得叠加段前/段后留白。
+ *   单个空行「本身」就是分隔行：把分隔空行行高压到 0.5 倍，相加即 1 + 0.5 = 1.5 倍。
  * - 只有结构分隔行走压缩与原子范围（不可停靠）；刻意保留的多个空行里，除紧邻下一段
  *   的那一个之外都保持正常行高且可停靠。
  * - 不作用于标题、代码块、表格、引用、列表等特殊块，也不作用于源码模式。
@@ -13,7 +13,7 @@
  * 实现要点：
  * - 结构判定完全由当前 `EditorState` 的文档结构与 `markdownRangeIndexField` 推导，
  *   因此旧文档与保存重开渲染一致（不依赖编辑历史）。
- * - 行装饰只设置 class，由 `core-css.ts` 把 `line-height` 乘 0.4（不用 margin/padding，
+ * - 行装饰只设置 class，由 `core-css.ts` 把 `line-height` 乘 0.5（不用 margin/padding，
  *   遵守高度图契约）；原子范围覆盖 `[line.from - 1, line.from + 1]`，使分隔行的唯一
  *   光标位置（line.from）落在范围内部，CM6 的方向键 / 点击 / 拖选 / 删词都自动跳过它。
  */
@@ -36,7 +36,7 @@ import {
   proseSplitStateField,
 } from "../editing/prose-split.ts";
 
-/** 分隔空行行装饰 class；具体高度由编辑器样式表按主题行高 × 0.4 渲染。 */
+/** 分隔空行行装饰 class；具体高度由编辑器样式表按主题行高 × 0.5 渲染。 */
 export const PARAGRAPH_SEPARATOR_CLASS = "cm-md-prose-paragraph-separator";
 
 /**
@@ -99,7 +99,7 @@ export function isProseParagraphLine(state: EditorState, line: Line): boolean {
 
 /**
  * 刚由正文 Enter 产生、尚未输入文字的新段空行：投影时按「新段首行」对待
- * （不是分隔空行），使输入首字前后都保持 1.4 倍基线距离。
+ * （不是分隔空行），使输入首字前后都保持 1.5 倍基线距离。
  */
 function isFreshParagraphAnchor(freshStarts: ReadonlySet<number>, line: Line): boolean {
   return isBlankDocumentLine(line) && freshStarts.has(line.from);
@@ -439,7 +439,7 @@ function plainTextInsertPreservesSeparators(transaction: Transaction): boolean {
 
 /**
  * 正文段落分隔投影 StateField。
- * 提供行装饰（0.4 行高）与原子范围（不可停靠）。
+ * 提供行装饰（0.5 行高）与原子范围（不可停靠）。
  */
 export const paragraphSeparatorField = StateField.define<ParagraphSeparationState>({
   create(state) {
