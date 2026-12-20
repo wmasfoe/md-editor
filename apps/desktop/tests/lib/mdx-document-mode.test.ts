@@ -19,6 +19,17 @@ describe("markdownHasMdxComponentCandidate", () => {
     expect(markdownHasMdxComponentCandidate("plain <br/> text")).toBe(false);
   });
 
+  it("treats a trailing < or </ as no candidate instead of NaN true", () => {
+    // charCodeAt 越界返回 NaN，`NaN < 65` 与 `NaN > 90` 都是 false；旧实现用区间取反
+    // 会把「刚敲下 < 或 </」误判成组件候选，导致 mdxMode 翻转并触发一次全文重解析。
+    for (const doc of ["abc<", "甲</", "<", "</", "甲<br><", "甲<br></"]) {
+      expect(markdownHasMdxComponentCandidate(doc)).toBe(false);
+    }
+    // 越界之后接真实大写标签仍然要识别（增量边缘：末尾 `<` 不掩盖前面的组件）。
+    expect(markdownHasMdxComponentCandidate("<Callout/><")).toBe(true);
+    expect(markdownHasMdxComponentCandidate("甲</Callout>乙<")).toBe(true);
+  });
+
   it("keeps untitled and explicit .mdx documents in MDX mode", () => {
     expect(resolveMdxDocumentMode(null, "plain text")).toBe(true);
     expect(resolveMdxDocumentMode("/docs/note.mdx", "plain text")).toBe(true);

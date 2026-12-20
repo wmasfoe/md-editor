@@ -16,8 +16,11 @@ export function markdownHasMdxComponentCandidate(markdown: string): boolean {
     if (closing) {
       nameStart += 1;
     }
+    // 正向验证 ASCII 大写（A-Z）。`charCodeAt` 越界返回 NaN，而 `NaN < 65` 与
+    // `NaN > 90` 都是 false，用区间取反会把「<」或「</」的末尾误判成组件候选；
+    // 这里只接受明确的 65..90。
     const first = markdown.charCodeAt(nameStart);
-    if (first < 65 || first > 90) {
+    if (!(first >= 65 && first <= 90)) {
       cursor = angle + 1;
       continue;
     }
