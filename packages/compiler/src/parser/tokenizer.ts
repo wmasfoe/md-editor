@@ -20,6 +20,7 @@ import {
 } from "./container-boundary.ts";
 import { relexHardBreakBeforeLineBreakTag, hasLazyLineBreakTagLine } from "./hard-break-repair.ts";
 import { isAutolinkToken, toPlainText } from "./inline-text.ts";
+import { buildListItemTokens, relaxedTaskListTokenizer } from "./task-list.ts";
 
 /**
  * Extracts first Heading 1 from Markdown as document title
@@ -106,6 +107,8 @@ function createMarkedLexer(): Marked {
   marked.use({
     gfm: true,
     breaks: false,
+    // 任务列表项：空项与嵌套空项的识别修复（见 task-list.ts）。
+    tokenizer: relaxedTaskListTokenizer,
     extensions: [
       // 1. Math Block: $$ ... $$
       {
@@ -666,15 +669,18 @@ function convertBlockTokens(
           checked: item.checked,
           loose: item.loose,
           text: restoreRaw(item.text),
-          tokens: item.tokens
-            ? convertListItemTokens(
-                item.tokens,
-                item.loose,
-                allocateSlug,
-                allowLineBreakTagRepair,
-                restoreRaw,
-              )
-            : undefined,
+          // 空任务项去掉标记后无可见正文：渲染层只输出受控 checkbox（见 task-list.ts）。
+          tokens: buildListItemTokens(item, (childTokens) =>
+            childTokens
+              ? convertListItemTokens(
+                  childTokens,
+                  item.loose,
+                  allocateSlug,
+                  allowLineBreakTagRepair,
+                  restoreRaw,
+                )
+              : undefined,
+          ),
         }));
         result.push({
           type: "list",

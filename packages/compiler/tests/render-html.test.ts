@@ -90,9 +90,9 @@ describe("@md-editor/compiler renderStaticHtml", () => {
         ? '<input type="checkbox" checked="" disabled="">'
         : '<input type="checkbox" disabled="">';
       // 空任务项必须产出真正的禁用 checkbox，且不得把标记退化成正文文本
-      expect(html, md).toContain(checkbox);
-      expect(html, md).not.toContain("[ ]");
-      expect(html, md).not.toContain("[x]");
+      expect(html, `case ${JSON.stringify(md)}`).toContain(checkbox);
+      expect(html, `case ${JSON.stringify(md)}`).not.toContain("[ ]");
+      expect(html, `case ${JSON.stringify(md)}`).not.toContain("[x]");
     }
   });
 
@@ -102,7 +102,7 @@ describe("@md-editor/compiler renderStaticHtml", () => {
 
     for (const md of cases) {
       const { html } = renderStaticHtml(md, { includeMarkers: false });
-      expect(html, md).not.toContain('type="checkbox"');
+      expect(html, `case ${JSON.stringify(md)}`).not.toContain('type="checkbox"');
     }
   });
 
@@ -115,7 +115,7 @@ describe("@md-editor/compiler renderStaticHtml", () => {
       { md: "- [ ] 甲\n\n- [ ] 乙", text: "甲乙" },
       // 第二个合法 `[x]` 是正文，必须留下；仅列表项自己的标记被剔除
       { md: "- [x] 甲\n\n- [x] [x]", text: "甲[x]" },
-      { md: "- [x] 甲\n\n- [x] `c` [l](https://e.com)", text: "甲cl", keep: '<code>c</code>' },
+      { md: "- [x] 甲\n\n- [x] `c` [l](https://e.com)", text: "甲cl", keep: "<code>c</code>" },
       { md: "- [x] 甲\n\n- [x] ![i](a.png)", text: "甲", keep: '<img src="a.png" alt="i" />' },
       { md: "- [x] 甲\n\n- [x] ==h== **b**", text: "甲hb", keep: "<strong" },
     ];
@@ -127,9 +127,65 @@ describe("@md-editor/compiler renderStaticHtml", () => {
         .replace(/<input\b[^>]*>/g, "")
         .replace(/<[^>]+>/g, "")
         .replace(/\s+/g, "");
-      expect(visible, md).toBe(text);
-      if (keep) expect(html, md).toContain(keep);
+      expect(visible, `case ${JSON.stringify(md)}`).toBe(text);
+      // 需要保留的后续正文标记（存在时才断言，避免条件断言）
+      expect(keep === undefined || html.includes(keep), `case ${JSON.stringify(md)}`).toBe(true);
     }
+  });
+
+  it("restores task markers nested under a parent item only with local evidence", () => {
+    // 嵌套层的分隔空白在进入内层 list 词法器前已被 trim，只能靠外层 list 的局部证据恢复：
+    // 最末行的尾分隔空白 + 沿末项下沉到同源行末项 + 尾部标记与原行相符。
+    const cases: { md: string; checked: boolean }[] = [
+      { md: "- 父项\n  - [ ] ", checked: false },
+      { md: "- 父项\n  - [ ]\t", checked: false },
+      { md: "- 父项\n  - [x] ", checked: true },
+      { md: "- 父项\n  - [X]\t", checked: true },
+      { md: "- 父项\n  - [ ] \n\n尾", checked: false },
+      { md: "- 父\n    - 子\n      - [ ] ", checked: false },
+    ];
+
+    for (const { md, checked } of cases) {
+      const { html } = renderStaticHtml(md, { includeMarkers: false });
+      const checkbox = checked
+        ? '<input type="checkbox" checked="" disabled="">'
+        : '<input type="checkbox" disabled="">';
+      expect(html, `case ${JSON.stringify(md)}`).toContain(checkbox);
+      expect(html, `case ${JSON.stringify(md)}`).not.toContain("[ ]");
+      expect(html, `case ${JSON.stringify(md)}`).not.toContain("[x]");
+    }
+  });
+
+  it("does not turn neighbouring non-empty or separator-less items into tasks", () => {
+    // 负例：同列表里已有任务、普通正文、引用链接紧邻空项时，不得误判或误剥。
+    // marked 会在处理末项前 trim，并可能误剥前面的 `[x]`，因此这些形状必须逐个钉住。
+    const cases: { md: string; html: string }[] = [
+      { md: "- 父项\n  - [ ]", html: "<li>[ ]</li>" },
+      { md: "- [x] 甲\n- [ ]", html: "<li>[ ]</li>" },
+      { md: "- [x] 甲\n- 乙", html: "<li>乙</li>" },
+      { md: "- [x]\n  continued", html: "[x]" },
+      { md: "- [ ] \n  [参考](https://example.com)", html: '<a href="https://example.com">' },
+      { md: "- [x] 甲\n- [ ] \n- 乙", html: "<li>乙</li>" },
+    ];
+
+    for (const { md, html } of cases) {
+      const out = renderStaticHtml(md, { includeMarkers: false }).html;
+      expect(out, `case ${JSON.stringify(md)}`).toContain(html);
+    }
+  });
+
+  it("keeps task marker text inside the item body intact", () => {
+    // 只消耗作为前缀的任务标志，不能把正文里的第二个 `[x]` 也剥掉
+    const { html } = renderStaticHtml("- [x] [x]", { includeMarkers: false });
+    expect(html).toContain('<input type="checkbox" checked="" disabled="">');
+    expect(html).toContain("[x]</li>");
+
+    const withCode = renderStaticHtml("- [x] `c` [l](https://e.com)", {
+      includeMarkers: false,
+    }).html;
+    expect(withCode).toContain('<input type="checkbox" checked="" disabled="">');
+    expect(withCode).toContain("<code>c</code>");
+    expect(withCode).toContain('<a href="https://e.com">l</a>');
   });
 
   it("renders code blocks with syntax highlighting", () => {
