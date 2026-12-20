@@ -155,6 +155,7 @@ export const WYSIWYG_DOMAIN_MEMBERS = {
     "inline-heading.ts",
     "line-break-projection.ts",
     "line-break-widget.ts",
+    "source-hard-break-dim.ts",
     "paragraph-separator-projection.ts",
   ],
   editing: [

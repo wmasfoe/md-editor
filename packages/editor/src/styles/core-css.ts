@@ -136,6 +136,15 @@ export const coreEditorCss = String.raw`
   );
   line-height: var(--theme-source-line-height, 1.66);
 }
+/* 源码模式：仅对真实硬换行的行尾反斜杠做浅色弱化，保留原字符与原生编辑手感。
+   内层 .tok-meta 继承外层颜色且不重复降不透明度，兼容 CM6 任意嵌套/合并顺序。 */
+.cm-md-editor.cm-editor.cm-md-editor--source .cm-md-source-hard-break-backslash {
+  color: var(--theme-marker-dim, var(--theme-muted, #8c959f));
+  opacity: 0.45;
+}
+.cm-md-editor.cm-editor.cm-md-editor--source .cm-md-source-hard-break-backslash .tok-meta {
+  color: inherit;
+}
 .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-marker, .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-marker--heading-atx, .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-heading-prefix-visible {
   color: var(--theme-marker-dim, var(--theme-control-text, #57606a)) !important;
   font-family: var(

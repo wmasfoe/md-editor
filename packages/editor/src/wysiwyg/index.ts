@@ -39,6 +39,7 @@ import {
   lineBreakProjectionTheme,
 } from "./projections/line-break-projection.ts";
 import { mdxProjectionTheme } from "./projections/mdx-projection.ts";
+import { sourceHardBreakDimField } from "./projections/source-hard-break-dim.ts";
 import { tableProjectionTheme } from "./projections/table-projection.ts";
 import { blockReplacementTheme } from "./blocks/block-replacement.ts";
 import { visibleMarkdownMarksPlugin } from "./state/visible-marks.ts";
@@ -77,6 +78,8 @@ export function createWysiwygProjectionExtensions(
     // 硬换行显示：独立 StateField 提供 decorations 与 atomicRanges（不动现有投影管线）。
     lineBreakProjectionField,
     lineBreakProjectionTheme,
+    // 源码模式：真实硬换行的行尾反斜杠做浅色弱化（纯 mark，无原子范围、不改文档）。
+    sourceHardBreakDimField,
     mdxProjectionTheme,
     wysiwygProjectionField,
     clearWysiwygTypedBoundaryOnBlur,
