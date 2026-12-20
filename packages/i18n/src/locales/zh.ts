@@ -606,11 +606,10 @@ export const zh = {
       updateRelaunch: "重启应用",
     },
     dictation: {
-      triggerLabel: "语音输入 · 长按正文说话",
-      triggerRecordingLabel: "语音输入进行中 · 长按正文说话",
-      triggerHint: "语音输入 · 长按正文说话",
       popoverTitle: "语音输入",
       popoverSubtitle: "仅在本机识别，不保存录音",
+      titleBarActive: "语音输入进行中",
+      openSettings: "打开设置",
       languageLabel: "听写语言",
       languageZh: "普通话",
       languageEn: "美式英语",
@@ -621,14 +620,17 @@ export const zh = {
       permission: {
         intro: "开启时需允许使用麦克风和语音识别",
         checking: "正在检查权限…",
-        readyNotice: "已就绪 · 长按麦克风听写，或聚焦按钮后按住空格",
-        permissionRequired: "需要麦克风与语音识别权限。请在系统提示中允许，然后重试。",
-        microphoneDenied:
-          "麦克风权限已被拒绝。请在系统设置 > 隐私与安全性 > 麦克风中允许 Inkpoint，然后重试。",
-        speechDenied:
-          "语音识别权限已被拒绝。请在系统设置 > 隐私与安全性 > 语音识别中允许 Inkpoint，然后重试。",
-        unsupported: "此 Mac 或当前听写语言暂不支持本机语音识别。请切换语言或检查系统版本后重试。",
-        unavailable: "本机语音识别暂不可用。请检查系统语音识别设置后重试。",
+        readyNotice: "已就绪 · 在正文长按触控板或鼠标左键即可听写",
+        permissionRequired: "需要麦克风与语音识别权限 · 在设置中允许后重试",
+
+        microphoneDenied: "麦克风未授权 · 在设置中允许后重试",
+
+        speechDenied: "语音识别未授权 · 在设置中允许后重试",
+
+        unsupported: "此 Mac 或当前语言不支持本机听写 · 在设置中更换语言",
+
+        unavailable: "本机语音识别暂不可用 · 在设置中重试",
+
         failed: "无法检查语音输入权限，请重试。",
       },
       status: {
@@ -638,7 +640,6 @@ export const zh = {
         finalizing: "正在整理…",
         canceled: "已取消",
         noSpeech: "没有听到语音，请再试一次",
-        hintHowToEnable: "长按正文听写未开启 · 点击顶栏麦克风按钮开启",
         written: "已写入",
       },
       hints: {
@@ -646,11 +647,11 @@ export const zh = {
         escCancel: "Esc 取消",
       },
       errors: {
-        permissionRequired: "需要麦克风与语音识别权限 · 点击麦克风按钮授权",
-        microphoneDenied: "麦克风未授权 · 在系统设置中允许后点击麦克风重试",
-        speechDenied: "语音识别未授权 · 在系统设置中允许后点击麦克风重试",
-        unsupported: "此 Mac 或当前语言不支持本机听写 · 点击麦克风更换语言",
-        unavailable: "本机语音识别暂不可用 · 点击麦克风重试",
+        permissionRequired: "需要麦克风与语音识别权限 · 在设置中允许后重试",
+        microphoneDenied: "麦克风未授权 · 在设置中允许后重试",
+        speechDenied: "语音识别未授权 · 在设置中允许后重试",
+        unsupported: "此 Mac 或当前语言不支持本机听写 · 在设置中更换语言",
+        unavailable: "本机语音识别暂不可用 · 在设置中重试",
         busy: "上一次听写尚未结束，请稍后再试",
         noSpeech: "没有听到语音，请再试一次",
         timeout: "听写超时，请重试",

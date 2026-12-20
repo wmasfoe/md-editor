@@ -19,6 +19,7 @@ import {
   DEFAULT_ERROR_REPORTING_SETTINGS,
   normalizeErrorReportingSettings,
 } from "../error-reporting/index.ts";
+import { DEFAULT_DICTATION_SETTINGS, normalizeDictationSettings } from "../dictation/index.ts";
 import { DEFAULT_MCP_BRIDGE_SETTINGS, normalizeMcpBridgeSettings } from "../mcp/index.ts";
 import { DEFAULT_SHORTCUT_TEMPLATES, normalizeShortcutKey } from "../shortcuts/index.ts";
 import { DEFAULT_THEME_SETTINGS, normalizeAppTheme } from "../theme/index.ts";
@@ -44,6 +45,7 @@ export interface PersistedSettings {
   readonly language?: unknown;
   readonly errorReporting?: unknown;
   readonly mcpBridge?: unknown;
+  readonly dictation?: unknown;
 }
 
 /**
@@ -64,6 +66,7 @@ export function createDefaultSettings(): AppSettings {
     language: DEFAULT_LANGUAGE,
     errorReporting: DEFAULT_ERROR_REPORTING_SETTINGS,
     mcpBridge: DEFAULT_MCP_BRIDGE_SETTINGS,
+    dictation: DEFAULT_DICTATION_SETTINGS,
   };
 }
 
@@ -236,6 +239,7 @@ export function normalizeSettings(
     language: normalizeLanguageSetting(input?.language),
     errorReporting: normalizeErrorReportingSettings(input?.errorReporting),
     mcpBridge: normalizeMcpBridgeSettings(input?.mcpBridge),
+    dictation: normalizeDictationSettings(input?.dictation),
   };
 }
 
@@ -257,6 +261,7 @@ export function toPersistedSettings(settings: AppSettings): PersistedSettings {
     language: settings.language,
     errorReporting: settings.errorReporting,
     mcpBridge: settings.mcpBridge,
+    dictation: settings.dictation,
   };
 }
 

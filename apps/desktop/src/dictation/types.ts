@@ -70,9 +70,9 @@ export interface SelectionClientRect {
 export type DictationFailureCode =
   DictationErrorCode | "stale" | "composing" | "noEditor" | "blocked";
 
+/** 浮条阶段。没有 `hint`：首次长按提示已随顶栏常驻按钮一起下线。 */
 export type DictationPhase =
   | "idle"
-  | "hint"
   | "preparing"
   | "listening"
   | "finalizing"

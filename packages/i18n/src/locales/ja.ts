@@ -618,11 +618,10 @@ export const ja: TranslationSchema = {
       updateRelaunch: "アプリを再起動",
     },
     dictation: {
-      triggerLabel: "音声入力 · 本文を長押しして話す",
-      triggerRecordingLabel: "音声入力中 · 本文を長押しして話す",
-      triggerHint: "音声入力 · 本文を長押しして話す",
       popoverTitle: "音声入力",
       popoverSubtitle: "この Mac 内でのみ認識し、録音は保存しません",
+      titleBarActive: "音声入力中",
+      openSettings: "設定を開く",
       languageLabel: "音声入力の言語",
       languageZh: "北京語",
       languageEn: "アメリカ英語",
@@ -634,17 +633,20 @@ export const ja: TranslationSchema = {
       permission: {
         intro: "有効にするとマイクと音声認識の許可を求めます",
         checking: "権限を確認しています…",
-        readyNotice: "準備完了 · マイクを長押し、またはボタンにフォーカスして Space を長押し",
+        readyNotice:
+          "準備完了 · 本文でトラックパッドまたはマウスの左ボタンを長押しして音声入力します",
         permissionRequired:
-          "マイクと音声認識の権限が必要です。システムの確認で許可してから再試行してください。",
-        microphoneDenied:
-          "マイクの権限が拒否されました。システム設定 > プライバシーとセキュリティ > マイクで Inkpoint を許可し、再試行してください。",
-        speechDenied:
-          "音声認識の権限が拒否されました。システム設定 > プライバシーとセキュリティ > 音声認識で Inkpoint を許可し、再試行してください。",
+          "マイクと音声認識の権限が必要です · 設定で許可してから再試行してください",
+
+        microphoneDenied: "マイクが未許可です · 設定で許可してから再試行してください",
+
+        speechDenied: "音声認識が未許可です · 設定で許可してから再試行してください",
+
         unsupported:
-          "この Mac または選択した言語は本体内蔵の音声認識に対応していません。言語を切り替えるかシステムバージョンを確認して再試行してください。",
-        unavailable:
-          "本体内蔵の音声認識は一時的に利用できません。システムの音声認識設定を確認して再試行してください。",
+          "この Mac または言語は本体内蔵の音声入力に対応していません · 設定で変更してください",
+
+        unavailable: "本体内蔵の音声認識を利用できません · 設定で再試行してください",
+
         failed: "音声入力の権限を確認できませんでした。再試行してください。",
       },
       status: {
@@ -654,8 +656,6 @@ export const ja: TranslationSchema = {
         finalizing: "整文中…",
         canceled: "キャンセルしました",
         noSpeech: "音声を検出できませんでした。もう一度お試しください。",
-        hintHowToEnable:
-          "本文の長押し音声入力がオフです · 上部のマイクボタンから有効にしてください",
         written: "書き込みました",
       },
       hints: {
@@ -663,14 +663,13 @@ export const ja: TranslationSchema = {
         escCancel: "Esc でキャンセル",
       },
       errors: {
-        permissionRequired: "マイクと音声認識の権限が必要です · マイクボタンから許可してください",
-        microphoneDenied:
-          "マイクが未許可です · システム設定で許可し、マイクボタンから再試行してください",
-        speechDenied:
-          "音声認識が未許可です · システム設定で許可し、マイクボタンから再試行してください",
+        permissionRequired:
+          "マイクと音声認識の権限が必要です · 設定で許可してから再試行してください",
+        microphoneDenied: "マイクが未許可です · 設定で許可してから再試行してください",
+        speechDenied: "音声認識が未許可です · 設定で許可してから再試行してください",
         unsupported:
-          "この Mac または言語は本体内蔵の音声入力に対応していません · マイクボタンから言語を変更してください",
-        unavailable: "本体内蔵の音声認識を利用できません · マイクボタンから再試行してください",
+          "この Mac または言語は本体内蔵の音声入力に対応していません · 設定で変更してください",
+        unavailable: "本体内蔵の音声認識を利用できません · 設定で再試行してください",
         busy: "前回の音声入力がまだ終了していません。しばらくしてから再試行してください。",
         noSpeech: "音声を検出できませんでした。もう一度お試しください。",
         timeout: "音声入力がタイムアウトしました。再試行してください。",
@@ -714,7 +713,8 @@ export const ja: TranslationSchema = {
       apply: "適用",
       cancel: "キャンセル",
       copy: "下書きをコピー",
-      unsupported: "この図のソースはビジュアル編集に対応していません。",
+      unsupported:
+        "この Mac または言語は本体内蔵の音声入力に対応していません · 設定で変更してください",
       inspectFailed: "図のソースを確認できませんでした。",
       checking: "図のソースを確認中です。",
       unavailable: "エディターを利用できません。",

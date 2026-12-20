@@ -8,15 +8,31 @@
  * never takes focus or pushes the document, uses a solid theme surface so the
  * text underneath cannot bleed through, and flips above the caret when the
  * default bottom position would cover the insertion point.
+ *
+ * 唯一的例外是「权限/可用性」错误态：只有这一态把容器切成 `pointer-events-auto`
+ * 并给出一个「打开设置」按钮，因为此时用户唯一能做的动作就是去设置里改权限。
+ * 其余阶段（准备中、听写中、整理中、已取消、无语音、已写入）严格保持
+ * `pointer-events-none`，绝不干扰编辑与点击。
  */
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
+import { useTranslation } from "@md-editor/i18n";
 import type { DictationController, DictationViewState } from "./controller.ts";
-import { previewAriaLiveCopy, previewHintCopy, previewStatusCopy } from "./messages.ts";
+import {
+  dictationErrorOpensSettings,
+  previewAriaLiveCopy,
+  previewHintCopy,
+  previewStatusCopy,
+} from "./messages.ts";
 
 export interface DictationPreviewProps {
   readonly controller: DictationController;
   readonly overlayRootSelector?: string;
+  /**
+   * 跳转到「设置 → 编辑器 → 语音输入」。传入时权限类错误态会出现「打开设置」按钮；
+   * 未传（例如独立预览测试）则保持纯展示。
+   */
+  readonly onOpenSettings?: () => void;
 }
 
 /**
@@ -59,6 +75,7 @@ type Placement = { readonly mode: "bottom" | "above"; readonly top: number };
 export function DictationPreview({
   controller,
   overlayRootSelector = "[data-dictation-overlay-root]",
+  onOpenSettings,
 }: DictationPreviewProps) {
   const state = useSyncExternalStore(
     controller.subscribe,
@@ -68,6 +85,7 @@ export function DictationPreview({
   const [host, setHost] = useState<HTMLElement | null>(null);
   const barRef = useRef<HTMLDivElement | null>(null);
   const textRef = useRef<HTMLDivElement | null>(null);
+  const { t } = useTranslation();
   const [placement, setPlacement] = useState<Placement>({ mode: "bottom", top: 0 });
   const previousVisualRef = useRef<{
     readonly phase: DictationViewState["phase"];
@@ -130,6 +148,11 @@ export function DictationPreview({
   const hintText = visible ? previewHintCopy(visualPhase) : null;
   const liveText = previewAriaLiveCopy(state.phase, state.errorCode, hasSpeech);
   const showMeter = visualPhase === "listening" && state.phase === "listening";
+  // 权限/可用性错误是唯一「可点」的浮条：此时用户能做的只有去设置里改权限。
+  const settingsAction =
+    state.phase === "error" && dictationErrorOpensSettings(state.errorCode) && onOpenSettings
+      ? onOpenSettings
+      : null;
 
   // Follow the newest text: keep the two-line window scrolled to the bottom.
   useLayoutEffect(() => {
@@ -182,9 +205,9 @@ export function DictationPreview({
             aria-hidden="true"
             // 听写浮条压在正文之上：用主题不透明底面（而非半透明磨砂）避免旧正文透字，
             // 并用一圈发丝边在炭焙（深色）下与 #191715 正文区分；阴影与圆角沿用主题令牌。
-            className={`ink-pop-in pointer-events-none absolute z-20 max-w-full -translate-x-1/2 rounded-xl border-0 bg-[var(--theme-bg-muted)] px-3 py-2 text-[var(--theme-text)] shadow-[var(--theme-glass-shadow),0_0_0_0.5px_var(--theme-hairline)] transition-[opacity,transform] duration-120 ease-out motion-reduce:transition-none ${
-              state.phase === "success" ? "scale-[0.98] opacity-0" : "scale-100 opacity-100"
-            }`}
+            className={`ink-pop-in absolute z-20 max-w-full -translate-x-1/2 rounded-xl border-0 bg-[var(--theme-bg-muted)] px-3 py-2 text-[var(--theme-text)] shadow-[var(--theme-glass-shadow),0_0_0_0.5px_var(--theme-hairline)] transition-[opacity,transform] duration-120 ease-out motion-reduce:transition-none ${
+              settingsAction ? "pointer-events-auto" : "pointer-events-none"
+            } ${state.phase === "success" ? "scale-[0.98] opacity-0" : "scale-100 opacity-100"}`}
             style={{ ...barStyle, width: "min(520px, calc(100% - 32px))" }}
           >
             {showText ? (
@@ -205,6 +228,21 @@ export function DictationPreview({
                 <span className="shrink-0 whitespace-nowrap text-[11.5px] font-normal leading-4 text-[var(--theme-muted)]">
                   {hintText}
                 </span>
+              ) : null}
+              {settingsAction ? (
+                <button
+                  type="button"
+                  data-testid="dictation-open-settings"
+                  // 不抢编辑器选区：按下即阻止默认，浮条关掉后光标仍留在原处。
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => {
+                    controller.cancelActive("settings");
+                    settingsAction();
+                  }}
+                  className="h-6 shrink-0 whitespace-nowrap rounded-lg border-0 bg-[var(--theme-primary-soft)] px-2 text-[11.5px] font-medium leading-none text-[var(--theme-primary)] transition-[background-color,transform] duration-120 ease-out hover:bg-[var(--theme-control-hover)] active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] motion-reduce:transition-none"
+                >
+                  {t("editor.dictation.openSettings")}
+                </button>
               ) : null}
             </div>
           </div>,

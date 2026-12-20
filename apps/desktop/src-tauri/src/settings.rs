@@ -24,6 +24,10 @@ pub(crate) struct AppSettings {
     /// 否则保存一次设置就会把用户的开关复位成「关闭」。
     #[serde(default, deserialize_with = "deserialize_object_settings")]
     pub(crate) mcp_bridge: Option<Value>,
+    /// macOS 语音输入（听写）的 opt-in 开关与语言。结构由前端 `settings/dictation` 定义并规范化，
+    /// 这里原样保留，否则保存一次设置就会把用户的开关复位成「关闭」。
+    #[serde(default, deserialize_with = "deserialize_object_settings")]
+    pub(crate) dictation: Option<Value>,
     pub(crate) language: Option<String>,
 }
 
@@ -237,6 +241,7 @@ fn default_settings() -> AppSettings {
         plugins: None,
         error_reporting: None,
         mcp_bridge: None,
+        dictation: None,
         language: None,
     }
 }
@@ -356,6 +361,7 @@ mod tests {
                 "enabled": true
             })),
             mcp_bridge: Some(serde_json::json!({ "enabled": true })),
+            dictation: Some(serde_json::json!({ "enabled": true, "locale": "zh-CN" })),
             language: Some("zh".to_string()),
         };
 
@@ -376,6 +382,34 @@ mod tests {
         let legacy: AppSettings = serde_json::from_str(r#"{"language":"zh"}"#).unwrap();
         let legacy_json = serde_json::to_value(&legacy).unwrap();
         assert!(legacy_json["mcpBridge"].is_null());
+    }
+
+    #[test]
+    fn dictation_settings_survive_rust_round_trip() {
+        let raw = r#"{"dictation":{"enabled":true,"locale":"zh-CN"}}"#;
+        let settings: AppSettings = serde_json::from_str(raw).unwrap();
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["dictation"]["enabled"], true);
+        assert_eq!(json["dictation"]["locale"], "zh-CN");
+
+        // 再往返一次仍然一致：保存设置不得丢掉听写字段（否则用户的开关每次保存都会复位）。
+        let again: AppSettings = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&again).unwrap(), json);
+
+        // 旧配置没有该字段时不得凭空写入「已开启」。
+        let legacy: AppSettings = serde_json::from_str(r#"{"language":"zh"}"#).unwrap();
+        let legacy_json = serde_json::to_value(&legacy).unwrap();
+        assert!(legacy_json["dictation"].is_null());
+    }
+
+    #[test]
+    fn dictation_locale_null_is_preserved_through_rust_round_trip() {
+        // `locale: null` 是合法状态（跟随界面语言），不能被 serde 当成缺失字段丢弃。
+        let raw = r#"{"dictation":{"enabled":true,"locale":null}}"#;
+        let settings: AppSettings = serde_json::from_str(raw).unwrap();
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["dictation"]["enabled"], true);
+        assert!(json["dictation"]["locale"].is_null());
     }
 
     #[test]
@@ -494,6 +528,7 @@ mod tests {
             plugins: None,
             error_reporting: None,
             mcp_bridge: None,
+            dictation: None,
             language: None,
         };
 

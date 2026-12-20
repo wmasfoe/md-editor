@@ -6,7 +6,7 @@
  * the actual write to the editor's isolated selection-replacement port.
  */
 import type { DocumentSnapshot, EditorMode } from "@md-editor/core";
-import type { DictationFormatContext, DictationPhase, SelectionClientRect } from "./types.ts";
+import type { DictationFormatContext, SelectionClientRect } from "./types.ts";
 import { classifyDictationContext, readDictationSurroundingText } from "./markdown-context.ts";
 
 export type DictationHoldSource = "body" | "button";
@@ -286,9 +286,4 @@ export function createDesktopDictationEditor(
   }
 
   return { canArm, capture, isTargetValid, resolveContext, commit };
-}
-
-/** Helper so UI can treat transient phases as non-blocking feedback. */
-export function isDictationSessionPhase(phase: DictationPhase): boolean {
-  return phase === "preparing" || phase === "listening" || phase === "finalizing";
 }

@@ -1,11 +1,10 @@
 /**
- * @fileoverview DOM gesture recognizer for body and trigger-button hold-to-talk.
+ * @fileoverview DOM gesture recognizer for body hold-to-talk.
  *
- * The recognizer never prevents normal short clicks or drags during the 450ms
- * candidate phase. Only once a hold is consumed does it suppress the trailing
- * click and capture pointer events to receive an out-of-window release. All
- * window/document listeners are temporary and removed as soon as the gesture
- * settles, so editing outside an active hold carries no global listeners.
+ * 语音输入只有「在正文长按」这一个触发入口（没有顶栏常驻按钮、也没有键盘快捷键），
+ * 因此这里只识别正文按压。识别器在 450ms 候选期内绝不阻止普通点击或拖选；只有长按
+ * 被消费后才抑制尾随 click 并捕获指针以接收窗口外松手。所有 window/document 监听都是
+ * 临时的，手势一结束立刻摘除，日常编辑零全局监听。
  */
 import {
   DICTATION_DOUBLE_PRESS_DISTANCE_PX,
@@ -25,8 +24,6 @@ export interface DictationGestureEnvironment {
     reason: string,
     options: { readonly escape: boolean; readonly hadSession: boolean },
   ): void;
-  /** Space tap on the trigger opens the settings popover. */
-  onShortPress?(source: "button"): void;
   readonly readDocumentKey: () => string | null;
   readonly readSelectionKey: () => string | null;
   readonly subscribeDocumentChange: (listener: () => void) => () => void;
@@ -34,12 +31,15 @@ export interface DictationGestureEnvironment {
 
 export interface DictationGestureOptions {
   readonly editorRoot: HTMLElement;
-  readonly button: HTMLElement;
   readonly environment: DictationGestureEnvironment;
   /** Test override for double-press timing. */
   readonly now?: () => number;
 }
 
+/**
+ * 交互元素白名单：落在这些元素上的按压交给它们自己的交互（链接跳转、表格控件、
+ * 代码块工具栏、组件菜单…），听写手势完全不参与，避免长按吞掉正常点击。
+ */
 const INTERACTIVE_SELECTOR = [
   "a",
   "button",
@@ -76,7 +76,6 @@ function isInteractiveTarget(target: EventTarget | null, editorRoot: HTMLElement
 }
 
 type GestureStatus = "idle" | "candidate" | "holding";
-type GestureOrigin = "pointer" | "key";
 
 function eventModifiers(event: Event): boolean {
   const record = event as {
@@ -90,12 +89,10 @@ function eventModifiers(event: Event): boolean {
 
 export class DictationGesture {
   readonly #editorRoot: HTMLElement;
-  readonly #button: HTMLElement;
   readonly #env: DictationGestureEnvironment;
   readonly #now: () => number;
   #status: GestureStatus = "idle";
-  #source: DictationHoldSource = "body";
-  #origin: GestureOrigin = "pointer";
+  readonly #source: DictationHoldSource = "body";
   #pointerId: number | null = null;
   #startX = 0;
   #startY = 0;
@@ -107,8 +104,6 @@ export class DictationGesture {
   #unsubscribeDocument: (() => void) | null = null;
   #temporaryInstalled = false;
   #captureElement: HTMLElement | null = null;
-  #suppressButtonClick = false;
-  #suppressButtonTimer: ReturnType<typeof setTimeout> | null = null;
   #suppressBodyClick = false;
   #suppressBodyTimer: ReturnType<typeof setTimeout> | null = null;
   #lastBodyPress: { readonly time: number; readonly x: number; readonly y: number } | null = null;
@@ -116,29 +111,19 @@ export class DictationGesture {
 
   constructor(options: DictationGestureOptions) {
     this.#editorRoot = options.editorRoot;
-    this.#button = options.button;
     this.#env = options.environment;
     this.#now = options.now ?? (() => Date.now());
     this.#editorRoot.addEventListener("pointerdown", this.#onEditorPointerDown);
     this.#editorRoot.addEventListener("click", this.#onEditorClickCapture, true);
-    this.#button.addEventListener("pointerdown", this.#onButtonPointerDown);
-    this.#button.addEventListener("keydown", this.#onButtonKeyDown);
-    this.#button.addEventListener("keyup", this.#onButtonKeyUp);
-    this.#button.addEventListener("click", this.#onButtonClickCapture, true);
   }
 
   destroy(): void {
     if (this.#destroyed) return;
     this.#destroyed = true;
     this.#abortGesture(false);
-    this.#clearClickSuppression("body");
-    this.#clearClickSuppression("button");
+    this.#clearClickSuppression();
     this.#editorRoot.removeEventListener("pointerdown", this.#onEditorPointerDown);
     this.#editorRoot.removeEventListener("click", this.#onEditorClickCapture, true);
-    this.#button.removeEventListener("pointerdown", this.#onButtonPointerDown);
-    this.#button.removeEventListener("keydown", this.#onButtonKeyDown);
-    this.#button.removeEventListener("keyup", this.#onButtonKeyUp);
-    this.#button.removeEventListener("click", this.#onButtonClickCapture, true);
   }
 
   #onEditorPointerDown = (event: PointerEvent): void => {
@@ -146,8 +131,7 @@ export class DictationGesture {
     if (this.#status !== "idle") return;
     if (event.button !== 0 || eventModifiers(event)) return;
     if (event.pointerType === "touch") return;
-    const target = event.target;
-    if (isInteractiveTarget(target, this.#editorRoot)) return;
+    if (isInteractiveTarget(event.target, this.#editorRoot)) return;
 
     // Detect double-click independently of `detail` (WebKit may report 0).
     const time = this.#now();
@@ -163,79 +147,20 @@ export class DictationGesture {
       return;
     }
     if (!this.#env.canArm("body", event)) return;
-    this.#beginCandidate("body", "pointer", event.pointerId, event.clientX, event.clientY, true);
-  };
-
-  #onButtonPointerDown = (event: PointerEvent): void => {
-    if (this.#destroyed || event.defaultPrevented) return;
-    if (this.#status !== "idle") return;
-    if (event.button !== 0 || eventModifiers(event)) return;
-    if (event.pointerType === "touch") return;
-    if (!this.#env.canArm("button", event)) return;
-    this.#beginCandidate("button", "pointer", event.pointerId, event.clientX, event.clientY, true);
-  };
-
-  #onButtonKeyDown = (event: KeyboardEvent): void => {
-    if (this.#destroyed) return;
-    if (event.code !== "Space" && event.key !== " ") return;
-    const composing = event.isComposing || event.keyCode === 229;
-    if (composing) return;
-    if (eventModifiers(event)) return;
-    if (event.repeat) {
-      event.preventDefault();
-      return;
-    }
-    if (this.#status !== "idle") return;
-    // Prevent native button activation/scroll; we implement short/long Space explicitly.
-    event.preventDefault();
-    const armable = this.#env.canArm("button", event);
-    this.#beginCandidate("button", "key", null, 0, 0, armable);
-  };
-
-  #onButtonKeyUp = (event: KeyboardEvent): void => {
-    if (this.#destroyed) return;
-    if (event.code !== "Space" && event.key !== " ") return;
-    if (this.#status === "idle") return;
-    if (this.#origin !== "key" || this.#source !== "button") return;
-    event.preventDefault();
-    if (this.#status === "holding") {
-      this.#finishHolding("released");
-    } else {
-      const line = this.#env;
-      this.#cleanupGesture();
-      this.#status = "idle";
-      line.onShortPress?.("button");
-    }
-  };
-
-  #onButtonClickCapture = (event: MouseEvent): void => {
-    if (!this.#suppressButtonClick) return;
-    this.#clearClickSuppression("button");
-    event.preventDefault();
-    event.stopPropagation();
-    event.stopImmediatePropagation();
+    this.#beginCandidate(event.pointerId, event.clientX, event.clientY);
   };
 
   #onEditorClickCapture = (event: MouseEvent): void => {
     if (!this.#suppressBodyClick) return;
-    this.#clearClickSuppression("body");
+    this.#clearClickSuppression();
     event.preventDefault();
     event.stopPropagation();
     event.stopImmediatePropagation();
   };
 
-  #beginCandidate(
-    source: DictationHoldSource,
-    origin: GestureOrigin,
-    pointerId: number | null,
-    clientX: number,
-    clientY: number,
-    armHoldTimer: boolean,
-  ): void {
+  #beginCandidate(pointerId: number | null, clientX: number, clientY: number): void {
     this.#cleanupGesture();
     this.#status = "candidate";
-    this.#source = source;
-    this.#origin = origin;
     this.#pointerId = pointerId;
     this.#startX = clientX;
     this.#startY = clientY;
@@ -252,12 +177,10 @@ export class DictationGesture {
         this.#selectionBaselineReady = true;
       }
     }, 0);
-    if (armHoldTimer) {
-      this.#holdTimer = setTimeout(() => {
-        this.#holdTimer = null;
-        this.#reachHoldThreshold();
-      }, DICTATION_HOLD_MS);
-    }
+    this.#holdTimer = setTimeout(() => {
+      this.#holdTimer = null;
+      this.#reachHoldThreshold();
+    }, DICTATION_HOLD_MS);
   }
 
   #reachHoldThreshold(): void {
@@ -278,48 +201,38 @@ export class DictationGesture {
       clearTimeout(this.#baselineTimer);
       this.#baselineTimer = null;
     }
-    if (this.#origin === "pointer" && this.#pointerId !== null) {
-      const element = this.#source === "body" ? this.#editorRoot : this.#button;
+    if (this.#pointerId !== null) {
       try {
-        element.setPointerCapture?.(this.#pointerId);
-        this.#captureElement = element;
+        this.#editorRoot.setPointerCapture?.(this.#pointerId);
+        this.#captureElement = this.#editorRoot;
       } catch {
         this.#captureElement = null;
       }
     }
   }
 
-  #finishHolding(reason: "released"): void {
+  #finishHolding(): void {
     if (this.#destroyed || this.#status !== "holding") return;
-    const source = this.#source;
-    if (this.#origin === "pointer") this.#armClickSuppression(source);
-    this.#env.onRelease(source);
+    this.#armClickSuppression();
+    this.#env.onRelease(this.#source);
     this.#cleanupGesture();
     this.#status = "idle";
-    void reason;
   }
 
   #cancelGesture(reason: string, escape: boolean): void {
     if (this.#destroyed || this.#status === "idle") return;
-    const source = this.#source;
     const wasHolding = this.#status === "holding";
-    if (wasHolding && this.#origin === "pointer") {
-      this.#armClickSuppression(source);
-    }
+    if (wasHolding) this.#armClickSuppression();
     this.#cleanupGesture();
     this.#status = "idle";
     if (wasHolding || escape) {
-      this.#env.onCancel(source, reason, { escape, hadSession: wasHolding });
+      this.#env.onCancel(this.#source, reason, { escape, hadSession: wasHolding });
     }
   }
 
   #abortGesture(suppressClick: boolean): void {
     if (this.#status === "idle") return;
-    const source = this.#source;
-    if (suppressClick && this.#status === "holding") {
-      if (source === "body") this.#armClickSuppression("body");
-      else this.#armClickSuppression("button");
-    }
+    if (suppressClick && this.#status === "holding") this.#armClickSuppression();
     this.#cleanupGesture();
     this.#status = "idle";
   }
@@ -403,43 +316,25 @@ export class DictationGesture {
     document.removeEventListener("selectionchange", this.#onSelectionChange, true);
   }
 
-  #armClickSuppression(source: DictationHoldSource): void {
-    if (source === "body") {
-      this.#suppressBodyClick = true;
-      if (this.#suppressBodyTimer !== null) clearTimeout(this.#suppressBodyTimer);
-      this.#suppressBodyTimer = setTimeout(() => {
-        this.#suppressBodyTimer = null;
-        this.#suppressBodyClick = false;
-      }, 800);
-    } else {
-      this.#suppressButtonClick = true;
-      if (this.#suppressButtonTimer !== null) clearTimeout(this.#suppressButtonTimer);
-      this.#suppressButtonTimer = setTimeout(() => {
-        this.#suppressButtonTimer = null;
-        this.#suppressButtonClick = false;
-      }, 800);
-    }
+  #armClickSuppression(): void {
+    this.#suppressBodyClick = true;
+    if (this.#suppressBodyTimer !== null) clearTimeout(this.#suppressBodyTimer);
+    this.#suppressBodyTimer = setTimeout(() => {
+      this.#suppressBodyTimer = null;
+      this.#suppressBodyClick = false;
+    }, 800);
   }
 
-  #clearClickSuppression(source: DictationHoldSource): void {
-    if (source === "body") {
-      this.#suppressBodyClick = false;
-      if (this.#suppressBodyTimer !== null) {
-        clearTimeout(this.#suppressBodyTimer);
-        this.#suppressBodyTimer = null;
-      }
-    } else {
-      this.#suppressButtonClick = false;
-      if (this.#suppressButtonTimer !== null) {
-        clearTimeout(this.#suppressButtonTimer);
-        this.#suppressButtonTimer = null;
-      }
+  #clearClickSuppression(): void {
+    this.#suppressBodyClick = false;
+    if (this.#suppressBodyTimer !== null) {
+      clearTimeout(this.#suppressBodyTimer);
+      this.#suppressBodyTimer = null;
     }
   }
 
   #onPointerMove = (event: PointerEvent): void => {
     if (this.#status === "idle") return;
-    if (this.#origin !== "pointer") return;
     if (
       this.#pointerId !== null &&
       event.pointerId !== undefined &&
@@ -454,7 +349,7 @@ export class DictationGesture {
   };
 
   #onPointerUp = (event: PointerEvent): void => {
-    if (this.#status === "idle" || this.#origin !== "pointer") return;
+    if (this.#status === "idle") return;
     if (
       this.#pointerId !== null &&
       event.pointerId !== undefined &&
@@ -463,7 +358,7 @@ export class DictationGesture {
       return;
     }
     if (this.#status === "holding") {
-      this.#finishHolding("released");
+      this.#finishHolding();
     } else {
       // Short press: leave normal click/drag behavior untouched.
       this.#cleanupGesture();
@@ -477,7 +372,7 @@ export class DictationGesture {
 
   #onSecondPointerDown = (event: PointerEvent): void => {
     if (this.#status === "idle") return;
-    if (this.#origin === "pointer" && event.pointerId === this.#pointerId) return;
+    if (event.pointerId === this.#pointerId) return;
     this.#cancelGesture("second-pointer", false);
   };
 
@@ -528,22 +423,13 @@ export class DictationGesture {
       this.#cancelGesture("escape", true);
       return;
     }
-    if (
-      this.#origin === "key" &&
-      this.#source === "button" &&
-      (event.code === "Space" || event.key === " ")
-    ) {
-      // Repeats from the same held Space must not cancel the hold.
-      event.preventDefault();
-      return;
-    }
     this.#cancelGesture("key", false);
   };
 
   #onWindowBlur = (event?: Event): void => {
     // Non-capturing listener on window: an element losing focus never reaches
     // here as a Window target, so a Window target means the whole window lost
-    // focus (WebKit focuses the button without blurring the window).
+    // focus.
     const target = event?.target ?? null;
     if (target !== null && typeof Element !== "undefined" && target instanceof Element) return;
     this.#cancelGesture("blur", false);
@@ -558,15 +444,7 @@ export class DictationGesture {
   #onFocusIn = (event: FocusEvent): void => {
     if (this.#status === "idle") return;
     const target = event.target;
-    if (this.#source === "body") {
-      if (!(target instanceof Node) || !this.#editorRoot.contains(target)) {
-        this.#cancelGesture("focus", false);
-      }
-      return;
-    }
-    // A button hold may keep focus on the trigger (Chromium) or leave it unchanged
-    // (WebKit); any focusin that lands elsewhere means the hold lost focus.
-    if (target instanceof Node && !this.#button.contains(target)) {
+    if (!(target instanceof Node) || !this.#editorRoot.contains(target)) {
       this.#cancelGesture("focus", false);
     }
   };

@@ -36,12 +36,10 @@ function setup(options: { canArm?: boolean; holdConsumed?: boolean } = {}) {
         </div>
       </div>
     </div>
-    <button data-testid="trigger" type="button"><svg></svg></button>
   `;
   const editorRoot = document.querySelector<HTMLElement>("[data-dictation-editor-root]")!;
   const line = editorRoot.querySelector<HTMLElement>(".cm-line")!;
   const content = editorRoot.querySelector<HTMLElement>(".cm-content")!;
-  const button = document.querySelector<HTMLButtonElement>('[data-testid="trigger"]')!;
   Object.assign(editorRoot, {
     setPointerCapture: vi.fn(),
     releasePointerCapture: vi.fn(),
@@ -55,7 +53,6 @@ function setup(options: { canArm?: boolean; holdConsumed?: boolean } = {}) {
     onHoldStart: vi.fn(() => options.holdConsumed ?? true),
     onRelease: vi.fn(),
     onCancel: vi.fn(),
-    onShortPress: vi.fn(),
     readDocumentKey: () => documentKey,
     readSelectionKey: () => selectionKey,
     subscribeDocumentChange: (listener) => {
@@ -65,7 +62,6 @@ function setup(options: { canArm?: boolean; holdConsumed?: boolean } = {}) {
   };
   const gesture = new DictationGesture({
     editorRoot,
-    button,
     environment,
     now: () => Date.now(),
   });
@@ -74,7 +70,6 @@ function setup(options: { canArm?: boolean; holdConsumed?: boolean } = {}) {
     editorRoot,
     content,
     line,
-    button,
     environment,
     setDocumentKey(key: string) {
       documentKey = key;
@@ -380,126 +375,35 @@ describe("body long-press gesture", () => {
     expect(env.environment.canArm).not.toHaveBeenCalled();
   });
 });
-
-describe("trigger button gesture", () => {
-  it("discriminates short click from long mouse hold and suppresses only the long-hold click", () => {
+describe("body-only trigger surface", () => {
+  it("never listens to the removed title-bar button or to Space key holds", () => {
     const env = setup();
-    const clickListener = vi.fn();
-    env.button.addEventListener("click", clickListener);
-    env.button.dispatchEvent(pointerEvent("pointerdown"));
-    vi.advanceTimersByTime(200);
-    releasePointer(env.button);
-    env.button.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-    expect(env.environment.onHoldStart).not.toHaveBeenCalled();
-    expect(clickListener).toHaveBeenCalledTimes(1);
-    clickListener.mockClear();
-
-    vi.advanceTimersByTime(600);
-    env.button.dispatchEvent(pointerEvent("pointerdown", { clientX: 50, clientY: 50 }));
-    vi.advanceTimersByTime(450);
-    expect(env.environment.onHoldStart).toHaveBeenCalledWith("button");
-    releasePointer(env.button);
-    expect(env.environment.onRelease).toHaveBeenCalledWith("button");
-    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
-    Object.defineProperty(click, "clientX", { value: 50 });
-    env.button.dispatchEvent(click);
-    expect(click.defaultPrevented).toBe(true);
-    expect(clickListener).not.toHaveBeenCalled();
-    vi.advanceTimersByTime(801);
-    env.button.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-    expect(clickListener).toHaveBeenCalledTimes(1);
-  });
-
-  it("does not arm a hold when the gate rejects, leaving a click available", () => {
-    const env = setup({ canArm: false });
-    env.button.dispatchEvent(pointerEvent("pointerdown"));
+    // 顶栏常驻按钮已下线：即使页面里还有同名按钮，手势也不该识别它。
+    const stray = document.createElement("button");
+    stray.dataset.testid = "dictation-trigger";
+    document.body.append(stray);
+    stray.dispatchEvent(pointerEvent("pointerdown"));
     vi.advanceTimersByTime(450);
     expect(env.environment.onHoldStart).not.toHaveBeenCalled();
-    releasePointer(env.button);
-    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
-    env.button.dispatchEvent(click);
-    expect(click.defaultPrevented).toBe(false);
+    expect(env.environment.canArm).not.toHaveBeenCalled();
+
+    // 正文里按住 Space 属于普通输入，不是听写触发。
+    env.line.dispatchEvent(keyEvent("keydown", { key: " ", code: "Space" }));
+    vi.advanceTimersByTime(450);
+    expect(env.environment.onHoldStart).not.toHaveBeenCalled();
+    expect(env.environment.canArm).not.toHaveBeenCalled();
   });
 
-  it("handles Space short press, long press, repeat suppression and modifiers", () => {
+  it("ignores presses outside the dictation editor root", () => {
     const env = setup();
-    env.button.focus();
-    const keydown = keyEvent("keydown", { key: " ", code: "Space" });
-    env.button.dispatchEvent(keydown);
-    expect(keydown.defaultPrevented).toBe(true);
-    vi.advanceTimersByTime(120);
-    const keyup = keyEvent("keyup", { key: " ", code: "Space" });
-    env.button.dispatchEvent(keyup);
-    expect(env.environment.onShortPress).toHaveBeenCalledWith("button");
-    expect(env.environment.onHoldStart).not.toHaveBeenCalled();
-
-    vi.advanceTimersByTime(500);
-    env.button.dispatchEvent(keyEvent("keydown", { key: " ", code: "Space" }));
-    vi.advanceTimersByTime(200);
-    // Repeat events must not cancel or restart the hold.
-    for (let index = 0; index < 3; index += 1) {
-      env.button.dispatchEvent(keyEvent("keydown", { key: " ", code: "Space", repeat: true }));
-    }
-    vi.advanceTimersByTime(250);
-    expect(env.environment.onHoldStart).toHaveBeenCalledWith("button");
-    env.button.dispatchEvent(keyEvent("keyup", { key: " ", code: "Space" }));
-    expect(env.environment.onRelease).toHaveBeenCalledWith("button");
-    expect(env.environment.onCancel).not.toHaveBeenCalled();
-
-    const clickListener = vi.fn();
-    env.button.addEventListener("click", clickListener);
-    env.button.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-    // Space long-press never armed click suppression; keyboard path uses keydown preventDefault.
-    expect(clickListener).toHaveBeenCalledTimes(1);
-
-    const modifier = keyEvent("keydown", { key: " ", code: "Space", shiftKey: true });
-    env.button.dispatchEvent(modifier);
-    expect(modifier.defaultPrevented).toBe(false);
-    const composing = keyEvent("keydown", { key: " ", code: "Space", isComposing: true });
-    env.button.dispatchEvent(composing);
-    expect(composing.defaultPrevented).toBe(false);
-    const processKey = keyEvent("keydown", { key: " ", code: "Space", keyCode: 229 });
-    env.button.dispatchEvent(processKey);
-    expect(processKey.defaultPrevented).toBe(false);
-  });
-
-  it("short Space still opens the popover when the hold gate rejects", () => {
-    const env = setup({ canArm: false });
-    env.button.focus();
-    const keydown = keyEvent("keydown", { key: " ", code: "Space" });
-    env.button.dispatchEvent(keydown);
-    expect(keydown.defaultPrevented).toBe(true);
-    vi.advanceTimersByTime(500);
-    expect(env.environment.onHoldStart).not.toHaveBeenCalled();
-    env.button.dispatchEvent(keyEvent("keyup", { key: " ", code: "Space" }));
-    expect(env.environment.onShortPress).toHaveBeenCalledWith("button");
-  });
-
-  it("cancels button holds on pointer movement, wheel, focus outside and escape", () => {
-    const moveEnv = setup();
-    moveEnv.button.dispatchEvent(pointerEvent("pointerdown"));
-    window.dispatchEvent(pointerEvent("pointermove", { clientX: 107, clientY: 100 }));
-    vi.advanceTimersByTime(450);
-    expect(moveEnv.environment.onHoldStart).not.toHaveBeenCalled();
-
-    const focusEnv = setup();
-    focusEnv.button.dispatchEvent(pointerEvent("pointerdown"));
-    vi.advanceTimersByTime(450);
-    const outside = document.createElement("button");
+    const outside = document.createElement("div");
+    outside.className = "cm-content";
+    const line = document.createElement("div");
+    line.className = "cm-line";
+    outside.append(line);
     document.body.append(outside);
-    outside.focus();
-    expect(focusEnv.environment.onCancel).toHaveBeenCalledWith("button", "focus", {
-      escape: false,
-      hadSession: true,
-    });
-
-    const escapeEnv = setup();
-    escapeEnv.button.dispatchEvent(pointerEvent("pointerdown"));
+    line.dispatchEvent(pointerEvent("pointerdown"));
     vi.advanceTimersByTime(450);
-    window.dispatchEvent(keyEvent("keydown", { key: "Escape", code: "Escape" }));
-    expect(escapeEnv.environment.onCancel).toHaveBeenCalledWith("button", "escape", {
-      escape: true,
-      hadSession: true,
-    });
+    expect(env.environment.canArm).not.toHaveBeenCalled();
   });
 });

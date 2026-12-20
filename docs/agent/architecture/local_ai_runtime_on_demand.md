@@ -119,7 +119,7 @@ Tauri 命令错误采用 untagged 信封：运行时错误序列化为 `{ "code"
 ## 4. 前端交互
 
 - 运行时卡片 `apps/desktop/src/components/settings/LocalAiRuntimeCard.tsx` 只出现在 AI 设置页（`AiSettingsPanel`），不进入外部插件设置页。
-- 首屏体积约束：运行时卡片、老用户迁移提示（`LocalAiRuntimeNotices.tsx`）、设置页控制器（`local-ai-runtime-controller.ts`）、结构化错误提示（`local-ai-request-error.ts`）、跨窗口设置目标导航（`local-ai-runtime-settings-target.ts`）与四语言运行时专用文案（`local-ai-runtime-i18n.ts`，加载时用 i18next `addResourceBundle` 注册）全部放入独立按需 chunk；AI 设置面板本身也在切换到 AI 标签时按需加载，保证 boot gzip 包体不增长。
+- 首屏体积约束：运行时卡片、老用户迁移提示（`LocalAiRuntimeNotices.tsx`）、设置页控制器（`local-ai-runtime-controller.ts`）、结构化错误提示（`local-ai-request-error.ts`）、跨窗口设置目标导航（`settings-target-navigation.ts`）与四语言运行时专用文案（`local-ai-runtime-i18n.ts`，加载时用 i18next `addResourceBundle` 注册）全部放入独立按需 chunk；AI 设置面板本身也在切换到 AI 标签时按需加载，保证 boot gzip 包体不增长。
 - 状态覆盖：未安装（展示清单已知下载大小、官方来源 `download.jiaqi.im`、下载按钮）、下载中（进度条/字节/取消）、已安装（版本、占用、删除）、需更新（已安装→最新版本、更新、删除）、错误（错误信息、重试）、不兼容（本地化说明、可删除旧版本）。
 - 下载、更新与删除均先弹出确认对话框（复用项目现有 `ConfirmActionDialog`）：下载/更新显示版本、大小、来源，确认后才调用 `download_local_ai_runtime`；删除显示已安装版本与占用空间，确认后才调用 `delete_local_ai_runtime`，并说明本地模型文件不会被删除；首次渲染与点击按钮本身不会自动下载或删除。
 - 下载进度条暴露 `role="progressbar"` 与 `aria-valuemin`/`aria-valuemax`/`aria-valuenow`；状态徽标使用 `role="status"` 与 `aria-live="polite"`，下载状态变化与完成由 live region 播报。

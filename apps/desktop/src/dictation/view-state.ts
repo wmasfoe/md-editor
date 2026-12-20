@@ -1,8 +1,9 @@
 /**
- * @fileoverview Immutable view state for the dictation controller.
+ * @fileoverview 听写浮条与预览的不可变视图状态。
  *
- * The controller owns the session lifecycle; this module only describes what the
- * UI may observe and how a patch is merged without producing redundant renders.
+ * 会话生命周期归控制器所有；这里只描述界面可以观察到什么，以及补丁如何合并而
+ * 不产生多余渲染。权限相关的状态刻意保持极简：权限由「设置 → 编辑器」持有，
+ * 控制器只关心「当前能否启动」这一个判断。
  */
 import type {
   DictationErrorCode,
@@ -17,19 +18,9 @@ export interface DictationViewState {
   readonly phase: DictationPhase;
   readonly permissionStatus: DictationPermissionStatus;
   readonly permissionErrorCode: DictationErrorCode | null;
-  /** Transient feedback after an explicit successful authorization/enable. */
-  readonly permissionNotice: "ready" | null;
-  /**
-   * True once this session asked the system for access. Denied/required states
-   * before that point are informational, not a retry prompt.
-   */
-  readonly permissionRequested: boolean;
   readonly locale: DictationLocale;
-  readonly localePreference: DictationLocale | null;
+  /** 设置里是否已开启语音输入；关闭时正文按压完全不被拦截。 */
   readonly enabled: boolean;
-  /** An explicit enable request is waiting for the system permission result. */
-  readonly enablePending: boolean;
-  readonly hintDismissed: boolean;
   readonly partial: string;
   readonly level: number;
   readonly errorCode: DictationFailureCode | null;
@@ -38,9 +29,7 @@ export interface DictationViewState {
 
 export interface InitialDictationStateInput {
   readonly locale: DictationLocale;
-  readonly localePreference: DictationLocale | null;
   readonly enabled: boolean;
-  readonly hintDismissed: boolean;
 }
 
 export function createInitialDictationState(input: InitialDictationStateInput): DictationViewState {
@@ -48,13 +37,8 @@ export function createInitialDictationState(input: InitialDictationStateInput): 
     phase: "idle",
     permissionStatus: "unknown",
     permissionErrorCode: null,
-    permissionNotice: null,
-    permissionRequested: false,
     locale: input.locale,
-    localePreference: input.localePreference,
     enabled: input.enabled,
-    enablePending: false,
-    hintDismissed: input.hintDismissed,
     partial: "",
     level: 0,
     errorCode: null,
@@ -66,7 +50,7 @@ export function createInitialDictationState(input: InitialDictationStateInput): 
  * Merge a patch and report whether anything observable changed.
  *
  * Level updates arrive many times per second; skipping identical states keeps
- * React subscribers (title bar, preview) from re-rendering on no-op patches.
+ * React subscribers (preview) from re-rendering on no-op patches.
  */
 export function mergeDictationState(
   previous: DictationViewState,
@@ -77,41 +61,11 @@ export function mergeDictationState(
     next.phase !== previous.phase ||
     next.permissionStatus !== previous.permissionStatus ||
     next.permissionErrorCode !== previous.permissionErrorCode ||
-    next.permissionNotice !== previous.permissionNotice ||
-    next.permissionRequested !== previous.permissionRequested ||
     next.locale !== previous.locale ||
-    next.localePreference !== previous.localePreference ||
     next.enabled !== previous.enabled ||
-    next.enablePending !== previous.enablePending ||
-    next.hintDismissed !== previous.hintDismissed ||
     next.partial !== previous.partial ||
     next.level !== previous.level ||
     next.errorCode !== previous.errorCode ||
     next.caretRect !== previous.caretRect;
   return { state: next, changed };
-}
-
-/** Only these fields affect the permission block; used by selector equality. */
-export type DictationPermissionSlice = Pick<
-  DictationViewState,
-  | "permissionStatus"
-  | "permissionErrorCode"
-  | "enabled"
-  | "enablePending"
-  | "permissionNotice"
-  | "permissionRequested"
->;
-
-export function isSamePermissionSlice(
-  a: DictationPermissionSlice,
-  b: DictationPermissionSlice,
-): boolean {
-  return (
-    a.permissionStatus === b.permissionStatus &&
-    a.permissionErrorCode === b.permissionErrorCode &&
-    a.enabled === b.enabled &&
-    a.enablePending === b.enablePending &&
-    a.permissionNotice === b.permissionNotice &&
-    a.permissionRequested === b.permissionRequested
-  );
 }

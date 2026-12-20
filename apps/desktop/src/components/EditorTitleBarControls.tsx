@@ -7,12 +7,16 @@
  * 位于主窗口右上角，包含：
  * 1. 软件更新提示与快速升级触发按钮（动态图标）；
  * 2. AI 后台活动指示灯（动态图标，仅在 AI 启用且确有异步任务时出现）；
- * 3. 实时文档统计信息微件（字数、行数、字符数切换）；
- * 4. 大纲导航 Popover 弹窗（点击跳转到文档各级标题）；
- * 5. 「更多操作」菜单：关系、导出、版本历史与侧栏显隐。
+ * 3. 语音输入活动指示灯（动态图标，仅在已开启听写且正在用麦克风时出现）；
+ * 4. 实时文档统计信息微件（字数、行数、字符数切换）；
+ * 5. 大纲导航 Popover 弹窗（点击跳转到文档各级标题）；
+ * 6. 「更多操作」菜单：关系、导出、版本历史与侧栏显隐。
+ *
+ * 语音输入**没有**常驻按钮：配置与授权入口在「设置 → 编辑器」，顶栏只在录音期间
+ * 亮一个纯状态图标，与 AI 指示灯遵循同一套「先触发者在右、不用不占位」规则。
  */
 
-import { lazy, Suspense, useMemo, useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { calculateDocumentMetrics, type DocumentMetrics } from "@md-editor/editor";
 import { useTranslation } from "@md-editor/i18n";
 import {
@@ -33,6 +37,7 @@ import {
   ClockIcon,
   EllipsisHorizontalIcon,
   ListBulletIcon,
+  MicrophoneIcon,
   RectangleGroupIcon,
   ShareIcon,
   SparklesIcon,
@@ -55,6 +60,7 @@ import { useEditorUiActions, useEditorUiState } from "@md-editor/app-ui";
 import { editorUpdateActionLabel, editorUpdateShortLabel } from "./settings/settingsUtils";
 import { cx } from "../lib/cx";
 import { TitleBarHintedButton } from "./TitleBarHintedButton";
+import { useDictationActivityStore } from "../dictation/activity-store";
 import { isDictationPlatformSupported } from "../dictation/platform";
 
 /** 标题栏固定图标按钮（常驻可见；动态图标不使用这类槽位）。 */
@@ -63,9 +69,6 @@ const titleBarButtonClassName =
 
 /** 支持的文档度量指标列表 */
 const documentMetricKinds: readonly DocumentMetricKind[] = ["words", "lines", "characters"];
-
-// macOS 听写入口按需加载：其他平台不会下载听写/手势/预览代码。
-const DictationControlHost = lazy(() => import("../dictation/DictationControlHost"));
 
 /**
  * 编辑器标题栏控制组件。
@@ -79,6 +82,7 @@ export function EditorTitleBarControls() {
   const { isSidebarVisible } = useSidebarStore();
   const openGraph = useReferenceGraphStore((state) => state.openGraph);
   const aiBusy = useAiActivityStore((state) => state.active > 0);
+  const dictationActive = useDictationActivityStore((state) => state.active);
 
   const showUpdateAction = shouldShowEditorUpdateAction(updateStatus, updatePromptState);
   const updateBusy = isUpdateActionBusy(updateStatus);
@@ -97,32 +101,37 @@ export function EditorTitleBarControls() {
   // 动态图标只在条件成立时出现，且按「先触发者在右」排序；固定图标保持常驻。
   const showAiActivity = settings.ai.enabled && aiBusy;
   const dictationSupported = isDictationPlatformSupported();
+  // 三个条件缺一不可：有正文文档、平台支持听写、设置里已开启。任一不满足即不占位。
+  const showDictationActivity =
+    dictationSupported &&
+    hasActiveDocument &&
+    !openedAsset &&
+    settings.dictation.enabled &&
+    dictationActive;
   const dynamicActions = useDynamicTitleBarOrder({
     update: showUpdateAction,
     ai: showAiActivity,
+    dictation: showDictationActivity,
   });
 
   return (
     <div className="flex h-8 items-center gap-1 text-[var(--theme-control-text)]">
-      {dynamicActions.map((id) =>
-        id === "update" ? (
-          <UpdateActionButton
-            key="update"
-            label={updateActionLabel}
-            shortLabel={updateShortLabel}
-            compactWhenNarrow={canCompactUpdateAction(updateStatus)}
-            isBusy={updateBusy}
-            onClick={() => void runEditorUpdateAction()}
-          />
-        ) : (
-          <AiActivityIndicator key="ai" />
-        ),
-      )}
-      {hasActiveDocument && !openedAsset && dictationSupported ? (
-        <Suspense fallback={null}>
-          <DictationControlHost triggerClassName={titleBarButtonClassName} />
-        </Suspense>
-      ) : null}
+      {dynamicActions.map((id) => {
+        if (id === "update") {
+          return (
+            <UpdateActionButton
+              key="update"
+              label={updateActionLabel}
+              shortLabel={updateShortLabel}
+              compactWhenNarrow={canCompactUpdateAction(updateStatus)}
+              isBusy={updateBusy}
+              onClick={() => void runEditorUpdateAction()}
+            />
+          );
+        }
+        if (id === "dictation") return <DictationActivityIndicator key="dictation" />;
+        return <AiActivityIndicator key="ai" />;
+      })}
       {hasActiveDocument ? (
         <>
           <DocumentMetricMenu
@@ -239,6 +248,29 @@ function AiActivityIndicator() {
       className="grid size-7 shrink-0 place-items-center rounded-lg text-[var(--theme-primary)] motion-safe:animate-[ai-titlebar-breathe_1.8s_ease-in-out_infinite] motion-reduce:animate-none [&_svg]:size-4 [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:stroke-[1.35] [&_svg]:[stroke-linecap:round] [&_svg]:[stroke-linejoin:round]"
     >
       <SparklesIcon aria-hidden="true" />
+    </span>
+  );
+}
+
+/**
+ * 语音输入活动指示灯。
+ *
+ * 与 `AiActivityIndicator` 同一视觉语汇：纯状态 `<span>`（不可点击、不开弹窗），
+ * 朱砂色 + 温和呼吸，`prefers-reduced-motion` 下保持静态。停麦/结束/失败后
+ * store 立刻翻回 false，图标当帧就从顶栏消失。
+ */
+function DictationActivityIndicator() {
+  const { t } = useTranslation();
+  return (
+    <span
+      role="status"
+      aria-label={t("editor.dictation.titleBarActive")}
+      title={t("editor.dictation.titleBarActive")}
+      data-testid="title-bar-dictation-activity"
+      data-recording="true"
+      className="grid size-7 shrink-0 place-items-center rounded-lg text-[var(--theme-primary)] motion-safe:animate-[ai-titlebar-breathe_1.8s_ease-in-out_infinite] motion-reduce:animate-none [&_svg]:size-4 [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:stroke-[1.5] [&_svg]:[stroke-linecap:round] [&_svg]:[stroke-linejoin:round]"
+    >
+      <MicrophoneIcon aria-hidden="true" />
     </span>
   );
 }

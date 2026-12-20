@@ -3,7 +3,6 @@ import {
   DICTATION_AUTO_FINAL_TIMEOUT_MS,
   DICTATION_CANCELED_SHOW_MS,
   DICTATION_ERROR_SHOW_MS,
-  DICTATION_HINT_SHOW_MS,
   DICTATION_MAX_HOLD_MS,
   DICTATION_NO_SPEECH_SHOW_MS,
   DICTATION_SUCCESS_FADE_MS,
@@ -13,7 +12,6 @@ import type {
   DictationEditorAdapter,
   DictationEditorTarget,
 } from "../../src/dictation/editor-adapter";
-import { dictationNeedsRetry, dictationPermissionCopy } from "../../src/dictation/messages";
 import type {
   DictationBridge,
   DictationEvent,
@@ -143,15 +141,6 @@ class FakeEditor implements DictationEditorAdapter {
   });
 }
 
-function memoryStorage() {
-  const entries = new Map<string, string>();
-  return {
-    getItem: (key: string) => entries.get(key) ?? null,
-    setItem: (key: string, value: string) => void entries.set(key, value),
-    entries,
-  };
-}
-
 async function flushMicrotasks(): Promise<void> {
   for (let index = 0; index < 6; index += 1) {
     await Promise.resolve();
@@ -162,46 +151,45 @@ function setup(
   options: {
     readonly uiLocale?: string;
     readonly enabled?: boolean;
-    readonly onRequestMenu?: () => void;
+    readonly locale?: "zh-CN" | "en-US" | null;
   } = {},
 ) {
   const clock = new ManualClock();
   const bridge = new FakeBridge();
   const editor = new FakeEditor();
   const format: DictationFormatter = vi.fn((input) => `⟦${input.text}⟧`);
-  const storage = memoryStorage();
-  if (options.enabled) {
-    storage.setItem(
-      "inkpoint-dictation-preferences",
-      JSON.stringify({ locale: null, bodyLongPressEnabled: true, hintDismissed: false }),
-    );
-  }
   let id = 0;
   const controller = new DictationController({
     bridge,
     editor,
     format,
     uiLocale: options.uiLocale ?? "zh",
-    storage,
+    config: { enabled: options.enabled ?? false, locale: options.locale ?? null },
     now: clock.nowFn,
     setTimer: clock.setTimer,
     clearTimer: clock.clearTimer,
     createId: () => `session-${++id}`,
-    ...(options.onRequestMenu ? { onRequestMenu: options.onRequestMenu } : {}),
   });
-  return { controller, bridge, editor, format, storage, clock };
+  return { controller, bridge, editor, format, clock };
 }
 
-async function becomeReady(env: ReturnType<typeof setup>): Promise<void> {
-  const state = env.controller.getState();
-  if (!state.enabled) {
-    env.controller.setEnabled(true);
-  } else if (state.permissionStatus !== "ready") {
-    // Re-enabling is an explicit user recovery path after denied/unavailable states.
-    env.controller.setEnabled(false);
-    env.controller.setEnabled(true);
-  }
+/**
+ * 模拟「用户在设置里开启听写」：设置页拿到 `ready` 后把 `enabled: true` 同步给控制器。
+ * 权限探测本身归设置页，因此这里直接给配置，不经过 setEnabled。
+ */
+async function enable(env: ReturnType<typeof setup>): Promise<void> {
+  env.controller.syncExternalConfig({ enabled: true, locale: null });
   await flushMicrotasks();
+}
+
+/**
+ * 权限失效是**粘性**状态：下一次长按会直接给原因而不是启动。恢复只能靠被动重查
+ * （宿主在窗口重新获得焦点时做的那一次）。这里显式模拟该重查。
+ */
+async function recoverPermission(env: ReturnType<typeof setup>): Promise<void> {
+  env.bridge.prepareImpl = async () => "ready";
+  await env.controller.refreshPermission(false);
+  expect(env.controller.getState().permissionStatus).toBe("ready");
 }
 
 async function emitEvent(
@@ -213,12 +201,14 @@ async function emitEvent(
   await flushMicrotasks();
 }
 
-async function startListening(
-  env: ReturnType<typeof setup>,
-  source: "body" | "button" = "body",
-): Promise<string> {
+/** 开启听写并等到被动权限探测落地（`ready` 之前也不会阻止启动，但测试要确定态）。 */
+async function becomeReady(env: ReturnType<typeof setup>): Promise<void> {
+  await enable(env);
+}
+
+async function startListening(env: ReturnType<typeof setup>): Promise<string> {
   await becomeReady(env);
-  expect(env.controller.handleHoldStart(source)).toBe(true);
+  expect(env.controller.handleHoldStart("body")).toBe(true);
   const sessionId = env.bridge.startCalls.at(-1)!.sessionId;
   env.bridge.emit(sessionId, { type: "listening" });
   return sessionId;
@@ -290,28 +280,50 @@ describe("DictationController session lifecycle", () => {
     expect(env.controller.getState().phase).toBe("listening");
   });
 
-  it("uses the resolved preference or interface language for the dictation locale", async () => {
+  it("resolves the dictation locale from the explicit choice or the interface language", async () => {
     const env = setup({ uiLocale: "en" });
-    env.controller.setEnabled(true);
-    await flushMicrotasks();
-    expect(env.bridge.prepareCalls.at(-1)).toEqual({ locale: "en-US", requestAccess: true });
-    env.controller.setLocale("zh-CN");
-    await flushMicrotasks();
-    expect(env.bridge.prepareCalls.at(-1)).toEqual({ locale: "zh-CN", requestAccess: false });
+    expect(env.controller.getState().locale).toBe("en-US");
+
+    // 界面语言变化只影响「跟随界面语言」：显式选择会一直被尊重。
+    env.controller.setUiLocale("zh");
     expect(env.controller.getState().locale).toBe("zh-CN");
-    env.controller.setUiLocale("en");
-    expect(env.controller.getState().locale).toBe("zh-CN");
+
+    env.controller.syncExternalConfig({ enabled: true, locale: "en-US" });
+    expect(env.controller.getState()).toMatchObject({ enabled: true, locale: "en-US" });
+    env.controller.setUiLocale("ja");
+    expect(env.controller.getState().locale).toBe("en-US");
+
+    // 新宿主（应用重启）拿到同一份设置后语言一致。
     const reloaded = new DictationController({
       bridge: env.bridge,
       editor: env.editor,
       format: env.format,
-      uiLocale: "en",
-      storage: env.storage,
+      uiLocale: "ja",
+      config: { enabled: true, locale: "en-US" },
       now: env.clock.nowFn,
       setTimer: env.clock.setTimer,
       clearTimer: env.clock.clearTimer,
     });
-    expect(reloaded.getState().locale).toBe("zh-CN");
+    expect(reloaded.getState()).toMatchObject({ enabled: true, locale: "en-US" });
+  });
+
+  it("syncs config changes one-way and never persists preferences itself", async () => {
+    const env = setup();
+    expect(env.controller.getState()).toMatchObject({ enabled: false, locale: "zh-CN" });
+
+    env.controller.syncExternalConfig({ enabled: true, locale: "en-US" });
+    expect(env.controller.getState()).toMatchObject({ enabled: true, locale: "en-US" });
+    // 开启后被动检查一次权限，但绝不请求授权、绝不开始录音。
+    await flushMicrotasks();
+    expect(env.bridge.prepareCalls.every((call) => !call.requestAccess)).toBe(true);
+    expect(env.bridge.startCalls).toHaveLength(0);
+
+    // 关闭时立刻取消在途会话（麦克风不能还开着）。
+    await startListening(env);
+    const sessionId = env.bridge.startCalls.at(-1)!.sessionId;
+    env.controller.syncExternalConfig({ enabled: false, locale: "en-US" });
+    expect(env.bridge.stopCalls.at(-1)).toEqual({ sessionId, cancel: true });
+    expect(env.controller.getState()).toMatchObject({ enabled: false, phase: "idle" });
   });
 
   it("cancels with Esc during preparing before async start resolves and stops late starts", async () => {
@@ -395,6 +407,10 @@ describe("DictationController session lifecycle", () => {
     expect(env.editor.commit).not.toHaveBeenCalled();
     env.clock.advance(DICTATION_ERROR_SHOW_MS);
     expect(env.controller.getState().phase).toBe("idle");
+    // 权限失效后长按不再启动（直接给原因）；恢复后照常工作。
+    expect(env.controller.handleHoldStart("body")).toBe(true);
+    expect(env.bridge.startCalls).toHaveLength(1);
+    await recoverPermission(env);
 
     const noSpeech = await startListening(env);
     env.clock.advance(400);
@@ -426,7 +442,7 @@ describe("DictationController session lifecycle", () => {
     });
     expect(env.editor.commit).not.toHaveBeenCalled();
 
-    await becomeReady(env);
+    await recoverPermission(env);
     env.bridge.startImpl = async () => {
       throw "busy";
     };
@@ -612,58 +628,71 @@ describe("DictationController late-result boundaries", () => {
   });
 });
 
-describe("DictationController permissions, hints and preferences", () => {
-  it("asks for access only on explicit enable, never starts recording, and allows retry", async () => {
+describe("DictationController permission gating", () => {
+  it("never starts recording while the setting is off, and never probes on its own", async () => {
     const env = setup();
+    expect(env.controller.getState().enabled).toBe(false);
+    expect(env.controller.canArm("body")).toBe(false);
+    expect(env.controller.handleHoldStart("body")).toBe(false);
+    expect(env.controller.getState().phase).toBe("idle");
+    // 未开启时既无提示浮条，也不探测权限：正文按压完全不被拦截。
     expect(env.bridge.prepareCalls).toHaveLength(0);
-    env.bridge.prepareImpl = async () => "microphoneDenied";
-    env.controller.setEnabled(true);
-    await flushMicrotasks();
-    expect(env.bridge.prepareCalls).toEqual([{ locale: "zh-CN", requestAccess: true }]);
     expect(env.bridge.startCalls).toHaveLength(0);
-    // A denied first authorization must not persist "enabled": the stored
-    // preference never claims a capability the Mac did not grant.
-    expect(env.controller.getState()).toMatchObject({
-      enabled: false,
-      permissionStatus: "microphoneDenied",
-      permissionNotice: null,
-      phase: "idle",
-    });
-    expect(env.storage.entries.get("inkpoint-dictation-preferences") ?? "{}").not.toContain(
-      '"bodyLongPressEnabled":true',
-    );
+    expect(env.editor.capture).not.toHaveBeenCalled();
+  });
 
-    env.bridge.prepareImpl = async () => "ready";
-    await env.controller.refreshPermission(true);
-    expect(env.bridge.prepareCalls.at(-1)).toEqual({ locale: "zh-CN", requestAccess: true });
-    expect(env.controller.getState()).toMatchObject({
-      permissionStatus: "ready",
-      permissionNotice: "ready",
-      enabled: false,
-    });
-    expect(env.bridge.startCalls).toHaveLength(0);
-
-    // The switch is the single explicit authorization entry: a successful
-    // enable persists the preference and clears the transient notice later.
-    env.controller.setEnabled(true);
-    await flushMicrotasks();
+  it("passively rechecks permission when the setting flips on, without requesting access", async () => {
+    const env = setup();
+    await enable(env);
+    expect(env.bridge.prepareCalls).toEqual([{ locale: "zh-CN", requestAccess: false }]);
     expect(env.controller.getState()).toMatchObject({
       enabled: true,
       permissionStatus: "ready",
-      permissionNotice: "ready",
     });
-    expect(env.storage.entries.get("inkpoint-dictation-preferences")).toContain(
-      '"bodyLongPressEnabled":true',
-    );
-    env.clock.advance(2_800);
-    expect(env.controller.getState().permissionNotice).toBeNull();
-
-    env.controller.setEnabled(false);
-    expect(env.controller.getState()).toMatchObject({ enabled: false, hintDismissed: true });
     expect(env.bridge.startCalls).toHaveLength(0);
   });
 
-  it("ignores stale prepare responses from older requests", async () => {
+  it("shows the actionable reason bar instead of starting when permission is a known failure", async () => {
+    const env = setup();
+    env.bridge.prepareImpl = async () => "speechDenied";
+    await enable(env);
+    expect(env.controller.getState()).toMatchObject({
+      enabled: true,
+      permissionStatus: "speechDenied",
+    });
+    expect(env.controller.handleHoldStart("body")).toBe(true);
+    expect(env.controller.getState()).toMatchObject({
+      phase: "error",
+      errorCode: "speechDenied",
+    });
+    expect(env.bridge.startCalls).toHaveLength(0);
+    expect(env.editor.capture).not.toHaveBeenCalled();
+  });
+
+  it("starts straight away while the initial passive probe is still unknown", async () => {
+    // 刚打开应用就长按正文：初始被动探测还在飞，此时不能误报 unavailable，
+    // 必须直接走 bridge.start 让原生侧给出精确错误码。
+    const env = setup();
+    let resolvePrepare: ((status: DictationPrepareStatus) => void) | null = null;
+    env.bridge.prepareImpl = () =>
+      new Promise((resolve) => {
+        resolvePrepare = resolve;
+      });
+    env.controller.syncExternalConfig({ enabled: true, locale: null });
+    expect(env.controller.getState()).toMatchObject({
+      enabled: true,
+      permissionStatus: "checking",
+    });
+    expect(env.controller.canArm("body")).toBe(true);
+    expect(env.controller.handleHoldStart("body")).toBe(true);
+    expect(env.bridge.startCalls).toHaveLength(1);
+    expect(env.controller.getState().phase).toBe("preparing");
+    resolvePrepare!("ready");
+    await flushMicrotasks();
+    expect(env.controller.getState().permissionStatus).toBe("ready");
+  });
+
+  it("ignores stale passive probe results from older requests", async () => {
     const env = setup();
     const resolvers: Array<(status: DictationPrepareStatus) => void> = [];
     env.bridge.prepareImpl = () =>
@@ -680,150 +709,35 @@ describe("DictationController permissions, hints and preferences", () => {
     expect(env.controller.getState().permissionStatus).toBe("ready");
   });
 
-  it("blocks body/button starts when permission is not ready and shows actionable permission errors", async () => {
-    const env = setup();
-    env.bridge.prepareImpl = async () => "speechDenied";
-    env.controller.setEnabled(true);
-    await flushMicrotasks();
-    // Enabling is refused, so both the body and button entry are unavailable.
-    expect(env.controller.canArm("button")).toBe(false);
-    expect(env.controller.getState()).toMatchObject({
-      enabled: false,
-      permissionStatus: "speechDenied",
-    });
-    // The first body hold only surfaces the one-time enable hint.
-    expect(env.controller.handleHoldStart("body")).toBe(true);
-    expect(env.bridge.startCalls).toHaveLength(0);
-    expect(env.controller.getState().phase).toBe("hint");
-    env.controller.cancelActive("escape");
-    expect(env.controller.getState().phase).toBe("idle");
-    // After the one-time hint the body path bypasses completely (no capture,
-    // no click swallowing); the reason and Retry live in the mic popover.
-    expect(env.controller.canArm("body")).toBe(false);
-    expect(env.controller.handleHoldStart("body")).toBe(false);
-    expect(env.controller.getState().phase).toBe("idle");
-    expect(env.bridge.startCalls).toHaveLength(0);
-  });
-
-  it("shows the first-run body hint once, persists dismissal and never starts recording", async () => {
-    const env = setup();
-    expect(env.controller.handleHoldStart("body")).toBe(true);
-    expect(env.controller.getState().phase).toBe("hint");
-    expect(env.bridge.startCalls).toHaveLength(0);
-    expect(env.storage.entries.get("inkpoint-dictation-preferences")).toContain(
-      '"hintDismissed":true',
-    );
-    env.clock.advance(DICTATION_HINT_SHOW_MS);
-    expect(env.controller.getState().phase).toBe("idle");
-    expect(env.controller.canArm("body")).toBe(false);
-    expect(env.controller.handleHoldStart("body")).toBe(false);
-    expect(env.controller.getState().phase).toBe("idle");
-    expect(env.bridge.prepareCalls).toHaveLength(0);
-  });
-
-  it("cancels active sessions when disabled or disposed and clears timers", async () => {
-    const env = setup();
-    const sessionId = await startListening(env);
-    env.controller.setEnabled(false);
-    expect(env.bridge.stopCalls.at(-1)).toEqual({ sessionId, cancel: true });
-    expect(env.controller.getState()).toMatchObject({ phase: "idle", enabled: false });
-    expect(env.clock.pendingCount()).toBe(0);
-
-    const secondEnv = setup();
-    const secondId = await startListening(secondEnv);
-    secondEnv.controller.dispose();
-    expect(secondEnv.bridge.stopCalls.at(-1)).toEqual({ sessionId: secondId, cancel: true });
-    expect(secondEnv.controller.getState()).toMatchObject({ phase: "idle", partial: "" });
-    secondEnv.bridge.emit(secondId, { type: "final", text: "late" });
-    expect(secondEnv.editor.commit).not.toHaveBeenCalled();
-  });
-
-  it("mic button and Space hold are independent of the body switch once ready", async () => {
-    const env = setup();
-    env.editor.canArmResult = true;
-    expect(env.controller.getState().enabled).toBe(false);
-    // Unknown permission is queried passively (prepare(false)) only during the
-    // button hold; once ready while still held, the session starts.
-    expect(env.controller.canArm("button")).toBe(true);
-    expect(env.controller.handleHoldStart("button")).toBe(true);
-    await flushMicrotasks();
-    expect(env.bridge.prepareCalls).toEqual([{ locale: "zh-CN", requestAccess: false }]);
-    expect(env.bridge.startCalls).toHaveLength(1);
-    expect(env.controller.getState().enabled).toBe(false);
-
-    const readyEnv = setup();
-    await readyEnv.controller.refreshPermission(false);
-    expect(readyEnv.controller.getState().enabled).toBe(false);
-    expect(readyEnv.controller.canArm("button")).toBe(true);
-    expect(readyEnv.controller.handleHoldStart("button")).toBe(true);
-    expect(readyEnv.bridge.startCalls).toHaveLength(1);
-    expect(readyEnv.bridge.prepareCalls.some((call) => call.requestAccess)).toBe(false);
-  });
-
-  it("never auto-starts when button permission probe resolves after release or cancel", async () => {
-    const opened: string[] = [];
-    const env = setup({ onRequestMenu: () => opened.push("menu") });
-    env.editor.canArmResult = true;
-    let resolvePrepare: ((status: DictationPrepareStatus) => void) | null = null;
-    env.bridge.prepareImpl = () =>
-      new Promise((resolve) => {
-        resolvePrepare = resolve;
-      });
-    expect(env.controller.canArm("button")).toBe(true);
-    expect(env.controller.handleHoldStart("button")).toBe(true);
-    expect(env.bridge.prepareCalls).toEqual([{ locale: "zh-CN", requestAccess: false }]);
-    env.controller.handleRelease("button");
-    expect(opened).toEqual(["menu"]);
-    resolvePrepare!("ready");
-    await flushMicrotasks();
-    expect(env.bridge.startCalls).toHaveLength(0);
-    expect(env.controller.getState().phase).toBe("idle");
-
-    const cancelMenu: string[] = [];
-    const cancelEnv = setup({ onRequestMenu: () => cancelMenu.push("menu") });
-    cancelEnv.editor.canArmResult = true;
-    let resolveSecond: ((status: DictationPrepareStatus) => void) | null = null;
-    cancelEnv.bridge.prepareImpl = () =>
-      new Promise((resolve) => {
-        resolveSecond = resolve;
-      });
-    expect(cancelEnv.controller.handleHoldStart("button")).toBe(true);
-    cancelEnv.controller.cancelActive("blur");
-    resolveSecond!("ready");
-    await flushMicrotasks();
-    expect(cancelEnv.bridge.startCalls).toHaveLength(0);
-    expect(cancelMenu).toHaveLength(0);
-  });
-
-  it("guides denied button/space holds to the menu without requesting access or recording", async () => {
-    const env = setup();
-    env.editor.canArmResult = true;
-    env.bridge.prepareImpl = async () => "microphoneDenied";
-    await env.controller.refreshPermission(false);
-    expect(env.bridge.prepareCalls).toEqual([{ locale: "zh-CN", requestAccess: false }]);
-    expect(env.controller.getState().permissionStatus).toBe("microphoneDenied");
-    expect(env.controller.canArm("button")).toBe(false);
-    expect(env.controller.handleHoldStart("button")).toBe(false);
-    expect(env.bridge.startCalls).toHaveLength(0);
-    expect(env.bridge.prepareCalls.every((call) => !call.requestAccess)).toBe(true);
-  });
-
-  it("dismisses transient feedback with Escape and ignores unsupported prepare rejections safely", async () => {
+  it("maps an unknown prepare rejection to failed and keeps the reason actionable", async () => {
     const env = setup();
     env.bridge.prepareImpl = async () => {
       throw new Error("weird native payload");
     };
-    await env.controller.refreshPermission(false);
+    await enable(env);
     expect(env.controller.getState()).toMatchObject({
       permissionStatus: "failed",
       permissionErrorCode: "failed",
     });
-    env.controller.setEnabled(false);
     expect(env.controller.handleHoldStart("body")).toBe(true);
-    expect(env.controller.getState().phase).toBe("hint");
-    expect(env.controller.cancelActive("escape")).toBe(true);
+    expect(env.controller.getState()).toMatchObject({ phase: "error", errorCode: "failed" });
+    expect(env.bridge.startCalls).toHaveLength(0);
+  });
+
+  it("does not swallow body presses when the editor refuses to arm", async () => {
+    const env = setup();
+    await enable(env);
+    env.editor.canArmResult = false;
+    expect(env.controller.canArm("body")).toBe(false);
+    // capture 失败于 blocked / unavailable 时返回 false，让普通编辑继续。
+    env.editor.canArmResult = true;
+    env.editor.captureResult = { ok: false, reason: "blocked" };
+    expect(env.controller.handleHoldStart("body")).toBe(false);
+    expect(env.bridge.startCalls).toHaveLength(0);
+    // 选区/输入法竞态（非 blocked/unavailable）安静忽略，但这次按压仍被消费。
+    env.editor.captureResult = { ok: false, reason: "selection" };
+    expect(env.controller.handleHoldStart("body")).toBe(true);
     expect(env.controller.getState().phase).toBe("idle");
-    expect(env.controller.cancelActive("escape")).toBe(false);
   });
 });
 
@@ -848,228 +762,74 @@ describe("DictationController recovery paths", () => {
     expect(env.editor.commit).toHaveBeenCalledTimes(1);
   });
 
-  it("restores an actionable permission state when a pending enable is cancelled", async () => {
-    const env = setup();
-    let resolvePrepare: ((status: DictationPrepareStatus) => void) | null = null;
-    env.bridge.prepareImpl = () =>
-      new Promise((resolve) => {
-        resolvePrepare = resolve;
-      });
-    env.controller.setEnabled(true);
-    expect(env.controller.getState()).toMatchObject({
-      enablePending: true,
-      permissionStatus: "checking",
-      permissionRequested: true,
-    });
-    env.controller.setEnabled(false);
-    const recovered = env.controller.getState();
-    expect(recovered).toMatchObject({
-      enabled: false,
-      enablePending: false,
-      permissionStatus: "unknown",
-      permissionRequested: false,
-    });
-    // The pre-request explanation + Allow entry are available again.
-    expect(
-      dictationPermissionCopy(
-        recovered.permissionStatus,
-        recovered.permissionErrorCode,
-        recovered.permissionRequested,
-      ),
-    ).toBe("开启时需允许使用麦克风和语音识别");
-    expect(env.bridge.prepareCalls).toEqual([{ locale: "zh-CN", requestAccess: true }]);
-    expect(env.bridge.startCalls).toHaveLength(0);
-    resolvePrepare!("ready");
-    await flushMicrotasks();
-    expect(env.controller.getState()).toMatchObject({
-      enabled: false,
-      permissionStatus: "unknown",
-      permissionRequested: false,
-    });
-    expect(env.bridge.startCalls).toHaveLength(0);
-  });
-});
-
-describe("DictationController explicit permission flow", () => {
-  it("keeps an in-flight enable request authoritative against passive rechecks", async () => {
-    const env = setup();
-    let resolvePrepare: ((status: DictationPrepareStatus) => void) | null = null;
-    env.bridge.prepareImpl = () =>
-      new Promise((resolve) => {
-        resolvePrepare = resolve;
-      });
-    env.controller.setEnabled(true);
-    expect(env.controller.getState()).toMatchObject({
-      enablePending: true,
-      enabled: false,
-      permissionStatus: "checking",
-    });
-    expect(env.bridge.prepareCalls).toEqual([{ locale: "zh-CN", requestAccess: true }]);
-    // Reopening the menu / passive recheck must not supersede the explicit ask.
-    await env.controller.refreshPermission(false);
-    expect(env.bridge.prepareCalls).toHaveLength(1);
-    expect(env.controller.getState().enablePending).toBe(true);
-    resolvePrepare!("ready");
-    await flushMicrotasks();
-    expect(env.controller.getState()).toMatchObject({
-      enabled: true,
-      enablePending: false,
-      permissionStatus: "ready",
-      permissionNotice: "ready",
-    });
-    expect(env.storage.entries.get("inkpoint-dictation-preferences")).toContain(
-      '"bodyLongPressEnabled":true',
-    );
-    expect(env.bridge.startCalls).toHaveLength(0);
-  });
-
-  it("cancels a pending enable when switched off and ignores its late grant", async () => {
-    const env = setup();
-    let resolvePrepare: ((status: DictationPrepareStatus) => void) | null = null;
-    env.bridge.prepareImpl = () =>
-      new Promise((resolve) => {
-        resolvePrepare = resolve;
-      });
-    env.controller.setEnabled(true);
-    env.controller.setEnabled(false);
-    expect(env.controller.getState()).toMatchObject({
-      enabled: false,
-      enablePending: false,
-      permissionStatus: "unknown",
-    });
-    resolvePrepare!("ready");
-    await flushMicrotasks();
-    expect(env.controller.getState()).toMatchObject({
-      enabled: false,
-      enablePending: false,
-      phase: "idle",
-    });
-    expect(env.storage.entries.get("inkpoint-dictation-preferences") ?? "").not.toContain(
-      '"bodyLongPressEnabled":true',
-    );
-    expect(env.bridge.startCalls).toHaveLength(0);
-  });
-
-  it("re-queries the latest language when changed during an in-flight enable", async () => {
-    const env = setup();
-    const resolvers: Array<(status: DictationPrepareStatus) => void> = [];
-    env.bridge.prepareImpl = () =>
-      new Promise((resolve) => {
-        resolvers.push(resolve);
-      });
-    env.controller.setEnabled(true);
-    env.controller.setLocale("en-US");
-    expect(env.bridge.prepareCalls).toEqual([
-      { locale: "zh-CN", requestAccess: true },
-      { locale: "en-US", requestAccess: true },
-    ]);
-    expect(env.controller.getState()).toMatchObject({
-      locale: "en-US",
-      enablePending: true,
-      enabled: false,
-    });
-    resolvers[0]!("ready");
-    await flushMicrotasks();
-    expect(env.controller.getState()).toMatchObject({ enabled: false, enablePending: true });
-    resolvers[1]!("ready");
-    await flushMicrotasks();
-    expect(env.controller.getState()).toMatchObject({
-      enabled: true,
-      enablePending: false,
-      permissionStatus: "ready",
-    });
-    expect(env.storage.entries.get("inkpoint-dictation-preferences")).toContain('"locale":"en-US"');
-    expect(env.bridge.startCalls).toHaveLength(0);
-  });
-
-  it("allow entry grants mic/Space permission without enabling the body switch", async () => {
-    const env = setup();
-    await env.controller.refreshPermission(false);
-    env.bridge.prepareImpl = async () => "ready";
-    await env.controller.refreshPermission(true);
-    expect(env.controller.getState()).toMatchObject({
-      enabled: false,
-      permissionStatus: "ready",
-      permissionNotice: "ready",
-      permissionRequested: true,
-    });
-    expect(env.storage.entries.get("inkpoint-dictation-preferences") ?? "").not.toContain(
-      '"bodyLongPressEnabled":true',
-    );
-    expect(env.bridge.startCalls).toHaveLength(0);
-    expect(env.controller.canArm("button")).toBe(true);
-    expect(env.controller.handleHoldStart("button")).toBe(true);
-    expect(env.bridge.startCalls).toHaveLength(1);
-    env.clock.advance(2_800);
-    expect(env.controller.getState().permissionNotice).toBeNull();
-  });
-
-  it("denied allow request stays off with reason and no recording", async () => {
-    const env = setup();
-    env.bridge.prepareImpl = async () => "microphoneDenied";
-    await env.controller.refreshPermission(true);
-    expect(env.controller.getState()).toMatchObject({
-      enabled: false,
-      permissionStatus: "microphoneDenied",
-      permissionRequested: true,
-      permissionNotice: null,
-    });
-    expect(env.bridge.startCalls).toHaveLength(0);
-    expect(env.controller.canArm("button")).toBe(false);
-  });
-
-  it("waits past the old 1.5s mark for a late valid final and ignores partials", async () => {
+  it("cancels the active session when the setting is turned off mid-recording", async () => {
     const env = setup();
     const sessionId = await startListening(env);
-    env.clock.advance(DICTATION_MAX_HOLD_MS);
-    expect(env.controller.getState().phase).toBe("finalizing");
-    env.clock.advance(3_000);
-    expect(env.controller.getState().phase).toBe("finalizing");
-    env.bridge.emit(sessionId, { type: "partial", text: "不应提交" });
-    env.bridge.emit(sessionId, { type: "final", text: "最终文本" });
-    expect(env.editor.commit).toHaveBeenCalledTimes(1);
-    expect(env.format).toHaveBeenCalledWith(expect.objectContaining({ text: "最终文本" }));
-    expect(env.controller.getState().phase).toBe("success");
-    expect(env.editor.resolveContext).toHaveBeenCalledTimes(1);
+    env.controller.syncExternalConfig({ enabled: false, locale: null });
+    expect(env.bridge.stopCalls.at(-1)).toEqual({ sessionId, cancel: true });
+    expect(env.controller.getState()).toMatchObject({ phase: "idle", enabled: false });
+    expect(env.clock.pendingCount()).toBe(0);
+    // 关闭后即使原生侧补发 final 也不会写入文档。
+    env.bridge.emit(sessionId, { type: "final", text: "late" });
+    expect(env.editor.commit).not.toHaveBeenCalled();
   });
 
-  it("cleans up after the extended auto-stop timeout when no final arrives", async () => {
+  it("stops everything on dispose and ignores late finals", async () => {
     const env = setup();
-    await startListening(env);
-    env.clock.advance(DICTATION_MAX_HOLD_MS);
-    env.clock.advance(DICTATION_AUTO_FINAL_TIMEOUT_MS - 1);
-    expect(env.controller.getState().phase).toBe("finalizing");
-    env.clock.advance(1);
-    expect(env.controller.getState()).toMatchObject({ phase: "error", errorCode: "timeout" });
+    const sessionId = await startListening(env);
+    env.controller.dispose();
+    expect(env.bridge.stopCalls.at(-1)).toEqual({ sessionId, cancel: true });
+    expect(env.controller.getState()).toMatchObject({ phase: "idle", partial: "" });
+    env.bridge.emit(sessionId, { type: "final", text: "late" });
     expect(env.editor.commit).not.toHaveBeenCalled();
+  });
+
+  it("dismisses transient feedback with Escape", async () => {
+    const env = setup();
+    env.bridge.prepareImpl = async () => "microphoneDenied";
+    await enable(env);
+    expect(env.controller.handleHoldStart("body")).toBe(true);
+    expect(env.controller.getState().phase).toBe("error");
+    expect(env.controller.cancelActive("escape")).toBe(true);
+    expect(env.controller.getState().phase).toBe("idle");
+    expect(env.controller.cancelActive("escape")).toBe(false);
   });
 });
 
-describe("DictationController first-run permission copy", () => {
-  it("treats denied/required states before any request as informational", async () => {
+describe("DictationController runtime permission loss", () => {
+  it("writes a revoked permission back into state so the next hold explains itself", async () => {
     const env = setup();
-    env.bridge.prepareImpl = async () => "permissionRequired";
-    await env.controller.refreshPermission(false);
+    const sessionId = await startListening(env);
+    expect(env.controller.getState().permissionStatus).toBe("ready");
+    env.bridge.emit(sessionId, { type: "error", code: "microphoneDenied" });
     expect(env.controller.getState()).toMatchObject({
-      permissionStatus: "permissionRequired",
-      permissionRequested: false,
+      phase: "error",
+      errorCode: "microphoneDenied",
+      permissionStatus: "microphoneDenied",
+      partial: "",
+      level: 0,
     });
-    expect(dictationNeedsRetry("permissionRequired", false)).toBe(false);
-    expect(dictationPermissionCopy("permissionRequired", null, false)).toBe(
-      "开启时需允许使用麦克风和语音识别",
-    );
-    expect(dictationNeedsRetry("microphoneDenied", false)).toBe(false);
-    expect(dictationPermissionCopy("microphoneDenied", null, false)).toBe(
-      "开启时需允许使用麦克风和语音识别",
-    );
+    expect(env.editor.commit).not.toHaveBeenCalled();
+    env.clock.advance(DICTATION_ERROR_SHOW_MS);
+    expect(env.controller.getState().phase).toBe("idle");
+    // 下一次长按不再尝试启动，而是立刻给出原因（浮条带「打开设置」）。
+    expect(env.controller.handleHoldStart("body")).toBe(true);
+    expect(env.controller.getState()).toMatchObject({
+      phase: "error",
+      errorCode: "microphoneDenied",
+    });
+    expect(env.bridge.startCalls).toHaveLength(1);
+  });
 
-    // The explicit enable marks the request and then the real reason appears.
-    env.controller.setEnabled(true);
-    await flushMicrotasks();
-    expect(env.controller.getState().permissionRequested).toBe(true);
-    expect(dictationNeedsRetry("permissionRequired", true)).toBe(true);
-    expect(dictationPermissionCopy("permissionRequired", null, true)).toContain("系统提示");
-    expect(dictationPermissionCopy("microphoneDenied", null, true)).toContain("系统设置");
+  it("keeps non-permission failures out of the permission state", async () => {
+    const env = setup();
+    const sessionId = await startListening(env);
+    env.bridge.emit(sessionId, { type: "error", code: "timeout" });
+    expect(env.controller.getState()).toMatchObject({
+      phase: "error",
+      errorCode: "timeout",
+      permissionStatus: "ready",
+    });
   });
 });
 
@@ -1086,18 +846,6 @@ describe("DictationController privacy boundary", () => {
       env.controller.handleRelease("body");
       await emitEvent(env, sessionId, { type: "final", text: "机密口述内容" });
       expect(env.editor.commit).toHaveBeenCalledTimes(1);
-
-      const stored = [...env.storage.entries.entries()].map(([key, value]) => `${key}=${value}`);
-      expect(stored).toHaveLength(1);
-      const [record] = stored;
-      expect(record).toContain("inkpoint-dictation-preferences=");
-      expect(record).not.toContain("机密口述内容");
-      expect(record).not.toContain("text");
-      expect(JSON.parse(record.slice(record.indexOf("=") + 1))).toEqual({
-        locale: null,
-        bodyLongPressEnabled: true,
-        hintDismissed: false,
-      });
       const logged = spies.flatMap((spy) => spy.mock.calls.flat().map(String)).join("\n");
       expect(logged).not.toContain("机密口述内容");
     } finally {

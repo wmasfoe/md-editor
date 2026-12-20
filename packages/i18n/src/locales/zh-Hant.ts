@@ -608,11 +608,10 @@ export const zhHant: TranslationSchema = {
       updateRelaunch: "重新啟動應用程式",
     },
     dictation: {
-      triggerLabel: "語音輸入 · 長按正文說話",
-      triggerRecordingLabel: "語音輸入進行中 · 長按正文說話",
-      triggerHint: "語音輸入 · 長按正文說話",
       popoverTitle: "語音輸入",
       popoverSubtitle: "僅在本機辨識，不儲存錄音",
+      titleBarActive: "語音輸入進行中",
+      openSettings: "開啟設定",
       languageLabel: "聽寫語言",
       languageZh: "普通話",
       languageEn: "美式英語",
@@ -623,14 +622,17 @@ export const zhHant: TranslationSchema = {
       permission: {
         intro: "開啟時需允許使用麥克風與語音辨識",
         checking: "正在檢查權限…",
-        readyNotice: "已就緒 · 長按麥克風聽寫，或聚焦按鈕後按住空白鍵",
-        permissionRequired: "需要麥克風與語音辨識權限。請在系統提示中允許，然後重試。",
-        microphoneDenied:
-          "麥克風權限已被拒絕。請在系統設定 > 隱私權與安全性 > 麥克風中允許 Inkpoint，然後重試。",
-        speechDenied:
-          "語音辨識權限已被拒絕。請在系統設定 > 隱私權與安全性 > 語音辨識中允許 Inkpoint，然後重試。",
-        unsupported: "此 Mac 或目前聽寫語言暫不支援本機語音辨識。請切換語言或檢查系統版本後重試。",
-        unavailable: "本機語音辨識暫時無法使用。請檢查系統語音辨識設定後重試。",
+        readyNotice: "已就緒 · 在正文長按觸控板或滑鼠左鍵即可聽寫",
+        permissionRequired: "需要麥克風與語音辨識權限 · 在設定中允許後重試",
+
+        microphoneDenied: "麥克風未授權 · 在設定中允許後重試",
+
+        speechDenied: "語音辨識未授權 · 在設定中允許後重試",
+
+        unsupported: "此 Mac 或目前語言不支援本機聽寫 · 在設定中更換語言",
+
+        unavailable: "本機語音辨識暫時無法使用 · 在設定中重試",
+
         failed: "無法檢查語音輸入權限，請重試。",
       },
       status: {
@@ -640,7 +642,6 @@ export const zhHant: TranslationSchema = {
         finalizing: "正在整理…",
         canceled: "已取消",
         noSpeech: "沒有聽到語音，請再試一次",
-        hintHowToEnable: "長按正文聽寫未開啟 · 點擊頂欄麥克風按鈕開啟",
         written: "已寫入",
       },
       hints: {
@@ -648,11 +649,11 @@ export const zhHant: TranslationSchema = {
         escCancel: "Esc 取消",
       },
       errors: {
-        permissionRequired: "需要麥克風與語音辨識權限 · 點擊麥克風按鈕授權",
-        microphoneDenied: "麥克風未授權 · 在系統設定中允許後點擊麥克風重試",
-        speechDenied: "語音辨識未授權 · 在系統設定中允許後點擊麥克風重試",
-        unsupported: "此 Mac 或目前語言不支援本機聽寫 · 點擊麥克風更換語言",
-        unavailable: "本機語音辨識暫時無法使用 · 點擊麥克風重試",
+        permissionRequired: "需要麥克風與語音辨識權限 · 在設定中允許後重試",
+        microphoneDenied: "麥克風未授權 · 在設定中允許後重試",
+        speechDenied: "語音辨識未授權 · 在設定中允許後重試",
+        unsupported: "此 Mac 或目前語言不支援本機聽寫 · 在設定中更換語言",
+        unavailable: "本機語音辨識暫時無法使用 · 在設定中重試",
         busy: "上一次聽寫尚未結束，請稍後再試",
         noSpeech: "沒有聽到語音，請再試一次",
         timeout: "聽寫逾時，請重試",

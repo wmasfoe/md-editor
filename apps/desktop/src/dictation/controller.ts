@@ -1,20 +1,19 @@
 /**
- * @fileoverview macOS dictation session and permission controller.
+ * @fileoverview macOS 听写会话与权限控制器。
  *
- * Pure orchestration around an injectable bridge, formatter and editor adapter:
- * - no document text is ever written from partial results;
- * - only a valid non-empty final is formatted and committed once;
- * - every event is scoped to the current session token so late/cross-session
- *   channel callbacks cannot touch a new session or the document;
- * - releasing while `start` is still pending cancels immediately and issues
- *   another cancel stop when the late start resolves, preventing background
- *   recording.
+ * 纯编排：桥、格式化器与编辑器适配器全部注入，因此状态机与测试都不依赖真实麦克风、
+ * TCC 授权或 Tauri IPC。四条不可退让的规则：
+ * - 任何 partial 文本都不写进文档，只有合法且非空的 final 才格式化并提交一次；
+ * - 每个事件都绑定当前会话令牌，迟到的/跨会话的回调无法触碰新会话或文档；
+ * - `start` 尚未返回就松手时立即取消，并在迟到的 start 落地后补发一次 cancel，
+ *   绝不让麦克风在后台继续录音；
+ * - 配置（是否开启、语言）由「设置 → 编辑器」拥有，这里通过 `syncExternalConfig`
+ *   单向接收，控制器不自己持久化任何偏好。
  */
 import {
   DICTATION_AUTO_FINAL_TIMEOUT_MS,
   DICTATION_CANCELED_SHOW_MS,
   DICTATION_ERROR_SHOW_MS,
-  DICTATION_HINT_SHOW_MS,
   DICTATION_MAX_HOLD_MS,
   DICTATION_NO_SPEECH_SHOW_MS,
   DICTATION_SHORT_SESSION_MS,
@@ -26,13 +25,6 @@ import {
   normalizeDictationErrorCode,
   normalizeDictationEvent,
 } from "./errors.ts";
-import {
-  loadDictationPreferences,
-  resolveDictationLocale,
-  saveDictationPreferences,
-  type DictationPreferences,
-  type DictationPreferencesStorage,
-} from "./preferences.ts";
 import type {
   DictationEditorAdapter,
   DictationEditorTarget,
@@ -46,6 +38,7 @@ import {
   clearSessionTimers,
   type DictationSession as Session,
 } from "./session-state.ts";
+import { resolveDictationLocale } from "./locale.ts";
 import {
   createInitialDictationState,
   mergeDictationState,
@@ -58,25 +51,45 @@ import type {
   DictationFailureCode,
   DictationFormatter,
   DictationLocale,
-  DictationPrepareStatus,
+  DictationPermissionStatus,
 } from "./types.ts";
 
 export type { DictationViewState } from "./view-state.ts";
+
+/**
+ * 「设置 → 编辑器 → 语音输入」拥有的配置，单向流入控制器。
+ *
+ * `locale: null` 表示跟随界面语言；`enabled` 只会在用户完成系统授权后才为真。
+ */
+export interface DictationExternalConfig {
+  readonly enabled: boolean;
+  readonly locale: DictationLocale | null;
+}
 
 export interface DictationControllerOptions {
   readonly bridge: DictationBridge;
   readonly format: DictationFormatter;
   readonly editor: DictationEditorAdapter;
   readonly uiLocale?: string;
-  /** `undefined` loads window.localStorage; `null` disables persistence (tests). */
-  readonly storage?: DictationPreferencesStorage | null;
+  /** 初始外部配置；通常由宿主用 `settings.dictation` 直接给出。 */
+  readonly config?: DictationExternalConfig;
   readonly now?: () => number;
   readonly setTimer?: (callback: () => void, ms: number) => unknown;
   readonly clearTimer?: (handle: unknown) => void;
   readonly createId?: () => string;
   readonly onStateChange?: (state: DictationViewState) => void;
-  /** Called when an active button hold has no usable permission and should open the menu. */
-  readonly onRequestMenu?: () => void;
+}
+
+/** 明确的权限/可用性失败态：这些状态下长按直接给出原因浮条，不再尝试启动。 */
+function isBlockingPermissionStatus(status: DictationPermissionStatus): boolean {
+  return (
+    status === "permissionRequired" ||
+    status === "microphoneDenied" ||
+    status === "speechDenied" ||
+    status === "unsupported" ||
+    status === "unavailable" ||
+    status === "failed"
+  );
 }
 
 export class DictationController {
@@ -86,20 +99,11 @@ export class DictationController {
   readonly #setTimer: (callback: () => void, ms: number) => unknown;
   readonly #clearTimer: (handle: unknown) => void;
   readonly #createId: () => string;
-  #prefs: DictationPreferences;
   #uiLocale: string;
+  #config: DictationExternalConfig;
   #state: DictationViewState;
   #session: Session | null = null;
   #prepareToken = 0;
-  #enableRequest: {
-    readonly locale: DictationLocale;
-    readonly previous: {
-      readonly permissionStatus: DictationViewState["permissionStatus"];
-      readonly permissionErrorCode: DictationErrorCode | null;
-      readonly permissionRequested: boolean;
-    };
-  } | null = null;
-  #pendingButtonHold: object | null = null;
   #applying = false;
   readonly #feedback: DictationFeedbackTimers;
 
@@ -118,14 +122,10 @@ export class DictationController {
       });
     this.#createId = options.createId ?? createDictationSessionId;
     this.#uiLocale = options.uiLocale ?? "zh";
-    this.#prefs = loadDictationPreferences(
-      options.storage === undefined ? undefined : options.storage,
-    );
+    this.#config = options.config ?? { enabled: false, locale: null };
     this.#state = createInitialDictationState({
-      locale: resolveDictationLocale(this.#prefs.locale, this.#uiLocale),
-      localePreference: this.#prefs.locale,
-      enabled: this.#prefs.bodyLongPressEnabled,
-      hintDismissed: this.#prefs.hintDismissed,
+      locale: resolveDictationLocale(this.#config.locale, this.#uiLocale),
+      enabled: this.#config.enabled,
     });
     this.#feedback = new DictationFeedbackTimers({
       setTimer: this.#setTimer,
@@ -133,7 +133,6 @@ export class DictationController {
       emit: (patch) => this.#emit(patch),
       hasSession: () => this.#session !== null,
       getPhase: () => this.#state.phase,
-      getPermissionNotice: () => this.#state.permissionNotice,
     });
   }
 
@@ -171,253 +170,91 @@ export class DictationController {
     }
   }
 
-  #persist(next: DictationPreferences): void {
-    this.#prefs = next;
-    saveDictationPreferences(
-      next,
-      this.#options.storage === undefined ? undefined : this.#options.storage,
-    );
-  }
-
   setUiLocale(uiLocale: string): void {
     this.#uiLocale = uiLocale;
-    const locale = resolveDictationLocale(this.#prefs.locale, uiLocale);
+    const locale = resolveDictationLocale(this.#config.locale, uiLocale);
     if (locale !== this.#state.locale) {
       this.#emit({ locale });
     }
   }
 
-  setLocale(locale: DictationLocale): void {
-    if (this.#prefs.locale === locale) return;
-    this.#persist({ ...this.#prefs, locale });
-    this.#emit({ locale, localePreference: locale });
-    if (this.#enableRequest) {
-      // The user switched language while an enable request was waiting on the
-      // system prompt: target the latest language and ignore the old result.
-      const previous = this.#enableRequest.previous;
-      this.#enableRequest = null;
-      void this.#enableWithPermission(previous);
+  /**
+   * 接收来自设置的配置（是否开启 + 语言）。
+   *
+   * 关闭时立即取消在途会话：用户刚在设置里关掉听写，麦克风不能还开着。
+   * 语言变化不影响已在进行的会话（会话语言在 capture 时就已固定）。
+   */
+  syncExternalConfig(config: DictationExternalConfig): void {
+    const previous = this.#config;
+    this.#config = config;
+    const locale = resolveDictationLocale(config.locale, this.#uiLocale);
+    if (!config.enabled) {
+      this.#prepareToken += 1;
+      this.#feedback.clearHide();
+      this.#cancelCurrent();
+      this.#emit({ enabled: false, locale, phase: "idle", errorCode: null, partial: "", level: 0 });
       return;
     }
-    void this.refreshPermission(false);
+    const patch: Partial<DictationViewState> = { enabled: true, locale };
+    // 从「关闭 → 开启」是用户刚完成授权：重新被动检查一次，避免拿着旧结论去启动。
+    if (!previous.enabled) {
+      this.#emit(patch);
+      void this.refreshPermission(false);
+      return;
+    }
+    this.#emit(patch);
   }
 
   /**
-   * Toggle the body long-press preference.
+   * 被动（`requestAccess: false`）或主动探测权限。
    *
-   * The mic button and its Space hold are an independent entry and do not
-   * depend on this preference. Enabling the body preference is an explicit
-   * authorization request: the opt-in is persisted **after** permission is
-   * actually granted; a denied/unsupported/failed attempt leaves it off with
-   * the reason + Retry visible. Toggling off while the request is pending
-   * cancels the pending authorization so a late grant cannot enable it.
+   * 主动请求只发生在设置页；这里保留 `requestAccess` 参数是为了让宿主的
+   * 「从系统设置改完权限回来」路径也能主动重查。
    */
-  setEnabled(enabled: boolean): void {
-    if (!enabled) {
-      const pending = this.#enableRequest !== null;
-      if (!pending && !this.#prefs.bodyLongPressEnabled && !this.#state.enablePending) return;
-      const previous = this.#enableRequest?.previous ?? null;
-      this.#enableRequest = null;
-      this.#feedback.clearPermissionNotice();
-      this.#persist({ ...this.#prefs, bodyLongPressEnabled: false, hintDismissed: true });
-      // Canceling a pending authorization must leave an actionable permission
-      // state (never "unknown + permissionRequested" with no Allow/Retry).
-      const restore = pending
-        ? {
-            permissionStatus:
-              previous !== null && previous.permissionStatus !== "checking"
-                ? previous.permissionStatus
-                : ("unknown" as const),
-            permissionErrorCode:
-              previous !== null && previous.permissionStatus !== "checking"
-                ? previous.permissionErrorCode
-                : null,
-            permissionRequested:
-              previous !== null &&
-              previous.permissionStatus !== "checking" &&
-              previous.permissionStatus !== "unknown"
-                ? previous.permissionRequested
-                : false,
-          }
-        : {};
-      this.#emit({
-        enabled: false,
-        enablePending: false,
-        hintDismissed: true,
-        permissionNotice: null,
-        ...restore,
-      });
-      this.#cancelCurrent("disabled");
-      return;
-    }
-    if (
-      this.#prefs.bodyLongPressEnabled ||
-      this.#enableRequest !== null ||
-      this.#state.enablePending
-    ) {
-      return;
-    }
-    void this.#enableWithPermission();
-  }
-
-  async #enableWithPermission(previousOverride?: {
-    readonly permissionStatus: DictationViewState["permissionStatus"];
-    readonly permissionErrorCode: DictationErrorCode | null;
-    readonly permissionRequested: boolean;
-  }): Promise<void> {
-    const previous = previousOverride ?? {
-      permissionStatus: this.#state.permissionStatus,
-      permissionErrorCode: this.#state.permissionErrorCode,
-      permissionRequested: this.#state.permissionRequested,
-    };
-    const request = { locale: this.#state.locale, previous };
-    this.#enableRequest = request;
-    // Invalidate any earlier passive probe so it cannot overwrite this
-    // explicit request when it resolves.
-    this.#prepareToken += 1;
-    this.#feedback.clearPermissionNotice();
-    this.#emit({
-      permissionStatus: "checking",
-      permissionErrorCode: null,
-      permissionNotice: null,
-      permissionRequested: true,
-      enablePending: true,
-    });
-    const { status, failureCode } = await probeDictationPermission(this.#options.bridge, {
-      locale: request.locale,
-      requestAccess: true,
-    });
-    if (this.#enableRequest !== request) return;
-    this.#enableRequest = null;
-    if (status === "ready") {
-      this.#persist({ ...this.#prefs, bodyLongPressEnabled: true });
-      this.#emit({
-        enabled: true,
-        enablePending: false,
-        permissionStatus: "ready",
-        permissionErrorCode: null,
-        permissionNotice: "ready",
-      });
-      this.#feedback.schedulePermissionNoticeClear();
-      this.#settlePendingButtonHold(status);
-      return;
-    }
-    this.#persist({ ...this.#prefs, bodyLongPressEnabled: false });
-    this.#emit({
-      enabled: false,
-      enablePending: false,
-      permissionStatus: failureCode === null ? status : "failed",
-      permissionErrorCode: failureCode,
-      permissionNotice: null,
-    });
-    this.#settlePendingButtonHold(status);
-  }
-
   async refreshPermission(requestAccess: boolean): Promise<void> {
-    // A passive recheck or reopening the menu must not supersede an in-flight
-    // explicit enable: otherwise authorization could succeed while the switch
-    // stays off. The enable request owns the result until it settles.
-    if (this.#enableRequest !== null) return;
     const token = ++this.#prepareToken;
     const locale = this.#state.locale;
-    this.#feedback.clearPermissionNotice();
-    this.#emit({
-      permissionStatus: "checking",
-      permissionErrorCode: null,
-      permissionNotice: null,
-      ...(requestAccess ? { permissionRequested: true } : {}),
-    });
+    this.#emit({ permissionStatus: "checking", permissionErrorCode: null });
     const { status, failureCode } = await probeDictationPermission(this.#options.bridge, {
       locale,
       requestAccess,
     });
     if (token !== this.#prepareToken) return;
     if (status === "unavailable" && failureCode !== null) {
-      this.#emit({
-        permissionStatus: "failed",
-        permissionErrorCode: failureCode,
-        permissionNotice: null,
-      });
-      this.#settlePendingButtonHold("unavailable");
+      this.#emit({ permissionStatus: "failed", permissionErrorCode: failureCode });
       return;
     }
-    const notice = requestAccess && status === "ready" ? "ready" : null;
-    this.#emit({ permissionStatus: status, permissionErrorCode: null, permissionNotice: notice });
-    if (notice === "ready") this.#feedback.schedulePermissionNoticeClear();
-    this.#settlePendingButtonHold(status);
+    this.#emit({ permissionStatus: status, permissionErrorCode: null });
   }
 
-  /**
-   * A button/Space hold that began while permission was still unknown may wait
-   * for the passive probe result. Only an un-released hold may start on
-   * `ready`; anything else clears it and points the user to the menu.
-   */
-  #settlePendingButtonHold(status: DictationPrepareStatus): void {
-    const pending = this.#pendingButtonHold;
-    if (!pending) return;
-    this.#pendingButtonHold = null;
-    if (this.#session || this.#applying) return;
-    if (status === "ready") {
-      const captured = this.#options.editor.capture("button");
-      if (captured.ok) this.#startSession("button", captured.target);
-      return;
-    }
-    this.#options.onRequestMenu?.();
-  }
-
-  /** True when a hold may begin at the pointer/key-down gate. */
+  /** True when a body press may begin a hold at the pointer-down gate. */
   canArm(source: DictationHoldSource): boolean {
     if (this.#session || this.#applying) return false;
-    if (source === "button") {
-      const status = this.#state.permissionStatus;
-      if (status !== "ready" && status !== "unknown" && status !== "checking") return false;
-    } else if (!this.#state.enabled && this.#prefs.hintDismissed) {
-      // Once the one-time hint has been seen (or the body switch was turned
-      // off), body presses bypass the gesture entirely: no capture, no click
-      // swallowing, normal editing resumes.
-      return false;
-    }
+    if (!this.#state.enabled) return false;
     return this.#options.editor.canArm(source);
   }
 
   /**
    * Called at the 450ms hold threshold. Returns true when the press is consumed
-   * (session started or a body hint shown) so the accompanying click is muted.
+   * (session started, or an error bar shown) so the accompanying click is muted.
    */
   handleHoldStart(source: DictationHoldSource): boolean {
     if (this.#session || this.#applying) return false;
     this.#feedback.clearHide();
-    if (source === "body") {
-      if (!this.#state.enabled) {
-        if (this.#prefs.hintDismissed) return false;
-        this.#persist({ ...this.#prefs, hintDismissed: true });
-        this.#emit({ hintDismissed: true });
-        this.#feedback.showTransient("hint", DICTATION_HINT_SHOW_MS, null);
-        return true;
-      }
-      if (this.#state.permissionStatus !== "ready") {
-        const code = permissionDisplayCode(
-          this.#state.permissionStatus,
-          this.#state.permissionErrorCode,
-        );
-        this.#feedback.showTransient("error", DICTATION_ERROR_SHOW_MS, code);
-        return true;
-      }
-    } else {
-      const status = this.#state.permissionStatus;
-      if (status === "unknown" || status === "checking") {
-        if (this.#enableRequest !== null) return false;
-        if (this.#pendingButtonHold === null) {
-          this.#pendingButtonHold = {};
-          if (status === "unknown") void this.refreshPermission(false);
-        }
-        return true;
-      }
-      if (status !== "ready") return false;
+    if (!this.#state.enabled) return false;
+    const status = this.#state.permissionStatus;
+    if (isBlockingPermissionStatus(status)) {
+      // 明确的失败态：直接给原因浮条（内含「打开设置」），不再发起一次注定失败的启动。
+      const code = permissionDisplayCode(status, this.#state.permissionErrorCode);
+      this.#feedback.showTransient("error", DICTATION_ERROR_SHOW_MS, code);
+      return true;
     }
+    // `ready` / `unknown` / `checking` 都直接启动：刚打开应用就长按正文时，初始被动探测
+    // 可能还没返回，此时用「unknown」去报 unavailable 是误判；原生桥自己会校验权限并
+    // 返回精确错误码（microphoneDenied / speechDenied / permissionRequired）。
     const captured = this.#options.editor.capture(source);
     if (!captured.ok) {
-      if (source === "body" && captured.reason !== "blocked" && captured.reason !== "unavailable") {
+      if (captured.reason !== "blocked" && captured.reason !== "unavailable") {
         // A selection/IME race right at the threshold: quietly ignore the hold.
         return true;
       }
@@ -427,18 +264,10 @@ export class DictationController {
     return true;
   }
 
-  /** Called when the holding pointer/key is released. */
+  /** Called when the holding pointer is released. */
   handleRelease(source: DictationHoldSource): void {
     const session = this.#session;
-    if (!session) {
-      if (source === "button" && this.#pendingButtonHold !== null) {
-        // Released before the passive permission probe answered: never
-        // auto-start later; point the user to the menu instead.
-        this.#pendingButtonHold = null;
-        this.#options.onRequestMenu?.();
-      }
-      return;
-    }
+    if (!session) return;
     if (session.source !== source) return;
     if (this.#applying) return;
     const elapsed = this.#now() - session.startedAt;
@@ -464,11 +293,6 @@ export class DictationController {
    */
   cancelActive(reason = "canceled"): boolean {
     if (this.#applying) return false;
-    let canceledPending = false;
-    if (this.#pendingButtonHold !== null) {
-      this.#pendingButtonHold = null;
-      canceledPending = true;
-    }
     const session = this.#session;
     if (session) {
       const elapsed = this.#now() - session.startedAt;
@@ -478,7 +302,6 @@ export class DictationController {
       );
       return true;
     }
-    if (canceledPending) return true;
     if (reason === "escape" && this.#state.phase !== "idle") {
       this.#feedback.clearHide();
       this.#emit({ phase: "idle", errorCode: null, partial: "", level: 0, caretRect: null });
@@ -490,10 +313,7 @@ export class DictationController {
   /** Stop everything when the React host unmounts. */
   dispose(): void {
     this.#prepareToken += 1;
-    this.#enableRequest = null;
-    this.#pendingButtonHold = null;
     this.#feedback.clearHide();
-    this.#feedback.clearPermissionNotice();
     const session = this.#session;
     if (session) {
       this.#cleanupSession(session);
@@ -622,6 +442,8 @@ export class DictationController {
       this.#finishCanceled(session);
       return;
     }
+    // 运行期权限失效（用户在系统设置里撤销了麦克风/语音识别）必须回写到权限状态，
+    // 否则下一次长按会拿着旧的 `ready` 去启动，而不是直接给出原因与「打开设置」。
     const permissionPatch =
       isDictationPrepareStatus(code) && code !== "ready"
         ? { permissionStatus: code, permissionErrorCode: null }
@@ -761,14 +583,14 @@ export class DictationController {
     }
   }
 
-  #cancelCurrent(reason: string): void {
+  #cancelCurrent(): void {
     const session = this.#session;
     if (!session) return;
     const elapsed = this.#now() - session.startedAt;
-    const silent =
-      reason === "disabled" ||
-      (elapsed < DICTATION_SHORT_SESSION_MS && session.partial.length === 0);
-    this.#cancelSession(session, silent);
+    this.#cancelSession(
+      session,
+      elapsed < DICTATION_SHORT_SESSION_MS && session.partial.length === 0,
+    );
   }
 
   #handleMaxHold(session: Session): void {

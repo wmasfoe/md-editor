@@ -1,11 +1,9 @@
 /**
- * @fileoverview Timer bookkeeping for transient dictation feedback.
+ * @fileoverview 瞬时反馈的计时器簿记。
  *
- * Keeps the hide and permission-notice timers out of the session controller:
- * each timer is single-shot, cleared whenever a new state supersedes it, and
- * checks the current state before emitting so stale callbacks are no-ops.
+ * 把隐藏与「就绪提示」两类计时器从会话控制器里拆出来：每个计时器都是单次的，
+ * 一旦有新状态覆盖就立刻清除，并在回调里再校验当前状态，因此迟到的回调是 no-op。
  */
-import { DICTATION_READY_NOTICE_MS } from "./constants.ts";
 import type { DictationFailureCode, DictationPhase } from "./types.ts";
 import type { DictationViewState } from "./view-state.ts";
 
@@ -15,19 +13,17 @@ export interface FeedbackTimerDeps {
   readonly emit: (patch: Partial<DictationViewState>) => void;
   readonly hasSession: () => boolean;
   readonly getPhase: () => DictationPhase;
-  readonly getPermissionNotice: () => "ready" | null;
 }
 
 export class DictationFeedbackTimers {
   readonly #deps: FeedbackTimerDeps;
   #hideTimer: unknown = null;
-  #permissionNoticeTimer: unknown = null;
 
   constructor(deps: FeedbackTimerDeps) {
     this.#deps = deps;
   }
 
-  showTransient(phase: "hint" | "error", ms: number, errorCode: DictationFailureCode | null): void {
+  showTransient(phase: "error", ms: number, errorCode: DictationFailureCode | null): void {
     this.clearHide();
     this.#deps.emit({ phase, errorCode, partial: "", level: 0, caretRect: null });
     this.scheduleHide(ms, phase);
@@ -51,26 +47,7 @@ export class DictationFeedbackTimers {
     }
   }
 
-  schedulePermissionNoticeClear(): void {
-    this.clearPermissionNotice();
-    this.#permissionNoticeTimer = this.#deps.setTimer(() => {
-      this.#permissionNoticeTimer = null;
-      if (this.#deps.getPermissionNotice() === "ready") {
-        this.#deps.emit({ permissionNotice: null });
-      }
-    }, DICTATION_READY_NOTICE_MS);
-  }
-
-  clearPermissionNotice(): void {
-    if (this.#permissionNoticeTimer !== null) {
-      const handle = this.#permissionNoticeTimer;
-      this.#permissionNoticeTimer = null;
-      this.#deps.clearTimer(handle);
-    }
-  }
-
   dispose(): void {
     this.clearHide();
-    this.clearPermissionNotice();
   }
 }

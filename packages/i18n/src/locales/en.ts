@@ -614,11 +614,10 @@ export const en: TranslationSchema = {
       updateRelaunch: "Relaunch App",
     },
     dictation: {
-      triggerLabel: "Voice Input · Hold in Body to Talk",
-      triggerRecordingLabel: "Voice input in progress · Hold in Body to Talk",
-      triggerHint: "Voice Input · Hold in Body to Talk",
       popoverTitle: "Voice Input",
       popoverSubtitle: "Recognized on this Mac only. Recordings are not saved.",
+      titleBarActive: "Voice input active",
+      openSettings: "Open Settings",
       languageLabel: "Dictation language",
       languageZh: "Mandarin",
       languageEn: "US English",
@@ -630,17 +629,19 @@ export const en: TranslationSchema = {
       permission: {
         intro: "Enabling asks for microphone and speech recognition access",
         checking: "Checking permissions…",
-        readyNotice: "Ready · Hold the mic button, or hold Space when it has focus",
+        readyNotice: "Ready · Hold the trackpad or left mouse button in the body to dictate",
         permissionRequired:
-          "Microphone and speech recognition access is required. Allow it in the system prompt, then retry.",
-        microphoneDenied:
-          "Microphone access was denied. Allow Inkpoint in System Settings > Privacy & Security > Microphone, then retry.",
-        speechDenied:
-          "Speech Recognition access was denied. Allow Inkpoint in System Settings > Privacy & Security > Speech Recognition, then retry.",
+          "Microphone and speech access required · Allow it in Settings, then retry",
+
+        microphoneDenied: "Microphone not authorized · Allow it in Settings, then retry",
+
+        speechDenied: "Speech Recognition not authorized · Allow it in Settings, then retry",
+
         unsupported:
-          "This Mac or the selected dictation language does not support on-device speech recognition. Switch languages or check the system version, then retry.",
-        unavailable:
-          "On-device speech recognition is temporarily unavailable. Check the system speech settings, then retry.",
+          "This Mac or language does not support on-device dictation · Change it in Settings",
+
+        unavailable: "On-device speech recognition is unavailable · Retry in Settings",
+
         failed: "Could not check voice input permissions. Please retry.",
       },
       status: {
@@ -650,8 +651,6 @@ export const en: TranslationSchema = {
         finalizing: "Finishing…",
         canceled: "Canceled",
         noSpeech: "No speech detected. Try again.",
-        hintHowToEnable:
-          "Body hold-to-dictate is off · Click the mic button in the title bar to enable it",
         written: "Written",
       },
       hints: {
@@ -660,14 +659,12 @@ export const en: TranslationSchema = {
       },
       errors: {
         permissionRequired:
-          "Microphone and speech access required · Click the mic button to authorize",
-        microphoneDenied:
-          "Microphone not authorized · Allow it in System Settings, then retry from the mic button",
-        speechDenied:
-          "Speech Recognition not authorized · Allow it in System Settings, then retry from the mic button",
+          "Microphone and speech access required · Allow it in Settings, then retry",
+        microphoneDenied: "Microphone not authorized · Allow it in Settings, then retry",
+        speechDenied: "Speech Recognition not authorized · Allow it in Settings, then retry",
         unsupported:
-          "This Mac or language does not support on-device dictation · Change language from the mic button",
-        unavailable: "On-device speech recognition is unavailable · Retry from the mic button",
+          "This Mac or language does not support on-device dictation · Change it in Settings",
+        unavailable: "On-device speech recognition is unavailable · Retry in Settings",
         busy: "The previous dictation has not finished yet. Try again shortly.",
         noSpeech: "No speech detected. Try again.",
         timeout: "Dictation timed out. Please retry.",
@@ -711,7 +708,8 @@ export const en: TranslationSchema = {
       apply: "Apply",
       cancel: "Cancel",
       copy: "Copy draft",
-      unsupported: "This diagram source is not supported.",
+      unsupported:
+        "This Mac or language does not support on-device dictation · Change it in Settings",
       inspectFailed: "The diagram source could not be checked.",
       checking: "The diagram source is still being checked.",
       unavailable: "The editor is no longer available.",

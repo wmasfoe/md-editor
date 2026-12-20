@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page, type TestInfo } from "@playwright/test";
+import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import { mkdir } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -45,6 +45,50 @@ async function readMarkdown(page: Page): Promise<string> {
 
 async function getCalls(page: Page) {
   return page.evaluate(() => window.__MD_EDITOR_E2E__!.dictation.getCalls());
+}
+
+/** 顶栏的语音输入动态状态图标（只在真的用麦克风时存在）。 */
+const activityIndicator = (page: Page) =>
+  page.locator('[data-testid="title-bar-dictation-activity"]');
+
+/** 听写配置写在应用设置里（`md-editor-settings`），不是听写私有偏好。 */
+async function readDictationSettings(page: Page) {
+  return page.evaluate(() => {
+    const raw = JSON.parse(localStorage.getItem("md-editor-settings") ?? "{}");
+    return raw.dictation ?? null;
+  });
+}
+
+/**
+ * 通过「设置 → 编辑器」开启听写，走完整的用户路径：
+ * 打开设置 → 选编辑器标签 → 点开关 → 授权成功 → 保存。
+ *
+ * 前置条件：`prepare` 的模拟状态必须是 `ready`。
+ */
+async function enableDictationViaSettings(page: Page): Promise<void> {
+  await page.evaluate(() => window.__MD_EDITOR_E2E__!.dictation.setPrepareStatus("ready"));
+  await page.evaluate(() => window.__MD_EDITOR_E2E__!.dispatchCommand("settings.open"));
+  const section = page.locator('[data-testid="dictation-settings-section"]');
+  await expect(section).toBeVisible({ timeout: 10_000 });
+  const toggle = page.locator('[data-testid="dictation-enabled-toggle"]');
+  await expect(toggle).not.toBeChecked();
+  // 受控开关：授权成功才会翻成勾选，因此用 click + 显式断言而不是 check()。
+  await toggle.click();
+  await expect(page.locator('[data-testid="dictation-permission-status"]')).toContainText("已就绪");
+  await expect(toggle).toBeChecked();
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  // 保存后内嵌设置页关闭，回到编辑器。
+  await expect(page.locator('[data-testid="dictation-settings-section"]')).toHaveCount(0, {
+    timeout: 10_000,
+  });
+  await expect.poll(async () => (await readDictationSettings(page))?.enabled).toBe(true);
+  // 清掉设置页那几次探测，只看运行宿主挂载后的行为：它必须只做被动检查、绝不录音。
+  await page.evaluate(() => window.__MD_EDITOR_E2E__!.dictation.reset());
+  await expect
+    .poll(async () => (await getCalls(page)).prepare.length, { timeout: 10_000 })
+    .toBeGreaterThan(0);
+  expect((await getCalls(page)).prepare.every((call) => call.requestAccess === false)).toBe(true);
+  expect((await getCalls(page)).start).toHaveLength(0);
 }
 
 async function getRendererCounts(page: Page) {
@@ -179,13 +223,21 @@ async function openDictation(
     readonly viewport?: { readonly width: number; readonly height: number };
     readonly language?: string;
   },
-): Promise<Locator> {
+): Promise<void> {
   if (options.viewport) await page.setViewportSize(options.viewport);
   await page.addInitScript(
     ({ theme, language }) => {
+      // 合并而不是覆盖：`addInitScript` 在 reload 时也会重跑，覆盖会把上一轮
+      // 保存下来的设置（如已开启的听写）一起抹掉。
+      let existing: Record<string, unknown> = {};
+      try {
+        existing = JSON.parse(localStorage.getItem("md-editor-settings") ?? "{}");
+      } catch {
+        existing = {};
+      }
       localStorage.setItem(
         "md-editor-settings",
-        JSON.stringify({ theme: { mode: theme }, language }),
+        JSON.stringify({ ...existing, theme: { mode: theme }, language }),
       );
     },
     { theme: options.theme ?? "light", language: options.language ?? "zh" },
@@ -210,23 +262,10 @@ async function openDictation(
   await expect
     .poll(() => page.evaluate(() => Boolean(window.__MD_EDITOR_E2E__!.getDiagnostics().renderer)))
     .toBe(true);
-  const trigger = page.locator('[data-testid="dictation-trigger"]');
-  await expect(trigger).toBeVisible({ timeout: 10_000 });
-  await expect(page.locator('[data-testid="dictation-trigger"] svg')).toHaveCount(1);
-  return trigger;
-}
-
-async function enableDictation(page: Page, trigger: Locator): Promise<void> {
-  await page.evaluate(() => window.__MD_EDITOR_E2E__!.dictation.setPrepareStatus("ready"));
-  await trigger.click();
-  await expect(page.locator('[data-testid="dictation-popover"]')).toBeVisible();
-  await page.locator('[data-testid="dictation-enabled-toggle"]').click();
-  await expect(page.locator('[data-testid="dictation-permission-status"]')).toContainText("已就绪");
-  await expect
-    .poll(async () => (await getCalls(page)).prepare.some((call) => call.requestAccess))
-    .toBe(true);
-  await page.keyboard.press("Escape");
-  await expect(page.locator('[data-testid="dictation-popover"]')).toHaveCount(0);
+  // 顶栏没有常驻麦克风按钮：默认关闭时不占任何槽位。
+  await expect(page.locator('[data-testid="dictation-trigger"]')).toHaveCount(0);
+  await expect(page.locator('[data-testid="dictation-control"]')).toHaveCount(0);
+  await expect(activityIndicator(page)).toHaveCount(0);
 }
 
 async function startBodyHold(
@@ -266,462 +305,146 @@ async function screenshot(page: Page, testInfo: TestInfo, name: string): Promise
   await page.screenshot({ path: path.join(SHOT_DIR, `${testInfo.project.name}-${name}.png`) });
 }
 
-test.describe("macOS dictation entry and permission menu", () => {
-  test("adds a matching mic left of metrics, opens a native-style popover and never auto-starts", async ({
+test.describe("dictation settings card and default-off behaviour", () => {
+  test("keeps the title bar free of any mic affordance while dictation is off", async ({
     page,
   }) => {
-    const trigger = await openDictation(page, {
-      markdown: "# 标题\n\n正文段落。\n",
-      filename: "entry.md",
-    });
-    const boxes = await page.evaluate(() => {
-      const micButton = document.querySelector<HTMLElement>('[data-testid="dictation-trigger"]')!;
-      const metric = [...document.querySelectorAll<HTMLElement>("button")].find((button) =>
-        /词/.test(button.textContent ?? ""),
-      )!;
-      const svg = micButton.querySelector("svg")!;
-      return {
-        trigger: micButton.getBoundingClientRect().toJSON(),
-        metric: metric.getBoundingClientRect().toJSON(),
-        svg: svg.getBoundingClientRect().toJSON(),
-      };
-    });
-    expect(boxes.trigger.width).toBe(28);
-    expect(boxes.trigger.height).toBe(28);
-    expect(boxes.svg.width).toBe(16);
-    expect(boxes.svg.height).toBe(16);
-    expect(boxes.trigger.right).toBeLessThanOrEqual(boxes.metric.left + 1);
+    await openDictation(page, { markdown: "# 标题\n\n正文段落。\n", filename: "default-off.md" });
+
+    // 固定区仍然只有词数 / 大纲 / 更多操作，没有麦克风槽位。
+    const actions = page.locator('[data-testid="title-bar-actions"]');
+    await expect(actions).toBeVisible();
+    await expect(actions.locator('[data-testid="dictation-trigger"]')).toHaveCount(0);
+    await expect(actions.locator('[data-testid="title-bar-dictation-activity"]')).toHaveCount(0);
+
+    // 正文长按不被拦截：既不弹提示，也不探测权限、不启动会话。
+    const position = 1;
+    await setSelection(page, position);
+    const point = await caretPoint(page);
+    await page.mouse.move(point.x, point.y);
+    await page.mouse.down();
+    await page.waitForTimeout(700);
+    await page.mouse.up();
+    await expect(page.locator('[data-testid="dictation-preview"]')).toHaveCount(0);
     expect((await getCalls(page)).prepare).toHaveLength(0);
-
-    await trigger.hover();
-    const hint = page.locator('[data-testid="dictation-trigger-hint"]');
-    await expect(hint).toBeVisible();
-    await expect(hint).toHaveText("语音输入 · 长按正文说话");
-    await page.mouse.move(300, 300);
-    await expect(hint).toHaveCount(0);
-    await trigger.focus();
-    await expect(hint).toBeVisible();
-    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
-    await expect(hint).toHaveCount(0);
-
-    await trigger.click();
-    const popover = page.locator('[data-testid="dictation-popover"]');
-    await expect(popover).toBeVisible();
-    await expect
-      .poll(async () => (await getCalls(page)).prepare)
-      .toEqual([{ locale: "zh-CN", requestAccess: false }]);
-    await expect(popover).toContainText("仅在本机识别，不保存录音");
-    await expect(popover).toContainText("按住触控板或鼠标左键约半秒，松开写入");
-    await expect(page.locator('[data-testid="dictation-language"]')).toHaveValue("zh-CN");
-    await expect(page.locator('[data-testid="dictation-enabled-toggle"]')).toHaveAttribute(
-      "aria-checked",
-      "false",
-    );
-
-    await page.locator('[data-testid="dictation-language"]').selectOption("en-US");
-    await expect
-      .poll(async () => (await getCalls(page)).prepare.at(-1))
-      .toEqual({ locale: "en-US", requestAccess: false });
-    expect(
-      await page.evaluate(() =>
-        JSON.parse(localStorage.getItem("inkpoint-dictation-preferences") ?? "{}"),
-      ),
-    ).toMatchObject({ locale: "en-US" });
-    await page.locator('[data-testid="dictation-language"]').selectOption("zh-CN");
-    await expect
-      .poll(async () => (await getCalls(page)).prepare.at(-1))
-      .toEqual({ locale: "zh-CN", requestAccess: false });
-
-    await page.locator('[data-testid="dictation-enabled-toggle"]').click();
-    await expect
-      .poll(async () => (await getCalls(page)).prepare.at(-1))
-      .toEqual({ locale: "zh-CN", requestAccess: true });
-    await expect(page.locator('[data-testid="dictation-permission-status"]')).toContainText(
-      "已就绪 · 长按麦克风听写，或聚焦按钮后按住空格",
-    );
     expect((await getCalls(page)).start).toHaveLength(0);
-    expect(
-      await page.evaluate(() =>
-        JSON.parse(localStorage.getItem("inkpoint-dictation-preferences") ?? "{}"),
-      ),
-    ).toMatchObject({ locale: "zh-CN", bodyLongPressEnabled: true, hintDismissed: false });
-    await page.waitForTimeout(300);
-    expect((await getCalls(page)).start).toHaveLength(0);
-
-    await page.keyboard.press("Escape");
-    await expect(popover).toHaveCount(0);
-    await expect
-      .poll(() => page.evaluate(() => document.activeElement?.getAttribute("data-testid")))
-      .toBe("dictation-trigger");
-
-    await trigger.click();
-    await expect(popover).toBeVisible();
-    await page.locator('[data-testid="dictation-enabled-toggle"]').click();
-    expect(
-      await page.evaluate(() =>
-        JSON.parse(localStorage.getItem("inkpoint-dictation-preferences") ?? "{}"),
-      ),
-    ).toMatchObject({ bodyLongPressEnabled: false, hintDismissed: true });
-    // Clicking into the document closes the popover without starting a hold.
-    await page.mouse.click(300, 300);
-    await expect(popover).toHaveCount(0);
-    expect((await getCalls(page)).start).toHaveLength(0);
+    // 正文仍可正常编辑（长按没有吞掉输入）。
+    await page.keyboard.type("X");
+    await expect.poll(() => readMarkdown(page)).toContain("X");
   });
 
-  test("shows actionable denied copy and retries only on explicit click", async ({ page }) => {
-    const trigger = await openDictation(page, {
-      markdown: "正文\n",
-      filename: "permission.md",
-    });
-    // Fresh page, no localStorage: the simulated native probe reports
-    // `permissionRequired` before any explicit request.
+  test("exposes the voice-input card in Settings → Editor with its permission intro", async ({
+    page,
+  }) => {
+    await openDictation(page, { markdown: "正文\n", filename: "settings-card.md" });
+    // 未授权状态下被动探测报告「需要授权」。
     await page.evaluate(() =>
       window.__MD_EDITOR_E2E__!.dictation.setPrepareStatus("permissionRequired"),
     );
-    await trigger.click();
-    const popover = page.locator('[data-testid="dictation-popover"]');
-    await expect(popover).toBeVisible();
-    // Before any request the popover explains what enabling will ask for and
-    // offers no retry affordance.
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.dispatchCommand("settings.open"));
+
+    const section = page.locator('[data-testid="dictation-settings-section"]');
+    await expect(section).toBeVisible({ timeout: 10_000 });
+    await expect(section).toHaveAttribute("id", "editor-dictation-section");
+    await expect(section.getByRole("heading", { name: "语音输入", exact: true })).toBeVisible();
+    await expect(section).toContainText("仅在本机识别，不保存录音");
+    await expect(section).toContainText("按住触控板或鼠标左键约半秒，松开写入");
+    await expect(page.locator('[data-testid="dictation-language"]')).toHaveValue("zh-CN");
+
+    // 未开启且尚未主动请求过：只解释「开启会要求什么」并提供单一「允许听写」。
+    const toggle = page.locator('[data-testid="dictation-enabled-toggle"]');
+    await expect(toggle).not.toBeChecked();
     await expect(page.locator('[data-testid="dictation-permission-status"]')).toContainText(
       "开启时需允许使用麦克风和语音识别",
     );
-    await expect(page.locator('[data-testid="dictation-permission-status"]')).not.toContainText(
-      "重试",
-    );
-    await expect(page.locator('[data-testid="dictation-retry"]')).toHaveCount(0);
     await expect(page.locator('[data-testid="dictation-allow"]')).toBeVisible();
+    await expect(page.locator('[data-testid="dictation-retry"]')).toHaveCount(0);
     expect((await getCalls(page)).prepare.every((call) => !call.requestAccess)).toBe(true);
+
+    // 授权被拒：开关保持关闭、不写配置，并给出原因 + 重试。
     await page.evaluate(() =>
       window.__MD_EDITOR_E2E__!.dictation.setPrepareStatus("microphoneDenied"),
     );
-    await page.locator('[data-testid="dictation-enabled-toggle"]').click();
+    await toggle.click();
     await expect(page.locator('[data-testid="dictation-permission-status"]')).toContainText(
-      "麦克风权限已被拒绝",
+      "麦克风未授权 · 在设置中允许后重试",
     );
-    // A denied first authorization leaves the switch off and does not persist.
-    await expect(page.locator('[data-testid="dictation-enabled-toggle"]')).toHaveAttribute(
-      "aria-checked",
-      "false",
+    await expect(page.locator('[data-testid="dictation-permission-status"]')).toHaveAttribute(
+      "data-tone",
+      "problem",
     );
-    expect(
-      await page.evaluate(() =>
-        JSON.parse(localStorage.getItem("inkpoint-dictation-preferences") ?? "{}"),
-      ),
-    ).toMatchObject({ bodyLongPressEnabled: false });
-    await expect(page.locator('[data-testid="dictation-permission-status"]')).toContainText(
-      "系统设置",
-    );
-    const retry = page.locator('[data-testid="dictation-retry"]');
-    await expect(retry).toBeVisible();
+    await expect(toggle).not.toBeChecked();
+    await expect(page.locator('[data-testid="dictation-retry"]')).toBeVisible();
+    expect(await readDictationSettings(page)).toBeNull();
     expect((await getCalls(page)).start).toHaveLength(0);
 
+    // 重试成功：只更新权限就绪，开关仍由用户决定。
     await page.evaluate(() => window.__MD_EDITOR_E2E__!.dictation.setPrepareStatus("ready"));
-    await retry.click();
+    await page.locator('[data-testid="dictation-retry"]').click();
     await expect
       .poll(async () => (await getCalls(page)).prepare.at(-1))
       .toEqual({ locale: "zh-CN", requestAccess: true });
     await expect(page.locator('[data-testid="dictation-permission-status"]')).toContainText(
-      "已就绪 · 长按麦克风听写，或聚焦按钮后按住空格",
+      "已就绪 · 在正文长按触控板或鼠标左键即可听写",
     );
-    expect((await getCalls(page)).start).toHaveLength(0);
+    await expect(toggle).not.toBeChecked();
+    expect(await readDictationSettings(page)).toBeNull();
   });
 
-  test("persists language and enabled state locally and rechecks without recording on reload", async ({
-    page,
-  }) => {
-    const trigger = await openDictation(page, {
-      markdown: "正文\n",
-      filename: "persist.md",
-    });
-    await trigger.click();
+  test("enabling through the settings card persists and survives a reload", async ({ page }) => {
+    await openDictation(page, { markdown: "正文\n", filename: "persist.md" });
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.dispatchCommand("settings.open"));
+    const section = page.locator('[data-testid="dictation-settings-section"]');
+    await expect(section).toBeVisible({ timeout: 10_000 });
+
     await page.locator('[data-testid="dictation-language"]').selectOption("en-US");
     await expect
       .poll(async () => (await getCalls(page)).prepare.at(-1))
       .toEqual({ locale: "en-US", requestAccess: false });
+
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.dictation.setPrepareStatus("ready"));
     await page.locator('[data-testid="dictation-enabled-toggle"]').click();
     await expect(page.locator('[data-testid="dictation-permission-status"]')).toContainText(
       "已就绪",
     );
-    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "保存", exact: true }).click();
+    await expect(page.locator('[data-testid="dictation-settings-section"]')).toHaveCount(0, {
+      timeout: 10_000,
+    });
+
+    await expect
+      .poll(async () => readDictationSettings(page))
+      .toEqual({ enabled: true, locale: "en-US" });
 
     await page.reload({ waitUntil: "domcontentloaded" });
     await expect.poll(() => page.evaluate(() => Boolean(window.__MD_EDITOR_E2E__))).toBe(true);
     await page.evaluate(() =>
       window.__MD_EDITOR_E2E__!.replaceDocument("正文\n", "/fixtures/persist.md"),
     );
-    await expect(page.locator('[data-testid="dictation-trigger"]')).toBeVisible({
-      timeout: 10_000,
-    });
-    await expect.poll(async () => (await getCalls(page)).prepare.length).toBeGreaterThan(0);
+    await expect(page.locator(".cm-editor")).toHaveCount(1);
+    // 已开启：运行宿主挂载并被动重查一次权限，且语言沿用显式选择。
+    await expect
+      .poll(async () => (await getCalls(page)).prepare.length, { timeout: 10_000 })
+      .toBeGreaterThan(0);
     const calls = await getCalls(page);
     expect(calls.prepare.every((call) => call.requestAccess === false)).toBe(true);
     expect(calls.prepare.every((call) => call.locale === "en-US")).toBe(true);
     expect(calls.start).toHaveLength(0);
-    await page.locator('[data-testid="dictation-trigger"]').click();
+    // 空闲态顶栏仍然没有麦克风图标。
+    await expect(activityIndicator(page)).toHaveCount(0);
+
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.dispatchCommand("settings.open"));
+    await expect(section).toBeVisible({ timeout: 10_000 });
+    await expect(page.locator('[data-testid="dictation-enabled-toggle"]')).toBeChecked();
     await expect(page.locator('[data-testid="dictation-language"]')).toHaveValue("en-US");
-    await expect(page.locator('[data-testid="dictation-enabled-toggle"]')).toHaveAttribute(
-      "aria-checked",
-      "true",
-    );
-    // Steady ready state needs no repeated copy once the transient notice fades.
-    await expect(page.locator('[data-testid="dictation-permission-status"]')).toHaveCount(0);
-    await page.waitForTimeout(300);
-    expect((await getCalls(page)).start).toHaveLength(0);
-  });
-});
-
-test.describe("independent mic entry and permission flow", () => {
-  test("Allow dictation enables mic/Space while the body switch stays off", async ({ page }) => {
-    const initial = "南门在这里\n";
-    const trigger = await openDictation(page, {
-      markdown: initial,
-      filename: "allow-entry.md",
-    });
-    await setSelection(page, 0, 2);
-    const selectedPoint = await caretPoint(page);
-    await page.evaluate(() =>
-      window.__MD_EDITOR_E2E__!.dictation.setPrepareStatus("permissionRequired"),
-    );
-    await trigger.click();
-    const popover = page.locator('[data-testid="dictation-popover"]');
-    await expect(popover).toBeVisible();
-    await expect(popover).toContainText("仅在本机识别，不保存录音");
-    await expect(popover).toContainText("按住触控板或鼠标左键约半秒，松开写入");
-    await expect(page.locator('[data-testid="dictation-permission-status"]')).toContainText(
-      "开启时需允许使用麦克风和语音识别",
-    );
-    await expect(page.locator('[data-testid="dictation-retry"]')).toHaveCount(0);
-
-    await page.evaluate(() => window.__MD_EDITOR_E2E__!.dictation.setPrepareStatus("ready"));
-    await page.locator('[data-testid="dictation-allow"]').click();
-    await expect
-      .poll(async () => (await getCalls(page)).prepare)
-      .toEqual([
-        { locale: "zh-CN", requestAccess: false },
-        { locale: "zh-CN", requestAccess: true },
-      ]);
-    await expect(page.locator('[data-testid="dictation-permission-status"]')).toContainText(
-      "已就绪 · 长按麦克风听写，或聚焦按钮后按住空格",
-    );
-    await expect(page.locator('[data-testid="dictation-enabled-toggle"]')).toHaveAttribute(
-      "aria-checked",
-      "false",
-    );
-    expect(
-      await page.evaluate(
-        () =>
-          JSON.parse(localStorage.getItem("inkpoint-dictation-preferences") ?? "{}")
-            .bodyLongPressEnabled ?? false,
-      ),
-    ).toBe(false);
-    expect((await getCalls(page)).start).toHaveLength(0);
-    // Transient ready notice disappears; steady ready shows no repeated copy.
-    await expect(page.locator('[data-testid="dictation-permission-status"]')).toHaveCount(0, {
-      timeout: 4_000,
-    });
-    await page.keyboard.press("Escape");
-    await expect(popover).toHaveCount(0);
-
-    // Mouse hold on the mic replaces the explicit selection with body switch off.
-    await page.mouse.move(selectedPoint.x, selectedPoint.y);
-    await setSelection(page, 0, 2);
-    const box = (await trigger.boundingBox())!;
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-    await page.mouse.down();
-    await expect.poll(async () => (await getCalls(page)).start.length, { timeout: 4_000 }).toBe(1);
-    const sessionId = (await page.evaluate(() =>
-      window.__MD_EDITOR_E2E__!.dictation.getLastSessionId(),
-    ))!;
-    await emit(page, sessionId, { type: "listening" });
-    await expect(page.locator('[data-testid="dictation-preview"]')).toContainText("请开始说话");
-    await page.mouse.up();
-    await emit(page, sessionId, { type: "final", text: "北门" });
-    await expect.poll(() => readMarkdown(page)).toBe("北门在这里\n");
-    await expect(page.locator('[data-testid="dictation-popover"]')).toHaveCount(0);
-    const afterMic = await getRendererCounts(page);
-    expect(afterMic.undoDepth).toBe(1);
-    await page.keyboard.press(UNDO_KEY);
-    await expect.poll(() => readMarkdown(page)).toBe(initial);
-
-    // Space hold on the focused trigger works too, still with the body switch off.
-    await setSelection(page, initial.length - 1);
-    await trigger.focus();
-    await page.keyboard.down("Space");
-    await expect.poll(async () => (await getCalls(page)).start.length, { timeout: 4_000 }).toBe(2);
-    const spaceSession = (await page.evaluate(() =>
-      window.__MD_EDITOR_E2E__!.dictation.getLastSessionId(),
-    ))!;
-    await emit(page, spaceSession, { type: "listening" });
-    await page.keyboard.up("Space");
-    await emit(page, spaceSession, { type: "final", text: "end" });
-    await expect.poll(() => readMarkdown(page)).toBe("南门在这里 end\n");
-    await expect(page.locator('[data-testid="dictation-popover"]')).toHaveCount(0);
-    expect(
-      await page.evaluate(
-        () =>
-          JSON.parse(localStorage.getItem("inkpoint-dictation-preferences") ?? "{}")
-            .bodyLongPressEnabled ?? false,
-      ),
-    ).toBe(false);
-    // With permission granted but the body switch off, the first body hint is
-    // specifically about body hold-to-dictate.
-    await setSelection(page, 2);
-    const point = await caretPoint(page);
-    await page.mouse.move(point.x, point.y);
-    await page.mouse.down();
-    await expect
-      .poll(() => page.locator('[data-testid="dictation-preview"]').getAttribute("data-phase"))
-      .toBe("hint");
-    await expect(page.locator('[data-testid="dictation-preview"]')).toContainText(
-      "长按正文听写未开启 · 点击顶栏麦克风按钮开启",
-    );
-    await page.mouse.up();
-    await page.keyboard.press("Escape");
   });
 
-  test("denied permission and keyboard/mouse hold guide to the menu without recording", async ({
-    page,
-  }) => {
-    const trigger = await openDictation(page, {
-      markdown: "正文\n",
-      filename: "denied-entry.md",
+  test("canceling a pending authorization keeps the switch off", async ({ page }) => {
+    await openDictation(page, { markdown: "正文\n", filename: "cancel-enable.md" });
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.dispatchCommand("settings.open"));
+    await expect(page.locator('[data-testid="dictation-settings-section"]')).toBeVisible({
+      timeout: 10_000,
     });
-    await page.evaluate(() =>
-      window.__MD_EDITOR_E2E__!.dictation.setPrepareStatus("microphoneDenied"),
-    );
-    await trigger.click();
-    const popover = page.locator('[data-testid="dictation-popover"]');
-    await expect(popover).toBeVisible();
-    await page.locator('[data-testid="dictation-allow"]').click();
-    await expect(page.locator('[data-testid="dictation-permission-status"]')).toContainText(
-      "麦克风权限已被拒绝",
-    );
-    await expect(page.locator('[data-testid="dictation-retry"]')).toBeVisible();
-    await expect(page.locator('[data-testid="dictation-enabled-toggle"]')).toHaveAttribute(
-      "aria-checked",
-      "false",
-    );
-    expect(
-      await page.evaluate(
-        () =>
-          JSON.parse(localStorage.getItem("inkpoint-dictation-preferences") ?? "{}")
-            .bodyLongPressEnabled ?? false,
-      ),
-    ).toBe(false);
-    const afterDenied = await getCalls(page);
-    expect(afterDenied.start).toHaveLength(0);
-    await page.keyboard.press("Escape");
-
-    // Space long hold with denied permission opens the menu instead of requesting.
-    await trigger.focus();
-    await page.keyboard.down("Space");
-    await page.waitForTimeout(600);
-    await page.keyboard.up("Space");
-    await expect(popover).toBeVisible();
-    expect((await getCalls(page)).start).toHaveLength(0);
-    expect((await getCalls(page)).prepare.filter((call) => call.requestAccess)).toHaveLength(1);
-    await page.keyboard.press("Escape");
-
-    // Mouse long hold likewise guides to the menu with no extra permission ask.
-    const box = (await trigger.boundingBox())!;
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-    await page.mouse.down();
-    await page.waitForTimeout(600);
-    await page.mouse.up();
-    await expect(popover).toBeVisible();
-    expect((await getCalls(page)).start).toHaveLength(0);
-    expect((await getCalls(page)).prepare.filter((call) => call.requestAccess)).toHaveLength(1);
-  });
-
-  test("unknown permission on mic/Space probes passively and never auto-starts after release", async ({
-    page,
-  }) => {
-    const initial = "南门在这里\n";
-    const trigger = await openDictation(page, {
-      markdown: initial,
-      filename: "probe-entry.md",
-    });
-    // Fresh page: no popover ever opened, permission status still unknown.
-    expect((await getCalls(page)).prepare).toHaveLength(0);
-    await page.evaluate(() => {
-      window.__MD_EDITOR_E2E__!.dictation.setPrepareStatus("ready");
-      window.__MD_EDITOR_E2E__!.dictation.setPrepareDelay(500);
-    });
-    await setSelection(page, 2, 2);
-    const box = (await trigger.boundingBox())!;
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-    await page.mouse.down();
-    // Threshold (~450ms) probes with requestAccess:false only.
-    await expect
-      .poll(async () => (await getCalls(page)).prepare.length, { timeout: 3_000 })
-      .toBe(1);
-    expect((await getCalls(page)).prepare[0]).toEqual({
-      locale: "zh-CN",
-      requestAccess: false,
-    });
-    // Release well before the 500ms probe resolves.
-    await page.mouse.up();
-    await page.waitForTimeout(700);
-    expect((await getCalls(page)).start).toHaveLength(0);
-    await expect(page.locator('[data-testid="dictation-popover"]')).toBeVisible();
-    await page.keyboard.press("Escape");
-
-    // A second hold now sees ready permission and records normally.
-    await setSelection(page, 0, 2);
-    const box2 = (await trigger.boundingBox())!;
-    await page.mouse.move(box2.x + box2.width / 2, box2.y + box2.height / 2);
-    await page.mouse.down();
-    await expect.poll(async () => (await getCalls(page)).start.length, { timeout: 4_000 }).toBe(1);
-    const sessionId = (await page.evaluate(() =>
-      window.__MD_EDITOR_E2E__!.dictation.getLastSessionId(),
-    ))!;
-    await emit(page, sessionId, { type: "listening" });
-    await page.mouse.up();
-    await emit(page, sessionId, { type: "final", text: "北门" });
-    await expect.poll(() => readMarkdown(page)).toBe("北门在这里\n");
-  });
-
-  test("separates body switch state from permission state after revocation", async ({ page }) => {
-    const trigger = await openDictation(page, {
-      markdown: "正文\n",
-      filename: "revoke.md",
-    });
-    await enableDictation(page, trigger);
-    await page.evaluate(() => window.__MD_EDITOR_E2E__!.dictation.setPrepareStatus("speechDenied"));
-    await trigger.click();
-    const popover = page.locator('[data-testid="dictation-popover"]');
-    await expect(popover).toBeVisible();
-    // Reopen performs a passive check and reports the revoked permission.
-    await expect(page.locator('[data-testid="dictation-permission-status"]')).toContainText(
-      "语音识别权限已被拒绝",
-    );
-    await expect(page.locator('[data-testid="dictation-enabled-toggle"]')).toHaveAttribute(
-      "aria-checked",
-      "true",
-    );
-    expect(
-      await page.evaluate(() =>
-        JSON.parse(localStorage.getItem("inkpoint-dictation-preferences") ?? "{}"),
-      ),
-    ).toMatchObject({ bodyLongPressEnabled: true });
-    await expect(page.locator('[data-testid="dictation-retry"]')).toBeVisible();
-  });
-
-  test("canceling a pending enable request restores the actionable Allow entry", async ({
-    page,
-  }) => {
-    const trigger = await openDictation(page, {
-      markdown: "正文\n",
-      filename: "cancel-enable.md",
-    });
-    await page.evaluate(() =>
-      window.__MD_EDITOR_E2E__!.dictation.setPrepareStatus("permissionRequired"),
-    );
-    await trigger.click();
-    const popover = page.locator('[data-testid="dictation-popover"]');
-    await expect(popover).toBeVisible();
-    await expect(page.locator('[data-testid="dictation-allow"]')).toBeVisible();
     await installPausedTestClock(page);
     await page.evaluate(() => {
       window.__MD_EDITOR_E2E__!.dictation.setPrepareStatus("ready");
@@ -729,35 +452,120 @@ test.describe("independent mic entry and permission flow", () => {
     });
     const toggle = page.locator('[data-testid="dictation-enabled-toggle"]');
     await toggle.click();
-    await expect(toggle).toHaveAttribute("aria-checked", "true");
-    // Clicking the pending switch cancels the in-flight enable request while
-    // the delayed fake preparation is still frozen on the test clock.
+    // 授权在途：视觉上开启，但草稿仍是关闭的。
+    await expect(toggle).toBeChecked();
     await toggle.click();
-    await expect(toggle).toHaveAttribute("aria-checked", "false");
-    await expect(page.locator('[data-testid="dictation-allow"]')).toBeVisible();
-    await expect(page.locator('[data-testid="dictation-permission-status"]')).toContainText(
-      "开启时需允许使用麦克风和语音识别",
-    );
+    await expect(toggle).not.toBeChecked();
     const requestAccessCalls = (await getCalls(page)).prepare.filter((call) => call.requestAccess);
     expect(requestAccessCalls).toHaveLength(1);
-    await page.clock.runFor(499);
-    await expect(toggle).toHaveAttribute("aria-checked", "false");
-    await page.clock.runFor(1);
+    await page.clock.runFor(600);
     await page.evaluate(() => Promise.resolve());
-    // The late grant must not enable the switch, start recording or drop Allow.
-    await expect(toggle).toHaveAttribute("aria-checked", "false");
-    await expect(page.locator('[data-testid="dictation-allow"]')).toBeVisible();
+    // 迟到的授权不得把开关重新打开，也不得写配置。
+    await expect(toggle).not.toBeChecked();
+    expect(await readDictationSettings(page)).toBeNull();
     expect((await getCalls(page)).start).toHaveLength(0);
-    expect(
-      await page.evaluate(
-        () =>
-          JSON.parse(localStorage.getItem("inkpoint-dictation-preferences") ?? "{}")
-            .bodyLongPressEnabled ?? false,
-      ),
-    ).toBe(false);
-    await expect(page.locator('[data-testid="dictation-allow"]')).toBeVisible();
     await page.evaluate(() => window.__MD_EDITOR_E2E__!.dictation.setPrepareDelay(0));
     await page.clock.resume();
+  });
+});
+
+test.describe("title-bar dictation activity indicator", () => {
+  test("appears only while recording and disappears immediately afterwards", async ({ page }) => {
+    const initial = "南门在这里\n";
+    await openDictation(page, { markdown: initial, filename: "activity.md" });
+    await enableDictationViaSettings(page);
+    // 已开启但空闲：顶栏依然没有麦克风图标。
+    await expect(activityIndicator(page)).toHaveCount(0);
+
+    await setSelection(page, 2);
+    const point = await caretPoint(page);
+    await page.mouse.move(point.x, point.y);
+    await page.mouse.down();
+    await expect.poll(async () => (await getCalls(page)).start.length, { timeout: 4_000 }).toBe(1);
+    const sessionId = (await page.evaluate(() =>
+      window.__MD_EDITOR_E2E__!.dictation.getLastSessionId(),
+    ))!;
+    // 录音期间出现，且是纯状态图标（不是按钮、不开弹窗）。
+    const indicator = activityIndicator(page);
+    await expect(indicator).toBeVisible();
+    await expect(indicator).toHaveAttribute("data-recording", "true");
+    await expect(indicator).toHaveAttribute("role", "status");
+    await expect(indicator).toHaveAttribute("aria-label", "语音输入进行中");
+    await expect(indicator).toHaveAttribute("title", "语音输入进行中");
+    await expect(indicator.locator("button")).toHaveCount(0);
+    await expect(indicator.locator("svg")).toHaveCount(1);
+    await expect(page.locator('[data-testid="dictation-trigger"]')).toHaveCount(0);
+
+    await emit(page, sessionId, { type: "listening" });
+    await expect(indicator).toBeVisible();
+    await page.mouse.up();
+    await emit(page, sessionId, { type: "final", text: "北门" });
+    await expect.poll(() => readMarkdown(page)).toBe("南门北门在这里\n");
+    // 松手完成 ⇒ 立刻消失。
+    await expect(activityIndicator(page)).toHaveCount(0);
+  });
+
+  test("disappears immediately on Esc cancel", async ({ page }) => {
+    await openDictation(page, { markdown: "hello world\n", filename: "activity-esc.md" });
+    await enableDictationViaSettings(page);
+    await setSelection(page, 5);
+    const point = await caretPoint(page);
+    await page.mouse.move(point.x, point.y);
+    await page.mouse.down();
+    await expect.poll(async () => (await getCalls(page)).start.length, { timeout: 4_000 }).toBe(1);
+    const sessionId = (await page.evaluate(() =>
+      window.__MD_EDITOR_E2E__!.dictation.getLastSessionId(),
+    ))!;
+    await emit(page, sessionId, { type: "listening" });
+    await expect(activityIndicator(page)).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(activityIndicator(page)).toHaveCount(0);
+    expect((await getCalls(page)).stop.at(-1)).toEqual({ sessionId, cancel: true });
+    await page.mouse.up();
+    expect(await readMarkdown(page)).toBe("hello world\n");
+  });
+
+  test("offers Open Settings on a permission error and lands on the dictation card", async ({
+    page,
+  }) => {
+    await openDictation(page, { markdown: "正文\n", filename: "revoked.md" });
+    await enableDictationViaSettings(page);
+    // 运行期权限失效：用户在 macOS 系统设置里撤销了麦克风。此时桥会在 start 时拒绝，
+    // 控制器把精确错误码写回权限状态，浮条随即给出原因。
+    await page.evaluate(() => {
+      // 系统权限被撤销后，原生侧对 start 与 prepare 都会给出同一个精确错误码。
+      window.__MD_EDITOR_E2E__!.dictation.setStartReject("microphoneDenied");
+      window.__MD_EDITOR_E2E__!.dictation.setPrepareStatus("microphoneDenied");
+    });
+    await setSelection(page, 1);
+    const point = await caretPoint(page);
+    await page.mouse.move(point.x, point.y);
+    await page.mouse.down();
+    const preview = page.locator('[data-testid="dictation-preview"]');
+    await expect(preview).toHaveAttribute("data-phase", "error", { timeout: 4_000 });
+    await expect(preview).toContainText("麦克风");
+    await page.mouse.up();
+
+    // 错误态是唯一可点的浮条：出现「打开设置」。
+    const openSettings = page.locator('[data-testid="dictation-open-settings"]');
+    await expect(openSettings).toBeVisible();
+    await expect(openSettings).toHaveText("打开设置");
+    await openSettings.click();
+    // 浮条立刻消失，并跳到「设置 → 编辑器」的语音输入卡片。
+    await expect(preview).toHaveCount(0);
+    const section = page.locator('[data-testid="dictation-settings-section"]');
+    await expect(section).toBeVisible({ timeout: 10_000 });
+    await expect(section).toBeInViewport();
+    await expect(page.getByRole("tab", { name: "编辑器", exact: true })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    // 已开启但权限被撤销：开关仍是开启态，并给出原因 + 重试。
+    await expect(page.locator('[data-testid="dictation-enabled-toggle"]')).toBeChecked();
+    await expect(page.locator('[data-testid="dictation-retry"]')).toBeVisible();
+    await expect(page.locator('[data-testid="dictation-permission-status"]')).toContainText(
+      "麦克风",
+    );
   });
 });
 
@@ -766,8 +574,8 @@ test.describe("body hold-to-talk editor integration", () => {
     page,
   }) => {
     const initial = "# 标题\n\n今天天气很好\n\nSecond paragraph.\n";
-    const trigger = await openDictation(page, { markdown: initial, filename: "wysiwyg.md" });
-    await enableDictation(page, trigger);
+    await openDictation(page, { markdown: initial, filename: "wysiwyg.md" });
+    await enableDictationViaSettings(page);
     await page.evaluate(() => window.__MD_EDITOR_E2E__!.dictation.reset());
     const before = await getRendererCounts(page);
     const insertion = initial.indexOf("今天天气很好") + "今天天气很好".length;
@@ -840,28 +648,23 @@ test.describe("body hold-to-talk editor integration", () => {
     await expect.poll(() => readMarkdown(page)).toBe(initial);
   });
 
-  test("first normal body hold after closing the popover works without an extra click", async ({
+  test("the very first body press after enabling starts without an extra click", async ({
     page,
   }) => {
     const initial = "南门在这里\n";
-    const trigger = await openDictation(page, { markdown: initial, filename: "first-press.md" });
-    await setSelection(page, 2, 2);
-    const selectedPoint = await caretPoint(page);
-    await trigger.click();
-    await expect(page.locator('[data-testid="dictation-popover"]')).toBeVisible();
-    await page.locator('[data-testid="dictation-enabled-toggle"]').click();
-    await expect
-      .poll(async () => (await getCalls(page)).prepare.some((call) => call.requestAccess))
-      .toBe(true);
-    // Escape closes the menu and returns focus to the mic button (not the editor).
-    await page.keyboard.press("Escape");
-    await expect(page.locator('[data-testid="dictation-popover"]')).toHaveCount(0);
-    await expect
-      .poll(() => page.evaluate(() => document.activeElement?.getAttribute("data-testid")))
-      .toBe("dictation-trigger");
-    await page.waitForTimeout(760);
-    // No second click: the first body press must land the caret and start.
-    await page.mouse.move(selectedPoint.x, selectedPoint.y);
+    await openDictation(page, { markdown: initial, filename: "first-press.md" });
+    await enableDictationViaSettings(page);
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.dictation.reset());
+
+    // 设置保存后焦点回到编辑器：第一次正文按压必须同时落光标并开始听写。
+    await page.locator(".cm-content").click();
+    await page.waitForTimeout(120);
+    const point = await page.evaluate(() => {
+      const line = document.querySelector<HTMLElement>(".cm-line")!;
+      const rect = line.getBoundingClientRect();
+      return { x: rect.left + 12, y: rect.top + rect.height / 2 };
+    });
+    await page.mouse.move(point.x, point.y);
     await page.mouse.down();
     await expect.poll(async () => (await getCalls(page)).start.length, { timeout: 3_000 }).toBe(1);
     const sessionId = (await page.evaluate(() =>
@@ -882,12 +685,12 @@ test.describe("body hold-to-talk editor integration", () => {
 
   test("works in source mode for heading, code and inline list contexts", async ({ page }) => {
     const initial = "# 标题\n\n- 项目一\n\n```js\nconst x = 1;\n\n```\n";
-    const trigger = await openDictation(page, {
+    await openDictation(page, {
       markdown: initial,
       filename: "source.md",
       mode: "source",
     });
-    await enableDictation(page, trigger);
+    await enableDictationViaSettings(page);
     await page.evaluate(() => window.__MD_EDITOR_E2E__!.dictation.reset());
     expect((await readRenderer(page)).mode).toBe("source");
 
@@ -940,19 +743,26 @@ test.describe("body hold-to-talk editor integration", () => {
     await expect.poll(() => readMarkdown(page)).toBe(initial);
   });
 
-  test("button mouse hold replaces explicit selection, keeps cursor and suppresses click", async ({
-    page,
-  }) => {
+  test("body hold replaces an existing selection only after the threshold", async ({ page }) => {
     const initial = "alpha beta gamma\n";
-    const trigger = await openDictation(page, { markdown: initial, filename: "button.md" });
-    await enableDictation(page, trigger);
+    await openDictation(page, { markdown: initial, filename: "selection.md" });
+    await enableDictationViaSettings(page);
     await page.evaluate(() => window.__MD_EDITOR_E2E__!.dictation.reset());
+
+    // 已有选区时正文按压不启动（否则长按会吞掉用户的选区意图）。
     await setSelection(page, 6, 10);
-    const triggerBox = (await trigger.boundingBox())!;
-    await page.mouse.move(
-      triggerBox.x + triggerBox.width / 2,
-      triggerBox.y + triggerBox.height / 2,
-    );
+    const selectedPoint = await caretPoint(page);
+    await page.mouse.move(selectedPoint.x, selectedPoint.y);
+    await page.mouse.down();
+    await page.waitForTimeout(700);
+    await page.mouse.up();
+    expect((await getCalls(page)).start).toHaveLength(0);
+
+    // 折叠光标后正常长按：录音期间顶栏出现状态图标，写入后立即消失。
+    const end = initial.length - 1;
+    await setSelection(page, end);
+    const point = await caretPoint(page);
+    await page.mouse.move(point.x, point.y);
     await page.mouse.down();
     await expect.poll(async () => (await getCalls(page)).start.length, { timeout: 3_000 }).toBe(1);
     const sessionId = (await page.evaluate(() =>
@@ -962,101 +772,64 @@ test.describe("body hold-to-talk editor integration", () => {
     await emit(page, sessionId, { type: "level", level: 0.4 });
     await emit(page, sessionId, { type: "partial", text: "delta" });
     await expect(page.locator('[data-testid="dictation-preview"]')).toContainText("delta");
-    // Recording state is visible on the mic button and suppresses the tooltip.
-    await expect(trigger).toHaveAttribute("data-recording", "true");
-    const recordingStyle = await trigger.evaluate((element) => {
-      const style = getComputedStyle(element);
-      return { color: style.color, background: style.backgroundColor };
-    });
-    const themePrimary = await page.evaluate(() =>
-      getComputedStyle(document.documentElement).getPropertyValue("--theme-primary").trim(),
-    );
-    expect(recordingStyle.background).not.toBe("rgba(0, 0, 0, 0)");
-    expect(themePrimary.length).toBeGreaterThan(0);
-    await expect(page.locator('[data-testid="dictation-trigger-hint"]')).toHaveCount(0);
+    await expect(activityIndicator(page)).toBeVisible();
     await page.mouse.up();
     await expect
       .poll(async () => (await getCalls(page)).stop)
       .toEqual([{ sessionId, cancel: false }]);
     await emit(page, sessionId, { type: "final", text: "delta" });
-    await expect.poll(() => readMarkdown(page)).toBe("alpha delta gamma\n");
-    await expect(page.locator('[data-testid="dictation-popover"]')).toHaveCount(0);
-    await expect(trigger).not.toHaveAttribute("data-recording", "true");
+    await expect.poll(() => readMarkdown(page)).toBe("alpha beta gamma delta\n");
+    await expect(activityIndicator(page)).toHaveCount(0);
     const afterHold = await getRendererCounts(page);
-    expect(afterHold.selectionHead).toBe(11);
+    // 光标落在插入文本末尾（编辑器可能把行尾换行一并纳入，因此允许 +1）。
+    expect(afterHold.selectionHead).toBeGreaterThanOrEqual(end + "delta".length);
+    expect(afterHold.selectionHead).toBeLessThanOrEqual(end + "delta".length + 1);
     expect(afterHold.focused).toBe(true);
     await page.keyboard.press(UNDO_KEY);
     await expect.poll(() => readMarkdown(page)).toBe(initial);
-
-    // A click after the hold is no longer swallowed and opens the popover.
-    await trigger.click();
-    await expect(page.locator('[data-testid="dictation-popover"]')).toBeVisible();
-    await page.keyboard.press("Escape");
-
-    // Space long-press uses the original caret and does not open the popover.
-    await setSelection(page, initial.length - 1);
-    await trigger.focus();
-    await page.keyboard.down("Space");
-    await expect.poll(async () => (await getCalls(page)).start.length, { timeout: 3_000 }).toBe(2);
-    const spaceSession = (await page.evaluate(() =>
-      window.__MD_EDITOR_E2E__!.dictation.getLastSessionId(),
-    ))!;
-    await emit(page, spaceSession, { type: "listening" });
-    await page.keyboard.up("Space");
-    await emit(page, spaceSession, { type: "final", text: "end" });
-    await expect.poll(() => readMarkdown(page)).toBe("alpha beta gamma end\n");
-    await expect(page.locator('[data-testid="dictation-popover"]')).toHaveCount(0);
-
-    // Short Space opens the menu through the same accessible button path.
-    await trigger.focus();
-    await page.keyboard.press("Space");
-    await expect(page.locator('[data-testid="dictation-popover"]')).toBeVisible();
   });
 
-  test("shows the one-time body hint when long-press is disabled, then stays quiet", async ({
-    page,
-  }) => {
-    const trigger = await openDictation(page, { markdown: "正文\n", filename: "hint.md" });
+  test("Space and the removed title-bar button never trigger dictation", async ({ page }) => {
+    await openDictation(page, { markdown: "正文\n", filename: "no-shortcuts.md" });
+    await enableDictationViaSettings(page);
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.dictation.reset());
+    await setSelection(page, 1);
+
+    // 顶栏已经没有常驻按钮，Space 也不该触发听写（它只是普通输入）。
+    await expect(page.locator('[data-testid="dictation-trigger"]')).toHaveCount(0);
+    await page.keyboard.down("Space");
+    await page.waitForTimeout(700);
+    await page.keyboard.up("Space");
+    expect((await getCalls(page)).start).toHaveLength(0);
+    // 空格真的被当成文本输入了。
+    await expect.poll(() => readMarkdown(page)).toBe("正 文\n");
+  });
+
+  test("does not intercept body presses while dictation is off", async ({ page }) => {
+    await openDictation(page, { markdown: "正文\n", filename: "off-no-hint.md" });
     await setSelection(page, 1);
     const point = await caretPoint(page);
     await page.mouse.move(point.x, point.y);
     await page.mouse.down();
-    await expect
-      .poll(() => page.locator('[data-testid="dictation-preview"]').getAttribute("data-phase"))
-      .toBe("hint");
-    await expect(page.locator('[data-testid="dictation-preview"]')).toContainText(
-      "长按正文听写未开启 · 点击顶栏麦克风按钮开启",
-    );
+    await page.waitForTimeout(700);
+    // 未开启：没有提示浮条、没有权限探测、没有会话。
+    await expect(page.locator('[data-testid="dictation-preview"]')).toHaveCount(0);
+    expect((await getCalls(page)).prepare).toHaveLength(0);
     expect((await getCalls(page)).start).toHaveLength(0);
     await page.mouse.up();
-    await page.keyboard.press("Escape");
-    await expect(page.locator('[data-testid="dictation-preview"]')).toHaveCount(0);
-    expect(
-      await page.evaluate(() =>
-        JSON.parse(localStorage.getItem("inkpoint-dictation-preferences") ?? "{}"),
-      ),
-    ).toMatchObject({ hintDismissed: true });
-
-    await setSelection(page, 1);
-    const point2 = await caretPoint(page);
-    await page.mouse.move(point2.x, point2.y);
-    await page.mouse.down();
-    await page.waitForTimeout(650);
-    await expect(page.locator('[data-testid="dictation-preview"]')).toHaveCount(0);
-    expect((await getCalls(page)).start).toHaveLength(0);
-    await page.mouse.up();
-    expect(trigger).toBeTruthy();
+    // 设置里也没有被写入任何听写偏好。
+    expect(await readDictationSettings(page)).toBeNull();
   });
 
   test("converts punctuation inside list items but leaves real code raw", async ({ page }) => {
     const initial = "- \n\n```text\n\n```\n";
     const phrase = "说好了,明天一起出发?";
-    const trigger = await openDictation(page, {
+    await openDictation(page, {
       markdown: initial,
       filename: "punctuation-context.md",
       mode: "source",
     });
-    await enableDictation(page, trigger);
+    await enableDictationViaSettings(page);
     await page.evaluate(() => window.__MD_EDITOR_E2E__!.dictation.reset());
 
     const listPosition = 2;
@@ -1104,8 +877,8 @@ test.describe("body hold-to-talk editor integration", () => {
 test.describe("dictation interruption and race safety", () => {
   test("Esc cancels preparing and finalizing states and discards late finals", async ({ page }) => {
     const initial = "hello world\n";
-    const trigger = await openDictation(page, { markdown: initial, filename: "esc.md" });
-    await enableDictation(page, trigger);
+    await openDictation(page, { markdown: initial, filename: "esc.md" });
+    await enableDictationViaSettings(page);
     await page.evaluate(() => window.__MD_EDITOR_E2E__!.dictation.reset());
 
     await setSelection(page, 5);
@@ -1161,8 +934,8 @@ test.describe("dictation interruption and race safety", () => {
     page,
   }) => {
     const initial = "hello world\n";
-    const trigger = await openDictation(page, { markdown: initial, filename: "interrupt.md" });
-    await enableDictation(page, trigger);
+    await openDictation(page, { markdown: initial, filename: "interrupt.md" });
+    await enableDictationViaSettings(page);
     await page.evaluate(() => window.__MD_EDITOR_E2E__!.dictation.reset());
     let startCount = 0;
 
@@ -1263,8 +1036,8 @@ test.describe("dictation interruption and race safety", () => {
   }) => {
     const initial =
       "Selectable text here.\n\n[link label](https://example.com)\n\n| col | note |\n| --- | --- |\n| cell | value |\n";
-    const trigger = await openDictation(page, { markdown: initial, filename: "bypass.md" });
-    await enableDictation(page, trigger);
+    await openDictation(page, { markdown: initial, filename: "bypass.md" });
+    await enableDictationViaSettings(page);
     await page.evaluate(() => window.__MD_EDITOR_E2E__!.dictation.reset());
 
     // Short body click.
@@ -1355,12 +1128,12 @@ test.describe("dictation interruption and race safety", () => {
   }) => {
     const initial =
       Array.from({ length: 60 }, (_, index) => `Line ${index + 1} content`).join("\n") + "\n";
-    const trigger = await openDictation(page, {
+    await openDictation(page, {
       markdown: initial,
       filename: "avoid.md",
       viewport: { width: 1100, height: 640 },
     });
-    await enableDictation(page, trigger);
+    await enableDictationViaSettings(page);
     await page.evaluate(() => window.__MD_EDITOR_E2E__!.dictation.reset());
     const lastLineStart = initial.lastIndexOf("Line 60");
     const position = lastLineStart + "Line 60 content".length;
@@ -1419,13 +1192,13 @@ test.describe("dictation interruption and race safety", () => {
   }, testInfo) => {
     const initial =
       Array.from({ length: 40 }, (_, index) => `第 ${index + 1} 行正文`).join("\n") + "\n";
-    const trigger = await openDictation(page, {
+    await openDictation(page, {
       markdown: initial,
       filename: "long-preview.md",
       viewport: { width: 760, height: 520 },
       theme: "dark",
     });
-    await enableDictation(page, trigger);
+    await enableDictationViaSettings(page);
     await page.evaluate(() => window.__MD_EDITOR_E2E__!.dictation.reset());
     const lastLine = "第 40 行正文";
     const position = initial.lastIndexOf(lastLine) + lastLine.length;
@@ -1498,8 +1271,8 @@ test.describe("dictation interruption and race safety", () => {
     page,
   }) => {
     const initial = "hello world\n";
-    const trigger = await openDictation(page, { markdown: initial, filename: "dialog.md" });
-    await enableDictation(page, trigger);
+    await openDictation(page, { markdown: initial, filename: "dialog.md" });
+    await enableDictationViaSettings(page);
     await page.evaluate(() => window.__MD_EDITOR_E2E__!.dictation.reset());
     await page.evaluate(() => {
       const hidden = document.createElement("div");
@@ -1595,12 +1368,12 @@ test.describe("dictation layout and visual verification", () => {
   ];
 
   for (const combo of combinations) {
-    test(`renders popover and preview in ${combo.theme} at ${combo.width}x${combo.height}`, async ({
+    test(`keeps the title bar and preview inside ${combo.theme} ${combo.width}x${combo.height}`, async ({
       page,
     }, testInfo) => {
       const initial =
         "Long enough paragraph for dictation preview layout checks.\n\nSecond line here.\n";
-      const trigger = await openDictation(page, {
+      await openDictation(page, {
         markdown: initial,
         filename: "macos_trackpad_dictation_long_filename.md",
         theme: combo.theme,
@@ -1618,42 +1391,46 @@ test.describe("dictation layout and visual verification", () => {
       );
       expect(themeBg).toBe(combo.theme === "light" ? "#faf8f4" : "#191715");
 
-      const layout = await page.evaluate(() => {
-        const micButton = document.querySelector<HTMLElement>('[data-testid="dictation-trigger"]')!;
+      // 空闲态：顶栏没有麦克风按钮，也没有动态状态图标，零溢出。
+      const idle = await page.evaluate(() => {
         const actions = document.querySelector<HTMLElement>('[data-testid="title-bar-actions"]')!;
         const fileName = document.querySelector<HTMLElement>(
           '[data-testid="title-bar-file-name"]',
         )!;
-        const update = document.querySelector<HTMLElement>(
-          '[data-testid="title-bar-update-action"]',
-        );
         return {
-          trigger: micButton.getBoundingClientRect().toJSON(),
+          mic: document.querySelector('[data-testid="dictation-trigger"]') !== null,
+          activity: document.querySelector('[data-testid="title-bar-dictation-activity"]') !== null,
           actions: actions.getBoundingClientRect().toJSON(),
           fileName: fileName.getBoundingClientRect().toJSON(),
-          update: update ? update.getBoundingClientRect().toJSON() : null,
           scrollWidth: document.documentElement.scrollWidth,
           clientWidth: document.documentElement.clientWidth,
           innerWidth: window.innerWidth,
         };
       });
-      expect(layout.trigger.width).toBe(28);
-      expect(layout.actions.right).toBeLessThanOrEqual(combo.width);
-      expect(layout.fileName.right).toBeLessThanOrEqual(layout.actions.left + 1);
-      expect(layout.scrollWidth).toBeLessThanOrEqual(layout.clientWidth);
-      expect(layout.innerWidth).toBe(combo.width);
+      expect(idle.mic).toBe(false);
+      expect(idle.activity).toBe(false);
+      expect(idle.actions.right).toBeLessThanOrEqual(combo.width);
+      expect(idle.fileName.right).toBeLessThanOrEqual(idle.actions.left + 1);
+      expect(idle.scrollWidth).toBeLessThanOrEqual(idle.clientWidth);
+      expect(idle.innerWidth).toBe(combo.width);
 
-      await trigger.click();
-      const popover = page.locator('[data-testid="dictation-popover"]');
-      await expect(popover).toBeVisible();
-      const popoverBox = (await popover.boundingBox())!;
-      expect(popoverBox.x).toBeGreaterThanOrEqual(0);
-      expect(popoverBox.x + popoverBox.width).toBeLessThanOrEqual(combo.width + 1);
-      expect(popoverBox.y + popoverBox.height).toBeLessThanOrEqual(combo.height + 1);
-      await screenshot(page, testInfo, `${combo.theme}-${combo.width}x${combo.height}-popover`);
+      // 设置卡片在窄窗下也不横向溢出。
+      await page.evaluate(() => window.__MD_EDITOR_E2E__!.dispatchCommand("settings.open"));
+      const section = page.locator('[data-testid="dictation-settings-section"]');
+      await expect(section).toBeVisible({ timeout: 10_000 });
+      // 窄窗下语音输入卡片在编辑器标签页底部，需要滚动才进入视口：先滚到它再断言。
+      await section.scrollIntoViewIfNeeded();
+      await expect(section).toBeInViewport();
+      const sectionOverflow = await page.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        clientWidth: document.documentElement.clientWidth,
+      }));
+      expect(sectionOverflow.scrollWidth).toBeLessThanOrEqual(sectionOverflow.clientWidth);
+      await screenshot(page, testInfo, `${combo.theme}-${combo.width}x${combo.height}-settings`);
+      await page.getByRole("button", { name: "取消", exact: true }).click();
+      await expect(section).toHaveCount(0, { timeout: 10_000 });
 
-      await page.keyboard.press("Escape");
-      await enableDictation(page, trigger);
+      await enableDictationViaSettings(page);
       await setSelection(page, 10);
       const point = await caretPoint(page);
       await page.mouse.move(point.x, point.y);
@@ -1675,9 +1452,40 @@ test.describe("dictation layout and visual verification", () => {
       expect(previewBox.x + previewBox.width).toBeLessThanOrEqual(hostBox.x + hostBox.width + 1);
       expect(previewBox.y + previewBox.height).toBeLessThanOrEqual(hostBox.y + hostBox.height + 1);
       expect(previewBox.width).toBeLessThanOrEqual(520 + 1);
+      // 录音中：动态状态图标出现，但仍是 28px 见方、不挤压文件名。
+      const indicator = activityIndicator(page);
+      await expect(indicator).toBeVisible();
+      const recording = await page.evaluate(() => {
+        const element = document.querySelector<HTMLElement>(
+          '[data-testid="title-bar-dictation-activity"]',
+        )!;
+        const actions = document.querySelector<HTMLElement>('[data-testid="title-bar-actions"]')!;
+        const fileName = document.querySelector<HTMLElement>(
+          '[data-testid="title-bar-file-name"]',
+        )!;
+        return {
+          // `offset*` 忽略 transform：呼吸动画会让 getBoundingClientRect 随缩放变化，
+          // 但布局轨道必须稳定在 size-7 = 28px，不能因为动画挤压文件名。
+          layoutWidth: element.offsetWidth,
+          layoutHeight: element.offsetHeight,
+          actions: actions.getBoundingClientRect().toJSON(),
+          fileName: fileName.getBoundingClientRect().toJSON(),
+          color: getComputedStyle(element).color,
+        };
+      });
+      expect(recording.layoutWidth).toBe(28);
+      expect(recording.layoutHeight).toBe(28);
+      expect(recording.actions.right).toBeLessThanOrEqual(combo.width);
+      expect(recording.fileName.right).toBeLessThanOrEqual(recording.actions.left + 1);
+      // 朱砂色与呼吸动画（减弱动效时静态）。
+      const primary = await page.evaluate(() =>
+        getComputedStyle(document.documentElement).getPropertyValue("--theme-primary").trim(),
+      );
+      expect(primary.length).toBeGreaterThan(0);
       await screenshot(page, testInfo, `${combo.theme}-${combo.width}x${combo.height}-listening`);
       await page.keyboard.press("Escape");
       await page.mouse.up();
+      await expect(indicator).toHaveCount(0);
       expect(await readMarkdown(page)).toBe(initial);
     });
   }

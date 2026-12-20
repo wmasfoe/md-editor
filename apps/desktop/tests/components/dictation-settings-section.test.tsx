@@ -1,0 +1,321 @@
+// @vitest-environment jsdom
+/**
+ * @file dictation-settings-section.test.tsx
+ * @description 「设置 → 编辑器 → 语音输入」卡片的行为契约。
+ *
+ * 三条不能退让的规则，逐条钉住：
+ * 1. **授权成功才开启**：点开关先发起 `requestAccess: true` 的探测，只有 `ready`
+ *    才把草稿置为 `enabled: true`；被拒 / 不支持 / 不可用一律保持关闭并给出原因 + 重试。
+ * 2. **授权在途不写配置**：`enablePending` 期间开关显示为开启，但草稿仍是 `false`，
+ *    因此用户此时点保存不会把一个未授权的开关写进设置。
+ * 3. **关掉就取消**：在途授权被取消后，迟到的 `ready` 不得再把开关打开。
+ */
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AppDictationSettings } from "../../src/app/settings/app-settings";
+
+const prepare = vi.hoisted(() => vi.fn());
+const loadBridge = vi.hoisted(() =>
+  vi.fn(async () => ({ prepare, start: vi.fn(), stop: vi.fn() })),
+);
+
+vi.mock("../../src/dictation/platform", () => ({
+  loadDictationBridge: loadBridge,
+  isDictationPlatformSupported: () => true,
+}));
+vi.mock("../../src/desktop/settings-window", () => ({
+  listenToSettingsWindowShown: () => () => {},
+}));
+
+import { DictationSettingsSection } from "../../src/components/settings/DictationSettingsSection";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+let root: Root;
+let container: HTMLDivElement;
+
+function render(settings: AppDictationSettings, onChange: (next: AppDictationSettings) => void) {
+  act(() => {
+    root.render(<DictationSettingsSection settings={settings} onChange={onChange} />);
+  });
+}
+
+const query = (selector: string) => container.querySelector<HTMLElement>(selector);
+const toggle = () => query('[data-testid="dictation-enabled-toggle"]') as HTMLInputElement;
+const statusText = () => query('[data-testid="dictation-permission-status"]')?.textContent ?? "";
+
+/** 让挂载后的异步桥加载与首次被动探测落地。 */
+async function settle() {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+beforeEach(() => {
+  prepare.mockReset();
+  prepare.mockImplementation(async () => "ready");
+  loadBridge.mockClear();
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  vi.clearAllTimers();
+});
+
+describe("DictationSettingsSection layout", () => {
+  it("renders the section anchored at #editor-dictation-section with a language picker", async () => {
+    render({ enabled: false, locale: null }, () => {});
+    await settle();
+    const section = query("#editor-dictation-section");
+    expect(section).not.toBeNull();
+    expect(section?.getAttribute("data-testid")).toBe("dictation-settings-section");
+    expect(section?.getAttribute("aria-labelledby")).toBe("editor-dictation-title");
+    expect(query("#editor-dictation-title")?.textContent).toBe("语音输入");
+    expect(query("#dictation-language")).not.toBeNull();
+    // 默认跟随界面语言（zh → zh-CN）。
+    expect((query("#dictation-language") as HTMLSelectElement).value).toBe("zh-CN");
+    expect(toggle().checked).toBe(false);
+  });
+});
+
+describe("enabling requires a granted permission", () => {
+  it("enables and shows the ready notice when authorization succeeds", async () => {
+    const changes: AppDictationSettings[] = [];
+    render({ enabled: false, locale: null }, (next) => changes.push(next));
+    await settle();
+
+    await act(async () => {
+      toggle().click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(prepare).toHaveBeenCalledWith(expect.objectContaining({ requestAccess: true }));
+    expect(changes.at(-1)).toEqual({ enabled: true, locale: null });
+    expect(statusText()).toContain("已就绪");
+    expect(statusText()).toContain("正文长按");
+  });
+
+  it("stays off and offers Retry when authorization is denied", async () => {
+    prepare.mockImplementation(async () => "microphoneDenied");
+    const changes: AppDictationSettings[] = [];
+    render({ enabled: false, locale: null }, (next) => changes.push(next));
+    await settle();
+
+    await act(async () => {
+      toggle().click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // 关键：草稿从未被置为开启。
+    expect(changes).toHaveLength(0);
+    expect(toggle().checked).toBe(false);
+    expect(query('[data-testid="dictation-permission-status"]')?.getAttribute("data-tone")).toBe(
+      "problem",
+    );
+    expect(statusText()).toContain("麦克风");
+    expect(query('[data-testid="dictation-retry"]')).not.toBeNull();
+
+    // 重试仍然走显式授权；这次成功后开启。
+    prepare.mockImplementation(async () => "ready");
+    await act(async () => {
+      query('[data-testid="dictation-retry"]')!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(prepare).toHaveBeenLastCalledWith(expect.objectContaining({ requestAccess: true }));
+    expect(statusText()).toContain("已就绪");
+    // 重试只更新权限，不改开关（开关由用户决定）。
+    expect(changes).toHaveLength(0);
+    expect(toggle().checked).toBe(false);
+  });
+
+  it("never persists an enable that is still waiting for authorization", async () => {
+    let resolvePrepare: ((status: string) => void) | null = null;
+    prepare.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvePrepare = resolve;
+        }),
+    );
+    const changes: AppDictationSettings[] = [];
+    const onChange = (next: AppDictationSettings) => {
+      changes.push(next);
+      render(next, onChange);
+    };
+    render({ enabled: false, locale: null }, onChange);
+    await settle();
+
+    act(() => toggle().click());
+    // 授权在途：视觉上是开启态，但草稿必须仍是关闭的（保存不得写入 enabled: true）。
+    expect(toggle().checked).toBe(true);
+    expect(changes).toHaveLength(0);
+
+    await act(async () => {
+      resolvePrepare!("ready");
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(changes.at(-1)).toEqual({ enabled: true, locale: null });
+    expect(toggle().checked).toBe(true);
+  });
+
+  it("cancels an in-flight authorization when switched off and ignores the late grant", async () => {
+    const resolvers: Array<(status: string) => void> = [];
+    prepare.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+    const changes: AppDictationSettings[] = [];
+    const onChange = (next: AppDictationSettings) => {
+      changes.push(next);
+      // 模拟真实受控父组件：变更立刻回流成新的 props。
+      render(next, onChange);
+    };
+    render({ enabled: true, locale: null }, onChange);
+    await settle();
+
+    // 已开启态下先关掉，再打开（授权在途），再关掉：迟到的授权不得重新打开。
+    act(() => toggle().click());
+    expect(changes.at(-1)).toEqual({ enabled: false, locale: null });
+    expect(toggle().checked).toBe(false);
+
+    prepare.mockClear();
+    resolvers.length = 0;
+    act(() => toggle().click());
+    expect(toggle().checked).toBe(true);
+    expect(resolvers).toHaveLength(1);
+    act(() => toggle().click());
+    expect(toggle().checked).toBe(false);
+
+    // 被取消的那次授权迟到返回 ready：绝不能把开关重新打开。
+    await act(async () => {
+      resolvers[0]!("ready");
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(changes.at(-1)).toEqual({ enabled: false, locale: null });
+    expect(toggle().checked).toBe(false);
+  });
+});
+
+describe("language changes", () => {
+  it("persists the explicit choice and passively rechecks the new language", async () => {
+    const changes: AppDictationSettings[] = [];
+    render({ enabled: false, locale: null }, (next) => changes.push(next));
+    await settle();
+    prepare.mockClear();
+
+    await act(async () => {
+      const select = query("#dictation-language") as HTMLSelectElement;
+      select.value = "en-US";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      await Promise.resolve();
+    });
+
+    expect(changes.at(-1)).toEqual({ enabled: false, locale: "en-US" });
+    expect(prepare).toHaveBeenCalledWith({ locale: "en-US", requestAccess: false });
+  });
+
+  it("re-requests authorization in the new language while an enable is pending", async () => {
+    const resolvers: Array<(status: string) => void> = [];
+    prepare.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+    const changes: AppDictationSettings[] = [];
+    const onChange = (next: AppDictationSettings) => {
+      changes.push(next);
+      render(next, onChange);
+    };
+    render({ enabled: false, locale: null }, onChange);
+    await settle();
+    // 丢弃挂载时的被动探测，只观察这次交互里的两次显式请求。
+    prepare.mockClear();
+    resolvers.length = 0;
+
+    act(() => toggle().click());
+    expect(prepare).toHaveBeenCalledWith({ locale: "zh-CN", requestAccess: true });
+
+    await act(async () => {
+      const select = query("#dictation-language") as HTMLSelectElement;
+      select.value = "en-US";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      await Promise.resolve();
+    });
+    expect(prepare).toHaveBeenLastCalledWith({ locale: "en-US", requestAccess: true });
+    // 旧语言的授权结果被丢弃，新语言的授权结果才生效。
+    await act(async () => {
+      resolvers[0]!("ready");
+      await Promise.resolve();
+    });
+    expect(changes.at(-1)).toEqual({ enabled: false, locale: "en-US" });
+    await act(async () => {
+      resolvers[1]!("ready");
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(changes.at(-1)).toEqual({ enabled: true, locale: "en-US" });
+  });
+});
+
+describe("passive permission state", () => {
+  it("explains what enabling will ask for before any explicit request", async () => {
+    prepare.mockImplementation(async () => "permissionRequired");
+    render({ enabled: false, locale: null }, () => {});
+    await settle();
+    expect(statusText()).toContain("开启时需允许");
+    expect(query('[data-testid="dictation-allow"]')).not.toBeNull();
+    expect(query('[data-testid="dictation-retry"]')).toBeNull();
+  });
+
+  it("shows the reason and Retry when an enabled configuration lost its permission", async () => {
+    // 用户已开启，但在 macOS 系统设置里撤销了麦克风权限：被动检查发现失效。
+    prepare.mockImplementation(async () => "microphoneDenied");
+    render({ enabled: true, locale: null }, () => {});
+    await settle();
+    expect(toggle().checked).toBe(true);
+    expect(statusText()).toContain("麦克风");
+    expect(query('[data-testid="dictation-permission-status"]')?.getAttribute("data-tone")).toBe(
+      "problem",
+    );
+    expect(query('[data-testid="dictation-retry"]')).not.toBeNull();
+  });
+
+  it("stays quiet when everything is ready", async () => {
+    prepare.mockImplementation(async () => "ready");
+    render({ enabled: true, locale: null }, () => {});
+    await settle();
+    // 常态就绪：没有多余状态行。
+    expect(query('[data-testid="dictation-permission-status"]')).toBeNull();
+    expect(query('[data-testid="dictation-retry"]')).toBeNull();
+    expect(query('[data-testid="dictation-allow"]')).toBeNull();
+  });
+
+  it("rechecks passively when the window regains focus", async () => {
+    prepare.mockImplementation(async () => "ready");
+    render({ enabled: true, locale: null }, () => {});
+    await settle();
+    prepare.mockClear();
+    prepare.mockImplementation(async () => "speechDenied");
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(prepare).toHaveBeenCalledWith({ locale: "zh-CN", requestAccess: false });
+    expect(query('[data-testid="dictation-retry"]')).not.toBeNull();
+  });
+});

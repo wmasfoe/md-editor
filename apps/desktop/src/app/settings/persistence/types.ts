@@ -4,6 +4,7 @@
 
 import type { AiSettings } from "@md-editor/ai";
 import type { LanguageSetting } from "@md-editor/i18n";
+import type { AppDictationSettings } from "../dictation/types.ts";
 import type { ErrorReportingSettings } from "../error-reporting/types.ts";
 import type { EditorDisplaySettings, PluginSettings } from "../editor/types.ts";
 import type { McpBridgeSettings } from "../mcp/types.ts";
@@ -35,4 +36,6 @@ export interface AppSettings {
   readonly errorReporting: ErrorReportingSettings;
   /** 本地 MCP 桥（外部客户端连接）opt-in 开关 */
   readonly mcpBridge: McpBridgeSettings;
+  /** macOS 语音输入（听写）opt-in 开关与语言 */
+  readonly dictation: AppDictationSettings;
 }

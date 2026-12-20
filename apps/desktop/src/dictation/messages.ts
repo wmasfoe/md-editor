@@ -1,64 +1,30 @@
 /**
- * @fileoverview Localized copy mapping for dictation states. Keeping literal
- * translation keys in one module preserves @md-editor/i18n key checking.
+ * @fileoverview 听写状态的本地化文案映射。
+ *
+ * 翻译键以字面量集中在这一个模块，`@md-editor/i18n` 的类型检查因此仍能覆盖到每一个键。
+ * 这里只负责「状态 → 文案」的映射，不持有任何权限判断逻辑。
  */
 import { t } from "@md-editor/i18n";
-import type {
-  DictationFailureCode,
-  DictationErrorCode,
-  DictationPermissionStatus,
-  DictationPhase,
-} from "./types.ts";
+import type { DictationFailureCode, DictationPermissionStatus, DictationPhase } from "./types.ts";
 
-export function dictationPermissionCopy(
-  status: DictationPermissionStatus,
-  errorCode: DictationErrorCode | null,
-  permissionRequested: boolean,
-): string {
-  // Before any explicit request, "denied / required" cannot have happened yet:
-  // only explain what enabling will ask for instead of prompting a retry.
-  if (!permissionRequested && status !== "unknown" && status !== "checking") {
-    return t("editor.dictation.permission.intro");
-  }
-  switch (status) {
-    case "unknown":
-      // Nothing has been requested yet: explain what enabling will ask for
-      // instead of showing a retry affordance the user cannot act on.
-      return t("editor.dictation.permission.intro");
-    case "checking":
-      return t("editor.dictation.permission.checking");
-    case "ready":
-      return t("editor.dictation.permission.readyNotice");
+/**
+ * 哪些错误应该给出「打开设置」入口。
+ *
+ * 只有「用户必须去系统设置或设置页改点什么」的问题才配得上这个按钮：
+ * 权限被拒、权限尚未授予、本机不支持、语音识别暂不可用。其余错误（超时、无语音、
+ * 输入法组词、文档已变化…）用户能在正文里自己解决，多给一个按钮只会误导。
+ */
+export function dictationErrorOpensSettings(code: DictationFailureCode | null): boolean {
+  switch (code) {
     case "permissionRequired":
-      return t("editor.dictation.permission.permissionRequired");
     case "microphoneDenied":
-      return t("editor.dictation.permission.microphoneDenied");
     case "speechDenied":
-      return t("editor.dictation.permission.speechDenied");
     case "unsupported":
-      return t("editor.dictation.permission.unsupported");
     case "unavailable":
-      return t("editor.dictation.permission.unavailable");
-    case "failed":
-      return errorCode === "failed" || errorCode === null
-        ? t("editor.dictation.permission.failed")
-        : failureCopy(errorCode);
+      return true;
+    default:
+      return false;
   }
-}
-
-export function dictationNeedsRetry(
-  status: DictationPermissionStatus,
-  permissionRequested: boolean,
-): boolean {
-  if (!permissionRequested) return false;
-  return (
-    status === "permissionRequired" ||
-    status === "microphoneDenied" ||
-    status === "speechDenied" ||
-    status === "unsupported" ||
-    status === "unavailable" ||
-    status === "failed"
-  );
 }
 
 export function failureCopy(code: DictationFailureCode | null): string {
@@ -96,14 +62,66 @@ export function failureCopy(code: DictationFailureCode | null): string {
   }
 }
 
+/**
+ * 设置页里的权限状态文案。
+ *
+ * `requestAccess` 决定「被拒/需要授权」是提示还是可操作的失败：没主动请求过之前
+ * 那些状态只是说明「开启时会要求什么」，不该配一个用户点了也没用的重试按钮。
+ */
+export function dictationPermissionCopy(
+  status: DictationPermissionStatus,
+  requested: boolean,
+): string {
+  if (!requested && status !== "unknown" && status !== "checking") {
+    return t("editor.dictation.permission.intro");
+  }
+  switch (status) {
+    case "unknown":
+      return t("editor.dictation.permission.intro");
+    case "checking":
+      return t("editor.dictation.permission.checking");
+    case "ready":
+      return t("editor.dictation.permission.readyNotice");
+    case "permissionRequired":
+      return t("editor.dictation.permission.permissionRequired");
+    case "microphoneDenied":
+      return t("editor.dictation.permission.microphoneDenied");
+    case "speechDenied":
+      return t("editor.dictation.permission.speechDenied");
+    case "unsupported":
+      return t("editor.dictation.permission.unsupported");
+    case "unavailable":
+      return t("editor.dictation.permission.unavailable");
+    case "failed":
+      return t("editor.dictation.permission.failed");
+    default:
+      // 未知状态（旧配置 / 未来新增）按「开启时会要求什么」解释，绝不假装已就绪。
+      return t("editor.dictation.permission.intro");
+  }
+}
+
+/** 主动请求过权限之后，这些状态才需要「重试」入口。 */
+export function dictationNeedsRetry(
+  status: DictationPermissionStatus,
+  requested: boolean,
+): boolean {
+  if (!requested) return false;
+  return (
+    status === "permissionRequired" ||
+    status === "microphoneDenied" ||
+    status === "speechDenied" ||
+    status === "unsupported" ||
+    status === "unavailable" ||
+    status === "failed"
+  );
+}
+
 export function previewStatusCopy(
   phase: DictationPhase,
   errorCode: DictationFailureCode | null,
   hasSpeech: boolean,
 ): string {
   switch (phase) {
-    case "hint":
-      return t("editor.dictation.status.hintHowToEnable");
     case "preparing":
       return t("editor.dictation.status.preparing");
     case "listening":
@@ -119,7 +137,6 @@ export function previewStatusCopy(
     case "error":
       return failureCopy(errorCode);
     case "success":
-      return "";
     case "idle":
       return "";
   }
