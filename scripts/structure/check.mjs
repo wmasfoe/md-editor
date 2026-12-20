@@ -181,6 +181,9 @@ export const WYSIWYG_DOMAIN_MEMBERS = {
     "hard-break-deletion-range.ts",
     "hard-break-clipboard.ts",
     "hard-break-protection.ts",
+    // 组合收尾回写：待定 `<br>` → 反斜杠硬换行（候选状态 + 纯写入计划）
+    "hard-break-composition-tag.ts",
+    "hard-break-tag-slash.ts",
   ],
   input: [
     "plain-text-input.ts",

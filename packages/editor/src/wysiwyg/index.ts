@@ -15,6 +15,7 @@ import { codeBlockLineNumberTheme } from "./editing/code-block-line-numbers.ts";
 import { wysiwygChangeProtection } from "./state/change-protection.ts";
 import { createMarkdownStructuredCommandExtensions } from "./editing/markdown-commands.ts";
 import { hardBreakEditingExtension } from "./editing/hard-break-commands.ts";
+import { compositionTagSlashExtension } from "./editing/hard-break-composition-tag.ts";
 import { hardBreakClipboardExtension } from "./editing/hard-break-clipboard.ts";
 import { createMarkdownFormattingKeymap } from "./editing/markdown-formatting.ts";
 import { smartPasteExtension } from "./input/smart-paste.ts";
@@ -96,6 +97,9 @@ export function createWysiwygProjectionExtensions(
     createRobustMouseSelectionExtension(),
     // Shift+Enter 硬换行 / 删空保护 / 本次会话待完成换行：排在普通 Enter 与默认键位之前。
     hardBreakEditingExtension,
+    // 输入法组合收尾：把本次会话的待定 `<br>` 补写成反斜杠硬换行。
+    // 必须排在 hardBreakEditingExtension 之后，才能读到它写入的会话条目。
+    compositionTagSlashExtension,
     hardBreakClipboardExtension,
     createMarkdownStructuredCommandExtensions(),
     options.formattingKeymapCompartment

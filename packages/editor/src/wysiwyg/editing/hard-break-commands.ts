@@ -29,6 +29,7 @@ import {
 import { isContainerHardBreakBoundary } from "./hard-break-continuation-boundary.ts";
 import * as safety from "./hard-break-safety.ts";
 import * as softUpgrade from "./hard-break-soft-upgrade.ts";
+import { planPendingTagSlash } from "./hard-break-tag-slash.ts";
 import * as typedMarker from "./hard-break-typed-marker.ts";
 import { shouldCheckBlockInvalidation } from "./hard-break-block-invalidation.ts";
 import {
@@ -75,7 +76,11 @@ export interface HardBreakSessionEntry {
 const EMPTY_SESSION: readonly HardBreakSessionEntry[] = Object.freeze([]);
 
 const setHardBreakSessionEffect = StateEffect.define<readonly HardBreakSessionEntry[]>();
-const addHardBreakSessionEntryEffect = StateEffect.define<HardBreakSessionEntry>();
+/**
+ * 追加一条会话记录。导出给组合收尾路径复用：输入法上屏后补做的标签回写
+ * 必须与键入路径写入同一种条目，否则后续键入/删除的校验会认不出这条硬换行。
+ */
+export const addHardBreakSessionEntryEffect = StateEffect.define<HardBreakSessionEntry>();
 
 /**
  * 本次会话由 Shift+Enter 创建的换行（`<br>` 与已转换的反斜杠换行）。
@@ -363,15 +368,12 @@ export function handleHardBreakInput(
   const tagEntry =
     from === to ? entries.find((entry) => entry.kind === "tag" && entry.to === from) : undefined;
   if (tagEntry) {
-    const prefix = tagEntry.continuationPrefix ?? continuationPrefixAt(state, tagEntry.from);
-    const markerText = tagEntry.markerText ?? "\\";
-    const slashText = `${markerText}\n${prefix}`;
-    const guard = tagEntry.guard ?? 0;
-    const spacesMarker = markerText.trim().length === 0;
-    const breakStart = tagEntry.from - (spacesMarker ? guard : 0);
-    const markerLength = markerText.length + 1 + (spacesMarker ? guard : 0);
-    const candidate = doc.sliceString(0, tagEntry.from) + slashText + text + doc.sliceString(to);
-    if (safety.hasSafeHardBreak(candidate, breakStart, prefix.length, markerLength)) {
+    // 与输入法组合收尾共用同一份 marker / 续行前缀 / 保护空格 / 语法安全判定：
+    // 两条入口只在「正文从哪来」上不同，写入形态必须逐字一致。
+    // 这里的 `text` 还没落到文档里，所以作为 `additionalInsert` 参与候选。
+    const plan = planPendingTagSlash(state, tagEntry, text);
+    if (plan) {
+      const { slashText, markerText } = plan;
       const insert = `${slashText}${text}`;
       const changeSpec: TextChange = { from: tagEntry.from, to: tagEntry.to, insert };
       const changes = state.changes(changeSpec);
