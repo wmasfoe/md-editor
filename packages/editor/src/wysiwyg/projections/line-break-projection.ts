@@ -16,6 +16,7 @@ import { StateField, type EditorState, type Extension, type Range } from "@codem
 import { Decoration, EditorView, type DecorationSet } from "@codemirror/view";
 import { isLineBreakHtmlTag } from "@md-editor/shared/internals";
 import { continuationPrefixComponentsAt } from "../../markdown/line-break-container-prefix.ts";
+import { guardStart } from "../../markdown/line-break-guard.ts";
 import { continuationPrefixForText } from "../../markdown/line-break-prefix.ts";
 import { matchLineBreakLedHtmlBlock } from "../../markdown/line-break-html-block.ts";
 import { hardBreakContinuationLengths } from "../../markdown/line-break-continuation.ts";
@@ -258,14 +259,15 @@ function planHardBreak(record: MarkdownRangeRecord, state: EditorState): LineBre
   }
   const line = state.doc.lineAt(from);
   const continuation = hardBreakContinuation(state, line.text, to);
+  const markerFrom = guardStart(state.doc, from, from);
   return {
-    from,
+    from: markerFrom,
     to: markerTo,
     widget: false,
     hiddenAfter: "stay",
-    atomicFrom: from,
+    atomicFrom: markerFrom,
     atomicTo: continuation.contentStart,
-    plain: { from, to: continuation.contentStart, text: "\n" },
+    plain: { from: markerFrom, to: continuation.contentStart, text: "\n" },
     ...(continuation.hiddenTo > continuation.hiddenFrom
       ? { continuation: { from: continuation.hiddenFrom, to: continuation.hiddenTo } }
       : {}),
@@ -493,6 +495,7 @@ function buildHtmlBreakPlan(
   if (!isLineBreakHtmlTag(raw)) {
     return null;
   }
+  const planFrom = guardStart(state.doc, from, from);
   const line = doc.lineAt(from);
   const atLineStart = isOnlyHiddenPrefix(index, doc, line.from, from);
   const atLineEnd = doc.sliceString(to, line.to).trim().length === 0;
@@ -508,11 +511,11 @@ function buildHtmlBreakPlan(
       if (!hasNextLine) {
         // 文档只有独占的 `<br>`：用挂件 + 零宽锚点，光标在标签后落到下一行。
         return {
-          from,
+          from: planFrom,
           to,
           widget: true,
           trailing: true,
-          atomicFrom: from,
+          atomicFrom: planFrom,
           atomicTo: to,
           recordId: record.id,
           role: HTML_BREAK_WIDGET_ROLE,
@@ -520,11 +523,11 @@ function buildHtmlBreakPlan(
       }
       // 文档开头的独占 `<br>`（Lezer 归为 HTMLBlock）：隐藏标签，后续物理换行仍是下一行。
       return {
-        from,
+        from: planFrom,
         to,
         widget: false,
         hiddenAfter: "next-row",
-        atomicFrom: from,
+        atomicFrom: planFrom,
         atomicTo: line.to + 1,
         recordId: record.id,
         role: HTML_BREAK_TAG_ROLE,
@@ -535,22 +538,22 @@ function buildHtmlBreakPlan(
       // 这里不能再吞掉它；保留当前标签自己的物理换行来提供第二次断行。
       if (!hasNextLine) {
         return {
-          from,
+          from: planFrom,
           to,
           widget: true,
           trailing: true,
-          atomicFrom: from,
+          atomicFrom: planFrom,
           atomicTo: to,
           recordId: record.id,
           role: HTML_BREAK_WIDGET_ROLE,
         };
       }
       return {
-        from,
+        from: planFrom,
         to,
         widget: false,
         hiddenAfter: "stay",
-        atomicFrom: from,
+        atomicFrom: planFrom,
         atomicTo: to,
         recordId: record.id,
         role: HTML_BREAK_TAG_ROLE,
@@ -572,10 +575,10 @@ function buildHtmlBreakPlan(
     if (previousLineClaimsNewline(index, state, line.from)) {
       // 上一行已经占用物理换行断行，行首 `<br>` 必须自己产出第二次断行。
       return {
-        from,
+        from: planFrom,
         to,
         widget: true,
-        atomicFrom: from,
+        atomicFrom: planFrom,
         atomicTo: to,
         recordId: record.id,
         role: HTML_BREAK_WIDGET_ROLE,
@@ -583,7 +586,7 @@ function buildHtmlBreakPlan(
     }
     // 行首 `<br>`：上一行的物理换行已经提供断行，只隐藏标签本身。
     return {
-      from,
+      from: planFrom,
       to,
       widget: false,
       hiddenAfter: "stay",
@@ -597,11 +600,11 @@ function buildHtmlBreakPlan(
     if (!hasNextLine) {
       // 文末行尾 `<br>`：没有物理换行可用，用挂件 + 零宽锚点撑出下一行。
       return {
-        from,
+        from: planFrom,
         to,
         widget: true,
         trailing: true,
-        atomicFrom: from,
+        atomicFrom: planFrom,
         atomicTo: to,
         recordId: record.id,
         role: HTML_BREAK_WIDGET_ROLE,
@@ -610,10 +613,10 @@ function buildHtmlBreakPlan(
     if (hasHardBreakAfterTagOnLine(index, state, to, line.to)) {
       // `<br>  \n`：`<br>` 与后随硬换行各是一次真实断行，标签必须继续产出断行。
       return {
-        from,
+        from: planFrom,
         to,
         widget: true,
-        atomicFrom: from,
+        atomicFrom: planFrom,
         atomicTo: to,
         recordId: record.id,
         role: HTML_BREAK_WIDGET_ROLE,
@@ -622,11 +625,11 @@ function buildHtmlBreakPlan(
     // 行尾 `<br>`：物理换行负责断行，只隐藏标签；标签后的光标落在下一行。
     const continuationEnd = structuralContinuationEnd(state, line.text, line.to + 1);
     return {
-      from,
+      from: planFrom,
       to,
       widget: false,
       hiddenAfter: "next-row",
-      atomicFrom: from,
+      atomicFrom: planFrom,
       atomicTo: continuationEnd,
       plain: { from, to: continuationEnd, text: "\n" },
       recordId: record.id,
@@ -638,11 +641,11 @@ function buildHtmlBreakPlan(
     // 紧随的物理换行负责断行，标签自身不产断行。装饰与纯文本都只覆盖标签本身
     // （闭合标记与物理换行都在范围之外，照常可编辑、照常计入纯文本）。
     return {
-      from,
+      from: planFrom,
       to,
       widget: false,
       hiddenAfter: "stay",
-      atomicFrom: from,
+      atomicFrom: planFrom,
       atomicTo: to,
       plain: { from, to, text: "" },
       recordId: record.id,
@@ -651,10 +654,10 @@ function buildHtmlBreakPlan(
   }
   // 行内 `<br>`：用受控 `<br>` 挂件提供视觉断行。
   return {
-    from,
+    from: planFrom,
     to,
     widget: true,
-    atomicFrom: from,
+    atomicFrom: planFrom,
     atomicTo: to,
     recordId: record.id,
     role: HTML_BREAK_WIDGET_ROLE,

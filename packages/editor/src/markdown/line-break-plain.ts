@@ -12,6 +12,7 @@
 import type { SyntaxNode } from "@lezer/common";
 import { parser as lezerMarkdownParser } from "@lezer/markdown";
 import { isLineBreakHtmlTag } from "@md-editor/shared/internals";
+import { guardSpaceBefore } from "./line-break-guard.ts";
 import { M1_MARKDOWN_EXTENSIONS } from "./extensions.ts";
 import { continuationPrefixForText } from "./line-break-prefix.ts";
 import { hardBreakContinuationLengths } from "./line-break-continuation.ts";
@@ -318,7 +319,9 @@ function buildPlainText(source: string, fragmentMode: boolean): string {
         const matched = fragmentMode
           ? matchedFragmentContinuationPrefixLength(source, node.to)
           : hardBreakPlainContinuationLength(source, lineStarts, node.from, node.to);
-        replacements.push({ from: node.from, to: node.to + matched, insert: "\n" });
+        // 防转义保护空格属于标记：纯文本从它开始吞掉，否则复制/粘贴校验会多一个空格。
+        const guardFrom = guardSpaceBefore(source, node.from)?.from ?? node.from;
+        replacements.push({ from: guardFrom, to: node.to + matched, insert: "\n" });
       }
       return;
     }
@@ -332,7 +335,10 @@ function buildPlainText(source: string, fragmentMode: boolean): string {
         }
         const plan = planTagReplacement(parseSource, lineStarts, node.from, node.to, context);
         if (plan) {
-          replacements.push(fragmentMode ? remapFragmentTagPlan(source, lineStarts, plan) : plan);
+          const remapped = fragmentMode ? remapFragmentTagPlan(source, lineStarts, plan) : plan;
+          // 防转义保护空格属于标记：把替换起点左移到它，纯文本才与投影一致。
+          const guardFrom = guardSpaceBefore(source, remapped.from)?.from ?? remapped.from;
+          replacements.push({ ...remapped, from: guardFrom });
         }
       }
       return;

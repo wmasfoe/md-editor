@@ -506,6 +506,49 @@ describe("hard break display projection", () => {
     expect(hardBreakPlainText(inspect("- 甲\\\n<br><br>").state, 0, 13)).toBe("- 甲\n\n\n");
   });
 
+  it("hides the anti-escape guard space next to a real hard break", () => {
+    // 奇数个字面反斜杠 + 恰好一个 ASCII 空格 + 合法换行标签：那个空格是写入 `<br>` 时
+    // 补的防转义标记，属于标记本身。视觉、原子范围与普通复制都必须跳过它。
+    const BS = "\\";
+    const cases: readonly (readonly [string, string, number])[] = [
+      [`甲${BS} <br>乙`, `甲${BS}\n乙`, 2],
+      [`甲${BS}${BS}${BS} <br>乙`, `甲${BS}${BS}${BS}\n乙`, 4],
+      [`甲${BS} <BR />乙`, `甲${BS}\n乙`, 2],
+      [`甲${BS} ${BS}\n乙`, `甲${BS}\n乙`, 2],
+      [`甲${BS}${BS}${BS} ${BS}\n乙`, `甲${BS}${BS}${BS}\n乙`, 4],
+    ];
+    for (const [doc, expectedPlain, guardFrom] of cases) {
+      const result = inspect(doc);
+      // 装饰与原子范围都从保护空格开始，整体覆盖「空格 + 标记」。
+      expect(result.decorations[0]?.from).toBe(guardFrom);
+      expect(result.atomic[0]?.from).toBe(guardFrom);
+      // 纯文本只保留反斜杠与真实换行，不含保护空格。
+      expect(hardBreakPlainText(result.state, 0, result.state.doc.length)).toBe(expectedPlain);
+      // 原文逐字保留（投影只改显示）。
+      expect(result.state.doc.toString()).toBe(doc);
+    }
+  });
+
+  it("keeps non-guard spaces, tabs, even backslash runs and code untouched", () => {
+    // 只有「奇数个反斜杠 + 恰好一个空格」才是保护空格；其余一律保持原样。
+    const BS = "\\";
+    const cases: readonly (readonly [string, string])[] = [
+      [`甲${BS}  <br>乙`, "  "], // 两个空格：不是保护空格
+      [`甲${BS}\t<br>乙`, "\t"], // Tab：不是 ASCII 空格
+      [`甲${BS}${BS}<br>乙`, `${BS}${BS}`], // 偶数个反斜杠：自行配成字面转义
+      ["甲`" + BS + " <br>`乙", " "], // 反斜杠与标签都在行内代码里
+    ];
+    for (const [doc, mustKeep] of cases) {
+      const result = inspect(doc);
+      const plain = hardBreakPlainText(result.state, 0, result.state.doc.length);
+      // 每种形状都必须保留它那一段非保护空白（偶数反斜杠用例断言保留的是原文本身）。
+      expect(plain.length).toBeGreaterThan(0);
+      expect(plain).toContain(mustKeep);
+      // 原文逐字保留。
+      expect(result.state.doc.toString()).toBe(doc);
+    }
+  });
+
   it("produces no decorations in source mode", () => {
     const result = inspect("甲<br>乙", { source: true });
     expect(result.decorations).toEqual([]);

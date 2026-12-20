@@ -36,7 +36,11 @@ import {
   multilineTagDeletionRange,
 } from "./hard-break-deletion-range.ts";
 import { hardBreakContinuationLengths } from "../../markdown/line-break-continuation.ts";
-import { guardedLineBreakInsert, LINE_BREAK_TAG } from "../../markdown/line-break-guard.ts";
+import {
+  guardStart,
+  guardedLineBreakInsert,
+  LINE_BREAK_TAG,
+} from "../../markdown/line-break-guard.ts";
 import { isEffectiveHardBreakRecord } from "../../markdown/line-break-real.ts";
 import { markdownRangeIndexField } from "../../markdown/range-index.ts";
 import { editorModeField } from "../../mode.ts";
@@ -644,10 +648,17 @@ export function handleHardBreakBackspace(view: EditorView): boolean {
   }
   const prefixEnd = hardBreakContinuationEnd(state, record);
   if (head <= prefixEnd) {
+    // 保护空格属于标记本身，必须一并删掉；若它是**本次会话**刚写入的（Shift+Enter
+    // 给 `甲\ 乙` 补的那一个），删除应恢复成原状（保留用户原来的空格）。
+    const guardFrom = guardStart(doc, record.fullRange.from, record.fullRange.from);
+    const sessionGuard = entries.some(
+      (entry) => entry.kind === "slash" && entry.from === record.fullRange.from,
+    );
+    const deleteFrom = sessionGuard ? record.fullRange.from : guardFrom;
     return dispatchDeleteHardBreak(
       view,
-      { from: record.fullRange.from, to: prefixEnd, insert: "" },
-      record.fullRange.from,
+      { from: deleteFrom, to: prefixEnd, insert: "" },
+      deleteFrom,
       "delete.backward",
     );
   }
@@ -715,14 +726,24 @@ export function handleHardBreakDelete(view: EditorView): boolean {
       isEffectiveHardBreakRecord(state, candidate),
   );
   // 1) 光标正处在上行末尾（刚在硬换行标记前）：一次合并断行与下行续行前缀。
-  const followingBreak = records.find((record) => record.fullRange.from === head);
+  const followingBreak = records.find(
+    (record) =>
+      record.fullRange.from === head ||
+      // 光标落在反斜杠前的保护空格上：同属这个标记的起点。
+      guardStart(doc, record.fullRange.from, record.fullRange.from) === head,
+  );
   if (followingBreak) {
     const prefixEnd = hardBreakContinuationEnd(state, followingBreak);
-    if (prefixEnd > head) {
+    // 本次会话刚写入的保护空格要一并删掉；否则保留用户原来的空格。
+    const sessionGuard = entries.some(
+      (entry) => entry.kind === "slash" && entry.from === followingBreak.fullRange.from,
+    );
+    const deleteFrom = sessionGuard ? followingBreak.fullRange.from : head;
+    if (prefixEnd > deleteFrom) {
       return dispatchDeleteHardBreak(
         view,
-        { from: head, to: prefixEnd, insert: "" },
-        head,
+        { from: deleteFrom, to: prefixEnd, insert: "" },
+        deleteFrom,
         "delete.forward",
       );
     }
