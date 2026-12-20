@@ -248,7 +248,7 @@ function maskFragmentQuotePrefixes(source: string): string {
  * 引用/列表内的跨行标签原文含真实容器标记（如 `>   `、列表缩进），这些是结构而不是属性，
  * 必须剥掉。引号内的 `>`、空格与换行逐字保留，不做全文正则、不猜测。
  */
-function isMultilineBreakTagText(raw: string): boolean {
+export function isMultilineBreakTagText(raw: string): boolean {
   if (!/[\r\n]/u.test(raw)) {
     return false;
   }

@@ -5,6 +5,7 @@ import type { mdxJsx as MdxJsxMicromarkFn } from "micromark-extension-mdx-jsx";
 
 import { isLineBreakHtmlTag } from "@md-editor/shared/internals";
 import { getOptionalModule } from "../module-loader.ts";
+import { collectVoidLineBreakRanges, neutralizeVoidLineBreaks } from "./mdx-void-break.ts";
 
 /**
  * MDX 文法解析所需的重依赖。它们不在首屏静态图内：未就绪时
@@ -83,16 +84,48 @@ export function parseMdxJsxElements(source: string): readonly MdxJsxElement[] {
   const parser = getOptionalModule<MdxParserBundle>(MDX_PARSER_KEY);
   // 解析器按需加载中：该块保持 partial（源码可见），就绪后重解析。
   if (!parser) return [];
-  let root: MdxAstNode;
+  const root = parseMdxRoot(parser, source);
+  if (!root) {
+    // 整文解析失败：只有在能**确认**存在合法非自闭合换行标签时才做一次有界重试。
+    // 其余语法错误(未闭合组件、非法属性、表达式等)保持原有 fail-closed 语义。
+    const retryRoot = parseMdxRootAfterVoidBreakRetry(parser, source);
+    if (!retryRoot) return [];
+    return collectElements(retryRoot, source);
+  }
+  return collectElements(root, source);
+}
+
+/** 单次 MDX 解析；失败(抛错)返回 `null`，由调用方决定是否重试或降级。 */
+function parseMdxRoot(parser: MdxParserBundle, source: string): MdxAstNode | null {
   try {
-    root = parser.fromMarkdown(source, {
+    return parser.fromMarkdown(source, {
       extensions: [parser.mdxJsxMicromark(), parser.mdxMd()],
       mdastExtensions: [parser.mdxJsxFromMarkdown()],
     }) as MdxAstNode;
   } catch {
-    // 非法嵌套/未闭合标签:保持源码,不产生组件节点(fail-closed)
-    return [];
+    return null;
   }
+}
+
+/**
+ * 有界重试：把已确认的合法非自闭合换行标签等长中和后**只再解析一次**。
+ *
+ * 重试文本与原文字节长度、行结构、UTF-16 偏移完全一致，因此解析产物里的 position
+ * 可以按原坐标直接回填；提取内容时仍从**原始** source 取值，占位字符不会外泄。
+ * 中和范围为空时不做第二次解析，保持「无证据不重试」。
+ */
+function parseMdxRootAfterVoidBreakRetry(
+  parser: MdxParserBundle,
+  source: string,
+): MdxAstNode | null {
+  const ranges = collectVoidLineBreakRanges(source);
+  if (ranges.length === 0) return null;
+  const neutralized = neutralizeVoidLineBreaks(source, ranges);
+  if (neutralized === source) return null;
+  return parseMdxRoot(parser, neutralized);
+}
+
+function collectElements(root: MdxAstNode, source: string): readonly MdxJsxElement[] {
   const elements: MdxJsxElement[] = [];
   collect(root, elements, source);
   return elements;
