@@ -175,7 +175,7 @@ describe("正文 Enter 分段（空行分段）", () => {
     expect(runCommand(state, proseEnterCommand())).toMatchObject({ handled: false, state });
   });
 
-  it("末尾已有后文时段首空行与新段空行都按段落边界投影，且两段分隔行都压 0.2", () => {
+  it("末尾已有后文时段首空行与新段空行都按段落边界投影，且两段分隔行都压 0.4", () => {
     const state = createState("甲\n\n丙", EditorSelection.cursor(1));
     const afterEnter = runCommand(state, proseEnterCommand()).state;
     expect(afterEnter.doc.toString()).toBe("甲\n\n\n\n丙");
@@ -416,7 +416,7 @@ describe("正文段落分隔投影", () => {
     expect(runCommand(nbsp, deleteMarkdownContentForward).handled).toBe(false);
   });
 
-  it("分段后尚未输入下文时仍保留 1.2 倍间距：分隔行是上一空行，新段行正常", () => {
+  it("分段后尚未输入下文时仍保留 1.4 倍间距：分隔行是上一空行，新段行正常", () => {
     const afterEnter = createState("甲\n\n", EditorSelection.cursor(3));
     expect(inspectParagraphSeparators(afterEnter)).toEqual([afterEnter.doc.line(2).from]);
     const afterTyping = createState("甲\n\n乙", EditorSelection.cursor(3));

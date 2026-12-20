@@ -239,7 +239,7 @@ function nextRowRect(dom: HTMLElement, line: Element): SimpleRect {
   const metrics = sampleTextMetrics(dom, line);
   const nextLine = nextLineElement(line);
   if (nextLine) {
-    // 用下一物理行的行盒顶部 + 正常文本偏移，而不是下一行内部（段落分隔行被压成 0.2 高）
+    // 用下一物理行的行盒顶部 + 正常文本偏移，而不是下一行内部（段落分隔行被压成 0.4 高）
     // 的内容矩形，避免硬换行后的光标取到被压缩分隔行的位置。
     const nextRect = nextLine.getBoundingClientRect();
     const top = nextRect.top + metrics.offset;
