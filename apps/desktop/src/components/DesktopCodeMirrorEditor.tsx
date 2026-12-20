@@ -143,16 +143,14 @@ export function DesktopCodeMirrorEditor({
   };
 
   // `.mdx` 与未命名草稿保持原有 MDX 模式；`.md` 仅在含非合法换行标签的大写标签候选时开启。
-  const mdxModeKey = `${snapshot.filePath ?? ""}#${snapshot.documentGeneration}`;
-  const mdxModeCacheRef = useRef<{ key: string; value: boolean } | null>(null);
-  const mdxCacheKey = snapshot.markdown.length === 0 ? `${mdxModeKey}:empty` : mdxModeKey;
-  if (mdxModeCacheRef.current?.key !== mdxCacheKey) {
-    mdxModeCacheRef.current = {
-      key: mdxCacheKey,
-      value: resolveMdxDocumentMode(snapshot.filePath, snapshot.markdown),
-    };
-  }
-  const isMdxDocument = mdxModeCacheRef.current.value;
+  //
+  // 只依赖「当前文件路径 + 当前正文」：渲染器只创建一次，但编辑器会在布尔值真正变化时
+  // 重配自己的配置槽，所以这里不需要按 documentGeneration 做生命周期缓存——那样换文档
+  // 后仍会沿用初建时那份判定，后续文档的真实组件就不会被解析。
+  const isMdxDocument = useMemo(
+    () => resolveMdxDocumentMode(snapshot.filePath, snapshot.markdown),
+    [snapshot.filePath, snapshot.markdown],
+  );
 
   // 声明式命名空间只放内置插件；外部插件经 useExternalSyntaxRegistration 走命令式通道
   // （`ports.addSyntaxPlugin`），这样切换内置插件开关时的全量替换不会静默注销外部插件。

@@ -76,6 +76,8 @@ function createRendererFacade(controller: CodeMirrorRendererController): CodeMir
     },
     recomputeMarkdownLint: () => controller.markdownLintPorts.recompute(),
     setLanguage: (language: string | undefined) => controller.setLanguage(language),
+    // 私有：MDX 模式配置槽重配（供包内 React 层在布尔值变化时调用）。
+    setMdxMode: (enabled: boolean) => controller.setMdxMode(enabled),
     setHostVisibility: (hidden: boolean) => controller.setHostVisibility(hidden),
     showSuggestion: (suggestion: AiSuggestionInput) => controller.showSuggestion(suggestion),
     setAiSuggestionLabels: (labels: AiSuggestionLabels) => controller.setAiSuggestionLabels(labels),

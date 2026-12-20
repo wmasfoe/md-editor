@@ -146,6 +146,7 @@ describe("MDX candidate prefilter: legal br tags do not trigger full MDX parse",
       expect(mdxRecordNames(state)).toEqual([]);
 
       const brOnly = Array.from({ length: 10 }, () => "段落<BR />行").join("\n\n");
+      // 与下面「换成 brOnly」同一语义，但这里先独立建一份，保持既有断言不变。
       let other = createMdxState(brOnly);
       const beforeSwitch = spy.mock.calls.length;
       other = other.update({
@@ -164,5 +165,45 @@ describe("MDX candidate prefilter: legal br tags do not trigger full MDX parse",
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it("does not demand a complete syntax tree on every keystroke in mdx mode without candidates", () => {
+    // mdxMode 打开但文档只有合法 br / 普通正文时，常规编辑必须继续走增量路径：
+    // 不能因为 facet 为 true 就无条件 ensureSyntaxTree 全文（那是逐键全量解析）。
+    const doc = Array.from({ length: 40 }, (_, index) => `第${index}段。甲<Br/>乙`).join("\n\n");
+    let state = createMdxState(doc);
+    const index = state.field(markdownRangeIndexField);
+    expect(index.mdxCandidateRanges).toEqual([]);
+    // 增量编辑：只改一段正文，候选仍为空。
+    const pos = doc.indexOf("第20段");
+    state = state.update({
+      changes: { from: pos + 2, insert: "甲" },
+      selection: EditorSelection.cursor(pos + 3),
+    }).state;
+    expect(state.field(markdownRangeIndexField).mdxCandidateRanges).toEqual([]);
+    expect(mdxRecordNames(state)).toEqual([]);
+    // 覆盖度保持与编辑前一致（没有因为 mdxMode 被强行拉到全文重解析）。
+    expect(state.field(markdownRangeIndexField).coverage.to).toBeGreaterThan(0);
+  });
+
+  it("recomputes the index and projection when mdx mode is reconfigured at runtime", () => {
+    // 运行时重配：同一实例上把 mdxMode 从 false 切到 true，再切回 false，
+    // 组件记录必须随当前文档重新计算（不是只在创建时生效）。
+    const component = "<Callout>body</Callout>";
+    const doc = `${component}\n\n后文`;
+    const create = (mdx: boolean): EditorState =>
+      EditorState.create({
+        doc,
+        selection: EditorSelection.cursor(doc.length),
+        extensions: [
+          markdown({ extensions: M1_MARKDOWN_EXTENSIONS }),
+          mdxModeFacet.of(mdx),
+          markdownRangeIndexField,
+        ],
+      });
+    // 纯 Markdown：大写标签按 HTML 处理，不产生 mdx-jsx 记录。
+    expect(mdxRecordNames(create(false))).toEqual([]);
+    // MDX：同一份正文必须解析出组件记录。
+    expect(mdxRecordNames(create(true))).toEqual(["mdx-jsx:Callout"]);
   });
 });

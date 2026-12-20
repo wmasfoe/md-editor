@@ -359,12 +359,32 @@ function updateMarkdownRangeIndex(
 ): MarkdownRangeIndex {
   const oldSource = transaction.startState.doc.toString();
   const newSource = transaction.newDoc.toString();
+  const changedRanges = collectChangedRanges(transaction);
+  const mdxMode = transaction.state.facet(mdxModeFacet);
+  const oldDirty = mergeRanges(
+    changedRanges.map(({ oldRange }) =>
+      expandOldDirtyRange(transaction.startState.doc, oldRange, previous.records),
+    ),
+  );
+  // MDX 候选**先算一次**，同一份结果同时喂给「是否需要完整解析」与「提取组件」，
+  // 不在每键重复扫描/重复计算。无候选时（纯 `<Br/>`、带属性 br、普通正文）
+  // 不再因为 mdxMode 打开就逐键要求完整语法树或运行 micromark MDX 解析。
+  const mdxCandidates = mdxMode
+    ? updateMdxCandidateRanges(
+        previous.mdxCandidateRanges,
+        transaction.changes,
+        newSource,
+        // 候选只关心「这次改动碰到的区间」：用变更区间本身做脏区即可，
+        // 避免为了算候选先构建完整的新脏区（那是后面才需要的信息）。
+        changedRanges.map(({ newRange }) => newRange),
+      )
+    : null;
   // Keep ordinary typing incremental. CodeMirror parses the changed viewport as needed,
   // while table and MDX edits need the complete tree to preserve structural boundaries.
   //
   // 判定结果复用到下方的覆盖度选择：一旦在这里做了全量解析，覆盖度就必须重新
   // **测量**（树已是完整的），不能再走投影分支（投影会保留旧的 `complete: false`）。
-  const parsedCompletely = requiresCompleteParse(transaction, previous);
+  const parsedCompletely = requiresCompleteParse(transaction, previous, mdxCandidates);
   // 全量解析时**必须拿 ensureSyntaxTree 的返回值**建索引：
   // `syntaxTree(transaction.state)` 是 update 期 takeTree() 截下的快照，
   // 不会随 ensureSyntaxTree 推进（见 coverage.ts 文件头）。
@@ -372,12 +392,6 @@ function updateMarkdownRangeIndex(
     ? ensureSyntaxTree(transaction.state, transaction.state.doc.length, 5_000)
     : null;
   const tree = parsedTree ?? syntaxTree(transaction.state);
-  const changedRanges = collectChangedRanges(transaction);
-  const oldDirty = mergeRanges(
-    changedRanges.map(({ oldRange }) =>
-      expandOldDirtyRange(transaction.startState.doc, oldRange, previous.records),
-    ),
-  );
   const newTopLevelRanges = getTopLevelRanges(tree);
   const newDirty = mergeRanges(
     changedRanges.map(({ newRange }) =>
@@ -397,14 +411,6 @@ function updateMarkdownRangeIndex(
   }
   expandFrontmatterPriorityRanges(oldSource, newSource, changedRanges, oldDirty, newDirty);
   const referenceUpdate = reference.sync(previous, transaction, tree, oldDirty, newDirty);
-  const mdxCandidates = transaction.state.facet(mdxModeFacet)
-    ? updateMdxCandidateRanges(
-        previous.mdxCandidateRanges,
-        transaction.changes,
-        newSource,
-        newDirty,
-      )
-    : null;
   getWysiwygDiagnostics(transaction.state)?.recordDirtyBlockRebuild(newDirty);
 
   // 复用未受影响的记录。
@@ -455,8 +461,18 @@ function updateMarkdownRangeIndex(
   return reference.attach(index, reference.of(rebuilt));
 }
 
-function requiresCompleteParse(transaction: Transaction, previous: MarkdownRangeIndex): boolean {
-  if (transaction.state.facet(mdxModeFacet)) return true;
+function requiresCompleteParse(
+  transaction: Transaction,
+  previous: MarkdownRangeIndex,
+  mdxCandidates: readonly SourceRange[] | null,
+): boolean {
+  // MDX 模式只在**确有组件候选**时才要求完整解析：纯 `<Br/>`、带属性 br 与普通正文的
+  // 常规编辑仍走增量路径。候选由调用方按脏区增量算出并复用，这里不再重扫。
+  // 没有候选缓存（`null` 且处于 MDX 模式）说明无法确定，保守要求完整解析。
+  if (transaction.state.facet(mdxModeFacet)) {
+    if (mdxCandidates === null) return true;
+    if (mdxCandidates.length > 0) return true;
+  }
   // The partial index cannot prove that a newly created block outside parser coverage is
   // absent. Recover complete coverage before applying structural edits to a partial index.
   if (!previous.coverage.complete) return true;

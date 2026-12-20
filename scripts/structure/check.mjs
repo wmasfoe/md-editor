@@ -51,6 +51,7 @@ export const RENDERER_CLUSTER_MEMBERS = {
     "host-visibility.ts",
     "isolated-edit-commit.ts",
     "markdown-lint.ts",
+    "mdx-mode.ts",
     "mode-viewport.ts",
     "optional-modules.ts",
     "plugin-management.ts",

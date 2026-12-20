@@ -496,6 +496,20 @@ export function createCodeMirrorEditorBridge(
   });
 }
 
+/**
+ * **包内私有**：按端口重配 MDX 模式配置槽。
+ *
+ * 不放进 `CodeMirrorEditorPorts`（那是公开 API）：React 层拿到 ports 后经这个
+ * 包内函数驱动，只有布尔值真正变化时才生效。端口不是本包创建的会抛错，
+ * 与 `getRendererForTesting` 同一道校验。
+ */
+export function setPortsMdxMode(
+  ports: CodeMirrorEditorPorts,
+  enabled: boolean,
+): { readonly status: "applied" | "noop" | "destroyed" } {
+  return getRendererForTesting(ports).setMdxMode(enabled);
+}
+
 /** @internal Used only by the package's testing entrypoint. */
 export function getRendererForTesting(ports: CodeMirrorEditorPorts): CodeMirrorRenderer {
   const renderer = rendererByPorts.get(ports);

@@ -155,6 +155,17 @@ export type ExternalEditResult =
     }
   | { readonly status: "reconcile-required" };
 
+/**
+ * 外部编辑被取消的原因（`ExternalEditResult` 的 `cancelled` 分支载荷）。
+ *
+ * 归在 external edit 结果旁而不是各消费方：控制器、桥接层与测试都按同一份原因集合
+ * 判定，重复声明会漂移。
+ */
+export type ExternalEditCancellationReason = Extract<
+  ExternalEditResult,
+  { readonly status: "cancelled" }
+>["reason"];
+
 export type CodeBlockLineNumberPortResult =
   { readonly status: "applied" } | { readonly status: "noop" } | { readonly status: "destroyed" };
 
@@ -206,6 +217,13 @@ export interface CodeMirrorRenderer {
   getMarkdownLintState(): MarkdownLintTargetState;
   recomputeMarkdownLint(): MarkdownLintPortResult;
   setLanguage(language: string | undefined): MarkdownLintPortResult;
+  /**
+   * **私有**（包内使用）：重配 MDX 模式配置槽。
+   *
+   * 宿主按当前文档判定 `mdxMode` 后调用；只在布尔值真正变化时生效，
+   * 只发一次纯配置事务（无文档变化、不进历史、不重建视图）。
+   */
+  setMdxMode(enabled: boolean): { readonly status: "applied" | "noop" | "destroyed" };
   setHostVisibility(hidden: boolean): void;
   showSuggestion(suggestion: AiSuggestionInput): void;
   setAiSuggestionLabels(labels: AiSuggestionLabels): void;

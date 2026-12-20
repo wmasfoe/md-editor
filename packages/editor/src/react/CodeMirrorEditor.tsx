@@ -15,6 +15,7 @@ import {
   type CodeMirrorEditorExternalEditResult,
   type CodeMirrorEditorPorts,
   type CodeMirrorEditorSyncError,
+  setPortsMdxMode,
 } from "../bridge.ts";
 import type {
   AiSuggestionAcceptedEvent,
@@ -262,6 +263,17 @@ export function CodeMirrorEditor({
   useLayoutEffect(() => {
     bridgeRef.current?.ports.setLanguage(language);
   }, [language, document, hasClipboardWriter]);
+
+  // MDX 模式：宿主按当前文档判定后传入，布尔值真正变化时在**已有视图**上重配配置槽。
+  // 只发一次纯配置事务（无文档变化、不进历史、不重建视图）；初始化与同值渲染都跳过，
+  // 常规编辑（mdxMode 不变）因此不会触发任何额外重配。
+  useLayoutEffect(() => {
+    const bridge = bridgeRef.current;
+    if (!bridge) {
+      return;
+    }
+    setPortsMdxMode(bridge.ports, mdxMode);
+  }, [mdxMode]);
 
   // 主题变化会改变文本测量与坐标；用编译后变量的签名做依赖，避免同值对象抖动。
   const themeSignature = JSON.stringify(compileEditorTheme(theme));
