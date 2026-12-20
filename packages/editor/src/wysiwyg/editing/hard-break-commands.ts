@@ -28,6 +28,7 @@ import {
 } from "../../markdown/line-break-container-prefix.ts";
 import { isContainerHardBreakBoundary } from "./hard-break-continuation-boundary.ts";
 import * as safety from "./hard-break-safety.ts";
+import * as softUpgrade from "./hard-break-soft-upgrade.ts";
 import * as typedMarker from "./hard-break-typed-marker.ts";
 import { shouldCheckBlockInvalidation } from "./hard-break-block-invalidation.ts";
 import {
@@ -238,6 +239,32 @@ export function insertHardBreak(
   const line = doc.lineAt(range.from);
   const prefix = continuationPrefixAt(state, range.from);
   const hasFollowingContent = doc.sliceString(range.to, line.to).trim().length > 0;
+  // 光标紧邻同一段内一条真实软 LF、下行还有可续写正文：就地把它升级为硬换行，
+  // 不新添 LF（否则会多出一整行）。失败时继续走原有 pending `<br>` 路径。
+  if (!hasFollowingContent && options.restoreOnBackspace !== true) {
+    const plan = softUpgrade.planSoftLineBreakUpgrade(state, range.from);
+    if (plan) {
+      view.dispatch(
+        state.update({
+          changes: { from: plan.at, insert: plan.insert },
+          selection: EditorSelection.cursor(plan.cursor),
+          scrollIntoView: true,
+          userEvent: "input.insertLine",
+          effects: addHardBreakSessionEntryEffect.of({
+            from: plan.at,
+            // 就地升级复用**已存在**的那条 LF：会话条目的 `expected` 必须包含
+            // 「反斜杠 + LF」，否则后续键入时会把升级后的写法误判成不安全而回退成 `<br>`。
+            to: plan.cursor,
+            kind: "slash",
+            expected: `${plan.insert}${"\n"}`,
+            markerText: "\\",
+          }),
+          annotations: [authorizeWysiwygProtectedChange.of(true), isolateHistory.of("full")],
+        }),
+      );
+      return true;
+    }
+  }
   if (hasFollowingContent) {
     const inserted = `${HARD_BREAK_INSERT}${prefix}`;
     const candidate = doc.sliceString(0, range.from) + inserted + doc.sliceString(range.to);

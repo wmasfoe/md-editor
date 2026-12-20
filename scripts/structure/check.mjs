@@ -176,6 +176,7 @@ export const WYSIWYG_DOMAIN_MEMBERS = {
     "hard-break-block-invalidation.ts",
     "hard-break-continuation-boundary.ts",
     "hard-break-safety.ts",
+    "hard-break-soft-upgrade.ts",
     "hard-break-typed-marker.ts",
     "hard-break-deletion-range.ts",
     "hard-break-clipboard.ts",
