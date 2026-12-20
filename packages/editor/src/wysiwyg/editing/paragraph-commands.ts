@@ -19,7 +19,11 @@ import { type ChangeSpec, EditorSelection, type Line, type StateCommand } from "
 import { editorModeField } from "../../mode.ts";
 import { authorizeWysiwygProtectedChange } from "../state/change-authorization.ts";
 import {
-  hasTrailingHardBreakMarker,
+  endsWithPathTail,
+  isRecentlyTypedMarker,
+  trailingHardBreakMarker,
+} from "./hard-break-typed-marker.ts";
+import {
   isBlankDocumentLine,
   isProseParagraphLine,
   lineInsideSpecialBlock,
@@ -62,10 +66,16 @@ function rangeEligibleForProseParagraphBreak(
   }
   if (range.empty) {
     const line = doc.lineAt(range.head);
-    // 光标前是显式硬换行标记（未转义反斜杠 / 两个以上 ASCII 空格）时，回车只放入单个换行，
-    // 让该标记在拆分后真正构成硬换行（行中、行尾都适用）；这里交给硬换行/默认换行路径。
+    // 只有**用户刚手打**的标记才让路给硬换行路径（由硬换行模块自己判定并插入）。
+    // 旧文档里本来就有的字面反斜杠/空格必须走普通分段，否则原字符会被吞掉。
     const beforeCaret = line.text.slice(0, range.head - line.from);
-    if (hasTrailingHardBreakMarker(beforeCaret)) {
+    const marker = trailingHardBreakMarker(beforeCaret);
+    if (
+      marker &&
+      isRecentlyTypedMarker(state, range.head - marker.text.length, marker.text) &&
+      // 路径尾部的反斜杠不升级为硬换行，交回普通分段保留字面。
+      !endsWithPathTail(state.doc.toString(), range.head)
+    ) {
       return false;
     }
   }

@@ -30,6 +30,7 @@ import {
   hasVisibleDocumentContent,
 } from "../../markdown/line-break-container-prefix.ts";
 import { isContainerHardBreakBoundary } from "./hard-break-continuation-boundary.ts";
+import * as typedMarker from "./hard-break-typed-marker.ts";
 import { shouldCheckBlockInvalidation } from "./hard-break-block-invalidation.ts";
 import {
   inlineBoundaryDeletionRange,
@@ -244,23 +245,6 @@ function hasSafeHardBreak(
   return found.parent.to >= breakStart + markerLength + prefixLength + 1;
 }
 
-interface TrailingHardBreakMarker {
-  readonly text: string;
-}
-
-/** 读取行内光标前的硬换行标记（至少两个 ASCII 行尾空格，或奇数个反斜杠中的最后一个）。 */
-function trailingHardBreakMarker(before: string): TrailingHardBreakMarker | null {
-  const spaces = / {2,}$/u.exec(before)?.[0];
-  if (spaces) {
-    return { text: spaces };
-  }
-  let count = 0;
-  for (let index = before.length - 1; index >= 0 && before[index] === "\\"; index -= 1) {
-    count += 1;
-  }
-  return count % 2 === 1 ? { text: "\\" } : null;
-}
-
 function restoreOnBackspaceEffect(
   state: EditorState,
   from: number,
@@ -377,6 +361,11 @@ export function handleHardBreakInput(
   const state = view.state;
   if (view.composing || text.length === 0 || !isWysiwygState(state)) {
     return false;
+  }
+  // 用户真实键入换行标记字符（反斜杠或空格）时，先记下这次键入的位置与文本，
+  // 再交给下面的会话逻辑。只对单字符键入生效：粘贴/拖放/多字符输入不算「刚手打」。
+  if (from === to && (text === "\\" || /^ +$/u.test(text))) {
+    typedMarker.recordTypedMarker(view, from, text);
   }
   const entries = state.field(hardBreakSessionField, false);
   if (!entries || entries.length === 0) {
@@ -514,13 +503,23 @@ export function handleHardBreakEnter(view: EditorView): boolean {
     return insertHardBreak(view, { restoreOnBackspace: true });
   }
   const line = doc.lineAt(head);
-  const marker = trailingHardBreakMarker(doc.sliceString(line.from, head));
+  const marker = typedMarker.trailingHardBreakMarker(doc.sliceString(line.from, head));
   if (!marker) {
     return false;
   }
   const markerFrom = head - marker.text.length;
   // 续行缩进 / 容器前缀 / 仅空白不算真实内容尾部的手打标记。
   if (!hasVisibleDocumentContent(state, line.from, markerFrom)) {
+    return false;
+  }
+  // 只有**用户刚真实键入**的标记才升级为硬换行：旧文档里本来就有的字面反斜杠/空格
+  // 必须保持字面（否则普通 Enter 会吞掉原字符）。记录由键入路径写入，其它来源一律失效。
+  if (!typedMarker.isRecentlyTypedMarker(state, markerFrom, marker.text)) {
+    return false;
+  }
+  // 盘符绝对路径 / UNC 路径尾部的反斜杠即使是刚手打的也保持字面：不升级成硬换行，
+  // 交回普通分段（插两个 LF），反斜杠原样保留在段末。
+  if (typedMarker.endsWithPathTail(doc.toString(), markerFrom + marker.text.length)) {
     return false;
   }
   const prefix = continuationPrefixAt(state, head);
@@ -794,6 +793,7 @@ const hardBreakInputHandler = EditorView.inputHandler.of((view, from, to, text) 
 
 export const hardBreakEditingExtension: Extension = [
   hardBreakSessionField,
+  typedMarker.recentTypedMarkerField,
   hardBreakProtectionExtension,
   hardBreakKeymap,
   hardBreakInputHandler,

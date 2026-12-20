@@ -21,6 +21,7 @@ import {
 } from "../../src/wysiwyg/state/projection-field.ts";
 import { lineBreakProjectionField } from "../../src/wysiwyg/projections/line-break-projection.ts";
 import { hardBreakProtectionExtension } from "../../src/wysiwyg/editing/hard-break-protection.ts";
+import { recentTypedMarkerField } from "../../src/wysiwyg/editing/hard-break-typed-marker.ts";
 import {
   proseSplitStateField,
   setProseSplitStateEffect,
@@ -67,6 +68,7 @@ function createState(
       wysiwygProjectionField,
       lineBreakProjectionField,
       hardBreakSessionField,
+      recentTypedMarkerField,
       proseSplitStateField,
       hardBreakProtectionExtension,
       wysiwygChangeProtection,
@@ -120,6 +122,16 @@ function typeText(harness: Harness, text: string): boolean {
     );
   }
   return handled;
+}
+
+/**
+ * 真实手打：逐字符经 `handleHardBreakInput` 输入（与浏览器键入同一条路径），
+ * 用于区分「刚键入的标记」与「打开文档时就在的字面标记」。
+ */
+function typeChars(harness: Harness, text: string): void {
+  for (const char of text) {
+    typeText(harness, char);
+  }
 }
 
 function fakeClipboard(): FakeClipboard & { entries(): Record<string, string> } {
@@ -224,31 +236,39 @@ describe("hard break editing semantics", () => {
   });
 
   it("handles manually typed markers with Enter: line end, middle, quote/list and spaces", () => {
-    const slash = createHarness(createState("甲\\", EditorSelection.cursor(2)));
+    // 真实手打：先键入反斜杠，再按普通 Enter。
+    const slash = createHarness(createState("甲", EditorSelection.cursor(1)));
+    typeChars(slash, "\\");
     expect(handleHardBreakEnter(slash.view)).toBe(true);
     expect(slash.state().doc.toString()).toBe("甲<br>");
     expect(typeText(slash, "乙")).toBe(true);
     expect(slash.state().doc.toString()).toBe("甲\\\n乙");
 
-    const mid = createHarness(createState("甲\\乙", EditorSelection.cursor(2)));
+    // 行中：`甲\\|乙` 同一行有安全正文后缀，允许在原字符后真正断行。
+    const mid = createHarness(createState("甲乙", EditorSelection.cursor(1)));
+    typeChars(mid, "\\");
     expect(handleHardBreakEnter(mid.view)).toBe(true);
     expect(mid.state().doc.toString()).toBe("甲\\\n乙");
     expect(mid.state().selection.main.head).toBe(3);
 
-    const spaces = createHarness(createState("甲  ", EditorSelection.cursor(3)));
+    // 真实键入两个空格。
+    const spaces = createHarness(createState("甲", EditorSelection.cursor(1)));
+    typeChars(spaces, "  ");
     expect(handleHardBreakEnter(spaces.view)).toBe(true);
     expect(spaces.state().doc.toString()).toBe("甲<br>");
     expect(typeText(spaces, "乙")).toBe(true);
     expect(spaces.state().doc.toString()).toBe("甲  \n乙");
 
-    const quote = createHarness(createState("> 甲  ", EditorSelection.cursor(5)));
+    const quote = createHarness(createState("> 甲", EditorSelection.cursor(3)));
+    typeChars(quote, "  ");
     expect(handleHardBreakEnter(quote.view)).toBe(true);
     expect(quote.state().doc.toString()).toBe("> 甲<br>");
     expect(typeText(quote, "乙")).toBe(true);
     expect(quote.state().doc.toString()).toBe("> 甲  \n> 乙");
 
     const list = createHarness(createState("- 甲", EditorSelection.cursor(3)));
-    const pending = createHarness(createState("- 甲\\", EditorSelection.cursor(4)));
+    const pending = createHarness(createState("- 甲", EditorSelection.cursor(3)));
+    typeChars(pending, "\\");
     expect(handleHardBreakEnter(pending.view)).toBe(true);
     expect(pending.state().doc.toString()).toBe("- 甲<br>");
     expect(typeText(pending, "乙")).toBe(true);
@@ -333,8 +353,9 @@ describe("hard break editing semantics", () => {
       expect(handleHardBreakEnter(harness.view)).toBe(false);
       expect(harness.state().doc.toString()).toBe(doc);
     }
-    // 只有空白/容器标记的行尾两个空格仍算真实内容尾部的手打标记（保留原行为）。
-    const manual = createHarness(createState("甲  ", EditorSelection.cursor(3)));
+    // 真实键入两个空格才算「刚手打」的标记（预置文本不算，见下一例）。
+    const manual = createHarness(createState("甲", EditorSelection.cursor(1)));
+    typeChars(manual, "  ");
     expect(handleHardBreakEnter(manual.view)).toBe(true);
     expect(manual.state().doc.toString()).toBe("甲<br>");
   });
@@ -454,23 +475,49 @@ describe("hard break editing semantics", () => {
     expect(path.state().doc.toString()).toBe("C:\\work\\乙");
   });
 
+  it("keeps pre-existing literal markers untouched when Enter is pressed", () => {
+    // 打开文档时就在的字面反斜杠/空格不是「刚手打」：普通 Enter 必须原样保留，
+    // 不得升级成硬换行、不得吞掉原字符（这是 cde78655 复审的 BLOCK）。
+    const cases: readonly string[] = [
+      "甲\\",
+      "甲\\\\\\",
+      "C:\\",
+      "示例路径 C:\\notes\\",
+      "\\\\host\\folder\\",
+      "甲  ",
+      "甲    ",
+    ];
+    for (const doc of cases) {
+      const harness = createHarness(createState(doc, EditorSelection.cursor(doc.length)));
+      const handled = handleHardBreakEnter(harness.view);
+      // 预置文本一律不升级；即使被别的命令接手，文档也必须逐字不变。
+      expect(handled).toBe(false);
+      expect(harness.state().doc.toString()).toBe(doc);
+    }
+  });
+
   it("guards controlled <br> insertion after odd backslash runs across fallback paths", () => {
-    const pending = createHarness(createState("甲\\  ", EditorSelection.cursor(4)));
+    // 真实键入「反斜杠 + 两个空格」再按 Enter。
+    const pending = createHarness(createState("甲", EditorSelection.cursor(1)));
+    typeChars(pending, "\\  ");
     expect(handleHardBreakEnter(pending.view)).toBe(true);
     expect(pending.state().doc.toString()).toBe("甲\\ <br>");
     expect(pending.state().field(hardBreakSessionField)).toMatchObject([
       { from: 3, to: 7, guard: 1 },
     ]);
 
-    const pendingTriple = createHarness(createState("甲\\\\\\  ", EditorSelection.cursor(6)));
+    const pendingTriple = createHarness(createState("甲", EditorSelection.cursor(1)));
+    typeChars(pendingTriple, "\\\\\\  ");
     expect(handleHardBreakEnter(pendingTriple.view)).toBe(true);
     expect(pendingTriple.state().doc.toString()).toBe("甲\\\\\\ <br>");
 
-    const pendingEven = createHarness(createState("甲\\\\  ", EditorSelection.cursor(5)));
+    const pendingEven = createHarness(createState("甲", EditorSelection.cursor(1)));
+    typeChars(pendingEven, "\\\\  ");
     expect(handleHardBreakEnter(pendingEven.view)).toBe(true);
     expect(pendingEven.state().doc.toString()).toBe("甲\\\\<br>");
 
-    const handwritten = createHarness(createState("甲\\    ", EditorSelection.cursor(6)));
+    const handwritten = createHarness(createState("甲", EditorSelection.cursor(1)));
+    typeChars(handwritten, "\\    ");
     expect(handleHardBreakEnter(handwritten.view)).toBe(true);
     expect(handwritten.state().doc.toString()).toBe("甲\\ <br>");
     expect(typeText(handwritten, "乙")).toBe(true);

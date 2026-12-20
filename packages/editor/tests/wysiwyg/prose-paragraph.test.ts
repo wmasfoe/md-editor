@@ -140,17 +140,14 @@ describe("正文 Enter 分段（空行分段）", () => {
     expect(result.state.selection.main.head).toBe(3);
   });
 
-  it("手打硬换行标记（未转义反斜杠 / 行尾两空格）让出原路径", () => {
-    const backslash = createState("甲\\", EditorSelection.cursor(2));
-    expect(runCommand(backslash, proseEnterCommand())).toMatchObject({
-      handled: false,
-      state: backslash,
-    });
-    const spaces = createState("甲  ", EditorSelection.cursor(3));
-    expect(runCommand(spaces, proseEnterCommand())).toMatchObject({
-      handled: false,
-      state: spaces,
-    });
+  it("只有刚手打的硬换行标记让出原路径，预置字面标记走普通分段", () => {
+    // 预置（打开文档时就在）的反斜杠/空格不是「刚手打」：走普通分段，原字符保留。
+    for (const doc of ["甲\\", "甲  "]) {
+      const preset = createState(doc, EditorSelection.cursor(doc.length));
+      const result = runCommand(preset, proseEnterCommand());
+      expect(result.handled).toBe(true);
+      expect(result.state.doc.toString()).toBe(`${doc}\n\n`);
+    }
     // 已转义的字面反斜杠（偶数个）不是硬换行标记，仍按正文分段处理。
     const escaped = createState("甲\\\\", EditorSelection.cursor(3));
     const escapedResult = runCommand(escaped, proseEnterCommand());
