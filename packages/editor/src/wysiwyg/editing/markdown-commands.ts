@@ -42,6 +42,7 @@ import {
   setContainerContinuationMarkerEffect,
   setContainerExitRestoreEffect,
 } from "./container-exit.ts";
+import * as typedMarker from "./hard-break-typed-marker.ts";
 import { setContainerExitParagraphContextEffect } from "./prose-split.ts";
 
 export { toggleTaskMarkerAt } from "./task-toggle.ts";
@@ -536,7 +537,13 @@ export function handleBlockquoteEnter(view: EditorView): boolean {
   }
 
   // 非空引用行：按完整引用前缀续行，并严格在真实光标处拆开。
-  const insert = `\n${quote.prefix}`;
+  //
+  // 若光标前是**旧文档里本来就有的**奇数个反斜杠（字面内容，不是刚手打），
+  // 直接插入 `\n<前缀>` 会让它在 cmark 里变成真正的硬换行、把原字符吞掉。
+  // 这里按已验收的口径补一个 ASCII 保护空格：`反斜杠 + 空格 + LF + 前缀`，
+  // cmark 实测为「字面反斜杠 + 软换行」，原文与撤销都精确还原。
+  const quoteGuard = typedMarker.quoteContinuationGuard(state, head);
+  const insert = quoteGuard + `\n${quote.prefix}`;
   const insertAt = head;
   dispatch(
     state.update({

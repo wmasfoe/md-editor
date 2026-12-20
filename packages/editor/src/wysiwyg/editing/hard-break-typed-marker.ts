@@ -186,10 +186,48 @@ export function trailingHardBreakMarker(before: string): TrailingHardBreakMarker
  */
 export function endsWithPathTail(source: string, position: number): boolean {
   const before = source.slice(0, position);
-  const match = /(?:^|[^\w])([A-Za-z]:\\|\\\\[^\\\s]+\\)[^\s]*$/u.exec(before);
-  if (!match) {
+  if (!before.endsWith("\\")) {
     return false;
   }
-  // 必须以反斜杠结尾（路径尾部）。
-  return before.endsWith("\\");
+  // 取当前行内、光标之前的文本（路径不会跨行）。
+  const lineStart = before.lastIndexOf("\n") + 1;
+  const line = before.slice(lineStart);
+  // 光标前若存在**成对行内代码**，说明路径在代码跨度里、正文仍在继续：
+  // `打开 \`C:\\work\\file\` 后面写甲\\` 的尾部反斜杠是普通手打标记，不是路径。
+  if (line.includes("`")) {
+    return false;
+  }
+  // 盘符绝对路径：`C:\...`，目录名可含空格（`C:\Program Files\Project A`）。
+  // 允许前缀文字（`路径 C:\work\`、`路径：D:\文档\`），但盘符前紧贴字母数字时
+  // 不算路径起点（`abcC:\` 仍按普通正文）。
+  if (/(?:^|[^\\A-Za-z0-9])[A-Za-z]:\\/u.test(line)) {
+    return true;
+  }
+  // UNC 路径：`\\host\...`，同样允许目录名含空格与前缀文字。
+  return /(?:^|[^\\])\\\\[^\\]+\\/u.test(line);
+}
+
+/**
+ * 引用续行前是否需要补一个 ASCII 保护空格。
+ *
+ * 只处理一种精确形状：光标前是**奇数个连续字面反斜杠**且它们不是刚手打的标记。
+ * 这种情况下 `反斜杠 + LF + 前缀` 会被 cmark 解析成真正的硬换行并吞掉反斜杠，
+ * 补一个空格后实测为「字面反斜杠 + 软换行」，原文与撤销都精确还原。
+ * 刚手打的标记（用户明确要换行）与偶数个反斜杠（自行配成转义）都不补。
+ */
+export function quoteContinuationGuard(state: EditorState, head: number): string {
+  let count = 0;
+  for (let index = head - 1; index >= 0; index -= 1) {
+    if (state.doc.sliceString(index, index + 1) !== "\\") {
+      break;
+    }
+    count += 1;
+  }
+  if (count === 0 || count % 2 === 0) {
+    return "";
+  }
+  if (isRecentlyTypedMarker(state, head - 1, "\\")) {
+    return "";
+  }
+  return " ";
 }

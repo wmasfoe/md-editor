@@ -22,14 +22,12 @@ import {
   type Text,
 } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
-import type { SyntaxNode } from "@lezer/common";
-import { parser as lezerMarkdownParser } from "@lezer/markdown";
-import { M1_MARKDOWN_EXTENSIONS } from "../../markdown/extensions.ts";
 import {
   continuationPrefixAt,
   hasVisibleDocumentContent,
 } from "../../markdown/line-break-container-prefix.ts";
 import { isContainerHardBreakBoundary } from "./hard-break-continuation-boundary.ts";
+import * as safety from "./hard-break-safety.ts";
 import * as typedMarker from "./hard-break-typed-marker.ts";
 import { shouldCheckBlockInvalidation } from "./hard-break-block-invalidation.ts";
 import {
@@ -58,7 +56,6 @@ interface TextChange {
 }
 
 /** 用于确认 `\\\n<prefix>` 是否真的解析成硬换行（复用编辑器同一套 Markdown 扩展）。 */
-const hardBreakSafetyParser = lezerMarkdownParser.configure(M1_MARKDOWN_EXTENSIONS);
 
 export interface HardBreakSessionEntry {
   readonly from: number;
@@ -206,45 +203,6 @@ function hardBreakContinuationEnd(
   );
 }
 
-function findHardBreak(
-  node: SyntaxNode,
-  breakStart: number,
-  markerLength: number,
-): { readonly parent: SyntaxNode | null } | null {
-  if (
-    node.name === "HardBreak" &&
-    node.from === breakStart &&
-    node.to === breakStart + markerLength
-  ) {
-    return { parent: node.parent };
-  }
-  for (let child = node.firstChild; child; child = child.nextSibling) {
-    const found = findHardBreak(child, breakStart, markerLength);
-    if (found) {
-      return found;
-    }
-  }
-  return null;
-}
-
-/**
- * 候选文档是否在 `breakStart` 处形成真实硬换行，且换行后的正文仍属于同一父节点。
- * `markerLength` = 标记文本长度 + 换行符 1（反斜杠/两个空格为 3，四个空格为 5）。
- */
-function hasSafeHardBreak(
-  source: string,
-  breakStart: number,
-  prefixLength: number,
-  markerLength = 2,
-): boolean {
-  const tree = hardBreakSafetyParser.parse(source);
-  const found = findHardBreak(tree.topNode, breakStart, markerLength);
-  if (!found?.parent) {
-    return false;
-  }
-  return found.parent.to >= breakStart + markerLength + prefixLength + 1;
-}
-
 function restoreOnBackspaceEffect(
   state: EditorState,
   from: number,
@@ -283,7 +241,7 @@ export function insertHardBreak(
   if (hasFollowingContent) {
     const inserted = `${HARD_BREAK_INSERT}${prefix}`;
     const candidate = doc.sliceString(0, range.from) + inserted + doc.sliceString(range.to);
-    if (hasSafeHardBreak(candidate, range.from, prefix.length)) {
+    if (safety.hasSafeHardBreak(candidate, range.from, prefix.length)) {
       view.dispatch(
         state.update({
           changes: { from: range.from, to: range.to, insert: inserted },
@@ -386,7 +344,7 @@ export function handleHardBreakInput(
     const breakStart = tagEntry.from - (spacesMarker ? guard : 0);
     const markerLength = markerText.length + 1 + (spacesMarker ? guard : 0);
     const candidate = doc.sliceString(0, tagEntry.from) + slashText + text + doc.sliceString(to);
-    if (hasSafeHardBreak(candidate, breakStart, prefix.length, markerLength)) {
+    if (safety.hasSafeHardBreak(candidate, breakStart, prefix.length, markerLength)) {
       const insert = `${slashText}${text}`;
       const changeSpec: TextChange = { from: tagEntry.from, to: tagEntry.to, insert };
       const changes = state.changes(changeSpec);
@@ -437,7 +395,7 @@ export function handleHardBreakInput(
       const markerLength =
         newlineIndex >= 0 ? newlineIndex + 1 : Math.max(1, entry.expected.length);
       const prefixLength = Math.max(0, entry.expected.length - markerLength);
-      if (!hasSafeHardBreak(candidateText, mappedFrom, prefixLength, markerLength)) {
+      if (!safety.hasSafeHardBreak(candidateText, mappedFrom, prefixLength, markerLength)) {
         const guarded = guardedLineBreakInsert(candidateDoc, mappedFrom);
         revertPlans.push({
           change: { from: mappedFrom, to: mappedTo, insert: guarded.insert },
@@ -512,22 +470,22 @@ export function handleHardBreakEnter(view: EditorView): boolean {
   if (!hasVisibleDocumentContent(state, line.from, markerFrom)) {
     return false;
   }
-  // 只有**用户刚真实键入**的标记才升级为硬换行：旧文档里本来就有的字面反斜杠/空格
-  // 必须保持字面（否则普通 Enter 会吞掉原字符）。记录由键入路径写入，其它来源一律失效。
-  if (!typedMarker.isRecentlyTypedMarker(state, markerFrom, marker.text)) {
-    return false;
-  }
-  // 盘符绝对路径 / UNC 路径尾部的反斜杠即使是刚手打的也保持字面：不升级成硬换行，
-  // 交回普通分段（插两个 LF），反斜杠原样保留在段末。
-  if (typedMarker.endsWithPathTail(doc.toString(), markerFrom + marker.text.length)) {
-    return false;
-  }
   const prefix = continuationPrefixAt(state, head);
   const hasFollowingContent = doc.sliceString(head, line.to).trim().length > 0;
+  // 只有**用户刚真实键入**的标记才升级为硬换行：旧文档里本来就有的字面反斜杠/空格
+  // 必须保持字面（否则普通 Enter 会吞掉原字符）。记录由键入路径写入，其它来源一律失效。
+  // 例外：行中标记后有安全正文（`甲\|乙`）时断行意图明确；但路径尾部反斜杠不算标记。
+  const pathTail = typedMarker.endsWithPathTail(doc.toString(), markerFrom + marker.text.length);
+  if (
+    pathTail ||
+    (!hasFollowingContent && !typedMarker.isRecentlyTypedMarker(state, markerFrom, marker.text))
+  ) {
+    return false;
+  }
   if (hasFollowingContent) {
     const inserted = `\n${prefix}`;
     const candidate = doc.sliceString(0, head) + inserted + doc.sliceString(head);
-    if (hasSafeHardBreak(candidate, markerFrom, prefix.length, marker.text.length + 1)) {
+    if (safety.hasSafeHardBreak(candidate, markerFrom, prefix.length, marker.text.length + 1)) {
       const expected = `${marker.text}\n${prefix}`;
       view.dispatch(
         state.update({
