@@ -67,10 +67,10 @@ export const coreEditorCss = String.raw`
   word-break: break-word;
   line-height: var(--theme-editor-line-height, 1.62);
 }
-/* 正文段落分隔空行：单次 Enter 分段 = 1 行 + 0.8 行 = main 单次换行的 1.8 倍基线距离。
+/* 正文段落分隔空行：单次 Enter 分段 = 1 行 + 0.2 行 = main 单次换行的 1.2 倍基线距离。
    只压缩分隔空行自身的行高（不用 margin/padding，遵守高度图契约），且随主题行高/字号等比缩放。 */
 .cm-md-editor.cm-editor .cm-line.cm-md-prose-paragraph-separator {
-  line-height: calc(var(--theme-editor-line-height, 1.62) * 0.8);
+  line-height: calc(var(--theme-editor-line-height, 1.62) * 0.2);
 }
 .cm-md-editor.cm-editor .cm-focused {
   outline: none;

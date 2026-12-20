@@ -121,7 +121,7 @@ export const insertProseParagraphBreak: StateCommand = ({ state, dispatch }) => 
     return false;
   }
   // 记录「刚刚分出的新段空行」及立即还原提示：投影按新段首行对待这些空行以稳定
-  // 首字符输入前后的 1.8 倍基线位置；紧随其后的 Backspace 则一次性原位还原。
+  // 首字符输入前后的 1.2 倍基线位置；紧随其后的 Backspace 则一次性原位还原。
   const newDoc = byRange.changes.apply(state.doc);
   const freshParagraphStarts: number[] = [];
   for (const range of byRange.selection.ranges) {

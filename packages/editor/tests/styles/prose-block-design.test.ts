@@ -197,6 +197,24 @@ describe("GFM 表格：清透横向发丝线，告别四面网格", () => {
   });
 });
 
+describe("正文段落分隔空行：段间基线必须等于行高 × 1.2", () => {
+  const SEPARATOR = ".cm-md-editor.cm-editor .cm-line.cm-md-prose-paragraph-separator {";
+
+  it("分隔空行行高 = 主题行高 × 0.2，与正文 1 行相加得 1.2 倍基线（普通 Enter 段间距）", () => {
+    const body = ruleBody(coreEditorCss, SEPARATOR);
+    // 1 行正文 + 0.2 行分隔 = 1.2 倍行高；Shift+Enter 软换行不经过该行装饰，仍为 1.0。
+    expect(body).toMatch(
+      /line-height:\s*calc\(var\(--theme-editor-line-height, 1\.62\) \* 0\.2\);/u,
+    );
+    // 高度图契约：只压缩行高，不得用 margin/padding 伪造间距。
+    expect(body).not.toMatch(/margin|padding/u);
+  });
+
+  it("不得回退到旧的 0.8 倍（1.8 倍基线）", () => {
+    expect(ruleBody(coreEditorCss, SEPARATOR)).not.toMatch(/\*\s*0\.8\)/u);
+  });
+});
+
 describe("正文排版细节（v4 原型对齐）", () => {
   it("行内代码：5px 圆角 + 0.08em/0.32em 内边距 + 纸面色阶底", () => {
     const body = ruleBody(

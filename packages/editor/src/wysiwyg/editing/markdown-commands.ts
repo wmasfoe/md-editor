@@ -86,7 +86,7 @@ export function createMarkdownStructuredCommandExtensions() {
           if (isBlockquoteCandidate(view)) {
             return handleBlockquoteEnter(view);
           }
-          // 正文段落：空行分段（两次换行），与 main 单次换行呈 1.8 倍基线距离。
+          // 正文段落：空行分段（两次换行），与 main 单次换行呈 1.2 倍基线距离。
           if (continueProseParagraph(view)) {
             return true;
           }
