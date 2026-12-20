@@ -213,6 +213,12 @@ function convertInlineTokens(tokens?: Token[], decodeEntities = true): InlineTok
 
   for (const t of tokens) {
     switch (t.type) {
+      case "checkbox":
+        // 宽松列表：marked 把任务复选框作为首段 paragraph 的首个 inline 子节点，
+        // 该复选框已由 ListItemToken 的 task/checked 渲染为受控 input。
+        // 这里只跳过这一个真实 checkbox token，后续正文（含第二个合法 `[x]`、行内代码、链接）原样保留；
+        // 不做字面前缀剥离，避免误删正文。
+        continue;
       case "text": {
         const rawText = (t as Tokens.Text).text;
         // 解码前只剪源码行首 ASCII 空格/Tab：`&#32;`、`&nbsp;` 是正文，`raw` 不动。

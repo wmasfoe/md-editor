@@ -69,6 +69,69 @@ describe("@md-editor/compiler renderStaticHtml", () => {
     expect(result.html).not.toContain("<p>");
   });
 
+  it("keeps empty GFM task items with a real separator as disabled checkboxes", () => {
+    // 用户场景：在已有任务项末尾按 Enter，编辑器续出 `- [ ] `（尾部真实 ASCII 空格）后再保存。
+    // GFM §5.3 以「列表项首段开头的标记 + 紧随空白」判定任务项，正文为空同样成立。
+    const cases: { md: string; checked: boolean }[] = [
+      { md: "- [ ] ", checked: false },
+      { md: "- [x] ", checked: true },
+      { md: "- [X] ", checked: true },
+      { md: "- [ ]\t", checked: false },
+      { md: "- [x] \n  continued", checked: true },
+      { md: "- [x] 甲\n- [ ] ", checked: false },
+      { md: "- [x] 甲\n- [x]\t", checked: true },
+      { md: "12. [x] 甲\n13. [ ] ", checked: false },
+      { md: "- [x] 甲\n\n- [ ] ", checked: false },
+    ];
+
+    for (const { md, checked } of cases) {
+      const { html } = renderStaticHtml(md, { includeMarkers: false });
+      const checkbox = checked
+        ? '<input type="checkbox" checked="" disabled="">'
+        : '<input type="checkbox" disabled="">';
+      // 空任务项必须产出真正的禁用 checkbox，且不得把标记退化成正文文本
+      expect(html, md).toContain(checkbox);
+      expect(html, md).not.toContain("[ ]");
+      expect(html, md).not.toContain("[x]");
+    }
+  });
+
+  it("leaves bare task markers without a separator as literal text", () => {
+    // 没有分隔空白/tab 的裸标记不是任务项（GFM 要求标记后紧跟空白），保持既有行为
+    const cases = ["- [ ]", "- [x]", "- [x]\n  continued", "- [ ]\u3000", "- [x]\u00a0"];
+
+    for (const md of cases) {
+      const { html } = renderStaticHtml(md, { includeMarkers: false });
+      expect(html, md).not.toContain('type="checkbox"');
+    }
+  });
+
+  it("drops only the list item's own checkbox token in loose lists", () => {
+    // 宽松列表：marked 把任务复选框作为首段 paragraph 的首个 inline 子节点，
+    // 它与 ListItemToken.task/checked 渲染的受控 input 重复。只能跳过这一个真实
+    // checkbox token，其后正文（第二个合法 `[x]`、行内代码、链接、图片、强调）必须原样保留。
+    const cases: { md: string; text: string; keep?: string }[] = [
+      { md: "- [x] 甲\n\n- [x] 乙", text: "甲乙" },
+      { md: "- [ ] 甲\n\n- [ ] 乙", text: "甲乙" },
+      // 第二个合法 `[x]` 是正文，必须留下；仅列表项自己的标记被剔除
+      { md: "- [x] 甲\n\n- [x] [x]", text: "甲[x]" },
+      { md: "- [x] 甲\n\n- [x] `c` [l](https://e.com)", text: "甲cl", keep: '<code>c</code>' },
+      { md: "- [x] 甲\n\n- [x] ![i](a.png)", text: "甲", keep: '<img src="a.png" alt="i" />' },
+      { md: "- [x] 甲\n\n- [x] ==h== **b**", text: "甲hb", keep: "<strong" },
+    ];
+
+    for (const { md, text, keep } of cases) {
+      const { html } = renderStaticHtml(md, { includeMarkers: false });
+      // 提取可见文本：每个任务项自己的标记不得作为正文重复出现
+      const visible = html
+        .replace(/<input\b[^>]*>/g, "")
+        .replace(/<[^>]+>/g, "")
+        .replace(/\s+/g, "");
+      expect(visible, md).toBe(text);
+      if (keep) expect(html, md).toContain(keep);
+    }
+  });
+
   it("renders code blocks with syntax highlighting", () => {
     const codeMd = `\`\`\`rust
 fn main() {
