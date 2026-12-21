@@ -241,6 +241,7 @@ export function getCompositionTagConversionSpec(state: EditorState): {
         kind: "slash",
         expected: plan.slashText,
         markerText: plan.markerText,
+        ...(plan.guard > 0 ? { guard: plan.guard } : {}),
       }),
     ],
     annotations: [authorizeWysiwygProtectedChange.of(true)],

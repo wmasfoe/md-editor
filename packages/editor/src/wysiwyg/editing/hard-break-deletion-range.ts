@@ -12,11 +12,11 @@
 
 import type { EditorState } from "@codemirror/state";
 import { isLineBreakHtmlTag } from "@md-editor/shared/internals";
-import { guardSpaceBefore } from "../../markdown/line-break-guard.ts";
 import { continuationPrefixAt } from "../../markdown/line-break-container-prefix.ts";
 import { isOnlyInlineSyntax } from "../../markdown/line-break-inline-coverage.ts";
 import { INLINE_FORMAT_KINDS } from "../../markdown/line-break-inline-format.ts";
 import { markdownRangeIndexField, type MarkdownRangeIndex } from "../../markdown/range-index.ts";
+import { isEditableHardBreakDeletionRange } from "./hard-break-context.ts";
 
 /** 删除范围（`insert` 恒为空串，保持调用方语义单一）。 */
 type DeletionRange = {
@@ -176,7 +176,7 @@ function isSingleEditableRange(
   state: EditorState,
   range: { readonly from: number; readonly to: number },
 ): boolean {
-  return isEditableRange(state, range.from, range.to);
+  return isEditableHardBreakDeletionRange(state, range.from, range.to);
 }
 
 /**
@@ -211,12 +211,10 @@ export function multilineTagDeletionRange(
     if (!/[\r\n]/u.test(raw)) {
       continue;
     }
-    // 防转义保护空格属于标记：删除时一并覆盖，否则会残留一个空格。
-    const guardFrom = guardSpaceBefore(doc.toString(), from)?.from ?? from;
-    if (direction === "backward" ? to !== head : guardFrom !== head) {
+    if (direction === "backward" ? to !== head : from !== head) {
       continue;
     }
-    return { from: guardFrom, to, insert: "" };
+    return { from, to, insert: "" };
   }
   return null;
 }
@@ -328,29 +326,5 @@ function enclosesTag(index: MarkdownRangeIndex, from: number, to: number): boole
       return false;
     }
     return record.fullRange.from <= from && record.fullRange.to >= to;
-  });
-}
-
-/**
- * 范围是否落在可自由编辑的正文内：排除表格、围栏代码、行内代码、frontmatter、
- * HTML 块与 MDX。与 `hard-break-commands` 的上下文判定保持同一份 kind 清单。
- */
-function isEditableRange(state: EditorState, from: number, to: number): boolean {
-  const index = state.field(markdownRangeIndexField, false);
-  if (!index) {
-    return true;
-  }
-  return !index.overlapping(from, to).some((record) => {
-    switch (record.kind) {
-      case "table":
-      case "deferred-code":
-      case "inline-code":
-      case "frontmatter":
-      case "html":
-      case "mdx-jsx":
-        return true;
-      default:
-        return false;
-    }
   });
 }

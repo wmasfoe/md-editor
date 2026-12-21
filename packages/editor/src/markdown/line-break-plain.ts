@@ -12,7 +12,6 @@
 import type { SyntaxNode } from "@lezer/common";
 import { parser as lezerMarkdownParser } from "@lezer/markdown";
 import { isLineBreakHtmlTag } from "@md-editor/shared/internals";
-import { guardSpaceBefore } from "./line-break-guard.ts";
 import { M1_MARKDOWN_EXTENSIONS } from "./extensions.ts";
 import { continuationPrefixForText } from "./line-break-prefix.ts";
 import { hardBreakContinuationLengths } from "./line-break-continuation.ts";
@@ -23,6 +22,62 @@ import {
 } from "./line-break-real-pure.ts";
 
 const plainTextParser = lezerMarkdownParser.configure(M1_MARKDOWN_EXTENSIONS);
+
+/**
+ * 后一行是否属于上一行同一段落的软换行续行。
+ *
+ * 通过局部两/三行源码的真实 Markdown 语法树判断：只有上一行与下一行被同一
+ * `Paragraph` 节点跨越时才成立。空行、标题/列表/引用/围栏/分隔线/表格/HTML 块等
+ * 新块起始不会与上一行共享 `Paragraph`，一律返回 `false`。
+ * 传入 `followingLineText` 用于识别需要下一行才能成立的表格/Setext 标题等块。
+ * 投影与纯文本映射共用此判据，保证口径 100% 一致。
+ */
+export function isSameParagraphSoftContinuation(
+  previousLineText: string,
+  nextLineText: string,
+  followingLineText = "",
+): boolean {
+  if (previousLineText.trim().length === 0 || nextLineText.trim().length === 0) {
+    return false;
+  }
+  // 数学块 / directive 等非 CommonMark 扩展块不依赖 M1 解析器，按行首标记直接排除。
+  if (/^[ \t]*(?:\$\$|:::)/u.test(nextLineText)) {
+    return false;
+  }
+  const snippet =
+    followingLineText.length > 0
+      ? `${previousLineText}\n${nextLineText}\n${followingLineText}`
+      : `${previousLineText}\n${nextLineText}`;
+  const newlineIndex = previousLineText.length;
+  const tree = plainTextParser.parse(snippet).topNode;
+  let spans = false;
+  const visit = (node: SyntaxNode): void => {
+    if (spans) {
+      return;
+    }
+    if (node.name === "Paragraph" && node.from < newlineIndex && node.to > newlineIndex + 1) {
+      spans = true;
+      return;
+    }
+    for (let child = node.firstChild; child; child = child.nextSibling) {
+      visit(child);
+    }
+  };
+  visit(tree);
+  return spans;
+}
+
+function followingLineTextAt(
+  source: string,
+  lineStarts: readonly number[],
+  line: SourceLine,
+): string {
+  if (line.to >= source.length) {
+    return "";
+  }
+  const next = lineAt(lineStarts, source.length, line.to + 1);
+  return source.slice(next.from, next.to);
+}
 
 /** 收集因容器作用域结束而属于字面内容的 HardBreak 节点键（原源码坐标）。 */
 function suppressedHardBreakKeys(source: string): ReadonlySet<string> {
@@ -188,6 +243,14 @@ function planTagReplacement(
       }
       return { from: tagFrom, to: tagTo, insert: "" };
     }
+    const previousLine = lineAt(lineStarts, source.length, line.from - 1);
+    const previousText = source.slice(previousLine.from, previousLine.to);
+    if (!isSameParagraphSoftContinuation(previousText, lineText)) {
+      if (!hasNextLine) {
+        return { from: tagFrom, to: tagTo, insert: "\n" };
+      }
+      return { from: tagFrom, to: tagTo, insert: "" };
+    }
     const nextStart = line.to + 1;
     const matched = hasNextLine ? matchedContinuationLength(source, required, nextStart) : 0;
     return {
@@ -210,6 +273,17 @@ function planTagReplacement(
       return { from: tagFrom, to: tagTo, insert: "\n" };
     }
     const nextStart = line.to + 1;
+    const nextLine = lineAt(lineStarts, source.length, nextStart);
+    const nextText = source.slice(nextLine.from, nextLine.to);
+    if (
+      !isSameParagraphSoftContinuation(
+        lineText,
+        nextText,
+        followingLineTextAt(source, lineStarts, nextLine),
+      )
+    ) {
+      return { from: tagFrom, to: tagTo, insert: "\n" };
+    }
     const matched = matchedContinuationLength(source, required, nextStart);
     return { from: tagFrom, to: nextStart + matched, insert: "\n" };
   }
@@ -319,9 +393,7 @@ function buildPlainText(source: string, fragmentMode: boolean): string {
         const matched = fragmentMode
           ? matchedFragmentContinuationPrefixLength(source, node.to)
           : hardBreakPlainContinuationLength(source, lineStarts, node.from, node.to);
-        // 防转义保护空格属于标记：纯文本从它开始吞掉，否则复制/粘贴校验会多一个空格。
-        const guardFrom = guardSpaceBefore(source, node.from)?.from ?? node.from;
-        replacements.push({ from: guardFrom, to: node.to + matched, insert: "\n" });
+        replacements.push({ from: node.from, to: node.to + matched, insert: "\n" });
       }
       return;
     }
@@ -330,17 +402,13 @@ function buildPlainText(source: string, fragmentMode: boolean): string {
       if (isLineBreakHtmlTag(raw) || isMultilineBreakTagText(raw)) {
         // 跨行标签整段归一成一个换行；单行标签仍走原有行首/行尾计划。
         if (/[\r\n]/u.test(raw) && isMultilineBreakTagText(raw)) {
-          // 跨行标签同样可能带防转义保护空格：纯文本从它开始吞掉，与投影保持一致。
-          const guardFrom = guardSpaceBefore(source, node.from)?.from ?? node.from;
-          replacements.push({ from: guardFrom, to: node.to, insert: "\n" });
+          replacements.push({ from: node.from, to: node.to, insert: "\n" });
           return;
         }
         const plan = planTagReplacement(parseSource, lineStarts, node.from, node.to, context);
         if (plan) {
           const remapped = fragmentMode ? remapFragmentTagPlan(source, lineStarts, plan) : plan;
-          // 防转义保护空格属于标记：把替换起点左移到它，纯文本才与投影一致。
-          const guardFrom = guardSpaceBefore(source, remapped.from)?.from ?? remapped.from;
-          replacements.push({ ...remapped, from: guardFrom });
+          replacements.push(remapped);
         }
       }
       return;

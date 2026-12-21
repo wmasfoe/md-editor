@@ -51,6 +51,25 @@ describe("hard break plain text conversion", () => {
     expect(markdownHardBreakPlainText("甲<br>\n<br>\n乙")).toBe("甲\n\n乙");
     expect(markdownHardBreakPlainText("甲<br>\n<br>乙")).toBe("甲\n\n乙");
     expect(markdownHardBreakPlainText("甲\n\n<br>\n乙")).toBe("甲\n\n\n乙");
+    // 行尾 `<br>` 后紧跟空行/新块起始：标签自己产出一个换行，不吞后续物理换行。
+    expect(markdownHardBreakPlainText("a<br>\n\nc")).toBe("a\n\n\nc");
+    expect(markdownHardBreakPlainText("a<br>\n# H")).toBe("a\n\n# H");
+    expect(markdownHardBreakPlainText("a<br>\n- item")).toBe("a\n\n- item");
+    expect(markdownHardBreakPlainText("a<br>\n> q")).toBe("a\n\n> q");
+    expect(markdownHardBreakPlainText("a<br>\n```\nx\n```")).toBe("a\n\n```\nx\n```");
+    expect(markdownHardBreakPlainText("a<br>\n---")).toBe("a\n\n---");
+    expect(markdownHardBreakPlainText("a<br>\n| A | B |\n| --- | --- |")).toBe(
+      "a\n\n| A | B |\n| --- | --- |",
+    );
+    // 同段软换行续行仍合并为一次断行。
+    expect(markdownHardBreakPlainText("a<br>\n丙")).toBe("a\n丙");
+    // 空行后独占一行的 `<br>`：保留分隔空行，文末标签自产一个换行。
+    expect(markdownHardBreakPlainText("a\n\n<br>")).toBe("a\n\n\n");
+    expect(markdownHardBreakPlainText("a\n\n<br>\n\nc")).toBe("a\n\n\n\nc");
+    // 旧文档里的空格是合法正文字符，纯文本必须保留。
+    expect(markdownHardBreakPlainText("a\\ <br>b")).toBe("a\\ \nb");
+    expect(markdownHardBreakPlainText("a\\ \\b")).toBe("a\\ \\b");
+    expect(markdownHardBreakPlainText("a\\ \\\nb")).toBe("a\\ \nb");
     expect(markdownHardBreakPlainText("甲<BR/>乙\\\n丙  \n丁")).toBe("甲\n乙\n丙\n丁");
     expect(markdownHardBreakPlainText("> 甲\\\n> 乙")).toBe("> 甲\n乙");
     expect(markdownHardBreakPlainText("甲\\\n     乙")).toBe("甲\n乙");
@@ -76,6 +95,16 @@ describe("hard break plain text conversion", () => {
     expect(markdownHardBreakPlainText("- 甲\\\n<br>乙")).toBe("- 甲\n\n乙");
     expect(markdownHardBreakPlainText("- 甲\\\n<br><br>")).toBe("- 甲\n\n\n");
     expect(markdownHardBreakPlainText("甲\\\n<br>")).toBe("甲\n\n");
+  });
+
+  it("keeps ASCII spaces around break tags as literal plain text", () => {
+    const BS = "\\";
+    expect(markdownHardBreakPlainText(`甲${BS} <br>乙`)).toBe(`甲${BS} \n乙`);
+    expect(markdownHardBreakPlainText(`甲${BS} <BR />乙`)).toBe(`甲${BS} \n乙`);
+    expect(markdownHardBreakPlainText(`甲${BS} ${BS}\n乙`)).toBe(`甲${BS} \n乙`);
+    expect(markdownHardBreakPlainText(`甲${BS} <br>\n乙`)).toBe(`甲${BS} \n乙`);
+    expect(markdownHardBreakPlainText(`[甲${BS} <br>](url)`)).toBe(`[甲${BS} \n](url)`);
+    expect(markdownHardBreakPlainText(`甲C:${BS} <br\n/>乙`)).toBe(`甲C:${BS} \n乙`);
   });
 
   it("leaves literal escapes, code, soft breaks and literal slashes unchanged", () => {

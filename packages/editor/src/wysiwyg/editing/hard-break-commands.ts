@@ -38,7 +38,7 @@ import {
 } from "./hard-break-deletion-range.ts";
 import { hardBreakContinuationLengths } from "../../markdown/line-break-continuation.ts";
 import {
-  guardStart,
+  endsWithUnescapedBackslash,
   guardedLineBreakInsert,
   LINE_BREAK_TAG,
 } from "../../markdown/line-break-guard.ts";
@@ -47,9 +47,8 @@ import { markdownRangeIndexField } from "../../markdown/range-index.ts";
 import { editorModeField } from "../../mode.ts";
 import { authorizeWysiwygProtectedChange } from "../state/change-authorization.ts";
 import { hardBreakProtectionExtension } from "./hard-break-protection.ts";
+import { isEditableHardBreakContext } from "./hard-break-context.ts";
 import { setProseSplitStateEffect } from "./prose-split.ts";
-
-const HARD_BREAK_INSERT = "\\\n";
 
 interface TextChange {
   readonly from: number;
@@ -67,7 +66,7 @@ export interface HardBreakSessionEntry {
   readonly expected: string;
   /** 用户在本次会话中主动输入的换行标记写法（默认反斜杠 `\\`） */
   readonly markerText?: string;
-  /** 为防止反斜杠转义而在 `<br>` 前补的保护空格数量（删除该换行时一并清除） */
+  /** 为防止反斜杠转义而在标记前补的配对反斜杠数量（删除本次会话换行时一并清除） */
   readonly guard?: number;
   /** 创建待定 `<br>` 时所属真实容器的续行前缀（输入正文转回硬换行时复用） */
   readonly continuationPrefix?: string;
@@ -175,27 +174,6 @@ function isWysiwygState(state: EditorState): boolean {
   return (state.field(editorModeField, false) ?? "wysiwyg") === "wysiwyg";
 }
 
-/** 表格 / 代码 / 行内代码 / frontmatter / 整块 HTML 与 MDX 不走普通正文硬换行语义。 */
-function isEditableHardBreakContext(state: EditorState, from: number, to: number): boolean {
-  const index = state.field(markdownRangeIndexField, false);
-  if (!index) {
-    return true;
-  }
-  return !index.overlapping(from, to).some((record) => {
-    switch (record.kind) {
-      case "table":
-      case "deferred-code":
-      case "inline-code":
-      case "frontmatter":
-      case "html":
-      case "mdx-jsx":
-        return true;
-      default:
-        return false;
-    }
-  });
-}
-
 /** 既有 HardBreak 记录的续行（结构前缀 + 额外 ASCII 空白）在下一行中的结束位置。 */
 function hardBreakContinuationEnd(
   state: EditorState,
@@ -256,13 +234,14 @@ export function insertHardBreak(
           scrollIntoView: true,
           userEvent: "input.insertLine",
           effects: addHardBreakSessionEntryEffect.of({
-            from: plan.at,
+            from: plan.from,
             // 就地升级复用**已存在**的那条 LF：会话条目的 `expected` 必须包含
-            // 「反斜杠 + LF」，否则后续键入时会把升级后的写法误判成不安全而回退成 `<br>`。
+            // 「硬换行反斜杠 + LF + 下行已有前缀」，否则后续键入会误判成不安全而回退成 `<br>`。
             to: plan.cursor,
             kind: "slash",
-            expected: `${plan.insert}${"\n"}`,
+            expected: plan.expected,
             markerText: "\\",
+            ...(plan.guard > 0 ? { guard: plan.guard } : {}),
           }),
           annotations: [authorizeWysiwygProtectedChange.of(true), isolateHistory.of("full")],
         }),
@@ -271,9 +250,18 @@ export function insertHardBreak(
     }
   }
   if (hasFollowingContent) {
-    const inserted = `${HARD_BREAK_INSERT}${prefix}`;
+    // 光标前奇数个未配对反斜杠：补 1 个配对反斜杠，原反斜杠保留为字面内容。
+    const guard = endsWithUnescapedBackslash(doc, range.from) ? 1 : 0;
+    const marker = guard === 1 ? "\\\\" : "\\";
+    const inserted = `${marker}\n${prefix}`;
+    const breakStart = range.from + guard;
     const candidate = doc.sliceString(0, range.from) + inserted + doc.sliceString(range.to);
-    if (safety.hasSafeHardBreak(candidate, range.from, prefix.length)) {
+    if (
+      safety.hasSafeHardBreak(candidate, breakStart, prefix.length, 2, {
+        source: doc.toString(),
+        position: range.from,
+      })
+    ) {
       view.dispatch(
         state.update({
           changes: { from: range.from, to: range.to, insert: inserted },
@@ -282,11 +270,12 @@ export function insertHardBreak(
           userEvent: "input.insertLine",
           effects: [
             addHardBreakSessionEntryEffect.of({
-              from: range.from,
+              from: breakStart,
               to: range.from + inserted.length,
               kind: "slash",
-              expected: inserted,
+              expected: inserted.slice(guard),
               markerText: "\\",
+              ...(guard > 0 ? { guard } : {}),
             }),
             ...(options.restoreOnBackspace
               ? [
@@ -306,7 +295,7 @@ export function insertHardBreak(
     }
   }
   // 段末（或反斜杠写法不安全）先保存为 `<br>`：立即显示下一行，输入后文再安全回写。
-  // 紧贴未转义反斜杠后直接插 `<br>` 会被反斜杠转义成字面文本，先垫一个空格保持标签有效。
+  // 紧贴未转义反斜杠后直接插 `<br>` 会被反斜杠转义成字面文本，先补配对反斜杠保持标签有效。
   const guarded = guardedLineBreakInsert(doc, range.from);
   const insertedTag = guarded.insert;
   const tagFrom = range.from + guarded.tagOffset;
@@ -368,7 +357,7 @@ export function handleHardBreakInput(
   const tagEntry =
     from === to ? entries.find((entry) => entry.kind === "tag" && entry.to === from) : undefined;
   if (tagEntry) {
-    // 与输入法组合收尾共用同一份 marker / 续行前缀 / 保护空格 / 语法安全判定：
+    // 与输入法组合收尾共用同一份 marker / 续行前缀 / 配对反斜杠 / 语法安全判定：
     // 两条入口只在「正文从哪来」上不同，写入形态必须逐字一致。
     // 这里的 `text` 还没落到文档里，所以作为 `additionalInsert` 参与候选。
     const plan = planPendingTagSlash(state, tagEntry, text);
@@ -386,6 +375,7 @@ export function handleHardBreakInput(
           kind: "slash" as const,
           expected: slashText,
           markerText,
+          ...(plan.guard > 0 ? { guard: plan.guard } : {}),
         },
       ];
       view.dispatch(
@@ -424,7 +414,12 @@ export function handleHardBreakInput(
       const markerLength =
         newlineIndex >= 0 ? newlineIndex + 1 : Math.max(1, entry.expected.length);
       const prefixLength = Math.max(0, entry.expected.length - markerLength);
-      if (!safety.hasSafeHardBreak(candidateText, mappedFrom, prefixLength, markerLength)) {
+      if (
+        !safety.hasSafeHardBreak(candidateText, mappedFrom, prefixLength, markerLength, {
+          source: doc.toString(),
+          position: entry.from,
+        })
+      ) {
         const guarded = guardedLineBreakInsert(candidateDoc, mappedFrom);
         revertPlans.push({
           change: { from: mappedFrom, to: mappedTo, insert: guarded.insert },
@@ -514,7 +509,12 @@ export function handleHardBreakEnter(view: EditorView): boolean {
   if (hasFollowingContent) {
     const inserted = `\n${prefix}`;
     const candidate = doc.sliceString(0, head) + inserted + doc.sliceString(head);
-    if (safety.hasSafeHardBreak(candidate, markerFrom, prefix.length, marker.text.length + 1)) {
+    if (
+      safety.hasSafeHardBreak(candidate, markerFrom, prefix.length, marker.text.length + 1, {
+        source: doc.toString(),
+        position: markerFrom,
+      })
+    ) {
       const expected = `${marker.text}\n${prefix}`;
       view.dispatch(
         state.update({
@@ -634,13 +634,12 @@ export function handleHardBreakBackspace(view: EditorView): boolean {
   }
   const prefixEnd = hardBreakContinuationEnd(state, record);
   if (head <= prefixEnd) {
-    // 保护空格属于标记本身，必须一并删掉；若它是**本次会话**刚写入的（Shift+Enter
-    // 给 `甲\ 乙` 补的那一个），删除应恢复成原状（保留用户原来的空格）。
-    const guardFrom = guardStart(doc, record.fullRange.from, record.fullRange.from);
-    const sessionGuard = entries.some(
+    // 本次会话写入的 `slash` 硬换行带配对反斜杠（`guard: 1`）时一并删除，
+    // 精确还原成用户输入前的一个字面反斜杠；既有文档硬换行只删标记本身。
+    const sessionSlash = entries.find(
       (entry) => entry.kind === "slash" && entry.from === record.fullRange.from,
     );
-    const deleteFrom = sessionGuard ? record.fullRange.from : guardFrom;
+    const deleteFrom = record.fullRange.from - (sessionSlash?.guard ?? 0);
     return dispatchDeleteHardBreak(
       view,
       { from: deleteFrom, to: prefixEnd, insert: "" },
@@ -650,6 +649,7 @@ export function handleHardBreakBackspace(view: EditorView): boolean {
   }
   // 只在下行只剩最后一个字符、删除后会令硬换行失效时保护（其余交默认 Backspace）。
   if (head - 1 === prefixEnd && head === line.to) {
+    // 已有配对反斜杠时 `guardedLineBreakInsert` 的奇偶判定为偶数，不会重复补 `\`。
     const guarded = guardedLineBreakInsert(doc, record.fullRange.from);
     return dispatchDeleteHardBreak(
       view,
@@ -712,19 +712,23 @@ export function handleHardBreakDelete(view: EditorView): boolean {
       isEffectiveHardBreakRecord(state, candidate),
   );
   // 1) 光标正处在上行末尾（刚在硬换行标记前）：一次合并断行与下行续行前缀。
-  const followingBreak = records.find(
-    (record) =>
-      record.fullRange.from === head ||
-      // 光标落在反斜杠前的保护空格上：同属这个标记的起点。
-      guardStart(doc, record.fullRange.from, record.fullRange.from) === head,
-  );
+  const followingBreak = records.find((record) => {
+    if (record.fullRange.from === head) {
+      return true;
+    }
+    const slash = entries.find(
+      (entry) => entry.kind === "slash" && entry.from === record.fullRange.from,
+    );
+    const guard = slash?.guard ?? 0;
+    return guard > 0 && head === record.fullRange.from - guard;
+  });
   if (followingBreak) {
     const prefixEnd = hardBreakContinuationEnd(state, followingBreak);
-    // 本次会话刚写入的保护空格要一并删掉；否则保留用户原来的空格。
-    const sessionGuard = entries.some(
+    const sessionSlash = entries.find(
       (entry) => entry.kind === "slash" && entry.from === followingBreak.fullRange.from,
     );
-    const deleteFrom = sessionGuard ? followingBreak.fullRange.from : head;
+    const guard = sessionSlash?.guard ?? 0;
+    const deleteFrom = guard > 0 ? followingBreak.fullRange.from - guard : head;
     if (prefixEnd > deleteFrom) {
       return dispatchDeleteHardBreak(
         view,

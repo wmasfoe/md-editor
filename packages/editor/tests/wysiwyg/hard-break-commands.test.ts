@@ -5,14 +5,19 @@ import { indentUnit } from "@codemirror/language";
 import {
   EditorSelection,
   EditorState,
+  type Extension,
   type SelectionRange,
   type Transaction,
   type TransactionSpec,
 } from "@codemirror/state";
 import type { DecorationSet, EditorView } from "@codemirror/view";
 import { describe, expect, it } from "vitest";
+import { SyntaxPluginRegistry, type MarkdownSyntaxPlugin } from "@md-editor/plugin-sdk/syntax";
 import { M1_MARKDOWN_EXTENSIONS } from "../../src/markdown/extensions.ts";
-import { markdownRangeIndexField } from "../../src/markdown/range-index.ts";
+import {
+  markdownRangeIndexField,
+  syntaxPluginRegistryFacet,
+} from "../../src/markdown/range-index.ts";
 import { createModeExtensions, editorModeField } from "../../src/mode.ts";
 import { wysiwygChangeProtection } from "../../src/wysiwyg/state/change-protection.ts";
 import {
@@ -42,6 +47,7 @@ import {
   handleCopyOrCut,
   handleHardBreakPaste,
 } from "../../src/wysiwyg/editing/hard-break-clipboard.ts";
+import { isEditableHardBreakContext } from "../../src/wysiwyg/editing/hard-break-context.ts";
 
 interface FakeClipboard {
   clearData(): void;
@@ -54,6 +60,7 @@ function createState(
   doc: string,
   selection: EditorSelection | SelectionRange = EditorSelection.cursor(doc.length),
   mode: "wysiwyg" | "source" = "wysiwyg",
+  extraExtensions: readonly Extension[] = [],
 ): EditorState {
   return EditorState.create({
     doc,
@@ -73,6 +80,7 @@ function createState(
       proseSplitStateField,
       hardBreakProtectionExtension,
       wysiwygChangeProtection,
+      ...extraExtensions,
     ],
   });
 }
@@ -446,34 +454,108 @@ describe("hard break editing semantics", () => {
     expect(list.state().doc.toString()).toBe("- 甲<br>");
   });
 
-  it("cleans up the anti-escape guard space on Backspace/Delete and preserves undo", () => {
-    const back = createHarness(createState("甲\\乙", EditorSelection.cursor(2)));
+  it("restores paired escape backslashes on Backspace/Delete and preserves undo", () => {
+    const BS = "\\";
+    const midDoc = `甲${BS.repeat(3)}\n乙`;
+    const back = createHarness(createState(`甲${BS}乙`, EditorSelection.cursor(2)));
     expect(insertHardBreak(back.view)).toBe(true);
-    expect(back.state().doc.toString()).toBe("甲\\ <br>乙");
-    expect(back.state().selection.main.head).toBe(7);
+    expect(back.state().doc.toString()).toBe(midDoc);
+    expect(back.state().selection.main.head).toBe(5);
+    expect(back.state().field(hardBreakSessionField)).toMatchObject([
+      { kind: "slash", from: 3, to: 5, guard: 1 },
+    ]);
     expect(handleHardBreakBackspace(back.view)).toBe(true);
-    expect(back.state().doc.toString()).toBe("甲\\乙");
+    expect(back.state().doc.toString()).toBe(`甲${BS}乙`);
     expect(back.state().selection.main.head).toBe(2);
 
-    const del = createHarness(createState("甲\\乙", EditorSelection.cursor(2)));
+    const del = createHarness(createState(`甲${BS}乙`, EditorSelection.cursor(2)));
     expect(insertHardBreak(del.view)).toBe(true);
-    expect(del.state().doc.toString()).toBe("甲\\ <br>乙");
+    expect(del.state().doc.toString()).toBe(midDoc);
+    // Delete 落在硬换行反斜杠前（配对反斜杠之后）：连同配对反斜杠一起删除。
     setSelection(del, 3);
     expect(handleHardBreakDelete(del.view)).toBe(true);
-    expect(del.state().doc.toString()).toBe("甲\\乙");
+    expect(del.state().doc.toString()).toBe(`甲${BS}乙`);
     expect(del.state().selection.main.head).toBe(2);
 
-    const undoHarness = createHarness(createState("甲\\乙", EditorSelection.cursor(2)));
+    const delGuard = createHarness(createState(`甲${BS}乙`, EditorSelection.cursor(2)));
+    expect(insertHardBreak(delGuard.view)).toBe(true);
+    // Delete 落在配对反斜杠位置：同属本次会话的硬换行单元。
+    setSelection(delGuard, 2);
+    expect(handleHardBreakDelete(delGuard.view)).toBe(true);
+    expect(delGuard.state().doc.toString()).toBe(`甲${BS}乙`);
+    expect(delGuard.state().selection.main.head).toBe(2);
+
+    const undoHarness = createHarness(createState(`甲${BS}乙`, EditorSelection.cursor(2)));
     expect(insertHardBreak(undoHarness.view)).toBe(true);
-    expect(undoHarness.state().doc.toString()).toBe("甲\\ <br>乙");
+    expect(undoHarness.state().doc.toString()).toBe(midDoc);
     const restored = runUndo(undoHarness.state());
-    expect(restored.doc.toString()).toBe("甲\\乙");
+    expect(restored.doc.toString()).toBe(`甲${BS}乙`);
     expect(restored.selection.main.head).toBe(2);
-    const path = createHarness(createState("C:\\work\\乙", EditorSelection.cursor(8)));
+
+    const path = createHarness(createState(`C:${BS}work${BS}乙`, EditorSelection.cursor(8)));
     expect(insertHardBreak(path.view)).toBe(true);
-    expect(path.state().doc.toString()).toBe("C:\\work\\ <br>乙");
+    expect(path.state().doc.toString()).toBe(`C:${BS}work${BS.repeat(3)}\n乙`);
     expect(handleHardBreakBackspace(path.view)).toBe(true);
-    expect(path.state().doc.toString()).toBe("C:\\work\\乙");
+    expect(path.state().doc.toString()).toBe(`C:${BS}work${BS}乙`);
+  });
+
+  it("uses paired escape backslashes across command paths and restores exactly on delete", () => {
+    const BS = "\\";
+    // 段中有后文：C:\|乙 → C:\\\ + LF + 乙，会话条目 from 指向硬换行反斜杠并记 guard: 1。
+    const mid = createHarness(createState(`C:${BS}乙`, EditorSelection.cursor(3)));
+    expect(insertHardBreak(mid.view)).toBe(true);
+    expect(mid.state().doc.toString()).toBe(`C:${BS.repeat(3)}\n乙`);
+    expect(mid.state().field(hardBreakSessionField)).toMatchObject([
+      { kind: "slash", from: 4, to: 6, guard: 1 },
+    ]);
+    expect(handleHardBreakBackspace(mid.view)).toBe(true);
+    expect(mid.state().doc.toString()).toBe(`C:${BS}乙`);
+    expect(mid.state().selection.main.head).toBe(3);
+
+    // 段末待定 `<br>` → 续写正文回写：继承配对反斜杠，不重复补层。
+    const pending = createHarness(createState(`C:${BS}`, EditorSelection.cursor(3)));
+    expect(insertHardBreak(pending.view)).toBe(true);
+    expect(pending.state().doc.toString()).toBe(`C:${BS.repeat(2)}<br>`);
+    expect(pending.state().field(hardBreakSessionField)).toMatchObject([
+      { kind: "tag", from: 4, to: 8, guard: 1 },
+    ]);
+    expect(typeText(pending, "b")).toBe(true);
+    expect(pending.state().doc.toString()).toBe(`C:${BS.repeat(3)}\nb`);
+    expect(pending.state().field(hardBreakSessionField)).toMatchObject([
+      { kind: "slash", from: 4, to: 6, guard: 1 },
+    ]);
+    // 退格落在下行行首：精确还原为 `C:\b`（保留用户原来的单个反斜杠）。
+    setSelection(pending, 6);
+    expect(handleHardBreakBackspace(pending.view)).toBe(true);
+    expect(pending.state().doc.toString()).toBe(`C:${BS}b`);
+    expect(pending.state().selection.main.head).toBe(3);
+
+    // 删空下行最后一个字符退化为 `<br>`：前面已是偶数 `\\`，不重复再补一层。
+    const fallback = createHarness(createState(`C:${BS}`, EditorSelection.cursor(3)));
+    expect(insertHardBreak(fallback.view)).toBe(true);
+    expect(typeText(fallback, "b")).toBe(true);
+    expect(fallback.state().doc.toString()).toBe(`C:${BS.repeat(3)}\nb`);
+    expect(handleHardBreakBackspace(fallback.view)).toBe(true);
+    expect(fallback.state().doc.toString()).toBe(`C:${BS.repeat(2)}<br>`);
+  });
+
+  it("deletes only the marker from pre-existing hard breaks without touching escapes", () => {
+    const BS = "\\";
+    const triple = `甲${BS.repeat(3)}\n乙`;
+    const back = createHarness(createState(triple, EditorSelection.cursor(5)));
+    expect(handleHardBreakBackspace(back.view)).toBe(true);
+    expect(back.state().doc.toString()).toBe(`甲${BS.repeat(2)}乙`);
+    expect(back.state().selection.main.head).toBe(3);
+
+    const forward = createHarness(createState(triple, EditorSelection.cursor(3)));
+    expect(handleHardBreakDelete(forward.view)).toBe(true);
+    expect(forward.state().doc.toString()).toBe(`甲${BS.repeat(2)}乙`);
+    expect(forward.state().selection.main.head).toBe(3);
+
+    // 既有文档里反斜杠与硬换行之间的 ASCII 空格是正文，删除标记时不得吞掉。
+    const spaced = createHarness(createState(`甲${BS} ${BS}\n乙`, EditorSelection.cursor(5)));
+    expect(handleHardBreakBackspace(spaced.view)).toBe(true);
+    expect(spaced.state().doc.toString()).toBe(`甲${BS} 乙`);
   });
 
   it("keeps a literal backslash inside a quote when Enter continues the line", () => {
@@ -511,12 +593,13 @@ describe("hard break editing semantics", () => {
     }
   });
 
-  it("guards controlled <br> insertion after odd backslash runs across fallback paths", () => {
-    // 真实键入「反斜杠 + 两个空格」再按 Enter。
+  it("pairs escape backslashes for controlled <br> insertion across fallback paths", () => {
+    const BS = "\\";
+    // 真实键入「反斜杠 + 两个空格」再按 Enter：待定 `<br>` 前补 1 个配对反斜杠。
     const pending = createHarness(createState("甲", EditorSelection.cursor(1)));
     typeChars(pending, "\\  ");
     expect(handleHardBreakEnter(pending.view)).toBe(true);
-    expect(pending.state().doc.toString()).toBe("甲\\ <br>");
+    expect(pending.state().doc.toString()).toBe(`甲${BS.repeat(2)}<br>`);
     expect(pending.state().field(hardBreakSessionField)).toMatchObject([
       { from: 3, to: 7, guard: 1 },
     ]);
@@ -524,27 +607,31 @@ describe("hard break editing semantics", () => {
     const pendingTriple = createHarness(createState("甲", EditorSelection.cursor(1)));
     typeChars(pendingTriple, "\\\\\\  ");
     expect(handleHardBreakEnter(pendingTriple.view)).toBe(true);
-    expect(pendingTriple.state().doc.toString()).toBe("甲\\\\\\ <br>");
+    expect(pendingTriple.state().doc.toString()).toBe(`甲${BS.repeat(4)}<br>`);
+    expect(pendingTriple.state().field(hardBreakSessionField)).toMatchObject([
+      { from: 5, to: 9, guard: 1 },
+    ]);
 
     const pendingEven = createHarness(createState("甲", EditorSelection.cursor(1)));
     typeChars(pendingEven, "\\\\  ");
     expect(handleHardBreakEnter(pendingEven.view)).toBe(true);
-    expect(pendingEven.state().doc.toString()).toBe("甲\\\\<br>");
+    expect(pendingEven.state().doc.toString()).toBe(`甲${BS.repeat(2)}<br>`);
+    expect(pendingEven.state().field(hardBreakSessionField)).toMatchObject([{ from: 3, to: 7 }]);
 
     const handwritten = createHarness(createState("甲", EditorSelection.cursor(1)));
     typeChars(handwritten, "\\    ");
     expect(handleHardBreakEnter(handwritten.view)).toBe(true);
-    expect(handwritten.state().doc.toString()).toBe("甲\\ <br>");
+    expect(handwritten.state().doc.toString()).toBe(`甲${BS.repeat(2)}<br>`);
     expect(typeText(handwritten, "乙")).toBe(true);
-    expect(handwritten.state().doc.toString()).toBe("甲\\     \n乙");
+    expect(handwritten.state().doc.toString()).toBe(`甲${BS.repeat(2)}    \n乙`);
 
     const del = createHarness(createState("甲\\  \n乙", EditorSelection.cursor(5)));
     expect(handleHardBreakDelete(del.view)).toBe(true);
-    expect(del.state().doc.toString()).toBe("甲\\ <br>");
+    expect(del.state().doc.toString()).toBe(`甲${BS.repeat(2)}<br>`);
 
     const back = createHarness(createState("甲\\  \n乙", EditorSelection.cursor(6)));
     expect(handleHardBreakBackspace(back.view)).toBe(true);
-    expect(back.state().doc.toString()).toBe("甲\\ <br>");
+    expect(back.state().doc.toString()).toBe(`甲${BS.repeat(2)}<br>`);
 
     const selected = createHarness(createState("甲\\  \n乙", EditorSelection.range(5, 6)));
     selected.view.dispatch(
@@ -554,7 +641,7 @@ describe("hard break editing semantics", () => {
         userEvent: "delete",
       }),
     );
-    expect(selected.state().doc.toString()).toBe("甲\\ <br>");
+    expect(selected.state().doc.toString()).toBe(`甲${BS.repeat(2)}<br>`);
 
     const block = createHarness(createState("甲\\  \n乙", EditorSelection.cursor(5)));
     block.view.dispatch(
@@ -564,7 +651,7 @@ describe("hard break editing semantics", () => {
         userEvent: "input.type",
       }),
     );
-    expect(block.state().doc.toString()).toBe("甲\\ <br># 乙");
+    expect(block.state().doc.toString()).toBe(`甲${BS.repeat(2)}<br># 乙`);
 
     const evenProtected = createHarness(createState("甲\\\\  \n乙", EditorSelection.range(6, 7)));
     evenProtected.view.dispatch(
@@ -574,7 +661,7 @@ describe("hard break editing semantics", () => {
         userEvent: "delete",
       }),
     );
-    expect(evenProtected.state().doc.toString()).toBe("甲\\\\<br>");
+    expect(evenProtected.state().doc.toString()).toBe(`甲${BS.repeat(2)}<br>`);
   });
 
   it("leaves literal backslashes, opened documents and source mode untouched", () => {
@@ -1091,6 +1178,127 @@ describe("hard break editing semantics", () => {
       );
       expect(pasteInto("头\n尾", 2, clipboard)).toBe("头\n甲\n尾");
     }
+  });
+
+  it("uses strict interiors for protected inline ranges and rejects link/HTML/structured contexts", () => {
+    const contextAt = (doc: string, position: number, extra: readonly Extension[] = []) =>
+      isEditableHardBreakContext(
+        createState(doc, EditorSelection.cursor(position), "wysiwyg", extra),
+        position,
+        position,
+      );
+    const BS = "\\";
+    // 行内代码边界外侧放行，严格内部拒绝。
+    expect(contextAt("`code`", 0)).toBe(true);
+    expect(contextAt("`code`", 6)).toBe(true);
+    expect(contextAt("`code`", 3)).toBe(false);
+    // 行内 HTML 标签严格内部拒绝，外侧放行。
+    const html = '甲<span class="ab">乙';
+    const tagEnd = html.indexOf(">") + 1;
+    expect(contextAt(html, html.indexOf("class") + 1)).toBe(false);
+    expect(contextAt(html, 1)).toBe(true);
+    expect(contextAt(html, tagEnd)).toBe(true);
+    // 链接：可见文字内允许，URL / 标题严格内部拒绝。
+    const link = '[text](https://a.com "title")';
+    expect(contextAt(link, 2)).toBe(true);
+    expect(contextAt(link, link.indexOf("https") + 2)).toBe(false);
+    expect(contextAt(link, link.indexOf("title") + 2)).toBe(false);
+    // 引用式链接：[id] 标签段内部拒绝，显示文字允许。
+    const ref = "[text][id]";
+    expect(contextAt(ref, 2)).toBe(true);
+    expect(contextAt(ref, ref.indexOf("id") + 1)).toBe(false);
+    // 图片：alt 可见文字允许，URL 内部拒绝。
+    const image = "![alt](./a.png)";
+    expect(contextAt(image, 3)).toBe(true);
+    expect(contextAt(image, image.indexOf("./a.png") + 2)).toBe(false);
+
+    // 非容器 structured-block（数学块 / Mermaid / directive 等）拒绝硬换行。
+    const structuredPlugin: MarkdownSyntaxPlugin = {
+      id: "test.structured-block",
+      name: "Structured Block",
+      nodePolicies: {
+        Blockquote: {
+          kind: "directive",
+          renderPolicy: "directive-panel",
+          editPolicy: "structured",
+          interactionPolicy: "structured-block",
+          priority: 30,
+          markerNodeNames: ["QuoteMark"],
+          contentStrategy: "after-first-marker",
+        },
+      },
+    };
+    const structuredState = createState("> 甲", EditorSelection.cursor(3), "wysiwyg", [
+      syntaxPluginRegistryFacet.of(new SyntaxPluginRegistry([structuredPlugin])),
+    ]);
+    expect(isEditableHardBreakContext(structuredState, 3, 3)).toBe(false);
+
+    // 行内公式（inline-math）同样只保护严格内部。
+    const inlineMathPlugin: MarkdownSyntaxPlugin = {
+      id: "test.inline-math",
+      name: "Inline Math",
+      nodePolicies: {
+        Emphasis: {
+          kind: "inline-math",
+          renderPolicy: "inline-visible-markers",
+          editPolicy: "native",
+          interactionPolicy: "reveal-source",
+          priority: 43,
+          markerNodeNames: ["EmphasisMark"],
+          contentStrategy: "between-markers",
+        },
+      },
+    };
+    const mathState = createState("*x*", EditorSelection.cursor(1), "wysiwyg", [
+      syntaxPluginRegistryFacet.of(new SyntaxPluginRegistry([inlineMathPlugin])),
+    ]);
+    expect(isEditableHardBreakContext(mathState, 1, 1)).toBe(false);
+    expect(isEditableHardBreakContext(mathState, 3, 3)).toBe(true);
+
+    // Shift+Enter：`code`| 外侧放行，内部拒绝。
+    const afterCode = createHarness(createState("`code`", EditorSelection.cursor(6)));
+    expect(insertHardBreak(afterCode.view)).toBe(true);
+    expect(afterCode.state().doc.toString()).toBe("`code`<br>");
+    const insideCode = createHarness(createState("`code`", EditorSelection.cursor(2)));
+    expect(insertHardBreak(insideCode.view)).toBe(false);
+    // 粘贴同样按严格边界判定：`code`| 放行，行内代码内部拒绝。
+    const sourceForPaste = createHarness(createState(`甲${BS}\n乙`, EditorSelection.range(0, 4)));
+    const clip = fakeClipboard();
+    expect(handleCopyOrCut(copyEvent("copy", clip), sourceForPaste.view)).toBe(true);
+    const pasteBoundary = createHarness(createState("`code`", EditorSelection.cursor(6)));
+    expect(handleHardBreakPaste(copyEvent("paste", clip), pasteBoundary.view)).toBe(true);
+    const pasteInside = createHarness(createState("`code`", EditorSelection.cursor(2)));
+    expect(handleHardBreakPaste(copyEvent("paste", clip), pasteInside.view)).toBe(false);
+  });
+
+  it("keeps inline wrappers intact when deciding slash hard-break safety", () => {
+    const BS = "\\";
+    // `**foo|**`：写成反斜杠硬换行会破坏 StrongEmphasis，安全回退为 `<br>`。
+    for (const [doc, at] of [
+      ["**foo**", 5],
+      ["*foo*", 4],
+      ["~~foo~~", 5],
+    ] as const) {
+      const harness = createHarness(createState(doc, EditorSelection.cursor(at)));
+      expect(insertHardBreak(harness.view)).toBe(true);
+      const after = harness.state().doc.toString();
+      expect(after).toContain("<br>");
+      expect(after).not.toContain("\\\n");
+      expect(after.slice(0, at) + after.slice(at + 4)).toBe(doc);
+    }
+
+    // 链接可见文字内换行保留 Link 节点：允许反斜杠写法。
+    const link = createHarness(createState("[foo](url)", EditorSelection.cursor(4)));
+    expect(insertHardBreak(link.view)).toBe(true);
+    expect(link.state().doc.toString()).toBe(`[foo${BS}\n](url)`);
+
+    // 待定 `<br>` 回写同样校验外层行内包装，`**甲<br>**` 上屏不得破坏粗体。
+    const strong = createHarness(createState("**甲**", EditorSelection.cursor(3)));
+    expect(insertHardBreak(strong.view)).toBe(true);
+    expect(strong.state().doc.toString()).toBe("**甲<br>**");
+    expect(typeText(strong, "乙")).toBe(true);
+    // 续写后外层 StrongEmphasis 完整包裹硬换行：允许安全回写为反斜杠写法。
+    expect(strong.state().doc.toString()).toBe(`**甲${BS}\n乙**`);
   });
 
   it("keeps plain copy, cut undo, source mode and mismatched private payload behave safely", () => {

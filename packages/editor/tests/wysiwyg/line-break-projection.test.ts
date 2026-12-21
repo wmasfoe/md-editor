@@ -173,6 +173,55 @@ describe("hard break display projection", () => {
     expect(ownLine.atomic).toMatchObject([{ from: 1, to: 7 }]);
   });
 
+  it("renders line-end <br> before blank lines or new blocks as a trailing widget", () => {
+    // 行尾 `<br>` 后紧跟空行或新块起始：不能把后续物理换行当成自己的断行，
+    // 必须自己产出受控 `<br>` 挂件（视觉换行 + 纯文本一个 LF）。
+    for (const doc of [
+      "a<br>\n\nc",
+      "a<br>\n# H",
+      "a<br>\n- item",
+      "a<br>\n> q",
+      "a<br>\n```\nx\n```",
+      "a<br>\n---",
+      "a<br>\n| A | B |\n| --- | --- |",
+    ]) {
+      const result = inspect(doc);
+      expect(result.decorations).toMatchObject([{ from: 1, to: 5, role: "hard-break-widget" }]);
+      expect(result.decorations[0]?.widget).toBeInstanceOf(HardBreakWidget);
+      expect(result.decorations[0]?.widget).toMatchObject({ trailing: true });
+      const plain = hardBreakPlainText(result.state, 0, result.state.doc.length);
+      expect(plain.startsWith("a\n\n")).toBe(true);
+      expect(plain).not.toContain("<");
+    }
+
+    // 同段软换行续行仍复用物理换行、只隐藏标签。
+    const continuation = inspect("a<br>\n丙");
+    expect(continuation.decorations).toMatchObject([
+      { from: 1, to: 5, role: "hard-break-tag-hidden" },
+    ]);
+    expectHidden(continuation.decorations[0], "next-row");
+    expect(hardBreakPlainText(continuation.state, 0, continuation.state.doc.length)).toBe("a\n丙");
+  });
+
+  it("keeps the blank line before a standalone <br> after an empty line", () => {
+    // 文末：上一行是空行，不吞分隔换行，用 `trailing: true` 挂件撑出独立断行。
+    const eof = inspect("a\n\n<br>");
+    expect(eof.decorations).toMatchObject([{ from: 3, to: 7, role: "hard-break-widget" }]);
+    expect(eof.decorations[0]?.widget).toBeInstanceOf(HardBreakWidget);
+    expect(eof.decorations[0]?.widget).toMatchObject({ trailing: true });
+    expect(hardBreakPlainText(eof.state, 0, eof.state.doc.length)).toBe("a\n\n\n");
+
+    // 后仍有下一行：仅隐藏标签复用后方换行，不吞前一个空行换行。
+    const betweenLines = inspect("a\n\n<br>\n\nc");
+    expect(betweenLines.decorations).toMatchObject([
+      { from: 3, to: 7, role: "hard-break-tag-hidden" },
+    ]);
+    expectHidden(betweenLines.decorations[0], "stay");
+    expect(hardBreakPlainText(betweenLines.state, 0, betweenLines.state.doc.length)).toBe(
+      "a\n\n\n\nc",
+    );
+  });
+
   it("renders a trailing <br> at document end as a real new line", () => {
     const trailingEnd = inspect("甲<br>");
     expect(trailingEnd.decorations).toMatchObject([{ from: 1, to: 5, role: "hard-break-widget" }]);
@@ -191,11 +240,13 @@ describe("hard break display projection", () => {
     expect(soloOnly.decorations[0]?.widget).toBeInstanceOf(HardBreakWidget);
     expect(soloOnly.decorations[0]?.widget).toMatchObject({ trailing: true });
 
+    // 空行后独占一行的 `<br>`：不吞掉前面的分隔换行，只隐藏标签复用后方换行。
     const between = inspect("甲\n\n<br>\n\n乙");
     expect(between.state.field(markdownRangeIndexField).byKind("html")).toEqual([]);
-    expect(between.decorations).toMatchObject([{ from: 2, to: 7, role: "hard-break-tag-hidden" }]);
-    expectHidden(between.decorations[0], "next-row");
-    expect(between.atomic).toMatchObject([{ from: 2, to: 8 }]);
+    expect(between.decorations).toMatchObject([{ from: 3, to: 7, role: "hard-break-tag-hidden" }]);
+    expectHidden(between.decorations[0], "stay");
+    expect(between.atomic).toMatchObject([{ from: 3, to: 7 }]);
+    expect(hardBreakPlainText(between.state, 0, between.state.doc.length)).toBe("甲\n\n\n\n乙");
 
     // 行首合法换行标签 + 后续普通文字：仍只隐藏标签，不退回 HTML/Esc 源码挂件。
     const withProse = inspect("甲\n\n<br>\n乙");
@@ -506,80 +557,69 @@ describe("hard break display projection", () => {
     expect(hardBreakPlainText(inspect("- 甲\\\n<br><br>").state, 0, 13)).toBe("- 甲\n\n\n");
   });
 
-  it("hides the anti-escape guard space next to a real hard break", () => {
-    // 奇数个字面反斜杠 + 恰好一个 ASCII 空格 + 合法换行标签：那个空格是写入 `<br>` 时
-    // 补的防转义标记，属于标记本身。视觉、原子范围与普通复制都必须跳过它。
+  it("preserves ASCII spaces before break tags and real hard breaks as literal content", () => {
+    // 旧文档里的「奇数反斜杠 + 空格 + 合法换行标记」中的空格是正文字符：
+    // 投影与纯文本复制都必须保留它，不能再当成隐藏的保护空格吞掉。
     const BS = "\\";
     const cases: readonly (readonly [string, string, number])[] = [
-      [`甲${BS} <br>乙`, `甲${BS}\n乙`, 2],
-      [`甲${BS}${BS}${BS} <br>乙`, `甲${BS}${BS}${BS}\n乙`, 4],
-      [`甲${BS} <BR />乙`, `甲${BS}\n乙`, 2],
-      [`甲${BS} ${BS}\n乙`, `甲${BS}\n乙`, 2],
-      [`甲${BS}${BS}${BS} ${BS}\n乙`, `甲${BS}${BS}${BS}\n乙`, 4],
+      [`甲${BS} <br>乙`, `甲${BS} \n乙`, 3],
+      [`甲${BS}${BS}${BS} <br>乙`, `甲${BS}${BS}${BS} \n乙`, 5],
+      [`甲${BS} <BR />乙`, `甲${BS} \n乙`, 3],
+      [`甲${BS} ${BS}\n乙`, `甲${BS} \n乙`, 3],
+      [`甲${BS}${BS}${BS} ${BS}\n乙`, `甲${BS}${BS}${BS} \n乙`, 5],
     ];
-    for (const [doc, expectedPlain, guardFrom] of cases) {
+    for (const [doc, expectedPlain, markerFrom] of cases) {
       const result = inspect(doc);
-      // 装饰与原子范围都从保护空格开始，整体覆盖「空格 + 标记」。
-      expect(result.decorations[0]?.from).toBe(guardFrom);
-      expect(result.atomic[0]?.from).toBe(guardFrom);
-      // 纯文本只保留反斜杠与真实换行，不含保护空格。
+      expect(result.decorations[0]?.from).toBe(markerFrom);
+      expect(result.atomic[0]?.from).toBe(markerFrom);
       expect(hardBreakPlainText(result.state, 0, result.state.doc.length)).toBe(expectedPlain);
-      // 原文逐字保留（投影只改显示）。
       expect(result.state.doc.toString()).toBe(doc);
     }
   });
 
-  it("hides the guard space before a legal break tag that spans physical lines", () => {
-    // 跨物理行的合法换行标签（属性/空白跨行）同样复用同一套保护空格规则：
-    // 奇数个反斜杠 + 恰好一个 ASCII 空格 + 跨行标签，空格属于标记本身。
+  it("preserves ASCII spaces before a multiline break tag as literal content", () => {
     const ONE = String.fromCharCode(92);
     const THREE = ONE.repeat(3);
     const LF = String.fromCharCode(10);
     const cases: readonly (readonly [string, number, string])[] = [
-      ["甲C:" + ONE + " <br" + LF + "/>乙", 4, "甲C:" + ONE + LF + "乙"],
-      ["甲C:" + THREE + " <br" + LF + "/>乙", 6, "甲C:" + THREE + LF + "乙"],
-      ["甲C:" + ONE + " <BR" + LF + ' title="前>后">乙', 4, "甲C:" + ONE + LF + "乙"],
+      ["甲C:" + ONE + " <br" + LF + "/>乙", 5, "甲C:" + ONE + " " + LF + "乙"],
+      ["甲C:" + THREE + " <br" + LF + "/>乙", 7, "甲C:" + THREE + " " + LF + "乙"],
+      ["甲C:" + ONE + " <BR" + LF + ' title="前>后">乙', 5, "甲C:" + ONE + " " + LF + "乙"],
     ];
-    for (const [doc, guardFrom, expectedPlain] of cases) {
+    for (const [doc, tagFrom, expectedPlain] of cases) {
       const result = inspect(doc);
       expect(result.decorations).toHaveLength(1);
-      // 装饰与原子范围都从保护空格开始，整体覆盖「空格 + 跨行标签」。
-      expect(result.decorations[0]?.from).toBe(guardFrom);
-      expect(result.atomic[0]?.from).toBe(guardFrom);
-      // 纯文本只保留反斜杠与一个真实换行，不含保护空格。
+      expect(result.decorations[0]?.from).toBe(tagFrom);
+      expect(result.atomic[0]?.from).toBe(tagFrom);
       expect(hardBreakPlainText(result.state, 0, result.state.doc.length)).toBe(expectedPlain);
-      // 原文逐字保留。
       expect(result.state.doc.toString()).toBe(doc);
     }
   });
 
-  it("uses the same visual boundary for plain text on line-end and closing-tail tags", () => {
-    // 行尾标签与 closingTail 两个分支的 plain.from 必须与装饰/原子范围用同一视觉起点
-    // （含保护空格），否则普通复制会漏出一个 U+0020——路径/字面量会被破坏。
+  it("preserves spaces around line-end and closing-tail break tags in plain text", () => {
     const ONE = String.fromCharCode(92);
     const THREE = ONE.repeat(3);
     const LF = String.fromCharCode(10);
     const cases: readonly (readonly [string, string])[] = [
-      // 行尾标签 + 物理换行（非文末）
-      ["甲" + ONE + " <br>" + LF + "乙", "甲" + ONE + LF + "乙"],
-      ["甲" + ONE + " <BR />" + LF + "乙", "甲" + ONE + LF + "乙"],
-      ["甲" + THREE + " <br>" + LF + "乙", "甲" + THREE + LF + "乙"],
-      ["> 甲" + ONE + " <br>" + LF + "> 乙", "> 甲" + ONE + LF + "乙"],
-      ["- 甲" + ONE + " <br>" + LF + "  乙", "- 甲" + ONE + LF + "乙"],
+      // 行尾标签 + 物理换行（非文末）：空格与反斜杠都保留
+      ["甲" + ONE + " <br>" + LF + "乙", "甲" + ONE + " " + LF + "乙"],
+      ["甲" + ONE + " <BR />" + LF + "乙", "甲" + ONE + " " + LF + "乙"],
+      ["甲" + THREE + " <br>" + LF + "乙", "甲" + THREE + " " + LF + "乙"],
+      ["> 甲" + ONE + " <br>" + LF + "> 乙", "> 甲" + ONE + " " + LF + "乙"],
+      ["- 甲" + ONE + " <br>" + LF + "  乙", "- 甲" + ONE + " " + LF + "乙"],
       // closingTail：标签后只剩闭合标记/地址
-      ["**甲" + ONE + " <br>**", "**甲" + ONE + "**"],
-      ["[甲" + ONE + " <br>](./x)", "[甲" + ONE + "](./x)"],
+      ["**甲" + ONE + " <br>**", "**甲" + ONE + " **"],
+      ["[甲" + ONE + " <br>](./x)", "[甲" + ONE + " ](./x)"],
       // 对照：行内形状与文末行尾
-      ["甲" + ONE + " <br>乙", "甲" + ONE + LF + "乙"],
-      ["甲" + ONE + " <br>", "甲" + ONE + LF],
+      ["甲" + ONE + " <br>乙", "甲" + ONE + " " + LF + "乙"],
+      ["甲" + ONE + " <br>", "甲" + ONE + " " + LF],
     ];
     for (const [doc, expectedPlain] of cases) {
       const result = inspect(doc);
       expect(hardBreakPlainText(result.state, 0, result.state.doc.length)).toBe(expectedPlain);
-      // 源码原文逐字保留（只改显示）。
       expect(result.state.doc.toString()).toBe(doc);
     }
-    // 非保护空白与偶数反斜杠不得被这条规则吞掉。
+    // 多空格与偶数反斜杠同样原样保留。
     for (const [doc, expectedPlain] of [
       ["甲" + ONE + "  <br>" + LF + "乙", "甲" + ONE + "  " + LF + "乙"],
       ["甲" + ONE + ONE + " <br>" + LF + "乙", "甲" + ONE + ONE + " " + LF + "乙"],
@@ -591,7 +631,7 @@ describe("hard break display projection", () => {
   });
 
   it("keeps non-guard spaces, tabs, even backslash runs and code untouched", () => {
-    // 只有「奇数个反斜杠 + 恰好一个空格」才是保护空格；其余一律保持原样。
+    // 任意空格、Tab、偶数反斜杠与行内代码里的类似形状都原样保留。
     const BS = "\\";
     const cases: readonly (readonly [string, string])[] = [
       [`甲${BS}  <br>乙`, "  "], // 两个空格：不是保护空格

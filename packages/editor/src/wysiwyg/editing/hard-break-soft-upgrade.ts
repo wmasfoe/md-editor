@@ -10,12 +10,15 @@
  * 只在明确安全的形状下生效，其余情况返回 `null` 交回原有 pending 路径：
  * - 空选区、光标紧邻一条真实软 LF（行尾，且不是文末、不是空段分隔）；
  * - 下行有可续写正文（非空、非块边界）；
- * - 能用反斜杠写法安全表达（复用 `hasSafeHardBreak` 的语法校验）。
+ * - 能用反斜杠写法安全表达（复用 `hasSafeHardBreak` 的语法校验）；
+ * - 若行尾已有奇数个未配对反斜杠，补 1 个配对反斜杠再写硬换行反斜杠
+ *   （`\` → `\\\` + LF），避免把原字面反斜杠吞成硬换行标记。
  * 不下行改写字面字符、不改不相关软换行、不引入全文扫描。
  */
 
 import type { EditorState } from "@codemirror/state";
 import { continuationPrefixAt } from "../../markdown/line-break-container-prefix.ts";
+import { endsWithUnescapedBackslash } from "../../markdown/line-break-guard.ts";
 import { hasSafeHardBreak } from "./hard-break-safety.ts";
 
 /** 下行文本真正以 `prefix` 开头时返回其长度（用于把光标放到正文前）。 */
@@ -27,14 +30,20 @@ function matchedPrefixLength(text: string, prefix: string): number {
   return matched;
 }
 
-/** 升级结果：写入起点与需要插入的文本（`\\` + 已有 LF + 续行前缀之外的部分）。 */
+/** 升级结果：写入起点与需要插入的文本（配对反斜杠 + 硬换行反斜杠）。 */
 export interface SoftUpgradePlan {
-  /** 在文档中的插入位置（光标处，即 `甲` 之后） */
+  /** 在文档中的插入位置（光标处，即 `甲` 之后，位于硬换行反斜杠之前） */
   readonly at: number;
-  /** 需要插入的文本（反斜杠；LF 与下行前缀都已在文档里） */
+  /** 硬换行反斜杠在插入后的起点（配对反斜杠之后） */
+  readonly from: number;
+  /** 需要插入的文本（1 个反斜杠，或补配对反斜杠时的 2 个反斜杠；LF 已在文档里） */
   readonly insert: string;
   /** 升级后的光标位置（下行正文之前） */
   readonly cursor: number;
+  /** 本次补入的配对反斜杠数量（0 或 1） */
+  readonly guard: number;
+  /** 会话条目校验用的源码原文：硬换行反斜杠 + LF + 下行已有前缀 */
+  readonly expected: string;
 }
 
 /**
@@ -67,19 +76,30 @@ export function planSoftLineBreakUpgrade(state: EditorState, head: number): Soft
   if (prefix.length > 0 && !hasOwnPrefix && !isLazy) {
     return null;
   }
-  const marker = "\\";
-  const candidate = doc.sliceString(0, head) + marker + doc.sliceString(head);
-  // 复用既有语法校验：插入反斜杠后必须形成真实硬换行，且后续正文仍在同一父节点。
-  if (!hasSafeHardBreak(candidate, head, 0, marker.length + 1)) {
+  // 行尾奇数个未配对反斜杠：补 1 个配对反斜杠，使原反斜杠保留为字面内容。
+  const guard = endsWithUnescapedBackslash(doc, head) ? 1 : 0;
+  const insert = guard === 1 ? "\\\\" : "\\";
+  const breakStart = head + guard;
+  const candidate = doc.sliceString(0, head) + insert + doc.sliceString(head);
+  // 复用既有语法校验：插入反斜杠后必须形成真实硬换行，且后续正文仍在同一父节点；
+  // 同时对照插入前原文的外层行内包装链，避免 `**甲\n**` 升级后破坏语法。
+  if (!hasSafeHardBreak(candidate, breakStart, 0, 2, { source: doc.toString(), position: head })) {
     return null;
   }
   // 光标必须落在**下行正文之前**：跳过下行已有的显式续行前缀（`> `、`  `、`>   `），
   // 否则后续输入会插在前缀之前，得到 `丙> 乙` / `丙  乙`。
   // 用下行文本实际匹配到的前缀长度，而不是容器推导值——lazy 续行没有前缀。
-  // 事务里在 `head` 处插入了 1 个反斜杠，其后的所有偏移都会 +1，
-  // 因此光标要基于**插入后**的坐标：正文起点 + marker 长度。
-  const contentStart = hasOwnPrefix
-    ? nextLine.from + matchedPrefixLength(nextLine.text, prefix)
-    : nextLine.from;
-  return { at: head, insert: marker, cursor: contentStart + marker.length };
+  // 事务里在 `head` 处插入了 `insert`，其后的所有偏移都会加上其长度，
+  // 因此光标要基于**插入后**的坐标：正文起点 + insert 长度。
+  const prefixLength = hasOwnPrefix ? matchedPrefixLength(nextLine.text, prefix) : 0;
+  const contentStart = nextLine.from + prefixLength;
+  const expected = `\\\n${nextLine.text.slice(0, prefixLength)}`;
+  return {
+    at: head,
+    from: breakStart,
+    insert,
+    cursor: contentStart + insert.length,
+    guard,
+    expected,
+  };
 }

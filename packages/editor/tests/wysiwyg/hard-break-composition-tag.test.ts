@@ -231,6 +231,23 @@ describe("hard break tag conversion at composition end", () => {
     expect(harness.state().doc.toString()).toBe("甲<br><br>新");
   });
 
+  it("inherits paired escape backslash when converting a pending tag after backslash", () => {
+    const BS = "\\";
+    const harness = createHarness(createState(`C:${BS}`, 3));
+    harness.shiftEnter();
+    expect(harness.state().doc.toString()).toBe(`C:${BS.repeat(2)}<br>`);
+    expect(harness.state().field(hardBreakSessionField)).toMatchObject([
+      { kind: "tag", from: 4, to: 8, guard: 1 },
+    ]);
+    harness.startComposition();
+    harness.compose("a", { first: true });
+    harness.finishComposition();
+    expect(harness.state().doc.toString()).toBe(`C:${BS.repeat(3)}\na`);
+    expect(harness.state().field(hardBreakSessionField)).toMatchObject([
+      { kind: "slash", expected: `${BS}\n`, guard: 1 },
+    ]);
+  });
+
   it("leaves documents, source mode and non-candidate compositions untouched", () => {
     // 打开既有文档：`<br>` 不在会话里，组合上屏不得改写它。
     const reopened = createHarness(createState("甲<br>", 5));

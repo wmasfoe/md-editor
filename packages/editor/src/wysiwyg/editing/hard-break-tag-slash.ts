@@ -6,7 +6,7 @@
  * 标签后面已经/即将出现正文时，若 `标记 + 换行 + 续行前缀 + 正文` 能被 Markdown 解析成真实
  * 硬换行、且正文仍属同一父节点，就把 `<br>` 换成反斜杠写法。
  *
- * 独立成模块的原因：两条入口只在「正文从哪来」上不同，marker / 续行前缀 / 保护空格与语法
+ * 独立成模块的原因：两条入口只在「正文从哪来」上不同，marker / 续行前缀 / 配对反斜杠与语法
  * 安全判定必须逐字一致，不能各写一份。本模块只做纯计算：不派发事务、不持状态、不改文档。
  */
 
@@ -29,7 +29,7 @@ export interface PendingTagFacts {
   readonly continuationPrefix?: string;
   /** 用户采用的换行标记写法（默认反斜杠 `\`） */
   readonly markerText?: string;
-  /** 为防止反斜杠转义而在标记前补的保护空格数量 */
+  /** 写入 `<br>` 时在标签前补的配对反斜杠数量（0 或 1） */
   readonly guard?: number;
 }
 
@@ -43,13 +43,16 @@ export interface PendingTagSlashPlan {
   readonly slashText: string;
   /** 用户采用的换行标记写法（会话条目沿用，普通 Enter 与删除都按它判定） */
   readonly markerText: string;
+  /** 继承自待定标签的配对反斜杠数量（0 或 1） */
+  readonly guard: number;
 }
 
 /**
  * 计算把待定 `<br>` 回写成反斜杠硬换行的计划；语法不安全时返回 `null`。
  *
  * 候选文档 = 标签前原文 + `slashText` + `additionalInsert` + 标签后原文。
- * 这样两条入口都能让语法判定看到与写入完成后完全一致的源码：
+ * 标签前若已有配对反斜杠（`guard: 1`），它仍留在原地，把原有字面反斜杠配成偶数个；
+ * 新写入的硬换行反斜杠正好落在 `tag.from`，因此 `breakStart` 恒为 `tag.from`。
  *
  * @param state 当前编辑器状态（用于推导续行前缀并拼出候选文档）
  * @param tag 待定标签的会话事实
@@ -67,15 +70,17 @@ export function planPendingTagSlash(
   const prefix = tag.continuationPrefix ?? continuationPrefixAt(state, tag.from);
   const guard = tag.guard ?? 0;
   const slashText = `${markerText}\n${prefix}`;
-  // 空格标记前面垫的保护空格属于标记本身，语法起点与标记长度都要把它算进去。
-  const spacesMarker = markerText.trim().length === 0;
-  const breakStart = tag.from - (spacesMarker ? guard : 0);
-  const markerLength = markerText.length + 1 + (spacesMarker ? guard : 0);
+  const markerLength = markerText.length + 1;
   const doc = state.doc;
   const candidate =
     doc.sliceString(0, tag.from) + slashText + additionalInsert + doc.sliceString(tag.to);
-  if (!hasSafeHardBreak(candidate, breakStart, prefix.length, markerLength)) {
+  if (
+    !hasSafeHardBreak(candidate, tag.from, prefix.length, markerLength, {
+      source: doc.toString(),
+      position: tag.from,
+    })
+  ) {
     return null;
   }
-  return { slashText, markerText };
+  return { slashText, markerText, guard };
 }

@@ -126,6 +126,21 @@ describe("soft line break upgrade on Shift+Enter", () => {
     expect(harness.state().doc.toString()).toContain("丙乙");
   });
 
+  it("pairs an odd backslash run with an escape backslash when upgrading the LF", () => {
+    const BS = "\\";
+    const doc = `C:${BS}\n乙`;
+    const harness = createHarness(createState(doc, 3));
+    expect(insertHardBreak(harness.view)).toBe(true);
+    const expected = `C:${BS.repeat(3)}\n乙`;
+    expect(harness.state().doc.toString()).toBe(expected);
+    expect(harness.state().selection.main.head).toBe(expected.indexOf("乙"));
+    expect(harness.state().field(hardBreakSessionField)).toMatchObject([
+      { kind: "slash", from: 4, to: 6, guard: 1 },
+    ]);
+    typeChar(harness, "丙");
+    expect(harness.state().doc.toString()).toBe(`C:${BS.repeat(3)}\n丙乙`);
+  });
+
   it("does not upgrade paragraph separators, block boundaries or existing hard breaks", () => {
     // 空段分隔（`甲\n\n乙`）、文末 LF、已有真实硬换行都不走这条就地升级。
     for (const [doc, at] of [

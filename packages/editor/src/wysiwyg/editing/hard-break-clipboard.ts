@@ -35,6 +35,7 @@ import {
   hardBreakPlainText,
   lineBreakProjectionField,
 } from "../projections/line-break-projection.ts";
+import { isEditableHardBreakContext } from "./hard-break-context.ts";
 
 export const HARD_BREAK_CLIPBOARD_MIME = "application/x-inkpoint-markdown-selection";
 const PAYLOAD_VERSION = 1;
@@ -299,22 +300,8 @@ export function handleCopyOrCut(event: ClipboardEvent, view: EditorView): boolea
 }
 
 function isEditablePasteContext(state: EditorState): boolean {
-  const index = state.field(markdownRangeIndexField, false);
-  if (!index) {
-    return true;
-  }
   return state.selection.ranges.every((range) =>
-    index
-      .overlapping(range.from, range.to)
-      .every(
-        (record) =>
-          record.kind !== "table" &&
-          record.kind !== "deferred-code" &&
-          record.kind !== "inline-code" &&
-          record.kind !== "frontmatter" &&
-          record.kind !== "html" &&
-          record.kind !== "mdx-jsx",
-      ),
+    isEditableHardBreakContext(state, range.from, range.to),
   );
 }
 
