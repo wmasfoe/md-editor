@@ -1,7 +1,11 @@
 use serde::{Deserialize, Serialize};
 
 /// Shared status/error codes returned by the native macOS bridge.
+///
+/// 非 macOS 的 stub 后端只返回 `Unsupported`，部分原生告警状态仅由 macOS
+/// 桥或测试构造；整个枚举仍保留两端一致，避免按平台裁剪契约。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) enum DictationStatus {
     Ready,
     PermissionRequired,
@@ -35,6 +39,9 @@ impl DictationStatus {
         }
     }
 
+    /// Maps the integer status shared with the ObjC FFI; only the macOS bridge
+    /// and cross-platform tests decode these codes.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn from_native_code(code: i32) -> Self {
         match code {
             0 => Self::Ready,
@@ -78,6 +85,9 @@ impl DictationError {
         }
     }
 
+    /// Maps the integer error shared with the ObjC FFI; only the macOS bridge
+    /// and cross-platform tests decode these codes.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn from_native_code(code: i32) -> Self {
         match code {
             1 => Self::PermissionRequired,
@@ -108,6 +118,9 @@ pub(crate) enum DictationSystemSettingsTarget {
 
 impl DictationSystemSettingsTarget {
     /// Integer code shared with the ObjC FFI (`INKDictationSystemSettingsTarget`).
+    /// The non-macOS stub intentionally ignores the target, so this is only
+    /// consumed by the macOS bridge and tests.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) const fn native_code(self) -> i32 {
         match self {
             Self::Dictation => 0,
@@ -157,7 +170,11 @@ pub(crate) struct TranscriptionSegment {
 }
 
 /// Events emitted by a native/simulated backend for a single session token.
+///
+/// 非 macOS 的 stub 后端不会发出事件（只有测试会构造），因此整个枚举在
+/// 非 macOS 库目标下允许 dead_code，但 `service` 的事件归约逻辑仍需保留。
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) enum NativeEvent {
     Level(f64),
     Partial(String),

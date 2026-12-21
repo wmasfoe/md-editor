@@ -1131,6 +1131,10 @@ impl<B: Backend> DictationService<B> {
 
     /// Cancels an active session owned by `source_label` (window focus loss,
     /// window destruction). Sessions owned by other windows are untouched.
+    ///
+    /// 非 macOS 的窗口事件处理不挂载取消监听（stub 也没有活动会话），
+    /// 因此该方法在非 macOS 库目标仅由测试调用。
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn cancel_for_source(&self, source_label: &str) {
         let mut cancel_token: Option<u64> = None;
         let mut wake_start = false;
