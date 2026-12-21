@@ -478,7 +478,7 @@
     },
     "@md-editor/editor": {
       "budget": {
-        "total": 66,
+        "total": 67,
         "values": 10
       },
       "exports": [
@@ -692,6 +692,10 @@
         },
         {
           "name": "MdxComponentsLookup",
+          "kind": "type"
+        },
+        {
+          "name": "MdxModePolicy",
           "kind": "type"
         },
         {
