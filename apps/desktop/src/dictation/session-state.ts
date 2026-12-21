@@ -16,6 +16,8 @@ export interface DictationSession {
   stopSent: boolean;
   /** 本次会话是否已为进入收音触发过 dictationStart 震感。 */
   didBuzzStart: boolean;
+  /** 本次会话是否已触发过 dictationInterrupt；同一次会话只保留首次中断反馈。 */
+  didBuzzInterrupt: boolean;
   partial: string;
   hadSpeechLevel: boolean;
   maxTimer: unknown;

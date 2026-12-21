@@ -1075,6 +1075,42 @@ describe("DictationController haptic feedback", () => {
     expect(stale.bridge.hapticCalls).toEqual(["dictationStart", "dictationInterrupt"]);
   });
 
+  it("dedupes dictationInterrupt after max hold while keeping the first cue", async () => {
+    const finalTimeout = setup();
+    await startListening(finalTimeout);
+    finalTimeout.clock.advance(DICTATION_MAX_HOLD_MS);
+    expect(finalTimeout.bridge.hapticCalls).toEqual(["dictationStart", "dictationInterrupt"]);
+    finalTimeout.clock.advance(DICTATION_AUTO_FINAL_TIMEOUT_MS);
+    expect(finalTimeout.controller.getState()).toMatchObject({
+      phase: "error",
+      errorCode: "timeout",
+    });
+    expect(finalTimeout.bridge.hapticCalls).toEqual(["dictationStart", "dictationInterrupt"]);
+
+    const nativeError = setup();
+    const nativeSession = await startListening(nativeError);
+    nativeError.clock.advance(DICTATION_MAX_HOLD_MS);
+    await emitEvent(nativeError, nativeSession, { type: "error", code: "failed" });
+    expect(nativeError.controller.getState()).toMatchObject({
+      phase: "error",
+      errorCode: "failed",
+    });
+    expect(nativeError.bridge.hapticCalls).toEqual(["dictationStart", "dictationInterrupt"]);
+
+    const stopFailure = setup();
+    await startListening(stopFailure);
+    stopFailure.bridge.stopImpl = async () => {
+      throw new Error("stop failed");
+    };
+    stopFailure.clock.advance(DICTATION_MAX_HOLD_MS);
+    await flushMicrotasks();
+    expect(stopFailure.controller.getState()).toMatchObject({
+      phase: "error",
+      errorCode: "failed",
+    });
+    expect(stopFailure.bridge.hapticCalls).toEqual(["dictationStart", "dictationInterrupt"]);
+  });
+
   it("buzzes dictationInterrupt once for known permission failures, start rejection and native errors", async () => {
     const blocked = setup();
     blocked.bridge.prepareImpl = async () => "speechDenied";

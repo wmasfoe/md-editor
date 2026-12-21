@@ -171,6 +171,13 @@ export class DictationController {
     }
   }
 
+  /** 同一会话只保留首次中断触感：55s 封顶已提示后，后续超时/错误不再补震。 */
+  #buzzInterrupt(session: Session): void {
+    if (session.didBuzzInterrupt) return;
+    session.didBuzzInterrupt = true;
+    this.#buzz("dictationInterrupt");
+  }
+
   #emit(patch: Partial<DictationViewState>): void {
     const merged = mergeDictationState(this.#state, patch);
     if (!merged.changed) return;
@@ -355,6 +362,7 @@ export class DictationController {
       startResolved: false,
       stopSent: false,
       didBuzzStart: false,
+      didBuzzInterrupt: false,
       partial: "",
       hadSpeechLevel: false,
       maxTimer: null,
@@ -483,7 +491,7 @@ export class DictationController {
       isDictationPrepareStatus(code) && code !== "ready"
         ? { permissionStatus: code, permissionErrorCode: null }
         : {};
-    this.#buzz("dictationInterrupt");
+    this.#buzzInterrupt(session);
     this.#cleanupSession(session);
     this.#emit({
       phase: "error",
@@ -561,7 +569,7 @@ export class DictationController {
 
   #finishFailure(session: Session, code: DictationFailureCode): void {
     if (this.#session !== session) return;
-    this.#buzz("dictationInterrupt");
+    this.#buzzInterrupt(session);
     this.#cleanupSession(session);
     this.#emit({
       phase: "error",
@@ -603,7 +611,7 @@ export class DictationController {
       this.#emit({ phase: "idle", errorCode: null, partial: "", level: 0, caretRect: null });
       return;
     }
-    this.#buzz("dictationInterrupt");
+    this.#buzzInterrupt(session);
     this.#emit({ phase: "canceled", errorCode: null, partial: "", level: 0, caretRect: null });
     this.#feedback.scheduleHide(DICTATION_CANCELED_SHOW_MS, "canceled");
   }
@@ -616,7 +624,7 @@ export class DictationController {
       this.#feedback.clearHide();
       this.#emit({ phase: "idle", errorCode: null, partial: "", level: 0, caretRect: null });
     } else {
-      this.#buzz("dictationInterrupt");
+      this.#buzzInterrupt(session);
       this.#emit({ phase: "canceled", errorCode: null, partial: "", level: 0, caretRect: null });
       this.#feedback.scheduleHide(DICTATION_CANCELED_SHOW_MS, "canceled");
     }
@@ -636,7 +644,7 @@ export class DictationController {
     if (this.#session !== session) return;
     session.maxTimer = null;
     if (this.#state.phase !== "preparing" && this.#state.phase !== "listening") return;
-    this.#buzz("dictationInterrupt");
+    this.#buzzInterrupt(session);
     this.#emit({ phase: "finalizing", level: 0 });
     this.#requestStop(session, false);
     this.#scheduleFinalTimeout(session, DICTATION_AUTO_FINAL_TIMEOUT_MS);
@@ -671,7 +679,7 @@ export class DictationController {
       if (this.#session !== session) return;
       this.#cleanupSession(session);
       this.#sendStopBestEffort(session.id, true);
-      this.#buzz("dictationInterrupt");
+      this.#buzzInterrupt(session);
       this.#emit({
         phase: "error",
         errorCode: "timeout",
