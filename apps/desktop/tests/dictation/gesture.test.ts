@@ -323,6 +323,27 @@ describe("body long-press gesture", () => {
     expect(click.defaultPrevented).toBe(true);
   });
 
+  it("does not swallow the next independent body click after a canceled hold", () => {
+    const interruptionTriggers: Array<(env: ReturnType<typeof setup>) => void> = [
+      () => window.dispatchEvent(new Event("wheel")),
+      () => window.dispatchEvent(new Event("blur")),
+      () => window.dispatchEvent(pointerEvent("pointercancel")),
+      () => window.dispatchEvent(keyEvent("keydown", { key: "Escape", code: "Escape" })),
+    ];
+    for (const trigger of interruptionTriggers) {
+      const env = setup();
+      holdBody(env);
+      trigger(env);
+      expect(env.environment.onCancel).toHaveBeenCalled();
+      // 取消后没有尾随 click；下一次独立按压必须正常落光标，不能命中旧抑制。
+      pressBody(env);
+      releasePointer(env.line);
+      const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+      env.line.dispatchEvent(click);
+      expect(click.defaultPrevented).toBe(false);
+    }
+  });
+
   it("cancels holding on lost pointer capture and Escape", () => {
     const captureEnv = setup();
     holdBody(captureEnv);

@@ -127,7 +127,11 @@ export class DictationGesture {
   }
 
   #onEditorPointerDown = (event: PointerEvent): void => {
-    if (this.#destroyed || event.defaultPrevented) return;
+    if (this.#destroyed) return;
+    // 新的按压开始意味着上一轮手势已经结束：取消路径不一定产生尾随 click，
+    // 清掉残留的一次性点击抑制，避免吞掉这次独立点击。
+    this.#clearClickSuppression();
+    if (event.defaultPrevented) return;
     if (this.#status !== "idle") return;
     if (event.button !== 0 || eventModifiers(event)) return;
     if (event.pointerType === "touch") return;
