@@ -19,14 +19,18 @@
  */
 
 import {
+  EditorSelection,
   type EditorState,
   type Extension,
   type Line,
+  Prec,
   type Range,
+  type SelectionRange,
   StateField,
-  type Transaction,
+  type Text,
+  Transaction,
 } from "@codemirror/state";
-import { Decoration, EditorView, type DecorationSet } from "@codemirror/view";
+import { Decoration, EditorView, keymap, type DecorationSet } from "@codemirror/view";
 import { markdownRangeIndexField } from "../../markdown/range-index.ts";
 import { isPlainTextInput } from "../input/plain-text-input.ts";
 import { editorModeField } from "../../mode.ts";
@@ -438,6 +442,258 @@ function plainTextInsertPreservesSeparators(transaction: Transaction): boolean {
 }
 
 /**
+ * 一次垂直跨段移动的文档结构判定结果。
+ * `separatorLine` 是紧邻起始行、被跨越的结构分隔空行；
+ * `targetLine` 是跨过它之后应停靠的目标段落行。
+ */
+export interface ParagraphSeparatorVerticalStep {
+  readonly separatorLine: Line;
+  readonly targetLine: Line;
+}
+
+/**
+ * 判断从 `startLineNumber` 沿垂直方向移动一步是否跨越紧邻的结构分隔空行。
+ *
+ * 只做文档结构判定（不依赖 DOM 几何），供方向键命令与单测共用：
+ * - 向下：起始行下一行就是结构分隔行时跨越，目标行为分隔行下一行（下一段首行）；
+ * - 向上：起始行上一行就是结构分隔行时跨越，目标行为分隔行上一行（上一段末行；
+ *   若存在刻意保留的普通空行，则先停在那个可停靠普通空行上）。
+ */
+export function verticalSeparatorStep(
+  doc: Text,
+  separatorStarts: ReadonlySet<number>,
+  startLineNumber: number,
+  forward: boolean,
+): ParagraphSeparatorVerticalStep | null {
+  const adjacentNumber = forward ? startLineNumber + 1 : startLineNumber - 1;
+  if (adjacentNumber < 1 || adjacentNumber > doc.lines) {
+    return null;
+  }
+  const separatorLine = doc.line(adjacentNumber);
+  if (!separatorStarts.has(separatorLine.from)) {
+    return null;
+  }
+  const targetNumber = separatorLine.number + (forward ? 1 : -1);
+  if (targetNumber < 1 || targetNumber > doc.lines) {
+    return null;
+  }
+  return { separatorLine, targetLine: doc.line(targetNumber) };
+}
+
+interface AlignedVerticalTarget {
+  readonly pos: number;
+  readonly assoc: -1 | 1;
+}
+
+/**
+ * 解析垂直移动的水平目标列（相对 contentDOM 左边界，与 CM6 原生 `goalColumn` 同义）。
+ *
+ * 必须自行兜底计算的原因：跨段时原生 `moveVertically` 落在分隔行后会被 `skipAtoms`
+ * 推到原子边界，而 `skipAtoms` 返回的游标会丢弃 `goalColumn`；因此首次跨段时
+ * `step1.goalColumn` 为空，只能从当前光标坐标还原像素水平位置。
+ */
+function resolveVerticalGoalColumn(
+  view: EditorView,
+  range: SelectionRange,
+  forward: boolean,
+  contentRect: DOMRect,
+): number {
+  if (range.goalColumn !== undefined) {
+    return range.goalColumn;
+  }
+  const assoc = range.assoc || ((range.empty ? forward : range.head === range.from) ? 1 : -1);
+  const coords = view.coordsAtPos(range.head, assoc);
+  if (coords) {
+    return coords.left - contentRect.left;
+  }
+  const line = view.lineBlockAt(range.head);
+  return Math.min(
+    contentRect.right - contentRect.left,
+    view.defaultCharacterWidth * (range.head - line.from),
+  );
+}
+
+/**
+ * 按像素水平列在目标行的指定视觉行上定位字符边界：
+ * - 向下取目标行第一条视觉行（`line.from` 所在行）；
+ * - 向上取目标行最后一条视觉行（`line.to` 所在行）。
+ */
+function alignedPositionOnTargetLine(
+  view: EditorView,
+  targetLine: Line,
+  forward: boolean,
+  goalColumn: number,
+  contentRect: DOMRect,
+): AlignedVerticalTarget | null {
+  const rowCoords = view.coordsAtPos(forward ? targetLine.from : targetLine.to, forward ? 1 : -1);
+  if (!rowCoords) {
+    return null;
+  }
+  const y = (rowCoords.top + rowCoords.bottom) / 2;
+  const hit = view.posAndSideAtCoords({ x: contentRect.left + goalColumn, y }, false);
+  if (!hit) {
+    return null;
+  }
+  const pos = Math.max(targetLine.from, Math.min(targetLine.to, hit.pos));
+  return { pos, assoc: hit.assoc };
+}
+
+/**
+ * 兜底路径：以分隔行位置带上同一 `goalColumn` 再走一步 CM6 原生 `moveVertically`。
+ * 仅在目标行几何不可读（例如离屏）时使用，并校验落点确实位于目标行。
+ */
+function alignedPositionFromSeparator(
+  view: EditorView,
+  separatorLine: Line,
+  targetLine: Line,
+  forward: boolean,
+  goalColumn: number,
+): AlignedVerticalTarget | null {
+  const moved = view.moveVertically(
+    EditorSelection.cursor(separatorLine.from, forward ? 1 : -1, undefined, goalColumn),
+    forward,
+  );
+  if (view.state.doc.lineAt(moved.head).number !== targetLine.number) {
+    return null;
+  }
+  return { pos: moved.head, assoc: (moved.assoc || (forward ? 1 : -1)) as -1 | 1 };
+}
+
+/**
+ * 跨过结构分隔空行后的目标光标位置：优先像素级水平对齐，几何不可用时退化为
+ * 原生分隔行步进，最后才按字符宽度估算（保证任何环境都不丢移动能力）。
+ */
+function resolveAlignedTarget(
+  view: EditorView,
+  step: ParagraphSeparatorVerticalStep,
+  forward: boolean,
+  goalColumn: number,
+  contentRect: DOMRect,
+): AlignedVerticalTarget {
+  const aligned =
+    alignedPositionOnTargetLine(view, step.targetLine, forward, goalColumn, contentRect) ??
+    alignedPositionFromSeparator(view, step.separatorLine, step.targetLine, forward, goalColumn);
+  if (aligned) {
+    return aligned;
+  }
+  const charWidth = view.defaultCharacterWidth || 1;
+  const offset = Math.max(0, Math.round(goalColumn / charWidth));
+  const targetLine = step.targetLine;
+  return {
+    pos: Math.min(targetLine.to, targetLine.from + offset),
+    assoc: forward ? 1 : -1,
+  };
+}
+
+/**
+ * 正文段落分隔投影下的垂直方向键核心命令（ArrowUp / ArrowDown 及 Shift 扩选）。
+ *
+ * 门控：仅非组合输入、WYSIWYG 模式、且文档存在结构分隔空行时接管；
+ * 未跨越结构分隔空行（含长段落软换行内移动）一律不接管并交回 CM6 原生键位。
+ */
+export function moveAcrossParagraphSeparators(
+  view: EditorView,
+  forward: boolean,
+  extend: boolean,
+): boolean {
+  if (view.composing) {
+    return false;
+  }
+  const state = view.state;
+  if ((state.field(editorModeField, false) ?? "wysiwyg") !== "wysiwyg") {
+    return false;
+  }
+  const separation = state.field(paragraphSeparatorField, false);
+  if (!separation || separation.separatorStarts.length === 0) {
+    return false;
+  }
+  const separatorStarts = new Set(separation.separatorStarts);
+  const doc = state.doc;
+  const ranges = state.selection.ranges;
+  // 第一遍只做文档结构判定：绝大多数按键不与分隔行相邻，直接返回 false 交回原生，
+  // 不触发任何 DOM 几何测量。
+  const adjacentSteps = ranges.map((range) => {
+    if (!extend && !range.empty) {
+      return null;
+    }
+    const startLine = doc.lineAt(range.head);
+    return verticalSeparatorStep(doc, separatorStarts, startLine.number, forward);
+  });
+  if (adjacentSteps.every((step) => step === null)) {
+    return false;
+  }
+
+  const contentRect = view.contentDOM.getBoundingClientRect();
+  let crossedAny = false;
+  const nextRanges: SelectionRange[] = [];
+  const nativeRangeResult = (range: SelectionRange, step1: SelectionRange): SelectionRange =>
+    extend
+      ? EditorSelection.range(
+          range.anchor,
+          step1.head,
+          step1.goalColumn ?? range.goalColumn,
+          undefined,
+          step1.assoc as -1 | 1,
+        )
+      : step1;
+
+  for (let index = 0; index < ranges.length; index += 1) {
+    const range = ranges[index];
+    // 非扩展方向键落在非空选区上：原生语义是折叠到移动方向一端，不参与垂直跨段。
+    if (!extend && !range.empty) {
+      nextRanges.push(EditorSelection.cursor(forward ? range.to : range.from));
+      continue;
+    }
+    // 与原生一致：把完整 range 交给 moveVertically（内部只消费 head/assoc/goalColumn）。
+    const step1 = view.moveVertically(range, forward);
+    const step = adjacentSteps[index];
+    const startLine = doc.lineAt(range.head);
+    const step1Line = doc.lineAt(step1.head);
+    // 未紧邻分隔行，或仅在同一逻辑行内软换行移动：保留原生结果，不接管。
+    if (!step || step1Line.number === startLine.number) {
+      nextRanges.push(nativeRangeResult(range, step1));
+      continue;
+    }
+    crossedAny = true;
+    const goalColumn = resolveVerticalGoalColumn(view, range, forward, contentRect);
+    const target = resolveAlignedTarget(view, step, forward, goalColumn, contentRect);
+    nextRanges.push(
+      extend
+        ? EditorSelection.range(range.anchor, target.pos, goalColumn, undefined, target.assoc)
+        : EditorSelection.cursor(target.pos, target.assoc, undefined, goalColumn),
+    );
+  }
+
+  if (!crossedAny) {
+    return false;
+  }
+
+  view.dispatch(
+    state.update({
+      selection: EditorSelection.create(nextRanges, state.selection.mainIndex),
+      scrollIntoView: true,
+      userEvent: "select",
+      annotations: Transaction.addToHistory.of(false),
+    }),
+  );
+  return true;
+}
+
+/**
+ * 垂直方向键绑定：挂在 `Prec.high`，让 `Prec.highest` 的原子块导航
+ * （`moveAtomVertically`）先接管表格/图片/分割线/引用 Alert 等边界；
+ * 普通正文跨段时原子导航返回 false 后由这里精准跨过分隔空行。
+ */
+const paragraphSeparatorVerticalKeymap = Prec.high(
+  keymap.of([
+    { key: "ArrowDown", run: (view) => moveAcrossParagraphSeparators(view, true, false) },
+    { key: "ArrowUp", run: (view) => moveAcrossParagraphSeparators(view, false, false) },
+    { key: "Shift-ArrowDown", run: (view) => moveAcrossParagraphSeparators(view, true, true) },
+    { key: "Shift-ArrowUp", run: (view) => moveAcrossParagraphSeparators(view, false, true) },
+  ]),
+);
+
+/**
  * 正文段落分隔投影 StateField。
  * 提供行装饰（0.5 行高）与原子范围（不可停靠）。
  */
@@ -478,6 +734,7 @@ export const paragraphSeparatorField = StateField.define<ParagraphSeparationStat
       EditorView.atomicRanges.of(
         (view) => view.state.field(field, false)?.atomicRanges ?? EMPTY_DECORATION_SET,
       ),
+      paragraphSeparatorVerticalKeymap,
     ];
   },
 });
