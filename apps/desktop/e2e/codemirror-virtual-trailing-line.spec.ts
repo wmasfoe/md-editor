@@ -390,7 +390,7 @@ test.describe("Virtual Trailing Line E2E", () => {
     expect(await readMarkdown(page)).toBe("> text");
 
     await page.keyboard.press("Enter");
-    expect(await readMarkdown(page)).toBe("> text\n> ");
+    expect(await readMarkdown(page)).toBe("> text\n>\n> ");
     await page.keyboard.press("Enter");
     await expect.poll(() => readMarkdown(page)).toBe("> text\n\n");
     await expect.poll(() => readSelection(page)).toEqual({ from: 8, to: 8 });

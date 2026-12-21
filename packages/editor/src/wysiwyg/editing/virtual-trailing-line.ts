@@ -109,9 +109,7 @@ function isSourceShownThematicBreak(record: MarkdownRangeRecord, state: EditorSt
     return false;
   }
   const selected =
-    state
-      .field(wysiwygProjectionField, false)
-      ?.selectedAtomIds.includes(record.id) ?? false;
+    state.field(wysiwygProjectionField, false)?.selectedAtomIds.includes(record.id) ?? false;
   return isThematicBreakSourceShown(record, state, selected);
 }
 

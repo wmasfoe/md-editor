@@ -93,7 +93,8 @@ test.describe("UX Fixes Verification", () => {
     await setCaret(page, docMd.length);
     await page.keyboard.press("Enter");
     let md = await getMarkdown(page);
-    expect(md).toBe("> Quote line 1\n> ");
+    // New blockquote Enter semantics: blank quote separator line + new quote paragraph.
+    expect(md).toBe("> Quote line 1\n>\n> ");
 
     await page.keyboard.press("Enter");
     md = await getMarkdown(page);
@@ -106,7 +107,7 @@ test.describe("UX Fixes Verification", () => {
     await setCaret(page, docMd.length);
     await page.keyboard.press("Enter");
     md = await getMarkdown(page);
-    expect(md).toBe("> Quote line 1\n> \n");
+    expect(md).toBe("> Quote line 1\n>\n> \n");
 
     await page.keyboard.press("Enter");
     md = await getMarkdown(page);
