@@ -31,6 +31,7 @@ import {
 import { hardBreakProtectionExtension } from "../../src/wysiwyg/editing/hard-break-protection.ts";
 import { recentTypedMarkerField } from "../../src/wysiwyg/editing/hard-break-typed-marker.ts";
 import { handleBlockquoteEnter } from "../../src/wysiwyg/editing/blockquote-enter.ts";
+import { deleteMarkdownMarkupBackward } from "../../src/wysiwyg/editing/markdown-commands.ts";
 import {
   proseSplitStateField,
   setProseSplitStateEffect,
@@ -308,33 +309,41 @@ describe("hard break editing semantics", () => {
     }
   });
 
-  /** 容器内既有硬换行后的续行起点：显式反斜杠、双空格、lazy 续行都按同一语义。 */
+  /** 容器内既有硬换行后的续行起点：Enter 消费旧连接，引用内分段、列表新起同级条目。 */
   const CONTAINER_CONTINUATION_CASES: readonly [doc: string, expected: string, typed: string][] = [
-    ["- 甲\\\n  乙丁丙", "- 甲\\\n  \\\n  乙丁丙", "- 甲\\\n  \\\n  中乙丁丙"],
-    ["- 甲\\\n乙丁丙", "- 甲\\\n\\\n  乙丁丙", "- 甲\\\n\\\n  中乙丁丙"],
-    ["- 甲  \n乙丁丙", "- 甲  \n\\\n  乙丁丙", "- 甲  \n\\\n  中乙丁丙"],
-    ["> > 甲\\\n> > 乙丁丙", "> > 甲\\\n> > \\\n> > 乙丁丙", "> > 甲\\\n> > \\\n> > 中乙丁丙"],
-    ["> - 甲\\\n>   乙丁丙", "> - 甲\\\n>   \\\n>   乙丁丙", "> - 甲\\\n>   \\\n>   中乙丁丙"],
+    ["- 甲\\\n  乙丁丙", "- 甲\n- 乙丁丙", "- 甲\n- 中乙丁丙"],
+    ["- 甲\\\n乙丁丙", "- 甲\n- 乙丁丙", "- 甲\n- 中乙丁丙"],
+    ["- 甲  \n乙丁丙", "- 甲\n- 乙丁丙", "- 甲\n- 中乙丁丙"],
+    ["> > 甲\\\n> > 乙丁丙", "> > 甲\n> >\n> > 乙丁丙", "> > 甲\n> >\n> > 中乙丁丙"],
+    ["> - 甲\\\n>   乙丁丙", "> - 甲\n> - 乙丁丙", "> - 甲\n> - 中乙丁丙"],
   ];
 
-  it("opens a visible continuation break on Enter after existing container hard breaks", () => {
+  it("rebuilds prose/quote/list separation on Enter at projected hard-break boundaries", () => {
     for (const [doc, expected, typed] of CONTAINER_CONTINUATION_CASES) {
       const head = doc.indexOf("乙");
       const harness = createHarness(createState(doc, EditorSelection.cursor(head)));
       expect(handleHardBreakEnter(harness.view)).toBe(true);
       expect(harness.state().doc.toString()).toBe(expected);
-      expect(runUndo(harness.state()).doc.toString()).toBe(doc);
+      const undone = runUndo(harness.state());
+      expect(undone.doc.toString()).toBe(doc);
+      expect(undone.selection.main.head).toBe(head);
       typeText(harness, "中");
       expect(harness.state().doc.toString()).toBe(typed);
     }
   });
 
-  it("restores the continuation boundary in one Backspace and in one undo", () => {
+  it("restores the continuation boundary in one real Backspace and keeps undo exact", () => {
     for (const [doc] of CONTAINER_CONTINUATION_CASES) {
       const head = doc.indexOf("乙");
       const harness = createHarness(createState(doc, EditorSelection.cursor(head)));
       expect(handleHardBreakEnter(harness.view)).toBe(true);
-      expect(handleHardBreakBackspace(harness.view)).toBe(true);
+      const handled = deleteMarkdownMarkupBackward({
+        state: harness.state(),
+        dispatch(transaction) {
+          harness.view.dispatch(transaction);
+        },
+      });
+      expect(handled).toBe(true);
       expect(harness.state().doc.toString()).toBe(doc);
       expect(harness.state().selection.main.head).toBe(head);
     }
@@ -1387,6 +1396,198 @@ describe("hard break editing semantics", () => {
 });
 
 /** 换行投影的装饰范围（含挂件与隐藏标记），用于断言配对反斜杠是否被纳入源码跨度。 */
+describe("硬换行边界 Enter：行尾与续行内容起点按同一个结构边界拆段/拆项", () => {
+  const BS = "\\";
+
+  it.each([
+    ["alpha\\\nbeta", 5, "alpha\n\nbeta", 7],
+    ["alpha\\\nbeta", 7, "alpha\n\nbeta", 7],
+  ])("普通正文 %j head=%i 形成空行分段且无字面反斜杠/段首 br", (doc, head, expected, cursor) => {
+    const harness = createHarness(createState(doc, EditorSelection.cursor(head)));
+    expect(handleHardBreakEnter(harness.view)).toBe(true);
+    expect(harness.state().doc.toString()).toBe(expected);
+    expect(harness.state().selection.main.head).toBe(cursor);
+    expect(harness.state().doc.toString()).not.toContain(BS);
+    const undone = runUndo(harness.state());
+    expect(undone.doc.toString()).toBe(doc);
+    expect(undone.selection.main.head).toBe(head);
+  });
+
+  it.each([
+    ["> alpha\\\n> beta", 7, "> alpha\n>\n> beta", 12],
+    ["> alpha\\\n> beta", 11, "> alpha\n>\n> beta", 12],
+  ])("引用边界 %j head=%i 引用内分段", (doc, head, expected, cursor) => {
+    const harness = createHarness(createState(doc, EditorSelection.cursor(head)));
+    expect(handleHardBreakEnter(harness.view)).toBe(true);
+    expect(harness.state().doc.toString()).toBe(expected);
+    expect(harness.state().selection.main.head).toBe(cursor);
+    const undone = runUndo(harness.state());
+    expect(undone.doc.toString()).toBe(doc);
+    expect(undone.selection.main.head).toBe(head);
+  });
+
+  it.each([
+    ["- alpha\\\n  beta", 7, "- alpha\n- beta", 10],
+    ["- alpha\\\n  beta", 11, "- alpha\n- beta", 10],
+    ["- alpha\\\nbeta", 7, "- alpha\n- beta", 10],
+    ["- alpha\\\nbeta", 9, "- alpha\n- beta", 10],
+  ])("无序列表续行 %j head=%i 新起同级条目", (doc, head, expected, cursor) => {
+    const harness = createHarness(createState(doc, EditorSelection.cursor(head)));
+    expect(handleHardBreakEnter(harness.view)).toBe(true);
+    expect(harness.state().doc.toString()).toBe(expected);
+    expect(harness.state().selection.main.head).toBe(cursor);
+    const undone = runUndo(harness.state());
+    expect(undone.doc.toString()).toBe(doc);
+    expect(undone.selection.main.head).toBe(head);
+  });
+
+  it("有序列表按现有编号规则新起项", () => {
+    for (const [doc, expected] of [
+      ["1. alpha\\\n   beta", "1. alpha\n2. beta"],
+      ["10. alpha\\\n    beta", "10. alpha\n11. beta"],
+      ["3) alpha\\\n   beta", "3) alpha\n4) beta"],
+    ] as const) {
+      for (const head of [doc.indexOf("\\"), doc.indexOf("beta")]) {
+        const harness = createHarness(createState(doc, EditorSelection.cursor(head)));
+        expect(handleHardBreakEnter(harness.view)).toBe(true);
+        expect(harness.state().doc.toString()).toBe(expected);
+        expect(harness.state().selection.main.head).toBe(expected.indexOf("beta"));
+      }
+    }
+  });
+
+  it("任务列表新起未勾选同级条目", () => {
+    for (const [doc, expected] of [
+      ["- [x] alpha\\\n  beta", "- [x] alpha\n- [ ] beta"],
+      ["- [ ] alpha\\\n  beta", "- [ ] alpha\n- [ ] beta"],
+    ] as const) {
+      const harness = createHarness(createState(doc, EditorSelection.cursor(doc.indexOf("beta"))));
+      expect(handleHardBreakEnter(harness.view)).toBe(true);
+      expect(harness.state().doc.toString()).toBe(expected);
+      expect(harness.state().selection.main.head).toBe(expected.indexOf("beta"));
+    }
+  });
+
+  it("嵌套引用/列表保持目标容器层级", () => {
+    for (const [doc, expected] of [
+      ["> > alpha\\\n> > beta", "> > alpha\n> >\n> > beta"],
+      ["> - alpha\\\n>   beta", "> - alpha\n> - beta"],
+      ["- > alpha\\\n  > beta", "- > alpha\n  > beta"],
+      ["- spring\n  - alpha\\\n    beta", "- spring\n  - alpha\n  - beta"],
+    ] as const) {
+      const head = doc.indexOf("beta");
+      const harness = createHarness(createState(doc, EditorSelection.cursor(head)));
+      expect(handleHardBreakEnter(harness.view)).toBe(true);
+      expect(harness.state().doc.toString()).toBe(expected);
+      expect(harness.state().selection.main.head).toBe(expected.indexOf("beta"));
+    }
+  });
+
+  it("双空格旧硬换行同样按边界消费，不带会话状态也可工作", () => {
+    const doc = "alpha  \nbeta";
+    for (const head of [5, 8]) {
+      const harness = createHarness(createState(doc, EditorSelection.cursor(head)));
+      expect(handleHardBreakEnter(harness.view)).toBe(true);
+      expect(harness.state().doc.toString()).toBe("alpha\n\nbeta");
+      expect(harness.state().selection.main.head).toBe(7);
+      const undone = runUndo(harness.state());
+      expect(undone.doc.toString()).toBe(doc);
+      expect(undone.selection.main.head).toBe(head);
+    }
+  });
+
+  it("配对反斜杠只消费配对+标记，保留用户字面反斜杠", () => {
+    const doc = `C:${BS.repeat(3)}\nbeta`;
+    for (const head of [3, 6]) {
+      const harness = createHarness(createState(doc, EditorSelection.cursor(head)));
+      expect(handleHardBreakEnter(harness.view)).toBe(true);
+      expect(harness.state().doc.toString()).toBe(`C:${BS}\n\nbeta`);
+      expect(harness.state().selection.main.head).toBe(5);
+      const undone = runUndo(harness.state());
+      expect(undone.doc.toString()).toBe(doc);
+      expect(undone.selection.main.head).toBe(head);
+    }
+  });
+
+  it("已识别的行内 <br> 与硬换行叠加时保留标签，仅消费硬换行边界", () => {
+    const doc = `A<br>B${BS}\nC`;
+    const harness = createHarness(createState(doc, EditorSelection.cursor(6)));
+    expect(handleHardBreakEnter(harness.view)).toBe(true);
+    expect(harness.state().doc.toString()).toBe("A<br>B\n\nC");
+    expect(harness.state().selection.main.head).toBe(8);
+    const undone = runUndo(harness.state());
+    expect(undone.doc.toString()).toBe(doc);
+  });
+
+  it("续行非空才按边界拆分，空续行 / 无效末尾标记不误删", () => {
+    for (const doc of ["alpha\\\n", "alpha\\\n\nbeta", "\\\nbeta"]) {
+      const state = createState(doc, EditorSelection.cursor(doc.length));
+      const harness = createHarness(state);
+      expect(handleHardBreakEnter(harness.view)).toBe(false);
+      expect(harness.state().doc.toString()).toBe(doc);
+    }
+  });
+
+  it("多选区不接管硬换行边界，保留既有约定", () => {
+    const state = createState(
+      "alpha\\\nbeta",
+      EditorSelection.create([EditorSelection.cursor(5), EditorSelection.cursor(7)]),
+      "wysiwyg",
+      [EditorState.allowMultipleSelections.of(true)],
+    );
+    const harness = createHarness(state);
+    expect(handleHardBreakEnter(harness.view)).toBe(false);
+    expect(harness.state().doc.toString()).toBe("alpha\\\nbeta");
+  });
+
+  it("源码模式不接管硬换行边界", () => {
+    const state = createState("alpha\\\nbeta", EditorSelection.cursor(5), "source");
+    const harness = createHarness(state);
+    expect(handleHardBreakEnter(harness.view)).toBe(false);
+    expect(harness.state().doc.toString()).toBe("alpha\\\nbeta");
+  });
+
+  it("普通正文边界同样支持一次 Backspace 原位还原与重新输入", () => {
+    const doc = "alpha\\\nbeta";
+    for (const head of [5, 7]) {
+      const harness = createHarness(createState(doc, EditorSelection.cursor(head)));
+      expect(handleHardBreakEnter(harness.view)).toBe(true);
+      expect(harness.state().doc.toString()).toBe("alpha\n\nbeta");
+      const handled = deleteMarkdownMarkupBackward({
+        state: harness.state(),
+        dispatch(transaction) {
+          harness.view.dispatch(transaction);
+        },
+      });
+      expect(handled).toBe(true);
+      expect(harness.state().doc.toString()).toBe(doc);
+      expect(harness.state().selection.main.head).toBe(head);
+    }
+  });
+
+  it("代码块与表格受保护内容不接管硬换行边界", () => {
+    const cases = ["```\nalpha\\\nbeta\n```", "| a | b |\n| - | - |\n| alpha\\ | beta |"];
+    for (const doc of cases) {
+      const head = doc.indexOf("\\");
+      const harness = createHarness(createState(doc, EditorSelection.cursor(head)));
+      expect(handleHardBreakEnter(harness.view)).toBe(false);
+      expect(harness.state().doc.toString()).toBe(doc);
+    }
+  });
+
+  it("输入法组合中不接管", () => {
+    const harness = createHarness(createState("alpha\\\nbeta", EditorSelection.cursor(5)));
+    Object.defineProperty(harness.view, "composing", { value: true, configurable: true });
+    expect(handleHardBreakEnter(harness.view)).toBe(false);
+  });
+
+  it("普通 Enter 在无硬换行边界时仍走既有分段规则", () => {
+    const harness = createHarness(createState("alpha", EditorSelection.cursor(5)));
+    expect(handleHardBreakEnter(harness.view)).toBe(false);
+    expect(harness.state().doc.toString()).toBe("alpha");
+  });
+});
+
 function projectionRanges(
   state: EditorState,
   projection: { readonly decorations: DecorationSet },

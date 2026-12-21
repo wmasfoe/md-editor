@@ -26,7 +26,7 @@ import {
   continuationPrefixAt,
   hasVisibleDocumentContent,
 } from "../../markdown/line-break-container-prefix.ts";
-import { isContainerHardBreakBoundary } from "./hard-break-continuation-boundary.ts";
+import { handleHardBreakBoundaryEnter } from "./hard-break-continuation-boundary.ts";
 import * as safety from "./hard-break-safety.ts";
 import * as softUpgrade from "./hard-break-soft-upgrade.ts";
 import { planPendingTagSlash } from "./hard-break-tag-slash.ts";
@@ -481,8 +481,8 @@ export function handleHardBreakEnter(view: EditorView): boolean {
   }
   const doc = state.doc;
   const head = range.head;
-  if (isContainerHardBreakBoundary(state, head)) {
-    return insertHardBreak(view, { restoreOnBackspace: true });
+  if (handleHardBreakBoundaryEnter(view)) {
+    return true;
   }
   const line = doc.lineAt(head);
   const marker = typedMarker.trailingHardBreakMarker(doc.sliceString(line.from, head));
