@@ -151,4 +151,63 @@ describe("引用定义标签归一化与文档级索引", () => {
     expect(index.byKind("reference-link")).toHaveLength(0);
     expect(referenceOf(index).definitions.size).toBe(0);
   });
+
+  it("已去外层括号的标签不再二次剥离末尾转义 ]", () => {
+    expect(normalizeReferenceLabel("foo\\]")).toBe("foo\\]");
+    expect(normalizeReferenceLabel("[foo\\]]")).toBe("foo\\]");
+    const source = "[foo\\]]: /url\n\n[foo\\]] [x][foo\\]] [foo\\]][]";
+    const definitions = definitionsOf(source);
+    expect(definitions.get("foo\\]")?.destination).toBe("/url");
+    const index = buildMarkdownRangeIndex(source, parser.parse(source));
+    const doc = { sliceString: (from: number, to: number) => source.slice(from, to) };
+    const uses = index.byKind("reference-link");
+    expect(uses).toHaveLength(3);
+    expect(uses.map((record) => referenceUseLabel(record, doc))).toEqual([
+      "foo\\]",
+      "foo\\]",
+      "foo\\]",
+    ]);
+  });
+
+  it("空白归一化只折叠 ASCII 空白，不折叠 NBSP / 全角空格", () => {
+    expect(normalizeReferenceLabel("A\u00a0B")).toBe("a b");
+    expect(normalizeReferenceLabel("\u00a0A\u3000B\u00a0")).toBe("\u00a0a\u3000b\u00a0");
+    expect(normalizeReferenceLabel("[A\tB\r\nC]")).toBe("a b c");
+    const source = "[A\u00a0B]: /nbsp\n\n[A B]";
+    const definitions = definitionsOf(source);
+    expect(definitions.get("a b")?.destination).toBe("/nbsp");
+    expect(definitions.has("a b")).toBe(false);
+    const index = buildMarkdownRangeIndex(source, parser.parse(source));
+    expect(index.byKind("reference-link")).toHaveLength(0);
+  });
+
+  it("按 Unicode full case folding 归一化标签（ẞ/ß、连字、İ、希腊 sigma）", () => {
+    expect(normalizeReferenceLabel("ẞ")).toBe("ss");
+    expect(normalizeReferenceLabel("ß")).toBe("ss");
+    expect(normalizeReferenceLabel("ﬁ")).toBe("fi");
+    expect(normalizeReferenceLabel("ﬀ")).toBe("ff");
+    expect(normalizeReferenceLabel("ﬃ")).toBe("ffi");
+    expect(normalizeReferenceLabel("İ")).toBe("i\u0307");
+    expect(normalizeReferenceLabel("ΟΣ")).toBe("οσ");
+    expect(normalizeReferenceLabel("ς")).toBe("σ");
+    expect(normalizeReferenceLabel("ı")).toBe("ı");
+
+    for (const [definitionLabel, useLabel] of [
+      ["ẞ", "SS"],
+      ["ß", "ss"],
+      ["ﬁ", "FI"],
+      ["ﬀ", "FF"],
+      ["İ", "i\u0307"],
+    ] as const) {
+      const source = `[${definitionLabel}]: /url\n\n[${useLabel}]`;
+      const definitions = definitionsOf(source);
+      const normalized = normalizeReferenceLabel(definitionLabel);
+      expect(definitions.get(normalized)?.destination).toBe("/url");
+      const index = buildMarkdownRangeIndex(source, parser.parse(source));
+      const doc = { sliceString: (from: number, to: number) => source.slice(from, to) };
+      const uses = index.byKind("reference-link");
+      expect(uses).toHaveLength(1);
+      expect(referenceUseLabel(uses[0], doc)).toBe(normalized);
+    }
+  });
 });

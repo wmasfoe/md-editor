@@ -31,6 +31,9 @@ import {
   StateField,
 } from "@codemirror/state";
 import { authorizeWysiwygProtectedChange } from "../state/change-authorization.ts";
+import { markdownRangeIndexField } from "../../markdown/range-index.ts";
+import { continuationPrefixAt } from "../../markdown/line-break-container-prefix.ts";
+import type { MarkdownRangeRecord, SourceRange } from "@md-editor/plugin-sdk/syntax";
 import { isBlankDocumentLine } from "../projections/paragraph-separator-projection.ts";
 import type { ContainerExitParagraphContext } from "./prose-split.ts";
 
@@ -265,6 +268,125 @@ export const restoreContainerExitBackward: StateCommand = ({ state, dispatch }) 
   );
   return true;
 };
+
+/** 列表项容器记录 kind（续行 marker 归属判定）。 */
+export const LIST_CONTINUATION_RECORD_KINDS: ReadonlySet<string> = new Set([
+  "list-item-unordered",
+  "list-item-ordered",
+]);
+
+/** 当前行从属的列表项 owner（marker 可在更早物理行）。 */
+export interface ListContinuationOwner {
+  readonly record: MarkdownRangeRecord;
+  readonly marker: SourceRange;
+  readonly markerLine: Line;
+  readonly recordFrom: number;
+}
+
+/** 与目标行重叠的语法记录（索引缺失时为空）。 */
+export function recordsOnLine(state: EditorState, line: Line): readonly MarkdownRangeRecord[] {
+  return state.field(markdownRangeIndexField, false)?.overlapping(line.from, line.to) ?? [];
+}
+
+/** 找出当前行所属的最内层列表项 owner。 */
+export function innermostListContinuationOwner(
+  state: EditorState,
+  line: Line,
+  records: readonly MarkdownRangeRecord[],
+): ListContinuationOwner | null {
+  const doc = state.doc;
+  let best: ListContinuationOwner | null = null;
+  for (const record of records) {
+    if (!LIST_CONTINUATION_RECORD_KINDS.has(record.kind)) {
+      continue;
+    }
+    const markerLineFrom = doc.lineAt(record.fullRange.from).from;
+    const marker = record.markerRanges.find(
+      (candidate) => doc.lineAt(candidate.from).from === markerLineFrom,
+    );
+    if (!marker) {
+      continue;
+    }
+    if (best === null || record.fullRange.from > best.recordFrom) {
+      best = {
+        record,
+        marker,
+        markerLine: doc.lineAt(marker.from),
+        recordFrom: record.fullRange.from,
+      };
+    }
+  }
+  return best;
+}
+
+/** 列表续行行末开启同级新项的完整行前缀（外层引用/缩进 + 新 marker）。 */
+export function listSiblingItemPrefix(state: EditorState, owner: ListContinuationOwner): string {
+  const markerLinePrefix = continuationPrefixAt(state, owner.marker.from);
+  const indentWidth = listItemContinuationIndentWidth(state, owner.marker, owner.markerLine);
+  const prefixBeforeMarker = markerLinePrefix.slice(
+    0,
+    Math.max(0, markerLinePrefix.length - indentWidth),
+  );
+  return `${prefixBeforeMarker}${nextListContinuationMarker(
+    state,
+    owner.record,
+    owner.marker,
+    owner.markerLine,
+  )}`;
+}
+
+/**
+ * 列表项内容列的续行缩进宽度：`ListMark` 宽度 + marker 后的分隔空白宽度。
+ * 任务项按父列表 marker 计算（不计 checkbox），与 CommonMark 列表续行口径一致。
+ */
+export function listItemContinuationIndentWidth(
+  state: EditorState,
+  marker: SourceRange,
+  markerLine: Line,
+): number {
+  const markerText = state.sliceDoc(marker.from, marker.to);
+  const afterMarker = state.sliceDoc(marker.to, markerLine.to);
+  const separator = /^[ \t]*/u.exec(afterMarker)?.[0] ?? "";
+  return markerText.length + separator.length;
+}
+
+/**
+ * 构造列表项下一同级项的 marker 文本：无序沿用原 marker 与分隔空白；有序递增编号；
+ * 任务列表补未勾选 checkbox（与新行分隔空白）。只返回新列表项的行首 marker 部分，
+ * 调用方负责拼接外层引用/列表缩进前缀。
+ */
+export function nextListContinuationMarker(
+  state: EditorState,
+  record: MarkdownRangeRecord,
+  marker: SourceRange,
+  markerLine: Line,
+): string {
+  const markerText = state.sliceDoc(marker.from, marker.to);
+  const afterMarker = state.sliceDoc(marker.to, markerLine.to);
+  const separator = /^[ \t]*/u.exec(afterMarker)?.[0] ?? "";
+  let nextMarker = markerText + separator;
+  if (record.kind === "list-item-ordered") {
+    nextMarker = nextMarker.replace(
+      /^(\d+)([.)])/u,
+      (_match, number: string, suffix: string) => `${Number(number) + 1}${suffix}`,
+    );
+  }
+  const index = state.field(markdownRangeIndexField, false);
+  const taskMarker = index
+    ?.overlapping(markerLine.from, markerLine.to)
+    .filter((item) => item.kind === "task")
+    .flatMap((item) => item.markerRanges)
+    .find(
+      (candidate) =>
+        candidate.from >= marker.to && state.doc.lineAt(candidate.from).from === markerLine.from,
+    );
+  if (taskMarker) {
+    nextMarker += state.sliceDoc(taskMarker.from, taskMarker.to).replace(/\[[ xX]\]/u, "[ ]");
+    const afterTask = state.sliceDoc(taskMarker.to, markerLine.to);
+    nextMarker += /^[ \t]*/u.exec(afterTask)?.[0] ?? "";
+  }
+  return nextMarker;
+}
 
 /** 投影扩展入口：挂载最近一次容器退出还原提示字段。 */
 export function createContainerExitRestoreExtension(): Extension {

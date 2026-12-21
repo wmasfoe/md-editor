@@ -24,6 +24,7 @@ import {
   trailingHardBreakMarker,
 } from "./hard-break-typed-marker.ts";
 import {
+  hasTrailingHardBreakMarker,
   isBlankDocumentLine,
   isProseParagraphLine,
   lineInsideSpecialBlock,
@@ -104,10 +105,26 @@ export const insertProseParagraphBreak: StateCommand = ({ state, dispatch }) => 
     if (range.empty) {
       const blankLine = isBlankDocumentLine(line);
       // 行首（含新段开头、行内换行后的行首、Enter 刚分段后的新段行首）或空行：只多留一行。
-      const insert = blankLine || range.head === line.from ? "\n" : "\n\n";
+      let insert = blankLine || range.head === line.from ? "\n" : "\n\n";
+      let cursorOffset = insert.length;
+      // 软换行多行段落的上一行行尾按 Enter：下方同段续行仍会被 Markdown 视作同段，
+      // 只插两次换行会让新段输入与下一行粘连；插入三次换行并停在中间新段空行，
+      // 输入后得到 `line1\n\nmid\n\nline2`，上下两段完全隔离。
+      if (
+        !blankLine &&
+        range.head === line.to &&
+        !hasTrailingHardBreakMarker(line.text) &&
+        line.number < state.doc.lines
+      ) {
+        const nextLine = state.doc.line(line.number + 1);
+        if (isProseParagraphLine(state, nextLine)) {
+          insert = "\n\n\n";
+          cursorOffset = 2;
+        }
+      }
       return {
         changes: { from: range.head, insert },
-        range: EditorSelection.cursor(range.head + insert.length),
+        range: EditorSelection.cursor(range.head + cursorOffset),
       };
     }
     // 选区被段落分隔替换：删除选中内容并留下空行分段。

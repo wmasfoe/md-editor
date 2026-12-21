@@ -33,6 +33,7 @@ import {
 } from "../../src/wysiwyg/editing/container-exit.ts";
 import {
   containerExitParagraphField,
+  freshProseParagraphStarts,
   proseSplitStateField,
 } from "../../src/wysiwyg/editing/prose-split.ts";
 
@@ -447,5 +448,56 @@ describe("正文段落分隔投影", () => {
     }).state;
     expect(typed.doc.toString()).toBe("甲文\n\n乙");
     expect(inspectParagraphSeparators(typed)).toEqual([typed.doc.line(2).from]);
+  });
+});
+
+describe("软换行多行段落行尾 Enter 分段隔离", () => {
+  it("软换行段落行尾 Enter 插入三次换行并停在中间新段空行，输入后上下段隔离", () => {
+    const entered = runCommand(
+      createState("line1\nline2", EditorSelection.cursor("line1".length)),
+      proseEnterCommand(),
+    );
+    expect(entered).toMatchObject({ handled: true, transactionCount: 1 });
+    expect(entered.state.doc.toString()).toBe("line1\n\n\n\nline2");
+    expect(entered.state.selection.main.head).toBe("line1".length + 2);
+    expect([...freshProseParagraphStarts(entered.state)]).toEqual([entered.state.doc.line(3).from]);
+
+    const head = entered.state.selection.main.head;
+    const typed = entered.state.update({
+      changes: { from: head, insert: "mid" },
+      selection: EditorSelection.cursor(head + 3),
+      userEvent: "input.type",
+    }).state;
+    expect(typed.doc.toString()).toBe("line1\n\nmid\n\nline2");
+    expect(inspectParagraphSeparators(typed)).toEqual([
+      typed.doc.line(2).from,
+      typed.doc.line(4).from,
+    ]);
+  });
+
+  it("软换行隔离后立即 Backspace 原位还原原文与选区", () => {
+    const entered = runCommand(
+      createState("line1\nline2", EditorSelection.cursor("line1".length)),
+      proseEnterCommand(),
+    ).state;
+    expect(entered.doc.toString()).toBe("line1\n\n\n\nline2");
+    const restored = runCommand(entered, deleteMarkdownMarkupBackward);
+    expect(restored).toMatchObject({ handled: true, transactionCount: 1 });
+    expect(restored.state.doc.toString()).toBe("line1\nline2");
+    expect(restored.state.selection.main.head).toBe("line1".length);
+  });
+
+  it("下一行为空行 / 特殊块或当前行带硬换行标记时仍只插两次换行", () => {
+    for (const [doc, head, expected, expectedHead] of [
+      ["甲\n\n丙", 1, "甲\n\n\n\n丙", 3],
+      ["line1\n- item", 5, "line1\n\n\n- item", 7],
+      ["甲\\\n乙", 2, "甲\\\n\n\n乙", 4],
+    ] as const) {
+      const state = createState(doc, EditorSelection.cursor(head));
+      const result = runCommand(state, proseEnterCommand());
+      expect(result).toMatchObject({ handled: true, transactionCount: 1 });
+      expect(result.state.doc.toString()).toBe(expected);
+      expect(result.state.selection.main.head).toBe(expectedHead);
+    }
   });
 });

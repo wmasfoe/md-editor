@@ -13,6 +13,8 @@ import {
 } from "@codemirror/state";
 import { keymap, type Command, type EditorView } from "@codemirror/view";
 import { markdownRangeIndexField } from "../../markdown/range-index.ts";
+import { continuationPrefixAt } from "../../markdown/line-break-container-prefix.ts";
+import { editorModeField } from "../../mode.ts";
 import type { MarkdownRangeRecord, SourceRange } from "@md-editor/plugin-sdk/syntax";
 import {
   authorizeWysiwygProtectedChange,
@@ -37,7 +39,12 @@ import {
 } from "./paragraph-commands.ts";
 import {
   containerContinuationMarkerField,
+  innermostListContinuationOwner,
+  LIST_CONTINUATION_RECORD_KINDS,
+  listSiblingItemPrefix,
+  nextListContinuationMarker,
   planContainerExit,
+  recordsOnLine,
   restoreContainerExitBackward,
   setContainerContinuationMarkerEffect,
   setContainerExitRestoreEffect,
@@ -73,15 +80,21 @@ export function createMarkdownStructuredCommandExtensions() {
       {
         key: "Enter",
         run: (view) => {
+          // 源码模式放行原生 Enter（默认键位仅插入换行，不补容器续行前缀）。
+          if (view.state.field(editorModeField, false) === "source") {
+            return false;
+          }
           // 列表项行末场景始终用确定性 fallback:官方 insertNewlineContinueMarkup
           // 在投影模式下行为不稳定(有时抛语法树上下文异常,有时在非行末位置
           // 插入导致文本拆词),fallback 从 range-index 记录生成续行,插入点固定
           // 行末,跨平台一致。
-          if (isListContinuationCandidate(view)) {
-            return insertListContinuationFallback(view);
-          }
+          // 先由续行命令按真实容器链判断（含列表首行内嵌引用、多行续行），
+          // 再交给首行列表项兜底；首行纯列表项由续行命令返回 false 后落入兜底。
           if (handleContinuationLineEnter(view)) {
             return true;
+          }
+          if (isListContinuationCandidate(view)) {
+            return insertListContinuationFallback(view);
           }
           if (isBlockquoteCandidate(view)) {
             return handleBlockquoteEnter(view);
@@ -92,12 +105,22 @@ export function createMarkdownStructuredCommandExtensions() {
           }
           let tableResult = false;
           let markupResult = false;
+          const currentLine = view.state.doc.lineAt(view.state.selection.main.head);
+          const insideNonContinuationBlock = recordsOnLine(view.state, currentLine).some((record) =>
+            NON_CONTINUATION_BLOCK_RECORD_KINDS.has(record.kind),
+          );
           try {
             tableResult = enterSelectedTableCell(view);
-            markupResult = viewCommand(continueMarkdownMarkup)(view);
           } catch {
-            // 官方命令在投影模式下偶发抛异常(语法树上下文栈空);
-            // 非列表场景下静默放行默认换行
+            // 表格组件在投影模式下偶发异常：静默放行后续路径。
+          }
+          if (!insideNonContinuationBlock) {
+            try {
+              markupResult = viewCommand(continueMarkdownMarkup)(view);
+            } catch {
+              // 官方命令在投影模式下偶发抛异常(语法树上下文栈空);
+              // 非列表场景下静默放行默认换行
+            }
           }
           return tableResult || markupResult;
         },
@@ -143,6 +166,15 @@ function viewCommand(command: StateCommand): Command {
 function canRunStructuredCommand(state: EditorState): boolean {
   const projection = state.field(wysiwygProjectionField, false);
   return !projection || projection.compositionGuardRanges.length === 0;
+}
+
+/** Enter 容器续行统一守卫：仅 WYSIWYG、非 IME 组合、无 composition guard。 */
+function isWysiwygStructuredEnterContext(view: EditorView): boolean {
+  return (
+    !view.composing &&
+    (view.state.field(editorModeField, false) ?? "wysiwyg") === "wysiwyg" &&
+    canRunStructuredCommand(view.state)
+  );
 }
 
 interface ListLineTarget {
@@ -247,6 +279,9 @@ export const outdentMarkdownList: StateCommand = guarded(outdentListItems);
  * 右侧的字符留在左侧。
  */
 function isListContinuationCandidate(view: EditorView): boolean {
+  if (!isWysiwygStructuredEnterContext(view)) {
+    return false;
+  }
   const { head, empty } = view.state.selection.main;
   if (!empty) {
     return false;
@@ -283,15 +318,26 @@ function parseQuoteLinePrefix(text: string): QuoteLinePrefix | null {
  * 判断光标是否处于引用行末 Enter 场景（该行光标之后只剩空白）。
  */
 function isBlockquoteCandidate(view: EditorView): boolean {
-  const { head, empty } = view.state.selection.main;
+  if (!isWysiwygStructuredEnterContext(view)) {
+    return false;
+  }
+  const { state } = view;
+  const { head, empty } = state.selection.main;
   if (!empty) {
     return false;
   }
-  const line = view.state.doc.lineAt(head);
-  if (!/^\s*$/.test(view.state.sliceDoc(head, line.to))) {
+  const line = state.doc.lineAt(head);
+  if (!/^\s*$/.test(state.sliceDoc(head, line.to))) {
     return false;
   }
-  return parseQuoteLinePrefix(line.text) !== null;
+  if (parseQuoteLinePrefix(line.text) === null) {
+    return false;
+  }
+  const records = recordsOnLine(state, line);
+  if (records.some((record) => NON_CONTINUATION_BLOCK_RECORD_KINDS.has(record.kind))) {
+    return false;
+  }
+  return records.some((record) => record.kind === "quote");
 }
 
 /** 把当前空容器行退出为正文新段；返回 true 表示已派发事务。 */
@@ -346,10 +392,6 @@ function dispatchContainerExit(
  * 纯 lazy 引用续行（当前行没有显式 `> ` 前缀）由所属引用层数补全每层 `> `；
  * 首行显式引用与真实空标记行的续项/退出仍交由既有 handleBlockquoteEnter 处理。
  */
-const LIST_CONTINUATION_RECORD_KINDS: ReadonlySet<string> = new Set([
-  "list-item-unordered",
-  "list-item-ordered",
-]);
 const NON_CONTINUATION_BLOCK_RECORD_KINDS: ReadonlySet<string> = new Set([
   "frontmatter",
   "deferred-code",
@@ -359,75 +401,28 @@ const NON_CONTINUATION_BLOCK_RECORD_KINDS: ReadonlySet<string> = new Set([
   "mdx-jsx",
 ]);
 
-interface ListContinuationOwner {
-  readonly marker: SourceRange;
-  readonly markerLine: Line;
-  readonly recordFrom: number;
+function isIndentationOnlyLine(line: Line): boolean {
+  return line.text.length > 0 && /^[ \t]+$/u.test(line.text);
 }
 
-function recordsOnLine(state: EditorState, line: Line): readonly MarkdownRangeRecord[] {
-  return state.field(markdownRangeIndexField).overlapping(line.from, line.to);
-}
-
-function innermostListContinuationOwner(
-  state: EditorState,
-  line: Line,
-  records: readonly MarkdownRangeRecord[],
-): ListContinuationOwner | null {
-  const doc = state.doc;
-  let best: ListContinuationOwner | null = null;
-  for (const record of records) {
-    if (!LIST_CONTINUATION_RECORD_KINDS.has(record.kind)) {
-      continue;
-    }
-    const markerLineFrom = doc.lineAt(record.fullRange.from).from;
-    const marker = record.markerRanges.find(
-      (candidate) => doc.lineAt(candidate.from).from === markerLineFrom,
-    );
-    if (!marker) {
-      continue;
-    }
-    if (best === null || record.fullRange.from > best.recordFrom) {
-      best = { marker, markerLine: doc.lineAt(marker.from), recordFrom: record.fullRange.from };
-    }
+/** 纯缩进空续行按 Enter：按空列表项退出逻辑清行并离开列表回到正文新段。 */
+function handleEmptyListContinuationEnter(view: EditorView, line: Line): boolean {
+  if (line.number <= 1) {
+    return false;
   }
-  return best;
-}
-
-function listContinuationPrefix(
-  state: EditorState,
-  owner: ListContinuationOwner,
-  quoteRecords: readonly MarkdownRangeRecord[],
-): string {
-  const wrappingQuoteDepth = quoteRecords.filter((record) =>
-    record.markerRanges.some((marker) => marker.from < owner.marker.from),
-  ).length;
-  const beforeMarker = state.sliceDoc(owner.markerLine.from, owner.marker.from);
-  const lineQuotePrefix = parseQuoteLinePrefix(beforeMarker);
-  const indentInsideQuote = beforeMarker.slice(lineQuotePrefix?.prefix.length ?? 0);
-  const markerText = state.sliceDoc(owner.marker.from, owner.marker.to);
-  const afterMarker = state.sliceDoc(owner.marker.to, owner.markerLine.to);
-  const separator = /^[ \t]*/u.exec(afterMarker)?.[0] ?? "";
-  const indentWidth = indentInsideQuote.length + markerText.length + separator.length;
-  return `${"> ".repeat(wrappingQuoteDepth)}${" ".repeat(indentWidth)}`;
-}
-
-function quoteContinuationPrefix(
-  state: EditorState,
-  line: Line,
-  quoteRecords: readonly MarkdownRangeRecord[],
-): string | null {
-  if (quoteRecords.length === 0) {
-    return null;
+  const { state } = view;
+  const previousLine = state.doc.line(line.number - 1);
+  const previousRecords = recordsOnLine(state, previousLine);
+  if (previousRecords.some((record) => NON_CONTINUATION_BLOCK_RECORD_KINDS.has(record.kind))) {
+    return false;
   }
-  // 当前行不是任何引用容器的后续物理行时（首行显式引用），交回既有 quote handler。
-  const isContinuationLine = quoteRecords.some(
-    (record) => state.doc.lineAt(record.fullRange.from).from < line.from,
+  const hasContainer = previousRecords.some(
+    (record) => record.kind === "quote" || LIST_CONTINUATION_RECORD_KINDS.has(record.kind),
   );
-  if (!isContinuationLine) {
-    return null;
+  if (!hasContainer) {
+    return false;
   }
-  return "> ".repeat(quoteRecords.length);
+  return dispatchContainerExit({ state, dispatch: view.dispatch }, line);
 }
 
 function dispatchContinuationLineEnter(
@@ -443,14 +438,18 @@ function dispatchContinuationLineEnter(
       selection: EditorSelection.cursor(range.from + insert.length),
       scrollIntoView: true,
       userEvent: "input.insertLine",
+      effects: setContainerContinuationMarkerEffect.of(true),
       annotations: [authorizeWysiwygProtectedChange.of(true), isolateHistory.of("full")],
     }),
   );
   return true;
 }
 
-/** 普通 Enter 在非首行列表/任务/引用续行上的确定性拆行（不删除任何正文）。 */
+/** 普通 Enter 在非首行列表/任务/引用续行上的确定性拆行与同级续项（不删除任何正文）。 */
 export function handleContinuationLineEnter(view: EditorView): boolean {
+  if (!isWysiwygStructuredEnterContext(view)) {
+    return false;
+  }
   const { state } = view;
   if (state.selection.ranges.length !== 1) {
     return false;
@@ -465,6 +464,10 @@ export function handleContinuationLineEnter(view: EditorView): boolean {
   if (records.some((record) => NON_CONTINUATION_BLOCK_RECORD_KINDS.has(record.kind))) {
     return false;
   }
+  // 仅缩进空白的续行（如 `"  "`）：按空列表项退出逻辑清掉空白行并离开列表。
+  if (isIndentationOnlyLine(line)) {
+    return handleEmptyListContinuationEnter(view, line);
+  }
   // 真实空标记行（引用前缀后无正文，例如退出列表后留下的 `> `）必须走既有
   // 容器退出路径，不能被当作非首行续行补前缀。
   const explicitQuote = parseQuoteLinePrefix(line.text);
@@ -474,20 +477,35 @@ export function handleContinuationLineEnter(view: EditorView): boolean {
   const quoteRecords = records.filter((record) => record.kind === "quote");
   const owner = innermostListContinuationOwner(state, line, records);
   if (owner) {
+    // 列表内嵌引用（含列表首行直接嵌引用）：按完整容器前缀链续写内层引用。
+    const hasInnerQuote = quoteRecords.some(
+      (record) => record.fullRange.from > owner.record.fullRange.from,
+    );
+    if (hasInnerQuote) {
+      return dispatchContinuationLineEnter(view, range, continuationPrefixAt(state, line.to));
+    }
+    // 列表首行显式 marker（无内嵌引用）仍交由首行列表项兜底/既有命令处理。
     if (owner.markerLine.from === line.from) {
       return false;
     }
-    return dispatchContinuationLineEnter(
-      view,
-      range,
-      listContinuationPrefix(state, owner, quoteRecords),
-    );
+    // 非空续行行末：开启同级新列表项（不把新行写成会被 CommonMark 并回上项的空格缩进）。
+    if (range.empty && /^[ \t]*$/u.test(state.sliceDoc(range.to, line.to))) {
+      return dispatchContinuationLineEnter(view, range, listSiblingItemPrefix(state, owner));
+    }
+    // 行中/选区拆行：仍留在当前列表项内补完整容器续行前缀。
+    return dispatchContinuationLineEnter(view, range, continuationPrefixAt(state, line.to));
   }
-  const quotePrefix = quoteContinuationPrefix(state, line, quoteRecords);
-  if (quotePrefix === null) {
+  if (quoteRecords.length === 0) {
     return false;
   }
-  return dispatchContinuationLineEnter(view, range, quotePrefix);
+  // 首行显式引用交给既有 quote handler；仅接管非首行/懒续行引用。
+  const isQuoteContinuation = quoteRecords.some(
+    (record) => doc.lineAt(record.fullRange.from).from < line.from,
+  );
+  if (!isQuoteContinuation) {
+    return false;
+  }
+  return dispatchContinuationLineEnter(view, range, continuationPrefixAt(state, line.to));
 }
 
 /**
@@ -496,9 +514,19 @@ export function handleContinuationLineEnter(view: EditorView): boolean {
  * - 非空引用行行末：自动续行（插入 \n> ）。
  */
 export function handleBlockquoteEnter(view: EditorView): boolean {
+  if (!isWysiwygStructuredEnterContext(view)) {
+    return false;
+  }
   const { state, dispatch } = view;
   const { head } = state.selection.main;
   const line = state.doc.lineAt(head);
+  const records = recordsOnLine(state, line);
+  if (records.some((record) => NON_CONTINUATION_BLOCK_RECORD_KINDS.has(record.kind))) {
+    return false;
+  }
+  if (!records.some((record) => record.kind === "quote")) {
+    return false;
+  }
   const quote = parseQuoteLinePrefix(line.text);
   if (!quote) {
     return false;
@@ -642,27 +670,7 @@ export function insertListContinuationFallback(view: EditorView): boolean {
   }
 
   const indentation = state.sliceDoc(lineFrom, marker.from);
-  let markerText = state.sliceDoc(marker.from, marker.to);
-  // marker 后的分隔空白(如 "- " 的空格;ListMark 范围不含分隔符)
-  const afterMarker = state.sliceDoc(marker.to, line.to);
-  const separator = /^[ \t]*/.exec(afterMarker)?.[0] ?? "";
-  markerText += separator;
-  if (record.kind === "list-item-ordered") {
-    // 有序列表:序号递增(只替换数字部分,保留 marker 后的空格)
-    markerText = markerText.replace(
-      /^(\d+)([.)])/,
-      (_match, number: string, suffix: string) => `${Number(number) + 1}${suffix}`,
-    );
-  }
-  // 任务项:续行补 checkbox,保持任务列表语义
-  if (taskMarker) {
-    // 新任务行默认未勾选(不沿用原行的勾选状态)
-    const taskText = state.sliceDoc(taskMarker.from, taskMarker.to);
-    markerText += taskText.replace(/\[[ xX]\]/, "[ ]");
-    // checkbox 后的分隔空格
-    const afterTask = state.sliceDoc(taskMarker.to, line.to);
-    markerText += /^[ \t]*/.exec(afterTask)?.[0] ?? "";
-  }
+  const markerText = nextListContinuationMarker(state, record, marker, line);
   // 严格在真实光标处插入续行前缀，后续内容保留在新行前缀之后。
   const insertAt = head;
   const insert = `\n${indentation}${markerText}`;

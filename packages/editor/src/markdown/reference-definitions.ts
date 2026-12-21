@@ -46,16 +46,45 @@ export interface ReferenceDefinitionState {
   readonly signature: string;
 }
 
+/** CommonMark 标签归一化只折叠 ASCII 空白（`\s` 会误折 NBSP / 全角空格）。 */
+const ASCII_WHITESPACE_RUN = /[ \t\r\n]+/gu;
+const ASCII_WHITESPACE_EDGE = /^[ \t\r\n]+|[ \t\r\n]+$/gu;
+
+/** 仅剥离成对的外层 `[...]` 一次；已去掉外层括号的内容不得再二次剥离。 */
+function stripOuterBrackets(raw: string): string {
+  return raw.length >= 2 && raw.startsWith("[") && raw.endsWith("]") ? raw.slice(1, -1) : raw;
+}
+
+/**
+ * Unicode full case folding（按码点逐字符执行，避免上下文相关的 final sigma 残留）：
+ * `toLowerCase().toUpperCase().toLowerCase()` 会展开 `ẞ`/`ß` → `ss`、`ﬀ`/`ﬁ`/`ﬃ` → `ff`/`fi`/`ffi`，
+ * 且让 `İ` 与 `i\u0307` 等价；点号无点 `ı` 在默认 full case folding 中不映射到 `i`，显式保留。
+ */
+function foldReferenceLabelCase(value: string): string {
+  let folded = "";
+  for (const character of value) {
+    if (character === "\u0131") {
+      folded += character;
+      continue;
+    }
+    folded += character.toLowerCase().toUpperCase().toLowerCase();
+  }
+  return folded;
+}
+
+/** 对已剥离外层方括号的标签内容做空白折叠（仅 ASCII 空白）与大小写归一化。 */
+function normalizeReferenceLabelContent(raw: string): string {
+  const collapsed = raw.replace(ASCII_WHITESPACE_EDGE, "").replace(ASCII_WHITESPACE_RUN, " ");
+  return foldReferenceLabelCase(collapsed);
+}
+
 /**
  * 归一化引用标签（对齐 CommonMark label 匹配规则）：
- * 去外层方括号、折叠内部连续空白为单个空格、去首尾空白、大小写不敏感。
+ * 剥离外层方括号一次、折叠内部连续 ASCII 空白为单个空格、去除首尾 ASCII 空白、
+ * 按 Unicode full case folding 做大小写不敏感匹配。
  */
 export function normalizeReferenceLabel(raw: string): string {
-  return raw
-    .replace(/^\[|\]$/gu, "")
-    .trim()
-    .replace(/\s+/gu, " ")
-    .toLowerCase();
+  return normalizeReferenceLabelContent(stripOuterBrackets(raw));
 }
 
 /**
@@ -306,7 +335,8 @@ export function readShortcutReferenceLabel(
   if (marks !== 2 || !open || !close) {
     return null;
   }
-  const label = normalizeReferenceLabel(source.slice(open.to, close.from));
+  // 切片已经位于外层 `[` `]` 之间，不能再二次剥离末尾转义的 `]`。
+  const label = normalizeReferenceLabelContent(source.slice(open.to, close.from));
   return label || null;
 }
 
@@ -322,7 +352,9 @@ export function referenceUseLabel(
 ): string | null {
   const labelSegment = record.segments.find((segment) => segment.role === "label");
   if (labelSegment) {
-    const normalized = normalizeReferenceLabel(doc.sliceString(labelSegment.from, labelSegment.to));
+    // `LinkLabel` segment 文本自带外层括号，只在这里剥离一次。
+    const rawLabel = stripOuterBrackets(doc.sliceString(labelSegment.from, labelSegment.to));
+    const normalized = normalizeReferenceLabelContent(rawLabel);
     if (normalized) {
       return normalized;
     }
@@ -331,6 +363,7 @@ export function referenceUseLabel(
   if (!content) {
     return null;
   }
-  const normalized = normalizeReferenceLabel(doc.sliceString(content.from, content.to));
+  // `contentRange` 已位于链接外层括号内部，直接归一化内容（含末尾转义 `]`）。
+  const normalized = normalizeReferenceLabelContent(doc.sliceString(content.from, content.to));
   return normalized || null;
 }
