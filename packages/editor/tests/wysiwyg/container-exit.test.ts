@@ -17,9 +17,9 @@ import { wysiwygChangeProtection } from "../../src/wysiwyg/state/change-protecti
 import { authorizeWysiwygProtectedChange } from "../../src/wysiwyg/state/change-authorization.ts";
 import {
   deleteMarkdownMarkupBackward,
-  handleBlockquoteEnter,
   insertListContinuationFallback,
 } from "../../src/wysiwyg/editing/markdown-commands.ts";
+import { handleBlockquoteEnter } from "../../src/wysiwyg/editing/blockquote-enter.ts";
 import {
   configureWysiwygProjectionFeatures,
   wysiwygProjectionField,
@@ -113,9 +113,9 @@ function typeText(state: EditorState, text: string): EditorState {
 describe("嵌套引用逐层退出与空引用行分隔", () => {
   it("非空嵌套引用续行保留完整前缀", () => {
     const afterEnter = pressQuoteEnter(createState("> > 甲", EditorSelection.cursor(5)));
-    expect(afterEnter.doc.toString()).toBe("> > 甲\n> > ");
-    expect(afterEnter.selection.main.head).toBe(10);
-    expect(typeText(afterEnter, "乙").doc.toString()).toBe("> > 甲\n> > 乙");
+    expect(afterEnter.doc.toString()).toBe("> > 甲\n> >\n> > ");
+    expect(afterEnter.selection.main.head).toBe(14);
+    expect(typeText(afterEnter, "乙").doc.toString()).toBe("> > 甲\n> >\n> > 乙");
   });
 
   it("空嵌套引用行退出一层仍留在外层引用，用空引用行隔开 lazy continuation", () => {

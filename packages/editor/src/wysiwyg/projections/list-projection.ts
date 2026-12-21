@@ -1,6 +1,7 @@
-import type { EditorState, Range } from "@codemirror/state";
+import type { EditorState, Line, Range } from "@codemirror/state";
 import { Decoration, WidgetType, type EditorView } from "@codemirror/view";
 import { getWysiwygDiagnostics, type WysiwygDiagnostics } from "../../diagnostics.ts";
+import { markdownRangeIndexField } from "../../markdown/range-index.ts";
 import type { MarkdownRangeRecord, SourceRange } from "@md-editor/plugin-sdk/syntax";
 import { toggleTaskMarkerAt } from "../editing/task-toggle.ts";
 import { CalloutHeaderWidget } from "../widgets/callout-widget.ts";
@@ -334,6 +335,27 @@ function isBlockRecord(record: MarkdownRangeRecord): record is BlockRecord {
   return ["quote", "list-item-unordered", "list-item-ordered", "task"].includes(record.kind);
 }
 
+export interface QuoteLinePrefix {
+  readonly prefix: string;
+  readonly segments: readonly string[];
+  readonly depth: number;
+  readonly content: string;
+}
+
+/** 解析行首连续引用标记（`> `、`> > ` 等），得到完整前缀、嵌套层数与正文内容。 */
+export function parseQuoteLinePrefix(text: string): QuoteLinePrefix | null {
+  const match = /^((?:[ \t]*> ?)+)/u.exec(text);
+  if (!match) {
+    return null;
+  }
+  const prefix = match[1];
+  const segments = prefix.match(/[ \t]*> ?/gu) ?? [];
+  if (segments.length === 0) {
+    return null;
+  }
+  return { prefix, segments, depth: segments.length, content: text.slice(prefix.length) };
+}
+
 /**
  * 块级 marker 是否允许投影。
  *
@@ -344,7 +366,7 @@ function isBlockRecord(record: MarkdownRangeRecord): record is BlockRecord {
  * 多行引用中 `>` 后只剩空白的纯空分隔行是唯一例外：它没有尾随空格，但为了不把
  * `> 第一段\n>\n> 第二段` 的空行暴露成源码，仍正常隐藏并挂引用行装饰。
  */
-function isProjectedBlockMarker(
+export function isProjectedBlockMarker(
   record: MarkdownRangeRecord,
   marker: SourceRange,
   state: EditorState,
@@ -391,6 +413,68 @@ function isQuoteEmptySeparatorMarker(
   }
   const remainder = state.sliceDoc(marker.to, doc.lineAt(marker.to).to);
   return /^[\t ]*$/u.test(remainder);
+}
+
+/**
+ * 该行若属于通过投影的引用行，返回解析后的引用前缀信息；否则返回 null。
+ */
+function projectedQuoteLineOn(state: EditorState, line: Line): QuoteLinePrefix | null {
+  const index = state.field(markdownRangeIndexField, false);
+  if (!index) {
+    return null;
+  }
+  const parsed = parseQuoteLinePrefix(line.text);
+  if (!parsed) {
+    return null;
+  }
+  for (const record of index.overlapping(line.from, line.to)) {
+    if (
+      record.kind !== "quote" ||
+      record.parserCoverage !== "complete" ||
+      record.renderPolicy !== "marker-hidden" ||
+      record.alert
+    ) {
+      continue;
+    }
+    const markersOnLine = record.markerRanges.filter(
+      (marker) => state.doc.lineAt(marker.from).from === line.from,
+    );
+    if (markersOnLine.some((marker) => isProjectedBlockMarker(record, marker, state))) {
+      return parsed;
+    }
+  }
+  return null;
+}
+
+/**
+ * 多行引用块内夹在引用正文（或刚生成的新段空 `> ` 行）之间的纯空引用分隔行行号。
+ *
+ * 例如 `> 第一段\n>\n> 第二段` 的第 2 行 `>`：上方是引用正文、下方是同块引用行；
+ * 段落分隔投影会对其压 0.5 倍行高并加入 atomic ranges，使引用内段落间距达到 1.5x
+ * 且垂直方向键自动跨过（不会停靠在被隐藏的 `>` 分隔行上）。
+ */
+export function findQuoteParagraphSeparatorLines(state: EditorState): readonly number[] {
+  const doc = state.doc;
+  if (doc.lines < 3) {
+    return [];
+  }
+  const separators: number[] = [];
+  for (let lineNumber = 2; lineNumber < doc.lines; lineNumber += 1) {
+    const line = doc.line(lineNumber);
+    const current = projectedQuoteLineOn(state, line);
+    if (!current || current.content.trim().length > 0) {
+      continue;
+    }
+    const previous = projectedQuoteLineOn(state, doc.line(lineNumber - 1));
+    if (!previous || previous.content.trim().length === 0) {
+      continue;
+    }
+    if (!projectedQuoteLineOn(state, doc.line(lineNumber + 1))) {
+      continue;
+    }
+    separators.push(lineNumber);
+  }
+  return separators;
 }
 
 function isCheckedTaskMarker(marker: string): boolean {

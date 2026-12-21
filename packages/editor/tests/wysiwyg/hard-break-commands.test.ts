@@ -30,7 +30,7 @@ import {
 } from "../../src/wysiwyg/projections/line-break-projection.ts";
 import { hardBreakProtectionExtension } from "../../src/wysiwyg/editing/hard-break-protection.ts";
 import { recentTypedMarkerField } from "../../src/wysiwyg/editing/hard-break-typed-marker.ts";
-import { handleBlockquoteEnter } from "../../src/wysiwyg/editing/markdown-commands.ts";
+import { handleBlockquoteEnter } from "../../src/wysiwyg/editing/blockquote-enter.ts";
 import {
   proseSplitStateField,
   setProseSplitStateEffect,
@@ -565,8 +565,8 @@ describe("hard break editing semantics", () => {
     // 引用里旧文档本来就有的路径反斜杠：续行时按已验收口径补一个 ASCII 保护空格，
     // cmark 实测为「字面反斜杠 + 软换行」，原文与撤销都精确还原。
     for (const [doc, expected] of [
-      ["> C:\\notes\\", "> C:\\notes\\ \n> "],
-      ["> > C:\\notes\\", "> > C:\\notes\\ \n> > "],
+      ["> C:\\notes\\", "> C:\\notes\\ \n>\n> "],
+      ["> > C:\\notes\\", "> > C:\\notes\\ \n> >\n> > "],
     ] as const) {
       const harness = createHarness(createState(doc, EditorSelection.cursor(doc.length)));
       expect(handleBlockquoteEnter(harness.view)).toBe(true);

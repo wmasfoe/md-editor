@@ -39,6 +39,8 @@ import {
   freshProseParagraphStarts,
   proseSplitStateField,
 } from "../editing/prose-split.ts";
+import { findQuoteParagraphSeparatorLines, isProjectedBlockMarker } from "./list-projection.ts";
+import type { MarkdownRangeRecord } from "@md-editor/plugin-sdk/syntax";
 
 /** 分隔空行行装饰 class；具体高度由编辑器样式表按主题行高 × 0.5 渲染。 */
 export const PARAGRAPH_SEPARATOR_CLASS = "cm-md-prose-paragraph-separator";
@@ -72,6 +74,37 @@ export function isBlankDocumentLine(line: Line): boolean {
   return /^[ \t]*$/u.test(line.text);
 }
 
+/**
+ * 需要空格/Tab 门控才生效的块级 record kind。
+ * 裸 `-` / `1.` / `>` / `#` 会被 CommonMark 解析为空容器/空标题，但视觉与编辑
+ * 都必须按普通正文处理；只有实际投影到该行时才视为特殊块。
+ */
+const WHITESPACE_GATED_RECORD_KINDS: ReadonlySet<string> = new Set([
+  "quote",
+  "list-item-unordered",
+  "list-item-ordered",
+  "heading-atx",
+]);
+
+/** record 在该行上是否通过空白门控投影（该行无 marker 的懒续行沿用所属 marker）。 */
+function recordProjectedOnLine(
+  state: EditorState,
+  record: MarkdownRangeRecord,
+  line: Line,
+): boolean {
+  if (!WHITESPACE_GATED_RECORD_KINDS.has(record.kind)) {
+    return true;
+  }
+  const markersOnLine = record.markerRanges.filter(
+    (marker) => state.doc.lineAt(marker.from).from === line.from,
+  );
+  const candidates = markersOnLine.length > 0 ? markersOnLine : record.markerRanges;
+  if (candidates.length === 0) {
+    return true;
+  }
+  return candidates.some((marker) => isProjectedBlockMarker(record, marker, state));
+}
+
 /** 行是否落在特殊块（非正文段落上下文）内。 */
 export function lineInsideSpecialBlock(state: EditorState, line: Line): boolean {
   const index = state.field(markdownRangeIndexField, false);
@@ -79,6 +112,12 @@ export function lineInsideSpecialBlock(state: EditorState, line: Line): boolean 
     return false;
   }
   for (const record of index.overlapping(line.from, line.to)) {
+    if (WHITESPACE_GATED_RECORD_KINDS.has(record.kind)) {
+      if (!recordProjectedOnLine(state, record, line)) {
+        continue;
+      }
+      return true;
+    }
     if (record.interactionPolicy === "structured-block") {
       return true;
     }
@@ -308,13 +347,14 @@ export function findStructuralParagraphSeparators(state: EditorState): readonly 
     }
     lineNumber = blankEnd + 1;
   }
-  const containerSeparators = collectContainerExitSeparatorLines(state);
-  if (containerSeparators.length === 0) {
+  const extras = [
+    ...collectContainerExitSeparatorLines(state),
+    ...findQuoteParagraphSeparatorLines(state),
+  ];
+  if (extras.length === 0) {
     return separators;
   }
-  return [...new Set([...separators, ...containerSeparators])].toSorted(
-    (left, right) => left - right,
-  );
+  return [...new Set([...separators, ...extras])].toSorted((left, right) => left - right);
 }
 
 interface ParagraphSeparationState {

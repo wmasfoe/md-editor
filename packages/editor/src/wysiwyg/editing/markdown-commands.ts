@@ -5,11 +5,9 @@ import { indentUnit } from "@codemirror/language";
 import {
   EditorSelection,
   Prec,
-  type ChangeSpec,
   type EditorState,
   type Line,
   type StateCommand,
-  type Transaction,
 } from "@codemirror/state";
 import { keymap, type Command, type EditorView } from "@codemirror/view";
 import { markdownRangeIndexField } from "../../markdown/range-index.ts";
@@ -28,7 +26,6 @@ import {
   selectAtomBackward,
   selectAtomForward,
 } from "../blocks/atom-selection.ts";
-import { wysiwygProjectionField } from "../state/projection-field.ts";
 import { deleteProjectedBlockMarkerBackward } from "./block-marker-backspace.ts";
 import { toggleSelectedTasks as toggleSelectedTasksBase } from "./task-toggle.ts";
 import { enterSelectedTableCell } from "../widgets/table/index.ts";
@@ -39,19 +36,25 @@ import {
   restoreProseSplitBackward,
 } from "./paragraph-commands.ts";
 import {
+  canRunStructuredCommand,
   containerContinuationMarkerField,
+  dispatchContainerExit,
   innermostListContinuationOwner,
+  isWysiwygStructuredEnterContext,
   LIST_CONTINUATION_RECORD_KINDS,
   listSiblingItemPrefix,
+  NON_CONTINUATION_BLOCK_RECORD_KINDS,
   nextListContinuationMarker,
-  planContainerExit,
   recordsOnLine,
   restoreContainerExitBackward,
   setContainerContinuationMarkerEffect,
-  setContainerExitRestoreEffect,
 } from "./container-exit.ts";
-import * as typedMarker from "./hard-break-typed-marker.ts";
-import { setContainerExitParagraphContextEffect } from "./prose-split.ts";
+import {
+  deleteQuoteParagraphSeparatorBackward,
+  handleBlockquoteEnter,
+  isBlockquoteCandidate,
+} from "./blockquote-enter.ts";
+import { isProjectedBlockMarker, parseQuoteLinePrefix } from "../projections/list-projection.ts";
 
 export { toggleTaskMarkerAt } from "./task-toggle.ts";
 
@@ -164,20 +167,6 @@ function viewCommand(command: StateCommand): Command {
   };
 }
 
-function canRunStructuredCommand(state: EditorState): boolean {
-  const projection = state.field(wysiwygProjectionField, false);
-  return !projection || projection.compositionGuardRanges.length === 0;
-}
-
-/** Enter 容器续行统一守卫：仅 WYSIWYG、非 IME 组合、无 composition guard。 */
-function isWysiwygStructuredEnterContext(view: EditorView): boolean {
-  return (
-    !view.composing &&
-    (view.state.field(editorModeField, false) ?? "wysiwyg") === "wysiwyg" &&
-    canRunStructuredCommand(view.state)
-  );
-}
-
 interface ListLineTarget {
   readonly record: MarkdownRangeRecord;
   readonly marker: SourceRange;
@@ -263,6 +252,7 @@ export const deleteMarkdownMarkupBackward: StateCommand = guarded(
   (target) =>
     restoreProseSplitBackward(target) ||
     restoreContainerExitBackward(target) ||
+    deleteQuoteParagraphSeparatorBackward(target) ||
     deleteSelectedAtomBackward(target) ||
     deleteProseParagraphSeparatorBackward(target) ||
     deleteListMarkupBackward(target),
@@ -301,90 +291,6 @@ function isListContinuationCandidate(view: EditorView): boolean {
   return selectedListTargetOnLine(view.state, line.from, line.to) !== null;
 }
 
-interface QuoteLinePrefix {
-  readonly prefix: string;
-  readonly segments: readonly string[];
-  readonly depth: number;
-  readonly content: string;
-}
-
-/** 解析行首连续引用标记（`> `、`> > ` 等），得到完整前缀与嵌套层数。 */
-function parseQuoteLinePrefix(text: string): QuoteLinePrefix | null {
-  const match = /^((?:[ \t]*> ?)+)/u.exec(text);
-  if (!match) {
-    return null;
-  }
-  const prefix = match[1];
-  const segments = prefix.match(/[ \t]*> ?/gu) ?? [];
-  if (segments.length === 0) {
-    return null;
-  }
-  return { prefix, segments, depth: segments.length, content: text.slice(prefix.length) };
-}
-
-/**
- * 判断光标是否处于引用行末 Enter 场景（该行光标之后只剩空白）。
- */
-function isBlockquoteCandidate(view: EditorView): boolean {
-  if (!isWysiwygStructuredEnterContext(view)) {
-    return false;
-  }
-  const { state } = view;
-  const { head, empty } = state.selection.main;
-  if (!empty) {
-    return false;
-  }
-  const line = state.doc.lineAt(head);
-  if (!/^\s*$/.test(state.sliceDoc(head, line.to))) {
-    return false;
-  }
-  if (parseQuoteLinePrefix(line.text) === null) {
-    return false;
-  }
-  const records = recordsOnLine(state, line);
-  if (records.some((record) => NON_CONTINUATION_BLOCK_RECORD_KINDS.has(record.kind))) {
-    return false;
-  }
-  return records.some((record) => record.kind === "quote");
-}
-
-/** 把当前空容器行退出为正文新段；返回 true 表示已派发事务。 */
-function dispatchContainerExit(
-  target: { readonly state: EditorState; dispatch: (transaction: Transaction) => void },
-  line: Line,
-  options: { readonly absorbPrecedingEmptyQuoteLines?: boolean } = {},
-): boolean {
-  const { state, dispatch } = target;
-  const collapseContinuationLine = state.field(containerContinuationMarkerField, false) === true;
-  const plan = planContainerExit(state, line, { collapseContinuationLine, ...options });
-  if (!plan) {
-    // 首行空容器行上方没有可分隔的容器内容：退回清空当前行的原路径。
-    dispatch(
-      state.update({
-        changes: { from: line.from, to: line.to, insert: "" },
-        selection: EditorSelection.cursor(line.from),
-        annotations: authorizeWysiwygProtectedChange.of(true),
-        userEvent: "delete.dedent",
-      }),
-    );
-    return true;
-  }
-  dispatch(
-    state.update({
-      changes: plan.specs as ChangeSpec[],
-      selection: plan.selection,
-      scrollIntoView: true,
-      effects: [
-        setContainerExitRestoreEffect.of(plan.restore),
-        setContainerExitParagraphContextEffect.of(plan.paragraphContext),
-      ],
-      annotations: [authorizeWysiwygProtectedChange.of(true), isolateHistory.of("full")],
-      userEvent: "delete.dedent",
-    }),
-  );
-  return true;
-}
-
 /**
  * 非首行列表/任务/引用续行的确定性 Enter 处理。
  *
@@ -400,15 +306,6 @@ function dispatchContainerExit(
  * 纯 lazy 引用续行（当前行没有显式 `> ` 前缀）由所属引用层数补全每层 `> `；
  * 首行显式引用与真实空标记行的续项/退出仍交由既有 handleBlockquoteEnter 处理。
  */
-const NON_CONTINUATION_BLOCK_RECORD_KINDS: ReadonlySet<string> = new Set([
-  "frontmatter",
-  "deferred-code",
-  "deferred-table",
-  "table",
-  "html",
-  "mdx-jsx",
-]);
-
 function isIndentationOnlyLine(line: Line): boolean {
   return line.text.length > 0 && /^[ \t]+$/u.test(line.text);
 }
@@ -514,83 +411,6 @@ export function handleContinuationLineEnter(view: EditorView): boolean {
     return false;
   }
   return dispatchContinuationLineEnter(view, range, continuationPrefixAt(state, line.to));
-}
-
-/**
- * 引用行 Enter 处理：
- * - 空引用行（仅有 > 前缀，无正文）：清除引用标记，退出引用块回到普通空行；
- * - 非空引用行行末：自动续行（插入 \n> ）。
- */
-export function handleBlockquoteEnter(view: EditorView): boolean {
-  if (!isWysiwygStructuredEnterContext(view)) {
-    return false;
-  }
-  const { state, dispatch } = view;
-  const { head } = state.selection.main;
-  const line = state.doc.lineAt(head);
-  const records = recordsOnLine(state, line);
-  if (records.some((record) => NON_CONTINUATION_BLOCK_RECORD_KINDS.has(record.kind))) {
-    return false;
-  }
-  if (!records.some((record) => record.kind === "quote")) {
-    return false;
-  }
-  const quote = parseQuoteLinePrefix(line.text);
-  if (!quote) {
-    return false;
-  }
-  const content = quote.content.trim();
-
-  if (content.length === 0) {
-    if (quote.depth >= 2) {
-      // 嵌套引用退出一层：仍留在外层引用内。先用空引用行（`>`）隔开内层内容与
-      // 外层新段，避免 lazy continuation 把新段吸回内层引用；光标落在外层新段行前缀后。
-      const outerSegments = quote.segments.slice(0, -1);
-      const outerRaw = outerSegments.join("");
-      const nextLinePrefix = outerRaw.endsWith(" ") ? outerRaw : `${outerRaw} `;
-      const separatorLine = outerRaw.replace(/[ \t]+$/u, "");
-      const replacement = `${separatorLine}\n${nextLinePrefix}`;
-      const preserveContinuationMarker =
-        state.field(containerContinuationMarkerField, false) === true;
-      dispatch(
-        state.update({
-          changes: { from: line.from, to: line.to, insert: replacement },
-          selection: EditorSelection.cursor(line.from + replacement.length),
-          ...(preserveContinuationMarker
-            ? { effects: setContainerContinuationMarkerEffect.of(true) }
-            : {}),
-          annotations: [authorizeWysiwygProtectedChange.of(true), isolateHistory.of("full")],
-          userEvent: "input.insertLine",
-        }),
-      );
-      return true;
-    }
-    // 顶层空引用行：退出引用块到正文新段（保留后文 / 已有空行 / 文末换行），
-    // 并吸收紧邻上方的空引用行（嵌套退出一层留下的分隔行）。
-    return dispatchContainerExit({ state, dispatch }, line, {
-      absorbPrecedingEmptyQuoteLines: true,
-    });
-  }
-
-  // 非空引用行：按完整引用前缀续行，并严格在真实光标处拆开。
-  //
-  // 若光标前是**旧文档里本来就有的**奇数个反斜杠（字面内容，不是刚手打），
-  // 直接插入 `\n<前缀>` 会让它在 cmark 里变成真正的硬换行、把原字符吞掉。
-  // 这里按已验收的口径补一个 ASCII 保护空格：`反斜杠 + 空格 + LF + 前缀`，
-  // cmark 实测为「字面反斜杠 + 软换行」，原文与撤销都精确还原。
-  const quoteGuard = typedMarker.quoteContinuationGuard(state, head);
-  const insert = quoteGuard + `\n${quote.prefix}`;
-  const insertAt = head;
-  dispatch(
-    state.update({
-      changes: { from: insertAt, insert },
-      selection: EditorSelection.cursor(insertAt + insert.length),
-      effects: setContainerContinuationMarkerEffect.of(true),
-      annotations: [authorizeWysiwygProtectedChange.of(true), isolateHistory.of("full")],
-      userEvent: "input.insertLine",
-    }),
-  );
-  return true;
 }
 
 /**
@@ -761,7 +581,10 @@ function selectedListTargetOnLine(
   const marker = record?.markerRanges.find(
     (candidate) => state.doc.lineAt(candidate.from).from === lineFrom,
   );
-  return record && marker ? { record, marker, lineFrom } : null;
+  if (!record || !marker || !isProjectedBlockMarker(record, marker, state)) {
+    return null;
+  }
+  return { record, marker, lineFrom };
 }
 
 function removableListIndent(state: EditorState, target: ListLineTarget): SourceRange | null {

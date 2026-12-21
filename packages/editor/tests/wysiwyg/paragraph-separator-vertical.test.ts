@@ -521,3 +521,49 @@ describe("正文段落分隔垂直方向键跨段移动", () => {
     expect(chords).toContain("Shift-ArrowUp");
   });
 });
+
+describe("多行引用内空分隔行 `>` 的垂直跨行", () => {
+  const QUOTE_DOC = "> 第一段\n>\n> 第二段";
+
+  it("结构判定：只把引用内夹在正文之间的纯空 `>` 行作为分隔行", () => {
+    const state = createState(QUOTE_DOC);
+    const separator = state.doc.line(2);
+    expect([...new Set(state.field(paragraphSeparatorField).separatorStarts)]).toEqual([
+      separator.from,
+    ]);
+    // 刚生成的新段空 `> ` 行上方空分隔行同样计入；引用下方真正空行不计入。
+    const fresh = createState("> 第一段\n>\n> ");
+    expect([...new Set(fresh.field(paragraphSeparatorField).separatorStarts)]).toEqual([
+      fresh.doc.line(2).from,
+    ]);
+    const belowBoundary = createState("> 引用\n\n正文");
+    expect(belowBoundary.field(paragraphSeparatorField).separatorStarts).toEqual([]);
+  });
+
+  it("ArrowDown 从第一段跨过分隔行 `>` 落到第二段对应列；ArrowUp 返回上一段", () => {
+    const firstLineEnd = QUOTE_DOC.indexOf("第一段") + "第一段".length;
+    const state = createState(QUOTE_DOC, EditorSelection.cursor(firstLineEnd));
+    const harness = createFakeView(state);
+    expect(run(harness, true)).toBe(true);
+    const downHead = mainRange(harness).head;
+    expect(harness.state().doc.lineAt(downHead).number).toBe(3);
+    // 目标落在引用正文内容区内（不落在隐藏的 `> ` 前缀里）。
+    expect(downHead).toBeGreaterThanOrEqual(state.doc.line(3).from + 2);
+    expect(downHead).toBeLessThanOrEqual(state.doc.line(3).to);
+
+    expect(run(harness, false)).toBe(true);
+    const upHead = mainRange(harness).head;
+    expect(harness.state().doc.lineAt(upHead).number).toBe(1);
+    expect(upHead).toBe(firstLineEnd);
+  });
+
+  it("Shift 扩选跨过引用分隔行保留锚点与目标列", () => {
+    const firstLineEnd = QUOTE_DOC.indexOf("第一段") + "第一段".length;
+    const state = createState(QUOTE_DOC, EditorSelection.cursor(firstLineEnd));
+    const harness = createFakeView(state);
+    expect(run(harness, true, true)).toBe(true);
+    const range = mainRange(harness);
+    expect(range.anchor).toBe(firstLineEnd);
+    expect(harness.state().doc.lineAt(range.head).number).toBe(3);
+  });
+});

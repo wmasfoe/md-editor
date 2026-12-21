@@ -29,13 +29,20 @@ import {
   type StateCommand,
   StateEffect,
   StateField,
+  type Transaction,
 } from "@codemirror/state";
+import type { EditorView } from "@codemirror/view";
+import { editorModeField } from "../../mode.ts";
 import { authorizeWysiwygProtectedChange } from "../state/change-authorization.ts";
+import { wysiwygProjectionField } from "../state/projection-field.ts";
 import { markdownRangeIndexField } from "../../markdown/range-index.ts";
 import { continuationPrefixAt } from "../../markdown/line-break-container-prefix.ts";
 import type { MarkdownRangeRecord, SourceRange } from "@md-editor/plugin-sdk/syntax";
 import { isBlankDocumentLine } from "../projections/paragraph-separator-projection.ts";
-import type { ContainerExitParagraphContext } from "./prose-split.ts";
+import {
+  setContainerExitParagraphContextEffect,
+  type ContainerExitParagraphContext,
+} from "./prose-split.ts";
 
 export interface ContainerExitRestoreHint {
   /** 在退出后的文档坐标中撤销本次退出的变更（恢复退出前原文）。 */
@@ -269,10 +276,72 @@ export const restoreContainerExitBackward: StateCommand = ({ state, dispatch }) 
   return true;
 };
 
+/** 结构化 Enter / 命令的统一上下文守卫：非 IME 组合且无 composition guard。 */
+export function canRunStructuredCommand(state: EditorState): boolean {
+  const projection = state.field(wysiwygProjectionField, false);
+  return !projection || projection.compositionGuardRanges.length === 0;
+}
+
+/** Enter 容器续行统一守卫：仅 WYSIWYG、非 IME 组合、无 composition guard。 */
+export function isWysiwygStructuredEnterContext(view: EditorView): boolean {
+  return (
+    !view.composing &&
+    (view.state.field(editorModeField, false) ?? "wysiwyg") === "wysiwyg" &&
+    canRunStructuredCommand(view.state)
+  );
+}
+
+/** 把当前空容器行退出为正文新段；返回 true 表示已派发事务。 */
+export function dispatchContainerExit(
+  target: { readonly state: EditorState; dispatch: (transaction: Transaction) => void },
+  line: Line,
+  options: { readonly absorbPrecedingEmptyQuoteLines?: boolean } = {},
+): boolean {
+  const { state, dispatch } = target;
+  const collapseContinuationLine = state.field(containerContinuationMarkerField, false) === true;
+  const plan = planContainerExit(state, line, { collapseContinuationLine, ...options });
+  if (!plan) {
+    // 首行空容器行上方没有可分隔的容器内容：退回清空当前行的原路径。
+    dispatch(
+      state.update({
+        changes: { from: line.from, to: line.to, insert: "" },
+        selection: EditorSelection.cursor(line.from),
+        annotations: authorizeWysiwygProtectedChange.of(true),
+        userEvent: "delete.dedent",
+      }),
+    );
+    return true;
+  }
+  dispatch(
+    state.update({
+      changes: plan.specs as ChangeSpec[],
+      selection: plan.selection,
+      scrollIntoView: true,
+      effects: [
+        setContainerExitRestoreEffect.of(plan.restore),
+        setContainerExitParagraphContextEffect.of(plan.paragraphContext),
+      ],
+      annotations: [authorizeWysiwygProtectedChange.of(true), isolateHistory.of("full")],
+      userEvent: "delete.dedent",
+    }),
+  );
+  return true;
+}
+
 /** 列表项容器记录 kind（续行 marker 归属判定）。 */
 export const LIST_CONTINUATION_RECORD_KINDS: ReadonlySet<string> = new Set([
   "list-item-unordered",
   "list-item-ordered",
+]);
+
+/** 由其他专用投影接管、不能按续行/正文拆分的特殊块 record kind。 */
+export const NON_CONTINUATION_BLOCK_RECORD_KINDS: ReadonlySet<string> = new Set([
+  "frontmatter",
+  "deferred-code",
+  "deferred-table",
+  "table",
+  "html",
+  "mdx-jsx",
 ]);
 
 /** 当前行从属的列表项 owner（marker 可在更早物理行）。 */

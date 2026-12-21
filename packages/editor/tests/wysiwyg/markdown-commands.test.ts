@@ -19,7 +19,6 @@ import {
   continueMarkdownMarkup,
   createMarkdownStructuredCommandExtensions,
   deleteMarkdownMarkupBackward,
-  handleBlockquoteEnter,
   handleContinuationLineEnter,
   indentMarkdownList,
   insertListContinuationFallback,
@@ -27,6 +26,7 @@ import {
   toggleTaskMarkerAt,
   toggleSelectedTasks,
 } from "../../src/wysiwyg/editing/markdown-commands.ts";
+import { handleBlockquoteEnter } from "../../src/wysiwyg/editing/blockquote-enter.ts";
 import { enterSelectedTableCell } from "../../src/wysiwyg/widgets/table/index.ts";
 import { codeBlockLineNumbersField } from "../../src/wysiwyg/projections/code-block-projection.ts";
 import { lineBreakProjectionField } from "../../src/wysiwyg/projections/line-break-projection.ts";

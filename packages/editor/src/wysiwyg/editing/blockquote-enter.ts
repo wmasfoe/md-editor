@@ -1,0 +1,262 @@
+/**
+ * @file blockquote-enter.ts
+ * @description 引用块内的结构化 Enter / 退格语义：空行分段、嵌套退出与空引用分隔行合并。
+ *
+ * 口径（CommonMark 0.31.2 / Typora 对齐）：
+ * - 非空引用行按 Enter 产生「空引用分隔行 + 新引用段」：
+ *   顶层 `> 引用` → `> 引用\n>\n> `；嵌套按当前完整 `quote.prefix` 生成隔层空引用行
+ *   `quote.prefix.replace(/[ \\t]+$/u, "")`（如 `> > 引用` → `> > 引用\n> >\n> > `）。
+ *   直接续写单行 `> ` 只会得到同段软换行，导出时会被合并回一段。
+ * - 刚生成的空引用行再按 Enter 退出：顶层吸收紧邻上方的空引用分隔行得到干净的
+ *   `> 引用\n\n`；嵌套引用同样吸收刚生成的空内层分隔行后只退一层。
+ * - 刚生成的引用新段空行上按 Backspace：若上方紧邻同层纯空引用分隔行，一次合并回
+ *   上一段末尾（删掉分隔行与本行前缀），不把光标卡在中间的空 `>` 行上。
+ * - 未投影的裸 `>` / `>123` 不是引用容器：Enter 落到普通正文分段，不在此接管。
+ */
+
+import { isolateHistory } from "@codemirror/commands";
+import { EditorSelection, type Line, type StateCommand, type EditorState } from "@codemirror/state";
+import type { EditorView } from "@codemirror/view";
+import type { MarkdownRangeRecord } from "@md-editor/plugin-sdk/syntax";
+import { editorModeField } from "../../mode.ts";
+import {
+  isProjectedBlockMarker,
+  parseQuoteLinePrefix,
+  type QuoteLinePrefix,
+} from "../projections/list-projection.ts";
+import { authorizeWysiwygProtectedChange } from "../state/change-authorization.ts";
+import {
+  containerContinuationMarkerField,
+  dispatchContainerExit,
+  isWysiwygStructuredEnterContext,
+  NON_CONTINUATION_BLOCK_RECORD_KINDS,
+  recordsOnLine,
+  setContainerContinuationMarkerEffect,
+} from "./container-exit.ts";
+import { quoteContinuationGuard } from "./hard-break-typed-marker.ts";
+
+/** 当前物理行是否存在通过空白门控投影的引用 marker（`> ` / `>\\t` / 多行引用空分隔行 `>`）。 */
+function lineHasProjectedQuoteMarker(
+  state: EditorState,
+  line: Line,
+  records: readonly MarkdownRangeRecord[],
+): boolean {
+  return records.some(
+    (record) =>
+      record.kind === "quote" &&
+      record.markerRanges.some(
+        (marker) =>
+          state.doc.lineAt(marker.from).from === line.from &&
+          isProjectedBlockMarker(record, marker, state),
+      ),
+  );
+}
+
+/** 仅由引用标记与空白组成的空引用行（`>`、`> `、`> >` 等）。 */
+function isEmptyQuoteMarkerText(text: string): boolean {
+  const quote = parseQuoteLinePrefix(text);
+  return quote !== null && quote.content.trim().length === 0;
+}
+
+/** 向上吸收紧邻的纯空引用分隔行，返回最上方被吸收行的行首位置。 */
+function absorbEmptyQuoteMarkersStart(state: EditorState, line: Line): number {
+  let start = line.from;
+  let candidateNumber = line.number - 1;
+  while (candidateNumber >= 1) {
+    const candidate = state.doc.line(candidateNumber);
+    if (!isEmptyQuoteMarkerText(candidate.text)) {
+      break;
+    }
+    start = candidate.from;
+    candidateNumber -= 1;
+  }
+  return start;
+}
+
+/** 当前引用行是否已通过投影门控（非裸 `>` / `>123`）。 */
+function projectedQuoteOnLine(
+  state: EditorState,
+  line: Line,
+  records: readonly MarkdownRangeRecord[],
+): QuoteLinePrefix | null {
+  if (!lineHasProjectedQuoteMarker(state, line, records)) {
+    return null;
+  }
+  return parseQuoteLinePrefix(line.text);
+}
+
+/**
+ * 判断光标是否处于引用行末 Enter 场景（该行光标之后只剩空白）。
+ */
+export function isBlockquoteCandidate(view: EditorView): boolean {
+  if (!isWysiwygStructuredEnterContext(view)) {
+    return false;
+  }
+  const { state } = view;
+  const { head, empty } = state.selection.main;
+  if (!empty) {
+    return false;
+  }
+  const line = state.doc.lineAt(head);
+  if (parseQuoteLinePrefix(line.text) === null) {
+    return false;
+  }
+  const records = recordsOnLine(state, line);
+  if (records.some((record) => NON_CONTINUATION_BLOCK_RECORD_KINDS.has(record.kind))) {
+    return false;
+  }
+  const quote = projectedQuoteOnLine(state, line, records);
+  if (!quote) {
+    return false;
+  }
+  if (head < line.from + quote.prefix.length) {
+    return false;
+  }
+  // 空引用行仅在行尾（之后只剩空白）时由退出/续层路径接管；非空引用行行中拆行同样适用。
+  if (quote.content.trim().length === 0 && !/^\s*$/u.test(state.sliceDoc(head, line.to))) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * 引用行 Enter 处理：
+ * - 空引用行（仅有引用前缀，无正文）：
+ *   - 顶层：吸收紧邻上方空引用分隔行后退出为正文新段（`> 引用\n\n`）；
+ *   - 嵌套：吸收刚生成的空内层分隔行后只退一层（`> > 引用\n>\n> `）；
+ * - 非空引用行：插入空引用分隔行 + 新引用段前缀（`\n${separatorLine}\n${quote.prefix}`），
+ *   保留 `quoteContinuationGuard` 避免旧文档字面反斜杠被转成硬换行，并标记刚创建了空引用段。
+ */
+export function handleBlockquoteEnter(view: EditorView): boolean {
+  if (!isWysiwygStructuredEnterContext(view)) {
+    return false;
+  }
+  const { state, dispatch } = view;
+  const { head } = state.selection.main;
+  const line = state.doc.lineAt(head);
+  const records = recordsOnLine(state, line);
+  if (records.some((record) => NON_CONTINUATION_BLOCK_RECORD_KINDS.has(record.kind))) {
+    return false;
+  }
+  const quote = projectedQuoteOnLine(state, line, records);
+  if (!quote) {
+    return false;
+  }
+  const content = quote.content.trim();
+
+  if (content.length === 0) {
+    if (quote.depth >= 2) {
+      // 嵌套引用退出一层：仍留在外层引用内。先用空外层引用行（`>`）隔开内层内容与
+      // 外层新段，避免 lazy continuation 把新段吸回；同时吸收刚生成的空内层分隔行，
+      // 不堆叠多余空引用行。
+      const outerSegments = quote.segments.slice(0, -1);
+      const outerRaw = outerSegments.join("");
+      const nextLinePrefix = outerRaw.endsWith(" ") ? outerRaw : `${outerRaw} `;
+      const separatorLine = outerRaw.replace(/[ \t]+$/u, "");
+      const replacement = `${separatorLine}\n${nextLinePrefix}`;
+      const removeStart = absorbEmptyQuoteMarkersStart(state, line);
+      const preserveContinuationMarker =
+        state.field(containerContinuationMarkerField, false) === true;
+      dispatch(
+        state.update({
+          changes: { from: removeStart, to: line.to, insert: replacement },
+          selection: EditorSelection.cursor(removeStart + replacement.length),
+          ...(preserveContinuationMarker
+            ? { effects: setContainerContinuationMarkerEffect.of(true) }
+            : {}),
+          annotations: [authorizeWysiwygProtectedChange.of(true), isolateHistory.of("full")],
+          userEvent: "input.insertLine",
+        }),
+      );
+      return true;
+    }
+    // 顶层空引用行：退出引用块到正文新段（保留后文 / 已有空行 / 文末换行），
+    // 并吸收紧邻上方的空引用分隔行（新口径 Enter 刚生成的 `>` 行）。
+    return dispatchContainerExit({ state, dispatch }, line, {
+      absorbPrecedingEmptyQuoteLines: true,
+    });
+  }
+
+  // 非空引用行：插入「空引用分隔行 + 新引用段前缀」，并严格在真实光标处拆开。
+  //
+  // 若光标前是**旧文档里本来就有的**奇数个反斜杠（字面内容，不是刚手打），
+  // 直接插入 `\n<前缀>` 会让它在 cmark 里变成真正的硬换行、把原字符吞掉。
+  // 这里按已验收的口径补一个 ASCII 保护空格：`反斜杠 + 空格 + LF + 前缀`，
+  // cmark 实测为「字面反斜杠 + 软换行」，原文与撤销都精确还原。
+  const quoteGuard = quoteContinuationGuard(state, head);
+  const separatorLine = quote.prefix.replace(/[ \t]+$/u, "");
+  const insert = quoteGuard + `\n${separatorLine}\n${quote.prefix}`;
+  const insertAt = head;
+  dispatch(
+    state.update({
+      changes: { from: insertAt, insert },
+      selection: EditorSelection.cursor(insertAt + insert.length),
+      effects: setContainerContinuationMarkerEffect.of(true),
+      annotations: [authorizeWysiwygProtectedChange.of(true), isolateHistory.of("full")],
+      userEvent: "input.insertLine",
+    }),
+  );
+  return true;
+}
+
+/**
+ * 引用新段空行上按 Backspace：上方紧邻同层纯空引用分隔行时，一次合并回上一段末尾。
+ *
+ * 例：`> 引用\n>\n> |` → `> 引用|`；`> 引用\n>\n> |第二段` → `> 引用|第二段`。
+ * 仅当光标位于引用前缀之后的正文起点（含纯空新段行末）时接管，不影响正文内退格。
+ */
+export const deleteQuoteParagraphSeparatorBackward: StateCommand = ({ state, dispatch }) => {
+  if ((state.field(editorModeField, false) ?? "wysiwyg") !== "wysiwyg") {
+    return false;
+  }
+  const selection = state.selection;
+  if (selection.ranges.length !== 1) {
+    return false;
+  }
+  const range = selection.main;
+  if (!range.empty) {
+    return false;
+  }
+  const doc = state.doc;
+  const line = doc.lineAt(range.head);
+  const quote = parseQuoteLinePrefix(line.text);
+  if (!quote) {
+    return false;
+  }
+  const contentStart = line.from + quote.prefix.length;
+  if (range.head !== contentStart || line.number < 3) {
+    return false;
+  }
+  const previousLine = doc.line(line.number - 1);
+  const previousQuote = parseQuoteLinePrefix(previousLine.text);
+  if (
+    !previousQuote ||
+    previousQuote.content.trim().length > 0 ||
+    previousQuote.depth !== quote.depth
+  ) {
+    return false;
+  }
+  // 跨过连续空引用分隔行，找到上一层同深度的引用正文行。
+  let targetLineNumber = previousLine.number - 1;
+  while (targetLineNumber >= 1) {
+    const candidate = doc.line(targetLineNumber);
+    const candidateQuote = parseQuoteLinePrefix(candidate.text);
+    if (!candidateQuote || candidateQuote.depth !== quote.depth) {
+      break;
+    }
+    if (candidateQuote.content.trim().length > 0) {
+      dispatch(
+        state.update({
+          changes: { from: candidate.to, to: contentStart, insert: "" },
+          selection: EditorSelection.cursor(candidate.to),
+          scrollIntoView: true,
+          userEvent: "delete.backward",
+          annotations: [authorizeWysiwygProtectedChange.of(true), isolateHistory.of("full")],
+        }),
+      );
+      return true;
+    }
+    targetLineNumber -= 1;
+  }
+  return false;
+};
