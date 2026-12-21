@@ -622,6 +622,7 @@ export const ja: TranslationSchema = {
       popoverSubtitle: "この Mac 内でのみ認識し、録音は保存しません",
       titleBarActive: "音声入力中",
       openSettings: "設定を開く",
+      openSystemSettings: "システム設定を開く",
       languageLabel: "音声入力の言語",
       languageZh: "北京語",
       languageEn: "アメリカ英語",

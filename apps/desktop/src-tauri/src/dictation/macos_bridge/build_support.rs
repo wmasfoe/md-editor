@@ -45,6 +45,7 @@ pub(crate) fn macos_bridge_build_plan(
         // Weak-link Speech (macOS 10.15+) so the app deployment target stays 10.13.
         link_directives: &[
             "cargo:rustc-link-lib=framework=Foundation",
+            "cargo:rustc-link-lib=framework=AppKit",
             "cargo:rustc-link-lib=framework=AVFoundation",
             "cargo:rustc-link-arg=-weak_framework",
             "cargo:rustc-link-arg=Speech",

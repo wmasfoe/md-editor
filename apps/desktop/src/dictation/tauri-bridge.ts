@@ -34,5 +34,10 @@ export function createTauriDictationBridge(): DictationBridge {
       // command must never block or fail the dictation state machine.
       void invoke<void>("trigger_haptic_feedback", { pattern }).catch(() => {});
     },
+    openSystemSettings(target) {
+      // Fire-and-forget like haptics: opening System Settings must never block
+      // or fail the dictation state machine and only whitelisted targets cross IPC.
+      void invoke<void>("dictation_open_system_settings", { target }).catch(() => {});
+    },
   };
 }

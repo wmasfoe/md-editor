@@ -10,7 +10,8 @@
  * default bottom position would cover the insertion point.
  *
  * 唯一的例外是「权限/可用性」错误态：只有这一态把容器切成 `pointer-events-auto`
- * 并给出一个「打开设置」按钮，因为此时用户唯一能做的动作就是去设置里改权限。
+ * 并给出一个动作按钮（系统级权限/听写问题打开 macOS 系统设置，应用内授权/语言
+ * 问题打开 Inkpoint 编辑器设置），因为此时用户唯一能做的动作就是去设置里改。
  * 其余阶段（准备中、听写中、整理中、已取消、无语音、已写入）严格保持
  * `pointer-events-none`，绝不干扰编辑与点击。
  */
@@ -19,20 +20,26 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "@md-editor/i18n";
 import type { DictationController, DictationViewState } from "./controller.ts";
 import {
-  dictationErrorOpensSettings,
+  dictationErrorAction,
   previewAriaLiveCopy,
   previewHintCopy,
   previewStatusCopy,
 } from "./messages.ts";
+import type { DictationSystemSettingsTarget } from "./types.ts";
 
 export interface DictationPreviewProps {
   readonly controller: DictationController;
   readonly overlayRootSelector?: string;
   /**
-   * 跳转到「设置 → 编辑器 → 语音输入」。传入时权限类错误态会出现「打开设置」按钮；
-   * 未传（例如独立预览测试）则保持纯展示。
+   * 跳转到「设置 → 编辑器 → 语音输入」。传入时应用内授权/语言类错误态会出现
+   * 「打开设置」按钮；未传（例如独立预览测试）则保持纯展示。
    */
   readonly onOpenSettings?: () => void;
+  /**
+   * 打开 macOS 系统设置的对应面板。传入时系统级权限/听写错误态会出现
+   * 「打开系统设置」按钮；未传（例如独立预览测试）则保持纯展示。
+   */
+  readonly onOpenSystemSettings?: (target: DictationSystemSettingsTarget) => void;
 }
 
 /**
@@ -76,6 +83,7 @@ export function DictationPreview({
   controller,
   overlayRootSelector = "[data-dictation-overlay-root]",
   onOpenSettings,
+  onOpenSystemSettings,
 }: DictationPreviewProps) {
   const state = useSyncExternalStore(
     controller.subscribe,
@@ -148,11 +156,26 @@ export function DictationPreview({
   const hintText = visible ? previewHintCopy(visualPhase) : null;
   const liveText = previewAriaLiveCopy(state.phase, state.errorCode, hasSpeech);
   const showMeter = visualPhase === "listening" && state.phase === "listening";
-  // 权限/可用性错误是唯一「可点」的浮条：此时用户能做的只有去设置里改权限。
+  // 权限/可用性错误是唯一「可点」的浮条：系统级问题直达 macOS 系统设置，
+  // 应用内授权/语言问题跳 Inkpoint 编辑器设置卡片。
+  const errorAction = state.phase === "error" ? dictationErrorAction(state.errorCode) : null;
+  const systemSettingsTarget = errorAction?.kind === "systemSettings" ? errorAction.target : null;
   const settingsAction =
-    state.phase === "error" && dictationErrorOpensSettings(state.errorCode) && onOpenSettings
-      ? onOpenSettings
-      : null;
+    errorAction?.kind === "systemSettings" && onOpenSystemSettings
+      ? () => onOpenSystemSettings(errorAction.target)
+      : errorAction?.kind === "appSettings" && onOpenSettings
+        ? onOpenSettings
+        : null;
+  const actionKind =
+    errorAction?.kind === "systemSettings"
+      ? "system-settings"
+      : errorAction?.kind === "appSettings"
+        ? "app-settings"
+        : null;
+  const actionLabel =
+    errorAction?.kind === "systemSettings"
+      ? t("editor.dictation.openSystemSettings")
+      : t("editor.dictation.openSettings");
 
   // Follow the newest text: keep the two-line window scrolled to the bottom.
   useLayoutEffect(() => {
@@ -238,6 +261,8 @@ export function DictationPreview({
                 <button
                   type="button"
                   data-testid="dictation-open-settings"
+                  data-action-kind={actionKind ?? undefined}
+                  data-system-settings-target={systemSettingsTarget ?? undefined}
                   // 不抢编辑器选区：按下即阻止默认，浮条关掉后光标仍留在原处。
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => {
@@ -246,7 +271,7 @@ export function DictationPreview({
                   }}
                   className="h-6 shrink-0 whitespace-nowrap rounded-lg border-0 bg-[var(--theme-primary-soft)] px-2 text-[11.5px] font-medium leading-none text-[var(--theme-primary)] transition-[background-color,transform] duration-120 ease-out hover:bg-[var(--theme-control-hover)] active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] motion-reduce:transition-none"
                 >
-                  {t("editor.dictation.openSettings")}
+                  {actionLabel}
                 </button>
               ) : null}
             </div>

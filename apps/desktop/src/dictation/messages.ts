@@ -5,26 +5,46 @@
  * 这里只负责「状态 → 文案」的映射，不持有任何权限判断逻辑。
  */
 import { t } from "@md-editor/i18n";
-import type { DictationFailureCode, DictationPermissionStatus, DictationPhase } from "./types.ts";
+import type {
+  DictationFailureCode,
+  DictationPermissionStatus,
+  DictationPhase,
+  DictationSystemSettingsTarget,
+} from "./types.ts";
+
+/** What the dictation error bar button should do. */
+export type DictationErrorAction =
+  | { readonly kind: "systemSettings"; readonly target: DictationSystemSettingsTarget }
+  | { readonly kind: "appSettings" };
 
 /**
- * 哪些错误应该给出「打开设置」入口。
+ * 错误浮条动作按钮的目标分流。
  *
- * 只有「用户必须去系统设置或设置页改点什么」的问题才配得上这个按钮：
- * 权限被拒、权限尚未授予、本机不支持、语音识别暂不可用。其余错误（超时、无语音、
- * 输入法组词、文档已变化…）用户能在正文里自己解决，多给一个按钮只会误导。
+ * 系统级权限/听写问题（麦克风被拒、语音识别被拒、系统听写未开启）必须直达
+ * macOS 系统设置的对应面板；应用内授权与语言支持问题继续跳 Inkpoint 的
+ * 「设置 → 编辑器 → 语音输入」卡片。其余错误用户能在正文里自己解决，不给按钮。
  */
-export function dictationErrorOpensSettings(code: DictationFailureCode | null): boolean {
+export function dictationErrorAction(
+  code: DictationFailureCode | null,
+): DictationErrorAction | null {
   switch (code) {
-    case "permissionRequired":
-    case "microphoneDenied":
-    case "speechDenied":
-    case "unsupported":
     case "unavailable":
-      return true;
+      return { kind: "systemSettings", target: "dictation" };
+    case "microphoneDenied":
+      return { kind: "systemSettings", target: "microphone" };
+    case "speechDenied":
+      return { kind: "systemSettings", target: "speechRecognition" };
+    case "permissionRequired":
+    case "unsupported":
+      return { kind: "appSettings" };
     default:
-      return false;
+      return null;
   }
+}
+
+/** 是否有可操作的「打开设置」入口；等价于 `dictationErrorAction(code) !== null`。 */
+export function dictationErrorOpensSettings(code: DictationFailureCode | null): boolean {
+  return dictationErrorAction(code) !== null;
 }
 
 export function failureCopy(code: DictationFailureCode | null): string {

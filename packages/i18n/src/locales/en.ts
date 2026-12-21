@@ -618,6 +618,7 @@ export const en: TranslationSchema = {
       popoverSubtitle: "Recognized on this Mac only. Recordings are not saved.",
       titleBarActive: "Voice input active",
       openSettings: "Open Settings",
+      openSystemSettings: "Open System Settings",
       languageLabel: "Dictation language",
       languageZh: "Mandarin",
       languageEn: "US English",

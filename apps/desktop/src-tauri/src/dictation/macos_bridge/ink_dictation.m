@@ -1,9 +1,11 @@
 #import "ink_dictation.h"
 
 #import <AVFoundation/AVFoundation.h>
+#import <AppKit/AppKit.h>
 #import <Foundation/Foundation.h>
 #import <Speech/Speech.h>
 
+#include <dispatch/dispatch.h>
 #include <math.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -1096,4 +1098,81 @@ void ink_dictation_release(INKDictationSession *session) {
             (void)controller;
         }
     }
+}
+
+static const char *const kINKSystemSettingsFallbackURL = "x-apple.systempreferences:";
+
+const char *ink_dictation_system_settings_url(int32_t target, int32_t candidate_index) {
+    if (candidate_index < 0) {
+        return NULL;
+    }
+    switch (target) {
+        case INK_DICTATION_SYSTEM_SETTINGS_DICTATION:
+            switch (candidate_index) {
+                case 0:
+                    return "x-apple.systempreferences:com.apple.Keyboard-Settings.extension?Dictation";
+                case 1:
+                    return "x-apple.systempreferences:com.apple.preference.keyboard?Dictation";
+                case 2:
+                    return kINKSystemSettingsFallbackURL;
+                default:
+                    return NULL;
+            }
+        case INK_DICTATION_SYSTEM_SETTINGS_MICROPHONE:
+            switch (candidate_index) {
+                case 0:
+                    return "x-apple.systempreferences:com.apple.preference.security"
+                           "?Privacy_Microphone";
+                case 1:
+                    return kINKSystemSettingsFallbackURL;
+                default:
+                    return NULL;
+            }
+        case INK_DICTATION_SYSTEM_SETTINGS_SPEECH_RECOGNITION:
+            switch (candidate_index) {
+                case 0:
+                    return "x-apple.systempreferences:com.apple.preference.security"
+                           "?Privacy_SpeechRecognition";
+                case 1:
+                    return kINKSystemSettingsFallbackURL;
+                default:
+                    return NULL;
+            }
+        default:
+            return NULL;
+    }
+}
+
+static bool INKOpenSystemSettingsURL(NSString *string) {
+    if (string.length == 0) {
+        return false;
+    }
+    NSURL *url = [NSURL URLWithString:string];
+    if (url == nil) {
+        return false;
+    }
+    __block BOOL opened = NO;
+    void (^openBlock)(void) = ^{
+        opened = [[NSWorkspace sharedWorkspace] openURL:url];
+    };
+    if ([NSThread isMainThread]) {
+        openBlock();
+    } else {
+        dispatch_sync(dispatch_get_main_queue(), openBlock);
+    }
+    return opened;
+}
+
+int32_t ink_dictation_open_system_settings(int32_t target) {
+    for (int32_t index = 0;; index++) {
+        const char *candidate = ink_dictation_system_settings_url(target, index);
+        if (candidate == NULL) {
+            break;
+        }
+        NSString *string = [NSString stringWithUTF8String:candidate];
+        if (string != nil && INKOpenSystemSettingsURL(string)) {
+            return 0;
+        }
+    }
+    return 1;
 }

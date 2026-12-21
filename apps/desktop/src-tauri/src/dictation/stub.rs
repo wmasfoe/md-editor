@@ -1,5 +1,5 @@
 use super::service::{Backend, EventEmitter, PrepareCompletion, StartCancelSignal};
-use super::types::{DictationError, DictationStatus};
+use super::types::{DictationError, DictationStatus, DictationSystemSettingsTarget};
 
 /// Non-macOS stub: keeps the Tauri command surface compiling without touching
 /// any audio/permission APIs. Existing desktop behavior on those platforms is
@@ -34,4 +34,12 @@ impl Backend for StubBackend {
     fn stop_capture(&self, _token: u64) {}
 
     fn cancel(&self, _token: u64) {}
+}
+
+/// Non-macOS has no macOS System Settings pane to open; keep the command a
+/// safe no-op so shared renderer code stays platform-agnostic.
+pub(crate) fn open_system_settings(
+    _target: DictationSystemSettingsTarget,
+) -> Result<(), DictationError> {
+    Ok(())
 }

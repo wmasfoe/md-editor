@@ -8,6 +8,7 @@ import type {
   DictationEvent,
   DictationHapticPattern,
   DictationPrepareStatus,
+  DictationSystemSettingsTarget,
 } from "../dictation/types";
 
 export interface DictationE2eCalls {
@@ -15,6 +16,7 @@ export interface DictationE2eCalls {
   readonly start: readonly { readonly sessionId: string; readonly locale: string }[];
   readonly stop: readonly { readonly sessionId: string; readonly cancel: boolean }[];
   readonly haptic: readonly DictationHapticPattern[];
+  readonly openSystemSettings: readonly DictationSystemSettingsTarget[];
 }
 
 export interface DictationE2eApi {
@@ -40,7 +42,8 @@ class DictationE2eBridge implements DictationBridge {
     start: Array<{ sessionId: string; locale: string }>;
     stop: Array<{ sessionId: string; cancel: boolean }>;
     haptic: DictationHapticPattern[];
-  } = { prepare: [], start: [], stop: [], haptic: [] };
+    openSystemSettings: DictationSystemSettingsTarget[];
+  } = { prepare: [], start: [], stop: [], haptic: [], openSystemSettings: [] };
   readonly #handlers = new Map<string, (event: DictationEvent) => void>();
   #lastSessionId: string | null = null;
   #prepareStatus: DictationPrepareStatus = "ready";
@@ -56,6 +59,7 @@ class DictationE2eBridge implements DictationBridge {
     this.#calls.start.length = 0;
     this.#calls.stop.length = 0;
     this.#calls.haptic.length = 0;
+    this.#calls.openSystemSettings.length = 0;
     this.#handlers.clear();
     this.#lastSessionId = null;
     this.#prepareStatus = "ready";
@@ -128,12 +132,17 @@ class DictationE2eBridge implements DictationBridge {
     this.#calls.haptic.push(pattern);
   }
 
+  openSystemSettings(target: DictationSystemSettingsTarget): void {
+    this.#calls.openSystemSettings.push(target);
+  }
+
   getCalls(): DictationE2eCalls {
     return {
       prepare: this.#calls.prepare.map((item) => ({ ...item })),
       start: this.#calls.start.map((item) => ({ ...item })),
       stop: this.#calls.stop.map((item) => ({ ...item })),
       haptic: [...this.#calls.haptic],
+      openSystemSettings: [...this.#calls.openSystemSettings],
     };
   }
   getLastSessionId(): string | null {

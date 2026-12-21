@@ -610,6 +610,7 @@ export const zh = {
       popoverSubtitle: "仅在本机识别，不保存录音",
       titleBarActive: "语音输入进行中",
       openSettings: "打开设置",
+      openSystemSettings: "打开系统设置",
       languageLabel: "听写语言",
       languageZh: "普通话",
       languageEn: "美式英语",

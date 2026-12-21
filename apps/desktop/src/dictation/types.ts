@@ -28,6 +28,9 @@ export type DictationEvent =
 /** Trackpad haptic patterns forwarded to the desktop `trigger_haptic_feedback` command. */
 export type DictationHapticPattern = "levelChange" | "generic";
 
+/** Whitelisted macOS System Settings panes the dictation UI may open. */
+export type DictationSystemSettingsTarget = "dictation" | "microphone" | "speechRecognition";
+
 /** Injectable bridge matching the fixed Tauri command surface. */
 export interface DictationBridge {
   prepare(input: {
@@ -46,6 +49,11 @@ export interface DictationBridge {
    * must never interrupt the dictation state machine.
    */
   readonly haptic?: (pattern: DictationHapticPattern) => void | Promise<void>;
+  /**
+   * Opens a whitelisted macOS System Settings pane for a system-level dictation
+   * problem. Optional so test bridges and non-macOS platforms degrade quietly.
+   */
+  readonly openSystemSettings?: (target: DictationSystemSettingsTarget) => void | Promise<void>;
 }
 
 export type DictationFormatContext = "prose" | "heading" | "code" | "inline";

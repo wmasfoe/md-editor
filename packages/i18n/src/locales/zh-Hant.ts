@@ -612,6 +612,7 @@ export const zhHant: TranslationSchema = {
       popoverSubtitle: "僅在本機辨識，不儲存錄音",
       titleBarActive: "語音輸入進行中",
       openSettings: "開啟設定",
+      openSystemSettings: "開啟系統設定",
       languageLabel: "聽寫語言",
       languageZh: "普通話",
       languageEn: "美式英語",

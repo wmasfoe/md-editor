@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Shared status/error codes returned by the native macOS bridge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +90,29 @@ impl DictationError {
             8 => Self::Timeout,
             10 => Self::Cancelled,
             _ => Self::Failed,
+        }
+    }
+}
+
+/// Whitelisted macOS System Settings destinations the dictation UI may open.
+///
+/// The renderer never sends an arbitrary URL: the Tauri command carries only
+/// this closed enum, which maps to fixed candidate URLs inside the ObjC bridge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum DictationSystemSettingsTarget {
+    Dictation,
+    Microphone,
+    SpeechRecognition,
+}
+
+impl DictationSystemSettingsTarget {
+    /// Integer code shared with the ObjC FFI (`INKDictationSystemSettingsTarget`).
+    pub(crate) const fn native_code(self) -> i32 {
+        match self {
+            Self::Dictation => 0,
+            Self::Microphone => 1,
+            Self::SpeechRecognition => 2,
         }
     }
 }

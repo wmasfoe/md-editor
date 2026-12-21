@@ -21,7 +21,7 @@ pub(crate) use macos::NativeBackend as PlatformBackend;
 pub(crate) use stub::StubBackend as PlatformBackend;
 
 pub(crate) use service::{DictationService, Timeouts};
-pub(crate) use types::{DictationError, DictationEvent};
+pub(crate) use types::{DictationError, DictationEvent, DictationSystemSettingsTarget};
 
 pub(crate) type DictationState = DictationService<PlatformBackend>;
 
@@ -49,6 +49,23 @@ pub(crate) fn is_dictation_prepare_allowed(
 ) -> bool {
     let allowed_window = label == MAIN_WINDOW_LABEL || label == SETTINGS_WINDOW_LABEL;
     allowed_window && (!request_access || focused)
+}
+
+/// Opening a macOS System Settings pane surfaces system UI, so it follows the
+/// same foreground rule as explicit permission requests: only a focused main
+/// or settings window may call it.
+pub(crate) fn is_dictation_system_settings_allowed(label: &str, focused: bool) -> bool {
+    is_dictation_prepare_allowed(label, focused, true)
+}
+
+#[cfg(target_os = "macos")]
+fn open_system_settings(target: DictationSystemSettingsTarget) -> Result<(), DictationError> {
+    macos::open_system_settings(target)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn open_system_settings(target: DictationSystemSettingsTarget) -> Result<(), DictationError> {
+    stub::open_system_settings(target)
 }
 
 fn sink_from_channel(channel: Channel<DictationEvent>) -> service::EventSink {
@@ -170,6 +187,24 @@ pub(crate) async fn dictation_stop(
         .await
         .map_err(|_| DictationError::Failed.as_str().to_string())?
         .map_err(|error| error.as_str().to_string())
+}
+
+/// Opens a whitelisted macOS System Settings pane for a dictation problem.
+///
+/// Only the closed [`DictationSystemSettingsTarget`] enum crosses IPC; the
+/// native bridge maps it to fixed `x-apple.systempreferences:` candidates and
+/// never accepts a caller-supplied URL, keeping the command shell-free.
+#[tauri::command]
+pub(crate) fn dictation_open_system_settings(
+    window: tauri::WebviewWindow,
+    target: DictationSystemSettingsTarget,
+) -> Result<(), String> {
+    let label = window.label();
+    let focused = window.is_focused().unwrap_or(false);
+    if !is_dictation_system_settings_allowed(label, focused) {
+        return Err(DictationError::Failed.as_str().to_string());
+    }
+    open_system_settings(target).map_err(|error| error.as_str().to_string())
 }
 
 /// Called from window focus-loss / destroy events; runs off the main thread.

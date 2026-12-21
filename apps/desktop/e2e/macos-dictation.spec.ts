@@ -525,51 +525,92 @@ test.describe("title-bar dictation activity indicator", () => {
     expect(await readMarkdown(page)).toBe("hello world\n");
   });
 
-  test("offers Open Settings on a permission error and lands on the dictation card", async ({
-    page,
-  }) => {
-    await openDictation(page, { markdown: "正文\n", filename: "revoked.md" });
-    await enableDictationViaSettings(page);
-    // 运行期权限失效：用户在 macOS 系统设置里撤销了麦克风。此时桥会在 start 时拒绝，
-    // 控制器把精确错误码写回权限状态，浮条随即给出原因。
-    await page.evaluate(() => {
-      // 系统权限被撤销后，原生侧对 start 与 prepare 都会给出同一个精确错误码。
-      window.__MD_EDITOR_E2E__!.dictation.setStartReject("microphoneDenied");
-      window.__MD_EDITOR_E2E__!.dictation.setPrepareStatus("microphoneDenied");
-    });
-    await setSelection(page, 1);
-    const point = await caretPoint(page);
-    await page.mouse.move(point.x, point.y);
-    await page.mouse.down();
-    const preview = page.locator('[data-testid="dictation-preview"]');
-    await expect(preview).toHaveAttribute("data-phase", "error", { timeout: 4_000 });
-    await expect(preview).toContainText("麦克风");
-    await page.mouse.up();
+  for (const [code, target, needle] of [
+    ["unavailable", "dictation", "本机听写未开启"],
+    ["microphoneDenied", "microphone", "麦克风"],
+    ["speechDenied", "speechRecognition", "语音识别"],
+  ] as const) {
+    test(`routes ${code} to macOS System Settings (${target})`, async ({ page }) => {
+      await openDictation(page, { markdown: "正文\n", filename: `system-${code}.md` });
+      await enableDictationViaSettings(page);
+      // 运行期权限失效 / 系统听写被关闭：原生侧 start 与 prepare 给出同一精确错误码。
+      await page.evaluate((status) => {
+        window.__MD_EDITOR_E2E__!.dictation.setStartReject(status);
+        window.__MD_EDITOR_E2E__!.dictation.setPrepareStatus(status);
+      }, code);
+      await setSelection(page, 1);
+      const point = await caretPoint(page);
+      await page.mouse.move(point.x, point.y);
+      await page.mouse.down();
+      const preview = page.locator('[data-testid="dictation-preview"]');
+      await expect(preview).toHaveAttribute("data-phase", "error", { timeout: 4_000 });
+      await expect(preview).toContainText(needle);
+      await page.mouse.up();
 
-    // 错误态是唯一可点的浮条：出现「打开设置」。
-    const openSettings = page.locator('[data-testid="dictation-open-settings"]');
-    await expect(openSettings).toBeVisible();
-    await expect(openSettings).toHaveText("打开设置");
-    // 含可聚焦按钮的浮条不得对整个容器 aria-hidden（否则读屏器拿不到按钮）。
-    await expect(preview).not.toHaveAttribute("aria-hidden", "true");
-    await expect(openSettings).toBeEnabled();
-    await openSettings.click();
-    // 浮条立刻消失，并跳到「设置 → 编辑器」的语音输入卡片。
-    await expect(preview).toHaveCount(0);
-    const section = page.locator('[data-testid="dictation-settings-section"]');
-    await expect(section).toBeVisible({ timeout: 10_000 });
-    await expect(section).toBeInViewport();
-    await expect(page.getByRole("tab", { name: "编辑器", exact: true })).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
-    // 已开启但权限被撤销：开关仍是开启态，并给出原因 + 重试。
-    await expect(page.locator('[data-testid="dictation-enabled-toggle"]')).toBeChecked();
-    await expect(page.locator('[data-testid="dictation-retry"]')).toBeVisible();
-    await expect(page.locator('[data-testid="dictation-permission-status"]')).toContainText(
-      "麦克风",
-    );
-  });
+      // 系统级问题：浮条动作按钮直达 macOS 系统设置，并携带精确白名单 target。
+      const openSystemSettings = page.locator('[data-testid="dictation-open-settings"]');
+      await expect(openSystemSettings).toBeVisible();
+      await expect(openSystemSettings).toHaveText("打开系统设置");
+      await expect(openSystemSettings).toHaveAttribute("data-action-kind", "system-settings");
+      await expect(openSystemSettings).toHaveAttribute("data-system-settings-target", target);
+      // 含可聚焦按钮的浮条不得对整个容器 aria-hidden（否则读屏器拿不到按钮）。
+      await expect(preview).not.toHaveAttribute("aria-hidden", "true");
+      await expect(openSystemSettings).toBeEnabled();
+      await openSystemSettings.click();
+
+      // 浮条立刻消失；只调用系统设置桥，不打开 Inkpoint 设置卡片。
+      await expect(preview).toHaveCount(0);
+      await expect(page.locator('[data-testid="dictation-settings-section"]')).toHaveCount(0);
+      expect((await getCalls(page)).openSystemSettings.at(-1)).toBe(target);
+    });
+  }
+
+  for (const [code, needle] of [
+    ["permissionRequired", "需要麦克风与语音识别权限"],
+    ["unsupported", "不支持本机听写"],
+  ] as const) {
+    test(`routes app-level ${code} to Inkpoint editor settings`, async ({ page }) => {
+      await openDictation(page, { markdown: "正文\n", filename: `app-${code}.md` });
+      await enableDictationViaSettings(page);
+      await page.evaluate((status) => {
+        window.__MD_EDITOR_E2E__!.dictation.setStartReject(status);
+        window.__MD_EDITOR_E2E__!.dictation.setPrepareStatus(status);
+      }, code);
+      await setSelection(page, 1);
+      const point = await caretPoint(page);
+      await page.mouse.move(point.x, point.y);
+      await page.mouse.down();
+      const preview = page.locator('[data-testid="dictation-preview"]');
+      await expect(preview).toHaveAttribute("data-phase", "error", { timeout: 4_000 });
+      await expect(preview).toContainText(needle);
+      await page.mouse.up();
+
+      // 应用内授权/语言问题：仍打开 Inkpoint「设置 → 编辑器 → 语音输入」卡片。
+      const openSettings = page.locator('[data-testid="dictation-open-settings"]');
+      await expect(openSettings).toBeVisible();
+      await expect(openSettings).toHaveText("打开设置");
+      await expect(openSettings).toHaveAttribute("data-action-kind", "app-settings");
+      await expect(openSettings).not.toHaveAttribute("data-system-settings-target");
+      await expect(preview).not.toHaveAttribute("aria-hidden", "true");
+      await openSettings.click();
+
+      await expect(preview).toHaveCount(0);
+      const section = page.locator('[data-testid="dictation-settings-section"]');
+      await expect(section).toBeVisible({ timeout: 10_000 });
+      await expect(section).toBeInViewport();
+      await expect(page.getByRole("tab", { name: "编辑器", exact: true })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+      // 已开启但权限/语言失效：开关仍是开启态，并给出原因 + 重试。
+      await expect(page.locator('[data-testid="dictation-enabled-toggle"]')).toBeChecked();
+      await expect(page.locator('[data-testid="dictation-retry"]')).toBeVisible();
+      await expect(page.locator('[data-testid="dictation-permission-status"]')).toContainText(
+        needle,
+      );
+      expect((await getCalls(page)).openSystemSettings).toHaveLength(0);
+    });
+  }
 });
 
 test.describe("body hold-to-talk editor integration", () => {

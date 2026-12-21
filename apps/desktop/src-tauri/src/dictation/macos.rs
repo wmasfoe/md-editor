@@ -11,7 +11,10 @@ use std::{
 };
 
 use super::service::{Backend, EventEmitter, PrepareCompletion, StartCancelSignal};
-use super::types::{DictationError, DictationStatus, NativeEvent, TranscriptionSegment};
+use super::types::{
+    DictationError, DictationStatus, DictationSystemSettingsTarget, NativeEvent,
+    TranscriptionSegment,
+};
 
 const NATIVE_STATUS_READY: i32 = 0;
 const NATIVE_EVENT_LEVEL: i32 = 1;
@@ -63,6 +66,21 @@ extern "C" {
     fn ink_dictation_stop_capture(session: *mut NativeSessionHandle);
     fn ink_dictation_cancel(session: *mut NativeSessionHandle);
     fn ink_dictation_release(session: *mut NativeSessionHandle);
+    fn ink_dictation_open_system_settings(target: c_int) -> c_int;
+}
+
+/// Opens the native System Settings pane for a whitelisted target. The ObjC
+/// bridge walks its fixed candidate URL list; a non-zero result means every
+/// candidate failed to open.
+pub(crate) fn open_system_settings(
+    target: DictationSystemSettingsTarget,
+) -> Result<(), DictationError> {
+    let result = unsafe { ink_dictation_open_system_settings(target.native_code()) };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(DictationError::Failed)
+    }
 }
 
 struct PrepareContext {

@@ -16,8 +16,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppDictationSettings } from "../../src/app/settings/app-settings";
 
 const prepare = vi.hoisted(() => vi.fn());
+const openSystemSettings = vi.hoisted(() => vi.fn());
 const loadBridge = vi.hoisted(() =>
-  vi.fn(async () => ({ prepare, start: vi.fn(), stop: vi.fn() })),
+  vi.fn(async () => ({ prepare, start: vi.fn(), stop: vi.fn(), openSystemSettings })),
 );
 
 vi.mock("../../src/dictation/platform", () => ({
@@ -57,6 +58,7 @@ async function settle() {
 beforeEach(() => {
   prepare.mockReset();
   prepare.mockImplementation(async () => "ready");
+  openSystemSettings.mockReset();
   loadBridge.mockClear();
   container = document.createElement("div");
   document.body.append(container);
@@ -479,6 +481,50 @@ describe("passive permission state", () => {
       "problem",
     );
     expect(query('[data-testid="dictation-retry"]')).not.toBeNull();
+  });
+
+  it.each([
+    ["unavailable", "dictation"],
+    ["microphoneDenied", "microphone"],
+    ["speechDenied", "speechRecognition"],
+  ] as const)(
+    "offers a direct macOS System Settings button for %s -> %s",
+    async (status, target) => {
+      prepare.mockImplementation(async () => status);
+      render({ enabled: true, locale: null, hapticFeedback: true }, () => {});
+      await settle();
+      const button = query(
+        '[data-testid="dictation-open-system-settings"]',
+      ) as HTMLButtonElement | null;
+      expect(button).not.toBeNull();
+      expect(button?.textContent).toBe("打开系统设置");
+      expect(button?.getAttribute("data-system-settings-target")).toBe(target);
+      // 「重试」仍与系统设置按钮并列保留。
+      expect(query('[data-testid="dictation-retry"]')).not.toBeNull();
+      act(() => button?.click());
+      expect(openSystemSettings).toHaveBeenCalledWith(target);
+    },
+  );
+
+  it("does not show the System Settings button for app-level or non-actionable statuses", async () => {
+    prepare.mockImplementation(async () => "unsupported");
+    render({ enabled: true, locale: null, hapticFeedback: true }, () => {});
+    await settle();
+    expect(query('[data-testid="dictation-retry"]')).not.toBeNull();
+    expect(query('[data-testid="dictation-open-system-settings"]')).toBeNull();
+
+    // 未主动请求过时只展示 intro + 单一「允许听写」，不显示重试或系统设置按钮。
+    act(() => root.unmount());
+    container.remove();
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    prepare.mockImplementation(async () => "unavailable");
+    render({ enabled: false, locale: null, hapticFeedback: true }, () => {});
+    await settle();
+    expect(query('[data-testid="dictation-allow"]')).not.toBeNull();
+    expect(query('[data-testid="dictation-retry"]')).toBeNull();
+    expect(query('[data-testid="dictation-open-system-settings"]')).toBeNull();
   });
 
   it("stays quiet when everything is ready", async () => {

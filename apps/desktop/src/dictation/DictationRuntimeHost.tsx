@@ -31,7 +31,7 @@ import { DictationPreview } from "./DictationPreview.tsx";
 import { useDictationSelector } from "./use-dictation-selector.ts";
 import { setDictationActive } from "./activity-store.ts";
 import { watchVisibleDialogs } from "./blocking-dialogs.ts";
-import type { DictationBridge, DictationPhase } from "./types.ts";
+import type { DictationBridge, DictationPhase, DictationSystemSettingsTarget } from "./types.ts";
 import { openSettingsTarget } from "../app/settings/settings-target-navigation";
 import { useAppSettings } from "../app/settings-context";
 
@@ -292,7 +292,27 @@ function DictationRuntime({
     openSettingsTarget("editor-dictation", openSettings);
   }, [openSettings]);
 
-  return <DictationPreview controller={controller} onOpenSettings={handleOpenSettings} />;
+  const handleOpenSystemSettings = useCallback(
+    (target: DictationSystemSettingsTarget) => {
+      try {
+        const result = bridge.openSystemSettings?.(target);
+        if (result !== undefined && typeof result.catch === "function") {
+          void result.catch(() => {});
+        }
+      } catch {
+        // Opening System Settings is best-effort and must never throw into the UI.
+      }
+    },
+    [bridge],
+  );
+
+  return (
+    <DictationPreview
+      controller={controller}
+      onOpenSettings={handleOpenSettings}
+      onOpenSystemSettings={bridge.openSystemSettings ? handleOpenSystemSettings : undefined}
+    />
+  );
 }
 
 export default DictationRuntimeHost;

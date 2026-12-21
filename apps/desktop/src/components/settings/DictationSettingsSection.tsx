@@ -38,6 +38,7 @@ import type {
   DictationErrorCode,
   DictationLocale,
   DictationPermissionStatus,
+  DictationSystemSettingsTarget,
 } from "../../dictation/types";
 
 /** 就绪提示停留时长：与运行宿主里的同类提示保持一致的短促节奏。 */
@@ -294,11 +295,37 @@ export function DictationSettingsSection({ settings, onChange }: DictationSettin
     });
   }, [effectiveLocale, probe, showReadyNotice]);
 
+  /** Best-effort jump to a whitelisted macOS System Settings pane. */
+  const openSystemSettings = useCallback(
+    (target: DictationSystemSettingsTarget) => {
+      try {
+        const result = bridge?.openSystemSettings?.(target);
+        if (result !== undefined && typeof result.catch === "function") {
+          void result.catch(() => {});
+        }
+      } catch {
+        // Opening System Settings must never break the settings page.
+      }
+    },
+    [bridge],
+  );
+
   const status = permission.status;
   // 已开启的配置意味着用户此前授权成功过：此刻再出现失败态就是「权限被撤销」，
   // 必须像主动授权失败一样给出原因与重试，而不是退回未请求前的说明文案。
   const treatedAsRequested = requested || settings.enabled;
   const showRetry = dictationNeedsRetry(status, treatedAsRequested);
+  // 系统级权限/听写问题在设置页也能一键直达对应 macOS 系统设置面板
+  // （应用内授权/语言问题没有可打开的系统面板，因此不显示此按钮）。
+  const systemSettingsTarget: DictationSystemSettingsTarget | null =
+    status === "unavailable"
+      ? "dictation"
+      : status === "microphoneDenied"
+        ? "microphone"
+        : status === "speechDenied"
+          ? "speechRecognition"
+          : null;
+  const showOpenSystemSettings = showRetry && systemSettingsTarget !== null;
   const showAllow = !treatedAsRequested && status !== "ready" && status !== "checking";
   // 常态已就绪且没有提示时安静不显示状态行。
   const showStatusRow = status !== "ready" || readyNotice;
@@ -403,6 +430,17 @@ export function DictationSettingsSection({ settings, onChange }: DictationSettin
                 onClick={handleRequestAccess}
               >
                 {t("editor.dictation.retry")}
+              </button>
+            ) : null}
+            {showOpenSystemSettings ? (
+              <button
+                type="button"
+                data-testid="dictation-open-system-settings"
+                data-system-settings-target={systemSettingsTarget}
+                className={settingsSmallButtonClassName}
+                onClick={() => openSystemSettings(systemSettingsTarget)}
+              >
+                {t("editor.dictation.openSystemSettings")}
               </button>
             ) : null}
           </div>

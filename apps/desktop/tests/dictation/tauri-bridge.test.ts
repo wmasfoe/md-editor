@@ -36,3 +36,27 @@ describe("Tauri dictation bridge haptics", () => {
     await Promise.resolve();
   });
 });
+
+describe("Tauri dictation bridge system settings", () => {
+  it("forwards whitelisted targets to dictation_open_system_settings", async () => {
+    invokeMock.mockResolvedValueOnce(undefined);
+    const bridge = createTauriDictationBridge();
+    expect(bridge.openSystemSettings).toBeTypeOf("function");
+    expect(() => bridge.openSystemSettings?.("dictation")).not.toThrow();
+    expect(invokeMock).toHaveBeenCalledWith("dictation_open_system_settings", {
+      target: "dictation",
+    });
+    await Promise.resolve();
+  });
+
+  it("swallows rejected system settings invocations", async () => {
+    invokeMock.mockRejectedValueOnce(new Error("command unavailable"));
+    const bridge = createTauriDictationBridge();
+    expect(() => bridge.openSystemSettings?.("speechRecognition")).not.toThrow();
+    expect(invokeMock).toHaveBeenCalledWith("dictation_open_system_settings", {
+      target: "speechRecognition",
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+});

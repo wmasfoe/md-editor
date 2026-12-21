@@ -162,6 +162,7 @@ describe("dictation copy", () => {
         "retry",
         "titleBarActive",
         "openSettings",
+        "openSystemSettings",
       ]) {
         expect(`${name}.${key}=${typeof dictation[key]}`).toBe(`${name}.${key}=string`);
       }
@@ -231,6 +232,13 @@ describe("dictation copy", () => {
       expect(locale.editor.dictation.permission.unavailable).toBe(expected[name].permission);
       expect(locale.editor.dictation.errors.unavailable).toBe(expected[name].error);
     }
+  });
+
+  it("labels the macOS System Settings action in every locale", () => {
+    expect(zh.editor.dictation.openSystemSettings).toBe("打开系统设置");
+    expect(zhHant.editor.dictation.openSystemSettings).toBe("開啟系統設定");
+    expect(en.editor.dictation.openSystemSettings).toBe("Open System Settings");
+    expect(ja.editor.dictation.openSystemSettings).toBe("システム設定を開く");
   });
 
   it("describes the body long-press as the only trigger", () => {

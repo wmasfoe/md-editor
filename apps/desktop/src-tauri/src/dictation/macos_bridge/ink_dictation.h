@@ -59,6 +59,14 @@ typedef void (*INKDictationEventCallback)(
 
 typedef void (*INKDictationDestroyCallback)(void *context);
 
+/* Closed set of macOS System Settings panes the dictation UI may open.
+ * Mirrored by Rust `DictationSystemSettingsTarget::native_code`. */
+typedef enum {
+    INK_DICTATION_SYSTEM_SETTINGS_DICTATION = 0,
+    INK_DICTATION_SYSTEM_SETTINGS_MICROPHONE = 1,
+    INK_DICTATION_SYSTEM_SETTINGS_SPEECH_RECOGNITION = 2,
+} INKDictationSystemSettingsTarget;
+
 typedef void (*INKDictationPrepareCallback)(void *context, int32_t status);
 
 /*
@@ -152,6 +160,22 @@ void ink_dictation_cancel(INKDictationSession *session);
 /* Releases one retained handle. No callbacks will use the Rust context after
  * this completes. */
 void ink_dictation_release(INKDictationSession *session);
+
+/*
+ * Pure candidate URL list for a whitelisted System Settings target.
+ * Returns the URL string for (target, candidate_index) or NULL when the target
+ * is outside the closed enum or the index is out of range. Never opens
+ * anything, so unit tests can call it directly.
+ */
+const char *ink_dictation_system_settings_url(int32_t target, int32_t candidate_index);
+
+/*
+ * Opens the first candidate URL accepted by NSWorkspace for the whitelisted
+ * target. Returns 0 when a pane opened, non-zero when every candidate failed.
+ * Only the closed enum codes above are accepted; no arbitrary URL string is
+ * passed across FFI.
+ */
+int32_t ink_dictation_open_system_settings(int32_t target);
 
 #ifdef __cplusplus
 }

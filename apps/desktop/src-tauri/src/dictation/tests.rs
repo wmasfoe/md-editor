@@ -2030,6 +2030,10 @@ extern "C" {
         domain: *const std::os::raw::c_char,
         code: i64,
     ) -> i32;
+    fn ink_dictation_system_settings_url(
+        target: i32,
+        candidate_index: i32,
+    ) -> *const std::os::raw::c_char;
 }
 
 /// Safe wrapper so the matrix test reads as data, not as unsafe plumbing.
@@ -2272,4 +2276,130 @@ fn recognition_error_mapper_and_diagnostics_are_wired_without_transcript_text() 
             );
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Dictation System Settings whitelist
+// ---------------------------------------------------------------------------
+
+#[test]
+fn system_settings_target_serde_matches_the_frontend_contract() {
+    use super::DictationSystemSettingsTarget;
+    for (target, expected, code) in [
+        (DictationSystemSettingsTarget::Dictation, "\"dictation\"", 0),
+        (
+            DictationSystemSettingsTarget::Microphone,
+            "\"microphone\"",
+            1,
+        ),
+        (
+            DictationSystemSettingsTarget::SpeechRecognition,
+            "\"speechRecognition\"",
+            2,
+        ),
+    ] {
+        assert_eq!(serde_json::to_string(&target).unwrap(), expected);
+        let round_trip: DictationSystemSettingsTarget = serde_json::from_str(expected).unwrap();
+        assert_eq!(round_trip, target);
+        assert_eq!(target.native_code(), code);
+    }
+    // The enum is a closed whitelist: anything else must fail deserialization.
+    for rejected in ["\"keyboard\"", "\"microphoneDenied\"", "\"\"", "null", "0"] {
+        assert!(
+            serde_json::from_str::<DictationSystemSettingsTarget>(rejected).is_err(),
+            "target {rejected} must be rejected"
+        );
+    }
+}
+
+#[test]
+fn system_settings_window_admission_requires_focused_main_or_settings() {
+    use super::is_dictation_prepare_allowed;
+    use super::is_dictation_system_settings_allowed;
+    for label in ["main", "settings", "about", "unknown"] {
+        for focused in [true, false] {
+            let allowed = is_dictation_system_settings_allowed(label, focused);
+            assert_eq!(
+                allowed,
+                matches!(label, "main" | "settings") && focused,
+                "unexpected system settings admission for label={label} focused={focused}"
+            );
+            // Opening System Settings uses the same strict foreground rule as
+            // explicit permission prompting (`request_access = true`).
+            assert_eq!(allowed, is_dictation_prepare_allowed(label, focused, true));
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn system_settings_candidate(target: i32, candidate_index: i32) -> Option<String> {
+    let pointer = unsafe { ink_dictation_system_settings_url(target, candidate_index) };
+    if pointer.is_null() {
+        return None;
+    }
+    // SAFETY: the C helper returns static string literals valid for the
+    // process lifetime.
+    Some(
+        unsafe { std::ffi::CStr::from_ptr(pointer) }
+            .to_string_lossy()
+            .into_owned(),
+    )
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn system_settings_url_candidates_are_fixed_whitelists() {
+    let dictation = vec![
+        "x-apple.systempreferences:com.apple.Keyboard-Settings.extension?Dictation".to_string(),
+        "x-apple.systempreferences:com.apple.preference.keyboard?Dictation".to_string(),
+        "x-apple.systempreferences:".to_string(),
+    ];
+    let microphone = vec![
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone".to_string(),
+        "x-apple.systempreferences:".to_string(),
+    ];
+    let speech = vec![
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition"
+            .to_string(),
+        "x-apple.systempreferences:".to_string(),
+    ];
+    for (target, expected) in [(0, &dictation), (1, &microphone), (2, &speech)] {
+        let actual: Vec<String> = (0..expected.len() as i32)
+            .map(|index| {
+                system_settings_candidate(target, index)
+                    .unwrap_or_else(|| panic!("missing candidate {index} for target {target}"))
+            })
+            .collect();
+        assert_eq!(&actual, expected);
+        assert!(
+            actual
+                .iter()
+                .all(|url| url.starts_with("x-apple.systempreferences:")),
+            "only systempreferences whitelist URLs may be returned"
+        );
+        // Out-of-range indices and negative indices return NULL.
+        assert_eq!(
+            system_settings_candidate(target, expected.len() as i32),
+            None
+        );
+        assert_eq!(system_settings_candidate(target, -1), None);
+    }
+    for invalid_target in [-2, -1, 3, 4, 99] {
+        assert_eq!(system_settings_candidate(invalid_target, 0), None);
+    }
+}
+
+#[test]
+fn system_settings_command_uses_the_whitelisted_native_bridge() {
+    let lib = include_str!("../lib.rs");
+    assert!(
+        lib.contains("dictation::dictation_open_system_settings,"),
+        "command must be registered in lib.rs"
+    );
+    let bridge = include_str!("macos_bridge/ink_dictation.m");
+    assert!(bridge.contains("int32_t ink_dictation_open_system_settings(int32_t target)"));
+    assert!(bridge.contains("[[NSWorkspace sharedWorkspace] openURL:url]"));
+    // No shell and no arbitrary URL string may cross FFI.
+    assert!(!bridge.contains("system("));
+    assert!(!bridge.contains("NSTask"));
 }
