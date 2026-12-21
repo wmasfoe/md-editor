@@ -525,10 +525,13 @@ function MainApp({
               </Suspense>
             ) : null}
 
-            {/* 听写预览的非阻塞挂载点：位于正文区域之上、弹窗之下。 */}
+            {/*
+              听写预览的非阻塞挂载点：位于正文区域之上、弹窗之下。
+              不能对宿主加 aria-hidden：错误态「打开系统设置 / 打开设置」是可聚焦按钮，
+              祖先 aria-hidden 会把整个浮条子树从无障碍树隐藏；纯装饰元素各自标注即可。
+            */}
             <div
               data-dictation-overlay-root
-              aria-hidden="true"
               className="pointer-events-none absolute inset-0 z-[20]"
             />
 

@@ -204,7 +204,8 @@ describe("dictation preview ARIA and action buttons", () => {
       expect(button?.textContent).toBe("打开系统设置");
       expect(button?.getAttribute("data-action-kind")).toBe("system-settings");
       expect(button?.getAttribute("data-system-settings-target")).toBe(expectedTarget);
-      // 按钮必须真的可聚焦，且不在 aria-hidden 子树里。
+      // 按钮必须真的可聚焦，且宿主与按钮都不在 aria-hidden 子树里。
+      expect(previewBar()?.closest('[aria-hidden="true"]')).toBeNull();
       expect(button?.closest('[aria-hidden="true"]')).toBeNull();
       button?.focus();
       expect(document.activeElement).toBe(button);
@@ -240,6 +241,7 @@ describe("dictation preview ARIA and action buttons", () => {
       expect(button?.textContent).toBe("打开设置");
       expect(button?.getAttribute("data-action-kind")).toBe("app-settings");
       expect(button?.getAttribute("data-system-settings-target")).toBeNull();
+      expect(previewBar()?.closest('[aria-hidden="true"]')).toBeNull();
       expect(button?.closest('[aria-hidden="true"]')).toBeNull();
 
       act(() => button?.click());
