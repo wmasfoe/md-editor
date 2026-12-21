@@ -90,6 +90,10 @@ function isBlockingPermissionStatus(status: DictationPermissionStatus): boolean 
     status === "speechDenied" ||
     status === "unsupported" ||
     status === "unavailable" ||
+    status === "localeUnsupported" ||
+    status === "resourcesRequired" ||
+    status === "backendUnavailable" ||
+    status === "noAudioDevice" ||
     status === "failed"
   );
 }

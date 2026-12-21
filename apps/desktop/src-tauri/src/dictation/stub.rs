@@ -1,4 +1,6 @@
-use super::service::{Backend, EventEmitter, PrepareCompletion, StartCancelSignal};
+use super::service::{
+    Backend, EventEmitter, PrepareCompletion, ResourceProgressSink, StartCancelSignal,
+};
 use super::types::{DictationError, DictationStatus, DictationSystemSettingsTarget};
 
 /// Non-macOS stub: keeps the Tauri command surface compiling without touching
@@ -17,8 +19,16 @@ impl Backend for StubBackend {
         DictationStatus::Unsupported
     }
 
-    fn request_access(&self, completion: PrepareCompletion) {
+    fn request_access(&self, _locale: &str, completion: PrepareCompletion) {
         completion(DictationStatus::Unsupported);
+    }
+
+    fn download_resources(
+        &self,
+        _locale: &str,
+        _progress: ResourceProgressSink,
+    ) -> Result<(), DictationError> {
+        Err(DictationError::Unsupported)
     }
 
     fn start(

@@ -10,7 +10,9 @@ use std::{
     thread::ThreadId,
 };
 
-use super::service::{Backend, EventEmitter, PrepareCompletion, StartCancelSignal};
+use super::service::{
+    Backend, EventEmitter, PrepareCompletion, ResourceProgressSink, StartCancelSignal,
+};
 use super::types::{
     DictationError, DictationStatus, DictationSystemSettingsTarget, NativeEvent,
     TranscriptionSegment,
@@ -49,10 +51,21 @@ type NativeEventCallback = extern "C" fn(
 type NativeDestroyCallback = extern "C" fn(context: *mut c_void);
 type NativePrepareCallback = extern "C" fn(context: *mut c_void, status: i32);
 type NativeCancelProbe = extern "C" fn(context: *mut c_void) -> c_int;
+type NativeResourceProgressCallback =
+    extern "C" fn(context: *mut c_void, fraction: f64, has_fraction: i32);
 
 extern "C" {
     fn ink_dictation_status(locale_utf8: *const c_char) -> c_int;
-    fn ink_dictation_request_access(callback: NativePrepareCallback, context: *mut c_void);
+    fn ink_dictation_request_access(
+        locale_utf8: *const c_char,
+        callback: NativePrepareCallback,
+        context: *mut c_void,
+    );
+    fn ink_dictation_download_resources(
+        locale_utf8: *const c_char,
+        progress_callback: NativeResourceProgressCallback,
+        context: *mut c_void,
+    ) -> c_int;
     fn ink_dictation_start(
         token: u64,
         locale_utf8: *const c_char,
@@ -248,6 +261,22 @@ extern "C" fn prepare_callback(context: *mut c_void, status: i32) {
     }
 }
 
+extern "C" fn resource_progress_callback(context: *mut c_void, fraction: f64, has_fraction: i32) {
+    if context.is_null() {
+        return;
+    }
+    // SAFETY: `NativeBackend::download_resources` passes a pointer to a live
+    // `ResourceProgressSink` and the FFI call is synchronous; Swift finishes
+    // its progress monitor before returning from the FFI call.
+    let sink = unsafe { &*(context as *const ResourceProgressSink) };
+    let value = if has_fraction != 0 && fraction.is_finite() {
+        Some(fraction.clamp(0.0, 1.0))
+    } else {
+        None
+    };
+    sink(value);
+}
+
 extern "C" fn destroy_callback(context: *mut c_void) {
     if context.is_null() {
         return;
@@ -329,13 +358,37 @@ impl Backend for NativeBackend {
         DictationStatus::from_native_code(code)
     }
 
-    fn request_access(&self, completion: PrepareCompletion) {
+    fn request_access(&self, locale: &str, completion: PrepareCompletion) {
+        let locale = match CString::new(locale) {
+            Ok(locale) => locale,
+            Err(_) => {
+                completion(DictationStatus::Unsupported);
+                return;
+            }
+        };
         let context = Box::new(PrepareContext {
             completion: Some(completion),
         });
         let context = Box::into_raw(context) as *mut c_void;
         unsafe {
-            ink_dictation_request_access(prepare_callback, context);
+            ink_dictation_request_access(locale.as_ptr(), prepare_callback, context);
+        }
+    }
+
+    fn download_resources(
+        &self,
+        locale: &str,
+        progress: ResourceProgressSink,
+    ) -> Result<(), DictationError> {
+        let locale = CString::new(locale).map_err(|_| DictationError::Unsupported)?;
+        let context = &progress as *const ResourceProgressSink as *mut c_void;
+        let code = unsafe {
+            ink_dictation_download_resources(locale.as_ptr(), resource_progress_callback, context)
+        };
+        if code == NATIVE_STATUS_READY {
+            Ok(())
+        } else {
+            Err(DictationError::from_native_code(code))
         }
     }
 

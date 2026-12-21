@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 mod build_support;
 
 use super::service::{
-    Backend, DictationService, EventEmitter, EventSink, PrepareCompletion, StartCancelSignal,
-    Timeouts,
+    Backend, DictationService, EventEmitter, EventSink, PrepareCompletion, ResourceProgressSink,
+    StartCancelSignal, Timeouts,
 };
 use super::types::{
     compute_pauses, is_plausible_bcp47_locale, is_valid_session_id, DictationError, DictationEvent,
@@ -91,6 +91,12 @@ struct MockShared {
     start_finished: AtomicUsize,
     /// Number of times `backend.start` was entered.
     start_calls: AtomicUsize,
+    /// Locales passed to `download_resources`.
+    download_calls: Mutex<Vec<String>>,
+    /// Optional error returned by `download_resources`.
+    download_error: Mutex<Option<DictationError>>,
+    /// Progress values emitted by `download_resources`.
+    download_progress: Mutex<Vec<Option<f64>>>,
 }
 
 impl Default for MockShared {
@@ -110,6 +116,9 @@ impl Default for MockShared {
             cancel_gate: Mutex::new(None),
             start_finished: AtomicUsize::new(0),
             start_calls: AtomicUsize::new(0),
+            download_calls: Mutex::new(Vec::new()),
+            download_error: Mutex::new(None),
+            download_progress: Mutex::new(Vec::new()),
         }
     }
 }
@@ -207,6 +216,18 @@ impl MockBackend {
     fn locales(&self) -> Vec<String> {
         self.shared.locales.lock().unwrap().clone()
     }
+
+    fn set_download_error(&self, error: DictationError) {
+        *self.shared.download_error.lock().unwrap() = Some(error);
+    }
+
+    fn download_calls(&self) -> Vec<String> {
+        self.shared.download_calls.lock().unwrap().clone()
+    }
+
+    fn download_progress(&self) -> Vec<Option<f64>> {
+        self.shared.download_progress.lock().unwrap().clone()
+    }
 }
 
 impl Backend for MockBackend {
@@ -219,13 +240,37 @@ impl Backend for MockBackend {
         *self.shared.status.lock().unwrap()
     }
 
-    fn request_access(&self, completion: PrepareCompletion) {
+    fn request_access(&self, _locale: &str, completion: PrepareCompletion) {
         self.shared.access_calls.fetch_add(1, Ordering::SeqCst);
         if *self.shared.defer_access.lock().unwrap() {
             self.shared.deferred.lock().unwrap().push(completion);
             return;
         }
         completion(*self.shared.access_status.lock().unwrap());
+    }
+
+    fn download_resources(
+        &self,
+        locale: &str,
+        progress: ResourceProgressSink,
+    ) -> Result<(), DictationError> {
+        self.shared
+            .download_calls
+            .lock()
+            .unwrap()
+            .push(locale.to_owned());
+        progress(Some(0.4));
+        progress(None);
+        self.shared
+            .download_progress
+            .lock()
+            .unwrap()
+            .push(Some(0.4));
+        self.shared.download_progress.lock().unwrap().push(None);
+        match *self.shared.download_error.lock().unwrap() {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 
     fn start(
@@ -1919,6 +1964,12 @@ fn macos_usage_descriptions_and_audio_input_entitlement_are_declared() {
     let macos_config = include_str!("../../tauri.macos.conf.json");
     assert!(macos_config.contains("\"entitlements\": \"entitlements.plist\""));
     assert!(!macos_config.contains("\"resources\""));
+    assert!(
+        macos_config.contains(
+            "\"Frameworks/libink_dictation_speech.dylib\": \"binaries/libink_dictation_speech.dylib\""
+        ),
+        "macOS 26+ Swift dictation dylib must be mapped into Contents/Frameworks"
+    );
 
     // Permission prompts are localized through macOS-only exact file mappings.
     for locale in ["en", "zh-Hans", "zh-Hant", "ja"] {
@@ -1953,6 +2004,79 @@ fn native_codes_map_to_the_shared_strings() {
         DictationError::Cancelled
     );
     assert_eq!(DictationError::from_native_code(-1), DictationError::Failed);
+}
+
+#[test]
+fn modern_status_and_error_codes_stay_distinct_and_round_trip() {
+    for (code, status, expected) in [
+        (11, DictationStatus::LocaleUnsupported, "localeUnsupported"),
+        (12, DictationStatus::ResourcesRequired, "resourcesRequired"),
+        (
+            13,
+            DictationStatus::BackendUnavailable,
+            "backendUnavailable",
+        ),
+        (14, DictationStatus::NoAudioDevice, "noAudioDevice"),
+    ] {
+        assert_eq!(DictationStatus::from_native_code(code), status);
+        assert_eq!(status.as_str(), expected);
+        let error = status.to_error().expect("non-ready status maps to error");
+        assert_eq!(error.as_str(), expected);
+        assert_eq!(DictationError::from_native_code(code), error);
+    }
+    assert_eq!(
+        DictationError::from_native_code(15),
+        DictationError::ResourceDownloadFailed
+    );
+    assert_eq!(
+        DictationError::ResourceDownloadFailed.as_str(),
+        "resourceDownloadFailed"
+    );
+}
+
+#[test]
+fn resource_download_progress_events_serialize_determinate_and_indeterminate() {
+    let determinate = serde_json::to_string(&super::DictationResourceEvent::Progress {
+        fraction: Some(0.42),
+    })
+    .unwrap();
+    assert_eq!(determinate, r#"{"type":"progress","fraction":0.42}"#);
+    let indeterminate =
+        serde_json::to_string(&super::DictationResourceEvent::Progress { fraction: None }).unwrap();
+    assert_eq!(indeterminate, r#"{"type":"progress"}"#);
+}
+
+#[test]
+fn explicit_resource_download_is_validated_delegated_and_reports_progress() {
+    let backend = MockBackend::new();
+    let service = service(&backend);
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let progress_sink: ResourceProgressSink = {
+        let observed = Arc::clone(&observed);
+        Arc::new(move |fraction| observed.lock().unwrap().push(fraction))
+    };
+    service
+        .download_resources("zh-CN", Arc::clone(&progress_sink))
+        .expect("download succeeds");
+    assert_eq!(backend.download_calls(), vec!["zh-CN"]);
+    assert_eq!(backend.download_progress(), vec![Some(0.4), None]);
+    assert_eq!(observed.lock().unwrap().clone(), vec![Some(0.4), None]);
+
+    let error_sink: ResourceProgressSink = Arc::new(|_| {});
+    backend.set_download_error(DictationError::ResourceDownloadFailed);
+    assert_eq!(
+        service.download_resources("en-US", error_sink),
+        Err(DictationError::ResourceDownloadFailed)
+    );
+    assert_eq!(backend.download_calls(), vec!["zh-CN", "en-US"]);
+    // Invalid BCP-47 tags never reach the backend.
+    let calls_before = backend.download_calls().len();
+    let sink: ResourceProgressSink = Arc::new(|_| {});
+    assert_eq!(
+        service.download_resources("not a locale", sink),
+        Err(DictationError::Unsupported)
+    );
+    assert_eq!(backend.download_calls().len(), calls_before);
 }
 
 // ---------------------------------------------------------------------------
@@ -2012,6 +2136,27 @@ fn build_support_selects_macos_bridge_by_target_os_and_early_returns_otherwise()
     assert!(plan
         .link_directives
         .contains(&"cargo:rustc-link-arg=Speech"));
+
+    // macOS 26+ Swift backend is a standalone universal dylib with a 26.0
+    // deployment target, loaded lazily by the 10.13 ObjC bridge via dlopen.
+    assert_eq!(
+        plan.swift_source,
+        manifest_dir.join("src/dictation/macos_bridge/ink_dictation_speech.swift")
+    );
+    assert_eq!(plan.swift_library_name, "libink_dictation_speech.dylib");
+    assert_eq!(
+        plan.swift_install_name,
+        "@rpath/libink_dictation_speech.dylib"
+    );
+    assert!(plan.swift_targets.contains(&"arm64-apple-macos26.0"));
+    assert!(plan.swift_targets.contains(&"x86_64-apple-macos26.0"));
+    assert!(plan
+        .swift_targets
+        .iter()
+        .all(|target| !target.contains("macos27") && !target.contains("macos10.")));
+    assert!(plan.swift_frameworks.contains(&"Speech"));
+    assert!(plan.swift_frameworks.contains(&"AVFoundation"));
+    assert!(plan.swift_frameworks.contains(&"Foundation"));
 }
 
 // ---------------------------------------------------------------------------
@@ -2025,6 +2170,11 @@ extern "C" {
         bundle_id: *const std::os::raw::c_char,
         has_microphone_usage: bool,
         has_speech_usage: bool,
+    ) -> bool;
+    fn ink_bundle_supports_microphone_prompt(
+        bundle_path: *const std::os::raw::c_char,
+        bundle_id: *const std::os::raw::c_char,
+        has_microphone_usage: bool,
     ) -> bool;
     fn ink_dictation_status_for_recognition_error(
         domain: *const std::os::raw::c_char,
@@ -2105,6 +2255,113 @@ fn tcc_prompt_guard_requires_a_real_app_bundle_with_both_usage_descriptions() {
             "degenerate path {short:?} must be rejected"
         );
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn modern_microphone_prompt_guard_only_requires_microphone_usage() {
+    let path = c_string("/Applications/Inkpoint.app");
+    let id = c_string("dev.md-editor.app");
+    unsafe {
+        assert!(ink_bundle_supports_microphone_prompt(
+            path.as_ptr(),
+            id.as_ptr(),
+            true
+        ));
+        assert!(!ink_bundle_supports_microphone_prompt(
+            path.as_ptr(),
+            id.as_ptr(),
+            false
+        ));
+        let bare = c_string("/Users/someone/repo/target/debug/md-editor");
+        assert!(!ink_bundle_supports_microphone_prompt(
+            bare.as_ptr(),
+            id.as_ptr(),
+            true
+        ));
+        let empty_id = c_string("");
+        assert!(!ink_bundle_supports_microphone_prompt(
+            path.as_ptr(),
+            empty_id.as_ptr(),
+            true
+        ));
+        assert!(!ink_bundle_supports_microphone_prompt(
+            std::ptr::null(),
+            id.as_ptr(),
+            true
+        ));
+    }
+}
+
+#[test]
+fn macos_26_swift_backend_route_is_isolated_and_uses_only_26_apis() {
+    let objc = include_str!("macos_bridge/ink_dictation.m");
+    let swift = include_str!("macos_bridge/ink_dictation_speech.swift");
+    // Modern path is selected by OS availability before legacy, and a missing
+    // dylib maps to backendUnavailable instead of falling back.
+    assert!(objc.contains(
+        "if (@available(macOS 26.0, *)) {\n            return INKModernStatusForLocale(locale);"
+    ));
+    assert!(objc.contains(
+        "return INKModernStart(token, locale, event_callback, destroy_callback, context,"
+    ));
+    assert!(objc.contains("return INK_DICTATION_STATUS_BACKEND_UNAVAILABLE;"));
+    assert!(objc.contains("dlopen(candidate.fileSystemRepresentation, RTLD_NOW | RTLD_LOCAL)"));
+    // Modern path requests only microphone access, never speech recognition.
+    let modern_start = objc
+        .split("API_AVAILABLE(macos(26.0))\nstatic int32_t INKModernStart")
+        .nth(1)
+        .expect("modern start must exist");
+    let modern_section = objc
+        .split("/* -------------------------------------------------------------------------\n * macOS 26+ SpeechAnalyzer modern path")
+        .nth(1)
+        .and_then(|rest| rest.split("int32_t ink_dictation_status(").next())
+        .expect("modern section must exist");
+    assert!(!modern_section.contains("[SFSpeechRecognizer"));
+    assert!(!modern_section.contains("requestAuthorization"));
+    assert!(modern_section.contains("requestAccessForMediaType:AVMediaTypeAudio"));
+    assert!(modern_start.contains("bridge->start("));
+    // Swift backend uses SpeechAnalyzer + DictationTranscriber with the
+    // progressiveShortDictation preset and nothing from macOS 27.
+    assert!(swift.contains("import Speech"));
+    assert!(swift.contains("DictationTranscriber("));
+    assert!(swift.contains(".progressiveShortDictation"));
+    assert!(swift.contains("SpeechAnalyzer(modules:"));
+    assert!(swift.contains("AVAudioConverter("));
+    assert!(swift.contains("AsyncStream<AnalyzerInput>"));
+    assert!(swift.contains("AVAudioEngine()"));
+    assert!(swift.contains("AssetInventory.status(forModules:"));
+    assert!(swift.contains("DictationTranscriber.installedLocales"));
+    assert!(swift.contains("prepareToAnalyze(in:"));
+    for forbidden in [
+        "CaptureInputSequenceProvider",
+        "AnalyzerInputConverter",
+        "SFSpeechRecognizer",
+        "ignoresResourceLimits",
+        "bufferDuration",
+    ] {
+        assert!(
+            !swift.contains(forbidden),
+            "macOS 26 Swift backend must not reference {forbidden}"
+        );
+    }
+    // Status verification must not trigger downloads; only the explicit
+    // download function calls downloadAndInstall().
+    let before_download = swift
+        .split("private func inkDownloadResources(")
+        .nth(1)
+        .and_then(|rest| rest.split("// MARK: - Session").next())
+        .expect("download function must exist");
+    let status_section = swift
+        .split("private func inkVerifyPrepare(")
+        .nth(1)
+        .and_then(|rest| rest.split("private final class InkProgressBox").next())
+        .expect("status functions must exist");
+    assert!(!status_section.contains("downloadAndInstall"));
+    assert!(!status_section.contains("assetInstallationRequest"));
+    assert!(before_download.contains("downloadAndInstall()"));
+    // Legacy TCC guard strings are preserved for the pre-26 path.
+    assert_eq!(objc.matches("INKCanRequestSystemPermission()").count(), 2);
 }
 
 #[test]

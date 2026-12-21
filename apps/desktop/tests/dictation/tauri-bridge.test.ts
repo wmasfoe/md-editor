@@ -6,6 +6,11 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: invokeMock,
   Channel: class {
     onmessage: ((payload: unknown) => void) | null = null;
+    constructor(handler?: (payload: unknown) => void) {
+      // Channel is a Tauri callback carrier, not a DOM EventTarget.
+      // oxlint-disable-next-line unicorn/prefer-add-event-listener
+      if (handler) this.onmessage = handler;
+    }
   },
 }));
 
@@ -58,5 +63,35 @@ describe("Tauri dictation bridge system settings", () => {
     });
     await Promise.resolve();
     await Promise.resolve();
+  });
+});
+
+describe("Tauri dictation bridge explicit resource downloads", () => {
+  it("forwards locale + channel and normalizes progress events", async () => {
+    const progress: Array<{ fraction: number | null }> = [];
+    invokeMock.mockImplementationOnce(async (command: string, args: Record<string, unknown>) => {
+      expect(command).toBe("dictation_download_resources");
+      expect(args.locale).toBe("zh-CN");
+      const channel = args.onEvent as { onmessage: (payload: unknown) => void };
+      channel.onmessage({ type: "progress" });
+      channel.onmessage({ type: "progress", fraction: 0.75 });
+      channel.onmessage({ type: "progress", fraction: "bad" });
+      channel.onmessage({ type: "unexpected" });
+      return undefined;
+    });
+    const bridge = createTauriDictationBridge();
+    await bridge.downloadResources?.({
+      locale: "zh-CN",
+      onProgress: (event) => progress.push(event),
+    });
+    expect(progress).toEqual([{ fraction: null }, { fraction: 0.75 }, { fraction: null }]);
+  });
+
+  it("rejects when the native download command rejects", async () => {
+    invokeMock.mockRejectedValueOnce(new Error("resourceDownloadFailed"));
+    const bridge = createTauriDictationBridge();
+    await expect(
+      bridge.downloadResources?.({ locale: "en-US", onProgress: () => {} }),
+    ).rejects.toThrow("resourceDownloadFailed");
   });
 });

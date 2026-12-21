@@ -21,6 +21,14 @@ pub(crate) struct MacosBridgeBuildPlan {
     pub(crate) compile_flags: &'static [&'static str],
     pub(crate) library_name: &'static str,
     pub(crate) link_directives: &'static [&'static str],
+    /// Swift backend compiled into a standalone macOS 26.0 dylib. The ObjC
+    /// bridge loads it lazily via dlopen() only on macOS 26+, so the main
+    /// executable keeps the 10.13 deployment target and never links Swift.
+    pub(crate) swift_source: PathBuf,
+    pub(crate) swift_library_name: &'static str,
+    pub(crate) swift_install_name: &'static str,
+    pub(crate) swift_targets: &'static [&'static str],
+    pub(crate) swift_frameworks: &'static [&'static str],
 }
 
 pub(crate) fn target_os_is_macos(target_os: &str) -> bool {
@@ -39,9 +47,16 @@ pub(crate) fn macos_bridge_build_plan(
     Some(MacosBridgeBuildPlan {
         header: bridge_dir.join("ink_dictation.h"),
         source: bridge_dir.join("ink_dictation.m"),
+        swift_source: bridge_dir.join("ink_dictation_speech.swift"),
         bridge_dir,
         compile_flags: &["-fobjc-arc", "-fblocks", "-mmacosx-version-min=10.13"],
         library_name: "ink_dictation_bridge",
+        swift_library_name: "libink_dictation_speech.dylib",
+        swift_install_name: "@rpath/libink_dictation_speech.dylib",
+        // Compile both Apple Silicon and Intel slices for a universal dylib.
+        // Both targets use the macOS 26.0 SDK surface (never 27-only APIs).
+        swift_targets: &["arm64-apple-macos26.0", "x86_64-apple-macos26.0"],
+        swift_frameworks: &["Speech", "AVFoundation", "Foundation"],
         // Weak-link Speech (macOS 10.15+) so the app deployment target stays 10.13.
         link_directives: &[
             "cargo:rustc-link-lib=framework=Foundation",
@@ -65,6 +80,7 @@ where
     };
     println!("cargo:rerun-if-changed={}", plan.header.display());
     println!("cargo:rerun-if-changed={}", plan.source.display());
+    println!("cargo:rerun-if-changed={}", plan.swift_source.display());
     build(&plan);
     for directive in plan.link_directives {
         println!("{directive}");

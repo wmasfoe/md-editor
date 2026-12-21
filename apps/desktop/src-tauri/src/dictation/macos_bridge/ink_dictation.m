@@ -1,6 +1,7 @@
 #import "ink_dictation.h"
 
 #import <AVFoundation/AVFoundation.h>
+#import <dlfcn.h>
 #import <AppKit/AppKit.h>
 #import <Foundation/Foundation.h>
 #import <Speech/Speech.h>
@@ -77,6 +78,29 @@ bool ink_bundle_supports_tcc_prompt(const char *bundle_path,
         return false;
     }
     return has_microphone_usage && has_speech_usage;
+}
+
+/* Modern path only asks for microphone authorization, so it only requires the
+ * microphone usage description (and the same real .app bundle identity). */
+bool ink_bundle_supports_microphone_prompt(const char *bundle_path,
+                                           const char *bundle_id,
+                                           bool has_microphone_usage) {
+    if (bundle_path == NULL || bundle_id == NULL) {
+        return false;
+    }
+    static const char kAppSuffix[] = ".app";
+    size_t suffix_length = sizeof(kAppSuffix) - 1;
+    size_t path_length = strlen(bundle_path);
+    if (path_length <= suffix_length) {
+        return false;
+    }
+    if (strcmp(bundle_path + (path_length - suffix_length), kAppSuffix) != 0) {
+        return false;
+    }
+    if (bundle_id[0] == '\0') {
+        return false;
+    }
+    return has_microphone_usage;
 }
 
 /// ASCII case-insensitive substring check for matching system error text such
@@ -1046,6 +1070,279 @@ API_AVAILABLE(macos(10.15))
 
 @end
 
+
+/* -------------------------------------------------------------------------
+ * macOS 26+ SpeechAnalyzer modern path
+ *
+ * The Swift backend lives in a separate dylib with a macOS 26.0 minimum
+ * deployment target. It is loaded lazily with dlopen() only on macOS 26+ so
+ * the main executable keeps its macOS 10.13 deployment target and never links
+ * the Swift runtime on older systems. When the dylib is missing on macOS 26+,
+ * the modern path reports backendUnavailable and never silently falls back to
+ * the legacy SFSpeechRecognizer backend.
+ * ---------------------------------------------------------------------- */
+
+typedef struct {
+    void *library;
+    int32_t (*locale_status)(const char *locale_utf8);
+    int32_t (*resource_status)(const char *locale_utf8);
+    int32_t (*download_resources)(const char *locale_utf8,
+                                  INKDictationResourceProgressCallback callback,
+                                  void *context);
+    int32_t (*start)(uint64_t token,
+                     const char *locale_utf8,
+                     INKDictationEventCallback event_callback,
+                     INKDictationDestroyCallback destroy_callback,
+                     void *context,
+                     INKDictationCancelProbe cancel_probe,
+                     void *cancel_context,
+                     void **out_handle);
+    void (*stop_capture)(void *handle);
+    void (*cancel)(void *handle);
+    void (*release)(void *handle);
+} INKModernSwiftBridge;
+
+static INKModernSwiftBridge gINKModernBridge;
+static dispatch_once_t gINKModernBridgeOnce;
+
+static NSString *INKModernLibraryName(void) {
+    return @"libink_dictation_speech.dylib";
+}
+
+static NSArray<NSString *> *INKModernLibraryCandidates(void) {
+    NSMutableArray<NSString *> *candidates = [NSMutableArray array];
+    NSString *name = INKModernLibraryName();
+    NSBundle *bundle = [NSBundle mainBundle];
+    NSString *frameworks = [bundle privateFrameworksPath];
+    if (frameworks.length > 0) {
+        [candidates addObject:[frameworks stringByAppendingPathComponent:name]];
+    }
+    NSURL *bundleURL = [bundle bundleURL];
+    if (bundleURL != nil && [[bundleURL pathExtension] isEqualToString:@"app"]) {
+        [candidates addObject:[[[bundleURL path] stringByAppendingPathComponent:@"Contents/Frameworks"]
+                                  stringByAppendingPathComponent:name]];
+    }
+    NSString *executable = [bundle executablePath];
+    if (executable.length > 0) {
+        NSString *executableDir = [executable stringByDeletingLastPathComponent];
+        [candidates addObject:[executableDir stringByAppendingPathComponent:name]];
+        if ([[executableDir lastPathComponent] isEqualToString:@"deps"]) {
+            [candidates addObject:[[executableDir stringByDeletingLastPathComponent]
+                                      stringByAppendingPathComponent:name]];
+        }
+    }
+    NSString *resourcePath = bundle.resourcePath;
+    if (resourcePath.length > 0) {
+        [candidates addObject:[resourcePath stringByAppendingPathComponent:name]];
+    }
+    return candidates;
+}
+
+static bool INKLoadModernSymbol(void *library, const char *name, void *out_symbol) {
+    void *symbol = dlsym(library, name);
+    if (symbol == NULL) {
+        return false;
+    }
+    memcpy(out_symbol, &symbol, sizeof(symbol));
+    return true;
+}
+
+static INKModernSwiftBridge *INKGetModernBridge(void) {
+    dispatch_once(&gINKModernBridgeOnce, ^{
+        NSArray<NSString *> *candidates = INKModernLibraryCandidates();
+        void *library = NULL;
+        NSString *loadedPath = nil;
+        for (NSString *candidate in candidates) {
+            library = dlopen(candidate.fileSystemRepresentation, RTLD_NOW | RTLD_LOCAL);
+            if (library != NULL) {
+                loadedPath = candidate;
+                break;
+            }
+        }
+        if (library == NULL) {
+            INKLogDiagnostic([NSString
+                stringWithFormat:@"modern dictation dylib unavailable (%@)", INKModernLibraryName()]);
+            return;
+        }
+        INKModernSwiftBridge bridge;
+        memset(&bridge, 0, sizeof(bridge));
+        bridge.library = library;
+        bool ok = INKLoadModernSymbol(library, "ink_swift_locale_status", &bridge.locale_status) &&
+                  INKLoadModernSymbol(library, "ink_swift_resource_status", &bridge.resource_status) &&
+                  INKLoadModernSymbol(library, "ink_swift_download_resources",
+                                      &bridge.download_resources) &&
+                  INKLoadModernSymbol(library, "ink_swift_start", &bridge.start) &&
+                  INKLoadModernSymbol(library, "ink_swift_stop_capture", &bridge.stop_capture) &&
+                  INKLoadModernSymbol(library, "ink_swift_cancel", &bridge.cancel) &&
+                  INKLoadModernSymbol(library, "ink_swift_release", &bridge.release);
+        if (!ok) {
+            INKLogDiagnostic([NSString
+                stringWithFormat:@"modern dictation dylib missing symbols (%@)", loadedPath]);
+            dlclose(library);
+            return;
+        }
+        gINKModernBridge = bridge;
+        INKLogDiagnostic([NSString
+            stringWithFormat:@"modern dictation backend loaded (%@)", loadedPath]);
+    });
+    if (gINKModernBridge.library == NULL || gINKModernBridge.start == NULL) {
+        return NULL;
+    }
+    return &gINKModernBridge;
+}
+
+API_AVAILABLE(macos(26.0))
+static bool INKCurrentBundleSupportsModernPrompt(void) {
+    NSBundle *bundle = [NSBundle mainBundle];
+    if (bundle == nil) {
+        return false;
+    }
+    NSDictionary *info = bundle.infoDictionary;
+    NSString *microphone = INKUsageDescriptionString(info, @"NSMicrophoneUsageDescription");
+    NSString *path = bundle.bundlePath;
+    NSString *identifier = bundle.bundleIdentifier;
+    return ink_bundle_supports_microphone_prompt(path.UTF8String, identifier.UTF8String,
+                                                 microphone != nil);
+}
+
+API_AVAILABLE(macos(26.0))
+static int32_t INKModernStatusForLocale(NSString *locale) {
+    if (locale.length == 0) {
+        return INK_DICTATION_STATUS_LOCALE_UNSUPPORTED;
+    }
+    INKModernSwiftBridge *bridge = INKGetModernBridge();
+    if (bridge == NULL) {
+        return INK_DICTATION_STATUS_BACKEND_UNAVAILABLE;
+    }
+    const char *localeUtf8 = locale.UTF8String;
+    if (localeUtf8 == NULL) {
+        return INK_DICTATION_STATUS_LOCALE_UNSUPPORTED;
+    }
+    int32_t localeStatus = bridge->locale_status(localeUtf8);
+    if (localeStatus != INK_DICTATION_STATUS_READY) {
+        return localeStatus;
+    }
+    if ([AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeAudio] == nil) {
+        return INK_DICTATION_STATUS_NO_AUDIO_DEVICE;
+    }
+    AVAuthorizationStatus microphone =
+        [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
+    if (microphone == AVAuthorizationStatusDenied ||
+        microphone == AVAuthorizationStatusRestricted) {
+        return INK_DICTATION_STATUS_MICROPHONE_DENIED;
+    }
+    if (microphone == AVAuthorizationStatusNotDetermined) {
+        return INK_DICTATION_STATUS_PERMISSION_REQUIRED;
+    }
+    return bridge->resource_status(localeUtf8);
+}
+
+API_AVAILABLE(macos(26.0))
+static void INKModernRequestAccess(NSString *locale,
+                                   INKDictationPrepareCallback callback,
+                                   void *context) {
+    if (locale.length == 0) {
+        callback(context, INK_DICTATION_STATUS_LOCALE_UNSUPPORTED);
+        return;
+    }
+    INKModernSwiftBridge *bridge = INKGetModernBridge();
+    if (bridge == NULL) {
+        callback(context, INK_DICTATION_STATUS_BACKEND_UNAVAILABLE);
+        return;
+    }
+    AVAuthorizationStatus microphone =
+        [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
+    if (microphone == AVAuthorizationStatusDenied ||
+        microphone == AVAuthorizationStatusRestricted) {
+        callback(context, INK_DICTATION_STATUS_MICROPHONE_DENIED);
+        return;
+    }
+    if (microphone == AVAuthorizationStatusNotDetermined) {
+        if (!INKCurrentBundleSupportsModernPrompt()) {
+            INKLogDiagnostic(@"Skipping microphone prompt: the host is not a real app bundle "
+                             @"with NSMicrophoneUsageDescription.");
+            callback(context, INK_DICTATION_STATUS_BACKEND_UNAVAILABLE);
+            return;
+        }
+        [AVCaptureDevice
+            requestAccessForMediaType:AVMediaTypeAudio
+                  completionHandler:^(BOOL granted) {
+                      (void)granted;
+                      callback(context, INKModernStatusForLocale(locale));
+                  }];
+        return;
+    }
+    callback(context, INKModernStatusForLocale(locale));
+}
+
+@interface INKDictationSessionHandle : NSObject
+/* Untyped so the wrapper itself stays available at the 10.13 deployment target;
+ * only the @available(macOS 10.15) legacy branch casts it to the controller. */
+@property(nonatomic, strong, nullable) id legacyController;
+@property(nonatomic, assign, nullable) void *modernHandle;
+@property(nonatomic, assign) BOOL modern;
+@end
+
+@implementation INKDictationSessionHandle
+@end
+
+API_AVAILABLE(macos(26.0))
+static int32_t INKModernStart(uint64_t token,
+                              NSString *locale,
+                              INKDictationEventCallback event_callback,
+                              INKDictationDestroyCallback destroy_callback,
+                              void *context,
+                              INKDictationCancelProbe cancel_probe,
+                              void *cancel_context,
+                              INKDictationSession **out_handle) {
+    INKModernSwiftBridge *bridge = INKGetModernBridge();
+    if (bridge == NULL) {
+        destroy_callback(context);
+        return INK_DICTATION_STATUS_BACKEND_UNAVAILABLE;
+    }
+    if (INKStartCancelled(cancel_probe, cancel_context)) {
+        destroy_callback(context);
+        return INK_DICTATION_STATUS_CANCELLED;
+    }
+    int32_t status = INKModernStatusForLocale(locale);
+    if (status != INK_DICTATION_STATUS_READY) {
+        destroy_callback(context);
+        return status;
+    }
+    if (INKStartCancelled(cancel_probe, cancel_context)) {
+        destroy_callback(context);
+        return INK_DICTATION_STATUS_CANCELLED;
+    }
+    void *swiftHandle = NULL;
+    int32_t startStatus =
+        bridge->start(token, locale.UTF8String, event_callback, destroy_callback, context,
+                      cancel_probe, cancel_context, &swiftHandle);
+    if (startStatus != INK_DICTATION_STATUS_READY || swiftHandle == NULL) {
+        if (swiftHandle != NULL) {
+            bridge->cancel(swiftHandle);
+            bridge->release(swiftHandle);
+        }
+        if (startStatus == INK_DICTATION_STATUS_READY) {
+            startStatus = INK_DICTATION_STATUS_FAILED;
+        }
+        return startStatus;
+    }
+    INKDictationSessionHandle *handle = [[INKDictationSessionHandle alloc] init];
+    if (handle == nil) {
+        bridge->cancel(swiftHandle);
+        bridge->release(swiftHandle);
+        return INK_DICTATION_STATUS_FAILED;
+    }
+    handle.modern = YES;
+    handle.modernHandle = swiftHandle;
+    *out_handle = (INKDictationSession *)(__bridge_retained void *)handle;
+    return INK_DICTATION_STATUS_READY;
+}
+
+static INKDictationSessionHandle *INKHandleFromSession(INKDictationSession *session) {
+    return (__bridge INKDictationSessionHandle *)(void *)session;
+}
+
 int32_t ink_dictation_status(const char *locale_utf8) {
     if (locale_utf8 == NULL) {
         return INK_DICTATION_STATUS_UNSUPPORTED;
@@ -1055,6 +1352,9 @@ int32_t ink_dictation_status(const char *locale_utf8) {
         if (locale == nil) {
             return INK_DICTATION_STATUS_UNSUPPORTED;
         }
+        if (@available(macOS 26.0, *)) {
+            return INKModernStatusForLocale(locale);
+        }
         if (@available(macOS 10.15, *)) {
             return [INKDictationSupport statusForLocale:locale];
         }
@@ -1062,17 +1362,54 @@ int32_t ink_dictation_status(const char *locale_utf8) {
     }
 }
 
-void ink_dictation_request_access(INKDictationPrepareCallback callback, void *context) {
+void ink_dictation_request_access(const char *locale_utf8,
+                                  INKDictationPrepareCallback callback,
+                                  void *context) {
     if (callback == NULL) {
         return;
     }
-    if (@available(macOS 10.15, *)) {
-        [INKDictationSupport requestAccessWithCallback:^(int32_t status) {
-            callback(context, status);
-        }];
-        return;
+    @autoreleasepool {
+        NSString *locale =
+            locale_utf8 != NULL ? [NSString stringWithUTF8String:locale_utf8] : nil;
+        if (@available(macOS 26.0, *)) {
+            if (locale == nil) {
+                callback(context, INK_DICTATION_STATUS_LOCALE_UNSUPPORTED);
+                return;
+            }
+            INKModernRequestAccess(locale, callback, context);
+            return;
+        }
+        if (@available(macOS 10.15, *)) {
+            [INKDictationSupport requestAccessWithCallback:^(int32_t status) {
+                callback(context, status);
+            }];
+            return;
+        }
+        callback(context, INK_DICTATION_STATUS_UNSUPPORTED);
     }
-    callback(context, INK_DICTATION_STATUS_UNSUPPORTED);
+}
+
+int32_t ink_dictation_download_resources(
+    const char *locale_utf8,
+    INKDictationResourceProgressCallback progress_callback,
+    void *context) {
+    if (locale_utf8 == NULL) {
+        return INK_DICTATION_STATUS_LOCALE_UNSUPPORTED;
+    }
+    @autoreleasepool {
+        if (@available(macOS 26.0, *)) {
+            NSString *locale = [NSString stringWithUTF8String:locale_utf8];
+            if (locale == nil) {
+                return INK_DICTATION_STATUS_LOCALE_UNSUPPORTED;
+            }
+            INKModernSwiftBridge *bridge = INKGetModernBridge();
+            if (bridge == NULL) {
+                return INK_DICTATION_STATUS_BACKEND_UNAVAILABLE;
+            }
+            return bridge->download_resources(locale_utf8, progress_callback, context);
+        }
+        return INK_DICTATION_STATUS_UNSUPPORTED;
+    }
 }
 
 int32_t ink_dictation_start(uint64_t token,
@@ -1099,6 +1436,10 @@ int32_t ink_dictation_start(uint64_t token,
             destroy_callback(context);
             return INK_DICTATION_STATUS_UNSUPPORTED;
         }
+        if (@available(macOS 26.0, *)) {
+            return INKModernStart(token, locale, event_callback, destroy_callback, context,
+                                  cancel_probe, cancel_context, out_handle);
+        }
         if (@available(macOS 10.15, *)) {
             if (INKStartCancelled(cancel_probe, cancel_context)) {
                 destroy_callback(context);
@@ -1119,7 +1460,14 @@ int32_t ink_dictation_start(uint64_t token,
             if (status != INK_DICTATION_STATUS_READY) {
                 return status;
             }
-            *out_handle = (INKDictationSession *)(__bridge_retained void *)controller;
+            INKDictationSessionHandle *handle = [[INKDictationSessionHandle alloc] init];
+            if (handle == nil) {
+                [controller cancel];
+                return INK_DICTATION_STATUS_FAILED;
+            }
+            handle.modern = NO;
+            handle.legacyController = controller;
+            *out_handle = (INKDictationSession *)(__bridge_retained void *)handle;
             return INK_DICTATION_STATUS_READY;
         }
         destroy_callback(context);
@@ -1132,10 +1480,18 @@ void ink_dictation_stop_capture(INKDictationSession *session) {
         return;
     }
     @autoreleasepool {
+        INKDictationSessionHandle *handle = INKHandleFromSession(session);
+        if (handle.modern) {
+            if (@available(macOS 26.0, *)) {
+                INKModernSwiftBridge *bridge = INKGetModernBridge();
+                if (bridge != NULL && handle.modernHandle != NULL) {
+                    bridge->stop_capture(handle.modernHandle);
+                }
+            }
+            return;
+        }
         if (@available(macOS 10.15, *)) {
-            INKDictationController *controller =
-                (__bridge INKDictationController *)(void *)session;
-            [controller stopCapture];
+            [(INKDictationController *)handle.legacyController stopCapture];
         }
     }
 }
@@ -1145,10 +1501,18 @@ void ink_dictation_cancel(INKDictationSession *session) {
         return;
     }
     @autoreleasepool {
+        INKDictationSessionHandle *handle = INKHandleFromSession(session);
+        if (handle.modern) {
+            if (@available(macOS 26.0, *)) {
+                INKModernSwiftBridge *bridge = INKGetModernBridge();
+                if (bridge != NULL && handle.modernHandle != NULL) {
+                    bridge->cancel(handle.modernHandle);
+                }
+            }
+            return;
+        }
         if (@available(macOS 10.15, *)) {
-            INKDictationController *controller =
-                (__bridge INKDictationController *)(void *)session;
-            [controller cancel];
+            [(INKDictationController *)handle.legacyController cancel];
         }
     }
 }
@@ -1158,11 +1522,20 @@ void ink_dictation_release(INKDictationSession *session) {
         return;
     }
     @autoreleasepool {
-        if (@available(macOS 10.15, *)) {
-            INKDictationController *controller =
-                (__bridge_transfer INKDictationController *)(void *)session;
-            (void)controller;
+        INKDictationSessionHandle *handle =
+            (__bridge_transfer INKDictationSessionHandle *)(void *)session;
+        if (handle.modern) {
+            void *swiftHandle = handle.modernHandle;
+            handle.modernHandle = NULL;
+            if (@available(macOS 26.0, *)) {
+                INKModernSwiftBridge *bridge = INKGetModernBridge();
+                if (bridge != NULL && swiftHandle != NULL) {
+                    bridge->release(swiftHandle);
+                }
+            }
+            return;
         }
+        (void)handle;
     }
 }
 

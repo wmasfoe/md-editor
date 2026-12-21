@@ -9,10 +9,27 @@ export type DictationPrepareStatus =
   | "microphoneDenied"
   | "speechDenied"
   | "unsupported"
-  | "unavailable";
+  | "unavailable"
+  /** macOS 26+ SpeechAnalyzer path statuses, intentionally distinct from legacy states. */
+  | "localeUnsupported"
+  | "resourcesRequired"
+  | "backendUnavailable"
+  | "noAudioDevice";
 
 export type DictationErrorCode =
-  DictationPrepareStatus | "busy" | "noSpeech" | "timeout" | "failed" | "cancelled";
+  | DictationPrepareStatus
+  | "busy"
+  | "noSpeech"
+  | "timeout"
+  | "failed"
+  | "cancelled"
+  | "resourceDownloadFailed";
+
+/** Progress reported by an explicit system speech asset download. */
+export interface DictationResourceProgress {
+  /** 0..1 when the system reports a trustworthy determinate fraction; null while indeterminate. */
+  readonly fraction: number | null;
+}
 
 export type DictationEvent =
   | { readonly type: "listening" }
@@ -55,6 +72,16 @@ export interface DictationBridge {
    * problem. Optional so test bridges and non-macOS platforms degrade quietly.
    */
   readonly openSystemSettings?: (target: DictationSystemSettingsTarget) => void | Promise<void>;
+  /**
+   * Explicitly triggers a system speech asset download for `locale`. Only the
+   * settings page calls this after an explicit enable or language change, never
+   * during passive status queries or body hold-to-dictate. Optional so legacy
+   * test bridges without the macOS 26+ path keep working.
+   */
+  readonly downloadResources?: (input: {
+    readonly locale: DictationLocale;
+    readonly onProgress: (progress: DictationResourceProgress) => void;
+  }) => Promise<void>;
 }
 
 export type DictationFormatContext = "prose" | "heading" | "code" | "inline";

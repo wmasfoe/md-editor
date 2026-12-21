@@ -16,10 +16,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppDictationSettings } from "../../src/app/settings/app-settings";
 
 const prepare = vi.hoisted(() => vi.fn());
+const downloadResources = vi.hoisted(() => vi.fn());
 const haptic = vi.hoisted(() => vi.fn());
 const openSystemSettings = vi.hoisted(() => vi.fn());
 const loadBridge = vi.hoisted(() =>
-  vi.fn(async () => ({ prepare, start: vi.fn(), stop: vi.fn(), haptic, openSystemSettings })),
+  vi.fn(async () => ({
+    prepare,
+    start: vi.fn(),
+    stop: vi.fn(),
+    haptic,
+    openSystemSettings,
+    downloadResources,
+  })),
 );
 
 vi.mock("../../src/dictation/platform", () => ({
@@ -56,9 +64,18 @@ async function settle() {
   });
 }
 
+/** Drain chained async bridge/download continuations inside act(). */
+async function flushMicrotasks() {
+  for (let index = 0; index < 12; index += 1) {
+    await Promise.resolve();
+  }
+}
+
 beforeEach(() => {
   prepare.mockReset();
   prepare.mockImplementation(async () => "ready");
+  downloadResources.mockReset();
+  downloadResources.mockImplementation(async () => {});
   haptic.mockReset();
   openSystemSettings.mockReset();
   loadBridge.mockClear();
@@ -588,5 +605,290 @@ describe("passive permission state", () => {
     });
     expect(prepare).toHaveBeenCalledWith({ locale: "zh-CN", requestAccess: false });
     expect(query('[data-testid="dictation-retry"]')).not.toBeNull();
+  });
+});
+
+describe("macOS 26+ on-device model download", () => {
+  it("never triggers a download on passive status checks or focus; only explicit enable does", async () => {
+    prepare.mockImplementation(async () => "resourcesRequired");
+    render({ enabled: false, locale: null, hapticFeedback: true }, () => {});
+    await settle();
+    expect(downloadResources).not.toHaveBeenCalled();
+    expect(statusText()).toContain("本机听写模型尚未下载");
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(downloadResources).not.toHaveBeenCalled();
+    expect(prepare.mock.calls.every(([input]) => input.requestAccess === false)).toBe(true);
+  });
+
+  it("shows waiting, determinate progress and enables only after download + recheck succeeds", async () => {
+    let resolveDownload: (() => void) | null = null;
+    let progressHandler: ((progress: { fraction: number | null }) => void) | null = null;
+    let call = 0;
+    prepare.mockImplementation(async () => {
+      call += 1;
+      // 1: initial passive check, 2: explicit probe, 3: post-download recheck
+      return call === 1 || call === 2 ? "resourcesRequired" : "ready";
+    });
+    downloadResources.mockImplementation(
+      (input: { locale: string; onProgress: (progress: { fraction: number | null }) => void }) => {
+        progressHandler = input.onProgress;
+        return new Promise<void>((resolve) => {
+          resolveDownload = resolve;
+        });
+      },
+    );
+    const changes: AppDictationSettings[] = [];
+    const onChange = (next: AppDictationSettings) => {
+      changes.push(next);
+      render(next, onChange);
+    };
+    render({ enabled: false, locale: null, hapticFeedback: true }, onChange);
+    await settle();
+    expect(downloadResources).not.toHaveBeenCalled();
+
+    await act(async () => {
+      toggle().click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(downloadResources).toHaveBeenCalledTimes(1);
+    expect(downloadResources).toHaveBeenCalledWith(expect.objectContaining({ locale: "zh-CN" }));
+    // 下载在途：开关显示开启态，但草稿仍未写入 enabled: true。
+    expect(toggle().checked).toBe(true);
+    expect(changes).toHaveLength(0);
+    expect(statusText()).toContain("正在等待系统下载本机听写模型");
+    expect(query('[data-testid="dictation-resource-progress"]')).toBeNull();
+    expect(query('[data-testid="dictation-permission-status"]')?.getAttribute("aria-busy")).toBe(
+      "true",
+    );
+
+    await act(async () => {
+      progressHandler?.({ fraction: 0.42 });
+      await Promise.resolve();
+    });
+    expect(statusText()).toContain("42%");
+    const progressbar = query('[data-testid="dictation-resource-progress"]');
+    expect(progressbar?.getAttribute("role")).toBe("progressbar");
+    expect(progressbar?.getAttribute("aria-valuenow")).toBe("42");
+    expect(progressbar?.getAttribute("aria-valuetext")).toBe("42%");
+
+    await act(async () => {
+      progressHandler?.({ fraction: null });
+      resolveDownload?.();
+      await flushMicrotasks();
+    });
+    expect(changes.at(-1)).toEqual({ enabled: true, locale: null, hapticFeedback: true });
+    expect(toggle().checked).toBe(true);
+    expect(statusText()).toContain("已就绪");
+  });
+
+  it("shows a failure message with Retry and retries the download explicitly", async () => {
+    let installed = false;
+    prepare.mockImplementation(async () => (installed ? "ready" : "resourcesRequired"));
+    downloadResources.mockRejectedValueOnce(new Error("resourceDownloadFailed"));
+    const changes: AppDictationSettings[] = [];
+    const onChange = (next: AppDictationSettings) => {
+      changes.push(next);
+      render(next, onChange);
+    };
+    render({ enabled: false, locale: null, hapticFeedback: true }, onChange);
+    await settle();
+    await act(async () => {
+      toggle().click();
+      await flushMicrotasks();
+    });
+    expect(downloadResources).toHaveBeenCalledTimes(1);
+    expect(toggle().checked).toBe(false);
+    expect(changes).toHaveLength(0);
+    expect(statusText()).toContain("本机听写模型下载失败");
+    expect(query('[data-testid="dictation-permission-status"]')?.getAttribute("data-tone")).toBe(
+      "problem",
+    );
+    const retry = query('[data-testid="dictation-retry"]');
+    expect(retry).not.toBeNull();
+    expect(query('[data-testid="dictation-open-system-settings"]')).toBeNull();
+
+    downloadResources.mockImplementationOnce(async () => {
+      installed = true;
+    });
+    await act(async () => {
+      retry!.click();
+      await flushMicrotasks();
+    });
+    expect(downloadResources).toHaveBeenCalledTimes(2);
+    expect(statusText()).toContain("已就绪");
+    expect(toggle().checked).toBe(false);
+    expect(changes).toHaveLength(0);
+  });
+
+  it("ignores stale progress and completion after switching language mid-download", async () => {
+    const downloads: Array<{
+      locale: string;
+      onProgress: (progress: { fraction: number | null }) => void;
+      resolve: () => void;
+    }> = [];
+    prepare.mockImplementation(async () => "resourcesRequired");
+    downloadResources.mockImplementation(
+      (input: { locale: string; onProgress: (progress: { fraction: number | null }) => void }) => {
+        return new Promise<void>((resolve) => {
+          downloads.push({ locale: input.locale, onProgress: input.onProgress, resolve });
+        });
+      },
+    );
+    const changes: AppDictationSettings[] = [];
+    const onChange = (next: AppDictationSettings) => {
+      changes.push(next);
+      render(next, onChange);
+    };
+    render({ enabled: false, locale: null, hapticFeedback: true }, onChange);
+    await settle();
+
+    await act(async () => {
+      toggle().click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(downloads).toHaveLength(1);
+    expect(downloads[0].locale).toBe("zh-CN");
+
+    await act(async () => {
+      const select = query("#dictation-language") as HTMLSelectElement;
+      select.value = "en-US";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(downloads).toHaveLength(2);
+    expect(downloads[1].locale).toBe("en-US");
+
+    // 旧语言的迟到进度不得覆盖新语言状态。
+    await act(async () => {
+      downloads[0].onProgress({ fraction: 0.9 });
+      await Promise.resolve();
+    });
+    expect(statusText()).toContain("正在等待系统下载本机听写模型");
+    await act(async () => {
+      downloads[1].onProgress({ fraction: 0.25 });
+      await Promise.resolve();
+    });
+    expect(statusText()).toContain("25%");
+
+    // 旧语言下载完成（迟到的 ready）不得把开关打开或覆盖新语言。
+    prepare.mockImplementation(async () => "ready");
+    await act(async () => {
+      downloads[0].resolve();
+      await flushMicrotasks();
+    });
+    expect(toggle().checked).toBe(true); // 仍是新语言 enablePending
+    expect(changes.at(-1)?.locale).toBe("en-US");
+    expect(changes.at(-1)?.enabled).not.toBe(true);
+
+    await act(async () => {
+      downloads[1].resolve();
+      await flushMicrotasks();
+    });
+    expect(changes.at(-1)).toEqual({ enabled: true, locale: "en-US", hapticFeedback: true });
+    expect(toggle().checked).toBe(true);
+  });
+
+  it("ignores a late download resolution after the settings section unmounts", async () => {
+    let resolveDownload: (() => void) | null = null;
+    prepare.mockImplementation(async () => "resourcesRequired");
+    downloadResources.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveDownload = resolve;
+        }),
+    );
+    const changes: AppDictationSettings[] = [];
+    render({ enabled: false, locale: null, hapticFeedback: true }, (next) => changes.push(next));
+    await settle();
+    await act(async () => {
+      toggle().click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(resolveDownload).not.toBeNull();
+    act(() => root.unmount());
+    container.remove();
+    await act(async () => {
+      resolveDownload?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(changes).toHaveLength(0);
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+  });
+
+  it("invalidates an in-flight download when the toggle is switched off", async () => {
+    let resolveDownload: (() => void) | null = null;
+    let progressHandler: ((progress: { fraction: number | null }) => void) | null = null;
+    prepare.mockImplementation(async () => "resourcesRequired");
+    downloadResources.mockImplementation(
+      (input: { onProgress: (progress: { fraction: number | null }) => void }) => {
+        progressHandler = input.onProgress;
+        return new Promise<void>((resolve) => {
+          resolveDownload = resolve;
+        });
+      },
+    );
+    const changes: AppDictationSettings[] = [];
+    render({ enabled: false, locale: null, hapticFeedback: true }, (next) => changes.push(next));
+    await settle();
+    await act(async () => {
+      toggle().click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(toggle().checked).toBe(true);
+    await act(async () => {
+      toggle().click();
+      await Promise.resolve();
+    });
+    expect(toggle().checked).toBe(false);
+    await act(async () => {
+      progressHandler?.({ fraction: 0.7 });
+      resolveDownload?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(changes).toHaveLength(0);
+    expect(toggle().checked).toBe(false);
+    expect(statusText()).not.toContain("70%");
+  });
+
+  it("triggers a download on an explicit language switch when resources are missing", async () => {
+    let call = 0;
+    prepare.mockImplementation(async () => {
+      call += 1;
+      // initial mount passive -> ready, explicit switch check -> resourcesRequired,
+      // post-download check -> ready
+      return call === 2 ? "resourcesRequired" : "ready";
+    });
+    downloadResources.mockResolvedValue(undefined);
+    const changes: AppDictationSettings[] = [];
+    const onChange = (next: AppDictationSettings) => {
+      changes.push(next);
+      render(next, onChange);
+    };
+    render({ enabled: false, locale: null, hapticFeedback: true }, onChange);
+    await settle();
+    expect(downloadResources).not.toHaveBeenCalled();
+    await act(async () => {
+      const select = query("#dictation-language") as HTMLSelectElement;
+      select.value = "en-US";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      await flushMicrotasks();
+    });
+    expect(changes.at(-1)).toEqual({ enabled: false, locale: "en-US", hapticFeedback: true });
+    expect(downloadResources).toHaveBeenCalledTimes(1);
+    expect(downloadResources).toHaveBeenCalledWith(expect.objectContaining({ locale: "en-US" }));
+    expect(toggle().checked).toBe(false);
   });
 });

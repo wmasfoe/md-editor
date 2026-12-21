@@ -9,6 +9,7 @@ import type {
   DictationEvent,
   DictationPause,
   DictationPrepareStatus,
+  DictationResourceProgress,
 } from "./types.ts";
 
 const PREPARE_STATUSES: readonly DictationPrepareStatus[] = [
@@ -18,6 +19,10 @@ const PREPARE_STATUSES: readonly DictationPrepareStatus[] = [
   "speechDenied",
   "unsupported",
   "unavailable",
+  "localeUnsupported",
+  "resourcesRequired",
+  "backendUnavailable",
+  "noAudioDevice",
 ];
 
 const ERROR_CODES: readonly DictationErrorCode[] = [
@@ -27,6 +32,7 @@ const ERROR_CODES: readonly DictationErrorCode[] = [
   "timeout",
   "failed",
   "cancelled",
+  "resourceDownloadFailed",
 ];
 
 export function isDictationPrepareStatus(value: unknown): value is DictationPrepareStatus {
@@ -100,4 +106,16 @@ export function normalizeDictationEvent(raw: unknown): DictationEvent | null {
     default:
       return null;
   }
+}
+
+/** Normalizes a native resource progress payload into a trustworthy fraction or waiting null. */
+export function normalizeDictationResourceProgress(raw: unknown): DictationResourceProgress | null {
+  if (!raw || typeof raw !== "object") return null;
+  const record = raw as Record<string, unknown>;
+  if (record.type !== "progress") return null;
+  const fraction = record.fraction;
+  if (typeof fraction !== "number" || !Number.isFinite(fraction)) {
+    return { fraction: null };
+  }
+  return { fraction: Math.min(1, Math.max(0, fraction)) };
 }

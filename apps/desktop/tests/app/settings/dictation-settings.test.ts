@@ -234,6 +234,50 @@ describe("dictation copy", () => {
     }
   });
 
+  it("has dedicated macOS 26+ resource and failure copy in every locale without Keyboard Dictation guidance", () => {
+    for (const [name, locale] of Object.entries(locales)) {
+      const permission = locale.editor.dictation.permission as Record<string, string>;
+      const errors = locale.editor.dictation.errors as Record<string, string>;
+      const resources = locale.editor.dictation.resources as Record<string, string>;
+      for (const key of [
+        "localeUnsupported",
+        "resourcesRequired",
+        "backendUnavailable",
+        "noAudioDevice",
+      ]) {
+        expect(`${name}.permission.${key}=${typeof permission[key]}`).toBe(
+          `${name}.permission.${key}=string`,
+        );
+        expect(`${name}.errors.${key}=${typeof errors[key]}`).toBe(`${name}.errors.${key}=string`);
+        expect(permission[key].length).toBeGreaterThan(0);
+      }
+      expect(errors.resourceDownloadFailed.length).toBeGreaterThan(0);
+      for (const key of ["waiting", "downloading", "progressAria", "failed"]) {
+        expect(`${name}.resources.${key}=${typeof resources[key]}`).toBe(
+          `${name}.resources.${key}=string`,
+        );
+        expect(resources[key].length).toBeGreaterThan(0);
+      }
+      // New path copy must never tell users to turn on system Keyboard Dictation.
+      for (const copy of [
+        permission.localeUnsupported,
+        permission.resourcesRequired,
+        permission.backendUnavailable,
+        permission.noAudioDevice,
+        errors.localeUnsupported,
+        errors.resourcesRequired,
+        errors.backendUnavailable,
+        errors.noAudioDevice,
+        errors.resourceDownloadFailed,
+        resources.failed,
+      ]) {
+        expect(copy).not.toMatch(
+          /键盘 > 听写|鍵盤 > 聽寫|Keyboard > Dictation|キーボード > 音声入力/u,
+        );
+      }
+    }
+  });
+
   it("labels the macOS System Settings action in every locale", () => {
     expect(zh.editor.dictation.openSystemSettings).toBe("打开系统设置");
     expect(zhHant.editor.dictation.openSystemSettings).toBe("開啟系統設定");

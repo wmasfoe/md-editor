@@ -623,10 +623,10 @@ export const zhHant: TranslationSchema = {
       allow: "允許聽寫",
       retry: "重試",
       permission: {
-        intro: "開啟時需允許使用麥克風與語音辨識",
+        intro: "開啟時需允許系統所需權限，並準備本機聽寫",
         checking: "正在檢查權限…",
         readyNotice: "已就緒 · 在正文長按觸控板或滑鼠左鍵即可聽寫",
-        permissionRequired: "需要麥克風與語音辨識權限 · 在設定中允許後重試",
+        permissionRequired: "需要麥克風權限 · 在設定中允許後重試",
 
         microphoneDenied: "麥克風未授權 · 在設定中允許後重試",
 
@@ -636,7 +636,17 @@ export const zhHant: TranslationSchema = {
 
         unavailable: "本機語音辨識暫不可用。請在「系統設定 > 鍵盤 > 聽寫」中開啟聽寫後重試。",
 
+        localeUnsupported: "目前語言不支援本機聽寫 · 請在設定中更換語言",
+        resourcesRequired: "本機聽寫模型尚未下載 · 啟用語音輸入後將下載",
+        backendUnavailable: "此 Mac 的本機聽寫服務暫不可用 · 請稍後重試",
+        noAudioDevice: "找不到麥克風或音訊輸入裝置 · 請連接後重試",
         failed: "無法檢查語音輸入權限，請重試。",
+      },
+      resources: {
+        waiting: "正在等待系統下載本機聽寫模型…",
+        downloading: "正在下載本機聽寫模型… {{progress}}%",
+        progressAria: "本機聽寫模型下載進度",
+        failed: "本機聽寫模型下載失敗 · 請檢查網路後重試",
       },
       status: {
         preparing: "正在準備…",
@@ -652,11 +662,16 @@ export const zhHant: TranslationSchema = {
         escCancel: "Esc 取消",
       },
       errors: {
-        permissionRequired: "需要麥克風與語音辨識權限 · 在設定中允許後重試",
+        permissionRequired: "需要麥克風權限 · 在設定中允許後重試",
         microphoneDenied: "麥克風未授權 · 在設定中允許後重試",
         speechDenied: "語音辨識未授權 · 在設定中允許後重試",
         unsupported: "此 Mac 或目前語言不支援本機聽寫 · 在設定中更換語言",
         unavailable: "本機聽寫未開啟 · 請在系統設定 > 鍵盤 > 聽寫中開啟",
+        localeUnsupported: "目前語言不支援本機聽寫 · 請在設定中更換語言",
+        resourcesRequired: "本機聽寫模型尚未下載 · 請在設定中啟用語音輸入以下載",
+        backendUnavailable: "此 Mac 的本機聽寫服務暫不可用 · 請稍後重試",
+        noAudioDevice: "找不到麥克風或音訊輸入裝置 · 請連接後重試",
+        resourceDownloadFailed: "本機聽寫模型下載失敗 · 請檢查網路後重試",
         busy: "上一次聽寫尚未結束，請稍後再試",
         noSpeech: "沒有聽到語音，請再試一次",
         timeout: "聽寫逾時，請重試",

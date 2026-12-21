@@ -13,6 +13,10 @@ pub(crate) enum DictationStatus {
     SpeechDenied,
     Unsupported,
     Unavailable,
+    LocaleUnsupported,
+    ResourcesRequired,
+    BackendUnavailable,
+    NoAudioDevice,
 }
 
 impl DictationStatus {
@@ -24,6 +28,10 @@ impl DictationStatus {
             Self::SpeechDenied => "speechDenied",
             Self::Unsupported => "unsupported",
             Self::Unavailable => "unavailable",
+            Self::LocaleUnsupported => "localeUnsupported",
+            Self::ResourcesRequired => "resourcesRequired",
+            Self::BackendUnavailable => "backendUnavailable",
+            Self::NoAudioDevice => "noAudioDevice",
         }
     }
 
@@ -36,6 +44,10 @@ impl DictationStatus {
             Self::SpeechDenied => Some(DictationError::SpeechDenied),
             Self::Unsupported => Some(DictationError::Unsupported),
             Self::Unavailable => Some(DictationError::Unavailable),
+            Self::LocaleUnsupported => Some(DictationError::LocaleUnsupported),
+            Self::ResourcesRequired => Some(DictationError::ResourcesRequired),
+            Self::BackendUnavailable => Some(DictationError::BackendUnavailable),
+            Self::NoAudioDevice => Some(DictationError::NoAudioDevice),
         }
     }
 
@@ -49,6 +61,10 @@ impl DictationStatus {
             2 => Self::MicrophoneDenied,
             3 => Self::SpeechDenied,
             4 => Self::Unsupported,
+            11 => Self::LocaleUnsupported,
+            12 => Self::ResourcesRequired,
+            13 => Self::BackendUnavailable,
+            14 => Self::NoAudioDevice,
             _ => Self::Unavailable,
         }
     }
@@ -67,6 +83,11 @@ pub(crate) enum DictationError {
     Timeout,
     Failed,
     Cancelled,
+    LocaleUnsupported,
+    ResourcesRequired,
+    BackendUnavailable,
+    NoAudioDevice,
+    ResourceDownloadFailed,
 }
 
 impl DictationError {
@@ -82,6 +103,11 @@ impl DictationError {
             Self::Timeout => "timeout",
             Self::Failed => "failed",
             Self::Cancelled => "cancelled",
+            Self::LocaleUnsupported => "localeUnsupported",
+            Self::ResourcesRequired => "resourcesRequired",
+            Self::BackendUnavailable => "backendUnavailable",
+            Self::NoAudioDevice => "noAudioDevice",
+            Self::ResourceDownloadFailed => "resourceDownloadFailed",
         }
     }
 
@@ -99,6 +125,11 @@ impl DictationError {
             7 => Self::NoSpeech,
             8 => Self::Timeout,
             10 => Self::Cancelled,
+            11 => Self::LocaleUnsupported,
+            12 => Self::ResourcesRequired,
+            13 => Self::BackendUnavailable,
+            14 => Self::NoAudioDevice,
+            15 => Self::ResourceDownloadFailed,
             _ => Self::Failed,
         }
     }
@@ -156,6 +187,17 @@ pub(crate) enum DictationEvent {
     },
     Error {
         code: &'static str,
+    },
+}
+
+/// Progress event for an explicit macOS 26+ speech asset download.
+/// `fraction` is omitted while the system only reports indeterminate progress.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub(crate) enum DictationResourceEvent {
+    Progress {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        fraction: Option<f64>,
     },
 }
 

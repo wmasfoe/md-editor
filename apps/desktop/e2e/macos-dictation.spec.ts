@@ -355,7 +355,7 @@ test.describe("dictation settings card and default-off behaviour", () => {
     const toggle = page.locator('[data-testid="dictation-enabled-toggle"]');
     await expect(toggle).not.toBeChecked();
     await expect(page.locator('[data-testid="dictation-permission-status"]')).toContainText(
-      "开启时需允许使用麦克风和语音识别",
+      "开启时需允许系统所需权限，并准备本机听写",
     );
     await expect(page.locator('[data-testid="dictation-allow"]')).toBeVisible();
     await expect(page.locator('[data-testid="dictation-retry"]')).toHaveCount(0);
@@ -389,6 +389,46 @@ test.describe("dictation settings card and default-off behaviour", () => {
     );
     await expect(toggle).not.toBeChecked();
     expect(await readDictationSettings(page)).toBeNull();
+  });
+
+  test("shows on-device model download waiting/progress and enables after ready", async ({
+    page,
+  }) => {
+    await openDictation(page, { markdown: "正文\n", filename: "resource-download.md" });
+    await page.evaluate(() => {
+      window.__MD_EDITOR_E2E__!.dictation.setPrepareStatus("resourcesRequired");
+      window.__MD_EDITOR_E2E__!.dictation.setDownloadDelay(600);
+    });
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.dispatchCommand("settings.open"));
+    const section = page.locator('[data-testid="dictation-settings-section"]');
+    await expect(section).toBeVisible({ timeout: 10_000 });
+    const status = page.locator('[data-testid="dictation-permission-status"]');
+    await expect(status).toContainText("本机听写模型尚未下载");
+    // Passive mount probe must never trigger a download.
+    expect((await getCalls(page)).downloadResources).toHaveLength(0);
+
+    await page.locator('[data-testid="dictation-enabled-toggle"]').click();
+    await expect
+      .poll(async () => (await getCalls(page)).downloadResources)
+      .toEqual([{ locale: "zh-CN" }]);
+    await expect(status).toContainText("正在等待系统下载本机听写模型");
+    await expect(status).toHaveAttribute("aria-busy", "true");
+    await page.evaluate(() =>
+      window.__MD_EDITOR_E2E__!.dictation.emitDownloadProgress(0.4, "zh-CN"),
+    );
+    await expect(status).toContainText("40%");
+    await expect(page.locator('[data-testid="dictation-resource-progress"]')).toHaveAttribute(
+      "aria-valuenow",
+      "40",
+    );
+    // Simulate the system installing the model before the download promise resolves.
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.dictation.setPrepareStatus("ready"));
+    await expect(status).toContainText("已就绪", { timeout: 5_000 });
+    await expect(page.locator('[data-testid="dictation-enabled-toggle"]')).toBeChecked();
+    await page.getByRole("button", { name: "保存", exact: true }).click();
+    await expect
+      .poll(async () => readDictationSettings(page))
+      .toEqual({ enabled: true, locale: null, hapticFeedback: true });
   });
 
   test("enabling through the settings card persists and survives a reload", async ({ page }) => {
@@ -566,7 +606,7 @@ test.describe("title-bar dictation activity indicator", () => {
   }
 
   for (const [code, needle] of [
-    ["permissionRequired", "需要麦克风与语音识别权限"],
+    ["permissionRequired", "需要麦克风权限"],
     ["unsupported", "不支持本机听写"],
   ] as const) {
     test(`routes app-level ${code} to Inkpoint editor settings`, async ({ page }) => {

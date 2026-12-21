@@ -20,8 +20,10 @@ pub(crate) use macos::NativeBackend as PlatformBackend;
 #[cfg(not(target_os = "macos"))]
 pub(crate) use stub::StubBackend as PlatformBackend;
 
-pub(crate) use service::{DictationService, Timeouts};
-pub(crate) use types::{DictationError, DictationEvent, DictationSystemSettingsTarget};
+pub(crate) use service::{DictationService, ResourceProgressSink, Timeouts};
+pub(crate) use types::{
+    DictationError, DictationEvent, DictationResourceEvent, DictationSystemSettingsTarget,
+};
 
 pub(crate) type DictationState = DictationService<PlatformBackend>;
 
@@ -172,6 +174,31 @@ pub(crate) async fn dictation_start(
     .await
     .map_err(|_| DictationError::Failed.as_str().to_string())?
     .map_err(|error| error.as_str().to_string())
+}
+
+/// Explicit user-triggered speech asset download (macOS 26+ only).
+///
+/// Only the focused main/settings window may call it; passive status queries
+/// and dictation starts never reach this command. The work runs on a blocking
+/// worker so neither the Tauri main thread nor the short `dictation_prepare`
+/// flow waits on the system asset download.
+#[tauri::command]
+pub(crate) async fn dictation_download_resources(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, DictationState>,
+    locale: String,
+    on_event: Channel<DictationResourceEvent>,
+) -> Result<(), String> {
+    require_dictation_prepare_window(&window, true)?;
+    let service = state.inner().clone();
+    let channel = Arc::new(on_event);
+    let progress: ResourceProgressSink = Arc::new(move |fraction| {
+        let _ = channel.send(DictationResourceEvent::Progress { fraction });
+    });
+    tauri::async_runtime::spawn_blocking(move || service.download_resources(&locale, progress))
+        .await
+        .map_err(|_| DictationError::Failed.as_str().to_string())?
+        .map_err(|error| error.as_str().to_string())
 }
 
 #[tauri::command]

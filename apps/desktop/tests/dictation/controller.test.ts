@@ -705,6 +705,52 @@ describe("DictationController permission gating", () => {
     expect(env.editor.capture).not.toHaveBeenCalled();
   });
 
+  it.each([
+    "localeUnsupported",
+    "resourcesRequired",
+    "backendUnavailable",
+    "noAudioDevice",
+  ] as const)(
+    "blocks hold-to-dictate for macOS 26+ status %s without starting the microphone",
+    async (status) => {
+      const env = setup();
+      env.bridge.prepareImpl = async () => status;
+      await enable(env);
+      expect(env.controller.getState()).toMatchObject({
+        enabled: true,
+        permissionStatus: status,
+      });
+      expect(env.controller.canArm("body")).toBe(true);
+      expect(env.controller.handleHoldStart("body")).toBe(true);
+      expect(env.controller.getState()).toMatchObject({
+        phase: "error",
+        errorCode: status,
+      });
+      expect(env.bridge.startCalls).toHaveLength(0);
+      expect(env.editor.capture).not.toHaveBeenCalled();
+    },
+  );
+
+  it("records resourcesRequired from a runtime error so the next hold does not start", async () => {
+    const env = setup();
+    await enable(env);
+    const sessionId = await startListening(env);
+    env.bridge.emit(sessionId, { type: "error", code: "resourcesRequired" });
+    await flushMicrotasks();
+    expect(env.controller.getState()).toMatchObject({
+      phase: "error",
+      errorCode: "resourcesRequired",
+      permissionStatus: "resourcesRequired",
+      permissionErrorCode: null,
+    });
+    expect(env.controller.handleHoldStart("body")).toBe(true);
+    expect(env.bridge.startCalls).toHaveLength(1);
+    expect(env.controller.getState()).toMatchObject({
+      phase: "error",
+      errorCode: "resourcesRequired",
+    });
+  });
+
   it("starts straight away while the initial passive probe is still unknown", async () => {
     // 刚打开应用就长按正文：初始被动探测还在飞，此时不能误报 unavailable，
     // 必须直接走 bridge.start 让原生侧给出精确错误码。

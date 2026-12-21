@@ -146,6 +146,16 @@ describe("dictation error action routing", () => {
     });
     expect(dictationErrorAction("permissionRequired")).toEqual({ kind: "appSettings" });
     expect(dictationErrorAction("unsupported")).toEqual({ kind: "appSettings" });
+    for (const appLevel of [
+      "localeUnsupported",
+      "resourcesRequired",
+      "resourceDownloadFailed",
+    ] as const) {
+      expect(dictationErrorAction(appLevel)).toEqual({ kind: "appSettings" });
+    }
+    // macOS 26+ backend/no-device failures must not route to Keyboard Dictation.
+    expect(dictationErrorAction("backendUnavailable")).toBeNull();
+    expect(dictationErrorAction("noAudioDevice")).toBeNull();
     for (const none of [
       "failed",
       "busy",
@@ -223,7 +233,12 @@ describe("dictation preview ARIA and action buttons", () => {
   });
 
   it("routes app-level permission and language errors to Inkpoint editor settings", async () => {
-    for (const code of ["permissionRequired", "unsupported"] as const) {
+    for (const code of [
+      "permissionRequired",
+      "unsupported",
+      "localeUnsupported",
+      "resourcesRequired",
+    ] as const) {
       const controller = await setupError(code);
       const appSettingsCalls: string[] = [];
       const systemSettingsCalls: DictationSystemSettingsTarget[] = [];
@@ -252,6 +267,33 @@ describe("dictation preview ARIA and action buttons", () => {
       expect(systemSettingsCalls).toEqual([]);
       expect(previewBar()).toBeNull();
       expect(controller.getState().phase).toBe("idle");
+    }
+  });
+
+  it("shows macOS 26+ backend/no-device reasons without guiding to Keyboard Dictation", async () => {
+    for (const [code, needle] of [
+      ["backendUnavailable", "本机听写服务暂不可用"],
+      ["noAudioDevice", "未找到麦克风或音频输入设备"],
+    ] as const) {
+      const controller = await setupError(code);
+      mount(controller);
+      await act(async () => {
+        controller.handleHoldStart("body");
+        await flush();
+      });
+      const bar = previewBar();
+      expect(bar?.textContent).toContain(needle);
+      expect(bar?.textContent).not.toContain("键盘 > 听写");
+      expect(bar?.textContent).not.toContain("Keyboard > Dictation");
+      // No actionable destination for these newer reasons.
+      expect(actionButton()).toBeNull();
+      expect(bar?.getAttribute("aria-hidden")).toBe("true");
+      act(() => {
+        controller.cancelActive("escape");
+      });
+      await act(async () => {
+        await flush();
+      });
     }
   });
 

@@ -29,6 +29,7 @@ export function dictationErrorAction(
 ): DictationErrorAction | null {
   switch (code) {
     case "unavailable":
+      // Legacy (pre-macOS 26) path only: system Keyboard Dictation switch.
       return { kind: "systemSettings", target: "dictation" };
     case "microphoneDenied":
       return { kind: "systemSettings", target: "microphone" };
@@ -36,7 +37,13 @@ export function dictationErrorAction(
       return { kind: "systemSettings", target: "speechRecognition" };
     case "permissionRequired":
     case "unsupported":
+    case "localeUnsupported":
+    case "resourcesRequired":
+    case "resourceDownloadFailed":
       return { kind: "appSettings" };
+    case "backendUnavailable":
+    case "noAudioDevice":
+      return null;
     default:
       return null;
   }
@@ -59,6 +66,16 @@ export function failureCopy(code: DictationFailureCode | null): string {
       return t("editor.dictation.errors.unsupported");
     case "unavailable":
       return t("editor.dictation.errors.unavailable");
+    case "localeUnsupported":
+      return t("editor.dictation.errors.localeUnsupported");
+    case "resourcesRequired":
+      return t("editor.dictation.errors.resourcesRequired");
+    case "backendUnavailable":
+      return t("editor.dictation.errors.backendUnavailable");
+    case "noAudioDevice":
+      return t("editor.dictation.errors.noAudioDevice");
+    case "resourceDownloadFailed":
+      return t("editor.dictation.errors.resourceDownloadFailed");
     case "busy":
       return t("editor.dictation.errors.busy");
     case "noSpeech":
@@ -92,7 +109,15 @@ export function dictationPermissionCopy(
   status: DictationPermissionStatus,
   requested: boolean,
 ): string {
-  if (!requested && status !== "unknown" && status !== "checking") {
+  if (
+    !requested &&
+    status !== "unknown" &&
+    status !== "checking" &&
+    // A missing on-device model is useful information even before the user
+    // flips the switch: a passive check (with microphone already authorized)
+    // can surface it without ever triggering a download.
+    status !== "resourcesRequired"
+  ) {
     return t("editor.dictation.permission.intro");
   }
   switch (status) {
@@ -112,6 +137,14 @@ export function dictationPermissionCopy(
       return t("editor.dictation.permission.unsupported");
     case "unavailable":
       return t("editor.dictation.permission.unavailable");
+    case "localeUnsupported":
+      return t("editor.dictation.permission.localeUnsupported");
+    case "resourcesRequired":
+      return t("editor.dictation.permission.resourcesRequired");
+    case "backendUnavailable":
+      return t("editor.dictation.permission.backendUnavailable");
+    case "noAudioDevice":
+      return t("editor.dictation.permission.noAudioDevice");
     case "failed":
       return t("editor.dictation.permission.failed");
     default:
@@ -132,6 +165,10 @@ export function dictationNeedsRetry(
     status === "speechDenied" ||
     status === "unsupported" ||
     status === "unavailable" ||
+    status === "localeUnsupported" ||
+    status === "resourcesRequired" ||
+    status === "backendUnavailable" ||
+    status === "noAudioDevice" ||
     status === "failed"
   );
 }

@@ -4,7 +4,11 @@
  */
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { DictationBridge, DictationEvent } from "./types.ts";
-import { normalizeDictationEvent, normalizeDictationPrepareStatus } from "./errors.ts";
+import {
+  normalizeDictationEvent,
+  normalizeDictationPrepareStatus,
+  normalizeDictationResourceProgress,
+} from "./errors.ts";
 
 export function createTauriDictationBridge(): DictationBridge {
   return {
@@ -38,6 +42,16 @@ export function createTauriDictationBridge(): DictationBridge {
       // Fire-and-forget like haptics: opening System Settings must never block
       // or fail the dictation state machine and only whitelisted targets cross IPC.
       void invoke<void>("dictation_open_system_settings", { target }).catch(() => {});
+    },
+    async downloadResources({ locale, onProgress }) {
+      const channel = new Channel<unknown>((payload) => {
+        const progress = normalizeDictationResourceProgress(payload);
+        if (progress) onProgress(progress);
+      });
+      await invoke<void>("dictation_download_resources", {
+        locale,
+        onEvent: channel,
+      });
     },
   };
 }

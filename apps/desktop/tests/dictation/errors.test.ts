@@ -3,12 +3,21 @@ import {
   normalizeDictationErrorCode,
   normalizeDictationEvent,
   normalizeDictationPrepareStatus,
+  normalizeDictationResourceProgress,
 } from "../../src/dictation/errors";
 
 describe("dictation payload normalization", () => {
   it("accepts known prepare statuses and degrades unknown values to unavailable", () => {
     expect(normalizeDictationPrepareStatus("ready")).toBe("ready");
     expect(normalizeDictationPrepareStatus("speechDenied")).toBe("speechDenied");
+    for (const status of [
+      "localeUnsupported",
+      "resourcesRequired",
+      "backendUnavailable",
+      "noAudioDevice",
+    ]) {
+      expect(normalizeDictationPrepareStatus(status)).toBe(status);
+    }
     expect(normalizeDictationPrepareStatus("banana")).toBe("unavailable");
     expect(normalizeDictationPrepareStatus(null)).toBe("unavailable");
   });
@@ -18,8 +27,27 @@ describe("dictation payload normalization", () => {
     expect(normalizeDictationErrorCode(" noSpeech ")).toBe("noSpeech");
     expect(normalizeDictationErrorCode(new Error("timeout"))).toBe("timeout");
     expect(normalizeDictationErrorCode({ message: "microphoneDenied" })).toBe("microphoneDenied");
+    expect(normalizeDictationErrorCode("resourceDownloadFailed")).toBe("resourceDownloadFailed");
     expect(normalizeDictationErrorCode("internal failure detail")).toBe("failed");
     expect(normalizeDictationErrorCode(undefined)).toBe("failed");
+  });
+
+  it("normalizes determinate progress and treats missing/NaN fractions as indeterminate", () => {
+    expect(normalizeDictationResourceProgress({ type: "progress", fraction: 0.42 })).toEqual({
+      fraction: 0.42,
+    });
+    expect(normalizeDictationResourceProgress({ type: "progress", fraction: 1.5 })).toEqual({
+      fraction: 1,
+    });
+    expect(normalizeDictationResourceProgress({ type: "progress", fraction: -0.2 })).toEqual({
+      fraction: 0,
+    });
+    expect(normalizeDictationResourceProgress({ type: "progress" })).toEqual({ fraction: null });
+    expect(normalizeDictationResourceProgress({ type: "progress", fraction: Number.NaN })).toEqual({
+      fraction: null,
+    });
+    expect(normalizeDictationResourceProgress({ type: "other" })).toBeNull();
+    expect(normalizeDictationResourceProgress(null)).toBeNull();
   });
 
   it("narrows events and clamps levels", () => {

@@ -621,10 +621,10 @@ export const zh = {
       allow: "允许听写",
       retry: "重试",
       permission: {
-        intro: "开启时需允许使用麦克风和语音识别",
+        intro: "开启时需允许系统所需权限，并准备本机听写",
         checking: "正在检查权限…",
         readyNotice: "已就绪 · 在正文长按触控板或鼠标左键即可听写",
-        permissionRequired: "需要麦克风与语音识别权限 · 在设置中允许后重试",
+        permissionRequired: "需要麦克风权限 · 在设置中允许后重试",
 
         microphoneDenied: "麦克风未授权 · 在设置中允许后重试",
 
@@ -634,7 +634,17 @@ export const zh = {
 
         unavailable: "本机语音识别暂不可用。请在「系统设置 > 键盘 > 听写」中开启听写后重试。",
 
+        localeUnsupported: "当前语言不支持本机听写 · 请在设置中更换语言",
+        resourcesRequired: "本机听写模型尚未下载 · 启用语音输入后将下载",
+        backendUnavailable: "此 Mac 的本机听写服务暂不可用 · 请稍后重试",
+        noAudioDevice: "未找到麦克风或音频输入设备 · 请连接后重试",
         failed: "无法检查语音输入权限，请重试。",
+      },
+      resources: {
+        waiting: "正在等待系统下载本机听写模型…",
+        downloading: "正在下载本机听写模型… {{progress}}%",
+        progressAria: "本机听写模型下载进度",
+        failed: "本机听写模型下载失败 · 请检查网络后重试",
       },
       status: {
         preparing: "正在准备…",
@@ -650,11 +660,16 @@ export const zh = {
         escCancel: "Esc 取消",
       },
       errors: {
-        permissionRequired: "需要麦克风与语音识别权限 · 在设置中允许后重试",
+        permissionRequired: "需要麦克风权限 · 在设置中允许后重试",
         microphoneDenied: "麦克风未授权 · 在设置中允许后重试",
         speechDenied: "语音识别未授权 · 在设置中允许后重试",
         unsupported: "此 Mac 或当前语言不支持本机听写 · 在设置中更换语言",
         unavailable: "本机听写未开启 · 请在系统设置 > 键盘 > 听写中开启",
+        localeUnsupported: "当前语言不支持本机听写 · 请在设置中更换语言",
+        resourcesRequired: "本机听写模型尚未下载 · 请在设置中启用语音输入以下载",
+        backendUnavailable: "此 Mac 的本机听写服务暂不可用 · 请稍后重试",
+        noAudioDevice: "未找到麦克风或音频输入设备 · 请连接后重试",
+        resourceDownloadFailed: "本机听写模型下载失败 · 请检查网络后重试",
         busy: "上一次听写尚未结束，请稍后再试",
         noSpeech: "没有听到语音，请再试一次",
         timeout: "听写超时，请重试",

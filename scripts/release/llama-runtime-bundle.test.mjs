@@ -76,11 +76,14 @@ test("desktop app no longer bundles the llama runtime", () => {
   assert.equal(macosConfig.bundle.resources, undefined);
   assert.deepEqual(macosConfig.bundle.macOS.files, {
     "PlugIns/InkpointQuickLook.appex": "target/quicklook/InkpointQuickLook.appex",
-    // 仅允许 macOS 权限提示文案的精确 lproj 映射；任何运行时、二进制、目录或通配映射都会失败。
+    // 仅允许 macOS 权限提示文案的精确 lproj 映射，以及 macOS 26+ 听写后端
+    // 独立 Swift dylib 的精确 Frameworks 映射（它不随包携带任何模型/运行时）；
+    // 任何 llama 运行时、目录或通配映射都会失败。
     "Resources/en.lproj/InfoPlist.strings": "infoplist/en.lproj/InfoPlist.strings",
     "Resources/zh-Hans.lproj/InfoPlist.strings": "infoplist/zh-Hans.lproj/InfoPlist.strings",
     "Resources/zh-Hant.lproj/InfoPlist.strings": "infoplist/zh-Hant.lproj/InfoPlist.strings",
     "Resources/ja.lproj/InfoPlist.strings": "infoplist/ja.lproj/InfoPlist.strings",
+    "Frameworks/libink_dictation_speech.dylib": "binaries/libink_dictation_speech.dylib",
   });
   assert.equal(macosConfig.bundle.macOS.entitlements, "entitlements.plist");
   assert.equal(

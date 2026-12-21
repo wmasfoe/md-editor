@@ -28,6 +28,14 @@ typedef enum {
     INK_DICTATION_STATUS_TIMEOUT = 8,
     INK_DICTATION_STATUS_FAILED = 9,
     INK_DICTATION_STATUS_CANCELLED = 10,
+    /* macOS 26+ SpeechAnalyzer path only. These stay distinct so callers never
+     * conflate a missing model download, an unsupported locale, an unavailable
+     * modern backend or a missing audio device with the legacy dictation switch. */
+    INK_DICTATION_STATUS_LOCALE_UNSUPPORTED = 11,
+    INK_DICTATION_STATUS_RESOURCES_REQUIRED = 12,
+    INK_DICTATION_STATUS_BACKEND_UNAVAILABLE = 13,
+    INK_DICTATION_STATUS_NO_AUDIO_DEVICE = 14,
+    INK_DICTATION_STATUS_RESOURCE_DOWNLOAD_FAILED = 15,
 } INKDictationStatusCode;
 
 typedef enum {
@@ -69,6 +77,12 @@ typedef enum {
 
 typedef void (*INKDictationPrepareCallback)(void *context, int32_t status);
 
+/* Progress callback for an explicit asset download. `has_fraction` is non-zero
+ * only when the system exposes a trustworthy determinate fraction (0...1). */
+typedef void (*INKDictationResourceProgressCallback)(void *context,
+                                                     double fraction,
+                                                     int32_t has_fraction);
+
 /*
  * Synchronous cancellation probe invoked by the bridge at checkpoints before
  * installing the audio tap and starting the audio engine. Non-zero means the
@@ -92,6 +106,16 @@ bool ink_bundle_supports_tcc_prompt(const char *bundle_path,
                                     const char *bundle_id,
                                     bool has_microphone_usage,
                                     bool has_speech_usage);
+
+/*
+ * Modern-path variant of the TCC prompt guard: the macOS 26+ SpeechAnalyzer
+ * path only asks for microphone authorization, so it only requires the
+ * microphone usage description (speech recognition usage stays in Info.plist
+ * for the legacy path below macOS 26).
+ */
+bool ink_bundle_supports_microphone_prompt(const char *bundle_path,
+                                           const char *bundle_id,
+                                           bool has_microphone_usage);
 
 /*
  * Pure mapping from an SFSpeechRecognitionTask error to a dictation status code.
@@ -120,28 +144,51 @@ int32_t ink_dictation_status_for_recognition_error(const char *domain,
 
 /*
  * Non-prompting synchronous capability + authorization status check.
- * Never calls requestAuthorization/requestAccess; returns one of the prepare
- * status codes.
+ * Never calls requestAuthorization/requestAccess and never triggers an asset
+ * download; returns one of the prepare status codes.
+ *
+ * macOS 26+ always uses the SpeechAnalyzer/DictationTranscriber backend and
+ * never falls back to SFSpeechRecognizer (including when the bundled Swift
+ * dylib cannot be loaded). Below macOS 26 the existing on-device
+ * SFSpeechRecognizer path is used unchanged.
  */
 int32_t ink_dictation_status(const char *locale_utf8);
 
 /*
- * Asynchronously requests speech recognition permission and then microphone
- * permission, sequentially. Never captures audio. The callback is invoked
+ * Asynchronously requests the permissions the active backend needs, then
+ * re-evaluates status for `locale_utf8`. Below macOS 26 this sequentially asks
+ * for speech recognition then microphone permission. On macOS 26+ it only asks
+ * for microphone permission and never touches SFSpeechRecognizer. Never
+ * captures audio and never downloads resources. The callback is invoked
  * exactly once on an arbitrary queue.
  *
- * When the running host cannot legally show a TCC prompt (see
- * `ink_bundle_supports_tcc_prompt`) the prompt is skipped and the callback
- * receives INK_DICTATION_STATUS_UNAVAILABLE instead of letting tccd abort the
- * process.
+ * When the running host cannot legally show a TCC prompt the prompt is skipped
+ * and the callback receives an error status instead of letting tccd abort the
+ * process (see the two bundle guards above).
  */
-void ink_dictation_request_access(INKDictationPrepareCallback callback, void *context);
+void ink_dictation_request_access(const char *locale_utf8,
+                                  INKDictationPrepareCallback callback,
+                                  void *context);
+
+/*
+ * Explicitly starts a system-managed asset download for `locale_utf8` on
+ * macOS 26+, reporting progress through progress_callback. Ordinary status
+ * queries and dictation starts must not call this; only an explicit user
+ * enable or language change may trigger it. Blocks until the request finishes
+ * or fails; callers must run it off the main thread. Returns READY when assets
+ * verify as usable, or a status/error code. Below macOS 26 returns UNSUPPORTED.
+ */
+int32_t ink_dictation_download_resources(
+    const char *locale_utf8,
+    INKDictationResourceProgressCallback progress_callback,
+    void *context);
 
 /*
  * Starts microphone capture and on-device speech recognition for token.
  * Returns INK_DICTATION_STATUS_READY on success and writes an opaque retained
  * handle to *out_handle. On failure returns an error status and does not write
- * a handle.
+ * a handle. macOS 26+ uses the SpeechAnalyzer backend only; the legacy
+ * SFSpeechRecognizer backend is used only below macOS 26.
  *
  * Context ownership is transferred to the native session on every call. The
  * native session invokes destroy_callback(context) exactly once after all

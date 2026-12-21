@@ -14,6 +14,7 @@ use super::types::{
 use std::sync::atomic::AtomicBool;
 
 pub(crate) type PrepareCompletion = Box<dyn FnOnce(DictationStatus) + Send + 'static>;
+pub(crate) type ResourceProgressSink = Arc<dyn Fn(Option<f64>) + Send + Sync + 'static>;
 pub(crate) type EventSink = Arc<dyn Fn(DictationEvent) + Send + Sync + 'static>;
 /// Native backends invoke this with the owning session token; the service
 /// rejects events from stale tokens so late callbacks cannot affect a newer
@@ -102,7 +103,12 @@ impl StartEntryGate {
 /// speech backend. Production uses the macOS ObjC bridge; tests use a mock.
 pub(crate) trait Backend: Send + Sync + 'static {
     fn status(&self, locale: &str) -> DictationStatus;
-    fn request_access(&self, completion: PrepareCompletion);
+    fn request_access(&self, locale: &str, completion: PrepareCompletion);
+    fn download_resources(
+        &self,
+        locale: &str,
+        progress: ResourceProgressSink,
+    ) -> Result<(), DictationError>;
     fn start(
         &self,
         token: u64,
@@ -659,6 +665,19 @@ impl<B: Backend> DictationService<B> {
         ServiceInner::<B>::drain_outbox(&self.inner);
     }
 
+    /// Explicit user-triggered resource download (macOS 26+ path only).
+    /// Never called during passive status queries or dictation start.
+    pub(crate) fn download_resources(
+        &self,
+        locale: &str,
+        progress: ResourceProgressSink,
+    ) -> Result<(), DictationError> {
+        if !is_plausible_bcp47_locale(locale) {
+            return Err(DictationError::Unsupported);
+        }
+        self.inner.backend.download_resources(locale, progress)
+    }
+
     /// Returns the current focus-loss generation for a window label. Commands
     /// capture this before verifying the window is focused, then pass it to
     /// `start`, so a blur that lands while the start task is being scheduled is
@@ -722,29 +741,32 @@ impl<B: Backend> DictationService<B> {
         };
         if created {
             let weak = Arc::downgrade(&self.inner);
-            self.inner.backend.request_access(Box::new(move |status| {
-                let Some(inner) = weak.upgrade() else {
-                    return;
-                };
-                let waiters = {
-                    let mut state = lock_state(&inner);
-                    let is_current = state
-                        .prepare_flow
-                        .as_ref()
-                        .is_some_and(|flow| flow.id == flow_id);
-                    if !is_current {
-                        // Late callback from an expired/superseded flow: never take
-                        // or wake a newer batch and never trigger another prompt.
+            self.inner.backend.request_access(
+                locale,
+                Box::new(move |status| {
+                    let Some(inner) = weak.upgrade() else {
                         return;
+                    };
+                    let waiters = {
+                        let mut state = lock_state(&inner);
+                        let is_current = state
+                            .prepare_flow
+                            .as_ref()
+                            .is_some_and(|flow| flow.id == flow_id);
+                        if !is_current {
+                            // Late callback from an expired/superseded flow: never take
+                            // or wake a newer batch and never trigger another prompt.
+                            return;
+                        }
+                        state.prepare_flow.take().map(|flow| flow.waiters)
+                    };
+                    if let Some(waiters) = waiters {
+                        for waiter in waiters {
+                            waiter(status);
+                        }
                     }
-                    state.prepare_flow.take().map(|flow| flow.waiters)
-                };
-                if let Some(waiters) = waiters {
-                    for waiter in waiters {
-                        waiter(status);
-                    }
-                }
-            }));
+                }),
+            );
         }
         Some(flow_id)
     }

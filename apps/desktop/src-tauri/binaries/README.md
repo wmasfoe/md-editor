@@ -2,6 +2,9 @@ This directory is for build-time native helper binaries that are generated
 locally and intentionally not committed (see `.gitignore`):
 
 - `inkpoint-pdf-exporter` (built by the desktop build/Qt/PDF helper flow)
+- `libink_dictation_speech.dylib` (macOS 26+ Swift SpeechAnalyzer dictation backend,
+  compiled as a universal dylib by `build.rs` and mapped into
+  `Contents/Frameworks`; it is loaded lazily only on macOS 26+)
 
 The bundled local inference runtime (llama-server, its dynamic libraries and
 `LICENSE.llama.cpp`) is no longer stored here or shipped inside the desktop
