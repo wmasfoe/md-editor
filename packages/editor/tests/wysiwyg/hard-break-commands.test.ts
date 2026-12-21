@@ -24,6 +24,7 @@ import {
   configureWysiwygProjectionFeatures,
   wysiwygProjectionField,
 } from "../../src/wysiwyg/state/projection-field.ts";
+import { type WysiwygProjectionFeature } from "../../src/wysiwyg/state/types.ts";
 import {
   hardBreakPlainText,
   lineBreakProjectionField,
@@ -65,6 +66,7 @@ function createState(
   selection: EditorSelection | SelectionRange = EditorSelection.cursor(doc.length),
   mode: "wysiwyg" | "source" = "wysiwyg",
   extraExtensions: readonly Extension[] = [],
+  features: readonly WysiwygProjectionFeature[] = [],
 ): EditorState {
   return EditorState.create({
     doc,
@@ -76,7 +78,7 @@ function createState(
       editorModeField,
       createModeExtensions(mode),
       markdownRangeIndexField,
-      configureWysiwygProjectionFeatures([]),
+      configureWysiwygProjectionFeatures([...features]),
       wysiwygProjectionField,
       lineBreakProjectionField,
       hardBreakSessionField,
@@ -1367,6 +1369,151 @@ describe("hard break editing semantics", () => {
     expect(typeText(strong, "乙")).toBe(true);
     // 续写后外层 StrongEmphasis 完整包裹硬换行：允许安全回写为反斜杠写法。
     expect(strong.state().doc.toString()).toBe(`**甲${BS}\n乙**`);
+  });
+
+  it("falls back to the plain-text paste path when a linewise paste is rejected on a protected boundary", () => {
+    const doc = "Title\n=====";
+    const harness = createHarness(
+      createState(
+        doc,
+        EditorSelection.cursor(doc.length),
+        "wysiwyg",
+        [],
+        ["blocks", "default-atoms"],
+      ),
+    );
+    expect(isEditableHardBreakContext(harness.state(), doc.length, doc.length)).toBe(true);
+    const clipboard = fakeClipboard();
+    clipboard.setData("text/plain", "甲");
+    clipboard.setData(
+      HARD_BREAK_CLIPBOARD_MIME,
+      JSON.stringify({ v: 1, markdown: "甲\\", linewise: true }),
+    );
+
+    // 行模式事务插在受保护 setext 原子内部的 line.from 上，被保护层拒绝；
+    // 退回纯文本路径在光标边界插入，单事务写入并可一次撤销。
+    expect(handleHardBreakPaste(copyEvent("paste", clipboard), harness.view)).toBe(true);
+    expect(harness.state().doc.toString()).toBe("Title\n=====甲");
+    expect(harness.transactions()).toHaveLength(1);
+    expect(harness.transactions()[0]!.docChanged).toBe(true);
+    expect(runUndo(harness.state()).doc.toString()).toBe(doc);
+  });
+
+  it("keeps a protected marker selection safe instead of swallowing or bypassing a rejected linewise paste", () => {
+    const doc = "- alpha";
+    const harness = createHarness(
+      createState(doc, EditorSelection.range(0, 2), "wysiwyg", [], ["blocks"]),
+    );
+    expect(isEditableHardBreakContext(harness.state(), 0, 2)).toBe(true);
+    const clipboard = fakeClipboard();
+    clipboard.setData("text/plain", "甲");
+    clipboard.setData(
+      HARD_BREAK_CLIPBOARD_MIME,
+      JSON.stringify({ v: 1, markdown: "甲\\", linewise: true }),
+    );
+
+    // 行模式事务与纯文本替换都覆盖受保护 marker（非“更宽选区”）：
+    // 交回默认粘贴（其 text/plain 事务同样会被保护过滤器拒绝），不应写入或绕过。
+    expect(handleHardBreakPaste(copyEvent("paste", clipboard), harness.view)).toBe(false);
+    expect(harness.transactions()).toHaveLength(0);
+    expect(harness.state().doc.toString()).toBe(doc);
+    const defaultTransaction = harness.state().update({
+      changes: { from: 0, to: 2, insert: "甲" },
+      selection: EditorSelection.cursor(1),
+      userEvent: "input.paste",
+    });
+    expect(defaultTransaction.docChanged).toBe(false);
+    expect(defaultTransaction.state.doc.toString()).toBe(doc);
+  });
+
+  it("keeps rejected linewise paste on protected markers out of smart-paste handoff paths", () => {
+    const doc = "- alpha";
+    const harness = createHarness(
+      createState(doc, EditorSelection.range(0, 2), "wysiwyg", [], ["blocks"]),
+    );
+    const url = "https://example.com";
+    const clipboard = fakeClipboard();
+    clipboard.setData("text/plain", url);
+    clipboard.setData(
+      HARD_BREAK_CLIPBOARD_MIME,
+      JSON.stringify({ v: 1, markdown: url, linewise: true }),
+    );
+
+    // 默认路径会被 smart paste 的“选中文字包 URL”分支带授权注解接管并绕过保护，
+    // 因此这里不交回默认路径，而是显式走保护过滤器（被拒绝且不发文档变更）。
+    expect(handleHardBreakPaste(copyEvent("paste", clipboard), harness.view)).toBe(true);
+    expect(harness.state().doc.toString()).toBe(doc);
+    expect(harness.transactions()).toHaveLength(1);
+    expect(harness.transactions()[0]!.docChanged).toBe(false);
+  });
+
+  it("applies the protection check to hard-break selection payloads on protected atoms", () => {
+    const doc = "Before [^n] after\n\n[^n]: note\n";
+    const harness = createHarness(
+      createState(doc, EditorSelection.range(7, 11), "wysiwyg", [], ["default-atoms"]),
+    );
+    expect(isEditableHardBreakContext(harness.state(), 7, 11)).toBe(true);
+    const clipboard = fakeClipboard();
+    clipboard.setData("text/plain", "甲\n乙");
+    clipboard.setData(HARD_BREAK_CLIPBOARD_MIME, JSON.stringify({ v: 1, markdown: "甲<br>乙" }));
+
+    expect(handleHardBreakPaste(copyEvent("paste", clipboard), harness.view)).toBe(false);
+    expect(harness.transactions()).toHaveLength(0);
+    expect(harness.state().doc.toString()).toBe(doc);
+  });
+
+  it("writes a cross-range linewise paste in one transaction with one-step undo", () => {
+    const doc = "ab\ncd";
+    const selection = EditorSelection.create([
+      EditorSelection.range(0, 1),
+      EditorSelection.range(4, 5),
+    ]);
+    const harness = createHarness(
+      createState(doc, selection, "wysiwyg", [EditorState.allowMultipleSelections.of(true)]),
+    );
+    const clipboard = fakeClipboard();
+    clipboard.setData("text/plain", "甲");
+    clipboard.setData(
+      HARD_BREAK_CLIPBOARD_MIME,
+      JSON.stringify({ v: 1, markdown: "甲\\", linewise: true }),
+    );
+
+    expect(handleHardBreakPaste(copyEvent("paste", clipboard), harness.view)).toBe(true);
+    expect(harness.state().doc.toString()).toBe("甲b\nc甲");
+    expect(harness.transactions()).toHaveLength(1);
+    const undone = runUndo(harness.state());
+    expect(undone.doc.toString()).toBe(doc);
+    expect(undone.selection.ranges.map((range) => [range.from, range.to])).toEqual([
+      [0, 1],
+      [4, 5],
+    ]);
+  });
+
+  it("does not partially write a cross-range linewise paste touching a protected marker", () => {
+    const doc = "- ab\n\ncd";
+    const selection = EditorSelection.create([
+      EditorSelection.range(0, 2),
+      EditorSelection.range(6, 7),
+    ]);
+    const harness = createHarness(
+      createState(
+        doc,
+        selection,
+        "wysiwyg",
+        [EditorState.allowMultipleSelections.of(true)],
+        ["blocks"],
+      ),
+    );
+    const clipboard = fakeClipboard();
+    clipboard.setData("text/plain", "甲");
+    clipboard.setData(
+      HARD_BREAK_CLIPBOARD_MIME,
+      JSON.stringify({ v: 1, markdown: "甲\\", linewise: true }),
+    );
+
+    expect(handleHardBreakPaste(copyEvent("paste", clipboard), harness.view)).toBe(false);
+    expect(harness.transactions()).toHaveLength(0);
+    expect(harness.state().doc.toString()).toBe(doc);
   });
 
   it("keeps plain copy, cut undo, source mode and mismatched private payload behave safely", () => {

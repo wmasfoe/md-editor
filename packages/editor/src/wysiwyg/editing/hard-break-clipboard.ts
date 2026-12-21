@@ -11,7 +11,13 @@
  *   text/plain 的一致性校验；再按目标上下文挑选原文 / 可移植片段 / 受控 `<br>`。
  */
 
-import { EditorSelection, Transaction, type EditorState, type Extension } from "@codemirror/state";
+import {
+  EditorSelection,
+  Transaction,
+  type EditorState,
+  type Extension,
+  type TransactionSpec,
+} from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { continuationPrefixAt } from "../../markdown/line-break-container-prefix.ts";
 import {
@@ -31,6 +37,7 @@ import { markdownRangeIndexField } from "../../markdown/range-index.ts";
 import { editorModeField } from "../../mode.ts";
 import { authorizeWysiwygProtectedChange } from "../state/change-authorization.ts";
 import { isWysiwygPasteAllowed } from "../state/change-protection.ts";
+import { isCodeContext, isValidUrl } from "../input/smart-paste.ts";
 import {
   hardBreakPlainText,
   lineBreakProjectionField,
@@ -398,6 +405,93 @@ function trimLinewiseDanglingMarkers(markdown: string): string {
   return markdown;
 }
 
+/** 纯文本回退规格：与 CodeMirror 原生 text/plain 粘贴一致，单事务替换各选区。 */
+function plainTextPasteSpec(state: EditorState, plain: string): TransactionSpec {
+  const replaced = state.changeByRange((range) => ({
+    changes: { from: range.from, to: range.to, insert: plain },
+    range: EditorSelection.cursor(range.from + plain.length, -1),
+  }));
+  return {
+    changes: replaced.changes,
+    selection: replaced.selection,
+    scrollIntoView: true,
+    userEvent: "input.paste",
+    annotations: [Transaction.addToHistory.of(true)],
+  };
+}
+
+/**
+ * 在事务进入过滤器之前向保护层查询。
+ *
+ * `state.update` 默认会先跑 `wysiwygChangeProtection`：被拒绝的事务会被替换成
+ * `docChanged=false` 的占位事务，再查就会把“已拒绝”误判为“允许”并绕过保护。
+ * `filter:false` 保留意图变更，仅用于保护层判定。
+ */
+function isProtectedPasteAllowed(state: EditorState, spec: TransactionSpec): boolean {
+  return isWysiwygPasteAllowed(state.update({ ...spec, filter: false }));
+}
+
+function dispatchAuthorizedPaste(view: EditorView, spec: TransactionSpec): void {
+  view.dispatch(
+    view.state.update({
+      ...spec,
+      annotations: [Transaction.addToHistory.of(true), authorizeWysiwygProtectedChange.of(true)],
+    }),
+  );
+}
+
+/**
+ * 交回浏览器/CodeMirror 默认粘贴前，确认它仍会受保护层约束。
+ *
+ * CodeMirror 内置粘贴最终把 text/plain 作为普通事务派发，会经过
+ * `wysiwygChangeProtection`；但排在前面的 smart paste 可能因富文本 HTML、
+ * 选中文字包 URL 或代码环境带授权注解直接写入，这些情况下不能交回默认路径。
+ */
+function defaultPasteRespectsProtection(
+  event: ClipboardEvent,
+  state: EditorState,
+  plain: string,
+): boolean {
+  const data = event.clipboardData;
+  if (!data) {
+    return false;
+  }
+  if (data.getData("text/html").trim().length > 0) {
+    return false;
+  }
+  const hasNonEmptySelection = state.selection.ranges.some((range) => !range.empty);
+  if (hasNonEmptySelection && isValidUrl(plain.trim())) {
+    return false;
+  }
+  return !state.selection.ranges.some((range) => isCodeContext(state, range.from, range.to));
+}
+
+/**
+ * 受保护的行级/硬换行粘贴被拒绝后的回退。
+ *
+ * 1. 先走既有纯文本粘贴路径（同样需通过保护策略）；允许则单事务写入并进入撤销栈；
+ * 2. 纯文本同样被拒绝说明目标真正不可写：只有默认路径仍受保护时才交回浏览器；
+ *    否则显式让普通事务走保护过滤器，产生标准拒绝提示且不改文档。
+ */
+function fallbackAfterProtectedPasteRejection(
+  event: ClipboardEvent,
+  view: EditorView,
+  plain: string,
+): boolean {
+  const state = view.state;
+  const fallbackSpec = plainTextPasteSpec(state, plain);
+  if (isProtectedPasteAllowed(state, fallbackSpec)) {
+    dispatchAuthorizedPaste(view, fallbackSpec);
+    return true;
+  }
+  if (defaultPasteRespectsProtection(event, state, plain)) {
+    return false;
+  }
+  // 不携带授权注解：由保护过滤器拒绝并产生标准提示/诊断，文档与撤销栈不变。
+  view.dispatch(state.update(fallbackSpec));
+  return true;
+}
+
 export function handleHardBreakPaste(event: ClipboardEvent, view: EditorView): boolean {
   const state = view.state;
   if (view.composing || !isWysiwyg(state) || state.readOnly || eventTargetsTable(event)) {
@@ -487,26 +581,19 @@ export function handleHardBreakPaste(event: ClipboardEvent, view: EditorView): b
         range: EditorSelection.cursor(line.from + insert.length, -1),
       };
     });
-    const linewiseTransaction = state.update({
+    const linewiseSpec: TransactionSpec = {
       changes: replaced.changes,
       selection: replaced.selection,
       scrollIntoView: true,
       userEvent: "input.paste",
       annotations: [Transaction.addToHistory.of(true)],
-    });
-    // 先问保护层：受保护语义（表格 / 围栏代码 / HTML / MDX 块）下粘贴不得绕过保护层。
-    if (!isWysiwygPasteAllowed(linewiseTransaction)) {
-      return true;
+    };
+    // 先问保护层：受保护语义（表格 / 围栏代码 / HTML / MDX 块、受保护 marker/atom）
+    // 下粘贴不得绕过保护层；被拒绝时先退回纯文本粘贴，只有安全时才交回浏览器默认路径。
+    if (!isProtectedPasteAllowed(state, linewiseSpec)) {
+      return fallbackAfterProtectedPasteRejection(event, view, plain);
     }
-    view.dispatch(
-      state.update({
-        changes: replaced.changes,
-        selection: replaced.selection,
-        scrollIntoView: true,
-        userEvent: "input.paste",
-        annotations: [Transaction.addToHistory.of(true), authorizeWysiwygProtectedChange.of(true)],
-      }),
-    );
+    dispatchAuthorizedPaste(view, linewiseSpec);
     return true;
   }
   let failed = false;
@@ -524,15 +611,17 @@ export function handleHardBreakPaste(event: ClipboardEvent, view: EditorView): b
   if (failed) {
     return false;
   }
-  view.dispatch(
-    state.update({
-      changes: changes.changes,
-      selection: changes.selection,
-      scrollIntoView: true,
-      userEvent: "input.paste",
-      annotations: [Transaction.addToHistory.of(true), authorizeWysiwygProtectedChange.of(true)],
-    }),
-  );
+  const pasteSpec: TransactionSpec = {
+    changes: changes.changes,
+    selection: changes.selection,
+    scrollIntoView: true,
+    userEvent: "input.paste",
+    annotations: [Transaction.addToHistory.of(true)],
+  };
+  if (!isProtectedPasteAllowed(state, pasteSpec)) {
+    return fallbackAfterProtectedPasteRejection(event, view, plain);
+  }
+  dispatchAuthorizedPaste(view, pasteSpec);
   return true;
 }
 
