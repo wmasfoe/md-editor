@@ -719,8 +719,7 @@ export const ja: TranslationSchema = {
       apply: "適用",
       cancel: "キャンセル",
       copy: "下書きをコピー",
-      unsupported:
-        "この Mac または言語は本体内蔵の音声入力に対応していません · 設定で変更してください",
+      unsupported: "この図のソースはビジュアル編集に対応していません。",
       inspectFailed: "図のソースを確認できませんでした。",
       checking: "図のソースを確認中です。",
       unavailable: "エディターを利用できません。",

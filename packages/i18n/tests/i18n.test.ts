@@ -79,6 +79,15 @@ describe("@md-editor/i18n", () => {
     expect(jaPaths).toEqual(zhPaths);
   });
 
+  it("keeps diagram unsupported copy independent from dictation availability copy", () => {
+    expect(zh.editor.diagram.unsupported).toBe("此图表源码不支持图形编辑。");
+    expect(zhHant.editor.diagram.unsupported).toBe("此圖表原始碼無法以圖形方式編輯。");
+    expect(ja.editor.diagram.unsupported).toBe(
+      "この図のソースはビジュアル編集に対応していません。",
+    );
+    expect(en.editor.diagram.unsupported).toBe("This diagram source is not supported.");
+  });
+
   it("should provide every main-area graph string in all four locales", () => {
     for (const [locale, resource] of [
       ["zh", zh],

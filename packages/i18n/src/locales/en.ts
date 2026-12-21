@@ -714,8 +714,7 @@ export const en: TranslationSchema = {
       apply: "Apply",
       cancel: "Cancel",
       copy: "Copy draft",
-      unsupported:
-        "This Mac or language does not support on-device dictation · Change it in Settings",
+      unsupported: "This diagram source is not supported.",
       inspectFailed: "The diagram source could not be checked.",
       checking: "The diagram source is still being checked.",
       unavailable: "The editor is no longer available.",
