@@ -11,7 +11,7 @@
  * - `> 引用\n\n正文` 下方边界的 Enter 分段与重开文档确定性。
  */
 
-import { history } from "@codemirror/commands";
+import { history, undo } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
 import { indentUnit } from "@codemirror/language";
 import { EditorSelection, EditorState, type SelectionRange } from "@codemirror/state";
@@ -19,7 +19,7 @@ import { keymap, type EditorView } from "@codemirror/view";
 import { describe, expect, it } from "vitest";
 import { markdownRangeIndexField } from "../../src/markdown/range-index.ts";
 import { M1_MARKDOWN_EXTENSIONS } from "../../src/markdown/extensions.ts";
-import { createModeExtensions, editorModeField } from "../../src/mode.ts";
+import { createModeExtensions, editorModeField, setEditorModeEffect } from "../../src/mode.ts";
 import { wysiwygChangeProtection } from "../../src/wysiwyg/state/change-protection.ts";
 import {
   createMarkdownStructuredCommandExtensions,
@@ -46,6 +46,7 @@ import {
   paragraphSeparatorField,
 } from "../../src/wysiwyg/projections/paragraph-separator-projection.ts";
 import { moveAtomVertically } from "../../src/wysiwyg/blocks/atom-selection.ts";
+import { startWysiwygCompositionGuardEffect } from "../../src/wysiwyg/state/types.ts";
 
 function createState(
   doc: string,
@@ -87,7 +88,10 @@ function structuredEnterBinding(state: EditorState) {
   return bindings.find((binding) => binding.key === "Enter" && typeof binding.run === "function");
 }
 
-function runStructuredEnter(state: EditorState): {
+function runStructuredEnter(
+  state: EditorState,
+  composing = false,
+): {
   readonly handled: boolean;
   readonly state: EditorState;
   readonly transactionCount: number;
@@ -98,7 +102,7 @@ function runStructuredEnter(state: EditorState): {
     get state() {
       return nextState;
     },
-    composing: false,
+    composing,
     dispatch(transaction: Parameters<EditorState["update"]>[0] | { readonly state: EditorState }) {
       transactionCount += 1;
       nextState =
@@ -430,5 +434,240 @@ describe("`> 引用\\n\\n正文` 下方边界回归（重开文档 / 上下文�
     } as unknown as EditorView;
     expect(moveAtomVertically(downView, "forward")).toBe(false);
     expect(downState.selection.main.head).toBe(quoteLine.from + 2);
+  });
+});
+
+function layoutRoles(state: EditorState): {
+  readonly from: number;
+  readonly to: number;
+  readonly role: string;
+  readonly className: string;
+}[] {
+  const roles: { from: number; to: number; role: string; className: string }[] = [];
+  state
+    .field(wysiwygProjectionField)
+    .layoutDecorations.between(0, state.doc.length, (from, to, value) => {
+      roles.push({
+        from,
+        to,
+        role: String(value.spec.wysiwygRole ?? ""),
+        className: String(value.spec.class ?? ""),
+      });
+    });
+  return roles;
+}
+
+function runUndo(state: EditorState): EditorState {
+  let next = state;
+  undo({
+    state,
+    dispatch(transaction) {
+      next = transaction.state;
+    },
+  });
+  return next;
+}
+
+describe("引用 lazy continuation（省略 marker）：解析归属投影与同一分段规划", () => {
+  it.each([
+    ["顶层 lazy", "> alpha\nbeta", 1],
+    ["顶层显式续行", "> alpha\n> beta", 2],
+    ["嵌套 lazy", "> > alpha\nbeta", 2],
+    ["嵌套部分省略 marker", "> > alpha\n> beta", 3],
+    ["旧文档无空格引用 lazy", ">123\nbeta", 1],
+    ["旧文档缩进无空格引用 lazy", "  >123\nbeta", 1],
+  ])("%s 的续行投影同一引用边线且不改写原始字节", (_name, doc, hiddenMarkers) => {
+    const state = createState(doc, EditorSelection.cursor(doc.length));
+    const roles = layoutRoles(state);
+    const continuationLine = state.doc.line(2);
+    expect(
+      roles.some(
+        (item) =>
+          item.from === continuationLine.from &&
+          item.role === "quote-line" &&
+          item.className.split(/\s+/u).includes("cm-md-block-line--quote"),
+      ),
+    ).toBe(true);
+    expect(roles.filter((item) => item.role === "quote-marker-hidden")).toHaveLength(hiddenMarkers);
+    expect(state.doc.toString()).toBe(doc);
+  });
+
+  it.each([
+    ["顶层 lazy", "> alpha\nbeta", "> alpha\nbeta\n>\n> "],
+    ["顶层显式续行", "> alpha\n> beta", "> alpha\n> beta\n>\n> "],
+    ["嵌套 lazy", "> > alpha\nbeta", "> > alpha\nbeta\n> >\n> > "],
+    ["嵌套显式续行", "> > alpha\n> > beta", "> > alpha\n> > beta\n> >\n> > "],
+    ["嵌套部分省略 marker 按解析深度", "> > alpha\n> beta", "> > alpha\n> beta\n> >\n> > "],
+    ["旧文档无空格引用", ">123\nbeta", ">123\nbeta\n>\n>"],
+    ["旧文档缩进无空格引用", "  >123\nbeta", "  >123\nbeta\n  >\n  >"],
+  ])("%s 行末真实 Enter 生成空引用分隔行与新段前缀，续输落新段", (_name, doc, expected) => {
+    const state = createState(doc, EditorSelection.cursor(doc.length));
+    const entered = runStructuredEnter(state);
+    expect(entered).toMatchObject({ handled: true, transactionCount: 1 });
+    expect(entered.state.doc.toString()).toBe(expected);
+    expect(entered.state.selection.main.head).toBe(expected.length);
+
+    const typed = typeAtCursor(entered.state, "third");
+    expect(typed.doc.toString()).toBe(`${expected}third`);
+    expect(typed.selection.main.head).toBe(expected.length + "third".length);
+  });
+
+  it.each([
+    ["lazy 行中", "> alpha\nbetaGamma", "> alpha\nbeta\n>\n> Gamma"],
+    ["显式续行行中", "> alpha\n> betaGamma", "> alpha\n> beta\n>\n> Gamma"],
+    ["嵌套 lazy 行中", "> > alpha\nbetaGamma", "> > alpha\nbeta\n> >\n> > Gamma"],
+  ])("%s Enter 在真实光标处拆段并保留前后正文", (_name, doc, expected) => {
+    const splitAt = doc.indexOf("Gamma");
+    const result = runStructuredEnter(createState(doc, EditorSelection.cursor(splitAt)));
+    expect(result).toMatchObject({ handled: true, transactionCount: 1 });
+    expect(result.state.doc.toString()).toBe(expected);
+    expect(result.state.selection.main.head).toBe(expected.indexOf("Gamma"));
+  });
+
+  it("lazy 续行行首 Enter 复用原换行不额外制造空行", () => {
+    const doc = "> alpha\nbetaGamma";
+    const result = runStructuredEnter(
+      createState(doc, EditorSelection.cursor(doc.indexOf("beta"))),
+    );
+    expect(result).toMatchObject({ handled: true, transactionCount: 1 });
+    expect(result.state.doc.toString()).toBe("> alpha\n>\n> betaGamma");
+    expect(result.state.selection.main.head).toBe("> alpha\n>\n> ".length);
+  });
+
+  it("显式续行选区被 Enter 替换为同一引用分段，不残留选中文本", () => {
+    const doc = "> alpha\nbetaGammaDelta";
+    const from = doc.indexOf("Gamma");
+    const result = runStructuredEnter(
+      createState(doc, EditorSelection.range(from, from + "Gamma".length)),
+    );
+    expect(result).toMatchObject({ handled: true, transactionCount: 1 });
+    expect(result.state.doc.toString()).toBe("> alpha\nbeta\n>\n> Delta");
+    expect(result.state.selection.main.head).toBe(result.state.doc.toString().indexOf("Delta"));
+  });
+
+  it.each([
+    ["> alpha\nbeta", "> alpha\nbeta\n>\n> ", "> alpha\nbeta\n\n"],
+    ["> alpha\n> beta", "> alpha\n> beta\n>\n> ", "> alpha\n> beta\n\n"],
+  ])("分段后在新段空行再按 Enter 干净退出引用，立即 Backspace 回到原文", (doc, split, exited) => {
+    const first = runStructuredEnter(createState(doc, EditorSelection.cursor(doc.length)));
+    expect(first.state.doc.toString()).toBe(split);
+    const second = runStructuredEnter(first.state);
+    expect(second).toMatchObject({ handled: true, transactionCount: 1 });
+    expect(second.state.doc.toString()).toBe(exited);
+    expect(second.state.selection.main.head).toBe(exited.length);
+
+    const restored = runBackspace(second.state);
+    expect(restored).toMatchObject({ handled: true, transactionCount: 1 });
+    expect(restored.state.doc.toString()).toBe(doc);
+    expect(restored.state.selection.main.head).toBe(doc.length);
+  });
+
+  it("嵌套 lazy 分段后逐层退出（先退一层再回正文），立即 Backspace 回到原文", () => {
+    const doc = "> > alpha\nbeta";
+    const first = runStructuredEnter(createState(doc, EditorSelection.cursor(doc.length)));
+    expect(first.state.doc.toString()).toBe("> > alpha\nbeta\n> >\n> > ");
+    const second = runStructuredEnter(first.state);
+    expect(second).toMatchObject({ handled: true, transactionCount: 1 });
+    expect(second.state.doc.toString()).toBe("> > alpha\nbeta\n>\n> ");
+    const third = runStructuredEnter(second.state);
+    expect(third).toMatchObject({ handled: true, transactionCount: 1 });
+    expect(third.state.doc.toString()).toBe("> > alpha\nbeta\n\n");
+    expect(third.state.selection.main.head).toBe("> > alpha\nbeta\n\n".length);
+
+    const restored = runBackspace(third.state);
+    expect(restored).toMatchObject({ handled: true, transactionCount: 1 });
+    expect(restored.state.doc.toString()).toBe(doc);
+    expect(restored.state.selection.main.head).toBe(doc.length);
+  });
+
+  it.each([
+    ["> alpha\nbeta\n>\n> ", "> alpha\nbeta"],
+    ["> alpha\n> beta\n>\n> ", "> alpha\n> beta"],
+    ["> > alpha\nbeta\n> >\n> > ", "> > alpha\nbeta"],
+    ["> > alpha\n> > beta\n> >\n> > ", "> > alpha\n> > beta"],
+    [">123\nbeta\n>\n>", ">123\nbeta"],
+  ])("新段空行 Backspace 一次合并回上一段 lazy/explicit 续行末尾：%j", (doc, expected) => {
+    const result = runBackspace(createState(doc, EditorSelection.cursor(doc.length)));
+    expect(result).toMatchObject({ handled: true, transactionCount: 1 });
+    expect(result.state.doc.toString()).toBe(expected);
+    expect(result.state.selection.main.head).toBe(expected.length);
+  });
+
+  it("已输入第二段时在内容起点 Backspace 同样合并回 lazy 续行末尾", () => {
+    const doc = "> alpha\nbeta\n>\n> third";
+    const contentStart = doc.indexOf("third");
+    const result = runBackspace(createState(doc, EditorSelection.cursor(contentStart)));
+    expect(result).toMatchObject({ handled: true, transactionCount: 1 });
+    expect(result.state.doc.toString()).toBe("> alpha\nbetathird");
+    expect(result.state.selection.main.head).toBe("> alpha\nbeta".length);
+  });
+
+  it("单事务撤销精确恢复 lazy/显式/嵌套原文与原光标", () => {
+    for (const doc of [
+      "> alpha\nbeta",
+      "> alpha\n> beta",
+      "> > alpha\nbeta",
+      "> > alpha\n> > beta",
+    ]) {
+      const original = createState(doc, EditorSelection.cursor(doc.length));
+      const entered = runStructuredEnter(original);
+      expect(entered.handled).toBe(true);
+      const undone = runUndo(entered.state);
+      expect(undone.doc.toString()).toBe(doc);
+      expect(undone.selection.main.head).toBe(doc.length);
+    }
+  });
+
+  it("分段后的引用分隔行立即进入压缩投影与 atomic range，重开文档一致", () => {
+    for (const doc of ["> alpha\nbeta", "> alpha\n> beta", "> > alpha\nbeta"]) {
+      const entered = runStructuredEnter(createState(doc, EditorSelection.cursor(doc.length)));
+      const separatorFrom = entered.state.doc.line(3).from;
+      expect(inspectParagraphSeparators(entered.state)).toEqual([separatorFrom]);
+
+      const reopened = createState(entered.state.doc.toString(), EditorSelection.cursor(0));
+      expect(inspectParagraphSeparators(reopened)).toEqual([reopened.doc.line(3).from]);
+    }
+  });
+
+  it("源码模式下 lazy continuation 不投影、不接管 Enter", () => {
+    const doc = "> alpha\nbeta";
+    const source = createState(doc, EditorSelection.cursor(doc.length)).update({
+      effects: setEditorModeEffect.of("source"),
+    }).state;
+    expect(layoutRoles(source).filter((item) => item.role === "quote-line")).toEqual([]);
+    const result = runStructuredEnter(source);
+    expect(result).toMatchObject({ handled: false, transactionCount: 0 });
+    expect(result.state.doc.toString()).toBe(doc);
+  });
+
+  it("IME 组合中与 composition guard 内都不接管 lazy continuation Enter", () => {
+    const doc = "> alpha\nbeta";
+    const composing = runStructuredEnter(
+      createState(doc, EditorSelection.cursor(doc.length)),
+      true,
+    );
+    expect(composing).toMatchObject({ handled: false, transactionCount: 0 });
+    expect(composing.state.doc.toString()).toBe(doc);
+
+    const guarded = createState(doc, EditorSelection.cursor(doc.length)).update({
+      effects: startWysiwygCompositionGuardEffect.of([{ from: 0, to: doc.length }]),
+    }).state;
+    const guardedResult = runStructuredEnter(guarded);
+    expect(guardedResult).toMatchObject({ handled: false, transactionCount: 0 });
+    expect(guardedResult.state.doc.toString()).toBe(doc);
+  });
+
+  it.each([
+    ["> 1. item", "> 1. item\n> 2. "],
+    ["> 1) item", "> 1) item\n> 2) "],
+    ["> - [ ] task", "> - [ ] task\n> - [ ] "],
+    ["> - item\n>   continuation", "> - item\n>   continuation\n> - "],
+    ["> 1. item\ncontinuation", "> 1. item\ncontinuation\n> 2. "],
+    ["> - [ ] task\ncontinuation", "> - [ ] task\ncontinuation\n> - [ ] "],
+  ])("引用内嵌有序/任务列表以更内层结构为准：%j", (doc, expected) => {
+    const result = runStructuredEnter(createState(doc, EditorSelection.cursor(doc.length)));
+    expect(result).toMatchObject({ handled: true, transactionCount: 1 });
+    expect(result.state.doc.toString()).toBe(expected);
+    expect(result.state.selection.main.head).toBe(expected.length);
   });
 });

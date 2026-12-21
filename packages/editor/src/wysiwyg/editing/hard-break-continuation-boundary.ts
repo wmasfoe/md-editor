@@ -25,7 +25,7 @@ import { extendWithPairedBackslash } from "../../markdown/line-break-paired-back
 import { isEffectiveHardBreakRecord } from "../../markdown/line-break-real.ts";
 import { markdownRangeIndexField } from "../../markdown/range-index.ts";
 import { lineBreakProjectionField } from "../projections/line-break-projection.ts";
-import { parseQuoteLinePrefix } from "../projections/list-projection.ts";
+import { parseQuoteLinePrefix, resolveQuoteLine } from "../projections/list-projection.ts";
 import { authorizeWysiwygProtectedChange } from "../state/change-authorization.ts";
 import { isEditableHardBreakContext } from "./hard-break-context.ts";
 import {
@@ -173,16 +173,17 @@ function planBoundaryContainerSeparation(
     return { insert: `\n${continuationPrefixAt(state, breakLine.to)}`, container: true };
   }
   if (quoteRecords.length > 0) {
+    // 引用内分段：与 handleBlockquoteEnter 同口径，以已解析 quote 容器深度前缀生成
+    // 空引用分隔行 + 新段前缀（覆盖首行、显式续行与省略 marker 的 lazy continuation）。
+    const resolved = resolveQuoteLine(state, breakLine);
+    if (resolved) {
+      return { insert: `\n${resolved.separator}\n${resolved.prefix}`, container: true };
+    }
     const parsed = parseQuoteLinePrefix(breakLine.text);
-    const isContinuation = quoteRecords.some(
-      (candidate) => state.doc.lineAt(candidate.fullRange.from).from < breakLine.from,
-    );
-    if (parsed && !isContinuation) {
-      // 引用内分段：与 handleBlockquoteEnter 同口径生成空引用分隔行 + 新段前缀。
+    if (parsed) {
       const separator = parsed.prefix.replace(/[ \t]+$/u, "");
       return { insert: `\n${separator}\n${parsed.prefix}`, container: true };
     }
-    // 续行 / lazy 引用沿用普通 Enter 的续行前缀规则。
     return { insert: `\n${continuationPrefixAt(state, breakLine.to)}`, container: true };
   }
   // 普通正文：删除旧连接后按普通 Enter 生成空行分段，落在原续行内容前。

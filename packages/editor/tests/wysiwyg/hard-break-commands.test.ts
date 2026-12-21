@@ -1400,6 +1400,24 @@ describe("硬换行边界 Enter：行尾与续行内容起点按同一个结构�
   const BS = "\\";
 
   it.each([
+    ["> alpha\nbeta\\\nnext", "> alpha\nbeta\n>\n> next"],
+    ["> alpha\n> beta\\\n> next", "> alpha\n> beta\n>\n> next"],
+    ["> > alpha\nbeta\\\nnext", "> > alpha\nbeta\n> >\n> > next"],
+  ])("引用续行硬换行边界 %j 与普通 Enter 同口径分段", (doc, expected) => {
+    const expectedHead = expected.indexOf("next");
+    const markerHead = doc.indexOf("\\");
+    for (const head of [markerHead, doc.indexOf("next")]) {
+      const harness = createHarness(createState(doc, EditorSelection.cursor(head)));
+      expect(handleHardBreakEnter(harness.view)).toBe(true);
+      expect(harness.state().doc.toString()).toBe(expected);
+      expect(harness.state().selection.main.head).toBe(expectedHead);
+      const undone = runUndo(harness.state());
+      expect(undone.doc.toString()).toBe(doc);
+      expect(undone.selection.main.head).toBe(head);
+    }
+  });
+
+  it.each([
     ["alpha\\\nbeta", 5, "alpha\n\nbeta", 7],
     ["alpha\\\nbeta", 7, "alpha\n\nbeta", 7],
   ])("普通正文 %j head=%i 形成空行分段且无字面反斜杠/段首 br", (doc, head, expected, cursor) => {
@@ -1471,7 +1489,10 @@ describe("硬换行边界 Enter：行尾与续行内容起点按同一个结构�
   it("嵌套引用/列表保持目标容器层级", () => {
     for (const [doc, expected] of [
       ["> > alpha\\\n> > beta", "> > alpha\n> >\n> > beta"],
+      ["> > alpha\\\nbeta", "> > alpha\n> >\n> > beta"],
       ["> - alpha\\\n>   beta", "> - alpha\n> - beta"],
+      ["> 1. alpha\\\n>    beta", "> 1. alpha\n> 2. beta"],
+      ["> - [ ] alpha\\\n>   beta", "> - [ ] alpha\n> - [ ] beta"],
       ["- > alpha\\\n  > beta", "- > alpha\n  > beta"],
       ["- spring\n  - alpha\\\n    beta", "- spring\n  - alpha\n  - beta"],
     ] as const) {

@@ -408,14 +408,15 @@ export function handleContinuationLineEnter(view: EditorView): boolean {
   if (quoteRecords.length === 0) {
     return false;
   }
-  // 首行显式引用交给既有 quote handler；仅接管非首行/懒续行引用。
+  // 首行显式引用交给既有 quote handler；非首行/懒续行引用交给同一引用分段规划，
+  // 由已解析 quote 容器深度生成空引用分隔行 + 新段前缀，避免只续一行仍落回同段。
   const isQuoteContinuation = quoteRecords.some(
     (record) => doc.lineAt(record.fullRange.from).from < line.from,
   );
   if (!isQuoteContinuation) {
     return false;
   }
-  return dispatchContinuationLineEnter(view, range, continuationPrefixAt(state, line.to));
+  return handleBlockquoteEnter(view);
 }
 
 /**

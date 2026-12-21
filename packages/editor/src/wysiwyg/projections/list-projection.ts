@@ -2,6 +2,7 @@ import type { EditorState, Line, Range } from "@codemirror/state";
 import { Decoration, WidgetType, type EditorView } from "@codemirror/view";
 import { getWysiwygDiagnostics, type WysiwygDiagnostics } from "../../diagnostics.ts";
 import { markdownRangeIndexField } from "../../markdown/range-index.ts";
+import { containerPrefixContribution } from "../../markdown/line-break-container-prefix.ts";
 import { isPendingQuoteLine } from "../editing/quote-prefix-input.ts";
 import type { MarkdownRangeRecord, SourceRange } from "@md-editor/plugin-sdk/syntax";
 import { toggleTaskMarkerAt } from "../editing/task-toggle.ts";
@@ -158,14 +159,38 @@ export function buildBlockLayoutDecorations(
         }).range(replacement.from, replacement.to),
       );
     }
-    decorations.push(
-      Decoration.line({
-        class: blockLineClass(record.kind),
-        attributes: { "data-markdown-kind": record.kind },
-        wysiwygRecordId: record.id,
-        wysiwygRole: `${record.kind}-line`,
-      }).range(state.doc.lineAt(marker.from).from),
+    decorations.push(blockLineDecoration(record, doc.lineAt(marker.from).from));
+  }
+  // 合法省略 marker 的引用 lazy continuation：按已解析 quote 容器归属挂同一行边线，
+  // 只补行级装饰、不改写任何原始字节。只由最内层 quote owner 补一次，避免嵌套重复。
+  if (
+    record.kind === "quote" &&
+    record.markerRanges.some((marker) => isProjectedBlockMarker(record, marker, state))
+  ) {
+    const startLine = doc.lineAt(record.fullRange.from);
+    const safeTo =
+      record.fullRange.to > record.fullRange.from &&
+      doc.sliceString(record.fullRange.to - 1, record.fullRange.to) === "\n"
+        ? record.fullRange.to - 1
+        : record.fullRange.to;
+    const endLine = doc.lineAt(safeTo);
+    const markerLineNumbers = new Set(
+      record.markerRanges.map((marker) => doc.lineAt(marker.from).number),
     );
+    for (let lineNumber = startLine.number; lineNumber <= endLine.number; lineNumber += 1) {
+      if (markerLineNumbers.has(lineNumber)) {
+        continue;
+      }
+      const line = doc.line(lineNumber);
+      if (line.text.trim().length === 0) {
+        continue;
+      }
+      const resolved = resolveQuoteLine(state, line);
+      if (!resolved || resolved.records.at(-1) !== record) {
+        continue;
+      }
+      decorations.push(blockLineDecoration(record, line.from));
+    }
   }
   return decorations;
 }
@@ -343,6 +368,16 @@ export interface QuoteLinePrefix {
   readonly content: string;
 }
 
+/** 行文本解析与已解析 quote 容器链合成的统一引用行模型。 */
+export interface ResolvedQuoteLine extends QuoteLinePrefix {
+  readonly records: readonly MarkdownRangeRecord[];
+  readonly parsed: QuoteLinePrefix | null;
+  readonly hasMarkerOnLine: boolean;
+  readonly hasProjectedMarkerOnLine: boolean;
+  /** 去掉尾随空白的当前层前缀，用于插入空引用分隔行。 */
+  readonly separator: string;
+}
+
 /** 解析行首连续引用标记（`> `、`> > ` 等），得到完整前缀、嵌套层数与正文内容。 */
 export function parseQuoteLinePrefix(text: string): QuoteLinePrefix | null {
   const match = /^((?:[ \t]*> ?)+)/u.exec(text);
@@ -355,6 +390,88 @@ export function parseQuoteLinePrefix(text: string): QuoteLinePrefix | null {
     return null;
   }
   return { prefix, segments, depth: segments.length, content: text.slice(prefix.length) };
+}
+
+/**
+ * 以 range-index 中真实 quote 容器链为准解析当前物理行：
+ * - 前缀/层级沿用各层 quote 首行真实 marker 写法（支持 `> `、`> `、`>123` 等旧文档形态）；
+ * - 合法省略全部或部分 `>` marker 的 lazy continuation 仍归属已解析 quote 容器，
+ *   `depth`/`prefix` 取自容器链而不是行文本；`content` 仅在行文本确有显式 marker 时裁掉它。
+ */
+export function resolveQuoteLine(state: EditorState, line: Line): ResolvedQuoteLine | null {
+  if (line.from === line.to) {
+    return null;
+  }
+  const index = state.field(markdownRangeIndexField, false);
+  if (!index) {
+    return null;
+  }
+  const records = index
+    .overlapping(line.from, line.to)
+    .filter(
+      (record) =>
+        record.kind === "quote" &&
+        record.parserCoverage === "complete" &&
+        record.renderPolicy === "marker-hidden",
+    )
+    .toSorted(
+      (left, right) =>
+        left.fullRange.from - right.fullRange.from || right.fullRange.to - left.fullRange.to,
+    );
+  if (records.length === 0) {
+    return null;
+  }
+  const segments = records
+    .map((record) => {
+      let contribution = containerPrefixContribution(state.doc, record);
+      const firstLine = state.doc.lineAt(record.fullRange.from);
+      if (record.fullRange.from > firstLine.from) {
+        const leadingIndent = state.doc.sliceString(firstLine.from, record.fullRange.from);
+        const hasOuterContainer = index
+          .overlapping(firstLine.from, firstLine.to)
+          .some(
+            (other) =>
+              other.id !== record.id &&
+              other.parserCoverage === "complete" &&
+              (other.kind === "quote" ||
+                other.kind === "list-item-unordered" ||
+                other.kind === "list-item-ordered") &&
+              other.fullRange.from < record.fullRange.from,
+          );
+        if (/^[ \t]*$/u.test(leadingIndent) && !hasOuterContainer) {
+          contribution = leadingIndent + contribution;
+        }
+      }
+      return contribution;
+    })
+    .filter((component) => component.length > 0);
+  if (segments.length === 0) {
+    return null;
+  }
+  const prefix = segments.join("");
+  const parsed = parseQuoteLinePrefix(line.text);
+  const markersOnLine = records.flatMap((record) =>
+    record.markerRanges.filter((marker) => state.doc.lineAt(marker.from).from === line.from),
+  );
+  const hasMarkerOnLine = markersOnLine.length > 0;
+  const hasProjectedMarkerOnLine = records.some((record) =>
+    record.markerRanges.some(
+      (marker) =>
+        state.doc.lineAt(marker.from).from === line.from &&
+        isProjectedBlockMarker(record, marker, state),
+    ),
+  );
+  return {
+    records,
+    segments,
+    prefix,
+    separator: prefix.replace(/[ \t]+$/u, ""),
+    depth: records.length,
+    content: parsed ? parsed.content : line.text,
+    parsed,
+    hasMarkerOnLine,
+    hasProjectedMarkerOnLine,
+  };
 }
 
 /**
@@ -452,31 +569,42 @@ function isQuoteEmptySeparatorMarker(
  * 该行若属于通过投影的引用行，返回解析后的引用前缀信息；否则返回 null。
  */
 function projectedQuoteLineOn(state: EditorState, line: Line): QuoteLinePrefix | null {
-  const index = state.field(markdownRangeIndexField, false);
-  if (!index) {
+  const resolved = resolveQuoteLine(state, line);
+  if (!resolved) {
     return null;
   }
-  const parsed = parseQuoteLinePrefix(line.text);
-  if (!parsed) {
+  const nonAlertRecords = resolved.records.filter((record) => !record.alert);
+  if (nonAlertRecords.length === 0) {
     return null;
   }
-  for (const record of index.overlapping(line.from, line.to)) {
-    if (
-      record.kind !== "quote" ||
-      record.parserCoverage !== "complete" ||
-      record.renderPolicy !== "marker-hidden" ||
-      record.alert
-    ) {
-      continue;
-    }
-    const markersOnLine = record.markerRanges.filter(
-      (marker) => state.doc.lineAt(marker.from).from === line.from,
+  if (resolved.hasMarkerOnLine) {
+    const projected = nonAlertRecords.some((record) =>
+      record.markerRanges.some(
+        (marker) =>
+          state.doc.lineAt(marker.from).from === line.from &&
+          isProjectedBlockMarker(record, marker, state),
+      ),
     );
-    if (markersOnLine.some((marker) => isProjectedBlockMarker(record, marker, state))) {
-      return parsed;
+    if (!projected) {
+      return null;
+    }
+  } else {
+    if (line.text.trim().length === 0) {
+      return null;
+    }
+    const projectedOwner = nonAlertRecords.some((record) =>
+      record.markerRanges.some((marker) => isProjectedBlockMarker(record, marker, state)),
+    );
+    if (!projectedOwner) {
+      return null;
     }
   }
-  return null;
+  return {
+    prefix: resolved.prefix,
+    segments: resolved.segments,
+    depth: resolved.depth,
+    content: resolved.content,
+  };
 }
 
 /**
@@ -527,4 +655,13 @@ function visibleMarker(
 
 function blockLineClass(kind: BlockRecord["kind"]): string {
   return `cm-md-block-line cm-md-block-line--${kind}`;
+}
+
+function blockLineDecoration(record: MarkdownRangeRecord, lineFrom: number): Range<Decoration> {
+  return Decoration.line({
+    class: blockLineClass(record.kind as BlockRecord["kind"]),
+    attributes: { "data-markdown-kind": record.kind },
+    wysiwygRecordId: record.id,
+    wysiwygRole: `${record.kind}-line`,
+  }).range(lineFrom);
 }

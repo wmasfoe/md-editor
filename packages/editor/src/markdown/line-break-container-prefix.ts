@@ -22,7 +22,11 @@ function clampPosition(position: number, length: number): number {
   return Math.max(0, Math.min(position, length));
 }
 
-function prefixContribution(doc: EditorState["doc"], record: MarkdownRangeRecord): string {
+/** 单个容器 record 在首行贡献的续行前缀片段；quote 取首行真实 marker 写法（含可选 ASCII 空白），列表按内容列补空格。 */
+export function containerPrefixContribution(
+  doc: EditorState["doc"],
+  record: MarkdownRangeRecord,
+): string {
   const contentFrom = record.contentRange?.from;
   if (contentFrom === undefined) {
     return "";
@@ -74,7 +78,7 @@ export function continuationPrefixComponentsAt(
         left.fullRange.from - right.fullRange.from || right.fullRange.to - left.fullRange.to,
     );
   return containers
-    .map((record) => prefixContribution(doc, record))
+    .map((record) => containerPrefixContribution(doc, record))
     .filter((component) => component.length > 0);
 }
 

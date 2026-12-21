@@ -41,6 +41,16 @@ CommonMark 会把**行尾无空格的裸符号**也解析成容器节点：
   - 单行裸 `>`（record 无可见正文）仍不投影，保留占位裸标记约定；
     转义 `\>123`、普通正文 `5>3`、代码/行内代码/缩进代码、HTML 等按原解析处理。
   - 多行引用中 `>` 后只剩空白的纯空分隔行仍隐藏（如 `> 第一段\n>\n> 第二段`）。
+  - CommonMark 合法省略 `>` marker（全部或部分）的 lazy continuation（如 `> alpha\nbeta`、
+    `> > alpha\n> beta`）以 `range-index` 已解析 quote 容器归属与深度为准，投影在同一引用
+    左边线上（`cm-md-block-line--quote`），**只补行级装饰、不改写原始字节**；嵌套取当前层
+    实际引用前缀。引用内嵌列表以更内层列表结构为准，不拦有序/任务列表继续。
+  - 引用行末与行中的普通 Enter 统一交给 `blockquote-enter.ts` 的引用分段规划，续行（显式
+    续行或 lazy continuation）不再由普通续行命令抢先只续一行：按当前解析深度前缀插入
+    「空引用分隔行 + 新引用段前缀」（`> alpha\nbeta` / `> alpha\n> beta` 在 beta 末尾
+    Enter 都得到原前两行 + `>` 分隔行 + `> ` 新段，嵌套用 `> >`）；lazy 续行行首拆行复用
+    原换行、不额外制造空行；选区替换与 Undo/Backspace、空行退出、源码模式与 IME 守卫沿用
+    既有契约，硬换行边界 Enter 同口径分段，旧文档无空格引用保留原 marker 形状。
   - 用户在 WYSIWYG 普通可编辑文本中**本次直接键入**、尚未按 Enter 提交的引用前缀由
     `editing/quote-prefix-input.ts` 的 `pendingQuotePrefixField` 记录：未提交前无空格行
     （`>123`、`>中文`、`>>nested`）保持不投影的待输入手感；按 `> ` 加空格仍即时投影。
@@ -106,6 +116,9 @@ CommonMark 会把**行尾无空格的裸符号**也解析成容器节点：
   本次新键入 `>123` 在 Enter 前不投影，Enter 后保存为 `> 123\n>\n> `。
 - 敲出空格/Tab 后立即投影，且 `protectedRanges` 非空。
 - 多行引用 `> a\n>\n> b` 的中间空 `>` 行仍隐藏。
+- 合法 lazy continuation `> alpha\nbeta` / `> > alpha\n> beta`：续行有同一引用左边线且源码
+  字节不变；行末真实 Enter 生成解析深度前缀的分隔行与新段（嵌套 `> >`），保存重开后
+  DOM 边线保持，HTML 为一个 `<blockquote>` 内两个 `<p>`；引用内有序/任务列表正常继续。
 - `---` / `***` / `___`：光标在该行内为源码（可继续敲 `----`、Enter、Backspace），
   移出后立即 `<hr>`，原子选中态仍为选中态 `<hr>`，缩进区内同样算「在该行」。
 - 回归测试：`packages/editor/tests/wysiwyg/block-prefix-gate.test.ts`。

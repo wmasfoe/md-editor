@@ -207,6 +207,29 @@ describe("已解析无空格引用的显示投影（不改写旧源码）", () =
     expect(state.doc.toString()).toBe(doc);
   });
 
+  it("旧文档无空格引用的 lazy continuation 按已解析归属投影，Enter 保留无空格 marker 形状", () => {
+    const doc = ">123\nbeta";
+    const state = createState(doc, EditorSelection.cursor(doc.length));
+    expect(quoteRoles(state).filter((item) => item.role === "quote-line")).toHaveLength(2);
+    expect(quoteRoles(state).filter((item) => item.role === "quote-marker-hidden")).toHaveLength(1);
+    expect(state.field(pendingQuotePrefixField)).toEqual([]);
+    expect(state.doc.toString()).toBe(doc);
+
+    const entered = runStructuredEnter(state);
+    expect(entered).toMatchObject({ handled: true, transactionCount: 1 });
+    expect(entered.state.doc.toString()).toBe(">123\nbeta\n>\n>");
+    expect(entered.state.selection.main.head).toBe(">123\nbeta\n>\n>".length);
+  });
+
+  it("旧文档缩进无空格引用的 lazy continuation 保留缩进前缀且不改写旧字节", () => {
+    const doc = "  >123\nbeta";
+    const state = createState(doc, EditorSelection.cursor(doc.length));
+    expect(quoteRoles(state).filter((item) => item.role === "quote-line")).toHaveLength(2);
+    expect(state.doc.toString()).toBe(doc);
+    const entered = runStructuredEnter(state);
+    expect(entered.state.doc.toString()).toBe("  >123\nbeta\n  >\n  >");
+  });
+
   it("编辑已有引用中的文字不自动格式化旧前缀，Enter 也保留原 marker 形状", () => {
     const state = typeText(createState(">123", EditorSelection.cursor(4)), "x");
     expect(state.doc.toString()).toBe(">123x");

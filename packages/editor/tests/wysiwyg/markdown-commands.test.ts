@@ -589,10 +589,10 @@ describe("普通 Enter 在列表/任务/引用续行上的标准续行前缀", (
     ["ol explicit", "10. 头甲\\\n    乙丁", "10. 头甲\\\n    乙丁\n11. "],
     ["task hard break lazy", "- [x] 头甲\\\n乙", "- [x] 头甲\\\n乙\n- [ ] "],
     ["task explicit", "- [x] 头甲\\\n  乙丁戊", "- [x] 头甲\\\n  乙丁戊\n- [ ] "],
-    ["quote hard break lazy", "> 头甲\\\n乙", "> 头甲\\\n乙\n> "],
-    ["quote soft lazy", "> 头甲\n乙丁", "> 头甲\n乙丁\n> "],
-    ["nested quote lazy", "> > 头甲\\\n乙", "> > 头甲\\\n乙\n> > "],
-    ["nested quote explicit", "> > 头甲\\\n> > 乙丁", "> > 头甲\\\n> > 乙丁\n> > "],
+    ["quote hard break lazy", "> 头甲\\\n乙", "> 头甲\\\n乙\n>\n> "],
+    ["quote soft lazy", "> 头甲\n乙丁", "> 头甲\n乙丁\n>\n> "],
+    ["nested quote lazy", "> > 头甲\\\n乙", "> > 头甲\\\n乙\n> >\n> > "],
+    ["nested quote explicit", "> > 头甲\\\n> > 乙丁", "> > 头甲\\\n> > 乙丁\n> >\n> > "],
     ["quote list lazy", "> - 头甲\\\n乙丁", "> - 头甲\\\n乙丁\n> - "],
     ["quote list explicit", "> - 头甲\\\n>   乙丁", "> - 头甲\\\n>   乙丁\n> - "],
     ["nested list lazy", "- 春\n  - 头甲\\\n乙丁戊己庚", "- 春\n  - 头甲\\\n乙丁戊己庚\n  - "],
@@ -623,8 +623,10 @@ describe("普通 Enter 在列表/任务/引用续行上的标准续行前缀", (
     const quoteMiddle = runContinuationEnter(
       createState(quoteDoc, EditorSelection.cursor(quoteLineFrom + 1)),
     );
-    expect(quoteMiddle.state.doc.toString()).toBe("> > 甲\\\n乙\n> > 丁丙");
-    expect(typeAtCursor(quoteMiddle.state, "中").doc.toString()).toBe("> > 甲\\\n乙\n> > 中丁丙");
+    expect(quoteMiddle.state.doc.toString()).toBe("> > 甲\\\n乙\n> >\n> > 丁丙");
+    expect(typeAtCursor(quoteMiddle.state, "中").doc.toString()).toBe(
+      "> > 甲\\\n乙\n> >\n> > 中丁丙",
+    );
 
     const deepDoc = "> - 甲\\\n>   乙丁丙";
     const deepLineFrom = deepDoc.indexOf("乙");
@@ -665,8 +667,10 @@ describe("普通 Enter 在列表/任务/引用续行上的标准续行前缀", (
     const reversed = runContinuationEnter(
       createState(reverseDoc, EditorSelection.single(reverseAt + 1, reverseAt)),
     );
-    expect(reversed.state.doc.toString()).toBe("> > 甲\\\n> > 乙\n> > 丙");
-    expect(typeAtCursor(reversed.state, "中").doc.toString()).toBe("> > 甲\\\n> > 乙\n> > 中丙");
+    expect(reversed.state.doc.toString()).toBe("> > 甲\\\n> > 乙\n> >\n> > 丙");
+    expect(typeAtCursor(reversed.state, "中").doc.toString()).toBe(
+      "> > 甲\\\n> > 乙\n> >\n> > 中丙",
+    );
   });
 
   it("撤销精确恢复原始文档与选区，且不产生多余事务", () => {
