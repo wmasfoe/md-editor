@@ -6,6 +6,7 @@
 
 #include <math.h>
 #include <stdatomic.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -37,6 +38,92 @@ static const NSUInteger kMaxSegments = 4096;
 static NSString *INKNormalizeLocaleIdentifier(NSString *identifier) {
     NSString *lowered = [identifier lowercaseString];
     return [lowered stringByReplacingOccurrencesOfString:@"_" withString:@"-"];
+}
+
+/*
+ * Whether this process may legally show a macOS TCC prompt.
+ *
+ * TCC resolves the usage-description strings against the *responsible*
+ * process. For a bare Mach-O binary (for example `target/debug/md-editor`
+ * started by `tauri dev`) that is the host application that launched it, and
+ * when the host's Info.plist lacks the speech/microphone usage description
+ * `tccd` does not return an error: it aborts the process with SIGABRT. That
+ * crash cannot be intercepted from Rust or Objective-C.
+ *
+ * Only a real `.app` bundle with a bundle identifier and both usage
+ * descriptions is allowed to reach the prompting APIs. Pure function so the
+ * decision matrix is unit-testable without touching TCC.
+ */
+bool ink_bundle_supports_tcc_prompt(const char *bundle_path,
+                                    const char *bundle_id,
+                                    bool has_microphone_usage,
+                                    bool has_speech_usage) {
+    if (bundle_path == NULL || bundle_id == NULL) {
+        return false;
+    }
+    static const char kAppSuffix[] = ".app";
+    size_t suffix_length = sizeof(kAppSuffix) - 1;
+    size_t path_length = strlen(bundle_path);
+    if (path_length <= suffix_length) {
+        return false;
+    }
+    if (strcmp(bundle_path + (path_length - suffix_length), kAppSuffix) != 0) {
+        return false;
+    }
+    if (bundle_id[0] == '\0') {
+        return false;
+    }
+    return has_microphone_usage && has_speech_usage;
+}
+
+/// Non-empty, non-blank usage description string, or nil.
+static NSString *INKUsageDescriptionString(NSDictionary *info, NSString *key) {
+    if (info == nil) {
+        return nil;
+    }
+    id value = info[key];
+    if (![value isKindOfClass:[NSString class]]) {
+        return nil;
+    }
+    NSString *trimmed = [value
+        stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    return trimmed.length > 0 ? trimmed : nil;
+}
+
+/// Reads the running bundle's identity and usage descriptions and applies the
+/// pure decision above.
+static bool INKCurrentBundleSupportsTCCPrompt(void) {
+    NSBundle *bundle = [NSBundle mainBundle];
+    if (bundle == nil) {
+        return false;
+    }
+    NSDictionary *info = bundle.infoDictionary;
+    NSString *microphone = INKUsageDescriptionString(info, @"NSMicrophoneUsageDescription");
+    NSString *speech = INKUsageDescriptionString(info, @"NSSpeechRecognitionUsageDescription");
+    NSString *path = bundle.bundlePath;
+    NSString *identifier = bundle.bundleIdentifier;
+    return ink_bundle_supports_tcc_prompt(path.UTF8String, identifier.UTF8String,
+                                         microphone != nil, speech != nil);
+}
+
+/// Guarded gateway for the two prompting APIs. Logs a diagnosable message and
+/// returns false instead of letting TCC abort the process.
+static bool INKCanRequestSystemPermission(void) {
+    if (INKCurrentBundleSupportsTCCPrompt()) {
+        return true;
+    }
+    NSString *message =
+        @"[Dictation] Skipping macOS permission prompt: this process is not running from an app "
+        @"bundle (`.app`) that declares NSMicrophoneUsageDescription and "
+        @"NSSpeechRecognitionUsageDescription. TCC attributes prompts from bare binaries (for "
+        @"example `tauri dev` running target/debug/md-editor) to the host application and aborts "
+        @"the process when that host lacks the usage descriptions. Run the bundled Inkpoint.app "
+        @"instead (`pnpm tauri build --debug --bundles app`, then open "
+        @"target/debug/bundle/macos/Inkpoint.app) to grant speech recognition permission.";
+    NSLog(@"%@", message);
+    fprintf(stderr, "%s\n", message.UTF8String);
+    fflush(stderr);
+    return false;
 }
 
 static BOOL INKStartCancelled(INKDictationCancelProbe probe, void *context) {
@@ -197,6 +284,12 @@ API_AVAILABLE(macos(10.15))
     AVAuthorizationStatus microphone =
         [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
     if (microphone == AVAuthorizationStatusNotDetermined) {
+        // Never reach the prompting API from a host TCC cannot resolve usage
+        // descriptions for: tccd would abort the process instead of returning.
+        if (!INKCanRequestSystemPermission()) {
+            [once finish:INK_DICTATION_STATUS_UNAVAILABLE];
+            return;
+        }
         [AVCaptureDevice
             requestAccessForMediaType:AVMediaTypeAudio
                   completionHandler:^(BOOL granted) {
@@ -226,6 +319,12 @@ API_AVAILABLE(macos(10.15))
         return;
     }
     if (speech == SFSpeechRecognizerAuthorizationStatusNotDetermined) {
+        // Refuse to prompt when the host cannot legally show a TCC prompt;
+        // otherwise tccd terminates this process with SIGABRT.
+        if (!INKCanRequestSystemPermission()) {
+            [once finish:INK_DICTATION_STATUS_UNAVAILABLE];
+            return;
+        }
         [SFSpeechRecognizer
             requestAuthorization:^(SFSpeechRecognizerAuthorizationStatus status) {
                 if (status == SFSpeechRecognizerAuthorizationStatusAuthorized) {

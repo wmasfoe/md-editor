@@ -70,6 +70,22 @@ typedef void (*INKDictationPrepareCallback)(void *context, int32_t status);
 typedef int32_t (*INKDictationCancelProbe)(void *context);
 
 /*
+ * Pure decision used by the bridge before it may call the macOS prompting APIs
+ * (`-[SFSpeechRecognizer requestAuthorization:]`,
+ * `+[AVCaptureDevice requestAccessForMediaType:completionHandler:]`).
+ *
+ * Returns true only for a real `.app` bundle path with a non-empty bundle
+ * identifier that declares both usage descriptions. Bare binaries (such as the
+ * `tauri dev` build) must never prompt: TCC attributes them to the launching
+ * host application and aborts the process when that host lacks the usage
+ * description, which no error handling can recover from.
+ */
+bool ink_bundle_supports_tcc_prompt(const char *bundle_path,
+                                    const char *bundle_id,
+                                    bool has_microphone_usage,
+                                    bool has_speech_usage);
+
+/*
  * Non-prompting synchronous capability + authorization status check.
  * Never calls requestAuthorization/requestAccess; returns one of the prepare
  * status codes.
@@ -80,6 +96,11 @@ int32_t ink_dictation_status(const char *locale_utf8);
  * Asynchronously requests speech recognition permission and then microphone
  * permission, sequentially. Never captures audio. The callback is invoked
  * exactly once on an arbitrary queue.
+ *
+ * When the running host cannot legally show a TCC prompt (see
+ * `ink_bundle_supports_tcc_prompt`) the prompt is skipped and the callback
+ * receives INK_DICTATION_STATUS_UNAVAILABLE instead of letting tccd abort the
+ * process.
  */
 void ink_dictation_request_access(INKDictationPrepareCallback callback, void *context);
 

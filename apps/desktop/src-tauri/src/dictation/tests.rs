@@ -2013,3 +2013,128 @@ fn build_support_selects_macos_bridge_by_target_os_and_early_returns_otherwise()
         .link_directives
         .contains(&"cargo:rustc-link-arg=Speech"));
 }
+
+// ---------------------------------------------------------------------------
+// TCC prompt guard for non-`.app` hosts (compiled from the real ObjC source)
+// ---------------------------------------------------------------------------
+
+#[cfg(target_os = "macos")]
+extern "C" {
+    fn ink_bundle_supports_tcc_prompt(
+        bundle_path: *const std::os::raw::c_char,
+        bundle_id: *const std::os::raw::c_char,
+        has_microphone_usage: bool,
+        has_speech_usage: bool,
+    ) -> bool;
+}
+
+/// Safe wrapper so the matrix test reads as data, not as unsafe plumbing.
+/// `None` maps to a NULL pointer.
+#[cfg(target_os = "macos")]
+fn prompt_allowed(
+    bundle_path: Option<&str>,
+    bundle_id: Option<&str>,
+    has_microphone_usage: bool,
+    has_speech_usage: bool,
+) -> bool {
+    let path = bundle_path.map(c_string);
+    let id = bundle_id.map(c_string);
+    let path_ptr = path
+        .as_ref()
+        .map_or(std::ptr::null(), |value| value.as_ptr());
+    let id_ptr = id.as_ref().map_or(std::ptr::null(), |value| value.as_ptr());
+    // SAFETY: the pure C helper only reads the NUL-terminated strings, which
+    // stay alive for the whole call; NULL is an explicitly handled input.
+    unsafe {
+        ink_bundle_supports_tcc_prompt(path_ptr, id_ptr, has_microphone_usage, has_speech_usage)
+    }
+}
+
+/// Builds a C string that lives as long as the returned value.
+#[cfg(target_os = "macos")]
+fn c_string(value: &str) -> std::ffi::CString {
+    std::ffi::CString::new(value).expect("test strings must not contain NUL")
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn tcc_prompt_guard_requires_a_real_app_bundle_with_both_usage_descriptions() {
+    let app_path = Some("/Applications/Inkpoint.app");
+    let debug_bundle =
+        Some("/Users/someone/repo/apps/desktop/src-tauri/target/debug/bundle/macos/Inkpoint.app");
+    let bundle_id = Some("dev.md-editor.app");
+
+    // Allowed: a real `.app` bundle with an identifier and both usage strings.
+    assert!(prompt_allowed(app_path, bundle_id, true, true));
+    // Allowed: the debug bundle produced by `tauri build --debug --bundles app`.
+    assert!(prompt_allowed(debug_bundle, bundle_id, true, true));
+
+    // Rejected: bare binary — the `tauri dev` case that used to SIGABRT.
+    let bare_binary = Some("/Users/someone/repo/apps/desktop/src-tauri/target/debug/md-editor");
+    assert!(!prompt_allowed(bare_binary, bundle_id, true, true));
+    // Rejected: `.app` appears in the path but not as its suffix.
+    assert!(!prompt_allowed(
+        Some("/Applications/Inkpoint.app/Contents/MacOS/md-editor"),
+        bundle_id,
+        true,
+        true
+    ));
+    // Rejected: missing or empty bundle identifier.
+    assert!(!prompt_allowed(app_path, Some(""), true, true));
+    assert!(!prompt_allowed(app_path, None, true, true));
+    // Rejected: either usage description missing.
+    assert!(!prompt_allowed(app_path, bundle_id, true, false));
+    assert!(!prompt_allowed(app_path, bundle_id, false, true));
+    assert!(!prompt_allowed(app_path, bundle_id, false, false));
+    // Rejected: missing path, and degenerate paths shorter than the suffix.
+    assert!(!prompt_allowed(None, bundle_id, true, true));
+    for short in ["", ".app", "app", "App.appx"] {
+        assert!(
+            !prompt_allowed(Some(short), bundle_id, true, true),
+            "degenerate path {short:?} must be rejected"
+        );
+    }
+}
+
+#[test]
+fn tcc_prompt_guard_is_wired_into_both_prompting_entry_points() {
+    let bridge = include_str!("macos_bridge/ink_dictation.m");
+    // The guard exists exactly once and is consulted from both prompting paths.
+    assert_eq!(
+        bridge.matches("INKCanRequestSystemPermission()").count(),
+        2,
+        "both prompting entry points must consult the guard"
+    );
+    assert!(
+        bridge.contains("requestAuthorization:^(SFSpeechRecognizerAuthorizationStatus status)"),
+        "speech authorization must stay behind the guard"
+    );
+    assert!(
+        bridge.contains("requestAccessForMediaType:AVMediaTypeAudio"),
+        "microphone authorization must stay behind the guard"
+    );
+    // A refused prompt must finish the callback with `unavailable` instead of
+    // letting tccd abort the process.
+    assert_eq!(
+        bridge
+            .matches("[once finish:INK_DICTATION_STATUS_UNAVAILABLE];")
+            .count(),
+        2,
+        "guard failures must finish the callback with the unavailable status"
+    );
+    // The non-prompting status path must stay free of prompting APIs.
+    let status_fn = bridge
+        .split("+ (int32_t)statusForLocale:")
+        .nth(1)
+        .and_then(|rest| rest.split("+ (void)requestMicrophoneWithOnce:").next())
+        .expect("status implementation must exist");
+    assert!(!status_fn.contains("requestAuthorization"));
+    assert!(!status_fn.contains("requestAccessForMediaType"));
+    // The startup path re-checks permission but must never prompt either.
+    let start_fn = bridge
+        .split("- (int32_t)startWithLocale:")
+        .nth(1)
+        .expect("start implementation must exist");
+    assert!(!start_fn.contains("requestAuthorization"));
+    assert!(!start_fn.contains("INKCanRequestSystemPermission"));
+}
