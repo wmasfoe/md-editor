@@ -4,6 +4,7 @@ use tauri::ipc::Channel;
 use tauri::Manager;
 
 use crate::platform_contract::MAIN_WINDOW_LABEL;
+use crate::settings_window::SETTINGS_WINDOW_LABEL;
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -34,6 +35,22 @@ pub(crate) fn is_authorized_caller_window(label: &str, focused: bool) -> bool {
     label == MAIN_WINDOW_LABEL && focused
 }
 
+/// Permission probing is also driven from the standalone settings window, so
+/// `dictation_prepare` accepts both `main` and `settings`. Only the explicit
+/// `request_access` path may surface a native TCC prompt and therefore requires
+/// a focused caller; passive status queries never prompt or touch the
+/// microphone, so they are allowed while the window is still unfocused (for
+/// example before the cold/hot-reused settings window is revealed, or when the
+/// main window rechecks after the settings window broadcasts saved config).
+pub(crate) fn is_dictation_prepare_allowed(
+    label: &str,
+    focused: bool,
+    request_access: bool,
+) -> bool {
+    let allowed_window = label == MAIN_WINDOW_LABEL || label == SETTINGS_WINDOW_LABEL;
+    allowed_window && (!request_access || focused)
+}
+
 fn sink_from_channel(channel: Channel<DictationEvent>) -> service::EventSink {
     Arc::new(move |event| {
         let _ = channel.send(event);
@@ -44,6 +61,19 @@ fn require_foreground_editor(window: &tauri::WebviewWindow) -> Result<String, St
     let label = window.label();
     let focused = window.is_focused().unwrap_or(false);
     if is_authorized_caller_window(label, focused) {
+        Ok(label.to_owned())
+    } else {
+        Err(DictationError::Failed.as_str().to_string())
+    }
+}
+
+fn require_dictation_prepare_window(
+    window: &tauri::WebviewWindow,
+    request_access: bool,
+) -> Result<String, String> {
+    let label = window.label();
+    let focused = window.is_focused().unwrap_or(false);
+    if is_dictation_prepare_allowed(label, focused, request_access) {
         Ok(label.to_owned())
     } else {
         Err(DictationError::Failed.as_str().to_string())
@@ -77,7 +107,7 @@ pub(crate) async fn dictation_prepare(
     locale: String,
     request_access: bool,
 ) -> Result<String, String> {
-    require_foreground_editor(&window)?;
+    require_dictation_prepare_window(&window, request_access)?;
     let service = state.inner().clone();
     let guard_service = service.clone();
     let (sender, mut receiver) = tauri::async_runtime::channel::<types::DictationStatus>(1);

@@ -1773,10 +1773,48 @@ fn focus_loss_while_capturing_emits_cancelled_and_releases_native() {
 #[test]
 fn only_the_focused_main_window_may_drive_dictation() {
     use super::is_authorized_caller_window;
-    assert!(is_authorized_caller_window("main", true));
-    assert!(!is_authorized_caller_window("main", false));
-    assert!(!is_authorized_caller_window("settings", true));
-    assert!(!is_authorized_caller_window("about", true));
+    // `dictation_start` and `dictation_stop` keep the strict foreground editor
+    // guard: settings/about windows must never open capture or release it.
+    for label in ["main", "settings", "about", "unknown"] {
+        for focused in [true, false] {
+            assert_eq!(
+                is_authorized_caller_window(label, focused),
+                label == "main" && focused,
+                "unexpected start authorization for label={label} focused={focused}"
+            );
+        }
+    }
+}
+
+#[test]
+fn dictation_prepare_allows_main_and_settings_but_requires_focus_for_prompts() {
+    use super::is_dictation_prepare_allowed;
+    // Full matrix: (label, focused, request_access, allowed).
+    let cases = [
+        ("main", true, true, true),
+        ("main", true, false, true),
+        ("main", false, false, true),
+        ("main", false, true, false),
+        ("settings", true, true, true),
+        ("settings", true, false, true),
+        ("settings", false, false, true),
+        ("settings", false, true, false),
+        ("about", true, true, false),
+        ("about", true, false, false),
+        ("about", false, true, false),
+        ("about", false, false, false),
+        ("unknown", true, true, false),
+        ("unknown", true, false, false),
+        ("unknown", false, true, false),
+        ("unknown", false, false, false),
+    ];
+    for (label, focused, request_access, expected) in cases {
+        assert_eq!(
+            is_dictation_prepare_allowed(label, focused, request_access),
+            expected,
+            "unexpected prepare authorization for label={label} focused={focused} request_access={request_access}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
