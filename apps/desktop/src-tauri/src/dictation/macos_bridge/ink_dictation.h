@@ -94,20 +94,29 @@ bool ink_bundle_supports_tcc_prompt(const char *bundle_path,
                                     bool has_speech_usage);
 
 /*
- * Pure mapping from an SFSpeechRecognitionTask error (domain + code) to a
- * dictation status code.
+ * Pure mapping from an SFSpeechRecognitionTask error to a dictation status code.
  *
- * `kLSRErrorDomain` code 201 means the system "Siri and Dictation" switch is
- * off; it maps to INK_DICTATION_STATUS_UNAVAILABLE so the UI can point the
- * user at System Settings > Keyboard > Dictation instead of a generic failure.
- * Every other recognition error keeps returning INK_DICTATION_STATUS_FAILED,
- * matching the previous behavior. Existing `noSpeech` (empty final result) and
- * `cancelled` (explicit cancel/cancel-probe) classifications are produced by
- * separate paths and are untouched by this mapping.
+ * Order matters:
+ * 1. `kLSRErrorDomain` code 201 means the system "Siri and Dictation" switch is
+ *    off; it always maps to INK_DICTATION_STATUS_UNAVAILABLE, even while the
+ *    user is releasing and no text was recognized.
+ * 2. Explicit no-speech signals map to INK_DICTATION_STATUS_NO_SPEECH:
+ *    kAFAssistantErrorDomain/kLSRErrorDomain code 1110 ("No speech detected"),
+ *    or a description containing "no speech detected" case-insensitively.
+ * 3. Common silent-finish codes only map to NO_SPEECH when the user released
+ *    the hold (`user_stopped`) and the session never produced any transcript
+ *    text (`had_partial_text == false`):
+ *      - kAFAssistantErrorDomain 203 (retry on empty audio) or 216 (canceled)
+ *      - kLSRErrorDomain 301 (request canceled) or 203
+ * 4. Everything else stays INK_DICTATION_STATUS_FAILED.
  *
- * `domain` may be NULL; it is then treated as an unknown domain.
+ * `domain` and `description` may be NULL; they are then treated as unknown.
  */
-int32_t ink_dictation_status_for_recognition_error(const char *domain, int64_t code);
+int32_t ink_dictation_status_for_recognition_error(const char *domain,
+                                                   int64_t code,
+                                                   const char *description,
+                                                   bool user_stopped,
+                                                   bool had_partial_text);
 
 /*
  * Non-prompting synchronous capability + authorization status check.

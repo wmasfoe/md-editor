@@ -2029,6 +2029,9 @@ extern "C" {
     fn ink_dictation_status_for_recognition_error(
         domain: *const std::os::raw::c_char,
         code: i64,
+        description: *const std::os::raw::c_char,
+        user_stopped: bool,
+        had_partial_text: bool,
     ) -> i32;
     fn ink_dictation_system_settings_url(
         target: i32,
@@ -2148,53 +2151,94 @@ fn tcc_prompt_guard_is_wired_into_both_prompting_entry_points() {
 }
 
 /// Safe wrapper for the pure ObjC recognition-error mapper.
-/// `None` maps the domain pointer to NULL.
+/// `None` maps the corresponding pointer to NULL.
 #[cfg(target_os = "macos")]
-fn recognition_error_status(domain: Option<&str>, code: i64) -> i32 {
+fn recognition_error_status(
+    domain: Option<&str>,
+    code: i64,
+    description: Option<&str>,
+    user_stopped: bool,
+    had_partial_text: bool,
+) -> i32 {
     let domain_c = domain.map(c_string);
+    let description_c = description.map(c_string);
     let domain_ptr = domain_c
         .as_ref()
         .map_or(std::ptr::null(), |value| value.as_ptr());
-    // SAFETY: the pure C helper only reads the NUL-terminated domain string,
-    // which stays alive for the call; NULL is an explicitly handled input.
-    unsafe { ink_dictation_status_for_recognition_error(domain_ptr, code) }
+    let description_ptr = description_c
+        .as_ref()
+        .map_or(std::ptr::null(), |value| value.as_ptr());
+    // SAFETY: the pure C helper only reads the NUL-terminated strings, which
+    // stay alive for the call; NULL is an explicitly handled input.
+    unsafe {
+        ink_dictation_status_for_recognition_error(
+            domain_ptr,
+            code,
+            description_ptr,
+            user_stopped,
+            had_partial_text,
+        )
+    }
 }
 
 #[cfg(target_os = "macos")]
 #[test]
 fn recognition_error_mapper_maps_disabled_dictation_to_unavailable() {
     assert_eq!(
-        recognition_error_status(Some("kLSRErrorDomain"), 201),
+        recognition_error_status(Some("kLSRErrorDomain"), 201, None, false, false),
         5,
         "kLSRErrorDomain 201 (Siri and Dictation disabled) must surface as unavailable"
     );
-    // Other codes in the same domain stay generic failures.
+    // Rule 1 has the highest priority: even a silent user-stopped session (or
+    // a no-speech description) must stay UNAVAILABLE.
+    assert_eq!(
+        recognition_error_status(Some("kLSRErrorDomain"), 201, None, true, false),
+        5
+    );
+    assert_eq!(
+        recognition_error_status(
+            Some("kLSRErrorDomain"),
+            201,
+            Some("No speech detected"),
+            true,
+            false,
+        ),
+        5
+    );
+
+    // Other codes in the same domain stay generic failures when no special
+    // rule applies.
     for code in [-1, 0, 1, 200, 202, 1001] {
         assert_eq!(
-            recognition_error_status(Some("kLSRErrorDomain"), code),
+            recognition_error_status(Some("kLSRErrorDomain"), code, None, false, false),
             9,
             "unexpected mapping for kLSRErrorDomain/{code}"
         );
     }
-    // Unknown or missing domains stay generic failures, even for code 201.
+    // Unknown or missing domains stay generic failures for unrelated codes.
     for domain in [
-        "kAFAssistantErrorDomain",
         "NSCocoaErrorDomain",
         "NSURLErrorDomain",
         "",
         "kLSRErrorDomainExtra",
     ] {
         assert_eq!(
-            recognition_error_status(Some(domain), 201),
+            recognition_error_status(Some(domain), 201, None, false, false),
             9,
             "unexpected mapping for domain {domain:?}"
         );
     }
-    assert_eq!(recognition_error_status(None, 201), 9);
-    assert_eq!(recognition_error_status(None, 0), 9);
+    assert_eq!(recognition_error_status(None, 201, None, false, false), 9);
+    assert_eq!(recognition_error_status(None, 0, None, false, false), 9);
+    // kAFAssistantErrorDomain only recognizes the listed codes; 201 there is
+    // not the system-dictation-disabled signal.
+    assert_eq!(
+        recognition_error_status(Some("kAFAssistantErrorDomain"), 201, None, false, false),
+        9
+    );
 
     // Existing noSpeech / cancelled / unavailable / failed native-code paths
-    // are untouched by the new mapper.
+    // stay intact.
     assert_eq!(
         DictationError::from_native_code(5),
         DictationError::Unavailable
@@ -2214,20 +2258,127 @@ fn recognition_error_mapper_maps_disabled_dictation_to_unavailable() {
     assert_eq!(DictationError::Failed.as_str(), "failed");
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn recognition_error_mapper_maps_explicit_no_speech_codes_regardless_of_flags() {
+    for domain in ["kAFAssistantErrorDomain", "kLSRErrorDomain"] {
+        for (user_stopped, had_partial_text) in
+            [(false, false), (true, false), (false, true), (true, true)]
+        {
+            assert_eq!(
+                recognition_error_status(Some(domain), 1110, None, user_stopped, had_partial_text),
+                7,
+                "{domain}/1110 must map to noSpeech regardless of release flags"
+            );
+        }
+    }
+    for description in [
+        "No speech detected",
+        "no speech detected",
+        "NO SPEECH DETECTED",
+        "Recognition failed: No Speech Detected.",
+    ] {
+        for (user_stopped, had_partial_text) in [(false, false), (true, false), (true, true)] {
+            assert_eq!(
+                recognition_error_status(
+                    Some("kAFAssistantErrorDomain"),
+                    9999,
+                    Some(description),
+                    user_stopped,
+                    had_partial_text,
+                ),
+                7,
+                "description {description:?} must map to noSpeech"
+            );
+            assert_eq!(
+                recognition_error_status(
+                    Some("SomeOtherDomain"),
+                    42,
+                    Some(description),
+                    user_stopped,
+                    had_partial_text,
+                ),
+                7
+            );
+        }
+    }
+    // Descriptions that do not mention no speech must not trigger the rule.
+    for description in [None, Some(""), Some("Service unavailable")] {
+        assert_eq!(
+            recognition_error_status(Some("SomeOtherDomain"), 42, description, true, false),
+            9
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn recognition_error_mapper_only_treats_silent_finish_codes_as_no_speech_after_clean_release() {
+    let silent_finish_codes = [
+        ("kAFAssistantErrorDomain", 203_i64),
+        ("kAFAssistantErrorDomain", 216_i64),
+        ("kLSRErrorDomain", 301_i64),
+        ("kLSRErrorDomain", 203_i64),
+    ];
+    for (domain, code) in silent_finish_codes {
+        assert_eq!(
+            recognition_error_status(Some(domain), code, None, true, false),
+            7,
+            "{domain}/{code} after a clean user release without text must be noSpeech"
+        );
+        for (user_stopped, had_partial_text) in [(true, true), (false, false), (false, true)] {
+            assert_eq!(
+                recognition_error_status(Some(domain), code, None, user_stopped, had_partial_text),
+                9,
+                "{domain}/{code} must stay failed for user_stopped={user_stopped} had_partial={had_partial_text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn native_no_speech_error_is_forwarded_as_no_speech_event() {
+    let backend = MockBackend::new();
+    let service = service(&backend);
+    let events = start_session(&service, "s1");
+    backend.emit(1, NativeEvent::Error(DictationError::from_native_code(7)));
+    let events = events.lock().unwrap().clone();
+    assert_eq!(
+        events.last(),
+        Some(&DictationEvent::Error { code: "noSpeech" }),
+        "native code 7 must reach the frontend as noSpeech"
+    );
+}
+
 #[test]
 fn recognition_error_mapper_and_diagnostics_are_wired_without_transcript_text() {
     let bridge = include_str!("macos_bridge/ink_dictation.m");
     assert!(
-        bridge
-            .contains("@\"[Dictation] recognition error domain=%@ code=%ld desc=%@ -> status=%d\""),
+        bridge.contains("#import <os/log.h>"),
+        "Unified Log diagnostics must use the os_log API"
+    );
+    assert!(
+        bridge.contains(
+            "os_log_with_type(OS_LOG_DEFAULT, OS_LOG_TYPE_ERROR, \"[Dictation] %{public}@\", message);"
+        ),
+        "diagnostic messages must be public in Unified Log instead of redacted <private>"
+    );
+    assert!(
+        !bridge.contains("NSLog(@\"%@\", message)"),
+        "NSLog(%@) redacts the whole diagnostic message as <private>"
+    );
+    assert!(
+        bridge.contains(
+            "@\"recognition error domain=%@ code=%ld userStopped=%d hadPartial=%d -> status=%d\""
+        ),
         "recognition error diagnostic format must stay wired"
     );
     assert!(
-        bridge.contains("@\"[Dictation] audio engine start failed domain=%@ code=%ld desc=%@\""),
+        bridge.contains("@\"audio engine start failed domain=%@ code=%ld desc=%@\""),
         "audio engine start failure diagnostic format must stay wired"
     );
     assert!(
-        bridge.contains("@\"[Dictation] unexpected exception name=%@ reason=%@\""),
+        bridge.contains("@\"unexpected exception name=%@ reason=%@\""),
         "exception diagnostic format must stay wired"
     );
 
@@ -2244,6 +2395,30 @@ fn recognition_error_mapper_and_diagnostics_are_wired_without_transcript_text() 
         "handleResult must emit the mapped status instead of hardcoded failed"
     );
     assert!(
+        handle_result.contains("atomic_store(&_hadPartialText, true)")
+            && handle_result.contains("atomic_load(&_userStopped)")
+            && handle_result.contains("atomic_load(&_hadPartialText)"),
+        "handleResult must pass the user-stopped and had-partial flags"
+    );
+    let stop_capture = bridge
+        .split("- (void)stopCapture {")
+        .nth(1)
+        .and_then(|rest| rest.split("\n}").next())
+        .expect("stopCapture must exist");
+    assert!(
+        stop_capture.contains("atomic_store(&_userStopped, true)"),
+        "graceful stopCapture must mark the session as user-stopped"
+    );
+    let cancel_fn = bridge
+        .split("- (void)cancel {")
+        .nth(1)
+        .and_then(|rest| rest.split("\n}").next())
+        .expect("cancel must exist");
+    assert!(
+        !cancel_fn.contains("_userStopped"),
+        "explicit cancel must not mark the session as user-stopped"
+    );
+    assert!(
         bridge.contains("if (![engine startAndReturnError:&startError])")
             && bridge.contains("INKLogDiagnostic([NSString"),
         "engine start failure path must log diagnostics"
@@ -2253,13 +2428,26 @@ fn recognition_error_mapper_and_diagnostics_are_wired_without_transcript_text() 
         "unexpected exceptions must keep a named binding so they can be logged"
     );
 
-    // Privacy contract: the diagnostic statements log only error/exception
-    // metadata and never transcript content.
-    for marker in [
-        "[Dictation] recognition error",
-        "[Dictation] audio engine start failed",
-        "[Dictation] unexpected exception",
+    // Privacy contract: diagnostic statements log only system metadata and
+    // never transcript or user-derived text.
+    let recognition_line = bridge
+        .lines()
+        .find(|line| line.contains("recognition error domain="))
+        .expect("recognition error diagnostic line must exist");
+    for forbidden in [
+        "localizedDescription",
+        "desc=",
+        "formattedString",
+        "bestTranscription",
+        "transcription",
+        "text=",
     ] {
+        assert!(
+            !recognition_line.contains(forbidden),
+            "recognition error log must not include {forbidden}"
+        );
+    }
+    for marker in ["audio engine start failed", "unexpected exception"] {
         let line = bridge
             .lines()
             .find(|line| line.contains(marker))

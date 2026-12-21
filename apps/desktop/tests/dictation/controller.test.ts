@@ -9,6 +9,7 @@ import {
   DICTATION_SUCCESS_FADE_MS,
 } from "../../src/dictation/constants";
 import { DictationController } from "../../src/dictation/controller";
+import { previewStatusCopy } from "../../src/dictation/messages";
 import type {
   DictationEditorAdapter,
   DictationEditorTarget,
@@ -438,6 +439,27 @@ describe("DictationController session lifecycle", () => {
     const busy = await startListening(env);
     env.bridge.emit(busy, { type: "error", code: "busy" });
     expect(env.controller.getState()).toMatchObject({ phase: "error", errorCode: "busy" });
+  });
+
+  it("treats native noSpeech as a calm no-speech state with friendly copy and no error buzz", async () => {
+    const env = setup();
+    const sessionId = await startListening(env);
+    expect(env.bridge.hapticCalls).toEqual(["levelChange"]);
+    env.controller.handleRelease("body");
+    env.clock.advance(400);
+    await emitEvent(env, sessionId, { type: "error", code: "noSpeech" });
+    expect(env.controller.getState()).toMatchObject({
+      phase: "no-speech",
+      errorCode: null,
+      permissionStatus: "ready",
+      partial: "",
+    });
+    expect(env.editor.commit).not.toHaveBeenCalled();
+    // Silent sessions must not buzz the generic error haptic.
+    expect(env.bridge.hapticCalls).toEqual(["levelChange"]);
+    expect(previewStatusCopy("no-speech", null, false)).toBe("没有听到语音，请再试一次");
+    env.clock.advance(DICTATION_NO_SPEECH_SHOW_MS);
+    expect(env.controller.getState().phase).toBe("idle");
   });
 
   it("shows start rejection codes without writing, and preserves permission errors", async () => {

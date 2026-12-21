@@ -4,6 +4,7 @@
 #import <AppKit/AppKit.h>
 #import <Foundation/Foundation.h>
 #import <Speech/Speech.h>
+#import <os/log.h>
 
 #include <dispatch/dispatch.h>
 #include <math.h>
@@ -78,32 +79,80 @@ bool ink_bundle_supports_tcc_prompt(const char *bundle_path,
     return has_microphone_usage && has_speech_usage;
 }
 
+/// ASCII case-insensitive substring check for matching system error text such
+/// as "No speech detected" without pulling in locale-sensitive APIs.
+static bool INKStringContainsCaseInsensitive(const char *haystack, const char *needle) {
+    if (haystack == NULL || needle == NULL) {
+        return false;
+    }
+    size_t haystack_length = strlen(haystack);
+    size_t needle_length = strlen(needle);
+    if (needle_length == 0 || needle_length > haystack_length) {
+        return false;
+    }
+    for (size_t start = 0; start + needle_length <= haystack_length; start++) {
+        size_t offset = 0;
+        while (offset < needle_length) {
+            char left = haystack[start + offset];
+            char right = needle[offset];
+            if (left >= 'A' && left <= 'Z') {
+                left = (char)(left - 'A' + 'a');
+            }
+            if (right >= 'A' && right <= 'Z') {
+                right = (char)(right - 'A' + 'a');
+            }
+            if (left != right) {
+                break;
+            }
+            offset++;
+        }
+        if (offset == needle_length) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /*
  * Pure recognition-error mapper, shared with the Rust tests through FFI.
  *
- * `kLSRErrorDomain` code 201 is reported by the on-device recognition service
- * when macOS "Siri and Dictation" is disabled. Surface it as UNAVAILABLE so
- * the frontend can show the System Settings guidance and re-check passively
- * when the user returns. All other errors keep the historical FAILED mapping.
- * The existing `noSpeech` and `cancelled` outcomes come from other paths
- * (empty final transcript in the Rust service; explicit cancellation) and are
- * intentionally not folded into this error mapper.
+ * See ink_dictation.h for the precedence rules. `kLSRErrorDomain` code 201
+ * (system Dictation/Siri disabled) always wins so it can never be mistaken for
+ * a silent no-speech session.
  */
-int32_t ink_dictation_status_for_recognition_error(const char *domain, int64_t code) {
-    if (domain != NULL && strcmp(domain, "kLSRErrorDomain") == 0 && code == 201) {
+int32_t ink_dictation_status_for_recognition_error(const char *domain,
+                                                   int64_t code,
+                                                   const char *description,
+                                                   bool user_stopped,
+                                                   bool had_partial_text) {
+    bool is_assistant_domain =
+        domain != NULL && strcmp(domain, "kAFAssistantErrorDomain") == 0;
+    bool is_lsr_domain = domain != NULL && strcmp(domain, "kLSRErrorDomain") == 0;
+
+    if (is_lsr_domain && code == 201) {
         return INK_DICTATION_STATUS_UNAVAILABLE;
+    }
+    if (((is_assistant_domain || is_lsr_domain) && code == 1110) ||
+        INKStringContainsCaseInsensitive(description, "no speech detected")) {
+        return INK_DICTATION_STATUS_NO_SPEECH;
+    }
+    if (user_stopped && !had_partial_text) {
+        if ((is_assistant_domain && (code == 203 || code == 216)) ||
+            (is_lsr_domain && (code == 301 || code == 203))) {
+            return INK_DICTATION_STATUS_NO_SPEECH;
+        }
     }
     return INK_DICTATION_STATUS_FAILED;
 }
 
-/// Diagnostic logger: mirrors a message to NSLog and stderr without ever
-/// including user transcript text.
+/// Diagnostic logger: mirrors a message to Unified Log (public, never
+/// redacted) and stderr without ever including user transcript text.
 static void INKLogDiagnostic(NSString *message) {
     if (message == nil) {
         return;
     }
-    NSLog(@"%@", message);
-    fprintf(stderr, "%s\n", message.UTF8String);
+    os_log_with_type(OS_LOG_DEFAULT, OS_LOG_TYPE_ERROR, "[Dictation] %{public}@", message);
+    fprintf(stderr, "[Dictation] %s\n", message.UTF8String);
     fflush(stderr);
 }
 
@@ -144,7 +193,7 @@ static bool INKCanRequestSystemPermission(void) {
         return true;
     }
     NSString *message =
-        @"[Dictation] Skipping macOS permission prompt: this process is not running from an app "
+        @"Skipping macOS permission prompt: this process is not running from an app "
         @"bundle (`.app`) that declares NSMicrophoneUsageDescription and "
         @"NSSpeechRecognitionUsageDescription. TCC attributes prompts from bare binaries (for "
         @"example `tauri dev` running target/debug/md-editor) to the host application and aborts "
@@ -411,6 +460,8 @@ API_AVAILABLE(macos(10.15))
     atomic_bool _cancelled;
     atomic_bool _terminal;
     atomic_bool _resultDone;
+    atomic_bool _userStopped;
+    atomic_bool _hadPartialText;
     atomic_uint_fast64_t _lastLevelTicks;
 }
 
@@ -434,6 +485,8 @@ API_AVAILABLE(macos(10.15))
         atomic_init(&_cancelled, false);
         atomic_init(&_terminal, false);
         atomic_init(&_resultDone, false);
+        atomic_init(&_userStopped, false);
+        atomic_init(&_hadPartialText, false);
         atomic_init(&_lastLevelTicks, 0);
         _acceptingAudio = NO;
     }
@@ -626,7 +679,7 @@ API_AVAILABLE(macos(10.15))
         NSError *startError = nil;
         if (![engine startAndReturnError:&startError]) {
             INKLogDiagnostic([NSString
-                stringWithFormat:@"[Dictation] audio engine start failed domain=%@ code=%ld desc=%@",
+                stringWithFormat:@"audio engine start failed domain=%@ code=%ld desc=%@",
                                  startError.domain ?: @"(null)", (long)startError.code,
                                  startError.localizedDescription ?: @"(null)"]);
             [self failStartCleanup];
@@ -655,7 +708,7 @@ API_AVAILABLE(macos(10.15))
         return INK_DICTATION_STATUS_READY;
     } @catch (NSException *exception) {
         INKLogDiagnostic([NSString
-            stringWithFormat:@"[Dictation] unexpected exception name=%@ reason=%@",
+            stringWithFormat:@"unexpected exception name=%@ reason=%@",
                              exception.name ?: @"(null)", exception.reason ?: @"(null)"]);
         [self failStartCleanup];
         return INK_DICTATION_STATUS_FAILED;
@@ -697,6 +750,9 @@ API_AVAILABLE(macos(10.15))
 }
 
 - (void)stopCapture {
+    // Explicit user release (graceful stop). Error-path cleanup and explicit
+    // cancel call stopCaptureOnQueueEndingAudio:NO directly and do not set this.
+    atomic_store(&_userStopped, true);
     dispatch_sync(_queue, ^{
         [self stopCaptureOnQueueEndingAudio:YES];
     });
@@ -788,6 +844,9 @@ API_AVAILABLE(macos(10.15))
     if (result != nil) {
         SFTranscription *transcription = result.bestTranscription;
         NSString *text = transcription.formattedString ?: @"";
+        if (text.length > 0) {
+            atomic_store(&_hadPartialText, true);
+        }
         if (result.isFinal) {
             bool expected = false;
             if (!atomic_compare_exchange_strong(&_terminal, &expected, true)) {
@@ -853,12 +912,19 @@ API_AVAILABLE(macos(10.15))
         }
         atomic_store(&_resultDone, true);
         const char *errorDomain = error.domain != nil ? error.domain.UTF8String : NULL;
-        int32_t status = ink_dictation_status_for_recognition_error(errorDomain, (int64_t)error.code);
-        // Log only the error domain/code/description; never the transcript.
+        const char *errorDescription =
+            error.localizedDescription != nil ? error.localizedDescription.UTF8String : NULL;
+        bool userStopped = atomic_load(&_userStopped);
+        bool hadPartialText = atomic_load(&_hadPartialText);
+        int32_t status = ink_dictation_status_for_recognition_error(
+            errorDomain, (int64_t)error.code, errorDescription, userStopped, hadPartialText);
+        // Privacy-safe metadata only: domain/code/flags/status; never transcript
+        // text and never the localized description string.
         INKLogDiagnostic([NSString
-            stringWithFormat:@"[Dictation] recognition error domain=%@ code=%ld desc=%@ -> status=%d",
-                             error.domain ?: @"(null)", (long)error.code,
-                             error.localizedDescription ?: @"(null)", status]);
+            stringWithFormat:
+                @"recognition error domain=%@ code=%ld userStopped=%d hadPartial=%d -> status=%d",
+                error.domain ?: @"(null)", (long)error.code, userStopped ? 1 : 0,
+                hadPartialText ? 1 : 0, status]);
         __weak typeof(self) weakSelf = self;
         dispatch_async(_queue, ^{
             INKDictationController *strongSelf = weakSelf;
