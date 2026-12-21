@@ -11,7 +11,7 @@ import type {
 } from "../tokens/types.ts";
 import { defaultCalloutTitle } from "@md-editor/plugin-sdk/callout";
 import { decodeCharacterReferences } from "./character-references.ts";
-import { buildContinuationView } from "./continuation.ts";
+import { buildContinuationView, type ContinuationView } from "./continuation.ts";
 import {
   findContainerLeakLine,
   findNestedBlockquoteLeak,
@@ -168,6 +168,14 @@ function createMarkedLexer(): Marked {
 }
 
 const markedLexer = createMarkedLexer();
+
+/** 还原容器字段的原始 raw/text；无续行视图时保持原值。 */
+const restoreContainerField = (
+  view: ContinuationView | null,
+  raw: string,
+  token: Token,
+  field: "raw" | "text",
+): string => (view ? view.restoreRaw(raw, token, field) : raw);
 
 /**
  * Converts Marked inline tokens to StaticToken[]
@@ -351,7 +359,7 @@ function convertListItemTokens(
    */
   allocateSlug: (source: string) => string = createHeadingSlugAllocator(),
   allowLineBreakTagRepair = true,
-  restoreRaw: (raw: string) => string = (raw) => raw,
+  view: ContinuationView | null = null,
 ): StaticToken[] {
   const result: StaticToken[] = [];
 
@@ -406,7 +414,7 @@ function convertListItemTokens(
       }
     }
     // 5. 其他块级节点（如 paragraph, list, code, blockquote, table 等）走常规块转换
-    const blocks = convertBlockTokens([t], allocateSlug, allowLineBreakTagRepair, restoreRaw);
+    const blocks = convertBlockTokens([t], allocateSlug, allowLineBreakTagRepair, view);
     // 若当前列表项为紧凑模式且块仅为单个普通段落，将其展开为纯内联 token，防止在 <li> 中产生多余 <p> 标签引发换行和边距
     if (!loose && blocks.length === 1 && blocks[0].type === "paragraph") {
       const p = blocks[0];
@@ -428,16 +436,15 @@ function convertListItemTokens(
 }
 
 /**
- * 若容器 raw 的尾部混入了缺必要前缀的外部行，按第一个边界拆成前缀/后缀两段。
+ * 若容器 raw 的尾部混入了缺必要前缀的外部行，按第一个边界记录拆分位置。
  */
 function splitContainerLeak(
   raw: string,
   kind: "blockquote" | "list",
-): readonly [string, string] | null {
+): { readonly lines: string[]; readonly at: number } | null {
   const leak = findContainerLeakLine(raw, kind);
   if (leak <= 0) return null;
-  const lines = raw.split("\n");
-  return [lines.slice(0, leak).join("\n"), lines.slice(leak).join("\n")];
+  return { lines: raw.split("\n"), at: leak };
 }
 
 /**
@@ -447,7 +454,7 @@ function convertBlockTokens(
   tokens: Token[],
   allocateSlug: (source: string) => string = createHeadingSlugAllocator(),
   allowLineBreakTagRepair = true,
-  restoreRaw: (raw: string) => string = (raw) => raw,
+  view: ContinuationView | null = null,
 ): BlockToken[] {
   const result: BlockToken[] = [];
 
@@ -492,16 +499,26 @@ function convertBlockTokens(
         if (leakedQuote) {
           result.push(
             ...convertBlockTokens(
-              markedLexer.lexer(leakedQuote[0]),
+              view
+                ? view.lexRawLines(markedLexer, bq, leakedQuote.lines, 0, leakedQuote.at)
+                : markedLexer.lexer(leakedQuote.lines.slice(0, leakedQuote.at).join("\n")),
               allocateSlug,
               allowLineBreakTagRepair,
-              restoreRaw,
+              view,
             ),
             ...convertBlockTokens(
-              markedLexer.lexer(leakedQuote[1]),
+              view
+                ? view.lexRawLines(
+                    markedLexer,
+                    bq,
+                    leakedQuote.lines,
+                    leakedQuote.at,
+                    leakedQuote.lines.length,
+                  )
+                : markedLexer.lexer(leakedQuote.lines.slice(leakedQuote.at).join("\n")),
               allocateSlug,
               allowLineBreakTagRepair,
-              restoreRaw,
+              view,
             ),
           );
           break;
@@ -519,7 +536,7 @@ function convertBlockTokens(
 
           result.push({
             type: "callout",
-            raw: restoreRaw(bq.raw),
+            raw: restoreContainerField(view, bq.raw, bq, "raw"),
             calloutType: rawType,
             title,
             bodyText,
@@ -529,33 +546,39 @@ function convertBlockTokens(
           const nestedLeak = findNestedBlockquoteLeak(bq.raw);
           const fixedQuote =
             nestedLeak > 0
-              ? (markedLexer
-                  .lexer(insertOuterBlockquoteBlank(bq.raw, nestedLeak))
-                  .find((token) => token.type === "blockquote") as Tokens.Blockquote | undefined)
+              ? ((view
+                  ? view.lexRawWithInsertedLine(
+                      markedLexer,
+                      bq,
+                      insertOuterBlockquoteBlank(bq.raw, nestedLeak),
+                      nestedLeak,
+                    )
+                  : markedLexer.lexer(insertOuterBlockquoteBlank(bq.raw, nestedLeak))
+                ).find((token) => token.type === "blockquote") as Tokens.Blockquote | undefined)
               : undefined;
           if (fixedQuote) {
             result.push({
               type: "blockquote",
-              raw: restoreRaw(bq.raw),
-              text: restoreRaw(bq.text),
+              raw: restoreContainerField(view, bq.raw, bq, "raw"),
+              text: restoreContainerField(view, bq.text, bq, "text"),
               tokens: convertBlockTokens(
                 fixedQuote.tokens,
                 allocateSlug,
                 allowLineBreakTagRepair && !hasLazyLineBreakTagLine(bq.raw),
-                restoreRaw,
+                view,
               ),
             });
           } else {
             result.push({
               type: "blockquote",
-              raw: restoreRaw(bq.raw),
-              text: restoreRaw(bq.text),
+              raw: restoreContainerField(view, bq.raw, bq, "raw"),
+              text: restoreContainerField(view, bq.text, bq, "text"),
               tokens: bq.tokens
                 ? convertBlockTokens(
                     bq.tokens,
                     allocateSlug,
                     allowLineBreakTagRepair && !hasLazyLineBreakTagLine(bq.raw),
-                    restoreRaw,
+                    view,
                   )
                 : undefined,
             });
@@ -573,12 +596,12 @@ function convertBlockTokens(
         const title = dc.title || defaultCalloutTitle(dc.directiveType);
         result.push({
           type: "callout",
-          raw: restoreRaw(dc.raw),
+          raw: restoreContainerField(view, dc.raw, dc, "raw"),
           calloutType: dc.directiveType,
           title,
           bodyText: dc.body,
           tokens: dc.tokens
-            ? convertBlockTokens(dc.tokens, allocateSlug, allowLineBreakTagRepair, restoreRaw)
+            ? convertBlockTokens(dc.tokens, allocateSlug, allowLineBreakTagRepair, view)
             : undefined,
         });
         break;
@@ -620,27 +643,37 @@ function convertBlockTokens(
         if (leakedList) {
           result.push(
             ...convertBlockTokens(
-              markedLexer.lexer(leakedList[0]),
+              view
+                ? view.lexRawLines(markedLexer, lst, leakedList.lines, 0, leakedList.at)
+                : markedLexer.lexer(leakedList.lines.slice(0, leakedList.at).join("\n")),
               allocateSlug,
               allowLineBreakTagRepair,
-              restoreRaw,
+              view,
             ),
             ...convertBlockTokens(
-              markedLexer.lexer(leakedList[1]),
+              view
+                ? view.lexRawLines(
+                    markedLexer,
+                    lst,
+                    leakedList.lines,
+                    leakedList.at,
+                    leakedList.lines.length,
+                  )
+                : markedLexer.lexer(leakedList.lines.slice(leakedList.at).join("\n")),
               allocateSlug,
               allowLineBreakTagRepair,
-              restoreRaw,
+              view,
             ),
           );
           break;
         }
         const items: ListItemToken[] = lst.items.map((item) => ({
           type: "list_item",
-          raw: restoreRaw(item.raw),
+          raw: restoreContainerField(view, item.raw, item, "raw"),
           task: item.task,
           checked: item.checked,
           loose: item.loose,
-          text: restoreRaw(item.text),
+          text: restoreContainerField(view, item.text, item, "text"),
           // 空任务项去掉标记后无可见正文：渲染层只输出受控 checkbox（见 task-list.ts）。
           tokens: buildListItemTokens(item, (childTokens) =>
             childTokens
@@ -649,14 +682,14 @@ function convertBlockTokens(
                   item.loose,
                   allocateSlug,
                   allowLineBreakTagRepair,
-                  restoreRaw,
+                  view,
                 )
               : undefined,
           ),
         }));
         result.push({
           type: "list",
-          raw: restoreRaw(lst.raw),
+          raw: restoreContainerField(view, lst.raw, lst, "raw"),
           ordered: lst.ordered,
           // marked 对有序列表把起始编号放在 `start`，无序列表则是空字符串。
           // 这里显式判类型而不是真值判断：`0` 是合法起始编号（CommonMark 示例 267）。
@@ -755,13 +788,8 @@ export function tokenizeMarkdown(markdown: string, options: TokenizeOptions = {}
   }
 
   const view = buildContinuationView(content);
-  const markedTokens = markedLexer.lexer(view.source);
-  const staticTokens = convertBlockTokens(
-    markedTokens,
-    createHeadingSlugAllocator(),
-    true,
-    view.restoreRaw,
-  );
+  const markedTokens = view.lex(markedLexer);
+  const staticTokens = convertBlockTokens(markedTokens, createHeadingSlugAllocator(), true, view);
 
   return {
     tokens: staticTokens,

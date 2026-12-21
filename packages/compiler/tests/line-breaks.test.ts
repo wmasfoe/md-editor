@@ -782,3 +782,224 @@ describe("引用内列表项：省略前缀续行后恢复显式容器前缀", (
     });
   });
 });
+
+/** 递归移除源码定位字段：raw 与容器拼接 text，保留语义结构与行内 token。 */
+function semanticTokens(tokens: readonly unknown[]): unknown[] {
+  return tokens.map((node) => {
+    if (!node || typeof node !== "object") return node;
+    const token = node as Record<string, unknown>;
+    const copy: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(token)) {
+      if (key === "raw") continue;
+      if (
+        key === "text" &&
+        (token.type === "blockquote" || token.type === "list_item" || token.type === "callout")
+      ) {
+        continue;
+      }
+      if ((key === "tokens" || key === "items") && Array.isArray(value)) {
+        copy[key] = semanticTokens(value);
+        continue;
+      }
+      copy[key] = value;
+    }
+    return copy;
+  });
+}
+
+describe("restoreRaw 按源行定位：重复/同值容器行不串改（PR #383）", () => {
+  /**
+   * 对照有预处理（原文惰性续行）与无预处理（显式补齐前缀的等价源）：
+   * HTML 与语义 AST 必须一致；两者各自的 raw/text 仍由各自原文断言。
+   */
+  function expectPreprocessParity(implicit: string, explicit: string): void {
+    expect(render(implicit)).toBe(render(explicit));
+    expect(semanticTokens(compileToTokens(implicit).tokens)).toEqual(
+      semanticTokens(compileToTokens(explicit).tokens),
+    );
+  }
+
+  it("复现评审：第二个独立引用保留 >，不因同值续行被改成 b", () => {
+    const markdown = "> x\\\nb\n\n> b";
+    const tokens = compileToTokens(markdown).tokens;
+    expect(tokens).toMatchObject([
+      { type: "blockquote", raw: "> x\\\nb", text: "x\\\nb" },
+      { type: "blockquote", raw: "> b", text: "b" },
+    ]);
+    expect(tokens[1]).toMatchObject({
+      tokens: [{ type: "paragraph", raw: "b", text: "b" }],
+    });
+    expect(render(markdown)).toBe(
+      "<blockquote>\n<p>x<br />\nb</p>\n</blockquote>\n<blockquote>\n<p>b</p>\n</blockquote>\n",
+    );
+    expectPreprocessParity(markdown, "> x\\\n> b\n\n> b");
+  });
+
+  it("跨块相同字面行：两个被补前缀的相同引用各自按源行还原", () => {
+    const markdown = "> x\\\nb\n\n> x\\\nb";
+    expect(compileToTokens(markdown).tokens).toMatchObject([
+      { type: "blockquote", raw: "> x\\\nb", text: "x\\\nb" },
+      { type: "blockquote", raw: "> x\\\nb", text: "x\\\nb" },
+    ]);
+    expectPreprocessParity(markdown, "> x\\\n> b\n\n> x\\\n> b");
+  });
+
+  it("同字面引用位于被补前缀块之前与之后时都保留 >", () => {
+    const markdown = "> b\n\n> x\\\nb\n\n> b";
+    expect(compileToTokens(markdown).tokens).toMatchObject([
+      { type: "blockquote", raw: "> b", text: "b" },
+      { type: "blockquote", raw: "> x\\\nb", text: "x\\\nb" },
+      { type: "blockquote", raw: "> b", text: "b" },
+    ]);
+    expectPreprocessParity(markdown, "> b\n\n> x\\\n> b\n\n> b");
+  });
+
+  it("部分前缀补全后的同值行：独立引用保留自身缩进文本", () => {
+    const markdown = "> - 甲  \n> 乙\n\n>   乙";
+    const tokens = compileToTokens(markdown).tokens;
+    expect(tokens).toMatchObject([
+      {
+        type: "blockquote",
+        raw: "> - 甲  \n> 乙",
+        text: "- 甲  \n乙",
+        tokens: [
+          {
+            type: "list",
+            raw: "- 甲  \n乙",
+            items: [{ type: "list_item", raw: "- 甲  \n乙", text: "甲  \n乙" }],
+          },
+        ],
+      },
+      { type: "blockquote", raw: ">   乙", text: "  乙" },
+    ]);
+    expectPreprocessParity(markdown, "> - 甲  \n>   乙\n\n>   乙");
+  });
+
+  it("列表：另一独立列表的同字面行保留原缩进，不被前一块的补前缀记录改写", () => {
+    const markdown = "- a  \n<br>b\n\n* c\n  <br>b";
+    const tokens = compileToTokens(markdown).tokens;
+    expect(tokens).toMatchObject([
+      {
+        type: "list",
+        raw: "- a  \n<br>b",
+        items: [{ type: "list_item", raw: "- a  \n<br>b", text: "a  \n<br>b" }],
+      },
+      {
+        type: "list",
+        raw: "* c\n  <br>b",
+        items: [{ type: "list_item", raw: "* c\n  <br>b", text: "c\n<br>b" }],
+      },
+    ]);
+    expectPreprocessParity(markdown, "- a  \n  <br>b\n\n* c\n  <br>b");
+  });
+
+  it("同列表内的同字面行：后续列表项 raw/text 同样按自身源行还原", () => {
+    const markdown = "- a  \n<br>b\n\n- c\n  <br>b";
+    expect(compileToTokens(markdown).tokens[0]).toMatchObject({
+      type: "list",
+      raw: "- a  \n<br>b\n\n- c\n  <br>b",
+      items: [
+        { type: "list_item", raw: "- a  \n<br>b\n\n", text: "a  \n<br>b\n" },
+        { type: "list_item", raw: "- c\n  <br>b", text: "c\n<br>b" },
+      ],
+    });
+    expectPreprocessParity(markdown, "- a  \n  <br>b\n\n- c\n  <br>b");
+  });
+
+  it("嵌套引用 + 列表：嵌套容器 raw/text 与独立同值嵌套块都还原正确", () => {
+    const markdown = "> > - 甲  \n乙\n\n> >   乙";
+    const tokens = compileToTokens(markdown).tokens;
+    expect(tokens).toMatchObject([
+      {
+        type: "blockquote",
+        raw: "> > - 甲  \n乙",
+        text: "> - 甲  \n乙",
+        tokens: [
+          {
+            type: "blockquote",
+            raw: "> - 甲  \n乙",
+            text: "- 甲  \n乙",
+            tokens: [
+              {
+                type: "list",
+                raw: "- 甲  \n乙",
+                items: [{ type: "list_item", raw: "- 甲  \n乙", text: "甲  \n乙" }],
+              },
+            ],
+          },
+        ],
+      },
+      {
+        type: "blockquote",
+        raw: "> >   乙",
+        text: ">   乙",
+        tokens: [{ type: "blockquote", raw: ">   乙", text: "  乙" }],
+      },
+    ]);
+    expectPreprocessParity(markdown, "> > - 甲  \n> >   乙\n\n> >   乙");
+  });
+
+  it("嵌套列表：外层与内层项的 raw/text 不串改，同字面嵌套行保持原值", () => {
+    const markdown = "- 父\n  - 甲  \n<br>乙\n\n- 父\n  - 丙\n    <br>乙";
+    expect(compileToTokens(markdown).tokens[0]).toMatchObject({
+      type: "list",
+      raw: "- 父\n  - 甲  \n<br>乙\n\n- 父\n  - 丙\n    <br>乙",
+      items: [
+        {
+          type: "list_item",
+          raw: "- 父\n  - 甲  \n<br>乙\n\n",
+          text: "父\n- 甲  \n<br>乙\n",
+          tokens: [
+            { type: "paragraph", raw: "父\n", text: "父" },
+            {
+              type: "list",
+              raw: "- 甲  \n<br>乙\n",
+              items: [{ type: "list_item", raw: "- 甲  \n<br>乙", text: "甲  \n<br>乙" }],
+            },
+          ],
+        },
+        {
+          type: "list_item",
+          raw: "- 父\n  - 丙\n    <br>乙",
+          text: "父\n- 丙\n  <br>乙",
+          tokens: [
+            { type: "paragraph", raw: "父\n", text: "父" },
+            {
+              type: "list",
+              raw: "- 丙\n  <br>乙",
+              items: [{ type: "list_item", raw: "- 丙\n  <br>乙", text: "丙\n<br>乙" }],
+            },
+          ],
+        },
+      ],
+    });
+    expectPreprocessParity(markdown, "- 父\n  - 甲  \n    <br>乙\n\n- 父\n  - 丙\n    <br>乙");
+  });
+
+  it.each([
+    ["LF", "\n"],
+    ["CRLF", "\r\n"],
+    ["CR", "\r"],
+  ])("%s 物理换行：重复引用行按行号还原并保留原语义", (_name, newline) => {
+    const markdown = `> x\\${newline}b${newline}${newline}> b`;
+    const tokens = compileToTokens(markdown).tokens;
+    expect(tokens).toMatchObject([
+      { type: "blockquote", raw: "> x\\\nb", text: "x\\\nb" },
+      { type: "blockquote", raw: "> b", text: "b" },
+    ]);
+    const explicit = `> x\\${newline}> b${newline}${newline}> b`;
+    expect(render(markdown)).toBe(render(explicit));
+    expect(semanticTokens(tokens)).toEqual(semanticTokens(compileToTokens(explicit).tokens));
+  });
+
+  it("混合物理换行 + 边界插空行后的行号偏移仍精确还原各块 raw/text", () => {
+    const markdown = "> x\\\r\nb\n\n> > 甲\r\n> > \n\n乙\n\n> b";
+    const tokens = compileToTokens(markdown).tokens;
+    expect(tokens).toMatchObject([
+      { type: "blockquote", raw: "> x\\\nb", text: "x\\\nb" },
+      { type: "blockquote", raw: "> > 甲\n> > ", text: "> 甲\n> " },
+      { type: "paragraph", raw: "乙", text: "乙" },
+      { type: "blockquote", raw: "> b", text: "b" },
+    ]);
+  });
+});

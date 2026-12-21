@@ -1,5 +1,11 @@
+import type { Marked, Token } from "marked";
 import { closesFence, findTopLevelBoundaryLines, openFence } from "./container-boundary.ts";
 import { parseContainerLine } from "./container-line.ts";
+import {
+  lexWithTokenSpans,
+  type ContinuationLineOrigin,
+  type TokenLocation,
+} from "./continuation-span.ts";
 
 /**
  * 容器内硬换行续行的等价视图（供 marked 块级词法使用）。
@@ -21,8 +27,23 @@ import { parseContainerLine } from "./container-line.ts";
 export interface ContinuationView {
   /** 供 marked 词法使用的等价视图；无需改写时与原文逐字相同 */
   readonly source: string;
+  /**
+   * 用带源位置追踪的 marked lexer 词法化等价视图。
+   * 记录每个容器 token 的 raw/text 对应到视图/原文的源行区间，避免按文本回填。
+   */
+  lex(marked: Marked): Token[];
+  /** 带源行映射重新词法化已有 token raw 的行区间（容器泄漏拆分修复） */
+  lexRawLines(
+    marked: Marked,
+    token: Token,
+    rawLines: readonly string[],
+    start: number,
+    end: number,
+  ): Token[];
+  /** 在已有 token raw 的指定行前插入空行并重新词法化（嵌套容器泄漏修复） */
+  lexRawWithInsertedLine(marked: Marked, token: Token, source: string, insertLine: number): Token[];
   /** 把 marked 的容器 raw（list / list_item / blockquote）还原为原始源片段 */
-  restoreRaw(raw: string): string;
+  restoreRaw(raw: string, token: Token, field?: "raw" | "text"): string;
 }
 
 interface LineRecord {
@@ -31,6 +52,13 @@ interface LineRecord {
   /** 插入点在原行中的偏移 */
   readonly at: number;
   readonly inserted: string;
+}
+
+interface ViewLineMeta {
+  readonly kind: "source" | "boundary";
+  readonly text: string;
+  readonly origLine: string;
+  readonly record?: LineRecord;
 }
 
 const BLOCK_HTML =
@@ -95,21 +123,35 @@ function closesHtmlBlock(kind: number, content: string): boolean {
   }
 }
 
-/** 在等价视图中把 marked 产出的某一行容器 raw 映射回原始源行 */
-function mapViewSlice(record: LineRecord, start: number, end: number): string {
-  const { at, inserted, origLine } = record;
-  const insEnd = at + inserted.length;
-  const map = (pos: number): number => {
-    if (pos <= at) return pos;
-    if (pos <= insEnd) return at;
-    return pos - inserted.length;
-  };
-  return origLine.slice(map(start), map(end));
+/** 按物理换行拆分原文，保留每行原始行尾（支持 LF / CRLF / CR，与 marked 归一化一致） */
+function splitPhysicalLines(markdown: string): { lines: string[]; eols: string[] } {
+  const lines: string[] = [];
+  const eols: string[] = [];
+  let start = 0;
+  for (let index = 0; index < markdown.length; index += 1) {
+    const char = markdown[index];
+    if (char === "\n") {
+      lines.push(markdown.slice(start, index));
+      eols.push("\n");
+      start = index + 1;
+      continue;
+    }
+    if (char === "\r") {
+      const crlf = markdown[index + 1] === "\n";
+      lines.push(markdown.slice(start, index));
+      eols.push(crlf ? "\r\n" : "\r");
+      index += crlf ? 1 : 0;
+      start = index + 1;
+    }
+  }
+  lines.push(markdown.slice(start));
+  eols.push("");
+  return { lines, eols };
 }
 
 export function buildContinuationView(markdown: string): ContinuationView {
-  const rawLines = markdown.split("\n");
-  const lines = rawLines.map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line));
+  const { lines: originalLines, eols } = splitPhysicalLines(markdown);
+  const lines = originalLines.slice();
   const out = lines.slice();
   const records = new Map<number, LineRecord>();
 
@@ -221,42 +263,111 @@ export function buildContinuationView(markdown: string): ContinuationView {
     }
   }
 
-  const recordList = [...records.values()];
-  const viewLineToRecord = new Map(recordList.map((record) => [record.viewLine, record]));
-
-  const restoreLine = (line: string): string => {
-    const exact = viewLineToRecord.get(line);
-    if (exact) return exact.origLine;
-    const matches: { record: LineRecord; start: number }[] = [];
-    for (const record of recordList) {
-      const start = record.viewLine.length - line.length;
-      if (start >= 0 && record.viewLine.endsWith(line)) matches.push({ record, start });
-      else if (record.viewLine.startsWith(line)) matches.push({ record, start: 0 });
-    }
-    if (matches.length === 0) return line;
-    const restored = new Set(
-      matches.map(({ record, start }) => mapViewSlice(record, start, start + line.length)),
-    );
-    return restored.size === 1 ? [...restored][0]! : line;
-  };
-
   const boundaryLines = findTopLevelBoundaryLines(out);
-  const lineEntries: { line: string; cr: boolean }[] = [];
+  const viewLines: string[] = [];
+  const viewMeta: ViewLineMeta[] = [];
+  const viewEndings: string[] = [];
   let boundaryCursor = 0;
   for (let index = 0; index < out.length; index += 1) {
     while (boundaryLines[boundaryCursor] === index) {
-      lineEntries.push({ line: "", cr: false });
+      viewLines.push("");
+      viewEndings.push("\n");
+      viewMeta.push({ kind: "boundary", text: "", origLine: "" });
       boundaryCursor += 1;
     }
-    lineEntries.push({ line: out[index] as string, cr: rawLines[index]?.endsWith("\r") ?? false });
+    const text = out[index] as string;
+    const record = records.get(index);
+    viewLines.push(text);
+    viewEndings.push(eols[index] ?? "");
+    viewMeta.push({
+      kind: "source",
+      text,
+      origLine: record?.origLine ?? originalLines[index] ?? "",
+      ...(record ? { record } : {}),
+    });
   }
-  const source = lineEntries.map(({ line, cr }) => (cr ? `${line}\r` : line)).join("\n");
+  const source = viewLines.map((line, index) => `${line}${viewEndings[index] ?? ""}`).join("");
+  const rootOrigins: readonly ContinuationLineOrigin[] = viewLines.map((_, index) => ({
+    viewLine: index,
+    startCol: 0,
+  }));
+  const recordCount = records.size;
+  const locations = new WeakMap<Token, TokenLocation>();
+
+  const restoreSlice = (viewLineIndex: number, startCol: number, endCol: number): string => {
+    const meta = viewMeta[viewLineIndex];
+    if (!meta) return "";
+    const record = meta.record;
+    if (!record) return meta.text.slice(startCol, endCol);
+    const insEnd = record.at + record.inserted.length;
+    const map = (position: number): number => {
+      if (position <= record.at) return position;
+      if (position <= insEnd) return record.at;
+      return position - record.inserted.length;
+    };
+    return meta.origLine.slice(map(startCol), map(endCol));
+  };
+
+  const restoreLine = (line: string, origin: ContinuationLineOrigin): string => {
+    if (!origin) return line;
+    const meta = viewMeta[origin.viewLine];
+    if (!meta) return line;
+    const endCol = origin.startCol + line.length;
+    if (origin.startCol < 0 || endCol > meta.text.length) return line;
+    // 只有当前行与视图源区间逐字一致时才映射；否则（转换/展开改变过文本）保持原样。
+    if (meta.text.slice(origin.startCol, endCol) !== line) return line;
+    return restoreSlice(origin.viewLine, origin.startCol, endCol);
+  };
+
+  const restoreWithOrigins = (
+    raw: string,
+    origins: readonly ContinuationLineOrigin[] | undefined,
+  ): string => {
+    if (!raw || !origins) return raw;
+    const rawLines = raw.split("\n");
+    if (origins.length !== rawLines.length) return raw;
+    return rawLines.map((line, index) => restoreLine(line, origins[index] ?? null)).join("\n");
+  };
+
+  const lexFragment = (
+    marked: Marked,
+    fragmentSource: string,
+    origins: readonly ContinuationLineOrigin[],
+  ): Token[] => lexWithTokenSpans(marked, fragmentSource, origins, locations);
 
   return {
     source,
-    restoreRaw(raw: string): string {
-      if (recordList.length === 0 || !raw) return raw;
-      return raw.split("\n").map(restoreLine).join("\n");
+    lex(marked: Marked): Token[] {
+      return lexFragment(marked, source, rootOrigins);
+    },
+    lexRawLines(
+      marked: Marked,
+      token: Token,
+      rawLines: readonly string[],
+      start: number,
+      end: number,
+    ): Token[] {
+      const fragmentSource = rawLines.slice(start, end).join("\n");
+      const origins = locations.get(token)?.raw;
+      if (!origins || origins.length !== rawLines.length) return marked.lexer(fragmentSource);
+      return lexFragment(marked, fragmentSource, origins.slice(start, end));
+    },
+    lexRawWithInsertedLine(
+      marked: Marked,
+      token: Token,
+      fragmentSource: string,
+      insertLine: number,
+    ): Token[] {
+      const rawLines = token.raw.split("\n");
+      const origins = locations.get(token)?.raw;
+      if (!origins || origins.length !== rawLines.length) return marked.lexer(fragmentSource);
+      const insertedOrigins: ContinuationLineOrigin[] = origins.slice();
+      insertedOrigins.splice(insertLine, 0, null);
+      return lexFragment(marked, fragmentSource, insertedOrigins);
+    },
+    restoreRaw(raw: string, token: Token, field: "raw" | "text" = "raw"): string {
+      if (recordCount === 0 || !raw) return raw;
+      return restoreWithOrigins(raw, locations.get(token)?.[field]);
     },
   };
 }
