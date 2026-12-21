@@ -8,15 +8,54 @@ export { SETTINGS_WINDOW_LABEL } from "./window-labels";
 
 export const SETTINGS_WINDOW_SHOWN_EVENT = "md-editor:settings-window-shown";
 
-async function waitForNextPaintFrames(): Promise<void> {
+export const SETTINGS_WINDOW_PAINT_FRAME_TIMEOUT_MS = 50;
+
+/**
+ * 等待两帧合成提交，确保 WebKit 完成首帧光栅化后再把原生窗口置为可见，消除白/黑闪帧。
+ *
+ * 隐藏/未上屏的 macOS WKWebView 会暂停渲染更新，rAF 可能永远不回调；
+ * 这里用短超时兜底，超时后取消挂起帧并继续 reveal，避免窗口永久停留在隐藏状态。
+ */
+export async function waitForNextPaintFrames(
+  timeoutMs = SETTINGS_WINDOW_PAINT_FRAME_TIMEOUT_MS,
+): Promise<void> {
   if (typeof requestAnimationFrame !== "function") {
     return;
   }
 
-  // 等待两帧合成提交，确保 WebKit 完成首帧光栅化后再把原生窗口置为可见，消除白/黑闪帧。
   await new Promise<void>((resolve) => {
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => resolve());
+    let settled = false;
+    let firstFrameId: number | undefined;
+    let secondFrameId: number | undefined;
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+
+    const cancelPendingFrames = () => {
+      if (typeof cancelAnimationFrame !== "function") return;
+      if (firstFrameId !== undefined) cancelAnimationFrame(firstFrameId);
+      if (secondFrameId !== undefined) cancelAnimationFrame(secondFrameId);
+      firstFrameId = undefined;
+      secondFrameId = undefined;
+    };
+
+    const finish = (cancelled: boolean) => {
+      if (settled) return;
+      settled = true;
+      if (timeoutId !== undefined) {
+        clearTimeout(timeoutId);
+        timeoutId = undefined;
+      }
+      if (cancelled) cancelPendingFrames();
+      resolve();
+    };
+
+    timeoutId = setTimeout(() => finish(true), timeoutMs);
+    firstFrameId = requestAnimationFrame(() => {
+      firstFrameId = undefined;
+      if (settled) return;
+      secondFrameId = requestAnimationFrame(() => {
+        secondFrameId = undefined;
+        finish(false);
+      });
     });
   });
 }
@@ -61,7 +100,7 @@ export async function revealCurrentSettingsWindow(): Promise<boolean> {
   }
 
   const window = getCurrentWindow();
-  // 主题变量和自定义 style 已同步写入；强制完成样式计算并等待两帧提交后再让原生窗口产生首帧。
+  // 主题变量和自定义 style 已同步写入；强制完成样式计算并等待两帧提交（或短超时）后再让原生窗口产生首帧。
   void document.documentElement.offsetWidth;
   await waitForNextPaintFrames();
   await window.show();
