@@ -13,6 +13,7 @@ import { EditorView, type ViewUpdate } from "@codemirror/view";
 import { createLintBaseExtensions, createRealtimeMarkdownLintExtension } from "../../lint/index.ts";
 import { markdownLintEngineFacet } from "../../lint/engine.ts";
 import { createEditorKeymapExtension } from "./default-keymap-policy.ts";
+import { dictationLandingHighlightExtension } from "./selection-replacement.ts";
 
 import type { WysiwygDiagnostics } from "../../diagnostics.ts";
 import { provideWysiwygDiagnostics } from "../../diagnostics.ts";
@@ -57,7 +58,6 @@ import {
 
 import type { MarkdownLintEngine } from "../../lint/engine.ts";
 import type { CodeMirrorRendererOptions, ViewAxisState } from "../types.ts";
-import { dictationLandingHighlightExtension } from "./selection-replacement.ts";
 
 /** Constructor-only extension assembly; no controller state is retained here. */
 export interface RootExtensionContext {
