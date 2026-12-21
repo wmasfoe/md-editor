@@ -4,7 +4,10 @@ import { renderMathToString } from "./math-render.ts";
 import { getCalloutSvg } from "@md-editor/plugin-sdk/callout";
 import type { StaticCustomRenderer } from "./custom-renderer.ts";
 import { generateLegacyHeadingSlug } from "../parser/tokenizer.ts";
-import { decodeCharacterReferences } from "../parser/character-references.ts";
+import {
+  decodeCharacterReferences,
+  decodeMarkdownEscapesAndReferences,
+} from "../parser/character-references.ts";
 import { encodeLinkDestination, escapeHtmlAttribute, introducesDangerousProtocol } from "./url.ts";
 import { isLineBreakHtmlTag } from "@md-editor/shared/internals";
 
@@ -17,16 +20,26 @@ const CONTROLLED_LINE_BREAK = "<br />\n";
  * 计算链接 / 图片目的地的最终输出值。
  *
  * `decodeEntities` 由调用方按 token 语义决定：
- * - 普通链接与图片目的地：字符引用是语法角色，需要解码一次（示例 32、503）；
+ * - 普通链接与图片目的地：反斜杠转义与字符引用属于 Markdown 语法，按原始源码
+ *   执行**单遍**扫描解码（示例 32、503；`\&amp;` 先解为字面 `&amp;` 不再二次解码）；
  * - 角括号 autolink 与裸 URL：源码就是地址，不解码（`&amp;` 在地址里是字面量）。
  *
  * 解码若新引入 `javascript:` / `vbscript:` / `data:` 这类协议，则放弃解码结果，
  * 防止 `&#106;avascript:` 这类“看不见的”脚本协议。
  */
-function resolveDestination(href: string, decodeEntities: boolean): string {
-  const decoded = decodeEntities ? decodeCharacterReferences(href) : href;
-  const safe = decodeEntities && introducesDangerousProtocol(decoded, href) ? href : decoded;
+function resolveDestination(href: string, decodeEntities: boolean, rawHref?: string): string {
+  if (!decodeEntities) return escapeHtmlAttribute(encodeLinkDestination(href));
+  const source = rawHref ?? href;
+  const decoded = decodeMarkdownEscapesAndReferences(source);
+  const safe = introducesDangerousProtocol(decoded, source) ? source : decoded;
   return escapeHtmlAttribute(encodeLinkDestination(safe));
+}
+
+/** 标题同样来自 Markdown 字符串，按未去反斜杠的原始源码单遍解码（旧 AST 回退一次字符引用解码）。 */
+function resolveTitle(title: string, rawTitle?: string): string {
+  return rawTitle !== undefined
+    ? decodeMarkdownEscapesAndReferences(rawTitle)
+    : decodeCharacterReferences(title);
 }
 
 /**
@@ -226,9 +239,9 @@ export function emitHtml(tokens: StaticToken[], options: EmitHtmlOptions = {}): 
           const inner = token.tokens
             ? token.tokens.map(renderInline).join("")
             : escapeHtml(token.text);
-          const href = resolveDestination(token.href, token.decodeEntities === true);
+          const href = resolveDestination(token.href, token.decodeEntities === true, token.rawHref);
           const titleAttr = token.title
-            ? ` title="${escapeHtmlAttribute(decodeCharacterReferences(token.title))}"`
+            ? ` title="${escapeHtmlAttribute(resolveTitle(token.title, token.rawTitle))}"`
             : "";
           return `<a href="${href}"${titleAttr}>${inner}</a>`;
         };
@@ -240,9 +253,9 @@ export function emitHtml(tokens: StaticToken[], options: EmitHtmlOptions = {}): 
           // alt 已在词法阶段按 token 语义折叠为纯文本，这里不再全量解码
           const altText = token.alt ?? "";
           const altAttr = altText ? ` alt="${escapeHtmlAttribute(altText)}"` : "";
-          const src = resolveDestination(token.href, token.decodeEntities === true);
+          const src = resolveDestination(token.href, token.decodeEntities === true, token.rawHref);
           const titleAttr = token.title
-            ? ` title="${escapeHtmlAttribute(decodeCharacterReferences(token.title))}"`
+            ? ` title="${escapeHtmlAttribute(resolveTitle(token.title, token.rawTitle))}"`
             : "";
           return `<img src="${src}"${altAttr}${titleAttr} />`;
         };

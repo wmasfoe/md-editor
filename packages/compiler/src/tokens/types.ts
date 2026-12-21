@@ -158,6 +158,12 @@ export interface LinkToken extends BaseToken {
   type: "link";
   href: string;
   title?: string;
+  /**
+   * 原始目的地/标题源码（保留未反转义的反斜杠与字符引用，供发射器单遍解码）。
+   * 自动链接不携带；`href`/`title` 仍是 marked 词法结果，保持既有 AST 契约。
+   */
+  rawHref?: string;
+  rawTitle?: string;
   text: string;
   tokens?: InlineToken[];
   /**
@@ -174,6 +180,9 @@ export interface ImageToken extends BaseToken {
   href: string;
   title?: string;
   alt?: string;
+  /** 同 `LinkToken.rawHref` / `rawTitle`。 */
+  rawHref?: string;
+  rawTitle?: string;
   /** 同 `LinkToken.decodeEntities`。 */
   decodeEntities?: boolean;
 }

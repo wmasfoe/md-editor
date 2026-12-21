@@ -1,4 +1,5 @@
-import { findTopLevelBoundaryLines } from "./container-boundary.ts";
+import { closesFence, findTopLevelBoundaryLines, openFence } from "./container-boundary.ts";
+import { parseContainerLine } from "./container-line.ts";
 
 /**
  * 容器内硬换行续行的等价视图（供 marked 块级词法使用）。
@@ -32,55 +33,10 @@ interface LineRecord {
   readonly inserted: string;
 }
 
-const LIST_MARKER = /^([-+*]|\d{1,9}[.)])([ \t]+|$)/;
 const BLOCK_HTML =
   /^<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|meta|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?: +|\n|\/?>)|<(?:script|pre|style|textarea|!--)/i;
-const FENCE = /^(`{3,}|~{3,})/;
 /** 省略前缀续行到显式恢复前缀之间的有界扫描行数（防止长段扫描） */
 const MAX_LAZY_RESUME_LINES = 64;
-
-interface ParsedLine {
-  readonly prefix: string;
-  readonly content: string;
-  readonly hasMarker: boolean;
-  readonly hasQuote: boolean;
-  readonly hasList: boolean;
-}
-
-/** 拆出行首容器前缀（引用/列表）与正文；列表标记折算为等宽空格作为续行缩进 */
-function parseLine(line: string): ParsedLine {
-  let index = 0;
-  let prefix = "";
-  let hasMarker = false;
-  let hasQuote = false;
-  let hasList = false;
-  while (index < line.length) {
-    let end = index;
-    while (end < line.length && (line[end] === " " || line[end] === "\t")) end += 1;
-    if (end > index) {
-      prefix += line.slice(index, end);
-      index = end;
-      if (index >= line.length) break;
-    }
-    if (line[index] === ">") {
-      prefix += line[index + 1] === " " || line[index + 1] === "\t" ? "> " : ">";
-      index += line[index + 1] === " " || line[index + 1] === "\t" ? 2 : 1;
-      hasMarker = true;
-      hasQuote = true;
-      continue;
-    }
-    const marker = LIST_MARKER.exec(line.slice(index));
-    if (marker) {
-      prefix += " ".repeat(marker[0].length);
-      index += marker[0].length;
-      hasMarker = true;
-      hasList = true;
-      continue;
-    }
-    break;
-  }
-  return { prefix, content: line.slice(index), hasMarker, hasQuote, hasList };
-}
 
 /** 行尾是真实 CommonMark 硬换行：奇数个反斜杠，或两个及以上 ASCII 空格 */
 function hasHardBreakAtEnd(content: string): boolean {
@@ -94,7 +50,7 @@ function isLegalContinuation(rest: string): boolean {
   const trimmed = rest.replace(/^[ \t]+/, "");
   if (!trimmed) return false;
   if (/^#{1,6}(?:[ \t]|$)/.test(trimmed)) return false;
-  if (FENCE.test(trimmed)) return false;
+  if (openFence(trimmed)) return false;
   if (/^(?:\*[ \t]*){3,}$|^(?:-[ \t]*){3,}$|^(?:_[ \t]*){3,}$/.test(trimmed)) return false;
   if (trimmed.startsWith(">")) return false;
   if (/^(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)/.test(trimmed)) return false;
@@ -164,19 +120,11 @@ export function buildContinuationView(markdown: string): ContinuationView {
 
   for (let index = 0; index < lines.length; index += 1) {
     let line = lines[index] as string;
-    let parsed = parseLine(line);
+    let parsed = parseContainerLine(line);
     let contentTrim = parsed.content.replace(/^[ \t]+/, "");
 
     if (fence) {
-      const m = FENCE.exec(contentTrim);
-      if (
-        m &&
-        m[1]![0] === fence.char &&
-        m[1]!.length >= fence.length &&
-        contentTrim.slice(m[1]!.length).trim() === ""
-      ) {
-        fence = null;
-      }
+      if (closesFence(contentTrim, fence)) fence = null;
       pendingPrefix = null;
       continue;
     }
@@ -202,7 +150,7 @@ export function buildContinuationView(markdown: string): ContinuationView {
         line = line.slice(0, common) + inserted + line.slice(common);
         out[index] = line;
         records.set(index, { viewLine: line, origLine, at: common, inserted });
-        parsed = parseLine(line);
+        parsed = parseContainerLine(line);
         contentTrim = parsed.content.replace(/^[ \t]+/, "");
       }
     }
@@ -210,13 +158,20 @@ export function buildContinuationView(markdown: string): ContinuationView {
     // 引用 + 列表项内一段普通正文续行省略了前缀，随后又显式恢复到同一允许前缀：
     // 有界扫描这段省略行，仅在其间全部是合法普通正文续写时补齐前缀，使后续显式
     // 续行仍留在同一列表项；不满足（空行/块起始/Setext/纯引用等）则原样不动。
-    if (!insideMath && parsed.hasQuote && parsed.hasList && isLegalContinuation(parsed.content)) {
+    if (
+      !insideMath &&
+      !parsed.indentedCode &&
+      parsed.hasQuote &&
+      parsed.hasList &&
+      isLegalContinuation(parsed.content)
+    ) {
       const resumePrefix = parsed.prefix;
       const limit = Math.min(lines.length, index + 1 + MAX_LAZY_RESUME_LINES);
       let resumeAt = -1;
       for (let cursor = index + 1; cursor < limit; cursor += 1) {
         const candidate = lines[cursor] as string;
-        const candidateParsed = parseLine(candidate);
+        const candidateParsed = parseContainerLine(candidate);
+        if (candidateParsed.indentedCode) break;
         if (
           candidate !== "" &&
           !/^[ \t]/.test(candidate) &&
@@ -246,9 +201,9 @@ export function buildContinuationView(markdown: string): ContinuationView {
       }
     }
 
-    const fenceMatch = FENCE.exec(contentTrim);
-    if (fenceMatch) {
-      fence = { char: fenceMatch[1]![0] as string, length: fenceMatch[1]!.length };
+    const openedFence = parsed.indentedCode ? null : openFence(contentTrim);
+    if (openedFence) {
+      fence = openedFence;
       continue;
     }
     const blockKind = htmlBlockKind(parsed.content);
@@ -258,6 +213,7 @@ export function buildContinuationView(markdown: string): ContinuationView {
     }
     if (
       parsed.hasMarker &&
+      !parsed.indentedCode &&
       hasHardBreakAtEnd(parsed.content) &&
       isLegalContinuation(parsed.content)
     ) {

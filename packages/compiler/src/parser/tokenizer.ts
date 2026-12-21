@@ -1,7 +1,6 @@
 import { createHeadingSlugAllocator, slugifyHeading } from "@md-editor/shared";
 import { isLineBreakHtmlTag } from "@md-editor/shared/internals";
-import { Marked, Tokenizer, type MarkedExtension, type Token, type Tokens } from "marked";
-import markedCjkFriendly from "marked-cjk-friendly";
+import { Marked, type Token, type Tokens } from "marked";
 import type {
   BlockToken,
   CompileResult,
@@ -21,6 +20,8 @@ import {
 import { relexHardBreakBeforeLineBreakTag, hasLazyLineBreakTagLine } from "./hard-break-repair.ts";
 import { isAutolinkToken, toPlainText } from "./inline-text.ts";
 import { buildListItemTokens, relaxedTaskListTokenizer } from "./task-list.ts";
+import { createCjkFriendlyTokenizerExtension } from "./cjk-emphasis-tokenizer.ts";
+import { linkSyntaxTokenizer, readRawLinkSource } from "./link-syntax.ts";
 
 /**
  * Extracts first Heading 1 from Markdown as document title
@@ -59,41 +60,6 @@ export function generateHeadingSlug(text: string): string {
 }
 
 /**
- * marked 默认（纯 CommonMark 语义）的 emStrong 实现，用于把 `_` / `__` 交回标准解析。
- */
-const defaultEmStrong = Tokenizer.prototype.emStrong;
-
-/**
- * CJK 友好的强调 / 删除线定界符扩展（对应 CommonMark「CJK-friendly amendments」）。
- *
- * `marked-cjk-friendly` 是上游实现，但它把 CJK 字符整体按标点对待，`_` 家族会比规范修订
- * 更宽松（例如 `这是 _斜体_文字` 会被解析成斜体）。规范修订刻意保留 `_` 的词内限制，
- * 编辑器语法树（`@md-editor/editor` 的 `cjkFriendlyEmphasisMarkdownExtension`）
- * 也按该口径解析，因此这里只让扩展接管 `*` / `**` / `~~`，`_` / `__` 交回 marked 默认实现，
- * 保证「编辑器所见 = 静态渲染所得」。
- */
-function createCjkFriendlyTokenizerExtension(): MarkedExtension {
-  const cjkTokenizer = markedCjkFriendly().tokenizer;
-  const cjkEmStrong = cjkTokenizer?.emStrong;
-  const cjkDel = cjkTokenizer?.del;
-  if (!cjkEmStrong || !cjkDel) {
-    throw new Error("marked-cjk-friendly 未提供 emStrong/del 覆盖，无法接入 CJK 友好解析");
-  }
-  return {
-    tokenizer: {
-      emStrong(src, maskedSrc, prevChar = "") {
-        return src.startsWith("_")
-          ? defaultEmStrong.call(this, src, maskedSrc, prevChar)
-          : cjkEmStrong.call(this, src, maskedSrc, prevChar);
-      },
-      del(src, maskedSrc, prevChar = "") {
-        return cjkDel.call(this, src, maskedSrc, prevChar);
-      },
-    },
-  };
-}
-
-/**
  * Configures a dedicated Marked instance with math, highlight, and directive extensions
  *
  * 同时接入 CJK 友好的强调/删除线定界符判定：中文标点旁的 `**加粗**`、`~~删除~~`
@@ -108,7 +74,7 @@ function createMarkedLexer(): Marked {
     gfm: true,
     breaks: false,
     // 任务列表项：空项与嵌套空项的识别修复（见 task-list.ts）。
-    tokenizer: relaxedTaskListTokenizer,
+    tokenizer: { ...relaxedTaskListTokenizer, ...linkSyntaxTokenizer },
     extensions: [
       // 1. Math Block: $$ ... $$
       {
@@ -290,11 +256,14 @@ function convertInlineTokens(tokens?: Token[], decodeEntities = true): InlineTok
         // marked 的自动链接（尖括号、裸 URL、www.、裸 email）源码就是地址，
         // 标签文字与目的地都保持字面语义，子 text 同样不解码字符引用。
         const decodeLinkEntities = !isAutolinkToken(link);
+        const rawSource = readRawLinkSource(link);
         result.push({
           type: "link",
           raw: link.raw,
           href: link.href,
           title: link.title ?? undefined,
+          rawHref: rawSource?.rawHref,
+          rawTitle: rawSource?.rawTitle,
           text: link.text,
           tokens: convertInlineTokens(link.tokens, decodeLinkEntities),
           decodeEntities: decodeLinkEntities,
@@ -303,11 +272,14 @@ function convertInlineTokens(tokens?: Token[], decodeEntities = true): InlineTok
       }
       case "image": {
         const img = t as Tokens.Image;
+        const rawSource = readRawLinkSource(img);
         result.push({
           type: "image",
           raw: img.raw,
           href: img.href,
           title: img.title ?? undefined,
+          rawHref: rawSource?.rawHref,
+          rawTitle: rawSource?.rawTitle,
           // alt 是纯文本语义：折叠行内标记，只保留文字（嵌套图片取内层描述）
           alt: img.tokens && img.tokens.length > 0 ? toPlainText(img.tokens) : img.text,
           // 图片语法的目的地总是 Markdown 语义，需要解码字符引用（示例 32、503 同口径）

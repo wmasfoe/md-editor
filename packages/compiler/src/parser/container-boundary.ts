@@ -1,3 +1,5 @@
+import { parseContainerLine } from "./container-line.ts";
+
 /**
  * 容器终止边界识别（blockquote / list 的 marked raw 行扫描）。
  *
@@ -13,40 +15,18 @@
  *   出现的缺前缀行即视为终止边界；
  * - 容器内正常段落行会重置该状态，因此合法 lazy 续行、紧列表与硬换行续行不受影响。
  */
-function stripMarkers(line: string): { residual: string; sawQuote: boolean } {
-  let index = 0;
-  let sawQuote = false;
-  while (index < line.length) {
-    let end = index;
-    while (end < line.length && (line[end] === " " || line[end] === "\t")) end += 1;
-    index = end;
-    if (line[index] === ">") {
-      sawQuote = true;
-      index += line[index + 1] === " " || line[index + 1] === "\t" ? 2 : 1;
-      continue;
-    }
-    const marker = /^(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/.exec(line.slice(index));
-    if (marker) {
-      index += marker[0].length;
-      continue;
-    }
-    break;
-  }
-  return { residual: line.slice(index), sawQuote };
-}
-
 function isListPrefixed(line: string, contentIndent: number): boolean {
   const leading = /^[ \t]*/.exec(line)![0].length;
   if (leading >= contentIndent) return true;
   return /^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)/.test(line);
 }
 
-interface FenceState {
+export interface FenceState {
   readonly char: string;
   readonly length: number;
 }
 
-function openFence(residual: string): FenceState | null {
+export function openFence(residual: string): FenceState | null {
   const match = /^(`{3,}|~{3,})/.exec(residual);
   if (!match) return null;
   // 反引号围栏的 info 串不允许再含反引号
@@ -54,7 +34,7 @@ function openFence(residual: string): FenceState | null {
   return { char: match[1]![0] as string, length: match[1]!.length };
 }
 
-function closesFence(residual: string, fence: FenceState): boolean {
+export function closesFence(residual: string, fence: FenceState): boolean {
   let count = 0;
   while (residual[count] === fence.char) count += 1;
   return count >= fence.length && residual.slice(count).trim() === "";
@@ -88,10 +68,15 @@ export function findContainerLeakLine(raw: string, kind: "blockquote" | "list"):
       continue;
     }
 
-    const { residual, sawQuote } = stripMarkers(line);
-    const trimmed = residual.trim();
+    const parsed = parseContainerLine(line);
+    const trimmed = parsed.content.trim();
     if (fence) {
       if (closesFence(trimmed, fence)) fence = null;
+      barrier = true;
+      continue;
+    }
+    if (parsed.indentedCode) {
+      // 容器内缩进代码块是叶块，后续缺前缀行不能作为惰性段落续行
       barrier = true;
       continue;
     }
@@ -101,7 +86,7 @@ export function findContainerLeakLine(raw: string, kind: "blockquote" | "list"):
       barrier = true;
       continue;
     }
-    if (trimmed === "" && sawQuote) {
+    if (trimmed === "" && parsed.hasQuote) {
       barrier = true;
       continue;
     }
@@ -217,10 +202,14 @@ export function findTopLevelBoundaryLines(lines: readonly string[]): number[] {
       barrier = false;
       continue;
     }
-    const { residual, sawQuote } = stripMarkers(line);
-    const trimmed = residual.trim();
+    const parsed = parseContainerLine(line);
+    const trimmed = parsed.content.trim();
     if (fence) {
       if (closesFence(trimmed, fence)) fence = null;
+      barrier = true;
+      continue;
+    }
+    if (parsed.indentedCode) {
       barrier = true;
       continue;
     }
@@ -230,7 +219,7 @@ export function findTopLevelBoundaryLines(lines: readonly string[]): number[] {
       barrier = true;
       continue;
     }
-    if (trimmed === "" && sawQuote) {
+    if (trimmed === "" && parsed.hasQuote) {
       barrier = true;
       continue;
     }

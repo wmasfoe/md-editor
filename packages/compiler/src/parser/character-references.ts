@@ -64,3 +64,21 @@ export function decodeCharacterReferences(text: string): string {
   }
   return text.replace(CHARACTER_REFERENCE, decodeReference);
 }
+
+/**
+ * CommonMark §2.4 / §2.5 的 Markdown 字符串单遍解码：反斜杠转义 ASCII 标点 + 字符引用。
+ *
+ * 用于链接目的地与标题的原始源码（marked 词法之前的未去反斜杠文本）：
+ * 单个全局正则在一次从左到右扫描中消费匹配，`\&amp;` 先按 `\&` 解为字面 `&`，
+ * 后续 `amp;` 不再被当作实体扫描，因此得到字面 `&amp;`（输出属性时再转义为 `&amp;amp;`）。
+ * 与先由 marked 去反斜杠再 `decodeCharacterReferences` 的两遍处理严格区分。
+ */
+const MARKDOWN_ESCAPE_OR_REFERENCE =
+  /\\([!-/:-@[-`{-~])|&(?:#[xX][0-9A-Fa-f]{1,6}|#[0-9]{1,7}|[A-Za-z][A-Za-z0-9]{1,31});/g;
+
+export function decodeMarkdownEscapesAndReferences(text: string): string {
+  return text.replace(MARKDOWN_ESCAPE_OR_REFERENCE, (match, escaped: string | undefined) => {
+    if (escaped !== undefined) return escaped;
+    return decodeReference(match);
+  });
+}
