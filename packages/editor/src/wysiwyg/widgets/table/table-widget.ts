@@ -44,14 +44,14 @@ import {
   equalBodyRows,
   equalStrings,
   cellElementFromEvent,
+  focusNewTableBodyCell,
   moveCellFocus,
-  selectElementContents,
   updateTableGridDom,
 } from "./focus.ts";
 
 /**
- * 可视化表格网格数据。单元格文本来自源码行切分（GFM 管道表格），
- * 对齐来自 M3-A 已解析的 delimiter 行对齐数组。
+ * 可视化表格网格数据（仅表头定义的可见列）。单元格文本来自源码行切分（GFM 管道表格），
+ * 对齐来自 M3-A 已解析的 delimiter 行对齐数组；正文额外格保留在源码，不进入网格。
  */
 export interface TableGridValue {
   readonly recordId: string;
@@ -554,6 +554,8 @@ export class TableGridWidget extends WidgetType {
           const isLastCol = address?.colIndex === currentValue().headerCells.length - 1;
           if (isLastRow && isLastCol) {
             const recordId = wrapper.dataset.recordId ?? currentValue().recordId;
+            const tableStart = view.state.field(markdownRangeIndexField).get(recordId)?.tableBlock
+              ?.sourceBlockRange.from;
             const newRowIndex = address.rowIndex + 1;
             insertTableBodyRow(view, recordId, address.rowIndex);
             lastEditingCellByRecordId.set(recordId, {
@@ -563,15 +565,7 @@ export class TableGridWidget extends WidgetType {
               colIndex: 0,
             });
             setTimeout(() => {
-              const newCell = wrapper.querySelector<HTMLElement>(
-                `[data-row-kind="body"][data-row-index="${newRowIndex}"][data-col-index="0"]`,
-              );
-              if (newCell) {
-                const editor =
-                  newCell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor") ?? newCell;
-                editor.focus();
-                selectElementContents(editor);
-              }
+              focusNewTableBodyCell(view, tableStart, newRowIndex, 0);
             }, 0);
             return;
           }

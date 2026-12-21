@@ -46,6 +46,13 @@
 - 单元格修改必须通过 `commitTableCell` 函数派发带有安全授权标记（`wysiwygChangeProtection`）的 CM6 Transaction，禁止通过未授权的底层 Transaction 直接窜改受保护表格区间。
 - 单元格内容中输入的竖线字符 `|` 必须被自动转义为 `\|`，防止用户输入破坏 GFM 表格的行列定界。
 
+### 4.1 GFM 正文额外格与表头列数边界
+
+- GFM §4.10 / 例 204：正文行允许少于表头列数（显示空位）或多于表头列数（渲染忽略）；表头与分隔行列数不匹配时保持非表格。
+- WYSIWYG 网格的显示、键盘导航、选区、复制与编辑只覆盖表头定义的可见列；`TableGridValue` 与 DOM 不得生成正文额外列。
+- 正文额外格只存在于源码中：载入、切换源码、保存、编辑可见格、矩形粘贴、插行与对齐切换不得改写额外格原始字节；插列/删列只作用于可见列，并从第一个额外格边界到行尾逐字保留原始字节（含前后空白、转义竖线、有无收尾竖线）。删除正文行按现有语义删除整条源行并可一次撤销恢复；无法定位可信边界时必须中止该结构操作且不修改文档。
+- 回归锁：`packages/editor/tests/wysiwyg/table-cell-overflow.test.ts`、`apps/desktop/e2e/codemirror-m3-table-cell-overflow.spec.ts`、`packages/compiler/tests/render-html.test.ts`。
+
 ### 5. 宽度与横向溢出不变量
 
 表格是唯一能突破正文列宽的块级 widget，其宽度策略必须满足三条同时成立：

@@ -50,6 +50,32 @@ describe("@md-editor/compiler renderStaticHtml", () => {
     expect(result.html).toContain("Supported");
   });
 
+  it("renders GFM table rows per example 204: pads short rows and ignores excess cells", () => {
+    const tableMd = ["| abc | def |", "| --- | --- |", "| bar |", "| bar | baz | boo |", ""].join(
+      "\n",
+    );
+    const result = renderStaticHtml(tableMd, { includeMarkers: false });
+    const table = result.html.match(/<table[\s\S]*?<\/table>/u)?.[0] ?? "";
+    expect(table).not.toBe("");
+    expect(table.match(/<th\b/gu)).toHaveLength(2);
+    expect(table.match(/<td\b/gu)).toHaveLength(4);
+    expect(table).not.toContain("boo");
+    expect(table).toContain("<td>bar</td>");
+    expect(table).toContain("<td>baz</td>");
+    expect(table).toMatch(/<tr>\s*<td>bar<\/td>\s*<td><\/td>\s*<\/tr>/u);
+  });
+
+  it("keeps header/delimiter column-count mismatches as non-table", () => {
+    for (const tableMd of [
+      "| a | b |\n| --- |\n| 1 | 2 |",
+      "| a |\n| --- | --- |\n| 1 | 2 |",
+      "| a | b |\n| --- |\n| 1 | 2 | overflow |",
+    ]) {
+      const result = renderStaticHtml(tableMd, { includeMarkers: false });
+      expect(result.html).not.toContain("<table");
+    }
+  });
+
   it("renders GFM task lists with disabled checkboxes without redundant [x] text or paragraph linebreaks", () => {
     const taskMd = `
 - [x] Completed task with **bold** text

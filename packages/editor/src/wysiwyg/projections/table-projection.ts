@@ -93,8 +93,13 @@ function buildTableGridValue(
   const headerCells = splitTableRowCells(
     state.sliceDoc(table.headerRowRange.from, table.headerRowRange.to),
   ).map(decodeTableCellSource);
+  // GFM §4.10 / 例 204：正文行允许比表头少格（显示空位）或多格（渲染忽略）。
+  // 网格只展示表头定义的可见列；额外格仅保留在源码中，绝不进入展示值或重建路径。
+  const visibleColumnCount = headerCells.length;
   const bodyRows = table.bodyRowRanges.map((range) =>
-    splitTableRowCells(state.sliceDoc(range.from, range.to)).map(decodeTableCellSource),
+    splitTableRowCells(state.sliceDoc(range.from, range.to))
+      .slice(0, visibleColumnCount)
+      .map(decodeTableCellSource),
   );
   return {
     recordId: record.id,

@@ -15,6 +15,7 @@ import {
   rowHasTrailingPipe,
   splitTableRowCellSpans,
   splitTableRowCells,
+  type TableCellSourceSpan,
 } from "../widgets/table/cell-text.ts";
 import { normalizeCellLineBreaks, splitCellVisualLines } from "../widgets/table/line-break-tags.ts";
 
@@ -168,13 +169,20 @@ export function insertTableColumn(view: EditorView, recordId: string, atColIndex
     return false;
   }
   const col = Math.max(0, Math.min(atColIndex, table.columnCount));
-  const changes = [
-    ...rowInsertColumnChange(view.state, table.headerRowRange, table, col, ""),
-    ...rowInsertColumnChange(view.state, table.delimiterRowRange, table, col, "---"),
-    ...table.bodyRowRanges.flatMap((range) =>
-      rowInsertColumnChange(view.state, range, table, col, ""),
-    ),
+  const rowRequests: readonly (readonly [TableRowRange, string])[] = [
+    [table.headerRowRange, ""],
+    [table.delimiterRowRange, "---"],
+    ...table.bodyRowRanges.map((range) => [range, ""] as const),
   ];
+  const changes: RowColumnChange[] = [];
+  for (const [range, cellText] of rowRequests) {
+    const rowChanges = rowInsertColumnChange(view.state, range, table, col, cellText);
+    // 额外格边界不可信时停止整个操作，绝不 dispatch 半截修改。
+    if (rowChanges === null) {
+      return false;
+    }
+    changes.push(...rowChanges);
+  }
   if (changes.length === 0) {
     return false;
   }
@@ -195,13 +203,20 @@ export function deleteTableColumn(view: EditorView, recordId: string, colIndex: 
   if (table.columnCount <= 1 || colIndex < 0 || colIndex >= table.columnCount) {
     return false;
   }
-  const changes = [
-    ...rowDeleteColumnChange(view.state, table.headerRowRange, table, colIndex),
-    ...rowDeleteColumnChange(view.state, table.delimiterRowRange, table, colIndex),
-    ...table.bodyRowRanges.flatMap((range) =>
-      rowDeleteColumnChange(view.state, range, table, colIndex),
-    ),
+  const rowRanges: readonly TableRowRange[] = [
+    table.headerRowRange,
+    table.delimiterRowRange,
+    ...table.bodyRowRanges,
   ];
+  const changes: RowColumnChange[] = [];
+  for (const range of rowRanges) {
+    const rowChanges = rowDeleteColumnChange(view.state, range, table, colIndex);
+    // 任一行无法定位额外格可信边界 ⇒ 停在该操作，文档逐字不变。
+    if (rowChanges === null) {
+      return false;
+    }
+    changes.push(...rowChanges);
+  }
   view.dispatch({
     changes,
     annotations: [Transaction.addToHistory.of(true), authorizeWysiwygProtectedChange.of(true)],
@@ -558,14 +573,100 @@ function buildCellReplacement(
   };
 }
 
+interface TableRowRange {
+  readonly from: number;
+  readonly to: number;
+}
+
+interface RowColumnChange {
+  readonly from: number;
+  readonly to: number;
+  readonly insert: string;
+}
+
+interface OverflowCellTail {
+  readonly visibleCells: readonly string[];
+  readonly rawTail: string;
+}
+
+/**
+ * 读取正文行中超过表头可见列数的隐藏尾部。
+ *
+ * GFM §4.10 / 例 204 允许正文行比表头多格但渲染忽略；这些额外格不属于可视化网格，
+ * 结构列操作不得丢弃、移动或规范化它们。从第一个额外格的源码区域起点（其前方分隔
+ * 管道之后）到行尾的原始字节逐字保留（含两侧空白、转义竖线与有无收尾竖线）。
+ *
+ * 返回 null 表示行跨度与表格列数无法给出可信边界：调用方必须停止操作、保留原字节。
+ */
+function readOverflowCellTail(
+  lineText: string,
+  spans: readonly TableCellSourceSpan[],
+  visibleColumnCount: number,
+): OverflowCellTail | null {
+  if (spans.length <= visibleColumnCount) {
+    return null;
+  }
+  const firstOverflow = spans[visibleColumnCount];
+  const lastVisible = spans[visibleColumnCount - 1];
+  if (!firstOverflow || !lastVisible) {
+    return null;
+  }
+  const tailStart = firstOverflow.regionFrom;
+  const separatorIndex = tailStart - 1;
+  if (
+    separatorIndex < 0 ||
+    separatorIndex >= lineText.length ||
+    separatorIndex !== lastVisible.regionTo ||
+    lineText[separatorIndex] !== "|"
+  ) {
+    return null;
+  }
+  return {
+    visibleCells: spans.slice(0, visibleColumnCount).map((span) => span.raw),
+    rawTail: lineText.slice(tailStart),
+  };
+}
+
+/**
+ * 可见列重序列化后接回额外格原始尾部。
+ *
+ * `serializeTableRow` 仅在带前导管道时输出收尾管道；无前导管道时需补回额外格前的
+ * 分隔管道，才能把原始尾部（从分隔管道之后开始）接回同一行。
+ */
+function joinVisibleRowWithOverflowTail(
+  lineText: string,
+  visibleCells: readonly string[],
+  rawTail: string,
+): string {
+  const hasLeadingPipe = rowHasLeadingPipe(lineText);
+  const visibleText = serializeTableRow(visibleCells, hasLeadingPipe);
+  return hasLeadingPipe ? `${visibleText}${rawTail}` : `${visibleText} |${rawTail}`;
+}
+
 function rowInsertColumnChange(
   state: EditorState,
-  rowRange: { readonly from: number; readonly to: number },
+  rowRange: TableRowRange,
   table: MarkdownTableBlockMetadata,
   colIndex: number,
   cellText: string,
-): readonly { readonly from: number; readonly to: number; readonly insert: string }[] {
+): readonly RowColumnChange[] | null {
   const lineText = state.sliceDoc(rowRange.from, rowRange.to);
+  const spans = splitTableRowCellSpans(lineText);
+  if (spans.length > table.columnCount) {
+    const overflow = readOverflowCellTail(lineText, spans, table.columnCount);
+    if (!overflow) {
+      return null;
+    }
+    const cells = [...overflow.visibleCells];
+    cells.splice(colIndex, 0, cellText);
+    return [
+      {
+        from: rowRange.from,
+        to: rowRange.to,
+        insert: joinVisibleRowWithOverflowTail(lineText, cells, overflow.rawTail),
+      },
+    ];
+  }
   const cells = [...splitTableRowCells(lineText)];
   while (cells.length < table.columnCount) {
     cells.push("");
@@ -582,11 +683,30 @@ function rowInsertColumnChange(
 
 function rowDeleteColumnChange(
   state: EditorState,
-  rowRange: { readonly from: number; readonly to: number },
+  rowRange: TableRowRange,
   table: MarkdownTableBlockMetadata,
   colIndex: number,
-): readonly { readonly from: number; readonly to: number; readonly insert: string }[] {
+): readonly RowColumnChange[] | null {
   const lineText = state.sliceDoc(rowRange.from, rowRange.to);
+  const spans = splitTableRowCellSpans(lineText);
+  if (spans.length > table.columnCount) {
+    const overflow = readOverflowCellTail(lineText, spans, table.columnCount);
+    if (!overflow) {
+      return null;
+    }
+    if (colIndex >= overflow.visibleCells.length) {
+      return [];
+    }
+    const cells = [...overflow.visibleCells];
+    cells.splice(colIndex, 1);
+    return [
+      {
+        from: rowRange.from,
+        to: rowRange.to,
+        insert: joinVisibleRowWithOverflowTail(lineText, cells, overflow.rawTail),
+      },
+    ];
+  }
   const cells = [...splitTableRowCells(lineText)];
   if (colIndex >= cells.length) {
     return [];
