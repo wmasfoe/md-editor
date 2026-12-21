@@ -86,6 +86,22 @@ bool ink_bundle_supports_tcc_prompt(const char *bundle_path,
                                     bool has_speech_usage);
 
 /*
+ * Pure mapping from an SFSpeechRecognitionTask error (domain + code) to a
+ * dictation status code.
+ *
+ * `kLSRErrorDomain` code 201 means the system "Siri and Dictation" switch is
+ * off; it maps to INK_DICTATION_STATUS_UNAVAILABLE so the UI can point the
+ * user at System Settings > Keyboard > Dictation instead of a generic failure.
+ * Every other recognition error keeps returning INK_DICTATION_STATUS_FAILED,
+ * matching the previous behavior. Existing `noSpeech` (empty final result) and
+ * `cancelled` (explicit cancel/cancel-probe) classifications are produced by
+ * separate paths and are untouched by this mapping.
+ *
+ * `domain` may be NULL; it is then treated as an unknown domain.
+ */
+int32_t ink_dictation_status_for_recognition_error(const char *domain, int64_t code);
+
+/*
  * Non-prompting synchronous capability + authorization status check.
  * Never calls requestAuthorization/requestAccess; returns one of the prepare
  * status codes.

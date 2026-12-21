@@ -834,6 +834,37 @@ describe("DictationController runtime permission loss", () => {
     expect(env.bridge.startCalls).toHaveLength(1);
   });
 
+  it("records unavailable from a disabled-dictation recognition error and recovers on passive recheck", async () => {
+    const env = setup();
+    const sessionId = await startListening(env);
+    env.bridge.emit(sessionId, { type: "error", code: "unavailable" });
+    expect(env.controller.getState()).toMatchObject({
+      phase: "error",
+      errorCode: "unavailable",
+      permissionStatus: "unavailable",
+      permissionErrorCode: null,
+      partial: "",
+      level: 0,
+    });
+    expect(env.editor.commit).not.toHaveBeenCalled();
+    env.clock.advance(DICTATION_ERROR_SHOW_MS);
+    expect(env.controller.getState().phase).toBe("idle");
+    // 下一次长按不再尝试启动，而是立刻给出系统听写未开启的原因浮条（含「打开设置」）。
+    expect(env.controller.handleHoldStart("body")).toBe(true);
+    expect(env.controller.getState()).toMatchObject({
+      phase: "error",
+      errorCode: "unavailable",
+    });
+    expect(env.bridge.startCalls).toHaveLength(1);
+    env.clock.advance(DICTATION_ERROR_SHOW_MS);
+    // 用户去系统设置开启听写后回到窗口：被动重查恢复 ready，随后可正常启动。
+    await recoverPermission(env);
+    expect(env.controller.getState().permissionStatus).toBe("ready");
+    expect(env.controller.handleHoldStart("body")).toBe(true);
+    await flushMicrotasks();
+    expect(env.bridge.startCalls).toHaveLength(2);
+  });
+
   it("keeps non-permission failures out of the permission state", async () => {
     const env = setup();
     const sessionId = await startListening(env);

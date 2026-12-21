@@ -633,7 +633,7 @@ export const zhHant: TranslationSchema = {
 
         unsupported: "此 Mac 或目前語言不支援本機聽寫 · 在設定中更換語言",
 
-        unavailable: "本機語音辨識暫時無法使用 · 在設定中重試",
+        unavailable: "本機語音辨識暫不可用。請在「系統設定 > 鍵盤 > 聽寫」中開啟聽寫後重試。",
 
         failed: "無法檢查語音輸入權限，請重試。",
       },
@@ -655,7 +655,7 @@ export const zhHant: TranslationSchema = {
         microphoneDenied: "麥克風未授權 · 在設定中允許後重試",
         speechDenied: "語音辨識未授權 · 在設定中允許後重試",
         unsupported: "此 Mac 或目前語言不支援本機聽寫 · 在設定中更換語言",
-        unavailable: "本機語音辨識暫時無法使用 · 在設定中重試",
+        unavailable: "本機聽寫未開啟 · 請在系統設定 > 鍵盤 > 聽寫中開啟",
         busy: "上一次聽寫尚未結束，請稍後再試",
         noSpeech: "沒有聽到語音，請再試一次",
         timeout: "聽寫逾時，請重試",

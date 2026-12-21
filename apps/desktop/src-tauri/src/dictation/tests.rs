@@ -2026,6 +2026,10 @@ extern "C" {
         has_microphone_usage: bool,
         has_speech_usage: bool,
     ) -> bool;
+    fn ink_dictation_status_for_recognition_error(
+        domain: *const std::os::raw::c_char,
+        code: i64,
+    ) -> i32;
 }
 
 /// Safe wrapper so the matrix test reads as data, not as unsafe plumbing.
@@ -2137,4 +2141,135 @@ fn tcc_prompt_guard_is_wired_into_both_prompting_entry_points() {
         .expect("start implementation must exist");
     assert!(!start_fn.contains("requestAuthorization"));
     assert!(!start_fn.contains("INKCanRequestSystemPermission"));
+}
+
+/// Safe wrapper for the pure ObjC recognition-error mapper.
+/// `None` maps the domain pointer to NULL.
+#[cfg(target_os = "macos")]
+fn recognition_error_status(domain: Option<&str>, code: i64) -> i32 {
+    let domain_c = domain.map(c_string);
+    let domain_ptr = domain_c
+        .as_ref()
+        .map_or(std::ptr::null(), |value| value.as_ptr());
+    // SAFETY: the pure C helper only reads the NUL-terminated domain string,
+    // which stays alive for the call; NULL is an explicitly handled input.
+    unsafe { ink_dictation_status_for_recognition_error(domain_ptr, code) }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn recognition_error_mapper_maps_disabled_dictation_to_unavailable() {
+    assert_eq!(
+        recognition_error_status(Some("kLSRErrorDomain"), 201),
+        5,
+        "kLSRErrorDomain 201 (Siri and Dictation disabled) must surface as unavailable"
+    );
+    // Other codes in the same domain stay generic failures.
+    for code in [-1, 0, 1, 200, 202, 1001] {
+        assert_eq!(
+            recognition_error_status(Some("kLSRErrorDomain"), code),
+            9,
+            "unexpected mapping for kLSRErrorDomain/{code}"
+        );
+    }
+    // Unknown or missing domains stay generic failures, even for code 201.
+    for domain in [
+        "kAFAssistantErrorDomain",
+        "NSCocoaErrorDomain",
+        "NSURLErrorDomain",
+        "",
+        "kLSRErrorDomainExtra",
+    ] {
+        assert_eq!(
+            recognition_error_status(Some(domain), 201),
+            9,
+            "unexpected mapping for domain {domain:?}"
+        );
+    }
+    assert_eq!(recognition_error_status(None, 201), 9);
+    assert_eq!(recognition_error_status(None, 0), 9);
+
+    // Existing noSpeech / cancelled / unavailable / failed native-code paths
+    // are untouched by the new mapper.
+    assert_eq!(
+        DictationError::from_native_code(5),
+        DictationError::Unavailable
+    );
+    assert_eq!(
+        DictationError::from_native_code(7),
+        DictationError::NoSpeech
+    );
+    assert_eq!(DictationError::from_native_code(9), DictationError::Failed);
+    assert_eq!(
+        DictationError::from_native_code(10),
+        DictationError::Cancelled
+    );
+    assert_eq!(DictationError::Unavailable.as_str(), "unavailable");
+    assert_eq!(DictationError::NoSpeech.as_str(), "noSpeech");
+    assert_eq!(DictationError::Cancelled.as_str(), "cancelled");
+    assert_eq!(DictationError::Failed.as_str(), "failed");
+}
+
+#[test]
+fn recognition_error_mapper_and_diagnostics_are_wired_without_transcript_text() {
+    let bridge = include_str!("macos_bridge/ink_dictation.m");
+    assert!(
+        bridge
+            .contains("@\"[Dictation] recognition error domain=%@ code=%ld desc=%@ -> status=%d\""),
+        "recognition error diagnostic format must stay wired"
+    );
+    assert!(
+        bridge.contains("@\"[Dictation] audio engine start failed domain=%@ code=%ld desc=%@\""),
+        "audio engine start failure diagnostic format must stay wired"
+    );
+    assert!(
+        bridge.contains("@\"[Dictation] unexpected exception name=%@ reason=%@\""),
+        "exception diagnostic format must stay wired"
+    );
+
+    let handle_result = bridge
+        .split("- (void)handleResult:")
+        .nth(1)
+        .expect("handleResult must exist");
+    assert!(
+        handle_result.contains("ink_dictation_status_for_recognition_error("),
+        "handleResult must map recognition errors through the pure helper"
+    );
+    assert!(
+        handle_result.contains("code:status"),
+        "handleResult must emit the mapped status instead of hardcoded failed"
+    );
+    assert!(
+        bridge.contains("if (![engine startAndReturnError:&startError])")
+            && bridge.contains("INKLogDiagnostic([NSString"),
+        "engine start failure path must log diagnostics"
+    );
+    assert!(
+        bridge.contains("@catch (NSException *exception)"),
+        "unexpected exceptions must keep a named binding so they can be logged"
+    );
+
+    // Privacy contract: the diagnostic statements log only error/exception
+    // metadata and never transcript content.
+    for marker in [
+        "[Dictation] recognition error",
+        "[Dictation] audio engine start failed",
+        "[Dictation] unexpected exception",
+    ] {
+        let line = bridge
+            .lines()
+            .find(|line| line.contains(marker))
+            .unwrap_or_else(|| panic!("missing diagnostic line for {marker}"));
+        for forbidden in [
+            "formattedString",
+            "bestTranscription",
+            "transcription",
+            "text=",
+        ] {
+            assert!(
+                !line.contains(forbidden),
+                "diagnostic log for {marker} must not include {forbidden}"
+            );
+        }
+    }
 }

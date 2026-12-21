@@ -643,7 +643,8 @@ export const en: TranslationSchema = {
         unsupported:
           "This Mac or language does not support on-device dictation · Change it in Settings",
 
-        unavailable: "On-device speech recognition is unavailable · Retry in Settings",
+        unavailable:
+          "On-device speech recognition is unavailable. Turn on Dictation in System Settings > Keyboard > Dictation, then retry.",
 
         failed: "Could not check voice input permissions. Please retry.",
       },
@@ -667,7 +668,8 @@ export const en: TranslationSchema = {
         speechDenied: "Speech Recognition not authorized · Allow it in Settings, then retry",
         unsupported:
           "This Mac or language does not support on-device dictation · Change it in Settings",
-        unavailable: "On-device speech recognition is unavailable · Retry in Settings",
+        unavailable:
+          "On-device Dictation is unavailable · Turn on Dictation in System Settings > Keyboard > Dictation",
         busy: "The previous dictation has not finished yet. Try again shortly.",
         noSpeech: "No speech detected. Try again.",
         timeout: "Dictation timed out. Please retry.",

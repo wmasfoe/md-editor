@@ -76,6 +76,35 @@ bool ink_bundle_supports_tcc_prompt(const char *bundle_path,
     return has_microphone_usage && has_speech_usage;
 }
 
+/*
+ * Pure recognition-error mapper, shared with the Rust tests through FFI.
+ *
+ * `kLSRErrorDomain` code 201 is reported by the on-device recognition service
+ * when macOS "Siri and Dictation" is disabled. Surface it as UNAVAILABLE so
+ * the frontend can show the System Settings guidance and re-check passively
+ * when the user returns. All other errors keep the historical FAILED mapping.
+ * The existing `noSpeech` and `cancelled` outcomes come from other paths
+ * (empty final transcript in the Rust service; explicit cancellation) and are
+ * intentionally not folded into this error mapper.
+ */
+int32_t ink_dictation_status_for_recognition_error(const char *domain, int64_t code) {
+    if (domain != NULL && strcmp(domain, "kLSRErrorDomain") == 0 && code == 201) {
+        return INK_DICTATION_STATUS_UNAVAILABLE;
+    }
+    return INK_DICTATION_STATUS_FAILED;
+}
+
+/// Diagnostic logger: mirrors a message to NSLog and stderr without ever
+/// including user transcript text.
+static void INKLogDiagnostic(NSString *message) {
+    if (message == nil) {
+        return;
+    }
+    NSLog(@"%@", message);
+    fprintf(stderr, "%s\n", message.UTF8String);
+    fflush(stderr);
+}
+
 /// Non-empty, non-blank usage description string, or nil.
 static NSString *INKUsageDescriptionString(NSDictionary *info, NSString *key) {
     if (info == nil) {
@@ -120,9 +149,7 @@ static bool INKCanRequestSystemPermission(void) {
         @"the process when that host lacks the usage descriptions. Run the bundled Inkpoint.app "
         @"instead (`pnpm tauri build --debug --bundles app`, then open "
         @"target/debug/bundle/macos/Inkpoint.app) to grant speech recognition permission.";
-    NSLog(@"%@", message);
-    fprintf(stderr, "%s\n", message.UTF8String);
-    fflush(stderr);
+    INKLogDiagnostic(message);
     return false;
 }
 
@@ -596,6 +623,10 @@ API_AVAILABLE(macos(10.15))
         }
         NSError *startError = nil;
         if (![engine startAndReturnError:&startError]) {
+            INKLogDiagnostic([NSString
+                stringWithFormat:@"[Dictation] audio engine start failed domain=%@ code=%ld desc=%@",
+                                 startError.domain ?: @"(null)", (long)startError.code,
+                                 startError.localizedDescription ?: @"(null)"]);
             [self failStartCleanup];
             return INK_DICTATION_STATUS_FAILED;
         }
@@ -620,7 +651,10 @@ API_AVAILABLE(macos(10.15))
                             [strongSelf handleConfigurationChange];
                         }];
         return INK_DICTATION_STATUS_READY;
-    } @catch (__unused NSException *exception) {
+    } @catch (NSException *exception) {
+        INKLogDiagnostic([NSString
+            stringWithFormat:@"[Dictation] unexpected exception name=%@ reason=%@",
+                             exception.name ?: @"(null)", exception.reason ?: @"(null)"]);
         [self failStartCleanup];
         return INK_DICTATION_STATUS_FAILED;
     }
@@ -816,6 +850,13 @@ API_AVAILABLE(macos(10.15))
             return;
         }
         atomic_store(&_resultDone, true);
+        const char *errorDomain = error.domain != nil ? error.domain.UTF8String : NULL;
+        int32_t status = ink_dictation_status_for_recognition_error(errorDomain, (int64_t)error.code);
+        // Log only the error domain/code/description; never the transcript.
+        INKLogDiagnostic([NSString
+            stringWithFormat:@"[Dictation] recognition error domain=%@ code=%ld desc=%@ -> status=%d",
+                             error.domain ?: @"(null)", (long)error.code,
+                             error.localizedDescription ?: @"(null)", status]);
         __weak typeof(self) weakSelf = self;
         dispatch_async(_queue, ^{
             INKDictationController *strongSelf = weakSelf;
@@ -827,7 +868,7 @@ API_AVAILABLE(macos(10.15))
         [self emitEvent:INK_DICTATION_EVENT_ERROR
                    text:nil
                   level:0.0
-                   code:INK_DICTATION_STATUS_FAILED
+                   code:status
                segments:NULL
            segmentCount:0];
     }

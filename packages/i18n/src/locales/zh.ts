@@ -631,7 +631,7 @@ export const zh = {
 
         unsupported: "此 Mac 或当前语言不支持本机听写 · 在设置中更换语言",
 
-        unavailable: "本机语音识别暂不可用 · 在设置中重试",
+        unavailable: "本机语音识别暂不可用。请在「系统设置 > 键盘 > 听写」中开启听写后重试。",
 
         failed: "无法检查语音输入权限，请重试。",
       },
@@ -653,7 +653,7 @@ export const zh = {
         microphoneDenied: "麦克风未授权 · 在设置中允许后重试",
         speechDenied: "语音识别未授权 · 在设置中允许后重试",
         unsupported: "此 Mac 或当前语言不支持本机听写 · 在设置中更换语言",
-        unavailable: "本机语音识别暂不可用 · 在设置中重试",
+        unavailable: "本机听写未开启 · 请在系统设置 > 键盘 > 听写中开启",
         busy: "上一次听写尚未结束，请稍后再试",
         noSpeech: "没有听到语音，请再试一次",
         timeout: "听写超时，请重试",

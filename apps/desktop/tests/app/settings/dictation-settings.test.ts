@@ -198,6 +198,41 @@ describe("dictation copy", () => {
     expect(ja.editor.dictation.errors.microphoneDenied).toContain("設定");
   });
 
+  it("points disabled on-device dictation to the system Keyboard Dictation setting", () => {
+    const expected: Record<
+      keyof typeof locales,
+      { readonly permission: string; readonly error: string }
+    > = {
+      zh: {
+        permission: "本机语音识别暂不可用。请在「系统设置 > 键盘 > 听写」中开启听写后重试。",
+        error: "本机听写未开启 · 请在系统设置 > 键盘 > 听写中开启",
+      },
+      "zh-Hant": {
+        permission: "本機語音辨識暫不可用。請在「系統設定 > 鍵盤 > 聽寫」中開啟聽寫後重試。",
+        error: "本機聽寫未開啟 · 請在系統設定 > 鍵盤 > 聽寫中開啟",
+      },
+      en: {
+        permission:
+          "On-device speech recognition is unavailable. Turn on Dictation in System Settings > Keyboard > Dictation, then retry.",
+        error:
+          "On-device Dictation is unavailable · Turn on Dictation in System Settings > Keyboard > Dictation",
+      },
+      ja: {
+        permission:
+          "オンデバイス音声認識は利用できません。「システム設定 > キーボード > 音声入力」で音声入力をオンにしてから再試行してください。",
+        error:
+          "オンデバイス音声入力が利用できません · システム設定 > キーボード > 音声入力をオンにしてください",
+      },
+    };
+    for (const [name, locale] of Object.entries(locales) as [
+      keyof typeof locales,
+      (typeof locales)[keyof typeof locales],
+    ][]) {
+      expect(locale.editor.dictation.permission.unavailable).toBe(expected[name].permission);
+      expect(locale.editor.dictation.errors.unavailable).toBe(expected[name].error);
+    }
+  });
+
   it("describes the body long-press as the only trigger", () => {
     expect(zh.editor.dictation.permission.readyNotice).toContain("正文长按");
     expect(en.editor.dictation.permission.readyNotice).toContain("in the body");
