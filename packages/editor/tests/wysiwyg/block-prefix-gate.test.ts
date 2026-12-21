@@ -4,9 +4,10 @@
  * 以及已渲染容器标记的 Backspace 兜底回归。
  *
  * 口径来源（属主已拍板）：
- * 1. 裸 `-` / `+` / `*` / `1.` / `1)` / `>` / `>123` / `#` / `##` 只是普通可编辑文本，
+ * 1. 裸 `-` / `+` / `*` / `1.` / `1)` / `>` / `#` / `##` 只是普通可编辑文本，
  *    不投影、不进 atomic / protected range，Backspace 走原生删除；
  * 2. 敲出空格/Tab 后立即投影，且在标记后按 Backspace 绝不被变更保护拒绝卡死；
+ * 2b. 既有文档/粘贴的 `>123` 等有效无空格引用按 CommonMark 投影（不改写源码）；
  * 3. 多行引用中间的纯空 `>` 分隔行仍照常隐藏；
  * 4. `---` / `***` / `___` 光标留在该行时显示源码，离开该行后立即渲染 `<hr>`，
  *    整块原子选中时仍渲染选中态 `<hr>`。
@@ -199,17 +200,21 @@ describe("块级前缀空白门控：裸标记保持普通文本", () => {
     expect(after.doc.toString()).toBe("");
   });
 
-  it("keeps `>123` (no space after `>`) as plain editable source", () => {
+  it("projects existing `>123` as a quote while preserving source bytes", () => {
     const doc = ">123";
     const state = createState(doc, EditorSelection.cursor(doc.length));
-    expect(collectDecorations(state, "layout")).toEqual([]);
-    expect(inspectWysiwygProjection(state).protectedRanges).toEqual([]);
-
-    const afterFirst = runViewCommand(state, deleteCharBackward);
-    expect(afterFirst.state.doc.toString()).toBe(">12");
-    // 光标贴 `>` 右侧退格：`>` 本身也必须是普通可删字符。
-    const atMarker = createState(doc, EditorSelection.cursor(1));
-    expect(runViewCommand(atMarker, deleteCharBackward).state.doc.toString()).toBe("123");
+    const layout = collectDecorations(state, "layout");
+    expect(layout).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ from: 0, to: 1, role: "quote-marker-hidden" }),
+        expect.objectContaining({ from: 0, to: 0, role: "quote-line" }),
+      ]),
+    );
+    expect(inspectWysiwygProjection(state).protectedRanges).toEqual([
+      expect.objectContaining({ from: 0, to: 1 }),
+    ]);
+    // 投影只读：保存/重开字节与原文一致。
+    expect(state.doc.toString()).toBe(doc);
   });
 
   it.each(["#", "##"])("does not apply heading visuals to a bare %s", (doc) => {

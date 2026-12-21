@@ -14,6 +14,7 @@ import { inlineStyleMarkersField } from "./projections/inline-heading.ts";
 import { codeBlockLineNumberTheme } from "./editing/code-block-line-numbers.ts";
 import { wysiwygChangeProtection } from "./state/change-protection.ts";
 import { createMarkdownStructuredCommandExtensions } from "./editing/markdown-commands.ts";
+import { pendingQuotePrefixField } from "./editing/quote-prefix-input.ts";
 import { paragraphInsertKeymap } from "./editing/paragraph-insert-commands.ts";
 import { hardBreakEditingExtension } from "./editing/hard-break-commands.ts";
 import { compositionTagSlashExtension } from "./editing/hard-break-composition-tag.ts";
@@ -68,6 +69,7 @@ export function createWysiwygProjectionExtensions(
     codeBlockLineNumberTheme,
     codeBlockProjectionTheme,
     blockReplacementTheme,
+    pendingQuotePrefixField,
     paragraphSeparatorField,
     proseSplitStateField,
     containerExitParagraphField,

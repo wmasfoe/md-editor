@@ -2,6 +2,7 @@ import type { EditorState, Line, Range } from "@codemirror/state";
 import { Decoration, WidgetType, type EditorView } from "@codemirror/view";
 import { getWysiwygDiagnostics, type WysiwygDiagnostics } from "../../diagnostics.ts";
 import { markdownRangeIndexField } from "../../markdown/range-index.ts";
+import { isPendingQuoteLine } from "../editing/quote-prefix-input.ts";
 import type { MarkdownRangeRecord, SourceRange } from "@md-editor/plugin-sdk/syntax";
 import { toggleTaskMarkerAt } from "../editing/task-toggle.ts";
 import { CalloutHeaderWidget } from "../widgets/callout-widget.ts";
@@ -359,12 +360,14 @@ export function parseQuoteLinePrefix(text: string): QuoteLinePrefix | null {
 /**
  * 块级 marker 是否允许投影。
  *
- * CommonMark 会把行尾裸 `-` / `+` / `*` / `1.` / `1)` / `>` 也解析成空列表项/空引用，
- * 但只有 marker 后紧跟空格/Tab 时才是用户意图中的容器标记。块级投影、原子范围、
- * 受保护范围必须共用这一判定，避免视觉/交互三者漂移。
+ * 列表与标题仍严格要求 marker 后紧跟空格/Tab（裸 `-` / `1.` / `#` 保持普通可编辑文本）。
  *
- * 多行引用中 `>` 后只剩空白的纯空分隔行是唯一例外：它没有尾随空格，但为了不把
- * `> 第一段\n>\n> 第二段` 的空行暴露成源码，仍正常隐藏并挂引用行装饰。
+ * 引用按 CommonMark 0.31.2 例 229 / GFM 例 207：
+ * - 已解析且真实有效的引用 marker（`>123`、`>中文`、`>>nested`、列表内引用）在已有文档、
+ *   导入或粘贴的原始 Markdown 中按其结构投影；只有本次在普通正文直接键入、尚未提交的
+ *   无空格前缀保持待输入手感（pendingQuotePrefixField），避免逐字输入时视觉跳变；
+ * - 多行引用中 `>` 后只剩空白的纯空分隔行仍照常隐藏；
+ * - 单行裸 `>`（record 无可见正文）保持占位裸标记门控不投影。
  */
 export function isProjectedBlockMarker(
   record: MarkdownRangeRecord,
@@ -381,7 +384,37 @@ export function isProjectedBlockMarker(
   if (markerFollowedBySpace(state, marker)) {
     return true;
   }
-  return isQuoteEmptySeparatorMarker(record, marker, state);
+  if (isPendingQuoteLine(state, state.doc.lineAt(marker.from).from)) {
+    return false;
+  }
+  if (isQuoteEmptySeparatorMarker(record, marker, state)) {
+    return true;
+  }
+  return quoteRecordHasVisibleContent(record, state);
+}
+
+/** 引用 record 是否包含 marker 之外的真实可见正文（区分 `>123` 与占位裸 `>`）。 */
+function quoteRecordHasVisibleContent(record: MarkdownRangeRecord, state: EditorState): boolean {
+  const doc = state.doc;
+  const startLine = doc.lineAt(record.fullRange.from);
+  const safeTo =
+    record.fullRange.to > record.fullRange.from &&
+    doc.sliceString(record.fullRange.to - 1, record.fullRange.to) === "\n"
+      ? record.fullRange.to - 1
+      : record.fullRange.to;
+  const endLine = doc.lineAt(safeTo);
+  for (let lineNumber = startLine.number; lineNumber <= endLine.number; lineNumber += 1) {
+    const line = doc.line(lineNumber);
+    const lineText =
+      lineNumber === startLine.number
+        ? line.text.slice(Math.max(0, record.fullRange.from - line.from))
+        : line.text;
+    const parsed = parseQuoteLinePrefix(lineText);
+    if (parsed ? parsed.content.trim().length > 0 : lineText.trim().length > 0) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function markerFollowedBySpace(state: EditorState, marker: SourceRange): boolean {

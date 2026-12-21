@@ -11,13 +11,20 @@
  *   `> 引用\n\n`；嵌套引用同样吸收刚生成的空内层分隔行后只退一层。
  * - 刚生成的引用新段空行上按 Backspace：若上方紧邻同层纯空引用分隔行，一次合并回
  *   上一段末尾（删掉分隔行与本行前缀），不把光标卡在中间的空 `>` 行上。
- * - 未投影的裸 `>` / `>123` 不是引用容器：Enter 落到普通正文分段，不在此接管。
+ * - 单行裸 `>` 仍走原正文门控；本次直接键入、尚未提交的无空格引用行由
+ *   `handlePendingQuoteEnter` 在同一事务补空格并执行这里的非空引用 Enter。
  */
 
 import { isolateHistory } from "@codemirror/commands";
-import { EditorSelection, type Line, type StateCommand, type EditorState } from "@codemirror/state";
+import {
+  ChangeSet,
+  EditorSelection,
+  type Line,
+  type StateCommand,
+  type EditorState,
+} from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
-import type { MarkdownRangeRecord } from "@md-editor/plugin-sdk/syntax";
+import type { MarkdownRangeRecord, SourceRange } from "@md-editor/plugin-sdk/syntax";
 import { editorModeField } from "../../mode.ts";
 import {
   isProjectedBlockMarker,
@@ -34,6 +41,7 @@ import {
   setContainerContinuationMarkerEffect,
 } from "./container-exit.ts";
 import { quoteContinuationGuard } from "./hard-break-typed-marker.ts";
+import { isPendingQuoteLine } from "./quote-prefix-input.ts";
 
 /** 当前物理行是否存在通过空白门控投影的引用 marker（`> ` / `>\\t` / 多行引用空分隔行 `>`）。 */
 function lineHasProjectedQuoteMarker(
@@ -191,6 +199,99 @@ export function handleBlockquoteEnter(view: EditorView): boolean {
     state.update({
       changes: { from: insertAt, insert },
       selection: EditorSelection.cursor(insertAt + insert.length),
+      effects: setContainerContinuationMarkerEffect.of(true),
+      annotations: [authorizeWysiwygProtectedChange.of(true), isolateHistory.of("full")],
+      userEvent: "input.insertLine",
+    }),
+  );
+  return true;
+}
+
+/**
+ * 用户从普通正文直接键入、尚未提交的无空格引用行按 Enter：
+ * - 在同一事务内给每个无空格新 marker 补一个 ASCII 空格（`>123` → `> 123`、
+ *   `>>nested` → `> > nested`，已有空格/Tab/缩进逐字保留）；
+ * - 随后按既有非空引用 Enter 行为插入空引用分隔行与新段前缀，光标落新段行首；
+ * - 整个事务只有一个历史步，撤销精确恢复原标记与光标；裸 `>`、已加空格的快捷引用、
+ *   旧文档已有引用（无 pending 记录）都不走这里。
+ */
+export function handlePendingQuoteEnter(view: EditorView): boolean {
+  if (!isWysiwygStructuredEnterContext(view)) {
+    return false;
+  }
+  const { state, dispatch } = view;
+  if (state.selection.ranges.length !== 1) {
+    return false;
+  }
+  const range = state.selection.main;
+  if (!range.empty) {
+    return false;
+  }
+  const head = range.head;
+  const line = state.doc.lineAt(head);
+  if (!isPendingQuoteLine(state, line.from)) {
+    return false;
+  }
+  const records = recordsOnLine(state, line);
+  if (records.some((record) => NON_CONTINUATION_BLOCK_RECORD_KINDS.has(record.kind))) {
+    return false;
+  }
+  const markerByFrom = new Map<number, SourceRange>();
+  for (const record of records) {
+    if (record.kind !== "quote" || record.parserCoverage !== "complete") {
+      continue;
+    }
+    for (const marker of record.markerRanges) {
+      if (state.doc.lineAt(marker.from).from === line.from) {
+        markerByFrom.set(marker.from, marker);
+      }
+    }
+  }
+  const markers = [...markerByFrom.values()].toSorted((left, right) => left.from - right.from);
+  if (markers.length === 0) {
+    return false;
+  }
+  const parsed = parseQuoteLinePrefix(line.text);
+  if (!parsed || parsed.content.trim().length === 0) {
+    return false;
+  }
+  const insertAt = markers
+    .filter((marker) => {
+      if (marker.to > line.to) {
+        return false;
+      }
+      const next = state.doc.sliceString(marker.to, marker.to + 1);
+      return next !== " " && next !== "\t";
+    })
+    .map((marker) => marker.to);
+  if (insertAt.length === 0) {
+    return false;
+  }
+  const normalization = state.changes(insertAt.map((from) => ({ from, insert: " " })));
+  const normalizedHead = normalization.mapPos(head, 1);
+  const normalizedState = state.update({
+    changes: normalization,
+    selection: EditorSelection.cursor(normalizedHead),
+  }).state;
+  const normalizedLine = normalizedState.doc.lineAt(normalizedHead);
+  const normalizedQuote = parseQuoteLinePrefix(normalizedLine.text);
+  if (!normalizedQuote) {
+    return false;
+  }
+  const quoteGuard = quoteContinuationGuard(normalizedState, normalizedHead);
+  const separatorLine = normalizedQuote.prefix.replace(/[ \t]+$/u, "");
+  const enterInsert = `${quoteGuard}\n${separatorLine}\n${normalizedQuote.prefix}`;
+  const enterChanges = ChangeSet.of(
+    [{ from: normalizedHead, insert: enterInsert }],
+    normalizedState.doc.length,
+  );
+  const combined = normalization.compose(enterChanges);
+  const cursor = normalizedHead + enterInsert.length;
+  dispatch(
+    state.update({
+      changes: combined,
+      selection: EditorSelection.cursor(cursor),
+      scrollIntoView: true,
       effects: setContainerContinuationMarkerEffect.of(true),
       annotations: [authorizeWysiwygProtectedChange.of(true), isolateHistory.of("full")],
       userEvent: "input.insertLine",

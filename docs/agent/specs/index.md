@@ -20,7 +20,7 @@
 - 编辑器交互契约规范（Tab 归属 / 链接类文本与打开通路 / 图片视频口径，含踩坑与用例缺口）： [editor_interaction_tab_and_links_spec.md](./editor_interaction_tab_and_links_spec.md)
 - CJK 友好强调契约规范（`**加粗**` / `~~删除~~` / `==高亮==` 的中文标点邻接、两引擎映射与已知边界）： [cjk_friendly_emphasis_spec.md](./cjk_friendly_emphasis_spec.md)
 - 桌面端系统文件打开契约（文件关联与对话框扩展名、macOS 冷/热启动队列、Windows/Linux 新进程限制、未保存保护与安装包验收）： [desktop_system_file_open_spec.md](./desktop_system_file_open_spec.md)
-- 块级前缀空白门控与分割线离开行渲染规范（列表/引用的裸符号不投影、ATX `#` 需空格、`---` 光标离开行后才成 `<hr>`、已渲染 marker 的退格兜底）： [block_prefix_whitespace_gate_spec.md](./block_prefix_whitespace_gate_spec.md)
+- 块级前缀空白门控与分割线离开行渲染规范（列表/裸 `>`/`#` 占位门控、既有 `>123` 等无空格引用按 CommonMark 只读投影与新建 Enter 同事务补空格、ATX `#` 需空格、`---` 光标离开行后才成 `<hr>`、已渲染 marker 的退格兜底）： [block_prefix_whitespace_gate_spec.md](./block_prefix_whitespace_gate_spec.md)
 
 ## 历史归档 (Archive)
 

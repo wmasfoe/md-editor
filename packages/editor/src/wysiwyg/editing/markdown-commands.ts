@@ -52,6 +52,7 @@ import {
 import {
   deleteQuoteParagraphSeparatorBackward,
   handleBlockquoteEnter,
+  handlePendingQuoteEnter,
   isBlockquoteCandidate,
 } from "./blockquote-enter.ts";
 import { isProjectedBlockMarker, parseQuoteLinePrefix } from "../projections/list-projection.ts";
@@ -87,6 +88,10 @@ export function createMarkdownStructuredCommandExtensions() {
           // 源码模式放行原生 Enter（默认键位仅插入换行，不补容器续行前缀）。
           if (view.state.field(editorModeField, false) === "source") {
             return false;
+          }
+          // 本次直接键入、尚未提交的无空格引用前缀：同一事务补空格并执行引用 Enter。
+          if (handlePendingQuoteEnter(view)) {
+            return true;
           }
           // 列表项行末场景始终用确定性 fallback:官方 insertNewlineContinueMarkup
           // 在投影模式下行为不稳定(有时抛语法树上下文异常,有时在非行末位置

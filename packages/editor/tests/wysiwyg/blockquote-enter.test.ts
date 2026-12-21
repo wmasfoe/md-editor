@@ -3,7 +3,7 @@
  * @description 引用块 Enter 空行分段、裸前缀门控、引用分隔行投影与下方边界回归。
  *
  * 覆盖（Item 162 Lane 2 拍板口径）：
- * - 未投影裸 `-` / `+` / `*` / `1.` / `1)` / `>` / `>123` / `#` / `##` 按 Enter 走正文分段；
+ * - 未投影裸 `-` / `+` / `*` / `1.` / `1)` / `>` / `#` / `##` 按 Enter 走正文分段（既有 `>123` 按引用显示）；
  * - 非空引用行（行末与行中拆行）插入「空引用分隔行 + 新引用段」；
  * - 空引用行再按 Enter 干净退出（吸收上方空分隔行）且立即 Backspace 原位还原；
  * - 引用新段空行上 Backspace 一次跨过空分隔行合并回上一段；
@@ -162,7 +162,7 @@ function enterQuoteFromBlank(initial: EditorState): {
 }
 
 describe("裸前缀门控：未投影标记按 Enter 落到普通正文分段", () => {
-  it.each(["-", "+", "*", "1.", "1)", ">", ">123", "#", "##"])(
+  it.each(["-", "+", "*", "1.", "1)", ">", "#", "##"])(
     "%j 保留原字符且插入两次换行（不续写 > / 不删 marker）",
     (doc) => {
       const result = runStructuredEnter(createState(doc, EditorSelection.cursor(doc.length)));
@@ -172,8 +172,8 @@ describe("裸前缀门控：未投影标记按 Enter 落到普通正文分段", 
     },
   );
 
-  it("裸 > / >123 不进入 handleBlockquoteEnter", () => {
-    for (const doc of [">", ">123"]) {
+  it("裸 > 不进入 handleBlockquoteEnter（既有 >123 已按键入口径投影为引用）", () => {
+    for (const doc of [">"]) {
       const state = createState(doc, EditorSelection.cursor(doc.length));
       let dispatched = false;
       const view = {

@@ -167,6 +167,7 @@ export const WYSIWYG_DOMAIN_MEMBERS = {
     "code-block-selection.ts",
     "markdown-commands.ts",
     "blockquote-enter.ts",
+    "quote-prefix-input.ts",
     "block-marker-backspace.ts",
     "markdown-formatting.ts",
     "paragraph-indent.ts",
