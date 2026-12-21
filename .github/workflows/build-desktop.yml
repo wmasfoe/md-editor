@@ -196,12 +196,26 @@ jobs:
       - name: Install Playwright Chromium
         run: pnpm --filter @md-editor/desktop exec playwright install --with-deps chromium
 
+      # 听写 WebKit project 复用本 job 的依赖安装与 Ubuntu 运行条件，只在 shard 1 执行一次；
+      # 默认 Chromium 套件仍由下面的分片命令按 playwright.config.ts 收集一次
+      # （含 macos-dictation.spec.ts）。
+      - name: Install Playwright WebKit for dictation
+        if: matrix.shard == 1
+        run: pnpm --filter @md-editor/desktop exec playwright install --with-deps webkit
+
       # 直接调用 playwright 而不是 `test:browser` 脚本，避免 pnpm 参数透传歧义。
       - name: Run E2E tests
         run: >-
           pnpm --filter @md-editor/desktop exec playwright test
           --config playwright.config.ts
           --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+
+      - name: Run dictation WebKit E2E
+        if: matrix.shard == 1
+        run: >-
+          pnpm --filter @md-editor/desktop exec playwright test
+          --config playwright.dictation.config.ts
+          --project=webkit
 
       # 失败时要能拿到 HTML report 与 trace，否则分片后定位失败点只能靠日志。
       - name: Upload Playwright report
@@ -212,6 +226,7 @@ jobs:
           path: |
             apps/desktop/playwright-report
             apps/desktop/test-results/playwright
+            apps/desktop/test-results/playwright-dictation
           if-no-files-found: ignore
           retention-days: 7
 
