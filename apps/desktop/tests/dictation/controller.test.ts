@@ -19,6 +19,7 @@ import type {
   DictationEvent,
   DictationFormatter,
   DictationFormatContext,
+  DictationHapticPattern,
   DictationPrepareStatus,
 } from "../../src/dictation/types";
 
@@ -67,9 +68,9 @@ class FakeBridge implements DictationBridge {
     readonly onEvent: (event: DictationEvent) => void;
   }> = [];
   readonly stopCalls: Array<{ readonly sessionId: string; readonly cancel: boolean }> = [];
-  readonly hapticCalls: string[] = [];
+  readonly hapticCalls: DictationHapticPattern[] = [];
   readonly handlers = new Map<string, (event: DictationEvent) => void>();
-  hapticImpl: ((pattern: "levelChange" | "generic") => void | Promise<void>) | null = null;
+  hapticImpl: ((pattern: DictationHapticPattern) => void | Promise<void>) | null = null;
   prepareImpl: (input: {
     locale: string;
     requestAccess: boolean;
@@ -102,7 +103,7 @@ class FakeBridge implements DictationBridge {
     if (this.stopImpl) return this.stopImpl(input);
     return Promise.resolve();
   }
-  haptic(pattern: "levelChange" | "generic"): void | Promise<void> {
+  haptic(pattern: DictationHapticPattern): void | Promise<void> {
     this.hapticCalls.push(pattern);
     if (this.hapticImpl) return this.hapticImpl(pattern);
     return undefined;
@@ -444,7 +445,7 @@ describe("DictationController session lifecycle", () => {
   it("treats native noSpeech as a calm no-speech state with friendly copy and no error buzz", async () => {
     const env = setup();
     const sessionId = await startListening(env);
-    expect(env.bridge.hapticCalls).toEqual(["levelChange"]);
+    expect(env.bridge.hapticCalls).toEqual(["dictationStart"]);
     env.controller.handleRelease("body");
     env.clock.advance(400);
     await emitEvent(env, sessionId, { type: "error", code: "noSpeech" });
@@ -455,8 +456,8 @@ describe("DictationController session lifecycle", () => {
       partial: "",
     });
     expect(env.editor.commit).not.toHaveBeenCalled();
-    // Silent sessions must not buzz the generic error haptic.
-    expect(env.bridge.hapticCalls).toEqual(["levelChange"]);
+    // Silent sessions must not buzz the dictationInterrupt error haptic.
+    expect(env.bridge.hapticCalls).toEqual(["dictationStart"]);
     expect(previewStatusCopy("no-speech", null, false)).toBe("没有听到语音，请再试一次");
     env.clock.advance(DICTATION_NO_SPEECH_SHOW_MS);
     expect(env.controller.getState().phase).toBe("idle");
@@ -974,10 +975,12 @@ describe("DictationController config-driven rechecks", () => {
 });
 
 describe("DictationController haptic feedback", () => {
-  it("buzzes levelChange once when native listening arrives and stays silent through level, partial and normal completion", async () => {
+  it("buzzes dictationStart immediately at the hold threshold when permission is ready and stays silent through listening, level, partial and normal completion", async () => {
     const env = setup();
     await becomeReady(env);
     expect(env.controller.handleHoldStart("body")).toBe(true);
+    // 权限 ready：满 450ms 瞬间即刻起震，不等 native start / listening。
+    expect(env.bridge.hapticCalls).toEqual(["dictationStart"]);
     const sessionId = env.bridge.startCalls.at(-1)!.sessionId;
 
     await emitEvent(env, sessionId, { type: "listening" });
@@ -989,19 +992,43 @@ describe("DictationController haptic feedback", () => {
 
     expect(env.editor.commit).toHaveBeenCalledTimes(1);
     expect(env.controller.getState().phase).toBe("success");
-    expect(env.bridge.hapticCalls).toEqual(["levelChange"]);
+    expect(env.bridge.hapticCalls).toEqual(["dictationStart"]);
   });
 
-  it("buzzes generic once when an active session is canceled, but not on short silent taps", async () => {
+  it("delays dictationStart until native listening when initial permission is unknown or checking", async () => {
+    // unknown：构造后尚未完成初始权限探测。
+    const unknown = setup({ enabled: true });
+    expect(unknown.controller.getState().permissionStatus).toBe("unknown");
+    expect(unknown.controller.handleHoldStart("body")).toBe(true);
+    expect(unknown.bridge.hapticCalls).toEqual([]);
+    const unknownSession = unknown.bridge.startCalls.at(-1)!.sessionId;
+    await emitEvent(unknown, unknownSession, { type: "listening" });
+    expect(unknown.bridge.hapticCalls).toEqual(["dictationStart"]);
+    await emitEvent(unknown, unknownSession, { type: "listening" });
+    expect(unknown.bridge.hapticCalls).toEqual(["dictationStart"]);
+
+    // checking：被动探测还在飞，同样等首次 native listening 才起震。
+    const checking = setup();
+    checking.bridge.prepareImpl = () => new Promise<DictationPrepareStatus>(() => {});
+    checking.controller.syncExternalConfig({ enabled: true, locale: null, hapticFeedback: true });
+    expect(checking.controller.getState().permissionStatus).toBe("checking");
+    expect(checking.controller.handleHoldStart("body")).toBe(true);
+    expect(checking.bridge.hapticCalls).toEqual([]);
+    const checkingSession = checking.bridge.startCalls.at(-1)!.sessionId;
+    await emitEvent(checking, checkingSession, { type: "listening" });
+    expect(checking.bridge.hapticCalls).toEqual(["dictationStart"]);
+  });
+
+  it("buzzes dictationInterrupt once when an active session is canceled, but not on short silent taps", async () => {
     const canceled = setup();
     const sessionId = await startListening(canceled);
     canceled.clock.advance(320);
     expect(canceled.controller.cancelActive("escape")).toBe(true);
-    expect(canceled.bridge.hapticCalls).toEqual(["levelChange", "generic"]);
+    expect(canceled.bridge.hapticCalls).toEqual(["dictationStart", "dictationInterrupt"]);
     await emitEvent(canceled, sessionId, { type: "final", text: "late" });
-    expect(canceled.bridge.hapticCalls).toEqual(["levelChange", "generic"]);
+    expect(canceled.bridge.hapticCalls).toEqual(["dictationStart", "dictationInterrupt"]);
 
-    // <300ms 且无转写的极短静默松手：安静退场，不震动。
+    // <300ms 且无转写的极短静默松手：只有起振，不补打断震感。
     const silentTap = setup();
     await becomeReady(silentTap);
     silentTap.bridge.startImpl = (input) => {
@@ -1010,24 +1037,24 @@ describe("DictationController haptic feedback", () => {
     };
     expect(silentTap.controller.handleHoldStart("body")).toBe(true);
     silentTap.controller.handleRelease("body");
-    expect(silentTap.bridge.hapticCalls).toEqual([]);
+    expect(silentTap.bridge.hapticCalls).toEqual(["dictationStart"]);
 
     const silentBlur = setup();
     await becomeReady(silentBlur);
     expect(silentBlur.controller.handleHoldStart("body")).toBe(true);
     silentBlur.clock.advance(120);
     expect(silentBlur.controller.cancelActive("blur")).toBe(true);
-    expect(silentBlur.bridge.hapticCalls).toEqual([]);
+    expect(silentBlur.bridge.hapticCalls).toEqual(["dictationStart"]);
   });
 
-  it("buzzes generic once on max hold, final timeout and write failures", async () => {
+  it("buzzes dictationInterrupt once on max hold, final timeout and write failures", async () => {
     const maxHold = setup();
     const sessionId = await startListening(maxHold);
     maxHold.clock.advance(DICTATION_MAX_HOLD_MS);
     expect(maxHold.controller.getState().phase).toBe("finalizing");
-    expect(maxHold.bridge.hapticCalls).toEqual(["levelChange", "generic"]);
+    expect(maxHold.bridge.hapticCalls).toEqual(["dictationStart", "dictationInterrupt"]);
     await emitEvent(maxHold, sessionId, { type: "final", text: "久等了" });
-    expect(maxHold.bridge.hapticCalls).toEqual(["levelChange", "generic"]);
+    expect(maxHold.bridge.hapticCalls).toEqual(["dictationStart", "dictationInterrupt"]);
 
     const finalTimeout = setup();
     await startListening(finalTimeout);
@@ -1037,7 +1064,7 @@ describe("DictationController haptic feedback", () => {
       phase: "error",
       errorCode: "timeout",
     });
-    expect(finalTimeout.bridge.hapticCalls).toEqual(["levelChange", "generic"]);
+    expect(finalTimeout.bridge.hapticCalls).toEqual(["dictationStart", "dictationInterrupt"]);
 
     const stale = setup();
     const staleSession = await startListening(stale);
@@ -1045,10 +1072,10 @@ describe("DictationController haptic feedback", () => {
     stale.controller.handleRelease("body");
     await emitEvent(stale, staleSession, { type: "final", text: "旧目标" });
     expect(stale.controller.getState()).toMatchObject({ phase: "error", errorCode: "stale" });
-    expect(stale.bridge.hapticCalls).toEqual(["levelChange", "generic"]);
+    expect(stale.bridge.hapticCalls).toEqual(["dictationStart", "dictationInterrupt"]);
   });
 
-  it("buzzes generic once for known permission failures, start rejection and native errors", async () => {
+  it("buzzes dictationInterrupt once for known permission failures, start rejection and native errors", async () => {
     const blocked = setup();
     blocked.bridge.prepareImpl = async () => "speechDenied";
     await enable(blocked);
@@ -1057,7 +1084,7 @@ describe("DictationController haptic feedback", () => {
       phase: "error",
       errorCode: "speechDenied",
     });
-    expect(blocked.bridge.hapticCalls).toEqual(["generic"]);
+    expect(blocked.bridge.hapticCalls).toEqual(["dictationInterrupt"]);
     expect(blocked.bridge.startCalls).toHaveLength(0);
 
     const rejected = setup();
@@ -1071,7 +1098,7 @@ describe("DictationController haptic feedback", () => {
       phase: "error",
       errorCode: "permissionRequired",
     });
-    expect(rejected.bridge.hapticCalls).toEqual(["generic"]);
+    expect(rejected.bridge.hapticCalls).toEqual(["dictationStart", "dictationInterrupt"]);
 
     const nativeError = setup();
     const nativeSession = await startListening(nativeError);
@@ -1080,7 +1107,7 @@ describe("DictationController haptic feedback", () => {
       phase: "error",
       errorCode: "microphoneDenied",
     });
-    expect(nativeError.bridge.hapticCalls).toEqual(["levelChange", "generic"]);
+    expect(nativeError.bridge.hapticCalls).toEqual(["dictationStart", "dictationInterrupt"]);
   });
 
   it("stays silent when hapticFeedback is off and swallows bridge failures", async () => {
@@ -1118,11 +1145,11 @@ describe("DictationController haptic feedback", () => {
   it("does not buzz when haptics are disabled mid-session before cancel", async () => {
     const env = setup();
     await startListening(env);
-    expect(env.bridge.hapticCalls).toEqual(["levelChange"]);
+    expect(env.bridge.hapticCalls).toEqual(["dictationStart"]);
     env.controller.syncExternalConfig({ enabled: true, locale: null, hapticFeedback: false });
     env.clock.advance(320);
     env.controller.cancelActive("escape");
-    expect(env.bridge.hapticCalls).toEqual(["levelChange"]);
+    expect(env.bridge.hapticCalls).toEqual(["dictationStart"]);
   });
 });
 

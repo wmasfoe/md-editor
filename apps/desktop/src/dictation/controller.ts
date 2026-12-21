@@ -263,7 +263,7 @@ export class DictationController {
       // 明确的失败态：直接给原因浮条（内含「打开设置」），不再发起一次注定失败的启动。
       const code = permissionDisplayCode(status, this.#state.permissionErrorCode);
       this.#feedback.showTransient("error", DICTATION_ERROR_SHOW_MS, code);
-      this.#buzz("generic");
+      this.#buzz("dictationInterrupt");
       return true;
     }
     // `ready` / `unknown` / `checking` 都直接启动：刚打开应用就长按正文时，初始被动探测
@@ -361,6 +361,12 @@ export class DictationController {
       finalTimer: null,
     };
     this.#session = session;
+    // 权限已就绪时在满 450ms 的瞬间立刻起震，不等原生音频引擎拉起；
+    // unknown/checking 仍等首次 listening，避免未授权设备先震「开始」再报错。
+    if (this.#state.permissionStatus === "ready") {
+      session.didBuzzStart = true;
+      this.#buzz("dictationStart");
+    }
     this.#emit({
       phase: "preparing",
       errorCode: null,
@@ -421,9 +427,10 @@ export class DictationController {
       case "listening": {
         // 进入收音只震一次：会话内标记防止重复 listening 事件反复触发；
         // 用户已松手/停止后迟到的 listening 不得在手指离开后震动。
+        // 权限 ready 的会话已在 #startSession 零延迟触发过，这里不会重复。
         if (!session.didBuzzStart && !session.stopSent) {
           session.didBuzzStart = true;
-          this.#buzz("levelChange");
+          this.#buzz("dictationStart");
         }
         if (this.#state.phase === "preparing") {
           this.#emit({ phase: "listening" });
@@ -476,7 +483,7 @@ export class DictationController {
       isDictationPrepareStatus(code) && code !== "ready"
         ? { permissionStatus: code, permissionErrorCode: null }
         : {};
-    this.#buzz("generic");
+    this.#buzz("dictationInterrupt");
     this.#cleanupSession(session);
     this.#emit({
       phase: "error",
@@ -554,7 +561,7 @@ export class DictationController {
 
   #finishFailure(session: Session, code: DictationFailureCode): void {
     if (this.#session !== session) return;
-    this.#buzz("generic");
+    this.#buzz("dictationInterrupt");
     this.#cleanupSession(session);
     this.#emit({
       phase: "error",
@@ -596,7 +603,7 @@ export class DictationController {
       this.#emit({ phase: "idle", errorCode: null, partial: "", level: 0, caretRect: null });
       return;
     }
-    this.#buzz("generic");
+    this.#buzz("dictationInterrupt");
     this.#emit({ phase: "canceled", errorCode: null, partial: "", level: 0, caretRect: null });
     this.#feedback.scheduleHide(DICTATION_CANCELED_SHOW_MS, "canceled");
   }
@@ -609,7 +616,7 @@ export class DictationController {
       this.#feedback.clearHide();
       this.#emit({ phase: "idle", errorCode: null, partial: "", level: 0, caretRect: null });
     } else {
-      this.#buzz("generic");
+      this.#buzz("dictationInterrupt");
       this.#emit({ phase: "canceled", errorCode: null, partial: "", level: 0, caretRect: null });
       this.#feedback.scheduleHide(DICTATION_CANCELED_SHOW_MS, "canceled");
     }
@@ -629,7 +636,7 @@ export class DictationController {
     if (this.#session !== session) return;
     session.maxTimer = null;
     if (this.#state.phase !== "preparing" && this.#state.phase !== "listening") return;
-    this.#buzz("generic");
+    this.#buzz("dictationInterrupt");
     this.#emit({ phase: "finalizing", level: 0 });
     this.#requestStop(session, false);
     this.#scheduleFinalTimeout(session, DICTATION_AUTO_FINAL_TIMEOUT_MS);
@@ -664,7 +671,7 @@ export class DictationController {
       if (this.#session !== session) return;
       this.#cleanupSession(session);
       this.#sendStopBestEffort(session.id, true);
-      this.#buzz("generic");
+      this.#buzz("dictationInterrupt");
       this.#emit({
         phase: "error",
         errorCode: "timeout",

@@ -1,10 +1,11 @@
 //! Cross-platform trackpad haptic feedback primitive.
 //!
-//! macOS uses AppKit's `NSHapticFeedbackManager` through a tiny Objective-C
-//! bridge; other targets compile the safe no-op stub. AppKit silently ignores
-//! haptics when no Force Touch trackpad is attached, when an external mouse is
-//! in use, or when the system haptic preference is off, so no permission check
-//! or capability probe is needed.
+//! macOS prefers the private MultitouchSupport `MTActuator` API loaded at
+//! runtime via `dlopen` for two-stage dictation rhythms, then transparently
+//! falls back to AppKit's `NSHapticFeedbackManager` when that framework, a
+//! device handle, or an actuation call is unavailable. Both paths honour the
+//! macOS trackpad haptics preference. Other targets compile the safe no-op
+//! stub.
 
 use serde::{Deserialize, Serialize};
 
@@ -23,6 +24,8 @@ pub(crate) enum HapticPattern {
     LevelChange,
     Generic,
     Alignment,
+    DictationStart,
+    DictationInterrupt,
 }
 
 impl HapticPattern {
@@ -33,6 +36,8 @@ impl HapticPattern {
             HapticPattern::LevelChange => 0,
             HapticPattern::Generic => 1,
             HapticPattern::Alignment => 2,
+            HapticPattern::DictationStart => 3,
+            HapticPattern::DictationInterrupt => 4,
         }
     }
 }

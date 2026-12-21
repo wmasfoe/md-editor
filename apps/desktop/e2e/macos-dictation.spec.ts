@@ -1404,7 +1404,7 @@ test.describe("dictation interruption and race safety", () => {
 });
 
 test.describe("trackpad haptic feedback", () => {
-  test("defaults on, buzzes levelChange on listening and generic on cancel without buzzing on completion", async ({
+  test("defaults on, buzzes dictationStart at the hold threshold and dictationInterrupt on cancel without buzzing on completion", async ({
     page,
   }) => {
     await openDictation(page, { markdown: "hello world\n", filename: "haptic-default.md" });
@@ -1435,13 +1435,15 @@ test.describe("trackpad haptic feedback", () => {
       .toBeGreaterThan(0);
     await page.evaluate(() => window.__MD_EDITOR_E2E__!.dictation.reset());
 
-    // Normal dictation: exactly one levelChange when listening starts, nothing on
-    // level/partial/normal completion (the finger has already left the trackpad).
+    // Normal dictation: one dictationStart already fired right at the 450ms hold
+    // threshold (before start/listening arrives), nothing extra on listening,
+    // level/partial or normal completion (the finger has already left).
     await setSelection(page, 5);
     const point = await caretPoint(page);
     await page.mouse.move(point.x, point.y);
     await page.mouse.down();
     await expect.poll(async () => (await getCalls(page)).start.length, { timeout: 4_000 }).toBe(1);
+    await expect.poll(async () => (await getCalls(page)).haptic).toEqual(["dictationStart"]);
     const sessionId = (await page.evaluate(() =>
       window.__MD_EDITOR_E2E__!.dictation.getLastSessionId(),
     ))!;
@@ -1449,13 +1451,13 @@ test.describe("trackpad haptic feedback", () => {
     await emit(page, sessionId, { type: "listening" });
     await emit(page, sessionId, { type: "level", level: 0.4 });
     await emit(page, sessionId, { type: "partial", text: "朋友" });
-    await expect.poll(async () => (await getCalls(page)).haptic).toEqual(["levelChange"]);
+    await expect.poll(async () => (await getCalls(page)).haptic).toEqual(["dictationStart"]);
     await page.mouse.up();
     await emit(page, sessionId, { type: "final", text: "你好" });
     await expect.poll(() => readMarkdown(page)).toContain("你好");
-    expect((await getCalls(page)).haptic).toEqual(["levelChange"]);
+    expect((await getCalls(page)).haptic).toEqual(["dictationStart"]);
 
-    // Explicit cancel of an active session buzzes generic once.
+    // Explicit cancel of an active session buzzes dictationInterrupt once.
     await page.evaluate(() => window.__MD_EDITOR_E2E__!.dictation.reset());
     await setSelection(page, 5);
     const cancelPoint = await caretPoint(page);
@@ -1467,15 +1469,37 @@ test.describe("trackpad haptic feedback", () => {
     ))!;
     await emit(page, cancelSession, { type: "listening" });
     await emit(page, cancelSession, { type: "partial", text: "取消" });
-    await expect.poll(async () => (await getCalls(page)).haptic).toEqual(["levelChange"]);
+    await expect.poll(async () => (await getCalls(page)).haptic).toEqual(["dictationStart"]);
     await page.keyboard.press("Escape");
     await expect
       .poll(async () => (await getCalls(page)).haptic)
-      .toEqual(["levelChange", "generic"]);
+      .toEqual(["dictationStart", "dictationInterrupt"]);
     await page.mouse.up();
   });
 
-  test("buzzes generic once on a permission error", async ({ page }) => {
+  test("previews dictationStart once when toggling the haptic switch off then on in settings", async ({
+    page,
+  }) => {
+    await openDictation(page, { markdown: "hello world\n", filename: "haptic-preview.md" });
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.dictation.reset());
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.dispatchCommand("settings.open"));
+    const section = page.locator('[data-testid="dictation-settings-section"]');
+    await expect(section).toBeVisible({ timeout: 10_000 });
+    const hapticToggle = page.locator('[data-testid="dictation-haptic-toggle"]');
+    await expect(hapticToggle).toBeChecked();
+
+    // 开 → 关：不播放预览。
+    await hapticToggle.click();
+    await expect(hapticToggle).not.toBeChecked();
+    expect((await getCalls(page)).haptic).toEqual([]);
+
+    // 关 → 开：即时播放一次 dictationStart 手感预览。
+    await hapticToggle.click();
+    await expect(hapticToggle).toBeChecked();
+    await expect.poll(async () => (await getCalls(page)).haptic).toEqual(["dictationStart"]);
+  });
+
+  test("buzzes dictationStart then dictationInterrupt on a permission error", async ({ page }) => {
     await openDictation(page, { markdown: "hello world\n", filename: "haptic-error.md" });
     await enableDictationViaSettings(page);
     await page.evaluate(() => {
@@ -1488,7 +1512,9 @@ test.describe("trackpad haptic feedback", () => {
     await page.mouse.down();
     const preview = page.locator('[data-testid="dictation-preview"]');
     await expect(preview).toHaveAttribute("data-phase", "error", { timeout: 4_000 });
-    await expect.poll(async () => (await getCalls(page)).haptic).toEqual(["generic"]);
+    await expect
+      .poll(async () => (await getCalls(page)).haptic)
+      .toEqual(["dictationStart", "dictationInterrupt"]);
     await page.mouse.up();
     expect(await readMarkdown(page)).toBe("hello world\n");
   });
@@ -1504,6 +1530,7 @@ test.describe("trackpad haptic feedback", () => {
     await expect(hapticToggle).toBeChecked();
     await hapticToggle.click();
     await expect(hapticToggle).not.toBeChecked();
+    expect((await getCalls(page)).haptic).toEqual([]);
     await page.getByRole("button", { name: "保存", exact: true }).click();
     await expect(section).toHaveCount(0, { timeout: 10_000 });
     await expect

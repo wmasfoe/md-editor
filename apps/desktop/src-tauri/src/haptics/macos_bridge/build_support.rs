@@ -3,8 +3,10 @@
 //! Mirrors the dictation bridge pattern: build scripts compile for the *host*,
 //! so target selection reads `CARGO_CFG_TARGET_OS` through the shared helper
 //! instead of `cfg!(target_os = "macos")`. Only macOS targets compile the
-//! Objective-C source and get the explicit AppKit link directive; every other
-//! target receives `None` and uses the Rust stub.
+//! Objective-C source and get the explicit public framework link directives;
+//! every other target receives `None` and uses the Rust stub. Private
+//! MultitouchSupport symbols are resolved only at runtime through `dlopen` in
+//! the Objective-C bridge and are never linked here.
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -41,6 +43,7 @@ pub(crate) fn macos_haptics_build_plan(
         link_directives: &[
             "cargo:rustc-link-lib=framework=AppKit",
             "cargo:rustc-link-lib=framework=Foundation",
+            "cargo:rustc-link-lib=framework=IOKit",
         ],
     })
 }

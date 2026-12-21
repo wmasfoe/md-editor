@@ -16,9 +16,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppDictationSettings } from "../../src/app/settings/app-settings";
 
 const prepare = vi.hoisted(() => vi.fn());
+const haptic = vi.hoisted(() => vi.fn());
 const openSystemSettings = vi.hoisted(() => vi.fn());
 const loadBridge = vi.hoisted(() =>
-  vi.fn(async () => ({ prepare, start: vi.fn(), stop: vi.fn(), openSystemSettings })),
+  vi.fn(async () => ({ prepare, start: vi.fn(), stop: vi.fn(), haptic, openSystemSettings })),
 );
 
 vi.mock("../../src/dictation/platform", () => ({
@@ -58,6 +59,7 @@ async function settle() {
 beforeEach(() => {
   prepare.mockReset();
   prepare.mockImplementation(async () => "ready");
+  haptic.mockReset();
   openSystemSettings.mockReset();
   loadBridge.mockClear();
   container = document.createElement("div");
@@ -457,6 +459,38 @@ describe("haptic feedback preference", () => {
       hapticFeedback: true,
     });
     expect(prepare).not.toHaveBeenCalled();
+  });
+
+  it("previews dictationStart exactly once when toggled from off to on, never on off or initialization", async () => {
+    const changes: AppDictationSettings[] = [];
+    const onChange = (next: AppDictationSettings) => {
+      changes.push(next);
+      render(next, onChange);
+    };
+    render({ enabled: true, locale: "en-US", hapticFeedback: false }, onChange);
+    await settle();
+    // 初始化/挂载加载桥不触发预览。
+    expect(haptic).not.toHaveBeenCalled();
+    const hapticToggle = () => query('[data-testid="dictation-haptic-toggle"]') as HTMLInputElement;
+
+    // 关 → 开：触发一次 dictationStart 预览。
+    act(() => hapticToggle().click());
+    expect(changes.at(-1)).toEqual({
+      enabled: true,
+      locale: "en-US",
+      hapticFeedback: true,
+    });
+    expect(haptic).toHaveBeenCalledTimes(1);
+    expect(haptic).toHaveBeenCalledWith("dictationStart");
+
+    // 开 → 关：不触发预览。
+    act(() => hapticToggle().click());
+    expect(changes.at(-1)).toEqual({
+      enabled: true,
+      locale: "en-US",
+      hapticFeedback: false,
+    });
+    expect(haptic).toHaveBeenCalledTimes(1);
   });
 });
 

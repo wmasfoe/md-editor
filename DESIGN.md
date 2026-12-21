@@ -378,9 +378,10 @@ Callout / Directive / 状态提示色必须通过语义变量注入，随纸墨�
 ### 8.4 语音输入触感反馈与落笔淡高亮
 
 - **触控板振动反馈（设置 → 编辑器 → 语音输入）**：
-  - 设置项「触控板振动反馈」默认开启，持久化为 `dictation.hapticFeedback`（旧配置升级后默认开启，非法值回落默认开启）。关闭后听写全程不触发任何触感。
-  - 桌面端通过通用触感原语 `trigger_haptic_feedback(pattern)` 调用：macOS 走原生 AppKit `NSHapticFeedbackManager`（`NSHapticFeedbackPerformanceTimeNow`，非主线程自动切主队列），由系统在无 Force Touch 触控板、外接鼠标或系统关闭触感时静默忽略，不申请额外权限、不报错；非 macOS 为安全 no-op。
-  - **触发节点（克制原则）**：进入收音仅在该会话首次收到 native `listening` 事件时触发一次 `levelChange`；55 秒自动封顶、进行中的会话被显式取消（`Esc` / 失焦 / 隐藏 / 弹窗 / 文档或选区变化等，`<300ms` 且无转写的极短静默松手除外）、权限/启动/识别/最终超时错误各触发一次 `generic`，同一次失败不得连震两次。正常松手写入完成、`level` 电平刷新、`partial` 增量更新、关闭开关时一律不震动。
+  - 设置项「触控板振动反馈」默认开启，持久化为 `dictation.hapticFeedback`（旧配置升级后默认开启，非法值回落默认开启）。关闭后听写全程不触发任何触感；在设置页把开关从关切到开时即时播放一次 `dictationStart` 手感预览，初始化 / 关闭 / 保存均不触发。
+  - 桌面端通过通用触感原语 `trigger_haptic_feedback(pattern)` 调用：macOS 优先通过运行时 `dlopen` 动态加载 `MultitouchSupport.framework`（绝不静态链接私有框架），经 `MTActuator` 播放结构化节律；`dictationStart` 为 `0ms actuationID=3 → 42ms actuationID=6`（由轻到强、清脆磁吸落锁），`dictationInterrupt` 为 `0ms actuationID=4 → 68ms actuationID=3`（由明到轻的收束双顿），通用 `levelChange` / `alignment` / `generic` 为单步 `0ms`（`actuationID` 分别 `6` / `4` / `3`）。每次序列在专用串行队列打开可用 actuator，完成后统一 `MTActuatorClose + CFRelease`，不长期持有句柄、不泄漏 IOKit 资源；`dlopen` / 符号缺失、无可用设备或 `MTActuatorOpen` / `MTActuatorActuate` 失败时，自动按同一 `delay_ms` 回落到公开 `NSHapticFeedbackManager`（`NSHapticFeedbackPerformanceTimeNow`），永不报错、永不崩溃。
+  - 执行前读取 macOS「触控板触感反馈」系统偏好（`com.apple.AppleMultitouchTrackpad` 及蓝牙键的 `ActuateDetents`）：键缺省按 macOS 默认开启处理，显式为 `0` 时静默跳过、不绕过系统开关。非 macOS 为安全 no-op。
+  - **触发节点与零延迟（克制原则）**：权限已就绪（`ready`）时，在正文长按满 450ms 进入 `#startSession` 的瞬间即刻触发一次 `dictationStart`，不等待原生音频引擎拉起；权限 `unknown` / `checking`（初始探测未完成）时延后到该会话首次 native `listening` 事件再触发，同一会话不重复震动。55 秒自动封顶、非静默取消（`Esc` / 失焦 / 隐藏 / 弹窗 / 文档或选区变化等）、权限/启动/识别/最终超时错误统一触发一次 `dictationInterrupt`，同一次失败不得连震两次；`<300ms` 且无转写的极短静默松手只保留阈值处的起振、不补打断震感。`noSpeech`、正常松手写入完成、`level` 电平刷新、`partial` 增量更新、关闭开关时一律不触发打断/错误震感。
 - **正文落笔淡高亮**：
   - 听写写入（`applySelectionReplacement` 传入 `highlightInserted: true` 且替换文本非空）瞬间，在插入区间挂上视图层标记 `.cm-dictation-inserted[data-dictation-inserted="true"]`；装饰走 `StateField<DecorationSet>` + `StateEffect`，绝不写入文档或 Undo 历史，`⌘Z` 仍一步完整撤销刚写入的文本。
   - 视觉只允许修改 `background-color`（`var(--theme-primary-soft)`）与 `border-radius: 3px`，**严禁修改 `padding`、`border`、`font` 或 `line-height`**，保证零布局抖动、零换行重排。

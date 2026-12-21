@@ -14,7 +14,7 @@ export interface DictationSession {
   readonly startedAt: number;
   startResolved: boolean;
   stopSent: boolean;
-  /** 本次会话是否已为进入收音触发过 levelChange 震感。 */
+  /** 本次会话是否已为进入收音触发过 dictationStart 震感。 */
   didBuzzStart: boolean;
   partial: string;
   hadSpeechLevel: boolean;

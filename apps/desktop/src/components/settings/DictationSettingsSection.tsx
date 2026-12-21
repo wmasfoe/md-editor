@@ -257,12 +257,25 @@ export function DictationSettingsSection({ settings, onChange }: DictationSettin
     [disable, enable],
   );
 
-  /** 触感开关只改草稿，不走授权重新探测：保存/取消与跨窗口同步由外层统一处理。 */
+  /**
+   * 触感开关只改草稿，不走授权重新探测：保存/取消与跨窗口同步由外层统一处理。
+   * 仅当用户主动从关切到开时播放一次 dictationStart 作为即时手感预览。
+   */
   const handleHapticToggle = useCallback(
     (checked: boolean) => {
+      const wasEnabled = draftRef.current.hapticFeedback;
       emit({ ...draftRef.current, hapticFeedback: checked });
+      if (!checked || wasEnabled) return;
+      try {
+        const result = bridge?.haptic?.("dictationStart");
+        if (result !== undefined && typeof result.catch === "function") {
+          void result.catch(() => {});
+        }
+      } catch {
+        // Best-effort preview: never break the settings page.
+      }
     },
-    [emit],
+    [bridge, emit],
   );
 
   const handleLocaleChange = useCallback(

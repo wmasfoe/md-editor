@@ -26,7 +26,8 @@ export type DictationEvent =
   | { readonly type: "error"; readonly code: string };
 
 /** Trackpad haptic patterns forwarded to the desktop `trigger_haptic_feedback` command. */
-export type DictationHapticPattern = "levelChange" | "generic";
+export type DictationHapticPattern =
+  "dictationStart" | "dictationInterrupt" | "levelChange" | "generic";
 
 /** Whitelisted macOS System Settings panes the dictation UI may open. */
 export type DictationSystemSettingsTarget = "dictation" | "microphone" | "speechRecognition";
