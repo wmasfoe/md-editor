@@ -60,6 +60,11 @@ export function buildLinkMediaLayoutDecorations(
     return [buildImageDecoration(record, state, active, selected)];
   }
   if (record.kind === "thematic-break" && record.renderPolicy === "thematic-break-widget") {
+    // 光标仍停留在分割线源行时保持普通源码，允许继续敲 `----` / Enter / Backspace；
+    // 光标离开该行（或整条分割线处于原子选中态）后立即恢复 `<hr>` widget。
+    if (isThematicBreakSourceShown(record, state, selected)) {
+      return [];
+    }
     // 整行块级替换统一契约（不对称 Inclusivity）：起点覆盖避免上方幽灵空行，
     // 终点不覆盖避免吞并紧随换行。契约与机理见 block-replacement.ts。
     return buildWholeLineBlockReplacement({
@@ -79,6 +84,8 @@ export function buildLinkMediaLayoutDecorations(
 export function buildLinkMediaAtomicRanges(
   record: MarkdownRangeRecord,
   active: boolean,
+  selected: boolean,
+  state: EditorState,
 ): readonly Range<Decoration>[] {
   if (record.parserCoverage !== "complete") {
     return [];
@@ -90,9 +97,29 @@ export function buildLinkMediaAtomicRanges(
     return [atomicRange(record.id, "image-atomic", record.fullRange)];
   }
   if (record.kind === "thematic-break" && record.renderPolicy === "thematic-break-widget") {
-    return [atomicRange(record.id, "thematic-break-atomic", record.fullRange)];
+    return isThematicBreakSourceShown(record, state, selected)
+      ? []
+      : [atomicRange(record.id, "thematic-break-atomic", record.fullRange)];
   }
   return [];
+}
+
+/**
+ * 分割线源码展示门控：光标折叠停留在分割线所在行，且未整块原子选中时，
+ * 不投影 widget、不建 atomic range，让用户把它当作普通 Markdown 源码继续编辑。
+ */
+function isThematicBreakSourceShown(
+  record: MarkdownRangeRecord,
+  state: EditorState,
+  selected: boolean,
+): boolean {
+  if (selected) {
+    return false;
+  }
+  return state.selection.ranges.some(
+    (range) =>
+      range.empty && range.head >= record.lineRange.from && range.head <= record.lineRange.to,
+  );
 }
 
 function buildHiddenLinkFragments(

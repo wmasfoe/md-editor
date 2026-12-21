@@ -36,6 +36,7 @@ import { buildLayoutDecorations, updateChangedLayoutDecorations } from "./decora
 import {
   buildAtomicRanges,
   collectCalloutBoundaryDeltaIds,
+  collectThematicBreakWindowDeltaIds,
   buildProtectedRanges,
   freezeRanges,
   mapCompositionGuardRanges,
@@ -247,6 +248,7 @@ export const wysiwygProjectionField = StateField.define<WysiwygProjectionState>(
       ...new Set([
         ...symmetricDifference(previous.activeSyntaxIds, activeSyntaxIds),
         ...collectCalloutBoundaryDeltaIds(index, transaction),
+        ...collectThematicBreakWindowDeltaIds(index, transaction),
       ]),
     ];
     if (changedIds.length === 0) {

@@ -29,6 +29,7 @@ import {
   selectAtomForward,
 } from "../blocks/atom-selection.ts";
 import { wysiwygProjectionField } from "../state/projection-field.ts";
+import { deleteProjectedBlockMarkerBackward } from "./block-marker-backspace.ts";
 import { toggleSelectedTasks as toggleSelectedTasksBase } from "./task-toggle.ts";
 import { enterSelectedTableCell } from "../widgets/table/index.ts";
 import {
@@ -247,6 +248,13 @@ const deleteListMarkupBackward: StateCommand = (target) => {
     if (removals.some((range) => range !== null)) {
       return false;
     }
+  }
+  const markerResult = deleteProjectedBlockMarkerBackward(
+    target,
+    deleteMarkdownMarkupBackwardAuthorized,
+  );
+  if (markerResult !== "pass") {
+    return markerResult === "handled";
   }
   return deleteMarkdownMarkupBackwardAuthorized(target);
 };

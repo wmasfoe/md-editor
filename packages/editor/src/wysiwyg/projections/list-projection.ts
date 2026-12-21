@@ -43,11 +43,27 @@ export function buildBlockLayoutDecorations(
         : record.fullRange.to;
     const endLine = doc.lineAt(safeTo);
 
-    // 1. 为 Alert 内部各行挂载 Line Decoration（设置强调边框、浅色背景与圆角）
+    // 1. 为 Alert 内部可投影的行挂载 Line Decoration（设置强调边框、浅色背景与圆角）。
+    // 首行始终保留警示框标题投影；后续行按普通引用 marker 的尾部空白门控处理，
+    // 没有显式 marker 的懒续行仍属于警示框正文。
+    const projectedLineNumbers: number[] = [];
     for (let lineNo = startLine.number; lineNo <= endLine.number; lineNo++) {
+      const lineMarkers = record.markerRanges.filter(
+        (marker) => doc.lineAt(marker.from).number === lineNo,
+      );
+      const projectable =
+        lineNo === startLine.number ||
+        lineMarkers.length === 0 ||
+        lineMarkers.some((marker) => isProjectedBlockMarker(record, marker, state));
+      if (projectable) {
+        projectedLineNumbers.push(lineNo);
+      }
+    }
+    const lastProjectedLineNumber = projectedLineNumbers.at(-1);
+    for (const lineNo of projectedLineNumbers) {
       const curLine = doc.line(lineNo);
       const isFirst = lineNo === startLine.number;
-      const isLast = lineNo === endLine.number;
+      const isLast = lineNo === lastProjectedLineNumber;
       const isEmptyQuoteLine = /^\s*>\s*$/.test(curLine.text);
 
       const classNames = [
@@ -89,8 +105,8 @@ export function buildBlockLayoutDecorations(
             wysiwygRole: "alert-header-widget",
           }).range(markerLine.from, markerLine.to),
         );
-      } else {
-        // 后续行：标准隐藏 `>` 标记（所见即所得模式下不可见）
+      } else if (isProjectedBlockMarker(record, marker, state)) {
+        // 后续行：仅当 `>` 后有空格/Tab（或属于多行引用的空分隔行）时隐藏标记。
         const replacement = markerReplacementRange(state, record.kind, marker);
         decorations.push(
           Decoration.replace({
@@ -107,6 +123,9 @@ export function buildBlockLayoutDecorations(
 
   // 普通 Blockquote 或 List / Task
   for (const marker of record.markerRanges) {
+    if (!isProjectedBlockMarker(record, marker, state)) {
+      continue;
+    }
     const replacement = markerReplacementRange(state, record.kind, marker);
     if (record.kind === "quote") {
       // 引用块在所见即所得模式下完全隐藏 `>` 标记（由行级左边框与背景提供视觉层次）
@@ -182,14 +201,19 @@ export function getBlockProtectedRanges(
     const ranges: SourceRange[] = headerActive ? [] : [{ from: startLine.from, to: startLine.to }];
 
     for (const marker of record.markerRanges) {
-      if (doc.lineAt(marker.from).number !== startLine.number) {
+      if (
+        doc.lineAt(marker.from).number !== startLine.number &&
+        isProjectedBlockMarker(record, marker, state)
+      ) {
         ranges.push(markerReplacementRange(state, record.kind, marker));
       }
     }
     return ranges;
   }
 
-  return record.markerRanges.map((marker) => markerReplacementRange(state, record.kind, marker));
+  return record.markerRanges
+    .filter((marker) => isProjectedBlockMarker(record, marker, state))
+    .map((marker) => markerReplacementRange(state, record.kind, marker));
 }
 
 export class BlockMarkerWidget extends WidgetType {
@@ -308,6 +332,65 @@ export function markerReplacementRange(
 
 function isBlockRecord(record: MarkdownRangeRecord): record is BlockRecord {
   return ["quote", "list-item-unordered", "list-item-ordered", "task"].includes(record.kind);
+}
+
+/**
+ * 块级 marker 是否允许投影。
+ *
+ * CommonMark 会把行尾裸 `-` / `+` / `*` / `1.` / `1)` / `>` 也解析成空列表项/空引用，
+ * 但只有 marker 后紧跟空格/Tab 时才是用户意图中的容器标记。块级投影、原子范围、
+ * 受保护范围必须共用这一判定，避免视觉/交互三者漂移。
+ *
+ * 多行引用中 `>` 后只剩空白的纯空分隔行是唯一例外：它没有尾随空格，但为了不把
+ * `> 第一段\n>\n> 第二段` 的空行暴露成源码，仍正常隐藏并挂引用行装饰。
+ */
+function isProjectedBlockMarker(
+  record: MarkdownRangeRecord,
+  marker: SourceRange,
+  state: EditorState,
+): boolean {
+  // 任务列表保持既有逻辑：外层列表项已通过空白门控，checkbox 自身始终投影。
+  if (record.kind === "task") {
+    return true;
+  }
+  if (record.kind !== "quote") {
+    return markerFollowedBySpace(state, marker);
+  }
+  if (markerFollowedBySpace(state, marker)) {
+    return true;
+  }
+  return isQuoteEmptySeparatorMarker(record, marker, state);
+}
+
+function markerFollowedBySpace(state: EditorState, marker: SourceRange): boolean {
+  const lineEnd = state.doc.lineAt(marker.to).to;
+  return marker.to < lineEnd && /[\t ]/u.test(state.sliceDoc(marker.to, marker.to + 1));
+}
+
+function isQuoteEmptySeparatorMarker(
+  record: MarkdownRangeRecord,
+  marker: SourceRange,
+  state: EditorState,
+): boolean {
+  if (record.kind !== "quote") {
+    return false;
+  }
+  const doc = state.doc;
+  const startLine = doc.lineAt(record.fullRange.from);
+  const safeTo =
+    record.fullRange.to > record.fullRange.from &&
+    doc.sliceString(record.fullRange.to - 1, record.fullRange.to) === "\n"
+      ? record.fullRange.to - 1
+      : record.fullRange.to;
+  const endLine = doc.lineAt(safeTo);
+  if (startLine.number >= endLine.number) {
+    return false;
+  }
+  if (!record.markerRanges.some((candidate) => markerFollowedBySpace(state, candidate))) {
+    return false;
+  }
+  const remainder = state.sliceDoc(marker.to, doc.lineAt(marker.to).to);
+  return /^[\t ]*$/u.test(remainder);
 }
 
 function isCheckedTaskMarker(marker: string): boolean {

@@ -166,6 +166,7 @@ export const WYSIWYG_DOMAIN_MEMBERS = {
     "code-block-line-numbers.ts",
     "code-block-selection.ts",
     "markdown-commands.ts",
+    "block-marker-backspace.ts",
     "markdown-formatting.ts",
     "paragraph-indent.ts",
     "task-toggle.ts",
