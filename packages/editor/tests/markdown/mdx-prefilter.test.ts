@@ -1,10 +1,19 @@
 import { preloadOptionalModules } from "../../src/module-loader.ts";
+import { history, undo } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
-import { EditorSelection, EditorState } from "@codemirror/state";
+import { EditorSelection, EditorState, type TransactionSpec } from "@codemirror/state";
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import { provideWysiwygDiagnostics, WysiwygDiagnostics } from "../../src/diagnostics.ts";
 import { M1_MARKDOWN_EXTENSIONS } from "../../src/markdown/extensions.ts";
-import { collectMdxCandidateRanges } from "../../src/markdown/extractors/mdx.ts";
-import { markdownRangeIndexField, mdxModeFacet } from "../../src/markdown/range-index.ts";
+import {
+  collectMdxCandidateRanges,
+  collectMdxScanState,
+} from "../../src/markdown/extractors/mdx.ts";
+import {
+  markdownRangeIndexField,
+  mdxAutoModeFacet,
+  mdxModeFacet,
+} from "../../src/markdown/range-index.ts";
 import * as mdxParse from "../../src/markdown/mdx-parse.ts";
 
 function createMdxState(doc: string): EditorState {
@@ -17,6 +26,39 @@ function createMdxState(doc: string): EditorState {
       markdownRangeIndexField,
     ],
   });
+}
+
+function createAutoMdxState(doc: string, diagnostics = new WysiwygDiagnostics()): EditorState {
+  return EditorState.create({
+    doc,
+    selection: EditorSelection.cursor(doc.length),
+    extensions: [
+      markdown({ extensions: M1_MARKDOWN_EXTENSIONS }),
+      mdxAutoModeFacet.of(true),
+      provideWysiwygDiagnostics(diagnostics),
+      markdownRangeIndexField,
+    ],
+  });
+}
+
+function candidateStarts(state: EditorState): readonly number[] {
+  return (state.field(markdownRangeIndexField).mdxCandidateRanges ?? []).map(
+    (candidate) => candidate.from,
+  );
+}
+
+function freshCandidateStarts(doc: string): readonly number[] {
+  return collectMdxCandidateRanges(doc).map((candidate) => candidate.from);
+}
+
+function applyEdit(state: EditorState, spec: TransactionSpec): EditorState {
+  return state.update(spec).state;
+}
+
+function tagSignature(
+  tags: readonly { from: number; to: number; kind: string }[] | null,
+): string[] {
+  return (tags ?? []).map((tag) => `${tag.kind}:${tag.from}:${tag.to}`).toSorted();
 }
 
 function mdxRecordNames(state: EditorState): readonly string[] {
@@ -206,4 +248,430 @@ describe("MDX candidate prefilter: legal br tags do not trigger full MDX parse",
     // MDX：同一份正文必须解析出组件记录。
     expect(mdxRecordNames(create(true))).toEqual(["mdx-jsx:Callout"]);
   });
+});
+
+describe("MDX candidate incremental scan: line/tag context and fresh-parse parity", () => {
+  function expectFreshParity(state: EditorState, label: string): void {
+    const doc = state.doc.toString();
+    expect(candidateStarts(state), `${label}: candidates must match fresh scan`).toEqual(
+      freshCandidateStarts(doc),
+    );
+    const fresh = createMdxState(doc);
+    expect(mdxRecordNames(state), `${label}: mdx records must match fresh parse`).toEqual(
+      mdxRecordNames(fresh),
+    );
+    expect(
+      tagSignature(state.field(markdownRangeIndexField).mdxTagRanges),
+      `${label}: tag cache must match fresh scan`,
+    ).toEqual(tagSignature(collectMdxScanState(doc).tags));
+  }
+
+  it("detects local edits inside legal <Br> tags becoming components and back", () => {
+    const localCases: readonly (readonly [
+      string,
+      { from: number; to: number; insert: string },
+      readonly string[],
+    ])[] = [
+      ["甲<Br/>乙", { from: 3, to: 4, insert: "ox" }, ["mdx-jsx:Box"]],
+      ["甲<BR />乙", { from: 3, to: 4, insert: "ox" }, ["mdx-jsx:Box"]],
+      ['甲<Br title="a>b"/>乙', { from: 4, to: 4, insert: "/" }, []],
+      ["甲<Br>乙", { from: 3, to: 4, insert: "ox/>" }, ["mdx-jsx:Box"]],
+    ];
+    for (const [doc, edit, expectedRecords] of localCases) {
+      let state = createMdxState(doc);
+      expect(candidateStarts(state)).toEqual([]);
+      state = applyEdit(state, { changes: edit, selection: EditorSelection.cursor(edit.from) });
+      expectFreshParity(state, `${doc} after local edit`);
+      expect(mdxRecordNames(state)).toEqual(expectedRecords);
+      // 撤销式反向变更：候选和记录必须恢复为空，且与 fresh 一致。
+      const reverse = applyEdit(state, {
+        changes: {
+          from: edit.from,
+          to: edit.from + edit.insert.length,
+          insert: doc.slice(edit.from, edit.to),
+        },
+        selection: EditorSelection.cursor(edit.from),
+      });
+      expectFreshParity(reverse, `${doc} after inverse edit`);
+      expect(candidateStarts(reverse)).toEqual([]);
+      expect(mdxRecordNames(reverse)).toEqual([]);
+    }
+  });
+
+  it("rescans multiline legal br context when editing attributes on a later line", () => {
+    const doc = '甲<Br\n title="a>b">乙';
+    let state = createMdxState(doc);
+    expect(candidateStarts(state)).toEqual([]);
+    const lineTwo = doc.indexOf("title");
+    // 把合法属性名破坏为非法（/ 不在属性名允许字符集内），候选必须从第一行的 < 重新出现。
+    state = applyEdit(state, {
+      changes: { from: lineTwo, to: lineTwo, insert: "/" },
+      selection: EditorSelection.cursor(lineTwo + 1),
+    });
+    expectFreshParity(state, "multiline br attribute break");
+    expect(candidateStarts(state)).toEqual([doc.indexOf("<")]);
+    // 删除恢复合法 br。
+    state = applyEdit(state, {
+      changes: { from: lineTwo, to: lineTwo + 1, insert: "" },
+      selection: EditorSelection.cursor(lineTwo),
+    });
+    expectFreshParity(state, "multiline br attribute restore");
+    expect(candidateStarts(state)).toEqual([]);
+  });
+
+  it("handles line merges, deletions and undo restoring labels correctly", () => {
+    // 把 `<\nBox/>` 合并为 `<Box/>`：旧行内没有大写标签，合并后新候选必须出现。
+    const mergeDoc = "甲<\nBox/>乙";
+    let merged = createMdxState(mergeDoc);
+    expect(candidateStarts(merged)).toEqual([]);
+    const newline = mergeDoc.indexOf("\n");
+    merged = applyEdit(merged, {
+      changes: { from: newline, to: newline + 1, insert: "" },
+      selection: EditorSelection.cursor(newline),
+    });
+    expectFreshParity(merged, "merged lines");
+    expect(candidateStarts(merged)).toEqual([1]);
+
+    // 删除组件后候选/记录清空；撤销后完整恢复。
+    const component = "<Callout>body</Callout>";
+    const doc = `前文\n\n${component}\n\n后文`;
+    let state = EditorState.create({
+      doc,
+      selection: EditorSelection.cursor(doc.length),
+      extensions: [
+        markdown({ extensions: M1_MARKDOWN_EXTENSIONS }),
+        mdxModeFacet.of(true),
+        history(),
+        markdownRangeIndexField,
+      ],
+    });
+    expectFreshParity(state, "initial component");
+    const from = doc.indexOf(component);
+    state = applyEdit(state, {
+      changes: { from, to: from + component.length, insert: "" },
+      selection: EditorSelection.cursor(from),
+    });
+    expectFreshParity(state, "deleted component");
+    expect(mdxRecordNames(state)).toEqual([]);
+    let undone: EditorState | null = null;
+    undo({
+      state,
+      dispatch: (transaction) => {
+        undone = transaction.state;
+      },
+    });
+    if (!undone) throw new Error("Expected undo transaction.");
+    expectFreshParity(undone, "undo restored component");
+    expect(mdxRecordNames(undone)).toEqual(["mdx-jsx:Callout"]);
+  });
+
+  it("matches fresh candidate scan and records across random local edits", () => {
+    const base = [
+      "开头<Br/>甲",
+      "",
+      '<Br title="a>b"/>中间',
+      "",
+      "甲<Br",
+      "/>乙",
+      "",
+      '<Callout attr="<Inline/>">body</Callout>',
+      "",
+      "```",
+      "<Code/>",
+      "```",
+      "",
+      "`<InlineCode/>`",
+      "",
+      "<div>raw</div>",
+    ].join("\n");
+    let state = createMdxState(base);
+    expectFreshParity(state, "base fuzz");
+    let seed = 0x12345678;
+    const next = () => {
+      seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+      return seed;
+    };
+    const alphabet = [
+      "<",
+      ">",
+      "/",
+      "=",
+      "\n",
+      '"',
+      " ",
+      "B",
+      "r",
+      "x",
+      "C",
+      "a",
+      "`",
+      "{",
+      "}",
+      "",
+    ];
+    for (let step = 0; step < 60; step += 1) {
+      const docLength = state.doc.length;
+      const from = next() % Math.max(1, docLength + 1);
+      const deleteLength = next() % 4 === 0 ? Math.min(next() % 4, docLength - from) : 0;
+      const insert = [alphabet[next() % alphabet.length], alphabet[next() % alphabet.length]].join(
+        "",
+      );
+      state = state.update({
+        changes: { from, to: from + deleteLength, insert },
+        selection: EditorSelection.cursor(
+          Math.min(from + insert.length, docLength + insert.length),
+        ),
+      }).state;
+      expectFreshParity(state, `fuzz step ${step}`);
+    }
+    expect(candidateStarts(state)).toEqual(freshCandidateStarts(state.doc.toString()));
+  });
+
+  it("keeps fresh-scan parity across a deterministic edit sequence including multi-change edits", () => {
+    let state = createMdxState(
+      '甲<Br/>乙\n\n<Br\n title="a>b">丙\n\n<Callout>正文</Callout>\n\n```\n<Inside/>\n```',
+    );
+    const first = state.doc.toString().indexOf("<Br/>");
+    state = applyEdit(state, {
+      changes: [
+        { from: first + 1, to: first + 2, insert: "ox" },
+        { from: state.doc.toString().lastIndexOf("<Callout>") + 1, insert: "X" },
+      ],
+      selection: EditorSelection.cursor(first + 4),
+    });
+    expectFreshParity(state, "multi-change transaction");
+
+    state = applyEdit(state, {
+      changes: { from: 0, insert: "# 标题\n\n" },
+      selection: EditorSelection.cursor(0),
+    });
+    expectFreshParity(state, "prefix insertion shifts offsets");
+
+    const br = state.doc.toString().indexOf("<Br");
+    state = applyEdit(state, {
+      changes: { from: br + 3, to: br + 10, insert: "/>" },
+      selection: EditorSelection.cursor(br + 4),
+    });
+    expectFreshParity(state, "multiline br replaced by self-closing");
+
+    // 删除一处组件子串，确保候选集合和记录一致地移除。
+    const callout = state.doc.toString().indexOf("<XCallout");
+    state = applyEdit(state, {
+      changes: { from: callout, to: callout + 9, insert: "" },
+      selection: EditorSelection.cursor(callout),
+    });
+    expectFreshParity(state, "component name deleted");
+    expect(candidateStarts(state)).toEqual(freshCandidateStarts(state.doc.toString()));
+  });
+});
+
+describe("MDX auto mode and selective full MDX work", () => {
+  it("tracks candidates incrementally in auto mode with stable no-candidate path", () => {
+    const diagnostics = new WysiwygDiagnostics();
+    const doc = Array.from(
+      { length: 200 },
+      (_, index) => `第${index}段正文，含普通 <br/> 标签。`,
+    ).join("\n\n");
+    let state = createAutoMdxState(doc, diagnostics);
+    const initial = diagnostics.snapshot();
+    expect(initial.mdxCandidateFullScanCount).toBe(1);
+    expect(initial.mdxCandidateScannedChars).toBe(doc.length);
+    expect(state.field(markdownRangeIndexField).mdxModeActive).toBe(false);
+    expect(candidateStarts(state)).toEqual([]);
+
+    const middle = doc.indexOf("第100段");
+    state = state.update({
+      changes: { from: middle + 2, insert: "x" },
+      selection: EditorSelection.cursor(middle + 3),
+    }).state;
+    const after = diagnostics.snapshot();
+    expect(after.mdxCandidateScanCount).toBe(initial.mdxCandidateScanCount + 1);
+    expect(after.mdxCandidateFullScanCount).toBe(initial.mdxCandidateFullScanCount);
+    expect(after.mdxCandidateScannedChars - initial.mdxCandidateScannedChars).toBeLessThan(200);
+    expect(after.mdxCompleteParseCount).toBe(0);
+    expect(after.mdxExtractionCount).toBe(0);
+    expect(state.field(markdownRangeIndexField).mdxModeActive).toBe(false);
+    expect(candidateStarts(state)).toEqual([]);
+  });
+
+  it("flips auto mode on/off without per-key full MDX parsing on unrelated edits", () => {
+    const spy = vi.spyOn(mdxParse, "parseMdxJsxElements");
+    try {
+      const diagnostics = new WysiwygDiagnostics();
+      const doc = "前文\n\n后文";
+      let state = createAutoMdxState(doc, diagnostics);
+      expect(spy).not.toHaveBeenCalled();
+      expect(state.field(markdownRangeIndexField).mdxModeActive).toBe(false);
+
+      // 输入未闭合 `<C`：候选出现，自动模式翻转并做一次受控解析（失败闭合为无记录）。
+      const insertAt = doc.indexOf("前文") + 2;
+      state = state.update({
+        changes: { from: insertAt, insert: "<C" },
+        selection: EditorSelection.cursor(insertAt + 2),
+      }).state;
+      expect(state.field(markdownRangeIndexField).mdxModeActive).toBe(true);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(diagnostics.snapshot().mdxCompleteParseCount).toBe(1);
+      expect(mdxRecordNames(state)).toEqual([]);
+
+      // 继续编辑组件头：属于受影响事务，允许解析保持闭合。
+      state = state.update({
+        changes: { from: insertAt + 2, insert: "allout/>" },
+        selection: EditorSelection.cursor(insertAt + 10),
+      }).state;
+      expect(state.field(markdownRangeIndexField).mdxModeActive).toBe(true);
+      expect(mdxRecordNames(state)).toEqual(["mdx-jsx:Callout"]);
+      const afterComplete = spy.mock.calls.length;
+
+      // 在独立段落输入：不得再逐键全量 MDX 解析或补全树。
+      const tail = state.doc.length;
+      for (let index = 0; index < 5; index += 1) {
+        state = state.update({
+          changes: { from: tail + index, insert: "x" },
+          selection: EditorSelection.cursor(tail + index + 1),
+        }).state;
+      }
+      expect(spy.mock.calls.length).toBe(afterComplete);
+      expect(diagnostics.snapshot().fullIndexBuildCount).toBe(1);
+      expect(mdxRecordNames(state)).toEqual(["mdx-jsx:Callout"]);
+      expectFreshAutoParity(state);
+
+      // 删除最后一个候选：自动模式关闭，不调用 MDX 解析，记录清除。
+      const componentStart = state.doc.toString().indexOf("<Callout/>");
+      const beforeDelete = spy.mock.calls.length;
+      state = state.update({
+        changes: { from: componentStart, to: componentStart + "<Callout/>".length, insert: "" },
+        selection: EditorSelection.cursor(componentStart),
+      }).state;
+      expect(state.field(markdownRangeIndexField).mdxModeActive).toBe(false);
+      expect(spy.mock.calls.length).toBe(beforeDelete);
+      expect(mdxRecordNames(state)).toEqual([]);
+      expectFreshAutoParity(state);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("does not parse legal br or external paragraphs when an explicit .mdx component exists", () => {
+    const spy = vi.spyOn(mdxParse, "parseMdxJsxElements");
+    try {
+      const doc = "甲<br/>乙\n\n<Callout>正文</Callout>\n\n后文";
+      const diagnostics = new WysiwygDiagnostics();
+      let state = EditorState.create({
+        doc,
+        selection: EditorSelection.cursor(doc.length),
+        extensions: [
+          markdown({ extensions: M1_MARKDOWN_EXTENSIONS }),
+          mdxModeFacet.of(true),
+          provideWysiwygDiagnostics(diagnostics),
+          markdownRangeIndexField,
+        ],
+      });
+      expect(spy).toHaveBeenCalledTimes(1);
+      // 编辑无关的末段正文。
+      state = state.update({
+        changes: { from: doc.length, insert: "甲" },
+        selection: EditorSelection.cursor(doc.length + 1),
+      }).state;
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(diagnostics.snapshot().mdxCompleteParseCount).toBe(0);
+      expect(diagnostics.snapshot().fullIndexBuildCount).toBe(1);
+      expect(mdxRecordNames(state)).toEqual(["mdx-jsx:Callout"]);
+
+      // 编辑组件头（开/闭标签同时改名）：受影响事务触发一次解析。
+      const head = doc.indexOf("Callout");
+      const closing = doc.indexOf("Callout", head + 1);
+      state = state.update({
+        changes: [
+          { from: head, insert: "X" },
+          { from: closing, insert: "X" },
+        ],
+        selection: EditorSelection.cursor(head + 1),
+      }).state;
+      expect(spy).toHaveBeenCalledTimes(2);
+      expect(diagnostics.snapshot().mdxCompleteParseCount).toBe(1);
+      expect(mdxRecordNames(state)).toEqual(["mdx-jsx:XCallout"]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("matches fresh parse when raw HTML edits break and restore whole-document MDX parsing", () => {
+    const diagnostics = new WysiwygDiagnostics();
+    const doc = "<Callout/>\n\n<div>raw</div>";
+    let state = EditorState.create({
+      doc,
+      selection: EditorSelection.cursor(doc.length),
+      extensions: [
+        markdown({ extensions: M1_MARKDOWN_EXTENSIONS }),
+        mdxModeFacet.of(true),
+        provideWysiwygDiagnostics(diagnostics),
+        markdownRangeIndexField,
+      ],
+    });
+    expect(mdxRecordNames(state)).toEqual(["mdx-jsx:Callout"]);
+    const insertAt = doc.indexOf("raw") + 2;
+    state = state.update({
+      changes: { from: insertAt, insert: "<" },
+      selection: EditorSelection.cursor(insertAt + 1),
+    }).state;
+    expect(mdxRecordNames(state)).toEqual([]);
+    expectFreshAutoParity(state);
+    expect(diagnostics.snapshot().mdxGlobalRebuildCount).toBe(1);
+    // 恢复原始 raw HTML 后，组件记录重新出现且与 fresh 一致。
+    state = state.update({
+      changes: { from: insertAt, to: insertAt + 1, insert: "" },
+      selection: EditorSelection.cursor(insertAt),
+    }).state;
+    expect(mdxRecordNames(state)).toEqual(["mdx-jsx:Callout"]);
+    expectFreshAutoParity(state);
+  });
+
+  it("reacts to inline code boundary edits that expose or hide a component", () => {
+    const doc = "甲`<Callout/>`乙";
+    const diagnostics = new WysiwygDiagnostics();
+    let state = EditorState.create({
+      doc,
+      selection: EditorSelection.cursor(doc.length),
+      extensions: [
+        markdown({ extensions: M1_MARKDOWN_EXTENSIONS }),
+        mdxModeFacet.of(true),
+        provideWysiwygDiagnostics(diagnostics),
+        markdownRangeIndexField,
+      ],
+    });
+    expect(mdxRecordNames(state)).toEqual([]);
+    // 删除开头的反引号，让 `<Callout/>` 暴露为真实组件。
+    state = state.update({
+      changes: { from: 1, to: 2, insert: "" },
+      selection: EditorSelection.cursor(1),
+    }).state;
+    expect(mdxRecordNames(state)).toEqual(["mdx-jsx:Callout"]);
+    expectFreshAutoParity(state);
+    // 删除尾部反引号后仍是未闭合行内代码，组件不再被解析。
+    const closing = state.doc.toString().indexOf("`");
+    state = state.update({
+      changes: { from: closing, to: closing + 1, insert: "" },
+      selection: EditorSelection.cursor(closing),
+    }).state;
+    expectFreshAutoParity(state);
+  });
+
+  it("keeps code-internal uppercase text non-component in auto mode", () => {
+    const doc = "正文 `<Callout/>` 行内\n\n```\n<Card/>\n```\n\n<div>raw</div>";
+    const state = createAutoMdxState(doc);
+    expect(state.field(markdownRangeIndexField).mdxModeActive).toBe(true);
+    expect(mdxRecordNames(state)).toEqual([]);
+    expectFreshAutoParity(state);
+  });
+
+  function expectFreshAutoParity(state: EditorState): void {
+    const doc = state.doc.toString();
+    const fresh = createAutoMdxState(doc);
+    expect(candidateStarts(state)).toEqual(freshCandidateStarts(doc));
+    expect(mdxRecordNames(state)).toEqual(mdxRecordNames(fresh));
+    expect(state.field(markdownRangeIndexField).mdxModeActive).toBe(
+      fresh.field(markdownRangeIndexField).mdxModeActive,
+    );
+  }
 });

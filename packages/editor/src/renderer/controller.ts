@@ -13,7 +13,6 @@ import { lintLanguageField } from "../lint/markdown-lint-i18n.ts";
  *
  * 对外门面（`CodeMirrorRenderer`）由 `renderer/index.ts` 在控制器之后装配，避免 TDZ。
  */
-
 import { Compartment, EditorSelection, type EditorState, type Extension } from "@codemirror/state";
 import type { ViewUpdate } from "@codemirror/view";
 import { injectEditorStyles } from "../styles/index.ts";
@@ -84,6 +83,7 @@ import type {
   CodeBlockLineNumberPortResult,
   InlineStyleMarkerPortResult,
   MarkdownLintPortResult,
+  MdxModePolicy,
   CodeMirrorRendererControllerOptions,
   CodeMirrorRendererOptions,
   ExternalEditCancellationReason,
@@ -328,7 +328,7 @@ export class CodeMirrorRendererController {
     return this.#markdownLint;
   }
 
-  setMdxMode(enabled: boolean): MdxModePortResult {
+  setMdxMode(enabled: MdxModePolicy): MdxModePortResult {
     return applyMdxMode(this.#view, enabled, this.#destroyed);
   }
 

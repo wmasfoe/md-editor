@@ -29,6 +29,18 @@ export interface WysiwygDiagnosticsSnapshot {
   readonly languageLoadFailureCount: number;
   readonly visibleMarkBuildCount: number;
   readonly parseCoverageRefreshCount: number;
+  /** MDX 候选扫描次数（全文创建/刷新 + 增量扫描）。 */
+  readonly mdxCandidateScanCount: number;
+  /** 其中回退为全文扫描（首次创建/刷新/缺少缓存）的次数。 */
+  readonly mdxCandidateFullScanCount: number;
+  /** 候选扫描累计字符数，用于核对增量路径只扫有限范围。 */
+  readonly mdxCandidateScannedChars: number;
+  /** 触发 micromark 全量 MDX 组件提取的事务次数。 */
+  readonly mdxExtractionCount: number;
+  /** 因 MDX 受影响事务而强制完整 Lezer 语法树的次数。 */
+  readonly mdxCompleteParseCount: number;
+  /** MDX 整文解析结果全局变化触发完整范围索引重建的次数。 */
+  readonly mdxGlobalRebuildCount: number;
   readonly codeBlockLineNumbersToggleCount: number;
   readonly codeBlockCopyInvocationCount: number;
   readonly codeBlockCopySuccessCount: number;
@@ -89,6 +101,12 @@ export class WysiwygDiagnostics {
   #languageLoadFailureCount = 0;
   #visibleMarkBuildCount = 0;
   #parseCoverageRefreshCount = 0;
+  #mdxCandidateScanCount = 0;
+  #mdxCandidateFullScanCount = 0;
+  #mdxCandidateScannedChars = 0;
+  #mdxExtractionCount = 0;
+  #mdxCompleteParseCount = 0;
+  #mdxGlobalRebuildCount = 0;
   #codeBlockLineNumbersToggleCount = 0;
   #codeBlockCopyInvocationCount = 0;
   #codeBlockCopySuccessCount = 0;
@@ -180,6 +198,27 @@ export class WysiwygDiagnostics {
     this.#parseCoverageRefreshCount += 1;
   }
 
+  recordMdxCandidateScan(scan: {
+    readonly fullScan: boolean;
+    readonly scannedChars: number;
+  }): void {
+    this.#mdxCandidateScanCount += 1;
+    if (scan.fullScan) this.#mdxCandidateFullScanCount += 1;
+    this.#mdxCandidateScannedChars += Math.max(0, scan.scannedChars);
+  }
+
+  recordMdxExtraction(): void {
+    this.#mdxExtractionCount += 1;
+  }
+
+  recordMdxCompleteParse(): void {
+    this.#mdxCompleteParseCount += 1;
+  }
+
+  recordMdxGlobalRebuild(): void {
+    this.#mdxGlobalRebuildCount += 1;
+  }
+
   recordCodeBlockLineNumbersToggle(): void {
     this.#codeBlockLineNumbersToggleCount += 1;
   }
@@ -238,6 +277,12 @@ export class WysiwygDiagnostics {
       languageLoadFailureCount: this.#languageLoadFailureCount,
       visibleMarkBuildCount: this.#visibleMarkBuildCount,
       parseCoverageRefreshCount: this.#parseCoverageRefreshCount,
+      mdxCandidateScanCount: this.#mdxCandidateScanCount,
+      mdxCandidateFullScanCount: this.#mdxCandidateFullScanCount,
+      mdxCandidateScannedChars: this.#mdxCandidateScannedChars,
+      mdxExtractionCount: this.#mdxExtractionCount,
+      mdxCompleteParseCount: this.#mdxCompleteParseCount,
+      mdxGlobalRebuildCount: this.#mdxGlobalRebuildCount,
       codeBlockLineNumbersToggleCount: this.#codeBlockLineNumbersToggleCount,
       codeBlockCopyInvocationCount: this.#codeBlockCopyInvocationCount,
       codeBlockCopySuccessCount: this.#codeBlockCopySuccessCount,

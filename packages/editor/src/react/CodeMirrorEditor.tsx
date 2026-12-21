@@ -21,6 +21,7 @@ import type {
   AiSuggestionAcceptedEvent,
   AiSuggestionLabels,
 } from "../wysiwyg/view/suggestion-model.ts";
+import type { MdxModePolicy } from "../renderer/types.ts";
 import { compileEditorTheme } from "../theme/compile.ts";
 import type { EditorTheme } from "../theme/types.ts";
 import type {
@@ -75,8 +76,8 @@ export interface CodeMirrorEditorProps {
   readonly ariaLabel?: string;
   readonly resolveImageSrc?: (source: string) => string;
   readonly writeClipboardText?: CodeMirrorEditorClipboardWriter;
-  /** MDX 文件模式:大写标签按组件解析(默认 false = 纯 Markdown) */
-  readonly mdxMode?: boolean;
+  /** MDX 模式策略:显式布尔值按组件解析(默认 false = 纯 Markdown);`"auto"` 按当前文档候选自动启用 */
+  readonly mdxMode?: MdxModePolicy;
   /** MDX 组件白名单(最小查找接口,纯 metadata);缺省 = 一律占位 */
   readonly mdxComponents?: MdxComponentsLookup;
   /** 链接打开回调(宿主决策:文档内锚点跳转、内部 markdown 文件、资产与外部链接) */
@@ -264,9 +265,8 @@ export function CodeMirrorEditor({
     bridgeRef.current?.ports.setLanguage(language);
   }, [language, document, hasClipboardWriter]);
 
-  // MDX 模式：宿主按当前文档判定后传入，布尔值真正变化时在**已有视图**上重配配置槽。
-  // 只发一次纯配置事务（无文档变化、不进历史、不重建视图）；初始化与同值渲染都跳过，
-  // 常规编辑（mdxMode 不变）因此不会触发任何额外重配。
+  // MDX 模式策略：宿主按文档路径判定后传入（`.md` 可用 `"auto"`），策略变化时在**已有视图**上
+  // 重配配置槽。只发一次纯配置事务（无文档变化、不进历史、不重建视图）；初始化与同值渲染都跳过。
   useLayoutEffect(() => {
     const bridge = bridgeRef.current;
     if (!bridge) {

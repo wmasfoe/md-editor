@@ -5,10 +5,19 @@
  * 从 range-index.ts 拆出：每次按键的增量更新路径都要用这些二分扩展 helper，
  * 独立成无状态纯函数模块，避免 range-index.ts 超出文件体量上限。
  */
-import type { Text } from "@codemirror/state";
+import type { ChangeDesc, Text, Transaction } from "@codemirror/state";
 import type { Tree } from "@lezer/common";
 import type { MarkdownRangeRecord, SourceRange } from "@md-editor/plugin-sdk/syntax";
-import { lineRangeForDocument, nodeRange, rangesTouch, unionRanges } from "./extractors/common.ts";
+import { expandFrontmatterPriorityRanges } from "./extractors/frontmatter.ts";
+import {
+  insertMergedRange,
+  lineRangeForDocument,
+  mapRange,
+  mergeRanges,
+  nodeRange,
+  rangesTouch,
+  unionRanges,
+} from "./extractors/common.ts";
 
 /**
  * 结合旧文档及旧记录边界扩展旧脏区间。
@@ -128,6 +137,44 @@ export function expandNewDirtyRange(
 }
 
 /**
+ * 计算增量更新的新文档脏区：扩展本轮新变更到新顶层块，映射旧脏区后并入，
+ * 最后应用 Frontmatter 头部优先级扩展。
+ */
+export function computeNewDirtyRanges(input: {
+  readonly oldSource: string;
+  readonly newSource: string;
+  readonly oldChangedRanges: readonly {
+    readonly oldRange: SourceRange;
+    readonly newRange: SourceRange;
+  }[];
+  readonly newChangedRanges: readonly SourceRange[];
+  readonly oldDirty: SourceRange[];
+  readonly topLevelRanges: readonly SourceRange[];
+  readonly doc: Text;
+  readonly changes: ChangeDesc;
+}): SourceRange[] {
+  const dirty = mergeRanges(
+    input.newChangedRanges.map((range) =>
+      expandNewDirtyRange(input.doc, range, input.topLevelRanges),
+    ),
+  );
+  for (const range of input.oldDirty) {
+    const mapped = mapRange(range, input.changes);
+    if (mapped) {
+      insertMergedRange(dirty, expandNewDirtyRange(input.doc, mapped, input.topLevelRanges));
+    }
+  }
+  expandFrontmatterPriorityRanges(
+    input.oldSource,
+    input.newSource,
+    input.oldChangedRanges,
+    input.oldDirty,
+    dirty,
+  );
+  return dirty;
+}
+
+/**
  * 提取语法树顶层子节点范围。
  */
 export function getTopLevelRanges(tree: Tree): readonly SourceRange[] {
@@ -153,4 +200,15 @@ export function findFirstCandidate(prefixMaximumEnds: readonly number[], positio
     }
   }
   return low;
+}
+
+/** 搜集编辑事务中所有变更的旧/新起止范围对。 */
+export function collectChangedRanges(
+  transaction: Transaction,
+): readonly { readonly oldRange: SourceRange; readonly newRange: SourceRange }[] {
+  const ranges: Array<{ oldRange: SourceRange; newRange: SourceRange }> = [];
+  transaction.changes.iterChangedRanges((fromA, toA, fromB, toB) => {
+    ranges.push({ oldRange: { from: fromA, to: toA }, newRange: { from: fromB, to: toB } });
+  });
+  return ranges;
 }

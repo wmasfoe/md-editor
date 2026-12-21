@@ -210,7 +210,7 @@ describe("M-9 props → bridge 的运行时转发", () => {
     const received: Record<string, unknown>[] = [];
     // 每次 layout effect 调用 `setPortsMdxMode` 都会记下 (ports 身份, enabled)，
     // 用来断言「重配真的发生」以及「同值不重复触发」。
-    const mdxModeCalls: { ports: unknown; enabled: boolean }[] = [];
+    const mdxModeCalls: { ports: unknown; enabled: boolean | "auto" }[] = [];
     const { vi } = await import("vitest");
     const actual = await import("../src/bridge.ts");
     // mock 必须提供组件在 layout effect 里会调用的端口方法，否则同进程内的
@@ -274,7 +274,7 @@ describe("M-9 props → bridge 的运行时转发", () => {
     const { CodeMirrorEditor } = await import("../src/react/index.ts");
     const { createDocumentState: createDoc } = await import("@md-editor/core");
 
-    const mdxModeCalls: { ports: unknown; enabled: boolean }[] = [];
+    const mdxModeCalls: { ports: unknown; enabled: boolean | "auto" }[] = [];
     const { vi } = await import("vitest");
     const actual = await import("../src/bridge.ts");
     const noopPorts = new Proxy({}, { get: () => () => undefined }) as never;

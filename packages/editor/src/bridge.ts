@@ -27,6 +27,7 @@ import {
   type CodeMirrorRenderer,
   type ExternalEditRequest,
   type ExternalEditResult,
+  type MdxModePolicy,
 } from "./renderer/index.ts";
 import type {
   AiSuggestionInput,
@@ -239,8 +240,8 @@ export interface CodeMirrorEditorBridgeOptions {
   readonly document: DocumentState;
   readonly resolveImageSrc?: (source: string) => string;
   readonly writeClipboardText?: CodeMirrorEditorClipboardWriter;
-  /** MDX 文件模式(透传给 renderer) */
-  readonly mdxMode?: boolean;
+  /** MDX 模式策略(透传给 renderer) */
+  readonly mdxMode?: MdxModePolicy;
   /** MDX 组件白名单(透传给 renderer;纯 metadata) */
   readonly mdxComponents?: MdxComponentsLookup;
   /** 链接打开回调(透传给 renderer;宿主决策内部文件 vs 外部链接) */
@@ -505,7 +506,7 @@ export function createCodeMirrorEditorBridge(
  */
 export function setPortsMdxMode(
   ports: CodeMirrorEditorPorts,
-  enabled: boolean,
+  enabled: MdxModePolicy,
 ): { readonly status: "applied" | "noop" | "destroyed" } {
   return getRendererForTesting(ports).setMdxMode(enabled);
 }

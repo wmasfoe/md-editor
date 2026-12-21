@@ -50,6 +50,9 @@ import type {
 } from "../typography/cjk-typography.ts";
 export type { DocumentLinterOptions };
 
+/** MDX 模式策略：显式布尔值，或 `"auto"`（存在大写组件候选时自动启用）。 */
+export type MdxModePolicy = boolean | "auto";
+
 export interface CodeMirrorRendererOptions {
   readonly parent: HTMLElement;
   /** Per-editor lint language; omitted values follow the host document. */
@@ -71,8 +74,8 @@ export interface CodeMirrorRendererOptions {
   readonly styleNonce?: string;
   readonly resolveImagePreview?: ImagePreviewResolver;
   readonly writeClipboardText?: (text: string) => Promise<void>;
-  /** MDX 文件模式:大写标签按组件解析(默认 false = 纯 Markdown) */
-  readonly mdxMode?: boolean;
+  /** MDX 模式策略:显式布尔值按组件解析(默认 false = 纯 Markdown);`"auto"` 按当前文档候选自动启用 */
+  readonly mdxMode?: MdxModePolicy;
   /** MDX 组件白名单查找(最小接口,不执行组件代码);缺省 null = 一律占位 */
   readonly mdxComponents?: MdxComponentLookup;
   /** 链接打开回调(宿主决策:内部 markdown 文件打开文档,外部链接走系统浏览器) */
@@ -220,10 +223,10 @@ export interface CodeMirrorRenderer {
   /**
    * **私有**（包内使用）：重配 MDX 模式配置槽。
    *
-   * 宿主按当前文档判定 `mdxMode` 后调用；只在布尔值真正变化时生效，
+   * 宿主按当前文档判定 `mdxMode` 策略后调用；只在策略真正变化时生效，
    * 只发一次纯配置事务（无文档变化、不进历史、不重建视图）。
    */
-  setMdxMode(enabled: boolean): { readonly status: "applied" | "noop" | "destroyed" };
+  setMdxMode(enabled: MdxModePolicy): { readonly status: "applied" | "noop" | "destroyed" };
   setHostVisibility(hidden: boolean): void;
   showSuggestion(suggestion: AiSuggestionInput): void;
   setAiSuggestionLabels(labels: AiSuggestionLabels): void;

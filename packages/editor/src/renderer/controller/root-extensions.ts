@@ -24,6 +24,7 @@ import { M1_MARKDOWN_EXTENSIONS } from "../../markdown/extensions.ts";
 import { syntaxPluginHostPortsFacet } from "@md-editor/plugin-sdk/syntax";
 import {
   markdownRangeIndexField,
+  mdxAutoModeFacet,
   mdxModeFacet,
   syntaxPluginRegistryFacet,
 } from "../../markdown/range-index.ts";
@@ -56,7 +57,7 @@ import {
 } from "../../wysiwyg/view/suggestion-model.ts";
 
 import type { MarkdownLintEngine } from "../../lint/engine.ts";
-import type { CodeMirrorRendererOptions, ViewAxisState } from "../types.ts";
+import type { CodeMirrorRendererOptions, MdxModePolicy, ViewAxisState } from "../types.ts";
 import { mdxModeCompartment } from "./mdx-mode.ts";
 
 /** Constructor-only extension assembly; no controller state is retained here. */
@@ -198,7 +199,7 @@ export function createInitialEditorState(input: {
    * "Duplicate use of compartment"。因此每次重建 state 时按当前目标值挂载即可，
    * 之后的重配走 `applyMdxMode` 的 `reconfigure`。
    */
-  readonly mdxMode: boolean;
+  readonly mdxMode: MdxModePolicy;
 }): EditorState {
   return EditorState.create({
     doc: normalizeLineEndings(input.snapshot.markdown),
@@ -212,7 +213,10 @@ export function createInitialEditorState(input: {
         createRealtimeMarkdownLintExtension(input.markdownLintEnabled),
       ),
       input.markdownLintEngineCompartment.of(markdownLintEngineFacet.of(input.markdownLintEngine)),
-      mdxModeCompartment.of(mdxModeFacet.of(input.mdxMode)),
+      mdxModeCompartment.of([
+        mdxModeFacet.of(input.mdxMode === true),
+        mdxAutoModeFacet.of(input.mdxMode === "auto"),
+      ]),
       focusModeInitialFacet.of(input.viewAxis.focus),
       typewriterModeInitialFacet.of(input.viewAxis.typewriter),
     ],

@@ -1,3 +1,4 @@
+import type { MdxModePolicy } from "@md-editor/editor";
 import { matchLineBreakHtmlTagPrefix } from "@md-editor/shared/internals";
 
 /**
@@ -36,10 +37,23 @@ export function markdownHasMdxComponentCandidate(markdown: string): boolean {
   return false;
 }
 
-export function resolveMdxDocumentMode(filePath: string | null, markdown: string): boolean {
+/**
+ * 按文档路径决定 MDX 模式策略（不扫描正文）：
+ * - `.mdx` 与未命名草稿：显式开启 `true`；
+ * - `.md` 等其它路径：交给编辑器 `"auto"`，复用其增量候选状态决定是否启用 MDX。
+ */
+export function resolveMdxDocumentModePolicy(filePath: string | null): MdxModePolicy {
   if (!filePath || filePath.endsWith(".mdx")) {
     return true;
   }
+  return "auto";
+}
 
-  return markdownHasMdxComponentCandidate(markdown);
+export function resolveMdxDocumentMode(filePath: string | null, markdown: string): boolean {
+  const policy = resolveMdxDocumentModePolicy(filePath);
+  if (policy === true) {
+    return true;
+  }
+
+  return policy === "auto" && markdownHasMdxComponentCandidate(markdown);
 }

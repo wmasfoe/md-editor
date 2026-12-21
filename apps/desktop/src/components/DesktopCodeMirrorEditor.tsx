@@ -26,7 +26,7 @@ import { useAppSettings } from "../app/settings-context";
 import { useDocumentSnapshot } from "../app/document-store";
 import { useDesktopEditorActions } from "../app/context/DesktopEditorActionsContext";
 import { resolvePreviewImageSrc } from "../lib/markdown-preview";
-import { resolveMdxDocumentMode } from "../lib/mdx-document-mode";
+import { resolveMdxDocumentModePolicy } from "../lib/mdx-document-mode";
 import { bindDropImageListener } from "../app/events/drop-image-listener";
 import { bindPasteImageListener } from "../app/events/paste-image-listener";
 import type { PasteImageRuntime } from "../lib/paste-image";
@@ -142,14 +142,11 @@ export function DesktopCodeMirrorEditor({
     void openWysiwygLink(url);
   };
 
-  // `.mdx` 与未命名草稿保持原有 MDX 模式；`.md` 仅在含非合法换行标签的大写标签候选时开启。
-  //
-  // 只依赖「当前文件路径 + 当前正文」：渲染器只创建一次，但编辑器会在布尔值真正变化时
-  // 重配自己的配置槽，所以这里不需要按 documentGeneration 做生命周期缓存——那样换文档
-  // 后仍会沿用初建时那份判定，后续文档的真实组件就不会被解析。
+  // `.mdx` 与未命名草稿显式开启 MDX；`.md` 交给编辑器的 `"auto"` 策略。
+  // 这里只看路径、不扫 `snapshot.markdown`，常规打字不再经过 React 全文扫描。
   const isMdxDocument = useMemo(
-    () => resolveMdxDocumentMode(snapshot.filePath, snapshot.markdown),
-    [snapshot.filePath, snapshot.markdown],
+    () => resolveMdxDocumentModePolicy(snapshot.filePath),
+    [snapshot.filePath],
   );
 
   // 声明式命名空间只放内置插件；外部插件经 useExternalSyntaxRegistration 走命令式通道

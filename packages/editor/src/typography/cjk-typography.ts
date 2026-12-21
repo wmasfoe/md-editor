@@ -29,7 +29,7 @@ import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import type { EditorState, ChangeSpec } from "@codemirror/state";
 import type { SyntaxNodeRef, Tree } from "@lezer/common";
 import type { MarkdownSyntaxKind, SourceRange } from "@md-editor/plugin-sdk/syntax";
-import { markdownRangeIndexField, mdxModeFacet } from "../markdown/range-index.ts";
+import { isMdxModeActive, markdownRangeIndexField } from "../markdown/range-index.ts";
 import { fingerprintSource } from "../markdown/range-types.ts";
 
 /** 一条待应用的排版编辑：`[from, to)` 的原文 `source` 被替换为 `insert`。 */
@@ -446,7 +446,7 @@ export function collectCjkTypographyProtectedRanges(
     },
   });
 
-  if (state.facet(mdxModeFacet)) {
+  if (isMdxModeActive(state, index)) {
     ranges.push(...collectMdxExpressionRanges(source));
   }
 

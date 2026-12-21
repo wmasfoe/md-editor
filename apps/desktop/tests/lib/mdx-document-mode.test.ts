@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   markdownHasMdxComponentCandidate,
   resolveMdxDocumentMode,
+  resolveMdxDocumentModePolicy,
 } from "../../src/lib/mdx-document-mode.ts";
 
 describe("markdownHasMdxComponentCandidate", () => {
@@ -36,5 +37,15 @@ describe("markdownHasMdxComponentCandidate", () => {
     expect(resolveMdxDocumentMode("/docs/note.mdx", "<Br/>")).toBe(true);
     expect(resolveMdxDocumentMode("/docs/note.md", "a<Br/>b")).toBe(false);
     expect(resolveMdxDocumentMode("/docs/note.md", "<Callout/>")).toBe(true);
+  });
+});
+
+describe("resolveMdxDocumentModePolicy", () => {
+  it("derives the policy from the path only and delegates .md to editor auto mode", () => {
+    expect(resolveMdxDocumentModePolicy(null)).toBe(true);
+    expect(resolveMdxDocumentModePolicy("/docs/note.mdx")).toBe(true);
+    expect(resolveMdxDocumentModePolicy("/docs/note.md")).toBe("auto");
+    expect(resolveMdxDocumentModePolicy("/docs/note.markdown")).toBe("auto");
+    expect(resolveMdxDocumentModePolicy("/docs/note.txt")).toBe("auto");
   });
 });

@@ -4,7 +4,11 @@ import { markdown } from "@codemirror/lang-markdown";
 import { EditorSelection, EditorState, Transaction, type TransactionSpec } from "@codemirror/state";
 import { beforeAll, describe, expect, it } from "vitest";
 import { M1_MARKDOWN_EXTENSIONS } from "../../src/markdown/extensions.ts";
-import { markdownRangeIndexField, mdxModeFacet } from "../../src/markdown/range-index.ts";
+import {
+  markdownRangeIndexField,
+  mdxAutoModeFacet,
+  mdxModeFacet,
+} from "../../src/markdown/range-index.ts";
 import { applyMdxMode, mdxModeCompartment } from "../../src/renderer/controller/mdx-mode.ts";
 import type { RendererViewAdapter } from "../../src/renderer/types.ts";
 
@@ -42,7 +46,7 @@ function createHarness(doc: string, mdx: boolean) {
       dispatched.push(transaction);
     },
   } as unknown as RendererViewAdapter;
-  const reconfigure = (enabled: boolean): boolean =>
+  const reconfigure = (enabled: boolean | "auto"): boolean =>
     applyMdxMode(view, enabled, false).status === "applied";
   return { view, dispatched, reconfigure, state: () => state };
 }
@@ -144,5 +148,36 @@ describe("mdx mode runtime reconfigure", () => {
     const second = createHarness(doc, false);
     expect(second.state().facet(mdxModeFacet)).toBe(false);
     expect(mdxNames(second.state())).toEqual([]);
+  });
+});
+
+describe("mdx auto mode reconfigure", () => {
+  it("recomputes active records without touching explicit facet when switched to auto", () => {
+    const doc = "<Callout>body</Callout>\n\n后文";
+    const harness = createHarness(doc, false);
+    expect(mdxNames(harness.state())).toEqual([]);
+    expect(harness.state().field(markdownRangeIndexField).mdxModeActive).toBe(false);
+
+    expect(harness.reconfigure("auto")).toBe(true);
+    expect(harness.state().facet(mdxModeFacet)).toBe(false);
+    expect(harness.state().facet(mdxAutoModeFacet)).toBe(true);
+    expect(harness.state().field(markdownRangeIndexField).mdxModeActive).toBe(true);
+    expect(mdxNames(harness.state())).toEqual(["mdx-jsx:Callout"]);
+
+    expect(harness.reconfigure("auto")).toBe(false);
+    expect(harness.dispatched).toHaveLength(1);
+
+    expect(harness.reconfigure(false)).toBe(true);
+    expect(harness.state().facet(mdxAutoModeFacet)).toBe(false);
+    expect(mdxNames(harness.state())).toEqual([]);
+  });
+
+  it("keeps br-only auto documents inactive while still tracking candidates", () => {
+    const doc = "甲<Br/>乙\n\n纯正文";
+    const harness = createHarness(doc, false);
+    expect(harness.reconfigure("auto")).toBe(true);
+    expect(harness.state().field(markdownRangeIndexField).mdxModeActive).toBe(false);
+    expect(harness.state().field(markdownRangeIndexField).mdxCandidateRanges).toEqual([]);
+    expect(mdxNames(harness.state())).toEqual([]);
   });
 });
