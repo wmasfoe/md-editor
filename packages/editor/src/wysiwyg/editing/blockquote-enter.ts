@@ -27,6 +27,10 @@ import type { EditorView } from "@codemirror/view";
 import type { MarkdownRangeRecord, SourceRange } from "@md-editor/plugin-sdk/syntax";
 import { editorModeField } from "../../mode.ts";
 import {
+  containerPrefixComponentsWithRecordsAt,
+  type ContainerPrefixComponent,
+} from "../../markdown/line-break-container-prefix.ts";
+import {
   parseQuoteLinePrefix,
   resolveQuoteLine,
   type ResolvedQuoteLine,
@@ -62,15 +66,66 @@ function resolveActiveQuoteLine(
   if (!resolved.hasMarkerOnLine && resolved.content.trim().length === 0) {
     return null;
   }
-  // 引用内嵌列表以更内层结构为准：列表项 marker 位于 quote 内部时让回列表续项/退出。
+  // 显式空引用段（含退层后留在外层引用里的空白前缀行）由引用退出规划吸收分隔行，
+  // 避免外层列表范围仍覆盖该空白行时落入普通命令而丢失单步 Backspace 还原语义。
+  if (resolved.hasMarkerOnLine && resolved.content.trim().length === 0) {
+    return resolved;
+  }
+  // 以最内层实际编辑容器为准：列表项位于引用内部时让回列表续项/退出；
+  // 列表项内嵌引用（含多层引用/嵌套列表）仍由引用分段规划接管。
   const owner = innermostListContinuationOwner(state, line, records);
-  if (
-    owner &&
-    resolved.records.some((quote) => quote.fullRange.from <= owner.record.fullRange.from)
-  ) {
+  const innermostQuote = resolved.records.at(-1);
+  if (owner && innermostQuote && innermostQuote.fullRange.from <= owner.record.fullRange.from) {
     return null;
   }
   return resolved;
+}
+
+export interface QuoteParagraphPlanningContext {
+  readonly resolved: ResolvedQuoteLine;
+  readonly components: readonly ContainerPrefixComponent[];
+  readonly prefix: string;
+  readonly separator: string;
+  readonly outerPrefixWithoutInnerQuote: string;
+}
+
+/**
+ * 解析当前引用段落的完整容器链规划上下文：
+ * - `prefix`/`separator` 包含外层列表正文缩进、外层引用与内层引用 marker；
+ * - `outerPrefixWithoutInnerQuote` 用于嵌套引用空段退层时保留外层容器链。
+ */
+export function resolveQuoteParagraphPlanningContext(
+  state: EditorState,
+  line: Line,
+  records: readonly MarkdownRangeRecord[] = recordsOnLine(state, line),
+): QuoteParagraphPlanningContext | null {
+  const resolved = resolveActiveQuoteLine(state, line, records);
+  if (!resolved) {
+    return null;
+  }
+  const components = containerPrefixComponentsWithRecordsAt(state, line.to);
+  const hasQuoteComponent = components.some((component) => component.record.kind === "quote");
+  const prefix =
+    hasQuoteComponent && components.length > 0
+      ? components.map((component) => component.contribution).join("")
+      : resolved.prefix;
+  const innerQuoteIndex = components.findLastIndex(
+    (component) => component.record.kind === "quote",
+  );
+  const outerPrefixWithoutInnerQuote =
+    innerQuoteIndex >= 0
+      ? components
+          .slice(0, innerQuoteIndex)
+          .map((component) => component.contribution)
+          .join("")
+      : resolved.segments.slice(0, -1).join("");
+  return {
+    resolved,
+    components,
+    prefix,
+    separator: prefix.replace(/[ \t]+$/u, ""),
+    outerPrefixWithoutInnerQuote,
+  };
 }
 
 /** 仅由引用标记与空白组成的空引用行（`>`、`> `、`> >` 等）。 */
@@ -149,10 +204,11 @@ export function handleBlockquoteEnter(view: EditorView): boolean {
   if (records.some((record) => NON_CONTINUATION_BLOCK_RECORD_KINDS.has(record.kind))) {
     return false;
   }
-  const resolved = resolveActiveQuoteLine(state, line, records);
-  if (!resolved) {
+  const planning = resolveQuoteParagraphPlanningContext(state, line, records);
+  if (!planning) {
     return false;
   }
+  const { resolved, prefix, separator, outerPrefixWithoutInnerQuote } = planning;
   const content = resolved.content;
 
   if (content.trim().length === 0) {
@@ -162,9 +218,8 @@ export function handleBlockquoteEnter(view: EditorView): boolean {
     if (resolved.depth >= 2 && resolved.segments.length >= 2) {
       // 嵌套引用退出一层：仍留在外层引用内。先用空外层引用行（`>`）隔开内层内容与
       // 外层新段，避免 lazy continuation 把新段吸回；同时吸收刚生成的空内层分隔行，
-      // 不堆叠多余空引用行。
-      const outerSegments = resolved.segments.slice(0, -1);
-      const outerRaw = outerSegments.join("");
+      // 不堆叠多余空引用行；外层列表缩进/外层引用前缀按完整容器链保留。
+      const outerRaw = outerPrefixWithoutInnerQuote;
       const nextLinePrefix = outerRaw.endsWith(" ") ? outerRaw : `${outerRaw} `;
       const separatorLine = outerRaw.replace(/[ \t]+$/u, "");
       const replacement = `${separatorLine}\n${nextLinePrefix}`;
@@ -199,10 +254,10 @@ export function handleBlockquoteEnter(view: EditorView): boolean {
   // 这里按已验收的口径补一个 ASCII 保护空格：`反斜杠 + 空格 + LF + 前缀`，
   // cmark 实测为「字面反斜杠 + 软换行」，原文与撤销都精确还原。
   const quoteGuard = quoteContinuationGuard(state, range.from);
-  const lazyLineStart = resolved.parsed === null && range.from === line.from;
+  const lazyLineStart = !resolved.hasMarkerOnLine && range.from === line.from;
   const insert = lazyLineStart
-    ? `${resolved.separator}\n${resolved.prefix}`
-    : `${quoteGuard}\n${resolved.separator}\n${resolved.prefix}`;
+    ? `${separator}\n${prefix}`
+    : `${quoteGuard}\n${separator}\n${prefix}`;
   dispatch(
     state.update({
       changes: { from: range.from, to: range.to, insert },

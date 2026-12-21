@@ -719,12 +719,14 @@ describe("普通 Enter 在列表/任务/引用续行上的标准续行前缀", (
 
 describe("容器 Enter 续行守卫与完整前缀链", () => {
   it.each([
-    ["列表内嵌引用续行", "- item\n  > hi", "- item\n  > hi\n  > "],
-    ["列表内嵌多层引用续行", "- item\n  > > hi", "- item\n  > > hi\n  > > "],
-    ["列表首行内嵌引用", "- > hi", "- > hi\n  > "],
-    ["引用内列表首行内嵌引用", "> - > hi", "> - > hi\n>   > "],
-    ["引用内列表嵌套引用续行", "> - item\n>   > hi", "> - item\n>   > hi\n>   > "],
-  ])("%s：Enter 按完整容器链续写内层引用", (_name, doc, expectedAfter) => {
+    ["列表内嵌引用续行", "- item\n  > hi", "- item\n  > hi\n  >\n  > "],
+    ["列表内嵌多层引用续行", "- item\n  > > hi", "- item\n  > > hi\n  > >\n  > > "],
+    ["列表首行内嵌引用", "- > hi", "- > hi\n  >\n  > "],
+    ["有序列表首行内嵌引用", "1. > hi", "1. > hi\n   >\n   > "],
+    ["两位数有序列表首行内嵌引用", "10. > hi", "10. > hi\n    >\n    > "],
+    ["引用内列表首行内嵌引用", "> - > hi", "> - > hi\n>   >\n>   > "],
+    ["引用内列表嵌套引用续行", "> - item\n>   > hi", "> - item\n>   > hi\n>   >\n>   > "],
+  ])("%s：Enter 按完整容器链生成空引用分隔行与新引用段", (_name, doc, expectedAfter) => {
     const result = runContinuationEnter(createState(doc, EditorSelection.cursor(doc.length)));
     expect(result).toMatchObject({ handled: true, transactionCount: 1 });
     expect(result.state.doc.toString()).toBe(expectedAfter);
@@ -737,15 +739,15 @@ describe("容器 Enter 续行守卫与完整前缀链", () => {
     const at = doc.indexOf("丁");
     const result = runContinuationEnter(createState(doc, EditorSelection.cursor(at)));
     expect(result.handled).toBe(true);
-    expect(result.state.doc.toString()).toBe("- item\n  > hi\n  > 丁丙");
-    expect(result.state.selection.main.head).toBe("- item\n  > hi\n  > ".length);
+    expect(result.state.doc.toString()).toBe("- item\n  > hi\n  >\n  > 丁丙");
+    expect(result.state.selection.main.head).toBe("- item\n  > hi\n  >\n  > ".length);
   });
 
-  it("真实 keymap Enter 在列表首行内嵌引用时先续写内层引用而非拆成新列表项", () => {
+  it("真实 keymap Enter 在列表首行内嵌引用时进入引用段落分段而非拆成新列表项", () => {
     const doc = "- > hi";
     const result = runStructuredEnter(createState(doc, EditorSelection.cursor(doc.length)));
     expect(result).toMatchObject({ handled: true, transactionCount: 1 });
-    expect(result.state.doc.toString()).toBe("- > hi\n  > ");
+    expect(result.state.doc.toString()).toBe("- > hi\n  >\n  > ");
   });
 
   it("源码模式 / IME 组合 / 组合保护 / 非引用块禁止误续写 > 前缀", () => {

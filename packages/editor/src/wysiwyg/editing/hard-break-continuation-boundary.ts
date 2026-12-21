@@ -25,8 +25,8 @@ import { extendWithPairedBackslash } from "../../markdown/line-break-paired-back
 import { isEffectiveHardBreakRecord } from "../../markdown/line-break-real.ts";
 import { markdownRangeIndexField } from "../../markdown/range-index.ts";
 import { lineBreakProjectionField } from "../projections/line-break-projection.ts";
-import { parseQuoteLinePrefix, resolveQuoteLine } from "../projections/list-projection.ts";
 import { authorizeWysiwygProtectedChange } from "../state/change-authorization.ts";
+import { resolveQuoteParagraphPlanningContext } from "./blockquote-enter.ts";
 import { isEditableHardBreakContext } from "./hard-break-context.ts";
 import {
   innermostListContinuationOwner,
@@ -153,38 +153,25 @@ export function findProjectedHardBreakBoundary(
   return null;
 }
 
-/** 容器链内当前边界的目标容器归属：内嵌引用优先于外层列表，其余为列表同级项。 */
+/** 容器链内当前边界的目标容器归属：以最内层实际编辑容器决定分段/续项。 */
 function planBoundaryContainerSeparation(
   state: EditorState,
   breakLine: Line,
 ): { readonly insert: string; readonly container: boolean } {
   const records = recordsOnLine(state, breakLine);
+  // 最内层为引用（含列表项内嵌引用、显式续行或 lazy continuation）：与普通 Enter 同一分段规划，
+  // 插入含完整容器链前缀的空引用分隔行与新引用段。
+  const quoteContext = resolveQuoteParagraphPlanningContext(state, breakLine, records);
+  if (quoteContext) {
+    return {
+      insert: `\n${quoteContext.separator}\n${quoteContext.prefix}`,
+      container: true,
+    };
+  }
   const owner = innermostListContinuationOwner(state, breakLine, records);
-  const quoteRecords = records.filter((candidate) => candidate.kind === "quote");
-  const hasInnerQuote =
-    owner !== null &&
-    quoteRecords.some((candidate) => candidate.fullRange.from > owner.record.fullRange.from);
-  if (owner && !hasInnerQuote) {
-    // 列表新起同级条目：复用既有列表编号/checkbox/嵌套缩进规则。
+  if (owner) {
+    // 最内层为列表：新起同级条目，复用既有编号/checkbox/嵌套缩进规则。
     return { insert: `\n${listSiblingItemPrefix(state, owner)}`, container: true };
-  }
-  if (hasInnerQuote) {
-    // 列表项内嵌引用：留在内层引用，补完整引用+列表续行前缀。
-    return { insert: `\n${continuationPrefixAt(state, breakLine.to)}`, container: true };
-  }
-  if (quoteRecords.length > 0) {
-    // 引用内分段：与 handleBlockquoteEnter 同口径，以已解析 quote 容器深度前缀生成
-    // 空引用分隔行 + 新段前缀（覆盖首行、显式续行与省略 marker 的 lazy continuation）。
-    const resolved = resolveQuoteLine(state, breakLine);
-    if (resolved) {
-      return { insert: `\n${resolved.separator}\n${resolved.prefix}`, container: true };
-    }
-    const parsed = parseQuoteLinePrefix(breakLine.text);
-    if (parsed) {
-      const separator = parsed.prefix.replace(/[ \t]+$/u, "");
-      return { insert: `\n${separator}\n${parsed.prefix}`, container: true };
-    }
-    return { insert: `\n${continuationPrefixAt(state, breakLine.to)}`, container: true };
   }
   // 普通正文：删除旧连接后按普通 Enter 生成空行分段，落在原续行内容前。
   return { insert: "\n\n", container: false };

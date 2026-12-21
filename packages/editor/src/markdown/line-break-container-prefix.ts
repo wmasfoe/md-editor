@@ -50,8 +50,72 @@ export function containerPrefixContribution(
   return " ".repeat(Math.max(0, contentFrom - record.fullRange.from));
 }
 
+function indexedContainerRecordsAt(
+  state: EditorState,
+  position: number,
+): readonly MarkdownRangeRecord[] {
+  const index = state.field(markdownRangeIndexField, false);
+  if (!index) {
+    return [];
+  }
+  const doc = state.doc;
+  const clamped = clampPosition(position, doc.length);
+  return index
+    .overlapping(clamped, clamped)
+    .filter(
+      (record) =>
+        record.parserCoverage === "complete" &&
+        CONTAINER_KINDS.has(record.kind) &&
+        record.contentRange !== null,
+    )
+    .toSorted(
+      (left, right) =>
+        left.fullRange.from - right.fullRange.from || right.fullRange.to - left.fullRange.to,
+    );
+}
+
+/** 单个容器在完整容器链中的前缀贡献（含容器 record，供引用分段/嵌套退层定位内层 quote）。 */
+export interface ContainerPrefixComponent {
+  readonly record: MarkdownRangeRecord;
+  readonly contribution: string;
+}
+
 /**
- * 读取当前位置所属真实容器链的逐层续行前缀组件（外层到内层）。
+ * 读取当前位置所属真实容器链（外层到内层），同时返回每层 record 与前缀贡献。
+ * 最外层容器按 CommonMark 允许前导 ASCII 缩进，而范围索引起点可能不含该缩进，这里补回；
+ * 嵌套/列表内层不重复拼接外层标记。
+ */
+export function containerPrefixComponentsWithRecordsAt(
+  state: EditorState,
+  position: number,
+): readonly ContainerPrefixComponent[] {
+  const doc = state.doc;
+  const records = indexedContainerRecordsAt(state, position);
+  if (records.length === 0) {
+    return [];
+  }
+  const components = records.map((record) => ({
+    record,
+    contribution: containerPrefixContribution(doc, record),
+  }));
+  const first = components[0];
+  if (first) {
+    const firstLine = doc.lineAt(first.record.fullRange.from);
+    if (first.record.fullRange.from > firstLine.from) {
+      const leadingIndent = doc.sliceString(firstLine.from, first.record.fullRange.from);
+      if (/^[ \t]*$/u.test(leadingIndent)) {
+        components[0] = {
+          record: first.record,
+          contribution: leadingIndent + first.contribution,
+        };
+      }
+    }
+  }
+  return components.filter((component) => component.contribution.length > 0);
+}
+
+/**
+ * 读取当前位置所属真实容器链的逐层续行前缀组件（外层到内层，纯字符串）。
  * 没有容器覆盖时返回空数组（不把续行正文误当标记）。
  */
 export function continuationPrefixComponentsAt(
@@ -65,19 +129,7 @@ export function continuationPrefixComponentsAt(
     const fallback = continuationPrefixForText(doc.lineAt(clamped).text);
     return fallback.length > 0 ? [fallback] : [];
   }
-  const containers = index
-    .overlapping(clamped, clamped)
-    .filter(
-      (record) =>
-        record.parserCoverage === "complete" &&
-        CONTAINER_KINDS.has(record.kind) &&
-        record.contentRange !== null,
-    )
-    .toSorted(
-      (left, right) =>
-        left.fullRange.from - right.fullRange.from || right.fullRange.to - left.fullRange.to,
-    );
-  return containers
+  return indexedContainerRecordsAt(state, position)
     .map((record) => containerPrefixContribution(doc, record))
     .filter((component) => component.length > 0);
 }

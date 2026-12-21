@@ -384,17 +384,23 @@ export function handleContinuationLineEnter(view: EditorView): boolean {
   if (explicitQuote && explicitQuote.content.trim().length === 0) {
     return false;
   }
-  const quoteRecords = records.filter((record) => record.kind === "quote");
+  const quoteRecords = records
+    .filter((record) => record.kind === "quote")
+    .toSorted(
+      (left, right) =>
+        left.fullRange.from - right.fullRange.from || right.fullRange.to - left.fullRange.to,
+    );
+  const innermostQuote = quoteRecords.at(-1);
   const owner = innermostListContinuationOwner(state, line, records);
   if (owner) {
-    // 列表内嵌引用（含列表首行直接嵌引用）：按完整容器前缀链续写内层引用。
-    const hasInnerQuote = quoteRecords.some(
-      (record) => record.fullRange.from > owner.record.fullRange.from,
-    );
-    if (hasInnerQuote) {
-      return dispatchContinuationLineEnter(view, range, continuationPrefixAt(state, line.to));
+    // 以最内层实际编辑容器决定 Enter：列表项内嵌引用统一交给引用段落分段规划，
+    // 生成含列表正文缩进的空引用分隔行与新引用段（不再只续一行）。
+    const quoteIsInnermost =
+      innermostQuote !== undefined && innermostQuote.fullRange.from > owner.record.fullRange.from;
+    if (quoteIsInnermost) {
+      return handleBlockquoteEnter(view);
     }
-    // 列表首行显式 marker（无内嵌引用）仍交由首行列表项兜底/既有命令处理。
+    // 最内层为列表：保留既有列表同级续项/退出与首行兜底路径。
     if (owner.markerLine.from === line.from) {
       return false;
     }

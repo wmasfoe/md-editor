@@ -51,6 +51,13 @@ CommonMark 会把**行尾无空格的裸符号**也解析成容器节点：
     Enter 都得到原前两行 + `>` 分隔行 + `> ` 新段，嵌套用 `> >`）；lazy 续行行首拆行复用
     原换行、不额外制造空行；选区替换与 Undo/Backspace、空行退出、源码模式与 IME 守卫沿用
     既有契约，硬换行边界 Enter 同口径分段，旧文档无空格引用保留原 marker 形状。
+  - Enter 的归属按**最内层实际编辑容器**决定：列表项内嵌引用（`- > alpha`、`1. > alpha`、
+    列表续行显式 `> beta` 或省略前缀 lazy 续行、嵌套列表/外嵌引用链）统一使用引用分段规划，
+    前缀取完整容器链（列表正文缩进 + 当前引用深度 marker，如 `- > alpha` →
+    `- > alpha\n  >\n  > `、`10. > alpha` → 四空格缩进、`> - > alpha` → `>   >`），
+    在选区/行中/行末都产生同列表项、同引用内的新段（HTML 为单个 `<li>` 内单个
+    `<blockquote>` 的两个 `<p>`）；最内层为列表时（`> - alpha`、列表内更深列表等）仍保留
+    既有列表同级续项/退出，不被引用分段拦截。
   - 用户在 WYSIWYG 普通可编辑文本中**本次直接键入**、尚未按 Enter 提交的引用前缀由
     `editing/quote-prefix-input.ts` 的 `pendingQuotePrefixField` 记录：未提交前无空格行
     （`>123`、`>中文`、`>>nested`）保持不投影的待输入手感；按 `> ` 加空格仍即时投影。
@@ -119,6 +126,10 @@ CommonMark 会把**行尾无空格的裸符号**也解析成容器节点：
 - 合法 lazy continuation `> alpha\nbeta` / `> > alpha\n> beta`：续行有同一引用左边线且源码
   字节不变；行末真实 Enter 生成解析深度前缀的分隔行与新段（嵌套 `> >`），保存重开后
   DOM 边线保持，HTML 为一个 `<blockquote>` 内两个 `<p>`；引用内有序/任务列表正常继续。
+- 列表项内嵌引用 `- > alpha`、`1. > alpha`、`10. > alpha`、`- > alpha\nbeta`、
+  `- parent\n  - > alpha`：真实 Enter 在列表正文缩进下生成空引用标记与新引用段，保存重开
+  与 HTML 归属保持同一列表项内同一引用两个 `<p>`；最内层为列表的 `> -`/更深列表继续按
+  列表路径执行。
 - `---` / `***` / `___`：光标在该行内为源码（可继续敲 `----`、Enter、Backspace），
   移出后立即 `<hr>`，原子选中态仍为选中态 `<hr>`，缩进区内同样算「在该行」。
 - 回归测试：`packages/editor/tests/wysiwyg/block-prefix-gate.test.ts`。

@@ -671,3 +671,255 @@ describe("引用 lazy continuation（省略 marker）：解析归属投影与同
     expect(result.state.selection.main.head).toBe(expected.length);
   });
 });
+
+describe("列表项内嵌引用：按最内层编辑容器与完整容器链规划引用分段", () => {
+  it.each([
+    ["- > alpha\nbeta", 2, 1],
+    ["1. > alpha\nbeta", 2, 1],
+    ["- > alpha\n  > beta", 2, 2],
+  ])(
+    "%j 的列表内引用/续行共享引用边线且不改写原始字节",
+    (doc, quoteLineCount, hiddenMarkerCount) => {
+      const state = createState(doc, EditorSelection.cursor(doc.length));
+      const roles = layoutRoles(state);
+      expect(roles.filter((item) => item.role === "quote-line")).toHaveLength(quoteLineCount);
+      expect(roles.filter((item) => item.role === "quote-marker-hidden")).toHaveLength(
+        hiddenMarkerCount,
+      );
+      expect(state.doc.toString()).toBe(doc);
+    },
+  );
+
+  it.each([
+    ["无序列表首行", "- > alpha", "- > alpha\n  >\n  > "],
+    ["列表显式续行", "- > alpha\n  > beta", "- > alpha\n  > beta\n  >\n  > "],
+    ["有序列表 1.", "1. > alpha", "1. > alpha\n   >\n   > "],
+    ["有序列表 10.", "10. > alpha", "10. > alpha\n    >\n    > "],
+    ["有序列表 100.", "100. > alpha", "100. > alpha\n     >\n     > "],
+    ["有序列表 1)", "1) > alpha", "1) > alpha\n   >\n   > "],
+    ["有序列表 lazy 续行", "1. > alpha\n   beta", "1. > alpha\n   beta\n   >\n   > "],
+    ["嵌套列表内引用", "- parent\n  - > alpha", "- parent\n  - > alpha\n    >\n    > "],
+    [
+      "嵌套有序列表内引用",
+      "1. parent\n   1. > alpha",
+      "1. parent\n   1. > alpha\n      >\n      > ",
+    ],
+    ["引用内列表内引用", "> - > alpha", "> - > alpha\n>   >\n>   > "],
+    ["列表内双层引用", "- > > alpha", "- > > alpha\n  > >\n  > > "],
+    ["lazy 无列表缩进", "- > alpha\nbeta", "- > alpha\nbeta\n  >\n  > "],
+    ["lazy 有列表缩进", "- > alpha\n  beta", "- > alpha\n  beta\n  >\n  > "],
+  ])(
+    "%s：行末真实 Enter 生成列表正文缩进下的空引用标记与新段，续输形成第二段",
+    (_name, doc, expected) => {
+      const entered = runStructuredEnter(createState(doc, EditorSelection.cursor(doc.length)));
+      expect(entered).toMatchObject({ handled: true, transactionCount: 1 });
+      expect(entered.state.doc.toString()).toBe(expected);
+      expect(entered.state.selection.main.head).toBe(expected.length);
+
+      const typed = typeAtCursor(entered.state, "third");
+      expect(typed.doc.toString()).toBe(`${expected}third`);
+      expect(typed.selection.main.head).toBe(expected.length + "third".length);
+    },
+  );
+
+  it.each([
+    ["无序列表行中", "- > alphaBeta", "Beta", "- > alpha\n  >\n  > Beta"],
+    ["有序列表行中", "1. > alphaBeta", "Beta", "1. > alpha\n   >\n   > Beta"],
+    ["lazy 续行行中", "- > alpha\nbetaGamma", "Gamma", "- > alpha\nbeta\n  >\n  > Gamma"],
+    [
+      "列表显式续行行中",
+      "- > alpha\n  > betaGamma",
+      "Gamma",
+      "- > alpha\n  > beta\n  >\n  > Gamma",
+    ],
+  ])("%s Enter 在真实光标处拆段并保留前后正文", (_name, doc, anchor, expected) => {
+    const result = runStructuredEnter(
+      createState(doc, EditorSelection.cursor(doc.indexOf(anchor))),
+    );
+    expect(result).toMatchObject({ handled: true, transactionCount: 1 });
+    expect(result.state.doc.toString()).toBe(expected);
+    expect(result.state.selection.main.head).toBe(expected.indexOf(anchor));
+  });
+
+  it("选区替换为列表正文缩进下的引用分段并落新段行首", () => {
+    const doc = "- > alphaBetaDelta";
+    const from = doc.indexOf("Beta");
+    const entered = runStructuredEnter(
+      createState(doc, EditorSelection.range(from, from + "Beta".length)),
+    );
+    expect(entered).toMatchObject({ handled: true, transactionCount: 1 });
+    expect(entered.state.doc.toString()).toBe("- > alpha\n  >\n  > Delta");
+    expect(entered.state.selection.main.head).toBe("- > alpha\n  >\n  > ".length);
+
+    const orderedDoc = "1. > alphaBetaDelta";
+    const orderedFrom = orderedDoc.indexOf("Beta");
+    const ordered = runStructuredEnter(
+      createState(orderedDoc, EditorSelection.range(orderedFrom, orderedFrom + "Beta".length)),
+    );
+    expect(ordered.state.doc.toString()).toBe("1. > alpha\n   >\n   > Delta");
+  });
+
+  it("lazy 续行行首 Enter 复用原换行并仍落在列表正文缩进引用前缀内", () => {
+    const doc = "- > alpha\nbetaGamma";
+    const result = runStructuredEnter(
+      createState(doc, EditorSelection.cursor(doc.indexOf("beta"))),
+    );
+    expect(result).toMatchObject({ handled: true, transactionCount: 1 });
+    expect(result.state.doc.toString()).toBe("- > alpha\n  >\n  > betaGamma");
+    expect(result.state.selection.main.head).toBe("- > alpha\n  >\n  > ".length);
+  });
+
+  it("单事务撤销精确恢复列表项内引用原文与光标/选区", () => {
+    for (const doc of [
+      "- > alpha",
+      "1. > alpha",
+      "- > alpha\n  > beta",
+      "- > alpha\nbeta",
+      "- > > alpha",
+      "- parent\n  - > alpha",
+      "> - > alpha",
+    ]) {
+      const original = createState(doc, EditorSelection.cursor(doc.length));
+      const entered = runStructuredEnter(original);
+      expect(entered.handled).toBe(true);
+      const undone = runUndo(entered.state);
+      expect(undone.doc.toString()).toBe(doc);
+      expect(undone.selection.main.head).toBe(doc.length);
+    }
+
+    const selectionDoc = "- > alphaBetaDelta";
+    const from = selectionDoc.indexOf("Beta");
+    const selection = EditorSelection.range(from, from + "Beta".length);
+    const entered = runStructuredEnter(createState(selectionDoc, selection));
+    const undone = runUndo(entered.state);
+    expect(undone.doc.toString()).toBe(selectionDoc);
+    expect(undone.selection.main.from).toBe(from);
+    expect(undone.selection.main.to).toBe(from + "Beta".length);
+  });
+
+  it.each([
+    ["- > alpha\n  >\n  > ", "- > alpha"],
+    ["1. > alpha\n   >\n   > ", "1. > alpha"],
+    ["10. > alpha\n    >\n    > ", "10. > alpha"],
+    ["- parent\n  - > alpha\n    >\n    > ", "- parent\n  - > alpha"],
+    ["> - > alpha\n>   >\n>   > ", "> - > alpha"],
+    ["- > > alpha\n  > >\n  > > ", "- > > alpha"],
+    ["- > alpha\n  > beta\n  >\n  > ", "- > alpha\n  > beta"],
+    ["- > alpha\nbeta\n  >\n  > ", "- > alpha\nbeta"],
+  ])("新段空行 Backspace 一次合并回上一段列表内引用末尾：%j", (doc, expected) => {
+    const result = runBackspace(createState(doc, EditorSelection.cursor(doc.length)));
+    expect(result).toMatchObject({ handled: true, transactionCount: 1 });
+    expect(result.state.doc.toString()).toBe(expected);
+    expect(result.state.selection.main.head).toBe(expected.length);
+  });
+
+  it("已输入第二段时在内容起点 Backspace 合并回列表内引用上一段末尾", () => {
+    for (const [doc, expected] of [
+      ["- > alpha\n  >\n  > third", "- > alphathird"],
+      ["1. > alpha\n   >\n   > third", "1. > alphathird"],
+      ["- > alpha\nbeta\n  >\n  > third", "- > alpha\nbetathird"],
+    ] as const) {
+      const contentStart = doc.indexOf("third");
+      const result = runBackspace(createState(doc, EditorSelection.cursor(contentStart)));
+      expect(result).toMatchObject({ handled: true, transactionCount: 1 });
+      expect(result.state.doc.toString()).toBe(expected);
+      expect(result.state.selection.main.head).toBe(expected.length - "third".length);
+    }
+  });
+
+  it.each([
+    ["- > alpha", "- > alpha\n  >\n  > ", "- > alpha\n\n"],
+    ["1. > alpha", "1. > alpha\n   >\n   > ", "1. > alpha\n\n"],
+    ["- parent\n  - > alpha", "- parent\n  - > alpha\n    >\n    > ", "- parent\n  - > alpha\n\n"],
+  ])("列表内引用空段再按 Enter 干净退出，立即 Backspace 回到原文：%j", (doc, split, exited) => {
+    const first = runStructuredEnter(createState(doc, EditorSelection.cursor(doc.length)));
+    expect(first.state.doc.toString()).toBe(split);
+    const second = runStructuredEnter(first.state);
+    expect(second).toMatchObject({ handled: true, transactionCount: 1 });
+    expect(second.state.doc.toString()).toBe(exited);
+    expect(second.state.selection.main.head).toBe(exited.length);
+
+    const restored = runBackspace(second.state);
+    expect(restored).toMatchObject({ handled: true, transactionCount: 1 });
+    expect(restored.state.doc.toString()).toBe(doc);
+    expect(restored.state.selection.main.head).toBe(doc.length);
+  });
+
+  it("嵌套/外层引用列表内引用逐层退出并可由最后一次 Backspace 还原原文", () => {
+    for (const [doc, firstDoc, secondDoc, exited] of [
+      ["- > > alpha", "- > > alpha\n  > >\n  > > ", "- > > alpha\n  >\n  > ", "- > > alpha\n\n"],
+      ["> - > alpha", "> - > alpha\n>   >\n>   > ", "> - > alpha\n>\n>   ", "> - > alpha\n\n"],
+    ] as const) {
+      const first = runStructuredEnter(createState(doc, EditorSelection.cursor(doc.length)));
+      expect(first.state.doc.toString()).toBe(firstDoc);
+      const second = runStructuredEnter(first.state);
+      expect(second.state.doc.toString()).toBe(secondDoc);
+      const third = runStructuredEnter(second.state);
+      expect(third.state.doc.toString()).toBe(exited);
+      expect(third.state.selection.main.head).toBe(exited.length);
+
+      const restored = runBackspace(third.state);
+      expect(restored).toMatchObject({ handled: true, transactionCount: 1 });
+      expect(restored.state.doc.toString()).toBe(doc);
+      expect(restored.state.selection.main.head).toBe(doc.length);
+    }
+  });
+
+  it("列表内引用分段后的分隔行进入压缩投影，重开文档一致", () => {
+    for (const doc of [
+      "- > alpha",
+      "1. > alpha",
+      "- > alpha\nbeta",
+      "- > > alpha",
+      "- parent\n  - > alpha",
+      "> - > alpha",
+    ]) {
+      const original = createState(doc, EditorSelection.cursor(doc.length));
+      const entered = runStructuredEnter(original);
+      const separatorFrom = entered.state.doc.line(original.doc.lines + 1).from;
+      expect(inspectParagraphSeparators(entered.state)).toContain(separatorFrom);
+
+      const reopened = createState(entered.state.doc.toString(), EditorSelection.cursor(0));
+      expect(inspectParagraphSeparators(reopened)).toContain(
+        reopened.doc.line(original.doc.lines + 1).from,
+      );
+    }
+  });
+
+  it("源码模式 / IME / composition guard 不接管列表内引用 Enter也不改写源码", () => {
+    for (const doc of ["- > alpha", "1. > alpha", "- > alpha\nbeta"]) {
+      const source = createState(doc, EditorSelection.cursor(doc.length)).update({
+        effects: setEditorModeEffect.of("source"),
+      }).state;
+      expect(runStructuredEnter(source)).toMatchObject({ handled: false, transactionCount: 0 });
+      expect(source.doc.toString()).toBe(doc);
+
+      const composing = runStructuredEnter(
+        createState(doc, EditorSelection.cursor(doc.length)),
+        true,
+      );
+      expect(composing).toMatchObject({ handled: false, transactionCount: 0 });
+      expect(composing.state.doc.toString()).toBe(doc);
+
+      const guarded = createState(doc, EditorSelection.cursor(doc.length)).update({
+        effects: startWysiwygCompositionGuardEffect.of([{ from: 0, to: doc.length }]),
+      }).state;
+      const guardedResult = runStructuredEnter(guarded);
+      expect(guardedResult).toMatchObject({ handled: false, transactionCount: 0 });
+      expect(guardedResult.state.doc.toString()).toBe(doc);
+    }
+  });
+
+  it.each([
+    ["> - alpha", "> - alpha\n> - "],
+    ["> 1. item", "> 1. item\n> 2. "],
+    ["> - [ ] task", "> - [ ] task\n> - [ ] "],
+    ["> - parent\n>   - child", "> - parent\n>   - child\n>   - "],
+    ["- spring\n  - alpha", "- spring\n  - alpha\n  - "],
+  ])("最内层为列表时保留列表继续路径：%j", (doc, expected) => {
+    const result = runStructuredEnter(createState(doc, EditorSelection.cursor(doc.length)));
+    expect(result).toMatchObject({ handled: true, transactionCount: 1 });
+    expect(result.state.doc.toString()).toBe(expected);
+    expect(result.state.selection.main.head).toBe(expected.length);
+  });
+});

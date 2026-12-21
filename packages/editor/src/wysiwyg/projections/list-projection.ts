@@ -461,13 +461,23 @@ export function resolveQuoteLine(state: EditorState, line: Line): ResolvedQuoteL
         isProjectedBlockMarker(record, marker, state),
     ),
   );
+  const lastMarker = markersOnLine.toSorted((left, right) => left.to - right.to).at(-1);
+  let content = parsed ? parsed.content : line.text;
+  if (lastMarker) {
+    let contentStart = lastMarker.to;
+    const nextCharacter = state.doc.sliceString(contentStart, contentStart + 1);
+    if (nextCharacter === " " || nextCharacter === "\t") {
+      contentStart += 1;
+    }
+    content = line.text.slice(Math.max(0, Math.min(line.text.length, contentStart - line.from)));
+  }
   return {
     records,
     segments,
     prefix,
     separator: prefix.replace(/[ \t]+$/u, ""),
     depth: records.length,
-    content: parsed ? parsed.content : line.text,
+    content,
     parsed,
     hasMarkerOnLine,
     hasProjectedMarkerOnLine,

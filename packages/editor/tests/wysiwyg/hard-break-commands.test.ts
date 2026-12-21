@@ -1640,7 +1640,9 @@ describe("硬换行边界 Enter：行尾与续行内容起点按同一个结构�
       ["> - alpha\\\n>   beta", "> - alpha\n> - beta"],
       ["> 1. alpha\\\n>    beta", "> 1. alpha\n> 2. beta"],
       ["> - [ ] alpha\\\n>   beta", "> - [ ] alpha\n> - [ ] beta"],
-      ["- > alpha\\\n  > beta", "- > alpha\n  > beta"],
+      ["- > alpha\\\n  > beta", "- > alpha\n  >\n  > beta"],
+      ["1. > alpha\\\n   > beta", "1. > alpha\n   >\n   > beta"],
+      ["- > alpha\\\nbeta", "- > alpha\n  >\n  > beta"],
       ["- spring\n  - alpha\\\n    beta", "- spring\n  - alpha\n  - beta"],
     ] as const) {
       const head = doc.indexOf("beta");

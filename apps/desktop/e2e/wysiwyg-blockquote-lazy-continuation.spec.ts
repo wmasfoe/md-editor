@@ -94,7 +94,7 @@ function expectQuoteBorder(
   expectedTexts: readonly string[],
 ): readonly QuoteLineStyle[] {
   const matched = expectedTexts.map((text) => {
-    const line = lines.find((candidate) => candidate.text.trim() === text);
+    const line = lines.find((candidate) => candidate.text.trim().endsWith(text));
     expect(line, `缺少可见引用行 ${JSON.stringify(text)}`).toBeDefined();
     return line!;
   });
@@ -120,6 +120,31 @@ function expectTwoQuoteParagraphs(markdown: string, expectedTexts: readonly stri
   );
   expect(blockquotes).toHaveLength(1);
   const paragraphs = blockquotes[0]!.match(/<p\b[^>]*>[\s\S]*?<\/p>/gi) ?? [];
+  expect(paragraphs).toHaveLength(2);
+  for (const text of expectedTexts) {
+    expect(paragraphs.join("")).toContain(text);
+  }
+}
+
+function expectListQuoteOwnership(
+  markdown: string,
+  expectedTexts: readonly string[],
+  expectedListItemCount: number,
+): void {
+  const { html } = renderStaticHtml(markdown, { includeMarkers: false });
+  expect(html).toMatch(/<(?:ul|ol)\b/i);
+  expect([...html.matchAll(/<li\b[^>]*>/gi)]).toHaveLength(expectedListItemCount);
+  const blockquotes = [...html.matchAll(/<blockquote\b[^>]*>([\s\S]*?)<\/blockquote>/gi)];
+  expect(blockquotes).toHaveLength(1);
+  const blockquoteStart = html.indexOf("<blockquote");
+  const blockquoteEnd = html.indexOf("</blockquote>", blockquoteStart) + "</blockquote>".length;
+  const listItemStart = html.lastIndexOf("<li", blockquoteStart);
+  const listItemEnd = html.indexOf("</li>", blockquoteStart);
+  expect(listItemStart).toBeGreaterThanOrEqual(0);
+  expect(listItemEnd).toBeGreaterThanOrEqual(blockquoteEnd);
+  expect(html.slice(listItemStart, blockquoteStart)).toContain("<li");
+  expect(html.slice(blockquoteEnd, listItemEnd).trim()).toBe("");
+  const paragraphs = (blockquotes[0]![1] ?? "").match(/<p\b[^>]*>[\s\S]*?<\/p>/gi) ?? [];
   expect(paragraphs).toHaveLength(2);
   for (const text of expectedTexts) {
     expect(paragraphs.join("")).toContain(text);
@@ -210,4 +235,137 @@ test("引用内嵌任务列表继续不被外层引用分段拦截", async ({ pa
   await page.keyboard.press("Enter");
   await expect.poll(() => getMarkdown(page)).toBe("> - [ ] task\n> - [ ] ");
   await expect.poll(() => getSelectionHead(page)).toBe("> - [ ] task\n> - [ ] ".length);
+});
+
+const LIST_SEEDS: readonly {
+  readonly label: string;
+  readonly source: string;
+  readonly afterEnter: string;
+  readonly typeText: string;
+  readonly saved: string;
+  readonly initialBorder: readonly string[];
+  readonly finalBorder: readonly string[];
+  readonly htmlTexts: readonly string[];
+  readonly listItemCount: number;
+}[] = [
+  {
+    label: "无序列表项内嵌引用显式种子",
+    source: "- > alpha",
+    afterEnter: "- > alpha\n  >\n  > ",
+    typeText: "beta",
+    saved: "- > alpha\n  >\n  > beta",
+    initialBorder: ["alpha"],
+    finalBorder: ["alpha", "beta"],
+    htmlTexts: ["alpha", "beta"],
+    listItemCount: 1,
+  },
+  {
+    label: "有序列表项内嵌引用显式种子",
+    source: "1. > alpha",
+    afterEnter: "1. > alpha\n   >\n   > ",
+    typeText: "beta",
+    saved: "1. > alpha\n   >\n   > beta",
+    initialBorder: ["alpha"],
+    finalBorder: ["alpha", "beta"],
+    htmlTexts: ["alpha", "beta"],
+    listItemCount: 1,
+  },
+  {
+    label: "两位数有序列表容器宽度",
+    source: "10. > alpha",
+    afterEnter: "10. > alpha\n    >\n    > ",
+    typeText: "beta",
+    saved: "10. > alpha\n    >\n    > beta",
+    initialBorder: ["alpha"],
+    finalBorder: ["alpha", "beta"],
+    htmlTexts: ["alpha", "beta"],
+    listItemCount: 1,
+  },
+  {
+    label: "列表项内引用省略前缀 lazy 续行种子",
+    source: "- > alpha\nbeta",
+    afterEnter: "- > alpha\nbeta\n  >\n  > ",
+    typeText: "third",
+    saved: "- > alpha\nbeta\n  >\n  > third",
+    initialBorder: ["alpha", "beta"],
+    finalBorder: ["alpha", "beta", "third"],
+    htmlTexts: ["alpha", "beta", "third"],
+    listItemCount: 1,
+  },
+  {
+    label: "列表项内引用显式续行种子",
+    source: "- > alpha\n  > beta",
+    afterEnter: "- > alpha\n  > beta\n  >\n  > ",
+    typeText: "third",
+    saved: "- > alpha\n  > beta\n  >\n  > third",
+    initialBorder: ["alpha", "beta"],
+    finalBorder: ["alpha", "beta", "third"],
+    htmlTexts: ["alpha", "beta", "third"],
+    listItemCount: 1,
+  },
+  {
+    label: "嵌套列表项内嵌引用按容器链缩进",
+    source: "- parent\n  - > alpha",
+    afterEnter: "- parent\n  - > alpha\n    >\n    > ",
+    typeText: "beta",
+    saved: "- parent\n  - > alpha\n    >\n    > beta",
+    initialBorder: ["alpha"],
+    finalBorder: ["alpha", "beta"],
+    htmlTexts: ["alpha", "beta"],
+    listItemCount: 2,
+  },
+];
+
+for (const seed of LIST_SEEDS) {
+  test(`${seed.label}：真实 Enter + 输入 + 保存重开 + 列表/引用归属 HTML`, async ({ page }) => {
+    await openQuoteFixture(page, seed.source);
+
+    const initialLines = await quoteLineStyles(page);
+    expectQuoteBorder(initialLines, seed.initialBorder);
+
+    await setCaretAtEnd(page, seed.source);
+    await page.keyboard.press("Enter");
+    await expect.poll(() => getMarkdown(page)).toBe(seed.afterEnter);
+    await expect.poll(() => getSelectionHead(page)).toBe(seed.afterEnter.length);
+    await page.keyboard.type(seed.typeText);
+    await expect.poll(() => getMarkdown(page)).toBe(seed.saved);
+    await expect.poll(() => getSelectionHead(page)).toBe(seed.saved.length);
+
+    const editedLines = await quoteLineStyles(page);
+    expectQuoteBorder(editedLines, seed.finalBorder);
+    expectListQuoteOwnership(seed.saved, seed.htmlTexts, seed.listItemCount);
+
+    await page.evaluate(async () => {
+      await window.__MD_EDITOR_E2E__!.save();
+    });
+    await expect.poll(() => getPersistedMarkdown(page, QUOTE_PATH)).toBe(seed.saved);
+
+    await page.evaluate(async (otherPath) => {
+      await window.__MD_EDITOR_E2E__!.openFixture(otherPath);
+    }, OTHER_PATH);
+    await expect.poll(() => getFilePath(page)).toBe(OTHER_PATH);
+    await page.evaluate(async (quotePath) => {
+      await window.__MD_EDITOR_E2E__!.openFixture(quotePath);
+    }, QUOTE_PATH);
+    await expect.poll(() => getFilePath(page)).toBe(QUOTE_PATH);
+    await expect.poll(() => getMarkdown(page)).toBe(seed.saved);
+
+    const reopenedLines = await quoteLineStyles(page);
+    expectQuoteBorder(reopenedLines, seed.finalBorder);
+  });
+}
+
+test("列表项内引用行中/选区真实 Enter 在完整容器前缀下拆段", async ({ page }) => {
+  await openQuoteFixture(page, "- > alphaBetaDelta");
+  const source = "- > alphaBetaDelta";
+  const from = source.indexOf("Beta");
+  await page.evaluate(
+    ({ start, end }) => {
+      window.__MD_EDITOR_E2E__!.setSelection(start, end);
+    },
+    { start: from, end: from + "Beta".length },
+  );
+  await page.keyboard.press("Enter");
+  await expect.poll(() => getMarkdown(page)).toBe("- > alpha\n  >\n  > Delta");
+  await expect.poll(() => getSelectionHead(page)).toBe("- > alpha\n  >\n  > ".length);
 });
