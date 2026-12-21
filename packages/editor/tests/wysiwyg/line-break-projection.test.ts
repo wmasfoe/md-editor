@@ -619,7 +619,7 @@ describe("hard break display projection", () => {
       expect(hardBreakPlainText(result.state, 0, result.state.doc.length)).toBe(expectedPlain);
       expect(result.state.doc.toString()).toBe(doc);
     }
-    // 多空格与偶数反斜杠同样原样保留。
+    // 多空格与「偶数反斜杠 + 空格」同样原样保留（空格是正文，不是配对反斜杠）。
     for (const [doc, expectedPlain] of [
       ["甲" + ONE + "  <br>" + LF + "乙", "甲" + ONE + "  " + LF + "乙"],
       ["甲" + ONE + ONE + " <br>" + LF + "乙", "甲" + ONE + ONE + " " + LF + "乙"],
@@ -630,24 +630,62 @@ describe("hard break display projection", () => {
     }
   });
 
-  it("keeps non-guard spaces, tabs, even backslash runs and code untouched", () => {
-    // 任意空格、Tab、偶数反斜杠与行内代码里的类似形状都原样保留。
+  it("keeps non-guard spaces, tabs and code untouched", () => {
+    // 空格、Tab 与行内代码里的类似形状都原样保留（配对反斜杠另见下一组用例）。
     const BS = "\\";
     const cases: readonly (readonly [string, string])[] = [
       [`甲${BS}  <br>乙`, "  "], // 两个空格：不是保护空格
       [`甲${BS}\t<br>乙`, "\t"], // Tab：不是 ASCII 空格
-      [`甲${BS}${BS}<br>乙`, `${BS}${BS}`], // 偶数个反斜杠：自行配成字面转义
       ["甲`" + BS + " <br>`乙", " "], // 反斜杠与标签都在行内代码里
     ];
     for (const [doc, mustKeep] of cases) {
       const result = inspect(doc);
       const plain = hardBreakPlainText(result.state, 0, result.state.doc.length);
-      // 每种形状都必须保留它那一段非保护空白（偶数反斜杠用例断言保留的是原文本身）。
+      // 每种形状都必须保留它那一段非保护空白。
       expect(plain.length).toBeGreaterThan(0);
       expect(plain).toContain(mustKeep);
       // 原文逐字保留。
       expect(result.state.doc.toString()).toBe(doc);
     }
+  });
+
+  it("hides the paired backslash next to legal break markers (same rule as table cells)", () => {
+    // 标记左侧偶数个（≥2）连续反斜杠时，末尾 1 个是为标记配对转义的，属于换行源码跨度：
+    // WYSIWYG 与纯文本复制都必须把它一起隐藏，显示/复制 `C:\` + 换行而不是 `C:\\` + 换行。
+    // 只隐藏紧贴标记的**最后 1 个**，其余反斜杠仍逐字可见（与表格 Lane B 同口径）。
+    const BS = "\\";
+    const LF = "\n";
+    const cases: readonly (readonly [string, number, number, string])[] = [
+      // [源码, 装饰起点, 装饰终点, 期望纯文本]
+      [`C:${BS}${BS}<br>`, 3, 8, `C:${BS}${LF}`],
+      [`C:${BS}${BS}<br>乙`, 3, 8, `C:${BS}${LF}乙`],
+      [`C:${BS}${BS}${BS}${BS}<br>乙`, 5, 10, `C:${BS}${BS}${BS}${LF}乙`],
+      [`C:${BS}${BS}${BS}${LF}b`, 3, 5, `C:${BS}${LF}b`],
+      [`C:${BS}${BS}${BS}${BS}${BS}${LF}b`, 5, 7, `C:${BS}${BS}${BS}${LF}b`],
+    ];
+    for (const [doc, decoFrom, decoTo, expectedPlain] of cases) {
+      const result = inspect(doc);
+      expect(result.decorations).toMatchObject([{ from: decoFrom, to: decoTo }]);
+      expect(hardBreakPlainText(result.state, 0, result.state.doc.length)).toBe(expectedPlain);
+      // 原文逐字保留（只做装饰，不改文档）。
+      expect(result.state.doc.toString()).toBe(doc);
+    }
+  });
+
+  it("keeps odd backslash runs and code spans literal (no paired backslash to hide)", () => {
+    const BS = "\\";
+    const LF = "\n";
+    // 奇数个反斜杠会把标记转义掉：`<br>` 不是标签、LF 不是硬换行，全部保持原文。
+    // 单个反斜杠 + LF 仍是合法硬换行（无配对反斜杠可隐藏，只隐藏标记自身）。
+    for (const doc of [`C:${BS}<br>乙`, `C:${BS}${BS}${BS}<br>乙`, "C:`" + BS + BS + "<br>`乙"]) {
+      const result = inspect(doc);
+      expect(result.decorations).toEqual([]);
+      expect(hardBreakPlainText(result.state, 0, result.state.doc.length)).toBe(doc);
+      expect(result.state.doc.toString()).toBe(doc);
+    }
+    const single = inspect(`C:${BS}${LF}b`);
+    expect(single.decorations).toMatchObject([{ from: 2, to: 3 }]);
+    expect(hardBreakPlainText(single.state, 0, single.state.doc.length)).toBe(`C:${LF}b`);
   });
 
   it("produces no decorations in source mode", () => {

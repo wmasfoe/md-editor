@@ -9,6 +9,11 @@
  * - 行内 `<br>`：替换为受控的 `<br>` 挂件（`lineBreaks = 1`），属性一律丢弃；
  * - 独占一行的 `<br>`：连同相邻的一次物理换行一起隐藏，避免普通软换行在视觉上多出空行。
  *
+ * 配对反斜杠：标记左侧紧邻**偶数个（≥2）**连续反斜杠时，末尾那 1 个是为标记配对转义的
+ * （`C:\\<br>`、`C:\\` + LF），它属于换行源码跨度，必须与标记一起隐藏，否则用户会看到
+ * `C:\\` + 换行这种比键入时多一个反斜杠的视觉跳变。判据统一由
+ * `markdown/line-break-paired-backslash.ts` 提供，与纯文本复制、表格单元格同一口径。
+ *
  * 源码模式不产生装饰；标记不随当前行/选区/输入显形。
  */
 
@@ -19,6 +24,7 @@ import { continuationPrefixComponentsAt } from "../../markdown/line-break-contai
 import { isSameParagraphSoftContinuation } from "../../markdown/line-break-plain.ts";
 import { matchLineBreakLedHtmlBlock } from "../../markdown/line-break-html-block.ts";
 import { hardBreakContinuationLengths } from "../../markdown/line-break-continuation.ts";
+import { pairedBackslashStart } from "../../markdown/line-break-paired-backslash.ts";
 import { isEffectiveHardBreakRecord } from "../../markdown/line-break-real.ts";
 import type { MarkdownRangeRecord } from "@md-editor/plugin-sdk/syntax";
 import { markdownRangeIndexField, type MarkdownRangeIndex } from "../../markdown/range-index.ts";
@@ -245,12 +251,24 @@ function planForRecord(
   return null;
 }
 
+/**
+ * 标记左侧配对反斜杠的文档坐标（没有时原样返回 `markerFrom`）。
+ *
+ * 只看**同一行内**紧邻的反斜杠，绝不跨物理换行把上一行的反斜杠算进来。
+ */
+function pairedBackslashFrom(state: EditorState, markerFrom: number): number {
+  const line = state.doc.lineAt(markerFrom);
+  const start = pairedBackslashStart(line.text, markerFrom - line.from);
+  return start === null ? markerFrom : line.from + start;
+}
+
 /** 反斜杠 / 两个以上空格硬换行：隐藏换行前的标记，保留真实换行。 */
 function planHardBreak(record: MarkdownRangeRecord, state: EditorState): LineBreakPlan | null {
   if (!isEffectiveHardBreakRecord(state, record)) {
     return null;
   }
-  const from = record.fullRange.from;
+  // 配对反斜杠（`C:\\` + LF 里末尾那个 `\`）属于换行源码跨度，与标记一起隐藏。
+  const from = pairedBackslashFrom(state, record.fullRange.from);
   const to = record.fullRange.to;
   const raw = state.sliceDoc(from, to);
   const newlineLength = raw.endsWith("\r\n") ? 2 : raw.endsWith("\n") ? 1 : 0;
@@ -317,12 +335,14 @@ function planStandaloneHtmlBreakBlock(
     return buildHtmlBreakPlan(record, state, index, tagFrom, tagTo);
   }
   // 标签后的物理换行已经提供断行：只隐藏前导标签，后续普通正文保持可编辑。
+  // 配对反斜杠属于标签源码跨度，与标签一起隐藏（`C:\\<br>` 显示 `C:\` + 换行）。
+  const planFrom = pairedBackslashFrom(state, tagFrom);
   return {
-    from: tagFrom,
+    from: planFrom,
     to: tagTo,
     widget: false,
     hiddenAfter: "stay",
-    atomicFrom: tagFrom,
+    atomicFrom: planFrom,
     atomicTo: tagTo,
     recordId: record.id,
     role: HTML_BREAK_TAG_ROLE,
@@ -412,12 +432,16 @@ function buildHtmlBreakPlan(
     if (normalized === null || !isLineBreakHtmlTag(normalized)) {
       return null;
     }
-    return planMultilineBreakTag(record, state, from, to);
+    // 配对反斜杠同样属于跨行标签的源码跨度。
+    return planMultilineBreakTag(record, state, pairedBackslashFrom(state, from), to);
   }
   if (!isLineBreakHtmlTag(raw)) {
     return null;
   }
-  const planFrom = from;
+  // 配对反斜杠（`C:\\<br>` 里末尾那个 `\`）属于换行源码跨度：装饰、原子范围与
+  // 纯文本复制都从它开始，因此 WYSIWYG 显示 `C:\` + 换行，与键入内容一致。
+  // 行首/行尾判定仍用标签自身起点，配对反斜杠不改变「标签在行内还是独占一行」的语义。
+  const planFrom = pairedBackslashFrom(state, from);
   const line = doc.lineAt(from);
   const atLineStart = isOnlyHiddenPrefix(index, doc, line.from, from);
   const atLineEnd = doc.sliceString(to, line.to).trim().length === 0;

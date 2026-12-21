@@ -325,7 +325,8 @@ export function commitTableCellRange(
  *
  * 矩形剪贴板里带的是视觉文本（`甲\n乙`），而源码里是 `甲<BR />乙`：直接比较两者
  * 永远不相等，会让“同内容回贴”把整片表格重写成标准 `<br>`（实测缺陷）。
- * 保护空格属于换行源码跨度，拆行后自然不出现，因此这里也不需要额外处理。
+ * 配对反斜杠（换行标签左侧偶数个反斜杠中的末尾 1 个）属于换行源码跨度，
+ * 拆行后自然不出现，因此这里也不需要额外处理。
  */
 function cellSourceToVisualText(raw: string): string {
   return splitCellVisualLines(decodeTableCellSource(raw)).join("\n");
@@ -391,7 +392,7 @@ function planRowChanges(
       missingCells.set(colIndex, encoded);
       return;
     }
-    // 逻辑内容（真实换行、字面量、竖线、保护空格正确区分）与原格完全相同时跳过：
+    // 逻辑内容（真实换行、字面量、竖线、配对反斜杠正确区分）与原格完全相同时跳过：
     // 同内容回贴不应把 `<BR />`、`<Br title="x>y" />` 改写成标准 `<br>`，
     // 也不应改动原有空白。空格的可见差异由下面两个分支各自处理。
     if (cellSourceToVisualText(span.raw) === cellText) {
@@ -461,7 +462,7 @@ function planAppendedRows(
       return;
     }
     // 粘贴内容带的是视觉文本：真实换行必须先写成 `<br>`（并与 `planRowChanges`
-    // 共用同一套保护空格/原写法规则），否则 `escapeTableCellText` 会把换行压成空格，
+    // 共用同一套配对反斜杠/原写法规则），否则 `escapeTableCellText` 会把换行压成空格，
     // 新行丢失换行（历史缺陷）。管道编码与 `planRowChanges` 一致且幂等。
     const filled = Array.from({ length: columnCount }, (_, colIndex) => {
       const offset = colIndex - startCol;

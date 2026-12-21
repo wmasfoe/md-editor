@@ -107,6 +107,38 @@ describe("hard break plain text conversion", () => {
     expect(markdownHardBreakPlainText(`甲C:${BS} <br\n/>乙`)).toBe(`甲C:${BS} \n乙`);
   });
 
+  it("hides the paired backslash next to break markers (same rule as table cells)", () => {
+    // 标记左侧偶数个（≥2）连续反斜杠时，末尾 1 个是配对转义反斜杠，属于换行源码跨度：
+    // 纯文本复制必须把它一起替换成换行，否则复制结果比屏幕可见文本多一个反斜杠。
+    const BS = "\\";
+    const LF = "\n";
+    // 合法 `<br>`（同行内、行尾、文末）
+    expect(markdownHardBreakPlainText(`C:${BS}${BS}<br>`)).toBe(`C:${BS}${LF}`);
+    expect(markdownHardBreakPlainText(`C:${BS}${BS}<br>乙`)).toBe(`C:${BS}${LF}乙`);
+    expect(markdownHardBreakPlainText(`C:${BS}${BS}<BR />`)).toBe(`C:${BS}${LF}`);
+    expect(markdownHardBreakPlainText(`C:${BS}${BS}${BS}${BS}<br>乙`)).toBe(
+      `C:${BS}${BS}${BS}${LF}乙`,
+    );
+    // 反斜杠硬换行（`\` + LF）：只吞掉紧贴标记的最后 1 个反斜杠。
+    expect(markdownHardBreakPlainText(`C:${BS}${BS}${BS}${LF}b`)).toBe(`C:${BS}${LF}b`);
+    expect(markdownHardBreakPlainText(`C:${BS}${BS}${BS}${BS}${BS}${LF}b`)).toBe(
+      `C:${BS}${BS}${BS}${LF}b`,
+    );
+    // 行尾标签 + 物理换行（非文末）。
+    expect(markdownHardBreakPlainText(`C:${BS}${BS}<br>${LF}乙`)).toBe(`C:${BS}${LF}乙`);
+    // 容器内同样适用。
+    expect(markdownHardBreakPlainText(`> C:${BS}${BS}<br>乙`)).toBe(`> C:${BS}${LF}乙`);
+    expect(markdownHardBreakPlainText(`- C:${BS}${BS}${BS}${LF}b`)).toBe(`- C:${BS}${LF}b`);
+    // 奇数个反斜杠会把标记转义掉：不构成换行，全部保持原文。
+    for (const source of [
+      `C:${BS}<br>乙`,
+      `C:${BS}${BS}${BS}<br>乙`,
+      "C:`" + BS + BS + "<br>`乙",
+    ]) {
+      expect(markdownHardBreakPlainText(source)).toBe(source);
+    }
+  });
+
   it("leaves literal escapes, code, soft breaks and literal slashes unchanged", () => {
     for (const source of [
       "甲\\乙",

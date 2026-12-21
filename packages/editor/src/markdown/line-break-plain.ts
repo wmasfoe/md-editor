@@ -7,6 +7,11 @@
  * - `HardBreak`（反斜杠 / 两个以上空格 + 换行）→ 一个换行；
  * - 合法 `<br>` 标签：同行内 → 一个换行；行首/行尾/独占行 → 由原有物理换行提供断行，
  *   独占一行时吞掉相邻一次物理换行，避免普通软换行叠出空白行。
+ *
+ * 配对反斜杠：标记左侧紧邻**偶数个（≥2）**连续反斜杠时，末尾那 1 个是为标记配对转义的，
+ * 它属于换行源码跨度（`C:\\<br>` → 纯文本 `C:\` + LF），必须与标记一起替换，
+ * 否则复制结果比屏幕上的可见文本多一个反斜杠。判据由
+ * `./line-break-paired-backslash.ts` 统一提供，与投影、表格单元格同一口径。
  */
 
 import type { SyntaxNode } from "@lezer/common";
@@ -16,6 +21,7 @@ import { M1_MARKDOWN_EXTENSIONS } from "./extensions.ts";
 import { continuationPrefixForText } from "./line-break-prefix.ts";
 import { hardBreakContinuationLengths } from "./line-break-continuation.ts";
 import { matchLineBreakLedHtmlBlock } from "./line-break-html-block.ts";
+import { pairedBackslashStart } from "./line-break-paired-backslash.ts";
 import {
   containerComponentsForNode,
   isContainerEndedStandaloneBreakTag,
@@ -158,6 +164,21 @@ const HIDDEN_MARKER_NODE_NAMES: ReadonlySet<string> = new Set([
   "TaskMarker",
   "HeaderMark",
 ]);
+
+/**
+ * 标记左侧配对反斜杠的源码坐标；没有时原样返回 `markerFrom`。
+ *
+ * 只看**同一行内**紧邻的反斜杠（从标记到行首之间），绝不跨物理换行把上一行的反斜杠算进来。
+ */
+function pairedBackslashStartAt(
+  source: string,
+  lineStarts: readonly number[],
+  markerFrom: number,
+): number {
+  const line = lineAt(lineStarts, source.length, markerFrom);
+  const start = pairedBackslashStart(source.slice(line.from, line.to), markerFrom - line.from);
+  return start === null ? markerFrom : line.from + start;
+}
 
 function isOnlyHiddenPrefixText(
   source: string,
@@ -393,7 +414,13 @@ function buildPlainText(source: string, fragmentMode: boolean): string {
         const matched = fragmentMode
           ? matchedFragmentContinuationPrefixLength(source, node.to)
           : hardBreakPlainContinuationLength(source, lineStarts, node.from, node.to);
-        replacements.push({ from: node.from, to: node.to + matched, insert: "\n" });
+        // 配对反斜杠（`C:\\` + LF 里末尾那个 `\`）属于换行源码跨度，
+        // 与标记一起替换成一个换行，否则复制结果会多出一个可见反斜杠。
+        replacements.push({
+          from: pairedBackslashStartAt(source, lineStarts, node.from),
+          to: node.to + matched,
+          insert: "\n",
+        });
       }
       return;
     }
@@ -402,13 +429,26 @@ function buildPlainText(source: string, fragmentMode: boolean): string {
       if (isLineBreakHtmlTag(raw) || isMultilineBreakTagText(raw)) {
         // 跨行标签整段归一成一个换行；单行标签仍走原有行首/行尾计划。
         if (/[\r\n]/u.test(raw) && isMultilineBreakTagText(raw)) {
-          replacements.push({ from: node.from, to: node.to, insert: "\n" });
+          replacements.push({
+            from: pairedBackslashStartAt(source, lineStarts, node.from),
+            to: node.to,
+            insert: "\n",
+          });
           return;
         }
         const plan = planTagReplacement(parseSource, lineStarts, node.from, node.to, context);
         if (plan) {
           const remapped = fragmentMode ? remapFragmentTagPlan(source, lineStarts, plan) : plan;
-          replacements.push(remapped);
+          // 配对反斜杠属于标签源码跨度：即使计划原本只覆盖标签（行首/行尾分支），
+          // 也要把它一并纳入替换范围，否则纯文本会多出一个反斜杠。
+          // 独占一行分支的起点是上一行的物理换行，不是标签跨度，必须排除。
+          replacements.push({
+            ...remapped,
+            from:
+              remapped.from === node.from
+                ? pairedBackslashStartAt(source, lineStarts, node.from)
+                : remapped.from,
+          });
         }
       }
       return;
@@ -420,7 +460,11 @@ function buildPlainText(source: string, fragmentMode: boolean): string {
         const tagFrom = node.from + block.tagFrom;
         const tagTo = node.from + block.tagTo;
         if (block.hasFollowingContent) {
-          replacements.push({ from: tagFrom, to: tagTo, insert: "" });
+          replacements.push({
+            from: pairedBackslashStartAt(source, lineStarts, tagFrom),
+            to: tagTo,
+            insert: "",
+          });
         } else {
           const plan = planTagReplacement(parseSource, lineStarts, tagFrom, tagTo, context);
           if (plan) {

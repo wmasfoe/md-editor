@@ -24,7 +24,10 @@ import {
   configureWysiwygProjectionFeatures,
   wysiwygProjectionField,
 } from "../../src/wysiwyg/state/projection-field.ts";
-import { lineBreakProjectionField } from "../../src/wysiwyg/projections/line-break-projection.ts";
+import {
+  hardBreakPlainText,
+  lineBreakProjectionField,
+} from "../../src/wysiwyg/projections/line-break-projection.ts";
 import { hardBreakProtectionExtension } from "../../src/wysiwyg/editing/hard-break-protection.ts";
 import { recentTypedMarkerField } from "../../src/wysiwyg/editing/hard-break-typed-marker.ts";
 import { handleBlockquoteEnter } from "../../src/wysiwyg/editing/markdown-commands.ts";
@@ -662,6 +665,62 @@ describe("hard break editing semantics", () => {
       }),
     );
     expect(evenProtected.state().doc.toString()).toBe(`甲${BS.repeat(2)}<br>`);
+  });
+
+  it("hides the paired backslash in WYSIWYG while keeping session delete protection", () => {
+    // 收口 A：与表格 Lane B 同口径。`C:\` + Shift+Enter 写出的 `C:\\<br>` /
+    // `C:\\\` + LF 里，紧贴标记的最后 1 个反斜杠属于换行源码跨度：
+    // 投影与纯文本复制都必须隐藏它（显示 `C:\` + 换行），会话内 Backspace 仍能精确还原 `C:\`。
+    const BS = "\\";
+    const LF = "\n";
+
+    // 段末 Shift+Enter → 待定 `<br>`：装饰与纯文本都从配对反斜杠开始。
+    const pending = createHarness(createState(`C:${BS}`, EditorSelection.cursor(3)));
+    expect(insertHardBreak(pending.view)).toBe(true);
+    expect(pending.state().doc.toString()).toBe(`C:${BS.repeat(2)}<br>`);
+    expect(pending.state().field(hardBreakSessionField)).toMatchObject([
+      { from: 4, to: 8, kind: "tag", guard: 1 },
+    ]);
+    // WYSIWYG 只露出用户键入的那 1 个反斜杠（不出现 `C:\\` 的视觉跳变）。
+    expect(
+      projectionRanges(pending.state(), pending.state().field(lineBreakProjectionField)),
+    ).toEqual([{ from: 3, to: 8 }]);
+    expect(hardBreakPlainText(pending.state(), 0, pending.state().doc.length)).toBe(`C:${BS}${LF}`);
+    // 会话内 Backspace 精确还原为 `C:\`（保留用户原来的单个反斜杠）。
+    setSelection(pending, 8);
+    expect(handleHardBreakBackspace(pending.view)).toBe(true);
+    expect(pending.state().doc.toString()).toBe(`C:${BS}`);
+
+    // 续写正文回写成反斜杠硬换行：`C:\\\` + LF + `b` 同样只隐藏最后 1 个反斜杠。
+    const slash = createHarness(createState(`C:${BS}`, EditorSelection.cursor(3)));
+    expect(insertHardBreak(slash.view)).toBe(true);
+    expect(typeText(slash, "b")).toBe(true);
+    expect(slash.state().doc.toString()).toBe(`C:${BS.repeat(3)}${LF}b`);
+    expect(projectionRanges(slash.state(), slash.state().field(lineBreakProjectionField))).toEqual([
+      { from: 3, to: 5 },
+    ]);
+    expect(hardBreakPlainText(slash.state(), 0, slash.state().doc.length)).toBe(`C:${BS}${LF}b`);
+    setSelection(slash, 6);
+    expect(handleHardBreakBackspace(slash.view)).toBe(true);
+    expect(slash.state().doc.toString()).toBe(`C:${BS}b`);
+
+    // 非本次会话的旧文档：配对反斜杠不被误删（保留用户原有的 `\\`）。
+    const opened = createHarness(createState(`C:${BS.repeat(2)}<br>`, EditorSelection.cursor(8)));
+    expect(opened.state().field(hardBreakSessionField)).toEqual([]);
+    expect(
+      projectionRanges(opened.state(), opened.state().field(lineBreakProjectionField)),
+    ).toEqual([{ from: 3, to: 8 }]);
+    expect(handleHardBreakBackspace(opened.view)).toBe(false);
+    expect(opened.state().doc.toString()).toBe(`C:${BS.repeat(2)}<br>`);
+
+    // 四个反斜杠（两对）：只隐藏紧贴标记的最后 1 个，其余 3 个仍是可见正文。
+    const quad = createHarness(createState(`C:${BS.repeat(4)}<br>`, EditorSelection.cursor(10)));
+    expect(projectionRanges(quad.state(), quad.state().field(lineBreakProjectionField))).toEqual([
+      { from: 5, to: 10 },
+    ]);
+    expect(hardBreakPlainText(quad.state(), 0, quad.state().doc.length)).toBe(
+      `C:${BS.repeat(3)}${LF}`,
+    );
   });
 
   it("leaves literal backslashes, opened documents and source mode untouched", () => {
@@ -1326,6 +1385,14 @@ describe("hard break editing semantics", () => {
     expect(target.state().doc.toString()).toBe("头尾");
   });
 });
+
+/** 换行投影的装饰范围（含挂件与隐藏标记），用于断言配对反斜杠是否被纳入源码跨度。 */
+function projectionRanges(
+  state: EditorState,
+  projection: { readonly decorations: DecorationSet },
+): { from: number; to: number }[] {
+  return collectRanges(projection.decorations, state.doc.length);
+}
 
 function collectRanges(set: DecorationSet, length: number): { from: number; to: number }[] {
   const out: { from: number; to: number }[] = [];

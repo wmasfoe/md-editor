@@ -25,6 +25,10 @@
  * 是标签）。因此源码里紧贴换行标签、且**数量为偶数（≥2）**的连续反斜杠中，末尾那 1 个
  * 是给标签做配对转义的：`C:\\<br>乙` 渲染为 `C:\` + 换行。
  *
+ * 奇偶判定统一复用 `markdown/line-break-paired-backslash.ts` 的 `pairedBackslashStart`，
+ * 与正文硬换行的投影（`line-break-projection.ts`）和纯文本复制（`line-break-plain.ts`）
+ * 保持同一口径，不在本模块重复维护奇偶规则。
+ *
  * 这条配对规则只影响展示/源码跨度划分，不吞任何用户字符：
  *
  * - 读（`findLineBreakSegments`）：偶数个反斜杠紧贴合法标签时，末尾 1 个归入 `break.raw`
@@ -46,6 +50,7 @@
  */
 
 import { matchLineBreakHtmlTagPrefix } from "@md-editor/shared/internals";
+import { pairedBackslashStart } from "../../../markdown/line-break-paired-backslash.ts";
 
 /** 行内换行标签在**新建**换行时写入的形式（已有标签保持原写法）。 */
 export const LINE_BREAK_SOURCE = "<br>";
@@ -106,15 +111,16 @@ export function findLineBreakSegments(text: string): readonly CellSegment[] {
       // 配对反斜杠：偶数个（≥2）连续字面反斜杠紧贴合法换行标签时，末尾 1 个反斜杠
       // 属于换行源码跨度（`\\<br>` 中它是给 `<br>` 做配对转义的），文本保留其余反斜杠。
       // 奇数个反斜杠后的 `<` 已被转义（不是标签），走下面的逐字符转义分支。
+      // 奇偶与配对位置统一由 `line-break-paired-backslash.ts` 回答，本模块只负责切段。
       let runEnd = index;
       while (text[runEnd] === "\\") {
         runEnd += 1;
       }
-      const runLength = runEnd - index;
-      if (runLength % 2 === 0 && text[runEnd] === "<") {
+      const pairStart = pairedBackslashStart(text, runEnd);
+      if (pairStart !== null && text[runEnd] === "<") {
         const tagRaw = matchLineBreakHtmlTagPrefix(text.slice(runEnd));
         if (tagRaw !== null) {
-          buffer += text.slice(index, runEnd - 1);
+          buffer += text.slice(index, pairStart);
           flush();
           segments.push({ kind: "break", raw: `\\${tagRaw}` });
           index = runEnd + tagRaw.length;
