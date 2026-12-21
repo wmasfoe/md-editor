@@ -14,7 +14,10 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
-  settings: { ai: { enabled: false }, dictation: { enabled: false, locale: null } },
+  settings: {
+    ai: { enabled: false },
+    dictation: { enabled: false, locale: null, hapticFeedback: true },
+  },
   document: { hasActiveDocument: true, openedAsset: null as string | null },
   supported: true,
   updateStatus: { state: "idle" },
@@ -85,7 +88,10 @@ const hasMicButton = () =>
   container.querySelector('[data-testid="dictation-trigger"], [data-testid="dictation-control"]');
 
 beforeEach(() => {
-  state.settings = { ai: { enabled: false }, dictation: { enabled: false, locale: null } };
+  state.settings = {
+    ai: { enabled: false },
+    dictation: { enabled: false, locale: null, hapticFeedback: true },
+  };
   state.document = { hasActiveDocument: true, openedAsset: null };
   state.supported = true;
   state.updateStatus = { state: "idle" };
@@ -104,7 +110,7 @@ afterEach(() => {
 
 describe("title-bar dictation activity indicator", () => {
   it("never renders a resident mic button", () => {
-    state.settings.dictation = { enabled: true, locale: null };
+    state.settings.dictation = { enabled: true, locale: null, hapticFeedback: true };
     render();
     expect(hasMicButton()).toBeNull();
   });
@@ -116,13 +122,13 @@ describe("title-bar dictation activity indicator", () => {
   });
 
   it("stays hidden when dictation is enabled but idle", () => {
-    state.settings.dictation = { enabled: true, locale: null };
+    state.settings.dictation = { enabled: true, locale: null, hapticFeedback: true };
     render();
     expect(indicator()).toBeNull();
   });
 
   it("appears while the microphone is in use and disappears as soon as it stops", () => {
-    state.settings.dictation = { enabled: true, locale: null };
+    state.settings.dictation = { enabled: true, locale: null, hapticFeedback: true };
     render();
     act(() => setDictationActive(true));
     const element = indicator();
@@ -143,7 +149,7 @@ describe("title-bar dictation activity indicator", () => {
   });
 
   it("requires an active body document and no asset preview", () => {
-    state.settings.dictation = { enabled: true, locale: null };
+    state.settings.dictation = { enabled: true, locale: null, hapticFeedback: true };
     act(() => setDictationActive(true));
 
     state.document = { hasActiveDocument: false, openedAsset: null };
@@ -160,7 +166,7 @@ describe("title-bar dictation activity indicator", () => {
   });
 
   it("requires platform support", () => {
-    state.settings.dictation = { enabled: true, locale: null };
+    state.settings.dictation = { enabled: true, locale: null, hapticFeedback: true };
     state.supported = false;
     act(() => setDictationActive(true));
     render();
@@ -168,7 +174,7 @@ describe("title-bar dictation activity indicator", () => {
   });
 
   it("follows the shared dynamic order: later-triggered icons sit to the left", () => {
-    state.settings.dictation = { enabled: true, locale: null };
+    state.settings.dictation = { enabled: true, locale: null, hapticFeedback: true };
     state.updateStatus = { state: "available" };
     state.updatePromptState = { dismissedVersion: null, notifiedVersion: null };
     render();

@@ -615,6 +615,8 @@ export const zhHant: TranslationSchema = {
       languageLabel: "聽寫語言",
       languageZh: "普通話",
       languageEn: "美式英語",
+      hapticLabel: "觸控板振動回饋",
+      hapticDescription: "開始聽寫或被打斷時輕震觸控板，跟隨系統觸控板觸感設定。",
       bodyLongPressLabel: "長按正文聽寫",
       bodyLongPressDescription: "按住觸控板或滑鼠左鍵約半秒，鬆開寫入。",
       allow: "允許聽寫",

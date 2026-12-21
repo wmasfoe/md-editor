@@ -71,7 +71,7 @@ afterEach(() => {
 
 describe("DictationSettingsSection layout", () => {
   it("renders the section anchored at #editor-dictation-section with a language picker", async () => {
-    render({ enabled: false, locale: null }, () => {});
+    render({ enabled: false, locale: null, hapticFeedback: true }, () => {});
     await settle();
     const section = query("#editor-dictation-section");
     expect(section).not.toBeNull();
@@ -88,7 +88,7 @@ describe("DictationSettingsSection layout", () => {
 describe("enabling requires a granted permission", () => {
   it("enables and shows the ready notice when authorization succeeds", async () => {
     const changes: AppDictationSettings[] = [];
-    render({ enabled: false, locale: null }, (next) => changes.push(next));
+    render({ enabled: false, locale: null, hapticFeedback: true }, (next) => changes.push(next));
     await settle();
 
     await act(async () => {
@@ -98,7 +98,7 @@ describe("enabling requires a granted permission", () => {
     });
 
     expect(prepare).toHaveBeenCalledWith(expect.objectContaining({ requestAccess: true }));
-    expect(changes.at(-1)).toEqual({ enabled: true, locale: null });
+    expect(changes.at(-1)).toEqual({ enabled: true, locale: null, hapticFeedback: true });
     expect(statusText()).toContain("已就绪");
     expect(statusText()).toContain("正文长按");
   });
@@ -106,7 +106,7 @@ describe("enabling requires a granted permission", () => {
   it("stays off and offers Retry when authorization is denied", async () => {
     prepare.mockImplementation(async () => "microphoneDenied");
     const changes: AppDictationSettings[] = [];
-    render({ enabled: false, locale: null }, (next) => changes.push(next));
+    render({ enabled: false, locale: null, hapticFeedback: true }, (next) => changes.push(next));
     await settle();
 
     await act(async () => {
@@ -151,7 +151,7 @@ describe("enabling requires a granted permission", () => {
       changes.push(next);
       render(next, onChange);
     };
-    render({ enabled: false, locale: null }, onChange);
+    render({ enabled: false, locale: null, hapticFeedback: true }, onChange);
     await settle();
 
     act(() => toggle().click());
@@ -164,7 +164,7 @@ describe("enabling requires a granted permission", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    expect(changes.at(-1)).toEqual({ enabled: true, locale: null });
+    expect(changes.at(-1)).toEqual({ enabled: true, locale: null, hapticFeedback: true });
     expect(toggle().checked).toBe(true);
   });
 
@@ -182,12 +182,12 @@ describe("enabling requires a granted permission", () => {
       // 模拟真实受控父组件：变更立刻回流成新的 props。
       render(next, onChange);
     };
-    render({ enabled: true, locale: null }, onChange);
+    render({ enabled: true, locale: null, hapticFeedback: true }, onChange);
     await settle();
 
     // 已开启态下先关掉，再打开（授权在途），再关掉：迟到的授权不得重新打开。
     act(() => toggle().click());
-    expect(changes.at(-1)).toEqual({ enabled: false, locale: null });
+    expect(changes.at(-1)).toEqual({ enabled: false, locale: null, hapticFeedback: true });
     expect(toggle().checked).toBe(false);
 
     prepare.mockClear();
@@ -204,7 +204,7 @@ describe("enabling requires a granted permission", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    expect(changes.at(-1)).toEqual({ enabled: false, locale: null });
+    expect(changes.at(-1)).toEqual({ enabled: false, locale: null, hapticFeedback: true });
     expect(toggle().checked).toBe(false);
   });
 });
@@ -225,7 +225,7 @@ describe("macOS authorization prompt focus race", () => {
       changes.push(next);
       render(next, onChange);
     };
-    render({ enabled: false, locale: null }, onChange);
+    render({ enabled: false, locale: null, hapticFeedback: true }, onChange);
     await settle();
     prepare.mockClear();
 
@@ -248,7 +248,7 @@ describe("macOS authorization prompt focus race", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    expect(changes.at(-1)).toEqual({ enabled: true, locale: null });
+    expect(changes.at(-1)).toEqual({ enabled: true, locale: null, hapticFeedback: true });
     expect(toggle().checked).toBe(true);
     expect(prepare.mock.calls.every(([input]) => input.requestAccess === true)).toBe(true);
   });
@@ -260,14 +260,14 @@ describe("macOS authorization prompt focus race", () => {
       changes.push(next);
       render(next, onChange);
     };
-    render({ enabled: false, locale: null }, onChange);
+    render({ enabled: false, locale: null, hapticFeedback: true }, onChange);
     await settle();
     await act(async () => {
       toggle().click();
       await Promise.resolve();
       await Promise.resolve();
     });
-    expect(changes.at(-1)).toEqual({ enabled: true, locale: null });
+    expect(changes.at(-1)).toEqual({ enabled: true, locale: null, hapticFeedback: true });
 
     prepare.mockClear();
     await act(async () => {
@@ -285,7 +285,7 @@ describe("macOS authorization prompt focus race", () => {
       changes.push(next);
       render(next, onChange);
     };
-    render({ enabled: true, locale: null }, onChange);
+    render({ enabled: true, locale: null, hapticFeedback: true }, onChange);
     await settle();
 
     await act(async () => {
@@ -317,7 +317,7 @@ describe("macOS authorization prompt focus race", () => {
       changes.push(next);
       render(next, onChange);
     };
-    render({ enabled: false, locale: null }, onChange);
+    render({ enabled: false, locale: null, hapticFeedback: true }, onChange);
     await settle();
     prepare.mockClear();
     act(() => toggle().click());
@@ -345,7 +345,7 @@ describe("macOS authorization prompt focus race", () => {
 describe("language changes", () => {
   it("persists the explicit choice and passively rechecks the new language", async () => {
     const changes: AppDictationSettings[] = [];
-    render({ enabled: false, locale: null }, (next) => changes.push(next));
+    render({ enabled: false, locale: null, hapticFeedback: true }, (next) => changes.push(next));
     await settle();
     prepare.mockClear();
 
@@ -356,7 +356,7 @@ describe("language changes", () => {
       await Promise.resolve();
     });
 
-    expect(changes.at(-1)).toEqual({ enabled: false, locale: "en-US" });
+    expect(changes.at(-1)).toEqual({ enabled: false, locale: "en-US", hapticFeedback: true });
     expect(prepare).toHaveBeenCalledWith({ locale: "en-US", requestAccess: false });
   });
 
@@ -373,7 +373,7 @@ describe("language changes", () => {
       changes.push(next);
       render(next, onChange);
     };
-    render({ enabled: false, locale: null }, onChange);
+    render({ enabled: false, locale: null, hapticFeedback: true }, onChange);
     await settle();
     // 丢弃挂载时的被动探测，只观察这次交互里的两次显式请求。
     prepare.mockClear();
@@ -394,20 +394,74 @@ describe("language changes", () => {
       resolvers[0]!("ready");
       await Promise.resolve();
     });
-    expect(changes.at(-1)).toEqual({ enabled: false, locale: "en-US" });
+    expect(changes.at(-1)).toEqual({ enabled: false, locale: "en-US", hapticFeedback: true });
     await act(async () => {
       resolvers[1]!("ready");
       await Promise.resolve();
       await Promise.resolve();
     });
-    expect(changes.at(-1)).toEqual({ enabled: true, locale: "en-US" });
+    expect(changes.at(-1)).toEqual({ enabled: true, locale: "en-US", hapticFeedback: true });
+  });
+});
+
+describe("haptic feedback preference", () => {
+  it("renders the trackpad haptic row between language and permission status, on by default", async () => {
+    prepare.mockImplementation(async () => "permissionRequired");
+    render({ enabled: false, locale: null, hapticFeedback: true }, () => {});
+    await settle();
+    const hapticToggle = query('[data-testid="dictation-haptic-toggle"]') as HTMLInputElement;
+    expect(hapticToggle).not.toBeNull();
+    expect(hapticToggle.checked).toBe(true);
+    expect(container.textContent).toContain("触控板振动反馈");
+    expect(container.textContent).toContain(
+      "开始听写或被打断时轻震触控板，跟随系统触控板触感设置。",
+    );
+    // 行顺序：语言行 → 触感行 → 权限状态行。
+    const languageRow = query("#dictation-language")!.closest("label")!;
+    const hapticRow = hapticToggle.closest("label")!;
+    const statusRow = query('[data-testid="dictation-permission-status"]')!;
+    expect(
+      languageRow.compareDocumentPosition(hapticRow) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      hapticRow.compareDocumentPosition(statusRow) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it("updates the draft without re-probing permissions when toggled", async () => {
+    const changes: AppDictationSettings[] = [];
+    const onChange = (next: AppDictationSettings) => {
+      changes.push(next);
+      render(next, onChange);
+    };
+    render({ enabled: true, locale: "en-US", hapticFeedback: true }, onChange);
+    await settle();
+    prepare.mockClear();
+    const hapticToggle = () => query('[data-testid="dictation-haptic-toggle"]') as HTMLInputElement;
+
+    act(() => hapticToggle().click());
+    expect(changes.at(-1)).toEqual({
+      enabled: true,
+      locale: "en-US",
+      hapticFeedback: false,
+    });
+    expect(hapticToggle().checked).toBe(false);
+    expect(prepare).not.toHaveBeenCalled();
+
+    act(() => hapticToggle().click());
+    expect(changes.at(-1)).toEqual({
+      enabled: true,
+      locale: "en-US",
+      hapticFeedback: true,
+    });
+    expect(prepare).not.toHaveBeenCalled();
   });
 });
 
 describe("passive permission state", () => {
   it("explains what enabling will ask for before any explicit request", async () => {
     prepare.mockImplementation(async () => "permissionRequired");
-    render({ enabled: false, locale: null }, () => {});
+    render({ enabled: false, locale: null, hapticFeedback: true }, () => {});
     await settle();
     expect(statusText()).toContain("开启时需允许");
     expect(query('[data-testid="dictation-allow"]')).not.toBeNull();
@@ -417,7 +471,7 @@ describe("passive permission state", () => {
   it("shows the reason and Retry when an enabled configuration lost its permission", async () => {
     // 用户已开启，但在 macOS 系统设置里撤销了麦克风权限：被动检查发现失效。
     prepare.mockImplementation(async () => "microphoneDenied");
-    render({ enabled: true, locale: null }, () => {});
+    render({ enabled: true, locale: null, hapticFeedback: true }, () => {});
     await settle();
     expect(toggle().checked).toBe(true);
     expect(statusText()).toContain("麦克风");
@@ -429,7 +483,7 @@ describe("passive permission state", () => {
 
   it("stays quiet when everything is ready", async () => {
     prepare.mockImplementation(async () => "ready");
-    render({ enabled: true, locale: null }, () => {});
+    render({ enabled: true, locale: null, hapticFeedback: true }, () => {});
     await settle();
     // 常态就绪：没有多余状态行。
     expect(query('[data-testid="dictation-permission-status"]')).toBeNull();
@@ -439,7 +493,7 @@ describe("passive permission state", () => {
 
   it("rechecks passively when the window regains focus", async () => {
     prepare.mockImplementation(async () => "ready");
-    render({ enabled: true, locale: null }, () => {});
+    render({ enabled: true, locale: null, hapticFeedback: true }, () => {});
     await settle();
     prepare.mockClear();
     prepare.mockImplementation(async () => "speechDenied");

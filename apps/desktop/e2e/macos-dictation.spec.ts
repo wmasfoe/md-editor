@@ -414,7 +414,7 @@ test.describe("dictation settings card and default-off behaviour", () => {
 
     await expect
       .poll(async () => readDictationSettings(page))
-      .toEqual({ enabled: true, locale: "en-US" });
+      .toEqual({ enabled: true, locale: "en-US", hapticFeedback: true });
 
     await page.reload({ waitUntil: "domcontentloaded" });
     await expect.poll(() => page.evaluate(() => Boolean(window.__MD_EDITOR_E2E__))).toBe(true);
@@ -1360,6 +1360,171 @@ test.describe("dictation interruption and race safety", () => {
     expect((await getCalls(page)).start).toHaveLength(2);
     await page.evaluate(() => document.getElementById("visible-dialog")?.remove());
   });
+});
+
+test.describe("trackpad haptic feedback", () => {
+  test("defaults on, buzzes levelChange on listening and generic on cancel without buzzing on completion", async ({
+    page,
+  }) => {
+    await openDictation(page, { markdown: "hello world\n", filename: "haptic-default.md" });
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.dictation.setPrepareStatus("ready"));
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.dispatchCommand("settings.open"));
+    const section = page.locator('[data-testid="dictation-settings-section"]');
+    await expect(section).toBeVisible({ timeout: 10_000 });
+    const hapticToggle = page.locator('[data-testid="dictation-haptic-toggle"]');
+    await expect(hapticToggle).toBeChecked();
+    await expect(section).toContainText("触控板振动反馈");
+    await expect(section).toContainText("开始听写或被打断时轻震触控板，跟随系统触控板触感设置。");
+
+    await page.locator('[data-testid="dictation-enabled-toggle"]').click();
+    await expect(page.locator('[data-testid="dictation-permission-status"]')).toContainText(
+      "已就绪",
+    );
+    await page.getByRole("button", { name: "保存", exact: true }).click();
+    await expect(section).toHaveCount(0, { timeout: 10_000 });
+    await expect
+      .poll(async () => readDictationSettings(page))
+      .toMatchObject({
+        enabled: true,
+        hapticFeedback: true,
+      });
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.dictation.reset());
+    await expect
+      .poll(async () => (await getCalls(page)).prepare.length, { timeout: 10_000 })
+      .toBeGreaterThan(0);
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.dictation.reset());
+
+    // Normal dictation: exactly one levelChange when listening starts, nothing on
+    // level/partial/normal completion (the finger has already left the trackpad).
+    await setSelection(page, 5);
+    const point = await caretPoint(page);
+    await page.mouse.move(point.x, point.y);
+    await page.mouse.down();
+    await expect.poll(async () => (await getCalls(page)).start.length, { timeout: 4_000 }).toBe(1);
+    const sessionId = (await page.evaluate(() =>
+      window.__MD_EDITOR_E2E__!.dictation.getLastSessionId(),
+    ))!;
+    await emit(page, sessionId, { type: "listening" });
+    await emit(page, sessionId, { type: "listening" });
+    await emit(page, sessionId, { type: "level", level: 0.4 });
+    await emit(page, sessionId, { type: "partial", text: "朋友" });
+    await expect.poll(async () => (await getCalls(page)).haptic).toEqual(["levelChange"]);
+    await page.mouse.up();
+    await emit(page, sessionId, { type: "final", text: "你好" });
+    await expect.poll(() => readMarkdown(page)).toContain("你好");
+    expect((await getCalls(page)).haptic).toEqual(["levelChange"]);
+
+    // Explicit cancel of an active session buzzes generic once.
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.dictation.reset());
+    await setSelection(page, 5);
+    const cancelPoint = await caretPoint(page);
+    await page.mouse.move(cancelPoint.x, cancelPoint.y);
+    await page.mouse.down();
+    await expect.poll(async () => (await getCalls(page)).start.length, { timeout: 4_000 }).toBe(1);
+    const cancelSession = (await page.evaluate(() =>
+      window.__MD_EDITOR_E2E__!.dictation.getLastSessionId(),
+    ))!;
+    await emit(page, cancelSession, { type: "listening" });
+    await emit(page, cancelSession, { type: "partial", text: "取消" });
+    await expect.poll(async () => (await getCalls(page)).haptic).toEqual(["levelChange"]);
+    await page.keyboard.press("Escape");
+    await expect
+      .poll(async () => (await getCalls(page)).haptic)
+      .toEqual(["levelChange", "generic"]);
+    await page.mouse.up();
+  });
+
+  test("buzzes generic once on a permission error", async ({ page }) => {
+    await openDictation(page, { markdown: "hello world\n", filename: "haptic-error.md" });
+    await enableDictationViaSettings(page);
+    await page.evaluate(() => {
+      window.__MD_EDITOR_E2E__!.dictation.setStartReject("microphoneDenied");
+      window.__MD_EDITOR_E2E__!.dictation.setPrepareStatus("microphoneDenied");
+    });
+    await setSelection(page, 5);
+    const point = await caretPoint(page);
+    await page.mouse.move(point.x, point.y);
+    await page.mouse.down();
+    const preview = page.locator('[data-testid="dictation-preview"]');
+    await expect(preview).toHaveAttribute("data-phase", "error", { timeout: 4_000 });
+    await expect.poll(async () => (await getCalls(page)).haptic).toEqual(["generic"]);
+    await page.mouse.up();
+    expect(await readMarkdown(page)).toBe("hello world\n");
+  });
+
+  test("disabling the haptic toggle keeps the whole session silent", async ({ page }) => {
+    await openDictation(page, { markdown: "hello world\n", filename: "haptic-off.md" });
+    await enableDictationViaSettings(page);
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.dictation.setPrepareStatus("ready"));
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.dispatchCommand("settings.open"));
+    const section = page.locator('[data-testid="dictation-settings-section"]');
+    await expect(section).toBeVisible({ timeout: 10_000 });
+    const hapticToggle = page.locator('[data-testid="dictation-haptic-toggle"]');
+    await expect(hapticToggle).toBeChecked();
+    await hapticToggle.click();
+    await expect(hapticToggle).not.toBeChecked();
+    await page.getByRole("button", { name: "保存", exact: true }).click();
+    await expect(section).toHaveCount(0, { timeout: 10_000 });
+    await expect
+      .poll(async () => readDictationSettings(page))
+      .toMatchObject({
+        enabled: true,
+        hapticFeedback: false,
+      });
+
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.dictation.reset());
+    await setSelection(page, 5);
+    const point = await caretPoint(page);
+    await page.mouse.move(point.x, point.y);
+    await page.mouse.down();
+    await expect.poll(async () => (await getCalls(page)).start.length, { timeout: 4_000 }).toBe(1);
+    const sessionId = (await page.evaluate(() =>
+      window.__MD_EDITOR_E2E__!.dictation.getLastSessionId(),
+    ))!;
+    await emit(page, sessionId, { type: "listening" });
+    await emit(page, sessionId, { type: "partial", text: "静音" });
+    await page.keyboard.press("Escape");
+    await expect(page.locator('[data-testid="dictation-preview"]')).toHaveAttribute(
+      "data-phase",
+      "canceled",
+    );
+    expect((await getCalls(page)).haptic).toEqual([]);
+    await page.mouse.up();
+  });
+});
+
+test.describe("dictation landing highlight", () => {
+  for (const mode of ["wysiwyg", "source"] as const) {
+    test(`shows, fades and preserves single-step undo in ${mode} mode`, async ({ page }) => {
+      const initial = "今天天气很好\n";
+      await openDictation(page, {
+        markdown: initial,
+        filename: `highlight-${mode}.md`,
+        mode,
+      });
+      await enableDictationViaSettings(page);
+      await page.evaluate(() => window.__MD_EDITOR_E2E__!.dictation.reset());
+
+      const sessionId = await startBodyHold(page, 2, { expectedStartCount: 1 });
+      await emit(page, sessionId, { type: "listening" });
+      await page.mouse.up();
+      await emit(page, sessionId, { type: "final", text: "夜色" });
+      const expected = "今天夜色天气很好\n";
+      await expect.poll(() => readMarkdown(page)).toBe(expected);
+
+      const highlight = page.locator('[data-dictation-inserted="true"]');
+      await expect(highlight).toHaveCount(1);
+      await expect(highlight).toHaveClass(/cm-dictation-inserted/);
+      await expect(highlight).toContainText("夜色");
+      // 480ms 淡出后自动移除 DOM 标记。
+      await expect(highlight).toHaveCount(0, { timeout: 2_000 });
+
+      // 一次撤销完整回退听写写入，不残留装饰。
+      await page.keyboard.press(UNDO_KEY);
+      await expect.poll(() => readMarkdown(page)).toBe(initial);
+      expect(await page.locator('[data-dictation-inserted="true"]').count()).toBe(0);
+    });
+  }
 });
 
 test.describe("dictation layout and visual verification", () => {

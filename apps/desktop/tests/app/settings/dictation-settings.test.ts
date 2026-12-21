@@ -20,18 +20,28 @@ import {
 const locales = { zh, "zh-Hant": zhHant, en, ja } as const;
 
 describe("normalizeDictationSettings", () => {
-  it("defaults to off and following the interface language", () => {
-    expect(DEFAULT_DICTATION_SETTINGS).toEqual({ enabled: false, locale: null });
-    expect(normalizeDictationSettings(undefined)).toEqual({ enabled: false, locale: null });
-    expect(normalizeDictationSettings(null)).toEqual({ enabled: false, locale: null });
-    expect(normalizeDictationSettings({})).toEqual({ enabled: false, locale: null });
+  it("defaults to off, following the interface language, and haptics on", () => {
+    const defaults = { enabled: false, locale: null, hapticFeedback: true } as const;
+    expect(DEFAULT_DICTATION_SETTINGS).toEqual(defaults);
+    expect(normalizeDictationSettings(undefined)).toEqual(defaults);
+    expect(normalizeDictationSettings(null)).toEqual(defaults);
+    expect(normalizeDictationSettings({})).toEqual(defaults);
+    expect(normalizeDictationSettings(true)).toEqual(defaults);
   });
 
   it("only accepts an explicit boolean true for enabling", () => {
     expect(normalizeDictationSettings({ enabled: true }).enabled).toBe(true);
     expect(normalizeDictationSettings({ enabled: "true" }).enabled).toBe(false);
     expect(normalizeDictationSettings({ enabled: 1 }).enabled).toBe(false);
-    expect(normalizeDictationSettings(true)).toEqual({ enabled: false, locale: null });
+  });
+
+  it("defaults haptic feedback on for missing or non-boolean values", () => {
+    expect(normalizeDictationSettings({ enabled: true }).hapticFeedback).toBe(true);
+    expect(normalizeDictationSettings({ hapticFeedback: true }).hapticFeedback).toBe(true);
+    expect(normalizeDictationSettings({ hapticFeedback: false }).hapticFeedback).toBe(false);
+    expect(normalizeDictationSettings({ hapticFeedback: "false" }).hapticFeedback).toBe(true);
+    expect(normalizeDictationSettings({ hapticFeedback: 0 }).hapticFeedback).toBe(true);
+    expect(normalizeDictationSettings({ hapticFeedback: null }).hapticFeedback).toBe(true);
   });
 
   it("only accepts the two supported recognition tracks", () => {
@@ -44,33 +54,81 @@ describe("normalizeDictationSettings", () => {
 });
 
 describe("dictation settings round trip", () => {
-  it("ships off in the factory defaults", () => {
-    expect(createDefaultSettings().dictation).toEqual({ enabled: false, locale: null });
+  it("ships off with haptics on in the factory defaults", () => {
+    expect(createDefaultSettings().dictation).toEqual({
+      enabled: false,
+      locale: null,
+      hapticFeedback: true,
+    });
   });
 
   it("persists and reloads an enabled configuration", () => {
     const settings = {
       ...createDefaultSettings(),
-      dictation: { enabled: true, locale: "zh-CN" as const },
+      dictation: { enabled: true, locale: "zh-CN" as const, hapticFeedback: true },
     };
     const persisted = toPersistedSettings(settings);
-    expect(persisted.dictation).toEqual({ enabled: true, locale: "zh-CN" });
-    expect(normalizeSettings(persisted).dictation).toEqual({ enabled: true, locale: "zh-CN" });
+    expect(persisted.dictation).toEqual({
+      enabled: true,
+      locale: "zh-CN",
+      hapticFeedback: true,
+    });
+    expect(normalizeSettings(persisted).dictation).toEqual({
+      enabled: true,
+      locale: "zh-CN",
+      hapticFeedback: true,
+    });
   });
 
-  it("treats a legacy config without the field as off", () => {
+  it("persists an explicit haptic opt-out through a round trip", () => {
+    const settings = {
+      ...createDefaultSettings(),
+      dictation: { enabled: true, locale: "zh-CN" as const, hapticFeedback: false },
+    };
+    const persisted = toPersistedSettings(settings);
+    expect(persisted.dictation).toEqual({
+      enabled: true,
+      locale: "zh-CN",
+      hapticFeedback: false,
+    });
+    expect(normalizeSettings(persisted).dictation).toEqual({
+      enabled: true,
+      locale: "zh-CN",
+      hapticFeedback: false,
+    });
+  });
+
+  it("treats a legacy config without the dictation field as off with haptics defaulting on", () => {
     const legacy = { ...toPersistedSettings(createDefaultSettings()), dictation: undefined };
-    expect(normalizeSettings(legacy).dictation).toEqual({ enabled: false, locale: null });
+    expect(normalizeSettings(legacy).dictation).toEqual({
+      enabled: false,
+      locale: null,
+      hapticFeedback: true,
+    });
+    // 旧配置只有 enabled/locale 时升级后默认开启触感。
+    expect(normalizeSettings({ dictation: { enabled: true, locale: "zh-CN" } }).dictation).toEqual({
+      enabled: true,
+      locale: "zh-CN",
+      hapticFeedback: true,
+    });
   });
 
   it("keeps locale null (follow the interface language) through a round trip", () => {
     const settings = {
       ...createDefaultSettings(),
-      dictation: { enabled: true, locale: null },
+      dictation: { enabled: true, locale: null, hapticFeedback: true },
     };
     const persisted = toPersistedSettings(settings);
-    expect(persisted.dictation).toEqual({ enabled: true, locale: null });
-    expect(normalizeSettings(persisted).dictation).toEqual({ enabled: true, locale: null });
+    expect(persisted.dictation).toEqual({
+      enabled: true,
+      locale: null,
+      hapticFeedback: true,
+    });
+    expect(normalizeSettings(persisted).dictation).toEqual({
+      enabled: true,
+      locale: null,
+      hapticFeedback: true,
+    });
   });
 });
 
@@ -98,6 +156,8 @@ describe("dictation copy", () => {
         "bodyLongPressLabel",
         "bodyLongPressDescription",
         "languageLabel",
+        "hapticLabel",
+        "hapticDescription",
         "allow",
         "retry",
         "titleBarActive",

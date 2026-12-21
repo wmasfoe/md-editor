@@ -92,7 +92,7 @@ describe("dictation preview ARIA", () => {
   it("keeps the purely visual bar aria-hidden when there is no focusable action", async () => {
     const bridge = new StubBridge();
     const controller = new DictationController({ bridge, editor, format: (input) => input.text });
-    controller.syncExternalConfig({ enabled: true, locale: null });
+    controller.syncExternalConfig({ enabled: true, locale: null, hapticFeedback: true });
     await act(async () => {
       await flush();
     });
@@ -117,7 +117,7 @@ describe("dictation preview ARIA", () => {
   it("exposes an accessible Open Settings button and closes the bar on click", async () => {
     const bridge = new StubBridge();
     const controller = new DictationController({ bridge, editor, format: (input) => input.text });
-    controller.syncExternalConfig({ enabled: true, locale: null });
+    controller.syncExternalConfig({ enabled: true, locale: null, hapticFeedback: true });
     await act(async () => {
       await flush();
     });

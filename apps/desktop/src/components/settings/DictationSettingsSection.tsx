@@ -256,6 +256,14 @@ export function DictationSettingsSection({ settings, onChange }: DictationSettin
     [disable, enable],
   );
 
+  /** 触感开关只改草稿，不走授权重新探测：保存/取消与跨窗口同步由外层统一处理。 */
+  const handleHapticToggle = useCallback(
+    (checked: boolean) => {
+      emit({ ...draftRef.current, hapticFeedback: checked });
+    },
+    [emit],
+  );
+
   const handleLocaleChange = useCallback(
     (next: AppDictationLocale) => {
       emit({ ...draftRef.current, locale: next });
@@ -346,6 +354,21 @@ export function DictationSettingsSection({ settings, onChange }: DictationSettin
               <option value="en-US">{t("editor.dictation.languageEn")}</option>
             </select>
           </span>
+        </label>
+
+        <label className={`${settingsRowClassName} cursor-pointer`}>
+          <span className="min-w-0 flex-1">
+            <span className={settingsFieldLabelClassName}>{t("editor.dictation.hapticLabel")}</span>
+            <span className={`block ${settingsRowDescClassName}`}>
+              {t("editor.dictation.hapticDescription")}
+            </span>
+          </span>
+          <SettingsCheckboxSwitch
+            checked={settings.hapticFeedback}
+            onChange={handleHapticToggle}
+            testId="dictation-haptic-toggle"
+            ariaLabel={t("editor.dictation.hapticLabel")}
+          />
         </label>
 
         {showStatusRow ? (

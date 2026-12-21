@@ -110,6 +110,7 @@ import {
 
 import { createRendererProbe } from "./controller/probe.ts";
 import { setHostVisibility } from "./controller/host-visibility.ts";
+import { disposeDictationLandingHighlight } from "./controller/selection-replacement.ts";
 
 import { startComposition, finishComposition } from "./controller/composition.ts";
 import {
@@ -524,6 +525,7 @@ export class CodeMirrorRendererController {
     this.#modeCursorPosByMode.clear();
     this.#destroyed = true;
     this.#optionalModules();
+    disposeDictationLandingHighlight(this.#view.state);
     this.#graphicalCodeEditors.destroy();
     this.#view.destroy();
     this.#viewDestructionCount += 1;

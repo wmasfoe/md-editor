@@ -16,11 +16,14 @@ export interface AppDictationSettings {
   readonly enabled: boolean;
   /** 显式选择的语言；null 跟随当前界面语言（zh → zh-CN，其余 → en-US）。 */
   readonly locale: AppDictationLocale | null;
+  /** 听写开始或被打断时的触控板震感；默认开启，跟随系统触控板触感设置。 */
+  readonly hapticFeedback: boolean;
 }
 
 export const DEFAULT_DICTATION_SETTINGS: AppDictationSettings = Object.freeze({
   enabled: false,
   locale: null,
+  hapticFeedback: true,
 });
 
 export function isAppDictationLocale(value: unknown): value is AppDictationLocale {
@@ -35,10 +38,16 @@ export function normalizeDictationSettings(input: unknown): AppDictationSettings
   if (typeof input !== "object" || input === null) {
     return DEFAULT_DICTATION_SETTINGS;
   }
-  const value = input as { readonly enabled?: unknown; readonly locale?: unknown };
+  const value = input as {
+    readonly enabled?: unknown;
+    readonly locale?: unknown;
+    readonly hapticFeedback?: unknown;
+  };
   return {
     enabled: value.enabled === true,
     locale: isAppDictationLocale(value.locale) ? value.locale : null,
+    // 旧配置没有该字段时默认开启；非布尔脏数据也回落默认，不得把触感意外静默关掉。
+    hapticFeedback: typeof value.hapticFeedback === "boolean" ? value.hapticFeedback : true,
   };
 }
 

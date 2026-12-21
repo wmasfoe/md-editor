@@ -25,6 +25,9 @@ export type DictationEvent =
     }
   | { readonly type: "error"; readonly code: string };
 
+/** Trackpad haptic patterns forwarded to the desktop `trigger_haptic_feedback` command. */
+export type DictationHapticPattern = "levelChange" | "generic";
+
 /** Injectable bridge matching the fixed Tauri command surface. */
 export interface DictationBridge {
   prepare(input: {
@@ -37,6 +40,12 @@ export interface DictationBridge {
     readonly onEvent: (event: DictationEvent) => void;
   }): Promise<void>;
   stop(input: { readonly sessionId: string; readonly cancel: boolean }): Promise<void>;
+  /**
+   * Best-effort trackpad haptic feedback. Optional so existing test bridges and
+   * platforms without a haptic implementation degrade to silence; failures
+   * must never interrupt the dictation state machine.
+   */
+  readonly haptic?: (pattern: DictationHapticPattern) => void | Promise<void>;
 }
 
 export type DictationFormatContext = "prose" | "heading" | "code" | "inline";

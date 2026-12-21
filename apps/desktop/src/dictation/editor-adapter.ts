@@ -36,6 +36,7 @@ export interface DictationEditorPorts {
     readonly to: number;
     readonly originalText: string;
     readonly replacement: string;
+    readonly highlightInserted?: boolean;
   }) => DictationSelectionReplacementResult;
   readonly focus: () => void;
 }
@@ -268,6 +269,7 @@ export function createDesktopDictationEditor(
         to: target.to,
         originalText: target.originalText,
         replacement: formatted,
+        highlightInserted: true,
       });
       switch (result.status) {
         case "applied":

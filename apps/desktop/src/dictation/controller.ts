@@ -46,6 +46,7 @@ import {
 } from "./view-state.ts";
 import type {
   DictationBridge,
+  DictationHapticPattern,
   DictationErrorCode,
   DictationEvent,
   DictationFailureCode,
@@ -64,6 +65,7 @@ export type { DictationViewState } from "./view-state.ts";
 export interface DictationExternalConfig {
   readonly enabled: boolean;
   readonly locale: DictationLocale | null;
+  readonly hapticFeedback: boolean;
 }
 
 export interface DictationControllerOptions {
@@ -122,7 +124,7 @@ export class DictationController {
       });
     this.#createId = options.createId ?? createDictationSessionId;
     this.#uiLocale = options.uiLocale ?? "zh";
-    this.#config = options.config ?? { enabled: false, locale: null };
+    this.#config = options.config ?? { enabled: false, locale: null, hapticFeedback: true };
     this.#state = createInitialDictationState({
       locale: resolveDictationLocale(this.#config.locale, this.#uiLocale),
       enabled: this.#config.enabled,
@@ -156,6 +158,19 @@ export class DictationController {
     return this.#options.editor.isTargetValid(session.target);
   }
 
+  /** 触感是尽力而为的旁路反馈：受设置开关门控，绝不阻断或抛穿状态机。 */
+  #buzz(pattern: DictationHapticPattern): void {
+    if (!this.#config.hapticFeedback) return;
+    try {
+      const result = this.#options.bridge.haptic?.(pattern);
+      if (result !== undefined && typeof result.catch === "function") {
+        void result.catch(() => {});
+      }
+    } catch {
+      // Haptic failures are silent by contract.
+    }
+  }
+
   #emit(patch: Partial<DictationViewState>): void {
     const merged = mergeDictationState(this.#state, patch);
     if (!merged.changed) return;
@@ -179,7 +194,7 @@ export class DictationController {
   }
 
   /**
-   * 接收来自设置的配置（是否开启 + 语言）。
+   * 接收来自设置的配置（是否开启 + 语言 + 触控板振动反馈）。
    *
    * 关闭时立即取消在途会话：用户刚在设置里关掉听写，麦克风不能还开着。
    * 语言变化不影响已在进行的会话（会话语言在 capture 时就已固定）。
@@ -248,6 +263,7 @@ export class DictationController {
       // 明确的失败态：直接给原因浮条（内含「打开设置」），不再发起一次注定失败的启动。
       const code = permissionDisplayCode(status, this.#state.permissionErrorCode);
       this.#feedback.showTransient("error", DICTATION_ERROR_SHOW_MS, code);
+      this.#buzz("generic");
       return true;
     }
     // `ready` / `unknown` / `checking` 都直接启动：刚打开应用就长按正文时，初始被动探测
@@ -338,6 +354,7 @@ export class DictationController {
       startedAt: this.#now(),
       startResolved: false,
       stopSent: false,
+      didBuzzStart: false,
       partial: "",
       hadSpeechLevel: false,
       maxTimer: null,
@@ -402,6 +419,12 @@ export class DictationController {
     if (!event) return;
     switch (event.type) {
       case "listening": {
+        // 进入收音只震一次：会话内标记防止重复 listening 事件反复触发；
+        // 用户已松手/停止后迟到的 listening 不得在手指离开后震动。
+        if (!session.didBuzzStart && !session.stopSent) {
+          session.didBuzzStart = true;
+          this.#buzz("levelChange");
+        }
         if (this.#state.phase === "preparing") {
           this.#emit({ phase: "listening" });
         }
@@ -453,6 +476,7 @@ export class DictationController {
       isDictationPrepareStatus(code) && code !== "ready"
         ? { permissionStatus: code, permissionErrorCode: null }
         : {};
+    this.#buzz("generic");
     this.#cleanupSession(session);
     this.#emit({
       phase: "error",
@@ -530,6 +554,7 @@ export class DictationController {
 
   #finishFailure(session: Session, code: DictationFailureCode): void {
     if (this.#session !== session) return;
+    this.#buzz("generic");
     this.#cleanupSession(session);
     this.#emit({
       phase: "error",
@@ -571,6 +596,7 @@ export class DictationController {
       this.#emit({ phase: "idle", errorCode: null, partial: "", level: 0, caretRect: null });
       return;
     }
+    this.#buzz("generic");
     this.#emit({ phase: "canceled", errorCode: null, partial: "", level: 0, caretRect: null });
     this.#feedback.scheduleHide(DICTATION_CANCELED_SHOW_MS, "canceled");
   }
@@ -583,6 +609,7 @@ export class DictationController {
       this.#feedback.clearHide();
       this.#emit({ phase: "idle", errorCode: null, partial: "", level: 0, caretRect: null });
     } else {
+      this.#buzz("generic");
       this.#emit({ phase: "canceled", errorCode: null, partial: "", level: 0, caretRect: null });
       this.#feedback.scheduleHide(DICTATION_CANCELED_SHOW_MS, "canceled");
     }
@@ -602,6 +629,7 @@ export class DictationController {
     if (this.#session !== session) return;
     session.maxTimer = null;
     if (this.#state.phase !== "preparing" && this.#state.phase !== "listening") return;
+    this.#buzz("generic");
     this.#emit({ phase: "finalizing", level: 0 });
     this.#requestStop(session, false);
     this.#scheduleFinalTimeout(session, DICTATION_AUTO_FINAL_TIMEOUT_MS);
@@ -636,6 +664,7 @@ export class DictationController {
       if (this.#session !== session) return;
       this.#cleanupSession(session);
       this.#sendStopBestEffort(session.id, true);
+      this.#buzz("generic");
       this.#emit({
         phase: "error",
         errorCode: "timeout",

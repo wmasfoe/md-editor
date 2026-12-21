@@ -5,6 +5,7 @@ import {
   DICTATION_ERROR_SHOW_MS,
   DICTATION_MAX_HOLD_MS,
   DICTATION_NO_SPEECH_SHOW_MS,
+  DICTATION_STOP_FINAL_TIMEOUT_MS,
   DICTATION_SUCCESS_FADE_MS,
 } from "../../src/dictation/constants";
 import { DictationController } from "../../src/dictation/controller";
@@ -65,7 +66,9 @@ class FakeBridge implements DictationBridge {
     readonly onEvent: (event: DictationEvent) => void;
   }> = [];
   readonly stopCalls: Array<{ readonly sessionId: string; readonly cancel: boolean }> = [];
+  readonly hapticCalls: string[] = [];
   readonly handlers = new Map<string, (event: DictationEvent) => void>();
+  hapticImpl: ((pattern: "levelChange" | "generic") => void | Promise<void>) | null = null;
   prepareImpl: (input: {
     locale: string;
     requestAccess: boolean;
@@ -97,6 +100,11 @@ class FakeBridge implements DictationBridge {
     this.stopCalls.push(input);
     if (this.stopImpl) return this.stopImpl(input);
     return Promise.resolve();
+  }
+  haptic(pattern: "levelChange" | "generic"): void | Promise<void> {
+    this.hapticCalls.push(pattern);
+    if (this.hapticImpl) return this.hapticImpl(pattern);
+    return undefined;
   }
   emit(sessionId: string, event: DictationEvent): void {
     this.handlers.get(sessionId)?.(event);
@@ -152,6 +160,7 @@ function setup(
     readonly uiLocale?: string;
     readonly enabled?: boolean;
     readonly locale?: "zh-CN" | "en-US" | null;
+    readonly hapticFeedback?: boolean;
   } = {},
 ) {
   const clock = new ManualClock();
@@ -164,7 +173,11 @@ function setup(
     editor,
     format,
     uiLocale: options.uiLocale ?? "zh",
-    config: { enabled: options.enabled ?? false, locale: options.locale ?? null },
+    config: {
+      enabled: options.enabled ?? false,
+      locale: options.locale ?? null,
+      hapticFeedback: options.hapticFeedback ?? true,
+    },
     now: clock.nowFn,
     setTimer: clock.setTimer,
     clearTimer: clock.clearTimer,
@@ -178,7 +191,7 @@ function setup(
  * 权限探测本身归设置页，因此这里直接给配置，不经过 setEnabled。
  */
 async function enable(env: ReturnType<typeof setup>): Promise<void> {
-  env.controller.syncExternalConfig({ enabled: true, locale: null });
+  env.controller.syncExternalConfig({ enabled: true, locale: null, hapticFeedback: true });
   await flushMicrotasks();
 }
 
@@ -288,7 +301,7 @@ describe("DictationController session lifecycle", () => {
     env.controller.setUiLocale("zh");
     expect(env.controller.getState().locale).toBe("zh-CN");
 
-    env.controller.syncExternalConfig({ enabled: true, locale: "en-US" });
+    env.controller.syncExternalConfig({ enabled: true, locale: "en-US", hapticFeedback: true });
     expect(env.controller.getState()).toMatchObject({ enabled: true, locale: "en-US" });
     env.controller.setUiLocale("ja");
     expect(env.controller.getState().locale).toBe("en-US");
@@ -299,7 +312,7 @@ describe("DictationController session lifecycle", () => {
       editor: env.editor,
       format: env.format,
       uiLocale: "ja",
-      config: { enabled: true, locale: "en-US" },
+      config: { enabled: true, locale: "en-US", hapticFeedback: true },
       now: env.clock.nowFn,
       setTimer: env.clock.setTimer,
       clearTimer: env.clock.clearTimer,
@@ -311,7 +324,7 @@ describe("DictationController session lifecycle", () => {
     const env = setup();
     expect(env.controller.getState()).toMatchObject({ enabled: false, locale: "zh-CN" });
 
-    env.controller.syncExternalConfig({ enabled: true, locale: "en-US" });
+    env.controller.syncExternalConfig({ enabled: true, locale: "en-US", hapticFeedback: true });
     expect(env.controller.getState()).toMatchObject({ enabled: true, locale: "en-US" });
     // 开启后被动检查一次权限，但绝不请求授权、绝不开始录音。
     await flushMicrotasks();
@@ -321,7 +334,7 @@ describe("DictationController session lifecycle", () => {
     // 关闭时立刻取消在途会话（麦克风不能还开着）。
     await startListening(env);
     const sessionId = env.bridge.startCalls.at(-1)!.sessionId;
-    env.controller.syncExternalConfig({ enabled: false, locale: "en-US" });
+    env.controller.syncExternalConfig({ enabled: false, locale: "en-US", hapticFeedback: true });
     expect(env.bridge.stopCalls.at(-1)).toEqual({ sessionId, cancel: true });
     expect(env.controller.getState()).toMatchObject({ enabled: false, phase: "idle" });
   });
@@ -678,7 +691,7 @@ describe("DictationController permission gating", () => {
       new Promise((resolve) => {
         resolvePrepare = resolve;
       });
-    env.controller.syncExternalConfig({ enabled: true, locale: null });
+    env.controller.syncExternalConfig({ enabled: true, locale: null, hapticFeedback: true });
     expect(env.controller.getState()).toMatchObject({
       enabled: true,
       permissionStatus: "checking",
@@ -765,7 +778,7 @@ describe("DictationController recovery paths", () => {
   it("cancels the active session when the setting is turned off mid-recording", async () => {
     const env = setup();
     const sessionId = await startListening(env);
-    env.controller.syncExternalConfig({ enabled: false, locale: null });
+    env.controller.syncExternalConfig({ enabled: false, locale: null, hapticFeedback: true });
     expect(env.bridge.stopCalls.at(-1)).toEqual({ sessionId, cancel: true });
     expect(env.controller.getState()).toMatchObject({ phase: "idle", enabled: false });
     expect(env.clock.pendingCount()).toBe(0);
@@ -872,7 +885,7 @@ describe("DictationController config-driven rechecks", () => {
     expect(env.controller.getState().permissionStatus).toBe("ready");
 
     env.bridge.prepareCalls.length = 0;
-    env.controller.syncExternalConfig({ enabled: true, locale: "en-US" });
+    env.controller.syncExternalConfig({ enabled: true, locale: "en-US", hapticFeedback: true });
     await flushMicrotasks();
     // 语言变了 ⇒ 必须用新语言重新被动检查，否则会拿旧语言的支持结论去启动。
     expect(env.bridge.prepareCalls).toEqual([{ locale: "en-US", requestAccess: false }]);
@@ -889,7 +902,7 @@ describe("DictationController config-driven rechecks", () => {
     // 用户在系统设置里改回权限后回到应用：配置对象相同，但仍需重新确认。
     env.bridge.prepareCalls.length = 0;
     env.bridge.prepareImpl = async () => "ready";
-    env.controller.syncExternalConfig({ enabled: true, locale: null });
+    env.controller.syncExternalConfig({ enabled: true, locale: null, hapticFeedback: true });
     await flushMicrotasks();
     expect(env.bridge.prepareCalls).toEqual([{ locale: "zh-CN", requestAccess: false }]);
     expect(env.controller.getState().permissionStatus).toBe("ready");
@@ -901,9 +914,162 @@ describe("DictationController config-driven rechecks", () => {
     await enable(env);
     expect(env.controller.getState().permissionStatus).toBe("ready");
     env.bridge.prepareCalls.length = 0;
-    env.controller.syncExternalConfig({ enabled: true, locale: null });
+    env.controller.syncExternalConfig({ enabled: true, locale: null, hapticFeedback: true });
     await flushMicrotasks();
     expect(env.bridge.prepareCalls).toHaveLength(0);
+  });
+});
+
+describe("DictationController haptic feedback", () => {
+  it("buzzes levelChange once when native listening arrives and stays silent through level, partial and normal completion", async () => {
+    const env = setup();
+    await becomeReady(env);
+    expect(env.controller.handleHoldStart("body")).toBe(true);
+    const sessionId = env.bridge.startCalls.at(-1)!.sessionId;
+
+    await emitEvent(env, sessionId, { type: "listening" });
+    await emitEvent(env, sessionId, { type: "listening" });
+    await emitEvent(env, sessionId, { type: "level", level: 0.5 });
+    await emitEvent(env, sessionId, { type: "partial", text: "你好" });
+    env.controller.handleRelease("body");
+    await emitEvent(env, sessionId, { type: "final", text: "你好" });
+
+    expect(env.editor.commit).toHaveBeenCalledTimes(1);
+    expect(env.controller.getState().phase).toBe("success");
+    expect(env.bridge.hapticCalls).toEqual(["levelChange"]);
+  });
+
+  it("buzzes generic once when an active session is canceled, but not on short silent taps", async () => {
+    const canceled = setup();
+    const sessionId = await startListening(canceled);
+    canceled.clock.advance(320);
+    expect(canceled.controller.cancelActive("escape")).toBe(true);
+    expect(canceled.bridge.hapticCalls).toEqual(["levelChange", "generic"]);
+    await emitEvent(canceled, sessionId, { type: "final", text: "late" });
+    expect(canceled.bridge.hapticCalls).toEqual(["levelChange", "generic"]);
+
+    // <300ms 且无转写的极短静默松手：安静退场，不震动。
+    const silentTap = setup();
+    await becomeReady(silentTap);
+    silentTap.bridge.startImpl = (input) => {
+      silentTap.bridge.handlers.set(input.sessionId, input.onEvent);
+      return new Promise<void>(() => {});
+    };
+    expect(silentTap.controller.handleHoldStart("body")).toBe(true);
+    silentTap.controller.handleRelease("body");
+    expect(silentTap.bridge.hapticCalls).toEqual([]);
+
+    const silentBlur = setup();
+    await becomeReady(silentBlur);
+    expect(silentBlur.controller.handleHoldStart("body")).toBe(true);
+    silentBlur.clock.advance(120);
+    expect(silentBlur.controller.cancelActive("blur")).toBe(true);
+    expect(silentBlur.bridge.hapticCalls).toEqual([]);
+  });
+
+  it("buzzes generic once on max hold, final timeout and write failures", async () => {
+    const maxHold = setup();
+    const sessionId = await startListening(maxHold);
+    maxHold.clock.advance(DICTATION_MAX_HOLD_MS);
+    expect(maxHold.controller.getState().phase).toBe("finalizing");
+    expect(maxHold.bridge.hapticCalls).toEqual(["levelChange", "generic"]);
+    await emitEvent(maxHold, sessionId, { type: "final", text: "久等了" });
+    expect(maxHold.bridge.hapticCalls).toEqual(["levelChange", "generic"]);
+
+    const finalTimeout = setup();
+    await startListening(finalTimeout);
+    finalTimeout.controller.handleRelease("body");
+    finalTimeout.clock.advance(DICTATION_STOP_FINAL_TIMEOUT_MS);
+    expect(finalTimeout.controller.getState()).toMatchObject({
+      phase: "error",
+      errorCode: "timeout",
+    });
+    expect(finalTimeout.bridge.hapticCalls).toEqual(["levelChange", "generic"]);
+
+    const stale = setup();
+    const staleSession = await startListening(stale);
+    stale.editor.valid = false;
+    stale.controller.handleRelease("body");
+    await emitEvent(stale, staleSession, { type: "final", text: "旧目标" });
+    expect(stale.controller.getState()).toMatchObject({ phase: "error", errorCode: "stale" });
+    expect(stale.bridge.hapticCalls).toEqual(["levelChange", "generic"]);
+  });
+
+  it("buzzes generic once for known permission failures, start rejection and native errors", async () => {
+    const blocked = setup();
+    blocked.bridge.prepareImpl = async () => "speechDenied";
+    await enable(blocked);
+    expect(blocked.controller.handleHoldStart("body")).toBe(true);
+    expect(blocked.controller.getState()).toMatchObject({
+      phase: "error",
+      errorCode: "speechDenied",
+    });
+    expect(blocked.bridge.hapticCalls).toEqual(["generic"]);
+    expect(blocked.bridge.startCalls).toHaveLength(0);
+
+    const rejected = setup();
+    await becomeReady(rejected);
+    rejected.bridge.startImpl = async () => {
+      throw new Error("permissionRequired");
+    };
+    expect(rejected.controller.handleHoldStart("body")).toBe(true);
+    await flushMicrotasks();
+    expect(rejected.controller.getState()).toMatchObject({
+      phase: "error",
+      errorCode: "permissionRequired",
+    });
+    expect(rejected.bridge.hapticCalls).toEqual(["generic"]);
+
+    const nativeError = setup();
+    const nativeSession = await startListening(nativeError);
+    await emitEvent(nativeError, nativeSession, { type: "error", code: "microphoneDenied" });
+    expect(nativeError.controller.getState()).toMatchObject({
+      phase: "error",
+      errorCode: "microphoneDenied",
+    });
+    expect(nativeError.bridge.hapticCalls).toEqual(["levelChange", "generic"]);
+  });
+
+  it("stays silent when hapticFeedback is off and swallows bridge failures", async () => {
+    const disabled = setup({ hapticFeedback: false });
+    disabled.controller.syncExternalConfig({
+      enabled: true,
+      locale: null,
+      hapticFeedback: false,
+    });
+    await flushMicrotasks();
+    expect(disabled.controller.handleHoldStart("body")).toBe(true);
+    const disabledSession = disabled.bridge.startCalls.at(-1)!.sessionId;
+    await emitEvent(disabled, disabledSession, { type: "listening" });
+    await emitEvent(disabled, disabledSession, { type: "partial", text: "静音" });
+    disabled.clock.advance(320);
+    disabled.controller.cancelActive("escape");
+    expect(disabled.controller.getState().phase).toBe("canceled");
+    await emitEvent(disabled, disabledSession, { type: "error", code: "failed" });
+    expect(disabled.bridge.hapticCalls).toEqual([]);
+
+    const failing = setup();
+    failing.bridge.hapticImpl = () => {
+      throw new Error("haptic bridge unavailable");
+    };
+    await becomeReady(failing);
+    const failingSession = await startListening(failing);
+    expect(failing.controller.getState().phase).toBe("listening");
+    failing.clock.advance(320);
+    failing.controller.cancelActive("escape");
+    expect(failing.controller.getState().phase).toBe("canceled");
+    await emitEvent(failing, failingSession, { type: "final", text: "late" });
+    expect(failing.editor.commit).not.toHaveBeenCalled();
+  });
+
+  it("does not buzz when haptics are disabled mid-session before cancel", async () => {
+    const env = setup();
+    await startListening(env);
+    expect(env.bridge.hapticCalls).toEqual(["levelChange"]);
+    env.controller.syncExternalConfig({ enabled: true, locale: null, hapticFeedback: false });
+    env.clock.advance(320);
+    env.controller.cancelActive("escape");
+    expect(env.bridge.hapticCalls).toEqual(["levelChange"]);
   });
 });
 

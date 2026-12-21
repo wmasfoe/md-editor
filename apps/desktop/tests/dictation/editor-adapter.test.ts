@@ -255,6 +255,7 @@ describe("dictation editor adapter", () => {
       to: 5,
       originalText: "",
       replacement: " written",
+      highlightInserted: true,
     });
     expect(focus).toHaveBeenCalledTimes(1);
 

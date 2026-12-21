@@ -613,6 +613,8 @@ export const zh = {
       languageLabel: "听写语言",
       languageZh: "普通话",
       languageEn: "美式英语",
+      hapticLabel: "触控板振动反馈",
+      hapticDescription: "开始听写或被打断时轻震触控板，跟随系统触控板触感设置。",
       bodyLongPressLabel: "长按正文听写",
       bodyLongPressDescription: "按住触控板或鼠标左键约半秒，松开写入。",
       allow: "允许听写",

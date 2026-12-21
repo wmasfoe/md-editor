@@ -621,6 +621,9 @@ export const en: TranslationSchema = {
       languageLabel: "Dictation language",
       languageZh: "Mandarin",
       languageEn: "US English",
+      hapticLabel: "Trackpad haptic feedback",
+      hapticDescription:
+        "Gently taps the trackpad when dictation starts or is interrupted. Follows the system trackpad haptics setting.",
       bodyLongPressLabel: "Hold in body to dictate",
       bodyLongPressDescription:
         "Hold the trackpad or the left mouse button for about half a second, then release to write.",

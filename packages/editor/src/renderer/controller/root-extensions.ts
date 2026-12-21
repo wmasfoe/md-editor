@@ -57,6 +57,7 @@ import {
 
 import type { MarkdownLintEngine } from "../../lint/engine.ts";
 import type { CodeMirrorRendererOptions, ViewAxisState } from "../types.ts";
+import { dictationLandingHighlightExtension } from "./selection-replacement.ts";
 
 /** Constructor-only extension assembly; no controller state is retained here. */
 export interface RootExtensionContext {
@@ -131,6 +132,7 @@ export function createRootExtensions(context: RootExtensionContext): readonly Ex
     linkInteractionExtension,
     blockToolbarExtension,
     codeBlockSelectionExtension,
+    dictationLandingHighlightExtension,
     aiSuggestionExtension,
     context.aiSuggestionLabelsCompartment.of(
       aiSuggestionLabelsFacet.of(context.aiSuggestionLabels),

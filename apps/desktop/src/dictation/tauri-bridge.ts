@@ -29,5 +29,10 @@ export function createTauriDictationBridge(): DictationBridge {
     async stop({ sessionId, cancel }) {
       await invoke<void>("dictation_stop", { sessionId, cancel });
     },
+    haptic(pattern) {
+      // Fire-and-forget: AppKit ignores unsupported hardware and a missing
+      // command must never block or fail the dictation state machine.
+      void invoke<void>("trigger_haptic_feedback", { pattern }).catch(() => {});
+    },
   };
 }

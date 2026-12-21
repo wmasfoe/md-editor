@@ -625,6 +625,9 @@ export const ja: TranslationSchema = {
       languageLabel: "音声入力の言語",
       languageZh: "北京語",
       languageEn: "アメリカ英語",
+      hapticLabel: "トラックパッドの触覚フィードバック",
+      hapticDescription:
+        "音声入力の開始時や中断時にトラックパッドを軽く振動させます。システムのトラックパッド設定に従います。",
       bodyLongPressLabel: "本文を長押しして音声入力",
       bodyLongPressDescription:
         "トラックパッドまたはマウスの左ボタンを約半秒押し続け、離すと書き込みます。",

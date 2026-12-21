@@ -3,12 +3,18 @@
  * Loaded exclusively from `e2e-bridge.ts` in `vite --mode e2e`; production
  * windows never import this module or expose these controls.
  */
-import type { DictationBridge, DictationEvent, DictationPrepareStatus } from "../dictation/types";
+import type {
+  DictationBridge,
+  DictationEvent,
+  DictationHapticPattern,
+  DictationPrepareStatus,
+} from "../dictation/types";
 
 export interface DictationE2eCalls {
   readonly prepare: readonly { readonly locale: string; readonly requestAccess: boolean }[];
   readonly start: readonly { readonly sessionId: string; readonly locale: string }[];
   readonly stop: readonly { readonly sessionId: string; readonly cancel: boolean }[];
+  readonly haptic: readonly DictationHapticPattern[];
 }
 
 export interface DictationE2eApi {
@@ -33,7 +39,8 @@ class DictationE2eBridge implements DictationBridge {
     prepare: Array<{ locale: string; requestAccess: boolean }>;
     start: Array<{ sessionId: string; locale: string }>;
     stop: Array<{ sessionId: string; cancel: boolean }>;
-  } = { prepare: [], start: [], stop: [] };
+    haptic: DictationHapticPattern[];
+  } = { prepare: [], start: [], stop: [], haptic: [] };
   readonly #handlers = new Map<string, (event: DictationEvent) => void>();
   #lastSessionId: string | null = null;
   #prepareStatus: DictationPrepareStatus = "ready";
@@ -48,6 +55,7 @@ class DictationE2eBridge implements DictationBridge {
     this.#calls.prepare.length = 0;
     this.#calls.start.length = 0;
     this.#calls.stop.length = 0;
+    this.#calls.haptic.length = 0;
     this.#handlers.clear();
     this.#lastSessionId = null;
     this.#prepareStatus = "ready";
@@ -116,11 +124,16 @@ class DictationE2eBridge implements DictationBridge {
     if (this.#stopReject !== null) throw new Error(this.#stopReject);
   }
 
+  haptic(pattern: DictationHapticPattern): void {
+    this.#calls.haptic.push(pattern);
+  }
+
   getCalls(): DictationE2eCalls {
     return {
       prepare: this.#calls.prepare.map((item) => ({ ...item })),
       start: this.#calls.start.map((item) => ({ ...item })),
       stop: this.#calls.stop.map((item) => ({ ...item })),
+      haptic: [...this.#calls.haptic],
     };
   }
   getLastSessionId(): string | null {

@@ -3,7 +3,7 @@
 ## 1. 事实来源与权威地位
 
 - **状态**：唯一视觉与交互设计事实来源（Active / Canonical Source of Truth）
-- **最后更新**：2026-12-10
+- **最后更新**：2026-12-20
 - **产品名**：Inkpoint（仓库、bundle id 与 Homebrew cask token 仍为 `md-editor`）
 - **中文意象**：墨点。官网可用作副标或释义；不要写成「Inkpoint / 墨点」双商标，界面词标只保留 `Inkpoint`。
 - **官网词标**：Fraunces；`Ink` 斜体、`Point` 正体；`o` 是固定墨点（`--color-blot`，外形与暹罗猫棕呼应，不要改）。水墨洇开、淡墨和朱文印只加在字母与落款上，不要套到这滴 `o` 上。
@@ -374,6 +374,18 @@ Callout / Directive / 状态提示色必须通过语义变量注入，随纸墨�
 - 正在预览的图片与打开文档同一套跟随语义：**文件树内**改名或移动被预览文件（或其父目录）时，预览跟到新路径（标题同步为新文件名）；被删除或工作区根目录消失时关闭预览，不留指向不存在文件的空面板。预览跟随与链接改写互相独立，未命中本次变更时预览不动。
 - 清单按文档分组显示行号与「原地址 → 新地址」，默认全勾可逐条取消；只替换路径前缀并保留 `?query` / `#fragment`，输出强制自检百分号编码；引用式定义按源码范围去重。
 - 先原子写未打开文件再推打开文档 buffer，支持会话内单次整笔撤销（撤销前逐文件校验防覆盖外部修改）。
+
+### 8.4 语音输入触感反馈与落笔淡高亮
+
+- **触控板振动反馈（设置 → 编辑器 → 语音输入）**：
+  - 设置项「触控板振动反馈」默认开启，持久化为 `dictation.hapticFeedback`（旧配置升级后默认开启，非法值回落默认开启）。关闭后听写全程不触发任何触感。
+  - 桌面端通过通用触感原语 `trigger_haptic_feedback(pattern)` 调用：macOS 走原生 AppKit `NSHapticFeedbackManager`（`NSHapticFeedbackPerformanceTimeNow`，非主线程自动切主队列），由系统在无 Force Touch 触控板、外接鼠标或系统关闭触感时静默忽略，不申请额外权限、不报错；非 macOS 为安全 no-op。
+  - **触发节点（克制原则）**：进入收音仅在该会话首次收到 native `listening` 事件时触发一次 `levelChange`；55 秒自动封顶、进行中的会话被显式取消（`Esc` / 失焦 / 隐藏 / 弹窗 / 文档或选区变化等，`<300ms` 且无转写的极短静默松手除外）、权限/启动/识别/最终超时错误各触发一次 `generic`，同一次失败不得连震两次。正常松手写入完成、`level` 电平刷新、`partial` 增量更新、关闭开关时一律不震动。
+- **正文落笔淡高亮**：
+  - 听写写入（`applySelectionReplacement` 传入 `highlightInserted: true` 且替换文本非空）瞬间，在插入区间挂上视图层标记 `.cm-dictation-inserted[data-dictation-inserted="true"]`；装饰走 `StateField<DecorationSet>` + `StateEffect`，绝不写入文档或 Undo 历史，`⌘Z` 仍一步完整撤销刚写入的文本。
+  - 视觉只允许修改 `background-color`（`var(--theme-primary-soft)`）与 `border-radius: 3px`，**严禁修改 `padding`、`border`、`font` 或 `line-height`**，保证零布局抖动、零换行重排。
+  - 正常动效 `@keyframes ink-dictation-land`：`480ms ease-out forwards` 从 `--theme-primary-soft` 平滑淡出至 `transparent`，到时由清除交易（`Transaction.addToHistory.of(false)`）自动撤掉装饰；`@media (prefers-reduced-motion: reduce)` 下取消动画，仅静态轻显 `--theme-primary-soft` `240ms` 后撤掉。
+  - 即时打断清理：任何后续 `tr.docChanged`（继续输入、撤销/重做、新一次写入）或视图销毁时立即清除旧高亮并取消旧定时器，绝不残留、不泄漏，也不得让旧定时器误伤新一次高亮。
 
 ---
 

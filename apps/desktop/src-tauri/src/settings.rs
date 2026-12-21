@@ -361,7 +361,11 @@ mod tests {
                 "enabled": true
             })),
             mcp_bridge: Some(serde_json::json!({ "enabled": true })),
-            dictation: Some(serde_json::json!({ "enabled": true, "locale": "zh-CN" })),
+            dictation: Some(serde_json::json!({
+                "enabled": true,
+                "locale": "zh-CN",
+                "hapticFeedback": true
+            })),
             language: Some("zh".to_string()),
         };
 
@@ -400,6 +404,25 @@ mod tests {
         let legacy: AppSettings = serde_json::from_str(r#"{"language":"zh"}"#).unwrap();
         let legacy_json = serde_json::to_value(&legacy).unwrap();
         assert!(legacy_json["dictation"].is_null());
+    }
+
+    #[test]
+    fn dictation_haptic_feedback_survives_rust_round_trip() {
+        // 听写触控板振动开关默认为 true；显式写入 false 后保存/重载必须原样保留。
+        for value in [true, false] {
+            let raw = format!(
+                r#"{{"dictation":{{"enabled":true,"locale":"zh-CN","hapticFeedback":{value}}}}}"#
+            );
+            let settings: AppSettings = serde_json::from_str(&raw).unwrap();
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(json["dictation"]["enabled"], true);
+            assert_eq!(json["dictation"]["locale"], "zh-CN");
+            assert_eq!(json["dictation"]["hapticFeedback"], value);
+
+            // 再往返一次仍然一致：保存设置不得丢掉触感开关。
+            let again: AppSettings = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&again).unwrap(), json);
+        }
     }
 
     #[test]

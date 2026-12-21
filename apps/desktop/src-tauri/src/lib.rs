@@ -8,6 +8,7 @@ mod document_watcher;
 mod file_commands;
 mod file_open;
 mod folder_watcher;
+mod haptics;
 mod history_diff;
 mod local_ai_completion;
 mod local_ai_model;
@@ -314,7 +315,8 @@ pub fn run() {
             delete_history_snapshot,
             dictation::dictation_prepare,
             dictation::dictation_start,
-            dictation::dictation_stop
+            dictation::dictation_stop,
+            haptics::trigger_haptic_feedback
         ])
         .build(tauri::generate_context!())
         .expect("error while building Inkpoint");
