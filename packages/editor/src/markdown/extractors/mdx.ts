@@ -322,6 +322,16 @@ export function collectMdxElements(
   return filterMdxElementsByRanges(parseMdxJsxElements(source), includeRanges);
 }
 
+/** 只保留起点属于指定候选集合的 MDX 元素（自动模式排除代码内的解析产物）。 */
+export function filterMdxElementsByCandidates(
+  elements: readonly MdxJsxElement[],
+  candidates: readonly SourceRange[],
+): readonly MdxJsxElement[] {
+  if (candidates.length === 0) return [];
+  const starts = new Set(candidates.map((candidate) => candidate.from));
+  return elements.filter((element) => starts.has(element.from));
+}
+
 /** 按脏区过滤已解析的 MDX 元素（增量重建只保留与脏区相交的元素）。 */
 export function filterMdxElementsByRanges(
   elements: readonly MdxJsxElement[],

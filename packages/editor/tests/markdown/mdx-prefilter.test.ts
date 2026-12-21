@@ -1,6 +1,7 @@
 import { preloadOptionalModules } from "../../src/module-loader.ts";
 import { history, undo } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
+import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import { EditorSelection, EditorState, type TransactionSpec } from "@codemirror/state";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { provideWysiwygDiagnostics, WysiwygDiagnostics } from "../../src/diagnostics.ts";
@@ -10,6 +11,7 @@ import {
   collectMdxScanState,
 } from "../../src/markdown/extractors/mdx.ts";
 import {
+  buildMarkdownRangeIndex,
   markdownRangeIndexField,
   mdxAutoModeFacet,
   mdxModeFacet,
@@ -41,10 +43,35 @@ function createAutoMdxState(doc: string, diagnostics = new WysiwygDiagnostics())
   });
 }
 
+function createExplicitMdxState(doc: string, diagnostics = new WysiwygDiagnostics()): EditorState {
+  return EditorState.create({
+    doc,
+    selection: EditorSelection.cursor(doc.length),
+    extensions: [
+      markdown({ extensions: M1_MARKDOWN_EXTENSIONS }),
+      mdxModeFacet.of(true),
+      provideWysiwygDiagnostics(diagnostics),
+      markdownRangeIndexField,
+    ],
+  });
+}
+
 function candidateStarts(state: EditorState): readonly number[] {
   return (state.field(markdownRangeIndexField).mdxCandidateRanges ?? []).map(
     (candidate) => candidate.from,
   );
+}
+
+function effectiveCandidateStarts(state: EditorState): readonly number[] {
+  return (state.field(markdownRangeIndexField).mdxEffectiveCandidateRanges ?? []).map(
+    (candidate) => candidate.from,
+  );
+}
+
+function contextSignature(
+  ranges: readonly { from: number; to: number; kind: string }[] | undefined,
+): string[] {
+  return (ranges ?? []).map((range) => `${range.kind}:${range.from}:${range.to}`).toSorted();
 }
 
 function freshCandidateStarts(doc: string): readonly number[] {
@@ -59,6 +86,22 @@ function tagSignature(
   tags: readonly { from: number; to: number; kind: string }[] | null,
 ): string[] {
   return (tags ?? []).map((tag) => `${tag.kind}:${tag.from}:${tag.to}`).toSorted();
+}
+
+function recordSignature(state: EditorState): readonly string[] {
+  return state
+    .field(markdownRangeIndexField)
+    .records.map((record) =>
+      [
+        record.kind,
+        record.nodeName,
+        `${record.fullRange.from}-${record.fullRange.to}`,
+        record.contentRange ? `${record.contentRange.from}-${record.contentRange.to}` : "-",
+        record.renderPolicy,
+        record.sourceFingerprint,
+        record.parserCoverage,
+      ].join("|"),
+    );
 }
 
 function mdxRecordNames(state: EditorState): readonly string[] {
@@ -260,10 +303,21 @@ describe("MDX candidate incremental scan: line/tag context and fresh-parse parit
     expect(mdxRecordNames(state), `${label}: mdx records must match fresh parse`).toEqual(
       mdxRecordNames(fresh),
     );
+    expect(recordSignature(state), `${label}: records must match fresh parse`).toEqual(
+      recordSignature(fresh),
+    );
     expect(
       tagSignature(state.field(markdownRangeIndexField).mdxTagRanges),
       `${label}: tag cache must match fresh scan`,
     ).toEqual(tagSignature(collectMdxScanState(doc).tags));
+    const freshIndex = fresh.field(markdownRangeIndexField);
+    expect(effectiveCandidateStarts(state), `${label}: effective candidates`).toEqual(
+      effectiveCandidateStarts(fresh),
+    );
+    expect(
+      contextSignature(state.field(markdownRangeIndexField).mdxContextRanges),
+      `${label}: context ranges`,
+    ).toEqual(contextSignature(freshIndex.mdxContextRanges));
   }
 
   it("detects local edits inside legal <Br> tags becoming components and back", () => {
@@ -465,6 +519,21 @@ describe("MDX candidate incremental scan: line/tag context and fresh-parse parit
   });
 });
 
+function expectFreshAutoParity(state: EditorState): void {
+  const doc = state.doc.toString();
+  const fresh = createAutoMdxState(doc);
+  expect(candidateStarts(state)).toEqual(freshCandidateStarts(doc));
+  expect(effectiveCandidateStarts(state)).toEqual(effectiveCandidateStarts(fresh));
+  expect(contextSignature(state.field(markdownRangeIndexField).mdxContextRanges)).toEqual(
+    contextSignature(fresh.field(markdownRangeIndexField).mdxContextRanges),
+  );
+  expect(mdxRecordNames(state)).toEqual(mdxRecordNames(fresh));
+  expect(recordSignature(state)).toEqual(recordSignature(fresh));
+  expect(state.field(markdownRangeIndexField).mdxModeActive).toBe(
+    fresh.field(markdownRangeIndexField).mdxModeActive,
+  );
+}
+
 describe("MDX auto mode and selective full MDX work", () => {
   it("tracks candidates incrementally in auto mode with stable no-candidate path", () => {
     const diagnostics = new WysiwygDiagnostics();
@@ -657,21 +726,326 @@ describe("MDX auto mode and selective full MDX work", () => {
     expectFreshAutoParity(state);
   });
 
-  it("keeps code-internal uppercase text non-component in auto mode", () => {
+  it("keeps code-internal uppercase text non-component and inactive in auto mode", () => {
     const doc = "正文 `<Callout/>` 行内\n\n```\n<Card/>\n```\n\n<div>raw</div>";
     const state = createAutoMdxState(doc);
-    expect(state.field(markdownRangeIndexField).mdxModeActive).toBe(true);
+    expect(state.field(markdownRangeIndexField).mdxCandidateRanges?.length).toBeGreaterThan(0);
+    expect(effectiveCandidateStarts(state)).toEqual([]);
+    expect(state.field(markdownRangeIndexField).mdxModeActive).toBe(false);
+    expect(mdxRecordNames(state)).toEqual([]);
+    expectFreshAutoParity(state);
+  });
+});
+
+describe("MDX effective candidates: parsed code exclusion and context boundaries", () => {
+  it("keeps raw candidates distinct from effective candidates across code forms", () => {
+    const doc = [
+      "<Callout/>",
+      "",
+      "```tsx",
+      "<Fenced/>",
+      "```",
+      "",
+      "    <Indented/>",
+      "",
+      "行内 `<Inline/>` 正文",
+    ].join("\n");
+    let state = createAutoMdxState(doc);
+    const index = state.field(markdownRangeIndexField);
+    expect(index.mdxCandidateRanges?.length).toBe(4);
+    expect(effectiveCandidateStarts(state)).toEqual([doc.indexOf("<Callout")]);
+    expect(index.mdxModeActive).toBe(true);
+    expect(mdxRecordNames(state)).toEqual(["mdx-jsx:Callout"]);
+    expect(
+      contextSignature(index.mdxContextRanges).filter((entry) => entry.startsWith("code:")),
+    ).toHaveLength(3);
+    expectFreshAutoParity(state);
+
+    // 删掉唯一真实组件，只剩代码内样例：原始候选仍在，但有效候选为空、自动模式关闭。
+    const component = doc.indexOf("<Callout/>");
+    state = state.update({
+      changes: { from: component, to: component + "<Callout/>".length, insert: "" },
+      selection: EditorSelection.cursor(component),
+    }).state;
+    expect(state.field(markdownRangeIndexField).mdxCandidateRanges?.length).toBe(3);
+    expect(effectiveCandidateStarts(state)).toEqual([]);
+    expect(state.field(markdownRangeIndexField).mdxModeActive).toBe(false);
     expect(mdxRecordNames(state)).toEqual([]);
     expectFreshAutoParity(state);
   });
 
-  function expectFreshAutoParity(state: EditorState): void {
-    const doc = state.doc.toString();
-    const fresh = createAutoMdxState(doc);
-    expect(candidateStarts(state)).toEqual(freshCandidateStarts(doc));
-    expect(mdxRecordNames(state)).toEqual(mdxRecordNames(fresh));
-    expect(state.field(markdownRangeIndexField).mdxModeActive).toBe(
-      fresh.field(markdownRangeIndexField).mdxModeActive,
+  it("excludes candidates inside container fences, tilde fences and inline code spans", () => {
+    const codeOnlyDocs = [
+      "> ```\n> <QuotedCode/>\n> ```",
+      "- ```\n  <ListCode/>\n  ```",
+      "~~~\n<Tilde/>\n~~~",
+      "````\n<Four/>\n````",
+      "    <Indented/>",
+      "`<Inline/>`",
+    ];
+    for (const doc of codeOnlyDocs) {
+      const state = createAutoMdxState(doc);
+      expect(candidateStarts(state).length).toBeGreaterThan(0);
+      expect(effectiveCandidateStarts(state)).toEqual([]);
+      expect(state.field(markdownRangeIndexField).mdxModeActive).toBe(false);
+      expect(mdxRecordNames(state)).toEqual([]);
+      expectFreshAutoParity(state);
+    }
+  });
+
+  it("does not exclude potential valid components merely because Markdown trees them as HTML", () => {
+    for (const doc of [
+      "<Callout/>",
+      "前文 <Callout/> 后文",
+      '<Callout title="x">正文</Callout>',
+      '<Card title="<br>" />\n\n正文',
+    ]) {
+      const state = createAutoMdxState(doc);
+      expect(effectiveCandidateStarts(state).length).toBeGreaterThan(0);
+      expect(state.field(markdownRangeIndexField).mdxModeActive).toBe(true);
+      expect(mdxRecordNames(state).length).toBeGreaterThan(0);
+      expectFreshAutoParity(state);
+    }
+    // 小写原始 HTML 本身不是候选。
+    const rawHtml = createAutoMdxState("<div>raw</div>");
+    expect(candidateStarts(rawHtml)).toEqual([]);
+    expect(effectiveCandidateStarts(rawHtml)).toEqual([]);
+    expect(rawHtml.field(markdownRangeIndexField).mdxModeActive).toBe(false);
+  });
+
+  it("switches candidate ownership when inline code, fences or indentation change", () => {
+    const inlineDoc = "甲`<Callout/>`乙";
+    let inline = createAutoMdxState(inlineDoc);
+    expect(inline.field(markdownRangeIndexField).mdxModeActive).toBe(false);
+    inline = applyEdit(inline, {
+      changes: { from: 1, to: 2, insert: "" },
+      selection: EditorSelection.cursor(1),
+    });
+    expect(inline.field(markdownRangeIndexField).mdxModeActive).toBe(true);
+    expect(mdxRecordNames(inline)).toEqual(["mdx-jsx:Callout"]);
+    expectFreshAutoParity(inline);
+    inline = applyEdit(inline, {
+      changes: { from: 1, insert: "`" },
+      selection: EditorSelection.cursor(2),
+    });
+    expect(inline.field(markdownRangeIndexField).mdxModeActive).toBe(false);
+    expect(effectiveCandidateStarts(inline)).toEqual([]);
+    expectFreshAutoParity(inline);
+
+    const fenceDoc = "```\n<Card/>\n```";
+    let fenced = createAutoMdxState(fenceDoc);
+    expect(fenced.field(markdownRangeIndexField).mdxModeActive).toBe(false);
+    fenced = applyEdit(fenced, {
+      changes: [
+        { from: 0, to: 3, insert: "文本" },
+        { from: fenced.doc.length - 3, to: fenced.doc.length, insert: "尾" },
+      ],
+      selection: EditorSelection.cursor(0),
+    });
+    expect(fenced.field(markdownRangeIndexField).mdxModeActive).toBe(true);
+    expect(mdxRecordNames(fenced)).toEqual(["mdx-jsx:Card"]);
+    expectFreshAutoParity(fenced);
+    fenced = applyEdit(fenced, {
+      changes: [
+        { from: 0, to: 2, insert: "```" },
+        { from: fenced.doc.length - 1, to: fenced.doc.length, insert: "```" },
+      ],
+      selection: EditorSelection.cursor(0),
+    });
+    expect(fenced.field(markdownRangeIndexField).mdxModeActive).toBe(false);
+    expect(effectiveCandidateStarts(fenced)).toEqual([]);
+    expectFreshAutoParity(fenced);
+
+    const indentedDoc = "    <Indented/>";
+    let indented = createAutoMdxState(indentedDoc);
+    expect(indented.field(markdownRangeIndexField).mdxModeActive).toBe(false);
+    indented = applyEdit(indented, {
+      changes: { from: 0, to: 4, insert: "" },
+      selection: EditorSelection.cursor(0),
+    });
+    expect(indented.field(markdownRangeIndexField).mdxModeActive).toBe(true);
+    expect(mdxRecordNames(indented)).toEqual(["mdx-jsx:Indented"]);
+    expectFreshAutoParity(indented);
+    indented = applyEdit(indented, {
+      changes: { from: 0, insert: "    " },
+      selection: EditorSelection.cursor(0),
+    });
+    expect(indented.field(markdownRangeIndexField).mdxModeActive).toBe(false);
+    expect(effectiveCandidateStarts(indented)).toEqual([]);
+    expectFreshAutoParity(indented);
+  });
+
+  it("does not run full MDX work while typing inside code with a real component present", () => {
+    const spy = vi.spyOn(mdxParse, "parseMdxJsxElements");
+    try {
+      const doc = "<Callout/>\n\n```tsx\nconst value = 1;\n```\n\n行内 `sample` 结束";
+      for (const explicit of [false, true]) {
+        const diagnostics = new WysiwygDiagnostics();
+        let state = explicit
+          ? createExplicitMdxState(doc, diagnostics)
+          : createAutoMdxState(doc, diagnostics);
+        expect(mdxRecordNames(state)).toEqual(["mdx-jsx:Callout"]);
+        expect(state.field(markdownRangeIndexField).mdxModeActive).toBe(true);
+        const beforeDiag = diagnostics.snapshot();
+        const beforeCalls = spy.mock.calls.length;
+        const fenceBody = state.doc.toString().indexOf("const value");
+        state = state.update({
+          changes: { from: fenceBody + 6, to: fenceBody + 6, insert: "x".repeat(20) },
+          selection: EditorSelection.cursor(fenceBody + 26),
+        }).state;
+        const inlineBody = state.doc.toString().indexOf("sample") + 3;
+        state = state.update({
+          changes: { from: inlineBody, to: inlineBody, insert: "y".repeat(20) },
+          selection: EditorSelection.cursor(inlineBody + 20),
+        }).state;
+        // 在代码里键入形似组件的文本也只能成为原始候选，不能成为有效候选。
+        const fenceTag = state.doc.toString().indexOf("const ") + "const ".length + 2;
+        state = state.update({
+          changes: { from: fenceTag, insert: "<Sample/>" },
+          selection: EditorSelection.cursor(fenceTag + 9),
+        }).state;
+        expect(spy.mock.calls.length).toBe(beforeCalls);
+        const afterDiag = diagnostics.snapshot();
+        expect(afterDiag.mdxExtractionCount - beforeDiag.mdxExtractionCount).toBe(0);
+        expect(afterDiag.mdxCompleteParseCount - beforeDiag.mdxCompleteParseCount).toBe(0);
+        expect(afterDiag.fullIndexBuildCount - beforeDiag.fullIndexBuildCount).toBe(0);
+        expect(afterDiag.mdxCandidateScanCount - beforeDiag.mdxCandidateScanCount).toBe(3);
+        expect(
+          afterDiag.mdxCandidateScannedChars - beforeDiag.mdxCandidateScannedChars,
+        ).toBeLessThan(1200);
+        expect(state.field(markdownRangeIndexField).mdxModeActive).toBe(true);
+        expect(effectiveCandidateStarts(state)).toEqual([doc.indexOf("<Callout")]);
+        expect(mdxRecordNames(state)).toEqual(["mdx-jsx:Callout"]);
+        expectFreshAutoParity(state);
+      }
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("keeps inline components intact while typing inside inline code in the same paragraph", () => {
+    const spy = vi.spyOn(mdxParse, "parseMdxJsxElements");
+    try {
+      const doc = "正文 <Callout/> 与行内 `<Sample/>` 结束";
+      const diagnostics = new WysiwygDiagnostics();
+      let state = createAutoMdxState(doc, diagnostics);
+      expect(mdxRecordNames(state)).toEqual(["mdx-jsx:Callout"]);
+      const beforeDiag = diagnostics.snapshot();
+      const beforeCalls = spy.mock.calls.length;
+      const codeBody = state.doc.toString().indexOf("Sample") + 3;
+      for (let index = 0; index < 20; index += 1) {
+        state = state.update({
+          changes: { from: codeBody + index, insert: "x" },
+          selection: EditorSelection.cursor(codeBody + index + 1),
+        }).state;
+      }
+      expect(spy.mock.calls.length).toBe(beforeCalls);
+      const afterDiag = diagnostics.snapshot();
+      expect(afterDiag.mdxExtractionCount - beforeDiag.mdxExtractionCount).toBe(0);
+      expect(afterDiag.mdxCompleteParseCount - beforeDiag.mdxCompleteParseCount).toBe(0);
+      expect(afterDiag.fullIndexBuildCount - beforeDiag.fullIndexBuildCount).toBe(0);
+      expect(state.field(markdownRangeIndexField).mdxModeActive).toBe(true);
+      expect(effectiveCandidateStarts(state)).toEqual([doc.indexOf("<Callout")]);
+      expect(mdxRecordNames(state)).toEqual(["mdx-jsx:Callout"]);
+      expectFreshAutoParity(state);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("recomputes ownership and fresh parity when a code boundary edit reveals/hides a component", () => {
+    const diagnostics = new WysiwygDiagnostics();
+    const doc = "前\n\n```\n<Callout/>\n```\n\n后";
+    let state = createAutoMdxState(doc, diagnostics);
+    expect(state.field(markdownRangeIndexField).mdxModeActive).toBe(false);
+    expect(mdxRecordNames(state)).toEqual([]);
+    const before = diagnostics.snapshot();
+    // 破坏围栏起始行，使 <Callout/> 暴露到正文。
+    state = state.update({
+      changes: { from: doc.indexOf("```"), to: doc.indexOf("```") + 3, insert: "文本" },
+      selection: EditorSelection.cursor(2),
+    }).state;
+    expect(state.field(markdownRangeIndexField).mdxModeActive).toBe(true);
+    expect(mdxRecordNames(state)).toEqual(["mdx-jsx:Callout"]);
+    expect(diagnostics.snapshot().mdxCompleteParseCount - before.mdxCompleteParseCount).toBe(1);
+    expect(diagnostics.snapshot().mdxExtractionCount - before.mdxExtractionCount).toBe(1);
+    expectFreshAutoParity(state);
+    // 恢复围栏后组件被隐藏，自动模式关闭。
+    state = state.update({
+      changes: { from: 2, to: 4, insert: "```" },
+      selection: EditorSelection.cursor(0),
+    }).state;
+    expect(state.field(markdownRangeIndexField).mdxModeActive).toBe(false);
+    expect(mdxRecordNames(state)).toEqual([]);
+    expectFreshAutoParity(state);
+  });
+
+  it("matches fresh auto-mode effective candidates and records across code-boundary edits", () => {
+    const base = [
+      "<Callout/>",
+      "",
+      "```tsx",
+      "<Fenced/>",
+      "```",
+      "",
+      "行内 `<Inline/>` 正文",
+      "",
+      "    缩进 <Indented/>",
+    ].join("\n");
+    let state = createAutoMdxState(base);
+    expectFreshAutoParity(state);
+    let seed = 0x2468ace0;
+    const next = () => {
+      seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+      return seed;
+    };
+    const alphabet = ["<", ">", "/", "=", "\n", "`", " ", "C", "S", "x", "a", ""];
+    for (let step = 0; step < 60; step += 1) {
+      const docLength = state.doc.length;
+      const from = next() % Math.max(1, docLength + 1);
+      const deleteLength = next() % 4 === 0 ? Math.min(next() % 4, docLength - from) : 0;
+      const insert = [alphabet[next() % alphabet.length], alphabet[next() % alphabet.length]].join(
+        "",
+      );
+      state = state.update({
+        changes: { from, to: from + deleteLength, insert },
+        selection: EditorSelection.cursor(
+          Math.min(from + insert.length, docLength + insert.length),
+        ),
+      }).state;
+      expectFreshAutoParity(state);
+    }
+    expect(effectiveCandidateStarts(state)).toEqual(
+      effectiveCandidateStarts(createAutoMdxState(state.doc.toString())),
     );
-  }
+  });
+
+  it("does not treat uncovered partial syntax tree as body when filtering effective candidates", () => {
+    const body = Array.from({ length: 3000 }, (_, index) => `正文段落 ${index}`).join("\n\n");
+    const source = `${body}\n\n<Callout/>`;
+    const lazy = EditorState.create({
+      doc: source,
+      extensions: [markdown({ extensions: M1_MARKDOWN_EXTENSIONS })],
+    });
+    const partialTree = syntaxTree(lazy);
+    expect(partialTree.length).toBeLessThan(source.length);
+    const partial = buildMarkdownRangeIndex(source, partialTree, {
+      mdxAutoMode: true,
+      coverage: { to: partialTree.length, complete: false },
+    });
+    expect(partial.mdxCandidateRanges?.length).toBeGreaterThan(0);
+    expect(partial.mdxEffectiveCandidateRanges).toEqual([]);
+    expect(partial.mdxModeActive).toBe(false);
+    expect(partial.byKind("mdx-jsx")).toEqual([]);
+
+    const fullTree = ensureSyntaxTree(lazy, source.length, 5_000);
+    if (!fullTree) throw new Error("Expected complete syntax tree.");
+    const full = buildMarkdownRangeIndex(source, fullTree, {
+      mdxAutoMode: true,
+      coverage: { to: source.length, complete: true },
+    });
+    expect(full.mdxEffectiveCandidateRanges?.length).toBeGreaterThan(0);
+    expect(full.mdxModeActive).toBe(true);
+    expect(full.byKind("mdx-jsx").map((record) => record.nodeName)).toEqual(["mdx-jsx:Callout"]);
+  });
 });

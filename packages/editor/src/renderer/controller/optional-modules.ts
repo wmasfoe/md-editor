@@ -41,9 +41,6 @@ function hasPendingHtmlBlocks(view: RendererViewAdapter): boolean {
   return index.records.some((record) => record.kind === "html");
 }
 
-/** 代码区域记录类别：这些位置上的 `<Foo` 只是源码文本，不是 MDX 候选。 */
-const CODE_KINDS: ReadonlySet<string> = new Set(["deferred-code", "inline-code"]);
-
 /**
  * 本视图是否还有 MDX 内容需要重新解析。
  *
@@ -60,11 +57,10 @@ const CODE_KINDS: ReadonlySet<string> = new Set(["deferred-code", "inline-code"]
  * 而"MDX 模式下还有非 mdx-jsx 的 `<Uppercase` 记录"这个判断在任何时刻都成立，
  * 且解析器就绪后重解析一次自然会消失（记录变成 `mdx-jsx`）。
  *
- * 候选从索引维护的 `mdxCandidateRanges` 读取（由增量候选扫描统一维护），
+ * 候选从索引维护的 `mdxEffectiveCandidateRanges` 读取（已排除代码块/行内代码），
  * 而不是遍历记录：冷启动时 `<Foo ü="test" />` 这种带属性/非 ASCII 的标签
  * **根本不会产生任何记录**（lang-markdown 的 HTML 节点规则不认它），只看记录就会漏掉整类输入。
  *
- * 候选位置若落在 `deferred-code` / `inline-code` 记录里则只是源码文本，跳过；
  * 已在 `mdx-jsx` 记录里的候选说明已经处理过，跳过。
  */
 function hasPendingMdxBlocks(view: RendererViewAdapter): boolean {
@@ -77,15 +73,13 @@ function hasPendingMdxBlocks(view: RendererViewAdapter): boolean {
   // 非 MDX 模式（含 `.md` 自动模式无候选）下大写标签是合法 HTML，不该被当成待升级的候选。
   if (!isMdxModeActive(view.state, index)) return false;
 
-  // 直接复用索引里维护的候选状态，不再逐次全量扫描源码/正则。
-  const candidates = index.mdxCandidateRanges;
+  // 直接复用索引里维护的有效候选状态（已排除代码区域），不再逐次全量扫描源码/正则。
+  const candidates = index.mdxEffectiveCandidateRanges;
   if (!candidates || candidates.length === 0) return false;
   for (const candidate of candidates) {
     const covering = index.at(candidate.from);
     // 已是 MDX 记录 ⇒ 该候选已处理。
     if (covering.some((record) => record.kind === "mdx-jsx")) continue;
-    // 落在代码区域内 ⇒ 只是源码文本，不是候选。
-    if (covering.some((record) => CODE_KINDS.has(record.kind))) continue;
     return true;
   }
   return false;
