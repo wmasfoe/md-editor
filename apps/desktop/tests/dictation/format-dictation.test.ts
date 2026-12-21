@@ -686,6 +686,29 @@ const CJK_SPACE_AND_MARKDOWN_CASES: Case[] = [
     expected: "今天下雨了，我们改天再去。",
   },
   {
+    name: "行内代码里标点旁的空格保持原样",
+    overrides: { context: "inline", text: "看 `甲， 乙` 和" },
+    expected: "看 `甲， 乙` 和",
+  },
+  {
+    name: "标点后的 Markdown 硬换行双空格不被清理",
+    overrides: { context: "inline", text: "你好。  \n世界" },
+    expected: "你好。  \n世界",
+  },
+  {
+    name: "行内代码跨物理行保留标点旁空格",
+    overrides: { context: "inline", text: "看 `甲， 乙\n丙， 丁` 和" },
+    expected: "看 `甲， 乙\n丙， 丁` 和",
+  },
+  {
+    name: "不同长度反引号围栏按 CommonMark 匹配并保留内部空格",
+    overrides: {
+      context: "inline",
+      text: "看 ``甲， 乙 ` 丙， 丁\n戊， 己`` 和",
+    },
+    expected: "看 ``甲， 乙 ` 丙， 丁\n戊， 己`` 和",
+  },
+  {
     name: "中英混排时保留词间原有空格与中英分隔空格",
     overrides: { text: "我用 Mac 写代码" },
     expected: "我用 Mac 写代码。",
@@ -1249,6 +1272,43 @@ const ALL_CASES: Case[] = [
 describe("formatDictation 表驱动行为", () => {
   it.each(ALL_CASES)("$name", ({ overrides, expected }) => {
     expect(formatDictation(input(overrides))).toBe(expected);
+  });
+});
+
+describe("formatDictation 换行兼容验收", () => {
+  it.each([
+    {
+      name: "CJK 标点后的双空格加物理换行保留实际字节",
+      text: "第一行。  \n第二行。",
+      expected: "第一行。  \n第二行。",
+    },
+    {
+      name: "CJK 标点后的反斜杠加物理换行保留实际字节",
+      text: "第一行。\\\n第二行。",
+      expected: "第一行。\\\n第二行。",
+    },
+    {
+      name: "CJK 标点两侧空格的行内代码保持原样",
+      text: "看 `甲， 乙` 和。",
+      expected: "看 `甲， 乙` 和。",
+    },
+    {
+      name: "跨物理行与不同长度反引号的代码跨度按 CommonMark 保留",
+      text: "看 ```甲， 乙\n`` 丙， 丁``` 和。",
+      expected: "看 ```甲， 乙\n`` 丙， 丁``` 和。",
+    },
+    {
+      name: "普通段落标点回归",
+      text: "今天下雨了， 我们改天再去",
+      expected: "今天下雨了，我们改天再去。",
+    },
+  ])("$name", ({ text, expected }) => {
+    const actual = formatDictation(input({ text }));
+    expect(actual).toBe(expected);
+    // 逐字节比较，防止换行/双空格在后续字符串处理中被 HTML 语义吞掉。
+    expect(Buffer.from(actual, "utf8").toString("hex")).toBe(
+      Buffer.from(expected, "utf8").toString("hex"),
+    );
   });
 });
 

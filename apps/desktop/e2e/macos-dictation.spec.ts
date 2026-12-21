@@ -692,6 +692,38 @@ test.describe("body hold-to-talk editor integration", () => {
     await expect.poll(() => readMarkdown(page)).toBe(initial);
   });
 
+  test("preserves physical hard-break bytes and persists exact Markdown source", async ({
+    page,
+  }) => {
+    const fixturePath = "/fixtures/dictation-hardbreak.md";
+    const initial = "开头\n";
+    const dictated = "第一行 `甲， 乙`。  \n第二行\\\n第三行。";
+    const expected = `开头${dictated}\n`;
+    await openDictation(page, { markdown: initial, filename: "dictation-hardbreak.md" });
+    await page.evaluate(
+      ({ persistedPath, markdown }) => {
+        window.__MD_EDITOR_E2E__!.setWorkspaceFiles({ [persistedPath]: markdown });
+      },
+      { persistedPath: fixturePath, markdown: initial },
+    );
+    await enableDictationViaSettings(page);
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.dictation.reset());
+    const sessionId = await startBodyHold(page, 2, { expectedStartCount: 1 });
+    await emit(page, sessionId, { type: "listening" });
+    await page.mouse.up();
+    await emit(page, sessionId, { type: "final", text: dictated });
+    await expect.poll(() => readMarkdown(page)).toBe(expected);
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.save());
+    await expect
+      .poll(() =>
+        page.evaluate(
+          (persistedPath) => window.__MD_EDITOR_E2E__!.readPersistedMarkdown(persistedPath),
+          fixturePath,
+        ),
+      )
+      .toBe(expected);
+  });
+
   test("the very first body press after enabling starts without an extra click", async ({
     page,
   }) => {

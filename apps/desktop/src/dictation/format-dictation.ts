@@ -60,6 +60,27 @@ const ASCII_JOIN_PUNCTUATION = new Set([".", ",", "!", "?", ";", ":", ")", "]", 
 /** 中文标点（含全角句读与括号/引号）两侧不需要 ASCII 空格。 */
 const CJK_SPACING_PUNCTUATION = new Set("，。！？；：、…（）《》「」『』");
 
+interface BacktickRun {
+  readonly end: number;
+  readonly length: number;
+}
+
+function readBacktickRun(text: string, start: number): BacktickRun {
+  let end = start + 1;
+  while (end < text.length && text[end] === "`") end += 1;
+  return { end, length: end - start };
+}
+
+/**
+ * 按 CommonMark 行内代码契约推进围栏状态：N 个反引号开启的代码跨度只由
+ * 恰好 N 个反引号的闭合游程结束；不同长度的游程属于代码内容，且可跨物理行。
+ * 未闭合时保守保护到末尾，避免破坏用户正在输入的反引号片段。
+ */
+function nextCodeFence(current: number, runLength: number): number {
+  if (current === 0) return runLength;
+  return runLength === current ? 0 : current;
+}
+
 /**
  * 中英混排空格：在“中日韩字符 ↔ ASCII 字母”直接相邻处补一个空格；
  * 数字默认保持原样（“下午3点”），但 URL/路径/邮箱等链接类片段与中文相邻时也补空格，
@@ -68,18 +89,19 @@ const CJK_SPACING_PUNCTUATION = new Set("，。！？；：、…（）《》「
 function normalizeCjkLatinSpacing(text: string): string {
   let out = "";
   let prev = "";
-  let inCode = false;
+  let codeFence = 0;
   let index = 0;
   while (index < text.length) {
     const ch = String.fromCodePoint(text.codePointAt(index) ?? 0);
     if (ch === "`") {
-      inCode = !inCode;
-      out += ch;
-      prev = ch;
-      index += ch.length;
+      const run = readBacktickRun(text, index);
+      codeFence = nextCodeFence(codeFence, run.length);
+      out += text.slice(index, run.end);
+      prev = "`";
+      index = run.end;
       continue;
     }
-    if (!inCode && prev) {
+    if (codeFence === 0 && prev) {
       const cjkToLetter = isCjk(prev) && isAsciiLetter(ch);
       const letterToCjk = isAsciiLetter(prev) && isCjk(ch);
       const cjkToLinkDigit = isCjk(prev) && isAsciiDigit(ch) && isLinkLikePosition(text, index);
@@ -97,15 +119,17 @@ function normalizeCjkLatinSpacing(text: string): string {
 /** 正文清理汉字间 ASR 空格（“你 好”→“你好”）；不动行内代码、Markdown 标记、中英空格与行尾双空格。 */
 function normalizeCjkIntraSpaces(text: string): string {
   let out = "";
-  let inCode = false;
+  let codeFence = 0;
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i];
     if (ch === "`") {
-      inCode = !inCode;
-      out += ch;
+      const run = readBacktickRun(text, i);
+      codeFence = nextCodeFence(codeFence, run.length);
+      out += text.slice(i, run.end);
+      i = run.end - 1;
       continue;
     }
-    if (!inCode && ch === " ") {
+    if (codeFence === 0 && ch === " ") {
       const prev = out[out.length - 1] ?? "";
       let nextIndex = i + 1;
       while (nextIndex < text.length && text[nextIndex] === " ") nextIndex += 1;
@@ -121,16 +145,38 @@ function normalizeCjkIntraSpaces(text: string): string {
 
 /**
  * 清理中文标点旁多余的 ASCII 空格（如短停顿后产生的“你好， world”→“你好，world”）；
- * 中英文词之间原有的必要空格不受影响。
+ * 中英文词之间原有的必要空格不受影响。行内代码内的空格保持原样，标点后的
+ * Markdown 硬换行双空格也不得被当作多余空格清理。
  */
 function normalizeSpacesAroundCjkPunctuation(text: string): string {
   let out = "";
+  let codeFence = 0;
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i];
+    if (ch === "`") {
+      const run = readBacktickRun(text, i);
+      codeFence = nextCodeFence(codeFence, run.length);
+      out += text.slice(i, run.end);
+      i = run.end - 1;
+      continue;
+    }
     if (ch === " ") {
+      let runEnd = i + 1;
+      while (runEnd < text.length && text[runEnd] === " ") runEnd += 1;
+      const next = text[runEnd] ?? "";
+      const isHardBreak = runEnd - i >= 2 && (next === "\n" || next === "\r");
       const prev = out[out.length - 1] ?? "";
-      const next = text[i + 1] ?? "";
-      if (CJK_SPACING_PUNCTUATION.has(prev) || CJK_SPACING_PUNCTUATION.has(next)) continue;
+      if (
+        codeFence === 0 &&
+        !isHardBreak &&
+        (CJK_SPACING_PUNCTUATION.has(prev) || CJK_SPACING_PUNCTUATION.has(next))
+      ) {
+        i = runEnd - 1;
+        continue;
+      }
+      out += text.slice(i, runEnd);
+      i = runEnd - 1;
+      continue;
     }
     out += ch;
   }
