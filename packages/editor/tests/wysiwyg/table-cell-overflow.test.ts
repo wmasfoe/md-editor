@@ -77,6 +77,13 @@ function createView(doc: string, withHistory = false) {
   return { view, text: () => state.doc.toString() };
 }
 
+async function waitForActiveCell(check: () => boolean, timeoutMs = 1000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!check() && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
 function tableOf(state: EditorState) {
   return state.field(markdownRangeIndexField).byKind("table")[0]!;
 }
@@ -163,10 +170,16 @@ describe("GFM 正文额外格：可视化网格限制在表头列数", () => {
 
     // 末行末可见列 Tab：新增行也只有可见列，旧行额外格原样保留。
     pressKey(editor("body", 1, 1), "Tab");
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(view.state.doc.toString()).toBe(
-      "| A | B |\n| --- | --- |\n| 1 | 2 | boom |\n| 3 | 4 | extra |\n|  |  |\n",
-    );
+    const expectedAfterTab =
+      "| A | B |\n| --- | --- |\n| 1 | 2 | boom |\n| 3 | 4 | extra |\n|  |  |\n";
+    await waitForActiveCell(() => {
+      if (view.state.doc.toString() !== expectedAfterTab) return false;
+      const nextEditor = mountedWidget(view).querySelector<HTMLElement>(
+        'tbody tr:nth-child(3) td[data-col-index="0"] .cm-md-table-widget__cell-editor',
+      );
+      return nextEditor !== null && document.activeElement === nextEditor;
+    });
+    expect(view.state.doc.toString()).toBe(expectedAfterTab);
     const currentWidget = mountedWidget(view);
     expect(currentWidget.querySelectorAll("tbody tr")[1]!.querySelectorAll("td")).toHaveLength(2);
     expect(currentWidget.querySelectorAll("tbody tr")[2]!.querySelectorAll("td")).toHaveLength(2);
@@ -199,7 +212,17 @@ describe("GFM 正文额外格：可视化网格限制在表头列数", () => {
     editor.dispatchEvent(
       new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }),
     );
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await waitForActiveCell(() => {
+      const active = document.activeElement as HTMLElement | null;
+      const currentWidgets = [...view.dom.querySelectorAll<HTMLElement>(".cm-md-table-widget")];
+      const cell = active?.closest<HTMLElement>(".cm-md-table-widget__cell");
+      return (
+        active?.closest(".cm-md-table-widget") === currentWidgets[1] &&
+        cell?.dataset.rowKind === "body" &&
+        cell.dataset.rowIndex === "1" &&
+        cell.dataset.colIndex === "0"
+      );
+    });
     const active = document.activeElement as HTMLElement | null;
     const currentWidgets = [...view.dom.querySelectorAll<HTMLElement>(".cm-md-table-widget")];
     expect(active?.closest(".cm-md-table-widget")).toBe(currentWidgets[1]);
