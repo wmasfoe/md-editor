@@ -107,8 +107,12 @@ export function buildLinkMediaAtomicRanges(
 /**
  * 分割线源码展示门控：光标折叠停留在分割线所在行，且未整块原子选中时，
  * 不投影 widget、不建 atomic range，让用户把它当作普通 Markdown 源码继续编辑。
+ *
+ * 导出给 `virtual-trailing-line.ts` 复用：贴文末的分割线处于源码展示态时并未形成
+ * 整行 widget 替换，不能再挂虚拟文末空行，否则优先级更高的虚拟行键位会吞掉
+ * Enter / Backspace 并把输入物化到块下方。
  */
-function isThematicBreakSourceShown(
+export function isThematicBreakSourceShown(
   record: MarkdownRangeRecord,
   state: EditorState,
   selected: boolean,
