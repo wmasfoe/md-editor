@@ -173,6 +173,7 @@ export const WYSIWYG_DOMAIN_MEMBERS = {
     "head-level-control.ts",
     "virtual-trailing-line.ts",
     "paragraph-commands.ts",
+    "paragraph-insert-commands.ts",
     "container-exit.ts",
     "prose-split.ts",
     "hard-break-commands.ts",

@@ -14,6 +14,7 @@ import { inlineStyleMarkersField } from "./projections/inline-heading.ts";
 import { codeBlockLineNumberTheme } from "./editing/code-block-line-numbers.ts";
 import { wysiwygChangeProtection } from "./state/change-protection.ts";
 import { createMarkdownStructuredCommandExtensions } from "./editing/markdown-commands.ts";
+import { paragraphInsertKeymap } from "./editing/paragraph-insert-commands.ts";
 import { hardBreakEditingExtension } from "./editing/hard-break-commands.ts";
 import { compositionTagSlashExtension } from "./editing/hard-break-composition-tag.ts";
 import { hardBreakClipboardExtension } from "./editing/hard-break-clipboard.ts";
@@ -104,6 +105,8 @@ export function createWysiwygProjectionExtensions(
     // 必须排在 hardBreakEditingExtension 之后，才能读到它写入的会话条目。
     compositionTagSlashExtension,
     hardBreakClipboardExtension,
+    // Cmd+Enter 下方新段 / Shift+Cmd+Enter 上方新段：普通 Enter / 硬换行之外的独立段落动作。
+    paragraphInsertKeymap,
     createMarkdownStructuredCommandExtensions(),
     options.formattingKeymapCompartment
       ? options.formattingKeymapCompartment.of(
