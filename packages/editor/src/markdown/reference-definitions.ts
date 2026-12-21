@@ -145,8 +145,9 @@ function decodeCharacterEscapeOrReference(
 }
 
 /**
- * 规范化定义目的地：去首尾空白与两侧尖括号包裹，再按 Markdown 字符串规则**单次**
- * 反转义/解码字符实体（`doc\(1\).md` → `doc(1).md`、`/a?x=1&amp;y=2` → `/a?x=1&y=2`）。
+ * 规范化 Markdown 链接目的地（显式链接与引用定义共用）：去首尾空白与两侧尖括号包裹，
+ * 再按 CommonMark 字符串规则**单次**反转义/解码字符实体
+ *（`doc\(1\).md` → `doc(1).md`、`/a?x=1&amp;y=2` → `/a?x=1&y=2`）。
  * 仅用于解析得到的链接目标；源码原文与定义标题保持不动。
  */
 export function normalizeReferenceDestination(raw: string): string {
