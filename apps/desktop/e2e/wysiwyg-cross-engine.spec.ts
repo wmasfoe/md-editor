@@ -43,10 +43,17 @@ async function openApp(page: Page): Promise<void> {
   await expect(page.locator(".cm-editor")).toHaveCount(1, { timeout: 30_000 });
 }
 
-async function setMarkdown(page: Page, markdown: string): Promise<void> {
-  await page.evaluate((source) => {
-    window.__MD_EDITOR_E2E__?.replaceDocument(source, "/fixtures/cross-engine.md", "wysiwyg");
-  }, markdown);
+async function setMarkdown(
+  page: Page,
+  markdown: string,
+  path = "/fixtures/cross-engine.md",
+): Promise<void> {
+  await page.evaluate(
+    ({ source, documentPath }) => {
+      window.__MD_EDITOR_E2E__?.replaceDocument(source, documentPath, "wysiwyg");
+    },
+    { source: markdown, documentPath: path },
+  );
   await expect.poll(() => getMarkdown(page)).toBe(markdown);
 }
 
@@ -285,5 +292,41 @@ test.describe("WYSIWYG cross-engine regressions", () => {
     await expect.poll(() => getMarkdown(page)).toBe(`甲${BS}\n乙`);
     await page.keyboard.press(`${MOD_KEY}+z`);
     await expect.poll(() => getMarkdown(page)).toBe("甲<br>");
+  });
+
+  test("MDX 候选与代码区共存：自动/显式 MDX 只投影真实组件，不把代码样例当组件", async ({
+    page,
+  }) => {
+    const codeSample = ["```tsx", "<Callout>sample</Callout>", "```", ""].join("\n");
+    const mixed = [
+      "```tsx",
+      "<Callout>sample</Callout>",
+      "```",
+      "",
+      '<Callout type="info" title="提示">',
+      "body content",
+      "</Callout>",
+      "",
+    ].join("\n");
+
+    // `.md` 走 auto MDX：代码区只含 JSX 样例时不启用自动 MDX，也不渲染组件 widget。
+    await openWorkspaceDocument(page, "", DOC_PATH);
+    await setMarkdown(page, codeSample);
+    await expect(page.locator(".cm-md-mdx-widget")).toHaveCount(0);
+
+    // 代码样例与真实组件共存：仅真实组件投影，代码块仍按代码块渲染。
+    await setMarkdown(page, mixed);
+    const widget = page.locator(".cm-md-mdx-widget");
+    await expect(widget).toHaveCount(1);
+    await expect(widget.locator("strong")).toHaveText("Callout");
+    await expect(page.locator(".cm-md-code-line")).not.toHaveCount(0);
+
+    // 显式 `.mdx` 路径：代码区样例仍不产生组件 widget；真实组件正常投影。
+    const explicitPath = "/fixtures/cross-engine.mdx";
+    await openWorkspaceDocument(page, codeSample, explicitPath);
+    await expect(page.locator(".cm-md-mdx-widget")).toHaveCount(0);
+    await setMarkdown(page, mixed, explicitPath);
+    await expect(page.locator(".cm-md-mdx-widget")).toHaveCount(1);
+    await expect(page.locator(".cm-md-mdx-widget strong")).toHaveText("Callout");
   });
 });
