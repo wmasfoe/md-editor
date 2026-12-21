@@ -85,7 +85,7 @@ export function handleCellCopy(event: Event, wrapper: HTMLElement): void {
 /**
  * 单格原位粘贴相同内容：按无正文变化处理，不放行浏览器默认粘贴。
  *
- * 浏览器默认粘贴会重建单元格 DOM，丢掉既有标签原写法（`<BR />`）与保护空格，
+ * 浏览器默认粘贴会重建单元格 DOM，丢掉既有标签原写法（`<BR />`）与配对反斜杠，
  * 甚至多出末尾换行。若把剪贴板纯文本替换当前选区后，视觉文本与现状逐字相同，
  * 则不产生任何 DOM/源码/历史变化，仅把光标落到替换后的自然落点（选中内容末尾）。
  */
@@ -158,7 +158,7 @@ export function handleCellPaste(
     // 把首格单独改写（实测缺陷：contentRevision 1→2、一次撤销只回写法、另格变更撤不掉）。
     // 回读源码并按同一条同内容判定：未改 ⇒ 保留它自己的准确 DOM/源码；
     // 已改 ⇒ 按实际写入结果同步。`decodeTableCellSource` 只还原管道转义，
-    // 保留标签原写法与保护空格，正好是 DOM 需要的展示文本。
+    // 保留标签原写法与配对反斜杠，正好是 DOM 需要的展示文本。
     const anchorEditor =
       anchor.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor") ?? anchor;
     const committedSource =

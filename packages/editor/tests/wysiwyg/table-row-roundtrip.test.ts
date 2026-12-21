@@ -77,13 +77,26 @@ describe("PM-4 举证：表格行往返恒等（serializeTableRow ∘ splitTable
     expect(row).toBe("| a \\| b | c |");
   });
 
-  it("展示文本与源码文本互逆（解码/编码对称）", () => {
-    const samples = ["a|b", "a\\|b", "a\\\\|b", "a\\b", "plain", "a\\*b|c"];
-    for (const display of samples) {
+  it("展示文本与源码文本互逆：偶数反斜杠逐字互逆，奇数反斜杠渲染等价且稳定", () => {
+    // 解码结果里 `|` 前的反斜杠数恒为偶数（GFM §4.10 只剥紧贴管道的 1 个），
+    // 所以偶数前缀能做到逐字互逆。
+    const evenSamples = ["a|b", "a\\\\|b", "a\\\\\\\\|b", "a\\b", "plain", "a\\*b|c"];
+    for (const display of evenSamples) {
       const encoded = encodeTableCellDisplay(display);
       expect(decodeTableCellSource(encoded)).toBe(display);
       // 编码结果里的 `|` 一律被奇数个反斜杠前缀保护，可安全作为单元格源码。
       expect(splitTableRowCells(`| ${encoded} | tail |`)).toEqual([encoded, "tail"]);
+    }
+    // 奇数前缀的显示态（只能来自用户手输）：逐字还原在数学上不可达
+    // （需 n-1=m 且 n 为奇数 ⇒ m 必须为偶数）。编码保持原样（已是奇数即已受保护），
+    // 做到不切裂单元格、渲染等价、再保存一次即稳定 no-op。
+    for (const display of ["a\\|b", "a\\\\\\|b"]) {
+      const encoded = encodeTableCellDisplay(display);
+      expect(encoded).toBe(display);
+      expect(splitTableRowCells(`| ${encoded} | tail |`)).toEqual([encoded, "tail"]);
+      const roundTripped = decodeTableCellSource(encoded);
+      expect(roundTripped).not.toBe(display);
+      expect(encodeTableCellDisplay(roundTripped)).toBe(encoded);
     }
   });
 
@@ -93,5 +106,57 @@ describe("PM-4 举证：表格行往返恒等（serializeTableRow ∘ splitTable
     // 规范行恒等 ≠ 全局恒等：非规范行存在，故顺序契约必须保持强制
     expect(canonical).toBe("| a | b |");
     expect(padded).not.toBe("|  a  | b |");
+  });
+});
+
+/** n 个字面反斜杠（拼接构造，避免测试源码里反斜杠转义歧义）。 */
+function bs(n: number): string {
+  return "\\".repeat(n);
+}
+
+describe("GFM §4.10：单元格内 1/2/3/4 个反斜杠接 `|` 的编解码（与 marked 实测对齐）", () => {
+  it("decode 只剥紧贴 `|` 的 1 个反斜杠（代码跨度内、外一致）", () => {
+    // marked 实测：`| `a\\\|b` |` 切出的单元格行内为 `a\\|b`（渲染 <code>a\\|b</code>），
+    // 即切分器只消费紧贴 `|` 的那 1 个反斜杠，剩余反斜杠交给行内 Markdown 解释。
+    expect(decodeTableCellSource("`a|b`")).toBe("`a|b`");
+    expect(decodeTableCellSource(`\`a${bs(1)}|b\``)).toBe("`a|b`");
+    expect(decodeTableCellSource(`\`a${bs(2)}|b\``)).toBe(`\`a${bs(2)}|b\``);
+    expect(decodeTableCellSource(`\`a${bs(3)}|b\``)).toBe(`\`a${bs(2)}|b\``);
+    expect(decodeTableCellSource(`\`a${bs(4)}|b\``)).toBe(`\`a${bs(4)}|b\``);
+    expect(decodeTableCellSource(`\`a${bs(5)}|b\``)).toBe(`\`a${bs(4)}|b\``);
+    // 代码跨度外同一规则（外层 `\\` 随后由行内转义规则解释，不在此处多剥）。
+    expect(decodeTableCellSource(`a${bs(1)}|b`)).toBe("a|b");
+    expect(decodeTableCellSource(`a${bs(3)}|b`)).toBe(`a${bs(2)}|b`);
+    expect(decodeTableCellSource(`a${bs(5)}|b`)).toBe(`a${bs(4)}|b`);
+  });
+
+  it("代码跨度内奇数前缀源码 ↔ 偶数前缀显示逐字互逆（源码 → 显示 → 编码回源码）", () => {
+    for (const n of [1, 3, 5]) {
+      const cell = `\`a${bs(n)}|b\``;
+      expect(splitTableRowCells(`| ${cell} | tail |`)).toEqual([cell, "tail"]);
+      const display = decodeTableCellSource(cell);
+      expect(display).toBe(`\`a${bs(n - 1)}|b\``);
+      expect(encodeTableCellDisplay(display)).toBe(cell);
+    }
+  });
+
+  it("显示态偶数 0/2/4 逐字互逆，且编码后仍是单个单元格（绝不出偶数前缀）", () => {
+    for (const m of [0, 2, 4]) {
+      const display = `\`a${bs(m)}|b\``;
+      const encoded = encodeTableCellDisplay(display);
+      expect(encoded).toBe(`\`a${bs(m + 1)}|b\``);
+      expect(decodeTableCellSource(encoded)).toBe(display);
+      expect(splitTableRowCells(`| ${encoded} | tail |`)).toEqual([encoded, "tail"]);
+    }
+  });
+
+  it("未修改保存零漂移：整行切分后源码单元与编码结果字节不变", () => {
+    for (const n of [1, 3, 5]) {
+      const row = `| \`a${bs(n)}|b\` | tail |`;
+      const cells = splitTableRowCells(row);
+      expect(cells).toEqual([`\`a${bs(n)}|b\``, "tail"]);
+      // 解码后再编码回到同一源码单元（未修改保存不漂移）。
+      expect(encodeTableCellDisplay(decodeTableCellSource(cells[0]!))).toBe(cells[0]);
+    }
   });
 });

@@ -1013,14 +1013,14 @@ describe("缺尾格短行写入（真跨度、尾管道风格与转义）", () =
   });
 });
 
-describe("表格单元格保护空格（奇数反斜杠 + 单空格 + 有效 br）", () => {
+describe("表格单元格配对反斜杠（奇数反斜杠 + 新换行 → 补 1 个配对反斜杠）", () => {
   function setup(doc: string) {
     const { view, getState } = createView(doc);
     const table = getState().field(markdownRangeIndexField).byKind("table")[0]!;
     return { view, getState, table };
   }
 
-  it("已有保护空格旧文档：未改动逐字不变，改邻格/本格其它文字保留原空格与标签写法", () => {
+  it("旧文档（C:\\ <br> / 保护空格写法）：未改动逐字不变，改邻格/本格其它文字保留原空格与标签写法", () => {
     const head = "| A | B |\n| --- | --- |\n";
     const tail = "\n\n后文";
     const doc = `${head}| C:\\ <BR />乙 | 邻\\|格 |${tail}`;
@@ -1036,7 +1036,7 @@ describe("表格单元格保护空格（奇数反斜杠 + 单空格 + 有效 br�
       ).toBe(true);
       expect(getState().doc.toString()).toBe(doc);
 
-      // 修改同格其它文字：保护空格与标签写法保留。
+      // 修改同格其它文字：空格与标签写法均保留（空格是真实正文，不再被喂）。
       expect(
         commitTableCell(
           view,
@@ -1047,7 +1047,7 @@ describe("表格单元格保护空格（奇数反斜杠 + 单空格 + 有效 br�
       expect(getState().doc.toString()).toBe(`${head}| C:\\ <BR />乙丙 | 邻\\|格 |${tail}`);
     }
     {
-      // 修改邻格：原格字节（保护空格/转义/标签）一律保留。
+      // 修改邻格：原格字节（空格/转义/标签）一律保留。
       const { view, getState, table } = setup(doc);
       expect(
         commitTableCell(
@@ -1075,7 +1075,7 @@ describe("表格单元格保护空格（奇数反斜杠 + 单空格 + 有效 br�
     }
   });
 
-  it("新真实换行：奇数尾部反斜杠写保护空格，偶数/普通不加", () => {
+  it("新真实换行：奇数尾部反斜杠补 1 个配对反斜杠，偶数/普通不加（零多余空格）", () => {
     const head = "| A | B |\n| --- | --- |\n";
     const tail = "\n\n后文";
     {
@@ -1087,10 +1087,10 @@ describe("表格单元格保护空格（奇数反斜杠 + 单空格 + 有效 br�
           "C:\\\n乙",
         ),
       ).toBe(true);
-      expect(getState().doc.toString()).toBe(`${head}| C:\\ <br>乙 | 邻 |${tail}`);
+      expect(getState().doc.toString()).toBe(`${head}| C:\\\\<br>乙 | 邻 |${tail}`);
     }
     {
-      // 已带保护空格的显示源码（提取层输出）写回仍只一份保护空格。
+      // 手输的 `C:\ <br>乙`（空格是正文，不是保护空格）写回原样保留一份空格，不叠加。
       const { view, getState, table } = setup(`${head}| C:\\ | 邻 |${tail}`);
       expect(
         commitTableCell(
@@ -1100,6 +1100,18 @@ describe("表格单元格保护空格（奇数反斜杠 + 单空格 + 有效 br�
         ),
       ).toBe(true);
       expect(getState().doc.toString()).toBe(`${head}| C:\\ <br>乙 | 邻 |${tail}`);
+    }
+    {
+      // 配对反斜杠写出的源码再次提交同内容：零事务、逐字不变（幂等）。
+      const wait = setup(`${head}| C:\\\\<br>乙 | 邻 |${tail}`);
+      expect(
+        commitTableCell(
+          wait.view,
+          { recordId: wait.table.id, rowKind: "body", rowIndex: 0, colIndex: 0 },
+          "C:\\\n乙",
+        ),
+      ).toBe(true);
+      expect(wait.getState().doc.toString()).toBe(`${head}| C:\\\\<br>乙 | 邻 |${tail}`);
     }
     {
       const { view, getState, table } = setup(`${head}| C:\\\\ | 邻 |${tail}`);
@@ -1125,10 +1137,10 @@ describe("表格单元格保护空格（奇数反斜杠 + 单空格 + 有效 br�
     }
   });
 
-  it("删除逻辑换行：保护空格一并删除且不吞反斜杠/后文；重新加回仍带保护空格", () => {
+  it("删除逻辑换行：配对反斜杠一并消失且不吞原反斜杠/后文；重新加回仍补配对反斜杠", () => {
     const head = "| A | B |\n| --- | --- |\n";
     const tail = "\n\n后文";
-    const guardedDoc = `${head}| C:\\ <BR />乙 | 邻 |${tail}`;
+    const guardedDoc = `${head}| C:\\\\<BR />乙 | 邻 |${tail}`;
     {
       const { view, getState, table } = setup(guardedDoc);
       expect(
@@ -1149,7 +1161,7 @@ describe("表格单元格保护空格（奇数反斜杠 + 单空格 + 有效 br�
           "C:\\\n乙",
         ),
       ).toBe(true);
-      expect(getState().doc.toString()).toBe(`${head}| C:\\ <br>乙 | 邻 |${tail}`);
+      expect(getState().doc.toString()).toBe(`${head}| C:\\\\<br>乙 | 邻 |${tail}`);
     }
   });
 });
@@ -1191,7 +1203,7 @@ function firstBodyCellAddress(view: EditorView) {
 }
 
 describe("矩形粘贴同内容保真（表格多格写入不重写未变格）", () => {
-  it("同内容回贴整片不写：标签原写法（大小写/属性）、保护空格、行内代码与转义字面逐字保留", () => {
+  it("同内容回贴整片不写：标签原写法（大小写/属性）、配对反斜杠、行内代码与转义字面逐字保留", () => {
     // 矩形复制只带视觉文本（`甲\n乙`），源码里是 `甲<BR />乙`。若按源码文本比较，
     // 两者永不相等，同内容回贴会把整片表格改写成标准 `<br>`（实测缺陷）。
     const cases: readonly (readonly [string, string])[] = [
@@ -1200,7 +1212,8 @@ describe("矩形粘贴同内容保真（表格多格写入不重写未变格）"
       ['甲<Br title="x>y" />乙', "甲\n乙"],
       ["`<br>`", "`<br>`"],
       ["甲\\<br>乙", "甲\\<br>乙"],
-      ["C:\\ <BR />乙", "C:\\\n乙"],
+      ["C:\\ <BR />乙", "C:\\ \n乙"],
+      ["C:\\\\<BR />乙", "C:\\\n乙"],
       ["C:\\  <br>乙", "C:\\  \n乙"],
       ["甲<br>", "甲\n"],
     ];

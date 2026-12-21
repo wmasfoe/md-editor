@@ -9,11 +9,27 @@
  *
  * 1. `splitTableRowCellSpans`：按 GFM 语义切出每个单元格的源码跨度（含空白填充区域），
  *    只依赖**该行源码本身**，保留所有原始写法；
- * 2. `decodeTableCellSource`：源码单元文本 → 展示文本。仅把表格转义管道 `\|`
+ * 2. `decodeTableCellSource`：源码单元文本 → 展示文本。把表格转义管道 `\|`
  *    还原为字面 `|`（GFM 要求 `\|` 在表格内表示 `|`，行内代码内亦同），
- *    其余反斜杠转义保持字面，避免破坏语义；
- * 3. `encodeTableCellDisplay`：展示文本 → 源码单元文本。把 `|` 重新编码成奇数个
- *    反斜杠前缀的 `\|`，做到与 `decodeTableCellSource` 互为逆映射。
+ *    其余反斜杠保持字面，避免破坏语义；
+ * 3. `encodeTableCellDisplay`：展示文本 → 源码单元文本。保证 `|` 前是奇数个反斜杠，
+ *    并在偶数前缀时只补 1 个，与 `decodeTableCellSource` 严格互逆。
+ *
+ * ## GFM §4.10：切分单元格时只剥离紧贴 `|` 的 **1 个**反斜杠
+ *
+ * 表格切分是纯词法规则（与行内代码跨度无关）：先按前缀反斜杠的奇偶判定 `|` 是内容
+ * 还是分隔符（奇数前缀属内容），再对每个单元格的转义管道做一次“反斜杠 + 竖线 → 竖线”
+ * 替换。因此 1 / 3 / 5 个反斜杠接 `|` 解码后分别剩 0 / 2 / 4 个反斜杠，
+ * 不是 `(count - 1) / 2` 的折半（那样会多剥一层本属于行内 Markdown 的反斜杠，
+ * 如 `` `a\\\|b` `` 应为 `` `a\\|b` `` 而非 `` `a\|b` ``）。
+ * 该规则在代码跨度内、外完全一致，无需（也不应该）区分上下文。
+ *
+ * 由此推论：解码结果里每个 `|` 前的反斜杠数**恒为偶数**。编码端只需处理两种情形：
+ *
+ * - 偶数 m → 写 m+1（奇数，既保护管道又与解码严格互逆）；
+ * - 奇数 m → 保持 m（已是奇数即已受保护）。逐字还原在数学上不可达
+ *   （需 n-1=m 且 n 为奇数 ⇒ m 必须为偶数），保持原样可做到不切裂单元格、渲染输出
+ *   完全一致，且再保存一次即为稳定 no-op（零漂移）。
  *
  * ## 为什么前导/尾随管道必须逐行判定
  *
@@ -186,7 +202,12 @@ function escapeUnescapedPipes(text: string): string {
   return out;
 }
 
-/** 解码源码单元文本中的表格转义管道：奇数个反斜杠 + `|` → 半个数个反斜杠 + `|`。 */
+/**
+ * 解码源码单元文本中的表格转义管道：奇数 n 个反斜杠 + `|` → 少 **1 个**反斜杠 + `|`。
+ *
+ * 与 GFM §4.10 的表格切分一致（纯词法、与代码跨度无关）：切分器只剥离紧贴 `|` 的
+ * 那 1 个反斜杠，其余反斜杠属于单元格内容（由行内 Markdown 规则解释）。
+ */
 function decodePipeEscapes(text: string): string {
   let out = "";
   let i = 0;
@@ -198,7 +219,7 @@ function decodePipeEscapes(text: string): string {
       }
       const count = runEnd - i;
       if (text[runEnd] === "|" && count % 2 === 1) {
-        out += `${"\\".repeat((count - 1) / 2)}|`;
+        out += `${"\\".repeat(count - 1)}|`;
         i = runEnd + 1;
         continue;
       }
@@ -215,8 +236,8 @@ function decodePipeEscapes(text: string): string {
 /**
  * 源码单元文本 → 展示文本。
  *
- * 只还原表格转义管道 `\|`（含 `\\\|` 等奇数前缀组合）；其余反斜杠序列保持字面，
- * 避免把 `\*`、`\\` 等语义不同的转义错误展开。
+ * 只还原表格转义管道（奇数个反斜杠 + `|` → 少 1 个反斜杠 + `|`，与 GFM §4.10 切分器
+ * 逐字对应）；其余反斜杠序列保持字面，避免把 `\*`、`\\` 等语义不同的转义错误展开。
  */
 export function decodeTableCellSource(raw: string): string {
   return decodePipeEscapes(raw);
@@ -225,8 +246,9 @@ export function decodeTableCellSource(raw: string): string {
 /**
  * 展示文本 → 源码单元文本（与 `decodeTableCellSource` 互逆）。
  *
- * 展示文本中每个 `|` 前面若已有 m 个连续反斜杠，写回时需要 2m+1 个反斜杠前缀，
- * 这样再解码一次仍得到 m 个反斜杠 + `|`。其它字符原样保留。
+ * 展示文本中每个 `|` 前若已有 m 个连续反斜杠：m 为偶数时补到 m+1（奇数，既不切裂
+ * 单元格又与解码逐字互逆）；m 为奇数时保持 m（已是奇数即已受保护，不切格、渲染等价、
+ * 再保存稳定）——绝不用偶数个反斜杠前置 `|`。其它字符原样保留。
  */
 export function encodeTableCellDisplay(display: string): string {
   let out = "";
@@ -238,10 +260,11 @@ export function encodeTableCellDisplay(display: string): string {
       continue;
     }
     if (ch === "|") {
-      if (backslashes > 0) {
-        out = out.slice(0, out.length - backslashes);
+      // 偶数前缀补 1 个凑成奇数；奇数前缀直接保留（上面已写进 out）。
+      if (backslashes % 2 === 0) {
+        out += "\\";
       }
-      out += `${"\\".repeat(2 * backslashes + 1)}|`;
+      out += "|";
       backslashes = 0;
       continue;
     }

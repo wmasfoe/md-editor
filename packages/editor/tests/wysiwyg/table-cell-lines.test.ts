@@ -495,74 +495,89 @@ describe("浏览器块级视觉行分隔与选区语义", () => {
   });
 });
 
-describe("保护空格：奇数反斜杠 + 单 ASCII 空格 + 有效换行标签", () => {
-  it("严格模式识别为同一换行源码跨度，显示/拆行不含保护空格并保留标签原写法", () => {
-    expect(findLineBreakSegments("C:\\ <br>乙")).toEqual([
-      { kind: "text", text: "C:\\" },
-      { kind: "break", raw: " <br>" },
+/** n 个字面反斜杠（拼接构造，避免测试源码里反斜杠转义歧义）。 */
+function bs(n: number): string {
+  return "\\".repeat(n);
+}
+
+describe("配对反斜杠：偶数个反斜杠紧贴换行标签（零多余空格）", () => {
+  it("findLineBreakSegments：末尾 1 个反斜杠归入换行跨度，拆行不露它并保留标签原写法", () => {
+    expect(findLineBreakSegments(`C:${bs(2)}<br>乙`)).toEqual([
+      { kind: "text", text: `C:${bs(1)}` },
+      { kind: "break", raw: `${bs(1)}<br>` },
       { kind: "text", text: "乙" },
     ]);
-    expect(splitCellVisualLines("C:\\ <br>乙")).toEqual(["C:\\", "乙"]);
-    expect(splitCellVisualLines("C:\\\\\\ <BR />乙")).toEqual(["C:\\\\\\", "乙"]);
-    expect(splitCellVisualLines('C:\\ <Br title="x>y"/>乙')).toEqual(["C:\\", "乙"]);
-    expect(splitCellVisualLines("C:\\ <br>")).toEqual(["C:\\", ""]);
-    expect(normalizeCellLineBreaks("C:\\ <BR />乙")).toBe("C:\\ <BR />乙");
-    expect(normalizeCellLineBreaks('C:\\ <Br title="x>y"/>乙')).toBe('C:\\ <Br title="x>y"/>乙');
+    expect(splitCellVisualLines(`C:${bs(2)}<br>乙`)).toEqual([`C:${bs(1)}`, "乙"]);
+    expect(splitCellVisualLines(`C:${bs(4)}<BR />乙`)).toEqual([`C:${bs(3)}`, "乙"]);
+    expect(splitCellVisualLines(`C:${bs(2)}<Br title="x>y"/>乙`)).toEqual([`C:${bs(1)}`, "乙"]);
+    expect(splitCellVisualLines(`C:${bs(2)}<br>`)).toEqual([`C:${bs(1)}`, ""]);
+    expect(normalizeCellLineBreaks(`C:${bs(2)}<BR />乙`)).toBe(`C:${bs(2)}<BR />乙`);
+    expect(normalizeCellLineBreaks(`C:${bs(2)}<Br title="x>y"/>乙`)).toBe(
+      `C:${bs(2)}<Br title="x>y"/>乙`,
+    );
   });
 
-  it("反例：偶数反斜杠、多空格、Tab、全角空格、转义标签、代码、实体、不合法标签都不吞空格", () => {
-    // 偶数反斜杠 + 单空格：空格是真实文本，不是保护空格。
-    expect(findLineBreakSegments("C:\\\\ <br>乙")).toEqual([
-      { kind: "text", text: "C:\\\\ " },
+  it("旧文档里奇数反斜杠后的空格是普通正文，不再被吞（C:\\ <br>乙 保留空格）", () => {
+    expect(findLineBreakSegments(`C:${bs(1)} <br>乙`)).toEqual([
+      { kind: "text", text: `C:${bs(1)} ` },
       { kind: "break", raw: "<br>" },
       { kind: "text", text: "乙" },
     ]);
-    expect(splitCellVisualLines("C:\\\\ <br>乙")).toEqual(["C:\\\\ ", "乙"]);
-    // 多空格 / Tab / 全角空格：全部保留为文本。
-    expect(splitCellVisualLines("C:\\  <br>乙")).toEqual(["C:\\  ", "乙"]);
-    expect(splitCellVisualLines("C:\\\t<br>乙")).toEqual(["C:\\\t", "乙"]);
-    expect(splitCellVisualLines("C:\\\u3000<br>乙")).toEqual(["C:\\\u3000", "乙"]);
-    // 转义标签、行内代码、实体、不合法标签：不产生换行也不丢空格。
-    expect(splitCellVisualLines("C:\\<br>乙")).toEqual(["C:\\<br>乙"]);
+    expect(splitCellVisualLines(`C:${bs(1)} <br>乙`)).toEqual([`C:${bs(1)} `, "乙"]);
+    expect(splitCellVisualLines(`C:${bs(1)} <BR />乙`)).toEqual([`C:${bs(1)} `, "乙"]);
+    expect(splitCellVisualLines(`C:${bs(1)} <br>`)).toEqual([`C:${bs(1)} `, ""]);
+    expect(normalizeCellLineBreaks(`C:${bs(1)} <BR />乙`)).toBe(`C:${bs(1)} <BR />乙`);
+    expect(normalizeCellLineBreaks(`C:${bs(1)} <Br title="x>y"/>乙`)).toBe(
+      `C:${bs(1)} <Br title="x>y"/>乙`,
+    );
+  });
+
+  it("奇数个反斜杠后的 `<` 被转义（不是标签）；代码、实体、不合法标签保持字面", () => {
+    expect(findLineBreakSegments(`C:${bs(1)}<br>乙`)).toEqual([
+      { kind: "text", text: `C:${bs(1)}<br>乙` },
+    ]);
+    expect(splitCellVisualLines(`C:${bs(1)}<br>乙`)).toEqual([`C:${bs(1)}<br>乙`]);
+    expect(splitCellVisualLines(`C:${bs(3)}<br>乙`)).toEqual([`C:${bs(3)}<br>乙`]);
     expect(splitCellVisualLines("`C:\\ <br>`乙")).toEqual(["`C:\\ <br>`乙"]);
     expect(splitCellVisualLines("C:\\ &lt;br&gt;乙")).toEqual(["C:\\ &lt;br&gt;乙"]);
-    expect(splitCellVisualLines("C:\\ <brX>乙")).toEqual(["C:\\ <brX>乙"]);
+    expect(splitCellVisualLines(`C:${bs(2)} <brX>乙`)).toEqual([`C:${bs(2)} <brX>乙`]);
     for (const sample of [
-      "C:\\\\ <br>乙",
-      "C:\\  <br>乙",
-      "C:\\\t<br>乙",
-      "C:\\\u3000<br>乙",
-      "C:\\<br>乙",
+      `C:${bs(3)}<br>乙`,
       "`C:\\ <br>`乙",
       "C:\\ &lt;br&gt;乙",
-      "C:\\ <brX>乙",
+      `C:${bs(1)} <brX>乙`,
+      `C:${bs(2)} <brX>乙`,
     ]) {
       expect(normalizeCellLineBreaks(sample)).toBe(sample);
     }
   });
 
-  it("新换行紧邻奇数反斜杠写保护空格；偶数/普通不加；幂等且代码内不加", () => {
-    expect(normalizeCellLineBreaks("C:\\\n乙")).toBe("C:\\ <br>乙");
-    expect(normalizeCellLineBreaks("C:\\\r\n乙")).toBe("C:\\ <br>乙");
-    expect(normalizeCellLineBreaks("C:\\\\\n乙")).toBe("C:\\\\<br>乙");
+  it("新换行紧邻奇数反斜杠写配对反斜杠（\\\\<br>）；偶数/普通不加；幂等且零多余空格", () => {
+    expect(normalizeCellLineBreaks(`C:${bs(1)}\n乙`)).toBe(`C:${bs(2)}<br>乙`);
+    expect(normalizeCellLineBreaks(`C:${bs(1)}\r\n乙`)).toBe(`C:${bs(2)}<br>乙`);
+    expect(normalizeCellLineBreaks(`C:${bs(3)}\n乙`)).toBe(`C:${bs(4)}<br>乙`);
+    expect(normalizeCellLineBreaks(`C:${bs(2)}\n乙`)).toBe(`C:${bs(2)}<br>乙`);
     expect(normalizeCellLineBreaks("甲\n乙")).toBe("甲<br>乙");
-    const guarded = normalizeCellLineBreaks("C:\\\n乙");
-    expect(normalizeCellLineBreaks(guarded)).toBe(guarded);
-    // 代码内不是可保护的真实换行，不插入保护空格。
-    expect(normalizeCellLineBreaks("`C:\\\n乙`")).toBe("`C:\\<br>乙`");
+    // 幂等：已写出的配对反斜杠不会被再补一个，也不会被吞掉。
+    const paired = normalizeCellLineBreaks(`C:${bs(1)}\n乙`);
+    expect(paired).toBe(`C:${bs(2)}<br>乙`);
+    expect(normalizeCellLineBreaks(paired)).toBe(paired);
+    expect(normalizeCellLineBreaks(`C:${bs(2)}<br>乙`)).toBe(`C:${bs(2)}<br>乙`);
+    // 源码里不出现任何多余空格（旧保护空格方案的 U+0020）。
+    expect(paired).not.toContain(" ");
   });
 
-  it("DOM 读写隐藏保护空格、保留标签写法，视觉长度与选区偏移一致", () => {
+  it("DOM 读写隐藏配对反斜杠、保留标签写法，视觉长度与选区偏移一致", () => {
     const editor = createBlockFixture("");
-    setCellEditorContent(editor, "C:\\ <BR />乙");
-    expect(editor.textContent).toBe("C:\\乙");
+    setCellEditorContent(editor, `C:${bs(2)}<BR />乙`);
+    expect(editor.textContent).toBe(`C:${bs(1)}乙`);
     expect(editor.querySelectorAll("br").length).toBe(1);
-    expect(readCellEditorContent(editor)).toBe("C:\\ <BR />乙");
-    // 普通复制走视觉行拆分：只保留反斜杠和一个真实换行，不露保护空格。
-    expect(splitCellVisualLines(readCellEditorContent(editor)).join("\n")).toBe("C:\\\n乙");
+    expect(readCellEditorContent(editor)).toBe(`C:${bs(2)}<BR />乙`);
+    // 普通复制走视觉行拆分：只保留反斜杠和一个真实换行，不露配对反斜杠。
+    expect(splitCellVisualLines(readCellEditorContent(editor)).join("\n")).toBe(`C:${bs(1)}\n乙`);
     expect(cellVisualLength(editor)).toBe(5);
 
-    const textNode = findTextNode(editor, "C:\\");
+    const textNode = findTextNode(editor, `C:${bs(1)}`);
     const yiNode = findTextNode(editor, "乙");
     placeCaret(editor, textNode, 3);
     expect(readCellVisualSelection(editor)).toEqual({ anchor: 3, head: 3 });
@@ -575,28 +590,38 @@ describe("保护空格：奇数反斜杠 + 单 ASCII 空格 + 有效换行标签
       expect(writeCellVisualSelection(editor, target, target)).toBe(true);
       expect(readCellVisualSelection(editor)).toEqual({ anchor: target, head: target });
     }
+    // 旧保护空格方案：空格是真实正文，参与视觉长度（不会被隐藏）。
+    const spaced = createBlockFixture("");
+    setCellEditorContent(spaced, `C:${bs(1)} <BR />乙`);
+    expect(spaced.textContent).toBe(`C:${bs(1)} 乙`);
+    expect(readCellEditorContent(spaced)).toBe(`C:${bs(1)} <BR />乙`);
+    expect(cellVisualLength(spaced)).toBe(6);
+    spaced.remove();
     editor.remove();
   });
 
-  it("新插入换行在奇数反斜杠 DOM 后读回保护空格，不进入 DOM 文本", async () => {
+  it("新插入换行在奇数反斜杠 DOM 后读回配对反斜杠，且不进入 DOM 文本", async () => {
     const { applyCellHistoryEdit, prepareCellHistory } =
       await import("../../src/wysiwyg/widgets/table/cell-history.ts");
     const { insertCellLineBreak } =
       await import("../../src/wysiwyg/widgets/table/cell-line-break.ts");
     const editor = createBlockFixture("");
-    setCellEditorContent(editor, "C:\\");
+    setCellEditorContent(editor, `C:${bs(1)}`);
     editor.focus();
-    placeCaret(editor, findTextNode(editor, "C:\\"), 3);
+    placeCaret(editor, findTextNode(editor, `C:${bs(1)}`), 3);
     prepareCellHistory(editor);
     expect(applyCellHistoryEdit(editor, "break", () => insertCellLineBreak(editor))).toBe(true);
-    expect(editor.textContent).toBe("C:\\");
+    expect(editor.textContent).toBe(`C:${bs(1)}`);
     expect(editor.querySelectorAll("br").length).toBe(2); // 语义 br + 行盒填充
-    expect(readCellEditorContent(editor)).toBe("C:\\ <br>");
-    expect(splitCellVisualLines(readCellEditorContent(editor))).toEqual(["C:\\", ""]);
+    expect(readCellEditorContent(editor)).toBe(`C:${bs(2)}<br>`);
+    expect(splitCellVisualLines(readCellEditorContent(editor))).toEqual([`C:${bs(1)}`, ""]);
+    // 提交 → 再渲染不跳变：源码解码后回填，单元格仍显示一个反斜杠。
+    setCellEditorContent(editor, `C:${bs(2)}<br>`);
+    expect(editor.textContent).toBe(`C:${bs(1)}`);
     editor.remove();
   });
 
-  it("同格粘贴相同视觉文本不改写 DOM/源码/历史，保留原保护空格与标签写法", async () => {
+  it("同格粘贴相同视觉文本不改写 DOM/源码/历史，保留原配对反斜杠与标签写法", async () => {
     const { handleCellPaste } = await import("../../src/wysiwyg/widgets/table/cell-clipboard.ts");
     const wrapper = document.createElement("div");
     wrapper.className = "cm-md-table-widget";
@@ -611,7 +636,7 @@ describe("保护空格：奇数反斜杠 + 单 ASCII 空格 + 有效换行标签
     cell.append(editor);
     wrapper.append(cell);
     document.body.append(wrapper);
-    setCellEditorContent(editor, "C:\\ <BR />乙");
+    setCellEditorContent(editor, `C:${bs(2)}<BR />乙`);
     editor.focus();
     const range = document.createRange();
     range.selectNodeContents(editor);
@@ -627,7 +652,7 @@ describe("保护空格：奇数反斜杠 + 单 ASCII 空格 + 有效换行标签
     const event = {
       target: editor,
       clipboardData: {
-        getData: (type: string) => (type === "text/plain" ? "C:\\\n乙" : ""),
+        getData: (type: string) => (type === "text/plain" ? `C:${bs(1)}\n乙` : ""),
       },
       preventDefault: () => {
         prevented = true;
@@ -640,15 +665,55 @@ describe("保护空格：奇数反斜杠 + 单 ASCII 空格 + 有效换行标签
     expect(prevented).toBe(true);
     expect(stopped).toBe(true);
     expect(editor.innerHTML).toBe(beforeDom);
-    expect(readCellEditorContent(editor)).toBe("C:\\ <BR />乙");
+    expect(readCellEditorContent(editor)).toBe(`C:${bs(2)}<BR />乙`);
     expect(readCellVisualSelection(editor)).toEqual({ anchor: 5, head: 5 });
+
+    // 旧保护空格文档的视觉文本含真实空格：粘贴无空格文本不再视为同内容。
+    const spacedWrapper = document.createElement("div");
+    spacedWrapper.className = "cm-md-table-widget";
+    const spacedCell = document.createElement("td");
+    spacedCell.className = "cm-md-table-widget__cell";
+    spacedCell.dataset.rowKind = "body";
+    spacedCell.dataset.rowIndex = "0";
+    spacedCell.dataset.colIndex = "0";
+    const spacedEditor = document.createElement("div");
+    spacedEditor.className = "cm-md-table-widget__cell-editor";
+    spacedEditor.contentEditable = "plaintext-only";
+    spacedCell.append(spacedEditor);
+    spacedWrapper.append(spacedCell);
+    document.body.append(spacedWrapper);
+    setCellEditorContent(spacedEditor, `C:${bs(1)} <BR />乙`);
+    spacedEditor.focus();
+    const spacedRange = document.createRange();
+    spacedRange.selectNodeContents(spacedEditor);
+    const spacedSelection = window.getSelection();
+    spacedSelection?.removeAllRanges();
+    spacedSelection?.addRange(spacedRange);
+    const spacedBefore = spacedEditor.innerHTML;
+    let spacedPrevented = false;
+    const spacedEvent = {
+      target: spacedEditor,
+      clipboardData: {
+        getData: (type: string) => (type === "text/plain" ? `C:${bs(1)}\n乙` : ""),
+      },
+      preventDefault: () => {
+        spacedPrevented = true;
+      },
+      stopPropagation: () => {},
+    };
+    expect(
+      handleCellPaste(spacedEvent as unknown as Event, {} as never, spacedWrapper, "table:1"),
+    ).toBe(false);
+    expect(spacedPrevented).toBe(false);
+    expect(spacedEditor.innerHTML).toBe(spacedBefore);
+    spacedWrapper.remove();
 
     // 不同内容不走同内容短路（交回默认插入路径）。
     let otherPrevented = false;
     const otherEvent = {
       target: editor,
       clipboardData: {
-        getData: (type: string) => (type === "text/plain" ? "C:\\\n丙" : ""),
+        getData: (type: string) => (type === "text/plain" ? `C:${bs(1)}\n丙` : ""),
       },
       preventDefault: () => {
         otherPrevented = true;
@@ -663,35 +728,53 @@ describe("保护空格：奇数反斜杠 + 单 ASCII 空格 + 有效换行标签
     wrapper.remove();
   });
 
-  it("DOM 侧三种换行形态（原生 br / 块分隔 / 空行盒）都在奇数反斜杠后补保护空格", () => {
+  it("DOM 侧三种换行形态（原生 br / 块分隔 / 空行盒）都在奇数反斜杠后补配对反斜杠", () => {
     // 浏览器原生插入的 <br>、块级 DIV 分隔、空行盒占位 BR 是三条独立产出路径，
-    // 都必须走同一保护判定：否则保存后 `<` 被反斜杠转义、换行丢失（本用例锁定的缺陷）。
+    // 都必须走同一配对判定：否则保存后 `<` 被反斜杠转义、换行丢失（本用例锁定的缺陷）。
     const read = (html: string): string => {
       const editor = createBlockFixture(html);
       const content = readCellEditorContent(editor);
       editor.remove();
       return content;
     };
-    // 1 个 / 3 个（奇数）反斜杠 → 保护空格；2 个（偶数）→ 不加。
-    expect(read("C:\\<br>乙")).toBe("C:\\ <br>乙");
-    expect(read("C:\\<div>乙</div>")).toBe("C:\\ <br>乙");
-    expect(read("C:\\<div><br></div>")).toBe("C:\\ <br>");
-    expect(read("C:\\\\\\<br>乙")).toBe("C:\\\\\\ <br>乙");
-    expect(read("C:\\\\<br>乙")).toBe("C:\\\\<br>乙");
-    expect(read("C:\\\\<div>乙</div>")).toBe("C:\\\\<br>乙");
-    // 普通文本不加保护空格。
+    // 1 个 / 3 个（奇数）反斜杠 → 补 1 个配对反斜杠；2 个（偶数）→ 不加。
+    expect(read(`C:${bs(1)}<br>乙`)).toBe(`C:${bs(2)}<br>乙`);
+    expect(read(`C:${bs(1)}<div>乙</div>`)).toBe(`C:${bs(2)}<br>乙`);
+    expect(read(`C:${bs(1)}<div><br></div>`)).toBe(`C:${bs(2)}<br>`);
+    expect(read(`C:${bs(3)}<br>乙`)).toBe(`C:${bs(4)}<br>乙`);
+    expect(read(`C:${bs(2)}<br>乙`)).toBe(`C:${bs(2)}<br>乙`);
+    expect(read(`C:${bs(2)}<div>乙</div>`)).toBe(`C:${bs(2)}<br>乙`);
+    // 普通文本不加配对反斜杠。
     expect(read("甲<br>乙")).toBe("甲<br>乙");
     expect(read("甲<div>乙</div>")).toBe("甲<br>乙");
-    // 既有保护空格（源码写法）经 setCellEditorContent 往返后只有一份，不叠加。
-    const guarded = createBlockFixture("");
-    setCellEditorContent(guarded, "C:\\ <BR />乙");
-    expect(readCellEditorContent(guarded)).toBe("C:\\ <BR />乙");
-    guarded.remove();
+    // 既有配对反斜杠（源码写法）经 setCellEditorContent 往返后只有一份，不叠加。
+    const paired = createBlockFixture("");
+    setCellEditorContent(paired, `C:${bs(2)}<BR />乙`);
+    expect(readCellEditorContent(paired)).toBe(`C:${bs(2)}<BR />乙`);
+    paired.remove();
     // 反斜杠被别的文本隔开时不算尾部 run。
     expect(read("C:\\ 甲<div>乙</div>")).toBe("C:\\ 甲<br>乙");
   });
 
-  it("退格合并删除逻辑换行时保护空格一并删除，保留反斜杠与后文，撤销恢复", async () => {
+  it("配对反斜杠按当前尾部反斜杠奇偶重算：用户再敲/删一个不会多出转义", () => {
+    const editor = createBlockFixture("");
+    setCellEditorContent(editor, `C:${bs(2)}<br>乙`);
+    // 源码 2 个反斜杠：DOM 文本只剩 1 个（配对反斜杠归到换行跨度）。
+    expect(editor.textContent).toBe(`C:${bs(1)}乙`);
+    const textNode = findTextNode(editor, `C:${bs(1)}`);
+    // 用户又在换行前敲了 1 个反斜杠：尾部变偶数，配对反斜杠消失（不累加）。
+    textNode.textContent = `C:${bs(2)}`;
+    expect(readCellEditorContent(editor)).toBe(`C:${bs(2)}<br>乙`);
+    // 再删掉 1 个：尾部变奇数，重新补 1 个配对反斜杠。
+    textNode.textContent = `C:${bs(1)}`;
+    expect(readCellEditorContent(editor)).toBe(`C:${bs(2)}<br>乙`);
+    // 4 个反斜杠（偶数）同样只按奇偶算，不累计叠加。
+    textNode.textContent = `C:${bs(4)}`;
+    expect(readCellEditorContent(editor)).toBe(`C:${bs(4)}<br>乙`);
+    editor.remove();
+  });
+
+  it("退格合并删除逻辑换行时配对反斜杠一并消失，保留原反斜杠与后文，撤销恢复", async () => {
     const {
       handleCellBeforeInput,
       handleCellInput,
@@ -700,9 +783,9 @@ describe("保护空格：奇数反斜杠 + 单 ASCII 空格 + 有效换行标签
       undoCellHistory,
     } = await import("../../src/wysiwyg/widgets/table/cell-history.ts");
     const editor = createBlockFixture("");
-    setCellEditorContent(editor, "C:\\ <BR />乙");
+    setCellEditorContent(editor, `C:${bs(2)}<BR />乙`);
     editor.focus();
-    const textNode = findTextNode(editor, "C:\\");
+    const textNode = findTextNode(editor, `C:${bs(1)}`);
     const yiNode = findTextNode(editor, "乙");
     placeCaret(editor, yiNode, 0);
     prepareCellHistory(editor);
@@ -716,7 +799,7 @@ describe("保护空格：奇数反斜杠 + 单 ASCII 空格 + 有效换行标签
     const semanticBr = [...editor.querySelectorAll("br")].find((br) => !isLineBoxFiller(br))!;
     semanticBr.remove();
     // 合并相邻文本节点，模拟浏览器退格后的单行 DOM。
-    textNode.textContent = "C:\\乙";
+    textNode.textContent = `C:${bs(1)}乙`;
     yiNode.remove();
     editor.replaceChildren(textNode);
     placeCaret(editor, textNode, 4);
@@ -725,15 +808,34 @@ describe("保护空格：奇数反斜杠 + 单 ASCII 空格 + 有效换行标签
       inputType: "deleteContentBackward",
       isComposing: false,
     } as unknown as Event);
-    expect(readCellEditorContent(editor)).toBe("C:\\乙");
-    expect(editor.textContent).toBe("C:\\乙");
+    expect(readCellEditorContent(editor)).toBe(`C:${bs(1)}乙`);
+    expect(editor.textContent).toBe(`C:${bs(1)}乙`);
 
     expect(undoCellHistory(editor)).toBe(true);
-    expect(readCellEditorContent(editor)).toBe("C:\\ <BR />乙");
-    expect(editor.textContent).toBe("C:\\乙");
+    expect(readCellEditorContent(editor)).toBe(`C:${bs(2)}<BR />乙`);
+    expect(editor.textContent).toBe(`C:${bs(1)}乙`);
     expect(redoCellHistory(editor)).toBe(true);
-    expect(readCellEditorContent(editor)).toBe("C:\\乙");
-    expect(editor.textContent).toBe("C:\\乙");
+    expect(readCellEditorContent(editor)).toBe(`C:${bs(1)}乙`);
+    expect(editor.textContent).toBe(`C:${bs(1)}乙`);
     editor.remove();
+  });
+});
+
+describe("行内代码跨度内的换行与管道转义（CommonMark §6.1 / GFM §4.10）", () => {
+  it("真实换行在代码跨度内折成单个 ASCII 空格，绝不写成 <br>", () => {
+    expect(normalizeCellLineBreaks("`a\nb`")).toBe("`a b`");
+    expect(normalizeCellLineBreaks("`a\r\nb`")).toBe("`a b`");
+    expect(normalizeCellLineBreaks("`a\rb`")).toBe("`a b`");
+    expect(normalizeCellLineBreaks("`a\n\nb`")).toBe("`a  b`");
+    expect(normalizeCellLineBreaks("前 `a\nb` 后")).toBe("前 `a b` 后");
+    expect(normalizeCellLineBreaks("``a\n` b``")).toBe("``a ` b``");
+    // 代码跨度内的字面 `<br>` 与反斜杠保持原样，不再被当成换行。
+    expect(normalizeCellLineBreaks("`a<br>b`")).toBe("`a<br>b`");
+    expect(normalizeCellLineBreaks(`\`C:${bs(1)}\n乙\``)).toBe(`\`C:${bs(1)} 乙\``);
+    // 未闭合反引号不是代码跨度：真实换行仍写成 <br>。
+    expect(normalizeCellLineBreaks("`a\nb")).toBe("`a<br>b");
+    // 幂等：折成空格后再规范化不再变化。
+    const collapsed = normalizeCellLineBreaks("`a\nb`");
+    expect(normalizeCellLineBreaks(collapsed)).toBe(collapsed);
   });
 });

@@ -19,13 +19,25 @@
  * 因此识别必须跳过代码段与反斜杠转义，且**保留每个标签的原始写法**
  * （`<BR />`、`<br title="x">` 都不能被改写成 `<br>`）。
  *
- * ## 保护空格（与正文防转义策略一致）
+ * ## 配对反斜杠（换行源码跨度的一部分）
  *
- * 紧接奇数个连续字面反斜杠后、只有一个 ASCII 空格且紧跟合法换行标签时
- * （`C:\ <br>乙`），该空格 + 标签是**同一个换行的源码跨度**：显示、视觉选区与
- * 普通复制只保留反斜杠和一个真实换行，不暴露保护空格；源码原样保留保护空格及
- * 标签大小写/属性。多空格、Tab、全角空格、偶数反斜杠、`\<br>` 转义、行内代码、
- * 实体及不合法标签都不属于保护空格。
+ * `<br>` 的 `<` 会被紧邻的奇数个字面反斜杠转义成普通字符（`C:\<br>` 里的 `<` 不再
+ * 是标签）。因此源码里紧贴换行标签、且**数量为偶数（≥2）**的连续反斜杠中，末尾那 1 个
+ * 是给标签做配对转义的：`C:\\<br>乙` 渲染为 `C:\` + 换行。
+ *
+ * 这条配对规则只影响展示/源码跨度划分，不吞任何用户字符：
+ *
+ * - 读（`findLineBreakSegments`）：偶数个反斜杠紧贴合法标签时，末尾 1 个归入 `break.raw`
+ *   （`\<br>`），其余留在文本里 —— 显示 `C:\` + 换行，与用户键入一致（`C:\` 只显示
+ *   一个反斜杠），未修改保存逐字还原；
+ * - 写（`normalizeTextSegmentLineBreaks`）：真实换行紧接奇数个反斜杠时补 1 个配对反斜杠
+ *   （`\\<br>`），使反斜杠成偶数对，GFM 渲染为字面 `\` + 换行，**零多余空格**。
+ *
+ * 为什么不做“保护空格”：`C:\ <br>` 的保护空格是真实 U+0020，会漏进导出产物，也会把
+ * 用户本来就输入的合法空格吞掉；配对反斜杠在源码与渲染产物里都不引入多余字符。
+ *
+ * 多空格、Tab、全角空格、奇数个反斜杠、`\<br>` 转义、行内代码、实体及不合法标签
+ * 都不属于换行源码跨度（行内代码内的换行按 CommonMark §6.1 折成单个空格）。
  *
  * ## 为什么不用正则量词
  *
@@ -91,20 +103,21 @@ export function findLineBreakSegments(text: string): readonly CellSegment[] {
   while (index < text.length) {
     const ch = text[index] ?? "";
     if (ch === "\\") {
-      // 保护空格：奇数个连续字面反斜杠 + 恰好一个 ASCII 空格 + 紧接合法换行标签。
-      // 该空格归入换行标签的源码写法（raw 前导一个空格），文本只保留反斜杠。
+      // 配对反斜杠：偶数个（≥2）连续字面反斜杠紧贴合法换行标签时，末尾 1 个反斜杠
+      // 属于换行源码跨度（`\\<br>` 中它是给 `<br>` 做配对转义的），文本保留其余反斜杠。
+      // 奇数个反斜杠后的 `<` 已被转义（不是标签），走下面的逐字符转义分支。
       let runEnd = index;
       while (text[runEnd] === "\\") {
         runEnd += 1;
       }
       const runLength = runEnd - index;
-      if (runLength % 2 === 1 && text[runEnd] === " " && text[runEnd + 1] === "<") {
-        const tagRaw = matchLineBreakHtmlTagPrefix(text.slice(runEnd + 1));
+      if (runLength % 2 === 0 && text[runEnd] === "<") {
+        const tagRaw = matchLineBreakHtmlTagPrefix(text.slice(runEnd));
         if (tagRaw !== null) {
-          buffer += text.slice(index, runEnd);
+          buffer += text.slice(index, runEnd - 1);
           flush();
-          segments.push({ kind: "break", raw: ` ${tagRaw}` });
-          index = runEnd + 1 + tagRaw.length;
+          segments.push({ kind: "break", raw: `\\${tagRaw}` });
+          index = runEnd + tagRaw.length;
           continue;
         }
       }
@@ -166,14 +179,14 @@ export function splitCellVisualLines(text: string): readonly string[] {
 /**
  * 展示文本 → 单元格源码单元文本。
  *
- * **只**把真实换行字符（浏览器粘贴可能带入）写成 `<br>`；已存在的标签保持原始写法，
- * 因此编辑同格其它文字不会把 `<BR />` 改写成 `<br>`。
+ * **只**把真实换行字符（浏览器粘贴可能带入）写成 `<br>`；已存在的标签保持原始写法
+ * （含配对反斜杠归属），因此编辑同格其它文字不会把 `<BR />`/`C:\\<br>` 改写成另一种写法。
  */
 export function normalizeCellLineBreaks(text: string): string {
   let out = "";
   for (const segment of findLineBreakSegments(text)) {
     if (segment.kind === "break") {
-      // 既有换行（含保护空格与标签原写法）逐字保留。
+      // 既有换行（含配对反斜杠与标签原写法）逐字保留。
       out += segment.raw;
       continue;
     }
@@ -185,8 +198,10 @@ export function normalizeCellLineBreaks(text: string): string {
 /**
  * 把文本段中的真实换行字符（浏览器/粘贴带入）写成 `<br>`。
  *
- * 紧接奇数个连续字面反斜杠后的新换行必须补一个保护空格（` <br>`），否则 `<`
- * 会被反斜杠转义成字面文本；行内代码内不补保护空格，其余反斜杠/字符原样保留。
+ * 紧接奇数个连续字面反斜杠后的新换行必须补 1 个**配对反斜杠**（`\\<br>`）：
+ * 否则 `\` 会把 `<` 转义成字面文本，换行丢失；配对后反斜杠成偶数对，GFM 渲染为
+ * 字面 `\` + 换行，源码里不出现任何多余空格。行内代码跨度内按 CommonMark §6.1 把
+ * 行尾折成单个 ASCII 空格，绝不写入 `<br>`（那会成为代码字面量）。
  */
 function normalizeTextSegmentLineBreaks(text: string): string {
   let out = "";
@@ -197,8 +212,8 @@ function normalizeTextSegmentLineBreaks(text: string): string {
     if (ch === "`" && backslashes % 2 === 0) {
       const codeEnd = readCodeSpanEnd(text, index);
       if (codeEnd !== null) {
-        // 沿用既有语义：文本段内换行统一成 `<br>`；代码内不算可保护的真实换行。
-        out += text.slice(index, codeEnd).replace(/\r\n?|\n/gu, LINE_BREAK_SOURCE);
+        // CommonMark §6.1：代码跨度内的行尾（CRLF / CR / LF）替换为单个 ASCII 空格。
+        out += text.slice(index, codeEnd).replace(/\r\n?|\n/gu, " ");
         backslashes = 0;
         index = codeEnd;
         continue;
@@ -206,7 +221,7 @@ function normalizeTextSegmentLineBreaks(text: string): string {
     }
     if (ch === "\r" || ch === "\n") {
       const width = ch === "\r" && text[index + 1] === "\n" ? 2 : 1;
-      out += backslashes % 2 === 1 ? ` ${LINE_BREAK_SOURCE}` : LINE_BREAK_SOURCE;
+      out += backslashes % 2 === 1 ? `\\${LINE_BREAK_SOURCE}` : LINE_BREAK_SOURCE;
       backslashes = 0;
       index += width;
       continue;

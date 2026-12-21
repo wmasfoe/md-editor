@@ -217,7 +217,7 @@ interface CellDomFlow {
 function buildCellDomFlow(editor: HTMLElement, withMap: boolean): CellDomFlow {
   const parts: string[] = [];
   let visualPosition = 0;
-  // 当前已输出文本末尾连续字面反斜杠数（换行会重置），用于给新换行补保护空格。
+  // 当前已输出文本末尾连续字面反斜杠数（换行会重置），用于给新换行补配对反斜杠。
   let trailingBackslashes = 0;
   const textStart = new Map<Node, number>();
   const boundaryVisual = new Map<Node, readonly number[]>();
@@ -252,15 +252,14 @@ function buildCellDomFlow(editor: HTMLElement, withMap: boolean): CellDomFlow {
   };
 
   /**
-   * 换行标签源码写法：既有保护空格（raw 前导空格）原样保留；新换行若紧接奇数个
-   * 字面反斜杠则补一个 ASCII 保护空格（否则 `<br>` 会被反斜杠转义成字面文本）。
-   * 该空格只属于换行源码跨度，不进入 DOM 文本/视觉选区/普通复制。
+   * 换行标签源码写法：配对反斜杠按**当前**尾部反斜杠奇偶重算 —— 奇数则补 1 个
+   * （`\` + `<br>`，反斜杠凑成偶数对、`<` 不被转义），偶数则不补；存着的旧配对前缀
+   * 先剥掉再算（用户又敲/删了一个反斜杠时不会多出一个转义）。
+   * 该反斜杠只属于换行源码跨度，不进入 DOM 文本/视觉选区/普通复制。
    */
   const guardedBreakRaw = (raw: string): string => {
-    if (raw.startsWith(" ") || trailingBackslashes % 2 === 0) {
-      return raw;
-    }
-    return ` ${raw}`;
+    const bare = raw.startsWith("\\") ? raw.slice(1) : raw;
+    return trailingBackslashes % 2 === 1 ? `\\${bare}` : bare;
   };
 
   const appendNativeBreak = (element: Element, parent: Node, index: number): void => {
