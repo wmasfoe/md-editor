@@ -240,9 +240,10 @@ export function DictationSettingsSection({ settings, onChange }: DictationSettin
     setEnablePending(true);
     setRequested(true);
     const status = await probe(effectiveLocale, true);
-    if (!mountedRef.current) return;
+    // `null` = 这次授权已被取消，或被切语言后的新请求接替：
+    // 前者由 disable 清 pending，后者必须等当前请求完成，绝不提前关掉开启态。
+    if (!mountedRef.current || status === null) return;
     setEnablePending(false);
-    // `null` = 这次授权已被取消（用户关掉了开关）：保持关闭，什么都不做。
     if (status === "ready") {
       emit({ ...draftRef.current, enabled: true });
       showReadyNotice();
@@ -286,7 +287,8 @@ export function DictationSettingsSection({ settings, onChange }: DictationSettin
         setReadyNotice(false);
         setRequested(true);
         void probe(next, true).then((status) => {
-          if (!mountedRef.current) return;
+          // 被又一次切语言或关掉开关接替/取消时，不能替当前请求清 pending。
+          if (!mountedRef.current || status === null) return;
           setEnablePending(false);
           if (status === "ready") {
             emit({ ...draftRef.current, locale: next, enabled: true });

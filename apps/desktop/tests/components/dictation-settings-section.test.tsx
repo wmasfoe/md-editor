@@ -393,18 +393,22 @@ describe("language changes", () => {
       await Promise.resolve();
     });
     expect(prepare).toHaveBeenLastCalledWith({ locale: "en-US", requestAccess: true });
-    // 旧语言的授权结果被丢弃，新语言的授权结果才生效。
+    // 旧语言的授权结果被丢弃，新语言的授权结果才生效；
+    // 旧请求迟到期间 pending 必须跟随当前（新语言）请求，开关不能短暂跌回关闭。
     await act(async () => {
       resolvers[0]!("ready");
       await Promise.resolve();
+      await Promise.resolve();
     });
     expect(changes.at(-1)).toEqual({ enabled: false, locale: "en-US", hapticFeedback: true });
+    expect(toggle().checked).toBe(true);
     await act(async () => {
       resolvers[1]!("ready");
       await Promise.resolve();
       await Promise.resolve();
     });
     expect(changes.at(-1)).toEqual({ enabled: true, locale: "en-US", hapticFeedback: true });
+    expect(toggle().checked).toBe(true);
   });
 });
 
