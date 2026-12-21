@@ -18,6 +18,7 @@ import {
   isWordChar,
   lastSignificantIndex,
   CLOSING_QUOTES,
+  nextCodeFence,
 } from "./technical-text";
 
 /** 视为可靠的停顿下限：低于该值的停顿不作为标点依据（与原生约定一致）。 */
@@ -327,14 +328,17 @@ export function convertPunctuation(text: string, style: PunctuationStyle): strin
   if (style !== "cjk") return text;
   const chars = Array.from(text);
   const out = chars.slice();
-  let inCode = false;
+  let codeFence = 0;
   for (let i = 0; i < chars.length; i += 1) {
     const ch = chars[i];
     if (ch === "`") {
-      inCode = !inCode;
+      let runEnd = i + 1;
+      while (runEnd < chars.length && chars[runEnd] === "`") runEnd += 1;
+      codeFence = nextCodeFence(codeFence, runEnd - i);
+      i = runEnd - 1;
       continue;
     }
-    if (inCode) continue;
+    if (codeFence !== 0) continue;
     const prev = chars[i - 1] ?? "";
     const next = chars[i + 1] ?? "";
 

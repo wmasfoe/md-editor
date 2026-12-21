@@ -95,6 +95,27 @@ export function lastSignificantIndex(text: string): number {
   return -1;
 }
 
+export interface BacktickRun {
+  readonly end: number;
+  readonly length: number;
+}
+
+export function readBacktickRun(text: string, start: number): BacktickRun {
+  let end = start + 1;
+  while (end < text.length && text[end] === "`") end += 1;
+  return { end, length: end - start };
+}
+
+/**
+ * 按 CommonMark 行内代码契约推进围栏状态：N 个反引号开启的代码跨度只由
+ * 恰好 N 个反引号的闭合游程结束；不同长度的游程属于代码内容，且可跨物理行。
+ * 未闭合时保守保护到末尾，避免破坏用户正在输入的反引号片段。
+ */
+export function nextCodeFence(current: number, runLength: number): number {
+  if (current === 0) return runLength;
+  return runLength === current ? 0 : current;
+}
+
 /** 前面是否处于未闭合的行内代码（`code`）内。 */
 function insideInlineCode(text: string, offset: number): boolean {
   let fences = 0;

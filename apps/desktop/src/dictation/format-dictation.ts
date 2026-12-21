@@ -27,6 +27,8 @@ import {
   isWhitespace,
   isWordChar,
   lastSignificantIndex,
+  nextCodeFence,
+  readBacktickRun,
 } from "./technical-text";
 import {
   applyPausePunctuation,
@@ -59,27 +61,6 @@ const ASCII_JOIN_PUNCTUATION = new Set([".", ",", "!", "?", ";", ":", ")", "]", 
 
 /** 中文标点（含全角句读与括号/引号）两侧不需要 ASCII 空格。 */
 const CJK_SPACING_PUNCTUATION = new Set("，。！？；：、…（）《》「」『』");
-
-interface BacktickRun {
-  readonly end: number;
-  readonly length: number;
-}
-
-function readBacktickRun(text: string, start: number): BacktickRun {
-  let end = start + 1;
-  while (end < text.length && text[end] === "`") end += 1;
-  return { end, length: end - start };
-}
-
-/**
- * 按 CommonMark 行内代码契约推进围栏状态：N 个反引号开启的代码跨度只由
- * 恰好 N 个反引号的闭合游程结束；不同长度的游程属于代码内容，且可跨物理行。
- * 未闭合时保守保护到末尾，避免破坏用户正在输入的反引号片段。
- */
-function nextCodeFence(current: number, runLength: number): number {
-  if (current === 0) return runLength;
-  return runLength === current ? 0 : current;
-}
 
 /**
  * 中英混排空格：在“中日韩字符 ↔ ASCII 字母”直接相邻处补一个空格；

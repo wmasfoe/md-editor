@@ -709,6 +709,16 @@ const CJK_SPACE_AND_MARKDOWN_CASES: Case[] = [
     expected: "看 ``甲， 乙 ` 丙， 丁\n戊， 己`` 和",
   },
   {
+    name: "双反引号行内代码内的半角标点不被转换",
+    overrides: { context: "inline", text: "看 ``甲, 乙`` 和" },
+    expected: "看 ``甲, 乙`` 和",
+  },
+  {
+    name: "双反引号代码内含单反引号时半角标点不被转换",
+    overrides: { context: "inline", text: "看 ``甲, `乙.`` 和" },
+    expected: "看 ``甲, `乙.`` 和",
+  },
+  {
     name: "中英混排时保留词间原有空格与中英分隔空格",
     overrides: { text: "我用 Mac 写代码" },
     expected: "我用 Mac 写代码。",
