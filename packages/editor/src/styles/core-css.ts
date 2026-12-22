@@ -336,42 +336,71 @@ export const coreEditorCss = String.raw`
 .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-block-marker--list-item-ordered {
   min-width: 2em;
 }
+/* 任务复选框：外层 span 只负责固定尺寸/基线/命中区；视觉框与勾选符都在
+   绝对定位的 ::after 上（脱离文档流），因此 checked/unchecked 的基线一致，
+   按压缩放也只作用内部视觉而不缩小鼠标命中区。 */
 .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-task-checkbox {
-  display: inline-flex;
+  position: relative;
+  display: inline-block;
   box-sizing: border-box;
   width: 0.95em;
   height: 0.95em;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid var(--theme-checkbox-border, var(--theme-border, currentColor));
-  border-radius: 3px;
   margin-right: 0.35em;
-  background: var(--theme-checkbox-bg, transparent);
   color: var(--theme-checkbox-check, var(--theme-primary, currentColor));
   cursor: pointer;
   line-height: 1;
   vertical-align: -0.08em;
+}
+.cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-task-checkbox::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--theme-checkbox-border, var(--theme-border, currentColor));
+  border-radius: 3px;
+  background-color: var(--theme-checkbox-bg, transparent);
+  color: inherit;
+  font-size: 0.78em;
+  font-weight: 700;
+  line-height: 1;
+  pointer-events: none;
   transition:
-    background var(--cm-transition-fast, 120ms cubic-bezier(0.22, 1, 0.36, 1)),
+    background-color var(--cm-transition-fast, 120ms cubic-bezier(0.22, 1, 0.36, 1)),
     border-color var(--cm-transition-fast, 120ms cubic-bezier(0.22, 1, 0.36, 1)),
+    color var(--cm-transition-fast, 120ms cubic-bezier(0.22, 1, 0.36, 1)),
     transform var(--cm-transition-fast, 120ms cubic-bezier(0.22, 1, 0.36, 1));
 }
-.cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-task-checkbox:hover {
+.cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-task-checkbox:hover::after {
   border-color: var(--theme-primary, currentColor);
-  background: var(--theme-primary-soft, rgba(110, 31, 44, 0.08));
+  background-color: var(--theme-primary-soft, rgba(110, 31, 44, 0.08));
 }
-.cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-task-checkbox:active {
+.cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-task-checkbox:active::after {
   transform: scale(0.92);
 }
 .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-task-checkbox--checked {
-  background: var(--theme-primary-fill, var(--theme-primary, #6e1f2c));
-  border-color: var(--theme-primary, #6e1f2c);
-  color: var(--theme-bg, #ffffff);
+  color: var(--theme-checkbox-check, #ffffff);
 }
 .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-task-checkbox--checked::after {
   content: "\2713";
-  font-size: 0.78em;
-  font-weight: 700;
+  background-color: var(--theme-primary-fill, var(--theme-primary, #6e1f2c));
+  border-color: var(--theme-primary, #6e1f2c);
+}
+/* 选中态悬停必须保持实心填充与高对比勾选色，不能被 :hover 的柔底覆盖
+   （柔底叠加会吞掉实心填充，浅/深色下勾选符对比度都会骤降）。 */
+.cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-task-checkbox--checked:hover::after {
+  border-color: var(--theme-primary, currentColor);
+  background-color: var(--theme-primary-fill, var(--theme-primary, #6e1f2c));
+}
+@media (prefers-reduced-motion: reduce) {
+  .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-task-checkbox::after {
+    transition: none;
+  }
+  .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-task-checkbox:active::after {
+    transform: none;
+  }
 }
 .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-link-label {
   color: var(--theme-link, var(--theme-accent, currentColor));

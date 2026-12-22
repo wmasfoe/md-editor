@@ -139,6 +139,19 @@ export function buildBlockLayoutDecorations(
           wysiwygRole: "quote-marker-hidden",
         }).range(replacement.from, replacement.to),
       );
+    } else if (
+      record.kind === "list-item-unordered" &&
+      hasProjectedTaskMarkerOnLine(state, marker)
+    ) {
+      // 任务项只显示复选框：隐藏无序列表圆点，但保留既有 marker 替换范围
+      // （不吞掉行首/嵌套缩进空白），并继续参与原子范围以免光标落进隐藏标记。
+      decorations.push(
+        Decoration.replace({
+          inclusive: false,
+          wysiwygRecordId: record.id,
+          wysiwygRole: "list-item-unordered-marker-hidden",
+        }).range(replacement.from, replacement.to),
+      );
     } else {
       const widget =
         record.kind === "task"
@@ -355,6 +368,32 @@ export function markerReplacementRange(
     to += 1;
   }
   return { from: marker.from, to };
+}
+
+/**
+ * 当前行是否已有可投影的任务复选框（用于去除任务项重复的无序列表圆点）。
+ * 只认同一物理行上完整覆盖的 task record，避免解析未完成或其它行记录误吞普通列表 marker。
+ */
+function hasProjectedTaskMarkerOnLine(state: EditorState, marker: SourceRange): boolean {
+  const line = state.doc.lineAt(marker.from);
+  const index = state.field(markdownRangeIndexField, false);
+  if (!index) {
+    return false;
+  }
+  return index.overlapping(line.from, line.to).some((record) => {
+    if (
+      record.kind !== "task" ||
+      record.parserCoverage !== "complete" ||
+      record.renderPolicy !== "marker-hidden"
+    ) {
+      return false;
+    }
+    return record.markerRanges.some(
+      (taskMarker) =>
+        state.doc.lineAt(taskMarker.from).from === line.from &&
+        isProjectedBlockMarker(record, taskMarker, state),
+    );
+  });
 }
 
 function isBlockRecord(record: MarkdownRangeRecord): record is BlockRecord {

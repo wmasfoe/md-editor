@@ -20,6 +20,7 @@ import { hardBreakEditingExtension } from "./editing/hard-break-commands.ts";
 import { compositionTagSlashExtension } from "./editing/hard-break-composition-tag.ts";
 import { hardBreakClipboardExtension } from "./editing/hard-break-clipboard.ts";
 import { createMarkdownFormattingKeymap } from "./editing/markdown-formatting.ts";
+import { taskToggleHistoryScrollGuard } from "./editing/task-toggle.ts";
 import { smartPasteExtension } from "./input/smart-paste.ts";
 import { smartPairsExtension } from "./input/smart-pairs.ts";
 import { blockAtomTypingInputHandler } from "./blocks/atom-selection.ts";
@@ -89,6 +90,7 @@ export function createWysiwygProjectionExtensions(
     visibleRangesProbePlugin,
     visibleMarkdownMarksPlugin,
     wysiwygChangeProtection,
+    taskToggleHistoryScrollGuard,
     markdownParseProgressPlugin,
     codeBlockEmptyBodyInputHandler,
     codeBlockEmptyBodyPointerHandler,

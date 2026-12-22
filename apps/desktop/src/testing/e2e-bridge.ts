@@ -66,6 +66,8 @@ export interface EditorE2eBridge {
   setAssetPreviewVisible(visible: boolean): void;
   /** 程序化设置编辑器选区(renderer 标准端口,自带焦点;E2E 定位不依赖点击时序) */
   setSelection(from: number, to: number): void;
+  /** 经 renderer.undo() → controller → undoViewEdit 路径执行一次撤销（E2E 集成断言用） */
+  undo(): boolean;
   /** E-3：注入带 kind 的 AI 建议（“修正 / 风格”徽标与接受行为） */
   showSuggestion(suggestion: {
     readonly items: ReadonlyArray<{
@@ -263,6 +265,12 @@ export function installEditorE2eBridge(_fileService: RuntimeFileService): Editor
       // 与 renderer 的键盘输入语义一致:先聚焦,选区才接收后续按键
       ports.focus();
       ports.setSelection(from, to);
+    },
+    undo() {
+      if (!ports) {
+        throw new Error("Desktop editor ports are not mounted.");
+      }
+      return ports.undo();
     },
     scrollToLine(line: number, options?: { readonly select?: boolean; readonly focus?: boolean }) {
       if (!ports) {
