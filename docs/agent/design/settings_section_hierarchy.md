@@ -78,3 +78,15 @@
 - 旧版规则曾要求「不引入卡片、分隔线、图标、徽章、渐变或阴影」来表达分组；当前契约改为 Apple Grouped Inset Card + 1px 内缩发丝线行分隔。
 - 旧版窄窗规则曾要求共享字段行用 `max-[760px]:grid-cols-1` 单列；当前共享字段行在 `<560px` 堆叠、控件列固定 220px，`max-[760px]` 只剩宿主自有旧写法。
 - 旧版控件高度记载为桌面 30px；当前输入框 / 下拉框 / 小按钮为 `h-8`（32px），开关 36×20px。
+
+## 渐进披露（非 AI 五页，2026-12-22）
+
+适用范围：Desktop / Web / uTools 的非 AI 设置页（编辑器、外观、插件、快捷键、软件更新；Web / uTools 按平台能力提供其中可用页）。AI 页与通用页不在本节范围内。
+
+- **共享折叠**：`packages/app-ui/src/components/settings/SettingsDisclosure.tsx` + `packages/app-ui/styles/tailwind-sources.css` 的 `.ink-disclosure`。只动画 `grid-template-rows: 0fr ↔ 1fr`（展开 `200ms`、收起 `160ms`，统一 `--motion-ease-panel`；内层 `overflow: hidden` 淡入延迟 `35ms`），行分隔线挂在折叠外层随 `overflow: hidden` 一起收起；收起时内层 `inert` + `aria-hidden`，展开即时解除；`prefers-reduced-motion: reduce` 下瞬切。三个宿主 `:root` 均声明 `--motion-ease-panel` / `--motion-ease-out`。
+- **快捷键面板**（三端共享 `ShortcutSettingsPanel`）：四类唯一归类（文档与视图 / 文本格式 / 段落与插入 / AI 与听写），隐藏空组；整页实际条数 `≤12` 全部展开，否则默认仅首个非空组展开。组头右侧 `tabular-nums` 显示总数与非零已改数；默认键仅改过时显示。顶部搜索支持功能名与快捷键（平台符号与按键名均可），实时只展开命中组，空结果提示，清空（含 Esc 拦截优先）恢复搜索前展开状态；搜索期间只保留单项恢复，非搜索显示「已改 N 项 + 重置全部」，多项重置经 `ConfirmActionDialog` 确认；只读端不出现重置入口。录制输入框与输入法组字受保护，Esc 不误关设置。
+- **编辑器**：规范检查并入「显示与检查」；图片资源目录直显。macOS 语音输入关闭时折叠语言 / 触感 / 状态，开启或授权 / 下载错误时展开（`DictationSettingsSection`）。
+- **外观**：浅色 / 深色只显示对应主题行，跟随系统显示两行；自定义 CSS 跟随所属主题行，切换只隐藏不改值。
+- **更新**：关闭自动检测只收起自动下载行并保留原偏好；关闭期间 `useAppUpdates` 不触发自动下载；`normalizeUpdateSettings` 不再把自动下载写成 false。
+- **插件**：内置四卡直显，移除官方徽标、技术标签与「敬请期待」空占位；每卡一个语法示例、简洁描述与可访问 `role="switch"`；`markdown.directive` 中文显示名为「提示卡片」，示例使用 `:::info`，ID 与功能不变。桌面外部插件已装 / 不可读列表优先直显，安装区默认折叠（仓库、浏览目录与信任说明），结果或错误保持展开；无已装只显示安装入口。
+- **验收**：单测 `packages/app-ui/tests/components/{SettingsDisclosure,ShortcutSettingsPanel,EditorAndPluginSettings,AppearanceSettingsPanel}.test.ts`、`shortcut-settings-model.test.ts`、`settings-escape.test.ts`；桌面 `tests/components/{update-settings-panel,external-plugin-settings-disclosure,dictation-settings-section}.test.*`、`tests/app/settings/updates/normalize.test.ts`、`tests/app/updates/use-app-updates.test.ts`；Web / uTools 各自有 `web-settings-shortcuts.test.ts` / `settings-shortcuts.test.ts`。浏览器实测：桌面 `e2e/settings-progressive-disclosure.spec.ts`、Web `tests/components/settings-progressive-disclosure.spec.ts`、uTools `tests/settings-progressive-disclosure.e2e.ts`（`pnpm --filter @md-editor/utools test:browser:settings`）。

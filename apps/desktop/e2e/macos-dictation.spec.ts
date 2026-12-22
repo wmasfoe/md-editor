@@ -349,23 +349,24 @@ test.describe("dictation settings card and default-off behaviour", () => {
     await expect(section.getByRole("heading", { name: "语音输入", exact: true })).toBeVisible();
     await expect(section).toContainText("仅在本机识别，不保存录音");
     await expect(section).toContainText("按住触控板或鼠标左键约半秒，松开写入");
-    await expect(page.locator('[data-testid="dictation-language"]')).toHaveValue("zh-CN");
 
-    // 未开启且尚未主动请求过：只解释「开启会要求什么」并提供单一「允许听写」。
+    // 关闭态渐进披露：语言 / 触感 / 状态都收起且 inert，只保留主开关行。
     const toggle = page.locator('[data-testid="dictation-enabled-toggle"]');
     await expect(toggle).not.toBeChecked();
-    await expect(page.locator('[data-testid="dictation-permission-status"]')).toContainText(
-      "开启时需允许系统所需权限，并准备本机听写",
-    );
-    await expect(page.locator('[data-testid="dictation-allow"]')).toBeVisible();
-    await expect(page.locator('[data-testid="dictation-retry"]')).toHaveCount(0);
+    const disclosure = page.locator('[data-testid="dictation-settings-disclosure"]');
+    await expect(disclosure).toHaveAttribute("data-state", "closed");
+    expect(
+      await disclosure.evaluate((el) => el.getBoundingClientRect().height),
+    ).toBeLessThanOrEqual(1);
+    await expect(disclosure.locator(".ink-disclosure__inner")).toHaveAttribute("inert", "");
     expect((await getCalls(page)).prepare.every((call) => !call.requestAccess)).toBe(true);
 
-    // 授权被拒：开关保持关闭、不写配置，并给出原因 + 重试。
+    // 授权被拒：展开披露、开关保持关闭、不写配置，并给出原因 + 重试。
     await page.evaluate(() =>
       window.__MD_EDITOR_E2E__!.dictation.setPrepareStatus("microphoneDenied"),
     );
     await toggle.click();
+    await expect(disclosure).toHaveAttribute("data-state", "open");
     await expect(page.locator('[data-testid="dictation-permission-status"]')).toContainText(
       "麦克风未授权 · 在设置中允许后重试",
     );
@@ -403,11 +404,13 @@ test.describe("dictation settings card and default-off behaviour", () => {
     const section = page.locator('[data-testid="dictation-settings-section"]');
     await expect(section).toBeVisible({ timeout: 10_000 });
     const status = page.locator('[data-testid="dictation-permission-status"]');
-    await expect(status).toContainText("本机听写模型尚未下载");
-    // Passive mount probe must never trigger a download.
+    const disclosure = page.locator('[data-testid="dictation-settings-disclosure"]');
+    // 关闭态只保留主开关行；被动探测不触发下载，也不提前展开状态。
+    await expect(disclosure).toHaveAttribute("data-state", "closed");
     expect((await getCalls(page)).downloadResources).toHaveLength(0);
 
     await page.locator('[data-testid="dictation-enabled-toggle"]').click();
+    await expect(disclosure).toHaveAttribute("data-state", "open");
     await expect
       .poll(async () => (await getCalls(page)).downloadResources.map((call) => call.locale))
       .toEqual(["zh-CN"]);
@@ -438,17 +441,21 @@ test.describe("dictation settings card and default-off behaviour", () => {
     await page.evaluate(() => window.__MD_EDITOR_E2E__!.dispatchCommand("settings.open"));
     const section = page.locator('[data-testid="dictation-settings-section"]');
     await expect(section).toBeVisible({ timeout: 10_000 });
+    const disclosure = page.locator('[data-testid="dictation-settings-disclosure"]');
+    await expect(disclosure).toHaveAttribute("data-state", "closed");
+
+    // 先开启（展开披露）再选择语言；关闭态下语言行属于收起内容。
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.dictation.setPrepareStatus("ready"));
+    await page.locator('[data-testid="dictation-enabled-toggle"]').click();
+    await expect(disclosure).toHaveAttribute("data-state", "open");
+    await expect(page.locator('[data-testid="dictation-permission-status"]')).toContainText(
+      "已就绪",
+    );
 
     await page.locator('[data-testid="dictation-language"]').selectOption("en-US");
     await expect
       .poll(async () => (await getCalls(page)).prepare.at(-1))
       .toEqual({ locale: "en-US", requestAccess: false });
-
-    await page.evaluate(() => window.__MD_EDITOR_E2E__!.dictation.setPrepareStatus("ready"));
-    await page.locator('[data-testid="dictation-enabled-toggle"]').click();
-    await expect(page.locator('[data-testid="dictation-permission-status"]')).toContainText(
-      "已就绪",
-    );
     await page.getByRole("button", { name: "保存", exact: true }).click();
     await expect(page.locator('[data-testid="dictation-settings-section"]')).toHaveCount(0, {
       timeout: 10_000,
@@ -1486,12 +1493,15 @@ test.describe("trackpad haptic feedback", () => {
     await page.evaluate(() => window.__MD_EDITOR_E2E__!.dispatchCommand("settings.open"));
     const section = page.locator('[data-testid="dictation-settings-section"]');
     await expect(section).toBeVisible({ timeout: 10_000 });
+    const disclosure = page.locator('[data-testid="dictation-settings-disclosure"]');
     const hapticToggle = page.locator('[data-testid="dictation-haptic-toggle"]');
+    await expect(disclosure).toHaveAttribute("data-state", "closed");
+
+    await page.locator('[data-testid="dictation-enabled-toggle"]').click();
+    await expect(disclosure).toHaveAttribute("data-state", "open");
     await expect(hapticToggle).toBeChecked();
     await expect(section).toContainText("触控板振动反馈");
     await expect(section).toContainText("开始听写或被打断时轻震触控板，跟随系统触控板触感设置。");
-
-    await page.locator('[data-testid="dictation-enabled-toggle"]').click();
     await expect(page.locator('[data-testid="dictation-permission-status"]')).toContainText(
       "已就绪",
     );
@@ -1559,6 +1569,12 @@ test.describe("trackpad haptic feedback", () => {
     await page.evaluate(() => window.__MD_EDITOR_E2E__!.dispatchCommand("settings.open"));
     const section = page.locator('[data-testid="dictation-settings-section"]');
     await expect(section).toBeVisible({ timeout: 10_000 });
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.dictation.setPrepareStatus("ready"));
+    await page.locator('[data-testid="dictation-enabled-toggle"]').click();
+    await expect(page.locator('[data-testid="dictation-settings-disclosure"]')).toHaveAttribute(
+      "data-state",
+      "open",
+    );
     const hapticToggle = page.locator('[data-testid="dictation-haptic-toggle"]');
     await expect(hapticToggle).toBeChecked();
 

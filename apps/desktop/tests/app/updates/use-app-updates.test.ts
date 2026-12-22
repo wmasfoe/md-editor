@@ -85,13 +85,14 @@ async function flush() {
 async function renderUpdates(
   surface: "main" | "settings-window",
   automaticCheck = true,
+  automaticDownload = true,
 ): Promise<Harness> {
   const toasts: Array<string | null> = [];
   let latest: AppUpdatesValue | undefined;
   function Probe() {
     latest = useAppUpdates({
       surface,
-      updateSettings: { automaticCheck, automaticDownload: true },
+      updateSettings: { automaticCheck, automaticDownload },
       hasLoadedSettings: true,
       showToast: (message) => toasts.push(message),
     });
@@ -167,6 +168,21 @@ describe("useAppUpdates — main window", () => {
     expect(result?.state).toBe("available");
     expect(main.current().updateStatus.state).toBe("available");
     expect(main.toasts).toContain("settings.updates.toasts.downloadFailed");
+  });
+
+  it("never auto-downloads while automatic checking is off, even if the download preference is kept on", async () => {
+    const main = await renderUpdates("main", false, true);
+    expect(updater.checkForInstallableUpdate).not.toHaveBeenCalled();
+    expect(updater.downloadPendingUpdate).not.toHaveBeenCalled();
+    expect(main.current().updateStatus.state).toBe("idle");
+
+    // 用户手动检查仍可用，但关闭期间也不能顺带触发自动下载。
+    let result: UpdateStatus | undefined;
+    await act(async () => {
+      result = await main.current().checkForUpdate();
+    });
+    expect(result?.state).toBe("available");
+    expect(updater.downloadPendingUpdate).not.toHaveBeenCalled();
   });
 
   it("toasts on a failed manual check but stays silent for the automatic one", async () => {

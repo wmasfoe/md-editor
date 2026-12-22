@@ -5,6 +5,7 @@
 import { Tab, TabGroup, TabList, TabPanel, TabPanels } from "@headlessui/react";
 import { useEffect, type ReactNode } from "react";
 import { dialogButtonClassName, primaryDialogButtonClassName } from "../ConfirmActionDialog";
+import { decideSettingsEscape } from "./settings-escape";
 import { settingsDescriptionClassName, settingsGroupStackClassName } from "./settings-styles";
 
 export interface SettingsTabItem {
@@ -89,17 +90,13 @@ export function SettingsShell({
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (
-        event.key !== "Escape" ||
-        event.metaKey ||
-        event.ctrlKey ||
-        event.altKey ||
-        event.shiftKey
-      ) {
-        return;
-      }
+      if (event.key !== "Escape") return;
+      const decision = decideSettingsEscape(event);
+      if (decision === "ignore") return;
       event.preventDefault();
       event.stopPropagation();
+      event.stopImmediatePropagation();
+      if (decision === "handled") return;
       onClose();
     };
     window.addEventListener("keydown", handleKeyDown, { capture: true });

@@ -8,7 +8,8 @@
     "dev": "vite",
     "build": "tsc -p tsconfig.json && vite build",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:browser:settings": "playwright test --config playwright.settings.config.ts"
   },
   "dependencies": {
     "@md-editor/ai": "workspace:*",
@@ -37,6 +38,7 @@
     "typescript": "catalog:",
     "utools-api-types": "catalog:",
     "vite": "catalog:",
-    "vitest": "catalog:"
+    "vitest": "catalog:",
+    "@playwright/test": "catalog:"
   }
 }

@@ -23,6 +23,7 @@ export const zhHant: TranslationSchema = {
     example: "範例",
     invalidUrl: "無效的安裝網址",
     externalTitle: "外部外掛",
+    installTitle: "安裝外部外掛",
     trust:
       "只安裝信任的外掛：外掛程式碼將在應用程式中執行。摘要僅用於確認內容一致，並非安全認證。如無法啟動，可使用 --disable-external-plugins 參數復原。",
     desktopOnly: "外部外掛僅適用於桌面應用程式。",
@@ -207,6 +208,7 @@ export const zhHant: TranslationSchema = {
     editor: {
       typographyTitle: "排版",
       displayTitle: "顯示",
+      displayAndCheckTitle: "顯示與檢查",
       lintTitle: "規範檢查",
       enableMarkdownLint: "Markdown 即時規範檢查",
       lintHint: "基於 markdownlint 的即時規範診斷與波浪線提示。",
@@ -355,14 +357,25 @@ export const zhHant: TranslationSchema = {
     shortcuts: {
       title: "快捷鍵設定",
       desc: "點擊輸入框後按下組合鍵，系統會自動記錄鍵位。",
-      searchPlaceholder: "搜尋命令或快捷鍵...",
+      searchPlaceholder: "搜尋功能或快捷鍵，如 ⌘⇧B",
+      searchAria: "搜尋功能或快捷鍵",
+      clearSearch: "清除搜尋",
+      groupDocuments: "文件與視圖",
+      groupFormat: "文字格式",
+      groupBlocks: "段落與插入",
+      groupAi: "AI 與聽寫",
+      changedCount: "已改 {{count}} 項",
+      resetAll: "重設全部",
+      resetAllConfirmTitle: "重設全部已改快捷鍵？",
+      resetAllConfirmDesc: "將把已修改的 {{count}} 個快捷鍵恢復為預設鍵位。",
+      resetAllConfirmAction: "重設全部",
       colCommand: "命令",
       colShortcut: "快捷鍵",
       colAction: "操作",
       customTag: "已修改",
       recording: "請按下按鍵組合...",
       resetToDefault: "恢復預設",
-      noResults: "沒有相符的快捷鍵設定。",
+      noResults: "沒有符合的功能或快捷鍵。",
       defaultShortcut: "預設 {{key}}",
       ariaShortcut: "{{name}}快捷鍵",
       invalidShortcutFormat:
@@ -428,14 +441,9 @@ export const zhHant: TranslationSchema = {
     plugins: {
       title: "外掛管理",
       desc: "管理編輯器內建的高級語法與圖表渲染外掛。啟用後即可享受原位所見即所得互動，停用則安全降級為標準 CommonMark 程式碼呈現。",
-      officialBadge: "官方",
       enabledStatus: "已啟用",
       disabledStatus: "已停用",
       toggleAria: "切換 {{name}} 啟用狀態",
-      moreComingTitle: "更多外掛正在持續研發中",
-      moreComingBadge: "敬請期待",
-      moreComingDesc:
-        "心智圖 (Mindmap)、流程圖畫板 (Excalidraw)、甘特圖強化與圖床擴充等功能正在緊鑼密鼓開發中。",
       math: "數學公式 (LaTeX)",
       mathDesc: "支援 $行內公式$ 與 $$區塊級公式$$ 渲染。",
       mermaid: "Mermaid 圖表",
@@ -445,27 +453,23 @@ export const zhHant: TranslationSchema = {
       items: {
         "markdown.highlight": {
           name: "文字醒目標記",
-          description:
-            "支援 ==高亮== 語法標記，以醒目明亮的背景色襯托重點文字，支援 Typora 與 Obsidian 事實標準與快捷鍵（Mod-Shift-h）。",
-          syntaxHint: "==高亮文字==",
+          description: "用 ==醒目標記== 強調重點文字。",
+          syntaxHint: "==醒目標記==",
         },
         "markdown.math": {
           name: "LaTeX 數學公式",
-          description:
-            "基於 KaTeX 高效能排版引擎，支援行內公式 ($..$) 與多行公式區塊 ($$..$$ / ```latex)，實現 Typora 風格的原位就地編輯與即時渲染。",
-          syntaxHint: "$E=mc^2$ 與 $$公式區塊$$",
+          description: "排版行內與區塊數學公式。",
+          syntaxHint: "$E=mc^2$",
         },
         "markdown.mermaid": {
           name: "Mermaid 圖表",
-          description:
-            "基於 Mermaid.js 渲染流程圖、循序圖、甘特圖、類別圖等豐富圖表，支援程式碼編輯與向量 SVG 圖形原位平滑切換。",
-          syntaxHint: "```mermaid 圖表區塊",
+          description: "用程式碼區塊繪製流程圖、循序圖等圖表。",
+          syntaxHint: "```mermaid",
         },
         "markdown.directive": {
-          name: "容器指令 (Admonition)",
-          description:
-            "擴充容器區塊語法，將 :::info、:::tip、:::warning、:::danger 等通用指令渲染為帶向量圖示與自適應主題色彩的美觀提示卡片。",
-          syntaxHint: ":::info 容器指令",
+          name: "提示卡片",
+          description: "用 :::info 等指令渲染帶主題色的提示卡片。",
+          syntaxHint: ":::info",
         },
       },
       tags: {

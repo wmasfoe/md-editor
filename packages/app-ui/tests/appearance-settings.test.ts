@@ -15,18 +15,20 @@ const editorCssSource = EDITOR_STYLE_CSS;
 
 describe("appearance settings panel & custom CSS visibility", () => {
   it("embeds custom CSS toggle inside theme select options when customCss is supported", () => {
-    expect(panelSource).toContain('customCss ? (\n                      <option value="custom">');
-    expect(panelSource).toContain('customCss?.isLightCustom ? "custom" : builtInThemes.lightTheme');
-    expect(panelSource).toContain('customCss?.isDarkCustom ? "custom" : builtInThemes.darkTheme');
+    expect(panelSource).toContain('<option value="custom">');
+    expect(panelSource).toContain("customCss?.isLightCustom");
+    expect(panelSource).toContain("customCss?.isDarkCustom");
   });
 
-  it("only renders custom CSS file picker when custom is selected", () => {
-    expect(panelSource).toContain(
-      "customCss && (customCss.isLightCustom || customCss.lightPath !== null)",
-    );
-    expect(panelSource).toContain(
-      "customCss && (customCss.isDarkCustom || customCss.darkPath !== null)",
-    );
+  it("renders theme rows conditionally and keeps custom CSS state with its row", () => {
+    // 浅色只显示亮色行，深色只显示暗色行，跟随系统两行都给。
+    expect(panelSource).toContain('const showLight = mode !== "dark"');
+    expect(panelSource).toContain('const showDark = mode !== "light"');
+    expect(panelSource).toContain('{showLight ? renderThemeRow("light") : null}');
+    expect(panelSource).toContain('{showDark ? renderThemeRow("dark") : null}');
+    // 自定义 CSS 路径控件仍位于所属主题行的控件列内；条件不满足时只隐藏、不清理草稿值。
+    expect(panelSource).toContain("data-appearance-custom-css={scheme}");
+    expect(panelSource).toContain("!custom && path === null");
     // 确保不再存在独立常显的二级模块
     expect(panelSource).not.toContain('id="custom-css-title"');
   });

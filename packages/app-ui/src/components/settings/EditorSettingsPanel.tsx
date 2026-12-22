@@ -240,10 +240,10 @@ export function EditorSettingsPanel({
         </div>
       </section>
 
-      {/* 模块 2：显示 */}
+      {/* 模块 2：显示与检查（规范检查并入同一张卡片） */}
       <section className={settingsModuleClassName} aria-labelledby="editor-display-title">
         <h2 id="editor-display-title" className={settingsSectionTitleClassName}>
-          {t("settings.editor.displayTitle", { defaultValue: "显示" })}
+          {t("settings.editor.displayAndCheckTitle", { defaultValue: "显示与检查" })}
         </h2>
 
         <div className={settingsCardClassName}>
@@ -266,16 +266,7 @@ export function EditorSettingsPanel({
               onChange={showInlineStyleMarkers.onChange}
             />
           </label>
-        </div>
-      </section>
 
-      {/* 模块 3：规范检查（低频） */}
-      <section className={settingsModuleClassName} aria-labelledby="editor-lint-title">
-        <h2 id="editor-lint-title" className={settingsSectionTitleClassName}>
-          {t("settings.editor.lintTitle", { defaultValue: "规范检查" })}
-        </h2>
-
-        <div className={settingsCardClassName}>
           <label className={`${settingsRowClassName} cursor-pointer`}>
             <span className="min-w-0 flex-1">
               <span className={settingsFieldLabelClassName}>

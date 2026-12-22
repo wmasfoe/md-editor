@@ -67,6 +67,9 @@ export const SHARED_THEME_TOKENS: readonly SharedThemeTokenSpec[] = [
   // ── 状态色 ──
   { name: "--theme-danger-text", purpose: "危险态文字色" },
   { name: "--theme-danger-bg", purpose: "危险态背景色" },
+  { name: "--theme-info", purpose: "提示卡片 / 信息图标的语义主色" },
+  { name: "--theme-tip", purpose: "提示卡片 / 成功语义主色" },
+  { name: "--theme-warning", purpose: "警示语义主色（高亮插件图标等）" },
   // ── 浮层轻磨砂材质（DESIGN.md §3.3 `.ink-glass-surface`）──
   { name: "--theme-glass-blur", purpose: "浮层磨砂模糊滤镜；缺值 → 浮层无材质" },
   { name: "--theme-glass-surface", purpose: "浮层表面色；缺值 → 浮层背景透明" },

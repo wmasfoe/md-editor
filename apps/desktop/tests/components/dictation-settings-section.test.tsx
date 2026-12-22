@@ -1007,3 +1007,79 @@ describe("macOS 26+ on-device model download", () => {
     expect(toggle().checked).toBe(false);
   });
 });
+
+describe("DictationSettingsSection progressive disclosure", () => {
+  it("collapses language/haptics/status when off and expands when enabled", async () => {
+    render({ enabled: false, locale: null, hapticFeedback: true }, () => {});
+    await settle();
+    const disclosure = query('[data-testid="dictation-settings-disclosure"]')!;
+    expect(disclosure.dataset.state).toBe("closed");
+    expect(disclosure.querySelector(".ink-disclosure__inner")!.hasAttribute("inert")).toBe(true);
+    expect(disclosure.className).toContain("ink-disclosure");
+    // 主开关仍然可见可操作
+    expect(toggle().checked).toBe(false);
+
+    render({ enabled: true, locale: "zh-CN", hapticFeedback: true }, () => {});
+    await settle();
+    const expanded = query('[data-testid="dictation-settings-disclosure"]')!;
+    expect(expanded.dataset.state).toBe("open");
+    expect(expanded.querySelector(".ink-disclosure__inner")!.hasAttribute("inert")).toBe(false);
+    expect(query("#dictation-language")).not.toBeNull();
+    expect(query('[data-testid="dictation-haptic-toggle"]')).not.toBeNull();
+  });
+
+  it("expands on authorization error and download error, and does not try haptics when off", async () => {
+    prepare.mockImplementation(async () => "microphoneDenied");
+    const changes: AppDictationSettings[] = [];
+    const onChange = (next: AppDictationSettings) => {
+      changes.push(next);
+      render(next, onChange);
+    };
+    render({ enabled: false, locale: null, hapticFeedback: true }, onChange);
+    await settle();
+    expect(query('[data-testid="dictation-settings-disclosure"]')!.dataset.state).toBe("closed");
+
+    await act(async () => {
+      toggle().click();
+      await flushMicrotasks();
+    });
+    expect(query('[data-testid="dictation-settings-disclosure"]')!.dataset.state).toBe("open");
+    expect(statusText()).toContain("麦克风未授权");
+    expect(query('[data-testid="dictation-retry"]')).not.toBeNull();
+    expect(haptic).not.toHaveBeenCalled();
+
+    // 下载失败：保持展开并给出重试。
+    prepare.mockImplementation(async () => "resourcesRequired");
+    downloadResources.mockImplementationOnce(async () => {
+      throw new Error("boom");
+    });
+    await act(() => root.unmount());
+    root = createRoot(container);
+    render({ enabled: false, locale: null, hapticFeedback: true }, onChange);
+    await settle();
+    await act(async () => {
+      toggle().click();
+      await flushMicrotasks();
+    });
+    expect(query('[data-testid="dictation-settings-disclosure"]')!.dataset.state).toBe("open");
+    expect(statusText().length).toBeGreaterThan(0);
+    expect(haptic).not.toHaveBeenCalled();
+  });
+
+  it("does not attempt haptics on mount, disable, or while collapsed", async () => {
+    const changes: AppDictationSettings[] = [];
+    const onChange = (next: AppDictationSettings) => {
+      changes.push(next);
+      render(next, onChange);
+    };
+    render({ enabled: true, locale: "zh-CN", hapticFeedback: true }, onChange);
+    await settle();
+    expect(haptic).not.toHaveBeenCalled();
+    await act(async () => {
+      toggle().click();
+      await flushMicrotasks();
+    });
+    expect(haptic).not.toHaveBeenCalled();
+    expect(query('[data-testid="dictation-settings-disclosure"]')!.dataset.state).toBe("closed");
+  });
+});

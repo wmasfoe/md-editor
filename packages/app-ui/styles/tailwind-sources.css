@@ -114,6 +114,45 @@
   animation: ink-pop-in 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+/* 设置页渐进披露：只动 grid-template-rows，不触碰 height。
+   展开 200ms / 收起 160ms，统一使用 --motion-ease-panel；内层 overflow hidden，
+   打开时 opacity 淡入延迟 35ms。外层 overflow hidden 同时裁掉行分隔线（分隔线一起收）。
+   收起时由组件设置 inert，展开即时解除；减动效媒体查询下瞬切。 */
+.ink-disclosure {
+  display: grid;
+  grid-template-rows: 0fr;
+  overflow: hidden;
+  transition: grid-template-rows 160ms var(--motion-ease-panel, cubic-bezier(0.32, 0.72, 0, 1));
+}
+
+.ink-disclosure[data-state="open"] {
+  grid-template-rows: 1fr;
+  transition-duration: 200ms;
+}
+
+.ink-disclosure__inner {
+  min-height: 0;
+  overflow: hidden;
+  opacity: 0;
+  transition: opacity 120ms var(--motion-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+.ink-disclosure[data-state="open"] > .ink-disclosure__inner {
+  opacity: 1;
+  transition: opacity 200ms var(--motion-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) 35ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ink-disclosure,
+  .ink-disclosure[data-state="open"],
+  .ink-disclosure__inner,
+  .ink-disclosure[data-state="open"] > .ink-disclosure__inner {
+    transition: none;
+    transition-delay: 0s;
+    transition-duration: 0s;
+  }
+}
+
 /* 降低动态效果：取消位移与缩放，仅保留极短颜色过渡（DESIGN.md §4.3） */
 @media (prefers-reduced-motion: reduce) {
   .ink-glass-chip {

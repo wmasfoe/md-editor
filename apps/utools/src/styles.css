@@ -69,6 +69,9 @@
   --theme-glass-shadow: 0 12px 32px -10px rgba(28, 24, 20, 0.16), 0 2px 6px rgba(28, 24, 20, 0.06);
   --theme-font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", sans-serif;
   --theme-mono-font: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+  /* 设置渐进披露折叠曲线（与桌面/Web 同值）；命名带 --motion- 避免覆盖 Tailwind 工具类。 */
+  --motion-ease-panel: cubic-bezier(0.32, 0.72, 0, 1);
+  --motion-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
 
   color: var(--theme-text);
   background: var(--theme-bg);

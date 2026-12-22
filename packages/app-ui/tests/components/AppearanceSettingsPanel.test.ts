@@ -26,6 +26,30 @@ afterEach(() => {
   container.remove();
 });
 
+function AppearanceModeHarness() {
+  const [mode, setMode] = useState<"system" | "light" | "dark">("light");
+  const [paths, setPaths] = useState({ light: "/tmp/light.css", dark: "/tmp/dark.css" });
+  return createElement(AppearanceSettingsPanel, {
+    mode,
+    onChangeMode: setMode,
+    builtInThemes: {
+      lightTheme: "paper-light",
+      darkTheme: "charcoal-dark",
+      onChangeLightTheme: vi.fn(),
+      onChangeDarkTheme: vi.fn(),
+    },
+    customCss: {
+      lightPath: paths.light,
+      darkPath: paths.dark,
+      isLightCustom: true,
+      isDarkCustom: true,
+      onChoose: (scheme) =>
+        setPaths((current) => ({ ...current, [scheme]: `/tmp/${scheme}-2.css` })),
+      onClear: (scheme) => setPaths((current) => ({ ...current, [scheme]: null })),
+    },
+  });
+}
+
 describe("AppearanceSettingsPanel controls", () => {
   it("renders a radiogroup segmented control for appearance mode and switches modes", () => {
     const onChangeMode = vi.fn();
@@ -66,5 +90,57 @@ describe("AppearanceSettingsPanel controls", () => {
     // 浮层材质直接自动遵循系统 `prefers-reduced-transparency`。
     expect(container.querySelector('button[role="switch"]')).toBeNull();
     expect(container.textContent).not.toContain("液态玻璃");
+  });
+
+  it("shows only the matching light/dark theme row and both rows for system", () => {
+    const builtInThemes = {
+      lightTheme: "paper-light",
+      darkTheme: "charcoal-dark",
+      onChangeLightTheme: vi.fn(),
+      onChangeDarkTheme: vi.fn(),
+    };
+    const renderMode = (mode: "system" | "light" | "dark") =>
+      act(() =>
+        root.render(
+          createElement(AppearanceSettingsPanel, {
+            mode,
+            onChangeMode: vi.fn(),
+            builtInThemes,
+          }),
+        ),
+      );
+
+    renderMode("light");
+    expect(container.querySelector("[data-appearance-theme-row='light']")).not.toBeNull();
+    expect(container.querySelector("[data-appearance-theme-row='dark']")).toBeNull();
+
+    renderMode("dark");
+    expect(container.querySelector("[data-appearance-theme-row='light']")).toBeNull();
+    expect(container.querySelector("[data-appearance-theme-row='dark']")).not.toBeNull();
+
+    renderMode("system");
+    expect(container.querySelector("[data-appearance-theme-row='light']")).not.toBeNull();
+    expect(container.querySelector("[data-appearance-theme-row='dark']")).not.toBeNull();
+  });
+
+  it("keeps custom CSS with its own row and preserves the value across mode switches", () => {
+    act(() => root.render(createElement(AppearanceModeHarness)));
+    const lightInput = container.querySelector<HTMLInputElement>(
+      "[data-appearance-custom-css='light'] input",
+    )!;
+    expect(lightInput.value).toBe("/tmp/light.css");
+    expect(container.querySelector("[data-appearance-custom-css='dark']")).toBeNull();
+
+    act(() => [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')][2]!.click());
+    expect(container.querySelector("[data-appearance-custom-css='light']")).toBeNull();
+    expect(
+      container.querySelector<HTMLInputElement>("[data-appearance-custom-css='dark'] input")!.value,
+    ).toBe("/tmp/dark.css");
+
+    act(() => [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')][1]!.click());
+    expect(
+      container.querySelector<HTMLInputElement>("[data-appearance-custom-css='light'] input")!
+        .value,
+    ).toBe("/tmp/light.css");
   });
 });

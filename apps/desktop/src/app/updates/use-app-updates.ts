@@ -136,6 +136,10 @@ export function useAppUpdates({
   const hasRunInitialCheckRef = useRef(false);
 
   // 周期检查读取最新偏好，不让偏好变化重建检查回调。
+  const automaticCheckRef = useRef(updateSettings.automaticCheck);
+  useEffect(() => {
+    automaticCheckRef.current = updateSettings.automaticCheck;
+  }, [updateSettings.automaticCheck]);
   const automaticDownloadRef = useRef(updateSettings.automaticDownload);
   useEffect(() => {
     automaticDownloadRef.current = updateSettings.automaticDownload;
@@ -240,6 +244,8 @@ export function useAppUpdates({
         shouldPresentUpdateNotice(next, context) && readReleaseNotesEntry(next) !== null;
       const shouldDownload =
         automatic &&
+        // 自动检测已关闭时，即使自动下载偏好仍保留为 true，也绝不触发自动下载。
+        automaticCheckRef.current &&
         shouldAutoDownloadUpdate({
           status: next,
           ...context,

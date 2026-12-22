@@ -19,13 +19,13 @@ import {
   PluginSettingsPanel,
   ShortcutSettingsPanel,
   GeneralSettingsPanel,
+  decideSettingsEscape,
 } from "@md-editor/app-ui/settings";
 import {
   keyboardShortcutLabel,
   shortcutKeyFromKeyboardEvent,
   type BuiltInThemeId,
 } from "../app/settings/app-settings";
-import { isComposingKeyboardEvent } from "../lib/keyboard";
 import { useAppSettings } from "../app/settings-context";
 import { useSettingsController } from "../app/controller/useSettingsController";
 import { useToast } from "../app/controller/useToast";
@@ -127,17 +127,13 @@ export function SettingsPage({
 
   useEffect(() => {
     const closeOnEscape = (event: globalThis.KeyboardEvent) => {
-      if (
-        event.key !== "Escape" ||
-        event.metaKey ||
-        event.ctrlKey ||
-        event.altKey ||
-        event.shiftKey ||
-        isComposingKeyboardEvent(event)
-      )
-        return;
+      if (event.key !== "Escape") return;
+      const decision = decideSettingsEscape(event);
+      if (decision === "ignore") return;
       event.preventDefault();
       event.stopPropagation();
+      event.stopImmediatePropagation();
+      if (decision === "handled") return;
       closeSettings();
     };
     window.addEventListener("keydown", closeOnEscape, { capture: true });

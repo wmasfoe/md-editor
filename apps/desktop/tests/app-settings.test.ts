@@ -119,7 +119,7 @@ describe("app settings", () => {
       }),
     ).toEqual({
       automaticCheck: false,
-      automaticDownload: false,
+      automaticDownload: true,
     });
     expect(
       normalizeUpdateSettings({

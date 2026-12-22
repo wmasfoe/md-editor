@@ -1,11 +1,13 @@
 import {
   ArrowTopRightOnSquareIcon,
+  ChevronRightIcon,
   ExclamationTriangleIcon,
   PuzzlePieceIcon,
 } from "@heroicons/react/24/outline";
 import { validateKeymapKey } from "@md-editor/core";
 import {
   PluginCard,
+  SettingsDisclosure,
   pluginBadgeClassName,
   pluginCodeChipClassName,
   settingsDangerTextButtonClassName,
@@ -62,6 +64,8 @@ export function ExternalPluginSettings() {
   // 快捷键输入框的本地格式错误，按 keymap id 记录；冲突由主窗口在真实注册表上判断后回传。
   const [shortcutErrors, setShortcutErrors] = useState<Record<string, string>>({});
   const [unreadable, setUnreadable] = useState<UnreadablePlugin[]>([]);
+  // 外部插件安装区默认折叠；有目录结果或错误时保持展开。
+  const [installExpanded, setInstallExpanded] = useState(false);
   const refresh = useCallback(() => {
     void loadPluginState()
       .then((state) => {
@@ -221,6 +225,8 @@ export function ExternalPluginSettings() {
   };
 
   const hasInstalled = plugins.length > 0 || unreadable.length > 0;
+  const hasInstallResult = catalog !== null || error.length > 0;
+  const installOpen = installExpanded || hasInstallResult;
 
   return (
     <section
@@ -231,7 +237,6 @@ export function ExternalPluginSettings() {
         <h2 id="external-plugins-title" className={settingsSectionTitleClassName}>
           {t("pluginPreview.externalTitle")}
         </h2>
-        <p className={settingsDescriptionClassName}>{t("pluginPreview.trust")}</p>
       </div>
       {!isTauri() ? (
         <p className="m-0 rounded-xl border border-dashed border-[var(--theme-hairline)] bg-[var(--theme-card-bg)]/60 px-4 py-3 text-xs text-[var(--theme-muted)]">
@@ -239,112 +244,8 @@ export function ExternalPluginSettings() {
         </p>
       ) : (
         <>
-          <form
-            className="flex gap-2"
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (busy || !source.trim()) return;
-              void perform(async () => setCatalog(await getPluginCatalog(source)));
-            }}
-          >
-            <label className="sr-only" htmlFor="plugin-repository">
-              {t("pluginPreview.source")}
-            </label>
-            <input
-              id="plugin-repository"
-              className={`${settingsInputClassName} min-w-0 flex-1`}
-              placeholder={t("pluginPreview.sourcePlaceholder")}
-              value={source}
-              onChange={(e) => setSource(e.target.value)}
-            />
-            <button
-              type="submit"
-              className={settingsSmallButtonClassName}
-              disabled={busy || !source.trim()}
-            >
-              {t("pluginPreview.showPlugins")}
-            </button>
-          </form>
-
-          {catalog && (
-            <div className="grid gap-2">
-              <h3 className={groupTitleClassName}>
-                {t("pluginPreview.catalogTitle")}
-                <span className="ml-1.5 font-mono font-normal">
-                  {catalog.owner}/{catalog.repo} · {catalog.tag}
-                </span>
-              </h3>
-              {catalog.plugins.length === 0 ? (
-                <p className="m-0 text-xs text-[var(--theme-muted)]">
-                  {t("pluginPreview.catalogEmpty")}
-                </p>
-              ) : (
-                <div className="grid gap-2.5">
-                  {catalog.plugins.map((entry) => {
-                    const installed = Boolean(findExisting(entry.id));
-                    return (
-                      <PluginCard
-                        key={entry.id}
-                        icon={
-                          <PuzzlePieceIcon
-                            className="size-4 text-[var(--theme-muted)]"
-                            aria-hidden="true"
-                          />
-                        }
-                        title={entry.name}
-                        badges={
-                          <>
-                            <span className={pluginBadgeClassName}>{entry.version}</span>
-                            {installed && (
-                              <span className={pluginBadgeClassName}>
-                                {t("pluginPreview.installedBadge")}
-                              </span>
-                            )}
-                          </>
-                        }
-                        description={entry.description}
-                        meta={<span className={pluginCodeChipClassName}>{entry.id}</span>}
-                      >
-                        <div className="flex flex-wrap items-center gap-2">
-                          <button
-                            type="button"
-                            className={
-                              installed
-                                ? settingsSmallButtonClassName
-                                : settingsPrimarySmallButtonClassName
-                            }
-                            disabled={busy}
-                            onClick={() => installFromCatalog(entry.id)}
-                          >
-                            {installed
-                              ? t("pluginPreview.downloadUpdate")
-                              : t("pluginPreview.install")}
-                          </button>
-                          <button
-                            type="button"
-                            className={settingsTextButtonClassName}
-                            disabled={busy}
-                            onClick={() => previewFromCatalog(entry.id)}
-                          >
-                            {t("pluginPreview.onlinePreview")}
-                            <ArrowTopRightOnSquareIcon className="size-3.5" aria-hidden="true" />
-                          </button>
-                          {updateMessages[entry.id] && (
-                            <span role="status" className="text-xs text-[var(--theme-muted)]">
-                              {updateMessages[entry.id]}
-                            </span>
-                          )}
-                        </div>
-                      </PluginCard>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
-
           {hasInstalled && (
-            <div className="grid gap-2">
+            <div className="grid gap-2" data-testid="external-plugins-installed">
               <p role="note" className={`m-0 ${settingsDescriptionClassName}`}>
                 {t("pluginPreview.shortcutUpgradeNotice")}
               </p>
@@ -427,12 +328,151 @@ export function ExternalPluginSettings() {
               </div>
             </div>
           )}
+
+          <div className="grid gap-2" data-testid="external-plugins-install">
+            <h3 className="m-0">
+              <button
+                type="button"
+                data-testid="external-plugin-install-toggle"
+                aria-expanded={installOpen}
+                aria-controls="external-plugin-install-panel"
+                className="flex w-full min-w-0 items-center gap-2 rounded-lg border-0 bg-transparent px-1 py-1.5 text-left transition-colors duration-120 hover:bg-[var(--theme-control-hover)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)]"
+                onClick={() => {
+                  if (hasInstallResult) return;
+                  setInstallExpanded((open) => !open);
+                }}
+              >
+                <ChevronRightIcon
+                  className={`size-3.5 shrink-0 text-[var(--theme-muted)] transition-transform duration-150 motion-reduce:transition-none ${installOpen ? "rotate-90" : ""}`}
+                  aria-hidden="true"
+                />
+                <span className={groupTitleClassName}>{t("pluginPreview.installTitle")}</span>
+              </button>
+            </h3>
+            <SettingsDisclosure
+              open={installOpen}
+              id="external-plugin-install-panel"
+              testId="external-plugin-install-disclosure"
+            >
+              <div className="grid gap-3 pt-1">
+                <p className={`m-0 ${settingsDescriptionClassName}`}>{t("pluginPreview.trust")}</p>
+
+                <form
+                  className="flex gap-2"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    if (busy || !source.trim()) return;
+                    void perform(async () => setCatalog(await getPluginCatalog(source)));
+                  }}
+                >
+                  <label className="sr-only" htmlFor="plugin-repository">
+                    {t("pluginPreview.source")}
+                  </label>
+                  <input
+                    id="plugin-repository"
+                    className={`${settingsInputClassName} min-w-0 flex-1`}
+                    placeholder={t("pluginPreview.sourcePlaceholder")}
+                    value={source}
+                    onChange={(e) => setSource(e.target.value)}
+                  />
+                  <button
+                    type="submit"
+                    className={settingsSmallButtonClassName}
+                    disabled={busy || !source.trim()}
+                  >
+                    {t("pluginPreview.showPlugins")}
+                  </button>
+                </form>
+
+                {catalog && (
+                  <div className="grid gap-2">
+                    <h3 className={groupTitleClassName}>
+                      {t("pluginPreview.catalogTitle")}
+                      <span className="ml-1.5 font-mono font-normal">
+                        {catalog.owner}/{catalog.repo} · {catalog.tag}
+                      </span>
+                    </h3>
+                    {catalog.plugins.length === 0 ? (
+                      <p className="m-0 text-xs text-[var(--theme-muted)]">
+                        {t("pluginPreview.catalogEmpty")}
+                      </p>
+                    ) : (
+                      <div className="grid gap-2.5">
+                        {catalog.plugins.map((entry) => {
+                          const installed = Boolean(findExisting(entry.id));
+                          return (
+                            <PluginCard
+                              key={entry.id}
+                              icon={
+                                <PuzzlePieceIcon
+                                  className="size-4 text-[var(--theme-muted)]"
+                                  aria-hidden="true"
+                                />
+                              }
+                              title={entry.name}
+                              badges={
+                                <>
+                                  <span className={pluginBadgeClassName}>{entry.version}</span>
+                                  {installed && (
+                                    <span className={pluginBadgeClassName}>
+                                      {t("pluginPreview.installedBadge")}
+                                    </span>
+                                  )}
+                                </>
+                              }
+                              description={entry.description}
+                              meta={<span className={pluginCodeChipClassName}>{entry.id}</span>}
+                            >
+                              <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                  type="button"
+                                  className={
+                                    installed
+                                      ? settingsSmallButtonClassName
+                                      : settingsPrimarySmallButtonClassName
+                                  }
+                                  disabled={busy}
+                                  onClick={() => installFromCatalog(entry.id)}
+                                >
+                                  {installed
+                                    ? t("pluginPreview.downloadUpdate")
+                                    : t("pluginPreview.install")}
+                                </button>
+                                <button
+                                  type="button"
+                                  className={settingsTextButtonClassName}
+                                  disabled={busy}
+                                  onClick={() => previewFromCatalog(entry.id)}
+                                >
+                                  {t("pluginPreview.onlinePreview")}
+                                  <ArrowTopRightOnSquareIcon
+                                    className="size-3.5"
+                                    aria-hidden="true"
+                                  />
+                                </button>
+                                {updateMessages[entry.id] && (
+                                  <span role="status" className="text-xs text-[var(--theme-muted)]">
+                                    {updateMessages[entry.id]}
+                                  </span>
+                                )}
+                              </div>
+                            </PluginCard>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {error && (
+                  <p role="alert" className={`m-0 ${settingsErrorNoticeClassName}`}>
+                    {error}
+                  </p>
+                )}
+              </div>
+            </SettingsDisclosure>
+          </div>
         </>
-      )}
-      {error && (
-        <p role="alert" className={`m-0 ${settingsErrorNoticeClassName}`}>
-          {error}
-        </p>
       )}
       <PluginInstallConfirmDialog
         version={pendingInstall}
