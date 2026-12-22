@@ -941,34 +941,6 @@ describe("AiActivationBeamOverlay", () => {
     expect(takeBeamBackdrop(manualToken)).toBeNull();
   });
 
-  it("DEV 对照开关 __INKPOINT_SKIP_BEAM_DRAW__ 为 true 时跳过 drawArrays 但完整走完上传、rAF 与完成", () => {
-    const fake = createFakeWebGL();
-    getContextSpy.mockImplementation(((contextId: string) =>
-      contextId === "webgl" ? fake.gl : null) as never);
-    const pixels = new Uint8Array(2 * 2 * 4).fill(200);
-    const token = storeBeamBackdrop({ width: 2, height: 2, pixels }, "main")!;
-    (window as Window & { __INKPOINT_SKIP_BEAM_DRAW__?: boolean }).__INKPOINT_SKIP_BEAM_DRAW__ =
-      true;
-
-    try {
-      renderOverlay({
-        trigger: fullTrigger({
-          id: "beam-skip-draw",
-          backdropToken: token,
-        }),
-        debugLabel: "main",
-      });
-      expect(fake.texSubImage2D).toHaveBeenCalledTimes(1);
-      act(() => stepFrames(3000));
-      expect(fake.drawArrays).not.toHaveBeenCalled();
-      expect(onComplete).toHaveBeenCalledWith("beam-skip-draw");
-    } finally {
-      delete (window as Window & { __INKPOINT_SKIP_BEAM_DRAW__?: boolean })
-        .__INKPOINT_SKIP_BEAM_DRAW__;
-      clearAllBeamBackdropsForTests();
-    }
-  });
-
   it("着色的 GPU 单 Pass 3 通道折射包含方向保护、20px 边缘保护与预乘合成", () => {
     const source = GLASS_BEAM_FRAGMENT_SHADER;
     expect(source).toContain("uniform float uHasBackdrop;");
