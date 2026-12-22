@@ -44,6 +44,7 @@ export interface CloudAiEngineCardProps {
   readonly beamTrigger?: AiActivationBeamTrigger | null;
   readonly beamCancelToken?: number;
   readonly beamTheme?: "light" | "dark";
+  readonly onBeamComplete?: (triggerId: string) => void;
 }
 
 const CLOUD_PROTOCOLS: readonly AiProtocolId[] = ["openai", "anthropic", "google"];
@@ -67,6 +68,7 @@ export function CloudAiEngineCard({
   beamTrigger = null,
   beamCancelToken = 0,
   beamTheme = "light",
+  onBeamComplete,
 }: CloudAiEngineCardProps) {
   const { t } = useTranslation();
   const translate = t as unknown as (key: string, options?: Record<string, unknown>) => string;
@@ -293,6 +295,7 @@ export function CloudAiEngineCard({
         trigger={beamTrigger}
         cancelToken={beamCancelToken}
         theme={beamTheme}
+        onComplete={onBeamComplete}
       />
     </section>
   );

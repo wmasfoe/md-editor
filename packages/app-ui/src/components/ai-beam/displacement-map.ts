@@ -161,11 +161,11 @@ function buildSvgEdgeGuardMaskDataUrl(w: number, h: number, f: number, cacheKey:
 }
 
 /**
- * 用 Canvas 2D 烘焙四边 featherPx 线性羽化 + 四角径向羽化的轻量位图 PNG。
+ * 用 Canvas 2D 原生渐变绘制烘焙四边 featherPx 线性羽化 + 四角径向羽化的轻量位图 PNG。
  *
- * 归一化坐标到内缩矩形的距离 `d = hypot(max(f - x, 0, x - (w - f)), max(f - y, 0, y - (h - f)))`，
- * `alpha = clamp(1 - d / f, 0, 1)`：四边为线性羽化，四角自然过渡为以 (f, f) 为圆心的径向羽化；
- * 最外一圈像素强制 alpha=0，确保 feDisplacementMap 在窗口边界永远为中性位移。
+ * 仅用中心 fillRect + 四边线性渐变条带 + 四角径向渐变方块（共 9 个原生绘制调用，
+ * 无逐像素 JS 循环）：四边 0..featherPx 线性升至不透明，四角沿以 (f, f) 为圆心的
+ * 半径 f 径向羽化；最后清除最外 1px 框确保 feDisplacementMap 在窗口边界永远为 0/中性位移。
  */
 function buildBitmapEdgeGuardMaskDataUrl(
   w: number,
@@ -180,42 +180,62 @@ function buildBitmapEdgeGuardMaskDataUrl(
     canvas.height = h;
     const ctx = canvas.getContext("2d");
     if (!ctx) return null;
-    const image = ctx.createImageData(w, h);
-    const data = image?.data;
-    if (!data) return null;
 
-    const rightStart = w - f;
-    const bottomStart = h - f;
-    for (let y = 0; y < h; y += 1) {
-      const py = y + 0.5;
-      let dy = 0;
-      if (py < f) dy = f - py;
-      else if (py > bottomStart) dy = py - bottomStart;
-      const isOuterRow = f > 0 && (y === 0 || y === h - 1);
-      for (let x = 0; x < w; x += 1) {
-        const idx = (y * w + x) * 4;
-        data[idx] = 255;
-        data[idx + 1] = 255;
-        data[idx + 2] = 255;
-        if (f <= 0) {
-          data[idx + 3] = 255;
-          continue;
-        }
-        const px = x + 0.5;
-        let dx = 0;
-        if (px < f) dx = f - px;
-        else if (px > rightStart) dx = px - rightStart;
-        if (isOuterRow || x === 0 || x === w - 1) {
-          data[idx + 3] = 0;
-          continue;
-        }
-        const d = Math.hypot(dx, dy);
-        const alpha = Math.max(0, Math.min(1, 1 - d / f));
-        data[idx + 3] = Math.round(alpha * 255);
-      }
+    const opaque = "rgba(255,255,255,1)";
+    const transparent = "rgba(255,255,255,0)";
+    const fillLinear = (
+      x0: number,
+      y0: number,
+      x1: number,
+      y1: number,
+      rectX: number,
+      rectY: number,
+      rectW: number,
+      rectH: number,
+    ): void => {
+      if (rectW <= 0 || rectH <= 0) return;
+      const gradient = ctx.createLinearGradient(x0, y0, x1, y1);
+      gradient.addColorStop(0, transparent);
+      gradient.addColorStop(1, opaque);
+      ctx.fillStyle = gradient;
+      ctx.fillRect(rectX, rectY, rectW, rectH);
+    };
+
+    ctx.fillStyle = opaque;
+    if (f <= 0) {
+      ctx.fillRect(0, 0, w, h);
+    } else {
+      const innerW = Math.max(0, w - f * 2);
+      const innerH = Math.max(0, h - f * 2);
+      const rightStart = w - f;
+      const bottomStart = h - f;
+
+      // 中心满强度内区。
+      if (innerW > 0 && innerH > 0) ctx.fillRect(f, f, innerW, innerH);
+      // 四边线性羽化：外缘透明 → 距边 featherPx 处不透明。
+      fillLinear(0, 0, 0, f, f, 0, innerW, f);
+      fillLinear(0, h, 0, bottomStart, f, bottomStart, innerW, f);
+      fillLinear(0, 0, f, 0, 0, f, f, innerH);
+      fillLinear(w, 0, rightStart, 0, rightStart, f, f, innerH);
+      // 四角径向羽化：以相邻内缩角点为圆心，半径 f 内不透明 → 外缘透明。
+      const fillCorner = (cx: number, cy: number, x: number, y: number): void => {
+        const gradient = ctx.createRadialGradient(cx, cy, 0, cx, cy, f);
+        gradient.addColorStop(0, opaque);
+        gradient.addColorStop(1, transparent);
+        ctx.fillStyle = gradient;
+        ctx.fillRect(x, y, f, f);
+      };
+      fillCorner(f, f, 0, 0);
+      fillCorner(rightStart, f, rightStart, 0);
+      fillCorner(f, bottomStart, 0, bottomStart);
+      fillCorner(rightStart, bottomStart, rightStart, bottomStart);
+      // 最外 1px 强制透明，保持窗口边界 α=0 的安全保护契约。
+      ctx.clearRect(0, 0, w, 1);
+      ctx.clearRect(0, h - 1, w, 1);
+      ctx.clearRect(0, 0, 1, h);
+      ctx.clearRect(w - 1, 0, 1, h);
     }
 
-    ctx.putImageData(image, 0, 0);
     const url = canvas.toDataURL("image/png");
     if (typeof url !== "string" || !url.startsWith("data:image/png")) return null;
     if (edgeGuardMaskCache.size > 48) edgeGuardMaskCache.clear();

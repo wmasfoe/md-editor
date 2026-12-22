@@ -113,11 +113,11 @@ export function SettingsPage({
   const aiBeam = useAiSettingsBeam({ surface });
   const showFullBeamOverlay = useAiBeamIdleMount(aiBeam.fullTrigger !== null);
   const beamTheme = resolveThemeColorScheme(ctrl.themeDraft.mode) === "dark" ? "dark" : "light";
-  const { closeSettings, hideSettingsWindowAfterRollback } = ctrl;
+  const { closeSettings, hideSettingsWindowAfterRollback, saveSettings } = ctrl;
 
   const cloudEnabled = ctrl.aiSettingsDraft.cloudEnabled;
   const localEnabled = ctrl.aiSettingsDraft.localModel.enabled;
-  const { notifyEngineToggle } = aiBeam;
+  const { notifyEngineToggle, clearCardTriggers } = aiBeam;
   const { setCloudAiEnabled, setLocalAiEnabled } = ctrl;
 
   const handleToggleCloudAi = useCallback(
@@ -151,9 +151,27 @@ export function SettingsPage({
     },
     [cloudEnabled, localEnabled, notifyEngineToggle, setLocalAiEnabled],
   );
-  const hideSettingsRef = useRef(hideSettingsWindowAfterRollback);
-  hideSettingsRef.current = hideSettingsWindowAfterRollback;
+  const hideSettingsRef = useRef<() => Promise<void>>(async () => {});
+  hideSettingsRef.current = async () => {
+    clearCardTriggers();
+    await hideSettingsWindowAfterRollback();
+  };
   const [selectedTabIndex, setSelectedTabIndex] = useState(0);
+  const handleSelectTab = useCallback(
+    (index: number) => {
+      clearCardTriggers();
+      setSelectedTabIndex(index);
+    },
+    [clearCardTriggers],
+  );
+  const handleCloseSettings = useCallback(() => {
+    clearCardTriggers();
+    closeSettings();
+  }, [clearCardTriggers, closeSettings]);
+  const handleSaveSettings = useCallback(() => {
+    clearCardTriggers();
+    void saveSettings();
+  }, [clearCardTriggers, saveSettings]);
 
   // settings-window：监听原生关闭按钮，回滚主题预览后再隐藏窗口以支持热复用。
   // 通过 ref 引用最新的 hideSettingsWindowAfterRollback，避免保存设置后重放监听与注销竞态引发 Issue #214
@@ -189,7 +207,7 @@ export function SettingsPage({
   useSettingsEscape({
     hasPendingConfirmation: ctrl.pendingConfirmation !== null,
     resolvePendingConfirmation: ctrl.resolvePendingConfirmation,
-    closeSettings,
+    closeSettings: handleCloseSettings,
   });
 
   const { t } = useTranslation();
@@ -354,6 +372,8 @@ export function SettingsPage({
                 cloudBeamTrigger={aiBeam.cloudTrigger}
                 localBeamTrigger={aiBeam.localTrigger}
                 beamCancelToken={aiBeam.cancelToken}
+                onCloudBeamComplete={aiBeam.handleCloudComplete}
+                onLocalBeamComplete={aiBeam.handleLocalComplete}
                 beamTheme={beamTheme}
                 localDataSummary={ctrl.localDataSummary}
                 isClearingLocalData={ctrl.isClearingLocalData}
@@ -453,9 +473,12 @@ export function SettingsPage({
   const selectTabById = useCallback(
     (tabId: string) => {
       const index = tabs.findIndex((tab) => tab.id === tabId);
-      if (index >= 0) setSelectedTabIndex(index);
+      if (index >= 0) {
+        clearCardTriggers();
+        setSelectedTabIndex(index);
+      }
     },
-    [tabs],
+    [clearCardTriggers, tabs],
   );
   useEffect(() => {
     let disposed = false;
@@ -492,9 +515,9 @@ export function SettingsPage({
           showTitleHeader={showTitleHeader}
           tabs={tabs}
           selectedTabIndex={selectedTabIndex}
-          onSelectTab={setSelectedTabIndex}
-          onClose={ctrl.closeSettings}
-          onSave={() => void ctrl.saveSettings()}
+          onSelectTab={handleSelectTab}
+          onClose={handleCloseSettings}
+          onSave={handleSaveSettings}
           isSaving={ctrl.isSavingSettings}
           errorMessage={ctrl.settingsErrorMessage}
           cancelText={t("common.cancel")}

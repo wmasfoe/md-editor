@@ -12,6 +12,9 @@ const mocks = vi.hoisted(() => {
   const refractionRef = { current: null as HTMLElement | null };
   return {
     refractionRef,
+    clearCardTriggers: vi.fn(),
+    handleCloudComplete: vi.fn(),
+    handleLocalComplete: vi.fn(),
     beamTrigger: {
       id: "beam-titlebar-layout",
       originX: 12,
@@ -33,8 +36,33 @@ vi.mock("@md-editor/app-ui", async (importOriginal) => ({
 }));
 
 vi.mock("@md-editor/app-ui/settings", () => ({
-  SettingsShell: ({ title }: { readonly title?: string }) =>
-    createElement("div", { "data-settings-shell-stub": "", "data-title": title }),
+  SettingsShell: ({
+    title,
+    onSelectTab,
+    onClose,
+    onSave,
+  }: {
+    readonly title?: string;
+    readonly onSelectTab?: (index: number) => void;
+    readonly onClose?: () => void;
+    readonly onSave?: () => void;
+  }) =>
+    createElement(
+      "div",
+      { "data-settings-shell-stub": "", "data-title": title },
+      createElement("button", {
+        "data-testid": "shell-select-tab",
+        onClick: () => onSelectTab?.(0),
+      }),
+      createElement("button", {
+        "data-testid": "shell-close",
+        onClick: () => onClose?.(),
+      }),
+      createElement("button", {
+        "data-testid": "shell-save",
+        onClick: () => onSave?.(),
+      }),
+    ),
   EditorSettingsPanel: EmptySettingsPanel,
   AppearanceSettingsPanel: EmptySettingsPanel,
   PluginSettingsPanel: EmptySettingsPanel,
@@ -56,6 +84,9 @@ vi.mock("../../src/app/ai/use-ai-settings-beam", () => ({
     refractionTargetRef: mocks.refractionRef,
     notifyEngineToggle: vi.fn(),
     handleFullComplete: vi.fn(),
+    handleCloudComplete: mocks.handleCloudComplete,
+    handleLocalComplete: mocks.handleLocalComplete,
+    clearCardTriggers: mocks.clearCardTriggers,
   }),
 }));
 
@@ -181,6 +212,9 @@ let root: Root;
 let container: HTMLDivElement;
 
 beforeEach(() => {
+  mocks.clearCardTriggers.mockClear();
+  mocks.handleCloudComplete.mockClear();
+  mocks.handleLocalComplete.mockClear();
   mocks.ctrl = makeController();
   container = document.createElement("div");
   document.body.append(container);
@@ -253,5 +287,26 @@ describe("SettingsPage titlebar beam layout", () => {
     expect(confirm).not.toBeNull();
     expect(target?.contains(toast)).toBe(false);
     expect(target?.contains(confirm)).toBe(false);
+  });
+
+  describe("SettingsPage card beam trigger cleanup", () => {
+    it("clears card triggers when selecting a tab, closing, or saving", async () => {
+      await renderPage(undefined);
+      const selectTab = container.querySelector<HTMLButtonElement>(
+        '[data-testid="shell-select-tab"]',
+      );
+      const close = container.querySelector<HTMLButtonElement>('[data-testid="shell-close"]');
+      const save = container.querySelector<HTMLButtonElement>('[data-testid="shell-save"]');
+      expect(selectTab).not.toBeNull();
+      expect(close).not.toBeNull();
+      expect(save).not.toBeNull();
+
+      act(() => selectTab?.click());
+      expect(mocks.clearCardTriggers).toHaveBeenCalledTimes(1);
+      act(() => close?.click());
+      expect(mocks.clearCardTriggers).toHaveBeenCalledTimes(2);
+      act(() => save?.click());
+      expect(mocks.clearCardTriggers).toHaveBeenCalledTimes(3);
+    });
   });
 });

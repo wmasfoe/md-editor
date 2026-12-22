@@ -52,6 +52,8 @@ export interface AiSettingsPanelProps {
   readonly cloudBeamTrigger?: AiActivationBeamTrigger | null;
   readonly localBeamTrigger?: AiActivationBeamTrigger | null;
   readonly beamCancelToken?: number;
+  readonly onCloudBeamComplete?: (triggerId: string) => void;
+  readonly onLocalBeamComplete?: (triggerId: string) => void;
   readonly localDataSummary?: LocalAiDataSummary;
   readonly isClearingLocalData?: boolean;
   readonly onClearLocalData?: () => Promise<void> | void;
@@ -82,6 +84,8 @@ export function AiSettingsPanel({
   cloudBeamTrigger = null,
   localBeamTrigger = null,
   beamCancelToken = 0,
+  onCloudBeamComplete,
+  onLocalBeamComplete,
   localDataSummary = EMPTY_LOCAL_AI_DATA_SUMMARY,
   isClearingLocalData = false,
   onClearLocalData,
@@ -109,6 +113,7 @@ export function AiSettingsPanel({
               beamTrigger={cloudBeamTrigger}
               beamCancelToken={beamCancelToken}
               beamTheme={beamTheme}
+              onBeamComplete={onCloudBeamComplete}
             />
             <LocalAiEngineCard
               aiSettingsDraft={aiSettingsDraft}
@@ -117,6 +122,7 @@ export function AiSettingsPanel({
               beamTrigger={localBeamTrigger}
               beamCancelToken={beamCancelToken}
               beamTheme={beamTheme}
+              onBeamComplete={onLocalBeamComplete}
               isLocalModelActionPending={isLocalModelActionPending}
               allModelStatuses={allModelStatuses}
               systemSpecs={systemSpecs}

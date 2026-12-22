@@ -38,6 +38,7 @@ export interface LocalAiEngineCardProps {
   readonly beamTrigger?: AiActivationBeamTrigger | null;
   readonly beamCancelToken?: number;
   readonly beamTheme?: "light" | "dark";
+  readonly onBeamComplete?: (triggerId: string) => void;
   readonly isLocalModelActionPending: boolean;
   readonly allModelStatuses?: Record<string, LocalAiModelCommandStatus>;
   readonly systemSpecs?: SystemSpecs | null;
@@ -66,6 +67,7 @@ export function LocalAiEngineCard({
   beamTrigger = null,
   beamCancelToken = 0,
   beamTheme = "light",
+  onBeamComplete,
   isLocalModelActionPending,
   allModelStatuses = {},
   systemSpecs = null,
@@ -204,6 +206,7 @@ export function LocalAiEngineCard({
         trigger={beamTrigger}
         cancelToken={beamCancelToken}
         theme={beamTheme}
+        onComplete={onBeamComplete}
       />
     </section>
   );

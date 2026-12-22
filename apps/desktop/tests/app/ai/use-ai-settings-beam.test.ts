@@ -143,6 +143,68 @@ describe("useAiSettingsBeam", () => {
     expect(beamEmit.emitCancel).toHaveBeenCalledTimes(1);
   });
 
+  it("clears a 1 → 2 card trigger on complete only for the matching id", async () => {
+    await act(async () => root?.render(createElement(Harness, { surface: "main" })));
+    notify({ engine: "local", enabled: true, previousActiveCount: 0, nextActiveCount: 1 });
+    notify({ engine: "cloud", enabled: true, previousActiveCount: 1, nextActiveCount: 2 });
+    const cloudId = latest.cloudTrigger?.id;
+    expect(cloudId).toBeTruthy();
+    expect(latest.localTrigger).toBeNull();
+
+    act(() => latest.handleCloudComplete("another-trigger"));
+    expect(latest.cloudTrigger?.id).toBe(cloudId);
+    act(() => latest.handleCloudComplete(cloudId!));
+    expect(latest.cloudTrigger).toBeNull();
+
+    // 反向（本地作为 1 → 2）也按 triggerId 精确清空。
+    notify({ engine: "cloud", enabled: false, previousActiveCount: 2, nextActiveCount: 1 });
+    notify({ engine: "local", enabled: false, previousActiveCount: 1, nextActiveCount: 0 });
+    notify({ engine: "cloud", enabled: true, previousActiveCount: 0, nextActiveCount: 1 });
+    notify({ engine: "local", enabled: true, previousActiveCount: 1, nextActiveCount: 2 });
+    const localId = latest.localTrigger?.id;
+    expect(localId).toBeTruthy();
+    act(() => latest.handleLocalComplete("wrong-id"));
+    expect(latest.localTrigger?.id).toBe(localId);
+    act(() => latest.handleLocalComplete(localId!));
+    expect(latest.localTrigger).toBeNull();
+  });
+
+  it("immediately clears the toggled engine card trigger when disabling it", async () => {
+    await act(async () => root?.render(createElement(Harness, { surface: "main" })));
+    notify({ engine: "local", enabled: true, previousActiveCount: 0, nextActiveCount: 1 });
+    notify({ engine: "cloud", enabled: true, previousActiveCount: 1, nextActiveCount: 2 });
+    const cloudId = latest.cloudTrigger?.id;
+    expect(cloudId).toBeTruthy();
+    const cancelBefore = latest.cancelToken;
+
+    notify({ engine: "cloud", enabled: false, previousActiveCount: 2, nextActiveCount: 1 });
+    expect(latest.cloudTrigger).toBeNull();
+    expect(latest.localTrigger).toBeNull();
+    expect(latest.cancelToken).toBe(cancelBefore);
+
+    // 再次产生 cloud 触发后，clearCardTriggers 同时清空两张卡片触发。
+    notify({ engine: "cloud", enabled: true, previousActiveCount: 1, nextActiveCount: 2 });
+    expect(latest.cloudTrigger).not.toBeNull();
+    act(() => latest.clearCardTriggers());
+    expect(latest.cloudTrigger).toBeNull();
+    expect(latest.localTrigger).toBeNull();
+  });
+
+  it("clears all card triggers when the last active engine is turned off", async () => {
+    await act(async () => root?.render(createElement(Harness, { surface: "settings-window" })));
+    notify({ engine: "local", enabled: true, previousActiveCount: 0, nextActiveCount: 1 });
+    notify({ engine: "cloud", enabled: true, previousActiveCount: 1, nextActiveCount: 2 });
+    expect(latest.cloudTrigger).not.toBeNull();
+    const cancelBefore = latest.cancelToken;
+
+    notify({ engine: "local", enabled: false, previousActiveCount: 2, nextActiveCount: 1 });
+    notify({ engine: "cloud", enabled: false, previousActiveCount: 1, nextActiveCount: 0 });
+    expect(latest.cloudTrigger).toBeNull();
+    expect(latest.localTrigger).toBeNull();
+    expect(latest.cancelToken).toBe(cancelBefore + 1);
+    expect(beamEmit.emitCancel).toHaveBeenCalledTimes(1);
+  });
+
   it("preheats the sender geometry cache while mounted and disposes it on unmount", async () => {
     await act(async () => root?.render(createElement(Harness, { surface: "settings-window" })));
     expect(beamEmit.warmSender).toHaveBeenCalledTimes(1);

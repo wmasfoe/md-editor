@@ -28,6 +28,9 @@ export interface AiSettingsBeamController {
   readonly refractionTargetRef: RefObject<HTMLDivElement | null>;
   readonly notifyEngineToggle: (input: AiSettingsBeamToggleInput) => void;
   readonly handleFullComplete: (triggerId: string) => void;
+  readonly handleCloudComplete: (triggerId: string) => void;
+  readonly handleLocalComplete: (triggerId: string) => void;
+  readonly clearCardTriggers: () => void;
 }
 
 function measureCenter(
@@ -78,7 +81,12 @@ export function useAiSettingsBeam(input: {
       source,
     }: AiSettingsBeamToggleInput) => {
       if (!enabled) {
+        // 关闭单个引擎时立即清空该卡片的残留 trigger，避免切走再切回时卸载重挂重播。
+        if (engine === "cloud") setCloudTrigger(null);
+        else setLocalTrigger(null);
         if (nextActiveCount === 0) {
+          setCloudTrigger(null);
+          setLocalTrigger(null);
           setCancelToken((current) => current + 1);
           if (surface === "settings-window") emitCrossWindowAiBeamCancel();
         }
@@ -118,6 +126,19 @@ export function useAiSettingsBeam(input: {
     setFullTrigger((current) => (current?.id === triggerId ? null : current));
   }, []);
 
+  const handleCloudComplete = useCallback((triggerId: string) => {
+    setCloudTrigger((current) => (current?.id === triggerId ? null : current));
+  }, []);
+
+  const handleLocalComplete = useCallback((triggerId: string) => {
+    setLocalTrigger((current) => (current?.id === triggerId ? null : current));
+  }, []);
+
+  const clearCardTriggers = useCallback(() => {
+    setCloudTrigger(null);
+    setLocalTrigger(null);
+  }, []);
+
   return {
     fullTrigger,
     cloudTrigger,
@@ -126,5 +147,8 @@ export function useAiSettingsBeam(input: {
     refractionTargetRef,
     notifyEngineToggle,
     handleFullComplete,
+    handleCloudComplete,
+    handleLocalComplete,
+    clearCardTriggers,
   };
 }

@@ -21,11 +21,42 @@ interface FakeImageData {
   readonly height: number;
 }
 
+interface FakeGradient {
+  readonly kind: "linear" | "radial";
+  readonly args: readonly number[];
+  readonly stops: Array<{ readonly offset: number; readonly color: string }>;
+  addColorStop(offset: number, color: string): void;
+}
+
+interface FakeFillRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly fillStyle: string | FakeGradient;
+}
+
 interface Fake2dContext {
+  readonly canvasWidth: number;
+  readonly canvasHeight: number;
   readonly lastImageData: FakeImageData | null;
+  readonly gradients: FakeGradient[];
+  readonly fillRects: FakeFillRect[];
+  readonly clearRects: Array<readonly [number, number, number, number]>;
+  fillStyle: string | FakeGradient;
   readonly createImageData: (width: number, height: number) => FakeImageData;
   readonly putImageData: (image: FakeImageData, x: number, y: number) => void;
-  readonly clearRect: ReturnType<typeof vi.fn>;
+  readonly createLinearGradient: (x0: number, y0: number, x1: number, y1: number) => FakeGradient;
+  readonly createRadialGradient: (
+    x0: number,
+    y0: number,
+    r0: number,
+    x1: number,
+    y1: number,
+    r1: number,
+  ) => FakeGradient;
+  readonly fillRect: (x: number, y: number, width: number, height: number) => void;
+  readonly clearRect: (x: number, y: number, width: number, height: number) => void;
 }
 
 const state = vi.hoisted(() => ({
@@ -152,10 +183,31 @@ beforeEach(() => {
     let context = contextsByCanvas.get(this);
     if (!context) {
       let lastImageData: FakeImageData | null = null;
+      const gradients: FakeGradient[] = [];
+      const fillRects: FakeFillRect[] = [];
+      const clearRects: Array<readonly [number, number, number, number]> = [];
+      const makeGradient = (kind: "linear" | "radial", args: readonly number[]): FakeGradient => {
+        const gradient: FakeGradient = {
+          kind,
+          args,
+          stops: [],
+          addColorStop(offset: number, color: string) {
+            gradient.stops.push({ offset, color });
+          },
+        };
+        gradients.push(gradient);
+        return gradient;
+      };
       const created = {
+        canvasWidth: this.width,
+        canvasHeight: this.height,
         get lastImageData() {
           return lastImageData;
         },
+        gradients,
+        fillRects,
+        clearRects,
+        fillStyle: "" as string | FakeGradient,
         createImageData: (width: number, height: number): FakeImageData => ({
           data: new Uint8ClampedArray(width * height * 4),
           width,
@@ -164,7 +216,22 @@ beforeEach(() => {
         putImageData: (image: FakeImageData) => {
           lastImageData = image;
         },
-        clearRect: vi.fn(),
+        createLinearGradient: (x0: number, y0: number, x1: number, y1: number) =>
+          makeGradient("linear", [x0, y0, x1, y1]),
+        createRadialGradient: (
+          x0: number,
+          y0: number,
+          r0: number,
+          x1: number,
+          y1: number,
+          r1: number,
+        ) => makeGradient("radial", [x0, y0, r0, x1, y1, r1]),
+        fillRect: (x: number, y: number, width: number, height: number) => {
+          fillRects.push({ x, y, width, height, fillStyle: created.fillStyle });
+        },
+        clearRect: (x: number, y: number, width: number, height: number) => {
+          clearRects.push([x, y, width, height]);
+        },
       };
       context = created as Fake2dContext;
       contextsByCanvas.set(this, context);
@@ -196,44 +263,68 @@ afterEach(() => {
 });
 
 describe("beam displacement bitmap assets", () => {
-  it("浏览器 Canvas2D 烘焙 PNG 四边线性羽化 + 四角径向羽化蒙版，四边 alpha 为 0", () => {
+  it("浏览器 Canvas2D 用原生渐变绘制 PNG 蒙版，不跑逐像素循环且保留四边/四角羽化与零边缘", () => {
     const url = getEdgeGuardMaskDataUrl(420, 320);
     expect(url.startsWith("data:image/png")).toBe(true);
-    const maskContext = state.contexts.find((ctx) => ctx.lastImageData?.width === 420);
+    const maskContext = state.contexts.find(
+      (ctx) => ctx.canvasWidth === 420 && ctx.canvasHeight === 320,
+    );
     expect(maskContext).toBeDefined();
-    const image = maskContext!.lastImageData!;
-    const alphaAt = (x: number, y: number) => image.data[(y * 420 + x) * 4 + 3];
+    const ctx = maskContext!;
+    // 只走原生绘制：不再创建/回写全窗口 ImageData。
+    expect(ctx.lastImageData).toBeNull();
+    expect(ctx.gradients).toHaveLength(8);
 
-    // 四边最外圈 alpha 恒为 0，RGB 白色。
-    for (const [x, y] of [
-      [0, 0],
-      [419, 0],
-      [0, 319],
-      [419, 319],
-      [0, 160],
-      [419, 160],
-      [210, 0],
-      [210, 319],
-    ] as const) {
-      expect(alphaAt(x, y)).toBe(0);
-      expect(image.data[(y * 420 + x) * 4]).toBe(255);
+    const linear = ctx.gradients.filter((gradient) => gradient.kind === "linear");
+    const radial = ctx.gradients.filter((gradient) => gradient.kind === "radial");
+    expect(linear.map((gradient) => gradient.args)).toEqual([
+      [0, 0, 0, 20],
+      [0, 320, 0, 300],
+      [0, 0, 20, 0],
+      [420, 0, 400, 0],
+    ]);
+    for (const gradient of linear) {
+      expect(gradient.stops).toEqual([
+        { offset: 0, color: "rgba(255,255,255,0)" },
+        { offset: 1, color: "rgba(255,255,255,1)" },
+      ]);
     }
-    // 内部保持满强度。
-    expect(alphaAt(210, 160)).toBe(255);
-    // 左边线性羽化：0 → 1 递增，且约 50% 位于 10px 处。
-    const alpha5 = alphaAt(5, 160);
-    const alpha10 = alphaAt(10, 160);
-    const alpha15 = alphaAt(15, 160);
-    expect(alpha5).toBeGreaterThan(0);
-    expect(alpha10).toBeGreaterThan(alpha5);
-    expect(alpha15).toBeGreaterThan(alpha10);
-    expect(alpha15).toBeLessThan(255);
-    expect(Math.abs(alpha10 - 134)).toBeLessThanOrEqual(8);
-    // 四角径向羽化：贴角更弱，向内恢复。
-    const cornerNear = alphaAt(8, 8);
-    const cornerInner = alphaAt(16, 16);
-    expect(cornerNear).toBeGreaterThan(0);
-    expect(cornerInner).toBeGreaterThan(cornerNear);
+    expect(radial.map((gradient) => gradient.args)).toEqual([
+      [20, 20, 0, 20, 20, 20],
+      [400, 20, 0, 400, 20, 20],
+      [20, 300, 0, 20, 300, 20],
+      [400, 300, 0, 400, 300, 20],
+    ]);
+    for (const gradient of radial) {
+      expect(gradient.stops).toEqual([
+        { offset: 0, color: "rgba(255,255,255,1)" },
+        { offset: 1, color: "rgba(255,255,255,0)" },
+      ]);
+    }
+
+    // 中心 + 四边条带 + 四角方块，共 9 次 fillRect。
+    expect(ctx.fillRects.map(({ x, y, width, height }) => [x, y, width, height])).toEqual([
+      [20, 20, 380, 280],
+      [20, 0, 380, 20],
+      [20, 300, 380, 20],
+      [0, 20, 20, 280],
+      [400, 20, 20, 280],
+      [0, 0, 20, 20],
+      [400, 0, 20, 20],
+      [0, 300, 20, 20],
+      [400, 300, 20, 20],
+    ]);
+    expect(ctx.fillRects[0]?.fillStyle).toBe("rgba(255,255,255,1)");
+    expect(ctx.fillRects[1]?.fillStyle).toBe(linear[0]);
+    expect(ctx.fillRects[5]?.fillStyle).toBe(radial[0]);
+
+    // 最外 1px 清除为透明，维持窗口四边 α=0 的安全保护。
+    expect(ctx.clearRects).toEqual([
+      [0, 0, 420, 1],
+      [0, 319, 420, 1],
+      [0, 0, 1, 320],
+      [419, 0, 1, 320],
+    ]);
   });
 
   it("无 Canvas2D 上下文时回退 SVG 渐变蒙版（保留 20px 羽化与几何收窄）", () => {
