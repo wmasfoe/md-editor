@@ -1,12 +1,17 @@
 /**
  * @file ai-beam-snapshot-orchestrator.ts
  * @description 主窗口与独立设置窗共用的 AI 光晕抓帧编排与 DEV 时序探针（懒加载分包，不进首屏 boot chunk）。
+ *
+ * 像素缓冲通过 `@md-editor/app-ui/ai-beam` 的 `storeBeamBackdrop` 保存在模块私有单槽 store 中，
+ * React state/props 只传递轻量字符串 `backdropToken`，彻底杜绝大 `Uint8Array` 进入 React fiber。
  */
 
-import type {
-  AiActivationBeamTrigger,
-  BeamFirstFrameInfo,
-  BeamPerfReport,
+import {
+  releaseBeamBackdrop,
+  storeBeamBackdrop,
+  type AiActivationBeamTrigger,
+  type BeamFirstFrameInfo,
+  type BeamPerfReport,
 } from "@md-editor/app-ui/ai-beam";
 import { listenToCrossWindowAiBeam } from "./ai-activation-beam";
 import { clearBeamEmittedAtDev, readBeamSinceClickMsDev, traceAiBeamDev } from "./ai-beam-trace";
@@ -46,6 +51,14 @@ export function createMainAiBeamRuntime(handlers: {
   let disposed = false;
   let playbackGeneration = 0;
   let stateEpoch = 0;
+  let pendingToken: string | null = null;
+
+  const clearPendingToken = () => {
+    if (pendingToken) {
+      releaseBeamBackdrop(pendingToken);
+      pendingToken = null;
+    }
+  };
 
   const bumpStateEpoch = () => {
     stateEpoch += 1;
@@ -60,6 +73,7 @@ export function createMainAiBeamRuntime(handlers: {
       playbackGeneration += 1;
       const generation = playbackGeneration;
       const startEpoch = stateEpoch;
+      clearPendingToken();
 
       // 新触发或抓帧开始前，先清空旧光晕与显存纹理。
       handlers.onTrigger(null);
@@ -70,7 +84,7 @@ export function createMainAiBeamRuntime(handlers: {
       }
 
       if (isGpuBeamSnapshotDisabled() || !isMacosWebviewSnapshotSupported()) {
-        handlers.onTrigger({ ...next, backdrop: null });
+        handlers.onTrigger({ ...next, backdropToken: null });
         return;
       }
 
@@ -90,6 +104,8 @@ export function createMainAiBeamRuntime(handlers: {
         const stateChanged = stateEpoch !== startEpoch;
         const backdrop = !stateChanged ? result.backdrop : null;
         const fallbackReason = stateChanged ? "state-changed" : result.reason;
+        const backdropToken = backdrop ? storeBeamBackdrop(backdrop, "main") : null;
+        pendingToken = backdropToken;
 
         if (import.meta.env.DEV) {
           traceAiBeamDev({
@@ -99,7 +115,7 @@ export function createMainAiBeamRuntime(handlers: {
             elapsedMs: result.durationMs,
             width: backdrop?.width,
             height: backdrop?.height,
-            backend: backdrop ? "gpu-backdrop" : `svg-rgb:${fallbackReason}`,
+            backend: backdropToken ? "gpu-backdrop" : `svg-rgb:${fallbackReason}`,
             delayMs: remainingDelayMs,
           });
         }
@@ -107,12 +123,13 @@ export function createMainAiBeamRuntime(handlers: {
         handlers.onTrigger({
           ...next,
           delayMs: remainingDelayMs,
-          backdrop,
+          backdropToken,
         });
       });
     },
     onCancel: () => {
       playbackGeneration += 1;
+      clearPendingToken();
       handlers.onCancel();
     },
   });
@@ -148,6 +165,7 @@ export function createMainAiBeamRuntime(handlers: {
         stage: "main_first_frame",
         eventId: info.triggerId,
         sinceClickMs: readBeamSinceClickMsDev(info.triggerId),
+        drawMs: info.drawMs,
         backend: info.refractionBackend,
       });
     },
@@ -160,6 +178,9 @@ export function createMainAiBeamRuntime(handlers: {
         backend: report.refractionBackend,
         receiveLagMs: report.receiveLagMs,
         delayMs: report.delayMs,
+        nextRafMs: report.nextRafMs,
+        totalFrames: report.totalFrames,
+        waveFrames: report.waveFrames,
         waveP95Ms: report.waveP95Ms,
         waveMaxMs: report.waveMaxMs,
         tailP95Ms: report.tailP95Ms,
@@ -168,6 +189,7 @@ export function createMainAiBeamRuntime(handlers: {
     dispose: () => {
       disposed = true;
       playbackGeneration += 1;
+      clearPendingToken();
       stopListen?.();
       if (typeof window !== "undefined") {
         window.removeEventListener("resize", bumpStateEpoch);
@@ -177,12 +199,12 @@ export function createMainAiBeamRuntime(handlers: {
   };
 }
 
-export async function captureSettingsBeamBackdrop(options: {
+export async function captureSettingsBeamBackdropToken(options: {
   readonly triggerId: string;
   readonly emittedAt: number;
   readonly timeoutMs: number;
   readonly isStale: () => boolean;
-}): Promise<AiActivationBeamTrigger["backdrop"]> {
+}): Promise<string | null> {
   if (isGpuBeamSnapshotDisabled() || !isMacosWebviewSnapshotSupported()) {
     return null;
   }
@@ -195,6 +217,8 @@ export async function captureSettingsBeamBackdrop(options: {
 
   if (options.isStale()) return null;
 
+  const backdropToken = result.backdrop ? storeBeamBackdrop(result.backdrop, "settings") : null;
+
   if (import.meta.env.DEV) {
     traceAiBeamDev({
       stage: "settings_snapshot_done",
@@ -203,11 +227,15 @@ export async function captureSettingsBeamBackdrop(options: {
       elapsedMs: result.durationMs,
       width: result.backdrop?.width,
       height: result.backdrop?.height,
-      backend: result.backdrop ? "gpu-backdrop" : `svg-rgb:${result.reason}`,
+      backend: backdropToken ? "gpu-backdrop" : `svg-rgb:${result.reason}`,
     });
   }
 
-  return result.backdrop;
+  return backdropToken;
+}
+
+export function releaseSettingsBeamBackdropToken(token: string | null | undefined): void {
+  releaseBeamBackdrop(token);
 }
 
 export function traceSettingsBeamBackdropUploadDev(input: {
@@ -247,6 +275,7 @@ export function traceSettingsBeamFirstFrameDev(input: {
   readonly triggerId: string;
   readonly emittedAt: number | undefined;
   readonly backend: string;
+  readonly drawMs: number;
 }): void {
   if (!import.meta.env.DEV) return;
   traceAiBeamDev({
@@ -254,6 +283,7 @@ export function traceSettingsBeamFirstFrameDev(input: {
     eventId: input.triggerId,
     sinceClickMs:
       input.emittedAt !== undefined ? Math.max(0, Date.now() - input.emittedAt) : undefined,
+    drawMs: input.drawMs,
     backend: input.backend,
   });
 }
@@ -271,6 +301,9 @@ export function traceSettingsBeamPerfReportDev(input: {
     backend: input.report.refractionBackend,
     receiveLagMs: input.report.receiveLagMs,
     delayMs: input.report.delayMs,
+    nextRafMs: input.report.nextRafMs,
+    totalFrames: input.report.totalFrames,
+    waveFrames: input.report.waveFrames,
     waveP95Ms: input.report.waveP95Ms,
     waveMaxMs: input.report.waveMaxMs,
     tailP95Ms: input.report.tailP95Ms,

@@ -23,11 +23,15 @@ export interface AiBeamDevTracePayload {
   readonly eventId?: string;
   readonly sinceClickMs?: number;
   readonly elapsedMs?: number;
+  readonly drawMs?: number;
+  readonly nextRafMs?: number;
   readonly width?: number;
   readonly height?: number;
   readonly backend?: string;
   readonly receiveLagMs?: number;
   readonly delayMs?: number;
+  readonly totalFrames?: number;
+  readonly waveFrames?: number;
   readonly waveP95Ms?: number;
   readonly waveMaxMs?: number;
   readonly tailP95Ms?: number;
@@ -70,11 +74,15 @@ export function traceAiBeamDev(payload: AiBeamDevTracePayload): void {
       eventId: payload.eventId,
       sinceClickMs: roundMs(payload.sinceClickMs),
       elapsedMs: roundMs(payload.elapsedMs),
+      drawMs: roundMs(payload.drawMs),
+      nextRafMs: roundMs(payload.nextRafMs),
       width: payload.width,
       height: payload.height,
       backend: payload.backend,
       receiveLagMs: roundMs(payload.receiveLagMs),
       delayMs: roundMs(payload.delayMs),
+      totalFrames: payload.totalFrames,
+      waveFrames: payload.waveFrames,
       waveP95Ms: roundMs(payload.waveP95Ms),
       waveMaxMs: roundMs(payload.waveMaxMs),
       tailP95Ms: roundMs(payload.tailP95Ms),

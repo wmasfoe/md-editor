@@ -18,9 +18,10 @@ import {
   BEAM_MAX_OFF_RECT_DISTANCE_PX,
   clampOffRectOrigin,
   isValidBeamBackdrop,
-  type AiActivationBeamBackdrop,
   type AiActivationBeamIntensity,
+  type AiActivationBeamTrigger,
 } from "./beam-geometry";
+import { takeBeamBackdrop } from "./backdrop-store";
 import { AiBeamRefractionFilter } from "./AiBeamRefractionFilter";
 import {
   createBeamPerfTracker,
@@ -72,24 +73,7 @@ import {
 export type AiActivationBeamTheme = "light" | "dark";
 /** 文字折射滤镜模式：rgb 色散 / single 单通道 / off 关闭。 */
 export type AiActivationBeamRefractionMode = "rgb" | "single" | "off";
-
-/** 一次光束触发描述；`id` 变化即视为新的触发并替换旧实例。 */
-export interface AiActivationBeamTrigger {
-  /** 每次触发唯一 ID。 */
-  readonly id: string;
-  /** 相对宿主容器左上角的 CSS 像素 X（允许负值或超界）。 */
-  readonly originX: number;
-  /** 相对宿主容器左上角的 CSS 像素 Y（允许负值或超界）。 */
-  readonly originY: number;
-  /** full 为 0→1 强玻璃环；subtle 为 1→2 卡片内轻量呼应。 */
-  readonly intensity: AiActivationBeamIntensity;
-  /** 延迟开始毫秒数（跨窗传播延迟）。 */
-  readonly delayMs?: number;
-  /** 跨窗事件从发射到主窗口收到的耗时（ms），用于 DEV 遥测。 */
-  readonly receiveLagMs?: number;
-  /** 原生抓帧底图；提供且 WebGL 可用时走纯 GPU 单 Pass 3 通道折射，不挂载 CPU SVG。 */
-  readonly backdrop?: AiActivationBeamBackdrop | null;
-}
+export type { AiActivationBeamTrigger };
 
 /** `AiActivationBeamOverlay` 属性。 */
 export interface AiActivationBeamOverlayProps {
@@ -294,7 +278,9 @@ export function AiActivationBeamOverlay({
     (runtime: BeamRuntime, frameTime: number) => {
       if (runtime.completed) return;
       runtime.frame = null;
-      const now = Number.isFinite(frameTime) ? frameTime : currentTimeMs();
+      const entryNowMs = currentTimeMs();
+      runtime.perf?.recordFrameEntry(entryNowMs);
+      const now = Number.isFinite(frameTime) ? frameTime : entryNowMs;
       const props = propsRef.current;
       const elapsedMs = now - runtime.startsAt;
 
@@ -360,7 +346,6 @@ export function AiActivationBeamOverlay({
         runtime.intensity === "subtle"
           ? GLASS_BEAM_SUBTLE_WAVE_DURATION_SEC
           : GLASS_BEAM_FULL_WAVE_DURATION_SEC;
-      runtime.perf?.recordFrame(now, elapsedSec, waveDurSec);
 
       // 尺寸完全来自 ResizeObserver/挂载时缓存，逐帧零布局读取。
       const { width, height } = sizeRef.current ?? { width: 1, height: 1 };
@@ -390,6 +375,7 @@ export function AiActivationBeamOverlay({
         runtime.renderer = renderer;
       }
 
+      const renderStartedAt = currentTimeMs();
       if (renderer) {
         renderer.render({
           width,
@@ -417,6 +403,14 @@ export function AiActivationBeamOverlay({
           cancelFade,
         });
       }
+      const renderEndNowMs = currentTimeMs();
+      runtime.perf?.recordFrameRendered(
+        now,
+        elapsedSec,
+        waveDurSec,
+        renderEndNowMs - renderStartedAt,
+        renderEndNowMs,
+      );
 
       // === 折射控制：GPU 底图模式彻底跳过 SVG；waveDur 后立刻释放显存纹理 ===
       if (runtime.usingGpuBackdrop) {
@@ -623,20 +617,22 @@ export function AiActivationBeamOverlay({
       renderer = rendererRef.current;
     }
 
+    // 从模块私有 store 一次性取出像素并立即删除引用，避免 React state/props 持有大 Uint8Array。
+    const backdrop = takeBeamBackdrop(trigger.backdropToken);
     const canUseGpuBackdrop =
       !isReducedMotion &&
       trigger.intensity === "full" &&
       renderer !== null &&
-      isValidBeamBackdrop(trigger.backdrop);
+      isValidBeamBackdrop(backdrop);
 
     const triggerId = trigger.id;
-    if (canUseGpuBackdrop && renderer && trigger.backdrop) {
+    if (canUseGpuBackdrop && renderer && backdrop) {
       const uploadStartedAt = currentTimeMs();
-      renderer.setBackdrop(trigger.backdrop);
+      renderer.setBackdrop(backdrop);
       propsRef.current.onBackdropUpload?.({
         triggerId,
-        width: trigger.backdrop.width,
-        height: trigger.backdrop.height,
+        width: backdrop.width,
+        height: backdrop.height,
         elapsedMs: Math.max(0, currentTimeMs() - uploadStartedAt),
       });
     } else {

@@ -2,6 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { takeBeamBackdrop } from "@md-editor/app-ui/ai-beam";
 import type { AiEngineId, AiEngineToggleSource } from "../../../src/app/ai/ai-settings-beam-types";
 import type { AiSettingsBeamController } from "../../../src/app/ai/use-ai-settings-beam";
 
@@ -278,8 +279,11 @@ describe("useAiSettingsBeam", () => {
 
     await vi.waitFor(() => {
       expect(callOrder).toEqual(["emitTo", "snapshot"]);
-      expect(latest.fullTrigger).toMatchObject({ intensity: "full", backdrop });
+      expect(latest.fullTrigger).toMatchObject({ intensity: "full" });
+      expect(typeof latest.fullTrigger?.backdropToken).toBe("string");
     });
+    expect("backdrop" in (latest.fullTrigger ?? {})).toBe(false);
+    expect(takeBeamBackdrop(latest.fullTrigger?.backdropToken)).toEqual(backdrop);
     expect(beamEmit.captureSnapshot).toHaveBeenCalledWith(
       expect.objectContaining({ timeoutMs: 70 }),
     );
@@ -290,6 +294,14 @@ describe("useAiSettingsBeam", () => {
     notify({ engine: "local", enabled: true, previousActiveCount: 0, nextActiveCount: 1 });
     expect(beamEmit.captureSnapshot).not.toHaveBeenCalled();
     expect(latest.refractionMode).toBe("single");
-    expect(latest.fullTrigger?.backdrop).toBeUndefined();
+    expect(latest.fullTrigger?.backdropToken).toBeUndefined();
+
+    // 归零取消会立即释放未消费的 backdropToken。
+    window.__INKPOINT_SETTINGS_BEAM_MODE__ = "gpu-snapshot";
+    notify({ engine: "cloud", enabled: true, previousActiveCount: 0, nextActiveCount: 1 });
+    await vi.waitFor(() => expect(typeof latest.fullTrigger?.backdropToken).toBe("string"));
+    const cancelTokenId = latest.fullTrigger?.backdropToken;
+    notify({ engine: "cloud", enabled: false, previousActiveCount: 1, nextActiveCount: 0 });
+    expect(takeBeamBackdrop(cancelTokenId)).toBeNull();
   });
 });

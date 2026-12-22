@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AiActivationBeamTrigger } from "@md-editor/app-ui/ai-beam";
+import { takeBeamBackdrop, type AiActivationBeamTrigger } from "@md-editor/app-ui/ai-beam";
 
 const mocks = vi.hoisted(() => ({
   onTrigger: null as ((trigger: AiActivationBeamTrigger) => void) | null,
@@ -110,9 +110,11 @@ describe("useMainAiActivationBeam", () => {
       expect(latest.trigger).toMatchObject({
         id: "evt-1",
         delayMs: 65,
-        backdrop,
       }),
     );
+    expect("backdrop" in (latest.trigger ?? {})).toBe(false);
+    expect(typeof latest.trigger?.backdropToken).toBe("string");
+    expect(takeBeamBackdrop(latest.trigger?.backdropToken)).toEqual(backdrop);
     expect(mocks.captureSelfWebviewSnapshot).toHaveBeenCalledWith(
       expect.objectContaining({
         maxPixelWidth: 1024,
@@ -155,9 +157,10 @@ describe("useMainAiActivationBeam", () => {
     await vi.waitFor(() =>
       expect(latest.trigger).toMatchObject({
         id: "evt-resize",
-        backdrop: null,
+        backdropToken: null,
       }),
     );
+    expect("backdrop" in (latest.trigger ?? {})).toBe(false);
   });
 
   it("discards late snapshot results when canceled or superseded by a newer trigger", async () => {

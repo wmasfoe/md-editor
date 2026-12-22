@@ -115,7 +115,14 @@ export function useAiSettingsBeam(input: {
   const fullGenerationRef = useRef(0);
   const stateEpochRef = useRef(0);
   const emittedAtByTriggerRef = useRef<Map<string, number>>(new Map());
+  const lastBackdropTokenRef = useRef<string | null>(null);
   const orchestratorRef = useRef<OrchestratorModule | null>(null);
+
+  const releaseLastBackdropToken = useCallback(() => {
+    if (!lastBackdropTokenRef.current) return;
+    orchestratorRef.current?.releaseSettingsBeamBackdropToken(lastBackdropTokenRef.current);
+    lastBackdropTokenRef.current = null;
+  }, []);
 
   const previousThemeRef = useRef(themeMode);
   if (previousThemeRef.current !== themeMode) {
@@ -150,13 +157,14 @@ export function useAiSettingsBeam(input: {
     return () => {
       disposed = true;
       fullGenerationRef.current += 1;
+      releaseLastBackdropToken();
       stopWarm();
       if (typeof window !== "undefined") {
         window.removeEventListener("resize", bumpStateEpoch);
         window.removeEventListener("scroll", bumpStateEpoch, { capture: true });
       }
     };
-  }, [surface]);
+  }, [releaseLastBackdropToken, surface]);
 
   const nextTriggerId = useCallback(() => {
     sequenceRef.current += 1;
@@ -179,6 +187,7 @@ export function useAiSettingsBeam(input: {
           setCloudTrigger(null);
           setLocalTrigger(null);
           fullGenerationRef.current += 1;
+          releaseLastBackdropToken();
           setCancelToken((current) => current + 1);
           if (surface === "settings-window") emitCrossWindowAiBeamCancel();
         }
@@ -191,6 +200,7 @@ export function useAiSettingsBeam(input: {
         const emittedAt = Date.now();
         const triggerId = nextTriggerId();
         emittedAtByTriggerRef.current.set(triggerId, emittedAt);
+        releaseLastBackdropToken();
 
         if (surface === "settings-window") {
           emitCrossWindowAiBeam(source.switchElement, "full");
@@ -232,8 +242,8 @@ export function useAiSettingsBeam(input: {
           }
           if (fullGenerationRef.current !== generation) return;
 
-          const backdrop = orchestrator
-            ? await orchestrator.captureSettingsBeamBackdrop({
+          const backdropToken = orchestrator
+            ? await orchestrator.captureSettingsBeamBackdropToken({
                 triggerId,
                 emittedAt,
                 timeoutMs: SETTINGS_SNAPSHOT_TIMEOUT_MS,
@@ -241,14 +251,23 @@ export function useAiSettingsBeam(input: {
                   fullGenerationRef.current !== generation || stateEpochRef.current !== startEpoch,
               })
             : null;
-          if (fullGenerationRef.current !== generation) return;
+          if (fullGenerationRef.current !== generation) {
+            orchestrator?.releaseSettingsBeamBackdropToken(backdropToken);
+            return;
+          }
+
+          const finalToken = stateEpochRef.current === startEpoch ? backdropToken : null;
+          if (!finalToken && backdropToken) {
+            orchestrator?.releaseSettingsBeamBackdropToken(backdropToken);
+          }
+          lastBackdropTokenRef.current = finalToken;
 
           setFullTrigger({
             id: triggerId,
             originX: origin.x,
             originY: origin.y,
             intensity: "full",
-            backdrop: stateEpochRef.current === startEpoch ? backdrop : null,
+            backdropToken: finalToken,
           });
         })();
         return;
@@ -265,7 +284,7 @@ export function useAiSettingsBeam(input: {
       if (engine === "cloud") setCloudTrigger(trigger);
       else setLocalTrigger(trigger);
     },
-    [nextTriggerId, surface],
+    [nextTriggerId, releaseLastBackdropToken, surface],
   );
 
   const handleFullComplete = useCallback((triggerId: string) => {
@@ -323,6 +342,7 @@ export function useAiSettingsBeam(input: {
         triggerId: info.triggerId,
         emittedAt: emittedAtByTriggerRef.current.get(info.triggerId),
         backend: info.refractionBackend,
+        drawMs: info.drawMs,
       });
     },
     [surface],

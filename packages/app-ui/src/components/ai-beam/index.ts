@@ -10,6 +10,7 @@ export {
   type AiActivationBeamTheme,
   type AiActivationBeamTrigger,
 } from "./AiActivationBeamOverlay";
+export { releaseBeamBackdrop, storeBeamBackdrop, takeBeamBackdrop } from "./backdrop-store";
 export {
   BEAM_BASE_DELAY_MS,
   BEAM_EVENT_TTL_MS,

@@ -113,11 +113,15 @@ pub(crate) fn ai_beam_dev_trace(
     event_id: Option<String>,
     since_click_ms: Option<f64>,
     elapsed_ms: Option<f64>,
+    draw_ms: Option<f64>,
+    next_raf_ms: Option<f64>,
     width: Option<u32>,
     height: Option<u32>,
     backend: Option<String>,
     receive_lag_ms: Option<f64>,
     delay_ms: Option<f64>,
+    total_frames: Option<u32>,
+    wave_frames: Option<u32>,
     wave_p95_ms: Option<f64>,
     wave_max_ms: Option<f64>,
     tail_p95_ms: Option<f64>,
@@ -128,7 +132,7 @@ pub(crate) fn ai_beam_dev_trace(
         let id = event_id.as_deref().unwrap_or("-");
         let backend_tag = backend.as_deref().unwrap_or("-");
         eprintln!(
-            "[ai-beam-trace] window={label} stage={stage} id={id} since_click_ms={since_click_ms:?} elapsed_ms={elapsed_ms:?} size={width:?}x{height:?} backend={backend_tag} receive_lag_ms={receive_lag_ms:?} delay_ms={delay_ms:?} wave_p95_ms={wave_p95_ms:?} wave_max_ms={wave_max_ms:?} tail_p95_ms={tail_p95_ms:?}"
+            "[ai-beam-trace] window={label} stage={stage} id={id} since_click_ms={since_click_ms:?} elapsed_ms={elapsed_ms:?} draw_ms={draw_ms:?} next_raf_ms={next_raf_ms:?} size={width:?}x{height:?} backend={backend_tag} receive_lag_ms={receive_lag_ms:?} delay_ms={delay_ms:?} total_frames={total_frames:?} wave_frames={wave_frames:?} wave_p95_ms={wave_p95_ms:?} wave_max_ms={wave_max_ms:?} tail_p95_ms={tail_p95_ms:?}"
         );
     }
     #[cfg(not(debug_assertions))]
@@ -139,11 +143,15 @@ pub(crate) fn ai_beam_dev_trace(
             event_id,
             since_click_ms,
             elapsed_ms,
+            draw_ms,
+            next_raf_ms,
             width,
             height,
             backend,
             receive_lag_ms,
             delay_ms,
+            total_frames,
+            wave_frames,
             wave_p95_ms,
             wave_max_ms,
             tail_p95_ms,

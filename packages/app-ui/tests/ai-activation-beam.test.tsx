@@ -12,6 +12,12 @@ import {
   type AiActivationBeamTrigger,
 } from "../src/components/ai-beam/AiActivationBeamOverlay";
 import {
+  clearAllBeamBackdropsForTests,
+  releaseBeamBackdrop,
+  storeBeamBackdrop,
+  takeBeamBackdrop,
+} from "../src/components/ai-beam/backdrop-store";
+import {
   GLASS_RING_EDGE_GUARD_PX,
   getEdgeGuardMaskDataUrl,
   getGlassRingDisplacementDataUrl,
@@ -718,16 +724,30 @@ describe("AiActivationBeamOverlay", () => {
     getContextSpy.mockImplementation(((contextId: string) =>
       contextId === "webgl" ? fake.gl : null) as never);
     const onBackdropUpload = vi.fn();
+    const onFirstFrame = vi.fn();
+    const onPerfReport = vi.fn();
     const pixels = new Uint8Array(4 * 4 * 4).fill(255);
+    const backdropToken = storeBeamBackdrop(
+      { width: 4, height: 4, pixels, premultiplied: true },
+      "main",
+    )!;
+
+    const trigger = fullTrigger({
+      id: "beam-gpu-1",
+      backdropToken,
+    });
+    expect("backdrop" in trigger).toBe(false);
 
     renderOverlay({
-      trigger: fullTrigger({
-        id: "beam-gpu-1",
-        backdrop: { width: 4, height: 4, pixels, premultiplied: true },
-      }),
+      trigger,
       debugLabel: "main",
       onBackdropUpload,
+      onFirstFrame,
+      onPerfReport,
     });
+
+    // takeBeamBackdrop 在上传时已消费并删除 store 条目，防止 JS 侧常驻大缓冲。
+    expect(takeBeamBackdrop(backdropToken)).toBeNull();
 
     // 关闭 MSAA 与 depth/stencil 以避免 Retina 2x 全屏 2D quad 无用带宽开销。
     expect(getContextSpy).toHaveBeenCalledWith("webgl", {
@@ -781,16 +801,19 @@ describe("AiActivationBeamOverlay", () => {
     expect(onBackdropUpload).toHaveBeenCalledWith(
       expect.objectContaining({ triggerId: "beam-gpu-1", width: 4, height: 4 }),
     );
+    expect(onFirstFrame).not.toHaveBeenCalled();
 
     // 同 trigger.id 的 React 重渲染绝不能重复上传纹理。
     renderOverlay({
       trigger: fullTrigger({
         id: "beam-gpu-1",
-        backdrop: { width: 4, height: 4, pixels, premultiplied: true },
+        backdropToken,
       }),
       theme: "dark",
       debugLabel: "main",
       onBackdropUpload,
+      onFirstFrame,
+      onPerfReport,
     });
     expect(fake.texSubImage2D).toHaveBeenCalledTimes(1);
     expect(onBackdropUpload).toHaveBeenCalledTimes(1);
@@ -799,8 +822,16 @@ describe("AiActivationBeamOverlay", () => {
     expect(rootContainer.querySelector("[data-ai-beam-filter]")).toBeNull();
     expect(targetElement.style.filter).toBe("");
 
-    // 主波期内（0..1200ms）uHasBackdrop = 1，纹理未删除。
+    // 首帧之后才触发 onFirstFrame，并携带 drawMs；主波期内（0..500ms）uHasBackdrop = 1。
     act(() => stepFrames(500));
+    expect(onFirstFrame).toHaveBeenCalledTimes(1);
+    expect(onFirstFrame).toHaveBeenCalledWith(
+      expect.objectContaining({
+        triggerId: "beam-gpu-1",
+        refractionBackend: "gpu-backdrop",
+      }),
+    );
+    expect(typeof onFirstFrame.mock.calls[0]?.[0]?.drawMs).toBe("number");
     expect(fake.uniform1fCalls.get("uHasBackdrop")?.includes(1)).toBe(true);
     expect(targetElement.style.filter).toBe("");
     expect(fake.deleteTexture).not.toHaveBeenCalled();
@@ -815,6 +846,9 @@ describe("AiActivationBeamOverlay", () => {
       label: "main",
       refractionBackend: "gpu-backdrop",
     });
+    expect(onPerfReport).toHaveBeenCalledTimes(1);
+    expect(typeof onPerfReport.mock.calls[0]?.[0]?.nextRafMs).toBe("number");
+    clearAllBeamBackdropsForTests();
   });
 
   it("大于 256KB 的底图按 <= 256KB 行条带分块调用 texSubImage2D 上传并支持 context lost 回调", () => {
@@ -827,10 +861,11 @@ describe("AiActivationBeamOverlay", () => {
     const width = 512;
     const height = 256;
     const pixels = new Uint8Array(width * height * 4);
+    const backdropToken = storeBeamBackdrop({ width, height, pixels, premultiplied: true }, "main");
     renderOverlay({
       trigger: fullTrigger({
         id: "beam-chunked-upload",
-        backdrop: { width, height, pixels, premultiplied: true },
+        backdropToken,
       }),
       onContextLost,
     });
@@ -853,16 +888,20 @@ describe("AiActivationBeamOverlay", () => {
     expect(onContextLost).toHaveBeenCalledWith({ triggerId: "beam-chunked-upload" });
   });
 
-  it("GPU backdrop 在 cancelToken 中断或卸载时立即释放显存纹理", () => {
+  it("GPU backdrop 在 cancelToken 中断或卸载时立即释放显存纹理，store 支持同槽替换与手动释放", () => {
     const fake = createFakeWebGL();
     getContextSpy.mockImplementation(((contextId: string) =>
       contextId === "webgl" ? fake.gl : null) as never);
     const pixels = new Uint8Array(2 * 2 * 4).fill(200);
+    const staleToken = storeBeamBackdrop({ width: 2, height: 2, pixels }, "main")!;
+    const activeToken = storeBeamBackdrop({ width: 2, height: 2, pixels }, "main")!;
+    // 同槽新写入必须自动清掉旧槽，防止泄漏。
+    expect(takeBeamBackdrop(staleToken)).toBeNull();
 
     renderOverlay({
       trigger: fullTrigger({
         id: "beam-gpu-cancel",
-        backdrop: { width: 2, height: 2, pixels },
+        backdropToken: activeToken,
       }),
       cancelToken: 0,
     });
@@ -873,7 +912,7 @@ describe("AiActivationBeamOverlay", () => {
     renderOverlay({
       trigger: fullTrigger({
         id: "beam-gpu-cancel",
-        backdrop: { width: 2, height: 2, pixels },
+        backdropToken: activeToken,
       }),
       cancelToken: 1,
     });
@@ -881,10 +920,11 @@ describe("AiActivationBeamOverlay", () => {
 
     // 新触发进行中卸载时同样立刻释放纹理。
     fake.deleteTexture.mockClear();
+    const unmountToken = storeBeamBackdrop({ width: 2, height: 2, pixels }, "main")!;
     renderOverlay({
       trigger: fullTrigger({
         id: "beam-gpu-unmount",
-        backdrop: { width: 2, height: 2, pixels },
+        backdropToken: unmountToken,
       }),
       cancelToken: 1,
     });
@@ -894,6 +934,39 @@ describe("AiActivationBeamOverlay", () => {
       root.unmount();
     });
     expect(fake.deleteTexture).toHaveBeenCalledTimes(1);
+
+    // releaseBeamBackdrop 清理未消费槽位。
+    const manualToken = storeBeamBackdrop({ width: 2, height: 2, pixels }, "settings")!;
+    releaseBeamBackdrop(manualToken);
+    expect(takeBeamBackdrop(manualToken)).toBeNull();
+  });
+
+  it("DEV 对照开关 __INKPOINT_SKIP_BEAM_DRAW__ 为 true 时跳过 drawArrays 但完整走完上传、rAF 与完成", () => {
+    const fake = createFakeWebGL();
+    getContextSpy.mockImplementation(((contextId: string) =>
+      contextId === "webgl" ? fake.gl : null) as never);
+    const pixels = new Uint8Array(2 * 2 * 4).fill(200);
+    const token = storeBeamBackdrop({ width: 2, height: 2, pixels }, "main")!;
+    (window as Window & { __INKPOINT_SKIP_BEAM_DRAW__?: boolean }).__INKPOINT_SKIP_BEAM_DRAW__ =
+      true;
+
+    try {
+      renderOverlay({
+        trigger: fullTrigger({
+          id: "beam-skip-draw",
+          backdropToken: token,
+        }),
+        debugLabel: "main",
+      });
+      expect(fake.texSubImage2D).toHaveBeenCalledTimes(1);
+      act(() => stepFrames(3000));
+      expect(fake.drawArrays).not.toHaveBeenCalled();
+      expect(onComplete).toHaveBeenCalledWith("beam-skip-draw");
+    } finally {
+      delete (window as Window & { __INKPOINT_SKIP_BEAM_DRAW__?: boolean })
+        .__INKPOINT_SKIP_BEAM_DRAW__;
+      clearAllBeamBackdropsForTests();
+    }
   });
 
   it("着色的 GPU 单 Pass 3 通道折射包含方向保护、20px 边缘保护与预乘合成", () => {

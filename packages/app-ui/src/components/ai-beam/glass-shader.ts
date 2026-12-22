@@ -374,6 +374,15 @@ function buildTailBorderGeometry(width: number, height: number): TailBorderGeome
   return { width, height, border, vertices };
 }
 
+function shouldSkipDrawArrays(): boolean {
+  const env = (import.meta as ImportMeta & { readonly env?: { readonly DEV?: boolean } }).env;
+  if (!env?.DEV || typeof window === "undefined") return false;
+  return Boolean(
+    (window as Window & { readonly __INKPOINT_SKIP_BEAM_DRAW__?: boolean })
+      .__INKPOINT_SKIP_BEAM_DRAW__ === true,
+  );
+}
+
 /** 创建 WebGL 渲染器；任何上下文 / 编译 / 链接失败均返回 `null`。 */
 export function createGlassBeamRenderer(canvas: HTMLCanvasElement): GlassBeamRenderer | null {
   let gl: WebGLRenderingContext | null = null;
@@ -652,7 +661,9 @@ export function createGlassBeamRenderer(canvas: HTMLCanvasElement): GlassBeamRen
           );
         }
         setActiveBuffer(borderBuffer);
-        context.drawArrays(context.TRIANGLES, 0, 24);
+        if (!shouldSkipDrawArrays()) {
+          context.drawArrays(context.TRIANGLES, 0, 24);
+        }
         return;
       }
 
@@ -672,7 +683,9 @@ export function createGlassBeamRenderer(canvas: HTMLCanvasElement): GlassBeamRen
       }
 
       setActiveBuffer(quadBuffer);
-      context.drawArrays(context.TRIANGLE_STRIP, 0, 4);
+      if (!shouldSkipDrawArrays()) {
+        context.drawArrays(context.TRIANGLE_STRIP, 0, 4);
+      }
     },
     clear(): void {
       clearBackdrop();
