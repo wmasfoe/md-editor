@@ -501,6 +501,8 @@ export function AiActivationBeamOverlay({
       runtime.filterMounted = false;
       runtime.filterApplied = false;
       runtimeRef.current = null;
+      // StrictMode 会先 cleanup 再重放 setup：重置触发去重标记，确保同一 trigger.id 仍能重新启动。
+      lastHandledTriggerIdRef.current = null;
       detachRefraction();
       clearCanvasElement(canvas);
     };

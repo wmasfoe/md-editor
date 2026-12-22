@@ -3,7 +3,7 @@
  * @file ai-activation-beam.test.tsx
  * @description AI 开启光束组件行为、滤镜生命周期、降级路径与着色器终审微调断言。
  */
-import { act } from "react";
+import { StrictMode, act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -213,6 +213,30 @@ afterEach(() => {
 });
 
 describe("AiActivationBeamOverlay", () => {
+  it("StrictMode 双重 effect 挂载后仍会重新启动同一 trigger 并正常完成", () => {
+    act(() => {
+      root.render(
+        <StrictMode>
+          <AiActivationBeamOverlay
+            trigger={fullTrigger({ id: "beam-strict" })}
+            theme="light"
+            refractionTargetRef={{ current: targetElement }}
+            onComplete={onComplete}
+          />
+        </StrictMode>,
+      );
+    });
+
+    expect(beamRoot().getAttribute("data-ai-beam-state")).toBe("running");
+    act(() => stepFrames(600));
+    expect(targetElement.style.filter).toMatch(/^url\(["']?#ai-beam-refraction-/u);
+    act(() => stepFrames(2600));
+    expect(beamRoot().getAttribute("data-ai-beam-state")).toBe("idle");
+    expect(targetElement.style.filter).toBe("");
+    expect(onComplete).toHaveBeenCalledTimes(1);
+    expect(onComplete).toHaveBeenCalledWith("beam-strict");
+  });
+
   it("idle 时无滤镜零 RAF；触发后进入 running 并挂载带四边 20px 防拉歪蒙版的滤镜，完成后清理回 idle", () => {
     renderOverlay();
 
