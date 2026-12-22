@@ -62,7 +62,7 @@ jobs:
           # 与 v1 默认 commitMode: git-cli 行为保持一致：通过 Git CLI 推送版本分支，
           # 并推送 Changesets v3 在本地创建的 annotated tag（GitHub API 方式只创建 lightweight ref）。
           push-with-git-cli: true
-          # 显式传入字符串 "false" 关闭 GitHub Release 自动创建（GitHub Releases 仅用于桌面端等
+          # 显式传入 "false" 关闭 GitHub Release 自动创建（GitHub Releases 仅用于桌面端等
           # 正式发布，避免 npm 包发布创建 Release 抢占 Latest）；保留 push-git-tags 继续推送包 tag。
           create-github-releases: "false"
           push-git-tags: true

@@ -268,10 +268,9 @@ test("release workflow disables GitHub release creation while keeping git tag pu
   const workflow = readReleaseWorkflow();
   const actionBlock = getChangesetsActionBlock(workflow);
 
-  // changesets/action@v2.2.0 的 create-github-releases 默认为 true，且用
-  // core.getBooleanInput 解析，必须显式传入带引号的字符串 "false" 才会关闭 Release 创建。
+  // changesets/action@v2.2.0 的 create-github-releases 默认为 true；workflow 显式传入
+  // "false" 关闭 Release 创建（GitHub Actions 的 with 标量统一按字符串传给 action）。
   assert.match(actionBlock, /^\s+create-github-releases:\s*"false"\s*$/m);
-  assert.doesNotMatch(actionBlock, /^\s+create-github-releases:\s*(?:true|false)\s*$/m);
   // 关闭 Release 创建不影响 tag 推送：仍通过 Git CLI 推送 annotated tag。
   assert.match(actionBlock, /^\s+push-git-tags:\s*true\s*$/m);
   assert.match(actionBlock, /^\s+push-with-git-cli:\s*true\s*$/m);

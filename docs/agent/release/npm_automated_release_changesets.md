@@ -100,7 +100,7 @@ npm 自动发布使用 **Trusted Publishing（OIDC）**，不再需要长期有�
      1. 产物构建与独立消费者打包验证（`pnpm verify:packages`）；
      2. 执行发布（`changeset publish` 通过 `pnpm publish` 上传至 npm registry，使用 OIDC Trusted Publishing，自动化脚本在 OIDC 环境下跳过 `npm whoami` 预检）；
      3. Changesets v3 在本地创建 `@md-editor/<包>@<版本>` **annotated git tag**，`changesets/action` v2 读取 `CHANGESETS_OUTPUT` 事件后推送这些 tag；GitHub Release 自动创建已显式禁用（GitHub Releases 仅用于桌面端等正式发布，避免 npm 包发布创建 Release 抢占 Latest）；
-     4. 上述行为依赖 workflow 显式配置 `create-github-releases: "false"`、`push-git-tags: true` 与 `push-with-git-cli: true`：`create-github-releases` 在 action v2 中默认为 `true`，显式传入字符串 `"false"` 关闭 Release 创建但保留 `push-git-tags` 的 tag 推送；v1 默认通过 Git CLI 推送，v2 默认改用 GitHub API（只创建 lightweight ref，不保留 annotated tag），因此本仓库显式开启 `push-with-git-cli` 以保持既有行为与 annotated tag 语义。
+     4. 上述行为依赖 workflow 显式配置 `create-github-releases: "false"`、`push-git-tags: true` 与 `push-with-git-cli: true`：`create-github-releases` 在 action v2 中默认为 `true`，显式传入 `"false"` 关闭 Release 创建但保留 `push-git-tags` 的 tag 推送；v1 默认通过 Git CLI 推送，v2 默认改用 GitHub API（只创建 lightweight ref，不保留 annotated tag），因此本仓库显式开启 `push-with-git-cli` 以保持既有行为与 annotated tag 语义。
 
 > **自定义 publish script 与 `CHANGESETS_OUTPUT`**：`changesets/action` v2 会为自定义 `publish-script`（本仓库为 `pnpm release:packages` → `scripts/packages/publish.mjs`）注入 `CHANGESETS_OUTPUT` 环境变量。脚本调用 `changeset publish` 时必须原样透传该变量（`scripts/packages/publish.mjs` 通过 `env: process.env` 继承全部环境变量），否则 Changesets v3 不会写出 `git-tag` 事件，action 只能告警且无法推送 tag。没有待发布版本时，脚本会在提前返回前创建空的 `CHANGESETS_OUTPUT` 文件，避免 action v2 在每次非发版 push / 重跑时输出「读取不到 changesets output」的误导性告警。
 
