@@ -53,6 +53,14 @@ const DictationRuntimeHost = lazy(async () => {
   const module = await import("../dictation/DictationRuntimeHost");
   return { default: module.DictationRuntimeHost };
 });
+
+/**
+ * 主窗口 AI 引擎启动光晕按需加载：只有收到跨窗口光束事件时才需要 WebGL 着色器代码。
+ */
+const AiActivationBeamOverlay = lazy(async () => {
+  const module = await import("@md-editor/app-ui/ai-beam");
+  return { default: module.AiActivationBeamOverlay };
+});
 import { discardPendingDraft, restorePendingDraft } from "./controller/session-controller";
 import { APP_DISPLAY_NAME } from "../lib/app-name";
 import { toAssetUrl } from "../lib/markdown-preview";
@@ -60,6 +68,8 @@ import { AppTitleBar, EditorToast, isMacPlatform } from "./AppWindowChrome";
 import { useEditorOverlayTopInset } from "./editor-overlay-inset";
 import { useDesktopEditorController } from "./controller/useDesktopEditorController";
 import { useStyleLearning } from "./ai/style-learning/use-style-learning";
+import { useMainAiActivationBeam } from "./ai/use-main-ai-activation-beam";
+import { resolveThemeColorScheme } from "./settings/app-settings";
 import { useMcpBridgeActivation } from "../mcp/use-mcp-bridge";
 import {
   DesktopEditorActionsContext,
@@ -198,6 +208,8 @@ function MainApp({
 }) {
   const { t } = useTranslation();
   const { isSettingsOpen, settings } = useAppSettings();
+  const mainBeam = useMainAiActivationBeam();
+  const beamTheme = resolveThemeColorScheme(settings.theme.mode) === "dark" ? "dark" : "light";
   const snapshot = useDocumentSnapshot();
   const { isSidebarVisible } = useSidebarStore();
   const { pendingAction } = useFileActionStore();
@@ -362,9 +374,12 @@ function MainApp({
   }
 
   return (
-    <main className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-[var(--theme-bg)]">
-      {/* `relative` 是折叠动画的定位锚：运动期间 aside 会脱流成绝对定位覆盖层（§4.3） */}
-      <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
+    <main className="relative flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-[var(--theme-bg)]">
+      {/* 光晕折射目标只覆盖主工作区内容，避开弹窗层与 Toast */}
+      <div
+        ref={mainBeam.contentRef}
+        className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden"
+      >
         {/* 左侧抽屉/分栏侧边栏（包含文件树、大纲与文档模式栏） */}
         <AppSidebar
           fileService={fileService}
@@ -573,6 +588,18 @@ function MainApp({
 
       {/* 全局顶部通知浮层 */}
       <EditorToast toast={toast} />
+
+      {mainBeam.trigger ? (
+        <Suspense fallback={null}>
+          <AiActivationBeamOverlay
+            trigger={mainBeam.trigger}
+            cancelToken={mainBeam.cancelToken}
+            theme={beamTheme}
+            refractionTargetRef={mainBeam.contentRef}
+            onComplete={mainBeam.handleComplete}
+          />
+        </Suspense>
+      ) : null}
     </main>
   );
 }

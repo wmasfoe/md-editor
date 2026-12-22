@@ -289,7 +289,9 @@ test.describe("settings window: group hierarchy", () => {
             }
           }
           if (!card) throw new Error(`missing group card: ${target}`);
-          const rows = [...card.children];
+          const rows = [...card.children].filter(
+            (child) => getComputedStyle(child).position !== "absolute",
+          );
           const cardStyle = getComputedStyle(card);
           // 卡片相邻字段行的真实间隙：发丝线分隔时上下行严格相邻（0px）。
           const rowRects = rows.map((row) => row.getBoundingClientRect());
@@ -346,6 +348,8 @@ test.describe("settings window: group hierarchy", () => {
     // 内容更密的 AI 页遵循同一条规则：Apple 分组表契约一致，组间不粘连。
     await page.getByRole("tab", { name: "AI", exact: true }).click();
     await expect(page.getByRole("heading", { name: "本地 MCP 连接", exact: true })).toBeVisible();
+    await page.getByTestId("ai-cloud-toggle").check();
+    await expect(page.getByRole("combobox", { name: "协议规范" })).toBeVisible();
     const ai = await read("AI 设置", "协议规范");
     assertGroupedInsetCard(ai);
     expect(ai.groupGap).not.toBeNull();
@@ -481,12 +485,14 @@ interface FieldRowMeasurement {
   readonly controlColumnRowGap: string;
 }
 
-/** 等待选中的设置页内容就绪：AI 页的面板与写作偏好区块按需加载，需等它们挂载后再测量。 */
+/** 等待选中的设置页内容就绪：AI 页默认双卡全关，测量字段行前展开云端卡。 */
 async function waitForSelectedTabContent(page: Page, tab: string): Promise<void> {
   await expect(page.locator("[role='tabpanel'][data-headlessui-state~='selected']")).toBeVisible();
   if (tab === "AI") {
     await expect(page.getByRole("heading", { name: "AI 设置", exact: true })).toBeVisible();
-    await expect(page.getByRole("heading", { name: "写作偏好", exact: true })).toBeVisible();
+    const cloudToggle = page.getByTestId("ai-cloud-toggle");
+    if (!(await cloudToggle.isChecked())) await cloudToggle.check();
+    await expect(page.getByRole("combobox", { name: "协议规范" })).toBeVisible();
   }
 }
 

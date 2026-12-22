@@ -6,7 +6,7 @@
  * 画像是否真正进入 prompt 由 `AiWritingService` 内的闸门决定（开关、Lite、云端授权）；
  * 这里只负责取到画像，以及在用户手动续写时询问云端授权。自动幽灵续写从不弹窗。
  */
-import { isRemoteAiProvider, type AiSettings } from "@md-editor/ai";
+import { resolveTaskRoute, type AiSettings } from "@md-editor/ai";
 import { renderStylePrefix, styleCloudScope, type MergedStyleProfile } from "@md-editor/ai/style";
 import { t } from "@md-editor/i18n";
 import { saveAppSettings, type AppSettings } from "../../settings/app-settings";
@@ -14,9 +14,9 @@ import { useConfirmationStore } from "../../stores/confirmation-store";
 import { useFileTreeStore } from "../../stores/file-tree-store";
 import { resolveMergedStyleProfile, useStyleLearningStore } from "./style-learning-store";
 
-/** 当前工作区的合并写作偏好（未经过闸门）；风格学习关闭时返回 undefined */
+/** 当前工作区的合并写作偏好（未经过闸门）；本地模型或风格学习关闭时返回 undefined */
 export function getStyleProfileForRequest(settings: AiSettings): MergedStyleProfile | undefined {
-  if (!settings.styleLearning.enabled) return undefined;
+  if (!settings.localModel.enabled || !settings.styleLearning.enabled) return undefined;
   const { profile, verifiedRoot } = useStyleLearningStore.getState();
   const rootPath = useFileTreeStore.getState().folder?.rootPath;
   return resolveMergedStyleProfile(profile, rootPath, verifiedRoot);
@@ -27,8 +27,14 @@ export function needsStyleCloudConsent(
   settings: AiSettings,
   profile: MergedStyleProfile | undefined,
 ): boolean {
-  if (!settings.styleLearning.enabled || !profile || profile.rules.length === 0) return false;
-  if (!isRemoteAiProvider(settings.provider)) return false;
+  if (!settings.localModel.enabled || !settings.styleLearning.enabled) return false;
+  if (!profile || profile.rules.length === 0) return false;
+  const route = resolveTaskRoute(settings, {
+    task: "unified-edit",
+    trigger: "manual",
+    allowLocal: true,
+  });
+  if (!route.ok || route.target !== "cloud") return false;
   const scope = styleCloudScope(settings);
   const consent = settings.styleLearning.cloudConsent;
   return !(consent && consent.provider === scope.provider && consent.origin === scope.origin);

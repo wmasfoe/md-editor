@@ -15,7 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
   settings: {
-    ai: { enabled: false },
+    ai: { cloudEnabled: false, localModel: { enabled: false } },
     dictation: { enabled: false, locale: null, hapticFeedback: true },
   },
   document: { hasActiveDocument: true, openedAsset: null as string | null },
@@ -89,7 +89,7 @@ const hasMicButton = () =>
 
 beforeEach(() => {
   state.settings = {
-    ai: { enabled: false },
+    ai: { cloudEnabled: false, localModel: { enabled: false } },
     dictation: { enabled: false, locale: null, hapticFeedback: true },
   };
   state.document = { hasActiveDocument: true, openedAsset: null };

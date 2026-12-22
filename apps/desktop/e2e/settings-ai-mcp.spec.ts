@@ -1,74 +1,224 @@
 /**
  * @file settings-ai-mcp.spec.ts
- * @description 「本地 MCP 连接」作为 AI 设置内小节的浏览器实测（Tauri mock 环境）。
+ * @description AI 设置页渐进式披露双卡 + 本地 MCP 独立分组（浏览器 e2e 环境）。
  *
  * 覆盖：
- * - 侧边导航不再有独立的「本地连接」入口（也是这次用户追问的本体）；
- * - AI 设置标签页里，AI 选项与本地 MCP 小节可以同时看到、同时操作；
- * - 开关打开后才出现连接配置区，且保存后重新加载仍然是开启态（持久化）。
- *
- * 限制：浏览器模式没有 Tauri 传输层，`mcp_bridge_status` 恒为停止态，因此这里只能验证
- * 「连接配置区出现 + 停止态提示」；真实回环端点/令牌片段需要在原生应用里手工确认，
- * 见 `docs/agent/architecture/local_mcp_bridge.md`。
+ * - 默认全关：AI 引擎两张卡 + 本地 MCP 连接沉底；能力区与引擎详情折叠；
+ * - 0 → 1 点亮云端卡：协议只含 openai / anthropic / google，快捷键预设与字段分行，
+ *   触发跨层液态光晕钩子（`data-ai-beam-state`）；
+ * - 1 → 2 点亮本地卡：卡片内轻量呼应、运行时段、三档单选模型格与写作偏好入口；
+ * - 关闭态「清理本地数据」确认框与清理完成 Toast（e2e 查询参数注入本地画像数据）；
+ * - 本地 MCP 开关与 AI 完全解耦，并随保存持久化。
  */
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 const SETTINGS_URL = "/?window=settings";
-// 导航标签简化为「AI」，分区标题仍是「AI 设置」（与设置页分组一致）。
 const AI_TAB = "AI";
 const AI_SECTION_TITLE = "AI 设置";
-const MCP_SECTION_TITLE = "本地 MCP 连接";
 const MCP_STOPPED_HINT = "本地 MCP 连接尚未启动";
 
-test.describe("settings: local MCP connection inside AI settings", () => {
-  test("S-MCP-1: standalone local-connection entry is gone, MCP section sits in AI settings", async ({
+async function openAiTab(page: Page, url = SETTINGS_URL) {
+  await page.goto(url);
+  await expect(page.getByRole("heading", { name: "设置", exact: true })).toBeVisible();
+  await page.getByRole("tab", { name: AI_TAB, exact: true }).click();
+  await expect(page.getByRole("heading", { name: AI_SECTION_TITLE, exact: true })).toBeVisible();
+}
+
+test.describe("settings: progressive AI engines", () => {
+  test("S-AI-1: defaults to both engines off with collapsed disclosure and expands cloud card with 0 → 1 beam hook", async ({
     page,
   }) => {
-    await page.goto(SETTINGS_URL);
-    await expect(page.getByRole("heading", { name: "设置", exact: true })).toBeVisible();
+    await openAiTab(page);
 
-    // 导航项：编辑/外观/插件/AI/快捷键/更新/通用，没有独立的本地连接。
+    await expect(page.getByRole("heading", { name: "AI 引擎", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "本地 MCP 连接", exact: true })).toBeVisible();
+    await expect(page.getByTestId("ai-cloud-toggle")).not.toBeChecked();
+    await expect(page.getByTestId("ai-local-toggle")).not.toBeChecked();
+
+    // 默认全部折叠：协议字段与能力分组不可见。
+    await expect(page.getByRole("combobox", { name: "协议规范" })).toBeHidden();
+    await expect(page.getByRole("heading", { name: "写作能力", exact: true })).toBeHidden();
+    await expect(page.getByTestId("local-ai-first-install-hint")).toBeVisible();
+
+    await page.getByTestId("ai-cloud-toggle").check();
+    await expect(page.getByTestId("ai-cloud-toggle")).toBeChecked();
+
+    const cloudCard = page.locator('[data-ai-engine-card="cloud"]');
+    const protocol = cloudCard.getByRole("combobox", { name: "协议规范" });
+    await expect(protocol).toBeVisible();
+    const optionValues = await protocol
+      .locator("option")
+      .evaluateAll((options) => options.map((option) => (option as HTMLOptionElement).value));
+    expect(optionValues).toEqual(["openai", "anthropic", "google"]);
+    await expect(protocol.locator("option", { hasText: "本地模型" })).toHaveCount(0);
+
+    const presetLabel = cloudCard.getByText("快速预设", { exact: true });
+    await expect(presetLabel).toBeVisible();
+    await expect(presetLabel).toHaveClass(/shrink-0/);
+    await expect(presetLabel).toHaveClass(/whitespace-nowrap/);
+
+    const endpointInput = cloudCard.getByLabel("Endpoint");
+    const modelInput = cloudCard.getByLabel("Model");
+    const apiKeyInput = cloudCard.getByLabel("API Key");
+    await expect(endpointInput).toBeVisible();
+    await expect(modelInput).toBeVisible();
+    await expect(apiKeyInput).toBeVisible();
+    const endpointBox = await endpointInput.boundingBox();
+    const modelBox = await modelInput.boundingBox();
+    const apiKeyBox = await apiKeyInput.boundingBox();
+    expect(modelBox!.y).toBeGreaterThan(endpointBox!.y + 20);
+    expect(apiKeyBox!.y).toBeGreaterThan(modelBox!.y + 20);
+
+    // 能力分组随首个引擎平滑披露，说明文案为纯云端版本。
+    await expect(page.getByRole("heading", { name: "写作能力", exact: true })).toBeVisible();
+    await expect(
+      page.getByText("允许输入停顿时自动向云端发起建议与文档上下文提炼。"),
+    ).toBeVisible();
+    await expect(page.getByTestId("ai-feature-auto-suggest")).not.toBeChecked();
+
+    // 0 → 1 触发顶层全屏光晕组件（e2e 中无跨窗 Tauri，但本地光晕必须启动）。
+    await expect(page.locator('[data-ai-beam-state="running"]').first()).toBeVisible({
+      timeout: 4000,
+    });
+
+    // 1 → 2 点亮本地卡：卡片内出现轻量呼应且进入混合模式文案。
+    await page.getByTestId("ai-local-toggle").check();
+    await expect(
+      page.locator('[data-ai-engine-card="local"] [data-ai-beam-state]'),
+    ).toHaveAttribute("data-ai-beam-state", "running", { timeout: 3000 });
+    await expect(page.getByText("混合模式：续写与语法修复走云端")).toBeVisible();
+    await expect(page.getByText("输入停顿时自动向云端发起纠错或续写建议")).toBeVisible();
+
+    // 本地卡三段内容与三档单选模型格。
+    await expect(page.locator("#local-ai-runtime-card")).toBeVisible();
+    await expect(page.locator("#local-ai-runtime-card")).toContainText("download.jiaqi.im");
+    const modelGrid = page.getByRole("radiogroup", { name: "选择模型" });
+    await expect(modelGrid.getByRole("radio")).toHaveCount(3);
+    await expect(modelGrid.locator('input[type="checkbox"]')).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "写作偏好", exact: true })).toHaveCount(0);
+    await expect(page.getByTestId("ai-style-learning-toggle")).toBeVisible();
+
+    // 全部关闭：能力分组收回，取消令牌触发光晕柔和淡出。
+    await page.getByTestId("ai-cloud-toggle").uncheck();
+    await expect(
+      page.getByText("允许输入停顿时使用本地模型自动给出建议，全程离线。"),
+    ).toBeVisible();
+    await page.getByTestId("ai-local-toggle").uncheck();
+    await expect(page.getByRole("heading", { name: "写作能力", exact: true })).toBeHidden();
+    await expect(page.getByTestId("ai-local-toggle")).not.toBeChecked();
+  });
+
+  test("S-AI-2: expanded local card keeps runtime card anchor and style entry inside the card", async ({
+    page,
+  }) => {
+    await openAiTab(page);
+    await page.getByTestId("ai-local-toggle").check();
+
+    const localCard = page.locator('[data-ai-engine-card="local"]');
+    await expect(localCard.locator("#local-ai-runtime-card")).toBeVisible();
+    await expect(localCard.getByRole("button", { name: "下载运行时" })).toBeVisible();
+    await expect(localCard.getByText("选择模型", { exact: false })).toBeVisible();
+    await expect(localCard.getByTestId("ai-style-learning-toggle")).toBeVisible();
+    await expect(localCard.getByTestId("ai-style-learning-reveal")).toHaveAttribute(
+      "data-state",
+      "closed",
+    );
+
+    await page.getByTestId("ai-style-learning-toggle").check();
+    await expect(localCard.getByTestId("ai-style-learning-reveal")).toHaveAttribute(
+      "data-state",
+      "open",
+    );
+    await expect(localCard.getByTestId("style-summary")).toBeVisible();
+    await expect(localCard.getByText("已学习 0 篇文档")).toBeVisible();
+    await localCard.getByRole("button", { name: "管理偏好" }).click();
+    await expect(localCard.getByRole("button", { name: "管理偏好" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+  });
+
+  test("S-AI-4: fully expanded AI settings stay within viewport in paper light and charcoal dark", async ({
+    page,
+  }) => {
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme });
+      await openAiTab(page);
+      await page.getByTestId("ai-cloud-toggle").check();
+      await page.getByTestId("ai-local-toggle").check();
+      await page.getByTestId("ai-style-learning-toggle").check();
+      await page.getByRole("button", { name: "管理偏好" }).click();
+
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - window.innerWidth,
+      );
+      expect(overflow, `${colorScheme} 横向溢出`).toBeLessThanOrEqual(0);
+      const scheme = await page.evaluate(() => document.documentElement.dataset.themeScheme);
+      expect(scheme).toBe(colorScheme);
+    }
+  });
+
+  test("S-AI-3: closed-state cleanup bar opens destructive confirm and shows done toast", async ({
+    page,
+  }) => {
+    await openAiTab(page, `${SETTINGS_URL}&localData=1`);
+    const cleanup = page.getByTestId("local-ai-data-cleanup");
+    await expect(cleanup).toBeVisible();
+    await expect(cleanup).toContainText("本地已保存运行时、模型或写作画像数据");
+
+    await cleanup.getByRole("button", { name: "清理本地数据" }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.getByText("清理本地 AI 数据？")).toBeVisible();
+    await dialog.getByRole("button", { name: "取消" }).click();
+    await expect(dialog.getByText("清理本地 AI 数据？")).toBeHidden();
+    await cleanup.getByRole("button", { name: "清理本地数据" }).click();
+    await dialog.getByRole("button", { name: "确认清理" }).click();
+
+    await expect(page.locator("[data-toast]").first()).toContainText("已清理本地 AI 数据");
+    await expect(page.getByTestId("local-ai-data-cleanup-reveal")).toHaveAttribute(
+      "data-state",
+      "closed",
+    );
+  });
+});
+
+test.describe("settings: local MCP connection inside AI settings", () => {
+  test("S-MCP-1: standalone local-connection entry is gone, MCP stays decoupled from AI switches", async ({
+    page,
+  }) => {
+    await openAiTab(page);
+
     const tabList = page.getByRole("tablist", { name: "设置" });
     await expect(tabList.getByRole("tab")).toHaveCount(7);
     await expect(page.getByRole("tab", { name: "本地连接", exact: true })).toHaveCount(0);
     await expect(page.getByText("本地连接", { exact: true })).toHaveCount(0);
 
-    await page.getByRole("tab", { name: AI_TAB, exact: true }).click();
-    // AI 选项与 MCP 小节在同一个标签页里同时可见可用。
-    await expect(page.getByRole("heading", { name: AI_SECTION_TITLE, exact: true })).toBeVisible();
-    await expect(page.getByRole("heading", { name: MCP_SECTION_TITLE, exact: true })).toBeVisible();
-    await expect(page.getByText("语法、标点修复", { exact: true })).toBeVisible();
-    const aiToggle = page.getByRole("checkbox", { name: "语法、标点修复" });
-    await expect(aiToggle).toBeChecked();
-
-    // 默认关闭：没有连接配置区。
     const mcpToggle = page.getByTestId("mcp-bridge-toggle");
     await expect(mcpToggle).not.toBeChecked();
     await expect(page.getByTestId("mcp-bridge-connection-status")).toHaveCount(0);
 
-    // 打开开关 → 立刻出现连接配置区（本浏览器环境为停止态提示）。
     await mcpToggle.check();
     await expect(page.getByTestId("mcp-bridge-connection-status")).toContainText(MCP_STOPPED_HINT);
     await expect(mcpToggle).toBeChecked();
 
-    // 同一页里 AI 选项仍然可操作（互不干扰）。
-    await aiToggle.uncheck();
-    await expect(aiToggle).not.toBeChecked();
+    // 打开云端 AI 不影响本地 MCP 开关。
+    await page.getByTestId("ai-cloud-toggle").check();
+    await expect(mcpToggle).toBeChecked();
+    await page.getByTestId("ai-cloud-toggle").uncheck();
     await expect(mcpToggle).toBeChecked();
   });
 
-  test("S-MCP-2: AI option and MCP switch are saved together and survive a reload", async ({
+  test("S-MCP-2: AI cloud switch and MCP switch are saved together and survive a reload", async ({
     page,
   }) => {
-    await page.goto(SETTINGS_URL);
-    await page.getByRole("tab", { name: AI_TAB, exact: true }).click();
+    await openAiTab(page);
 
-    const aiToggle = page.getByRole("checkbox", { name: "语法、标点修复" });
+    const cloudToggle = page.getByTestId("ai-cloud-toggle");
     const mcpToggle = page.getByTestId("mcp-bridge-toggle");
-    await expect(aiToggle).toBeChecked();
+    await expect(cloudToggle).not.toBeChecked();
     await expect(mcpToggle).not.toBeChecked();
 
-    await aiToggle.uncheck();
+    await cloudToggle.check();
     await mcpToggle.check();
     await page.getByRole("button", { name: "保存", exact: true }).click();
 
@@ -76,8 +226,10 @@ test.describe("settings: local MCP connection inside AI settings", () => {
     await expect(page.getByRole("heading", { name: "设置", exact: true })).toBeVisible();
     await page.getByRole("tab", { name: AI_TAB, exact: true }).click();
 
+    await expect(page.getByTestId("ai-cloud-toggle")).toBeChecked();
+    await expect(page.getByTestId("ai-local-toggle")).not.toBeChecked();
+    await expect(page.getByRole("combobox", { name: "协议规范" })).toBeVisible();
     await expect(page.getByTestId("mcp-bridge-toggle")).toBeChecked();
     await expect(page.getByTestId("mcp-bridge-connection-status")).toContainText(MCP_STOPPED_HINT);
-    await expect(page.getByRole("checkbox", { name: "语法、标点修复" })).not.toBeChecked();
   });
 });

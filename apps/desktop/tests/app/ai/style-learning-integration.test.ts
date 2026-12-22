@@ -88,6 +88,12 @@ describe("I-12: a full learning round surfaces active rules in settings", () => 
       ),
     );
 
+    await act(async () => {
+      const manage = [...container.querySelectorAll("button")].find(
+        (button) => button.textContent === "管理偏好",
+      );
+      manage?.click();
+    });
     const active = container.querySelector("[data-testid=style-active-rules]");
     expect(active?.textContent).toContain("语气正式");
     expect(active?.textContent).toContain("先给结论");

@@ -36,7 +36,7 @@ export interface LocalAiRuntimeController {
   checkUpdate(): Promise<void>;
   download(): Promise<void>;
   cancelDownload(): Promise<void>;
-  deleteRuntime(): Promise<void>;
+  deleteRuntime(options?: { readonly silent?: boolean }): Promise<void>;
 }
 
 export function createLocalAiRuntimeController(
@@ -128,11 +128,13 @@ export function createLocalAiRuntimeController(
       }
     },
 
-    async deleteRuntime() {
+    async deleteRuntime(options?: { readonly silent?: boolean }) {
       sink.setActionPending(true);
       try {
         applyStatus(await deleteLocalAiRuntime());
-        sink.showToast(sink.translate("settings.ai.localRuntime.deletedToast"));
+        if (!options?.silent) {
+          sink.showToast(sink.translate("settings.ai.localRuntime.deletedToast"));
+        }
       } catch (error) {
         applyError(error);
       } finally {

@@ -4,9 +4,9 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { changeLanguage } from "@md-editor/i18n";
 import {
-  LocalAiRuntimeCard,
-  type LocalAiRuntimeCardProps,
-} from "../../src/components/settings/LocalAiRuntimeCard";
+  LocalRuntimeCompactBar,
+  type LocalRuntimeCompactBarProps,
+} from "../../src/components/settings/LocalRuntimeCompactBar";
 import { toLocalAiRuntimeStatus } from "../../src/app/ai/local-ai-runtime-state";
 
 let root: Root | undefined;
@@ -29,8 +29,8 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-async function render(props: Partial<LocalAiRuntimeCardProps>) {
-  const full: LocalAiRuntimeCardProps = {
+async function render(props: Partial<LocalRuntimeCompactBarProps>) {
+  const full: LocalRuntimeCompactBarProps = {
     status: toLocalAiRuntimeStatus({}),
     onCheckUpdate: vi.fn(),
     onDownload: vi.fn(),
@@ -38,19 +38,19 @@ async function render(props: Partial<LocalAiRuntimeCardProps>) {
     onDelete: vi.fn(),
     ...props,
   };
-  await act(async () => root?.render(createElement(LocalAiRuntimeCard, full)));
+  await act(async () => root?.render(createElement(LocalRuntimeCompactBar, full)));
   return full;
 }
 
-function findButton(text: string): HTMLButtonElement {
-  const buttons = [...document.body.querySelectorAll<HTMLButtonElement>("button")];
+function findButton(text: string, scope: ParentNode = document.body): HTMLButtonElement {
+  const buttons = [...scope.querySelectorAll<HTMLButtonElement>("button")];
   const found = buttons.find((button) => button.textContent?.includes(text));
   if (!found) throw new Error(`button not found: ${text}`);
   return found;
 }
 
-describe("LocalAiRuntimeCard", () => {
-  it("shows manifest size/source and only downloads after explicit confirmation", async () => {
+describe("LocalRuntimeCompactBar", () => {
+  it("renders a compact not-installed state with source and direct download action", async () => {
     const props = await render({
       status: toLocalAiRuntimeStatus({
         platform: "macos-aarch64",
@@ -60,22 +60,18 @@ describe("LocalAiRuntimeCard", () => {
       }),
       hasDownloadedModel: true,
     });
+    const bar = container?.querySelector("#local-ai-runtime-card");
+    expect(bar).toBeTruthy();
+    expect(container?.querySelector("[data-local-ai-runtime-card]")).toBeTruthy();
     const text = container?.textContent ?? "";
-    expect(text).toContain("本地推理运行时");
     expect(text).toContain("未安装");
     expect(text).toContain("download.jiaqi.im");
-    expect(text).toContain("5.0 MB");
-    expect(text).toContain("运行时已拆分为独立组件，安装后可继续使用已有模型，无需重新下载模型。");
-    // 渲染与点击下载按钮都不会自动开始下载。
-    expect(props.onDownload).not.toHaveBeenCalled();
-    await act(async () => findButton("下载运行时").click());
-    expect(props.onDownload).not.toHaveBeenCalled();
-    expect(document.body.textContent).toContain("下载本地推理运行时？");
-    await act(async () => findButton("确认下载").click());
+    expect(text).toContain("运行时已拆分为独立组件");
+    await act(async () => findButton("下载运行时", container!).click());
     expect(props.onDownload).toHaveBeenCalledTimes(1);
   });
 
-  it("shows download progress and cancel action while downloading", async () => {
+  it("shows a 4px progress bar, tabular volume and cancel action while downloading", async () => {
     const props = await render({
       status: toLocalAiRuntimeStatus({
         platform: "linux-x86_64",
@@ -85,24 +81,32 @@ describe("LocalAiRuntimeCard", () => {
         downloadedBytes: 256,
       }),
     });
-    const text = container?.textContent ?? "";
-    expect(text).toContain("下载中");
-    expect(text).toContain("25%");
-    expect(text).toContain("256 B");
-    expect(text).toContain("1.0 KB");
     const progressbar = container?.querySelector<HTMLElement>('[role="progressbar"]');
     expect(progressbar).not.toBeNull();
+    expect(progressbar?.className).toContain("h-1");
     expect(progressbar?.getAttribute("aria-valuenow")).toBe("25");
-    expect(progressbar?.getAttribute("aria-valuemin")).toBe("0");
-    expect(progressbar?.getAttribute("aria-valuemax")).toBe("100");
-    const status = container?.querySelector<HTMLElement>('[role="status"]');
-    expect(status?.getAttribute("aria-live")).toBe("polite");
-    expect(status?.textContent).toContain("下载中");
-    await act(async () => findButton("取消下载").click());
+    const text = container?.textContent ?? "";
+    expect(text).toContain("25%");
+    expect(text).toContain("256 B / 1.0 KB");
+    expect(text).toContain("download.jiaqi.im");
+    expect(container?.querySelector(".tabular-nums")).not.toBeNull();
+    await act(async () => findButton("取消下载", container!).click());
     expect(props.onCancelDownload).toHaveBeenCalledTimes(1);
   });
 
-  it("shows installed version/size and deletes on request", async () => {
+  it("uses the auto-download status copy when started by the local switch intent", async () => {
+    await render({
+      status: toLocalAiRuntimeStatus({
+        status: "downloading",
+        archiveSizeBytes: 1024,
+        downloadedBytes: 512,
+      }),
+      isAutoDownloading: true,
+    });
+    expect(container?.textContent).toContain("正在自动下载本地推理运行时");
+  });
+
+  it("collapses the ready runtime into one quiet row and reveals details behind Manage", async () => {
     const props = await render({
       status: toLocalAiRuntimeStatus({
         platform: "macos-aarch64",
@@ -113,25 +117,37 @@ describe("LocalAiRuntimeCard", () => {
         installedSizeBytes: 8000,
       }),
     });
-    const text = container?.textContent ?? "";
-    expect(text).toContain("已安装");
-    expect(text).toContain("llama-b9789-r1");
-    expect(text).toContain("7.8 KB");
-    const status = container?.querySelector<HTMLElement>('[role="status"]');
-    expect(status?.textContent).toContain("已安装");
-    await act(async () => findButton("删除运行时").click());
+    const row = container?.querySelector("#local-ai-runtime-card > div.flex.h-9");
+    expect(row).not.toBeNull();
+    expect(container?.textContent).toContain("本地运行时 llama-b9789-r1 · 已就绪");
+    const manage = findButton("管理", container!);
+    expect(manage.getAttribute("aria-expanded")).toBe("false");
+    expect(
+      container?.querySelector("#local-ai-runtime-card [data-state]")?.getAttribute("data-state"),
+    ).toBe("closed");
+    await act(async () => manage.click());
+    expect(manage.getAttribute("aria-expanded")).toBe("true");
+    expect(
+      container?.querySelector("#local-ai-runtime-card [data-state]")?.getAttribute("data-state"),
+    ).toBe("open");
+    expect(container?.textContent).toContain("检查更新");
+    expect(container?.textContent).toContain("llama-b9789-r1");
+    expect(container?.textContent).toContain("7.8 KB");
+    await act(async () => findButton("检查更新", container!).click());
+    expect(props.onCheckUpdate).toHaveBeenCalledTimes(1);
+
+    await act(async () => findButton("删除运行时", container!).click());
     expect(props.onDelete).not.toHaveBeenCalled();
     expect(document.body.textContent).toContain("删除本地推理运行时？");
-    expect(document.body.textContent).toContain("llama-b9789-r1");
     expect(document.body.textContent).toContain("7.8 KB");
     await act(async () => findButton("取消").click());
     expect(props.onDelete).not.toHaveBeenCalled();
-    await act(async () => findButton("删除运行时").click());
+    await act(async () => findButton("删除运行时", container!).click());
     await act(async () => findButton("确认删除").click());
     expect(props.onDelete).toHaveBeenCalledTimes(1);
   });
 
-  it("requires confirmation for runtime updates and shows the upgrade path", async () => {
+  it("offers update directly on the ready row when an update is available", async () => {
     const props = await render({
       status: toLocalAiRuntimeStatus({
         platform: "macos-aarch64",
@@ -142,17 +158,12 @@ describe("LocalAiRuntimeCard", () => {
         archiveSizeBytes: 4096,
       }),
     });
-    expect(container?.textContent).toContain("需更新");
-    expect(container?.textContent).toContain("llama-b9789-r1");
-    expect(container?.textContent).toContain("llama-b9789-r2");
-    await act(async () => findButton("更新运行时").click());
-    expect(props.onDownload).not.toHaveBeenCalled();
-    expect(document.body.textContent).toContain("更新本地推理运行时？");
-    await act(async () => findButton("确认更新").click());
+    expect(container?.textContent).toContain("更新运行时");
+    await act(async () => findButton("更新运行时", container!).click());
     expect(props.onDownload).toHaveBeenCalledTimes(1);
   });
 
-  it("renders structured error codes with retry and incompatible states", async () => {
+  it("renders error and incompatible states with retry/delete actions", async () => {
     const props = await render({
       status: toLocalAiRuntimeStatus({
         platform: "macos-aarch64",
@@ -163,8 +174,8 @@ describe("LocalAiRuntimeCard", () => {
       }),
     });
     expect(container?.textContent).toContain("本地推理运行时文件损坏");
-    await act(async () => findButton("重试").click());
-    expect(props.onCheckUpdate).toHaveBeenCalledTimes(1);
+    await act(async () => findButton("重试", container!).click());
+    expect(props.onDownload).toHaveBeenCalledTimes(1);
 
     const incompatible = await render({
       status: toLocalAiRuntimeStatus({
@@ -175,7 +186,7 @@ describe("LocalAiRuntimeCard", () => {
       }),
     });
     expect(container?.textContent).toContain("不兼容");
-    await act(async () => findButton("删除运行时").click());
+    await act(async () => findButton("删除运行时", container!).click());
     expect(incompatible.onDelete).not.toHaveBeenCalled();
     await act(async () => findButton("确认删除").click());
     expect(incompatible.onDelete).toHaveBeenCalledTimes(1);

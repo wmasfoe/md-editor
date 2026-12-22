@@ -11,6 +11,7 @@ import {
 } from "@heroicons/react/24/outline";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { ConfirmActionDialog } from "@md-editor/app-ui";
 import {
   SettingsShell,
   type SettingsTabItem,
@@ -22,6 +23,7 @@ import {
 } from "@md-editor/app-ui/settings";
 import {
   keyboardShortcutLabel,
+  resolveThemeColorScheme,
   shortcutKeyFromKeyboardEvent,
   type BuiltInThemeId,
 } from "../app/settings/app-settings";
@@ -31,8 +33,8 @@ import { useSettingsController } from "../app/controller/useSettingsController";
 import { useToast } from "../app/controller/useToast";
 import { EditorToast } from "../app/AppWindowChrome";
 import { ExternalPluginSettings } from "./settings/ExternalPluginSettings";
-import { STANDARD_LOCAL_MODEL_ID } from "@md-editor/ai";
-import { isLocalAiRuntimeReady } from "../app/ai/local-ai-runtime-ready";
+import { useAiSettingsBeam } from "../app/ai/use-ai-settings-beam";
+import type { AiEngineToggleSource } from "../app/ai/ai-settings-beam-types";
 import { UpdateSettingsPanel } from "./settings/UpdateSettingsPanel";
 import { isVersionSkipped } from "../app/updates/presentation";
 import { openExternalTarget } from "../desktop/link-service";
@@ -60,9 +62,10 @@ const DictationSettingsSection = lazy(() =>
     default: m.DictationSettingsSection,
   })),
 );
-const StyleLearningSettings = lazy(() =>
-  import("./settings/style-learning/StyleLearningSettings").then((m) => ({
-    default: m.StyleLearningSettings,
+// 液态玻璃光晕组件按需加载，避免把 WebGL 着色器带进设置页首批 chunk。
+const AiActivationBeamOverlay = lazy(() =>
+  import("@md-editor/app-ui/ai-beam").then((m) => ({
+    default: m.AiActivationBeamOverlay,
   })),
 );
 
@@ -89,7 +92,46 @@ export function SettingsPage({
     useAppSettings();
   const { toast, showToast } = useToast();
   const ctrl = useSettingsController({ showToast, surface });
+  const aiBeam = useAiSettingsBeam({ surface });
+  const beamTheme = resolveThemeColorScheme(ctrl.themeDraft.mode) === "dark" ? "dark" : "light";
   const { closeSettings, hideSettingsWindowAfterRollback } = ctrl;
+
+  const cloudEnabled = ctrl.aiSettingsDraft.cloudEnabled;
+  const localEnabled = ctrl.aiSettingsDraft.localModel.enabled;
+  const { notifyEngineToggle } = aiBeam;
+  const { setCloudAiEnabled, setLocalAiEnabled } = ctrl;
+
+  const handleToggleCloudAi = useCallback(
+    (enabled: boolean, source: AiEngineToggleSource) => {
+      const previousActiveCount = Number(cloudEnabled) + Number(localEnabled);
+      const nextActiveCount = Number(enabled) + Number(localEnabled);
+      notifyEngineToggle({
+        engine: "cloud",
+        enabled,
+        previousActiveCount,
+        nextActiveCount,
+        source,
+      });
+      setCloudAiEnabled(enabled);
+    },
+    [cloudEnabled, localEnabled, notifyEngineToggle, setCloudAiEnabled],
+  );
+
+  const handleToggleLocalAi = useCallback(
+    (enabled: boolean, source: AiEngineToggleSource) => {
+      const previousActiveCount = Number(cloudEnabled) + Number(localEnabled);
+      const nextActiveCount = Number(cloudEnabled) + Number(enabled);
+      notifyEngineToggle({
+        engine: "local",
+        enabled,
+        previousActiveCount,
+        nextActiveCount,
+        source,
+      });
+      setLocalAiEnabled(enabled);
+    },
+    [cloudEnabled, localEnabled, notifyEngineToggle, setLocalAiEnabled],
+  );
   const hideSettingsRef = useRef(hideSettingsWindowAfterRollback);
   hideSettingsRef.current = hideSettingsWindowAfterRollback;
   const [selectedTabIndex, setSelectedTabIndex] = useState(0);
@@ -296,30 +338,25 @@ export function SettingsPage({
                 localAiRuntimeStatus={ctrl.localAiRuntimeStatus}
                 isLocalRuntimeActionPending={ctrl.isLocalRuntimeActionPending}
                 isCheckingRuntimeUpdate={ctrl.isCheckingRuntimeUpdate}
+                isRuntimeAutoDownloading={ctrl.isRuntimeAutoDownloading}
                 onCheckLocalRuntimeUpdate={() => void ctrl.checkLocalRuntimeUpdate()}
                 onDownloadLocalRuntime={() => void ctrl.downloadLocalRuntime()}
                 onCancelLocalRuntimeDownload={() => void ctrl.cancelLocalRuntimeDownload()}
                 onDeleteLocalRuntime={() => void ctrl.deleteLocalRuntime()}
+                onToggleCloudAi={handleToggleCloudAi}
+                onToggleLocalAi={handleToggleLocalAi}
+                cloudBeamTrigger={aiBeam.cloudTrigger}
+                localBeamTrigger={aiBeam.localTrigger}
+                beamCancelToken={aiBeam.cancelToken}
+                beamTheme={beamTheme}
+                localDataSummary={ctrl.localDataSummary}
+                isClearingLocalData={ctrl.isClearingLocalData}
+                onClearLocalData={ctrl.clearLocalData}
               />
             </Suspense>
             {/* 本地 MCP 连接：与 AI 提供商/密钥/内置模型开关无关，任何 AI 配置下都可用 */}
             <Suspense fallback={null}>
               <McpBridgeSettings settings={ctrl.mcpBridgeDraft} onChange={ctrl.setMcpBridgeDraft} />
-            </Suspense>
-            <Suspense fallback={null}>
-              <StyleLearningSettings
-                aiSettingsDraft={ctrl.aiSettingsDraft}
-                onChangeAiSettings={ctrl.setAiSettingsDraft}
-                standardModelReady={
-                  ctrl.allModelStatuses[STANDARD_LOCAL_MODEL_ID]?.status === "available"
-                }
-                runtimeReady={
-                  ctrl.localAiRuntimeStatus
-                    ? isLocalAiRuntimeReady(ctrl.localAiRuntimeStatus)
-                    : undefined
-                }
-                onDownloadStandardModel={ctrl.downloadLocalModel}
-              />
             </Suspense>
           </>
         ),
@@ -388,9 +425,13 @@ export function SettingsPage({
       },
     ],
     [
+      aiBeam,
+      beamTheme,
       ctrl,
       dictationSupported,
       formattedShortcuts,
+      handleToggleCloudAi,
+      handleToggleLocalAi,
       lastCheckedAt,
       onApplyUpdate,
       showToast,
@@ -432,20 +473,44 @@ export function SettingsPage({
       {/* toast 只在独立设置窗口中显示，主窗口内嵌模式共用主窗口 toast */}
       {surface === "settings-window" ? <EditorToast toast={toast} /> : null}
 
-      <SettingsShell
-        variant="page"
-        title={t("settings.title")}
-        showTitleHeader={showTitleHeader}
-        tabs={tabs}
-        selectedTabIndex={selectedTabIndex}
-        onSelectTab={setSelectedTabIndex}
-        onClose={ctrl.closeSettings}
-        onSave={() => void ctrl.saveSettings()}
-        isSaving={ctrl.isSavingSettings}
-        errorMessage={ctrl.settingsErrorMessage}
-        cancelText={t("common.cancel")}
-        saveText={t("common.save")}
-        loadingText={t("common.loading")}
+      {/* 光晕折射目标只覆盖设置内容层，避开顶部 Toast 与确认对话框 */}
+      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+        <div
+          ref={aiBeam.refractionTargetRef}
+          className="flex h-full min-h-0 min-w-0 flex-1 flex-col"
+        >
+          <SettingsShell
+            variant="page"
+            title={t("settings.title")}
+            showTitleHeader={showTitleHeader}
+            tabs={tabs}
+            selectedTabIndex={selectedTabIndex}
+            onSelectTab={setSelectedTabIndex}
+            onClose={ctrl.closeSettings}
+            onSave={() => void ctrl.saveSettings()}
+            isSaving={ctrl.isSavingSettings}
+            errorMessage={ctrl.settingsErrorMessage}
+            cancelText={t("common.cancel")}
+            saveText={t("common.save")}
+            loadingText={t("common.loading")}
+          />
+        </div>
+        {aiBeam.fullTrigger ? (
+          <Suspense fallback={null}>
+            <AiActivationBeamOverlay
+              trigger={aiBeam.fullTrigger}
+              cancelToken={aiBeam.cancelToken}
+              theme={beamTheme}
+              refractionTargetRef={aiBeam.refractionTargetRef}
+              onComplete={aiBeam.handleFullComplete}
+            />
+          </Suspense>
+        ) : null}
+      </div>
+
+      <ConfirmActionDialog
+        confirmation={ctrl.pendingConfirmation}
+        onResolve={ctrl.resolvePendingConfirmation}
       />
     </div>
   );

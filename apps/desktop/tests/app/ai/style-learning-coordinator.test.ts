@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   AiRequestScheduler,
+  createLocalAffinityKey,
   DEFAULT_AI_SETTINGS,
   LITE_LOCAL_MODEL_ID,
   STANDARD_LOCAL_MODEL_ID,
@@ -59,7 +60,14 @@ function createEnvironment(overrides: Partial<StyleLearningEnvironment> = {}) {
 
 const enabledSettings: AiSettings = {
   ...DEFAULT_AI_SETTINGS,
+  cloudEnabled: true,
   provider: "openai",
+  localModel: {
+    ...DEFAULT_AI_SETTINGS.localModel,
+    enabled: true,
+    modelId: STANDARD_LOCAL_MODEL_ID,
+    status: "available",
+  },
   styleLearning: { ...DEFAULT_AI_SETTINGS.styleLearning, enabled: true },
 };
 
@@ -81,6 +89,23 @@ describe("style learning coordinator", () => {
 
     coordinator.noteWorkspaceChanged();
     await advance(STYLE_LEARNING_IDLE_MS * 10);
+    expect(runner.run).not.toHaveBeenCalled();
+  });
+
+  it("requires the local AI switch in addition to style learning", async () => {
+    const { env, advance } = createEnvironment();
+    const runner: StyleLearningRunner = { run: vi.fn(async () => outcome()) };
+    const coordinator = new StyleLearningCoordinator(env, runner);
+    coordinator.update({
+      settings: {
+        ...enabledSettings,
+        localModel: { ...enabledSettings.localModel, enabled: false },
+      },
+      standardModelReady: true,
+      rootPath: "/notes",
+    });
+    expect(coordinator.canLearn()).toBe(false);
+    await advance(STYLE_LEARNING_IDLE_MS * 2);
     expect(runner.run).not.toHaveBeenCalled();
   });
 
@@ -195,7 +220,8 @@ describe("style learning coordinator", () => {
   it("I-11: waits for a hot Lite runtime to go cold; Standard or cloud may learn right away", async () => {
     const lite: AiSettings = {
       ...enabledSettings,
-      provider: "local",
+      cloudEnabled: false,
+      provider: "openai",
       localModel: { ...enabledSettings.localModel, modelId: LITE_LOCAL_MODEL_ID },
     };
     const { env, advance } = createEnvironment();
@@ -218,6 +244,16 @@ describe("style learning coordinator", () => {
     coordinator.noteLocalAiUse();
     expect(coordinator.runtimeAllowsLearning()).toBe(true);
     coordinator.update({ settings: enabledSettings, standardModelReady: true, rootPath: "/notes" });
+    expect(coordinator.runtimeAllowsLearning()).toBe(true);
+
+    // 双开混合模式前台走云端：即使本地模型是 Lite，也允许本地学习立即并行。
+    const hybridLite: AiSettings = {
+      ...enabledSettings,
+      cloudEnabled: true,
+      localModel: { ...enabledSettings.localModel, modelId: LITE_LOCAL_MODEL_ID },
+    };
+    coordinator.update({ settings: hybridLite, standardModelReady: true, rootPath: "/notes" });
+    coordinator.noteLocalAiUse();
     expect(coordinator.runtimeAllowsLearning()).toBe(true);
   });
 
@@ -300,6 +336,7 @@ describe("style learning coordinator", () => {
     const continuation = scheduler.schedule({
       scope: { documentId: "draft.md", task: "completion" },
       priority: "urgent",
+      affinityKey: createLocalAffinityKey(STANDARD_LOCAL_MODEL_ID, "none"),
       run: async () => "续写结果",
     });
 

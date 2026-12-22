@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { AiSettings } from "@md-editor/ai";
+import {
+  updateAiFeature,
+  updateCloudAiEnabled,
+  updateLocalAiEnabled,
+  type AiSettings,
+} from "@md-editor/ai";
 import {
   cancelLocalAiModelDownload,
   checkLocalAiModelsRemoteUpdate,
@@ -12,8 +17,18 @@ import {
   type LocalAiModelCommandStatus,
   type SystemSpecs,
 } from "../ai/local-ai-model";
-import type { LocalAiRuntimeController } from "../ai/local-ai-runtime-controller";
-import type { LocalAiRuntimeStatus } from "../ai/local-ai-runtime-state";
+import { resolveBackgroundDestinationChange } from "../settings/ai-destination-change";
+import { useSettingsLocalData } from "./useSettingsLocalData";
+import { useSettingsLocalRuntime } from "./useSettingsLocalRuntime";
+import { useSettingsConfirmation } from "./useSettingsConfirmation";
+import {
+  createShortcutDrafts,
+  isLocalModelDownloadCancel,
+  validateShortcutDrafts,
+} from "./settings-controller-helpers";
+import { closeSettingsSurfaceAfterSave, type SettingsSurface } from "./settings-save-surface";
+
+export { closeSettingsSurfaceAfterSave };
 
 import {
   hideCurrentSettingsWindow,
@@ -23,14 +38,13 @@ import {
 } from "../../desktop/settings-window";
 import { sendUpdateCommand } from "../updates/update-bridge";
 import {
-  keyboardShortcutLabel,
   createAppThemePreviewSession,
   createAppEditorPreviewSession,
+  keyboardShortcutLabel,
   loadAppSettings,
   listenToAppSettingsChanged,
   normalizeAiSettings,
   normalizeEditorDisplaySettings,
-  normalizeShortcutKey,
   publishAppLanguagePreview,
   saveAppSettings,
   validateAssetsDirectory,
@@ -41,7 +55,6 @@ import {
   type AppUpdateSettings,
   type McpBridgeSettings,
   type PluginSettings,
-  type ShortcutSetting,
 } from "../settings/app-settings";
 import {
   applyCustomThemeCss,
@@ -53,32 +66,9 @@ import { formatActionError } from "@md-editor/app-ui";
 import { changeLanguage, useTranslation } from "@md-editor/i18n";
 import { useAppSettings } from "../settings-context";
 
-const LOCAL_MODEL_CANCEL_MESSAGE = "本地模型下载已取消。";
-
-type SettingsSurface = "main" | "settings-window";
-
 interface UseSettingsControllerOptions {
   readonly showToast: (message: string | null) => void;
   readonly surface?: SettingsSurface;
-}
-
-export async function closeSettingsSurfaceAfterSave({
-  surface,
-  closeEmbeddedSettings,
-  closeSettingsWindow,
-  showSavedToast,
-}: {
-  readonly surface: SettingsSurface;
-  readonly closeEmbeddedSettings: () => void;
-  readonly closeSettingsWindow: () => Promise<boolean>;
-  readonly showSavedToast: () => void;
-}): Promise<void> {
-  if (surface === "main") {
-    closeEmbeddedSettings();
-    return;
-  }
-  const didClose = await closeSettingsWindow();
-  if (!didClose) showSavedToast();
 }
 
 export function useSettingsController({
@@ -98,6 +88,11 @@ export function useSettingsController({
   showToastRef.current = showToast;
   const translateRef = useRef<(key: string) => string>(() => "");
   translateRef.current = (key) => (t as unknown as (key: string) => string)(key);
+  const translateWithOptionsRef = useRef<
+    (key: string, options?: Record<string, unknown>) => string
+  >(() => "");
+  translateWithOptionsRef.current = (key, options) =>
+    (t as unknown as (key: string, options?: Record<string, unknown>) => string)(key, options);
 
   // 草稿状态：用已加载设置初始化，对齐 loadedSettings 变化
   const [shortcutDrafts, setShortcutDrafts] = useState<Readonly<Record<string, string>>>(() =>
@@ -108,7 +103,19 @@ export function useSettingsController({
     loadedSettings.editor,
   );
   const [themeDraft, setThemeDraft] = useState<AppThemeSettings>(loadedSettings.theme);
-  const [aiSettingsDraft, setAiSettingsDraft] = useState<AiSettings>(() => loadedSettings.ai);
+  const [aiSettingsDraft, setAiSettingsDraftState] = useState<AiSettings>(() => loadedSettings.ai);
+  const aiSettingsDraftRef = useRef(aiSettingsDraft);
+  const setAiSettingsDraft = useCallback(
+    (value: AiSettings | ((current: AiSettings) => AiSettings)) => {
+      const next =
+        typeof value === "function"
+          ? (value as (current: AiSettings) => AiSettings)(aiSettingsDraftRef.current)
+          : value;
+      aiSettingsDraftRef.current = next;
+      setAiSettingsDraftState(next);
+    },
+    [],
+  );
   const [updateSettingsDraft, setUpdateSettingsDraft] = useState<AppUpdateSettings>(
     loadedSettings.update,
   );
@@ -129,15 +136,8 @@ export function useSettingsController({
     Record<string, LocalAiModelCommandStatus>
   >({});
   const [isCheckingModelUpdates, setIsCheckingModelUpdates] = useState(false);
-  const [localAiRuntimeStatus, setLocalAiRuntimeStatus] = useState<LocalAiRuntimeStatus | null>(
-    null,
-  );
-  const [isLocalRuntimeActionPending, setIsLocalRuntimeActionPending] = useState(false);
-  const [isCheckingRuntimeUpdate, setIsCheckingRuntimeUpdate] = useState(false);
-  const localRuntimeControllerRef = useRef<LocalAiRuntimeController | null>(null);
-  const localRuntimeStopRef = useRef<(() => void) | null>(null);
-  const localRuntimeCreationRef = useRef<Promise<LocalAiRuntimeController | null> | null>(null);
-  const localRuntimeMountedRef = useRef(false);
+  const { pendingConfirmation, requestConfirmation, resolvePendingConfirmation } =
+    useSettingsConfirmation();
   const hasInitialized = useRef(false);
   // 热复用：原生侧只负责「通知 + 兜底」，窗口何时可见由前端的 reveal 决定；
   // 每次 settings-window-shown 事件推进一个请求号，layout effect 据此重新承担一次 reveal。
@@ -150,6 +150,28 @@ export function useSettingsController({
   latestPersistedSettingsRef.current = loadedSettings;
   const [themePreviewSession] = useState(() => createAppThemePreviewSession());
   const [editorPreviewSession] = useState(() => createAppEditorPreviewSession());
+
+  const localRuntime = useSettingsLocalRuntime({
+    showToast: (message) => showToastRef.current(message),
+    translate: (key) => translateRef.current(key),
+    isLocalAiEnabled: () => aiSettingsDraftRef.current.localModel.enabled,
+  });
+  const {
+    status: localAiRuntimeStatus,
+    isActionPending: isLocalRuntimeActionPending,
+    isCheckingUpdate: isCheckingRuntimeUpdate,
+    draftRuntimeJobId,
+    isRuntimeAutoDownloading,
+    checkUpdate: checkLocalRuntimeUpdate,
+    download: downloadLocalRuntime,
+    cancelDownload: cancelLocalRuntimeDownload,
+    deleteRuntime: deleteLocalRuntime,
+    deleteRuntimeSilent: deleteLocalRuntimeSilent,
+    resetDraftSession: resetRuntimeDraftSession,
+    noteLocalAiEnabledChanged,
+    cancelDraftOwnedRuntimeDownload,
+    releaseDraftOwnership,
+  } = localRuntime;
 
   useEffect(() => {
     let cancelled = false;
@@ -170,62 +192,25 @@ export function useSettingsController({
     };
   }, []);
 
-  const ensureLocalRuntimeController = useCallback((): Promise<LocalAiRuntimeController | null> => {
-    if (localRuntimeControllerRef.current) {
-      return Promise.resolve(localRuntimeControllerRef.current);
-    }
-    if (!localRuntimeCreationRef.current) {
-      localRuntimeCreationRef.current = import("../ai/local-ai-runtime-controller")
-        .then(({ createLocalAiRuntimeController }) => {
-          if (!localRuntimeMountedRef.current) return null;
-          const controller = createLocalAiRuntimeController({
-            setStatus: setLocalAiRuntimeStatus,
-            setActionPending: setIsLocalRuntimeActionPending,
-            setCheckingUpdate: setIsCheckingRuntimeUpdate,
-            showToast: (message) => showToastRef.current(message),
-            translate: (key) => translateRef.current(key),
-          });
-          localRuntimeControllerRef.current = controller;
-          localRuntimeStopRef.current = controller.start();
-          return controller;
-        })
-        .finally(() => {
-          localRuntimeCreationRef.current = null;
-        });
-    }
-    return localRuntimeCreationRef.current;
-  }, []);
-
-  // 本地推理运行时控制器按需加载：仅设置页挂载时才加载运行时桥接、事件监听与错误映射。
-  useEffect(() => {
-    localRuntimeMountedRef.current = true;
-    void ensureLocalRuntimeController().catch((error: unknown) => {
-      console.warn("本地推理运行时控制器加载失败", error);
-    });
-    return () => {
-      localRuntimeMountedRef.current = false;
-      localRuntimeStopRef.current?.();
-      localRuntimeStopRef.current = null;
-      localRuntimeControllerRef.current = null;
-      localRuntimeCreationRef.current = null;
-    };
-  }, [ensureLocalRuntimeController]);
-
-  const syncDrafts = useCallback((next: AppSettings) => {
-    suppressedThemeDraftRef.current = next.theme;
-    suppressedEditorDraftRef.current = next.editor;
-    setShortcutDrafts(createShortcutDrafts(next.shortcuts));
-    setAssetsDirectoryDraft(next.assetsDirectory);
-    setEditorSettingsDraft(next.editor);
-    setThemeDraft(next.theme);
-    setAiSettingsDraft(next.ai);
-    setUpdateSettingsDraft(next.update);
-    setPluginsDraft(next.plugins);
-    setMcpBridgeDraft(next.mcpBridge);
-    setDictationDraft(next.dictation);
-    setLanguageDraft(next.language);
-    setErrorReportingDraft(next.errorReporting);
-  }, []);
+  const syncDrafts = useCallback(
+    (next: AppSettings) => {
+      suppressedThemeDraftRef.current = next.theme;
+      suppressedEditorDraftRef.current = next.editor;
+      resetRuntimeDraftSession();
+      setShortcutDrafts(createShortcutDrafts(next.shortcuts));
+      setAssetsDirectoryDraft(next.assetsDirectory);
+      setEditorSettingsDraft(next.editor);
+      setThemeDraft(next.theme);
+      setAiSettingsDraft(next.ai);
+      setUpdateSettingsDraft(next.update);
+      setPluginsDraft(next.plugins);
+      setMcpBridgeDraft(next.mcpBridge);
+      setDictationDraft(next.dictation);
+      setLanguageDraft(next.language);
+      setErrorReportingDraft(next.errorReporting);
+    },
+    [resetRuntimeDraftSession, setAiSettingsDraft],
+  );
 
   const togglePluginDraft = useCallback((pluginId: string, enabled: boolean) => {
     setPluginsDraft((current) => ({
@@ -280,22 +265,36 @@ export function useSettingsController({
     };
   }, [surface, syncDrafts]);
 
-  const applyLocalModelStatus = useCallback((status: LocalAiModelCommandStatus) => {
-    // 模型状态从命令结果和进度事件两路进入，同步到全量字典与当前选中草稿
-    setAllModelStatuses((prev) => ({
-      ...prev,
-      [status.modelId]: status,
-    }));
-    setAiSettingsDraft((current) => {
-      if (current.localModel.modelId === status.modelId) {
-        return {
-          ...current,
-          localModel: mergeLocalAiModelStatus(current.localModel, status),
-        };
-      }
-      return current;
-    });
-  }, []);
+  const applyLocalModelStatus = useCallback(
+    (status: LocalAiModelCommandStatus) => {
+      // 模型状态从命令结果和进度事件两路进入，同步到全量字典与当前选中草稿
+      setAllModelStatuses((prev) => ({
+        ...prev,
+        [status.modelId]: status,
+      }));
+      setAiSettingsDraft((current) => {
+        if (current.localModel.modelId === status.modelId) {
+          return {
+            ...current,
+            localModel: mergeLocalAiModelStatus(current.localModel, status),
+          };
+        }
+        return current;
+      });
+    },
+    [setAiSettingsDraft],
+  );
+
+  const localData = useSettingsLocalData({
+    runtimeStatus: localAiRuntimeStatus,
+    allModelStatuses,
+    draftLocalModel: aiSettingsDraft.localModel,
+    deleteRuntimeSilent: deleteLocalRuntimeSilent,
+    applyLocalModelStatus,
+    showToast: (message) => showToastRef.current(message),
+    onError: (message) => setSettingsErrorMessage(message),
+    translate: (key) => translateRef.current(key),
+  });
 
   // 设置窗口主题草稿实时广播给主窗口预览
   useEffect(() => {
@@ -356,48 +355,32 @@ export function useSettingsController({
     return listenToLocalAiModelProgress((status) => {
       applyLocalModelStatus(status);
       if (status.status === "failed") {
-        setSettingsErrorMessage(
-          status.error === LOCAL_MODEL_CANCEL_MESSAGE
-            ? null
-            : (status.error ?? "本地模型状态更新失败。"),
-        );
+        const isCancel = status.error !== null && isLocalModelDownloadCancel(status.error);
+        setSettingsErrorMessage(isCancel ? null : (status.error ?? "本地模型状态更新失败。"));
       } else {
         setSettingsErrorMessage(null);
       }
     });
   }, [applyLocalModelStatus]);
 
-  const runLocalRuntimeAction = useCallback(
-    async (action: (controller: LocalAiRuntimeController) => Promise<void>, label: string) => {
-      try {
-        const controller = await ensureLocalRuntimeController();
-        if (controller) await action(controller);
-      } catch (error: unknown) {
-        console.warn(`${label}失败`, error);
-      }
+  const setCloudAiEnabled = useCallback(
+    (enabled: boolean) => {
+      const current = aiSettingsDraftRef.current;
+      if (current.cloudEnabled === enabled) return;
+      setAiSettingsDraft(updateCloudAiEnabled(current, enabled));
     },
-    [ensureLocalRuntimeController],
+    [setAiSettingsDraft],
   );
 
-  const checkLocalRuntimeUpdate = useCallback(
-    () => runLocalRuntimeAction((controller) => controller.checkUpdate(), "检查本地推理运行时更新"),
-    [runLocalRuntimeAction],
-  );
-
-  const downloadLocalRuntime = useCallback(
-    () => runLocalRuntimeAction((controller) => controller.download(), "下载本地推理运行时"),
-    [runLocalRuntimeAction],
-  );
-
-  const cancelLocalRuntimeDownload = useCallback(
-    () =>
-      runLocalRuntimeAction((controller) => controller.cancelDownload(), "取消本地推理运行时下载"),
-    [runLocalRuntimeAction],
-  );
-
-  const deleteLocalRuntime = useCallback(
-    () => runLocalRuntimeAction((controller) => controller.deleteRuntime(), "删除本地推理运行时"),
-    [runLocalRuntimeAction],
+  const setLocalAiEnabled = useCallback(
+    (enabled: boolean) => {
+      const current = aiSettingsDraftRef.current;
+      const previousEnabled = current.localModel.enabled;
+      if (previousEnabled === enabled) return;
+      setAiSettingsDraft(updateLocalAiEnabled(current, enabled));
+      noteLocalAiEnabledChanged(previousEnabled, enabled);
+    },
+    [noteLocalAiEnabledChanged, setAiSettingsDraft],
   );
 
   const changeLanguageDraft = useCallback(
@@ -421,13 +404,19 @@ export function useSettingsController({
 
   const hideSettingsWindowAfterRollback = useCallback(async () => {
     const persisted = latestPersistedSettingsRef.current;
+    await cancelDraftOwnedRuntimeDownload();
     await Promise.all([restoreSavedThemePreview(), restoreSavedEditorPreview()]);
     await changeLanguage(persisted.language);
     await publishAppLanguagePreview(null);
     await hideCurrentSettingsWindow();
     setSettingsErrorMessage(null);
     syncDrafts(persisted);
-  }, [restoreSavedEditorPreview, restoreSavedThemePreview, syncDrafts]);
+  }, [
+    cancelDraftOwnedRuntimeDownload,
+    restoreSavedEditorPreview,
+    restoreSavedThemePreview,
+    syncDrafts,
+  ]);
 
   const closeSettings = useCallback(() => {
     if (surface === "settings-window") {
@@ -437,6 +426,7 @@ export function useSettingsController({
       return;
     }
     closeEmbedded();
+    void cancelDraftOwnedRuntimeDownload();
     setSettingsErrorMessage(null);
     syncDrafts(loadedSettings);
     void changeLanguage(loadedSettings.language);
@@ -446,6 +436,7 @@ export function useSettingsController({
       },
     );
   }, [
+    cancelDraftOwnedRuntimeDownload,
     closeEmbedded,
     hideSettingsWindowAfterRollback,
     loadedSettings,
@@ -480,34 +471,18 @@ export function useSettingsController({
       return;
     }
 
-    const normalizedShortcuts: ShortcutSetting[] = [];
-    for (const shortcut of loadedSettings.shortcuts) {
-      const key = normalizeShortcutKey(shortcutDrafts[shortcut.id] ?? shortcut.key);
-      if (!key) {
-        const translate = t as (key: string, options?: { defaultValue?: string }) => string;
-        const localizedName = shortcut.commandId
-          ? translate(`commands.titles.${shortcut.commandId}`, { defaultValue: shortcut.label })
-          : shortcut.label;
-        setSettingsErrorMessage(
-          t("settings.shortcuts.invalidShortcutFormat", {
-            name: localizedName,
-            defaultValue: `"${localizedName}"快捷键格式无效，请使用 Command+Shift+B 这类组合。`,
-          }),
-        );
-        return;
-      }
-      normalizedShortcuts.push({ ...shortcut, key });
-    }
-    const duplicate = findDuplicateShortcut(normalizedShortcuts.map((s) => s.key));
-    if (duplicate) {
-      setSettingsErrorMessage(
-        t("settings.shortcuts.duplicateShortcut", {
-          key: keyboardShortcutLabel(duplicate),
-          defaultValue: `快捷键 ${keyboardShortcutLabel(duplicate)} 被重复使用。`,
-        }),
-      );
+    const shortcutValidation = validateShortcutDrafts({
+      saved: loadedSettings.shortcuts,
+      drafts: shortcutDrafts,
+      translate: t as unknown as (key: string, options?: { defaultValue?: string }) => string,
+      translateWithOptions: (key, options) =>
+        (t as unknown as (key: string, options?: Record<string, unknown>) => string)(key, options),
+    });
+    if (!shortcutValidation.ok) {
+      setSettingsErrorMessage(shortcutValidation.message);
       return;
     }
+    const normalizedShortcuts = shortcutValidation.shortcuts;
 
     setIsSavingSettings(true);
     setSettingsErrorMessage(null);
@@ -517,12 +492,29 @@ export function useSettingsController({
         openaiModel: aiSettingsDraft.endpoints.openai.model,
         hasApiKey: Boolean(aiSettingsDraft.endpoints.openai.apiKey),
       });
+      let nextAi = normalizeAiSettings(aiSettingsDraft);
+      const destinationChange = resolveBackgroundDestinationChange(loadedSettings.ai, nextAi);
+      if (destinationChange) {
+        const choice = await requestConfirmation({
+          title: translateWithOptionsRef.current("settings.ai.destinationChangeTitle"),
+          description: translateWithOptionsRef.current("settings.ai.destinationChangeDesc", {
+            origin: destinationChange.origin,
+          }),
+          confirmLabel: translateWithOptionsRef.current("settings.ai.destinationChangeAllow"),
+          secondaryLabel: translateWithOptionsRef.current("settings.ai.destinationChangePause"),
+        });
+        if (choice === "cancel") return;
+        if (choice === "secondary") {
+          nextAi = updateAiFeature(nextAi, "backgroundProcessing", false);
+          setAiSettingsDraft(updateAiFeature(aiSettingsDraft, "backgroundProcessing", false));
+        }
+      }
       const nextSettings: AppSettings = {
         shortcuts: normalizedShortcuts,
         assetsDirectory: nextAssetsDirectory,
         editor: normalizeEditorDisplaySettings(editorSettingsDraft),
         theme: themeDraft,
-        ai: normalizeAiSettings(aiSettingsDraft),
+        ai: nextAi,
         update: updateSettingsDraft,
         plugins: pluginsDraft,
         language: languageDraft,
@@ -534,6 +526,8 @@ export function useSettingsController({
       };
       await saveAppSettings(nextSettings);
       latestPersistedSettingsRef.current = nextSettings;
+      // 保存后解除草稿独占：正在进行的运行时下载继续完成。
+      releaseDraftOwnership();
       await Promise.all([themePreviewSession.publish(null), editorPreviewSession.publish(null)]);
       if (surface === "settings-window") {
         void publishAppLanguagePreview(null);
@@ -564,9 +558,13 @@ export function useSettingsController({
     errorReportingDraft,
     dictationDraft,
     languageDraft,
+    loadedSettings.ai,
     loadedSettings.shortcuts,
     mcpBridgeDraft,
     pluginsDraft,
+    releaseDraftOwnership,
+    requestConfirmation,
+    setAiSettingsDraft,
     shortcutDrafts,
     showToast,
     surface,
@@ -640,7 +638,7 @@ export function useSettingsController({
       try {
         const status = await cancelLocalAiModelDownload(modelId);
         applyLocalModelStatus(status);
-        showToast(LOCAL_MODEL_CANCEL_MESSAGE);
+        showToast("本地模型下载已取消。");
       } catch (error) {
         setSettingsErrorMessage(formatActionError(error, "取消本地模型下载失败。"));
       } finally {
@@ -738,8 +736,17 @@ export function useSettingsController({
     localAiRuntimeStatus,
     isLocalRuntimeActionPending,
     isCheckingRuntimeUpdate,
+    draftRuntimeJobId,
+    isRuntimeAutoDownloading,
+    localDataSummary: localData.summary,
+    isClearingLocalData: localData.isClearing,
+    clearLocalData: localData.clearLocalData,
+    pendingConfirmation,
+    resolvePendingConfirmation,
     settingsErrorMessage,
     isSavingSettings,
+    setCloudAiEnabled,
+    setLocalAiEnabled,
     setAssetsDirectoryDraft,
     setEditorSettingsDraft,
     setThemeDraft,
@@ -769,25 +776,4 @@ export function useSettingsController({
     runUpdateCheck,
     installUpdate,
   };
-}
-
-function createShortcutDrafts(
-  shortcuts: readonly ShortcutSetting[],
-): Readonly<Record<string, string>> {
-  return Object.fromEntries(shortcuts.map((s) => [s.id, keyboardShortcutLabel(s.key)]));
-}
-
-function findDuplicateShortcut(shortcuts: readonly string[]): string | null {
-  const seen = new Set<string>();
-  for (const key of shortcuts) {
-    if (seen.has(key)) return key;
-    seen.add(key);
-  }
-  return null;
-}
-
-function isLocalModelDownloadCancel(error: unknown): boolean {
-  return error instanceof Error
-    ? error.message.includes(LOCAL_MODEL_CANCEL_MESSAGE)
-    : String(error).includes(LOCAL_MODEL_CANCEL_MESSAGE);
 }

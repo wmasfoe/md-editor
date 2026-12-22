@@ -17,23 +17,24 @@ import {
   createEmptyStyleExclusionsDocument,
   isUserStyleExcluded,
   isRealSampleId,
+  mergeStyleProfile,
   styleDimensionValues,
   type CustomStyleRule,
   type StyleDimensionId,
+  type StyleProfileDocument,
   type StyleRuleRecord,
 } from "@md-editor/ai/style";
 import {
   SettingsCheckboxSwitch,
-  settingsCardClassName,
   settingsDescriptionClassName,
   settingsFieldLabelClassName,
   settingsInputClassName,
-  settingsModuleClassName,
-  settingsRowClassName,
+  settingsRowDividerClassName,
   settingsRowDescClassName,
-  settingsSectionTitleClassName,
   settingsSmallButtonClassName,
+  settingsTextButtonClassName,
 } from "@md-editor/app-ui/settings";
+import { CollapsibleReveal } from "../CollapsibleReveal";
 import {
   findLinkedWorkspaceProfile,
   useStyleLearningStore,
@@ -95,6 +96,21 @@ async function clearExclusionList(): Promise<void> {
   useStyleLearningStore.getState().setExclusions(createEmptyStyleExclusionsDocument());
 }
 
+function summarizeStyleProfile(profile: StyleProfileDocument | null): {
+  readonly samples: number;
+  readonly rules: number;
+} {
+  if (!profile) return { samples: 0, rules: 0 };
+  const linkedWorkspaces = profile.workspaces.filter((entry) => entry.linkState === "linked");
+  const samples = linkedWorkspaces.reduce((total, entry) => total + entry.samples.length, 0);
+  const merged = mergeStyleProfile({
+    global: profile.global.rules,
+    workspace: linkedWorkspaces.flatMap((entry) => entry.rules),
+    custom: profile.custom,
+  });
+  return { samples, rules: merged.rules.length };
+}
+
 export function StyleLearningSettings({
   aiSettingsDraft,
   onChangeAiSettings,
@@ -106,91 +122,123 @@ export function StyleLearningSettings({
   const styleLearning = aiSettingsDraft.styleLearning;
   // 独立设置窗口不运行学习，但要自己读取并跟随画像与排除列表的变化。
   useStyleLearningData(styleLearning.enabled);
+  const profile = useStyleLearningStore((state) => state.profile);
+  const summary = useMemo(() => summarizeStyleProfile(profile), [profile]);
+  const [showManagement, setShowManagement] = useState(false);
   const setStyleLearning = (patch: Partial<AiSettings["styleLearning"]>) =>
     onChangeAiSettings({ ...aiSettingsDraft, styleLearning: { ...styleLearning, ...patch } });
 
   return (
-    <section className={settingsModuleClassName} aria-labelledby="style-learning-title">
-      <h2 id="style-learning-title" className={settingsSectionTitleClassName}>
-        {t("styleLearning.title")}
-      </h2>
-      <p className={settingsDescriptionClassName}>{t("styleLearning.desc")}</p>
-      <div className="grid gap-3">
-        <div className={settingsCardClassName}>
-          <label className={`${settingsRowClassName} cursor-pointer`}>
-            <span className={`min-w-0 flex-1 ${settingsFieldLabelClassName}`}>
-              {t("styleLearning.enable")}
+    <div data-testid="style-learning-settings">
+      <label
+        className={`${settingsRowDividerClassName} flex min-h-[46px] cursor-pointer items-center justify-between gap-3.5 px-3.5 py-2.5`}
+      >
+        <span className={`min-w-0 flex-1 ${settingsFieldLabelClassName}`}>
+          {t("settings.ai.styleEntryTitle")}
+        </span>
+        <SettingsCheckboxSwitch
+          checked={styleLearning.enabled}
+          onChange={(checked) => setStyleLearning({ enabled: checked })}
+          testId="ai-style-learning-toggle"
+        />
+      </label>
+
+      <CollapsibleReveal
+        open={styleLearning.enabled}
+        className={settingsRowDividerClassName}
+        testId="ai-style-learning-reveal"
+      >
+        <div className="grid">
+          <div className="flex min-h-[40px] items-center justify-between gap-3 px-3.5 py-2">
+            <span
+              className="min-w-0 flex-1 text-[11.5px] leading-[1.45] text-[var(--theme-muted)]"
+              data-testid="style-summary"
+            >
+              {t("settings.ai.styleSummary", {
+                samples: summary.samples,
+                rules: summary.rules,
+              })}
             </span>
-            <SettingsCheckboxSwitch
-              checked={styleLearning.enabled}
-              onChange={(checked) => setStyleLearning({ enabled: checked })}
-            />
-          </label>
-
-          {styleLearning.enabled ? (
-            <label className={`${settingsRowClassName} cursor-pointer`}>
-              <span className="min-w-0 flex-1">
-                <span className={settingsFieldLabelClassName}>{t("styleLearning.autoRelink")}</span>
-                <span className={`block ${settingsRowDescClassName}`}>
-                  {t("styleLearning.autoRelinkDesc")}
-                </span>
-              </span>
-              <SettingsCheckboxSwitch
-                checked={styleLearning.autoRelink}
-                onChange={(checked) => setStyleLearning({ autoRelink: checked })}
-              />
-            </label>
-          ) : null}
-        </div>
-
-        {styleLearning.enabled && standardModelReady && runtimeReady === false ? (
-          <Suspense fallback={null}>
-            <LocalAiRuntimeStyleLearningNotice />
-          </Suspense>
-        ) : null}
-
-        {styleLearning.enabled && !standardModelReady ? (
-          <div className={`${settingsCardClassName} ${settingsRowClassName}`} role="status">
-            <p className={`m-0 min-w-0 flex-1 ${settingsRowDescClassName}`}>
-              {t("styleLearning.localOnly")}
-            </p>
             <button
               type="button"
-              className={settingsSmallButtonClassName}
-              onClick={() => onDownloadStandardModel(STANDARD_LOCAL_MODEL_ID)}
+              className={settingsTextButtonClassName}
+              aria-expanded={showManagement}
+              onClick={() => setShowManagement((current) => !current)}
             >
-              {t("styleLearning.downloadStandard")}
+              {t("settings.ai.manageStyle")}
             </button>
           </div>
-        ) : null}
 
-        {styleLearning.enabled ? (
-          <>
-            {styleLearning.cloudConsent ? (
-              <div className={`${settingsCardClassName} ${settingsRowClassName}`}>
-                <p className={`m-0 min-w-0 flex-1 ${settingsRowDescClassName}`}>
-                  {t("styleLearning.consentGranted", {
-                    origin: styleLearning.cloudConsent.origin,
-                  })}
-                </p>
-                <button
-                  type="button"
-                  className={settingsSmallButtonClassName}
-                  onClick={() => setStyleLearning({ cloudConsent: null })}
+          <CollapsibleReveal open={showManagement} className={settingsRowDividerClassName}>
+            <div className="grid gap-4 px-3.5 py-3">
+              <label className="flex cursor-pointer items-center justify-between gap-3">
+                <span className="min-w-0 flex-1">
+                  <span className={settingsFieldLabelClassName}>
+                    {t("styleLearning.autoRelink")}
+                  </span>
+                  <span className={`block ${settingsRowDescClassName}`}>
+                    {t("styleLearning.autoRelinkDesc")}
+                  </span>
+                </span>
+                <SettingsCheckboxSwitch
+                  checked={styleLearning.autoRelink}
+                  onChange={(checked) => setStyleLearning({ autoRelink: checked })}
+                />
+              </label>
+
+              {standardModelReady && runtimeReady === false ? (
+                <Suspense fallback={null}>
+                  <LocalAiRuntimeStyleLearningNotice />
+                </Suspense>
+              ) : null}
+
+              {!standardModelReady ? (
+                <div
+                  className="flex flex-wrap items-center gap-2 rounded-lg bg-[var(--theme-bg-muted)] px-3 py-2"
+                  role="status"
                 >
-                  {t("styleLearning.consentRevoke")}
-                </button>
-              </div>
-            ) : null}
-            {aiSettingsDraft.provider === "local" &&
-            isLiteLocalModel(aiSettingsDraft.localModel.modelId) ? (
-              <p className={settingsDescriptionClassName}>{t("styleLearning.liteNotice")}</p>
-            ) : null}
-            <StyleProfileDataSection />
-          </>
-        ) : null}
-      </div>
-    </section>
+                  <p className={`m-0 min-w-0 flex-1 ${settingsRowDescClassName}`}>
+                    {t("styleLearning.localOnly")}
+                  </p>
+                  <button
+                    type="button"
+                    className={settingsSmallButtonClassName}
+                    onClick={() => onDownloadStandardModel(STANDARD_LOCAL_MODEL_ID)}
+                  >
+                    {t("styleLearning.downloadStandard")}
+                  </button>
+                </div>
+              ) : null}
+
+              {styleLearning.cloudConsent ? (
+                <div className="flex flex-wrap items-center gap-2 rounded-lg bg-[var(--theme-bg-muted)] px-3 py-2">
+                  <p className={`m-0 min-w-0 flex-1 ${settingsRowDescClassName}`}>
+                    {t("styleLearning.consentGranted", {
+                      origin: styleLearning.cloudConsent.origin,
+                    })}
+                  </p>
+                  <button
+                    type="button"
+                    className={settingsSmallButtonClassName}
+                    onClick={() => setStyleLearning({ cloudConsent: null })}
+                  >
+                    {t("styleLearning.consentRevoke")}
+                  </button>
+                </div>
+              ) : null}
+
+              {!aiSettingsDraft.cloudEnabled &&
+              aiSettingsDraft.localModel.enabled &&
+              isLiteLocalModel(aiSettingsDraft.localModel.modelId) ? (
+                <p className={settingsDescriptionClassName}>{t("styleLearning.liteNotice")}</p>
+              ) : null}
+
+              <StyleProfileDataSection />
+            </div>
+          </CollapsibleReveal>
+        </div>
+      </CollapsibleReveal>
+    </div>
   );
 }
 
