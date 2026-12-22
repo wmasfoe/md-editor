@@ -317,6 +317,7 @@ pub fn run() {
             dictation::dictation_start,
             dictation::dictation_stop,
             dictation::dictation_download_resources,
+            dictation::dictation_cancel_resource_download,
             dictation::dictation_open_system_settings,
             haptics::trigger_haptic_feedback
         ])

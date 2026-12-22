@@ -60,6 +60,13 @@ pub(crate) fn is_dictation_system_settings_allowed(label: &str, focused: bool) -
     is_dictation_prepare_allowed(label, focused, true)
 }
 
+/// Cancel is allowed from either owning window without requiring focus: a
+/// closing/unmounting settings window may already have lost focus when it asks
+/// native to cancel its in-flight app-initiated resource request.
+pub(crate) fn is_dictation_cancel_download_allowed(label: &str) -> bool {
+    label == MAIN_WINDOW_LABEL || label == SETTINGS_WINDOW_LABEL
+}
+
 #[cfg(target_os = "macos")]
 fn open_system_settings(target: DictationSystemSettingsTarget) -> Result<(), DictationError> {
     macos::open_system_settings(target)
@@ -186,6 +193,7 @@ pub(crate) async fn dictation_start(
 pub(crate) async fn dictation_download_resources(
     window: tauri::WebviewWindow,
     state: tauri::State<'_, DictationState>,
+    request_id: u64,
     locale: String,
     on_event: Channel<DictationResourceEvent>,
 ) -> Result<(), String> {
@@ -195,10 +203,31 @@ pub(crate) async fn dictation_download_resources(
     let progress: ResourceProgressSink = Arc::new(move |fraction| {
         let _ = channel.send(DictationResourceEvent::Progress { fraction });
     });
-    tauri::async_runtime::spawn_blocking(move || service.download_resources(&locale, progress))
+    tauri::async_runtime::spawn_blocking(move || {
+        service.download_resources(request_id, &locale, progress)
+    })
+    .await
+    .map_err(|_| DictationError::Failed.as_str().to_string())?
+    .map_err(|error| error.as_str().to_string())
+}
+
+/// Cancels an app-initiated speech resource preparation by request id. Safe to
+/// call while its download command is in flight; does not wait for or attempt
+/// to force-stop the shared system download.
+#[tauri::command]
+pub(crate) async fn dictation_cancel_resource_download(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, DictationState>,
+    request_id: u64,
+) -> Result<(), String> {
+    if !is_dictation_cancel_download_allowed(window.label()) {
+        return Err(DictationError::Failed.as_str().to_string());
+    }
+    let service = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || service.cancel_resource_download(request_id))
         .await
-        .map_err(|_| DictationError::Failed.as_str().to_string())?
-        .map_err(|error| error.as_str().to_string())
+        .map_err(|_| DictationError::Failed.as_str().to_string())?;
+    Ok(())
 }
 
 #[tauri::command]

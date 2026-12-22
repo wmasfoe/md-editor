@@ -106,9 +106,12 @@ pub(crate) trait Backend: Send + Sync + 'static {
     fn request_access(&self, locale: &str, completion: PrepareCompletion);
     fn download_resources(
         &self,
+        request_id: u64,
         locale: &str,
+        timeout: Duration,
         progress: ResourceProgressSink,
     ) -> Result<(), DictationError>;
+    fn cancel_resource_download(&self, request_id: u64) -> bool;
     fn start(
         &self,
         token: u64,
@@ -123,6 +126,9 @@ pub(crate) trait Backend: Send + Sync + 'static {
 /// Default upper bound for a coalesced `prepare(request_access=true)` flow.
 /// Kept in sync with the command-level answer guard in `mod.rs`.
 pub(crate) const DEFAULT_PREPARE_TIMEOUT: Duration = Duration::from_secs(300);
+/// Upper bound for one app-initiated speech asset download wait. Cancellation
+/// by request id and cleanup remain responsive independently of this timeout.
+pub(crate) const DEFAULT_RESOURCE_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Timeouts {
@@ -669,13 +675,31 @@ impl<B: Backend> DictationService<B> {
     /// Never called during passive status queries or dictation start.
     pub(crate) fn download_resources(
         &self,
+        request_id: u64,
         locale: &str,
         progress: ResourceProgressSink,
     ) -> Result<(), DictationError> {
+        if request_id == 0 {
+            return Err(DictationError::Failed);
+        }
         if !is_plausible_bcp47_locale(locale) {
             return Err(DictationError::Unsupported);
         }
-        self.inner.backend.download_resources(locale, progress)
+        self.inner.backend.download_resources(
+            request_id,
+            locale,
+            DEFAULT_RESOURCE_DOWNLOAD_TIMEOUT,
+            progress,
+        )
+    }
+
+    /// Cancels an explicit resource download by its request id. Idempotent;
+    /// unknown or already-finished ids return false.
+    pub(crate) fn cancel_resource_download(&self, request_id: u64) -> bool {
+        if request_id == 0 {
+            return false;
+        }
+        self.inner.backend.cancel_resource_download(request_id)
     }
 
     /// Returns the current focus-loss generation for a window label. Commands

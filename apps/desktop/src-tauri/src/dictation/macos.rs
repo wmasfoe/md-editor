@@ -8,6 +8,7 @@ use std::{
         Arc, Condvar, Mutex, MutexGuard,
     },
     thread::ThreadId,
+    time::Duration,
 };
 
 use super::service::{
@@ -62,10 +63,13 @@ extern "C" {
         context: *mut c_void,
     );
     fn ink_dictation_download_resources(
+        request_id: u64,
         locale_utf8: *const c_char,
+        timeout_ms: i64,
         progress_callback: NativeResourceProgressCallback,
         context: *mut c_void,
     ) -> c_int;
+    fn ink_dictation_cancel_resource_download(request_id: u64) -> c_int;
     fn ink_dictation_start(
         token: u64,
         locale_utf8: *const c_char,
@@ -377,19 +381,33 @@ impl Backend for NativeBackend {
 
     fn download_resources(
         &self,
+        request_id: u64,
         locale: &str,
+        timeout: Duration,
         progress: ResourceProgressSink,
     ) -> Result<(), DictationError> {
         let locale = CString::new(locale).map_err(|_| DictationError::Unsupported)?;
+        let timeout_ms = timeout.as_millis().min(i64::MAX as u128) as i64;
         let context = &progress as *const ResourceProgressSink as *mut c_void;
         let code = unsafe {
-            ink_dictation_download_resources(locale.as_ptr(), resource_progress_callback, context)
+            ink_dictation_download_resources(
+                request_id,
+                locale.as_ptr(),
+                timeout_ms,
+                resource_progress_callback,
+                context,
+            )
         };
         if code == NATIVE_STATUS_READY {
             Ok(())
         } else {
             Err(DictationError::from_native_code(code))
         }
+    }
+
+    fn cancel_resource_download(&self, request_id: u64) -> bool {
+        let cancelled = unsafe { ink_dictation_cancel_resource_download(request_id) };
+        cancelled != 0
     }
 
     fn start(

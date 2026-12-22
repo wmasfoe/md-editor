@@ -647,6 +647,7 @@ export const zhHant: TranslationSchema = {
         downloading: "正在下載本機聽寫模型… {{progress}}%",
         progressAria: "本機聽寫模型下載進度",
         failed: "本機聽寫模型下載失敗 · 請檢查網路後重試",
+        timeout: "本機聽寫模型準備逾時 · 請重試",
       },
       status: {
         preparing: "正在準備…",

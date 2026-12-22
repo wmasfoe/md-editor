@@ -17,6 +17,7 @@ import type { AppDictationSettings } from "../../src/app/settings/app-settings";
 
 const prepare = vi.hoisted(() => vi.fn());
 const downloadResources = vi.hoisted(() => vi.fn());
+const cancelDownloadResources = vi.hoisted(() => vi.fn());
 const haptic = vi.hoisted(() => vi.fn());
 const openSystemSettings = vi.hoisted(() => vi.fn());
 const loadBridge = vi.hoisted(() =>
@@ -27,6 +28,7 @@ const loadBridge = vi.hoisted(() =>
     haptic,
     openSystemSettings,
     downloadResources,
+    cancelDownloadResources,
   })),
 );
 
@@ -76,6 +78,8 @@ beforeEach(() => {
   prepare.mockImplementation(async () => "ready");
   downloadResources.mockReset();
   downloadResources.mockImplementation(async () => {});
+  cancelDownloadResources.mockReset();
+  cancelDownloadResources.mockImplementation(() => {});
   haptic.mockReset();
   openSystemSettings.mockReset();
   loadBridge.mockClear();
@@ -727,15 +731,25 @@ describe("macOS 26+ on-device model download", () => {
 
   it("ignores stale progress and completion after switching language mid-download", async () => {
     const downloads: Array<{
+      requestId: number;
       locale: string;
       onProgress: (progress: { fraction: number | null }) => void;
       resolve: () => void;
     }> = [];
     prepare.mockImplementation(async () => "resourcesRequired");
     downloadResources.mockImplementation(
-      (input: { locale: string; onProgress: (progress: { fraction: number | null }) => void }) => {
+      (input: {
+        requestId: number;
+        locale: string;
+        onProgress: (progress: { fraction: number | null }) => void;
+      }) => {
         return new Promise<void>((resolve) => {
-          downloads.push({ locale: input.locale, onProgress: input.onProgress, resolve });
+          downloads.push({
+            requestId: input.requestId,
+            locale: input.locale,
+            onProgress: input.onProgress,
+            resolve,
+          });
         });
       },
     );
@@ -764,6 +778,10 @@ describe("macOS 26+ on-device model download", () => {
     });
     expect(downloads).toHaveLength(2);
     expect(downloads[1].locale).toBe("en-US");
+    expect(downloads[1].requestId).not.toBe(downloads[0].requestId);
+    expect(cancelDownloadResources).toHaveBeenCalledWith({
+      requestId: downloads[0].requestId,
+    });
 
     // 旧语言的迟到进度不得覆盖新语言状态。
     await act(async () => {
@@ -797,10 +815,12 @@ describe("macOS 26+ on-device model download", () => {
 
   it("ignores a late download resolution after the settings section unmounts", async () => {
     let resolveDownload: (() => void) | null = null;
+    let requestId = 0;
     prepare.mockImplementation(async () => "resourcesRequired");
     downloadResources.mockImplementation(
-      () =>
+      (input: { requestId: number }) =>
         new Promise<void>((resolve) => {
+          requestId = input.requestId;
           resolveDownload = resolve;
         }),
     );
@@ -815,6 +835,7 @@ describe("macOS 26+ on-device model download", () => {
     expect(resolveDownload).not.toBeNull();
     act(() => root.unmount());
     container.remove();
+    expect(cancelDownloadResources).toHaveBeenCalledWith({ requestId });
     await act(async () => {
       resolveDownload?.();
       await Promise.resolve();
@@ -829,9 +850,14 @@ describe("macOS 26+ on-device model download", () => {
   it("invalidates an in-flight download when the toggle is switched off", async () => {
     let resolveDownload: (() => void) | null = null;
     let progressHandler: ((progress: { fraction: number | null }) => void) | null = null;
+    let requestId = 0;
     prepare.mockImplementation(async () => "resourcesRequired");
     downloadResources.mockImplementation(
-      (input: { onProgress: (progress: { fraction: number | null }) => void }) => {
+      (input: {
+        requestId: number;
+        onProgress: (progress: { fraction: number | null }) => void;
+      }) => {
+        requestId = input.requestId;
         progressHandler = input.onProgress;
         return new Promise<void>((resolve) => {
           resolveDownload = resolve;
@@ -851,6 +877,7 @@ describe("macOS 26+ on-device model download", () => {
       toggle().click();
       await Promise.resolve();
     });
+    expect(cancelDownloadResources).toHaveBeenCalledWith({ requestId });
     expect(toggle().checked).toBe(false);
     await act(async () => {
       progressHandler?.({ fraction: 0.7 });
@@ -889,6 +916,59 @@ describe("macOS 26+ on-device model download", () => {
     expect(changes.at(-1)).toEqual({ enabled: false, locale: "en-US", hapticFeedback: true });
     expect(downloadResources).toHaveBeenCalledTimes(1);
     expect(downloadResources).toHaveBeenCalledWith(expect.objectContaining({ locale: "en-US" }));
+    expect(toggle().checked).toBe(false);
+  });
+
+  it("shows resource timeout as retryable and retries with a fresh request id", async () => {
+    let installed = false;
+    const requestIds: number[] = [];
+    prepare.mockImplementation(async () => (installed ? "ready" : "resourcesRequired"));
+    downloadResources.mockImplementationOnce(
+      (input: {
+        requestId: number;
+        locale: string;
+        onProgress: (p: { fraction: number | null }) => void;
+      }) => {
+        void input.onProgress;
+        requestIds.push(input.requestId);
+        return Promise.reject(new Error("timeout"));
+      },
+    );
+    const changes: AppDictationSettings[] = [];
+    const onChange = (next: AppDictationSettings) => {
+      changes.push(next);
+      render(next, onChange);
+    };
+    render({ enabled: false, locale: null, hapticFeedback: true }, onChange);
+    await settle();
+    await act(async () => {
+      toggle().click();
+      await flushMicrotasks();
+    });
+    expect(requestIds).toHaveLength(1);
+    expect(toggle().checked).toBe(false);
+    expect(statusText()).toContain("准备超时");
+    const retry = query('[data-testid="dictation-retry"]');
+    expect(retry).not.toBeNull();
+
+    downloadResources.mockImplementationOnce(
+      async (input: {
+        requestId: number;
+        locale: string;
+        onProgress: (p: { fraction: number | null }) => void;
+      }) => {
+        void input.onProgress;
+        requestIds.push(input.requestId);
+        installed = true;
+      },
+    );
+    await act(async () => {
+      retry!.click();
+      await flushMicrotasks();
+    });
+    expect(requestIds).toHaveLength(2);
+    expect(requestIds[1]).not.toBe(requestIds[0]);
+    expect(statusText()).toContain("已就绪");
     expect(toggle().checked).toBe(false);
   });
 });

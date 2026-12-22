@@ -172,16 +172,32 @@ void ink_dictation_request_access(const char *locale_utf8,
 
 /*
  * Explicitly starts a system-managed asset download for `locale_utf8` on
- * macOS 26+, reporting progress through progress_callback. Ordinary status
- * queries and dictation starts must not call this; only an explicit user
- * enable or language change may trigger it. Blocks until the request finishes
- * or fails; callers must run it off the main thread. Returns READY when assets
- * verify as usable, or a status/error code. Below macOS 26 returns UNSUPPORTED.
+ * macOS 26+, identified by a non-zero request_id, reporting progress through
+ * progress_callback. Ordinary status queries and dictation starts must not
+ * call this; only an explicit user enable or language change may trigger it.
+ * `timeout_ms` bounds the app-side wait (a value <= 0 uses the native default).
+ * Blocks on the calling (non-main) thread until ready/failed/timeout/cancel;
+ * callers must run it off the main thread. Returns READY when assets are
+ * usable, or a status/error code (TIMEOUT/CANCELLED etc). Below macOS 26
+ * returns UNSUPPORTED. A timeout/cancel stops callbacks before returning and
+ * releases a newly added, owned, no-longer-needed locale reservation;
+ * the shared system download itself may continue in the background.
  */
 int32_t ink_dictation_download_resources(
+    uint64_t request_id,
     const char *locale_utf8,
+    int64_t timeout_ms,
     INKDictationResourceProgressCallback progress_callback,
     void *context);
+
+/*
+ * Requests cancellation of an in-flight app-initiated resource download by its
+ * request_id. Cancels the app task/wait promptly by id, suppresses late
+ * progress callbacks and wakes the blocked download call with CANCELLED.
+ * Returns 1 when an active request was cancelled, 0 when unknown/already done.
+ * Does not attempt to force-stop the shared system download.
+ */
+int32_t ink_dictation_cancel_resource_download(uint64_t request_id);
 
 /*
  * Starts microphone capture and on-device speech recognition for token.

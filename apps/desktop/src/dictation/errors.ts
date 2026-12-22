@@ -23,6 +23,7 @@ const PREPARE_STATUSES: readonly DictationPrepareStatus[] = [
   "resourcesRequired",
   "backendUnavailable",
   "noAudioDevice",
+  "transientFailure",
 ];
 
 const ERROR_CODES: readonly DictationErrorCode[] = [

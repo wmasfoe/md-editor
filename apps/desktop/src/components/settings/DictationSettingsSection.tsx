@@ -51,6 +51,9 @@ import type {
 /** 就绪提示停留时长：与运行宿主里的同类提示保持一致的短促节奏。 */
 const READY_NOTICE_MS = 2800;
 
+/** Monotonic app-side request id used to cancel one explicit native download. */
+let nextDictationDownloadRequestId = 0;
+
 export interface DictationSettingsSectionProps {
   /** 设置草稿（受控）；只有授权成功才会被置为 `enabled: true`。 */
   readonly settings: AppDictationSettings;
@@ -97,6 +100,10 @@ export function DictationSettingsSection({ settings, onChange }: DictationSettin
    */
   const flowSeqRef = useRef(0);
   const explicitFlowRef = useRef(0);
+  const bridgeRef = useRef<DictationBridge | null>(null);
+  const activeDownloadRef = useRef<{ readonly requestId: number; readonly flowId: number } | null>(
+    null,
+  );
   const readyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
   /**
@@ -122,11 +129,27 @@ export function DictationSettingsSection({ settings, onChange }: DictationSettin
     [onChange],
   );
 
+  /** Requests native cancellation for the active explicit download, if any. */
+  const cancelActiveDownload = useCallback(() => {
+    const active = activeDownloadRef.current;
+    if (!active) return;
+    activeDownloadRef.current = null;
+    try {
+      const result = bridgeRef.current?.cancelDownloadResources?.({ requestId: active.requestId });
+      if (result !== undefined && typeof result.catch === "function") {
+        void result.catch(() => {});
+      }
+    } catch {
+      // Cancellation is best-effort and must never break the settings page.
+    }
+  }, []);
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      // 关闭设置页后，在途下载/授权结果都不得回写旧状态。
+      // 关闭设置页后，按请求 ID 取消在途原生下载；迟到结果也不得回写旧状态。
+      cancelActiveDownload();
       flowSeqRef.current += 1;
       explicitFlowRef.current = 0;
       if (readyTimerRef.current !== null) {
@@ -134,16 +157,22 @@ export function DictationSettingsSection({ settings, onChange }: DictationSettin
         readyTimerRef.current = null;
       }
     };
-  }, []);
+  }, [cancelActiveDownload]);
 
   useEffect(() => {
     let cancelled = false;
     void loadDictationBridge()
       .then((loaded) => {
-        if (!cancelled) setBridge(loaded);
+        if (!cancelled) {
+          bridgeRef.current = loaded;
+          setBridge(loaded);
+        }
       })
       .catch(() => {
-        if (!cancelled) setBridge(null);
+        if (!cancelled) {
+          bridgeRef.current = null;
+          setBridge(null);
+        }
       });
     return () => {
       cancelled = true;
@@ -231,12 +260,19 @@ export function DictationSettingsSection({ settings, onChange }: DictationSettin
         });
         return null;
       }
+      // Supersede any previous explicit download by request id before starting.
+      cancelActiveDownload();
+      const requestId = ++nextDictationDownloadRequestId;
+      activeDownloadRef.current = { requestId, flowId };
       setResource({ phase: "downloading", fraction: null, errorCode: null });
       try {
         await target.downloadResources({
+          requestId,
           locale,
           onProgress: (progress) => {
-            if (!isFlowCurrent(flowId)) return;
+            if (!isFlowCurrent(flowId) || activeDownloadRef.current?.requestId !== requestId) {
+              return;
+            }
             setResource((previous) => {
               if (previous.phase !== "downloading") return previous;
               const fraction = progress.fraction;
@@ -246,6 +282,9 @@ export function DictationSettingsSection({ settings, onChange }: DictationSettin
           },
         });
       } catch (error) {
+        if (activeDownloadRef.current?.requestId === requestId) {
+          activeDownloadRef.current = null;
+        }
         if (!isFlowCurrent(flowId)) return null;
         setResource({
           phase: "failed",
@@ -254,12 +293,15 @@ export function DictationSettingsSection({ settings, onChange }: DictationSettin
         });
         return null;
       }
+      if (activeDownloadRef.current?.requestId === requestId) {
+        activeDownloadRef.current = null;
+      }
       if (!isFlowCurrent(flowId)) return null;
       setResource(RESOURCE_IDLE);
       // 下载完成后以 prepare 的权威状态为准，避免只看单一枚举误判资源。
       return await probe(locale, false);
     },
-    [bridge, isFlowCurrent, probe],
+    [bridge, cancelActiveDownload, isFlowCurrent, probe],
   );
 
   // 首次挂载 + 重新显示 + 窗口 focus：被动检查一次，确保从 macOS 系统设置改完权限回来能及时刷新。
@@ -296,6 +338,7 @@ export function DictationSettingsSection({ settings, onChange }: DictationSettin
 
   /** 关掉开关：立刻取消在途授权/下载，清掉提示，草稿置为关闭。 */
   const disable = useCallback(() => {
+    cancelActiveDownload();
     flowSeqRef.current += 1;
     explicitFlowRef.current = 0;
     requestSeqRef.current += 1;
@@ -312,7 +355,7 @@ export function DictationSettingsSection({ settings, onChange }: DictationSettin
       current.status === "checking" ? { status: "unknown", errorCode: null } : current,
     );
     if (draftRef.current.enabled) emit({ ...draftRef.current, enabled: false });
-  }, [emit]);
+  }, [cancelActiveDownload, emit]);
 
   /**
    * 打开开关：先请求授权，只有 `ready` 才把草稿置为开启。
@@ -322,6 +365,7 @@ export function DictationSettingsSection({ settings, onChange }: DictationSettin
    * macOS 26+ 缺模型时仅在这次显式启用流程内触发下载，完成后复检成功才开启。
    */
   const enable = useCallback(async () => {
+    cancelActiveDownload();
     setReadyNotice(false);
     setEnablePending(true);
     setRequested(true);
@@ -349,7 +393,16 @@ export function DictationSettingsSection({ settings, onChange }: DictationSettin
     } finally {
       finishFlow(flowId);
     }
-  }, [downloadForFlow, effectiveLocale, emit, finishFlow, isFlowCurrent, probe, showReadyNotice]);
+  }, [
+    cancelActiveDownload,
+    downloadForFlow,
+    effectiveLocale,
+    emit,
+    finishFlow,
+    isFlowCurrent,
+    probe,
+    showReadyNotice,
+  ]);
 
   const handleToggle = useCallback(
     (checked: boolean) => {
@@ -382,6 +435,7 @@ export function DictationSettingsSection({ settings, onChange }: DictationSettin
 
   const handleLocaleChange = useCallback(
     (next: AppDictationLocale) => {
+      cancelActiveDownload();
       emit({ ...draftRef.current, locale: next });
       setReadyNotice(false);
       const flowId = ++flowSeqRef.current;
@@ -429,11 +483,21 @@ export function DictationSettingsSection({ settings, onChange }: DictationSettin
         }
       })();
     },
-    [downloadForFlow, emit, enablePending, finishFlow, isFlowCurrent, probe, showReadyNotice],
+    [
+      cancelActiveDownload,
+      downloadForFlow,
+      emit,
+      enablePending,
+      finishFlow,
+      isFlowCurrent,
+      probe,
+      showReadyNotice,
+    ],
   );
 
   /** 「允许听写」/「重试」：只更新权限（缺包时显式下载），不改开关（开关由用户自己决定）。 */
   const handleRequestAccess = useCallback(() => {
+    cancelActiveDownload();
     setReadyNotice(false);
     setRequested(true);
     const flowId = ++flowSeqRef.current;
@@ -453,7 +517,15 @@ export function DictationSettingsSection({ settings, onChange }: DictationSettin
         finishFlow(flowId);
       }
     })();
-  }, [downloadForFlow, effectiveLocale, finishFlow, isFlowCurrent, probe, showReadyNotice]);
+  }, [
+    cancelActiveDownload,
+    downloadForFlow,
+    effectiveLocale,
+    finishFlow,
+    isFlowCurrent,
+    probe,
+    showReadyNotice,
+  ]);
 
   /** Best-effort jump to a whitelisted macOS System Settings pane. */
   const openSystemSettings = useCallback(
@@ -506,7 +578,9 @@ export function DictationSettingsSection({ settings, onChange }: DictationSettin
       ? t("editor.dictation.resources.waiting")
       : t("editor.dictation.resources.downloading", { progress: progressPercent })
     : resourceFailed
-      ? failureCopy(resource.errorCode ?? "resourceDownloadFailed")
+      ? resource.errorCode === "timeout"
+        ? t("editor.dictation.resources.timeout")
+        : failureCopy(resource.errorCode ?? "resourceDownloadFailed")
       : readyNotice
         ? t("editor.dictation.permission.readyNotice")
         : dictationPermissionCopy(status, treatedAsRequested);

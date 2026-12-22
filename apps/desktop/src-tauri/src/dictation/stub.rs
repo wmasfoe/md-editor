@@ -25,10 +25,16 @@ impl Backend for StubBackend {
 
     fn download_resources(
         &self,
+        _request_id: u64,
         _locale: &str,
+        _timeout: std::time::Duration,
         _progress: ResourceProgressSink,
     ) -> Result<(), DictationError> {
         Err(DictationError::Unsupported)
+    }
+
+    fn cancel_resource_download(&self, _request_id: u64) -> bool {
+        false
     }
 
     fn start(

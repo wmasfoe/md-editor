@@ -52,9 +52,9 @@ export function permissionDisplayCode(
   permissionStatus: DictationPermissionStatus,
   permissionErrorCode: DictationErrorCode | null,
 ): DictationFailureCode {
+  if (permissionStatus === "failed") return permissionErrorCode ?? "failed";
   if (isDictationPrepareStatus(permissionStatus) && permissionStatus !== "ready") {
     return permissionStatus;
   }
-  if (permissionStatus === "failed") return permissionErrorCode ?? "failed";
   return "blocked";
 }

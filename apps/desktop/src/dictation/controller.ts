@@ -94,6 +94,7 @@ function isBlockingPermissionStatus(status: DictationPermissionStatus): boolean 
     status === "resourcesRequired" ||
     status === "backendUnavailable" ||
     status === "noAudioDevice" ||
+    status === "transientFailure" ||
     status === "failed"
   );
 }

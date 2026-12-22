@@ -1086,9 +1086,12 @@ typedef struct {
     void *library;
     int32_t (*locale_status)(const char *locale_utf8);
     int32_t (*resource_status)(const char *locale_utf8);
-    int32_t (*download_resources)(const char *locale_utf8,
+    int32_t (*download_resources)(uint64_t request_id,
+                                  const char *locale_utf8,
+                                  int64_t timeout_ms,
                                   INKDictationResourceProgressCallback callback,
                                   void *context);
+    int32_t (*cancel_download)(uint64_t request_id);
     int32_t (*start)(uint64_t token,
                      const char *locale_utf8,
                      INKDictationEventCallback event_callback,
@@ -1171,6 +1174,8 @@ static INKModernSwiftBridge *INKGetModernBridge(void) {
                   INKLoadModernSymbol(library, "ink_swift_resource_status", &bridge.resource_status) &&
                   INKLoadModernSymbol(library, "ink_swift_download_resources",
                                       &bridge.download_resources) &&
+                  INKLoadModernSymbol(library, "ink_swift_cancel_resource_download",
+                                      &bridge.cancel_download) &&
                   INKLoadModernSymbol(library, "ink_swift_start", &bridge.start) &&
                   INKLoadModernSymbol(library, "ink_swift_stop_capture", &bridge.stop_capture) &&
                   INKLoadModernSymbol(library, "ink_swift_cancel", &bridge.cancel) &&
@@ -1390,7 +1395,9 @@ void ink_dictation_request_access(const char *locale_utf8,
 }
 
 int32_t ink_dictation_download_resources(
+    uint64_t request_id,
     const char *locale_utf8,
+    int64_t timeout_ms,
     INKDictationResourceProgressCallback progress_callback,
     void *context) {
     if (locale_utf8 == NULL) {
@@ -1406,9 +1413,26 @@ int32_t ink_dictation_download_resources(
             if (bridge == NULL) {
                 return INK_DICTATION_STATUS_BACKEND_UNAVAILABLE;
             }
-            return bridge->download_resources(locale_utf8, progress_callback, context);
+            return bridge->download_resources(
+                request_id, locale_utf8, timeout_ms, progress_callback, context);
         }
         return INK_DICTATION_STATUS_UNSUPPORTED;
+    }
+}
+
+int32_t ink_dictation_cancel_resource_download(uint64_t request_id) {
+    if (request_id == 0) {
+        return 0;
+    }
+    @autoreleasepool {
+        if (@available(macOS 26.0, *)) {
+            INKModernSwiftBridge *bridge = INKGetModernBridge();
+            if (bridge == NULL || bridge->cancel_download == NULL) {
+                return 0;
+            }
+            return bridge->cancel_download(request_id);
+        }
+        return 0;
     }
 }
 

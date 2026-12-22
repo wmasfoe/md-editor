@@ -76,6 +76,8 @@ export function failureCopy(code: DictationFailureCode | null): string {
       return t("editor.dictation.errors.noAudioDevice");
     case "resourceDownloadFailed":
       return t("editor.dictation.errors.resourceDownloadFailed");
+    case "transientFailure":
+      return t("editor.dictation.errors.failed");
     case "busy":
       return t("editor.dictation.errors.busy");
     case "noSpeech":
@@ -145,6 +147,8 @@ export function dictationPermissionCopy(
       return t("editor.dictation.permission.backendUnavailable");
     case "noAudioDevice":
       return t("editor.dictation.permission.noAudioDevice");
+    case "transientFailure":
+      return t("editor.dictation.permission.failed");
     case "failed":
       return t("editor.dictation.permission.failed");
     default:
@@ -169,6 +173,7 @@ export function dictationNeedsRetry(
     status === "resourcesRequired" ||
     status === "backendUnavailable" ||
     status === "noAudioDevice" ||
+    status === "transientFailure" ||
     status === "failed"
   );
 }

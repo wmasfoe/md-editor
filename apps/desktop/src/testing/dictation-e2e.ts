@@ -18,7 +18,8 @@ export interface DictationE2eCalls {
   readonly stop: readonly { readonly sessionId: string; readonly cancel: boolean }[];
   readonly haptic: readonly DictationHapticPattern[];
   readonly openSystemSettings: readonly DictationSystemSettingsTarget[];
-  readonly downloadResources: readonly { readonly locale: string }[];
+  readonly downloadResources: readonly { readonly requestId: number; readonly locale: string }[];
+  readonly cancelDownloadResources: readonly { readonly requestId: number }[];
 }
 
 export interface DictationE2eApi {
@@ -48,7 +49,8 @@ class DictationE2eBridge implements DictationBridge {
     stop: Array<{ sessionId: string; cancel: boolean }>;
     haptic: DictationHapticPattern[];
     openSystemSettings: DictationSystemSettingsTarget[];
-    downloadResources: Array<{ locale: string }>;
+    downloadResources: Array<{ requestId: number; locale: string }>;
+    cancelDownloadResources: Array<{ requestId: number }>;
   } = {
     prepare: [],
     start: [],
@@ -56,6 +58,7 @@ class DictationE2eBridge implements DictationBridge {
     haptic: [],
     openSystemSettings: [],
     downloadResources: [],
+    cancelDownloadResources: [],
   };
   readonly #handlers = new Map<string, (event: DictationEvent) => void>();
   #lastSessionId: string | null = null;
@@ -80,6 +83,7 @@ class DictationE2eBridge implements DictationBridge {
     this.#calls.haptic.length = 0;
     this.#calls.openSystemSettings.length = 0;
     this.#calls.downloadResources.length = 0;
+    this.#calls.cancelDownloadResources.length = 0;
     this.#handlers.clear();
     this.#downloadProgressHandlers.length = 0;
     this.#lastSessionId = null;
@@ -167,10 +171,11 @@ class DictationE2eBridge implements DictationBridge {
   }
 
   async downloadResources(input: {
+    requestId: number;
     locale: string;
     onProgress: (progress: DictationResourceProgress) => void;
   }): Promise<void> {
-    this.#calls.downloadResources.push({ locale: input.locale });
+    this.#calls.downloadResources.push({ requestId: input.requestId, locale: input.locale });
     const entry = { locale: input.locale, onProgress: input.onProgress };
     this.#downloadProgressHandlers.push(entry);
     try {
@@ -180,6 +185,10 @@ class DictationE2eBridge implements DictationBridge {
       const index = this.#downloadProgressHandlers.indexOf(entry);
       if (index >= 0) this.#downloadProgressHandlers.splice(index, 1);
     }
+  }
+
+  cancelDownloadResources(input: { requestId: number }): void {
+    this.#calls.cancelDownloadResources.push({ requestId: input.requestId });
   }
 
   haptic(pattern: DictationHapticPattern): void {
@@ -198,6 +207,7 @@ class DictationE2eBridge implements DictationBridge {
       haptic: [...this.#calls.haptic],
       openSystemSettings: [...this.#calls.openSystemSettings],
       downloadResources: this.#calls.downloadResources.map((item) => ({ ...item })),
+      cancelDownloadResources: this.#calls.cancelDownloadResources.map((item) => ({ ...item })),
     };
   }
   getLastSessionId(): string | null {

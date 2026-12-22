@@ -43,15 +43,19 @@ export function createTauriDictationBridge(): DictationBridge {
       // or fail the dictation state machine and only whitelisted targets cross IPC.
       void invoke<void>("dictation_open_system_settings", { target }).catch(() => {});
     },
-    async downloadResources({ locale, onProgress }) {
+    async downloadResources({ requestId, locale, onProgress }) {
       const channel = new Channel<unknown>((payload) => {
         const progress = normalizeDictationResourceProgress(payload);
         if (progress) onProgress(progress);
       });
       await invoke<void>("dictation_download_resources", {
+        requestId,
         locale,
         onEvent: channel,
       });
+    },
+    async cancelDownloadResources({ requestId }) {
+      await invoke<void>("dictation_cancel_resource_download", { requestId });
     },
   };
 }

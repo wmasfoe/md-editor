@@ -14,7 +14,9 @@ export type DictationPrepareStatus =
   | "localeUnsupported"
   | "resourcesRequired"
   | "backendUnavailable"
-  | "noAudioDevice";
+  | "noAudioDevice"
+  /** Transient metadata/status query timeout or failure; retryable, not permanent unsupported. */
+  | "transientFailure";
 
 export type DictationErrorCode =
   | DictationPrepareStatus
@@ -79,9 +81,17 @@ export interface DictationBridge {
    * test bridges without the macOS 26+ path keep working.
    */
   readonly downloadResources?: (input: {
+    readonly requestId: number;
     readonly locale: DictationLocale;
     readonly onProgress: (progress: DictationResourceProgress) => void;
   }) => Promise<void>;
+  /**
+   * Cancels an in-flight explicit resource download by request id. Called on
+   * disable, language change and unmount; optional for legacy test bridges.
+   */
+  readonly cancelDownloadResources?: (input: {
+    readonly requestId: number;
+  }) => void | Promise<void>;
 }
 
 export type DictationFormatContext = "prose" | "heading" | "code" | "inline";

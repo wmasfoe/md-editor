@@ -17,6 +17,9 @@ pub(crate) enum DictationStatus {
     ResourcesRequired,
     BackendUnavailable,
     NoAudioDevice,
+    /// Transient status-query failure (for example a metadata timeout). Never
+    /// reported as a permanent unsupported/unavailable verdict.
+    TransientFailure,
 }
 
 impl DictationStatus {
@@ -32,6 +35,7 @@ impl DictationStatus {
             Self::ResourcesRequired => "resourcesRequired",
             Self::BackendUnavailable => "backendUnavailable",
             Self::NoAudioDevice => "noAudioDevice",
+            Self::TransientFailure => "transientFailure",
         }
     }
 
@@ -48,6 +52,7 @@ impl DictationStatus {
             Self::ResourcesRequired => Some(DictationError::ResourcesRequired),
             Self::BackendUnavailable => Some(DictationError::BackendUnavailable),
             Self::NoAudioDevice => Some(DictationError::NoAudioDevice),
+            Self::TransientFailure => Some(DictationError::Failed),
         }
     }
 
@@ -61,6 +66,7 @@ impl DictationStatus {
             2 => Self::MicrophoneDenied,
             3 => Self::SpeechDenied,
             4 => Self::Unsupported,
+            9 => Self::TransientFailure,
             11 => Self::LocaleUnsupported,
             12 => Self::ResourcesRequired,
             13 => Self::BackendUnavailable,

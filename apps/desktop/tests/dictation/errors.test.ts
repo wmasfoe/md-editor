@@ -15,6 +15,7 @@ describe("dictation payload normalization", () => {
       "resourcesRequired",
       "backendUnavailable",
       "noAudioDevice",
+      "transientFailure",
     ]) {
       expect(normalizeDictationPrepareStatus(status)).toBe(status);
     }

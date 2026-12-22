@@ -72,6 +72,7 @@ describe("Tauri dictation bridge explicit resource downloads", () => {
     invokeMock.mockImplementationOnce(async (command: string, args: Record<string, unknown>) => {
       expect(command).toBe("dictation_download_resources");
       expect(args.locale).toBe("zh-CN");
+      expect(args.requestId).toBe(42);
       const channel = args.onEvent as { onmessage: (payload: unknown) => void };
       channel.onmessage({ type: "progress" });
       channel.onmessage({ type: "progress", fraction: 0.75 });
@@ -81,6 +82,7 @@ describe("Tauri dictation bridge explicit resource downloads", () => {
     });
     const bridge = createTauriDictationBridge();
     await bridge.downloadResources?.({
+      requestId: 42,
       locale: "zh-CN",
       onProgress: (event) => progress.push(event),
     });
@@ -91,7 +93,17 @@ describe("Tauri dictation bridge explicit resource downloads", () => {
     invokeMock.mockRejectedValueOnce(new Error("resourceDownloadFailed"));
     const bridge = createTauriDictationBridge();
     await expect(
-      bridge.downloadResources?.({ locale: "en-US", onProgress: () => {} }),
+      bridge.downloadResources?.({ requestId: 43, locale: "en-US", onProgress: () => {} }),
     ).rejects.toThrow("resourceDownloadFailed");
+  });
+
+  it("forwards request-id cancellation to dictation_cancel_resource_download", async () => {
+    invokeMock.mockResolvedValueOnce(undefined);
+    const bridge = createTauriDictationBridge();
+    expect(bridge.cancelDownloadResources).toBeTypeOf("function");
+    await bridge.cancelDownloadResources?.({ requestId: 77 });
+    expect(invokeMock).toHaveBeenCalledWith("dictation_cancel_resource_download", {
+      requestId: 77,
+    });
   });
 });

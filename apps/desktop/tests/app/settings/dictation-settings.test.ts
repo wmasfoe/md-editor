@@ -252,7 +252,7 @@ describe("dictation copy", () => {
         expect(permission[key].length).toBeGreaterThan(0);
       }
       expect(errors.resourceDownloadFailed.length).toBeGreaterThan(0);
-      for (const key of ["waiting", "downloading", "progressAria", "failed"]) {
+      for (const key of ["waiting", "downloading", "progressAria", "failed", "timeout"]) {
         expect(`${name}.resources.${key}=${typeof resources[key]}`).toBe(
           `${name}.resources.${key}=string`,
         );

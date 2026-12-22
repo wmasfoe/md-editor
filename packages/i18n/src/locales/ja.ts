@@ -667,6 +667,7 @@ export const ja: TranslationSchema = {
         progressAria: "オンデバイス音声入力モデルのダウンロード進捗",
         failed:
           "オンデバイス音声入力モデルのダウンロードに失敗しました · ネットワークを確認してから再試行してください",
+        timeout: "オンデバイス音声入力モデルの準備がタイムアウトしました · 再試行してください",
       },
       status: {
         preparing: "準備中…",

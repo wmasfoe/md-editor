@@ -660,6 +660,7 @@ export const en: TranslationSchema = {
         downloading: "Downloading the on-device speech model… {{progress}}%",
         progressAria: "On-device speech model download progress",
         failed: "Could not download the on-device speech model · Check your connection, then retry",
+        timeout: "Timed out preparing the on-device speech model · Please retry",
       },
       status: {
         preparing: "Preparing…",

@@ -93,10 +93,16 @@ struct MockShared {
     start_calls: AtomicUsize,
     /// Locales passed to `download_resources`.
     download_calls: Mutex<Vec<String>>,
+    /// Request ids passed to `download_resources`.
+    download_request_ids: Mutex<Vec<u64>>,
+    /// Timeouts passed to `download_resources`.
+    download_timeouts: Mutex<Vec<Duration>>,
     /// Optional error returned by `download_resources`.
     download_error: Mutex<Option<DictationError>>,
     /// Progress values emitted by `download_resources`.
     download_progress: Mutex<Vec<Option<f64>>>,
+    /// Request ids passed to `cancel_resource_download`.
+    cancel_download_ids: Mutex<Vec<u64>>,
 }
 
 impl Default for MockShared {
@@ -117,8 +123,11 @@ impl Default for MockShared {
             start_finished: AtomicUsize::new(0),
             start_calls: AtomicUsize::new(0),
             download_calls: Mutex::new(Vec::new()),
+            download_request_ids: Mutex::new(Vec::new()),
+            download_timeouts: Mutex::new(Vec::new()),
             download_error: Mutex::new(None),
             download_progress: Mutex::new(Vec::new()),
+            cancel_download_ids: Mutex::new(Vec::new()),
         }
     }
 }
@@ -228,6 +237,18 @@ impl MockBackend {
     fn download_progress(&self) -> Vec<Option<f64>> {
         self.shared.download_progress.lock().unwrap().clone()
     }
+
+    fn download_request_ids(&self) -> Vec<u64> {
+        self.shared.download_request_ids.lock().unwrap().clone()
+    }
+
+    fn download_timeouts(&self) -> Vec<Duration> {
+        self.shared.download_timeouts.lock().unwrap().clone()
+    }
+
+    fn cancel_download_ids(&self) -> Vec<u64> {
+        self.shared.cancel_download_ids.lock().unwrap().clone()
+    }
 }
 
 impl Backend for MockBackend {
@@ -251,9 +272,17 @@ impl Backend for MockBackend {
 
     fn download_resources(
         &self,
+        request_id: u64,
         locale: &str,
+        timeout: Duration,
         progress: ResourceProgressSink,
     ) -> Result<(), DictationError> {
+        self.shared
+            .download_request_ids
+            .lock()
+            .unwrap()
+            .push(request_id);
+        self.shared.download_timeouts.lock().unwrap().push(timeout);
         self.shared
             .download_calls
             .lock()
@@ -271,6 +300,15 @@ impl Backend for MockBackend {
             Some(error) => Err(error),
             None => Ok(()),
         }
+    }
+
+    fn cancel_resource_download(&self, request_id: u64) -> bool {
+        self.shared
+            .cancel_download_ids
+            .lock()
+            .unwrap()
+            .push(request_id);
+        request_id != 999
     }
 
     fn start(
@@ -2029,6 +2067,18 @@ fn modern_status_and_error_codes_stay_distinct_and_round_trip() {
         DictationError::ResourceDownloadFailed
     );
     assert_eq!(
+        DictationStatus::from_native_code(9),
+        DictationStatus::TransientFailure
+    );
+    assert_eq!(
+        DictationStatus::TransientFailure.as_str(),
+        "transientFailure"
+    );
+    assert_eq!(
+        DictationStatus::TransientFailure.to_error(),
+        Some(DictationError::Failed)
+    );
+    assert_eq!(
         DictationError::ResourceDownloadFailed.as_str(),
         "resourceDownloadFailed"
     );
@@ -2056,27 +2106,44 @@ fn explicit_resource_download_is_validated_delegated_and_reports_progress() {
         Arc::new(move |fraction| observed.lock().unwrap().push(fraction))
     };
     service
-        .download_resources("zh-CN", Arc::clone(&progress_sink))
+        .download_resources(7, "zh-CN", Arc::clone(&progress_sink))
         .expect("download succeeds");
     assert_eq!(backend.download_calls(), vec!["zh-CN"]);
+    assert_eq!(backend.download_request_ids(), vec![7]);
+    assert_eq!(
+        backend.download_timeouts(),
+        vec![super::service::DEFAULT_RESOURCE_DOWNLOAD_TIMEOUT]
+    );
     assert_eq!(backend.download_progress(), vec![Some(0.4), None]);
     assert_eq!(observed.lock().unwrap().clone(), vec![Some(0.4), None]);
 
     let error_sink: ResourceProgressSink = Arc::new(|_| {});
     backend.set_download_error(DictationError::ResourceDownloadFailed);
     assert_eq!(
-        service.download_resources("en-US", error_sink),
+        service.download_resources(8, "en-US", error_sink),
         Err(DictationError::ResourceDownloadFailed)
     );
     assert_eq!(backend.download_calls(), vec!["zh-CN", "en-US"]);
-    // Invalid BCP-47 tags never reach the backend.
+    assert_eq!(backend.download_request_ids(), vec![7, 8]);
+    // Invalid BCP-47 tags and request id zero never reach the backend.
     let calls_before = backend.download_calls().len();
     let sink: ResourceProgressSink = Arc::new(|_| {});
     assert_eq!(
-        service.download_resources("not a locale", sink),
+        service.download_resources(9, "not a locale", sink),
         Err(DictationError::Unsupported)
     );
+    assert_eq!(
+        service.download_resources(0, "zh-CN", Arc::new(|_| {})),
+        Err(DictationError::Failed)
+    );
     assert_eq!(backend.download_calls().len(), calls_before);
+
+    // Cancel is delegated by request id and idempotent/validated.
+    assert!(service.cancel_resource_download(7));
+    assert_eq!(backend.cancel_download_ids(), vec![7]);
+    assert!(!service.cancel_resource_download(0));
+    assert!(!service.cancel_resource_download(999));
+    assert_eq!(backend.cancel_download_ids(), vec![7, 999]);
 }
 
 // ---------------------------------------------------------------------------
@@ -2157,6 +2224,94 @@ fn build_support_selects_macos_bridge_by_target_os_and_early_returns_otherwise()
     assert!(plan.swift_frameworks.contains(&"Speech"));
     assert!(plan.swift_frameworks.contains(&"AVFoundation"));
     assert!(plan.swift_frameworks.contains(&"Foundation"));
+}
+
+#[test]
+fn swift_build_requirement_is_explicit_for_release_and_ci() {
+    assert!(build_support::swift_build_required("release", None));
+    assert!(build_support::swift_build_required("debug", Some("1")));
+    assert!(build_support::swift_build_required("debug", Some("true")));
+    assert!(build_support::swift_build_required("debug", Some("YES")));
+    assert!(!build_support::swift_build_required("debug", None));
+    assert!(!build_support::swift_build_required("test", None));
+    assert!(!build_support::swift_build_required("debug", Some("0")));
+    assert!(!build_support::sdk_supports_modern_speech(15));
+    assert!(!build_support::sdk_supports_modern_speech(25));
+    assert!(build_support::sdk_supports_modern_speech(26));
+    assert!(build_support::sdk_supports_modern_speech(27));
+}
+
+#[test]
+fn atomic_publish_file_never_exposes_partial_or_mixed_artifact() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let dir = std::env::temp_dir().join(format!(
+        "md-editor-atomic-publish-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let source_a = dir.join("a.bin");
+    let source_b = dir.join("b.bin");
+    let destination = dir.join("published.bin");
+    let bytes_a = vec![b'A'; 64 * 1024];
+    let bytes_b = vec![b'B'; 96 * 1024];
+    std::fs::write(&source_a, &bytes_a).unwrap();
+    std::fs::write(&source_b, &bytes_b).unwrap();
+    build_support::atomic_publish_file(&source_a, &destination).unwrap();
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let reader_destination = destination.clone();
+    let reader_stop = Arc::clone(&stop);
+    let reader = std::thread::spawn(move || {
+        let mut reads = 0usize;
+        while !reader_stop.load(Ordering::SeqCst) || reads < 8 {
+            if let Ok(content) = std::fs::read(&reader_destination) {
+                let all_a = content.len() == bytes_a.len() && content.iter().all(|b| *b == b'A');
+                let all_b = content.len() == bytes_b.len() && content.iter().all(|b| *b == b'B');
+                assert!(
+                    all_a || all_b,
+                    "reader observed partial/mixed publish length={}",
+                    content.len()
+                );
+                reads += 1;
+            }
+            std::thread::yield_now();
+        }
+    });
+    let mut writers = Vec::new();
+    for index in 0..4 {
+        let source = if index % 2 == 0 {
+            source_a.clone()
+        } else {
+            source_b.clone()
+        };
+        let destination = destination.clone();
+        writers.push(std::thread::spawn(move || {
+            for _ in 0..70 {
+                build_support::atomic_publish_file(&source, &destination).unwrap();
+            }
+        }));
+    }
+    for writer in writers {
+        writer.join().unwrap();
+    }
+    stop.store(true, Ordering::SeqCst);
+    reader.join().unwrap();
+    let leftovers: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "temporary publish files must be renamed away"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // ---------------------------------------------------------------------------
@@ -2345,21 +2500,39 @@ fn macos_26_swift_backend_route_is_isolated_and_uses_only_26_apis() {
             "macOS 26 Swift backend must not reference {forbidden}"
         );
     }
-    // Status verification must not trigger downloads; only the explicit
-    // download function calls downloadAndInstall().
-    let before_download = swift
-        .split("private func inkDownloadResources(")
-        .nth(1)
-        .and_then(|rest| rest.split("// MARK: - Session").next())
-        .expect("download function must exist");
+    // Passive metadata status must not prepare analyzers, reserve, release or
+    // trigger downloads; only the explicit download pipeline calls
+    // downloadAndInstall() and only it releases newly-added reservations.
     let status_section = swift
-        .split("private func inkVerifyPrepare(")
+        .split("func metadataStatus(_ localeId: String) async -> Int32 {")
         .nth(1)
-        .and_then(|rest| rest.split("private final class InkProgressBox").next())
-        .expect("status functions must exist");
+        .and_then(|rest| rest.split("func resourceStatus(_ localeId: String)").next())
+        .expect("metadata status function must exist");
+    assert!(!status_section.contains("prepareToAnalyze"));
     assert!(!status_section.contains("downloadAndInstall"));
     assert!(!status_section.contains("assetInstallationRequest"));
-    assert!(before_download.contains("downloadAndInstall()"));
+    assert!(!status_section.contains("driver.reserve"));
+    assert!(!status_section.contains("driver.release"));
+    let download_section = swift
+        .split("private func performDownload(_ request: InkDownloadRequest) async -> Int32 {")
+        .nth(1)
+        .and_then(|rest| rest.split("// MARK: - Speech analyzer abstraction").next())
+        .expect("download pipeline must exist");
+    assert!(download_section.contains("downloadAndInstall()"));
+    assert!(swift.contains("ink_swift_cancel_resource_download"));
+    assert!(swift.contains("func cancelDownload(requestId: UInt64, status: Int32) async -> Bool"));
+    assert!(swift
+        .contains("func settleReservation(_ request: InkDownloadRequest, success: Bool) async"));
+    assert!(swift.contains("pendingOwnedLocales"));
+    assert!(swift.contains("retainedReservedLocales"));
+    assert!(swift.contains("func beginSession(localeKey: String) async -> Bool"));
+    assert!(swift.contains("endCoordinatorSessionOnce"));
+    assert!(swift.contains("InkSwiftTestSupport") || swift.contains("testRunSyntheticFile"));
+    let swift_tests = include_str!("macos_bridge/swift_tests/ink_dictation_speech_tests.swift");
+    assert!(swift_tests.contains("testRealModuleSyntheticFileIfAvailable"));
+    assert!(swift_tests.contains("SKIP_REAL_MODULE"));
+    assert!(swift_tests.contains("testPrepareCountAndTimeoutCancellation"));
+    assert!(swift_tests.contains("testCancelAndTimeoutReleaseNewReservationAndRetry"));
     // Legacy TCC guard strings are preserved for the pre-26 path.
     assert_eq!(objc.matches("INKCanRequestSystemPermission()").count(), 2);
 }
@@ -2753,6 +2926,18 @@ fn system_settings_target_serde_matches_the_frontend_contract() {
         assert!(
             serde_json::from_str::<DictationSystemSettingsTarget>(rejected).is_err(),
             "target {rejected} must be rejected"
+        );
+    }
+}
+
+#[test]
+fn cancel_download_window_admission_allows_main_or_settings_without_focus() {
+    use super::is_dictation_cancel_download_allowed;
+    for label in ["main", "settings", "about", "unknown", ""] {
+        assert_eq!(
+            is_dictation_cancel_download_allowed(label),
+            matches!(label, "main" | "settings"),
+            "unexpected cancel admission for label={label}"
         );
     }
 }

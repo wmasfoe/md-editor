@@ -645,6 +645,7 @@ export const zh = {
         downloading: "正在下载本机听写模型… {{progress}}%",
         progressAria: "本机听写模型下载进度",
         failed: "本机听写模型下载失败 · 请检查网络后重试",
+        timeout: "本机听写模型准备超时 · 请重试",
       },
       status: {
         preparing: "正在准备…",

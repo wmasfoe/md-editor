@@ -409,8 +409,10 @@ test.describe("dictation settings card and default-off behaviour", () => {
 
     await page.locator('[data-testid="dictation-enabled-toggle"]').click();
     await expect
-      .poll(async () => (await getCalls(page)).downloadResources)
-      .toEqual([{ locale: "zh-CN" }]);
+      .poll(async () => (await getCalls(page)).downloadResources.map((call) => call.locale))
+      .toEqual(["zh-CN"]);
+    const downloadCalls = (await getCalls(page)).downloadResources;
+    expect(downloadCalls[0]?.requestId).toEqual(expect.any(Number));
     await expect(status).toContainText("正在等待系统下载本机听写模型");
     await expect(status).toHaveAttribute("aria-busy", "true");
     await page.evaluate(() =>

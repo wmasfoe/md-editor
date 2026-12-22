@@ -113,7 +113,6 @@ import {
 import { createRendererProbe } from "./controller/probe.ts";
 import { setHostVisibility } from "./controller/host-visibility.ts";
 import { disposeDictationLandingHighlight } from "./controller/selection-replacement.ts";
-
 import { startComposition, finishComposition } from "./controller/composition.ts";
 import {
   executeDocumentLint,
@@ -122,7 +121,6 @@ import {
   type MarkdownLintFixAllResult,
 } from "../lint/index.ts";
 import { type Diagnostic } from "@codemirror/lint";
-
 let nextRendererId = 1;
 export class CodeMirrorRendererController {
   readonly clientId: string;
