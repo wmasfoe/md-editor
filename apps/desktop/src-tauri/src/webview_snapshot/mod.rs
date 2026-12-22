@@ -18,9 +18,13 @@ mod stub;
 #[cfg(test)]
 mod tests;
 
+#[cfg(any(target_os = "macos", test))]
 pub(crate) const SNAPSHOT_MAGIC: u32 = 0x494B_534E;
+#[cfg(any(target_os = "macos", test))]
 pub(crate) const SNAPSHOT_HEADER_BYTES: usize = 12;
+#[cfg(target_os = "macos")]
 pub(crate) const DEFAULT_MAX_PIXEL_WIDTH: u32 = 1024;
+#[cfg(any(target_os = "macos", test))]
 pub(crate) const DEFAULT_MAX_TOTAL_PIXELS: u64 = 800_000;
 
 static IN_FLIGHT_WINDOWS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
@@ -60,6 +64,7 @@ pub(crate) fn is_allowed_snapshot_window(label: &str, is_visible: bool) -> bool 
     matches!(label, "main" | "settings") && is_visible
 }
 
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn encode_snapshot_packet(width: u32, height: u32, pixels: &[u8]) -> Option<Vec<u8>> {
     if width == 0 || height == 0 {
         return None;

@@ -7,9 +7,12 @@ mod build_support;
 use std::path::Path;
 
 use super::{
-    encode_snapshot_packet, is_allowed_snapshot_window, InFlightWindowGuard,
-    DEFAULT_MAX_TOTAL_PIXELS, SNAPSHOT_HEADER_BYTES, SNAPSHOT_MAGIC,
+    encode_snapshot_packet, is_allowed_snapshot_window, InFlightWindowGuard, SNAPSHOT_HEADER_BYTES,
+    SNAPSHOT_MAGIC,
 };
+
+#[cfg(target_os = "macos")]
+use super::DEFAULT_MAX_TOTAL_PIXELS;
 
 #[cfg(target_os = "macos")]
 mod macos_ffi {
