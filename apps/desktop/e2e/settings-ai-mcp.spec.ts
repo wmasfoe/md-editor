@@ -178,6 +178,34 @@ test.describe("settings: progressive AI engines", () => {
     await installRefractionFilterObserver(page);
     await page.getByTestId("ai-cloud-toggle").check();
     await expect(page.getByTestId("ai-cloud-toggle")).toBeChecked();
+    // 先验证短生命周期的 running/filter（full 2.82s、filter 1.24s），再做字段/布局断言，避免慢 CI 错过窗口。
+    // 0 → 1 触发顶层全屏光晕组件（e2e 中无跨窗 Tauri，但本地光晕必须启动）。
+    await expect(page.locator('[data-ai-beam-state="running"]').first()).toBeVisible({
+      timeout: 4000,
+    });
+    await expectSettingsTitleBarCoverage(page, true);
+    const refractionTarget = page.locator("[data-ai-refraction-target]").first();
+    await expect.poll(() => hasSeenRefractionFilter(page), { timeout: 3000 }).toBe(true);
+    // 光晕覆盖层与内容层外轮廓保持对齐，窗口外轮廓不被折射滤镜拉歪。
+    const beamBox = await page.evaluate(() => {
+      const target = document.querySelector("[data-ai-refraction-target]");
+      const overlay = target?.parentElement?.querySelector(":scope > [data-ai-beam-state]");
+      if (!target || !overlay) return null;
+      const targetRect = target.getBoundingClientRect();
+      const overlayRect = overlay.getBoundingClientRect();
+      return {
+        dx: Math.abs(targetRect.left - overlayRect.left),
+        dy: Math.abs(targetRect.top - overlayRect.top),
+        dw: Math.abs(targetRect.width - overlayRect.width),
+        dh: Math.abs(targetRect.height - overlayRect.height),
+      };
+    });
+    expect(beamBox).not.toBeNull();
+    expect(beamBox!.dx).toBeLessThanOrEqual(1.5);
+    expect(beamBox!.dy).toBeLessThanOrEqual(1.5);
+    expect(beamBox!.dw).toBeLessThanOrEqual(1.5);
+    expect(beamBox!.dh).toBeLessThanOrEqual(1.5);
+
     await waitForEngineReveal(page, "cloud");
 
     const cloudCard = page.locator('[data-ai-engine-card="cloud"]');
@@ -223,33 +251,6 @@ test.describe("settings: progressive AI engines", () => {
       page.getByText("允许输入停顿时自动向云端发起建议与文档上下文提炼。"),
     ).toBeVisible();
     await expect(page.getByTestId("ai-feature-auto-suggest")).not.toBeChecked();
-
-    // 0 → 1 触发顶层全屏光晕组件（e2e 中无跨窗 Tauri，但本地光晕必须启动）。
-    await expect(page.locator('[data-ai-beam-state="running"]').first()).toBeVisible({
-      timeout: 4000,
-    });
-    await expectSettingsTitleBarCoverage(page, true);
-    const refractionTarget = page.locator("[data-ai-refraction-target]").first();
-    await expect.poll(() => hasSeenRefractionFilter(page), { timeout: 3000 }).toBe(true);
-    // 光晕覆盖层与内容层外轮廓保持对齐，窗口外轮廓不被折射滤镜拉歪。
-    const beamBox = await page.evaluate(() => {
-      const target = document.querySelector("[data-ai-refraction-target]");
-      const overlay = target?.parentElement?.querySelector(":scope > [data-ai-beam-state]");
-      if (!target || !overlay) return null;
-      const targetRect = target.getBoundingClientRect();
-      const overlayRect = overlay.getBoundingClientRect();
-      return {
-        dx: Math.abs(targetRect.left - overlayRect.left),
-        dy: Math.abs(targetRect.top - overlayRect.top),
-        dw: Math.abs(targetRect.width - overlayRect.width),
-        dh: Math.abs(targetRect.height - overlayRect.height),
-      };
-    });
-    expect(beamBox).not.toBeNull();
-    expect(beamBox!.dx).toBeLessThanOrEqual(1.5);
-    expect(beamBox!.dy).toBeLessThanOrEqual(1.5);
-    expect(beamBox!.dw).toBeLessThanOrEqual(1.5);
-    expect(beamBox!.dh).toBeLessThanOrEqual(1.5);
 
     // 全屏光束结束后回到 idle（组件卸载）且目标容器 filter 彻底清空。
     await expect(page.locator('[data-ai-beam-state="running"]')).toHaveCount(0, {
