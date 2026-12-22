@@ -10,10 +10,36 @@ import type { WebSettings } from "./web-settings";
 export function resolveEffectiveColorScheme(theme: "light" | "dark" | "system"): "light" | "dark" {
   if (theme === "dark") return "dark";
   if (theme === "light") return "light";
-  if (typeof window !== "undefined" && window.matchMedia("(prefers-color-scheme: dark)").matches) {
+  if (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-color-scheme: dark)").matches
+  ) {
     return "dark";
   }
   return "light";
+}
+
+/**
+ * 读取当前 Web 页面实际生效的明暗主题：
+ * 优先取 `applyDesktopTheme` 写入根节点的 `data-theme-scheme`，缺失时回退到设置偏好解析。
+ */
+export function resolveActiveColorScheme(
+  fallbackTheme: "light" | "dark" | "system",
+): "light" | "dark" {
+  if (typeof document !== "undefined") {
+    const scheme = document.documentElement?.dataset?.themeScheme;
+    if (scheme === "light" || scheme === "dark") {
+      return scheme;
+    }
+    if (document.documentElement?.classList?.contains("dark")) {
+      return "dark";
+    }
+    if (document.documentElement?.classList?.contains("light")) {
+      return "light";
+    }
+  }
+  return resolveEffectiveColorScheme(fallbackTheme);
 }
 
 export function applyDesktopTheme(settings: WebSettings): () => void {
