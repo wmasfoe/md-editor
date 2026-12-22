@@ -236,13 +236,63 @@ export function drawFallbackBorder(
   ctx.restore();
 }
 
-/** 清空画布（idle 态保持干净无残留）。 */
-export function clearCanvasElement(canvas: HTMLCanvasElement | null): void {
+/**
+ * 清空 2D 降级画布内容，但**不重置 width/height**。
+ *
+ * 常驻 overlay 需要保留已初始化的 canvas 尺寸与 WebGL 上下文；WebGL 渲染器的清理由
+ * `GlassBeamRenderer.clear()` 负责，这里只清理曾创建过的 2D fallback context，避免 idle
+ * 阶段调用 `getContext("2d")` 抢占 WebGL canvas。
+ */
+export function clearCanvasElement(
+  canvas: HTMLCanvasElement | null,
+  renderer?: { readonly clear: () => void } | null,
+): void {
   if (!canvas) return;
+  if (renderer) {
+    renderer.clear();
+    return;
+  }
+  const ctx = twoDContextByCanvas.get(canvas);
+  if (!ctx) return;
   try {
-    canvas.width = 0;
-    canvas.height = 0;
+    ctx.clearRect(0, 0, Math.max(0, canvas.width), Math.max(0, canvas.height));
   } catch {
     // 忽略不可用 canvas 环境。
   }
+}
+
+type IdleWindow = Window & {
+  requestIdleCallback?: (callback: () => void, options?: { readonly timeout?: number }) => number;
+  cancelIdleCallback?: (handle: number) => void;
+};
+
+/**
+ * 在浏览器空闲时执行一次预热任务；不支持 `requestIdleCallback` 的环境回退 setTimeout(250)。
+ *
+ * @returns 取消函数（卸载时清理，避免对已卸载组件执行预热）。
+ */
+export function scheduleIdleTask(
+  callback: () => void,
+  options: { readonly timeout?: number; readonly fallbackDelayMs?: number } = {},
+): () => void {
+  const fallbackDelayMs = options.fallbackDelayMs ?? 250;
+  if (typeof window === "undefined") {
+    const handle = setTimeout(callback, 0);
+    return () => clearTimeout(handle);
+  }
+  const idleWindow = window as IdleWindow;
+  if (typeof idleWindow.requestIdleCallback === "function") {
+    const handle = idleWindow.requestIdleCallback(callback, {
+      timeout: options.timeout ?? 1500,
+    });
+    return () => {
+      try {
+        idleWindow.cancelIdleCallback?.(handle);
+      } catch {
+        // 忽略取消空闲回调时的环境差异。
+      }
+    };
+  }
+  const handle = window.setTimeout(callback, fallbackDelayMs);
+  return () => window.clearTimeout(handle);
 }

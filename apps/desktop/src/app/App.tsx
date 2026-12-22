@@ -69,6 +69,7 @@ import { useEditorOverlayTopInset } from "./editor-overlay-inset";
 import { useDesktopEditorController } from "./controller/useDesktopEditorController";
 import { useStyleLearning } from "./ai/style-learning/use-style-learning";
 import { useMainAiActivationBeam } from "./ai/use-main-ai-activation-beam";
+import { useAiBeamIdleMount } from "./ai/use-ai-beam-idle-mount";
 import { resolveThemeColorScheme } from "./settings/app-settings";
 import { useMcpBridgeActivation } from "../mcp/use-mcp-bridge";
 import {
@@ -209,6 +210,7 @@ function MainApp({
   const { t } = useTranslation();
   const { isSettingsOpen, settings } = useAppSettings();
   const mainBeam = useMainAiActivationBeam();
+  const showMainBeamOverlay = useAiBeamIdleMount(mainBeam.trigger !== null);
   const beamTheme = resolveThemeColorScheme(settings.theme.mode) === "dark" ? "dark" : "light";
   const snapshot = useDocumentSnapshot();
   const { isSidebarVisible } = useSidebarStore();
@@ -588,13 +590,14 @@ function MainApp({
       {/* 全局顶部通知浮层 */}
       <EditorToast toast={toast} />
 
-      {mainBeam.trigger ? (
+      {showMainBeamOverlay ? (
         <Suspense fallback={null}>
           <AiActivationBeamOverlay
             trigger={mainBeam.trigger}
             cancelToken={mainBeam.cancelToken}
             theme={beamTheme}
             refractionTargetRef={mainBeam.contentRef}
+            debugLabel={import.meta.env.DEV ? "main" : undefined}
             onComplete={mainBeam.handleComplete}
           />
         </Suspense>

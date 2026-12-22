@@ -37,7 +37,10 @@ export {
   GLASS_RING_PEAK_NORM,
   getEdgeGuardMaskDataUrl,
   getGlassRingDisplacementDataUrl,
+  isBeamRefractionAssetsReady,
+  prewarmBeamRefractionAssets,
 } from "./displacement-map";
+export { createBeamPerfTracker, type BeamPerfReport, type BeamPerfTracker } from "./beam-perf";
 export {
   GLASS_BEAM_CANCEL_FADE_MS,
   GLASS_BEAM_FRAGMENT_SHADER,
@@ -49,9 +52,13 @@ export {
   GLASS_BEAM_REDUCED_MOTION_TOTAL_MS,
   GLASS_BEAM_SUBTLE_DURATION_MS,
   GLASS_BEAM_SUBTLE_WAVE_DURATION_SEC,
+  GLASS_BEAM_TAIL_BORDER_DEPTH_FACTOR,
+  GLASS_BEAM_TAIL_BORDER_MAX_BLOOM_DEPTH,
+  GLASS_BEAM_TAIL_BORDER_MAX_PX,
   GLASS_BEAM_VERTEX_SHADER,
   createGlassBeamRenderer,
   getGlassBeamRenderer,
+  invalidateGlassBeamRenderer,
   type GlassBeamRenderState,
   type GlassBeamRenderer,
 } from "./glass-shader";

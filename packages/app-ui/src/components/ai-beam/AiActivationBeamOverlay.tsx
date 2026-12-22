@@ -4,11 +4,13 @@
  * 单圈强凸面液态玻璃环（WebGL）+ 窗口四周液态彩虹流光 + 边缘保护的 SVG 文本折射滤镜。
  *
  * 设计要点：
- * - 根容器固定 `pointer-events: none`、`aria-hidden="true"`、`data-ai-beam-state="idle" | "running"`；
- * - idle 时零 RAF、零 `<filter>`、画布清空；每次 trigger.id 变化即重播/替换旧实例，绝不叠两层；
- * - `prefers-reduced-motion: reduce` 跳过 WebGL 与 SVG 位移，仅播放主题色细边 + 柔光静默淡入淡出；
- * - WebGL 不可用时优雅降级为轻量 2D Canvas 边框淡入淡出，绝不抛异常；
- * - `cancelToken` 递增时立即卸除文字折射滤镜，并在 180ms 内柔和淡出后卸载。
+ * - 常驻挂载复用：idle 时仅 `visibility: hidden; opacity: 0`，保留 canvas 与已编译 WebGL renderer，
+ *   RAF 全停、无 filter、不绘制；下次触发零冷启动；
+ * - 挂载后空闲预热 WebGL renderer + 预解码位移图/蒙版，未解码完成前不挂 `style.filter`，避免黑屏闪帧；
+ * - 尺寸由 ResizeObserver 缓存，逐帧渲染不再调用 `getBoundingClientRect()`；
+ * - 主波结束后仅绘制四周 160px 流光条带（8 triangles），中部大片区域跳过 fragment shader；
+ * - `prefers-reduced-motion: reduce` 跳过 WebGL 与 SVG 位移，仅播放主题色细边 + 柔光淡入淡出；
+ * - `cancelToken` 递增时立即卸除文字折射滤镜，并在 180ms 内柔和淡出后回到 idle。
  */
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type RefObject } from "react";
@@ -18,6 +20,7 @@ import {
   type AiActivationBeamIntensity,
 } from "./beam-geometry";
 import { AiBeamRefractionFilter } from "./AiBeamRefractionFilter";
+import { createBeamPerfTracker, type BeamPerfTracker } from "./beam-perf";
 import {
   cancelScheduledFrame,
   clamp01,
@@ -28,6 +31,7 @@ import {
   measureCanvasSize,
   readDevicePixelRatio,
   scheduleFrame,
+  scheduleIdleTask,
   setSvgAttribute,
   setSvgHref,
   smoothstep,
@@ -38,6 +42,8 @@ import {
   GLASS_RING_PEAK_NORM,
   getEdgeGuardMaskDataUrl,
   getGlassRingDisplacementDataUrl,
+  isBeamRefractionAssetsReady,
+  prewarmBeamRefractionAssets,
 } from "./displacement-map";
 import {
   GLASS_BEAM_CANCEL_FADE_MS,
@@ -48,7 +54,9 @@ import {
   GLASS_BEAM_REDUCED_HOLD_MS,
   GLASS_BEAM_REDUCED_MOTION_TOTAL_MS,
   GLASS_BEAM_SUBTLE_DURATION_MS,
+  GLASS_BEAM_SUBTLE_WAVE_DURATION_SEC,
   getGlassBeamRenderer,
+  invalidateGlassBeamRenderer,
   type GlassBeamRenderer,
 } from "./glass-shader";
 
@@ -69,6 +77,8 @@ export interface AiActivationBeamTrigger {
   readonly intensity: AiActivationBeamIntensity;
   /** 延迟开始毫秒数（跨窗传播延迟）。 */
   readonly delayMs?: number;
+  /** 跨窗事件从发射到主窗口收到的耗时（ms），用于 DEV 遥测。 */
+  readonly receiveLagMs?: number;
 }
 
 /** `AiActivationBeamOverlay` 属性。 */
@@ -83,6 +93,8 @@ export interface AiActivationBeamOverlayProps {
   readonly refractionTargetRef?: RefObject<HTMLElement | null>;
   /** 文字折射模式，默认 "rgb"；允许宿主按平台/性能切换。 */
   readonly refractionMode?: AiActivationBeamRefractionMode;
+  /** 仅 DEV 传入（"settings" / "main"）；结束时打印单次 `[ai-beam-perf]` 遥测。 */
+  readonly debugLabel?: string;
   /** 光束自然或取消结束后的回调。 */
   readonly onComplete?: (triggerId: string) => void;
 }
@@ -109,6 +121,7 @@ interface BeamRuntime {
   displacementUrl: string | null;
   displacementUrlResolved: boolean;
   edgeMaskSizeKey: string;
+  readonly perf: BeamPerfTracker | null;
 }
 
 /** React 渲染所需的轻量活动视图状态。 */
@@ -117,6 +130,11 @@ interface ActiveBeamView {
   readonly intensity: AiActivationBeamIntensity;
   readonly reducedMotion: boolean;
   readonly filterMounted: boolean;
+}
+
+interface CanvasSize {
+  readonly width: number;
+  readonly height: number;
 }
 
 /**
@@ -131,8 +149,10 @@ export function AiActivationBeamOverlay({
   cornerRadius = DEFAULT_CORNER_RADIUS,
   refractionTargetRef,
   refractionMode = "rgb",
+  debugLabel,
   onComplete,
 }: AiActivationBeamOverlayProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const reducedMotionFallbackRef = useRef<HTMLDivElement | null>(null);
   const ringImageRef = useRef<SVGFEImageElement | null>(null);
@@ -144,11 +164,15 @@ export function AiActivationBeamOverlay({
   const runtimeRef = useRef<BeamRuntime | null>(null);
   const lastHandledTriggerIdRef = useRef<string | null>(null);
   const lastCancelTokenRef = useRef<number | undefined>(cancelToken);
+  const sizeRef = useRef<CanvasSize | null>(null);
+  const rendererRef = useRef<GlassBeamRenderer | null>(null);
 
   const reducedMotion = useMediaPreference(REDUCED_MOTION_MEDIA_QUERY);
   const reducedTransparency = useMediaPreference(REDUCED_TRANSPARENCY_MEDIA_QUERY);
   const reducedTransparencyRef = useRef(reducedTransparency);
   reducedTransparencyRef.current = reducedTransparency;
+  const reducedMotionRef = useRef(reducedMotion);
+  reducedMotionRef.current = reducedMotion;
 
   const [activeBeam, setActiveBeam] = useState<ActiveBeamView | null>(null);
 
@@ -172,6 +196,11 @@ export function AiActivationBeamOverlay({
     refractionMode,
     onComplete,
   };
+
+  /** 清理 WebGL（保留 context/buffer）或 2D 降级画布，不重置 canvas 尺寸。 */
+  const clearRenderSurface = useCallback((runtimeRenderer?: GlassBeamRenderer | null) => {
+    clearCanvasElement(canvasRef.current, runtimeRenderer ?? rendererRef.current);
+  }, []);
 
   /** 卸除文字折射滤镜并复位位移通道缩放。 */
   const detachRefraction = useCallback(() => {
@@ -204,11 +233,14 @@ export function AiActivationBeamOverlay({
       runtime.filterMounted = false;
       runtime.filterApplied = false;
       detachRefraction();
-      clearCanvasElement(canvasRef.current);
+      clearRenderSurface(runtime.renderer);
       if (runtimeRef.current === runtime) runtimeRef.current = null;
-      if (notifyComplete) propsRef.current.onComplete?.(runtime.triggerId);
+      if (notifyComplete) {
+        runtime.perf?.finish();
+        propsRef.current.onComplete?.(runtime.triggerId);
+      }
     },
-    [detachRefraction],
+    [clearRenderSurface, detachRefraction],
   );
 
   /** 逐帧驱动：取消淡出、降级动效、WebGL/2D 绘制与 SVG 折射更新。 */
@@ -278,7 +310,14 @@ export function AiActivationBeamOverlay({
       }
 
       const elapsedSec = elapsedMs / 1000;
-      const { width, height } = measureCanvasSize(canvas);
+      const waveDurSec =
+        runtime.intensity === "subtle"
+          ? GLASS_BEAM_SUBTLE_WAVE_DURATION_SEC
+          : GLASS_BEAM_FULL_WAVE_DURATION_SEC;
+      runtime.perf?.recordFrame(now, elapsedSec, waveDurSec);
+
+      // 尺寸完全来自 ResizeObserver/挂载时缓存，逐帧零布局读取。
+      const { width, height } = sizeRef.current ?? { width: 1, height: 1 };
       const clampedOrigin = clampOffRectOrigin(
         runtime.originX,
         runtime.originY,
@@ -298,8 +337,15 @@ export function AiActivationBeamOverlay({
       const dpr = readDevicePixelRatio();
       const isDark = props.theme === "dark";
 
-      if (runtime.renderer) {
-        runtime.renderer.render({
+      let renderer = runtime.renderer;
+      if (!renderer) {
+        if (!rendererRef.current) rendererRef.current = getGlassBeamRenderer(canvas);
+        renderer = rendererRef.current;
+        runtime.renderer = renderer;
+      }
+
+      if (renderer) {
+        renderer.render({
           width,
           height,
           dpr,
@@ -335,82 +381,81 @@ export function AiActivationBeamOverlay({
             previous && previous.filterMounted ? { ...previous, filterMounted: false } : previous,
           );
         }
+      } else if (elapsedSec >= waveDurSec) {
+        if (runtime.filterApplied || runtime.filterMounted) {
+          detachRefraction();
+          if (runtime.filterMounted) {
+            runtime.filterMounted = false;
+            setActiveBeam((previous) =>
+              previous && previous.filterMounted ? { ...previous, filterMounted: false } : previous,
+            );
+          }
+        }
+      } else if (!isBeamRefractionAssetsReady(width, height)) {
+        // 位移图与蒙版尚未预解码完成：先播 GPU 玻璃环，完成后的下一帧再挂滤镜防黑屏闪帧。
+        void prewarmBeamRefractionAssets(width, height);
+        if (runtime.filterApplied) detachRefraction();
       } else {
-        const waveDurSec = GLASS_BEAM_FULL_WAVE_DURATION_SEC;
-        if (elapsedSec >= waveDurSec) {
-          if (runtime.filterApplied || runtime.filterMounted) {
-            detachRefraction();
-            if (runtime.filterMounted) {
-              runtime.filterMounted = false;
-              setActiveBeam((previous) =>
-                previous && previous.filterMounted
-                  ? { ...previous, filterMounted: false }
-                  : previous,
+        const tWave = clamp01(elapsedSec / waveDurSec);
+        const waveR = easeOutQuart(tWave) * (maxR * 1.15);
+        const waveEnv =
+          smoothstep(0, 0.055, tWave) * Math.pow(1 - smoothstep(0.48, 1, tWave), 1.22);
+        if (waveEnv <= 0.015 || waveR < 8) {
+          if (runtime.filterApplied) detachRefraction();
+        } else {
+          const ringElement = ringImageRef.current;
+          if (ringElement) {
+            if (!runtime.displacementUrlResolved) {
+              runtime.displacementUrl = getGlassRingDisplacementDataUrl();
+              runtime.displacementUrlResolved = true;
+            }
+            if (runtime.displacementUrl) {
+              setSvgHref(ringElement, runtime.displacementUrl);
+            }
+
+            const edgeMaskElement = edgeMaskRef.current;
+            if (edgeMaskElement) {
+              const maskWidth = Math.max(1, Math.round(width));
+              const maskHeight = Math.max(1, Math.round(height));
+              const sizeKey = `${maskWidth}x${maskHeight}`;
+              if (runtime.edgeMaskSizeKey !== sizeKey) {
+                runtime.edgeMaskSizeKey = sizeKey;
+                setSvgHref(edgeMaskElement, getEdgeGuardMaskDataUrl(maskWidth, maskHeight));
+                edgeMaskElement.setAttribute("x", "0");
+                edgeMaskElement.setAttribute("y", "0");
+                edgeMaskElement.setAttribute("width", String(maskWidth));
+                edgeMaskElement.setAttribute("height", String(maskHeight));
+              }
+            }
+
+            const halfSize = waveR / GLASS_RING_PEAK_NORM;
+            const size = halfSize * 2;
+            ringElement.setAttribute("x", (ox - halfSize).toFixed(1));
+            ringElement.setAttribute("y", (oy - halfSize).toFixed(1));
+            ringElement.setAttribute("width", size.toFixed(1));
+            ringElement.setAttribute("height", size.toFixed(1));
+
+            // 浅色增强文字弯折折射力度至 30px、暗色 24px；色散保持极细微边棱。
+            const baseScale = (isDark ? 24 : 30) * waveEnv;
+            const chromaSpread = (isDark ? 1.1 : 1.5) * waveEnv;
+            if (props.refractionMode === "single") {
+              setSvgAttribute(dispSingleRef.current, "scale", baseScale.toFixed(2));
+            } else {
+              setSvgAttribute(dispRRef.current, "scale", (baseScale + chromaSpread).toFixed(2));
+              setSvgAttribute(dispGRef.current, "scale", baseScale.toFixed(2));
+              setSvgAttribute(
+                dispBRef.current,
+                "scale",
+                Math.max(0, baseScale - chromaSpread).toFixed(2),
               );
             }
-          }
-        } else {
-          const tWave = clamp01(elapsedSec / waveDurSec);
-          const waveR = easeOutQuart(tWave) * (maxR * 1.15);
-          const waveEnv =
-            smoothstep(0, 0.055, tWave) * Math.pow(1 - smoothstep(0.48, 1, tWave), 1.22);
-          if (waveEnv <= 0.015 || waveR < 8) {
-            if (runtime.filterApplied) detachRefraction();
-          } else {
-            const ringElement = ringImageRef.current;
-            if (ringElement) {
-              if (!runtime.displacementUrlResolved) {
-                runtime.displacementUrl = getGlassRingDisplacementDataUrl();
-                runtime.displacementUrlResolved = true;
-              }
-              if (runtime.displacementUrl) {
-                setSvgHref(ringElement, runtime.displacementUrl);
-              }
 
-              const edgeMaskElement = edgeMaskRef.current;
-              if (edgeMaskElement) {
-                const maskWidth = Math.max(1, Math.round(width));
-                const maskHeight = Math.max(1, Math.round(height));
-                const sizeKey = `${maskWidth}x${maskHeight}`;
-                if (runtime.edgeMaskSizeKey !== sizeKey) {
-                  runtime.edgeMaskSizeKey = sizeKey;
-                  setSvgHref(edgeMaskElement, getEdgeGuardMaskDataUrl(maskWidth, maskHeight));
-                  edgeMaskElement.setAttribute("x", "0");
-                  edgeMaskElement.setAttribute("y", "0");
-                  edgeMaskElement.setAttribute("width", String(maskWidth));
-                  edgeMaskElement.setAttribute("height", String(maskHeight));
-                }
-              }
-
-              const halfSize = waveR / GLASS_RING_PEAK_NORM;
-              const size = halfSize * 2;
-              ringElement.setAttribute("x", (ox - halfSize).toFixed(1));
-              ringElement.setAttribute("y", (oy - halfSize).toFixed(1));
-              ringElement.setAttribute("width", size.toFixed(1));
-              ringElement.setAttribute("height", size.toFixed(1));
-
-              // 浅色增强文字弯折折射力度至 30px、暗色 24px；色散保持极细微边棱。
-              const baseScale = (isDark ? 24 : 30) * waveEnv;
-              const chromaSpread = (isDark ? 1.1 : 1.5) * waveEnv;
-              if (props.refractionMode === "single") {
-                setSvgAttribute(dispSingleRef.current, "scale", baseScale.toFixed(2));
-              } else {
-                setSvgAttribute(dispRRef.current, "scale", (baseScale + chromaSpread).toFixed(2));
-                setSvgAttribute(dispGRef.current, "scale", baseScale.toFixed(2));
-                setSvgAttribute(
-                  dispBRef.current,
-                  "scale",
-                  Math.max(0, baseScale - chromaSpread).toFixed(2),
-                );
-              }
-
-              const target = props.refractionTargetRef?.current;
-              if (target) {
-                const filterUrl = `url("#${filterId}")`;
-                // 以唯一 filterId 判定是否已挂载，避免各浏览器 CSSOM 序列化差异导致逐帧重设。
-                if (!target.style.filter.includes(filterId)) target.style.filter = filterUrl;
-                runtime.filterApplied = true;
-              }
+            const target = props.refractionTargetRef?.current;
+            if (target) {
+              const filterUrl = `url("#${filterId}")`;
+              // 以唯一 filterId 判定是否已挂载，避免各浏览器 CSSOM 序列化差异导致逐帧重设。
+              if (!target.style.filter.includes(filterId)) target.style.filter = filterUrl;
+              runtime.filterApplied = true;
             }
           }
         }
@@ -421,11 +466,86 @@ export function AiActivationBeamOverlay({
     [detachRefraction, filterId, stopRuntime],
   );
 
-  // 触发开始 / 替换 / 清空。
+  // canvas 上下文丢失/恢复：失效缓存 renderer，下一次渲染自动重建，不重建 canvas。
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const handleContextLost = (event: Event) => {
+      event.preventDefault();
+      invalidateGlassBeamRenderer(canvas);
+      rendererRef.current = null;
+      const runtime = runtimeRef.current;
+      if (runtime) runtime.renderer = null;
+    };
+    const handleContextRestored = () => {
+      // 先清掉丢失期间可能缓存的 null，确保下一帧/下次触发重新编译并拿到恢复后的 context。
+      invalidateGlassBeamRenderer(canvas);
+      rendererRef.current = null;
+      const runtime = runtimeRef.current;
+      if (runtime) runtime.renderer = null;
+    };
+    canvas.addEventListener("webglcontextlost", handleContextLost);
+    canvas.addEventListener("webglcontextrestored", handleContextRestored);
+    return () => {
+      canvas.removeEventListener("webglcontextlost", handleContextLost);
+      canvas.removeEventListener("webglcontextrestored", handleContextRestored);
+    };
+  }, []);
+
+  // 容器尺寸缓存：ResizeObserver 更新，逐帧渲染不再读取布局；无 RO 环境只测一次。
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    sizeRef.current = measureCanvasSize(canvas);
+    if (typeof ResizeObserver !== "function") return;
+    let observer: ResizeObserver | null = null;
+    try {
+      observer = new ResizeObserver((entries) => {
+        const entry = entries[entries.length - 1];
+        if (!entry) return;
+        const rect = entry.contentRect;
+        if (rect && rect.width > 0 && rect.height > 0) {
+          sizeRef.current = { width: rect.width, height: rect.height };
+          return;
+        }
+        const target = containerRef.current ?? canvas;
+        sizeRef.current = measureCanvasSize(target as HTMLCanvasElement);
+      });
+      observer.observe(containerRef.current ?? canvas);
+    } catch {
+      observer?.disconnect();
+      observer = null;
+    }
+    return () => {
+      observer?.disconnect();
+    };
+  }, []);
+
+  // 空闲预热：常驻挂载后编译 WebGL renderer 并预解码位移图/蒙版，降低首次触发的冷启动顿挫。
+  useEffect(() => {
+    if (reducedMotion) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    return scheduleIdleTask(
+      () => {
+        if (!canvasRef.current || reducedMotionRef.current) return;
+        if (!rendererRef.current) rendererRef.current = getGlassBeamRenderer(canvas);
+        const runtime = runtimeRef.current;
+        if (runtime && !runtime.renderer && !runtime.reducedMotion) {
+          runtime.renderer = rendererRef.current;
+        }
+        const size = sizeRef.current;
+        if (size) void prewarmBeamRefractionAssets(size.width, size.height);
+      },
+      { timeout: 1500, fallbackDelayMs: 250 },
+    );
+  }, [reducedMotion]);
+
+  // 触发开始 / 替换 / 清空（常驻组件在 trigger=null 时保持 idle 隐藏，不重复创建 renderer）。
   useEffect(() => {
     if (!trigger) {
       stopRuntime(runtimeRef.current, false);
-      clearCanvasElement(canvasRef.current);
+      clearRenderSurface();
       lastHandledTriggerIdRef.current = null;
       setActiveBeam(null);
       return;
@@ -455,6 +575,11 @@ export function AiActivationBeamOverlay({
       displacementUrl: null,
       displacementUrlResolved: false,
       edgeMaskSizeKey: "",
+      perf: createBeamPerfTracker({
+        debugLabel,
+        receiveLagMs: trigger.receiveLagMs,
+        delayMs,
+      }),
     };
     runtimeRef.current = runtime;
     setActiveBeam({
@@ -465,10 +590,19 @@ export function AiActivationBeamOverlay({
     });
 
     if (!isReducedMotion && canvasRef.current) {
-      runtime.renderer = getGlassBeamRenderer(canvasRef.current);
+      if (!rendererRef.current) rendererRef.current = getGlassBeamRenderer(canvasRef.current);
+      runtime.renderer = rendererRef.current;
     }
     runtime.frame = scheduleFrame((time) => stepRuntime(runtime, time));
-  }, [reducedMotion, refractionMode, stepRuntime, stopRuntime, trigger]);
+  }, [
+    clearRenderSurface,
+    debugLabel,
+    reducedMotion,
+    refractionMode,
+    stepRuntime,
+    stopRuntime,
+    trigger,
+  ]);
 
   // cancelToken 递增：立即卸除文字折射滤镜，着色器/降级层在 180ms 内柔和淡出。
   useEffect(() => {
@@ -487,9 +621,8 @@ export function AiActivationBeamOverlay({
     detachRefraction();
   }, [cancelToken, detachRefraction]);
 
-  // 卸载清理：取消 RAF、清空滤镜与画布，不触发 onComplete。
+  // 卸载清理：取消 RAF、清空滤镜与画布内容，不触发 onComplete。
   useEffect(() => {
-    const canvas = canvasRef.current;
     return () => {
       const runtime = runtimeRef.current;
       if (!runtime) return;
@@ -504,9 +637,9 @@ export function AiActivationBeamOverlay({
       // StrictMode 会先 cleanup 再重放 setup：重置触发去重标记，确保同一 trigger.id 仍能重新启动。
       lastHandledTriggerIdRef.current = null;
       detachRefraction();
-      clearCanvasElement(canvas);
+      clearRenderSurface(runtime.renderer);
     };
-  }, [detachRefraction]);
+  }, [clearRenderSurface, detachRefraction]);
 
   const showFilter = Boolean(
     activeBeam &&
@@ -515,10 +648,12 @@ export function AiActivationBeamOverlay({
     !activeBeam.reducedMotion &&
     refractionMode !== "off",
   );
+  const filterInitialRingUrl = showFilter ? getGlassRingDisplacementDataUrl() : null;
   const beamState = activeBeam ? "running" : "idle";
 
   return (
     <div
+      ref={containerRef}
       aria-hidden="true"
       data-ai-beam-state={beamState}
       style={{
@@ -528,6 +663,8 @@ export function AiActivationBeamOverlay({
         borderRadius: cornerRadius,
         pointerEvents: "none",
         zIndex: 40,
+        visibility: activeBeam ? "visible" : "hidden",
+        opacity: activeBeam ? 1 : 0,
       }}
     >
       <canvas
@@ -548,6 +685,7 @@ export function AiActivationBeamOverlay({
         <AiBeamRefractionFilter
           filterId={filterId}
           mode={refractionMode}
+          ringDisplacementUrl={filterInitialRingUrl}
           refs={{
             ringImage: ringImageRef,
             edgeMask: edgeMaskRef,

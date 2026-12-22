@@ -29,10 +29,17 @@ export interface AiBeamRefractionFilterProps {
   readonly filterId: string;
   readonly mode: "rgb" | "single" | "off";
   readonly refs: AiBeamRefractionFilterRefs;
+  /** 已就绪的玻璃环位移图 href：首次挂载即写入 feImage，避免无 href 的空白帧。 */
+  readonly ringDisplacementUrl?: string | null;
 }
 
 /** 挂载在浮层内的零尺寸 SVG 滤镜定义。 */
-export function AiBeamRefractionFilter({ filterId, mode, refs }: AiBeamRefractionFilterProps) {
+export function AiBeamRefractionFilter({
+  filterId,
+  mode,
+  refs,
+  ringDisplacementUrl = null,
+}: AiBeamRefractionFilterProps) {
   const edgeMaskBootstrapUrl = useMemo(
     () => getEdgeGuardMaskDataUrl(EDGE_GUARD_MASK_BOOTSTRAP_SIZE, EDGE_GUARD_MASK_BOOTSTRAP_SIZE),
     [],
@@ -66,6 +73,8 @@ export function AiBeamRefractionFilter({ filterId, mode, refs }: AiBeamRefractio
             width="10"
             height="10"
             preserveAspectRatio="none"
+            href={ringDisplacementUrl ?? undefined}
+            xlinkHref={ringDisplacementUrl ?? undefined}
             result="ring"
             data-ai-beam-role="ring-displacement"
           />

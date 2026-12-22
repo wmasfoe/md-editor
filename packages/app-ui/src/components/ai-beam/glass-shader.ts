@@ -71,14 +71,6 @@ void main() {
   vec2 p = vec2(gl_FragCoord.x / uDpr, uRes.y - gl_FragCoord.y / uDpr);
   vec2 v = p - uOrigin;
   float dist = length(v);
-  vec2 rDir = dist > 0.001 ? (v / dist) : vec2(1.0, 0.0);
-  float ang = atan(v.y, v.x);
-
-  // 极克制的有机液态起伏，保持圆润厚玻璃环形态。
-  float f1 = sin(ang * 3.0 - uTime * 1.8 + dist * 0.005);
-  float f2 = cos(ang * 5.0 + uTime * 1.2 - dist * 0.004);
-  float warpAmt = mix(9.0, 5.0, uSubtle) * smoothstep(20.0, 220.0, dist);
-  float dWarp = dist + (f1 * 0.6 + f2 * 0.4) * warpAmt;
 
   // 纯净光学水晶色（暗色温润月光银白防刺眼，浅色洁白高透）。
   vec3 cSpec   = uIsDark > 0.5 ? vec3(0.94, 0.93, 0.91) : vec3(1.00, 1.00, 1.00);
@@ -87,57 +79,90 @@ void main() {
   vec3 cShadow = uIsDark > 0.5 ? vec3(0.02, 0.02, 0.025) : vec3(0.32, 0.28, 0.24);
   float amp = mix(1.0, 0.66, uSubtle);
 
-  // 1) 极短起手液滴光（0..200ms）。
-  float tCore = clamp(uTime / mix(0.22, 0.16, uSubtle), 0.0, 1.0);
-  float coreEnv = smoothstep(0.0, 0.14, tCore) * pow(1.0 - tCore, 1.8);
-  float coreLens = exp(-(dist * dist) / max(1.0, 2.0 * 30.0 * 30.0));
-  float eCore = coreLens * coreEnv * (uIsDark > 0.5 ? 0.22 : 0.42) * amp;
-
-  // 2) 唯一的一道厚液态玻璃环（单圈，无二次余波、无中心内环）。
   float waveDur = mix(1.24, 0.68, uSubtle);
-  float tWave = clamp(uTime / waveDur, 0.0, 1.0);
-  float waveR = easeOutQuart(tWave) * (uMaxR * 1.15);
-  float waveEnv = smoothstep(0.0, 0.055, tWave) * pow(1.0 - smoothstep(0.48, 1.0, tWave), 1.22);
+  float waveR = easeOutQuart(clamp(uTime / waveDur, 0.0, 1.0)) * (uMaxR * 1.15);
+  vec3 lightCol = vec3(0.0);
+  float lightEnergy = 0.0;
+  float shadowAccum = 0.0;
 
-  // 稍厚润的凸面玻璃透镜剖面，让镜面弧与内部透明体形成强玻璃体积感。
-  float ridgeW = mix(30.0, 17.0, uSubtle) * (0.78 + 0.42 * tWave);
-  float u = (dWarp - waveR) / ridgeW;
+  // 玻璃环只在主波窗口内计算；uTime >= waveDur 后完全跳过环的 atan / sin / cos / exp /
+  // glassHeight / glassSlope / fresnel / spec / caust* 重运算，仅保留四周流光。
+  if (uTime < waveDur) {
+    vec2 rDir = dist > 0.001 ? (v / dist) : vec2(1.0, 0.0);
+    float ang = atan(v.y, v.x);
 
-  float h = glassHeight(u);
-  float slope = glassSlope(u);
-  vec3 N = normalize(vec3(rDir * (-slope * 1.38), 1.0));
+    // 极克制的有机液态起伏，保持圆润厚玻璃环形态。
+    float f1 = sin(ang * 3.0 - uTime * 1.8 + dist * 0.005);
+    float f2 = cos(ang * 5.0 + uTime * 1.2 - dist * 0.004);
+    float warpAmt = mix(9.0, 5.0, uSubtle) * smoothstep(20.0, 220.0, dist);
+    float dWarp = dist + (f1 * 0.6 + f2 * 0.4) * warpAmt;
 
-  // 立体厚玻璃四重光学线索（全是纯净透明玻璃，不靠涂彩虹）：
-  // (a) 菲涅尔掠射折光：斜坡处清亮透白，弧顶清澈见底。
-  float fresnel = pow(1.0 - clamp(N.z, 0.0, 1.0), 1.35);
-  // (b) 外缘锐利玻璃唇亮线 + 内侧柔和二次反射边。
-  float outerLip = exp(-pow(u - 0.56, 2.0) / 0.040);
-  float innerLip = exp(-pow(u + 0.54, 2.0) / 0.065) * 0.45;
-  // (c) 强烈雕塑感双光源弧面镜面高光（清晰立出凸面玻璃弧度）。
-  vec3 V = vec3(0.0, 0.0, 1.0);
-  vec3 H1 = normalize(normalize(vec3(-0.56, -0.74, 0.48)) + V);
-  vec3 H2 = normalize(normalize(vec3(0.62, 0.54, 0.56)) + V);
-  float specArc1 = pow(max(dot(N, H1), 0.0), 26.0);
-  float specArc2 = pow(max(dot(N, H2), 0.0), 18.0) * 0.58;
-  float spec = (specArc1 * 1.15 + specArc2) * (0.35 + 0.65 * fresnel);
+    // 1) 极短起手液滴光（0..200ms）。
+    float tCore = clamp(uTime / mix(0.22, 0.16, uSubtle), 0.0, 1.0);
+    float coreEnv = smoothstep(0.0, 0.14, tCore) * pow(1.0 - tCore, 1.8);
+    float coreLens = exp(-(dist * dist) / max(1.0, 2.0 * 30.0 * 30.0));
+    float eCore = coreLens * coreEnv * (uIsDark > 0.5 ? 0.22 : 0.42) * amp;
 
-  // (d) 极微弱的水晶边棱色散（彩虹感压到极轻的点缀，仅在陡坡锋缘隐约一闪）。
-  float dispOffset = 0.16;
-  float fBlue  = abs(glassSlope(u - dispOffset));
-  float fGreen = abs(glassSlope(u));
-  float fRed   = abs(glassSlope(u + dispOffset));
+    // 2) 唯一的一道厚液态玻璃环（单圈，无二次余波、无中心内环）。
+    float tWave = clamp(uTime / waveDur, 0.0, 1.0);
+    float waveEnv = smoothstep(0.0, 0.055, tWave) * pow(1.0 - smoothstep(0.48, 1.0, tWave), 1.22);
 
-  vec3 caustBlue  = (uIsDark > 0.5 ? vec3(0.46, 0.78, 0.96) : vec3(0.24, 0.68, 0.95)) * max(0.0, fBlue - fGreen * 0.64);
-  vec3 caustGold  = (uIsDark > 0.5 ? vec3(0.90, 0.78, 0.58) : vec3(0.95, 0.74, 0.42)) * (fGreen * 0.14);
-  vec3 caustCoral = (uIsDark > 0.5 ? vec3(0.88, 0.52, 0.62) : vec3(0.90, 0.42, 0.52)) * max(0.0, fRed - fGreen * 0.64);
-  vec3 subtleDispCol = (caustBlue + caustGold + caustCoral) * 0.92;
-  float refractionStrength = clamp(length(subtleDispCol), 0.0, 1.0);
+    // 稍厚润的凸面玻璃透镜剖面，让镜面弧与内部透明体形成强玻璃体积感。
+    float ridgeW = mix(30.0, 17.0, uSubtle) * (0.78 + 0.42 * tWave);
+    float u = (dWarp - waveR) / ridgeW;
 
-  // (e) 厚玻璃折射暗侧折影：浅色移除 frontCrease 暗带仅留轻折影并把 shadowAlpha 降至 0.07；
-  //     暗色保持清晰立体的玻璃暗侧深度。
-  float backTrough  = exp(-pow(u + 0.86, 2.0) / 0.22) * waveEnv * amp;
-  float frontCrease = uIsDark > 0.5 ? exp(-pow(u - 0.94, 2.0) / 0.15) * waveEnv * amp * 0.55 : 0.0;
-  float shadowAlpha = uIsDark > 0.5 ? (backTrough + frontCrease) * 0.25 : backTrough * 0.07;
+    float h = glassHeight(u);
+    float slope = glassSlope(u);
+    vec3 N = normalize(vec3(rDir * (-slope * 1.38), 1.0));
+
+    // 立体厚玻璃四重光学线索（全是纯净透明玻璃，不靠涂彩虹）：
+    // (a) 菲涅尔掠射折光：斜坡处清亮透白，弧顶清澈见底。
+    float fresnel = pow(1.0 - clamp(N.z, 0.0, 1.0), 1.35);
+    // (b) 外缘锐利玻璃唇亮线 + 内侧柔和二次反射边。
+    float outerLip = exp(-pow(u - 0.56, 2.0) / 0.040);
+    float innerLip = exp(-pow(u + 0.54, 2.0) / 0.065) * 0.45;
+    // (c) 强烈雕塑感双光源弧面镜面高光（清晰立出凸面玻璃弧度）。
+    vec3 V = vec3(0.0, 0.0, 1.0);
+    vec3 H1 = normalize(normalize(vec3(-0.56, -0.74, 0.48)) + V);
+    vec3 H2 = normalize(normalize(vec3(0.62, 0.54, 0.56)) + V);
+    float specArc1 = pow(max(dot(N, H1), 0.0), 26.0);
+    float specArc2 = pow(max(dot(N, H2), 0.0), 18.0) * 0.58;
+    float spec = (specArc1 * 1.15 + specArc2) * (0.35 + 0.65 * fresnel);
+
+    // (d) 极微弱的水晶边棱色散（彩虹感压到极轻的点缀，仅在陡坡锋缘隐约一闪）。
+    float dispOffset = 0.16;
+    float fBlue  = abs(glassSlope(u - dispOffset));
+    float fGreen = abs(glassSlope(u));
+    float fRed   = abs(glassSlope(u + dispOffset));
+
+    vec3 caustBlue  = (uIsDark > 0.5 ? vec3(0.46, 0.78, 0.96) : vec3(0.24, 0.68, 0.95)) * max(0.0, fBlue - fGreen * 0.64);
+    vec3 caustGold  = (uIsDark > 0.5 ? vec3(0.90, 0.78, 0.58) : vec3(0.95, 0.74, 0.42)) * (fGreen * 0.14);
+    vec3 caustCoral = (uIsDark > 0.5 ? vec3(0.88, 0.52, 0.62) : vec3(0.90, 0.42, 0.52)) * max(0.0, fRed - fGreen * 0.64);
+    vec3 subtleDispCol = (caustBlue + caustGold + caustCoral) * 0.92;
+    float refractionStrength = clamp(length(subtleDispCol), 0.0, 1.0);
+
+    // (e) 厚玻璃折射暗侧折影：浅色移除 frontCrease 暗带仅留轻折影并把 shadowAlpha 降至 0.07；
+    //     暗色保持清晰立体的玻璃暗侧深度。
+    float backTrough  = exp(-pow(u + 0.86, 2.0) / 0.22) * waveEnv * amp;
+    float frontCrease = uIsDark > 0.5 ? exp(-pow(u - 0.94, 2.0) / 0.15) * waveEnv * amp * 0.55 : 0.0;
+    float shadowAlpha = uIsDark > 0.5 ? (backTrough + frontCrease) * 0.25 : backTrough * 0.07;
+    shadowAccum = shadowAlpha;
+
+    // === 光学合成 ===
+    // 玻璃高光饱满清透，涟漪彩虹大幅压低至轻盈微闪（0.14 暗 / 0.18 浅）。
+    float glassWhiteGain = uIsDark > 0.5 ? 0.46 : 0.92;
+    float glassRefrGain  = uIsDark > 0.5 ? 0.14 : 0.18;
+
+    float eGlassBody = (fresnel * 0.54 + innerLip * 0.42 + h * 0.12) * waveEnv * glassWhiteGain * amp;
+    float eGlassSpec = (outerLip * 0.78 + spec * 1.05) * waveEnv * glassWhiteGain * amp;
+    float eGlassRefr = refractionStrength * waveEnv * glassRefrGain * amp;
+
+    lightCol += cSpec * (eCore + eGlassSpec);
+    lightCol += cGlassTint * eGlassBody;
+    lightCol += (subtleDispCol / max(0.001, refractionStrength)) * eGlassRefr;
+
+    lightEnergy += eCore + eGlassSpec + eGlassBody + eGlassRefr * 0.85;
+  }
 
   // 3) 定稿：末尾窗口四周液态彩虹流动。
   vec2 centered = p - uRes * 0.5;
@@ -173,36 +198,22 @@ void main() {
   float comet  = clamp(comet1 + comet2, 0.0, 1.0);
   vec3 periCol = mix(periSpec, cSpec, comet * (uIsDark > 0.5 ? 0.26 : 0.42) + crispRim * (uIsDark > 0.5 ? 0.14 : 0.24));
 
-  // === 光学合成 ===
-  // 玻璃高光饱满清透，涟漪彩虹大幅压低至轻盈微闪（0.14 暗 / 0.18 浅）。
-  float glassWhiteGain = uIsDark > 0.5 ? 0.46 : 0.92;
-  float glassRefrGain  = uIsDark > 0.5 ? 0.14 : 0.18;
-
-  float eGlassBody = (fresnel * 0.54 + innerLip * 0.42 + h * 0.12) * waveEnv * glassWhiteGain * amp;
-  float eGlassSpec = (outerLip * 0.78 + spec * 1.05) * waveEnv * glassWhiteGain * amp;
-  float eGlassRefr = refractionStrength * waveEnv * glassRefrGain * amp;
-
   float periThemeGain = uIsDark > 0.5 ? 0.52 : 0.96;
   float periWeight = (crispRim * (0.68 + 0.36 * comet) + nearGlow * (0.46 + 0.22 * comet) + innerFade * (0.22 + 0.12 * comet));
   float ePeri = periWeight * periEnv * periThemeGain * amp;
 
-  vec3 lightCol = vec3(0.0);
-  lightCol += cSpec * (eCore + eGlassSpec);
-  lightCol += cGlassTint * eGlassBody;
-  lightCol += (subtleDispCol / max(0.001, refractionStrength)) * eGlassRefr;
   lightCol += periCol * ePeri;
-
-  float lightEnergy = eCore + eGlassSpec + eGlassBody + eGlassRefr * 0.85 + ePeri * 0.90;
-  vec3 finalLightCol = lightCol / max(0.0001, lightEnergy);
+  lightEnergy += ePeri * 0.90;
 
   float maxAlpha = uIsDark > 0.5 ? 0.60 : 0.88;
   float lightAlpha = clamp(lightEnergy * (uIsDark > 0.5 ? 0.80 : 0.76), 0.0, maxAlpha);
 
-  vec3 premulShadow = cShadow * shadowAlpha;
+  vec3 finalLightCol = lightCol / max(0.0001, lightEnergy);
+  vec3 premulShadow = cShadow * shadowAccum;
   vec3 premulLight  = clamp(finalLightCol, 0.0, 1.0) * lightAlpha;
 
   vec3 outPremul = premulLight + premulShadow * (1.0 - lightAlpha);
-  float outAlpha = clamp(lightAlpha + shadowAlpha * (1.0 - lightAlpha), 0.0, maxAlpha);
+  float outAlpha = clamp(lightAlpha + shadowAccum * (1.0 - lightAlpha), 0.0, maxAlpha);
 
   // 外部取消打断：180ms 内平滑乘 1→0 淡出后卸载，绝不硬切闪断。
   float fade = clamp(uCancelFade, 0.0, 1.0);
@@ -230,6 +241,14 @@ export const GLASS_BEAM_REDUCED_FADE_OUT_MS = 300;
 export const GLASS_BEAM_REDUCED_MOTION_TOTAL_MS =
   GLASS_BEAM_REDUCED_FADE_IN_MS + GLASS_BEAM_REDUCED_HOLD_MS + GLASS_BEAM_REDUCED_FADE_OUT_MS;
 
+/** 尾段四周流光条带覆盖的最大 bloomDepth（约 160px = 45 × 3.5）。 */
+export const GLASS_BEAM_TAIL_BORDER_MAX_BLOOM_DEPTH = 45;
+/** 尾段条带相对 bloomDepth 的宽度系数。 */
+export const GLASS_BEAM_TAIL_BORDER_DEPTH_FACTOR = 3.5;
+/** 尾段四周流光条带宽度上限（CSS px）。 */
+export const GLASS_BEAM_TAIL_BORDER_MAX_PX =
+  GLASS_BEAM_TAIL_BORDER_MAX_BLOOM_DEPTH * GLASS_BEAM_TAIL_BORDER_DEPTH_FACTOR;
+
 /** WebGL 每帧渲染状态。 */
 export interface GlassBeamRenderState {
   readonly width: number;
@@ -246,15 +265,18 @@ export interface GlassBeamRenderState {
   readonly cancelFade: number;
 }
 
-/** 玻璃光束 WebGL 渲染器。 */
+/** 玻璃光束 WebGL 渲染器（常驻复用，不得在 idle 时销毁 context / buffer）。 */
 export interface GlassBeamRenderer {
   render(state: GlassBeamRenderState): void;
+  clear(): void;
 }
 
 const rendererByCanvas = new WeakMap<HTMLCanvasElement, GlassBeamRenderer | null>();
 
 /**
  * 按 canvas 缓存 WebGL 渲染器；无 WebGL 环境或编译失败时返回 `null`（不抛异常）。
+ *
+ * 已编译的 program / VBO 在组件 idle 时保持存活，下次触发零冷启动复用。
  */
 export function getGlassBeamRenderer(canvas: HTMLCanvasElement): GlassBeamRenderer | null {
   if (rendererByCanvas.has(canvas)) return rendererByCanvas.get(canvas) ?? null;
@@ -266,6 +288,45 @@ export function getGlassBeamRenderer(canvas: HTMLCanvasElement): GlassBeamRender
   }
   rendererByCanvas.set(canvas, renderer);
   return renderer;
+}
+
+/**
+ * 使 canvas 关联的缓存渲染器失效（webglcontextlost 后调用）。
+ *
+ * 下一次 `getGlassBeamRenderer` 或下一次渲染会重新创建并编译 renderer。
+ */
+export function invalidateGlassBeamRenderer(canvas: HTMLCanvasElement): void {
+  rendererByCanvas.delete(canvas);
+}
+
+interface TailBorderGeometry {
+  readonly width: number;
+  readonly height: number;
+  readonly border: number;
+  readonly vertices: Float32Array;
+}
+
+/** 构造上下左右四条边带（每边 2 个三角形，共 8 个三角形 / 24 个顶点）的裁剪空间坐标。 */
+function buildTailBorderGeometry(width: number, height: number): TailBorderGeometry {
+  const border = Math.min(GLASS_BEAM_TAIL_BORDER_MAX_PX, width * 0.5, height * 0.5);
+  const toClipX = (x: number): number => (x / width) * 2 - 1;
+  const toClipY = (y: number): number => 1 - (y / height) * 2;
+  const vertices = new Float32Array(4 * 6 * 2);
+  let offset = 0;
+  const pushRect = (left: number, top: number, right: number, bottom: number): void => {
+    const x0 = toClipX(left);
+    const x1 = toClipX(right);
+    const y0 = toClipY(top);
+    const y1 = toClipY(bottom);
+    vertices.set([x0, y0, x1, y0, x0, y1, x1, y0, x1, y1, x0, y1], offset);
+    offset += 12;
+  };
+  // 顶 / 底 / 左 / 右四条矩形带；重叠角由同一着色器重复覆盖，输出一致且不开启混合。
+  pushRect(0, 0, width, border);
+  pushRect(0, height - border, width, height);
+  pushRect(0, 0, border, height);
+  pushRect(width - border, 0, width, height);
+  return { width, height, border, vertices };
 }
 
 /** 创建 WebGL 渲染器；任何上下文 / 编译 / 链接失败均返回 `null`。 */
@@ -281,83 +342,106 @@ export function createGlassBeamRenderer(canvas: HTMLCanvasElement): GlassBeamRen
     gl = null;
   }
   if (!gl) return null;
+  const context = gl;
 
   const compileShader = (type: number, source: string): WebGLShader | null => {
-    const shader = gl.createShader(type);
+    const shader = context.createShader(type);
     if (!shader) return null;
-    gl.shaderSource(shader, source);
-    gl.compileShader(shader);
-    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-      gl.deleteShader(shader);
+    context.shaderSource(shader, source);
+    context.compileShader(shader);
+    if (!context.getShaderParameter(shader, context.COMPILE_STATUS)) {
+      context.deleteShader(shader);
       return null;
     }
     return shader;
   };
 
-  const vertexShader = compileShader(gl.VERTEX_SHADER, GLASS_BEAM_VERTEX_SHADER);
-  const fragmentShader = compileShader(gl.FRAGMENT_SHADER, GLASS_BEAM_FRAGMENT_SHADER);
+  const vertexShader = compileShader(context.VERTEX_SHADER, GLASS_BEAM_VERTEX_SHADER);
+  const fragmentShader = compileShader(context.FRAGMENT_SHADER, GLASS_BEAM_FRAGMENT_SHADER);
   if (!vertexShader || !fragmentShader) {
-    if (vertexShader) gl.deleteShader(vertexShader);
-    if (fragmentShader) gl.deleteShader(fragmentShader);
+    if (vertexShader) context.deleteShader(vertexShader);
+    if (fragmentShader) context.deleteShader(fragmentShader);
     return null;
   }
 
-  const program = gl.createProgram();
+  const program = context.createProgram();
   if (!program) {
-    gl.deleteShader(vertexShader);
-    gl.deleteShader(fragmentShader);
+    context.deleteShader(vertexShader);
+    context.deleteShader(fragmentShader);
     return null;
   }
-  gl.attachShader(program, vertexShader);
-  gl.attachShader(program, fragmentShader);
-  gl.linkProgram(program);
-  gl.deleteShader(vertexShader);
-  gl.deleteShader(fragmentShader);
-  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-    gl.deleteProgram(program);
+  context.attachShader(program, vertexShader);
+  context.attachShader(program, fragmentShader);
+  context.linkProgram(program);
+  context.deleteShader(vertexShader);
+  context.deleteShader(fragmentShader);
+  if (!context.getProgramParameter(program, context.LINK_STATUS)) {
+    context.deleteProgram(program);
     return null;
   }
 
-  const buffer = gl.createBuffer();
-  if (!buffer) {
-    gl.deleteProgram(program);
+  const quadBuffer = context.createBuffer();
+  if (!quadBuffer) {
+    context.deleteProgram(program);
     return null;
   }
-  gl.useProgram(program);
-  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+  const borderBuffer = context.createBuffer();
+  if (!borderBuffer) {
+    context.deleteBuffer(quadBuffer);
+    context.deleteProgram(program);
+    return null;
+  }
+  const fullQuadVertices = new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]);
+  context.bindBuffer(context.ARRAY_BUFFER, quadBuffer);
+  context.bufferData(context.ARRAY_BUFFER, fullQuadVertices, context.STATIC_DRAW);
 
-  const positionLocation = gl.getAttribLocation(program, "aPos");
+  const positionLocation = context.getAttribLocation(program, "aPos");
   if (positionLocation < 0) {
-    gl.deleteBuffer(buffer);
-    gl.deleteProgram(program);
+    context.deleteBuffer(borderBuffer);
+    context.deleteBuffer(quadBuffer);
+    context.deleteProgram(program);
     return null;
   }
-  gl.enableVertexAttribArray(positionLocation);
-  gl.vertexAttribPointer(positionLocation, 2, gl.FLOAT, false, 0, 0);
+  context.enableVertexAttribArray(positionLocation);
+  context.vertexAttribPointer(positionLocation, 2, context.FLOAT, false, 0, 0);
 
   const uniforms = {
-    uRes: gl.getUniformLocation(program, "uRes"),
-    uDpr: gl.getUniformLocation(program, "uDpr"),
-    uOrigin: gl.getUniformLocation(program, "uOrigin"),
-    uTime: gl.getUniformLocation(program, "uTime"),
-    uMaxR: gl.getUniformLocation(program, "uMaxR"),
-    uIsDark: gl.getUniformLocation(program, "uIsDark"),
-    uSubtle: gl.getUniformLocation(program, "uSubtle"),
-    uRadius: gl.getUniformLocation(program, "uRadius"),
-    uReducedTransparency: gl.getUniformLocation(program, "uReducedTransparency"),
-    uCancelFade: gl.getUniformLocation(program, "uCancelFade"),
+    uRes: context.getUniformLocation(program, "uRes"),
+    uDpr: context.getUniformLocation(program, "uDpr"),
+    uOrigin: context.getUniformLocation(program, "uOrigin"),
+    uTime: context.getUniformLocation(program, "uTime"),
+    uMaxR: context.getUniformLocation(program, "uMaxR"),
+    uIsDark: context.getUniformLocation(program, "uIsDark"),
+    uSubtle: context.getUniformLocation(program, "uSubtle"),
+    uRadius: context.getUniformLocation(program, "uRadius"),
+    uReducedTransparency: context.getUniformLocation(program, "uReducedTransparency"),
+    uCancelFade: context.getUniformLocation(program, "uCancelFade"),
   };
 
   const setUniform1f = (location: WebGLUniformLocation | null, value: number) => {
-    if (location !== null) gl.uniform1f(location, value);
+    if (location !== null) context.uniform1f(location, value);
   };
   const setUniform2f = (location: WebGLUniformLocation | null, x: number, y: number) => {
-    if (location !== null) gl.uniform2f(location, x, y);
+    if (location !== null) context.uniform2f(location, x, y);
+  };
+
+  let tailBorderGeometry: TailBorderGeometry | null = null;
+  const setActiveBuffer = (buffer: WebGLBuffer): void => {
+    context.bindBuffer(context.ARRAY_BUFFER, buffer);
+    context.enableVertexAttribArray(positionLocation);
+    context.vertexAttribPointer(positionLocation, 2, context.FLOAT, false, 0, 0);
+  };
+  const isContextLost = (): boolean => {
+    try {
+      return typeof context.isContextLost === "function" && context.isContextLost();
+    } catch {
+      return true;
+    }
   };
 
   return {
     render(state: GlassBeamRenderState): void {
+      if (isContextLost()) return;
       const width = Math.max(1, state.width);
       const height = Math.max(1, state.height);
       const pixelWidth = Math.max(1, Math.round(width * state.dpr));
@@ -367,10 +451,10 @@ export function createGlassBeamRenderer(canvas: HTMLCanvasElement): GlassBeamRen
         canvas.height = pixelHeight;
       }
 
-      gl.viewport(0, 0, canvas.width, canvas.height);
-      gl.clearColor(0, 0, 0, 0);
-      gl.clear(gl.COLOR_BUFFER_BIT);
-      gl.useProgram(program);
+      context.viewport(0, 0, canvas.width, canvas.height);
+      context.clearColor(0, 0, 0, 0);
+      context.clear(context.COLOR_BUFFER_BIT);
+      context.useProgram(program);
       setUniform2f(uniforms.uRes, width, height);
       setUniform1f(uniforms.uDpr, state.dpr);
       setUniform2f(uniforms.uOrigin, state.originX, state.originY);
@@ -381,7 +465,38 @@ export function createGlassBeamRenderer(canvas: HTMLCanvasElement): GlassBeamRen
       setUniform1f(uniforms.uRadius, state.cornerRadius);
       setUniform1f(uniforms.uReducedTransparency, state.reducedTransparency ? 1 : 0);
       setUniform1f(uniforms.uCancelFade, state.cancelFade);
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+      const waveDurSec = state.subtle
+        ? GLASS_BEAM_SUBTLE_WAVE_DURATION_SEC
+        : GLASS_BEAM_FULL_WAVE_DURATION_SEC;
+      if (state.timeSec >= waveDurSec) {
+        // 尾段只有四周流光有效：跳过窗口中部大片空白像素的 fragment shader。
+        if (
+          !tailBorderGeometry ||
+          tailBorderGeometry.width !== width ||
+          tailBorderGeometry.height !== height
+        ) {
+          tailBorderGeometry = buildTailBorderGeometry(width, height);
+          context.bindBuffer(context.ARRAY_BUFFER, borderBuffer);
+          context.bufferData(
+            context.ARRAY_BUFFER,
+            tailBorderGeometry.vertices,
+            context.STATIC_DRAW,
+          );
+        }
+        setActiveBuffer(borderBuffer);
+        context.drawArrays(context.TRIANGLES, 0, 24);
+        return;
+      }
+
+      setActiveBuffer(quadBuffer);
+      context.drawArrays(context.TRIANGLE_STRIP, 0, 4);
+    },
+    clear(): void {
+      if (isContextLost()) return;
+      context.viewport(0, 0, Math.max(0, canvas.width), Math.max(0, canvas.height));
+      context.clearColor(0, 0, 0, 0);
+      context.clear(context.COLOR_BUFFER_BIT);
     },
   };
 }

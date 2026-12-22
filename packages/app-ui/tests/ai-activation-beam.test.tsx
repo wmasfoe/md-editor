@@ -140,6 +140,7 @@ function createFakeWebGL(): FakeWebGL {
     STATIC_DRAW: 35044,
     FLOAT: 5126,
     TRIANGLE_STRIP: 5,
+    TRIANGLES: 4,
     COLOR_BUFFER_BIT: 16384,
     createShader: vi.fn(() => ({})),
     shaderSource: vi.fn(),
@@ -246,14 +247,18 @@ describe("AiActivationBeamOverlay", () => {
     expect(pendingFrames.size).toBe(0);
     expect(targetElement.style.filter).toBe("");
     const idleCanvas = rootContainer.querySelector<HTMLCanvasElement>("[data-ai-beam-canvas]");
-    expect(idleCanvas?.width).toBe(0);
-    expect(idleCanvas?.height).toBe(0);
+    expect(idleCanvas).not.toBeNull();
+    // idle 常驻隐藏：visibility hidden + opacity 0，但 canvas 保留复用。
+    expect(beamRoot().style.visibility).toBe("hidden");
+    expect(beamRoot().style.opacity).toBe("0");
 
     renderOverlay({ trigger: fullTrigger() });
 
     expect(beamRoot().getAttribute("data-ai-beam-state")).toBe("running");
     expect(beamRoot().getAttribute("aria-hidden")).toBe("true");
     expect(beamRoot().style.pointerEvents).toBe("none");
+    expect(beamRoot().style.visibility).toBe("visible");
+    expect(beamRoot().style.opacity).toBe("1");
 
     const filterElement = rootContainer.querySelector("filter");
     expect(filterElement).not.toBeNull();
@@ -319,8 +324,9 @@ describe("AiActivationBeamOverlay", () => {
     expect(onComplete).toHaveBeenCalledWith("beam-1");
     expect(targetElement.style.filter).toBe("");
     const canvas = rootContainer.querySelector<HTMLCanvasElement>("[data-ai-beam-canvas]");
-    expect(canvas?.width).toBe(0);
-    expect(canvas?.height).toBe(0);
+    expect(canvas).toBe(idleCanvas);
+    expect(beamRoot().style.visibility).toBe("hidden");
+    expect(beamRoot().style.opacity).toBe("0");
     expect(pendingFrames.size).toBe(0);
   });
 
@@ -488,6 +494,165 @@ describe("AiActivationBeamOverlay", () => {
     expect(beamRoot().getAttribute("data-ai-beam-state")).toBe("idle");
     expect(onComplete).toHaveBeenCalledWith("beam-webgl");
   });
+
+  it("常驻复用已编译 WebGL renderer，webglcontextlost 失效缓存并在 restored 后下一帧自动重建", () => {
+    const fake = createFakeWebGL();
+    const createProgram = fake.gl.createProgram as unknown as ReturnType<typeof vi.fn>;
+    getContextSpy.mockImplementation(((contextId: string) =>
+      contextId === "webgl" ? fake.gl : null) as never);
+    const webglContextCalls = () =>
+      getContextSpy.mock.calls.filter((args: unknown[]) => args[0] === "webgl").length;
+
+    renderOverlay();
+    renderOverlay({ trigger: fullTrigger({ id: "beam-reuse-1" }) });
+    act(() => stepFrames(300));
+    expect(webglContextCalls()).toBe(1);
+    expect(createProgram).toHaveBeenCalledTimes(1);
+    const canvas = rootContainer.querySelector<HTMLCanvasElement>("[data-ai-beam-canvas]");
+    expect(canvas).not.toBeNull();
+
+    act(() => stepFrames(2700));
+    expect(beamRoot().getAttribute("data-ai-beam-state")).toBe("idle");
+    expect(canvas?.width).toBeGreaterThan(0);
+    expect(canvas?.height).toBeGreaterThan(0);
+
+    // 第二次触发复用同一个常驻 canvas 与已编译 renderer，不再重复创建 program。
+    renderOverlay({ trigger: fullTrigger({ id: "beam-reuse-2" }) });
+    act(() => stepFrames(300));
+    expect(createProgram).toHaveBeenCalledTimes(1);
+    expect(webglContextCalls()).toBe(1);
+
+    const lostEvent = new Event("webglcontextlost", { cancelable: true });
+    canvas!.dispatchEvent(lostEvent);
+    expect(lostEvent.defaultPrevented).toBe(true);
+    canvas!.dispatchEvent(new Event("webglcontextrestored"));
+    act(() => stepFrames(32));
+    expect(createProgram).toHaveBeenCalledTimes(2);
+    expect(webglContextCalls()).toBe(2);
+    expect(beamRoot().getAttribute("data-ai-beam-state")).toBe("running");
+
+    act(() => stepFrames(2700));
+    expect(beamRoot().getAttribute("data-ai-beam-state")).toBe("idle");
+  });
+
+  it("主波 1.24s 结束后切换为 4 条边带 / 8 三角形（TRIANGLES 24 顶点）遥测流光", () => {
+    const fake = createFakeWebGL();
+    getContextSpy.mockImplementation(((contextId: string) =>
+      contextId === "webgl" ? fake.gl : null) as never);
+
+    renderOverlay({ trigger: fullTrigger({ id: "beam-tail" }) });
+    act(() => stepFrames(300));
+    expect(
+      fake.drawArrays.mock.calls.some(
+        (call) => call[0] === fake.gl.TRIANGLE_STRIP && call[2] === 4,
+      ),
+    ).toBe(true);
+    expect(
+      fake.drawArrays.mock.calls.some((call) => call[0] === fake.gl.TRIANGLES && call[2] === 24),
+    ).toBe(false);
+
+    act(() => stepFrames(1100));
+    const tailCall = fake.drawArrays.mock.calls.find(
+      (call) => call[0] === fake.gl.TRIANGLES && call[2] === 24,
+    );
+    expect(tailCall).toBeDefined();
+    const lastDraw = fake.drawArrays.mock.calls.at(-1);
+    expect(lastDraw?.[0]).toBe(fake.gl.TRIANGLES);
+    expect(lastDraw?.[2]).toBe(24);
+    // 尾段条带几何：24 顶点 × 2 float = 48 float 上传到边带 VBO。
+    const borderUpload = (
+      fake.gl.bufferData as unknown as ReturnType<typeof vi.fn>
+    ).mock.calls.find(
+      (call: unknown[]) => call[1] instanceof Float32Array && call[1].length === 48,
+    );
+    expect(borderUpload).toBeDefined();
+
+    act(() => stepFrames(1600));
+    expect(beamRoot().getAttribute("data-ai-beam-state")).toBe("idle");
+  });
+
+  it("ResizeObserver 缓存尺寸，逐帧渲染彻底不再调用 canvas.getBoundingClientRect", () => {
+    let observerCallback: ResizeObserverCallback | null = null;
+    const disconnect = vi.fn();
+    class FakeResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        observerCallback = callback;
+      }
+      observe = vi.fn();
+      unobserve = vi.fn();
+      disconnect = disconnect;
+    }
+    vi.stubGlobal("ResizeObserver", FakeResizeObserver as unknown as typeof ResizeObserver);
+    const fake = createFakeWebGL();
+    getContextSpy.mockImplementation(((contextId: string) =>
+      contextId === "webgl" ? fake.gl : null) as never);
+    const rectSpy = vi.spyOn(HTMLCanvasElement.prototype, "getBoundingClientRect").mockReturnValue({
+      width: 800,
+      height: 600,
+      left: 0,
+      top: 0,
+      right: 800,
+      bottom: 600,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    } as DOMRect);
+
+    renderOverlay();
+    expect(observerCallback).not.toBeNull();
+    const rectCallsAfterMount = rectSpy.mock.calls.length;
+    expect(rectCallsAfterMount).toBeGreaterThan(0);
+
+    renderOverlay({ trigger: fullTrigger({ id: "beam-resize" }) });
+    act(() => stepFrames(500));
+    expect(rectSpy.mock.calls.length).toBe(rectCallsAfterMount);
+    expect(fake.uniform2fCalls.get("uRes")?.at(-1)).toEqual([800, 600]);
+
+    act(() => {
+      observerCallback?.(
+        [
+          {
+            contentRect: { width: 1024, height: 768 },
+          } as ResizeObserverEntry,
+        ],
+        {} as ResizeObserver,
+      );
+    });
+    act(() => stepFrames(32));
+    expect(fake.uniform2fCalls.get("uRes")?.at(-1)).toEqual([1024, 768]);
+    expect(rectSpy.mock.calls.length).toBe(rectCallsAfterMount);
+    act(() => stepFrames(1000));
+    expect(rectSpy.mock.calls.length).toBe(rectCallsAfterMount);
+    act(() => stepFrames(1500));
+    expect(beamRoot().getAttribute("data-ai-beam-state")).toBe("idle");
+  });
+
+  it("DEV 下带 debugLabel 的单次光晕结束后输出一行 ai-beam-perf 遥测", () => {
+    const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
+    const fake = createFakeWebGL();
+    getContextSpy.mockImplementation(((contextId: string) =>
+      contextId === "webgl" ? fake.gl : null) as never);
+
+    renderOverlay({
+      trigger: fullTrigger({ id: "beam-perf", delayMs: 60, receiveLagMs: 42 }),
+      debugLabel: "main",
+    });
+    act(() => stepFrames(3000));
+
+    expect(infoSpy).toHaveBeenCalledTimes(1);
+    expect(infoSpy.mock.calls[0]?.[0]).toBe("[ai-beam-perf]");
+    const report = infoSpy.mock.calls[0]?.[1] as Record<string, unknown>;
+    expect(report).toMatchObject({
+      label: "main",
+      delayMs: 60,
+      receiveLagMs: 42,
+    });
+    expect(report.totalFrames).toBeGreaterThan(0);
+    expect(report.waveFrames).toBeGreaterThan(0);
+    expect(report.waveP95Ms).toBeGreaterThan(0);
+    expect(report.waveMaxMs).toBeGreaterThan(0);
+    expect(report.tailP95Ms).toBeGreaterThan(0);
+  });
 });
 
 describe("ai-beam 着色器与位移图资源", () => {
@@ -525,6 +690,10 @@ describe("ai-beam 着色器与位移图资源", () => {
     // 取消打断淡出。
     expect(source).toContain("uniform float uCancelFade;");
     expect(source).toContain("gl_FragColor = vec4(outPremul * fade, outAlpha * fade);");
+
+    // 主波结束后早退，跳过玻璃环重运算。
+    expect(source).toContain("if (uTime < waveDur)");
+    expect(source).toContain("完全跳过环的");
   });
 
   it("无 canvas 上下文时位移图懒加载优雅返回 null，四边保护蒙版输出 20px 羽化 SVG", () => {

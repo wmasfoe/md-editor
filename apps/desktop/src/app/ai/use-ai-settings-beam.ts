@@ -3,11 +3,12 @@
  * @description AI 设置页的光晕编排：0 → 1 顶层全屏强度 + 跨窗广播；1 → 2 卡片内轻量呼应；归零柔和取消。
  */
 
-import { useCallback, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import type { AiActivationBeamTrigger } from "@md-editor/app-ui/ai-beam";
 import {
   emitCrossWindowAiBeam,
   emitCrossWindowAiBeamCancel,
+  warmCrossWindowAiBeamSender,
 } from "../../desktop/ai-activation-beam";
 import type { AiEngineId, AiEngineToggleSource } from "./ai-settings-beam-types";
 
@@ -56,6 +57,12 @@ export function useAiSettingsBeam(input: {
   const [localTrigger, setLocalTrigger] = useState<AiActivationBeamTrigger | null>(null);
   const [cancelToken, setCancelToken] = useState(0);
   const sequenceRef = useRef(0);
+
+  // 设置窗挂载即预热自身窗口几何缓存并监听位移/缩放/尺寸变化，保证 0→1 点击时零 await 发射。
+  useEffect(() => {
+    if (surface !== "settings-window") return;
+    return warmCrossWindowAiBeamSender();
+  }, [surface]);
 
   const nextTriggerId = useCallback(() => {
     sequenceRef.current += 1;

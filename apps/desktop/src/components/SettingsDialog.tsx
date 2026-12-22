@@ -43,6 +43,7 @@ import { useToast } from "../app/controller/useToast";
 import { EditorToast } from "../app/AppWindowChrome";
 import { ExternalPluginSettings } from "./settings/ExternalPluginSettings";
 import { useAiSettingsBeam } from "../app/ai/use-ai-settings-beam";
+import { useAiBeamIdleMount } from "../app/ai/use-ai-beam-idle-mount";
 import type { AiEngineToggleSource } from "../app/ai/ai-settings-beam-types";
 import { UpdateSettingsPanel } from "./settings/UpdateSettingsPanel";
 import { isVersionSkipped } from "../app/updates/presentation";
@@ -110,6 +111,7 @@ export function SettingsPage({
   const { toast, showToast } = useToast();
   const ctrl = useSettingsController({ showToast, surface });
   const aiBeam = useAiSettingsBeam({ surface });
+  const showFullBeamOverlay = useAiBeamIdleMount(aiBeam.fullTrigger !== null);
   const beamTheme = resolveThemeColorScheme(ctrl.themeDraft.mode) === "dark" ? "dark" : "light";
   const { closeSettings, hideSettingsWindowAfterRollback } = ctrl;
 
@@ -501,13 +503,14 @@ export function SettingsPage({
         />
       </div>
 
-      {aiBeam.fullTrigger ? (
+      {showFullBeamOverlay ? (
         <Suspense fallback={null}>
           <AiActivationBeamOverlay
             trigger={aiBeam.fullTrigger}
             cancelToken={aiBeam.cancelToken}
             theme={beamTheme}
             refractionTargetRef={aiBeam.refractionTargetRef}
+            debugLabel={import.meta.env.DEV ? "settings" : undefined}
             onComplete={aiBeam.handleFullComplete}
           />
         </Suspense>

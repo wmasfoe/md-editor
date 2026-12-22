@@ -8,11 +8,14 @@ import type { AiSettingsBeamController } from "../../../src/app/ai/use-ai-settin
 const beamEmit = vi.hoisted(() => ({
   emitBeam: vi.fn(),
   emitCancel: vi.fn(),
+  warmSender: vi.fn(),
+  disposeWarm: vi.fn(),
 }));
 
 vi.mock("../../../src/desktop/ai-activation-beam", () => ({
   emitCrossWindowAiBeam: beamEmit.emitBeam,
   emitCrossWindowAiBeamCancel: beamEmit.emitCancel,
+  warmCrossWindowAiBeamSender: beamEmit.warmSender,
 }));
 
 import { useAiSettingsBeam } from "../../../src/app/ai/use-ai-settings-beam";
@@ -48,6 +51,9 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   beamEmit.emitBeam.mockClear();
   beamEmit.emitCancel.mockClear();
+  beamEmit.warmSender.mockReset();
+  beamEmit.disposeWarm.mockReset();
+  beamEmit.warmSender.mockReturnValue(beamEmit.disposeWarm);
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -137,8 +143,18 @@ describe("useAiSettingsBeam", () => {
     expect(beamEmit.emitCancel).toHaveBeenCalledTimes(1);
   });
 
+  it("preheats the sender geometry cache while mounted and disposes it on unmount", async () => {
+    await act(async () => root?.render(createElement(Harness, { surface: "settings-window" })));
+    expect(beamEmit.warmSender).toHaveBeenCalledTimes(1);
+    expect(beamEmit.disposeWarm).not.toHaveBeenCalled();
+    act(() => root?.unmount());
+    root = undefined;
+    expect(beamEmit.disposeWarm).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps main-surface embedded settings local without cross-window emission", async () => {
     await act(async () => root?.render(createElement(Harness, { surface: "main" })));
+    expect(beamEmit.warmSender).not.toHaveBeenCalled();
     notify({ engine: "cloud", enabled: true, previousActiveCount: 0, nextActiveCount: 1 });
     expect(beamEmit.emitBeam).not.toHaveBeenCalled();
     expect(container!.querySelector('[data-testid="full"]')?.getAttribute("data-intensity")).toBe(

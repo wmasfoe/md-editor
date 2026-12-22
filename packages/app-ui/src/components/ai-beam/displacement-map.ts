@@ -1,6 +1,6 @@
 /**
  * @file displacement-map.ts
- * @description 预烘焙凸面玻璃环法线位移图与 SVG 滤镜四边安全保护羽化蒙版。
+ * @description 预烘焙凸面玻璃环法线位移图、四边安全保护羽化蒙版与位图预解码预热。
  */
 
 /** 位移图尺寸（与定稿 v7 原型一致）。 */
@@ -104,33 +104,8 @@ export function getGlassRingDisplacementDataUrl(): string | null {
 
 const edgeGuardMaskCache = new Map<string, string>();
 
-/**
- * 生成四边 20px 安全保护羽化蒙版（SVG Data URL）。
- *
- * 蒙版 alpha 在容器四边精确为 0，距边 0..featherPx 平滑升至 1，内部保持 1；
- * SVG 滤镜通过 `<feComposite operator="in">` 将其乘到玻璃环位移图 alpha 上，
- * 再叠到 `rgb(128,128,128)` 中性底，确保窗口四边外轮廓永远不被 `feDisplacementMap` 拉歪。
- *
- * 使用九宫格构造保证四条边界均严格归零且过渡连续：中心矩形 + 四边线性渐变条 + 四角径向渐变。
- */
-export function getEdgeGuardMaskDataUrl(
-  width: number,
-  height: number,
-  featherPx: number = GLASS_RING_EDGE_GUARD_PX,
-): string {
-  const safeWidth = Math.max(1, Math.round(Number.isFinite(width) ? width : 1));
-  const safeHeight = Math.max(1, Math.round(Number.isFinite(height) ? height : 1));
-  const requestedFeather = Number.isFinite(featherPx)
-    ? Math.max(0, featherPx)
-    : GLASS_RING_EDGE_GUARD_PX;
-  const feather = Math.min(requestedFeather, safeWidth / 2, safeHeight / 2);
-  const cacheKey = `${safeWidth}x${safeHeight}:${feather}`;
-  const cached = edgeGuardMaskCache.get(cacheKey);
-  if (cached) return cached;
-
-  const w = safeWidth;
-  const h = safeHeight;
-  const f = feather;
+/** 构造传统 SVG 渐变蒙版（无 Canvas 2D 的 jsdom 单测环境兜底）。 */
+function buildSvgEdgeGuardMaskDataUrl(w: number, h: number, f: number, cacheKey: string): string {
   const innerWidth = Math.max(0, w - f * 2);
   const innerHeight = Math.max(0, h - f * 2);
   const fText = Number(f.toFixed(3));
@@ -183,4 +158,199 @@ export function getEdgeGuardMaskDataUrl(
   if (edgeGuardMaskCache.size > 48) edgeGuardMaskCache.clear();
   edgeGuardMaskCache.set(cacheKey, url);
   return url;
+}
+
+/**
+ * 用 Canvas 2D 烘焙四边 featherPx 线性羽化 + 四角径向羽化的轻量位图 PNG。
+ *
+ * 归一化坐标到内缩矩形的距离 `d = hypot(max(f - x, 0, x - (w - f)), max(f - y, 0, y - (h - f)))`，
+ * `alpha = clamp(1 - d / f, 0, 1)`：四边为线性羽化，四角自然过渡为以 (f, f) 为圆心的径向羽化；
+ * 最外一圈像素强制 alpha=0，确保 feDisplacementMap 在窗口边界永远为中性位移。
+ */
+function buildBitmapEdgeGuardMaskDataUrl(
+  w: number,
+  h: number,
+  f: number,
+  cacheKey: string,
+): string | null {
+  if (typeof document === "undefined") return null;
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    const image = ctx.createImageData(w, h);
+    const data = image?.data;
+    if (!data) return null;
+
+    const rightStart = w - f;
+    const bottomStart = h - f;
+    for (let y = 0; y < h; y += 1) {
+      const py = y + 0.5;
+      let dy = 0;
+      if (py < f) dy = f - py;
+      else if (py > bottomStart) dy = py - bottomStart;
+      const isOuterRow = f > 0 && (y === 0 || y === h - 1);
+      for (let x = 0; x < w; x += 1) {
+        const idx = (y * w + x) * 4;
+        data[idx] = 255;
+        data[idx + 1] = 255;
+        data[idx + 2] = 255;
+        if (f <= 0) {
+          data[idx + 3] = 255;
+          continue;
+        }
+        const px = x + 0.5;
+        let dx = 0;
+        if (px < f) dx = f - px;
+        else if (px > rightStart) dx = px - rightStart;
+        if (isOuterRow || x === 0 || x === w - 1) {
+          data[idx + 3] = 0;
+          continue;
+        }
+        const d = Math.hypot(dx, dy);
+        const alpha = Math.max(0, Math.min(1, 1 - d / f));
+        data[idx + 3] = Math.round(alpha * 255);
+      }
+    }
+
+    ctx.putImageData(image, 0, 0);
+    const url = canvas.toDataURL("image/png");
+    if (typeof url !== "string" || !url.startsWith("data:image/png")) return null;
+    if (edgeGuardMaskCache.size > 48) edgeGuardMaskCache.clear();
+    edgeGuardMaskCache.set(cacheKey, url);
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 生成四边 20px 安全保护羽化蒙版。
+ *
+ * 浏览器运行时优先输出 Canvas 2D 烘焙的位图 PNG（替代嵌套 8 个渐变的 SVG Data URL）；
+ * 无 Canvas 2D 的 jsdom 环境自动回退 SVG 蒙版。SVG 滤镜通过 `<feComposite operator="in">`
+ * 将蒙版 alpha 乘到玻璃环位移图 alpha 上，再叠到 `rgb(128,128,128)` 中性底，
+ * 确保窗口四边外轮廓永远不被 `feDisplacementMap` 拉歪。
+ */
+export function getEdgeGuardMaskDataUrl(
+  width: number,
+  height: number,
+  featherPx: number = GLASS_RING_EDGE_GUARD_PX,
+): string {
+  const safeWidth = Math.max(1, Math.round(Number.isFinite(width) ? width : 1));
+  const safeHeight = Math.max(1, Math.round(Number.isFinite(height) ? height : 1));
+  const requestedFeather = Number.isFinite(featherPx)
+    ? Math.max(0, featherPx)
+    : GLASS_RING_EDGE_GUARD_PX;
+  const feather = Math.min(requestedFeather, safeWidth / 2, safeHeight / 2);
+  const cacheKey = `${safeWidth}x${safeHeight}:${feather}`;
+  const cached = edgeGuardMaskCache.get(cacheKey);
+  if (cached) return cached;
+
+  const bitmap = buildBitmapEdgeGuardMaskDataUrl(safeWidth, safeHeight, feather, cacheKey);
+  if (bitmap) return bitmap;
+  return buildSvgEdgeGuardMaskDataUrl(safeWidth, safeHeight, feather, cacheKey);
+}
+
+const readyRefractionAssetKeys = new Set<string>();
+const pendingRefractionPrefetches = new Map<string, Promise<boolean>>();
+const MAX_DECODED_ASSET_KEYS = 16;
+
+function refractionAssetKey(width: number, height: number): string {
+  const w = Math.max(1, Math.round(Number.isFinite(width) ? width : 1));
+  const h = Math.max(1, Math.round(Number.isFinite(height) ? height : 1));
+  return `${w}x${h}`;
+}
+
+const retainedDecodedImages = new Map<string, HTMLImageElement[]>();
+
+function markRefractionAssetsReady(key: string): void {
+  if (readyRefractionAssetKeys.has(key)) return;
+  if (readyRefractionAssetKeys.size >= MAX_DECODED_ASSET_KEYS) {
+    const oldest = readyRefractionAssetKeys.values().next().value;
+    if (oldest) readyRefractionAssetKeys.delete(oldest);
+  }
+  readyRefractionAssetKeys.add(key);
+}
+
+/** 当前尺寸的位移图与羽化蒙版是否已被预解码（可安全挂载 SVG filter）。 */
+export function isBeamRefractionAssetsReady(width: number, height: number): boolean {
+  return readyRefractionAssetKeys.has(refractionAssetKey(width, height));
+}
+
+/**
+ * 异步预热位移图 PNG 与四边蒙版 PNG：生成并调用 `new Image()` + `img.decode()` 预解码。
+ *
+ * 仅在支持 `HTMLImageElement.decode()` 的浏览器运行时实际等待解码；无 decode 的 jsdom /
+ * 旧环境立即标记就绪，确保单测与优雅降级不受阻塞。完成后缓存就绪状态供渲染期同步查询。
+ */
+export function prewarmBeamRefractionAssets(width: number, height: number): Promise<boolean> {
+  const key = refractionAssetKey(width, height);
+  if (readyRefractionAssetKeys.has(key)) return Promise.resolve(true);
+  const pending = pendingRefractionPrefetches.get(key);
+  if (pending) return pending;
+
+  const task = (async (): Promise<boolean> => {
+    const ringUrl = getGlassRingDisplacementDataUrl();
+    const maskUrl = getEdgeGuardMaskDataUrl(width, height);
+    const urls = [ringUrl, maskUrl].filter((url): url is string => Boolean(url));
+    if (typeof Image !== "function" || urls.length === 0) {
+      markRefractionAssetsReady(key);
+      return true;
+    }
+
+    // 兼容浏览器 HTMLImageElement 与单测替身（decode 可能在原型或实例上）；未实现 decode 的
+    // jsdom 环境不设置 src，避免触发未实现的图片加载，直接视为可继续播放。
+    const decoders: Array<{
+      readonly image: HTMLImageElement;
+      readonly src: string;
+      readonly decode: () => Promise<void>;
+    }> = [];
+    for (const src of urls) {
+      try {
+        const image = new Image();
+        if (typeof image.decode === "function") {
+          decoders.push({ image, src, decode: image.decode.bind(image) });
+        }
+      } catch {
+        // 无法构造 Image 时退化为直接就绪。
+      }
+    }
+    if (decoders.length === 0) {
+      markRefractionAssetsReady(key);
+      return true;
+    }
+    await Promise.all(
+      decoders.map(async ({ image, src, decode }) => {
+        try {
+          image.src = src;
+          await decode();
+        } catch {
+          // 图片解码失败也结束等待，让滤镜按既有路径挂载；不阻塞动画。
+        }
+      }),
+    );
+    // 只保留最近一次预解码的 Image 引用，避免解码结果在首帧挂载前被提前回收。
+    retainedDecodedImages.clear();
+    retainedDecodedImages.set(
+      key,
+      decoders.map(({ image }) => image),
+    );
+    markRefractionAssetsReady(key);
+    return true;
+  })()
+    .catch(() => {
+      // 极端异常同样视为可继续播放，避免光束永久卡在等待态。
+      markRefractionAssetsReady(key);
+      return true;
+    })
+    .finally(() => {
+      if (pendingRefractionPrefetches.get(key) === task) {
+        pendingRefractionPrefetches.delete(key);
+      }
+    });
+  pendingRefractionPrefetches.set(key, task);
+  return task;
 }
