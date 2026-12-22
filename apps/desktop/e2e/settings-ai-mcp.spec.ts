@@ -24,10 +24,34 @@ async function openAiTab(page: Page, url = SETTINGS_URL) {
   await expect(page.getByRole("heading", { name: AI_SECTION_TITLE, exact: true })).toBeVisible();
 }
 
+/** 收集真实应用错误（忽略外部 CDN 字体在离线测试环境的资源 404）。 */
+function collectBrowserErrors(page: Page): string[] {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(`pageerror: ${error.message}`));
+  page.on("console", (message) => {
+    if (message.type() !== "error") return;
+    const url = message.location().url ?? "";
+    if (url.includes("cdn.jsdelivr.net")) return;
+    errors.push(`console.error: ${message.text()}`);
+  });
+  return errors;
+}
+
+async function waitForEngineReveal(page: Page, engine: "cloud" | "local") {
+  await expect
+    .poll(async () =>
+      page
+        .locator(`[data-ai-engine-card="${engine}"] [data-state="open"]`)
+        .evaluate((element) => Math.round(element.getBoundingClientRect().height)),
+    )
+    .toBeGreaterThan(120);
+}
+
 test.describe("settings: progressive AI engines", () => {
   test("S-AI-1: defaults to both engines off with collapsed disclosure and expands cloud card with 0 → 1 beam hook", async ({
     page,
   }) => {
+    const errors = collectBrowserErrors(page);
     await openAiTab(page);
 
     await expect(page.getByRole("heading", { name: "AI 引擎", exact: true })).toBeVisible();
@@ -42,6 +66,7 @@ test.describe("settings: progressive AI engines", () => {
 
     await page.getByTestId("ai-cloud-toggle").check();
     await expect(page.getByTestId("ai-cloud-toggle")).toBeChecked();
+    await waitForEngineReveal(page, "cloud");
 
     const cloudCard = page.locator('[data-ai-engine-card="cloud"]');
     const protocol = cloudCard.getByRole("combobox", { name: "协议规范" });
@@ -56,6 +81,12 @@ test.describe("settings: progressive AI engines", () => {
     await expect(presetLabel).toBeVisible();
     await expect(presetLabel).toHaveClass(/shrink-0/);
     await expect(presetLabel).toHaveClass(/whitespace-nowrap/);
+    const presetMetrics = await presetLabel.evaluate((element) => ({
+      whiteSpace: getComputedStyle(element).whiteSpace,
+      height: Math.round(element.getBoundingClientRect().height),
+    }));
+    expect(presetMetrics.whiteSpace).toBe("nowrap");
+    expect(presetMetrics.height).toBeLessThanOrEqual(24);
 
     const endpointInput = cloudCard.getByLabel("Endpoint");
     const modelInput = cloudCard.getByLabel("Model");
@@ -68,6 +99,11 @@ test.describe("settings: progressive AI engines", () => {
     const apiKeyBox = await apiKeyInput.boundingBox();
     expect(modelBox!.y).toBeGreaterThan(endpointBox!.y + 20);
     expect(apiKeyBox!.y).toBeGreaterThan(modelBox!.y + 20);
+    for (const box of [endpointBox!, modelBox!, apiKeyBox!]) {
+      expect(box.width).toBeGreaterThanOrEqual(200);
+      expect(box.width).toBeLessThanOrEqual(222);
+      expect(box.height).toBeGreaterThanOrEqual(30);
+    }
 
     // 能力分组随首个引擎平滑披露，说明文案为纯云端版本。
     await expect(page.getByRole("heading", { name: "写作能力", exact: true })).toBeVisible();
@@ -80,14 +116,51 @@ test.describe("settings: progressive AI engines", () => {
     await expect(page.locator('[data-ai-beam-state="running"]').first()).toBeVisible({
       timeout: 4000,
     });
+    const refractionTarget = page.locator("[data-ai-refraction-target]").first();
+    await expect
+      .poll(() => refractionTarget.evaluate((element) => (element as HTMLElement).style.filter), {
+        timeout: 3000,
+      })
+      .toContain("ai-beam-refraction");
+    // 光晕覆盖层与内容层外轮廓保持对齐，窗口外轮廓不被折射滤镜拉歪。
+    const beamBox = await page.evaluate(() => {
+      const target = document.querySelector("[data-ai-refraction-target]");
+      const overlay = target?.parentElement?.querySelector(":scope > [data-ai-beam-state]");
+      if (!target || !overlay) return null;
+      const targetRect = target.getBoundingClientRect();
+      const overlayRect = overlay.getBoundingClientRect();
+      return {
+        dx: Math.abs(targetRect.left - overlayRect.left),
+        dy: Math.abs(targetRect.top - overlayRect.top),
+        dw: Math.abs(targetRect.width - overlayRect.width),
+        dh: Math.abs(targetRect.height - overlayRect.height),
+      };
+    });
+    expect(beamBox).not.toBeNull();
+    expect(beamBox!.dx).toBeLessThanOrEqual(1.5);
+    expect(beamBox!.dy).toBeLessThanOrEqual(1.5);
+    expect(beamBox!.dw).toBeLessThanOrEqual(1.5);
+    expect(beamBox!.dh).toBeLessThanOrEqual(1.5);
+
+    // 全屏光束结束后回到 idle（组件卸载）且目标容器 filter 彻底清空。
+    await expect(page.locator('[data-ai-beam-state="running"]')).toHaveCount(0, {
+      timeout: 5000,
+    });
+    await expect
+      .poll(() => refractionTarget.evaluate((element) => (element as HTMLElement).style.filter))
+      .toBe("");
 
     // 1 → 2 点亮本地卡：卡片内出现轻量呼应且进入混合模式文案。
     await page.getByTestId("ai-local-toggle").check();
+    await waitForEngineReveal(page, "local");
     await expect(
       page.locator('[data-ai-engine-card="local"] [data-ai-beam-state]'),
     ).toHaveAttribute("data-ai-beam-state", "running", { timeout: 3000 });
     await expect(page.getByText("混合模式：续写与语法修复走云端")).toBeVisible();
     await expect(page.getByText("输入停顿时自动向云端发起纠错或续写建议")).toBeVisible();
+    await expect(
+      page.locator('[data-ai-engine-card="local"] [data-ai-beam-state]'),
+    ).toHaveAttribute("data-ai-beam-state", "idle", { timeout: 4000 });
 
     // 本地卡三段内容与三档单选模型格。
     await expect(page.locator("#local-ai-runtime-card")).toBeVisible();
@@ -95,6 +168,24 @@ test.describe("settings: progressive AI engines", () => {
     const modelGrid = page.getByRole("radiogroup", { name: "选择模型" });
     await expect(modelGrid.getByRole("radio")).toHaveCount(3);
     await expect(modelGrid.locator('input[type="checkbox"]')).toHaveCount(0);
+    const bottomBars = await page.evaluate(() =>
+      [...document.querySelectorAll("[data-model-card]")].map((card) => {
+        const bar = card.lastElementChild;
+        return {
+          model: card.getAttribute("data-model-card"),
+          whiteSpace: bar ? getComputedStyle(bar).whiteSpace : "",
+          height: bar ? Math.round(bar.getBoundingClientRect().height) : 0,
+          scrollWidth: bar?.scrollWidth ?? 0,
+          clientWidth: bar?.clientWidth ?? 0,
+        };
+      }),
+    );
+    expect(bottomBars).toHaveLength(3);
+    for (const bar of bottomBars) {
+      expect(bar.whiteSpace, `${bar.model} 状态栏应 nowrap`).toBe("nowrap");
+      expect(bar.height, `${bar.model} 状态栏高度`).toBeLessThanOrEqual(40);
+      expect(bar.scrollWidth, `${bar.model} 状态栏溢出`).toBeLessThanOrEqual(bar.clientWidth + 1);
+    }
     await expect(page.getByRole("heading", { name: "写作偏好", exact: true })).toHaveCount(0);
     await expect(page.getByTestId("ai-style-learning-toggle")).toBeVisible();
 
@@ -106,6 +197,7 @@ test.describe("settings: progressive AI engines", () => {
     await page.getByTestId("ai-local-toggle").uncheck();
     await expect(page.getByRole("heading", { name: "写作能力", exact: true })).toBeHidden();
     await expect(page.getByTestId("ai-local-toggle")).not.toBeChecked();
+    expect(errors).toEqual([]);
   });
 
   test("S-AI-2: expanded local card keeps runtime card anchor and style entry inside the card", async ({
@@ -141,11 +233,16 @@ test.describe("settings: progressive AI engines", () => {
   test("S-AI-4: fully expanded AI settings stay within viewport in paper light and charcoal dark", async ({
     page,
   }) => {
+    const errors = collectBrowserErrors(page);
     for (const colorScheme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme });
       await openAiTab(page);
       await page.getByTestId("ai-cloud-toggle").check();
+      await expect(page.locator('[data-ai-beam-state="running"]').first()).toBeVisible({
+        timeout: 4000,
+      });
       await page.getByTestId("ai-local-toggle").check();
+      await waitForEngineReveal(page, "local");
       await page.getByTestId("ai-style-learning-toggle").check();
       await page.getByRole("button", { name: "管理偏好" }).click();
 
@@ -155,7 +252,20 @@ test.describe("settings: progressive AI engines", () => {
       expect(overflow, `${colorScheme} 横向溢出`).toBeLessThanOrEqual(0);
       const scheme = await page.evaluate(() => document.documentElement.dataset.themeScheme);
       expect(scheme).toBe(colorScheme);
+
+      await expect(page.locator('[data-ai-beam-state="running"]')).toHaveCount(0, {
+        timeout: 5000,
+      });
+      await expect
+        .poll(() =>
+          page
+            .locator("[data-ai-refraction-target]")
+            .first()
+            .evaluate((element) => (element as HTMLElement).style.filter),
+        )
+        .toBe("");
     }
+    expect(errors).toEqual([]);
   });
 
   test("S-AI-3: closed-state cleanup bar opens destructive confirm and shows done toast", async ({

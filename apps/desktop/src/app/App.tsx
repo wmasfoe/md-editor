@@ -378,6 +378,7 @@ function MainApp({
       {/* 光晕折射目标只覆盖主工作区内容，避开弹窗层与 Toast */}
       <div
         ref={mainBeam.contentRef}
+        data-ai-refraction-target=""
         className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden"
       >
         {/* 左侧抽屉/分栏侧边栏（包含文件树、大纲与文档模式栏） */}

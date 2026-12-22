@@ -350,6 +350,14 @@ test.describe("settings window: group hierarchy", () => {
     await expect(page.getByRole("heading", { name: "本地 MCP 连接", exact: true })).toBeVisible();
     await page.getByTestId("ai-cloud-toggle").check();
     await expect(page.getByRole("combobox", { name: "协议规范" })).toBeVisible();
+    // 等待 200ms 渐进披露过渡结束再量卡片内部行高（WebKit 帧时序更慢）。
+    await expect
+      .poll(async () =>
+        page
+          .locator('[data-ai-engine-card="cloud"] [data-state="open"]')
+          .evaluate((element) => Math.round(element.getBoundingClientRect().height)),
+      )
+      .toBeGreaterThan(120);
     const ai = await read("AI 设置", "协议规范");
     assertGroupedInsetCard(ai);
     expect(ai.groupGap).not.toBeNull();
@@ -493,6 +501,13 @@ async function waitForSelectedTabContent(page: Page, tab: string): Promise<void>
     const cloudToggle = page.getByTestId("ai-cloud-toggle");
     if (!(await cloudToggle.isChecked())) await cloudToggle.check();
     await expect(page.getByRole("combobox", { name: "协议规范" })).toBeVisible();
+    await expect
+      .poll(async () =>
+        page
+          .locator('[data-ai-engine-card="cloud"] [data-state="open"]')
+          .evaluate((element) => Math.round(element.getBoundingClientRect().height)),
+      )
+      .toBeGreaterThan(120);
   }
 }
 
