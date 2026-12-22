@@ -7,7 +7,7 @@
  * - 归零：柔和取消并作废在途抓帧。
  */
 
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type {
   AiActivationBeamRefractionMode,
   AiActivationBeamTrigger,
@@ -24,8 +24,6 @@ import type * as OrchestratorModuleNs from "../../desktop/ai-beam-snapshot-orche
 import type { AiEngineId, AiEngineToggleSource } from "./ai-settings-beam-types";
 
 type OrchestratorModule = typeof OrchestratorModuleNs;
-
-const SETTINGS_SNAPSHOT_TIMEOUT_MS = 70;
 
 export interface AiSettingsBeamToggleInput {
   readonly engine: AiEngineId;
@@ -77,27 +75,6 @@ function measureCenter(
   }
 }
 
-function isMacosDesktopRuntime(): boolean {
-  if (!isTauri() || typeof navigator === "undefined") return false;
-  const platform = (navigator.platform || "").toLowerCase();
-  const userAgent = (navigator.userAgent || "").toLowerCase();
-  return platform.includes("mac") || userAgent.includes("mac");
-}
-
-function readWindowSettingsBeamMode(): "gpu-snapshot" | "svg-rgb" | "svg-single" {
-  if (typeof window === "undefined") return "gpu-snapshot";
-  const mode = window.__INKPOINT_SETTINGS_BEAM_MODE__;
-  if (mode === "svg-rgb" || mode === "svg-single" || mode === "gpu-snapshot") {
-    return mode;
-  }
-  return "gpu-snapshot";
-}
-
-function isWindowGpuSnapshotDisabled(): boolean {
-  if (typeof window === "undefined") return false;
-  return Boolean(window.__INKPOINT_DISABLE_GPU_BEAM_SNAPSHOT__);
-}
-
 export function useAiSettingsBeam(input: {
   readonly surface: "main" | "settings-window";
   readonly themeMode?: string;
@@ -108,9 +85,7 @@ export function useAiSettingsBeam(input: {
   const [cloudTrigger, setCloudTrigger] = useState<AiActivationBeamTrigger | null>(null);
   const [localTrigger, setLocalTrigger] = useState<AiActivationBeamTrigger | null>(null);
   const [cancelToken, setCancelToken] = useState(0);
-  const [refractionMode, setRefractionMode] = useState<AiActivationBeamRefractionMode>(() =>
-    readWindowSettingsBeamMode() === "svg-single" ? "single" : "rgb",
-  );
+  const [refractionMode, setRefractionMode] = useState<AiActivationBeamRefractionMode>("rgb");
   const sequenceRef = useRef(0);
   const fullGenerationRef = useRef(0);
   const stateEpochRef = useRef(0);
@@ -147,7 +122,11 @@ export function useAiSettingsBeam(input: {
     if (isTauri()) {
       void import("../../desktop/ai-beam-snapshot-orchestrator")
         .then((mod) => {
-          if (!disposed) orchestratorRef.current = mod;
+          if (disposed) return;
+          orchestratorRef.current = mod;
+          if (mod.readWindowSettingsBeamMode() === "svg-single") {
+            setRefractionMode("single");
+          }
         })
         .catch(() => {
           // 加载失败时静默回退 SVG。
@@ -206,16 +185,7 @@ export function useAiSettingsBeam(input: {
           emitCrossWindowAiBeam(source.switchElement, "full");
         }
 
-        const beamMode = readWindowSettingsBeamMode();
-        setRefractionMode(beamMode === "svg-single" ? "single" : "rgb");
-
-        const shouldTryGpuSnapshot =
-          surface === "settings-window" &&
-          beamMode === "gpu-snapshot" &&
-          !isWindowGpuSnapshotDisabled() &&
-          isMacosDesktopRuntime();
-
-        if (!shouldTryGpuSnapshot) {
+        if (surface !== "settings-window" || !isTauri()) {
           setFullTrigger({
             id: triggerId,
             originX: origin.x,
@@ -228,48 +198,44 @@ export function useAiSettingsBeam(input: {
         fullGenerationRef.current += 1;
         const generation = fullGenerationRef.current;
         const startEpoch = stateEpochRef.current;
-        setFullTrigger((current) => (current ? null : current));
-
-        void (async () => {
-          let orchestrator = orchestratorRef.current;
-          if (!orchestrator) {
-            try {
-              orchestrator = await import("../../desktop/ai-beam-snapshot-orchestrator");
-              orchestratorRef.current = orchestrator;
-            } catch {
-              orchestrator = null;
-            }
-          }
+        const runWithOrchestrator = (orchestrator: OrchestratorModule) => {
           if (fullGenerationRef.current !== generation) return;
-
-          const backdropToken = orchestrator
-            ? await orchestrator.captureSettingsBeamBackdropToken({
-                triggerId,
-                emittedAt,
-                timeoutMs: SETTINGS_SNAPSHOT_TIMEOUT_MS,
-                isStale: () =>
-                  fullGenerationRef.current !== generation || stateEpochRef.current !== startEpoch,
-              })
-            : null;
-          if (fullGenerationRef.current !== generation) {
-            orchestrator?.releaseSettingsBeamBackdropToken(backdropToken);
-            return;
-          }
-
-          const finalToken = stateEpochRef.current === startEpoch ? backdropToken : null;
-          if (!finalToken && backdropToken) {
-            orchestrator?.releaseSettingsBeamBackdropToken(backdropToken);
-          }
-          lastBackdropTokenRef.current = finalToken;
-
-          setFullTrigger({
-            id: triggerId,
+          orchestrator.launchSettingsFullBeam({
+            triggerId,
+            emittedAt,
             originX: origin.x,
             originY: origin.y,
-            intensity: "full",
-            backdropToken: finalToken,
+            isCancelled: () => fullGenerationRef.current !== generation,
+            hasStateChanged: () => stateEpochRef.current !== startEpoch,
+            onRefractionMode: setRefractionMode,
+            onBeforeSnapshot: () => setFullTrigger((current) => (current ? null : current)),
+            onTokenIssued: (token) => {
+              lastBackdropTokenRef.current = token;
+            },
+            onReady: setFullTrigger,
           });
-        })();
+        };
+
+        if (orchestratorRef.current) {
+          runWithOrchestrator(orchestratorRef.current);
+          return;
+        }
+
+        setFullTrigger((current) => (current ? null : current));
+        void import("../../desktop/ai-beam-snapshot-orchestrator")
+          .then((orchestrator) => {
+            orchestratorRef.current = orchestrator;
+            runWithOrchestrator(orchestrator);
+          })
+          .catch(() => {
+            if (fullGenerationRef.current !== generation) return;
+            setFullTrigger({
+              id: triggerId,
+              originX: origin.x,
+              originY: origin.y,
+              intensity: "full",
+            });
+          });
         return;
       }
 
@@ -305,57 +271,52 @@ export function useAiSettingsBeam(input: {
     setLocalTrigger(null);
   }, []);
 
-  const handleFullBackdropUpload = useCallback(
-    (info: {
-      readonly triggerId: string;
-      readonly width: number;
-      readonly height: number;
-      readonly elapsedMs: number;
-    }) => {
-      if (!import.meta.env.DEV || surface !== "settings-window") return;
-      orchestratorRef.current?.traceSettingsBeamBackdropUploadDev({
-        triggerId: info.triggerId,
-        emittedAt: emittedAtByTriggerRef.current.get(info.triggerId),
-        width: info.width,
-        height: info.height,
-        elapsedMs: info.elapsedMs,
-      });
-    },
-    [surface],
-  );
-
-  const handleFullContextLost = useCallback(
-    (info: { readonly triggerId: string | null }) => {
-      if (!import.meta.env.DEV || surface !== "settings-window") return;
-      orchestratorRef.current?.traceSettingsBeamContextLostDev({
-        triggerId: info.triggerId,
-        emittedAt: info.triggerId ? emittedAtByTriggerRef.current.get(info.triggerId) : undefined,
-      });
-    },
-    [surface],
-  );
-
-  const handleFullFirstFrame = useCallback(
-    (info: BeamFirstFrameInfo & { readonly triggerId: string }) => {
-      if (!import.meta.env.DEV || surface !== "settings-window") return;
-      orchestratorRef.current?.traceSettingsBeamFirstFrameDev({
-        triggerId: info.triggerId,
-        emittedAt: emittedAtByTriggerRef.current.get(info.triggerId),
-        backend: info.refractionBackend,
-        drawMs: info.drawMs,
-      });
-    },
-    [surface],
-  );
-
-  const handleFullPerfReport = useCallback(
-    (report: BeamPerfReport & { readonly triggerId: string }) => {
-      if (!import.meta.env.DEV || surface !== "settings-window") return;
-      orchestratorRef.current?.traceSettingsBeamPerfReportDev({
-        report,
-        emittedAt: emittedAtByTriggerRef.current.get(report.triggerId),
-      });
-    },
+  const devHandlers = useMemo(
+    () =>
+      import.meta.env.DEV
+        ? {
+            handleFullBackdropUpload: (info: {
+              readonly triggerId: string;
+              readonly width: number;
+              readonly height: number;
+              readonly elapsedMs: number;
+            }) => {
+              if (surface !== "settings-window") return;
+              orchestratorRef.current?.traceSettingsBeamBackdropUploadDev({
+                triggerId: info.triggerId,
+                emittedAt: emittedAtByTriggerRef.current.get(info.triggerId),
+                width: info.width,
+                height: info.height,
+                elapsedMs: info.elapsedMs,
+              });
+            },
+            handleFullContextLost: (info: { readonly triggerId: string | null }) => {
+              if (surface !== "settings-window") return;
+              orchestratorRef.current?.traceSettingsBeamContextLostDev({
+                triggerId: info.triggerId,
+                emittedAt: info.triggerId
+                  ? emittedAtByTriggerRef.current.get(info.triggerId)
+                  : undefined,
+              });
+            },
+            handleFullFirstFrame: (info: BeamFirstFrameInfo & { readonly triggerId: string }) => {
+              if (surface !== "settings-window") return;
+              orchestratorRef.current?.traceSettingsBeamFirstFrameDev({
+                triggerId: info.triggerId,
+                emittedAt: emittedAtByTriggerRef.current.get(info.triggerId),
+                backend: info.refractionBackend,
+                drawMs: info.drawMs,
+              });
+            },
+            handleFullPerfReport: (report: BeamPerfReport & { readonly triggerId: string }) => {
+              if (surface !== "settings-window") return;
+              orchestratorRef.current?.traceSettingsBeamPerfReportDev({
+                report,
+                emittedAt: emittedAtByTriggerRef.current.get(report.triggerId),
+              });
+            },
+          }
+        : {},
     [surface],
   );
 
@@ -371,9 +332,6 @@ export function useAiSettingsBeam(input: {
     handleCloudComplete,
     handleLocalComplete,
     clearCardTriggers,
-    handleFullBackdropUpload,
-    handleFullContextLost,
-    handleFullFirstFrame,
-    handleFullPerfReport,
+    ...devHandlers,
   };
 }

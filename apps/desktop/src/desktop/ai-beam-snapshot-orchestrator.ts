@@ -9,6 +9,7 @@
 import {
   releaseBeamBackdrop,
   storeBeamBackdrop,
+  type AiActivationBeamRefractionMode,
   type AiActivationBeamTrigger,
   type BeamFirstFrameInfo,
   type BeamPerfReport,
@@ -197,6 +198,74 @@ export function createMainAiBeamRuntime(handlers: {
       }
     },
   };
+}
+
+export const SETTINGS_SNAPSHOT_TIMEOUT_MS = 70;
+
+export function readWindowSettingsBeamMode(): "gpu-snapshot" | "svg-rgb" | "svg-single" {
+  if (typeof window === "undefined") return "gpu-snapshot";
+  const mode = window.__INKPOINT_SETTINGS_BEAM_MODE__;
+  if (mode === "svg-rgb" || mode === "svg-single" || mode === "gpu-snapshot") {
+    return mode;
+  }
+  return "gpu-snapshot";
+}
+
+export function launchSettingsFullBeam(input: {
+  readonly triggerId: string;
+  readonly emittedAt: number;
+  readonly originX: number;
+  readonly originY: number;
+  readonly isCancelled: () => boolean;
+  readonly hasStateChanged: () => boolean;
+  readonly onRefractionMode: (mode: AiActivationBeamRefractionMode) => void;
+  readonly onBeforeSnapshot: () => void;
+  readonly onTokenIssued: (token: string | null) => void;
+  readonly onReady: (trigger: AiActivationBeamTrigger) => void;
+}): void {
+  const beamMode = readWindowSettingsBeamMode();
+  input.onRefractionMode(beamMode === "svg-single" ? "single" : "rgb");
+
+  const shouldTryGpuSnapshot =
+    beamMode === "gpu-snapshot" &&
+    !isGpuBeamSnapshotDisabled() &&
+    isMacosWebviewSnapshotSupported();
+
+  if (!shouldTryGpuSnapshot) {
+    input.onReady({
+      id: input.triggerId,
+      originX: input.originX,
+      originY: input.originY,
+      intensity: "full",
+    });
+    return;
+  }
+
+  input.onBeforeSnapshot();
+
+  void captureSettingsBeamBackdropToken({
+    triggerId: input.triggerId,
+    emittedAt: input.emittedAt,
+    timeoutMs: SETTINGS_SNAPSHOT_TIMEOUT_MS,
+    isStale: () => input.isCancelled() || input.hasStateChanged(),
+  }).then((backdropToken) => {
+    if (input.isCancelled()) {
+      releaseBeamBackdrop(backdropToken);
+      return;
+    }
+    const finalToken = input.hasStateChanged() ? null : backdropToken;
+    if (!finalToken && backdropToken) {
+      releaseBeamBackdrop(backdropToken);
+    }
+    input.onTokenIssued(finalToken);
+    input.onReady({
+      id: input.triggerId,
+      originX: input.originX,
+      originY: input.originY,
+      intensity: "full",
+      backdropToken: finalToken,
+    });
+  });
 }
 
 export async function captureSettingsBeamBackdropToken(options: {
