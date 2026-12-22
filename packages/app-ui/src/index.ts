@@ -20,3 +20,4 @@ export * from "./themes";
 export * from "./keyboard";
 export * from "./commands/host-commands";
 export type { TocTarget } from "./types";
+export * from "./components/ai-beam";
