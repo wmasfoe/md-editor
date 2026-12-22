@@ -46,6 +46,7 @@ describe("AiWritingService: App Harness 编排服务", () => {
 
     const settings: AiSettings = {
       ...DEFAULT_AI_SETTINGS,
+      cloudEnabled: true,
       features: {
         ...DEFAULT_AI_SETTINGS.features,
         continuation: true,
@@ -95,6 +96,7 @@ describe("AiWritingService: App Harness 编排服务", () => {
 
     const settings: AiSettings = {
       ...DEFAULT_AI_SETTINGS,
+      cloudEnabled: true,
       features: {
         ...DEFAULT_AI_SETTINGS.features,
         continuation: true,
@@ -137,6 +139,7 @@ describe("AiWritingService: App Harness 编排服务", () => {
 
     const settings: AiSettings = {
       ...DEFAULT_AI_SETTINGS,
+      cloudEnabled: true,
       features: {
         ...DEFAULT_AI_SETTINGS.features,
         continuation: true,
@@ -170,6 +173,7 @@ describe("AiWritingService: App Harness 编排服务", () => {
 
     const settings: AiSettings = {
       ...DEFAULT_AI_SETTINGS,
+      cloudEnabled: true,
       features: {
         ...DEFAULT_AI_SETTINGS.features,
         continuation: true,

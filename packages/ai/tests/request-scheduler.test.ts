@@ -24,7 +24,7 @@ function waitForMicrotasks(): Promise<void> {
 
 function context(
   documentId: string,
-  task: "gec" | "completion" | "distill" | "style-analysis" = "gec",
+  task: "gec" | "completion" | "continuation" | "distill" | "style-analysis" = "gec",
 ) {
   return { documentId, task } as const;
 }
@@ -360,7 +360,7 @@ describe("AiRequestScheduler", () => {
     expect(events).toEqual(["start:learning", "start:distill"]);
   });
 
-  it("U-SC-4: 随机交错下独占任务从不与任何其他任务同时运行", async () => {
+  it("U-SC-4: 随机交错下本地独占任务仅与本地请求互斥，可与云端请求并行", async () => {
     // 固定种子的线性同余发生器，保证用例可复现。
     let seed = 42;
     const random = () => {
@@ -373,28 +373,36 @@ describe("AiRequestScheduler", () => {
       createLocalAffinityKey("lite", "completion"),
       null,
     ];
-    const running = new Set<string>();
+    const running = new Map<string, { readonly local: boolean; readonly exclusive: boolean }>();
     let violations = 0;
     const settled: Promise<unknown>[] = [];
 
     for (let index = 0; index < 1000; index += 1) {
       const exclusive = random() < 0.3;
+      const affinityKey = exclusive
+        ? createLocalAffinityKey("standard", "none")
+        : affinities[Math.floor(random() * affinities.length)];
+      const isLocal = affinityKey !== null;
       const id = `${exclusive ? "x" : "u"}-${index}`;
       const work = deferred<string>();
       const scheduled = scheduler.schedule({
         scope: context(`doc-${index}.md`, exclusive ? "style-analysis" : "gec"),
         priority: exclusive ? "background" : random() < 0.5 ? "urgent" : "normal",
         exclusive,
-        affinityKey: exclusive
-          ? createLocalAffinityKey("standard", "none")
-          : affinities[Math.floor(random() * affinities.length)],
+        affinityKey,
         run: async (runtime) => {
-          running.add(id);
-          const othersRunning = [...running].filter((other) => other !== id);
-          const exclusiveConflict =
-            othersRunning.length > 0 &&
-            (exclusive || othersRunning.some((other) => other.startsWith("x-")));
-          if (exclusiveConflict) {
+          running.set(id, { local: isLocal, exclusive });
+          const others = [...running.entries()]
+            .filter(([otherId]) => otherId !== id)
+            .map(([, info]) => info);
+          const conflict = exclusive
+            ? isLocal
+              ? others.some((other) => other.local)
+              : others.length > 0
+            : isLocal
+              ? others.some((other) => other.exclusive)
+              : others.some((other) => other.exclusive && !other.local);
+          if (conflict) {
             violations += 1;
           }
           runtime.signal.addEventListener("abort", () => running.delete(id), { once: true });
@@ -418,6 +426,143 @@ describe("AiRequestScheduler", () => {
     expect(violations).toBe(0);
     expect(scheduler.runningCount).toBe(0);
     expect(scheduler.pendingCount).toBe(0);
+  });
+
+  it("本地 exclusive 学习任务与云端写作真正并行且互不抢占", async () => {
+    const scheduler = new AiRequestScheduler(2);
+    const learningWork = deferred<string>();
+    const cloudWork = deferred<string>();
+    const learningStarted = deferred<AiScheduledRequestContext>();
+    const events: string[] = [];
+
+    const learningKey = createLocalAffinityKey("standard", "none");
+    const learning = scheduler.schedule({
+      scope: context("workspace", "style-analysis"),
+      priority: "background",
+      exclusive: true,
+      affinityKey: learningKey,
+      run: async (runtime) => {
+        events.push("start:learning");
+        learningStarted.resolve(runtime);
+        return learningWork.promise;
+      },
+    });
+    const learningRuntime = await learningStarted.promise;
+
+    const cloud = scheduler.schedule({
+      scope: context("draft.md", "completion"),
+      priority: "normal",
+      affinityKey: null,
+      run: async () => {
+        events.push("start:cloud");
+        return cloudWork.promise;
+      },
+    });
+
+    await waitForMicrotasks();
+    expect(events).toEqual(["start:learning", "start:cloud"]);
+    expect(learningRuntime.signal.aborted).toBe(false);
+    expect(scheduler.runningCount).toBe(2);
+    expect(scheduler.currentAffinityKey).toBe(learningKey);
+    expect(scheduler.waitMetrics.exclusivePreemptions).toBe(0);
+
+    cloudWork.resolve("cloud-done");
+    await expect(cloud.promise).resolves.toBe("cloud-done");
+    expect(learningRuntime.signal.aborted).toBe(false);
+
+    learningWork.resolve("learned");
+    await expect(learning.promise).resolves.toBe("learned");
+    expect(scheduler.runningCount).toBe(0);
+  });
+
+  it("云端 urgent 请求不会抢占本地 exclusive 任务（无空槽时排队等待）", async () => {
+    const scheduler = new AiRequestScheduler(1);
+    const learningWork = deferred<string>();
+    const learningStarted = deferred<AiScheduledRequestContext>();
+    let cloudStarted = false;
+
+    const learning = scheduler.schedule({
+      scope: context("workspace", "style-analysis"),
+      priority: "background",
+      exclusive: true,
+      affinityKey: createLocalAffinityKey("standard", "none"),
+      run: async (runtime) => {
+        learningStarted.resolve(runtime);
+        return learningWork.promise;
+      },
+    });
+    const learningRuntime = await learningStarted.promise;
+
+    const cloud = scheduler.schedule({
+      scope: context("draft.md", "completion"),
+      priority: "urgent",
+      affinityKey: null,
+      run: async () => {
+        cloudStarted = true;
+        return "cloud";
+      },
+    });
+
+    await waitForMicrotasks();
+    expect(learningRuntime.signal.aborted).toBe(false);
+    expect(cloudStarted).toBe(false);
+    expect(scheduler.pendingCount).toBe(1);
+    expect(scheduler.waitMetrics.exclusivePreemptions).toBe(0);
+
+    learningWork.resolve("learned");
+    await expect(learning.promise).resolves.toBe("learned");
+    await expect(cloud.promise).resolves.toBe("cloud");
+    expect(cloudStarted).toBe(true);
+  });
+
+  it("本地 exclusive 等待期间避开运行中的本地用户请求，但不被云端请求阻塞", async () => {
+    const scheduler = new AiRequestScheduler(2);
+    const cloudWork = deferred<string>();
+    const localWork = deferred<string>();
+    const events: string[] = [];
+
+    const cloud = scheduler.schedule({
+      scope: context("cloud.md", "continuation"),
+      priority: "normal",
+      affinityKey: null,
+      run: async () => {
+        events.push("start:cloud");
+        return cloudWork.promise;
+      },
+    });
+    const localUser = scheduler.schedule({
+      scope: context("draft.md", "gec"),
+      priority: "normal",
+      affinityKey: createLocalAffinityKey("lite", "gec"),
+      run: async () => {
+        events.push("start:local-user");
+        return localWork.promise;
+      },
+    });
+    const learning = scheduler.schedule({
+      scope: context("workspace", "style-analysis"),
+      priority: "background",
+      exclusive: true,
+      affinityKey: createLocalAffinityKey("standard", "none"),
+      run: async () => {
+        events.push("start:learning");
+        return "learned";
+      },
+    });
+
+    await waitForMicrotasks();
+    expect(events).toEqual(["start:cloud", "start:local-user"]);
+
+    // 云端释放一个槽位，但本地用户请求仍在运行，本地独占任务不得启动。
+    cloudWork.resolve("cloud-done");
+    await cloud.promise;
+    await waitForMicrotasks();
+    expect(events).toEqual(["start:cloud", "start:local-user"]);
+
+    localWork.resolve("local-done");
+    await localUser.promise;
+    await expect(learning.promise).resolves.toBe("learned");
+    expect(events).toEqual(["start:cloud", "start:local-user", "start:learning"]);
   });
 });
 

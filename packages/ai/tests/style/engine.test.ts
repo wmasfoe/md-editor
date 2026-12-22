@@ -4,6 +4,7 @@ import {
   AI_REQUEST_PREEMPTED_REASON,
   AiRequestScheduler,
   STANDARD_LOCAL_MODEL_ID,
+  createLocalAffinityKey,
   type LocalInferenceRequest,
 } from "../../src/index.ts";
 import {
@@ -241,6 +242,7 @@ describe("style learning engine", () => {
     const user = scheduler.schedule({
       scope: { documentId: "draft.md", task: "completion" },
       priority: "urgent",
+      affinityKey: createLocalAffinityKey("md-editor-writer-lite", "completion"),
       run: async () => "continued",
     });
     await expect(user.promise).resolves.toBe("continued");
@@ -484,6 +486,7 @@ describe("style learning engine data consistency", () => {
           scheduler.schedule({
             scope: { documentId: "draft.md", task: "completion" },
             priority: "urgent",
+            affinityKey: createLocalAffinityKey("md-editor-writer-lite", "completion"),
             run: async () => "x",
           });
           await new Promise(() => {});
