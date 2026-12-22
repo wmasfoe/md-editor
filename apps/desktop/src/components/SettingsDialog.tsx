@@ -27,8 +27,8 @@ import {
   shortcutKeyFromKeyboardEvent,
   type BuiltInThemeId,
 } from "../app/settings/app-settings";
-import { isComposingKeyboardEvent } from "../lib/keyboard";
 import { useAppSettings } from "../app/settings-context";
+import { useSettingsEscape } from "../app/controller/useSettingsEscape";
 import { useSettingsController } from "../app/controller/useSettingsController";
 import { useToast } from "../app/controller/useToast";
 import { EditorToast } from "../app/AppWindowChrome";
@@ -167,24 +167,11 @@ export function SettingsPage({
     };
   }, [surface]);
 
-  useEffect(() => {
-    const closeOnEscape = (event: globalThis.KeyboardEvent) => {
-      if (
-        event.key !== "Escape" ||
-        event.metaKey ||
-        event.ctrlKey ||
-        event.altKey ||
-        event.shiftKey ||
-        isComposingKeyboardEvent(event)
-      )
-        return;
-      event.preventDefault();
-      event.stopPropagation();
-      closeSettings();
-    };
-    window.addEventListener("keydown", closeOnEscape, { capture: true });
-    return () => window.removeEventListener("keydown", closeOnEscape, { capture: true });
-  }, [closeSettings]);
+  useSettingsEscape({
+    hasPendingConfirmation: ctrl.pendingConfirmation !== null,
+    resolvePendingConfirmation: ctrl.resolvePendingConfirmation,
+    closeSettings,
+  });
 
   const { t } = useTranslation();
   const dictationSupported = isDictationPlatformSupported();

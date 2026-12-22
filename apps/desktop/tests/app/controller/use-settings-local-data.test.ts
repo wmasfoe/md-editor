@@ -168,9 +168,54 @@ describe("buildLocalAiDataSummary", () => {
 });
 
 describe("useSettingsLocalData", () => {
-  it("clears runtime, downloaded models, pending feedback and profile sequentially", async () => {
+  function makeStatuses() {
+    return {
+      runtime: toLocalAiRuntimeStatus({
+        status: "installed",
+        installedVersion: "r1",
+        installedSizeBytes: 1000,
+      }),
+      models: {
+        [STANDARD_LOCAL_MODEL_ID]: modelStatus(STANDARD_LOCAL_MODEL_ID, "available"),
+      },
+    };
+  }
+
+  it("refreshes disk state, clears runtime/models/feedback/profile in order, then persists", async () => {
+    const { runtime, models } = makeStatuses();
     const deleteRuntimeSilent = vi.fn(async () => {
       calls.push("deleteRuntime");
+    });
+    deleteModel.mockImplementationOnce(async (modelId: string) => {
+      calls.push("deleteModel");
+      return {
+        modelId,
+        displayName: modelId,
+        description: "",
+        tier: "standard",
+        isRecommended: false,
+        isAvailableTier: true,
+        version: null,
+        latestVersion: null,
+        hasUpdate: false,
+        status: "not-downloaded",
+        downloadedBytes: 0,
+        totalBytes: 0,
+        error: null,
+        path: null,
+        enabled: false,
+      };
+    });
+    const refreshRuntimeStatus = vi.fn(async () => {
+      calls.push("refreshRuntime");
+      return runtime;
+    });
+    const refreshModelStatuses = vi.fn(async () => {
+      calls.push("refreshModels");
+      return models;
+    });
+    const persistLocalDataCleared = vi.fn(async () => {
+      calls.push("persist");
     });
     const applyLocalModelStatus = vi.fn();
     const showToast = vi.fn();
@@ -179,15 +224,12 @@ describe("useSettingsLocalData", () => {
 
     function Probe() {
       latest = useSettingsLocalData({
-        runtimeStatus: toLocalAiRuntimeStatus({
-          status: "installed",
-          installedVersion: "r1",
-          installedSizeBytes: 1000,
-        }),
-        allModelStatuses: {
-          [STANDARD_LOCAL_MODEL_ID]: modelStatus(STANDARD_LOCAL_MODEL_ID, "available"),
-        },
+        runtimeStatus: runtime,
+        allModelStatuses: models,
         draftLocalModel: disabledDraft,
+        refreshRuntimeStatus,
+        refreshModelStatuses,
+        persistLocalDataCleared,
         deleteRuntimeSilent,
         applyLocalModelStatus,
         showToast,
@@ -206,13 +248,18 @@ describe("useSettingsLocalData", () => {
     await act(async () => {
       await latest.clearLocalData();
     });
-    expect(calls.slice(0, 4)).toEqual([
+    expect(calls).toEqual([
       "loadProfile",
+      "refreshRuntime",
+      "refreshModels",
       "deleteRuntime",
+      "deleteModel",
       "clearFeedback",
       "clearProfile",
+      "setProfile:null",
+      "persist",
     ]);
-    expect(deleteModel).toHaveBeenCalledWith(STANDARD_LOCAL_MODEL_ID);
+    expect(persistLocalDataCleared).toHaveBeenCalledTimes(1);
     expect(applyLocalModelStatus).toHaveBeenCalledWith(
       expect.objectContaining({ modelId: STANDARD_LOCAL_MODEL_ID, status: "not-downloaded" }),
     );
@@ -221,5 +268,135 @@ describe("useSettingsLocalData", () => {
     expect(showToast).toHaveBeenCalledWith("settings.ai.clearLocalDataDone");
     expect(onError).toHaveBeenCalledWith(null);
     expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  it("actively loads missing runtime/model status before clearing instead of skipping deletion", async () => {
+    const { runtime, models } = makeStatuses();
+    const deleteRuntimeSilent = vi.fn(async () => undefined);
+    const refreshRuntimeStatus = vi.fn(async () => runtime);
+    const refreshModelStatuses = vi.fn(async () => models);
+    const persistLocalDataCleared = vi.fn(async () => undefined);
+    const applyLocalModelStatus = vi.fn();
+    const showToast = vi.fn();
+    const onError = vi.fn();
+    let latest!: ReturnType<typeof useSettingsLocalData>;
+
+    function Probe() {
+      latest = useSettingsLocalData({
+        // 打开设置后运行时/模型状态尚未加载完成。
+        runtimeStatus: null,
+        allModelStatuses: {},
+        draftLocalModel: disabledDraft,
+        refreshRuntimeStatus,
+        refreshModelStatuses,
+        persistLocalDataCleared,
+        deleteRuntimeSilent,
+        applyLocalModelStatus,
+        showToast,
+        onError,
+        translate: (key) => key,
+      });
+      return null;
+    }
+
+    await act(async () => root.render(createElement(Probe)));
+    await act(async () => {
+      await latest.clearLocalData();
+    });
+    expect(refreshRuntimeStatus).toHaveBeenCalledTimes(1);
+    expect(refreshModelStatuses).toHaveBeenCalledTimes(1);
+    expect(deleteRuntimeSilent).toHaveBeenCalledTimes(1);
+    expect(deleteModel).toHaveBeenCalledWith(STANDARD_LOCAL_MODEL_ID);
+    expect(persistLocalDataCleared).toHaveBeenCalledTimes(1);
+    expect(showToast).toHaveBeenCalledWith("settings.ai.clearLocalDataDone");
+    expect(onError).toHaveBeenCalledWith(null);
+  });
+
+  it("reports failure, shows an error (no success toast) and refreshes real state when runtime deletion fails", async () => {
+    const { runtime, models } = makeStatuses();
+    const deleteRuntimeSilent = vi.fn(async () => {
+      throw new Error("权限不足，无法删除运行时");
+    });
+    const refreshRuntimeStatus = vi.fn(async () => runtime);
+    const refreshModelStatuses = vi.fn(async () => models);
+    const persistLocalDataCleared = vi.fn(async () => undefined);
+    const applyLocalModelStatus = vi.fn();
+    const showToast = vi.fn();
+    const onError = vi.fn();
+    let latest!: ReturnType<typeof useSettingsLocalData>;
+
+    function Probe() {
+      latest = useSettingsLocalData({
+        runtimeStatus: runtime,
+        allModelStatuses: models,
+        draftLocalModel: disabledDraft,
+        refreshRuntimeStatus,
+        refreshModelStatuses,
+        persistLocalDataCleared,
+        deleteRuntimeSilent,
+        applyLocalModelStatus,
+        showToast,
+        onError,
+        translate: (key) => key,
+      });
+      return null;
+    }
+
+    await act(async () => root.render(createElement(Probe)));
+    await act(async () => {
+      await latest.clearLocalData();
+    });
+    expect(deleteRuntimeSilent).toHaveBeenCalledTimes(1);
+    expect(applyLocalModelStatus).not.toHaveBeenCalled();
+    expect(persistLocalDataCleared).not.toHaveBeenCalled();
+    // 首次读取 + 失败后的真实状态回刷。
+    expect(refreshRuntimeStatus).toHaveBeenCalledTimes(2);
+    expect(refreshModelStatuses).toHaveBeenCalledTimes(2);
+    expect(showToast).toHaveBeenCalledTimes(1);
+    expect(showToast).toHaveBeenCalledWith("权限不足，无法删除运行时");
+    expect(showToast).not.toHaveBeenCalledWith("settings.ai.clearLocalDataDone");
+    expect(onError).toHaveBeenLastCalledWith("权限不足，无法删除运行时");
+  });
+
+  it("reports model-delete failure and refreshes state instead of claiming success", async () => {
+    const { runtime, models } = makeStatuses();
+    deleteModel.mockRejectedValueOnce(new Error("模型文件占用中"));
+    const deleteRuntimeSilent = vi.fn(async () => undefined);
+    const refreshRuntimeStatus = vi.fn(async () => runtime);
+    const refreshModelStatuses = vi.fn(async () => models);
+    const persistLocalDataCleared = vi.fn(async () => undefined);
+    const applyLocalModelStatus = vi.fn();
+    const showToast = vi.fn();
+    const onError = vi.fn();
+    let latest!: ReturnType<typeof useSettingsLocalData>;
+
+    function Probe() {
+      latest = useSettingsLocalData({
+        runtimeStatus: runtime,
+        allModelStatuses: models,
+        draftLocalModel: disabledDraft,
+        refreshRuntimeStatus,
+        refreshModelStatuses,
+        persistLocalDataCleared,
+        deleteRuntimeSilent,
+        applyLocalModelStatus,
+        showToast,
+        onError,
+        translate: (key) => key,
+      });
+      return null;
+    }
+
+    await act(async () => root.render(createElement(Probe)));
+    await act(async () => {
+      await latest.clearLocalData();
+    });
+    expect(deleteModel).toHaveBeenCalledWith(STANDARD_LOCAL_MODEL_ID);
+    expect(persistLocalDataCleared).not.toHaveBeenCalled();
+    expect(showToast).toHaveBeenCalledWith("模型文件占用中");
+    expect(showToast).not.toHaveBeenCalledWith("settings.ai.clearLocalDataDone");
+    expect(refreshRuntimeStatus).toHaveBeenCalledTimes(2);
+    expect(refreshModelStatuses).toHaveBeenCalledTimes(2);
+    expect(onError).toHaveBeenLastCalledWith("模型文件占用中");
   });
 });

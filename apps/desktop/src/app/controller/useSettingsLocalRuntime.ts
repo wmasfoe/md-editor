@@ -32,6 +32,7 @@ export interface SettingsLocalRuntimeController {
   readonly isCheckingUpdate: boolean;
   readonly draftRuntimeJobId: string | null;
   readonly isRuntimeAutoDownloading: boolean;
+  readonly refreshStatus: () => Promise<LocalAiRuntimeStatus>;
   readonly checkUpdate: () => Promise<void>;
   readonly download: () => Promise<void>;
   readonly cancelDownload: () => Promise<void>;
@@ -180,6 +181,12 @@ export function useSettingsLocalRuntime({
     };
   }, [ensureController]);
 
+  const refreshStatus = useCallback(async () => {
+    const controller = await ensureController();
+    if (!controller) throw new Error("本地推理运行时控制器不可用。");
+    return controller.refresh();
+  }, [ensureController]);
+
   const checkUpdate = useCallback(
     () => runAction((controller) => controller.checkUpdate(), "检查本地推理运行时更新"),
     [runAction],
@@ -207,11 +214,11 @@ export function useSettingsLocalRuntime({
     [runAction],
   );
 
-  const deleteRuntimeSilent = useCallback(
-    () =>
-      runAction((controller) => controller.deleteRuntime({ silent: true }), "删除本地推理运行时"),
-    [runAction],
-  );
+  const deleteRuntimeSilent = useCallback(async () => {
+    const controller = await ensureController();
+    if (!controller) throw new Error("本地推理运行时控制器不可用。");
+    await controller.deleteRuntime({ silent: true });
+  }, [ensureController]);
 
   const resetDraftSession = useCallback(() => {
     sessionRef.current += 1;
@@ -271,6 +278,7 @@ export function useSettingsLocalRuntime({
     isCheckingUpdate,
     draftRuntimeJobId,
     isRuntimeAutoDownloading,
+    refreshStatus,
     checkUpdate,
     download,
     cancelDownload,

@@ -33,6 +33,8 @@ export interface LocalAiRuntimeControllerSink {
 export interface LocalAiRuntimeController {
   /** 读取初始状态并监听下载进度；返回清理函数。 */
   start(): () => void;
+  /** 主动实时读取一次运行时状态（用于清理前确认磁盘真实状态）。 */
+  refresh(): Promise<LocalAiRuntimeStatus>;
   checkUpdate(): Promise<void>;
   download(): Promise<void>;
   cancelDownload(): Promise<void>;
@@ -65,6 +67,17 @@ export function createLocalAiRuntimeController(
         disposed = true;
         disposeListener?.();
       };
+    },
+
+    async refresh() {
+      try {
+        const status = await readLocalAiRuntimeStatus();
+        applyStatus(status);
+        return status;
+      } catch (error) {
+        applyError(error);
+        throw error;
+      }
     },
 
     async checkUpdate() {
@@ -131,12 +144,23 @@ export function createLocalAiRuntimeController(
     async deleteRuntime(options?: { readonly silent?: boolean }) {
       sink.setActionPending(true);
       try {
-        applyStatus(await deleteLocalAiRuntime());
+        const status = await deleteLocalAiRuntime();
+        if (status.status === "error") {
+          throw Object.assign(
+            new Error(
+              status.errorMessage ?? sink.translate("settings.ai.localRuntime.errorFallback"),
+            ),
+            status.errorCode ? { code: status.errorCode } : {},
+          );
+        }
+        applyStatus(status);
         if (!options?.silent) {
           sink.showToast(sink.translate("settings.ai.localRuntime.deletedToast"));
         }
       } catch (error) {
         applyError(error);
+        // 清理/删除调用方需要真实失败结果，绝不静默吞错。
+        throw error;
       } finally {
         sink.setActionPending(false);
       }

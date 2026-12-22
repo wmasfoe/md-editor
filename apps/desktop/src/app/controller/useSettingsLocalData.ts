@@ -3,7 +3,9 @@
  * @description 设置页「清理本地 AI 数据」摘要与执行流程。
  *
  * 清理范围：已安装的本地推理运行时、全部已下载本地模型、本地写作画像与待提交编辑反馈。
- * 仅当本地 AI 关闭时在卡片底部展示入口；清理成功后由调用方弹出完成 Toast。
+ * 仅当本地 AI 关闭时在卡片底部展示入口；清理前会主动刷新磁盘真实状态，任一步失败都会
+ * 抛出错误并回刷状态（绝不误报成功），全部成功后以最小化 patch 持久化本地模型清理结果，
+ * 防止不保存直接关闭后已保存设置仍指向已删除的模型/运行时。
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -17,6 +19,12 @@ export interface UseSettingsLocalDataOptions {
   readonly runtimeStatus: LocalAiRuntimeStatus | null;
   readonly allModelStatuses: Readonly<Record<string, LocalAiModelCommandStatus>>;
   readonly draftLocalModel: AiLocalModelSettings;
+  /** 主动读取磁盘上的真实运行时状态并刷新界面状态。 */
+  readonly refreshRuntimeStatus: () => Promise<LocalAiRuntimeStatus>;
+  /** 主动读取磁盘上的真实模型状态并刷新界面状态。 */
+  readonly refreshModelStatuses: () => Promise<Record<string, LocalAiModelCommandStatus>>;
+  /** 基于磁盘已保存设置做最小化 patch 持久化（只清理本地模型状态，不落盘其他草稿）。 */
+  readonly persistLocalDataCleared: () => Promise<void>;
   readonly deleteRuntimeSilent: () => Promise<void>;
   readonly applyLocalModelStatus: (status: LocalAiModelCommandStatus) => void;
   readonly showToast: (message: string) => void;
@@ -50,10 +58,19 @@ async function probeLocalProfilePresence(): Promise<boolean> {
   }
 }
 
+function toClearError(error: unknown): Error {
+  if (error instanceof Error && error.message.trim()) return error;
+  if (typeof error === "string" && error.trim()) return new Error(error);
+  return new Error("本地 AI 数据清理失败。");
+}
+
 export function useSettingsLocalData({
   runtimeStatus,
   allModelStatuses,
   draftLocalModel,
+  refreshRuntimeStatus,
+  refreshModelStatuses,
+  persistLocalDataCleared,
   deleteRuntimeSilent,
   applyLocalModelStatus,
   showToast,
@@ -68,6 +85,10 @@ export function useSettingsLocalData({
   onErrorRef.current = onError;
   const translateRef = useRef(translate);
   translateRef.current = translate;
+  const draftLocalModelRef = useRef(draftLocalModel);
+  draftLocalModelRef.current = draftLocalModel;
+  const hasLocalProfileRef = useRef(hasLocalProfile);
+  hasLocalProfileRef.current = hasLocalProfile;
 
   useEffect(() => {
     let cancelled = false;
@@ -92,17 +113,48 @@ export function useSettingsLocalData({
     [allModelStatuses, draftLocalModel, hasLocalProfile, runtimeStatus],
   );
 
+  const refreshAfterFailure = useCallback(async () => {
+    await Promise.allSettled([refreshRuntimeStatus(), refreshModelStatuses()]);
+    if (isTauri() || isE2eForcedLocalData()) {
+      try {
+        setHasLocalProfile(await probeLocalProfilePresence());
+      } catch {
+        // 刷新画像存在性失败时保留现有状态，不覆盖原始错误提示。
+      }
+    }
+  }, [refreshModelStatuses, refreshRuntimeStatus]);
+
   const clearLocalData = useCallback(async () => {
     if (isClearing) return;
     setIsClearing(true);
     onErrorRef.current(null);
     try {
+      // 清理前必须读取磁盘真实状态：状态未加载（null/空）时不能误判为「没有可清理数据」。
+      const [freshRuntime, freshModels] = await Promise.all([
+        refreshRuntimeStatus(),
+        refreshModelStatuses(),
+      ]);
+      const cleanupSummary = buildLocalAiDataSummary({
+        runtimeStatus: freshRuntime,
+        modelStatuses: freshModels,
+        // 草稿中的 available 可能是旧持久化残留，清理规划只信刚读回的磁盘模型状态。
+        draftLocalModel: {
+          ...draftLocalModelRef.current,
+          enabled: false,
+          status: "not-downloaded",
+        },
+        hasProfile: hasLocalProfileRef.current,
+      });
+
       if (isTauri()) {
-        if (summary.runtimeInstalled) {
+        if (cleanupSummary.runtimeInstalled) {
           await deleteRuntimeSilent();
         }
-        for (const modelId of summary.downloadedModelIds) {
+        for (const modelId of cleanupSummary.downloadedModelIds) {
           const deleted = await deleteLocalAiModel(modelId);
+          if (deleted.status === "failed" || deleted.error) {
+            throw new Error(deleted.error ?? `本地模型 ${modelId} 删除失败。`);
+          }
           applyLocalModelStatus(deleted);
         }
         const [styleHost, feedback, store] = await Promise.all([
@@ -115,8 +167,8 @@ export function useSettingsLocalData({
         store.useStyleLearningStore.getState().setProfile(null);
       } else {
         // Web 预览没有本地运行时与模型磁盘文件：仅清空内存态，便于 e2e / 预览验证交互。
-        for (const modelId of summary.downloadedModelIds) {
-          const existing = allModelStatuses[modelId];
+        for (const modelId of cleanupSummary.downloadedModelIds) {
+          const existing = freshModels[modelId] ?? allModelStatuses[modelId];
           if (!existing) continue;
           applyLocalModelStatus({
             ...existing,
@@ -136,10 +188,17 @@ export function useSettingsLocalData({
         feedback.clearPendingEditFeedback();
         store.useStyleLearningStore.getState().setProfile(null);
       }
+
+      // 最小化落盘：让已保存设置与已被删除的本地模型/运行时对齐，避免不保存关闭后残留过期状态。
+      await persistLocalDataCleared();
       setHasLocalProfile(false);
       showToastRef.current(translateRef.current("settings.ai.clearLocalDataDone"));
     } catch (error) {
-      onErrorRef.current(error instanceof Error ? error.message : "本地 AI 数据清理失败。");
+      await refreshAfterFailure();
+      const failure = toClearError(error);
+      const message = failure.message;
+      onErrorRef.current(message);
+      showToastRef.current(message);
     } finally {
       setIsClearing(false);
     }
@@ -148,8 +207,10 @@ export function useSettingsLocalData({
     applyLocalModelStatus,
     deleteRuntimeSilent,
     isClearing,
-    summary.downloadedModelIds,
-    summary.runtimeInstalled,
+    persistLocalDataCleared,
+    refreshAfterFailure,
+    refreshModelStatuses,
+    refreshRuntimeStatus,
   ]);
 
   return {

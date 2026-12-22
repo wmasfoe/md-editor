@@ -15,8 +15,10 @@ import {
   STANDARD_LOCAL_MODEL_ID,
 } from "@md-editor/ai";
 import type * as LocalAiRuntimeModule from "../../../src/app/ai/local-ai-runtime";
+import type * as LocalAiModelModule from "../../../src/app/ai/local-ai-model";
 import type * as AppSettingsModule from "../../../src/app/settings/app-settings";
 import type { LocalAiRuntimeStatus } from "../../../src/app/ai/local-ai-runtime-state";
+import type { LocalAiModelCommandStatus } from "../../../src/app/ai/local-ai-model";
 import type { AppSettings } from "../../../src/app/settings/app-settings";
 
 const runtimeMocks = vi.hoisted(() => ({
@@ -29,8 +31,22 @@ const runtimeMocks = vi.hoisted(() => ({
   showToast: vi.fn(),
 }));
 
+const modelMocks = vi.hoisted(() => ({
+  deleteModel: vi.fn(),
+  readAll: vi.fn(),
+}));
+const styleMocks = vi.hoisted(() => ({
+  loadStyleProfile: vi.fn(),
+  clearStyleProfile: vi.fn(),
+  clearPendingEditFeedback: vi.fn(),
+  setProfile: vi.fn(),
+}));
+
 const savedPayloads = vi.hoisted(() => [] as AppSettings[]);
 const loadedRef = vi.hoisted(() => ({ current: null as AppSettings | null }));
+const settingsChangedListenerRef = vi.hoisted(() => ({
+  current: null as ((next: AppSettings) => void) | null,
+}));
 const mockHideWindow = vi.hoisted(() => vi.fn(async () => true));
 const mockRevealWindow = vi.hoisted(() => vi.fn(async () => true));
 const mockCloseEmbedded = vi.hoisted(() => vi.fn());
@@ -50,15 +66,29 @@ vi.mock("../../../src/app/ai/local-ai-runtime", async (importOriginal) => {
   };
 });
 
-vi.mock("../../../src/app/ai/local-ai-model", () => ({
-  cancelLocalAiModelDownload: vi.fn(),
-  checkLocalAiModelsRemoteUpdate: vi.fn(async () => []),
-  deleteLocalAiModel: vi.fn(),
-  downloadLocalAiModel: vi.fn(),
-  listenToLocalAiModelProgress: vi.fn(() => () => {}),
-  mergeLocalAiModelStatus: vi.fn((local: unknown) => local),
-  readAllLocalAiModelsStatus: vi.fn(async () => []),
-  readSystemSpecs: vi.fn(async () => null),
+vi.mock("../../../src/app/ai/local-ai-model", async (importOriginal) => {
+  const actual = await importOriginal<typeof LocalAiModelModule>();
+  return {
+    ...actual,
+    cancelLocalAiModelDownload: vi.fn(),
+    checkLocalAiModelsRemoteUpdate: vi.fn(async () => []),
+    deleteLocalAiModel: modelMocks.deleteModel,
+    downloadLocalAiModel: vi.fn(),
+    listenToLocalAiModelProgress: vi.fn(() => () => {}),
+    readAllLocalAiModelsStatus: modelMocks.readAll,
+    readSystemSpecs: vi.fn(async () => null),
+  };
+});
+
+vi.mock("../../../src/app/ai/style-learning/style-learning-host", () => ({
+  loadStyleProfile: styleMocks.loadStyleProfile,
+  clearStyleProfile: styleMocks.clearStyleProfile,
+}));
+vi.mock("../../../src/app/ai/style-learning/edit-feedback-buffer", () => ({
+  clearPendingEditFeedback: styleMocks.clearPendingEditFeedback,
+}));
+vi.mock("../../../src/app/ai/style-learning/style-learning-store", () => ({
+  useStyleLearningStore: { getState: () => ({ setProfile: styleMocks.setProfile }) },
 }));
 
 vi.mock("../../../src/desktop/settings-window", () => ({
@@ -77,11 +107,17 @@ vi.mock("../../../src/app/settings/app-settings", async (importOriginal) => {
     createAppThemePreviewSession: () => ({ sessionId: "t", publish: vi.fn(async () => {}) }),
     createAppEditorPreviewSession: () => ({ sessionId: "e", publish: vi.fn(async () => {}) }),
     loadAppSettings: vi.fn(async () => structuredClone(loadedRef.current!)),
-    listenToAppSettingsChanged: vi.fn(() => () => {}),
+    listenToAppSettingsChanged: vi.fn((handler: (next: AppSettings) => void) => {
+      settingsChangedListenerRef.current = handler;
+      return () => {
+        settingsChangedListenerRef.current = null;
+      };
+    }),
     publishAppLanguagePreview: vi.fn(async () => undefined),
     saveAppSettings: vi.fn(async (next: AppSettings) => {
       savedPayloads.push(next);
       loadedRef.current = structuredClone(next);
+      settingsChangedListenerRef.current?.(structuredClone(next));
       return next;
     }),
   };
@@ -130,6 +166,29 @@ function runtimeStatus(patch: Partial<LocalAiRuntimeStatus>): LocalAiRuntimeStat
     errorCode: null,
     errorMessage: null,
     ...patch,
+  };
+}
+
+function modelStatus(
+  modelId: string,
+  status: "available" | "not-downloaded",
+): LocalAiModelCommandStatus {
+  return {
+    modelId,
+    displayName: modelId,
+    description: "",
+    tier: "standard",
+    isRecommended: false,
+    isAvailableTier: true,
+    version: status === "available" ? "v1.0.0" : null,
+    latestVersion: null,
+    hasUpdate: false,
+    status,
+    downloadedBytes: status === "available" ? 2048 : 0,
+    totalBytes: status === "available" ? 2048 : 0,
+    error: null,
+    path: status === "available" ? `/tmp/${modelId}.gguf` : null,
+    enabled: false,
   };
 }
 
@@ -215,6 +274,18 @@ beforeEach(async () => {
   runtimeMocks.cancelDownload.mockResolvedValue(runtimeStatus({ status: "not-installed" }));
   runtimeMocks.checkUpdate.mockResolvedValue(runtimeStatus({}));
   runtimeMocks.deleteRuntime.mockResolvedValue(runtimeStatus({ status: "not-installed" }));
+  modelMocks.deleteModel.mockReset();
+  modelMocks.deleteModel.mockImplementation(async (modelId: string) =>
+    modelStatus(modelId, "not-downloaded"),
+  );
+  modelMocks.readAll.mockReset();
+  modelMocks.readAll.mockResolvedValue([]);
+  styleMocks.loadStyleProfile.mockReset();
+  styleMocks.loadStyleProfile.mockResolvedValue(null);
+  styleMocks.clearStyleProfile.mockReset();
+  styleMocks.clearStyleProfile.mockResolvedValue(undefined);
+  styleMocks.clearPendingEditFeedback.mockReset();
+  styleMocks.setProfile.mockReset();
 
   loadedRef.current = baseSettings();
   container = document.createElement("div");
@@ -236,6 +307,16 @@ async function flushRuntimeReady() {
     });
   }
   throw new Error("runtime status did not resolve");
+}
+
+async function waitForModelStatus(modelId = STANDARD_LOCAL_MODEL_ID) {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (latest.allModelStatuses[modelId]) return;
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    });
+  }
+  throw new Error("model status did not resolve");
 }
 
 describe("settings local runtime auto-download intent", () => {
@@ -477,5 +558,207 @@ describe("background destination change confirmation on save", () => {
     });
     expect(latest.pendingConfirmation).toBeNull();
     expect(savedPayloads).toHaveLength(1);
+  });
+
+  async function openPendingSave(surface: "main" | "settings-window" = "main") {
+    loadedRef.current = localOnlySettings(true);
+    renderController(surface);
+    await flushRuntimeReady();
+    act(() => {
+      latest.setAiSettingsDraft({ ...latest.aiSettingsDraft, cloudEnabled: true, enabled: true });
+    });
+    let savePromise!: Promise<void>;
+    await act(async () => {
+      savePromise = latest.saveSettings();
+      await Promise.resolve();
+    });
+    expect(latest.pendingConfirmation?.title).toBe("确认切换后台请求至云端？");
+    return { savePromise };
+  }
+
+  it("cancels a pending save confirmation before hiding the settings window", async () => {
+    const { savePromise } = await openPendingSave("settings-window");
+    await act(async () => {
+      await latest.hideSettingsWindowAfterRollback();
+    });
+    await act(async () => {
+      await savePromise;
+    });
+    expect(latest.pendingConfirmation).toBeNull();
+    expect(latest.isSavingSettings).toBe(false);
+    expect(savedPayloads).toHaveLength(0);
+  });
+
+  it("cancels a pending save confirmation when closeSettings is called in the embedded surface", async () => {
+    const { savePromise } = await openPendingSave("main");
+    await act(async () => {
+      latest.closeSettings();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await savePromise;
+    });
+    expect(latest.pendingConfirmation).toBeNull();
+    expect(latest.isSavingSettings).toBe(false);
+    expect(mockCloseEmbedded).toHaveBeenCalledTimes(1);
+    expect(savedPayloads).toHaveLength(0);
+  });
+
+  it("cancels a pending save confirmation on component unmount so the stale save promise never writes", async () => {
+    const { savePromise } = await openPendingSave("main");
+    act(() => root.unmount());
+    root = createRoot(container);
+    await act(async () => {
+      await savePromise;
+    });
+    expect(savedPayloads).toHaveLength(0);
+  });
+});
+
+describe("local AI data cleanup persistence and hydration", () => {
+  it("persists a minimal local-model patch on cleanup and keeps it after cancel without saving other drafts", async () => {
+    const initial = baseSettings();
+    const savedLocal = {
+      ...initial.ai.localModel,
+      enabled: true,
+      status: "available" as const,
+      version: "v1.0.0",
+      downloadedBytes: 2048,
+      totalBytes: 2048,
+    };
+    loadedRef.current = {
+      ...initial,
+      ai: { ...initial.ai, localModel: savedLocal },
+    };
+    runtimeMocks.readStatus.mockResolvedValue(
+      runtimeStatus({ status: "installed", installedVersion: "r1", installedSizeBytes: 1000 }),
+    );
+    modelMocks.readAll.mockResolvedValue([modelStatus(STANDARD_LOCAL_MODEL_ID, "available")]);
+
+    renderController("main");
+    await flushRuntimeReady();
+    await waitForModelStatus();
+
+    // 用户修改了未保存的主题草稿：清理落盘时绝不能把它一起写进去。
+    act(() => {
+      latest.setThemeDraft((prev) => ({ ...prev, mode: "dark" }));
+      latest.setLocalAiEnabled(false);
+    });
+    expect(latest.localDataSummary.hasData).toBe(true);
+
+    await act(async () => {
+      await latest.clearLocalData();
+    });
+    expect(savedPayloads).toHaveLength(1);
+    const patch = savedPayloads[0]!;
+    expect(patch.theme).toEqual(initial.theme);
+    expect(patch.editor).toEqual(initial.editor);
+    expect(patch.assetsDirectory).toBe(initial.assetsDirectory);
+    expect(patch.ai.localModel).toMatchObject({
+      enabled: false,
+      status: "not-downloaded",
+      version: null,
+      downloadedBytes: 0,
+      totalBytes: 0,
+      hasUpdate: false,
+    });
+    expect(patch.ai.enabled).toBe(patch.ai.cloudEnabled);
+    // 清理触发的持久化广播不得把其他未保存草稿（主题）重置为基线。
+    expect(latest.themeDraft.mode).toBe("dark");
+
+    // 不保存直接取消/关闭：回滚使用已持久化的清理后基线，而不是旧草稿。
+    await act(async () => {
+      latest.closeSettings();
+      await Promise.resolve();
+    });
+    expect(savedPayloads).toHaveLength(1);
+    expect(latest.aiSettingsDraft.localModel.enabled).toBe(false);
+    expect(latest.aiSettingsDraft.localModel.status).toBe("not-downloaded");
+    expect(latest.themeDraft.mode).toBe(initial.theme.mode);
+
+    // 重开设置窗口（重新挂载）后草稿与磁盘状态保持一致。
+    runtimeMocks.readStatus.mockResolvedValue(runtimeStatus({ status: "not-installed" }));
+    modelMocks.readAll.mockResolvedValue([modelStatus(STANDARD_LOCAL_MODEL_ID, "not-downloaded")]);
+    styleMocks.loadStyleProfile.mockResolvedValue(null);
+    act(() => root.unmount());
+    root = createRoot(container);
+    renderController("main");
+    await flushRuntimeReady();
+    await waitForModelStatus();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(latest.aiSettingsDraft.localModel.enabled).toBe(false);
+    expect(latest.aiSettingsDraft.localModel.status).toBe("not-downloaded");
+    expect(latest.allModelStatuses[STANDARD_LOCAL_MODEL_ID]?.status).toBe("not-downloaded");
+    expect(latest.localDataSummary.hasData).toBe(false);
+  });
+
+  it("reports cleanup failure, refreshes real state and persists nothing when runtime deletion fails", async () => {
+    const initial = baseSettings();
+    loadedRef.current = {
+      ...initial,
+      ai: {
+        ...initial.ai,
+        localModel: {
+          ...initial.ai.localModel,
+          enabled: true,
+          status: "available",
+          version: "v1.0.0",
+        },
+      },
+    };
+    runtimeMocks.readStatus.mockResolvedValue(
+      runtimeStatus({ status: "installed", installedVersion: "r1", installedSizeBytes: 1000 }),
+    );
+    runtimeMocks.deleteRuntime.mockRejectedValueOnce(
+      Object.assign(new Error("删除运行时失败"), { code: "local-ai-runtime-corrupt" }),
+    );
+    modelMocks.readAll.mockResolvedValue([modelStatus(STANDARD_LOCAL_MODEL_ID, "available")]);
+
+    renderController("main");
+    await flushRuntimeReady();
+    await waitForModelStatus();
+    act(() => {
+      latest.setLocalAiEnabled(false);
+    });
+    await act(async () => {
+      await latest.clearLocalData();
+    });
+
+    expect(savedPayloads).toHaveLength(0);
+    expect(runtimeMocks.showToast).toHaveBeenCalledWith("删除运行时失败");
+    expect(runtimeMocks.showToast).not.toHaveBeenCalledWith("已清理本地 AI 数据");
+    expect(modelMocks.deleteModel).not.toHaveBeenCalled();
+    // 首次清理前读取 + 失败后真实状态回刷。
+    expect(runtimeMocks.readStatus.mock.calls.length).toBeGreaterThanOrEqual(3);
+    expect(modelMocks.readAll.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(latest.settingsErrorMessage).toBe("删除运行时失败");
+  });
+
+  it("reconciles a stale available draft with the disk model status read back on open", async () => {
+    const initial = baseSettings();
+    loadedRef.current = {
+      ...initial,
+      ai: {
+        ...initial.ai,
+        localModel: {
+          ...initial.ai.localModel,
+          enabled: true,
+          status: "available",
+          version: "v1.0.0",
+        },
+      },
+    };
+    modelMocks.readAll.mockResolvedValue([modelStatus(STANDARD_LOCAL_MODEL_ID, "not-downloaded")]);
+    renderController("main");
+    await flushRuntimeReady();
+    await waitForModelStatus();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(latest.allModelStatuses[STANDARD_LOCAL_MODEL_ID]?.status).toBe("not-downloaded");
+    expect(latest.aiSettingsDraft.localModel.status).toBe("not-downloaded");
+    expect(latest.aiSettingsDraft.localModel.enabled).toBe(true);
   });
 });

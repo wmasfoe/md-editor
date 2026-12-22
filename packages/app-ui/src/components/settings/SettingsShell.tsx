@@ -98,6 +98,10 @@ export function SettingsShell({
       ) {
         return;
       }
+      // 模态对话框（如保存确认/清理确认）打开时，Esc 属于最上层对话框，不得关闭设置界面。
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) {
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
       onClose();
