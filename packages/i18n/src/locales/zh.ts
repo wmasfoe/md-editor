@@ -23,6 +23,7 @@ export const zh = {
     example: "示例",
     invalidUrl: "无效的安装地址",
     externalTitle: "外部插件",
+    installTitle: "安装外部插件",
     trust:
       "仅安装信任的插件：插件代码将在应用中执行。摘要用于确认下载内容一致，并非安全认证。若无法启动，可用 --disable-external-plugins 参数启动恢复。",
     desktopOnly: "外部插件仅在桌面应用中可用。",
@@ -207,6 +208,7 @@ export const zh = {
     editor: {
       typographyTitle: "排版",
       displayTitle: "显示",
+      displayAndCheckTitle: "显示与检查",
       lintTitle: "规范检查",
       enableMarkdownLint: "Markdown 实时规范检查",
       lintHint: "基于 markdownlint 的实时规范诊断与波浪线提示。",
@@ -355,14 +357,25 @@ export const zh = {
     shortcuts: {
       title: "快捷键设置",
       desc: "点击输入框后按下组合键，系统会自动记录键位。",
-      searchPlaceholder: "搜索命令或快捷键...",
+      searchPlaceholder: "搜索功能或快捷键，如 ⌘⇧B",
+      searchAria: "搜索功能或快捷键",
+      clearSearch: "清空搜索",
+      groupDocuments: "文档与视图",
+      groupFormat: "文本格式",
+      groupBlocks: "段落与插入",
+      groupAi: "AI 与听写",
+      changedCount: "已改 {{count}} 项",
+      resetAll: "重置全部",
+      resetAllConfirmTitle: "重置全部已改快捷键？",
+      resetAllConfirmDesc: "将把已修改的 {{count}} 个快捷键恢复为默认键位。",
+      resetAllConfirmAction: "重置全部",
       colCommand: "命令",
       colShortcut: "快捷键",
       colAction: "操作",
       customTag: "已修改",
       recording: "请按下按键组合...",
       resetToDefault: "恢复默认",
-      noResults: "没有匹配的快捷键设置。",
+      noResults: "没有匹配的功能或快捷键。",
       defaultShortcut: "默认 {{key}}",
       ariaShortcut: "{{name}}快捷键",
       invalidShortcutFormat:
@@ -373,14 +386,9 @@ export const zh = {
     plugins: {
       title: "插件管理",
       desc: "管理编辑器内置的高级语法与图表渲染插件。启用后即可享受原位所见即所得交互，停用则安全降级为标准 CommonMark 代码呈现。",
-      officialBadge: "官方",
       enabledStatus: "已启用",
       disabledStatus: "已停用",
       toggleAria: "切换 {{name}} 启用状态",
-      moreComingTitle: "更多插件正在持续研发中",
-      moreComingBadge: "敬请期待",
-      moreComingDesc:
-        "思维导图 (Mindmap)、流程图画板 (Excalidraw)、甘特图强化与图床扩展等功能正在紧锣密鼓开发中。",
       math: "数学公式 (LaTeX)",
       mathDesc: "支持 $行内公式$ 与 $$块级公式$$ 渲染。",
       mermaid: "Mermaid 图表",
@@ -390,27 +398,23 @@ export const zh = {
       items: {
         "markdown.highlight": {
           name: "文本高亮",
-          description:
-            "支持 ==高亮== 语法标记，以醒目明亮的背景色衬托重点文本，支持 Typora 与 Obsidian 事实标准与快捷键（Mod-Shift-h）。",
+          description: "用 ==高亮== 标记重点文本。",
           syntaxHint: "==高亮文本==",
         },
         "markdown.math": {
           name: "LaTeX 数学公式",
-          description:
-            "基于 KaTeX 高性能排版引擎，支持行内公式 ($..$) 与多行公式块 ($$..$$ / ```latex)，实现 Typora 风格的原位就地编辑与即时渲染。",
-          syntaxHint: "$E=mc^2$ 与 $$公式块$$",
+          description: "排版行内与块级数学公式。",
+          syntaxHint: "$E=mc^2$",
         },
         "markdown.mermaid": {
           name: "Mermaid 图表",
-          description:
-            "基于 Mermaid.js 渲染流程图、时序图、甘特图、类图等丰富图表，支持代码编辑与矢量 SVG 图形原位平滑切换。",
-          syntaxHint: "```mermaid 图表块",
+          description: "用代码块绘制流程图、时序图等图表。",
+          syntaxHint: "```mermaid",
         },
         "markdown.directive": {
-          name: "容器指令 (Admonition)",
-          description:
-            "扩展容器块语法，将 :::info、:::tip、:::warning、:::danger 等通用指令渲染为带矢量图标与自适应主题色彩的美观提示卡片。",
-          syntaxHint: ":::info 容器指令",
+          name: "提示卡片",
+          description: "用 :::info 等指令渲染带主题色的提示卡片。",
+          syntaxHint: ":::info",
         },
       },
       tags: {

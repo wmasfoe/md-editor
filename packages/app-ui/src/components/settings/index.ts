@@ -1,5 +1,7 @@
 export * from "./settings-styles";
 export * from "./SettingsShell";
+export * from "./SettingsDisclosure";
+export * from "./settings-escape";
 export * from "./SettingsNumberField";
 export * from "./EditorSettingsPanel";
 export * from "./AppearanceSettingsPanel";
@@ -9,3 +11,4 @@ export * from "./GeneralSettingsPanel";
 export * from "../../themes/editor-fonts";
 export * from "./PluginCard";
 export * from "./SettingsSwitch";
+export * from "./shortcut-settings-model";

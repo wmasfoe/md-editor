@@ -24,6 +24,7 @@ export const en: TranslationSchema = {
     example: "Example",
     invalidUrl: "Invalid installation URL",
     externalTitle: "External plugins",
+    installTitle: "Install external plugin",
     trust:
       "Install only plugins you trust: plugin code runs in the app. Digests check consistency, not safety. To recover, start with --disable-external-plugins.",
     desktopOnly: "External plugins are available only in the desktop app.",
@@ -208,6 +209,7 @@ export const en: TranslationSchema = {
     editor: {
       typographyTitle: "Typography",
       displayTitle: "Display",
+      displayAndCheckTitle: "Display & Checks",
       lintTitle: "Lint",
       enableMarkdownLint: "Markdown lint in real time",
       lintHint: "Real-time markdownlint diagnostics with wavy underlines.",
@@ -357,14 +359,25 @@ export const en: TranslationSchema = {
     shortcuts: {
       title: "Keyboard Shortcuts",
       desc: "Click input box and press key combination to record shortcut.",
-      searchPlaceholder: "Search commands or shortcuts...",
+      searchPlaceholder: "Search actions or shortcuts, e.g. ⌘⇧B",
+      searchAria: "Search actions or shortcuts",
+      clearSearch: "Clear search",
+      groupDocuments: "Documents & View",
+      groupFormat: "Text Formatting",
+      groupBlocks: "Paragraphs & Insert",
+      groupAi: "AI & Dictation",
+      changedCount: "{{count}} changed",
+      resetAll: "Reset all",
+      resetAllConfirmTitle: "Reset all changed shortcuts?",
+      resetAllConfirmDesc: "Restore {{count}} modified shortcuts to their default keys.",
+      resetAllConfirmAction: "Reset all",
       colCommand: "Command",
       colShortcut: "Shortcut",
       colAction: "Action",
       customTag: "Custom",
       recording: "Press shortcut keys...",
       resetToDefault: "Reset to Default",
-      noResults: "No matching shortcuts found.",
+      noResults: "No matching actions or shortcuts.",
       defaultShortcut: "Default {{key}}",
       ariaShortcut: "{{name}} shortcut",
       invalidShortcutFormat:
@@ -375,14 +388,9 @@ export const en: TranslationSchema = {
     plugins: {
       title: "Plugin Management",
       desc: "Manage built-in advanced syntax and chart plugins. When enabled, enjoy seamless WYSIWYG editing; when disabled, safely falls back to standard CommonMark.",
-      officialBadge: "Official",
       enabledStatus: "Enabled",
       disabledStatus: "Disabled",
       toggleAria: "Toggle {{name}} state",
-      moreComingTitle: "More plugins in active development",
-      moreComingBadge: "Coming Soon",
-      moreComingDesc:
-        "Mindmaps, Excalidraw whiteboards, Gantt chart enhancements, and image host extensions are currently in active development.",
       math: "Math Formulas (KaTeX / LaTeX)",
       mathDesc: "Render $inline$ and $$block$$ mathematical formulas.",
       mermaid: "Mermaid Diagrams",
@@ -392,27 +400,23 @@ export const en: TranslationSchema = {
       items: {
         "markdown.highlight": {
           name: "Text Highlight",
-          description:
-            "Supports ==highlight== syntax markers to emphasize important text with a vibrant background, conforming to Typora and Obsidian de-facto standards and shortcut (Mod-Shift-H).",
+          description: "Highlight important text with ==highlight== markers.",
           syntaxHint: "==highlighted text==",
         },
         "markdown.math": {
-          name: "LaTeX Math Formulas",
-          description:
-            "Powered by KaTeX high-performance typography engine, supporting inline formulas ($..$) and block math ($$..$$ / ```latex) with in-place Typora-style editing and instant rendering.",
-          syntaxHint: "$E=mc^2$ and $$formula block$$",
+          name: "LaTeX Math",
+          description: "Typeset inline and block math formulas.",
+          syntaxHint: "$E=mc^2$",
         },
         "markdown.mermaid": {
           name: "Mermaid Diagrams",
-          description:
-            "Renders flowcharts, sequence diagrams, Gantt charts, class diagrams and more using Mermaid.js, with seamless in-place switching between code and vector SVGs.",
-          syntaxHint: "```mermaid diagram block",
+          description: "Draw flowcharts, sequence diagrams, and more from code blocks.",
+          syntaxHint: "```mermaid",
         },
         "markdown.directive": {
-          name: "Container Directives (Admonition)",
-          description:
-            "Extends container block syntax to render :::info, :::tip, :::warning, :::danger directives as styled callout cards with vector icons and theme adaptation.",
-          syntaxHint: ":::info container directive",
+          name: "Callout Cards",
+          description: "Render themed callout cards with :::info and similar directives.",
+          syntaxHint: ":::info",
         },
       },
       tags: {

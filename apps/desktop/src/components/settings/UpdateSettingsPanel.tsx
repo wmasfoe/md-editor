@@ -6,12 +6,14 @@ import { updateDownloadProgress, updateStatusMessage } from "./settingsUtils";
 import { UpdateReleaseNotes } from "../updates/UpdateReleaseNotes";
 import {
   SettingsCheckboxSwitch,
+  SettingsDisclosure,
   settingsCardClassName,
   settingsDescriptionClassName,
   settingsFieldLabelClassName,
   settingsGroupStackClassName,
   settingsModuleClassName,
   settingsPrimarySmallButtonClassName,
+  settingsRowDividerClassName,
   settingsRowClassName,
   settingsRowDescClassName,
   settingsSectionTitleClassName,
@@ -242,26 +244,34 @@ export function UpdateSettingsPanel({
             <SettingsCheckboxSwitch
               checked={updateSettingsDraft.automaticCheck}
               onChange={(automaticCheck) => {
-                // 自动下载依赖自动检测；重新开启自动检测时默认帮用户勾上自动下载。
-                onChangeUpdateSettings({ automaticCheck, automaticDownload: automaticCheck });
+                // 关闭自动检测只收起自动下载行，保留用户原来的自动下载偏好。
+                onChangeUpdateSettings({
+                  automaticCheck,
+                  automaticDownload: updateSettingsDraft.automaticDownload,
+                });
               }}
             />
           </label>
-          <label className={`${settingsRowClassName} cursor-pointer`}>
-            <span className={`min-w-0 flex-1 ${settingsFieldLabelClassName}`}>
-              {t("settings.general.autoDownload")}
-            </span>
-            <SettingsCheckboxSwitch
-              checked={updateSettingsDraft.automaticCheck && updateSettingsDraft.automaticDownload}
-              disabled={!updateSettingsDraft.automaticCheck}
-              onChange={(automaticDownload) =>
-                onChangeUpdateSettings({
-                  automaticCheck: true,
-                  automaticDownload,
-                })
-              }
-            />
-          </label>
+          <SettingsDisclosure
+            open={updateSettingsDraft.automaticCheck}
+            className={settingsRowDividerClassName}
+            testId="update-auto-download-disclosure"
+          >
+            <label className={`${settingsRowClassName} cursor-pointer`}>
+              <span className={`min-w-0 flex-1 ${settingsFieldLabelClassName}`}>
+                {t("settings.general.autoDownload")}
+              </span>
+              <SettingsCheckboxSwitch
+                checked={updateSettingsDraft.automaticDownload}
+                onChange={(automaticDownload) =>
+                  onChangeUpdateSettings({
+                    automaticCheck: updateSettingsDraft.automaticCheck,
+                    automaticDownload,
+                  })
+                }
+              />
+            </label>
+          </SettingsDisclosure>
         </div>
       </section>
     </div>

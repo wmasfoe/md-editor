@@ -1007,3 +1007,149 @@ describe("macOS 26+ on-device model download", () => {
     expect(toggle().checked).toBe(false);
   });
 });
+
+describe("DictationSettingsSection progressive disclosure", () => {
+  it("collapses language/haptics/status when off and expands when enabled", async () => {
+    render({ enabled: false, locale: null, hapticFeedback: true }, () => {});
+    await settle();
+    const disclosure = query('[data-testid="dictation-settings-disclosure"]')!;
+    expect(disclosure.dataset.state).toBe("closed");
+    expect(disclosure.querySelector(".ink-disclosure__inner")!.hasAttribute("inert")).toBe(true);
+    expect(disclosure.className).toContain("ink-disclosure");
+    // 主开关仍然可见可操作
+    expect(toggle().checked).toBe(false);
+
+    render({ enabled: true, locale: "zh-CN", hapticFeedback: true }, () => {});
+    await settle();
+    const expanded = query('[data-testid="dictation-settings-disclosure"]')!;
+    expect(expanded.dataset.state).toBe("open");
+    expect(expanded.querySelector(".ink-disclosure__inner")!.hasAttribute("inert")).toBe(false);
+    expect(query("#dictation-language")).not.toBeNull();
+    expect(query('[data-testid="dictation-haptic-toggle"]')).not.toBeNull();
+  });
+
+  it("expands on authorization error and download error, and does not try haptics when off", async () => {
+    prepare.mockImplementation(async () => "microphoneDenied");
+    const changes: AppDictationSettings[] = [];
+    const onChange = (next: AppDictationSettings) => {
+      changes.push(next);
+      render(next, onChange);
+    };
+    render({ enabled: false, locale: null, hapticFeedback: true }, onChange);
+    await settle();
+    expect(query('[data-testid="dictation-settings-disclosure"]')!.dataset.state).toBe("closed");
+
+    await act(async () => {
+      toggle().click();
+      await flushMicrotasks();
+    });
+    expect(query('[data-testid="dictation-settings-disclosure"]')!.dataset.state).toBe("open");
+    expect(statusText()).toContain("麦克风未授权");
+    expect(query('[data-testid="dictation-retry"]')).not.toBeNull();
+    expect(haptic).not.toHaveBeenCalled();
+
+    // 下载失败：保持展开并给出重试。
+    prepare.mockImplementation(async () => "resourcesRequired");
+    downloadResources.mockImplementationOnce(async () => {
+      throw new Error("boom");
+    });
+    await act(() => root.unmount());
+    root = createRoot(container);
+    render({ enabled: false, locale: null, hapticFeedback: true }, onChange);
+    await settle();
+    await act(async () => {
+      toggle().click();
+      await flushMicrotasks();
+    });
+    expect(query('[data-testid="dictation-settings-disclosure"]')!.dataset.state).toBe("open");
+    expect(statusText().length).toBeGreaterThan(0);
+    expect(haptic).not.toHaveBeenCalled();
+  });
+
+  it("does not attempt haptics on mount, disable, or while collapsed", async () => {
+    const changes: AppDictationSettings[] = [];
+    const onChange = (next: AppDictationSettings) => {
+      changes.push(next);
+      render(next, onChange);
+    };
+    render({ enabled: true, locale: "zh-CN", hapticFeedback: true }, onChange);
+    await settle();
+    expect(haptic).not.toHaveBeenCalled();
+    await act(async () => {
+      toggle().click();
+      await flushMicrotasks();
+    });
+    expect(haptic).not.toHaveBeenCalled();
+    expect(query('[data-testid="dictation-settings-disclosure"]')!.dataset.state).toBe("closed");
+  });
+});
+
+describe("DictationSettingsSection explicit permission checking disclosure", () => {
+  it("stays collapsed during the passive mount probe even while permission status is checking", async () => {
+    let resolveProbe: ((status: string) => void) | null = null;
+    prepare.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveProbe = resolve;
+        }),
+    );
+    render({ enabled: false, locale: null, hapticFeedback: true }, () => {});
+    await settle();
+    expect(prepare).toHaveBeenCalledWith({ locale: "zh-CN", requestAccess: false });
+    const disclosure = query('[data-testid="dictation-settings-disclosure"]')!;
+    expect(disclosure.dataset.state).toBe("closed");
+    expect(disclosure.querySelector(".ink-disclosure__inner")!.hasAttribute("inert")).toBe(true);
+    expect(statusText()).toContain("正在检查权限");
+    await act(async () => {
+      resolveProbe?.("permissionRequired");
+      await flushMicrotasks();
+    });
+    expect(disclosure.dataset.state).toBe("closed");
+  });
+
+  it("keeps the disclosure expanded with a perceptible busy state while an explicit retry checks permission", async () => {
+    let resolveRetry: ((status: string) => void) | null = null;
+    prepare.mockImplementation(async () => "microphoneDenied");
+    const changes: AppDictationSettings[] = [];
+    const onChange = (next: AppDictationSettings) => {
+      changes.push(next);
+      render(next, onChange);
+    };
+    render({ enabled: false, locale: null, hapticFeedback: true }, onChange);
+    await settle();
+
+    await act(async () => {
+      toggle().click();
+      await flushMicrotasks();
+    });
+    const disclosure = query('[data-testid="dictation-settings-disclosure"]')!;
+    expect(disclosure.dataset.state).toBe("open");
+    expect(query('[data-testid="dictation-retry"]')).not.toBeNull();
+
+    prepare.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveRetry = resolve;
+        }),
+    );
+    await act(async () => {
+      query('[data-testid="dictation-retry"]')!.click();
+      await flushMicrotasks();
+    });
+    // 显式重试进行中：即使开关关闭且尚未到终态，也必须保持展开且不 inert，显示检查中的进度。
+    expect(disclosure.dataset.state).toBe("open");
+    expect(disclosure.querySelector(".ink-disclosure__inner")!.hasAttribute("inert")).toBe(false);
+    expect(statusText()).toContain("正在检查权限");
+    expect(query('[data-testid="dictation-permission-status"]')?.getAttribute("aria-busy")).toBe(
+      "true",
+    );
+
+    await act(async () => {
+      resolveRetry?.("microphoneDenied");
+      await flushMicrotasks();
+    });
+    expect(disclosure.dataset.state).toBe("open");
+    expect(statusText()).toContain("麦克风未授权");
+    expect(haptic).not.toHaveBeenCalled();
+  });
+});

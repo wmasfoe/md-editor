@@ -18,6 +18,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "@md-editor/i18n";
 import {
   SettingsCheckboxSwitch,
+  SettingsDisclosure,
   settingsCardClassName,
   settingsDescriptionClassName,
   settingsFieldControlClassName,
@@ -25,6 +26,7 @@ import {
   settingsFieldRowClassName,
   settingsInputClassName,
   settingsModuleClassName,
+  settingsRowDividerClassName,
   settingsRowClassName,
   settingsRowDescClassName,
   settingsSectionTitleClassName,
@@ -79,6 +81,7 @@ export function DictationSettingsSection({ settings, onChange }: DictationSettin
   const [resource, setResource] = useState<ResourceSnapshot>(RESOURCE_IDLE);
   const [requested, setRequested] = useState(false);
   const [enablePending, setEnablePending] = useState(false);
+  const [explicitCheckPending, setExplicitCheckPending] = useState(false);
   const [readyNotice, setReadyNotice] = useState(false);
 
   // 每次显式请求一个序号：取消（关掉开关）或切换语言时递增，迟到的结果直接丢弃。
@@ -343,6 +346,7 @@ export function DictationSettingsSection({ settings, onChange }: DictationSettin
     // 取消在途授权的同时清掉显式标记，否则之后的 focus 重查会被永久跳过。
     explicitProbeSeqRef.current = null;
     setEnablePending(false);
+    setExplicitCheckPending(false);
     setReadyNotice(false);
     setResource(RESOURCE_IDLE);
     if (readyTimerRef.current !== null) {
@@ -365,6 +369,7 @@ export function DictationSettingsSection({ settings, onChange }: DictationSettin
   const enable = useCallback(async () => {
     cancelActiveDownload();
     setReadyNotice(false);
+    setExplicitCheckPending(false);
     setEnablePending(true);
     setRequested(true);
     const flowId = ++flowSeqRef.current;
@@ -436,6 +441,7 @@ export function DictationSettingsSection({ settings, onChange }: DictationSettin
       cancelActiveDownload();
       emit({ ...draftRef.current, locale: next });
       setReadyNotice(false);
+      setExplicitCheckPending(!enablePending);
       const flowId = ++flowSeqRef.current;
       explicitFlowRef.current = flowId;
       setResource(RESOURCE_IDLE);
@@ -477,6 +483,7 @@ export function DictationSettingsSection({ settings, onChange }: DictationSettin
             if (!isFlowCurrent(flowId) || status === null) return;
           }
         } finally {
+          if (isFlowCurrent(flowId)) setExplicitCheckPending(false);
           finishFlow(flowId);
         }
       })();
@@ -498,6 +505,7 @@ export function DictationSettingsSection({ settings, onChange }: DictationSettin
     cancelActiveDownload();
     setReadyNotice(false);
     setRequested(true);
+    setExplicitCheckPending(true);
     const flowId = ++flowSeqRef.current;
     explicitFlowRef.current = flowId;
     setResource(RESOURCE_IDLE);
@@ -512,6 +520,7 @@ export function DictationSettingsSection({ settings, onChange }: DictationSettin
         if (!isFlowCurrent(flowId)) return;
         if (status === "ready") showReadyNotice();
       } finally {
+        if (isFlowCurrent(flowId)) setExplicitCheckPending(false);
         finishFlow(flowId);
       }
     })();
@@ -584,6 +593,19 @@ export function DictationSettingsSection({ settings, onChange }: DictationSettin
         : dictationPermissionCopy(status, treatedAsRequested);
   // 授权/下载在途时开关显示为开启，但草稿仍是关闭的：视觉与语义在这里显式分开。
   const enabledShown = settings.enabled || enablePending;
+  /**
+   * 渐进披露：关闭且无异常时只保留主开关行，收起语言 / 触感 / 状态；
+   * 已开启、正在开启/下载、授权失败或下载失败时展开（就绪提示短暂展示后随关闭收起）。
+   */
+  const hasAuthError = treatedAsRequested && dictationNeedsRetry(status, true);
+  const detailsExpanded =
+    settings.enabled ||
+    enablePending ||
+    explicitCheckPending ||
+    downloadingResources ||
+    resourceFailed ||
+    readyNotice ||
+    hasAuthError;
 
   return (
     <section
@@ -616,102 +638,116 @@ export function DictationSettingsSection({ settings, onChange }: DictationSettin
           />
         </label>
 
-        <label htmlFor="dictation-language" className={settingsFieldRowClassName}>
-          <span className={settingsFieldLabelClassName}>{t("editor.dictation.languageLabel")}</span>
-          <span className={settingsFieldControlClassName}>
-            <select
-              id="dictation-language"
-              data-testid="dictation-language"
-              className={settingsInputClassName}
-              value={effectiveLocale}
-              onChange={(event) => handleLocaleChange(event.target.value as AppDictationLocale)}
-            >
-              <option value="zh-CN">{t("editor.dictation.languageZh")}</option>
-              <option value="en-US">{t("editor.dictation.languageEn")}</option>
-            </select>
-          </span>
-        </label>
-
-        <label className={`${settingsRowClassName} cursor-pointer`}>
-          <span className="min-w-0 flex-1">
-            <span className={settingsFieldLabelClassName}>{t("editor.dictation.hapticLabel")}</span>
-            <span className={`block ${settingsRowDescClassName}`}>
-              {t("editor.dictation.hapticDescription")}
+        <SettingsDisclosure
+          open={detailsExpanded}
+          className={settingsRowDividerClassName}
+          testId="dictation-settings-disclosure"
+        >
+          <label htmlFor="dictation-language" className={settingsFieldRowClassName}>
+            <span className={settingsFieldLabelClassName}>
+              {t("editor.dictation.languageLabel")}
             </span>
-          </span>
-          <SettingsCheckboxSwitch
-            checked={settings.hapticFeedback}
-            onChange={handleHapticToggle}
-            testId="dictation-haptic-toggle"
-            ariaLabel={t("editor.dictation.hapticLabel")}
-          />
-        </label>
+            <span className={settingsFieldControlClassName}>
+              <select
+                id="dictation-language"
+                data-testid="dictation-language"
+                className={settingsInputClassName}
+                value={effectiveLocale}
+                onChange={(event) => handleLocaleChange(event.target.value as AppDictationLocale)}
+              >
+                <option value="zh-CN">{t("editor.dictation.languageZh")}</option>
+                <option value="en-US">{t("editor.dictation.languageEn")}</option>
+              </select>
+            </span>
+          </label>
 
-        {showStatusRow ? (
-          <div className={settingsRowClassName}>
-            <p
-              data-testid="dictation-permission-status"
-              role="status"
-              aria-busy={downloadingResources || undefined}
-              data-tone={permissionTone}
-              className={`m-0 min-w-0 flex-1 text-[11.5px] leading-[1.5] ${
-                permissionTone === "problem"
-                  ? "text-[var(--theme-control-subtle)]"
-                  : "text-[var(--theme-muted)]"
-              }`}
-            >
-              {statusText}
-            </p>
-            {downloadingResources && progressPercent !== null ? (
-              <div
-                role="progressbar"
-                data-testid="dictation-resource-progress"
-                aria-label={t("editor.dictation.resources.progressAria")}
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={progressPercent}
-                aria-valuetext={`${progressPercent}%`}
-                className="h-1.5 w-20 shrink-0 overflow-hidden rounded-full bg-[var(--theme-border)]"
+          <label className={`${settingsRowClassName} cursor-pointer`}>
+            <span className="min-w-0 flex-1">
+              <span className={settingsFieldLabelClassName}>
+                {t("editor.dictation.hapticLabel")}
+              </span>
+              <span className={`block ${settingsRowDescClassName}`}>
+                {t("editor.dictation.hapticDescription")}
+              </span>
+            </span>
+            <SettingsCheckboxSwitch
+              checked={settings.hapticFeedback}
+              onChange={handleHapticToggle}
+              testId="dictation-haptic-toggle"
+              ariaLabel={t("editor.dictation.hapticLabel")}
+            />
+          </label>
+
+          {showStatusRow ? (
+            <div className={settingsRowClassName}>
+              <p
+                data-testid="dictation-permission-status"
+                role="status"
+                aria-busy={
+                  downloadingResources || status === "checking" || explicitCheckPending
+                    ? true
+                    : undefined
+                }
+                data-tone={permissionTone}
+                className={`m-0 min-w-0 flex-1 text-[11.5px] leading-[1.5] ${
+                  permissionTone === "problem"
+                    ? "text-[var(--theme-control-subtle)]"
+                    : "text-[var(--theme-muted)]"
+                }`}
               >
+                {statusText}
+              </p>
+              {downloadingResources && progressPercent !== null ? (
                 <div
-                  className="h-full bg-[var(--theme-primary)]"
-                  style={{ width: `${progressPercent}%` }}
-                />
-              </div>
-            ) : null}
-            {showAllow ? (
-              <button
-                type="button"
-                data-testid="dictation-allow"
-                className={settingsSmallButtonClassName}
-                onClick={handleRequestAccess}
-              >
-                {t("editor.dictation.allow")}
-              </button>
-            ) : null}
-            {showRetry ? (
-              <button
-                type="button"
-                data-testid="dictation-retry"
-                className={settingsSmallButtonClassName}
-                onClick={handleRequestAccess}
-              >
-                {t("editor.dictation.retry")}
-              </button>
-            ) : null}
-            {showOpenSystemSettings ? (
-              <button
-                type="button"
-                data-testid="dictation-open-system-settings"
-                data-system-settings-target={systemSettingsTarget}
-                className={settingsSmallButtonClassName}
-                onClick={() => openSystemSettings(systemSettingsTarget)}
-              >
-                {t("editor.dictation.openSystemSettings")}
-              </button>
-            ) : null}
-          </div>
-        ) : null}
+                  role="progressbar"
+                  data-testid="dictation-resource-progress"
+                  aria-label={t("editor.dictation.resources.progressAria")}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={progressPercent}
+                  aria-valuetext={`${progressPercent}%`}
+                  className="h-1.5 w-20 shrink-0 overflow-hidden rounded-full bg-[var(--theme-border)]"
+                >
+                  <div
+                    className="h-full bg-[var(--theme-primary)]"
+                    style={{ width: `${progressPercent}%` }}
+                  />
+                </div>
+              ) : null}
+              {showAllow ? (
+                <button
+                  type="button"
+                  data-testid="dictation-allow"
+                  className={settingsSmallButtonClassName}
+                  onClick={handleRequestAccess}
+                >
+                  {t("editor.dictation.allow")}
+                </button>
+              ) : null}
+              {showRetry ? (
+                <button
+                  type="button"
+                  data-testid="dictation-retry"
+                  className={settingsSmallButtonClassName}
+                  onClick={handleRequestAccess}
+                >
+                  {t("editor.dictation.retry")}
+                </button>
+              ) : null}
+              {showOpenSystemSettings ? (
+                <button
+                  type="button"
+                  data-testid="dictation-open-system-settings"
+                  data-system-settings-target={systemSettingsTarget}
+                  className={settingsSmallButtonClassName}
+                  onClick={() => openSystemSettings(systemSettingsTarget)}
+                >
+                  {t("editor.dictation.openSystemSettings")}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+        </SettingsDisclosure>
       </div>
     </section>
   );

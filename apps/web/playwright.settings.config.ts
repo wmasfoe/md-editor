@@ -10,7 +10,7 @@ import { defineConfig } from "@playwright/test";
  */
 export default defineConfig({
   testDir: "./tests/components",
-  testMatch: "**/settings-modal-layout.spec.ts",
+  testMatch: "**/settings-*.spec.ts",
   outputDir: "./test-results/settings-e2e",
   workers: 1,
   use: {

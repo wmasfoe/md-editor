@@ -266,12 +266,10 @@ describe("@md-editor/i18n", () => {
 
   it("translates plugin items and tags properly", async () => {
     await changeLanguage("en");
-    expect(t("settings.plugins.items.markdown.math.name")).toBe("LaTeX Math Formulas");
+    expect(t("settings.plugins.items.markdown.math.name")).toBe("LaTeX Math");
     expect(t("settings.plugins.items.markdown.highlight.name")).toBe("Text Highlight");
     expect(t("settings.plugins.items.markdown.mermaid.name")).toBe("Mermaid Diagrams");
-    expect(t("settings.plugins.items.markdown.directive.name")).toBe(
-      "Container Directives (Admonition)",
-    );
+    expect(t("settings.plugins.items.markdown.directive.name")).toBe("Callout Cards");
     expect(t("settings.plugins.tags.katex")).toBe("KaTeX");
     expect(t("settings.plugins.tags.wysiwyg")).toBe("WYSIWYG");
     expect(t("settings.plugins.tags.mathTypesetting")).toBe("Math Typesetting");
@@ -280,7 +278,7 @@ describe("@md-editor/i18n", () => {
     expect(t("settings.plugins.items.markdown.math.name")).toBe("LaTeX 数学公式");
     expect(t("settings.plugins.items.markdown.highlight.name")).toBe("文本高亮");
     expect(t("settings.plugins.items.markdown.mermaid.name")).toBe("Mermaid 图表");
-    expect(t("settings.plugins.items.markdown.directive.name")).toBe("容器指令 (Admonition)");
+    expect(t("settings.plugins.items.markdown.directive.name")).toBe("提示卡片");
     expect(t("settings.plugins.tags.katex")).toBe("KaTeX");
     expect(t("settings.plugins.tags.wysiwyg")).toBe("所见即所得");
     expect(t("settings.plugins.tags.mathTypesetting")).toBe("数学排版");
@@ -289,13 +287,13 @@ describe("@md-editor/i18n", () => {
     expect(t("settings.plugins.items.markdown.math.name")).toBe("LaTeX 數學公式");
     expect(t("settings.plugins.items.markdown.highlight.name")).toBe("文字醒目標記");
     expect(t("settings.plugins.items.markdown.mermaid.name")).toBe("Mermaid 圖表");
-    expect(t("settings.plugins.items.markdown.directive.name")).toBe("容器指令 (Admonition)");
+    expect(t("settings.plugins.items.markdown.directive.name")).toBe("提示卡片");
 
     await changeLanguage("ja");
     expect(t("settings.plugins.items.markdown.math.name")).toBe("LaTeX 数式");
     expect(t("settings.plugins.items.markdown.highlight.name")).toBe("テキストハイライト");
     expect(t("settings.plugins.items.markdown.mermaid.name")).toBe("Mermaid 図表");
-    expect(t("settings.plugins.items.markdown.directive.name")).toBe("コンテナ記法 (Admonition)");
+    expect(t("settings.plugins.items.markdown.directive.name")).toBe("コールアウトカード");
   });
 
   it("does not touch document.documentElement.lang by default (library must not mutate host globals)", async () => {

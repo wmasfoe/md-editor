@@ -96,6 +96,7 @@ export interface PluginToggleProps {
   /** 不传时按 `checked` 取启用/停用色。 */
   readonly tone?: PluginToggleTone;
   readonly disabled?: boolean;
+  readonly testId?: string;
 }
 
 /** 卡片右上角的「状态文字 + 开关」组合。 */
@@ -106,6 +107,7 @@ export function PluginToggle({
   statusLabel,
   tone,
   disabled,
+  testId,
 }: PluginToggleProps) {
   const resolvedTone = tone ?? (checked ? "enabled" : "disabled");
   return (
@@ -120,6 +122,7 @@ export function PluginToggle({
         onChange={onChange}
         ariaLabel={ariaLabel}
         disabled={disabled}
+        testId={testId}
       />
     </>
   );

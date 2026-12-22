@@ -25,7 +25,8 @@ import {
   settingsSmallButtonClassName,
 } from "@md-editor/app-ui/settings";
 import { createBuiltInKeymaps } from "@md-editor/core";
-import { formatKeymapParts, mergedBuiltInKeymaps } from "@md-editor/app-ui";
+import { mergedBuiltInKeymaps } from "@md-editor/app-ui";
+import { buildWebShortcutItems } from "../lib/web-settings-shortcuts";
 import { type BuiltInThemeId, type WebSettings } from "../lib/web-settings";
 import { changeLanguage, useTranslation, type LanguageSetting } from "@md-editor/i18n";
 import { resolveActiveColorScheme } from "../lib/theme-manager";
@@ -140,38 +141,13 @@ export function WebSettingsDialog({
   // 快捷键列表配置（只读速查表）。
   // chord 一律来自「域内表 + 宿主表」合并后的完整表：宿主派发的是其中不归编辑器的那部分，
   // 编辑器内置的（⌘/）也要显示，所以这里用完整表查 chord —— 与真正生效的键位同源。
-  const shortcutsList = useMemo(() => {
-    const builtIn = mergedBuiltInKeymaps(createBuiltInKeymaps());
-    const chordOf = (id: string): string => {
-      const chord = builtIn.find((keymap) => keymap.id === id)?.key;
-      return chord ? formatKeymapParts(chord).join("+") : "";
-    };
-    return [
-      {
-        id: "view.toggleMode",
-        label: t("web.shortcuts.toggleMode"),
-        key: chordOf("view.toggleSource"),
-      },
-      {
-        id: "view.toggleSidebar",
-        label: t("web.shortcuts.toggleOutline"),
-        key: chordOf("view.toggleSidebarPrimary"),
-      },
-      {
-        id: "ai.continueWriting",
-        label: t("web.shortcuts.aiTrigger"),
-        key: chordOf("ai.continueWriting"),
-      },
-      { id: "ai.accept", label: t("web.shortcuts.aiAccept"), key: "Tab" },
-      { id: "view.closeOverlay", label: t("web.shortcuts.closeOverlay"), key: "Escape" },
-      { id: "file.save", label: t("web.shortcuts.saveDocument"), key: chordOf("file.save") },
-      {
-        id: "settings.open",
-        label: t("web.shortcuts.openSettings"),
-        key: chordOf("settings.open"),
-      },
-    ];
-  }, [t]);
+  const shortcutsList = useMemo(
+    () =>
+      buildWebShortcutItems(t as (key: string, options?: { defaultValue?: string }) => string, () =>
+        mergedBuiltInKeymaps(createBuiltInKeymaps()),
+      ),
+    [t],
+  );
 
   const tabs: readonly SettingsTabItem[] = useMemo(
     () => [

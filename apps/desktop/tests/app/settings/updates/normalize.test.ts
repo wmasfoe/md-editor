@@ -11,10 +11,18 @@ describe("normalizeUpdateSettings", () => {
     expect(normalizeUpdateSettings({})).toEqual(DEFAULT_UPDATE_SETTINGS);
   });
 
-  it("turns automatic download off whenever automatic check is off", () => {
+  it("preserves automatic download when automatic check is off", () => {
     expect(normalizeUpdateSettings({ automaticCheck: false, automaticDownload: true })).toEqual({
       automaticCheck: false,
+      automaticDownload: true,
+    });
+    expect(normalizeUpdateSettings({ automaticCheck: false, automaticDownload: false })).toEqual({
+      automaticCheck: false,
       automaticDownload: false,
+    });
+    expect(normalizeUpdateSettings({ automaticCheck: false })).toEqual({
+      automaticCheck: false,
+      automaticDownload: true,
     });
   });
 

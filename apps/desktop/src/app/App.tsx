@@ -21,7 +21,6 @@ import { useExternalPlugins } from "./plugins/use-external-plugins";
 import { DesktopCodeMirrorEditor } from "../components/DesktopCodeMirrorEditor";
 import { EditorTitleBarControls } from "../components/EditorTitleBarControls";
 import { TitleBarSidebarCollapseButton } from "../components/TitleBarSidebarCollapseButton";
-import { SettingsPage } from "../components/SettingsDialog";
 import { EditorLoadingState } from "../components/EditorLoadingState";
 import { DesktopModals } from "../components/DesktopModals";
 import {
@@ -35,6 +34,15 @@ import { DraftRecoveryBanner } from "../components/session/DraftRecoveryBanner";
 import { useNarrowSidebarDrawer } from "../components/AppSidebar/use-narrow-sidebar-drawer";
 import { GraphTitleBarActions } from "../components/ReferenceGraphPanel/GraphTitleBarActions";
 import { isDictationPlatformSupported } from "../dictation/platform";
+
+/**
+ * 内嵌设置页仅用于 Web/Vite fallback（原生桌面走独立设置窗的动态入口）；
+ * 按需加载避免把整套设置面板塞进启动 chunk。
+ */
+const SettingsPage = lazy(async () => {
+  const module = await import("../components/SettingsDialog");
+  return { default: module.SettingsPage };
+});
 
 /**
  * 图谱界面按需加载：它只在用户打开「关系」时出现，却带着画布、布局与引用位置浮层。
@@ -355,20 +363,22 @@ function MainApp({
   if (isSettingsOpen) {
     return (
       <main className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-[var(--theme-bg)]">
-        <SettingsPage
-          surface="main"
-          showTitleHeader={!shouldShowOverlayTitleBar}
-          titleBar={
-            <AppTitleBar
-              title={t("settings.title")}
-              isVisible={shouldShowOverlayTitleBar}
-              hasWindowControlsInset
-              titleAlign="center"
-              className="bg-[var(--theme-bg)]"
-            />
-          }
-          onApplyUpdate={() => void runEditorUpdateAction()}
-        />
+        <Suspense fallback={null}>
+          <SettingsPage
+            surface="main"
+            showTitleHeader={!shouldShowOverlayTitleBar}
+            titleBar={
+              <AppTitleBar
+                title={t("settings.title")}
+                isVisible={shouldShowOverlayTitleBar}
+                hasWindowControlsInset
+                titleAlign="center"
+                className="bg-[var(--theme-bg)]"
+              />
+            }
+            onApplyUpdate={() => void runEditorUpdateAction()}
+          />
+        </Suspense>
       </main>
     );
   }

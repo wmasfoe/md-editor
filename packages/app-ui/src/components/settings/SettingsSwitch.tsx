@@ -11,7 +11,9 @@ export interface SettingsSwitchProps {
   readonly checked: boolean;
   readonly onChange: (checked: boolean) => void;
   readonly ariaLabel: string;
+  readonly ariaDescribedBy?: string;
   readonly disabled?: boolean;
+  readonly testId?: string;
 }
 
 const SWITCH_TRACK_BASE =
@@ -20,13 +22,22 @@ const SWITCH_TRACK_BASE =
 const SWITCH_THUMB_BASE =
   "pointer-events-none inline-block size-4 rounded-full bg-white shadow-[0_1px_3px_rgba(0,0,0,0.2)] transition-transform duration-180 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none";
 
-export function SettingsSwitch({ checked, onChange, ariaLabel, disabled }: SettingsSwitchProps) {
+export function SettingsSwitch({
+  checked,
+  onChange,
+  ariaLabel,
+  ariaDescribedBy,
+  disabled,
+  testId,
+}: SettingsSwitchProps) {
   return (
     <button
       type="button"
       role="switch"
       aria-checked={checked}
       aria-label={ariaLabel}
+      aria-describedby={ariaDescribedBy}
+      data-testid={testId}
       disabled={disabled}
       onClick={() => onChange(!checked)}
       onKeyDown={(event) => {

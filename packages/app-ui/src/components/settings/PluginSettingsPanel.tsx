@@ -1,5 +1,8 @@
 /**
  * @fileoverview 跨端统一 Markdown 扩展插件配置面板组件 (Plugin Settings Panel)
+ *
+ * 内置四个语法扩展卡片直显：图标 + 名称 + 简洁描述 + 单个语法示例 + 可访问开关。
+ * 不再重复展示「官方」徽标与特性标签，也移除 Web/uTools 上无功能的「敬请期待」占位。
  */
 
 import type { ReactNode } from "react";
@@ -11,7 +14,6 @@ import {
 import { useTranslation } from "@md-editor/i18n";
 import {
   pluginCodeChipClassName,
-  pluginTagChipClassName,
   settingsDescriptionClassName,
   settingsGroupStackClassName,
   settingsModuleClassName,
@@ -25,15 +27,13 @@ export interface PluginSettingsPanelProps {
   readonly children?: ReactNode;
 }
 
-/**
- * 官方插件专属高精矢量 SVG 图标（遵循零 Emoji 规范）
- */
+/** 官方插件专属线性矢量图标（消费主题语义色，不硬编码饱和色）。 */
 function PluginIcon({ id }: { readonly id: OfficialSyntaxPluginId }): ReactNode {
   switch (id) {
     case "markdown.highlight":
       return (
         <svg
-          className="size-4 text-amber-500 dark:text-amber-400"
+          className="size-4 text-[var(--theme-warning)]"
           viewBox="0 0 24 24"
           fill="none"
           stroke="currentColor"
@@ -64,7 +64,7 @@ function PluginIcon({ id }: { readonly id: OfficialSyntaxPluginId }): ReactNode 
     case "markdown.mermaid":
       return (
         <svg
-          className="size-4 text-emerald-600 dark:text-emerald-400"
+          className="size-4 text-[var(--theme-tip)]"
           viewBox="0 0 24 24"
           fill="none"
           stroke="currentColor"
@@ -83,7 +83,7 @@ function PluginIcon({ id }: { readonly id: OfficialSyntaxPluginId }): ReactNode 
     case "markdown.directive":
       return (
         <svg
-          className="size-4 text-sky-600 dark:text-sky-400"
+          className="size-4 text-[var(--theme-info)]"
           viewBox="0 0 24 24"
           fill="none"
           stroke="currentColor"
@@ -115,52 +115,6 @@ function PluginIcon({ id }: { readonly id: OfficialSyntaxPluginId }): ReactNode 
   }
 }
 
-function OfficialBadgeIcon(): ReactNode {
-  return (
-    <svg className="size-3 shrink-0" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-      <path
-        fillRule="evenodd"
-        d="M8 1.5a6.5 6.5 0 0 0-4.596 11.1L8 15.5l4.596-2.9A6.5 6.5 0 0 0 8 1.5Zm2.78 5.28a.75.75 0 0 0-1.06-1.06L7.25 8.19 6.28 7.22a.75.75 0 0 0-1.06 1.06l1.5 1.5a.75.75 0 0 0 1.06 0l2-2Z"
-        clipRule="evenodd"
-      />
-    </svg>
-  );
-}
-
-function PuzzleIcon(): ReactNode {
-  return (
-    <svg
-      className="size-4 shrink-0 text-emerald-600/90 dark:text-emerald-400/90"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.75"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M19.439 7.85c-.049-.955-.24-1.815-.572-2.583a5.55 5.55 0 0 0-2.316-2.316C15.783 2.62 14.923 2.429 13.968 2.38A6.38 6.38 0 0 0 12 2a6.38 6.38 0 0 0-1.968.38c-.955.049-1.815.24-2.583.572a5.55 5.55 0 0 0-2.316 2.316c-.332.768-.523 1.628-.572 2.583A6.38 6.38 0 0 0 4.18 9.818c.049.955.24 1.815.572 2.583.535 1.238 1.48 2.053 2.316 2.316.768.332 1.628.523 2.583.572.639.033 1.309.033 1.968 0 .955-.049 1.815-.24 2.583-.572a5.55 5.55 0 0 0 2.316-2.316c.332-.768.523-1.628.572-2.583.033-.639.033-1.309 0-1.968Z" />
-      <path d="M9 12h6" />
-      <path d="M12 9v6" />
-    </svg>
-  );
-}
-
-const TAG_TRANSLATION_KEYS: Record<string, string> = {
-  高亮: "settings.plugins.tags.highlight",
-  Obsidian: "settings.plugins.tags.obsidian",
-  Typora: "settings.plugins.tags.typora",
-  所见即所得: "settings.plugins.tags.wysiwyg",
-  KaTeX: "settings.plugins.tags.katex",
-  数学排版: "settings.plugins.tags.mathTypesetting",
-  "Mermaid.js": "settings.plugins.tags.mermaidJs",
-  矢量图表: "settings.plugins.tags.vectorDiagram",
-  异步加载: "settings.plugins.tags.asyncLoading",
-  "CommonMark 扩展": "settings.plugins.tags.commonmarkExt",
-  提示卡片: "settings.plugins.tags.calloutCards",
-  主题适配: "settings.plugins.tags.themeAdaptive",
-};
-
 function PluginItemCard({
   descriptor,
   isEnabled,
@@ -180,42 +134,30 @@ function PluginItemCard({
   const translatedHint = t(hintKey, { defaultValue: descriptor.syntaxHint });
 
   return (
-    <PluginCard
-      icon={<PluginIcon id={descriptor.id} />}
-      title={translatedName}
-      dimmed={!isEnabled}
-      badges={
-        <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
-          <OfficialBadgeIcon />
-          <span>{t("settings.plugins.officialBadge")}</span>
-        </span>
-      }
-      description={translatedDesc}
-      meta={
-        <>
-          <span className={pluginCodeChipClassName}>{translatedHint}</span>
-          {descriptor.tags.map((tag) => {
-            const tagKey = TAG_TRANSLATION_KEYS[tag];
-            const translatedTag = tagKey ? t(tagKey, { defaultValue: tag }) : tag;
-            return (
-              <span key={tag} className={pluginTagChipClassName}>
-                {translatedTag}
-              </span>
-            );
-          })}
-        </>
-      }
-      trailing={
-        <PluginToggle
-          checked={isEnabled}
-          onChange={onToggle}
-          ariaLabel={t("settings.plugins.toggleAria", { name: translatedName })}
-          statusLabel={
-            isEnabled ? t("settings.plugins.enabledStatus") : t("settings.plugins.disabledStatus")
-          }
-        />
-      }
-    />
+    <div data-plugin-card={descriptor.id} className="min-w-0">
+      <PluginCard
+        icon={<PluginIcon id={descriptor.id} />}
+        title={translatedName}
+        dimmed={!isEnabled}
+        description={translatedDesc}
+        meta={
+          <code className={pluginCodeChipClassName} data-plugin-example={descriptor.id}>
+            {translatedHint}
+          </code>
+        }
+        trailing={
+          <PluginToggle
+            checked={isEnabled}
+            onChange={onToggle}
+            ariaLabel={t("settings.plugins.toggleAria", { name: translatedName })}
+            statusLabel={
+              isEnabled ? t("settings.plugins.enabledStatus") : t("settings.plugins.disabledStatus")
+            }
+            testId={`plugin-toggle-${descriptor.id}`}
+          />
+        }
+      />
+    </div>
   );
 }
 
@@ -235,7 +177,7 @@ export function PluginSettingsPanel({
         </h2>
         <p className={settingsDescriptionClassName}>{t("settings.plugins.desc")}</p>
 
-        <div className="grid gap-2.5">
+        <div className="grid gap-2.5" data-testid="builtin-plugin-cards">
           {OFFICIAL_SYNTAX_PLUGINS_METADATA.map((descriptor) => {
             const isEnabled = plugins.enabled[descriptor.id] ?? descriptor.defaultEnabled;
             return (
@@ -247,29 +189,6 @@ export function PluginSettingsPanel({
               />
             );
           })}
-
-          {!children && (
-            <div className="flex items-center justify-between gap-3 rounded-xl border border-dashed border-[var(--theme-hairline)] bg-[var(--theme-card-bg)]/60 px-4 py-2.5 transition-colors">
-              <div className="flex min-w-0 items-center gap-3">
-                <div className="flex size-8 shrink-0 items-center justify-center rounded-md border border-[var(--theme-hairline)] bg-[var(--theme-surface)]">
-                  <PuzzleIcon />
-                </div>
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="text-[13px] font-medium text-[var(--theme-title)]">
-                      {t("settings.plugins.moreComingTitle")}
-                    </span>
-                    <span className="rounded-full bg-[var(--theme-primary-soft)] px-1.5 py-0.2 text-[10px] font-medium text-[var(--theme-primary)]">
-                      {t("settings.plugins.moreComingBadge")}
-                    </span>
-                  </div>
-                  <p className="m-0 mt-0.5 text-[12px] leading-normal text-[var(--theme-muted)]">
-                    {t("settings.plugins.moreComingDesc")}
-                  </p>
-                </div>
-              </div>
-            </div>
-          )}
         </div>
       </section>
       {children}

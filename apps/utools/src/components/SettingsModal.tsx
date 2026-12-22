@@ -18,6 +18,7 @@ import type { UtoolsSettings } from "../utools/db-storage";
 import { resolveActiveUtoolsTheme } from "../utools/theme";
 import { CloseIcon, InfoIcon } from "./Icons";
 import { UtoolsAiSettingsPanel } from "./UtoolsAiSettingsPanel";
+import { UTOOLS_SHORTCUTS } from "./settings-shortcuts";
 
 export interface SettingsModalProps {
   readonly isOpen: boolean;
@@ -29,67 +30,6 @@ export interface SettingsModalProps {
   ) => void;
   readonly onOpenDisclaimer: () => void;
 }
-
-interface ShortcutItem {
-  readonly key: string;
-  readonly desc: string;
-}
-
-interface ShortcutCategory {
-  readonly title: string;
-  readonly items: readonly ShortcutItem[];
-}
-
-const SHORTCUT_CATEGORIES: readonly ShortcutCategory[] = [
-  {
-    title: "AI 智能助写",
-    items: [
-      { key: "⌘ / Ctrl + J 或 ⌘ / Ctrl + Shift + A", desc: "AI 行内续写 (Ghost Text)" },
-      { key: "⌘ / Ctrl + Shift + G", desc: "AI 局部语法错别字审校" },
-    ],
-  },
-  {
-    title: "常用操作与视图",
-    items: [
-      { key: "⌘ / Ctrl + S", desc: "立即保存" },
-      { key: "⌘ / Ctrl + N", desc: "新建文档" },
-      { key: "⌘ / Ctrl + O", desc: "打开 Markdown 文件" },
-      { key: "⌘ / Ctrl + Alt + O", desc: "打开文件夹" },
-      { key: "⌘ / Ctrl + Shift + B", desc: "展开或收起文件树" },
-      { key: "⌘ / Ctrl + /", desc: "切换所见即所得与源码模式" },
-      { key: "⌘ / Ctrl + ,", desc: "打开设置" },
-      { key: "⌘ / Ctrl + Enter", desc: "贴回原应用" },
-    ],
-  },
-  {
-    title: "Markdown 排版",
-    items: [
-      { key: "⌘ / Ctrl + B", desc: "加粗" },
-      { key: "⌘ / Ctrl + I", desc: "斜体" },
-      { key: "⌘ / Ctrl + K", desc: "插入或包裹链接" },
-      { key: "⌘ / Ctrl + E", desc: "行内代码" },
-      { key: "⌘ / Ctrl + Shift + C", desc: "插入代码块" },
-      { key: "⌘ / Ctrl + Shift + S", desc: "删除线" },
-      { key: "⌘ / Ctrl + Shift + H", desc: "文本高亮" },
-      { key: "⌘ / Ctrl + Shift + Q", desc: "切换引用块" },
-      { key: "⌘ / Ctrl + Shift + U", desc: "无序列表" },
-      { key: "⌘ / Ctrl + Shift + O", desc: "有序列表" },
-      { key: "⌘ / Ctrl + Shift + X", desc: "删除线（备用）" },
-      { key: "⌘ / Ctrl + Shift + K", desc: "插入代码块（备用）" },
-      { key: "⌘ / Ctrl + Shift + T", desc: "待办任务列表" },
-      { key: "⌘ / Ctrl + ⌥ + 1 ~ 6", desc: "一级至六级标题" },
-      { key: "⌘ / Ctrl + ⌥ + 0", desc: "正文段落" },
-    ],
-  },
-  {
-    title: "查找与编辑历史",
-    items: [
-      { key: "⌘ / Ctrl + F", desc: "文档内查找" },
-      { key: "⌘ / Ctrl + H", desc: "文档内替换" },
-      { key: "⌘ / Ctrl + Z", desc: "撤销，配合 Shift 重做" },
-    ],
-  },
-];
 
 interface UtoolsAiBeamGeometry {
   readonly left: number;
@@ -231,7 +171,7 @@ export function SettingsModal({
         id: "shortcuts",
         label: "快捷键速查",
         description: "编辑命令",
-        panel: <ShortcutSettingsPanel mode="readonly" categories={SHORTCUT_CATEGORIES} />,
+        panel: <ShortcutSettingsPanel mode="readonly" shortcuts={UTOOLS_SHORTCUTS} />,
       },
       {
         id: "global",

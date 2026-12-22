@@ -5,6 +5,7 @@
 import { Tab, TabGroup, TabList, TabPanel, TabPanels } from "@headlessui/react";
 import { useEffect, type ReactNode } from "react";
 import { dialogButtonClassName, primaryDialogButtonClassName } from "../ConfirmActionDialog";
+import { decideSettingsEscape } from "./settings-escape";
 import { settingsDescriptionClassName, settingsGroupStackClassName } from "./settings-styles";
 
 export interface SettingsTabItem {
@@ -89,21 +90,13 @@ export function SettingsShell({
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (
-        event.key !== "Escape" ||
-        event.metaKey ||
-        event.ctrlKey ||
-        event.altKey ||
-        event.shiftKey
-      ) {
-        return;
-      }
-      // 模态对话框（如保存确认/清理确认）打开时，Esc 属于最上层对话框，不得关闭设置界面。
-      if (document.querySelector('[role="dialog"][aria-modal="true"]')) {
-        return;
-      }
+      if (event.key !== "Escape") return;
+      const decision = decideSettingsEscape(event);
+      if (decision === "ignore") return;
       event.preventDefault();
       event.stopPropagation();
+      event.stopImmediatePropagation();
+      if (decision === "handled") return;
       onClose();
     };
     window.addEventListener("keydown", handleKeyDown, { capture: true });

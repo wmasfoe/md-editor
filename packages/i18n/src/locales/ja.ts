@@ -24,6 +24,7 @@ export const ja: TranslationSchema = {
     example: "サンプル",
     invalidUrl: "無効なインストール URL",
     externalTitle: "外部プラグイン",
+    installTitle: "外部プラグインをインストール",
     trust:
       "信頼できるプラグインのみをインストールしてください。コードはアプリ内で実行されます。ダイジェストは内容の一致を確認するもので、安全性を保証しません。起動できない場合は --disable-external-plugins を指定して復旧できます。",
     desktopOnly: "外部プラグインはデスクトップアプリでのみ利用できます。",
@@ -209,6 +210,7 @@ export const ja: TranslationSchema = {
     editor: {
       typographyTitle: "タイポグラフィ",
       displayTitle: "表示",
+      displayAndCheckTitle: "表示とチェック",
       lintTitle: "構文チェック",
       enableMarkdownLint: "Markdown をリアルタイムで検証",
       lintHint: "markdownlint に基づくリアルタイム診断と波線表示。",
@@ -361,14 +363,25 @@ export const ja: TranslationSchema = {
     shortcuts: {
       title: "ショートカット設定",
       desc: "入力欄をクリックして任意のキーの組み合わせを押すと、自動的に記録されます。",
-      searchPlaceholder: "コマンドやショートカットを検索...",
+      searchPlaceholder: "機能やショートカットを検索（例: ⌘⇧B）",
+      searchAria: "機能またはショートカットを検索",
+      clearSearch: "検索をクリア",
+      groupDocuments: "ドキュメントと表示",
+      groupFormat: "テキスト書式",
+      groupBlocks: "段落と挿入",
+      groupAi: "AI と音声入力",
+      changedCount: "{{count}} 件変更",
+      resetAll: "すべてリセット",
+      resetAllConfirmTitle: "変更したショートカットをすべてリセットしますか？",
+      resetAllConfirmDesc: "変更した {{count}} 件のショートカットをデフォルトに戻します。",
+      resetAllConfirmAction: "すべてリセット",
       colCommand: "コマンド",
       colShortcut: "ショートカット",
       colAction: "操作",
       customTag: "変更済み",
       recording: "キーの組み合わせを押してください...",
       resetToDefault: "デフォルトに戻す",
-      noResults: "一致するショートカットが見つかりません。",
+      noResults: "一致する機能やショートカットがありません。",
       defaultShortcut: "デフォルト: {{key}}",
       ariaShortcut: "{{name}} のショートカット",
       invalidShortcutFormat:
@@ -379,14 +392,9 @@ export const ja: TranslationSchema = {
     plugins: {
       title: "プラグイン管理",
       desc: "高度な記法および図表レンダリングプラグインを管理します。有効にするとリアルタイムなインライン操作が可能になり、無効時は標準的な CommonMark コードとして安全にフォールバックします。",
-      officialBadge: "公式",
       enabledStatus: "有効",
       disabledStatus: "無効",
       toggleAria: "{{name}} の有効/無効を切り替え",
-      moreComingTitle: "さらなるプラグインを継続開発中",
-      moreComingBadge: "ご期待ください",
-      moreComingDesc:
-        "マインドマップ (Mindmap)、手描き風作図 (Excalidraw)、ガントチャート強化、画像ホスティング連携などを順次開発しています。",
       math: "数式 (LaTeX)",
       mathDesc: "インライン数式 ($..$) およびブロック数式 ($$..$$) のレンダリングに対応。",
       mermaid: "Mermaid 図表",
@@ -396,27 +404,23 @@ export const ja: TranslationSchema = {
       items: {
         "markdown.highlight": {
           name: "テキストハイライト",
-          description:
-            "==ハイライト== 構文に対応し、重要なテキストを鮮やかに目立たせます。Typora や Obsidian の標準仕様およびショートカット（Mod-Shift-h）をサポート。",
+          description: "==ハイライト== で重要なテキストを強調します。",
           syntaxHint: "==ハイライトテキスト==",
         },
         "markdown.math": {
           name: "LaTeX 数式",
-          description:
-            "KaTeX 高速レンダリングエンジンを採用し、インライン数式 ($..$) と複数行の数式ブロック ($$..$$ / ```latex) をTyporaスタイルのその場編集で美しく表示します。",
-          syntaxHint: "$E=mc^2$ と $$数式ブロック$$",
+          description: "インライン数式とブロック数式を組版します。",
+          syntaxHint: "$E=mc^2$",
         },
         "markdown.mermaid": {
           name: "Mermaid 図表",
-          description:
-            "Mermaid.js に基づき、フローチャート、シーケンス図、クラス図などを描画。コード編集とベクター SVG プレビューをスムーズに切り替えられます。",
-          syntaxHint: "```mermaid 図表ブロック",
+          description: "コードブロックからフローチャートやシーケンス図などを描画します。",
+          syntaxHint: "```mermaid",
         },
         "markdown.directive": {
-          name: "コンテナ記法 (Admonition)",
-          description:
-            "拡張コンテナ構文により、:::info、:::tip、:::warning、:::danger などの汎用ディレクティブをベクターアイコン付きの美しいカードとして表示します。",
-          syntaxHint: ":::info コンテナ記法",
+          name: "コールアウトカード",
+          description: ":::info などの記法でテーマ対応のカードを表示します。",
+          syntaxHint: ":::info",
         },
       },
       tags: {
