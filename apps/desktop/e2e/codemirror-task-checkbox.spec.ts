@@ -21,7 +21,7 @@ const SCROLL_LINES = Array.from({ length: 92 }, (_, index) => `Line ${index + 1}
 const SCROLL_MARKDOWN = ["- [ ] Top task", ...SCROLL_LINES, "- [ ] Bottom task", ""].join("\n");
 
 const UNDO_KEY = process.platform === "darwin" ? "Meta+z" : "Control+z";
-const REDO_KEY = process.platform === "darwin" ? "Meta+Shift+z" : "Control+Shift+z";
+const REDO_KEY = process.platform === "darwin" ? "Meta+Shift+z" : "Control+y";
 
 async function openTaskPage(
   page: Page,
