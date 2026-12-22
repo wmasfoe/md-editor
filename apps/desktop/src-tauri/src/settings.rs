@@ -42,6 +42,12 @@ pub(crate) struct ShortcutSetting {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AiSettings {
     pub(crate) enabled: Option<bool>,
+    /// v2 双开关模型的云端 AI 独立总开关。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cloud_enabled: Option<bool>,
+    /// 设置结构版本号（v2 引入双开关与能力矩阵），原样往返以便后续迁移判定。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) settings_version: Option<u32>,
     pub(crate) provider: Option<String>,
     pub(crate) features: Option<AiFeatureSettings>,
     #[serde(default)]
@@ -321,6 +327,8 @@ mod tests {
             })),
             ai: Some(AiSettings {
                 enabled: Some(true),
+                cloud_enabled: None,
+                settings_version: None,
                 provider: Some("openai-compatible".to_string()),
                 features: Some(AiFeatureSettings {
                     background_processing: Some(true),
@@ -480,6 +488,45 @@ mod tests {
     }
 
     #[test]
+    fn ai_cloud_enabled_and_settings_version_survive_rust_round_trip() {
+        let path = std::env::temp_dir().join(format!(
+            "md-editor-settings-ai-v2-{}-{}.json",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let raw = r#"{"ai":{"enabled":true,"cloudEnabled":true,"settingsVersion":2,"provider":"openai","localModel":{"enabled":false}}}"#;
+        let settings: AppSettings = serde_json::from_str(raw).unwrap();
+        let ai = settings.ai.as_ref().unwrap();
+        assert_eq!(ai.cloud_enabled, Some(true));
+        assert_eq!(ai.settings_version, Some(2));
+
+        write_settings(&path, &settings).unwrap();
+        let reloaded = read_settings(&path).unwrap();
+        assert_eq!(reloaded, settings);
+        let reloaded_ai = reloaded.ai.as_ref().unwrap();
+        assert_eq!(reloaded_ai.cloud_enabled, Some(true));
+        assert_eq!(reloaded_ai.settings_version, Some(2));
+        fs::remove_file(path).unwrap();
+
+        // 显式关闭云端必须序列化为 false 而不是被省略；缺失字段则保持不写入。
+        let disabled: AppSettings = serde_json::from_str(
+            r#"{"ai":{"enabled":false,"cloudEnabled":false,"settingsVersion":2}}"#,
+        )
+        .unwrap();
+        let disabled_json = serde_json::to_value(&disabled).unwrap();
+        assert_eq!(disabled_json["ai"]["cloudEnabled"], false);
+        assert_eq!(disabled_json["ai"]["settingsVersion"], 2);
+
+        let legacy: AppSettings = serde_json::from_str(r#"{"ai":{"enabled":true}}"#).unwrap();
+        let legacy_json = serde_json::to_value(&legacy).unwrap();
+        assert!(legacy_json["ai"]["cloudEnabled"].is_null());
+        assert!(legacy_json["ai"]["settingsVersion"].is_null());
+    }
+
+    #[test]
     fn ai_style_learning_survives_rust_round_trip() {
         let raw = r#"{"ai":{"styleLearning":{"enabled":true,"autoRelink":false,"cloudConsent":{"provider":"openai","origin":"https://api.openai.com","grantedAt":"2026-11-09T00:00:00Z"}}}}"#;
         let settings: AppSettings = serde_json::from_str(raw).unwrap();
@@ -514,6 +561,8 @@ mod tests {
             theme: None,
             ai: Some(AiSettings {
                 enabled: Some(true),
+                cloud_enabled: Some(true),
+                settings_version: Some(2),
                 provider: Some("openai".to_string()),
                 features: Some(AiFeatureSettings {
                     background_processing: None,

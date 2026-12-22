@@ -81,6 +81,7 @@ export function DictationSettingsSection({ settings, onChange }: DictationSettin
   const [resource, setResource] = useState<ResourceSnapshot>(RESOURCE_IDLE);
   const [requested, setRequested] = useState(false);
   const [enablePending, setEnablePending] = useState(false);
+  const [explicitCheckPending, setExplicitCheckPending] = useState(false);
   const [readyNotice, setReadyNotice] = useState(false);
 
   // 每次显式请求一个序号：取消（关掉开关）或切换语言时递增，迟到的结果直接丢弃。
@@ -345,6 +346,7 @@ export function DictationSettingsSection({ settings, onChange }: DictationSettin
     // 取消在途授权的同时清掉显式标记，否则之后的 focus 重查会被永久跳过。
     explicitProbeSeqRef.current = null;
     setEnablePending(false);
+    setExplicitCheckPending(false);
     setReadyNotice(false);
     setResource(RESOURCE_IDLE);
     if (readyTimerRef.current !== null) {
@@ -367,6 +369,7 @@ export function DictationSettingsSection({ settings, onChange }: DictationSettin
   const enable = useCallback(async () => {
     cancelActiveDownload();
     setReadyNotice(false);
+    setExplicitCheckPending(false);
     setEnablePending(true);
     setRequested(true);
     const flowId = ++flowSeqRef.current;
@@ -438,6 +441,7 @@ export function DictationSettingsSection({ settings, onChange }: DictationSettin
       cancelActiveDownload();
       emit({ ...draftRef.current, locale: next });
       setReadyNotice(false);
+      setExplicitCheckPending(!enablePending);
       const flowId = ++flowSeqRef.current;
       explicitFlowRef.current = flowId;
       setResource(RESOURCE_IDLE);
@@ -479,6 +483,7 @@ export function DictationSettingsSection({ settings, onChange }: DictationSettin
             if (!isFlowCurrent(flowId) || status === null) return;
           }
         } finally {
+          if (isFlowCurrent(flowId)) setExplicitCheckPending(false);
           finishFlow(flowId);
         }
       })();
@@ -500,6 +505,7 @@ export function DictationSettingsSection({ settings, onChange }: DictationSettin
     cancelActiveDownload();
     setReadyNotice(false);
     setRequested(true);
+    setExplicitCheckPending(true);
     const flowId = ++flowSeqRef.current;
     explicitFlowRef.current = flowId;
     setResource(RESOURCE_IDLE);
@@ -514,6 +520,7 @@ export function DictationSettingsSection({ settings, onChange }: DictationSettin
         if (!isFlowCurrent(flowId)) return;
         if (status === "ready") showReadyNotice();
       } finally {
+        if (isFlowCurrent(flowId)) setExplicitCheckPending(false);
         finishFlow(flowId);
       }
     })();
@@ -594,6 +601,7 @@ export function DictationSettingsSection({ settings, onChange }: DictationSettin
   const detailsExpanded =
     settings.enabled ||
     enablePending ||
+    explicitCheckPending ||
     downloadingResources ||
     resourceFailed ||
     readyNotice ||
@@ -675,7 +683,11 @@ export function DictationSettingsSection({ settings, onChange }: DictationSettin
               <p
                 data-testid="dictation-permission-status"
                 role="status"
-                aria-busy={downloadingResources || undefined}
+                aria-busy={
+                  downloadingResources || status === "checking" || explicitCheckPending
+                    ? true
+                    : undefined
+                }
                 data-tone={permissionTone}
                 className={`m-0 min-w-0 flex-1 text-[11.5px] leading-[1.5] ${
                   permissionTone === "problem"

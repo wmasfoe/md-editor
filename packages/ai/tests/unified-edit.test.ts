@@ -151,6 +151,7 @@ describe("Unified Edit Suite (类 Cursor Tab 单次前向推理与防御守卫)"
 
     const settings: AiSettings = {
       ...DEFAULT_AI_SETTINGS,
+      cloudEnabled: true,
       features: { ...DEFAULT_AI_SETTINGS.features, continuation: true, editing: true },
       endpoints: {
         ...DEFAULT_AI_SETTINGS.endpoints,
@@ -267,6 +268,7 @@ describe("Unified Edit Suite (类 Cursor Tab 单次前向推理与防御守卫)"
     const settingsWithoutContinuation: AiSettings = {
       ...DEFAULT_AI_SETTINGS,
       enabled: true,
+      cloudEnabled: true,
       features: {
         ...DEFAULT_AI_SETTINGS.features,
         continuation: false, // 关闭续写

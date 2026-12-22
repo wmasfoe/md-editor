@@ -1,0 +1,13 @@
+/**
+ * @file ai-settings-beam-types.ts
+ * @description AI 引擎开关拨动时交给光晕编排器的 DOM 来源信息。
+ */
+
+export type AiEngineId = "cloud" | "local";
+
+export interface AiEngineToggleSource {
+  /** 触发本次开关的原生控件（用于读取中心 CSS 坐标，必须在布局展开前同步测量）。 */
+  readonly switchElement: HTMLElement | null;
+  /** 控件所在的引擎卡片容器（1 → 2 轻量呼应时作为坐标基准）。 */
+  readonly cardElement: HTMLElement | null;
+}

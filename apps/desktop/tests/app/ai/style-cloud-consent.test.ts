@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_AI_SETTINGS, type AiSettings } from "@md-editor/ai";
+import { DEFAULT_AI_SETTINGS, STANDARD_LOCAL_MODEL_ID, type AiSettings } from "@md-editor/ai";
 import { mergeStyleProfile } from "@md-editor/ai/style";
 
 const saveAppSettings = vi.hoisted(() => vi.fn(async (settings: unknown) => settings));
@@ -25,10 +25,17 @@ function appSettings(ai: Partial<AiSettings>): AppSettings {
   return {
     ai: {
       ...DEFAULT_AI_SETTINGS,
+      cloudEnabled: true,
       provider: "openai",
       endpoints: {
         ...DEFAULT_AI_SETTINGS.endpoints,
         openai: { baseUrl: "https://api.openai.com/v1", model: "gpt-4o", apiKey: "sk" },
+      },
+      localModel: {
+        ...DEFAULT_AI_SETTINGS.localModel,
+        enabled: true,
+        modelId: STANDARD_LOCAL_MODEL_ID,
+        status: "available",
       },
       styleLearning: { ...DEFAULT_AI_SETTINGS.styleLearning, enabled: true },
       ...ai,
@@ -81,8 +88,11 @@ describe("style cloud consent", () => {
     expect(description).not.toMatch(/termScript|\.md|sha/u);
   });
 
-  it("I-5: never asks for local providers, disabled learning, empty profiles or an existing grant", async () => {
-    const local = appSettings({ provider: "local" });
+  it("I-5: never asks for local-only, cloud-only, disabled learning, empty profiles or an existing grant", async () => {
+    const localOnly = appSettings({ cloudEnabled: false });
+    const cloudOnly = appSettings({
+      localModel: { ...DEFAULT_AI_SETTINGS.localModel, enabled: false },
+    });
     const disabled = appSettings({
       styleLearning: { ...DEFAULT_AI_SETTINGS.styleLearning, enabled: false },
     });
@@ -93,7 +103,8 @@ describe("style cloud consent", () => {
         cloudConsent: { provider: "openai", origin: "https://api.openai.com", grantedAt: "t" },
       },
     });
-    for (const settings of [local, disabled, granted]) {
+    for (const settings of [localOnly, cloudOnly, disabled, granted]) {
+      expect(needsStyleCloudConsent(settings.ai, profile)).toBe(false);
       await expect(ensureStyleCloudConsent(settings, profile)).resolves.toBe(settings);
     }
     await expect(ensureStyleCloudConsent(appSettings({}), undefined)).resolves.toBeDefined();
@@ -132,6 +143,11 @@ describe("style cloud consent", () => {
     expect(getStyleProfileForRequest(appSettings({}).ai)).toBeUndefined();
     useStyleLearningStore.getState().setVerifiedRoot("/notes");
     expect(getStyleProfileForRequest(appSettings({}).ai)?.rules).toHaveLength(1);
+    expect(
+      getStyleProfileForRequest(
+        appSettings({ localModel: { ...DEFAULT_AI_SETTINGS.localModel, enabled: false } }).ai,
+      ),
+    ).toBeUndefined();
     expect(getStyleProfileForRequest(DEFAULT_AI_SETTINGS)).toBeUndefined();
   });
 });

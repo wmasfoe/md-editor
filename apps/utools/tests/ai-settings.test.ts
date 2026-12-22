@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { updateCloudAiEnabled } from "@md-editor/ai";
 import {
   DEFAULT_UTOOLS_SETTINGS,
   loadUtoolsSettings,
@@ -43,18 +44,19 @@ describe("uTools AI Settings & Service", () => {
     vi.unstubAllGlobals();
   });
 
-  it("initializes default settings with normalized AI config", () => {
+  it("initializes default settings with cloud AI disabled for new users", () => {
     const settings = DEFAULT_UTOOLS_SETTINGS;
     expect(settings.ai).toBeDefined();
-    expect(settings.ai.enabled).toBe(true);
+    expect(settings.ai.cloudEnabled).toBe(false);
+    expect(settings.ai.enabled).toBe(false);
     expect(settings.ai.provider).toBe("openai");
     expect(settings.ai.endpoints.openai.baseUrl).toBe("https://api.deepseek.com");
     expect(settings.ai.endpoints.openai.model).toBe("deepseek-chat");
     expect(settings.ai.features.editing).toBe(true);
-    expect(settings.ai.features.continuation).toBe(false);
+    expect(settings.ai.features.continuation).toBe(true);
   });
 
-  it("normalizes saved partial settings and migrates legacy formats", () => {
+  it("normalizes saved partial settings and migrates legacy cloud formats with a key", () => {
     stubStorage(
       JSON.stringify({
         theme: "dark",
@@ -73,9 +75,53 @@ describe("uTools AI Settings & Service", () => {
     expect(loaded.theme).toBe("dark");
     expect(loaded.fontSize).toBe(16);
     expect(loaded.ai.provider).toBe("openai");
+    expect(loaded.ai.cloudEnabled).toBe(true);
+    expect(loaded.ai.enabled).toBe(true);
     expect(loaded.ai.endpoints.openai.baseUrl).toBe("https://custom.gateway.internal/v1");
     expect(loaded.ai.endpoints.openai.apiKey).toBe("sk-custom-secret");
     expect(loaded.ai.endpoints.openai.model).toBe("gpt-4o");
+  });
+
+  it("migrates legacy enabled cloud config with empty API key to cloud disabled", () => {
+    stubStorage(
+      JSON.stringify({
+        ai: {
+          enabled: true,
+          provider: "deepseek",
+          baseUrl: "https://api.deepseek.com",
+          apiKey: "",
+          model: "deepseek-chat",
+        },
+      }),
+    );
+    const loaded = loadUtoolsSettings();
+    expect(loaded.ai.provider).toBe("openai");
+    expect(loaded.ai.cloudEnabled).toBe(false);
+    expect(loaded.ai.enabled).toBe(false);
+  });
+
+  it("never turns legacy local-only config into cloud enabled on uTools", () => {
+    stubStorage(
+      JSON.stringify({
+        ai: {
+          enabled: true,
+          provider: "local",
+          localModel: { enabled: true, modelId: "md-editor-writer-standard" },
+          endpoints: {
+            openai: {
+              baseUrl: "http://127.0.0.1:11434/v1",
+              model: "qwen3:0.6b",
+              apiKey: "residual-key-should-not-enable-cloud",
+            },
+          },
+        },
+      }),
+    );
+    const loaded = loadUtoolsSettings();
+    expect(loaded.ai.cloudEnabled).toBe(false);
+    expect(loaded.ai.enabled).toBe(false);
+    expect(loaded.ai.localModel.enabled).toBe(false);
+    expect(loaded.ai.provider).toBe("openai");
   });
 
   it("manages AI safety disclaimer lifecycle", () => {
@@ -86,45 +132,49 @@ describe("uTools AI Settings & Service", () => {
     expect(hasAcceptedAiDisclaimer()).toBe(false);
   });
 
-  it("validates readiness for continuation and editing via utoolsAiService", () => {
-    const settings = {
-      ...DEFAULT_UTOOLS_SETTINGS,
-      ai: {
-        ...DEFAULT_UTOOLS_SETTINGS.ai,
-        features: {
-          editing: true,
-          continuation: true,
-        },
-        endpoints: {
-          ...DEFAULT_UTOOLS_SETTINGS.ai.endpoints,
-          openai: {
-            baseUrl: "https://api.deepseek.com",
-            model: "deepseek-chat",
-            apiKey: "",
-          },
+  it("requires cloud AI switch before readiness and reports missing API key", () => {
+    const disabled = {
+      ...DEFAULT_UTOOLS_SETTINGS.ai,
+      features: {
+        ...DEFAULT_UTOOLS_SETTINGS.ai.features,
+        editing: true,
+        continuation: true,
+      },
+      endpoints: {
+        ...DEFAULT_UTOOLS_SETTINGS.ai.endpoints,
+        openai: {
+          baseUrl: "https://api.deepseek.com",
+          model: "deepseek-chat",
+          apiKey: "",
         },
       },
     };
+    expect(utoolsAiService.checkReadiness(disabled, "continuation")).toContain(
+      "请先在设置中开启 AI 功能",
+    );
 
+    const enabled = updateCloudAiEnabled(disabled, true);
     // 云端非回环服务在未配置 key 时应提示配置 API Key
-    const readiness = utoolsAiService.checkReadiness(settings.ai, "continuation");
+    const readiness = utoolsAiService.checkReadiness(enabled, "continuation");
     expect(readiness).toContain("API Key");
   });
 
-  it("rejects local model usage on uTools platform", () => {
+  it("rejects local model probing on uTools platform", async () => {
     const settings = {
-      ...DEFAULT_UTOOLS_SETTINGS,
-      ai: {
-        ...DEFAULT_UTOOLS_SETTINGS.ai,
-        features: {
-          editing: true,
-          continuation: true,
-        },
-        provider: "local" as const,
+      ...DEFAULT_UTOOLS_SETTINGS.ai,
+      features: {
+        ...DEFAULT_UTOOLS_SETTINGS.ai.features,
+        editing: true,
+        continuation: true,
       },
+      provider: "openai" as const,
+      cloudEnabled: true,
     };
 
-    const readiness = utoolsAiService.checkReadiness(settings.ai, "continuation");
-    expect(readiness).toContain("不支持离线本地模型");
+    const result = await utoolsAiService.testConnection(settings, {
+      targetOverride: "local",
+    });
+    expect(result.ok).toBe(false);
+    expect(result.message).toContain("不支持离线本地模型");
   });
 });

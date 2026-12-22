@@ -1083,3 +1083,73 @@ describe("DictationSettingsSection progressive disclosure", () => {
     expect(query('[data-testid="dictation-settings-disclosure"]')!.dataset.state).toBe("closed");
   });
 });
+
+describe("DictationSettingsSection explicit permission checking disclosure", () => {
+  it("stays collapsed during the passive mount probe even while permission status is checking", async () => {
+    let resolveProbe: ((status: string) => void) | null = null;
+    prepare.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveProbe = resolve;
+        }),
+    );
+    render({ enabled: false, locale: null, hapticFeedback: true }, () => {});
+    await settle();
+    expect(prepare).toHaveBeenCalledWith({ locale: "zh-CN", requestAccess: false });
+    const disclosure = query('[data-testid="dictation-settings-disclosure"]')!;
+    expect(disclosure.dataset.state).toBe("closed");
+    expect(disclosure.querySelector(".ink-disclosure__inner")!.hasAttribute("inert")).toBe(true);
+    expect(statusText()).toContain("正在检查权限");
+    await act(async () => {
+      resolveProbe?.("permissionRequired");
+      await flushMicrotasks();
+    });
+    expect(disclosure.dataset.state).toBe("closed");
+  });
+
+  it("keeps the disclosure expanded with a perceptible busy state while an explicit retry checks permission", async () => {
+    let resolveRetry: ((status: string) => void) | null = null;
+    prepare.mockImplementation(async () => "microphoneDenied");
+    const changes: AppDictationSettings[] = [];
+    const onChange = (next: AppDictationSettings) => {
+      changes.push(next);
+      render(next, onChange);
+    };
+    render({ enabled: false, locale: null, hapticFeedback: true }, onChange);
+    await settle();
+
+    await act(async () => {
+      toggle().click();
+      await flushMicrotasks();
+    });
+    const disclosure = query('[data-testid="dictation-settings-disclosure"]')!;
+    expect(disclosure.dataset.state).toBe("open");
+    expect(query('[data-testid="dictation-retry"]')).not.toBeNull();
+
+    prepare.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveRetry = resolve;
+        }),
+    );
+    await act(async () => {
+      query('[data-testid="dictation-retry"]')!.click();
+      await flushMicrotasks();
+    });
+    // 显式重试进行中：即使开关关闭且尚未到终态，也必须保持展开且不 inert，显示检查中的进度。
+    expect(disclosure.dataset.state).toBe("open");
+    expect(disclosure.querySelector(".ink-disclosure__inner")!.hasAttribute("inert")).toBe(false);
+    expect(statusText()).toContain("正在检查权限");
+    expect(query('[data-testid="dictation-permission-status"]')?.getAttribute("aria-busy")).toBe(
+      "true",
+    );
+
+    await act(async () => {
+      resolveRetry?.("microphoneDenied");
+      await flushMicrotasks();
+    });
+    expect(disclosure.dataset.state).toBe("open");
+    expect(statusText()).toContain("麦克风未授权");
+    expect(haptic).not.toHaveBeenCalled();
+  });
+});

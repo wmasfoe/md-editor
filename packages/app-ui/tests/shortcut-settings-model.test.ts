@@ -88,6 +88,19 @@ describe("shortcut search matching", () => {
     expect(tokenizeShortcutKey("⌘ / Ctrl + /")).toEqual(["cmd", "ctrl", "/"]);
   });
 
+  it("preserves punctuation main keys: comma, minus, plus, pipe and slash", () => {
+    expect(tokenizeShortcutKey("Command+,")).toEqual(["cmd", ","]);
+    expect(tokenizeShortcutKey("⌘,")).toEqual(["cmd", ","]);
+    expect(tokenizeShortcutKey("Mod-,")).toEqual(["mod", ","]);
+    expect(tokenizeShortcutKey("⌘ / Ctrl + ,")).toEqual(["cmd", "ctrl", ","]);
+    expect(tokenizeShortcutKey("Mod--")).toEqual(["mod", "-"]);
+    expect(tokenizeShortcutKey("Command+Shift+-")).toEqual(["cmd", "shift", "-"]);
+    expect(tokenizeShortcutKey("Command++")).toEqual(["cmd", "+"]);
+    expect(tokenizeShortcutKey("Ctrl+|")).toEqual(["ctrl", "|"]);
+    expect(tokenizeShortcutKey("Ctrl+/")).toEqual(["ctrl", "/"]);
+    expect(tokenizeShortcutKey("/")).toEqual(["/"]);
+  });
+
   it("matches feature labels and shortcuts by symbols, names, or compact text", () => {
     expect(shortcutMatchesQuery(bold, bold.label, "加粗")).toBe(true);
     expect(shortcutMatchesQuery(bold, bold.label, "bold")).toBe(true);
@@ -98,5 +111,41 @@ describe("shortcut search matching", () => {
     expect(shortcutMatchesQuery(utools, utools.label, "⌘b")).toBe(true);
     expect(shortcutMatchesQuery(utools, utools.label, "ctrl+b")).toBe(true);
     expect(shortcutMatchesQuery(bold, bold.label, "不存在的功能")).toBe(false);
+  });
+
+  it("searches the currently displayed draft key and never matches the old saved key", () => {
+    const draftItem = {
+      ...bold,
+      key: "Command+B",
+      defaultKey: "Command+B",
+      currentKey: "Command+Shift+9",
+    } as ShortcutItemData;
+    expect(
+      shortcutMatchesQuery(draftItem, draftItem.label, "Command+Shift+9", "Command+Shift+9"),
+    ).toBe(true);
+    expect(shortcutMatchesQuery(draftItem, draftItem.label, "⌘⇧9", "Command+Shift+9")).toBe(true);
+    expect(shortcutMatchesQuery(draftItem, draftItem.label, "Command+B", "Command+Shift+9")).toBe(
+      false,
+    );
+    expect(shortcutMatchesQuery(draftItem, draftItem.label, "⌘B", "Command+Shift+9")).toBe(false);
+  });
+
+  it("matches comma keys across formatted and Mod spellings", () => {
+    const openSettings = item({
+      id: "settings.open",
+      commandId: "settings.open",
+      label: "打开设置",
+      key: "Command+,",
+      defaultKey: "Command+,",
+    });
+    expect(shortcutMatchesQuery(openSettings, openSettings.label, ",")).toBe(true);
+    expect(shortcutMatchesQuery(openSettings, openSettings.label, "⌘,")).toBe(true);
+    expect(shortcutMatchesQuery(openSettings, openSettings.label, "Command+,")).toBe(true);
+    expect(shortcutMatchesQuery(openSettings, openSettings.label, "Ctrl+,")).toBe(false);
+    const rawMod = { ...openSettings, key: "Mod-," };
+    expect(shortcutMatchesQuery(rawMod, rawMod.label, "Mod-,")).toBe(true);
+    expect(shortcutMatchesQuery(rawMod, rawMod.label, "⌘,")).toBe(true);
+    expect(shortcutMatchesQuery(rawMod, rawMod.label, "Ctrl+,")).toBe(true);
+    expect(shortcutMatchesQuery(rawMod, rawMod.label, "⌘B")).toBe(false);
   });
 });

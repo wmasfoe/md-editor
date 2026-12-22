@@ -56,7 +56,9 @@ export function ExternalPluginSettings() {
   const [plugins, setPlugins] = useState<StoredPlugin[]>([]);
   const [statuses, setStatuses] = useState<readonly PluginStatus[]>([]);
   const [keymaps, setKeymaps] = useState<PluginStatusEvent["keymaps"]>([]);
-  const [error, setError] = useState("");
+  // 已装插件管理错误与安装区错误分离：管理失败就地显示在管理区，不展开安装区。
+  const [managementError, setManagementError] = useState("");
+  const [installError, setInstallError] = useState("");
   const [busy, setBusy] = useState(false);
   const [updateMessages, setUpdateMessages] = useState<Record<string, string>>({});
   // 已下载并校验、但尚未得到用户信任确认的首次安装。确认前不写入存储，也就不会执行。
@@ -72,7 +74,7 @@ export function ExternalPluginSettings() {
         setPlugins(state.plugins);
         setUnreadable(state.unreadable);
       })
-      .catch((e) => setError(String(e)));
+      .catch((e) => setManagementError(String(e)));
   }, []);
   useEffect(() => {
     let closed = false;
@@ -102,37 +104,53 @@ export function ExternalPluginSettings() {
         else {
           stop = fn;
           void emit("inkpoint:plugin-status-request").catch((cause: unknown) => {
-            setError(cause instanceof Error ? cause.message : String(cause));
+            setManagementError(cause instanceof Error ? cause.message : String(cause));
           });
         }
       })
       .catch((cause: unknown) => {
-        if (!closed) setError(cause instanceof Error ? cause.message : String(cause));
+        if (!closed) setManagementError(cause instanceof Error ? cause.message : String(cause));
       });
     return () => {
       closed = true;
       stop?.();
     };
   }, []);
-  const perform = async (action: () => Promise<void>) => {
+  const performManagement = async (action: () => Promise<void>) => {
     setBusy(true);
-    setError("");
+    setManagementError("");
     try {
       await action();
       refresh();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setManagementError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }
   };
+  const performInstall = async (action: () => Promise<void>) => {
+    setBusy(true);
+    setInstallError("");
+    try {
+      await action();
+      refresh();
+    } catch (e) {
+      setInstallError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  // 新的目录结果或安装错误自动展开安装区；用户仍可点击组头折叠，按钮不会被状态锁死。
+  useEffect(() => {
+    if (catalog !== null || installError.length > 0) setInstallExpanded(true);
+  }, [catalog, installError]);
   const findExisting = (pluginId: string) => plugins.find((p) => p.id === pluginId);
   const setUpdateMessage = (pluginId: string, message: string) =>
     setUpdateMessages((messages) => ({ ...messages, [pluginId]: message }));
 
   /** 从目录安装或更新：首次安装进入信任确认，已安装的同仓库插件放入待生效版本。 */
   const installFromCatalog = (pluginId: string) =>
-    void perform(async () => {
+    void performInstall(async () => {
       if (!catalog) return;
       const version = await downloadPlugin(catalog, pluginId);
       const existing = findExisting(pluginId);
@@ -155,14 +173,14 @@ export function ExternalPluginSettings() {
     });
 
   const previewFromCatalog = (pluginId: string) =>
-    void perform(async () => {
+    void performInstall(async () => {
       if (!catalog) return;
       const version = await downloadPlugin(catalog, pluginId);
       await openExternalTarget(createPluginPreviewUrl(version.source));
     });
 
   const checkUpdates = (plugin: StoredPlugin) =>
-    void perform(async () => {
+    void performManagement(async () => {
       const latest = await getPluginCatalog(
         `${plugin.current.source.owner}/${plugin.current.source.repo}`,
       );
@@ -202,7 +220,7 @@ export function ExternalPluginSettings() {
       keymap.legacyIds.map((id) => plugin.keymapOverrides[id]).find((key) => key !== undefined) ??
       "";
     if (value === saved) return;
-    void perform(async () => {
+    void performManagement(async () => {
       if (value) {
         // Only a correlated on-demand response can authorize preflight; cached broadcasts may be stale.
         const latest = await requestPluginStatus().catch(() => {
@@ -225,8 +243,7 @@ export function ExternalPluginSettings() {
   };
 
   const hasInstalled = plugins.length > 0 || unreadable.length > 0;
-  const hasInstallResult = catalog !== null || error.length > 0;
-  const installOpen = installExpanded || hasInstallResult;
+  const installOpen = installExpanded;
 
   return (
     <section
@@ -238,6 +255,15 @@ export function ExternalPluginSettings() {
           {t("pluginPreview.externalTitle")}
         </h2>
       </div>
+      {managementError && (
+        <p
+          role="alert"
+          data-testid="external-plugin-management-error"
+          className={`m-0 ${settingsErrorNoticeClassName}`}
+        >
+          {managementError}
+        </p>
+      )}
       {!isTauri() ? (
         <p className="m-0 rounded-xl border border-dashed border-[var(--theme-hairline)] bg-[var(--theme-card-bg)]/60 px-4 py-3 text-xs text-[var(--theme-muted)]">
           {t("pluginPreview.desktopOnly")}
@@ -257,7 +283,7 @@ export function ExternalPluginSettings() {
                     className={settingsTextButtonClassName}
                     disabled={busy}
                     onClick={() =>
-                      void perform(async () => {
+                      void performManagement(async () => {
                         for (const plugin of plugins)
                           await savePlugin({ ...plugin, enabled: false });
                       })
@@ -288,7 +314,9 @@ export function ExternalPluginSettings() {
                         type="button"
                         className={settingsDangerTextButtonClassName}
                         disabled={busy}
-                        onClick={() => void perform(() => removePlugin(item.id, item.revision))}
+                        onClick={() =>
+                          void performManagement(() => removePlugin(item.id, item.revision))
+                        }
                       >
                         {t("pluginPreview.remove")}
                       </button>
@@ -304,10 +332,12 @@ export function ExternalPluginSettings() {
                     shortcutErrors={shortcutErrors}
                     updateMessage={updateMessages[plugin.id]}
                     busy={busy}
-                    onToggle={(enabled) => void perform(() => savePlugin({ ...plugin, enabled }))}
+                    onToggle={(enabled) =>
+                      void performManagement(() => savePlugin({ ...plugin, enabled }))
+                    }
                     onCheckUpdates={() => checkUpdates(plugin)}
                     onRollback={() =>
-                      void perform(() =>
+                      void performManagement(() =>
                         savePlugin({
                           ...plugin,
                           current: plugin.previous!,
@@ -316,10 +346,12 @@ export function ExternalPluginSettings() {
                         }),
                       )
                     }
-                    onRemove={() => void perform(() => removePlugin(plugin.id, plugin.revision))}
+                    onRemove={() =>
+                      void performManagement(() => removePlugin(plugin.id, plugin.revision))
+                    }
                     onShortcutCommit={(keymap, value) => commitShortcut(plugin, keymap, value)}
                     onSettingChange={(key, value) =>
-                      void perform(() =>
+                      void performManagement(() =>
                         savePlugin({ ...plugin, settings: { ...plugin.settings, [key]: value } }),
                       )
                     }
@@ -337,10 +369,7 @@ export function ExternalPluginSettings() {
                 aria-expanded={installOpen}
                 aria-controls="external-plugin-install-panel"
                 className="flex w-full min-w-0 items-center gap-2 rounded-lg border-0 bg-transparent px-1 py-1.5 text-left transition-colors duration-120 hover:bg-[var(--theme-control-hover)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)]"
-                onClick={() => {
-                  if (hasInstallResult) return;
-                  setInstallExpanded((open) => !open);
-                }}
+                onClick={() => setInstallExpanded((open) => !open)}
               >
                 <ChevronRightIcon
                   className={`size-3.5 shrink-0 text-[var(--theme-muted)] transition-transform duration-150 motion-reduce:transition-none ${installOpen ? "rotate-90" : ""}`}
@@ -362,7 +391,7 @@ export function ExternalPluginSettings() {
                   onSubmit={(event) => {
                     event.preventDefault();
                     if (busy || !source.trim()) return;
-                    void perform(async () => setCatalog(await getPluginCatalog(source)));
+                    void performInstall(async () => setCatalog(await getPluginCatalog(source)));
                   }}
                 >
                   <label className="sr-only" htmlFor="plugin-repository">
@@ -464,9 +493,13 @@ export function ExternalPluginSettings() {
                   </div>
                 )}
 
-                {error && (
-                  <p role="alert" className={`m-0 ${settingsErrorNoticeClassName}`}>
-                    {error}
+                {installError && (
+                  <p
+                    role="alert"
+                    data-testid="external-plugin-install-error"
+                    className={`m-0 ${settingsErrorNoticeClassName}`}
+                  >
+                    {installError}
                   </p>
                 )}
               </div>
@@ -481,7 +514,7 @@ export function ExternalPluginSettings() {
         onConfirm={() => {
           const version = pendingInstall;
           if (!version) return;
-          void perform(async () => {
+          void performInstall(async () => {
             await savePlugin({
               id: version.source.pluginId,
               revision: 0,

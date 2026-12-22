@@ -9,6 +9,7 @@ const state = vi.hoisted(() => ({
   catalog: null as unknown,
   catalogError: null as Error | null,
   save: vi.fn(),
+  remove: vi.fn(),
 }));
 
 vi.mock("@md-editor/i18n", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -21,7 +22,7 @@ vi.mock("../../src/app/plugins/storage", () => ({
   loadPluginState: async () => ({ plugins: state.plugins, unreadable: state.unreadable }),
   listenForPluginChanges: async () => () => {},
   savePlugin: state.save,
-  removePlugin: vi.fn(),
+  removePlugin: state.remove,
   requestPluginStatus: vi.fn(),
 }));
 vi.mock("@md-editor/plugin-host/github", () => ({
@@ -82,12 +83,31 @@ async function settle() {
   });
 }
 
+function toggle(): HTMLButtonElement {
+  return q<HTMLButtonElement>("[data-testid='external-plugin-install-toggle']")!;
+}
+
+function disclosure(): HTMLElement {
+  return q("[data-testid='external-plugin-install-disclosure']")!;
+}
+
+async function submitRepo(repo: string) {
+  const input = q<HTMLInputElement>("#plugin-repository")!;
+  setInput(input, repo);
+  act(() => {
+    input.closest("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  });
+  await settle();
+}
+
 beforeEach(() => {
   state.plugins = [];
   state.unreadable = [];
   state.catalog = null;
   state.catalogError = null;
-  state.save.mockClear();
+  state.save.mockReset();
+  state.remove.mockReset();
+  state.remove.mockResolvedValue(undefined);
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -108,65 +128,78 @@ describe("ExternalPluginSettings progressive disclosure", () => {
     expect(q("[data-testid='external-plugins-installed']")?.textContent).toContain(
       "pluginPreview.installedTitle",
     );
-    const toggle = q<HTMLButtonElement>("[data-testid='external-plugin-install-toggle']")!;
-    expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    const disclosure = q("[data-testid='external-plugin-install-disclosure']")!;
-    expect(disclosure.dataset.state).toBe("closed");
-    expect(disclosure.querySelector(".ink-disclosure__inner")!.hasAttribute("inert")).toBe(true);
-    // 信任说明、仓库输入都在折叠区里
-    expect(disclosure.textContent).toContain("pluginPreview.trust");
-    expect(disclosure.querySelector("#plugin-repository")).not.toBeNull();
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    expect(disclosure().dataset.state).toBe("closed");
+    expect(disclosure().querySelector(".ink-disclosure__inner")!.hasAttribute("inert")).toBe(true);
+    expect(disclosure().textContent).toContain("pluginPreview.trust");
+    expect(disclosure().querySelector("#plugin-repository")).not.toBeNull();
   });
 
   it("hides empty installed list and shows only the install entry when nothing installed", async () => {
     act(() => root.render(<ExternalPluginSettings />));
     await settle();
     expect(q("[data-testid='external-plugins-installed']")).toBeNull();
-    expect(q("[data-testid='external-plugin-install-toggle']")).not.toBeNull();
-    expect(q("[data-testid='external-plugin-install-disclosure']")!.dataset.state).toBe("closed");
+    expect(toggle()).not.toBeNull();
+    expect(disclosure().dataset.state).toBe("closed");
   });
 
-  it("expands on toggle and stays expanded when catalog results or errors exist", async () => {
+  it("auto-expands on catalog result but keeps the toggle usable (no dead lock)", async () => {
     act(() => root.render(<ExternalPluginSettings />));
     await settle();
-    const toggle = () => q<HTMLButtonElement>("[data-testid='external-plugin-install-toggle']")!;
-    const disclosure = () => q("[data-testid='external-plugin-install-disclosure']")!;
-
     click(toggle());
     expect(toggle().getAttribute("aria-expanded")).toBe("true");
-    expect(disclosure().dataset.state).toBe("open");
 
-    // 目录结果保持展开。
-    const input = q<HTMLInputElement>("#plugin-repository")!;
-    setInput(input, "o/r");
-    const form = input.closest("form")!;
-    act(() => {
-      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-    });
-    await settle();
+    await submitRepo("o/r");
     expect(disclosure().textContent).toContain("pluginPreview.catalogTitle");
     expect(toggle().getAttribute("aria-expanded")).toBe("true");
-    click(toggle());
-    expect(toggle().getAttribute("aria-expanded")).toBe("true");
 
-    // 错误结果也保持展开。
-    act(() => root.unmount());
-    root = createRoot(container);
-    state.catalogError = new Error("boom");
-    act(() => root.render(<ExternalPluginSettings />));
-    await settle();
+    // 结果出现后按钮仍可折叠，再点又展开，不再被状态锁死。
     click(toggle());
-    const input2 = q<HTMLInputElement>("#plugin-repository")!;
-    setInput(input2, "bad/repo");
-    act(() => {
-      input2
-        .closest("form")!
-        .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-    });
-    await settle();
-    expect(disclosure().querySelector("[role='alert']")?.textContent).toContain("boom");
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    expect(disclosure().dataset.state).toBe("closed");
     click(toggle());
     expect(toggle().getAttribute("aria-expanded")).toBe("true");
     expect(disclosure().dataset.state).toBe("open");
+  });
+
+  it("shows install errors inside the install section and keeps them separate from management errors", async () => {
+    state.catalogError = new Error("catalog boom");
+    act(() => root.render(<ExternalPluginSettings />));
+    await settle();
+    click(toggle());
+    await submitRepo("bad/repo");
+
+    expect(disclosure().querySelector("[role='alert']")?.textContent).toContain("catalog boom");
+    expect(q("[data-testid='external-plugin-install-error']")).not.toBeNull();
+    expect(q("[data-testid='external-plugin-management-error']")).toBeNull();
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    // 安装错误同样不锁死折叠按钮。
+    click(toggle());
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("renders management errors inline without expanding the install section", async () => {
+    state.unreadable = [{ id: "bad.plugin", revision: 2, error: "corrupted" }];
+    state.remove.mockRejectedValueOnce(new Error("remove failed"));
+    act(() => root.render(<ExternalPluginSettings />));
+    await settle();
+
+    const removeButton = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (button) => button.textContent?.includes("pluginPreview.remove"),
+    )!;
+    click(removeButton);
+    await settle();
+
+    const managementError = q("[data-testid='external-plugin-management-error']")!;
+    expect(managementError.textContent).toContain("remove failed");
+    expect(
+      managementError.closest("[data-testid='external-plugin-install-disclosure']"),
+    ).toBeNull();
+    expect(q("[data-testid='external-plugin-install-error']")).toBeNull();
+    // 管理失败不展开安装区，也不锁死按钮。
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    expect(disclosure().dataset.state).toBe("closed");
+    click(toggle());
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
   });
 });

@@ -52,8 +52,6 @@ export interface ShortcutSettingsPanelProps {
   readonly shortcutDrafts?: Readonly<Record<string, string>>;
   readonly onCaptureShortcut?: (id: string, event: KeyboardEvent<HTMLInputElement>) => void;
   readonly onResetShortcut?: (id: string) => void;
-  /** 可选批量重置回调；不传时对每条已改项调用 onResetShortcut。 */
-  readonly onResetAllShortcuts?: () => void;
   /** 可选宿主专属扩展卡片（如 uTools 全局呼出快捷键配置提示） */
   readonly extraSections?: ReactNode;
 }
@@ -84,7 +82,6 @@ export function ShortcutSettingsPanel({
   shortcutDrafts = {},
   onCaptureShortcut,
   onResetShortcut,
-  onResetAllShortcuts,
   extraSections,
 }: ShortcutSettingsPanelProps) {
   const { t } = useTranslation();
@@ -162,7 +159,7 @@ export function ShortcutSettingsPanel({
       .map((group) => ({
         ...group,
         items: group.items.filter((item) =>
-          shortcutMatchesQuery(item, item.displayLabel, trimmedQuery),
+          shortcutMatchesQuery(item, item.displayLabel, trimmedQuery, item.currentKey),
         ),
       }))
       .filter((group) => group.items.length > 0);
@@ -188,8 +185,7 @@ export function ShortcutSettingsPanel({
   );
 
   const performResetAll = () => {
-    if (onResetAllShortcuts) onResetAllShortcuts();
-    else for (const id of modifiedIds) onResetShortcut?.(id);
+    for (const id of modifiedIds) onResetShortcut?.(id);
   };
 
   const isGroupOpen = (groupId: string): boolean => {

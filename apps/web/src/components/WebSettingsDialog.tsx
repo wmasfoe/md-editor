@@ -1,13 +1,15 @@
-import React, { useCallback, useMemo, useState } from "react";
+import React, { useCallback, useMemo, useRef, useState } from "react";
 import {
   ArrowDownTrayIcon,
   ArrowPathIcon,
-  CheckCircleIcon,
   ClipboardDocumentCheckIcon,
   ClipboardDocumentIcon,
-  ExclamationCircleIcon,
-  SparklesIcon,
 } from "@heroicons/react/24/outline";
+import {
+  AiActivationBeamOverlay,
+  type AiActivationBeamTheme,
+  type AiActivationBeamTrigger,
+} from "@md-editor/app-ui/ai-beam";
 import {
   SettingsShell,
   type SettingsTabItem,
@@ -17,8 +19,6 @@ import {
   ShortcutSettingsPanel,
   GeneralSettingsPanel,
   settingsDescriptionClassName,
-  settingsFieldLabelClassName,
-  settingsInputClassName,
   settingsGroupStackClassName,
   settingsModuleClassName,
   settingsSectionTitleClassName,
@@ -28,16 +28,9 @@ import { createBuiltInKeymaps } from "@md-editor/core";
 import { mergedBuiltInKeymaps } from "@md-editor/app-ui";
 import { buildWebShortcutItems } from "../lib/web-settings-shortcuts";
 import { type BuiltInThemeId, type WebSettings } from "../lib/web-settings";
-import {
-  AI_URL_PRESETS,
-  applyAiUrlPreset,
-  updateAiEndpoint,
-  updateAiProvider,
-  type AiConnectionTestResult,
-  type AiProtocolId,
-} from "@md-editor/ai";
-import { webAiService } from "../lib/web-ai-service";
 import { changeLanguage, useTranslation, type LanguageSetting } from "@md-editor/i18n";
+import { resolveActiveColorScheme } from "../lib/theme-manager";
+import { WebAiSettingsPanel } from "./WebAiSettingsPanel";
 
 export interface WebSettingsDialogProps {
   readonly open: boolean;
@@ -50,6 +43,13 @@ export interface WebSettingsDialogProps {
   readonly onCopy?: () => void;
   readonly isCopied?: boolean;
   readonly onReset?: () => void;
+}
+
+interface WebAiBeamGeometry {
+  readonly left: number;
+  readonly top: number;
+  readonly width: number;
+  readonly height: number;
 }
 
 export function WebSettingsDialog({
@@ -67,45 +67,71 @@ export function WebSettingsDialog({
   const { t } = useTranslation();
   const [localSettings, setLocalSettings] = useState<WebSettings>(settings);
   const [selectedTabIndex, setSelectedTabIndex] = useState(0);
-
-  // AI 连通性测试状态
-  const [isTesting, setIsTesting] = useState(false);
-  const [testResult, setTestResult] = useState<AiConnectionTestResult | null>(null);
+  const shellHostRef = useRef<HTMLDivElement | null>(null);
+  const beamRefractionTargetRef = useRef<HTMLElement | null>(null);
+  const beamCounterRef = useRef(0);
+  const [beamTrigger, setBeamTrigger] = useState<AiActivationBeamTrigger | null>(null);
+  const [beamGeometry, setBeamGeometry] = useState<WebAiBeamGeometry | null>(null);
+  const [beamTheme, setBeamTheme] = useState<AiActivationBeamTheme>("light");
+  const [beamCancelToken, setBeamCancelToken] = useState(0);
 
   // 当外部 settings 改变时同步到 localSettings
   React.useEffect(() => {
     setLocalSettings(settings);
-    setTestResult(null);
   }, [settings]);
+
+  React.useEffect(() => {
+    if (!open) {
+      setBeamTrigger(null);
+      setBeamGeometry(null);
+    }
+  }, [open]);
 
   const handleLanguageChange = async (lang: LanguageSetting) => {
     setLocalSettings((prev) => ({ ...prev, language: lang }));
     await changeLanguage(lang);
   };
 
-  const handleApplyPreset = (presetId: (typeof AI_URL_PRESETS)[number]["id"]) => {
-    setLocalSettings((prev) => ({
-      ...prev,
-      ai: applyAiUrlPreset(prev.ai, presetId),
-    }));
-    setTestResult(null);
-  };
-
-  const handleTestConnection = useCallback(async () => {
-    setIsTesting(true);
-    setTestResult(null);
-    try {
-      const result = await webAiService.testConnection(localSettings.ai);
-      setTestResult(result);
-    } catch (err: unknown) {
-      setTestResult({
-        ok: false,
-        message: err instanceof Error ? err.message : t("common.error"),
+  /**
+   * 「云端 AI」开关拨动瞬间：展开布局前同步测量开关中心相对设置弹窗容器的坐标。
+   * 开启时播放 full 光束；关闭时递增 cancelToken，触发 180ms 柔和淡出打断。
+   */
+  const handleCloudEnabledChange = useCallback(
+    (enabled: boolean, anchor: HTMLElement | null) => {
+      if (!enabled) {
+        setBeamCancelToken((token) => token + 1);
+        return;
+      }
+      const container = shellHostRef.current?.querySelector<HTMLElement>(
+        "section[aria-labelledby='settings-shell-title']",
+      );
+      if (!container) return;
+      const containerRect = container.getBoundingClientRect();
+      const anchorRect = (anchor ?? container).getBoundingClientRect();
+      const originX = anchorRect.left + anchorRect.width / 2 - containerRect.left;
+      const originY = anchorRect.top + anchorRect.height / 2 - containerRect.top;
+      beamRefractionTargetRef.current = container;
+      beamCounterRef.current += 1;
+      setBeamTheme(resolveActiveColorScheme(settings.theme));
+      setBeamGeometry({
+        left: containerRect.left,
+        top: containerRect.top,
+        width: containerRect.width,
+        height: containerRect.height,
       });
-    } finally {
-      setIsTesting(false);
-    }
-  }, [localSettings.ai, t]);
+      setBeamTrigger({
+        id: `web-ai-cloud-${beamCounterRef.current}`,
+        originX,
+        originY,
+        intensity: "full",
+      });
+    },
+    [settings.theme],
+  );
+
+  const handleBeamComplete = useCallback((triggerId: string) => {
+    setBeamTrigger((prev) => (prev && prev.id === triggerId ? null : prev));
+  }, []);
 
   const handleSave = () => {
     onSaveSettings(localSettings);
@@ -220,194 +246,11 @@ export function WebSettingsDialog({
         label: t("settings.tabs.ai"),
         description: t("settings.tabs.aiDesc"),
         panel: (
-          <section className={settingsModuleClassName} aria-labelledby="ai-settings-title">
-            <div className="mb-3">
-              <h2 id="ai-settings-title" className={settingsSectionTitleClassName}>
-                {t("settings.ai.title")}
-              </h2>
-              <p className={settingsDescriptionClassName}>{t("web.aiDesc")}</p>
-            </div>
-            <div className="grid gap-3.5">
-              <label className="flex min-h-[30px] items-center gap-2">
-                <input
-                  type="checkbox"
-                  className="size-4 accent-[var(--theme-primary)]"
-                  checked={localSettings.ai.enabled}
-                  onChange={(event) =>
-                    setLocalSettings((prev) => ({
-                      ...prev,
-                      ai: { ...prev.ai, enabled: event.target.checked },
-                    }))
-                  }
-                />
-                <span className={settingsFieldLabelClassName}>{t("web.enableAi")}</span>
-              </label>
-
-              {/* 协议选择 */}
-              <label className="grid grid-cols-[minmax(120px,160px)_minmax(0,1fr)] items-center gap-3 max-[760px]:grid-cols-1">
-                <span className={settingsFieldLabelClassName}>{t("settings.ai.protocol")}</span>
-                <select
-                  className={settingsInputClassName}
-                  value={localSettings.ai.provider}
-                  onChange={(event) => {
-                    const prov = event.target.value as AiProtocolId;
-                    setLocalSettings((prev) => ({
-                      ...prev,
-                      ai: updateAiProvider(prev.ai, prov),
-                    }));
-                  }}
-                >
-                  <option value="openai">{t("settings.ai.protocolOpenAi")}</option>
-                  <option value="anthropic">{t("settings.ai.protocolAnthropic")}</option>
-                  <option value="google">{t("settings.ai.protocolGoogle")}</option>
-                </select>
-              </label>
-
-              {/* 推荐快速预设 */}
-              <div>
-                <label className="block text-xs font-medium text-[var(--theme-muted)] mb-1.5">
-                  {t("settings.ai.presets")}
-                </label>
-                <div className="flex flex-wrap gap-2">
-                  {AI_URL_PRESETS.map((preset) => {
-                    const activeProto: AiProtocolId =
-                      localSettings.ai.provider === "local" ? "openai" : localSettings.ai.provider;
-                    const isPresetActive =
-                      localSettings.ai.provider === preset.protocol &&
-                      localSettings.ai.endpoints[activeProto]?.baseUrl === preset.baseUrl;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        className={`h-8 rounded-lg border px-2.5 text-xs font-medium transition-colors ${
-                          isPresetActive
-                            ? "border-[var(--theme-primary)] bg-[var(--theme-primary-soft)] text-[var(--theme-primary)]"
-                            : "border-[var(--theme-border-strong)] bg-[var(--theme-surface)] hover:bg-[var(--theme-control-hover)]"
-                        }`}
-                        onClick={() => handleApplyPreset(preset.id)}
-                      >
-                        {preset.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Base URL */}
-              <label className="grid grid-cols-[minmax(120px,160px)_minmax(0,1fr)] items-center gap-3 max-[760px]:grid-cols-1">
-                <span className={settingsFieldLabelClassName}>{t("web.endpointBaseUrl")}</span>
-                <div>
-                  <input
-                    type="text"
-                    className={settingsInputClassName}
-                    placeholder="https://api.openai.com/v1"
-                    value={
-                      localSettings.ai.endpoints[
-                        localSettings.ai.provider === "local" ? "openai" : localSettings.ai.provider
-                      ].baseUrl
-                    }
-                    onChange={(e) => {
-                      const activeProto: AiProtocolId =
-                        localSettings.ai.provider === "local"
-                          ? "openai"
-                          : localSettings.ai.provider;
-                      setLocalSettings((prev) => ({
-                        ...prev,
-                        ai: updateAiEndpoint(prev.ai, activeProto, { baseUrl: e.target.value }),
-                      }));
-                    }}
-                  />
-                  <p className="mt-1 text-[11px] text-[var(--theme-muted)]">
-                    {t("settings.ai.customBaseUrlHint")}
-                  </p>
-                </div>
-              </label>
-
-              {/* API Key */}
-              <label className="grid grid-cols-[minmax(120px,160px)_minmax(0,1fr)] items-center gap-3 max-[760px]:grid-cols-1">
-                <span className={settingsFieldLabelClassName}>{t("settings.ai.apiKey")}</span>
-                <input
-                  type="password"
-                  className={settingsInputClassName}
-                  placeholder="sk-..."
-                  value={
-                    localSettings.ai.endpoints[
-                      localSettings.ai.provider === "local" ? "openai" : localSettings.ai.provider
-                    ].apiKey
-                  }
-                  onChange={(e) => {
-                    const activeProto: AiProtocolId =
-                      localSettings.ai.provider === "local" ? "openai" : localSettings.ai.provider;
-                    setLocalSettings((prev) => ({
-                      ...prev,
-                      ai: updateAiEndpoint(prev.ai, activeProto, { apiKey: e.target.value }),
-                    }));
-                  }}
-                />
-              </label>
-
-              {/* Model Name */}
-              <label className="grid grid-cols-[minmax(120px,160px)_minmax(0,1fr)] items-center gap-3 max-[760px]:grid-cols-1">
-                <span className={settingsFieldLabelClassName}>{t("web.modelName")}</span>
-                <input
-                  type="text"
-                  className={settingsInputClassName}
-                  placeholder="deepseek-chat / gpt-4o-mini"
-                  value={
-                    localSettings.ai.endpoints[
-                      localSettings.ai.provider === "local" ? "openai" : localSettings.ai.provider
-                    ].model
-                  }
-                  onChange={(e) => {
-                    const activeProto: AiProtocolId =
-                      localSettings.ai.provider === "local" ? "openai" : localSettings.ai.provider;
-                    setLocalSettings((prev) => ({
-                      ...prev,
-                      ai: updateAiEndpoint(prev.ai, activeProto, { model: e.target.value }),
-                    }));
-                  }}
-                />
-              </label>
-
-              <div className="pt-1">
-                <button
-                  type="button"
-                  disabled={isTesting}
-                  className={settingsSmallButtonClassName}
-                  onClick={handleTestConnection}
-                >
-                  <span className="flex items-center gap-1.5">
-                    <SparklesIcon className="size-3.5" />
-                    {isTesting ? t("web.testingConnection") : t("web.testConnection")}
-                  </span>
-                </button>
-
-                {testResult && (
-                  <div
-                    className={`mt-2.5 flex items-start gap-2 rounded-lg p-2.5 text-xs ${
-                      testResult.ok
-                        ? "bg-green-500/10 text-green-600 dark:text-green-400"
-                        : "bg-red-500/10 text-red-600 dark:text-red-400"
-                    }`}
-                  >
-                    {testResult.ok ? (
-                      <CheckCircleIcon className="size-4 shrink-0 mt-0.5" />
-                    ) : (
-                      <ExclamationCircleIcon className="size-4 shrink-0 mt-0.5" />
-                    )}
-                    <div>
-                      <div>{testResult.message}</div>
-                      {testResult.latencyMs && (
-                        <div className="mt-0.5 opacity-80">
-                          {t("web.latency", { ms: testResult.latencyMs })}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-          </section>
+          <WebAiSettingsPanel
+            ai={localSettings.ai}
+            onChangeAi={(nextAi) => setLocalSettings((prev) => ({ ...prev, ai: nextAi }))}
+            onCloudEnabledChange={handleCloudEnabledChange}
+          />
         ),
       },
       {
@@ -511,9 +354,8 @@ export function WebSettingsDialog({
       },
     ],
     [
-      handleTestConnection,
+      handleCloudEnabledChange,
       isCopied,
-      isTesting,
       localSettings,
       mode,
       onChangeMode,
@@ -523,22 +365,45 @@ export function WebSettingsDialog({
       onReset,
       shortcutsList,
       t,
-      testResult,
     ],
   );
 
   return (
-    <SettingsShell
-      variant="modal"
-      open={open}
-      title={t("settings.title")}
-      tabs={tabs}
-      selectedTabIndex={selectedTabIndex}
-      onSelectTab={setSelectedTabIndex}
-      onClose={onClose}
-      onSave={handleSave}
-      cancelText={t("common.cancel")}
-      saveText={t("common.save")}
-    />
+    <>
+      <div ref={shellHostRef}>
+        <SettingsShell
+          variant="modal"
+          open={open}
+          title={t("settings.title")}
+          tabs={tabs}
+          selectedTabIndex={selectedTabIndex}
+          onSelectTab={setSelectedTabIndex}
+          onClose={onClose}
+          onSave={handleSave}
+          cancelText={t("common.cancel")}
+          saveText={t("common.save")}
+        />
+      </div>
+      {open && beamGeometry ? (
+        <div
+          className="pointer-events-none fixed z-[60]"
+          style={{
+            left: beamGeometry.left,
+            top: beamGeometry.top,
+            width: beamGeometry.width,
+            height: beamGeometry.height,
+          }}
+        >
+          <AiActivationBeamOverlay
+            trigger={beamTrigger}
+            cancelToken={beamCancelToken}
+            theme={beamTheme}
+            cornerRadius={16}
+            refractionTargetRef={beamRefractionTargetRef}
+            onComplete={handleBeamComplete}
+          />
+        </div>
+      ) : null}
+    </>
   );
 }

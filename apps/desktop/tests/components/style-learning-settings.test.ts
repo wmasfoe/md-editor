@@ -140,11 +140,14 @@ describe("style learning settings", () => {
         onDownloadStandardModel: vi.fn(),
       }),
     );
-    const boxes = container.querySelectorAll("input[type=checkbox]");
-    expect(boxes).toHaveLength(1);
-    expect(container.textContent).not.toContain("自动找回");
+    const entrySwitch = container.querySelector<HTMLInputElement>(
+      '[data-testid="ai-style-learning-toggle"]',
+    )!;
+    expect(entrySwitch).not.toBeNull();
+    expect(container.textContent).toContain("已学习 0 篇文档");
+    expect(container.querySelector("[data-state]")?.getAttribute("data-state")).toBe("closed");
 
-    act(() => (boxes[0] as HTMLInputElement).click());
+    act(() => entrySwitch.click());
     expect(onChange.mock.calls[0]![0].styleLearning.enabled).toBe(true);
   });
 
@@ -212,8 +215,13 @@ describe("style learning settings", () => {
   it("I-10: explains that Lite does not use writing preferences", () => {
     const lite: AiSettings = {
       ...DEFAULT_AI_SETTINGS,
-      provider: "local",
-      localModel: { ...DEFAULT_AI_SETTINGS.localModel, modelId: LITE_LOCAL_MODEL_ID },
+      cloudEnabled: false,
+      localModel: {
+        ...DEFAULT_AI_SETTINGS.localModel,
+        enabled: true,
+        modelId: LITE_LOCAL_MODEL_ID,
+        status: "available",
+      },
     };
     render(
       createElement(StyleLearningSettings, {
@@ -246,6 +254,40 @@ describe("style learning settings", () => {
     });
     expect(useStyleLearningStore.getState().profile).toBeNull();
     expect(container.textContent).toContain("还没有足够的证据");
+  });
+});
+
+describe("compact style entry and manage disclosure", () => {
+  it("shows summary counts and expands management on demand", async () => {
+    disk.profile = learnedProfile;
+    useStyleLearningStore.getState().setProfile(learnedProfile);
+    render(
+      createElement(StyleLearningSettings, {
+        aiSettingsDraft: settings({
+          enabled: true,
+          cloudConsent: {
+            provider: "openai",
+            origin: "https://api.openai.com",
+            grantedAt: "t",
+          },
+        }),
+        onChangeAiSettings: vi.fn(),
+        standardModelReady: true,
+        onDownloadStandardModel: vi.fn(),
+      }),
+    );
+    const summary = container.querySelector("[data-testid=style-summary]");
+    expect(summary?.textContent).toContain("已学习 1 篇文档");
+    expect(summary?.textContent).toMatch(/条生效偏好/u);
+    const manage = [...container.querySelectorAll("button")].find(
+      (button) => button.textContent === "管理偏好",
+    )!;
+    expect(manage.getAttribute("aria-expanded")).toBe("false");
+    expect(container.textContent).toContain("撤销云端授权");
+    await act(async () => manage.click());
+    expect(manage.getAttribute("aria-expanded")).toBe("true");
+    const collapsed = [...container.querySelectorAll("[data-state]")];
+    expect(collapsed.some((element) => element.getAttribute("data-state") === "open")).toBe(true);
   });
 });
 

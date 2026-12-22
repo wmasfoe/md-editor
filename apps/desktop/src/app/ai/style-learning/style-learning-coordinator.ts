@@ -147,11 +147,12 @@ export class StyleLearningCoordinator {
     this.clearTimer();
   }
 
-  /** 是否满足学习前提（开关、模型、工作区） */
+  /** 是否满足学习前提（本地模型开关、风格学习开关、Standard 模型与工作区） */
   public canLearn(): boolean {
     const conditions = this.conditions;
     return Boolean(
       conditions &&
+      conditions.settings.localModel.enabled &&
       conditions.settings.styleLearning.enabled &&
       conditions.standardModelReady &&
       conditions.rootPath,
@@ -159,13 +160,13 @@ export class StyleLearningCoordinator {
   }
 
   /**
-   * 不能为了学习而切换掉正在使用的本地模型：写作模型就是 Standard、使用云端，
-   * 或本地 runtime 已经变冷时才允许学习。
+   * 不能为了学习而切换掉正在使用的本地模型：双开模式前台走云端可直接并行学习；
+   * 仅本地模式下写作模型就是 Standard、或本地 runtime 已经变冷时才允许学习。
    */
   public runtimeAllowsLearning(): boolean {
     const settings = this.conditions?.settings;
     if (!settings) return false;
-    if (settings.provider !== "local") return true;
+    if (settings.cloudEnabled) return true;
     if (settings.localModel.modelId === STANDARD_LOCAL_MODEL_ID) return true;
     return this.env.now() - this.lastLocalAiUseAt >= LOCAL_RUNTIME_COLD_MS;
   }
@@ -187,8 +188,7 @@ export class StyleLearningCoordinator {
       // 连续失败时按 1、2、4…分钟退避，最长 1 小时。
       this.lastAttemptAt +
         Math.min(STYLE_LEARNING_RETRY_MS * 2 ** this.consecutiveFailures, 60 * 60 * 1000),
-      this.conditions?.settings.provider === "local" &&
-        this.conditions.settings.localModel.modelId !== STANDARD_LOCAL_MODEL_ID
+      this.waitsForLocalRuntimeToCool(this.conditions!)
         ? this.lastLocalAiUseAt + LOCAL_RUNTIME_COLD_MS
         : Number.NEGATIVE_INFINITY,
     );
@@ -219,10 +219,10 @@ export class StyleLearningCoordinator {
       if (day < cutoff) this.windowsByDay.delete(day);
     }
     if (
-      conditions.settings.provider === "local" &&
+      this.waitsForLocalRuntimeToCool(conditions) &&
       conditions.settings.localModel.modelId !== STANDARD_LOCAL_MODEL_ID
     ) {
-      // 为学习从 Lite 切到 Standard：记录切换次数，用于评估学习机会与代价。
+      // 仅本地模式需要为学习从 Lite 切到 Standard：记录切换次数，用于评估学习机会与代价。
       this.roundMetrics.modelSwitches += 1;
     }
     try {
@@ -300,6 +300,15 @@ export class StyleLearningCoordinator {
       this.env.clearTimer(this.timer);
       this.timer = null;
     }
+  }
+
+  /** 仅本地模式且写作模型不是 Standard 时，需要等待 runtime 变冷再学习。 */
+  private waitsForLocalRuntimeToCool(conditions: StyleLearningConditions): boolean {
+    return (
+      !conditions.settings.cloudEnabled &&
+      conditions.settings.localModel.enabled &&
+      conditions.settings.localModel.modelId !== STANDARD_LOCAL_MODEL_ID
+    );
   }
 }
 

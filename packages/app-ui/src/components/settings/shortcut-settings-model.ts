@@ -127,6 +127,7 @@ const MODIFIER_ALIASES: Readonly<Record<string, string>> = {
   shift: "shift",
   win: "win",
   "⊞": "win",
+  mod: "mod",
 };
 
 const KEY_ALIASES: Readonly<Record<string, string>> = {
@@ -173,7 +174,15 @@ const SYMBOL_SPACING: readonly (readonly [RegExp, string])[] = [
   [/→/gu, " arrowright "],
 ];
 
-/** 把键位文本拆成规范化 token（修饰键规范为 cmd/ctrl/alt/shift，主键保留小写别名）。 */
+const PUNCTUATION_KEY_LAST = /[^\p{L}\p{N}\s]/u;
+const CHORD_SEPARATOR = /[\s+\-|/]+/u;
+
+/**
+ * 把键位文本拆成规范化 token（修饰键规范为 cmd/ctrl/alt/shift，主键保留小写别名）。
+ *
+ * 主键可能是逗号、减号、加号、竖线、斜杠等标点（例如 `Mod-,` / `Command+,` / `Mod--` /
+ * `Mod-+` / `Mod-|`），不能把这些字符一律当分隔符。因此先提取末尾标点主键，再拆前缀。
+ */
 export function tokenizeShortcutKey(raw: string): readonly string[] {
   let text = raw.trim().toLowerCase();
   if (!text) return [];
@@ -182,10 +191,23 @@ export function tokenizeShortcutKey(raw: string): readonly string[] {
   for (const [pattern, replacement] of SYMBOL_SPACING) {
     text = text.replace(pattern, replacement);
   }
-  const rawTokens = text
-    .split(/[\s+\-|,]+/u)
-    .map((token) => token.trim())
-    .filter(Boolean);
+  text = text.replace(/\s+/gu, " ").trim();
+  if (!text) return [];
+
+  const rawTokens: string[] = [];
+  const lastChar = text.at(-1)!;
+  if (text.length === 1) {
+    rawTokens.push(text);
+  } else if (PUNCTUATION_KEY_LAST.test(lastChar)) {
+    const prefix = text.slice(0, -1).trim();
+    if (prefix) {
+      rawTokens.push(...prefix.split(CHORD_SEPARATOR).filter(Boolean));
+    }
+    rawTokens.push(lastChar);
+  } else {
+    rawTokens.push(...text.split(CHORD_SEPARATOR).filter(Boolean));
+  }
+
   const tokens: string[] = [];
   for (const token of rawTokens) {
     const normalized = MODIFIER_ALIASES[token] ?? KEY_ALIASES[token] ?? token;
@@ -203,11 +225,29 @@ function normalizeSearchText(value: string): string {
   return value.toLowerCase().replace(/\s+/gu, "");
 }
 
-/** 该快捷键是否命中搜索词：匹配功能文案、关键词、当前键位与默认键位（符号/按键名均可）。 */
+/** 修饰键 token 等价：`Mod` 在展示上等价于平台主修饰键（⌘ / Ctrl）。 */
+function shortcutTokenMatches(queryToken: string, keyTokens: readonly string[]): boolean {
+  if (keyTokens.includes(queryToken)) return true;
+  if (queryToken === "mod") {
+    return keyTokens.includes("cmd") || keyTokens.includes("ctrl");
+  }
+  if (keyTokens.includes("mod")) {
+    return queryToken === "cmd" || queryToken === "ctrl";
+  }
+  return false;
+}
+
+/**
+ * 该快捷键是否命中搜索词：匹配功能文案、关键词与**当前展示的键位**（符号 / 按键名均可）。
+ *
+ * `currentKey` 传入面板里正在展示的草稿键（含未保存修改）；未传时退回 `shortcut.key`。
+ * 不再把旧保存键或默认键当搜索目标，避免改成新组合后旧键仍误中一条显示新键位的行。
+ */
 export function shortcutMatchesQuery(
   shortcut: ShortcutItemData,
   displayedLabel: string,
   query: string,
+  currentKey: string = shortcut.key,
 ): boolean {
   const trimmed = query.trim();
   if (!trimmed) return true;
@@ -222,16 +262,11 @@ export function shortcutMatchesQuery(
   if (queryTokens.length === 0) return false;
   const queryCompact = queryTokens.join("");
 
-  const keyCandidates = [shortcut.key, shortcut.defaultKey ?? ""].filter(
-    (candidate) => candidate.length > 0,
-  );
-  for (const key of keyCandidates) {
-    const keyTokens = tokenizeShortcutKey(key);
-    if (keyTokens.length === 0) continue;
-    if (queryTokens.every((token) => keyTokens.includes(token))) return true;
-    const keyCompact = compactShortcutKey(key);
-    if (queryCompact && keyCompact.includes(queryCompact)) return true;
-    if (compactQuery && keyCompact.includes(compactQuery)) return true;
-  }
+  const keyTokens = tokenizeShortcutKey(currentKey);
+  if (keyTokens.length === 0) return false;
+  if (queryTokens.every((token) => shortcutTokenMatches(token, keyTokens))) return true;
+  const keyCompact = compactShortcutKey(currentKey);
+  if (queryCompact && keyCompact.includes(queryCompact)) return true;
+  if (compactQuery && keyCompact.includes(compactQuery)) return true;
   return false;
 }

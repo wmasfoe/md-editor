@@ -22,8 +22,10 @@ function deferred<T>() {
 const activeSettings: AiSettings = {
   ...DEFAULT_AI_SETTINGS,
   enabled: true,
+  cloudEnabled: true,
   features: {
     ...DEFAULT_AI_SETTINGS.features,
+    backgroundProcessing: true,
     continuation: true,
     editing: true,
   },

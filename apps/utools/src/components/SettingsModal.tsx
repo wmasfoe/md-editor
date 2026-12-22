@@ -1,4 +1,9 @@
-import { useState, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  AiActivationBeamOverlay,
+  type AiActivationBeamTheme,
+  type AiActivationBeamTrigger,
+} from "@md-editor/app-ui/ai-beam";
 import {
   SettingsShell,
   type SettingsTabItem,
@@ -10,6 +15,7 @@ import {
   settingsSectionTitleClassName,
 } from "@md-editor/app-ui/settings";
 import type { UtoolsSettings } from "../utools/db-storage";
+import { resolveActiveUtoolsTheme } from "../utools/theme";
 import { CloseIcon, InfoIcon } from "./Icons";
 import { UtoolsAiSettingsPanel } from "./UtoolsAiSettingsPanel";
 import { UTOOLS_SHORTCUTS } from "./settings-shortcuts";
@@ -25,6 +31,13 @@ export interface SettingsModalProps {
   readonly onOpenDisclaimer: () => void;
 }
 
+interface UtoolsAiBeamGeometry {
+  readonly left: number;
+  readonly top: number;
+  readonly width: number;
+  readonly height: number;
+}
+
 export function SettingsModal({
   isOpen,
   onCancel,
@@ -34,6 +47,61 @@ export function SettingsModal({
   onOpenDisclaimer,
 }: SettingsModalProps) {
   const [selectedTabIndex, setSelectedTabIndex] = useState(0);
+  const shellHostRef = useRef<HTMLDivElement | null>(null);
+  const beamRefractionTargetRef = useRef<HTMLElement | null>(null);
+  const beamCounterRef = useRef(0);
+  const [beamTrigger, setBeamTrigger] = useState<AiActivationBeamTrigger | null>(null);
+  const [beamGeometry, setBeamGeometry] = useState<UtoolsAiBeamGeometry | null>(null);
+  const [beamTheme, setBeamTheme] = useState<AiActivationBeamTheme>("light");
+  const [beamCancelToken, setBeamCancelToken] = useState(0);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setBeamTrigger(null);
+      setBeamGeometry(null);
+    }
+  }, [isOpen]);
+
+  /**
+   * 「云端 AI」开关拨动瞬间：展开布局前同步测量开关中心相对设置弹窗容器的坐标。
+   * 开启时播放 full 光束；关闭时递增 cancelToken，触发 180ms 柔和淡出打断。
+   */
+  const handleCloudEnabledChange = useCallback(
+    (enabled: boolean, anchor: HTMLElement | null) => {
+      if (!enabled) {
+        setBeamCancelToken((token) => token + 1);
+        return;
+      }
+      const container = shellHostRef.current?.querySelector<HTMLElement>(
+        "section[aria-labelledby='settings-shell-title']",
+      );
+      if (!container) return;
+      const containerRect = container.getBoundingClientRect();
+      const anchorRect = (anchor ?? container).getBoundingClientRect();
+      const originX = anchorRect.left + anchorRect.width / 2 - containerRect.left;
+      const originY = anchorRect.top + anchorRect.height / 2 - containerRect.top;
+      beamRefractionTargetRef.current = container;
+      beamCounterRef.current += 1;
+      setBeamTheme(resolveActiveUtoolsTheme(settings.theme));
+      setBeamGeometry({
+        left: containerRect.left,
+        top: containerRect.top,
+        width: containerRect.width,
+        height: containerRect.height,
+      });
+      setBeamTrigger({
+        id: `utools-ai-cloud-${beamCounterRef.current}`,
+        originX,
+        originY,
+        intensity: "full",
+      });
+    },
+    [settings.theme],
+  );
+
+  const handleBeamComplete = useCallback((triggerId: string) => {
+    setBeamTrigger((prev) => (prev && prev.id === triggerId ? null : prev));
+  }, []);
 
   const tabs: readonly SettingsTabItem[] = useMemo(
     () => [
@@ -95,6 +163,7 @@ export function SettingsModal({
               }))
             }
             onOpenDisclaimer={onOpenDisclaimer}
+            onCloudEnabledChange={handleCloudEnabledChange}
           />
         ),
       },
@@ -146,33 +215,57 @@ export function SettingsModal({
         ),
       },
     ],
-    [onOpenDisclaimer, onUpdateSettings, settings],
+    [handleCloudEnabledChange, onOpenDisclaimer, onUpdateSettings, settings],
   );
 
   return (
-    <SettingsShell
-      variant="modal"
-      open={isOpen}
-      title="设置"
-      subtitle="Inkpoint uTools 插件"
-      tabs={tabs}
-      selectedTabIndex={selectedTabIndex}
-      onSelectTab={setSelectedTabIndex}
-      onClose={onCancel}
-      onSave={onSave}
-      headerExtra={
-        <button
-          type="button"
-          onClick={onCancel}
-          className="grid size-8 shrink-0 place-items-center rounded-lg border-0 bg-transparent text-[var(--theme-control-text)] hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)]"
-          title="取消并关闭"
-          aria-label="取消并关闭设置"
+    <>
+      <div ref={shellHostRef}>
+        <SettingsShell
+          variant="modal"
+          open={isOpen}
+          title="设置"
+          subtitle="Inkpoint uTools 插件"
+          tabs={tabs}
+          selectedTabIndex={selectedTabIndex}
+          onSelectTab={setSelectedTabIndex}
+          onClose={onCancel}
+          onSave={onSave}
+          headerExtra={
+            <button
+              type="button"
+              onClick={onCancel}
+              className="grid size-8 shrink-0 place-items-center rounded-lg border-0 bg-transparent text-[var(--theme-control-text)] hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)]"
+              title="取消并关闭"
+              aria-label="取消并关闭设置"
+            >
+              <CloseIcon className="size-4" />
+            </button>
+          }
+          cancelText="取消"
+          saveText="保存"
+        />
+      </div>
+      {isOpen && beamGeometry ? (
+        <div
+          className="pointer-events-none fixed z-[60]"
+          style={{
+            left: beamGeometry.left,
+            top: beamGeometry.top,
+            width: beamGeometry.width,
+            height: beamGeometry.height,
+          }}
         >
-          <CloseIcon className="size-4" />
-        </button>
-      }
-      cancelText="取消"
-      saveText="保存"
-    />
+          <AiActivationBeamOverlay
+            trigger={beamTrigger}
+            cancelToken={beamCancelToken}
+            theme={beamTheme}
+            cornerRadius={16}
+            refractionTargetRef={beamRefractionTargetRef}
+            onComplete={handleBeamComplete}
+          />
+        </div>
+      ) : null}
+    </>
   );
 }

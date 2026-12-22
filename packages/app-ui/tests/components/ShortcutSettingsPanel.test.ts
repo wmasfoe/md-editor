@@ -193,6 +193,30 @@ describe("ShortcutSettingsPanel progressive disclosure & grouping", () => {
     expect(onResetShortcut).toHaveBeenCalledWith("settings.open");
   });
 
+  it("searches the displayed draft key (not the old saved key) and finds comma punctuation keys", () => {
+    render(
+      createElement(ShortcutSettingsPanel, {
+        shortcuts: ITEMS,
+        shortcutDrafts: { "format.bold": "Command+Shift+9" },
+        onResetShortcut: vi.fn(),
+      }),
+    );
+    const searchInput = q<HTMLInputElement>("[data-testid='shortcut-search-input']")!;
+    typeInto(searchInput, "⌘⇧9");
+    expect(q("[data-shortcut-row='format.bold']")).not.toBeNull();
+    expect(q("[data-shortcut-row='format.heading1']")).toBeNull();
+    typeInto(searchInput, "⌘⇧B");
+    expect(q("[data-testid='shortcut-no-results']")).not.toBeNull();
+    expect(q("[data-shortcut-row='format.bold']")).toBeNull();
+    // settings.open 显示 Command+,，逗号与平台符号都应命中。
+    typeInto(searchInput, ",");
+    expect(q("[data-shortcut-row='settings.open']")).not.toBeNull();
+    expect(q("[data-shortcut-row='format.bold']")).toBeNull();
+    typeInto(searchInput, "⌘,");
+    expect(q("[data-shortcut-row='settings.open']")).not.toBeNull();
+    expect(q("[data-shortcut-row='editor.find']")).toBeNull();
+  });
+
   it("resets a single modified shortcut directly without a confirmation", () => {
     const onResetShortcut = vi.fn();
     render(

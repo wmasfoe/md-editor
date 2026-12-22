@@ -99,7 +99,7 @@ export function EditorTitleBarControls() {
   }, [getRendererPorts, snapshot]);
 
   // 动态图标只在条件成立时出现，且按「先触发者在右」排序；固定图标保持常驻。
-  const showAiActivity = settings.ai.enabled && aiBusy;
+  const showAiActivity = (settings.ai.cloudEnabled || settings.ai.localModel.enabled) && aiBusy;
   const dictationSupported = isDictationPlatformSupported();
   // 三个条件缺一不可：有正文文档、平台支持听写、设置里已开启。任一不满足即不占位。
   const showDictationActivity =

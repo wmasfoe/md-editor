@@ -293,6 +293,16 @@ test.describe("desktop settings progressive disclosure", () => {
       "已改 1 项",
     );
 
+    // 搜索以当前展示的草稿键为准：新键命中该行，旧保存键不再误中。
+    const usesCommandNames = originalBold.toLowerCase().startsWith("command");
+    await searchInput.fill("Shift+9");
+    await expect(page.locator("[data-shortcut-row='format.bold']")).toBeVisible();
+    await expect(page.locator("[data-shortcut-group='documents']")).toHaveCount(0);
+    await searchInput.fill(`${usesCommandNames ? "Command" : "Ctrl"}+B`);
+    await expect(page.locator("[data-shortcut-row='format.bold']")).toHaveCount(0);
+    await searchInput.fill("");
+    await expect(page.locator("[data-shortcut-row='format.bold']")).toBeVisible();
+
     // 改第二个键 → 重置全部需确认；确认框 Esc 只关弹窗，不关设置、不清空。
     const italicInput = page.locator("[data-shortcut-input='format.italic']");
     await italicInput.focus();
@@ -317,8 +327,13 @@ test.describe("desktop settings progressive disclosure", () => {
     // 搜索：平台符号 / 按键名均可命中；只展开命中组；清空恢复搜索前的收起状态。
     await formatToggle.click();
     await expect(formatToggle).toHaveAttribute("aria-expanded", "false");
-    const usesCommandNames = originalBold.toLowerCase().startsWith("command");
     const symbolQuery = usesCommandNames ? "⌘E" : "Ctrl+E";
+    await searchInput.fill(",");
+    await expect(page.locator("[data-shortcut-row='settings.open']")).toBeVisible();
+    await expect(page.locator("[data-shortcut-group='format']")).toHaveCount(0);
+    await searchInput.fill(usesCommandNames ? "⌘," : "Ctrl+,");
+    await expect(page.locator("[data-shortcut-row='settings.open']")).toBeVisible();
+    await expect(page.locator("[data-shortcut-row='format.bold']")).toHaveCount(0);
     await searchInput.fill(symbolQuery);
     await expect(page.locator("[data-shortcut-row='format.inlineCode']")).toBeVisible();
     await expect(page.locator("[data-shortcut-group='documents']")).toHaveCount(0);

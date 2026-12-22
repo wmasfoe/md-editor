@@ -67,6 +67,63 @@ const GRAPH_SURFACE_KEYS: readonly (readonly string[])[] = [
   ["commands", "titles", "view.showGraph"],
 ];
 
+/**
+ * AI 引擎设置页（引擎卡片 / 模型格 / 清理确认 / 写作偏好 / 停笔自动建议）的文案契约。
+ *
+ * Key Parity 只能证明「路径集合相同」，无法发现某个语言漏写空串或把 `{{size}}`
+ * 写成 `{{sizes}}`——后者会在界面上直接渲染出原始占位符。这里把该界面的键锁成
+ * 清单，同时校验插值变量集合跨语言一致。
+ */
+const AI_ENGINE_SURFACE_KEYS: readonly (readonly string[])[] = [
+  ["settings", "ai", "enginesTitle"],
+  ["settings", "ai", "enginesDesc"],
+  ["settings", "ai", "cloudTitle"],
+  ["settings", "ai", "cloudDesc"],
+  ["settings", "ai", "localTitle"],
+  ["settings", "ai", "localDesc"],
+  ["settings", "ai", "localFirstInstallHint"],
+  ["settings", "ai", "capabilitiesTitle"],
+  ["settings", "ai", "hybridModeNotice"],
+  ["settings", "ai", "localPrivacyNotice"],
+  ["settings", "ai", "modelSelectHeader"],
+  ["settings", "ai", "modelInUse"],
+  ["settings", "ai", "modelSwitch"],
+  ["settings", "ai", "runtimeReadyInline"],
+  ["settings", "ai", "runtimeAutoDownloading"],
+  ["settings", "ai", "runtimeManage"],
+  ["settings", "ai", "localDataSaved"],
+  ["settings", "ai", "localDataSavedUnknownSize"],
+  ["settings", "ai", "clearLocalData"],
+  ["settings", "ai", "clearLocalDataConfirmTitle"],
+  ["settings", "ai", "clearLocalDataConfirmDesc"],
+  ["settings", "ai", "clearLocalDataConfirmDescUnknown"],
+  ["settings", "ai", "clearLocalDataConfirmAction"],
+  ["settings", "ai", "clearLocalDataDone"],
+  ["settings", "ai", "styleEntryTitle"],
+  ["settings", "ai", "styleSummary"],
+  ["settings", "ai", "manageStyle"],
+  ["settings", "ai", "featureAutoSuggest"],
+  ["settings", "ai", "autoSuggestHybridDesc"],
+  ["settings", "ai", "autoSuggestCloudDesc"],
+  ["settings", "ai", "autoSuggestLocalDesc"],
+  ["settings", "ai", "destinationChangeTitle"],
+  ["settings", "ai", "destinationChangeDesc"],
+  ["settings", "ai", "destinationChangeAllow"],
+  ["settings", "ai", "destinationChangePause"],
+];
+
+const ALL_LOCALES = [
+  ["zh", zh],
+  ["zh-Hant", zhHant],
+  ["en", en],
+  ["ja", ja],
+] as const satisfies readonly (readonly [string, Record<string, unknown>])[];
+
+/** 取出文案里的 i18next 插值变量名，用于跨语言一致性比对。 */
+function interpolationVariables(value: string): string[] {
+  return [...value.matchAll(/\{\{\s*([\w.]+)\s*\}\}/g)].map((match) => match[1]).toSorted();
+}
+
 describe("@md-editor/i18n", () => {
   it("should have identical key paths among zh, zh-Hant, ja, and en translations (Key Parity)", () => {
     const zhPaths = getObjectPaths(zh).toSorted();
@@ -101,6 +158,30 @@ describe("@md-editor/i18n", () => {
         expect((value as string).trim(), `${locale}:${key.join(".")} must not be empty`).not.toBe(
           "",
         );
+      }
+    }
+  });
+
+  it("should provide every AI engine setting string in all four locales", () => {
+    for (const key of AI_ENGINE_SURFACE_KEYS) {
+      const label = key.join(".");
+      const values = ALL_LOCALES.map(
+        ([locale, resource]) => [locale, getPathValue(resource, key)] as const,
+      );
+
+      for (const [locale, value] of values) {
+        expect(typeof value, `${locale}:${label} must be a string`).toBe("string");
+        expect((value as string).trim(), `${locale}:${label} must not be empty`).not.toBe("");
+      }
+
+      // 插值变量必须跨语言一致，否则运行时会直接渲染出原始 `{{...}}` 占位符。
+      const [referenceLocale, referenceValue] = values[0];
+      const reference = interpolationVariables(referenceValue as string);
+      for (const [locale, value] of values.slice(1)) {
+        expect(
+          interpolationVariables(value as string),
+          `${locale}:${label} interpolation variables must match ${referenceLocale}`,
+        ).toEqual(reference);
       }
     }
   });

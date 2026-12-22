@@ -1,0 +1,229 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AiEngineId, AiEngineToggleSource } from "../../../src/app/ai/ai-settings-beam-types";
+import type { AiSettingsBeamController } from "../../../src/app/ai/use-ai-settings-beam";
+
+const beamEmit = vi.hoisted(() => ({
+  emitBeam: vi.fn(),
+  emitCancel: vi.fn(),
+  warmSender: vi.fn(),
+  disposeWarm: vi.fn(),
+}));
+
+vi.mock("../../../src/desktop/ai-activation-beam", () => ({
+  emitCrossWindowAiBeam: beamEmit.emitBeam,
+  emitCrossWindowAiBeamCancel: beamEmit.emitCancel,
+  warmCrossWindowAiBeamSender: beamEmit.warmSender,
+}));
+
+import { useAiSettingsBeam } from "../../../src/app/ai/use-ai-settings-beam";
+
+let root: Root | undefined;
+let container: HTMLDivElement | undefined;
+let latest!: AiSettingsBeamController;
+
+function Harness({ surface }: { readonly surface: "main" | "settings-window" }) {
+  latest = useAiSettingsBeam({ surface });
+  return createElement(
+    "div",
+    { ref: latest.refractionTargetRef, "data-testid": "content" },
+    createElement("button", { "data-testid": "switch" }, "switch"),
+    createElement("div", { "data-testid": "card" }),
+    createElement("span", {
+      "data-testid": "full",
+      "data-intensity": latest.fullTrigger?.intensity ?? "",
+    }),
+    createElement("span", {
+      "data-testid": "cloud",
+      "data-intensity": latest.cloudTrigger?.intensity ?? "",
+    }),
+    createElement("span", {
+      "data-testid": "local",
+      "data-intensity": latest.localTrigger?.intensity ?? "",
+    }),
+    createElement("span", { "data-testid": "cancel" }, String(latest.cancelToken)),
+  );
+}
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  beamEmit.emitBeam.mockClear();
+  beamEmit.emitCancel.mockClear();
+  beamEmit.warmSender.mockReset();
+  beamEmit.disposeWarm.mockReset();
+  beamEmit.warmSender.mockReturnValue(beamEmit.disposeWarm);
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+});
+
+afterEach(() => {
+  if (root) act(() => root?.unmount());
+  container?.remove();
+  root = undefined;
+  container = undefined;
+  vi.unstubAllGlobals();
+});
+
+function rect(left: number, top: number, width: number, height: number): DOMRect {
+  return {
+    left,
+    top,
+    width,
+    height,
+    right: left + width,
+    bottom: top + height,
+    x: left,
+    y: top,
+    toJSON: () => ({}),
+  } as DOMRect;
+}
+
+function source(): AiEngineToggleSource {
+  const switchElement = container!.querySelector<HTMLElement>('[data-testid="switch"]')!;
+  const cardElement = container!.querySelector<HTMLElement>('[data-testid="card"]')!;
+  switchElement.getBoundingClientRect = () => rect(120, 60, 20, 20);
+  cardElement.getBoundingClientRect = () => rect(100, 40, 200, 100);
+  return { switchElement, cardElement };
+}
+
+function notify(input: {
+  engine: AiEngineId;
+  enabled: boolean;
+  previousActiveCount: number;
+  nextActiveCount: number;
+}) {
+  act(() => {
+    latest.notifyEngineToggle({ ...input, source: source() });
+  });
+}
+
+describe("useAiSettingsBeam", () => {
+  it("plays full beam locally and broadcasts cross-window for 0 → 1 in settings window", async () => {
+    await act(async () => root?.render(createElement(Harness, { surface: "settings-window" })));
+    const content = container!.querySelector<HTMLElement>('[data-testid="content"]')!;
+    content.getBoundingClientRect = () => rect(50, 10, 800, 600);
+    // 在 source() 重建前给 content rect 打桩：直接覆盖 content 上的测量。
+    const originalGet = content.getBoundingClientRect;
+    expect(originalGet).toBeDefined();
+
+    notify({ engine: "cloud", enabled: true, previousActiveCount: 0, nextActiveCount: 1 });
+    expect(beamEmit.emitBeam).toHaveBeenCalledWith(expect.any(HTMLElement), "full");
+    expect(container!.querySelector('[data-testid="full"]')?.getAttribute("data-intensity")).toBe(
+      "full",
+    );
+    expect(latest.fullTrigger).toMatchObject({ intensity: "full" });
+    // content rect 在测量时是 jsdom 默认 0，但触发仍然创建。
+    expect(Number.isFinite(latest.fullTrigger?.originX)).toBe(true);
+  });
+
+  it("plays subtle card-only feedback for 1 → 2 without notifying main window", async () => {
+    await act(async () => root?.render(createElement(Harness, { surface: "settings-window" })));
+    notify({ engine: "cloud", enabled: true, previousActiveCount: 0, nextActiveCount: 1 });
+    beamEmit.emitBeam.mockClear();
+    notify({ engine: "local", enabled: true, previousActiveCount: 1, nextActiveCount: 2 });
+    expect(beamEmit.emitBeam).not.toHaveBeenCalled();
+    expect(container!.querySelector('[data-testid="local"]')?.getAttribute("data-intensity")).toBe(
+      "subtle",
+    );
+    expect(container!.querySelector('[data-testid="cloud"]')?.getAttribute("data-intensity")).toBe(
+      "",
+    );
+    expect(latest.localTrigger?.intensity).toBe("subtle");
+  });
+
+  it("cancels and notifies main when all engines return to zero", async () => {
+    await act(async () => root?.render(createElement(Harness, { surface: "settings-window" })));
+    notify({ engine: "local", enabled: true, previousActiveCount: 0, nextActiveCount: 1 });
+    const before = latest.cancelToken;
+    notify({ engine: "local", enabled: false, previousActiveCount: 1, nextActiveCount: 0 });
+    expect(latest.cancelToken).toBe(before + 1);
+    expect(beamEmit.emitCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("clears a 1 → 2 card trigger on complete only for the matching id", async () => {
+    await act(async () => root?.render(createElement(Harness, { surface: "main" })));
+    notify({ engine: "local", enabled: true, previousActiveCount: 0, nextActiveCount: 1 });
+    notify({ engine: "cloud", enabled: true, previousActiveCount: 1, nextActiveCount: 2 });
+    const cloudId = latest.cloudTrigger?.id;
+    expect(cloudId).toBeTruthy();
+    expect(latest.localTrigger).toBeNull();
+
+    act(() => latest.handleCloudComplete("another-trigger"));
+    expect(latest.cloudTrigger?.id).toBe(cloudId);
+    act(() => latest.handleCloudComplete(cloudId!));
+    expect(latest.cloudTrigger).toBeNull();
+
+    // 反向（本地作为 1 → 2）也按 triggerId 精确清空。
+    notify({ engine: "cloud", enabled: false, previousActiveCount: 2, nextActiveCount: 1 });
+    notify({ engine: "local", enabled: false, previousActiveCount: 1, nextActiveCount: 0 });
+    notify({ engine: "cloud", enabled: true, previousActiveCount: 0, nextActiveCount: 1 });
+    notify({ engine: "local", enabled: true, previousActiveCount: 1, nextActiveCount: 2 });
+    const localId = latest.localTrigger?.id;
+    expect(localId).toBeTruthy();
+    act(() => latest.handleLocalComplete("wrong-id"));
+    expect(latest.localTrigger?.id).toBe(localId);
+    act(() => latest.handleLocalComplete(localId!));
+    expect(latest.localTrigger).toBeNull();
+  });
+
+  it("immediately clears the toggled engine card trigger when disabling it", async () => {
+    await act(async () => root?.render(createElement(Harness, { surface: "main" })));
+    notify({ engine: "local", enabled: true, previousActiveCount: 0, nextActiveCount: 1 });
+    notify({ engine: "cloud", enabled: true, previousActiveCount: 1, nextActiveCount: 2 });
+    const cloudId = latest.cloudTrigger?.id;
+    expect(cloudId).toBeTruthy();
+    const cancelBefore = latest.cancelToken;
+
+    notify({ engine: "cloud", enabled: false, previousActiveCount: 2, nextActiveCount: 1 });
+    expect(latest.cloudTrigger).toBeNull();
+    expect(latest.localTrigger).toBeNull();
+    expect(latest.cancelToken).toBe(cancelBefore);
+
+    // 再次产生 cloud 触发后，clearCardTriggers 同时清空两张卡片触发。
+    notify({ engine: "cloud", enabled: true, previousActiveCount: 1, nextActiveCount: 2 });
+    expect(latest.cloudTrigger).not.toBeNull();
+    act(() => latest.clearCardTriggers());
+    expect(latest.cloudTrigger).toBeNull();
+    expect(latest.localTrigger).toBeNull();
+  });
+
+  it("clears all card triggers when the last active engine is turned off", async () => {
+    await act(async () => root?.render(createElement(Harness, { surface: "settings-window" })));
+    notify({ engine: "local", enabled: true, previousActiveCount: 0, nextActiveCount: 1 });
+    notify({ engine: "cloud", enabled: true, previousActiveCount: 1, nextActiveCount: 2 });
+    expect(latest.cloudTrigger).not.toBeNull();
+    const cancelBefore = latest.cancelToken;
+
+    notify({ engine: "local", enabled: false, previousActiveCount: 2, nextActiveCount: 1 });
+    notify({ engine: "cloud", enabled: false, previousActiveCount: 1, nextActiveCount: 0 });
+    expect(latest.cloudTrigger).toBeNull();
+    expect(latest.localTrigger).toBeNull();
+    expect(latest.cancelToken).toBe(cancelBefore + 1);
+    expect(beamEmit.emitCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("preheats the sender geometry cache while mounted and disposes it on unmount", async () => {
+    await act(async () => root?.render(createElement(Harness, { surface: "settings-window" })));
+    expect(beamEmit.warmSender).toHaveBeenCalledTimes(1);
+    expect(beamEmit.disposeWarm).not.toHaveBeenCalled();
+    act(() => root?.unmount());
+    root = undefined;
+    expect(beamEmit.disposeWarm).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps main-surface embedded settings local without cross-window emission", async () => {
+    await act(async () => root?.render(createElement(Harness, { surface: "main" })));
+    expect(beamEmit.warmSender).not.toHaveBeenCalled();
+    notify({ engine: "cloud", enabled: true, previousActiveCount: 0, nextActiveCount: 1 });
+    expect(beamEmit.emitBeam).not.toHaveBeenCalled();
+    expect(container!.querySelector('[data-testid="full"]')?.getAttribute("data-intensity")).toBe(
+      "full",
+    );
+    notify({ engine: "cloud", enabled: false, previousActiveCount: 1, nextActiveCount: 0 });
+    expect(beamEmit.emitCancel).not.toHaveBeenCalled();
+    expect(latest.cancelToken).toBe(1);
+  });
+});

@@ -1,7 +1,25 @@
-import { describe, expect, it } from "vitest";
-import { applyResolvedUtoolsTheme, resolveUtoolsTheme } from "../../src/utools/theme";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  applyResolvedUtoolsTheme,
+  resolveActiveUtoolsTheme,
+  resolveUtoolsTheme,
+} from "../../src/utools/theme";
 
 describe("uTools theme resolution", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("reads the currently applied root theme before falling back to preference", () => {
+    vi.stubGlobal("document", {
+      documentElement: {
+        dataset: { theme: "dark" },
+        classList: { contains: () => false },
+      },
+    });
+    expect(resolveActiveUtoolsTheme("light")).toBe("dark");
+  });
+
   it("keeps an explicit light preference on a dark host", () => {
     expect(resolveUtoolsTheme("light", true)).toBe("light");
   });

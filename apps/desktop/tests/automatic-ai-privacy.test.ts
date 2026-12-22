@@ -2,6 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type * as AiModule from "@md-editor/ai";
 
 const mocks = vi.hoisted(() => {
   const listeners = new Set<(event: unknown) => void>();
@@ -40,7 +41,10 @@ vi.mock("@md-editor/syntax-plugins", () => ({
   mathPlugin: { id: "math" },
   mermaidPlugin: { id: "mermaid" },
 }));
-vi.mock("@md-editor/ai", () => ({ shouldSkipAutoGec: () => false }));
+vi.mock("@md-editor/ai", async (importOriginal) => {
+  const actual = await importOriginal<typeof AiModule>();
+  return { ...actual, shouldSkipAutoGec: () => false };
+});
 vi.mock("../src/app/ai/desktop-ai-service", () => ({
   desktopAiService: {
     predictUnifiedEdit: mocks.predict,
@@ -82,19 +86,54 @@ vi.mock("../src/app/stores/confirmation-store", () => ({
 
 import { DesktopCodeMirrorEditor } from "../src/components/DesktopCodeMirrorEditor";
 
-function makeSettings(backgroundProcessing: boolean) {
+interface MakeSettingsOptions {
+  readonly backgroundProcessing: boolean;
+  readonly cloud?: boolean;
+  readonly local?: boolean;
+  readonly localStatus?: "available" | "not-downloaded";
+}
+
+function makeSettings({
+  backgroundProcessing,
+  cloud = true,
+  local = false,
+  localStatus = local ? "available" : "not-downloaded",
+}: MakeSettingsOptions) {
   return {
     ai: {
-      enabled: true,
+      enabled: cloud || local,
+      cloudEnabled: cloud,
+      settingsVersion: 2,
       provider: "openai",
       features: { editing: true, continuation: true, backgroundProcessing },
-      endpoints: { openai: { apiKey: "test-key" } },
-      // 风格学习与本地模型是后续新增的设置字段，这里显式关闭。
+      endpoints: {
+        openai: {
+          baseUrl: "https://api.openai.com/v1",
+          model: "gpt-4.1-mini",
+          apiKey: "sk-test",
+        },
+        anthropic: {
+          baseUrl: "https://api.anthropic.com",
+          model: "claude-sonnet-4-5",
+          apiKey: "sk-ant",
+        },
+        google: {
+          baseUrl: "https://generativelanguage.googleapis.com",
+          model: "gemini-2.5-flash",
+          apiKey: "AIza",
+        },
+      },
       styleLearning: { enabled: false, autoRelink: false, cloudConsent: null },
       localModel: {
-        enabled: false,
+        enabled: local,
         modelId: "md-editor-writer-standard",
-        status: "not-downloaded",
+        version: local ? "v1.0.0" : null,
+        latestVersion: null,
+        hasUpdate: false,
+        status: localStatus,
+        downloadedBytes: 0,
+        totalBytes: 0,
+        error: null,
       },
     },
     shortcuts: [],
@@ -118,8 +157,8 @@ const ports = {
 
 let root: Root;
 
-function render(backgroundProcessing: boolean) {
-  mocks.settings = makeSettings(backgroundProcessing);
+function render(options: MakeSettingsOptions) {
+  mocks.settings = makeSettings(options);
   act(() => root.render(createElement(DesktopCodeMirrorEditor, { showToast: () => {} })));
 }
 
@@ -150,7 +189,7 @@ afterEach(() => {
 
 describe("desktop automatic AI privacy switch", () => {
   it("does not register or start background work while disabled", async () => {
-    render(false);
+    render({ backgroundProcessing: false, cloud: false, local: false });
     expect(mocks.listeners.size).toBe(0);
     typeInEditor();
     await act(async () => vi.advanceTimersByTimeAsync(10_000));
@@ -160,9 +199,9 @@ describe("desktop automatic AI privacy switch", () => {
   });
 
   it("only schedules distillation and suggestions after explicit opt-in", async () => {
-    render(false);
+    render({ backgroundProcessing: false });
     act(() => mocks.exposePorts?.(ports));
-    render(true);
+    render({ backgroundProcessing: true });
     typeInEditor();
     await act(async () => vi.advanceTimersByTimeAsync(600));
     expect(mocks.predict).toHaveBeenCalledTimes(1);
@@ -171,13 +210,30 @@ describe("desktop automatic AI privacy switch", () => {
     expect(mocks.distill).toHaveBeenCalledTimes(1);
   });
 
-  it("cancels timers and only distillation tasks when opted out", async () => {
-    render(true);
+  it("runs local distillation without background-processing opt-in, but keeps automatic suggestions gated", async () => {
+    render({
+      backgroundProcessing: false,
+      cloud: false,
+      local: true,
+      localStatus: "available",
+    });
+    act(() => mocks.exposePorts?.(ports));
+    expect(mocks.listeners.size).toBe(1);
+    typeInEditor();
+    await act(async () => vi.advanceTimersByTimeAsync(600));
+    expect(mocks.predict).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTimeAsync(7_400));
+    expect(mocks.distill).toHaveBeenCalledTimes(1);
+  });
+
+  it("cancels timers and aborts requests when opted out", async () => {
+    render({ backgroundProcessing: true });
     act(() => mocks.exposePorts?.(ports));
     typeInEditor();
     mocks.abort.mockClear();
-    render(false);
-    expect(mocks.abort.mock.calls).toEqual([[undefined, "distill"]]);
+    render({ backgroundProcessing: false });
+    expect(mocks.abort).toHaveBeenCalledWith(undefined, "distill");
+    expect(mocks.abort).toHaveBeenCalledWith();
     expect(mocks.listeners.size).toBe(0);
     await act(async () => vi.advanceTimersByTimeAsync(10_000));
     expect(mocks.distill).not.toHaveBeenCalled();
@@ -191,18 +247,19 @@ describe("desktop automatic AI privacy switch", () => {
         resolvePrediction = resolve;
       }),
     );
-    render(true);
+    render({ backgroundProcessing: true });
     act(() => mocks.exposePorts?.(ports));
     await act(async () => vi.advanceTimersByTimeAsync(3_000));
     expect(mocks.distill).toHaveBeenCalledTimes(1);
     typeInEditor();
     await act(async () => vi.advanceTimersByTimeAsync(600));
     expect(mocks.predict).toHaveBeenCalledTimes(1);
-    const signal = mocks.predict.mock.calls[0][2].signal as AbortSignal;
+    const signal = mocks.predict.mock.calls[0]?.[2]?.signal as AbortSignal;
     mocks.abort.mockClear();
-    render(false);
+    render({ backgroundProcessing: false });
     expect(signal.aborted).toBe(true);
-    expect(mocks.abort.mock.calls).toEqual([[undefined, "distill"]]);
+    expect(mocks.abort).toHaveBeenCalledWith(undefined, "distill");
+    expect(mocks.abort).toHaveBeenCalledWith();
     await act(async () => {
       resolvePrediction({
         action: "continuation",
