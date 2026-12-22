@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc, Condvar, Mutex, MutexGuard,
@@ -112,6 +112,8 @@ pub(crate) trait Backend: Send + Sync + 'static {
         progress: ResourceProgressSink,
     ) -> Result<(), DictationError>;
     fn cancel_resource_download(&self, request_id: u64) -> bool;
+    /// `Ok` only after native capture is active; on `Err` the backend must have
+    /// already released any audio capture/resources it acquired before returning.
     fn start(
         &self,
         token: u64,
@@ -119,7 +121,9 @@ pub(crate) trait Backend: Send + Sync + 'static {
         cancel: StartCancelSignal,
         emitter: EventEmitter,
     ) -> Result<(), DictationError>;
+    /// Must return only after the native capture/audio engine for `token` stopped.
     fn stop_capture(&self, token: u64);
+    /// Must return only after native cancellation released the capture/resources.
     fn cancel(&self, token: u64);
 }
 
@@ -281,6 +285,15 @@ struct ServiceState {
     outbox: VecDeque<Outbound>,
     /// Per-window focus-loss generation counter.
     focus_epochs: HashMap<String, u64>,
+    /// Native tokens whose session id is still tracked until native stop or
+    /// cancel cleanup returns. Confirmed ids are moved to `stopped_session_ids`.
+    session_ids_by_token: HashMap<u64, String>,
+    /// Bounded set of recent sessions with confirmed native stop/cancel
+    /// completion, so idempotent stop retries can observe a confirmation whose
+    /// original IPC response was lost without re-stopping or touching a newer
+    /// session.
+    stopped_session_ids: HashSet<String>,
+    stopped_session_order: VecDeque<String>,
 }
 
 struct ServiceInner<B: Backend> {
@@ -311,6 +324,8 @@ impl<B: Backend> Clone for DictationService<B> {
 }
 
 const MAX_PENDING_EVENTS: usize = 32;
+/// Small FIFO bound for idempotent stop confirmation lookups.
+const MAX_STOPPED_SESSION_IDS: usize = 64;
 
 fn lock_state<B: Backend>(inner: &ServiceInner<B>) -> MutexGuard<'_, ServiceState> {
     inner
@@ -324,6 +339,23 @@ fn push_outbound(state: &mut ServiceState, sink: &EventSink, event: DictationEve
         sink: Arc::clone(sink),
         event,
     });
+}
+
+/// Marks a session stopped only after its native stop/cancel or failed-start
+/// cleanup has actually returned. Never called on acceptance/pending alone.
+fn confirm_token_stopped_locked(state: &mut ServiceState, token: u64) {
+    let Some(session_id) = state.session_ids_by_token.remove(&token) else {
+        return;
+    };
+    if !state.stopped_session_ids.insert(session_id.clone()) {
+        return;
+    }
+    state.stopped_session_order.push_back(session_id);
+    while state.stopped_session_order.len() > MAX_STOPPED_SESSION_IDS {
+        if let Some(oldest) = state.stopped_session_order.pop_front() {
+            state.stopped_session_ids.remove(&oldest);
+        }
+    }
 }
 
 fn buffer_pending_event(session: &mut ActiveSession, event: NativeEvent) {
@@ -469,6 +501,7 @@ impl<B: Backend> ServiceInner<B> {
     fn release_session(inner: &Arc<Self>, token: u64) {
         inner.backend.cancel(token);
         let mut state = lock_state(inner);
+        confirm_token_stopped_locked(&mut state, token);
         state.cleanup_in_flight = state.cleanup_in_flight.saturating_sub(1);
         inner.start_cv.notify_all();
     }
@@ -534,6 +567,9 @@ impl<B: Backend> ServiceInner<B> {
         };
         if expired {
             let mut state = lock_state(&inner);
+            // This worker never entered native start; no capture can exist for
+            // the abandoned token, so its stop confirmation is now settled.
+            confirm_token_stopped_locked(&mut state, token);
             state.startup_busy = false;
             inner.start_cv.notify_all();
             return;
@@ -566,6 +602,10 @@ impl<B: Backend> ServiceInner<B> {
                 inner.backend.cancel(token);
             }
             let mut state = lock_state(&inner);
+            // Both a cancelled late success (cancel returned above) and a
+            // failed native start (which cleans up before returning) have no
+            // capture left; record the session confirmation for late retries.
+            confirm_token_stopped_locked(&mut state, token);
             state.startup_busy = false;
             inner.start_cv.notify_all();
         }
@@ -656,6 +696,9 @@ impl<B: Backend> DictationService<B> {
                     next_prepare_id: 0,
                     outbox: VecDeque::new(),
                     focus_epochs: HashMap::new(),
+                    session_ids_by_token: HashMap::new(),
+                    stopped_session_ids: HashSet::new(),
+                    stopped_session_order: VecDeque::new(),
                 }),
                 start_cv: Condvar::new(),
                 #[cfg(test)]
@@ -866,6 +909,9 @@ impl<B: Backend> DictationService<B> {
             let start_cancel = StartCancelSignal::new();
             worker_cancel = start_cancel.clone();
             state.startup_busy = true;
+            state
+                .session_ids_by_token
+                .insert(token, session_id.to_owned());
             state.active = Some(ActiveSession {
                 token,
                 session_id: session_id.to_owned(),
@@ -913,6 +959,7 @@ impl<B: Backend> DictationService<B> {
             {
                 let _ = state.active.take();
             }
+            confirm_token_stopped_locked(&mut state, token);
             state.startup_busy = false;
             self.inner.start_cv.notify_all();
             self.drain();
@@ -977,7 +1024,9 @@ impl<B: Backend> DictationService<B> {
                         cleanup_token = Some(token);
                     }
                     Some(Err(_)) => {
-                        // Native start failed on its own; nothing to release.
+                        // Native start failed on its own after native cleanup;
+                        // nothing to cancel, and stop retries may now confirm.
+                        confirm_token_stopped_locked(&mut state, token);
                         state.startup_busy = false;
                     }
                     None => {
@@ -993,6 +1042,7 @@ impl<B: Backend> DictationService<B> {
                         let code = session
                             .and_then(|session| session.start_abort)
                             .unwrap_or(error);
+                        confirm_token_stopped_locked(&mut state, token);
                         state.startup_busy = false;
                         abort_code = Some(code);
                     }
@@ -1093,43 +1143,63 @@ impl<B: Backend> DictationService<B> {
         };
         if scheduled {
             self.inner.backend.stop_capture(token);
+            let mut state = lock_state(&self.inner);
+            confirm_token_stopped_locked(&mut state, token);
         }
         scheduled
     }
 
+    /// Requests native stop/cancel and reports whether native capture cleanup
+    /// for this exact session is confirmed complete.
+    ///
+    /// `true` is returned only after the native stop/cancel call for this
+    /// session returned (or a prior call already confirmed it). Pending startup
+    /// aborts, no-op retries still waiting on the first stop call, and unknown
+    /// session ids return `false` so callers never unmute on a misleading
+    /// idempotent success.
     pub(crate) fn stop(
         &self,
         session_id: &str,
         source_label: &str,
         cancel: bool,
-    ) -> Result<(), DictationError> {
+    ) -> Result<bool, DictationError> {
         let mut stop_token: Option<u64> = None;
         let mut cancel_token: Option<u64> = None;
         let mut wake_start = false;
+        let mut confirmed = false;
         {
             let mut state = lock_state(&self.inner);
-            let (matches_id, source_mismatch, phase) = match state.active.as_ref() {
-                Some(session) => (
+            let active = state.active.as_ref().map(|session| {
+                (
                     session.session_id == session_id,
                     session.source_label != source_label,
                     session.phase,
-                ),
-                None => (false, false, Phase::Running),
-            };
-            if matches_id {
-                if source_mismatch {
-                    return Err(DictationError::Failed);
-                }
-                match (phase, cancel) {
-                    (Phase::Starting, true) => {
-                        let session = state.active.as_mut().expect("active session");
+                )
+            });
+            match active {
+                Some((true, true, _)) => return Err(DictationError::Failed),
+                Some((true, false, Phase::Starting)) => {
+                    let session = state.active.as_mut().expect("active session");
+                    if cancel {
                         request_start_abort(session, DictationError::Cancelled);
                         wake_start = true;
+                    } else {
+                        session.pending_stop = true;
                     }
-                    (Phase::Starting, false) => {
-                        state.active.as_mut().expect("active session").pending_stop = true;
-                    }
-                    (Phase::Running, false) => {
+                }
+                Some((true, false, Phase::Running)) => {
+                    if cancel {
+                        let session = state.active.take().expect("active session");
+                        state.cleanup_in_flight += 1;
+                        push_outbound(
+                            &mut state,
+                            &session.sink,
+                            DictationEvent::Error {
+                                code: DictationError::Cancelled.as_str(),
+                            },
+                        );
+                        cancel_token = Some(session.token);
+                    } else {
                         let token = state.active.as_ref().expect("active session").token;
                         let final_timer = schedule_timeout(
                             &self.inner,
@@ -1142,7 +1212,9 @@ impl<B: Backend> DictationService<B> {
                         session.final_timer = Some(final_timer);
                         stop_token = Some(session.token);
                     }
-                    (Phase::Running, true) | (Phase::Finishing, true) => {
+                }
+                Some((true, false, Phase::Finishing)) => {
+                    if cancel {
                         let session = state.active.take().expect("active session");
                         state.cleanup_in_flight += 1;
                         push_outbound(
@@ -1153,26 +1225,37 @@ impl<B: Backend> DictationService<B> {
                             },
                         );
                         cancel_token = Some(session.token);
-                    }
-                    (Phase::Finishing, false) => {
-                        // Repeated stop while waiting for final is a no-op.
+                    } else {
+                        // Repeated non-cancel stop while the first stop may still
+                        // be in flight: only report confirmation if native cleanup
+                        // has already returned; never re-stop or pretend it
+                        // succeeded.
+                        confirmed = state.stopped_session_ids.contains(session_id);
                     }
                 }
+                Some((false, _, _)) | None => {
+                    // Unknown/stale session ids are idempotent and must never
+                    // disturb a newer active session. Report true only when
+                    // this exact session already has confirmed native cleanup.
+                    confirmed = state.stopped_session_ids.contains(session_id);
+                }
             }
-            // Unknown/stale session ids are idempotent no-ops and must never
-            // disturb a newer active session.
         }
         if wake_start {
             self.inner.start_cv.notify_all();
         }
         if let Some(token) = stop_token {
             self.inner.backend.stop_capture(token);
+            let mut state = lock_state(&self.inner);
+            confirm_token_stopped_locked(&mut state, token);
+            confirmed = true;
         }
         if let Some(token) = cancel_token {
             ServiceInner::<B>::release_session(&self.inner, token);
+            confirmed = true;
         }
         self.drain();
-        Ok(())
+        Ok(confirmed)
     }
 
     /// Cancels an active session owned by `source_label` (window focus loss,

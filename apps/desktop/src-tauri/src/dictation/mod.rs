@@ -236,7 +236,7 @@ pub(crate) async fn dictation_stop(
     state: tauri::State<'_, DictationState>,
     session_id: String,
     cancel: bool,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let source_label = require_editor_window(&window)?;
     let service = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || service.stop(&session_id, &source_label, cancel))

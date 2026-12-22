@@ -20,6 +20,26 @@ afterEach(() => {
   invokeMock.mockReset();
 });
 
+describe("Tauri dictation bridge stop confirmation", () => {
+  it("forwards stop and returns true only for a native confirmed boolean", async () => {
+    invokeMock.mockResolvedValueOnce(true);
+    const bridge = createTauriDictationBridge();
+    await expect(bridge.stop({ sessionId: "s1", cancel: true })).resolves.toBe(true);
+    expect(invokeMock).toHaveBeenCalledWith("dictation_stop", {
+      sessionId: "s1",
+      cancel: true,
+    });
+  });
+
+  it("normalizes false or missing native results to unconfirmed stop", async () => {
+    invokeMock.mockResolvedValueOnce(false);
+    const bridge = createTauriDictationBridge();
+    await expect(bridge.stop({ sessionId: "s1", cancel: false })).resolves.toBe(false);
+    invokeMock.mockResolvedValueOnce(undefined);
+    await expect(bridge.stop({ sessionId: "s2", cancel: true })).resolves.toBe(false);
+  });
+});
+
 describe("Tauri dictation bridge haptics", () => {
   it("forwards haptic patterns to trigger_haptic_feedback as fire-and-forget", async () => {
     invokeMock.mockResolvedValueOnce(undefined);

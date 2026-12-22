@@ -973,9 +973,15 @@ fn stop_then_final_finishes_session_and_repeated_stop_is_noop() {
     let backend = MockBackend::new();
     let service = service(&backend);
     let events = start_session(&service, "s1");
-    service.stop("s1", "main", false).unwrap();
+    assert!(
+        service.stop("s1", "main", false).unwrap(),
+        "first stop is confirmed once native stop_capture returns"
+    );
     assert_eq!(backend.stopped(), vec![1], "capture stopped immediately");
-    service.stop("s1", "main", false).unwrap();
+    assert!(
+        service.stop("s1", "main", false).unwrap(),
+        "idempotent stop reports the already-confirmed session"
+    );
     assert_eq!(backend.stopped(), vec![1], "second stop must not re-stop");
     backend.emit(
         1,
@@ -988,8 +994,8 @@ fn stop_then_final_finishes_session_and_repeated_stop_is_noop() {
         events.lock().unwrap().last(),
         Some(DictationEvent::Final { .. })
     ));
-    // Stale stop after completion is a no-op, never touches a new session.
-    service.stop("s1", "main", false).unwrap();
+    // Stale stop after completion is idempotent and never touches a new session.
+    assert!(service.stop("s1", "main", false).unwrap());
     assert_eq!(backend.stopped(), vec![1]);
 }
 
@@ -1023,7 +1029,10 @@ fn stop_for_unknown_session_is_idempotent() {
     let backend = MockBackend::new();
     let service = service(&backend);
     let _events = start_session(&service, "s1");
-    service.stop("other-session", "main", true).unwrap();
+    assert!(
+        !service.stop("other-session", "main", true).unwrap(),
+        "never-seen session ids cannot report native stop confirmation"
+    );
     assert!(backend.cancelled().is_empty());
     assert!(backend.stopped().is_empty());
 }
@@ -1384,6 +1393,42 @@ fn focus_loss_during_native_startup_cancels_the_session() {
 }
 
 #[test]
+fn stop_during_startup_is_unconfirmed_until_pending_stop_completes() {
+    let backend = MockBackend::new();
+    let gate = backend.install_start_gate();
+    let service = service(&backend);
+    let (sink, _events) = recorder();
+    let epoch = service.focus_epoch("main");
+    let start_service = service.clone();
+    let (tx, rx) = mpsc::channel();
+    let join = std::thread::spawn(move || {
+        tx.send(start_service.start("s1", "main", "zh-CN", epoch, sink))
+            .unwrap();
+    });
+    gate.wait_entered();
+    assert!(
+        !service.stop("s1", "main", false).unwrap(),
+        "pending startup stop is not yet confirmed"
+    );
+    assert!(
+        !service.stop("s1", "main", false).unwrap(),
+        "duplicate pending stop still must not report confirmation"
+    );
+    gate.release();
+    rx.recv_timeout(Duration::from_secs(2))
+        .expect("start finishes after pending stop")
+        .expect("pending stop is applied before start returns");
+    join.join().expect("start thread must not panic");
+    assert!(
+        service.stop("s1", "main", false).unwrap(),
+        "pending stop_capture completion confirms the session"
+    );
+    assert_eq!(backend.stopped(), vec![1], "stop is not re-issued");
+    assert!(service.stop("s1", "main", false).unwrap());
+    assert_eq!(backend.stopped(), vec![1]);
+}
+
+#[test]
 fn cancel_during_startup_releases_resources_and_allows_next_session() {
     let backend = MockBackend::new();
     let gate = backend.install_start_gate();
@@ -1398,7 +1443,10 @@ fn cancel_during_startup_releases_resources_and_allows_next_session() {
     });
     gate.wait_entered();
     // Dictation activated and deactivated before native startup finished.
-    service.stop("s1", "main", true).unwrap();
+    assert!(
+        !service.stop("s1", "main", true).unwrap(),
+        "startup cancellation cannot claim native cleanup before it runs"
+    );
     // The start caller is released immediately instead of hanging on the
     // blocked native call.
     let result = rx
@@ -1416,6 +1464,10 @@ fn cancel_during_startup_releases_resources_and_allows_next_session() {
     gate.release();
     wait_until(|| backend.cancelled() == vec![1], "late startup cleanup");
     assert!(events.lock().unwrap().is_empty());
+    assert!(
+        service.stop("s1", "main", true).unwrap(),
+        "late native cleanup completion is observable by idempotent stop"
+    );
 
     let second = start_session_after_busy_clears(&service, "s2");
     assert_eq!(second.lock().unwrap()[0], DictationEvent::Listening);

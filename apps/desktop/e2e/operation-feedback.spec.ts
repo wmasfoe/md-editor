@@ -1,15 +1,15 @@
 /**
  * @file operation-feedback.spec.ts
- * @description 真实宿主与真实 HTMLAudioElement（进程静音 + 元素在 src/play 前静音）回归：
+ * @description 真实宿主与真实 HTMLAudioElement（元素在 src/play 前静音）回归：
  * - Desktop 续写/修复实际落字 → Key soft / Snap in place；0→1 开启 AI → Soft thump；
  * - WebKit 点击卡片行文字/开关、键盘、脚本、取消场景的模拟原生触感探针（无实震）；
  * - 关闭操作音效即时停尾音且不补播、单音频元素复用。
- * Chromium 全量 e2e 与 bounded WebKit e2e 均运行本文件。
+ * Chromium 全量 e2e 与 bounded WebKit e2e 均运行本文件；不传引擎专属启动参数，
+ * 静音由构造媒体元素时即设置 muted/defaultMuted 保证（WebKit 与 Chromium 通用）。
  */
 import { expect, test, type Page } from "@playwright/test";
 import { loadDoc, openFullApp, readDoc, setCaret } from "./editor-e2e-helpers";
 
-test.use({ launchOptions: { args: ["--mute-audio"] } });
 test.describe.configure({ mode: "serial" });
 
 interface ProbeEvent {

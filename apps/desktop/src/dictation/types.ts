@@ -62,7 +62,13 @@ export interface DictationBridge {
     readonly locale: DictationLocale;
     readonly onEvent: (event: DictationEvent) => void;
   }): Promise<void>;
-  stop(input: { readonly sessionId: string; readonly cancel: boolean }): Promise<void>;
+  /**
+   * Requests native stop/cancel and resolves `true` only once native capture
+   * cleanup for this exact session is confirmed complete. `false` means the
+   * request was accepted/no-op while cleanup is pending; it must never be used
+   * as an unmute confirmation.
+   */
+  stop(input: { readonly sessionId: string; readonly cancel: boolean }): Promise<boolean>;
   /**
    * Best-effort trackpad haptic feedback. Optional so existing test bridges and
    * platforms without a haptic implementation degrade to silence; failures
