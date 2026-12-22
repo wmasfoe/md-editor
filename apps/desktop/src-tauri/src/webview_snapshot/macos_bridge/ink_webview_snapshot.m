@@ -8,8 +8,8 @@
 #include <math.h>
 #include <stdlib.h>
 
-static const uint32_t kDefaultMaxPixelWidth = 2560;
-static const uint64_t kDefaultMaxTotalPixels = 16000000ULL;
+static const uint32_t kDefaultMaxPixelWidth = 1024;
+static const uint64_t kDefaultMaxTotalPixels = 800000ULL;
 
 static void ink_clamp_pixel_dimensions(
     double raw_width,

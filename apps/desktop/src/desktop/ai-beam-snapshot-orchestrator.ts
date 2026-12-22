@@ -26,6 +26,13 @@ function nowPerfMs(): number {
 
 export interface MainAiBeamListenerHandle {
   readonly notifyThemeChanged: () => void;
+  readonly handleBackdropUpload: (info: {
+    readonly triggerId: string;
+    readonly width: number;
+    readonly height: number;
+    readonly elapsedMs: number;
+  }) => void;
+  readonly handleContextLost: (info: { readonly triggerId: string | null }) => void;
   readonly handleComplete: (triggerId: string) => void;
   readonly handleFirstFrame: (info: BeamFirstFrameInfo & { readonly triggerId: string }) => void;
   readonly handlePerfReport: (report: BeamPerfReport & { readonly triggerId: string }) => void;
@@ -112,6 +119,26 @@ export function createMainAiBeamRuntime(handlers: {
 
   return {
     notifyThemeChanged: bumpStateEpoch,
+    handleBackdropUpload: (info) => {
+      if (!import.meta.env.DEV) return;
+      traceAiBeamDev({
+        stage: "backdrop_upload_done",
+        eventId: info.triggerId,
+        sinceClickMs: readBeamSinceClickMsDev(info.triggerId),
+        elapsedMs: info.elapsedMs,
+        width: info.width,
+        height: info.height,
+        backend: "gpu-backdrop",
+      });
+    },
+    handleContextLost: (info) => {
+      if (!import.meta.env.DEV) return;
+      traceAiBeamDev({
+        stage: "webgl_context_lost",
+        eventId: info.triggerId ?? undefined,
+        sinceClickMs: info.triggerId ? readBeamSinceClickMsDev(info.triggerId) : undefined,
+      });
+    },
     handleComplete: (triggerId: string) => {
       clearBeamEmittedAtDev(triggerId);
     },
@@ -181,6 +208,39 @@ export async function captureSettingsBeamBackdrop(options: {
   }
 
   return result.backdrop;
+}
+
+export function traceSettingsBeamBackdropUploadDev(input: {
+  readonly triggerId: string;
+  readonly emittedAt: number | undefined;
+  readonly width: number;
+  readonly height: number;
+  readonly elapsedMs: number;
+}): void {
+  if (!import.meta.env.DEV) return;
+  traceAiBeamDev({
+    stage: "backdrop_upload_done",
+    eventId: input.triggerId,
+    sinceClickMs:
+      input.emittedAt !== undefined ? Math.max(0, Date.now() - input.emittedAt) : undefined,
+    elapsedMs: input.elapsedMs,
+    width: input.width,
+    height: input.height,
+    backend: "gpu-backdrop",
+  });
+}
+
+export function traceSettingsBeamContextLostDev(input: {
+  readonly triggerId: string | null;
+  readonly emittedAt: number | undefined;
+}): void {
+  if (!import.meta.env.DEV) return;
+  traceAiBeamDev({
+    stage: "webgl_context_lost",
+    eventId: input.triggerId ?? undefined,
+    sinceClickMs:
+      input.emittedAt !== undefined ? Math.max(0, Date.now() - input.emittedAt) : undefined,
+  });
 }
 
 export function traceSettingsBeamFirstFrameDev(input: {

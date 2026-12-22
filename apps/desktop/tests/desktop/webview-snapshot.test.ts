@@ -107,6 +107,14 @@ describe("parseWebviewSnapshotPacket", () => {
     zeroView.setUint32(4, 0, true);
     zeroView.setUint32(8, 2, true);
     expect(parseWebviewSnapshotPacket(zeroDim)).toBeNull();
+
+    // Exceeds 800k total pixel cap
+    const overCap = new ArrayBuffer(12);
+    const overView = new DataView(overCap);
+    overView.setUint32(0, WEBVIEW_SNAPSHOT_MAGIC, true);
+    overView.setUint32(4, 1024, true);
+    overView.setUint32(8, 800, true);
+    expect(parseWebviewSnapshotPacket(overCap)).toBeNull();
   });
 });
 

@@ -105,6 +105,15 @@ export interface AiActivationBeamOverlayProps {
   readonly refractionMode?: AiActivationBeamRefractionMode;
   /** 仅 DEV 传入（"settings" / "main"）；结束时打印单次 `[ai-beam-perf]` 遥测。 */
   readonly debugLabel?: string;
+  /** 仅 DEV GPU 底图纹理上传完成回调。 */
+  readonly onBackdropUpload?: (info: {
+    readonly triggerId: string;
+    readonly width: number;
+    readonly height: number;
+    readonly elapsedMs: number;
+  }) => void;
+  /** 仅 DEV WebGL 上下文丢失回调。 */
+  readonly onContextLost?: (info: { readonly triggerId: string | null }) => void;
   /** 仅 DEV 首帧绘制完成回调。 */
   readonly onFirstFrame?: (info: BeamFirstFrameInfo & { readonly triggerId: string }) => void;
   /** 仅 DEV 单次光晕结束遥测回调。 */
@@ -166,6 +175,8 @@ export function AiActivationBeamOverlay({
   refractionTargetRef,
   refractionMode = "rgb",
   debugLabel,
+  onBackdropUpload,
+  onContextLost,
   onFirstFrame,
   onPerfReport,
   onComplete,
@@ -205,6 +216,8 @@ export function AiActivationBeamOverlay({
     cornerRadius,
     refractionTargetRef,
     refractionMode,
+    onBackdropUpload,
+    onContextLost,
     onFirstFrame,
     onPerfReport,
     onComplete,
@@ -214,6 +227,8 @@ export function AiActivationBeamOverlay({
     cornerRadius,
     refractionTargetRef,
     refractionMode,
+    onBackdropUpload,
+    onContextLost,
     onFirstFrame,
     onPerfReport,
     onComplete,
@@ -512,6 +527,7 @@ export function AiActivationBeamOverlay({
     const handleContextLost = (event: Event) => {
       event.preventDefault();
       const runtime = runtimeRef.current;
+      const lostTriggerId = runtime?.triggerId ?? null;
       if (runtime) {
         runtime.backdropCleared = true;
         runtime.usingGpuBackdrop = false;
@@ -519,6 +535,7 @@ export function AiActivationBeamOverlay({
       }
       invalidateGlassBeamRenderer(canvas);
       rendererRef.current = null;
+      propsRef.current.onContextLost?.({ triggerId: lostTriggerId });
     };
     const handleContextRestored = () => {
       // 先清掉丢失期间可能缓存的 null，确保下一帧/下次触发重新编译并拿到恢复后的 context。
@@ -612,8 +629,16 @@ export function AiActivationBeamOverlay({
       renderer !== null &&
       isValidBeamBackdrop(trigger.backdrop);
 
+    const triggerId = trigger.id;
     if (canUseGpuBackdrop && renderer && trigger.backdrop) {
+      const uploadStartedAt = currentTimeMs();
       renderer.setBackdrop(trigger.backdrop);
+      propsRef.current.onBackdropUpload?.({
+        triggerId,
+        width: trigger.backdrop.width,
+        height: trigger.backdrop.height,
+        elapsedMs: Math.max(0, currentTimeMs() - uploadStartedAt),
+      });
     } else {
       renderer?.clearBackdrop();
     }
@@ -632,7 +657,6 @@ export function AiActivationBeamOverlay({
           : "svg-rgb"
         : "none";
 
-    const triggerId = trigger.id;
     const runtime: BeamRuntime = {
       triggerId,
       intensity: trigger.intensity,

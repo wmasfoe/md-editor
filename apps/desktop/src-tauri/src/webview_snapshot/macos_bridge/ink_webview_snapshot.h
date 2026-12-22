@@ -25,7 +25,7 @@ typedef void (*INKWebviewSnapshotCompletion)(
 /*
  * Computes the AppKit point width and clamped pixel dimensions for
  * `WKSnapshotConfiguration.snapshotWidth`, accounting for `backingScaleFactor`,
- * `max_pixel_width` (capped at 2560), `max_pixel_height`, and `max_total_pixels`.
+ * `max_pixel_width` (capped at 1024), `max_pixel_height`, and `max_total_pixels` (capped at 800,000).
  */
 INKSnapshotPlan ink_webview_snapshot_compute_plan(
     double bounds_width_points,

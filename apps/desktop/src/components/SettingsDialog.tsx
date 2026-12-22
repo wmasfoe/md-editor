@@ -535,6 +535,8 @@ export function SettingsPage({
             refractionTargetRef={aiBeam.refractionTargetRef}
             refractionMode={aiBeam.refractionMode ?? "rgb"}
             debugLabel={import.meta.env.DEV ? "settings" : undefined}
+            onBackdropUpload={import.meta.env.DEV ? aiBeam.handleFullBackdropUpload : undefined}
+            onContextLost={import.meta.env.DEV ? aiBeam.handleFullContextLost : undefined}
             onFirstFrame={import.meta.env.DEV ? aiBeam.handleFullFirstFrame : undefined}
             onPerfReport={import.meta.env.DEV ? aiBeam.handleFullPerfReport : undefined}
             onComplete={aiBeam.handleFullComplete}

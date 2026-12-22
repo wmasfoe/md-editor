@@ -289,6 +289,8 @@ export const GLASS_BEAM_TAIL_BORDER_DEPTH_FACTOR = 3.5;
 /** 尾段四周流光条带宽度上限（CSS px）。 */
 export const GLASS_BEAM_TAIL_BORDER_MAX_PX =
   GLASS_BEAM_TAIL_BORDER_MAX_BLOOM_DEPTH * GLASS_BEAM_TAIL_BORDER_DEPTH_FACTOR;
+/** 单次 WebGL texSubImage2D 上传上限（256 KB），避免打满 WebKit GPUProcess IPC 流缓冲。 */
+export const GLASS_BEAM_BACKDROP_UPLOAD_CHUNK_BYTES = 256 * 1024;
 
 /** WebGL 每帧渲染状态。 */
 export interface GlassBeamRenderState {
@@ -379,7 +381,11 @@ export function createGlassBeamRenderer(canvas: HTMLCanvasElement): GlassBeamRen
     gl = canvas.getContext("webgl", {
       alpha: true,
       premultipliedAlpha: true,
-      antialias: true,
+      antialias: false,
+      depth: false,
+      stencil: false,
+      preserveDrawingBuffer: false,
+      powerPreference: "high-performance",
     }) as WebGLRenderingContext | null;
   } catch {
     gl = null;
@@ -542,12 +548,13 @@ export function createGlassBeamRenderer(canvas: HTMLCanvasElement): GlassBeamRen
     if (typeof context.pixelStorei === "function") {
       context.pixelStorei(context.UNPACK_FLIP_Y_WEBGL, 0);
       context.pixelStorei(context.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
-      context.pixelStorei(context.UNPACK_ALIGNMENT, 1);
+      context.pixelStorei(context.UNPACK_ALIGNMENT, 4);
     }
     context.texParameteri(context.TEXTURE_2D, context.TEXTURE_WRAP_S, context.CLAMP_TO_EDGE);
     context.texParameteri(context.TEXTURE_2D, context.TEXTURE_WRAP_T, context.CLAMP_TO_EDGE);
     context.texParameteri(context.TEXTURE_2D, context.TEXTURE_MIN_FILTER, context.LINEAR);
     context.texParameteri(context.TEXTURE_2D, context.TEXTURE_MAG_FILTER, context.LINEAR);
+    // 先分配空显存纹理（0 字节 IPC），再按 <= 256KB 行条带分块上传，防止打死共享内存流缓冲区。
     context.texImage2D(
       context.TEXTURE_2D,
       0,
@@ -557,8 +564,40 @@ export function createGlassBeamRenderer(canvas: HTMLCanvasElement): GlassBeamRen
       0,
       context.RGBA,
       context.UNSIGNED_BYTE,
-      backdrop.pixels,
+      null,
     );
+    const rowBytes = backdrop.width * 4;
+    const rowsPerChunk = Math.max(1, Math.floor(GLASS_BEAM_BACKDROP_UPLOAD_CHUNK_BYTES / rowBytes));
+    if (typeof context.texSubImage2D === "function") {
+      for (let y = 0; y < backdrop.height; y += rowsPerChunk) {
+        const chunkHeight = Math.min(rowsPerChunk, backdrop.height - y);
+        const startByte = y * rowBytes;
+        const endByte = (y + chunkHeight) * rowBytes;
+        context.texSubImage2D(
+          context.TEXTURE_2D,
+          0,
+          0,
+          y,
+          backdrop.width,
+          chunkHeight,
+          context.RGBA,
+          context.UNSIGNED_BYTE,
+          backdrop.pixels.subarray(startByte, endByte),
+        );
+      }
+    } else {
+      context.texImage2D(
+        context.TEXTURE_2D,
+        0,
+        context.RGBA,
+        backdrop.width,
+        backdrop.height,
+        0,
+        context.RGBA,
+        context.UNSIGNED_BYTE,
+        backdrop.pixels,
+      );
+    }
     hasBackdrop = true;
     backdropPremultiplied = backdrop.premultiplied !== false;
   };

@@ -17,6 +17,8 @@ export interface AiBeamDevTracePayload {
     | "main_event_received"
     | "main_snapshot_done"
     | "main_first_frame"
+    | "backdrop_upload_done"
+    | "webgl_context_lost"
     | "beam_done";
   readonly eventId?: string;
   readonly sinceClickMs?: number;

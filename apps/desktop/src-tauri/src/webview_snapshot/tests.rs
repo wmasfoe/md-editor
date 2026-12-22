@@ -177,38 +177,51 @@ fn macos_bridge_source_honors_privacy_and_webkit_snapshot_contracts() {
 #[test]
 fn macos_snapshot_plan_converts_clamped_pixels_back_to_appkit_points() {
     unsafe {
-        // Retina 2x 1120x760 -> 2240x1520 pixels (within 2560px cap), snapshotWidth = 1120pt
-        let normal = macos_ffi::ink_webview_snapshot_compute_plan(
+        // Retina 2x 840x620 -> 1680x1240 clamped to 1024x756 (<= 800k px), snapshotWidth = 512pt
+        let settings = macos_ffi::ink_webview_snapshot_compute_plan(
+            840.0,
+            620.0,
+            2.0,
+            1024,
+            0,
+            DEFAULT_MAX_TOTAL_PIXELS,
+        );
+        assert_eq!(settings.target_pixel_width, 1024);
+        assert_eq!(settings.target_pixel_height, 756);
+        assert!((settings.snapshot_width_points - 512.0).abs() < 1e-6);
+
+        // Retina 2x 1120x760 -> 2240x1520 clamped to 1024x695 (<= 800k px), snapshotWidth = 512pt
+        let main = macos_ffi::ink_webview_snapshot_compute_plan(
             1120.0,
             760.0,
             2.0,
-            2560,
+            1024,
             0,
             DEFAULT_MAX_TOTAL_PIXELS,
         );
-        assert_eq!(normal.target_pixel_width, 2240);
-        assert_eq!(normal.target_pixel_height, 1520);
-        assert!((normal.snapshot_width_points - 1120.0).abs() < 1e-6);
+        assert_eq!(main.target_pixel_width, 1024);
+        assert_eq!(main.target_pixel_height, 695);
+        assert!((main.snapshot_width_points - 512.0).abs() < 1e-6);
 
-        // Retina 2x 1600x1000 -> 3200x2000 clamped to 2560x1600, snapshotWidth = 1280pt
-        let clamped = macos_ffi::ink_webview_snapshot_compute_plan(
-            1600.0,
-            1000.0,
-            2.0,
-            2560,
+        // 1x 800x600 -> 800x600 (within 1024px and 800k px caps), snapshotWidth = 800pt
+        let non_retina = macos_ffi::ink_webview_snapshot_compute_plan(
+            800.0,
+            600.0,
+            1.0,
+            1024,
             0,
             DEFAULT_MAX_TOTAL_PIXELS,
         );
-        assert_eq!(clamped.target_pixel_width, 2560);
-        assert_eq!(clamped.target_pixel_height, 1600);
-        assert!((clamped.snapshot_width_points - 1280.0).abs() < 1e-6);
+        assert_eq!(non_retina.target_pixel_width, 800);
+        assert_eq!(non_retina.target_pixel_height, 600);
+        assert!((non_retina.snapshot_width_points - 800.0).abs() < 1e-6);
 
-        // Tall aspect ratio respects 16M pixel hard cap.
+        // Tall aspect ratio respects 800k pixel hard cap.
         let tall = macos_ffi::ink_webview_snapshot_compute_plan(
-            1280.0,
+            1024.0,
             5000.0,
             2.0,
-            2560,
+            1024,
             0,
             DEFAULT_MAX_TOTAL_PIXELS,
         );
@@ -216,7 +229,7 @@ fn macos_snapshot_plan_converts_clamped_pixels_back_to_appkit_points() {
             u64::from(tall.target_pixel_width) * u64::from(tall.target_pixel_height)
                 <= DEFAULT_MAX_TOTAL_PIXELS
         );
-        assert!(tall.target_pixel_width <= 2560);
+        assert!(tall.target_pixel_width <= 1024);
     }
 }
 
@@ -245,7 +258,7 @@ fn macos_cgimage_rasterization_preserves_top_to_bottom_row_order() {
         let mut out_h: u32 = 0;
         let ok = macos_ffi::ink_webview_snapshot_copy_rgba_from_cgimage(
             cg_image,
-            2560,
+            1024,
             0,
             DEFAULT_MAX_TOTAL_PIXELS,
             &mut out_ptr,

@@ -47,6 +47,13 @@ export interface AiSettingsBeamController {
   readonly handleCloudComplete: (triggerId: string) => void;
   readonly handleLocalComplete: (triggerId: string) => void;
   readonly clearCardTriggers: () => void;
+  readonly handleFullBackdropUpload?: (info: {
+    readonly triggerId: string;
+    readonly width: number;
+    readonly height: number;
+    readonly elapsedMs: number;
+  }) => void;
+  readonly handleFullContextLost?: (info: { readonly triggerId: string | null }) => void;
   readonly handleFullFirstFrame?: (
     info: BeamFirstFrameInfo & { readonly triggerId: string },
   ) => void;
@@ -279,6 +286,36 @@ export function useAiSettingsBeam(input: {
     setLocalTrigger(null);
   }, []);
 
+  const handleFullBackdropUpload = useCallback(
+    (info: {
+      readonly triggerId: string;
+      readonly width: number;
+      readonly height: number;
+      readonly elapsedMs: number;
+    }) => {
+      if (!import.meta.env.DEV || surface !== "settings-window") return;
+      orchestratorRef.current?.traceSettingsBeamBackdropUploadDev({
+        triggerId: info.triggerId,
+        emittedAt: emittedAtByTriggerRef.current.get(info.triggerId),
+        width: info.width,
+        height: info.height,
+        elapsedMs: info.elapsedMs,
+      });
+    },
+    [surface],
+  );
+
+  const handleFullContextLost = useCallback(
+    (info: { readonly triggerId: string | null }) => {
+      if (!import.meta.env.DEV || surface !== "settings-window") return;
+      orchestratorRef.current?.traceSettingsBeamContextLostDev({
+        triggerId: info.triggerId,
+        emittedAt: info.triggerId ? emittedAtByTriggerRef.current.get(info.triggerId) : undefined,
+      });
+    },
+    [surface],
+  );
+
   const handleFullFirstFrame = useCallback(
     (info: BeamFirstFrameInfo & { readonly triggerId: string }) => {
       if (!import.meta.env.DEV || surface !== "settings-window") return;
@@ -314,6 +351,8 @@ export function useAiSettingsBeam(input: {
     handleCloudComplete,
     handleLocalComplete,
     clearCardTriggers,
+    handleFullBackdropUpload,
+    handleFullContextLost,
     handleFullFirstFrame,
     handleFullPerfReport,
   };

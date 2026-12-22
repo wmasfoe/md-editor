@@ -129,6 +129,7 @@ interface FakeWebGL {
   readonly bindTexture: ReturnType<typeof vi.fn>;
   readonly texParameteri: ReturnType<typeof vi.fn>;
   readonly texImage2D: ReturnType<typeof vi.fn>;
+  readonly texSubImage2D: ReturnType<typeof vi.fn>;
   readonly pixelStorei: ReturnType<typeof vi.fn>;
 }
 
@@ -144,6 +145,7 @@ function createFakeWebGL(): FakeWebGL {
   const bindTexture = vi.fn();
   const texParameteri = vi.fn();
   const texImage2D = vi.fn();
+  const texSubImage2D = vi.fn();
   const pixelStorei = vi.fn();
   const gl = {
     VERTEX_SHADER: 35633,
@@ -195,6 +197,7 @@ function createFakeWebGL(): FakeWebGL {
     pixelStorei,
     texParameteri,
     texImage2D,
+    texSubImage2D,
     getUniformLocation: vi.fn((_program: unknown, name: string) => {
       let location = uniformLocations.get(name);
       if (!location) {
@@ -237,6 +240,7 @@ function createFakeWebGL(): FakeWebGL {
     bindTexture,
     texParameteri,
     texImage2D,
+    texSubImage2D,
     pixelStorei,
   };
 }
@@ -713,6 +717,7 @@ describe("AiActivationBeamOverlay", () => {
     const fake = createFakeWebGL();
     getContextSpy.mockImplementation(((contextId: string) =>
       contextId === "webgl" ? fake.gl : null) as never);
+    const onBackdropUpload = vi.fn();
     const pixels = new Uint8Array(4 * 4 * 4).fill(255);
 
     renderOverlay({
@@ -721,12 +726,25 @@ describe("AiActivationBeamOverlay", () => {
         backdrop: { width: 4, height: 4, pixels, premultiplied: true },
       }),
       debugLabel: "main",
+      onBackdropUpload,
     });
 
-    // 上传纹理且不翻转 Y、不重复预乘，使用 CLAMP_TO_EDGE + LINEAR。
+    // 关闭 MSAA 与 depth/stencil 以避免 Retina 2x 全屏 2D quad 无用带宽开销。
+    expect(getContextSpy).toHaveBeenCalledWith("webgl", {
+      alpha: true,
+      premultipliedAlpha: true,
+      antialias: false,
+      depth: false,
+      stencil: false,
+      preserveDrawingBuffer: false,
+      powerPreference: "high-performance",
+    });
+
+    // 上传纹理且不翻转 Y、不重复预乘、使用 4 字节对齐与 CLAMP_TO_EDGE + LINEAR。
     expect(fake.createTexture).toHaveBeenCalledTimes(1);
     expect(fake.pixelStorei).toHaveBeenCalledWith(fake.gl.UNPACK_FLIP_Y_WEBGL, 0);
     expect(fake.pixelStorei).toHaveBeenCalledWith(fake.gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
+    expect(fake.pixelStorei).toHaveBeenCalledWith(fake.gl.UNPACK_ALIGNMENT, 4);
     expect(fake.texParameteri).toHaveBeenCalledWith(
       fake.gl.TEXTURE_2D,
       fake.gl.TEXTURE_WRAP_S,
@@ -746,8 +764,36 @@ describe("AiActivationBeamOverlay", () => {
       0,
       fake.gl.RGBA,
       fake.gl.UNSIGNED_BYTE,
+      null,
+    );
+    expect(fake.texSubImage2D).toHaveBeenCalledWith(
+      fake.gl.TEXTURE_2D,
+      0,
+      0,
+      0,
+      4,
+      4,
+      fake.gl.RGBA,
+      fake.gl.UNSIGNED_BYTE,
       pixels,
     );
+    expect(onBackdropUpload).toHaveBeenCalledTimes(1);
+    expect(onBackdropUpload).toHaveBeenCalledWith(
+      expect.objectContaining({ triggerId: "beam-gpu-1", width: 4, height: 4 }),
+    );
+
+    // 同 trigger.id 的 React 重渲染绝不能重复上传纹理。
+    renderOverlay({
+      trigger: fullTrigger({
+        id: "beam-gpu-1",
+        backdrop: { width: 4, height: 4, pixels, premultiplied: true },
+      }),
+      theme: "dark",
+      debugLabel: "main",
+      onBackdropUpload,
+    });
+    expect(fake.texSubImage2D).toHaveBeenCalledTimes(1);
+    expect(onBackdropUpload).toHaveBeenCalledTimes(1);
 
     // 绝不挂载 SVG 滤镜或写入 style.filter。
     expect(rootContainer.querySelector("[data-ai-beam-filter]")).toBeNull();
@@ -769,6 +815,42 @@ describe("AiActivationBeamOverlay", () => {
       label: "main",
       refractionBackend: "gpu-backdrop",
     });
+  });
+
+  it("大于 256KB 的底图按 <= 256KB 行条带分块调用 texSubImage2D 上传并支持 context lost 回调", () => {
+    const fake = createFakeWebGL();
+    getContextSpy.mockImplementation(((contextId: string) =>
+      contextId === "webgl" ? fake.gl : null) as never);
+    const onContextLost = vi.fn();
+
+    // 512 x 256 RGBA = 524,288 bytes (512KB) -> 必须拆成两片 512 x 128 (256KB)。
+    const width = 512;
+    const height = 256;
+    const pixels = new Uint8Array(width * height * 4);
+    renderOverlay({
+      trigger: fullTrigger({
+        id: "beam-chunked-upload",
+        backdrop: { width, height, pixels, premultiplied: true },
+      }),
+      onContextLost,
+    });
+
+    expect(fake.texImage2D).toHaveBeenCalledTimes(1);
+    expect(fake.texSubImage2D).toHaveBeenCalledTimes(2);
+    for (const call of fake.texSubImage2D.mock.calls) {
+      const chunkBytes = (call[8] as Uint8Array).byteLength;
+      expect(chunkBytes).toBeLessThanOrEqual(256 * 1024);
+    }
+    expect(fake.texSubImage2D.mock.calls[0]?.[3]).toBe(0);
+    expect(fake.texSubImage2D.mock.calls[0]?.[5]).toBe(128);
+    expect(fake.texSubImage2D.mock.calls[1]?.[3]).toBe(128);
+    expect(fake.texSubImage2D.mock.calls[1]?.[5]).toBe(128);
+
+    const canvas = rootContainer.querySelector("canvas")!;
+    act(() => {
+      canvas.dispatchEvent(new Event("webglcontextlost", { cancelable: true }));
+    });
+    expect(onContextLost).toHaveBeenCalledWith({ triggerId: "beam-chunked-upload" });
   });
 
   it("GPU backdrop 在 cancelToken 中断或卸载时立即释放显存纹理", () => {

@@ -50,6 +50,7 @@ export {
   type BeamPerfTracker,
 } from "./beam-perf";
 export {
+  GLASS_BEAM_BACKDROP_UPLOAD_CHUNK_BYTES,
   GLASS_BEAM_CANCEL_FADE_MS,
   GLASS_BEAM_FRAGMENT_SHADER,
   GLASS_BEAM_FULL_DURATION_MS,

@@ -20,8 +20,8 @@ mod tests;
 
 pub(crate) const SNAPSHOT_MAGIC: u32 = 0x494B_534E;
 pub(crate) const SNAPSHOT_HEADER_BYTES: usize = 12;
-pub(crate) const DEFAULT_MAX_PIXEL_WIDTH: u32 = 2560;
-pub(crate) const DEFAULT_MAX_TOTAL_PIXELS: u64 = 16_000_000;
+pub(crate) const DEFAULT_MAX_PIXEL_WIDTH: u32 = 1024;
+pub(crate) const DEFAULT_MAX_TOTAL_PIXELS: u64 = 800_000;
 
 static IN_FLIGHT_WINDOWS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 

@@ -9,8 +9,8 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 
 export const WEBVIEW_SNAPSHOT_MAGIC = 0x494b534e;
 export const WEBVIEW_SNAPSHOT_HEADER_BYTES = 12;
-export const WEBVIEW_SNAPSHOT_DEFAULT_MAX_WIDTH = 2560;
-export const WEBVIEW_SNAPSHOT_MAX_TOTAL_PIXELS = 16_000_000;
+export const WEBVIEW_SNAPSHOT_DEFAULT_MAX_WIDTH = 1024;
+export const WEBVIEW_SNAPSHOT_MAX_TOTAL_PIXELS = 800_000;
 
 export type SettingsBeamMode = "gpu-snapshot" | "svg-rgb" | "svg-single";
 

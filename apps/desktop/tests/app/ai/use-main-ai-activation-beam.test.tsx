@@ -26,7 +26,7 @@ vi.mock("../../../src/desktop/ai-activation-beam", () => ({
 }));
 
 vi.mock("../../../src/desktop/webview-snapshot", () => ({
-  WEBVIEW_SNAPSHOT_DEFAULT_MAX_WIDTH: 2560,
+  WEBVIEW_SNAPSHOT_DEFAULT_MAX_WIDTH: 1024,
   captureSelfWebviewSnapshot: mocks.captureSelfWebviewSnapshot,
   isGpuBeamSnapshotDisabled: mocks.isGpuBeamSnapshotDisabled,
   isMacosWebviewSnapshotSupported: mocks.isMacosWebviewSnapshotSupported,
@@ -115,7 +115,7 @@ describe("useMainAiActivationBeam", () => {
     );
     expect(mocks.captureSelfWebviewSnapshot).toHaveBeenCalledWith(
       expect.objectContaining({
-        maxPixelWidth: 2560,
+        maxPixelWidth: 1024,
         timeoutMs: 140,
       }),
     );

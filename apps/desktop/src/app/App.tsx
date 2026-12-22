@@ -598,6 +598,8 @@ function MainApp({
             theme={beamTheme}
             refractionTargetRef={mainBeam.contentRef}
             debugLabel={import.meta.env.DEV ? "main" : undefined}
+            onBackdropUpload={import.meta.env.DEV ? mainBeam.handleBackdropUpload : undefined}
+            onContextLost={import.meta.env.DEV ? mainBeam.handleContextLost : undefined}
             onFirstFrame={import.meta.env.DEV ? mainBeam.handleFirstFrame : undefined}
             onPerfReport={import.meta.env.DEV ? mainBeam.handlePerfReport : undefined}
             onComplete={mainBeam.handleComplete}

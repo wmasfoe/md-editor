@@ -16,6 +16,13 @@ export interface MainAiActivationBeamState {
   readonly cancelToken: number;
   readonly contentRef: RefObject<HTMLDivElement | null>;
   readonly handleComplete: (triggerId: string) => void;
+  readonly handleBackdropUpload: (info: {
+    readonly triggerId: string;
+    readonly width: number;
+    readonly height: number;
+    readonly elapsedMs: number;
+  }) => void;
+  readonly handleContextLost: (info: { readonly triggerId: string | null }) => void;
   readonly handleFirstFrame: (info: BeamFirstFrameInfo & { readonly triggerId: string }) => void;
   readonly handlePerfReport: (report: BeamPerfReport & { readonly triggerId: string }) => void;
 }
@@ -72,6 +79,22 @@ export function useMainAiActivationBeam(
     setTrigger((current) => (current?.id === triggerId ? null : current));
   }, []);
 
+  const handleBackdropUpload = useCallback(
+    (info: {
+      readonly triggerId: string;
+      readonly width: number;
+      readonly height: number;
+      readonly elapsedMs: number;
+    }) => {
+      runtimeHandleRef.current?.handleBackdropUpload(info);
+    },
+    [],
+  );
+
+  const handleContextLost = useCallback((info: { readonly triggerId: string | null }) => {
+    runtimeHandleRef.current?.handleContextLost(info);
+  }, []);
+
   const handleFirstFrame = useCallback(
     (info: BeamFirstFrameInfo & { readonly triggerId: string }) => {
       runtimeHandleRef.current?.handleFirstFrame(info);
@@ -91,6 +114,8 @@ export function useMainAiActivationBeam(
     cancelToken,
     contentRef,
     handleComplete,
+    handleBackdropUpload,
+    handleContextLost,
     handleFirstFrame,
     handlePerfReport,
   };

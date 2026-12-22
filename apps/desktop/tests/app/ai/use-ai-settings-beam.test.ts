@@ -20,7 +20,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 vi.mock("../../../src/desktop/webview-snapshot", () => ({
-  WEBVIEW_SNAPSHOT_DEFAULT_MAX_WIDTH: 2560,
+  WEBVIEW_SNAPSHOT_DEFAULT_MAX_WIDTH: 1024,
   captureSelfWebviewSnapshot: beamEmit.captureSnapshot,
   isGpuBeamSnapshotDisabled: () => Boolean(window.__INKPOINT_DISABLE_GPU_BEAM_SNAPSHOT__),
   isMacosWebviewSnapshotSupported: () =>
