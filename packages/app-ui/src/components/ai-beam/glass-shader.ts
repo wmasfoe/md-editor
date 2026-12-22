@@ -1,13 +1,16 @@
 /**
  * @file glass-shader.ts
- * @description AI 开启光束的 WebGL1 光学着色器与渲染器。
+ * @description AI 开启光束的 WebGL1 光学着色器与渲染器（支持纯 GPU 单 Pass 3 通道 RGB 底图折射）。
  *
  * 移植自定稿 v7 原型并合入 UI Designer 终审 3 条光学微调：
  * 1. 单圈纯厚液态玻璃环（无二次余波 / 无中心内环），极弱水晶边棱色散（0.14 暗 / 0.18 浅）；
  * 2. 宣纸浅色移除前侧暗带、仅保留轻折影 `backTrough` 且 shadowAlpha 降至 0.07（暖灰阴影）；
  * 3. 四周液态彩虹流光：炭焙深色保持防眩光 0.60 / 0.52 并提高朱砂与暖金纯度；宣纸浅色压低 cIris 权重至 0.62。
- * 另支持 `uReducedTransparency`（四周内辉收窄至 25%）与 `uCancelFade`（180ms 柔和中止淡出）。
+ * 另支持 `uReducedTransparency`（四周内辉收窄至 25%）、`uCancelFade`（180ms 柔和中止淡出）
+ * 以及 `uHasBackdrop` + `uBackdrop`（macOS WKWebView 原生快照单 Pass GPU 3 通道色散折射）。
  */
+
+import { isValidBeamBackdrop, type AiActivationBeamBackdrop } from "./beam-geometry";
 
 /** WebGL1 顶点着色器（全屏三角带）。 */
 export const GLASS_BEAM_VERTEX_SHADER = `
@@ -17,7 +20,7 @@ void main() {
 }
 `;
 
-/** WebGL1 片元着色器（单圈厚液态玻璃环 + 四周液态彩虹流光）。 */
+/** WebGL1 片元着色器（单圈厚液态玻璃环 + 单 Pass RGB 折射 + 四周液态彩虹流光）。 */
 export const GLASS_BEAM_FRAGMENT_SHADER = `
 precision highp float;
 uniform vec2 uRes;
@@ -30,6 +33,9 @@ uniform float uSubtle;
 uniform float uRadius;
 uniform float uReducedTransparency;
 uniform float uCancelFade;
+uniform float uHasBackdrop;
+uniform float uBackdropPremultiplied;
+uniform sampler2D uBackdrop;
 
 float sdRoundedBox(vec2 p, vec2 b, float r) {
   vec2 q = abs(p) - b + r;
@@ -79,11 +85,19 @@ void main() {
   vec3 cShadow = uIsDark > 0.5 ? vec3(0.02, 0.02, 0.025) : vec3(0.32, 0.28, 0.24);
   float amp = mix(1.0, 0.66, uSubtle);
 
+  vec2 centered = p - uRes * 0.5;
+  float sd = sdRoundedBox(centered, uRes * 0.5 - vec2(1.0), uRadius);
+  float insideMask = smoothstep(1.5, -0.5, sd);
+  float edgeDist = max(0.0, -sd);
+
   float waveDur = mix(1.24, 0.68, uSubtle);
   float waveR = easeOutQuart(clamp(uTime / waveDur, 0.0, 1.0)) * (uMaxR * 1.15);
   vec3 lightCol = vec3(0.0);
   float lightEnergy = 0.0;
   float shadowAccum = 0.0;
+  float ringMask = 0.0;
+  vec3 refrPremul = vec3(0.0);
+  float refrAlpha = 0.0;
 
   // 玻璃环只在主波窗口内计算；uTime >= waveDur 后完全跳过环的 atan / sin / cos / exp /
   // glassHeight / glassSlope / fresnel / spec / caust* 重运算，仅保留四周流光。
@@ -162,14 +176,34 @@ void main() {
     lightCol += (subtleDispCol / max(0.001, refractionStrength)) * eGlassRefr;
 
     lightEnergy += eCore + eGlassSpec + eGlassBody + eGlassRefr * 0.85;
+
+    // === 单 Pass GPU 3 通道 RGB 底图折射 ===
+    if (uHasBackdrop > 0.5 && waveEnv > 0.015) {
+      float rectEdgeDist = min(min(p.x, uRes.x - p.x), min(p.y, uRes.y - p.y));
+      float edgeGuard = smoothstep(0.0, 20.0, min(edgeDist, rectEdgeDist));
+      ringMask = smoothstep(2.15, 0.85, abs(u)) * smoothstep(0.015, 0.14, waveEnv) * edgeGuard;
+      if (ringMask > 0.001) {
+        float baseScale = (uIsDark > 0.5 ? 24.0 : 30.0) * waveEnv;
+        float chromaSpread = (uIsDark > 0.5 ? 1.1 : 1.5) * waveEnv;
+        vec2 refrDir = rDir * (slope * 0.486 * edgeGuard);
+        vec2 uvR = clamp((p + refrDir * (baseScale + chromaSpread)) / uRes, 0.0, 1.0);
+        vec2 uvG = clamp((p + refrDir * baseScale) / uRes, 0.0, 1.0);
+        vec2 uvB = clamp((p + refrDir * max(0.0, baseScale - chromaSpread)) / uRes, 0.0, 1.0);
+
+        vec4 sR = texture2D(uBackdrop, uvR);
+        vec4 sG = texture2D(uBackdrop, uvG);
+        vec4 sB = texture2D(uBackdrop, uvB);
+
+        refrAlpha = clamp(max(sG.a, max(sR.a, sB.a)), 0.0, 1.0);
+        refrPremul = uBackdropPremultiplied > 0.5
+          ? vec3(sR.r, sG.g, sB.b)
+          : vec3(sR.r * sR.a, sG.g * sG.a, sB.b * sB.a);
+        refrPremul = min(refrPremul, vec3(refrAlpha));
+      }
+    }
   }
 
   // 3) 定稿：末尾窗口四周液态彩虹流动。
-  vec2 centered = p - uRes * 0.5;
-  float sd = sdRoundedBox(centered, uRes * 0.5 - vec2(1.0), uRadius);
-  float insideMask = smoothstep(1.5, -0.5, sd);
-  float edgeDist = max(0.0, -sd);
-
   float pAng = atan(centered.y / max(1.0, uRes.y), centered.x / max(1.0, uRes.x));
   float flowSpeed = mix(2.35, 3.0, uSubtle);
   float flowPhase = pAng - uTime * flowSpeed;
@@ -215,6 +249,13 @@ void main() {
   vec3 outPremul = premulLight + premulShadow * (1.0 - lightAlpha);
   float outAlpha = clamp(lightAlpha + shadowAccum * (1.0 - lightAlpha), 0.0, maxAlpha);
 
+  if (ringMask > 0.001) {
+    vec3 glassOverBackdrop = outPremul + refrPremul * (1.0 - outAlpha);
+    float glassOverAlpha = clamp(outAlpha + refrAlpha * (1.0 - outAlpha), 0.0, 1.0);
+    outPremul = mix(outPremul, glassOverBackdrop, ringMask);
+    outAlpha = mix(outAlpha, glassOverAlpha, ringMask);
+  }
+
   // 外部取消打断：180ms 内平滑乘 1→0 淡出后卸载，绝不硬切闪断。
   float fade = clamp(uCancelFade, 0.0, 1.0);
   gl_FragColor = vec4(outPremul * fade, outAlpha * fade);
@@ -248,6 +289,8 @@ export const GLASS_BEAM_TAIL_BORDER_DEPTH_FACTOR = 3.5;
 /** 尾段四周流光条带宽度上限（CSS px）。 */
 export const GLASS_BEAM_TAIL_BORDER_MAX_PX =
   GLASS_BEAM_TAIL_BORDER_MAX_BLOOM_DEPTH * GLASS_BEAM_TAIL_BORDER_DEPTH_FACTOR;
+/** 单次 WebGL texSubImage2D 上传上限（256 KB），避免打满 WebKit GPUProcess IPC 流缓冲。 */
+export const GLASS_BEAM_BACKDROP_UPLOAD_CHUNK_BYTES = 256 * 1024;
 
 /** WebGL 每帧渲染状态。 */
 export interface GlassBeamRenderState {
@@ -268,6 +311,8 @@ export interface GlassBeamRenderState {
 /** 玻璃光束 WebGL 渲染器（常驻复用，不得在 idle 时销毁 context / buffer）。 */
 export interface GlassBeamRenderer {
   render(state: GlassBeamRenderState): void;
+  setBackdrop(backdrop: AiActivationBeamBackdrop | null): void;
+  clearBackdrop(): void;
   clear(): void;
 }
 
@@ -336,7 +381,11 @@ export function createGlassBeamRenderer(canvas: HTMLCanvasElement): GlassBeamRen
     gl = canvas.getContext("webgl", {
       alpha: true,
       premultipliedAlpha: true,
-      antialias: true,
+      antialias: false,
+      depth: false,
+      stencil: false,
+      preserveDrawingBuffer: false,
+      powerPreference: "high-performance",
     }) as WebGLRenderingContext | null;
   } catch {
     gl = null;
@@ -416,16 +465,28 @@ export function createGlassBeamRenderer(canvas: HTMLCanvasElement): GlassBeamRen
     uRadius: context.getUniformLocation(program, "uRadius"),
     uReducedTransparency: context.getUniformLocation(program, "uReducedTransparency"),
     uCancelFade: context.getUniformLocation(program, "uCancelFade"),
+    uHasBackdrop: context.getUniformLocation(program, "uHasBackdrop"),
+    uBackdropPremultiplied: context.getUniformLocation(program, "uBackdropPremultiplied"),
+    uBackdrop: context.getUniformLocation(program, "uBackdrop"),
   };
 
   const setUniform1f = (location: WebGLUniformLocation | null, value: number) => {
     if (location !== null) context.uniform1f(location, value);
+  };
+  const setUniform1i = (location: WebGLUniformLocation | null, value: number) => {
+    if (location !== null && typeof context.uniform1i === "function") {
+      context.uniform1i(location, value);
+    }
   };
   const setUniform2f = (location: WebGLUniformLocation | null, x: number, y: number) => {
     if (location !== null) context.uniform2f(location, x, y);
   };
 
   let tailBorderGeometry: TailBorderGeometry | null = null;
+  let backdropTexture: WebGLTexture | null = null;
+  let hasBackdrop = false;
+  let backdropPremultiplied = true;
+
   const setActiveBuffer = (buffer: WebGLBuffer): void => {
     context.bindBuffer(context.ARRAY_BUFFER, buffer);
     context.enableVertexAttribArray(positionLocation);
@@ -439,7 +500,111 @@ export function createGlassBeamRenderer(canvas: HTMLCanvasElement): GlassBeamRen
     }
   };
 
+  const clearBackdrop = (): void => {
+    hasBackdrop = false;
+    if (backdropTexture !== null) {
+      if (!isContextLost()) {
+        if (typeof context.activeTexture === "function") {
+          context.activeTexture(context.TEXTURE0);
+        }
+        if (typeof context.bindTexture === "function") {
+          context.bindTexture(context.TEXTURE_2D, null);
+        }
+        if (typeof context.deleteTexture === "function") {
+          context.deleteTexture(backdropTexture);
+        }
+      }
+      backdropTexture = null;
+    }
+  };
+
+  const setBackdrop = (backdrop: AiActivationBeamBackdrop | null): void => {
+    if (isContextLost() || !isValidBeamBackdrop(backdrop)) {
+      clearBackdrop();
+      return;
+    }
+    if (
+      typeof context.createTexture !== "function" ||
+      typeof context.bindTexture !== "function" ||
+      typeof context.texParameteri !== "function" ||
+      typeof context.texImage2D !== "function"
+    ) {
+      clearBackdrop();
+      return;
+    }
+
+    if (!backdropTexture) {
+      backdropTexture = context.createTexture();
+      if (!backdropTexture) {
+        clearBackdrop();
+        return;
+      }
+    }
+
+    if (typeof context.activeTexture === "function") {
+      context.activeTexture(context.TEXTURE0);
+    }
+    context.bindTexture(context.TEXTURE_2D, backdropTexture);
+    if (typeof context.pixelStorei === "function") {
+      context.pixelStorei(context.UNPACK_FLIP_Y_WEBGL, 0);
+      context.pixelStorei(context.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
+      context.pixelStorei(context.UNPACK_ALIGNMENT, 4);
+    }
+    context.texParameteri(context.TEXTURE_2D, context.TEXTURE_WRAP_S, context.CLAMP_TO_EDGE);
+    context.texParameteri(context.TEXTURE_2D, context.TEXTURE_WRAP_T, context.CLAMP_TO_EDGE);
+    context.texParameteri(context.TEXTURE_2D, context.TEXTURE_MIN_FILTER, context.LINEAR);
+    context.texParameteri(context.TEXTURE_2D, context.TEXTURE_MAG_FILTER, context.LINEAR);
+    // 先分配空显存纹理（0 字节 IPC），再按 <= 256KB 行条带分块上传，防止打死共享内存流缓冲区。
+    context.texImage2D(
+      context.TEXTURE_2D,
+      0,
+      context.RGBA,
+      backdrop.width,
+      backdrop.height,
+      0,
+      context.RGBA,
+      context.UNSIGNED_BYTE,
+      null,
+    );
+    const rowBytes = backdrop.width * 4;
+    const rowsPerChunk = Math.max(1, Math.floor(GLASS_BEAM_BACKDROP_UPLOAD_CHUNK_BYTES / rowBytes));
+    if (typeof context.texSubImage2D === "function") {
+      for (let y = 0; y < backdrop.height; y += rowsPerChunk) {
+        const chunkHeight = Math.min(rowsPerChunk, backdrop.height - y);
+        const startByte = y * rowBytes;
+        const endByte = (y + chunkHeight) * rowBytes;
+        context.texSubImage2D(
+          context.TEXTURE_2D,
+          0,
+          0,
+          y,
+          backdrop.width,
+          chunkHeight,
+          context.RGBA,
+          context.UNSIGNED_BYTE,
+          backdrop.pixels.subarray(startByte, endByte),
+        );
+      }
+    } else {
+      context.texImage2D(
+        context.TEXTURE_2D,
+        0,
+        context.RGBA,
+        backdrop.width,
+        backdrop.height,
+        0,
+        context.RGBA,
+        context.UNSIGNED_BYTE,
+        backdrop.pixels,
+      );
+    }
+    hasBackdrop = true;
+    backdropPremultiplied = backdrop.premultiplied !== false;
+  };
+
   return {
+    setBackdrop,
+    clearBackdrop,
     render(state: GlassBeamRenderState): void {
       if (isContextLost()) return;
       const width = Math.max(1, state.width);
@@ -470,6 +635,8 @@ export function createGlassBeamRenderer(canvas: HTMLCanvasElement): GlassBeamRen
         ? GLASS_BEAM_SUBTLE_WAVE_DURATION_SEC
         : GLASS_BEAM_FULL_WAVE_DURATION_SEC;
       if (state.timeSec >= waveDurSec) {
+        setUniform1f(uniforms.uHasBackdrop, 0);
+        setUniform1f(uniforms.uBackdropPremultiplied, 1);
         // 尾段只有四周流光有效：跳过窗口中部大片空白像素的 fragment shader。
         if (
           !tailBorderGeometry ||
@@ -489,10 +656,26 @@ export function createGlassBeamRenderer(canvas: HTMLCanvasElement): GlassBeamRen
         return;
       }
 
+      if (hasBackdrop && backdropTexture !== null) {
+        if (typeof context.activeTexture === "function") {
+          context.activeTexture(context.TEXTURE0);
+        }
+        if (typeof context.bindTexture === "function") {
+          context.bindTexture(context.TEXTURE_2D, backdropTexture);
+        }
+        setUniform1i(uniforms.uBackdrop, 0);
+        setUniform1f(uniforms.uHasBackdrop, 1);
+        setUniform1f(uniforms.uBackdropPremultiplied, backdropPremultiplied ? 1 : 0);
+      } else {
+        setUniform1f(uniforms.uHasBackdrop, 0);
+        setUniform1f(uniforms.uBackdropPremultiplied, 1);
+      }
+
       setActiveBuffer(quadBuffer);
       context.drawArrays(context.TRIANGLE_STRIP, 0, 4);
     },
     clear(): void {
+      clearBackdrop();
       if (isContextLost()) return;
       context.viewport(0, 0, Math.max(0, canvas.width), Math.max(0, canvas.height));
       context.clearColor(0, 0, 0, 0);

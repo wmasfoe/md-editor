@@ -1,7 +1,11 @@
 /**
  * @file beam-perf.ts
- * @description 仅 DEV 构建启用的单次光晕帧率遥测：记录波峰帧与尾段帧耗时，单行输出。
+ * @description 仅 DEV 构建启用的单次光晕帧率遥测：记录波峰帧、尾段帧、首帧 drawMs、
+ * 首帧结束到下一帧 rAF 入口的 nextRafMs 与折射后端。
  */
+
+/** 当前光束使用的折射后端标识。 */
+export type AiBeamRefractionBackend = "gpu-backdrop" | "svg-rgb" | "svg-single" | "none";
 
 /** 单次光晕结束时输出的 DEV 遥测字段。 */
 export interface BeamPerfReport {
@@ -13,16 +17,37 @@ export interface BeamPerfReport {
   readonly tailP95Ms: number;
   readonly receiveLagMs: number;
   readonly delayMs: number;
+  readonly nextRafMs: number;
+  readonly refractionBackend: AiBeamRefractionBackend;
+}
+
+/** 首帧实际 render 调用完成后的 DEV 遥测负载。 */
+export interface BeamFirstFrameInfo {
+  readonly refractionBackend: AiBeamRefractionBackend;
+  readonly frameNowMs: number;
+  readonly drawMs: number;
 }
 
 /** 单次运行期帧采样器。 */
 export interface BeamPerfTracker {
+  /** 在每次 `rAF` 回调入口调用，用于在第二帧入口精确测得首帧结束到下一帧入口的 `nextRafMs`。 */
+  recordFrameEntry(entryNowMs: number): void;
   /**
+   * 在实际 `renderer.render(...)` 调用返回之后记录当帧耗时。
+   *
    * @param frameNowMs 当前帧时间（与 performance.now 同钟，ms）
    * @param elapsedSec 相对光束起点经过的秒数（>= 0）
    * @param waveDurSec 主波时长（秒）
+   * @param drawMs 本帧 `render()` 调用耗时（ms）
+   * @param renderEndNowMs `render()` 返回后的单调时钟时间（ms）
    */
-  recordFrame(frameNowMs: number, elapsedSec: number, waveDurSec: number): void;
+  recordFrameRendered(
+    frameNowMs: number,
+    elapsedSec: number,
+    waveDurSec: number,
+    drawMs: number,
+    renderEndNowMs: number,
+  ): void;
   /** 结束本次采样并（DEV + debugLabel 时）输出一行 `[ai-beam-perf]`。 */
   finish(): void;
 }
@@ -34,7 +59,8 @@ function isDevBuild(): boolean {
 }
 
 const noopTracker: BeamPerfTracker = {
-  recordFrame: () => {},
+  recordFrameEntry: () => {},
+  recordFrameRendered: () => {},
   finish: () => {},
 };
 
@@ -59,6 +85,9 @@ export function createBeamPerfTracker(options: {
   readonly debugLabel?: string;
   readonly receiveLagMs?: number;
   readonly delayMs: number;
+  readonly refractionBackend?: AiBeamRefractionBackend;
+  readonly onFirstFrame?: (info: BeamFirstFrameInfo) => void;
+  readonly onFinish?: (report: BeamPerfReport) => void;
 }): BeamPerfTracker {
   if (!isDevBuild() || !options.debugLabel) return noopTracker;
   const label = options.debugLabel;
@@ -66,17 +95,42 @@ export function createBeamPerfTracker(options: {
     ? Math.max(0, options.receiveLagMs ?? 0)
     : 0;
   const delayMs = Number.isFinite(options.delayMs) ? Math.max(0, options.delayMs) : 0;
+  const refractionBackend = options.refractionBackend ?? "none";
 
   let previousFrameMs: number | null = null;
   let totalFrames = 0;
   let waveFrames = 0;
   const waveDurations: number[] = [];
   const tailDurations: number[] = [];
+  let firstFrameNotified = false;
+  let firstFrameRenderEndMs: number | null = null;
+  let nextRafMs: number | null = null;
   let finished = false;
 
   return {
-    recordFrame(frameNowMs: number, elapsedSec: number, waveDurSec: number): void {
+    recordFrameEntry(entryNowMs: number): void {
+      if (finished || !Number.isFinite(entryNowMs)) return;
+      if (firstFrameRenderEndMs !== null && nextRafMs === null) {
+        nextRafMs = round2(Math.max(0, entryNowMs - firstFrameRenderEndMs));
+      }
+    },
+    recordFrameRendered(
+      frameNowMs: number,
+      elapsedSec: number,
+      waveDurSec: number,
+      drawMs: number,
+      renderEndNowMs: number,
+    ): void {
       if (finished || !Number.isFinite(frameNowMs)) return;
+      if (!firstFrameNotified) {
+        firstFrameNotified = true;
+        firstFrameRenderEndMs = Number.isFinite(renderEndNowMs) ? renderEndNowMs : frameNowMs;
+        options.onFirstFrame?.({
+          refractionBackend,
+          frameNowMs,
+          drawMs: round2(Math.max(0, drawMs)),
+        });
+      }
       totalFrames += 1;
       const inWave = elapsedSec < waveDurSec;
       if (inWave) waveFrames += 1;
@@ -99,8 +153,11 @@ export function createBeamPerfTracker(options: {
         tailP95Ms: round2(percentile(tailDurations, 0.95)),
         receiveLagMs: round2(receiveLagMs),
         delayMs: round2(delayMs),
+        nextRafMs: nextRafMs ?? 0,
+        refractionBackend,
       };
       console.info("[ai-beam-perf]", report);
+      options.onFinish?.(report);
     },
   };
 }

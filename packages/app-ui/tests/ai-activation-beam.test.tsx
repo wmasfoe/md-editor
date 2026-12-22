@@ -12,6 +12,12 @@ import {
   type AiActivationBeamTrigger,
 } from "../src/components/ai-beam/AiActivationBeamOverlay";
 import {
+  clearAllBeamBackdropsForTests,
+  releaseBeamBackdrop,
+  storeBeamBackdrop,
+  takeBeamBackdrop,
+} from "../src/components/ai-beam/backdrop-store";
+import {
   GLASS_RING_EDGE_GUARD_PX,
   getEdgeGuardMaskDataUrl,
   getGlassRingDisplacementDataUrl,
@@ -121,16 +127,32 @@ function beamRoot(): HTMLElement {
 interface FakeWebGL {
   readonly gl: WebGLRenderingContext;
   readonly uniform1fCalls: Map<string, number[]>;
+  readonly uniform1iCalls: Map<string, number[]>;
   readonly uniform2fCalls: Map<string, Array<[number, number]>>;
   readonly drawArrays: ReturnType<typeof vi.fn>;
+  readonly createTexture: ReturnType<typeof vi.fn>;
+  readonly deleteTexture: ReturnType<typeof vi.fn>;
+  readonly bindTexture: ReturnType<typeof vi.fn>;
+  readonly texParameteri: ReturnType<typeof vi.fn>;
+  readonly texImage2D: ReturnType<typeof vi.fn>;
+  readonly texSubImage2D: ReturnType<typeof vi.fn>;
+  readonly pixelStorei: ReturnType<typeof vi.fn>;
 }
 
-/** 构造最小 WebGL 上下文替身，验证渲染器调用与 uniform 传递。 */
+/** 构造最小 WebGL 上下文替身，验证渲染器调用、纹理生命周期与 uniform 传递。 */
 function createFakeWebGL(): FakeWebGL {
   const uniformLocations = new Map<string, { readonly name: string }>();
   const uniform1fCalls = new Map<string, number[]>();
+  const uniform1iCalls = new Map<string, number[]>();
   const uniform2fCalls = new Map<string, Array<[number, number]>>();
   const drawArrays = vi.fn();
+  const createTexture = vi.fn(() => ({ id: Math.random() }));
+  const deleteTexture = vi.fn();
+  const bindTexture = vi.fn();
+  const texParameteri = vi.fn();
+  const texImage2D = vi.fn();
+  const texSubImage2D = vi.fn();
+  const pixelStorei = vi.fn();
   const gl = {
     VERTEX_SHADER: 35633,
     FRAGMENT_SHADER: 35632,
@@ -142,6 +164,20 @@ function createFakeWebGL(): FakeWebGL {
     TRIANGLE_STRIP: 5,
     TRIANGLES: 4,
     COLOR_BUFFER_BIT: 16384,
+    TEXTURE_2D: 3553,
+    TEXTURE0: 33984,
+    TEXTURE_WRAP_S: 10242,
+    TEXTURE_WRAP_T: 10243,
+    TEXTURE_MIN_FILTER: 10241,
+    TEXTURE_MAG_FILTER: 10240,
+    CLAMP_TO_EDGE: 33071,
+    LINEAR: 9729,
+    RGBA: 6408,
+    UNSIGNED_BYTE: 5121,
+    UNPACK_FLIP_Y_WEBGL: 37440,
+    UNPACK_PREMULTIPLY_ALPHA_WEBGL: 37441,
+    UNPACK_ALIGNMENT: 3317,
+    isContextLost: vi.fn(() => false),
     createShader: vi.fn(() => ({})),
     shaderSource: vi.fn(),
     compileShader: vi.fn(),
@@ -160,6 +196,14 @@ function createFakeWebGL(): FakeWebGL {
     getAttribLocation: vi.fn(() => 0),
     enableVertexAttribArray: vi.fn(),
     vertexAttribPointer: vi.fn(),
+    createTexture,
+    deleteTexture,
+    bindTexture,
+    activeTexture: vi.fn(),
+    pixelStorei,
+    texParameteri,
+    texImage2D,
+    texSubImage2D,
     getUniformLocation: vi.fn((_program: unknown, name: string) => {
       let location = uniformLocations.get(name);
       if (!location) {
@@ -177,6 +221,12 @@ function createFakeWebGL(): FakeWebGL {
       list.push(value);
       uniform1fCalls.set(location.name, list);
     }),
+    uniform1i: vi.fn((location: { readonly name: string } | null, value: number) => {
+      if (!location) return;
+      const list = uniform1iCalls.get(location.name) ?? [];
+      list.push(value);
+      uniform1iCalls.set(location.name, list);
+    }),
     uniform2f: vi.fn((location: { readonly name: string } | null, x: number, y?: number) => {
       if (!location) return;
       const list = uniform2fCalls.get(location.name) ?? [];
@@ -185,7 +235,20 @@ function createFakeWebGL(): FakeWebGL {
     }),
     drawArrays,
   } as unknown as WebGLRenderingContext;
-  return { gl, uniform1fCalls, uniform2fCalls, drawArrays };
+  return {
+    gl,
+    uniform1fCalls,
+    uniform1iCalls,
+    uniform2fCalls,
+    drawArrays,
+    createTexture,
+    deleteTexture,
+    bindTexture,
+    texParameteri,
+    texImage2D,
+    texSubImage2D,
+    pixelStorei,
+  };
 }
 
 beforeEach(() => {
@@ -646,12 +709,358 @@ describe("AiActivationBeamOverlay", () => {
       label: "main",
       delayMs: 60,
       receiveLagMs: 42,
+      refractionBackend: "svg-rgb",
     });
     expect(report.totalFrames).toBeGreaterThan(0);
     expect(report.waveFrames).toBeGreaterThan(0);
     expect(report.waveP95Ms).toBeGreaterThan(0);
     expect(report.waveMaxMs).toBeGreaterThan(0);
     expect(report.tailP95Ms).toBeGreaterThan(0);
+  });
+
+  it("传入有效 backdrop 时上传 WebGL 纹理走纯 GPU 折射，不挂载 SVG filter 并在 1.24s 后释放纹理", () => {
+    const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
+    const fake = createFakeWebGL();
+    getContextSpy.mockImplementation(((contextId: string) =>
+      contextId === "webgl" ? fake.gl : null) as never);
+    const onBackdropUpload = vi.fn();
+    const onFirstFrame = vi.fn();
+    const onPerfReport = vi.fn();
+    const pixels = new Uint8Array(4 * 4 * 4).fill(255);
+    const backdropToken = storeBeamBackdrop(
+      { width: 4, height: 4, pixels, premultiplied: true },
+      "main",
+    )!;
+
+    const trigger = fullTrigger({
+      id: "beam-gpu-1",
+      backdropToken,
+    });
+    expect("backdrop" in trigger).toBe(false);
+
+    renderOverlay({
+      trigger,
+      debugLabel: "main",
+      onBackdropUpload,
+      onFirstFrame,
+      onPerfReport,
+    });
+
+    // takeBeamBackdrop 在上传时已消费并删除 store 条目，防止 JS 侧常驻大缓冲。
+    expect(takeBeamBackdrop(backdropToken)).toBeNull();
+
+    // 关闭 MSAA 与 depth/stencil 以避免 Retina 2x 全屏 2D quad 无用带宽开销。
+    expect(getContextSpy).toHaveBeenCalledWith("webgl", {
+      alpha: true,
+      premultipliedAlpha: true,
+      antialias: false,
+      depth: false,
+      stencil: false,
+      preserveDrawingBuffer: false,
+      powerPreference: "high-performance",
+    });
+
+    // 上传纹理且不翻转 Y、不重复预乘、使用 4 字节对齐与 CLAMP_TO_EDGE + LINEAR。
+    expect(fake.createTexture).toHaveBeenCalledTimes(1);
+    expect(fake.pixelStorei).toHaveBeenCalledWith(fake.gl.UNPACK_FLIP_Y_WEBGL, 0);
+    expect(fake.pixelStorei).toHaveBeenCalledWith(fake.gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
+    expect(fake.pixelStorei).toHaveBeenCalledWith(fake.gl.UNPACK_ALIGNMENT, 4);
+    expect(fake.texParameteri).toHaveBeenCalledWith(
+      fake.gl.TEXTURE_2D,
+      fake.gl.TEXTURE_WRAP_S,
+      fake.gl.CLAMP_TO_EDGE,
+    );
+    expect(fake.texParameteri).toHaveBeenCalledWith(
+      fake.gl.TEXTURE_2D,
+      fake.gl.TEXTURE_MIN_FILTER,
+      fake.gl.LINEAR,
+    );
+    expect(fake.texImage2D).toHaveBeenCalledWith(
+      fake.gl.TEXTURE_2D,
+      0,
+      fake.gl.RGBA,
+      4,
+      4,
+      0,
+      fake.gl.RGBA,
+      fake.gl.UNSIGNED_BYTE,
+      null,
+    );
+    expect(fake.texSubImage2D).toHaveBeenCalledWith(
+      fake.gl.TEXTURE_2D,
+      0,
+      0,
+      0,
+      4,
+      4,
+      fake.gl.RGBA,
+      fake.gl.UNSIGNED_BYTE,
+      pixels,
+    );
+    expect(onBackdropUpload).toHaveBeenCalledTimes(1);
+    expect(onBackdropUpload).toHaveBeenCalledWith(
+      expect.objectContaining({ triggerId: "beam-gpu-1", width: 4, height: 4 }),
+    );
+    expect(onFirstFrame).not.toHaveBeenCalled();
+
+    // 同 trigger.id 的 React 重渲染绝不能重复上传纹理。
+    renderOverlay({
+      trigger: fullTrigger({
+        id: "beam-gpu-1",
+        backdropToken,
+      }),
+      theme: "dark",
+      debugLabel: "main",
+      onBackdropUpload,
+      onFirstFrame,
+      onPerfReport,
+    });
+    expect(fake.texSubImage2D).toHaveBeenCalledTimes(1);
+    expect(onBackdropUpload).toHaveBeenCalledTimes(1);
+
+    // 绝不挂载 SVG 滤镜或写入 style.filter。
+    expect(rootContainer.querySelector("[data-ai-beam-filter]")).toBeNull();
+    expect(targetElement.style.filter).toBe("");
+
+    // 首帧之后才触发 onFirstFrame，并携带 drawMs；主波期内（0..500ms）uHasBackdrop = 1。
+    act(() => stepFrames(500));
+    expect(onFirstFrame).toHaveBeenCalledTimes(1);
+    expect(onFirstFrame).toHaveBeenCalledWith(
+      expect.objectContaining({
+        triggerId: "beam-gpu-1",
+        refractionBackend: "gpu-backdrop",
+      }),
+    );
+    expect(typeof onFirstFrame.mock.calls[0]?.[0]?.drawMs).toBe("number");
+    expect(fake.uniform1fCalls.get("uHasBackdrop")?.includes(1)).toBe(true);
+    expect(targetElement.style.filter).toBe("");
+    expect(fake.deleteTexture).not.toHaveBeenCalled();
+
+    // 越过 1.24s 波尾：立刻 deleteTexture 释放显存并切回 uHasBackdrop = 0。
+    act(() => stepFrames(850));
+    expect(fake.deleteTexture).toHaveBeenCalledTimes(1);
+    expect(fake.uniform1fCalls.get("uHasBackdrop")?.at(-1)).toBe(0);
+
+    act(() => stepFrames(1700));
+    expect(infoSpy.mock.calls[0]?.[1]).toMatchObject({
+      label: "main",
+      refractionBackend: "gpu-backdrop",
+    });
+    expect(onPerfReport).toHaveBeenCalledTimes(1);
+    expect(typeof onPerfReport.mock.calls[0]?.[0]?.nextRafMs).toBe("number");
+    clearAllBeamBackdropsForTests();
+  });
+
+  it("大于 256KB 的底图按 <= 256KB 行条带分块调用 texSubImage2D 上传并支持 context lost 回调", () => {
+    const fake = createFakeWebGL();
+    getContextSpy.mockImplementation(((contextId: string) =>
+      contextId === "webgl" ? fake.gl : null) as never);
+    const onContextLost = vi.fn();
+
+    // 512 x 256 RGBA = 524,288 bytes (512KB) -> 必须拆成两片 512 x 128 (256KB)。
+    const width = 512;
+    const height = 256;
+    const pixels = new Uint8Array(width * height * 4);
+    const backdropToken = storeBeamBackdrop({ width, height, pixels, premultiplied: true }, "main");
+    renderOverlay({
+      trigger: fullTrigger({
+        id: "beam-chunked-upload",
+        backdropToken,
+      }),
+      onContextLost,
+    });
+
+    expect(fake.texImage2D).toHaveBeenCalledTimes(1);
+    expect(fake.texSubImage2D).toHaveBeenCalledTimes(2);
+    for (const call of fake.texSubImage2D.mock.calls) {
+      const chunkBytes = (call[8] as Uint8Array).byteLength;
+      expect(chunkBytes).toBeLessThanOrEqual(256 * 1024);
+    }
+    expect(fake.texSubImage2D.mock.calls[0]?.[3]).toBe(0);
+    expect(fake.texSubImage2D.mock.calls[0]?.[5]).toBe(128);
+    expect(fake.texSubImage2D.mock.calls[1]?.[3]).toBe(128);
+    expect(fake.texSubImage2D.mock.calls[1]?.[5]).toBe(128);
+
+    const canvas = rootContainer.querySelector("canvas")!;
+    act(() => {
+      canvas.dispatchEvent(new Event("webglcontextlost", { cancelable: true }));
+    });
+    expect(onContextLost).toHaveBeenCalledWith({ triggerId: "beam-chunked-upload" });
+  });
+
+  it("GPU backdrop 在 cancelToken 中断或卸载时立即释放显存纹理，store 支持同槽替换与手动释放", () => {
+    const fake = createFakeWebGL();
+    getContextSpy.mockImplementation(((contextId: string) =>
+      contextId === "webgl" ? fake.gl : null) as never);
+    const pixels = new Uint8Array(2 * 2 * 4).fill(200);
+    const staleToken = storeBeamBackdrop({ width: 2, height: 2, pixels }, "main")!;
+    const activeToken = storeBeamBackdrop({ width: 2, height: 2, pixels }, "main")!;
+    // 同槽新写入必须自动清掉旧槽，防止泄漏。
+    expect(takeBeamBackdrop(staleToken)).toBeNull();
+
+    renderOverlay({
+      trigger: fullTrigger({
+        id: "beam-gpu-cancel",
+        backdropToken: activeToken,
+      }),
+      cancelToken: 0,
+    });
+    act(() => stepFrames(120));
+    expect(fake.deleteTexture).not.toHaveBeenCalled();
+
+    // 取消中断时立刻释放纹理。
+    renderOverlay({
+      trigger: fullTrigger({
+        id: "beam-gpu-cancel",
+        backdropToken: activeToken,
+      }),
+      cancelToken: 1,
+    });
+    expect(fake.deleteTexture).toHaveBeenCalledTimes(1);
+
+    // 新触发进行中卸载时同样立刻释放纹理。
+    fake.deleteTexture.mockClear();
+    const unmountToken = storeBeamBackdrop({ width: 2, height: 2, pixels }, "main")!;
+    renderOverlay({
+      trigger: fullTrigger({
+        id: "beam-gpu-unmount",
+        backdropToken: unmountToken,
+      }),
+      cancelToken: 1,
+    });
+    act(() => stepFrames(64));
+    expect(fake.deleteTexture).not.toHaveBeenCalled();
+    act(() => {
+      root.unmount();
+    });
+    expect(fake.deleteTexture).toHaveBeenCalledTimes(1);
+
+    // releaseBeamBackdrop 清理未消费槽位。
+    const manualToken = storeBeamBackdrop({ width: 2, height: 2, pixels }, "settings")!;
+    releaseBeamBackdrop(manualToken);
+    expect(takeBeamBackdrop(manualToken)).toBeNull();
+  });
+
+  it("StrictMode 双重挂载携带 backdropToken 时二次 setup 仍走 gpu-backdrop，结束后释放缓存", () => {
+    const fake = createFakeWebGL();
+    getContextSpy.mockImplementation(((contextId: string) =>
+      contextId === "webgl" ? fake.gl : null) as never);
+    const onBackdropUpload = vi.fn();
+    const onFirstFrame = vi.fn();
+    const onPerfReport = vi.fn();
+    const pixels = new Uint8Array(2 * 2 * 4).fill(180);
+    const token = storeBeamBackdrop({ width: 2, height: 2, pixels, premultiplied: true }, "main")!;
+
+    act(() => {
+      root.render(
+        <StrictMode>
+          <AiActivationBeamOverlay
+            trigger={fullTrigger({ id: "beam-gpu-strict", backdropToken: token })}
+            theme="light"
+            debugLabel="main"
+            refractionTargetRef={{ current: targetElement }}
+            onBackdropUpload={onBackdropUpload}
+            onFirstFrame={onFirstFrame}
+            onPerfReport={onPerfReport}
+            onComplete={onComplete}
+          />
+        </StrictMode>,
+      );
+    });
+
+    // StrictMode setup -> cleanup -> setup：cleanup 释放首张纹理，二次 setup 复用缓存再次上传且走 GPU。
+    expect(takeBeamBackdrop(token)).toBeNull();
+    expect(fake.deleteTexture).toHaveBeenCalledTimes(1);
+    expect(onBackdropUpload).toHaveBeenCalledTimes(2);
+    expect(rootContainer.querySelector("[data-ai-beam-filter]")).toBeNull();
+    expect(targetElement.style.filter).toBe("");
+
+    act(() => stepFrames(500));
+    expect(onFirstFrame).toHaveBeenCalledTimes(1);
+    expect(onFirstFrame).toHaveBeenCalledWith(
+      expect.objectContaining({
+        triggerId: "beam-gpu-strict",
+        refractionBackend: "gpu-backdrop",
+      }),
+    );
+
+    // 越过 1.24s 波尾释放显存纹理，全部结束后完成回调触发且 backend 为 gpu-backdrop。
+    act(() => stepFrames(900));
+    expect(fake.deleteTexture).toHaveBeenCalledTimes(2);
+    act(() => stepFrames(1700));
+    expect(onPerfReport).toHaveBeenCalledWith(
+      expect.objectContaining({
+        triggerId: "beam-gpu-strict",
+        refractionBackend: "gpu-backdrop",
+      }),
+    );
+    expect(onComplete).toHaveBeenCalledWith("beam-gpu-strict");
+    clearAllBeamBackdropsForTests();
+  });
+
+  it("refractionMode 为 off 且携带 backdropToken 时禁用 GPU 折射并立即释放 token", () => {
+    const fake = createFakeWebGL();
+    getContextSpy.mockImplementation(((contextId: string) =>
+      contextId === "webgl" ? fake.gl : null) as never);
+    const onBackdropUpload = vi.fn();
+    const onFirstFrame = vi.fn();
+    const onPerfReport = vi.fn();
+    const pixels = new Uint8Array(2 * 2 * 4).fill(210);
+    const token = storeBeamBackdrop({ width: 2, height: 2, pixels, premultiplied: true }, "main")!;
+
+    renderOverlay({
+      trigger: fullTrigger({ id: "beam-gpu-off", backdropToken: token }),
+      refractionMode: "off",
+      debugLabel: "main",
+      onBackdropUpload,
+      onFirstFrame,
+      onPerfReport,
+    });
+
+    // token 已被立刻释放且未上传纹理。
+    expect(takeBeamBackdrop(token)).toBeNull();
+    expect(onBackdropUpload).not.toHaveBeenCalled();
+    expect(fake.texSubImage2D).not.toHaveBeenCalled();
+    expect(rootContainer.querySelector("[data-ai-beam-filter]")).toBeNull();
+    expect(targetElement.style.filter).toBe("");
+
+    act(() => stepFrames(500));
+    expect(onFirstFrame).toHaveBeenCalledWith(
+      expect.objectContaining({
+        triggerId: "beam-gpu-off",
+        refractionBackend: "none",
+      }),
+    );
+    expect(fake.uniform1fCalls.get("uHasBackdrop")?.every((val) => val === 0)).toBe(true);
+
+    act(() => stepFrames(2600));
+    expect(onPerfReport).toHaveBeenCalledWith(
+      expect.objectContaining({
+        triggerId: "beam-gpu-off",
+        refractionBackend: "none",
+      }),
+    );
+  });
+
+  it("着色的 GPU 单 Pass 3 通道折射包含方向保护、20px 边缘保护与预乘合成", () => {
+    const source = GLASS_BEAM_FRAGMENT_SHADER;
+    expect(source).toContain("uniform float uHasBackdrop;");
+    expect(source).toContain("uniform float uBackdropPremultiplied;");
+    expect(source).toContain("uniform sampler2D uBackdrop;");
+    expect(source).toContain(
+      "float edgeGuard = smoothstep(0.0, 20.0, min(edgeDist, rectEdgeDist));",
+    );
+    expect(source).toContain(
+      "ringMask = smoothstep(2.15, 0.85, abs(u)) * smoothstep(0.015, 0.14, waveEnv) * edgeGuard;",
+    );
+    expect(source).toContain(
+      "vec2 uvR = clamp((p + refrDir * (baseScale + chromaSpread)) / uRes, 0.0, 1.0);",
+    );
+    expect(source).toContain("vec2 uvG = clamp((p + refrDir * baseScale) / uRes, 0.0, 1.0);");
+    expect(source).toContain(
+      "vec2 uvB = clamp((p + refrDir * max(0.0, baseScale - chromaSpread)) / uRes, 0.0, 1.0);",
+    );
+    expect(source).toContain("vec3 glassOverBackdrop = outPremul + refrPremul * (1.0 - outAlpha);");
   });
 });
 

@@ -209,7 +209,7 @@ function MainApp({
 }) {
   const { t } = useTranslation();
   const { isSettingsOpen, settings } = useAppSettings();
-  const mainBeam = useMainAiActivationBeam();
+  const mainBeam = useMainAiActivationBeam({ themeMode: settings.theme.mode });
   const showMainBeamOverlay = useAiBeamIdleMount(mainBeam.trigger !== null);
   const beamTheme = resolveThemeColorScheme(settings.theme.mode) === "dark" ? "dark" : "light";
   const snapshot = useDocumentSnapshot();
@@ -598,6 +598,10 @@ function MainApp({
             theme={beamTheme}
             refractionTargetRef={mainBeam.contentRef}
             debugLabel={import.meta.env.DEV ? "main" : undefined}
+            onBackdropUpload={import.meta.env.DEV ? mainBeam.handleBackdropUpload : undefined}
+            onContextLost={import.meta.env.DEV ? mainBeam.handleContextLost : undefined}
+            onFirstFrame={import.meta.env.DEV ? mainBeam.handleFirstFrame : undefined}
+            onPerfReport={import.meta.env.DEV ? mainBeam.handlePerfReport : undefined}
             onComplete={mainBeam.handleComplete}
           />
         </Suspense>

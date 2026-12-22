@@ -17,10 +17,20 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type RefObjec
 import {
   BEAM_MAX_OFF_RECT_DISTANCE_PX,
   clampOffRectOrigin,
+  isValidBeamBackdrop,
+  type AiActivationBeamBackdrop,
   type AiActivationBeamIntensity,
+  type AiActivationBeamTrigger,
 } from "./beam-geometry";
+import { releaseBeamBackdrop, takeBeamBackdrop } from "./backdrop-store";
 import { AiBeamRefractionFilter } from "./AiBeamRefractionFilter";
-import { createBeamPerfTracker, type BeamPerfTracker } from "./beam-perf";
+import {
+  createBeamPerfTracker,
+  type AiBeamRefractionBackend,
+  type BeamFirstFrameInfo,
+  type BeamPerfReport,
+  type BeamPerfTracker,
+} from "./beam-perf";
 import {
   cancelScheduledFrame,
   clamp01,
@@ -64,22 +74,7 @@ import {
 export type AiActivationBeamTheme = "light" | "dark";
 /** 文字折射滤镜模式：rgb 色散 / single 单通道 / off 关闭。 */
 export type AiActivationBeamRefractionMode = "rgb" | "single" | "off";
-
-/** 一次光束触发描述；`id` 变化即视为新的触发并替换旧实例。 */
-export interface AiActivationBeamTrigger {
-  /** 每次触发唯一 ID。 */
-  readonly id: string;
-  /** 相对宿主容器左上角的 CSS 像素 X（允许负值或超界）。 */
-  readonly originX: number;
-  /** 相对宿主容器左上角的 CSS 像素 Y（允许负值或超界）。 */
-  readonly originY: number;
-  /** full 为 0→1 强玻璃环；subtle 为 1→2 卡片内轻量呼应。 */
-  readonly intensity: AiActivationBeamIntensity;
-  /** 延迟开始毫秒数（跨窗传播延迟）。 */
-  readonly delayMs?: number;
-  /** 跨窗事件从发射到主窗口收到的耗时（ms），用于 DEV 遥测。 */
-  readonly receiveLagMs?: number;
-}
+export type { AiActivationBeamTrigger };
 
 /** `AiActivationBeamOverlay` 属性。 */
 export interface AiActivationBeamOverlayProps {
@@ -89,12 +84,25 @@ export interface AiActivationBeamOverlayProps {
   readonly theme: AiActivationBeamTheme;
   /** 圆角半径（默认 12）。 */
   readonly cornerRadius?: number;
-  /** 仅 intensity === "full" 时对该内容层挂载边缘保护的 SVG 玻璃折射滤镜。 */
+  /** 仅 intensity === "full" 且未走 GPU 底图折射时对该内容层挂载边缘保护的 SVG 玻璃折射滤镜。 */
   readonly refractionTargetRef?: RefObject<HTMLElement | null>;
   /** 文字折射模式，默认 "rgb"；允许宿主按平台/性能切换。 */
   readonly refractionMode?: AiActivationBeamRefractionMode;
   /** 仅 DEV 传入（"settings" / "main"）；结束时打印单次 `[ai-beam-perf]` 遥测。 */
   readonly debugLabel?: string;
+  /** 仅 DEV GPU 底图纹理上传完成回调。 */
+  readonly onBackdropUpload?: (info: {
+    readonly triggerId: string;
+    readonly width: number;
+    readonly height: number;
+    readonly elapsedMs: number;
+  }) => void;
+  /** 仅 DEV WebGL 上下文丢失回调。 */
+  readonly onContextLost?: (info: { readonly triggerId: string | null }) => void;
+  /** 仅 DEV 首帧绘制完成回调。 */
+  readonly onFirstFrame?: (info: BeamFirstFrameInfo & { readonly triggerId: string }) => void;
+  /** 仅 DEV 单次光晕结束遥测回调。 */
+  readonly onPerfReport?: (report: BeamPerfReport & { readonly triggerId: string }) => void;
   /** 光束自然或取消结束后的回调。 */
   readonly onComplete?: (triggerId: string) => void;
 }
@@ -113,6 +121,8 @@ interface BeamRuntime {
   readonly startsAt: number;
   readonly reducedMotion: boolean;
   cancelStartedAt: number | null;
+  usingGpuBackdrop: boolean;
+  backdropCleared: boolean;
   filterMounted: boolean;
   filterApplied: boolean;
   completed: boolean;
@@ -150,6 +160,10 @@ export function AiActivationBeamOverlay({
   refractionTargetRef,
   refractionMode = "rgb",
   debugLabel,
+  onBackdropUpload,
+  onContextLost,
+  onFirstFrame,
+  onPerfReport,
   onComplete,
 }: AiActivationBeamOverlayProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -163,6 +177,10 @@ export function AiActivationBeamOverlay({
   const dispSingleRef = useRef<SVGFEDisplacementMapElement | null>(null);
   const runtimeRef = useRef<BeamRuntime | null>(null);
   const lastHandledTriggerIdRef = useRef<string | null>(null);
+  const strictModeBackdropCacheRef = useRef<{
+    readonly triggerId: string;
+    readonly backdrop: AiActivationBeamBackdrop;
+  } | null>(null);
   const lastCancelTokenRef = useRef<number | undefined>(cancelToken);
   const sizeRef = useRef<CanvasSize | null>(null);
   const rendererRef = useRef<GlassBeamRenderer | null>(null);
@@ -187,6 +205,10 @@ export function AiActivationBeamOverlay({
     cornerRadius,
     refractionTargetRef,
     refractionMode,
+    onBackdropUpload,
+    onContextLost,
+    onFirstFrame,
+    onPerfReport,
     onComplete,
   });
   propsRef.current = {
@@ -194,12 +216,24 @@ export function AiActivationBeamOverlay({
     cornerRadius,
     refractionTargetRef,
     refractionMode,
+    onBackdropUpload,
+    onContextLost,
+    onFirstFrame,
+    onPerfReport,
     onComplete,
   };
 
-  /** 清理 WebGL（保留 context/buffer）或 2D 降级画布，不重置 canvas 尺寸。 */
+  /** 清理 WebGL（含删除 GPU 底图纹理）或 2D 降级画布，不重置 canvas 尺寸。 */
   const clearRenderSurface = useCallback((runtimeRenderer?: GlassBeamRenderer | null) => {
     clearCanvasElement(canvasRef.current, runtimeRenderer ?? rendererRef.current);
+  }, []);
+
+  /** 立即释放当前运行期绑定的 GPU 底图显存纹理。 */
+  const releaseRuntimeBackdrop = useCallback((runtime: BeamRuntime | null) => {
+    if (!runtime || runtime.backdropCleared) return;
+    runtime.backdropCleared = true;
+    runtime.usingGpuBackdrop = false;
+    runtime.renderer?.clearBackdrop();
   }, []);
 
   /** 卸除文字折射滤镜并复位位移通道缩放。 */
@@ -232,6 +266,10 @@ export function AiActivationBeamOverlay({
       runtime.completed = true;
       runtime.filterMounted = false;
       runtime.filterApplied = false;
+      if (strictModeBackdropCacheRef.current?.triggerId === runtime.triggerId) {
+        strictModeBackdropCacheRef.current = null;
+      }
+      releaseRuntimeBackdrop(runtime);
       detachRefraction();
       clearRenderSurface(runtime.renderer);
       if (runtimeRef.current === runtime) runtimeRef.current = null;
@@ -240,7 +278,7 @@ export function AiActivationBeamOverlay({
         propsRef.current.onComplete?.(runtime.triggerId);
       }
     },
-    [clearRenderSurface, detachRefraction],
+    [clearRenderSurface, detachRefraction, releaseRuntimeBackdrop],
   );
 
   /** 逐帧驱动：取消淡出、降级动效、WebGL/2D 绘制与 SVG 折射更新。 */
@@ -248,7 +286,9 @@ export function AiActivationBeamOverlay({
     (runtime: BeamRuntime, frameTime: number) => {
       if (runtime.completed) return;
       runtime.frame = null;
-      const now = Number.isFinite(frameTime) ? frameTime : currentTimeMs();
+      const entryNowMs = currentTimeMs();
+      runtime.perf?.recordFrameEntry(entryNowMs);
+      const now = Number.isFinite(frameTime) ? frameTime : entryNowMs;
       const props = propsRef.current;
       const elapsedMs = now - runtime.startsAt;
 
@@ -314,7 +354,6 @@ export function AiActivationBeamOverlay({
         runtime.intensity === "subtle"
           ? GLASS_BEAM_SUBTLE_WAVE_DURATION_SEC
           : GLASS_BEAM_FULL_WAVE_DURATION_SEC;
-      runtime.perf?.recordFrame(now, elapsedSec, waveDurSec);
 
       // 尺寸完全来自 ResizeObserver/挂载时缓存，逐帧零布局读取。
       const { width, height } = sizeRef.current ?? { width: 1, height: 1 };
@@ -344,6 +383,7 @@ export function AiActivationBeamOverlay({
         runtime.renderer = renderer;
       }
 
+      const renderStartedAt = currentTimeMs();
       if (renderer) {
         renderer.render({
           width,
@@ -371,9 +411,28 @@ export function AiActivationBeamOverlay({
           cancelFade,
         });
       }
+      const renderEndNowMs = currentTimeMs();
+      runtime.perf?.recordFrameRendered(
+        now,
+        elapsedSec,
+        waveDurSec,
+        renderEndNowMs - renderStartedAt,
+        renderEndNowMs,
+      );
 
-      // === SVG 文字折射：仅 full 且 refractionMode != "off"；波纹一过立即清空 style.filter ===
-      if (runtime.intensity !== "full" || props.refractionMode === "off") {
+      // === 折射控制：GPU 底图模式彻底跳过 SVG；waveDur 后立刻释放显存纹理 ===
+      if (runtime.usingGpuBackdrop) {
+        if (elapsedSec >= waveDurSec || props.refractionMode === "off") {
+          if (strictModeBackdropCacheRef.current?.triggerId === runtime.triggerId) {
+            strictModeBackdropCacheRef.current = null;
+          }
+          releaseRuntimeBackdrop(runtime);
+        }
+        if (runtime.filterApplied || runtime.filterMounted) {
+          detachRefraction();
+          runtime.filterMounted = false;
+        }
+      } else if (runtime.intensity !== "full" || props.refractionMode === "off") {
         if (runtime.filterApplied || runtime.filterMounted) {
           detachRefraction();
           runtime.filterMounted = false;
@@ -463,7 +522,7 @@ export function AiActivationBeamOverlay({
 
       runtime.frame = scheduleFrame((next) => stepRuntime(runtime, next));
     },
-    [detachRefraction, filterId, stopRuntime],
+    [detachRefraction, filterId, releaseRuntimeBackdrop, stopRuntime],
   );
 
   // canvas 上下文丢失/恢复：失效缓存 renderer，下一次渲染自动重建，不重建 canvas。
@@ -472,10 +531,19 @@ export function AiActivationBeamOverlay({
     if (!canvas) return;
     const handleContextLost = (event: Event) => {
       event.preventDefault();
+      const runtime = runtimeRef.current;
+      const lostTriggerId = runtime?.triggerId ?? null;
+      if (runtime) {
+        if (strictModeBackdropCacheRef.current?.triggerId === runtime.triggerId) {
+          strictModeBackdropCacheRef.current = null;
+        }
+        runtime.backdropCleared = true;
+        runtime.usingGpuBackdrop = false;
+        runtime.renderer = null;
+      }
       invalidateGlassBeamRenderer(canvas);
       rendererRef.current = null;
-      const runtime = runtimeRef.current;
-      if (runtime) runtime.renderer = null;
+      propsRef.current.onContextLost?.({ triggerId: lostTriggerId });
     };
     const handleContextRestored = () => {
       // 先清掉丢失期间可能缓存的 null，确保下一帧/下次触发重新编译并拿到恢复后的 context。
@@ -547,6 +615,7 @@ export function AiActivationBeamOverlay({
       stopRuntime(runtimeRef.current, false);
       clearRenderSurface();
       lastHandledTriggerIdRef.current = null;
+      strictModeBackdropCacheRef.current = null;
       setActiveBeam(null);
       return;
     }
@@ -556,10 +625,67 @@ export function AiActivationBeamOverlay({
 
     const isReducedMotion = reducedMotion;
     const delayMs = Number.isFinite(trigger.delayMs) ? Math.max(0, trigger.delayMs ?? 0) : 0;
+
+    let renderer: GlassBeamRenderer | null = null;
+    if (!isReducedMotion && canvasRef.current) {
+      if (!rendererRef.current) rendererRef.current = getGlassBeamRenderer(canvasRef.current);
+      renderer = rendererRef.current;
+    }
+
+    const allowsRefraction =
+      !isReducedMotion && trigger.intensity === "full" && refractionMode !== "off";
+    let backdrop: AiActivationBeamBackdrop | null = null;
+    if (!allowsRefraction) {
+      releaseBeamBackdrop(trigger.backdropToken);
+      strictModeBackdropCacheRef.current = null;
+    } else {
+      if (strictModeBackdropCacheRef.current?.triggerId !== trigger.id) {
+        strictModeBackdropCacheRef.current = null;
+      }
+      const taken = takeBeamBackdrop(trigger.backdropToken);
+      if (isValidBeamBackdrop(taken)) {
+        // React StrictMode 会先后执行 setup → cleanup → setup；仅在同 trigger 生命周期内缓存一次，
+        // 波纹结束、取消或新触发到达时立刻置空释放内存。
+        strictModeBackdropCacheRef.current = { triggerId: trigger.id, backdrop: taken };
+        backdrop = taken;
+      } else if (strictModeBackdropCacheRef.current?.triggerId === trigger.id) {
+        backdrop = strictModeBackdropCacheRef.current.backdrop;
+      }
+    }
+
+    const canUseGpuBackdrop =
+      allowsRefraction && renderer !== null && isValidBeamBackdrop(backdrop);
+
+    const triggerId = trigger.id;
+    if (canUseGpuBackdrop && renderer && backdrop) {
+      const uploadStartedAt = currentTimeMs();
+      renderer.setBackdrop(backdrop);
+      propsRef.current.onBackdropUpload?.({
+        triggerId,
+        width: backdrop.width,
+        height: backdrop.height,
+        elapsedMs: Math.max(0, currentTimeMs() - uploadStartedAt),
+      });
+    } else {
+      renderer?.clearBackdrop();
+    }
+
     const wouldMountFilter =
-      trigger.intensity === "full" && refractionMode !== "off" && !isReducedMotion;
+      !canUseGpuBackdrop &&
+      trigger.intensity === "full" &&
+      refractionMode !== "off" &&
+      !isReducedMotion;
+
+    const refractionBackend: AiBeamRefractionBackend = canUseGpuBackdrop
+      ? "gpu-backdrop"
+      : wouldMountFilter
+        ? refractionMode === "single"
+          ? "svg-single"
+          : "svg-rgb"
+        : "none";
+
     const runtime: BeamRuntime = {
-      triggerId: trigger.id,
+      triggerId,
       intensity: trigger.intensity,
       originX: trigger.originX,
       originY: trigger.originY,
@@ -567,11 +693,13 @@ export function AiActivationBeamOverlay({
       startsAt: currentTimeMs() + delayMs,
       reducedMotion: isReducedMotion,
       cancelStartedAt: null,
+      usingGpuBackdrop: canUseGpuBackdrop,
+      backdropCleared: !canUseGpuBackdrop,
       filterMounted: wouldMountFilter,
       filterApplied: false,
       completed: false,
       frame: null,
-      renderer: null,
+      renderer,
       displacementUrl: null,
       displacementUrlResolved: false,
       edgeMaskSizeKey: "",
@@ -579,6 +707,9 @@ export function AiActivationBeamOverlay({
         debugLabel,
         receiveLagMs: trigger.receiveLagMs,
         delayMs,
+        refractionBackend,
+        onFirstFrame: (info) => propsRef.current.onFirstFrame?.({ ...info, triggerId }),
+        onFinish: (report) => propsRef.current.onPerfReport?.({ ...report, triggerId }),
       }),
     };
     runtimeRef.current = runtime;
@@ -589,10 +720,6 @@ export function AiActivationBeamOverlay({
       filterMounted: wouldMountFilter,
     });
 
-    if (!isReducedMotion && canvasRef.current) {
-      if (!rendererRef.current) rendererRef.current = getGlassBeamRenderer(canvasRef.current);
-      runtime.renderer = rendererRef.current;
-    }
     runtime.frame = scheduleFrame((time) => stepRuntime(runtime, time));
   }, [
     clearRenderSurface,
@@ -604,7 +731,7 @@ export function AiActivationBeamOverlay({
     trigger,
   ]);
 
-  // cancelToken 递增：立即卸除文字折射滤镜，着色器/降级层在 180ms 内柔和淡出。
+  // cancelToken 递增：立即卸除文字折射滤镜并释放 GPU 底图纹理，着色器/降级层在 180ms 内柔和淡出。
   useEffect(() => {
     const previous = lastCancelTokenRef.current;
     lastCancelTokenRef.current = cancelToken;
@@ -612,6 +739,8 @@ export function AiActivationBeamOverlay({
     const runtime = runtimeRef.current;
     if (!runtime || runtime.completed || runtime.cancelStartedAt !== null) return;
     runtime.cancelStartedAt = currentTimeMs();
+    strictModeBackdropCacheRef.current = null;
+    releaseRuntimeBackdrop(runtime);
     if (runtime.filterMounted) {
       runtime.filterMounted = false;
       setActiveBeam((current) =>
@@ -619,9 +748,9 @@ export function AiActivationBeamOverlay({
       );
     }
     detachRefraction();
-  }, [cancelToken, detachRefraction]);
+  }, [cancelToken, detachRefraction, releaseRuntimeBackdrop]);
 
-  // 卸载清理：取消 RAF、清空滤镜与画布内容，不触发 onComplete。
+  // 卸载清理：取消 RAF、清空滤镜、释放 GPU 底图纹理与画布内容，不触发 onComplete。
   useEffect(() => {
     return () => {
       const runtime = runtimeRef.current;
@@ -633,13 +762,14 @@ export function AiActivationBeamOverlay({
       runtime.completed = true;
       runtime.filterMounted = false;
       runtime.filterApplied = false;
+      releaseRuntimeBackdrop(runtime);
       runtimeRef.current = null;
       // StrictMode 会先 cleanup 再重放 setup：重置触发去重标记，确保同一 trigger.id 仍能重新启动。
       lastHandledTriggerIdRef.current = null;
       detachRefraction();
       clearRenderSurface(runtime.renderer);
     };
-  }, [clearRenderSurface, detachRefraction]);
+  }, [clearRenderSurface, detachRefraction, releaseRuntimeBackdrop]);
 
   const showFilter = Boolean(
     activeBeam &&

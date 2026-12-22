@@ -10,6 +10,7 @@ export {
   type AiActivationBeamTheme,
   type AiActivationBeamTrigger,
 } from "./AiActivationBeamOverlay";
+export { releaseBeamBackdrop, storeBeamBackdrop, takeBeamBackdrop } from "./backdrop-store";
 export {
   BEAM_BASE_DELAY_MS,
   BEAM_EVENT_TTL_MS,
@@ -20,7 +21,9 @@ export {
   clampOffRectOrigin,
   computeCrossWindowDelayMs,
   createBeamEventDeduper,
+  isValidBeamBackdrop,
   projectCrossWindowOrigin,
+  type AiActivationBeamBackdrop,
   type AiActivationBeamEventPayload,
   type AiActivationBeamIntensity,
   type BeamEventDeduper,
@@ -40,8 +43,15 @@ export {
   isBeamRefractionAssetsReady,
   prewarmBeamRefractionAssets,
 } from "./displacement-map";
-export { createBeamPerfTracker, type BeamPerfReport, type BeamPerfTracker } from "./beam-perf";
 export {
+  createBeamPerfTracker,
+  type AiBeamRefractionBackend,
+  type BeamFirstFrameInfo,
+  type BeamPerfReport,
+  type BeamPerfTracker,
+} from "./beam-perf";
+export {
+  GLASS_BEAM_BACKDROP_UPLOAD_CHUNK_BYTES,
   GLASS_BEAM_CANCEL_FADE_MS,
   GLASS_BEAM_FRAGMENT_SHADER,
   GLASS_BEAM_FULL_DURATION_MS,

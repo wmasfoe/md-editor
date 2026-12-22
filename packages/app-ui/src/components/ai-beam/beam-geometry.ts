@@ -9,6 +9,46 @@
 /** 光束强度：full 为 0→1 全关点亮首个引擎；subtle 为 1→2 仅新卡片轻量呼应。 */
 export type AiActivationBeamIntensity = "full" | "subtle";
 
+/** GPU 单 Pass 折射底图快照（默认来自 WKWebView.takeSnapshot 的预乘 RGBA8 像素）。 */
+export interface AiActivationBeamBackdrop {
+  readonly width: number;
+  readonly height: number;
+  readonly pixels: Uint8Array;
+  readonly premultiplied?: boolean;
+}
+
+/** 一次光束触发描述；`id` 变化即视为新的触发并替换旧实例（不含任何大像素缓冲）。 */
+export interface AiActivationBeamTrigger {
+  /** 每次触发唯一 ID。 */
+  readonly id: string;
+  /** 相对宿主容器左上角的 CSS 像素 X（允许负值或超界）。 */
+  readonly originX: number;
+  /** 相对宿主容器左上角的 CSS 像素 Y（允许负值或超界）。 */
+  readonly originY: number;
+  /** full 为 0→1 强玻璃环；subtle 为 1→2 卡片内轻量呼应。 */
+  readonly intensity: AiActivationBeamIntensity;
+  /** 延迟开始毫秒数（跨窗传播延迟）。 */
+  readonly delayMs?: number;
+  /** 跨窗事件从发射到主窗口收到的耗时（ms），用于 DEV 遥测。 */
+  readonly receiveLagMs?: number;
+  /** 指向模块私有底图 store 的轻量字符串 token（避免大 Uint8Array 进 React props）。 */
+  readonly backdropToken?: string | null;
+}
+
+/** 校验底图快照尺寸与 RGBA8 字节长度是否精确匹配。 */
+export function isValidBeamBackdrop(
+  backdrop: AiActivationBeamBackdrop | null | undefined,
+): backdrop is AiActivationBeamBackdrop {
+  if (!backdrop) return false;
+  const { width, height, pixels } = backdrop;
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) {
+    return false;
+  }
+  if (!(pixels instanceof Uint8Array)) return false;
+  const expectedBytes = width * height * 4;
+  return Number.isSafeInteger(expectedBytes) && pixels.byteLength === expectedBytes;
+}
+
 /** 跨窗口广播的 AI 启动光束事件负载（物理坐标 + 源窗口内点击 CSS 坐标）。 */
 export interface AiActivationBeamEventPayload {
   readonly eventId: string;

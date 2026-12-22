@@ -22,6 +22,7 @@ import type {
   BeamEventDeduper,
 } from "@md-editor/app-ui/ai-beam";
 import { safeUnlisten, type TauriUnlistenFn } from "./safe-unlisten";
+import { recordBeamEmittedAtDev, traceAiBeamDev } from "./ai-beam-trace";
 import { isSettingsWindow } from "./settings-window";
 import { MAIN_WINDOW_LABEL } from "./window-labels";
 
@@ -296,6 +297,13 @@ function dispatchCrossWindowBeamPayload(
     sourceCssY,
   };
   try {
+    if (import.meta.env.DEV) {
+      traceAiBeamDev({
+        stage: "settings_click",
+        eventId: payload.eventId,
+        sinceClickMs: 0,
+      });
+    }
     void Promise.resolve(emitTo(MAIN_WINDOW_LABEL, AI_ACTIVATION_BEAM_EVENT, payload)).catch(() => {
       // 发射失败绝不阻塞设置开关。
     });
@@ -476,6 +484,16 @@ export function listenToCrossWindowAiBeam(
       nowMs,
     });
     const receiveLagMs = Math.max(0, nowMs - payload.emittedAt);
+    if (import.meta.env.DEV) {
+      recordBeamEmittedAtDev(payload.eventId, payload.emittedAt);
+      traceAiBeamDev({
+        stage: "main_event_received",
+        eventId: payload.eventId,
+        sinceClickMs: receiveLagMs,
+        receiveLagMs,
+        delayMs,
+      });
+    }
     handlers.onTrigger({
       id: payload.eventId,
       originX: clamped.x,
