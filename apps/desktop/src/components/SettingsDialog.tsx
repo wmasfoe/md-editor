@@ -53,6 +53,7 @@ import { openAboutWindowWithToast } from "../desktop/about-window";
 import { APP_DISPLAY_NAME } from "../lib/app-name";
 import { safeUnlisten } from "../desktop/safe-unlisten";
 import { isDictationPlatformSupported } from "../dictation/platform";
+import { isActivationHapticSupported } from "../app/haptic/activation-haptic";
 
 // 「本地 MCP 连接」是 AI 设置页内的一个独立小节：它不依赖 AI 提供商 / API key / 内置 AI 开关 /
 // 联网状态，因此始终渲染；懒加载只为把它留在按需分包里（首屏预算不变）。
@@ -113,6 +114,7 @@ export function SettingsPage({
   const aiBeam = useAiSettingsBeam({ surface, themeMode: ctrl.themeDraft.mode });
   const showFullBeamOverlay = useAiBeamIdleMount(aiBeam.fullTrigger !== null);
   const beamTheme = resolveThemeColorScheme(ctrl.themeDraft.mode) === "dark" ? "dark" : "light";
+  const activationHapticSupported = isActivationHapticSupported();
   const { closeSettings, hideSettingsWindowAfterRollback, saveSettings } = ctrl;
 
   const cloudEnabled = ctrl.aiSettingsDraft.cloudEnabled;
@@ -272,6 +274,18 @@ export function SettingsPage({
                   enableMarkdownLint: checked,
                 })),
             }}
+            operationSound={{
+              checked: ctrl.operationSoundDraft,
+              onChange: ctrl.setOperationSoundDraft,
+            }}
+            activationHaptic={
+              activationHapticSupported
+                ? {
+                    checked: ctrl.activationHapticDraft,
+                    onChange: ctrl.setActivationHapticDraft,
+                  }
+                : undefined
+            }
             assetsDirectory={{
               value: ctrl.assetsDirectoryDraft,
               onChange: ctrl.setAssetsDirectoryDraft,
@@ -451,6 +465,7 @@ export function SettingsPage({
       },
     ],
     [
+      activationHapticSupported,
       aiBeam,
       beamTheme,
       ctrl,

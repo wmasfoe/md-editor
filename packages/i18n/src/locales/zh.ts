@@ -212,6 +212,12 @@ export const zh = {
       lintTitle: "规范检查",
       enableMarkdownLint: "Markdown 实时规范检查",
       lintHint: "基于 markdownlint 的实时规范诊断与波浪线提示。",
+      soundTitle: "提示音",
+      operationSound: "操作音效",
+      operationSoundDesc: "接受 AI 补全、应用 AI 修复或开启 AI 时播放提示音",
+      activationHaptic: "开启 AI 时提供触感反馈",
+      activationHapticDesc:
+        "本地和云端 AI 都关闭时，用触控板开启其中一项会轻震一次。仅限支持触感的触控板。",
       assetsTitle: "图片资源",
       assetsField: "图片资源目录",
       assetsPlaceholder: "./assets 或 ${filename}.assets",

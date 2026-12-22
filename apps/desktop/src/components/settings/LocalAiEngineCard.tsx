@@ -20,6 +20,7 @@ import { isLocalAiRuntimeReady } from "../../app/ai/local-ai-runtime-ready";
 import type { LocalAiRuntimeStatus } from "../../app/ai/local-ai-runtime-state";
 import type { LocalAiDataSummary } from "../../app/ai/local-ai-data-summary";
 import type { AiEngineToggleSource } from "../../app/ai/ai-settings-beam-types";
+import { createTrustedPointerGestureTracker } from "../../app/haptic/pointer-gesture";
 import { CollapsibleReveal } from "./CollapsibleReveal";
 import { LocalDataCleanupBar } from "./LocalDataCleanupBar";
 import { LocalModelGrid } from "./LocalModelGrid";
@@ -91,6 +92,7 @@ export function LocalAiEngineCard({
   const { t } = useTranslation();
   const cardRef = useRef<HTMLElement | null>(null);
   const switchRef = useRef<HTMLSpanElement | null>(null);
+  const pointerGestureRef = useRef(createTrustedPointerGestureTracker());
   const localEnabled = aiSettingsDraft.localModel.enabled;
 
   const runtimeReady = localAiRuntimeStatus
@@ -109,10 +111,12 @@ export function LocalAiEngineCard({
   const showLocalDataBar = !localEnabled && localDataSummary.hasData;
 
   const handleToggle = (checked: boolean) => {
+    const trustedPointerClick = pointerGestureRef.current.consume();
     if (onToggleEnabled) {
       onToggleEnabled(checked, {
         switchElement: switchRef.current,
         cardElement: cardRef.current,
+        trustedPointerClick,
       });
       return;
     }
@@ -126,7 +130,15 @@ export function LocalAiEngineCard({
       className={`${settingsCardClassName} relative`}
       aria-labelledby="local-ai-engine-title"
     >
-      <label className={`${settingsRowClassName} cursor-pointer`}>
+      <label
+        className={`${settingsRowClassName} cursor-pointer`}
+        onClickCapture={(event) => {
+          pointerGestureRef.current.recordClick(
+            event.nativeEvent.isTrusted,
+            event.nativeEvent.detail,
+          );
+        }}
+      >
         <span className="min-w-0 flex-1">
           <span id="local-ai-engine-title" className={settingsFieldLabelClassName}>
             {t("settings.ai.localTitle")}

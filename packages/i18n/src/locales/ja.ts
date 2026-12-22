@@ -214,6 +214,12 @@ export const ja: TranslationSchema = {
       lintTitle: "構文チェック",
       enableMarkdownLint: "Markdown をリアルタイムで検証",
       lintHint: "markdownlint に基づくリアルタイム診断と波線表示。",
+      soundTitle: "サウンド",
+      operationSound: "操作音",
+      operationSoundDesc: "AI 補完の受け入れ、AI 修正の適用、AI の有効化時に通知音を再生します",
+      activationHaptic: "AI 有効化時に触覚フィードバックを提供",
+      activationHapticDesc:
+        "ローカル AI とクラウド AI の両方がオフのとき、トラックパッドでどちらかをオンにすると、軽い触覚フィードバックが一度返ります。対応しているトラックパッド専用です。",
       assetsTitle: "画像リソース",
       assetsField: "画像アセット保存先",
       assetsPlaceholder: "./assets または ${filename}.assets",

@@ -16,6 +16,7 @@ import {
 } from "@md-editor/app-ui/settings";
 import type { UtoolsSettings } from "../utools/db-storage";
 import { resolveActiveUtoolsTheme } from "../utools/theme";
+import { playOperationSound, setOperationSoundEnabled } from "@md-editor/app-ui/sound";
 import { CloseIcon, InfoIcon } from "./Icons";
 import { UtoolsAiSettingsPanel } from "./UtoolsAiSettingsPanel";
 import { UTOOLS_SHORTCUTS } from "./settings-shortcuts";
@@ -72,6 +73,13 @@ export function SettingsModal({
         setBeamCancelToken((token) => token + 1);
         return;
       }
+      // uTools 仅有一个云端引擎：0 → 1 即首次点亮。先发提示音，不依赖光晕 DOM。
+      const firstEngineEnable = !settings.ai.cloudEnabled;
+      beamCounterRef.current += 1;
+      const triggerId = `utools-ai-cloud-${beamCounterRef.current}`;
+      if (firstEngineEnable) {
+        playOperationSound("soft-thump", { actionId: triggerId });
+      }
       const container = shellHostRef.current?.querySelector<HTMLElement>(
         "section[aria-labelledby='settings-shell-title']",
       );
@@ -81,7 +89,6 @@ export function SettingsModal({
       const originX = anchorRect.left + anchorRect.width / 2 - containerRect.left;
       const originY = anchorRect.top + anchorRect.height / 2 - containerRect.top;
       beamRefractionTargetRef.current = container;
-      beamCounterRef.current += 1;
       setBeamTheme(resolveActiveUtoolsTheme(settings.theme));
       setBeamGeometry({
         left: containerRect.left,
@@ -90,13 +97,13 @@ export function SettingsModal({
         height: containerRect.height,
       });
       setBeamTrigger({
-        id: `utools-ai-cloud-${beamCounterRef.current}`,
+        id: triggerId,
         originX,
         originY,
         intensity: "full",
       });
     },
-    [settings.theme],
+    [settings.ai.cloudEnabled, settings.theme],
   );
 
   const handleBeamComplete = useCallback((triggerId: string) => {
@@ -134,6 +141,14 @@ export function SettingsModal({
             enableMarkdownLint={{
               checked: settings.enableMarkdownLint,
               onChange: (checked) => onUpdateSettings({ enableMarkdownLint: checked }),
+            }}
+            operationSound={{
+              checked: settings.operationSoundEnabled,
+              onChange: (checked) => {
+                // uTools 设置是本地草稿：进度即时生效，取消时随父级恢复再同步。
+                setOperationSoundEnabled(checked);
+                onUpdateSettings({ operationSoundEnabled: checked });
+              },
             }}
           />
         ),

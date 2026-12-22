@@ -46,6 +46,18 @@ export interface PersistedSettings {
   readonly errorReporting?: unknown;
   readonly mcpBridge?: unknown;
   readonly dictation?: unknown;
+  readonly operationSoundEnabled?: unknown;
+  readonly activationHapticEnabled?: unknown;
+}
+
+/** 只接受布尔 true；缺失或非法值一律视为关闭，迁移安全。 */
+export function normalizeOperationSoundEnabled(input: unknown): boolean {
+  return input === true;
+}
+
+/** 只接受布尔 true；旧配置/非法值回落关闭，不依赖平台也可安全持久化。 */
+export function normalizeActivationHapticEnabled(input: unknown): boolean {
+  return input === true;
 }
 
 /**
@@ -67,6 +79,8 @@ export function createDefaultSettings(): AppSettings {
     errorReporting: DEFAULT_ERROR_REPORTING_SETTINGS,
     mcpBridge: DEFAULT_MCP_BRIDGE_SETTINGS,
     dictation: DEFAULT_DICTATION_SETTINGS,
+    operationSoundEnabled: false,
+    activationHapticEnabled: false,
   };
 }
 
@@ -240,6 +254,8 @@ export function normalizeSettings(
     errorReporting: normalizeErrorReportingSettings(input?.errorReporting),
     mcpBridge: normalizeMcpBridgeSettings(input?.mcpBridge),
     dictation: normalizeDictationSettings(input?.dictation),
+    operationSoundEnabled: normalizeOperationSoundEnabled(input?.operationSoundEnabled),
+    activationHapticEnabled: normalizeActivationHapticEnabled(input?.activationHapticEnabled),
   };
 }
 
@@ -262,6 +278,8 @@ export function toPersistedSettings(settings: AppSettings): PersistedSettings {
     errorReporting: settings.errorReporting,
     mcpBridge: settings.mcpBridge,
     dictation: settings.dictation,
+    operationSoundEnabled: settings.operationSoundEnabled,
+    activationHapticEnabled: settings.activationHapticEnabled,
   };
 }
 

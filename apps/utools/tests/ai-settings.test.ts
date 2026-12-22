@@ -3,6 +3,7 @@ import { updateCloudAiEnabled } from "@md-editor/ai";
 import {
   DEFAULT_UTOOLS_SETTINGS,
   loadUtoolsSettings,
+  saveUtoolsSettings,
   UTOOLS_SETTINGS_KEY,
 } from "../src/utools/db-storage";
 import {
@@ -122,6 +123,22 @@ describe("uTools AI Settings & Service", () => {
     expect(loaded.ai.enabled).toBe(false);
     expect(loaded.ai.localModel.enabled).toBe(false);
     expect(loaded.ai.provider).toBe("openai");
+  });
+
+  it("操作音效默认关闭、旧配置迁移安全且独立于 AI 持久化", () => {
+    stubStorage();
+    expect(DEFAULT_UTOOLS_SETTINGS.operationSoundEnabled).toBe(false);
+    expect(loadUtoolsSettings().operationSoundEnabled).toBe(false);
+
+    stubStorage(JSON.stringify({ operationSoundEnabled: 1, ai: { cloudEnabled: false } }));
+    expect(loadUtoolsSettings().operationSoundEnabled).toBe(false);
+
+    stubStorage(JSON.stringify({ operationSoundEnabled: true, ai: { cloudEnabled: false } }));
+    const loaded = loadUtoolsSettings();
+    expect(loaded.operationSoundEnabled).toBe(true);
+    expect(loaded.ai.cloudEnabled).toBe(false);
+    saveUtoolsSettings(loaded);
+    expect(loadUtoolsSettings().operationSoundEnabled).toBe(true);
   });
 
   it("manages AI safety disclaimer lifecycle", () => {

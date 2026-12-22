@@ -10,4 +10,9 @@ export interface AiEngineToggleSource {
   readonly switchElement: HTMLElement | null;
   /** 控件所在的引擎卡片容器（1 → 2 轻量呼应时作为坐标基准）。 */
   readonly cardElement: HTMLElement | null;
+  /**
+   * 本次开关变化是否来自真实用户指针点击（可信 click 且 detail >= 1）。
+   * 键盘 Space/Enter、脚本 click、同步/恢复事件均为 false；仅用于原生触感门控。
+   */
+  readonly trustedPointerClick?: boolean;
 }

@@ -30,6 +30,7 @@ import { DictationGesture } from "./gesture.ts";
 import { DictationPreview } from "./DictationPreview.tsx";
 import { useDictationSelector } from "./use-dictation-selector.ts";
 import { setDictationActive } from "./activity-store.ts";
+import { publishDictationAudioMute } from "../app/sound/dictation-audio-mute";
 import { watchVisibleDialogs } from "./blocking-dialogs.ts";
 import type { DictationBridge, DictationPhase, DictationSystemSettingsTarget } from "./types.ts";
 import { openSettingsTarget } from "../app/settings/settings-target-navigation";
@@ -122,6 +123,8 @@ function DictationRuntime({
         editor,
         uiLocale,
         config,
+        // 听写开始前停余音并跨窗静音，直到麦克风实际停止才解除。
+        onMicrophoneActiveChange: (active) => publishDictationAudioMute(active),
       }),
   );
 

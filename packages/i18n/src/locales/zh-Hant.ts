@@ -213,6 +213,12 @@ export const zhHant: TranslationSchema = {
       lintTitle: "規範檢查",
       enableMarkdownLint: "Markdown 即時規範檢查",
       lintHint: "基於 markdownlint 的即時規範診斷與波浪線提示。",
+      soundTitle: "提示音",
+      operationSound: "操作音效",
+      operationSoundDesc: "接受 AI 補全、套用 AI 修正或開啟 AI 時播放提示音",
+      activationHaptic: "開啟 AI 時提供觸感回饋",
+      activationHapticDesc:
+        "本機與雲端 AI 都關閉時，用觸控板開啟其中一項會輕震一次。僅限支援觸感的觸控板。",
       assetsTitle: "圖片資源",
       assetsField: "圖片資源目錄",
       assetsPlaceholder: "./assets 或 ${filename}.assets",

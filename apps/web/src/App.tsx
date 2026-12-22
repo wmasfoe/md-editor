@@ -13,6 +13,7 @@ import {
   useEditorUiActions,
 } from "@md-editor/app-ui";
 import { type CodeMirrorEditorPorts } from "@md-editor/editor";
+import { setOperationSoundEnabled } from "@md-editor/app-ui/sound";
 import { configureI18n, useTranslation, changeLanguage } from "@md-editor/i18n";
 import type { MarkdownFileTreeNode, MarkdownFolder } from "@md-editor/file-system";
 import { WebHeader } from "./components/WebHeader";
@@ -80,6 +81,11 @@ export function App() {
   useEffect(() => {
     return applyDesktopTheme(settings);
   }, [settings]);
+
+  // 操作音效开关：只同步开关状态，不在启动/设置恢复时播放提示音。
+  useEffect(() => {
+    setOperationSoundEnabled(settings.operationSoundEnabled);
+  }, [settings.operationSoundEnabled]);
 
   return (
     <EditorUiProvider markdown={currentMarkdown} showToast={showToast}>

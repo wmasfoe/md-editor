@@ -14,6 +14,8 @@ export interface UtoolsSettings {
   enableMarkdownLint: boolean;
   /** AI 助写多协议配置（持久化存储） */
   ai: AiSettings;
+  /** AI 操作提示音总开关（独立于 AI 配置，默认关闭） */
+  operationSoundEnabled: boolean;
 }
 
 export const DEFAULT_UTOOLS_SETTINGS: UtoolsSettings = {
@@ -27,6 +29,7 @@ export const DEFAULT_UTOOLS_SETTINGS: UtoolsSettings = {
   showInlineStyleMarkers: false,
   enableMarkdownLint: true,
   ai: normalizeAiSettings({}, { allowLocal: false, defaultPresetId: "deepseek" }),
+  operationSoundEnabled: false,
 };
 
 export const UTOOLS_SETTINGS_KEY = "inkpoint_utools_settings";
@@ -77,6 +80,8 @@ export function loadUtoolsSettings(): UtoolsSettings {
           allowLocal: false,
           defaultPresetId: "deepseek",
         }),
+        // 只接受布尔 true；缺失/非法值一律关闭（旧配置迁移安全）。
+        operationSoundEnabled: parsed.operationSoundEnabled === true,
       };
     } catch {
       // JSON 解析失败则回退默认

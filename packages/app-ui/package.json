@@ -8,6 +8,7 @@
     "./hooks": "./src/hooks/index.ts",
     "./OutlinePanel": "./src/components/OutlinePanel.tsx",
     "./ai-beam": "./src/components/ai-beam/index.ts",
+    "./sound": "./src/sound/index.ts",
     "./settings": "./src/components/settings/index.ts",
     "./tailwind-sources.css": "./styles/tailwind-sources.css",
     "./markdownlint": "./src/hooks/useMarkdownLintEngine.ts"

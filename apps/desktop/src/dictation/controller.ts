@@ -80,6 +80,12 @@ export interface DictationControllerOptions {
   readonly clearTimer?: (handle: unknown) => void;
   readonly createId?: () => string;
   readonly onStateChange?: (state: DictationViewState) => void;
+  /**
+   * 麦克风实际活动门：长按阈值后、原生 start 之前置 true，
+   * 直到原生 final/error 或取消/超时后的 stop 完成才置 false。
+   * 供操作音效在听写开始前停尾音并跨窗静音；回调异常绝不阻断听写状态机。
+   */
+  readonly onMicrophoneActiveChange?: (active: boolean) => void;
 }
 
 /** 明确的权限/可用性失败态：这些状态下长按直接给出原因浮条，不再尝试启动。 */
@@ -113,6 +119,8 @@ export class DictationController {
   #prepareToken = 0;
   #applying = false;
   readonly #feedback: DictationFeedbackTimers;
+  readonly #micActiveSessions = new Set<Session>();
+  #reportedMicActive = false;
 
   constructor(options: DictationControllerOptions) {
     this.#options = options;
@@ -239,6 +247,27 @@ export class DictationController {
    * 主动请求只发生在设置页；这里保留 `requestAccess` 参数是为了让宿主的
    * 「从系统设置改完权限回来」路径也能主动重查。
    */
+  #notifyMicActive(): void {
+    const active = this.#micActiveSessions.size > 0;
+    if (active === this.#reportedMicActive) return;
+    this.#reportedMicActive = active;
+    try {
+      this.#options.onMicrophoneActiveChange?.(active);
+    } catch {
+      // 音频静音是旁路反馈，异常不得影响听写会话。
+    }
+  }
+
+  #beginMicSession(session: Session): void {
+    this.#micActiveSessions.add(session);
+    this.#notifyMicActive();
+  }
+
+  #endMicSession(session: Session): void {
+    if (!this.#micActiveSessions.delete(session)) return;
+    this.#notifyMicActive();
+  }
+
   async refreshPermission(requestAccess: boolean): Promise<void> {
     const token = ++this.#prepareToken;
     const locale = this.#state.locale;
@@ -349,8 +378,8 @@ export class DictationController {
     this.#feedback.clearHide();
     const session = this.#session;
     if (session) {
-      this.#cleanupSession(session);
-      this.#sendStopBestEffort(session.id, true);
+      this.#cleanupSession(session, false);
+      this.#sendStopAndReleaseMic(session, true);
     }
     this.#emit({ phase: "idle", errorCode: null, partial: "", level: 0, caretRect: null });
   }
@@ -374,6 +403,8 @@ export class DictationController {
       finalTimer: null,
     };
     this.#session = session;
+    // 听写开始前（原生 start 调用之前）先通知外部停余音/静音。
+    this.#beginMicSession(session);
     // 权限已就绪时在满 450ms 的瞬间立刻起震，不等原生音频引擎拉起；
     // unknown/checking 仍等首次 listening，避免未授权设备先震「开始」再报错。
     if (this.#state.permissionStatus === "ready") {
@@ -417,8 +448,10 @@ export class DictationController {
   #handleStartResolved(session: Session): void {
     if (this.#session !== session) {
       // Start resolved after the session was canceled/released: make sure the
-      // native side cannot keep a late microphone capture alive.
-      this.#sendStopBestEffort(session.id, true);
+      // native side cannot keep a late microphone capture alive. 重新保持静音，
+      // 直到这次迟到的 stop 真正完成。
+      this.#beginMicSession(session);
+      this.#sendStopAndReleaseMic(session, true);
       return;
     }
     session.startResolved = true;
@@ -623,8 +656,8 @@ export class DictationController {
 
   #cancelSession(session: Session, silent: boolean): void {
     if (this.#session !== session) return;
-    this.#cleanupSession(session);
-    this.#sendStopBestEffort(session.id, true);
+    this.#cleanupSession(session, false);
+    this.#sendStopAndReleaseMic(session, true);
     if (silent) {
       this.#feedback.clearHide();
       this.#emit({ phase: "idle", errorCode: null, partial: "", level: 0, caretRect: null });
@@ -657,7 +690,7 @@ export class DictationController {
 
   #requestStop(session: Session, cancel: boolean): void {
     if (cancel) {
-      this.#sendStopBestEffort(session.id, true);
+      this.#sendStopAndReleaseMic(session, true);
       return;
     }
     if (session.stopSent) return;
@@ -682,8 +715,8 @@ export class DictationController {
     session.finalTimer = this.#setTimer(() => {
       session.finalTimer = null;
       if (this.#session !== session) return;
-      this.#cleanupSession(session);
-      this.#sendStopBestEffort(session.id, true);
+      this.#cleanupSession(session, false);
+      this.#sendStopAndReleaseMic(session, true);
       this.#buzzInterrupt(session);
       this.#emit({
         phase: "error",
@@ -706,10 +739,28 @@ export class DictationController {
     }
   }
 
-  #cleanupSession(session: Session): void {
+  /** 原生 stop 真正完成后才结束该会话的麦克风活动门。 */
+  #sendStopAndReleaseMic(session: Session, cancel: boolean): void {
+    let promise: Promise<void>;
+    try {
+      promise = Promise.resolve(this.#options.bridge.stop({ sessionId: session.id, cancel }));
+    } catch {
+      promise = Promise.resolve();
+    }
+    void promise
+      .catch(() => undefined)
+      .finally(() => {
+        this.#endMicSession(session);
+      });
+  }
+
+  #cleanupSession(session: Session, releaseMic = true): void {
     clearSessionTimers(session, this.#clearTimer);
     if (this.#session === session) {
       this.#session = null;
+    }
+    if (releaseMic) {
+      this.#endMicSession(session);
     }
   }
 }

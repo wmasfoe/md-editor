@@ -19,6 +19,8 @@ import { openSettingsWindow, syncNativeWindowTheme } from "../desktop/settings-w
 import { mergeLocalAiModelStatus, readLocalAiModelStatus } from "./ai/local-ai-model";
 import { changeLanguage, configureI18n } from "@md-editor/i18n";
 import { syncSentryWithSettings } from "./error-reporting/sentry";
+import { useOperationSoundRuntime } from "./sound/use-operation-sound-runtime";
+import { useActivationHapticRuntime } from "./haptic/use-activation-haptic-runtime";
 
 // Markdown lint 的诊断文案按 `document.documentElement.lang` 选择语言，
 // 因此本应用需要 i18n 在切换语言时同步该属性（库默认不碰宿主全局 DOM）。
@@ -74,6 +76,11 @@ export function AppSettingsProvider({
   const [previewTheme, setPreviewTheme] = useState<AppSettings["theme"] | null>(null);
   const [previewEditor, setPreviewEditor] = useState<AppSettings["editor"] | null>(null);
   const [hasLoadedSettings, setHasLoadedSettings] = useState(false);
+
+  // 操作音效运行时：只同步开关与听写静音，不在启动/同步时触发任何播放。
+  useOperationSoundRuntime(settings.operationSoundEnabled);
+  // 开启 AI 触感设置：只同步开关，不在启动/同步/恢复时触发任何原生触感。
+  useActivationHapticRuntime(settings.activationHapticEnabled);
 
   // 加载设置：读取完成后立即解锁页面挂载与首帧显示，本地模型磁盘状态在后台异步水合避免阻塞。
   useEffect(() => {

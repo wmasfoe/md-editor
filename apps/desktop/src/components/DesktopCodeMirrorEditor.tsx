@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AppEditor,
   ensureWebFontsForFontStacks,
@@ -6,9 +6,14 @@ import {
   resolveProseFontStack,
 } from "@md-editor/app-ui";
 import { useMarkdownLintEngine } from "@md-editor/app-ui/markdownlint";
+import { playOperationSoundForAiSuggestion } from "@md-editor/app-ui/sound";
 
 import { useExternalSyntaxRegistration } from "./editor/use-external-syntax-registration.ts";
-import { type AiSuggestionItem, type CodeMirrorEditorPorts } from "@md-editor/editor";
+import {
+  type AiSuggestionAcceptedEvent,
+  type AiSuggestionItem,
+  type CodeMirrorEditorPorts,
+} from "@md-editor/editor";
 import { createBuiltInKeymaps, resolveKeymaps } from "@md-editor/core";
 import { useTranslation } from "@md-editor/i18n";
 import {
@@ -71,6 +76,14 @@ export function DesktopCodeMirrorEditor({
     [t],
   );
   const recordAcceptedAiText = useAcceptedAiTextRecorder();
+  const handleAiSuggestionAccepted = useCallback(
+    (event: AiSuggestionAcceptedEvent) => {
+      // 真实写入成功回调（编辑器仅在 docChanged 且带采纳注解时通知）。
+      playOperationSoundForAiSuggestion(event);
+      recordAcceptedAiText(event);
+    },
+    [recordAcceptedAiText],
+  );
 
   const handlePortsChange = (newPorts: CodeMirrorEditorPorts | null) => {
     setPorts(newPorts);
@@ -200,7 +213,7 @@ export function DesktopCodeMirrorEditor({
         enableMarkdownLint={Boolean(markdownlint) && settings.editor.enableMarkdownLint}
         ariaLabel={t("sidebar.editorAria")}
         aiSuggestionLabels={aiSuggestionLabels}
-        onAiSuggestionAccepted={recordAcceptedAiText}
+        onAiSuggestionAccepted={handleAiSuggestionAccepted}
         mdxMode={isMdxDocument}
         mdxComponents={runtime.mdxComponents}
         resolveImageSrc={(source) =>

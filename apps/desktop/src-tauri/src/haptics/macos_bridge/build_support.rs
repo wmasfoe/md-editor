@@ -16,6 +16,9 @@ pub(crate) struct MacosHapticsBuildPlan {
     pub(crate) bridge_dir: PathBuf,
     pub(crate) header: PathBuf,
     pub(crate) source: PathBuf,
+    /// macOS-only pure public AppKit activation haptic bridge (no private symbols).
+    pub(crate) public_header: PathBuf,
+    pub(crate) public_source: PathBuf,
     pub(crate) compile_flags: &'static [&'static str],
     pub(crate) library_name: &'static str,
     pub(crate) link_directives: &'static [&'static str],
@@ -37,6 +40,8 @@ pub(crate) fn macos_haptics_build_plan(
     Some(MacosHapticsBuildPlan {
         header: bridge_dir.join("ink_haptic.h"),
         source: bridge_dir.join("ink_haptic.m"),
+        public_header: bridge_dir.join("ink_haptic_public.h"),
+        public_source: bridge_dir.join("ink_haptic_public.m"),
         bridge_dir,
         compile_flags: &["-fobjc-arc", "-fblocks", "-mmacosx-version-min=10.13"],
         library_name: "ink_haptics_bridge",
@@ -59,6 +64,8 @@ where
     };
     println!("cargo:rerun-if-changed={}", plan.header.display());
     println!("cargo:rerun-if-changed={}", plan.source.display());
+    println!("cargo:rerun-if-changed={}", plan.public_header.display());
+    println!("cargo:rerun-if-changed={}", plan.public_source.display());
     build(&plan);
     for directive in plan.link_directives {
         println!("{directive}");

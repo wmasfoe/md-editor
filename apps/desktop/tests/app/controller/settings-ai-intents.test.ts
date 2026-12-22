@@ -50,6 +50,8 @@ const settingsChangedListenerRef = vi.hoisted(() => ({
 const mockHideWindow = vi.hoisted(() => vi.fn(async () => true));
 const mockRevealWindow = vi.hoisted(() => vi.fn(async () => true));
 const mockCloseEmbedded = vi.hoisted(() => vi.fn());
+const operationSoundPreviewMock = vi.hoisted(() => vi.fn());
+const activationHapticPreviewMock = vi.hoisted(() => vi.fn());
 
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => true, invoke: vi.fn() }));
 
@@ -99,6 +101,14 @@ vi.mock("../../../src/desktop/settings-window", () => ({
 }));
 
 vi.mock("../../../src/app/updates/update-bridge", () => ({ sendUpdateCommand: vi.fn() }));
+
+vi.mock("../../../src/app/settings/operation-sound-preview", () => ({
+  publishOperationSoundPreview: operationSoundPreviewMock,
+}));
+
+vi.mock("../../../src/app/settings/activation-haptic-preview", () => ({
+  publishActivationHapticPreview: activationHapticPreviewMock,
+}));
 
 vi.mock("../../../src/app/settings/app-settings", async (importOriginal) => {
   const actual = await importOriginal<typeof AppSettingsModule>();
@@ -266,6 +276,8 @@ beforeEach(async () => {
   mockHideWindow.mockClear();
   mockRevealWindow.mockClear();
   mockCloseEmbedded.mockClear();
+  operationSoundPreviewMock.mockClear();
+  activationHapticPreviewMock.mockClear();
 
   runtimeMocks.readStatus.mockResolvedValue(runtimeStatus({}));
   runtimeMocks.download.mockResolvedValue(
@@ -760,5 +772,75 @@ describe("local AI data cleanup persistence and hydration", () => {
     expect(latest.allModelStatuses[STANDARD_LOCAL_MODEL_ID]?.status).toBe("not-downloaded");
     expect(latest.aiSettingsDraft.localModel.status).toBe("not-downloaded");
     expect(latest.aiSettingsDraft.localModel.enabled).toBe(true);
+  });
+});
+
+describe("settings operation sound draft and cross-window preview", () => {
+  it("publishes live preview on toggle and saves the draft value independently", async () => {
+    renderController("settings-window");
+    await flushRuntimeReady();
+    expect(latest.operationSoundDraft).toBe(false);
+
+    act(() => latest.setOperationSoundDraft(true));
+    expect(latest.operationSoundDraft).toBe(true);
+    expect(operationSoundPreviewMock).toHaveBeenLastCalledWith(true);
+
+    await act(async () => {
+      await latest.saveSettings();
+    });
+    expect(savedPayloads).toHaveLength(1);
+    expect(savedPayloads[0]?.operationSoundEnabled).toBe(true);
+    // AI 配置仍保持独立（未随音效开关一起开启）。
+    expect(savedPayloads[0]?.ai.cloudEnabled).toBe(false);
+    expect(savedPayloads[0]?.ai.localModel.enabled).toBe(false);
+  });
+
+  it("restores the persisted value across windows when settings are canceled", async () => {
+    renderController("settings-window");
+    await flushRuntimeReady();
+    expect(latest.operationSoundDraft).toBe(false);
+
+    act(() => latest.setOperationSoundDraft(true));
+    expect(operationSoundPreviewMock).toHaveBeenLastCalledWith(true);
+    operationSoundPreviewMock.mockClear();
+    activationHapticPreviewMock.mockClear();
+
+    act(() => latest.closeSettings());
+    await flushMicrotasks();
+    expect(operationSoundPreviewMock).toHaveBeenLastCalledWith(false);
+    expect(savedPayloads).toHaveLength(0);
+  });
+});
+
+describe("settings activation haptic draft and cross-window preview", () => {
+  it("publishes live preview on toggle and saves the independent haptic value", async () => {
+    renderController("settings-window");
+    await flushRuntimeReady();
+    expect(latest.activationHapticDraft).toBe(false);
+
+    act(() => latest.setActivationHapticDraft(true));
+    expect(latest.activationHapticDraft).toBe(true);
+    expect(activationHapticPreviewMock).toHaveBeenLastCalledWith(true);
+
+    await act(async () => {
+      await latest.saveSettings();
+    });
+    expect(savedPayloads).toHaveLength(1);
+    expect(savedPayloads[0]?.activationHapticEnabled).toBe(true);
+    expect(savedPayloads[0]?.operationSoundEnabled).toBe(false);
+    expect(savedPayloads[0]?.dictation.hapticFeedback).toBe(true);
+  });
+
+  it("restores the persisted value across windows when settings are canceled", async () => {
+    renderController("settings-window");
+    await flushRuntimeReady();
+    act(() => latest.setActivationHapticDraft(true));
+    expect(activationHapticPreviewMock).toHaveBeenLastCalledWith(true);
+    activationHapticPreviewMock.mockClear();
+
+    act(() => latest.closeSettings());
+    await flushMicrotasks();
+    expect(activationHapticPreviewMock).toHaveBeenLastCalledWith(false);
+    expect(savedPayloads).toHaveLength(0);
   });
 });

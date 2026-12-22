@@ -213,6 +213,13 @@ export const en: TranslationSchema = {
       lintTitle: "Lint",
       enableMarkdownLint: "Markdown lint in real time",
       lintHint: "Real-time markdownlint diagnostics with wavy underlines.",
+      soundTitle: "Sound",
+      operationSound: "Operation sounds",
+      operationSoundDesc:
+        "Plays a cue when accepting an AI completion, applying an AI fix, or enabling AI",
+      activationHaptic: "Haptic feedback when enabling AI",
+      activationHapticDesc:
+        "When both local and cloud AI are off, turning on either with the trackpad gives a light tap. Supported trackpads only.",
       assetsTitle: "Image assets",
       assetsField: "Assets directory",
       assetsPlaceholder: "./assets or ${filename}.assets",

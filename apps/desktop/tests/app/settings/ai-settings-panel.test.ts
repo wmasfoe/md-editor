@@ -330,6 +330,7 @@ describe("local AI engine card", () => {
     expect(onToggleLocalAi).toHaveBeenCalledWith(true, {
       switchElement: expect.any(HTMLElement),
       cardElement: expect.any(HTMLElement),
+      trustedPointerClick: false,
     });
     expect(
       onToggleLocalAi.mock.calls[0]?.[1].cardElement?.getAttribute("data-ai-engine-card"),

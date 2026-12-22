@@ -27,6 +27,16 @@ vi.mock("../../../src/desktop/webview-snapshot", () => ({
   isMacosWebviewSnapshotSupported: () =>
     beamEmit.isTauri() && (navigator.platform || "").toLowerCase().includes("mac"),
 }));
+const soundMock = vi.hoisted(() => ({ play: vi.fn() }));
+const hapticMock = vi.hoisted(() => ({ trigger: vi.fn() }));
+
+vi.mock("@md-editor/app-ui/sound", () => ({
+  playOperationSound: soundMock.play,
+}));
+
+vi.mock("../../../src/app/haptic/activation-haptic", () => ({
+  triggerActivationHaptic: hapticMock.trigger,
+}));
 
 vi.mock("../../../src/desktop/ai-activation-beam", () => ({
   emitCrossWindowAiBeam: beamEmit.emitBeam,
@@ -74,6 +84,8 @@ beforeEach(() => {
   beamEmit.warmSender.mockReturnValue(beamEmit.disposeWarm);
   delete window.__INKPOINT_SETTINGS_BEAM_MODE__;
   delete window.__INKPOINT_DISABLE_GPU_BEAM_SNAPSHOT__;
+  soundMock.play.mockClear();
+  hapticMock.trigger.mockClear();
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -103,22 +115,25 @@ function rect(left: number, top: number, width: number, height: number): DOMRect
   } as DOMRect;
 }
 
-function source(): AiEngineToggleSource {
+function source(trustedPointerClick?: boolean): AiEngineToggleSource {
   const switchElement = container!.querySelector<HTMLElement>('[data-testid="switch"]')!;
   const cardElement = container!.querySelector<HTMLElement>('[data-testid="card"]')!;
   switchElement.getBoundingClientRect = () => rect(120, 60, 20, 20);
   cardElement.getBoundingClientRect = () => rect(100, 40, 200, 100);
-  return { switchElement, cardElement };
+  return { switchElement, cardElement, trustedPointerClick };
 }
 
-function notify(input: {
-  engine: AiEngineId;
-  enabled: boolean;
-  previousActiveCount: number;
-  nextActiveCount: number;
-}) {
+function notify(
+  input: {
+    engine: AiEngineId;
+    enabled: boolean;
+    previousActiveCount: number;
+    nextActiveCount: number;
+  },
+  trustedPointerClick?: boolean,
+) {
   act(() => {
-    latest.notifyEngineToggle({ ...input, source: source() });
+    latest.notifyEngineToggle({ ...input, source: source(trustedPointerClick) });
   });
 }
 
@@ -133,6 +148,10 @@ describe("useAiSettingsBeam", () => {
 
     notify({ engine: "cloud", enabled: true, previousActiveCount: 0, nextActiveCount: 1 });
     expect(beamEmit.emitBeam).toHaveBeenCalledWith(expect.any(HTMLElement), "full");
+    expect(soundMock.play).toHaveBeenCalledTimes(1);
+    expect(soundMock.play).toHaveBeenCalledWith("soft-thump", {
+      actionId: expect.stringMatching(/^ai-settings-beam-/),
+    });
     expect(container!.querySelector('[data-testid="full"]')?.getAttribute("data-intensity")).toBe(
       "full",
     );
@@ -144,9 +163,12 @@ describe("useAiSettingsBeam", () => {
   it("plays subtle card-only feedback for 1 → 2 without notifying main window", async () => {
     await act(async () => root?.render(createElement(Harness, { surface: "settings-window" })));
     notify({ engine: "cloud", enabled: true, previousActiveCount: 0, nextActiveCount: 1 });
+    expect(soundMock.play).toHaveBeenCalledTimes(1);
     beamEmit.emitBeam.mockClear();
     notify({ engine: "local", enabled: true, previousActiveCount: 1, nextActiveCount: 2 });
     expect(beamEmit.emitBeam).not.toHaveBeenCalled();
+    // 1 → 2 轻量卡片呼应不重播 Soft thump。
+    expect(soundMock.play).toHaveBeenCalledTimes(1);
     expect(container!.querySelector('[data-testid="local"]')?.getAttribute("data-intensity")).toBe(
       "subtle",
     );
@@ -163,6 +185,7 @@ describe("useAiSettingsBeam", () => {
     notify({ engine: "local", enabled: false, previousActiveCount: 1, nextActiveCount: 0 });
     expect(latest.cancelToken).toBe(before + 1);
     expect(beamEmit.emitCancel).toHaveBeenCalledTimes(1);
+    expect(soundMock.play).toHaveBeenCalledTimes(1);
   });
 
   it("clears a 1 → 2 card trigger on complete only for the matching id", async () => {
@@ -325,5 +348,74 @@ describe("useAiSettingsBeam", () => {
     expect(beamEmit.captureSnapshot).not.toHaveBeenCalled();
     expect(latest.fullTrigger).toMatchObject({ intensity: "full" });
     expect(latest.fullTrigger?.backdropToken).toBeUndefined();
+  });
+});
+
+describe("activation haptic orchestration on AI 0 -> 1", () => {
+  it("fires haptic only for a trusted pointer 0 -> 1 and reuses the Soft thump action id", async () => {
+    await act(async () => root?.render(createElement(Harness, { surface: "settings-window" })));
+    notify({ engine: "cloud", enabled: true, previousActiveCount: 0, nextActiveCount: 1 }, true);
+    expect(soundMock.play).toHaveBeenCalledWith("soft-thump", {
+      actionId: expect.stringMatching(/^ai-settings-beam-/),
+    });
+    const soundActionId = soundMock.play.mock.calls[0]?.[1]?.actionId;
+    expect(hapticMock.trigger).toHaveBeenCalledTimes(1);
+    expect(hapticMock.trigger).toHaveBeenCalledWith({
+      actionId: soundActionId,
+      trustedPointerClick: true,
+    });
+
+    // 1 → 2 不震、不重播。
+    notify({ engine: "local", enabled: true, previousActiveCount: 1, nextActiveCount: 2 }, true);
+    expect(hapticMock.trigger).toHaveBeenCalledTimes(1);
+
+    // 键盘/脚本（非可信指针）0 → 1 只播声音，不震颤。
+    notify({ engine: "cloud", enabled: true, previousActiveCount: 0, nextActiveCount: 1 }, false);
+    notify({ engine: "cloud", enabled: true, previousActiveCount: 0, nextActiveCount: 1 });
+    expect(hapticMock.trigger).toHaveBeenCalledTimes(1);
+    expect(soundMock.play).toHaveBeenCalledTimes(3);
+
+    // 关闭与归零不震。
+    notify({ engine: "local", enabled: false, previousActiveCount: 1, nextActiveCount: 0 }, true);
+    expect(hapticMock.trigger).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps sound and haptic gates independent across the four combinations", async () => {
+    await act(async () => root?.render(createElement(Harness, { surface: "settings-window" })));
+    soundMock.play.mockReset();
+    hapticMock.trigger.mockReset();
+    let soundEnabled = false;
+    let hapticEnabled = false;
+    const soundActionIds: string[] = [];
+    const hapticActionIds: string[] = [];
+    soundMock.play.mockImplementation((_cue: unknown, options?: { actionId?: string }) => {
+      if (!soundEnabled) return false;
+      if (options?.actionId) soundActionIds.push(options.actionId);
+      return true;
+    });
+    hapticMock.trigger.mockImplementation(
+      (input: { actionId: string; trustedPointerClick: boolean }) => {
+        if (!hapticEnabled || !input.trustedPointerClick) return false;
+        hapticActionIds.push(input.actionId);
+        return true;
+      },
+    );
+
+    for (const sound of [false, true]) {
+      for (const haptic of [false, true]) {
+        soundEnabled = sound;
+        hapticEnabled = haptic;
+        soundActionIds.length = 0;
+        hapticActionIds.length = 0;
+        notify(
+          { engine: "cloud", enabled: true, previousActiveCount: 0, nextActiveCount: 1 },
+          true,
+        );
+        expect(soundActionIds).toHaveLength(sound ? 1 : 0);
+        expect(hapticActionIds).toHaveLength(haptic ? 1 : 0);
+        // 两者同时启用时共享同一动作 ID；仅一个启用或都关闭时不相同。
+        expect(hapticActionIds[0] === soundActionIds[0]).toBe(sound === haptic);
+      }
+    }
   });
 });

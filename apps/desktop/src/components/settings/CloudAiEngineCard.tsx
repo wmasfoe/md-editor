@@ -30,6 +30,7 @@ import {
 } from "@md-editor/app-ui/settings";
 import { desktopAiService } from "../../app/ai/desktop-ai-service";
 import type { AiEngineToggleSource } from "../../app/ai/ai-settings-beam-types";
+import { createTrustedPointerGestureTracker } from "../../app/haptic/pointer-gesture";
 import {
   providerEndpointPlaceholder,
   providerModelPlaceholder,
@@ -74,6 +75,7 @@ export function CloudAiEngineCard({
   const translate = t as unknown as (key: string, options?: Record<string, unknown>) => string;
   const cardRef = useRef<HTMLElement | null>(null);
   const switchRef = useRef<HTMLSpanElement | null>(null);
+  const pointerGestureRef = useRef(createTrustedPointerGestureTracker());
   const [testState, setTestState] = useState<{
     status: "idle" | "testing" | "success" | "error";
     message: string;
@@ -85,10 +87,12 @@ export function CloudAiEngineCard({
     aiSettingsDraft.endpoints[activeProtocol] ?? aiSettingsDraft.endpoints.openai;
 
   const handleToggle = (checked: boolean) => {
+    const trustedPointerClick = pointerGestureRef.current.consume();
     if (onToggleEnabled) {
       onToggleEnabled(checked, {
         switchElement: switchRef.current,
         cardElement: cardRef.current,
+        trustedPointerClick,
       });
       return;
     }
@@ -127,7 +131,15 @@ export function CloudAiEngineCard({
       className={`${settingsCardClassName} relative`}
       aria-labelledby="cloud-ai-engine-title"
     >
-      <label className={`${settingsRowClassName} cursor-pointer`}>
+      <label
+        className={`${settingsRowClassName} cursor-pointer`}
+        onClickCapture={(event) => {
+          pointerGestureRef.current.recordClick(
+            event.nativeEvent.isTrusted,
+            event.nativeEvent.detail,
+          );
+        }}
+      >
         <span className="min-w-0 flex-1">
           <span id="cloud-ai-engine-title" className={settingsFieldLabelClassName}>
             {t("settings.ai.cloudTitle")}

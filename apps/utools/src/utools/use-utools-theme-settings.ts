@@ -5,6 +5,7 @@ import {
   resolveProseFontStack,
   setThemeStyleText,
 } from "@md-editor/app-ui";
+import { setOperationSoundEnabled } from "@md-editor/app-ui/sound";
 import { loadUtoolsSettings, saveUtoolsSettings, type UtoolsSettings } from "./db-storage";
 import { applyResolvedUtoolsTheme, resolveUtoolsTheme } from "./theme";
 
@@ -53,6 +54,7 @@ export function useUtoolsThemeSettings() {
 
   const handleCancelSettings = useCallback(() => {
     setSettings(settingsBeforeDialogRef.current);
+    setOperationSoundEnabled(settingsBeforeDialogRef.current.operationSoundEnabled);
     setIsSettingsOpen(false);
   }, []);
 
