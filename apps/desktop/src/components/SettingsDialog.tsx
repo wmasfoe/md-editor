@@ -1,5 +1,14 @@
 import { useTranslation } from "@md-editor/i18n";
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   ArrowDownTrayIcon,
   Cog6ToothIcon,
@@ -81,12 +90,20 @@ interface SettingsPageProps {
   readonly showTitleHeader?: boolean;
   /** 内嵌设置页：安装已下载的更新并重启（由编辑器控制器完成未保存文档确认） */
   readonly onApplyUpdate?: () => void;
+  /**
+   * 宿主窗口顶部标题栏（42/44px AppTitleBar）。
+   *
+   * 渲染在 `refractionTargetRef` 内部顶部，使光晕折射目标与光晕覆盖层均从窗口 y=0 开始，
+   * 覆盖标题栏与内容区；独立设置窗与主窗口内嵌降级共用同一条布局。
+   */
+  readonly titleBar?: ReactNode;
 }
 
 export function SettingsPage({
   surface = "main",
   showTitleHeader = false,
   onApplyUpdate,
+  titleBar,
 }: SettingsPageProps) {
   const { settings, updateStatus, skipUpdateVersion, updatePromptState, lastCheckedAt } =
     useAppSettings();
@@ -456,45 +473,45 @@ export function SettingsPage({
   }, [selectTabById, surface]);
 
   return (
-    <div className="flex h-full min-h-0 w-full flex-col">
+    <div className="relative flex h-full min-h-0 w-full flex-col overflow-hidden">
       {/* toast 只在独立设置窗口中显示，主窗口内嵌模式共用主窗口 toast */}
       {surface === "settings-window" ? <EditorToast toast={toast} /> : null}
 
-      {/* 光晕折射目标只覆盖设置内容层，避开顶部 Toast 与确认对话框 */}
-      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-        <div
-          ref={aiBeam.refractionTargetRef}
-          data-ai-refraction-target=""
-          className="flex h-full min-h-0 min-w-0 flex-1 flex-col"
-        >
-          <SettingsShell
-            variant="page"
-            title={t("settings.title")}
-            showTitleHeader={showTitleHeader}
-            tabs={tabs}
-            selectedTabIndex={selectedTabIndex}
-            onSelectTab={setSelectedTabIndex}
-            onClose={ctrl.closeSettings}
-            onSave={() => void ctrl.saveSettings()}
-            isSaving={ctrl.isSavingSettings}
-            errorMessage={ctrl.settingsErrorMessage}
-            cancelText={t("common.cancel")}
-            saveText={t("common.save")}
-            loadingText={t("common.loading")}
-          />
-        </div>
-        {aiBeam.fullTrigger ? (
-          <Suspense fallback={null}>
-            <AiActivationBeamOverlay
-              trigger={aiBeam.fullTrigger}
-              cancelToken={aiBeam.cancelToken}
-              theme={beamTheme}
-              refractionTargetRef={aiBeam.refractionTargetRef}
-              onComplete={aiBeam.handleFullComplete}
-            />
-          </Suspense>
-        ) : null}
+      {/* 光晕折射目标从窗口 y=0 起覆盖标题栏与全部设置内容，避开 Toast 与确认对话框 */}
+      <div
+        ref={aiBeam.refractionTargetRef}
+        data-ai-refraction-target=""
+        className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+      >
+        {titleBar}
+        <SettingsShell
+          variant="page"
+          title={t("settings.title")}
+          showTitleHeader={showTitleHeader}
+          tabs={tabs}
+          selectedTabIndex={selectedTabIndex}
+          onSelectTab={setSelectedTabIndex}
+          onClose={ctrl.closeSettings}
+          onSave={() => void ctrl.saveSettings()}
+          isSaving={ctrl.isSavingSettings}
+          errorMessage={ctrl.settingsErrorMessage}
+          cancelText={t("common.cancel")}
+          saveText={t("common.save")}
+          loadingText={t("common.loading")}
+        />
       </div>
+
+      {aiBeam.fullTrigger ? (
+        <Suspense fallback={null}>
+          <AiActivationBeamOverlay
+            trigger={aiBeam.fullTrigger}
+            cancelToken={aiBeam.cancelToken}
+            theme={beamTheme}
+            refractionTargetRef={aiBeam.refractionTargetRef}
+            onComplete={aiBeam.handleFullComplete}
+          />
+        </Suspense>
+      ) : null}
 
       <ConfirmActionDialog
         confirmation={ctrl.pendingConfirmation}

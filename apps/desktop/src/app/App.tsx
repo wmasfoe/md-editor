@@ -353,22 +353,20 @@ function MainApp({
   if (isSettingsOpen) {
     return (
       <main className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-[var(--theme-bg)]">
-        <AppTitleBar
-          title={t("settings.title")}
-          isVisible={shouldShowOverlayTitleBar}
-          hasWindowControlsInset
-          titleAlign="center"
-          className="bg-[var(--theme-bg)]"
+        <SettingsPage
+          surface="main"
+          showTitleHeader={!shouldShowOverlayTitleBar}
+          titleBar={
+            <AppTitleBar
+              title={t("settings.title")}
+              isVisible={shouldShowOverlayTitleBar}
+              hasWindowControlsInset
+              titleAlign="center"
+              className="bg-[var(--theme-bg)]"
+            />
+          }
+          onApplyUpdate={() => void runEditorUpdateAction()}
         />
-        <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-          {/* 宿主已有可见标题（macOS 自绘标题栏）时才省略骨架内层标题；
-              否则（如 Windows 内嵌降级）由骨架自己提供可见大标题。 */}
-          <SettingsPage
-            surface="main"
-            showTitleHeader={!shouldShowOverlayTitleBar}
-            onApplyUpdate={() => void runEditorUpdateAction()}
-          />
-        </div>
       </main>
     );
   }

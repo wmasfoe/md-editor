@@ -47,6 +47,86 @@ async function waitForEngineReveal(page: Page, engine: "cloud" | "local") {
     .toBeGreaterThan(120);
 }
 
+/**
+ * 标题栏与光晕层都从窗口 y=0 开始：验证标题栏落在折射目标内、激活后的光晕层与目标像素级同尺寸。
+ * 用于独立设置窗与主窗内嵌设置降级两条渲染路径。
+ */
+async function expectSettingsTitleBarCoverage(page: Page, expectRunningBeam: boolean) {
+  const layout = await page.evaluate(() => {
+    const target = document.querySelector<HTMLElement>("[data-ai-refraction-target]");
+    if (!target) throw new Error("missing refraction target");
+    const dragRegions = [...document.querySelectorAll<HTMLElement>("[data-tauri-drag-region]")];
+    const titleBar = dragRegions.find((element) => {
+      const rect = element.getBoundingClientRect();
+      return rect.height >= 40 && rect.top >= 0 && rect.top <= 1;
+    });
+    if (!titleBar) throw new Error("missing visible macOS overlay title bar");
+    const running = document.querySelector<HTMLElement>('[data-ai-beam-state="running"]');
+    const targetRect = target.getBoundingClientRect();
+    const titleBarRect = titleBar.getBoundingClientRect();
+    const runningRect = running?.getBoundingClientRect() ?? null;
+    return {
+      innerWidth: window.innerWidth,
+      innerHeight: window.innerHeight,
+      target: {
+        top: targetRect.top,
+        left: targetRect.left,
+        width: targetRect.width,
+        height: targetRect.height,
+        bottom: targetRect.bottom,
+      },
+      titleBar: {
+        top: titleBarRect.top,
+        height: titleBarRect.height,
+        bottom: titleBarRect.bottom,
+        insideTarget: target.contains(titleBar),
+      },
+      running: runningRect
+        ? {
+            top: runningRect.top,
+            left: runningRect.left,
+            width: runningRect.width,
+            height: runningRect.height,
+            bottom: runningRect.bottom,
+            insideTarget: target.contains(running),
+            sharesParent: running.parentElement === target.parentElement,
+          }
+        : null,
+    };
+  });
+
+  expect(layout.target.top, "折射目标必须从窗口 y=0 开始").toBe(0);
+  expect(layout.target.left, "折射目标必须铺满窗口宽度").toBe(0);
+  expect(
+    Math.abs(layout.target.width - layout.innerWidth),
+    "折射目标宽度应等于视口",
+  ).toBeLessThanOrEqual(1);
+  expect(
+    Math.abs(layout.target.height - layout.innerHeight),
+    "折射目标高度应覆盖整个视口（含标题栏）",
+  ).toBeLessThanOrEqual(1);
+  expect(layout.titleBar.insideTarget, "标题栏必须位于折射目标内部").toBe(true);
+  expect(layout.titleBar.top, "标题栏必须从窗口 y=0 开始").toBe(0);
+  expect(layout.titleBar.height).toBeGreaterThanOrEqual(40);
+  expect(layout.target.height).toBeGreaterThanOrEqual(layout.titleBar.height + 100);
+  if (expectRunningBeam) {
+    expect(layout.running, "应存在 running 光晕覆盖层").not.toBeNull();
+    const running = layout.running!;
+    expect(running.top, "光晕层必须覆盖标题栏/从 y=0 开始").toBe(0);
+    expect(running.left).toBe(0);
+    expect(
+      Math.abs(running.width - layout.target.width),
+      "光晕层宽度应与目标一致",
+    ).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs(running.height - layout.target.height),
+      "光晕层高度应与目标一致（覆盖标题栏到窗口底边）",
+    ).toBeLessThanOrEqual(1);
+    expect(running.insideTarget, "光晕覆盖层不应位于折射目标内部").toBe(false);
+    expect(running.sharesParent, "光晕层与折射目标应共享同尺寸 relative 祖先").toBe(true);
+  }
+}
+
 test.describe("settings: progressive AI engines", () => {
   test("S-AI-1: defaults to both engines off with collapsed disclosure and expands cloud card with 0 → 1 beam hook", async ({
     page,
@@ -116,6 +196,7 @@ test.describe("settings: progressive AI engines", () => {
     await expect(page.locator('[data-ai-beam-state="running"]').first()).toBeVisible({
       timeout: 4000,
     });
+    await expectSettingsTitleBarCoverage(page, true);
     const refractionTarget = page.locator("[data-ai-refraction-target]").first();
     await expect
       .poll(() => refractionTarget.evaluate((element) => (element as HTMLElement).style.filter), {
@@ -241,6 +322,7 @@ test.describe("settings: progressive AI engines", () => {
       await expect(page.locator('[data-ai-beam-state="running"]').first()).toBeVisible({
         timeout: 4000,
       });
+      await expectSettingsTitleBarCoverage(page, true);
       await page.getByTestId("ai-local-toggle").check();
       await waitForEngineReveal(page, "local");
       await page.getByTestId("ai-style-learning-toggle").check();
@@ -265,6 +347,33 @@ test.describe("settings: progressive AI engines", () => {
         )
         .toBe("");
     }
+    expect(errors).toEqual([]);
+  });
+
+  test("S-AI-5: embedded settings surface keeps title bar inside refraction target and beam from y=0", async ({
+    page,
+  }) => {
+    const errors = collectBrowserErrors(page);
+    await page.goto("/");
+    await expect(page.locator("#welcome-title")).toBeVisible();
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.dispatchCommand("settings.open"));
+    await expect(page.getByRole("tablist", { name: "设置" })).toBeVisible();
+    await page.getByRole("tab", { name: AI_TAB, exact: true }).click();
+    await expect(page.getByRole("heading", { name: AI_SECTION_TITLE, exact: true })).toBeVisible();
+    await expectSettingsTitleBarCoverage(page, false);
+
+    await page.getByTestId("ai-cloud-toggle").check();
+    await expect(page.locator('[data-ai-beam-state="running"]').first()).toBeVisible({
+      timeout: 4000,
+    });
+    await expectSettingsTitleBarCoverage(page, true);
+    await expect(page.locator('[data-ai-beam-state="running"]')).toHaveCount(0, {
+      timeout: 5000,
+    });
+    const target = page.locator("[data-ai-refraction-target]").first();
+    await expect
+      .poll(() => target.evaluate((element) => (element as HTMLElement).style.filter))
+      .toBe("");
     expect(errors).toEqual([]);
   });
 
