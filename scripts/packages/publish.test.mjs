@@ -238,7 +238,6 @@ test("release workflow pins changesets/action v2.2.0 with v2 input names", () =>
   assert.match(actionBlock, /^\s+publish-script:\s*pnpm release:packages\s*$/m);
   assert.match(actionBlock, /^\s+pr-title:\s*"chore\(release\): version npm packages"\s*$/m);
   assert.match(actionBlock, /^\s+commit-message:\s*"chore\(release\): version npm packages"\s*$/m);
-  assert.match(actionBlock, /^\s+create-github-releases:\s*true\s*$/m);
   assert.match(actionBlock, /^\s+push-git-tags:\s*true\s*$/m);
   assert.match(actionBlock, /^\s+push-with-git-cli:\s*true\s*$/m);
   assert.match(actionBlock, /^\s+github-token:\s*\$\{\{\s*secrets\.GITHUB_TOKEN\s*\}\}\s*$/m);
@@ -263,4 +262,16 @@ test("release workflow pins changesets/action v2.2.0 with v2 input names", () =>
     );
   }
   assert.doesNotMatch(actionBlock, /^\s+GITHUB_TOKEN:/m);
+});
+
+test("release workflow disables GitHub release creation while keeping git tag pushes", () => {
+  const workflow = readReleaseWorkflow();
+  const actionBlock = getChangesetsActionBlock(workflow);
+
+  // changesets/action@v2.2.0 的 create-github-releases 默认为 true；workflow 显式传入
+  // "false" 关闭 Release 创建（GitHub Actions 的 with 标量统一按字符串传给 action）。
+  assert.match(actionBlock, /^\s+create-github-releases:\s*"false"\s*$/m);
+  // 关闭 Release 创建不影响 tag 推送：仍通过 Git CLI 推送 annotated tag。
+  assert.match(actionBlock, /^\s+push-git-tags:\s*true\s*$/m);
+  assert.match(actionBlock, /^\s+push-with-git-cli:\s*true\s*$/m);
 });

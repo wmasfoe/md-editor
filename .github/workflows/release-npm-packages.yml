@@ -50,7 +50,7 @@ jobs:
         id: changesets
         # Changesets v3 必须搭配 changesets/action v2：v1 解析旧版 publish stdout 的
         # `New tag:` 行，无法读取 Changesets v3 写入 CHANGESETS_OUTPUT 的发布事件，
-        # 因此不会推送 tag / 创建 GitHub Release，且 published 输出恒为 false。
+        # 因此不会推送 tag，且 published 输出恒为 false。
         uses: changesets/action@v2.2.0
         with:
           # v2 将 v1 的 version / publish / title / commit 输入依次更名为：
@@ -62,7 +62,9 @@ jobs:
           # 与 v1 默认 commitMode: git-cli 行为保持一致：通过 Git CLI 推送版本分支，
           # 并推送 Changesets v3 在本地创建的 annotated tag（GitHub API 方式只创建 lightweight ref）。
           push-with-git-cli: true
-          create-github-releases: true
+          # 显式传入 "false" 关闭 GitHub Release 自动创建（GitHub Releases 仅用于桌面端等
+          # 正式发布，避免 npm 包发布创建 Release 抢占 Latest）；保留 push-git-tags 继续推送包 tag。
+          create-github-releases: "false"
           push-git-tags: true
           # v2 仅通过 github-token 输入读取 token（默认 ${{ github.token }}）；
           # workflow 的 GITHUB_TOKEN env 不再配置 action，且与输入不一致时会直接报错。
