@@ -24,6 +24,7 @@ import { M1_MARKDOWN_EXTENSIONS } from "../../markdown/extensions.ts";
 import { syntaxPluginHostPortsFacet } from "@md-editor/plugin-sdk/syntax";
 import {
   markdownRangeIndexField,
+  mdxAutoModeFacet,
   mdxModeFacet,
   syntaxPluginRegistryFacet,
 } from "../../markdown/range-index.ts";
@@ -56,7 +57,8 @@ import {
 } from "../../wysiwyg/view/suggestion-model.ts";
 
 import type { MarkdownLintEngine } from "../../lint/engine.ts";
-import type { CodeMirrorRendererOptions, ViewAxisState } from "../types.ts";
+import type { CodeMirrorRendererOptions, MdxModePolicy, ViewAxisState } from "../types.ts";
+import { mdxModeCompartment } from "./mdx-mode.ts";
 
 /** Constructor-only extension assembly; no controller state is retained here. */
 export interface RootExtensionContext {
@@ -121,7 +123,6 @@ export function createRootExtensions(context: RootExtensionContext): readonly Ex
       : [],
     editorModeField,
     markdownRangeIndexField,
-    mdxModeFacet.of(context.options.mdxMode ?? false),
     // 轮1 architect WATCH concern-8：renderer 选项 → facet 的宿主注入路径（通道端到端可行使）
     ...(context.options.focusDimOpacity === undefined
       ? []
@@ -190,6 +191,15 @@ export function createInitialEditorState(input: {
   /** 当前引擎（模式切换会重建 state，必须沿用运行期注入的那一个）。 */
   readonly markdownLintEngine: MarkdownLintEngine | undefined;
   readonly markdownLintEnabled: boolean;
+  /**
+   * 当前 MDX 模式的目标值。
+   *
+   * 配置槽**只在这里**挂载一次（不放进 `rootExtensions`）：`rootExtensions` 由控制器
+   * 持有并跨多次重建复用，若两处都 `.of` 同一个 Compartment，CM6 会抛
+   * "Duplicate use of compartment"。因此每次重建 state 时按当前目标值挂载即可，
+   * 之后的重配走 `applyMdxMode` 的 `reconfigure`。
+   */
+  readonly mdxMode: MdxModePolicy;
 }): EditorState {
   return EditorState.create({
     doc: normalizeLineEndings(input.snapshot.markdown),
@@ -203,6 +213,10 @@ export function createInitialEditorState(input: {
         createRealtimeMarkdownLintExtension(input.markdownLintEnabled),
       ),
       input.markdownLintEngineCompartment.of(markdownLintEngineFacet.of(input.markdownLintEngine)),
+      mdxModeCompartment.of([
+        mdxModeFacet.of(input.mdxMode === true),
+        mdxAutoModeFacet.of(input.mdxMode === "auto"),
+      ]),
       focusModeInitialFacet.of(input.viewAxis.focus),
       typewriterModeInitialFacet.of(input.viewAxis.typewriter),
     ],

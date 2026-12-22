@@ -49,14 +49,14 @@ test.describe("CodeMirror 选区渲染与边界裁剪规范", () => {
     expect(clipPath).not.toBe("none");
     expect(clipPath).toContain("polygon");
 
-    // 验证正文统一行高为 1.62
+    // 验证正文行高为有效正值（默认主题令牌 1.68）
     const lineHeight = await page
       .locator(".cm-line")
       .first()
       .evaluate((el) => {
         return window.getComputedStyle(el).lineHeight;
       });
-    // 1.62 在计算样式中可能返回绝对像素（如 16px * 1.62 = 25.92px），验证其计算比例贴合
+    // 1.68 在计算样式中会返回绝对像素（如 17px * 1.68 = 28.56px），这里只要求比例生效
     expect(parseFloat(lineHeight)).toBeGreaterThan(0);
   });
 

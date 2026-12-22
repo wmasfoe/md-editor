@@ -19,13 +19,13 @@
 - **文字层级**：标题浓墨 `--theme-title: #181614`，正文主体 `--theme-text: #34302b`，次级文本 `--theme-muted: #686158`
 - **印章强调色**：朱砂红 `--theme-primary: #9b2c3e`，柔和悬浮态 `--theme-primary-soft: rgba(155, 44, 62, 0.09)`
 - **字体栈**：霞鹜文楷 + 苹方/系统高清屏幕回退 `"LXGW WenKai", "LXGW WenKai Screen", "LXGW WenKai GB", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Source Han Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif`
-- **行高与版心**：`--theme-editor-line-height: 1.62`，`--theme-content-width: 820px`，开启 `-webkit-font-smoothing: antialiased` 与 `text-rendering: optimizeLegibility`
+- **行高与版心**：`--theme-editor-line-height: 1.68`，`--theme-content-width: 820px`，开启 `-webkit-font-smoothing: antialiased` 与 `text-rendering: optimizeLegibility`
 
 ### 2.2 炭焙深色（Charcoal Dark）
 - **底色与表面**：深茶/炭色 `--theme-bg: #191715`，侧栏/顶栏 `--theme-chrome: #131210`
 - **文字层级**：宣纸白标题 `--theme-title: #f4efe6`，暖白正文 `--theme-text: #dcd6cc`
 - **印章强调色**：绯红 `--theme-primary: #d4657a`，填充色 `--theme-primary-fill: #b84b60`
-- **字体栈**：同上文楷 + 苹方高清屏幕回退字体栈与 `1.62` 行高
+- **字体栈**：同上文楷 + 苹方高清屏幕回退字体栈与 `1.68` 行高
 
 ---
 

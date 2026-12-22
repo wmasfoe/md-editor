@@ -63,11 +63,12 @@ export function buildTableWidgetSkeleton(
   grid.append(tableHead);
 
   const tableBody = document.createElement("tbody");
+  // GFM §4.10 / 例 204：列数只由表头定义。正文行不足时显示空位；
+  // 多出的额外格被渲染忽略，只保留在源码中，不能生成可见 DOM 单元格。
+  const visibleColumnCount = value.headerCells.length;
   value.bodyRows.forEach((row, rowIndex) => {
     const tr = document.createElement("tr");
-    // 列数以表头/正文/对齐三者最大值为准：正文行可能比表头短（GFM 允许省略尾随单元格）。
-    const columnCount = Math.max(value.headerCells.length, row.length, value.alignments.length);
-    for (let colIndex = 0; colIndex < columnCount; colIndex += 1) {
+    for (let colIndex = 0; colIndex < visibleColumnCount; colIndex += 1) {
       const cell = createEditableCell(
         document,
         "td",

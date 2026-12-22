@@ -328,14 +328,36 @@ test.describe("Mermaid 图表查看与编辑解耦", () => {
     test.setTimeout(90_000);
     await openFullApp(page);
     await loadDoc(page, PROSE_DOC);
+    const selectionAt = () =>
+      page.evaluate(() => {
+        const renderer = window.__MD_EDITOR_E2E__?.getDiagnostics().renderer;
+        return [renderer?.selectionAnchor ?? -1, renderer?.selectionHead ?? -1];
+      });
 
-    await setCaret(page, PROSE_DOC.indexOf("段落一。") + "段落一。".length);
+    const paragraphEnd = PROSE_DOC.indexOf("段落一。") + "段落一。".length;
+    const expectedAfterParagraph = `${PROSE_DOC.slice(0, paragraphEnd)}\n\n${PROSE_DOC.slice(
+      paragraphEnd,
+    )}`;
+    await setCaret(page, paragraphEnd);
     await page.keyboard.press("Enter");
-    expect(await readDoc(page)).toContain("段落一。\n");
+    const afterParagraphDoc = await readDoc(page);
+    expect(afterParagraphDoc).toContain("段落一。\n");
+    // 正文 Enter 在真实光标处新增两个 LF，原有段落/列表间空行与文末 LF 保留。
+    expect(afterParagraphDoc).toBe(expectedAfterParagraph);
+    expect(await selectionAt()).toEqual([paragraphEnd + 2, paragraphEnd + 2]);
 
-    await setCaret(page, PROSE_DOC.indexOf("- 项目一") + "- 项目一".length);
+    // 必须按最新文档重新定位列表末；段落 Enter 已使原 PROSE_DOC 偏移整体后移。
+    const listStart = afterParagraphDoc.indexOf("- 项目一");
+    const listEnd = listStart + "- 项目一".length;
+    expect(listEnd).toBeGreaterThan(PROSE_DOC.indexOf("- 项目一") + "- 项目一".length);
+    await setCaret(page, listEnd);
     await page.keyboard.press("Enter");
-    expect(await readDoc(page)).toContain("- 项目一\n- ");
+    const afterListDoc = await readDoc(page);
+    expect(afterListDoc).toContain("- 项目一\n- ");
+    expect(afterListDoc).toBe(
+      `${afterParagraphDoc.slice(0, listEnd)}\n- ${afterParagraphDoc.slice(listEnd)}`,
+    );
+    expect(await selectionAt()).toEqual([listEnd + 3, listEnd + 3]);
   });
 
   test("AC18: Mod+K 互斥（先关查看器、面板照常打开）与 Mod-/ 真实效果", async ({ page }) => {

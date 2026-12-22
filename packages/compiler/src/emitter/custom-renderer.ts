@@ -19,6 +19,7 @@ import type {
   MathInlineToken,
   LinkToken,
   ImageToken,
+  BrToken,
 } from "../tokens/types.ts";
 
 /**
@@ -48,4 +49,5 @@ export interface StaticCustomRenderer {
   mathInline?: (token: MathInlineToken, next: () => string) => string;
   link?: (token: LinkToken, next: () => string) => string;
   image?: (token: ImageToken, next: () => string) => string;
+  br?: (token: BrToken, next: () => string) => string;
 }

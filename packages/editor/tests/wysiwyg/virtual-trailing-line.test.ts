@@ -234,11 +234,101 @@ describe("Virtual Trailing Line", () => {
       }
     });
 
-    it("returns true for thematic break ending without blank line", () => {
+    it("returns false while the caret is on a terminal thematic break source line", () => {
       const snippet = "Paragraph\n\n---";
       const { state, destroy } = createHarness(snippet);
       try {
-        expect(needsVirtualTrailingLine(state)).toBe(true);
+        // 光标停在分割线源行时只显示源码（不形成整行 widget 替换），不挂虚拟空行。
+        expect(needsVirtualTrailingLine(state)).toBe(false);
+      } finally {
+        destroy();
+      }
+    });
+
+    it("returns true for a terminal thematic break rendered as widget once the caret leaves its line", () => {
+      const snippet = "Paragraph\n\n---";
+      const { view, destroy } = createHarness(snippet);
+      try {
+        view.dispatch({ selection: EditorSelection.cursor(0) });
+        expect(needsVirtualTrailingLine(view.state)).toBe(true);
+      } finally {
+        destroy();
+      }
+    });
+  });
+
+  // 集成回归（Lane 1 分割线源码窗口 × 虚拟文末空行）：空文档直接敲 `---` 后光标仍在
+  // 该源码行尾，虚拟行不得接管输入，也不能吞掉 Backspace / Enter；Enter 离开该行后
+  // 分割线立即渲染为 <hr>。
+  describe("terminal thematic break source window", () => {
+    it("keeps further typing, Backspace and Enter on the source line instead of the virtual line", () => {
+      const { view, destroy } = createHarness("---", "wysiwyg", [PRODUCTION_DEFAULT_KEYMAP]);
+      try {
+        expect(needsVirtualTrailingLine(view.state)).toBe(false);
+        expect(view.state.field(virtualTrailingLineActiveField)).toBe(false);
+        expect(view.state.selection.main.head).toBe(3);
+        expect(view.dom.querySelector(".cm-md-thematic-break-widget")).toBeNull();
+
+        // 继续输入 `-`：不被物化到块下方，而是在源码行上得到 `----`。
+        expect(materializeVirtualTrailingLine(view, "-", "input.type")).toBe(false);
+        view.dispatch({
+          changes: { from: 3, insert: "-" },
+          selection: EditorSelection.cursor(4),
+          userEvent: "input.type",
+        });
+        expect(view.state.doc.toString()).toBe("----");
+        expect(view.dom.querySelector(".cm-md-thematic-break-widget")).toBeNull();
+
+        // Backspace 删掉一个字符（不被虚拟行 no-op 吞掉）。
+        expect(materializeVirtualTrailingLine(view, "", "delete")).toBe(false);
+        view.dispatch({
+          changes: { from: 3, to: 4 },
+          selection: EditorSelection.cursor(3),
+          userEvent: "delete.backward",
+        });
+        expect(view.state.doc.toString()).toBe("---");
+      } finally {
+        destroy();
+      }
+    });
+
+    it("Backspace on a bare `---` source line deletes one character", () => {
+      const { view, destroy } = createHarness("---", "wysiwyg", [PRODUCTION_DEFAULT_KEYMAP]);
+      try {
+        pressKey(view, "Backspace");
+        expect(view.state.doc.toString()).toBe("--");
+        expect(view.state.field(virtualTrailingLineActiveField)).toBe(false);
+      } finally {
+        destroy();
+      }
+    });
+
+    it("Enter off a bare `---` line is not swallowed and the newline turns it into frontmatter", () => {
+      const { view, destroy } = createHarness("---", "wysiwyg", [PRODUCTION_DEFAULT_KEYMAP]);
+      try {
+        pressKey(view, "Enter");
+        // 虚拟行不得再吞 Enter：换行真实落地。
+        expect(view.state.doc.toString()).toBe("---\n");
+        expect(view.state.selection.main.head).toBe(4);
+        expect(view.state.field(virtualTrailingLineActiveField)).toBe(true);
+        expect(needsVirtualTrailingLine(view.state)).toBe(true);
+        // 首次出现在文档首行的 `---\n` 走既有 frontmatter 优先语义，不再渲染 <hr>。
+        const index = view.state.field(markdownRangeIndexField);
+        expect(index.byKind("frontmatter")).toHaveLength(1);
+        expect(view.dom.querySelector(".cm-md-thematic-break-widget")).toBeNull();
+      } finally {
+        destroy();
+      }
+    });
+
+    it("Enter off a non-leading thematic break line renders the <hr> widget", () => {
+      const { view, destroy } = createHarness("abc\n\n---", "wysiwyg", [PRODUCTION_DEFAULT_KEYMAP]);
+      try {
+        pressKey(view, "Enter");
+        expect(view.state.doc.toString()).toBe("abc\n\n---\n");
+        expect(view.state.selection.main.head).toBe(9);
+        expect(view.state.field(virtualTrailingLineActiveField)).toBe(true);
+        expect(view.dom.querySelector(".cm-md-thematic-break-widget")).not.toBeNull();
       } finally {
         destroy();
       }

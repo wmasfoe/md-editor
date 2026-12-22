@@ -311,24 +311,46 @@ test.describe("D-2 专注模式 / 打字机模式（真实 desktop app）", () =
   }) => {
     await openApp(page);
     await loadDoc(page, FOCUS_DOC);
-    await setCaret(page, FOCUS_DOC.indexOf("段落甲"));
+    const paragraphJiaStart = FOCUS_DOC.indexOf("段落甲");
+    const paragraphJiaEnd = FOCUS_DOC.indexOf("\n", paragraphJiaStart);
+    const paragraphYiStart = FOCUS_DOC.indexOf("段落乙");
+    const paragraphYiEnd = FOCUS_DOC.indexOf("\n", paragraphYiStart);
+    const readSelectionHead = () =>
+      page.evaluate(() => window.__MD_EDITOR_E2E__?.getDiagnostics().renderer?.selectionHead ?? -1);
+    await setCaret(page, paragraphJiaStart);
     await runCommand(page, "Focus Mode");
 
+    const active = page.locator(".cm-md-focus-active");
     const heading = page.locator(".cm-md-focus-dim").filter({ hasText: "标题块" }).first();
     await expect(heading, "开启后非活动标题块应被 dim").toHaveCount(1);
 
     // 关键步骤：移动光标 = 仅 selection 变化的一次更新（ViewPlugin.apply() 会重跑）。
     // 修复前该分支对**普通行**也 remove() 装饰集写下的 cm-md-focus-dim/active，
     // 而 CM 的 tile attrs 不会重放 → 非活动块整片静默失去压暗（HIGH-1）。
+    // 正文段落间的单一分隔不可停靠：一次 ArrowDown 应直接从段落甲进入段落乙。
     await page.keyboard.press("ArrowDown");
-    await page.keyboard.press("ArrowDown");
-    await expect(page.locator(".cm-md-focus-active"), "活动块应迁移到段落乙").toContainText(
-      "段落乙",
-    );
+    await expect(active, "活动块应迁移到段落乙").toContainText("段落乙");
+    await expect.poll(readSelectionHead).toBeGreaterThanOrEqual(paragraphYiStart);
+    await expect.poll(readSelectionHead).toBeLessThanOrEqual(paragraphYiEnd);
 
     await expect(heading, "HIGH-1：光标移动后非活动块不得丢失 dim 类").toHaveCount(1);
     await expect
       .poll(() => heading.evaluate((el) => Number(getComputedStyle(el).opacity)), {
+        timeout: 2000,
+        intervals: [60, 60, 60, 60],
+      })
+      .toBeLessThanOrEqual(0.5);
+
+    // 向上一次应回到段落甲；活动块迁移后其它块仍保持 dim，且光标实际落入甲。
+    await page.keyboard.press("ArrowUp");
+    await expect(active, "向上 ArrowUp 后活动块应回到段落甲").toContainText("段落甲");
+    await expect.poll(readSelectionHead).toBeGreaterThanOrEqual(paragraphJiaStart);
+    await expect.poll(readSelectionHead).toBeLessThanOrEqual(paragraphJiaEnd);
+    await expect(heading, "向上回到段落甲后非活动标题块仍保持 dim").toHaveCount(1);
+    const dimmedYi = page.locator(".cm-md-focus-dim").filter({ hasText: "段落乙" }).first();
+    await expect(dimmedYi, "向上回到段落甲后非活动段落乙应被 dim").toHaveCount(1);
+    await expect
+      .poll(() => dimmedYi.evaluate((el) => Number(getComputedStyle(el).opacity)), {
         timeout: 2000,
         intervals: [60, 60, 60, 60],
       })

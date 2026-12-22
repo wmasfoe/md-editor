@@ -111,6 +111,7 @@ function buildLayoutDecorationsForRecord(
       record,
       activeSyntaxIds.includes(record.id),
       compositionGuardRanges,
+      state,
     );
   }
   if (

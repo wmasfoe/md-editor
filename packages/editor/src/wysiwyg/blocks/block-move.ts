@@ -1,7 +1,7 @@
 import { EditorSelection, type EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { markdownRangeIndexField, type MarkdownRangeIndex } from "../../markdown/range-index.ts";
-import type { MarkdownSyntaxKind } from "@md-editor/plugin-sdk/syntax";
+import type { MarkdownRangeRecord, MarkdownSyntaxKind } from "@md-editor/plugin-sdk/syntax";
 import { authorizeWysiwygProtectedChange } from "../state/change-authorization.ts";
 
 /**
@@ -98,6 +98,33 @@ export function readBlockRanges(state: EditorState): readonly BlockRange[] {
   return blocks;
 }
 
+/**
+ * 局部查询：首条覆盖 `[from, to]` 整行的块级 record。
+ *
+ * `index.touching(from, to)` 用闭区间相交 + 二分候选定位，候选按原 records 顺序返回，
+ * 因此这里只需保持原覆盖谓词与首个命中语义；相邻/行内触碰记录会被谓词过滤，
+ * 不会把 HardBreak 等行内 raw-fallback 误判为整块。无 range-index 时返回 undefined。
+ */
+function findCoveringBlockRecord(
+  index: MarkdownRangeIndex | undefined,
+  from: number,
+  to: number,
+): MarkdownRangeRecord | undefined {
+  if (!index) {
+    return undefined;
+  }
+  for (const record of index.touching(from, to)) {
+    if (
+      BLOCK_KINDS.has(record.kind) &&
+      record.fullRange.from <= from &&
+      record.fullRange.to >= to
+    ) {
+      return record;
+    }
+  }
+  return undefined;
+}
+
 function computeBlockRanges(
   state: EditorState,
   index: MarkdownRangeIndex | undefined,
@@ -147,12 +174,7 @@ function computeBlockRanges(
     // 非列表块会中断列表连续性：重置层级栈，避免下一个无关列表继承旧层级
     ancestorContentColumns.length = 0;
     // 被块级 record 覆盖的行:整块一块(标题/引用/代码块/表格/HTML/MDX/分割线)
-    const covering = index?.records.find(
-      (record) =>
-        BLOCK_KINDS.has(record.kind) &&
-        record.fullRange.from <= line.from &&
-        record.fullRange.to >= line.to,
-    );
+    const covering = findCoveringBlockRecord(index, line.from, line.to);
     if (covering) {
       const fromLine = doc.lineAt(covering.fullRange.from);
       const toLine = doc.lineAt(covering.fullRange.to);
@@ -167,13 +189,7 @@ function computeBlockRanges(
       if (nextLine.length === 0) {
         break;
       }
-      const nextCovered =
-        index?.records.some(
-          (record) =>
-            BLOCK_KINDS.has(record.kind) &&
-            record.fullRange.from <= nextLine.from &&
-            record.fullRange.to >= nextLine.to,
-        ) ?? false;
+      const nextCovered = findCoveringBlockRecord(index, nextLine.from, nextLine.to) !== undefined;
       const nextMarker = /^(\s*)([-+*]|\d+[.)])(\s+)/.test(nextLine.text);
       if (nextCovered || nextMarker) {
         break;

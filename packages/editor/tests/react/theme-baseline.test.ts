@@ -34,7 +34,11 @@ const bridge = vi.hoisted(() => ({
   },
   destroy: vi.fn(),
 }));
-vi.mock("../../src/bridge.ts", () => ({ createCodeMirrorEditorBridge: vi.fn(() => bridge) }));
+vi.mock("../../src/bridge.ts", () => ({
+  // 真实桥同时导出这个包内私有通道（MDX 模式配置槽重配）；替身必须与契约一致。
+  setPortsMdxMode: vi.fn(() => ({ status: "noop" })),
+  createCodeMirrorEditorBridge: vi.fn(() => bridge),
+}));
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 

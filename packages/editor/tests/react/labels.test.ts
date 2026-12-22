@@ -13,6 +13,8 @@ import { CodeMirrorEditor } from "../../src/react/index.ts";
 import { DEFAULT_AI_SUGGESTION_LABELS } from "../../src/wysiwyg/view/suggestion-model.ts";
 
 vi.mock("../../src/bridge.ts", () => ({
+  // 真实桥同时导出这个包内私有通道（MDX 模式配置槽重配）；替身必须与契约一致。
+  setPortsMdxMode: vi.fn(() => ({ status: "noop" })),
   createCodeMirrorEditorBridge: vi.fn(() => ({
     ports: {
       setCodeBlockLineNumbers: vi.fn(),

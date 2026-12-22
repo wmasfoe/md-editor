@@ -4,6 +4,7 @@ import { getWysiwygDiagnostics } from "../../diagnostics.ts";
 import type { MarkdownRangeRecord, SourceRange } from "@md-editor/plugin-sdk/syntax";
 import { buildWholeLineBlockReplacement } from "../blocks/block-replacement.ts";
 import { TableGridWidget, type TableGridValue } from "../widgets/table/index.ts";
+import { decodeTableCellSource, splitTableRowCells } from "../widgets/table/cell-text.ts";
 
 export function isProjectableTable(record: MarkdownRangeRecord): boolean {
   return (
@@ -91,10 +92,14 @@ function buildTableGridValue(
   }
   const headerCells = splitTableRowCells(
     state.sliceDoc(table.headerRowRange.from, table.headerRowRange.to),
-    table.hasLeadingPipes,
-  );
+  ).map(decodeTableCellSource);
+  // GFM §4.10 / 例 204：正文行允许比表头少格（显示空位）或多格（渲染忽略）。
+  // 网格只展示表头定义的可见列；额外格仅保留在源码中，绝不进入展示值或重建路径。
+  const visibleColumnCount = headerCells.length;
   const bodyRows = table.bodyRowRanges.map((range) =>
-    splitTableRowCells(state.sliceDoc(range.from, range.to), table.hasLeadingPipes),
+    splitTableRowCells(state.sliceDoc(range.from, range.to))
+      .slice(0, visibleColumnCount)
+      .map(decodeTableCellSource),
   );
   return {
     recordId: record.id,
@@ -104,42 +109,4 @@ function buildTableGridValue(
     selected: false,
     diagnostics: getWysiwygDiagnostics(state),
   };
-}
-
-/**
- * 按 GFM 管道语义切分一行表格源码：先去掉行首/行尾可选管道，
- * 再按未转义的 `|` 切分，并 trim 每格空白。
- */
-export function splitTableRowCells(line: string, hasLeadingPipes: boolean): readonly string[] {
-  let trimmed = line.trim();
-  if (!trimmed) {
-    return [];
-  }
-  if (hasLeadingPipes) {
-    trimmed = trimmed.replace(/^\|/, "");
-  }
-  trimmed = trimmed.replace(/\|$/, "");
-  const cells: string[] = [];
-  let buffer = "";
-  let escaped = false;
-  for (const char of trimmed) {
-    if (escaped) {
-      buffer += char;
-      escaped = false;
-      continue;
-    }
-    if (char === "\\") {
-      escaped = true;
-      buffer += char;
-      continue;
-    }
-    if (char === "|") {
-      cells.push(buffer.trim());
-      buffer = "";
-      continue;
-    }
-    buffer += char;
-  }
-  cells.push(buffer.trim());
-  return cells;
 }

@@ -42,6 +42,7 @@ import {
 import { Decoration, type DecorationSet, EditorView, keymap, WidgetType } from "@codemirror/view";
 import { markdownRangeIndexField } from "../../markdown/range-index.ts";
 import { trailingLineBreakEnd } from "../blocks/block-replacement.ts";
+import { isThematicBreakSourceShown } from "../projections/link-projection.ts";
 import { authorizeWysiwygProtectedChange } from "../state/change-authorization.ts";
 import { wysiwygProjectionField } from "../state/projection-field.ts";
 import {
@@ -91,7 +92,25 @@ export function needsVirtualTrailingLine(state: EditorState): boolean {
   if (!index) {
     return false;
   }
-  return index.records.some((record) => coversDocumentEnd(record, state));
+  return index.records.some(
+    (record) => coversDocumentEnd(record, state) && !isSourceShownThematicBreak(record, state),
+  );
+}
+
+/**
+ * 贴文末的记录是否正以「分割线源码」形态展示。
+ *
+ * 分割线在光标停留于其源行时（`isThematicBreakSourceShown`）只是普通可编辑文本，
+ * 不会形成覆盖到 EOF 的整行 block widget；这期间不能创建/激活虚拟文末空行。
+ * 整块原子选中态仍按 widget 处理（selected 分支）。
+ */
+function isSourceShownThematicBreak(record: MarkdownRangeRecord, state: EditorState): boolean {
+  if (record.kind !== "thematic-break") {
+    return false;
+  }
+  const selected =
+    state.field(wysiwygProjectionField, false)?.selectedAtomIds.includes(record.id) ?? false;
+  return isThematicBreakSourceShown(record, state, selected);
 }
 
 /**
@@ -114,7 +133,9 @@ export function caretRestsOnVirtualTrailingLine(state: EditorState): boolean {
     return false;
   }
   const index = state.field(markdownRangeIndexField, false);
-  const terminal = index?.records.findLast((record) => coversDocumentEnd(record, state));
+  const terminal = index?.records.findLast(
+    (record) => coversDocumentEnd(record, state) && !isSourceShownThematicBreak(record, state),
+  );
   if (!terminal) {
     return true;
   }

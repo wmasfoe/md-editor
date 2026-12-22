@@ -56,6 +56,29 @@ function isAbsoluteOrDataUrl(src: string): boolean {
 }
 
 /**
+ * 把 img src 属性值还原成文件系统可用的路径。
+ *
+ * 发射器已按属性上下文转义（`./a&b.png` → `./a&amp;b.png`），而解析器拿到的应该是
+ * 真实路径 `./a&b.png`。这里**只反转 HTML 属性转义这一层**，不再做任何实体解码，
+ * 避免把源码里的字面量 `&amp;` 误当成 `&`（双重解码）。
+ */
+const HTML_ATTRIBUTE_UNESCAPES: readonly (readonly [RegExp, string])[] = [
+  [/&quot;/g, '"'],
+  [/&#39;/g, "'"],
+  [/&lt;/g, "<"],
+  [/&gt;/g, ">"],
+  [/&amp;/g, "&"],
+];
+
+export function decodeHtmlAttributeValue(value: string): string {
+  let out = value;
+  for (const [pattern, replacement] of HTML_ATTRIBUTE_UNESCAPES) {
+    out = out.replace(pattern, replacement);
+  }
+  return out;
+}
+
+/**
  * 将 HTML 中的相对图片替换为 base64 Data URL
  */
 async function inlineImagesInDataUrls(
@@ -74,7 +97,13 @@ async function inlineImagesInDataUrls(
   while ((match = regex.exec(html)) !== null) {
     const [fullMatch, prefix, src, suffix] = match;
     if (src && !isAbsoluteOrDataUrl(src)) {
-      matches.push({ fullMatch, prefix: prefix ?? "", src, suffix: suffix ?? "" });
+      matches.push({
+        fullMatch,
+        prefix: prefix ?? "",
+        // 解析器要的是真实路径：先反转一层 HTML 属性转义（见 decodeHtmlAttributeValue）
+        src: decodeHtmlAttributeValue(src),
+        suffix: suffix ?? "",
+      });
     }
   }
 

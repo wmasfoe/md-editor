@@ -13,11 +13,11 @@ import { lintLanguageField } from "../lint/markdown-lint-i18n.ts";
  *
  * 对外门面（`CodeMirrorRenderer`）由 `renderer/index.ts` 在控制器之后装配，避免 TDZ。
  */
-
 import { Compartment, EditorSelection, type EditorState, type Extension } from "@codemirror/state";
 import type { ViewUpdate } from "@codemirror/view";
 import { injectEditorStyles } from "../styles/index.ts";
 import { MarkdownLintController } from "./controller/markdown-lint.ts";
+import { applyMdxMode, currentMdxMode, type MdxModePortResult } from "./controller/mdx-mode.ts";
 import { attachOptionalModuleRefresh } from "./controller/optional-modules.ts";
 import type {
   DocumentSnapshot,
@@ -83,8 +83,10 @@ import type {
   CodeBlockLineNumberPortResult,
   InlineStyleMarkerPortResult,
   MarkdownLintPortResult,
+  MdxModePolicy,
   CodeMirrorRendererControllerOptions,
   CodeMirrorRendererOptions,
+  ExternalEditCancellationReason,
   ExternalEditRequest,
   ExternalEditResult,
   RendererViewAdapter,
@@ -121,11 +123,6 @@ import {
 import { type Diagnostic } from "@codemirror/lint";
 
 let nextRendererId = 1;
-type ExternalEditCancellationReason = Extract<
-  ExternalEditResult,
-  { readonly status: "cancelled" }
->["reason"];
-
 export class CodeMirrorRendererController {
   readonly clientId: string;
   readonly #viewId: string;
@@ -329,6 +326,10 @@ export class CodeMirrorRendererController {
   /** lint 端口（开关 / 引擎注入 / 重算）由协作者自持。 */
   get markdownLintPorts(): MarkdownLintController {
     return this.#markdownLint;
+  }
+
+  setMdxMode(enabled: MdxModePolicy): MdxModePortResult {
+    return applyMdxMode(this.#view, enabled, this.#destroyed);
   }
 
   setLanguage(language: string | undefined): MarkdownLintPortResult {
@@ -558,6 +559,7 @@ export class CodeMirrorRendererController {
       markdownLintEngineCompartment: this.#markdownLint.engineCompartment,
       markdownLintEngine: this.#markdownLint.engine,
       markdownLintEnabled: this.#markdownLint.enabled,
+      mdxMode: currentMdxMode(this.#view, this.#options.mdxMode ?? false),
     });
   }
 

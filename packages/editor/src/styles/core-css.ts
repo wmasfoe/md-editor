@@ -31,7 +31,11 @@ export const coreEditorCss = String.raw`
   );
   /* 正文字号的唯一消费者：fallback 取 inherit，保持"裸用"时继承页面字号的既有行为。 */
   font-size: var(--theme-editor-font-size, inherit);
-  line-height: var(--theme-editor-line-height, 1.62);
+  /* 正文默认行高 fallback：1.68（与出厂宣纸/炭焙主题令牌同值）。
+     只作用于所见即所得正文（下方 .cm-md-editor--wysiwyg .cm-line 是唯一消费者）；
+     源码模式由 --theme-source-line-height 独立约束，标题/代码/表格等特殊块各自
+     声明 line-height，均不受此 fallback 影响。 */
+  line-height: var(--theme-editor-line-height, 1.68);
   letter-spacing: var(--theme-letter-spacing, 0);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
@@ -65,7 +69,23 @@ export const coreEditorCss = String.raw`
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   word-break: break-word;
-  line-height: var(--theme-editor-line-height, 1.62);
+}
+/* 正文行高按模式分流：--theme-editor-line-height 是所见即所得正文的行高令牌，
+   --theme-source-line-height 是源码模式的专用令牌。基础 .cm-line 若直接声明行高，
+   会以 (0,2,0) 盖过源码模式挂在 .cm-scroller 上的同名声明，使源码专用令牌失效；
+   因此行高必须由两个模式各自限定消费，不得写在共用规则里。 */
+.cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-line {
+  line-height: var(--theme-editor-line-height, 1.68);
+}
+.cm-md-editor.cm-editor.cm-md-editor--source .cm-line {
+  line-height: var(--theme-source-line-height, 1.66);
+}
+/* 正文段落分隔空行：单次 Enter 分段 = 1 行 + 0.5 行 = main 单次换行的 1.5 倍基线距离。
+   只压缩分隔空行自身的行高（不用 margin/padding，遵守高度图契约），且随主题行高/字号等比缩放。
+   两个 fallback 必须与上方正文 fallback 同值，否则裸用
+   （宿主未注入正文行高令牌）时段距比会漂移。 */
+.cm-md-editor.cm-editor .cm-line.cm-md-prose-paragraph-separator {
+  line-height: calc(var(--theme-editor-line-height, 1.68) * 0.5);
 }
 .cm-md-editor.cm-editor .cm-focused {
   outline: none;
@@ -115,6 +135,15 @@ export const coreEditorCss = String.raw`
     monospace
   );
   line-height: var(--theme-source-line-height, 1.66);
+}
+/* 源码模式：仅对真实硬换行的行尾反斜杠做浅色弱化，保留原字符与原生编辑手感。
+   内层 .tok-meta 继承外层颜色且不重复降不透明度，兼容 CM6 任意嵌套/合并顺序。 */
+.cm-md-editor.cm-editor.cm-md-editor--source .cm-md-source-hard-break-backslash {
+  color: var(--theme-marker-dim, var(--theme-muted, #8c959f));
+  opacity: 0.45;
+}
+.cm-md-editor.cm-editor.cm-md-editor--source .cm-md-source-hard-break-backslash .tok-meta {
+  color: inherit;
 }
 .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-marker, .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-marker--heading-atx, .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-heading-prefix-visible {
   color: var(--theme-marker-dim, var(--theme-control-text, #57606a)) !important;

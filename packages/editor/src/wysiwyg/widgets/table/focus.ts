@@ -102,6 +102,45 @@ export function moveCellFocus(
   }
 }
 
+/** 聚焦表格 widget 内指定正文格的编辑器。 */
+function focusBodyCell(root: ParentNode, rowIndex: number, colIndex: number): void {
+  const cell = root.querySelector<HTMLElement>(
+    `.cm-md-table-widget__cell[data-row-kind="body"][data-row-index="${rowIndex}"][data-col-index="${colIndex}"]`,
+  );
+  if (!cell) {
+    return;
+  }
+  const editor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor") ?? cell;
+  editor.focus();
+  selectElementContents(editor);
+}
+
+/**
+ * 新建正文行后聚焦目标表格新行首格：
+ * - 以源位置找回重建后的 recordId/wrapper（点击新行会重建 widget，旧 wrapper 已脱离 DOM）；
+ * - 只在该表格 widget 内查找，避免多表格文档命中别的表格同坐标单元格。
+ */
+export function focusNewTableBodyCell(
+  view: EditorView,
+  tableStart: number | undefined,
+  rowIndex: number,
+  colIndex: number,
+): void {
+  const record =
+    tableStart === undefined
+      ? undefined
+      : view.state
+          .field(markdownRangeIndexField)
+          .byKind("table")
+          .find((candidate) => candidate.tableBlock?.sourceBlockRange.from === tableStart);
+  const root = record
+    ? (view.dom.querySelector<HTMLElement>(
+        `.cm-md-table-widget[data-record-id="${cssEscape(record.id)}"]`,
+      ) ?? view.dom)
+    : view.dom;
+  focusBodyCell(root, rowIndex, colIndex);
+}
+
 export function selectElementContents(element: HTMLElement): void {
   const selection = element.ownerDocument?.defaultView?.getSelection?.();
   if (!selection) {

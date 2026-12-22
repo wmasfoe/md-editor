@@ -1,5 +1,10 @@
 /** Atomic/protected range construction and mapping. */
-import { type EditorState, type Range, type Transaction } from "@codemirror/state";
+import {
+  type EditorSelection,
+  type EditorState,
+  type Range,
+  type Transaction,
+} from "@codemirror/state";
 import { Decoration, type DecorationSet } from "@codemirror/view";
 import { type MarkdownRangeIndex } from "../../markdown/range-index.ts";
 import type { MarkdownRangeRecord, SourceRange } from "@md-editor/plugin-sdk/syntax";
@@ -67,6 +72,67 @@ export function collectCalloutBoundaryDeltaIds(
   return changed;
 }
 
+/**
+ * 分割线“源码窗口”变化检测（仅选区事务）。
+ *
+ * 分割线在光标停留于其所在行（`lineRange`，含行首缩进与行尾空格）时显示源码，
+ * 离开后渲染 `<hr>`。`fullRange` 只覆盖节点本体，因此光标落在缩进区时记录不在
+ * `overlapping()` 候选里，`activeSyntaxIds` 不会翻转。这里直接比较光标前后是否
+ * 处于同一分割线的源码窗口，把发生翻转的记录加入增量重算集。
+ */
+export function collectThematicBreakWindowDeltaIds(
+  index: MarkdownRangeIndex,
+  transaction: Transaction,
+): readonly string[] {
+  // 文档变更走 updateDocumentProjection（分割线记录 id 会随之变化，装饰自然重建）。
+  if (transaction.docChanged) return [];
+  const before = transaction.startState.selection;
+  const after = transaction.state.selection;
+  const changed = new Set<string>();
+  // 仅需比较光标前后所在行附近的分割线（O(log n + k)）：翻转只可能发生在
+  // 光标移入/移出的那一行上。
+  for (const record of thematicBreaksAroundSelection(index, transaction.startState, before)) {
+    if (
+      selectionInsideLineRange(before, record.lineRange) !==
+      selectionInsideLineRange(after, record.lineRange)
+    ) {
+      changed.add(record.id);
+    }
+  }
+  for (const record of thematicBreaksAroundSelection(index, transaction.state, after)) {
+    if (
+      selectionInsideLineRange(before, record.lineRange) !==
+      selectionInsideLineRange(after, record.lineRange)
+    ) {
+      changed.add(record.id);
+    }
+  }
+  return [...changed];
+}
+
+function thematicBreaksAroundSelection(
+  index: MarkdownRangeIndex,
+  state: EditorState,
+  selection: EditorSelection,
+): readonly MarkdownRangeRecord[] {
+  const records = new Map<string, MarkdownRangeRecord>();
+  for (const range of selection.ranges) {
+    const line = state.doc.lineAt(range.head);
+    for (const record of index.overlapping(line.from, line.to)) {
+      if (record.kind === "thematic-break") {
+        records.set(record.id, record);
+      }
+    }
+  }
+  return [...records.values()];
+}
+
+function selectionInsideLineRange(selection: EditorSelection, range: SourceRange): boolean {
+  return selection.ranges.some(
+    (item) => item.empty && item.head >= range.from && item.head <= range.to,
+  );
+}
+
 export function buildAtomicRanges(
   index: MarkdownRangeIndex,
   activeSyntaxIds: readonly string[],
@@ -105,7 +171,7 @@ export function updateChangedAtomicRanges(
 function buildAtomicRangesForRecord(
   record: MarkdownRangeRecord,
   activeSyntaxIds: readonly string[],
-  _selectedAtomIds: readonly string[],
+  selectedAtomIds: readonly string[],
   state: EditorState,
 ): readonly Range<Decoration>[] {
   if (
@@ -141,7 +207,7 @@ function buildAtomicRangesForRecord(
     return buildHtmlAtomicRanges(
       record,
       activeSyntaxIds.includes(record.id),
-      _selectedAtomIds.includes(record.id),
+      selectedAtomIds.includes(record.id),
     );
   }
   if (state.facet(configuredProjectionFeatures).includes("mdx") && isProjectableMdx(record)) {
@@ -153,7 +219,12 @@ function buildAtomicRangesForRecord(
     (record.kind === "thematic-break" &&
       state.facet(configuredProjectionFeatures).includes("thematic-breaks"))
   ) {
-    return buildLinkMediaAtomicRanges(record, activeSyntaxIds.includes(record.id));
+    return buildLinkMediaAtomicRanges(
+      record,
+      activeSyntaxIds.includes(record.id),
+      selectedAtomIds.includes(record.id),
+      state,
+    );
   }
   return [];
 }

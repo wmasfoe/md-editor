@@ -23,7 +23,8 @@ export type TokenType =
   | "inline_code"
   | "math_inline"
   | "link"
-  | "image";
+  | "image"
+  | "br";
 
 export interface BaseToken {
   type: TokenType;
@@ -157,8 +158,21 @@ export interface LinkToken extends BaseToken {
   type: "link";
   href: string;
   title?: string;
+  /**
+   * 原始目的地/标题源码（保留未反转义的反斜杠与字符引用，供发射器单遍解码）。
+   * 自动链接不携带；`href`/`title` 仍是 marked 词法结果，保持既有 AST 契约。
+   */
+  rawHref?: string;
+  rawTitle?: string;
   text: string;
   tokens?: InlineToken[];
+  /**
+   * 目的地与标签文本是否应按 Markdown 语义解码字符引用。
+   * 显式/引用链接（`[a](/f&ouml;)`）为 `true`；自动链接（尖括号、裸 http(s)/ftp、
+   * `www.`、裸 email）为 `false`，因为它们源码就是地址，`&amp;` 在地址里是字面量。
+   * 缺省视为 `false`（兼容旧 AST）。
+   */
+  decodeEntities?: boolean;
 }
 
 export interface ImageToken extends BaseToken {
@@ -166,6 +180,24 @@ export interface ImageToken extends BaseToken {
   href: string;
   title?: string;
   alt?: string;
+  /** 同 `LinkToken.rawHref` / `rawTitle`。 */
+  rawHref?: string;
+  rawTitle?: string;
+  /** 同 `LinkToken.decodeEntities`。 */
+  decodeEntities?: boolean;
+}
+
+/**
+ * 语义硬换行（段内换行）。
+ *
+ * 来源：
+ * - CommonMark 硬换行：行尾反斜杠或行尾两个及以上空格（marked 词法 `br`）；
+ * - 已被解析为行内原始 HTML 的合法 `<br>` 标签（大小写、空白、自闭合、属性写法各异）。
+ *
+ * `raw` 保留原始源码写法；发射器只输出受控换行元素，不透传任何属性。
+ */
+export interface BrToken extends BaseToken {
+  type: "br";
 }
 
 export type InlineToken =
@@ -177,7 +209,8 @@ export type InlineToken =
   | InlineCodeToken
   | MathInlineToken
   | LinkToken
-  | ImageToken;
+  | ImageToken
+  | BrToken;
 
 export type BlockToken =
   | HeadingToken

@@ -3,21 +3,26 @@ import type { EditorView } from "@codemirror/view";
 import { commitTableCell, type TableCellAddress } from "../../editing/table-editing.ts";
 import type { TableGridValue } from "./table-widget.ts";
 import { lastEditingCellByRecordId } from "./focus.ts";
+import { readCellEditorContent } from "./cell-dom.ts";
+import { normalizeCellLineBreaks } from "./line-break-tags.ts";
 
 /** 正在编辑的单元格地址；blur 时提交，避免 updateDOM 打断输入。 */
 export const editingCellByDom = new WeakMap<HTMLElement, TableCellAddress>();
 
 /**
  * 从 cell 编辑器抽取待提交文本（flushCellCommit 与 M4 pending 判定**共用**，防提取逻辑漂移）。
+ *
+ * 单元格内的视觉换行写成 `<br>`：表格源码必须保持一条物理行，真实换行会把表格截断。
+ * 读取走 `readCellEditorContent`（文本 + `<br>` → `甲<br>乙`），再统一规范化换行写法，
+ * 因此“点了不改”提交回来的文本与源码解码值一致，不会产生文档变更。
  */
 export function extractCellEditorText(cell: HTMLElement): string {
   const editor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor") ?? cell;
-  const clone = editor.cloneNode(true) as HTMLElement;
-  clone.querySelectorAll(".cm-md-table-widget__handle").forEach((handle) => handle.remove());
-  return (clone.innerText || clone.textContent || "")
-    .replace(/\u00a0/g, " ")
-    .replace(/\r?\n/g, " ")
-    .trim();
+  return normalizeCellLineBreaks(
+    readCellEditorContent(editor)
+      .replace(/\u00a0/g, " ")
+      .replace(/\r\n?/g, "\n"),
+  ).trim();
 }
 
 /**
@@ -30,13 +35,13 @@ export function hasUncommittedCellInput(cell: HTMLElement, value: TableGridValue
   if (!address) {
     return false;
   }
+  // GFM 允许短行省略尾随单元格：缺失格的可见内容就是空串。
+  // 若仍按 undefined 直接返回 false，用户在缺失格里真实输入后失焦会静默丢失；
+  // 空内容与空串比较为未提交，点击不改也不会补列（写入端同样有无变化守卫）。
   const committed =
-    address.rowKind === "header"
+    (address.rowKind === "header"
       ? value.headerCells[address.colIndex]
-      : value.bodyRows[address.rowIndex]?.[address.colIndex];
-  if (committed === undefined) {
-    return false;
-  }
+      : value.bodyRows[address.rowIndex]?.[address.colIndex]) ?? "";
   return extractCellEditorText(cell) !== committed;
 }
 

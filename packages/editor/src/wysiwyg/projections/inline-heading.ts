@@ -4,7 +4,7 @@
  * 支持光标激活时的 `#` 标记隐显控制与输入法合成保护。
  */
 
-import { Facet, StateEffect, StateField, type Range } from "@codemirror/state";
+import { Facet, StateEffect, StateField, type EditorState, type Range } from "@codemirror/state";
 import { Decoration } from "@codemirror/view";
 import type { MarkdownRangeRecord, SourceRange } from "@md-editor/plugin-sdk/syntax";
 import { isInlineSourceMarkerKind } from "../state/inline-marker-reveal.ts";
@@ -112,10 +112,20 @@ export function buildHeadingLayoutDecorations(
   record: MarkdownRangeRecord,
   active: boolean,
   compositionGuardRanges: readonly SourceRange[],
+  state?: EditorState,
 ): readonly Range<Decoration>[] {
   if (
     record.parserCoverage !== "complete" ||
     (record.kind !== "heading-atx" && record.kind !== "heading-setext")
+  ) {
+    return [];
+  }
+  // CommonMark 会把行尾无空格的裸 `#` / `##` 也解析成 ATX 标题；只有前缀后
+  // 紧跟空格/Tab 才按标题投影，避免刚敲 `#` 就整行放大再敲 `#tag` 又缩回。
+  if (
+    record.kind === "heading-atx" &&
+    state !== undefined &&
+    !atxPrefixFollowedBySpace(record, state)
   ) {
     return [];
   }
@@ -182,6 +192,15 @@ function visibleHeadingMarker(
     wysiwygRecordId: record.id,
     wysiwygRole: role,
   }).range(marker.from, marker.to);
+}
+
+function atxPrefixFollowedBySpace(record: MarkdownRangeRecord, state: EditorState): boolean {
+  const prefix = record.markerRanges[0];
+  if (!prefix) {
+    return false;
+  }
+  const lineEnd = state.doc.lineAt(prefix.to).to;
+  return prefix.to < lineEnd && /[\t ]/u.test(state.sliceDoc(prefix.to, prefix.to + 1));
 }
 
 function headingLevel(record: MarkdownRangeRecord): number {

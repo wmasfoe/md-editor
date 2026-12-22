@@ -2,6 +2,7 @@
 import type { MarkdownTableCellAlignment } from "@md-editor/plugin-sdk/syntax";
 import type { TableRowKind } from "../../editing/table-editing.ts";
 import type { TableGridValue } from "./table-widget.ts";
+import { setCellEditorContent } from "./cell-dom.ts";
 
 export function cssEscape(value: string): string {
   return value.replace(/["\\]/g, "\\$&");
@@ -44,7 +45,9 @@ export function createEditableCell(
   // 其余文档内 widget（折叠按钮 / HTML / MDX / 分割线 / default-atom / 表格 wrapper / 图片）
   // 均已是 tabindex="-1"；此处补上以保持一致。程序化 `focus()` 不受影响。
   editor.tabIndex = -1;
-  editor.textContent = text;
+  // 单元格内容经统一映射写入：有效 `<br>` 变成真实换行（DOM 里是 `<br>` 元素），
+  // 标签本身不显示；行内代码与转义文本保持字面。
+  setCellEditorContent(editor, text);
   cell.append(editor);
 
   // A dedicated gutter keeps column resizing separate from text editing and

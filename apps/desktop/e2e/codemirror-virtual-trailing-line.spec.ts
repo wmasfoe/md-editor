@@ -38,6 +38,14 @@ async function readMarkdown(page: Page): Promise<string> {
   return (await diagnostics(page)).renderer?.markdown ?? "";
 }
 
+async function readSelection(page: Page): Promise<{ from: number; to: number }> {
+  const renderer = (await diagnostics(page)).renderer;
+  return {
+    from: renderer?.selectionAnchor ?? -1,
+    to: renderer?.selectionHead ?? -1,
+  };
+}
+
 test.describe("Virtual Trailing Line E2E", () => {
   test("VTL-01: renders virtual line widget at bottom when HTML block ends document without blank line", async ({
     page,
@@ -382,15 +390,18 @@ test.describe("Virtual Trailing Line E2E", () => {
     expect(await readMarkdown(page)).toBe("> text");
 
     await page.keyboard.press("Enter");
-    expect(await readMarkdown(page)).toBe("> text\n> ");
+    expect(await readMarkdown(page)).toBe("> text\n>\n> ");
     await page.keyboard.press("Enter");
-    expect(await readMarkdown(page)).toBe("> text\n");
+    await expect.poll(() => readMarkdown(page)).toBe("> text\n\n");
+    await expect.poll(() => readSelection(page)).toEqual({ from: 8, to: 8 });
 
     // 文末真实空行：Enter 再开一行，Backspace 删回。
     await page.keyboard.press("Enter");
-    expect(await readMarkdown(page)).toBe("> text\n\n");
+    await expect.poll(() => readMarkdown(page)).toBe("> text\n\n\n");
+    await expect.poll(() => readSelection(page)).toEqual({ from: 9, to: 9 });
     await page.keyboard.press("Backspace");
-    expect(await readMarkdown(page)).toBe("> text\n");
+    await expect.poll(() => readMarkdown(page)).toBe("> text\n\n");
+    await expect.poll(() => readSelection(page)).toEqual({ from: 8, to: 8 });
 
     // ArrowLeft 回到引用行尾（空光标），不得整块选中引用。
     await page.keyboard.press("ArrowLeft");
@@ -401,7 +412,137 @@ test.describe("Virtual Trailing Line E2E", () => {
     expect(selection).toEqual({ from: 6, to: 6 });
     // 引用行尾的 Backspace 是原生删字符（不是被吞掉、也不是删 marker）。
     await page.keyboard.press("Backspace");
-    expect(await readMarkdown(page)).toBe("> tex\n");
+    await expect.poll(() => readMarkdown(page)).toBe("> tex\n\n");
+  });
+
+  test("VTL-15b: quote, unordered list and task exit keep navigation, restore and typing exact", async ({
+    page,
+  }) => {
+    await openHarness(page);
+    const cases = [
+      { label: "quote", source: "> 甲" },
+      { label: "unordered list", source: "- 甲" },
+      { label: "task list", source: "- [ ] 甲" },
+    ] as const;
+    for (const { source } of cases) {
+      const contentEnd = source.length;
+      const newParagraphStart = contentEnd + 2;
+      const startAtContentEnd = async () => {
+        await replaceDocument(page, source);
+        await page.locator(".cm-content").click();
+        await page.evaluate((position) => {
+          window.__CODEMIRROR_EDITOR_E2E__?.setSelection(position, position);
+        }, contentEnd);
+        await expect
+          .poll(() => readSelection(page))
+          .toEqual({
+            from: contentEnd,
+            to: contentEnd,
+          });
+      };
+
+      await startAtContentEnd();
+      await page.keyboard.press("Enter");
+      await page.keyboard.press("Enter");
+      await expect.poll(() => readMarkdown(page)).toBe(`${source}\n\n`);
+      await expect
+        .poll(() => readSelection(page))
+        .toEqual({
+          from: newParagraphStart,
+          to: newParagraphStart,
+        });
+
+      // 连续 Enter 多一行，再 Backspace 精确还原退出段落与光标。
+      await page.keyboard.press("Enter");
+      await expect.poll(() => readMarkdown(page)).toBe(`${source}\n\n\n`);
+      await expect
+        .poll(() => readSelection(page))
+        .toEqual({
+          from: newParagraphStart + 1,
+          to: newParagraphStart + 1,
+        });
+      await page.keyboard.press("Backspace");
+      await expect.poll(() => readMarkdown(page)).toBe(`${source}\n\n`);
+      await expect
+        .poll(() => readSelection(page))
+        .toEqual({
+          from: newParagraphStart,
+          to: newParagraphStart,
+        });
+
+      // 左键一步跳过分隔空行到内容末，右键一步回到新段开头；后续键入落在新段。
+      await page.keyboard.press("ArrowLeft");
+      await expect
+        .poll(() => readSelection(page))
+        .toEqual({
+          from: contentEnd,
+          to: contentEnd,
+        });
+      await page.keyboard.press("ArrowRight");
+      await expect
+        .poll(() => readSelection(page))
+        .toEqual({
+          from: newParagraphStart,
+          to: newParagraphStart,
+        });
+      await page.keyboard.type("乙");
+      await expect.poll(() => readMarkdown(page)).toBe(`${source}\n\n乙`);
+      await expect
+        .poll(() => readSelection(page))
+        .toEqual({
+          from: newParagraphStart + 1,
+          to: newParagraphStart + 1,
+        });
+
+      // 重置后验证左键回内容末再键入中：文字落在原容器内容行，不吞字、不误删空行。
+      await startAtContentEnd();
+      await page.keyboard.press("Enter");
+      await page.keyboard.press("Enter");
+      await expect.poll(() => readMarkdown(page)).toBe(`${source}\n\n`);
+      await page.keyboard.press("ArrowLeft");
+      await expect
+        .poll(() => readSelection(page))
+        .toEqual({
+          from: contentEnd,
+          to: contentEnd,
+        });
+      await page.keyboard.type("中");
+      await expect.poll(() => readMarkdown(page)).toBe(`${source}中\n\n`);
+      await expect
+        .poll(() => readSelection(page))
+        .toEqual({
+          from: contentEnd + 1,
+          to: contentEnd + 1,
+        });
+
+      // 退出后再多按一次 Enter：刻意多出的空行可停靠、可编辑，不会落入容器或吞字。
+      await startAtContentEnd();
+      await page.keyboard.press("Enter");
+      await page.keyboard.press("Enter");
+      await page.keyboard.press("Enter");
+      await expect.poll(() => readMarkdown(page)).toBe(`${source}\n\n\n`);
+      await expect
+        .poll(() => readSelection(page))
+        .toEqual({
+          from: contentEnd + 3,
+          to: contentEnd + 3,
+        });
+      await page.keyboard.press("ArrowLeft");
+      await expect
+        .poll(() => readSelection(page))
+        .toEqual({
+          from: contentEnd + 2,
+          to: contentEnd + 2,
+        });
+      await page.keyboard.type("丙");
+      await expect.poll(() => readMarkdown(page)).toBe(`${source}\n\n丙\n`);
+      await expect
+        .poll(() => readSelection(page))
+        .toEqual({
+          from: contentEnd + 3,
+          to: contentEnd + 3,
+        });
+    }
   });
 
   // 回归：光标在虚拟行上时 WYSIWYG → 源码 → WYSIWYG 原路切回，激活态必须恢复，

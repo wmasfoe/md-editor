@@ -1,0 +1,40 @@
+import { defineConfig, devices } from "@playwright/test";
+
+/**
+ * Bounded Chromium + WebKit config for the cross-engine editing regressions
+ * (hard-break Enter, no-space blockquote input/save, table cell line breaks/undo/rectangular
+ * paste, IME composition end), plus the lazy continuation quote spec.
+ *
+ * Keeps the existing desktop Chromium suite sharding in playwright.config.ts untouched;
+ * CI runs the bounded WebKit project once per PR.
+ */
+export default defineConfig({
+  testDir: "./e2e",
+  testMatch: [
+    /wysiwyg-cross-engine\.spec\.ts$/u,
+    /wysiwyg-blockquote-lazy-continuation\.spec\.ts$/u,
+  ],
+  outputDir: "./test-results/playwright-webkit",
+  fullyParallel: false,
+  forbidOnly: Boolean(process.env.CI),
+  retries: process.env.CI ? 1 : 0,
+  reporter: process.env.CI ? [["line"], ["html", { open: "never" }]] : "line",
+  use: {
+    baseURL: "http://127.0.0.1:4173",
+    trace: "retain-on-failure",
+    screenshot: "only-on-failure",
+    locale: "zh-CN",
+  },
+  projects: [
+    {
+      name: "webkit",
+      use: { ...devices["Desktop Safari"], locale: "zh-CN" },
+    },
+  ],
+  webServer: {
+    command: "pnpm --filter @md-editor/desktop dev:e2e",
+    url: "http://127.0.0.1:4173",
+    reuseExistingServer: !process.env.CI,
+    timeout: 120_000,
+  },
+});

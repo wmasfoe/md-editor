@@ -1,6 +1,11 @@
 import { Facet, Prec, type EditorState, type Extension, type Range } from "@codemirror/state";
 import { Decoration, EditorView, keymap } from "@codemirror/view";
 import { markdownRangeIndexField } from "../../markdown/range-index.ts";
+import {
+  normalizeReferenceDestination,
+  referenceUseLabel,
+} from "../../markdown/reference-definitions.ts";
+import { of as referenceOf } from "../../markdown/reference-definition-sync.ts";
 import type { MarkdownRangeRecord } from "@md-editor/plugin-sdk/syntax";
 
 /**
@@ -24,10 +29,25 @@ export const openLinkTargetFacet = Facet.define<
   combine: (values) => values.at(-1) ?? null,
 });
 
+/** 是否含 ASCII/C1 控制字符（浏览器会裁掉或改写协议边界）。 */
+function hasControlCharacter(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** 链接可安全打开的 URL 判定:http/https/mailto 协议或相对路径(内部文件链接) */
 export function isSafeLinkTarget(url: string): boolean {
   const trimmed = url.trim();
   if (!trimmed || trimmed.length > 2048) {
+    return false;
+  }
+  // URL 中的控制字符会被浏览器忽略/改写协议边界（如 `java\nscript:`），一律拒绝。
+  if (hasControlCharacter(trimmed)) {
     return false;
   }
   // 显式协议:只放行常见安全协议
@@ -40,52 +60,60 @@ export function isSafeLinkTarget(url: string): boolean {
   return !trimmed.startsWith("//");
 }
 
-/** 规范化引用标签（去方括号、折叠空白、大小写不敏感 —— 对齐 CommonMark 的 label 匹配） */
-function normalizeReferenceLabel(raw: string): string {
-  return raw
-    .replace(/^\[|\]$/g, "")
-    .trim()
-    .replace(/\s+/g, " ")
-    .toLowerCase();
-}
-
 /**
- * 引用式链接（`[点我][ref]`）按**标签**到 `reference-definition`（`[ref]: URL`）里取 URL。
- * 语义依据：引用式链接自身不含 URL，URL 写在别处的定义里（CommonMark §4.7/§4.8）。
+ * 引用式链接（`[查看][r]`、`[r][]`、`[r]`）按**归一化标签**到文档级引用定义索引里取 URL。
+ * 语义依据：引用式链接自身不含 URL，URL 写在别处的定义里（CommonMark §4.7/§4.8）：
+ * - 完整引用 `[text][label]` 用 `LinkLabel`；
+ * - 折叠 `[text][]` 的标签为空时回退到链接文字；
+ * - 简写 `[label]` 没有 `LinkLabel`，也使用链接文字；
+ * - 文档内重名定义取首个（索引由范围索引层按位置顺序首个优先构建）。
  */
 export function referenceDefinitionUrl(
   state: EditorState,
   record: MarkdownRangeRecord,
 ): string | null {
   const index = state.field(markdownRangeIndexField, false);
-  const referenceLabelSegment = record.segments.find((segment) => segment.role === "label");
-  if (!index || !referenceLabelSegment) {
+  if (!index) {
     return null;
   }
-  const wanted = normalizeReferenceLabel(
-    state.sliceDoc(referenceLabelSegment.from, referenceLabelSegment.to),
-  );
+  const wanted = referenceUseLabel(record, state.doc);
   if (!wanted) {
     return null;
   }
-  for (const candidate of index.records) {
-    if (candidate.kind !== "reference-definition") {
-      continue;
-    }
-    const labelSegment = candidate.segments.find((segment) => segment.role === "label");
-    const destinationSegment = candidate.segments.find((segment) => segment.role === "destination");
-    if (!labelSegment || !destinationSegment) {
-      continue;
-    }
-    const label = normalizeReferenceLabel(state.sliceDoc(labelSegment.from, labelSegment.to));
-    if (label === wanted) {
-      return state.sliceDoc(destinationSegment.from, destinationSegment.to).trim();
-    }
-  }
-  return null;
+  return referenceOf(index).definitions.get(wanted)?.destination ?? null;
 }
 
-/** 从 record 的 destination segment 提取链接 URL(无则 null) */
+/** 协议/URI scheme（`http:`、`https:`、`mailto:`、`xmpp:`、`foo:` 等）。 */
+const AUTOLINK_SCHEME_PATTERN = /^[a-zA-Z][a-zA-Z0-9+.-]*:/u;
+
+/**
+ * 自动链接目的地按语法语义解析（GFM §6.9 扩展自动链接 / CommonMark §6.3 URI 自动链接）：
+ * - GFM 裸 `www.…`：规范要求自动补上 `http://`；
+ * - 裸邮箱与尖括号邮箱 `<z@example.com>`：补 `mailto:`；
+ * - 已有 scheme 的协议/URI 自动链接（`http(s)://`、`mailto:`、`xmpp:`、`<foo:bar>`）：
+ *   源码本身就是目的地，原样返回；自动链接内的 `&amp;` 是地址字面量，不做字符引用解码。
+ */
+function resolveAutolinkDestination(raw: string): string {
+  if (raw.toLowerCase().startsWith("www.")) {
+    return `http://${raw}`;
+  }
+  if (AUTOLINK_SCHEME_PATTERN.test(raw)) {
+    return raw;
+  }
+  if (raw.includes("@")) {
+    return `mailto:${raw}`;
+  }
+  return raw;
+}
+
+/**
+ * 按语法解析链接记录的目标地址（href 与打开动作的唯一来源）：
+ * - 引用式链接：按归一化标签查文档级定义（定义目的地已单遍解码）；
+ * - 显式 Markdown 链接 `[标签](目的地)`：目的地按 CommonMark 字符串单遍反转义/解码字符引用；
+ * - 自动链接：按 GFM/CommonMark 自动链接语法补 scheme，不解码地址内字符引用。
+ *
+ * 返回值未经安全协议校验；调用方必须再走 `isSafeLinkTarget`（fail-closed）。
+ */
 export function linkDestinationFromRecord(
   record: MarkdownRangeRecord,
   doc: { sliceString(from: number, to: number): string },
@@ -97,11 +125,21 @@ export function linkDestinationFromRecord(
     return state ? referenceDefinitionUrl(state, record) : null;
   }
   const destination = record.segments.find((segment) => segment.role === "destination");
-  // 裸 URL / 尖括号 autolink 没有 destination segment（其自身就是 URL）⇒ 回退到记录文本。
+  // 裸 URL / 尖括号 autolink 可能没有 destination segment（其自身就是 URL）⇒ 回退到记录文本。
   const raw = destination
     ? doc.sliceString(destination.from, destination.to).trim()
     : doc.sliceString(record.fullRange.from, record.fullRange.to).trim();
-  // 角括号包裹的 URL(如 <https://example.com>)去掉尖括号
+  if (record.kind === "autolink") {
+    // 角括号包裹的 URL(如 <https://example.com>)去掉尖括号
+    const withoutAngles = raw.startsWith("<") && raw.endsWith(">") ? raw.slice(1, -1) : raw;
+    return resolveAutolinkDestination(withoutAngles);
+  }
+  if (record.kind === "link") {
+    // 显式链接没有 destination segment 时（如 `[label]()`）目标为空串；
+    // 不能把整段 `[label]()` 当作 URL。
+    return destination ? normalizeReferenceDestination(raw) : "";
+  }
+  // 其他记录（兜底）：保留既有去尖括号行为。
   return raw.startsWith("<") && raw.endsWith(">") ? raw.slice(1, -1) : raw;
 }
 
@@ -143,15 +181,18 @@ function isLinkLikeRecord(record: MarkdownRangeRecord): boolean {
   return record.kind === "link" || record.kind === "autolink" || record.kind === "reference-link";
 }
 
-/** 光标处的链接(经 selection head 所在 record) */
-function linkRecordAtSelection(state: EditorState): MarkdownRangeRecord | null {
-  const head = state.selection.main.head;
+/** 指定位置命中的链接记录（选区头与指针点击共用）。 */
+function linkRecordAtPosition(state: EditorState, position: number): MarkdownRangeRecord | null {
   const index = state.field(markdownRangeIndexField, false);
   if (!index) {
     return null;
   }
   for (const record of index.records) {
-    if (isLinkLikeRecord(record) && head >= record.fullRange.from && head <= record.fullRange.to) {
+    if (
+      isLinkLikeRecord(record) &&
+      position >= record.fullRange.from &&
+      position <= record.fullRange.to
+    ) {
       return record;
     }
   }
@@ -159,13 +200,10 @@ function linkRecordAtSelection(state: EditorState): MarkdownRangeRecord | null {
 }
 
 /**
- * 打开光标处的链接(Mod-Enter);未命中或 URL 不安全返回 false。
+ * 解析记录目标、复用既有安全协议白名单校验后交给宿主打开回调。
+ * Mod-Enter 与现有点击命令共用；未命中、目标不安全或未注入回调时返回 false。
  */
-export function openLinkAtCursor(view: EditorView): boolean {
-  const record = linkRecordAtSelection(view.state);
-  if (!record) {
-    return false;
-  }
+function openLinkRecord(view: EditorView, record: MarkdownRangeRecord): boolean {
   const url = linkDestinationFromRecord(record, view.state.doc, view.state);
   const open = view.state.facet(openLinkTargetFacet);
   if (!url || !isSafeLinkTarget(url) || !open) {
@@ -173,6 +211,14 @@ export function openLinkAtCursor(view: EditorView): boolean {
   }
   open(url);
   return true;
+}
+
+/**
+ * 打开光标处的链接(Mod-Enter);未命中或 URL 不安全返回 false。
+ */
+export function openLinkAtCursor(view: EditorView): boolean {
+  const record = linkRecordAtPosition(view.state, view.state.selection.main.head);
+  return record ? openLinkRecord(view, record) : false;
 }
 
 /** reveal:把光标移入链接 label,触发既有 activeSyntaxIds 的源码显示 */
@@ -277,19 +323,15 @@ export const linkInteractionExtension: Extension[] = [
       if (position === null) {
         return false;
       }
-      const url =
-        event.target instanceof Element
-          ? event.target.closest(".cm-md-link")?.getAttribute("href")
-          : null;
       if (event.metaKey || event.ctrlKey) {
-        // modifier 点击:打开链接(URL 已在渲染时过白名单)
-        const open = view.state.facet(openLinkTargetFacet);
-        if (url && isSafeLinkTarget(url) && open) {
-          open(url);
-          event.preventDefault();
-          return true;
+        // modifier 点击:与 Mod-Enter 共用同一套按语法解析 + 安全校验后的目标，
+        // 不再信任 DOM href（渲染只是同一目标的展示）。
+        const record = linkRecordAtPosition(view.state, position);
+        if (!record || !openLinkRecord(view, record)) {
+          return false;
         }
-        return false;
+        event.preventDefault();
+        return true;
       }
       // Shift+点击:完全交给 CM 处理(添加选区);光标移动本身会触发 reveal。
       if (event.shiftKey) {
