@@ -1,5 +1,13 @@
 # @md-editor/plugin-host
 
+## 0.2.6
+
+### Patch Changes
+
+- Updated dependencies [6f7f0d5]
+  - @md-editor/plugin-sdk@0.9.0
+  - @md-editor/shared@0.4.0
+
 ## 0.2.5
 
 ### Patch Changes

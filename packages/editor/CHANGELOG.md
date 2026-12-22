@@ -1,5 +1,36 @@
 # @md-editor/editor
 
+## 0.12.0
+
+### Minor Changes
+
+- 1edaa4e: Add an optional `highlightInserted` flag to `SelectionReplacementRequest` so hosts can request a transient view-only landing highlight for dictated text. The decoration uses the paper-ink `--theme-primary-soft` token, clears immediately on later document edits or view destruction, never enters the undo history, and shortens to a static 240ms cue under `prefers-reduced-motion: reduce`.
+- 6f7f0d5: - Editor: add the public `MdxModePolicy` type (`boolean | "auto"`) and extend `mdxMode` / `setPortsMdxMode` so hosts can opt into editor-owned auto MDX mode from incremental component candidates. Keep full MDX parsing scoped to transactions that affect components, and add diagnostics counters for candidate/parse work. Marked `minor` per the repository Changesets policy for a new public API/type extension.
+- 1edaa4e: Add optional read-only selection metadata ports (`getSelectionRangeCount` and `getSelectionClientRect`) so hosts can guard multi-cursor edits and position non-blocking overlays without reading DOM cursor layers. Existing port implementations remain compatible and callers must degrade safely when a port omits them.
+
+### Patch Changes
+
+- 6f7f0d5: Keep WYSIWYG table grids and column edits restricted to header columns while preserving excess source cells byte-for-byte.
+- 6f7f0d5: - 编辑器：列表（`-` / `+` / `*` / `1.` / `1)`）与引用（`>`）前缀改为尾部空白门控——裸符号不再投影成列表/引用，也不再进入受保护范围，可直接原生退格删除；多行引用中间的纯空 `>` 分隔行仍照常隐藏。
+  - 编辑器：ATX 标题（`#` ~ `######`）同样要求前缀后紧跟空格/Tab 才套用标题样式，避免刚敲 `#` 就整行放大、再敲 `#tag` 又缩回。
+  - 编辑器：分割线（`---` / `***` / `___`）改为光标离开该行后才渲染为 `<hr>`，光标停留在该行时保持普通源码（可继续敲 `----`、Enter、Backspace），整块原子选中态仍渲染选中态 `<hr>` 并保留整条删除。
+  - 编辑器：补齐已渲染列表/引用标记的 Backspace 兜底（Tab 分隔的 `-\t` / `1.\t` / `>\t`、空引用行等官方命令未接管的场景），确保在受控授权事务下一次性删除标记且绝不被变更保护拒绝卡死。
+- 6f7f0d5: - 编辑器：链接目的地按语法统一解析并同时用于 `<a href>`、Cmd/Ctrl+点击与 Mod-Enter——GFM 裸 `www.…` 补 `http://`、裸邮箱与尖括号邮箱 `<z@example.com>` 补 `mailto:`、协议/URI 自动链接原样保留且不解码地址内实体；显式 Markdown 链接与引用定义目的地按 CommonMark 单遍反转义并解码字符引用（`&amp;` → `&`、`&amp;amp;` → `&amp;`、未知/非法实体保持字面量），已编码百分号内容不被改写。补全或解码后的目标统一复用既有安全协议白名单（解码后出现的危险协议、控制字符与协议相对地址仍 fail-closed），保留相对文档路径、query、fragment、锚点、普通点击 reveal 与 Markdown 源码不变。新增单元与浏览器验收覆盖 DOM href、点击、Mod-Enter、危险目标与桌面外壳打开目标拦截。
+- 6f7f0d5: - 编辑器：输入法组合上屏后补做硬换行回写。当本次会话由 Shift+Enter 创建的待定 `<br>` 后面通过输入法上屏了同一行的正文时，`compositionend` 收尾事务会把标签换成反斜杠 + 物理换行，源码模式显示真实存储字符，不再永久残留 `<br>`。组合进行中仍保持待定标签不打断输入法；回写与上屏同属一个历史步，一次撤销回到该次上屏前的待定 `<br>`，一次重做精确恢复反斜杠源码与正文。连续空视觉行（`甲<br><br>`）、表格单元格、源码模式与打开文档里既有的 `<br>` 一律保持原写法。
+- 6f7f0d5: - Editor: choose quote paragraph-splitting Enter by the innermost actual editing container so quotes embedded in list items (`- > alpha`, `1. > alpha`, indented ordered markers, nested lists, and explicit/lazy continuations) insert a blank quote marker and new quote paragraph under the full list/quote container prefix while preserving list continuation when the innermost container is a list.
+- 6f7f0d5: - 编辑器：表格以外的硬换行保真，支持行尾反斜杠、两个以上空格与合法 `<br>` 标签的隐藏标记显示和跨行光标；Shift+Enter 与手打换行标记支持待完成换行、容器续行前缀和删空保护；普通复制输出真实换行并保留应用内片段粘贴语义。
+  - shared（minor）：新增公开子路径导出 `@md-editor/shared/internals`（`isLineBreakHtmlTag` / `matchLineBreakHtmlTagPrefix`，已登记 public-surface snapshot 与预算），并收紧 `<br>` 行内换行标签识别供编译器、表格与编辑器复用。
+  - plugin-sdk（minor）：删除线解析扩展为支持单波浪 `~文字~` 与双波浪 `~~文字~~`（GFM 491/493），单/双波浪按 run 长度分开配对、不交错；三条及以上连续波浪（如 `~~~abc~~~`）整段保留字面文本。属于对消费方可见的解析语义扩展，按仓库 Changesets 规则使用 minor。
+- 6f7f0d5: - 编辑器：正文段落间距收紧。普通 Enter 分段的两段基线距离从 1.8 倍行高降到 1.5 倍（分隔空行行高从 0.8 行压到 0.5 行），Shift+Enter 软换行仍为 1.0 倍，光标定位、撤销与源码模式行为不变。
+  - 编辑器：所见即所得正文默认行高由 1.62 放宽到 1.68（与出厂宣纸/炭焙主题令牌同值），17px 下正文行盒约 28.56px、普通 Enter 段距约 42.84px。行高按模式分流：正文消费 `--theme-editor-line-height`，源码模式只消费 `--theme-source-line-height`，用户自定义行高、代码块、表格与源码模式行高均不受影响。
+- 6f7f0d5: - Editor: project legal lazy continuation lines owned by resolved blockquotes onto the same quote border without rewriting source bytes, and route end-of-line/mid-line Enter on explicit or lazy quote continuations through the paragraph-split planner with resolved container depth prefixes while preserving quote-embedded ordered/task list continuation, undo/backspace, source mode, IME guards, hard-break boundary splits, and no-space old-document marker shapes.
+- 6f7f0d5: - 编辑器：源码模式下把真实硬换行的行尾反斜杠 `\` 做浅色弱化显示。新增独立投影 `sourceHardBreakDimField`（纯 `Decoration.mark`，不隐藏字符、不改文档、不加原子范围），只对「单反斜杠 + 换行」且语法上仍构成真实硬换行的标记生效；容器结束后的字面反斜杠、双空格硬换行、行内 `<br>`、偶数字面转义、标题末尾、文末无换行与代码内的反斜杠一律不受影响。仅光标/选区移动时复用同一状态对象零重建，输入法组合期间只做位置映射，`compositionend` 后全量重建。
+- Updated dependencies [6f7f0d5]
+  - @md-editor/plugin-sdk@0.9.0
+  - @md-editor/shared@0.4.0
+  - @md-editor/core@0.10.2
+  - @md-editor/markdown-fidelity@0.3.3
+
 ## 0.11.4
 
 ### Patch Changes
