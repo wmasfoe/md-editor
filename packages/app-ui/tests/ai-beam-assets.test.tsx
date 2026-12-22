@@ -258,10 +258,34 @@ describe("beam displacement bitmap assets", () => {
     for (const entry of state.pendingDecodes.splice(0)) entry.resolve();
     await prewarm;
     expect(isBeamRefractionAssetsReady(520, 360)).toBe(true);
+    // 小数尺寸按 Math.round 归一化后命中同一就绪键。
+    expect(isBeamRefractionAssetsReady(520.4, 359.6)).toBe(true);
 
     // 已缓存：再次预热不重复创建 Image / decode。
     await prewarmBeamRefractionAssets(520, 360);
     expect(state.pendingDecodes).toHaveLength(0);
+  });
+
+  it("decode 失败或挂起超过 80ms 时安全放行并把滤镜资源标记为就绪", async () => {
+    const rejected = prewarmBeamRefractionAssets(610, 410);
+    expect(state.pendingDecodes).toHaveLength(2);
+    expect(isBeamRefractionAssetsReady(610, 410)).toBe(false);
+    for (const entry of state.pendingDecodes.splice(0)) entry.reject(new Error("decode failed"));
+    await expect(rejected).resolves.toBe(true);
+    expect(isBeamRefractionAssetsReady(610, 410)).toBe(true);
+
+    vi.useFakeTimers();
+    try {
+      const hung = prewarmBeamRefractionAssets(612, 412);
+      expect(state.pendingDecodes).toHaveLength(2);
+      expect(isBeamRefractionAssetsReady(612, 412)).toBe(false);
+      await vi.advanceTimersByTimeAsync(80);
+      await expect(hung).resolves.toBe(true);
+      expect(isBeamRefractionAssetsReady(612, 412)).toBe(true);
+      for (const entry of state.pendingDecodes.splice(0)) entry.resolve();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("位移图与蒙版预解码完成前只播 WebGL 玻璃环，完成后的下一帧才挂 refractionTargetRef filter", async () => {

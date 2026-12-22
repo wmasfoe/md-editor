@@ -48,6 +48,37 @@ async function waitForEngineReveal(page: Page, engine: "cloud" | "local") {
 }
 
 /**
+ * 在点击触发前安装 style 变更观察器：慢速 CI 下 Playwright 的断言往返可能耗尽 1.24s 波纹，
+ * 直接轮询当前 style.filter 会错过短窗口；观察器记录波纹期间是否曾挂载 ai-beam-refraction。
+ */
+async function installRefractionFilterObserver(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const target = document.querySelector<HTMLElement>("[data-ai-refraction-target]");
+    if (!target) throw new Error("missing refraction target");
+    const state = { seen: target.style.filter.includes("ai-beam-refraction") };
+    const observer = new MutationObserver(() => {
+      if (target.style.filter.includes("ai-beam-refraction")) state.seen = true;
+    });
+    observer.observe(target, { attributes: true, attributeFilter: ["style"] });
+    const holder = window as Window & {
+      __mdEditorBeamFilterSeen?: { seen: boolean };
+      __mdEditorBeamFilterObserver?: MutationObserver;
+    };
+    holder.__mdEditorBeamFilterSeen = state;
+    holder.__mdEditorBeamFilterObserver = observer;
+  });
+}
+
+function hasSeenRefractionFilter(page: Page): Promise<boolean> {
+  return page.evaluate(() => {
+    const holder = window as Window & {
+      __mdEditorBeamFilterSeen?: { seen: boolean };
+    };
+    return holder.__mdEditorBeamFilterSeen?.seen === true;
+  });
+}
+
+/**
  * 标题栏与光晕层都从窗口 y=0 开始：验证标题栏落在折射目标内、激活后的光晕层与目标像素级同尺寸。
  * 用于独立设置窗与主窗内嵌设置降级两条渲染路径。
  */
@@ -144,6 +175,7 @@ test.describe("settings: progressive AI engines", () => {
     await expect(page.getByRole("heading", { name: "写作能力", exact: true })).toBeHidden();
     await expect(page.getByTestId("local-ai-first-install-hint")).toBeVisible();
 
+    await installRefractionFilterObserver(page);
     await page.getByTestId("ai-cloud-toggle").check();
     await expect(page.getByTestId("ai-cloud-toggle")).toBeChecked();
     await waitForEngineReveal(page, "cloud");
@@ -198,11 +230,7 @@ test.describe("settings: progressive AI engines", () => {
     });
     await expectSettingsTitleBarCoverage(page, true);
     const refractionTarget = page.locator("[data-ai-refraction-target]").first();
-    await expect
-      .poll(() => refractionTarget.evaluate((element) => (element as HTMLElement).style.filter), {
-        timeout: 3000,
-      })
-      .toContain("ai-beam-refraction");
+    await expect.poll(() => hasSeenRefractionFilter(page), { timeout: 3000 }).toBe(true);
     // 光晕覆盖层与内容层外轮廓保持对齐，窗口外轮廓不被折射滤镜拉歪。
     const beamBox = await page.evaluate(() => {
       const target = document.querySelector("[data-ai-refraction-target]");

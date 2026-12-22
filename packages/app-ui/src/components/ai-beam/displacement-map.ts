@@ -257,11 +257,25 @@ export function getEdgeGuardMaskDataUrl(
 const readyRefractionAssetKeys = new Set<string>();
 const pendingRefractionPrefetches = new Map<string, Promise<boolean>>();
 const MAX_DECODED_ASSET_KEYS = 16;
+/** 单张预解码图片最多阻塞滤镜挂载的时长；超时仍按可播放放行，绝不因解码挂起永久跳过滤镜。 */
+export const REFRACTION_ASSET_DECODE_TIMEOUT_MS = 80;
+
+function normalizeRefractionAssetSize(
+  width: number,
+  height: number,
+): {
+  readonly width: number;
+  readonly height: number;
+} {
+  return {
+    width: Math.max(1, Math.round(Number.isFinite(width) ? width : 1)),
+    height: Math.max(1, Math.round(Number.isFinite(height) ? height : 1)),
+  };
+}
 
 function refractionAssetKey(width: number, height: number): string {
-  const w = Math.max(1, Math.round(Number.isFinite(width) ? width : 1));
-  const h = Math.max(1, Math.round(Number.isFinite(height) ? height : 1));
-  return `${w}x${h}`;
+  const size = normalizeRefractionAssetSize(width, height);
+  return `${size.width}x${size.height}`;
 }
 
 const retainedDecodedImages = new Map<string, HTMLImageElement[]>();
@@ -293,8 +307,9 @@ export function prewarmBeamRefractionAssets(width: number, height: number): Prom
   if (pending) return pending;
 
   const task = (async (): Promise<boolean> => {
+    const normalized = normalizeRefractionAssetSize(width, height);
     const ringUrl = getGlassRingDisplacementDataUrl();
-    const maskUrl = getEdgeGuardMaskDataUrl(width, height);
+    const maskUrl = getEdgeGuardMaskDataUrl(normalized.width, normalized.height);
     const urls = [ringUrl, maskUrl].filter((url): url is string => Boolean(url));
     if (typeof Image !== "function" || urls.length === 0) {
       markRefractionAssetsReady(key);
@@ -324,12 +339,30 @@ export function prewarmBeamRefractionAssets(width: number, height: number): Prom
     }
     await Promise.all(
       decoders.map(async ({ image, src, decode }) => {
+        let settled = false;
+        let timeoutId: ReturnType<typeof setTimeout> | undefined;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          if (timeoutId !== undefined) clearTimeout(timeoutId);
+        };
+        let decodePromise: Promise<void>;
         try {
           image.src = src;
-          await decode();
+          decodePromise = Promise.resolve(decode());
         } catch {
-          // 图片解码失败也结束等待，让滤镜按既有路径挂载；不阻塞动画。
+          decodePromise = Promise.resolve();
         }
+        const waitForDecode = decodePromise.then(finish, finish);
+        const waitForTimeout = new Promise<void>((resolve) => {
+          timeoutId = setTimeout(() => {
+            finish();
+            resolve();
+          }, REFRACTION_ASSET_DECODE_TIMEOUT_MS);
+        });
+        await Promise.race([waitForDecode, waitForTimeout]);
+        // decode 已被超时放行时也要清掉计时器与未决 promise 的闭包引用。
+        finish();
       }),
     );
     // 只保留最近一次预解码的 Image 引用，避免解码结果在首帧挂载前被提前回收。
