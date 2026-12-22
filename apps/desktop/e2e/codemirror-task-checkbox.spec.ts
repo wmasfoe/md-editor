@@ -22,6 +22,11 @@ const SCROLL_MARKDOWN = ["- [ ] Top task", ...SCROLL_LINES, "- [ ] Bottom task",
 
 const UNDO_KEY = process.platform === "darwin" ? "Meta+z" : "Control+z";
 const REDO_KEY = process.platform === "darwin" ? "Meta+Shift+z" : "Control+y";
+const UNDO_SELECTION_KEY = process.platform === "darwin" ? "Meta+u" : "Control+u";
+// macOS 的 historyKeymap redoSelection（Mod-Shift-u）被格式化快捷键 format.bulletList
+// （同一 chord 且 Prec.high）覆盖，属既有产品快捷键冲突；实际按键仅 Linux 可用 Alt-u，
+// macOS 的 redoSelection 命令级覆盖由 packages/editor 集成测试验证。
+const LINUX_REDO_SELECTION_KEYS = process.platform === "darwin" ? [] : ["Alt+u"];
 
 async function openTaskPage(
   page: Page,
@@ -73,6 +78,50 @@ async function clickTaskCenter(page: Page, text: string): Promise<void> {
 
 async function waitForMarkdown(page: Page, markdown: string): Promise<void> {
   await expect.poll(async () => (await diagnostics(page)).renderer?.markdown).toBe(markdown);
+}
+
+async function scrollEditorToBottom(page: Page): Promise<void> {
+  await expect
+    .poll(async () =>
+      page.evaluate(() => {
+        const scroller = document.querySelector<HTMLElement>(".cm-scroller");
+        if (!scroller) return 0;
+        scroller.scrollTop = scroller.scrollHeight;
+        scroller.dispatchEvent(new Event("scroll"));
+        return scroller.scrollTop;
+      }),
+    )
+    .toBeGreaterThan(1000);
+  await expect.poll(async () => (await rendererDiagnostics(page)).scrollTop).toBeGreaterThan(1000);
+}
+
+interface ProtectedHistoryStepExpectation {
+  readonly markdown: string;
+  readonly scrollTop: number;
+  readonly selection: number;
+  readonly undoDepth: number;
+  readonly redoDepth: number;
+}
+
+async function expectProtectedHistoryStep(
+  page: Page,
+  action: () => Promise<void>,
+  expected: ProtectedHistoryStepExpectation,
+  previous: Awaited<ReturnType<typeof rendererDiagnostics>>,
+) {
+  await action();
+  await waitForMarkdown(page, expected.markdown);
+  const after = await rendererDiagnostics(page);
+  expect(after.focused).toBe(true);
+  expect(after.scrollTop).toBeCloseTo(expected.scrollTop, 0);
+  expect(after.selectionAnchor).toBe(expected.selection);
+  expect(after.selectionHead).toBe(expected.selection);
+  expect(after.documentTransactionCount).toBe(previous.documentTransactionCount + 1);
+  expect(after.undoDepth).toBe(expected.undoDepth);
+  expect(after.redoDepth).toBe(expected.redoDepth);
+  expect(after.wysiwyg.dirtyBlockRebuildCount).toBe(previous.wysiwyg.dirtyBlockRebuildCount + 1);
+  expect(after.wysiwyg.fullIndexBuildCount).toBe(previous.wysiwyg.fullIndexBuildCount);
+  return after;
 }
 
 function parseRgb(color: string): readonly [number, number, number] {
@@ -304,20 +353,7 @@ for (const colorScheme of ["light", "dark"] as const) {
       await expect
         .poll(async () => page.evaluate(() => document.activeElement?.className ?? ""))
         .not.toContain("cm-content");
-      await expect
-        .poll(async () =>
-          page.evaluate(() => {
-            const scroller = document.querySelector<HTMLElement>(".cm-scroller");
-            if (!scroller) return 0;
-            scroller.scrollTop = scroller.scrollHeight;
-            scroller.dispatchEvent(new Event("scroll"));
-            return scroller.scrollTop;
-          }),
-        )
-        .toBeGreaterThan(1000);
-      await expect
-        .poll(async () => (await rendererDiagnostics(page)).scrollTop)
-        .toBeGreaterThan(1000);
+      await scrollEditorToBottom(page);
       await expect(page.locator(".cm-line", { hasText: "Bottom task" })).toHaveCount(1);
 
       const before = await rendererDiagnostics(page);
@@ -335,6 +371,9 @@ for (const colorScheme of ["light", "dark"] as const) {
       expect(afterClick.selectionHead).toBe(topHead);
       expect(afterClick.documentTransactionCount).toBe(before.documentTransactionCount + 1);
       expect(afterClick.undoDepth).toBe(before.undoDepth + 1);
+      expect(afterClick.wysiwyg.dirtyBlockRebuildCount).toBe(
+        before.wysiwyg.dirtyBlockRebuildCount + 1,
+      );
 
       await page.keyboard.press(UNDO_KEY);
       await waitForMarkdown(page, SCROLL_MARKDOWN);
@@ -345,6 +384,10 @@ for (const colorScheme of ["light", "dark"] as const) {
       expect(afterUndo.documentTransactionCount).toBe(afterClick.documentTransactionCount + 1);
       expect(afterUndo.undoDepth).toBe(before.undoDepth);
       expect(afterUndo.redoDepth).toBe(before.redoDepth + 1);
+      expect(afterUndo.wysiwyg.dirtyBlockRebuildCount).toBe(
+        afterClick.wysiwyg.dirtyBlockRebuildCount + 1,
+      );
+      expect(afterUndo.wysiwyg.fullIndexBuildCount).toBe(afterClick.wysiwyg.fullIndexBuildCount);
 
       await page.keyboard.press(REDO_KEY);
       await waitForMarkdown(page, checkedMarkdown);
@@ -355,6 +398,22 @@ for (const colorScheme of ["light", "dark"] as const) {
       expect(afterRedo.documentTransactionCount).toBe(afterUndo.documentTransactionCount + 1);
       expect(afterRedo.undoDepth).toBe(before.undoDepth + 1);
       expect(afterRedo.redoDepth).toBe(before.redoDepth);
+      expect(afterRedo.wysiwyg.dirtyBlockRebuildCount).toBe(
+        afterUndo.wysiwyg.dirtyBlockRebuildCount + 1,
+      );
+      expect(afterRedo.wysiwyg.fullIndexBuildCount).toBe(afterUndo.wysiwyg.fullIndexBuildCount);
+
+      // A subsequent ordinary programmatic scroll must not be swallowed by the
+      // one-shot task-history suppression consumed for the redo state.
+      const suppressedScrollTop = afterRedo.scrollTop;
+      await page.evaluate(() => {
+        if (!window.__MD_EDITOR_E2E__!.scrollToLine(1, { select: true, focus: true })) {
+          throw new Error("scrollToLine failed.");
+        }
+      });
+      await expect
+        .poll(async () => (await rendererDiagnostics(page)).scrollTop)
+        .toBeLessThan(suppressedScrollTop - 500);
 
       // Normal editing undo/redo remains functional alongside task-toggle history.
       const endPosition = checkedMarkdown.length - 1;
@@ -369,6 +428,220 @@ for (const colorScheme of ["light", "dark"] as const) {
       await waitForMarkdown(page, checkedMarkdown);
       await page.keyboard.press(REDO_KEY);
       await waitForMarkdown(page, editedMarkdown);
+    });
+
+    test("selection history, beforeinput history, and controller undo keep the remote task viewport stable", async ({
+      page,
+    }) => {
+      await openTaskPage(page, colorScheme, SCROLL_MARKDOWN);
+      const topHead = SCROLL_MARKDOWN.indexOf("Top task");
+      await page.evaluate(
+        (position) => window.__MD_EDITOR_E2E__!.setSelection(position, position),
+        topHead,
+      );
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      await scrollEditorToBottom(page);
+      await expect(page.locator(".cm-line", { hasText: "Bottom task" })).toHaveCount(1);
+
+      const before = await rendererDiagnostics(page);
+      const bottomBox = await checkboxBox(page, "Bottom task");
+      await page.mouse.click(bottomBox.x + bottomBox.width / 2, bottomBox.y + bottomBox.height / 2);
+      const checkedMarkdown = SCROLL_MARKDOWN.replace("- [ ] Bottom task", "- [x] Bottom task");
+      await waitForMarkdown(page, checkedMarkdown);
+      const afterClick = await rendererDiagnostics(page);
+      expect(afterClick.scrollTop).toBeCloseTo(before.scrollTop, 0);
+      expect(afterClick.selectionAnchor).toBe(topHead);
+      expect(afterClick.selectionHead).toBe(topHead);
+      expect(afterClick.documentTransactionCount).toBe(before.documentTransactionCount + 1);
+      expect(afterClick.undoDepth).toBe(before.undoDepth + 1);
+      expect(afterClick.wysiwyg.dirtyBlockRebuildCount).toBe(
+        before.wysiwyg.dirtyBlockRebuildCount + 1,
+      );
+      const scrollTop = before.scrollTop;
+
+      let previous = await expectProtectedHistoryStep(
+        page,
+        async () => {
+          await page.keyboard.press(UNDO_SELECTION_KEY);
+        },
+        {
+          markdown: SCROLL_MARKDOWN,
+          scrollTop,
+          selection: topHead,
+          undoDepth: before.undoDepth,
+          redoDepth: before.redoDepth + 1,
+        },
+        afterClick,
+      );
+
+      previous = await expectProtectedHistoryStep(
+        page,
+        async () => {
+          await page.keyboard.press(REDO_KEY);
+        },
+        {
+          markdown: checkedMarkdown,
+          scrollTop,
+          selection: topHead,
+          undoDepth: before.undoDepth + 1,
+          redoDepth: before.redoDepth,
+        },
+        previous,
+      );
+
+      // Linux additionally exercises the redoSelection shortcut (Alt-u).
+      for (const redoSelectionKey of LINUX_REDO_SELECTION_KEYS) {
+        previous = await expectProtectedHistoryStep(
+          page,
+          async () => {
+            await page.keyboard.press(UNDO_SELECTION_KEY);
+          },
+          {
+            markdown: SCROLL_MARKDOWN,
+            scrollTop,
+            selection: topHead,
+            undoDepth: before.undoDepth,
+            redoDepth: before.redoDepth + 1,
+          },
+          previous,
+        );
+        previous = await expectProtectedHistoryStep(
+          page,
+          async () => {
+            await page.keyboard.press(redoSelectionKey);
+          },
+          {
+            markdown: checkedMarkdown,
+            scrollTop,
+            selection: topHead,
+            undoDepth: before.undoDepth + 1,
+            redoDepth: before.redoDepth,
+          },
+          previous,
+        );
+      }
+
+      const dispatchBeforeInput = async (inputType: "historyUndo" | "historyRedo") => {
+        const defaultPrevented = await page.evaluate((type) => {
+          const content = document.querySelector<HTMLElement>(".cm-content");
+          if (!content) throw new Error("Editor contentDOM is unavailable.");
+          const event = new InputEvent("beforeinput", {
+            inputType: type,
+            bubbles: true,
+            cancelable: true,
+          });
+          content.dispatchEvent(event);
+          return event.defaultPrevented;
+        }, inputType);
+        expect(defaultPrevented).toBe(true);
+      };
+
+      previous = await expectProtectedHistoryStep(
+        page,
+        async () => {
+          await dispatchBeforeInput("historyUndo");
+        },
+        {
+          markdown: SCROLL_MARKDOWN,
+          scrollTop,
+          selection: topHead,
+          undoDepth: before.undoDepth,
+          redoDepth: before.redoDepth + 1,
+        },
+        previous,
+      );
+
+      previous = await expectProtectedHistoryStep(
+        page,
+        async () => {
+          await dispatchBeforeInput("historyRedo");
+        },
+        {
+          markdown: checkedMarkdown,
+          scrollTop,
+          selection: topHead,
+          undoDepth: before.undoDepth + 1,
+          redoDepth: before.redoDepth,
+        },
+        previous,
+      );
+
+      // renderer.undo() → controller → undoViewEdit path.
+      previous = await expectProtectedHistoryStep(
+        page,
+        async () => {
+          const undone = await page.evaluate(() => window.__MD_EDITOR_E2E__!.undo());
+          expect(undone).toBe(true);
+        },
+        {
+          markdown: SCROLL_MARKDOWN,
+          scrollTop,
+          selection: topHead,
+          undoDepth: before.undoDepth,
+          redoDepth: before.redoDepth + 1,
+        },
+        previous,
+      );
+
+      previous = await expectProtectedHistoryStep(
+        page,
+        async () => {
+          await dispatchBeforeInput("historyRedo");
+        },
+        {
+          markdown: checkedMarkdown,
+          scrollTop,
+          selection: topHead,
+          undoDepth: before.undoDepth + 1,
+          redoDepth: before.redoDepth,
+        },
+        previous,
+      );
+
+      // Ordinary edit undo must still use default scrollIntoView (cursor at the
+      // bottom, viewport manually moved to top) and redo must still restore it.
+      const endPosition = checkedMarkdown.length - 1;
+      await page.evaluate(
+        (position) => window.__MD_EDITOR_E2E__!.setSelection(position, position),
+        endPosition,
+      );
+      await page.keyboard.type("!");
+      const editedMarkdown = checkedMarkdown.replace("Bottom task\n", "Bottom task!\n");
+      await waitForMarkdown(page, editedMarkdown);
+      const beforeNormalUndo = await rendererDiagnostics(page);
+      await page.evaluate(() => {
+        const scroller = document.querySelector<HTMLElement>(".cm-scroller");
+        if (!scroller) throw new Error("Editor scroller is unavailable.");
+        scroller.scrollTop = 0;
+        scroller.dispatchEvent(new Event("scroll"));
+      });
+      await expect.poll(async () => (await rendererDiagnostics(page)).scrollTop).toBeLessThan(100);
+      await page.keyboard.press(UNDO_KEY);
+      await waitForMarkdown(page, checkedMarkdown);
+      await expect
+        .poll(async () => (await rendererDiagnostics(page)).scrollTop)
+        .toBeGreaterThan(1000);
+      const afterNormalUndo = await rendererDiagnostics(page);
+      expect(afterNormalUndo.documentTransactionCount).toBe(
+        beforeNormalUndo.documentTransactionCount + 1,
+      );
+      expect(afterNormalUndo.undoDepth).toBe(beforeNormalUndo.undoDepth - 1);
+      expect(afterNormalUndo.redoDepth).toBe(beforeNormalUndo.redoDepth + 1);
+      expect(afterNormalUndo.wysiwyg.dirtyBlockRebuildCount).toBe(
+        beforeNormalUndo.wysiwyg.dirtyBlockRebuildCount + 1,
+      );
+
+      await dispatchBeforeInput("historyRedo");
+      await waitForMarkdown(page, editedMarkdown);
+      const afterNormalRedo = await rendererDiagnostics(page);
+      expect(afterNormalRedo.documentTransactionCount).toBe(
+        afterNormalUndo.documentTransactionCount + 1,
+      );
+      expect(afterNormalRedo.undoDepth).toBe(afterNormalUndo.undoDepth + 1);
+      expect(afterNormalRedo.redoDepth).toBe(afterNormalUndo.redoDepth - 1);
+      expect(afterNormalRedo.wysiwyg.dirtyBlockRebuildCount).toBe(
+        afterNormalUndo.wysiwyg.dirtyBlockRebuildCount + 1,
+      );
     });
 
     test("edge holds, rapid double clicks, nested mixed tasks, and mode switches only toggle the target once", async ({
@@ -470,6 +743,20 @@ for (const colorScheme of ["light", "dark"] as const) {
       expected = expected.replace("> - [ ] Quoted task", "> - [x] Quoted task");
       await waitForMarkdown(page, expected);
       expect((await rendererDiagnostics(page)).markdown).toBe(expected);
+    });
+
+    test("platform Mod-Shift+U keeps the existing bulletList formatting shortcut", async ({
+      page,
+    }) => {
+      await openTaskPage(page, colorScheme, "Plain line\n");
+      const end = "Plain line".length;
+      await page.evaluate(
+        (position) => window.__MD_EDITOR_E2E__!.setSelection(position, position),
+        end,
+      );
+      const bulletListKey = process.platform === "darwin" ? "Meta+Shift+u" : "Control+Shift+u";
+      await page.keyboard.press(bulletListKey);
+      await waitForMarkdown(page, "- Plain line\n");
     });
   });
 }

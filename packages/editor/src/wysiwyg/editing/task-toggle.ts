@@ -1,10 +1,11 @@
 import {
-  type Annotation,
   type EditorState,
+  type Extension,
+  StateField,
   type StateCommand,
   type Transaction,
 } from "@codemirror/state";
-import type { EditorView } from "@codemirror/view";
+import { EditorView } from "@codemirror/view";
 import { markdownRangeIndexField } from "../../markdown/range-index.ts";
 import type { SourceRange } from "@md-editor/plugin-sdk/syntax";
 import { editorModeField } from "../../mode.ts";
@@ -13,10 +14,6 @@ import { authorizeWysiwygProtectedChange } from "../state/change-authorization.t
 export interface TaskMarkerTarget extends SourceRange {
   readonly recordId: string;
 }
-
-type AnnotatedTransaction = Transaction & {
-  readonly annotations?: readonly Annotation<unknown>[];
-};
 
 export const toggleSelectedTasks: StateCommand = ({ state, dispatch }) => {
   if (state.field(editorModeField) !== "wysiwyg") {
@@ -77,7 +74,13 @@ function isTaskToggleTokenPair(previous: string, next: string): boolean {
   return false;
 }
 
-function isTaskToggleHistoryTransaction(transaction: Transaction): boolean {
+/**
+ * 是否为「精确 task marker 切换」的历史撤销/重做事务。
+ *
+ * 只看 startState 的 range-index 与 changes/userEvent，不读取 `transaction.state`，
+ * 避免在字段/扩展器计算状态时产生递归或额外一次状态构建。
+ */
+export function isTaskToggleHistoryTransaction(transaction: Transaction): boolean {
   if (!transaction.docChanged) {
     return false;
   }
@@ -116,30 +119,37 @@ function isTaskToggleHistoryTransaction(transaction: Transaction): boolean {
 }
 
 /**
- * 任务勾选撤销/重做时避免视口被 `scrollIntoView: true` 拉回旧光标位置。
+ * 任务勾选历史事务的视口稳定守卫。
  *
- * @codemirror/commands 生成的历史事务显式带 `filter: false` + `scrollIntoView: true`，
- * 常规 transactionFilter 不会运行；调用方在拿到历史事务后经本函数重建一个同内容但
- * 不滚动的事务。仅当全部文档变更都是精确 task marker 切换时才处理，普通编辑的
- * 撤销/重做保持既有滚动行为；原事务的全部注解（含历史恢复所需内部注解）原样保留。
+ * `history()` 生成 undo/redo 事务时固定带 `filter: false` + `scrollIntoView: true`，
+ * 常规 transactionFilter 看不到它；若在命令层用 startState 重建事务，又会让同一历史
+ * 事务的 EditorState 计算两次。这里复用原事务：StateField 只在状态构建时标记该事务
+ * 是否为精确 task marker 历史切换，真正滚动阶段由公开的 `EditorView.scrollHandler`
+ * 一次性消费该标记并跳过默认滚动，不读取/改写任何私有字段。
  */
-export function preserveTaskToggleViewport(
-  state: EditorState,
-  transaction: Transaction,
-): Transaction {
-  if (!isTaskToggleHistoryTransaction(transaction)) {
-    return transaction;
-  }
-  const annotations = (transaction as AnnotatedTransaction).annotations ?? [];
-  return state.update({
-    changes: transaction.changes,
-    ...(transaction.selection ? { selection: transaction.selection } : {}),
-    effects: transaction.effects,
-    annotations,
-    filter: false,
-    scrollIntoView: false,
-  });
-}
+export const taskToggleHistoryScrollField = StateField.define<boolean>({
+  create: () => false,
+  update(_previous, transaction) {
+    return isTaskToggleHistoryTransaction(transaction);
+  },
+});
+
+// 同一 EditorState 只消费一次抑制，确保随后复用该状态触发的正常滚动不会被吞掉。
+const consumedTaskToggleScrollStates = new WeakSet<EditorState>();
+
+export const taskToggleHistoryScrollGuard: Extension = [
+  taskToggleHistoryScrollField,
+  EditorView.scrollHandler.of((view) => {
+    if (
+      !view.state.field(taskToggleHistoryScrollField, false) ||
+      consumedTaskToggleScrollStates.has(view.state)
+    ) {
+      return false;
+    }
+    consumedTaskToggleScrollStates.add(view.state);
+    return true;
+  }),
+];
 
 function findExactTaskMarker(
   state: EditorView["state"],
