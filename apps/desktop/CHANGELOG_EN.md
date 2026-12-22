@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.31.0 - 2026-12-22 (#390)
+
+- Added macOS hold-to-dictate: hold the trackpad or left mouse button for about half a second to start on-device speech input, release to insert and press Esc to cancel; punctuation and CJK/Latin spacing are added automatically while URLs, code spans and Markdown hard breaks are preserved; works in WYSIWYG and source modes, with language, permissions and trackpad haptics managed from the title-bar mic and Editor → Speech Input settings
+- AI engines now use separate Cloud AI and Local AI switches, choosing the execution side from the switch combination and task capabilities without silently falling back across sides; writing capabilities, runtime, local models and writing preferences unfold progressively, enabling Local AI downloads the runtime on demand with cancel, timeout and retry, and turning it off offers cleanup of runtime, models and profile data
+- Appearance, editor, updates, plugins and shortcuts settings now use progressive disclosure and only expand fields relevant to the current choices; shortcut settings on Desktop, Web and uTools gain grouped sections, search by feature or shortcut, changed markers and reset
+- The AI engine activation glow now covers Desktop, Web and uTools and stays synchronized across the settings and editor windows; macOS uses WKWebView self-snapshots with single-pass WebGL RGB refraction for much lower overhead, with SVG, 2D, reduced-motion and reduced-transparency fallbacks preserved
+- WYSIWYG mode renders and round-trips backslash, double-space and valid `<br>` hard breaks; table cells support Shift+Enter breaks, lossless commits and per-cell undo, overflow cells keep their original source bytes; Enter exits and splits for quote lazy continuations, quotes inside lists and hard-break boundaries are more reliable
+- Markdown compiler and parser fidelity fixed: link destinations decode once with protocol checks, character references decode correctly, reference definitions stay hidden, ordered lists honor start 0, single/double-tilde strikethrough works, and automatic MDX mode activates only when needed
+- Fixed WYSIWYG task-list interactions: checked and hover contrast in light/dark themes, stable checkbox size, baseline and hit area, focus moves to the editor on click, task-toggle undo/redo no longer scrolls the viewport back, and task items no longer show duplicate unordered-list bullets
+
 ## 0.30.0 - 2026-12-17 (#379, #378)
 
 - Desktop installers no longer bundle the llama.cpp runtime and are much smaller; enabling local inference now offers an on-demand runtime component
