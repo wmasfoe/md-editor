@@ -5,6 +5,7 @@
  * 采用 Apple System Settings 分组表（Grouped Inset Cards）。
  */
 
+import type { ReactNode } from "react";
 import { useTranslation } from "@md-editor/i18n";
 import {
   CODE_FONT_OPTIONS,
@@ -62,6 +63,13 @@ export interface EditorSettingsPanelProps {
     readonly value: string;
     readonly onChange: (value: string) => void;
   };
+  /**
+   * 可选的宿主专属分组（渲染在分组栈末尾，与上方分组共用 16px 间距）。
+   *
+   * 桌面端把「语音输入」这类只有本平台存在的能力从这里注入，Web/uTools/Win/Linux
+   * 不传即完全不渲染，保持零侵入、零包体。
+   */
+  readonly children?: ReactNode;
 }
 
 const FONT_SIZE_INPUT_ID = "editor-font-size-input";
@@ -77,6 +85,7 @@ export function EditorSettingsPanel({
   enableMarkdownLint,
   editorMode,
   assetsDirectory,
+  children,
 }: EditorSettingsPanelProps) {
   const { t } = useTranslation();
 
@@ -324,6 +333,9 @@ export function EditorSettingsPanel({
           </div>
         </section>
       ) : null}
+
+      {/* 宿主专属分组（如桌面端语音输入）：位于分组栈末尾，间距由 settingsGroupStackClassName 统一给出。 */}
+      {children}
     </div>
   );
 }

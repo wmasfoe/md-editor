@@ -1874,6 +1874,7 @@ version = "0.30.0"
 dependencies = [
  "base64 0.22.1",
  "block2",
+ "cc",
  "dirs 5.0.1",
  "flate2",
  "futures-util",

@@ -116,6 +116,26 @@ export const coreEditorCss = String.raw`
 .cm-md-editor.cm-editor .cm-cursor {
   border-left-color: var(--theme-text, currentColor);
 }
+/* 听写落笔淡高亮（DESIGN.md §8.4）：只改背景与圆角，零布局抖动、零换行重排。 */
+.cm-md-editor.cm-editor .cm-dictation-inserted {
+  background-color: var(--theme-primary-soft, rgba(155, 44, 62, 0.09));
+  border-radius: 3px;
+  animation: ink-dictation-land 480ms ease-out forwards;
+}
+@keyframes ink-dictation-land {
+  from {
+    background-color: var(--theme-primary-soft, rgba(155, 44, 62, 0.09));
+  }
+  to {
+    background-color: transparent;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cm-md-editor.cm-editor .cm-dictation-inserted {
+    animation: none;
+    background-color: var(--theme-primary-soft, rgba(155, 44, 62, 0.09));
+  }
+}
 
 
 @media (max-width: 760px) {.cm-md-editor.cm-editor .cm-content {

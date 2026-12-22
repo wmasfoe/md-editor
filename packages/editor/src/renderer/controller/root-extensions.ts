@@ -13,6 +13,7 @@ import { EditorView, type ViewUpdate } from "@codemirror/view";
 import { createLintBaseExtensions, createRealtimeMarkdownLintExtension } from "../../lint/index.ts";
 import { markdownLintEngineFacet } from "../../lint/engine.ts";
 import { createEditorKeymapExtension } from "./default-keymap-policy.ts";
+import { dictationLandingHighlightExtension } from "./selection-replacement.ts";
 
 import type { WysiwygDiagnostics } from "../../diagnostics.ts";
 import { provideWysiwygDiagnostics } from "../../diagnostics.ts";
@@ -132,6 +133,7 @@ export function createRootExtensions(context: RootExtensionContext): readonly Ex
     linkInteractionExtension,
     blockToolbarExtension,
     codeBlockSelectionExtension,
+    dictationLandingHighlightExtension,
     aiSuggestionExtension,
     context.aiSuggestionLabelsCompartment.of(
       aiSuggestionLabelsFacet.of(context.aiSuggestionLabels),

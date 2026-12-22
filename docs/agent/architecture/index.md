@@ -33,6 +33,7 @@
 - Web 端（Playground 体验版）架构方案： [web_app_architecture_plan.md](./web_app_architecture_plan.md)
 - Markdown 语法插件架构（文本高亮、容器指令、LaTeX 数学公式与 Mermaid 图表方案）： [markdown_syntax_plugin_architecture.md](./markdown_syntax_plugin_architecture.md)
   记录 Markdown 扩展语法插件规范（MarkdownSyntaxPlugin）、@md-editor/syntax-plugins 架构、highlightPlugin（==高亮==）、containerDirectivePlugin、mathPlugin（KaTeX）与 mermaidPlugin 的按需/异步加载、Lezer 语法拦截、所见即所得就地编辑契约与降级隔离设计。
+- macOS 听写原生后端（旧 SFSpeech 路径 / macOS 26+ SpeechAnalyzer Swift dylib、元数据状态与单次 prepare、按请求 ID 取消的资源下载与预留归属、并发/构建 SDK 兼容与 Swift 可执行测试）：[macos_dictation_native_backend.md](./macos_dictation_native_backend.md)
 - macOS Quick Look 快速预览扩展架构方案： [macos_quicklook_preview_architecture.md](./macos_quicklook_preview_architecture.md)
   记录系统接入边界、JavaScriptCore 离线渲染沙箱、基于独立子包 @md-editor/compiler 的纯静态渲染能力复用设计以及构建流水线规范。
 - 独立无头编译器架构方案： [compiler_architecture.md](./compiler_architecture.md)

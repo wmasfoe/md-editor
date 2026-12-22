@@ -617,6 +617,102 @@ export const ja: TranslationSchema = {
       updateReady: "アップデートをインストール",
       updateRelaunch: "アプリを再起動",
     },
+    dictation: {
+      popoverTitle: "音声入力",
+      popoverSubtitle: "この Mac 内でのみ認識し、録音は保存しません",
+      titleBarActive: "音声入力中",
+      openSettings: "設定を開く",
+      openSystemSettings: "システム設定を開く",
+      languageLabel: "音声入力の言語",
+      languageZh: "北京語",
+      languageEn: "アメリカ英語",
+      hapticLabel: "トラックパッドの触覚フィードバック",
+      hapticDescription:
+        "音声入力の開始時や中断時にトラックパッドを軽く振動させます。システムのトラックパッド設定に従います。",
+      bodyLongPressLabel: "本文を長押しして音声入力",
+      bodyLongPressDescription:
+        "トラックパッドまたはマウスの左ボタンを約半秒押し続け、離すと書き込みます。",
+      allow: "音声入力を許可",
+      retry: "再試行",
+      permission: {
+        intro: "有効にすると必要なシステム権限を許可し、オンデバイス音声入力を準備します",
+        checking: "権限を確認しています…",
+        readyNotice:
+          "準備完了 · 本文でトラックパッドまたはマウスの左ボタンを長押しして音声入力します",
+        permissionRequired: "マイクの権限が必要です · 設定で許可してから再試行してください",
+
+        microphoneDenied: "マイクが未許可です · 設定で許可してから再試行してください",
+
+        speechDenied: "音声認識が未許可です · 設定で許可してから再試行してください",
+
+        unsupported:
+          "この Mac または言語は本体内蔵の音声入力に対応していません · 設定で変更してください",
+
+        unavailable:
+          "オンデバイス音声認識は利用できません。「システム設定 > キーボード > 音声入力」で音声入力をオンにしてから再試行してください。",
+
+        localeUnsupported:
+          "この言語はオンデバイス音声入力に対応していません · 設定で変更してください",
+        resourcesRequired:
+          "オンデバイス音声入力モデルがまだダウンロードされていません · 音声入力を有効にするとダウンロードします",
+        backendUnavailable:
+          "この Mac のオンデバイス音声認識を利用できません · しばらくしてから再試行してください",
+        noAudioDevice:
+          "マイクまたはオーディオ入力デバイスが見つかりません · 接続してから再試行してください",
+        failed: "音声入力の権限を確認できませんでした。再試行してください。",
+      },
+      resources: {
+        waiting: "システムによるオンデバイス音声入力モデルのダウンロードを待っています…",
+        downloading: "オンデバイス音声入力モデルをダウンロード中… {{progress}}%",
+        progressAria: "オンデバイス音声入力モデルのダウンロード進捗",
+        failed:
+          "オンデバイス音声入力モデルのダウンロードに失敗しました · ネットワークを確認してから再試行してください",
+        timeout: "オンデバイス音声入力モデルの準備がタイムアウトしました · 再試行してください",
+      },
+      status: {
+        preparing: "準備中…",
+        listeningPrompt: "話し始めてください",
+        listening: "音声を認識中…",
+        finalizing: "整文中…",
+        canceled: "キャンセルしました",
+        noSpeech: "音声を検出できませんでした。もう一度お試しください。",
+        written: "書き込みました",
+      },
+      hints: {
+        release: "離して書き込み",
+        escCancel: "Esc でキャンセル",
+      },
+      errors: {
+        permissionRequired: "マイクの権限が必要です · 設定で許可してから再試行してください",
+        microphoneDenied: "マイクが未許可です · 設定で許可してから再試行してください",
+        speechDenied: "音声認識が未許可です · 設定で許可してから再試行してください",
+        unsupported:
+          "この Mac または言語は本体内蔵の音声入力に対応していません · 設定で変更してください",
+        unavailable:
+          "オンデバイス音声入力が利用できません · システム設定 > キーボード > 音声入力をオンにしてください",
+        localeUnsupported:
+          "この言語はオンデバイス音声入力に対応していません · 設定で変更してください",
+        resourcesRequired:
+          "オンデバイス音声入力モデルがまだダウンロードされていません · 設定で音声入力を有効にしてダウンロードしてください",
+        backendUnavailable:
+          "この Mac のオンデバイス音声認識を利用できません · しばらくしてから再試行してください",
+        noAudioDevice:
+          "マイクまたはオーディオ入力デバイスが見つかりません · 接続してから再試行してください",
+        resourceDownloadFailed:
+          "オンデバイス音声入力モデルのダウンロードに失敗しました · ネットワークを確認してから再試行してください",
+        busy: "前回の音声入力がまだ終了していません。しばらくしてから再試行してください。",
+        noSpeech: "音声を検出できませんでした。もう一度お試しください。",
+        timeout: "音声入力がタイムアウトしました。再試行してください。",
+        failed: "音声入力に失敗しました。再試行してください。",
+        cancelled: "キャンセルしました",
+        stale: "内容が変わったため書き込みませんでした",
+        composing: "入力メソッドの変換中なので書き込みませんでした",
+        noEditor: "エディターを利用できないため書き込みませんでした",
+        blocked: "現在の画面では音声入力できません。本文に戻って再試行してください。",
+        default: "音声入力に失敗しました。再試行してください。",
+      },
+    },
+
     codeBlock: {
       toolbarAria: "コードブロックの操作",
       languageAria: "コード言語",

@@ -4,7 +4,12 @@
     "macOS": {
       "entitlements": "entitlements.plist",
       "files": {
-        "PlugIns/InkpointQuickLook.appex": "target/quicklook/InkpointQuickLook.appex"
+        "PlugIns/InkpointQuickLook.appex": "target/quicklook/InkpointQuickLook.appex",
+        "Resources/en.lproj/InfoPlist.strings": "infoplist/en.lproj/InfoPlist.strings",
+        "Resources/zh-Hans.lproj/InfoPlist.strings": "infoplist/zh-Hans.lproj/InfoPlist.strings",
+        "Resources/zh-Hant.lproj/InfoPlist.strings": "infoplist/zh-Hant.lproj/InfoPlist.strings",
+        "Resources/ja.lproj/InfoPlist.strings": "infoplist/ja.lproj/InfoPlist.strings",
+        "Frameworks/libink_dictation_speech.dylib": "binaries/libink_dictation_speech.dylib"
       }
     }
   }

@@ -6,7 +6,7 @@
  */
 
 import type { ToastAction } from "../stores/toast-store";
-import { openAiRuntimeSettings } from "../settings/local-ai-runtime-settings-target";
+import { openSettingsTarget } from "../settings/settings-target-navigation";
 import { getLocalAiErrorCode } from "./local-ai-error-code";
 import { registerLocalAiRuntimeTranslations } from "./local-ai-runtime-i18n";
 import {
@@ -37,7 +37,7 @@ export function presentAiRequestError(
       message,
       {
         label: presenter.translate("settings.ai.localRuntime.openSettingsAction"),
-        run: () => openAiRuntimeSettings(presenter.openSettings),
+        run: () => openSettingsTarget("ai-runtime", presenter.openSettings),
       },
       9000,
     );

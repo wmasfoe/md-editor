@@ -135,10 +135,11 @@ jobs:
   # 槽位上执行，不依赖仓库内提交的 llama 二进制，也不做网络下载；真实的
   # `otool`/`codesign`/只读探针校验由 `release-local-ai-runtime.yml` 的原生 job 执行。
   #
-  # 只跑这一个文件而不是 `pnpm test:release`：其余 `scripts/release/*.test.mjs` 与
-  # `scripts/mobile/*.test.mjs` 已在 `Unit Tests`（ubuntu）里执行过，重复跑只会
-  # 白占 macOS 并发槽位。它零 npm 依赖（只用 `node:*` 内置模块），所以这里不需要
-  # `pnpm install`——省掉装依赖正是这个 job 缩减后的主要收益。
+  # 只跑 macOS 相关脚本测试而不是 `pnpm test:release`：其余
+  # `scripts/release/*.test.mjs` 与 `scripts/mobile/*.test.mjs` 已在 `Unit Tests`
+  # （ubuntu）里执行过，重复跑只会白占 macOS 并发槽位。这些测试零 npm 依赖，所以这里
+  # 不需要 `pnpm install`；同时执行 Swift 听写后端的可执行测试（真实模块合成语音在
+  # runner 缺 zh-CN 资源时明确 SKIP，不下载模型、不录麦克风）。
   test-release-scripts:
     name: Release Script Tests (macOS)
     runs-on: macos-latest
@@ -152,7 +153,7 @@ jobs:
           node-version-file: .node-version
 
       - name: Run release script tests (macOS-only bundle assertions)
-        run: node --test scripts/release/llama-runtime-bundle.test.mjs
+        run: node --test scripts/release/llama-runtime-bundle.test.mjs scripts/release/dictation-swift.test.mjs
 
   # 桌面端浏览器 E2E 是 PR CI 的最长链路（曾占 12m 里的 9m30s），因此按 Playwright
   # 的 `--shard` 切片并行跑：每个 shard 是独立 runner，互不干扰，setup 开销固定。
@@ -196,12 +197,26 @@ jobs:
       - name: Install Playwright Chromium
         run: pnpm --filter @md-editor/desktop exec playwright install --with-deps chromium
 
+      # 听写 WebKit project 复用本 job 的依赖安装与 Ubuntu 运行条件，只在 shard 1 执行一次；
+      # 默认 Chromium 套件仍由下面的分片命令按 playwright.config.ts 收集一次
+      # （含 macos-dictation.spec.ts）。
+      - name: Install Playwright WebKit for dictation
+        if: matrix.shard == 1
+        run: pnpm --filter @md-editor/desktop exec playwright install --with-deps webkit
+
       # 直接调用 playwright 而不是 `test:browser` 脚本，避免 pnpm 参数透传歧义。
       - name: Run E2E tests
         run: >-
           pnpm --filter @md-editor/desktop exec playwright test
           --config playwright.config.ts
           --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+
+      - name: Run dictation WebKit E2E
+        if: matrix.shard == 1
+        run: >-
+          pnpm --filter @md-editor/desktop exec playwright test
+          --config playwright.dictation.config.ts
+          --project=webkit
 
       # 失败时要能拿到 HTML report 与 trace，否则分片后定位失败点只能靠日志。
       - name: Upload Playwright report
@@ -212,6 +227,7 @@ jobs:
           path: |
             apps/desktop/playwright-report
             apps/desktop/test-results/playwright
+            apps/desktop/test-results/playwright-dictation
           if-no-files-found: ignore
           retention-days: 7
 

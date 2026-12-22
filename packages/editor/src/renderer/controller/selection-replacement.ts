@@ -5,14 +5,31 @@
  * ## 为什么在 editor 包而不是宿主
  *
  * 一次「用新文本替换这段选区」的动作同时涉及三件编辑器语义：文档版本是否仍是同一个、
- * 那段源码现在还是不是原文、这次改动能否被一次撤销。宿主（MCP 桥、AI provider、插件）
- * 只应提供**意图与依据**（版本 + 范围 + 原文 + 新文本），不应自己算出「替换后的整篇文本」
- * 再走整篇替换 —— 那会绕过原文校验，也会把一次局部修改放大成整篇重渲染。
+ * 那段源码现在还是不是原文、这次改动能否被一次撤销。宿主（MCP 桥、AI 提供方、插件、
+ * 语音输入）只应提供**意图与依据**（版本 + 范围 + 原文 + 新文本），不应自己算出
+ * 「替换后的整篇文本」再走整篇替换 —— 那会绕过原文校验，也会把一次局部修改放大成
+ * 整篇重渲染。
  *
  * 与 `document-protocol.ts` 同一协作者范式：不持有状态，视图与文档版本由 controller 通过
  * 窄 context 提供；落地走 `commitIsolatedViewEdit` 的单事务原语。
+ *
+ * ## 落笔淡高亮（dictationLandingHighlight）
+ *
+ * 可选字段 `highlightInserted` 让听写类写入在正文落笔瞬间获得一次克制的墨色淡出标记。
+ * 标记是视图层装饰（`StateField<DecorationSet>` + `StateEffect`），不写入文档，也不进入
+ * Undo 历史；清除交易显式标注 `Transaction.addToHistory.of(false)`。任何后续文档变更
+ *（继续输入、撤销/重做、新一次写入）都会在同一个 StateField 更新里立即撤掉旧装饰并
+ * 取消旧定时器；视图销毁同样立即取消定时器，避免残留与泄漏。
  */
 
+import {
+  StateEffect,
+  StateField,
+  Transaction,
+  type EditorState,
+  type Extension,
+} from "@codemirror/state";
+import { Decoration, EditorView, ViewPlugin, type DecorationSet } from "@codemirror/view";
 import type { DocumentProtocolContext } from "./document-protocol.ts";
 import { commitIsolatedViewEdit } from "./isolated-edit-commit.ts";
 
@@ -37,6 +54,12 @@ export interface SelectionReplacementRequest {
   readonly originalText: string;
   /** 用于替换的新文本（可以是空串 = 删除选区）。 */
   readonly replacement: string;
+  /**
+   * 落笔后是否对插入的非空区间做一次短暂淡高亮（默认 `false`）。
+   *
+   * 仅作为视图层反馈：不改变文档内容、不新增 Undo 历史条目。
+   */
+  readonly highlightInserted?: boolean;
 }
 
 export type SelectionReplacementResult =
@@ -51,6 +74,186 @@ export type SelectionReplacementResult =
   /** 组合输入（IME）进行中：推迟到组合结束后由宿主重试，绝不打断拼音上屏。 */
   | { readonly status: "composing" }
   | { readonly status: "destroyed" };
+
+/** 正常动效时长；与 `core-css.ts` 的 `ink-dictation-land` 动画时长保持一致。 */
+export const DICTATION_LANDING_HIGHLIGHT_MS = 480;
+/** `prefers-reduced-motion: reduce` 下不做渐变动画，仅静态轻显这一段时长。 */
+export const DICTATION_LANDING_HIGHLIGHT_REDUCED_MS = 240;
+
+const DICTATION_HIGHLIGHT_CLASS = "cm-dictation-inserted";
+const DICTATION_HIGHLIGHT_ATTR = "data-dictation-inserted";
+
+interface DictationHighlightPayload {
+  readonly token: object;
+  readonly from: number;
+  readonly to: number;
+}
+
+interface DictationHighlightSpec extends Record<string, unknown> {
+  readonly class: string;
+  readonly attributes: Readonly<Record<string, string>>;
+  readonly dictationLandingToken: object;
+}
+
+const setDictationLandingHighlightEffect = StateEffect.define<DictationHighlightPayload>();
+const clearDictationLandingHighlightEffect = StateEffect.define<object>();
+
+const activeHighlightTimers = new Map<object, ReturnType<typeof setTimeout>>();
+
+function decorationToken(decorations: DecorationSet): object | null {
+  let token: object | null = null;
+  decorations.between(0, Number.MAX_SAFE_INTEGER, (_from, _to, value) => {
+    const candidate = (value.spec as { readonly dictationLandingToken?: unknown })
+      .dictationLandingToken;
+    if (typeof candidate === "object" && candidate !== null) {
+      token = candidate;
+      return false;
+    }
+    return undefined;
+  });
+  return token;
+}
+
+function activeTokenInState(state: EditorState): object | null {
+  const decorations = state.field(dictationLandingHighlightField, false);
+  return decorations ? decorationToken(decorations) : null;
+}
+
+function cancelHighlightTimer(token: object | null): void {
+  if (!token) return;
+  const handle = activeHighlightTimers.get(token);
+  if (handle === undefined) return;
+  activeHighlightTimers.delete(token);
+  globalThis.clearTimeout(handle);
+}
+
+/**
+ * 视图层落笔淡高亮状态。
+ *
+ * 更新优先级：同事务携带显式设置效果（写入交易本身）时建立新装饰；清除效果只撤掉
+ * 匹配的 token，迟到的旧清除不会误伤新一次写入；其余任何 `tr.docChanged` 立即清空。
+ */
+export const dictationLandingHighlightField = StateField.define<DecorationSet>({
+  create() {
+    return Decoration.none;
+  },
+  update(decorations, transaction) {
+    let setValue: DictationHighlightPayload | null = null;
+    let clearToken: object | null = null;
+    let sawClear = false;
+    for (const effect of transaction.effects) {
+      if (effect.is(setDictationLandingHighlightEffect)) {
+        setValue = effect.value;
+      } else if (effect.is(clearDictationLandingHighlightEffect)) {
+        sawClear = true;
+        clearToken = effect.value;
+      }
+    }
+    if (setValue !== null) {
+      cancelHighlightTimer(decorationToken(decorations));
+      const docLength = transaction.state.doc.length;
+      const from = Math.max(0, Math.min(setValue.from, docLength));
+      const to = Math.max(from, Math.min(setValue.to, docLength));
+      if (from >= to) {
+        return Decoration.none;
+      }
+      const spec: DictationHighlightSpec = {
+        class: DICTATION_HIGHLIGHT_CLASS,
+        attributes: { [DICTATION_HIGHLIGHT_ATTR]: "true" },
+        dictationLandingToken: setValue.token,
+      };
+      return Decoration.set([Decoration.mark(spec).range(from, to)]);
+    }
+    const mapped = decorations.map(transaction.changes);
+    const activeToken = decorationToken(decorations);
+    if (sawClear) {
+      // 只有匹配当前 token（或显式无 token）的清除才生效；旧定时器的迟到清除
+      // 绝不能抹掉后来居上的新一次写入高亮。
+      if (clearToken === null || activeToken === clearToken) {
+        cancelHighlightTimer(activeToken);
+        return Decoration.none;
+      }
+      return mapped;
+    }
+    if (transaction.docChanged) {
+      cancelHighlightTimer(activeToken);
+      return Decoration.none;
+    }
+    return mapped;
+  },
+  provide: (field) => EditorView.decorations.from(field),
+});
+
+type MatchMedia = (query: string) => { readonly matches?: boolean };
+
+function resolveMatchMedia(): MatchMedia | null {
+  const scope = globalThis as {
+    readonly matchMedia?: MatchMedia;
+    readonly window?: { readonly matchMedia?: MatchMedia };
+  };
+  const probe = scope.matchMedia ?? scope.window?.matchMedia;
+  return typeof probe === "function" ? probe : null;
+}
+
+function prefersReducedMotion(): boolean {
+  const matchMedia = resolveMatchMedia();
+  if (!matchMedia) return false;
+  try {
+    return matchMedia("(prefers-reduced-motion: reduce)").matches === true;
+  } catch {
+    return false;
+  }
+}
+
+function scheduleHighlightClear(view: RendererView, token: object): void {
+  cancelHighlightTimer(token);
+  const delay = prefersReducedMotion()
+    ? DICTATION_LANDING_HIGHLIGHT_REDUCED_MS
+    : DICTATION_LANDING_HIGHLIGHT_MS;
+  const handle = globalThis.setTimeout(() => {
+    activeHighlightTimers.delete(token);
+    try {
+      if (activeTokenInState(view.state) !== token) return;
+      view.dispatch({
+        effects: clearDictationLandingHighlightEffect.of(token),
+        annotations: [Transaction.addToHistory.of(false)],
+      });
+    } catch {
+      // The view was destroyed (or replaced) after the timer fired.
+    }
+  }, delay);
+  activeHighlightTimers.set(token, handle);
+}
+
+type RendererView = Pick<SelectionReplacementPortContext["view"], "state" | "dispatch">;
+
+/** 立即取消当前视图状态上残留的落笔高亮定时器（视图销毁时调用）。 */
+export function disposeDictationLandingHighlight(state: EditorState): void {
+  cancelHighlightTimer(activeTokenInState(state));
+}
+
+/**
+ * 落笔高亮扩展：StateField + 视图销毁清理插件。
+ *
+ * 有真实 `EditorView` 时由插件 `destroy()` 取消定时器；状态替身视图没有插件生命周期，
+ * 由控制器销毁路径显式调用 `disposeDictationLandingHighlight`。
+ */
+export const dictationLandingHighlightExtension: Extension = [
+  dictationLandingHighlightField,
+  ViewPlugin.fromClass(
+    class {
+      readonly #view: EditorView;
+
+      constructor(view: EditorView) {
+        this.#view = view;
+      }
+
+      destroy(): void {
+        disposeDictationLandingHighlight(this.#view.state);
+      }
+    },
+  ),
+];
 
 /**
  * 落地一次已授权的选区替换。
@@ -88,11 +291,28 @@ export function applySelectionReplacement(
     return { status: "composing" };
   }
 
+  const highlightToken: object | null =
+    request.highlightInserted === true && request.replacement.length > 0 ? {} : null;
+  const insertedTo = request.from + request.replacement.length;
   commitIsolatedViewEdit(context.view, {
     changes: { from: request.from, to: request.to, insert: request.replacement },
     userEvent: "edit.selectionReplacement",
-    selection: { anchor: request.from + request.replacement.length },
+    selection: { anchor: insertedTo },
+    ...(highlightToken === null
+      ? {}
+      : {
+          effects: [
+            setDictationLandingHighlightEffect.of({
+              token: highlightToken,
+              from: request.from,
+              to: insertedTo,
+            }),
+          ],
+        }),
   });
+  if (highlightToken !== null) {
+    scheduleHighlightClear(context.view, highlightToken);
+  }
 
   return {
     status: "applied",

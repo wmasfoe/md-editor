@@ -19,6 +19,7 @@ import type { SelectionReplacementRequest } from "./controller/selection-replace
 import { applySelectionReplacement } from "./controller/selection-replacement.ts";
 import type { CjkTypographyPlan } from "../typography/cjk-typography.ts";
 import { applyCjkTypography, planCjkTypography } from "./controller/typography-ports.ts";
+import { readSelectionClientRect, readSelectionRangeCount } from "./controller/view-operations.ts";
 import { CodeMirrorRendererController } from "./controller.ts";
 import { DomRendererViewAdapter, controllerByRenderer } from "./view-adapter.ts";
 import type {
@@ -102,6 +103,14 @@ function createRendererFacade(controller: CodeMirrorRendererController): CodeMir
       snapshot: Pick<DocumentSnapshot, "documentGeneration" | "contentRevision">,
     ) => controller.getDocumentMetrics(snapshot),
     getSelectionSnapshot: () => controller.getSelectionSnapshot(),
+    getSelectionRangeCount: () => {
+      const context = controller.portContext();
+      return context.destroyed ? 0 : readSelectionRangeCount(context.view);
+    },
+    getSelectionClientRect: () => {
+      const context = controller.portContext();
+      return context.destroyed ? null : readSelectionClientRect(context.view);
+    },
     applySelectionReplacement: (request: SelectionReplacementRequest) =>
       applySelectionReplacement(controller.portContext(), request),
     planCjkTypography: () => planCjkTypography(controller.portContext()),

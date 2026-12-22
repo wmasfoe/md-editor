@@ -8,6 +8,8 @@ import { inspectCodeMirrorEditorForTesting } from "@md-editor/editor/react/testi
 import type { RuntimeFileService } from "@md-editor/file-system";
 import type { UpdateStatus } from "../app/settings/app-settings";
 import { setE2eUpdateStatusOverride } from "../app/updates/e2e-update-status";
+import { installDictationTestBridge } from "../dictation/platform";
+import { createDictationE2eHarness, type DictationE2eApi } from "./dictation-e2e";
 import type { DesktopEditorActions } from "../app/context/DesktopEditorActionsContext";
 import { selectAllInWebview } from "../desktop/menu-events";
 import { runtime } from "../app/runtime/editor-runtime";
@@ -94,6 +96,8 @@ export interface EditorE2eBridge {
   readPersistedMarkdown(path: string): string | null;
   /** 注入/清除「有可用更新」等状态（仅 e2e 构建），用于验证标题栏更新入口 */
   setUpdateStatusOverride(status: UpdateStatus | null): void;
+  /** 仅 e2e：模拟 macOS 听写原生通道与权限状态（不触碰真实麦克风）。 */
+  readonly dictation: DictationE2eApi;
 }
 
 export interface EditorE2eCallbacks {
@@ -113,6 +117,8 @@ export function installEditorE2eBridge(_fileService: RuntimeFileService): Editor
   let externalSequence = 0;
   let endAiActivity: (() => void) | null = null;
   const transitionCounts: Record<string, number> = {};
+  const dictationHarness = createDictationE2eHarness();
+  installDictationTestBridge(dictationHarness.bridge);
 
   runtime.document.subscribeTransitions((event) => {
     transitionCounts[event.transition.kind] = (transitionCounts[event.transition.kind] ?? 0) + 1;
@@ -281,6 +287,7 @@ export function installEditorE2eBridge(_fileService: RuntimeFileService): Editor
     setUpdateStatusOverride(status: UpdateStatus | null) {
       setE2eUpdateStatusOverride(status);
     },
+    dictation: dictationHarness.api,
   });
 
   Object.defineProperty(window, "__MD_EDITOR_E2E__", {

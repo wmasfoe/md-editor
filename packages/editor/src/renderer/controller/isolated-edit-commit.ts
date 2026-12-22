@@ -11,7 +11,7 @@
  */
 
 import { isolateHistory } from "@codemirror/commands";
-import type { ChangeSpec, EditorSelection } from "@codemirror/state";
+import type { ChangeSpec, EditorSelection, StateEffect } from "@codemirror/state";
 import { Transaction } from "@codemirror/state";
 import type { RendererViewAdapter } from "../types.ts";
 import { authorizeWysiwygProtectedChange } from "../../wysiwyg/state/change-authorization.ts";
@@ -23,6 +23,8 @@ export interface IsolatedEditSpec {
   readonly userEvent: string;
   /** 落地后的光标/选区；缺省保留 CodeMirror 的映射结果。 */
   readonly selection?: EditorSelection | { readonly anchor: number; readonly head?: number };
+  /** 与本次编辑同一事务落地的视图层 effects（例如落笔淡高亮）；不得改写文档。 */
+  readonly effects?: readonly StateEffect<unknown>[];
 }
 
 /** 以「单事务 + 独立历史 + 受保护区授权」落地一次已确认的编辑。 */
@@ -30,6 +32,7 @@ export function commitIsolatedViewEdit(view: RendererViewAdapter, spec: Isolated
   view.dispatch({
     changes: spec.changes,
     ...(spec.selection === undefined ? {} : { selection: spec.selection }),
+    ...(spec.effects === undefined ? {} : { effects: spec.effects }),
     userEvent: spec.userEvent,
     annotations: [
       Transaction.addToHistory.of(true),

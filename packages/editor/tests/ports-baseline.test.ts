@@ -85,6 +85,26 @@ const suggestion = (from: number, to: number, text: string) => ({
   text,
 });
 
+describe("B-7 selection metadata ports", () => {
+  it("reports the active selection range count and resets after destroy", () => {
+    const { harness } = createHarness("one\ntwo\nthree\n");
+    expect(harness.renderer.getSelectionRangeCount?.()).toBe(1);
+    harness.setSelections([
+      { anchor: 0, head: 3 },
+      { anchor: 8, head: 13 },
+    ]);
+    expect(harness.renderer.getSelectionRangeCount?.()).toBe(2);
+    harness.renderer.destroy();
+    expect(harness.renderer.getSelectionRangeCount?.()).toBe(0);
+  });
+
+  it("returns null caret rect when the view has no layout coordinates", () => {
+    const { harness } = createHarness("alpha\n");
+    expect(harness.renderer.getSelectionClientRect?.()).toBeNull();
+    harness.renderer.destroy();
+  });
+});
+
 describe("B-5 建议接受 / 取消的生命周期", () => {
   it("没有建议时两者都返回 false 且不抛错", () => {
     const { harness } = createHarness("alpha beta\n");

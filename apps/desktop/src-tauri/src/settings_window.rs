@@ -15,6 +15,11 @@ const _: () = assert!(!SETTINGS_WINDOW_STARTS_VISIBLE);
 // + 两帧合成提交」，400ms 足以覆盖；超过该时间仍不可见说明前端异常或未接管，必须由原生兜底显示，
 // 否则热复用路径会出现「前端没 reveal → 窗口永不出现」。
 pub(crate) const SETTINGS_WINDOW_REVEAL_FALLBACK_DELAY_MS: u64 = 400;
+// 冷建兜底延迟：首次启动 WebView 需要加载设置与主题 CSS，给前端充足时间水合；
+// 若前端仍未完成 reveal（极端异常或页面脚本失败），原生侧在 1.5s 后兜底显示，避免窗口永久隐藏。
+pub(crate) const COLD_REVEAL_FALLBACK_MS: u64 = 1_500;
+const _: () = assert!(COLD_REVEAL_FALLBACK_MS >= 1_000 && COLD_REVEAL_FALLBACK_MS <= 2_000);
+const _: () = assert!(COLD_REVEAL_FALLBACK_MS > SETTINGS_WINDOW_REVEAL_FALLBACK_DELAY_MS);
 // 每次「请求前端水合后 reveal」都推进一次；关闭窗口同样推进，用于作废在途的兜底任务。
 static SETTINGS_WINDOW_REVEAL_GENERATION: AtomicU64 = AtomicU64::new(0);
 
@@ -41,19 +46,32 @@ pub(crate) fn plan_settings_window_reopen(is_visible: Option<bool>) -> SettingsW
     }
 }
 
+/// 冷建成功后的兜底计划：推进 generation 并给出冷建兜底延迟，与热复用共用同一套失效机制。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RevealFallbackSchedule {
+    pub(crate) generation: u64,
+    pub(crate) delay_ms: u64,
+}
+
+pub(crate) fn cold_build_reveal_fallback(next_generation: u64) -> RevealFallbackSchedule {
+    RevealFallbackSchedule {
+        generation: next_generation,
+        delay_ms: COLD_REVEAL_FALLBACK_MS,
+    }
+}
+
 /// 超时兜底判定（纯函数，便于单测）。
 ///
 /// 只有同时满足「仍属于当前这次 reveal 请求」「窗口仍不可见（查询失败也视为不可见）」
-/// 「已等待满兜底延迟」时才由原生侧 show 一次。前端成功 reveal 后 `show()` 已让窗口可见，
+/// 「已等待满本次请求的兜底延迟」时才由原生侧 show 一次。前端成功 reveal 后 `show()` 已让窗口可见，
 /// 这里自然失效，不会重复显示。
 pub(crate) fn should_run_reveal_fallback(
     is_current_generation: bool,
     is_visible: Option<bool>,
     waited_ms: u64,
+    required_delay_ms: u64,
 ) -> bool {
-    is_current_generation
-        && !matches!(is_visible, Some(true))
-        && waited_ms >= SETTINGS_WINDOW_REVEAL_FALLBACK_DELAY_MS
+    is_current_generation && !matches!(is_visible, Some(true)) && waited_ms >= required_delay_ms
 }
 
 #[cfg(target_os = "macos")]
@@ -93,7 +111,11 @@ pub(crate) async fn open_settings_window(app: tauri::AppHandle) -> Result<(), St
                 }
                 let generation = begin_reveal_request();
                 let _ = app.emit_to(SETTINGS_WINDOW_LABEL, SETTINGS_WINDOW_SHOWN_EVENT, ());
-                schedule_reveal_fallback(app.clone(), generation);
+                schedule_reveal_fallback_after(
+                    app.clone(),
+                    generation,
+                    SETTINGS_WINDOW_REVEAL_FALLBACK_DELAY_MS,
+                );
                 return Ok(());
             }
             SettingsWindowReopenPlan::Rebuild => {
@@ -138,7 +160,10 @@ pub(crate) async fn open_settings_window(app: tauri::AppHandle) -> Result<(), St
     };
 
     match build_window(&app) {
-        Ok(_) => Ok(()),
+        Ok(_) => {
+            schedule_cold_build_fallback(&app);
+            Ok(())
+        }
         Err(error) => {
             // 如果因上一窗口异步销毁延迟导致重名报错，尝试销毁旧句柄并重试一次
             if let Some(existing) = app.get_webview_window(SETTINGS_WINDOW_LABEL) {
@@ -148,12 +173,19 @@ pub(crate) async fn open_settings_window(app: tauri::AppHandle) -> Result<(), St
                 })
                 .await;
                 build_window(&app).map_err(tauri_error_to_string)?;
+                schedule_cold_build_fallback(&app);
                 Ok(())
             } else {
                 Err(tauri_error_to_string(error))
             }
         }
     }
+}
+
+/// 冷建同样进入 reveal generation + 原生超时兜底的统一流程，防止前端异常时窗口永久隐藏。
+fn schedule_cold_build_fallback(app: &tauri::AppHandle) {
+    let plan = cold_build_reveal_fallback(begin_reveal_request());
+    schedule_reveal_fallback_after(app.clone(), plan.generation, plan.delay_ms);
 }
 
 #[tauri::command]
@@ -179,15 +211,13 @@ fn cancel_reveal_requests() {
     SETTINGS_WINDOW_REVEAL_GENERATION.fetch_add(1, Ordering::SeqCst);
 }
 
-/// 热复用兜底：前端异常（未注册监听、IPC 失败、脚本报错）时窗口会一直隐藏，
-/// 这里在兜底延迟后检查一次可见性，仍不可见才直接 show 并聚焦。
-fn schedule_reveal_fallback(app: tauri::AppHandle, generation: u64) {
+/// 冷建与热复用共用的原生兜底：前端异常（未注册监听、IPC 失败、脚本报错、隐藏 WebView rAF 挂起）
+/// 时窗口会一直隐藏，这里在兜底延迟后检查一次可见性，仍不可见才直接 show 并聚焦。
+fn schedule_reveal_fallback_after(app: tauri::AppHandle, generation: u64, delay_ms: u64) {
     tauri::async_runtime::spawn(async move {
         // 等待放在阻塞线程池，不占用 async runtime 的 worker。
-        let _ = tauri::async_runtime::spawn_blocking(|| {
-            std::thread::sleep(Duration::from_millis(
-                SETTINGS_WINDOW_REVEAL_FALLBACK_DELAY_MS,
-            ));
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            std::thread::sleep(Duration::from_millis(delay_ms));
         })
         .await;
 
@@ -195,11 +225,7 @@ fn schedule_reveal_fallback(app: tauri::AppHandle, generation: u64) {
             let is_current_generation =
                 SETTINGS_WINDOW_REVEAL_GENERATION.load(Ordering::SeqCst) == generation;
             let is_visible = window.is_visible().ok();
-            if !should_run_reveal_fallback(
-                is_current_generation,
-                is_visible,
-                SETTINGS_WINDOW_REVEAL_FALLBACK_DELAY_MS,
-            ) {
+            if !should_run_reveal_fallback(is_current_generation, is_visible, delay_ms, delay_ms) {
                 return;
             }
             let _ = window.show();
@@ -245,19 +271,26 @@ mod reveal_sequencing_tests {
         assert!(should_run_reveal_fallback(
             true,
             Some(false),
+            SETTINGS_WINDOW_REVEAL_FALLBACK_DELAY_MS,
             SETTINGS_WINDOW_REVEAL_FALLBACK_DELAY_MS
         ));
         // 查询失败按不可见处理，同样是兜底场景。
         assert!(should_run_reveal_fallback(
             true,
             None,
+            SETTINGS_WINDOW_REVEAL_FALLBACK_DELAY_MS,
             SETTINGS_WINDOW_REVEAL_FALLBACK_DELAY_MS
         ));
     }
 
     #[test]
     fn fallback_lets_a_completed_frontend_reveal_win() {
-        assert!(!should_run_reveal_fallback(true, Some(true), 5_000));
+        assert!(!should_run_reveal_fallback(
+            true,
+            Some(true),
+            5_000,
+            SETTINGS_WINDOW_REVEAL_FALLBACK_DELAY_MS
+        ));
     }
 
     #[test]
@@ -266,6 +299,7 @@ mod reveal_sequencing_tests {
         assert!(!should_run_reveal_fallback(
             false,
             Some(false),
+            SETTINGS_WINDOW_REVEAL_FALLBACK_DELAY_MS,
             SETTINGS_WINDOW_REVEAL_FALLBACK_DELAY_MS
         ));
     }
@@ -275,9 +309,43 @@ mod reveal_sequencing_tests {
         assert!(!should_run_reveal_fallback(
             true,
             Some(false),
-            SETTINGS_WINDOW_REVEAL_FALLBACK_DELAY_MS - 1
+            SETTINGS_WINDOW_REVEAL_FALLBACK_DELAY_MS - 1,
+            SETTINGS_WINDOW_REVEAL_FALLBACK_DELAY_MS
         ));
         assert!((300..=500).contains(&SETTINGS_WINDOW_REVEAL_FALLBACK_DELAY_MS));
+    }
+
+    #[test]
+    fn cold_build_plans_a_longer_fallback_and_close_invalidates_it() {
+        let plan = cold_build_reveal_fallback(begin_reveal_request());
+        assert_eq!(plan.delay_ms, COLD_REVEAL_FALLBACK_MS);
+        let is_current =
+            SETTINGS_WINDOW_REVEAL_GENERATION.load(Ordering::SeqCst) == plan.generation;
+        assert!(is_current);
+        assert!(!should_run_reveal_fallback(
+            is_current,
+            Some(false),
+            COLD_REVEAL_FALLBACK_MS - 1,
+            plan.delay_ms
+        ));
+        assert!(should_run_reveal_fallback(
+            is_current,
+            Some(false),
+            plan.delay_ms,
+            plan.delay_ms
+        ));
+
+        // 关闭窗口会调用 cancel_reveal_requests 推进 generation，作废冷建兜底任务。
+        cancel_reveal_requests();
+        let is_current_after_close =
+            SETTINGS_WINDOW_REVEAL_GENERATION.load(Ordering::SeqCst) == plan.generation;
+        assert!(!is_current_after_close);
+        assert!(!should_run_reveal_fallback(
+            is_current_after_close,
+            Some(false),
+            plan.delay_ms,
+            plan.delay_ms
+        ));
     }
 }
 

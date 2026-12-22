@@ -184,6 +184,29 @@ export function readSelectionSnapshot(view: RendererViewAdapter): {
 }
 
 /**
+ * 当前选区数量。只读 `selection.ranges.length`，绝不触发 `coordsAtPos` 布局计算，
+ * 供宿主在光标移动/高频校验时廉价判断多光标。
+ */
+export function readSelectionRangeCount(view: RendererViewAdapter): number {
+  return view.state.selection.ranges.length;
+}
+
+/**
+ * 主选区光标头的客户端矩形。只有需要定位浮层时才调用；读取坐标会触发
+ * CodeMirror 测量，不能放进选区数量或声级类高频路径。无真实布局时为 null。
+ */
+export function readSelectionClientRect(view: RendererViewAdapter): {
+  readonly top: number;
+  readonly bottom: number;
+  readonly left: number;
+  readonly right: number;
+} | null {
+  const coords = view.getCursorCoordinates?.(view.state.selection.main.head);
+  if (!coords) return null;
+  return { top: coords.top, bottom: coords.bottom, left: coords.left, right: coords.right };
+}
+
+/**
  * 设置编辑器选区(编辑器标准能力,供宿主定位/测试)。
  * from === to 时为光标;范围按文档长度钳制。
  */

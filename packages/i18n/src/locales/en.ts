@@ -613,6 +613,98 @@ export const en: TranslationSchema = {
       updateReady: "Install Update",
       updateRelaunch: "Relaunch App",
     },
+    dictation: {
+      popoverTitle: "Voice Input",
+      popoverSubtitle: "Recognized on this Mac only. Recordings are not saved.",
+      titleBarActive: "Voice input active",
+      openSettings: "Open Settings",
+      openSystemSettings: "Open System Settings",
+      languageLabel: "Dictation language",
+      languageZh: "Mandarin",
+      languageEn: "US English",
+      hapticLabel: "Trackpad haptic feedback",
+      hapticDescription:
+        "Gently taps the trackpad when dictation starts or is interrupted. Follows the system trackpad haptics setting.",
+      bodyLongPressLabel: "Hold in body to dictate",
+      bodyLongPressDescription:
+        "Hold the trackpad or the left mouse button for about half a second, then release to write.",
+      allow: "Allow dictation",
+      retry: "Retry",
+      permission: {
+        intro: "Enabling asks for the permissions voice input needs and prepares on-device speech",
+        checking: "Checking permissions…",
+        readyNotice: "Ready · Hold the trackpad or left mouse button in the body to dictate",
+        permissionRequired: "Microphone access required · Allow it in Settings, then retry",
+
+        microphoneDenied: "Microphone not authorized · Allow it in Settings, then retry",
+
+        speechDenied: "Speech Recognition not authorized · Allow it in Settings, then retry",
+
+        unsupported:
+          "This Mac or language does not support on-device dictation · Change it in Settings",
+
+        unavailable:
+          "On-device speech recognition is unavailable. Turn on Dictation in System Settings > Keyboard > Dictation, then retry.",
+
+        localeUnsupported:
+          "This language is not supported for on-device dictation · Change it in Settings",
+        resourcesRequired:
+          "The on-device speech model is not downloaded yet · Enable voice input to download it",
+        backendUnavailable:
+          "On-device speech recognition is unavailable on this Mac · Try again later",
+        noAudioDevice: "No microphone or audio input device found · Connect one, then retry",
+        failed: "Could not check voice input permissions. Please retry.",
+      },
+      resources: {
+        waiting: "Waiting for the system to download the on-device speech model…",
+        downloading: "Downloading the on-device speech model… {{progress}}%",
+        progressAria: "On-device speech model download progress",
+        failed: "Could not download the on-device speech model · Check your connection, then retry",
+        timeout: "Timed out preparing the on-device speech model · Please retry",
+      },
+      status: {
+        preparing: "Preparing…",
+        listeningPrompt: "Start speaking",
+        listening: "Listening…",
+        finalizing: "Finishing…",
+        canceled: "Canceled",
+        noSpeech: "No speech detected. Try again.",
+        written: "Written",
+      },
+      hints: {
+        release: "Release to write",
+        escCancel: "Esc to cancel",
+      },
+      errors: {
+        permissionRequired: "Microphone access required · Allow it in Settings, then retry",
+        microphoneDenied: "Microphone not authorized · Allow it in Settings, then retry",
+        speechDenied: "Speech Recognition not authorized · Allow it in Settings, then retry",
+        unsupported:
+          "This Mac or language does not support on-device dictation · Change it in Settings",
+        unavailable:
+          "On-device Dictation is unavailable · Turn on Dictation in System Settings > Keyboard > Dictation",
+        localeUnsupported:
+          "This language is not supported for on-device dictation · Change it in Settings",
+        resourcesRequired:
+          "The on-device speech model is not downloaded yet · Open Settings to download it",
+        backendUnavailable:
+          "On-device speech recognition is unavailable on this Mac · Try again later",
+        noAudioDevice: "No microphone or audio input device found · Connect one, then retry",
+        resourceDownloadFailed:
+          "Could not download the on-device speech model · Check your connection, then retry",
+        busy: "The previous dictation has not finished yet. Try again shortly.",
+        noSpeech: "No speech detected. Try again.",
+        timeout: "Dictation timed out. Please retry.",
+        failed: "Voice input failed. Please retry.",
+        cancelled: "Canceled",
+        stale: "Content changed, so nothing was written",
+        composing: "The input method is composing, so nothing was written",
+        noEditor: "The editor is unavailable, so nothing was written",
+        blocked: "Dictation is unavailable on this surface. Return to the document and retry.",
+        default: "Voice input failed. Please retry.",
+      },
+    },
+
     codeBlock: {
       toolbarAria: "Code block actions",
       languageAria: "Code language",

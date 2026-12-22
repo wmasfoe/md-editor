@@ -34,6 +34,7 @@ import {
 import { DraftRecoveryBanner } from "../components/session/DraftRecoveryBanner";
 import { useNarrowSidebarDrawer } from "../components/AppSidebar/use-narrow-sidebar-drawer";
 import { GraphTitleBarActions } from "../components/ReferenceGraphPanel/GraphTitleBarActions";
+import { isDictationPlatformSupported } from "../dictation/platform";
 
 /**
  * 图谱界面按需加载：它只在用户打开「关系」时出现，却带着画布、布局与引用位置浮层。
@@ -42,6 +43,15 @@ import { GraphTitleBarActions } from "../components/ReferenceGraphPanel/GraphTit
 const ReferenceGraphSurface = lazy(async () => {
   const module = await import("../components/ReferenceGraphPanel/ReferenceGraphSurface");
   return { default: module.ReferenceGraphSurface };
+});
+
+/**
+ * 听写运行宿主按需加载：只有「已开启语音输入」的 macOS 用户才会下载这段代码。
+ * 未开启时零 chunk、零 DOM 监听，因此听写不会给默认用户增加任何启动成本。
+ */
+const DictationRuntimeHost = lazy(async () => {
+  const module = await import("../dictation/DictationRuntimeHost");
+  return { default: module.DictationRuntimeHost };
 });
 import { discardPendingDraft, restorePendingDraft } from "./controller/session-controller";
 import { APP_DISPLAY_NAME } from "../lib/app-name";
@@ -187,7 +197,7 @@ function MainApp({
   readonly showToast: (message: string | null) => void;
 }) {
   const { t } = useTranslation();
-  const { isSettingsOpen } = useAppSettings();
+  const { isSettingsOpen, settings } = useAppSettings();
   const snapshot = useDocumentSnapshot();
   const { isSidebarVisible } = useSidebarStore();
   const { pendingAction } = useFileActionStore();
@@ -501,6 +511,29 @@ function MainApp({
                 </>
               )}
             </div>
+
+            {/*
+              听写运行宿主：只在「有活动正文文档 + 非资源预览 + 平台支持 + 设置已开启」时挂载。
+              它自己渲染底部浮条（portal 到 data-dictation-overlay-root），因此不占布局。
+            */}
+            {hasActiveDocument &&
+            openedAsset === null &&
+            settings.dictation.enabled &&
+            isDictationPlatformSupported() ? (
+              <Suspense fallback={null}>
+                <DictationRuntimeHost config={settings.dictation} />
+              </Suspense>
+            ) : null}
+
+            {/*
+              听写预览的非阻塞挂载点：位于正文区域之上、弹窗之下。
+              不能对宿主加 aria-hidden：错误态「打开系统设置 / 打开设置」是可聚焦按钮，
+              祖先 aria-hidden 会把整个浮条子树从无障碍树隐藏；纯装饰元素各自标注即可。
+            */}
+            <div
+              data-dictation-overlay-root
+              className="pointer-events-none absolute inset-0 z-[20]"
+            />
 
             {/* 主编辑区图谱：与 AssetPreview 同一模式，覆盖编辑器但不卸载它。 */}
             {graphOpen ? (

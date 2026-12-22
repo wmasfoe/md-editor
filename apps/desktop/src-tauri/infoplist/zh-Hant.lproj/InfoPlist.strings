@@ -1,0 +1,3 @@
+/* 繁體中文 macOS 權限提示文案。 */
+"NSMicrophoneUsageDescription" = "Inkpoint 會在您按住聽寫時使用麥克風，將語音轉寫為目前文件中的文字。";
+"NSSpeechRecognitionUsageDescription" = "Inkpoint 會在此 Mac 上將語音轉換為文字。聽寫音訊會保留在您的裝置上。";

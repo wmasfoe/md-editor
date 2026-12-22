@@ -181,47 +181,49 @@ export function DesktopCodeMirrorEditor({
   }, [proseFontFamily, codeFontFamily]);
 
   return (
-    <AppEditor
-      document={runtime.document}
-      plugins={activePlugins}
-      markdownlint={markdownlint}
-      className="min-h-0 flex-1"
-      theme={{
-        typography: {
-          fontSize: settings.editor.wysiwygFontSize,
-          proseFontFamily,
-          codeFontFamily,
-        },
-      }}
-      hidden={hidden}
-      codeBlockLineNumbers={settings.editor.showCodeBlockLineNumbers}
-      showInlineStyleMarkers={settings.editor.showInlineStyleMarkers}
-      enableMarkdownLint={Boolean(markdownlint) && settings.editor.enableMarkdownLint}
-      ariaLabel={t("sidebar.editorAria")}
-      aiSuggestionLabels={aiSuggestionLabels}
-      onAiSuggestionAccepted={recordAcceptedAiText}
-      mdxMode={isMdxDocument}
-      mdxComponents={runtime.mdxComponents}
-      resolveImageSrc={(source) =>
-        resolvePreviewImageSrc(runtime.document.getSnapshot().filePath, source)
-      }
-      openLinkTarget={handleOpenLink}
-      onRendererPortsChange={handlePortsChange}
-      onQueuedExternalEditResult={(result) => {
-        if (result.status === "applied" || result.status === "noop") return;
-        if (result.status === "cancelled" && result.reason === "superseded") return;
-        showToast(t("toasts.delayedEditFailed", { status: result.status }));
-      }}
-      onSyncError={(error) => {
-        const detail =
-          error.kind === "renderer-sync"
-            ? error.delivery.status
-            : error.kind === "mode-switch"
-              ? error.result.error
-              : error.result.status;
-        showToast(t("toasts.editorSyncFailed", { detail }));
-      }}
-    />
+    <div data-dictation-editor-root className="flex min-h-0 flex-1 flex-col">
+      <AppEditor
+        document={runtime.document}
+        plugins={activePlugins}
+        markdownlint={markdownlint}
+        className="min-h-0 flex-1"
+        theme={{
+          typography: {
+            fontSize: settings.editor.wysiwygFontSize,
+            proseFontFamily,
+            codeFontFamily,
+          },
+        }}
+        hidden={hidden}
+        codeBlockLineNumbers={settings.editor.showCodeBlockLineNumbers}
+        showInlineStyleMarkers={settings.editor.showInlineStyleMarkers}
+        enableMarkdownLint={Boolean(markdownlint) && settings.editor.enableMarkdownLint}
+        ariaLabel={t("sidebar.editorAria")}
+        aiSuggestionLabels={aiSuggestionLabels}
+        onAiSuggestionAccepted={recordAcceptedAiText}
+        mdxMode={isMdxDocument}
+        mdxComponents={runtime.mdxComponents}
+        resolveImageSrc={(source) =>
+          resolvePreviewImageSrc(runtime.document.getSnapshot().filePath, source)
+        }
+        openLinkTarget={handleOpenLink}
+        onRendererPortsChange={handlePortsChange}
+        onQueuedExternalEditResult={(result) => {
+          if (result.status === "applied" || result.status === "noop") return;
+          if (result.status === "cancelled" && result.reason === "superseded") return;
+          showToast(t("toasts.delayedEditFailed", { status: result.status }));
+        }}
+        onSyncError={(error) => {
+          const detail =
+            error.kind === "renderer-sync"
+              ? error.delivery.status
+              : error.kind === "mode-switch"
+                ? error.result.error
+                : error.result.status;
+          showToast(t("toasts.editorSyncFailed", { detail }));
+        }}
+      />
+    </div>
   );
 }
 

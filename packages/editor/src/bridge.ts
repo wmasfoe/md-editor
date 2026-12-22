@@ -113,6 +113,21 @@ export interface CodeMirrorEditorPorts {
     readonly anchor: number;
   };
   /**
+   * Optional read-only metadata for hosts that guard multi-cursor edits.
+   * Existing third-party port objects remain valid without implementing it.
+   */
+  getSelectionRangeCount?(): number;
+  /**
+   * Optional read-only client-space caret rect for overlay positioning;
+   * callers must fall back gracefully when a port implementation omits it.
+   */
+  getSelectionClientRect?(): {
+    readonly top: number;
+    readonly bottom: number;
+    readonly left: number;
+    readonly right: number;
+  } | null;
+  /**
    * 落地宿主已获用户授权的选区替换（AI 建议、外部桥接）。
    *
    * 版本/范围/原文任一不符即 `stale`，组合输入中为 `composing`，两者都不改文档；
@@ -460,6 +475,8 @@ export function createCodeMirrorEditorBridge(
       snapshot: Pick<DocumentSnapshot, "documentGeneration" | "contentRevision">,
     ) => renderer.getDocumentMetrics?.(snapshot) ?? null,
     getSelectionSnapshot: () => renderer.getSelectionSnapshot(),
+    getSelectionRangeCount: () => renderer.getSelectionRangeCount?.() ?? 1,
+    getSelectionClientRect: () => renderer.getSelectionClientRect?.() ?? null,
     applySelectionReplacement: (request: SelectionReplacementRequest) =>
       renderer.applySelectionReplacement(request),
     planCjkTypography: () => renderer.planCjkTypography(),

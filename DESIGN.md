@@ -3,7 +3,7 @@
 ## 1. 事实来源与权威地位
 
 - **状态**：唯一视觉与交互设计事实来源（Active / Canonical Source of Truth）
-- **最后更新**：2026-12-10
+- **最后更新**：2026-12-20
 - **产品名**：Inkpoint（仓库、bundle id 与 Homebrew cask token 仍为 `md-editor`）
 - **中文意象**：墨点。官网可用作副标或释义；不要写成「Inkpoint / 墨点」双商标，界面词标只保留 `Inkpoint`。
 - **官网词标**：Fraunces；`Ink` 斜体、`Point` 正体；`o` 是固定墨点（`--color-blot`，外形与暹罗猫棕呼应，不要改）。水墨洇开、淡墨和朱文印只加在字母与落款上，不要套到这滴 `o` 上。
@@ -93,7 +93,8 @@ Callout / Directive / 状态提示色必须通过语义变量注入，随纸墨�
 仅在**真正覆盖在正文或界面上方**的临时浮层使用轻盈的 macOS 原生式半透明磨砂（`.ink-glass-surface`）：
 1. **命令面板（`⌘K`）**；
 2. **大纲 Popover、顶栏「更多操作」菜单、文件树右键菜单、完整文件名提示气泡**；
-3. **模态确认对话框**（插入表格、外部冲突、链接修复、中文排版、删除/安装确认）。
+3. **模态确认对话框**（插入表格、外部冲突、链接修复、中文排版、删除/安装确认）；
+4. **macOS 听写预览浮条**（编辑区底部居中、实底主题表面、不夺焦、冲突时避让插入点；底部使用纯色主题表面而非半透明磨砂，避免旧正文透字）。浮条常态 `pointer-events-none` 不干扰编辑；**唯一例外**是「权限/可用性」错误态（`permissionRequired` / `microphoneDenied` / `speechDenied` / `unsupported` / `unavailable`）——该态切换为 `pointer-events-auto`，并在状态栏右侧给出一颗克制的动作轻按钮，点击即关闭浮条：**系统级权限/听写问题**（`microphoneDenied` / `speechDenied` / `unavailable`）按钮文案为「打开系统设置」，直达对应 macOS 系统设置面板（麦克风 / 语音识别 / 键盘听写）；**应用内授权/语言切换**（`permissionRequired` / `unsupported`）按钮文案为「打开设置」，跳到「设置 → 编辑器 → 语音输入」卡片。
 
 > **严禁把磨砂或玻璃描边套到**：主写作画布、常驻侧栏图标按钮（顶部文件/大纲/搜索、底部模式切换/设置）、大面积设置内容背景、文件树/大纲普通列表行、代码块或表格内部。所有常驻工具图标一律采用无边框静默图标语汇。
 
@@ -199,9 +200,12 @@ Callout / Directive / 状态提示色必须通过语义变量注入，随纸墨�
   - 标题与右侧控制区至少保留 `8px` 间距，动态图标出现绝不得压住文件名。
 - **右侧控制区（固定 + 动态契约不变）**：
   - 固定图标（从右到左）：更多操作（`⋯`）、大纲、词数（`tabular-nums`）；关系、导出（HTML / PDF / 复制富文本）、版本历史与侧栏显隐收纳在「更多操作」菜单中；
+  - **听写不占常驻槽位**：顶栏**没有**麦克风按钮，固定区始终只有词数 / 大纲 / 更多操作。语音输入的配置与授权入口统一收在「设置 → 编辑器 → 语音输入」卡片（仅 macOS 桌面端显示），运行期只在**真的用麦克风时**亮一个动态状态图标（见下）；
+  - **听写入口语义**：唯一触发是「在正文长按约 450ms」，没有顶栏按钮、没有键盘快捷键；未开启听写时正文按压完全不被拦截，也不弹任何「点击麦克风开启」提示。开启是显式 opt-in：设置卡片里的开关先请求系统麦克风/语音识别授权，**只有拿到 `ready` 才持久化 `enabled: true`**；被拒/不支持/不可用则保持关闭并给出原因 + 「重试」；其中系统级权限/听写问题（`microphoneDenied` / `speechDenied` / `unavailable`）在「重试」旁同时提供「打开系统设置」轻按钮，直达对应 macOS 系统设置面板，回窗后 `focus` 监听自动重查状态。首次未授权只说明「开启会要求什么」并提供单一「允许听写」；显式授权失败或运行期权限被撤销才展示原因 + 「重试」。首次授权成功用短暂就绪提示，常态就绪不重复显示状态；
   - 动态图标（紧贴固定图标左侧，无预留空槽，先触发者在右）：
     - **软件更新入口**：轻盈柔和的无硬框朱砂微胶囊（`--theme-primary-soft` 柔底 + 左侧 `6px` 朱砂圆点 + 短文案「有更新」，窄窗可压成纯图标，下载中/待重启状态始终保留文字，与文件名同时可见）；
-    - **AI 后台活动指示灯**：仅在 AI 启用且确有异步任务时出现，温和呼吸明暗（`prefers-reduced-motion` 下静态）。
+    - **AI 后台活动指示灯**：仅在 AI 启用且确有异步任务时出现，温和呼吸明暗（`prefers-reduced-motion` 下静态）；
+    - **语音输入活动指示灯**：仅在「存在活动正文文档 + 非资源预览 + 平台支持 + 设置里已开启 + 正在用麦克风（`preparing` / `listening` / `finalizing`）」时出现，纯状态 `<span>`（`role="status"`、16px `MicrophoneIcon`、1.5 描边、`--theme-primary` 朱砂色、与 AI 指示灯同一呼吸动画与减弱动效降级），无硬框、不可点击、不开弹窗，停麦/结束/失败当帧即消失；与更新、AI 指示灯共用同一套「先触发者在右、不用不占位」排序。
 
 ### 5.2 通顶无硬框侧栏（`AppSidebar`）
 
@@ -370,6 +374,19 @@ Callout / Directive / 状态提示色必须通过语义变量注入，随纸墨�
 - 正在预览的图片与打开文档同一套跟随语义：**文件树内**改名或移动被预览文件（或其父目录）时，预览跟到新路径（标题同步为新文件名）；被删除或工作区根目录消失时关闭预览，不留指向不存在文件的空面板。预览跟随与链接改写互相独立，未命中本次变更时预览不动。
 - 清单按文档分组显示行号与「原地址 → 新地址」，默认全勾可逐条取消；只替换路径前缀并保留 `?query` / `#fragment`，输出强制自检百分号编码；引用式定义按源码范围去重。
 - 先原子写未打开文件再推打开文档 buffer，支持会话内单次整笔撤销（撤销前逐文件校验防覆盖外部修改）。
+
+### 8.4 语音输入触感反馈与落笔淡高亮
+
+- **触控板振动反馈（设置 → 编辑器 → 语音输入）**：
+  - 设置项「触控板振动反馈」默认开启，持久化为 `dictation.hapticFeedback`（旧配置升级后默认开启，非法值回落默认开启）。关闭后听写全程不触发任何触感；在设置页把开关从关切到开时即时播放一次 `dictationStart` 手感预览，初始化 / 关闭 / 保存均不触发。
+  - 桌面端通过通用触感原语 `trigger_haptic_feedback(pattern)` 调用：macOS 优先通过运行时 `dlopen` 动态加载 `MultitouchSupport.framework`（绝不静态链接私有框架），经 `MTActuator` 播放结构化节律；`dictationStart` 为 `0ms actuationID=3 → 42ms actuationID=6`（由轻到强、清脆磁吸落锁），`dictationInterrupt` 为 `0ms actuationID=4 → 68ms actuationID=3`（由明到轻的收束双顿），通用 `levelChange` / `alignment` / `generic` 为单步 `0ms`（`actuationID` 分别 `6` / `4` / `3`）。每次序列在专用串行队列打开可用 actuator，完成后统一 `MTActuatorClose + CFRelease`，不长期持有句柄、不泄漏 IOKit 资源；`dlopen` / 符号缺失、无可用设备或 `MTActuatorOpen` / `MTActuatorActuate` 失败时，自动按同一 `delay_ms` 回落到公开 `NSHapticFeedbackManager`（`NSHapticFeedbackPerformanceTimeNow`），永不报错、永不崩溃。
+  - 执行前读取 macOS「触控板触感反馈」系统偏好（`com.apple.AppleMultitouchTrackpad` 及蓝牙键的 `ActuateDetents`）：键缺省按 macOS 默认开启处理，显式为 `0` 时静默跳过、不绕过系统开关。非 macOS 为安全 no-op。
+  - **触发节点与零延迟（克制原则）**：权限已就绪（`ready`）时，在正文长按满 450ms 进入 `#startSession` 的瞬间即刻触发一次 `dictationStart`，不等待原生音频引擎拉起；权限 `unknown` / `checking`（初始探测未完成）时延后到该会话首次 native `listening` 事件再触发，同一会话不重复震动。55 秒自动封顶、非静默取消（`Esc` / 失焦 / 隐藏 / 弹窗 / 文档或选区变化等）、权限/启动/识别/最终超时错误统一触发一次 `dictationInterrupt`，同一次失败不得连震两次；`<300ms` 且无转写的极短静默松手只保留阈值处的起振、不补打断震感。`noSpeech`、正常松手写入完成、`level` 电平刷新、`partial` 增量更新、关闭开关时一律不触发打断/错误震感。
+- **正文落笔淡高亮**：
+  - 听写写入（`applySelectionReplacement` 传入 `highlightInserted: true` 且替换文本非空）瞬间，在插入区间挂上视图层标记 `.cm-dictation-inserted[data-dictation-inserted="true"]`；装饰走 `StateField<DecorationSet>` + `StateEffect`，绝不写入文档或 Undo 历史，`⌘Z` 仍一步完整撤销刚写入的文本。
+  - 视觉只允许修改 `background-color`（`var(--theme-primary-soft)`）与 `border-radius: 3px`，**严禁修改 `padding`、`border`、`font` 或 `line-height`**，保证零布局抖动、零换行重排。
+  - 正常动效 `@keyframes ink-dictation-land`：`480ms ease-out forwards` 从 `--theme-primary-soft` 平滑淡出至 `transparent`，到时由清除交易（`Transaction.addToHistory.of(false)`）自动撤掉装饰；`@media (prefers-reduced-motion: reduce)` 下取消动画，仅静态轻显 `--theme-primary-soft` `240ms` 后撤掉。
+  - 即时打断清理：任何后续 `tr.docChanged`（继续输入、撤销/重做、新一次写入）或视图销毁时立即清除旧高亮并取消旧定时器，绝不残留、不泄漏，也不得让旧定时器误伤新一次高亮。
 
 ---
 

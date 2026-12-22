@@ -34,6 +34,7 @@ import {
   publishAppLanguagePreview,
   saveAppSettings,
   validateAssetsDirectory,
+  type AppDictationSettings,
   type AppSettings,
   type EditorDisplaySettings,
   type AppThemeSettings,
@@ -113,6 +114,9 @@ export function useSettingsController({
   );
   const [pluginsDraft, setPluginsDraft] = useState<PluginSettings>(loadedSettings.plugins);
   const [mcpBridgeDraft, setMcpBridgeDraft] = useState<McpBridgeSettings>(loadedSettings.mcpBridge);
+  const [dictationDraft, setDictationDraft] = useState<AppDictationSettings>(
+    loadedSettings.dictation,
+  );
   const [languageDraft, setLanguageDraft] = useState<AppSettings["language"]>(
     loadedSettings.language,
   );
@@ -218,6 +222,7 @@ export function useSettingsController({
     setUpdateSettingsDraft(next.update);
     setPluginsDraft(next.plugins);
     setMcpBridgeDraft(next.mcpBridge);
+    setDictationDraft(next.dictation);
     setLanguageDraft(next.language);
     setErrorReportingDraft(next.errorReporting);
   }, []);
@@ -523,6 +528,9 @@ export function useSettingsController({
         language: languageDraft,
         errorReporting: errorReportingDraft,
         mcpBridge: mcpBridgeDraft,
+        // 听写草稿只在授权成功后才翻成 `enabled: true`（见 DictationSettingsSection），
+        // 因此在 `enablePending` 授权中点保存也不会误存未授权的开启状态。
+        dictation: dictationDraft,
       };
       await saveAppSettings(nextSettings);
       latestPersistedSettingsRef.current = nextSettings;
@@ -554,6 +562,7 @@ export function useSettingsController({
     closeEmbedded,
     editorSettingsDraft,
     errorReportingDraft,
+    dictationDraft,
     languageDraft,
     loadedSettings.shortcuts,
     mcpBridgeDraft,
@@ -719,6 +728,7 @@ export function useSettingsController({
     updateSettingsDraft,
     pluginsDraft,
     mcpBridgeDraft,
+    dictationDraft,
     languageDraft,
     errorReportingDraft,
     isLocalModelActionPending,
@@ -737,6 +747,7 @@ export function useSettingsController({
     setUpdateSettingsDraft,
     setPluginsDraft,
     setMcpBridgeDraft,
+    setDictationDraft,
     setLanguageDraft: changeLanguageDraft,
     setErrorReportingDraft,
     togglePluginDraft,

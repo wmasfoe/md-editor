@@ -105,6 +105,7 @@ jobs:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
           SENTRY_ORG: ${{ vars.SENTRY_ORG }}
           SENTRY_PROJECT: ${{ vars.SENTRY_PROJECT }}
+          INKPOINT_REQUIRE_MODERN_DICTATION: "1"
         run: node scripts/release/note-sentry-auth.mjs && pnpm build:macos:release
 
       - name: Assert no shipped sourcemaps

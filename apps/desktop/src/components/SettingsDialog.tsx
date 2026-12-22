@@ -1,5 +1,5 @@
 import { useTranslation } from "@md-editor/i18n";
-import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDownTrayIcon,
   Cog6ToothIcon,
@@ -40,6 +40,7 @@ import { APP_CHANGELOG_URL, APP_RELEASES_URL } from "../lib/app-links";
 import { openAboutWindowWithToast } from "../desktop/about-window";
 import { APP_DISPLAY_NAME } from "../lib/app-name";
 import { safeUnlisten } from "../desktop/safe-unlisten";
+import { isDictationPlatformSupported } from "../dictation/platform";
 
 // 「本地 MCP 连接」是 AI 设置页内的一个独立小节：它不依赖 AI 提供商 / API key / 内置 AI 开关 /
 // 联网状态，因此始终渲染；懒加载只为把它留在按需分包里（首屏预算不变）。
@@ -51,6 +52,13 @@ const McpBridgeSettings = lazy(() =>
 // 本地模型设置与写作偏好面板都留在独立 chunk，不占首屏启动包。
 const AiSettingsPanel = lazy(() =>
   import("./settings/AiSettingsPanel").then((m) => ({ default: m.AiSettingsPanel })),
+);
+// 「语音输入」卡片只在 macOS 桌面端（或 e2e 桥启用）出现，因此整块按需加载：
+// 其他平台既不渲染也不下载听写相关代码。
+const DictationSettingsSection = lazy(() =>
+  import("./settings/DictationSettingsSection").then((m) => ({
+    default: m.DictationSettingsSection,
+  })),
 );
 const StyleLearningSettings = lazy(() =>
   import("./settings/style-learning/StyleLearningSettings").then((m) => ({
@@ -137,6 +145,7 @@ export function SettingsPage({
   }, [closeSettings]);
 
   const { t } = useTranslation();
+  const dictationSupported = isDictationPlatformSupported();
 
   const formattedShortcuts = useMemo(
     () =>
@@ -201,7 +210,16 @@ export function SettingsPage({
               value: ctrl.assetsDirectoryDraft,
               onChange: ctrl.setAssetsDirectoryDraft,
             }}
-          />
+          >
+            {dictationSupported ? (
+              <Suspense fallback={null}>
+                <DictationSettingsSection
+                  settings={ctrl.dictationDraft}
+                  onChange={ctrl.setDictationDraft}
+                />
+              </Suspense>
+            ) : null}
+          </EditorSettingsPanel>
         ),
       },
       {
@@ -371,6 +389,7 @@ export function SettingsPage({
     ],
     [
       ctrl,
+      dictationSupported,
       formattedShortcuts,
       lastCheckedAt,
       onApplyUpdate,
@@ -382,20 +401,22 @@ export function SettingsPage({
     ],
   );
 
-  // 跨窗口跳转到「AI 设置 → 本地推理运行时」卡片（导航模块按需加载）
-  const aiTabIndex = tabs.findIndex((tab) => tab.id === "ai");
+  // 跨窗口跳转到指定设置卡片（AI 运行时 / 编辑器语音输入）。导航模块按需加载。
+  // 用标签 id 而不是索引定位：标签顺序变化时跳转不会默默指向错误的页。
+  const selectTabById = useCallback(
+    (tabId: string) => {
+      const index = tabs.findIndex((tab) => tab.id === tabId);
+      if (index >= 0) setSelectedTabIndex(index);
+    },
+    [tabs],
+  );
   useEffect(() => {
     let disposed = false;
     let stop: (() => void) | undefined;
-    void import("../app/settings/local-ai-runtime-settings-target")
+    void import("../app/settings/settings-target-navigation")
       .then((module) => {
         if (disposed) return;
-        stop = module.subscribeToLocalAiRuntimeSettingsTarget({
-          surface,
-          onSelectAiTab: () => {
-            if (aiTabIndex >= 0) setSelectedTabIndex(aiTabIndex);
-          },
-        });
+        stop = module.subscribeToSettingsTarget({ surface, onSelectTab: selectTabById });
       })
       .catch((error: unknown) => {
         console.debug("[tauri] load settings target navigation failed:", error);
@@ -404,7 +425,7 @@ export function SettingsPage({
       disposed = true;
       stop?.();
     };
-  }, [aiTabIndex, surface]);
+  }, [selectTabById, surface]);
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col">
