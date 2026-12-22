@@ -847,6 +847,41 @@ describe("macOS 26+ on-device model download", () => {
     root = createRoot(container);
   });
 
+  it("uses a fresh native request id after the settings section remounts", async () => {
+    const requestIds: number[] = [];
+    prepare.mockImplementation(async () => "resourcesRequired");
+    downloadResources.mockImplementation((input: { requestId: number }) => {
+      requestIds.push(input.requestId);
+      return new Promise<void>(() => {});
+    });
+    render({ enabled: false, locale: null, hapticFeedback: true }, () => {});
+    await settle();
+    await act(async () => {
+      toggle().click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(requestIds).toHaveLength(1);
+    const firstRequestId = requestIds[0];
+
+    act(() => root.unmount());
+    container.remove();
+    expect(cancelDownloadResources).toHaveBeenCalledWith({ requestId: firstRequestId });
+
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    render({ enabled: false, locale: null, hapticFeedback: true }, () => {});
+    await settle();
+    await act(async () => {
+      toggle().click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(requestIds).toHaveLength(2);
+    expect(requestIds[1]).not.toBe(firstRequestId);
+  });
+
   it("invalidates an in-flight download when the toggle is switched off", async () => {
     let resolveDownload: (() => void) | null = null;
     let progressHandler: ((progress: { fraction: number | null }) => void) | null = null;

@@ -2528,11 +2528,29 @@ fn macos_26_swift_backend_route_is_isolated_and_uses_only_26_apis() {
     assert!(swift.contains("func beginSession(localeKey: String) async -> Bool"));
     assert!(swift.contains("endCoordinatorSessionOnce"));
     assert!(swift.contains("InkSwiftTestSupport") || swift.contains("testRunSyntheticFile"));
+    assert!(swift.contains("activeEventCallbacks"));
+    assert!(swift.contains("func invalidate()"));
+    assert!(swift.contains("cancelledBeforeRegister"));
+    assert!(swift.contains("maxTombstoneCount"));
+    assert!(swift.contains("audioControlLock"));
+    assert!(swift.contains("makeAudioEngine"));
+    assert!(objc.contains("progress_destroy_callback"));
+    assert!(objc.contains("INKFinishResourceDownloadBeforeStart"));
+    let macos = include_str!("macos.rs");
+    assert!(macos.contains("ResourceProgressContext"));
+    assert!(macos.contains("resource_progress_destroy"));
     let swift_tests = include_str!("macos_bridge/swift_tests/ink_dictation_speech_tests.swift");
     assert!(swift_tests.contains("testRealModuleSyntheticFileIfAvailable"));
+    assert!(swift_tests.contains("INKPOINT_SWIFT_REAL_MODULE"));
     assert!(swift_tests.contains("SKIP_REAL_MODULE"));
     assert!(swift_tests.contains("testPrepareCountAndTimeoutCancellation"));
     assert!(swift_tests.contains("testCancelAndTimeoutReleaseNewReservationAndRetry"));
+    assert!(swift_tests.contains("testPausedProgressCallbackTimeoutConverges"));
+    assert!(swift_tests.contains("testPausedProgressCallbackCancelConverges"));
+    assert!(swift_tests.contains("testEventCallbackDestroyCoordination"));
+    assert!(swift_tests.contains("testCancelBeforeRegisterAndBoundedTombstones"));
+    assert!(swift_tests.contains("testEngineTimeoutSerialized"));
+    assert!(swift_tests.contains("testSessionCleanupReferencesPrunedAcrossCycles"));
     // Legacy TCC guard strings are preserved for the pre-26 path.
     assert_eq!(objc.matches("INKCanRequestSystemPermission()").count(), 2);
 }

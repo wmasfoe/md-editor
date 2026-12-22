@@ -2,10 +2,11 @@
 //
 // Compiled together with ink_dictation_speech.swift using:
 //   swiftc -D INK_DICTATION_SWIFT_TESTS -parse-as-library ...
-// Deterministic tests use injected fake drivers/analyzers. The optional real
-// module integration path uses only synthesized audio files (never microphone
-// input or owner voice) and skips with an explicit reason when zh-CN assets
-// are not installed on the runner.
+// Deterministic tests use injected fake drivers/analyzers/audio engines. The
+// optional real-module path is enabled only with INKPOINT_SWIFT_REAL_MODULE=1,
+// uses only synthesized audio files (never microphone input or owner voice),
+// and skips with an explicit reason when zh-CN assets are not installed on the
+// runner; it never downloads models or records audio.
 
 import AVFoundation
 import CoreMedia
@@ -154,6 +155,9 @@ final class FakeInstallationSession: InkInstallationSession, @unchecked Sendable
         }
         if let error {
             throw error
+        }
+        if Task.isCancelled {
+            throw CancellationError()
         }
         driver.markInstalled(localeId: localeId)
     }
@@ -362,6 +366,290 @@ final class ThrowingAnalyzer: InkSpeechAnalyzerHandle, @unchecked Sendable {
     func cancelAndFinishNow() async {}
 }
 
+final class PausedProgressState: @unchecked Sendable {
+    private let lock = NSLock()
+    let started = DispatchSemaphore(value: 0)
+    let resume = DispatchSemaphore(value: 0)
+    let destroyed = DispatchSemaphore(value: 0)
+    private var calls = 0
+    private var active = 0
+    private var destroyCount = 0
+    private var violation = false
+
+    func callback() {
+        lock.lock()
+        calls += 1
+        active += 1
+        if destroyCount > 0 { violation = true }
+        lock.unlock()
+        started.signal()
+        resume.wait()
+        lock.lock()
+        if destroyCount > 0 { violation = true }
+        active -= 1
+        lock.unlock()
+    }
+
+    func destroy() {
+        lock.lock()
+        if active > 0 { violation = true }
+        destroyCount += 1
+        lock.unlock()
+        destroyed.signal()
+    }
+
+    func values() -> (calls: Int, active: Int, destroys: Int, violation: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (calls, active, destroyCount, violation)
+    }
+}
+
+private func inkTestPausedProgressCallback(
+    _ context: UnsafeMutableRawPointer?,
+    _ fraction: Double,
+    _ hasFraction: Int32
+) {
+    _ = fraction
+    _ = hasFraction
+    guard let context else { return }
+    let state = Unmanaged<PausedProgressState>.fromOpaque(context).takeUnretainedValue()
+    state.callback()
+}
+
+private func inkTestPausedProgressDestroy(_ context: UnsafeMutableRawPointer?) {
+    guard let context else { return }
+    let state = Unmanaged<PausedProgressState>.fromOpaque(context).takeUnretainedValue()
+    state.destroy()
+}
+
+final class ProgressDestroyCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var callbacks = 0
+    private var destroys = 0
+
+    func callback() {
+        lock.lock()
+        callbacks += 1
+        lock.unlock()
+    }
+
+    func destroy() {
+        lock.lock()
+        destroys += 1
+        lock.unlock()
+    }
+
+    func values() -> (callbacks: Int, destroys: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (callbacks, destroys)
+    }
+}
+
+private func inkTestCountedProgressCallback(
+    _ context: UnsafeMutableRawPointer?,
+    _ fraction: Double,
+    _ hasFraction: Int32
+) {
+    _ = fraction
+    _ = hasFraction
+    guard let context else { return }
+    Unmanaged<ProgressDestroyCounter>.fromOpaque(context).takeUnretainedValue().callback()
+}
+
+private func inkTestCountedProgressDestroy(_ context: UnsafeMutableRawPointer?) {
+    guard let context else { return }
+    Unmanaged<ProgressDestroyCounter>.fromOpaque(context).takeUnretainedValue().destroy()
+}
+
+final class PausedEventState: @unchecked Sendable {
+    private let lock = NSLock()
+    let started = DispatchSemaphore(value: 0)
+    let resume = DispatchSemaphore(value: 0)
+    let destroyed = DispatchSemaphore(value: 0)
+    private var events = 0
+    private var active = 0
+    private var destroys = 0
+    private var violation = false
+
+    func event() {
+        lock.lock()
+        events += 1
+        active += 1
+        if destroys > 0 { violation = true }
+        lock.unlock()
+        started.signal()
+        resume.wait()
+        lock.lock()
+        if destroys > 0 { violation = true }
+        active -= 1
+        lock.unlock()
+    }
+
+    func destroy() {
+        lock.lock()
+        if active > 0 { violation = true }
+        destroys += 1
+        lock.unlock()
+        destroyed.signal()
+    }
+
+    func values() -> (events: Int, active: Int, destroys: Int, violation: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (events, active, destroys, violation)
+    }
+}
+
+private func inkTestPausedEventCallback(
+    _ context: UnsafeMutableRawPointer?,
+    _ token: UInt64,
+    _ type: Int32,
+    _ text: UnsafePointer<CChar>?,
+    _ level: Double,
+    _ code: Int32,
+    _ segments: UnsafeRawPointer?,
+    _ count: Int
+) {
+    _ = token
+    _ = type
+    _ = text
+    _ = level
+    _ = code
+    _ = segments
+    _ = count
+    guard let context else { return }
+    Unmanaged<PausedEventState>.fromOpaque(context).takeUnretainedValue().event()
+}
+
+private func inkTestPausedEventDestroy(_ context: UnsafeMutableRawPointer?) {
+    guard let context else { return }
+    Unmanaged<PausedEventState>.fromOpaque(context).takeUnretainedValue().destroy()
+}
+
+enum InkTestAudioBlockStage {
+    case none
+    case installTap
+    case prepare
+    case start
+}
+
+final class BlockingAudioEngine: InkAudioInputEngine, @unchecked Sendable {
+    private let lock = NSLock()
+    private let format: AVAudioFormat
+    private let blockStage: InkTestAudioBlockStage
+    let entered = DispatchSemaphore(value: 0)
+    let resume = DispatchSemaphore(value: 0)
+    private var installCalls = 0
+    private var prepareCalls = 0
+    private var startCalls = 0
+    private var stopCalls = 0
+    private var removeTapCalls = 0
+    private var started = false
+
+    init(format: AVAudioFormat, blockStage: InkTestAudioBlockStage) {
+        self.format = format
+        self.blockStage = blockStage
+    }
+
+    var inputFormat: AVAudioFormat {
+        return format
+    }
+
+    var notificationObject: AnyObject {
+        return self
+    }
+
+    private func blockIfNeeded(_ stage: InkTestAudioBlockStage) {
+        if blockStage == stage {
+            entered.signal()
+            resume.wait()
+        }
+    }
+
+    func installTap(handler: @escaping (AVAudioPCMBuffer) -> Void) {
+        _ = handler
+        lock.lock()
+        installCalls += 1
+        lock.unlock()
+        blockIfNeeded(.installTap)
+    }
+
+    func prepare() {
+        lock.lock()
+        prepareCalls += 1
+        lock.unlock()
+        blockIfNeeded(.prepare)
+    }
+
+    func start() throws {
+        lock.lock()
+        startCalls += 1
+        lock.unlock()
+        blockIfNeeded(.start)
+        lock.lock()
+        started = true
+        lock.unlock()
+    }
+
+    func stop() {
+        lock.lock()
+        stopCalls += 1
+        started = false
+        lock.unlock()
+    }
+
+    func removeTap() {
+        lock.lock()
+        removeTapCalls += 1
+        lock.unlock()
+    }
+
+    func counts() -> (
+        install: Int, prepare: Int, start: Int, stop: Int, removeTap: Int, started: Bool
+    ) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (installCalls, prepareCalls, startCalls, stopCalls, removeTapCalls, started)
+    }
+}
+
+final class CompletingAnalyzer: InkSpeechAnalyzerHandle, @unchecked Sendable {
+    private let lock = NSLock()
+    private var prepareCalls = 0
+    private var startCalls = 0
+    private var cancelCalls = 0
+
+    func prepareToAnalyze(in format: AVAudioFormat?) async throws {
+        _ = format
+        lock.lock()
+        prepareCalls += 1
+        lock.unlock()
+    }
+
+    func start(inputSequence: AsyncStream<AnalyzerInput>) async throws {
+        _ = inputSequence
+        lock.lock()
+        startCalls += 1
+        lock.unlock()
+    }
+
+    func finalizeAndFinishThroughEndOfInput() async throws {}
+
+    func cancelAndFinishNow() async {
+        lock.lock()
+        cancelCalls += 1
+        lock.unlock()
+    }
+
+    func counts() -> (prepare: Int, start: Int, cancel: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (prepareCalls, startCalls, cancelCalls)
+    }
+}
+
 final class TestCallbackState: @unchecked Sendable {
     let lock = NSLock()
     var events = 0
@@ -434,6 +722,7 @@ struct InkDictationSwiftTests {
     }
 
     static func main() async {
+        setvbuf(stdout, nil, _IONBF, 0)
         testLocaleMatching()
         await testMetadataOnlyStatus()
         await testDownloadLifecycleSuccessAndProgress()
@@ -450,6 +739,14 @@ struct InkDictationSwiftTests {
         await testSerialGateOrdering()
         await testReentrantCancelFromProgressCallback()
         await testReentrantCancelAndSingleDestroy()
+        await testPausedProgressCallbackTimeoutConverges()
+        await testPausedProgressCallbackCancelConverges()
+        await testEventCallbackDestroyCoordination()
+        await testCancelBeforeRegisterAndBoundedTombstones()
+        await testEngineTimeoutSerialized(stage: .installTap, expectedPrepare: 0, expectedStart: 0, expectedStop: 0)
+        await testEngineTimeoutSerialized(stage: .prepare, expectedPrepare: 1, expectedStart: 0, expectedStop: 0)
+        await testEngineTimeoutSerialized(stage: .start, expectedPrepare: 1, expectedStart: 1, expectedStop: 1)
+        await testSessionCleanupReferencesPrunedAcrossCycles()
         await testRealModuleSyntheticFileIfAvailable()
 
         if failures == 0 {
@@ -960,6 +1257,7 @@ struct InkDictationSwiftTests {
             var calls = 0
         }
         let state = ProgressCancelState()
+        let handlerFinished = DispatchSemaphore(value: 0)
         let result = await inkAwaitWithTimeout(3.0) { () -> Int32? in
             await withCheckedContinuation { continuation in
                 Task.detached {
@@ -978,6 +1276,7 @@ struct InkDictationSwiftTests {
                                 state.lock.lock()
                                 state.insideCancelResult = cancelled
                                 state.lock.unlock()
+                                handlerFinished.signal()
                             }
                         })
                     )
@@ -986,6 +1285,7 @@ struct InkDictationSwiftTests {
             }
         }
         check(result == InkStatus.cancelled, "cancel requested inside progress callback wakes download without deadlock")
+        _ = handlerFinished.wait(timeout: .now() + 2.0)
         state.lock.lock()
         let cancelAccepted = state.insideCancelResult
         let calls = state.calls
@@ -1042,7 +1342,360 @@ struct InkDictationSwiftTests {
         check(finalValues.events == 1, "events after cancel/destroy are suppressed")
     }
 
+    static func testPausedProgressCallbackTimeoutConverges() async {
+        let driver = FakeAssetDriver()
+        let coordinator = InkResourceCoordinator(driver: driver)
+        let gate = InkAsyncGate()
+        driver.setInstallGate(gate)
+        let state = PausedProgressState()
+        let ctx = Unmanaged.passUnretained(state).toOpaque()
+        let box = InkProgressBox(
+            callback: inkTestPausedProgressCallback,
+            context: ctx,
+            destroy: inkTestPausedProgressDestroy
+        )
+        let task = Task.detached { () -> Int32 in
+            coordinator.startDownloadBlocking(
+                requestId: 75,
+                localeId: "zh-CN",
+                timeoutMs: 80,
+                progress: box
+            )
+        }
+        let entered = await inkAwaitWithTimeout(2.0) { () -> Bool in
+            state.started.wait()
+            return true
+        }
+        check(entered == true, "paused progress callback entered")
+        let result = await inkAwaitWithTimeout(2.0) { await task.value }
+        check(result == InkStatus.timeout, "download timeout completes while progress callback is paused")
+        let mid = state.values()
+        check(
+            mid.calls == 1 && mid.active == 1 && mid.destroys == 0 && !mid.violation,
+            "paused progress context stays valid and is not destroyed early"
+        )
+        state.resume.signal()
+        let destroyed = await inkAwaitWithTimeout(2.0) { () -> Bool in
+            state.destroyed.wait()
+            return true
+        }
+        check(destroyed == true, "progress context destroy runs after paused callback returns")
+        let final = state.values()
+        check(
+            final.calls == 1 && final.active == 0 && final.destroys == 1 && !final.violation,
+            "paused progress context is destroyed exactly once after callback exit"
+        )
+        let summary = driver.summary()
+        check(
+            summary.release == 1 && summary.released == ["zh-cn"],
+            "timeout with paused progress still releases newly added reservation"
+        )
+        await gate.openGate()
+        try? await Task.sleep(nanoseconds: 80_000_000)
+        check(state.values().calls == 1, "no stale progress callback runs after terminal destroy")
+    }
+
+    static func testPausedProgressCallbackCancelConverges() async {
+        let driver = FakeAssetDriver()
+        let coordinator = InkResourceCoordinator(driver: driver)
+        let gate = InkAsyncGate()
+        driver.setInstallGate(gate)
+        let state = PausedProgressState()
+        let ctx = Unmanaged.passUnretained(state).toOpaque()
+        let box = InkProgressBox(
+            callback: inkTestPausedProgressCallback,
+            context: ctx,
+            destroy: inkTestPausedProgressDestroy
+        )
+        let task = Task.detached { () -> Int32 in
+            coordinator.startDownloadBlocking(
+                requestId: 76,
+                localeId: "zh-CN",
+                timeoutMs: 5000,
+                progress: box
+            )
+        }
+        let entered = await inkAwaitWithTimeout(2.0) { () -> Bool in
+            state.started.wait()
+            return true
+        }
+        check(entered == true, "paused progress callback entered for explicit cancel")
+        check(coordinator.cancelDownloadRequest(76), "explicit cancel by ID accepted while progress callback paused")
+        let result = await inkAwaitWithTimeout(2.0) { await task.value }
+        check(result == InkStatus.cancelled, "explicit cancel wakes download while progress callback paused")
+        let mid = state.values()
+        check(mid.calls == 1 && mid.active == 1 && mid.destroys == 0 && !mid.violation, "explicit cancel keeps paused progress context alive")
+        state.resume.signal()
+        let destroyed = await inkAwaitWithTimeout(2.0) { () -> Bool in
+            state.destroyed.wait()
+            return true
+        }
+        check(destroyed == true, "explicit cancel destroys progress context only after callback exit")
+        let final = state.values()
+        check(final.destroys == 1 && !final.violation, "explicit cancel destroys progress context exactly once")
+        await gate.openGate()
+        try? await Task.sleep(nanoseconds: 80_000_000)
+        check(state.values().calls == 1, "no stale progress callbacks after explicit cancel")
+    }
+
+    static func testEventCallbackDestroyCoordination() async {
+        let state = PausedEventState()
+        let ctx = Unmanaged.passUnretained(state).toOpaque()
+        let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false)!
+        let deps = InkSessionDependencies(
+            coordinator: InkResourceCoordinator(driver: FakeAssetDriver()),
+            supportedLocales: { [Locale(identifier: "zh_CN")] },
+            bestAudioFormat: { _ in format },
+            makeAnalyzer: { _ in ThrowingAnalyzer() }
+        )
+        let session = InkSwiftSession(
+            token: 105,
+            localeIdentifier: "zh-CN",
+            eventCallback: inkTestPausedEventCallback,
+            destroyCallback: inkTestPausedEventDestroy,
+            context: ctx,
+            cancelProbe: nil,
+            cancelContext: nil,
+            dependencies: deps
+        )
+        session.testEnqueueEvent(type: InkEventType.partial, text: "paused")
+        let entered = await inkAwaitWithTimeout(2.0) { () -> Bool in
+            state.started.wait()
+            return true
+        }
+        check(entered == true, "paused event callback entered")
+        let cancelStart = Date()
+        session.cancelExternal()
+        session.prepareForRelease()
+        let cancelElapsed = Date().timeIntervalSince(cancelStart)
+        check(cancelElapsed < 0.5, "reentrant cancel/release does not block on paused event callback")
+        let mid = state.values()
+        check(
+            mid.events == 1 && mid.active == 1 && mid.destroys == 0 && !mid.violation,
+            "event callback keeps context alive while destroy waits for exit"
+        )
+        state.resume.signal()
+        let destroyed = await inkAwaitWithTimeout(2.0) { () -> Bool in
+            state.destroyed.wait()
+            return true
+        }
+        check(destroyed == true, "event destroy callback runs after callback returns")
+        let final = state.values()
+        check(
+            final.events == 1 && final.active == 0 && final.destroys == 1 && !final.violation,
+            "event context destroyed once only after callback exit"
+        )
+        session.testEnqueueEvent(type: InkEventType.partial, text: "late")
+        try? await Task.sleep(nanoseconds: 80_000_000)
+        check(state.values().events == 1 && state.values().destroys == 1, "late events suppressed after destroy")
+    }
+
+    static func testCancelBeforeRegisterAndBoundedTombstones() async {
+        let driver = FakeAssetDriver()
+        driver.setInstalled([Locale(identifier: "zh_CN")])
+        let coordinator = InkResourceCoordinator(driver: driver)
+
+        let firstState = ProgressDestroyCounter()
+        let firstCtx = Unmanaged.passUnretained(firstState).toOpaque()
+        let firstBox = InkProgressBox(
+            callback: inkTestCountedProgressCallback,
+            context: firstCtx,
+            destroy: inkTestCountedProgressDestroy
+        )
+        check(coordinator.cancelDownloadRequest(90) == false, "cancel for unknown request is recorded but reports no active cancellation")
+        let early = coordinator.startDownloadBlocking(
+            requestId: 90,
+            localeId: "zh-CN",
+            timeoutMs: 100,
+            progress: firstBox
+        )
+        check(early == InkStatus.cancelled, "cancel arriving before register fails the delayed download")
+        let firstCounts = firstState.values()
+        check(firstCounts.callbacks == 0 && firstCounts.destroys == 1, "early-cancelled progress context destroyed exactly once without callbacks")
+        check(driver.summary().install == 0 && driver.summary().reserve == 0, "early-cancelled download never reaches installation or reservation")
+
+        let duplicateState = ProgressDestroyCounter()
+        let duplicateCtx = Unmanaged.passUnretained(duplicateState).toOpaque()
+        let duplicateBox = InkProgressBox(
+            callback: inkTestCountedProgressCallback,
+            context: duplicateCtx,
+            destroy: inkTestCountedProgressDestroy
+        )
+        let duplicate = coordinator.startDownloadBlocking(
+            requestId: 90,
+            localeId: "zh-CN",
+            timeoutMs: 100,
+            progress: duplicateBox
+        )
+        check(duplicate == InkStatus.cancelled, "duplicated delayed command for a cancelled ID cannot start an orphan")
+        let duplicateCounts = duplicateState.values()
+        check(duplicateCounts.callbacks == 0 && duplicateCounts.destroys == 1, "duplicate early cancellation destroys its context once")
+
+        let retryState = ProgressDestroyCounter()
+        let retryBox = InkProgressBox(
+            callback: inkTestCountedProgressCallback,
+            context: Unmanaged.passUnretained(retryState).toOpaque(),
+            destroy: inkTestCountedProgressDestroy
+        )
+        let retry = coordinator.startDownloadBlocking(
+            requestId: 91,
+            localeId: "zh-CN",
+            timeoutMs: 100,
+            progress: retryBox
+        )
+        check(retry == InkStatus.ready, "retry with a fresh request ID succeeds")
+        check(retryState.values().destroys == 1, "successful download destroys progress context once after finish")
+
+        for requestId in UInt64(1000)..<UInt64(1300) {
+            _ = coordinator.cancelDownloadRequest(requestId)
+        }
+        check(coordinator.cancelledRequestTombstoneCount() <= 256, "cancel-before-register tombstones stay bounded")
+        let newestState = ProgressDestroyCounter()
+        let newestBox = InkProgressBox(
+            callback: inkTestCountedProgressCallback,
+            context: Unmanaged.passUnretained(newestState).toOpaque(),
+            destroy: inkTestCountedProgressDestroy
+        )
+        check(
+            coordinator.startDownloadBlocking(requestId: 1299, localeId: "zh-CN", timeoutMs: 100, progress: newestBox) == InkStatus.cancelled,
+            "newest early-cancel tombstone still blocks its delayed request"
+        )
+        check(newestState.values().destroys == 1, "bounded tombstone cancellation destroys fresh context once")
+
+        let oldestBox = InkProgressBox(handler: { _ in })
+        check(
+            coordinator.startDownloadBlocking(requestId: 1000, localeId: "zh-CN", timeoutMs: 100, progress: oldestBox) == InkStatus.ready,
+            "oldest evicted tombstone no longer blocks a new request ID"
+        )
+        let duplicateTerminalBox = InkProgressBox(handler: { _ in })
+        check(
+            coordinator.startDownloadBlocking(requestId: 1000, localeId: "zh-CN", timeoutMs: 100, progress: duplicateTerminalBox) == InkStatus.cancelled,
+            "terminal request ID tombstone blocks orphan duplicate registration"
+        )
+    }
+
+    static func testEngineTimeoutSerialized(
+        stage: InkTestAudioBlockStage,
+        expectedPrepare: Int,
+        expectedStart: Int,
+        expectedStop: Int
+    ) async {
+        let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false)!
+        let engine = BlockingAudioEngine(format: format, blockStage: stage)
+        let analyzer = CompletingAnalyzer()
+        let deps = InkSessionDependencies(
+            coordinator: InkResourceCoordinator(driver: FakeAssetDriver()),
+            supportedLocales: { [Locale(identifier: "zh_CN")] },
+            bestAudioFormat: { _ in format },
+            makeAnalyzer: { _ in analyzer },
+            makeAudioEngine: { engine }
+        )
+        let state = TestCallbackState()
+        let ctx = Unmanaged.passUnretained(state).toOpaque()
+        let session = InkSwiftSession(
+            token: 106,
+            localeIdentifier: "zh-CN",
+            eventCallback: inkTestSessionEvent,
+            destroyCallback: inkTestSessionDestroy,
+            context: ctx,
+            cancelProbe: nil,
+            cancelContext: nil,
+            dependencies: deps
+        )
+        let completion = DispatchSemaphore(value: 0)
+        let task = Task.detached { () -> Int32 in
+            let value = session.startSync(timeout: 0.12)
+            completion.signal()
+            return value
+        }
+        let entered = engine.entered.wait(timeout: .now() + 2.0) == .success
+        check(entered, "engine \(stage) entered synchronously")
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        let returnedEarly = completion.wait(timeout: .now() + 0.05) == .success
+        check(!returnedEarly, "timeout waits for synchronous engine \(stage) to exit before returning")
+        let midCounts = engine.counts()
+        check(midCounts.removeTap == 0 && midCounts.stop == 0, "engine \(stage): no concurrent teardown while setup owns config")
+        check(state.values().destroys == 0, "engine \(stage): session not destroyed before setup cleanup")
+        engine.resume.signal()
+        let finished = completion.wait(timeout: .now() + 3.0) == .success
+        check(finished, "engine \(stage): startSync returns after synchronous step exits")
+        let status = await task.value
+        check(status == InkStatus.timeout, "engine \(stage): late synchronous step still reports timeout")
+        let counts = engine.counts()
+        check(
+            counts.install == 1 && counts.prepare == expectedPrepare && counts.start == expectedStart &&
+                counts.stop == expectedStop && counts.removeTap == 1 && !counts.started,
+            "engine \(stage): late start never publishes/keeps recording and cleans exactly once"
+        )
+        let analyzerCounts = analyzer.counts()
+        check(analyzerCounts.cancel == 1, "engine \(stage): analyzer canceled once")
+        let values = state.values()
+        check(values.events == 0 && values.destroys == 1, "engine \(stage): session destroyed once without events")
+        session.cancelExternal()
+        session.prepareForRelease()
+        let afterCounts = engine.counts()
+        check(
+            afterCounts.removeTap == 1 && afterCounts.stop == expectedStop && state.values().destroys == 1,
+            "engine \(stage): repeated cancel/release does not duplicate cleanup"
+        )
+    }
+
+    static func testSessionCleanupReferencesPrunedAcrossCycles() async {
+        let driver = FakeAssetDriver()
+        let coordinator = InkResourceCoordinator(driver: driver)
+        let cycles = 10
+        for index in 0..<cycles {
+            let gate = InkAsyncGate()
+            driver.setInstallGate(gate)
+            let requestId = UInt64(400 + index)
+            let task = Task.detached { () -> Int32 in
+                coordinator.startDownloadBlocking(
+                    requestId: requestId,
+                    localeId: "zh-CN",
+                    timeoutMs: 5000,
+                    progress: InkProgressBox(handler: { _ in })
+                )
+            }
+            let reachedInstall = await inkAwaitWithTimeout(2.0) { () -> Bool in
+                while driver.summary().install < index + 1 {
+                    try? await Task.sleep(nanoseconds: 5_000_000)
+                }
+                return true
+            }
+            check(reachedInstall == true, "cycle \(index): download reached installation request")
+            let sameLocale = index == cycles - 1
+            let began = await coordinator.beginSession(localeKey: sameLocale ? "zh-cn" : "en-us")
+            check(began == true, "cycle \(index): session begins after canceling download")
+            let result = await task.value
+            check(result == InkStatus.cancelled, "cycle \(index): session start cancels active download")
+            if sameLocale {
+                coordinator.endSession(localeKey: "zh-cn")
+                let cleaned = await inkAwaitWithTimeout(2.0) { () -> Bool in
+                    while coordinator.sessionCleanupTaskCount() > 0 || driver.summary().release < index + 1 {
+                        try? await Task.sleep(nanoseconds: 5_000_000)
+                    }
+                    return true
+                }
+                check(cleaned == true, "cycle \(index): production endSession releases cleanup references and reservation")
+            } else {
+                await coordinator.endSessionAndSettle(localeKey: "en-us")
+                check(
+                    coordinator.sessionCleanupTaskCount() == 0 && driver.summary().release == index + 1,
+                    "cycle \(index): completed cleanup references are pruned and reservation released"
+                )
+            }
+            await gate.openGate()
+        }
+        check(coordinator.sessionCleanupTaskCount() == 0, "all session cleanup references are released after cycles")
+    }
+
     static func testRealModuleSyntheticFileIfAvailable() async {
+        guard ProcessInfo.processInfo.environment["INKPOINT_SWIFT_REAL_MODULE"] == "1" else {
+            print(
+                "SKIP_REAL_MODULE: optional real-module integration disabled; set INKPOINT_SWIFT_REAL_MODULE=1 to run with installed zh-CN assets and synthesized audio (never downloads or records)"
+            )
+            return
+        }
         let driver = InkSystemAssetDriver()
         let coordinator = InkResourceCoordinator(driver: driver)
         let status = await coordinator.metadataStatus("zh-CN")

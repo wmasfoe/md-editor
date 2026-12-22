@@ -87,6 +87,11 @@ test("release workflows explicitly require the macOS 26 dictation Swift module",
   assert.match(support, /atomic_publish_file/u);
 });
 
+// Deterministic Swift tests always run on macOS runners with SDK >= 26. The
+// real DictationTranscriber integration is opt-in via
+// INKPOINT_SWIFT_REAL_MODULE=1 (installed zh-CN assets + synthesized audio);
+// default CI skips it with an explicit reason and never downloads models or
+// records microphone input.
 test(
   "macOS 26 Swift dictation executable tests",
   {
@@ -134,16 +139,25 @@ test(
         assert.fail(`dictation Swift tests failed to compile for ${target}`);
       }
 
+      const realModuleEnabled = process.env.INKPOINT_SWIFT_REAL_MODULE === "1";
       const speechPath = join(temp, "speech.aiff");
-      const hasSpeech = synthesizeMandarinSpeech(speechPath);
       const silencePath = join(temp, "silence.wav");
-      writeSilenceWav(silencePath);
-      if (!hasSpeech) {
+      let args = [];
+      if (realModuleEnabled) {
+        const hasSpeech = synthesizeMandarinSpeech(speechPath);
+        writeSilenceWav(silencePath);
+        if (!hasSpeech) {
+          console.log(
+            "NOTE: no synthesized Mandarin speech file produced; real-module speech test will skip with its own reason while the silence path still runs when assets exist",
+          );
+        }
+        args = [speechPath, silencePath];
+      } else {
         console.log(
-          "NOTE: no synthesized Mandarin speech file produced; real-module speech test will skip with its own reason while the silence path still runs when assets exist",
+          "NOTE: real-module integration disabled (set INKPOINT_SWIFT_REAL_MODULE=1 to run optional synthesized-audio checks; CI stays deterministic and never downloads models or records audio)",
         );
       }
-      const run = spawnSync(binary, [speechPath, silencePath], {
+      const run = spawnSync(binary, args, {
         encoding: "utf8",
         timeout: 90_000,
         cwd: repoRoot,

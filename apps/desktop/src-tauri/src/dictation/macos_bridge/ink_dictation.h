@@ -179,15 +179,24 @@ void ink_dictation_request_access(const char *locale_utf8,
  * Blocks on the calling (non-main) thread until ready/failed/timeout/cancel;
  * callers must run it off the main thread. Returns READY when assets are
  * usable, or a status/error code (TIMEOUT/CANCELLED etc). Below macOS 26
- * returns UNSUPPORTED. A timeout/cancel stops callbacks before returning and
- * releases a newly added, owned, no-longer-needed locale reservation;
- * the shared system download itself may continue in the background.
+ * returns UNSUPPORTED. A timeout/cancel stops accepting new progress callbacks
+ * before returning and releases a newly added, owned, no-longer-needed locale
+ * reservation; the shared system download itself may continue in the
+ * background.
+ *
+ * Context ownership is transferred on every call: progress_destroy_callback
+ * (when non-NULL) is invoked exactly once after the last in-flight progress
+ * callback has returned (or immediately on early failure before descendants
+ * start). A blocked progress callback may still be running after this function
+ * returns a cancellation/timeout status, so the context must stay valid until
+ * progress_destroy_callback is called; no callback is started after it.
  */
 int32_t ink_dictation_download_resources(
     uint64_t request_id,
     const char *locale_utf8,
     int64_t timeout_ms,
     INKDictationResourceProgressCallback progress_callback,
+    INKDictationDestroyCallback progress_destroy_callback,
     void *context);
 
 /*

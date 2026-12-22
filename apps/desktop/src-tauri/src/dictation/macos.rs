@@ -67,6 +67,7 @@ extern "C" {
         locale_utf8: *const c_char,
         timeout_ms: i64,
         progress_callback: NativeResourceProgressCallback,
+        progress_destroy: NativeDestroyCallback,
         context: *mut c_void,
     ) -> c_int;
     fn ink_dictation_cancel_resource_download(request_id: u64) -> c_int;
@@ -265,20 +266,38 @@ extern "C" fn prepare_callback(context: *mut c_void, status: i32) {
     }
 }
 
+/// Heap-owned context transferred to native resource download. Native owns the
+/// initial strong reference and must invoke `resource_progress_destroy`
+/// exactly once after no progress callback can still run (including callbacks
+/// that outlive a timed-out/cancelled FFI return).
+struct ResourceProgressContext {
+    sink: ResourceProgressSink,
+}
+
 extern "C" fn resource_progress_callback(context: *mut c_void, fraction: f64, has_fraction: i32) {
     if context.is_null() {
         return;
     }
-    // SAFETY: `NativeBackend::download_resources` passes a pointer to a live
-    // `ResourceProgressSink` and the FFI call is synchronous; Swift finishes
-    // its progress monitor before returning from the FFI call.
-    let sink = unsafe { &*(context as *const ResourceProgressSink) };
+    // SAFETY: ownership is held by the native bridge until it calls
+    // `resource_progress_destroy` after the final callback returns.
+    let progress = unsafe { &*(context as *const ResourceProgressContext) };
     let value = if has_fraction != 0 && fraction.is_finite() {
         Some(fraction.clamp(0.0, 1.0))
     } else {
         None
     };
-    sink(value);
+    (progress.sink)(value);
+}
+
+extern "C" fn resource_progress_destroy(context: *mut c_void) {
+    if context.is_null() {
+        return;
+    }
+    // SAFETY: native calls this exactly once with the pointer returned by the
+    // matching `Arc::into_raw` in `NativeBackend::download_resources`.
+    unsafe {
+        drop(Arc::from_raw(context as *const ResourceProgressContext));
+    }
 }
 
 extern "C" fn destroy_callback(context: *mut c_void) {
@@ -388,13 +407,15 @@ impl Backend for NativeBackend {
     ) -> Result<(), DictationError> {
         let locale = CString::new(locale).map_err(|_| DictationError::Unsupported)?;
         let timeout_ms = timeout.as_millis().min(i64::MAX as u128) as i64;
-        let context = &progress as *const ResourceProgressSink as *mut c_void;
+        let context =
+            Arc::into_raw(Arc::new(ResourceProgressContext { sink: progress })) as *mut c_void;
         let code = unsafe {
             ink_dictation_download_resources(
                 request_id,
                 locale.as_ptr(),
                 timeout_ms,
                 resource_progress_callback,
+                resource_progress_destroy,
                 context,
             )
         };
@@ -518,8 +539,13 @@ impl Backend for NativeBackend {
 
 #[cfg(test)]
 mod tests {
-    use super::HardwareOpsLock;
-    use std::sync::{mpsc, Arc};
+    use super::{
+        resource_progress_callback, resource_progress_destroy, HardwareOpsLock,
+        ResourceProgressContext,
+    };
+    use crate::dictation::service::ResourceProgressSink;
+    use std::ffi::c_void;
+    use std::sync::{mpsc, Arc, Mutex};
     use std::time::Duration;
 
     #[test]
@@ -550,5 +576,20 @@ mod tests {
         rx.recv_timeout(Duration::from_secs(2))
             .expect("waiting thread must acquire after full release");
         handle.join().expect("thread must not panic");
+    }
+
+    #[test]
+    fn progress_context_owns_sink_until_explicit_destroy() {
+        let seen: Arc<Mutex<Vec<Option<f64>>>> = Arc::new(Mutex::new(Vec::new()));
+        let captured = Arc::clone(&seen);
+        let sink: ResourceProgressSink = Arc::new(move |value| {
+            captured.lock().unwrap().push(value);
+        });
+        let raw = Arc::into_raw(Arc::new(ResourceProgressContext { sink })) as *mut c_void;
+        resource_progress_callback(raw, 0.42, 1);
+        resource_progress_callback(raw, -1.0, 0);
+        resource_progress_destroy(raw);
+        let values = seen.lock().unwrap().clone();
+        assert_eq!(values, vec![Some(0.42), None]);
     }
 }

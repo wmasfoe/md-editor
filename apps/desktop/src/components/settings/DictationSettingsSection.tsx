@@ -35,6 +35,7 @@ import { resolveDictationLocale } from "../../dictation/locale";
 import { loadDictationBridge } from "../../dictation/platform";
 import { probeDictationPermission } from "../../dictation/permission-probe";
 import { normalizeDictationErrorCode } from "../../dictation/errors";
+import { createDictationRequestId } from "../../dictation/request-id";
 import {
   dictationNeedsRetry,
   dictationPermissionCopy,
@@ -50,9 +51,6 @@ import type {
 
 /** 就绪提示停留时长：与运行宿主里的同类提示保持一致的短促节奏。 */
 const READY_NOTICE_MS = 2800;
-
-/** Monotonic app-side request id used to cancel one explicit native download. */
-let nextDictationDownloadRequestId = 0;
 
 export interface DictationSettingsSectionProps {
   /** 设置草稿（受控）；只有授权成功才会被置为 `enabled: true`。 */
@@ -262,7 +260,7 @@ export function DictationSettingsSection({ settings, onChange }: DictationSettin
       }
       // Supersede any previous explicit download by request id before starting.
       cancelActiveDownload();
-      const requestId = ++nextDictationDownloadRequestId;
+      const requestId = createDictationRequestId();
       activeDownloadRef.current = { requestId, flowId };
       setResource({ phase: "downloading", fraction: null, errorCode: null });
       try {

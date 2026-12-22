@@ -277,33 +277,86 @@ actor InkSerialGate {
 }
 
 final class InkProgressBox: @unchecked Sendable {
+    private let lock = NSLock()
     private let callback: InkProgressCallback?
     private let context: UnsafeMutableRawPointer?
+    private let destroyCallback: InkDestroyCallback?
     private let handler: ((Double?) -> Void)?
+    private var activeCallbacks = 0
+    private var invalidated = false
+    private var destroyed = false
 
-    init(callback: InkProgressCallback?, context: UnsafeMutableRawPointer?) {
+    init(
+        callback: InkProgressCallback?,
+        context: UnsafeMutableRawPointer?,
+        destroy: InkDestroyCallback? = nil
+    ) {
         self.callback = callback
         self.context = context
+        self.destroyCallback = destroy
         self.handler = nil
     }
 
     init(handler: @escaping (Double?) -> Void) {
         self.callback = nil
         self.context = nil
+        self.destroyCallback = nil
         self.handler = handler
     }
 
+    /// Stops accepting new progress callbacks immediately. Context destruction
+    /// is deferred until the last in-flight callback returns (if any).
+    func invalidate() {
+        lock.lock()
+        invalidated = true
+        var destroy: (InkDestroyCallback, UnsafeMutableRawPointer?)? = nil
+        if activeCallbacks == 0 && !destroyed {
+            destroyed = true
+            if let destroyCallback {
+                destroy = (destroyCallback, context)
+            }
+        }
+        lock.unlock()
+        if let destroy {
+            destroy.0(destroy.1)
+        }
+    }
+
     func emit(fraction: Double?) {
-        if let handler {
-            handler(fraction)
+        lock.lock()
+        guard !invalidated, !destroyed else {
+            lock.unlock()
             return
         }
-        guard let callback else { return }
-        if let fraction, fraction.isFinite {
-            let clamped = max(0.0, min(1.0, fraction))
-            callback(context, clamped, 1)
-        } else {
-            callback(context, -1.0, 0)
+        activeCallbacks += 1
+        let callback = self.callback
+        let context = self.context
+        let handler = self.handler
+        lock.unlock()
+
+        if let handler {
+            handler(fraction)
+        } else if let callback {
+            if let fraction, fraction.isFinite {
+                let clamped = max(0.0, min(1.0, fraction))
+                callback(context, clamped, 1)
+            } else {
+                callback(context, -1.0, 0)
+            }
+        }
+
+        lock.lock()
+        activeCallbacks -= 1
+        var destroy: (InkDestroyCallback, UnsafeMutableRawPointer?)? = nil
+        if activeCallbacks == 0 && invalidated && !destroyed {
+            destroyed = true
+            if let destroyCallback {
+                destroy = (destroyCallback, context)
+            }
+        }
+        lock.unlock()
+        if let destroy {
+            destroy.0(destroy.1)
         }
     }
 }
@@ -324,9 +377,6 @@ final class InkDownloadRequest: @unchecked Sendable {
     private var newlyReserved = false
     private var reservationEntered = false
     private var reservationSettled = false
-    private var activeCallbacks = 0
-    private var doneSignaled = false
-    private static let callbackThreadKey = "dev.md-editor.dictation.progressCallback"
 
     init(id: UInt64, localeId: String, progress: InkProgressBox) {
         self.id = id
@@ -356,22 +406,6 @@ final class InkDownloadRequest: @unchecked Sendable {
         return true
     }
 
-    private static func isInsideProgressCallback(_ request: InkDownloadRequest) -> Bool {
-        let active = Thread.current.threadDictionary[callbackThreadKey] as? Set<ObjectIdentifier>
-        return active?.contains(ObjectIdentifier(request)) ?? false
-    }
-
-    private static func setInsideProgressCallback(_ request: InkDownloadRequest, _ inside: Bool) {
-        var active =
-            (Thread.current.threadDictionary[callbackThreadKey] as? Set<ObjectIdentifier>) ?? []
-        if inside {
-            active.insert(ObjectIdentifier(request))
-        } else {
-            active.remove(ObjectIdentifier(request))
-        }
-        Thread.current.threadDictionary[callbackThreadKey] = active
-    }
-
     func finish(_ status: Int32) -> Bool {
         condition.lock()
         if finished {
@@ -380,25 +414,12 @@ final class InkDownloadRequest: @unchecked Sendable {
         }
         finished = true
         result = status
-        // Never let the Rust stack progress context disappear while a progress
-        // callback is still in flight. The condition lock is not held while
-        // invoking the callback itself. If finish is re-entered from this
-        // request's own callback, defer the semaphore signal until that
-        // callback returns instead of deadlocking on activeCallbacks.
-        if !Self.isInsideProgressCallback(self) {
-            while activeCallbacks > 0 {
-                condition.wait()
-            }
-        }
-        var signalNow = false
-        if activeCallbacks == 0 && !doneSignaled {
-            doneSignaled = true
-            signalNow = true
-        }
         condition.unlock()
-        if signalNow {
-            done.signal()
-        }
+        // Stop new callbacks and release the native progress context once any
+        // callback already in flight returns. The app wait may wake before a
+        // paused callback finishes; its context stays valid until it does.
+        progress.invalidate()
+        done.signal()
         return true
     }
 
@@ -414,26 +435,9 @@ final class InkDownloadRequest: @unchecked Sendable {
             condition.unlock()
             return
         }
-        activeCallbacks += 1
         let box = progress
         condition.unlock()
-        Self.setInsideProgressCallback(self, true)
         box.emit(fraction: fraction)
-        Self.setInsideProgressCallback(self, false)
-        condition.lock()
-        activeCallbacks -= 1
-        var signalNow = false
-        if activeCallbacks == 0 {
-            condition.broadcast()
-            if finished && !doneSignaled {
-                doneSignaled = true
-                signalNow = true
-            }
-        }
-        condition.unlock()
-        if signalNow {
-            done.signal()
-        }
     }
 
     func markReservationEntered() {
@@ -470,6 +474,24 @@ final class InkDownloadRequest: @unchecked Sendable {
     }
 }
 
+/// Bounded terminal-request ledger entry. Early cancels (cancel arrives before
+/// the download command reaches Swift) and finished IDs are remembered briefly
+/// so a delayed request can never start an orphan download or reuse an old ID.
+private struct InkRequestTombstone: Sendable {
+    let sequence: UInt64
+    let expiresAt: TimeInterval
+}
+
+private enum InkDownloadRegistration {
+    case registered
+    case cancelledBeforeRegister
+    case busy
+}
+
+private final class InkSessionCleanupEntry: @unchecked Sendable {
+    var task: Task<Void, Never>?
+}
+
 final class InkResourceCoordinator: @unchecked Sendable {
     static let shared = InkResourceCoordinator(driver: InkSystemAssetDriver())
 
@@ -479,7 +501,11 @@ final class InkResourceCoordinator: @unchecked Sendable {
     private var downloadTasks: [UInt64: Task<Void, Never>] = [:]
     private var activeSessions = 0
     private var activeSessionLocales: [String: Int] = [:]
-    private var sessionCleanupTasks: [(id: UUID, task: Task<Void, Never>)] = []
+    private var sessionCleanupTasks: [UUID: InkSessionCleanupEntry] = [:]
+    private var cancelledBeforeRegister: [UInt64: InkRequestTombstone] = [:]
+    private var nextTombstoneSequence: UInt64 = 0
+    private let tombstoneTTL: TimeInterval = 600
+    private let maxTombstoneCount = 256
 
     private let reservationGate = InkSerialGate()
     // Below state is protected by reservationGate (acquired before any stateLock read).
@@ -512,19 +538,77 @@ final class InkResourceCoordinator: @unchecked Sendable {
         return downloads.values.contains { $0.localeKey == localeKey }
     }
 
-    private func trackSessionCleanup(_ task: Task<Void, Never>) {
-        let id = UUID()
+    private func pruneTombstonesLocked(now: TimeInterval, keeping: UInt64? = nil) {
+        cancelledBeforeRegister = cancelledBeforeRegister.filter { id, entry in
+            id == keeping || entry.expiresAt > now
+        }
+        if cancelledBeforeRegister.count > maxTombstoneCount {
+            let sorted = cancelledBeforeRegister.sorted { $0.value.sequence < $1.value.sequence }
+            let excess = cancelledBeforeRegister.count - maxTombstoneCount
+            for (id, _) in sorted.prefix(excess) {
+                cancelledBeforeRegister.removeValue(forKey: id)
+            }
+        }
+    }
+
+    private func rememberTombstoneLocked(_ requestId: UInt64, now: TimeInterval) {
+        guard requestId != 0 else { return }
+        nextTombstoneSequence &+= 1
+        cancelledBeforeRegister[requestId] = InkRequestTombstone(
+            sequence: nextTombstoneSequence,
+            expiresAt: now + tombstoneTTL
+        )
+        pruneTombstonesLocked(now: now, keeping: requestId)
+    }
+
+    private func rememberTombstone(_ requestId: UInt64) {
         stateLock.lock()
-        sessionCleanupTasks.append((id: id, task: task))
+        rememberTombstoneLocked(requestId, now: ProcessInfo.processInfo.systemUptime)
+        stateLock.unlock()
+    }
+
+    private func startSessionCleanup(_ operation: @escaping @Sendable () async -> Void) {
+        let id = UUID()
+        let entry = InkSessionCleanupEntry()
+        stateLock.lock()
+        sessionCleanupTasks[id] = entry
+        stateLock.unlock()
+        let task = Task.detached { [self] in
+            await operation()
+            self.finishSessionCleanup(id)
+        }
+        stateLock.lock()
+        if let current = sessionCleanupTasks[id], current === entry {
+            entry.task = task
+        }
+        stateLock.unlock()
+    }
+
+    private func finishSessionCleanup(_ id: UUID) {
+        stateLock.lock()
+        sessionCleanupTasks.removeValue(forKey: id)
         stateLock.unlock()
     }
 
     private func takeSessionCleanupTasks() -> [Task<Void, Never>] {
         stateLock.lock()
-        let tasks = sessionCleanupTasks.map(\.task)
+        let tasks = sessionCleanupTasks.values.compactMap(\.task)
         sessionCleanupTasks.removeAll()
         stateLock.unlock()
         return tasks
+    }
+
+    func sessionCleanupTaskCount() -> Int {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return sessionCleanupTasks.count
+    }
+
+    func cancelledRequestTombstoneCount() -> Int {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        pruneTombstonesLocked(now: ProcessInfo.processInfo.systemUptime)
+        return cancelledBeforeRegister.count
     }
 
     // MARK: Metadata-only queries (never prepare, never download)
@@ -579,10 +663,12 @@ final class InkResourceCoordinator: @unchecked Sendable {
         activeSessions = 1
         activeSessionLocales[localeKey, default: 0] += 1
         var cancelled: [(request: InkDownloadRequest, task: Task<Void, Never>?)] = []
+        let now = ProcessInfo.processInfo.systemUptime
         for requestId in Array(downloads.keys) {
             guard let request = downloads[requestId], request.claimTerminal() else { continue }
             downloads.removeValue(forKey: requestId)
             let task = downloadTasks.removeValue(forKey: requestId)
+            rememberTombstoneLocked(requestId, now: now)
             cancelled.append((request: request, task: task))
         }
         stateLock.unlock()
@@ -595,11 +681,11 @@ final class InkResourceCoordinator: @unchecked Sendable {
         for item in cancelled {
             item.request.markCancelled()
             item.task?.cancel()
-            let cleanup = Task.detached { [self] in
-                _ = item.request.finish(InkStatus.cancelled)
-                await self.settleReservation(item.request, success: false)
+            let request = item.request
+            startSessionCleanup { [self] in
+                _ = request.finish(InkStatus.cancelled)
+                await self.settleReservation(request, success: false)
             }
-            trackSessionCleanup(cleanup)
         }
         return true
     }
@@ -619,7 +705,13 @@ final class InkResourceCoordinator: @unchecked Sendable {
 
     func endSession(localeKey: String) {
         endSessionState(localeKey: localeKey)
-        Task { await self.releasePendingReservationsIfUnused() }
+        Task { [weak self] in
+            guard let self else { return }
+            for task in self.takeSessionCleanupTasks() {
+                _ = await task.value
+            }
+            await self.releasePendingReservationsIfUnused()
+        }
     }
 
     func endSessionAndSettle(localeKey: String) async {
@@ -741,12 +833,17 @@ final class InkResourceCoordinator: @unchecked Sendable {
 
     // MARK: Download request lifecycle
 
-    func registerDownload(_ request: InkDownloadRequest) -> Bool {
+    private func registerDownload(_ request: InkDownloadRequest) -> InkDownloadRegistration {
         stateLock.lock()
         defer { stateLock.unlock() }
-        guard activeSessions == 0, downloads[request.id] == nil else { return false }
+        let now = ProcessInfo.processInfo.systemUptime
+        pruneTombstonesLocked(now: now)
+        if cancelledBeforeRegister.removeValue(forKey: request.id) != nil {
+            return .cancelledBeforeRegister
+        }
+        guard activeSessions == 0, downloads[request.id] == nil else { return .busy }
         downloads[request.id] = request
-        return true
+        return .registered
     }
 
     private func attachTask(_ task: Task<Void, Never>, for request: InkDownloadRequest) {
@@ -772,6 +869,7 @@ final class InkResourceCoordinator: @unchecked Sendable {
         }
         downloads.removeValue(forKey: request.id)
         let task = downloadTasks.removeValue(forKey: request.id)
+        rememberTombstoneLocked(request.id, now: ProcessInfo.processInfo.systemUptime)
         stateLock.unlock()
         if markCancelled { request.markCancelled() }
         return (true, task)
@@ -794,6 +892,7 @@ final class InkResourceCoordinator: @unchecked Sendable {
         }
         downloads.removeValue(forKey: requestId)
         let task = downloadTasks.removeValue(forKey: requestId)
+        rememberTombstoneLocked(requestId, now: ProcessInfo.processInfo.systemUptime)
         stateLock.unlock()
         return (request, task)
     }
@@ -809,7 +908,12 @@ final class InkResourceCoordinator: @unchecked Sendable {
     }
 
     func cancelDownloadRequest(_ requestId: UInt64) -> Bool {
-        guard let claim = claimCancel(requestId) else { return false }
+        guard let claim = claimCancel(requestId) else {
+            if requestId != 0 {
+                rememberTombstone(requestId)
+            }
+            return false
+        }
         claim.request.markCancelled()
         claim.task?.cancel()
         // Claim + finish synchronously on the caller's thread so a cancel
@@ -833,9 +937,24 @@ final class InkResourceCoordinator: @unchecked Sendable {
         timeoutMs: Int64,
         progress: InkProgressBox
     ) -> Int32 {
-        guard requestId != 0, !localeId.isEmpty else { return InkStatus.failed }
+        guard requestId != 0, !localeId.isEmpty else {
+            progress.invalidate()
+            return InkStatus.failed
+        }
         let request = InkDownloadRequest(id: requestId, localeId: localeId, progress: progress)
-        guard registerDownload(request) else { return InkStatus.busy }
+        switch registerDownload(request) {
+        case .registered:
+            break
+        case .cancelledBeforeRegister:
+            // Keep the tombstone so a duplicated delayed command for the same
+            // ID cannot start an orphan download after the first one drains.
+            rememberTombstone(requestId)
+            progress.invalidate()
+            return InkStatus.cancelled
+        case .busy:
+            progress.invalidate()
+            return InkStatus.busy
+        }
         let task = Task.detached(priority: .userInitiated) { [self] in
             let status = await self.performDownload(request)
             await self.finishDownload(request, status: status)
@@ -996,11 +1115,75 @@ final class InkSystemAnalyzerHandle: InkSpeechAnalyzerHandle, @unchecked Sendabl
     }
 }
 
+protocol InkAudioInputEngine: AnyObject, Sendable {
+    var inputFormat: AVAudioFormat { get }
+    var notificationObject: AnyObject { get }
+    func installTap(handler: @escaping (AVAudioPCMBuffer) -> Void)
+    func prepare()
+    func start() throws
+    func stop()
+    func removeTap()
+}
+
+/// Thin production wrapper around AVAudioEngine so session setup/teardown can
+/// serialize all engine creation/configuration/tap/start/stop operations and
+/// tests can pause each synchronous stage deterministically.
+final class InkSystemAudioEngine: InkAudioInputEngine, @unchecked Sendable {
+    private let engine = AVAudioEngine()
+
+    var inputFormat: AVAudioFormat {
+        return engine.inputNode.outputFormat(forBus: 0)
+    }
+
+    var notificationObject: AnyObject {
+        return engine
+    }
+
+    func installTap(handler: @escaping (AVAudioPCMBuffer) -> Void) {
+        let input = engine.inputNode
+        input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) {
+            buffer, _ in
+            handler(buffer)
+        }
+    }
+
+    func prepare() {
+        engine.prepare()
+    }
+
+    func start() throws {
+        try engine.start()
+    }
+
+    func stop() {
+        engine.stop()
+    }
+
+    func removeTap() {
+        engine.inputNode.removeTap(onBus: 0)
+    }
+}
+
 struct InkSessionDependencies: @unchecked Sendable {
     let coordinator: InkResourceCoordinator
     let supportedLocales: () async -> [Locale]
     let bestAudioFormat: (DictationTranscriber) async -> AVAudioFormat?
     let makeAnalyzer: (DictationTranscriber) -> InkSpeechAnalyzerHandle
+    let makeAudioEngine: () -> InkAudioInputEngine
+
+    init(
+        coordinator: InkResourceCoordinator,
+        supportedLocales: @escaping () async -> [Locale],
+        bestAudioFormat: @escaping (DictationTranscriber) async -> AVAudioFormat?,
+        makeAnalyzer: @escaping (DictationTranscriber) -> InkSpeechAnalyzerHandle,
+        makeAudioEngine: @escaping () -> InkAudioInputEngine = { InkSystemAudioEngine() }
+    ) {
+        self.coordinator = coordinator
+        self.supportedLocales = supportedLocales
+        self.bestAudioFormat = bestAudioFormat
+        self.makeAnalyzer = makeAnalyzer
+        self.makeAudioEngine = makeAudioEngine
+    }
 
     static let system = InkSessionDependencies(
         coordinator: InkResourceCoordinator.shared,
@@ -1183,6 +1366,12 @@ func inkFinalText(from segments: [InkTranscriptSegment]) -> String {
 
 // MARK: - Session
 
+private enum InkEngineStartOutcome {
+    case started
+    case aborted
+    case failed(Int32)
+}
+
 final class InkSwiftSession: @unchecked Sendable {
     private let token: UInt64
     private let localeIdentifier: String
@@ -1195,6 +1384,7 @@ final class InkSwiftSession: @unchecked Sendable {
     private let dependencies: InkSessionDependencies
     private let lock = NSLock()
     private let audioLock = NSLock()
+    private let audioControlLock = NSRecursiveLock()
     private let eventQueue = DispatchQueue(label: "dev.md-editor.dictation.swift.events")
 
     private var closed = false
@@ -1202,12 +1392,17 @@ final class InkSwiftSession: @unchecked Sendable {
     private var stopped = false
     private var terminal = false
     private var destroyed = false
+    private var destroyCallbackPending = false
+    private var destroyCallbackInvoked = false
+    private var activeEventCallbacks = 0
+    private var setupInProgress = false
     private var sessionActive = false
     private var sessionEnded = false
 
     private var analyzer: InkSpeechAnalyzerHandle?
+    private var analyzerCancelTask: Task<Void, Never>?
     private var transcriber: DictationTranscriber?
-    private var engine: AVAudioEngine?
+    private var engine: InkAudioInputEngine?
     private var converter: AVAudioConverter?
     private var outputFormat: AVAudioFormat?
     private var continuation: AsyncStream<AnalyzerInput>.Continuation?
@@ -1243,6 +1438,36 @@ final class InkSwiftSession: @unchecked Sendable {
         self.dependencies = dependencies
     }
 
+    /// Must be called while holding `lock`. Returns the pending destroy callback
+    /// only once no event callback can still be using the context.
+    private func takeDestroyCallbackIfReadyLocked()
+        -> (callback: InkDestroyCallback, context: UnsafeMutableRawPointer?)?
+    {
+        guard destroyCallbackPending, !destroyCallbackInvoked, activeEventCallbacks == 0,
+            let callback = destroyCallback
+        else {
+            return nil
+        }
+        destroyCallbackInvoked = true
+        destroyCallbackPending = false
+        let ctx = context
+        destroyCallback = nil
+        context = nil
+        return (callback, ctx)
+    }
+
+    private func invokeDestroyCallback(
+        _ pending: (callback: InkDestroyCallback, context: UnsafeMutableRawPointer?)?
+    ) {
+        if let pending {
+            pending.callback(pending.context)
+        }
+    }
+
+    /// Marks the session destroyed and runs the ownership-transferred destroy
+    /// callback exactly once, after any in-flight event callback has returned.
+    /// A re-entrant cancel inside an event callback therefore returns promptly
+    /// and the destroy callback runs when that callback exits.
     private func destroyOnce() {
         lock.lock()
         if destroyed {
@@ -1250,14 +1475,18 @@ final class InkSwiftSession: @unchecked Sendable {
             return
         }
         destroyed = true
-        let callback = destroyCallback
-        let ctx = context
-        destroyCallback = nil
-        context = nil
+        destroyCallbackPending = true
+        let pending = takeDestroyCallbackIfReadyLocked()
         lock.unlock()
-        if let callback {
-            callback(ctx)
-        }
+        invokeDestroyCallback(pending)
+    }
+
+    private func finishEventCallback() {
+        lock.lock()
+        activeEventCallbacks = max(0, activeEventCallbacks - 1)
+        let pending = takeDestroyCallbackIfReadyLocked()
+        lock.unlock()
+        invokeDestroyCallback(pending)
     }
 
     private func isCancelledByProbe() -> Bool {
@@ -1269,10 +1498,34 @@ final class InkSwiftSession: @unchecked Sendable {
         return closed || cancelled
     }
 
-    private func isClosed() -> Bool {
+    private func setupAborted() -> Bool {
+        if Task.isCancelled { return true }
         lock.lock()
-        defer { lock.unlock() }
-        return closed || cancelled
+        let aborted = closed || cancelled || terminal
+        lock.unlock()
+        if aborted { return true }
+        return isCancelledByProbe()
+    }
+
+    /// Runs the analyzer cancellation at most once and lets timeout/abort
+    /// cleanup await the same task instead of issuing duplicate cancels.
+    @discardableResult
+    private func cancelAnalyzerIfNeeded() -> Task<Void, Never>? {
+        lock.lock()
+        if let existing = analyzerCancelTask {
+            lock.unlock()
+            return existing
+        }
+        guard let speechAnalyzer = analyzer else {
+            lock.unlock()
+            return nil
+        }
+        let task = Task.detached(priority: .userInitiated) {
+            await speechAnalyzer.cancelAndFinishNow()
+        }
+        analyzerCancelTask = task
+        lock.unlock()
+        return task
     }
 
     private func invalidateBeforeReady() {
@@ -1298,10 +1551,6 @@ final class InkSwiftSession: @unchecked Sendable {
         sessionActive = false
         lock.unlock()
         dependencies.coordinator.endSession(localeKey: localeKey)
-    }
-
-    private func setupAborted() -> Bool {
-        return Task.isCancelled || isClosed() || isCancelledByProbe()
     }
 
     private func setup() async -> Int32 {
@@ -1336,21 +1585,27 @@ final class InkSwiftSession: @unchecked Sendable {
         } catch {
             let status = inkStatusForError(error, fallback: InkStatus.backendUnavailable)
             invalidateBeforeReady()
-            await speechAnalyzer.cancelAndFinishNow()
+            _ = await cancelAnalyzerIfNeeded()?.value
             return status
         }
         if setupAborted() {
             invalidateBeforeReady()
-            await speechAnalyzer.cancelAndFinishNow()
+            _ = await cancelAnalyzerIfNeeded()?.value
             return InkStatus.cancelled
         }
 
-        let audioEngine = AVAudioEngine()
-        let inputNode = audioEngine.inputNode
-        let inputFormat = inputNode.outputFormat(forBus: 0)
+        // Creation and input-format inspection are serialized with engine
+        // teardown as well; timeout waits for setup to exit instead of touching
+        // the engine concurrently.
+        audioControlLock.lock()
+        let audioEngine = dependencies.makeAudioEngine()
+        let inputFormat = audioEngine.inputFormat
+        let notificationObject = audioEngine.notificationObject
+        audioControlLock.unlock()
         if inputFormat.sampleRate <= 0 || inputFormat.channelCount == 0 {
             return InkStatus.noAudioDevice
         }
+        if setupAborted() { return InkStatus.cancelled }
         guard let audioConverter = AVAudioConverter(from: inputFormat, to: analyzerFormat) else {
             return InkStatus.backendUnavailable
         }
@@ -1373,21 +1628,17 @@ final class InkSwiftSession: @unchecked Sendable {
         self.continuation = inputContinuation
         audioLock.unlock()
 
-        let results = Task.detached(priority: .userInitiated) { [weak self] in
-            guard let self else { return }
-            await self.consumeResults(module: module)
-        }
-        lock.lock()
-        self.resultsTask = results
-        lock.unlock()
+        var results: Task<Void, Never>?
 
         func abortSetup(_ status: Int32) async -> Int32 {
             invalidateBeforeReady()
             inputContinuation.finish()
-            results.cancel()
+            results?.cancel()
             stopAudioAndFinishStream()
-            await speechAnalyzer.cancelAndFinishNow()
-            _ = await results.result
+            _ = await cancelAnalyzerIfNeeded()?.value
+            if let results {
+                _ = await results.result
+            }
             return status
         }
 
@@ -1399,54 +1650,77 @@ final class InkSwiftSession: @unchecked Sendable {
         }
         if setupAborted() { return await abortSetup(InkStatus.cancelled) }
 
-        lock.lock()
-        if isClosedLocked() {
-            lock.unlock()
-            return await abortSetup(InkStatus.cancelled)
-        }
-        lock.unlock()
+        // Engine configuration/install/prepare/start stays under one control
+        // lock. Cancellation/timeout marks closed/terminal without touching the
+        // engine while setupInProgress; setup observes the flags after each
+        // synchronous step and owns abort cleanup. All start operations happen
+        // inside this lock so no removeTap/stop can race them.
+        let outcome: InkEngineStartOutcome = {
+            audioControlLock.lock()
+            defer { audioControlLock.unlock() }
+            if setupAborted() { return .aborted }
 
-        // Lock order is always state lock -> audio lock. The realtime tap
-        // thread only reads the dedicated acceptingAudio flag under audioLock.
-        lock.lock()
-        if isClosedLocked() {
+            lock.lock()
+            if closed || cancelled || terminal || Task.isCancelled {
+                lock.unlock()
+                return .aborted
+            }
+            audioLock.lock()
+            acceptingAudio = true
+            audioLock.unlock()
             lock.unlock()
+
+            audioEngine.installTap { [weak self] buffer in
+                self?.handleTapBuffer(buffer)
+            }
+            audioLock.lock()
+            tapInstalled = true
+            audioLock.unlock()
+            if setupAborted() { return .aborted }
+
+            audioEngine.prepare()
+            if setupAborted() { return .aborted }
+
+            do {
+                try audioEngine.start()
+            } catch {
+                inkLogErrorMetadata("audio engine start failed", error)
+                let hasDevice = AVCaptureDevice.default(for: .audio) != nil
+                return .failed(hasDevice ? InkStatus.failed : InkStatus.noAudioDevice)
+            }
+            audioLock.lock()
+            engineStarted = true
+            audioLock.unlock()
+            return .started
+        }()
+        switch outcome {
+        case .aborted:
             return await abortSetup(InkStatus.cancelled)
+        case .failed(let status):
+            return await abortSetup(status)
+        case .started:
+            break
         }
-        audioLock.lock()
-        acceptingAudio = true
-        audioLock.unlock()
+        if setupAborted() { return await abortSetup(InkStatus.cancelled) }
+
+        let resultsTask = Task.detached(priority: .userInitiated) { [weak self] in
+            guard let self else { return }
+            await self.consumeResults(module: module)
+        }
+        results = resultsTask
+        lock.lock()
+        self.resultsTask = resultsTask
         lock.unlock()
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self]
-            buffer, _ in
-            self?.handleTapBuffer(buffer)
-        }
-        audioLock.lock()
-        tapInstalled = true
-        audioLock.unlock()
-        audioEngine.prepare()
-        if setupAborted() { return await abortSetup(InkStatus.cancelled) }
-        do {
-            try audioEngine.start()
-        } catch {
-            inkLogErrorMetadata("audio engine start failed", error)
-            let hasDevice = AVCaptureDevice.default(for: .audio) != nil
-            return await abortSetup(hasDevice ? InkStatus.failed : InkStatus.noAudioDevice)
-        }
-        audioLock.lock()
-        engineStarted = true
-        audioLock.unlock()
-        if setupAborted() { return await abortSetup(InkStatus.cancelled) }
 
         let observer = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange,
-            object: audioEngine,
+            object: notificationObject,
             queue: nil
         ) { [weak self] _ in
             self?.handleConfigurationChange()
         }
         lock.lock()
-        if isClosedLocked() {
+        if isClosedLocked() || terminal {
             lock.unlock()
             NotificationCenter.default.removeObserver(observer)
             return await abortSetup(InkStatus.cancelled)
@@ -1587,30 +1861,31 @@ final class InkSwiftSession: @unchecked Sendable {
         lock.lock()
         let canEmit = !closed && !cancelled && !terminal
         if canEmit { terminal = true }
-        let speechAnalyzer = analyzer
+        let setupRunning = setupInProgress
         lock.unlock()
         guard canEmit else { return }
-        stopAudioAndFinishStream()
+        if !setupRunning {
+            stopAudioAndFinishStream()
+        }
         removeConfigObserver()
         enqueueEvent(type: InkEventType.error, text: nil, level: 0, code: code)
-        if let speechAnalyzer {
-            Task.detached { await speechAnalyzer.cancelAndFinishNow() }
-        }
+        _ = cancelAnalyzerIfNeeded()
     }
 
     private func enqueueEvent(type: Int32, text: String?, level: Double, code: Int32) {
         eventQueue.async { [weak self] in
             guard let self else { return }
-            // Capture callback/context under the state lock, then invoke the
-            // external callback without holding any lock. Rust's event callback
-            // keeps a temporary strong reference to its context, so a re-entrant
-            // cancel/destroy here cannot free it mid-callback.
+            // Enter the callback under the state lock with an active-callback
+            // count so destroyOnce cannot release the Rust context until this
+            // callback exits. External callbacks always run without the lock;
+            // re-entrant cancel/destroy returns promptly and defers destroy.
             self.lock.lock()
             guard !self.closed, !self.destroyed, let callback = self.eventCallback else {
                 self.lock.unlock()
                 return
             }
             let ctx = self.context
+            self.activeEventCallbacks += 1
             self.lock.unlock()
             if let text {
                 text.withCString { pointer in
@@ -1619,6 +1894,7 @@ final class InkSwiftSession: @unchecked Sendable {
             } else {
                 callback(ctx, self.token, type, nil, level, code, nil, 0)
             }
+            self.finishEventCallback()
         }
     }
 
@@ -1633,6 +1909,7 @@ final class InkSwiftSession: @unchecked Sendable {
     }
 
     private func stopAudioAndFinishStream() {
+        audioControlLock.lock()
         audioLock.lock()
         acceptingAudio = false
         let hadTap = tapInstalled
@@ -1643,13 +1920,16 @@ final class InkSwiftSession: @unchecked Sendable {
         audioLock.unlock()
 
         // Engine removal is outside audioLock so an in-flight tap callback can
-        // observe acceptingAudio == false and return instead of deadlocking.
+        // observe acceptingAudio == false and return instead of deadlocking,
+        // but still under audioControlLock so it never overlaps setup.
         if hadTap, let audioEngine {
-            audioEngine.inputNode.removeTap(onBus: 0)
+            audioEngine.removeTap()
         }
         if wasStarted, let audioEngine {
             audioEngine.stop()
         }
+        audioControlLock.unlock()
+
         audioLock.lock()
         if let inputContinuation = continuation {
             continuation = nil
@@ -1666,10 +1946,10 @@ final class InkSwiftSession: @unchecked Sendable {
         closed = true
         stopped = true
         terminal = true
-        let speechAnalyzer = analyzer
         let results = resultsTask
         let finalize = finalizeTask
         let setup = setupTask
+        let setupRunning = setupInProgress
         // Mark the audio receive flag before waiting on the analyzer so no new
         // tap callback can enqueue audio after cancellation begins. Lock order
         // stays state lock -> audio lock.
@@ -1680,11 +1960,14 @@ final class InkSwiftSession: @unchecked Sendable {
         setup?.cancel()
         finalize?.cancel()
         results?.cancel()
+        _ = cancelAnalyzerIfNeeded()
+        if setupRunning {
+            // setup owns all AVAudioEngine cleanup until it exits; startSync's
+            // timeout/join path calls tearDownTerminal again for final cleanup.
+            return
+        }
         stopAudioAndFinishStream()
         removeConfigObserver()
-        if let speechAnalyzer {
-            Task.detached { await speechAnalyzer.cancelAndFinishNow() }
-        }
         endCoordinatorSessionOnce()
         destroyOnce()
     }
@@ -1698,6 +1981,13 @@ final class InkSwiftSession: @unchecked Sendable {
             destroyOnce()
             return InkStatus.cancelled
         }
+        lock.lock()
+        let alreadyEnded = sessionEnded || destroyed
+        lock.unlock()
+        if alreadyEnded {
+            destroyOnce()
+            return InkStatus.cancelled
+        }
         let began = inkRunCancellableBlocking(timeout: 5.0) { [dependencies, localeKey] in
             await dependencies.coordinator.beginSession(localeKey: localeKey)
         } ?? false
@@ -1708,10 +1998,12 @@ final class InkSwiftSession: @unchecked Sendable {
         lock.lock()
         if sessionEnded {
             lock.unlock()
+            dependencies.coordinator.endSession(localeKey: localeKey)
             destroyOnce()
             return InkStatus.cancelled
         }
         sessionActive = true
+        setupInProgress = true
         lock.unlock()
 
         let box = InkResultBox<Int32>()
@@ -1725,14 +2017,30 @@ final class InkSwiftSession: @unchecked Sendable {
         setupTask = task
         lock.unlock()
         if semaphore.wait(timeout: .now() + timeout) == .timedOut {
+            // Cancel the setup task/analyzer, but never touch AVAudioEngine
+            // while setup can still be inside synchronous configuration. Wait
+            // for setup to observe cancellation and finish its own audio abort,
+            // then perform final terminal cleanup/destroy exactly once.
             task.cancel()
+            tearDownTerminal()
+            _ = semaphore.wait()
+            lock.lock()
+            setupInProgress = false
+            lock.unlock()
             tearDownTerminal()
             return InkStatus.timeout
         }
+        lock.lock()
+        setupInProgress = false
+        lock.unlock()
         let status = box.get() ?? InkStatus.failed
         if status != InkStatus.ready {
             tearDownTerminal()
             return status
+        }
+        if setupAborted() {
+            tearDownTerminal()
+            return InkStatus.cancelled
         }
         return status
     }
@@ -1746,41 +2054,11 @@ final class InkSwiftSession: @unchecked Sendable {
     }
 
     func prepareForRelease() {
-        teardownIfNeeded()
-    }
-
-    private func teardownIfNeeded() {
-        lock.lock()
-        let active = !closed || !destroyed
-        lock.unlock()
-        if active {
-            tearDownTerminal()
-        } else {
-            stopAudioAndFinishStream()
-            removeConfigObserver()
-        }
-        destroyOnce()
+        tearDownTerminal()
     }
 
     deinit {
-        lock.lock()
-        closed = true
-        cancelled = true
-        let speechAnalyzer = analyzer
-        lock.unlock()
-        audioLock.lock()
-        acceptingAudio = false
-        audioLock.unlock()
-        setupTask?.cancel()
-        resultsTask?.cancel()
-        finalizeTask?.cancel()
-        stopAudioAndFinishStream()
-        removeConfigObserver()
-        if let speechAnalyzer {
-            Task.detached { await speechAnalyzer.cancelAndFinishNow() }
-        }
-        endCoordinatorSessionOnce()
-        destroyOnce()
+        tearDownTerminal()
     }
 }
 
@@ -1810,11 +2088,19 @@ public func inkSwiftDownloadResources(
     _ locale: UnsafePointer<CChar>?,
     _ timeoutMs: Int64,
     _ progressCallback: InkProgressCallback?,
+    _ progressDestroyCallback: InkDestroyCallback?,
     _ context: UnsafeMutableRawPointer?
 ) -> Int32 {
-    guard let locale else { return InkStatus.localeUnsupported }
+    guard let locale else {
+        progressDestroyCallback?(context)
+        return InkStatus.localeUnsupported
+    }
     let identifier = String(cString: locale)
-    let progress = InkProgressBox(callback: progressCallback, context: context)
+    let progress = InkProgressBox(
+        callback: progressCallback,
+        context: context,
+        destroy: progressDestroyCallback
+    )
     return InkResourceCoordinator.shared.startDownloadBlocking(
         requestId: requestId,
         localeId: identifier,

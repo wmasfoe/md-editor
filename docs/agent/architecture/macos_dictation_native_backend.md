@@ -57,7 +57,23 @@ SpeechAnalyzer 后端、显式资源下载/取消/预留策略、并发约束，
 - **生命周期互斥**：`beginSession(localeKey:)` 先取消本 App 活跃下载（短清理，不等待系统下载
   完成）再建立会话；会话活跃期间新的下载请求返回 `busy`；`endSession` 后才允许新下载。
   普通状态查询不经过该互斥，始终快速。锁顺序固定：`stateLock → request.condition`、
-  `reservationGate → stateLock`；不在持有锁时调用外部 C 回调。
+  `reservationGate → stateLock`、`audioControlLock → stateLock → audioLock`；不在持有锁时
+  调用外部 C 回调。
+- **上下文所有权与迟到回调**：会话事件回调在 `lock` 下以 `activeEventCallbacks` 计数进入，
+  `destroyOnce` 只标记待销毁；最后一个回调返回后才在锁外调用 Rust `destroy_callback`
+  （恰好一次），重入取消/销毁不等待自身且上下文不会在进入回调前失效。下载进度上下文通过
+  独立 Rust `ResourceProgressContext`（`Arc::into_raw` 所有权转移给 native）传递：
+  `progress_destroy_callback` 在最后一个在途回调返回后恰好调用一次；取消/超时先置终态并
+  解除 App 等待（FFI 可先返回），暂停中的回调仍持有有效 context，返回后才释放，之后不再
+  接受新回调。
+- **早取消墓碑与有界过期记录**：原生按 `requestId` 记住提前到达的取消与终态 ID
+  （`cancelledBeforeRegister`，TTL 600s、最多 256 条 LRU 淘汰）；延迟到达的下载命中墓碑时
+  立即以 `cancelled` 返回并销毁进度上下文，重复旧 ID 不会产生孤儿下载。前端请求 ID 由
+  21-bit 随机前缀 + 32-bit 随机值组成（稀缺时回退时间戳+计数器），跨组件卸载与 WebView
+  重载不重用，不依赖模块级自增计数器。
+- `sessionCleanupTasks` 使用带完成自移除的条目表；生产 `endSession` 与测试
+  `endSessionAndSettle` 都会 drain 并以弱引用/局部捕获等待在途清理，多次循环不保留已完成
+  Task 引用。
 - 前端 `DictationSettingsSection` 维护 `activeDownloadRef{requestId,flowId}`，禁用/换语言/
   卸载立即调 `cancelDownloadResources`；迟到 progress/完成/失败均按 flowId 与 requestId
   双重丢弃；超时显示四语言超时文案并保留重试入口。
@@ -65,8 +81,15 @@ SpeechAnalyzer 后端、显式资源下载/取消/预留策略、并发约束，
 ## 4. 并发、事件与最终片段
 
 - 音频 tap 线程只读 `audioLock` 保护的专用 `acceptingAudio` 标志，不再读取状态字段；
-  状态机 `closed/cancelled` 只在 `lock` 内访问。取消先置 `acceptingAudio=false`，停止/移除
-  tap、关闭输入流、取消 analyzer/results/setup，之后不再采样或落笔。
+  状态机 `closed/cancelled` 只在 `lock` 内访问。取消先置 `acceptingAudio=false`。
+- **AVAudioEngine 串行化与启动超时**：`audioControlLock` 串行化引擎创建/输入格式读取、
+  installTap、prepare、start 与 removeTap/stop；setup 在持有该锁的配置段内逐阶段检查
+  `setupAborted()`，超时/取消只标记关闭并取消 setup Task/analyzer，不并发触碰引擎；
+  `startSync` 等待 setup Task 退出（含同步引擎阻塞阶段），再由 setup 自己 abort 清理，
+  最后统一执行一次终态清理/destroy。测试注入 `BlockingAudioEngine` 覆盖 installTap、prepare、
+  start 三阶段超时：迟到步骤不会启动/保留引擎、不会发布会话或重复 removeTap/stop/destroy。
+- 并发事件/进度回调在锁外调用，回调内可重入取消/释放；`destroyOnce` 与回调完成计数
+  协调，保证 Rust context 在回调退出前有效且销毁回调恰好一次。
 - 事件投递只在 `lock` 内取回调/context，随后**不持锁**调用 C 回调；Rust `event_callback`
   在回调期间持有临时 `Arc<SessionContext>`，所以回调内可重入 cancel/destroy 不会 UAF 或死锁。
   `destroyOnce()` 保证析构回调只执行一次。
@@ -97,6 +120,12 @@ SpeechAnalyzer 后端、显式资源下载/取消/预留策略、并发约束，
   覆盖 locale 匹配、元数据状态（不 prepare/不下载）、下载成功/失败/取消/超时/重试/预留归属、
   取消后新请求共享 locale、下载与开麦互斥与状态查询快速、阻塞任务真取消、最终片段时间范围
   合并、音频转换与能量、prepare 恰好一次、启动超时真取消、可重入取消/单次销毁。
-  真实模块集成测试使用合成语音文件（`say` 生成，非麦克风/非属主声音）与静音文件跑产品
-  `DictationTranscriber` 管线；本机已装 zh-CN 实测通过，CI runner 缺资源时打印明确
-  `SKIP_REAL_MODULE: ...` 原因且不下载模型。非 macOS/旧 SDK 跳过时同样输出明确原因。
+  新增覆盖：暂停进度回调时 timeout/显式 cancel 仍收敛、回调返回后才恰好销毁一次 context；
+  暂停事件回调期间取消/释放不阻塞、destroy 在回调退出后调用；早取消/重复 ID/墓碑有界淘汰；
+  同步引擎 installTap/prepare/start 超时串行化与单次清理；10 轮下载取消清理引用归零。
+  真实模块集成路径需显式 `INKPOINT_SWIFT_REAL_MODULE=1`，使用合成语音文件（`say` 生成，
+  非麦克风/非属主声音）与静音文件跑产品 `DictationTranscriber` 管线；本机已装 zh-CN 在
+  该开关下实测通过并输出 `REAL_MODULE_SPEECH_FINAL`。普通 CI 不启用该开关，打印明确
+  `SKIP_REAL_MODULE: optional real-module integration disabled ...`，不自动下载模型、不录
+  麦克风；即使启用后缺 zh-CN 资源也会打印缺失原因跳过。非 macOS/旧 SDK 跳过时同样输出
+  明确原因。
