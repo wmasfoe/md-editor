@@ -14,6 +14,11 @@ import { inlineStyleMarkersField } from "./projections/inline-heading.ts";
 import { codeBlockLineNumberTheme } from "./editing/code-block-line-numbers.ts";
 import { wysiwygChangeProtection } from "./state/change-protection.ts";
 import { createMarkdownStructuredCommandExtensions } from "./editing/markdown-commands.ts";
+import { pendingQuotePrefixField } from "./editing/quote-prefix-input.ts";
+import { paragraphInsertKeymap } from "./editing/paragraph-insert-commands.ts";
+import { hardBreakEditingExtension } from "./editing/hard-break-commands.ts";
+import { compositionTagSlashExtension } from "./editing/hard-break-composition-tag.ts";
+import { hardBreakClipboardExtension } from "./editing/hard-break-clipboard.ts";
 import { createMarkdownFormattingKeymap } from "./editing/markdown-formatting.ts";
 import { smartPasteExtension } from "./input/smart-paste.ts";
 import { smartPairsExtension } from "./input/smart-pairs.ts";
@@ -31,11 +36,22 @@ import {
 } from "./state/projection-field.ts";
 import { type WysiwygProjectionFeature } from "./state/types.ts";
 import { htmlProjectionTheme, htmlSourceKeymap } from "./projections/html-projection.ts";
+import {
+  lineBreakProjectionField,
+  lineBreakProjectionTheme,
+} from "./projections/line-break-projection.ts";
 import { mdxProjectionTheme } from "./projections/mdx-projection.ts";
+import { sourceHardBreakDimField } from "./projections/source-hard-break-dim.ts";
 import { tableProjectionTheme } from "./projections/table-projection.ts";
 import { blockReplacementTheme } from "./blocks/block-replacement.ts";
 import { visibleMarkdownMarksPlugin } from "./state/visible-marks.ts";
 import { virtualTrailingLineExtension } from "./editing/virtual-trailing-line.ts";
+import { paragraphSeparatorField } from "./projections/paragraph-separator-projection.ts";
+import { containerExitParagraphField, proseSplitStateField } from "./editing/prose-split.ts";
+import {
+  containerContinuationMarkerField,
+  containerExitRestoreField,
+} from "./editing/container-exit.ts";
 
 export function createWysiwygProjectionExtensions(
   features: readonly WysiwygProjectionFeature[],
@@ -53,9 +69,20 @@ export function createWysiwygProjectionExtensions(
     codeBlockLineNumberTheme,
     codeBlockProjectionTheme,
     blockReplacementTheme,
+    pendingQuotePrefixField,
+    paragraphSeparatorField,
+    proseSplitStateField,
+    containerExitParagraphField,
+    containerExitRestoreField,
+    containerContinuationMarkerField,
     tableProjectionTheme,
     htmlProjectionTheme,
     htmlSourceKeymap,
+    // 硬换行显示：独立 StateField 提供 decorations 与 atomicRanges（不动现有投影管线）。
+    lineBreakProjectionField,
+    lineBreakProjectionTheme,
+    // 源码模式：真实硬换行的行尾反斜杠做浅色弱化（纯 mark，无原子范围、不改文档）。
+    sourceHardBreakDimField,
     mdxProjectionTheme,
     wysiwygProjectionField,
     clearWysiwygTypedBoundaryOnBlur,
@@ -74,6 +101,14 @@ export function createWysiwygProjectionExtensions(
     // H3（数组位置≠派发顺序）由构造消失：本数组里不再存在第二个 Tab 绑定。
     tabArbiterKeymap,
     createRobustMouseSelectionExtension(),
+    // Shift+Enter 硬换行 / 删空保护 / 本次会话待完成换行：排在普通 Enter 与默认键位之前。
+    hardBreakEditingExtension,
+    // 输入法组合收尾：把本次会话的待定 `<br>` 补写成反斜杠硬换行。
+    // 必须排在 hardBreakEditingExtension 之后，才能读到它写入的会话条目。
+    compositionTagSlashExtension,
+    hardBreakClipboardExtension,
+    // Cmd+Enter 下方新段 / Shift+Cmd+Enter 上方新段：普通 Enter / 硬换行之外的独立段落动作。
+    paragraphInsertKeymap,
     createMarkdownStructuredCommandExtensions(),
     options.formattingKeymapCompartment
       ? options.formattingKeymapCompartment.of(

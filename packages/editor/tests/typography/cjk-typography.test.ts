@@ -3,7 +3,11 @@ import { EditorState } from "@codemirror/state";
 import { describe, expect, it } from "vitest";
 import { provideWysiwygDiagnostics, WysiwygDiagnostics } from "../../src/diagnostics.ts";
 import { M1_MARKDOWN_EXTENSIONS } from "../../src/markdown/extensions.ts";
-import { mdxModeFacet, markdownRangeIndexField } from "../../src/markdown/range-index.ts";
+import {
+  mdxAutoModeFacet,
+  mdxModeFacet,
+  markdownRangeIndexField,
+} from "../../src/markdown/range-index.ts";
 import {
   buildCjkTypographyPlan,
   collectBareUrlRanges,
@@ -14,7 +18,10 @@ import {
   type CjkTypographyPlan,
 } from "../../src/typography/cjk-typography.ts";
 
-function createState(doc: string, options: { readonly mdxMode?: boolean } = {}): EditorState {
+function createState(
+  doc: string,
+  options: { readonly mdxMode?: boolean; readonly mdxAutoMode?: boolean } = {},
+): EditorState {
   const diagnostics = new WysiwygDiagnostics();
   return EditorState.create({
     doc,
@@ -23,12 +30,16 @@ function createState(doc: string, options: { readonly mdxMode?: boolean } = {}):
       provideWysiwygDiagnostics(diagnostics),
       markdownRangeIndexField,
       options.mdxMode ? mdxModeFacet.of(true) : [],
+      options.mdxAutoMode ? mdxAutoModeFacet.of(true) : [],
     ],
   });
 }
 
 /** 把整篇文档当选区，返回「应用后的全文」，便于断言最终文本。 */
-function planWholeDocument(doc: string, options: { readonly mdxMode?: boolean } = {}) {
+function planWholeDocument(
+  doc: string,
+  options: { readonly mdxMode?: boolean; readonly mdxAutoMode?: boolean } = {},
+) {
   const state = createState(doc, options);
   return buildCjkTypographyPlan({
     state,
@@ -214,6 +225,38 @@ describe("CJK typography: protected source spans", () => {
     // 表达式外的正文照常排版。
     expect(updated).toContain("正文 abc");
     expect(updated).toContain("行内文字");
+  });
+
+  it("restores plain Markdown brace semantics when auto MDX only has code samples", () => {
+    const expression = '{fmt("中文abc")}';
+    const doc = ["```", "<Callout/>", "```", "", "行内 `<Inline/>`", "", expression].join("\n");
+    const state = createState(doc, { mdxAutoMode: true });
+    expect(state.field(markdownRangeIndexField).mdxModeActive).toBe(false);
+    const protectedRanges = collectCjkTypographyProtectedRanges(state);
+    expect(
+      protectedRanges.some(
+        (range) => range.from <= doc.indexOf(expression) && range.to >= doc.length,
+      ),
+    ).toBe(false);
+    const plan = expectPlanned(planWholeDocument(doc, { mdxAutoMode: true }));
+    // 非 MDX 模式下花括号是正文，排版不再把它当作受保护表达式。
+    expect(applyEditsToDocument(doc, plan)).not.toBe(doc);
+  });
+
+  it("keeps real auto MDX expressions protected while ignoring code-only samples", () => {
+    const expression = '{fmt("中文abc")}';
+    const doc = ["<Callout/>", "", "`<Inline/>`", "", "正文abc", "", expression].join("\n");
+    const state = createState(doc, { mdxAutoMode: true });
+    expect(state.field(markdownRangeIndexField).mdxModeActive).toBe(true);
+    const protectedRanges = collectCjkTypographyProtectedRanges(state);
+    const expressionFrom = doc.indexOf(expression);
+    expect(
+      protectedRanges.some((range) => range.from <= expressionFrom && range.to >= doc.length),
+    ).toBe(true);
+    const plan = expectPlanned(planWholeDocument(doc, { mdxAutoMode: true }));
+    const updated = applyEditsToDocument(doc, plan);
+    expect(updated).toContain(expression);
+    expect(updated).toContain("正文 abc");
   });
 
   it("keeps braces in a plain Markdown document as prose", () => {

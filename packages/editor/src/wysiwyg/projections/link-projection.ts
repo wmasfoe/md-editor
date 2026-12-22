@@ -45,12 +45,26 @@ export function buildLinkMediaLayoutDecorations(
   // 引用式链接（`[点我][ref]`）：只显示标签，`[ref]` 与括号按链接语义隐藏；
   // href 由**定义**解析得到（未解析到定义时不产出标签装饰 ⇒ 无样式无 href，fail-closed）。
   if (record.kind === "reference-link") {
-    return active ? [] : buildHiddenLinkFragments(record, "hidden", state.doc, state);
+    if (active) {
+      return [];
+    }
+    // 缺少有效定义时 fail-closed：保持原文（连方括号一起可见可编辑），
+    // 不隐藏标记、不挂链接 class/href，避免变成可点的伪链接。
+    const url = linkDestinationFromRecord(record, state.doc, state);
+    if (url === null) {
+      return [];
+    }
+    return buildHiddenLinkFragments(record, "hidden", state.doc, state);
   }
   if (record.kind === "image" && record.renderPolicy === "image-widget") {
     return [buildImageDecoration(record, state, active, selected)];
   }
   if (record.kind === "thematic-break" && record.renderPolicy === "thematic-break-widget") {
+    // 光标仍停留在分割线源行时保持普通源码，允许继续敲 `----` / Enter / Backspace；
+    // 光标离开该行（或整条分割线处于原子选中态）后立即恢复 `<hr>` widget。
+    if (isThematicBreakSourceShown(record, state, selected)) {
+      return [];
+    }
     // 整行块级替换统一契约（不对称 Inclusivity）：起点覆盖避免上方幽灵空行，
     // 终点不覆盖避免吞并紧随换行。契约与机理见 block-replacement.ts。
     return buildWholeLineBlockReplacement({
@@ -70,6 +84,8 @@ export function buildLinkMediaLayoutDecorations(
 export function buildLinkMediaAtomicRanges(
   record: MarkdownRangeRecord,
   active: boolean,
+  selected: boolean,
+  state: EditorState,
 ): readonly Range<Decoration>[] {
   if (record.parserCoverage !== "complete") {
     return [];
@@ -81,9 +97,33 @@ export function buildLinkMediaAtomicRanges(
     return [atomicRange(record.id, "image-atomic", record.fullRange)];
   }
   if (record.kind === "thematic-break" && record.renderPolicy === "thematic-break-widget") {
-    return [atomicRange(record.id, "thematic-break-atomic", record.fullRange)];
+    return isThematicBreakSourceShown(record, state, selected)
+      ? []
+      : [atomicRange(record.id, "thematic-break-atomic", record.fullRange)];
   }
   return [];
+}
+
+/**
+ * 分割线源码展示门控：光标折叠停留在分割线所在行，且未整块原子选中时，
+ * 不投影 widget、不建 atomic range，让用户把它当作普通 Markdown 源码继续编辑。
+ *
+ * 导出给 `virtual-trailing-line.ts` 复用：贴文末的分割线处于源码展示态时并未形成
+ * 整行 widget 替换，不能再挂虚拟文末空行，否则优先级更高的虚拟行键位会吞掉
+ * Enter / Backspace 并把输入物化到块下方。
+ */
+export function isThematicBreakSourceShown(
+  record: MarkdownRangeRecord,
+  state: EditorState,
+  selected: boolean,
+): boolean {
+  if (selected) {
+    return false;
+  }
+  return state.selection.ranges.some(
+    (range) =>
+      range.empty && range.head >= record.lineRange.from && range.head <= record.lineRange.to,
+  );
 }
 
 function buildHiddenLinkFragments(

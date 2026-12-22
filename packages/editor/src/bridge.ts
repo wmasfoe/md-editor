@@ -27,6 +27,7 @@ import {
   type CodeMirrorRenderer,
   type ExternalEditRequest,
   type ExternalEditResult,
+  type MdxModePolicy,
 } from "./renderer/index.ts";
 import type {
   AiSuggestionInput,
@@ -254,8 +255,8 @@ export interface CodeMirrorEditorBridgeOptions {
   readonly document: DocumentState;
   readonly resolveImageSrc?: (source: string) => string;
   readonly writeClipboardText?: CodeMirrorEditorClipboardWriter;
-  /** MDX 文件模式(透传给 renderer) */
-  readonly mdxMode?: boolean;
+  /** MDX 模式策略(透传给 renderer) */
+  readonly mdxMode?: MdxModePolicy;
   /** MDX 组件白名单(透传给 renderer;纯 metadata) */
   readonly mdxComponents?: MdxComponentsLookup;
   /** 链接打开回调(透传给 renderer;宿主决策内部文件 vs 外部链接) */
@@ -511,6 +512,20 @@ export function createCodeMirrorEditorBridge(
       renderer.destroy();
     },
   });
+}
+
+/**
+ * **包内私有**：按端口重配 MDX 模式配置槽。
+ *
+ * 不放进 `CodeMirrorEditorPorts`（那是公开 API）：React 层拿到 ports 后经这个
+ * 包内函数驱动，只有布尔值真正变化时才生效。端口不是本包创建的会抛错，
+ * 与 `getRendererForTesting` 同一道校验。
+ */
+export function setPortsMdxMode(
+  ports: CodeMirrorEditorPorts,
+  enabled: MdxModePolicy,
+): { readonly status: "applied" | "noop" | "destroyed" } {
+  return getRendererForTesting(ports).setMdxMode(enabled);
 }
 
 /** @internal Used only by the package's testing entrypoint. */

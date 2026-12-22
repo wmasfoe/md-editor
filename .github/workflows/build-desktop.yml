@@ -269,6 +269,52 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # 有边界的 WebKit 跨引擎 E2E：只跑硬换行 / 无空格引用 / 表格单元格 / 组合收尾等
+  # 高风险 contenteditable/IME 回归和引用 lazy continuation，独立配置与独立 job，
+  # 不改既有 Chromium 全量 3 分片（playwright.config.ts 仍只含 chromium）。
+  test-e2e-desktop-webkit:
+    name: Browser E2E WebKit (cross-engine)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.6.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Playwright WebKit
+        run: pnpm --filter @md-editor/desktop exec playwright install --with-deps webkit
+
+      # 测试文件不申请 WebKit 不支持的 clipboard-write；粘贴/组合输入使用合成事件夹具，
+      # 真实 Cmd+V 仍由 Chromium 全量分片中的系统剪贴板用例覆盖。
+      - name: Run bounded WebKit E2E
+        run: >-
+          pnpm --filter @md-editor/desktop exec playwright test
+          --config playwright.webkit.config.ts
+          --project=webkit
+
+      - name: Upload Playwright WebKit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report-webkit
+          path: |
+            apps/desktop/playwright-report
+            apps/desktop/test-results/playwright-webkit
+          if-no-files-found: ignore
+          retention-days: 7
+
   test-rust:
     name: Rust Validation (${{ matrix.platform.name }})
     runs-on: ${{ matrix.platform.os }}
@@ -389,6 +435,7 @@ jobs:
       - test-unit
       - test-release-scripts
       - test-e2e-desktop
+      - test-e2e-desktop-webkit
       - test-e2e-web-diagram
       - test-rust
       - build-linux-appimage

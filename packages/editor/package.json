@@ -48,6 +48,7 @@
     "@md-editor/core": "workspace:*",
     "@md-editor/markdown-fidelity": "workspace:*",
     "@md-editor/shared": "workspace:*",
+    "character-entities": "2.0.2",
     "mdast-util-from-markdown": "^2.0.3",
     "mdast-util-mdx-jsx": "^3.2.0",
     "micromark": "^4.0.2",

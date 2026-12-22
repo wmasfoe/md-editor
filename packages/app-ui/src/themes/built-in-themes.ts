@@ -355,7 +355,9 @@ const PAPER_LIGHT_THEME_CSS = `
     ui-monospace, "SF Mono", Menlo, Monaco, "Cascadia Code", "JetBrains Mono",
     Consolas, monospace;
   --theme-content-width: 820px;
-  --theme-editor-line-height: 1.62;
+  /* 正文默认行高 1.68：与 core-css.ts 的 --theme-editor-line-height fallback 同值，
+     改一处必同步另一处（裸用与主题注入两种路径下的段距比必须一致）。 */
+  --theme-editor-line-height: 1.68;
   --cm-transition-fast: 120ms cubic-bezier(0.22, 1, 0.36, 1);
   --cm-transition-base: 200ms cubic-bezier(0.22, 1, 0.36, 1);
   --cm-transition-enter: 280ms cubic-bezier(0.22, 1, 0.36, 1);
@@ -437,7 +439,8 @@ const CHARCOAL_DARK_THEME_CSS = `
     ui-monospace, "SF Mono", Menlo, Monaco, "Cascadia Code", "JetBrains Mono",
     Consolas, monospace;
   --theme-content-width: 820px;
-  --theme-editor-line-height: 1.62;
+  /* 正文默认行高 1.68（与宣纸同值，见上方 PAPER_LIGHT_THEME_CSS 的同名注释）。 */
+  --theme-editor-line-height: 1.68;
   --cm-transition-fast: 120ms cubic-bezier(0.22, 1, 0.36, 1);
   --cm-transition-base: 200ms cubic-bezier(0.22, 1, 0.36, 1);
   --cm-transition-enter: 280ms cubic-bezier(0.22, 1, 0.36, 1);

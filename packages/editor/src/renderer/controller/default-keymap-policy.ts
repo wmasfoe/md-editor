@@ -40,7 +40,7 @@
 import { defaultKeymap, historyKeymap } from "@codemirror/commands";
 import { searchKeymap } from "@codemirror/search";
 import { TOGGLE_SOURCE_SHORTCUT } from "@md-editor/core";
-import type { Extension } from "@codemirror/state";
+import { Prec, type Extension } from "@codemirror/state";
 import { keymap, type KeyBinding } from "@codemirror/view";
 
 /**
@@ -139,17 +139,21 @@ export interface EditorKeymapHooks {
  */
 export function createEditorKeymapExtension(hooks: EditorKeymapHooks = {}): Extension {
   const builtIn: KeyBinding[] = [];
+  // `editMermaid` 需与 WYSIWYG 投影层的 `Mod-Shift-Enter`（上方新段）同层提权：
+  // 根键位在扩展数组中先于投影层装配，同层顺序保证 Mermaid 源码编辑始终优先。
+  const highPriority: KeyBinding[] = [];
   if (hooks.editMermaid) {
-    builtIn.push({ key: "Mod-Shift-Enter", run: hooks.editMermaid });
+    highPriority.push({ key: "Mod-Shift-Enter", run: hooks.editMermaid });
   }
   const toggleSourceKey = hooks.toggleSourceKey ?? TOGGLE_SOURCE_SHORTCUT;
   if (hooks.onToggleSourceMode && toggleSourceKey.trim() !== "") {
     builtIn.push({ key: toggleSourceKey, run: hooks.onToggleSourceMode });
   }
-  return keymap.of([
+  const baseKeymap = keymap.of([
     ...builtIn,
     ...searchKeymap,
     ...createEditorDefaultKeymapBindings(),
     ...historyKeymap,
   ]);
+  return highPriority.length > 0 ? [Prec.high(keymap.of(highPriority)), baseKeymap] : baseKeymap;
 }

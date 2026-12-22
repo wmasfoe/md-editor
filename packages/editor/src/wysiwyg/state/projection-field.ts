@@ -9,6 +9,7 @@ import {
 import { Decoration, EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { getWysiwygDiagnostics } from "../../diagnostics.ts";
 import { markdownRangeIndexField, type MarkdownRangeIndex } from "../../markdown/range-index.ts";
+import { of as referenceOf } from "../../markdown/reference-definition-sync.ts";
 import type { MarkdownRangeRecord, SourceRange } from "@md-editor/plugin-sdk/syntax";
 import { editorModeField } from "../../mode.ts";
 import { isPlainTextInput } from "../input/plain-text-input.ts";
@@ -35,6 +36,7 @@ import { buildLayoutDecorations, updateChangedLayoutDecorations } from "./decora
 import {
   buildAtomicRanges,
   collectCalloutBoundaryDeltaIds,
+  collectThematicBreakWindowDeltaIds,
   buildProtectedRanges,
   freezeRanges,
   mapCompositionGuardRanges,
@@ -246,6 +248,7 @@ export const wysiwygProjectionField = StateField.define<WysiwygProjectionState>(
       ...new Set([
         ...symmetricDifference(previous.activeSyntaxIds, activeSyntaxIds),
         ...collectCalloutBoundaryDeltaIds(index, transaction),
+        ...collectThematicBreakWindowDeltaIds(index, transaction),
       ]),
     ];
     if (changedIds.length === 0) {
@@ -595,6 +598,20 @@ function collectChangedRecordIds(
   for (const record of index.records) {
     if (!previousIndex.get(record.id)) {
       ids.add(record.id);
+    }
+  }
+  // 引用定义增删改（标签或目的地变化）时，所有引用式链接的显示/目的地都需重算；
+  // 旧/新记录 ID 可能相同（自身源文本未变），必须显式加入变更集重建装饰。
+  if (referenceOf(previousIndex).signature !== referenceOf(index).signature) {
+    for (const record of previousIndex.records) {
+      if (record.kind === "reference-link") {
+        ids.add(record.id);
+      }
+    }
+    for (const record of index.records) {
+      if (record.kind === "reference-link") {
+        ids.add(record.id);
+      }
     }
   }
   return Object.freeze([...ids]);

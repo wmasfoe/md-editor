@@ -143,7 +143,11 @@ PR3 的 `state/` 成员固定为 `types.ts`、`projection-field.ts`、`decoratio
 把巨型文件拆成"入口 + 协作者"时，遵守以下约定（PR3 拆分 `renderer.ts` / `projection-state.ts` / `table-widget.ts` 时确立）：
 
 1. **状态归属单一**：可变状态由**入口模块**（owner，如 `CodeMirrorRendererController`、`TableGridWidget`、`wysiwygProjectionField`）持有；协作者是**叶子模块**，只能通过显式参数或窄 context 对象读写 owner 的状态，不得自行持有可变状态。
-2. **例外须登记**：确需共持有的状态必须在**代码注释**与本节各写一处，说明为何不能收敛到 owner（当前实现已全部收敛到 owner，无例外实例；本条目为条件式约束）。
+2. **例外须登记**：确需共持有的状态必须在**代码注释**与本节各写一处，说明为何不能收敛到 owner。当前登记的例外只有一类——**弱键生命周期元数据**（以 DOM 节点或索引实例为弱键的 `WeakMap` / `WeakSet` 侧表），因为它们必须随键对象回收而消失，写进 owner 实例反而会延长生命周期：
+   - `wysiwyg/widgets/table/cell-history.ts` 的 `historyByEditor`：单元格编辑器的撤销/组字状态，随编辑器元素回收；owner 仍是 `TableGridWidget`。
+   - `wysiwyg/widgets/table/cell-dom.ts` 的 `breakSourceByElement`、`fillerBreaks`：`<br>` 原始标签写法与填充节点标记，随节点回收；写进 `dataset` 会污染内容并被外部 DOM 复制带走。
+   - `markdown/reference-definition-sync.ts` 的 `referenceStates`：范围索引实例的引用快照，随索引实例回收，且不能给索引类增加结构字段。
+   以上三处均为模块私有、不导出、不跨文档共享，重置条件与回收方式写在紧邻代码的注释里。
 3. **依赖单向**：协作者之间只允许单向依赖；跨模块共享类型用 `import type`，不得引入运行期双向 import 或求值环。
 4. **cluster 级体量契约（机器强制）**：`CLUSTER_STRICT_PACKAGES`（当前 `packages/editor`）内**任何** `.ts/.tsx` 超过 800 行即**失败**——防止"把巨型文件拆成巨型协作者"。其它包仍为 >800 警告 / >1200 失败。
 5. **命名**：协作者名以其**职责角色**命名（`mode-viewport`、`document-protocol`、`host-visibility`、`transaction-ledger`、`view-operations`、`probe`、`composition`、`selection`、`validation` 等），不得用 `helpers`、`utils`、`misc` 等无语义名。

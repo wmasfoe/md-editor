@@ -17,6 +17,17 @@ import {
   setTableColumnAlignment,
 } from "../../editing/table-editing.ts";
 import { openTableMenu, closeTableMenu } from "./dom.ts";
+import { setCellEditorContent } from "./cell-dom.ts";
+import { insertCellLineBreak } from "./cell-line-break.ts";
+import {
+  applyCellHistoryEdit,
+  attachCellHistoryListeners,
+  handleCellHistoryKeydown,
+  prepareCellHistory,
+  resetCellHistory,
+} from "./cell-history.ts";
+
+import { handleCellCopy, handleCellPaste } from "./cell-clipboard.ts";
 import { buildTableWidgetSkeleton } from "./dom-build.ts";
 import {
   editingCellByDom,
@@ -33,14 +44,14 @@ import {
   equalBodyRows,
   equalStrings,
   cellElementFromEvent,
+  focusNewTableBodyCell,
   moveCellFocus,
-  selectElementContents,
   updateTableGridDom,
 } from "./focus.ts";
 
 /**
- * 可视化表格网格数据。单元格文本来自源码行切分（GFM 管道表格），
- * 对齐来自 M3-A 已解析的 delimiter 行对齐数组。
+ * 可视化表格网格数据（仅表头定义的可见列）。单元格文本来自源码行切分（GFM 管道表格），
+ * 对齐来自 M3-A 已解析的 delimiter 行对齐数组；正文额外格保留在源码，不进入网格。
  */
 export interface TableGridValue {
   readonly recordId: string;
@@ -57,10 +68,12 @@ interface TableWidgetListeners {
   readonly pointerup: EventListener;
   readonly pointercancel: EventListener;
   readonly copy: EventListener;
+  readonly paste: EventListener;
   readonly dragstart: EventListener;
   readonly focusin: EventListener;
   readonly focusout: EventListener;
   readonly keydown: EventListener;
+  readonly stopCellHistory: () => void;
   readonly actionClick: EventListener;
   readonly documentClick: EventListener;
 }
@@ -303,32 +316,11 @@ export class TableGridWidget extends WidgetType {
       document.removeEventListener("pointercancel", pointercancel);
     };
     const copy: EventListener = (event) => {
-      const selected = [
-        ...wrapper.querySelectorAll<HTMLElement>(".cm-md-table-widget__cell--range-selected"),
-      ];
-      if (selected.length < 2) return;
-      const rows = new Map<number, Map<number, string>>();
-      for (const cell of selected) {
-        const row = cell.dataset.rowKind === "header" ? 0 : Number(cell.dataset.rowIndex) + 1;
-        const col = Number(cell.dataset.colIndex);
-        const text =
-          cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor")?.innerText ?? "";
-        const values = rows.get(row) ?? new Map<number, string>();
-        values.set(col, text);
-        rows.set(row, values);
-      }
-      const orderedRows = [...rows.entries()].toSorted(([left], [right]) => left - right);
-      const tsv = orderedRows
-        .map(([, values]) =>
-          [...values.entries()]
-            .toSorted(([left], [right]) => left - right)
-            .map(([, text]) => text)
-            .join("\t"),
-        )
-        .join("\n");
-      (event as ClipboardEvent).clipboardData?.setData("text/plain", tsv);
-      event.preventDefault();
-      event.stopPropagation();
+      handleCellCopy(event, wrapper);
+    };
+
+    const paste: EventListener = (event) => {
+      handleCellPaste(event, view, wrapper, currentValue().recordId);
     };
 
     const focusin: EventListener = (event) => {
@@ -356,6 +348,8 @@ export class TableGridWidget extends WidgetType {
       if (!focusedEditor) {
         return;
       }
+      // 建立该单元格的单一撤销历史基准（内容 + 光标位置）。
+      prepareCellHistory(focusedEditor as HTMLElement);
       // IME/组合期不得搬动编辑器状态：会打断单元格内的组合与会话内 DOM 光标
       //（CI 实测 E19「组合期 Tab 不跳出」因此失败，本地因时序巧合未复现）。
       const projection = view.state.field(wysiwygProjectionField, false);
@@ -384,6 +378,11 @@ export class TableGridWidget extends WidgetType {
         return;
       }
       cell.classList.remove("cm-md-table-widget__cell--editing");
+      const leavingEditor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor");
+      if (leavingEditor) {
+        // 结束本次编辑会话：离焦提交后的撤销属于文档级 CM6 历史，不再保留未提交历史。
+        resetCellHistory(leavingEditor);
+      }
       // 仅在**确有未提交输入**时回写源码：
       // 1. 无输入变化的焦点转移（如注入 AI 建议时的 `view.focus()`）不应产生文档变更；
       // 2. 否则 `buildCellReplacement` 会把 padded 行整行重序列化（零文本变更契约被破坏），
@@ -403,6 +402,38 @@ export class TableGridWidget extends WidgetType {
       const keyEvent = event as KeyboardEvent;
       const cell = cellElementFromEvent(event);
       if (!cell) {
+        return;
+      }
+      // 单元格内撤销/重做：统一走按单元格的逻辑内容历史（换行与文字同一时间顺序）。
+      // composing 时放行浏览器（IME 自行处理）；否则总是接管并阻止冒泡，避免第二套原生顺序。
+      const undoProjection = view.state.field(wysiwygProjectionField, false);
+      const composingForUndo =
+        keyEvent.isComposing ||
+        view.composing ||
+        (undoProjection?.compositionGuardRanges.length ?? 0) > 0;
+      const undoCell = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor") ?? cell;
+      if (handleCellHistoryKeydown(keyEvent, undoCell, composingForUndo)) {
+        return;
+      }
+      if (keyEvent.key === "Enter" && keyEvent.shiftKey) {
+        // Shift+Enter：在**同一单元格内**插入视觉换行（Markdown 写成 `<br>`，
+        // 表格源码仍是一条物理行）。纯 DOM 操作、零文档变更：提交仍由既有的
+        // 失焦 / Tab / Enter / 保存 flush 路径完成，撤销栈与“未提交输入”判定不受影响。
+        // IME 组合期放行原生行为（与 Tab 分支同一三闸：真实 IME 标志、CM6 组合态、
+        // 渲染层 compositionGuardRanges）。组合期插行会打断候选上屏并让未提交文本错位。
+        const shiftComposition = view.state.field(wysiwygProjectionField, false);
+        if (
+          keyEvent.isComposing ||
+          view.composing ||
+          (shiftComposition?.compositionGuardRanges.length ?? 0) > 0
+        ) {
+          return;
+        }
+        keyEvent.preventDefault();
+        keyEvent.stopPropagation();
+        const editor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor") ?? cell;
+        // 换行插入作为独立撤销步骤进入该单元格的统一历史。
+        applyCellHistoryEdit(editor, "break", () => insertCellLineBreak(editor));
         return;
       }
       if (keyEvent.key === "Enter") {
@@ -523,6 +554,8 @@ export class TableGridWidget extends WidgetType {
           const isLastCol = address?.colIndex === currentValue().headerCells.length - 1;
           if (isLastRow && isLastCol) {
             const recordId = wrapper.dataset.recordId ?? currentValue().recordId;
+            const tableStart = view.state.field(markdownRangeIndexField).get(recordId)?.tableBlock
+              ?.sourceBlockRange.from;
             const newRowIndex = address.rowIndex + 1;
             insertTableBodyRow(view, recordId, address.rowIndex);
             lastEditingCellByRecordId.set(recordId, {
@@ -532,15 +565,7 @@ export class TableGridWidget extends WidgetType {
               colIndex: 0,
             });
             setTimeout(() => {
-              const newCell = wrapper.querySelector<HTMLElement>(
-                `[data-row-kind="body"][data-row-index="${newRowIndex}"][data-col-index="0"]`,
-              );
-              if (newCell) {
-                const editor =
-                  newCell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor") ?? newCell;
-                editor.focus();
-                selectElementContents(editor);
-              }
+              focusNewTableBodyCell(view, tableStart, newRowIndex, 0);
             }, 0);
             return;
           }
@@ -556,11 +581,8 @@ export class TableGridWidget extends WidgetType {
         if (address) {
           const editor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor");
           const originalText = sourceCellText(currentValue(), address);
-          if (editor) {
-            editor.textContent = originalText;
-          } else {
-            cell.textContent = originalText;
-          }
+          setCellEditorContent(editor ?? cell, originalText);
+          resetCellHistory(editor ?? cell);
           lastEditingCellByRecordId.set(currentValue().recordId, address);
         }
         editingCellByDom.delete(wrapper);
@@ -658,10 +680,12 @@ export class TableGridWidget extends WidgetType {
 
     wrapper.addEventListener("pointerdown", pointerdown);
     wrapper.addEventListener("copy", copy);
+    wrapper.addEventListener("paste", paste);
     wrapper.addEventListener("dragstart", preventNativeTableTextDrag);
     wrapper.addEventListener("focusin", focusin);
     wrapper.addEventListener("focusout", focusout);
     wrapper.addEventListener("keydown", keydown);
+    const stopCellHistory = attachCellHistoryListeners(wrapper);
     wrapper.addEventListener("click", actionClick);
     listenersByDom.set(wrapper, {
       pointerdown,
@@ -669,10 +693,12 @@ export class TableGridWidget extends WidgetType {
       pointerup,
       pointercancel,
       copy,
+      paste,
       dragstart: preventNativeTableTextDrag,
       focusin,
       focusout,
       keydown,
+      stopCellHistory,
       actionClick,
       documentClick,
     });
@@ -712,9 +738,11 @@ export class TableGridWidget extends WidgetType {
     headerCells.forEach((cell, index) => {
       const editor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor");
       if (editor && dom.ownerDocument.activeElement !== editor) {
-        editor.textContent = this.value.headerCells[index] ?? "";
+        setCellEditorContent(editor, this.value.headerCells[index] ?? "");
+        resetCellHistory(editor);
       } else if (!editor && dom.ownerDocument.activeElement !== cell) {
-        cell.textContent = this.value.headerCells[index] ?? "";
+        setCellEditorContent(cell as HTMLElement, this.value.headerCells[index] ?? "");
+        resetCellHistory(cell as HTMLElement);
       }
     });
     bodyRows.forEach((row, rowIndex) => {
@@ -723,9 +751,11 @@ export class TableGridWidget extends WidgetType {
       cells.forEach((cell, colIndex) => {
         const editor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor");
         if (editor && dom.ownerDocument.activeElement !== editor) {
-          editor.textContent = sourceRow[colIndex] ?? "";
+          setCellEditorContent(editor, sourceRow[colIndex] ?? "");
+          resetCellHistory(editor);
         } else if (!editor && dom.ownerDocument.activeElement !== cell) {
-          cell.textContent = sourceRow[colIndex] ?? "";
+          setCellEditorContent(cell as HTMLElement, sourceRow[colIndex] ?? "");
+          resetCellHistory(cell as HTMLElement);
         }
         const alignment = this.value.alignments[colIndex] ?? "none";
         (cell as HTMLElement).style.textAlign = alignment === "none" ? "" : alignment;
@@ -747,10 +777,12 @@ export class TableGridWidget extends WidgetType {
       dom.ownerDocument.removeEventListener("pointerup", listeners.pointerup);
       dom.ownerDocument.removeEventListener("pointercancel", listeners.pointercancel);
       dom.removeEventListener("copy", listeners.copy);
+      dom.removeEventListener("paste", listeners.paste);
       dom.removeEventListener("dragstart", listeners.dragstart);
       dom.removeEventListener("focusin", listeners.focusin);
       dom.removeEventListener("focusout", listeners.focusout);
       dom.removeEventListener("keydown", listeners.keydown);
+      listeners.stopCellHistory();
       dom.removeEventListener("click", listeners.actionClick);
       dom.ownerDocument.removeEventListener("click", listeners.documentClick, true);
       listenersByDom.delete(dom);

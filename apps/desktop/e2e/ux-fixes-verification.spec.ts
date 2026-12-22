@@ -25,6 +25,19 @@ async function setCaret(page: Page, from: number, to = from): Promise<void> {
   await page.evaluate(([f, t]) => window.__MD_EDITOR_E2E__?.setSelection(f, t), [from, to]);
 }
 
+async function expectCaretAt(page: Page, position: number): Promise<void> {
+  await expect
+    .poll(async () => {
+      const renderer = (await page.evaluate(() => window.__MD_EDITOR_E2E__?.getDiagnostics()))
+        ?.renderer;
+      return {
+        anchor: renderer?.selectionAnchor ?? -1,
+        head: renderer?.selectionHead ?? -1,
+      };
+    })
+    .toEqual({ anchor: position, head: position });
+}
+
 test.describe("UX Fixes Verification", () => {
   test.beforeEach(async ({ page: _page, context }) => {
     await context.grantPermissions(["clipboard-read", "clipboard-write"], {
@@ -33,49 +46,76 @@ test.describe("UX Fixes Verification", () => {
   });
 
   // ==========================================
-  // Test 1: Double Enter on empty list item exits list
+  // Test 1: Double Enter on empty list item exits list (without and with trailing LF)
   // ==========================================
   test("List Item double Enter exits list", async ({ page }) => {
     await openApp(page);
-    const docMd = "- Item 1\n";
-    await setMarkdown(page, docMd);
 
-    // Place caret at end of '- Item 1'
-    await setCaret(page, 8);
-    // Press Enter to generate '- '
+    // No trailing LF: original exact expectation, caret lands at the document end.
+    const docMd = "- Item 1";
+    await setMarkdown(page, docMd);
+    await setCaret(page, docMd.length);
     await page.keyboard.press("Enter");
     let md = await getMarkdown(page);
-    expect(md).toBe("- Item 1\n- \n");
+    expect(md).toBe("- Item 1\n- ");
 
-    // Press Enter on the empty list item '- '
     await page.keyboard.press("Enter");
     md = await getMarkdown(page);
-    console.log("[Test 1 markdown after 2nd Enter on empty list item]:\n" + JSON.stringify(md));
-    // The empty list marker must be cleared, leaving an empty paragraph line!
     expect(md).toBe("- Item 1\n\n");
+    await expectCaretAt(page, md.length);
+
+    // Existing trailing LF must stay after the new paragraph line.
+    const docWithTrailingLf = "- Item 1\n";
+    await setMarkdown(page, docWithTrailingLf);
+    await setCaret(page, docMd.length);
+    await page.keyboard.press("Enter");
+    md = await getMarkdown(page);
+    expect(md).toBe("- Item 1\n- \n");
+
+    await page.keyboard.press("Enter");
+    md = await getMarkdown(page);
+    expect(md).toBe("- Item 1\n\n\n");
+    // Caret sits after the second LF (before the preserved trailing LF).
+    await expectCaretAt(page, md.length - 1);
+    await page.keyboard.type("乙");
+    await expect.poll(async () => getMarkdown(page)).toBe("- Item 1\n\n乙\n");
   });
 
   // ==========================================
-  // Test 2: Double Enter on empty blockquote exits quote
+  // Test 2: Double Enter on empty blockquote exits quote (without and with trailing LF)
   // ==========================================
   test("Blockquote double Enter exits quote", async ({ page }) => {
     await openApp(page);
-    const docMd = "> Quote line 1\n";
-    await setMarkdown(page, docMd);
 
-    // Place caret at end of quote
-    await setCaret(page, 14);
-    // Press Enter to continue quote '> '
+    // No trailing LF: original exact expectation, caret lands at the document end.
+    const docMd = "> Quote line 1";
+    await setMarkdown(page, docMd);
+    await setCaret(page, docMd.length);
     await page.keyboard.press("Enter");
     let md = await getMarkdown(page);
-    expect(md).toBe("> Quote line 1\n> \n");
+    // New blockquote Enter semantics: blank quote separator line + new quote paragraph.
+    expect(md).toBe("> Quote line 1\n>\n> ");
 
-    // Press Enter on the empty quote line
     await page.keyboard.press("Enter");
     md = await getMarkdown(page);
-    console.log("[Test 2 markdown after 2nd Enter on empty quote]:\n" + JSON.stringify(md));
-    // The quote marker must be cleared, leaving a blank line!
     expect(md).toBe("> Quote line 1\n\n");
+    await expectCaretAt(page, md.length);
+
+    // Existing trailing LF must stay after the new paragraph line.
+    const docWithTrailingLf = "> Quote line 1\n";
+    await setMarkdown(page, docWithTrailingLf);
+    await setCaret(page, docMd.length);
+    await page.keyboard.press("Enter");
+    md = await getMarkdown(page);
+    expect(md).toBe("> Quote line 1\n>\n> \n");
+
+    await page.keyboard.press("Enter");
+    md = await getMarkdown(page);
+    expect(md).toBe("> Quote line 1\n\n\n");
+    // Caret sits after the second LF (before the preserved trailing LF).
+    await expectCaretAt(page, md.length - 1);
+    await page.keyboard.type("乙");
+    await expect.poll(async () => getMarkdown(page)).toBe("> Quote line 1\n\n乙\n");
   });
 
   // ==========================================

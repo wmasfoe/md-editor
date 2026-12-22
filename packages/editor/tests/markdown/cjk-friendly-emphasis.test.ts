@@ -6,6 +6,7 @@ import {
   type DelimiterNeighbors,
 } from "@md-editor/plugin-sdk/syntax";
 import { M1_MARKDOWN_EXTENSIONS } from "../../src/markdown/extensions.ts";
+import { buildMarkdownRangeIndex } from "../../src/markdown/range-index.ts";
 
 const parser = markdownParser.configure(M1_MARKDOWN_EXTENSIONS);
 
@@ -69,6 +70,59 @@ describe("CJK 友好强调解析（CommonMark CJK-friendly amendments）", () =>
   it("同样修复 GFM 删除线的 CJK 邻接场景", () => {
     expect(inlineSpans("中~~「删除」~~文")).toEqual(["~~「删除」~~"]);
     expect(inlineSpans("~~中断说明。~~后续")).toEqual(["~~中断说明。~~"]);
+    expect(inlineSpans("中~「删除」~文")).toEqual(["~「删除」~"]);
+  });
+
+  it("GFM 491/493：单、双波浪均可配对，三条及以上整段跳过", () => {
+    expect(inlineSpans("~~Hi~~ Hello, ~there~ world!")).toEqual(["~~Hi~~", "~there~"]);
+    expect(inlineSpans("~甲~ 与 ~~乙~~ 和 ~~~丙~~~")).toEqual(["~甲~", "~~乙~~"]);
+    expect(inlineSpans("This will ~~~not~~~ strike.")).toEqual([]);
+    expect(inlineSpans("~~~abc~~~")).toEqual([]);
+    expect(inlineSpans("左 ~~~~甲~~~~ 右")).toEqual([]);
+  });
+
+  it("单、双波浪按长度分开配对：独立错配不划，长度不等不互配", () => {
+    // 两个独立错配反例：长度不等的 opener/closer 都保持字面文本。
+    expect(inlineSpans("左 ~~错~ 右")).toEqual([]);
+    expect(inlineSpans("左 ~错~~ 右")).toEqual([]);
+    // 同长度的外层各自成对，内层另一种长度保持字面文本。
+    expect(inlineSpans("~a~~b~")).toEqual(["~a~~b~"]);
+    expect(inlineSpans("~~a~b~~")).toEqual(["~~a~b~~"]);
+    // 三条波浪整段跳过，不会被外层双波浪之外的局部切出 `~~`。
+    expect(inlineSpans("~~甲~~~乙~~")).toEqual(["~~甲~~~乙~~"]);
+    expect(inlineSpans("~~~甲~~乙~~~")).toEqual([]);
+  });
+
+  it("单、双波浪与 CJK 标点 / 纯英文 / 空格 / 段内换行 / 转义与代码的边界", () => {
+    expect(inlineSpans("春天~夏天~秋天，~~冬天~~。")).toEqual(["~夏天~", "~~冬天~~"]);
+    expect(inlineSpans("~春天~、~~夏天~~、这里的 ~~~秋天~~~ 保留原样。")).toEqual([
+      "~春天~",
+      "~~夏天~~",
+    ]);
+    expect(inlineSpans("a~b~c and ~~x~~ y")).toEqual(["~b~", "~~x~~"]);
+    expect(inlineSpans("甲 ~ 开头~ 与 ~尾巴 ~ 丙")).toEqual([]);
+    expect(inlineSpans("~a\nb~")).toEqual(["~a\nb~"]);
+    expect(inlineSpans("\\~甲\\~ `~乙~` 以及 `~~丙~~`")).toEqual([]);
+    // 同一套 CJK 友好 flanking 下：`~~不对~，~也不对~~` 为外层双波浪 + 内层单波浪嵌套
+    // （与本仓库 compiler / marked-cjk-friendly 一致；cmark-gfm 非 CJK 标点口径下不划）。
+    expect(inlineSpans("左 ~~不对~，~也不对~~。")).toEqual(["~~不对~，~也不对~~", "~，~"]);
+  });
+
+  it("单、双波浪的定界符 / 内容范围在范围索引中精确对应", () => {
+    const source = "~甲~ 与 ~~乙~~";
+    const tree = parser.parse(source);
+    const records = buildMarkdownRangeIndex(source, tree).byKind("strikethrough");
+    expect(records).toHaveLength(2);
+    expect(records[0].markerRanges.map((range) => source.slice(range.from, range.to))).toEqual([
+      "~",
+      "~",
+    ]);
+    expect(source.slice(records[0].contentRange!.from, records[0].contentRange!.to)).toBe("甲");
+    expect(records[1].markerRanges.map((range) => source.slice(range.from, range.to))).toEqual([
+      "~~",
+      "~~",
+    ]);
+    expect(source.slice(records[1].contentRange!.from, records[1].contentRange!.to)).toBe("乙");
   });
 
   it("非 CJK 文本保持 CommonMark 原语义（纯增量兼容）", () => {

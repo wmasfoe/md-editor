@@ -20,6 +20,7 @@
 - 编辑器交互契约规范（Tab 归属 / 链接类文本与打开通路 / 图片视频口径，含踩坑与用例缺口）： [editor_interaction_tab_and_links_spec.md](./editor_interaction_tab_and_links_spec.md)
 - CJK 友好强调契约规范（`**加粗**` / `~~删除~~` / `==高亮==` 的中文标点邻接、两引擎映射与已知边界）： [cjk_friendly_emphasis_spec.md](./cjk_friendly_emphasis_spec.md)
 - 桌面端系统文件打开契约（文件关联与对话框扩展名、macOS 冷/热启动队列、Windows/Linux 新进程限制、未保存保护与安装包验收）： [desktop_system_file_open_spec.md](./desktop_system_file_open_spec.md)
+- 块级前缀空白门控与分割线离开行渲染规范（列表/裸 `>`/`#` 占位门控、既有 `>123` 等无空格引用按 CommonMark 只读投影与新建 Enter 同事务补空格、ATX `#` 需空格、`---` 光标离开行后才成 `<hr>`、已渲染 marker 的退格兜底）： [block_prefix_whitespace_gate_spec.md](./block_prefix_whitespace_gate_spec.md)
 
 ## 历史归档 (Archive)
 
@@ -46,6 +47,9 @@
 - 涉及强调/斜体/删除线/高亮的定界符解析（`**` / `*` / `~~` / `==`）、中文标点邻接不生效、lezer Markdown 扩展链或
   `@md-editor/compiler` 的 marked 配置时，先读 CJK 友好强调契约规范。
 - 涉及桌面文件关联、Tauri `RunEvent::Opened`、启动参数、原生待打开队列或系统打开文件的未保存保护时，先读桌面端系统文件打开契约。
+- 涉及列表/引用前缀（`-` `+` `*` `1.` `1)` `>`）或 ATX 标题（`#`）的投影与门控、分割线（`---` / `***` / `___`）
+  在光标离开行后才渲染 `<hr>`、或已渲染容器 marker 按 Backspace 删不掉/被变更保护拒绝时，
+  先读块级前缀空白门控与分割线离开行渲染规范。
 - 涉及早期 Milkdown / ProseMirror 历史问题排查时，可按需进入 [archive/index.md](./archive/index.md) 查阅归档规范。
 - 新增棘手问题时，优先放在本目录，并在本文件写清楚触发阅读的改动范围。
 

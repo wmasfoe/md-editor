@@ -197,6 +197,50 @@ describe("GFM 表格：清透横向发丝线，告别四面网格", () => {
   });
 });
 
+describe("正文段落分隔空行：段间基线必须等于行高 × 1.5", () => {
+  const SEPARATOR = ".cm-md-editor.cm-editor .cm-line.cm-md-prose-paragraph-separator {";
+
+  it("分隔空行行高 = 主题行高 × 0.5，与正文 1 行相加得 1.5 倍基线（普通 Enter 段间距）", () => {
+    const body = ruleBody(coreEditorCss, SEPARATOR);
+    // 1 行正文 + 0.5 行分隔 = 1.5 倍行高；Shift+Enter 软换行不经过该行装饰，仍为 1.0。
+    expect(body).toMatch(
+      /line-height:\s*calc\(var\(--theme-editor-line-height, 1\.68\) \* 0\.5\);/u,
+    );
+    // 高度图契约：只压缩行高，不得用 margin/padding 伪造间距。
+    expect(body).not.toMatch(/margin|padding/u);
+  });
+
+  it("不得回退到 0.2（1.2 倍）、0.4（1.4 倍）或 0.8（1.8 倍）基线", () => {
+    const body = ruleBody(coreEditorCss, SEPARATOR);
+    expect(body).not.toMatch(/\*\s*0\.2\)/u);
+    expect(body).not.toMatch(/\*\s*0\.4\)/u);
+    expect(body).not.toMatch(/\*\s*0\.8\)/u);
+  });
+});
+
+describe("正文默认行高：所见即所得 1.68，且不得拖走源码模式", () => {
+  const WYSIWYG_LINE = ".cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-line {";
+  const SOURCE_LINE = ".cm-md-editor.cm-editor.cm-md-editor--source .cm-line {";
+
+  it("所见即所得正文行高 fallback 为 1.68（与出厂宣纸/炭焙主题令牌同值）", () => {
+    expect(ruleBody(coreEditorCss, WYSIWYG_LINE)).toMatch(
+      /line-height:\s*var\(--theme-editor-line-height, 1\.68\);/u,
+    );
+  });
+
+  it("源码模式行高只消费源码专用令牌，不被正文 fallback 影响", () => {
+    expect(ruleBody(coreEditorCss, SOURCE_LINE)).toMatch(
+      /line-height:\s*var\(--theme-source-line-height, 1\.66\);/u,
+    );
+  });
+
+  it("基础 .cm-line 规则不得再声明行高，否则两种模式无法独立取值", () => {
+    expect(ruleBody(coreEditorCss, ".cm-md-editor.cm-editor .cm-line {")).not.toMatch(
+      /line-height/u,
+    );
+  });
+});
+
 describe("正文排版细节（v4 原型对齐）", () => {
   it("行内代码：5px 圆角 + 0.08em/0.32em 内边距 + 纸面色阶底", () => {
     const body = ruleBody(

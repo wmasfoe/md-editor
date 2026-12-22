@@ -26,6 +26,7 @@ import { useAppSettings } from "../app/settings-context";
 import { useDocumentSnapshot } from "../app/document-store";
 import { useDesktopEditorActions } from "../app/context/DesktopEditorActionsContext";
 import { resolvePreviewImageSrc } from "../lib/markdown-preview";
+import { resolveMdxDocumentModePolicy } from "../lib/mdx-document-mode";
 import { bindDropImageListener } from "../app/events/drop-image-listener";
 import { bindPasteImageListener } from "../app/events/paste-image-listener";
 import type { PasteImageRuntime } from "../lib/paste-image";
@@ -141,10 +142,12 @@ export function DesktopCodeMirrorEditor({
     void openWysiwygLink(url);
   };
 
-  const isMdxDocument =
-    snapshot.filePath?.endsWith(".mdx") ||
-    !snapshot.filePath ||
-    /<\/?[A-Z]/.test(snapshot.markdown);
+  // `.mdx` 与未命名草稿显式开启 MDX；`.md` 交给编辑器的 `"auto"` 策略。
+  // 这里只看路径、不扫 `snapshot.markdown`，常规打字不再经过 React 全文扫描。
+  const isMdxDocument = useMemo(
+    () => resolveMdxDocumentModePolicy(snapshot.filePath),
+    [snapshot.filePath],
+  );
 
   // 声明式命名空间只放内置插件；外部插件经 useExternalSyntaxRegistration 走命令式通道
   // （`ports.addSyntaxPlugin`），这样切换内置插件开关时的全量替换不会静默注销外部插件。

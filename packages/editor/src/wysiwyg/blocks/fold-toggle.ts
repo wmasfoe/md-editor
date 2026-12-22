@@ -39,9 +39,21 @@ function kindForRecord(record: MarkdownRangeRecord): FoldToggleKind | null {
 /** 该行是否可折叠;返回折叠范围(仅 heading/有子项 list item) */
 export function foldableToggleAt(state: EditorState, lineFrom: number): FoldToggleRange | null {
   const index = state.field(markdownRangeIndexField);
+  const doc = state.doc;
+  // 保持原入参契约：越界/非行首 offset 不抛异常，返回 null；只有真实行首参与折叠判定。
+  if (!Number.isFinite(lineFrom) || lineFrom < 0 || lineFrom > doc.length) {
+    return null;
+  }
+  const line = doc.lineAt(lineFrom);
+  if (line.from !== lineFrom) {
+    return null;
+  }
   let kind: FoldToggleKind | null = null;
-  for (const record of index.records) {
-    if (state.doc.lineAt(record.fullRange.from).from !== lineFrom) {
+  // 仅检查触及当前行的二分候选，并按原记录顺序取首条合格记录。
+  for (const record of index.touching(line.from, line.to)) {
+    // 原实现以 lineAt(record.fullRange.from).from === lineFrom 判定；行首已对齐时
+    // 等价于记录起点位于当前行闭区间 [line.from, line.to]。
+    if (record.fullRange.from < line.from || record.fullRange.from > line.to) {
       continue;
     }
     const recordKind = kindForRecord(record);
@@ -53,7 +65,6 @@ export function foldableToggleAt(state: EditorState, lineFrom: number): FoldTogg
   if (!kind) {
     return null;
   }
-  const line = state.doc.lineAt(lineFrom);
   const range = foldable(state, line.from, line.to);
   if (!range) {
     return null;

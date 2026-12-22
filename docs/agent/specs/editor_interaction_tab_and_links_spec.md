@@ -49,6 +49,21 @@
 2. **URL 解析的三种来源**：`destination` segment（行内链接）→ 记录自身文本（裸 URL / 尖括号）→
    **引用定义查找**（`[ref]: url`，按 `label` segment 规范化后匹配：去方括号、折叠空白、**大小写不敏感**，对齐 CommonMark）。
 
+### 链接目的地解析（唯一入口：`linkDestinationFromRecord`）
+
+编辑视图 `<a href>`、Cmd/Ctrl+点击与 Mod-Enter 都从 `linkDestinationFromRecord` 取同一份**按语法解析**的目标，
+再统一走 `isSafeLinkTarget` 校验：
+
+| 语法 | 目标 |
+| --- | --- |
+| GFM 扩展自动链接裸 `www.…` | 补 `http://`，地址内 `&amp;` 等保持字面量 |
+| GFM 裸邮箱 / 尖括号邮箱 `<z@example.com>` | 补 `mailto:` |
+| 协议/URI 自动链接（`http(s)://…`、`<…>`、`mailto:`、`xmpp:`、`<foo:bar>`） | 按各自语法原样保留，不解码地址内字符引用 |
+| 显式 Markdown 链接 `[标签](目的地)` / 引用定义 `[ref]: 目的地` | 剥离外层尖括号，按 CommonMark 单遍反转义与字符引用解码（`&amp;` → `&`，`&amp;amp;` → `&amp;`，未知实体保持字面量） |
+
+解码/补 scheme 之后再过既有协议白名单；`javascript:` / `data:` / `vbscript:`、解码后新出现的危险协议、
+控制字符与协议相对 `//` 仍一律 fail-closed。相对文档路径、query、fragment 与锚点保留原语义，源码不被改写。
+
 ### 打开通路的接线（宿主侧，链已存在，勿重复实现）
 `renderer` 的 `openLinkTarget` option → `editor/react` 的 `CodeMirrorEditor` 与 `app-ui` 的 `AppEditor` 转发 →
 `apps/desktop` 的 `DesktopCodeMirrorEditor` → `DesktopEditorActions.openWysiwygLink`

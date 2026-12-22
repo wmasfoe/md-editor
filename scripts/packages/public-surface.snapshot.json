@@ -478,7 +478,7 @@
     },
     "@md-editor/editor": {
       "budget": {
-        "total": 66,
+        "total": 67,
         "values": 10
       },
       "exports": [
@@ -692,6 +692,10 @@
         },
         {
           "name": "MdxComponentsLookup",
+          "kind": "type"
+        },
+        {
+          "name": "MdxModePolicy",
           "kind": "type"
         },
         {
@@ -1684,6 +1688,22 @@
         },
         {
           "name": "slugifyHeading",
+          "kind": "value"
+        }
+      ]
+    },
+    "@md-editor/shared/internals": {
+      "budget": {
+        "total": 2,
+        "values": 2
+      },
+      "exports": [
+        {
+          "name": "isLineBreakHtmlTag",
+          "kind": "value"
+        },
+        {
+          "name": "matchLineBreakHtmlTagPrefix",
           "kind": "value"
         }
       ]

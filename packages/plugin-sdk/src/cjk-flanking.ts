@@ -157,16 +157,38 @@ export const cjkFriendlyEmphasisMarkdownExtension: MarkdownConfig = Object.freez
   ]),
 });
 
-/** GFM `Strikethrough` 的定界符类型；节点名由 `GFM` 扩展定义，此处按名重建。 */
-const STRIKETHROUGH_DELIMITER = Object.freeze({
+/**
+ * GFM `Strikethrough` 的定界符类型；节点名由 `GFM` 扩展定义，此处按名重建。
+ *
+ * ## 为什么按 run 长度分户
+ *
+ * Lezer 的 `resolveMarkers` 只按 `part.type == close.type` 配对，**不比较 run 长度**。
+ * 单/双波浪若共用一个类型，`~a~~`、`~~a~` 这类长度不等的定界符会被交错配对；
+ * 拆成两个独立类型（节点名同为 `Strikethrough` / `StrikethroughMark`）后，单波浪只能与
+ * 单波浪闭合、双波浪只能与双波浪闭合，长度不等的定界符保持字面文本。
+ */
+const STRIKETHROUGH_SINGLE_DELIMITER = Object.freeze({
+  resolve: "Strikethrough",
+  mark: "StrikethroughMark",
+});
+const STRIKETHROUGH_DOUBLE_DELIMITER = Object.freeze({
   resolve: "Strikethrough",
   mark: "StrikethroughMark",
 });
 
+/** 删除线定界符允许的最长 run（`~` 或 `~~`；三条及以上整段保留字面文本）。 */
+const MAX_STRIKETHROUGH_RUN = 2;
+
 /**
- * CJK 友好的 GFM 删除线解析器替换实现（`~~文字~~`）。
+ * CJK 友好的 GFM 删除线解析器替换实现（`~文字~` 与 `~~文字~~`）。
  *
  * 与强调共用同一套 flanking 判定：`~~` 的错误配对（如 `中~~「删除」~~文`）与 `**` 同源。
+ * 与上游 GFM 语义对齐的要点：
+ * - 单、双波浪均可配对（GFM 491 / 493），但两者按 run 长度分开定界符类型，长度不交错；
+ * - 三条及以上的连续波浪**整段**跳过，不做局部匹配（`~~~abc~~~` 一段都不划线）；
+ * - 整个 run 一次性消费（返回 run 末尾位置），不会从 run 中途再切出子 run；
+ * - 展开/闭合仍沿用 `resolveCjkFriendlyDelimiterSides("~", …)` 的 CJK 友好判据。
+ *
  * 需要 `GFM` 扩展在本扩展之前配置，否则 `Strikethrough` 节点类型不存在。
  */
 export const cjkFriendlyStrikethroughMarkdownExtension: MarkdownConfig = Object.freeze({
@@ -174,17 +196,29 @@ export const cjkFriendlyStrikethroughMarkdownExtension: MarkdownConfig = Object.
     Object.freeze({
       name: "Strikethrough",
       parse(cx: InlineContext, next: number, position: number) {
-        if (next !== TILDE || cx.char(position + 1) !== TILDE || cx.char(position + 2) === TILDE) {
+        if (next !== TILDE) {
           return -1;
+        }
+        // 先量出完整波浪 run：整段消费，避免 `~~~` 从第二个 `~` 起再切出可配对的 `~~`。
+        let end = position + 1;
+        while (cx.char(end) === TILDE) {
+          end++;
+        }
+        const length = end - position;
+        if (length > MAX_STRIKETHROUGH_RUN) {
+          return end;
         }
         const sides = resolveCjkFriendlyDelimiterSides(
           "~",
-          readDelimiterNeighbors(cx, position, position + 2),
+          readDelimiterNeighbors(cx, position, end),
         );
+        if (!sides.canOpen && !sides.canClose) {
+          return end;
+        }
         return cx.addDelimiter(
-          STRIKETHROUGH_DELIMITER,
+          length === 1 ? STRIKETHROUGH_SINGLE_DELIMITER : STRIKETHROUGH_DOUBLE_DELIMITER,
           position,
-          position + 2,
+          end,
           sides.canOpen,
           sides.canClose,
         );

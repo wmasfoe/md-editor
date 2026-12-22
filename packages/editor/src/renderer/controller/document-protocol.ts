@@ -649,6 +649,15 @@ export function handleViewUpdate(context: ViewUpdateContext, update: ViewUpdate)
     context.lastErrorCode = "MIXED_LOCAL_AND_INTERNAL_TRANSACTIONS";
     return;
   }
+  // 同一内容替换（例如选中原文后粘贴逐字相同的文本）：CM 事务虽带 docChanged，
+  // 但最终文档内容与事务前完全一致。此时不能推进本地序号，否则宿主 applyEditorChange
+  // 会判为 noop、不回送快照，pendingLocalSequences 悬挂，后续模式切换报
+  // reconcile-required。内容相等用 Text.eq 局部短路径，不做全文序列化/扫描；
+  // 事务本身仍留在 CM 状态里，选区落点、焦点与撤销栈保持原样。
+  const startDoc = update.transactions[0]?.startState?.doc;
+  if (startDoc && startDoc.eq(update.state.doc)) {
+    return;
+  }
 
   context.highestPublishedRendererSequence += 1;
   const sequence = context.highestPublishedRendererSequence;

@@ -104,14 +104,19 @@ test.describe("Thematic Break (---) WYSIWYG rendering and cursor fidelity", () =
       )
       .toBe(false);
 
-    // ArrowDown again unselects thematic break (position collapses to 5)
+    // ArrowDown again unselects thematic break (position collapses to 5).
+    // The caret still rests on the thematic-break source line, so the source stays
+    // editable and the widget is intentionally not mounted (block-prefix gate spec).
     await page.keyboard.press("ArrowDown");
-    await expect(thematicBreak).toHaveAttribute("aria-selected", "false");
+    await expect(thematicBreak).toHaveCount(0);
+    await expect(page.locator(".cm-line", { hasText: "---" })).toHaveCount(1);
     diag = await page.evaluate(() => window.__MD_EDITOR_E2E__?.getDiagnostics());
     expect(diag?.renderer?.selectionHead).toBe(5);
 
-    // ArrowDown again moves to Line 4 (position 6)
+    // ArrowDown again moves to Line 4 (position 6): leaves the source line and re-renders <hr>.
     await page.keyboard.press("ArrowDown");
+    await expect(thematicBreak).toHaveCount(1);
+    await expect(thematicBreak).toHaveAttribute("aria-selected", "false");
     diag = await page.evaluate(() => window.__MD_EDITOR_E2E__?.getDiagnostics());
     expect(diag?.renderer?.selectionHead).toBe(6);
 
@@ -120,14 +125,18 @@ test.describe("Thematic Break (---) WYSIWYG rendering and cursor fidelity", () =
     await expect(thematicBreak).toHaveAttribute("aria-selected", "true");
     await expect(thematicBreak).toHaveClass(/cm-md-thematic-break-widget--selected/u);
 
-    // ArrowUp again collapses selection to start of thematic break (position 2)
+    // ArrowUp again collapses selection to start of thematic break (position 2):
+    // caret stays on the source line, so no widget is mounted.
     await page.keyboard.press("ArrowUp");
-    await expect(thematicBreak).toHaveAttribute("aria-selected", "false");
+    await expect(thematicBreak).toHaveCount(0);
+    await expect(page.locator(".cm-line", { hasText: "---" })).toHaveCount(1);
     diag = await page.evaluate(() => window.__MD_EDITOR_E2E__?.getDiagnostics());
     expect(diag?.renderer?.selectionHead).toBe(2);
 
-    // ArrowUp again moves to Line 2 (position 1)
+    // ArrowUp again moves to Line 2 (position 1): widget returns unselected.
     await page.keyboard.press("ArrowUp");
+    await expect(thematicBreak).toHaveCount(1);
+    await expect(thematicBreak).toHaveAttribute("aria-selected", "false");
     diag = await page.evaluate(() => window.__MD_EDITOR_E2E__?.getDiagnostics());
     expect(diag?.renderer?.selectionHead).toBe(1);
   });

@@ -70,7 +70,7 @@ let rightSide = contentRect.right - (lineStyle ? parseInt(lineStyle.paddingRight
 3. **光标层独立性**：
    光标位于独立的 `.cm-cursorLayer`，绝对禁止向 `.cm-cursorLayer` 添加此裁剪规则，保证光标在行首/行末位置精准可见。
 4. **行高与选区高度贴合**：
-   正文行高统一由 `var(--theme-editor-line-height, 1.62)` 约束，禁止在不同块级元素间随意覆盖 `line-height`，保证自绘选区矩形与文本字符盒紧密贴合无重叠缝隙。
+   正文行高统一由 `var(--theme-editor-line-height, 1.68)` 约束，且该规则必须限定在 `.cm-md-editor--wysiwyg` 下（源码模式只消费 `--theme-source-line-height`）；禁止在不同块级元素间随意覆盖 `line-height`，保证自绘选区矩形与文本字符盒紧密贴合无重叠缝隙。
 5. **普通段落零 DOM 污染**：
    普通段落行首不得挂载任何产生额外流宽或负边距的 Widget（如旧版 `⋮` 按钮），行首折叠按钮（`FoldToggleWidget`）净流宽为 0，确保标题与各行选区起始位置平齐。
 6. **选区层级与事件穿透契约**：

@@ -73,6 +73,7 @@ class FakeClassList {
 }
 
 class FakeElement extends HTMLElementStub {
+  readonly nodeType = 1;
   readonly dataset: Record<string, string> = {};
   readonly classList = new FakeClassList(this);
   readonly children: FakeElement[] = [];
@@ -114,11 +115,25 @@ class FakeElement extends HTMLElementStub {
     return this.#attributes.get("src") ?? "";
   }
 
-  append(...children: FakeElement[]): void {
-    this.children.push(...children);
+  append(...children: (FakeElement | FakeText)[]): void {
     for (const child of children) {
+      if (child instanceof FakeText) {
+        this.textContent += child.textContent;
+        child.parentNode = this;
+        continue;
+      }
+      this.children.push(child);
       child.parentNode = this;
     }
+  }
+
+  get childNodes(): (FakeElement | FakeText)[] {
+    const nodes: (FakeElement | FakeText)[] = [];
+    if (this.textContent) {
+      nodes.push(new FakeText(this.textContent));
+    }
+    nodes.push(...this.children);
+    return nodes;
   }
 
   cloneNode(deep: boolean): FakeElement {
@@ -139,8 +154,9 @@ class FakeElement extends HTMLElementStub {
     return clone;
   }
 
-  replaceChildren(...children: FakeElement[]): void {
+  replaceChildren(...children: (FakeElement | FakeText)[]): void {
     this.children.length = 0;
+    this.textContent = "";
     this.append(...children);
   }
 
@@ -300,11 +316,23 @@ function dataKeyFromAttribute(name: string): string | null {
   return match[1].replace(/-([a-z])/gu, (_, letter: string) => letter.toUpperCase());
 }
 
+/** 最小文本节点桩：单元格 DOM 只含文本节点与 `<br>` 元素（见 cell-dom.ts）。 */
+class FakeText {
+  readonly nodeType = 3;
+  parentNode: FakeElement | null = null;
+
+  constructor(public textContent: string) {}
+}
+
 class FakeDocument {
   readonly #listeners = new Map<string, Set<EventListener>>();
 
   createElement(tagName: string): HTMLElement {
     return new FakeElement(tagName.toLowerCase(), this) as unknown as HTMLElement;
+  }
+
+  createTextNode(text: string): unknown {
+    return new FakeText(text);
   }
 
   addEventListener(name: string, listener: EventListener): void {
@@ -616,14 +644,15 @@ describe("table widget DOM lifecycle", () => {
     } as unknown as FocusEvent);
     expect(state.doc.toString()).toBe("|  a  | b |\n| - | - |\n|  c  | d |\n");
 
-    // 2) 存在未提交输入：失焦必须回写（沿用既有整行规范化语义）。
+    // 2) 存在未提交输入：失焦必须回写——但只改目标单元格源码跨度，
+    //    行内其它单元格与填充空白逐字保留（不再整行重序列化）。
     editor.textContent = "cc";
     dom.dispatch("focusin", { target: editor } as unknown as FocusEvent);
     dom.dispatch("focusout", {
       target: editor,
       relatedTarget: null,
     } as unknown as FocusEvent);
-    expect(state.doc.toString()).toBe("|  a  | b |\n| - | - |\n| cc | d |\n");
+    expect(state.doc.toString()).toBe("|  a  | b |\n| - | - |\n|  cc  | d |\n");
   });
 
   it("renders an editable grid with Notion-style block handles and a lazy action menu", () => {
@@ -908,8 +937,9 @@ describe("table widget DOM lifecycle", () => {
 
   it("releases every listener on destroy", () => {
     const { dom, document, widget, diagnostics } = createTableWidget();
-    // pointerdown + focusin/out + keydown + click + copy + dragstart（拦掉原生文本拖放）。
-    expect(dom.listenerCount()).toBe(7);
+    // pointerdown + focusin/out + keydown + beforeinput/input + compositionstart/end
+    // + click + copy + paste + dragstart（拦掉原生文本拖放）。
+    expect(dom.listenerCount()).toBe(12);
 
     // 打开菜单（注册文档级点击监听）后再销毁：所有监听都要释放。
     const rowToggle = dom.querySelector<HTMLElement>(

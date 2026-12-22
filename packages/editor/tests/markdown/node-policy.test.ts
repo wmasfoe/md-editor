@@ -45,7 +45,29 @@ describe("Markdown node policy registry", () => {
       // 属主手测驱动：引用式链接也改为普通可编辑文本（原先作为受保护原子，删不掉/进不去）
       renderPolicy: "raw-fallback",
     });
+    // 简写引用 `[label]` 需要文档级定义上下文：命中有效定义才升级为 reference-link，
+    // 未定义/缺少上下文时保持普通文本（不建记录）。
     expect(getMarkdownNodePolicy("Link", "Paragraph", ["LinkMark", "LinkMark"])).toBeNull();
+    expect(
+      getMarkdownNodePolicy("Link", "Paragraph", ["LinkMark", "LinkMark"], undefined, {
+        shortcutReferenceDefined: false,
+      }),
+    ).toBeNull();
+    expect(
+      getMarkdownNodePolicy("Link", "Paragraph", ["LinkMark", "LinkMark"], undefined, {
+        shortcutReferenceDefined: true,
+      }),
+    ).toMatchObject({
+      kind: "reference-link",
+      renderPolicy: "raw-fallback",
+      contentStrategy: "link-label",
+    });
+    // 图片简写 `![label]` 不因标签命中定义而变成引用图（保持普通文本/既有行为）。
+    expect(
+      getMarkdownNodePolicy("Image", "Paragraph", ["LinkMark", "LinkMark"], undefined, {
+        shortcutReferenceDefined: true,
+      }),
+    ).toBeNull();
     expect(getMarkdownNodePolicy("HorizontalRule")).toMatchObject({
       kind: "thematic-break",
       interactionPolicy: "select-atom",

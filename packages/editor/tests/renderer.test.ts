@@ -1304,3 +1304,105 @@ describe("same-document external reconciliation", () => {
     expect(setup.harness.probe().markdown).toBe("alpha\n");
   });
 });
+
+describe("same-content local transactions", () => {
+  it("treats an in-place replacement with identical text as no document change", () => {
+    const setup = createSetup({ markdown: "甲乙\n" });
+    setup.harness.setSelection(2, 0);
+    const before = setup.harness.probe();
+
+    // 选中原文后原位粘贴逐字相同文本：CM 事务 docChanged=true，但最终文本一致。
+    setup.harness.typeAsUser(0, 2, "甲乙");
+
+    const after = setup.harness.probe();
+    expect(setup.changes).toHaveLength(0);
+    expect(after.markdown).toBe("甲乙\n");
+    expect(after.highestPublishedRendererSequence).toBe(before.highestPublishedRendererSequence);
+    expect(after.lastAcknowledgedRendererSequence).toBe(before.lastAcknowledgedRendererSequence);
+    expect(after.contentRevision).toBe(before.contentRevision);
+    expect(after.stateRevision).toBe(before.stateRevision);
+    expect(after.documentTransactionCount).toBe(before.documentTransactionCount + 1);
+    // CM6 事务仍在历史中（撤销栈真实保留），只是没有向宿主发布无变化的正文。
+    expect(after.undoDepth).toBe(before.undoDepth + 1);
+    expect(setup.document.getSnapshot()).toMatchObject({
+      markdown: "甲乙\n",
+      contentRevision: 0,
+      isDirty: false,
+    });
+    // 选区/焦点不被同步层改写；真实撤销栈保留该事务但撤销/重做也不会发布无变化正文。
+    expect([after.selectionAnchor, after.selectionHead]).toEqual([
+      before.selectionAnchor,
+      before.selectionHead,
+    ]);
+    expect(after.focused).toBe(before.focused);
+    expect(setup.harness.undo()).toBe(true);
+    expect(setup.changes).toHaveLength(0);
+    expect(setup.harness.probe().markdown).toBe("甲乙\n");
+    expect(setup.harness.redo()).toBe(true);
+    expect(setup.changes).toHaveLength(0);
+    expect(setup.harness.probe().markdown).toBe("甲乙\n");
+  });
+
+  it("keeps mode switch and real edits working after a same-content replacement", () => {
+    const setup = createSetup({ markdown: "甲乙\n" });
+    setup.harness.setSelection(2, 0);
+    setup.harness.typeAsUser(0, 2, "甲乙");
+
+    const switched = switchEditorModeSafely(setup.document, "source", {
+      operationId: "mode:same-content",
+      renderer: setup.harness.renderer,
+    });
+    expect(switched.ok).toBe(true);
+    expect(setup.harness.probe().mode).toBe("source");
+
+    // 切回 WYSIWYG 后真实编辑仍必须被发布并提交（相同长度不同文字也不能被屏蔽）。
+    expect(
+      switchEditorModeSafely(setup.document, "wysiwyg", {
+        operationId: "mode:same-content-back",
+        renderer: setup.harness.renderer,
+      }).ok,
+    ).toBe(true);
+    setup.harness.setSelection(0, 2);
+    setup.harness.typeAsUser(0, 2, "丙丁");
+    expect(setup.changes).toHaveLength(1);
+    expect(setup.document.getSnapshot()).toMatchObject({
+      markdown: "丙丁\n",
+      contentRevision: 1,
+      isDirty: true,
+    });
+    const probe = setup.harness.probe();
+    expect(probe.highestPublishedRendererSequence).toBe(1);
+    expect(probe.lastAcknowledgedRendererSequence).toBe(1);
+    expect(probe.lastSyncStatus).toBe("acknowledged");
+  });
+
+  it("publishes a real edit that follows a same-content replacement and preserves undo", () => {
+    const setup = createSetup({ markdown: "alpha\n" });
+    // 原位替换为逐字相同内容
+    setup.harness.typeAsUser(0, 5, "alpha");
+    expect(setup.changes).toHaveLength(0);
+    // 随后的真实输入必须正常发布、提交，并可被撤销
+    setup.harness.typeAsUser(5, 5, " beta");
+    expect(setup.changes).toHaveLength(1);
+    expect(setup.document.getSnapshot().markdown).toBe("alpha beta\n");
+    expect(setup.harness.probe().lastSyncStatus).toBe("acknowledged");
+
+    expect(setup.harness.undo()).toBe(true);
+    expect(setup.harness.probe().markdown).toBe("alpha\n");
+    expect(setup.document.getSnapshot().markdown).toBe("alpha\n");
+    expect(setup.harness.probe().lastSyncStatus).toBe("acknowledged");
+  });
+
+  it("still applies external edits after a same-content local replacement", () => {
+    const setup = createSetup({ markdown: "甲乙\n" });
+    setup.harness.setSelection(0, 2);
+    setup.harness.typeAsUser(0, 2, "甲乙");
+    expect(setup.changes).toHaveLength(0);
+
+    const result = applyExternalEdit(setup, "外部\n", "external:same-content");
+    expect(result.status).toBe("applied");
+    expect(setup.harness.probe().markdown).toBe("外部\n");
+    expect(setup.document.getSnapshot().markdown).toBe("外部\n");
+    expect(setup.harness.probe().lastSyncStatus).toBe("acknowledged");
+  });
+});

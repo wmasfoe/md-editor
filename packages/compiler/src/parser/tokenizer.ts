@@ -1,6 +1,6 @@
 import { createHeadingSlugAllocator, slugifyHeading } from "@md-editor/shared";
-import { Marked, Tokenizer, type MarkedExtension, type Token, type Tokens } from "marked";
-import markedCjkFriendly from "marked-cjk-friendly";
+import { isLineBreakHtmlTag } from "@md-editor/shared/internals";
+import { Marked, type Token, type Tokens } from "marked";
 import type {
   BlockToken,
   CompileResult,
@@ -10,6 +10,18 @@ import type {
   TableCellToken,
 } from "../tokens/types.ts";
 import { defaultCalloutTitle } from "@md-editor/plugin-sdk/callout";
+import { decodeCharacterReferences } from "./character-references.ts";
+import { buildContinuationView, type ContinuationView } from "./continuation.ts";
+import {
+  findContainerLeakLine,
+  findNestedBlockquoteLeak,
+  insertOuterBlockquoteBlank,
+} from "./container-boundary.ts";
+import { relexHardBreakBeforeLineBreakTag, hasLazyLineBreakTagLine } from "./hard-break-repair.ts";
+import { isAutolinkToken, toPlainText } from "./inline-text.ts";
+import { buildListItemTokens, relaxedTaskListTokenizer } from "./task-list.ts";
+import { createCjkFriendlyTokenizerExtension } from "./cjk-emphasis-tokenizer.ts";
+import { linkSyntaxTokenizer, readRawLinkSource } from "./link-syntax.ts";
 
 /**
  * Extracts first Heading 1 from Markdown as document title
@@ -48,41 +60,6 @@ export function generateHeadingSlug(text: string): string {
 }
 
 /**
- * marked 默认（纯 CommonMark 语义）的 emStrong 实现，用于把 `_` / `__` 交回标准解析。
- */
-const defaultEmStrong = Tokenizer.prototype.emStrong;
-
-/**
- * CJK 友好的强调 / 删除线定界符扩展（对应 CommonMark「CJK-friendly amendments」）。
- *
- * `marked-cjk-friendly` 是上游实现，但它把 CJK 字符整体按标点对待，`_` 家族会比规范修订
- * 更宽松（例如 `这是 _斜体_文字` 会被解析成斜体）。规范修订刻意保留 `_` 的词内限制，
- * 编辑器语法树（`@md-editor/editor` 的 `cjkFriendlyEmphasisMarkdownExtension`）
- * 也按该口径解析，因此这里只让扩展接管 `*` / `**` / `~~`，`_` / `__` 交回 marked 默认实现，
- * 保证「编辑器所见 = 静态渲染所得」。
- */
-function createCjkFriendlyTokenizerExtension(): MarkedExtension {
-  const cjkTokenizer = markedCjkFriendly().tokenizer;
-  const cjkEmStrong = cjkTokenizer?.emStrong;
-  const cjkDel = cjkTokenizer?.del;
-  if (!cjkEmStrong || !cjkDel) {
-    throw new Error("marked-cjk-friendly 未提供 emStrong/del 覆盖，无法接入 CJK 友好解析");
-  }
-  return {
-    tokenizer: {
-      emStrong(src, maskedSrc, prevChar = "") {
-        return src.startsWith("_")
-          ? defaultEmStrong.call(this, src, maskedSrc, prevChar)
-          : cjkEmStrong.call(this, src, maskedSrc, prevChar);
-      },
-      del(src, maskedSrc, prevChar = "") {
-        return cjkDel.call(this, src, maskedSrc, prevChar);
-      },
-    },
-  };
-}
-
-/**
  * Configures a dedicated Marked instance with math, highlight, and directive extensions
  *
  * 同时接入 CJK 友好的强调/删除线定界符判定：中文标点旁的 `**加粗**`、`~~删除~~`
@@ -96,6 +73,8 @@ function createMarkedLexer(): Marked {
   marked.use({
     gfm: true,
     breaks: false,
+    // 任务列表项：空项与嵌套空项的识别修复（见 task-list.ts）。
+    tokenizer: { ...relaxedTaskListTokenizer, ...linkSyntaxTokenizer },
     extensions: [
       // 1. Math Block: $$ ... $$
       {
@@ -190,29 +169,52 @@ function createMarkedLexer(): Marked {
 
 const markedLexer = createMarkedLexer();
 
+/** 还原容器字段的原始 raw/text；无续行视图时保持原值。 */
+const restoreContainerField = (
+  view: ContinuationView | null,
+  raw: string,
+  token: Token,
+  field: "raw" | "text",
+): string => (view ? view.restoreRaw(raw, token, field) : raw);
+
 /**
  * Converts Marked inline tokens to StaticToken[]
  */
-function convertInlineTokens(tokens?: Token[]): InlineToken[] | undefined {
+function convertInlineTokens(tokens?: Token[], decodeEntities = true): InlineToken[] | undefined {
   if (!tokens || tokens.length === 0) return undefined;
 
   const result: InlineToken[] = [];
+  // CommonMark 6.7：硬换行后下一行行首空白被忽略。仅对真实词法硬换行 `br`
+  //（行尾两空格以上 / 反斜杠 + LF）生效；HTML 的 `<br>` 是 `html` token，不在此列。
+  let afterHardBreak = false;
 
   for (const t of tokens) {
     switch (t.type) {
-      case "text":
+      case "checkbox":
+        // 宽松列表：marked 把任务复选框作为首段 paragraph 的首个 inline 子节点，
+        // 该复选框已由 ListItemToken 的 task/checked 渲染为受控 input。
+        // 这里只跳过这一个真实 checkbox token，后续正文（含第二个合法 `[x]`、行内代码、链接）原样保留；
+        // 不做字面前缀剥离，避免误删正文。
+        continue;
+      case "text": {
+        const rawText = (t as Tokens.Text).text;
+        // 解码前只剪源码行首 ASCII 空格/Tab：`&#32;`、`&nbsp;` 是正文，`raw` 不动。
+        const text = afterHardBreak ? rawText.replace(/^[ \t]+/, "") : rawText;
         result.push({
           type: "text",
           raw: t.raw,
-          text: (t as Tokens.Text).text,
+          // 普通文本是字符引用的语法角色：按语义解码一次（代码、转义、原生 HTML 不走这里）；
+          // 自动链接的子 text 是地址字面量，decodeEntities=false 时不解码。
+          text: decodeEntities ? decodeCharacterReferences(text) : text,
         });
         break;
+      }
       case "strong":
         result.push({
           type: "bold",
           raw: t.raw,
           text: (t as Tokens.Strong).text,
-          tokens: convertInlineTokens((t as Tokens.Strong).tokens),
+          tokens: convertInlineTokens((t as Tokens.Strong).tokens, decodeEntities),
         });
         break;
       case "em":
@@ -220,7 +222,7 @@ function convertInlineTokens(tokens?: Token[]): InlineToken[] | undefined {
           type: "italic",
           raw: t.raw,
           text: (t as Tokens.Em).text,
-          tokens: convertInlineTokens((t as Tokens.Em).tokens),
+          tokens: convertInlineTokens((t as Tokens.Em).tokens, decodeEntities),
         });
         break;
       case "del":
@@ -228,7 +230,7 @@ function convertInlineTokens(tokens?: Token[]): InlineToken[] | undefined {
           type: "strikethrough",
           raw: t.raw,
           text: (t as Tokens.Del).text,
-          tokens: convertInlineTokens((t as Tokens.Del).tokens),
+          tokens: convertInlineTokens((t as Tokens.Del).tokens, decodeEntities),
         });
         break;
       case "highlight": {
@@ -237,7 +239,7 @@ function convertInlineTokens(tokens?: Token[]): InlineToken[] | undefined {
           type: "highlight",
           raw: hToken.raw,
           text: hToken.text,
-          tokens: convertInlineTokens(hToken.tokens),
+          tokens: convertInlineTokens(hToken.tokens, decodeEntities),
         });
         break;
       }
@@ -259,36 +261,84 @@ function convertInlineTokens(tokens?: Token[]): InlineToken[] | undefined {
       }
       case "link": {
         const link = t as Tokens.Link;
+        // marked 的自动链接（尖括号、裸 URL、www.、裸 email）源码就是地址，
+        // 标签文字与目的地都保持字面语义，子 text 同样不解码字符引用。
+        const decodeLinkEntities = !isAutolinkToken(link);
+        const rawSource = readRawLinkSource(link);
         result.push({
           type: "link",
           raw: link.raw,
           href: link.href,
           title: link.title ?? undefined,
+          rawHref: rawSource?.rawHref,
+          rawTitle: rawSource?.rawTitle,
           text: link.text,
-          tokens: convertInlineTokens(link.tokens),
+          tokens: convertInlineTokens(link.tokens, decodeLinkEntities),
+          decodeEntities: decodeLinkEntities,
         });
         break;
       }
       case "image": {
         const img = t as Tokens.Image;
+        const rawSource = readRawLinkSource(img);
         result.push({
           type: "image",
           raw: img.raw,
           href: img.href,
           title: img.title ?? undefined,
-          alt: img.text,
+          rawHref: rawSource?.rawHref,
+          rawTitle: rawSource?.rawTitle,
+          // alt 是纯文本语义：折叠行内标记，只保留文字（嵌套图片取内层描述）
+          alt: img.tokens && img.tokens.length > 0 ? toPlainText(img.tokens) : img.text,
+          // 图片语法的目的地总是 Markdown 语义，需要解码字符引用（示例 32、503 同口径）
+          decodeEntities: true,
         });
         break;
       }
+      case "br":
+        // marked 词法 `br`（行尾反斜杠 / 两个及以上空格）：语义硬换行，不得退化为文本
+        result.push({
+          type: "br",
+          raw: t.raw,
+        });
+        break;
+      case "html": {
+        const htmlToken = t as Tokens.HTML;
+        // 仅当整个 token 恰好是一个合法 `<br>` 标签时才视为硬换行（属性不透传）；
+        // 其它行内 HTML 维持原有的转义文本行为，不启用任意 HTML。
+        if (isLineBreakHtmlTag(htmlToken.raw)) {
+          result.push({
+            type: "br",
+            raw: htmlToken.raw,
+          });
+        } else {
+          result.push({
+            type: "text",
+            raw: htmlToken.raw,
+            text: (htmlToken as { text?: string }).text ?? htmlToken.raw,
+          });
+        }
+        break;
+      }
       case "escape":
-      default:
+        // 反斜杠转义是字面量文本，不解码字符引用
         result.push({
           type: "text",
           raw: t.raw,
           text: (t as { text?: string }).text ?? t.raw,
         });
         break;
+      default: {
+        const text = (t as { text?: string }).text ?? t.raw;
+        result.push({
+          type: "text",
+          raw: t.raw,
+          text: decodeEntities ? decodeCharacterReferences(text) : text,
+        });
+        break;
+      }
     }
+    afterHardBreak = t.type === "br";
   }
 
   return result;
@@ -308,10 +358,13 @@ function convertListItemTokens(
    * 于是 `# A` + `- # A` 产出两个相同的 `id="a"`（实测）。
    */
   allocateSlug: (source: string) => string = createHeadingSlugAllocator(),
+  allowLineBreakTagRepair = true,
+  view: ContinuationView | null = null,
 ): StaticToken[] {
   const result: StaticToken[] = [];
 
-  for (const t of tokens) {
+  for (let i = 0; i < tokens.length; i += 1) {
+    const t = tokens[i] as Token;
     // 1. 任务列表复选框标记符：已由 ListItemToken 的 task/checked 属性全权托管，此处跳过以避免被降级为额外段落文本
     if (t.type === "checkbox") {
       continue;
@@ -323,6 +376,14 @@ function convertListItemTokens(
     // 3. 紧凑列表文本行：marked 在紧凑模式下会将行内标记包装于 Tokens.Text 中
     if (t.type === "text") {
       const txt = t as Tokens.Text;
+      const repaired = allowLineBreakTagRepair
+        ? relexHardBreakBeforeLineBreakTag(txt.raw, txt.text, tokens[i + 1], markedLexer.defaults)
+        : null;
+      if (repaired) {
+        result.push(...(convertInlineTokens(repaired) ?? []));
+        i += 1;
+        continue;
+      }
       const inlines = convertInlineTokens(txt.tokens);
       if (inlines && inlines.length > 0) {
         result.push(...inlines);
@@ -335,8 +396,25 @@ function convertListItemTokens(
       }
       continue;
     }
-    // 4. 其他块级节点（如 paragraph, list, code, blockquote, table 等）走常规块转换
-    const blocks = convertBlockTokens([t], allocateSlug);
+    // 4. 宽松列表的段内硬换行 + 独立 `<br>` 行同样被拆成 paragraph + html 块（\n仅补进 raw）
+    if (t.type === "paragraph") {
+      const para = t as Tokens.Paragraph;
+      const repaired = allowLineBreakTagRepair
+        ? relexHardBreakBeforeLineBreakTag(para.raw, para.text, tokens[i + 1], markedLexer.defaults)
+        : null;
+      if (repaired) {
+        result.push({
+          type: "paragraph",
+          raw: para.raw,
+          text: para.text,
+          tokens: convertInlineTokens(repaired),
+        });
+        i += 1;
+        continue;
+      }
+    }
+    // 5. 其他块级节点（如 paragraph, list, code, blockquote, table 等）走常规块转换
+    const blocks = convertBlockTokens([t], allocateSlug, allowLineBreakTagRepair, view);
     // 若当前列表项为紧凑模式且块仅为单个普通段落，将其展开为纯内联 token，防止在 <li> 中产生多余 <p> 标签引发换行和边距
     if (!loose && blocks.length === 1 && blocks[0].type === "paragraph") {
       const p = blocks[0];
@@ -358,11 +436,25 @@ function convertListItemTokens(
 }
 
 /**
+ * 若容器 raw 的尾部混入了缺必要前缀的外部行，按第一个边界记录拆分位置。
+ */
+function splitContainerLeak(
+  raw: string,
+  kind: "blockquote" | "list",
+): { readonly lines: string[]; readonly at: number } | null {
+  const leak = findContainerLeakLine(raw, kind);
+  if (leak <= 0) return null;
+  return { lines: raw.split("\n"), at: leak };
+}
+
+/**
  * Converts Marked block tokens to StaticToken[]
  */
 function convertBlockTokens(
   tokens: Token[],
   allocateSlug: (source: string) => string = createHeadingSlugAllocator(),
+  allowLineBreakTagRepair = true,
+  view: ContinuationView | null = null,
 ): BlockToken[] {
   const result: BlockToken[] = [];
 
@@ -403,6 +495,34 @@ function convertBlockTokens(
       }
       case "blockquote": {
         const bq = t as Tokens.Blockquote;
+        const leakedQuote = splitContainerLeak(bq.raw, "blockquote");
+        if (leakedQuote) {
+          result.push(
+            ...convertBlockTokens(
+              view
+                ? view.lexRawLines(markedLexer, bq, leakedQuote.lines, 0, leakedQuote.at)
+                : markedLexer.lexer(leakedQuote.lines.slice(0, leakedQuote.at).join("\n")),
+              allocateSlug,
+              allowLineBreakTagRepair,
+              view,
+            ),
+            ...convertBlockTokens(
+              view
+                ? view.lexRawLines(
+                    markedLexer,
+                    bq,
+                    leakedQuote.lines,
+                    leakedQuote.at,
+                    leakedQuote.lines.length,
+                  )
+                : markedLexer.lexer(leakedQuote.lines.slice(leakedQuote.at).join("\n")),
+              allocateSlug,
+              allowLineBreakTagRepair,
+              view,
+            ),
+          );
+          break;
+        }
         const trimmed = bq.text.trim();
         const calloutMatch = trimmed.match(
           /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION|INFO|DANGER)\](?:[ \t]+([^\r\n]+))?(?:\r?\n([\s\S]*))?$/i,
@@ -416,19 +536,53 @@ function convertBlockTokens(
 
           result.push({
             type: "callout",
-            raw: bq.raw,
+            raw: restoreContainerField(view, bq.raw, bq, "raw"),
             calloutType: rawType,
             title,
             bodyText,
-            tokens: convertBlockTokens(innerTokens, allocateSlug),
+            tokens: convertBlockTokens(innerTokens, allocateSlug, allowLineBreakTagRepair),
           });
         } else {
-          result.push({
-            type: "blockquote",
-            raw: bq.raw,
-            text: bq.text,
-            tokens: bq.tokens ? convertBlockTokens(bq.tokens, allocateSlug) : undefined,
-          });
+          const nestedLeak = findNestedBlockquoteLeak(bq.raw);
+          const fixedQuote =
+            nestedLeak > 0
+              ? ((view
+                  ? view.lexRawWithInsertedLine(
+                      markedLexer,
+                      bq,
+                      insertOuterBlockquoteBlank(bq.raw, nestedLeak),
+                      nestedLeak,
+                    )
+                  : markedLexer.lexer(insertOuterBlockquoteBlank(bq.raw, nestedLeak))
+                ).find((token) => token.type === "blockquote") as Tokens.Blockquote | undefined)
+              : undefined;
+          if (fixedQuote) {
+            result.push({
+              type: "blockquote",
+              raw: restoreContainerField(view, bq.raw, bq, "raw"),
+              text: restoreContainerField(view, bq.text, bq, "text"),
+              tokens: convertBlockTokens(
+                fixedQuote.tokens,
+                allocateSlug,
+                allowLineBreakTagRepair && !hasLazyLineBreakTagLine(bq.raw),
+                view,
+              ),
+            });
+          } else {
+            result.push({
+              type: "blockquote",
+              raw: restoreContainerField(view, bq.raw, bq, "raw"),
+              text: restoreContainerField(view, bq.text, bq, "text"),
+              tokens: bq.tokens
+                ? convertBlockTokens(
+                    bq.tokens,
+                    allocateSlug,
+                    allowLineBreakTagRepair && !hasLazyLineBreakTagLine(bq.raw),
+                    view,
+                  )
+                : undefined,
+            });
+          }
         }
         break;
       }
@@ -442,11 +596,13 @@ function convertBlockTokens(
         const title = dc.title || defaultCalloutTitle(dc.directiveType);
         result.push({
           type: "callout",
-          raw: dc.raw,
+          raw: restoreContainerField(view, dc.raw, dc, "raw"),
           calloutType: dc.directiveType,
           title,
           bodyText: dc.body,
-          tokens: dc.tokens ? convertBlockTokens(dc.tokens, allocateSlug) : undefined,
+          tokens: dc.tokens
+            ? convertBlockTokens(dc.tokens, allocateSlug, allowLineBreakTagRepair, view)
+            : undefined,
         });
         break;
       }
@@ -483,22 +639,61 @@ function convertBlockTokens(
       }
       case "list": {
         const lst = t as Tokens.List;
+        const leakedList = splitContainerLeak(lst.raw, "list");
+        if (leakedList) {
+          result.push(
+            ...convertBlockTokens(
+              view
+                ? view.lexRawLines(markedLexer, lst, leakedList.lines, 0, leakedList.at)
+                : markedLexer.lexer(leakedList.lines.slice(0, leakedList.at).join("\n")),
+              allocateSlug,
+              allowLineBreakTagRepair,
+              view,
+            ),
+            ...convertBlockTokens(
+              view
+                ? view.lexRawLines(
+                    markedLexer,
+                    lst,
+                    leakedList.lines,
+                    leakedList.at,
+                    leakedList.lines.length,
+                  )
+                : markedLexer.lexer(leakedList.lines.slice(leakedList.at).join("\n")),
+              allocateSlug,
+              allowLineBreakTagRepair,
+              view,
+            ),
+          );
+          break;
+        }
         const items: ListItemToken[] = lst.items.map((item) => ({
           type: "list_item",
-          raw: item.raw,
+          raw: restoreContainerField(view, item.raw, item, "raw"),
           task: item.task,
           checked: item.checked,
           loose: item.loose,
-          text: item.text,
-          tokens: item.tokens
-            ? convertListItemTokens(item.tokens, item.loose, allocateSlug)
-            : undefined,
+          text: restoreContainerField(view, item.text, item, "text"),
+          // 空任务项去掉标记后无可见正文：渲染层只输出受控 checkbox（见 task-list.ts）。
+          tokens: buildListItemTokens(item, (childTokens) =>
+            childTokens
+              ? convertListItemTokens(
+                  childTokens,
+                  item.loose,
+                  allocateSlug,
+                  allowLineBreakTagRepair,
+                  view,
+                )
+              : undefined,
+          ),
         }));
         result.push({
           type: "list",
-          raw: lst.raw,
+          raw: restoreContainerField(view, lst.raw, lst, "raw"),
           ordered: lst.ordered,
-          start: lst.start ? Number(lst.start) : undefined,
+          // marked 对有序列表把起始编号放在 `start`，无序列表则是空字符串。
+          // 这里显式判类型而不是真值判断：`0` 是合法起始编号（CommonMark 示例 267）。
+          start: lst.ordered && typeof lst.start === "number" ? lst.start : undefined,
           items,
         });
         break;
@@ -508,6 +703,11 @@ function convertBlockTokens(
           type: "thematic_break",
           raw: t.raw,
         });
+        break;
+      case "def":
+        // 链接引用定义（`[label]: dest "title"`）是语法声明，不是可见内容：
+        // 已由 marked 登记进 `tokens.links` 供引用式链接/图片解析使用，这里只跳过输出。
+        // 未定义引用、非法定义与代码块里的同形文本都不是 `def` token，仍按原文显示。
         break;
       case "html":
         result.push({
@@ -587,8 +787,9 @@ export function tokenizeMarkdown(markdown: string, options: TokenizeOptions = {}
     };
   }
 
-  const markedTokens = markedLexer.lexer(content);
-  const staticTokens = convertBlockTokens(markedTokens, createHeadingSlugAllocator());
+  const view = buildContinuationView(content);
+  const markedTokens = view.lex(markedLexer);
+  const staticTokens = convertBlockTokens(markedTokens, createHeadingSlugAllocator(), true, view);
 
   return {
     tokens: staticTokens,

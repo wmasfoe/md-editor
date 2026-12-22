@@ -22,8 +22,14 @@ import {
 
 const SNAPSHOT_PATH = "scripts/packages/public-surface.snapshot.json";
 const MATRIX_PATH = "docs/agent/architecture/public_api_extensibility_matrix.md";
-/** `/internals` 的导出口数：增减必须同时改 matrix 白名单与本数字（人工确认出口）。 */
-const INTERNAL_EXPORT_COUNT = 71;
+/**
+ * 每个 `/internals` 入口的源文件与人工确认的导出数（不跟随运行时实际导出自适应）。
+ * 增减条目必须同时改 matrix 白名单与本表（两者都是人工确认的出口）。
+ */
+const INTERNAL_ENTRY_EXPECTATIONS = {
+  "@md-editor/editor/internals": { file: "packages/editor/src/internals.ts", exportCount: 71 },
+  "@md-editor/shared/internals": { file: "packages/shared/src/internals.ts", exportCount: 2 },
+};
 
 const snapshot = JSON.parse(readFileSync(join(REPO_ROOT, SNAPSHOT_PATH), "utf8"));
 // 单次 Program 覆盖全部入口，避免每个用例重复解析同一张依赖图（实测 ~2.8s）。
@@ -135,16 +141,55 @@ test("/internals 白名单与 matrix 双向交叉", (t) => {
     return;
   }
 
-  const declared = whitelist.map((row) => row.name).toSorted();
-  const actual = namesOf(surface[internalsEntryIds[0]]).toSorted();
-  const undocumented = actual.filter((name) => !declared.includes(name));
-  const dangling = declared.filter((name) => !actual.includes(name));
+  // 逐入口成对校验（entry + name），不能合并成名字集合：否则错包、重复与新增未登记入口都会被掩盖。
+  const declaredByEntry = new Map(internalsEntryIds.map((entryId) => [entryId, []]));
+  const duplicates = [];
+  const unknownEntries = [];
+  const seen = new Set();
+  for (const row of whitelist) {
+    if (!Object.hasOwn(snapshot.entries, row.entry) || !row.entry.endsWith("/internals")) {
+      unknownEntries.push(`${row.entry}: ${row.name}`);
+      continue;
+    }
+    const key = `${row.entry} :: ${row.name}`;
+    if (seen.has(key)) {
+      duplicates.push(key);
+      continue;
+    }
+    seen.add(key);
+    declaredByEntry.get(row.entry).push(row.name);
+  }
+
+  const undocumented = [];
+  const dangling = [];
+  const unregisteredEntries = [];
+  for (const entryId of internalsEntryIds) {
+    const declared = (declaredByEntry.get(entryId) ?? []).toSorted();
+    const actual = namesOf(surface[entryId]).toSorted();
+    if (declared.length === 0) unregisteredEntries.push(entryId);
+    for (const name of actual) {
+      if (!declared.includes(name)) undocumented.push(`${entryId}: ${name}`);
+    }
+    for (const name of declared) {
+      if (!actual.includes(name)) dangling.push(`${entryId}: ${name}`);
+    }
+  }
+
   assert.deepEqual(
-    { undocumented, dangling },
-    { undocumented: [], dangling: [] },
-    `/internals 与 matrix 白名单不一致：\n` +
-      `未登记（在 /internals 里但 matrix 没有）：\n${formatList(undocumented)}\n` +
-      `悬空（matrix 有但 /internals 解析不到）：\n${formatList(dangling)}`,
+    { undocumented, dangling, duplicates, unknownEntries, unregisteredEntries },
+    {
+      undocumented: [],
+      dangling: [],
+      duplicates: [],
+      unknownEntries: [],
+      unregisteredEntries: [],
+    },
+    `/internals 与 matrix 白名单不一致（逐入口逐名双向校验）：\n` +
+      `未登记（在该入口里但 matrix 没有对应条目）：\n${formatList(undocumented)}\n` +
+      `悬空（matrix 有但所属入口解析不到）：\n${formatList(dangling)}\n` +
+      `重复（matrix 重复登记同一入口+名字）：\n${formatList(duplicates)}\n` +
+      `错包（matrix 写了非 /internals 入口或快照里不存在的入口）：\n${formatList(unknownEntries)}\n` +
+      `未登记入口（快照里有 /internals 入口但 matrix 一条都没有）：\n${formatList(unregisteredEntries)}`,
   );
 });
 
@@ -181,42 +226,62 @@ test("X-2：/internals 的每个导出都带 @internal（ts.createProgram 枚举
   const path = await import("node:path");
   const ts = (await import("typescript")).default;
 
-  const internalsPath = path.join(REPO_ROOT, "packages/editor/src/internals.ts");
-  const program = ts.createProgram([internalsPath], {
-    target: ts.ScriptTarget.ES2022,
-    module: ts.ModuleKind.ESNext,
-    skipLibCheck: true,
-  });
-  const checker = program.getTypeChecker();
-  const source = program.getSourceFile(internalsPath);
-  assert.ok(source, "无法加载 internals.ts");
-  const moduleSymbol = checker.getSymbolAtLocation(source);
-  assert.ok(moduleSymbol, "internals.ts 不是可枚举的模块");
-  const exported = checker.getExportsOfModule(moduleSymbol);
+  const internalsEntryIds = entryIds(snapshot.entries).filter((id) => id.endsWith("/internals"));
+  const missingExpectations = internalsEntryIds.filter(
+    (id) => !Object.hasOwn(INTERNAL_ENTRY_EXPECTATIONS, id),
+  );
+  const staleExpectations = Object.keys(INTERNAL_ENTRY_EXPECTATIONS).filter(
+    (id) => !internalsEntryIds.includes(id),
+  );
+  assert.deepEqual(
+    { missingExpectations, staleExpectations },
+    { missingExpectations: [], staleExpectations: [] },
+    `以下 /internals 入口与人工确认的期望表不一致：\n` +
+      `缺少期望（快照里有入口但期望表没有）：${missingExpectations.join(", ") || "无"}\n` +
+      `多余期望（期望表有但快照里没有入口）：${staleExpectations.join(", ") || "无"}`,
+  );
 
-  // 目的：证明"每个非公开导出都标注了 @internal"，而不是"文件里出现过 @internal 字样"。
-  if (exported.length !== INTERNAL_EXPORT_COUNT) {
-    // 增减白名单条目时必须同步本数字与 matrix 文档（两者都是人工确认的出口）。
-    assert.fail(`internals 导出数变化：期望 ${INTERNAL_EXPORT_COUNT}，实际 ${exported.length}`);
-  }
+  for (const entryId of internalsEntryIds) {
+    const expectation = INTERNAL_ENTRY_EXPECTATIONS[entryId];
+    const internalsPath = path.join(REPO_ROOT, expectation.file);
+    const program = ts.createProgram([internalsPath], {
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.ESNext,
+      skipLibCheck: true,
+    });
+    const checker = program.getTypeChecker();
+    const source = program.getSourceFile(internalsPath);
+    assert.ok(source, `无法加载 ${entryId} 的入口文件 ${expectation.file}`);
+    const moduleSymbol = checker.getSymbolAtLocation(source);
+    assert.ok(moduleSymbol, `${entryId} 的入口文件不是可枚举的模块`);
+    const exported = checker.getExportsOfModule(moduleSymbol);
 
-  const internalsText = fs.readFileSync(internalsPath, "utf8");
-  const missing = [];
-  for (const symbol of exported) {
-    const resolved =
-      symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
-    const declaration = resolved.declarations?.[0];
-    const markedOnDeclaration =
-      declaration !== undefined &&
-      ts.getJSDocTags(declaration).some((tag) => tag.tagName.getText() === "internal");
-    // 外部包类型没有"本仓声明"可挂标记，改在 internals.ts 的导出条目上标注。
-    const markedOnSpecifier = new RegExp(
-      `@internal[\\s\\S]{0,60}?\\b${symbol.getName()}\\b`,
-      "u",
-    ).test(internalsText);
-    if (!markedOnDeclaration && !markedOnSpecifier) missing.push(symbol.getName());
+    // 目的：证明"每个非公开导出都标注了 @internal"，而不是"文件里出现过 @internal 字样"。
+    if (exported.length !== expectation.exportCount) {
+      // 增减白名单条目时必须同步本数字与 matrix 文档（两者都是人工确认的出口）。
+      assert.fail(
+        `${entryId} 的导出数变化：期望 ${expectation.exportCount}，实际 ${exported.length}`,
+      );
+    }
+
+    const internalsText = fs.readFileSync(internalsPath, "utf8");
+    const missing = [];
+    for (const symbol of exported) {
+      const resolved =
+        symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
+      const declaration = resolved.declarations?.[0];
+      const markedOnDeclaration =
+        declaration !== undefined &&
+        ts.getJSDocTags(declaration).some((tag) => tag.tagName.getText() === "internal");
+      // 外部包类型没有"本仓声明"可挂标记，改在 internals.ts 的导出条目上标注。
+      const markedOnSpecifier = new RegExp(
+        `@internal[\\s\\S]{0,60}?\\b${symbol.getName()}\\b`,
+        "u",
+      ).test(internalsText);
+      if (!markedOnDeclaration && !markedOnSpecifier) missing.push(symbol.getName());
+    }
+    assert.deepEqual(missing, [], `${entryId} 以下导出缺少 @internal 标注：${missing.join(", ")}`);
   }
-  assert.deepEqual(missing, [], `以下导出缺少 @internal 标注：${missing.join(", ")}`);
 });
 
 test("M-2c：没有任何静态 :root 再声明 --theme-editor-font-size（编辑器是唯一 writer）", async () => {

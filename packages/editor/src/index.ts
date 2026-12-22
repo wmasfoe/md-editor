@@ -30,6 +30,7 @@ export {
 export {
   type CodeMirrorRenderer,
   type CodeMirrorRendererOptions,
+  type MdxModePolicy,
   type CodeBlockLineNumberPortResult,
   type MarkdownLintPortResult,
   type ExternalEditRequest,
