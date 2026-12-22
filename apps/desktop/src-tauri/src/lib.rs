@@ -29,6 +29,7 @@ mod style_learning;
 mod system_info;
 mod text_substitutions;
 mod update_prompt;
+mod webview_snapshot;
 #[cfg(target_os = "macos")]
 mod window_chrome;
 
@@ -319,7 +320,9 @@ pub fn run() {
             dictation::dictation_download_resources,
             dictation::dictation_cancel_resource_download,
             dictation::dictation_open_system_settings,
-            haptics::trigger_haptic_feedback
+            haptics::trigger_haptic_feedback,
+            webview_snapshot::capture_self_webview_snapshot,
+            webview_snapshot::ai_beam_dev_trace
         ])
         .build(tauri::generate_context!())
         .expect("error while building Inkpoint");

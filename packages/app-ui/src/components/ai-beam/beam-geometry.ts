@@ -9,6 +9,28 @@
 /** 光束强度：full 为 0→1 全关点亮首个引擎；subtle 为 1→2 仅新卡片轻量呼应。 */
 export type AiActivationBeamIntensity = "full" | "subtle";
 
+/** GPU 单 Pass 折射底图快照（默认来自 WKWebView.takeSnapshot 的预乘 RGBA8 像素）。 */
+export interface AiActivationBeamBackdrop {
+  readonly width: number;
+  readonly height: number;
+  readonly pixels: Uint8Array;
+  readonly premultiplied?: boolean;
+}
+
+/** 校验底图快照尺寸与 RGBA8 字节长度是否精确匹配。 */
+export function isValidBeamBackdrop(
+  backdrop: AiActivationBeamBackdrop | null | undefined,
+): backdrop is AiActivationBeamBackdrop {
+  if (!backdrop) return false;
+  const { width, height, pixels } = backdrop;
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) {
+    return false;
+  }
+  if (!(pixels instanceof Uint8Array)) return false;
+  const expectedBytes = width * height * 4;
+  return Number.isSafeInteger(expectedBytes) && pixels.byteLength === expectedBytes;
+}
+
 /** 跨窗口广播的 AI 启动光束事件负载（物理坐标 + 源窗口内点击 CSS 坐标）。 */
 export interface AiActivationBeamEventPayload {
   readonly eventId: string;

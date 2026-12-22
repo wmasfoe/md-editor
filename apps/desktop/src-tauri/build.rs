@@ -99,6 +99,9 @@ mod dictation_bridge_build;
 #[path = "src/haptics/macos_bridge/build_support.rs"]
 mod haptics_bridge_build;
 
+#[path = "src/webview_snapshot/macos_bridge/build_support.rs"]
+mod webview_snapshot_bridge_build;
+
 fn compile_macos_dictation_bridge() {
     // Target selection and the non-macOS early return live in the shared helper
     // (`CARGO_CFG_TARGET_OS`), not in host `cfg!(target_os)`. `cc` is a normal
@@ -349,12 +352,27 @@ fn compile_macos_haptics_bridge() {
     });
 }
 
+fn compile_macos_webview_snapshot_bridge() {
+    // Explicit WebKit/AppKit/Foundation/CoreGraphics linkage lives in the
+    // webview_snapshot build plan; non-macOS targets return early.
+    webview_snapshot_bridge_build::run_macos_webview_snapshot_build_for_current_target(|plan| {
+        let mut build = cc::Build::new();
+        build.include(&plan.bridge_dir);
+        build.file(&plan.source);
+        for flag in plan.compile_flags {
+            build.flag(flag);
+        }
+        build.compile(plan.library_name);
+    });
+}
+
 fn main() {
     println!("cargo:rerun-if-env-changed=INKPOINT_REQUIRE_MODERN_DICTATION");
     ensure_pdf_exporter_binary();
     compile_macos_dictation_bridge();
     compile_macos_dictation_swift_bridge();
     compile_macos_haptics_bridge();
+    compile_macos_webview_snapshot_bridge();
     embed_updater_pubkey();
     tauri_build::build();
 }

@@ -1,0 +1,218 @@
+/**
+ * @file ai-beam-snapshot-orchestrator.ts
+ * @description 主窗口与独立设置窗共用的 AI 光晕抓帧编排与 DEV 时序探针（懒加载分包，不进首屏 boot chunk）。
+ */
+
+import type {
+  AiActivationBeamTrigger,
+  BeamFirstFrameInfo,
+  BeamPerfReport,
+} from "@md-editor/app-ui/ai-beam";
+import { listenToCrossWindowAiBeam } from "./ai-activation-beam";
+import { clearBeamEmittedAtDev, readBeamSinceClickMsDev, traceAiBeamDev } from "./ai-beam-trace";
+import {
+  WEBVIEW_SNAPSHOT_DEFAULT_MAX_WIDTH,
+  captureSelfWebviewSnapshot,
+  isGpuBeamSnapshotDisabled,
+  isMacosWebviewSnapshotSupported,
+} from "./webview-snapshot";
+
+function nowPerfMs(): number {
+  if (typeof performance !== "undefined" && typeof performance.now === "function") {
+    return performance.now();
+  }
+  return Date.now();
+}
+
+export interface MainAiBeamListenerHandle {
+  readonly notifyThemeChanged: () => void;
+  readonly handleComplete: (triggerId: string) => void;
+  readonly handleFirstFrame: (info: BeamFirstFrameInfo & { readonly triggerId: string }) => void;
+  readonly handlePerfReport: (report: BeamPerfReport & { readonly triggerId: string }) => void;
+  readonly dispose: () => void;
+}
+
+export function createMainAiBeamRuntime(handlers: {
+  readonly onTrigger: (trigger: AiActivationBeamTrigger | null) => void;
+  readonly onCancel: () => void;
+}): MainAiBeamListenerHandle {
+  let disposed = false;
+  let playbackGeneration = 0;
+  let stateEpoch = 0;
+
+  const bumpStateEpoch = () => {
+    stateEpoch += 1;
+  };
+  if (typeof window !== "undefined") {
+    window.addEventListener("resize", bumpStateEpoch, { passive: true });
+    window.addEventListener("scroll", bumpStateEpoch, { capture: true, passive: true });
+  }
+
+  const stopListen = listenToCrossWindowAiBeam({
+    onTrigger: (next) => {
+      playbackGeneration += 1;
+      const generation = playbackGeneration;
+      const startEpoch = stateEpoch;
+
+      // 新触发或抓帧开始前，先清空旧光晕与显存纹理。
+      handlers.onTrigger(null);
+
+      if (next.intensity !== "full") {
+        handlers.onTrigger(next);
+        return;
+      }
+
+      if (isGpuBeamSnapshotDisabled() || !isMacosWebviewSnapshotSupported()) {
+        handlers.onTrigger({ ...next, backdrop: null });
+        return;
+      }
+
+      const captureStartedAt = nowPerfMs();
+      const rawDelayMs = Number.isFinite(next.delayMs) ? Math.max(0, next.delayMs ?? 0) : 0;
+      const timeoutMs = Math.max(80, Math.min(140, Math.round(rawDelayMs + 45)));
+
+      void captureSelfWebviewSnapshot({
+        maxPixelWidth: WEBVIEW_SNAPSHOT_DEFAULT_MAX_WIDTH,
+        timeoutMs,
+        isStale: () => disposed || playbackGeneration !== generation || stateEpoch !== startEpoch,
+      }).then((result) => {
+        if (disposed || playbackGeneration !== generation) return;
+
+        const elapsedCaptureMs = Math.max(0, nowPerfMs() - captureStartedAt);
+        const remainingDelayMs = Math.max(0, rawDelayMs - elapsedCaptureMs);
+        const stateChanged = stateEpoch !== startEpoch;
+        const backdrop = !stateChanged ? result.backdrop : null;
+        const fallbackReason = stateChanged ? "state-changed" : result.reason;
+
+        if (import.meta.env.DEV) {
+          traceAiBeamDev({
+            stage: "main_snapshot_done",
+            eventId: next.id,
+            sinceClickMs: readBeamSinceClickMsDev(next.id),
+            elapsedMs: result.durationMs,
+            width: backdrop?.width,
+            height: backdrop?.height,
+            backend: backdrop ? "gpu-backdrop" : `svg-rgb:${fallbackReason}`,
+            delayMs: remainingDelayMs,
+          });
+        }
+
+        handlers.onTrigger({
+          ...next,
+          delayMs: remainingDelayMs,
+          backdrop,
+        });
+      });
+    },
+    onCancel: () => {
+      playbackGeneration += 1;
+      handlers.onCancel();
+    },
+  });
+
+  return {
+    notifyThemeChanged: bumpStateEpoch,
+    handleComplete: (triggerId: string) => {
+      clearBeamEmittedAtDev(triggerId);
+    },
+    handleFirstFrame: (info) => {
+      if (!import.meta.env.DEV) return;
+      traceAiBeamDev({
+        stage: "main_first_frame",
+        eventId: info.triggerId,
+        sinceClickMs: readBeamSinceClickMsDev(info.triggerId),
+        backend: info.refractionBackend,
+      });
+    },
+    handlePerfReport: (report) => {
+      if (!import.meta.env.DEV) return;
+      traceAiBeamDev({
+        stage: "beam_done",
+        eventId: report.triggerId,
+        sinceClickMs: readBeamSinceClickMsDev(report.triggerId),
+        backend: report.refractionBackend,
+        receiveLagMs: report.receiveLagMs,
+        delayMs: report.delayMs,
+        waveP95Ms: report.waveP95Ms,
+        waveMaxMs: report.waveMaxMs,
+        tailP95Ms: report.tailP95Ms,
+      });
+    },
+    dispose: () => {
+      disposed = true;
+      playbackGeneration += 1;
+      stopListen?.();
+      if (typeof window !== "undefined") {
+        window.removeEventListener("resize", bumpStateEpoch);
+        window.removeEventListener("scroll", bumpStateEpoch, { capture: true });
+      }
+    },
+  };
+}
+
+export async function captureSettingsBeamBackdrop(options: {
+  readonly triggerId: string;
+  readonly emittedAt: number;
+  readonly timeoutMs: number;
+  readonly isStale: () => boolean;
+}): Promise<AiActivationBeamTrigger["backdrop"]> {
+  if (isGpuBeamSnapshotDisabled() || !isMacosWebviewSnapshotSupported()) {
+    return null;
+  }
+
+  const result = await captureSelfWebviewSnapshot({
+    maxPixelWidth: WEBVIEW_SNAPSHOT_DEFAULT_MAX_WIDTH,
+    timeoutMs: options.timeoutMs,
+    isStale: options.isStale,
+  });
+
+  if (options.isStale()) return null;
+
+  if (import.meta.env.DEV) {
+    traceAiBeamDev({
+      stage: "settings_snapshot_done",
+      eventId: options.triggerId,
+      sinceClickMs: Math.max(0, Date.now() - options.emittedAt),
+      elapsedMs: result.durationMs,
+      width: result.backdrop?.width,
+      height: result.backdrop?.height,
+      backend: result.backdrop ? "gpu-backdrop" : `svg-rgb:${result.reason}`,
+    });
+  }
+
+  return result.backdrop;
+}
+
+export function traceSettingsBeamFirstFrameDev(input: {
+  readonly triggerId: string;
+  readonly emittedAt: number | undefined;
+  readonly backend: string;
+}): void {
+  if (!import.meta.env.DEV) return;
+  traceAiBeamDev({
+    stage: "settings_first_frame",
+    eventId: input.triggerId,
+    sinceClickMs:
+      input.emittedAt !== undefined ? Math.max(0, Date.now() - input.emittedAt) : undefined,
+    backend: input.backend,
+  });
+}
+
+export function traceSettingsBeamPerfReportDev(input: {
+  readonly report: BeamPerfReport & { readonly triggerId: string };
+  readonly emittedAt: number | undefined;
+}): void {
+  if (!import.meta.env.DEV) return;
+  traceAiBeamDev({
+    stage: "beam_done",
+    eventId: input.report.triggerId,
+    sinceClickMs:
+      input.emittedAt !== undefined ? Math.max(0, Date.now() - input.emittedAt) : undefined,
+    backend: input.report.refractionBackend,
+    receiveLagMs: input.report.receiveLagMs,
+    delayMs: input.report.delayMs,
+    waveP95Ms: input.report.waveP95Ms,
+    waveMaxMs: input.report.waveMaxMs,
+    tailP95Ms: input.report.tailP95Ms,
+  });
+}

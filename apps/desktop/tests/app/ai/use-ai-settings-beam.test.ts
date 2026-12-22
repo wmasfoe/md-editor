@@ -10,6 +10,21 @@ const beamEmit = vi.hoisted(() => ({
   emitCancel: vi.fn(),
   warmSender: vi.fn(),
   disposeWarm: vi.fn(),
+  isTauri: vi.fn(() => false),
+  captureSnapshot: vi.fn(),
+}));
+
+vi.mock("@tauri-apps/api/core", () => ({
+  isTauri: beamEmit.isTauri,
+  invoke: vi.fn(),
+}));
+
+vi.mock("../../../src/desktop/webview-snapshot", () => ({
+  WEBVIEW_SNAPSHOT_DEFAULT_MAX_WIDTH: 2560,
+  captureSelfWebviewSnapshot: beamEmit.captureSnapshot,
+  isGpuBeamSnapshotDisabled: () => Boolean(window.__INKPOINT_DISABLE_GPU_BEAM_SNAPSHOT__),
+  isMacosWebviewSnapshotSupported: () =>
+    beamEmit.isTauri() && (navigator.platform || "").toLowerCase().includes("mac"),
 }));
 
 vi.mock("../../../src/desktop/ai-activation-beam", () => ({
@@ -49,11 +64,15 @@ function Harness({ surface }: { readonly surface: "main" | "settings-window" }) 
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  beamEmit.isTauri.mockReturnValue(false);
+  beamEmit.captureSnapshot.mockReset();
   beamEmit.emitBeam.mockClear();
   beamEmit.emitCancel.mockClear();
   beamEmit.warmSender.mockReset();
   beamEmit.disposeWarm.mockReset();
   beamEmit.warmSender.mockReturnValue(beamEmit.disposeWarm);
+  delete window.__INKPOINT_SETTINGS_BEAM_MODE__;
+  delete window.__INKPOINT_DISABLE_GPU_BEAM_SNAPSHOT__;
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -64,6 +83,8 @@ afterEach(() => {
   container?.remove();
   root = undefined;
   container = undefined;
+  delete window.__INKPOINT_SETTINGS_BEAM_MODE__;
+  delete window.__INKPOINT_DISABLE_GPU_BEAM_SNAPSHOT__;
   vi.unstubAllGlobals();
 });
 
@@ -225,5 +246,50 @@ describe("useAiSettingsBeam", () => {
     notify({ engine: "cloud", enabled: false, previousActiveCount: 1, nextActiveCount: 0 });
     expect(beamEmit.emitCancel).not.toHaveBeenCalled();
     expect(latest.cancelToken).toBe(1);
+  });
+
+  it("in macOS Tauri settings-window, emits cross-window synchronously before 70ms GPU snapshot and honors A/B mode flags", async () => {
+    beamEmit.isTauri.mockReturnValue(true);
+    vi.stubGlobal("navigator", {
+      platform: "MacIntel",
+      userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)",
+    });
+
+    const callOrder: string[] = [];
+    const backdrop = { width: 4, height: 4, pixels: new Uint8Array(64), premultiplied: true };
+    beamEmit.emitBeam.mockImplementation(() => {
+      callOrder.push("emitTo");
+    });
+    beamEmit.captureSnapshot.mockImplementation(async () => {
+      callOrder.push("snapshot");
+      return { backdrop, reason: "ok", durationMs: 22 };
+    });
+
+    await act(async () => root?.render(createElement(Harness, { surface: "settings-window" })));
+    await act(async () => {
+      latest.notifyEngineToggle({
+        engine: "cloud",
+        enabled: true,
+        previousActiveCount: 0,
+        nextActiveCount: 1,
+        source: source(),
+      });
+    });
+
+    await vi.waitFor(() => {
+      expect(callOrder).toEqual(["emitTo", "snapshot"]);
+      expect(latest.fullTrigger).toMatchObject({ intensity: "full", backdrop });
+    });
+    expect(beamEmit.captureSnapshot).toHaveBeenCalledWith(
+      expect.objectContaining({ timeoutMs: 70 }),
+    );
+
+    // A/B switch: svg-single skips snapshot and sets refractionMode to "single".
+    window.__INKPOINT_SETTINGS_BEAM_MODE__ = "svg-single";
+    beamEmit.captureSnapshot.mockClear();
+    notify({ engine: "local", enabled: true, previousActiveCount: 0, nextActiveCount: 1 });
+    expect(beamEmit.captureSnapshot).not.toHaveBeenCalled();
+    expect(latest.refractionMode).toBe("single");
+    expect(latest.fullTrigger?.backdrop).toBeUndefined();
   });
 });

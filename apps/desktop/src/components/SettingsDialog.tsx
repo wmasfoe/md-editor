@@ -110,7 +110,7 @@ export function SettingsPage({
     useAppSettings();
   const { toast, showToast } = useToast();
   const ctrl = useSettingsController({ showToast, surface });
-  const aiBeam = useAiSettingsBeam({ surface });
+  const aiBeam = useAiSettingsBeam({ surface, themeMode: ctrl.themeDraft.mode });
   const showFullBeamOverlay = useAiBeamIdleMount(aiBeam.fullTrigger !== null);
   const beamTheme = resolveThemeColorScheme(ctrl.themeDraft.mode) === "dark" ? "dark" : "light";
   const { closeSettings, hideSettingsWindowAfterRollback, saveSettings } = ctrl;
@@ -533,7 +533,10 @@ export function SettingsPage({
             cancelToken={aiBeam.cancelToken}
             theme={beamTheme}
             refractionTargetRef={aiBeam.refractionTargetRef}
+            refractionMode={aiBeam.refractionMode ?? "rgb"}
             debugLabel={import.meta.env.DEV ? "settings" : undefined}
+            onFirstFrame={import.meta.env.DEV ? aiBeam.handleFullFirstFrame : undefined}
+            onPerfReport={import.meta.env.DEV ? aiBeam.handleFullPerfReport : undefined}
             onComplete={aiBeam.handleFullComplete}
           />
         </Suspense>

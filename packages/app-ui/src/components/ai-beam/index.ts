@@ -20,7 +20,9 @@ export {
   clampOffRectOrigin,
   computeCrossWindowDelayMs,
   createBeamEventDeduper,
+  isValidBeamBackdrop,
   projectCrossWindowOrigin,
+  type AiActivationBeamBackdrop,
   type AiActivationBeamEventPayload,
   type AiActivationBeamIntensity,
   type BeamEventDeduper,
@@ -40,7 +42,13 @@ export {
   isBeamRefractionAssetsReady,
   prewarmBeamRefractionAssets,
 } from "./displacement-map";
-export { createBeamPerfTracker, type BeamPerfReport, type BeamPerfTracker } from "./beam-perf";
+export {
+  createBeamPerfTracker,
+  type AiBeamRefractionBackend,
+  type BeamFirstFrameInfo,
+  type BeamPerfReport,
+  type BeamPerfTracker,
+} from "./beam-perf";
 export {
   GLASS_BEAM_CANCEL_FADE_MS,
   GLASS_BEAM_FRAGMENT_SHADER,

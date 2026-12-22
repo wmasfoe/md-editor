@@ -1,7 +1,10 @@
 /**
  * @file beam-perf.ts
- * @description 仅 DEV 构建启用的单次光晕帧率遥测：记录波峰帧与尾段帧耗时，单行输出。
+ * @description 仅 DEV 构建启用的单次光晕帧率遥测：记录波峰帧、尾段帧耗时与折射后端。
  */
+
+/** 当前光束使用的折射后端标识。 */
+export type AiBeamRefractionBackend = "gpu-backdrop" | "svg-rgb" | "svg-single" | "none";
 
 /** 单次光晕结束时输出的 DEV 遥测字段。 */
 export interface BeamPerfReport {
@@ -13,6 +16,13 @@ export interface BeamPerfReport {
   readonly tailP95Ms: number;
   readonly receiveLagMs: number;
   readonly delayMs: number;
+  readonly refractionBackend: AiBeamRefractionBackend;
+}
+
+/** 首帧绘制完成事件负载。 */
+export interface BeamFirstFrameInfo {
+  readonly refractionBackend: AiBeamRefractionBackend;
+  readonly frameNowMs: number;
 }
 
 /** 单次运行期帧采样器。 */
@@ -59,6 +69,9 @@ export function createBeamPerfTracker(options: {
   readonly debugLabel?: string;
   readonly receiveLagMs?: number;
   readonly delayMs: number;
+  readonly refractionBackend?: AiBeamRefractionBackend;
+  readonly onFirstFrame?: (info: BeamFirstFrameInfo) => void;
+  readonly onFinish?: (report: BeamPerfReport) => void;
 }): BeamPerfTracker {
   if (!isDevBuild() || !options.debugLabel) return noopTracker;
   const label = options.debugLabel;
@@ -66,17 +79,23 @@ export function createBeamPerfTracker(options: {
     ? Math.max(0, options.receiveLagMs ?? 0)
     : 0;
   const delayMs = Number.isFinite(options.delayMs) ? Math.max(0, options.delayMs) : 0;
+  const refractionBackend = options.refractionBackend ?? "none";
 
   let previousFrameMs: number | null = null;
   let totalFrames = 0;
   let waveFrames = 0;
   const waveDurations: number[] = [];
   const tailDurations: number[] = [];
+  let firstFrameNotified = false;
   let finished = false;
 
   return {
     recordFrame(frameNowMs: number, elapsedSec: number, waveDurSec: number): void {
       if (finished || !Number.isFinite(frameNowMs)) return;
+      if (!firstFrameNotified) {
+        firstFrameNotified = true;
+        options.onFirstFrame?.({ refractionBackend, frameNowMs });
+      }
       totalFrames += 1;
       const inWave = elapsedSec < waveDurSec;
       if (inWave) waveFrames += 1;
@@ -99,8 +118,10 @@ export function createBeamPerfTracker(options: {
         tailP95Ms: round2(percentile(tailDurations, 0.95)),
         receiveLagMs: round2(receiveLagMs),
         delayMs: round2(delayMs),
+        refractionBackend,
       };
       console.info("[ai-beam-perf]", report);
+      options.onFinish?.(report);
     },
   };
 }
