@@ -16,7 +16,7 @@ import {
 } from "../ai/local-ai-model";
 import { resolveBackgroundDestinationChange } from "../settings/ai-destination-change";
 import { persistLocalAiDataClearedPatch } from "./settings-local-data-persistence";
-import { useSettingsLocalData } from "./useSettingsLocalData";
+import { useSettingsLocalData, type LocalAiDataCleanupProgress } from "./useSettingsLocalData";
 import { useSettingsLocalRuntime } from "./useSettingsLocalRuntime";
 import { useSettingsModelStatuses } from "./useSettingsModelStatuses";
 import { useSettingsConfirmation } from "./useSettingsConfirmation";
@@ -272,18 +272,16 @@ export function useSettingsController({
     };
   }, [surface, syncDrafts]);
 
-  /**
-   * 清理本地数据成功后只把本地模型清理结果补丁到磁盘已保存设置，
-   * 绝不把主题/编辑器等未保存草稿字段整份落盘。
-   */
+  /** 清理后只把本地模型清理结果补丁到磁盘已保存设置，绝不落盘其他未保存草稿字段。 */
   const persistLocalDataCleared = useCallback(
-    () =>
+    (progress?: LocalAiDataCleanupProgress) =>
       persistLocalAiDataClearedPatch({
         loadAppSettings,
         saveAppSettings,
         setBaseline: (settings) => {
           latestPersistedSettingsRef.current = settings;
         },
+        progress,
       }).then(() => undefined),
     [],
   );

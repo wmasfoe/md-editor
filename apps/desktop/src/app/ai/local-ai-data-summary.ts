@@ -28,6 +28,23 @@ export const EMPTY_LOCAL_AI_DATA_SUMMARY: LocalAiDataSummary = {
   hasProfile: false,
 };
 
+export function isLocalModelDownloadedOnDisk(
+  status: LocalAiModelCommandStatus | null | undefined,
+): boolean {
+  if (!status?.modelId) return false;
+  return status.status === "available" || (status.downloadedBytes > 0 && Boolean(status.path));
+}
+
+export function collectDownloadedLocalModelIds(
+  statuses: Readonly<Record<string, LocalAiModelCommandStatus>>,
+): readonly string[] {
+  const downloaded = new Set<string>();
+  for (const status of Object.values(statuses)) {
+    if (isLocalModelDownloadedOnDisk(status)) downloaded.add(status.modelId);
+  }
+  return [...downloaded];
+}
+
 export function isRuntimeInstalledOnDisk(status: LocalAiRuntimeStatus | null | undefined): boolean {
   if (!status) return false;
   return (
@@ -52,11 +69,9 @@ export function buildLocalAiDataSummary(input: {
   let modelBytes = 0;
 
   for (const status of Object.values(modelStatuses)) {
-    if (!status?.modelId) continue;
-    if (status.status === "available" || (status.downloadedBytes > 0 && status.path)) {
-      downloadedIds.add(status.modelId);
-      modelBytes += Math.max(0, status.totalBytes || status.downloadedBytes);
-    }
+    if (!isLocalModelDownloadedOnDisk(status)) continue;
+    downloadedIds.add(status.modelId);
+    modelBytes += Math.max(0, status.totalBytes || status.downloadedBytes);
   }
 
   if (draftLocalModel.status === "available") {

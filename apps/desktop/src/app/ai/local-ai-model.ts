@@ -207,15 +207,10 @@ export async function readAllLocalAiModelsStatus(): Promise<LocalAiModelCommandS
     );
   }
 
-  try {
-    const statuses = await invoke<Array<Partial<LocalAiModelCommandStatus>>>(
-      "get_all_local_ai_models_status",
-    );
-    return statuses.map((status) => toLocalAiModelCommandStatus(status));
-  } catch {
-    const fallback = await readLocalAiModelStatus(DEFAULT_LOCAL_MODEL_ID);
-    return [fallback];
-  }
+  const statuses = await invoke<Array<Partial<LocalAiModelCommandStatus>>>(
+    "get_all_local_ai_models_status",
+  );
+  return statuses.map((status) => toLocalAiModelCommandStatus(status));
 }
 
 export async function checkLocalAiModelsRemoteUpdate(): Promise<LocalAiModelCommandStatus[]> {

@@ -96,6 +96,47 @@ describe("useSettingsEscape", () => {
     expect(event.defaultPrevented).toBe(true);
   });
 
+  it("calls closeSettings strictly once when a SettingsShell-like capture listener runs first", () => {
+    const resolvePending = vi.fn();
+    const closeSettings = vi.fn();
+    // 模拟 SettingsShell 子组件先于父组件 effect 注册同一 window capture 监听。
+    const shellHandler = vi.fn((event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeSettings();
+    });
+    window.addEventListener("keydown", shellHandler, { capture: true });
+    mountEscape({ pending: false, resolvePending, closeSettings });
+    try {
+      const event = pressEscape();
+      expect(closeSettings).toHaveBeenCalledTimes(1);
+      expect(event.defaultPrevented).toBe(true);
+    } finally {
+      window.removeEventListener("keydown", shellHandler, { capture: true });
+    }
+  });
+
+  it("stops same-window listeners registered after the settings hook with stopImmediatePropagation", () => {
+    const resolvePending = vi.fn();
+    const closeSettings = vi.fn();
+    mountEscape({ pending: false, resolvePending, closeSettings });
+    const shellHandler = vi.fn((event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeSettings();
+    });
+    window.addEventListener("keydown", shellHandler, { capture: true });
+    try {
+      pressEscape();
+      expect(closeSettings).toHaveBeenCalledTimes(1);
+      expect(shellHandler).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener("keydown", shellHandler, { capture: true });
+    }
+  });
+
   it("leaves Escape to other open modal dialogs and closes settings otherwise", () => {
     const resolvePending = vi.fn();
     const closeSettings = vi.fn();

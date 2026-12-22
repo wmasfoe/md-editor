@@ -35,8 +35,12 @@ export function useSettingsEscape({
         hasOpenModalDialog: document.querySelector('[role="dialog"][aria-modal="true"]') !== null,
       });
       if (action === "ignore") return;
+      // 同一 window 上的 SettingsShell capture 监听若先执行并已 preventDefault 关闭设置，
+      // 这里不再重复调用 closeSettings；反向顺序则由 stopImmediatePropagation 阻断后续监听。
+      if (action === "close-settings" && event.defaultPrevented) return;
       event.preventDefault();
       event.stopPropagation();
+      event.stopImmediatePropagation();
       if (action === "cancel-confirmation") {
         resolvePendingConfirmation("cancel");
         return;

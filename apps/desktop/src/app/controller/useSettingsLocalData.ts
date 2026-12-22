@@ -12,8 +12,23 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import type { AiLocalModelSettings } from "@md-editor/ai";
 import { deleteLocalAiModel, type LocalAiModelCommandStatus } from "../ai/local-ai-model";
-import { buildLocalAiDataSummary, type LocalAiDataSummary } from "../ai/local-ai-data-summary";
+import {
+  buildLocalAiDataSummary,
+  collectDownloadedLocalModelIds,
+  isRuntimeInstalledOnDisk,
+  type LocalAiDataSummary,
+} from "../ai/local-ai-data-summary";
 import type { LocalAiRuntimeStatus } from "../ai/local-ai-runtime-state";
+
+/** 清理失败后的分步结果与磁盘真实状态，用于仅持久化已确认删除项的最小化变更。 */
+export interface LocalAiDataCleanupProgress {
+  readonly deletedRuntime: boolean;
+  readonly deletedModelIds: readonly string[];
+  /** 失败后重新读盘确认的运行时安装状态；读取失败时省略，按 deletedRuntime 兜底。 */
+  readonly runtimeInstalledOnDisk?: boolean;
+  /** 失败后重新读盘确认仍存在的已下载模型 ID；读取失败时省略，按 deletedModelIds 兜底。 */
+  readonly downloadedModelIdsOnDisk?: readonly string[];
+}
 
 export interface UseSettingsLocalDataOptions {
   readonly runtimeStatus: LocalAiRuntimeStatus | null;
@@ -24,7 +39,7 @@ export interface UseSettingsLocalDataOptions {
   /** 主动读取磁盘上的真实模型状态并刷新界面状态。 */
   readonly refreshModelStatuses: () => Promise<Record<string, LocalAiModelCommandStatus>>;
   /** 基于磁盘已保存设置做最小化 patch 持久化（只清理本地模型状态，不落盘其他草稿）。 */
-  readonly persistLocalDataCleared: () => Promise<void>;
+  readonly persistLocalDataCleared: (progress?: LocalAiDataCleanupProgress) => Promise<void>;
   readonly deleteRuntimeSilent: () => Promise<void>;
   readonly applyLocalModelStatus: (status: LocalAiModelCommandStatus) => void;
   readonly showToast: (message: string) => void;
@@ -114,7 +129,10 @@ export function useSettingsLocalData({
   );
 
   const refreshAfterFailure = useCallback(async () => {
-    await Promise.allSettled([refreshRuntimeStatus(), refreshModelStatuses()]);
+    const [runtimeResult, modelResult] = await Promise.allSettled([
+      refreshRuntimeStatus(),
+      refreshModelStatuses(),
+    ]);
     if (isTauri() || isE2eForcedLocalData()) {
       try {
         setHasLocalProfile(await probeLocalProfilePresence());
@@ -122,12 +140,18 @@ export function useSettingsLocalData({
         // 刷新画像存在性失败时保留现有状态，不覆盖原始错误提示。
       }
     }
+    return {
+      runtimeStatus: runtimeResult.status === "fulfilled" ? runtimeResult.value : undefined,
+      modelStatuses: modelResult.status === "fulfilled" ? modelResult.value : undefined,
+    };
   }, [refreshModelStatuses, refreshRuntimeStatus]);
 
   const clearLocalData = useCallback(async () => {
     if (isClearing) return;
     setIsClearing(true);
     onErrorRef.current(null);
+    let deletedRuntime = false;
+    const deletedModelIds = new Set<string>();
     try {
       // 清理前必须读取磁盘真实状态：状态未加载（null/空）时不能误判为「没有可清理数据」。
       const [freshRuntime, freshModels] = await Promise.all([
@@ -149,12 +173,14 @@ export function useSettingsLocalData({
       if (isTauri()) {
         if (cleanupSummary.runtimeInstalled) {
           await deleteRuntimeSilent();
+          deletedRuntime = true;
         }
         for (const modelId of cleanupSummary.downloadedModelIds) {
           const deleted = await deleteLocalAiModel(modelId);
           if (deleted.status === "failed" || deleted.error) {
             throw new Error(deleted.error ?? `本地模型 ${modelId} 删除失败。`);
           }
+          deletedModelIds.add(modelId);
           applyLocalModelStatus(deleted);
         }
         const [styleHost, feedback, store] = await Promise.all([
@@ -194,7 +220,25 @@ export function useSettingsLocalData({
       setHasLocalProfile(false);
       showToastRef.current(translateRef.current("settings.ai.clearLocalDataDone"));
     } catch (error) {
-      await refreshAfterFailure();
+      const refreshed = await refreshAfterFailure();
+      if (deletedRuntime || deletedModelIds.size > 0) {
+        // 中途失败也按当前磁盘真实状态持久化已确认删除项，避免不保存关闭后残留过期 ai.localModel。
+        const progress: LocalAiDataCleanupProgress = {
+          deletedRuntime,
+          deletedModelIds: [...deletedModelIds],
+          runtimeInstalledOnDisk: refreshed.runtimeStatus
+            ? isRuntimeInstalledOnDisk(refreshed.runtimeStatus)
+            : undefined,
+          downloadedModelIdsOnDisk: refreshed.modelStatuses
+            ? collectDownloadedLocalModelIds(refreshed.modelStatuses)
+            : undefined,
+        };
+        try {
+          await persistLocalDataCleared(progress);
+        } catch (persistError: unknown) {
+          console.warn("清理失败后持久化本地 AI 状态失败", persistError);
+        }
+      }
       const failure = toClearError(error);
       const message = failure.message;
       onErrorRef.current(message);
