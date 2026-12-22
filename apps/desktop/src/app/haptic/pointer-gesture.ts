@@ -18,6 +18,11 @@ export interface TrustedPointerGestureTracker {
    * 才确认指针点击；detail=0 的转发 click 保持已确认手势或清理未确认的候选。
    */
   recordClick: (isTrusted: boolean, detail: number) => void;
+  /**
+   * 控件自身 blur（例如已聚焦开关在点击 label 文字时先于 click 失焦）在本次主指针
+   * pointerdown 尚未确认前不得清除候选；无待确认 pointerdown 时按取消处理。
+   */
+  recordBlur: () => void;
   cancel: () => void;
   /** 只有已确认的可信指针点击且 1 秒内发生 change 才返回 true，并立即消费。 */
   consume: () => boolean;
@@ -66,6 +71,10 @@ export function createTrustedPointerGestureTracker(
         return;
       }
       gesture = { trusted: true, at: current };
+    },
+    recordBlur() {
+      if (pointerDown !== null) return;
+      cancel();
     },
     cancel,
     consume() {

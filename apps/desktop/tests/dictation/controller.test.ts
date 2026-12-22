@@ -69,6 +69,7 @@ class FakeBridge implements DictationBridge {
     readonly onEvent: (event: DictationEvent) => void;
   }> = [];
   readonly stopCalls: Array<{ readonly sessionId: string; readonly cancel: boolean }> = [];
+  readonly confirmStoppedCalls: string[][] = [];
   readonly hapticCalls: DictationHapticPattern[] = [];
   readonly handlers = new Map<string, (event: DictationEvent) => void>();
   hapticImpl: ((pattern: DictationHapticPattern) => void | Promise<void>) | null = null;
@@ -84,6 +85,7 @@ class FakeBridge implements DictationBridge {
       }) => Promise<void>)
     | null = null;
   stopImpl: ((input: { sessionId: string; cancel: boolean }) => Promise<boolean>) | null = null;
+  confirmStoppedImpl: ((sessionIds: readonly string[]) => Promise<readonly string[]>) | null = null;
 
   prepare(input: { locale: string; requestAccess: boolean }): Promise<DictationPrepareStatus> {
     this.prepareCalls.push(input);
@@ -103,6 +105,11 @@ class FakeBridge implements DictationBridge {
     this.stopCalls.push(input);
     if (this.stopImpl) return this.stopImpl(input);
     return Promise.resolve(true);
+  }
+  confirmStopped(sessionIds: readonly string[]): Promise<readonly string[]> {
+    this.confirmStoppedCalls.push([...sessionIds]);
+    if (this.confirmStoppedImpl) return this.confirmStoppedImpl(sessionIds);
+    return Promise.resolve([]);
   }
   haptic(pattern: DictationHapticPattern): void | Promise<void> {
     this.hapticCalls.push(pattern);
@@ -1581,5 +1588,167 @@ describe("DictationController microphone activity gate", () => {
     await flushMicrotasks();
     expect(env.micEvents).toEqual([true, false]);
     expect(env.bridge.stopCalls).toHaveLength(4);
+  });
+});
+
+describe("DictationController native stop confirmation and recovery", () => {
+  it("resolves false stops without hanging, exhausts three retries, and releases on a later native stopped notification", async () => {
+    const env = setup();
+    env.bridge.stopImpl = async () => false;
+    const sessionId = await startListening(env);
+    expect(env.controller.cancelActive("escape")).toBe(true);
+    await flushMicrotasks();
+    expect(env.micEvents).toEqual([true]);
+    expect(env.bridge.stopCalls).toHaveLength(1);
+    expect(env.clock.pendingCount()).toBe(1);
+
+    for (const delay of DICTATION_MIC_STOP_RETRY_DELAYS_MS) {
+      env.clock.advance(delay);
+      await flushMicrotasks();
+    }
+    expect(env.bridge.stopCalls).toHaveLength(4);
+    expect(env.clock.pendingCount()).toBe(0);
+    expect(env.micEvents).toEqual([true]);
+    expect(env.controller.getState().phase).toBe("idle");
+    expect(env.clock.now).toBeGreaterThanOrEqual(3_500);
+
+    await emitEvent(env, sessionId, { type: "stopped", sessionId });
+    expect(env.micEvents).toEqual([true, false]);
+    expect(env.bridge.stopCalls).toHaveLength(4);
+    await emitEvent(env, sessionId, { type: "stopped", sessionId });
+    expect(env.micEvents).toEqual([true, false]);
+  });
+
+  it("does not change dictation UI phase when a native stopped notification arrives during finalizing", async () => {
+    const env = setup();
+    const sessionId = await startListening(env);
+    env.controller.handleRelease("body");
+    expect(env.controller.getState().phase).toBe("finalizing");
+    await emitEvent(env, sessionId, { type: "stopped", sessionId });
+    expect(env.micEvents).toEqual([true, false]);
+    expect(env.controller.getState().phase).toBe("finalizing");
+    await emitEvent(env, sessionId, { type: "final", text: "完成" });
+    expect(env.controller.getState().phase).toBe("success");
+    expect(env.micEvents).toEqual([true, false]);
+  });
+
+  it("reconciles a coalesced confirmation query only for the original session without touching a new session", async () => {
+    const env = setup();
+    env.bridge.stopImpl = async () => false;
+    await startListening(env);
+    const oldSessionId = env.bridge.startCalls.at(-1)!.sessionId;
+    expect(env.controller.cancelActive("escape")).toBe(true);
+    await flushMicrotasks();
+    for (const delay of DICTATION_MIC_STOP_RETRY_DELAYS_MS) {
+      env.clock.advance(delay);
+      await flushMicrotasks();
+    }
+    expect(env.clock.pendingCount()).toBe(0);
+
+    expect(env.controller.handleHoldStart("body")).toBe(true);
+    const newSessionId = env.bridge.startCalls.at(-1)!.sessionId;
+    expect(newSessionId).not.toBe(oldSessionId);
+    await emitEvent(env, newSessionId, { type: "listening" });
+    expect(env.micEvents).toEqual([true]);
+
+    let resolveQuery!: (ids: readonly string[]) => void;
+    env.bridge.confirmStoppedImpl = () =>
+      new Promise<readonly string[]>((resolve) => {
+        resolveQuery = resolve;
+      });
+    const first = env.controller.reconcileStoppedSessions();
+    const second = env.controller.reconcileStoppedSessions();
+    await flushMicrotasks();
+    expect(env.bridge.confirmStoppedCalls).toHaveLength(1);
+    expect(env.bridge.confirmStoppedCalls[0]).toEqual([oldSessionId, newSessionId]);
+    resolveQuery([oldSessionId]);
+    await Promise.all([first, second]);
+    expect(env.micEvents).toEqual([true]);
+    expect(env.bridge.stopCalls).toHaveLength(4);
+
+    await emitEvent(env, newSessionId, { type: "stopped", sessionId: oldSessionId });
+    expect(env.micEvents).toEqual([true]);
+    await emitEvent(env, newSessionId, { type: "stopped", sessionId: newSessionId });
+    expect(env.micEvents).toEqual([true, false]);
+  });
+
+  it("keeps mute when recovery query fails and releases on a later confirmed recovery without replay", async () => {
+    const env = setup();
+    env.bridge.stopImpl = async () => Promise.reject(new Error("ipc unavailable"));
+    const sessionId = await startListening(env);
+    expect(env.controller.cancelActive("escape")).toBe(true);
+    await flushMicrotasks();
+    for (const delay of DICTATION_MIC_STOP_RETRY_DELAYS_MS) {
+      env.clock.advance(delay);
+      await flushMicrotasks();
+    }
+    expect(env.bridge.stopCalls).toHaveLength(4);
+    expect(env.clock.pendingCount()).toBe(0);
+    expect(env.micEvents).toEqual([true]);
+
+    env.bridge.confirmStoppedImpl = async () => {
+      throw new Error("query unavailable");
+    };
+    await env.controller.reconcileStoppedSessions();
+    expect(env.micEvents).toEqual([true]);
+    expect(env.clock.pendingCount()).toBe(0);
+
+    env.bridge.confirmStoppedImpl = async () => [sessionId];
+    await env.controller.reconcileStoppedSessions();
+    expect(env.micEvents).toEqual([true, false]);
+    expect(env.bridge.stopCalls).toHaveLength(4);
+    expect(env.clock.pendingCount()).toBe(0);
+    expect(env.controller.getState().phase).toBe("idle");
+  });
+
+  it("releases after dispose via a late native stopped notification without queued replay", async () => {
+    const env = setup();
+    env.bridge.stopImpl = async () => false;
+    const sessionId = await startListening(env);
+    env.controller.dispose();
+    await flushMicrotasks();
+    for (const delay of DICTATION_MIC_STOP_RETRY_DELAYS_MS) {
+      env.clock.advance(delay);
+      await flushMicrotasks();
+    }
+    expect(env.bridge.stopCalls).toHaveLength(4);
+    expect(env.clock.pendingCount()).toBe(0);
+    expect(env.micEvents).toEqual([true]);
+
+    await emitEvent(env, sessionId, { type: "stopped", sessionId });
+    expect(env.micEvents).toEqual([true, false]);
+    expect(env.bridge.stopCalls).toHaveLength(4);
+    expect(env.controller.getState().phase).toBe("idle");
+  });
+
+  it("keeps an overlapping new session muted when the older session's stopped notification arrives", async () => {
+    const env = setup();
+    env.bridge.stopImpl = async () => false;
+    await becomeReady(env);
+    expect(env.controller.handleHoldStart("body")).toBe(true);
+    const oldSessionId = env.bridge.startCalls.at(-1)!.sessionId;
+    await emitEvent(env, oldSessionId, { type: "listening" });
+    expect(env.controller.cancelActive("escape")).toBe(true);
+    await flushMicrotasks();
+
+    expect(env.controller.handleHoldStart("body")).toBe(true);
+    const newSessionId = env.bridge.startCalls.at(-1)!.sessionId;
+    expect(newSessionId).not.toBe(oldSessionId);
+    await emitEvent(env, newSessionId, { type: "listening" });
+    expect(env.micEvents).toEqual([true]);
+
+    await emitEvent(env, oldSessionId, { type: "stopped", sessionId: oldSessionId });
+    expect(env.micEvents).toEqual([true]);
+    await emitEvent(env, oldSessionId, { type: "stopped", sessionId: newSessionId });
+    expect(env.micEvents).toEqual([true]);
+
+    await emitEvent(env, newSessionId, { type: "stopped", sessionId: newSessionId });
+    expect(env.micEvents).toEqual([true, false]);
+  });
+
+  it("skips the confirmation query when nothing is pending", async () => {
+    const env = setup();
+    await env.controller.reconcileStoppedSessions();
+    expect(env.bridge.confirmStoppedCalls).toHaveLength(0);
   });
 });

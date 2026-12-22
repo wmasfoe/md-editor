@@ -65,3 +65,143 @@ export class MicStopRetryScheduler {
     this.#states.delete(session);
   }
 }
+
+export interface MicStopSession {
+  readonly id: string;
+}
+
+interface MicStopGateEntry<S extends MicStopSession> {
+  readonly session: S;
+  readonly generation: number;
+}
+
+export interface MicStopGateOptions {
+  readonly stop: (sessionId: string, cancel: boolean) => Promise<boolean>;
+  readonly confirmStopped?: (sessionIds: readonly string[]) => Promise<readonly string[]>;
+  readonly setTimer: (callback: () => void, ms: number) => unknown;
+  readonly clearTimer: (handle: unknown) => void;
+  readonly delaysMs: readonly number[];
+  readonly onActiveChange: (active: boolean) => void;
+}
+
+/**
+ * Separates UI sessions from pending native-stop confirmations. Entries are
+ * keyed by session id and survive UI cleanup/dispose until a session-matched
+ * native stopped notification, stop confirmation, or coalesced query confirms.
+ */
+export class MicStopGate<S extends MicStopSession = MicStopSession> {
+  readonly #options: MicStopGateOptions;
+  readonly #entries = new Map<string, MicStopGateEntry<S>>();
+  readonly #scheduler: MicStopRetryScheduler;
+  #reconcilePromise: Promise<void> | null = null;
+
+  constructor(options: MicStopGateOptions) {
+    this.#options = options;
+    this.#scheduler = new MicStopRetryScheduler({
+      setTimer: options.setTimer,
+      clearTimer: options.clearTimer,
+      delaysMs: options.delaysMs,
+    });
+  }
+
+  begin(session: S): void {
+    const previous = this.#entries.get(session.id);
+    const generation = (previous?.generation ?? 0) + 1;
+    const wasActive = this.#entries.size > 0;
+    this.#entries.set(session.id, { session, generation });
+    if (!wasActive) this.#notifyActive(true);
+  }
+
+  end(session: S): void {
+    const entry = this.#entries.get(session.id);
+    if (!entry || entry.session !== session) return;
+    this.#remove(session.id, session);
+  }
+
+  requestStop(session: S, cancel: boolean): void {
+    const entry = this.#entries.get(session.id);
+    if (!entry || entry.session !== session) return;
+    this.#attempt(session, cancel);
+    void Promise.resolve().then(() => {
+      if (this.#entries.get(session.id)?.session !== session) return;
+      this.#scheduler.schedule(session, () => {
+        const current = this.#entries.get(session.id);
+        if (!current || current.session !== session) return false;
+        this.#attempt(session, cancel);
+        return true;
+      });
+    });
+  }
+
+  handleNativeStopped(session: S, sessionId: string): void {
+    const entry = this.#entries.get(sessionId);
+    if (!entry || entry.session !== session) return;
+    this.#remove(sessionId, session);
+  }
+
+  reconcile(): Promise<void> {
+    if (this.#reconcilePromise) return this.#reconcilePromise;
+    const pending = [...this.#entries.values()].map(({ session, generation }) => ({
+      session,
+      generation,
+    }));
+    const query = this.#options.confirmStopped;
+    if (pending.length === 0 || !query) return Promise.resolve();
+    const run = Promise.resolve()
+      .then(() => query(pending.map((entry) => entry.session.id)))
+      .then((confirmed) => {
+        if (!Array.isArray(confirmed)) return;
+        for (const sessionId of confirmed) {
+          if (typeof sessionId !== "string") continue;
+          const match = pending.find((entry) => entry.session.id === sessionId);
+          if (match) this.#confirm(match.session, sessionId, match.generation);
+        }
+      })
+      .catch(() => undefined);
+    this.#reconcilePromise = run;
+    void run.then(() => {
+      if (this.#reconcilePromise === run) this.#reconcilePromise = null;
+    });
+    return run;
+  }
+
+  #attempt(session: S, cancel: boolean): void {
+    const entry = this.#entries.get(session.id);
+    if (!entry || entry.session !== session) return;
+    const generation = entry.generation;
+    let promise: Promise<boolean>;
+    try {
+      promise = Promise.resolve(this.#options.stop(session.id, cancel));
+    } catch {
+      return;
+    }
+    void promise.then(
+      (confirmed) => {
+        if (confirmed !== true) return;
+        this.#confirm(session, session.id, generation);
+      },
+      () => undefined,
+    );
+  }
+
+  #confirm(session: S, sessionId: string, generation?: number): void {
+    const entry = this.#entries.get(sessionId);
+    if (!entry || entry.session !== session) return;
+    if (generation !== undefined && entry.generation !== generation) return;
+    this.#remove(sessionId, session);
+  }
+
+  #remove(sessionId: string, session: S): void {
+    this.#entries.delete(sessionId);
+    this.#scheduler.clear(session);
+    if (this.#entries.size === 0) this.#notifyActive(false);
+  }
+
+  #notifyActive(active: boolean): void {
+    try {
+      this.#options.onActiveChange(active);
+    } catch {
+      // 音频静音是旁路反馈，异常不得影响听写会话。
+    }
+  }
+}

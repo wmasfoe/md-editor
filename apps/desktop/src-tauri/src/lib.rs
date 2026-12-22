@@ -318,6 +318,7 @@ pub fn run() {
             dictation::dictation_prepare,
             dictation::dictation_start,
             dictation::dictation_stop,
+            dictation::dictation_confirm_stopped,
             dictation::dictation_download_resources,
             dictation::dictation_cancel_resource_download,
             dictation::dictation_open_system_settings,

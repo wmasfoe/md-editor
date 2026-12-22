@@ -3,7 +3,7 @@
  * @description 云端 AI 引擎卡片：独立开关 + 渐进式披露的协议 / 预设 / 端点 / 连接测试。
  */
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CheckCircleIcon, ExclamationCircleIcon } from "@heroicons/react/24/outline";
 import { useTranslation } from "@md-editor/i18n";
 import {
@@ -76,6 +76,11 @@ export function CloudAiEngineCard({
   const cardRef = useRef<HTMLElement | null>(null);
   const switchRef = useRef<HTMLSpanElement | null>(null);
   const pointerGestureRef = useRef(createTrustedPointerGestureTracker());
+  useEffect(() => {
+    const cancelGesture = () => pointerGestureRef.current.cancel();
+    window.addEventListener("blur", cancelGesture);
+    return () => window.removeEventListener("blur", cancelGesture);
+  }, []);
   const [testState, setTestState] = useState<{
     status: "idle" | "testing" | "success" | "error";
     message: string;
@@ -87,7 +92,9 @@ export function CloudAiEngineCard({
     aiSettingsDraft.endpoints[activeProtocol] ?? aiSettingsDraft.endpoints.openai;
 
   const handleToggle = (checked: boolean) => {
-    const trustedPointerClick = pointerGestureRef.current.consume();
+    // 0→1 成功路径才消费可信指针手势；关闭路径只清理残留，不携带 trusted 标记。
+    const trustedPointerClick = checked && pointerGestureRef.current.consume();
+    if (!checked) pointerGestureRef.current.cancel();
     if (onToggleEnabled) {
       onToggleEnabled(checked, {
         switchElement: switchRef.current,
@@ -149,7 +156,8 @@ export function CloudAiEngineCard({
         }}
         onKeyDownCapture={() => pointerGestureRef.current.cancel()}
         onPointerCancel={() => pointerGestureRef.current.cancel()}
-        onBlur={() => pointerGestureRef.current.cancel()}
+        onPointerLeave={() => pointerGestureRef.current.cancel()}
+        onBlur={() => pointerGestureRef.current.recordBlur()}
       >
         <span className="min-w-0 flex-1">
           <span id="cloud-ai-engine-title" className={settingsFieldLabelClassName}>

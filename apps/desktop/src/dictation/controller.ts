@@ -33,7 +33,7 @@ import type {
 } from "./editor-adapter.ts";
 import { DictationFeedbackTimers } from "./feedback-timers.ts";
 import { permissionDisplayCode, probeDictationPermission } from "./permission-probe.ts";
-import { MicStopRetryScheduler } from "./mic-stop-retry.ts";
+import { MicStopGate } from "./mic-stop-retry.ts";
 import { createDictationSessionId } from "./session-id.ts";
 import {
   clearSessionTimer,
@@ -121,11 +121,7 @@ export class DictationController {
   #prepareToken = 0;
   #applying = false;
   readonly #feedback: DictationFeedbackTimers;
-  readonly #micActiveSessions = new Set<Session>();
-  /** Bumped on every gate (re)activation so a stale stop confirmation cannot release a later capture. */
-  readonly #micGateGenerations = new WeakMap<Session, number>();
-  readonly #micStopRetries: MicStopRetryScheduler;
-  #reportedMicActive = false;
+  readonly #micGate: MicStopGate<Session>;
 
   constructor(options: DictationControllerOptions) {
     this.#options = options;
@@ -140,10 +136,17 @@ export class DictationController {
       ((handle) => {
         globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>);
       });
-    this.#micStopRetries = new MicStopRetryScheduler({
+    this.#micGate = new MicStopGate<Session>({
+      stop: (sessionId, cancel) => this.#options.bridge.stop({ sessionId, cancel }),
+      ...(this.#options.bridge.confirmStopped
+        ? { confirmStopped: (sessionIds) => this.#options.bridge.confirmStopped!(sessionIds) }
+        : {}),
       setTimer: this.#setTimer,
       clearTimer: this.#clearTimer,
       delaysMs: DICTATION_MIC_STOP_RETRY_DELAYS_MS,
+      onActiveChange: (active) => {
+        this.#options.onMicrophoneActiveChange?.(active);
+      },
     });
     this.#createId = options.createId ?? createDictationSessionId;
     this.#uiLocale = options.uiLocale ?? "zh";
@@ -257,27 +260,17 @@ export class DictationController {
    * 主动请求只发生在设置页；这里保留 `requestAccess` 参数是为了让宿主的
    * 「从系统设置改完权限回来」路径也能主动重查。
    */
-  #notifyMicActive(): void {
-    const active = this.#micActiveSessions.size > 0;
-    if (active === this.#reportedMicActive) return;
-    this.#reportedMicActive = active;
-    try {
-      this.#options.onMicrophoneActiveChange?.(active);
-    } catch {
-      // 音频静音是旁路反馈，异常不得影响听写会话。
-    }
-  }
-
   #beginMicSession(session: Session): void {
-    this.#micGateGenerations.set(session, (this.#micGateGenerations.get(session) ?? 0) + 1);
-    this.#micActiveSessions.add(session);
-    this.#notifyMicActive();
+    this.#micGate.begin(session);
   }
 
   #endMicSession(session: Session): void {
-    if (!this.#micActiveSessions.delete(session)) return;
-    this.#micStopRetries.clear(session);
-    this.#notifyMicActive();
+    this.#micGate.end(session);
+  }
+
+  /** Coalesced recovery reconciliation for pending native stop confirmations. */
+  reconcileStoppedSessions(): Promise<void> {
+    return this.#micGate.reconcile();
   }
 
   async refreshPermission(requestAccess: boolean): Promise<void> {
@@ -440,6 +433,10 @@ export class DictationController {
           sessionId: session.id,
           locale: session.locale,
           onEvent: (event) => {
+            if (event.type === "stopped") {
+              this.#micGate.handleNativeStopped(session, event.sessionId);
+              return;
+            }
             this.#handleNativeEvent(session.token, event);
           },
         }),
@@ -480,7 +477,7 @@ export class DictationController {
     const session = this.#session;
     if (!session || session.token !== token) return;
     const event = normalizeDictationEvent(raw);
-    if (!event) return;
+    if (!event || event.type === "stopped") return;
     switch (event.type) {
       case "listening": {
         // 进入收音只震一次：会话内标记防止重复 listening 事件反复触发；
@@ -747,39 +744,7 @@ export class DictationController {
 
   /** 仅原生 stop/cancel 完成确认后释放静音门；定时器只重发有限的幂等 stop。 */
   #sendStopAndReleaseMic(session: Session, cancel: boolean): void {
-    if (!this.#micActiveSessions.has(session)) return;
-    this.#requestMicStopAttempt(session, cancel);
-    // Defer arming one microtask so an immediately confirmed stop cleans the
-    // gate without ever creating a retry timer; duplicate calls coalesce here.
-    void Promise.resolve().then(() => {
-      if (!this.#micActiveSessions.has(session)) return;
-      this.#micStopRetries.schedule(session, () => {
-        if (!this.#micActiveSessions.has(session)) return false;
-        this.#requestMicStopAttempt(session, cancel);
-        return true;
-      });
-    });
-  }
-
-  #requestMicStopAttempt(session: Session, cancel: boolean): void {
-    const generation = this.#micGateGenerations.get(session) ?? 0;
-    let promise: Promise<boolean>;
-    try {
-      promise = Promise.resolve(this.#options.bridge.stop({ sessionId: session.id, cancel }));
-    } catch {
-      // A synchronous throw is not stop confirmation; the bounded timer retries.
-      return;
-    }
-    void promise.then(
-      (confirmed) => {
-        if (confirmed !== true) return;
-        if (!this.#micActiveSessions.has(session)) return;
-        if (this.#micGateGenerations.get(session) !== generation) return;
-        this.#endMicSession(session);
-      },
-      // Late rejects are never stop confirmation and must not re-arm timers.
-      () => undefined,
-    );
+    this.#micGate.requestStop(session, cancel);
   }
 
   #cleanupSession(session: Session, releaseMic = true): void {

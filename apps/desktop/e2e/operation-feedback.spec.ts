@@ -2,8 +2,8 @@
  * @file operation-feedback.spec.ts
  * @description 真实宿主与真实 HTMLAudioElement（元素在 src/play 前静音）回归：
  * - Desktop 续写/修复实际落字 → Key soft / Snap in place；0→1 开启 AI → Soft thump；
- * - WebKit 点击卡片行文字/开关、键盘、脚本、取消场景的模拟原生触感探针（无实震）；
- * - 关闭操作音效即时停尾音且不补播、单音频元素复用。
+ * - 云/本地两卡先聚焦开关再点击 label 文字的 blur 容忍、可信指针触感与负例；
+ * - 真实设置关闭后静默、重新启用不补播；另用确定性在播中断覆盖真实 stop/clear 路径。
  * Chromium 全量 e2e 与 bounded WebKit e2e 均运行本文件；不传引擎专属启动参数，
  * 静音由构造媒体元素时即设置 muted/defaultMuted 保证（WebKit 与 Chromium 通用）。
  */
@@ -21,17 +21,43 @@ interface ProbeEvent {
   readonly ended: boolean;
   readonly error: number | null;
   readonly src: string;
+  readonly playbackRate: number;
+}
+
+interface PauseSample {
+  readonly src: string;
+  readonly paused: boolean;
+  readonly ended: boolean;
+  readonly currentTime: number;
+  readonly muted: boolean;
+  readonly volume: number;
+  readonly playbackRate: number;
+  readonly eventIndex: number;
 }
 
 interface ProbeState {
   created: number;
   initial: Array<{ muted: boolean; defaultMuted: boolean; hasSrc: boolean }>;
   events: ProbeEvent[];
+  pauseSamples: PauseSample[];
   invokes: Array<{ cmd: string; args: unknown }>;
+}
+
+interface MediaInspect {
+  readonly src: string;
+  readonly paused: boolean;
+  readonly ended: boolean;
+  readonly currentTime: number;
+  readonly muted: boolean;
+  readonly volume: number;
+  readonly playbackRate: number;
+  readonly readyState: number;
 }
 
 type TestWindow = Window & {
   __opFeedbackProbe?: ProbeState;
+  __opFeedbackProbeSetNextPlaybackRate?: (rate: number | null) => void;
+  __opFeedbackProbeInspectMedia?: () => MediaInspect | null;
   isTauri?: boolean;
   __TAURI_INTERNALS__?: unknown;
 };
@@ -43,8 +69,27 @@ async function installProbes(page: Page): Promise<void> {
     } catch {
       // keep platform when non-configurable
     }
-    const probeState = { created: 0, initial: [], events: [], invokes: [] };
-    (window as TestWindow).__opFeedbackProbe = probeState;
+    const probeState = { created: 0, initial: [], events: [], pauseSamples: [], invokes: [] };
+    const w = window as TestWindow;
+    w.__opFeedbackProbe = probeState;
+    let lastAudio: HTMLAudioElement | null = null;
+    let nextPlaybackRate: number | null = null;
+    w.__opFeedbackProbeSetNextPlaybackRate = (rate) => {
+      nextPlaybackRate = rate;
+    };
+    w.__opFeedbackProbeInspectMedia = () => {
+      if (!lastAudio) return null;
+      return {
+        src: lastAudio.currentSrc || lastAudio.src || "",
+        paused: lastAudio.paused,
+        ended: lastAudio.ended,
+        currentTime: lastAudio.currentTime,
+        muted: lastAudio.muted,
+        volume: lastAudio.volume,
+        playbackRate: lastAudio.playbackRate,
+        readyState: lastAudio.readyState,
+      };
+    };
     try {
       document.hasFocus = () => true;
     } catch {
@@ -54,6 +99,7 @@ async function installProbes(page: Page): Promise<void> {
     window.Audio = new Proxy(NativeAudio, {
       construct(target, args) {
         const el = Reflect.construct(target, args, target) as HTMLAudioElement;
+        lastAudio = el;
         probeState.created++;
         // Must be silent before app sets src or calls play().
         el.muted = true;
@@ -63,6 +109,34 @@ async function installProbes(page: Page): Promise<void> {
           muted: el.muted,
           defaultMuted: el.defaultMuted,
           hasSrc: el.hasAttribute("src"),
+        });
+        const nativePlay = el.play;
+        Object.defineProperty(el, "play", {
+          configurable: true,
+          value: () => {
+            if (nextPlaybackRate !== null) {
+              el.playbackRate = nextPlaybackRate;
+              nextPlaybackRate = null;
+            }
+            return nativePlay.call(el);
+          },
+        });
+        const nativePause = el.pause;
+        Object.defineProperty(el, "pause", {
+          configurable: true,
+          value: () => {
+            probeState.pauseSamples.push({
+              src: el.currentSrc || el.src || "",
+              paused: el.paused,
+              ended: el.ended,
+              currentTime: el.currentTime,
+              muted: el.muted,
+              volume: el.volume,
+              playbackRate: el.playbackRate,
+              eventIndex: probeState.events.length,
+            });
+            return nativePause.call(el);
+          },
         });
         let lastCue: string | null = null;
         for (const type of [
@@ -95,6 +169,7 @@ async function installProbes(page: Page): Promise<void> {
               ended: el.ended,
               error: el.error ? el.error.code : null,
               src,
+              playbackRate: el.playbackRate,
             });
           });
         }
@@ -114,6 +189,19 @@ async function probe(page: Page): Promise<ProbeState> {
   const state = await page.evaluate(() => (window as TestWindow).__opFeedbackProbe);
   if (!state) throw new Error("operation feedback probe missing");
   return state;
+}
+
+async function inspectMedia(page: Page): Promise<MediaInspect | null> {
+  return page.evaluate(() => (window as TestWindow).__opFeedbackProbeInspectMedia?.() ?? null);
+}
+
+async function countEvents(
+  page: Page,
+  type: "play" | "playing" | "pause" | "ended" | "emptied",
+  cue: string,
+): Promise<number> {
+  return (await probe(page)).events.filter((event) => event.type === type && event.cue === cue)
+    .length;
 }
 
 async function waitForEnded(page: Page, cue: string, minCount: number): Promise<void> {
@@ -140,6 +228,24 @@ async function installHapticProbe(page: Page): Promise<void> {
         if (cmd === "mcp_bridge_status") {
           return { running: false, endpoint: null, token: null, error: null };
         }
+        if (cmd === "get_local_ai_runtime_status") {
+          return {
+            platform: "macos",
+            status: "installed",
+            installedVersion: "0.1.0",
+            latestVersion: "0.1.0",
+            hasUpdate: false,
+            archiveSizeBytes: 0,
+            downloadedBytes: 0,
+            installedSizeBytes: 0,
+            cliContractVersion: 1,
+            errorCode: null,
+            errorMessage: null,
+          };
+        }
+        if (cmd === "get_all_local_ai_models_status") {
+          return {};
+        }
         return undefined;
       },
       transformCallback: () => 0,
@@ -149,10 +255,16 @@ async function installHapticProbe(page: Page): Promise<void> {
   });
 }
 
+async function clickLabelText(page: Page, label: ReturnType<Page["locator"]>): Promise<void> {
+  const box = await label.boundingBox();
+  expect(box).not.toBeNull();
+  await page.mouse.click(box!.x + Math.min(80, box!.width * 0.4), box!.y + 20);
+}
+
 test.describe("operation feedback host and real media", () => {
   test.setTimeout(60_000);
 
-  test("maps real writes, real enable, WebKit trusted label/switch clicks, keyboard/cancel and stop-clears-tail", async ({
+  test("maps real writes, focused label clicks on both cards, haptics, and natural-end sound toggle", async ({
     page,
   }) => {
     const browserErrors: string[] = [];
@@ -200,17 +312,17 @@ test.describe("operation feedback host and real media", () => {
     expect(state.events.filter((e) => e.error !== null)).toHaveLength(0);
     for (const event of state.events) {
       expect(event.muted).toBe(true);
-      expect(event.volume).toBe(0.6);
+      expect(event.volume).toBeCloseTo(0.6, 5);
     }
     const keySoftEnded = state.events.find((e) => e.type === "ended" && e.cue === "key-soft");
     const snapEnded = state.events.find((e) => e.type === "ended" && e.cue === "snap-in-place");
     expect(keySoftEnded?.src).toContain("key-soft");
     expect(snapEnded?.src).toContain("snap-in-place");
 
-    // 3) Open embedded settings, then enable simulated Tauri haptic probe (macOS settings surface).
+    // 3) Open embedded settings, then enable simulated Tauri haptic probe before the lazy panel mounts.
     await page.evaluate(() => window.__MD_EDITOR_E2E__!.dispatchCommand("settings.open"));
-    await expect(page.getByTestId("editor-operation-sound-switch")).toBeVisible();
     await installHapticProbe(page);
+    await expect(page.getByTestId("editor-operation-sound-switch")).toBeVisible();
     await page.getByRole("tab", { name: "AI", exact: true }).click();
     await expect(page.getByTestId("ai-cloud-toggle")).toBeVisible();
     const cloudToggle = page.getByTestId("ai-cloud-toggle");
@@ -219,19 +331,22 @@ test.describe("operation feedback host and real media", () => {
       (await probe(page)).invokes.filter((entry) => entry.cmd === "trigger_ai_activation_haptic")
         .length;
 
-    // Click label TEXT (not the switch): WebKit emits detail=1 then forwarded detail=0 clicks.
-    const box = await cloudLabel.boundingBox();
-    expect(box).not.toBeNull();
-    await page.mouse.click(box!.x + Math.min(80, box!.width * 0.4), box!.y + 20);
+    // Focused switch blur between pointerdown and label click must still trigger exactly once.
+    await cloudToggle.focus();
+    expect(await page.evaluate(() => document.activeElement?.getAttribute("data-testid"))).toBe(
+      "ai-cloud-toggle",
+    );
+    await clickLabelText(page, cloudLabel);
     await expect(cloudToggle).toBeChecked();
     await waitForEnded(page, "soft-thump", 1);
     expect(await hapticCount()).toBe(1);
 
     // Click text again turns off: no sound/haptic replay.
-    await page.mouse.click(box!.x + Math.min(80, box!.width * 0.4), box!.y + 20);
+    await clickLabelText(page, cloudLabel);
     await expect(cloudToggle).not.toBeChecked();
     await page.waitForTimeout(150);
     expect(await hapticCount()).toBe(1);
+    expect(await countEvents(page, "play", "soft-thump")).toBe(1);
 
     // Click the switch itself: trusted pointer toggles 0→1 and triggers once.
     await cloudToggle.click();
@@ -264,7 +379,29 @@ test.describe("operation feedback host and real media", () => {
     await expect(cloudToggle).not.toBeChecked();
     await page.waitForTimeout(100);
 
-    // Cancel pointer gesture by dragging off label; subsequent keyboard must not reuse it.
+    // Local card: focused switch + label click also triggers sound/haptic exactly once.
+    const localToggle = page.getByTestId("ai-local-toggle");
+    const localLabel = page.locator('[data-ai-engine-card="local"] label').first();
+    await localToggle.focus();
+    expect(await page.evaluate(() => document.activeElement?.getAttribute("data-testid"))).toBe(
+      "ai-local-toggle",
+    );
+    await clickLabelText(page, localLabel);
+    await expect(localToggle).toBeChecked();
+    await waitForEnded(page, "soft-thump", 5);
+    expect(await hapticCount()).toBe(3);
+    await clickLabelText(page, localLabel);
+    await expect(localToggle).not.toBeChecked();
+    await page.waitForTimeout(150);
+    expect(await hapticCount()).toBe(3);
+    expect(await countEvents(page, "play", "soft-thump")).toBe(5);
+    expect(
+      (await probe(page)).invokes.some((entry) => entry.cmd === "download_local_ai_runtime"),
+    ).toBe(false);
+
+    // Cancel cloud pointer gesture by dragging off label; subsequent keyboard must not reuse it.
+    const box = await cloudLabel.boundingBox();
+    expect(box).not.toBeNull();
     await page.mouse.move(box!.x + Math.min(80, box!.width * 0.4), box!.y + 20);
     await page.mouse.down();
     await page.mouse.move(2, 2);
@@ -273,45 +410,184 @@ test.describe("operation feedback host and real media", () => {
     await cloudToggle.focus();
     await page.keyboard.press("Space");
     await expect(cloudToggle).toBeChecked();
-    await expect
-      .poll(
-        async () =>
-          (await probe(page)).events.filter((e) => e.type === "playing" && e.cue === "soft-thump")
-            .length,
-        { timeout: 5_000 },
-      )
-      .toBeGreaterThanOrEqual(5);
-    expect(await hapticCount()).toBe(2);
+    await waitForEnded(page, "soft-thump", 6);
+    expect(await hapticCount()).toBe(3);
 
-    // 4) Stop while playing: turn operation sound off from the Editor tab and verify no ended/replay.
+    // 4) Natural-end / slow tab-switch path: cue finishes before we disable sound.
     await page.getByRole("tab", { name: "编辑器", exact: true }).click();
     const soundSwitch = page.getByTestId("editor-operation-sound-switch");
     await expect(soundSwitch).toBeVisible();
     await expect(soundSwitch).toBeChecked();
-    await soundSwitch.click(); // disable while soft-thump is playing
+    state = await probe(page);
+    const baseline = {
+      play: state.events.filter((e) => e.type === "play" && e.cue === "soft-thump").length,
+      playing: state.events.filter((e) => e.type === "playing" && e.cue === "soft-thump").length,
+      ended: state.events.filter((e) => e.type === "ended" && e.cue === "soft-thump").length,
+    };
+    expect(baseline.ended).toBe(6);
+    await soundSwitch.click();
     await expect(soundSwitch).not.toBeChecked();
     await page.waitForTimeout(200);
     state = await probe(page);
-    const endedAfterClear = state.events.filter(
-      (e) => e.type === "ended" && e.cue === "soft-thump",
-    ).length;
-    expect(endedAfterClear).toBe(4);
-    expect(state.events.some((e) => e.type === "pause" && e.cue === "soft-thump")).toBe(true);
+    expect(state.events.filter((e) => e.type === "ended" && e.cue === "soft-thump").length).toBe(
+      baseline.ended,
+    );
     expect(state.events.filter((e) => e.type === "error")).toHaveLength(0);
     await page.waitForTimeout(1_500);
     state = await probe(page);
-    expect(state.events.filter((e) => e.type === "ended" && e.cue === "soft-thump").length).toBe(4);
+    expect({
+      play: state.events.filter((e) => e.type === "play" && e.cue === "soft-thump").length,
+      playing: state.events.filter((e) => e.type === "playing" && e.cue === "soft-thump").length,
+      ended: state.events.filter((e) => e.type === "ended" && e.cue === "soft-thump").length,
+    }).toEqual(baseline);
     await soundSwitch.click(); // re-enable: no queued replay
     await expect(soundSwitch).toBeChecked();
     await page.waitForTimeout(350);
     state = await probe(page);
-    expect(state.events.filter((e) => e.type === "ended" && e.cue === "soft-thump").length).toBe(4);
+    expect({
+      play: state.events.filter((e) => e.type === "play" && e.cue === "soft-thump").length,
+      playing: state.events.filter((e) => e.type === "playing" && e.cue === "soft-thump").length,
+      ended: state.events.filter((e) => e.type === "ended" && e.cue === "soft-thump").length,
+    }).toEqual(baseline);
     expect(state.created).toBe(1);
 
     // Final invariants: one singleton element, every event muted at 0.6 gain.
     for (const event of state.events) {
       expect(event.muted).toBe(true);
-      expect(event.volume).toBe(0.6);
+      expect(event.volume).toBeCloseTo(0.6, 5);
+      expect(event.error).toBeNull();
+    }
+    expect(browserErrors).toEqual([]);
+  });
+
+  test("deterministically interrupts active playback on real disable and does not replay on re-enable", async ({
+    page,
+  }) => {
+    const browserErrors: string[] = [];
+    page.on("pageerror", (error) => browserErrors.push(error.message));
+    page.on("console", (message) => {
+      if (message.type() !== "error") return;
+      if ((message.location().url ?? "").includes("cdn.jsdelivr.net")) return;
+      browserErrors.push(message.text());
+    });
+    await installProbes(page);
+    await openFullApp(page);
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.dispatchCommand("settings.open"));
+    await expect(page.getByTestId("editor-operation-sound-switch")).toBeVisible();
+    await page.getByRole("tab", { name: "AI", exact: true }).click();
+    await expect(page.getByTestId("ai-cloud-toggle")).toBeVisible();
+    const cloudToggle = page.getByTestId("ai-cloud-toggle");
+
+    // Slow only this one real playback so switching to the Editor tab stays mid-playback.
+    await page.evaluate(() => (window as TestWindow).__opFeedbackProbeSetNextPlaybackRate?.(0.25));
+    const before = await probe(page);
+    const roundStartIndex = before.events.length;
+    const baseEnded = before.events.filter(
+      (e) => e.type === "ended" && e.cue === "soft-thump",
+    ).length;
+    const basePlay = before.events.filter(
+      (e) => e.type === "play" && e.cue === "soft-thump",
+    ).length;
+    const basePlaying = before.events.filter(
+      (e) => e.type === "playing" && e.cue === "soft-thump",
+    ).length;
+
+    await cloudToggle.click();
+    await expect(cloudToggle).toBeChecked();
+    await expect
+      .poll(() => countEvents(page, "playing", "soft-thump"), { timeout: 5_000 })
+      .toBe(basePlaying + 1);
+
+    await page.getByRole("tab", { name: "编辑器", exact: true }).click();
+    const soundSwitch = page.getByTestId("editor-operation-sound-switch");
+    await expect(soundSwitch).toBeVisible();
+    await expect(soundSwitch).toBeChecked();
+
+    // Verify actual media is still playing at the moment just before real UI close.
+    const mediaBeforeClose = await inspectMedia(page);
+    expect(mediaBeforeClose).not.toBeNull();
+    expect(mediaBeforeClose!.src).toContain("soft-thump");
+    expect(mediaBeforeClose!.paused).toBe(false);
+    expect(mediaBeforeClose!.ended).toBe(false);
+    expect(mediaBeforeClose!.currentTime).toBeGreaterThan(0);
+    expect(mediaBeforeClose!.muted).toBe(true);
+    expect(mediaBeforeClose!.volume).toBeCloseTo(0.6, 5);
+    expect(mediaBeforeClose!.playbackRate).toBeCloseTo(0.25, 5);
+    const beforeClose = await probe(page);
+    const closeStartIndex = beforeClose.events.length;
+    const pauseSamplesBefore = beforeClose.pauseSamples.length;
+
+    await soundSwitch.click();
+    await expect(soundSwitch).not.toBeChecked();
+    await expect
+      .poll(async () => {
+        const types = (await probe(page)).events
+          .slice(closeStartIndex)
+          .filter((event) => event.cue === "soft-thump")
+          .map((event) => event.type);
+        return types.includes("emptied");
+      })
+      .toBe(true);
+
+    const afterDisable = await probe(page);
+    const closeEvents = afterDisable.events.slice(closeStartIndex);
+    const closeTypes = (type: string) =>
+      closeEvents.filter((event) => event.type === type && event.cue === "soft-thump").length;
+    expect(closeTypes("pause") + closeTypes("emptied")).toBeGreaterThanOrEqual(1);
+    expect(closeTypes("emptied")).toBeGreaterThanOrEqual(1);
+    expect(closeTypes("ended")).toBe(0);
+    expect(closeTypes("play")).toBe(0);
+    expect(closeTypes("playing")).toBe(0);
+    expect(closeTypes("error")).toBe(0);
+
+    const newPauseSamples = afterDisable.pauseSamples.slice(pauseSamplesBefore);
+    const activePauseSample = newPauseSamples.find(
+      (sample) => sample.src.includes("soft-thump") && !sample.paused && !sample.ended,
+    );
+    expect(newPauseSamples.length).toBeGreaterThan(0);
+    expect(activePauseSample).toBeDefined();
+    expect(activePauseSample!.currentTime).toBeGreaterThan(0);
+    expect(activePauseSample!.muted).toBe(true);
+    expect(activePauseSample!.volume).toBeCloseTo(0.6, 5);
+
+    const roundEvents = afterDisable.events.slice(roundStartIndex);
+    const roundTypes = (type: string) =>
+      roundEvents.filter((event) => event.type === type && event.cue === "soft-thump").length;
+    expect(roundTypes("play")).toBe(1);
+    expect(roundTypes("playing")).toBe(1);
+    expect(roundTypes("ended")).toBe(0);
+    expect(roundTypes("error")).toBe(0);
+    expect(
+      afterDisable.events.filter((e) => e.type === "ended" && e.cue === "soft-thump").length,
+    ).toBe(baseEnded);
+    const mediaAfterClose = await inspectMedia(page);
+    expect(mediaAfterClose?.paused).toBe(true);
+    expect(mediaAfterClose?.ended).toBe(false);
+
+    // Re-enable: no queued play/playing/ended from the interrupted round.
+    const afterDisableIndex = afterDisable.events.length;
+    await soundSwitch.click();
+    await expect(soundSwitch).toBeChecked();
+    await page.waitForTimeout(350);
+    const afterEnable = await probe(page);
+    const extra = afterEnable.events.slice(afterDisableIndex);
+    expect(
+      extra.filter(
+        (event) =>
+          event.cue === "soft-thump" &&
+          (event.type === "play" || event.type === "playing" || event.type === "ended"),
+      ),
+    ).toHaveLength(0);
+    expect({
+      play: afterEnable.events.filter((e) => e.type === "play" && e.cue === "soft-thump").length,
+      playing: afterEnable.events.filter((e) => e.type === "playing" && e.cue === "soft-thump")
+        .length,
+      ended: afterEnable.events.filter((e) => e.type === "ended" && e.cue === "soft-thump").length,
+    }).toEqual({ play: basePlay + 1, playing: basePlaying + 1, ended: baseEnded });
+    expect(afterEnable.created).toBe(1);
+    for (const event of afterEnable.events) {
+      expect(event.muted).toBe(true);
+      expect(event.volume).toBeCloseTo(0.6, 5);
       expect(event.error).toBeNull();
     }
     expect(browserErrors).toEqual([]);

@@ -40,6 +40,36 @@ describe("Tauri dictation bridge stop confirmation", () => {
   });
 });
 
+describe("Tauri dictation bridge stop notification and confirmation query", () => {
+  it("normalizes session-matched stopped events from the start channel", async () => {
+    const received: unknown[] = [];
+    invokeMock.mockImplementationOnce(async (command: string, args: Record<string, unknown>) => {
+      expect(command).toBe("dictation_start");
+      const channel = args.onEvent as { onmessage: (payload: unknown) => void };
+      channel.onmessage({ type: "stopped", sessionId: "s1" });
+      channel.onmessage({ type: "stopped", sessionId: "" });
+      channel.onmessage({ type: "stopped" });
+      return undefined;
+    });
+    const bridge = createTauriDictationBridge();
+    await bridge.start({
+      sessionId: "s1",
+      locale: "zh-CN",
+      onEvent: (event) => received.push(event),
+    });
+    expect(received).toEqual([{ type: "stopped", sessionId: "s1" }]);
+  });
+
+  it("forwards pending session ids to dictation_confirm_stopped and filters results", async () => {
+    invokeMock.mockResolvedValueOnce(["s1", 42, "s2"]);
+    const bridge = createTauriDictationBridge();
+    await expect(bridge.confirmStopped?.(["s1", "s2"])).resolves.toEqual(["s1", "s2"]);
+    expect(invokeMock).toHaveBeenCalledWith("dictation_confirm_stopped", {
+      sessionIds: ["s1", "s2"],
+    });
+  });
+});
+
 describe("Tauri dictation bridge haptics", () => {
   it("forwards haptic patterns to trigger_haptic_feedback as fire-and-forget", async () => {
     invokeMock.mockResolvedValueOnce(undefined);

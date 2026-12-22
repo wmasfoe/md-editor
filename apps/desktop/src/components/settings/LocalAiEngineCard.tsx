@@ -3,7 +3,7 @@
  * @description 本地 AI 引擎卡片：独立开关 + 运行时段 / 模型单选格 / 写作偏好三段 + 关闭态数据清理条。
  */
 
-import { lazy, Suspense, useMemo, useRef } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef } from "react";
 import { useTranslation } from "@md-editor/i18n";
 import { STANDARD_LOCAL_MODEL_ID, updateLocalAiEnabled, type AiSettings } from "@md-editor/ai";
 import { AiActivationBeamOverlay, type AiActivationBeamTrigger } from "@md-editor/app-ui/ai-beam";
@@ -93,6 +93,11 @@ export function LocalAiEngineCard({
   const cardRef = useRef<HTMLElement | null>(null);
   const switchRef = useRef<HTMLSpanElement | null>(null);
   const pointerGestureRef = useRef(createTrustedPointerGestureTracker());
+  useEffect(() => {
+    const cancelGesture = () => pointerGestureRef.current.cancel();
+    window.addEventListener("blur", cancelGesture);
+    return () => window.removeEventListener("blur", cancelGesture);
+  }, []);
   const localEnabled = aiSettingsDraft.localModel.enabled;
 
   const runtimeReady = localAiRuntimeStatus
@@ -111,7 +116,9 @@ export function LocalAiEngineCard({
   const showLocalDataBar = !localEnabled && localDataSummary.hasData;
 
   const handleToggle = (checked: boolean) => {
-    const trustedPointerClick = pointerGestureRef.current.consume();
+    // 0→1 成功路径才消费可信指针手势；关闭路径只清理残留，不携带 trusted 标记。
+    const trustedPointerClick = checked && pointerGestureRef.current.consume();
+    if (!checked) pointerGestureRef.current.cancel();
     if (onToggleEnabled) {
       onToggleEnabled(checked, {
         switchElement: switchRef.current,
@@ -148,7 +155,8 @@ export function LocalAiEngineCard({
         }}
         onKeyDownCapture={() => pointerGestureRef.current.cancel()}
         onPointerCancel={() => pointerGestureRef.current.cancel()}
-        onBlur={() => pointerGestureRef.current.cancel()}
+        onPointerLeave={() => pointerGestureRef.current.cancel()}
+        onBlur={() => pointerGestureRef.current.recordBlur()}
       >
         <span className="min-w-0 flex-1">
           <span id="local-ai-engine-title" className={settingsFieldLabelClassName}>

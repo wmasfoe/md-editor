@@ -194,6 +194,13 @@ pub(crate) enum DictationEvent {
     Error {
         code: &'static str,
     },
+    /// Session-matched native cleanup completion notification. Not a business
+    /// UI state transition; lets the renderer release the audio mute gate for
+    /// the original session even after UI idle/unmount or delayed cleanup.
+    Stopped {
+        #[serde(rename = "sessionId")]
+        session_id: String,
+    },
 }
 
 /// Progress event for an explicit macOS 26+ speech asset download.

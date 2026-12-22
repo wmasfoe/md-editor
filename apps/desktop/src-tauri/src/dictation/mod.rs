@@ -245,6 +245,19 @@ pub(crate) async fn dictation_stop(
         .map_err(|error| error.as_str().to_string())
 }
 
+/// Coalesced recovery query: returns which of the requested session ids have
+/// confirmed native cleanup completion. Never starts recording or re-issues a
+/// stop; only the main editor window may query.
+#[tauri::command]
+pub(crate) fn dictation_confirm_stopped(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, DictationState>,
+    session_ids: Vec<String>,
+) -> Result<Vec<String>, String> {
+    require_editor_window(&window)?;
+    Ok(state.inner().confirm_stopped(&session_ids))
+}
+
 /// Opens a whitelisted macOS System Settings pane for a dictation problem.
 ///
 /// Only the closed [`DictationSystemSettingsTarget`] enum crosses IPC; the

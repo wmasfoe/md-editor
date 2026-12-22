@@ -164,16 +164,24 @@ function DictationRuntime({
     }
   }, [controller]);
 
-  // 回到主窗口 / 重新显示时被动重查一次权限：用户很可能刚去系统设置改完权限回来。
+  // 回到主窗口 / 重新显示时被动重查一次权限，并合并对账错过的原生停止确认。
   useEffect(() => {
+    const reconcile = () => {
+      void controller.reconcileStoppedSessions();
+    };
     const refreshIfNeeded = () => {
+      reconcile();
       if (controller.getState().permissionStatus !== "ready") {
         void controller.refreshPermission(false);
       }
     };
     window.addEventListener("focus", refreshIfNeeded, false);
+    window.addEventListener("pointerdown", reconcile, { capture: true, passive: true });
+    window.addEventListener("keydown", reconcile, { capture: true });
     return () => {
       window.removeEventListener("focus", refreshIfNeeded, false);
+      window.removeEventListener("pointerdown", reconcile, true);
+      window.removeEventListener("keydown", reconcile, true);
     };
   }, [controller]);
 

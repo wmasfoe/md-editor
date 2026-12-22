@@ -143,6 +143,24 @@ describe("trusted pointer gesture tracker", () => {
     expect(tracker.consume()).toBe(false);
   });
 
+  it("tolerates control blur during an active pointerdown but clears without pending press", () => {
+    const tracker = createTrustedPointerGestureTracker(() => 1000);
+
+    // Focused switch blurring after label pointerdown before click keeps gesture.
+    tracker.recordPointerDown(true, 0, true);
+    tracker.recordBlur();
+    tracker.recordClick(true, 1);
+    expect(tracker.consume()).toBe(true);
+    expect(tracker.consume()).toBe(false);
+
+    // Gesture without a pending pointerdown is still cleared by blur.
+    tracker.recordPointerDown(true, 0, true);
+    tracker.recordClick(true, 0); // WebKit keyboard/forward click clears pending down
+    tracker.recordBlur();
+    tracker.recordClick(true, 1);
+    expect(tracker.consume()).toBe(false);
+  });
+
   it("keeps a confirmed pointer click across forwarded WebKit/Chromium clicks", () => {
     const tracker = createTrustedPointerGestureTracker(() => 1000);
     tracker.recordPointerDown(true, 0, true);

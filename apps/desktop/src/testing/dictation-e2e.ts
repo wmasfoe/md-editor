@@ -171,6 +171,11 @@ class DictationE2eBridge implements DictationBridge {
     return true;
   }
 
+  async confirmStopped(sessionIds: readonly string[]): Promise<readonly string[]> {
+    void sessionIds;
+    return [];
+  }
+
   async downloadResources(input: {
     requestId: number;
     locale: string;

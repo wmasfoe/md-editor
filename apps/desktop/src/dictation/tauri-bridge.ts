@@ -34,6 +34,14 @@ export function createTauriDictationBridge(): DictationBridge {
       const confirmed = await invoke<boolean>("dictation_stop", { sessionId, cancel });
       return confirmed === true;
     },
+    async confirmStopped(sessionIds) {
+      const confirmed = await invoke<unknown>("dictation_confirm_stopped", {
+        sessionIds: [...sessionIds],
+      });
+      return Array.isArray(confirmed)
+        ? confirmed.filter((sessionId): sessionId is string => typeof sessionId === "string")
+        : [];
+    },
     haptic(pattern) {
       // Fire-and-forget: AppKit ignores unsupported hardware and a missing
       // command must never block or fail the dictation state machine.
