@@ -1,5 +1,12 @@
 # @md-editor/core
 
+## 0.10.2
+
+### Patch Changes
+
+- Updated dependencies [6f7f0d5]
+  - @md-editor/shared@0.4.0
+
 ## 0.10.1
 
 ### Patch Changes

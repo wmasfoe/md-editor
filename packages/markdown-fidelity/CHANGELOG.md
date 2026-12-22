@@ -1,5 +1,12 @@
 # @md-editor/markdown-fidelity
 
+## 0.3.3
+
+### Patch Changes
+
+- Updated dependencies [6f7f0d5]
+  - @md-editor/shared@0.4.0
+
 ## 0.3.2
 
 ### Patch Changes
