@@ -32,6 +32,7 @@ describe("EditorSettingsPanel grouping", () => {
           showLineNumbers: { checked: false, onChange: vi.fn() },
           showInlineStyleMarkers: { checked: false, onChange: vi.fn() },
           enableMarkdownLint: { checked: true, onChange: vi.fn() },
+          operationSound: { checked: true, onChange: vi.fn() },
           assetsDirectory: { value: "./assets", onChange: vi.fn() },
         }),
       ),
