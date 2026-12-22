@@ -226,6 +226,7 @@ describe("adapters: 多协议 ModelClient 适配器与工厂", () => {
   it("createModelClient 工厂根据当前 provider 装配对应实例", () => {
     const baseSettings: AiSettings = {
       enabled: true,
+      cloudEnabled: true,
       provider: "openai",
       features: { backgroundProcessing: false, continuation: true, editing: true },
       styleLearning: DEFAULT_STYLE_LEARNING_SETTINGS,
@@ -256,7 +257,16 @@ describe("adapters: 多协议 ModelClient 适配器与工厂", () => {
     expect(createModelClient({ ...baseSettings, provider: "google" })).toBeInstanceOf(GoogleClient);
 
     expect(
-      createModelClient({ ...baseSettings, provider: "local" }, { localBridge: mockBridge }),
+      createModelClient({ ...baseSettings, cloudEnabled: false }, { localBridge: mockBridge }),
+    ).toBeInstanceOf(LocalSlmClient);
+    expect(
+      createModelClient({ ...baseSettings, cloudEnabled: false }, { target: "cloud" }),
+    ).toBeInstanceOf(OpenAIClient);
+    expect(
+      createModelClient(
+        { ...baseSettings, cloudEnabled: true },
+        { localBridge: mockBridge, target: "local" },
+      ),
     ).toBeInstanceOf(LocalSlmClient);
   });
 

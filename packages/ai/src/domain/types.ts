@@ -12,11 +12,19 @@
 /** 支持的标准云端推理协议类型 */
 export type AiProtocolId = "openai" | "anthropic" | "google";
 
-/** 全局激活的 AI 提供商类型：三大云端协议 + 桌面端离线本地模型 */
+/** 兼容导出的 AI 提供商类型：三大云端协议 + 桌面端离线本地模型（仅用于旧调用签名） */
 export type AiProviderType = AiProtocolId | "local";
 
-/** App Harness 调度的稳定逻辑任务标识 */
-export type AiTaskKind = "gec" | "completion" | "distill" | "style-analysis" | "unified-edit";
+/**
+ * App Harness 调度的逻辑任务标识。
+ *
+ * - `editing` / `continuation` 是四态路由与能力矩阵的规范任务名；
+ * - `gec` / `completion` 是本地推理桥接与 LoRA 运行时仍在使用的历史别名，
+ *   路由与能力查询会自动将它们折叠为对应的规范任务；
+ * - `unified-edit` / `distill` / `style-analysis` 在两端保持一致。
+ */
+export type AiTaskKind =
+  "gec" | "completion" | "editing" | "continuation" | "distill" | "style-analysis" | "unified-edit";
 
 /** 本地模型下载与校验生命周期状态 */
 export type AiLocalModelStatus =
@@ -62,6 +70,8 @@ export interface AiLocalModelDescriptor {
   readonly recommendedMemoryGb: number;
   readonly description: string;
   readonly isAvailable: boolean;
+  /** 该基座模型支持的 Harness 任务能力矩阵；缺省时由能力解析器回退判定 */
+  readonly capabilities?: readonly AiTaskKind[];
 }
 
 /** AI 写作子能力开关 */
@@ -104,10 +114,16 @@ export interface AiStyleLearningSettings {
   readonly cloudConsent: AiStyleCloudConsent | null;
 }
 
-/** 三端统一的 AI 偏好设置领域对象 */
+/** 三端统一的 AI 偏好设置领域对象（双开关模型：cloudEnabled + localModel.enabled） */
 export interface AiSettings {
+  /** 只读派生值：cloudEnabled || localModel.enabled（平台不支持本地时由归一化阶段保证异步） */
   readonly enabled: boolean;
-  readonly provider: AiProviderType;
+  /** 云端 AI 独立总开关 */
+  readonly cloudEnabled: boolean;
+  /** 归一化后的云端协议（本地/旧协议标识在迁移时折叠为 openai） */
+  readonly provider: AiProtocolId;
+  /** 配置结构版本号，用于一次性兼容迁移与幂等校验 */
+  readonly settingsVersion?: number;
   readonly features: AiFeatureSettings;
   readonly endpoints: AiEndpointsRecord;
   readonly localModel: AiLocalModelSettings;

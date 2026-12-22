@@ -83,6 +83,24 @@ describe("settings shell title ownership", () => {
     expect(header?.querySelector("button[aria-label='关闭']")).not.toBeNull();
   });
 
+  it("模态对话框打开时 Esc 只交给对话框，不触发设置关闭", () => {
+    const onClose = vi.fn();
+    render(shell({ onClose }));
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-modal", "true");
+    document.body.append(dialog);
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    dialog.remove();
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it("支持传入导航图标且保持单行文本与可访问名称不变", () => {
     render(
       shell({

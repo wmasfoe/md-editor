@@ -1,5 +1,14 @@
 import { useTranslation } from "@md-editor/i18n";
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   ArrowDownTrayIcon,
   Cog6ToothIcon,
@@ -11,6 +20,7 @@ import {
 } from "@heroicons/react/24/outline";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { ConfirmActionDialog } from "@md-editor/app-ui";
 import {
   SettingsShell,
   type SettingsTabItem,
@@ -22,17 +32,19 @@ import {
 } from "@md-editor/app-ui/settings";
 import {
   keyboardShortcutLabel,
+  resolveThemeColorScheme,
   shortcutKeyFromKeyboardEvent,
   type BuiltInThemeId,
 } from "../app/settings/app-settings";
-import { isComposingKeyboardEvent } from "../lib/keyboard";
 import { useAppSettings } from "../app/settings-context";
+import { useSettingsEscape } from "../app/controller/useSettingsEscape";
 import { useSettingsController } from "../app/controller/useSettingsController";
 import { useToast } from "../app/controller/useToast";
 import { EditorToast } from "../app/AppWindowChrome";
 import { ExternalPluginSettings } from "./settings/ExternalPluginSettings";
-import { STANDARD_LOCAL_MODEL_ID } from "@md-editor/ai";
-import { isLocalAiRuntimeReady } from "../app/ai/local-ai-runtime-ready";
+import { useAiSettingsBeam } from "../app/ai/use-ai-settings-beam";
+import { useAiBeamIdleMount } from "../app/ai/use-ai-beam-idle-mount";
+import type { AiEngineToggleSource } from "../app/ai/ai-settings-beam-types";
 import { UpdateSettingsPanel } from "./settings/UpdateSettingsPanel";
 import { isVersionSkipped } from "../app/updates/presentation";
 import { openExternalTarget } from "../desktop/link-service";
@@ -60,9 +72,10 @@ const DictationSettingsSection = lazy(() =>
     default: m.DictationSettingsSection,
   })),
 );
-const StyleLearningSettings = lazy(() =>
-  import("./settings/style-learning/StyleLearningSettings").then((m) => ({
-    default: m.StyleLearningSettings,
+// 液态玻璃光晕组件按需加载，避免把 WebGL 着色器带进设置页首批 chunk。
+const AiActivationBeamOverlay = lazy(() =>
+  import("@md-editor/app-ui/ai-beam").then((m) => ({
+    default: m.AiActivationBeamOverlay,
   })),
 );
 
@@ -78,21 +91,87 @@ interface SettingsPageProps {
   readonly showTitleHeader?: boolean;
   /** 内嵌设置页：安装已下载的更新并重启（由编辑器控制器完成未保存文档确认） */
   readonly onApplyUpdate?: () => void;
+  /**
+   * 宿主窗口顶部标题栏（42/44px AppTitleBar）。
+   *
+   * 渲染在 `refractionTargetRef` 内部顶部，使光晕折射目标与光晕覆盖层均从窗口 y=0 开始，
+   * 覆盖标题栏与内容区；独立设置窗与主窗口内嵌降级共用同一条布局。
+   */
+  readonly titleBar?: ReactNode;
 }
 
 export function SettingsPage({
   surface = "main",
   showTitleHeader = false,
   onApplyUpdate,
+  titleBar,
 }: SettingsPageProps) {
   const { settings, updateStatus, skipUpdateVersion, updatePromptState, lastCheckedAt } =
     useAppSettings();
   const { toast, showToast } = useToast();
   const ctrl = useSettingsController({ showToast, surface });
-  const { closeSettings, hideSettingsWindowAfterRollback } = ctrl;
-  const hideSettingsRef = useRef(hideSettingsWindowAfterRollback);
-  hideSettingsRef.current = hideSettingsWindowAfterRollback;
+  const aiBeam = useAiSettingsBeam({ surface });
+  const showFullBeamOverlay = useAiBeamIdleMount(aiBeam.fullTrigger !== null);
+  const beamTheme = resolveThemeColorScheme(ctrl.themeDraft.mode) === "dark" ? "dark" : "light";
+  const { closeSettings, hideSettingsWindowAfterRollback, saveSettings } = ctrl;
+
+  const cloudEnabled = ctrl.aiSettingsDraft.cloudEnabled;
+  const localEnabled = ctrl.aiSettingsDraft.localModel.enabled;
+  const { notifyEngineToggle, clearCardTriggers } = aiBeam;
+  const { setCloudAiEnabled, setLocalAiEnabled } = ctrl;
+
+  const handleToggleCloudAi = useCallback(
+    (enabled: boolean, source: AiEngineToggleSource) => {
+      const previousActiveCount = Number(cloudEnabled) + Number(localEnabled);
+      const nextActiveCount = Number(enabled) + Number(localEnabled);
+      notifyEngineToggle({
+        engine: "cloud",
+        enabled,
+        previousActiveCount,
+        nextActiveCount,
+        source,
+      });
+      setCloudAiEnabled(enabled);
+    },
+    [cloudEnabled, localEnabled, notifyEngineToggle, setCloudAiEnabled],
+  );
+
+  const handleToggleLocalAi = useCallback(
+    (enabled: boolean, source: AiEngineToggleSource) => {
+      const previousActiveCount = Number(cloudEnabled) + Number(localEnabled);
+      const nextActiveCount = Number(cloudEnabled) + Number(enabled);
+      notifyEngineToggle({
+        engine: "local",
+        enabled,
+        previousActiveCount,
+        nextActiveCount,
+        source,
+      });
+      setLocalAiEnabled(enabled);
+    },
+    [cloudEnabled, localEnabled, notifyEngineToggle, setLocalAiEnabled],
+  );
+  const hideSettingsRef = useRef<() => Promise<void>>(async () => {});
+  hideSettingsRef.current = async () => {
+    clearCardTriggers();
+    await hideSettingsWindowAfterRollback();
+  };
   const [selectedTabIndex, setSelectedTabIndex] = useState(0);
+  const handleSelectTab = useCallback(
+    (index: number) => {
+      clearCardTriggers();
+      setSelectedTabIndex(index);
+    },
+    [clearCardTriggers],
+  );
+  const handleCloseSettings = useCallback(() => {
+    clearCardTriggers();
+    closeSettings();
+  }, [clearCardTriggers, closeSettings]);
+  const handleSaveSettings = useCallback(() => {
+    clearCardTriggers();
+    void saveSettings();
+  }, [clearCardTriggers, saveSettings]);
 
   // settings-window：监听原生关闭按钮，回滚主题预览后再隐藏窗口以支持热复用。
   // 通过 ref 引用最新的 hideSettingsWindowAfterRollback，避免保存设置后重放监听与注销竞态引发 Issue #214
@@ -125,24 +204,11 @@ export function SettingsPage({
     };
   }, [surface]);
 
-  useEffect(() => {
-    const closeOnEscape = (event: globalThis.KeyboardEvent) => {
-      if (
-        event.key !== "Escape" ||
-        event.metaKey ||
-        event.ctrlKey ||
-        event.altKey ||
-        event.shiftKey ||
-        isComposingKeyboardEvent(event)
-      )
-        return;
-      event.preventDefault();
-      event.stopPropagation();
-      closeSettings();
-    };
-    window.addEventListener("keydown", closeOnEscape, { capture: true });
-    return () => window.removeEventListener("keydown", closeOnEscape, { capture: true });
-  }, [closeSettings]);
+  useSettingsEscape({
+    hasPendingConfirmation: ctrl.pendingConfirmation !== null,
+    resolvePendingConfirmation: ctrl.resolvePendingConfirmation,
+    closeSettings: handleCloseSettings,
+  });
 
   const { t } = useTranslation();
   const dictationSupported = isDictationPlatformSupported();
@@ -296,30 +362,27 @@ export function SettingsPage({
                 localAiRuntimeStatus={ctrl.localAiRuntimeStatus}
                 isLocalRuntimeActionPending={ctrl.isLocalRuntimeActionPending}
                 isCheckingRuntimeUpdate={ctrl.isCheckingRuntimeUpdate}
+                isRuntimeAutoDownloading={ctrl.isRuntimeAutoDownloading}
                 onCheckLocalRuntimeUpdate={() => void ctrl.checkLocalRuntimeUpdate()}
                 onDownloadLocalRuntime={() => void ctrl.downloadLocalRuntime()}
                 onCancelLocalRuntimeDownload={() => void ctrl.cancelLocalRuntimeDownload()}
                 onDeleteLocalRuntime={() => void ctrl.deleteLocalRuntime()}
+                onToggleCloudAi={handleToggleCloudAi}
+                onToggleLocalAi={handleToggleLocalAi}
+                cloudBeamTrigger={aiBeam.cloudTrigger}
+                localBeamTrigger={aiBeam.localTrigger}
+                beamCancelToken={aiBeam.cancelToken}
+                onCloudBeamComplete={aiBeam.handleCloudComplete}
+                onLocalBeamComplete={aiBeam.handleLocalComplete}
+                beamTheme={beamTheme}
+                localDataSummary={ctrl.localDataSummary}
+                isClearingLocalData={ctrl.isClearingLocalData}
+                onClearLocalData={ctrl.clearLocalData}
               />
             </Suspense>
             {/* 本地 MCP 连接：与 AI 提供商/密钥/内置模型开关无关，任何 AI 配置下都可用 */}
             <Suspense fallback={null}>
               <McpBridgeSettings settings={ctrl.mcpBridgeDraft} onChange={ctrl.setMcpBridgeDraft} />
-            </Suspense>
-            <Suspense fallback={null}>
-              <StyleLearningSettings
-                aiSettingsDraft={ctrl.aiSettingsDraft}
-                onChangeAiSettings={ctrl.setAiSettingsDraft}
-                standardModelReady={
-                  ctrl.allModelStatuses[STANDARD_LOCAL_MODEL_ID]?.status === "available"
-                }
-                runtimeReady={
-                  ctrl.localAiRuntimeStatus
-                    ? isLocalAiRuntimeReady(ctrl.localAiRuntimeStatus)
-                    : undefined
-                }
-                onDownloadStandardModel={ctrl.downloadLocalModel}
-              />
             </Suspense>
           </>
         ),
@@ -388,9 +451,13 @@ export function SettingsPage({
       },
     ],
     [
+      aiBeam,
+      beamTheme,
       ctrl,
       dictationSupported,
       formattedShortcuts,
+      handleToggleCloudAi,
+      handleToggleLocalAi,
       lastCheckedAt,
       onApplyUpdate,
       showToast,
@@ -406,9 +473,12 @@ export function SettingsPage({
   const selectTabById = useCallback(
     (tabId: string) => {
       const index = tabs.findIndex((tab) => tab.id === tabId);
-      if (index >= 0) setSelectedTabIndex(index);
+      if (index >= 0) {
+        clearCardTriggers();
+        setSelectedTabIndex(index);
+      }
     },
-    [tabs],
+    [clearCardTriggers, tabs],
   );
   useEffect(() => {
     let disposed = false;
@@ -428,24 +498,50 @@ export function SettingsPage({
   }, [selectTabById, surface]);
 
   return (
-    <div className="flex h-full min-h-0 w-full flex-col">
+    <div className="relative flex h-full min-h-0 w-full flex-col overflow-hidden">
       {/* toast 只在独立设置窗口中显示，主窗口内嵌模式共用主窗口 toast */}
       {surface === "settings-window" ? <EditorToast toast={toast} /> : null}
 
-      <SettingsShell
-        variant="page"
-        title={t("settings.title")}
-        showTitleHeader={showTitleHeader}
-        tabs={tabs}
-        selectedTabIndex={selectedTabIndex}
-        onSelectTab={setSelectedTabIndex}
-        onClose={ctrl.closeSettings}
-        onSave={() => void ctrl.saveSettings()}
-        isSaving={ctrl.isSavingSettings}
-        errorMessage={ctrl.settingsErrorMessage}
-        cancelText={t("common.cancel")}
-        saveText={t("common.save")}
-        loadingText={t("common.loading")}
+      {/* 光晕折射目标从窗口 y=0 起覆盖标题栏与全部设置内容，避开 Toast 与确认对话框 */}
+      <div
+        ref={aiBeam.refractionTargetRef}
+        data-ai-refraction-target=""
+        className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+      >
+        {titleBar}
+        <SettingsShell
+          variant="page"
+          title={t("settings.title")}
+          showTitleHeader={showTitleHeader}
+          tabs={tabs}
+          selectedTabIndex={selectedTabIndex}
+          onSelectTab={handleSelectTab}
+          onClose={handleCloseSettings}
+          onSave={handleSaveSettings}
+          isSaving={ctrl.isSavingSettings}
+          errorMessage={ctrl.settingsErrorMessage}
+          cancelText={t("common.cancel")}
+          saveText={t("common.save")}
+          loadingText={t("common.loading")}
+        />
+      </div>
+
+      {showFullBeamOverlay ? (
+        <Suspense fallback={null}>
+          <AiActivationBeamOverlay
+            trigger={aiBeam.fullTrigger}
+            cancelToken={aiBeam.cancelToken}
+            theme={beamTheme}
+            refractionTargetRef={aiBeam.refractionTargetRef}
+            debugLabel={import.meta.env.DEV ? "settings" : undefined}
+            onComplete={aiBeam.handleFullComplete}
+          />
+        </Suspense>
+      ) : null}
+
+      <ConfirmActionDialog
+        confirmation={ctrl.pendingConfirmation}
+        onResolve={ctrl.resolvePendingConfirmation}
       />
     </div>
   );

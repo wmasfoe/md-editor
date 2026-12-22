@@ -34,20 +34,25 @@ function SettingsWindowContent({ toast }: { readonly toast: AppToast | null }) {
       });
   }, [t]);
 
+  const titleBar = (
+    <AppTitleBar
+      title={t("settings.title")}
+      isVisible={shouldShowOverlayTitleBar}
+      hasWindowControlsInset
+      titleAlign="center"
+    />
+  );
+
   return (
-    <main className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-[var(--theme-bg)]">
-      <AppTitleBar
-        title={t("settings.title")}
-        isVisible={shouldShowOverlayTitleBar}
-        hasWindowControlsInset
-        titleAlign="center"
-      />
-      <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
-        <EditorToast toast={toast} />
-        {hasLoadedSettings ? (
-          <SettingsPage surface="settings-window" showTitleHeader={false} />
-        ) : null}
-      </div>
+    <main className="relative flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-[var(--theme-bg)]">
+      {/* EditorToast 为 fixed z-80 浮层，置于光晕折射目标之外避免被 SVG 滤镜变形 */}
+      <EditorToast toast={toast} />
+      {hasLoadedSettings ? (
+        <SettingsPage surface="settings-window" showTitleHeader={false} titleBar={titleBar} />
+      ) : (
+        // 设置尚未加载完成时保留标题栏，避免窗口首帧标题栏闪烁。
+        titleBar
+      )}
     </main>
   );
 }

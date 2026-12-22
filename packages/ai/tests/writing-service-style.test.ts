@@ -37,7 +37,8 @@ function local(modelId: string, patch: Partial<AiSettings["styleLearning"]> = {}
   return withStyle(
     {
       ...DEFAULT_AI_SETTINGS,
-      provider: "local",
+      cloudEnabled: false,
+      provider: "openai",
       localModel: {
         ...DEFAULT_AI_SETTINGS.localModel,
         enabled: true,
@@ -51,10 +52,16 @@ function local(modelId: string, patch: Partial<AiSettings["styleLearning"]> = {}
 
 const cloudBase: AiSettings = {
   ...DEFAULT_AI_SETTINGS,
+  cloudEnabled: true,
   provider: "openai",
   endpoints: {
     ...DEFAULT_AI_SETTINGS.endpoints,
     openai: { baseUrl: "https://api.openai.com/v1", model: "gpt-4o", apiKey: "sk" },
+  },
+  localModel: {
+    ...DEFAULT_AI_SETTINGS.localModel,
+    enabled: true,
+    status: "available",
   },
 };
 
@@ -120,6 +127,30 @@ describe("writing service style profile gate", () => {
     expect(contexts.at(-1)!.instruction).toContain(RULE_TEXT);
     // 云端只收到规则文字，不含路径、hash 或维度 id。
     expect(contexts.at(-1)!.instruction).not.toMatch(/termScript|keep-english|sha|\.md/u);
+  });
+
+  it("仅云端即使残留旧 cloudConsent 也禁止附带画像", async () => {
+    const { service, contexts } = recordingService();
+    const cloudOnlyWithConsent: AiSettings = {
+      ...withStyle(cloudBase, {}),
+      localModel: { ...cloudBase.localModel, enabled: false },
+      styleLearning: {
+        ...cloudBase.styleLearning,
+        enabled: true,
+        cloudConsent: {
+          provider: "openai",
+          origin: "https://api.openai.com",
+          grantedAt: "2026-11-09T00:00:00Z",
+        },
+      },
+    };
+    const result = await service.continueWriting(cloudOnlyWithConsent, snapshot, { profile });
+    await service.predictUnifiedEdit(cloudOnlyWithConsent, snapshot, { profile });
+    expect(result.hasContinuation).toBe(true);
+    for (const context of contexts) {
+      expect(allText(context)).not.toContain(RULE_TEXT);
+      expect(allText(context)).not.toContain("写作偏好");
+    }
   });
 
   it("U-WS-2: Lite never carries the profile on FIM or local GEC branches", async () => {

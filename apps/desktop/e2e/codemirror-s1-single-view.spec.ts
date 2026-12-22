@@ -420,6 +420,22 @@ test.describe("CodeMirror S1 desktop product surface", () => {
   });
 
   test("E11: previously deferred controls are wired and reachable", async ({ page }) => {
+    // 双开关契约默认全关：本用例验证手动续写/纠错的路由前置提示，先配置云端协议与功能开关。
+    await page.addInitScript(() => {
+      localStorage.setItem(
+        "md-editor-settings",
+        JSON.stringify({
+          ai: {
+            cloudEnabled: true,
+            provider: "openai",
+            features: { backgroundProcessing: false, continuation: false, editing: true },
+            endpoints: {
+              openai: { baseUrl: "https://api.openai.com/v1", model: "", apiKey: "sk-e2e" },
+            },
+          },
+        }),
+      );
+    });
     await openFixture(page, "/fixtures/same-a.md");
     const dispositions = await page.evaluate(() =>
       Object.fromEntries(

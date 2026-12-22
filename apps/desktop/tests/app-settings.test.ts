@@ -47,9 +47,12 @@ describe("app settings", () => {
     expect(settings.assetsDirectory).toBe("assets");
     expect(settings.editor).toEqual(DEFAULT_EDITOR_DISPLAY_SETTINGS);
     expect(settings.theme).toEqual(DEFAULT_THEME_SETTINGS);
+    expect(settings.ai.enabled).toBe(false);
+    expect(settings.ai.cloudEnabled).toBe(false);
+    expect(settings.ai.settingsVersion).toBe(2);
     expect(settings.ai.features).toEqual({
       backgroundProcessing: false,
-      continuation: false,
+      continuation: true,
       editing: true,
     });
     expect(settings.ai.localModel).toEqual({
@@ -612,6 +615,37 @@ describe("app settings", () => {
     dispose?.();
 
     expect(received).toEqual(["zh-Hant", "ja", null]);
+  });
+
+  it("persists AI cloudEnabled and settingsVersion without regressing to legacy single switch", async () => {
+    const values = new Map<string, string>();
+    vi.stubGlobal("window", new EventTarget());
+    vi.stubGlobal("localStorage", {
+      getItem: vi.fn((key: string) => values.get(key) ?? null),
+      setItem: vi.fn((key: string, value: string) => values.set(key, value)),
+    });
+    const custom: AppSettings = {
+      ...createDefaultSettings(),
+      ai: {
+        ...createDefaultSettings().ai,
+        cloudEnabled: true,
+        enabled: true,
+        settingsVersion: 2,
+        endpoints: {
+          ...createDefaultSettings().ai.endpoints,
+          openai: {
+            baseUrl: "https://api.openai.com/v1",
+            model: "gpt-4.1-mini",
+            apiKey: "sk-test",
+          },
+        },
+      },
+    };
+    await saveAppSettings(custom);
+    const reloaded = await loadAppSettings();
+    expect(reloaded.ai.cloudEnabled).toBe(true);
+    expect(reloaded.ai.settingsVersion).toBe(2);
+    expect(reloaded.ai.enabled).toBe(true);
   });
 
   it("normalizes DeepSeek provider settings into openai protocol endpoint", () => {

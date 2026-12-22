@@ -19,15 +19,19 @@ import type { LocalInferenceBridge } from "./domain/model-client.ts";
 export * from "./domain/types.ts";
 export * from "./domain/model-client.ts";
 export * from "./domain/settings.ts";
+export * from "./domain/local-capabilities.ts";
+export * from "./domain/routing.ts";
 
 export * from "./app/cache.ts";
 export * from "./app/request-scheduler.ts";
 export * from "./app/harness-guardrails.ts";
 export * from "./app/harness-prompts.ts";
+export * from "./app/harness-pipeline.ts";
 export * from "./app/document-context.ts";
 export * from "./app/writing-service.ts";
 
 export * from "./adapters/http-transport.ts";
+export * from "./adapters/provider-registry.ts";
 export * from "./adapters/openai-client.ts";
 export * from "./adapters/anthropic-client.ts";
 export * from "./adapters/google-client.ts";
@@ -63,6 +67,7 @@ export function createAiWritingService(
       createModelClient(settings, {
         localBridge: options.localBridge,
         fetchImpl: overrides?.fetchImpl ?? options.fetchImpl,
+        target: overrides?.target,
       }),
   });
 }

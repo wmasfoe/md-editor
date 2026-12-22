@@ -1,5 +1,5 @@
-import type { AiSettings } from "@md-editor/ai";
-import { normalizeAiProvider } from "@md-editor/ai";
+import type { AiProtocolId, AiSettings } from "@md-editor/ai";
+import { isRemoteAiProvider, normalizeAiProvider } from "@md-editor/ai";
 import { t } from "@md-editor/i18n";
 import type {
   BuiltInThemeId,
@@ -185,8 +185,9 @@ export function editorUpdateShortLabel(updateStatus: UpdateStatus): string {
     : editorUpdateActionLabel(updateStatus);
 }
 
-export function readAiProvider(input: string): AiSettings["provider"] {
-  return normalizeAiProvider(input);
+export function readAiProvider(input: string): AiProtocolId {
+  const normalized = normalizeAiProvider(input, { allowLocal: false });
+  return isRemoteAiProvider(normalized) ? normalized : "openai";
 }
 
 export function readThemeColorScheme(input: string): ThemeColorScheme {

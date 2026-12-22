@@ -68,12 +68,13 @@ describe("Web App Presets and Settings", () => {
     expect(ids).toContain("ollama");
   });
 
-  it("defaults to system theme and enabled AI", () => {
+  it("defaults to system theme and disabled cloud AI", () => {
     expect(DEFAULT_WEB_SETTINGS.theme).toBe("system");
     expect(DEFAULT_WEB_SETTINGS.lightTheme).toBe("paper-light");
     expect(DEFAULT_WEB_SETTINGS.darkTheme).toBe("charcoal-dark");
     expect(DEFAULT_WEB_SETTINGS.fontSize).toBe(16);
-    expect(DEFAULT_WEB_SETTINGS.ai.enabled).toBe(true);
+    expect(DEFAULT_WEB_SETTINGS.ai.cloudEnabled).toBe(false);
+    expect(DEFAULT_WEB_SETTINGS.ai.enabled).toBe(false);
   });
 });
 

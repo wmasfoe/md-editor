@@ -6,9 +6,10 @@
  *
  * 本地推理 runtime 是单进程、单模型、全局 LoRA scale 的共享状态：
  * - 亲和键（affinityKey）相同的请求可以并发，不同的必须排队，避免模型/LoRA 串扰；
- * - 云端请求不触碰 runtime 状态，亲和键为 null，可与任何请求并发；
- * - 独占任务（exclusive，如风格学习）只在调度器完全空闲时运行，
- *   任何 urgent/normal 请求到达都会立即中止它并释放槽位。
+ * - 云端请求不触碰 runtime 状态，亲和键为 null，可与任何本地请求并行；
+ * - 带本地亲和键的独占任务（exclusive，如风格学习）只独占本地运行时：
+ *   云端请求仍可并行且不会抢占它；本地 urgent/normal 请求到达时立即中止它并释放槽位；
+ * - 未指定亲和键（null）的 exclusive 任务保留旧的全局独占语义。
  */
 
 import type { AiTaskKind } from "../domain/types.ts";
@@ -47,8 +48,10 @@ export interface AiScheduleOptions<T> {
    */
   readonly affinityKey?: string | null;
   /**
-   * 独占可抢占任务：仅在没有任何运行中请求、且 urgent/normal 队列为空时派发；
-   * 运行期间不派发其他请求；任何 urgent/normal 请求到达时以 `preempted` 立即中止并释放槽位。
+   * 独占可抢占任务：
+   * - 带本地 affinityKey 时仅独占本地运行时（不得与本地请求并行，但不阻塞云端请求）；
+   * - 未指定 affinityKey（null）时保持全局独占语义（调度器完全空闲时才派发）。
+   * 本地 urgent/normal 请求（或全局独占时的任何 urgent/normal 请求）到达时以 `preempted` 立即中止并释放槽位。
    */
   readonly exclusive?: boolean;
   /** 同 scope 的新请求是否取代旧请求（默认 true） */
@@ -153,7 +156,7 @@ export class AiRequestScheduler {
     this.queues[options.priority].push(request as QueuedRequest<unknown>);
     this.activeById.set(requestId, request as QueuedRequest<unknown>);
     if (!exclusive && options.priority !== "background") {
-      this.preemptExclusive();
+      this.preemptExclusive(affinityKey);
     }
     this.pump();
 
@@ -256,11 +259,18 @@ export class AiRequestScheduler {
   }
 
   /**
-   * 中止所有运行中的独占任务，并立即释放其槽位，使用户请求在同一 tick 内派发。
+   * 中止可被本次用户请求抢占的独占任务，并立即释放其槽位以便同一 tick 内派发。
+   *
+   * - 全局独占（affinityKey === null）：任何用户请求都能抢占（兼容旧语义）；
+   * - 本地独占（affinityKey !== null）：只有本地用户请求（affinityKey !== null）能抢占云端请求不得打断本地学习。
    */
-  private preemptExclusive(): void {
+  private preemptExclusive(incomingAffinityKey: string | null): void {
     // 先收集再处理，避免在遍历 running 时修改它。
-    const exclusive = Array.from(this.running).filter((request) => request.exclusive);
+    const exclusive = Array.from(this.running).filter((request) => {
+      if (!request.exclusive) return false;
+      if (request.affinityKey === null) return true;
+      return incomingAffinityKey !== null;
+    });
     for (const request of exclusive) {
       this.running.delete(request);
       this.exclusivePreemptions += 1;
@@ -296,25 +306,46 @@ export class AiRequestScheduler {
   }
 
   private canDispatch(request: QueuedRequest<unknown>): boolean {
-    if (request.exclusive) {
+    const isGlobalExclusive = request.exclusive && request.affinityKey === null;
+    if (isGlobalExclusive) {
+      // 旧语义：未绑定本地 runtime 的独占任务必须等调度器完全空闲。
       return (
         this.running.size === 0 &&
         this.queues.urgent.length === 0 &&
         this.queues.normal.length === 0
       );
     }
-    let runningAffinity: string | null = null;
+
+    if (request.exclusive) {
+      // 本地独占：只独占本地运行时域。
+      // 不得与任何本地请求或全局独占任务并行，且不得抢占排队中的本地用户请求。
+      for (const active of this.running) {
+        if (active.exclusive && active.affinityKey === null) return false;
+        if (active.affinityKey !== null) return false;
+      }
+      const hasQueuedLocalUserRequest =
+        this.queues.urgent.some((queued) => queued.affinityKey !== null) ||
+        this.queues.normal.some((queued) => queued.affinityKey !== null);
+      return !hasQueuedLocalUserRequest;
+    }
+
+    // 普通请求：全局独占会阻塞所有请求；本地独占不阻塞云端请求。
     for (const active of this.running) {
-      if (active.exclusive) {
+      if (active.exclusive && active.affinityKey === null) {
         return false;
       }
-      runningAffinity ??= active.affinityKey;
     }
-    return (
-      request.affinityKey === null ||
-      runningAffinity === null ||
-      runningAffinity === request.affinityKey
-    );
+    if (request.affinityKey === null) {
+      return true;
+    }
+    // 本地请求必须避开任何独占任务（含本地独占），且只能与同亲和键本地请求并发。
+    for (const active of this.running) {
+      if (active.exclusive) return false;
+      if (active.affinityKey !== null && active.affinityKey !== request.affinityKey) {
+        return false;
+      }
+    }
+    return true;
   }
 
   private execute(request: QueuedRequest<unknown>): void {

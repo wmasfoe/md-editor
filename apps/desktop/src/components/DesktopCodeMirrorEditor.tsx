@@ -17,7 +17,7 @@ import {
   mathPlugin,
   mermaidPlugin,
 } from "@md-editor/syntax-plugins";
-import { shouldSkipAutoGec } from "@md-editor/ai";
+import { resolveTaskRoute, shouldSkipAutoGec } from "@md-editor/ai";
 import { desktopAiService } from "../app/ai/desktop-ai-service";
 import { useAcceptedAiTextRecorder } from "../app/ai/style-learning/use-accepted-ai-text";
 import { getStyleProfileForRequest } from "../app/ai/style-learning/style-profile-request";
@@ -242,63 +242,104 @@ function useAutomaticAiEditing({
   const recentlyAcceptedRef = useRef<Map<string, number>>(new Map());
   portsRef.current = ports;
 
-  useEffect(() => {
-    // 当在设置中关闭 AI 或关闭续写时，立刻撤销当前可能残留的续写建议
-    if (!settings.ai.enabled || !settings.ai.features.continuation) {
-      portsRef.current?.dismissSuggestion();
-    }
-  }, [settings.ai.enabled, settings.ai.features.continuation]);
+  const criticalAiConfigKey = useMemo(() => {
+    const endpoint = settings.ai.endpoints[settings.ai.provider];
+    return [
+      settings.ai.cloudEnabled,
+      settings.ai.localModel.enabled,
+      settings.ai.localModel.modelId,
+      settings.ai.localModel.status,
+      settings.ai.provider,
+      endpoint?.baseUrl ?? "",
+      endpoint?.model ?? "",
+      endpoint?.apiKey ?? "",
+      settings.ai.features.editing,
+      settings.ai.features.continuation,
+      settings.ai.features.backgroundProcessing,
+      settings.ai.styleLearning.enabled,
+      settings.ai.styleLearning.cloudConsent?.provider ?? "",
+      settings.ai.styleLearning.cloudConsent?.origin ?? "",
+    ].join("|");
+  }, [settings.ai]);
+  const previousCriticalAiConfigKeyRef = useRef(criticalAiConfigKey);
 
   useEffect(() => {
-    // 后台处理需要独立授权；手动纠错和续写不依赖此开关。
-    if (
-      !settings.ai.enabled ||
-      !settings.ai.features.backgroundProcessing ||
-      (!settings.ai.features.editing && !settings.ai.features.continuation)
-    ) {
+    // 当在设置中关闭全部引擎或关闭续写时，立刻撤销当前可能残留的续写建议
+    const anyEngineEnabled = settings.ai.cloudEnabled || settings.ai.localModel.enabled;
+    if (!anyEngineEnabled || !settings.ai.features.continuation) {
+      portsRef.current?.dismissSuggestion();
+    }
+  }, [settings.ai.cloudEnabled, settings.ai.features.continuation, settings.ai.localModel.enabled]);
+
+  useEffect(() => {
+    // 设置变更（关闭 AI、切换端点、撤回写作偏好授权等）时及时中断在途请求并撤销残留建议。
+    if (previousCriticalAiConfigKeyRef.current === criticalAiConfigKey) return;
+    previousCriticalAiConfigKeyRef.current = criticalAiConfigKey;
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    desktopAiService.abort();
+    portsRef.current?.dismissSuggestion();
+  }, [criticalAiConfigKey]);
+
+  useEffect(() => {
+    const autoSuggestRoute = resolveTaskRoute(settings.ai, {
+      task: "unified-edit",
+      trigger: "automatic",
+      allowLocal: true,
+    });
+    const distillRoute = resolveTaskRoute(settings.ai, {
+      task: "distill",
+      trigger: "automatic",
+      allowLocal: true,
+    });
+    const autoSuggestEnabled = autoSuggestRoute.ok;
+    const distillEnabled = distillRoute.ok;
+    if (!autoSuggestEnabled && !distillEnabled) {
       if (import.meta.env.DEV) {
-        console.debug("[AI Auto] AI 或后台处理未启用，跳过自动检测。");
+        console.debug("[AI Auto] 当前路由未允许自动建议或后台提炼，跳过自动检测。");
       }
       return;
     }
 
     // 防止已排入事件队列的回调在关闭开关后继续调度后台工作。
     let active = true;
+    const autoSuggestDelayMs =
+      autoSuggestRoute.ok && autoSuggestRoute.target === "local" ? 400 : 600;
 
     if (import.meta.env.DEV) {
       console.debug(
-        "[AI Auto] 成功注册输入完成自动建议流水线 (优先语法润色 -> 无误触发续写, provider:",
-        settings.ai.provider,
+        "[AI Auto] 成功注册输入完成自动建议流水线 (优先语法润色 -> 无误触发续写, route:",
+        autoSuggestRoute.ok ? autoSuggestRoute.target : "blocked",
         ")",
       );
     }
 
     const triggerDistillationIfEligible = (markdown: string, filePath?: string | null) => {
-      if (
-        active &&
-        markdown.trim().length >= 50 &&
-        settings.ai.enabled &&
-        (settings.ai.provider === "local"
-          ? settings.ai.localModel.enabled && settings.ai.localModel.status === "available"
-          : Boolean(settings.ai.endpoints[settings.ai.provider]?.apiKey))
-      ) {
-        const docKey = filePath || "untitled";
-        desktopAiService
-          .scheduleDistillation(docKey, markdown, {
-            settings: settings.ai,
-            onUpdate: (ctx) => {
-              if (active && import.meta.env.DEV) {
-                console.debug("[AI DocContext] 后台大模型文档提炼已完成:", ctx);
-              }
-            },
-          })
-          .catch(() => {});
-      }
+      if (!active || markdown.trim().length < 50) return;
+      const route = resolveTaskRoute(settings.ai, {
+        task: "distill",
+        trigger: "automatic",
+        allowLocal: true,
+      });
+      if (!route.ok) return;
+      const docKey = filePath || "untitled";
+      desktopAiService
+        .scheduleDistillation(docKey, markdown, {
+          settings: settings.ai,
+          onUpdate: (ctx) => {
+            if (active && import.meta.env.DEV) {
+              console.debug("[AI DocContext] 后台大模型文档提炼已完成:", ctx);
+            }
+          },
+        })
+        .catch(() => {});
     };
 
     // 组件挂载时先预热基础大纲，若文档达到长度，延迟 3 秒后在后台低优先级调度大模型宏观提炼
     const initialSnap = runtime.document.getSnapshot();
-    if (initialSnap.markdown.trim()) {
+    if (distillEnabled && initialSnap.markdown.trim()) {
       desktopAiService.documentContext.getOrExtract(
         initialSnap.filePath || "untitled",
         initialSnap.markdown,
@@ -331,7 +372,7 @@ function useAutomaticAiEditing({
         desktopAiService.abort(undefined);
         const snap = runtime.document.getSnapshot();
         const docKey = snap.filePath || "untitled";
-        if (snap.markdown.trim()) {
+        if (distillEnabled && snap.markdown.trim()) {
           desktopAiService.documentContext.getOrExtract(docKey, snap.markdown);
           if (snap.markdown.trim().length >= 50) {
             distillTimerRef.current = setTimeout(() => {
@@ -382,11 +423,18 @@ function useAutomaticAiEditing({
       // 用户打字时，清除旧提炼定时器；当用户完全停止打字 8 秒后（处于思考停顿状态），低优先级在后台触发大模型提炼
       if (distillTimerRef.current) {
         clearTimeout(distillTimerRef.current);
+        distillTimerRef.current = null;
       }
-      distillTimerRef.current = setTimeout(() => {
-        const latestDocSnap = runtime.document.getSnapshot();
-        triggerDistillationIfEligible(latestDocSnap.markdown, latestDocSnap.filePath);
-      }, 8000);
+      if (distillEnabled) {
+        distillTimerRef.current = setTimeout(() => {
+          const latestDocSnap = runtime.document.getSnapshot();
+          triggerDistillationIfEligible(latestDocSnap.markdown, latestDocSnap.filePath);
+        }, 8000);
+      }
+
+      if (!autoSuggestEnabled) {
+        return;
+      }
 
       const currentPorts = portsRef.current;
       if (!currentPorts) {
@@ -399,228 +447,226 @@ function useAutomaticAiEditing({
       }
 
       // 用户停止输入后防抖 650ms (本地) / 1000ms (云端) 触发流水线
-      timerRef.current = setTimeout(
-        async () => {
-          if (!active) return;
-          const activePorts = portsRef.current;
-          if (!activePorts) {
+      timerRef.current = setTimeout(async () => {
+        if (!active) return;
+        const activePorts = portsRef.current;
+        if (!activePorts) {
+          return;
+        }
+        // 如果当前已有建议展示，暂不覆盖
+        if (activePorts.getSuggestion() !== null) {
+          if (import.meta.env.DEV) {
+            console.debug("[AI Auto] 当前已有展示中的建议，跳过本次自动检测。");
+          }
+          return;
+        }
+
+        const selection = activePorts.getSelectionSnapshot();
+        // 仅在光标处于单点（无手动选区）时进行背景智能诊断
+        if (selection.from !== selection.to) {
+          return;
+        }
+
+        const snapshot = runtime.document.getSnapshot();
+        const markdown = snapshot.markdown;
+        const cursorPos = selection.from;
+
+        // 获取光标前后的上下文
+        const before = markdown.slice(0, cursorPos);
+        const after = markdown.slice(cursorPos);
+
+        // 定位光标所在的当前行/当前待审校句子
+        const lineStart = markdown.lastIndexOf("\n", cursorPos - 1) + 1;
+        const lineEndIndex = markdown.indexOf("\n", cursorPos);
+        const lineEnd = lineEndIndex === -1 ? markdown.length : lineEndIndex;
+        const rawLine = markdown.slice(lineStart, lineEnd);
+        const currentLineText = rawLine.trim();
+
+        // 忽略完全空白、过短前文，或处于代码块/公式块内部
+        if (before.trim().length < 2 || shouldSkipAutoGec(currentLineText, before)) {
+          return;
+        }
+
+        // 去重：若当前输入位置与前文完全相同则跳过
+        const cacheKey = `${cursorPos}:${before}`;
+        if (lastAnalyzedTextRef.current === cacheKey) {
+          return;
+        }
+
+        const docKey = snapshot.filePath || "untitled";
+        const docContext = desktopAiService.documentContext.getOrExtract(docKey, markdown);
+
+        const abortController = new AbortController();
+        abortControllerRef.current = abortController;
+
+        // CAS 护栏：锁定发起推理时的文档版本快照
+        const initialMarkdown = markdown;
+
+        try {
+          if (import.meta.env.DEV) {
+            console.debug(
+              `[AI Cursor Tab] ▶ 统一单次前向推理 (Single-Pass)... (provider: ${settings.ai.provider})`,
+              { cursorPos, markdownLength: markdown.length },
+            );
+          }
+
+          // 单次前向推理：模型直接决断是进行 Diff 错词修复还是 Ghost Text 行内续写
+          const decision = await desktopAiService.predictUnifiedEdit(
+            settings.ai,
+            {
+              before,
+              after,
+              selectedText: "",
+              mode: snapshot.mode,
+              document: {
+                filePath: snapshot.filePath,
+              },
+              documentContext: docContext,
+            },
+            {
+              isGhostText: true,
+              trigger: "automatic",
+              signal: abortController.signal,
+              // 自动建议从不弹出授权；未授权时服务内闸门不会附带写作偏好。
+              profile: getStyleProfileForRequest(settings.ai),
+            },
+          );
+
+          if (abortController.signal.aborted) {
             return;
           }
-          // 如果当前已有建议展示，暂不覆盖
-          if (activePorts.getSuggestion() !== null) {
+
+          // CAS 护栏校验：若文档在异步推理期间被用户打字更改，丢弃旧预测防止坐标漂移
+          const latestSnap = runtime.document.getSnapshot();
+          if (latestSnap.markdown !== initialMarkdown) {
             if (import.meta.env.DEV) {
-              console.debug("[AI Auto] 当前已有展示中的建议，跳过本次自动检测。");
+              console.debug(
+                "[AI Cursor Tab] ⚠️ 文档在推理期间已被用户编辑修改 (CAS mismatch)，丢弃过时建议。",
+              );
             }
             return;
           }
 
-          const selection = activePorts.getSelectionSnapshot();
-          // 仅在光标处于单点（无手动选区）时进行背景智能诊断
-          if (selection.from !== selection.to) {
+          // 确认光标依然没有展示中的建议
+          if (activePorts.getSuggestion() !== null) {
             return;
           }
 
-          const snapshot = runtime.document.getSnapshot();
-          const markdown = snapshot.markdown;
-          const cursorPos = selection.from;
-
-          // 获取光标前后的上下文
-          const before = markdown.slice(0, cursorPos);
-          const after = markdown.slice(cursorPos);
-
-          // 定位光标所在的当前行/当前待审校句子
-          const lineStart = markdown.lastIndexOf("\n", cursorPos - 1) + 1;
-          const lineEndIndex = markdown.indexOf("\n", cursorPos);
-          const lineEnd = lineEndIndex === -1 ? markdown.length : lineEndIndex;
-          const rawLine = markdown.slice(lineStart, lineEnd);
-          const currentLineText = rawLine.trim();
-
-          // 忽略完全空白、过短前文，或处于代码块/公式块内部
-          if (before.trim().length < 2 || shouldSkipAutoGec(currentLineText, before)) {
+          if (decision.action === "none" || decision.items.length === 0) {
+            if (import.meta.env.DEV) {
+              console.debug("[AI Cursor Tab] ⏩ 推理决策为无需修改/续写 (action: none)。");
+            }
+            lastAnalyzedTextRef.current = cacheKey;
             return;
           }
 
-          // 去重：若当前输入位置与前文完全相同则跳过
-          const cacheKey = `${cursorPos}:${before}`;
-          if (lastAnalyzedTextRef.current === cacheKey) {
-            return;
+          // 计算微观切片在全篇文档中的绝对起始偏移量
+          const microPrefixLength = decision.slicePrefixLength ?? Math.min(before.length, 1500);
+          const sliceStartInDoc = before.length - microPrefixLength;
+
+          const now = Date.now();
+          for (const [key, ts] of recentlyAcceptedRef.current) {
+            if (now - ts > 8_000) {
+              recentlyAcceptedRef.current.delete(key);
+            }
           }
 
-          const docKey = snapshot.filePath || "untitled";
-          const docContext = desktopAiService.documentContext.getOrExtract(docKey, markdown);
+          const items: AiSuggestionItem[] = [];
 
-          const abortController = new AbortController();
-          abortControllerRef.current = abortController;
+          for (const item of decision.items) {
+            if (item.action === "continuation") {
+              if (!settings.ai.features.continuation) {
+                continue;
+              }
+              // Continuation: 幽灵续写锚定在当前光标处
+              items.push({
+                from: cursorPos,
+                to: cursorPos,
+                text: item.text,
+              });
+            } else if (item.action === "edit") {
+              if (!settings.ai.features.editing) {
+                continue;
+              }
+              // Edit: 将相对切片坐标转为全篇绝对坐标
+              const absFrom = sliceStartInDoc + item.fromOffset;
+              const absTo = sliceStartInDoc + item.toOffset;
 
-          // CAS 护栏：锁定发起推理时的文档版本快照
-          const initialMarkdown = markdown;
+              // 循环防护：避免模型反复针对相同区间产生往复 ping-pong 建议
+              const fingerprint = `${absFrom}:${absTo}:${item.text}`;
+              if (recentlyAcceptedRef.current.has(fingerprint)) {
+                if (import.meta.env.DEV) {
+                  console.debug("[AI Cursor Tab] 拦截重复往复循环建议:", fingerprint);
+                }
+                continue;
+              }
 
-          try {
+              // 防御校验：确认文档原字符与建议原字符严格匹配，且修改前后内容不能完全一致
+              if (absFrom >= 0 && absTo <= latestSnap.markdown.length && absFrom <= absTo) {
+                const docSubstring = latestSnap.markdown.slice(absFrom, absTo);
+                // 剔除前后内容完全一致的建议项（无实质变更）
+                if (
+                  docSubstring === item.text ||
+                  (item.originalText !== undefined && item.originalText === item.text)
+                ) {
+                  if (import.meta.env.DEV) {
+                    console.debug(
+                      `[AI Cursor Tab] 剔除前后内容完全一致的建议项: "${docSubstring}" === "${item.text}"`,
+                    );
+                  }
+                  continue;
+                }
+                if (item.originalText && docSubstring !== item.originalText) {
+                  if (import.meta.env.DEV) {
+                    console.warn(
+                      `[AI Cursor Tab] 防御校验丢弃幻觉项: 目标子串 "${docSubstring}" !== 原文期望 "${item.originalText}"`,
+                    );
+                  }
+                  continue;
+                }
+                recentlyAcceptedRef.current.set(fingerprint, now);
+                items.push({
+                  from: absFrom,
+                  to: absTo,
+                  text: item.text,
+                  originalText: item.originalText,
+                  explanation: item.reason,
+                });
+              }
+            }
+          }
+
+          if (items.length > 0) {
             if (import.meta.env.DEV) {
               console.debug(
-                `[AI Cursor Tab] ▶ 统一单次前向推理 (Single-Pass)... (provider: ${settings.ai.provider})`,
-                { cursorPos, markdownLength: markdown.length },
+                `[AI Cursor Tab] ✔ 渲染流式单焦点建议 (${decision.action}, 共 ${items.length} 处预推测):`,
+                items[0],
               );
             }
 
-            // 单次前向推理：模型直接决断是进行 Diff 错词修复还是 Ghost Text 行内续写
-            const decision = await desktopAiService.predictUnifiedEdit(
-              settings.ai,
-              {
-                before,
-                after,
-                selectedText: "",
-                mode: snapshot.mode,
-                document: {
-                  filePath: snapshot.filePath,
-                },
-                documentContext: docContext,
-              },
-              {
-                isGhostText: true,
-                signal: abortController.signal,
-                // 自动建议从不弹出授权；未授权时服务内闸门不会附带写作偏好。
-                profile: getStyleProfileForRequest(settings.ai),
-              },
-            );
-
-            if (abortController.signal.aborted) {
-              return;
-            }
-
-            // CAS 护栏校验：若文档在异步推理期间被用户打字更改，丢弃旧预测防止坐标漂移
-            const latestSnap = runtime.document.getSnapshot();
-            if (latestSnap.markdown !== initialMarkdown) {
-              if (import.meta.env.DEV) {
-                console.debug(
-                  "[AI Cursor Tab] ⚠️ 文档在推理期间已被用户编辑修改 (CAS mismatch)，丢弃过时建议。",
-                );
-              }
-              return;
-            }
-
-            // 确认光标依然没有展示中的建议
-            if (activePorts.getSuggestion() !== null) {
-              return;
-            }
-
-            if (decision.action === "none" || decision.items.length === 0) {
-              if (import.meta.env.DEV) {
-                console.debug("[AI Cursor Tab] ⏩ 推理决策为无需修改/续写 (action: none)。");
-              }
-              lastAnalyzedTextRef.current = cacheKey;
-              return;
-            }
-
-            // 计算微观切片在全篇文档中的绝对起始偏移量
-            const microPrefixLength = decision.slicePrefixLength ?? Math.min(before.length, 1500);
-            const sliceStartInDoc = before.length - microPrefixLength;
-
-            const now = Date.now();
-            for (const [key, ts] of recentlyAcceptedRef.current) {
-              if (now - ts > 8_000) {
-                recentlyAcceptedRef.current.delete(key);
-              }
-            }
-
-            const items: AiSuggestionItem[] = [];
-
-            for (const item of decision.items) {
-              if (item.action === "continuation") {
-                if (!settings.ai.features.continuation) {
-                  continue;
-                }
-                // Continuation: 幽灵续写锚定在当前光标处
-                items.push({
-                  from: cursorPos,
-                  to: cursorPos,
-                  text: item.text,
-                });
-              } else if (item.action === "edit") {
-                if (!settings.ai.features.editing) {
-                  continue;
-                }
-                // Edit: 将相对切片坐标转为全篇绝对坐标
-                const absFrom = sliceStartInDoc + item.fromOffset;
-                const absTo = sliceStartInDoc + item.toOffset;
-
-                // 循环防护：避免模型反复针对相同区间产生往复 ping-pong 建议
-                const fingerprint = `${absFrom}:${absTo}:${item.text}`;
-                if (recentlyAcceptedRef.current.has(fingerprint)) {
-                  if (import.meta.env.DEV) {
-                    console.debug("[AI Cursor Tab] 拦截重复往复循环建议:", fingerprint);
-                  }
-                  continue;
-                }
-
-                // 防御校验：确认文档原字符与建议原字符严格匹配，且修改前后内容不能完全一致
-                if (absFrom >= 0 && absTo <= latestSnap.markdown.length && absFrom <= absTo) {
-                  const docSubstring = latestSnap.markdown.slice(absFrom, absTo);
-                  // 剔除前后内容完全一致的建议项（无实质变更）
-                  if (
-                    docSubstring === item.text ||
-                    (item.originalText !== undefined && item.originalText === item.text)
-                  ) {
-                    if (import.meta.env.DEV) {
-                      console.debug(
-                        `[AI Cursor Tab] 剔除前后内容完全一致的建议项: "${docSubstring}" === "${item.text}"`,
-                      );
-                    }
-                    continue;
-                  }
-                  if (item.originalText && docSubstring !== item.originalText) {
-                    if (import.meta.env.DEV) {
-                      console.warn(
-                        `[AI Cursor Tab] 防御校验丢弃幻觉项: 目标子串 "${docSubstring}" !== 原文期望 "${item.originalText}"`,
-                      );
-                    }
-                    continue;
-                  }
-                  recentlyAcceptedRef.current.set(fingerprint, now);
-                  items.push({
-                    from: absFrom,
-                    to: absTo,
-                    text: item.text,
-                    originalText: item.originalText,
-                    explanation: item.reason,
-                  });
-                }
-              }
-            }
-
-            if (items.length > 0) {
-              if (import.meta.env.DEV) {
-                console.debug(
-                  `[AI Cursor Tab] ✔ 渲染流式单焦点建议 (${decision.action}, 共 ${items.length} 处预推测):`,
-                  items[0],
-                );
-              }
-
-              activePorts.showSuggestion({
-                items,
-                activeIndex: 0,
-                cursorAnchor: cursorPos,
-                from: items[0].from,
-                to: items[0].to,
-                text: items[0].text,
-                originalText: items[0].originalText,
-                explanation: items[0].explanation,
-              });
-            }
-
-            lastAnalyzedTextRef.current = cacheKey;
-          } catch (error) {
-            if (import.meta.env.DEV) {
-              console.warn("[AI Cursor Tab] 统一单次推理发生异常:", error);
-            }
-          } finally {
-            if (abortControllerRef.current === abortController) {
-              abortControllerRef.current = null;
-            }
+            activePorts.showSuggestion({
+              items,
+              activeIndex: 0,
+              cursorAnchor: cursorPos,
+              from: items[0].from,
+              to: items[0].to,
+              text: items[0].text,
+              originalText: items[0].originalText,
+              explanation: items[0].explanation,
+            });
           }
-        },
-        settings.ai.provider === "local" ? 400 : 600,
-      );
+
+          lastAnalyzedTextRef.current = cacheKey;
+        } catch (error) {
+          if (import.meta.env.DEV) {
+            console.warn("[AI Cursor Tab] 统一单次推理发生异常:", error);
+          }
+        } finally {
+          if (abortControllerRef.current === abortController) {
+            abortControllerRef.current = null;
+          }
+        }
+      }, autoSuggestDelayMs);
     });
 
     return () => {

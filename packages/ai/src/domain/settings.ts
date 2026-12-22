@@ -21,8 +21,28 @@ import type {
   AiProviderType,
   AiSettings,
   AiStyleLearningSettings,
+  AiTaskKind,
   AiUrlPreset,
 } from "./types.ts";
+
+/** 当前 AI 设置结构版本号（v2 引入 cloudEnabled 双开关与能力矩阵） */
+export const AI_SETTINGS_SCHEMA_VERSION = 2;
+
+/** 仅支持前台写作能力的轻量档位能力矩阵 */
+export const LITE_LOCAL_MODEL_CAPABILITIES: readonly AiTaskKind[] = [
+  "editing",
+  "continuation",
+  "unified-edit",
+];
+
+/** 支持文档提炼与风格学习的完整能力矩阵 */
+export const FULL_LOCAL_MODEL_CAPABILITIES: readonly AiTaskKind[] = [
+  "editing",
+  "continuation",
+  "unified-edit",
+  "distill",
+  "style-analysis",
+];
 
 /** OpenAI 官方默认 API 根路径 */
 export const DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1";
@@ -124,6 +144,7 @@ export const BUILTIN_LOCAL_MODELS: readonly AiLocalModelDescriptor[] = [
     recommendedMemoryGb: 4,
     description: "极速轻量档：内存占用 <300MB，首字延迟 <30ms，适合老旧轻薄本与快速输入",
     isAvailable: true,
+    capabilities: LITE_LOCAL_MODEL_CAPABILITIES,
   },
   {
     id: STANDARD_LOCAL_MODEL_ID,
@@ -135,6 +156,7 @@ export const BUILTIN_LOCAL_MODELS: readonly AiLocalModelDescriptor[] = [
     description:
       "高精度专业档：Google Gemma 4 端侧基座，原生推理与长句逻辑极强，无错识别率接近 100%",
     isAvailable: true,
+    capabilities: FULL_LOCAL_MODEL_CAPABILITIES,
   },
   {
     id: PRO_LOCAL_MODEL_ID,
@@ -145,6 +167,7 @@ export const BUILTIN_LOCAL_MODELS: readonly AiLocalModelDescriptor[] = [
     recommendedMemoryGb: 0,
     description: "旗舰级深度长文创作、论文润色与逻辑重构（敬请期待）。",
     isAvailable: false,
+    capabilities: FULL_LOCAL_MODEL_CAPABILITIES,
   },
 ] as const;
 
@@ -187,18 +210,20 @@ export const DEFAULT_STYLE_LEARNING_SETTINGS: AiStyleLearningSettings = {
   cloudConsent: null,
 };
 
-/** 全局 AI 设置默认值 */
+/** 全局 AI 设置默认值（全新安装默认云端与本地双关，由用户显式选择开启） */
 export const DEFAULT_AI_SETTINGS: AiSettings = {
-  enabled: true,
+  enabled: false,
+  cloudEnabled: false,
+  settingsVersion: AI_SETTINGS_SCHEMA_VERSION,
   provider: "openai",
   features: {
     backgroundProcessing: false,
-    continuation: false,
+    continuation: true,
     editing: true,
   },
   endpoints: DEFAULT_AI_ENDPOINTS,
   openAiCompatible: DEFAULT_AI_ENDPOINTS.openai,
-  localModel: DEFAULT_LOCAL_MODEL_SETTINGS,
+  localModel: { ...DEFAULT_LOCAL_MODEL_SETTINGS, enabled: false },
   styleLearning: DEFAULT_STYLE_LEARNING_SETTINGS,
 };
 
@@ -375,7 +400,9 @@ export function normalizeLocalAiModelSettings(
  * - Desktop 旧版 `{ provider: "deepseek" | "openai-compatible", openAiCompatible: { baseUrl, model, apiKey } }`
  *   自动迁移至 `provider: "openai"` + `endpoints.openai`（当旧 provider 为 `deepseek` 时自动将 baseUrl 修正为 `https://api.deepseek.com`）；
  * - Web 旧版 `{ enabled, provider: "deepseek" | "openai-compatible" | "ollama", baseUrl, model, apiKey }`
- *   自动迁移至 `provider: "openai"` + `endpoints.openai`。
+ *   自动迁移至 `provider: "openai"` + `endpoints.openai`；
+ * - v2 双开关迁移：旧版无 `cloudEnabled` 字段时按原 provider 与凭据状态一次性推导；
+ *   已含 `cloudEnabled` 的新版配置严格尊重其布尔值，保证二次迁移幂等。
  */
 export function normalizeAiSettings(
   input: unknown,
@@ -383,7 +410,12 @@ export function normalizeAiSettings(
 ): AiSettings {
   const record = isPlainRecord(input) ? input : {};
   const rawProvider = record.provider;
-  const provider = normalizeAiProvider(rawProvider, { allowLocal: options.allowLocal });
+  const allowLocal = options.allowLocal !== false;
+  const normalizedProvider = normalizeAiProvider(rawProvider, { allowLocal: options.allowLocal });
+  // 归一化后的 provider 永远是云端协议；旧版 "local" 在下方迁移逻辑中转为 cloudEnabled=false + openai。
+  const provider: AiProtocolId = isRemoteAiProvider(normalizedProvider)
+    ? normalizedProvider
+    : "openai";
 
   const defaultPreset = options.defaultPresetId
     ? AI_URL_PRESETS.find((item) => item.id === options.defaultPresetId)
@@ -466,29 +498,44 @@ export function normalizeAiSettings(
     continuation:
       rawFeatures !== null
         ? Boolean(rawFeatures.continuation)
-        : // Web 端旧版无 features 字段但默认开启续写时保留可用性
-          Boolean(legacyFlatBaseUrl !== undefined && record.enabled !== false),
+        : // 旧版 Web / 空配置无 features 字段时沿用新默认（续写开启），但明确禁用时保持关闭
+          record.enabled !== false,
     editing: rawFeatures !== null ? rawFeatures.editing !== false : true,
   };
-
-  const enabled =
-    typeof record.enabled === "boolean"
-      ? record.enabled
-      : rawFeatures !== null
-        ? features.continuation || features.editing
-        : true;
 
   const rawLocalModel = isPlainRecord(record.localModel)
     ? (record.localModel as Partial<AiLocalModelSettings>)
     : undefined;
+  const normalizedLocalModel = normalizeLocalAiModelSettings(rawLocalModel);
+
+  // 双开关归一化与一次性兼容迁移：绝不允许静默打开用户未授权的执行端。
+  let cloudEnabled: boolean;
+  let localEnabled: boolean;
+  if (typeof record.cloudEnabled === "boolean") {
+    // 新版配置或显式传入：严格尊重布尔值，保证二次迁移完全幂等。
+    cloudEnabled = record.cloudEnabled;
+    localEnabled = allowLocal && rawLocalModel?.enabled === true;
+  } else if (rawProvider === "local") {
+    // 旧版仅本地配置：即使残留 endpoints.*.apiKey 也绝不自动打开云端。
+    cloudEnabled = false;
+    localEnabled = allowLocal && record.enabled !== false && rawLocalModel?.enabled === true;
+  } else {
+    // 旧版云端协议（含 deepseek / ollama / openai-compatible）：仅当开启且有有效凭据时迁移为云端开启。
+    const slot = endpoints[provider];
+    const hasCredential = Boolean(slot.apiKey.trim()) || isLoopbackHttpEndpoint(slot.baseUrl);
+    cloudEnabled = record.enabled !== false && hasCredential;
+    localEnabled = allowLocal && rawLocalModel?.enabled === true;
+  }
 
   return {
-    enabled,
+    enabled: cloudEnabled || localEnabled,
+    cloudEnabled,
+    settingsVersion: AI_SETTINGS_SCHEMA_VERSION,
     provider,
     features,
     endpoints,
     openAiCompatible: endpoints.openai,
-    localModel: normalizeLocalAiModelSettings(rawLocalModel),
+    localModel: { ...normalizedLocalModel, enabled: localEnabled },
     styleLearning: normalizeStyleLearningSettings(record.styleLearning),
   };
 }
@@ -515,9 +562,44 @@ export function normalizeStyleLearningSettings(raw: unknown): AiStyleLearningSet
 }
 
 /**
- * 不可变地切换当前激活的协议或本地模型。
+ * 不可变地切换云端 AI 开关，并同步派生的 `enabled` 只读值。
+ */
+export function updateCloudAiEnabled(settings: AiSettings, enabled: boolean): AiSettings {
+  return {
+    ...settings,
+    cloudEnabled: enabled,
+    enabled: enabled || settings.localModel.enabled,
+    openAiCompatible: settings.endpoints.openai,
+  };
+}
+
+/**
+ * 不可变地切换本地模型开关，并同步派生的 `enabled` 只读值。
+ */
+export function updateLocalAiEnabled(settings: AiSettings, enabled: boolean): AiSettings {
+  return {
+    ...settings,
+    localModel: {
+      ...settings.localModel,
+      enabled,
+    },
+    enabled: settings.cloudEnabled || enabled,
+  };
+}
+
+/**
+ * 不可变地切换云端协议；兼容旧调用传入 `"local"` 时切换为仅本地模式。
  */
 export function updateAiProvider(settings: AiSettings, provider: AiProviderType): AiSettings {
+  if (provider === "local") {
+    return {
+      ...settings,
+      localModel: { ...settings.localModel, enabled: true },
+      cloudEnabled: false,
+      enabled: true,
+      openAiCompatible: settings.endpoints.openai,
+    };
+  }
   return {
     ...settings,
     provider,
@@ -585,25 +667,20 @@ export function applyAiUrlPreset(settings: AiSettings, presetId: AiUrlPreset["id
 }
 
 /**
- * 不可变地开启或关闭特定 AI 子功能（如续写或智能纠错）。
+ * 不可变地开启或关闭特定 AI 子功能（如续写、智能纠错或后台处理）；
+ * 只更新 features 本身，不再篡改云端/本地开关与派生总开关。
  */
 export function updateAiFeature(
   settings: AiSettings,
   feature: keyof AiSettings["features"],
   enabled: boolean,
 ): AiSettings {
-  const nextFeatures = {
-    ...settings.features,
-    [feature]: enabled,
-  };
   return {
     ...settings,
-    // 后台处理是单独的隐私授权，不应影响 AI 总开关。
-    enabled:
-      feature === "backgroundProcessing"
-        ? settings.enabled
-        : nextFeatures.continuation || nextFeatures.editing,
-    features: nextFeatures,
+    features: {
+      ...settings.features,
+      [feature]: enabled,
+    },
   };
 }
 
@@ -635,60 +712,6 @@ export function providerModelPlaceholder(provider: AiProviderType): string {
     default:
       return "gpt-4o-mini / deepseek-chat";
   }
-}
-
-/**
- * 检查当前 AI 设置是否已满足指定任务的发起条件。
- *
- * @returns 若未就绪返回具体的用户友好提示文案；就绪则返回 `null`。
- */
-export function getAiCompletionReadiness(
-  settings: AiSettings,
-  intent: "continuation" | "editing" | "both" | "distill" = "both",
-  options: { readonly allowLocal?: boolean } = {},
-): string | null {
-  if (!settings.enabled) {
-    return "请先在设置中开启 AI 功能。";
-  }
-
-  if (intent !== "distill") {
-    if (intent === "continuation" && !settings.features.continuation) {
-      return "请先在设置中开启 AI 续写功能。";
-    }
-    if (intent === "editing" && !settings.features.editing) {
-      return "请先在设置中开启语法标点修复功能。";
-    }
-    if (!settings.features.continuation && !settings.features.editing) {
-      return "请先开启 AI 续写或语法标点修复。";
-    }
-  }
-
-  if (settings.provider === "local") {
-    if (options.allowLocal === false) {
-      return "当前运行环境不支持离线本地模型，请切换至云端协议或使用原生桌面端。";
-    }
-    if (!settings.localModel.enabled) {
-      return "请先在设置中启用本地模型。";
-    }
-    if (settings.localModel.status !== "available") {
-      return "本地模型尚未下载，当前还不能使用 AI。";
-    }
-    return null;
-  }
-
-  const endpoint = settings.endpoints[settings.provider];
-  const cleanUrl = endpoint.baseUrl.trim();
-  if (!cleanUrl) {
-    return "请先配置 AI Endpoint。";
-  }
-  if (!endpoint.model.trim()) {
-    return "请先配置 AI 模型名称。";
-  }
-  if (!endpoint.apiKey.trim() && !isLoopbackHttpEndpoint(cleanUrl)) {
-    return "请先配置 API Key。";
-  }
-
-  return null;
 }
 
 function normalizeEndpointSlot(
