@@ -548,7 +548,10 @@ test.describe("顶栏更新入口与文件名布局", () => {
 test.describe("顶栏动态活动图标", () => {
   test("AI 未启用时后台活动不显示指示灯", async ({ page }) => {
     await page.addInitScript(() => {
-      localStorage.setItem("md-editor-settings", JSON.stringify({ ai: { enabled: false } }));
+      localStorage.setItem(
+        "md-editor-settings",
+        JSON.stringify({ ai: { cloudEnabled: false, localModel: { enabled: false } } }),
+      );
     });
     await openAppWithDocument(page, DEMO_FILE_NAME);
     await page.evaluate(() => window.__MD_EDITOR_E2E__!.setAiActivity(true));
@@ -558,7 +561,7 @@ test.describe("顶栏动态活动图标", () => {
 
   test("启用 AI 后仅在后台工作时显示，并且先触发的更新在它右侧", async ({ page }) => {
     await page.addInitScript(() => {
-      localStorage.setItem("md-editor-settings", JSON.stringify({ ai: { enabled: true } }));
+      localStorage.setItem("md-editor-settings", JSON.stringify({ ai: { cloudEnabled: true } }));
     });
     await openAppWithDocument(page, DEMO_FILE_NAME);
     await expect(page.getByTestId("title-bar-ai-activity")).toHaveCount(0);
@@ -593,7 +596,7 @@ test.describe("顶栏动态活动图标", () => {
 
 test("窄窗同时出现更新与 AI 活动时仍不压住文件名", async ({ page }) => {
   await page.addInitScript(() => {
-    localStorage.setItem("md-editor-settings", JSON.stringify({ ai: { enabled: true } }));
+    localStorage.setItem("md-editor-settings", JSON.stringify({ ai: { cloudEnabled: true } }));
   });
   await page.setViewportSize({ width: 520, height: 800 });
   await openAppWithDocument(page, LONG_FILE_NAME);
