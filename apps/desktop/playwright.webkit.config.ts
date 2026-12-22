@@ -16,6 +16,7 @@ export default defineConfig({
     /wysiwyg-blockquote-lazy-continuation\.spec\.ts$/u,
     /codemirror-task-checkbox\.spec\.ts$/u,
     /mermaid-export-readability\.spec\.ts$/u,
+    /operation-feedback\.spec\.ts$/u,
   ],
   outputDir: "./test-results/playwright-webkit",
   fullyParallel: false,

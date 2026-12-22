@@ -115,30 +115,79 @@ describe("activation haptic controller", () => {
 });
 
 describe("trusted pointer gesture tracker", () => {
-  it("accepts one trusted pointer click and rejects keyboard/script/stale events", () => {
-    let now = 1000;
+  it("requires a trusted primary pointerdown followed by a trusted detail >= 1 click", () => {
+    const now = 1000;
     const tracker = createTrustedPointerGestureTracker(() => now);
-    expect(tracker.consume()).toBe(false);
 
-    // Script click: untrusted even with detail >= 1.
+    // No pointerdown: trusted click (keyboard / forwarded) or script click never arms.
+    tracker.recordClick(true, 1);
+    expect(tracker.consume()).toBe(false);
     tracker.recordClick(false, 1);
     expect(tracker.consume()).toBe(false);
 
-    // Keyboard-generated click: trusted but detail === 0.
-    tracker.recordClick(true, 0);
-    expect(tracker.consume()).toBe(false);
+    // Non-primary / secondary button / untrusted pointerdown never arm.
+    for (const args of [
+      [false, 0, true],
+      [true, 2, true],
+      [true, 0, false],
+    ] as const) {
+      tracker.recordPointerDown(...args);
+      tracker.recordClick(true, 1);
+      expect(tracker.consume()).toBe(false);
+    }
 
-    // Real pointer click.
+    // Real pointer click: pointerdown + detail=1 click confirms exactly once.
+    tracker.recordPointerDown(true, 0, true);
     tracker.recordClick(true, 1);
     expect(tracker.consume()).toBe(true);
     expect(tracker.consume()).toBe(false);
+  });
 
+  it("keeps a confirmed pointer click across forwarded WebKit/Chromium clicks", () => {
+    const tracker = createTrustedPointerGestureTracker(() => 1000);
+    tracker.recordPointerDown(true, 0, true);
+    tracker.recordClick(true, 1);
+    // WebKit: label(detail=1) -> label(detail=0) -> input(detail=0) -> change.
+    tracker.recordClick(true, 0);
+    tracker.recordClick(true, 0);
+    expect(tracker.consume()).toBe(true);
+    expect(tracker.consume()).toBe(false);
+
+    // Chromium: inner span(detail=1) -> forwarded input(detail=1) -> change.
+    tracker.recordPointerDown(true, 0, true);
+    tracker.recordClick(true, 1);
+    tracker.recordClick(true, 1);
+    expect(tracker.consume()).toBe(true);
+    expect(tracker.consume()).toBe(false);
+  });
+
+  it("rejects detail=0 keyboard clicks, cancel, untrusted clicks, and stale gestures", () => {
+    let now = 1000;
+    const tracker = createTrustedPointerGestureTracker(() => now);
+
+    tracker.recordPointerDown(true, 0, true);
+    tracker.recordClick(true, 0);
+    expect(tracker.consume()).toBe(false);
+
+    tracker.recordPointerDown(true, 0, true);
     tracker.recordClick(true, 1);
     tracker.cancel();
     expect(tracker.consume()).toBe(false);
 
+    tracker.recordPointerDown(true, 0, true);
+    tracker.recordClick(true, 1);
+    tracker.recordClick(false, 1);
+    expect(tracker.consume()).toBe(false);
+
+    tracker.recordPointerDown(true, 0, true);
     tracker.recordClick(true, 1);
     now += TRUSTED_POINTER_GESTURE_MAX_AGE_MS + 1;
     expect(tracker.consume()).toBe(false);
+
+    // A later pointerdown replaces any pending gesture from the previous interaction.
+    tracker.recordPointerDown(true, 0, true);
+    tracker.recordPointerDown(true, 0, true);
+    tracker.recordClick(true, 1);
+    expect(tracker.consume()).toBe(true);
   });
 });

@@ -132,12 +132,23 @@ export function LocalAiEngineCard({
     >
       <label
         className={`${settingsRowClassName} cursor-pointer`}
+        onPointerDown={(event) => {
+          const nativeEvent = event.nativeEvent;
+          pointerGestureRef.current.recordPointerDown(
+            nativeEvent.isTrusted,
+            nativeEvent.button,
+            nativeEvent.isPrimary,
+          );
+        }}
         onClickCapture={(event) => {
           pointerGestureRef.current.recordClick(
             event.nativeEvent.isTrusted,
             event.nativeEvent.detail,
           );
         }}
+        onKeyDownCapture={() => pointerGestureRef.current.cancel()}
+        onPointerCancel={() => pointerGestureRef.current.cancel()}
+        onBlur={() => pointerGestureRef.current.cancel()}
       >
         <span className="min-w-0 flex-1">
           <span id="local-ai-engine-title" className={settingsFieldLabelClassName}>

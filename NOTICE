@@ -19,8 +19,8 @@ Third-party audio assets
 The built-in operation sounds in packages/app-ui/src/sound/assets/ — Key soft,
 Snap in place, and Soft thump — are from Cue Sounds
 (https://sounds.cuedesign.space/) and remain the property of Cue Sounds and
-their respective rights holders. They are included for use in this project
-under the Cue Sounds "Try before you buy" terms for the free entries; no MIT,
-public-domain, or sublicensing claim is made. See
-packages/app-ui/src/sound/assets/README.md for dates, rendering details, and
-the file list.
+their respective rights holders. Cue Sounds lists these free entries under
+its "Try before you buy" note; redistribution terms for bundled application
+binaries have not been independently confirmed. No MIT, public-domain, or
+sublicensing claim is made. See packages/app-ui/src/sound/assets/README.md
+for dates, rendering details, and the file list.

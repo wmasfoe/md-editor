@@ -15,6 +15,7 @@ import {
   DICTATION_CANCELED_SHOW_MS,
   DICTATION_ERROR_SHOW_MS,
   DICTATION_MAX_HOLD_MS,
+  DICTATION_MIC_STOP_RETRY_MS,
   DICTATION_NO_SPEECH_SHOW_MS,
   DICTATION_SHORT_SESSION_MS,
   DICTATION_STOP_FINAL_TIMEOUT_MS,
@@ -120,6 +121,7 @@ export class DictationController {
   #applying = false;
   readonly #feedback: DictationFeedbackTimers;
   readonly #micActiveSessions = new Set<Session>();
+  readonly #micStopRetryTimers = new Map<Session, unknown>();
   #reportedMicActive = false;
 
   constructor(options: DictationControllerOptions) {
@@ -265,6 +267,11 @@ export class DictationController {
 
   #endMicSession(session: Session): void {
     if (!this.#micActiveSessions.delete(session)) return;
+    const retryTimer = this.#micStopRetryTimers.get(session);
+    if (retryTimer !== undefined) {
+      this.#micStopRetryTimers.delete(session);
+      this.#clearTimer(retryTimer);
+    }
     this.#notifyMicActive();
   }
 
@@ -513,7 +520,7 @@ export class DictationController {
     }
   }
 
-  #handleFailure(session: Session, code: DictationErrorCode): void {
+  #handleFailure(session: Session, code: DictationErrorCode, keepMicGate = false): void {
     if (this.#session !== session) return;
     if (code === "noSpeech") {
       this.#finishNoSpeech(session);
@@ -530,7 +537,10 @@ export class DictationController {
         ? { permissionStatus: code, permissionErrorCode: null }
         : {};
     this.#buzzInterrupt(session);
-    this.#cleanupSession(session);
+    this.#cleanupSession(session, !keepMicGate);
+    if (keepMicGate) {
+      this.#sendStopAndReleaseMic(session, true);
+    }
     this.#emit({
       phase: "error",
       errorCode: code,
@@ -706,7 +716,9 @@ export class DictationController {
     void promise.catch((error: unknown) => {
       if (this.#session !== session) return;
       this.#sendStopBestEffort(session.id, true);
-      this.#handleFailure(session, normalizeDictationErrorCode(error));
+      // A rejected stop is not confirmation that capture ended; keep the mute
+      // gate and retry the idempotent stop alongside the surfaced error state.
+      this.#handleFailure(session, normalizeDictationErrorCode(error), true);
     });
   }
 
@@ -739,19 +751,37 @@ export class DictationController {
     }
   }
 
-  /** 原生 stop 真正完成后才结束该会话的麦克风活动门。 */
+  /** 仅原生 stop 确认后释放静音门；定时器只重发幂等 stop，不在可能仍录音时解禁。 */
   #sendStopAndReleaseMic(session: Session, cancel: boolean): void {
+    if (!this.#micActiveSessions.has(session)) return;
     let promise: Promise<void>;
     try {
       promise = Promise.resolve(this.#options.bridge.stop({ sessionId: session.id, cancel }));
     } catch {
-      promise = Promise.resolve();
+      this.#scheduleMicStopRetry(session, cancel);
+      return;
     }
-    void promise
-      .catch(() => undefined)
-      .finally(() => {
-        this.#endMicSession(session);
-      });
+    void promise.then(
+      () => this.#endMicSession(session),
+      // Rejection is not stop confirmation; arm the idempotent retry.
+      () => this.#scheduleMicStopRetry(session, cancel),
+    );
+    // Arm the retry only if the stop has not settled by the next microtask.
+    // An immediately resolved stop confirms and releases without creating a timer.
+    void Promise.resolve().then(() => {
+      if (this.#micActiveSessions.has(session)) {
+        this.#scheduleMicStopRetry(session, cancel);
+      }
+    });
+  }
+  #scheduleMicStopRetry(session: Session, cancel: boolean): void {
+    if (this.#micStopRetryTimers.has(session)) return;
+    const timer = this.#setTimer(() => {
+      this.#micStopRetryTimers.delete(session);
+      if (!this.#micActiveSessions.has(session)) return;
+      this.#sendStopAndReleaseMic(session, cancel);
+    }, DICTATION_MIC_STOP_RETRY_MS);
+    this.#micStopRetryTimers.set(session, timer);
   }
 
   #cleanupSession(session: Session, releaseMic = true): void {

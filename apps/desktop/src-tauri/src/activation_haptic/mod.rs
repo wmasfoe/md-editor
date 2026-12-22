@@ -24,13 +24,6 @@ mod platform {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
-mod platform {
-    pub(crate) fn perform_generic_now() -> bool {
-        false
-    }
-}
-
 /// Pure trust policy: only the focused, visible app settings window qualifies.
 pub(crate) fn is_trusted_activation_haptic_window(
     label: &str,
@@ -42,8 +35,9 @@ pub(crate) fn is_trusted_activation_haptic_window(
 
 /// Runs `perform` at most once only for a trusted window state.
 ///
-/// Kept pure so unit tests can prove the window/focus gate without touching
-/// AppKit or physical hardware.
+/// macOS production compiles this for the real AppKit branch; unit tests keep
+/// the pure window/focus gate available on every target.
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn dispatch_trusted_activation_haptic<F>(
     label: &str,
     focused: bool,

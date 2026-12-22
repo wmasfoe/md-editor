@@ -14,8 +14,8 @@ and are not part of the public npm package surface.
 
 - Source: Cue Sounds — <https://sounds.cuedesign.space/>
 - Original entries: the three free "Original Copy" sounds Key soft, Snap in place, and Soft thump.
-- Terms: Cue Sounds' **Buy license → Read terms** "Try before you buy" note permits the free entries to be used in your own projects.
-- Rights: These recordings are third-party assets from Cue Sounds and remain subject to their respective rights holders' terms. This project does not claim that they are MIT-licensed or public domain, and it grants no sublicense. Use outside this project requires checking the Cue Sounds terms yourself; replace these files if different licensing or sounds are needed.
+- Terms/risk note: Cue Sounds' **Buy license → Read terms** lists these free entries under its "Try before you buy" note. Redistribution terms for bundling the recordings inside a distributed application binary have not been independently confirmed here.
+- Rights: These recordings are third-party assets from Cue Sounds and remain subject to their respective rights holders' terms. This project does not claim that they are MIT-licensed or public domain, and it grants no sublicense. Replace these files if different licensing or sounds are needed.
 
 ## Generation and playback
 

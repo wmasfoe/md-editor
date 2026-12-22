@@ -10,6 +10,12 @@ export const DICTATION_MAX_HOLD_MS = 55_000;
 export const DICTATION_AUTO_FINAL_TIMEOUT_MS = 6_000;
 /** Safety net for a normal release when the native side never delivers `final`. */
 export const DICTATION_STOP_FINAL_TIMEOUT_MS = 10_000;
+/**
+ * Retry cadence while waiting for an idempotent native stop confirmation.
+ * This timer never releases the audio mute gate by itself; only a resolved
+ * stop command (or a native terminal event) confirms the microphone stopped.
+ */
+export const DICTATION_MIC_STOP_RETRY_MS = 500;
 /** Very short, silent taps without any transcript should disappear quietly. */
 export const DICTATION_SHORT_SESSION_MS = 300;
 export const DICTATION_SUCCESS_FADE_MS = 140;

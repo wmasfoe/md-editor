@@ -307,6 +307,71 @@ describe("Web AI settings progressive disclosure", () => {
     expect(soundMock.play).not.toHaveBeenCalled();
   });
 
+  it("重置演示统一回滚未保存音效与设置草稿，重开后回到持久化状态", () => {
+    const onClose = vi.fn();
+    const onReset = vi.fn();
+    const onSaveSettings = vi.fn();
+    const persisted = DEFAULT_WEB_SETTINGS;
+    act(() => {
+      root.render(
+        <WebSettingsDialog
+          open
+          onClose={onClose}
+          settings={persisted}
+          onSaveSettings={onSaveSettings}
+          onReset={onReset}
+        />,
+      );
+    });
+    const soundSwitch = () =>
+      container.querySelector<HTMLInputElement>('[data-testid="editor-operation-sound-switch"]')!;
+    expect(soundSwitch().checked).toBe(false);
+
+    act(() => {
+      soundSwitch().click();
+    });
+    expect(soundMock.setEnabled).toHaveBeenLastCalledWith(true);
+    expect(soundSwitch().checked).toBe(true);
+
+    const selectTab = (prefix: string) => {
+      const tab = [...container.querySelectorAll<HTMLElement>('[role="tab"]')].find((item) =>
+        item.textContent?.trim().startsWith(prefix),
+      );
+      expect(tab, `tab ${prefix}`).toBeTruthy();
+      act(() => tab!.click());
+    };
+    selectTab("通用");
+    const resetButton = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (button) => button.textContent?.trim() === "恢复初始演示内容",
+    );
+    expect(resetButton).toBeTruthy();
+    act(() => {
+      resetButton!.click();
+    });
+    expect(onReset).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onSaveSettings).not.toHaveBeenCalled();
+    expect(soundMock.setEnabled).toHaveBeenLastCalledWith(false);
+    selectTab("编辑器");
+    expect(soundSwitch().checked).toBe(false);
+
+    // 重开弹窗（父级未保存设置）：本地草稿与真实音效开关都回到持久化关闭状态。
+    act(() => root.unmount());
+    root = createRoot(container);
+    act(() => {
+      root.render(
+        <WebSettingsDialog
+          open
+          onClose={vi.fn()}
+          settings={persisted}
+          onSaveSettings={vi.fn()}
+          onReset={vi.fn()}
+        />,
+      );
+    });
+    expect(soundSwitch().checked).toBe(false);
+  });
+
   it("开启云端 AI 的 0→1 只响一次 Soft thump；关闭与再次开启按新的 0→1 计数", () => {
     renderDialog();
     selectAiTab();

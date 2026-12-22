@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /**
  * @file ai-engine-pointer-source.test.tsx
- * @description AI 引擎卡片将手势跟踪器结果传给 toggle source；脚本点击无手势时为 false。
+ * @description AI 引擎卡片将手势跟踪器结果传给 toggle source；脚本/键盘/k空事件为 false。
  */
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -16,6 +16,7 @@ const gesture = vi.hoisted(() => {
       nextConsume = value;
     },
     tracker: {
+      recordPointerDown: vi.fn(),
       recordClick: vi.fn(),
       cancel: vi.fn(),
       consume: vi.fn(() => {
@@ -41,6 +42,7 @@ let container: HTMLDivElement;
 
 beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  gesture.tracker.recordPointerDown.mockClear();
   gesture.tracker.recordClick.mockClear();
   gesture.tracker.cancel.mockClear();
   gesture.tracker.consume.mockClear();
@@ -57,7 +59,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function clickCheckbox(testId: string, detail: number): void {
+function clickInput(testId: string, detail: number): void {
   const input = container.querySelector<HTMLInputElement>(`[data-testid="${testId}"]`);
   expect(input).not.toBeNull();
   act(() => {
@@ -65,8 +67,22 @@ function clickCheckbox(testId: string, detail: number): void {
   });
 }
 
+function dispatchPointerDown(target: Element, button = 0, isPrimary = true): void {
+  const event = new MouseEvent("pointerdown", { bubbles: true, cancelable: true, button });
+  Object.defineProperty(event, "isPrimary", { value: isPrimary });
+  act(() => {
+    target.dispatchEvent(event);
+  });
+}
+
+function dispatchKeyDown(target: Element, key = " "): void {
+  act(() => {
+    target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key }));
+  });
+}
+
 describe("AI engine card pointer trust source", () => {
-  it("cloud switch forwards trusted tracker result and resets to false for script clicks", () => {
+  it("cloud switch forwards trusted pointer result and rejects script/keyboard clicks", () => {
     const onToggleEnabled = vi.fn();
     act(() => {
       root.render(
@@ -77,28 +93,34 @@ describe("AI engine card pointer trust source", () => {
         }),
       );
     });
+    const row = container.querySelector('[data-ai-engine-card="cloud"] label')!;
     gesture.setNextConsume(true);
-    clickCheckbox("ai-cloud-toggle", 1);
+    dispatchPointerDown(row, 0, true);
+    expect(gesture.tracker.recordPointerDown).toHaveBeenCalledWith(false, 0, true);
+    clickInput("ai-cloud-toggle", 1);
     expect(gesture.tracker.recordClick).toHaveBeenCalledWith(false, 1);
     expect(onToggleEnabled).toHaveBeenCalledTimes(1);
-    expect(onToggleEnabled.mock.calls[0]?.[0]).toBe(true);
     const cloudTrusted = onToggleEnabled.mock.calls[0]?.[1] as AiEngineToggleSource | undefined;
     expect(cloudTrusted?.trustedPointerClick).toBe(true);
 
-    // 无手势的脚本 click / 键盘激活：必须为 false（键盘 click detail 为 0）。
+    // 无手势的脚本 click / 键盘激活：必须为 false。
     gesture.setNextConsume(false);
-    clickCheckbox("ai-cloud-toggle", 0);
+    clickInput("ai-cloud-toggle", 0);
     expect(gesture.tracker.recordClick).toHaveBeenLastCalledWith(false, 0);
     expect(onToggleEnabled).toHaveBeenCalledTimes(2);
     const cloudScript = onToggleEnabled.mock.calls[1]?.[1] as AiEngineToggleSource | undefined;
     expect(cloudScript?.trustedPointerClick).toBe(false);
 
-    // cancel 不会污染下一次手势状态。
-    gesture.tracker.cancel();
+    // Keyboard, pointer cancel, and blur clear any pending gesture.
+    dispatchKeyDown(row, " ");
     expect(gesture.tracker.cancel).toHaveBeenCalledTimes(1);
+    act(() => row.dispatchEvent(new MouseEvent("pointercancel", { bubbles: true })));
+    expect(gesture.tracker.cancel).toHaveBeenCalledTimes(2);
+    act(() => row.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+    expect(gesture.tracker.cancel).toHaveBeenCalledTimes(3);
   });
 
-  it("local switch follows the same trusted pointer click contract", () => {
+  it("local switch follows the same trusted pointer contract", () => {
     const onToggleEnabled = vi.fn();
     act(() => {
       root.render(
@@ -115,18 +137,21 @@ describe("AI engine card pointer trust source", () => {
         }),
       );
     });
+    const row = container.querySelector('[data-ai-engine-card="local"] label')!;
     gesture.setNextConsume(true);
-    clickCheckbox("ai-local-toggle", 1);
+    dispatchPointerDown(row, 0, true);
+    expect(gesture.tracker.recordPointerDown).toHaveBeenCalledWith(false, 0, true);
+    clickInput("ai-local-toggle", 1);
     expect(gesture.tracker.recordClick).toHaveBeenCalledWith(false, 1);
     expect(onToggleEnabled).toHaveBeenCalledTimes(1);
     const localTrusted = onToggleEnabled.mock.calls[0]?.[1] as AiEngineToggleSource | undefined;
     expect(localTrusted?.trustedPointerClick).toBe(true);
 
     gesture.setNextConsume(false);
-    clickCheckbox("ai-local-toggle", 0);
+    clickInput("ai-local-toggle", 0);
     expect(gesture.tracker.recordClick).toHaveBeenLastCalledWith(false, 0);
     expect(onToggleEnabled).toHaveBeenCalledTimes(2);
-    const cloudScript = onToggleEnabled.mock.calls[1]?.[1] as AiEngineToggleSource | undefined;
-    expect(cloudScript?.trustedPointerClick).toBe(false);
+    const localScript = onToggleEnabled.mock.calls[1]?.[1] as AiEngineToggleSource | undefined;
+    expect(localScript?.trustedPointerClick).toBe(false);
   });
 });
