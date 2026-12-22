@@ -3,7 +3,8 @@ import { defineConfig, devices } from "@playwright/test";
 /**
  * Bounded Chromium + WebKit config for the cross-engine editing regressions
  * (hard-break Enter, no-space blockquote input/save, table cell line breaks/undo/rectangular
- * paste, IME composition end), plus the lazy continuation quote spec.
+ * paste, IME composition end, task-checkbox pointer/focus/undo viewport regressions), plus the
+ * lazy continuation quote spec.
  *
  * Keeps the existing desktop Chromium suite sharding in playwright.config.ts untouched;
  * CI runs the bounded WebKit project once per PR.
@@ -13,6 +14,7 @@ export default defineConfig({
   testMatch: [
     /wysiwyg-cross-engine\.spec\.ts$/u,
     /wysiwyg-blockquote-lazy-continuation\.spec\.ts$/u,
+    /codemirror-task-checkbox\.spec\.ts$/u,
   ],
   outputDir: "./test-results/playwright-webkit",
   fullyParallel: false,

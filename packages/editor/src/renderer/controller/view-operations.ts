@@ -47,6 +47,7 @@ import {
   executeFormattingCommand,
 } from "../../wysiwyg/editing/markdown-formatting.ts";
 import { createEditorKeymapExtension } from "./default-keymap-policy.ts";
+import { preserveTaskToggleViewport } from "../../wysiwyg/editing/task-toggle.ts";
 import {
   moveBlockUp as moveCmBlockUp,
   moveBlockDown as moveCmBlockDown,
@@ -160,7 +161,8 @@ export function toggleViewTypewriterMode(view: RendererViewAdapter): boolean {
 export function undoViewEdit(view: RendererViewAdapter): boolean {
   return undo({
     state: view.state,
-    dispatch: (transaction) => view.dispatchTransaction(transaction),
+    dispatch: (transaction) =>
+      view.dispatchTransaction(preserveTaskToggleViewport(transaction.startState, transaction)),
   });
 }
 

@@ -119,7 +119,7 @@ describe("quote, list, and task projection", () => {
       .map((item) => item.widget)
       .filter((widget): widget is BlockMarkerWidget => widget instanceof BlockMarkerWidget)
       .filter((widget) => widget.kind === "list-item-unordered");
-    expect(unorderedWidgets.map((widget) => widget.label)).toEqual(["•", "•", "•", "•"]);
+    expect(unorderedWidgets.map((widget) => widget.label)).toEqual(["•", "•", "•"]);
     expect(
       layout
         .map((item) => item.widget)
@@ -137,6 +137,76 @@ describe("quote, list, and task projection", () => {
     expect(taskWidget?.eq(new TaskCheckboxWidget({ ...taskWidget.value, checked: false }))).toBe(
       false,
     );
+  });
+
+  it("removes duplicate unordered bullets on task lines while keeping normal markers and indentation", () => {
+    const doc = [
+      "- Parent item",
+      "  - [ ] Child task",
+      "    - [x] Grandchild task",
+      "  - Plain child",
+      "",
+      "1. [ ] Ordered task",
+      "",
+    ].join("\n");
+    const { state } = createState(doc);
+    const index = state.field(markdownRangeIndexField);
+    const layout = collectDecorations(
+      state.field(wysiwygProjectionField).layoutDecorations,
+      state.doc.length,
+    );
+    const markerDecorations = layout.filter((item) => item.role.endsWith("-marker-hidden"));
+    const unorderedWidgets = layout
+      .map((item) => item.widget)
+      .filter((widget): widget is BlockMarkerWidget => widget instanceof BlockMarkerWidget)
+      .filter((widget) => widget.kind === "list-item-unordered");
+    const taskWidgets = layout
+      .map((item) => item.widget)
+      .filter((widget): widget is TaskCheckboxWidget => widget instanceof TaskCheckboxWidget);
+
+    // 普通无序项（Parent / Plain child）仍有圆点；3 个任务项只显示复选框。
+    expect(unorderedWidgets.map((widget) => widget.label)).toEqual(["•", "•"]);
+    expect(taskWidgets).toHaveLength(3);
+    expect(
+      layout
+        .map((item) => item.widget)
+        .find(
+          (widget): widget is BlockMarkerWidget =>
+            widget instanceof BlockMarkerWidget && widget.kind === "list-item-ordered",
+        )?.label,
+    ).toBe("1.");
+
+    const childTaskLine = state.doc.lineAt(doc.indexOf("Child task"));
+    const childTaskListRecord = index
+      .byKind("list-item-unordered")
+      .find((record) =>
+        record.markerRanges.some(
+          (marker) => state.doc.lineAt(marker.from).from === childTaskLine.from,
+        ),
+      );
+    expect(childTaskListRecord).toBeDefined();
+    const childMarker = childTaskListRecord!.markerRanges[0]!;
+    const childDecoration = markerDecorations.find((item) => item.from === childMarker.from);
+    // 任务行的圆点被空替换隐藏（无 widget），仍只覆盖 marker + 一个空格，保留前导缩进。
+    expect(childDecoration).toMatchObject({
+      from: childMarker.from,
+      to: childMarker.to + 1,
+      role: "list-item-unordered-marker-hidden",
+      widget: null,
+    });
+    expect(doc.slice(childTaskLine.from, childMarker.from)).toBe("  ");
+
+    const taskLineFroms = new Set(
+      index.byKind("task").map((record) => state.doc.lineAt(record.markerRanges[0]!.from).from),
+    );
+    const unorderedWidgetsOnTaskLines = markerDecorations.filter(
+      (decoration) =>
+        decoration.widget instanceof BlockMarkerWidget &&
+        decoration.widget.kind === "list-item-unordered" &&
+        taskLineFroms.has(state.doc.lineAt(decoration.from).from),
+    );
+    expect(unorderedWidgetsOnTaskLines).toEqual([]);
+    expect(state.doc.toString()).toBe(doc);
   });
 
   it("hides marker separator whitespace without mutating cross-block selection offsets", () => {

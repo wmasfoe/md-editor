@@ -37,11 +37,12 @@
  *   上游改名/删除时测试变红，逼人重新做决定，而不是静默失效。
  */
 
-import { defaultKeymap, historyKeymap } from "@codemirror/commands";
+import { defaultKeymap, historyKeymap, redo, undo } from "@codemirror/commands";
 import { searchKeymap } from "@codemirror/search";
 import { TOGGLE_SOURCE_SHORTCUT } from "@md-editor/core";
-import { Prec, type Extension } from "@codemirror/state";
-import { keymap, type KeyBinding } from "@codemirror/view";
+import { Prec, type Extension, type StateCommand } from "@codemirror/state";
+import { EditorView, keymap, type Command, type KeyBinding } from "@codemirror/view";
+import { preserveTaskToggleViewport } from "../../wysiwyg/editing/task-toggle.ts";
 
 /**
  * 从 `defaultKeymap` 中剔除的 chord：语义归宿主，编辑器不绑任何绑定。
@@ -131,6 +132,45 @@ export interface EditorKeymapHooks {
 }
 
 /**
+ * 任务勾选历史命令的视口保护包装：仅对「纯 task marker 切换」的 undo/redo
+ * 去掉历史自带的 scrollIntoView，其余历史事务保持 @codemirror/commands 原行为。
+ */
+function taskViewportSafeHistoryCommand(command: StateCommand): Command {
+  return (view) => {
+    return command({
+      state: view.state,
+      dispatch: (transaction) => {
+        view.dispatch(preserveTaskToggleViewport(transaction.startState, transaction));
+      },
+    });
+  };
+}
+
+const historyBindings: readonly KeyBinding[] = historyKeymap.map((binding) => {
+  if (binding.run === undo) {
+    return { ...binding, run: taskViewportSafeHistoryCommand(undo) };
+  }
+  if (binding.run === redo) {
+    return { ...binding, run: taskViewportSafeHistoryCommand(redo) };
+  }
+  return binding;
+});
+
+const taskViewportSafeHistoryInput: Extension = Prec.highest(
+  EditorView.domEventHandlers({
+    beforeinput(event, view) {
+      const command =
+        event.inputType === "historyUndo" ? undo : event.inputType === "historyRedo" ? redo : null;
+      if (!command) {
+        return false;
+      }
+      event.preventDefault();
+      return taskViewportSafeHistoryCommand(command)(view);
+    },
+  }),
+);
+
+/**
  * 根键位扩展：内置命令键位 + 搜索键位 + 准入后的默认键位 + 撤销重做键位。
  *
  * 装配集中在这里（而不是散在 `root-extensions.ts` 的数组字面量里），
@@ -153,7 +193,9 @@ export function createEditorKeymapExtension(hooks: EditorKeymapHooks = {}): Exte
     ...builtIn,
     ...searchKeymap,
     ...createEditorDefaultKeymapBindings(),
-    ...historyKeymap,
+    ...historyBindings,
   ]);
-  return highPriority.length > 0 ? [Prec.high(keymap.of(highPriority)), baseKeymap] : baseKeymap;
+  return highPriority.length > 0
+    ? [taskViewportSafeHistoryInput, Prec.high(keymap.of(highPriority)), baseKeymap]
+    : [taskViewportSafeHistoryInput, baseKeymap];
 }

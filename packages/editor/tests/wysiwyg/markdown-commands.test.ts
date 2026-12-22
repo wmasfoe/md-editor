@@ -384,6 +384,7 @@ describe("renderer-owned Markdown structured commands", () => {
     const marker = task.markerRanges[0];
     let nextState = state;
     let transactionCount = 0;
+    let focusCount = 0;
     const view = {
       state,
       composing: false,
@@ -391,12 +392,16 @@ describe("renderer-owned Markdown structured commands", () => {
         transactionCount += 1;
         nextState = state.update(spec).state;
       },
+      focus() {
+        focusCount += 1;
+      },
     } as unknown as EditorView;
 
     expect(toggleTaskMarkerAt(view, { recordId: task.id, from: marker.from, to: marker.to })).toBe(
       true,
     );
     expect(transactionCount).toBe(1);
+    expect(focusCount).toBe(1);
     expect(nextState.doc.toString()).toBe("- [x] task");
 
     expect(
