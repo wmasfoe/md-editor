@@ -941,6 +941,107 @@ describe("AiActivationBeamOverlay", () => {
     expect(takeBeamBackdrop(manualToken)).toBeNull();
   });
 
+  it("StrictMode 双重挂载携带 backdropToken 时二次 setup 仍走 gpu-backdrop，结束后释放缓存", () => {
+    const fake = createFakeWebGL();
+    getContextSpy.mockImplementation(((contextId: string) =>
+      contextId === "webgl" ? fake.gl : null) as never);
+    const onBackdropUpload = vi.fn();
+    const onFirstFrame = vi.fn();
+    const onPerfReport = vi.fn();
+    const pixels = new Uint8Array(2 * 2 * 4).fill(180);
+    const token = storeBeamBackdrop({ width: 2, height: 2, pixels, premultiplied: true }, "main")!;
+
+    act(() => {
+      root.render(
+        <StrictMode>
+          <AiActivationBeamOverlay
+            trigger={fullTrigger({ id: "beam-gpu-strict", backdropToken: token })}
+            theme="light"
+            debugLabel="main"
+            refractionTargetRef={{ current: targetElement }}
+            onBackdropUpload={onBackdropUpload}
+            onFirstFrame={onFirstFrame}
+            onPerfReport={onPerfReport}
+            onComplete={onComplete}
+          />
+        </StrictMode>,
+      );
+    });
+
+    // StrictMode setup -> cleanup -> setup：cleanup 释放首张纹理，二次 setup 复用缓存再次上传且走 GPU。
+    expect(takeBeamBackdrop(token)).toBeNull();
+    expect(fake.deleteTexture).toHaveBeenCalledTimes(1);
+    expect(onBackdropUpload).toHaveBeenCalledTimes(2);
+    expect(rootContainer.querySelector("[data-ai-beam-filter]")).toBeNull();
+    expect(targetElement.style.filter).toBe("");
+
+    act(() => stepFrames(500));
+    expect(onFirstFrame).toHaveBeenCalledTimes(1);
+    expect(onFirstFrame).toHaveBeenCalledWith(
+      expect.objectContaining({
+        triggerId: "beam-gpu-strict",
+        refractionBackend: "gpu-backdrop",
+      }),
+    );
+
+    // 越过 1.24s 波尾释放显存纹理，全部结束后完成回调触发且 backend 为 gpu-backdrop。
+    act(() => stepFrames(900));
+    expect(fake.deleteTexture).toHaveBeenCalledTimes(2);
+    act(() => stepFrames(1700));
+    expect(onPerfReport).toHaveBeenCalledWith(
+      expect.objectContaining({
+        triggerId: "beam-gpu-strict",
+        refractionBackend: "gpu-backdrop",
+      }),
+    );
+    expect(onComplete).toHaveBeenCalledWith("beam-gpu-strict");
+    clearAllBeamBackdropsForTests();
+  });
+
+  it("refractionMode 为 off 且携带 backdropToken 时禁用 GPU 折射并立即释放 token", () => {
+    const fake = createFakeWebGL();
+    getContextSpy.mockImplementation(((contextId: string) =>
+      contextId === "webgl" ? fake.gl : null) as never);
+    const onBackdropUpload = vi.fn();
+    const onFirstFrame = vi.fn();
+    const onPerfReport = vi.fn();
+    const pixels = new Uint8Array(2 * 2 * 4).fill(210);
+    const token = storeBeamBackdrop({ width: 2, height: 2, pixels, premultiplied: true }, "main")!;
+
+    renderOverlay({
+      trigger: fullTrigger({ id: "beam-gpu-off", backdropToken: token }),
+      refractionMode: "off",
+      debugLabel: "main",
+      onBackdropUpload,
+      onFirstFrame,
+      onPerfReport,
+    });
+
+    // token 已被立刻释放且未上传纹理。
+    expect(takeBeamBackdrop(token)).toBeNull();
+    expect(onBackdropUpload).not.toHaveBeenCalled();
+    expect(fake.texSubImage2D).not.toHaveBeenCalled();
+    expect(rootContainer.querySelector("[data-ai-beam-filter]")).toBeNull();
+    expect(targetElement.style.filter).toBe("");
+
+    act(() => stepFrames(500));
+    expect(onFirstFrame).toHaveBeenCalledWith(
+      expect.objectContaining({
+        triggerId: "beam-gpu-off",
+        refractionBackend: "none",
+      }),
+    );
+    expect(fake.uniform1fCalls.get("uHasBackdrop")?.every((val) => val === 0)).toBe(true);
+
+    act(() => stepFrames(2600));
+    expect(onPerfReport).toHaveBeenCalledWith(
+      expect.objectContaining({
+        triggerId: "beam-gpu-off",
+        refractionBackend: "none",
+      }),
+    );
+  });
+
   it("着色的 GPU 单 Pass 3 通道折射包含方向保护、20px 边缘保护与预乘合成", () => {
     const source = GLASS_BEAM_FRAGMENT_SHADER;
     expect(source).toContain("uniform float uHasBackdrop;");

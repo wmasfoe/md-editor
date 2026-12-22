@@ -197,4 +197,32 @@ describe("useMainAiActivationBeam", () => {
     expect(latest.trigger).toBeNull();
     expect(latest.cancelToken).toBe(1);
   });
+
+  it("skips snapshot capture when prefers-reduced-motion: reduce is active", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query.includes("prefers-reduced-motion"),
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+
+    await act(async () => root?.render(createElement(Harness)));
+    await vi.waitFor(() => expect(mocks.onTrigger).not.toBeNull());
+
+    await act(async () => {
+      mocks.onTrigger?.({
+        id: "evt-reduced-motion",
+        originX: 10,
+        originY: 20,
+        intensity: "full",
+        delayMs: 80,
+      });
+    });
+
+    expect(mocks.captureSelfWebviewSnapshot).not.toHaveBeenCalled();
+    expect(latest.trigger).toMatchObject({
+      id: "evt-reduced-motion",
+      backdropToken: null,
+    });
+  });
 });

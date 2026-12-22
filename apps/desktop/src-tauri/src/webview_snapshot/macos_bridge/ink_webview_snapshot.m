@@ -10,6 +10,7 @@
 
 static const uint32_t kDefaultMaxPixelWidth = 1024;
 static const uint64_t kDefaultMaxTotalPixels = 800000ULL;
+static const int64_t kSnapshotWatchdogTimeoutNs = 2000LL * NSEC_PER_MSEC;
 
 static void ink_clamp_pixel_dimensions(
     double raw_width,
@@ -251,39 +252,73 @@ static void ink_webview_snapshot_capture_on_main(
             [config setValue:@YES forKey:@"afterScreenUpdates"];
         }
 
+        // Main-queue single-shot guard paired with a 2.0s watchdog so a lost
+        // WebKit completionHandler never leaks `context` or strands `InFlightWindowGuard`.
+        __block BOOL completed = NO;
+        void (^finishOnce)(const uint8_t *, uint32_t, uint32_t) = ^(
+            const uint8_t *rgba_bytes,
+            uint32_t width,
+            uint32_t height
+        ) {
+            if (completed) {
+                return;
+            }
+            completed = YES;
+            completion(context, rgba_bytes, width, height);
+        };
+
+        dispatch_after(
+            dispatch_time(DISPATCH_TIME_NOW, kSnapshotWatchdogTimeoutNs),
+            dispatch_get_main_queue(),
+            ^{
+                finishOnce(NULL, 0, 0);
+            }
+        );
+
         [web_view takeSnapshotWithConfiguration:config
                               completionHandler:^(NSImage * _Nullable image, NSError * _Nullable error) {
-            if (error != nil || image == nil) {
-                completion(context, NULL, 0, 0);
-                return;
-            }
+            void (^processImage)(void) = ^{
+                if (completed) {
+                    return;
+                }
+                if (error != nil || image == nil) {
+                    finishOnce(NULL, 0, 0);
+                    return;
+                }
 
-            CGImageRef cg_image = [image CGImageForProposedRect:NULL context:nil hints:nil];
-            if (cg_image == NULL) {
-                completion(context, NULL, 0, 0);
-                return;
-            }
+                CGImageRef cg_image = [image CGImageForProposedRect:NULL context:nil hints:nil];
+                if (cg_image == NULL) {
+                    finishOnce(NULL, 0, 0);
+                    return;
+                }
 
-            uint8_t *rgba = NULL;
-            uint32_t out_w = 0;
-            uint32_t out_h = 0;
-            bool ok = ink_webview_snapshot_copy_rgba_from_cgimage(
-                cg_image,
-                max_pixel_width,
-                max_pixel_height,
-                max_total_pixels,
-                &rgba,
-                &out_w,
-                &out_h
-            );
-            if (!ok || rgba == NULL || out_w == 0 || out_h == 0) {
+                uint8_t *rgba = NULL;
+                uint32_t out_w = 0;
+                uint32_t out_h = 0;
+                bool ok = ink_webview_snapshot_copy_rgba_from_cgimage(
+                    cg_image,
+                    max_pixel_width,
+                    max_pixel_height,
+                    max_total_pixels,
+                    &rgba,
+                    &out_w,
+                    &out_h
+                );
+                if (!ok || rgba == NULL || out_w == 0 || out_h == 0) {
+                    ink_webview_snapshot_free_bytes(rgba);
+                    finishOnce(NULL, 0, 0);
+                    return;
+                }
+
+                finishOnce(rgba, out_w, out_h);
                 ink_webview_snapshot_free_bytes(rgba);
-                completion(context, NULL, 0, 0);
-                return;
-            }
+            };
 
-            completion(context, rgba, out_w, out_h);
-            ink_webview_snapshot_free_bytes(rgba);
+            if ([NSThread isMainThread]) {
+                processImage();
+            } else {
+                dispatch_async(dispatch_get_main_queue(), processImage);
+            }
         }];
         return;
     }

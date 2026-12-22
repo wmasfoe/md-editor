@@ -119,7 +119,7 @@ describe("parseWebviewSnapshotPacket", () => {
 });
 
 describe("hasSensitiveSnapshotBlocker", () => {
-  it("skips when a visible password input is focused, and ignores collapsed 0fr or unfocused password inputs", () => {
+  it("skips when a visible password input is focused, and ignores unfocused, collapsed, or hidden password inputs", () => {
     const collapsed = document.createElement("div");
     collapsed.setAttribute("inert", "");
     collapsed.setAttribute("aria-hidden", "true");
@@ -136,6 +136,15 @@ describe("hasSensitiveSnapshotBlocker", () => {
     // Collapsed 0fr API key input must NOT skip snapshot.
     expect(hasSensitiveSnapshotBlocker(document)).toBe(false);
 
+    // Focused but CSS-hidden password input must NOT skip snapshot.
+    const hiddenStyledPassword = document.createElement("input");
+    hiddenStyledPassword.type = "password";
+    hiddenStyledPassword.style.visibility = "hidden";
+    mockVisibleRect(hiddenStyledPassword, 200, 32);
+    document.body.appendChild(hiddenStyledPassword);
+    hiddenStyledPassword.focus();
+    expect(hasSensitiveSnapshotBlocker(document)).toBe(false);
+
     // Visible unfocused password input does NOT skip snapshot.
     const visiblePassword = document.createElement("input");
     visiblePassword.type = "password";
@@ -145,21 +154,6 @@ describe("hasSensitiveSnapshotBlocker", () => {
 
     // Focused visible password input MUST skip snapshot.
     visiblePassword.focus();
-    expect(hasSensitiveSnapshotBlocker(document)).toBe(true);
-  });
-
-  it("skips only when [data-sensitive-snapshot-block] is actually visible", () => {
-    const hiddenBlock = document.createElement("div");
-    hiddenBlock.setAttribute("data-sensitive-snapshot-block", "");
-    hiddenBlock.setAttribute("aria-hidden", "true");
-    mockVisibleRect(hiddenBlock, 100, 0);
-    document.body.appendChild(hiddenBlock);
-    expect(hasSensitiveSnapshotBlocker(document)).toBe(false);
-
-    const visibleBlock = document.createElement("div");
-    visibleBlock.setAttribute("data-sensitive-snapshot-block", "");
-    mockVisibleRect(visibleBlock, 100, 40);
-    document.body.appendChild(visibleBlock);
     expect(hasSensitiveSnapshotBlocker(document)).toBe(true);
   });
 });

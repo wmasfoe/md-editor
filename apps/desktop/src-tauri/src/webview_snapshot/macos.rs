@@ -23,14 +23,14 @@ extern "C" {
     );
 }
 
-struct PendingSnapshotContext {
-    sender: async_runtime::Sender<Vec<u8>>,
+pub(super) struct PendingSnapshotContext {
+    pub(super) sender: async_runtime::Sender<Vec<u8>>,
     // Held until the Objective-C completionHandler runs (or capture dispatch fails)
     // so an early frontend timeout can never unlock a second concurrent snapshot.
-    _guard: InFlightWindowGuard,
+    pub(super) _guard: InFlightWindowGuard,
 }
 
-unsafe extern "C" fn snapshot_completion_trampoline(
+pub(super) unsafe extern "C" fn snapshot_completion_trampoline(
     context: *mut c_void,
     rgba_bytes: *const u8,
     width: u32,
@@ -71,13 +71,19 @@ pub(crate) async fn capture_self(
     let clamped_max_h = max_pixel_height.filter(|value| *value > 0).unwrap_or(0);
 
     let (sender, mut receiver) = async_runtime::channel::<Vec<u8>>(1);
-    let ctx_ptr = Box::into_raw(Box::new(PendingSnapshotContext {
+    let mut pending = Some(Box::new(PendingSnapshotContext {
         sender,
         _guard: guard,
-    })) as usize;
+    }));
 
     let dispatch_result = window.with_webview(move |webview| {
-        let raw_ctx = ctx_ptr as *mut c_void;
+        // Move raw ownership out only once the platform closure actually runs;
+        // if `with_webview` errors or discards the closure on window teardown,
+        // `pending` drops automatically via RAII and releases `InFlightWindowGuard`.
+        let Some(boxed) = pending.take() else {
+            return;
+        };
+        let raw_ctx = Box::into_raw(boxed).cast::<c_void>();
         unsafe {
             ink_webview_snapshot_capture(
                 webview.inner(),
@@ -91,13 +97,6 @@ pub(crate) async fn capture_self(
     });
 
     if dispatch_result.is_err() {
-        // `with_webview` failed before running the closure, so reclaim the context
-        // and release the per-window concurrency guard here.
-        unsafe {
-            drop(Box::from_raw(
-                (ctx_ptr as *mut c_void).cast::<PendingSnapshotContext>(),
-            ));
-        }
         return Vec::new();
     }
 

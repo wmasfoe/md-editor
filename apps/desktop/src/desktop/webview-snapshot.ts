@@ -127,7 +127,7 @@ export function isElementEffectivelyVisible(element: Element | null): boolean {
 }
 
 /**
- * 检查当前文档是否存在可见的敏感区域或已聚焦且可见的密码输入框。
+ * 检查当前文档是否存在已聚焦且可见的密码输入框。
  */
 export function hasSensitiveSnapshotBlocker(
   doc: Document | undefined = globalThis.document,
@@ -142,13 +142,6 @@ export function hasSensitiveSnapshotBlocker(
     isElementEffectivelyVisible(active)
   ) {
     return true;
-  }
-
-  const sensitiveNodes = doc.querySelectorAll("[data-sensitive-snapshot-block]");
-  for (const node of sensitiveNodes) {
-    if (isElementEffectivelyVisible(node)) {
-      return true;
-    }
   }
 
   return false;

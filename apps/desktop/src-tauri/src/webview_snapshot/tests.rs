@@ -168,12 +168,49 @@ fn macos_bridge_source_honors_privacy_and_webkit_snapshot_contracts() {
         "kCGColorSpaceSRGB",
         "kCGImageAlphaPremultipliedLast",
         "kCGBitmapByteOrder32Big",
+        "kSnapshotWatchdogTimeoutNs",
+        "2000LL * NSEC_PER_MSEC",
+        "dispatch_after",
+        "completed = YES",
     ] {
         assert!(
             bridge_source.contains(symbol),
             "webview snapshot bridge must reference {symbol}"
         );
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_pending_context_raii_drop_and_watchdog_trampoline_release_guard() {
+    use super::macos::{snapshot_completion_trampoline, PendingSnapshotContext};
+
+    // Case 1: closure dropped without invoking FFI -> RAII releases guard and closes channel.
+    let guard_a = InFlightWindowGuard::try_acquire("test-raii-drop").expect("slot available");
+    let (sender_a, mut receiver_a) = tauri::async_runtime::channel::<Vec<u8>>(1);
+    let pending_a = Some(Box::new(PendingSnapshotContext {
+        sender: sender_a,
+        _guard: guard_a,
+    }));
+    assert!(InFlightWindowGuard::try_acquire("test-raii-drop").is_none());
+    drop(pending_a);
+    assert!(InFlightWindowGuard::try_acquire("test-raii-drop").is_some());
+    assert!(receiver_a.blocking_recv().is_none());
+
+    // Case 2: 2.0s watchdog invokes trampoline with (NULL, 0, 0) -> releases guard and returns empty vec.
+    let guard_b = InFlightWindowGuard::try_acquire("test-watchdog").expect("slot available");
+    let (sender_b, mut receiver_b) = tauri::async_runtime::channel::<Vec<u8>>(1);
+    let raw_ctx = Box::into_raw(Box::new(PendingSnapshotContext {
+        sender: sender_b,
+        _guard: guard_b,
+    }))
+    .cast();
+    assert!(InFlightWindowGuard::try_acquire("test-watchdog").is_none());
+    unsafe {
+        snapshot_completion_trampoline(raw_ctx, std::ptr::null(), 0, 0);
+    }
+    assert!(InFlightWindowGuard::try_acquire("test-watchdog").is_some());
+    assert_eq!(receiver_b.blocking_recv(), Some(Vec::new()));
 }
 
 #[cfg(target_os = "macos")]

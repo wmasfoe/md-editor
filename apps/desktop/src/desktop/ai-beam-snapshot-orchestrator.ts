@@ -30,6 +30,17 @@ function nowPerfMs(): number {
   return Date.now();
 }
 
+function prefersReducedMotion(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return false;
+  }
+  try {
+    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  } catch {
+    return false;
+  }
+}
+
 export interface MainAiBeamListenerHandle {
   readonly notifyThemeChanged: () => void;
   readonly handleBackdropUpload: (info: {
@@ -84,7 +95,11 @@ export function createMainAiBeamRuntime(handlers: {
         return;
       }
 
-      if (isGpuBeamSnapshotDisabled() || !isMacosWebviewSnapshotSupported()) {
+      if (
+        prefersReducedMotion() ||
+        isGpuBeamSnapshotDisabled() ||
+        !isMacosWebviewSnapshotSupported()
+      ) {
         handlers.onTrigger({ ...next, backdropToken: null });
         return;
       }
@@ -211,61 +226,185 @@ export function readWindowSettingsBeamMode(): "gpu-snapshot" | "svg-rgb" | "svg-
   return "gpu-snapshot";
 }
 
-export function launchSettingsFullBeam(input: {
-  readonly triggerId: string;
-  readonly emittedAt: number;
-  readonly originX: number;
-  readonly originY: number;
-  readonly isCancelled: () => boolean;
-  readonly hasStateChanged: () => boolean;
+export interface SettingsAiBeamRuntimeHandle {
+  readonly notifyThemeChanged: () => void;
+  readonly startFullBeam: (input: {
+    readonly triggerId: string;
+    readonly emittedAt: number;
+    readonly originX: number;
+    readonly originY: number;
+  }) => void;
+  readonly cancel: () => void;
+  readonly clearEmittedAt: (triggerId: string) => void;
+  readonly traceBackdropUpload: (info: {
+    readonly triggerId: string;
+    readonly width: number;
+    readonly height: number;
+    readonly elapsedMs: number;
+  }) => void;
+  readonly traceContextLost: (info: { readonly triggerId: string | null }) => void;
+  readonly traceFirstFrame: (info: BeamFirstFrameInfo & { readonly triggerId: string }) => void;
+  readonly tracePerfReport: (report: BeamPerfReport & { readonly triggerId: string }) => void;
+  readonly dispose: () => void;
+}
+
+export function createSettingsBeamRuntime(handlers: {
   readonly onRefractionMode: (mode: AiActivationBeamRefractionMode) => void;
-  readonly onBeforeSnapshot: () => void;
-  readonly onTokenIssued: (token: string | null) => void;
-  readonly onReady: (trigger: AiActivationBeamTrigger) => void;
-}): void {
-  const beamMode = readWindowSettingsBeamMode();
-  input.onRefractionMode(beamMode === "svg-single" ? "single" : "rgb");
+  readonly onFullTrigger: (trigger: AiActivationBeamTrigger | null) => void;
+}): SettingsAiBeamRuntimeHandle {
+  let disposed = false;
+  let generation = 0;
+  let stateEpoch = 0;
+  let lastBackdropToken: string | null = null;
+  const emittedAtByTrigger = new Map<string, number>();
 
-  const shouldTryGpuSnapshot =
-    beamMode === "gpu-snapshot" &&
-    !isGpuBeamSnapshotDisabled() &&
-    isMacosWebviewSnapshotSupported();
+  const releaseLastToken = () => {
+    if (!lastBackdropToken) return;
+    releaseBeamBackdrop(lastBackdropToken);
+    lastBackdropToken = null;
+  };
 
-  if (!shouldTryGpuSnapshot) {
-    input.onReady({
-      id: input.triggerId,
-      originX: input.originX,
-      originY: input.originY,
-      intensity: "full",
-    });
-    return;
+  const bumpStateEpoch = () => {
+    stateEpoch += 1;
+  };
+  if (typeof window !== "undefined") {
+    window.addEventListener("resize", bumpStateEpoch, { passive: true });
+    window.addEventListener("scroll", bumpStateEpoch, { capture: true, passive: true });
   }
 
-  input.onBeforeSnapshot();
+  if (readWindowSettingsBeamMode() === "svg-single") {
+    handlers.onRefractionMode("single");
+  }
 
-  void captureSettingsBeamBackdropToken({
-    triggerId: input.triggerId,
-    emittedAt: input.emittedAt,
-    timeoutMs: SETTINGS_SNAPSHOT_TIMEOUT_MS,
-    isStale: () => input.isCancelled() || input.hasStateChanged(),
-  }).then((backdropToken) => {
-    if (input.isCancelled()) {
-      releaseBeamBackdrop(backdropToken);
-      return;
-    }
-    const finalToken = input.hasStateChanged() ? null : backdropToken;
-    if (!finalToken && backdropToken) {
-      releaseBeamBackdrop(backdropToken);
-    }
-    input.onTokenIssued(finalToken);
-    input.onReady({
-      id: input.triggerId,
-      originX: input.originX,
-      originY: input.originY,
-      intensity: "full",
-      backdropToken: finalToken,
-    });
-  });
+  const readSinceClickMs = (triggerId: string | null | undefined): number | undefined => {
+    if (!import.meta.env.DEV || !triggerId) return undefined;
+    const emittedAt = emittedAtByTrigger.get(triggerId);
+    return emittedAt !== undefined ? Math.max(0, Date.now() - emittedAt) : undefined;
+  };
+
+  return {
+    notifyThemeChanged: bumpStateEpoch,
+    startFullBeam: (input) => {
+      if (disposed) return;
+      generation += 1;
+      const activeGen = generation;
+      const startEpoch = stateEpoch;
+      if (import.meta.env.DEV) {
+        emittedAtByTrigger.set(input.triggerId, input.emittedAt);
+      }
+      releaseLastToken();
+
+      const beamMode = readWindowSettingsBeamMode();
+      handlers.onRefractionMode(beamMode === "svg-single" ? "single" : "rgb");
+
+      const shouldTryGpuSnapshot =
+        beamMode === "gpu-snapshot" &&
+        !prefersReducedMotion() &&
+        !isGpuBeamSnapshotDisabled() &&
+        isMacosWebviewSnapshotSupported();
+
+      if (!shouldTryGpuSnapshot) {
+        handlers.onFullTrigger({
+          id: input.triggerId,
+          originX: input.originX,
+          originY: input.originY,
+          intensity: "full",
+        });
+        return;
+      }
+
+      handlers.onFullTrigger(null);
+
+      void captureSettingsBeamBackdropToken({
+        triggerId: input.triggerId,
+        emittedAt: input.emittedAt,
+        timeoutMs: SETTINGS_SNAPSHOT_TIMEOUT_MS,
+        isStale: () => disposed || generation !== activeGen || stateEpoch !== startEpoch,
+      }).then((backdropToken) => {
+        if (disposed || generation !== activeGen) {
+          releaseBeamBackdrop(backdropToken);
+          return;
+        }
+        const finalToken = stateEpoch === startEpoch ? backdropToken : null;
+        if (!finalToken && backdropToken) {
+          releaseBeamBackdrop(backdropToken);
+        }
+        lastBackdropToken = finalToken;
+        handlers.onFullTrigger({
+          id: input.triggerId,
+          originX: input.originX,
+          originY: input.originY,
+          intensity: "full",
+          backdropToken: finalToken,
+        });
+      });
+    },
+    cancel: () => {
+      generation += 1;
+      releaseLastToken();
+    },
+    clearEmittedAt: (triggerId) => {
+      if (!import.meta.env.DEV) return;
+      emittedAtByTrigger.delete(triggerId);
+    },
+    traceBackdropUpload: (info) => {
+      if (!import.meta.env.DEV) return;
+      traceAiBeamDev({
+        stage: "backdrop_upload_done",
+        eventId: info.triggerId,
+        sinceClickMs: readSinceClickMs(info.triggerId),
+        elapsedMs: info.elapsedMs,
+        width: info.width,
+        height: info.height,
+        backend: "gpu-backdrop",
+      });
+    },
+    traceContextLost: (info) => {
+      if (!import.meta.env.DEV) return;
+      traceAiBeamDev({
+        stage: "webgl_context_lost",
+        eventId: info.triggerId ?? undefined,
+        sinceClickMs: readSinceClickMs(info.triggerId),
+      });
+    },
+    traceFirstFrame: (info) => {
+      if (!import.meta.env.DEV) return;
+      traceAiBeamDev({
+        stage: "settings_first_frame",
+        eventId: info.triggerId,
+        sinceClickMs: readSinceClickMs(info.triggerId),
+        drawMs: info.drawMs,
+        backend: info.refractionBackend,
+      });
+    },
+    tracePerfReport: (report) => {
+      if (!import.meta.env.DEV) return;
+      traceAiBeamDev({
+        stage: "beam_done",
+        eventId: report.triggerId,
+        sinceClickMs: readSinceClickMs(report.triggerId),
+        backend: report.refractionBackend,
+        receiveLagMs: report.receiveLagMs,
+        delayMs: report.delayMs,
+        nextRafMs: report.nextRafMs,
+        totalFrames: report.totalFrames,
+        waveFrames: report.waveFrames,
+        waveP95Ms: report.waveP95Ms,
+        waveMaxMs: report.waveMaxMs,
+        tailP95Ms: report.tailP95Ms,
+      });
+    },
+    dispose: () => {
+      disposed = true;
+      generation += 1;
+      releaseLastToken();
+      emittedAtByTrigger.clear();
+      if (typeof window !== "undefined") {
+        window.removeEventListener("resize", bumpStateEpoch);
+        window.removeEventListener("scroll", bumpStateEpoch, { capture: true });
+      }
+    },
+  };
 }
 
 export async function captureSettingsBeamBackdropToken(options: {
@@ -274,7 +413,7 @@ export async function captureSettingsBeamBackdropToken(options: {
   readonly timeoutMs: number;
   readonly isStale: () => boolean;
 }): Promise<string | null> {
-  if (isGpuBeamSnapshotDisabled() || !isMacosWebviewSnapshotSupported()) {
+  if (prefersReducedMotion() || isGpuBeamSnapshotDisabled() || !isMacosWebviewSnapshotSupported()) {
     return null;
   }
 

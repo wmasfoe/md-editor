@@ -18,10 +18,11 @@ import {
   BEAM_MAX_OFF_RECT_DISTANCE_PX,
   clampOffRectOrigin,
   isValidBeamBackdrop,
+  type AiActivationBeamBackdrop,
   type AiActivationBeamIntensity,
   type AiActivationBeamTrigger,
 } from "./beam-geometry";
-import { takeBeamBackdrop } from "./backdrop-store";
+import { releaseBeamBackdrop, takeBeamBackdrop } from "./backdrop-store";
 import { AiBeamRefractionFilter } from "./AiBeamRefractionFilter";
 import {
   createBeamPerfTracker,
@@ -176,6 +177,10 @@ export function AiActivationBeamOverlay({
   const dispSingleRef = useRef<SVGFEDisplacementMapElement | null>(null);
   const runtimeRef = useRef<BeamRuntime | null>(null);
   const lastHandledTriggerIdRef = useRef<string | null>(null);
+  const strictModeBackdropCacheRef = useRef<{
+    readonly triggerId: string;
+    readonly backdrop: AiActivationBeamBackdrop;
+  } | null>(null);
   const lastCancelTokenRef = useRef<number | undefined>(cancelToken);
   const sizeRef = useRef<CanvasSize | null>(null);
   const rendererRef = useRef<GlassBeamRenderer | null>(null);
@@ -261,6 +266,9 @@ export function AiActivationBeamOverlay({
       runtime.completed = true;
       runtime.filterMounted = false;
       runtime.filterApplied = false;
+      if (strictModeBackdropCacheRef.current?.triggerId === runtime.triggerId) {
+        strictModeBackdropCacheRef.current = null;
+      }
       releaseRuntimeBackdrop(runtime);
       detachRefraction();
       clearRenderSurface(runtime.renderer);
@@ -414,7 +422,10 @@ export function AiActivationBeamOverlay({
 
       // === 折射控制：GPU 底图模式彻底跳过 SVG；waveDur 后立刻释放显存纹理 ===
       if (runtime.usingGpuBackdrop) {
-        if (elapsedSec >= waveDurSec) {
+        if (elapsedSec >= waveDurSec || props.refractionMode === "off") {
+          if (strictModeBackdropCacheRef.current?.triggerId === runtime.triggerId) {
+            strictModeBackdropCacheRef.current = null;
+          }
           releaseRuntimeBackdrop(runtime);
         }
         if (runtime.filterApplied || runtime.filterMounted) {
@@ -523,6 +534,9 @@ export function AiActivationBeamOverlay({
       const runtime = runtimeRef.current;
       const lostTriggerId = runtime?.triggerId ?? null;
       if (runtime) {
+        if (strictModeBackdropCacheRef.current?.triggerId === runtime.triggerId) {
+          strictModeBackdropCacheRef.current = null;
+        }
         runtime.backdropCleared = true;
         runtime.usingGpuBackdrop = false;
         runtime.renderer = null;
@@ -601,6 +615,7 @@ export function AiActivationBeamOverlay({
       stopRuntime(runtimeRef.current, false);
       clearRenderSurface();
       lastHandledTriggerIdRef.current = null;
+      strictModeBackdropCacheRef.current = null;
       setActiveBeam(null);
       return;
     }
@@ -617,13 +632,29 @@ export function AiActivationBeamOverlay({
       renderer = rendererRef.current;
     }
 
-    // 从模块私有 store 一次性取出像素并立即删除引用，避免 React state/props 持有大 Uint8Array。
-    const backdrop = takeBeamBackdrop(trigger.backdropToken);
+    const allowsRefraction =
+      !isReducedMotion && trigger.intensity === "full" && refractionMode !== "off";
+    let backdrop: AiActivationBeamBackdrop | null = null;
+    if (!allowsRefraction) {
+      releaseBeamBackdrop(trigger.backdropToken);
+      strictModeBackdropCacheRef.current = null;
+    } else {
+      if (strictModeBackdropCacheRef.current?.triggerId !== trigger.id) {
+        strictModeBackdropCacheRef.current = null;
+      }
+      const taken = takeBeamBackdrop(trigger.backdropToken);
+      if (isValidBeamBackdrop(taken)) {
+        // React StrictMode 会先后执行 setup → cleanup → setup；仅在同 trigger 生命周期内缓存一次，
+        // 波纹结束、取消或新触发到达时立刻置空释放内存。
+        strictModeBackdropCacheRef.current = { triggerId: trigger.id, backdrop: taken };
+        backdrop = taken;
+      } else if (strictModeBackdropCacheRef.current?.triggerId === trigger.id) {
+        backdrop = strictModeBackdropCacheRef.current.backdrop;
+      }
+    }
+
     const canUseGpuBackdrop =
-      !isReducedMotion &&
-      trigger.intensity === "full" &&
-      renderer !== null &&
-      isValidBeamBackdrop(backdrop);
+      allowsRefraction && renderer !== null && isValidBeamBackdrop(backdrop);
 
     const triggerId = trigger.id;
     if (canUseGpuBackdrop && renderer && backdrop) {
@@ -708,6 +739,7 @@ export function AiActivationBeamOverlay({
     const runtime = runtimeRef.current;
     if (!runtime || runtime.completed || runtime.cancelStartedAt !== null) return;
     runtime.cancelStartedAt = currentTimeMs();
+    strictModeBackdropCacheRef.current = null;
     releaseRuntimeBackdrop(runtime);
     if (runtime.filterMounted) {
       runtime.filterMounted = false;

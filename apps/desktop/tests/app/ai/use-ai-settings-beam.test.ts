@@ -304,4 +304,26 @@ describe("useAiSettingsBeam", () => {
     notify({ engine: "cloud", enabled: false, previousActiveCount: 1, nextActiveCount: 0 });
     expect(takeBeamBackdrop(cancelTokenId)).toBeNull();
   });
+
+  it("skips GPU snapshot in settings-window when prefers-reduced-motion: reduce is active", async () => {
+    beamEmit.isTauri.mockReturnValue(true);
+    vi.stubGlobal("navigator", {
+      platform: "MacIntel",
+      userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)",
+    });
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query.includes("prefers-reduced-motion"),
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+
+    await act(async () => root?.render(createElement(Harness, { surface: "settings-window" })));
+    notify({ engine: "cloud", enabled: true, previousActiveCount: 0, nextActiveCount: 1 });
+
+    expect(beamEmit.emitBeam).toHaveBeenCalledWith(expect.any(HTMLElement), "full");
+    expect(beamEmit.captureSnapshot).not.toHaveBeenCalled();
+    expect(latest.fullTrigger).toMatchObject({ intensity: "full" });
+    expect(latest.fullTrigger?.backdropToken).toBeUndefined();
+  });
 });
