@@ -127,12 +127,15 @@ describe("html-export", () => {
     expect(result.standaloneHtml).toContain(
       ":is(code, pre, pre code, .cm-md-inline-code):not(.cm-md-mermaid-container):not(.cm-md-mermaid-container *)",
     );
-    // 图表容器内还原基础 code/pre 盒模型与字体，避免导出正文样式撑宽 foreignObject
+    // 图表容器内还原基础 HTML/代码标签样式，避免导出正文规则撑宽/撑高 foreignObject
     expect(result.standaloneHtml).toMatch(
-      /\.cm-md-mermaid-container code\s*\{[^}]*font-family:\s*monospace[^}]*padding:\s*0/s,
+      /\.cm-md-mermaid-container foreignObject :is\(h1, h2, h3, h4, h5, h6\)\s*\{[^}]*font-size:\s*inherit/s,
     );
     expect(result.standaloneHtml).toMatch(
-      /\.cm-md-mermaid-container pre code\s*\{[^}]*display:\s*inline/s,
+      /\.cm-md-mermaid-container foreignObject :is\(code, pre, kbd, samp\)\s*\{[^}]*font-family:\s*ui-monospace[^}]*padding:\s*0/s,
+    );
+    expect(result.standaloneHtml).toMatch(
+      /\.cm-md-mermaid-container foreignObject pre code\s*\{\s*display:\s*inline/s,
     );
   });
 

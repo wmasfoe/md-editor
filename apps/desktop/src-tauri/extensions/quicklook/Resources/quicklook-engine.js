@@ -756,42 +756,74 @@ img { max-width: 100%; height: auto; border-radius: 6px; border: 1px solid var(-
   display: block;
 }
 /* Mermaid 在 foreignObject 内按自身 SVG 字体/16px 预先量字并写死宽度；
-   导出页基础正文/代码样式不得改变标签内部的字体、盒模型或装饰，否则中文或
-   <code>/<pre> 标签会超出测量宽度被裁切。仅在图表容器内还原为 Mermaid 测量时的样式。 */
-.cm-md-mermaid-container p {
+   导出页基础正文/代码样式不得改变标签内部的字体、盒模型或装饰，否则中文、
+   <code>/<pre> 以及 raw HTML 标签会超出测量宽度/高度被裁切。
+   编辑器内这些标签只受 Tailwind preflight 重置（字号/边距/边框归零），
+   这里在图表容器内还原同等的最小重置；Mermaid 自身 #id 级样式仍会覆盖本块。 */
+.cm-md-mermaid-container foreignObject :is(h1, h2, h3, h4, h5, h6) {
   margin: 0;
-}
-.cm-md-mermaid-container code {
-  font-family: monospace;
-  font-size: inherit;
-  line-height: inherit;
-  color: inherit;
-  background: transparent;
-  border: 0;
-  border-radius: 0;
   padding: 0;
-}
-.cm-md-mermaid-container pre {
-  margin: 0;
-  font-family: monospace;
-  font-size: inherit;
-  line-height: inherit;
-  color: inherit;
-  background: transparent;
   border: 0;
-  border-radius: 0;
-  padding: 0;
-  overflow: visible;
-}
-.cm-md-mermaid-container pre code {
-  display: inline;
+  color: inherit;
   font-family: inherit;
   font-size: inherit;
+  font-weight: inherit;
   line-height: inherit;
+  letter-spacing: inherit;
+}
+.cm-md-mermaid-container foreignObject :is(p, a, blockquote, ul, ol, li, dl, dt, dd, figure, figcaption, hr) {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  text-decoration: none;
+}
+.cm-md-mermaid-container foreignObject :is(ul, ol) {
+  list-style: none;
+}
+.cm-md-mermaid-container foreignObject :is(code, pre, kbd, samp) {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  font-size: 1em;
+  line-height: inherit;
+  color: inherit;
   background: transparent;
   border: 0;
+  border-radius: 0;
+  margin: 0;
   padding: 0;
   overflow: visible;
+}
+.cm-md-mermaid-container foreignObject pre code {
+  display: inline;
+}
+.cm-md-mermaid-container foreignObject table {
+  width: auto;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  border-collapse: separate;
+  font-size: inherit;
+  overflow: visible;
+}
+.cm-md-mermaid-container foreignObject :is(th, td) {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: inherit;
+  text-align: inherit;
+}
+.cm-md-mermaid-container foreignObject tr:nth-child(even) td {
+  background: transparent;
+}
+.cm-md-mermaid-container foreignObject img {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
 }
 
 /* Highlight.js Syntax Theme */
@@ -857,7 +889,7 @@ pre code.hljs { background: var(--theme-code-bg, #f6f8fa); color: var(--theme-co
   :where(body, p, li, td, th, blockquote, div):not(.cm-md-mermaid-container):not(.cm-md-mermaid-container *) {
     font-family: var(--theme-font, inherit) !important;
   }
-  h1, h2, h3, h4, h5, h6 {
+  :where(h1, h2, h3, h4, h5, h6):not(.cm-md-mermaid-container):not(.cm-md-mermaid-container *) {
     font-family: var(--theme-font, inherit) !important;
     break-after: avoid;
     page-break-after: avoid;

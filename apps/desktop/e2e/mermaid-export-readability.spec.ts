@@ -7,7 +7,8 @@ import { loadDoc, openFullApp } from "./editor-e2e-helpers";
  * Mermaid 导出可读性的真实浏览器回归（Chromium）：
  * - 导出页 SVG 保持 Mermaid 自然尺寸；窄容器按 viewBox 等比收缩；
  * - 无 inline max-width 的第三方 SVG 保持自身固有尺寸而不是被拉满容器；
- * - foreignObject 中的中文与 <code>/<pre> 标签不被导出页正文/打印样式撑宽而裁切；
+ * - foreignObject 中的中文、<code>/<pre> 及 h1/blockquote/ul/li/a 等 raw HTML 标签
+ *   不被导出页正文/打印样式撑宽或撑高而裁切；
  * - 深色连线标签实际渲染颜色对比度 ≥ 4.5:1；
  * - 打印样式仅对深色导出强制绘制主题纸色，浅色保留浏览器“背景图形”开关行为。
  */
@@ -18,6 +19,10 @@ const MERMAID_DOC = [
   "```mermaid",
   "flowchart LR",
   '  A["审核 <code>code</code> 节点"] -->|"提交申请"| B["中文节点：需求"]',
+  '  B --> C["<h1>大标题中文</h1>"]',
+  '  C --> D["<blockquote>引用中文</blockquote>"]',
+  '  D --> E["<ul><li>列表项</li></ul>"]',
+  `  E --> F["<a href='https://example.com'>链接文字</a>"]`,
   "```",
   "",
   "```mermaid",
@@ -61,7 +66,10 @@ async function exportHtmlFromMenu(page: Page): Promise<string> {
   return readFile(path, "utf8");
 }
 
-test("Mermaid 导出保留自然尺寸、窄容器等比缩放且 code 标签不溢出", async ({ page, context }) => {
+test("Mermaid 导出保留自然尺寸、窄容器等比缩放且 HTML/code 标签不溢出", async ({
+  page,
+  context,
+}) => {
   test.setTimeout(90_000);
   await openFullApp(page);
   await loadDoc(page, MERMAID_DOC);
@@ -82,13 +90,45 @@ test("Mermaid 导出保留自然尺寸、窄容器等比缩放且 code 标签不
 
   const screenMetrics = await exportPage.evaluate(() => {
     // oxlint-disable-next-line unicorn/consistent-function-scoping -- page.evaluate 只序列化回调自身源码
-    const measureTextOverflow = (fo: SVGGElement | Element): number => {
+    const measureOverflow = (fo: SVGGElement | Element): number => {
       const rect = fo.getBoundingClientRect();
-      const target = fo.querySelector("div, p, span") ?? fo;
+      if (!fo.textContent?.trim() || rect.width === 0 || rect.height === 0) return 0;
+      const target = fo.querySelector("div") ?? fo;
       const range = document.createRange();
       range.selectNodeContents(target);
-      const textRect = range.getBoundingClientRect();
-      return Math.max(textRect.left - rect.left, textRect.right - rect.right);
+      const boxes = [range.getBoundingClientRect()];
+      for (const child of target.querySelectorAll("*")) {
+        const childRect = child.getBoundingClientRect();
+        if (childRect.width > 0 || childRect.height > 0) boxes.push(childRect);
+      }
+      return Math.max(
+        -Infinity,
+        ...boxes.flatMap((box) => [
+          rect.left - box.left,
+          box.right - rect.right,
+          rect.top - box.top,
+          box.bottom - rect.bottom,
+        ]),
+      );
+    };
+    // oxlint-disable-next-line unicorn/consistent-function-scoping -- page.evaluate 只序列化回调自身源码
+    const styleOf = (element: Element) => {
+      const style = getComputedStyle(element);
+      return {
+        tag: element.tagName,
+        fontFamily: style.fontFamily,
+        fontSize: style.fontSize,
+        margin: style.margin,
+        padding: style.padding,
+        borderWidths: [
+          style.borderTopWidth,
+          style.borderRightWidth,
+          style.borderBottomWidth,
+          style.borderLeftWidth,
+        ],
+        backgroundColor: style.backgroundColor,
+        color: style.color,
+      };
     };
     return [...document.querySelectorAll(".cm-md-mermaid-container")].map((container) => {
       const svg = container.querySelector("svg");
@@ -98,38 +138,32 @@ test("Mermaid 导出保留自然尺寸、窄容器等比缩放且 code 标签不
       const foElements = [...container.querySelectorAll("foreignObject")];
       const codeFo = foElements.find((fo) => fo.querySelector("code"));
       const code = codeFo?.querySelector("code");
-      const codeStyle = code ? getComputedStyle(code) : null;
+      const htmlTags = [
+        ...container.querySelectorAll(
+          "g.node foreignObject :is(h1, h2, h3, h4, h5, h6, p, a, blockquote, ul, ol, li, code, pre, table, th, td)",
+        ),
+      ];
       return {
         naturalMaxWidth: Number.parseFloat(svg.style.maxWidth),
         svgWidth: svgRect.width,
         svgHeight: svgRect.height,
         viewBoxWidth: viewBox.width,
         viewBoxHeight: viewBox.height,
-        maxTextOverflow: Math.max(-Infinity, ...foElements.map((fo) => measureTextOverflow(fo))),
+        maxTextOverflow: Math.max(-Infinity, ...foElements.map((fo) => measureOverflow(fo))),
         codeFoWidth: codeFo?.getBoundingClientRect().width ?? 0,
-        codeTextOverflow: codeFo ? measureTextOverflow(codeFo) : 0,
-        codeStyle: codeStyle
-          ? {
-              fontFamily: codeStyle.fontFamily,
-              fontSize: codeStyle.fontSize,
-              padding: codeStyle.padding,
-              borderWidths: [
-                codeStyle.borderTopWidth,
-                codeStyle.borderRightWidth,
-                codeStyle.borderBottomWidth,
-                codeStyle.borderLeftWidth,
-              ],
-              backgroundColor: codeStyle.backgroundColor,
-            }
-          : null,
+        codeTextOverflow: codeFo ? measureOverflow(codeFo) : 0,
+        codeStyle: code ? styleOf(code) : null,
+        htmlTagStyles: htmlTags.map(styleOf),
       };
     });
   });
 
   expect(screenMetrics).toHaveLength(2);
   for (const metric of screenMetrics) {
+    // 多节点图自然宽可能大于视口容器：均应 >300px 且不超过 Mermaid 自然上限，按容器等比适配
     expect(metric.naturalMaxWidth).toBeGreaterThan(300);
-    expect(Math.abs(metric.svgWidth - metric.naturalMaxWidth)).toBeLessThan(1.5);
+    expect(metric.svgWidth).toBeGreaterThan(300);
+    expect(metric.svgWidth).toBeLessThanOrEqual(metric.naturalMaxWidth + 1.5);
     expect(
       Math.abs(metric.svgHeight / metric.svgWidth - metric.viewBoxHeight / metric.viewBoxWidth),
     ).toBeLessThan(0.01);
@@ -137,13 +171,27 @@ test("Mermaid 导出保留自然尺寸、窄容器等比缩放且 code 标签不
   }
   const codeMetric = screenMetrics.find((metric) => metric.codeStyle !== null);
   expect(codeMetric).toBeDefined();
-  expect(codeMetric!.codeFoWidth).toBeGreaterThan(100);
+  expect(codeMetric!.codeFoWidth).toBeGreaterThan(0);
   expect(codeMetric!.codeTextOverflow).toBeLessThanOrEqual(0.5);
   expect(codeMetric!.codeStyle!.fontSize).toBe("16px");
+  expect(codeMetric!.codeStyle!.margin).toBe("0px");
   expect(codeMetric!.codeStyle!.padding).toBe("0px");
   expect(codeMetric!.codeStyle!.borderWidths).toEqual(["0px", "0px", "0px", "0px"]);
   expect(codeMetric!.codeStyle!.backgroundColor).toBe("rgba(0, 0, 0, 0)");
   expect(codeMetric!.codeStyle!.fontFamily.toLowerCase()).toContain("monospace");
+
+  const htmlTagStyles = screenMetrics[0].htmlTagStyles;
+  expect(new Set(htmlTagStyles.map((style) => style.tag))).toEqual(
+    new Set(["H1", "P", "A", "BLOCKQUOTE", "UL", "LI", "CODE"]),
+  );
+  for (const style of htmlTagStyles) {
+    expect(style.fontSize, `${style.tag} font size`).toBe("16px");
+    expect(style.margin, `${style.tag} margin`).toBe("0px");
+    expect(style.padding, `${style.tag} padding`).toBe("0px");
+    expect(style.borderWidths, `${style.tag} border`).toEqual(["0px", "0px", "0px", "0px"]);
+    expect(style.backgroundColor, `${style.tag} background`).toBe("rgba(0, 0, 0, 0)");
+    expect(style.color, `${style.tag} color`).toBe("rgb(51, 51, 51)");
+  }
 
   // 窄容器按 viewBox 等比缩小，不溢出、不回退 300px
   await exportPage.setViewportSize({ width: 500, height: 900 });
@@ -164,7 +212,7 @@ test("Mermaid 导出保留自然尺寸、窄容器等比缩放且 code 标签不
   );
   for (let index = 0; index < narrowMetrics.length; index += 1) {
     const narrow = narrowMetrics[index];
-    expect(narrow.width).toBeLessThan(screenMetrics[index].naturalMaxWidth);
+    expect(narrow.width).toBeLessThan(screenMetrics[index].svgWidth);
     expect(narrow.width).toBeLessThanOrEqual(narrow.containerWidth);
     expect(Math.abs(narrow.ratio - narrow.viewBoxRatio)).toBeLessThan(0.01);
   }
@@ -194,6 +242,26 @@ test("Mermaid 导出保留自然尺寸、窄容器等比缩放且 code 标签不
   expect(printMetrics.codeFont).toBe(screenCodeFont);
   expect(printMetrics.codeFontSize).toBe("16px");
   expect(printMetrics.codeOverflow).toBeLessThanOrEqual(0.5);
+  const printHeadingStyles = await exportPage.evaluate(() => {
+    const heading = document.querySelector("g.node foreignObject h1");
+    const quote = document.querySelector("g.node foreignObject blockquote");
+    if (!heading || !quote) return null;
+    return {
+      heading: {
+        fontSize: getComputedStyle(heading).fontSize,
+        color: getComputedStyle(heading).color,
+      },
+      quote: {
+        backgroundColor: getComputedStyle(quote).backgroundColor,
+        borderLeftWidth: getComputedStyle(quote).borderLeftWidth,
+      },
+    };
+  });
+  expect(printHeadingStyles).not.toBeNull();
+  expect(printHeadingStyles!.heading.fontSize).toBe("16px");
+  expect(printHeadingStyles!.heading.color).toBe("rgb(51, 51, 51)");
+  expect(printHeadingStyles!.quote.backgroundColor).toBe("rgba(0, 0, 0, 0)");
+  expect(printHeadingStyles!.quote.borderLeftWidth).toBe("0px");
   await exportPage.close();
 
   // 公开导出 API 的第三方 SVG 无 inline max-width：保持自身 180px 固有宽度，窄容器等比收缩
@@ -272,6 +340,7 @@ test("深色导出连线标签对比度 ≥ 4.5:1 且打印强制主题纸色", 
   const darkPrint = await exportPage.evaluate(() => {
     const edge = document.querySelector("g.edgeLabel p");
     const code = document.querySelector("foreignObject code");
+    const heading = document.querySelector("g.node foreignObject h1");
     const bodyStyle = getComputedStyle(document.body);
     const htmlStyle = getComputedStyle(document.documentElement);
     const edgeStyle = edge ? getComputedStyle(edge) : null;
@@ -282,6 +351,8 @@ test("深色导出连线标签对比度 ≥ 4.5:1 且打印强制主题纸色", 
       edgeBackground: edgeStyle?.backgroundColor ?? null,
       edgeColor: edgeStyle?.color ?? null,
       codeFontSize: code ? getComputedStyle(code).fontSize : null,
+      headingFontSize: heading ? getComputedStyle(heading).fontSize : null,
+      headingColor: heading ? getComputedStyle(heading).color : null,
     };
   });
   expect(darkPrint.htmlBackground).toBe("rgb(25, 23, 21)");
@@ -290,5 +361,7 @@ test("深色导出连线标签对比度 ≥ 4.5:1 且打印强制主题纸色", 
   expect(darkPrint.edgeBackground).toBe("rgb(74, 74, 74)");
   expect(darkPrint.edgeColor).toBe("rgb(204, 204, 204)");
   expect(darkPrint.codeFontSize).toBe("16px");
+  expect(darkPrint.headingFontSize).toBe("16px");
+  expect(darkPrint.headingColor).toBe("rgb(204, 204, 204)");
   await exportPage.close();
 });
