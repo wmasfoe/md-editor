@@ -4,11 +4,11 @@
 
 ## 1. 背景与决策
 
-桌面安装包不再随包携带 llama.cpp runtime（`llama-server` 与动态库），改为独立原生组件，由用户在 AI 设置页「本地推理运行时」卡片中确认后按需下载安装：
+桌面安装包不再随包携带 llama.cpp runtime（`llama-server` 与动态库），改为独立原生组件，由用户在 AI 设置页本地 AI 引擎卡的「本地推理运行时」紧凑状态条中按需下载安装：
 
 - 下载源固定为 `https://download.jiaqi.im`（R2 + Cloudflare distribution worker）。
 - 安装入口只在 AI 设置页；不放到外部插件页，不把 runtime 塞进外部 JS 插件体系。
-- 不静默下载：`get_local_ai_runtime_status` / `check_local_ai_runtime_update` 只拉取清单元数据，归档下载必须经过用户确认。
+- 不做后台静默下载：`get_local_ai_runtime_status` / `check_local_ai_runtime_update` 只拉取清单元数据，读取或迁移设置不会自动安装运行时。桌面端把「本地 AI」开关从 `false` → `true` 且运行时状态为 `not-installed` 时，会创建带唯一 `draftRuntimeJobId` 的安装意图并自动调用 `download_local_ai_runtime`；草稿保存前关闭开关、取消、Esc 或关闭设置窗会中止该草稿独占的下载，保存则解除归属让下载继续，手动点内联取消后本次草稿会话不再重触发。
 - 支持平台 key 固定为 `macos-aarch64`、`linux-x86_64`、`linux-aarch64`、`windows-x86_64`，按编译目标 OS + 架构选择。
 
 ## 2. 前后端冻结契约
@@ -118,12 +118,12 @@ Tauri 命令错误采用 untagged 信封：运行时错误序列化为 `{ "code"
 
 ## 4. 前端交互
 
-- 运行时卡片 `apps/desktop/src/components/settings/LocalAiRuntimeCard.tsx` 只出现在 AI 设置页（`AiSettingsPanel`），不进入外部插件设置页。
-- 首屏体积约束：运行时卡片、老用户迁移提示（`LocalAiRuntimeNotices.tsx`）、设置页控制器（`local-ai-runtime-controller.ts`）、结构化错误提示（`local-ai-request-error.ts`）、跨窗口设置目标导航（`settings-target-navigation.ts`）与四语言运行时专用文案（`local-ai-runtime-i18n.ts`，加载时用 i18next `addResourceBundle` 注册）全部放入独立按需 chunk；AI 设置面板本身也在切换到 AI 标签时按需加载，保证 boot gzip 包体不增长。
-- 状态覆盖：未安装（展示清单已知下载大小、官方来源 `download.jiaqi.im`、下载按钮）、下载中（进度条/字节/取消）、已安装（版本、占用、删除）、需更新（已安装→最新版本、更新、删除）、错误（错误信息、重试）、不兼容（本地化说明、可删除旧版本）。
-- 下载、更新与删除均先弹出确认对话框（复用项目现有 `ConfirmActionDialog`）：下载/更新显示版本、大小、来源，确认后才调用 `download_local_ai_runtime`；删除显示已安装版本与占用空间，确认后才调用 `delete_local_ai_runtime`，并说明本地模型文件不会被删除；首次渲染与点击按钮本身不会自动下载或删除。
+- 本地 AI 引擎卡 `apps/desktop/src/components/settings/LocalAiEngineCard.tsx` 包含运行时紧凑状态条（`LocalRuntimeCompactBar.tsx`，保留 `id="local-ai-runtime-card"` 与 `data-local-ai-runtime-card` 供跨窗口跳转）、模型单选格（`LocalModelGrid.tsx`）与风格学习设置；整套本地 AI 设置只出现在 AI 设置页（`AiSettingsPanel`），不进入外部插件设置页。
+- 首屏体积约束：本地 AI 引擎卡及其运行时紧凑状态条（随 `AiSettingsPanel` 的按需 chunk）、老用户迁移提示（`LocalAiRuntimeNotices.tsx`）、设置页控制器（`local-ai-runtime-controller.ts`）、结构化错误提示（`local-ai-request-error.ts`）、跨窗口设置目标导航（`settings-target-navigation.ts`）与四语言运行时专用文案（`local-ai-runtime-i18n.ts`，加载时用 i18next `addResourceBundle` 注册）全部放入独立按需 chunk；AI 设置面板本身也在切换到 AI 标签时按需加载，保证 boot gzip 包体不增长。
+- 状态覆盖：未安装（官方来源 `download.jiaqi.im`、下载按钮；已有下载模型时显示拆分提示）、下载中（4px 进度条/已下载与总字节/取消，自动下载时显示自动下载文案）、已安装/需更新（收成单行「本地运行时 <版本> · 已就绪」状态行，需更新时带更新按钮；点「管理」展开平台、版本/升级路径、下载/占用空间与检查更新）、错误（错误信息、重试，已安装旧版本时可删除）、不兼容（本地化说明，已安装旧版本时可删除）。
+- 下载、更新与重试按钮直接调用 `download_local_ai_runtime`，不弹确认框；首次渲染不会自动下载，但桌面端把「本地 AI」开关从 `false` → `true` 且运行时未安装时会自动触发一次下载（保存前关闭开关/取消/Esc/关闭设置窗会中止，保存后下载继续）。仅删除先弹出确认对话框（复用项目现有 `ConfirmActionDialog`）：显示已安装版本与占用空间，确认后才调用 `delete_local_ai_runtime`，并说明本地模型文件不会被删除。
 - 下载进度条暴露 `role="progressbar"` 与 `aria-valuemin`/`aria-valuemax`/`aria-valuenow`；状态徽标使用 `role="status"` 与 `aria-live="polite"`，下载状态变化与完成由 live region 播报。
-- 老用户已下载模型但缺运行时：运行时卡片与设置页提示显示「运行时已拆分为独立组件，安装后可继续使用已有模型，无需重新下载模型。」；风格学习开启且模型可用但运行时缺失时同样提示，不改变模型文件。
+- 老用户已下载模型但缺运行时：运行时紧凑状态条与设置页提示显示「运行时已拆分为独立组件，安装后可继续使用已有模型，无需重新下载模型。」；风格学习开启且模型可用但运行时缺失时同样提示，不改变模型文件。
 - 状态归一化与错误码工具在 `apps/desktop/src/app/ai/local-ai-runtime-state.ts`（首屏只消费错误码/就绪判定时走极小的 `local-ai-error-code.ts` 与 `local-ai-runtime-ready.ts`），Tauri 桥接在 `apps/desktop/src/app/ai/local-ai-runtime.ts`；`desktopLocalAiInvokeImpl` 包装错误时保留 `.code` 字段。
 
 ## 5. 测试入口
@@ -147,10 +147,11 @@ cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --lib
 
 前端测试（`apps/desktop` / `packages/ai`）：
 
-- `apps/desktop/tests/components/local-ai-runtime-card.test.ts`：卡片各状态、仅确认后下载/更新、取消/删除/重试、错误与老用户迁移文案。
+- `apps/desktop/tests/components/local-runtime-compact-bar.test.ts`：运行时紧凑状态条各状态、直接下载/更新/重试、下载进度与取消、管理模式展开、删除确认与错误/不兼容文案。
+- `apps/desktop/tests/app/controller/settings-ai-intents.test.ts`：本地 AI 开关 `false` → `true` 自动下载意图、等待首次状态读取、关闭开关/取消/关闭设置窗中止草稿独占下载、保存解除归属与手动取消抑制重触发。
 - `apps/desktop/tests/app/ai/local-ai-runtime.test.ts`：状态归一化、结构化错误码解析与提示键、命令/事件桥接契约、Web 预览降级。
 - `apps/desktop/tests/app/controller/settings-runtime-controller.test.ts`：设置控制器加载/进度事件/检查更新/下载/取消/删除与结构化错误投影。
-- `apps/desktop/tests/app/settings/ai-settings-panel.test.ts`：运行时卡片位于 AI 设置页、老用户提示与确认下载。
+- `apps/desktop/tests/app/settings/ai-settings-panel.test.ts`：运行时紧凑状态条位于 AI 设置页本地 AI 引擎卡、管理模式展开/检查更新、模型单选格与本地数据清理确认。
 - `apps/desktop/tests/local-ai-bridge.test.ts`：原生推理拒绝时保留 `error.code`。
 - `packages/ai/tests/style/engine.test.ts`：运行时缺失/不兼容/损坏时后台风格学习静默跳过。
 
@@ -168,4 +169,4 @@ cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
 ## 6. 未验证项与边界
 
 - 没有真实 `download.jiaqi.im` 端到端下载与三平台真机交叉编译条件；网络下载、Range 续传、Windows 文件锁重试与 Linux 动态库加载由单测/纯函数与逻辑覆盖，发布前仍需在 macOS arm64、Linux x86_64/aarch64、Windows x86_64 真机验证实际清单与归档。
-- 发布/分发侧（`.github/workflows/**`、`scripts/release/**`、`infra/distribution-worker/**`、`tauri.conf.json` / `tauri.macos.conf.json` / `binaries/**`）的打包移除与 R2 发布由独立 PR（#378）负责，两者需配套发布；本分支保留当前随包配置以保证单独通过 CI，`build.rs` 占位逻辑的清理待 #378 合入后再追加。
+- 发布/分发侧已由 #378 合入：`.github/workflows/release-local-ai-runtime.yml` 与 `scripts/release/build-local-ai-runtime.mjs` / `publish-local-ai-runtime.mjs` 负责四平台原生构建、签名与 R2 发布，`infra/distribution-worker/**` 提供 `download.jiaqi.im` 的运行时路由；桌面安装包不再随包携带 llama runtime（`build.rs` 无占位逻辑、`tauri.conf.json` / `tauri.macos.conf.json` 无 llama `externalBin`、`binaries/` 无 llama 文件），客户端与发布侧需按同一运行时契约配套发布。
