@@ -39,12 +39,12 @@ React / app-ui (Claude & Open Design 规范)
 Tauri Rust
   ├── system_info.rs：CPU 架构、核心数与物理内存大小采集
   ├── local_ai_model.rs：多模型 Manifest、版本检测 (has_update)、下载/更新、校验、删除
-  ├── local_ai_runtime_pack/：llama.cpp 运行时按需组件（清单验签、HTTP 下载、纯 Rust 安全解压、原子激活、删除与非静默安装状态）
+  ├── local_ai_runtime_pack/：llama.cpp 运行时按需组件（清单验签、HTTP 下载、纯 Rust 安全解压、原子激活、安装/删除与按需下载状态）
   ├── local_ai_runtime.rs：llama-server 进程生命周期、端口管理、空闲释放、删除/更新时优雅终止与运行库路径 prepend
   └── local_ai_completion.rs：GBNF / 严格 JSON Schema 请求构造与响应解析
 
 On-demand runtime + downloaded models
-  ├── llama.cpp runtime component：用户确认后下载至 <app-data>/ai/runtime/<runtimeVersion>/，current.json 指向激活版本
+  ├── llama.cpp runtime component：按需下载安装至 <app-data>/ai/runtime/<runtimeVersion>/（桌面端把「本地 AI」开关从关闭切为开启且未安装时自动触发，或手动点击下载/更新/重试），current.json 指向激活版本
   └── GGUF models：用户下载至 <app-data>/ai/models/<model-id>/model.gguf
 ```
 
@@ -52,12 +52,12 @@ On-demand runtime + downloaded models
 
 ### 本地推理运行时按需组件契约
 
-- llama.cpp runtime（`llama-server` 与动态库）不再作为随包 sidecar 打包进桌面安装包，而是拆分为独立原生组件：只在用户于 AI 设置页「本地推理运行时」卡片中明确确认后，从 `https://download.jiaqi.im/inkpoint/ai/runtime/` 下载与安装；不会静默下载，也不进入外部 JS 插件体系。
+- llama.cpp runtime（`llama-server` 与动态库）不再作为随包 sidecar 打包进桌面安装包，而是拆分为独立原生组件：从 `https://download.jiaqi.im/inkpoint/ai/runtime/` 按需下载与安装，入口在 AI 设置页本地 AI 引擎卡的运行时紧凑状态条（不进入外部 JS 插件体系）。读取或迁移设置不会自动安装；桌面端把「本地 AI」开关从关闭切为开启且运行时未安装时会自动触发一次下载（草稿保存前关闭开关/取消/Esc/关闭设置窗会中止，保存后继续），下载/更新/重试按钮直接执行，仅删除弹出确认框。
 - 清单 `manifest.json` 与签名 `manifest.json.sig` 先按 Tauri updater 同一套 minisign 公钥与 `verify_signature` 逻辑验签，再解析 JSON；归档 URL 必须与 `https://download.jiaqi.im/inkpoint/ai/runtime/<runtimeVersion>/<archive>` 精确匹配，请求与重定向只允许 `https://download.jiaqi.im` 同源 HTTPS。
 - 归档（`.tar.gz`）由纯 Rust 解压到 `<app-data>/ai/runtime/.staging/`，逐文件校验清单大小与 SHA-256，拒绝绝对路径、`..`、符号/硬链接、目录项、重复与清单外条目；全部通过后才原子切换到 `<app-data>/ai/runtime/<runtimeVersion>/` 并原子写入 `current.json`。
 - 平台 key 固定为 `macos-aarch64`、`linux-x86_64`、`linux-aarch64`、`windows-x86_64`。Linux 运行时动态库与 `llama-server` 同目录，启动时把运行时目录 prepend 到既有 `LD_LIBRARY_PATH`；Windows prepend 到既有 `PATH`；macOS 保持 `@loader_path` 与同目录动态库，`DYLD_LIBRARY_PATH` 仅辅助开发。任何情况都不整体覆盖系统环境变量。Linux 归档的 glibc 基线与动态库依赖由发布侧构建产物保证，客户端侧只负责路径注入与缺失/损坏/不兼容时的结构化错误码。
 - 更新、删除或激活运行时前必须调用 `LocalAiRuntimeManager::stop_runtime()` 并等待子进程退出；Windows 文件锁使用短重试与清晰错误提示。
-- 历史随包 macOS sidecar 方案与打包说明已由本按需组件取代；发布/分发侧配置迁移与 `tauri.macos.conf.json` 调整在独立工作项中完成，客户端契约以 [本地推理运行时按需组件](./local_ai_runtime_on_demand.md) 为准。
+- 历史随包 macOS sidecar 方案与打包说明已由本按需组件取代；发布/分发侧配置迁移已随 #378 合入完成（桌面安装包不再携带 llama runtime，`tauri.macos.conf.json` 与 `binaries/` 已无 llama 条目，运行时由独立 `release-local-ai-runtime` workflow 构建并发布到 R2 / `download.jiaqi.im`），客户端契约以 [本地推理运行时按需组件](./local_ai_runtime_on_demand.md) 为准。
 
 ---
 
