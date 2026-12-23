@@ -120,7 +120,7 @@ Tauri 命令错误采用 untagged 信封：运行时错误序列化为 `{ "code"
 
 - 本地 AI 引擎卡 `apps/desktop/src/components/settings/LocalAiEngineCard.tsx` 包含运行时紧凑状态条（`LocalRuntimeCompactBar.tsx`，保留 `id="local-ai-runtime-card"` 与 `data-local-ai-runtime-card` 供跨窗口跳转）、模型单选格（`LocalModelGrid.tsx`）与风格学习设置；整套本地 AI 设置只出现在 AI 设置页（`AiSettingsPanel`），不进入外部插件设置页。
 - 首屏体积约束：本地 AI 引擎卡及其运行时紧凑状态条（随 `AiSettingsPanel` 的按需 chunk）、老用户迁移提示（`LocalAiRuntimeNotices.tsx`）、设置页控制器（`local-ai-runtime-controller.ts`）、结构化错误提示（`local-ai-request-error.ts`）、跨窗口设置目标导航（`settings-target-navigation.ts`）与四语言运行时专用文案（`local-ai-runtime-i18n.ts`，加载时用 i18next `addResourceBundle` 注册）全部放入独立按需 chunk；AI 设置面板本身也在切换到 AI 标签时按需加载，保证 boot gzip 包体不增长。
-- 状态覆盖：未安装（官方来源 `download.jiaqi.im`、下载按钮；已有下载模型时显示拆分提示）、下载中（4px 进度条/已下载与总字节/取消，自动下载时显示自动下载文案）、已安装/需更新（收成单行「本地运行时 <版本> · 已就绪」状态行，需更新时带更新按钮；点「管理」展开平台、版本/升级路径、下载/占用空间与检查更新）、错误（错误信息、重试、删除）、不兼容（本地化说明、删除）。
+- 状态覆盖：未安装（官方来源 `download.jiaqi.im`、下载按钮；已有下载模型时显示拆分提示）、下载中（4px 进度条/已下载与总字节/取消，自动下载时显示自动下载文案）、已安装/需更新（收成单行「本地运行时 <版本> · 已就绪」状态行，需更新时带更新按钮；点「管理」展开平台、版本/升级路径、下载/占用空间与检查更新）、错误（错误信息、重试，已安装旧版本时可删除）、不兼容（本地化说明，已安装旧版本时可删除）。
 - 下载、更新与重试按钮直接调用 `download_local_ai_runtime`，不弹确认框；首次渲染不会自动下载，但桌面端把「本地 AI」开关从 `false` → `true` 且运行时未安装时会自动触发一次下载（保存前关闭开关/取消/Esc/关闭设置窗会中止，保存后下载继续）。仅删除先弹出确认对话框（复用项目现有 `ConfirmActionDialog`）：显示已安装版本与占用空间，确认后才调用 `delete_local_ai_runtime`，并说明本地模型文件不会被删除。
 - 下载进度条暴露 `role="progressbar"` 与 `aria-valuemin`/`aria-valuemax`/`aria-valuenow`；状态徽标使用 `role="status"` 与 `aria-live="polite"`，下载状态变化与完成由 live region 播报。
 - 老用户已下载模型但缺运行时：运行时紧凑状态条与设置页提示显示「运行时已拆分为独立组件，安装后可继续使用已有模型，无需重新下载模型。」；风格学习开启且模型可用但运行时缺失时同样提示，不改变模型文件。
