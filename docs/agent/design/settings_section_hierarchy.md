@@ -57,7 +57,7 @@
 - 插件管理：官方插件以独立插件卡片列表（`PluginCard`，`gap-2.5` = 10px）呈现，不是单张 Grouped Inset Card；组内卡片间距仍必须小于 24px 组间距离。
 - 桌面「外部插件」是「插件管理」的同级分组（24px 组距），仍由 `PluginSettingsPanel` 的 `children` 插槽渲染，功能（安装 / 启用 / 键位覆盖）完全保留；其内部卡片与定制控件行沿用宿主既有写法。
 - 快捷键录制 / 速查行：`ShortcutSettingsPanel` 的「输入框 + 重置按钮」控件列使用内联 `w-[240px]`（而非 `settingsFieldControlClassName` 的 220px），但仍遵循 `settingsFieldRowClassName` 的 `<560px` 堆叠与整行铺满。
-- 宿主自有分区尚未迁移为 Grouped Inset Card：Web 弹窗的「文档输出 / 重置演示」区与 uTools 的「uTools 全局快捷键」说明页只共用标题 / 说明 / 基础按钮令牌，未包卡片也不使用共享字段行；它们不在共享 220px 控件列与 `<560px` 堆叠契约内，不要用它们反推共享字段行的断点。
+- 宿主自有分区尚未迁移为 Grouped Inset Card：Web 弹窗的「文档输出 / 重置演示」区与 uTools 的「uTools 全局快捷键」说明页只共用标题 / 说明 / 模块堆叠令牌（Web「文档输出」的按钮使用 `settingsSmallButtonClassName`，「重置演示」使用内联 danger 样式），未包卡片也不使用共享字段行；它们不在共享 220px 控件列与 `<560px` 堆叠契约内，不要用它们反推共享字段行的断点。
 
 ## 验收
 

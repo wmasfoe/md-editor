@@ -30,7 +30,7 @@
 | 排版 | 字号、正文字体（含自定义）、代码字体（含自定义） | 字号在最上方；Web 端的「编辑模式」选择器保留在本组 |
 | 显示与检查 | 代码块行号、行内格式标记、markdownlint 实时检查 + 一行提示 | 规范检查并入同一张卡片，没有独立的「规范检查」分组（文案键 `settings.editor.displayAndCheckTitle`：「显示与检查」） |
 | 图片资源 | 图片资源目录 + 一行路径规则提示 | 原「图片设置」模块（键从 `settings.general.assets*` 迁到 `settings.editor.assets*`）；仅桌面端传入 `assetsDirectory` 时渲染 |
-| 语音输入（仅 macOS 桌面端） | 长按正文听写开关、听写语言、权限与模型状态 | 桌面端通过 `EditorSettingsPanel` 的 `children` 注入 `DictationSettingsSection`，位于分组栈末尾；Web / uTools / Windows / Linux 不渲染 |
+| 语音输入（仅 macOS 桌面端） | 长按正文听写开关、听写语言、触感反馈、权限与模型状态 | 桌面端通过 `EditorSettingsPanel` 的 `children` 注入 `DictationSettingsSection`，位于分组栈末尾；Web / uTools / Windows / Linux 不渲染 |
 
 移动项去向：以上分组都仍在「编辑器」分区内，没有跨分区搬移；当前顺序为「排版 → 显示与检查 → 图片资源」，规范检查已并入「显示与检查」卡片，字号保持在排版组第一行；macOS 桌面端额外在分组栈末尾追加宿主注入的「语音输入」分组。
 
