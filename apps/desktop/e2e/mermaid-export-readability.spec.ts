@@ -23,6 +23,7 @@ const MERMAID_DOC = [
   '  C --> D["<blockquote>引用中文</blockquote>"]',
   '  D --> E["<ul><li>列表项</li></ul>"]',
   `  E --> F["<a href='https://example.com'>链接文字</a>"]`,
+  '  F --> G["<table><tr><th>标头中文</th><td>内容123</td></tr><tr><td>第二行</td><td>值456</td></tr></table>"]',
   "```",
   "",
   "```mermaid",
@@ -128,6 +129,10 @@ test("Mermaid 导出保留自然尺寸、窄容器等比缩放且 HTML/code 标�
         ],
         backgroundColor: style.backgroundColor,
         color: style.color,
+        fontWeight: style.fontWeight,
+        textAlign: style.textAlign,
+        borderCollapse: style.borderCollapse,
+        borderSpacing: style.borderSpacing,
       };
     };
     return [...document.querySelectorAll(".cm-md-mermaid-container")].map((container) => {
@@ -182,7 +187,7 @@ test("Mermaid 导出保留自然尺寸、窄容器等比缩放且 HTML/code 标�
 
   const htmlTagStyles = screenMetrics[0].htmlTagStyles;
   expect(new Set(htmlTagStyles.map((style) => style.tag))).toEqual(
-    new Set(["H1", "P", "A", "BLOCKQUOTE", "UL", "LI", "CODE"]),
+    new Set(["H1", "P", "A", "BLOCKQUOTE", "UL", "LI", "CODE", "TABLE", "TH", "TD"]),
   );
   for (const style of htmlTagStyles) {
     expect(style.fontSize, `${style.tag} font size`).toBe("16px");
@@ -191,6 +196,14 @@ test("Mermaid 导出保留自然尺寸、窄容器等比缩放且 HTML/code 标�
     expect(style.borderWidths, `${style.tag} border`).toEqual(["0px", "0px", "0px", "0px"]);
     expect(style.backgroundColor, `${style.tag} background`).toBe("rgba(0, 0, 0, 0)");
     expect(style.color, `${style.tag} color`).toBe("rgb(51, 51, 51)");
+    if (style.tag === "TABLE") {
+      expect(style.borderCollapse).toBe("collapse");
+      expect(style.borderSpacing).toMatch(/^0px( 0px)?$/u);
+    }
+    if (style.tag === "TH") {
+      expect(style.fontWeight).toBe("700");
+      expect(style.textAlign).toBe("center");
+    }
   }
 
   // 窄容器按 viewBox 等比缩小，不溢出、不回退 300px

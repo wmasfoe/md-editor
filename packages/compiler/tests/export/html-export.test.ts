@@ -137,6 +137,12 @@ describe("html-export", () => {
     expect(result.standaloneHtml).toMatch(
       /\.cm-md-mermaid-container foreignObject pre code\s*\{\s*display:\s*inline/s,
     );
+    expect(result.standaloneHtml).toMatch(
+      /\.cm-md-mermaid-container foreignObject table\s*\{[^}]*border-collapse:\s*collapse[^}]*border-spacing:\s*0/s,
+    );
+    expect(result.standaloneHtml).toMatch(
+      /\.cm-md-mermaid-container foreignObject img\s*\{[^}]*display:\s*block[^}]*vertical-align:\s*middle/s,
+    );
   });
 
   it("injects prose and code fonts and font sizes into document", async () => {

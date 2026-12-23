@@ -378,7 +378,7 @@ img { max-width: 100%; height: auto; border-radius: 6px; border: 1px solid var(-
   line-height: inherit;
   letter-spacing: inherit;
 }
-.cm-md-mermaid-container foreignObject :is(p, a, blockquote, ul, ol, li, dl, dt, dd, figure, figcaption, hr) {
+.cm-md-mermaid-container foreignObject :is(p, a, blockquote, ul, ol, li, dl, dt, dd, figure, figcaption) {
   margin: 0;
   padding: 0;
   border: 0;
@@ -388,6 +388,15 @@ img { max-width: 100%; height: auto; border-radius: 6px; border: 1px solid var(-
   font-size: inherit;
   line-height: inherit;
   text-decoration: none;
+}
+.cm-md-mermaid-container foreignObject hr {
+  height: 0;
+  margin: 0;
+  padding: 0;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-top: 1px solid currentColor;
 }
 .cm-md-mermaid-container foreignObject :is(ul, ol) {
   list-style: none;
@@ -412,7 +421,10 @@ img { max-width: 100%; height: auto; border-radius: 6px; border: 1px solid var(-
   margin: 0;
   border: 0;
   border-radius: 0;
-  border-collapse: separate;
+  border-collapse: collapse;
+  border-spacing: 0;
+  border-color: inherit;
+  text-indent: 0;
   font-size: inherit;
   overflow: visible;
 }
@@ -422,15 +434,25 @@ img { max-width: 100%; height: auto; border-radius: 6px; border: 1px solid var(-
   border: 0;
   background: transparent;
   font-size: inherit;
-  text-align: inherit;
+}
+.cm-md-mermaid-container foreignObject th {
+  font-weight: bold;
+  text-align: center;
+}
+.cm-md-mermaid-container foreignObject td {
+  text-align: left;
 }
 .cm-md-mermaid-container foreignObject tr:nth-child(even) td {
   background: transparent;
 }
 .cm-md-mermaid-container foreignObject img {
+  display: block;
+  max-width: 100%;
+  height: auto;
   margin: 0;
   border: 0;
   border-radius: 0;
+  vertical-align: middle;
 }
 
 /* Highlight.js Syntax Theme */
