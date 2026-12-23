@@ -334,7 +334,8 @@ export function handleCellPaste(
   }
   const htmlResult = html.trim() ? extractHtmlTableGrid(html) : { kind: "none" as const };
   const internal = clipboard?.getData(CELL_RANGE_MIME) ?? "";
-  const hasPlain = plain.length > 0 || internal.length > 0;
+  // trim 仅用于判空；真正的 TSV 解析仍使用原始 plain（保留首尾空格、空列与换行）。
+  const hasPlain = plain.trim().length > 0 || internal.length > 0;
   const plainRange = hasPlain ? parseCellRangeTsv(internal || plain) : [];
   // 真正的矩形 TSV 必须带内部标记或解析出多列；带引号的单格值内含 tab 仍是单格文本。
   const plainExplicitTable = internal.length > 0 || plainRange.some((row) => row.length > 1);
@@ -396,7 +397,7 @@ export function handleCellPaste(
   if (!anchor) {
     return false;
   }
-  if (plain && handleSameContentCellPaste(event, anchor, plain)) {
+  if (hasPlain && plain && handleSameContentCellPaste(event, anchor, plain)) {
     return true;
   }
   const address = addressFromCell(anchor, recordId);

@@ -359,6 +359,11 @@ describe("表格选区粘贴", () => {
       expect(result).toEqual({ handled: true, prevented: true, stopped: true });
       expect(docChanges).toHaveLength(0);
       expect(view.state.doc.toString()).toBe(DOC);
+      // 非空目标格原文不变、可见 DOM 不变、无事务且提示可见。
+      expect(visibleCells(view).get("body:0:0")).toBe("R1C1");
+      expect(visibleCells(view).get("body:0:2")).toBe("R1C3");
+      expect(visibleCells(view).get("body:1:0")).toBe("R2C1");
+      expect(visibleCells(view).get("body:1:1")).toBe("R2C2");
       expect(noticeOf(view)?.textContent).toBe(TABLE_PASTE_NOTICE.merged);
       expect(noticeOf(view)?.hidden).toBe(false);
     }
@@ -653,6 +658,76 @@ describe("表格选区粘贴", () => {
       expect(result).toEqual({ handled: true, prevented: true, stopped: true });
       expect(docChanges).toHaveLength(0);
       expect(readCellEditorContent(editor)).toBe('"A\tB"');
+    }
+  });
+
+  it("多格选区单行 plain（非 TSV）与尺寸匹配的 HTML 2×2 网格同时可兼容时走 HTML 网格", () => {
+    const { view, docChanges } = mountView();
+    selectRect(view, { kind: "body", row: 0, col: 0 }, { kind: "body", row: 1, col: 1 });
+    docChanges.length = 0;
+    const result = paste(view, editorAt(view, "body", 0, 0), {
+      plain: "single line prose",
+      html: "<table><tr><td>G-A1</td><td>G-B1</td></tr><tr><td>G-A2</td><td>G-B2</td></tr></table>",
+    });
+    expect(result).toEqual({ handled: true, prevented: true, stopped: true });
+    expect(docChanges).toHaveLength(1);
+    expect(view.state.doc.toString()).toContain(
+      "| G-A1 | G-B1 | R1C3 | R1C4 |\n| G-A2 | G-B2 | R2C3 | R2C4 |",
+    );
+  });
+
+  it("空白-only plain 不遮住 HTML 网格；trim 仅判空不裁 TSV 首部空列与尾换行", () => {
+    {
+      // plain 仅为换行：视为不可用 plain，单格贴 HTML 2×2 仍按网格写入。
+      const { view, docChanges } = mountView();
+      const editor = editorAt(view, "body", 0, 0);
+      editor.focus();
+      docChanges.length = 0;
+      const result = paste(view, editor, {
+        plain: "\n",
+        html: "<table><tr><td>B-A1</td><td>B-B1</td></tr><tr><td>B-A2</td><td>B-B2</td></tr></table>",
+      });
+      expect(result).toEqual({ handled: true, prevented: true, stopped: true });
+      expect(docChanges).toHaveLength(1);
+      expect(view.state.doc.toString()).toContain(
+        "| B-A1 | B-B1 | R1C3 | R1C4 |\n| B-A2 | B-B2 | R2C3 | R2C4 |",
+      );
+    }
+    {
+      // 首部空列 + 尾换行的 TSV：不能先 trim 再解析，否则会丢首列变成尺寸冲突。
+      const { view, docChanges } = mountView();
+      selectRect(view, { kind: "body", row: 0, col: 0 }, { kind: "body", row: 0, col: 2 });
+      docChanges.length = 0;
+      const result = paste(view, editorAt(view, "body", 0, 0), { plain: "\tX\tY\n" });
+      expect(result).toEqual({ handled: true, prevented: true, stopped: true });
+      expect(docChanges).toHaveLength(1);
+      const cells = visibleCells(view);
+      expect(cells.get("body:0:0")).toBe("");
+      expect(cells.get("body:0:1")).toBe("X");
+      expect(cells.get("body:0:2")).toBe("Y");
+      expect(cells.get("body:0:3")).toBe("R1C4");
+      expect(view.state.doc.toString()).toContain("| R2C1 | R2C2 | R2C3 | R2C4 |");
+    }
+  });
+
+  it("多格选区 + 显式 TSV（尺寸相符）+ 合并格 HTML：按原验收整次拒绝且非空目标原文不变", () => {
+    for (const payload of [
+      {
+        plain: "A\tB\tC\nD\tE\tF",
+        html: '<table><tr><td colspan="2">M</td><td>X</td></tr></table>',
+      },
+    ]) {
+      const { view, docChanges } = mountView();
+      selectRect(view, { kind: "body", row: 0, col: 0 }, { kind: "body", row: 1, col: 2 });
+      docChanges.length = 0;
+      const result = paste(view, editorAt(view, "body", 0, 0), payload);
+      expect(result).toEqual({ handled: true, prevented: true, stopped: true });
+      expect(docChanges).toHaveLength(0);
+      expect(view.state.doc.toString()).toBe(DOC);
+      expect(visibleCells(view).get("body:0:0")).toBe("R1C1");
+      expect(visibleCells(view).get("body:1:2")).toBe("R2C3");
+      expect(noticeOf(view)?.textContent).toBe(TABLE_PASTE_NOTICE.merged);
+      expect(noticeOf(view)?.hidden).toBe(false);
     }
   });
 
