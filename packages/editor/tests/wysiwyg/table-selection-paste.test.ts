@@ -20,6 +20,7 @@ import { wysiwygChangeProtection } from "../../src/wysiwyg/state/change-protecti
 import { aiSuggestionField } from "../../src/wysiwyg/view/suggestion.ts";
 import { readCellEditorContent } from "../../src/wysiwyg/widgets/table/cell-dom.ts";
 import { handleCellPaste } from "../../src/wysiwyg/widgets/table/cell-clipboard.ts";
+import { applyCellHistoryEdit } from "../../src/wysiwyg/widgets/table/cell-history.ts";
 import { TABLE_PASTE_NOTICE } from "../../src/wysiwyg/widgets/table/cell-selection.ts";
 
 const DOC = [
@@ -480,6 +481,144 @@ describe("表格选区粘贴", () => {
         "| 甲 | 乙 | R1C3 | R1C4 |\n| 丙 | 丁 | R2C3 | R2C4 |",
       );
     }
+  });
+
+  it("带合并格 HTML + 可用 plain 的普通单格粘贴不拦截默认纯文本编辑", () => {
+    const { view, docChanges } = mountView();
+    const editor = editorAt(view, "body", 0, 0);
+    editor.focus();
+    docChanges.length = 0;
+    const result = paste(view, editor, {
+      plain: "普通文字",
+      html: '<table><tr><td colspan="2">M</td><td>X</td></tr></table>',
+    });
+    expect(result).toEqual({ handled: false, prevented: false, stopped: true });
+    expect(docChanges).toHaveLength(0);
+    expect(view.state.doc.toString()).toBe(DOC);
+    expect(noticeOf(view)).toBeNull();
+  });
+
+  it("plain 不是 TSV（单行/多行 prose）时不压过已提取的 HTML 表格网格", () => {
+    {
+      // 多格选区：plain 单行 prose，HTML 是尺寸匹配的 2×2 表格。
+      const { view, docChanges } = mountView();
+      selectRect(view, { kind: "body", row: 0, col: 0 }, { kind: "body", row: 1, col: 1 });
+      docChanges.length = 0;
+      const result = paste(view, editorAt(view, "body", 0, 0), {
+        plain: "not a tsv prose",
+        html: "<table><tr><td>H-A1</td><td>H-B1</td></tr><tr><td>H-A2</td><td>H-B2</td></tr></table>",
+      });
+      expect(result).toEqual({ handled: true, prevented: true, stopped: true });
+      expect(docChanges).toHaveLength(1);
+      expect(view.state.doc.toString()).toContain(
+        "| H-A1 | H-B1 | R1C3 | R1C4 |\n| H-A2 | H-B2 | R2C3 | R2C4 |",
+      );
+    }
+    {
+      // 多格选区：plain 多行 prose，HTML 为 2×2 表格。
+      const { view, docChanges } = mountView();
+      selectRect(view, { kind: "body", row: 0, col: 0 }, { kind: "body", row: 1, col: 1 });
+      docChanges.length = 0;
+      const result = paste(view, editorAt(view, "body", 0, 0), {
+        plain: "line one\nline two",
+        html: "<table><tr><td>P-A1</td><td>P-B1</td></tr><tr><td>P-A2</td><td>P-B2</td></tr></table>",
+      });
+      expect(result).toEqual({ handled: true, prevented: true, stopped: true });
+      expect(docChanges).toHaveLength(1);
+      expect(view.state.doc.toString()).toContain(
+        "| P-A1 | P-B1 | R1C3 | R1C4 |\n| P-A2 | P-B2 | R2C3 | R2C4 |",
+      );
+    }
+    {
+      // 单格选单：plain prose，HTML 多格表按网格从活动格写入。
+      const { view, docChanges } = mountView();
+      const editor = editorAt(view, "body", 0, 0);
+      editor.focus();
+      docChanges.length = 0;
+      const result = paste(view, editor, {
+        plain: "prose text",
+        html: "<table><tr><td>S-A1</td><td>S-B1</td></tr><tr><td>S-A2</td><td>S-B2</td></tr></table>",
+      });
+      expect(result).toEqual({ handled: true, prevented: true, stopped: true });
+      expect(docChanges).toHaveLength(1);
+      expect(view.state.doc.toString()).toContain(
+        "| S-A1 | S-B1 | R1C3 | R1C4 |\n| S-A2 | S-B2 | R2C3 | R2C4 |",
+      );
+    }
+  });
+
+  it("本地单元格历史用尽后转交文档历史；Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z 生效", () => {
+    const { view, docChanges } = mountView();
+    selectRect(view, { kind: "body", row: 0, col: 0 }, { kind: "body", row: 2, col: 1 });
+    docChanges.length = 0;
+    paste(view, editorAt(view, "body", 0, 0), { plain: "P11\tP12\nP21\tP22\nP31\tP32" });
+    const pastedDoc = view.state.doc.toString();
+    expect(pastedDoc).not.toBe(DOC);
+
+    // 单元格内本地历史一步（DOM-only），先被本地撤销消费，此时文档源码未变。
+    const before = editorAt(view, "body", 0, 0);
+    applyCellHistoryEdit(before, "other", () => {
+      before.append(before.ownerDocument.createTextNode("X"));
+      return true;
+    });
+    expect(readCellEditorContent(before)).toBe("P11X");
+
+    const press = (key: string, init: KeyboardEventInit = {}) => {
+      editorAt(view, "body", 0, 0).dispatchEvent(
+        new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init }),
+      );
+    };
+    press("z", { ctrlKey: true });
+    expect(readCellEditorContent(editorAt(view, "body", 0, 0))).toBe("P11");
+    expect(view.state.doc.toString()).toBe(pastedDoc);
+
+    // 本地历史已到最初状态：再 Ctrl+Z 转交 CM6 文档历史，一步撤销整次粘贴。
+    press("z", { ctrlKey: true });
+    expect(view.state.doc.toString()).toBe(DOC);
+    expect(visibleCells(view).get("body:2:1")).toBe("R3C2");
+
+    // Ctrl+Y 重做；再 Ctrl+Z 后 Ctrl+Shift+Z 重做。
+    press("y", { ctrlKey: true });
+    expect(view.state.doc.toString()).toBe(pastedDoc);
+    press("z", { ctrlKey: true });
+    expect(view.state.doc.toString()).toBe(DOC);
+    press("Z", { ctrlKey: true, shiftKey: true });
+    expect(view.state.doc.toString()).toBe(pastedDoc);
+    expect(visibleCells(view).get("body:2:1")).toBe("P32");
+  });
+
+  it("追加行后的单元格内撤销/重做可移除并恢复新行", () => {
+    const { view } = mountView();
+    const editor = editorAt(view, "body", 3, 0);
+    editor.focus();
+    const payload = "APP11\tAPP12\nAPP21\tAPP22\nAPP31\tAPP32";
+    const appendedDoc = DOC.replace(
+      "| R4C1 | R4C2 | R4C3 | R4C4 |",
+      "| APP11 | APP12 | R4C3 | R4C4 |\n| APP21 | APP22 |  |  |\n| APP31 | APP32 |  |  |",
+    );
+    expect(paste(view, editor, { plain: payload }).handled).toBe(true);
+    expect(view.state.doc.toString()).toBe(appendedDoc);
+    expect(document.activeElement).toBe(editorAt(view, "body", 3, 0));
+
+    editorAt(view, "body", 3, 0).dispatchEvent(
+      new KeyboardEvent("keydown", { key: "z", metaKey: true, bubbles: true, cancelable: true }),
+    );
+    expect(view.state.doc.toString()).toBe(DOC);
+    expect(wrapperOf(view).querySelectorAll("tbody tr")).toHaveLength(4);
+    expect(document.activeElement).toBe(editorAt(view, "body", 3, 0));
+
+    editorAt(view, "body", 3, 0).dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "z",
+        metaKey: true,
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    expect(view.state.doc.toString()).toBe(appendedDoc);
+    expect(wrapperOf(view).querySelectorAll("tbody tr")).toHaveLength(6);
+    expect(visibleCells(view).get("body:5:1")).toBe("APP32");
   });
 
   it("焦点保留在表格内时 Cmd+Z 一步撤销、Cmd+Shift+Z 重做，并即时刷新全部 DOM", () => {

@@ -256,8 +256,44 @@ function handleTableCellRangePaste(
   return finishAppliedPaste(event, view, wrapper, tableStart, snapshot);
 }
 
+/** 单格选区贴入多格网格（TSV / HTML 多格表）：按活动格左上角写入，保留追加行与超宽拒绝。 */
+function applySingleCellGrid(
+  event: Event,
+  view: EditorView,
+  wrapper: HTMLElement,
+  recordId: string,
+  address: TableCellAddress,
+  rows: readonly (readonly string[])[],
+): boolean {
+  const normalized = normalizeGrid(rows);
+  const width = normalized[0]?.length ?? 0;
+  if (width === 0 || (normalized.length === 1 && width === 1)) {
+    return false;
+  }
+  const record = view.state.field(markdownRangeIndexField).get(recordId);
+  const table = record?.tableBlock;
+  if (!record || !table) {
+    return false;
+  }
+  if (address.colIndex + width > Math.max(table.columnCount, 1)) {
+    return rejectPaste(event, wrapper, "tooWide");
+  }
+  const tableStart = table.sourceBlockRange.from;
+  const snapshot = captureTableDomSnapshot(wrapper);
+  const outcome = commitTableCellRange(view, address, normalized);
+  if (outcome === "too-wide") {
+    return rejectPaste(event, wrapper, "tooWide");
+  }
+  return finishAppliedPaste(event, view, wrapper, tableStart, snapshot);
+}
+
 /**
  * 粘贴入口：HTML/TSV 网格提取 → 多格选区严格语义 / 单格编辑兼容语义。
+ *
+ * 多格表格选区粘贴遇到合并格 HTML 一律拒绝；普通单格纯文本粘贴（剪贴板带合并格
+ * HTML + 可用 plain prose）不消费 HTML 网格，绝不拦截，仍走浏览器原生单格纯文本编辑。
+ * 外部 `text/plain` 若是被压成单行或多行 prose（无真实制表符），也不能压过已提取的
+ * HTML 表格网格。
  *
  * @returns true 表示事件已被本表接管（含拒绝并提示）；false 交回默认粘贴。
  */
@@ -274,20 +310,27 @@ export function handleCellPaste(
     return false;
   }
   const htmlResult = html.trim() ? extractHtmlTableGrid(html) : { kind: "none" as const };
-  if (htmlResult.kind === "merged") {
-    return rejectPaste(event, wrapper, "merged");
-  }
   const internal = clipboard?.getData(CELL_RANGE_MIME) ?? "";
   const hasPlain = plain.length > 0 || internal.length > 0;
   const plainRange = hasPlain ? parseCellRangeTsv(internal || plain) : [];
-  // 外部普通多行纯文本（无内部矩形标记且不是多列 TSV）保持单格编辑语义。
-  const plainTabular = internal.length > 0 || plainRange.some((row) => row.length > 1);
+  // 真正的矩形 TSV 必须带内部标记或真实制表符；普通单行/多行 prose 不是表格文本。
+  const plainExplicitTable = internal.length > 0 || plain.includes("\t");
 
   const selection = readSelectedTableCellRange(wrapper);
   if (selection) {
-    // 多格选区：有 text/plain（或内部矩形类型）时沿用 TSV 语义（含单列多行）；
-    // 纯 HTML-only 剪贴板才使用静态提取网格。合并格已在上方统一拒绝。
-    const rows = hasPlain ? plainRange : htmlResult.kind === "grid" ? htmlResult.rows : null;
+    // 多格表格粘贴场景：合并格 HTML 一律拒绝（无法映射到矩形网格）。
+    if (htmlResult.kind === "merged") {
+      return rejectPaste(event, wrapper, "merged");
+    }
+    let rows: readonly (readonly string[])[] | null = null;
+    if (plainExplicitTable) {
+      rows = plainRange;
+    } else if (htmlResult.kind === "grid") {
+      rows = htmlResult.rows;
+    } else if (hasPlain) {
+      // 无 HTML 表格时保留单值填满 / 普通多行文本网格语义。
+      rows = plainRange;
+    }
     if (!rows || rows.length === 0) {
       return false;
     }
@@ -306,33 +349,24 @@ export function handleCellPaste(
     return false;
   }
 
-  let rows: readonly (readonly string[])[] | null = null;
-  let fromHtml = false;
-  if (hasPlain) {
-    if (!plainTabular) {
-      // 普通单格文本（单行/多行引号文本）交回浏览器默认编辑，保留既有光标语义。
-      // 若同时带 HTML 表格，阻止冒泡到通用富文本粘贴管线，避免把表格转成 Markdown
-      // 文本塞进单元格；浏览器默认纯文本粘贴（preventDefault 未调用）仍照常生效。
-      if (htmlResult.kind === "grid") {
-        event.stopPropagation();
-      }
+  if (plainExplicitTable) {
+    if (htmlResult.kind === "merged") {
+      return rejectPaste(event, wrapper, "merged");
+    }
+    return applySingleCellGrid(event, view, wrapper, recordId, address, plainRange);
+  }
+  if (htmlResult.kind === "grid") {
+    const normalized = normalizeGrid(htmlResult.rows);
+    const width = normalized[0]?.length ?? 0;
+    if (width === 0) {
       return false;
     }
-    rows = plainRange;
-  } else if (htmlResult.kind === "grid") {
-    rows = htmlResult.rows;
-    fromHtml = true;
-  }
-  if (!rows) {
-    return false;
-  }
-  const normalized = normalizeGrid(rows);
-  const width = normalized[0]?.length ?? 0;
-  if (width === 0) {
-    return false;
-  }
-  if (normalized.length === 1 && width === 1) {
-    if (fromHtml) {
+    if (normalized.length === 1 && width === 1) {
+      if (hasPlain) {
+        // Excel 风格单格剪贴板（单格 HTML + 单值 plain）：保留普通单格默认纯文本粘贴。
+        event.stopPropagation();
+        return false;
+      }
       const editor =
         anchor.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor") ?? anchor;
       event.preventDefault();
@@ -340,21 +374,19 @@ export function handleCellPaste(
       insertPlainTextIntoCell(editor, normalized[0]?.[0] ?? "");
       return true;
     }
-    return false;
+    // 外部 plain 非 TSV 时以 HTML 网格为准；浏览器默认粘贴会把表格 DOM 压进
+    // contenteditable，这里显式按表格网格写入。
+    return applySingleCellGrid(event, view, wrapper, recordId, address, htmlResult.rows);
   }
-  const record = view.state.field(markdownRangeIndexField).get(recordId);
-  const table = record?.tableBlock;
-  if (!record || !table) {
-    return false;
+  if (htmlResult.kind === "merged") {
+    if (hasPlain) {
+      // 普通单格纯文本粘贴：不消费 HTML 网格，交回浏览器默认纯文本粘贴；仅阻止冒泡
+      // 到通用富文本管线，避免把表格转成 Markdown 文本塞进单元格。
+      event.stopPropagation();
+      return false;
+    }
+    return rejectPaste(event, wrapper, "merged");
   }
-  if (address.colIndex + width > Math.max(table.columnCount, 1)) {
-    return rejectPaste(event, wrapper, "tooWide");
-  }
-  const tableStart = table.sourceBlockRange.from;
-  const snapshot = captureTableDomSnapshot(wrapper);
-  const outcome = commitTableCellRange(view, address, normalized);
-  if (outcome === "too-wide") {
-    return rejectPaste(event, wrapper, "tooWide");
-  }
-  return finishAppliedPaste(event, view, wrapper, tableStart, snapshot);
+  // 无 HTML 表格的普通单格文本（单行/多行 prose）交回默认编辑。
+  return false;
 }

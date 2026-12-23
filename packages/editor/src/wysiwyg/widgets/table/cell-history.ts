@@ -501,12 +501,12 @@ export function attachCellHistoryListeners(wrapper: HTMLElement): () => void {
 /**
  * 处理单元格内的撤销/重做快捷键（Cmd/Ctrl+Z、Cmd/Ctrl+Shift+Z、Ctrl+Y）。
  *
- * 返回 true 表示这是撤销/重做快捷键且已由本模块接管（或组合期应放行浏览器），
- * 调用方应立即返回；返回 false 表示不是撤销/重做键。
+ * 返回 true 表示这是撤销/重做快捷键且已由本模块消费（或组合期应放行浏览器），
+ * 调用方应立即返回；返回 false 表示未消费（不是撤销/重做键，或本地历史无步可走）。
  *
- * 只有本地历史确实可撤销/重做时才消费事件（阻止冒泡与默认行为）；本地无步可走时
- * 返回 false，交由调用方转交 CM6 文档历史（例如矩形粘贴后焦点仍在单元格内，
- * 一次撤销要撤掉整次粘贴事务）。
+ * 返回 true 表示本地历史已消费该撤销/重做（阻止冒泡与默认行为）；返回 false 除了
+ * “不是撤销/重做键”，也可能表示“是撤销/重做键但本地历史无步可走”——调用方需转交
+ * CM6 文档历史（例如矩形粘贴后焦点仍在单元格内，一次撤销要撤掉整次粘贴事务）。
  */
 export function handleCellHistoryKeydown(
   event: KeyboardEvent,

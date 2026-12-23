@@ -30,7 +30,7 @@ interface ParsedTag {
   readonly next: number;
 }
 
-const RAW_TEXT_TAGS = new Set(["script", "style", "template", "noscript"]);
+const RAW_TEXT_TAGS = new Set(["script", "style", "template", "noscript", "textarea", "xmp"]);
 const NAMED_ENTITIES: Readonly<Record<string, string>> = {
   amp: "&",
   lt: "<",
@@ -72,12 +72,14 @@ function parseTagAt(html: string, start: number): ParsedTag | null {
     closing = true;
     index += 1;
   }
+  // HTML 标签名必须以 ASCII 字母开头；`<3 and 7>` 这类文本不得被当作标签吞掉。
+  if (!/[A-Za-z]/u.test(html[index] ?? "")) {
+    return null;
+  }
   const nameStart = index;
+  index += 1;
   while (index < length && /[A-Za-z0-9:-]/u.test(html[index] ?? "")) {
     index += 1;
-  }
-  if (index === nameStart) {
-    return null;
   }
   const name = html.slice(nameStart, index).toLowerCase();
   const attrsStart = index;
@@ -114,24 +116,75 @@ function parseTagAt(html: string, start: number): ParsedTag | null {
   return { closing, name, attrs, next };
 }
 
-/** 该属性存在且不等于 1 ⇒ 合并格（无法映射到矩形网格）。 */
-function hasNonUnitSpan(attrs: string, name: "colspan" | "rowspan"): boolean {
-  const pattern = new RegExp(
-    `(?:^|[\\s/])${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>\`]+))`,
-    "iu",
-  );
-  const match = pattern.exec(attrs);
-  if (!match) {
+function isNonUnitSpanValue(raw: string): boolean {
+  const value = raw.trim();
+  if (value === "") {
     return false;
   }
-  const raw = (match[1] ?? match[2] ?? match[3] ?? "").trim();
-  if (raw === "") {
-    return false;
-  }
-  if (/^\d+$/u.test(raw)) {
-    return Number.parseInt(raw, 10) !== 1;
+  if (/^\d+$/u.test(value)) {
+    return Number.parseInt(value, 10) !== 1;
   }
   return true;
+}
+
+/**
+ * 该属性存在且不等于 1 ⇒ 合并格（无法映射到矩形网格）。
+ *
+ * 逐属性名/值扫描，而不是在整串 `attrs` 上跑正则：`title="a colspan=2"`、
+ * `data-rowspan="2"`、`style="..."` 里出现的文字不是属性名，绝不能误判为合并格。
+ */
+function hasNonUnitSpan(attrs: string, name: "colspan" | "rowspan"): boolean {
+  const length = attrs.length;
+  let index = 0;
+  while (index < length) {
+    while (index < length && /[\s/]/u.test(attrs[index] ?? "")) {
+      index += 1;
+    }
+    if (index >= length) {
+      break;
+    }
+    const nameStart = index;
+    while (index < length && !/[\s=/>]/u.test(attrs[index] ?? "")) {
+      index += 1;
+    }
+    if (index === nameStart) {
+      index += 1;
+      continue;
+    }
+    const attrName = attrs.slice(nameStart, index).toLowerCase();
+    while (index < length && /\s/u.test(attrs[index] ?? "")) {
+      index += 1;
+    }
+    let value = "";
+    if (attrs[index] === "=") {
+      index += 1;
+      while (index < length && /\s/u.test(attrs[index] ?? "")) {
+        index += 1;
+      }
+      const quote = attrs[index];
+      if (quote === '"' || quote === "'") {
+        index += 1;
+        const valueStart = index;
+        while (index < length && attrs[index] !== quote) {
+          index += 1;
+        }
+        value = attrs.slice(valueStart, index);
+        if (index < length) {
+          index += 1;
+        }
+      } else {
+        const valueStart = index;
+        while (index < length && !/[\s/>]/u.test(attrs[index] ?? "")) {
+          index += 1;
+        }
+        value = attrs.slice(valueStart, index);
+      }
+    }
+    if (attrName === name && isNonUnitSpanValue(value)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function trimCellText(text: string): string {

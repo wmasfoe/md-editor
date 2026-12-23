@@ -36,6 +36,36 @@ describe("extractHtmlTableGrid（纯字符串 HTML 表格静态提取）", () =>
     });
   });
 
+  it("属性值/其它属性名中的 colspan=、rowspan= 不误判为合并格", () => {
+    const html = `<table><tr>
+      <td title="a colspan=2" data-rowspan="2" style="x:colspan=2">A</td>
+      <td data-colspan="3" title='rowspan=2'>B</td>
+    </tr></table>`;
+    expect(extractHtmlTableGrid(html)).toEqual({
+      kind: "grid",
+      rows: [["A", "B"]],
+    });
+  });
+
+  it("文本中的 <数字> 不当作标签吞掉后续单元格", () => {
+    const html = "<table><tr><td>5<3 and 7>2</td><td>B</td></tr></table>";
+    expect(extractHtmlTableGrid(html)).toEqual({
+      kind: "grid",
+      rows: [["5<3 and 7>2", "B"]],
+    });
+  });
+
+  it("textarea / xmp 原始文本内容不参与表格结构或单元格文本", () => {
+    const html = `<table><tr>
+      <td>前<textarea><table><tr><td>fake</td></tr></table></textarea>后</td>
+      <td>A<xmp><td>fake</td></xmp>B</td>
+    </tr></table>`;
+    expect(extractHtmlTableGrid(html)).toEqual({
+      kind: "grid",
+      rows: [["前后", "AB"]],
+    });
+  });
+
   it("colspan / rowspan != 1 标记为 merged（含 0 与非数字）", () => {
     for (const attr of ['colspan="2"', "colspan=3", 'rowspan="2"', "rowspan='0'", "colspan=abc"]) {
       const html = `<table><tr><td ${attr}>合并</td><td>B</td></tr></table>`;
