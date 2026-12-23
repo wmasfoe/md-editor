@@ -1174,6 +1174,9 @@ test.describe("热区不参与命中", () => {
       })
       .toBe(true);
     await expect(page.locator("aside")).toHaveAttribute("aria-hidden", "true");
+    // 点击后指针仍停在热区内；静置满 120ms 会按契约显现把手（CI 慢动作下 mouse.down/up 可能跨过该窗口）。
+    // 先把指针移出热区，再断言点击没有把把手锁在显现态，且离开延迟后回到静止态。
+    await page.mouse.move(900, 300);
     await expect(page.locator(HANDLE)).toHaveAttribute("data-reveal-phase", "hidden", {
       timeout: 3000,
     });
