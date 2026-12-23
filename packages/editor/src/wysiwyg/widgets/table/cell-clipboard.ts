@@ -7,29 +7,34 @@
  * - 复制：读矩形选区的**视觉文本**（换行 = 真实换行），按标准 TSV 引号约定序列化，
  *   同时写入内部类型 `CELL_RANGE_MIME` 标明“这是表格矩形选区”（一列多行时 text/plain
  *   里没有制表符，只能靠它识别）。
- * - 粘贴：只有**确实构成矩形**的剪贴板（内部类型或外部文本有真正的多列）才接管；
- *   普通单格文本一律交回浏览器默认粘贴，避免把引用文字误判成矩形并覆盖本格。
- *   列数不足时不截断数据，整体退为本格普通文本粘贴。
- * - 写入经 `commitTableCellRange` 单事务完成，随后立刻刷新活动格 DOM，
- *   避免失焦提交把老值写回（实测缺陷：首格被还原）。
+ * - 粘贴：先安全提取剪贴板表格网格（纯 HTML 解析，拒绝合并格），再按选区语义分派：
+ *   * 多格选区：左上角同尺寸覆盖（允许在末尾追加行），或单值填满整个选区；
+ *     尺寸冲突、超宽、合并格一律阻止默认粘贴并提示；
+ *   * 单格编辑：保留普通文本/TSV 写入、末行追加行与单格编辑行为，不自动扩列；
+ *     超宽同样拒绝并提示，不退回把原始 TSV 当文本塞进单元格。
+ * - 写入经 `commitTableCellRange` 单事务完成；提交后立即按新源码刷新整表 DOM，
+ *   恢复焦点与多格选区，避免失焦把旧值写回以及其它格继续显示旧值。
  */
 import type { EditorView } from "@codemirror/view";
 import { markdownRangeIndexField } from "../../../markdown/range-index.ts";
-import {
-  commitTableCellRange,
-  readTableCellSourceAt,
-  type TableCellAddress,
-} from "../../editing/table-editing.ts";
+import { commitTableCellRange, type TableCellAddress } from "../../editing/table-editing.ts";
 import {
   readCellEditorContent,
   readCellVisualSelection,
-  setCellEditorContent,
   writeCellVisualSelection,
 } from "./cell-dom.ts";
-import { decodeTableCellSource } from "./cell-text.ts";
+import { prepareCellHistory } from "./cell-history.ts";
 import { CELL_RANGE_MIME, parseCellRangeTsv, serializeCellRangeTsv } from "./cell-range-tsv.ts";
-import { normalizeCellLineBreaks, splitCellVisualLines } from "./line-break-tags.ts";
-import { resetCellHistory } from "./cell-history.ts";
+import { extractHtmlTableGrid } from "./html-table-extract.ts";
+import { splitCellVisualLines } from "./line-break-tags.ts";
+import {
+  captureTableDomSnapshot,
+  clearTablePasteNotice,
+  readSelectedTableCellRange,
+  refreshTableDomAfterMutation,
+  rejectTableCellPaste,
+  type TablePasteRejectReason,
+} from "./cell-selection.ts";
 import { addressFromCell, editingCellByDom } from "./commit.ts";
 import { cellElementFromEvent } from "./focus.ts";
 
@@ -108,7 +113,213 @@ function handleSameContentCellPaste(event: Event, anchor: HTMLElement, plain: st
   return true;
 }
 
-/** 粘贴：矩形粘贴（非矩形 / 列数不足时返回 false，由调用方放行浏览器默认行为）。 */
+function rejectPaste(event: Event, wrapper: HTMLElement, reason: TablePasteRejectReason): true {
+  event.preventDefault();
+  event.stopPropagation();
+  rejectTableCellPaste(wrapper, reason);
+  return true;
+}
+
+/** 把不等宽的行补成规整矩形（缺尾格按空串，与 TSV 空字段语义一致）。 */
+function normalizeGrid(rows: readonly (readonly string[])[]): string[][] {
+  const width = rows.reduce((max, row) => Math.max(max, row.length), 0);
+  if (width === 0) {
+    return [];
+  }
+  return rows.map((row) => {
+    const normalized = [...row];
+    while (normalized.length < width) {
+      normalized.push("");
+    }
+    return normalized;
+  });
+}
+
+/** 在活动单元格光标/选区处插入纯文本（HTML-only 单格表提取后的单格编辑路径）。 */
+function insertPlainTextIntoCell(editor: HTMLElement, text: string): boolean {
+  const document = editor.ownerDocument;
+  const normalized = text.replace(/\r\n?/gu, "\n");
+  prepareCellHistory(editor);
+  const selection = document.defaultView?.getSelection?.() ?? null;
+  let range: Range | null = null;
+  if (selection && selection.rangeCount > 0) {
+    const candidate = selection.getRangeAt(0);
+    if (editor.contains(candidate.commonAncestorContainer)) {
+      range = candidate.cloneRange();
+    }
+  }
+  if (!range) {
+    range = document.createRange();
+    range.selectNodeContents(editor);
+    range.collapse(false);
+  }
+  range.deleteContents();
+  const nodes: Node[] = [];
+  const lines = normalized.split("\n");
+  lines.forEach((line, index) => {
+    if (index > 0) {
+      nodes.push(document.createElement("br"));
+    }
+    if (line.length > 0) {
+      nodes.push(document.createTextNode(line));
+    }
+  });
+  if (nodes.length === 0) {
+    nodes.push(document.createTextNode(""));
+  }
+  const fragment = document.createDocumentFragment();
+  fragment.append(...nodes);
+  range.insertNode(fragment);
+  const last = nodes[nodes.length - 1]!;
+  const caret = document.createRange();
+  if (last.nodeType === 3) {
+    caret.setStart(last, (last.textContent ?? "").length);
+  } else {
+    caret.setStartAfter(last);
+  }
+  caret.collapse(true);
+  selection?.removeAllRanges();
+  selection?.addRange(caret);
+  const InputEventCtor = document.defaultView?.InputEvent;
+  const inputEvent = InputEventCtor
+    ? new InputEventCtor("input", { bubbles: true, inputType: "insertFromPaste", data: normalized })
+    : new Event("input", { bubbles: true });
+  editor.dispatchEvent(inputEvent);
+  return true;
+}
+
+function finishAppliedPaste(
+  event: Event,
+  view: EditorView,
+  wrapper: HTMLElement,
+  tableStart: number | undefined,
+  snapshot: ReturnType<typeof captureTableDomSnapshot>,
+): true {
+  event.preventDefault();
+  event.stopPropagation();
+  clearTablePasteNotice(wrapper);
+  editingCellByDom.delete(wrapper);
+  refreshTableDomAfterMutation(view, wrapper, tableStart, snapshot);
+  return true;
+}
+
+function handleTableCellRangePaste(
+  event: Event,
+  view: EditorView,
+  wrapper: HTMLElement,
+  recordId: string,
+  selection: NonNullable<ReturnType<typeof readSelectedTableCellRange>>,
+  rows: readonly (readonly string[])[],
+): boolean {
+  const record = view.state.field(markdownRangeIndexField).get(recordId);
+  const table = record?.tableBlock;
+  if (!record || !table) {
+    return false;
+  }
+  const width = rows.reduce((max, row) => Math.max(max, row.length), 0);
+  if (width === 0) {
+    return false;
+  }
+  const singleValue = rows.length === 1 && width === 1;
+  const columnCount = Math.max(table.columnCount, 1);
+  if (!singleValue && selection.bounds.minCol + width > columnCount) {
+    return rejectPaste(event, wrapper, "tooWide");
+  }
+  if (!singleValue) {
+    if (width !== selection.bounds.colCount) {
+      return rejectPaste(event, wrapper, "sizeMismatch");
+    }
+    if (rows.length < selection.bounds.rowCount) {
+      return rejectPaste(event, wrapper, "sizeMismatch");
+    }
+    if (rows.length > selection.bounds.rowCount) {
+      // 仅允许在表格末行之后追加新行（保留 TSV 追加行），不得覆盖选区外的既有格。
+      const lastAbsRow = table.bodyRowRanges.length;
+      if (selection.bounds.maxAbsRow !== lastAbsRow) {
+        return rejectPaste(event, wrapper, "sizeMismatch");
+      }
+    }
+  }
+  const normalized = normalizeGrid(rows);
+  const rowsToWrite = singleValue
+    ? Array.from({ length: selection.bounds.rowCount }, () =>
+        Array.from({ length: selection.bounds.colCount }, () => rows[0]?.[0] ?? ""),
+      )
+    : normalized;
+  const address: TableCellAddress = { recordId, ...selection.topLeft };
+  const tableStart = table.sourceBlockRange.from;
+  const snapshot = captureTableDomSnapshot(wrapper);
+  const outcome = commitTableCellRange(view, address, rowsToWrite);
+  if (outcome === "too-wide") {
+    return rejectPaste(event, wrapper, "tooWide");
+  }
+  return finishAppliedPaste(event, view, wrapper, tableStart, snapshot);
+}
+
+/** 网格能否按当前多格选区语义直接落下（单值填满 / 同尺寸覆盖 / 末行追加行）。 */
+function isGridCompatibleWithSelection(
+  rows: readonly (readonly string[])[],
+  bounds: NonNullable<ReturnType<typeof readSelectedTableCellRange>>["bounds"],
+  lastAbsRow: number,
+): boolean {
+  const normalized = normalizeGrid(rows);
+  const width = normalized[0]?.length ?? 0;
+  if (width === 0) {
+    return false;
+  }
+  if (normalized.length === 1 && width === 1) {
+    return true;
+  }
+  if (width !== bounds.colCount || normalized.length < bounds.rowCount) {
+    return false;
+  }
+  if (normalized.length > bounds.rowCount) {
+    return bounds.maxAbsRow === lastAbsRow;
+  }
+  return true;
+}
+
+/** 单格选区贴入多格网格（TSV / HTML 多格表）：按活动格左上角写入，保留追加行与超宽拒绝。 */
+function applySingleCellGrid(
+  event: Event,
+  view: EditorView,
+  wrapper: HTMLElement,
+  recordId: string,
+  address: TableCellAddress,
+  rows: readonly (readonly string[])[],
+): boolean {
+  const normalized = normalizeGrid(rows);
+  const width = normalized[0]?.length ?? 0;
+  if (width === 0 || (normalized.length === 1 && width === 1)) {
+    return false;
+  }
+  const record = view.state.field(markdownRangeIndexField).get(recordId);
+  const table = record?.tableBlock;
+  if (!record || !table) {
+    return false;
+  }
+  if (address.colIndex + width > Math.max(table.columnCount, 1)) {
+    return rejectPaste(event, wrapper, "tooWide");
+  }
+  const tableStart = table.sourceBlockRange.from;
+  const snapshot = captureTableDomSnapshot(wrapper);
+  const outcome = commitTableCellRange(view, address, normalized);
+  if (outcome === "too-wide") {
+    return rejectPaste(event, wrapper, "tooWide");
+  }
+  return finishAppliedPaste(event, view, wrapper, tableStart, snapshot);
+}
+
+/**
+ * 粘贴入口：HTML/TSV 网格提取 → 多格选区严格语义 / 单格编辑兼容语义。
+ *
+ * 多格表格选区粘贴遇到合并格 HTML 一律拒绝；普通单格纯文本粘贴（剪贴板带合并格
+ * HTML + 可用 plain prose）不消费 HTML 网格，绝不拦截，仍走浏览器原生单格纯文本编辑。
+ * 外部 `text/plain` 若是被压成单行或多行 prose（无真实制表符），也不能压过已提取的
+ * HTML 表格网格。
+ *
+ * @returns true 表示事件已被本表接管（含拒绝并提示）；false 交回默认粘贴。
+ */
 export function handleCellPaste(
   event: Event,
   view: EditorView,
@@ -117,60 +328,120 @@ export function handleCellPaste(
 ): boolean {
   const clipboard = (event as ClipboardEvent).clipboardData;
   const plain = clipboard?.getData("text/plain") ?? "";
-  if (!plain) return false;
-  const anchor = cellElementFromEvent(event);
-  if (anchor && handleSameContentCellPaste(event, anchor, plain)) {
-    return true;
-  }
-  // 只有**确实构成矩形**的剪贴板才走矩形粘贴：
-  // - 应用内矩形选区（带 `CELL_RANGE_MIME`，一列多行也能识别），或
-  // - 外部表格文本里有列分隔符（制表符）。
-  // 普通单格文本（单行引号如 `甲 "乙"`、多行引号文本、多行纯文本）一律交回浏览器
-  // 默认粘贴，避免被误判成矩形并覆盖本格。
-  const internal = clipboard?.getData(CELL_RANGE_MIME) ?? "";
-  const range = parseCellRangeTsv(internal || plain);
-  // 外部文本必须有真正的多列（解析出的字段 > 1）才算矩形；
-  // 单格引号内的制表符仍是单格（被引号包住），不会误判。
-  const hasMultipleColumns = range.some((row) => row.length > 1);
-  if (!internal && !hasMultipleColumns) return false;
-  if (!anchor) return false;
-  const address: TableCellAddress | null = addressFromCell(anchor, recordId);
-  if (!address) return false;
-
-  // 粘贴会重建 range-index 记录（id 含源码指纹），旧 id 提交后立即失效。
-  // 表格起点在“改格内容 / 追加行”这类粘贴中稳定，先记下来供提交后回读源码。
-  const tableStart = view.state.field(markdownRangeIndexField).get(address.recordId)?.tableBlock
-    ?.sourceBlockRange.from;
-  const outcome = commitTableCellRange(view, address, range);
-  if (outcome === "too-wide") {
-    // 列数不足：不截断数据，整体退为本格普通文本粘贴（不拦截，交回浏览器默认行为）。
+  const html = clipboard?.getData("text/html") ?? "";
+  if (!plain && !html.trim()) {
     return false;
   }
-  event.preventDefault();
-  event.stopPropagation();
-  if (outcome === "applied") {
-    // 粘贴会重写本格源码：活动格在 updateDOM 里被跳过文本同步（防打断输入），
-    // 因此必须立刻刷新它的 DOM，否则失焦提交会把老值写回（实测首格被还原成 1）。
-    //
-    // 刷新用的必须是**本次实际提交结果**，不能是剪贴板视觉文本。活动格若因“逻辑内容
-    // 与原格相同”被跳过（`A<BR />B` 贴到 `A<Br title="keep" />B`），源码仍是它自己的
-    // 原写法；此时若照剪贴板写成 `A<br>B`，DOM 就与源码不一致，失焦提交会再发一个事务
-    // 把首格单独改写（实测缺陷：contentRevision 1→2、一次撤销只回写法、另格变更撤不掉）。
-    // 回读源码并按同一条同内容判定：未改 ⇒ 保留它自己的准确 DOM/源码；
-    // 已改 ⇒ 按实际写入结果同步。`decodeTableCellSource` 只还原管道转义，
-    // 保留标签原写法与配对反斜杠，正好是 DOM 需要的展示文本。
-    const anchorEditor =
-      anchor.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor") ?? anchor;
-    const committedSource =
-      tableStart === undefined ? null : readTableCellSourceAt(view.state, tableStart, address);
-    const pastedFirst = range[0]?.[0];
-    if (committedSource !== null) {
-      setCellEditorContent(anchorEditor, decodeTableCellSource(committedSource));
-    } else if (pastedFirst !== undefined) {
-      setCellEditorContent(anchorEditor, normalizeCellLineBreaks(pastedFirst));
+  const htmlResult = html.trim() ? extractHtmlTableGrid(html) : { kind: "none" as const };
+  const internal = clipboard?.getData(CELL_RANGE_MIME) ?? "";
+  // 先按原始 plain 解析再判空：trim 仅用于识别空白 prose，不裁掉 TSV 首尾空格、
+  // 空列或换行——全空 TSV（仅 tab/换行）仍是显式表格，不能当成无 plain。
+  const plainRange =
+    plain.length > 0 || internal.length > 0 ? parseCellRangeTsv(internal || plain) : [];
+  const plainExplicitTable = internal.length > 0 || plainRange.some((row) => row.length > 1);
+  const hasPlain = plain.trim().length > 0 || internal.length > 0 || plainExplicitTable;
+
+  const selection = readSelectedTableCellRange(wrapper);
+  if (selection) {
+    const record = view.state.field(markdownRangeIndexField).get(recordId);
+    const table = record?.tableBlock;
+    const lastAbsRow = table?.bodyRowRanges.length ?? -1;
+    let rows: readonly (readonly string[])[] | null = null;
+    if (plainExplicitTable) {
+      // 多格表格选区粘贴场景：合并格 HTML 一律拒绝（无法映射到矩形网格）。
+      if (htmlResult.kind === "merged") {
+        return rejectPaste(event, wrapper, "merged");
+      }
+      rows = plainRange;
+    } else if (htmlResult.kind === "grid") {
+      const htmlRows = normalizeGrid(htmlResult.rows);
+      const htmlSingle = htmlRows.length === 1 && (htmlRows[0]?.length ?? 0) === 1;
+      const htmlCompatible = isGridCompatibleWithSelection(htmlRows, selection.bounds, lastAbsRow);
+      const plainRows = normalizeGrid(plainRange);
+      const plainCompatible =
+        hasPlain && isGridCompatibleWithSelection(plainRows, selection.bounds, lastAbsRow);
+      if (htmlSingle && plainCompatible) {
+        // 单格 HTML 与可用 plain 并存时以 plain 为准（避免布局表/不同文本覆盖 plain）。
+        rows = plainRange;
+      } else if (htmlCompatible) {
+        // plain 被压成非 TSV prose 时，尺寸匹配的 HTML 网格仍可完成表格粘贴。
+        rows = htmlResult.rows;
+      } else if (plainCompatible) {
+        // 含表格的 rich prose 且 HTML 尺寸不适配时退回可直接应用的 plain（单值填满等）。
+        rows = plainRange;
+      } else {
+        rows = htmlResult.rows;
+      }
+    } else if (hasPlain) {
+      if (htmlResult.kind === "merged") {
+        const plainCompatible = isGridCompatibleWithSelection(
+          normalizeGrid(plainRange),
+          selection.bounds,
+          lastAbsRow,
+        );
+        if (!plainCompatible) {
+          return rejectPaste(event, wrapper, "merged");
+        }
+      }
+      // 无 HTML 网格或 plain 可直接完成（如单值填满）时忽略无关 HTML 合并格。
+      rows = plainRange;
+    } else if (htmlResult.kind === "merged") {
+      return rejectPaste(event, wrapper, "merged");
     }
-    resetCellHistory(anchorEditor);
-    editingCellByDom.delete(wrapper);
+    if (!rows || rows.length === 0) {
+      return false;
+    }
+    return handleTableCellRangePaste(event, view, wrapper, recordId, selection, rows);
   }
-  return true;
+
+  const anchor = cellElementFromEvent(event);
+  if (!anchor) {
+    return false;
+  }
+  if (hasPlain && plain && handleSameContentCellPaste(event, anchor, plain)) {
+    return true;
+  }
+  const address = addressFromCell(anchor, recordId);
+  if (!address) {
+    return false;
+  }
+
+  if (plainExplicitTable) {
+    // 单格显式 TSV 粘贴：plain 本身可完成，忽略无关 HTML 合并格。
+    return applySingleCellGrid(event, view, wrapper, recordId, address, plainRange);
+  }
+  if (hasPlain) {
+    if (htmlResult.kind === "none") {
+      // 无 HTML 表格的普通单格文本：保持浏览器原生单格纯文本粘贴。
+      return false;
+    }
+    // 剪贴板同时带 HTML 表格/合并格与可用 plain：显式按 plain 文本插入，绝不让
+    // 原生 paste 把 HTML 表格 DOM 塞进 contenteditable（会写成错误内容）。
+    const editor = anchor.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor") ?? anchor;
+    event.preventDefault();
+    event.stopPropagation();
+    insertPlainTextIntoCell(editor, plain);
+    return true;
+  }
+  if (htmlResult.kind === "grid") {
+    const normalized = normalizeGrid(htmlResult.rows);
+    const width = normalized[0]?.length ?? 0;
+    if (width === 0) {
+      return false;
+    }
+    if (normalized.length === 1 && width === 1) {
+      const editor =
+        anchor.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor") ?? anchor;
+      event.preventDefault();
+      event.stopPropagation();
+      insertPlainTextIntoCell(editor, normalized[0]?.[0] ?? "");
+      return true;
+    }
+    return applySingleCellGrid(event, view, wrapper, recordId, address, htmlResult.rows);
+  }
+  if (htmlResult.kind === "merged") {
+    return rejectPaste(event, wrapper, "merged");
+  }
+  // 无 HTML 表格的普通单格文本（单行/多行 prose）交回默认编辑。
+  return false;
 }

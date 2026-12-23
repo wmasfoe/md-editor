@@ -109,6 +109,22 @@ export const tableCss = String.raw`
 .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-table-widget__cell--range-selected {
   background: color-mix(in srgb, var(--theme-primary, #4c8bf5) 18%, transparent);
 }
+/* 粘贴被拒绝时的短暂状态提示（role=status）；不参与文档流、不写源码。 */
+.cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-table-widget__paste-notice {
+  position: absolute;
+  top: -1.9rem;
+  left: 0;
+  z-index: 6;
+  padding: 0.22rem 0.55rem;
+  border-radius: 8px;
+  background: var(--theme-bg-muted, #f1f1f1);
+  color: var(--theme-text, #222);
+  font-size: 0.78em;
+  line-height: 1.45;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 2px 8px -2px var(--theme-border-strong, rgb(0 0 0 / 0.16));
+}
 .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-table-widget__resize-grip {
   position: absolute;
   z-index: 4;
