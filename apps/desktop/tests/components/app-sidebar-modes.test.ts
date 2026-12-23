@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 /**
  * @file app-sidebar-modes.test.ts
- * @description 侧栏单行 44px 顶栏（文件 / 大纲无边框图标按钮 + 搜索）与底部对称悬浮 dock 回归契约。
+ * @description 侧栏单行 40px 顶栏（文件 / 大纲无边框图标按钮 + 搜索）与底部对称悬浮 dock 回归契约。
  *
  * 锁住六件事：
- * 1. 单行 44px 顶栏（无旧版双叠顶栏与居中 `<strong>` 标题）右侧稳定保留 3 个无边框原生图标按钮：
+ * 1. 单行 40px 顶栏（无旧版双叠顶栏与居中 `<strong>` 标题）右侧稳定保留 3 个无边框原生图标按钮：
  *    文件（默认激活，`border-0 rounded-lg size-7` + `--theme-primary-soft` + `data-active="true"` + `aria-pressed="true"`）、
  *    大纲（未激活态透明无框）与搜索按钮；
  * 2. 点击「大纲」与「文件」图标钮可无缝切换模式，`data-active`、`aria-pressed`、`aside` 的
@@ -14,7 +14,7 @@
  *    有活动文档时左下角同步显示无边框模式切换按钮；
  * 5. 侧栏外框不带硬实线 `border-r`，滚动画布底部具备 `pointer-events-none` 独立渐隐层；
  * 6. 右缘 1px 发丝分隔线由独立覆盖层（`[data-testid="sidebar-hairline"]`）实现，
- *    `absolute inset-y-0 right-0 z-[5] w-px` 贯穿整个侧栏高度（含 44px 顶栏与底部 dock 区），
+ *    `absolute inset-y-0 right-0 z-[5] w-px` 贯穿整个侧栏高度（含 40px 顶栏与底部 dock 区），
  *    且 `aside` 不再使用 inset `box-shadow`（会绘制在子元素背景之下而被顶栏/渐隐层遮断）；
  * 7. 拖拽进入折叠预提示态（`isPendingCollapse`）时施加 `data-pending-collapse="true"` 与轻淡左移样式；
  * 8. 窄窗抽屉遮罩带统一的「切换后卸载」焦点标记，点击关闭后焦点有去处（不留在 body）；
@@ -160,7 +160,7 @@ function expectOutlineBody(sidebar: HTMLElement): void {
   expect(sidebar.textContent).toContain(t("editor.outline.empty"));
 }
 
-describe("AppSidebar 单行 44px 顶栏与无边框原生图标", () => {
+describe("AppSidebar 单行 40px 顶栏与无边框原生图标", () => {
   it("单行顶栏右侧稳定保留文件、大纲与搜索 3 个无边框按钮，且无旧版居中标题与硬边框", async () => {
     const dom = await renderSidebar();
     const sidebar = getSidebarElement(dom);
@@ -168,7 +168,8 @@ describe("AppSidebar 单行 44px 顶栏与无边框原生图标", () => {
     const tools = getTopTools(dom);
     const buttons = [...tools.querySelectorAll("button")];
 
-    expect(topBar.className).toContain("h-11");
+    expect(topBar.className).toContain("h-10");
+    expect(topBar.className).not.toContain("h-11");
     expect(topBar.className).not.toContain("border-b");
     expect(sidebar.className).not.toContain("border-r");
     expect(sidebar.querySelector("strong")).toBeNull();
@@ -317,7 +318,7 @@ describe("AppSidebar 单行 44px 顶栏与无边框原生图标", () => {
     expect(sidebar.className).not.toContain("inset_-1px");
     expect(sidebar.className).not.toContain("shadow-[inset_");
 
-    // 覆盖层几何：绝对定位贯穿整个侧栏高度（含 44px 顶栏行与底部 52px 渐隐层），贴右缘 1px
+    // 覆盖层几何：绝对定位贯穿整个侧栏高度（含 40px 顶栏行与底部 52px 渐隐层），贴右缘 1px
     expect(hairline.tagName).toBe("SPAN");
     expect(hairline.getAttribute("aria-hidden")).toBe("true");
     expect(hairline.className).toContain("absolute");

@@ -4,7 +4,7 @@
  * @description 折叠态左缘把手（`CollapsedSidebarReveal`）的交互契约（spec §3 / §6 / §8.1 / §9）。
  *
  * 锁住十条：
- * 1. 只在折叠时挂载；容器贴窗口左缘、有标题栏时从 44px 起，视觉盒 32×60（2× 定稿档）；
+ * 1. 只在折叠时挂载；容器贴窗口左缘、有标题栏时从 40px 起，视觉盒 32×60（2× 定稿档）；
  * 2. **指针命中走 window 级 `pointermove` + 热区矩形复检**，不依赖 `pointerenter`
  *    （元素在静止指针下出现时浏览器不补发）—— 热区挂载时、动画结束时都复检；
  * 3. 指针进入 120ms 后才显现（滤掉沿左缘路过），离开 240ms 后才消失；
@@ -181,14 +181,14 @@ describe("几何与挂载", () => {
     expect(ui.handle()).toBeNull();
   });
 
-  it("折叠态：容器贴窗口左缘、有标题栏从 44px 起，视觉盒 32×60", async () => {
+  it("折叠态：容器贴窗口左缘、有标题栏从 40px 起，视觉盒 32×60", async () => {
     const ui = await render();
     const rootNode = container!.querySelector<HTMLElement>(
       '[data-testid="collapsed-sidebar-reveal"]',
     )!;
     expect(rootNode.className).toMatch(/\bfixed\b/u);
     expect(rootNode.className).toMatch(/\bleft-0\b/u);
-    expect(rootNode.className).toMatch(/\btop-11\b/u);
+    expect(rootNode.className).toMatch(/\btop-10\b/u);
     expect(rootNode.getAttribute("data-has-title-bar")).toBe("true");
 
     const handle = ui.handle()!;

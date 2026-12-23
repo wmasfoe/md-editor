@@ -3,7 +3,7 @@
  *
  * 覆盖 spec §12 的可自动化部分：
  * 1. 箭头几何：1280×720 / 760×520 × 宣纸 / 炭焙，x=0.5、32×60、箭头盒 32×40、
- *    中心 y = 44 + (视口高−44)/2；触发区 32 × min(240, 正文区 50%)；窄窗静止 0.32、宽窗静止隐藏；
+ *    中心 y = 40 + (视口高−40)/2；触发区 32 × min(240, 正文区 50%)；窄窗静止 0.32、宽窗静止隐藏；
  * 2. 像素采样：窄窗静止态的实际渲染色 = `--theme-muted` 以 32% 合成在画布上；hover 后 = `--theme-title`；
  * 3. 时序：进入 120ms 前不出现；离开 240ms 后才消失；点击展开；聚焦与键盘触发；
  * 4. 顶行四颗按钮同基线（中心差 ≤0.5px）、28×28 槽位未被裁；
@@ -28,7 +28,7 @@ const TRIGGER = '[data-testid="sidebar-reveal-trigger"]';
 /** 飞行层已下线：这个选择器只用来断言「永远不存在」 */
 const GHOST = '[data-testid="sidebar-flight-ghost"]';
 const COLLAPSE_BUTTON = "[data-sidebar-collapse-button]";
-const TITLE_BAR_HEIGHT = 44;
+const TITLE_BAR_HEIGHT = 40;
 
 /** 视觉盒 / 箭头盒（2× 定稿档），与 `sidebar-reveal-geometry.ts` 的常量一致 */
 const HANDLE_WIDTH = 32;
@@ -218,7 +218,7 @@ test.describe("箭头几何：视口 × 主题", () => {
           expect(resting.height).toBe(HANDLE_HEIGHT);
         }
 
-        // 显现态：贴窗口左缘内缩 0.5、32×60、正文区（顶栏 44px 以下）垂直中点
+        // 显现态：贴窗口左缘内缩 0.5、32×60、正文区（顶栏 40px 以下）垂直中点
         await hoverHotZone(page, viewport.height);
         await expect(page.locator(HANDLE)).toHaveAttribute("data-reveal-phase", "reveal", {
           timeout: 1500,
@@ -283,7 +283,7 @@ test.describe("箭头几何：视口 × 主题", () => {
         expect(visual.hidden).toBe("true");
         expect(visual.label).toBeTruthy();
 
-        // 感应触发区：32px 宽、高度取 240 与正文区 50% 的较小值，且整体在顶栏 44px 以下
+        // 感应触发区：32px 宽、高度取 240 与正文区 50% 的较小值，且整体在顶栏 40px 以下
         const trigger = await page.locator(TRIGGER).evaluate((element) => {
           const rect = element.getBoundingClientRect();
           return {
@@ -446,7 +446,7 @@ test.describe("显现 / 消失时序与命中", () => {
     });
   });
 
-  test("隐藏态不拦截指针；显现后可点击面积 32×96，顶栏 44px 内无命中", async ({ page }) => {
+  test("隐藏态不拦截指针；显现后可点击面积 32×96，顶栏 40px 内无命中", async ({ page }) => {
     await openApp(page, { width: 1280, height: 720, theme: "light" });
     await settleCollapsedHandle(page);
 

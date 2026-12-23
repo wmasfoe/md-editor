@@ -11,6 +11,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { cx } from "../lib/cx";
 import { splitFileDisplayName } from "../lib/file-display-name";
 import { TitleBarHintBubble, useTitleBarHint } from "../components/TitleBarHint";
+import { TITLE_BAR_HEIGHT_CLASS, type TitleBarVariant } from "./window-chrome-metrics";
 
 export interface AppToast {
   readonly id: number;
@@ -30,6 +31,7 @@ export function AppTitleBar({
   isVisible,
   titleAlign = "start",
   titleIcon,
+  variant = "standard",
   className,
 }: {
   readonly leftActions?: ReactNode;
@@ -40,6 +42,8 @@ export function AppTitleBar({
   readonly isVisible: boolean;
   readonly titleAlign?: "start" | "center";
   readonly titleIcon?: "markdown" | "ink-dot";
+  /** 主编辑窗口用 `main-editor`（40px）；设置 / 关于独立窗口保持 `standard`（44px）。 */
+  readonly variant?: TitleBarVariant;
   readonly className?: string;
 }) {
   if (!isVisible) {
@@ -52,7 +56,8 @@ export function AppTitleBar({
       className={cx(
         // `@container` 让控制区按**标题栏自身**的宽度（而不是窗口宽度）决定紧凑形态：
         // 侧栏展开/收起会让标题栏比窗口窄 272px 左右，用媒体查询会误判可用空间。
-        "@container relative flex h-11 shrink-0 select-none items-center gap-2 bg-[var(--theme-chrome)] text-[13px] text-[var(--theme-title)]",
+        "@container relative flex shrink-0 select-none items-center gap-2 bg-[var(--theme-chrome)] text-[13px] text-[var(--theme-title)]",
+        TITLE_BAR_HEIGHT_CLASS[variant],
         hasWindowControlsInset ? "pl-[76px]" : "pl-3",
         // 右侧留白：有控制区时由控制区自身负责与右边界的内边距；
         // 没有控制区（设置/关于窗口）时保留对称内边距，标题仍然视觉居中。
@@ -134,6 +139,7 @@ function TitleBarTitle({
     >
       {icon === "ink-dot" ? (
         <span
+          data-testid="title-bar-dirty-dot"
           className="size-1.5 shrink-0 rounded-full bg-[var(--theme-primary)]"
           aria-hidden="true"
         />

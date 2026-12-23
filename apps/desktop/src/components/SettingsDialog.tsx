@@ -92,7 +92,7 @@ interface SettingsPageProps {
   /** 内嵌设置页：安装已下载的更新并重启（由编辑器控制器完成未保存文档确认） */
   readonly onApplyUpdate?: () => void;
   /**
-   * 宿主窗口顶部标题栏（42/44px AppTitleBar）。
+   * 宿主窗口顶部标题栏（主编辑窗口 40px / 独立设置窗 44px AppTitleBar）。
    *
    * 渲染在 `refractionTargetRef` 内部顶部，使光晕折射目标与光晕覆盖层均从窗口 y=0 开始，
    * 覆盖标题栏与内容区；独立设置窗与主窗口内嵌降级共用同一条布局。

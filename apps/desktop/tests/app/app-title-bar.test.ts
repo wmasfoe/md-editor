@@ -3,6 +3,10 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 import { AppTitleBar } from "../../src/app/AppWindowChrome";
+import {
+  MAIN_EDITOR_TITLE_BAR_HEIGHT_PX,
+  STANDARD_TITLE_BAR_HEIGHT_PX,
+} from "../../src/app/window-chrome-metrics";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -102,7 +106,7 @@ describe("AppTitleBar 布局契约", () => {
     expect(bar.className).toMatch(/pr-\[76px\]/u);
   });
 
-  it("采用单行 44px 无 border-b 外观，并支持左侧控制区与 6px 墨点标识", async () => {
+  it("独立窗口默认采用单行 44px（h-11）无 border-b 外观，并支持左侧控制区与 6px 未保存墨点标识", async () => {
     const dom = await render(
       createElement(AppTitleBar, {
         title: "notes.md",
@@ -127,6 +131,26 @@ describe("AppTitleBar 布局契约", () => {
       leftActions.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(title.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(bar.querySelector("span.rounded-full.bg-\\[var\\(--theme-primary\\)\\]")).not.toBeNull();
+    expect(bar.querySelector('[data-testid="title-bar-dirty-dot"]')).not.toBeNull();
+  });
+
+  it("主编辑窗口采用 40px（h-10），且不改变独立窗口 44px 常量", async () => {
+    const dom = await render(
+      createElement(AppTitleBar, {
+        title: "measure-h1.md",
+        isVisible: true,
+        titleAlign: "center",
+        variant: "main-editor",
+        actions: createElement("button", { type: "button" }, "更多操作"),
+      }),
+    );
+
+    const bar = dom.querySelector<HTMLElement>("[data-tauri-drag-region]")!;
+    expect(bar.className).toContain("h-10");
+    expect(bar.className).not.toContain("h-11");
+    expect(MAIN_EDITOR_TITLE_BAR_HEIGHT_PX).toBe(40);
+    expect(STANDARD_TITLE_BAR_HEIGHT_PX).toBe(44);
+    // 干净文档未传 titleIcon 时不渲染未保存红点。
+    expect(dom.querySelector('[data-testid="title-bar-dirty-dot"]')).toBeNull();
   });
 });

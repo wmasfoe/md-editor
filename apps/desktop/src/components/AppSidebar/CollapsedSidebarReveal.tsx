@@ -32,7 +32,7 @@ import { REVEAL_ARROW_INTERACTIVE_CLASS, REVEAL_ARROW_REST_CLASS } from "./sideb
 import { SIDEBAR_FOCUS_VACATES_ATTRS, isKeyboardFocusVisible } from "./sidebar-focus";
 
 export interface CollapsedSidebarRevealProps {
-  /** 有悬浮标题栏时容器从顶栏下方 44px 开始，不侵占拖拽区 */
+  /** 有悬浮标题栏时容器从顶栏下方 40px 开始，不侵占拖拽区 */
   readonly hasTitleBar: boolean;
   /** 侧栏是否折叠；false 时播 100ms 淡出后卸载（§8.1：展开不飞回） */
   readonly isCollapsed: boolean;
@@ -469,7 +469,7 @@ export function CollapsedSidebarReveal({
       className={cx(
         // 贴窗口左缘、不悬浮不留缝；固定定位保证 x 恒为定稿偏移。
         "pointer-events-none fixed inset-x-0 bottom-0 left-0 z-[17]",
-        hasTitleBar ? "top-11" : "top-0",
+        hasTitleBar ? "top-10" : "top-0",
       )}
     >
       {/*

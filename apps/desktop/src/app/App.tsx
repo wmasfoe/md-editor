@@ -373,6 +373,7 @@ function MainApp({
                 isVisible={shouldShowOverlayTitleBar}
                 hasWindowControlsInset
                 titleAlign="center"
+                variant="main-editor"
                 className="bg-[var(--theme-bg)]"
               />
             }
@@ -421,7 +422,7 @@ function MainApp({
           inert={isSidebarDrawerOpen}
           aria-hidden={isSidebarDrawerOpen || undefined}
         >
-          {/* 编辑区窗口顶部标题栏（单行 44px 无硬框，含文件名称、墨点标识、未保存脏标记及控制按钮） */}
+          {/* 编辑区窗口顶部标题栏（单行 40px 无硬框；墨点仅在未保存时显示，含文件名与未保存标记） */}
           <AppTitleBar
             title={
               graphOpen
@@ -432,9 +433,8 @@ function MainApp({
             isVisible={shouldShowOverlayTitleBar}
             hasWindowControlsInset={!isSidebarVisible}
             titleAlign="center"
-            titleIcon={
-              !graphOpen && (hasActiveDocument || openedAsset !== null) ? "ink-dot" : undefined
-            }
+            titleIcon={!graphOpen && snapshot.isDirty ? "ink-dot" : undefined}
+            variant="main-editor"
             leftActions={
               // 折叠态不再渲染「显示侧栏」图标：折叠后鼠标入口只有一个 —— 窗口左缘的把手
               // （§1.3）。顶栏左侧只剩 76px 交通灯安全区，不再并置第二颗展开按钮。
@@ -464,7 +464,7 @@ function MainApp({
             data-sidebar-flip-content
             className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
           >
-            {/* 顶部 16px 柔和渐隐遮罩：配合无 border-b 的 44px 顶栏，使正文上滚自然隐入顶栏下方而不拦截指针 */}
+            {/* 顶部 16px 柔和渐隐遮罩：配合无 border-b 的 40px 顶栏，使正文上滚自然隐入顶栏下方而不拦截指针 */}
             {shouldShowOverlayTitleBar ? (
               <div
                 aria-hidden="true"

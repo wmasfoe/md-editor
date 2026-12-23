@@ -5,6 +5,7 @@ import { DocumentBar, OutlinePanel, useEditorUiActions, useEditorUiState } from 
 import { useTranslation } from "@md-editor/i18n";
 import { FileTreePanel } from "../FileTreePanel";
 import { startTitleBarDrag } from "../../app/AppWindowChrome";
+import { MAIN_EDITOR_TITLE_BAR_HEIGHT_CLASS } from "../../app/window-chrome-metrics";
 import { useDesktopEditorActions } from "../../app/context/DesktopEditorActionsContext";
 import { useDocumentSnapshot } from "../../app/document-store";
 import { useDocumentUiStore } from "../../app/stores/document-ui-store";
@@ -42,7 +43,7 @@ const sidebarSearchButtonActiveClassName =
  *
  * 职责：
  * 1. 展现移动端遮罩 Backdrop 与桌面端分栏 Aside 布局（右缘 1px 发丝分隔用独立覆盖层实现，无厚重边框）；
- * 2. 单行 44px 顶栏：左侧预留 macOS 交通灯安全区与可拖拽空白，右侧稳定保留「文件 / 大纲」与「搜索」无边框原生图标按钮；
+ * 2. 单行 40px 顶栏（与主顶栏同步）：左侧预留 macOS 交通灯安全区与可拖拽空白，右侧稳定保留「文件 / 大纲」与「搜索」无边框原生图标按钮；
  * 3. 实时文件检索输入栏与匹配数量统计（搜索状态完全内聚在侧栏内部，避免输入影响主工作区）；
  * 4. 列表区零横向滚动条 + 底部独立渐隐遮罩 + 底部对称悬浮双无边框图标按钮（DocumentBar dock）。
  */
@@ -138,7 +139,7 @@ export function AppSidebar({
       >
         {/*
           右缘 1px 发丝分隔线：独立覆盖层，而非 aside 的 inset box-shadow。
-          inset box-shadow 绘制在子元素背景之下，会被 44px 顶栏（`--theme-chrome`）与底部
+          inset box-shadow 绘制在子元素背景之下，会被 40px 顶栏（`--theme-chrome`）与底部
           渐隐层/`DocumentBar` dock 整段遮住，视觉上变成断开的分段线；改为 `inset-y-0`
           贯穿整高的实体覆盖层后，该线在顶栏行与底部 dock 区连续完整。
           `z-[5]` 高于底部渐隐层（`z-[4]`）与顶栏，低于 `SidebarResizer` 拖拽预览线/把手
@@ -153,12 +154,13 @@ export function AppSidebar({
         {/* 内容容器：展开时整块 `translateX(-8px) → 0` + 淡入（§4.3，不逐行 stagger）。
             故意不加 `relative`：底部 `DocumentBar` 的 dock 仍以 aside 为定位参照。 */}
         <div data-sidebar-panel-content className="flex min-h-0 flex-1 flex-col">
-          {/* 单行 44px 顶栏：左侧预留 macOS 交通灯安全区与拖拽空白，右侧稳定 3 图标钮 */}
+          {/* 单行 40px 顶栏（与主顶栏同步）：左侧预留 macOS 交通灯安全区与拖拽空白，右侧稳定 3 图标钮 */}
           <div
             data-tauri-drag-region
             data-testid="sidebar-top-bar"
             className={cx(
-              "flex h-11 shrink-0 items-center justify-end gap-1.5 bg-[var(--theme-chrome)] pr-2.5",
+              "flex shrink-0 items-center justify-end gap-1.5 bg-[var(--theme-chrome)] pr-2.5",
+              MAIN_EDITOR_TITLE_BAR_HEIGHT_CLASS,
               shouldShowOverlayTitleBar ? "pl-[76px]" : "pl-3",
             )}
             onMouseDown={startTitleBarDrag}
