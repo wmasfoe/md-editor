@@ -504,7 +504,9 @@ export function attachCellHistoryListeners(wrapper: HTMLElement): () => void {
  * 返回 true 表示这是撤销/重做快捷键且已由本模块接管（或组合期应放行浏览器），
  * 调用方应立即返回；返回 false 表示不是撤销/重做键。
  *
- * 接管后**总是**阻止冒泡与默认行为，避免事件继续进入 CM6 或触发第二套原生撤销。
+ * 只有本地历史确实可撤销/重做时才消费事件（阻止冒泡与默认行为）；本地无步可走时
+ * 返回 false，交由调用方转交 CM6 文档历史（例如矩形粘贴后焦点仍在单元格内，
+ * 一次撤销要撤掉整次粘贴事务）。
  */
 export function handleCellHistoryKeydown(
   event: KeyboardEvent,
@@ -519,12 +521,12 @@ export function handleCellHistoryKeydown(
   if (composing) {
     return true;
   }
+  const redoIntent = key === "y" || key === "Y" || event.shiftKey;
+  const applied = redoIntent ? redoCellHistory(editor) : undoCellHistory(editor);
+  if (!applied) {
+    return false;
+  }
   event.preventDefault();
   event.stopPropagation();
-  if (key === "y" || key === "Y" || event.shiftKey) {
-    redoCellHistory(editor);
-  } else {
-    undoCellHistory(editor);
-  }
   return true;
 }

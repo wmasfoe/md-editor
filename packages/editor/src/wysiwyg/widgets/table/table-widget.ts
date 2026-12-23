@@ -22,10 +22,10 @@ import { insertCellLineBreak } from "./cell-line-break.ts";
 import {
   applyCellHistoryEdit,
   attachCellHistoryListeners,
-  handleCellHistoryKeydown,
   prepareCellHistory,
   resetCellHistory,
 } from "./cell-history.ts";
+import { handleTableCellHistoryKey } from "./cell-selection.ts";
 
 import { handleCellCopy, handleCellPaste } from "./cell-clipboard.ts";
 import { buildTableWidgetSkeleton } from "./dom-build.ts";
@@ -412,7 +412,7 @@ export class TableGridWidget extends WidgetType {
         view.composing ||
         (undoProjection?.compositionGuardRanges.length ?? 0) > 0;
       const undoCell = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor") ?? cell;
-      if (handleCellHistoryKeydown(keyEvent, undoCell, composingForUndo)) {
+      if (handleTableCellHistoryKey(keyEvent, view, undoCell, composingForUndo)) {
         return;
       }
       if (keyEvent.key === "Enter" && keyEvent.shiftKey) {
@@ -729,12 +729,8 @@ export class TableGridWidget extends WidgetType {
     ) {
       return false;
     }
-    // 单元格正在编辑时跳过文本同步，避免打断 IME / 输入（结构未变时）。
-    if (editingCellByDom.has(dom) && dom.contains(dom.ownerDocument.activeElement)) {
-      updateTableGridDom(dom, this.value);
-      this.value.diagnostics?.recordWidgetLifecycle("table", "update");
-      return true;
-    }
+    // 只跳过当前活动编辑器的文本同步（防打断 IME/输入）；其余单元格必须同步，
+    // 否则多格粘贴等单事务改写后，非活动格会继续显示旧值直到切换模式/重载。
     headerCells.forEach((cell, index) => {
       const editor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor");
       if (editor && dom.ownerDocument.activeElement !== editor) {
