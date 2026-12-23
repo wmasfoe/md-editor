@@ -233,25 +233,43 @@ export async function exportDocumentHtml(
     bodyFontRules.push(`font-size: var(--theme-editor-font-size) !important;`);
   }
 
+  // Mermaid 在渲染时按 SVG 自身 16px/固定字体族测量 foreignObject 标签宽度并写死到 SVG。
+  // 若导出页的全局字号/字体规则命中 foreignObject 内部 div/p（如 17px 覆盖 16px），
+  // 中文标签会变宽溢出来源宽度，末字被裁切（D6）。所有正文排版覆盖都必须排除图表内部。
+  const outsideMermaid = ":not(.cm-md-mermaid-container):not(.cm-md-mermaid-container *)";
+
   const fontCssParts: string[] = [];
   if (fontDeclarations.length > 0) {
     fontCssParts.push(`:root, body, #content { ${fontDeclarations.join(" ")} }`);
   }
   if (bodyFontRules.length > 0) {
-    fontCssParts.push(
-      `body, #content, p, li, td, th, blockquote, div, h1, h2, h3, h4, h5, h6 { ${bodyFontRules.join(" ")} }`,
-    );
-    fontCssParts.push(
-      `@media print { body, #content, p, li, td, th, blockquote, div, h1, h2, h3, h4, h5, h6 { ${bodyFontRules.join(" ")} } }`,
-    );
+    const bodySelectors = [
+      "body",
+      "#content",
+      "p",
+      "li",
+      "td",
+      "th",
+      "blockquote",
+      "div",
+      "h1",
+      "h2",
+      "h3",
+      "h4",
+      "h5",
+      "h6",
+    ]
+      .map((selector) => `${selector}${outsideMermaid}`)
+      .join(", ");
+    fontCssParts.push(`${bodySelectors} { ${bodyFontRules.join(" ")} }`);
+    fontCssParts.push(`@media print { ${bodySelectors} { ${bodyFontRules.join(" ")} } }`);
   }
   if (monoFontRules.length > 0) {
-    fontCssParts.push(
-      `code, pre, pre code, .cm-md-inline-code, kbd, samp { ${monoFontRules.join(" ")} }`,
-    );
-    fontCssParts.push(
-      `@media print { code, pre, pre code, .cm-md-inline-code, kbd, samp { ${monoFontRules.join(" ")} } }`,
-    );
+    const monoSelectors = ["code", "pre", "pre code", ".cm-md-inline-code", "kbd", "samp"]
+      .map((selector) => `${selector}${outsideMermaid}`)
+      .join(", ");
+    fontCssParts.push(`${monoSelectors} { ${monoFontRules.join(" ")} }`);
+    fontCssParts.push(`@media print { ${monoSelectors} { ${monoFontRules.join(" ")} } }`);
   }
   const fontCss = fontCssParts.join("\n");
 

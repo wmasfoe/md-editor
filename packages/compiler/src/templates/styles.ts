@@ -346,12 +346,18 @@ img { max-width: 100%; height: auto; border-radius: 6px; border: 1px solid var(-
   page-break-inside: avoid;
   break-inside: avoid;
 }
+/* 导出页容器是 flex 居中；内层若不占满可用宽度，SVG 的 width="100%" 会退化成
+   替换元素默认 300px 宽（D1）。明确 width:100% 后，SVG 以 Mermaid 写入的
+   inline max-width（自然尺寸）为上限，容器更窄时按 viewBox 等比缩小。 */
 .cm-md-mermaid-svg {
   display: flex;
   justify-content: center;
+  width: 100%;
   max-width: 100%;
+  min-width: 0;
 }
 .cm-md-mermaid-svg svg {
+  width: 100%;
   max-width: 100%;
   height: auto;
   display: block;
@@ -379,6 +385,16 @@ pre code.hljs { background: var(--theme-code-bg, #f6f8fa); color: var(--theme-co
 @media print {
   @page {
     margin: 15mm 20mm;
+    background: var(--theme-bg, #ffffff);
+  }
+  /* 浏览器打印关闭“背景图形”时，默认会丢弃主题纸色，深色主题只剩浅色文字落在白纸上。
+     仅在打印介质内强制绘制主题背景（不污染屏幕与 WKWebView createPDF 的原生主题纸色）。 */
+  html, body, body * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  html {
+    background-color: var(--theme-bg, #ffffff) !important;
   }
   body {
     background-color: var(--theme-bg, #ffffff) !important;
@@ -389,6 +405,9 @@ pre code.hljs { background: var(--theme-code-bg, #f6f8fa); color: var(--theme-co
     max-width: 100% !important;
     line-height: var(--theme-editor-line-height, 1.62) !important;
   }
+  .cm-md-mermaid-container {
+    background: var(--theme-surface, var(--theme-bg, #ffffff)) !important;
+  }
   code, pre, pre code, .cm-md-inline-code {
     font-family: var(--theme-mono-font, ui-monospace, monospace) !important;
   }
@@ -396,7 +415,8 @@ pre code.hljs { background: var(--theme-code-bg, #f6f8fa); color: var(--theme-co
     break-inside: avoid;
     page-break-inside: avoid;
   }
-  body, p, li, td, th, blockquote, div {
+  /* 打印字体不进入 Mermaid foreignObject，避免覆盖 SVG 自身 16px 量字结果导致中文末字裁切。 */
+  :where(body, p, li, td, th, blockquote, div):not(.cm-md-mermaid-container):not(.cm-md-mermaid-container *) {
     font-family: var(--theme-font, inherit) !important;
   }
   h1, h2, h3, h4, h5, h6 {

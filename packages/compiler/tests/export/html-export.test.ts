@@ -62,6 +62,54 @@ describe("html-export", () => {
     expect(result.linkedHtml).toContain('<svg id="test-mermaid">');
   });
 
+  it("sizes exported mermaid SVG from its natural width and fits narrow containers", async () => {
+    const result = await exportDocumentHtml("# Chart\n\n```mermaid\ngraph TD\nA-->B\n```", {
+      renderMermaidSvg: async () => ({
+        svg: '<svg width="100%" viewBox="0 0 632 174" style="max-width: 632px"></svg>',
+      }),
+    });
+
+    expect(result.standaloneHtml).toMatch(
+      /\.cm-md-mermaid-svg\s*\{[^}]*width:\s*100%[^}]*min-width:\s*0/s,
+    );
+    expect(result.standaloneHtml).toMatch(
+      /\.cm-md-mermaid-svg svg\s*\{[^}]*width:\s*100%[^}]*height:\s*auto/s,
+    );
+  });
+
+  it("keeps print theme paper readable with backgrounds disabled without affecting screen", async () => {
+    const result = await exportDocumentHtml("# Print\n\nBody", {
+      customCss: ":root { --theme-bg: #191715; --theme-text: #dcd6cc; --theme-surface: #191715; }",
+    });
+
+    expect(result.standaloneHtml).toMatch(
+      /@media print\s*\{\s*@page\s*\{[^}]*background:\s*var\(--theme-bg/s,
+    );
+    expect(result.standaloneHtml).toMatch(
+      /@media print\s*\{[\s\S]*html, body, body \*\s*\{[^}]*print-color-adjust:\s*exact/s,
+    );
+    // 屏幕规则保持主题变量驱动，不被打印兜底覆盖
+    expect(result.standaloneHtml).toContain(
+      "body {\n  background-color: var(--theme-bg, #ffffff);",
+    );
+  });
+
+  it("scopes exported typography overrides away from mermaid foreignObject labels", async () => {
+    const result = await exportDocumentHtml("# Fonts\n\nBody", {
+      proseFontFamily: '"Test Serif", serif',
+      fontSize: 17,
+    });
+
+    // 防止 17px 覆盖 Mermaid 按 16px 测量好的 foreignObject 宽度，裁切中文末字
+    expect(result.standaloneHtml).toContain(
+      "p:not(.cm-md-mermaid-container):not(.cm-md-mermaid-container *)",
+    );
+    expect(result.standaloneHtml).toContain(
+      "div:not(.cm-md-mermaid-container):not(.cm-md-mermaid-container *)",
+    );
+    expect(result.standaloneHtml).not.toMatch(/\n\s*div \{ font-size:/);
+  });
+
   it("injects prose and code fonts and font sizes into document", async () => {
     const md = "# Font Document\n\nText here.";
     const result = await exportDocumentHtml(md, {

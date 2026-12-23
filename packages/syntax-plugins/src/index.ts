@@ -25,6 +25,8 @@ export {
   mermaidMarkdownExtension,
   buildMermaidLayoutDecorations,
   type MermaidMetadata,
+  MERMAID_DARK_THEME_VARIABLES,
+  mermaidThemeConfig,
   renderMermaidSvg,
 } from "./mermaid/index.ts";
 

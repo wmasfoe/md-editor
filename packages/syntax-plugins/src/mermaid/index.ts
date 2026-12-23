@@ -13,7 +13,11 @@ import { mermaidGraphicalEditor } from "./mermaid-graphical-editor.ts";
 export { MERMAID_NODES, type MermaidMetadata } from "./mermaid-types.ts";
 export { mermaidMarkdownExtension } from "./mermaid-parser.ts";
 export { buildMermaidLayoutDecorations, MermaidBlockWidget } from "./mermaid-projection.ts";
-export { renderMermaidSvg } from "./mermaid-loader.ts";
+export {
+  MERMAID_DARK_THEME_VARIABLES,
+  mermaidThemeConfig,
+  renderMermaidSvg,
+} from "./mermaid-loader.ts";
 export { mermaidGraphicalEditor } from "./mermaid-graphical-editor.ts";
 
 /**
