@@ -24,6 +24,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CollapsedSidebarReveal } from "../../src/components/AppSidebar/CollapsedSidebarReveal";
+import { MAIN_EDITOR_TITLE_BAR_TOP_CLASS } from "../../src/app/window-chrome-metrics";
 import { useSidebarChromeStore } from "../../src/app/stores/sidebar-chrome-store";
 import { useSidebarMotionStore } from "../../src/app/stores/sidebar-motion-store";
 import {
@@ -188,7 +189,7 @@ describe("几何与挂载", () => {
     )!;
     expect(rootNode.className).toMatch(/\bfixed\b/u);
     expect(rootNode.className).toMatch(/\bleft-0\b/u);
-    expect(rootNode.className).toMatch(/\btop-10\b/u);
+    expect(rootNode.classList.contains(MAIN_EDITOR_TITLE_BAR_TOP_CLASS)).toBe(true);
     expect(rootNode.getAttribute("data-has-title-bar")).toBe("true");
 
     const handle = ui.handle()!;

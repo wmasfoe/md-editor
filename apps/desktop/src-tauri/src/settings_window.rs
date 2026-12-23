@@ -4,9 +4,7 @@ use std::time::Duration;
 use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 #[cfg(target_os = "macos")]
-use crate::window_chrome::{
-    APP_MAIN_TRAFFIC_LIGHT_LEFT, AUXILIARY_WINDOW_TRAFFIC_LIGHT_VERTICAL_INSET,
-};
+use crate::window_chrome::{APP_MAIN_TRAFFIC_LIGHT_LEFT, APP_MAIN_TRAFFIC_LIGHT_VERTICAL_INSET};
 
 pub(crate) const SETTINGS_WINDOW_LABEL: &str = "settings";
 pub(crate) const SETTINGS_WINDOW_SHOWN_EVENT: &str = "md-editor:settings-window-shown";
@@ -84,9 +82,8 @@ const SETTINGS_TRAFFIC_LIGHT_VERTICAL_COMPENSATION: f64 = 0.0;
 const SETTINGS_TRAFFIC_LIGHT_LEFT: f64 =
     APP_MAIN_TRAFFIC_LIGHT_LEFT + SETTINGS_TRAFFIC_LIGHT_HORIZONTAL_COMPENSATION;
 #[cfg(target_os = "macos")]
-// 设置窗口沿用 44px 自绘顶栏，交通灯垂直基线保持 18px，避免被主编辑窗口 40px 基线影响。
 const SETTINGS_TRAFFIC_LIGHT_VERTICAL_INSET: f64 =
-    AUXILIARY_WINDOW_TRAFFIC_LIGHT_VERTICAL_INSET + SETTINGS_TRAFFIC_LIGHT_VERTICAL_COMPENSATION;
+    APP_MAIN_TRAFFIC_LIGHT_VERTICAL_INSET + SETTINGS_TRAFFIC_LIGHT_VERTICAL_COMPENSATION;
 
 #[tauri::command]
 pub(crate) async fn open_settings_window(app: tauri::AppHandle) -> Result<(), String> {
@@ -355,11 +352,10 @@ mod reveal_sequencing_tests {
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
-    use crate::window_chrome::APP_MAIN_TRAFFIC_LIGHT_VERTICAL_INSET;
     use serde_json::Value;
 
     #[test]
-    fn dynamic_settings_window_keeps_independent_44px_traffic_light_baseline() {
+    fn dynamic_settings_window_tracks_main_window_traffic_light_baseline() {
         let config: Value =
             serde_json::from_str(include_str!("../tauri.conf.json")).expect("valid tauri config");
         let main_window = config
@@ -378,16 +374,9 @@ mod tests {
                 .and_then(Value::as_f64),
             Some(APP_MAIN_TRAFFIC_LIGHT_VERTICAL_INSET)
         );
-        assert_eq!(APP_MAIN_TRAFFIC_LIGHT_VERTICAL_INSET, 22.0);
-        assert_eq!(AUXILIARY_WINDOW_TRAFFIC_LIGHT_VERTICAL_INSET, 18.0);
         assert_eq!(
             SETTINGS_TRAFFIC_LIGHT_VERTICAL_INSET,
-            AUXILIARY_WINDOW_TRAFFIC_LIGHT_VERTICAL_INSET
-                + SETTINGS_TRAFFIC_LIGHT_VERTICAL_COMPENSATION
-        );
-        assert_ne!(
-            SETTINGS_TRAFFIC_LIGHT_VERTICAL_INSET,
-            APP_MAIN_TRAFFIC_LIGHT_VERTICAL_INSET
+            APP_MAIN_TRAFFIC_LIGHT_VERTICAL_INSET + SETTINGS_TRAFFIC_LIGHT_VERTICAL_COMPENSATION
         );
         assert_eq!(
             SETTINGS_TRAFFIC_LIGHT_LEFT,

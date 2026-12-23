@@ -30,7 +30,6 @@ export function AppTitleBar({
   isDirty = false,
   isVisible,
   titleAlign = "start",
-  titleIcon,
   variant = "standard",
   className,
 }: {
@@ -41,7 +40,6 @@ export function AppTitleBar({
   readonly isDirty?: boolean;
   readonly isVisible: boolean;
   readonly titleAlign?: "start" | "center";
-  readonly titleIcon?: "markdown" | "ink-dot";
   /** 主编辑窗口用 `main-editor`（40px）；设置 / 关于独立窗口保持 `standard`（44px）。 */
   readonly variant?: TitleBarVariant;
   readonly className?: string;
@@ -77,7 +75,7 @@ export function AppTitleBar({
         </div>
       ) : null}
       {title ? (
-        <TitleBarTitle title={title} isDirty={isDirty} icon={titleIcon} align={titleAlign} />
+        <TitleBarTitle title={title} isDirty={isDirty} align={titleAlign} />
       ) : (
         <div data-tauri-drag-region className="min-w-0 flex-1" />
       )}
@@ -109,12 +107,10 @@ export function AppTitleBar({
 function TitleBarTitle({
   title,
   isDirty,
-  icon,
   align,
 }: {
   readonly title: string;
   readonly isDirty: boolean;
-  readonly icon?: "markdown" | "ink-dot";
   readonly align: "start" | "center";
 }) {
   const baseRef = useRef<HTMLSpanElement>(null);
@@ -137,14 +133,12 @@ function TitleBarTitle({
         align === "center" && "justify-center",
       )}
     >
-      {icon === "ink-dot" ? (
+      {isDirty ? (
         <span
           data-testid="title-bar-dirty-dot"
           className="size-1.5 shrink-0 rounded-full bg-[var(--theme-primary)]"
           aria-hidden="true"
         />
-      ) : icon === "markdown" ? (
-        <MarkdownTitleIcon />
       ) : null}
       <span
         data-tauri-drag-region
@@ -210,26 +204,6 @@ function useTitleTruncation(ref: RefObject<HTMLElement | null>, title: string): 
   }, [ref, title]);
 
   return isTruncated;
-}
-
-function MarkdownTitleIcon() {
-  return (
-    <svg
-      className="size-[16px] shrink-0 text-[var(--theme-primary)] opacity-85"
-      viewBox="0 0 24 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <rect x="1.75" y="1.75" width="20.5" height="12.5" rx="2" />
-      <path d="M5 11V5l2.5 3L10 5v6" />
-      <path d="M16 5v5.5" />
-      <path d="m13.75 8.5 2.25 2.25 2.25-2.25" />
-    </svg>
-  );
 }
 
 export function startTitleBarDrag(event: MouseEvent<HTMLElement>): void {

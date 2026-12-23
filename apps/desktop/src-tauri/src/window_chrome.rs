@@ -20,17 +20,8 @@ use crate::platform_contract::MAIN_WINDOW_LABEL;
 
 #[cfg(target_os = "macos")]
 pub(crate) const APP_MAIN_TRAFFIC_LIGHT_LEFT: f64 = 9.0;
-/// 主编辑窗口 40px 自绘顶栏的原生交通灯垂直配置基线。
-///
-/// 按 Tao/Wry 的 inset 算法，按钮中心 y 期望为 inset - 2（inset=22 → 20px，与 40px 栏中心
-/// 一致）；但当前 macOS 原生隔离实测稳定后 titlebar container 会被回写为默认 32px 高，
-/// 红黄绿视觉中心仍在窗口顶约 16px，较 40px 栏中心偏高约 4px。基线先按 22 保留，待原生
-/// 布局回写问题单独修复；文档不得宣称当前已对齐。
 #[cfg(target_os = "macos")]
-pub(crate) const APP_MAIN_TRAFFIC_LIGHT_VERTICAL_INSET: f64 = 22.0;
-/// 独立设置 / 关于窗口（44px 自绘顶栏）保持原基线 18px，不跟随主窗口 40px 高度变化。
-#[cfg(target_os = "macos")]
-pub(crate) const AUXILIARY_WINDOW_TRAFFIC_LIGHT_VERTICAL_INSET: f64 = 18.0;
+pub(crate) const APP_MAIN_TRAFFIC_LIGHT_VERTICAL_INSET: f64 = 18.0;
 #[cfg(target_os = "macos")]
 const MAIN_TRAFFIC_LIGHT_LAYOUT_HORIZONTAL_COMPENSATION: f64 = 0.0;
 #[cfg(target_os = "macos")]
@@ -485,8 +476,8 @@ mod tests {
         assert_eq!(
             update,
             TrafficLightFrameUpdate {
-                title_bar_origin_y: 724.0,
-                title_bar_height: 36.0,
+                title_bar_origin_y: 728.0,
+                title_bar_height: 32.0,
                 button_x_positions: [9.0, 29.0, 49.0],
             }
         );

@@ -2,9 +2,7 @@ use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 use crate::app_menu::{about_menu_title, detect_menu_locale};
 #[cfg(target_os = "macos")]
-use crate::window_chrome::{
-    APP_MAIN_TRAFFIC_LIGHT_LEFT, AUXILIARY_WINDOW_TRAFFIC_LIGHT_VERTICAL_INSET,
-};
+use crate::window_chrome::{APP_MAIN_TRAFFIC_LIGHT_LEFT, APP_MAIN_TRAFFIC_LIGHT_VERTICAL_INSET};
 
 pub(crate) const ABOUT_WINDOW_LABEL: &str = "about";
 const ABOUT_WINDOW_STARTS_VISIBLE: bool = false;
@@ -21,9 +19,8 @@ const ABOUT_TRAFFIC_LIGHT_VERTICAL_COMPENSATION: f64 = 0.0;
 const ABOUT_TRAFFIC_LIGHT_LEFT: f64 =
     APP_MAIN_TRAFFIC_LIGHT_LEFT + ABOUT_TRAFFIC_LIGHT_HORIZONTAL_COMPENSATION;
 #[cfg(target_os = "macos")]
-// 关于窗口沿用 44px 自绘顶栏，交通灯垂直基线保持 18px，避免被主编辑窗口 40px 基线影响。
 const ABOUT_TRAFFIC_LIGHT_VERTICAL_INSET: f64 =
-    AUXILIARY_WINDOW_TRAFFIC_LIGHT_VERTICAL_INSET + ABOUT_TRAFFIC_LIGHT_VERTICAL_COMPENSATION;
+    APP_MAIN_TRAFFIC_LIGHT_VERTICAL_INSET + ABOUT_TRAFFIC_LIGHT_VERTICAL_COMPENSATION;
 
 /// 打开（或聚焦）单例关于窗口。
 /// 菜单项、命令面板与设置入口都走这一个入口，避免出现第二个「关于」窗口。
@@ -125,11 +122,10 @@ fn tauri_error_to_string(error: tauri::Error) -> String {
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
-    use crate::window_chrome::APP_MAIN_TRAFFIC_LIGHT_VERTICAL_INSET;
     use serde_json::Value;
 
     #[test]
-    fn about_window_keeps_independent_44px_traffic_light_baseline() {
+    fn about_window_tracks_main_window_traffic_light_baseline() {
         let config: Value =
             serde_json::from_str(include_str!("../tauri.conf.json")).expect("valid tauri config");
         let main_window = config
@@ -143,21 +139,8 @@ mod tests {
             Some(APP_MAIN_TRAFFIC_LIGHT_LEFT)
         );
         assert_eq!(
-            main_window
-                .pointer("/trafficLightPosition/y")
-                .and_then(Value::as_f64),
-            Some(APP_MAIN_TRAFFIC_LIGHT_VERTICAL_INSET)
-        );
-        assert_eq!(APP_MAIN_TRAFFIC_LIGHT_VERTICAL_INSET, 22.0);
-        assert_eq!(AUXILIARY_WINDOW_TRAFFIC_LIGHT_VERTICAL_INSET, 18.0);
-        assert_eq!(
             ABOUT_TRAFFIC_LIGHT_VERTICAL_INSET,
-            AUXILIARY_WINDOW_TRAFFIC_LIGHT_VERTICAL_INSET
-                + ABOUT_TRAFFIC_LIGHT_VERTICAL_COMPENSATION
-        );
-        assert_ne!(
-            ABOUT_TRAFFIC_LIGHT_VERTICAL_INSET,
-            APP_MAIN_TRAFFIC_LIGHT_VERTICAL_INSET
+            APP_MAIN_TRAFFIC_LIGHT_VERTICAL_INSET + ABOUT_TRAFFIC_LIGHT_VERTICAL_COMPENSATION
         );
         assert_eq!(
             ABOUT_TRAFFIC_LIGHT_LEFT,

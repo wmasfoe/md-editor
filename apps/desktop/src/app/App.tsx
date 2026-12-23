@@ -433,7 +433,6 @@ function MainApp({
             isVisible={shouldShowOverlayTitleBar}
             hasWindowControlsInset={!isSidebarVisible}
             titleAlign="center"
-            titleIcon={!graphOpen && snapshot.isDirty ? "ink-dot" : undefined}
             variant="main-editor"
             leftActions={
               // 折叠态不再渲染「显示侧栏」图标：折叠后鼠标入口只有一个 —— 窗口左缘的把手

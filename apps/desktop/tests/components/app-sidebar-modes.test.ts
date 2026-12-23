@@ -29,6 +29,7 @@ import { t } from "@md-editor/i18n";
 import { EditorUiProvider } from "@md-editor/app-ui";
 import type { RuntimeFileService } from "@md-editor/file-system";
 import { AppSidebar } from "../../src/components/AppSidebar";
+import { MAIN_EDITOR_TITLE_BAR_HEIGHT_CLASS } from "../../src/app/window-chrome-metrics";
 import {
   DesktopEditorActionsContext,
   type DesktopEditorActions,
@@ -168,7 +169,7 @@ describe("AppSidebar 单行 40px 顶栏与无边框原生图标", () => {
     const tools = getTopTools(dom);
     const buttons = [...tools.querySelectorAll("button")];
 
-    expect(topBar.className).toContain("h-10");
+    expect(topBar.className).toContain(MAIN_EDITOR_TITLE_BAR_HEIGHT_CLASS);
     expect(topBar.className).not.toContain("h-11");
     expect(topBar.className).not.toContain("border-b");
     expect(sidebar.className).not.toContain("border-r");

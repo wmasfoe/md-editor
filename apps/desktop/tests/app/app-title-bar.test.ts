@@ -68,7 +68,6 @@ describe("AppTitleBar 布局契约", () => {
         isDirty: true,
         isVisible: true,
         titleAlign: "center",
-        titleIcon: "markdown",
       }),
     );
 
@@ -106,13 +105,13 @@ describe("AppTitleBar 布局契约", () => {
     expect(bar.className).toMatch(/pr-\[76px\]/u);
   });
 
-  it("独立窗口默认采用单行 44px（h-11）无 border-b 外观，并支持左侧控制区与 6px 未保存墨点标识", async () => {
+  it("独立窗口默认采用单行 44px（h-11）无 border-b 外观，并支持左侧控制区与未保存墨点/星号", async () => {
     const dom = await render(
       createElement(AppTitleBar, {
         title: "notes.md",
         isVisible: true,
+        isDirty: true,
         titleAlign: "center",
-        titleIcon: "ink-dot",
         hasWindowControlsInset: true,
         leftActions: createElement("button", { type: "button", "aria-label": "切换侧栏" }),
         actions: createElement("button", { type: "button" }, "更多操作"),
@@ -132,6 +131,7 @@ describe("AppTitleBar 布局契约", () => {
     ).toBeTruthy();
     expect(title.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(bar.querySelector('[data-testid="title-bar-dirty-dot"]')).not.toBeNull();
+    expect(bar.querySelector('[data-testid="title-bar-dirty-mark"]')?.textContent).toBe("*");
   });
 
   it("主编辑窗口采用 40px（h-10），且不改变独立窗口 44px 常量", async () => {
@@ -150,7 +150,22 @@ describe("AppTitleBar 布局契约", () => {
     expect(bar.className).not.toContain("h-11");
     expect(MAIN_EDITOR_TITLE_BAR_HEIGHT_PX).toBe(40);
     expect(STANDARD_TITLE_BAR_HEIGHT_PX).toBe(44);
-    // 干净文档未传 titleIcon 时不渲染未保存红点。
+    // 干净状态（isDirty 默认 false）时红点与星号都不渲染，两者统一由 isDirty 派生。
     expect(dom.querySelector('[data-testid="title-bar-dirty-dot"]')).toBeNull();
+    expect(dom.querySelector('[data-testid="title-bar-dirty-mark"]')).toBeNull();
+  });
+
+  it("isDirty=false 时红点与星号同时不渲染，不能出现独立 prop 互相矛盾", async () => {
+    const dom = await render(
+      createElement(AppTitleBar, {
+        title: "clean.md",
+        isVisible: true,
+        isDirty: false,
+        titleAlign: "center",
+      }),
+    );
+
+    expect(dom.querySelector('[data-testid="title-bar-dirty-dot"]')).toBeNull();
+    expect(dom.querySelector('[data-testid="title-bar-dirty-mark"]')).toBeNull();
   });
 });

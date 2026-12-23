@@ -9,10 +9,18 @@
  * 4. 红点在文件名之前，带点/不带点时标题组都保持在标题轨道内居中。
  */
 import { expect, test, type Page } from "@playwright/test";
+import {
+  MAIN_EDITOR_TITLE_BAR_HEIGHT_PX,
+  STANDARD_TITLE_BAR_HEIGHT_PX,
+} from "../src/app/window-chrome-metrics";
 
 const UNDO_KEY = process.platform === "darwin" ? "Meta+z" : ["Control", "z"].join("+");
+const DOC_END_KEY = process.platform === "darwin" ? "Meta+End" : "Control+End";
 const DOT = '[data-testid="title-bar-dirty-dot"]';
 const DIRTY_MARK = '[data-testid="title-bar-dirty-mark"]';
+const MAIN_TITLE_BAR = "section[aria-label] > div[data-tauri-drag-region]";
+const SETTINGS_TITLE_BAR = "[data-ai-refraction-target] > div[data-tauri-drag-region]";
+const ABOUT_TITLE_BAR = "main > div[data-tauri-drag-region]";
 
 async function openSavedDocument(page: Page, markdown: string, path: string): Promise<void> {
   await page.goto("/", { waitUntil: "domcontentloaded" });
@@ -39,9 +47,25 @@ async function snapshot(page: Page) {
 async function typeDirtyEdit(page: Page, text: string): Promise<void> {
   const content = page.locator(".cm-content");
   await content.click();
-  await content.press("Control+End");
+  // macOS 的 CodeMirror 文档尾绑定是 Mod-End（Meta+End），其它平台才用 Control+End。
+  await content.press(DOC_END_KEY);
   await content.type(text);
   await expect.poll(() => snapshotIsDirty(page)).toBe(true);
+  await expect.poll(async () => (await snapshot(page)).markdown.endsWith(text)).toBe(true);
+}
+
+async function readTitleBar(page: Page, selector: string) {
+  return page
+    .locator(selector)
+    .first()
+    .evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      return {
+        height: rect.height,
+        top: rect.top,
+        className: element.className,
+      };
+    });
 }
 
 async function readTitleLayout(page: Page) {
@@ -100,7 +124,11 @@ test.describe("主编辑顶栏 40px 与未保存红点", () => {
         overlayInset: document.documentElement.style.getPropertyValue("--editor-overlay-top-inset"),
       };
     });
-    expect(geometry).toEqual({ barHeight: 40, sideTopHeight: 40, overlayInset: "40px" });
+    expect(geometry).toEqual({
+      barHeight: MAIN_EDITOR_TITLE_BAR_HEIGHT_PX,
+      sideTopHeight: MAIN_EDITOR_TITLE_BAR_HEIGHT_PX,
+      overlayInset: `${MAIN_EDITOR_TITLE_BAR_HEIGHT_PX}px`,
+    });
 
     await expect(page.locator(DOT)).toHaveCount(0);
     await expect(page.locator(DIRTY_MARK)).toHaveCount(0);
@@ -200,19 +228,22 @@ test.describe("主编辑顶栏 40px 与未保存红点", () => {
         `第 ${index + 1} 段用于确认长文滚动时顶栏常驻不变。这里放入足够多的中文内容来形成多个视口并产生真实滚动范围，确保滚动事件不会改变主顶栏和侧栏顶行的高度、位置或可见性。`,
     ).join("\n\n")}\n`;
     await openSavedDocument(page, longMarkdown, "/fixtures/long-persistent.md");
+    const content = page.locator(".cm-content");
+    await content.click();
+    await content.press(DOC_END_KEY);
+    const scroller = page.locator(".cm-scroller");
+    await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
     const scrollResult = await page.evaluate(() => {
-      const scroller = document.querySelector<HTMLElement>(".cm-scroller")!;
-      const before = scroller.scrollTop;
-      scroller.scrollTop = Math.min(1200, scroller.scrollHeight - scroller.clientHeight);
-      scroller.dispatchEvent(new Event("scroll"));
+      const element = document.querySelector<HTMLElement>(".cm-scroller")!;
       return {
-        before,
-        after: scroller.scrollTop,
-        scrollHeight: scroller.scrollHeight,
-        clientHeight: scroller.clientHeight,
+        after: element.scrollTop,
+        scrollHeight: element.scrollHeight,
+        clientHeight: element.clientHeight,
+        selectionHead: window.__MD_EDITOR_E2E__!.getDiagnostics().renderer?.selectionHead,
       };
     });
-    expect(scrollResult.after).toBeGreaterThan(scrollResult.before);
+    expect(scrollResult.after).toBeGreaterThan(0);
+    expect(scrollResult.selectionHead).toBe(longMarkdown.length);
     expect(scrollResult.scrollHeight).toBeGreaterThan(scrollResult.clientHeight * 2);
 
     const readPersistentChrome = () =>
@@ -257,6 +288,66 @@ test.describe("主编辑顶栏 40px 与未保存红点", () => {
       visible: true,
     });
     await expect(page.locator(DOT)).toHaveCount(0);
+  });
+
+  test("干净资源预览不显示红点或星号，顶栏保持 40px", async ({ page }) => {
+    await openSavedDocument(page, "# 干净资源\n\n正文\n", "/fixtures/clean-asset.md");
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.setAssetPreviewVisible(true));
+    await expect(page.locator('[data-testid="asset-preview"]')).toBeVisible();
+    expect((await snapshot(page)).isDirty).toBe(false);
+    await expect(page.locator(DOT)).toHaveCount(0);
+    await expect(page.locator(DIRTY_MARK)).toHaveCount(0);
+    const bar = await readTitleBar(page, MAIN_TITLE_BAR);
+    expect(bar.height).toBe(MAIN_EDITOR_TITLE_BAR_HEIGHT_PX);
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.setAssetPreviewVisible(false));
+  });
+
+  test("打开文档关系图谱时隐藏红点与星号，返回正文恢复未保存状态", async ({ page }) => {
+    await openSavedDocument(page, "# 图谱隐藏\n\n正文\n", "/fixtures/graph-hidden.md");
+    await typeDirtyEdit(page, "未保存改动");
+    await expect(page.locator(DOT)).toBeVisible();
+    await expect(page.locator(DIRTY_MARK)).toHaveText("*");
+
+    await page.getByRole("button", { name: "更多操作", exact: true }).click();
+    await page.getByRole("menuitem", { name: "关系", exact: true }).click();
+    const graph = page.getByRole("region", { name: "文档关系图谱" });
+    await expect(graph).toBeVisible();
+    expect((await snapshot(page)).isDirty).toBe(true);
+    await expect(page.locator(DOT)).toHaveCount(0);
+    await expect(page.locator(DIRTY_MARK)).toHaveCount(0);
+
+    await page.getByRole("button", { name: "返回正文", exact: true }).click();
+    await expect(graph).toHaveCount(0);
+    await expect(page.locator(DOT)).toBeVisible();
+    await expect(page.locator(DIRTY_MARK)).toHaveText("*");
+  });
+
+  test("独立设置与关于窗口保持 44px，主窗口内嵌设置降级为 40px", async ({ page }) => {
+    await page.goto("/?window=settings");
+    await expect(page.getByRole("tablist", { name: "设置" })).toBeVisible();
+    await expect(page.locator(SETTINGS_TITLE_BAR)).toBeVisible();
+    const settingsBar = await readTitleBar(page, SETTINGS_TITLE_BAR);
+    expect(settingsBar.height).toBe(STANDARD_TITLE_BAR_HEIGHT_PX);
+    expect(settingsBar.className).toContain("h-11");
+    expect(settingsBar.className).not.toContain("h-10");
+
+    await page.goto("/?window=about");
+    await expect(page.locator(ABOUT_TITLE_BAR)).toBeVisible();
+    const aboutBar = await readTitleBar(page, ABOUT_TITLE_BAR);
+    expect(aboutBar.height).toBe(STANDARD_TITLE_BAR_HEIGHT_PX);
+    expect(aboutBar.className).toContain("h-11");
+    expect(aboutBar.className).not.toContain("h-10");
+
+    await page.goto("/", { waitUntil: "domcontentloaded" });
+    await expect(page.locator("#welcome-title")).toBeVisible();
+    await expect.poll(() => page.evaluate(() => Boolean(window.__MD_EDITOR_E2E__))).toBe(true);
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.dispatchCommand("settings.open"));
+    await expect(page.getByRole("tablist", { name: "设置" })).toBeVisible();
+    await expect(page.locator(SETTINGS_TITLE_BAR)).toBeVisible();
+    const inlineBar = await readTitleBar(page, SETTINGS_TITLE_BAR);
+    expect(inlineBar.height).toBe(MAIN_EDITOR_TITLE_BAR_HEIGHT_PX);
+    expect(inlineBar.className).toContain("h-10");
+    expect(inlineBar.className).not.toContain("h-11");
   });
 
   test("切换文件后红点严格跟随新文档未保存状态", async ({ page }) => {

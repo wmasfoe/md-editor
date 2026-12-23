@@ -8,6 +8,7 @@ import {
 } from "react";
 import { useTranslation } from "@md-editor/i18n";
 import { useAppSettings } from "../../app/settings-context";
+import { MAIN_EDITOR_TITLE_BAR_TOP_CLASS } from "../../app/window-chrome-metrics";
 import { keyboardShortcutLabel } from "../../app/settings/app-settings";
 import {
   useSidebarChromeStore,
@@ -469,7 +470,7 @@ export function CollapsedSidebarReveal({
       className={cx(
         // 贴窗口左缘、不悬浮不留缝；固定定位保证 x 恒为定稿偏移。
         "pointer-events-none fixed inset-x-0 bottom-0 left-0 z-[17]",
-        hasTitleBar ? "top-10" : "top-0",
+        hasTitleBar ? MAIN_EDITOR_TITLE_BAR_TOP_CLASS : "top-0",
       )}
     >
       {/*

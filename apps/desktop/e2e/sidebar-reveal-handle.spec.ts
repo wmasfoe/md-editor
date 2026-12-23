@@ -14,6 +14,7 @@
  * 原生窗口层（WKWebView 的交通灯、`prefers-reduced-motion` 的系统开关）不在浏览器 e2e 覆盖范围。
  */
 import { expect, test, type Page } from "@playwright/test";
+import { MAIN_EDITOR_TITLE_BAR_HEIGHT_PX } from "../src/app/window-chrome-metrics";
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { inflateSync } from "node:zlib";
@@ -28,7 +29,7 @@ const TRIGGER = '[data-testid="sidebar-reveal-trigger"]';
 /** 飞行层已下线：这个选择器只用来断言「永远不存在」 */
 const GHOST = '[data-testid="sidebar-flight-ghost"]';
 const COLLAPSE_BUTTON = "[data-sidebar-collapse-button]";
-const TITLE_BAR_HEIGHT = 40;
+const TITLE_BAR_HEIGHT = MAIN_EDITOR_TITLE_BAR_HEIGHT_PX;
 
 /** 视觉盒 / 箭头盒（2× 定稿档），与 `sidebar-reveal-geometry.ts` 的常量一致 */
 const HANDLE_WIDTH = 32;
@@ -206,6 +207,28 @@ test.describe("箭头几何：视口 × 主题", () => {
       }) => {
         await openApp(page, { width: viewport.width, height: viewport.height, theme });
         await settleCollapsedHandle(page);
+
+        // 折叠容器与主顶栏共用 window-chrome-metrics 高度：从主顶栏下缘开始。
+        const chromePosition = await page.evaluate(() => {
+          const bar = document.querySelector<HTMLElement>(
+            "section[aria-label] > div[data-tauri-drag-region]",
+          )!;
+          const reveal = document.querySelector<HTMLElement>(
+            '[data-testid="collapsed-sidebar-reveal"]',
+          )!;
+          const barRect = bar.getBoundingClientRect();
+          const revealRect = reveal.getBoundingClientRect();
+          return {
+            barHeight: barRect.height,
+            barBottom: barRect.bottom,
+            revealTop: revealRect.top,
+          };
+        });
+        expect(chromePosition).toEqual({
+          barHeight: TITLE_BAR_HEIGHT,
+          barBottom: TITLE_BAR_HEIGHT,
+          revealTop: TITLE_BAR_HEIGHT,
+        });
 
         // 静止态：宽窗完全隐藏（opacity 0），窄窗常驻 0.32 且必须完整贴边（不被自己推出窗口）
         const isNarrow = viewport.width < 960;
