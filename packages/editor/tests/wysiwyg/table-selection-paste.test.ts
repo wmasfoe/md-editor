@@ -710,6 +710,41 @@ describe("表格选区粘贴", () => {
     }
   });
 
+  it("全空 TSV（仅 tab/换行、无 HTML）仍是显式表格：单格与多格选区都能清格", () => {
+    const emptyTsv = "\t\t\n\t\t";
+    {
+      // 多格选区 2×3：按同尺寸覆盖清空 6 格，选区外不变。
+      const { view, docChanges } = mountView();
+      selectRect(view, { kind: "body", row: 0, col: 0 }, { kind: "body", row: 1, col: 2 });
+      docChanges.length = 0;
+      const result = paste(view, editorAt(view, "body", 0, 0), { plain: emptyTsv });
+      expect(result).toEqual({ handled: true, prevented: true, stopped: true });
+      expect(docChanges).toHaveLength(1);
+      const cells = visibleCells(view);
+      for (let row = 0; row < 2; row += 1) {
+        for (let col = 0; col < 3; col += 1) {
+          expect(cells.get(`body:${row}:${col}`)).toBe("");
+        }
+      }
+      expect(cells.get("body:0:3")).toBe("R1C4");
+      expect(cells.get("body:2:0")).toBe("R3C1");
+    }
+    {
+      // 单格活动格：按既有单格 TSV 语义从活动格清空 2×3 区域。
+      const { view, docChanges } = mountView();
+      const editor = editorAt(view, "body", 0, 0);
+      editor.focus();
+      docChanges.length = 0;
+      const result = paste(view, editor, { plain: emptyTsv });
+      expect(result).toEqual({ handled: true, prevented: true, stopped: true });
+      expect(docChanges).toHaveLength(1);
+      const cells = visibleCells(view);
+      expect(cells.get("body:0:0")).toBe("");
+      expect(cells.get("body:1:2")).toBe("");
+      expect(cells.get("body:0:3")).toBe("R1C4");
+    }
+  });
+
   it("多格选区 + 显式 TSV（尺寸相符）+ 合并格 HTML：按原验收整次拒绝且非空目标原文不变", () => {
     for (const payload of [
       {

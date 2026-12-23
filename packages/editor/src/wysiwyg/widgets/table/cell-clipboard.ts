@@ -334,11 +334,12 @@ export function handleCellPaste(
   }
   const htmlResult = html.trim() ? extractHtmlTableGrid(html) : { kind: "none" as const };
   const internal = clipboard?.getData(CELL_RANGE_MIME) ?? "";
-  // trim 仅用于判空；真正的 TSV 解析仍使用原始 plain（保留首尾空格、空列与换行）。
-  const hasPlain = plain.trim().length > 0 || internal.length > 0;
-  const plainRange = hasPlain ? parseCellRangeTsv(internal || plain) : [];
-  // 真正的矩形 TSV 必须带内部标记或解析出多列；带引号的单格值内含 tab 仍是单格文本。
+  // 先按原始 plain 解析再判空：trim 仅用于识别空白 prose，不裁掉 TSV 首尾空格、
+  // 空列或换行——全空 TSV（仅 tab/换行）仍是显式表格，不能当成无 plain。
+  const plainRange =
+    plain.length > 0 || internal.length > 0 ? parseCellRangeTsv(internal || plain) : [];
   const plainExplicitTable = internal.length > 0 || plainRange.some((row) => row.length > 1);
+  const hasPlain = plain.trim().length > 0 || internal.length > 0 || plainExplicitTable;
 
   const selection = readSelectedTableCellRange(wrapper);
   if (selection) {
