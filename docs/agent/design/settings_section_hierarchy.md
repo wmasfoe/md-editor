@@ -42,14 +42,14 @@
 4. **克制的 Apple Grouped Inset Card 装饰**：除「已知例外」列出的宿主自有分区外，一级分组必须包在 `settingsCardClassName`（`rounded-xl` + `--theme-card-bg` + `0.5px --theme-hairline` 外环与极弱投影）中，卡片内相邻行只用 `settingsRowDividerClassName` 的 1px `--theme-hairline-soft` 发丝线分隔（左右内缩 14px，不画通栏硬线）；不新增额外图标、徽章、渐变或第二层阴影，颜色只用既有 `--theme-*` 令牌。
 5. **不缩小控件**：输入框 / 下拉框 / 小按钮保持 `h-8`（32px），开关保持 `36×20px`，步进控件维持 32px 槽高与点击区，行最小高度 46px；不要退回旧版 `h-[30px] rounded-[5px]` 强边框或缩小控件来换层级。
 6. **共享作用域**：令牌由 `app-ui/settings` 提供，桌面、Web、uTools 共用；改令牌前先确认三个宿主都不出现换行、溢出或层级反转；宿主自有分区尚未迁移的旧写法见「已知例外」。
-7. **窄窗不靠 overflow 藏内容**：分组堆叠层的 `[&>*]:min-w-0` 让网格项可收缩（否则 `auto` 轨道被最小内容宽度撑宽）；共享字段行统一用 `max-[560px]:flex-col max-[560px]:items-stretch max-[560px]:gap-2` 在 `<560px` 堆叠、标签在控件上方，控件列用 `max-[560px]:w-full` 铺满；只允许内容面板纵向滚动，`scrollWidth` 必须等于 `clientWidth`。`max-[760px]:grid-cols-1` 只存在于 Web 弹窗 AI 段、uTools AI 面板与桌面 `ExternalPluginCard` 等宿主自有旧写法，**不是共享字段行**，不得复制回来。
+7. **窄窗不靠 overflow 藏内容**：分组堆叠层的 `[&>*]:min-w-0` 让网格项可收缩（否则 `auto` 轨道被最小内容宽度撑宽）；共享字段行统一用 `max-[560px]:flex-col max-[560px]:items-stretch max-[560px]:gap-2` 在 `<560px` 堆叠、标签在控件上方，控件列用 `max-[560px]:w-full` 铺满；只允许内容面板纵向滚动，`scrollWidth` 必须等于 `clientWidth`。`max-[760px]:grid-cols-1` 当前全仓仅剩桌面 `ExternalPluginCard` 的宿主自有旧写法，**不是共享字段行**，不得复制回来。
 8. **控件列宽度只给容器**：`220px` 固定宽度只由 `settingsFieldControlClassName` 提供给右侧控件列容器，内部控件继续消费 `settingsInputClassName` 的 `w-full`。不要在控件上直接追加 `w-[220px]`：Tailwind 把 `w-full` 排在任意值宽度之后，同 specificity 下固定宽度会失效，控件会重新撑满整行并把中文标签压成一字一行。
 
 ## 各宿主的分辨率与迁移差异
 
 - 桌面与 Web 的根字号是 16px，上表的 24px / 8px 按原值落地。
 - `apps/utools/src/styles.css` 把 `:root` 设为 `font-size: 15px`（该端既有密度），Tailwind 的 rem 间距随之 ×0.9375：uTools 的组间距离为 **22.5px**（`gap-4` 15px + 上下 `py-1` 各 3.75px）、标题 `mb-2` 为 **7.5px**、左缩进 `ml-1` 为 **3.75px**；字号用像素值（`text-[13px]` / `text-[12px]`），仍为 13px / 600 与 13px / 500、说明 12px。这是宿主根字号缩放，不是宿主样式变体，令牌与比例保持一致。
-- `UtoolsAiSettingsPanel` 直接引用 `settingsSectionTitleClassName` / `settingsDescriptionClassName` / `settingsFieldLabelClassName`；`SettingsModal` 引用标题与说明令牌（字段标签由共享面板内部消费）；`WebSettingsDialog` 同时引用这三者。它们都不再维护本地近似标题令牌。
+- `WebAiSettingsPanel` 与 `UtoolsAiSettingsPanel` 已使用 `settingsCardClassName`、`settingsFieldRowClassName`、`settingsFieldLabelClassName`、`settingsFieldControlClassName`，落在共享 220px 控件列与 `<560px` 堆叠契约内，不再使用 `max-[760px]:grid-cols-1`；它们还直接引用 `settingsSectionTitleClassName` / `settingsDescriptionClassName` 等标题与说明令牌。`SettingsModal` 引用标题与说明令牌（字段标签由共享面板内部消费）；`WebSettingsDialog` 引用标题、说明与模块堆叠 / 按钮令牌（字段标签同样由共享面板内部消费）。它们都不再维护本地近似标题令牌。
 
 ## 已知例外
 
@@ -57,7 +57,7 @@
 - 插件管理：官方插件以独立插件卡片列表（`PluginCard`，`gap-2.5` = 10px）呈现，不是单张 Grouped Inset Card；组内卡片间距仍必须小于 24px 组间距离。
 - 桌面「外部插件」是「插件管理」的同级分组（24px 组距），仍由 `PluginSettingsPanel` 的 `children` 插槽渲染，功能（安装 / 启用 / 键位覆盖）完全保留；其内部卡片与定制控件行沿用宿主既有写法。
 - 快捷键录制 / 速查行：`ShortcutSettingsPanel` 的「输入框 + 重置按钮」控件列使用内联 `w-[240px]`（而非 `settingsFieldControlClassName` 的 220px），但仍遵循 `settingsFieldRowClassName` 的 `<560px` 堆叠与整行铺满。
-- 宿主自有分区尚未迁移为 Grouped Inset Card：Web 弹窗的 AI 段（仍有 `max-[760px]:grid-cols-1`）与「文档输出 / 重置演示」区、uTools 的 AI 面板（仍有 `max-[760px]:grid-cols-1`）与「uTools 全局快捷键」说明页只共用标题 / 说明 / 字段标签与基础控件令牌；它们不在共享 220px 控件列与 `<560px` 堆叠契约内，不要用它们反推共享字段行的断点。
+- 宿主自有分区尚未迁移为 Grouped Inset Card：Web 弹窗的「文档输出 / 重置演示」区与 uTools 的「uTools 全局快捷键」说明页只共用标题 / 说明 / 模块堆叠令牌（Web「文档输出」的按钮使用 `settingsSmallButtonClassName`，「重置演示」使用内联 danger 样式），未包卡片也不使用共享字段行；它们不在共享 220px 控件列与 `<560px` 堆叠契约内，不要用它们反推共享字段行的断点。
 
 ## 验收
 
@@ -76,7 +76,7 @@
 
 - 旧版平铺设置页：一级分组标题从 `14px / 400` 起家，后续曾调整为 `16px / 600`、与内容左边缘对齐且无 margin；字段标签 `13px / 500`；说明 `12px` 带 `mt-1`；标题到首项 12px；各组行距 4–16px。
 - 旧版规则曾要求「不引入卡片、分隔线、图标、徽章、渐变或阴影」来表达分组；当前契约改为 Apple Grouped Inset Card + 1px 内缩发丝线行分隔。
-- 旧版窄窗规则曾要求共享字段行用 `max-[760px]:grid-cols-1` 单列；当前共享字段行在 `<560px` 堆叠、控件列固定 220px，`max-[760px]` 只剩宿主自有旧写法。
+- 旧版窄窗规则曾要求共享字段行用 `max-[760px]:grid-cols-1` 单列；当前共享字段行在 `<560px` 堆叠、控件列固定 220px，`max-[760px]:grid-cols-1` 仅剩桌面 `ExternalPluginCard` 的宿主自有旧写法。
 - 旧版控件高度记载为桌面 30px；当前输入框 / 下拉框 / 小按钮为 `h-8`（32px），开关 36×20px。
 
 ## 渐进披露（非 AI 五页，2026-12-22）

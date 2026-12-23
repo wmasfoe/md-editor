@@ -21,7 +21,7 @@
 - Hooks 迁移到 React-facing 层与 core 平台依赖清理手册： [hooks-migration-to-core.md](./hooks-migration-to-core.md)
 - macOS 窗口 Chrome 规范： [macos_window_chrome_guidelines.md](./macos_window_chrome_guidelines.md)
 - 设置窗口信息结构与字号契约（标题归属、分区/分组顺序、字号跨模式生效与数值步进控件）： [settings_window_information_architecture.md](./settings_window_information_architecture.md)
-  记录「设置」标题只由宿主标题栏绘制、骨架仅保留 sr-only 标题；编辑器分区按「排版 → 显示 → 规范检查 → 图片资源」排序；字号复用 `editor.wysiwygFontSize`（13–22，默认 17）并在两种编辑模式、即时预览与持久化链路上保持一致。
+  记录「设置」标题只由宿主标题栏绘制、骨架仅保留 sr-only 标题；编辑器分区按「排版 → 显示与检查 → 图片资源」排序（macOS 桌面端末尾追加宿主注入的「语音输入」分组）；字号复用 `editor.wysiwygFontSize`（13–22，默认 17）并在两种编辑模式、即时预览与持久化链路上保持一致。
 - MDX 官方组件分层方案： [mdx_component_plugin_architecture.md](./mdx_component_plugin_architecture.md)
 - 本地小模型接入方案（含多档位模型、按需运行时组件、GBNF 与微调路线）： [local_ai_model_integration_plan.md](./local_ai_model_integration_plan.md)
 - 本地推理运行时按需组件（清单验签、HTTPS 白名单、纯 Rust 安全解压、目录布局、结构化错误码、前后端交互与测试入口）： [local_ai_runtime_on_demand.md](./local_ai_runtime_on_demand.md)
