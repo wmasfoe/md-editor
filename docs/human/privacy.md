@@ -85,21 +85,21 @@ Inkpoint 会定期检查是否有新版本可用（可在设置中关闭）。
 ### 2. 本地 AI 模型
 
 - 请求地址：
-  - 模型清单：按顺序尝试以下 GitHub 地址，直到成功解析
+  - 模型清单：按顺序尝试以下 GitHub 地址，直到成功解析（通过 HTTPS 拉取，没有签名校验）
     - https://github.com/inkpoint-editor/md-editor-models/releases/latest/download/manifest.json
     - https://github.com/inkpoint-editor/md-editor-models/releases/download/v1.4.0/manifest.json
     - https://raw.githubusercontent.com/inkpoint-editor/md-editor-models/master/manifest.json
     - https://raw.githubusercontent.com/inkpoint-editor/md-editor-models/main/manifest.json
-  - 模型权重与 LoRA 适配器：地址由模型清单给出，内置清单当前指向：
+  - 模型权重与 LoRA 适配器：地址由模型清单给出，下载器不限制清单指定的主机；内置清单当前指向：
     - Lite 档基础权重与 LoRA 适配器：GitHub Releases（github.com/inkpoint-editor/md-editor-models/releases/download/v1.4.0/...）
     - Standard 档基础权重：Hugging Face（huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q8_0.gguf）
-  - 下载由系统 curl 执行并跟随 302 跳转，实际会访问 GitHub 与 Hugging Face 的存储/CDN 域名；如果本机已有缓存的远端模型清单，以清单中给出的下载地址为准
+  - 下载由系统 curl 执行并跟随 302 跳转，实际会访问 GitHub / Hugging Face 或其存储、CDN 域名；如果本机已有缓存的远端模型清单，下载地址以清单内容为准
 - 触发时机：
   - 模型清单：仅当你在本地模型区域手动点击"检查更新"时拉取；成功后会缓存到本机供后续解析模型使用
   - 模型权重：仅当你手动点击下载或更新模型时下载，不会自动下载
 - 发送信息：标准 HTTPS 请求信息，包括 IP 地址与 curl 的默认 User-Agent；不发送账号、文档内容或文件路径
-- 校验：下载完成后按清单中的 SHA-256 校验权重文件
-- 说明：内置清单中的模型权重直接从 GitHub / Hugging Face 下载，不经过 download.jiaqi.im；GitHub 与 Hugging Face 自身的访问日志按各自政策处理
+- 校验：清单提供 SHA-256 时，下载完成后按该值校验权重文件（内置清单的权重均提供 SHA-256）；远端清单条目缺少 SHA-256 时不会校验
+- 说明：内置清单中的模型权重直接从 GitHub / Hugging Face 下载，不经过 download.jiaqi.im；远端模型清单没有签名校验，其内容会决定后续下载地址与校验值，缓存后可能指向其他主机；GitHub 与 Hugging Face 自身的访问日志按各自政策处理
 
 
 ## 六、其他说明
@@ -108,7 +108,7 @@ Inkpoint 会定期检查是否有新版本可用（可在设置中关闭）。
 - Inkpoint 不会追踪你的编辑行为、打开记录或搜索历史
 - Inkpoint 不包含广告、用户追踪脚本或行为分析 SDK
 - MDX 组件在本地沙箱中渲染，不会向外部发送请求
-- 本地 AI 模式的推理在本机回环地址（127.0.0.1）上的 llama-server 进程中完成，推理过程不产生网络请求；该模式所需的运行时与模型下载见上文"五、本地 AI 运行时与模型下载"，下载地址固定在 download.jiaqi.im、GitHub 与 Hugging Face，不取决于你配置的 AI 服务提供商
+- 本地 AI 模式的推理在本机回环地址（127.0.0.1）上的 llama-server 进程中完成，推理过程不产生网络请求；该模式所需的运行时归档固定来自 download.jiaqi.im，模型权重地址由模型清单给出（当前内置清单位于 GitHub 与 Hugging Face），这些地址不取决于你配置的 AI 服务提供商
 - 云端 AI 模式（启用后）的 AI 请求发送到你配置的 AI 服务提供商（OpenAI、Anthropic、Google Gemini，或自定义 Base URL 的兼容服务），请求地址与数据处理取决于该提供商，不在本文讨论范围
 
 
