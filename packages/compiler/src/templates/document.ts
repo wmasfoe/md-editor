@@ -5,6 +5,11 @@ import type { StaticRenderOptions, StaticRenderResult } from "../index.ts";
 export interface StaticDocumentOptions extends StaticRenderOptions {
   /** Optional custom CSS string to inject into the document */
   customCss?: string;
+  /**
+   * 导出时锁定的明暗方案。供打印样式仅对深色导出强制绘制主题纸色；
+   * 静态文档/QuickLook 预览不传此值，保持原有屏幕与默认打印行为。
+   */
+  readonly exportColorScheme?: "light" | "dark";
 }
 
 /**
@@ -17,9 +22,12 @@ export function createStaticDocumentHtml(
 ): string {
   const title = escapeHtml(result.title);
   const extraCss = options.customCss ?? "";
+  const colorSchemeAttr = options.exportColorScheme
+    ? ` data-export-color-scheme="${options.exportColorScheme}"`
+    : "";
 
   return `<!doctype html>
-<html lang="en">
+<html lang="en"${colorSchemeAttr}>
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />

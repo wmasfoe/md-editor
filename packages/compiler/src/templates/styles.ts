@@ -346,15 +346,113 @@ img { max-width: 100%; height: auto; border-radius: 6px; border: 1px solid var(-
   page-break-inside: avoid;
   break-inside: avoid;
 }
+/* 导出页容器是 flex 居中；内层若不占满可用宽度，SVG 的 width="100%" 会退化成
+   替换元素默认 300px 宽（D1）。内层占满宽度后，SVG 保留自身宽度：
+   - Mermaid 生成 SVG 自带 width="100%" 与 inline max-width=自然尺寸，取两者较小值；
+   - 第三方 renderer 返回的固定宽高 SVG 不被拉伸，容器更窄时仅由 max-width 等比收缩。 */
 .cm-md-mermaid-svg {
   display: flex;
   justify-content: center;
+  width: 100%;
   max-width: 100%;
+  min-width: 0;
 }
 .cm-md-mermaid-svg svg {
   max-width: 100%;
   height: auto;
   display: block;
+}
+/* Mermaid 在 foreignObject 内按自身 SVG 字体/16px 预先量字并写死宽度；
+   导出页基础正文/代码样式不得改变标签内部的字体、盒模型或装饰，否则中文、
+   <code>/<pre> 以及 raw HTML 标签会超出测量宽度/高度被裁切。
+   编辑器内这些标签只受 Tailwind preflight 重置（字号/边距/边框归零），
+   这里在图表容器内还原同等的最小重置；Mermaid 自身 #id 级样式仍会覆盖本块。 */
+.cm-md-mermaid-container foreignObject :is(h1, h2, h3, h4, h5, h6) {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  color: inherit;
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  line-height: inherit;
+  letter-spacing: inherit;
+}
+.cm-md-mermaid-container foreignObject :is(p, a, blockquote, ul, ol, li, dl, dt, dd, figure, figcaption) {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  text-decoration: none;
+}
+.cm-md-mermaid-container foreignObject hr {
+  height: 0;
+  margin: 0;
+  padding: 0;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-top: 1px solid currentColor;
+}
+.cm-md-mermaid-container foreignObject :is(ul, ol) {
+  list-style: none;
+}
+.cm-md-mermaid-container foreignObject :is(code, pre, kbd, samp) {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  font-size: 1em;
+  line-height: inherit;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  margin: 0;
+  padding: 0;
+  overflow: visible;
+}
+.cm-md-mermaid-container foreignObject pre code {
+  display: inline;
+}
+.cm-md-mermaid-container foreignObject table {
+  width: auto;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  border-collapse: collapse;
+  border-spacing: 0;
+  border-color: inherit;
+  text-indent: 0;
+  font-size: inherit;
+  overflow: visible;
+}
+.cm-md-mermaid-container foreignObject :is(th, td) {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: inherit;
+}
+.cm-md-mermaid-container foreignObject th {
+  font-weight: bold;
+  text-align: center;
+}
+.cm-md-mermaid-container foreignObject td {
+  text-align: left;
+}
+.cm-md-mermaid-container foreignObject tr:nth-child(even) td {
+  background: transparent;
+}
+.cm-md-mermaid-container foreignObject img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  vertical-align: middle;
 }
 
 /* Highlight.js Syntax Theme */
@@ -380,6 +478,26 @@ pre code.hljs { background: var(--theme-code-bg, #f6f8fa); color: var(--theme-co
   @page {
     margin: 15mm 20mm;
   }
+  /* 深色导出在浏览器关闭“背景图形”时默认会丢弃主题纸色，只剩浅色文字落在白纸上。
+     仅在深色导出（html[data-export-color-scheme="dark"]）与打印介质内强制绘制主题背景；
+     浅色导出仍遵循浏览器“背景图形”开关，屏幕与 WKWebView createPDF 不受影响。 */
+  html[data-export-color-scheme="dark"] {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+    background-color: var(--theme-bg, #191715) !important;
+  }
+  html[data-export-color-scheme="dark"] body,
+  html[data-export-color-scheme="dark"] body * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  html[data-export-color-scheme="dark"] body {
+    background-color: var(--theme-bg, #191715) !important;
+    color: var(--theme-text, #dcd6cc) !important;
+  }
+  html[data-export-color-scheme="dark"] .cm-md-mermaid-container {
+    background: var(--theme-surface, var(--theme-bg, #191715)) !important;
+  }
   body {
     background-color: var(--theme-bg, #ffffff) !important;
     color: var(--theme-text, #1f2328) !important;
@@ -389,23 +507,24 @@ pre code.hljs { background: var(--theme-code-bg, #f6f8fa); color: var(--theme-co
     max-width: 100% !important;
     line-height: var(--theme-editor-line-height, 1.62) !important;
   }
-  code, pre, pre code, .cm-md-inline-code {
+  :is(code, pre, pre code, .cm-md-inline-code):not(.cm-md-mermaid-container):not(.cm-md-mermaid-container *) {
     font-family: var(--theme-mono-font, ui-monospace, monospace) !important;
   }
   pre, blockquote, table, .katex-display, .cm-callout, .cm-md-mermaid-container, figure, img {
     break-inside: avoid;
     page-break-inside: avoid;
   }
-  body, p, li, td, th, blockquote, div {
+  /* 打印字体不进入 Mermaid foreignObject，避免覆盖 SVG 自身 16px 量字结果导致中文/代码标签裁切。 */
+  :where(body, p, li, td, th, blockquote, div):not(.cm-md-mermaid-container):not(.cm-md-mermaid-container *) {
     font-family: var(--theme-font, inherit) !important;
   }
-  h1, h2, h3, h4, h5, h6 {
+  :where(h1, h2, h3, h4, h5, h6):not(.cm-md-mermaid-container):not(.cm-md-mermaid-container *) {
     font-family: var(--theme-font, inherit) !important;
     break-after: avoid;
     page-break-after: avoid;
     color: var(--theme-title, inherit) !important;
   }
-  a {
+  a:not(.cm-md-mermaid-container):not(.cm-md-mermaid-container *) {
     color: var(--theme-primary, inherit);
     text-decoration: underline;
   }

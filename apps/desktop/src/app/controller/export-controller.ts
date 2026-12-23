@@ -108,6 +108,7 @@ export async function copyDocumentAsHtml(
     proseFontFamily: styling.proseFontFamily,
     codeFontFamily: styling.codeFontFamily,
     fontSize: styling.fontSize,
+    isDark: styling.isDark ?? false,
     customCss: styling.themeCss,
   });
   const fragment = result.standaloneHtml;
@@ -150,6 +151,7 @@ export async function exportDocumentAsHtml(
       proseFontFamily: styling.proseFontFamily,
       codeFontFamily: styling.codeFontFamily,
       fontSize: styling.fontSize,
+      isDark: styling.isDark ?? false,
       customCss: styling.themeCss,
     });
 
@@ -227,6 +229,7 @@ export async function exportDocumentAsPdf(
       proseFontFamily: options.proseFontFamily,
       codeFontFamily: options.codeFontFamily,
       fontSize: options.fontSize,
+      isDark: options.isDark ?? false,
       customCss: options.themeCss,
     });
 

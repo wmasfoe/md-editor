@@ -27,6 +27,11 @@ export interface HtmlExportOptions extends StaticDocumentOptions {
    * 编辑器字号大小 (px)
    */
   readonly fontSize?: number;
+  /**
+   * 当前导出主题是否为深色。仅用于打印样式：深色导出强制绘制主题纸色，
+   * 浅色导出保持浏览器“背景图形”开关行为；不影响屏幕样式。
+   */
+  readonly isDark?: boolean;
 }
 
 export interface HtmlExportResult {
@@ -233,33 +238,60 @@ export async function exportDocumentHtml(
     bodyFontRules.push(`font-size: var(--theme-editor-font-size) !important;`);
   }
 
+  // Mermaid 在渲染时按 SVG 自身 16px/固定字体族测量 foreignObject 标签宽度并写死到 SVG。
+  // 若导出页的全局字号/字体规则命中 foreignObject 内部 div/p（如 17px 覆盖 16px），
+  // 中文标签会变宽溢出来源宽度，末字被裁切（D6）。所有正文排版覆盖都必须排除图表内部。
+  const outsideMermaid = ":not(.cm-md-mermaid-container):not(.cm-md-mermaid-container *)";
+
   const fontCssParts: string[] = [];
   if (fontDeclarations.length > 0) {
     fontCssParts.push(`:root, body, #content { ${fontDeclarations.join(" ")} }`);
   }
   if (bodyFontRules.length > 0) {
-    fontCssParts.push(
-      `body, #content, p, li, td, th, blockquote, div, h1, h2, h3, h4, h5, h6 { ${bodyFontRules.join(" ")} }`,
-    );
-    fontCssParts.push(
-      `@media print { body, #content, p, li, td, th, blockquote, div, h1, h2, h3, h4, h5, h6 { ${bodyFontRules.join(" ")} } }`,
-    );
+    const bodySelectors = [
+      "body",
+      "#content",
+      "p",
+      "li",
+      "td",
+      "th",
+      "blockquote",
+      "div",
+      "h1",
+      "h2",
+      "h3",
+      "h4",
+      "h5",
+      "h6",
+    ]
+      .map((selector) => `${selector}${outsideMermaid}`)
+      .join(", ");
+    fontCssParts.push(`${bodySelectors} { ${bodyFontRules.join(" ")} }`);
+    fontCssParts.push(`@media print { ${bodySelectors} { ${bodyFontRules.join(" ")} } }`);
   }
   if (monoFontRules.length > 0) {
-    fontCssParts.push(
-      `code, pre, pre code, .cm-md-inline-code, kbd, samp { ${monoFontRules.join(" ")} }`,
-    );
-    fontCssParts.push(
-      `@media print { code, pre, pre code, .cm-md-inline-code, kbd, samp { ${monoFontRules.join(" ")} } }`,
-    );
+    const monoSelectors = ["code", "pre", "pre code", ".cm-md-inline-code", "kbd", "samp"]
+      .map((selector) => `${selector}${outsideMermaid}`)
+      .join(", ");
+    fontCssParts.push(`${monoSelectors} { ${monoFontRules.join(" ")} }`);
+    fontCssParts.push(`@media print { ${monoSelectors} { ${monoFontRules.join(" ")} } }`);
   }
   const fontCss = fontCssParts.join("\n");
 
   // options.customCss (主题样式) 位于前，用户指定的 fontCss 位于后，确保显式选择的排版字体优先级最高
   const customCssWithFonts = [options.customCss ?? "", fontCss].filter(Boolean).join("\n");
-  const extraCss = options.printPageCss
-    ? `${customCssWithFonts}\n@media print { ${options.printPageCss} }`
-    : customCssWithFonts;
+  // @page 背景不能按 html 属性选择器限定，只能随深色导出注入；浅色不注入以保留原打印行为。
+  const darkPrintPageCss = options.isDark
+    ? "@media print { @page { background: var(--theme-bg, #191715); } }"
+    : "";
+  const extraCss = [
+    customCssWithFonts,
+    darkPrintPageCss,
+    options.printPageCss ? `@media print { ${options.printPageCss} }` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+  const exportColorScheme = options.isDark ? "dark" : "light";
 
   // 1. Mermaid 图表转换为矢量 SVG (若提供了 mermaid 渲染器)
   const contentWithMermaid = await inlineMermaidSvg(rendered.html, options.renderMermaidSvg);
@@ -272,6 +304,7 @@ export async function exportDocumentHtml(
   const linkedHtml = createStaticDocumentHtml(linkedRenderResult, {
     ...renderOptions,
     customCss: extraCss,
+    exportColorScheme,
   });
 
   // 3. standaloneHtml: 内联图片并包装
@@ -286,6 +319,7 @@ export async function exportDocumentHtml(
   const standaloneHtml = createStaticDocumentHtml(standaloneRenderResult, {
     ...renderOptions,
     customCss: extraCss,
+    exportColorScheme,
   });
 
   return {

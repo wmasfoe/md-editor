@@ -36,6 +36,24 @@ async function loadMermaid(): Promise<typeof MermaidType> {
   return mermaidPromise;
 }
 
+/**
+ * Mermaid dark 主题的连线标签默认底色 #585858 配 #cccccc 文字只有 4.43:1（低于 WCAG AA）。
+ * 压暗标签底色到 #4a4a4a 后为 5.52:1，保留深色炭焙视觉与既有浅色主题不变。
+ */
+const MERMAID_DARK_THEME_VARIABLES = Object.freeze({
+  edgeLabelBackground: "#4a4a4a",
+});
+
+/** 生成与当前主题匹配的 Mermaid initialize 配置。 */
+function mermaidThemeConfig(isDark: boolean): {
+  readonly theme: "dark" | "default";
+  readonly themeVariables?: Readonly<{ edgeLabelBackground: string }>;
+} {
+  return isDark
+    ? { theme: "dark", themeVariables: MERMAID_DARK_THEME_VARIABLES }
+    : { theme: "default" };
+}
+
 /** Serialize config changes with parsing and rendering because Mermaid config is global. */
 export function runMermaidOperation<T>(
   isDark: boolean,
@@ -47,7 +65,7 @@ export function runMermaidOperation<T>(
       startOnLoad: false,
       securityLevel: "strict",
       suppressErrorRendering: true,
-      theme: isDark ? "dark" : "default",
+      ...mermaidThemeConfig(isDark),
     });
     return operation(mermaid);
   });
