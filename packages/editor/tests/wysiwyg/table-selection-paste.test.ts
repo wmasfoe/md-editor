@@ -483,19 +483,36 @@ describe("表格选区粘贴", () => {
     }
   });
 
-  it("带合并格 HTML + 可用 plain 的普通单格粘贴不拦截默认纯文本编辑", () => {
-    const { view, docChanges } = mountView();
-    const editor = editorAt(view, "body", 0, 0);
-    editor.focus();
-    docChanges.length = 0;
-    const result = paste(view, editor, {
-      plain: "普通文字",
-      html: '<table><tr><td colspan="2">M</td><td>X</td></tr></table>',
-    });
-    expect(result).toEqual({ handled: false, prevented: false, stopped: true });
-    expect(docChanges).toHaveLength(0);
-    expect(view.state.doc.toString()).toBe(DOC);
-    expect(noticeOf(view)).toBeNull();
+  it("带合并格/单格 HTML + 可用 plain 的单格粘贴：显式按 plain 文本插入并正确提交", () => {
+    for (const payload of [
+      {
+        plain: "普通文字",
+        html: '<table><tr><td colspan="2">M</td><td>X</td></tr></table>',
+      },
+      {
+        plain: "PLAIN-EXCEL",
+        html: "<table><tr><td>HTML-TEXT</td></tr></table>",
+      },
+    ]) {
+      const { view, docChanges } = mountView();
+      const editor = editorAt(view, "body", 0, 0);
+      editor.focus();
+      const range = document.createRange();
+      range.selectNodeContents(editor);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      docChanges.length = 0;
+      const result = paste(view, editor, payload);
+      expect(result).toEqual({ handled: true, prevented: true, stopped: true });
+      expect(docChanges).toHaveLength(0);
+      expect(readCellEditorContent(editor)).toBe(payload.plain);
+      expect(noticeOf(view)).toBeNull();
+
+      editor.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: null }));
+      expect(docChanges).toHaveLength(1);
+      expect(view.state.doc.toString()).toContain(`| ${payload.plain} | R1C2 | R1C3 | R1C4 |`);
+    }
   });
 
   it("plain 不是 TSV（单行/多行 prose）时不压过已提取的 HTML 表格网格", () => {
@@ -530,21 +547,128 @@ describe("表格选区粘贴", () => {
       );
     }
     {
-      // 单格选单：plain prose，HTML 多格表按网格从活动格写入。
+      // 单格选单：plain prose + 恰好夹带表格的 HTML（P3 取舍）→ 仅插入 plain，
+      // 绝不让原生 paste 把 HTML 表格 DOM 塞进单元格，也不覆盖邻格。
       const { view, docChanges } = mountView();
       const editor = editorAt(view, "body", 0, 0);
       editor.focus();
+      const range = document.createRange();
+      range.selectNodeContents(editor);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
       docChanges.length = 0;
       const result = paste(view, editor, {
         plain: "prose text",
         html: "<table><tr><td>S-A1</td><td>S-B1</td></tr><tr><td>S-A2</td><td>S-B2</td></tr></table>",
       });
       expect(result).toEqual({ handled: true, prevented: true, stopped: true });
+      expect(docChanges).toHaveLength(0);
+      expect(readCellEditorContent(editor)).toBe("prose text");
+      editor.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: null }));
       expect(docChanges).toHaveLength(1);
       expect(view.state.doc.toString()).toContain(
-        "| S-A1 | S-B1 | R1C3 | R1C4 |\n| S-A2 | S-B2 | R2C3 | R2C4 |",
+        "| prose text | R1C2 | R1C3 | R1C4 |\n| R2C1 | R2C2 | R2C3 | R2C4 |",
       );
     }
+  });
+
+  it("多格选区 + 非 TSV plain 与合并格 HTML：可直接完成时忽略 HTML，不能完成才拒绝", () => {
+    {
+      // 单值 FILL 可直接填满 2×2：不因无关 merged HTML 被拒。
+      const { view, docChanges } = mountView();
+      selectRect(view, { kind: "body", row: 0, col: 0 }, { kind: "body", row: 1, col: 1 });
+      docChanges.length = 0;
+      const result = paste(view, editorAt(view, "body", 0, 0), {
+        plain: "FILL",
+        html: '<table><tr><td colspan="2">M</td><td>X</td></tr></table>',
+      });
+      expect(result).toEqual({ handled: true, prevented: true, stopped: true });
+      expect(docChanges).toHaveLength(1);
+      expect(view.state.doc.toString()).toContain(
+        "| FILL | FILL | R1C3 | R1C4 |\n| FILL | FILL | R2C3 | R2C4 |",
+      );
+      expect(noticeOf(view)).toBeNull();
+    }
+    {
+      // 2×1 的 plain 多行文本可直接覆盖 2×1 选区：同样忽略无关 merged HTML。
+      const { view, docChanges } = mountView();
+      selectRect(view, { kind: "body", row: 0, col: 0 }, { kind: "body", row: 1, col: 0 });
+      docChanges.length = 0;
+      const result = paste(view, editorAt(view, "body", 0, 0), {
+        plain: "第一行\n第二行",
+        html: '<table><tr><td colspan="2">M</td></tr></table>',
+      });
+      expect(result).toEqual({ handled: true, prevented: true, stopped: true });
+      expect(docChanges).toHaveLength(1);
+      expect(view.state.doc.toString()).toContain(
+        "| 第一行 | R1C2 | R1C3 | R1C4 |\n| 第二行 | R2C2 | R2C3 | R2C4 |",
+      );
+    }
+    {
+      // 多行 prose（2×1）无法覆盖 2×2 选区且 HTML 合并格无法映射 ⇒ 拒绝并提示。
+      const { view, docChanges } = mountView();
+      selectRect(view, { kind: "body", row: 0, col: 0 }, { kind: "body", row: 1, col: 1 });
+      docChanges.length = 0;
+      const result = paste(view, editorAt(view, "body", 0, 0), {
+        plain: "line one\nline two",
+        html: '<table><tr><td colspan="2">M</td><td>X</td></tr></table>',
+      });
+      expect(result).toEqual({ handled: true, prevented: true, stopped: true });
+      expect(docChanges).toHaveLength(0);
+      expect(view.state.doc.toString()).toBe(DOC);
+      expect(noticeOf(view)?.textContent).toBe(TABLE_PASTE_NOTICE.merged);
+    }
+  });
+
+  it("单格 plain 含 tab + merged HTML：忽略合并格按 TSV 写入；带引号单格 tab 不误判表格", () => {
+    {
+      const { view, docChanges } = mountView();
+      const editor = editorAt(view, "body", 0, 0);
+      editor.focus();
+      docChanges.length = 0;
+      const result = paste(view, editor, {
+        plain: "TAB-A\tTAB-B",
+        html: '<table><tr><td colspan="2">M</td></tr></table>',
+      });
+      expect(result).toEqual({ handled: true, prevented: true, stopped: true });
+      expect(docChanges).toHaveLength(1);
+      expect(view.state.doc.toString()).toContain("| TAB-A | TAB-B | R1C3 | R1C4 |");
+      expect(noticeOf(view)).toBeNull();
+    }
+    {
+      const { view, docChanges } = mountView();
+      const editor = editorAt(view, "body", 0, 0);
+      editor.focus();
+      const range = document.createRange();
+      range.selectNodeContents(editor);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      docChanges.length = 0;
+      const result = paste(view, editor, {
+        plain: '"A\tB"',
+        html: "<table><tr><td>H1</td><td>H2</td></tr></table>",
+      });
+      expect(result).toEqual({ handled: true, prevented: true, stopped: true });
+      expect(docChanges).toHaveLength(0);
+      expect(readCellEditorContent(editor)).toBe('"A\tB"');
+    }
+  });
+
+  it("多格选区 rich prose + 尺寸不适配的 HTML 表：可单值填满时不被表格覆盖邻格", () => {
+    const { view, docChanges } = mountView();
+    selectRect(view, { kind: "body", row: 0, col: 0 }, { kind: "body", row: 1, col: 1 });
+    docChanges.length = 0;
+    const result = paste(view, editorAt(view, "body", 0, 0), {
+      plain: "FILL2",
+      html: "<table><tr><td>X1</td><td>X2</td></tr><tr><td>X3</td><td>X4</td></tr><tr><td>X5</td><td>X6</td></tr></table>",
+    });
+    expect(result).toEqual({ handled: true, prevented: true, stopped: true });
+    expect(docChanges).toHaveLength(1);
+    expect(view.state.doc.toString()).toContain(
+      "| FILL2 | FILL2 | R1C3 | R1C4 |\n| FILL2 | FILL2 | R2C3 | R2C4 |",
+    );
   });
 
   it("本地单元格历史用尽后转交文档历史；Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z 生效", () => {
