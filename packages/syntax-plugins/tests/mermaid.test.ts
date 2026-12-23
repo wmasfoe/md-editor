@@ -8,20 +8,8 @@ import {
   mermaidPlugin,
   mermaidMarkdownExtension,
   MERMAID_NODES,
-  MERMAID_DARK_THEME_VARIABLES,
-  mermaidThemeConfig,
   renderMermaidSvg,
 } from "../src/index.ts";
-
-/** WCAG 2.1 相对亮度（测试用，输入 #rrggbb）。 */
-function relativeLuminance(hex: string): number {
-  const channels = hex
-    .replace("#", "")
-    .match(/../g)!
-    .map((part) => Number.parseInt(part, 16) / 255)
-    .map((value) => (value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4));
-  return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
-}
 
 describe("mermaidPlugin (@md-editor/syntax-plugins)", () => {
   describe("Incremental safety & fallback", () => {
@@ -201,27 +189,6 @@ describe("mermaidPlugin (@md-editor/syntax-plugins)", () => {
       const result = await renderMermaidSvg("invalid graph syntax %% %%% broken");
       // 语法错误时应返回 error 说明，不抛出异常
       expect(result.error).toBeDefined();
-    });
-
-    it("uses a dark-theme edge label background with >= 4.5:1 contrast", () => {
-      const dark = mermaidThemeConfig(true);
-      expect(dark.theme).toBe("dark");
-      expect(dark.themeVariables?.edgeLabelBackground).toBe(
-        MERMAID_DARK_THEME_VARIABLES.edgeLabelBackground,
-      );
-      expect(mermaidThemeConfig(false)).toEqual({ theme: "default" });
-
-      // Mermaid dark 主题默认连线标签文字 #cccccc；按 WCAG 2.1 计算 sRGB 对比度。
-      const lighter = Math.max(
-        relativeLuminance("#cccccc"),
-        relativeLuminance(dark.themeVariables!.edgeLabelBackground),
-      );
-      const darker = Math.min(
-        relativeLuminance("#cccccc"),
-        relativeLuminance(dark.themeVariables!.edgeLabelBackground),
-      );
-      const contrast = (lighter + 0.05) / (darker + 0.05);
-      expect(contrast).toBeGreaterThanOrEqual(4.5);
     });
 
     it("deduplicates concurrent in-flight requests for the same diagram and theme", async () => {

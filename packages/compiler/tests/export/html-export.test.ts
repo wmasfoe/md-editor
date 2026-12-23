@@ -62,45 +62,60 @@ describe("html-export", () => {
     expect(result.linkedHtml).toContain('<svg id="test-mermaid">');
   });
 
-  it("sizes exported mermaid SVG from its natural width and fits narrow containers", async () => {
+  it("lets exported mermaid SVGs keep natural dimensions and fit narrow containers", async () => {
     const result = await exportDocumentHtml("# Chart\n\n```mermaid\ngraph TD\nA-->B\n```", {
       renderMermaidSvg: async () => ({
         svg: '<svg width="100%" viewBox="0 0 632 174" style="max-width: 632px"></svg>',
       }),
     });
 
+    // 容器内层占满可用宽度，修复 width="100%" 无包含块时退化成 300px
     expect(result.standaloneHtml).toMatch(
       /\.cm-md-mermaid-svg\s*\{[^}]*width:\s*100%[^}]*min-width:\s*0/s,
     );
+    // 不强制 SVG width:100%：Mermaid 靠 inline max-width 取自然宽，固定尺寸 SVG 保持固有尺寸
     expect(result.standaloneHtml).toMatch(
-      /\.cm-md-mermaid-svg svg\s*\{[^}]*width:\s*100%[^}]*height:\s*auto/s,
+      /\.cm-md-mermaid-svg svg\s*\{[^}]*max-width:\s*100%[^}]*height:\s*auto/s,
+    );
+    expect(result.standaloneHtml).not.toMatch(
+      /\.cm-md-mermaid-svg svg\s*\{[^}]*[;{]\s*width:\s*100%/s,
     );
   });
 
-  it("keeps print theme paper readable with backgrounds disabled without affecting screen", async () => {
-    const result = await exportDocumentHtml("# Print\n\nBody", {
+  it("prints readable dark paper with backgrounds disabled while scoping overrides to dark exports", async () => {
+    const dark = await exportDocumentHtml("# Print\n\nBody", {
+      isDark: true,
       customCss: ":root { --theme-bg: #191715; --theme-text: #dcd6cc; --theme-surface: #191715; }",
     });
+    const light = await exportDocumentHtml("# Print\n\nBody", {
+      isDark: false,
+      customCss: ":root { --theme-bg: #faf8f4; --theme-text: #34302b; --theme-surface: #faf8f4; }",
+    });
 
-    expect(result.standaloneHtml).toMatch(
-      /@media print\s*\{\s*@page\s*\{[^}]*background:\s*var\(--theme-bg/s,
+    expect(dark.standaloneHtml).toContain('<html lang="en" data-export-color-scheme="dark">');
+    expect(light.standaloneHtml).toContain('<html lang="en" data-export-color-scheme="light">');
+    // 仅深色导出注入 @page 背景与强制打印色彩；浅色保留浏览器“背景图形”开关
+    expect(dark.standaloneHtml).toContain(
+      "@media print { @page { background: var(--theme-bg, #191715); } }",
     );
-    expect(result.standaloneHtml).toMatch(
-      /@media print\s*\{[\s\S]*html, body, body \*\s*\{[^}]*print-color-adjust:\s*exact/s,
+    expect(light.standaloneHtml).not.toContain("@page { background:");
+    expect(dark.standaloneHtml).toMatch(
+      /@media print\s*\{[\s\S]*html\[data-export-color-scheme="dark"\]\s*\{[^}]*print-color-adjust:\s*exact/s,
     );
+    // 全局打印色彩规则只挂在深色导出属性下，不能无条件作用于 body *
+    expect(dark.standaloneHtml).not.toMatch(/@media print\s*\{?\s*html, body, body \*\s*\{/s);
     // 屏幕规则保持主题变量驱动，不被打印兜底覆盖
-    expect(result.standaloneHtml).toContain(
-      "body {\n  background-color: var(--theme-bg, #ffffff);",
-    );
+    expect(dark.standaloneHtml).toContain("body {\n  background-color: var(--theme-bg, #ffffff);");
   });
 
-  it("scopes exported typography overrides away from mermaid foreignObject labels", async () => {
-    const result = await exportDocumentHtml("# Fonts\n\nBody", {
+  it("scopes exported typography and print code fonts away from mermaid foreignObject labels", async () => {
+    const result = await exportDocumentHtml("# Fonts\n\n```mermaid\ngraph TD\nA-->B\n```", {
       proseFontFamily: '"Test Serif", serif',
+      codeFontFamily: '"Test Mono", monospace',
       fontSize: 17,
     });
 
-    // 防止 17px 覆盖 Mermaid 按 16px 测量好的 foreignObject 宽度，裁切中文末字
+    // 防止 17px / 主题字体覆盖 Mermaid 按 16px 测量好的 foreignObject 宽度，裁切中文末字
     expect(result.standaloneHtml).toContain(
       "p:not(.cm-md-mermaid-container):not(.cm-md-mermaid-container *)",
     );
@@ -108,6 +123,17 @@ describe("html-export", () => {
       "div:not(.cm-md-mermaid-container):not(.cm-md-mermaid-container *)",
     );
     expect(result.standaloneHtml).not.toMatch(/\n\s*div \{ font-size:/);
+    // 打印等宽字体同样排除图表内部，避免屏幕/打印 code 标签字体不一致导致溢出
+    expect(result.standaloneHtml).toContain(
+      ":is(code, pre, pre code, .cm-md-inline-code):not(.cm-md-mermaid-container):not(.cm-md-mermaid-container *)",
+    );
+    // 图表容器内还原基础 code/pre 盒模型与字体，避免导出正文样式撑宽 foreignObject
+    expect(result.standaloneHtml).toMatch(
+      /\.cm-md-mermaid-container code\s*\{[^}]*font-family:\s*monospace[^}]*padding:\s*0/s,
+    );
+    expect(result.standaloneHtml).toMatch(
+      /\.cm-md-mermaid-container pre code\s*\{[^}]*display:\s*inline/s,
+    );
   });
 
   it("injects prose and code fonts and font sizes into document", async () => {

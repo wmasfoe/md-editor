@@ -347,8 +347,9 @@ img { max-width: 100%; height: auto; border-radius: 6px; border: 1px solid var(-
   break-inside: avoid;
 }
 /* 导出页容器是 flex 居中；内层若不占满可用宽度，SVG 的 width="100%" 会退化成
-   替换元素默认 300px 宽（D1）。明确 width:100% 后，SVG 以 Mermaid 写入的
-   inline max-width（自然尺寸）为上限，容器更窄时按 viewBox 等比缩小。 */
+   替换元素默认 300px 宽（D1）。内层占满宽度后，SVG 保留自身宽度：
+   - Mermaid 生成 SVG 自带 width="100%" 与 inline max-width=自然尺寸，取两者较小值；
+   - 第三方 renderer 返回的固定宽高 SVG 不被拉伸，容器更窄时仅由 max-width 等比收缩。 */
 .cm-md-mermaid-svg {
   display: flex;
   justify-content: center;
@@ -357,10 +358,47 @@ img { max-width: 100%; height: auto; border-radius: 6px; border: 1px solid var(-
   min-width: 0;
 }
 .cm-md-mermaid-svg svg {
-  width: 100%;
   max-width: 100%;
   height: auto;
   display: block;
+}
+/* Mermaid 在 foreignObject 内按自身 SVG 字体/16px 预先量字并写死宽度；
+   导出页基础正文/代码样式不得改变标签内部的字体、盒模型或装饰，否则中文或
+   <code>/<pre> 标签会超出测量宽度被裁切。仅在图表容器内还原为 Mermaid 测量时的样式。 */
+.cm-md-mermaid-container p {
+  margin: 0;
+}
+.cm-md-mermaid-container code {
+  font-family: monospace;
+  font-size: inherit;
+  line-height: inherit;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+}
+.cm-md-mermaid-container pre {
+  margin: 0;
+  font-family: monospace;
+  font-size: inherit;
+  line-height: inherit;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  overflow: visible;
+}
+.cm-md-mermaid-container pre code {
+  display: inline;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  overflow: visible;
 }
 
 /* Highlight.js Syntax Theme */
@@ -385,16 +423,26 @@ pre code.hljs { background: var(--theme-code-bg, #f6f8fa); color: var(--theme-co
 @media print {
   @page {
     margin: 15mm 20mm;
-    background: var(--theme-bg, #ffffff);
   }
-  /* 浏览器打印关闭“背景图形”时，默认会丢弃主题纸色，深色主题只剩浅色文字落在白纸上。
-     仅在打印介质内强制绘制主题背景（不污染屏幕与 WKWebView createPDF 的原生主题纸色）。 */
-  html, body, body * {
+  /* 深色导出在浏览器关闭“背景图形”时默认会丢弃主题纸色，只剩浅色文字落在白纸上。
+     仅在深色导出（html[data-export-color-scheme="dark"]）与打印介质内强制绘制主题背景；
+     浅色导出仍遵循浏览器“背景图形”开关，屏幕与 WKWebView createPDF 不受影响。 */
+  html[data-export-color-scheme="dark"] {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+    background-color: var(--theme-bg, #191715) !important;
+  }
+  html[data-export-color-scheme="dark"] body,
+  html[data-export-color-scheme="dark"] body * {
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
   }
-  html {
-    background-color: var(--theme-bg, #ffffff) !important;
+  html[data-export-color-scheme="dark"] body {
+    background-color: var(--theme-bg, #191715) !important;
+    color: var(--theme-text, #dcd6cc) !important;
+  }
+  html[data-export-color-scheme="dark"] .cm-md-mermaid-container {
+    background: var(--theme-surface, var(--theme-bg, #191715)) !important;
   }
   body {
     background-color: var(--theme-bg, #ffffff) !important;
@@ -405,17 +453,14 @@ pre code.hljs { background: var(--theme-code-bg, #f6f8fa); color: var(--theme-co
     max-width: 100% !important;
     line-height: var(--theme-editor-line-height, 1.62) !important;
   }
-  .cm-md-mermaid-container {
-    background: var(--theme-surface, var(--theme-bg, #ffffff)) !important;
-  }
-  code, pre, pre code, .cm-md-inline-code {
+  :is(code, pre, pre code, .cm-md-inline-code):not(.cm-md-mermaid-container):not(.cm-md-mermaid-container *) {
     font-family: var(--theme-mono-font, ui-monospace, monospace) !important;
   }
   pre, blockquote, table, .katex-display, .cm-callout, .cm-md-mermaid-container, figure, img {
     break-inside: avoid;
     page-break-inside: avoid;
   }
-  /* 打印字体不进入 Mermaid foreignObject，避免覆盖 SVG 自身 16px 量字结果导致中文末字裁切。 */
+  /* 打印字体不进入 Mermaid foreignObject，避免覆盖 SVG 自身 16px 量字结果导致中文/代码标签裁切。 */
   :where(body, p, li, td, th, blockquote, div):not(.cm-md-mermaid-container):not(.cm-md-mermaid-container *) {
     font-family: var(--theme-font, inherit) !important;
   }
@@ -425,7 +470,7 @@ pre code.hljs { background: var(--theme-code-bg, #f6f8fa); color: var(--theme-co
     page-break-after: avoid;
     color: var(--theme-title, inherit) !important;
   }
-  a {
+  a:not(.cm-md-mermaid-container):not(.cm-md-mermaid-container *) {
     color: var(--theme-primary, inherit);
     text-decoration: underline;
   }

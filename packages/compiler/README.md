@@ -17,7 +17,7 @@ Turns Markdown into HTML without a DOM and without CodeMirror. It runs in any Ja
 | `renderStaticDocument(markdown, options?)` | a full HTML string | A standalone page with the CSS, KaTeX styles and a dark mode media query inlined |
 | `await exportDocumentHtml(markdown, options?)` | `{ standaloneHtml, linkedHtml, title }` | Export. `standaloneHtml` is one file with images inlined as base64. `linkedHtml` keeps relative resource links. Pass `resolveImageDataUrl` and `renderMermaidSvg` to inline images and diagrams. |
 
-Code blocks are highlighted with `highlight.js` and formulas are rendered with `katex`. Input above 2 MB (`maxBytes`) is truncated. `options.title` overrides the title, which otherwise comes from front matter or the first H1. `options.customCss` adds CSS to the full document, and `options.customRenderer` lets you replace the output for specific tokens.
+Code blocks are highlighted with `highlight.js` and formulas are rendered with `katex`. Input above 2 MB (`maxBytes`) is truncated. `options.title` overrides the title, which otherwise comes from front matter or the first H1. `options.customCss` adds CSS to the full document, and `options.customRenderer` lets you replace the output for specific tokens. Pass `options.isDark: true` for dark-theme exports so the print fallback keeps the dark paper color when backgrounds are disabled; light exports keep the browser's background-graphics preference.
 
 ## Usage
 

@@ -27,6 +27,11 @@ export interface HtmlExportOptions extends StaticDocumentOptions {
    * 编辑器字号大小 (px)
    */
   readonly fontSize?: number;
+  /**
+   * 当前导出主题是否为深色。仅用于打印样式：深色导出强制绘制主题纸色，
+   * 浅色导出保持浏览器“背景图形”开关行为；不影响屏幕样式。
+   */
+  readonly isDark?: boolean;
 }
 
 export interface HtmlExportResult {
@@ -275,9 +280,18 @@ export async function exportDocumentHtml(
 
   // options.customCss (主题样式) 位于前，用户指定的 fontCss 位于后，确保显式选择的排版字体优先级最高
   const customCssWithFonts = [options.customCss ?? "", fontCss].filter(Boolean).join("\n");
-  const extraCss = options.printPageCss
-    ? `${customCssWithFonts}\n@media print { ${options.printPageCss} }`
-    : customCssWithFonts;
+  // @page 背景不能按 html 属性选择器限定，只能随深色导出注入；浅色不注入以保留原打印行为。
+  const darkPrintPageCss = options.isDark
+    ? "@media print { @page { background: var(--theme-bg, #191715); } }"
+    : "";
+  const extraCss = [
+    customCssWithFonts,
+    darkPrintPageCss,
+    options.printPageCss ? `@media print { ${options.printPageCss} }` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+  const exportColorScheme = options.isDark ? "dark" : "light";
 
   // 1. Mermaid 图表转换为矢量 SVG (若提供了 mermaid 渲染器)
   const contentWithMermaid = await inlineMermaidSvg(rendered.html, options.renderMermaidSvg);
@@ -290,6 +304,7 @@ export async function exportDocumentHtml(
   const linkedHtml = createStaticDocumentHtml(linkedRenderResult, {
     ...renderOptions,
     customCss: extraCss,
+    exportColorScheme,
   });
 
   // 3. standaloneHtml: 内联图片并包装
@@ -304,6 +319,7 @@ export async function exportDocumentHtml(
   const standaloneHtml = createStaticDocumentHtml(standaloneRenderResult, {
     ...renderOptions,
     customCss: extraCss,
+    exportColorScheme,
   });
 
   return {
