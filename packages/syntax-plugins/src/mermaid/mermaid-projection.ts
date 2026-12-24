@@ -381,8 +381,8 @@ export class MermaidBlockWidget extends WidgetType {
         event.stopPropagation();
         if (graphicalEditButton.disabled) return;
         hostPorts.openGraphicalCodeBlockEditor?.({
-          recordId: this.recordId,
-          provider: mermaidGraphicalEditor,
+          providerId: mermaidGraphicalEditor.id,
+          target: { kind: "record", recordId: this.recordId },
         });
       });
     }

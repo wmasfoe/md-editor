@@ -13,6 +13,7 @@ import {
   useEditorUiActions,
 } from "@md-editor/app-ui";
 import { type CodeMirrorEditorPorts } from "@md-editor/editor";
+import { createMermaidGraphicalEditorRequest } from "@md-editor/syntax-plugins";
 import { configureI18n, useTranslation, changeLanguage } from "@md-editor/i18n";
 import type { MarkdownFileTreeNode, MarkdownFolder } from "@md-editor/file-system";
 import { WebHeader } from "./components/WebHeader";
@@ -564,7 +565,8 @@ function MainWebEditorApp({
         onExport={handleExport}
         onInsertDiagram={
           ports && settings.plugins.enabled["markdown.mermaid"] !== false
-            ? (type) => ports.executeFormatting(`insert.mermaid.${type}`)
+            ? (type) =>
+                ports.openGraphicalCodeBlockEditor(createMermaidGraphicalEditorRequest(type))
             : undefined
         }
       />

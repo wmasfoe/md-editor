@@ -36,8 +36,12 @@ export type MediaViewerContent =
 export interface MediaViewerZoomPan {
   /** 上限（以内容 1:1 为 100%）；下限恒为 contain 比例。 */
   readonly maxScale?: number;
-  /** 平移限位余量。 */
-  readonly marginRatio?: number;
+  /**
+   * 每轴视口与缩放后内容较小尺寸的无量纲重叠比例，默认 0.1。
+   * 例如较小尺寸为 500px 时，0.1 表示 50px；0 有效，非有限值回退默认值。
+   * 有限值不截断，平移区间不可满足时该轴居中。
+   */
+  readonly panMargin?: number;
 }
 
 export interface MediaViewerKeyEvent {
@@ -118,7 +122,10 @@ const IDENTITY_TRANSFORM: ViewerTransform = Object.freeze({ scale: 1, x: 0, y: 0
 function resolveLimits(zoomPan: MediaViewerZoomPan): ZoomPanLimits {
   return {
     maxScale: zoomPan.maxScale ?? DEFAULT_ZOOM_PAN_LIMITS.maxScale,
-    marginRatio: zoomPan.marginRatio ?? DEFAULT_ZOOM_PAN_LIMITS.marginRatio,
+    marginRatio:
+      zoomPan.panMargin !== undefined && Number.isFinite(zoomPan.panMargin)
+        ? zoomPan.panMargin
+        : DEFAULT_ZOOM_PAN_LIMITS.marginRatio,
   };
 }
 

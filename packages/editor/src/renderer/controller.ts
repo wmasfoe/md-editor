@@ -33,7 +33,10 @@ import type {
 } from "@md-editor/core";
 import { WysiwygDiagnostics } from "../diagnostics.ts";
 import type { RendererTransactionOrigin } from "../origin.ts";
-import type { MarkdownSyntaxPlugin } from "@md-editor/plugin-sdk/syntax";
+import type {
+  GraphicalCodeBlockEditorRequest,
+  MarkdownSyntaxPlugin,
+} from "@md-editor/plugin-sdk/syntax";
 import type { Disposable } from "@md-editor/plugin-sdk";
 import { SyntaxPluginRegistry } from "@md-editor/plugin-sdk/syntax";
 import {
@@ -207,11 +210,11 @@ export class CodeMirrorRendererController {
       getView: () => this.#view,
       isDestroyed: () => this.#destroyed,
     });
-
     const initialPlugins = options.plugins ?? [];
     this.#syntaxRegistry = new SyntaxPluginRegistry(initialPlugins);
     this.#graphicalCodeEditors = new GraphicalCodeEditorCoordinator({
       view: () => this.#view,
+      registry: this.#syntaxRegistry,
       parent: options.parent,
       translateEditorMessage:
         options.syntaxPluginHostPorts?.translateEditorMessage ?? options.translateEditorMessage,
@@ -238,7 +241,7 @@ export class CodeMirrorRendererController {
       suggestionLabelsCompartment: this.#suggestionLabelsCompartment,
       finishComposition: () => finishComposition(this.#documentProtocolContext()),
       commitIsolatedEdit: (spec) => this.#documentProtocolContext().commitIsolatedEdit(spec),
-      editMermaid: () => this.executeFormatting("edit.mermaid"),
+      editMermaid: () => this.#graphicalCodeEditors.openShortcut(),
       formattingKeymapCompartment: this.#formattingKeymapCompartment,
       editorKeymapCompartment: this.#editorKeymapCompartment,
       handleViewUpdate: (update) => this.#handleViewUpdate(update),
@@ -403,14 +406,11 @@ export class CodeMirrorRendererController {
 
   executeFormatting(commandId: string): boolean {
     if (this.#destroyed) return false;
-    const graphical = this.#graphicalCodeEditors.executeFormatting(
-      commandId,
-      this.#syntaxRegistry.plugins.flatMap((plugin) =>
-        plugin.graphicalEditor ? [plugin.graphicalEditor] : [],
-      ),
-    );
-    if (graphical !== null) return graphical;
     return executeViewFormatting(this.#documentProtocolContext(), commandId);
+  }
+
+  openGraphicalCodeBlockEditor(request: GraphicalCodeBlockEditorRequest): boolean {
+    return this.#graphicalCodeEditors.open(request);
   }
 
   #isGraphicalEditBusy(): boolean {
@@ -435,7 +435,7 @@ export class CodeMirrorRendererController {
     this.#keymapEffects = applyEditorKeymapOverrides(
       this.#view,
       [this.#formattingKeymapCompartment, this.#editorKeymapCompartment],
-      () => this.executeFormatting("edit.mermaid"),
+      () => this.#graphicalCodeEditors.openShortcut(),
       this.#options.onToggleSourceMode,
       customKeymaps,
       () => this.openFind(),

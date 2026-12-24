@@ -25,6 +25,7 @@ import type { WysiwygDiagnosticsSnapshot } from "../diagnostics.ts";
 import type {
   EditorMessageTranslator,
   MarkdownSyntaxPlugin,
+  GraphicalCodeBlockEditorRequest,
   SyntaxPluginHostPorts,
 } from "@md-editor/plugin-sdk/syntax";
 import type { Disposable } from "@md-editor/plugin-sdk";
@@ -256,6 +257,7 @@ export interface CodeMirrorRenderer {
   deleteBlock(): boolean;
   /** 执行 Markdown 常用格式化命令 */
   executeFormatting(commandId: string): boolean;
+  openGraphicalCodeBlockEditor(request: GraphicalCodeBlockEditorRequest): boolean;
   /** 打开文档内查找面板 */
   openFind(): boolean;
   /** 打开文档内替换面板 */

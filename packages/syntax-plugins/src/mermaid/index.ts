@@ -16,6 +16,14 @@ export { buildMermaidLayoutDecorations, MermaidBlockWidget } from "./mermaid-pro
 export { renderMermaidSvg } from "./mermaid-loader.ts";
 export { mermaidGraphicalEditor } from "./mermaid-graphical-editor.ts";
 
+/** Host-facing request for the built-in Mermaid diagram templates. */
+export function createMermaidGraphicalEditorRequest(diagramType: "flowchart" | "sequence") {
+  return {
+    providerId: mermaidGraphicalEditor.id,
+    target: { kind: "create" as const, diagramType, infoString: "mermaid" },
+  };
+}
+
 /**
  * 官方 Mermaid 图表扩展插件（Mermaid Syntax Plugin）。
  * 遵循增量降级与架构解耦契约：
@@ -27,6 +35,7 @@ export const mermaidPlugin: MarkdownSyntaxPlugin = Object.freeze({
   name: "Mermaid Diagram",
   markdownExtension: mermaidMarkdownExtension,
   graphicalEditor: mermaidGraphicalEditor,
+  graphicalEditorShortcut: { language: "mermaid" },
   nodePolicies: Object.freeze({
     [MERMAID_NODES.MermaidBlock]: Object.freeze({
       kind: "mermaid-block" as MarkdownSyntaxKind,

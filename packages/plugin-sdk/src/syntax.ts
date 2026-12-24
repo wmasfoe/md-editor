@@ -16,6 +16,9 @@ export interface MarkdownSyntaxPlugin {
   /** Optional interactive editor for supported fenced code blocks. */
   readonly graphicalEditor?: GraphicalCodeBlockEditorProvider;
 
+  /** Opt this provider into the editor's existing graphical-edit shortcut. */
+  readonly graphicalEditorShortcut?: { readonly language: string };
+
   /** 插件展示名称 */
   readonly name: string;
 
@@ -109,6 +112,15 @@ export interface GraphicalCodeBlockDiagramType {
   readonly id: string;
   readonly label: string;
   readonly initialSource: string;
+}
+
+/** Explicit provider and target for an editor-owned graphical session. */
+export interface GraphicalCodeBlockEditorRequest {
+  readonly providerId: string;
+  readonly target:
+    | { readonly kind: "record"; readonly recordId: string }
+    | { readonly kind: "selection"; readonly language?: string }
+    | { readonly kind: "create"; readonly diagramType: string; readonly infoString: string };
 }
 
 export interface GraphicalCodeBlockEditorHandle {
@@ -401,7 +413,11 @@ export type MediaViewerContent =
 export interface MediaViewerZoomPan {
   /** 上限（以内容 1:1 为 100%）；下限恒为 contain 比例。 */
   readonly maxScale?: number;
-  /** 平移限位余量。 */
+  /**
+   * 无量纲比例，默认 0.1；每轴乘以视口和缩放后内容的较小尺寸，得到最小重叠距离。
+   * 例如较小尺寸为 500px 时，0.1 表示 50px。0 有效；非有限值回退默认值。
+   * 不限制有限值的范围；平移区间不可满足时在该轴居中。
+   */
   readonly panMargin?: number;
 }
 
@@ -452,10 +468,7 @@ export interface SyntaxPluginHostPorts {
   /** 按宿主元素关闭媒体查看器；未提供时由宿主自行在 destroy 时清理。 */
   readonly closeMediaViewerFor?: (host: HTMLElement) => void;
   /** Open a protected, editor-owned source session for a plugin code block. */
-  readonly openGraphicalCodeBlockEditor?: (input: {
-    readonly recordId: string;
-    readonly provider: GraphicalCodeBlockEditorProvider;
-  }) => void;
+  readonly openGraphicalCodeBlockEditor?: (input: GraphicalCodeBlockEditorRequest) => boolean;
   /** Check the record against the state being rendered, including during view construction. */
   readonly canOpenGraphicalCodeBlockEditor?: (state: EditorState, recordId: string) => boolean;
   /** Focus and reveal a code block in the host's source editor. */

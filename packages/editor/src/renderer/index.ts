@@ -13,7 +13,10 @@ import type {
   ModeReceipt,
   ModeRequest,
 } from "@md-editor/core";
-import type { MarkdownSyntaxPlugin } from "@md-editor/plugin-sdk/syntax";
+import type {
+  GraphicalCodeBlockEditorRequest,
+  MarkdownSyntaxPlugin,
+} from "@md-editor/plugin-sdk/syntax";
 import type { SuggestionInput, SuggestionLabels } from "../wysiwyg/view/suggestion-model.ts";
 import type { InsertBlockInput } from "../wysiwyg/editing/block-insertion.ts";
 import type {
@@ -103,6 +106,8 @@ function createRendererFacade(controller: CodeMirrorRendererController): CodeMir
     duplicateBlock: () => controller.duplicateBlock(),
     deleteBlock: () => controller.deleteBlock(),
     executeFormatting: (commandId: string) => controller.executeFormatting(commandId),
+    openGraphicalCodeBlockEditor: (request: GraphicalCodeBlockEditorRequest) =>
+      controller.openGraphicalCodeBlockEditor(request),
     openFind: () => controller.openFind(),
     openReplace: () => controller.openReplace(),
     setKeymaps: (customKeymaps: ReadonlyMap<string, string>) =>

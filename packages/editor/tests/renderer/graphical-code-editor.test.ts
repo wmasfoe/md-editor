@@ -199,11 +199,126 @@ async function openThroughRenderer(
 ) {
   const record = setupResult.view.state.field(markdownRangeIndexField).byKind("deferred-code")[0]!;
   const ports = setupResult.view.state.facet(syntaxPluginHostPortsFacet) as SyntaxPluginHostPorts;
-  ports.openGraphicalCodeBlockEditor?.({ recordId: record.id, provider: p });
+  ports.openGraphicalCodeBlockEditor?.({
+    providerId: p.id,
+    target: { kind: "record", recordId: record.id },
+  });
   await vi.waitFor(() => expect(activeDialog()).toBeTruthy());
 }
 
+function graphicalCreateRequest(providerId: string, diagramType = "flowchart") {
+  return { providerId, target: { kind: "create" as const, diagramType, infoString: "custom" } };
+}
+
 describe("graphical code editor", () => {
+  it("matches a selection language without discarding fence attributes or casing", async () => {
+    const mounted = vi.fn();
+    const graphProvider = provider(mounted);
+    const markdown = "```MERMAID title=example\nflowchart TD\n A-->B\n```";
+    const host = setup([graphicalMetadataPlugin(graphProvider)], markdown);
+    host.view.dispatch({ selection: { anchor: markdown.indexOf("flowchart") } });
+    expect(
+      host.renderer.openGraphicalCodeBlockEditor({
+        providerId: graphProvider.id,
+        target: { kind: "selection", language: "other" },
+      }),
+    ).toBe(false);
+    expect(
+      host.renderer.openGraphicalCodeBlockEditor({
+        providerId: graphProvider.id,
+        target: { kind: "selection", language: "mermaid" },
+      }),
+    ).toBe(true);
+    await vi.waitFor(() => expect(mounted).toHaveBeenCalledOnce());
+    [...activeDialog().querySelectorAll<HTMLButtonElement>("button")]
+      .find((button) => button.textContent === "Cancel")!
+      .click();
+  });
+
+  it("routes an existing fence to the requested provider and cancellation preserves the document", async () => {
+    const firstMount = vi.fn();
+    const secondMount = vi.fn();
+    const first = { ...provider(firstMount), id: "provider.first" };
+    const second = { ...provider(secondMount), id: "provider.second" };
+    const host = setup([
+      graphicalMetadataPlugin(first),
+      { id: "plugin.second", name: "Second", graphicalEditor: second },
+    ]);
+    const record = host.view.state.field(markdownRangeIndexField).byKind("deferred-code")[0]!;
+    expect(
+      host.renderer.openGraphicalCodeBlockEditor({
+        providerId: second.id,
+        target: { kind: "record", recordId: record.id },
+      }),
+    ).toBe(true);
+    await vi.waitFor(() => expect(secondMount).toHaveBeenCalledTimes(1));
+    expect(firstMount).not.toHaveBeenCalled();
+    [...activeDialog().querySelectorAll<HTMLButtonElement>("button")]
+      .find((button) => button.textContent === "Cancel")!
+      .click();
+    expect(host.view.state.doc.toString()).toBe(host.markdown);
+    expect(host.renderer.undo()).toBe(false);
+  });
+
+  it("routes by provider identity regardless of registration order and rejects removed providers", async () => {
+    const firstMount = vi.fn();
+    const secondMount = vi.fn();
+    const first = { ...provider(firstMount), id: "provider.first" };
+    const second = { ...provider(secondMount), id: "provider.second" };
+    const firstPlugin = { id: "plugin.first", name: "First", graphicalEditor: first };
+    const secondPlugin = { id: "plugin.second", name: "Second", graphicalEditor: second };
+    const host = setup([secondPlugin, firstPlugin]);
+    expect(host.renderer.openGraphicalCodeBlockEditor(graphicalCreateRequest("missing"))).toBe(
+      false,
+    );
+    expect(
+      host.renderer.openGraphicalCodeBlockEditor(graphicalCreateRequest(first.id, "missing")),
+    ).toBe(false);
+    expect(host.renderer.openGraphicalCodeBlockEditor(graphicalCreateRequest(first.id))).toBe(true);
+    await vi.waitFor(() => expect(firstMount).toHaveBeenCalledTimes(1));
+    expect(secondMount).not.toHaveBeenCalled();
+    [...activeDialog().querySelectorAll<HTMLButtonElement>("button")]
+      .find((button) => button.textContent === "Cancel")!
+      .click();
+    host.renderer.setSyntaxPlugins([firstPlugin, secondPlugin]);
+    expect(host.renderer.openGraphicalCodeBlockEditor(graphicalCreateRequest(second.id))).toBe(
+      true,
+    );
+    await vi.waitFor(() => expect(secondMount).toHaveBeenCalledTimes(1));
+    [...activeDialog().querySelectorAll<HTMLButtonElement>("button")]
+      .find((button) => button.textContent === "Cancel")!
+      .click();
+    host.renderer.setSyntaxPlugins([]);
+    expect(host.renderer.openGraphicalCodeBlockEditor(graphicalCreateRequest(first.id))).toBe(
+      false,
+    );
+    const registration = host.renderer.addSyntaxPlugin(firstPlugin);
+    const duplicate = host.renderer.addSyntaxPlugin({
+      id: "plugin.duplicate",
+      name: "Duplicate",
+      graphicalEditor: { ...first },
+    });
+    expect(host.renderer.openGraphicalCodeBlockEditor(graphicalCreateRequest(first.id))).toBe(
+      false,
+    );
+    duplicate.dispose();
+    expect(host.renderer.openGraphicalCodeBlockEditor(graphicalCreateRequest(first.id))).toBe(true);
+    await vi.waitFor(() => expect(firstMount).toHaveBeenCalledTimes(2));
+    registration.dispose();
+    const replacement = host.renderer.addSyntaxPlugin(firstPlugin);
+    const dialog = activeDialog();
+    dialog.querySelector<HTMLButtonElement>(".md-editor-graphical-code-editor__apply")!.click();
+    expect(host.view.state.doc.toString()).toBe(host.markdown);
+    expect(dialog.querySelector('[role="status"]')?.textContent).toContain("no longer available");
+    [...dialog.querySelectorAll<HTMLButtonElement>("button")]
+      .find((button) => button.textContent === "Cancel")!
+      .click();
+    replacement.dispose();
+    expect(host.renderer.openGraphicalCodeBlockEditor(graphicalCreateRequest(first.id))).toBe(
+      false,
+    );
+  });
+
   it("applies a protected body-only local transaction with one undo and redo", async () => {
     const setupResult = setup();
     setupResult.focusReturn.focus();
@@ -306,7 +421,12 @@ describe("graphical code editor", () => {
       onChange = callback;
     });
     const create = setup([{ id: "mermaid", name: "Mermaid", graphicalEditor: graphProvider }]);
-    expect(create.renderer.executeFormatting("insert.mermaid.flowchart")).toBe(true);
+    expect(
+      create.renderer.openGraphicalCodeBlockEditor({
+        providerId: "mermaid",
+        target: { kind: "create", diagramType: "flowchart", infoString: "mermaid" },
+      }),
+    ).toBe(true);
     await vi.waitFor(() => expect(activeDialog()).toBeTruthy());
     expect(create.documentState.getSnapshot().contentRevision).toBe(0);
     expect(create.view.state.doc.toString()).toBe(create.markdown);
@@ -343,7 +463,12 @@ describe("graphical code editor", () => {
         markdown,
       );
       create.view.dispatch({ selection: { anchor: markdown.indexOf(cursorText) } });
-      expect(create.renderer.executeFormatting("insert.mermaid.flowchart")).toBe(true);
+      expect(
+        create.renderer.openGraphicalCodeBlockEditor({
+          providerId: "mermaid",
+          target: { kind: "create", diagramType: "flowchart", infoString: "mermaid" },
+        }),
+      ).toBe(true);
       await vi.waitFor(() => expect(activeDialog()).toBeTruthy());
       const dialog = activeDialog();
       onChange("flowchart TD\n  A[created]");
@@ -367,7 +492,12 @@ describe("graphical code editor", () => {
   it("keeps create cancellation, read-only, stale, and IME paths write-free", async () => {
     const graphProvider = provider(() => {});
     const create = setup([{ id: "mermaid", name: "Mermaid", graphicalEditor: graphProvider }]);
-    expect(create.renderer.executeFormatting("insert.mermaid.sequence")).toBe(true);
+    expect(
+      create.renderer.openGraphicalCodeBlockEditor({
+        providerId: "mermaid",
+        target: { kind: "create", diagramType: "sequence", infoString: "mermaid" },
+      }),
+    ).toBe(true);
     await vi.waitFor(() => expect(activeDialog()).toBeTruthy());
     [...activeDialog().querySelectorAll<HTMLButtonElement>("button")]
       .find((buttonElement) => buttonElement.textContent === "Cancel")!
@@ -377,7 +507,12 @@ describe("graphical code editor", () => {
     expect(create.renderer.undo()).toBe(false);
 
     const noopCreate = setup([{ id: "mermaid", name: "Mermaid", graphicalEditor: graphProvider }]);
-    expect(noopCreate.renderer.executeFormatting("insert.mermaid.flowchart")).toBe(true);
+    expect(
+      noopCreate.renderer.openGraphicalCodeBlockEditor({
+        providerId: "mermaid",
+        target: { kind: "create", diagramType: "flowchart", infoString: "mermaid" },
+      }),
+    ).toBe(true);
     await vi.waitFor(() => expect(activeDialog()).toBeTruthy());
     [...activeDialog().querySelectorAll<HTMLButtonElement>("button")]
       .find((buttonElement) => buttonElement.textContent === "Apply")!
@@ -496,18 +631,16 @@ describe("graphical code editor", () => {
   });
 
   it("blocks graphical Apply during a pending external edit and reconcile requirement", async () => {
+    let updatePending!: (source: string) => void;
+    const pendingProvider = provider((callback) => {
+      updatePending = callback;
+    });
     const pending = setup(
-      [{ id: "mermaid", name: "Mermaid", graphicalEditor: provider(() => {}) }],
+      [{ id: "mermaid", name: "Mermaid", graphicalEditor: pendingProvider }],
       "Before\n\n```mermaid\nflowchart TD\n  A[old]\n```\n\nAfter\n",
       false,
     );
-    let updatePending!: (source: string) => void;
-    await openThroughRenderer(
-      pending,
-      provider((callback) => {
-        updatePending = callback;
-      }),
-    );
+    await openThroughRenderer(pending, pendingProvider);
     updatePending("flowchart TD\n  A[draft]");
     const snapshot = pending.documentState.getSnapshot();
     expect(
@@ -529,17 +662,14 @@ describe("graphical code editor", () => {
     expect(pending.view.state.doc.toString()).toBe(pendingMarkdown);
     expect(pending.documentState.getSnapshot().contentRevision).toBe(0);
 
-    const reconcileProvider = provider(() => {});
+    let updateReconcile!: (source: string) => void;
+    const reconcileProvider = provider((callback) => {
+      updateReconcile = callback;
+    });
     const reconciling = setup([
       { id: "mermaid", name: "Mermaid", graphicalEditor: reconcileProvider },
     ]);
-    let updateReconcile!: (source: string) => void;
-    await openThroughRenderer(
-      reconciling,
-      provider((callback) => {
-        updateReconcile = callback;
-      }),
-    );
+    await openThroughRenderer(reconciling, reconcileProvider);
     updateReconcile("flowchart TD\n  A[draft]");
     const current = reconciling.documentState.getSnapshot();
     expect(
@@ -605,7 +735,12 @@ describe("graphical code editor", () => {
 
     const createProvider = provider(() => {});
     const created = setup([{ id: "mermaid", name: "Mermaid", graphicalEditor: createProvider }]);
-    expect(created.renderer.executeFormatting("insert.mermaid.flowchart")).toBe(true);
+    expect(
+      created.renderer.openGraphicalCodeBlockEditor({
+        providerId: "mermaid",
+        target: { kind: "create", diagramType: "flowchart", infoString: "mermaid" },
+      }),
+    ).toBe(true);
     await vi.waitFor(() => expect(activeDialog()).toBeTruthy());
     created.documentState.replaceDocument(
       { markdown: created.markdown, replaceIntent: "same" },
@@ -665,7 +800,12 @@ describe("graphical code editor", () => {
       },
     };
     const late = setup([{ id: "mermaid", name: "Mermaid", graphicalEditor: slow }]);
-    expect(late.renderer.executeFormatting("insert.mermaid.flowchart")).toBe(true);
+    expect(
+      late.renderer.openGraphicalCodeBlockEditor({
+        providerId: "mermaid",
+        target: { kind: "create", diagramType: "flowchart", infoString: "mermaid" },
+      }),
+    ).toBe(true);
     await vi.waitFor(() => expect(activeDialog()).toBeTruthy());
     late.renderer.destroy();
     expect(lateSignal?.aborted).toBe(true);
@@ -792,7 +932,12 @@ describe("graphical code editor", () => {
     });
     const host = setup([{ id: "mermaid", name: "Mermaid", graphicalEditor: graphProvider }]);
     host.focusReturn.focus();
-    expect(host.renderer.executeFormatting("insert.mermaid.flowchart")).toBe(true);
+    expect(
+      host.renderer.openGraphicalCodeBlockEditor({
+        providerId: "mermaid",
+        target: { kind: "create", diagramType: "flowchart", infoString: "mermaid" },
+      }),
+    ).toBe(true);
     await vi.waitFor(() => expect(activeDialog()).toBeTruthy());
     host.focusReturn.remove();
     update("flowchart TD\n  A[created]");

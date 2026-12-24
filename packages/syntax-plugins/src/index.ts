@@ -21,6 +21,7 @@ export {
 
 export {
   mermaidPlugin,
+  createMermaidGraphicalEditorRequest,
   MERMAID_NODES,
   mermaidMarkdownExtension,
   buildMermaidLayoutDecorations,

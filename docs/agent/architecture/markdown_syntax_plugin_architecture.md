@@ -159,6 +159,8 @@ const handle = ports.addSyntaxPlugin(anotherPlugin);
 
 ## 6. Mermaid 图表插件规范 (`mermaidPlugin`)
 
+图形编辑入口通过 `openGraphicalCodeBlockEditor({ providerId, target })` 精确选择当前已注册的 provider。`target` 为 `{ kind: "record", recordId }`、`{ kind: "selection", language? }` 或 `{ kind: "create", diagramType, infoString }`；创建模板由指定 provider 提供，围栏 info string 由调用方提供。返回 `false` 表示请求无法启动，异步检查不支持的源码在会话内说明原因。provider 卸载或被替换后，现有会话不能再提交，即使同一对象随后重新注册。宿主应映射自己的命令 ID；Mermaid 创建请求由 `createMermaidGraphicalEditorRequest` 提供。插件可通过 `graphicalEditorShortcut.language` 参与现有图形编辑快捷键，多个候选时快捷键不作选择。
+
 ### 6.1 语法契约与 AST 拦截
 - **语法范畴**：标准 Fenced Code Block 代码块，以 ` ```mermaid ` 作为开头定界符；
 - **Lezer Block 拦截**：在 `before: "FencedCode"` 位置挂载解析器，仅当代码块 info 标签以 `mermaid` 开头时提升为 `MermaidBlock` 语法树节点；未加载插件或破坏标记时天然保持为普通代码块（`FencedCode`），零破坏、零丢失。

@@ -94,8 +94,10 @@ export function clampTransform(
   const maxY = viewport.height - marginY;
   return {
     scale: transform.scale,
-    x: minX > maxX ? (minX + maxX) / 2 : clamp(transform.x, minX, maxX),
-    y: minY > maxY ? (minY + maxY) / 2 : clamp(transform.y, minY, maxY),
+    // Compute the midpoint without adding opposite infinities when a finite
+    // but very large margin overflows during multiplication.
+    x: minX > maxX ? (viewport.width - width) / 2 : clamp(transform.x, minX, maxX),
+    y: minY > maxY ? (viewport.height - height) / 2 : clamp(transform.y, minY, maxY),
   };
 }
 

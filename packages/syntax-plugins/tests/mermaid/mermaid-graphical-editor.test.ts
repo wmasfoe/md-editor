@@ -37,8 +37,8 @@ describe("Mermaid graphical editor capability", () => {
     document.body.append(dom);
     button.click();
     expect(openGraphicalCodeBlockEditor).toHaveBeenCalledWith({
-      recordId: "record-1",
-      provider: mermaidGraphicalEditor,
+      providerId: mermaidGraphicalEditor.id,
+      target: { kind: "record", recordId: "record-1" },
     });
     dom.remove();
     widget.destroy(dom);
