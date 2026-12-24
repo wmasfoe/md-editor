@@ -82,12 +82,84 @@ function includesBlock(from: number, to: number, record: MarkdownRangeRecord): b
   return from <= record.fullRange.from && to >= record.fullRange.to;
 }
 
-function cutsBlock(from: number, to: number, record: MarkdownRangeRecord): boolean {
+interface FencedBlockInfo {
+  readonly unclosed: boolean;
+}
+
+function closingFenceMatches(text: string, fenceCharacter: string, fenceLength: number): boolean {
+  const match = /^ {0,3}(`{3,}|~{3,})[ \t]*$/u.exec(text);
+  return Boolean(match && match[1]![0] === fenceCharacter && match[1]!.length >= fenceLength);
+}
+
+/**
+ * Identify fenced blocks from parsed metadata and real fence structure instead
+ * of a fixed business kind. Custom syntax plugins (e.g. a plugin-owned diagram
+ * fence) may expose neither standard codeBlock metadata nor a graphical editor
+ * boundary for nested blocks, so fall back to the parsed marker ranges.
+ */
+function fencedBlockInfo(state: EditorState, record: MarkdownRangeRecord): FencedBlockInfo | null {
+  if (record.codeBlock?.blockKind === "fenced") {
+    return {
+      unclosed:
+        record.codeBlock.blockStatus === "unclosed" || record.codeBlock.closingFenceRange === null,
+    };
+  }
+  if (record.graphicalCodeBlock) {
+    return {
+      unclosed:
+        !record.graphicalCodeBlock.isClosed || record.graphicalCodeBlock.closingFenceRange === null,
+    };
+  }
+  const { doc } = state;
+  const openingLine = doc.lineAt(record.fullRange.from);
+  const openingText = doc.sliceString(record.fullRange.from, openingLine.to);
+  const opening = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(openingText);
+  if (!opening) return null;
+  const fence = opening[1]!;
+  const fenceCharacter = fence[0]!;
+  const fenceLength = fence.length;
+  if (fenceCharacter === "`" && opening[2]!.includes("`")) return null;
+  // Parsed marker children can be materialised as standalone raw-fallback
+  // records on the same fence line. Only treat the record as the fence block
+  // when it owns the opening marker or spans beyond that single line.
+  const fenceStart = record.fullRange.from + opening[1]!.length;
+  const fenceEnd = fenceStart + fenceLength;
+  const parsedOpeningMarker = record.markerRanges.some(
+    (range) => range.from <= fenceStart && range.to >= fenceEnd && range.to <= openingLine.to,
+  );
+  const spansBeyondOpeningLine = record.fullRange.to > openingLine.to;
+  if (!parsedOpeningMarker && !spansBeyondOpeningLine) return null;
+  const closingMarker = record.markerRanges
+    .toReversed()
+    .find(
+      (range) =>
+        doc.lineAt(range.from).number > openingLine.number &&
+        closingFenceMatches(doc.sliceString(range.from, range.to), fenceCharacter, fenceLength),
+    );
+  let closed = closingMarker !== undefined;
+  if (!closed && spansBeyondOpeningLine) {
+    const lastLine = doc.lineAt(Math.max(record.fullRange.from, record.fullRange.to - 1));
+    if (lastLine.number > openingLine.number) {
+      const openingOffset = record.fullRange.from - openingLine.from;
+      const closingText = lastLine.text.slice(Math.min(lastLine.text.length, openingOffset));
+      closed = closingFenceMatches(closingText, fenceCharacter, fenceLength);
+    }
+  }
+  return { unclosed: !closed };
+}
+
+function cutsBlock(
+  from: number,
+  to: number,
+  record: MarkdownRangeRecord,
+  unclosed = false,
+): boolean {
   const range = record.codeBlock?.sourceBlockRange ?? record.fullRange;
   const intersects =
     from === to
       ? range.from < from &&
-        (from < range.to || (from === range.to && record.codeBlock?.blockStatus === "unclosed"))
+        (from < range.to ||
+          (from === range.to && (unclosed || record.codeBlock?.blockStatus === "unclosed")))
       : from < range.to && to > range.from;
   // A leading edit would turn YAML frontmatter into ordinary Markdown.
   if (record.kind === "frontmatter" && from <= range.from && to < range.to) return true;
@@ -137,7 +209,11 @@ export function planBlockInsertion(
   if (index.coverage.to < endLine.to) return { status: "unsupported-position" };
   const records = index.touching(from, to);
   if (
-    records.some((record) => UNSPLITTABLE_BLOCKS.has(record.kind) && cutsBlock(from, to, record))
+    records.some((record) => {
+      const fenced = fencedBlockInfo(state, record);
+      if (!fenced && !UNSPLITTABLE_BLOCKS.has(record.kind)) return false;
+      return cutsBlock(from, to, record, fenced?.unclosed ?? false);
+    })
   ) {
     return { status: "unsupported-position" };
   }
