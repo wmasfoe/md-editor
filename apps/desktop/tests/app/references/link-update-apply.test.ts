@@ -208,7 +208,7 @@ function createHarness(options: HarnessOptions): Harness {
       }
       return { applied, failure: null, rollback: null };
     },
-    applyOpenDocument: (markdown) => {
+    applyOpenDocument: async (markdown) => {
       if (options.throwOnBuffer) throw new Error("renderer exploded");
       bufferWrites.push(markdown);
       if (options.bufferStatus === "skipped") return "skipped";
