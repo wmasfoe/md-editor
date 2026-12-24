@@ -175,7 +175,7 @@ export function useDesktopEditorController({
   // 命令处理器对象：只在依赖变化时重建 —— 每个处理器都闭包住当前文档快照、设置、
   // 渲染器端口与 AI 取消态。域内动作走 core 的契约，宿主自有动作（文件、设置、关于、
   // 侧栏、AI 写作）走应用层的契约；两份契约在同一份对象上并存。
-  // `Required<...>`：接线的宿主必须实现全部 12 个槽位，命令注册了却没有实现会变成静默 no-op。
+  // `Required<...>`：接线的宿主必须实现全部 16 个槽位，命令注册了却没有实现会变成静默 no-op。
   const openBlockInsertion = useCallback(
     (kind: InsertBlockInput["kind"]) => {
       const access = getRendererPorts();

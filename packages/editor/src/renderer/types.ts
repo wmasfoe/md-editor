@@ -210,8 +210,6 @@ export interface MarkdownLintTargetState {
 export type MarkdownLintPortResult =
   { readonly status: "applied" } | { readonly status: "noop" } | { readonly status: "destroyed" };
 
-/** Main-selection snapshot exposed by editor ports. */
-
 /** Client-space caret rectangle exposed by editor ports. */
 export interface SelectionClientRect {
   readonly top: number;
