@@ -1,9 +1,15 @@
 import { createContext, use } from "react";
+import type { CommandContext } from "@md-editor/core";
 import type { InsertBlockInput } from "@md-editor/editor";
 import type { ReferenceLocation } from "../references/reference-index";
 
 export interface DesktopEditorActions {
   readonly dispatchCommand: (id: string) => Promise<void>;
+  /**
+   * 当前分发上下文（document + 本次渲染的 command actions）。命令面板用它读取
+   * `listAvailable` 的真实 `when`/handler 可用性，而不是空 actions 快照。
+   */
+  readonly getCommandContext: () => CommandContext;
   readonly openDocumentFromTree: (filePath: string) => Promise<void>;
   /**
    * 打开文档并滚动到指定行（引用位置列表用）。

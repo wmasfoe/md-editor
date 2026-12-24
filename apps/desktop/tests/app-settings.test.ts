@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { WYSIWYG_FONT_SIZE_MAX, WYSIWYG_FONT_SIZE_MIN } from "@md-editor/app-ui";
+import {
+  WYSIWYG_FONT_SIZE_MAX,
+  WYSIWYG_FONT_SIZE_MIN,
+  mergedBuiltInKeymaps,
+} from "@md-editor/app-ui";
+import { createBuiltInKeymaps } from "@md-editor/core";
 import { validateShortcutDrafts } from "../src/app/controller/settings-controller-helpers";
 import { DEFAULT_SHORTCUT_TEMPLATES } from "../src/app/settings/shortcuts/defaults";
 import {
@@ -115,6 +120,10 @@ describe("app settings", () => {
       "view.toggleSource",
       "view.toggleSidebarPrimary",
       "settings.open",
+      "file.new",
+      "file.open",
+      "file.save",
+      "file.saveAs",
       "file.openFolder",
       "mdx.openComponentMenu",
       "table.insert",
@@ -761,6 +770,20 @@ describe("app settings", () => {
  *（用户看到的键位一样，且原生加速键解析会 to_uppercase）。
  */
 describe("默认快捷键占用守卫（S8）", () => {
+  it("设置模板与命令键位表提供相同的默认 ID 与有效按键", () => {
+    const keymaps = mergedBuiltInKeymaps(createBuiltInKeymaps());
+    expect(DEFAULT_SHORTCUT_TEMPLATES).toHaveLength(37);
+    const effectiveKeyById = new Map(
+      keymaps.map((keymap) => [keymap.id, normalizeShortcutKey(keymap.key)] as const),
+    );
+    expect(DEFAULT_SHORTCUT_TEMPLATES.map((template) => template.id).toSorted()).toEqual(
+      keymaps.map((keymap) => keymap.id).toSorted(),
+    );
+    for (const template of DEFAULT_SHORTCUT_TEMPLATES) {
+      expect(effectiveKeyById.get(template.id)).toBe(template.defaultKey);
+    }
+  });
+
   it("默认键按大小写不敏感归一后必须两两不同", () => {
     const seen = new Map<string, string>();
     for (const template of DEFAULT_SHORTCUT_TEMPLATES) {
@@ -783,12 +806,15 @@ describe("默认快捷键占用守卫（S8）", () => {
   });
 
   it("搬家后的 id 与模版保持同源：旧设置里的自定义 file.openFolder 仍生效，缺失的 settings.open 回落到默认", () => {
-    // 这轮把 12 条命令的注册从 core 搬到应用层，但 id 与默认 chord 一字未改 ——
+    // 宿主命令与表格/MDX 插入 UI 的注册迁到应用层，但 id 与默认 chord 一字未改 ——
     // 判据就是这条：旧版本写下的设置（含自定义键、缺条目）在新版本仍然按原 id 命中。
     const preChangeSettings = {
       shortcuts: [
         // 旧文件里的自定义绑键（id 与搬家后的宿主命令完全同名）
         { id: "file.openFolder", commandId: "file.openFolder", key: "Mod-Shift-U" },
+        // 表格/MDX 从 core 搬到宿主命令清单后保持原 id，旧覆盖仍命中
+        { id: "table.insert", commandId: "table.insert", key: "Mod-Shift-T" },
+        { id: "mdx.openComponentMenu", commandId: "mdx.openComponentMenu", key: "Mod-Shift-Y" },
         // settings.open 在旧文件里缺失：必须回落到模版默认值，而不是空串
       ],
     };
@@ -804,8 +830,27 @@ describe("默认快捷键占用守卫（S8）", () => {
 
     expect(byId.get("file.openFolder")).toBe("Mod-Shift-U");
     expect(byId.get("file.openFolder")).not.toBe(openFolderDefault?.defaultKey);
+    expect(byId.get("table.insert")).toBe("Mod-Shift-T");
+    expect(byId.get("mdx.openComponentMenu")).toBe("Mod-Shift-Y");
     expect(byId.get("settings.open")).toBe(settingsDefault?.defaultKey);
     expect(byId.get("settings.open")).toBe("Mod-,");
+  });
+
+  it("显式清空（空串）保存与重载仍保持解绑，不回落默认键位", () => {
+    const cleared = createDefaultSettings();
+    cleared.shortcuts = cleared.shortcuts.map((shortcut) =>
+      shortcut.id === "format.bold" || shortcut.id === "editor.find"
+        ? { ...shortcut, key: "" }
+        : shortcut,
+    );
+    const persisted = JSON.parse(JSON.stringify(cleared));
+    const reloaded = normalizeSettings(persisted);
+    const byId = new Map(reloaded.shortcuts.map((shortcut) => [shortcut.id, shortcut.key]));
+    expect(byId.get("format.bold")).toBe("");
+    expect(byId.get("editor.find")).toBe("");
+    expect(byId.get("format.italic")).toBe(
+      DEFAULT_SHORTCUT_TEMPLATES.find((template) => template.id === "format.italic")?.defaultKey,
+    );
   });
 
   it("所有默认快捷键均能通过 normalizeShortcutKey 并在跨平台标签中往返", () => {

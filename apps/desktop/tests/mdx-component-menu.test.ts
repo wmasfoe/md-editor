@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { useDocumentUiStore } from "../src/app/stores/document-ui-store";
-import { runtime } from "../src/app/runtime/editor-runtime";
+import { mdxComponents } from "../src/app/runtime/editor-runtime";
 import { calloutPlugin } from "@md-editor/mdx-plugins";
 
 describe("MDX component menu and insertion workflow", () => {
@@ -28,7 +28,7 @@ describe("MDX component menu and insertion workflow", () => {
   });
 
   it("lists insertable MDX plugins from editor runtime", () => {
-    const insertable = runtime.mdxComponents.listInsertable();
+    const insertable = mdxComponents.listInsertable();
     expect(insertable.length).toBeGreaterThan(0);
     const callout = insertable.find((p) => p.component.name === "Callout");
     expect(callout).toBeDefined();

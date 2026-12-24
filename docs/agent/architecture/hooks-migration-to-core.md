@@ -1,5 +1,8 @@
 # Hooks 迁移到 React-facing 层与 core 平台依赖清理手册
 
+> 历史记录。当前最近文件能力位于 [file-system](../../../packages/file-system/src/recent-files.ts)，桌面菜单接线位于 [desktop](../../../apps/desktop/src/app/controller/recent-files-store.ts)。下文旧 Core 路径和命令名仅反映当时的实现。
+
+
 用途：指导后续 agent 把桌面端中可复用的 React controller hooks 迁到 React-facing 层，同时保持 `core` 作为平台无关、React 无关的编辑器领域核心。
 
 > 适用性说明：React hooks、平台 adapter 和 AI provider 边界继续有效；Milkdown / SourceEditor 组件命名和双表面组织已被 [`custom_markdown_renderer_architecture.md`](./custom_markdown_renderer_architecture.md) 的 CM6 单编辑器方案替代。

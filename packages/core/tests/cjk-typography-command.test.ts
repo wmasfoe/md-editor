@@ -14,7 +14,10 @@ describe("CJK typography command", () => {
     createBuiltInEditorFeature().setup({ commands, keymaps });
 
     const palette = commands.listAvailable(
-      { document: createDocumentState(), actions: {} },
+      {
+        document: createDocumentState(),
+        actions: { openCjkTypography: () => undefined },
+      },
       "command-palette",
     );
     expect(palette.map((command) => command.id)).toContain("edit.cjkTypography");

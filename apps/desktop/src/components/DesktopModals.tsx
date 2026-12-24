@@ -6,7 +6,7 @@ import { InsertTableDialog } from "./InsertTableDialog";
 import { UpdateNoticeDialog } from "./updates/UpdateNoticeDialog";
 import { matchesRuntimeKeymap } from "../lib/keyboard";
 import { useDesktopEditorActions } from "../app/context/DesktopEditorActionsContext";
-import { runtime } from "../app/runtime/editor-runtime";
+import { mdxComponents, runtime } from "../app/runtime/editor-runtime";
 import { useConfirmationStore } from "../app/stores/confirmation-store";
 import { useDocumentUiStore } from "../app/stores/document-ui-store";
 import { useCjkTypographyStore } from "../app/stores/cjk-typography-store";
@@ -83,8 +83,13 @@ export function DesktopModals() {
   const { pendingBlockInsertion, closeBlockInsertion, isHistoryDrawerOpen, closeHistoryDrawer } =
     useDocumentUiStore();
   const { showToast } = useToastStore();
-  const { dispatchCommand, insertBlock, applyCjkTypography, resolveExternalConflict } =
-    useDesktopEditorActions();
+  const {
+    dispatchCommand,
+    getCommandContext,
+    insertBlock,
+    applyCjkTypography,
+    resolveExternalConflict,
+  } = useDesktopEditorActions();
   const cjkTypographyPlan = useCjkTypographyStore((state) => state.plan);
   const clearCjkTypographyPlan = useCjkTypographyStore((state) => state.clearPlan);
   const externalConflictReview = useExternalConflictStore((state) => state.review);
@@ -119,12 +124,13 @@ export function DesktopModals() {
         onClose={() => setIsCommandPaletteOpen(false)}
         onRun={(commandId) => void dispatchCommand(commandId)}
         getShortcut={(commandId) => findCommandShortcut(commandId, settings.shortcuts)}
+        getCommandContext={getCommandContext}
       />
 
       {/* MDX 组件插入面板 */}
       <MdxComponentMenu
         open={pendingBlockInsertion?.kind === "markdown"}
-        plugins={runtime.mdxComponents.listInsertable()}
+        plugins={mdxComponents.listInsertable()}
         onClose={closeBlockInsertion}
         onInsert={(plugin) =>
           insertBlock({ kind: "markdown", markdown: plugin.insert?.createSnippet() ?? "" })

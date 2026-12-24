@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef } from "react";
 import { isTauri, invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useTranslation } from "@md-editor/i18n";
-import type { EditorActionHandlers, EditorMode } from "@md-editor/core";
+import type { CommandContext, EditorActionHandlers, EditorMode } from "@md-editor/core";
 import type { RuntimeFileService } from "@md-editor/file-system";
 import { useDocumentSnapshot } from "../document-store";
 import { useAppSettings } from "../settings-context";
@@ -21,7 +21,7 @@ import { areDocumentPathsEquivalent, unwatchFolder } from "../../desktop/file-ad
 import { listenToDesktopFileOpens } from "../../desktop/file-open-events";
 import { APP_DISPLAY_NAME } from "../../lib/app-name";
 import { isExternalSchemeLink, isHttpLink, splitLinkHref } from "@md-editor/file-system";
-import { runtime } from "../runtime/editor-runtime";
+import { mdxComponents, runtime } from "../runtime/editor-runtime";
 import { useDocumentSourceNavigation } from "./use-document-source-navigation";
 import { recentFilesStore } from "./recent-files-store";
 import { desktopAiService } from "../ai/desktop-ai-service.ts";
@@ -42,7 +42,7 @@ import {
 } from "../typography/cjk-typography";
 import { useCjkTypographyStore } from "../stores/cjk-typography-store";
 import { useEditorUiActions, type HostCommandActionHandlers } from "@md-editor/app-ui";
-import { type CodeMirrorEditorPorts, type InsertBlockInput } from "@md-editor/editor";
+import type { InsertBlockInput } from "@md-editor/editor";
 
 import { useConfirmationStore } from "../stores/confirmation-store";
 import { useDocumentUiStore } from "../stores/document-ui-store";
@@ -67,22 +67,6 @@ import type { ToastAction } from "../stores/toast-store";
 export interface UseDesktopEditorControllerInput {
   readonly fileService: RuntimeFileService;
   readonly showToast: (message: string | null, action?: ToastAction, durationMs?: number) => void;
-}
-
-function dispatchEditorFormattingCommand(id: string, ports: CodeMirrorEditorPorts): boolean {
-  if (id.startsWith("format.") || id.startsWith("insert.mermaid.")) {
-    ports.executeFormatting(id);
-    return true;
-  }
-  if (id === "editor.find") {
-    ports.openFind();
-    return true;
-  }
-  if (id === "editor.replace") {
-    ports.openReplace();
-    return true;
-  }
-  return false;
 }
 
 export function useDesktopEditorController({
@@ -157,17 +141,26 @@ export function useDesktopEditorController({
   } = docActions;
 
   const switchMode = useCallback(
-    async (mode: EditorMode) => {
+    async (mode: EditorMode): Promise<boolean> => {
+      const access = getRendererPorts();
+      if (access.status !== "available") {
+        await switchDocumentMode(mode);
+        return false;
+      }
+      if (runtime.document.getSnapshot().mode === mode) {
+        return true;
+      }
       await switchDocumentMode(mode);
+      return runtime.document.getSnapshot().mode === mode;
     },
-    [switchDocumentMode],
+    [getRendererPorts, switchDocumentMode],
   );
 
   const manualAiAbortControllerRef = useRef<AbortController | null>(null);
 
-  const toggleSourceMode = useCallback(async () => {
+  const toggleSourceMode = useCallback(async (): Promise<boolean> => {
     const currentMode = runtime.document.getSnapshot().mode;
-    await switchMode(currentMode === "source" ? "wysiwyg" : "source");
+    return switchMode(currentMode === "source" ? "wysiwyg" : "source");
   }, [switchMode]);
 
   // --- openAbout ---
@@ -186,13 +179,14 @@ export function useDesktopEditorController({
       const access = getRendererPorts();
       if (access.status !== "available") {
         showToast(t("toasts.editorNotReady"));
-        return;
+        return false;
       }
       const { ports } = access;
       if (!ports.isComposing() && !runtime.document.isMutationBusy?.()) ports.flushPendingEdits();
       useDocumentUiStore
         .getState()
         .openBlockInsertion({ kind, target: ports.getSelectionSnapshot() });
+      return true;
     },
     [getRendererPorts, showToast, t],
   );
@@ -229,6 +223,7 @@ export function useDesktopEditorController({
         } else if (result.message && result.message !== "已取消导出") {
           showToast(t("toasts.exportFailed", { message: result.message }));
         }
+        return result.success;
       },
       exportPdf: async () => {
         const activeDocSnapshot = runtime.document.getSnapshot();
@@ -249,6 +244,7 @@ export function useDesktopEditorController({
         } else if (result.message && result.message !== "已取消导出") {
           showToast(t("toasts.exportFailed", { message: result.message }));
         }
+        return result.success;
       },
       copyAsHtml: async () => {
         const activeDocSnapshot = runtime.document.getSnapshot();
@@ -259,6 +255,7 @@ export function useDesktopEditorController({
         } else {
           showToast(t("toasts.copyFailed"));
         }
+        return ok;
       },
       checkLinks: async () => {
         const activeDocSnapshot = runtime.document.getSnapshot();
@@ -278,11 +275,12 @@ export function useDesktopEditorController({
             }),
           );
         }
+        return true;
       },
       runMarkdownLint: async () => {
         const portsAccess = getRendererPorts();
         if (portsAccess.status !== "available") {
-          return;
+          return false;
         }
         const res = portsAccess.ports.runMarkdownLint();
         if (res.toggledOff) {
@@ -292,11 +290,12 @@ export function useDesktopEditorController({
         } else {
           showToast(t("toasts.lintCompletedWithIssues", { count: res.total }));
         }
+        return true;
       },
       fixAllMarkdownLint: async () => {
         const portsAccess = getRendererPorts();
         if (portsAccess.status !== "available") {
-          return;
+          return false;
         }
         const res = portsAccess.ports.fixAllMarkdownLint();
         if (res.appliedCount > 0) {
@@ -315,14 +314,16 @@ export function useDesktopEditorController({
         } else {
           showToast(t("toasts.lintNoIssues"));
         }
+        return true;
       },
       clearMarkdownLint: async () => {
         const portsAccess = getRendererPorts();
         if (portsAccess.status !== "available") {
-          return;
+          return false;
         }
         portsAccess.ports.clearMarkdownLint();
         showToast(t("toasts.lintExited"));
+        return true;
       },
       openSettings,
       openAbout,
@@ -333,63 +334,87 @@ export function useDesktopEditorController({
       moveBlockUp: () => {
         const portsAccess = getRendererPorts();
         if (portsAccess.status !== "available") {
-          return;
+          return false;
         }
         if (!portsAccess.ports.moveBlockUp()) {
           showToast("块移动未执行（可能已在文档边界）。");
+          return false;
         }
+        return true;
       },
       moveBlockDown: () => {
         const portsAccess = getRendererPorts();
         if (portsAccess.status !== "available") {
-          return;
+          return false;
         }
         if (!portsAccess.ports.moveBlockDown()) {
           showToast("块移动未执行（可能已在文档边界）。");
+          return false;
         }
+        return true;
       },
       duplicateBlock: () => {
         const portsAccess = getRendererPorts();
         if (portsAccess.status !== "available") {
-          return;
+          return false;
         }
         if (!portsAccess.ports.duplicateBlock()) {
           showToast("块复制未执行。");
+          return false;
         }
+        return true;
       },
       deleteBlock: () => {
         const portsAccess = getRendererPorts();
         if (portsAccess.status !== "available") {
-          return;
+          return false;
         }
         if (!portsAccess.ports.deleteBlock()) {
           showToast("块删除未执行。");
+          return false;
         }
+        return true;
       },
       executeFormatting: (commandId) => {
         const portsAccess = getRendererPorts();
-        if (portsAccess.status === "available") {
-          portsAccess.ports.executeFormatting(commandId);
+        if (portsAccess.status !== "available") {
+          return false;
         }
+        return portsAccess.ports.executeFormatting(commandId);
       },
       openFind: () => {
         const portsAccess = getRendererPorts();
-        if (portsAccess.status === "available") {
-          portsAccess.ports.openFind();
+        if (portsAccess.status !== "available") {
+          return false;
         }
+        return portsAccess.ports.openFind();
       },
       openReplace: () => {
         const portsAccess = getRendererPorts();
-        if (portsAccess.status === "available") {
-          portsAccess.ports.openReplace();
+        if (portsAccess.status !== "available") {
+          return false;
         }
+        return portsAccess.ports.openReplace();
       },
       openMdxComponentMenu: async () => {
-        if (runtime.mdxComponents.listInsertable().length === 0) {
+        if (mdxComponents.listInsertable().length === 0) {
           showToast("当前暂无可插入的 MDX 组件。");
-          return;
+          return false;
         }
-        openBlockInsertion("markdown");
+        return openBlockInsertion("markdown");
+      },
+      insertMermaidFlowchart: () => {
+        const access = getRendererPorts();
+        return (
+          access.status === "available" &&
+          access.ports.executeFormatting("insert.mermaid.flowchart")
+        );
+      },
+      insertMermaidSequence: () => {
+        const access = getRendererPorts();
+        return (
+          access.status === "available" && access.ports.executeFormatting("insert.mermaid.sequence")
+        );
       },
       openInsertTableDialog: async () => openBlockInsertion("table"),
       // 中文排版规范化：先向编辑器要计划（受保护范围由语法侧判定），再由对话框展示 diff。
@@ -401,20 +426,21 @@ export function useDesktopEditorController({
         );
         if (request.kind === "ready") {
           useCjkTypographyStore.getState().showPlan(request.plan);
-          return;
+          return true;
         }
         showToast(t(cjkTypographyNoticeKey(request.notice)));
+        return false;
       },
       continueAiWriting: async () => {
         const portsAccess = getRendererPorts();
         if (portsAccess.status !== "available") {
           showToast("当前编辑器未就绪。");
-          return;
+          return false;
         }
         const readiness = desktopAiService.checkReadiness(settings.ai, "continuation");
         if (readiness) {
           showToast(readiness);
-          return;
+          return false;
         }
         const selection = portsAccess.ports.getSelectionSnapshot();
         const markdown = snapshot.markdown;
@@ -465,29 +491,31 @@ export function useDesktopEditorController({
               cursorAnchor: insertPosition,
             });
             showToast("AI 续写建议已就绪，按 Tab 采纳，按 Esc 放弃。");
-          } else {
-            showToast("未能生成有效续写建议。");
+            return true;
           }
+          showToast("未能生成有效续写建议。");
+          return false;
         } catch (error) {
           if (controller.signal.aborted) {
-            return;
+            return false;
           }
           if (import.meta.env.DEV) {
             console.error("AI 续写请求失败:", error);
           }
           showAiRequestError(error);
+          return false;
         }
       },
       fixAiGrammar: async () => {
         const portsAccess = getRendererPorts();
         if (portsAccess.status !== "available") {
           showToast("当前编辑器未就绪。");
-          return;
+          return false;
         }
         const readiness = desktopAiService.checkReadiness(settings.ai, "editing");
         if (readiness) {
           showToast(readiness);
-          return;
+          return false;
         }
         const selection = portsAccess.ports.getSelectionSnapshot();
         const markdown = snapshot.markdown;
@@ -556,7 +584,7 @@ export function useDesktopEditorController({
           });
           if (items.length === 0) {
             showToast("未发现明显语法、错别字或标点问题。");
-            return;
+            return false;
           }
           portsAccess.ports.showSuggestion({ items, activeIndex: 0, cursorAnchor });
           showToast(
@@ -564,14 +592,16 @@ export function useDesktopEditorController({
               ? `AI 建议：${suggestion.edit.reason}（Tab 接受 · Esc 取消）`
               : "AI 修复建议已就绪，按 Tab 接受，Esc 取消。",
           );
+          return true;
         } catch (error) {
           if (controller.signal.aborted) {
-            return;
+            return false;
           }
           if (import.meta.env.DEV) {
             console.error("AI 语法修复请求失败:", error);
           }
           showAiRequestError(error);
+          return false;
         }
       },
       toggleSourceMode,
@@ -588,7 +618,7 @@ export function useDesktopEditorController({
               console.warn("reapply_app_menu failed:", error);
             });
           }
-          return;
+          return false;
         }
         const next = portsAccess.ports.toggleFocusMode();
         // S1(b)：**勾选态请求的记录与 Tauri 可用性无关** —— 浏览器内 E2E 必须能断言
@@ -608,6 +638,7 @@ export function useDesktopEditorController({
             },
           );
         }
+        return true;
       },
       toggleTypewriterMode: () => {
         const portsAccess = getRendererPorts();
@@ -618,7 +649,7 @@ export function useDesktopEditorController({
               console.warn("reapply_app_menu failed:", error);
             });
           }
-          return;
+          return false;
         }
         const next = portsAccess.ports.toggleTypewriterMode();
         // S1(b)：同上 —— 记录与 Tauri 可用性无关
@@ -635,6 +666,7 @@ export function useDesktopEditorController({
             },
           );
         }
+        return true;
       },
       // 快捷键 / 命令面板 / 原生菜单都从这里收起（§5.2.1）。
       toggleSidebarPrimary: () => toggleSidebarVisible("shortcut"),
@@ -661,25 +693,27 @@ export function useDesktopEditorController({
 
   // 宿主命令描述符只注册一次，处理器随这次 dispatch 的 context 一起传下去 ——
   // 命令永远用发起分发的这一份，而不是模块里「最后发布的那一份」。
+  const getCommandContext = useCallback<() => CommandContext>(
+    () => ({ document: runtime.document, actions: commandActions }),
+    [commandActions],
+  );
+
   const dispatchCommand = useCallback(
     async (id: string) => {
       if (hasPendingConfirmation()) return;
       const access = getRendererPorts();
       if (access.status === "available") {
         access.ports.flushPendingEdits?.();
-        if (dispatchEditorFormattingCommand(id, access.ports)) return;
       }
-      const dispatched = await runtime.commands.dispatch(id, {
-        document: runtime.document,
-        actions: commandActions,
-      });
-      // `dispatch` 对「未注册的 id」返回 false 且不抛错：命令描述符由各 feature 注册，
-      // 漏装一个 feature（例如宿主命令特性）会让 ⌘S 静默失效。开发期留痕，便于第一时间发现。
+      const dispatched = await runtime.commands.dispatch(id, getCommandContext());
+      // `dispatch` 返回 false 表示未注册/当前不可用/处理器未处理或明确返回 false；
+      // 命令描述符由各 feature 注册，开发期留痕，便于第一时间发现。返回值只表示 handled，
+      // 不代表文档事务已经提交。
       if (!dispatched && import.meta.env.DEV) {
-        console.warn(`[dispatchCommand] command is not registered: ${id}`);
+        console.warn(`[dispatchCommand] command was not handled: ${id}`);
       }
     },
-    [commandActions, getRendererPorts, hasPendingConfirmation],
+    [getCommandContext, getRendererPorts, hasPendingConfirmation],
   );
 
   // --- runEditorUpdateAction ---
@@ -1109,6 +1143,7 @@ export function useDesktopEditorController({
 
   return {
     dispatchCommand,
+    getCommandContext,
     openDocumentFromTree,
     openDocumentAtSourceLine,
     openRecentFile,

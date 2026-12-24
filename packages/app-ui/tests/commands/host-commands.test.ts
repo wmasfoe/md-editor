@@ -34,7 +34,24 @@ const EXPECTED_ID_ACTION_PAIRS: readonly (readonly [string, keyof HostCommandAct
   ["view.toggleSidebarPrimary", "toggleSidebarPrimary"],
   ["ai.continueWriting", "continueAiWriting"],
   ["ai.fixGrammar", "fixAiGrammar"],
+  ["mdx.openComponentMenu", "openMdxComponentMenu"],
+  ["table.insert", "openInsertTableDialog"],
+  ["insert.mermaid.flowchart", "insertMermaidFlowchart"],
+  ["insert.mermaid.sequence", "insertMermaidSequence"],
 ];
+
+/** 为宿主清单用例提供全部已声明动作（与 EXPECTED 表同源仅用于测试装置）。 */
+function allHostHandlers(
+  overrides: Partial<
+    Record<keyof HostCommandActionHandlers, () => boolean | void | Promise<boolean | void>>
+  > = {},
+): HostCommandActionHandlers {
+  const handlers: Record<string, () => boolean | void | Promise<boolean | void>> = {};
+  for (const [, action] of EXPECTED_ID_ACTION_PAIRS) {
+    handlers[action] = overrides[action] ?? (() => undefined);
+  }
+  return handlers as HostCommandActionHandlers;
+}
 
 /** 建一份「已注册」的宿主命令注册表，供多条用例复用。 */
 function setupHostCommands() {
@@ -52,7 +69,7 @@ describe("宿主命令清单", () => {
     expect(new Set(ids).size).toBe(ids.length);
   });
 
-  it("每条默认键位都指向清单里的命令，且只有 9 条命令有默认 chord", () => {
+  it("每条默认键位都指向清单里的命令，且只有 11 条命令有默认 chord", () => {
     const ids = new Set(HOST_COMMANDS.map((command) => command.id));
     for (const keymap of HOST_COMMAND_KEYMAPS) {
       expect(ids.has(keymap.commandId), `${keymap.commandId} 不在宿主命令清单里`).toBe(true);
@@ -63,7 +80,13 @@ describe("宿主命令清单", () => {
     const unbound = HOST_COMMANDS.map((command) => command.id).filter(
       (id) => !HOST_COMMAND_KEYMAPS.some((keymap) => keymap.commandId === id),
     );
-    expect(unbound.toSorted()).toEqual(["app.about", "file.history", "file.openRecent"]);
+    expect(unbound.toSorted()).toEqual([
+      "app.about",
+      "file.history",
+      "file.openRecent",
+      "insert.mermaid.flowchart",
+      "insert.mermaid.sequence",
+    ]);
   });
 
   it("默认 chord 的字面值逐个钉住（含 file.saveAs：Rust 菜单加速键按 id 查它）", () => {
@@ -71,6 +94,8 @@ describe("宿主命令清单", () => {
       HOST_COMMAND_KEYMAPS.map((keymap) => [keymap.id, keymap.key] as const),
     );
     expect(chords).toEqual({
+      "mdx.openComponentMenu": "Mod-Shift-M",
+      "table.insert": "Mod-Alt-T",
       "view.toggleSidebarPrimary": "Mod-Shift-B",
       "settings.open": "Mod-,",
       "file.save": "Mod-s",
@@ -88,6 +113,8 @@ describe("宿主命令清单", () => {
     // sidebar → settings → file.save → file.saveAs → new → open → openFolder → ai.*，
     // 这里逐条对齐，所以「把 settings.open 改成 Mod-s」的用户 ⌘S 仍打开设置。
     expect(HOST_COMMAND_KEYMAPS.map((keymap) => keymap.id)).toEqual([
+      "mdx.openComponentMenu",
+      "table.insert",
       "view.toggleSidebarPrimary",
       "settings.open",
       "file.save",
@@ -123,7 +150,7 @@ describe("宿主命令清单", () => {
 });
 
 describe("createHostCommandsFeature", () => {
-  it("注册 12 条命令与 9 条键位，并且都声明了命令面板放置", () => {
+  it("注册 16 条命令与 11 条键位，并且都声明了命令面板放置", () => {
     const { commands, keymaps } = setupHostCommands();
 
     expect(
@@ -147,7 +174,7 @@ describe("createHostCommandsFeature", () => {
     const { commands } = setupHostCommands();
     const listed = commands.list();
     const palette = commands.listAvailable(
-      { document: undefined as never, actions: {} },
+      { document: undefined as never, actions: allHostHandlers() },
       "command-palette",
     );
     // registry 固定用 en-US collation 排序（不跟随进程 locale），断言必须同一口径，
@@ -172,7 +199,7 @@ describe("createHostCommandsFeature", () => {
     expect(palette[0].group).toBe("AI");
   });
 
-  it("表驱动：12 个 id 各自只调用自己的处理器一次（id ↔ action 不串线）", async () => {
+  it("表驱动：16 个 id 各自只调用自己的处理器一次（id ↔ action 不串线）", async () => {
     const { commands } = setupHostCommands();
     const calls: string[] = [];
     const handlers: Record<string, () => void> = {};
@@ -214,17 +241,52 @@ describe("createHostCommandsFeature", () => {
     expect(second).toHaveBeenCalledTimes(1);
   });
 
-  it("处理器缺失时降级为 no-op，而不是抛错", async () => {
+  it("处理器缺失或非法时不报 handled，也不抛错", async () => {
     const { commands } = setupHostCommands();
-    await expect(commands.dispatch("app.about", { document: undefined as never })).resolves.toBe(
-      true,
-    );
-    await expect(
-      commands.dispatch("app.about", {
-        document: undefined as never,
+    const context = { document: undefined as never };
+    expect(await commands.dispatch("app.about", context)).toBe(false);
+    expect(
+      await commands.dispatch("app.about", {
+        ...context,
         actions: { openAbout: "not a function" } as unknown as HostCommandActionHandlers,
       }),
-    ).resolves.toBe(true);
+    ).toBe(false);
+    expect(commands.listAvailable(context, "command-palette").map((command) => command.id)).toEqual(
+      [],
+    );
+  });
+
+  it("handled 语义：void/异步 void 为 true，明确返回 false 为 false", async () => {
+    const { commands } = setupHostCommands();
+    const context = { document: undefined as never };
+    expect(
+      await commands.dispatch("app.about", {
+        ...context,
+        actions: allHostHandlers({ openAbout: () => undefined }),
+      }),
+    ).toBe(true);
+    expect(
+      await commands.dispatch("app.about", {
+        ...context,
+        actions: allHostHandlers({
+          openAbout: async () => {
+            await Promise.resolve();
+          },
+        }),
+      }),
+    ).toBe(true);
+    expect(
+      await commands.dispatch("app.about", {
+        ...context,
+        actions: allHostHandlers({ openAbout: () => false }),
+      }),
+    ).toBe(false);
+    expect(
+      await commands.dispatch("app.about", {
+        ...context,
+        actions: allHostHandlers({ openAbout: async () => false }),
+      }),
+    ).toBe(false);
   });
 });
 

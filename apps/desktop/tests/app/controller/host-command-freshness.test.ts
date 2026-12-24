@@ -176,6 +176,27 @@ describe("host command handler freshness", () => {
     expect(mocks.exportedMarker).toHaveLength(2);
   });
 
+  it("无渲染器端口时依赖端口的处理器明确返回 false（不假报成功）", async () => {
+    const actions = controller?.getCommandContext().actions;
+    expect(actions, "控制器应暴露真实命令上下文").toBeDefined();
+    expect(actions?.executeFormatting?.("format.bold")).toBe(false);
+    expect(actions?.openFind?.()).toBe(false);
+    expect(actions?.openReplace?.()).toBe(false);
+    expect(actions?.moveBlockUp?.()).toBe(false);
+    expect(actions?.moveBlockDown?.()).toBe(false);
+    expect(actions?.duplicateBlock?.()).toBe(false);
+    expect(actions?.deleteBlock?.()).toBe(false);
+    expect(await actions?.runMarkdownLint?.()).toBe(false);
+    expect(await actions?.fixAllMarkdownLint?.()).toBe(false);
+    expect(await actions?.clearMarkdownLint?.()).toBe(false);
+    expect(actions?.insertMermaidFlowchart?.()).toBe(false);
+    expect(actions?.insertMermaidSequence?.()).toBe(false);
+    expect(actions?.toggleFocusMode?.()).toBe(false);
+    expect(actions?.toggleTypewriterMode?.()).toBe(false);
+    expect(await actions?.toggleSourceMode?.()).toBe(false);
+    expect(await actions?.openCjkTypography?.()).toBe(false);
+  });
+
   it("文档变化后，宿主命令处理器读到新文档（不读渲染期捕获的旧快照）", async () => {
     await act(async () => {
       runtime.document.replaceDocument(

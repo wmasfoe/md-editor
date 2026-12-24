@@ -11,8 +11,8 @@ import type { ShortcutSetting } from "./types.ts";
  * 默认 chord 的唯一事实来源，由两张表合并而成：
  *
  * - 域内键位来自 `@md-editor/core` 的 `createBuiltInKeymaps()`；
- * - 宿主自有键位（新建/打开/保存/侧栏/设置/AI 写作）来自 `@md-editor/app-ui` 的
- *   `HOST_COMMAND_KEYMAPS` —— 这些命令的 id 与默认 chord 都由应用层拥有。
+ * - 宿主自有键位（新建/打开/保存/侧栏/设置/AI 写作，以及表格/MDX/Mermaid 插入 UI）来自
+ *   `@md-editor/app-ui` 的 `HOST_COMMAND_KEYMAPS` —— 这些命令的 id 与默认 chord 都由应用层拥有。
  *
  * 此前本文件把 30 多条 chord 逐条抄了一遍（且大小写与 core 不一致），任何一侧改动都会静默漂移。
  * 现在一律从这两张表取，缺失即抛错 —— 宁可在启动期炸掉，也不要设置面板显示一个并不生效的键位。
@@ -170,6 +170,30 @@ export const DEFAULT_SHORTCUT_TEMPLATES: readonly Omit<ShortcutSetting, "key">[]
     commandId: "settings.open",
     label: "打开设置",
     defaultKey: defaultKeyOf("settings.open"),
+  },
+  {
+    id: "file.new",
+    commandId: "file.new",
+    label: "新建文档",
+    defaultKey: defaultKeyOf("file.new"),
+  },
+  {
+    id: "file.open",
+    commandId: "file.open",
+    label: "打开文件",
+    defaultKey: defaultKeyOf("file.open"),
+  },
+  {
+    id: "file.save",
+    commandId: "file.save",
+    label: "保存",
+    defaultKey: defaultKeyOf("file.save"),
+  },
+  {
+    id: "file.saveAs",
+    commandId: "file.saveAs",
+    label: "另存为",
+    defaultKey: defaultKeyOf("file.saveAs"),
   },
   {
     // core 用 `Mod-Alt-O` 避开有序列表 `Mod-Shift-O`（原生菜单加速键会先于 webview 生效）。

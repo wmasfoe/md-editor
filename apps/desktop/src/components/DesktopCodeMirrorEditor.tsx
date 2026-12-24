@@ -21,7 +21,7 @@ import { resolveTaskRoute, shouldSkipAutoGec } from "@md-editor/ai";
 import { desktopAiService } from "../app/ai/desktop-ai-service";
 import { useAcceptedAiTextRecorder } from "../app/ai/style-learning/use-accepted-ai-text";
 import { getStyleProfileForRequest } from "../app/ai/style-learning/style-profile-request";
-import { runtime } from "../app/runtime/editor-runtime";
+import { mdxComponents, runtime } from "../app/runtime/editor-runtime";
 import { useAppSettings } from "../app/settings-context";
 import { useDocumentSnapshot } from "../app/document-store";
 import { useDesktopEditorActions } from "../app/context/DesktopEditorActionsContext";
@@ -208,7 +208,7 @@ export function DesktopCodeMirrorEditor({
         aiSuggestionLabels={aiSuggestionLabels}
         onAiSuggestionAccepted={recordAcceptedAiText}
         mdxMode={isMdxDocument}
-        mdxComponents={runtime.mdxComponents}
+        mdxComponents={mdxComponents}
         resolveImageSrc={(source) =>
           resolvePreviewImageSrc(runtime.document.getSnapshot().filePath, source)
         }

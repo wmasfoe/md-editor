@@ -6,17 +6,47 @@ import { runtime } from "../../../src/app/runtime/editor-runtime";
  * 桌面运行期的**真实装配**：域内特性 + 宿主特性 + 块操作特性。
  *
  * 这层测试守住三件只有桌面才成立的事：
- * 1. 12 条宿主命令真的注册进了 `runtime.commands`（不是只存在于清单里）；
+ * 1. 全部宿主命令（含表格/MDX/Mermaid 插入 UI）真的注册进了 `runtime.commands`；
  * 2. 键位记录顺序保持搬家前的「先匹配先赢」赢家（域内先于宿主）；
  * 3. 命令在**本次** dispatch 的 context 上解析处理器 —— 文档/设置变化后重建的那一份，
  *    而不是模块里最后发布的那一份。
  */
 describe("desktop host command wiring", () => {
-  it("注册了全部 12 条宿主命令", () => {
+  it("注册了全部宿主命令", () => {
     const ids = new Set(runtime.commands.list().map((command) => command.id));
     for (const command of HOST_COMMANDS) {
       expect(ids.has(command.id), `${command.id} 未注册进桌面运行期`).toBe(true);
     }
+  });
+
+  it("runtime 覆盖 52 个唯一命令并包含格式化/搜索与宿主插入 UI", () => {
+    const ids = runtime.commands.list().map((command) => command.id);
+    expect(ids).toHaveLength(52);
+    expect(new Set(ids).size).toBe(52);
+    for (const id of [
+      "format.bold",
+      "format.paragraph",
+      "editor.find",
+      "editor.replace",
+      "mdx.openComponentMenu",
+      "table.insert",
+      "insert.mermaid.flowchart",
+      "insert.mermaid.sequence",
+      "view.showGraph",
+    ]) {
+      expect(ids, `${id} 应已注册`).toContain(id);
+    }
+    const keymapIds = runtime.keymaps.list().map((keymap) => keymap.id);
+    expect(keymapIds).toEqual(
+      expect.arrayContaining([
+        "format.bold",
+        "editor.find",
+        "mdx.openComponentMenu",
+        "table.insert",
+        "view.toggleSource",
+        "view.showGraph",
+      ]),
+    );
   });
 
   it("键位顺序：域内键位先于宿主键位（撞键时赢家与搬家前一致）", () => {
@@ -91,7 +121,9 @@ describe("desktop host command wiring", () => {
     });
     expect(handler).toHaveBeenCalledTimes(1);
 
-    await runtime.commands.dispatch("app.about", { document: runtime.document });
+    await expect(
+      runtime.commands.dispatch("app.about", { document: runtime.document }),
+    ).resolves.toBe(false);
     expect(handler).toHaveBeenCalledTimes(1);
   });
 });

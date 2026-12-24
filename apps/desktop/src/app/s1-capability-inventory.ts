@@ -47,20 +47,32 @@ const previouslyDeferredCommands = [
   "ai.continueWriting",
   "ai.fixGrammar",
 ] as const;
-const silentNoopCommands = [
+/** 由 core `createMarkdownFormattingFeature` 注册并转发到编辑器端口的格式化命令。 */
+const formattingCommands = [
   "format.bold",
   "format.italic",
-  "format.code",
   "format.strikethrough",
-  "format.link",
+  "format.inlineCode",
+  "format.highlight",
   "format.codeBlock",
   "format.blockquote",
   "format.bulletList",
   "format.orderedList",
+  "format.taskList",
   "format.heading1",
   "format.heading2",
   "format.heading3",
+  "format.heading4",
+  "format.heading5",
+  "format.heading6",
+  "format.paragraph",
 ] as const;
+
+/** 由 core `createEditorSearchFeature` 注册并转发到编辑器查找端口的搜索命令。 */
+const searchCommands = ["editor.find", "editor.replace"] as const;
+
+/** 历史基线中只有日志、现已被移除的旧命令 id（仍保留审计记录）。 */
+const silentNoopCommands = ["format.code", "format.link"] as const;
 
 /** D-3 块操作命令（CM6 新能力，非 S1 迁移遗留项） */
 const d3BlockCommands = [
@@ -102,6 +114,8 @@ export const S1_REGISTERED_COMMAND_IDS = [
   ...exportAndQualityCommands,
   ...legacyModeCommands,
   ...previouslyDeferredCommands,
+  ...formattingCommands,
+  ...searchCommands,
   ...d3BlockCommands,
   ...d2ViewModeCommands,
   ...diagramCreationCommands,
@@ -155,12 +169,26 @@ export const S1_CAPABILITY_INVENTORY: readonly S1CapabilityInventoryEntry[] = Ob
     s1Disposition: "retained" as const,
     note: "Previously deferred during the S1 baseline; now fully wired in the CM6 host (command registry, keymap, command palette and title-bar entry).",
   })),
+  ...formattingCommands.map((id) => ({
+    id,
+    kind: "command" as const,
+    baseline: "implemented" as const,
+    s1Disposition: "new-capability" as const,
+    note: "Core Markdown formatting feature command; forwards to editor executeFormatting port via command registry.",
+  })),
+  ...searchCommands.map((id) => ({
+    id,
+    kind: "command" as const,
+    baseline: "implemented" as const,
+    s1Disposition: "new-capability" as const,
+    note: "Core editor search feature command; forwards to editor openFind/openReplace port via command registry.",
+  })),
   ...silentNoopCommands.map((id) => ({
     id,
     kind: "command" as const,
     baseline: "silent-noop-blocker" as const,
     s1Disposition: "removed-disabled" as const,
-    note: "The baseline command only logged; S1 removes it from the active runtime registry.",
+    note: "Historical baseline logging-only command id; removed from the active runtime registry.",
   })),
   {
     id: "block.moveUp",

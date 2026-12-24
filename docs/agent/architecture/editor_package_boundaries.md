@@ -27,16 +27,20 @@ flowchart LR
 ## 命令清单归属
 
 `core` 是公开库，**不持有任何一个应用的命令清单**。它提供机制（`CommandRegistry`、
-`KeymapRegistry`、`FeatureDescriptor`、`EditorActionHandlers`）与**域内**命令：格式化、块操作、
-查找替换、lint、源码/所见即所得与专注/打字机两条视图轴、表格、MDX 插入、导出与链接检查。
+`KeymapRegistry`、`FeatureDescriptor`、`EditorActionHandlers`，以及 `when`/handler 可用性与
+`handled` 派发语义）与**域内**通用命令：格式化、块操作、查找替换、lint、源码/所见即所得与
+专注/打字机两条视图轴、导出与链接检查。
 
-依赖操作系统或应用外壳的命令（新建/打开/打开文件夹/保存/另存为、文档历史、设置、关于、
-侧栏、AI 写作）由应用层注册：
+依赖操作系统、应用外壳或产品特定插入 UI 的命令（新建/打开/打开文件夹/保存/另存为、文档历史、
+设置、关于、侧栏、AI 写作、表格/MDX/Mermaid 插入）由应用层注册：
 
-- `@md-editor/app-ui` 的 `commands/host-commands.ts` 持有本仓库三端共用的那张表
-  （id、默认 chord、命令面板文案与检索关键词）；
+- `@md-editor/app-ui` 的 `commands/host-commands.ts` 持有本仓库三端共用的宿主命令表
+  （id、默认 chord、命令面板文案与检索关键词，以及 `table.insert`/`mdx.openComponentMenu`/
+  `insert.mermaid.*` 等产品插入 UI 声明）；
 - 命令描述符只注册一次，`run` 在分发时读取当时的处理器对象，避免闭包住启动时的旧快照；
-- 默认键位表 = `createBuiltInKeymaps()`（域内）+ `HOST_COMMAND_KEYMAPS`（宿主），
+  缺失/非法 handler、受限 `when` 与显式返回 `false` 都按未处理返回 `false`，`true` 仅表示
+  已受理（handled），不代表文档事务已提交；
+- 默认键位表 = `createBuiltInKeymaps()`（域内通用）+ `HOST_COMMAND_KEYMAPS`（宿主），
   快捷键设置页、web 派发与速查表都用这一份合并结果，否则会出现「设置页显示一个并不生效的键位」。
 
 搬家时**命令 id 与默认 chord 一律不改**：用户已保存的覆盖表按 id 存，Rust 原生菜单也按 id
