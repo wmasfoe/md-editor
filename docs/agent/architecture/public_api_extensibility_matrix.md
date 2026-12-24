@@ -13,6 +13,8 @@
 | 加命令、快捷键、命令面板项（含应用自有命令） | `@md-editor/core` 的 command registry（只含域内命令；应用自有命令由应用层注册） | 同左（registry 是数据源）；宿主自己 `commands.register` / `keymaps.register`（`owner` 缺省即 `host`） | 直接调 `ports` |
 | 在工具栏、听写或 MCP 修改正文 | `ports.executeFormatting` / `undo`，`ports.getSelectionSnapshot` + `applySelectionReplacement` | 已提交结果供宿主决定聚焦、通知或触感 | — |
 | 由弹窗插入表格或模板 | `ports.getSelectionSnapshot` + `insertBlock` | 宿主在显示 UI 前捕获目标，确认时提供 `table` 或 `markdown` 参数 | — |
+| 创建或编辑围栏中的图形 | `ports.openGraphicalCodeBlockEditor({ providerId, target })`，请求类型由 `@md-editor/plugin-sdk/syntax` 提供 | 宿主选择 provider 与目标；插件提供图种、初始源码和交互；editor 处理会话与正文提交 | — |
+| 调整图形查看器平移范围 | 插件的 `openMediaViewer({ ..., zoomPan: { panMargin } })`，缺省系数为 `0.1` | 宿主可提供自定义 viewer 或复用 `createDefaultSyntaxPluginHostPorts()` | — |
 | 提供行内建议并记录采纳 | `ports.showSuggestion({ items, ... })`、`acceptSuggestion`、`dismissSuggestion` 和 `onSuggestionAccepted` | 用 `id` 关联业务记录，以 `badge` 和 `suggestionLabels` 本地化；普通文档流使用 `DocumentState.subscribeSnapshot` | — |
 | 投递可在 IME 后落地的外部编辑 | `ports.applyExternalEdit` | `queued-composition` 时用 `settled` 或 `onQueuedExternalEditResult` 观察同一 `operationId` 的终态 | — |
 | 接入 Markdown lint | 创建期 `markdownlint={{ lint }}` + `enableMarkdownLint` | `ports.setMarkdownLintEngine(engine)`（引擎晚到时补注，不重建视图） | — |
@@ -234,6 +236,10 @@
 
 | 日期 | 入口 | total | values | 新增内容与理由 |
 | --- | --- | --- | --- | --- |
+| 2026-12-24 | `@md-editor/editor` | 67 → 69 | 10 → 8 | 新增表格/Markdown 插入的参数、结果和实例绑定选区；IME 外部编辑终态；图片输入、选项和延后插入函数；lint 配置与状态、行内标记结果和光标矩形；通用建议的输入、条目、文案和回调。移除旧 AI 类型、全局通知、底层 renderer 类型、其外部编辑结果和建议视口枚举。根入口净增 2 个导出且运行时减 2。 |
+| 2026-12-24 | `@md-editor/editor/internals` | 71 → 68 | 58 → 58 | 9 个建议符号改用通用名称，3 个图片插入类型迁入正式入口。 |
+| 2026-12-24 | `@md-editor/editor/react` | 2 → 2 | 2 → 1 | `CodeMirrorEditorProps` 按显式 type-only 导出计数。 |
+| 2026-12-24 | `@md-editor/plugin-sdk/syntax` | 49 → 50 | 10 → 10 | `GraphicalCodeBlockEditorRequest` 是编辑器端口与插件宿主共享的路由输入；其中 `target` 区分记录、选区与创建。 |
 | 2026-11-21 | `@md-editor/shared/mdx`（新增入口） / `@md-editor/plugin-sdk/mdx`（删除入口） | 新入口 7 / 0 | 0 | MDX 组件契约词表迁入 `shared`：`core` 的 `EditorRuntime.mdxComponents` 需要该类型，而 core 不能反向依赖 `plugin-sdk`（会把它及其 CodeMirror/Lezer peer 拖进"只装 core"的消费者）。类型只此一处定义，8 处调用方已全部改导入。 |
 | 2026-11-21 | `@md-editor/shared` | 7 → 11 | 3 → 7 | 标题锚点规范实现（`slugifyHeading` / `headingSlugSource` / `createHeadingSlugAllocator` / `EMPTY_HEADING_SLUG`）。放在 `shared` 而不是 `/internals`：它是 `markdown-fidelity` 与 `compiler` 的共同祖先，必须被两个包**正式引用**，否则又会出现两套实现。 |
 | 2026-11-21 | `@md-editor/editor` | 126 → 132 | 76 → 77 | 官方主题通道：`compileEditorTheme` + `EditorTheme` / `EditorThemeColors` / `EditorThemeTypography` / `EditorThemeGeometry` / `ThemeVariables`。必须留在主入口——主题是使用者会直接写的 API，下沉到 `/internals` 等于让每个宿主自建变量映射。 |

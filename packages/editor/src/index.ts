@@ -33,13 +33,11 @@ export {
   type CodeBlockLineNumberPortResult,
   type MarkdownLintPortResult,
   type ExternalEditRequest,
-  type ExternalEditResult,
   type InlineStyleMarkerPortResult,
   type MarkdownLintTarget,
   type MarkdownLintTargetState,
   type SelectionClientRect,
 } from "./renderer/index.ts";
-export { type SuggestionViewportPosition } from "./wysiwyg/view/suggestion.ts";
 export {
   type SuggestionAcceptedEvent,
   type SuggestionInput,

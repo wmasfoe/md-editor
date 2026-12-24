@@ -381,6 +381,28 @@ While composing, `insertBlock` returns `composing` without queuing or moving the
 Retry with the same snapshot if it is still current. Partial selections inside fenced code or
 tables are rejected, and a successful insertion is one undo step.
 
+Graphical code editors are registered by syntax plugins. The host selects a plugin provider and
+the target. The returned boolean reports whether the session started; the provider's draft becomes
+Markdown only after the user applies it and the editor confirms the transaction.
+
+<!-- readme-check -->
+```ts
+import type { CodeMirrorEditorPorts } from "@md-editor/editor";
+import type { GraphicalCodeBlockEditorRequest } from "@md-editor/plugin-sdk/syntax";
+
+export function createDiagram(ports: CodeMirrorEditorPorts) {
+  const request: GraphicalCodeBlockEditorRequest = {
+    providerId: "example.diagram-editor",
+    target: { kind: "create", diagramType: "flow", infoString: "example-diagram" },
+  };
+  return ports.openGraphicalCodeBlockEditor(request);
+}
+```
+
+Use `target: { kind: "record", recordId }` to open a projected block or
+`target: { kind: "selection", language }` to edit the fence at the caret. The provider owns
+its diagram types and initial source. The editor validates the provider and document on Apply.
+
 ## What you get for free
 
 - **Built-in shortcuts.** `format.*` (bold, italic, headings, lists, code blocks…) and `Mod-/` for
@@ -436,6 +458,7 @@ Entry points:
 | Lint | `setMarkdownLint`, `setMarkdownLintEngine`, `configureMarkdownLint`, `getMarkdownLintState`, `recomputeMarkdownLint` |
 | Suggestions | `showSuggestion`, `setSuggestionLabels`, `acceptSuggestion`, `dismissSuggestion`, `getSuggestion` |
 | External edits | `applyExternalEdit`, `prepareImageInsertion` |
+| Graphical code editor | `openGraphicalCodeBlockEditor` |
 | Meta | `clientId`, `setLanguage` |
 
 ### Other exports

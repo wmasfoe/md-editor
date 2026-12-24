@@ -198,9 +198,8 @@ const handle = ports.addSyntaxPlugin(anotherPlugin);
   2. mermaid 的 SVG 根带 `width="100%"` 与内联 `max-width`，其**布局盒 ≠ `viewBox`**；注入时必须归一化宽高到 `viewBox` 并清掉内联上限，否则 `fit:"width"` 数值上算对、视觉上不铺开（曾实测只到视口宽 19.7%）。
   3. 以上两条只能由 e2e 的 `getBoundingClientRect` 断言守护（node 无 CSS 布局）；**只断言宽度比是无效的**（对 translate 位移盲）。
 - **静态模式（图片路径）单一 sizing 权威**：`zoomPan:false` 时会话**不得**施加任何变换，尺寸完全由 CSS 拥有（`__media--image` 的 `max-width/max-height + object-fit` 加舞台 flex 居中）；两套 sizing 叠加会二次缩放并整体偏移（评审 BLOCK 过一 次）。
-- **画布扩展兼容性（Forward-Compatible Design）**：
-  - 遵循“以 Markdown 文本为 Single Source of Truth”的一贯设计哲学；
-  - 当前 `MermaidBlockWidget` 充当 Display Adapter；未来如引入交互式可视化设计器（拖拽节点、修改连线），将通过统一的 Adapter 接口向底层 CodeMirror 文档写回 DSL 代码，无需变更 AST 节点结构或打破现有契约。
+- **图形编辑**：插件声明 `graphicalEditor` 与图种，按钮用 `providerId` 和 `target` 请求编辑器会话。工具栏编辑已有 block 时传 `record`；宿主插入图表时传 `create`，由 provider 提供初始源码。图形草稿只在确认且校验通过后作为单次 Markdown 编辑提交。
+- **平移限位**：`zoomPan.panMargin` 缺省为 `0.1`。每轴用它乘以视口与缩放后媒体尺寸的较小值，作为拖动到边缘时仍可见的最小距离。有限的 `0` 有效，非有限值回退到默认值。
 
 ---
 

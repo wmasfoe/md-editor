@@ -478,34 +478,10 @@
     },
     "@md-editor/editor": {
       "budget": {
-        "total": 67,
-        "values": 10
+        "total": 69,
+        "values": 8
       },
       "exports": [
-        {
-          "name": "AiSuggestionAcceptedEvent",
-          "kind": "type"
-        },
-        {
-          "name": "AiSuggestionInput",
-          "kind": "type"
-        },
-        {
-          "name": "AiSuggestionItem",
-          "kind": "type"
-        },
-        {
-          "name": "AiSuggestionKind",
-          "kind": "type"
-        },
-        {
-          "name": "AiSuggestionLabels",
-          "kind": "type"
-        },
-        {
-          "name": "AiSuggestionValue",
-          "kind": "type"
-        },
         {
           "name": "calculateDocumentMetrics",
           "kind": "value"
@@ -551,19 +527,15 @@
           "kind": "type"
         },
         {
+          "name": "CodeMirrorEditorExternalEditSettlement",
+          "kind": "type"
+        },
+        {
           "name": "CodeMirrorEditorPorts",
           "kind": "type"
         },
         {
           "name": "CodeMirrorEditorSyncError",
-          "kind": "type"
-        },
-        {
-          "name": "CodeMirrorRenderer",
-          "kind": "type"
-        },
-        {
-          "name": "CodeMirrorRendererOptions",
           "kind": "type"
         },
         {
@@ -579,10 +551,6 @@
           "kind": "value"
         },
         {
-          "name": "dispatchEditorUserNotice",
-          "kind": "value"
-        },
-        {
           "name": "DocumentLinterOptions",
           "kind": "type"
         },
@@ -591,8 +559,8 @@
           "kind": "type"
         },
         {
-          "name": "EDITOR_USER_NOTICE_EVENT",
-          "kind": "value"
+          "name": "EditorSelectionSnapshot",
+          "kind": "type"
         },
         {
           "name": "EditorTheme",
@@ -611,15 +579,7 @@
           "kind": "type"
         },
         {
-          "name": "EditorUserNoticeDetail",
-          "kind": "type"
-        },
-        {
           "name": "ExternalEditRequest",
-          "kind": "type"
-        },
-        {
-          "name": "ExternalEditResult",
           "kind": "type"
         },
         {
@@ -635,7 +595,27 @@
           "kind": "value"
         },
         {
+          "name": "ImageInsertionInput",
+          "kind": "type"
+        },
+        {
+          "name": "ImageInsertionOptions",
+          "kind": "type"
+        },
+        {
           "name": "InjectEditorStylesOptions",
+          "kind": "type"
+        },
+        {
+          "name": "InlineStyleMarkerPortResult",
+          "kind": "type"
+        },
+        {
+          "name": "InsertBlockInput",
+          "kind": "type"
+        },
+        {
+          "name": "InsertBlockResult",
           "kind": "type"
         },
         {
@@ -679,6 +659,14 @@
           "kind": "type"
         },
         {
+          "name": "MarkdownLintTarget",
+          "kind": "type"
+        },
+        {
+          "name": "MarkdownLintTargetState",
+          "kind": "type"
+        },
+        {
           "name": "MarkdownReference",
           "kind": "type"
         },
@@ -715,7 +703,15 @@
           "kind": "type"
         },
         {
+          "name": "PreparedImageInsertion",
+          "kind": "type"
+        },
+        {
           "name": "ReferenceResolution",
+          "kind": "type"
+        },
+        {
+          "name": "SelectionClientRect",
           "kind": "type"
         },
         {
@@ -735,7 +731,19 @@
           "kind": "type"
         },
         {
-          "name": "SuggestionViewportPosition",
+          "name": "SuggestionAcceptedEvent",
+          "kind": "type"
+        },
+        {
+          "name": "SuggestionInput",
+          "kind": "type"
+        },
+        {
+          "name": "SuggestionItem",
+          "kind": "type"
+        },
+        {
+          "name": "SuggestionLabels",
           "kind": "type"
         },
         {
@@ -754,28 +762,12 @@
     },
     "@md-editor/editor/internals": {
       "budget": {
-        "total": 71,
+        "total": 68,
         "values": 58
       },
       "exports": [
         {
-          "name": "acceptAiSuggestion",
-          "kind": "value"
-        },
-        {
-          "name": "aiSuggestionAcceptedAnnotation",
-          "kind": "value"
-        },
-        {
-          "name": "aiSuggestionExtension",
-          "kind": "value"
-        },
-        {
-          "name": "aiSuggestionField",
-          "kind": "value"
-        },
-        {
-          "name": "aiSuggestionLabelsFacet",
+          "name": "acceptSuggestion",
           "kind": "value"
         },
         {
@@ -787,11 +779,11 @@
           "kind": "both"
         },
         {
-          "name": "clearAiSuggestionEffect",
+          "name": "clearMarkdownLintDiagnostics",
           "kind": "value"
         },
         {
-          "name": "clearMarkdownLintDiagnostics",
+          "name": "clearSuggestionEffect",
           "kind": "value"
         },
         {
@@ -831,7 +823,7 @@
           "kind": "value"
         },
         {
-          "name": "DEFAULT_AI_SUGGESTION_LABELS",
+          "name": "DEFAULT_SUGGESTION_LABELS",
           "kind": "value"
         },
         {
@@ -839,7 +831,7 @@
           "kind": "both"
         },
         {
-          "name": "dismissAiSuggestion",
+          "name": "dismissSuggestion",
           "kind": "value"
         },
         {
@@ -877,14 +869,6 @@
         {
           "name": "getSuggestionViewportStatus",
           "kind": "value"
-        },
-        {
-          "name": "ImageInsertionInput",
-          "kind": "type"
-        },
-        {
-          "name": "ImageInsertionOptions",
-          "kind": "type"
         },
         {
           "name": "ImagePreviewResolveInput",
@@ -939,10 +923,6 @@
           "kind": "value"
         },
         {
-          "name": "PreparedImageInsertion",
-          "kind": "type"
-        },
-        {
           "name": "RendererExternalEditReceipt",
           "kind": "type"
         },
@@ -960,10 +940,6 @@
         },
         {
           "name": "runMarkdownLintCommand",
-          "kind": "value"
-        },
-        {
-          "name": "setAiSuggestionEffect",
           "kind": "value"
         },
         {
@@ -995,11 +971,31 @@
           "kind": "value"
         },
         {
+          "name": "setSuggestionEffect",
+          "kind": "value"
+        },
+        {
           "name": "smartPairsExtension",
           "kind": "value"
         },
         {
           "name": "smartPasteExtension",
+          "kind": "value"
+        },
+        {
+          "name": "suggestionAcceptedAnnotation",
+          "kind": "value"
+        },
+        {
+          "name": "suggestionExtension",
+          "kind": "value"
+        },
+        {
+          "name": "suggestionField",
+          "kind": "value"
+        },
+        {
+          "name": "suggestionLabelsFacet",
           "kind": "value"
         },
         {
@@ -1047,7 +1043,7 @@
     "@md-editor/editor/react": {
       "budget": {
         "total": 2,
-        "values": 2
+        "values": 1
       },
       "exports": [
         {
@@ -1056,7 +1052,7 @@
         },
         {
           "name": "CodeMirrorEditorProps",
-          "kind": "value"
+          "kind": "type"
         }
       ]
     },
@@ -1434,7 +1430,7 @@
     },
     "@md-editor/plugin-sdk/syntax": {
       "budget": {
-        "total": 49,
+        "total": 50,
         "values": 10
       },
       "exports": [
@@ -1488,6 +1484,10 @@
         },
         {
           "name": "GraphicalCodeBlockEditorProvider",
+          "kind": "type"
+        },
+        {
+          "name": "GraphicalCodeBlockEditorRequest",
           "kind": "type"
         },
         {

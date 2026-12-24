@@ -52,6 +52,7 @@ Inkpoint 的命令 id 和默认 chord 沿用现有值。快捷键覆盖表和 Ru
 ## 写入、订阅与跨端职责
 
 - 宿主收集表格尺寸、表头、Markdown 模板与本地化文案。桌面打开弹窗或菜单前捕获 `getSelectionSnapshot()`，确认后将同一快照交给 `insertBlock`。编辑器校验实例、文档代际、版本与语法位置，并处理块边界、光标和一次撤销。
+- 图形命令由宿主将命令 id 映射为 `providerId` 与 `target`。插件声明支持的图种与初始内容；编辑器解析已注册的 provider，管理会话，校验确认时的文档并提交 Markdown。Web 插入菜单和桌面命令面板共用此编辑器端口；桌面现有图形工具栏的编辑按钮交由同一端口定位已有块。
 - 听写和 MCP 可以共用 `getSelectionSnapshot` 与 `applySelectionReplacement`。移动端复用 `executeFormatting` 和 `undo`。宿主根据实际写入结果决定是否聚焦、提示或触发触感反馈。
 - 建议生产方提供带 `id` 的 `items` 队列、可选 `badge` 与 `labels`。`onSuggestionAccepted` 只随真正改变正文的采纳事务触发一次，宿主自行关联业务反馈。`DocumentState.subscribeSnapshot` 是普通状态订阅，允许看到组合输入的中间文档。
 - `applyExternalEdit` 返回 `queued-composition` 时，用同一个 `operationId` 等待 `settled`；也可从 `onQueuedExternalEditResult` 订阅同一终态。宿主选用一个途径发反馈，只有 `applied` 表示提交成功。
@@ -63,6 +64,10 @@ MDX 组件注册表由宿主通过 `@md-editor/plugin-host/mdx` 持有，展示�
 把单条或扁平建议改为 `{ items: [...] }`，把 AI 专用标签和回调改为 `suggestionLabels`、
 `setSuggestionLabels` 与 `onSuggestionAccepted`。宿主自行将类型映射成 `badge`，滚动进度由编辑器管理。
 编辑器的全局消息事件已移除，操作反馈改用具体结果和订阅。
+
+迁移根入口的底层 renderer 调用时，用 `createCodeMirrorEditorBridge` 挂载并向稳定 ports 发出请求。
+运行时可调整代码行号、行内标记、lint 配置、语言、宿主可见性、语法插件和建议文案。
+React 通过 props 更新 MDX 策略，非 React 宿主在创建 bridge 时提供 MDX 策略。测试入口只返回受控操作或诊断值。
 
 审查公共边界时可按改动上下文参考根目录 [REVIEW.md](../../../REVIEW.md)。
 
