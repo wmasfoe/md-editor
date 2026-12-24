@@ -34,6 +34,7 @@ export interface OperationSoundAudio {
   volume: number;
   currentTime: number;
   readonly readyState?: number;
+  readonly ended?: boolean;
   addEventListener(type: "ended" | "error", listener: (event: Event) => void): void;
   removeEventListener(type: "ended" | "error", listener: (event: Event) => void): void;
   play(): Promise<void> | void;
@@ -200,8 +201,20 @@ export function createOperationSoundEngine(
             // 新源尚未就绪时忽略。
           }
           target.load?.();
-        } else if ((target.readyState ?? 0) > 0) {
-          target.currentTime = 0;
+        } else {
+          const endedBeforeReplay = target.ended === true;
+          if ((target.readyState ?? 0) > 0 || endedBeforeReplay) {
+            try {
+              target.currentTime = 0;
+            } catch {
+              // 尚未加载元数据时忽略。
+            }
+          }
+          if (endedBeforeReplay) {
+            // WebKitGTK 偶发在 ended 后仅改 currentTime 再 play() 不真正重播
+            // （无 playing/ended）；显式重置媒体管线让下一次播放从头开始。
+            target.load?.();
+          }
         }
         target.volume = OPERATION_SOUND_GAIN;
         cleanupListeners?.();

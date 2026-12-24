@@ -260,8 +260,8 @@ export class DictationController {
    * 主动请求只发生在设置页；这里保留 `requestAccess` 参数是为了让宿主的
    * 「从系统设置改完权限回来」路径也能主动重查。
    */
-  #beginMicSession(session: Session): void {
-    this.#micGate.begin(session);
+  #beginMicSession(session: Session): number {
+    return this.#micGate.begin(session);
   }
 
   #endMicSession(session: Session): void {
@@ -409,7 +409,9 @@ export class DictationController {
     };
     this.#session = session;
     // 听写开始前（原生 start 调用之前）先通知外部停余音/静音。
-    this.#beginMicSession(session);
+    // 这个代际随原生 start 通道一起冻结：之后即使迟到的 start 让同一对象
+    // 重新静音（代际 +1），旧通道的 stopped 也不会误解除新门。
+    const micStopChannelGeneration = this.#beginMicSession(session);
     // 权限已就绪时在满 450ms 的瞬间立刻起震，不等原生音频引擎拉起；
     // unknown/checking 仍等首次 listening，避免未授权设备先震「开始」再报错。
     if (this.#state.permissionStatus === "ready") {
@@ -434,7 +436,11 @@ export class DictationController {
           locale: session.locale,
           onEvent: (event) => {
             if (event.type === "stopped") {
-              this.#micGate.handleNativeStopped(session, event.sessionId);
+              // Frozen at channel creation: a stopped event from this native
+              // channel can only release the gate generation it was opened for.
+              // A late start resolve re-arms with a newer generation and is
+              // recovered by its own stop confirmation or recovery query.
+              this.#micGate.handleNativeStopped(session, event.sessionId, micStopChannelGeneration);
               return;
             }
             this.#handleNativeEvent(session.token, event);

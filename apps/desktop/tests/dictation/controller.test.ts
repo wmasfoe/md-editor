@@ -1514,6 +1514,53 @@ describe("DictationController microphone activity gate", () => {
     expect(env.clock.pendingCount()).toBe(0);
   });
 
+  it("ignores pre-removal stop and stopped confirmations after a late start re-arms the same session", async () => {
+    const env = setup();
+    let resolveStart!: () => void;
+    env.bridge.startImpl = () =>
+      new Promise<void>((resolve) => {
+        resolveStart = resolve;
+      });
+    const stopResolvers: Array<(confirmed: boolean) => void> = [];
+    env.bridge.stopImpl = () =>
+      new Promise<boolean>((resolve) => {
+        stopResolvers.push(resolve);
+      });
+    await becomeReady(env);
+    expect(env.controller.handleHoldStart("body")).toBe(true);
+    const sessionId = env.bridge.startCalls.at(-1)!.sessionId;
+    expect(env.controller.cancelActive("escape")).toBe(true);
+    await flushMicrotasks();
+    expect(env.micEvents).toEqual([true]);
+    expect(env.bridge.stopCalls).toHaveLength(1);
+
+    // 原通道当前代的 stopped 先确认并移除条目，但旧 stop Promise 仍悬空。
+    env.bridge.emit(sessionId, { type: "stopped", sessionId });
+    await flushMicrotasks();
+    expect(env.micEvents).toEqual([true, false]);
+
+    // 迟到 start 让同一 session 对象重新静音（代际前进），补发当前代 stop。
+    resolveStart();
+    await flushMicrotasks();
+    expect(env.micEvents).toEqual([true, false, true]);
+    expect(env.bridge.stopCalls).toHaveLength(2);
+    expect(env.clock.pendingCount()).toBe(1);
+
+    // 旧代 stop 确认和旧通道的 stopped 都不得解除新的静音门。
+    stopResolvers[0]!(true);
+    await flushMicrotasks();
+    expect(env.micEvents).toEqual([true, false, true]);
+    env.bridge.emit(sessionId, { type: "stopped", sessionId });
+    await flushMicrotasks();
+    expect(env.micEvents).toEqual([true, false, true]);
+
+    // 只有当前代 stop 完成才解禁且不补播。
+    stopResolvers[1]!(true);
+    await flushMicrotasks();
+    expect(env.micEvents).toEqual([true, false, true, false]);
+    expect(env.clock.pendingCount()).toBe(0);
+  });
+
   it("keeps a new session muted when an older session's stop confirms late", async () => {
     const env = setup();
     const pendingBySession = new Map<string, Array<(confirmed: boolean) => void>>();

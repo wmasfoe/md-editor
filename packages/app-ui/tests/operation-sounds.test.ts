@@ -14,6 +14,7 @@ import {
 interface FakeAudio extends OperationSoundAudio {
   readonly events: string[];
   readonly srcHistory: string[];
+  ended: boolean;
   playImpl?: () => Promise<void> | void;
   pauseImpl?: () => void;
   loadImpl?: () => void;
@@ -29,6 +30,7 @@ function createFakeAudio(): FakeAudio {
   const audio: FakeAudio = {
     events,
     srcHistory,
+    ended: false,
     volume: 1,
     currentTime: 0,
     readyState: 0,
@@ -113,6 +115,40 @@ describe("operation sound engine", () => {
     expect(audios).toHaveLength(1);
     expect(audio.src).toBe("/assets/snap-in-place.wav");
     expect(audio.events.filter((event) => event === "pause").length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("reloads a naturally ended element before replaying the same cue", () => {
+    const { engine, audios } = setup();
+    engine.setEnabled(true);
+    expect(engine.play("soft-thump")).toBe(true);
+    const audio = audios[0]!;
+    audio.readyState = 4;
+    audio.ended = true;
+    audio.events.length = 0;
+
+    expect(engine.play("soft-thump")).toBe(true);
+    // WebKitGTK may not restart a source that already reached EOS by only
+    // resetting currentTime; an explicit load() resets the media pipeline.
+    expect(audio.events).toContain("load");
+    expect(audio.events.indexOf("load")).toBeLessThan(audio.events.indexOf("play"));
+    expect(audio.currentTime).toBe(0);
+    expect(audio.events.filter((event) => event === "play")).toHaveLength(1);
+  });
+
+  it("keeps the fast path without reloading when the same cue is still mid-playback", () => {
+    const { engine, audios } = setup();
+    engine.setEnabled(true);
+    expect(engine.play("soft-thump")).toBe(true);
+    const audio = audios[0]!;
+    audio.readyState = 4;
+    audio.ended = false;
+    audio.currentTime = 0.9;
+    audio.events.length = 0;
+
+    expect(engine.play("soft-thump")).toBe(true);
+    expect(audio.events).not.toContain("load");
+    expect(audio.events).toContain("play");
+    expect(audio.currentTime).toBe(0);
   });
 
   it("dedupes repeated action ids but still plays per-action without an id", () => {

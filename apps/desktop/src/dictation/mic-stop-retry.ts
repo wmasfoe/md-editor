@@ -92,8 +92,18 @@ export interface MicStopGateOptions {
 export class MicStopGate<S extends MicStopSession = MicStopSession> {
   readonly #options: MicStopGateOptions;
   readonly #entries = new Map<string, MicStopGateEntry<S>>();
+  /** Per-session-object monotonic generation that survives entry removal. */
+  readonly #generations = new WeakMap<object, number>();
   readonly #scheduler: MicStopRetryScheduler;
-  #reconcilePromise: Promise<void> | null = null;
+  /**
+   * In-flight reconciliation queries keyed by the pending-generation snapshot
+   * they cover. Same-snapshot callers coalesce; newer generations start their
+   * own query so a stale response can never block or release them.
+   */
+  readonly #reconcileRuns: Array<{
+    readonly pending: readonly MicStopGateEntry<S>[];
+    readonly promise: Promise<void>;
+  }> = [];
 
   constructor(options: MicStopGateOptions) {
     this.#options = options;
@@ -104,12 +114,17 @@ export class MicStopGate<S extends MicStopSession = MicStopSession> {
     });
   }
 
-  begin(session: S): void {
-    const previous = this.#entries.get(session.id);
-    const generation = (previous?.generation ?? 0) + 1;
+  /** (Re)activates the gate and returns the monotonic session generation. */
+  begin(session: S): number {
+    // Generation lives on the session object, not the entry: after a confirmed
+    // removal a late re-arm must not restart at 1, otherwise an old stop
+    // promise/query/stopped notification would match the new gate.
+    const generation = (this.#generations.get(session) ?? 0) + 1;
+    this.#generations.set(session, generation);
     const wasActive = this.#entries.size > 0;
     this.#entries.set(session.id, { session, generation });
     if (!wasActive) this.#notifyActive(true);
+    return generation;
   }
 
   end(session: S): void {
@@ -133,34 +148,54 @@ export class MicStopGate<S extends MicStopSession = MicStopSession> {
     });
   }
 
-  handleNativeStopped(session: S, sessionId: string): void {
+  /**
+   * Native cleanup confirmation bound to the start channel's immutable
+   * generation. A channel opened before a re-arm can never release the newer
+   * gate; confirmations for the current generation (late cleanup after retry
+   * exhaustion) still release it.
+   */
+  handleNativeStopped(session: S, sessionId: string, generation: number): void {
     const entry = this.#entries.get(sessionId);
     if (!entry || entry.session !== session) return;
+    if (entry.generation !== generation) return;
     this.#remove(sessionId, session);
   }
 
   reconcile(): Promise<void> {
-    if (this.#reconcilePromise) return this.#reconcilePromise;
-    const pending = [...this.#entries.values()].map(({ session, generation }) => ({
-      session,
-      generation,
-    }));
+    const pending = [...this.#entries.values()];
     const query = this.#options.confirmStopped;
     if (pending.length === 0 || !query) return Promise.resolve();
+    const existing = this.#reconcileRuns.find((run) => {
+      if (run.pending.length !== pending.length) return false;
+      return run.pending.every((entry, index) => {
+        const current = pending[index];
+        return (
+          current !== undefined &&
+          entry.session === current.session &&
+          entry.generation === current.generation
+        );
+      });
+    });
+    if (existing) return existing.promise;
+    // Snapshot both session identity and generation so a late response can only
+    // confirm the exact round it was issued for.
+    const snapshot = pending.map((entry) => ({ ...entry }));
     const run = Promise.resolve()
-      .then(() => query(pending.map((entry) => entry.session.id)))
+      .then(() => query(snapshot.map((entry) => entry.session.id)))
       .then((confirmed) => {
         if (!Array.isArray(confirmed)) return;
         for (const sessionId of confirmed) {
           if (typeof sessionId !== "string") continue;
-          const match = pending.find((entry) => entry.session.id === sessionId);
+          const match = snapshot.find((entry) => entry.session.id === sessionId);
           if (match) this.#confirm(match.session, sessionId, match.generation);
         }
       })
       .catch(() => undefined);
-    this.#reconcilePromise = run;
+    const record = { pending: snapshot, promise: run };
+    this.#reconcileRuns.push(record);
     void run.then(() => {
-      if (this.#reconcilePromise === run) this.#reconcilePromise = null;
+      const index = this.#reconcileRuns.indexOf(record);
+      if (index >= 0) this.#reconcileRuns.splice(index, 1);
     });
     return run;
   }
