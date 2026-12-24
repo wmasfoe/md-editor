@@ -23,6 +23,7 @@ import {
 } from "@md-editor/app-ui";
 import { useMarkdownLintEngine } from "@md-editor/app-ui/markdownlint";
 import { type CodeMirrorEditorPorts } from "@md-editor/editor";
+import { useTranslation } from "@md-editor/i18n";
 import { fileAccess } from "../utools/file-access";
 import type { EditorMode } from "../utools/types";
 import { ReferralBanner } from "./ReferralBanner";
@@ -34,6 +35,7 @@ import { UtoolsStatusBar } from "./UtoolsStatusBar";
 import { useUtoolsThemeSettings } from "../utools/use-utools-theme-settings";
 import { useUtoolsFileTree } from "../utools/use-utools-file-tree";
 import { useUtoolsDocumentController } from "../utools/use-utools-document-controller";
+import { createUtoolsSuggestionLabels } from "../utools/suggestion-labels";
 import {
   containerDirectivePlugin,
   highlightPlugin,
@@ -53,6 +55,7 @@ const UTOOLS_SYNTAX_PLUGINS = [
 ];
 
 export function UtoolsApp() {
+  const { t } = useTranslation();
   const [_mode, setMode] = useState<EditorMode>("file");
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
@@ -77,6 +80,8 @@ export function UtoolsApp() {
       setTimeout(() => setToastMessage(null), 2400);
     }
   }, []);
+
+  const suggestionLabels = useMemo(() => createUtoolsSuggestionLabels(t), [t]);
 
   const docState: DocumentState = useMemo(
     () =>
@@ -449,6 +454,7 @@ export function UtoolsApp() {
               className="flex-1 min-h-0 w-full"
               ariaLabel="Inkpoint Markdown 编辑器"
               onRendererPortsChange={setRendererPorts}
+              suggestionLabels={suggestionLabels}
             />
           </EditorUiProvider>
         </main>
