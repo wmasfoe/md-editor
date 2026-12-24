@@ -392,6 +392,10 @@ export async function openGraphicalCodeEditor(context: GraphicalCodeEditorContex
         return;
       }
       ({ from, to } = graphicalFence(current, view.state)!.bodyRange);
+      // Some providers include the separator newline in their body range.
+      if (insert && !insert.endsWith("\n") && view.state.doc.sliceString(to - 1, to) === "\n") {
+        insert += "\n";
+      }
     }
     const commit = view.state.facet(isolatedViewEditFacet);
     if (

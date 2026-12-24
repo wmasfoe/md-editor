@@ -21,6 +21,8 @@ export type InsertBlockInput =
   | { readonly kind: "markdown"; readonly markdown: string };
 
 const MAX_TABLE_DIMENSION = 100;
+// Match the desktop table template: empty cells keep a three-space placeholder.
+const EMPTY_TABLE_CELL = "   ";
 
 const UNSPLITTABLE_BLOCKS: ReadonlySet<string> = new Set([
   "deferred-code",
@@ -58,16 +60,16 @@ function renderBlock(block: InsertBlockInput): string | null {
             headers.some((label) => typeof label !== "string")))
       )
         return null;
+      const serializeRow = (cells: readonly string[]): string =>
+        `| ${cells
+          .map((cell) => (cell === "" ? EMPTY_TABLE_CELL : serializeTableRow([cell], false)))
+          .join(" | ")} |`;
       const labels = Array.from({ length: columns }, (_, index) =>
         (headers?.[index] ?? "").replace(/[\r\n]+/gu, " "),
       );
       const delimiter = serializeTableRow(Array<string>(columns).fill("---"), true);
-      const body = serializeTableRow(Array<string>(columns).fill(""), true);
-      return [
-        serializeTableRow(labels, true),
-        delimiter,
-        ...Array<string>(rows - 1).fill(body),
-      ].join("\n");
+      const body = serializeRow(Array<string>(columns).fill(""));
+      return [serializeRow(labels), delimiter, ...Array<string>(rows - 1).fill(body)].join("\n");
     }
     default:
       return null;
@@ -82,12 +84,84 @@ function includesBlock(from: number, to: number, record: MarkdownRangeRecord): b
   return from <= record.fullRange.from && to >= record.fullRange.to;
 }
 
-function cutsBlock(from: number, to: number, record: MarkdownRangeRecord): boolean {
+interface FencedBlockInfo {
+  readonly unclosed: boolean;
+}
+
+function closingFenceMatches(text: string, fenceCharacter: string, fenceLength: number): boolean {
+  const match = /^ {0,3}(`{3,}|~{3,})[ \t]*$/u.exec(text);
+  return Boolean(match && match[1]![0] === fenceCharacter && match[1]!.length >= fenceLength);
+}
+
+/**
+ * Identify fenced blocks from parsed metadata and real fence structure instead
+ * of a fixed business kind. Custom syntax plugins (e.g. a plugin-owned diagram
+ * fence) may expose neither standard codeBlock metadata nor a graphical editor
+ * boundary for nested blocks, so fall back to the parsed marker ranges.
+ */
+function fencedBlockInfo(state: EditorState, record: MarkdownRangeRecord): FencedBlockInfo | null {
+  if (record.codeBlock?.blockKind === "fenced") {
+    return {
+      unclosed:
+        record.codeBlock.blockStatus === "unclosed" || record.codeBlock.closingFenceRange === null,
+    };
+  }
+  if (record.graphicalCodeBlock) {
+    return {
+      unclosed:
+        !record.graphicalCodeBlock.isClosed || record.graphicalCodeBlock.closingFenceRange === null,
+    };
+  }
+  const { doc } = state;
+  const openingLine = doc.lineAt(record.fullRange.from);
+  const openingText = doc.sliceString(record.fullRange.from, openingLine.to);
+  const opening = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(openingText);
+  if (!opening) return null;
+  const fence = opening[1]!;
+  const fenceCharacter = fence[0]!;
+  const fenceLength = fence.length;
+  if (fenceCharacter === "`" && opening[2]!.includes("`")) return null;
+  // Parsed marker children can be materialised as standalone raw-fallback
+  // records on the same fence line. Only treat the record as the fence block
+  // when it owns the opening marker or spans beyond that single line.
+  const fenceStart = record.fullRange.from + opening[1]!.length;
+  const fenceEnd = fenceStart + fenceLength;
+  const parsedOpeningMarker = record.markerRanges.some(
+    (range) => range.from <= fenceStart && range.to >= fenceEnd && range.to <= openingLine.to,
+  );
+  const spansBeyondOpeningLine = record.fullRange.to > openingLine.to;
+  if (!parsedOpeningMarker && !spansBeyondOpeningLine) return null;
+  const closingMarker = record.markerRanges
+    .toReversed()
+    .find(
+      (range) =>
+        doc.lineAt(range.from).number > openingLine.number &&
+        closingFenceMatches(doc.sliceString(range.from, range.to), fenceCharacter, fenceLength),
+    );
+  let closed = closingMarker !== undefined;
+  if (!closed && spansBeyondOpeningLine) {
+    const lastLine = doc.lineAt(Math.max(record.fullRange.from, record.fullRange.to - 1));
+    if (lastLine.number > openingLine.number) {
+      const openingOffset = record.fullRange.from - openingLine.from;
+      const closingText = lastLine.text.slice(Math.min(lastLine.text.length, openingOffset));
+      closed = closingFenceMatches(closingText, fenceCharacter, fenceLength);
+    }
+  }
+  return { unclosed: !closed };
+}
+
+function cutsBlock(
+  from: number,
+  to: number,
+  record: MarkdownRangeRecord,
+  unclosed = false,
+): boolean {
   const range = record.codeBlock?.sourceBlockRange ?? record.fullRange;
   const intersects =
     from === to
       ? range.from < from &&
-        (from < range.to || (from === range.to && record.codeBlock?.blockStatus === "unclosed"))
+        (from < range.to ||
+          (from === range.to && (unclosed || record.codeBlock?.blockStatus === "unclosed")))
       : from < range.to && to > range.from;
   // A leading edit would turn YAML frontmatter into ordinary Markdown.
   if (record.kind === "frontmatter" && from <= range.from && to < range.to) return true;
@@ -137,7 +211,11 @@ export function planBlockInsertion(
   if (index.coverage.to < endLine.to) return { status: "unsupported-position" };
   const records = index.touching(from, to);
   if (
-    records.some((record) => UNSPLITTABLE_BLOCKS.has(record.kind) && cutsBlock(from, to, record))
+    records.some((record) => {
+      const fenced = fencedBlockInfo(state, record);
+      if (!fenced && !UNSPLITTABLE_BLOCKS.has(record.kind)) return false;
+      return cutsBlock(from, to, record, fenced?.unclosed ?? false);
+    })
   ) {
     return { status: "unsupported-position" };
   }
@@ -149,7 +227,12 @@ export function planBlockInsertion(
       CONTAINERS.has(record.kind) &&
       !includesBlock(from, to, record) &&
       record.fullRange.from <= from &&
-      from <= record.fullRange.to,
+      from <= record.fullRange.to &&
+      // A position before the container's content (for example the physical
+      // line head before its marker) is a top-level boundary, not content
+      // inside the container; positions strictly inside the marker prefix stay
+      // rejected by cutsBlock / the chain check below.
+      from >= (record.contentRange?.from ?? record.fullRange.from),
   );
   let [prefix, suffix] = topLevelBoundaries(state, from, to);
   let markdown = body;
@@ -169,7 +252,19 @@ export function planBlockInsertion(
     prefix = hasBefore ? `\n${blankLine}\n${indent}` : "";
     markdown = body.split("\n").join(`\n${indent}`);
     if (to < line.to) suffix = `\n${blankLine}\n${indent}`;
-  } else if (records.some((record) => CONTAINERS.has(record.kind) && cutsBlock(from, to, record))) {
+  } else if (
+    records.some((record) => {
+      if (!CONTAINERS.has(record.kind)) return false;
+      const contentFrom = record.contentRange?.from ?? record.fullRange.from;
+      // The physical line head and the content boundary are valid insertion
+      // boundaries for containers. Prefix positions remain valid unless they
+      // fall strictly inside one of the parsed marker ranges.
+      if (from === to && from < contentFrom && from >= record.fullRange.from) {
+        return record.markerRanges.some(({ from: start, to: end }) => start < from && from < end);
+      }
+      return cutsBlock(from, to, record);
+    })
+  ) {
     return { status: "unsupported-position" };
   }
 

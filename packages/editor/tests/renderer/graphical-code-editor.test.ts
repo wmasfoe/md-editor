@@ -372,7 +372,72 @@ describe("graphical code editor", () => {
       .find((buttonElement) => buttonElement.textContent === "Apply")!
       .click();
     expect(host.view.state.doc.toString()).toContain("A[custom]");
+    expect(host.view.state.doc.toString()).toBe(
+      host.markdown.replace("Before", "Prefix\nBefore").replace("A[old]", "A[custom]"),
+    );
     expect(host.documentState.getSnapshot().contentRevision).toBe(2);
+  });
+
+  it.each([
+    ["without a trailing newline", "flowchart TD\n  A[edited]", "flowchart TD\n  A[edited]\n"],
+    ["with a trailing newline", "flowchart TD\n  A[edited]\n", "flowchart TD\n  A[edited]\n"],
+    [
+      "with multiple trailing newlines",
+      "flowchart TD\n  A[edited]\n\n",
+      "flowchart TD\n  A[edited]\n\n",
+    ],
+    ["as an empty draft", "", ""],
+  ] as const)(
+    "keeps the closing fence on its own line for a draft %s",
+    async (_, draft, expectedBody) => {
+      let update!: (source: string) => void;
+      const graphProvider = provider((onChange) => {
+        update = onChange;
+      });
+      const host = setup([graphicalMetadataPlugin(graphProvider)]);
+      await open(host, graphProvider);
+      update(draft);
+      [...activeDialog().querySelectorAll<HTMLButtonElement>("button")]
+        .find((buttonElement) => buttonElement.textContent === "Apply")!
+        .click();
+      const expected = host.markdown.replace("flowchart TD\n  A[old]\n", expectedBody);
+      expect(host.view.state.doc.toString()).toBe(expected);
+      expect(host.documentState.getSnapshot().markdown).toBe(expected);
+      const records = host.view.state.field(markdownRangeIndexField).byKind("deferred-code");
+      expect(records).toHaveLength(1);
+      expect(records[0]!.graphicalCodeBlock?.isClosed).toBe(true);
+      expect(
+        host.view.state.doc.sliceString(
+          records[0]!.graphicalCodeBlock!.bodyRange.from,
+          records[0]!.graphicalCodeBlock!.bodyRange.to,
+        ),
+      ).toBe(expectedBody);
+      expect(host.renderer.undo()).toBe(true);
+      expect(host.view.state.doc.toString()).toBe(host.markdown);
+      expect(redo(host.view)).toBe(true);
+      expect(host.view.state.doc.toString()).toBe(expected);
+    },
+  );
+
+  it("applies a draft without a trailing newline to a fence at document end", async () => {
+    let update!: (source: string) => void;
+    const graphProvider = provider((onChange) => {
+      update = onChange;
+    });
+    const markdown = "Before\n\n```mermaid\nflowchart TD\n  A[old]\n```";
+    const host = setup([graphicalMetadataPlugin(graphProvider)], markdown);
+    await open(host, graphProvider);
+    update("flowchart TD\n  A[edited]");
+    [...activeDialog().querySelectorAll<HTMLButtonElement>("button")]
+      .find((buttonElement) => buttonElement.textContent === "Apply")!
+      .click();
+    const expected = "Before\n\n```mermaid\nflowchart TD\n  A[edited]\n```";
+    expect(host.view.state.doc.toString()).toBe(expected);
+    expect(host.documentState.getSnapshot().markdown).toBe(expected);
+    expect(host.renderer.undo()).toBe(true);
+    expect(host.view.state.doc.toString()).toBe(markdown);
+    expect(redo(host.view)).toBe(true);
+    expect(host.view.state.doc.toString()).toBe(expected);
   });
 
   it.each(["range-outside-document", "body-skips-newline", "body-truncated"] as const)(
