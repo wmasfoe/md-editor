@@ -53,6 +53,7 @@ interface PauseSample {
   readonly error: number | null;
   readonly eventIndex: number;
   readonly roundId: number | null;
+  readonly at: number;
 }
 
 interface PlayPromiseOutcome {
@@ -77,6 +78,7 @@ interface PlayRoundDiagnostic {
 interface StopOnPlayingTrigger {
   readonly cue: string;
   readonly clickedAt: number;
+  readonly triggeringPlayingEventIndex: number;
   readonly eventIndex: number;
   readonly checkedBefore: boolean;
   readonly sourceToggleChecked: boolean | null;
@@ -290,6 +292,7 @@ async function installProbes(page: Page): Promise<void> {
               error: snap.error,
               eventIndex: probeState.events.length,
               roundId: currentRound?.id ?? null,
+              at: performance.now(),
             });
             return nativePause.call(el);
           },
@@ -307,6 +310,7 @@ async function installProbes(page: Page): Promise<void> {
           "emptied",
         ]) {
           el.addEventListener(type, () => {
+            const eventIndex = probeState.events.length;
             const snap = snapshotMedia(el);
             const requestedSrc = el.src || el.currentSrc || "";
             const directCue = cueFromSrc(requestedSrc);
@@ -360,6 +364,7 @@ async function installProbes(page: Page): Promise<void> {
                     probeState.stopOnPlayingTrigger = {
                       cue,
                       clickedAt: performance.now(),
+                      triggeringPlayingEventIndex: eventIndex,
                       eventIndex: probeState.events.length,
                       checkedBefore: sw.checked,
                       sourceToggleChecked,
@@ -860,6 +865,16 @@ test.describe("operation feedback host and real media", () => {
     expect(trigger!.sourceToggleChecked).toBe(true);
     expect(trigger!.checkedBefore).toBe(true);
     expect(trigger!.wasPlaying).toBe(true);
+    // Record the triggering `playing` first, then take the close baseline after it.
+    expect(trigger!.triggeringPlayingEventIndex).toBeLessThan(trigger!.eventIndex);
+    const triggeringPlaying = afterDisable.events[trigger!.triggeringPlayingEventIndex];
+    expect(triggeringPlaying, formatProbeDiagnostics(afterDisable)).toBeDefined();
+    expect(triggeringPlaying!.type).toBe("playing");
+    expect(triggeringPlaying!.cue).toBe("soft-thump");
+    expect(triggeringPlaying!.paused).toBe(false);
+    expect(triggeringPlaying!.ended).toBe(false);
+    expect(triggeringPlaying!.readyState).toBeGreaterThanOrEqual(2);
+    expect(triggeringPlaying!.at).toBeLessThanOrEqual(trigger!.clickedAt);
     expect(trigger!.beforeClose.src).toContain("soft-thump");
     expect(trigger!.beforeClose.paused).toBe(false);
     expect(trigger!.beforeClose.ended).toBe(false);
@@ -878,8 +893,11 @@ test.describe("operation feedback host and real media", () => {
     expect(closeTypes("emptied")).toBeGreaterThanOrEqual(1);
     expect(closeTypes("ended")).toBe(0);
     expect(closeTypes("play")).toBe(0);
-    expect(closeTypes("playing")).toBe(0);
     expect(closeTypes("error")).toBe(0);
+    const interruptedRound = afterDisable.rounds[0];
+    expect(afterDisable.rounds, formatProbeDiagnostics(afterDisable)).toHaveLength(1);
+    expect(interruptedRound, formatProbeDiagnostics(afterDisable)).toBeDefined();
+    expect(interruptedRound!.cue).toBe("soft-thump");
 
     const newPauseSamples = afterDisable.pauseSamples.slice(pauseSamplesBefore);
     const activePauseSample = newPauseSamples.find(
@@ -887,12 +905,29 @@ test.describe("operation feedback host and real media", () => {
     );
     expect(newPauseSamples.length).toBeGreaterThan(0);
     expect(activePauseSample, formatProbeDiagnostics(afterDisable)).toBeDefined();
-    expect(activePauseSample!.roundId).toBe(1);
+    expect(activePauseSample!.roundId).toBe(interruptedRound!.id);
     expect(activePauseSample!.currentTime).toBeGreaterThanOrEqual(0);
     expect(activePauseSample!.readyState).toBeGreaterThanOrEqual(2);
     expect(activePauseSample!.muted).toBe(true);
     expect(activePauseSample!.volume).toBeCloseTo(0.6, 5);
     expect(activePauseSample!.playbackRate).toBeCloseTo(1, 5);
+
+    // A WebKit `playing` queued by the first play() can be delivered after the native
+    // pause(). Such an in-flight event is acceptable only when it still belongs to the
+    // same round, arrives after the pause boundary, and sees the media paused/cleared.
+    // Any event with a new round, unpaused media, or usable readyState is real resumption.
+    const closePlayingEvents = closeEvents.filter(
+      (event) => event.type === "playing" && event.cue === "soft-thump",
+    );
+    const resumedPlayingEvents = closePlayingEvents.filter(
+      (event) =>
+        event.roundId !== interruptedRound!.id ||
+        !event.paused ||
+        event.readyState > 0 ||
+        event.currentTime !== 0 ||
+        event.at < activePauseSample!.at,
+    );
+    expect(resumedPlayingEvents, formatProbeDiagnostics(afterDisable)).toHaveLength(0);
 
     const roundEvents = afterDisable.events.slice(roundStartIndex);
     const roundTypes = (type: string) =>
@@ -904,10 +939,6 @@ test.describe("operation feedback host and real media", () => {
     expect(
       afterDisable.events.filter((e) => e.type === "ended" && e.cue === "soft-thump").length,
     ).toBe(baseEnded);
-    const interruptedRound = afterDisable.rounds[0];
-    expect(afterDisable.rounds).toHaveLength(1);
-    expect(interruptedRound, formatProbeDiagnostics(afterDisable)).toBeDefined();
-    expect(interruptedRound!.cue).toBe("soft-thump");
     expect(interruptedRound!.playPromise.state).toBe("fulfilled");
     expect(interruptedRound!.events.some((event) => event.type === "playing")).toBe(true);
     expect(interruptedRound!.events.some((event) => event.type === "emptied")).toBe(true);
