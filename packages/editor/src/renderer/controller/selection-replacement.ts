@@ -13,13 +13,13 @@
  * 与 `document-protocol.ts` 同一协作者范式：不持有状态，视图与文档版本由 controller 通过
  * 窄 context 提供；落地走 `commitIsolatedViewEdit` 的单事务原语。
  *
- * ## 落笔淡高亮（dictationLandingHighlight）
+ * ## 插入范围临时高亮（insertionHighlight）
  *
- * 可选字段 `highlightInserted` 让听写类写入在正文落笔瞬间获得一次克制的墨色淡出标记。
- * 标记是视图层装饰（`StateField<DecorationSet>` + `StateEffect`），不写入文档，也不进入
- * Undo 历史；清除交易显式标注 `Transaction.addToHistory.of(false)`。任何后续文档变更
- *（继续输入、撤销/重做、新一次写入）都会在同一个 StateField 更新里立即撤掉旧装饰并
- * 取消旧定时器；视图销毁同样立即取消定时器，避免残留与泄漏。
+ * 可选字段 `highlightInserted` 让宿主在替换成功后为非空插入范围请求一次克制的
+ * 临时视图反馈，默认关闭。标记是视图层装饰（`StateField<DecorationSet>` + `StateEffect`），
+ * 不写入文档，也不进入 Undo 历史；清除交易显式标注 `Transaction.addToHistory.of(false)`。
+ * 任何后续文档变更（继续输入、撤销/重做、新一次写入）都会在同一个 StateField 更新里立即
+ * 撤掉旧装饰并取消旧定时器；视图销毁同样立即取消定时器，避免残留与泄漏。
  */
 
 import {
@@ -75,7 +75,7 @@ export interface SelectionReplacementRequest extends Pick<
   /** 用于替换的新文本（可以是空串 = 删除选区）。 */
   readonly replacement: string;
   /**
-   * 落笔后是否对插入的非空区间做一次短暂淡高亮（默认 `false`）。
+   * 替换成功后是否对插入的非空区间做一次短暂高亮（默认 `false`）。
    *
    * 仅作为视图层反馈：不改变文档内容、不新增 Undo 历史条目。
    */
@@ -107,36 +107,36 @@ type SelectionTarget = Pick<
   "clientId" | "documentGeneration" | "contentRevision" | "from" | "to" | "originalText"
 >;
 
-/** 正常动效时长；与 `core-css.ts` 的 `ink-dictation-land` 动画时长保持一致。 */
-export const DICTATION_LANDING_HIGHLIGHT_MS = 480;
+/** 正常动效时长；与 `core-css.ts` 的 `md-insertion-highlight-fade` 动画时长保持一致。 */
+export const INSERTION_HIGHLIGHT_MS = 480;
 /** `prefers-reduced-motion: reduce` 下不做渐变动画，仅静态轻显这一段时长。 */
-export const DICTATION_LANDING_HIGHLIGHT_REDUCED_MS = 240;
+export const INSERTION_HIGHLIGHT_REDUCED_MS = 240;
 
-const DICTATION_HIGHLIGHT_CLASS = "cm-dictation-inserted";
-const DICTATION_HIGHLIGHT_ATTR = "data-dictation-inserted";
+const INSERTION_HIGHLIGHT_CLASS = "cm-md-insertion-highlight";
+const INSERTION_HIGHLIGHT_ATTR = "data-insertion-highlight";
 
-interface DictationHighlightPayload {
+interface InsertionHighlightPayload {
   readonly token: object;
   readonly from: number;
   readonly to: number;
 }
 
-interface DictationHighlightSpec extends Record<string, unknown> {
+interface InsertionHighlightSpec extends Record<string, unknown> {
   readonly class: string;
   readonly attributes: Readonly<Record<string, string>>;
-  readonly dictationLandingToken: object;
+  readonly insertionHighlightToken: object;
 }
 
-const setDictationLandingHighlightEffect = StateEffect.define<DictationHighlightPayload>();
-const clearDictationLandingHighlightEffect = StateEffect.define<object>();
+const setInsertionHighlightEffect = StateEffect.define<InsertionHighlightPayload>();
+const clearInsertionHighlightEffect = StateEffect.define<object>();
 
 const activeHighlightTimers = new Map<object, ReturnType<typeof setTimeout>>();
 
 function decorationToken(decorations: DecorationSet): object | null {
   let token: object | null = null;
   decorations.between(0, Number.MAX_SAFE_INTEGER, (_from, _to, value) => {
-    const candidate = (value.spec as { readonly dictationLandingToken?: unknown })
-      .dictationLandingToken;
+    const candidate = (value.spec as { readonly insertionHighlightToken?: unknown })
+      .insertionHighlightToken;
     if (typeof candidate === "object" && candidate !== null) {
       token = candidate;
       return false;
@@ -147,7 +147,7 @@ function decorationToken(decorations: DecorationSet): object | null {
 }
 
 function activeTokenInState(state: EditorState): object | null {
-  const decorations = state.field(dictationLandingHighlightField, false);
+  const decorations = state.field(insertionHighlightField, false);
   return decorations ? decorationToken(decorations) : null;
 }
 
@@ -160,23 +160,23 @@ function cancelHighlightTimer(token: object | null): void {
 }
 
 /**
- * 视图层落笔淡高亮状态。
+ * 视图层插入范围临时高亮状态。
  *
  * 更新优先级：同事务携带显式设置效果（写入交易本身）时建立新装饰；清除效果只撤掉
  * 匹配的 token，迟到的旧清除不会误伤新一次写入；其余任何 `tr.docChanged` 立即清空。
  */
-export const dictationLandingHighlightField = StateField.define<DecorationSet>({
+export const insertionHighlightField = StateField.define<DecorationSet>({
   create() {
     return Decoration.none;
   },
   update(decorations, transaction) {
-    let setValue: DictationHighlightPayload | null = null;
+    let setValue: InsertionHighlightPayload | null = null;
     let clearToken: object | null = null;
     let sawClear = false;
     for (const effect of transaction.effects) {
-      if (effect.is(setDictationLandingHighlightEffect)) {
+      if (effect.is(setInsertionHighlightEffect)) {
         setValue = effect.value;
-      } else if (effect.is(clearDictationLandingHighlightEffect)) {
+      } else if (effect.is(clearInsertionHighlightEffect)) {
         sawClear = true;
         clearToken = effect.value;
       }
@@ -189,10 +189,10 @@ export const dictationLandingHighlightField = StateField.define<DecorationSet>({
       if (from >= to) {
         return Decoration.none;
       }
-      const spec: DictationHighlightSpec = {
-        class: DICTATION_HIGHLIGHT_CLASS,
-        attributes: { [DICTATION_HIGHLIGHT_ATTR]: "true" },
-        dictationLandingToken: setValue.token,
+      const spec: InsertionHighlightSpec = {
+        class: INSERTION_HIGHLIGHT_CLASS,
+        attributes: { [INSERTION_HIGHLIGHT_ATTR]: "true" },
+        insertionHighlightToken: setValue.token,
       };
       return Decoration.set([Decoration.mark(spec).range(from, to)]);
     }
@@ -239,15 +239,13 @@ function prefersReducedMotion(): boolean {
 
 function scheduleHighlightClear(view: RendererView, token: object): void {
   cancelHighlightTimer(token);
-  const delay = prefersReducedMotion()
-    ? DICTATION_LANDING_HIGHLIGHT_REDUCED_MS
-    : DICTATION_LANDING_HIGHLIGHT_MS;
+  const delay = prefersReducedMotion() ? INSERTION_HIGHLIGHT_REDUCED_MS : INSERTION_HIGHLIGHT_MS;
   const handle = globalThis.setTimeout(() => {
     activeHighlightTimers.delete(token);
     try {
       if (activeTokenInState(view.state) !== token) return;
       view.dispatch({
-        effects: clearDictationLandingHighlightEffect.of(token),
+        effects: clearInsertionHighlightEffect.of(token),
         annotations: [Transaction.addToHistory.of(false)],
       });
     } catch {
@@ -259,19 +257,19 @@ function scheduleHighlightClear(view: RendererView, token: object): void {
 
 type RendererView = Pick<SelectionReplacementPortContext["view"], "state" | "dispatch">;
 
-/** 立即取消当前视图状态上残留的落笔高亮定时器（视图销毁时调用）。 */
-export function disposeDictationLandingHighlight(state: EditorState): void {
+/** 立即取消当前视图状态上残留的插入高亮定时器（视图销毁时调用）。 */
+export function disposeInsertionHighlight(state: EditorState): void {
   cancelHighlightTimer(activeTokenInState(state));
 }
 
 /**
- * 落笔高亮扩展：StateField + 视图销毁清理插件。
+ * 插入范围高亮扩展：StateField + 视图销毁清理插件。
  *
  * 有真实 `EditorView` 时由插件 `destroy()` 取消定时器；状态替身视图没有插件生命周期，
- * 由控制器销毁路径显式调用 `disposeDictationLandingHighlight`。
+ * 由控制器销毁路径显式调用 `disposeInsertionHighlight`。
  */
-export const dictationLandingHighlightExtension: Extension = [
-  dictationLandingHighlightField,
+export const insertionHighlightExtension: Extension = [
+  insertionHighlightField,
   ViewPlugin.fromClass(
     class {
       readonly #view: EditorView;
@@ -281,7 +279,7 @@ export const dictationLandingHighlightExtension: Extension = [
       }
 
       destroy(): void {
-        disposeDictationLandingHighlight(this.#view.state);
+        disposeInsertionHighlight(this.#view.state);
       }
     },
   ),
@@ -366,7 +364,7 @@ export function applySelectionReplacement(
       ? {}
       : {
           effects: [
-            setDictationLandingHighlightEffect.of({
+            setInsertionHighlightEffect.of({
               token: highlightToken,
               from: request.from,
               to: insertedTo,

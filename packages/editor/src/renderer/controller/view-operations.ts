@@ -1,3 +1,4 @@
+import type { EditorSelectionSnapshot } from "./selection-replacement.ts";
 import type { DocumentProtocolContext } from "./document-protocol.ts";
 import type { EditorMode } from "@md-editor/core";
 import { markdownLintEngineFacet } from "../../lint/engine.ts";
@@ -61,6 +62,7 @@ import type {
   InlineStyleMarkerPortResult,
   MarkdownLintPortResult,
   RendererViewAdapter,
+  SelectionClientRect,
 } from "../types.ts";
 
 /**
@@ -181,13 +183,9 @@ export function executeViewHistory(
 }
 
 /** 读取主选区快照，保留 anchor/head 的选区方向。 */
-export function readSelectionSnapshot(view: RendererViewAdapter): {
-  readonly from: number;
-  readonly to: number;
-  readonly text: string;
-  readonly head: number;
-  readonly anchor: number;
-} {
+export function readSelectionSnapshot(
+  view: RendererViewAdapter,
+): Pick<EditorSelectionSnapshot, "from" | "to" | "text" | "head" | "anchor"> {
   const selection = view.state.selection.main;
   const text = view.state.doc.sliceString(selection.from, selection.to);
   return {
@@ -211,12 +209,7 @@ export function readSelectionRangeCount(view: RendererViewAdapter): number {
  * 主选区光标头的客户端矩形。只有需要定位浮层时才调用；读取坐标会触发
  * CodeMirror 测量，不能放进选区数量或声级类高频路径。无真实布局时为 null。
  */
-export function readSelectionClientRect(view: RendererViewAdapter): {
-  readonly top: number;
-  readonly bottom: number;
-  readonly left: number;
-  readonly right: number;
-} | null {
+export function readSelectionClientRect(view: RendererViewAdapter): SelectionClientRect | null {
   const coords = view.getCursorCoordinates?.(view.state.selection.main.head);
   if (!coords) return null;
   return { top: coords.top, bottom: coords.bottom, left: coords.left, right: coords.right };

@@ -70,6 +70,7 @@ export type {
   RendererViewFactory,
   RendererViewFactoryInput,
   RendererTestingProbeInternal,
+  SelectionClientRect,
 } from "./types.ts";
 
 function createRendererFacade(controller: CodeMirrorRendererController): CodeMirrorRenderer {
@@ -94,8 +95,6 @@ function createRendererFacade(controller: CodeMirrorRendererController): CodeMir
     },
     recomputeMarkdownLint: () => controller.markdownLintPorts.recompute(),
     setLanguage: (language: string | undefined) => controller.setLanguage(language),
-    // 私有：MDX 模式配置槽重配（供包内 React 层在策略变化时调用）。
-    setMdxMode: (enabled: MdxModePolicy) => controller.setMdxMode(enabled),
     setHostVisibility: (hidden: boolean) => controller.setHostVisibility(hidden),
     showSuggestion: (suggestion: SuggestionInput) => controller.showSuggestion(suggestion),
     setSuggestionLabels: (labels: SuggestionLabels | undefined) =>
@@ -206,6 +205,13 @@ export function createCodeMirrorRendererWithFactory(
     // 不再往 controllerOptions 里塞第二份，避免两个来源不一致。
     new CodeMirrorRendererController(options, viewFactory, controllerOptions),
   );
+}
+
+/** React coordinates its dynamic MDX policy without exposing it on renderer facades. */
+export function configureRendererMdxMode(renderer: CodeMirrorRenderer, policy: MdxModePolicy) {
+  const controller = controllerByRenderer.get(renderer);
+  if (!controller) throw new Error("Renderer was not created by this package instance.");
+  return controller.setMdxMode(policy);
 }
 
 /** @internal Exported only through `@md-editor/editor/testing`. */

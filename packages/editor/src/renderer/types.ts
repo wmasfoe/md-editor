@@ -29,7 +29,7 @@ import type {
   SyntaxPluginHostPorts,
 } from "@md-editor/plugin-sdk/syntax";
 import type { Disposable } from "@md-editor/plugin-sdk";
-import type { MdxComponentLookup } from "../wysiwyg/projections/mdx-projection.ts";
+import type { MdxComponentsLookup } from "../wysiwyg/projections/mdx-projection.ts";
 import type { WysiwygProjectionSnapshot } from "../wysiwyg/state/types.ts";
 import type { ImagePreviewResolver } from "../wysiwyg/view/image-resolver.ts";
 import type {
@@ -89,7 +89,7 @@ export interface CodeMirrorRendererOptions {
   /** MDX 模式策略:显式布尔值按组件解析(默认 false = 纯 Markdown);`"auto"` 按当前文档候选自动启用 */
   readonly mdxMode?: MdxModePolicy;
   /** MDX 组件白名单查找(最小接口,不执行组件代码);缺省 null = 一律占位 */
-  readonly mdxComponents?: MdxComponentLookup;
+  readonly mdxComponents?: MdxComponentsLookup;
   /** 链接打开回调(宿主决策:内部 markdown 文件打开文档,外部链接走系统浏览器) */
   readonly openLinkTarget?: (url: string) => void;
   /**
@@ -210,6 +210,16 @@ export interface MarkdownLintTargetState {
 export type MarkdownLintPortResult =
   { readonly status: "applied" } | { readonly status: "noop" } | { readonly status: "destroyed" };
 
+/** Main-selection snapshot exposed by editor ports. */
+
+/** Client-space caret rectangle exposed by editor ports. */
+export interface SelectionClientRect {
+  readonly top: number;
+  readonly bottom: number;
+  readonly left: number;
+  readonly right: number;
+}
+
 export interface CodeMirrorRenderer {
   readonly clientId: string;
   sync(event: DocumentStateEvent): RendererSyncResult;
@@ -234,13 +244,6 @@ export interface CodeMirrorRenderer {
   getMarkdownLintState(): MarkdownLintTargetState;
   recomputeMarkdownLint(): MarkdownLintPortResult;
   setLanguage(language: string | undefined): MarkdownLintPortResult;
-  /**
-   * **私有**（包内使用）：重配 MDX 模式配置槽。
-   *
-   * 宿主按当前文档判定 `mdxMode` 策略后调用；只在策略真正变化时生效，
-   * 只发一次纯配置事务（无文档变化、不进历史、不重建视图）。
-   */
-  setMdxMode(enabled: MdxModePolicy): { readonly status: "applied" | "noop" | "destroyed" };
   setHostVisibility(hidden: boolean): void;
   showSuggestion(suggestion: SuggestionInput): void;
   setSuggestionLabels(labels: SuggestionLabels | undefined): void;
@@ -276,12 +279,7 @@ export interface CodeMirrorRenderer {
   /** Optional read-only metadata for hosts that guard multi-cursor edits. */
   getSelectionRangeCount?(): number;
   /** Optional read-only caret rect for hosts that position non-blocking overlays. */
-  getSelectionClientRect?(): {
-    readonly top: number;
-    readonly bottom: number;
-    readonly left: number;
-    readonly right: number;
-  } | null;
+  getSelectionClientRect?(): SelectionClientRect | null;
   /**
    * 落地宿主已获用户授权的**选区替换**（AI 建议、外部桥接等）。
    *

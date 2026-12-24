@@ -29,13 +29,15 @@ export {
   type MdxComponentsLookup,
 } from "./bridge.ts";
 export {
-  type CodeMirrorRenderer,
-  type CodeMirrorRendererOptions,
   type MdxModePolicy,
   type CodeBlockLineNumberPortResult,
   type MarkdownLintPortResult,
   type ExternalEditRequest,
   type ExternalEditResult,
+  type InlineStyleMarkerPortResult,
+  type MarkdownLintTarget,
+  type MarkdownLintTargetState,
+  type SelectionClientRect,
 } from "./renderer/index.ts";
 export { type SuggestionViewportPosition } from "./wysiwyg/view/suggestion.ts";
 export {
@@ -44,6 +46,11 @@ export {
   type SuggestionItem,
   type SuggestionLabels,
 } from "./wysiwyg/view/suggestion-model.ts";
+export type {
+  ImageInsertionInput,
+  ImageInsertionOptions,
+  PreparedImageInsertion,
+} from "./image-insertion.ts";
 export { createDefaultSyntaxPluginHostPorts } from "./plugins/syntax-plugin-ports.ts";
 export {
   THEME_VARIABLES,

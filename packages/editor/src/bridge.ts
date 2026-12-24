@@ -19,6 +19,7 @@ import {
 } from "@md-editor/core";
 import {
   createCodeMirrorRenderer,
+  configureRendererMdxMode,
   type CodeMirrorRendererOptions,
   type CodeBlockLineNumberPortResult,
   type InlineStyleMarkerPortResult,
@@ -29,6 +30,7 @@ import {
   type ExternalEditRequest,
   type ExternalEditResult,
   type MdxModePolicy,
+  type SelectionClientRect,
 } from "./renderer/index.ts";
 import type {
   SuggestionInput,
@@ -61,6 +63,8 @@ import {
   type ImageInsertionOptions,
   type PreparedImageInsertion,
 } from "./image-insertion.ts";
+import type { MdxComponentsLookup } from "./wysiwyg/projections/mdx-projection.ts";
+export type { MdxComponentsLookup } from "./wysiwyg/projections/mdx-projection.ts";
 
 export type CodeMirrorEditorClipboardWriter = (text: string) => Promise<void>;
 
@@ -88,12 +92,7 @@ export interface CodeMirrorEditorPorts {
   setCodeBlockLineNumbers(enabled: boolean): CodeBlockLineNumberPortResult;
   setInlineStyleMarkers(enabled: boolean): InlineStyleMarkerPortResult;
   setMarkdownLint(enabled: boolean): MarkdownLintPortResult;
-  /**
-   * **原子**提交 `{ engine, enabled }`。
-   *
-   * React 侧用它把"引擎"和"开关"合成一次提交：分成两步时会出现
-   * 「开关 true + 无引擎」的非法中间态。
-   */
+  /** Atomically configure the lint engine and enabled state. */
   configureMarkdownLint(target: MarkdownLintTarget): MarkdownLintPortResult;
   /** 当前 lint 配置快照（测试与宿主自检用）。 */
   getMarkdownLintState(): MarkdownLintTargetState;
@@ -106,6 +105,7 @@ export interface CodeMirrorEditorPorts {
   setMarkdownLintEngine(engine: MarkdownLintEngine | undefined): MarkdownLintPortResult;
   recomputeMarkdownLint(): MarkdownLintPortResult;
   setLanguage(language: string | undefined): MarkdownLintPortResult;
+  /** Coordinate editor visibility and restore its scroll position when shown. */
   setHostVisibility(hidden: boolean): void;
   showSuggestion(suggestion: SuggestionInput): void;
   setSuggestionLabels(labels: SuggestionLabels | undefined): void;
@@ -128,12 +128,7 @@ export interface CodeMirrorEditorPorts {
    * Optional read-only client-space caret rect for overlay positioning;
    * callers must fall back gracefully when a port implementation omits it.
    */
-  getSelectionClientRect?(): {
-    readonly top: number;
-    readonly bottom: number;
-    readonly left: number;
-    readonly right: number;
-  } | null;
+  getSelectionClientRect?(): SelectionClientRect | null;
   /**
    * 落地宿主已获用户授权的选区替换（AI 建议、外部桥接）。
    *
@@ -231,16 +226,6 @@ export type CodeMirrorEditorSyncError =
       readonly kind: "mode-switch";
       readonly result: Extract<ModeSwitchResult, { readonly ok: false }>;
     };
-
-/**
- * MDX 组件白名单最小接口(与 editor 的 MdxComponentLookup 同形状;
- * 不 import plugin-host,遵守包边界)。
- */
-export interface MdxComponentsLookup {
-  getByComponentName(
-    name: string,
-  ): { readonly component: { readonly displayName: string } } | undefined;
-}
 
 export interface CodeMirrorEditorBridgeOptions {
   readonly parent: HTMLElement;
@@ -592,6 +577,14 @@ export function createCodeMirrorEditorBridge(
   });
 }
 
+function requireRendererForPorts(ports: CodeMirrorEditorPorts): CodeMirrorRenderer {
+  const renderer = rendererByPorts.get(ports);
+  if (!renderer) {
+    throw new Error("The editor ports were not created by this package instance.");
+  }
+  return renderer;
+}
+
 /**
  * **包内私有**：按端口重配 MDX 模式配置槽。
  *
@@ -603,14 +596,10 @@ export function setPortsMdxMode(
   ports: CodeMirrorEditorPorts,
   enabled: MdxModePolicy,
 ): { readonly status: "applied" | "noop" | "destroyed" } {
-  return getRendererForTesting(ports).setMdxMode(enabled);
+  return configureRendererMdxMode(requireRendererForPorts(ports), enabled);
 }
 
 /** @internal Used only by the package's testing entrypoint. */
 export function getRendererForTesting(ports: CodeMirrorEditorPorts): CodeMirrorRenderer {
-  const renderer = rendererByPorts.get(ports);
-  if (!renderer) {
-    throw new Error("The editor ports were not created by this package instance.");
-  }
-  return renderer;
+  return requireRendererForPorts(ports);
 }

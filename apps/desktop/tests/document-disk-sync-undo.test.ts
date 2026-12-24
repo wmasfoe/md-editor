@@ -17,7 +17,6 @@
 
 import { beforeEach, describe, expect, it } from "vitest";
 import { createDocumentState, type DocumentState } from "@md-editor/core";
-import type { CodeMirrorRenderer } from "@md-editor/editor";
 import { createRendererTestHarness, type RendererTestHarness } from "@md-editor/editor/testing";
 import {
   adoptOpenedDocument,
@@ -60,7 +59,7 @@ function harness(
   });
   const reviews: ExternalConflictReview[] = [];
   let openReview: ExternalConflictReview | null = null;
-  let renderer: CodeMirrorRenderer | null = null;
+  let renderer: RendererTestHarness["renderer"] | null = null;
   document.subscribeTransitions((event) => {
     if (renderer === null) {
       throw new Error("The renderer must exist before transitions are delivered.");

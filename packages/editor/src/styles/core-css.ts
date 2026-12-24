@@ -116,13 +116,13 @@ export const coreEditorCss = String.raw`
 .cm-md-editor.cm-editor .cm-cursor {
   border-left-color: var(--theme-text, currentColor);
 }
-/* 听写落笔淡高亮（DESIGN.md §8.4）：只改背景与圆角，零布局抖动、零换行重排。 */
-.cm-md-editor.cm-editor .cm-dictation-inserted {
+/* 插入范围临时高亮（DESIGN.md §8.4）：只改背景与圆角，零布局抖动、零换行重排。 */
+.cm-md-editor.cm-editor .cm-md-insertion-highlight {
   background-color: var(--theme-primary-soft, rgba(155, 44, 62, 0.09));
   border-radius: 3px;
-  animation: ink-dictation-land 480ms ease-out forwards;
+  animation: md-insertion-highlight-fade 480ms ease-out forwards;
 }
-@keyframes ink-dictation-land {
+@keyframes md-insertion-highlight-fade {
   from {
     background-color: var(--theme-primary-soft, rgba(155, 44, 62, 0.09));
   }
@@ -131,7 +131,7 @@ export const coreEditorCss = String.raw`
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .cm-md-editor.cm-editor .cm-dictation-inserted {
+  .cm-md-editor.cm-editor .cm-md-insertion-highlight {
     animation: none;
     background-color: var(--theme-primary-soft, rgba(155, 44, 62, 0.09));
   }

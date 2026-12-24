@@ -9,16 +9,14 @@ import {
 } from "@md-editor/core";
 import type { Markdown } from "@md-editor/shared";
 import { describe, expect, it } from "vitest";
-import type {
-  CodeMirrorRenderer,
-  ExternalEditRequest,
-  ExternalEditResult,
-} from "../src/renderer/index.ts";
+import type { ExternalEditRequest, ExternalEditResult } from "../src/renderer/index.ts";
 import {
   createRendererTestHarness,
   type RendererTestHarness,
   type RendererTestingProbe,
 } from "../src/testing.ts";
+
+type TestRenderer = RendererTestHarness["renderer"];
 
 interface RendererSetup {
   readonly document: DocumentState;
@@ -51,7 +49,7 @@ function createSetup(
   const cancellations: RendererSetup["cancellations"] = [];
   const events: DocumentStateEvent[] = [];
   const syncResults: RendererSyncResult[] = [];
-  let renderer: CodeMirrorRenderer | null = null;
+  let renderer: TestRenderer | null = null;
 
   if (options.wireTransitions !== false) {
     document.subscribeTransitions((event) => {
@@ -140,7 +138,7 @@ function cloneSnapshot(base: DocumentSnapshot, patch: Partial<DocumentSnapshot>)
 
 function contentEvent(
   snapshot: DocumentSnapshot,
-  renderer: CodeMirrorRenderer,
+  renderer: TestRenderer,
   sequence: number,
 ): DocumentStateEvent {
   return Object.freeze({

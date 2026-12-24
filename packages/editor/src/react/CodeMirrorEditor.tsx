@@ -252,7 +252,9 @@ export function CodeMirrorEditor({
   // `markdownlint={{ lint }}` 每次宿主渲染都会产生新对象，用对象身份会每次都
   // reconfigure 一次 compartment（开关开着时还会重跑整份 lint）。
   useLayoutEffect(() => {
-    bridgeRef.current?.ports.configureMarkdownLint({
+    const ports = bridgeRef.current?.ports;
+    if (!ports) return;
+    ports.configureMarkdownLint({
       engine: markdownlint,
       enabled: enableMarkdownLint,
     });
@@ -292,9 +294,9 @@ export function CodeMirrorEditor({
   }, []);
 
   useLayoutEffect(() => {
-    if (plugins !== undefined) {
-      bridgeRef.current?.ports.setSyntaxPlugins(plugins);
-    }
+    // Undefined is the declarative default (empty list); replace only declarative
+    // plugins so imperative addSyntaxPlugin registrations survive framework updates.
+    bridgeRef.current?.ports.setSyntaxPlugins(plugins ?? []);
   }, [plugins]);
 
   useLayoutEffect(() => {

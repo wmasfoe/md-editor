@@ -11,7 +11,7 @@ import {
  * renderer 层不需要 registry 的注册/枚举能力;app-ui 等接入层可用
  * 相同形状的鸭子类型传递,避免把 plugin-host 拖进包边界。
  */
-export interface MdxComponentLookup {
+export interface MdxComponentsLookup {
   getByComponentName(
     name: string,
   ): { readonly component: { readonly displayName: string } } | undefined;
@@ -19,8 +19,8 @@ export interface MdxComponentLookup {
 
 /** 投影层使用的组件白名单(renderer 配置注入;null = 未配置,一律占位) */
 export const mdxComponentRegistryFacet = Facet.define<
-  MdxComponentLookup | null,
-  MdxComponentLookup | null
+  MdxComponentsLookup | null,
+  MdxComponentsLookup | null
 >({
   combine: (values) => values[values.length - 1] ?? null,
 });

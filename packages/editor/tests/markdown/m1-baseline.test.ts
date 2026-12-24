@@ -8,7 +8,8 @@ import { createDocumentState, switchEditorModeSafely } from "@md-editor/core";
 import { describe, expect, it } from "vitest";
 import { M1_MARKDOWN_FIXTURES, getM1MarkdownFixture } from "../../src/markdown/fixtures.ts";
 import { M1_MARKDOWN_EXTENSIONS } from "../../src/markdown/extensions.ts";
-import type { CodeMirrorRenderer } from "../../src/renderer/index.ts";
+import type { RendererTestHarness } from "../../src/testing.ts";
+type TestRenderer = RendererTestHarness["renderer"];
 import { createRendererTestHarness } from "../../src/testing.ts";
 
 function collectNodeNames(tree: Tree): ReadonlySet<string> {
@@ -23,7 +24,7 @@ function collectNodeNames(tree: Tree): ReadonlySet<string> {
 function createCombinedFixtureHarness() {
   const fixture = getM1MarkdownFixture("combined-m1-document");
   const document = createDocumentState({ markdown: fixture.markdown });
-  let renderer: CodeMirrorRenderer | null = null;
+  let renderer: TestRenderer | null = null;
   document.subscribeTransitions((event) => {
     renderer?.sync(event);
   });

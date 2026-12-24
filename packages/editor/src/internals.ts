@@ -7,11 +7,6 @@
  * （theme / syntax plugins / ports）；确实需要内部件时，请提 issue 说明场景，
  * 满足晋级规则（≥2 个真实外部需求）后会被提升为语义化的正式 API。
  */
-export {
-  type ImageInsertionInput,
-  type ImageInsertionOptions,
-  type PreparedImageInsertion,
-} from "./image-insertion.ts";
 export { createCodeMirrorRenderer } from "./renderer/index.ts";
 export {
   suggestionExtension,

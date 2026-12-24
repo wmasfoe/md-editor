@@ -209,8 +209,7 @@ right. Provide any subset on an ancestor element (usually `:root`) to theme it:
 ```
 
 `THEME_VARIABLES` exports the full contract (name, group, purpose) and
-`injectEditorStyles`, `EDITOR_STYLE_CSS`, `EDITOR_STYLE_ELEMENT_ID` are available
-for hosts that want to drive injection themselves. `@md-editor/app-ui`'s
+the `injectStyles` and `styleNonce` bridge options control style injection. `@md-editor/app-ui`'s
 `compileThemeCss()` generates the same variables from a theme configuration.
 
 Scope comes from this package's own classes (`.cm-md-editor`, set via

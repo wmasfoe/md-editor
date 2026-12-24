@@ -116,7 +116,7 @@ import {
 
 import { createRendererProbe } from "./controller/probe.ts";
 import { setHostVisibility } from "./controller/host-visibility.ts";
-import { disposeDictationLandingHighlight } from "./controller/selection-replacement.ts";
+import { disposeInsertionHighlight } from "./controller/selection-replacement.ts";
 import { ExternalEditSlot, startComposition, finishComposition } from "./controller/composition.ts";
 import {
   executeDocumentLint,
@@ -508,7 +508,7 @@ export class CodeMirrorRendererController {
     this.#modeCursorPosByMode.clear();
     this.#destroyed = true;
     this.#optionalModules();
-    disposeDictationLandingHighlight(this.#view.state);
+    disposeInsertionHighlight(this.#view.state);
     this.#graphicalCodeEditors.destroy();
     this.#view.destroy();
     this.#viewDestructionCount += 1;

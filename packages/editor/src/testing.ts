@@ -10,14 +10,20 @@ import {
 } from "@codemirror/state";
 import { EditorView, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import type { Markdown } from "@md-editor/shared";
+import type { ModeRendererPort, RendererSyncPort } from "@md-editor/core";
+import type { CodeMirrorEditorPorts } from "./bridge.ts";
 import {
-  createCodeMirrorRendererWithFactory,
-  inspectRendererForTesting,
+  createCodeMirrorRendererWithFactory as createInternalRendererWithFactory,
+  inspectRendererForTesting as inspectInternalRenderer,
   type CodeMirrorRenderer,
   type CodeMirrorRendererOptions,
   type RendererTestingProbeInternal,
   type RendererViewAdapter,
   type RendererViewFactoryInput,
+  type RendererViewFactory,
+  type CodeMirrorRendererControllerOptions,
+  type ExternalEditRequest,
+  type ExternalEditResult,
 } from "./renderer/index.ts";
 import {
   codeBlockLineNumberTheme,
@@ -168,8 +174,66 @@ class StateBackedViewAdapter implements RendererViewAdapter {
   }
 }
 
+/** The explicit test surface excludes package-private renderer coordination. */
+interface TestRenderer
+  extends
+    Pick<
+      CodeMirrorEditorPorts,
+      | "clientId"
+      | "setCodeBlockLineNumbers"
+      | "setInlineStyleMarkers"
+      | "setMarkdownLint"
+      | "setMarkdownLintEngine"
+      | "configureMarkdownLint"
+      | "getMarkdownLintState"
+      | "recomputeMarkdownLint"
+      | "setLanguage"
+      | "setHostVisibility"
+      | "showSuggestion"
+      | "setSuggestionLabels"
+      | "acceptSuggestion"
+      | "dismissSuggestion"
+      | "getSuggestion"
+      | "getDocumentMetrics"
+      | "moveBlockUp"
+      | "moveBlockDown"
+      | "duplicateBlock"
+      | "deleteBlock"
+      | "executeFormatting"
+      | "openFind"
+      | "openReplace"
+      | "setKeymaps"
+      | "toggleFocusMode"
+      | "getViewModeState"
+      | "toggleTypewriterMode"
+      | "getSelectionSnapshot"
+      | "getSelectionRangeCount"
+      | "getSelectionClientRect"
+      | "applySelectionReplacement"
+      | "planCjkTypography"
+      | "applyCjkTypographyPlan"
+      | "undo"
+      | "focus"
+      | "setSelection"
+      | "scrollToLine"
+      | "requestMeasure"
+      | "flushPendingEdits"
+      | "addSyntaxPlugin"
+      | "runDocumentLint"
+      | "fixAllMarkdownLint"
+      | "clearMarkdownLint"
+    >,
+    RendererSyncPort,
+    ModeRendererPort {
+  applyReservedExternalEdit(request: ExternalEditRequest): ExternalEditResult;
+  readonly isComposing: boolean;
+  setSyntaxPlugins: CodeMirrorEditorPorts["setSyntaxPlugins"];
+  runMarkdownLintCommand: CodeMirrorEditorPorts["runMarkdownLint"];
+  destroy(): void;
+}
+
 export interface RendererTestHarness {
-  readonly renderer: CodeMirrorRenderer;
+  readonly renderer: TestRenderer;
   probe(): RendererTestingProbeInternal;
   replaceAsUser(markdown: Markdown): void;
   /** 在指定范围敲入文本：一次真实的输入事务（进历史，`userEvent: input.type`）。 */
@@ -186,7 +250,32 @@ export interface RendererTestHarness {
   clearDomSelectionCount(): number;
 }
 
-export type RendererTestHarnessOptions = Omit<CodeMirrorRendererOptions, "parent"> & {
+export type RendererTestHarnessOptions = Pick<
+  CodeMirrorRendererOptions,
+  | "initialSnapshot"
+  | "onEditorChange"
+  | "onQueuedExternalEditReady"
+  | "onQueuedExternalEditCancelled"
+  | "language"
+  | "isDocumentBusy"
+  | "injectStyles"
+  | "styleNonce"
+  | "resolveImagePreview"
+  | "writeClipboardText"
+  | "mdxMode"
+  | "mdxComponents"
+  | "openLinkTarget"
+  | "syntaxPluginHostPorts"
+  | "translateEditorMessage"
+  | "onToggleSourceMode"
+  | "onCursorLineChange"
+  | "focusDimOpacity"
+  | "enableMarkdownLint"
+  | "markdownlint"
+  | "plugins"
+  | "suggestionLabels"
+  | "onSuggestionAccepted"
+> & {
   readonly parent?: HTMLElement;
 };
 
@@ -194,7 +283,7 @@ export function createRendererTestHarness(
   options: RendererTestHarnessOptions,
 ): RendererTestHarness {
   let view: StateBackedViewAdapter | null = null;
-  const renderer = createCodeMirrorRendererWithFactory(
+  const renderer = createInternalRendererWithFactory(
     { ...options, parent: options.parent ?? ({} as HTMLElement) },
     (input) => {
       view = new StateBackedViewAdapter(input);
@@ -211,7 +300,7 @@ export function createRendererTestHarness(
 
   return Object.freeze({
     renderer,
-    probe: () => inspectRendererForTesting(renderer),
+    probe: () => inspectInternalRenderer(renderer),
     replaceAsUser: (markdown: Markdown) => requireView().replaceAsUser(markdown),
     typeAsUser: (from: number, to: number, insert: string) =>
       requireView().typeAsUser(from, to, insert),
@@ -229,9 +318,17 @@ export function createRendererTestHarness(
   });
 }
 
-export { inspectRendererForTesting };
+export function inspectRendererForTesting(renderer: TestRenderer): RendererTestingProbeInternal {
+  return inspectInternalRenderer(renderer as CodeMirrorRenderer);
+}
 export type { RendererTestingProbeInternal as RendererTestingProbe };
-export { createCodeMirrorRendererWithFactory } from "./renderer/index.ts";
+export function createCodeMirrorRendererWithFactory(
+  options: CodeMirrorRendererOptions,
+  viewFactory: RendererViewFactory,
+  controllerOptions?: CodeMirrorRendererControllerOptions,
+): TestRenderer {
+  return createInternalRendererWithFactory(options, viewFactory, controllerOptions);
+}
 export { provideWysiwygDiagnostics, WysiwygDiagnostics } from "./diagnostics.ts";
 export { getM2CodeBlockPerformanceFixture } from "./markdown/fixtures.ts";
 
