@@ -198,12 +198,11 @@ export const EditorCanvas: React.FC<EditorCanvasProps> = ({ initialContent, onCo
             markdown: nextMarkdown,
             expectedGeneration: snapshot.documentGeneration,
             expectedContentRevision: snapshot.contentRevision,
-            selection: "preserve-offset-clamped",
+            selection: { anchor: newCursor },
           });
 
           if (result.status === "applied") {
             contentRef.current = nextMarkdown;
-            ports.setSelection(newCursor, newCursor);
             ports.focus();
           }
         }

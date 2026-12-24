@@ -5,7 +5,10 @@ import { prepareImageInsertion } from "../src/image-insertion.ts";
 
 function setup(markdown = "Hello world", from = 6, to = 11) {
   const document = createDocumentState({ markdown, savedMarkdown: markdown });
-  const apply = vi.fn((_request: ExternalEditRequest) => ({ status: "noop" as const }));
+  const apply = vi.fn((request: ExternalEditRequest) => ({
+    status: "noop" as const,
+    operationId: request.operationId,
+  }));
   const renderer = { getSelectionSnapshot: () => ({ from, to }), flushPendingEdits: () => false };
   const prepare = (layout?: "inline" | "block") =>
     prepareImageInsertion(document, renderer, apply, { layout });

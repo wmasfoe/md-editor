@@ -39,7 +39,7 @@ export function prepareImageInsertion(
   const operationId = `image:${nextImageOperation++}`;
   let consumed = false;
   return (image) => {
-    if (consumed) return { status: "cancelled", reason: "superseded" };
+    if (consumed) return { status: "cancelled", operationId, reason: "superseded" };
     consumed = true;
     const current = document.getSnapshot();
     if (
@@ -49,6 +49,7 @@ export function prepareImageInsertion(
     ) {
       return {
         status: "stale",
+        operationId,
         actualGeneration: current.documentGeneration,
         actualContentRevision: current.contentRevision,
       };

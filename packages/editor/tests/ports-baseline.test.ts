@@ -45,6 +45,9 @@ describe("B-1 getSelectionSnapshot 的返回形状", () => {
     const { harness } = createHarness("alpha beta\n");
     harness.setSelection(5);
     expect(harness.renderer.getSelectionSnapshot()).toEqual({
+      clientId: harness.renderer.clientId,
+      documentGeneration: 1,
+      contentRevision: 0,
       from: 5,
       to: 5,
       text: "",

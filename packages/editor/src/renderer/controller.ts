@@ -1,4 +1,3 @@
-import { measureEditorText } from "../markdown/document-metrics.ts";
 import { lintLanguageField } from "../lint/markdown-lint-i18n.ts";
 /**
  * @file controller.ts
@@ -13,6 +12,10 @@ import { lintLanguageField } from "../lint/markdown-lint-i18n.ts";
  *
  * 对外门面（`CodeMirrorRenderer`）由 `renderer/index.ts` 在控制器之后装配，避免 TDZ。
  */
+import {
+  commitIsolatedViewEdit,
+  type IsolatedEditSpec,
+} from "./controller/isolated-edit-commit.ts";
 import { Compartment, EditorSelection, type EditorState, type Extension } from "@codemirror/state";
 import type { ViewUpdate } from "@codemirror/view";
 import { injectEditorStyles } from "../styles/index.ts";
@@ -63,7 +66,6 @@ import {
   moveViewBlockUp,
   openViewFind,
   openViewReplace,
-  readSelectionSnapshot,
   readViewAiSuggestion,
   readViewModeState,
   runViewMarkdownLint,
@@ -113,7 +115,7 @@ import {
 import { createRendererProbe } from "./controller/probe.ts";
 import { setHostVisibility } from "./controller/host-visibility.ts";
 import { disposeDictationLandingHighlight } from "./controller/selection-replacement.ts";
-import { startComposition, finishComposition } from "./controller/composition.ts";
+import { ExternalEditSlot, startComposition, finishComposition } from "./controller/composition.ts";
 import {
   executeDocumentLint,
   type DocumentLinterOptions,
@@ -150,8 +152,10 @@ export class CodeMirrorRendererController {
   readonly #markdownLint: MarkdownLintController;
   #aiSuggestionLabels: AiSuggestionLabels | undefined;
   #compositionActive = false;
-  #queuedExternalEdit: ExternalEditRequest | null = null;
-  #pendingExternalEdit: ExternalEditRequest | null = null;
+  readonly #queuedExternalEdit = new ExternalEditSlot((id) =>
+    this.#notifyCancellation(id, "aborted"),
+  );
+  #pendingExternalEdit: Pick<ExternalEditRequest, "operationId"> | null = null;
   #pendingModeReceipt: ModeReceipt | null = null;
   #pendingLocalSequences: number[] = [];
   #highestPublishedRendererSequence = 0;
@@ -232,7 +236,8 @@ export class CodeMirrorRendererController {
       language: () => (this.#view ? this.#view.state.field(lintLanguageField) : options.language),
       aiSuggestionLabels: this.#aiSuggestionLabels,
       aiSuggestionLabelsCompartment: this.#aiSuggestionLabelsCompartment,
-      finishComposition: () => this.#finishComposition(),
+      finishComposition: () => finishComposition(this.#documentProtocolContext()),
+      commitIsolatedEdit: (spec) => this.#commitIsolatedEdit(spec),
       editMermaid: () => this.executeFormatting("edit.mermaid"),
       formattingKeymapCompartment: this.#formattingKeymapCompartment,
       editorKeymapCompartment: this.#editorKeymapCompartment,
@@ -242,7 +247,7 @@ export class CodeMirrorRendererController {
         ...options,
         syntaxPluginHostPorts: this.#graphicalCodeEditors.hostPorts(options.syntaxPluginHostPorts),
       },
-      startComposition: () => this.#startComposition(),
+      startComposition: () => startComposition(this.#documentProtocolContext()),
       syntaxRegistry: this.#syntaxRegistry,
       syntaxRegistryCompartment: this.#syntaxRegistryCompartment,
       useNativeCodeLanguages: controllerOptions.useNativeCodeLanguages,
@@ -254,8 +259,8 @@ export class CodeMirrorRendererController {
     this.#view = viewFactory({
       parent: options.parent,
       state: initialState,
-      onCompositionStart: () => this.#startComposition(),
-      onCompositionEnd: () => this.#finishComposition(),
+      onCompositionStart: () => startComposition(this.#documentProtocolContext()),
+      onCompositionEnd: () => finishComposition(this.#documentProtocolContext()),
     });
   }
 
@@ -285,7 +290,7 @@ export class CodeMirrorRendererController {
       stateReplacementCount: this.#stateReplacementCount,
       highestPublishedRendererSequence: this.#highestPublishedRendererSequence,
       lastAcknowledgedRendererSequence: this.#lastAcknowledgedRendererSequence,
-      queuedExternalEditOperationId: this.#queuedExternalEdit?.operationId ?? null,
+      queuedExternalEditOperationId: this.#queuedExternalEdit.request?.operationId ?? null,
       pendingExternalEditOperationId: this.#pendingExternalEdit?.operationId ?? null,
       pendingModeOperationId: this.#pendingModeReceipt?.operationId ?? null,
       persistenceStatus: this.#persistenceStatus,
@@ -408,12 +413,22 @@ export class CodeMirrorRendererController {
     return executeViewFormatting(this.#view, commandId);
   }
 
+  #commitIsolatedEdit(spec: IsolatedEditSpec): boolean {
+    if (this.#isGraphicalEditBusy() || this.isComposing || this.#handlingViewUpdate) return false;
+    return commitIsolatedViewEdit(
+      this.#documentProtocolContext(),
+      spec,
+      this.#options.commitLocalEdit,
+      this.#options.onAiSuggestionAccepted,
+    );
+  }
+
   #isGraphicalEditBusy(): boolean {
     return isGraphicalCodeEditorBusy({
       destroyed: this.#destroyed,
       documentBusy: this.#options.isDocumentBusy?.() ?? false,
       hasPendingExternalEdit: this.#pendingExternalEdit !== null,
-      hasQueuedExternalEdit: this.#queuedExternalEdit !== null,
+      hasQueuedExternalEdit: this.#queuedExternalEdit.request !== null,
       hasPendingModeChange: this.#pendingModeReceipt !== null,
       requiresReconcile: this.#lastSyncStatus === "reconcile-required",
     });
@@ -441,22 +456,6 @@ export class CodeMirrorRendererController {
   getSuggestion(): AiSuggestionValue | null {
     return this.#destroyed ? null : readViewAiSuggestion(this.#view);
   }
-  getDocumentMetrics(snapshot: Pick<DocumentSnapshot, "documentGeneration" | "contentRevision">) {
-    if (
-      this.#destroyed ||
-      this.#lastSyncStatus === "reconcile-required" ||
-      this.#pendingExternalEdit !== null ||
-      this.isComposing ||
-      this.#documentGeneration !== snapshot.documentGeneration ||
-      this.#contentRevision !== snapshot.contentRevision
-    )
-      return null;
-    return measureEditorText(this.#view.state.doc);
-  }
-  getSelectionSnapshot() {
-    if (this.#destroyed) return { from: 0, to: 0, text: "", head: 0, anchor: 0 };
-    return readSelectionSnapshot(this.#view);
-  }
   undo(): boolean {
     return !this.#destroyed && !this.isComposing && undoViewEdit(this.#view);
   }
@@ -474,10 +473,6 @@ export class CodeMirrorRendererController {
     }
   }
 
-  /**
-   * 滚动到指定行(1-based)并可将光标定位到行首。
-   * line 范围自动按文档总行数钳制。
-   */
   scrollToLine(
     line: number,
     options?: { readonly select?: boolean; readonly focus?: boolean },
@@ -515,8 +510,8 @@ export class CodeMirrorRendererController {
 
   destroy(): void {
     if (this.#destroyed) return;
-    const notifyQueuedCancellation = this.#queuedExternalEdit !== null;
-    this.#queuedExternalEdit = null;
+    const queued = this.#queuedExternalEdit.request;
+    this.#queuedExternalEdit.replace(null);
     this.#compositionActive = false;
     this.#hiddenViewState = null;
     this.#visibilityRestoreSequence += 1;
@@ -531,8 +526,8 @@ export class CodeMirrorRendererController {
     this.#pendingExternalEdit = null;
     this.#pendingModeReceipt = null;
     this.#pendingLocalSequences = [];
-    if (notifyQueuedCancellation) {
-      this.#notifyCancellation("destroyed");
+    if (queued) {
+      this.#notifyCancellation(queued.operationId, "destroyed");
     }
   }
 
@@ -563,8 +558,15 @@ export class CodeMirrorRendererController {
     });
   }
 
+  #handlingViewUpdate = false;
+
   #handleViewUpdate(update: ViewUpdate): void {
-    handleViewUpdate(this.#documentProtocolContext(), update);
+    this.#handlingViewUpdate = true;
+    try {
+      handleViewUpdate(this.#documentProtocolContext(), update);
+    } finally {
+      this.#handlingViewUpdate = false;
+    }
   }
 
   #performModeChange(mode: EditorMode, origin: RendererTransactionOrigin): void {
@@ -604,6 +606,7 @@ export class CodeMirrorRendererController {
     return {
       options: this.#options,
       clientId: this.clientId,
+      commitIsolatedEdit: (spec) => owner.#commitIsolatedEdit(spec),
       acceptSnapshotBookkeeping: (snapshot) => owner.#acceptSnapshotBookkeeping(snapshot),
       clampedSelection: (length) => owner.#clampedSelection(length),
       clearPendingProtocolState: () => owner.#clearPendingProtocolState(),
@@ -643,6 +646,9 @@ export class CodeMirrorRendererController {
       set lastAcknowledgedRendererSequence(value) {
         owner.#lastAcknowledgedRendererSequence = value;
       },
+      get lastSyncStatus() {
+        return owner.#lastSyncStatus;
+      },
       get lastErrorCode() {
         return owner.#lastErrorCode;
       },
@@ -653,8 +659,7 @@ export class CodeMirrorRendererController {
       modeCompartment: this.#modeCompartment,
       modeCursorPosByMode: this.#modeCursorPosByMode,
       modeScrollTopsByMode: this.#modeScrollTopsByMode,
-      notifyCancellation: (reason) => owner.#notifyCancellation(reason),
-      notifyQueuedCancellation: (reason) => owner.#notifyQueuedCancellation(reason),
+      notifyCancellation: (operationId, reason) => owner.#notifyCancellation(operationId, reason),
       get pendingExternalEdit() {
         return owner.#pendingExternalEdit;
       },
@@ -672,10 +677,10 @@ export class CodeMirrorRendererController {
       },
       performModeChange: (mode, origin) => owner.#performModeChange(mode, origin),
       get queuedExternalEdit() {
-        return owner.#queuedExternalEdit;
+        return owner.#queuedExternalEdit.request;
       },
       set queuedExternalEdit(value) {
-        owner.#queuedExternalEdit = value;
+        owner.#queuedExternalEdit.replace(value);
       },
       reconcileRequired: (revision) => owner.#reconcileRequired(revision),
       get reconcileScrollRestoreSequence() {
@@ -749,24 +754,15 @@ export class CodeMirrorRendererController {
     return result;
   }
 
-  #notifyQueuedCancellation(reason: ExternalEditCancellationReason): void {
-    if (this.#queuedExternalEdit === null) return;
-    this.#queuedExternalEdit = null;
-    this.#notifyCancellation(reason);
-  }
-
-  #notifyCancellation(reason: ExternalEditCancellationReason): void {
-    notifyExternalEditCancellation(this.#options.onQueuedExternalEditCancelled, reason, () => {
-      this.#lastErrorCode = "QUEUED_CANCELLATION_CALLBACK_FAILED";
-    });
-  }
-
-  #startComposition(): void {
-    startComposition(this.#documentProtocolContext());
-  }
-
-  #finishComposition(): void {
-    finishComposition(this.#documentProtocolContext());
+  #notifyCancellation(operationId: string, reason: ExternalEditCancellationReason): void {
+    notifyExternalEditCancellation(
+      this.#options.onQueuedExternalEditCancelled,
+      operationId,
+      reason,
+      () => {
+        this.#lastErrorCode = "QUEUED_CANCELLATION_CALLBACK_FAILED";
+      },
+    );
   }
 
   addSyntaxPlugin(plugin: MarkdownSyntaxPlugin): Disposable {

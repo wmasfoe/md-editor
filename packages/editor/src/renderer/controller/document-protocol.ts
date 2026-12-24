@@ -22,6 +22,7 @@ import {
 } from "@md-editor/core";
 import { normalizeLineEndings } from "@md-editor/shared";
 
+import { measureEditorText } from "../../markdown/document-metrics.ts";
 import { createModeExtensions, setEditorModeEffect } from "../../mode.ts";
 import {
   readRendererTransactionOrigin,
@@ -34,6 +35,7 @@ import { typewriterModeField } from "../../wysiwyg/input/typewriter-mode.ts";
 import { authorizeWysiwygProtectedChange } from "../../wysiwyg/state/change-authorization.ts";
 import { focusModeField } from "../../wysiwyg/view/focus-mode.ts";
 
+import type { IsolatedEditSpec } from "./isolated-edit-commit.ts";
 import type { TransactionLedger } from "./transaction-ledger.ts";
 import {
   freezeExternalRequest,
@@ -55,6 +57,7 @@ export interface DocumentProtocolContext {
     "onCursorLineChange" | "onEditorChange" | "onQueuedExternalEditReady"
   >;
   readonly clientId: string;
+  readonly commitIsolatedEdit: (spec: IsolatedEditSpec) => boolean;
   readonly acceptSnapshotBookkeeping: (snapshot: DocumentSnapshot) => void;
   readonly clampedSelection: (length: number) => EditorSelection;
   readonly clearPendingProtocolState: () => void;
@@ -72,17 +75,16 @@ export interface DocumentProtocolContext {
   highestPublishedRendererSequence: number;
   lastAcknowledgedRendererSequence: number;
   lastErrorCode: string | null;
+  readonly lastSyncStatus: RendererSyncResult["status"] | null;
   readonly ledger: TransactionLedger;
   readonly modeCompartment: Compartment;
   readonly modeCursorPosByMode: Map<EditorMode, number>;
   readonly modeScrollTopsByMode: Map<EditorMode, number>;
   readonly notifyCancellation: (
+    operationId: string,
     reason: Extract<ExternalEditResult, { status: "cancelled" }>["reason"],
   ) => void;
-  readonly notifyQueuedCancellation: (
-    reason: Extract<ExternalEditResult, { status: "cancelled" }>["reason"],
-  ) => void;
-  pendingExternalEdit: ExternalEditRequest | null;
+  pendingExternalEdit: Pick<ExternalEditRequest, "operationId"> | null;
   readonly pendingLocalSequences: number[];
   pendingModeReceipt: ModeReceipt | null;
   readonly performModeChange: (mode: EditorMode, origin: RendererTransactionOrigin) => void;
@@ -100,14 +102,32 @@ export interface DocumentProtocolContext {
   visibilityRestoreSequence: number;
 }
 
+export function getDocumentMetrics(
+  context: DocumentProtocolContext,
+  snapshot: Pick<DocumentSnapshot, "documentGeneration" | "contentRevision">,
+) {
+  if (
+    context.destroyed ||
+    context.lastSyncStatus === "reconcile-required" ||
+    context.pendingExternalEdit !== null ||
+    context.compositionActive ||
+    context.view.isComposing ||
+    context.documentGeneration !== snapshot.documentGeneration ||
+    context.contentRevision !== snapshot.contentRevision
+  )
+    return null;
+  return measureEditorText(context.view.state.doc);
+}
+
 /** Delivers cancellation without allowing a host callback to break protocol cleanup. */
 export function notifyExternalEditCancellation(
   callback: CodeMirrorRendererOptions["onQueuedExternalEditCancelled"],
+  operationId: string,
   reason: Extract<ExternalEditResult, { status: "cancelled" }>["reason"],
   onFailure: () => void,
 ): void {
   try {
-    callback({ status: "cancelled", reason });
+    callback({ status: "cancelled", operationId, reason });
   } catch {
     onFailure();
   }
@@ -387,12 +407,13 @@ export function applyReservedExternalEdit(
   context: DocumentProtocolContext,
   request: ExternalEditRequest,
 ): ExternalEditResult {
-  validateExternalRequest(request);
+  const markdown = normalizeLineEndings(request.markdown);
+  validateExternalRequest({ ...request, markdown });
   if (context.destroyed) {
-    return { status: "cancelled", reason: "destroyed" };
+    return { status: "cancelled", operationId: request.operationId, reason: "destroyed" };
   }
   if (request.signal?.aborted) {
-    return { status: "cancelled", reason: "aborted" };
+    return { status: "cancelled", operationId: request.operationId, reason: "aborted" };
   }
   if (
     request.expectedGeneration !== context.documentGeneration ||
@@ -414,13 +435,15 @@ export function applyReservedExternalEdit(
 
   const frozenRequest = freezeExternalRequest({
     ...request,
-    markdown: normalizeLineEndings(request.markdown),
+    markdown,
   });
   if (context.compositionActive || context.view.isComposing) {
-    if (context.queuedExternalEdit !== null) {
-      context.notifyQueuedCancellation("superseded");
-    }
+    const previous = context.queuedExternalEdit;
+    if (previous?.operationId === request.operationId) return { status: "reconcile-required" };
+    // Cancellation callbacks can replace the document, destroy the view, or queue again.
+    // Publish the new slot first so all of those paths can settle its operation.
     context.queuedExternalEdit = frozenRequest;
+    if (previous) context.notifyCancellation(previous.operationId, "superseded");
     return { status: "queued-composition", operationId: request.operationId };
   }
   if (frozenRequest.markdown === context.view.state.doc.toString()) {
@@ -440,7 +463,7 @@ export function applyReservedExternalEdit(
           : frozenRequest.selection === "end"
             ? EditorSelection.single(frozenRequest.markdown.length)
             : context.clampedSelection(frozenRequest.markdown.length);
-    context.view.dispatch({
+    const transaction = context.view.state.update({
       changes: {
         from: 0,
         to: context.view.state.doc.length,
@@ -457,6 +480,15 @@ export function applyReservedExternalEdit(
         }),
       ],
     });
+    if (transaction.newDoc.toString() !== frozenRequest.markdown) {
+      context.pendingExternalEdit = null;
+      return { status: "reconcile-required" };
+    }
+    context.view.dispatchTransaction(transaction);
+    if (context.view.state !== transaction.state) {
+      context.pendingExternalEdit = null;
+      return { status: "reconcile-required" };
+    }
   } catch {
     context.pendingExternalEdit = null;
     context.lastErrorCode = "EXTERNAL_EDIT_DISPATCH_FAILED";
@@ -548,7 +580,7 @@ export function installDocumentBoundary(
   context: DocumentProtocolContext,
   snapshot: DocumentSnapshot,
 ): void {
-  const notifyQueuedCancellation = context.queuedExternalEdit !== null;
+  const queued = context.queuedExternalEdit;
   context.queuedExternalEdit = null;
   context.compositionActive = false;
   context.hiddenViewState = null;
@@ -602,8 +634,8 @@ export function installDocumentBoundary(
   context.stateEpochSequence += 1;
   context.stateEpochId = `${context.viewId.replace("view", "state")}-${context.stateEpochSequence}`;
   context.acceptSnapshotBookkeeping(snapshot);
-  if (notifyQueuedCancellation) {
-    context.notifyCancellation("document-replaced");
+  if (queued) {
+    context.notifyCancellation(queued.operationId, "document-replaced");
   }
 }
 

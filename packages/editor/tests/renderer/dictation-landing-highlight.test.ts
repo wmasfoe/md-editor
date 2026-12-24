@@ -97,6 +97,7 @@ function replace(
 ) {
   const snapshot = env.documentState.getSnapshot();
   return env.renderer.applySelectionReplacement({
+    clientId: env.renderer.clientId,
     documentGeneration: snapshot.documentGeneration,
     contentRevision: snapshot.contentRevision,
     ...request,

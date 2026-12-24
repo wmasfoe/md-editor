@@ -54,11 +54,11 @@ import { aiSuggestionExtension } from "../../wysiwyg/view/suggestion.ts";
 import {
   aiSuggestionLabelsFacet,
   type AiSuggestionLabels,
-  aiSuggestionAcceptedAnnotation,
 } from "../../wysiwyg/view/suggestion-model.ts";
 
 import type { MarkdownLintEngine } from "../../lint/engine.ts";
 import type { CodeMirrorRendererOptions, MdxModePolicy, ViewAxisState } from "../types.ts";
+import { isolatedViewEditFacet, type IsolatedEditSpec } from "./isolated-edit-commit.ts";
 import { mdxModeCompartment } from "./mdx-mode.ts";
 
 /** Constructor-only extension assembly; no controller state is retained here. */
@@ -66,6 +66,7 @@ export interface RootExtensionContext {
   readonly language: () => string | undefined;
   readonly aiSuggestionLabels: AiSuggestionLabels | undefined;
   readonly aiSuggestionLabelsCompartment: Compartment;
+  readonly commitIsolatedEdit: (spec: IsolatedEditSpec) => boolean;
   readonly finishComposition: () => void;
   readonly editMermaid: () => boolean;
   readonly formattingKeymapCompartment: Compartment;
@@ -135,6 +136,7 @@ export function createRootExtensions(context: RootExtensionContext): readonly Ex
     codeBlockSelectionExtension,
     dictationLandingHighlightExtension,
     aiSuggestionExtension,
+    isolatedViewEditFacet.of(context.commitIsolatedEdit),
     context.aiSuggestionLabelsCompartment.of(
       aiSuggestionLabelsFacet.of(context.aiSuggestionLabels),
     ),
@@ -159,15 +161,6 @@ export function createRootExtensions(context: RootExtensionContext): readonly Ex
       },
     ),
     EditorView.updateListener.of((update) => context.handleViewUpdate(update)),
-    // 采纳 AI 建议的事务带有注解；只在宿主订阅时通知，不参与文档同步协议。
-    EditorView.updateListener.of((update) => {
-      const notify = context.options.onAiSuggestionAccepted;
-      if (!notify) return;
-      for (const transaction of update.transactions) {
-        const accepted = transaction.annotation(aiSuggestionAcceptedAnnotation);
-        if (accepted) notify(accepted);
-      }
-    }),
     EditorView.domEventObservers({
       compositionstart: () => context.startComposition(),
       compositionend: () => {

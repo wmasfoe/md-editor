@@ -31,12 +31,18 @@ import {
 } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, type DecorationSet } from "@codemirror/view";
 import type { DocumentProtocolContext } from "./document-protocol.ts";
-import { commitIsolatedViewEdit } from "./isolated-edit-commit.ts";
+import { normalizeLineEndings } from "@md-editor/shared";
 
 /** 端口只需要协议上下文里的视图、文档版本、生命周期与组合输入态。 */
 export type SelectionReplacementPortContext = Pick<
   DocumentProtocolContext,
-  "view" | "documentGeneration" | "contentRevision" | "destroyed" | "compositionActive"
+  | "view"
+  | "clientId"
+  | "commitIsolatedEdit"
+  | "documentGeneration"
+  | "contentRevision"
+  | "destroyed"
+  | "compositionActive"
 >;
 
 /**
@@ -46,6 +52,8 @@ export type SelectionReplacementPortContext = Pick<
  * 缺一不可：只比版本会漏掉「版本同步但范围换了」，只比原文会漏掉「范围外改了文档」。
  */
 export interface SelectionReplacementRequest {
+  /** Captured editor instance from getSelectionSnapshot(). */
+  readonly clientId: string;
   readonly documentGeneration: number;
   readonly contentRevision: number;
   readonly from: number;
@@ -73,6 +81,8 @@ export type SelectionReplacementResult =
   | { readonly status: "stale"; readonly reason: "document" | "selection" | "original-text" }
   /** 组合输入（IME）进行中：推迟到组合结束后由宿主重试，绝不打断拼音上屏。 */
   | { readonly status: "composing" }
+  | { readonly status: "noop" }
+  | { readonly status: "rejected" }
   | { readonly status: "destroyed" };
 
 /** 正常动效时长；与 `core-css.ts` 的 `ink-dictation-land` 动画时长保持一致。 */
@@ -269,6 +279,7 @@ export function applySelectionReplacement(
     return { status: "destroyed" };
   }
   if (
+    request.clientId !== context.clientId ||
     request.documentGeneration !== context.documentGeneration ||
     request.contentRevision !== context.contentRevision
   ) {
@@ -291,11 +302,12 @@ export function applySelectionReplacement(
     return { status: "composing" };
   }
 
-  const highlightToken: object | null =
-    request.highlightInserted === true && request.replacement.length > 0 ? {} : null;
-  const insertedTo = request.from + request.replacement.length;
-  commitIsolatedViewEdit(context.view, {
-    changes: { from: request.from, to: request.to, insert: request.replacement },
+  const replacement = normalizeLineEndings(request.replacement);
+  if (replacement === request.originalText) return { status: "noop" };
+  const highlightToken = request.highlightInserted && replacement.length > 0 ? {} : null;
+  const insertedTo = request.from + replacement.length;
+  const committed = context.commitIsolatedEdit({
+    changes: { from: request.from, to: request.to, insert: replacement },
     userEvent: "edit.selectionReplacement",
     selection: { anchor: insertedTo },
     ...(highlightToken === null
@@ -310,6 +322,7 @@ export function applySelectionReplacement(
           ],
         }),
   });
+  if (!committed) return { status: "rejected" };
   if (highlightToken !== null) {
     scheduleHighlightClear(context.view, highlightToken);
   }
@@ -318,6 +331,6 @@ export function applySelectionReplacement(
     status: "applied",
     from: request.from,
     to: request.to,
-    insertedLength: request.replacement.length,
+    insertedLength: replacement.length,
   };
 }

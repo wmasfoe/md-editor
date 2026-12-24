@@ -970,7 +970,7 @@ export function useDesktopEditorController({
 
   // --- insertMdxComponent ---
   const insertMdxComponent = useCallback(
-    (plugin: MdxComponentPlugin) => {
+    async (plugin: MdxComponentPlugin) => {
       const snippet = plugin.insert?.createSnippet();
       if (!snippet) {
         showToast("该 MDX 组件没有可插入模板。");
@@ -1003,26 +1003,27 @@ export function useDesktopEditorController({
       const insertText = `${prefix}${snippet}${suffix}`;
       const nextMarkdown = `${before}${insertText}${after}`;
 
-      const result = ports.applyExternalEdit({
-        operationId: `desktop:insert-mdx:${Date.now()}`,
+      const submission = ports.applyExternalEdit({
+        operationId: `desktop:insert-mdx:${crypto.randomUUID()}`,
         markdown: nextMarkdown,
         expectedGeneration: currentSnapshot.documentGeneration,
         expectedContentRevision: currentSnapshot.contentRevision,
-        selection: "preserve-offset-clamped",
+        selection: { anchor: before.length + prefix.length + snippet.length },
       });
 
+      const queued = submission.status === "queued-composition";
+      const result = queued ? await submission.settled : submission;
       if (
-        result.status === "applied" ||
-        result.status === "noop" ||
-        result.status === "queued-composition"
-      ) {
+        queued &&
+        runtime.document.getSnapshot().documentGeneration !== currentSnapshot.documentGeneration
+      )
+        return;
+      if (result.status === "applied" || result.status === "noop") {
         setHasActiveDocument(true);
         setOpenedAsset(null);
         showToast(null);
-        const cursor = before.length + prefix.length + snippet.length;
-        ports.setSelection(cursor, cursor);
         ports.focus();
-      } else {
+      } else if (!queued) {
         showToast(`未能插入 MDX 组件：${result.status}。`);
       }
     },
@@ -1055,7 +1056,7 @@ export function useDesktopEditorController({
 
   // --- insertTable ---
   const insertTable = useCallback(
-    (cols: number, rows: number) => {
+    async (cols: number, rows: number) => {
       const snippet = createTableMarkdown(cols, rows);
       const portsAccess = getRendererPorts();
       if (portsAccess.status !== "available") {
@@ -1083,24 +1084,27 @@ export function useDesktopEditorController({
       const insertText = `${prefix}${snippet}${suffix}`;
       const nextMarkdown = `${before}${insertText}${after}`;
 
-      const result = ports.applyExternalEdit({
-        operationId: `desktop:insert-table:${Date.now()}`,
+      const submission = ports.applyExternalEdit({
+        operationId: `desktop:insert-table:${crypto.randomUUID()}`,
         markdown: nextMarkdown,
         expectedGeneration: currentSnapshot.documentGeneration,
         expectedContentRevision: currentSnapshot.contentRevision,
         selection: "preserve-offset-clamped",
       });
 
+      const queued = submission.status === "queued-composition";
+      const result = queued ? await submission.settled : submission;
       if (
-        result.status === "applied" ||
-        result.status === "noop" ||
-        result.status === "queued-composition"
-      ) {
+        queued &&
+        runtime.document.getSnapshot().documentGeneration !== currentSnapshot.documentGeneration
+      )
+        return;
+      if (result.status === "applied" || result.status === "noop") {
         setHasActiveDocument(true);
         setOpenedAsset(null);
         showToast(null);
         ports.focus();
-      } else {
+      } else if (!queued) {
         showToast(`未能插入表格：${result.status}。`);
       }
     },

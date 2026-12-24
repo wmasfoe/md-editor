@@ -95,14 +95,14 @@ function documentTitle(snapshot: DocumentSnapshot): string {
 
 function buildScope(
   documentId: string,
-  snapshot: DocumentSnapshot,
-  selection: { readonly from: number; readonly to: number; readonly text: string },
+  selection: ReturnType<CodeMirrorEditorPorts["getSelectionSnapshot"]>,
 ): SelectionAuthorizationScope {
   return {
     windowLabel: MCP_EDITOR_WINDOW_LABEL,
     documentId,
-    documentGeneration: snapshot.documentGeneration,
-    contentRevision: snapshot.contentRevision,
+    clientId: selection.clientId,
+    documentGeneration: selection.documentGeneration,
+    contentRevision: selection.contentRevision,
     from: selection.from,
     to: selection.to,
     originalText: selection.text,
@@ -113,6 +113,7 @@ function sameScope(left: SelectionAuthorizationScope, right: SelectionAuthorizat
   return (
     left.windowLabel === right.windowLabel &&
     left.documentId === right.documentId &&
+    left.clientId === right.clientId &&
     left.documentGeneration === right.documentGeneration &&
     left.contentRevision === right.contentRevision &&
     left.from === right.from &&
@@ -232,6 +233,7 @@ export function createDesktopInkpointMcpHost(deps: DesktopInkpointMcpHostDeps): 
       return editorUnavailable();
     }
     const result = access.ports.applySelectionReplacement({
+      clientId: authorization.clientId,
       documentGeneration: authorization.documentGeneration,
       contentRevision: authorization.contentRevision,
       from: authorization.from,
@@ -242,6 +244,8 @@ export function createDesktopInkpointMcpHost(deps: DesktopInkpointMcpHostDeps): 
     switch (result.status) {
       case "applied":
         return { status: "accepted", message: "accepted" };
+      case "noop":
+        return { status: "no-changes", message: "The replacement leaves the document unchanged." };
       case "stale":
         return {
           status: "stale",
@@ -270,7 +274,7 @@ export function createDesktopInkpointMcpHost(deps: DesktopInkpointMcpHostDeps): 
       if (selection.text.length === 0) {
         return noSelection();
       }
-      const requestedScope = buildScope(documentIdFor(snapshot), snapshot, selection);
+      const requestedScope = buildScope(documentIdFor(snapshot), selection);
 
       const opened = deps.dialogs.open<"allowed" | "denied">({
         request: {
@@ -318,11 +322,7 @@ export function createDesktopInkpointMcpHost(deps: DesktopInkpointMcpHostDeps): 
       }
       const approvedSnapshot = deps.getSnapshot();
       const approvedSelection = approvedAccess.ports.getSelectionSnapshot();
-      const approvedScope = buildScope(
-        documentIdFor(approvedSnapshot),
-        approvedSnapshot,
-        approvedSelection,
-      );
+      const approvedScope = buildScope(documentIdFor(approvedSnapshot), approvedSelection);
       if (!sameScope(requestedScope, approvedScope) || approvedSelection.text.length === 0) {
         return staleAfterApproval();
       }
@@ -373,7 +373,7 @@ export function createDesktopInkpointMcpHost(deps: DesktopInkpointMcpHostDeps): 
       // 一个真提议时只能重新走一遍读取审批。
       const snapshot = deps.getSnapshot();
       const selection = access.ports.getSelectionSnapshot();
-      const currentScope = buildScope(documentIdFor(snapshot), snapshot, selection);
+      const currentScope = buildScope(documentIdFor(snapshot), selection);
       const check = deps.authorizations.validate(input.authorizationId, currentScope, now());
       if (!check.ok) {
         return {

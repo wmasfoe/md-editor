@@ -16,6 +16,7 @@ import { createDesktopInkpointMcpHost } from "../../src/mcp/desktop-host";
 import { createMcpDialogBroker } from "../../src/mcp/dialog-broker";
 
 interface HarnessState {
+  clientId: string;
   markdown: string;
   filePath: string | null;
   documentGeneration: number;
@@ -44,6 +45,7 @@ const DECISION_TIMEOUT_MS = 50;
 
 function createHarness(initial: Partial<HarnessState> = {}): Harness {
   const state: HarnessState = {
+    clientId: "editor-test",
     markdown: "# Title\n\noriginal paragraph\n",
     filePath: "/Users/someone/Notes/draft.md",
     documentGeneration: 2,
@@ -61,6 +63,9 @@ function createHarness(initial: Partial<HarnessState> = {}): Harness {
   const ports = {
     flushPendingEdits,
     getSelectionSnapshot: () => ({
+      clientId: state.clientId,
+      documentGeneration: state.documentGeneration,
+      contentRevision: state.contentRevision,
       from: state.selection.from,
       to: state.selection.to,
       text: state.selection.text,
@@ -361,6 +366,7 @@ describe("submit_selection_replacement", () => {
     expect(outcome.status).toBe("accepted");
     expect(harness.applySelectionReplacement).toHaveBeenCalledTimes(1);
     expect(harness.applySelectionReplacement).toHaveBeenCalledWith({
+      clientId: "editor-test",
       documentGeneration: 2,
       contentRevision: 7,
       from: 9,
@@ -368,6 +374,18 @@ describe("submit_selection_replacement", () => {
       originalText: "original",
       replacement: "rewritten",
     });
+  });
+
+  it("拒绝另一个编辑器实例上的同版本选区授权", async () => {
+    const harness = createHarness();
+    const authorizationId = await authorize(harness);
+    harness.setDocument({ clientId: "replacement-editor" });
+    const outcome = await harness.host.submitReplacement({
+      authorizationId,
+      replacement: "rewritten",
+    });
+    expect(outcome.status).toBe("authorization-invalid");
+    expect(harness.applySelectionReplacement).not.toHaveBeenCalled();
   });
 
   it("放弃评审不改文档", async () => {

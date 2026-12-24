@@ -408,7 +408,9 @@ describe("CodeMirror renderer lifecycle and protocol", () => {
       status: "applied",
       transactionCount: 1,
     });
-    expect(setup.cancellations).toEqual([{ status: "cancelled", reason: "document-replaced" }]);
+    expect(setup.cancellations).toEqual([
+      { status: "cancelled", operationId: "external:r9", reason: "document-replaced" },
+    ]);
     expect(setup.harness.probe()).toMatchObject({
       documentGeneration: 3,
       markdown: "three\n",
@@ -617,7 +619,9 @@ describe("CodeMirror renderer lifecycle and protocol", () => {
     expect(applyExternalEdit(unchanged, "second\n", "ime:second").status).toBe(
       "queued-composition",
     );
-    expect(unchanged.cancellations).toEqual([{ status: "cancelled", reason: "superseded" }]);
+    expect(unchanged.cancellations).toEqual([
+      { status: "cancelled", operationId: "ime:first", reason: "superseded" },
+    ]);
     unchanged.harness.endComposition();
     expect(unchanged.harness.probe().wysiwygProjection.compositionGuardRanges).toEqual([]);
     expect(unchanged.ready.map((request) => request.operationId)).toEqual(["ime:second"]);
@@ -667,12 +671,10 @@ describe("CodeMirror renderer lifecycle and protocol", () => {
     );
     abort.abort();
     setup.harness.endComposition();
-    const deferred = setup.ready[0];
-    expect(deferred?.signal).toBe(abort.signal);
-    expect(setup.harness.renderer.applyReservedExternalEdit(deferred!)).toEqual({
-      status: "cancelled",
-      reason: "aborted",
-    });
+    expect(setup.ready).toEqual([]);
+    expect(setup.cancellations).toEqual([
+      { status: "cancelled", operationId: "plugin:queued", reason: "aborted" },
+    ]);
     expect(setup.harness.probe()).toMatchObject({
       markdown: "original\n",
       undoDepth: 0,
@@ -700,7 +702,9 @@ describe("CodeMirror renderer lifecycle and protocol", () => {
       { kind: "command", commandId: "file.open" },
     );
     replaced.harness.endComposition();
-    expect(replaced.cancellations).toEqual([{ status: "cancelled", reason: "document-replaced" }]);
+    expect(replaced.cancellations).toEqual([
+      { status: "cancelled", operationId: "ime:boundary", reason: "document-replaced" },
+    ]);
     expect(replaced.ready).toHaveLength(0);
 
     const destroyed = createSetup({ markdown: "alpha\n" });
@@ -710,7 +714,9 @@ describe("CodeMirror renderer lifecycle and protocol", () => {
     );
     destroyed.harness.renderer.destroy();
     destroyed.harness.endComposition();
-    expect(destroyed.cancellations).toEqual([{ status: "cancelled", reason: "destroyed" }]);
+    expect(destroyed.cancellations).toEqual([
+      { status: "cancelled", operationId: "ime:destroy", reason: "destroyed" },
+    ]);
     expect(destroyed.ready).toHaveLength(0);
   });
 
@@ -1078,11 +1084,13 @@ describe("CodeMirror renderer failure recovery", () => {
 function prepare(setup: RendererSetup) {
   return prepareImageInsertion(setup.document, setup.harness.renderer, (request) => {
     const reservation = setup.document.reserveExternalEdit(request);
-    if (reservation.status !== "reserved") return reservation;
+    const { operationId } = request;
+    if (reservation.status !== "reserved") return { ...reservation, operationId };
     const result = setup.harness.renderer.applyReservedExternalEdit(request);
     if (result.status === "applied") {
       return {
         status: "applied",
+        operationId,
         receipt: setup.document.finalizeExternalEdit(reservation.reservation, result.receipt),
       };
     }
@@ -1090,7 +1098,9 @@ function prepare(setup: RendererSetup) {
       reservation.reservation,
       result.status === "queued-composition" ? "composition-deferred" : "renderer-noop",
     );
-    return result;
+    if (result.status === "queued-composition")
+      throw new Error("Use the bridge for deferred edits");
+    return { ...result, operationId };
   });
 }
 
@@ -1109,26 +1119,6 @@ describe("image insertion transactions", () => {
     expect(setup.harness.undo()).toBe(true);
     expect(setup.document.getSnapshot().markdown).toBe("Hello world");
     expect(setup.harness.probe()).toMatchObject({ selectionAnchor: 6, selectionHead: 11 });
-    setup.harness.renderer.destroy();
-  });
-
-  it("defers the caret change with the image during composition", () => {
-    const setup = createSetup({ markdown: "abc", mode: "source" });
-    setup.harness.setSelection(1);
-    const insert = prepare(setup);
-    setup.harness.startComposition();
-    expect(insert({ src: "a.png", alt: "" }).status).toBe("queued-composition");
-    expect(setup.harness.probe()).toMatchObject({ markdown: "abc", selectionAnchor: 1 });
-    setup.harness.endComposition();
-    const request = setup.ready[0]!;
-    expect(
-      applyExternalEdit(setup, request.markdown, request.operationId, request.selection).status,
-    ).toBe("applied");
-    expect(setup.harness.probe()).toMatchObject({
-      markdown: "a![](a.png)bc",
-      selectionAnchor: 11,
-      externalEditTransactionCount: 1,
-    });
     setup.harness.renderer.destroy();
   });
 });

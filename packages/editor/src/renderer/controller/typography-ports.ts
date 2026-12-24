@@ -7,9 +7,6 @@
  * **一次事务**提交；规则与受保护范围全在 `../../typography/cjk-typography.ts`。
  */
 
-import { isolateHistory } from "@codemirror/commands";
-import { Transaction } from "@codemirror/state";
-import { authorizeWysiwygProtectedChange } from "../../wysiwyg/state/change-authorization.ts";
 import {
   buildCjkTypographyPlan,
   inspectCjkTypographyPlan,
@@ -22,7 +19,13 @@ import type { DocumentProtocolContext } from "./document-protocol.ts";
 /** 排版端口只需要协议上下文里的视图、文档版本、组合状态与生命周期。 */
 export type TypographyPortContext = Pick<
   DocumentProtocolContext,
-  "view" | "compositionActive" | "documentGeneration" | "contentRevision" | "destroyed"
+  | "view"
+  | "clientId"
+  | "commitIsolatedEdit"
+  | "compositionActive"
+  | "documentGeneration"
+  | "contentRevision"
+  | "destroyed"
 >;
 
 /**
@@ -31,6 +34,8 @@ export type TypographyPortContext = Pick<
  * 与 `document-protocol.ts` 的外部编辑入口同一判据：控制器记的 `compositionActive` 与
  * CodeMirror 视图的 `isComposing` 取或 —— 两边各自可能领先一拍，只看一边会泄。
  */
+const ownerByPlan = new WeakMap<CjkTypographyPlan, string>();
+
 function isComposing(context: TypographyPortContext): boolean {
   return context.compositionActive || context.view.isComposing;
 }
@@ -44,12 +49,14 @@ export function planCjkTypography(context: TypographyPortContext): CjkTypography
     return { status: "composing" };
   }
   const selection = context.view.state.selection.main;
-  return buildCjkTypographyPlan({
+  const result = buildCjkTypographyPlan({
     state: context.view.state,
     documentGeneration: context.documentGeneration,
     contentRevision: context.contentRevision,
     target: { from: selection.from, to: selection.to },
   });
+  if (result.status === "planned") ownerByPlan.set(result.plan, context.clientId);
+  return result;
 }
 
 /**
@@ -70,6 +77,7 @@ export function applyCjkTypography(
     return { status: "composing" };
   }
   const selection = context.view.state.selection.main;
+  if (ownerByPlan.get(plan) !== context.clientId) return { status: "stale", reason: "document" };
   const inspection = inspectCjkTypographyPlan(
     context.view.state,
     {
@@ -86,14 +94,11 @@ export function applyCjkTypography(
     };
   }
 
-  context.view.dispatch({
+  const committed = context.commitIsolatedEdit({
     changes: inspection.changes,
     userEvent: "edit.cjkTypography",
-    annotations: [
-      Transaction.addToHistory.of(true),
-      isolateHistory.of("full"),
-      authorizeWysiwygProtectedChange.of(true),
-    ],
   });
-  return { status: "applied", appliedCount: plan.edits.length };
+  return committed
+    ? { status: "applied", appliedCount: plan.edits.length }
+    : { status: "rejected" };
 }

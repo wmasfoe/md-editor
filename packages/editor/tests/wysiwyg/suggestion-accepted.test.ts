@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { EditorSelection, EditorState, type Transaction } from "@codemirror/state";
+import { EditorSelection, EditorState, Transaction, type TransactionSpec } from "@codemirror/state";
 import { history } from "@codemirror/commands";
 import type { EditorView } from "@codemirror/view";
 import { describe, expect, it } from "vitest";
@@ -28,8 +28,8 @@ function createRecordingView(doc: string, cursor: number) {
     get state() {
       return state;
     },
-    dispatch(spec: Parameters<EditorState["update"]>[0]) {
-      const transaction: Transaction = state.update(spec as never);
+    dispatch(spec: TransactionSpec | Transaction) {
+      const transaction = spec instanceof Transaction ? spec : state.update(spec);
       const event = transaction.annotation(aiSuggestionAcceptedAnnotation);
       if (event) accepted.push(event);
       state = transaction.state;

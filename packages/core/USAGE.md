@@ -273,6 +273,8 @@ if (reservation.status === "reserved") {
 ```
 
 If you use the editor bridge, `ports.applyExternalEdit(request)` wraps all three steps.
+If it returns `queued-composition`, await its `settled` promise for the final outcome.
+The final result carries the same `operationId` for success, refusal or cancellation.
 
 ### Inject content into a renderer
 

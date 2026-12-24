@@ -1,3 +1,4 @@
+import { dispatchViewTransaction } from "../../renderer/view-adapter.ts";
 import { Prec, StateEffect, StateField, type Extension, type Range } from "@codemirror/state";
 import {
   Decoration,
@@ -8,10 +9,14 @@ import {
   type PluginValue,
   type DecorationSet,
 } from "@codemirror/view";
-import { isolateHistory } from "@codemirror/commands";
+import { normalizeLineEndings } from "@md-editor/shared";
+import {
+  isolatedViewEditFacet,
+  isolatedViewEditTransaction,
+  type IsolatedEditSpec,
+} from "../../renderer/controller/isolated-edit-commit.ts";
 import { setEditorModeEffect } from "../../mode.ts";
 import { wysiwygProjectionField } from "../state/projection-field.ts";
-import { authorizeWysiwygProtectedChange } from "../state/change-authorization.ts";
 import {
   DEFAULT_AI_SUGGESTION_LABELS,
   aiSuggestionAcceptedAnnotation,
@@ -260,10 +265,10 @@ export function acceptAiSuggestion(view: EditorView): boolean {
   const docLen = view.state.doc.length;
   const from = Math.min(Math.max(0, currentItem.from), docLen);
   const to = Math.min(Math.max(from, currentItem.to), docLen);
-  const insertText = currentItem.text;
+  const insertText = normalizeLineEndings(currentItem.text);
 
   // 防御校验：若在接受时发现文档当前内容与将要插入的文本完全一致（无实质改动），直接推进至下一项或清除
-  if (from < to && view.state.sliceDoc(from, to) === insertText) {
+  if (view.state.sliceDoc(from, to) === insertText) {
     const nextActiveIndex = activeIndex + 1;
     const hasMore = nextActiveIndex < suggestion.items.length;
     view.dispatch({
@@ -319,31 +324,25 @@ export function acceptAiSuggestion(view: EditorView): boolean {
   const nextCursorPos = from + insertText.length;
   const nextTargetItem = hasMore ? nextItems[nextActiveIndex] : null;
 
-  view.dispatch({
+  const edit: IsolatedEditSpec = {
     changes: { from, to, insert: insertText },
-    selection: {
-      anchor: nextTargetItem ? nextTargetItem.from : nextCursorPos,
-    },
+    selection: { anchor: nextTargetItem ? nextTargetItem.from : nextCursorPos },
     effects,
-    // 护栏扫描发现（轮1 concern-4 首跑命中）：与 H2 同类 —— AI 接受的插入若落在
-    // 受保护区（表格单元格/围栏代码/原子）会被 protection 静默拒绝，建议被消费却无落字。
-    // 用户显式接受 = 授权语义，补受保护注解。
-    annotations: [
-      isolateHistory.of("full"),
-      authorizeWysiwygProtectedChange.of(true),
-      // 宿主据此登记采纳的 AI 文本（风格学习排除 AI 措辞），不影响采纳本身。
-      aiSuggestionAcceptedAnnotation.of({
-        from,
-        to,
-        text: insertText,
-        originalText: replacedText,
-        kind: currentItem.kind,
-      }),
-    ],
+    annotations: aiSuggestionAcceptedAnnotation.of({
+      from,
+      to,
+      text: insertText,
+      originalText: replacedText,
+      kind: currentItem.kind,
+    }),
     userEvent: "input.ai",
-  });
-
-  return true;
+  };
+  const commit = view.state.facet(isolatedViewEditFacet);
+  if (commit) return commit(edit);
+  const transaction = view.state.update(isolatedViewEditTransaction(edit));
+  if (transaction.startState.doc.eq(transaction.newDoc)) return false;
+  dispatchViewTransaction(view, transaction);
+  return view.state === transaction.state;
 }
 
 /** @internal */

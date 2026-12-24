@@ -19,7 +19,12 @@ import type { SelectionReplacementRequest } from "./controller/selection-replace
 import { applySelectionReplacement } from "./controller/selection-replacement.ts";
 import type { CjkTypographyPlan } from "../typography/cjk-typography.ts";
 import { applyCjkTypography, planCjkTypography } from "./controller/typography-ports.ts";
-import { readSelectionClientRect, readSelectionRangeCount } from "./controller/view-operations.ts";
+import {
+  readSelectionClientRect,
+  readSelectionRangeCount,
+  readSelectionSnapshot,
+} from "./controller/view-operations.ts";
+import { getDocumentMetrics } from "./controller/document-protocol.ts";
 import { CodeMirrorRendererController } from "./controller.ts";
 import { DomRendererViewAdapter, controllerByRenderer } from "./view-adapter.ts";
 import type {
@@ -101,8 +106,18 @@ function createRendererFacade(controller: CodeMirrorRendererController): CodeMir
     getSuggestion: () => controller.getSuggestion(),
     getDocumentMetrics: (
       snapshot: Pick<DocumentSnapshot, "documentGeneration" | "contentRevision">,
-    ) => controller.getDocumentMetrics(snapshot),
-    getSelectionSnapshot: () => controller.getSelectionSnapshot(),
+    ) => getDocumentMetrics(controller.portContext(), snapshot),
+    getSelectionSnapshot: () => {
+      const context = controller.portContext();
+      return Object.freeze({
+        ...(context.destroyed
+          ? { from: 0, to: 0, text: "", head: 0, anchor: 0 }
+          : readSelectionSnapshot(context.view)),
+        clientId: context.clientId,
+        documentGeneration: context.documentGeneration,
+        contentRevision: context.contentRevision,
+      });
+    },
     getSelectionRangeCount: () => {
       const context = controller.portContext();
       return context.destroyed ? 0 : readSelectionRangeCount(context.view);

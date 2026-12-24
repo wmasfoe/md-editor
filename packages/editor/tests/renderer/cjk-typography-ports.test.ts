@@ -9,6 +9,7 @@ import {
   planCjkTypography,
   type TypographyPortContext,
 } from "../../src/renderer/controller/typography-ports.ts";
+import { isolatedViewEditTransaction } from "../../src/renderer/controller/isolated-edit-commit.ts";
 import type { CjkTypographyPlan } from "../../src/typography/cjk-typography.ts";
 
 const VERSIONS = { documentGeneration: 1, contentRevision: 1 };
@@ -44,6 +45,11 @@ function createAdapter(
     },
   } as unknown as TypographyPortContext["view"];
   const adapter: TypographyPortContext = {
+    clientId: "test-cjk",
+    commitIsolatedEdit(spec) {
+      view.dispatch(isolatedViewEditTransaction(spec));
+      return true;
+    },
     get view() {
       return view;
     },

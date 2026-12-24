@@ -116,6 +116,7 @@ class FakeBridge implements DictationBridge {
 function createTarget(overrides: Partial<DictationEditorTarget> = {}): DictationEditorTarget {
   return {
     token: {},
+    clientId: "editor-test",
     documentGeneration: 1,
     contentRevision: 1,
     markdown: "Hello world\n",

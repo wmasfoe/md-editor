@@ -17,6 +17,7 @@ export interface SelectionAuthorizationScope {
   readonly windowLabel: string;
   /** 稳定文档身份（不是文件路径本身）。 */
   readonly documentId: string;
+  readonly clientId: string;
   readonly documentGeneration: number;
   readonly contentRevision: number;
   readonly from: number;
@@ -68,6 +69,7 @@ function sameScope(left: SelectionAuthorizationScope, right: SelectionAuthorizat
   return (
     left.windowLabel === right.windowLabel &&
     left.documentId === right.documentId &&
+    left.clientId === right.clientId &&
     left.documentGeneration === right.documentGeneration &&
     left.contentRevision === right.contentRevision
   );

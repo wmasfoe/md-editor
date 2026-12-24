@@ -12,7 +12,7 @@ import {
   type CodeMirrorEditorBridge,
   type MdxComponentsLookup,
   type CodeMirrorEditorClipboardWriter,
-  type CodeMirrorEditorExternalEditResult,
+  type CodeMirrorEditorExternalEditSettlement,
   type CodeMirrorEditorPorts,
   type CodeMirrorEditorSyncError,
   setPortsMdxMode,
@@ -90,7 +90,7 @@ export interface CodeMirrorEditorProps {
   /** 用户采纳一项 AI 建议后回调 */
   readonly onAiSuggestionAccepted?: (event: AiSuggestionAcceptedEvent) => void;
   readonly onSyncError?: (error: CodeMirrorEditorSyncError) => void;
-  readonly onQueuedExternalEditResult?: (result: CodeMirrorEditorExternalEditResult) => void;
+  readonly onQueuedExternalEditResult?: (result: CodeMirrorEditorExternalEditSettlement) => void;
   readonly onRendererPortsChange?: (ports: CodeMirrorEditorPorts | null) => void;
 }
 

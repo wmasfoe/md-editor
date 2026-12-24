@@ -60,6 +60,15 @@ export interface CodeMirrorRendererOptions {
   readonly initialSnapshot: DocumentSnapshot;
   /** Host mutation-lock probe; used to refuse editor-owned local transactions while reserved. */
   readonly isDocumentBusy?: () => boolean;
+  /** A document-backed host reserves the current revision, installs the edit, then finalizes it. */
+  readonly commitLocalEdit?: (
+    request: Pick<
+      ExternalEditRequest,
+      "operationId" | "expectedGeneration" | "expectedContentRevision"
+    >,
+    originalMarkdown: string,
+    install: () => RendererExternalEditReceipt | null,
+  ) => boolean;
   /**
    * 是否自动注入渲染器自带样式（默认 `true`）。
    *
@@ -130,6 +139,7 @@ export interface ExternalEditRequest {
   readonly markdown: Markdown;
   readonly expectedGeneration: number;
   readonly expectedContentRevision: number;
+  /** Explicit offsets refer to the resulting LF-normalized Markdown. */
   readonly selection:
     | "preserve-offset-clamped"
     | "start"
@@ -154,6 +164,7 @@ export type ExternalEditResult =
     }
   | {
       readonly status: "cancelled";
+      readonly operationId: string;
       readonly reason: "superseded" | "document-replaced" | "destroyed" | "aborted";
     }
   | { readonly status: "reconcile-required" };
@@ -256,6 +267,9 @@ export interface CodeMirrorRenderer {
   /** D-2：切换打字机模式，返回切换后状态 */
   toggleTypewriterMode(): boolean;
   getSelectionSnapshot(): {
+    readonly clientId: string;
+    readonly documentGeneration: number;
+    readonly contentRevision: number;
     readonly from: number;
     readonly to: number;
     readonly text: string;

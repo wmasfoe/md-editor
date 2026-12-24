@@ -142,12 +142,10 @@ export function useUtoolsDocumentController({
         }
         const res = fileAccess.insertImage(current.filePath, file.type || "image/png", buffer);
 
-        const result = insertImage({ src: res.markdownPath, alt: altText });
-        if (
-          result.status !== "applied" &&
-          result.status !== "noop" &&
-          result.status !== "queued-composition"
-        ) {
+        const submission = insertImage({ src: res.markdownPath, alt: altText });
+        const result =
+          submission.status === "queued-composition" ? await submission.settled : submission;
+        if (result.status !== "applied" && result.status !== "noop") {
           showToast("文档已变化或编辑器暂不可用，请重新插入图片。");
         }
       } catch (err) {

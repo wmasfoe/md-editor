@@ -61,12 +61,20 @@ import {
 
 export type CodeMirrorEditorClipboardWriter = (text: string) => Promise<void>;
 
-export type CodeMirrorEditorExternalEditResult =
+export type CodeMirrorEditorExternalEditSettlement = { readonly operationId: string } & (
   | { readonly status: "applied"; readonly receipt: ExternalEditFinalizeReceipt }
-  | Extract<ExternalEditResult, { readonly status: "queued-composition" | "noop" | "stale" }>
-  | Extract<ExternalEditResult, { readonly status: "cancelled" | "reconcile-required" }>
+  | Exclude<ExternalEditResult, { readonly status: "applied" | "queued-composition" }>
   | MutationBusyResult
-  | MutationRejectedResult;
+  | MutationRejectedResult
+);
+
+export type CodeMirrorEditorExternalEditResult =
+  | CodeMirrorEditorExternalEditSettlement
+  | {
+      readonly status: "queued-composition";
+      readonly operationId: string;
+      readonly settled: Promise<CodeMirrorEditorExternalEditSettlement>;
+    };
 
 export interface CodeMirrorEditorPorts {
   readonly clientId: string;
@@ -106,6 +114,9 @@ export interface CodeMirrorEditorPorts {
     snapshot: Pick<DocumentSnapshot, "documentGeneration" | "contentRevision">,
   ): DocumentMetrics | null;
   getSelectionSnapshot(): {
+    readonly clientId: string;
+    readonly documentGeneration: number;
+    readonly contentRevision: number;
     readonly from: number;
     readonly to: number;
     readonly text: string;
@@ -271,7 +282,7 @@ export interface CodeMirrorEditorBridgeOptions {
   readonly aiSuggestionLabels?: AiSuggestionLabels;
   readonly onAiSuggestionAccepted?: (event: AiSuggestionAcceptedEvent) => void;
   readonly onSyncError: (error: CodeMirrorEditorSyncError) => void;
-  readonly onQueuedExternalEditResult: (result: CodeMirrorEditorExternalEditResult) => void;
+  readonly onQueuedExternalEditResult: (result: CodeMirrorEditorExternalEditSettlement) => void;
 }
 
 export interface CodeMirrorEditorBridge {
@@ -315,44 +326,86 @@ export function createCodeMirrorEditorBridge(
     }
   };
 
-  const applyExternalEdit = (request: ExternalEditRequest): CodeMirrorEditorExternalEditResult => {
-    const reservationResult = options.document.reserveExternalEdit(request);
-    if (reservationResult.status !== "reserved") {
-      return reservationResult;
-    }
-
-    let rendererResult: ExternalEditResult;
+  const queuedSettlements = new Map<
+    string,
+    (result: CodeMirrorEditorExternalEditSettlement) => void
+  >();
+  const settleQueued = (result: CodeMirrorEditorExternalEditSettlement): void => {
+    const resolve = queuedSettlements.get(result.operationId);
+    if (!resolve) return;
+    queuedSettlements.delete(result.operationId);
+    const settlement = Object.freeze(result);
+    resolve(settlement);
     try {
-      rendererResult = renderer.applyReservedExternalEdit(request);
+      options.onQueuedExternalEditResult(settlement);
     } catch (error) {
-      releaseReservation(options.document, reservationResult.reservation, "renderer-failed");
-      throw error;
-    }
-
-    switch (rendererResult.status) {
-      case "applied":
-        return {
-          status: "applied",
-          receipt: options.document.finalizeExternalEdit(
-            reservationResult.reservation,
-            rendererResult.receipt,
-          ),
-        };
-      case "noop":
-        releaseReservation(options.document, reservationResult.reservation, "renderer-noop");
-        return rendererResult;
-      case "queued-composition":
-        releaseReservation(options.document, reservationResult.reservation, "composition-deferred");
-        return rendererResult;
-      case "cancelled":
-        releaseReservation(options.document, reservationResult.reservation, "cancelled");
-        return rendererResult;
-      case "reconcile-required":
-      case "stale":
-        releaseReservation(options.document, reservationResult.reservation, "renderer-failed");
-        return rendererResult;
+      console.error("[queued external edit callback failed]", error);
     }
   };
+
+  function submitExternalEdit(
+    request: ExternalEditRequest,
+  ):
+    | CodeMirrorEditorExternalEditSettlement
+    | Extract<ExternalEditResult, { status: "queued-composition" }> {
+    const { operationId } = request;
+    if (destroyed) return { status: "cancelled", operationId, reason: "destroyed" };
+    if (request.signal?.aborted) return { status: "cancelled", operationId, reason: "aborted" };
+    const result = options.document.reserveExternalEdit(request);
+    if (result.status !== "reserved") return { ...result, operationId };
+
+    // Queue admission does not mutate core. Release before renderer callbacks can reenter.
+    if (renderer.isComposing) {
+      releaseReservation(options.document, result.reservation, "composition-deferred");
+      const admission = renderer.applyReservedExternalEdit(request);
+      if (admission.status === "applied") {
+        throw new Error("Composition admission unexpectedly applied an edit.");
+      }
+      return { ...admission, operationId };
+    }
+
+    let rendered: ExternalEditResult;
+    try {
+      rendered = renderer.applyReservedExternalEdit(request);
+    } catch (error) {
+      releaseReservation(options.document, result.reservation, "renderer-failed");
+      throw error;
+    }
+    if (rendered.status === "applied") {
+      const receipt = options.document.finalizeExternalEdit(result.reservation, rendered.receipt);
+      return { status: "applied", operationId, receipt };
+    }
+    releaseReservation(
+      options.document,
+      result.reservation,
+      rendered.status === "noop" ? "renderer-noop" : "renderer-failed",
+    );
+    return { ...rendered, operationId };
+  }
+
+  function applyExternalEdit(request: ExternalEditRequest): CodeMirrorEditorExternalEditResult {
+    const { operationId } = request;
+    if (queuedSettlements.has(operationId)) return { status: "reconcile-required", operationId };
+    if (!renderer.isComposing) {
+      const result = submitExternalEdit(request);
+      if (result.status === "queued-composition") {
+        throw new Error("External edit unexpectedly entered composition.");
+      }
+      return result;
+    }
+    const settled = new Promise<CodeMirrorEditorExternalEditSettlement>((resolve) => {
+      queuedSettlements.set(operationId, resolve);
+    });
+    try {
+      const result = submitExternalEdit(request);
+      if (result.status === "queued-composition") return { ...result, settled };
+      queuedSettlements.delete(operationId);
+      return result;
+    } catch (error) {
+      queuedSettlements.delete(operationId);
+      throw error;
+    }
+  }
 
   // 内置 view.toggleSource：实现定义在 renderer 创建之后（它需要 renderer 与 mode 端口），
   // 用可回填的引用持有，避免先有鸡还是先有蛋。
@@ -370,6 +423,20 @@ export function createCodeMirrorEditorBridge(
     initialSnapshot: options.document.getSnapshot(),
     // Older custom states remain valid, but cannot authorize guarded graphical edits.
     isDocumentBusy: () => options.document.isMutationBusy?.() ?? true,
+    commitLocalEdit(request, originalMarkdown, install) {
+      if (destroyed || options.document.getSnapshot().markdown !== originalMarkdown) return false;
+      const result = options.document.reserveExternalEdit(request);
+      if (result.status !== "reserved") return false;
+      let receipt: ReturnType<typeof install> = null;
+      try {
+        receipt = install();
+      } finally {
+        if (!receipt) releaseReservation(options.document, result.reservation, "renderer-failed");
+      }
+      if (!receipt) return false;
+      options.document.finalizeExternalEdit(result.reservation, receipt);
+      return true;
+    },
     resolveImagePreview: ({ source }) => options.resolveImageSrc?.(source) ?? source,
     writeClipboardText: options.writeClipboardText ?? defaultWriteClipboardText,
     mdxMode: options.mdxMode ?? false,
@@ -388,10 +455,16 @@ export function createCodeMirrorEditorBridge(
       }
     },
     onQueuedExternalEditReady(request) {
-      options.onQueuedExternalEditResult(applyExternalEdit(request));
+      try {
+        const result = submitExternalEdit(request);
+        if (result.status !== "queued-composition") settleQueued(result);
+      } catch (error) {
+        settleQueued({ status: "reconcile-required", operationId: request.operationId });
+        throw error;
+      }
     },
     onQueuedExternalEditCancelled(result) {
-      options.onQueuedExternalEditResult(result);
+      settleQueued(result);
     },
     // 编辑器自己完成"切换源码/所见即所得"：这是内置键位，宿主不需要再绑 ⌘/。
     onToggleSourceMode: () => toggleSourceMode.current(),
@@ -438,7 +511,8 @@ export function createCodeMirrorEditorBridge(
         options.document,
         renderer,
         (request) => {
-          if (destroyed) return { status: "cancelled", reason: "destroyed" };
+          if (destroyed)
+            return { status: "cancelled", operationId: request.operationId, reason: "destroyed" };
           const result = applyExternalEdit(request);
           if (result.status === "applied") renderer.focus();
           return result;

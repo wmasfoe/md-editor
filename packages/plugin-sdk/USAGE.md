@@ -38,6 +38,7 @@ export default definePlugin({
         const snapshot = context.editor.getSnapshot();
         await context.editor.applyEdit({
           markdown: `${snapshot.markdown}\nHello from a plugin`,
+          expectedClientId: snapshot.clientId,
           expectedGeneration: snapshot.documentGeneration,
           expectedContentRevision: snapshot.contentRevision,
         });
@@ -84,6 +85,7 @@ export default definePlugin({
         const snapshot = context.editor.getSnapshot();
         await context.editor.applyEdit({
           markdown: snapshot.markdown.replace(/^- TODO/gm, "- ~~TODO~~"),
+          expectedClientId: snapshot.clientId,
           expectedGeneration: snapshot.documentGeneration,
           expectedContentRevision: snapshot.contentRevision,
         });
@@ -121,7 +123,8 @@ export default definePlugin({
       const snapshot = context.editor.getSnapshot();
       await context.editor.applyEdit({
         markdown: `${snapshot.markdown}\n<!-- appended by plugin -->`,
-        expectedGeneration: snapshot.documentGeneration,
+        expectedClientId: snapshot.clientId,
+          expectedGeneration: snapshot.documentGeneration,
         expectedContentRevision: snapshot.contentRevision,
         selection: "preserve-offset-clamped",
       });

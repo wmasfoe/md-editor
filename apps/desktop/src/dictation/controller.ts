@@ -554,6 +554,10 @@ export class DictationController {
           this.#feedback.scheduleHide(DICTATION_SUCCESS_FADE_MS, "success");
           return;
         }
+        case "noop":
+          this.#cleanupSession(session);
+          this.#emit({ phase: "idle", errorCode: null, level: 0 });
+          return;
         case "stale":
           this.#finishFailure(session, "stale");
           return;

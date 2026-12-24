@@ -129,6 +129,7 @@ export function confirmCjkTypographyPreview(
       return { kind: "applied", appliedCount: result.appliedCount };
     case "stale":
       return { kind: "notice", notice: "stale" };
+    case "rejected":
     case "destroyed":
       return { kind: "notice", notice: "editor-unavailable" };
     case "composing":

@@ -186,6 +186,29 @@ bridge.ports.acceptSuggestion(); // or let Tab accept it inside the editor
 
 `@md-editor/ai` (in this repository) is one producer; anything that can emit `text` works.
 
+### Replace a captured selection or submit an external edit
+
+Capture the selection before asking for confirmation. The editor binds its snapshot to
+the instance and document revision. It can apply that range even if the current caret
+has moved, as long as the captured document and text still match.
+
+```ts
+const selection = ports.getSelectionSnapshot();
+const result = ports.applySelectionReplacement({
+  ...selection,
+  originalText: selection.text,
+  replacement: "New text",
+});
+if (result.status === "applied") ports.focus();
+```
+
+The editor normalizes replacement text to LF before calculating the caret and groups a
+committed replacement into one undo step. An unchanged replacement returns `noop`.
+
+Give each `applyExternalEdit` submission a unique `operationId`. If it returns
+`queued-composition`, await `result.settled` before treating the edit as applied. The
+bridge also calls `onQueuedExternalEditResult` once with the same final result and ID.
+
 ### Add syntax plugins
 
 Math, diagrams and custom callouts arrive as `MarkdownSyntaxPlugin` objects (see

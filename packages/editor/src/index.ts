@@ -24,6 +24,7 @@ export {
   type CodeMirrorEditorPorts,
   type CodeMirrorEditorSyncError,
   type CodeMirrorEditorExternalEditResult,
+  type CodeMirrorEditorExternalEditSettlement,
   type CodeMirrorEditorClipboardWriter,
   type MdxComponentsLookup,
 } from "./bridge.ts";

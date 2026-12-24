@@ -11,9 +11,18 @@
  */
 
 import { isolateHistory } from "@codemirror/commands";
-import type { ChangeSpec, EditorSelection, StateEffect } from "@codemirror/state";
-import { Transaction } from "@codemirror/state";
-import type { RendererViewAdapter } from "../types.ts";
+import {
+  Facet,
+  Transaction,
+  type ChangeSpec,
+  type EditorSelection,
+  type StateEffect,
+  type TransactionSpec,
+} from "@codemirror/state";
+import type { DocumentProtocolContext } from "./document-protocol.ts";
+import { rendererTransactionOrigin } from "../../origin.ts";
+import { aiSuggestionAcceptedAnnotation } from "../../wysiwyg/view/suggestion-model.ts";
+import type { CodeMirrorRendererOptions } from "../types.ts";
 import { authorizeWysiwygProtectedChange } from "../../wysiwyg/state/change-authorization.ts";
 
 export interface IsolatedEditSpec {
@@ -25,19 +34,98 @@ export interface IsolatedEditSpec {
   readonly selection?: EditorSelection | { readonly anchor: number; readonly head?: number };
   /** 与本次编辑同一事务落地的视图层 effects（例如落笔淡高亮）；不得改写文档。 */
   readonly effects?: readonly StateEffect<unknown>[];
+  readonly annotations?: TransactionSpec["annotations"];
 }
 
-/** 以「单事务 + 独立历史 + 受保护区授权」落地一次已确认的编辑。 */
-export function commitIsolatedViewEdit(view: RendererViewAdapter, spec: IsolatedEditSpec): void {
-  view.dispatch({
-    changes: spec.changes,
-    ...(spec.selection === undefined ? {} : { selection: spec.selection }),
-    ...(spec.effects === undefined ? {} : { effects: spec.effects }),
-    userEvent: spec.userEvent,
+// Keyboard and pointer acceptance share the controller commit path with the public ports.
+export const isolatedViewEditFacet = Facet.define<
+  (spec: IsolatedEditSpec) => boolean,
+  ((spec: IsolatedEditSpec) => boolean) | undefined
+>({
+  combine: (values) => values[0],
+});
+
+export function isolatedViewEditTransaction(spec: IsolatedEditSpec): TransactionSpec {
+  const annotations = spec.annotations === undefined ? [] : [spec.annotations].flat();
+  return {
+    ...spec,
     annotations: [
+      ...annotations,
       Transaction.addToHistory.of(true),
       isolateHistory.of("full"),
       authorizeWysiwygProtectedChange.of(true),
     ],
-  });
+  };
+}
+
+export function commitIsolatedViewEdit(
+  context: Pick<
+    DocumentProtocolContext,
+    | "clientId"
+    | "view"
+    | "viewId"
+    | "stateEpochId"
+    | "ledger"
+    | "contentRevision"
+    | "documentGeneration"
+    | "pendingExternalEdit"
+  >,
+  spec: IsolatedEditSpec,
+  commitLocalEdit: CodeMirrorRendererOptions["commitLocalEdit"],
+  onAccepted: CodeMirrorRendererOptions["onAiSuggestionAccepted"],
+): boolean {
+  const start = context.view.state;
+  const edit = isolatedViewEditTransaction(spec);
+  const expected = start.changes(spec.changes).apply(start.doc);
+  if (start.doc.eq(expected)) return false;
+
+  let committed: Transaction | undefined;
+  if (commitLocalEdit) {
+    const operationId = `${context.clientId}:local:${context.ledger.documentTransactionCount + 1}`;
+    const request = {
+      operationId,
+      expectedGeneration: context.documentGeneration,
+      expectedContentRevision: context.contentRevision,
+    };
+    const result = commitLocalEdit(request, start.doc.toString(), () => {
+      if (context.view.state !== start) return null;
+      const transaction = start.update(edit, {
+        annotations: rendererTransactionOrigin.of({ kind: "external-edit", operationId }),
+      });
+      if (!expected.eq(transaction.newDoc)) return null;
+      context.pendingExternalEdit = request;
+      try {
+        context.view.dispatchTransaction(transaction);
+        if (context.view.state !== transaction.state) return null;
+        committed = transaction;
+        return {
+          operationId,
+          markdown: transaction.newDoc.toString(),
+          viewId: context.viewId,
+          stateEpochId: context.stateEpochId,
+          transactionSequence: context.ledger.documentTransactionCount,
+        };
+      } finally {
+        if (!committed) context.pendingExternalEdit = null;
+      }
+    });
+    if (!result) return false;
+  } else {
+    // A standalone renderer owns only the view. Its host handles normal local publication.
+    const candidate = start.update(edit);
+    if (!expected.eq(candidate.newDoc)) return false;
+    context.view.dispatchTransaction(candidate);
+    if (context.view.state !== candidate.state) return false;
+    committed = candidate;
+  }
+
+  const accepted = committed?.annotation(aiSuggestionAcceptedAnnotation);
+  if (accepted) {
+    try {
+      onAccepted?.(accepted);
+    } catch (error) {
+      console.error("[suggestion acceptance callback failed]", error);
+    }
+  }
+  return committed !== undefined;
 }

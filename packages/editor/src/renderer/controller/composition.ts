@@ -69,3 +69,29 @@ export function finishComposition(context: CompositionContext): void {
     context.lastErrorCode = "QUEUED_READY_CALLBACK_FAILED";
   }
 }
+/** Owns a deferred request and its abort subscription. Empty the slot before calling its host. */
+export class ExternalEditSlot {
+  #request: ExternalEditRequest | null = null;
+  #removeAbortListener?: () => void;
+
+  constructor(private readonly onAbort: (operationId: string) => void) {}
+
+  get request(): ExternalEditRequest | null {
+    return this.#request;
+  }
+
+  replace(request: ExternalEditRequest | null): void {
+    this.#removeAbortListener?.();
+    this.#removeAbortListener = undefined;
+    this.#request = request;
+    const signal = request?.signal;
+    if (!signal || !request) return;
+    const cancel = () => {
+      if (this.#request !== request) return;
+      this.replace(null);
+      this.onAbort(request.operationId);
+    };
+    signal.addEventListener("abort", cancel, { once: true });
+    this.#removeAbortListener = () => signal.removeEventListener("abort", cancel);
+  }
+}

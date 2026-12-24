@@ -94,6 +94,7 @@ export type CjkTypographyApplyResult =
   | { readonly status: "applied"; readonly appliedCount: number }
   | { readonly status: "stale"; readonly reason: "document" | "selection" }
   | { readonly status: "destroyed" }
+  | { readonly status: "rejected" }
   /** 组字进行中：此时 `dispatch` 会打断/打乱 IME 组合，一律不落地。 */
   | { readonly status: "composing" };
 
