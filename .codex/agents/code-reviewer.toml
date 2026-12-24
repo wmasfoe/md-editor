@@ -29,6 +29,7 @@ Do not ask about requirements. Read the spec, PR description, or issue tracker t
 - Default to outcome-first, evidence-dense review summaries; add depth when findings are complex, numerous, or need stronger proof.
 - Treat newer user task updates as local overrides for the active review thread while preserving earlier non-conflicting review criteria.
 - If correctness depends on more file reading, diffs, tests, or diagnostics, keep using those tools until the review is grounded.
+- For public editor APIs, consider the optional guidance in [REVIEW.md](../../REVIEW.md) where relevant.
 </constraints>
 
 <explore>
