@@ -379,13 +379,8 @@ export function createCodeMirrorEditorBridge(
   function applyExternalEdit(request: ExternalEditRequest): CodeMirrorEditorExternalEditResult {
     const { operationId } = request;
     if (queuedSettlements.has(operationId)) return { status: "reconcile-required", operationId };
-    if (!renderer.isComposing) {
-      const result = submitExternalEdit(request);
-      if (result.status !== "queued-composition") return result;
-      // Composition can begin between the two synchronous guards. Register the
-      // operation and expose its settlement promise instead of throwing at the host.
-      return { ...result, settled: createQueuedSettlement(operationId) };
-    }
+    // Register before admission: a custom renderer may report readiness synchronously from
+    // inside the call, and settling into a missing resolver would leave the promise pending.
     const settled = createQueuedSettlement(operationId);
     try {
       const result = submitExternalEdit(request);
@@ -571,6 +566,11 @@ export function createCodeMirrorEditorBridge(
         return;
       }
       destroyed = true;
+      // Settle anything still queued so hosts awaiting `settled` never hang after teardown.
+      // Deleting the current entry while iterating a Map's keys is well-defined.
+      for (const operationId of queuedSettlements.keys()) {
+        settleQueued({ status: "cancelled", operationId, reason: "destroyed" });
+      }
       unsubscribeTransitions();
       renderer.destroy();
     },

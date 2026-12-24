@@ -35,7 +35,7 @@ for (const colorScheme of ["light", "dark"] as const) {
     await expect
       .poll(() => readDoc(page))
       .toBe(
-        "left \n\n|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n|  |  |  |\n\n right",
+        "left \n\n|     |     |     |\n| --- | --- | --- |\n|     |     |     |\n|     |     |     |\n|     |     |     |\n\n right",
       );
     await expect(page.locator(".cm-content")).toBeFocused();
     await page.keyboard.press(`${MOD_KEY}+z`);

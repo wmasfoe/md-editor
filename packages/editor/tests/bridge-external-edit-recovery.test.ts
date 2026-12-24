@@ -168,4 +168,26 @@ describe("external edit defensive recovery", () => {
     expect(document.getSnapshot().markdown).toBe("after");
     bridge.destroy();
   });
+
+  it("settles a queued operation as destroyed when the bridge tears down", async () => {
+    const { bridge, onQueuedExternalEditResult, request } = setup();
+    rendererMock.control.composing = true;
+    rendererMock.control.apply = (req) => queued(req);
+
+    const result = bridge.ports.applyExternalEdit(request("teardown", "after"));
+    if (result.status !== "queued-composition") throw new Error("Expected a queued edit");
+
+    bridge.destroy();
+
+    await expect(result.settled).resolves.toEqual({
+      status: "cancelled",
+      operationId: "teardown",
+      reason: "destroyed",
+    });
+    expect(onQueuedExternalEditResult).toHaveBeenCalledWith({
+      status: "cancelled",
+      operationId: "teardown",
+      reason: "destroyed",
+    });
+  });
 });

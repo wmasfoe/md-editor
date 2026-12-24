@@ -271,7 +271,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: web-keyboard-test-results
-          path: apps/web/test-results
+          path: apps/web/test-results/keyboard-e2e
           if-no-files-found: ignore
           retention-days: 7
 
