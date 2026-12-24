@@ -113,6 +113,7 @@ vi.mock("../../../src/app/settings-context", () => ({
 import { createDefaultSettings } from "../../../src/app/settings/app-settings";
 import { useDesktopEditorController } from "../../../src/app/controller/useDesktopEditorController";
 import { runtime } from "../../../src/app/runtime/editor-runtime";
+import { useDocumentUiStore } from "../../../src/app/stores/document-ui-store";
 
 let root: Root;
 let controller: ReturnType<typeof useDesktopEditorController> | null = null;
@@ -195,6 +196,30 @@ describe("host command handler freshness", () => {
     expect(actions?.toggleTypewriterMode?.()).toBe(false);
     expect(await actions?.toggleSourceMode?.()).toBe(false);
     expect(await actions?.openCjkTypography?.()).toBe(false);
+  });
+
+  it("restores the dedicated MDX missing-template notice for empty snippets", async () => {
+    useDocumentUiStore.getState().openBlockInsertion({
+      kind: "markdown",
+      target: {
+        clientId: "test",
+        documentGeneration: 1,
+        contentRevision: 0,
+        from: 0,
+        to: 0,
+        text: "",
+        head: 0,
+        anchor: 0,
+      },
+    });
+    try {
+      expect(controller?.insertBlock({ kind: "markdown", markdown: "   " })).toBe(false);
+      expect(mocks.showToast).toHaveBeenCalledTimes(1);
+      expect(mocks.showToast).toHaveBeenCalledWith("该 MDX 组件没有可插入模板。");
+      expect(useDocumentUiStore.getState().pendingBlockInsertion?.kind).toBe("markdown");
+    } finally {
+      useDocumentUiStore.getState().closeBlockInsertion();
+    }
   });
 
   it("文档变化后，宿主命令处理器读到新文档（不读渲染期捕获的旧快照）", async () => {

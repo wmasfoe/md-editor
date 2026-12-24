@@ -3,6 +3,7 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { sentryVitePlugin } from "@sentry/vite-plugin";
 import packageJson from "./package.json" with { type: "json" };
+import { highlightJsBrowserLanguages } from "./scripts/highlight-js-browser.mjs";
 import {
   desktopSentryVitePluginOptions,
   desktopSourcemapSetting,
@@ -38,6 +39,7 @@ export default defineConfig({
   plugins: [
     react(),
     tailwindcss(),
+    highlightJsBrowserLanguages(),
     // 必须放在其它插件之后，Debug ID 才能打进最终产物。
     // 没有 token 时不挂载插件，上传整个跳过。
     ...(uploadSourcemaps

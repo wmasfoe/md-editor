@@ -9,8 +9,6 @@ import {
   type EditorMode,
   type ExternalEditFinalizeReceipt,
   type ExternalEditReservationResult,
-  type ModeReceipt,
-  type ModeRequest,
   type ModeRendererPort,
   type ModeSwitchResult,
   type MutationBusyResult,
@@ -342,7 +340,11 @@ export function createCodeMirrorEditorBridge(
       releaseReservation(options.document, result.reservation, "composition-deferred");
       const admission = renderer.applyReservedExternalEdit(request);
       if (admission.status === "applied") {
-        throw new Error("Composition admission unexpectedly applied an edit.");
+        // Defensive recovery: composition admission must queue, never apply a write.
+        // If a custom or future renderer breaks that invariant, restore the view to the
+        // core snapshot and settle as reconcile-required instead of throwing at the host.
+        renderer.reconcile(options.document.getSnapshot());
+        return { status: "reconcile-required", operationId };
       }
       return { ...admission, operationId };
     }
@@ -366,19 +368,25 @@ export function createCodeMirrorEditorBridge(
     return { ...rendered, operationId };
   }
 
+  function createQueuedSettlement(
+    operationId: string,
+  ): Promise<CodeMirrorEditorExternalEditSettlement> {
+    return new Promise<CodeMirrorEditorExternalEditSettlement>((resolve) => {
+      queuedSettlements.set(operationId, resolve);
+    });
+  }
+
   function applyExternalEdit(request: ExternalEditRequest): CodeMirrorEditorExternalEditResult {
     const { operationId } = request;
     if (queuedSettlements.has(operationId)) return { status: "reconcile-required", operationId };
     if (!renderer.isComposing) {
       const result = submitExternalEdit(request);
-      if (result.status === "queued-composition") {
-        throw new Error("External edit unexpectedly entered composition.");
-      }
-      return result;
+      if (result.status !== "queued-composition") return result;
+      // Composition can begin between the two synchronous guards. Register the
+      // operation and expose its settlement promise instead of throwing at the host.
+      return { ...result, settled: createQueuedSettlement(operationId) };
     }
-    const settled = new Promise<CodeMirrorEditorExternalEditSettlement>((resolve) => {
-      queuedSettlements.set(operationId, resolve);
-    });
+    const settled = createQueuedSettlement(operationId);
     try {
       const result = submitExternalEdit(request);
       if (result.status === "queued-composition") return { ...result, settled };
@@ -462,8 +470,8 @@ export function createCodeMirrorEditorBridge(
   });
 
   const mode: ModeRendererPort = Object.freeze({
-    applyMode: (request: ModeRequest) => renderer.applyMode(request),
-    rollbackMode: (receipt: ModeReceipt) => renderer.rollbackMode(receipt),
+    applyMode: renderer.applyMode,
+    rollbackMode: renderer.rollbackMode,
   });
 
   // 两阶段切换：渲染器先应用 → 核心做 CAS 提交 → 失败自动回滚。
@@ -502,65 +510,57 @@ export function createCodeMirrorEditorBridge(
         },
         insertionOptions,
       ),
-    moveBlockUp: () => renderer.moveBlockUp(),
-    moveBlockDown: () => renderer.moveBlockDown(),
-    duplicateBlock: () => renderer.duplicateBlock(),
-    deleteBlock: () => renderer.deleteBlock(),
-    executeFormatting: (commandId: string) => renderer.executeFormatting(commandId),
-    openGraphicalCodeBlockEditor: (request: GraphicalCodeBlockEditorRequest) =>
-      renderer.openGraphicalCodeBlockEditor(request),
-    openFind: () => renderer.openFind(),
-    openReplace: () => renderer.openReplace(),
-    setKeymaps: (customKeymaps: ReadonlyMap<string, string>) => renderer.setKeymaps(customKeymaps),
-    toggleFocusMode: () => renderer.toggleFocusMode(),
-    toggleTypewriterMode: () => renderer.toggleTypewriterMode(),
-    getViewModeState: () => renderer.getViewModeState(),
-    setCodeBlockLineNumbers: (enabled: boolean) => renderer.setCodeBlockLineNumbers(enabled),
-    setInlineStyleMarkers: (enabled: boolean) => renderer.setInlineStyleMarkers(enabled),
-    setMarkdownLint: (enabled: boolean) => renderer.setMarkdownLint(enabled),
-    configureMarkdownLint: (target: MarkdownLintTarget) => renderer.configureMarkdownLint(target),
-    getMarkdownLintState: () => renderer.getMarkdownLintState(),
-    setMarkdownLintEngine: (engine: MarkdownLintEngine | undefined) =>
-      renderer.setMarkdownLintEngine(engine),
-    recomputeMarkdownLint: () => renderer.recomputeMarkdownLint(),
-    setLanguage: (language: string | undefined) => renderer.setLanguage(language),
-    setHostVisibility: (hidden: boolean) => renderer.setHostVisibility(hidden),
-    showSuggestion: (suggestion: SuggestionInput) => renderer.showSuggestion(suggestion),
-    setSuggestionLabels: (labels: SuggestionLabels | undefined) =>
-      renderer.setSuggestionLabels(labels),
-    acceptSuggestion: () => renderer.acceptSuggestion(),
-    dismissSuggestion: () => renderer.dismissSuggestion(),
-    getSuggestion: () => renderer.getSuggestion(),
+    // The frozen renderer facade binds its methods to its controller.
+    moveBlockUp: renderer.moveBlockUp,
+    moveBlockDown: renderer.moveBlockDown,
+    duplicateBlock: renderer.duplicateBlock,
+    deleteBlock: renderer.deleteBlock,
+    executeFormatting: renderer.executeFormatting,
+    openGraphicalCodeBlockEditor: renderer.openGraphicalCodeBlockEditor,
+    openFind: renderer.openFind,
+    openReplace: renderer.openReplace,
+    setKeymaps: renderer.setKeymaps,
+    toggleFocusMode: renderer.toggleFocusMode,
+    toggleTypewriterMode: renderer.toggleTypewriterMode,
+    getViewModeState: renderer.getViewModeState,
+    setCodeBlockLineNumbers: renderer.setCodeBlockLineNumbers,
+    setInlineStyleMarkers: renderer.setInlineStyleMarkers,
+    setMarkdownLint: renderer.setMarkdownLint,
+    configureMarkdownLint: renderer.configureMarkdownLint,
+    getMarkdownLintState: renderer.getMarkdownLintState,
+    setMarkdownLintEngine: renderer.setMarkdownLintEngine,
+    recomputeMarkdownLint: renderer.recomputeMarkdownLint,
+    setLanguage: renderer.setLanguage,
+    setHostVisibility: renderer.setHostVisibility,
+    showSuggestion: renderer.showSuggestion,
+    setSuggestionLabels: renderer.setSuggestionLabels,
+    acceptSuggestion: renderer.acceptSuggestion,
+    dismissSuggestion: renderer.dismissSuggestion,
+    getSuggestion: renderer.getSuggestion,
     getDocumentMetrics: (
       snapshot: Pick<DocumentSnapshot, "documentGeneration" | "contentRevision">,
     ) => renderer.getDocumentMetrics?.(snapshot) ?? null,
-    getSelectionSnapshot: () => renderer.getSelectionSnapshot(),
-    insertBlock: (block: InsertBlockInput, snapshot: EditorSelectionSnapshot) =>
-      renderer.insertBlock(block, snapshot),
+    getSelectionSnapshot: renderer.getSelectionSnapshot,
+    insertBlock: renderer.insertBlock,
     getSelectionRangeCount: () => renderer.getSelectionRangeCount?.() ?? 1,
     getSelectionClientRect: () => renderer.getSelectionClientRect?.() ?? null,
-    applySelectionReplacement: (request: SelectionReplacementRequest) =>
-      renderer.applySelectionReplacement(request),
-    planCjkTypography: () => renderer.planCjkTypography(),
-    applyCjkTypographyPlan: (plan: CjkTypographyPlan) => renderer.applyCjkTypographyPlan(plan),
-    undo: () => renderer.undo(),
-    redo: () => renderer.redo(),
-    focus: () => renderer.focus(),
-    setSelection: (from: number, to: number) => renderer.setSelection(from, to),
-    scrollToLine: (
-      line: number,
-      scrollOptions?: { readonly select?: boolean; readonly focus?: boolean },
-    ) => renderer.scrollToLine(line, scrollOptions),
-    requestMeasure: () => renderer.requestMeasure(),
+    applySelectionReplacement: renderer.applySelectionReplacement,
+    planCjkTypography: renderer.planCjkTypography,
+    applyCjkTypographyPlan: renderer.applyCjkTypographyPlan,
+    undo: renderer.undo,
+    redo: renderer.redo,
+    focus: renderer.focus,
+    setSelection: renderer.setSelection,
+    scrollToLine: renderer.scrollToLine,
+    requestMeasure: renderer.requestMeasure,
     isComposing: () => renderer.isComposing,
-    flushPendingEdits: () => renderer.flushPendingEdits(),
-    setSyntaxPlugins: (plugins: readonly MarkdownSyntaxPlugin[]) =>
-      renderer.setSyntaxPlugins(plugins),
-    addSyntaxPlugin: (plugin: MarkdownSyntaxPlugin) => renderer.addSyntaxPlugin(plugin),
-    runDocumentLint: (opts?: DocumentLinterOptions) => renderer.runDocumentLint(opts),
-    runMarkdownLint: (config?: Record<string, unknown>) => renderer.runMarkdownLintCommand(config),
-    fixAllMarkdownLint: (config?: Record<string, unknown>) => renderer.fixAllMarkdownLint(config),
-    clearMarkdownLint: () => renderer.clearMarkdownLint(),
+    flushPendingEdits: renderer.flushPendingEdits,
+    setSyntaxPlugins: renderer.setSyntaxPlugins,
+    addSyntaxPlugin: renderer.addSyntaxPlugin,
+    runDocumentLint: renderer.runDocumentLint,
+    runMarkdownLint: renderer.runMarkdownLintCommand,
+    fixAllMarkdownLint: renderer.fixAllMarkdownLint,
+    clearMarkdownLint: renderer.clearMarkdownLint,
   });
   rendererByPorts.set(ports, renderer);
 

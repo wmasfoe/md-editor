@@ -196,7 +196,7 @@ export function useDesktopEditorController({
   // 命令处理器对象：只在依赖变化时重建 —— 每个处理器都闭包住当前文档快照、设置、
   // 渲染器端口与 AI 取消态。域内动作走 core 的契约，宿主自有动作（文件、设置、关于、
   // 侧栏、AI 写作）走应用层的契约；两份契约在同一份对象上并存。
-  // `Required<...>`：接线的宿主必须实现全部 12 个槽位，命令注册了却没有实现会变成静默 no-op。
+  // `Required<...>`：接线的宿主必须实现全部 16 个槽位，命令注册了却没有实现会变成静默 no-op。
   const openBlockInsertion = useCallback(
     (kind: InsertBlockInput["kind"]) => {
       const access = getRendererPorts();
@@ -1054,6 +1054,12 @@ export function useDesktopEditorController({
     (block: InsertBlockInput): boolean => {
       const pending = useDocumentUiStore.getState().pendingBlockInsertion;
       if (!pending || pending.kind !== block.kind) return false;
+      if (block.kind === "markdown" && block.markdown.trim().length === 0) {
+        // MDX 组件菜单里没有插入模板的插件仍会传入空片段：保留其专用提示，
+        // 不要落到通用的 blockInsertionFailed。
+        showToast("该 MDX 组件没有可插入模板。");
+        return false;
+      }
       const access = getRendererPorts();
       if (access.status !== "available") {
         showToast(t("toasts.editorNotReady"));

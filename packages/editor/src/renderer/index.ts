@@ -74,6 +74,7 @@ export type {
 } from "./types.ts";
 
 function createRendererFacade(controller: CodeMirrorRendererController): CodeMirrorRenderer {
+  const protocol = controller.portContext();
   const renderer: CodeMirrorRenderer = Object.freeze({
     clientId: controller.clientId,
     sync: (event: DocumentStateEvent) => controller.sync(event),
@@ -118,35 +119,28 @@ function createRendererFacade(controller: CodeMirrorRendererController): CodeMir
     getSuggestion: () => controller.getSuggestion(),
     getDocumentMetrics: (
       snapshot: Pick<DocumentSnapshot, "documentGeneration" | "contentRevision">,
-    ) => getDocumentMetrics(controller.portContext(), snapshot),
+    ) => getDocumentMetrics(protocol, snapshot),
     getSelectionSnapshot: () => {
-      const context = controller.portContext();
       return Object.freeze({
-        ...(context.destroyed
+        ...(protocol.destroyed
           ? { from: 0, to: 0, text: "", head: 0, anchor: 0 }
-          : readSelectionSnapshot(context.view)),
-        clientId: context.clientId,
-        documentGeneration: context.documentGeneration,
-        contentRevision: context.contentRevision,
+          : readSelectionSnapshot(protocol.view)),
+        clientId: protocol.clientId,
+        documentGeneration: protocol.documentGeneration,
+        contentRevision: protocol.contentRevision,
       });
     },
-    getSelectionRangeCount: () => {
-      const context = controller.portContext();
-      return context.destroyed ? 0 : readSelectionRangeCount(context.view);
-    },
-    getSelectionClientRect: () => {
-      const context = controller.portContext();
-      return context.destroyed ? null : readSelectionClientRect(context.view);
-    },
+    getSelectionRangeCount: () => (protocol.destroyed ? 0 : readSelectionRangeCount(protocol.view)),
+    getSelectionClientRect: () =>
+      protocol.destroyed ? null : readSelectionClientRect(protocol.view),
     insertBlock: (block: InsertBlockInput, snapshot: EditorSelectionSnapshot) =>
-      insertBlock(controller.portContext(), block, snapshot),
+      insertBlock(protocol, block, snapshot),
     applySelectionReplacement: (request: SelectionReplacementRequest) =>
-      applySelectionReplacement(controller.portContext(), request),
-    planCjkTypography: () => planCjkTypography(controller.portContext()),
-    applyCjkTypographyPlan: (plan: CjkTypographyPlan) =>
-      applyCjkTypography(controller.portContext(), plan),
-    undo: () => executeViewHistory(controller.portContext(), "undo"),
-    redo: () => executeViewHistory(controller.portContext(), "redo"),
+      applySelectionReplacement(protocol, request),
+    planCjkTypography: () => planCjkTypography(protocol),
+    applyCjkTypographyPlan: (plan: CjkTypographyPlan) => applyCjkTypography(protocol, plan),
+    undo: () => executeViewHistory(protocol, "undo"),
+    redo: () => executeViewHistory(protocol, "redo"),
     get isComposing(): boolean {
       return controller.isComposing;
     },

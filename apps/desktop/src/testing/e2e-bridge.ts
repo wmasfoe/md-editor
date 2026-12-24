@@ -70,7 +70,7 @@ export interface EditorE2eBridge {
   setAssetPreviewVisible(visible: boolean): void;
   /** 程序化设置编辑器选区(renderer 标准端口,自带焦点;E2E 定位不依赖点击时序) */
   setSelection(from: number, to: number): void;
-  /** 经 renderer.undo() → controller → undoViewEdit 路径执行一次撤销（E2E 集成断言用） */
+  /** 经 renderer.undo() → controller → executeViewHistory 路径执行一次撤销（E2E 集成断言用） */
   undo(): boolean;
   /** 注入建议队列（宿主自管展示文案与来源映射）。 */
   showSuggestion(suggestion: SuggestionInput): void;

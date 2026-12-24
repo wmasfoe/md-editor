@@ -459,9 +459,9 @@ Entry points:
 | Group | Methods |
 | --- | --- |
 | Mode | `mode.applyMode`, `mode.rollbackMode` |
-| Text & selection | `getSelectionSnapshot`, `setSelection`, `scrollToLine`, `focus`, `undo` |
+| Text & selection | `getSelectionSnapshot`, `setSelection`, `scrollToLine`, `focus`, `undo`, `redo` |
 | Formatting | `executeFormatting(id)` |
-| Blocks | `moveBlockUp`, `moveBlockDown`, `duplicateBlock`, `deleteBlock` |
+| Blocks | `moveBlockUp`, `moveBlockDown`, `duplicateBlock`, `deleteBlock`, `insertBlock(block, snapshot)` |
 | Search | `openFind`, `openReplace` |
 | View | `setCodeBlockLineNumbers`, `setInlineStyleMarkers`, `setHostVisibility`, `toggleFocusMode`, `toggleTypewriterMode`, `getViewModeState` |
 | Keys | `setKeymaps(map)` |

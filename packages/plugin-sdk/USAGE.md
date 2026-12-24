@@ -124,7 +124,7 @@ export default definePlugin({
       await context.editor.applyEdit({
         markdown: `${snapshot.markdown}\n<!-- appended by plugin -->`,
         expectedClientId: snapshot.clientId,
-          expectedGeneration: snapshot.documentGeneration,
+        expectedGeneration: snapshot.documentGeneration,
         expectedContentRevision: snapshot.contentRevision,
         selection: "preserve-offset-clamped",
       });
