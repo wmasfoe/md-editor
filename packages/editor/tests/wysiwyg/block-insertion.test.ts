@@ -97,6 +97,31 @@ describe.each(["source", "wysiwyg"] as const)("insertBlock in %s", (mode) => {
     }
   });
 
+  it.each(["- item", "> quote", "1. item"] as const)(
+    "inserts at the container line head in %j",
+    (raw) => {
+      const { ports, doc, view } = open(raw, mode);
+      ports.setSelection(0, 0);
+      const target = ports.getSelectionSnapshot();
+      ports.setSelection(raw.length, raw.length);
+      expect(ports.insertBlock({ kind: "markdown", markdown: "BLOCK" }, target).status).toBe(
+        "applied",
+      );
+      expect(doc.getSnapshot().markdown).toBe("BLOCK\n\n" + raw);
+      expect(view.state.selection.main.head).toBe(5);
+      expect(ports.undo()).toBe(true);
+      expect(doc.getSnapshot().markdown).toBe(raw);
+      expect(redo(view)).toBe(true);
+      expect(doc.getSnapshot().markdown).toBe("BLOCK\n\n" + raw);
+    },
+  );
+
+  it("rejects insertion strictly inside an ordered-list marker", () => {
+    const context = open("1. item", mode);
+    expectRejectedWithoutSideEffects(context, { kind: "markdown", markdown: "BLOCK" }, 1);
+    expect(context.doc.getSnapshot().markdown).toBe("1. item");
+  });
+
   it.each([
     ["```md\ninside\n```", 8],
     ["```md\ninside", 12],

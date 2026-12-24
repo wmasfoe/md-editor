@@ -227,7 +227,12 @@ export function planBlockInsertion(
       CONTAINERS.has(record.kind) &&
       !includesBlock(from, to, record) &&
       record.fullRange.from <= from &&
-      from <= record.fullRange.to,
+      from <= record.fullRange.to &&
+      // A position before the container's content (for example the physical
+      // line head before its marker) is a top-level boundary, not content
+      // inside the container; positions strictly inside the marker prefix stay
+      // rejected by cutsBlock / the chain check below.
+      from >= (record.contentRange?.from ?? record.fullRange.from),
   );
   let [prefix, suffix] = topLevelBoundaries(state, from, to);
   let markdown = body;
@@ -247,7 +252,19 @@ export function planBlockInsertion(
     prefix = hasBefore ? `\n${blankLine}\n${indent}` : "";
     markdown = body.split("\n").join(`\n${indent}`);
     if (to < line.to) suffix = `\n${blankLine}\n${indent}`;
-  } else if (records.some((record) => CONTAINERS.has(record.kind) && cutsBlock(from, to, record))) {
+  } else if (
+    records.some((record) => {
+      if (!CONTAINERS.has(record.kind)) return false;
+      const contentFrom = record.contentRange?.from ?? record.fullRange.from;
+      // The physical line head and the content boundary are valid insertion
+      // boundaries for containers. Prefix positions remain valid unless they
+      // fall strictly inside one of the parsed marker ranges.
+      if (from === to && from < contentFrom && from >= record.fullRange.from) {
+        return record.markerRanges.some(({ from: start, to: end }) => start < from && from < end);
+      }
+      return cutsBlock(from, to, record);
+    })
+  ) {
     return { status: "unsupported-position" };
   }
 
