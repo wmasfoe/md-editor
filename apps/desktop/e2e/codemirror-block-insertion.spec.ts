@@ -77,3 +77,47 @@ test("the MDX menu inserts its selected template through the captured range", as
   await expect(dialog).toBeHidden();
   await expect.poll(() => readDoc(page)).toMatch(/^before \n\n<Callout[^]*<\/Callout>\n\n after$/u);
 });
+
+for (const command of ["table.insert", "mdx.openComponentMenu"]) {
+  test(`${command} cannot write either file after switching to identical Markdown`, async ({
+    page,
+  }) => {
+    await openFullApp(page);
+    const openFixture = (path: string) =>
+      page.evaluate((file) => window.__MD_EDITOR_E2E__!.openFixture(file), path);
+    const diagnostics = () => page.evaluate(() => window.__MD_EDITOR_E2E__!.getDiagnostics());
+    await openFixture("/fixtures/same-a.md");
+    await expect.poll(() => readDoc(page)).toBe("# Identical\n");
+    const original = await diagnostics();
+    await select(page, 3, 7);
+    const dialog = await openInsertion(page, command);
+    const confirm =
+      command === "table.insert"
+        ? dialog.getByRole("button", { name: "确定" })
+        : dialog.getByText("Callout", { exact: true });
+    await expect(confirm).toBeVisible();
+
+    await openFixture("/fixtures/same-b.md");
+    const switched = await diagnostics();
+    expect(switched.snapshot.documentGeneration).toBeGreaterThan(
+      original.snapshot.documentGeneration,
+    );
+    expect(switched.snapshot.markdown).toBe(original.snapshot.markdown);
+    await confirm.click();
+    await expect(dialog).toBeVisible();
+    const after = await diagnostics();
+    expect(after.snapshot).toEqual(switched.snapshot);
+    expect(after.renderer).toMatchObject({ markdown: "# Identical\n", undoDepth: 0, redoDepth: 0 });
+
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await openFixture("/fixtures/same-a.md");
+    const reopened = await diagnostics();
+    expect(reopened.snapshot.markdown).toBe(original.snapshot.markdown);
+    expect(reopened.renderer).toMatchObject({
+      markdown: "# Identical\n",
+      undoDepth: 0,
+      redoDepth: 0,
+    });
+  });
+}

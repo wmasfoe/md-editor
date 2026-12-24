@@ -326,6 +326,65 @@ describe("queued external edit settlement", () => {
     }
   });
 
+  it("keeps the committed settlement after abort, later edits and destruction", async () => {
+    const editor = setup("before");
+    const controller = new AbortController();
+    editor.composition("start");
+    const queued = editor.queue("complete", "after", controller.signal);
+    expect(editor.settlements).toEqual([]);
+    expect(editor.state.getSnapshot().markdown).toBe("before");
+    editor.composition("end");
+    const settled = await queued.settled;
+    expect(settled).toMatchObject({ status: "applied", operationId: "complete" });
+    expect(editor.view.state.doc.toString()).toBe("after");
+    expect(editor.state.getSnapshot().markdown).toBe("after");
+
+    controller.abort();
+    editor.state.replaceDocument({ markdown: "another" }, { kind: "command", commandId: "test" });
+    editor.bridge.destroy();
+    await expect(queued.settled).resolves.toBe(settled);
+    expect(editor.settlements).toHaveLength(1);
+    expect(editor.settlements[0]).toBe(settled);
+  });
+
+  it("prioritizes explicit abort over staleness without turning IME input into edit feedback", async () => {
+    const editor = setup("a");
+    const controller = new AbortController();
+    const original = editor.request("already-aborted", "outside", controller.signal);
+    const snapshots: string[] = [];
+    const unsubscribe = editor.state.subscribeSnapshot(() => {
+      snapshots.push(editor.state.getSnapshot().markdown);
+    });
+    cleanup.push(unsubscribe);
+
+    editor.ports.setSelection(1, 1);
+    editor.ports.showSuggestion({ items: [{ id: "suggested", from: 1, to: 1, text: "你好" }] });
+    editor.composition("start");
+    const queued = editor.queue("queued", "outside", controller.signal);
+    expect(editor.ports.acceptSuggestion()).toBe(false);
+    editor.view.dispatch({ changes: { from: 1, insert: "你" }, userEvent: "input.type.compose" });
+    editor.view.dispatch({ changes: { from: 2, insert: "好" }, userEvent: "input.type.compose" });
+    expect(snapshots.slice(-2)).toEqual(["a你", "a你好"]);
+    expect(editor.state.getSnapshot().contentRevision).toBeGreaterThan(
+      original.expectedContentRevision,
+    );
+    expect(editor.settlements).toEqual([]);
+    expect(editor.accepted).not.toHaveBeenCalled();
+
+    controller.abort();
+    editor.composition("end");
+    const cancelled = { status: "cancelled", reason: "aborted" };
+    await expect(queued.settled).resolves.toMatchObject({ ...cancelled, operationId: "queued" });
+    expect(editor.ports.applyExternalEdit(original)).toMatchObject({
+      ...cancelled,
+      operationId: "already-aborted",
+    });
+    expect(editor.settlements).toEqual([{ ...cancelled, operationId: "queued" }]);
+    expect(editor.accepted).not.toHaveBeenCalled();
+    expect(editor.state.getSnapshot().markdown).toBe("a你好");
+    expect(editor.view.state.doc.toString()).toBe("a你好");
+  });
+
   it.each(["aborted", "document-replaced", "stale", "noop"] as const)(
     "settles %s exactly once",
     async (scenario) => {
