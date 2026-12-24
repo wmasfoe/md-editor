@@ -15,12 +15,39 @@
  * 播报，短暂显示后自动隐藏。样式在 styles/table-css.ts 中消费主题令牌。
  */
 import { redo, undo } from "@codemirror/commands";
-import type { EditorView } from "@codemirror/view";
+import { runScopeHandlers, type EditorView } from "@codemirror/view";
 import { markdownRangeIndexField } from "../../../markdown/range-index.ts";
+import { wysiwygProjectionField } from "../../state/projection-field.ts";
 import { readTableCellSourceAt, type TableCellAddress } from "../../editing/table-editing.ts";
 import { readCellEditorContent, setCellEditorContent } from "./cell-dom.ts";
 import { handleCellHistoryKeydown, resetCellHistory } from "./cell-history.ts";
 import { decodeTableCellSource } from "./cell-text.ts";
+
+/**
+ * 把表格 DOM 里未消费的按键交给编辑器 keymap 的 `search-panel` 作用域。
+ *
+ * 表格 widget 的 `ignoreEvent` 把单元格/菜单事件排除在 CM6 之外；宿主
+ * （`command-bindings.ts`）已按 `owner: "editor"` 把 `.cm-content` 内的
+ * `editor.find` / `editor.replace` 让渡给编辑器。若这里不补派发，单元格聚焦时
+ * 查找/替换在两侧都没有主人（实测 ⌘F 不开面板）。只运行 search-panel 作用域
+ * ——它只含查找/替换等搜索命令，不会把格式化或默认键位带进 contenteditable
+ * 单元格，也不新增全局监听；默认、改绑、解绑都跟随当前 keymap。
+ */
+export function handleTableCellSearchKeymap(view: EditorView, event: KeyboardEvent): boolean {
+  if (event.isComposing || view.composing) {
+    return false;
+  }
+  const projection = view.state.field(wysiwygProjectionField, false);
+  if ((projection?.compositionGuardRanges.length ?? 0) > 0) {
+    return false;
+  }
+  if (!runScopeHandlers(view, event, "search-panel")) {
+    return false;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  return true;
+}
 
 export type TableCellRef = Omit<TableCellAddress, "recordId">;
 
