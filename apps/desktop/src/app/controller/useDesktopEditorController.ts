@@ -1025,6 +1025,12 @@ export function useDesktopEditorController({
     (block: InsertBlockInput): boolean => {
       const pending = useDocumentUiStore.getState().pendingBlockInsertion;
       if (!pending || pending.kind !== block.kind) return false;
+      if (block.kind === "markdown" && block.markdown.trim().length === 0) {
+        // MDX 组件菜单里没有插入模板的插件仍会传入空片段：保留其专用提示，
+        // 不要落到通用的 blockInsertionFailed。
+        showToast("该 MDX 组件没有可插入模板。");
+        return false;
+      }
       const access = getRendererPorts();
       if (access.status !== "available") {
         showToast(t("toasts.editorNotReady"));
