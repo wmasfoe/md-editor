@@ -64,6 +64,7 @@ import { isUpdateActionBusy, shouldShowEditorUpdateAction } from "../updates/upd
 import { listenUpdateCommands } from "../updates/update-bridge";
 import type { DesktopEditorActions } from "../context/DesktopEditorActionsContext";
 import type { ToastAction } from "../stores/toast-store";
+import { dispatchDiagramCommand } from "./diagram-commands";
 
 export interface UseDesktopEditorControllerInput {
   readonly fileService: RuntimeFileService;
@@ -408,13 +409,14 @@ export function useDesktopEditorController({
         const access = getRendererPorts();
         return (
           access.status === "available" &&
-          access.ports.executeFormatting("insert.mermaid.flowchart")
+          dispatchDiagramCommand("insert.mermaid.flowchart", access.ports)
         );
       },
       insertMermaidSequence: () => {
         const access = getRendererPorts();
         return (
-          access.status === "available" && access.ports.executeFormatting("insert.mermaid.sequence")
+          access.status === "available" &&
+          dispatchDiagramCommand("insert.mermaid.sequence", access.ports)
         );
       },
       openInsertTableDialog: async () => openBlockInsertion("table"),
