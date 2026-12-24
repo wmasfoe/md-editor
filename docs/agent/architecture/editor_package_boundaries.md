@@ -26,9 +26,8 @@ flowchart LR
 
 ## 命令清单归属
 
-`core` 是公开库，**不持有任何一个应用的命令清单**。它提供机制（`CommandRegistry`、
-`KeymapRegistry`、`FeatureDescriptor`、`EditorActionHandlers`，以及 `when`/handler 可用性与
-`handled` 派发语义）与**域内**通用命令：格式化、块操作、查找替换、lint、源码/所见即所得与
+`core` 提供 `CommandRegistry`、`KeymapRegistry`、`FeatureDescriptor`、领域内的
+`EditorActionHandlers` 和**域内**通用命令：格式化、块操作、查找替换、lint、源码/所见即所得与
 专注/打字机两条视图轴、导出与链接检查。
 
 依赖操作系统、应用外壳或产品特定插入 UI 的命令（新建/打开/打开文件夹/保存/另存为、文档历史、
@@ -43,8 +42,29 @@ flowchart LR
 - 默认键位表 = `createBuiltInKeymaps()`（域内通用）+ `HOST_COMMAND_KEYMAPS`（宿主），
   快捷键设置页、web 派发与速查表都用这一份合并结果，否则会出现「设置页显示一个并不生效的键位」。
 
-搬家时**命令 id 与默认 chord 一律不改**：用户已保存的覆盖表按 id 存，Rust 原生菜单也按 id
-查保存值。判据是「换一个不是 Inkpoint 的宿主，这条命令还成立吗」——成立留在 core，不成立搬到应用层。
+Inkpoint 的命令 id 和默认 chord 沿用现有值。快捷键覆盖表和 Rust 原生菜单都按 id 查找，
+显式清空保持无绑定。正文有焦点时，查找替换由编辑器键位触发。外部焦点和原生菜单仍经宿主发起。
+
+第三方可以注册自己的命令，令菜单、工具栏和快捷键共用一次精确 `commands.dispatch(id, { document })`。
+例如宿主命令可以只打开选表窗口，此时 `dispatch` 返回 `true`，正文尚未变化。确认之后由
+`ports.insertBlock` 校验目标并给出写入结果。[非 React 最小宿主示例](../../../packages/editor/USAGE.md#register-a-host-command-without-react)
+
+## 写入、订阅与跨端职责
+
+- 宿主收集表格尺寸、表头、Markdown 模板与本地化文案。桌面打开弹窗或菜单前捕获 `getSelectionSnapshot()`，确认后将同一快照交给 `insertBlock`。编辑器校验实例、文档代际、版本与语法位置，并处理块边界、光标和一次撤销。
+- 听写和 MCP 可以共用 `getSelectionSnapshot` 与 `applySelectionReplacement`。移动端复用 `executeFormatting` 和 `undo`。宿主根据实际写入结果决定是否聚焦、提示或触发触感反馈。
+- 建议生产方提供带 `id` 的 `items` 队列、可选 `badge` 与 `labels`。`onSuggestionAccepted` 只随真正改变正文的采纳事务触发一次，宿主自行关联业务反馈。`DocumentState.subscribeSnapshot` 是普通状态订阅，允许看到组合输入的中间文档。
+- `applyExternalEdit` 返回 `queued-composition` 时，用同一个 `operationId` 等待 `settled`；也可从 `onQueuedExternalEditResult` 订阅同一终态。宿主选用一个途径发反馈，只有 `applied` 表示提交成功。
+
+## 0.x 迁移
+
+本次在 0.x 直接移除旧入口，无兼容别名。把表格和 MDX 菜单 handler 移到宿主命令注册，
+MDX 组件注册表由宿主通过 `@md-editor/plugin-host/mdx` 持有，展示时将组件 lookup 传给编辑器。
+把单条或扁平建议改为 `{ items: [...] }`，把 AI 专用标签和回调改为 `suggestionLabels`、
+`setSuggestionLabels` 与 `onSuggestionAccepted`。宿主自行将类型映射成 `badge`，滚动进度由编辑器管理。
+编辑器的全局消息事件已移除，操作反馈改用具体结果和订阅。
+
+审查公共边界时可按改动上下文参考根目录 [REVIEW.md](../../../REVIEW.md)。
 
 ## npm 分发
 

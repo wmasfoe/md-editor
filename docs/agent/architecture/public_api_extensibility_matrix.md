@@ -11,7 +11,10 @@
 | 改颜色、字体、版心 | `theme` prop → `--theme-*` 变量 | —（主题是创建期配置，不提供运行时改主题端口） | `injectStyles: false` + 自带 CSS |
 | 加语法（数学 / Mermaid / 自定义 callout） | `syntax.plugins` 数组 | `ports.setSyntaxPlugins` / `addSyntaxPlugin(): Disposable` | `createCodeMirrorRenderer` 自行组装 |
 | 加命令、快捷键、命令面板项（含应用自有命令） | `@md-editor/core` 的 command registry（只含域内命令；应用自有命令由应用层注册） | 同左（registry 是数据源）；宿主自己 `commands.register` / `keymaps.register`（`owner` 缺省即 `host`） | 直接调 `ports` |
-| 运行时操作编辑器 | `ports.*` | — | — |
+| 在工具栏、听写或 MCP 修改正文 | `ports.executeFormatting` / `undo`，`ports.getSelectionSnapshot` + `applySelectionReplacement` | 已提交结果供宿主决定聚焦、通知或触感 | — |
+| 由弹窗插入表格或模板 | `ports.getSelectionSnapshot` + `insertBlock` | 宿主在显示 UI 前捕获目标，确认时提供 `table` 或 `markdown` 参数 | — |
+| 提供行内建议并记录采纳 | `ports.showSuggestion({ items, ... })`、`acceptSuggestion`、`dismissSuggestion` 和 `onSuggestionAccepted` | 用 `id` 关联业务记录，以 `badge` 和 `suggestionLabels` 本地化；普通文档流使用 `DocumentState.subscribeSnapshot` | — |
+| 投递可在 IME 后落地的外部编辑 | `ports.applyExternalEdit` | `queued-composition` 时用 `settled` 或 `onQueuedExternalEditResult` 观察同一 `operationId` 的终态 | — |
 | 接入 Markdown lint | 创建期 `markdownlint={{ lint }}` + `enableMarkdownLint` | `ports.setMarkdownLintEngine(engine)`（引擎晚到时补注，不重建视图） | — |
 | 只做无头渲染（Node / QuickLook） | `@md-editor/compiler` 的 `renderStaticHtml` | — | `compileToTokens` 自行消费 |
 | 跟随磁盘上的外部改动 / 保存保护 | `@md-editor/core`：`decideExternalDiskChange` + `mergeMarkdownVersions`（裁决与行级三向合并，纯函数）+ `diffMarkdownChanges`（把核对结果导成局部改动）+ `DocumentState.reconcileExternalContent`（同一篇文档落地，代际不变、撤销栈保留）+ `SaveOutcome` 的 `conflict` / `version` 字段 | —（宿主自己负责磁盘读取与监听） | 宿主自行实现合并 |
@@ -19,6 +22,10 @@
 | 改默认快捷键 / 换一套键位方案 | `@md-editor/core`：`MARKDOWN_FORMATTING_KEYMAPS`（默认表）+ `createBuiltInKeymaps()`（整表）+ `resolveKeymaps()`（默认值×用户覆盖）+ `TOGGLE_SOURCE_SHORTCUT`（内置命令 chord 常量） | 同左（都是纯数据与纯函数） | 直接把合并结果交给 `ports.setKeymaps` |
 
 原则：**同一能力只有一个官方入口 + 一个逃生口**。任何"半公开"（名字泄漏内部实现、语义只在某一条路径成立）的入口都不允许留在正式 API 里。
+
+命令的 `dispatch` 只表示命令是否受理。编辑器写入端口的 `applied` 或建议采纳回调才表示正文已提交。
+迁移表和跨端分工见[编辑器包边界](./editor_package_boundaries.md#0x-迁移)，
+可在浏览器中运行的无 React 命令示例见 [editor 使用指南](../../../packages/editor/USAGE.md#register-a-host-command-without-react)。
 
 ## internals 白名单
 
@@ -115,17 +122,9 @@
 
 `/internals` **只减不增**是默认状态：新增条目必须在 PR 说明里回答"为什么它不能走三条官方通道"。
 
-## 错误契约（临时约定，本段 P6 补全）
+## 处理失败与延后提交
 
-当前公开 API 的失败表现有 5 种并存（返回 `false` + `console.warn` / 抛错 / 静默 / 返回 `status` 联合 / 返回 `string | null`）。**本轮不统一**（见 PRD 的 ADR-Deferred）。
-
-**临时约定**：新增 API 一律**抛错**，不得新增"静默失败"或"返回 `false` 表示失败"的形态。
-
-**迁移触发条件**（满足任一条即启动统一）：
-- 出现第二个公开包需要跨包错误语义（当前只有 `shared.Result` 未被采纳）；
-- 或任一阶段新增的 API 不得不用第二种失败形态来表达同一种失败。
-
-**判据独立性**：4 条验收判据（导出快照 / desktop 零回归 / tarball 验证 / README typecheck）都不依赖错误契约，因此延后不影响本轮结项。
+按使用的入口检查结果。命令 `false` 表示未受理。选区替换和块插入以 `status` 区分已提交、无变化、捕获目标过期、组合输入中等结果。外部编辑排队后以终态为准，同一操作以 `operationId` 识别；显式取消优先于同一次检查发现的版本过期。普通文档订阅可以读到 IME 中间态，采纳和写入成功反馈仍依据实际事务。
 
 ## 同名变量在跨表面的差异（P6 补全）
 

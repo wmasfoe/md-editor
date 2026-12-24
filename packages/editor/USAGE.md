@@ -9,7 +9,8 @@ complete export map. For the reference list, jump to [API map](#api-map).
   - [Theme it](#theme-it)
   - [Handle images, links and clipboard](#handle-images-links-and-clipboard)
   - [Turn on Markdown lint](#turn-on-markdown-lint)
-  - [Show AI suggestions](#show-ai-suggestions)
+  - [Show inline suggestions](#show-inline-suggestions)
+  - [Register a host command without React](#register-a-host-command-without-react)
   - [Add syntax plugins](#add-syntax-plugins)
   - [Remap shortcuts](#remap-shortcuts)
   - [Build a toolbar](#build-a-toolbar)
@@ -155,9 +156,9 @@ Set `enableMarkdownLint` without an engine and the editor throws on purpose — 
 diagnostics" would be worse. At runtime you can swap the engine through
 `ports.setMarkdownLintEngine(engine)` (late-loading engines) or toggle with `ports.setMarkdownLint`.
 
-### Show AI suggestions
+### Show inline suggestions
 
-The editor renders suggestions; it never calls a model. You produce the text, then hand it over.
+A spell checker, a glossary or a writing assistant can supply a queue of inline suggestions.
 
 <!-- readme-check -->
 ```ts
@@ -166,16 +167,18 @@ import { createCodeMirrorEditorBridge } from "@md-editor/editor";
 
 const docState = createDocumentState({ markdown: "# Hello\n" });
 const parent = globalThis.document.createElement("div");
+globalThis.document.body.append(parent);
 
 const bridge = createCodeMirrorEditorBridge({
   parent,
   document: docState,
   onSyncError: () => {},
   onQueuedExternalEditResult: () => {},
+  onSuggestionAccepted: ({ id }) => console.log("Accepted", id),
 });
 
 bridge.ports.showSuggestion({
-  items: [{ id: "draft-1", from: 8, to: 8, text: " continued by text" }],
+  items: [{ id: "draft-1", from: 0, to: 7, text: "# Welcome", originalText: "# Hello", badge: "Glossary" }],
   activeIndex: 0,
   labels: { accept: "Accept", dismiss: "Dismiss" },
 });
@@ -183,7 +186,9 @@ bridge.ports.showSuggestion({
 bridge.ports.acceptSuggestion(); // or let Tab accept it inside the editor
 ```
 
-`@md-editor/ai` (in this repository) is one producer; anything that can emit `text` works.
+When an accepted transaction changes the document, the editor calls `onSuggestionAccepted` once.
+The host can look up the opaque `id` to record its own feedback. A regular document subscription
+can observe text changes while the user is composing with an IME.
 
 ### Replace a captured selection or submit an external edit
 
@@ -207,6 +212,63 @@ committed replacement into one undo step. An unchanged replacement returns `noop
 Give each `applyExternalEdit` submission a unique `operationId`. If it returns
 `queued-composition`, await `result.settled` before treating the edit as applied. The
 bridge also calls `onQueuedExternalEditResult` once with the same final result and ID.
+
+### Register a host command without React
+
+Put this code in a browser TypeScript entry using a bundler. The action captures the target before
+opening the host prompt, then confirms the edit using the same snapshot. A toolbar, menu or
+shortcut can call the same registered command.
+
+<!-- readme-check -->
+```ts
+import { createDocumentState, createEditorRuntime } from "@md-editor/core";
+import { createCodeMirrorEditorBridge } from "@md-editor/editor";
+
+export function mount(root: HTMLElement) {
+  const dom = root.ownerDocument;
+  const editor = dom.createElement("div");
+  const button = dom.createElement("button");
+  const result = dom.createElement("output");
+  button.textContent = "Insert table";
+  root.append(button, result, editor);
+
+  const document = createDocumentState({ markdown: "# Notes\n" });
+  const { commands } = createEditorRuntime({ document });
+  const bridge = createCodeMirrorEditorBridge({
+    parent: editor,
+    document,
+    onSyncError: ({ kind }) => console.error(kind),
+    onQueuedExternalEditResult: () => {},
+  });
+  const { ports } = bridge;
+  const registration = commands.register({
+    id: "host.choose-table",
+    title: "Insert table",
+    run() {
+      const target = ports.getSelectionSnapshot();
+      const rows = dom.defaultView?.prompt("Rows including the header", "3");
+      if (rows == null) return;
+      const edit = ports.insertBlock({ kind: "table", rows: Number(rows), columns: 2 }, target);
+      result.value = edit.status;
+      if (edit.status === "applied") ports.focus();
+    },
+  });
+  button.onclick = () => { void commands.dispatch("host.choose-table", { document }); };
+  return () => {
+    registration.dispose();
+    bridge.destroy();
+    button.remove();
+    result.remove();
+    editor.remove();
+  };
+}
+
+mount(document.body);
+```
+
+`dispatch` returns `true` when the command handles the request, including opening a prompt that
+the user later cancels. Read the edit result to decide whether to show success. To insert a template,
+pass `{ kind: "markdown", markdown }` using the same capture and confirm flow.
 
 ### Add syntax plugins
 
