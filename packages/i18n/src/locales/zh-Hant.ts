@@ -669,6 +669,7 @@ export const zhHant: TranslationSchema = {
       unsupported: "此圖表原始碼無法以圖形方式編輯。",
       inspectFailed: "無法確認圖表原始碼。",
       checking: "正在檢查圖表原始碼。",
+      providerUnavailable: "圖形編輯外掛已無法使用。",
       unavailable: "編輯器已無法使用。",
       readOnly: "文件忙碌或處於唯讀狀態。",
       staleDocument: "開啟對話框後，文件發生了變更。",

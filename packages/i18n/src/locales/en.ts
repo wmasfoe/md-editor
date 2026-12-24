@@ -687,6 +687,7 @@ export const en: TranslationSchema = {
       unsupported: "This diagram source is not supported.",
       inspectFailed: "The diagram source could not be checked.",
       checking: "The diagram source is still being checked.",
+      providerUnavailable: "The diagram editor provider is no longer available.",
       unavailable: "The editor is no longer available.",
       readOnly: "The document is busy or read-only.",
       staleDocument: "The document changed while this dialog was open.",

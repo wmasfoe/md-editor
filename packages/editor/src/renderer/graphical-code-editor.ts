@@ -1,4 +1,3 @@
-import { isolateHistory } from "@codemirror/commands";
 import { ensureSyntaxTree } from "@codemirror/language";
 import type { EditorState } from "@codemirror/state";
 import type {
@@ -11,7 +10,7 @@ import type {
   SyntaxPluginRegistry,
 } from "@md-editor/plugin-sdk/syntax";
 import { markdownRangeIndexField } from "../markdown/range-index.ts";
-import { authorizeWysiwygProtectedChange } from "../wysiwyg/state/change-authorization.ts";
+import { isolatedViewEditFacet } from "./controller/isolated-edit-commit.ts";
 import type { RendererViewAdapter } from "./types.ts";
 import { createDefaultSyntaxPluginHostPorts } from "../plugins/syntax-plugin-ports.ts";
 
@@ -392,13 +391,13 @@ export async function openGraphicalCodeEditor(context: GraphicalCodeEditorContex
       }
       ({ from, to } = graphicalFence(current, view.state)!.bodyRange);
     }
-    const before = view.state.doc.toString();
-    view.dispatch({
-      changes: { from, to, insert },
-      annotations: [isolateHistory.of("full"), authorizeWysiwygProtectedChange.of(true)],
-      userEvent: isCreate ? "input.graphical-code-create" : "input.graphical-code-editor",
-    });
-    if (view.state.doc.toString() === before) {
+    const commit = view.state.facet(isolatedViewEditFacet);
+    if (
+      !commit?.({
+        changes: { from, to, insert },
+        userEvent: isCreate ? "input.graphical-code-create" : "input.graphical-code-editor",
+      })
+    ) {
       return failClosed(
         text(
           "applyFailed",

@@ -668,6 +668,7 @@ export const zh = {
       unsupported: "此图表源码不支持图形编辑。",
       inspectFailed: "无法检查图表源码。",
       checking: "正在检查图表源码。",
+      providerUnavailable: "图形编辑插件已不可用。",
       unavailable: "编辑器已不可用。",
       readOnly: "文档忙碌或处于只读状态。",
       staleDocument: "打开弹窗后，文档发生了变化。",

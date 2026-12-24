@@ -695,6 +695,7 @@ export const ja: TranslationSchema = {
       unsupported: "この図のソースはビジュアル編集に対応していません。",
       inspectFailed: "図のソースを確認できませんでした。",
       checking: "図のソースを確認中です。",
+      providerUnavailable: "図の編集プラグインは利用できなくなりました。",
       unavailable: "エディターを利用できません。",
       readOnly: "ドキュメントは処理中か読み取り専用です。",
       staleDocument: "ダイアログを開いた後にドキュメントが変更されました。",

@@ -1,6 +1,31 @@
 import { expect, test, type Page } from "@playwright/test";
 import { MOD_KEY, loadDoc, openFullApp, readDoc, setCaret } from "./editor-e2e-helpers";
 
+test("desktop command palette opens and cancels the two graphical creation commands", async ({
+  page,
+}) => {
+  await openFullApp(page);
+  const markdown = "# Diagram draft\n\nNotes\n";
+  await loadDoc(page, markdown);
+
+  for (const kind of ["flowchart", "sequence"]) {
+    await page.keyboard.press(`${MOD_KEY}+k`);
+    const search = page.getByLabel(/命令搜索|Command search/);
+    await search.fill(`insert.mermaid.${kind}`);
+    const palette = page.getByRole("dialog").filter({ has: search });
+    await expect(palette.getByRole("button")).toHaveCount(1);
+    await search.press("Enter");
+    const diagram = page.getByRole("dialog", { name: "新建图表" });
+    await expect(
+      diagram.getByRole("button", { name: kind === "flowchart" ? "添加节点" : "添加参与者" }),
+    ).toBeVisible();
+    expect(await readDoc(page)).toBe(markdown);
+    await diagram.getByRole("button", { name: "取消" }).click();
+    await expect(diagram).toBeHidden();
+    expect(await readDoc(page)).toBe(markdown);
+  }
+});
+
 /**
  * Mermaid 图表「查看 / 编辑」解耦的浏览器验收（AC1–AC4、AC8–AC12、AC17–AC19）。
  *
