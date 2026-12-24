@@ -125,7 +125,9 @@ export function createLinkUpdateJournal(): LinkUpdateJournal {
         }
         let status: "applied" | "skipped";
         try {
-          status = ports.applyOpenDocument(entry.before);
+          // 端口只在终态返回：组合输入排队时会等到同一 `operationId` 的 `settled`，
+          // 已排队不是结论，绝不能在这里被当成冲突跳过。
+          status = await ports.applyOpenDocument(entry.before);
         } catch (error) {
           console.debug(
             `[link-update] 撤销时写入 buffer 失败：${entry.path}（${error instanceof Error ? error.message : String(error)}）`,

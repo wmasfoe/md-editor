@@ -11,7 +11,8 @@
  * 5. **先写未打开的磁盘文件**（单次原生批量写，带 `expectedVersion`）；失败即整批回滚，
  *    此时**不推 buffer、不提交 journal**；
  * 6. 磁盘成功后**立即**把磁盘条目写入 journal；随后才对打开文档走外部编辑预留协议，
- *    stale/不可用则整篇跳过（磁盘改动保留），并继续。
+ *    等待真实的 `settled` 终态：只有终态 `applied`/`noop` 才记录 buffer 条目并计为已修复，
+ *    终态 `stale`/`cancelled`/`reconcile-required` 则整篇跳过（磁盘改动保留）并继续。
  *
  * 因此「一次 apply」= 一笔 journal：即使 applyOpenDocument 抛错，磁盘改动也已经可撤销。
  */
@@ -239,7 +240,9 @@ export async function applyLinkUpdatePlan(
 
     let status: LinkUpdateBufferApplyStatus;
     try {
-      status = ports.applyOpenDocument(document.after);
+      // 端口只在终态返回：组合输入排队时会等到 `settled`，因此这里拿到的一定是结论，
+      // 不是「已排队」。已排队绝不能被当成跳过，否则内容稍后落地但 journal 与索引都漏记。
+      status = await ports.applyOpenDocument(document.after);
     } catch (error) {
       // 渲染器抛错等同于 stale：磁盘条目已在 journal 里，buffer 改动不再尝试。
       status = "skipped";
