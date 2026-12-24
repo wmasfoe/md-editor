@@ -32,6 +32,10 @@ import {
 import { Decoration, EditorView, ViewPlugin, type DecorationSet } from "@codemirror/view";
 import type { DocumentProtocolContext } from "./document-protocol.ts";
 import { normalizeLineEndings } from "@md-editor/shared";
+import {
+  planBlockInsertion,
+  type InsertBlockInput,
+} from "../../wysiwyg/editing/block-insertion.ts";
 
 /** 端口只需要协议上下文里的视图、文档版本、生命周期与组合输入态。 */
 export type SelectionReplacementPortContext = Pick<
@@ -51,13 +55,21 @@ export type SelectionReplacementPortContext = Pick<
  * `documentGeneration` / `contentRevision` / `from` / `to` / `originalText` 是**授权时的依据**，
  * 缺一不可：只比版本会漏掉「版本同步但范围换了」，只比原文会漏掉「范围外改了文档」。
  */
-export interface SelectionReplacementRequest {
-  /** Captured editor instance from getSelectionSnapshot(). */
+export interface EditorSelectionSnapshot {
   readonly clientId: string;
   readonly documentGeneration: number;
   readonly contentRevision: number;
   readonly from: number;
   readonly to: number;
+  readonly text: string;
+  readonly head: number;
+  readonly anchor: number;
+}
+
+export interface SelectionReplacementRequest extends Pick<
+  EditorSelectionSnapshot,
+  "clientId" | "documentGeneration" | "contentRevision" | "from" | "to"
+> {
   /** 授权时该范围里的原文；落地时逐字符比对。 */
   readonly originalText: string;
   /** 用于替换的新文本（可以是空串 = 删除选区）。 */
@@ -84,6 +96,16 @@ export type SelectionReplacementResult =
   | { readonly status: "noop" }
   | { readonly status: "rejected" }
   | { readonly status: "destroyed" };
+
+export type InsertBlockResult =
+  | SelectionReplacementResult
+  | { readonly status: "invalid-block" }
+  | { readonly status: "unsupported-position" };
+
+type SelectionTarget = Pick<
+  SelectionReplacementRequest,
+  "clientId" | "documentGeneration" | "contentRevision" | "from" | "to" | "originalText"
+>;
 
 /** 正常动效时长；与 `core-css.ts` 的 `ink-dictation-land` 动画时长保持一致。 */
 export const DICTATION_LANDING_HIGHLIGHT_MS = 480;
@@ -271,10 +293,10 @@ export const dictationLandingHighlightExtension: Extension = [
  * 顺序刻意如此：先判生命周期（销毁后视图不可用），再判文档版本，最后才读视图文本 ——
  * 前两步失败时不需要触碰视图状态。
  */
-export function applySelectionReplacement(
+function validateSelectionTarget(
   context: SelectionReplacementPortContext,
-  request: SelectionReplacementRequest,
-): SelectionReplacementResult {
+  request: SelectionTarget,
+): Extract<SelectionReplacementResult, { status: "stale" | "composing" | "destroyed" }> | null {
   if (context.destroyed) {
     return { status: "destroyed" };
   }
@@ -302,6 +324,36 @@ export function applySelectionReplacement(
     return { status: "composing" };
   }
 
+  return null;
+}
+
+export function insertBlock(
+  context: SelectionReplacementPortContext,
+  block: InsertBlockInput,
+  snapshot: EditorSelectionSnapshot,
+): InsertBlockResult {
+  if (!snapshot) return { status: "stale", reason: "document" };
+  const invalid = validateSelectionTarget(context, { ...snapshot, originalText: snapshot.text });
+  if (invalid) return invalid;
+  const { from, to, text } = snapshot;
+  const plan = planBlockInsertion(context.view.state, from, to, block);
+  if (plan.status !== "planned") return { status: plan.status };
+  if (plan.insert === text) return { status: "noop" };
+  return context.commitIsolatedEdit({
+    changes: { from, to, insert: plan.insert },
+    userEvent: "edit.insertBlock",
+    selection: { anchor: plan.anchor },
+  })
+    ? { status: "applied", from, to, insertedLength: plan.insert.length }
+    : { status: "rejected" };
+}
+
+export function applySelectionReplacement(
+  context: SelectionReplacementPortContext,
+  request: SelectionReplacementRequest,
+): SelectionReplacementResult {
+  const invalid = validateSelectionTarget(context, request);
+  if (invalid) return invalid;
   const replacement = normalizeLineEndings(request.replacement);
   if (replacement === request.originalText) return { status: "noop" };
   const highlightToken = request.highlightInserted && replacement.length > 0 ? {} : null;

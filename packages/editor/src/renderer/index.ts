@@ -15,8 +15,12 @@ import type {
 } from "@md-editor/core";
 import type { MarkdownSyntaxPlugin } from "@md-editor/plugin-sdk/syntax";
 import type { AiSuggestionInput, AiSuggestionLabels } from "../wysiwyg/view/suggestion-model.ts";
-import type { SelectionReplacementRequest } from "./controller/selection-replacement.ts";
-import { applySelectionReplacement } from "./controller/selection-replacement.ts";
+import type { InsertBlockInput } from "../wysiwyg/editing/block-insertion.ts";
+import type {
+  EditorSelectionSnapshot,
+  SelectionReplacementRequest,
+} from "./controller/selection-replacement.ts";
+import { applySelectionReplacement, insertBlock } from "./controller/selection-replacement.ts";
 import type { CjkTypographyPlan } from "../typography/cjk-typography.ts";
 import { applyCjkTypography, planCjkTypography } from "./controller/typography-ports.ts";
 import {
@@ -40,6 +44,8 @@ import type {
 } from "./types.ts";
 
 export type {
+  EditorSelectionSnapshot,
+  InsertBlockResult,
   SelectionReplacementRequest,
   SelectionReplacementResult,
 } from "./controller/selection-replacement.ts";
@@ -126,6 +132,8 @@ function createRendererFacade(controller: CodeMirrorRendererController): CodeMir
       const context = controller.portContext();
       return context.destroyed ? null : readSelectionClientRect(context.view);
     },
+    insertBlock: (block: InsertBlockInput, snapshot: EditorSelectionSnapshot) =>
+      insertBlock(controller.portContext(), block, snapshot),
     applySelectionReplacement: (request: SelectionReplacementRequest) =>
       applySelectionReplacement(controller.portContext(), request),
     planCjkTypography: () => planCjkTypography(controller.portContext()),

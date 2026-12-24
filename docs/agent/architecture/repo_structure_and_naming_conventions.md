@@ -131,6 +131,7 @@
 - `state/change-protection.ts` → `projections/code-block-projection`
 - `blocks/atom-selection.ts` → `state/change-authorization`
 - `editing/table-editing.ts` → `projections/table-projection`
+- `editing/block-insertion.ts` 负责由选区规划局部块插入，复用表格序列化与语法保护。
 
 域只回答"文件放哪"，不承诺依赖方向。
 

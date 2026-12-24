@@ -279,6 +279,7 @@ test("N9/N9d：wysiwyg 顶层集合与逐文件域归属（PR2 规则）", () =>
     {
       ...base,
       "packages/editor/src/wysiwyg/state/table-projection.ts": "export {};\n",
+      "packages/editor/src/wysiwyg/state/block-insertion.ts": "export {};\n",
     },
     (root) => {
       const result = runChecks({ root, phase: "pr2" });
@@ -287,6 +288,7 @@ test("N9/N9d：wysiwyg 顶层集合与逐文件域归属（PR2 规则）", () =>
         true,
         "错误域归属必须失败",
       );
+      assert.ok(fails(result, "多出未登记文件 block-insertion.ts"));
     },
   );
 });

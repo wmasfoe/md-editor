@@ -1,3 +1,4 @@
+import type { InsertBlockInput } from "../wysiwyg/editing/block-insertion.ts";
 /**
  * @file types.ts
  * @description `renderer/` 子模块共享的类型契约（渲染器公开接口、视图适配器协议、测试探针）。
@@ -40,6 +41,8 @@ import type { DocumentLinterOptions } from "../lint/types.ts";
 import type { MarkdownLintEngine } from "../lint/engine.ts";
 import type { DocumentMetrics } from "../markdown/document-metrics.ts";
 import type {
+  EditorSelectionSnapshot,
+  InsertBlockResult,
   SelectionReplacementRequest,
   SelectionReplacementResult,
 } from "./controller/selection-replacement.ts";
@@ -266,16 +269,9 @@ export interface CodeMirrorRenderer {
   getViewModeState(): { readonly focus: boolean; readonly typewriter: boolean };
   /** D-2：切换打字机模式，返回切换后状态 */
   toggleTypewriterMode(): boolean;
-  getSelectionSnapshot(): {
-    readonly clientId: string;
-    readonly documentGeneration: number;
-    readonly contentRevision: number;
-    readonly from: number;
-    readonly to: number;
-    readonly text: string;
-    readonly head: number;
-    readonly anchor: number;
-  };
+  getSelectionSnapshot(): EditorSelectionSnapshot;
+  /** Insert a block at the captured selection, as one undoable edit. */
+  insertBlock(block: InsertBlockInput, snapshot: EditorSelectionSnapshot): InsertBlockResult;
   /** Optional read-only metadata for hosts that guard multi-cursor edits. */
   getSelectionRangeCount?(): number;
   /** Optional read-only caret rect for hosts that position non-blocking overlays. */

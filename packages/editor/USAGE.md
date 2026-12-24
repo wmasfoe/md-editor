@@ -290,7 +290,7 @@ Use the ports; do not re-implement editor semantics.
 import { createDocumentState } from "@md-editor/core";
 import { createCodeMirrorEditorBridge } from "@md-editor/editor";
 
-const docState = createDocumentState({ markdown: "- item" });
+const docState = createDocumentState({ markdown: "Draft" });
 const bridge = createCodeMirrorEditorBridge({
   parent: globalThis.document.createElement("div"),
   document: docState,
@@ -299,13 +299,26 @@ const bridge = createCodeMirrorEditorBridge({
 });
 
 const { ports } = bridge;
-ports.executeFormatting("format.bold");
-ports.executeFormatting("insert.table");
+const toggleBold = () => ports.executeFormatting("format.bold");
+const target = ports.getSelectionSnapshot();
+const table = ports.insertBlock({
+  kind: "table",
+  rows: 3, // Includes the header.
+  columns: 2,
+  headers: ["Name", "Notes"], // Optional labels supplied by the host.
+}, target);
+if (table.status === "applied") ports.focus();
 ports.openFind();
 ports.toggleFocusMode();
 console.log(ports.getViewModeState()); // { focus, typewriter }
 bridge.destroy();
 ```
+
+For a dialog, capture the target before opening it and pass that same snapshot on confirmation.
+Use `{ kind: "markdown", markdown }` for templates supplied by the host.
+While composing, `insertBlock` returns `composing` without queuing or moving the selection.
+Retry with the same snapshot if it is still current. Partial selections inside fenced code or
+tables are rejected, and a successful insertion is one undo step.
 
 ## What you get for free
 

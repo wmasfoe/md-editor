@@ -1,3 +1,4 @@
+import type { InsertBlockInput } from "./wysiwyg/editing/block-insertion.ts";
 import type { DocumentMetrics } from "./markdown/document-metrics.ts";
 import {
   switchEditorModeSafely,
@@ -36,6 +37,8 @@ import type {
   AiSuggestionAcceptedEvent,
 } from "./wysiwyg/view/suggestion-model.ts";
 import type {
+  EditorSelectionSnapshot,
+  InsertBlockResult,
   SelectionReplacementRequest,
   SelectionReplacementResult,
 } from "./renderer/controller/selection-replacement.ts";
@@ -113,16 +116,9 @@ export interface CodeMirrorEditorPorts {
   getDocumentMetrics?(
     snapshot: Pick<DocumentSnapshot, "documentGeneration" | "contentRevision">,
   ): DocumentMetrics | null;
-  getSelectionSnapshot(): {
-    readonly clientId: string;
-    readonly documentGeneration: number;
-    readonly contentRevision: number;
-    readonly from: number;
-    readonly to: number;
-    readonly text: string;
-    readonly head: number;
-    readonly anchor: number;
-  };
+  getSelectionSnapshot(): EditorSelectionSnapshot;
+  /** Insert a block at the captured selection, as one undoable edit. */
+  insertBlock(block: InsertBlockInput, snapshot: EditorSelectionSnapshot): InsertBlockResult;
   /**
    * Optional read-only metadata for hosts that guard multi-cursor edits.
    * Existing third-party port objects remain valid without implementing it.
@@ -549,6 +545,8 @@ export function createCodeMirrorEditorBridge(
       snapshot: Pick<DocumentSnapshot, "documentGeneration" | "contentRevision">,
     ) => renderer.getDocumentMetrics?.(snapshot) ?? null,
     getSelectionSnapshot: () => renderer.getSelectionSnapshot(),
+    insertBlock: (block: InsertBlockInput, snapshot: EditorSelectionSnapshot) =>
+      renderer.insertBlock(block, snapshot),
     getSelectionRangeCount: () => renderer.getSelectionRangeCount?.() ?? 1,
     getSelectionClientRect: () => renderer.getSelectionClientRect?.() ?? null,
     applySelectionReplacement: (request: SelectionReplacementRequest) =>
