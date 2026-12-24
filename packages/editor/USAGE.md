@@ -180,7 +180,13 @@ const bridge = createCodeMirrorEditorBridge({
 bridge.ports.showSuggestion({
   items: [{ id: "draft-1", from: 0, to: 7, text: "# Welcome", originalText: "# Hello", badge: "Glossary" }],
   activeIndex: 0,
-  labels: { accept: "Accept", dismiss: "Dismiss" },
+  labels: {
+    accept: "Accept",
+    dismiss: "Dismiss",
+    viewportAbove: "Suggestion above",
+    viewportBelow: "Suggestion below",
+    viewportLocate: "Locate",
+  },
 });
 
 bridge.ports.acceptSuggestion(); // or let Tab accept it inside the editor
@@ -189,6 +195,10 @@ bridge.ports.acceptSuggestion(); // or let Tab accept it inside the editor
 When an accepted transaction changes the document, the editor calls `onSuggestionAccepted` once.
 The host can look up the opaque `id` to record its own feedback. A regular document subscription
 can observe text changes while the user is composing with an IME.
+
+Viewport cue copy is no longer hardcoded in the editor; the host supplies it through
+`suggestionLabels` (`viewportAbove`, `viewportBelow`, `viewportLocate`, plus `accept`/`dismiss` for
+inline badges). The library only falls back to English defaults when a host omits these labels.
 
 ### Replace a captured selection or submit an external edit
 
@@ -439,7 +449,7 @@ Entry points:
 | `plugins`, `syntaxPluginHostPorts` | Syntax plugins and their host ports. |
 | `mdxMode`, `mdxComponents` | MDX documents and the component allow-list. |
 | `resolveImageSrc`, `openLinkTarget`, `writeClipboardText` | Platform glue. |
-| `suggestionLabels`, `onSuggestionAccepted` | Localized suggestion chrome and accepted-item callback. |
+| `suggestionLabels`, `onSuggestionAccepted` | Host-provided suggestion chrome copy (including viewport cue text) and accepted-item callback. |
 | `onSyncError`, `onQueuedExternalEditResult` | Diagnostics: `renderer-sync`, `local-change-rejected`, `mode-switch`. |
 | `onRendererPortsChange` | Access the imperative ports (receives `null` on unmount). |
 | `onCursorLineChange` | Cursor line for status bars and outlines. |

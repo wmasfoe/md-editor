@@ -1,5 +1,12 @@
 import { dispatchViewTransaction } from "../../renderer/view-adapter.ts";
-import { Prec, StateEffect, StateField, type Extension, type Range } from "@codemirror/state";
+import {
+  Prec,
+  StateEffect,
+  StateField,
+  type EditorState,
+  type Extension,
+  type Range,
+} from "@codemirror/state";
 import {
   Decoration,
   EditorView,
@@ -76,6 +83,24 @@ export const clearSuggestionEffect = StateEffect.define<void>();
 /** @internal */
 export const markSuggestionScrolledEffect = StateEffect.define<boolean>();
 
+/**
+ * 展示与采纳共用的公共编辑器校验：
+ * - 位置必须是整数，且满足 0 <= from <= to <= doc.length；
+ * - 提供 originalText 时，文档当前片段必须与其严格一致；
+ * - 合法的文末零宽续写（from === to === doc.length）属于有效目标；
+ * - 越界目标一律判为无效，绝不 clamp 到可写位置后继续写入。
+ */
+function isValidSuggestionTarget(item: SuggestionItem, state: EditorState): boolean {
+  return (
+    Number.isInteger(item.from) &&
+    Number.isInteger(item.to) &&
+    item.from >= 0 &&
+    item.from <= item.to &&
+    item.to <= state.doc.length &&
+    (item.originalText === undefined || state.sliceDoc(item.from, item.to) === item.originalText)
+  );
+}
+
 /** @internal */
 export const suggestionField = StateField.define<SuggestionState | null>({
   create() {
@@ -84,7 +109,15 @@ export const suggestionField = StateField.define<SuggestionState | null>({
   update(value, transaction) {
     for (const effect of transaction.effects) {
       if (effect.is(setSuggestionEffect)) {
-        return normalizeSuggestionState(effect.value);
+        const normalized = normalizeSuggestionState(effect.value);
+        if (!normalized) return null;
+        // Keep processed items and their indices; only pending targets need validation
+        // against the document produced by this transaction.
+        const items = normalized.items.filter(
+          (item, index) =>
+            index < normalized.activeIndex || isValidSuggestionTarget(item, transaction.state),
+        );
+        return items.length > normalized.activeIndex ? { ...normalized, items } : null;
       }
       if (effect.is(clearSuggestionEffect)) {
         return null;
@@ -142,15 +175,16 @@ export const suggestionDecorations = StateField.define<DecorationSet>({
       return Decoration.none;
     }
 
-    const docLen = transaction.state.doc.length;
     const activeIndex = suggestion.activeIndex;
     const currentItem = suggestion.items[activeIndex];
-    if (!currentItem) {
+    // 展示层与采纳层共用同一校验：目标越界或原文不符时不渲染任何装饰，
+    // 绝不以 clamp 后的坐标伪造一处可写位置。
+    if (!currentItem || !isValidSuggestionTarget(currentItem, transaction.state)) {
       return Decoration.none;
     }
 
-    const from = Math.min(Math.max(0, currentItem.from), docLen);
-    const to = Math.min(Math.max(from, currentItem.to), docLen);
+    const from = currentItem.from;
+    const to = currentItem.to;
     const totalRemaining = suggestion.items.length - activeIndex;
 
     // 若修改前后内容完全一致，不渲染无意义的删除/新增标记
@@ -236,7 +270,7 @@ export function acceptSuggestion(view: EditorView): boolean {
 
   const activeIndex = suggestion.activeIndex;
   const currentItem = suggestion.items[activeIndex];
-  if (!currentItem) {
+  if (!currentItem || !isValidSuggestionTarget(currentItem, view.state)) {
     return false;
   }
 
@@ -256,9 +290,8 @@ export function acceptSuggestion(view: EditorView): boolean {
     return true;
   }
 
-  const docLen = view.state.doc.length;
-  const from = Math.min(Math.max(0, currentItem.from), docLen);
-  const to = Math.min(Math.max(from, currentItem.to), docLen);
+  const from = currentItem.from;
+  const to = currentItem.to;
   const insertText = normalizeLineEndings(currentItem.text);
 
   // 防御校验：若在接受时发现文档当前内容与将要插入的文本完全一致（无实质改动），直接推进至下一项或清除
@@ -569,7 +602,7 @@ export const suggestionViewportCuePlugin: ViewPlugin<PluginValue> = ViewPlugin.f
       const suggestion = view.state.field(suggestionField);
       if (!suggestion || suggestion.items.length === 0) return null;
       const currentItem = suggestion.items[suggestion.activeIndex];
-      if (!currentItem) return null;
+      if (!currentItem || !isValidSuggestionTarget(currentItem, view.state)) return null;
       const status = getSuggestionViewportStatus(view, currentItem);
       const labels = resolveSuggestionLabels(
         view.state.facet(suggestionLabelsFacet),

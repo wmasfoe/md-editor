@@ -448,3 +448,93 @@ describe("Generic suggestion: i18n Labels", () => {
     expect(suggestionViewportCuePlugin).toBeDefined();
   });
 });
+
+describe("suggestion target validity", () => {
+  it("rejects an out-of-range continuation without changing text", () => {
+    const view = createTestView("hello", 5);
+    view.dispatch({
+      effects: setSuggestionEffect.of(queue([item({ from: 9, to: 9, text: "!" })])),
+    });
+    expect(view.state.field(suggestionField)).toBeNull();
+    expect(acceptSuggestion(view)).toBe(false);
+    expect(view.state.doc.toString()).toBe("hello");
+  });
+
+  it.each([
+    { label: "non-integer from", from: 1.5, to: 2 },
+    { label: "non-integer to", from: 0, to: 2.5 },
+    { label: "negative from", from: -1, to: 2 },
+    { label: "reversed range", from: 3, to: 2 },
+    { label: "to beyond document end", from: 0, to: 6 },
+    { label: "NaN coordinate", from: Number.NaN, to: 1 },
+    { label: "infinite coordinate", from: 0, to: Number.POSITIVE_INFINITY },
+  ])("rejects $label without clamping, editing or moving the selection", ({ from, to }) => {
+    const view = createTestView("hello", 2);
+    view.dispatch({ effects: setSuggestionEffect.of(queue([item({ from, to, text: "x" })])) });
+
+    expect(view.state.field(suggestionField)).toBeNull();
+    expect(view.state.field(suggestionDecorations).size).toBe(0);
+    expect(acceptSuggestion(view)).toBe(false);
+    expect(view.state.doc.toString()).toBe("hello");
+    expect(view.state.selection.main.head).toBe(2);
+  });
+
+  it("rejects an originalText mismatch in range without rendering or writing", () => {
+    const view = createTestView("hello world", 0);
+    view.dispatch({
+      effects: setSuggestionEffect.of(
+        queue([item({ from: 0, to: 5, text: "hi", originalText: "HELLO" })]),
+      ),
+    });
+
+    expect(view.state.field(suggestionField)).toBeNull();
+    expect(view.state.field(suggestionDecorations).size).toBe(0);
+    expect(acceptSuggestion(view)).toBe(false);
+    expect(view.state.doc.toString()).toBe("hello world");
+  });
+
+  it("accepts a valid zero-width continuation at document end with matching originalText", () => {
+    const view = createTestView("hello", 5);
+    view.dispatch({
+      effects: setSuggestionEffect.of(
+        queue([item({ from: 5, to: 5, text: "!", originalText: "" })]),
+      ),
+    });
+
+    expect(view.state.field(suggestionField)).not.toBeNull();
+    expect(view.state.field(suggestionDecorations).size).toBe(1);
+    expect(acceptSuggestion(view)).toBe(true);
+    expect(view.state.doc.toString()).toBe("hello!");
+    expect(view.state.selection.main.head).toBe(6);
+  });
+
+  it("retains valid queue items when invalid siblings are present and commits them in order", () => {
+    const view = createTestView("hello world", 0);
+    view.dispatch({
+      effects: setSuggestionEffect.of(
+        queue(
+          [
+            item({ from: 0, to: 5, text: "hi", originalText: "hello" }),
+            item({ from: 6, to: 11, text: "there", originalText: "wrong" }),
+            item({ from: 6, to: 11, text: "earth", originalText: "world" }),
+          ],
+          { activeIndex: 0 },
+        ),
+      ),
+    });
+
+    const initial = view.state.field(suggestionField);
+    expect(initial?.items.map((entry) => entry.text)).toEqual(["hi", "earth"]);
+    expect(initial?.activeIndex).toBe(0);
+
+    expect(acceptSuggestion(view)).toBe(true);
+    expect(view.state.doc.toString()).toBe("hi world");
+    const afterFirst = view.state.field(suggestionField);
+    expect(afterFirst?.activeIndex).toBe(1);
+    expect(afterFirst?.items.map((entry) => entry.text)).toEqual(["hi", "earth"]);
+
+    expect(acceptSuggestion(view)).toBe(true);
+    expect(view.state.doc.toString()).toBe("hi earth");
+    expect(view.state.field(suggestionField)).toBeNull();
+  });
+});

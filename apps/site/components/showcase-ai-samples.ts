@@ -27,6 +27,46 @@ export interface AiShowcaseFlowData {
 
 export type AiShowcaseStage = "grammar" | "continuation";
 
+/**
+ * Shift grammar items that follow an accepted edit so host-side retriggers
+ * keep using coordinates that match the current document.
+ */
+export function remapGrammarItemsAfterEdit(
+  items: readonly AiGrammarItem[],
+  edit: { readonly from: number; readonly to: number; readonly text: string },
+): readonly AiGrammarItem[] {
+  const delta = edit.text.length - (edit.to - edit.from);
+  if (delta === 0) return items;
+  return items.map((item) =>
+    item.from >= edit.to ? { ...item, from: item.from + delta, to: item.to + delta } : item,
+  );
+}
+
+export interface GrammarDismissalOutcome {
+  readonly grammarIndex: number;
+  readonly enterContinuation: boolean;
+}
+
+/**
+ * Map the editor's post-dismiss grammar queue back to showcase flow state.
+ * Remaining items keep the host index aligned with the editor's active item;
+ * an exhausted queue marks every grammar item consumed and hands off to phase 2.
+ */
+export function resolveGrammarDismissal(
+  active: { readonly activeIndex?: number } | null | undefined,
+  grammarTotal: number,
+): GrammarDismissalOutcome {
+  if (!active) {
+    return { grammarIndex: grammarTotal, enterContinuation: true };
+  }
+  const activeIndex = active.activeIndex ?? 0;
+  const upperBound = Math.max(0, grammarTotal - 1);
+  return {
+    grammarIndex: Math.min(Math.max(0, activeIndex), upperBound),
+    enterContinuation: false,
+  };
+}
+
 function buildGrammarItems(
   text: string,
   rawItems: readonly { originalText: string; replacement: string; explanation: string }[],
