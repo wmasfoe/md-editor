@@ -80,22 +80,11 @@ function findCommandShortcut(
  */
 export function DesktopModals() {
   const { confirmation, resolveConfirmation } = useConfirmationStore();
-  const {
-    isMdxComponentMenuOpen,
-    closeMdxComponentMenu,
-    isInsertTableDialogOpen,
-    closeInsertTableDialog,
-    isHistoryDrawerOpen,
-    closeHistoryDrawer,
-  } = useDocumentUiStore();
+  const { pendingBlockInsertion, closeBlockInsertion, isHistoryDrawerOpen, closeHistoryDrawer } =
+    useDocumentUiStore();
   const { showToast } = useToastStore();
-  const {
-    dispatchCommand,
-    insertMdxComponent,
-    insertTable,
-    applyCjkTypography,
-    resolveExternalConflict,
-  } = useDesktopEditorActions();
+  const { dispatchCommand, insertBlock, applyCjkTypography, resolveExternalConflict } =
+    useDesktopEditorActions();
   const cjkTypographyPlan = useCjkTypographyStore((state) => state.plan);
   const clearCjkTypographyPlan = useCjkTypographyStore((state) => state.clearPlan);
   const externalConflictReview = useExternalConflictStore((state) => state.review);
@@ -134,17 +123,19 @@ export function DesktopModals() {
 
       {/* MDX 组件插入面板 */}
       <MdxComponentMenu
-        open={isMdxComponentMenuOpen}
+        open={pendingBlockInsertion?.kind === "markdown"}
         plugins={runtime.mdxComponents.listInsertable()}
-        onClose={closeMdxComponentMenu}
-        onInsert={insertMdxComponent}
+        onClose={closeBlockInsertion}
+        onInsert={(plugin) =>
+          insertBlock({ kind: "markdown", markdown: plugin.insert?.createSnippet() ?? "" })
+        }
       />
 
       {/* 插入表格对话框 */}
       <InsertTableDialog
-        open={isInsertTableDialogOpen}
-        onClose={closeInsertTableDialog}
-        onConfirm={insertTable}
+        open={pendingBlockInsertion?.kind === "table"}
+        onClose={closeBlockInsertion}
+        onConfirm={(columns, rows) => insertBlock({ kind: "table", columns, rows })}
       />
 
       {/* 本地 MCP 桥：读取审批与替换评审（评审前绝不改文档） */}

@@ -13,7 +13,7 @@ import { dialogButtonClassName, primaryDialogButtonClassName } from "@md-editor/
 export interface InsertTableDialogProps {
   readonly open: boolean;
   readonly onClose: () => void;
-  readonly onConfirm: (cols: number, rows: number) => void;
+  readonly onConfirm: (cols: number, rows: number) => boolean;
 }
 
 export function InsertTableDialog({ open, onClose, onConfirm }: InsertTableDialogProps) {
@@ -42,8 +42,7 @@ export function InsertTableDialog({ open, onClose, onConfirm }: InsertTableDialo
       const parsedRows = parseInt(rows, 10);
       const safeCols = Number.isFinite(parsedCols) ? Math.max(1, Math.min(100, parsedCols)) : 3;
       const safeRows = Number.isFinite(parsedRows) ? Math.max(1, Math.min(100, parsedRows)) : 4;
-      onConfirm(safeCols, safeRows);
-      onClose();
+      if (onConfirm(safeCols, safeRows)) onClose();
     },
     [cols, rows, onConfirm, onClose],
   );

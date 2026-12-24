@@ -10,7 +10,7 @@ export interface MdxComponentMenuProps {
   /** 可插入的组件插件列表 */
   readonly plugins: readonly MdxComponentPlugin[];
   /** 确认插入回调 */
-  readonly onInsert: (plugin: MdxComponentPlugin) => void;
+  readonly onInsert: (plugin: MdxComponentPlugin) => boolean;
   /** 关闭面板回调 */
   readonly onClose: () => void;
 }
@@ -89,8 +89,7 @@ export function MdxComponentMenu({ open, plugins, onInsert, onClose }: MdxCompon
 
   const handleInsert = useCallback(
     (plugin: MdxComponentPlugin) => {
-      onClose();
-      onInsert(plugin);
+      if (onInsert(plugin)) onClose();
     },
     [onClose, onInsert],
   );

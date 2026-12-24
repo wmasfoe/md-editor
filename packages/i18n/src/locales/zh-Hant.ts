@@ -949,6 +949,8 @@ export const zhHant: TranslationSchema = {
     folderMissing: "已開啟的資料夾已不存在，已停止同步。",
     folderRefreshFailed: "重新整理資料夾失敗，已停止自動同步。",
     editorNotReady: "編輯器尚未準備就緒，無法套用這次修改。",
+    blockInsertionStale: "文件已變更，請重新開啟插入視窗後再試。",
+    blockInsertionFailed: "無法在此處插入區塊，請檢查選取範圍後再試。",
     editorApplyFailed: "編輯器未能套用修改：{{status}}。",
     switchModeFailed: "編輯器尚未準備就緒，無法切換模式。",
     noRecentFiles: "沒有最近開啟的檔案",

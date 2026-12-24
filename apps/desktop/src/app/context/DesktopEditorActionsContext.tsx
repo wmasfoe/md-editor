@@ -1,5 +1,5 @@
 import { createContext, use } from "react";
-import type { MdxComponentPlugin } from "@md-editor/shared/mdx";
+import type { InsertBlockInput } from "@md-editor/editor";
 import type { ReferenceLocation } from "../references/reference-index";
 
 export interface DesktopEditorActions {
@@ -15,8 +15,7 @@ export interface DesktopEditorActions {
   readonly openRecentFile: (path: string) => Promise<void>;
   readonly openWysiwygLink: (href: string) => Promise<void>;
   readonly runEditorUpdateAction: () => Promise<void>;
-  readonly insertMdxComponent: (plugin: MdxComponentPlugin) => void;
-  readonly insertTable: (cols: number, rows: number) => void;
+  readonly insertBlock: (block: InsertBlockInput) => boolean;
   /**
    * 应用待确认的中文排版计划（对话框「应用」按钮）。
    *

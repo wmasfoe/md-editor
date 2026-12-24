@@ -984,6 +984,8 @@ export const en: TranslationSchema = {
     folderMissing: "The opened folder no longer exists. Folder syncing has stopped.",
     folderRefreshFailed: "Failed to refresh the folder. Automatic syncing has stopped.",
     editorNotReady: "Editor is not ready to apply this modification.",
+    blockInsertionStale: "The document changed. Reopen the insertion dialog and try again.",
+    blockInsertionFailed: "Could not insert the block here. Check the selection and try again.",
     editorApplyFailed: "Editor failed to apply modification: {{status}}.",
     switchModeFailed: "Editor is not ready to switch mode.",
     noRecentFiles: "No recent files",

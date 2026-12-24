@@ -988,6 +988,8 @@ export const ja: TranslationSchema = {
     folderMissing: "開いているフォルダーは存在しません。同期を停止しました。",
     folderRefreshFailed: "フォルダーの更新に失敗しました。自動同期を停止しました。",
     editorNotReady: "エディタの準備が完了していないため、変更を適用できません。",
+    blockInsertionStale: "ドキュメントが変更されました。挿入ダイアログを開き直してください。",
+    blockInsertionFailed: "ここにはブロックを挿入できません。選択範囲を確認してください。",
     editorApplyFailed: "エディタに変更を適用できませんでした: {{status}}。",
     switchModeFailed: "エディタの準備が完了していないため、モードを切り替えられません。",
     noRecentFiles: "最近開いたファイルはありません",

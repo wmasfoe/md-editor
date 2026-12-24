@@ -42,8 +42,7 @@ import {
 } from "../typography/cjk-typography";
 import { useCjkTypographyStore } from "../stores/cjk-typography-store";
 import { useEditorUiActions, type HostCommandActionHandlers } from "@md-editor/app-ui";
-import { type CodeMirrorEditorPorts } from "@md-editor/editor";
-import type { MdxComponentPlugin } from "@md-editor/shared/mdx";
+import { type CodeMirrorEditorPorts, type InsertBlockInput } from "@md-editor/editor";
 
 import { useConfirmationStore } from "../stores/confirmation-store";
 import { useDocumentUiStore } from "../stores/document-ui-store";
@@ -182,6 +181,22 @@ export function useDesktopEditorController({
   // 渲染器端口与 AI 取消态。域内动作走 core 的契约，宿主自有动作（文件、设置、关于、
   // 侧栏、AI 写作）走应用层的契约；两份契约在同一份对象上并存。
   // `Required<...>`：接线的宿主必须实现全部 12 个槽位，命令注册了却没有实现会变成静默 no-op。
+  const openBlockInsertion = useCallback(
+    (kind: InsertBlockInput["kind"]) => {
+      const access = getRendererPorts();
+      if (access.status !== "available") {
+        showToast(t("toasts.editorNotReady"));
+        return;
+      }
+      const { ports } = access;
+      if (!ports.isComposing() && !runtime.document.isMutationBusy?.()) ports.flushPendingEdits();
+      useDocumentUiStore
+        .getState()
+        .openBlockInsertion({ kind, target: ports.getSelectionSnapshot() });
+    },
+    [getRendererPorts, showToast, t],
+  );
+
   const commandActions = useMemo<EditorActionHandlers & Required<HostCommandActionHandlers>>(
     () => ({
       newDocument: createNewDocument,
@@ -370,16 +385,13 @@ export function useDesktopEditorController({
         }
       },
       openMdxComponentMenu: async () => {
-        const insertable = runtime.mdxComponents.listInsertable();
-        if (insertable.length === 0) {
+        if (runtime.mdxComponents.listInsertable().length === 0) {
           showToast("当前暂无可插入的 MDX 组件。");
           return;
         }
-        useDocumentUiStore.getState().openMdxComponentMenu();
+        openBlockInsertion("markdown");
       },
-      openInsertTableDialog: async () => {
-        useDocumentUiStore.getState().openInsertTableDialog();
-      },
+      openInsertTableDialog: async () => openBlockInsertion("table"),
       // 中文排版规范化：先向编辑器要计划（受保护范围由语法侧判定），再由对话框展示 diff。
       // 这里不直接改文档：确认走 `applyCjkTypography`，过期预览不会落地。
       openCjkTypography: async () => {
@@ -630,6 +642,7 @@ export function useDesktopEditorController({
     [
       createNewDocument,
       getRendererPorts,
+      openBlockInsertion,
       openAbout,
       openDocument,
       openFolder,
@@ -968,66 +981,48 @@ export function useDesktopEditorController({
     }
   }, [snapshot.documentGeneration, getRendererPorts]);
 
-  // --- insertMdxComponent ---
-  const insertMdxComponent = useCallback(
-    async (plugin: MdxComponentPlugin) => {
-      const snippet = plugin.insert?.createSnippet();
-      if (!snippet) {
-        showToast("该 MDX 组件没有可插入模板。");
-        return;
+  const insertBlock = useCallback(
+    (block: InsertBlockInput): boolean => {
+      const pending = useDocumentUiStore.getState().pendingBlockInsertion;
+      if (!pending || pending.kind !== block.kind) return false;
+      const access = getRendererPorts();
+      if (access.status !== "available") {
+        showToast(t("toasts.editorNotReady"));
+        return false;
       }
-      const portsAccess = getRendererPorts();
-      if (portsAccess.status !== "available") {
-        showToast("当前编辑器未就绪。");
-        return;
-      }
-      const ports = portsAccess.ports;
-      const selection = ports.getSelectionSnapshot();
-      const currentSnapshot = runtime.document.getSnapshot();
-      const markdown = currentSnapshot.markdown;
-
-      const before = markdown.slice(0, selection.from);
-      const after = markdown.slice(selection.to);
-
-      // 规范块级组件换行，确保与上下文独立成块
-      let prefix = "";
-      if (before.length > 0 && !before.endsWith("\n\n")) {
-        prefix = before.endsWith("\n") ? "\n" : "\n\n";
-      }
-
-      let suffix = "";
-      if (after.length > 0 && !after.startsWith("\n\n")) {
-        suffix = after.startsWith("\n") ? "\n" : "\n\n";
-      }
-
-      const insertText = `${prefix}${snippet}${suffix}`;
-      const nextMarkdown = `${before}${insertText}${after}`;
-
-      const submission = ports.applyExternalEdit({
-        operationId: `desktop:insert-mdx:${crypto.randomUUID()}`,
-        markdown: nextMarkdown,
-        expectedGeneration: currentSnapshot.documentGeneration,
-        expectedContentRevision: currentSnapshot.contentRevision,
-        selection: { anchor: before.length + prefix.length + snippet.length },
-      });
-
-      const queued = submission.status === "queued-composition";
-      const result = queued ? await submission.settled : submission;
-      if (
-        queued &&
-        runtime.document.getSnapshot().documentGeneration !== currentSnapshot.documentGeneration
-      )
-        return;
-      if (result.status === "applied" || result.status === "noop") {
-        setHasActiveDocument(true);
-        setOpenedAsset(null);
-        showToast(null);
-        ports.focus();
-      } else if (!queued) {
-        showToast(`未能插入 MDX 组件：${result.status}。`);
+      const { ports } = access;
+      const result = ports.insertBlock(block, pending.target);
+      switch (result.status) {
+        case "applied":
+          setHasActiveDocument(true);
+          setOpenedAsset(null);
+          showToast(null);
+          requestAnimationFrame(() => {
+            const current = getRendererPorts();
+            if (
+              current.status === "available" &&
+              current.ports === ports &&
+              useDocumentUiStore.getState().pendingBlockInsertion === null &&
+              ports.getSelectionSnapshot().documentGeneration === pending.target.documentGeneration
+            ) {
+              ports.focus();
+            }
+          });
+          return true;
+        case "composing":
+          showToast(t("cjkTypography.composing"));
+          return false;
+        case "stale":
+          showToast(t("toasts.blockInsertionStale"));
+          return false;
+        case "noop":
+          return true;
+        default:
+          showToast(t("toasts.blockInsertionFailed"));
+          return false;
       }
     },
-    [getRendererPorts, setHasActiveDocument, setOpenedAsset, showToast],
+    [getRendererPorts, setHasActiveDocument, setOpenedAsset, showToast, t],
   );
 
   // --- applyCjkTypography ---
@@ -1053,63 +1048,6 @@ export function useDesktopEditorController({
     }
     showToast(t(cjkTypographyNoticeKey(result.notice)));
   }, [getRendererPorts, showToast, t]);
-
-  // --- insertTable ---
-  const insertTable = useCallback(
-    async (cols: number, rows: number) => {
-      const snippet = createTableMarkdown(cols, rows);
-      const portsAccess = getRendererPorts();
-      if (portsAccess.status !== "available") {
-        showToast("当前编辑器未就绪。");
-        return;
-      }
-      const ports = portsAccess.ports;
-      const selection = ports.getSelectionSnapshot();
-      const currentSnapshot = runtime.document.getSnapshot();
-      const markdown = currentSnapshot.markdown;
-
-      const before = markdown.slice(0, selection.from);
-      const after = markdown.slice(selection.to);
-
-      let prefix = "";
-      if (before.length > 0 && !before.endsWith("\n\n")) {
-        prefix = before.endsWith("\n") ? "\n" : "\n\n";
-      }
-
-      let suffix = "";
-      if (after.length > 0 && !after.startsWith("\n\n")) {
-        suffix = after.startsWith("\n") ? "\n" : "\n\n";
-      }
-
-      const insertText = `${prefix}${snippet}${suffix}`;
-      const nextMarkdown = `${before}${insertText}${after}`;
-
-      const submission = ports.applyExternalEdit({
-        operationId: `desktop:insert-table:${crypto.randomUUID()}`,
-        markdown: nextMarkdown,
-        expectedGeneration: currentSnapshot.documentGeneration,
-        expectedContentRevision: currentSnapshot.contentRevision,
-        selection: "preserve-offset-clamped",
-      });
-
-      const queued = submission.status === "queued-composition";
-      const result = queued ? await submission.settled : submission;
-      if (
-        queued &&
-        runtime.document.getSnapshot().documentGeneration !== currentSnapshot.documentGeneration
-      )
-        return;
-      if (result.status === "applied" || result.status === "noop") {
-        setHasActiveDocument(true);
-        setOpenedAsset(null);
-        showToast(null);
-        ports.focus();
-      } else if (!queued) {
-        showToast(`未能插入表格：${result.status}。`);
-      }
-    },
-    [getRendererPorts, setHasActiveDocument, setOpenedAsset, showToast],
-  );
 
   // --- 外部磁盘变更：监听当前文档并落地三向裁决 ---
   //
@@ -1176,25 +1114,10 @@ export function useDesktopEditorController({
     openRecentFile,
     openWysiwygLink,
     runEditorUpdateAction,
-    insertMdxComponent,
-    insertTable,
+    insertBlock,
     applyCjkTypography,
     refreshFolderForDocumentPath,
     openAbout,
     resolveExternalConflict,
   };
-}
-
-export function createTableMarkdown(cols: number, rows: number): string {
-  const safeCols = Math.max(1, Math.min(100, Math.floor(cols) || 1));
-  const safeRows = Math.max(1, Math.min(100, Math.floor(rows) || 1));
-
-  const headerRow = `| ${Array(safeCols).fill("   ").join(" | ")} |`;
-  const delimiterRow = `| ${Array(safeCols).fill("---").join(" | ")} |`;
-  const bodyRowCount = safeRows - 1;
-  const bodyRows = Array.from({ length: bodyRowCount }, () => {
-    return `| ${Array(safeCols).fill("   ").join(" | ")} |`;
-  });
-
-  return [headerRow, delimiterRow, ...bodyRows].join("\n");
 }
