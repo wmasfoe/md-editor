@@ -32,10 +32,9 @@ import type { MdxComponentLookup } from "../wysiwyg/projections/mdx-projection.t
 import type { WysiwygProjectionSnapshot } from "../wysiwyg/state/types.ts";
 import type { ImagePreviewResolver } from "../wysiwyg/view/image-resolver.ts";
 import type {
-  AiSuggestionInput,
-  AiSuggestionLabels,
-  AiSuggestionValue,
-  AiSuggestionAcceptedEvent,
+  SuggestionInput,
+  SuggestionLabels,
+  SuggestionAcceptedEvent,
 } from "../wysiwyg/view/suggestion-model.ts";
 import type { DocumentLinterOptions } from "../lint/types.ts";
 import type { MarkdownLintEngine } from "../lint/engine.ts";
@@ -131,10 +130,10 @@ export interface CodeMirrorRendererOptions {
   readonly markdownlint?: MarkdownLintEngine;
   /** 可选语法扩展插件列表（纯增量加载，未配置时保持标准 CommonMark/GFM） */
   readonly plugins?: readonly MarkdownSyntaxPlugin[];
-  /** AI 建议徽标国际化文案 */
-  readonly aiSuggestionLabels?: AiSuggestionLabels;
-  /** 用户采纳一项 AI 建议并插入文本后回调（不影响采纳本身） */
-  readonly onAiSuggestionAccepted?: (event: AiSuggestionAcceptedEvent) => void;
+  /** Host-localized suggestion chrome labels. */
+  readonly suggestionLabels?: SuggestionLabels;
+  /** Called once for each accepted suggestion transaction that changed text. */
+  readonly onSuggestionAccepted?: (event: SuggestionAcceptedEvent) => void;
 }
 
 export interface ExternalEditRequest {
@@ -242,11 +241,11 @@ export interface CodeMirrorRenderer {
    */
   setMdxMode(enabled: MdxModePolicy): { readonly status: "applied" | "noop" | "destroyed" };
   setHostVisibility(hidden: boolean): void;
-  showSuggestion(suggestion: AiSuggestionInput): void;
-  setAiSuggestionLabels(labels: AiSuggestionLabels): void;
+  showSuggestion(suggestion: SuggestionInput): void;
+  setSuggestionLabels(labels: SuggestionLabels | undefined): void;
   acceptSuggestion(): boolean;
   dismissSuggestion(): boolean;
-  getSuggestion(): AiSuggestionValue | null;
+  getSuggestion(): SuggestionInput | null;
   /** Read cached counters only when the renderer represents this exact snapshot. */
   getDocumentMetrics?(
     snapshot: Pick<DocumentSnapshot, "documentGeneration" | "contentRevision">,

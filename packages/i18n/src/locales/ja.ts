@@ -786,6 +786,9 @@ export const ja: TranslationSchema = {
       dismiss: "破棄",
       kindFix: "修正",
       kindStyle: "スタイル",
+      viewportAbove: "上に提案",
+      viewportBelow: "下に提案",
+      viewportLocate: "移動",
     },
   },
   commands: {

@@ -43,6 +43,8 @@ import { useImagePaste } from "./lib/use-image-paste";
 // 放在 App 而非入口：入口若静态 import i18n，会把四份语言包拉进启动路径。
 configureI18n({ syncDocumentLang: true });
 
+let webSuggestionSequence = 0;
+
 export function App() {
   const [settings, setSettings] = useState<WebSettings>(() => loadWebSettings());
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -474,12 +476,17 @@ function MainWebEditorApp({
         showToast(t("toasts.aiNoSuggestion"));
         return;
       }
+      webSuggestionSequence += 1;
       ports.showSuggestion({
-        items: [{ from: cursorPos, to: cursorPos, text: result.continuation }],
+        items: [
+          {
+            id: `web-continuation-${webSuggestionSequence}`,
+            from: cursorPos,
+            to: cursorPos,
+            text: result.continuation,
+          },
+        ],
         activeIndex: 0,
-        from: cursorPos,
-        to: cursorPos,
-        text: result.continuation,
         labels: {
           accept: t("editor.suggestion.accept"),
           dismiss: t("editor.suggestion.dismiss"),

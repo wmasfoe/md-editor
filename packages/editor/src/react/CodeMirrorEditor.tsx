@@ -18,8 +18,8 @@ import {
   setPortsMdxMode,
 } from "../bridge.ts";
 import type {
-  AiSuggestionAcceptedEvent,
-  AiSuggestionLabels,
+  SuggestionAcceptedEvent,
+  SuggestionLabels,
 } from "../wysiwyg/view/suggestion-model.ts";
 import type { MdxModePolicy } from "../renderer/types.ts";
 import { compileEditorTheme } from "../theme/compile.ts";
@@ -85,10 +85,10 @@ export interface CodeMirrorEditorProps {
   readonly onCursorLineChange?: (line: number) => void;
   /** 声明式语法扩展插件列表（纯增量加载）。 */
   readonly plugins?: readonly MarkdownSyntaxPlugin[];
-  /** AI 建议徽标国际化标签配置 */
-  readonly aiSuggestionLabels?: AiSuggestionLabels;
-  /** 用户采纳一项 AI 建议后回调 */
-  readonly onAiSuggestionAccepted?: (event: AiSuggestionAcceptedEvent) => void;
+  /** Host-localized suggestion chrome labels. */
+  readonly suggestionLabels?: SuggestionLabels;
+  /** Called once for each accepted suggestion transaction that changed text. */
+  readonly onSuggestionAccepted?: (event: SuggestionAcceptedEvent) => void;
   readonly onSyncError?: (error: CodeMirrorEditorSyncError) => void;
   readonly onQueuedExternalEditResult?: (result: CodeMirrorEditorExternalEditSettlement) => void;
   readonly onRendererPortsChange?: (ports: CodeMirrorEditorPorts | null) => void;
@@ -118,8 +118,8 @@ export function CodeMirrorEditor({
   openLinkTarget,
   onCursorLineChange,
   plugins,
-  aiSuggestionLabels,
-  onAiSuggestionAccepted,
+  suggestionLabels,
+  onSuggestionAccepted,
   onSyncError,
   onQueuedExternalEditResult,
   onRendererPortsChange,
@@ -139,8 +139,8 @@ export function CodeMirrorEditor({
     openLinkTarget,
     onCursorLineChange,
     plugins,
-    aiSuggestionLabels,
-    onAiSuggestionAccepted,
+    suggestionLabels,
+    onSuggestionAccepted,
     enableMarkdownLint,
     language,
     translateEditorMessage,
@@ -159,8 +159,8 @@ export function CodeMirrorEditor({
     openLinkTarget,
     onCursorLineChange,
     plugins,
-    aiSuggestionLabels,
-    onAiSuggestionAccepted,
+    suggestionLabels,
+    onSuggestionAccepted,
     enableMarkdownLint,
     language,
     translateEditorMessage,
@@ -201,8 +201,8 @@ export function CodeMirrorEditor({
             return writer(text);
           }
         : undefined,
-      onAiSuggestionAccepted(event) {
-        callbacksRef.current.onAiSuggestionAccepted?.(event);
+      onSuggestionAccepted(event) {
+        callbacksRef.current.onSuggestionAccepted?.(event);
       },
       onCursorLineChange(line) {
         callbacksRef.current.onCursorLineChange?.(line);
@@ -218,7 +218,7 @@ export function CodeMirrorEditor({
       mdxComponents: callbacksRef.current.mdxComponents,
       openLinkTarget: callbacksRef.current.openLinkTarget,
       plugins: callbacksRef.current.plugins,
-      aiSuggestionLabels: callbacksRef.current.aiSuggestionLabels,
+      suggestionLabels: callbacksRef.current.suggestionLabels,
       enableMarkdownLint: callbacksRef.current.enableMarkdownLint,
       language: callbacksRef.current.language,
       translateEditorMessage: (key, fallback) =>
@@ -282,10 +282,9 @@ export function CodeMirrorEditor({
   }, [themeSignature]);
 
   useLayoutEffect(() => {
-    if (aiSuggestionLabels) {
-      bridgeRef.current?.ports.setAiSuggestionLabels(aiSuggestionLabels);
-    }
-  }, [aiSuggestionLabels]);
+    // Passing undefined resets the renderer facet to the library defaults.
+    bridgeRef.current?.ports.setSuggestionLabels(suggestionLabels);
+  }, [suggestionLabels]);
 
   useLayoutEffect(() => {
     // 字体、字号、字重、字距、行高或版心变动会改变文本测量和坐标，通知 CodeMirror 丢弃旧测量缓存。

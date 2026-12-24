@@ -81,7 +81,7 @@ export function isTabEscapeClosedKind(kind: MarkdownSyntaxKind): boolean {
   return CLOSED_BOUNDARY_KINDS.has(kind);
 }
 
-/** IME / 组合输入护栏：与 `canAcceptAiSuggestion` / `canRunCodeBlockCommand` 同模式 */
+/** IME / 组合输入护栏：与 `canAcceptSuggestion` / `canRunCodeBlockCommand` 同模式 */
 function canEscapeBracket(view: EditorView): boolean {
   const projection = view.state.field(wysiwygProjectionField, false);
   return !view.composing && (!projection || projection.compositionGuardRanges.length === 0);

@@ -16,7 +16,7 @@ import { keymap, type EditorView } from "@codemirror/view";
 import { codeBlockTab } from "../editing/code-block-commands.ts";
 import { escapeBracket } from "./bracket-escape-command.ts";
 import { structuredTab } from "../editing/markdown-commands.ts";
-import { acceptAiSuggestion, aiSuggestionField } from "../view/suggestion.ts";
+import { acceptSuggestion, suggestionField } from "../view/suggestion.ts";
 import { wysiwygProjectionField } from "../state/projection-field.ts";
 import { editorModeField } from "../../mode.ts";
 import { dispatchTabActions, type TabAction } from "./tab-arbiter.ts";
@@ -26,7 +26,7 @@ import { insertIndent } from "../editing/paragraph-indent.ts";
 /** view 闭包版执行器表（轮1 concern-7：映射供给 runner，迭代归 tab-arbiter） */
 function executorsFor(view: EditorView): Partial<Record<TabAction, () => boolean>> {
   return {
-    "accept-suggestion": () => acceptAiSuggestion(view),
+    "accept-suggestion": () => acceptSuggestion(view),
     // 代码块内单元格语义不存在（纯函数已在表格上下文剔除本动作）
     "code-block": () => codeBlockTab(view),
     "escape-bracket": () => escapeBracket(view),
@@ -39,7 +39,7 @@ function executorsFor(view: EditorView): Partial<Record<TabAction, () => boolean
 /**
  * CM6 腿的上下文构造（接入层：只取事实，不含决策语义）。
  *
- * - `composing`：与 `canEscapeBracket` / `canRunCodeBlockCommand` / `canAcceptAiSuggestion`
+ * - `composing`：与 `canEscapeBracket` / `canRunCodeBlockCommand` / `canAcceptSuggestion`
  *   同源的双重护栏（`view.composing` + 投影期 `compositionGuardRanges`）。
  * - `inTableCell`：**恒 false** —— 表格单元格 Tab 被 `table-widget.ts` 的 DOM keydown
  *   `stopPropagation` 先行拦截（I2c 实证「任何 Prec 都够不着」），keymap 腿看不到单元格。
@@ -53,7 +53,7 @@ function buildTabArbiterContext(view: EditorView): {
   const projection = view.state.field(wysiwygProjectionField, false);
   return {
     composing: view.composing || (projection?.compositionGuardRanges.length ?? 0) > 0,
-    suggestionActive: view.state.field(aiSuggestionField, false) !== null,
+    suggestionActive: view.state.field(suggestionField, false) !== null,
     inTableCell: false,
     // S3：编辑轴事实（源码模式不参与括号/链接跳出）
     sourceMode: view.state.field(editorModeField, false) === "source",

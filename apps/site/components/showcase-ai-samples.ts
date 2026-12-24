@@ -5,6 +5,7 @@
 import type { Locale } from "../lib/i18n/types";
 
 export interface AiGrammarItem {
+  readonly id: string;
   readonly from: number;
   readonly to: number;
   readonly text: string;
@@ -40,6 +41,7 @@ function buildGrammarItems(
     }
     const to = from + raw.originalText.length;
     items.push({
+      id: `grammar-${items.length}`,
       from,
       to,
       text: raw.replacement,

@@ -24,7 +24,7 @@ import {
   wysiwygProjectionField,
 } from "../../src/wysiwyg/state/projection-field.ts";
 import { wysiwygChangeProtection } from "../../src/wysiwyg/state/change-protection.ts";
-import { aiSuggestionField } from "../../src/wysiwyg/view/suggestion.ts";
+import { suggestionField } from "../../src/wysiwyg/view/suggestion.ts";
 import {
   commitTableCell,
   commitTableCellRange,
@@ -58,7 +58,7 @@ function createState(doc: string, withHistory = false): EditorState {
       configureWysiwygProjectionFeatures(["tables"]),
       wysiwygProjectionField,
       wysiwygChangeProtection,
-      aiSuggestionField,
+      suggestionField,
     ],
   });
 }

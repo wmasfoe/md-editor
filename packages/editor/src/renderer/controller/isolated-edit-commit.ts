@@ -21,7 +21,7 @@ import {
 } from "@codemirror/state";
 import type { DocumentProtocolContext } from "./document-protocol.ts";
 import { dispatchReservedTransaction } from "../../origin.ts";
-import { aiSuggestionAcceptedAnnotation } from "../../wysiwyg/view/suggestion-model.ts";
+import { suggestionAcceptedAnnotation } from "../../wysiwyg/view/suggestion-model.ts";
 import type { CodeMirrorRendererOptions } from "../types.ts";
 import { authorizeWysiwygProtectedChange } from "../../wysiwyg/state/change-authorization.ts";
 
@@ -103,7 +103,7 @@ export function commitViewTransaction(
 export function commitIsolatedViewEdit(
   context: Pick<DocumentProtocolContext, "view" | "commitViewTransaction">,
   spec: IsolatedEditSpec,
-  onAccepted: CodeMirrorRendererOptions["onAiSuggestionAccepted"],
+  onAccepted: CodeMirrorRendererOptions["onSuggestionAccepted"],
 ): boolean {
   const start = context.view.state;
   const expected = start.changes(spec.changes).apply(start.doc);
@@ -111,7 +111,7 @@ export function commitIsolatedViewEdit(
   const transaction = start.update(isolatedViewEditTransaction(spec));
   if (!expected.eq(transaction.newDoc) || !context.commitViewTransaction(transaction)) return false;
 
-  const accepted = transaction.annotation(aiSuggestionAcceptedAnnotation);
+  const accepted = transaction.annotation(suggestionAcceptedAnnotation);
   if (accepted) {
     try {
       onAccepted?.(accepted);

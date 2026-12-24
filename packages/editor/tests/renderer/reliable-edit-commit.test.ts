@@ -28,7 +28,7 @@ function setup(
     parent,
     document: state,
     onSyncError,
-    onAiSuggestionAccepted: accepted,
+    onSuggestionAccepted: accepted,
     onQueuedExternalEditResult(result) {
       settlements.push(result);
       onSettled?.(result);
@@ -89,7 +89,7 @@ describe("confirmed document edits", () => {
     if (plan.status !== "planned") throw new Error("Expected a plan");
     const lock = state.reserveExternalEdit(editor.request("hold", ""));
     if (lock.status !== "reserved") throw new Error("Expected a reservation");
-    ports.showSuggestion({ from: 0, to: 5, text: "suggested", kind: "fix" });
+    ports.showSuggestion({ items: [{ id: "accepted-edit", from: 0, to: 5, text: "suggested" }] });
     ports.acceptSuggestion(); // The first activation may only reveal the suggestion.
     const before = state.getSnapshot();
     const viewBefore = view.state;
@@ -113,6 +113,18 @@ describe("confirmed document edits", () => {
     expect(ports.undo()).toBe(true);
     expect(redo(view)).toBe(true);
     expect(accepted).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not count typing a suggestion's text or replaying that edit as an acceptance", () => {
+    const { accepted, ports, state, view } = setup("abc");
+    ports.setSelection(3, 3);
+    ports.showSuggestion({ items: [{ id: "manual", from: 3, to: 3, text: " typed" }] });
+    view.dispatch({ changes: { from: 3, insert: " typed" }, userEvent: "input.type" });
+    expect(state.getSnapshot().markdown).toBe("abc typed");
+    expect(accepted).not.toHaveBeenCalled();
+    expect(ports.undo()).toBe(true);
+    expect(ports.redo()).toBe(true);
+    expect(accepted).not.toHaveBeenCalled();
   });
 
   it("reports formatting and history only after the actual editor transaction commits", () => {

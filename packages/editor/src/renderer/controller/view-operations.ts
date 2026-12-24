@@ -29,15 +29,12 @@ import { openSearchPanel } from "@codemirror/search";
 import { setDiagnostics } from "@codemirror/lint";
 import { rendererTransactionOrigin } from "../../origin.ts";
 import {
-  acceptAiSuggestion,
-  aiSuggestionField,
-  dismissAiSuggestion,
-  setAiSuggestionEffect,
+  acceptSuggestion,
+  suggestionField,
+  dismissSuggestion,
+  setSuggestionEffect,
 } from "../../wysiwyg/view/suggestion.ts";
-import {
-  type AiSuggestionValue,
-  type AiSuggestionInput,
-} from "../../wysiwyg/view/suggestion-model.ts";
+import { toSuggestionInput, type SuggestionInput } from "../../wysiwyg/view/suggestion-model.ts";
 import {
   setTypewriterModeEffect,
   typewriterModeField,
@@ -471,21 +468,22 @@ export function clearViewMarkdownLint(view: RendererViewAdapter): void {
   clearMarkdownLintCommand(target);
 }
 
-/** 采纳 AI 续写建议 */
-export function acceptViewAiSuggestion(view: RendererViewAdapter): boolean {
+/** Accept the active suggestion. */
+export function acceptViewSuggestion(view: RendererViewAdapter): boolean {
   const cmView = view as unknown as EditorView | null;
-  return Boolean(cmView && acceptAiSuggestion(cmView));
+  return Boolean(cmView && acceptSuggestion(cmView));
 }
 
-/** 放弃 AI 续写建议 */
-export function dismissViewAiSuggestion(view: RendererViewAdapter): boolean {
+/** Dismiss the active suggestion without changing the document. */
+export function dismissViewSuggestion(view: RendererViewAdapter): boolean {
   const cmView = view as unknown as EditorView | null;
-  return Boolean(cmView && dismissAiSuggestion(cmView));
+  return Boolean(cmView && dismissSuggestion(cmView));
 }
 
-/** 读取当前 AI 建议内容 */
-export function readViewAiSuggestion(view: RendererViewAdapter): AiSuggestionValue | null {
-  return view.state.field(aiSuggestionField, false) ?? null;
+/** Read the active suggestion queue in its public shape. */
+export function readViewSuggestion(view: RendererViewAdapter): SuggestionInput | null {
+  const state = view.state.field(suggestionField, false);
+  return state ? toSuggestionInput(state) : null;
 }
 
 /** 重新计算并在视图上派发 Markdown 诊断标记 */
@@ -534,10 +532,7 @@ export function setViewLanguage(
 }
 
 /** Present a suggestion through the same view pipeline as accept/dismiss. */
-export function showViewAiSuggestion(
-  view: RendererViewAdapter,
-  suggestion: AiSuggestionInput,
-): void {
-  view.dispatch({ effects: setAiSuggestionEffect.of(suggestion) });
+export function showViewSuggestion(view: RendererViewAdapter, suggestion: SuggestionInput): void {
+  view.dispatch({ effects: setSuggestionEffect.of(suggestion) });
   view.focus();
 }

@@ -434,7 +434,7 @@ M5/M6 完成后，用户对行首控件区提出三点反馈：`.cm-content` 左
 结合折镜（FoldingMirror）纸上排版、12 项动效设计原则与能力边界设计原则，落地 AI 写作与审批式建议系统：
 1. **纸质主题与微交互**：新增 `paper-light`（宣纸）与 `charcoal-dark`（炭焙）双模内置主题，配置霞鹜文楷字体栈、朱砂红印章强调色与 1.88 行高；代码块三段式 Header 卡片与就地微发光表格。
 2. **AI 审批式建议内核（Approval-First Diff Stream）**：
-   - `packages/editor/src/wysiwyg/view/suggestion.ts`：实现 `aiSuggestionField`、`aiSuggestionDecorations`、`setAiSuggestionEffect`；
+   - `packages/editor/src/wysiwyg/view/suggestion.ts`：实现 `suggestionField`、`suggestionDecorations`、`setSuggestionEffect`；
    - 续写（Continuation）：光标处渲染幽灵文本卡片（Ghost Text）及 `[Tab 接受 · Esc 取消]` 徽标；
    - 重写/语法修复（Rewrite/Edit）：原内容删除线高亮 + 绿色新增候选词；
    - 快捷键交互：`Tab` / `Cmd+Enter` 接受建议并以单次事务写入撤销历史（`isolateHistory`），`Escape` 驳回建议，光标移出或普通键入自动失效。

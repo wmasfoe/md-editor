@@ -31,10 +31,9 @@ import {
   type MdxModePolicy,
 } from "./renderer/index.ts";
 import type {
-  AiSuggestionInput,
-  AiSuggestionLabels,
-  AiSuggestionValue,
-  AiSuggestionAcceptedEvent,
+  SuggestionInput,
+  SuggestionLabels,
+  SuggestionAcceptedEvent,
 } from "./wysiwyg/view/suggestion-model.ts";
 import type {
   EditorSelectionSnapshot,
@@ -107,11 +106,11 @@ export interface CodeMirrorEditorPorts {
   recomputeMarkdownLint(): MarkdownLintPortResult;
   setLanguage(language: string | undefined): MarkdownLintPortResult;
   setHostVisibility(hidden: boolean): void;
-  showSuggestion(suggestion: AiSuggestionInput): void;
-  setAiSuggestionLabels(labels: AiSuggestionLabels): void;
+  showSuggestion(suggestion: SuggestionInput): void;
+  setSuggestionLabels(labels: SuggestionLabels | undefined): void;
   acceptSuggestion(): boolean;
   dismissSuggestion(): boolean;
-  getSuggestion(): AiSuggestionValue | null;
+  getSuggestion(): SuggestionInput | null;
   /** Read cached counters only when the renderer represents this exact snapshot. */
   getDocumentMetrics?(
     snapshot: Pick<DocumentSnapshot, "documentGeneration" | "contentRevision">,
@@ -276,8 +275,8 @@ export interface CodeMirrorEditorBridgeOptions {
   readonly markdownlint?: MarkdownLintEngine;
   /** 可选语法扩展插件列表（声明式） */
   readonly plugins?: readonly MarkdownSyntaxPlugin[];
-  readonly aiSuggestionLabels?: AiSuggestionLabels;
-  readonly onAiSuggestionAccepted?: (event: AiSuggestionAcceptedEvent) => void;
+  readonly suggestionLabels?: SuggestionLabels;
+  readonly onSuggestionAccepted?: (event: SuggestionAcceptedEvent) => void;
   readonly onSyncError: (error: CodeMirrorEditorSyncError) => void;
   readonly onQueuedExternalEditResult: (result: CodeMirrorEditorExternalEditSettlement) => void;
 }
@@ -441,8 +440,8 @@ export function createCodeMirrorEditorBridge(
     openLinkTarget: options.openLinkTarget,
     onCursorLineChange: options.onCursorLineChange,
     plugins: options.plugins,
-    aiSuggestionLabels: options.aiSuggestionLabels,
-    onAiSuggestionAccepted: options.onAiSuggestionAccepted,
+    suggestionLabels: options.suggestionLabels,
+    onSuggestionAccepted: options.onSuggestionAccepted,
     enableMarkdownLint: options.enableMarkdownLint,
     onEditorChange(change) {
       const result = options.document.applyEditorChange(change.markdown, change.origin);
@@ -537,8 +536,9 @@ export function createCodeMirrorEditorBridge(
     recomputeMarkdownLint: () => renderer.recomputeMarkdownLint(),
     setLanguage: (language: string | undefined) => renderer.setLanguage(language),
     setHostVisibility: (hidden: boolean) => renderer.setHostVisibility(hidden),
-    showSuggestion: (suggestion: AiSuggestionInput) => renderer.showSuggestion(suggestion),
-    setAiSuggestionLabels: (labels: AiSuggestionLabels) => renderer.setAiSuggestionLabels(labels),
+    showSuggestion: (suggestion: SuggestionInput) => renderer.showSuggestion(suggestion),
+    setSuggestionLabels: (labels: SuggestionLabels | undefined) =>
+      renderer.setSuggestionLabels(labels),
     acceptSuggestion: () => renderer.acceptSuggestion(),
     dismissSuggestion: () => renderer.dismissSuggestion(),
     getSuggestion: () => renderer.getSuggestion(),

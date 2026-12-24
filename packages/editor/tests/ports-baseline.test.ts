@@ -81,11 +81,8 @@ describe("B-1 getSelectionSnapshot 的返回形状", () => {
 });
 
 const suggestion = (from: number, to: number, text: string) => ({
-  items: [{ from, to, text }],
+  items: [{ id: `baseline-${from}-${to}-${text}`, from, to, text }],
   activeIndex: 0,
-  from,
-  to,
-  text,
 });
 
 describe("B-7 selection metadata ports", () => {

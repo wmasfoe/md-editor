@@ -755,6 +755,9 @@ export const zh = {
       dismiss: "取消",
       kindFix: "修正",
       kindStyle: "风格",
+      viewportAbove: "上方建议",
+      viewportBelow: "下方建议",
+      viewportLocate: "定位",
     },
   },
   commands: {

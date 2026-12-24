@@ -14,7 +14,7 @@ import type {
   ModeRequest,
 } from "@md-editor/core";
 import type { MarkdownSyntaxPlugin } from "@md-editor/plugin-sdk/syntax";
-import type { AiSuggestionInput, AiSuggestionLabels } from "../wysiwyg/view/suggestion-model.ts";
+import type { SuggestionInput, SuggestionLabels } from "../wysiwyg/view/suggestion-model.ts";
 import type { InsertBlockInput } from "../wysiwyg/editing/block-insertion.ts";
 import type {
   EditorSelectionSnapshot,
@@ -94,8 +94,9 @@ function createRendererFacade(controller: CodeMirrorRendererController): CodeMir
     // 私有：MDX 模式配置槽重配（供包内 React 层在策略变化时调用）。
     setMdxMode: (enabled: MdxModePolicy) => controller.setMdxMode(enabled),
     setHostVisibility: (hidden: boolean) => controller.setHostVisibility(hidden),
-    showSuggestion: (suggestion: AiSuggestionInput) => controller.showSuggestion(suggestion),
-    setAiSuggestionLabels: (labels: AiSuggestionLabels) => controller.setAiSuggestionLabels(labels),
+    showSuggestion: (suggestion: SuggestionInput) => controller.showSuggestion(suggestion),
+    setSuggestionLabels: (labels: SuggestionLabels | undefined) =>
+      controller.setSuggestionLabels(labels),
     acceptSuggestion: () => controller.acceptSuggestion(),
     moveBlockUp: () => controller.moveBlockUp(),
     moveBlockDown: () => controller.moveBlockDown(),

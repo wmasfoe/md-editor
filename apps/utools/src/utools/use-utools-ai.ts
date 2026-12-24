@@ -24,6 +24,12 @@ export interface UseUtoolsAiOptions {
   readonly onOpenSettings: () => void;
 }
 
+let utoolsSuggestionSequence = 0;
+function nextUtoolsSuggestionId(prefix: string): string {
+  utoolsSuggestionSequence += 1;
+  return `utools-${prefix}-${utoolsSuggestionSequence}`;
+}
+
 export function useUtoolsAi({
   settings,
   getEditorPorts,
@@ -90,11 +96,15 @@ export function useUtoolsAi({
       }
 
       ports.showSuggestion({
-        items: [{ from: cursorPos, to: cursorPos, text: result.continuation }],
+        items: [
+          {
+            id: nextUtoolsSuggestionId("continuation"),
+            from: cursorPos,
+            to: cursorPos,
+            text: result.continuation,
+          },
+        ],
         activeIndex: 0,
-        from: cursorPos,
-        to: cursorPos,
-        text: result.continuation,
       });
     } catch (err) {
       console.error(err);
@@ -195,6 +205,7 @@ export function useUtoolsAi({
           }
 
           return {
+            id: nextUtoolsSuggestionId("grammar"),
             from: itemFrom,
             to: itemTo,
             text: diff.replacement,
@@ -210,11 +221,6 @@ export function useUtoolsAi({
         ports.showSuggestion({
           items,
           activeIndex: 0,
-          from: items[0].from,
-          to: items[0].to,
-          text: items[0].text,
-          originalText: items[0].originalText,
-          explanation: items[0].explanation,
         });
         showToast(
           items[0].explanation

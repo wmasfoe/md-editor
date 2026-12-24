@@ -756,6 +756,9 @@ export const zhHant: TranslationSchema = {
       dismiss: "取消",
       kindFix: "修正",
       kindStyle: "風格",
+      viewportAbove: "上方建議",
+      viewportBelow: "下方建議",
+      viewportLocate: "定位",
     },
   },
   commands: {

@@ -8,10 +8,10 @@ import { markdownRangeIndexField, mdxModeFacet } from "../../src/markdown/range-
 import { editorModeField } from "../../src/mode.ts";
 import { wysiwygChangeProtection } from "../../src/wysiwyg/state/change-protection.ts";
 import {
-  acceptAiSuggestion,
-  aiSuggestionExtension,
-  aiSuggestionField,
-  setAiSuggestionEffect,
+  acceptSuggestion,
+  suggestionExtension,
+  suggestionField,
+  setSuggestionEffect,
 } from "../../src/wysiwyg/view/suggestion.ts";
 import { createWysiwygProjectionExtensions } from "../../src/wysiwyg/index.ts";
 import {
@@ -24,9 +24,9 @@ import { runTabArbiter } from "../../src/wysiwyg/input/tab-arbiter-command.ts";
  * S1 / D-1 阶段 A：AI-Tab 仲裁机制的【复现优先】用例（P5 先锁行为再改）。
  *
  * 目的：在任何编码之前，用真实扩展集证实 pass-1/pass-2 共识评审的判断：
- *   - I2a 代码块体、I2b 列表项内：`acceptAiSuggestion` 的 Tab 绑定本就最先解析 → 期望 🟢 绿（回归锁）
+ *   - I2a 代码块体、I2b 列表项内：`acceptSuggestion` 的 Tab 绑定本就最先解析 → 期望 🟢 绿（回归锁）
  *   - I2c 表格单元格内：DOM keydown 拦截，keymap 够不着 → 期望 🔴 红（真实缺陷）
- *   - I2d IME 组合期：`acceptAiSuggestion` 缺 composing 门控 → 期望 🔴 红（D-1b 真实缺陷）
+ *   - I2d IME 组合期：`acceptSuggestion` 缺 composing 门控 → 期望 🔴 红（D-1b 真实缺陷）
  *
  * 铁律：本文件在「未修复代码」上必须呈现上表的红绿分布。若红绿与预期不符，
  * 说明共识评审的机制判断有误，必须回退到 ralplan 重新定案，不得直接编码。
@@ -57,7 +57,7 @@ function commonExtensions(extra: Extension[] = []): Extension[] {
     editorModeField,
     markdownRangeIndexField,
     wysiwygChangeProtection,
-    aiSuggestionExtension,
+    suggestionExtension,
     createWysiwygProjectionExtensions(PROJECTION_KINDS),
     ...extra,
   ];
@@ -108,7 +108,7 @@ describe("I9 仲裁顺序回归：统一 Tab arbiter 单点派发（D-MB）", ()
     const v1 = createTestView(buildState("正文", 2));
     suggestAt(v1, 2);
     expect(dispatchTabLikeKeymap(v1), "accept 消费 Tab").toBe(true);
-    expect(v1.state.field(aiSuggestionField), "建议被接受后清空").toBeNull();
+    expect(v1.state.field(suggestionField), "建议被接受后清空").toBeNull();
 
     // 第 2 步 code-block：代码块内无建议 → 缩进生效（而非跳出/结构）
     const codeDoc = "```\nfoo(bar)\n```";
@@ -161,7 +161,10 @@ function dispatchTabLikeKeymap(view: EditorView): boolean {
 
 function suggestAt(view: EditorView, at: number) {
   view.dispatch({
-    effects: setAiSuggestionEffect.of({ from: at, to: at, text: "续写。" }),
+    effects: setSuggestionEffect.of({
+      items: [{ id: `tab-${at}`, from: at, to: at, text: "续写。" }],
+      activeIndex: 0,
+    }),
   });
 }
 
@@ -270,9 +273,9 @@ describe("I2 三上下文：AI 建议激活时 Tab 是否被接受（复现优�
     const cursor = doc.indexOf("1") + 1;
     const view = createTestView(buildState(doc, cursor));
     suggestAt(view, cursor);
-    expect(view.state.field(aiSuggestionField)).not.toBeNull();
+    expect(view.state.field(suggestionField)).not.toBeNull();
     expect(dispatchTabLikeKeymap(view)).toBe(true);
-    expect(view.state.field(aiSuggestionField)).toBeNull();
+    expect(view.state.field(suggestionField)).toBeNull();
   });
 
   it("I2b 列表项内 → 🟢 接受建议（回归锁，预期绿）", () => {
@@ -281,7 +284,7 @@ describe("I2 三上下文：AI 建议激活时 Tab 是否被接受（复现优�
     const view = createTestView(buildState(doc, cursor));
     suggestAt(view, cursor);
     expect(dispatchTabLikeKeymap(view)).toBe(true);
-    expect(view.state.field(aiSuggestionField)).toBeNull();
+    expect(view.state.field(suggestionField)).toBeNull();
   });
 
   it("I2c 表格单元格层：keymap 层无缺陷（缺陷定位）", () => {
@@ -301,7 +304,7 @@ describe("I2 三上下文：AI 建议激活时 Tab 是否被接受（复现优�
     const view = createTestView(buildState("正文", 2));
     suggestAt(view, 2);
 
-    // D-1b：`acceptAiSuggestion` 现已具备 `view.composing` / `compositionGuardRanges`
+    // D-1b：`acceptSuggestion` 现已具备 `view.composing` / `compositionGuardRanges`
     // 门控，与 `code-block-commands.ts:362-365` 等兄弟 handler 同模式。
     // 阶段 A 曾实证缺陷（IME 组合期仍返回 true）；修复后本用例转为正向断言。
     const composingView = Object.assign(Object.create(Object.getPrototypeOf(view)), view, {
@@ -310,11 +313,11 @@ describe("I2 三上下文：AI 建议激活时 Tab 是否被接受（复现优�
     Object.defineProperty(composingView, "state", { get: () => view.state });
 
     expect(
-      acceptAiSuggestion(composingView),
+      acceptSuggestion(composingView),
       "IME 组合期必须放行原生输入，不得被 AI 接受抢走 Tab（D2 铁律第 1 步）",
     ).toBe(false);
     // 建议本身不应被消耗
-    expect(view.state.field(aiSuggestionField)).not.toBeNull();
+    expect(view.state.field(suggestionField)).not.toBeNull();
   });
 });
 

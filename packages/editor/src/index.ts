@@ -39,12 +39,10 @@ export {
 } from "./renderer/index.ts";
 export { type SuggestionViewportPosition } from "./wysiwyg/view/suggestion.ts";
 export {
-  type AiSuggestionLabels,
-  type AiSuggestionItem,
-  type AiSuggestionInput,
-  type AiSuggestionValue,
-  type AiSuggestionKind,
-  type AiSuggestionAcceptedEvent,
+  type SuggestionAcceptedEvent,
+  type SuggestionInput,
+  type SuggestionItem,
+  type SuggestionLabels,
 } from "./wysiwyg/view/suggestion-model.ts";
 export { createDefaultSyntaxPluginHostPorts } from "./plugins/syntax-plugin-ports.ts";
 export {
@@ -59,11 +57,6 @@ export {
   findCodeBlockLanguage,
   type CodeBlockLanguageLoadObserver,
 } from "./markdown/code-languages.ts";
-export {
-  EDITOR_USER_NOTICE_EVENT,
-  dispatchEditorUserNotice,
-  type EditorUserNoticeDetail,
-} from "./editor-user-notice.ts";
 export {
   type MediaViewerContent,
   type MediaViewerHandle,

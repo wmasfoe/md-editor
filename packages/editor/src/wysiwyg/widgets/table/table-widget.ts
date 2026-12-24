@@ -4,7 +4,7 @@ import { markdownRangeIndexField } from "../../../markdown/range-index.ts";
 import { selectWysiwygAtom } from "../../blocks/atom-selection.ts";
 import { clearWysiwygAtomSelectionEffect } from "../../state/types.ts";
 import { wysiwygProjectionField } from "../../state/projection-field.ts";
-import { acceptAiSuggestion, aiSuggestionField } from "../../view/suggestion.ts";
+import { acceptSuggestion, suggestionField } from "../../view/suggestion.ts";
 import { dispatchTabActions } from "../../input/tab-arbiter.ts";
 import { escapeBracketInCellDom } from "../cell-caret.ts";
 import type { MarkdownTableCellAlignment } from "@md-editor/plugin-sdk/syntax";
@@ -456,7 +456,7 @@ export class TableGridWidget extends WidgetType {
       }
       if (keyEvent.key === "Tab") {
         // D2 铁律第 1 步：**IME 组合期放行原生** —— 不仲裁、不 preventDefault。
-        // M6：`acceptAiSuggestion` 已有 composing 门控（D-1b），但表格单元格的
+        // M6：`acceptSuggestion` 已有 composing 门控（D-1b），但表格单元格的
         // **DOM 腿**此前没有 —— 而这正是本批最该生效的那条腿，否则组合期按 Tab
         // 会被括号跳出抢走，违反「瞬时模态态 > 结构语义」。
         // M6 → 三闸（E19 取证）：`keyEvent.isComposing` = 真实浏览器 IME 键事件标志；
@@ -506,7 +506,7 @@ export class TableGridWidget extends WidgetType {
               // 三闸合一的真实值（此处恒 false，因为上面已对 composing 早退；
               // 传真实值而非 keyEvent.isComposing 可保证将来早退条件收窄时语义不丢）
               composing,
-              suggestionActive: view.state.field(aiSuggestionField, false) !== null,
+              suggestionActive: view.state.field(suggestionField, false) !== null,
               inTableCell: true,
               // 表格 DOM 腿只存在于所见即所得（单元格是 widget 内部 DOM）
               sourceMode: false,
@@ -519,7 +519,7 @@ export class TableGridWidget extends WidgetType {
                 if (hasUncommittedCellInput(cell, currentValue())) {
                   return false;
                 }
-                if (!acceptAiSuggestion(view)) {
+                if (!acceptSuggestion(view)) {
                   return false;
                 }
                 keyEvent.preventDefault();

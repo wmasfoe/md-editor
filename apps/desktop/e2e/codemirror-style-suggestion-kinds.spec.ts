@@ -15,17 +15,17 @@ test.describe("E-3: fix and style suggestion kinds", () => {
     await page.evaluate(() => {
       window.__MD_EDITOR_E2E__!.showSuggestion({
         items: [
-          { from: 0, to: 2, text: "我们", originalText: "我门", kind: "fix" },
-          { from: 2, to: 4, text: "用 R", originalText: "用R", kind: "style" },
+          { id: "fix-1", from: 0, to: 2, text: "我们", originalText: "我门", badge: "修正" },
+          { id: "style-1", from: 2, to: 4, text: "用 R", originalText: "用R", badge: "风格" },
         ],
         activeIndex: 0,
       });
     });
 
     await expect(page.locator(".cm-md-ai-badge").first()).toContainText("修正");
-    expect(await page.evaluate(() => window.__MD_EDITOR_E2E__!.getSuggestionKinds())).toEqual([
-      "fix",
-      "style",
+    expect(await page.evaluate(() => window.__MD_EDITOR_E2E__!.getSuggestionBadges())).toEqual([
+      "修正",
+      "风格",
     ]);
 
     await page.keyboard.press("Tab");
@@ -42,7 +42,9 @@ test.describe("E-3: fix and style suggestion kinds", () => {
     await setCaret(page, 0);
     await page.evaluate(() => {
       window.__MD_EDITOR_E2E__!.showSuggestion({
-        items: [{ from: 2, to: 4, text: "用 R", originalText: "用R", kind: "style" }],
+        items: [
+          { id: "style-1", from: 2, to: 4, text: "用 R", originalText: "用R", badge: "风格" },
+        ],
         activeIndex: 0,
       });
     });

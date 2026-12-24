@@ -37,10 +37,9 @@ import type { MarkdownSyntaxPlugin } from "@md-editor/plugin-sdk/syntax";
 import type { Disposable } from "@md-editor/plugin-sdk";
 import { SyntaxPluginRegistry } from "@md-editor/plugin-sdk/syntax";
 import {
-  aiSuggestionLabelsFacet,
-  type AiSuggestionInput,
-  type AiSuggestionLabels,
-  type AiSuggestionValue,
+  suggestionLabelsFacet,
+  type SuggestionInput,
+  type SuggestionLabels,
 } from "../wysiwyg/view/suggestion-model.ts";
 import {
   dispatchModeChangeWithMemory,
@@ -54,10 +53,10 @@ import {
 import { clampSelection } from "./controller/selection.ts";
 import { TransactionLedger } from "./controller/transaction-ledger.ts";
 import {
-  acceptViewAiSuggestion,
+  acceptViewSuggestion,
   clearViewMarkdownLint,
   deleteViewBlock,
-  dismissViewAiSuggestion,
+  dismissViewSuggestion,
   duplicateViewBlock,
   executeViewFormatting,
   fixAllViewMarkdownLint,
@@ -66,7 +65,7 @@ import {
   moveViewBlockUp,
   openViewFind,
   openViewReplace,
-  readViewAiSuggestion,
+  readViewSuggestion,
   readViewModeState,
   runViewMarkdownLint,
   scrollViewToLine,
@@ -77,7 +76,7 @@ import {
   setViewCodeBlockLineNumbers,
   setViewSelection,
   setViewLanguage,
-  showViewAiSuggestion,
+  showViewSuggestion,
   toggleViewFocusMode,
   toggleViewTypewriterMode,
 } from "./controller/view-operations.ts";
@@ -133,7 +132,7 @@ export class CodeMirrorRendererController {
   readonly #modeCompartment = new Compartment();
   readonly #markdownLanguageCompartment = new Compartment();
   readonly #syntaxRegistryCompartment = new Compartment();
-  readonly #aiSuggestionLabelsCompartment = new Compartment();
+  readonly #suggestionLabelsCompartment = new Compartment();
   readonly #formattingKeymapCompartment = new Compartment();
   readonly #editorKeymapCompartment = new Compartment();
   readonly #syntaxRegistry: SyntaxPluginRegistry;
@@ -151,7 +150,7 @@ export class CodeMirrorRendererController {
   #inlineStyleMarkers = false;
   #keymapEffects: ReturnType<typeof editorKeymapOverrideEffects> | undefined;
   readonly #markdownLint: MarkdownLintController;
-  #aiSuggestionLabels: AiSuggestionLabels | undefined;
+  #suggestionLabels: SuggestionLabels | undefined;
   #compositionActive = false;
   readonly #queuedExternalEdit = new ExternalEditSlot((id) =>
     this.#notifyCancellation(id, "aborted"),
@@ -191,7 +190,7 @@ export class CodeMirrorRendererController {
     this.#stateEpochId = `cm-state-${rendererId}-${this.#stateEpochSequence}`;
     this.#options = options;
     this.#controllerOptions = controllerOptions;
-    this.#aiSuggestionLabels = options.aiSuggestionLabels;
+    this.#suggestionLabels = options.suggestionLabels;
 
     // 渲染器自持样式：默认注入（幂等，按固定 id），宿主零配置即得正确外观。
     if (options.injectStyles !== false)
@@ -235,8 +234,8 @@ export class CodeMirrorRendererController {
     });
     this.#rootExtensions = createRootExtensions({
       language: () => (this.#view ? this.#view.state.field(lintLanguageField) : options.language),
-      aiSuggestionLabels: this.#aiSuggestionLabels,
-      aiSuggestionLabelsCompartment: this.#aiSuggestionLabelsCompartment,
+      suggestionLabels: this.#suggestionLabels,
+      suggestionLabelsCompartment: this.#suggestionLabelsCompartment,
       finishComposition: () => finishComposition(this.#documentProtocolContext()),
       commitIsolatedEdit: (spec) => this.#documentProtocolContext().commitIsolatedEdit(spec),
       editMermaid: () => this.executeFormatting("edit.mermaid"),
@@ -358,20 +357,20 @@ export class CodeMirrorRendererController {
     setHostVisibility(this.#documentProtocolContext(), hidden);
   }
 
-  showSuggestion(suggestion: AiSuggestionInput): void {
-    if (!this.#destroyed) showViewAiSuggestion(this.#view, suggestion);
+  showSuggestion(suggestion: SuggestionInput): void {
+    if (!this.#destroyed) showViewSuggestion(this.#view, suggestion);
   }
 
-  setAiSuggestionLabels(labels: AiSuggestionLabels): void {
+  setSuggestionLabels(labels: SuggestionLabels | undefined): void {
     if (this.#destroyed) return;
-    this.#aiSuggestionLabels = labels;
+    this.#suggestionLabels = labels;
     this.#view.dispatch({
-      effects: this.#aiSuggestionLabelsCompartment.reconfigure(aiSuggestionLabelsFacet.of(labels)),
+      effects: this.#suggestionLabelsCompartment.reconfigure(suggestionLabelsFacet.of(labels)),
     });
   }
 
   acceptSuggestion(): boolean {
-    return !this.#destroyed && acceptViewAiSuggestion(this.#view);
+    return !this.#destroyed && acceptViewSuggestion(this.#view);
   }
 
   moveBlockUp(): boolean {
@@ -444,10 +443,10 @@ export class CodeMirrorRendererController {
     );
   }
   dismissSuggestion(): boolean {
-    return !this.#destroyed && dismissViewAiSuggestion(this.#view);
+    return !this.#destroyed && dismissViewSuggestion(this.#view);
   }
-  getSuggestion(): AiSuggestionValue | null {
-    return this.#destroyed ? null : readViewAiSuggestion(this.#view);
+  getSuggestion(): SuggestionInput | null {
+    return this.#destroyed ? null : readViewSuggestion(this.#view);
   }
   focus(): void {
     if (!this.#destroyed) this.#view.focus();
@@ -593,7 +592,7 @@ export class CodeMirrorRendererController {
       options: this.#options,
       clientId: this.clientId,
       commitIsolatedEdit: (spec) =>
-        commitIsolatedViewEdit(context, spec, owner.#options.onAiSuggestionAccepted),
+        commitIsolatedViewEdit(context, spec, owner.#options.onSuggestionAccepted),
       commitViewTransaction: (transaction) =>
         !owner.#isGraphicalEditBusy() &&
         !owner.isComposing &&

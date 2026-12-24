@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AppEditor,
   ensureWebFontsForFontStacks,
@@ -8,7 +8,11 @@ import {
 import { useMarkdownLintEngine } from "@md-editor/app-ui/markdownlint";
 
 import { useExternalSyntaxRegistration } from "./editor/use-external-syntax-registration.ts";
-import { type AiSuggestionItem, type CodeMirrorEditorPorts } from "@md-editor/editor";
+import {
+  type SuggestionAcceptedEvent,
+  type SuggestionItem,
+  type CodeMirrorEditorPorts,
+} from "@md-editor/editor";
 import { createBuiltInKeymaps, resolveKeymaps } from "@md-editor/core";
 import { useTranslation } from "@md-editor/i18n";
 import {
@@ -20,6 +24,13 @@ import {
 import { resolveTaskRoute, shouldSkipAutoGec } from "@md-editor/ai";
 import { desktopAiService } from "../app/ai/desktop-ai-service";
 import { useAcceptedAiTextRecorder } from "../app/ai/style-learning/use-accepted-ai-text";
+import {
+  clearSuggestionOrigins,
+  consumeAcceptedAiSuggestion,
+  nextSuggestionId,
+  pruneSuggestionOrigins,
+  showHostSuggestion,
+} from "../app/ai/suggestion-origins";
 import { getStyleProfileForRequest } from "../app/ai/style-learning/style-profile-request";
 import { mdxComponents, runtime } from "../app/runtime/editor-runtime";
 import { useAppSettings } from "../app/settings-context";
@@ -61,21 +72,41 @@ export function DesktopCodeMirrorEditor({
     useDesktopEditorActions();
   const [ports, setPorts] = useState<CodeMirrorEditorPorts | null>(null);
 
-  const aiSuggestionLabels = useMemo(
+  const suggestionLabels = useMemo(
     () => ({
       accept: t("editor.suggestion.accept"),
       dismiss: t("editor.suggestion.dismiss"),
-      kindFix: t("editor.suggestion.kindFix"),
-      kindStyle: t("editor.suggestion.kindStyle"),
+      viewportAbove: t("editor.suggestion.viewportAbove"),
+      viewportBelow: t("editor.suggestion.viewportBelow"),
+      viewportLocate: t("editor.suggestion.viewportLocate"),
     }),
     [t],
   );
   const recordAcceptedAiText = useAcceptedAiTextRecorder();
+  const portsRef = useRef<CodeMirrorEditorPorts | null>(null);
+  portsRef.current = ports;
 
   const handlePortsChange = (newPorts: CodeMirrorEditorPorts | null) => {
+    if (ports && ports !== newPorts) clearSuggestionOrigins(ports);
     setPorts(newPorts);
     onRendererPortsChange?.(newPorts);
   };
+
+  useEffect(() => {
+    return () => {
+      clearSuggestionOrigins(portsRef.current);
+    };
+  }, []);
+
+  const handleSuggestionAccepted = useCallback(
+    (event: SuggestionAcceptedEvent) => {
+      const currentPorts = portsRef.current;
+      if (!currentPorts) return;
+      if (!consumeAcceptedAiSuggestion(currentPorts, event.id)) return;
+      recordAcceptedAiText(event);
+    },
+    [recordAcceptedAiText],
+  );
 
   // 同步用户在设置中自定义的快捷键至 CodeMirror 格式化按键扩展。
   //
@@ -205,8 +236,8 @@ export function DesktopCodeMirrorEditor({
         showInlineStyleMarkers={settings.editor.showInlineStyleMarkers}
         enableMarkdownLint={Boolean(markdownlint) && settings.editor.enableMarkdownLint}
         ariaLabel={t("sidebar.editorAria")}
-        aiSuggestionLabels={aiSuggestionLabels}
-        onAiSuggestionAccepted={recordAcceptedAiText}
+        suggestionLabels={suggestionLabels}
+        onSuggestionAccepted={handleSuggestionAccepted}
         mdxMode={isMdxDocument}
         mdxComponents={mdxComponents}
         resolveImageSrc={(source) =>
@@ -274,6 +305,7 @@ function useAutomaticAiEditing({
     const anyEngineEnabled = settings.ai.cloudEnabled || settings.ai.localModel.enabled;
     if (!anyEngineEnabled || !settings.ai.features.continuation) {
       portsRef.current?.dismissSuggestion();
+      pruneSuggestionOrigins(portsRef.current);
     }
   }, [settings.ai.cloudEnabled, settings.ai.features.continuation, settings.ai.localModel.enabled]);
 
@@ -287,6 +319,7 @@ function useAutomaticAiEditing({
     }
     desktopAiService.abort();
     portsRef.current?.dismissSuggestion();
+    pruneSuggestionOrigins(portsRef.current);
   }, [criticalAiConfigKey]);
 
   useEffect(() => {
@@ -577,7 +610,7 @@ function useAutomaticAiEditing({
             }
           }
 
-          const items: AiSuggestionItem[] = [];
+          const items: SuggestionItem[] = [];
 
           for (const item of decision.items) {
             if (item.action === "continuation") {
@@ -586,6 +619,7 @@ function useAutomaticAiEditing({
               }
               // Continuation: 幽灵续写锚定在当前光标处
               items.push({
+                id: nextSuggestionId("auto-continuation"),
                 from: cursorPos,
                 to: cursorPos,
                 text: item.text,
@@ -632,6 +666,7 @@ function useAutomaticAiEditing({
                 }
                 recentlyAcceptedRef.current.set(fingerprint, now);
                 items.push({
+                  id: nextSuggestionId("auto-edit"),
                   from: absFrom,
                   to: absTo,
                   text: item.text,
@@ -650,15 +685,10 @@ function useAutomaticAiEditing({
               );
             }
 
-            activePorts.showSuggestion({
+            showHostSuggestion(activePorts, {
               items,
               activeIndex: 0,
               cursorAnchor: cursorPos,
-              from: items[0].from,
-              to: items[0].to,
-              text: items[0].text,
-              originalText: items[0].originalText,
-              explanation: items[0].explanation,
             });
           }
 

@@ -27,7 +27,7 @@ const bridge = vi.hoisted(() => ({
     getMarkdownLintState: () => ({ enabled: false, hasEngine: false }),
     recomputeMarkdownLint: vi.fn(),
     setLanguage: vi.fn(),
-    setAiSuggestionLabels: vi.fn(),
+    setSuggestionLabels: vi.fn(),
     setPlugins: vi.fn(),
     requestMeasure: vi.fn(),
     setHostVisibility: vi.fn(),

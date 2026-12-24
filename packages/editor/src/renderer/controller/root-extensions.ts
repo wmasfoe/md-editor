@@ -50,10 +50,10 @@ import {
   openLinkTargetFacet,
 } from "../../wysiwyg/view/link-interaction.ts";
 import { createLiquidSearchPanel } from "../../wysiwyg/view/search-panel.ts";
-import { aiSuggestionExtension } from "../../wysiwyg/view/suggestion.ts";
+import { suggestionExtension } from "../../wysiwyg/view/suggestion.ts";
 import {
-  aiSuggestionLabelsFacet,
-  type AiSuggestionLabels,
+  suggestionLabelsFacet,
+  type SuggestionLabels,
 } from "../../wysiwyg/view/suggestion-model.ts";
 
 import type { MarkdownLintEngine } from "../../lint/engine.ts";
@@ -64,8 +64,8 @@ import { mdxModeCompartment } from "./mdx-mode.ts";
 /** Constructor-only extension assembly; no controller state is retained here. */
 export interface RootExtensionContext {
   readonly language: () => string | undefined;
-  readonly aiSuggestionLabels: AiSuggestionLabels | undefined;
-  readonly aiSuggestionLabelsCompartment: Compartment;
+  readonly suggestionLabels: SuggestionLabels | undefined;
+  readonly suggestionLabelsCompartment: Compartment;
   readonly commitIsolatedEdit: (spec: IsolatedEditSpec) => boolean;
   readonly finishComposition: () => void;
   readonly editMermaid: () => boolean;
@@ -135,11 +135,9 @@ export function createRootExtensions(context: RootExtensionContext): readonly Ex
     blockToolbarExtension,
     codeBlockSelectionExtension,
     dictationLandingHighlightExtension,
-    aiSuggestionExtension,
+    suggestionExtension,
     isolatedViewEditFacet.of(context.commitIsolatedEdit),
-    context.aiSuggestionLabelsCompartment.of(
-      aiSuggestionLabelsFacet.of(context.aiSuggestionLabels),
-    ),
+    context.suggestionLabelsCompartment.of(suggestionLabelsFacet.of(context.suggestionLabels)),
     createWysiwygProjectionExtensions(
       [
         "inline-styles",

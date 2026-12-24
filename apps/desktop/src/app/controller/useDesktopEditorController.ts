@@ -11,6 +11,7 @@ import {
   getStyleProfileForRequest,
 } from "../ai/style-learning/style-profile-request";
 import { toGrammarSuggestionItems } from "../ai/grammar-suggestion-items";
+import { showHostContinuationSuggestion, showHostSuggestion } from "../ai/suggestion-origins";
 import { bindDesktopMenuCommands, bindRuntimeKeyboardShortcuts } from "../events/command-bindings";
 import { bindRecentFileMenuEvents } from "../events/recent-file-events";
 import { bindBrowserDirtyDocumentGuard, bindTauriCloseGuard } from "../events/window-guards";
@@ -484,12 +485,11 @@ export function useDesktopEditorController({
           }
 
           if (suggestion.continuation) {
-            portsAccess.ports.showSuggestion({
-              from: insertPosition,
-              to: insertPosition,
-              text: suggestion.continuation,
-              cursorAnchor: insertPosition,
-            });
+            showHostContinuationSuggestion(
+              portsAccess.ports,
+              { from: insertPosition, to: insertPosition, text: suggestion.continuation },
+              { idPrefix: "manual-continuation", cursorAnchor: insertPosition },
+            );
             showToast("AI 续写建议已就绪，按 Tab 采纳，按 Esc 放弃。");
             return true;
           }
@@ -576,17 +576,21 @@ export function useDesktopEditorController({
           }
 
           // 每处修改都成为一个建议项；写作偏好的风格建议带“风格”标记，与修正分开。
-          const items = toGrammarSuggestionItems(suggestion, {
-            from: targetFrom,
-            to: targetTo,
-            text: selectedText,
-            markdown,
-          });
+          const items = toGrammarSuggestionItems(
+            suggestion,
+            { from: targetFrom, to: targetTo, text: selectedText, markdown },
+            {
+              badges: {
+                fix: t("editor.suggestion.kindFix"),
+                style: t("editor.suggestion.kindStyle"),
+              },
+            },
+          );
           if (items.length === 0) {
             showToast("未发现明显语法、错别字或标点问题。");
             return false;
           }
-          portsAccess.ports.showSuggestion({ items, activeIndex: 0, cursorAnchor });
+          showHostSuggestion(portsAccess.ports, { items, activeIndex: 0, cursorAnchor });
           showToast(
             suggestion.edit?.reason
               ? `AI 建议：${suggestion.edit.reason}（Tab 接受 · Esc 取消）`

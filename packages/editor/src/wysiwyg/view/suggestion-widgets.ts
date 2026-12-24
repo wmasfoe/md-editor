@@ -1,46 +1,44 @@
 /**
  * @file wysiwyg/view/suggestion-widgets.ts
  * @description
- * AI 建议的行内 DOM 部件：幽灵续写文本、修改差异与操作徽标。
+ * Inline suggestion DOM widgets: ghost text, diff addition and action badges.
  */
 import { WidgetType, type EditorView } from "@codemirror/view";
-import {
-  DEFAULT_AI_SUGGESTION_LABELS,
-  type AiSuggestionKind,
-  type AiSuggestionLabels,
-} from "./suggestion-model.ts";
+import { resolveSuggestionLabels, type SuggestionLabels } from "./suggestion-model.ts";
 
-const areLabelsEq = (a?: AiSuggestionLabels, b?: AiSuggestionLabels): boolean =>
+const areLabelsEq = (a?: SuggestionLabels, b?: SuggestionLabels): boolean =>
   a === b ||
   (a?.accept === b?.accept &&
     a?.dismiss === b?.dismiss &&
     a?.tabKey === b?.tabKey &&
     a?.escKey === b?.escKey &&
-    a?.kindFix === b?.kindFix &&
-    a?.kindStyle === b?.kindStyle);
+    a?.viewportAbove === b?.viewportAbove &&
+    a?.viewportBelow === b?.viewportBelow &&
+    a?.viewportLocate === b?.viewportLocate);
 
-export function createAiBadge(
+export function createSuggestionBadge(
   doc: Document,
-  labels: Required<AiSuggestionLabels>,
+  labels: SuggestionLabels,
   step = "",
-  kind?: AiSuggestionKind,
+  badge?: string,
 ): HTMLElement {
-  const badge = doc.createElement("span");
-  badge.className = "cm-md-ai-badge";
-  badge.setAttribute("aria-hidden", "true");
-  const actions = `${labels.tabKey} ${labels.accept}${step} · ${labels.escKey} ${labels.dismiss}`;
-  const kindLabel = kind === "fix" ? labels.kindFix : kind === "style" ? labels.kindStyle : "";
-  if (kindLabel) {
-    badge.dataset.kind = kind;
+  const resolved = resolveSuggestionLabels(labels);
+  const element = doc.createElement("span");
+  element.className = "cm-md-ai-badge";
+  element.setAttribute("aria-hidden", "true");
+  const actions = `${resolved.tabKey} ${resolved.accept}${step} · ${resolved.escKey} ${resolved.dismiss}`;
+  const badgeLabel = badge?.trim() ?? "";
+  if (badgeLabel) {
+    element.dataset.badge = badgeLabel;
   }
-  badge.textContent = kindLabel ? `${kindLabel} · ${actions}` : actions;
-  return badge;
+  element.textContent = badgeLabel ? `${badgeLabel} · ${actions}` : actions;
+  return element;
 }
 
 export class GhostTextWidget extends WidgetType {
   constructor(
     readonly text: string,
-    readonly labels?: Required<AiSuggestionLabels>,
+    readonly labels?: SuggestionLabels,
   ) {
     super();
   }
@@ -56,7 +54,7 @@ export class GhostTextWidget extends WidgetType {
     span.className = "cm-md-ai-ghost-text";
     span.setAttribute("aria-hidden", "true");
     span.textContent = this.text;
-    span.append(createAiBadge(doc, this.labels ?? DEFAULT_AI_SUGGESTION_LABELS));
+    span.append(createSuggestionBadge(doc, this.labels ?? {}));
     return span;
   }
 
@@ -71,8 +69,8 @@ export class DiffAdditionWidget extends WidgetType {
     readonly options: {
       readonly isActive: boolean;
       readonly stepLabel?: string;
-      readonly labels?: Required<AiSuggestionLabels>;
-      readonly kind?: AiSuggestionKind;
+      readonly labels?: SuggestionLabels;
+      readonly badge?: string;
     } = {
       isActive: true,
     },
@@ -85,7 +83,7 @@ export class DiffAdditionWidget extends WidgetType {
       other.text === this.text &&
       other.options.isActive === this.options.isActive &&
       other.options.stepLabel === this.options.stepLabel &&
-      other.options.kind === this.options.kind &&
+      other.options.badge === this.options.badge &&
       areLabelsEq(other.options.labels, this.options.labels)
     );
   }
@@ -101,11 +99,11 @@ export class DiffAdditionWidget extends WidgetType {
     span.textContent = this.text;
     if (this.options.isActive) {
       span.append(
-        createAiBadge(
+        createSuggestionBadge(
           doc,
-          this.options.labels ?? DEFAULT_AI_SUGGESTION_LABELS,
+          this.options.labels ?? {},
           this.options.stepLabel || "",
-          this.options.kind,
+          this.options.badge,
         ),
       );
     }

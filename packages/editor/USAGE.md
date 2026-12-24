@@ -175,9 +175,8 @@ const bridge = createCodeMirrorEditorBridge({
 });
 
 bridge.ports.showSuggestion({
-  from: 8,
-  to: 8,
-  text: " continued by AI",
+  items: [{ id: "draft-1", from: 8, to: 8, text: " continued by text" }],
+  activeIndex: 0,
   labels: { accept: "Accept", dismiss: "Dismiss" },
 });
 
@@ -356,7 +355,7 @@ Entry points:
 | `plugins`, `syntaxPluginHostPorts` | Syntax plugins and their host ports. |
 | `mdxMode`, `mdxComponents` | MDX documents and the component allow-list. |
 | `resolveImageSrc`, `openLinkTarget`, `writeClipboardText` | Platform glue. |
-| `aiSuggestionLabels`, `onAiSuggestionAccepted` | AI suggestion chrome. |
+| `suggestionLabels`, `onSuggestionAccepted` | Localized suggestion chrome and accepted-item callback. |
 | `onSyncError`, `onQueuedExternalEditResult` | Diagnostics: `renderer-sync`, `local-change-rejected`, `mode-switch`. |
 | `onRendererPortsChange` | Access the imperative ports (receives `null` on unmount). |
 | `onCursorLineChange` | Cursor line for status bars and outlines. |
@@ -373,7 +372,7 @@ Entry points:
 | View | `setCodeBlockLineNumbers`, `setInlineStyleMarkers`, `setHostVisibility`, `toggleFocusMode`, `toggleTypewriterMode`, `getViewModeState` |
 | Keys | `setKeymaps(map)` |
 | Lint | `setMarkdownLint`, `setMarkdownLintEngine`, `configureMarkdownLint`, `getMarkdownLintState`, `recomputeMarkdownLint` |
-| AI | `showSuggestion`, `setAiSuggestionLabels`, `acceptSuggestion`, `dismissSuggestion`, `getSuggestion` |
+| Suggestions | `showSuggestion`, `setSuggestionLabels`, `acceptSuggestion`, `dismissSuggestion`, `getSuggestion` |
 | External edits | `applyExternalEdit`, `prepareImageInsertion` |
 | Meta | `clientId`, `setLanguage` |
 
@@ -386,7 +385,6 @@ Entry points:
 | `createDefaultSyntaxPluginHostPorts(translate?)` | Serve media viewer / callout widgets without app-ui. |
 | `CODE_BLOCK_LANGUAGES`, `findCodeBlockLanguage(id)` | Language list for selectors. |
 | `calculateDocumentMetrics(snapshot)` | Word/line counts for status bars. |
-| `dispatchEditorUserNotice(...)`, `EDITOR_USER_NOTICE_EVENT` | Toast-like notices from editor internals. |
 
 ## Related packages
 

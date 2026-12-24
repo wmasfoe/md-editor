@@ -27,14 +27,14 @@
 <!-- internals-whitelist:start -->
 | 条目 | 所属入口 | 为什么不是正式 API | 晋级触发条件 |
 | --- | --- | --- | --- |
-| `acceptAiSuggestion` | `@md-editor/editor/internals` | AI 建议实现细节；正式入口是 `ports.showSuggestion` 与 `aiSuggestionLabels` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
-| `aiSuggestionAcceptedAnnotation` | `@md-editor/editor/internals` | AI 建议实现细节；正式入口是 `ports.showSuggestion` 与 `aiSuggestionLabels` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
-| `aiSuggestionExtension` | `@md-editor/editor/internals` | AI 建议实现细节；正式入口是 `ports.showSuggestion` 与 `aiSuggestionLabels` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
-| `aiSuggestionField` | `@md-editor/editor/internals` | AI 建议实现细节；正式入口是 `ports.showSuggestion` 与 `aiSuggestionLabels` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
-| `aiSuggestionLabelsFacet` | `@md-editor/editor/internals` | AI 建议实现细节；正式入口是 `ports.showSuggestion` 与 `aiSuggestionLabels` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
+| `acceptSuggestion` | `@md-editor/editor/internals` | 建议实现细节；正式入口是 `ports.showSuggestion` 与 `suggestionLabels` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
+| `suggestionAcceptedAnnotation` | `@md-editor/editor/internals` | 建议实现细节；正式入口是 `ports.showSuggestion` 与 `suggestionLabels` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
+| `suggestionExtension` | `@md-editor/editor/internals` | 建议实现细节；正式入口是 `ports.showSuggestion` 与 `suggestionLabels` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
+| `suggestionField` | `@md-editor/editor/internals` | 建议实现细节；正式入口是 `ports.showSuggestion` 与 `suggestionLabels` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
+| `suggestionLabelsFacet` | `@md-editor/editor/internals` | 建议实现细节；正式入口是 `ports.showSuggestion` 与 `suggestionLabels` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `CalloutFooterWidget` | `@md-editor/editor/internals` | 渲染器内部 widget；自定义外观走 `syntaxPluginHostPorts.createCalloutHeaderWidget` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `CalloutHeaderWidget` | `@md-editor/editor/internals` | 渲染器内部 widget；自定义外观走 `syntaxPluginHostPorts.createCalloutHeaderWidget` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
-| `clearAiSuggestionEffect` | `@md-editor/editor/internals` | AI 建议实现细节；正式入口是 `ports.showSuggestion` 与 `aiSuggestionLabels` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
+| `clearSuggestionEffect` | `@md-editor/editor/internals` | 建议实现细节；正式入口是 `ports.showSuggestion` 与 `suggestionLabels` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `clearMarkdownLintDiagnostics` | `@md-editor/editor/internals` | lint 实现细节；正式入口是 `ports.runDocumentLint` 与命令 `lint.run` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `closeMediaViewerFor` | `@md-editor/editor/internals` | 媒体查看器实现；正式入口是 `syntaxPluginHostPorts.openMediaViewer` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `collectPreservedNonMarkdownDiagnostics` | `@md-editor/editor/internals` | lint 实现细节；正式入口是 `ports.runDocumentLint` 与命令 `lint.run` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
@@ -45,9 +45,9 @@
 | `createLiquidSearchPanel` | `@md-editor/editor/internals` | 输入辅助/搜索面板实现；命中路径由 ports 与默认扩展组装 | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `createMarkdownFormattingKeymap` | `@md-editor/editor/internals` | 格式化命令的底层实现；正式入口是 `ports.executeFormatting` 或 core 的命令注册表 | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `createRealtimeMarkdownLintExtension` | `@md-editor/editor/internals` | lint 实现细节；正式入口是 `ports.runDocumentLint` 与命令 `lint.run` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
-| `DEFAULT_AI_SUGGESTION_LABELS` | `@md-editor/editor/internals` | AI 建议实现细节；正式入口是 `ports.showSuggestion` 与 `aiSuggestionLabels` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
+| `DEFAULT_SUGGESTION_LABELS` | `@md-editor/editor/internals` | 建议实现细节；正式入口是 `ports.showSuggestion` 与 `suggestionLabels` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `DirectiveHeaderWidget` | `@md-editor/editor/internals` | 渲染器内部 widget；自定义外观走 `syntaxPluginHostPorts.createCalloutHeaderWidget` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
-| `dismissAiSuggestion` | `@md-editor/editor/internals` | AI 建议实现细节；正式入口是 `ports.showSuggestion` 与 `aiSuggestionLabels` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
+| `dismissSuggestion` | `@md-editor/editor/internals` | 建议实现细节；正式入口是 `ports.showSuggestion` 与 `suggestionLabels` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `DocumentSnapshot` | `@md-editor/editor/internals` | `@md-editor/core` 的类型再导出；宿主应直接从 core 导入，避免两处定义漂移 | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `DocumentStateEvent` | `@md-editor/editor/internals` | `@md-editor/core` 的类型再导出；宿主应直接从 core 导入，避免两处定义漂移 | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `EDITOR_STYLE_CSS` | `@md-editor/editor/internals` | 样式接管逃生通道；正式入口是 `theme` 与 `injectStyles:false` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
@@ -56,7 +56,7 @@
 | `ensureStyleElement` | `@md-editor/editor/internals` | 样式接管逃生通道；正式入口是 `theme` 与 `injectStyles:false` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `executeDocumentLint` | `@md-editor/editor/internals` | lint 实现细节；正式入口是 `ports.runDocumentLint` 与命令 `lint.run` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `fixAllMarkdownLintIssues` | `@md-editor/editor/internals` | lint 实现细节；正式入口是 `ports.runDocumentLint` 与命令 `lint.run` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
-| `getSuggestionViewportStatus` | `@md-editor/editor/internals` | AI 建议实现细节；正式入口是 `ports.showSuggestion` 与 `aiSuggestionLabels` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
+| `getSuggestionViewportStatus` | `@md-editor/editor/internals` | 建议实现细节；正式入口是 `ports.showSuggestion` 与 `suggestionLabels` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `ImageInsertionInput` | `@md-editor/editor/internals` | 图片插入的实现类型；正式入口是 `ports.prepareImageInsertion` 的结果类型 | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `ImageInsertionOptions` | `@md-editor/editor/internals` | 图片插入的实现类型；正式入口是 `ports.prepareImageInsertion` 的结果类型 | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `ImagePreviewResolveInput` | `@md-editor/editor/internals` | 图片插入的实现类型；正式入口是 `ports.prepareImageInsertion` 的结果类型 | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
@@ -80,7 +80,7 @@
 | `runLinkValidation` | `@md-editor/editor/internals` | lint 实现细节；正式入口是 `ports.runDocumentLint` 与命令 `lint.run` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `runMarkdownLint` | `@md-editor/editor/internals` | lint 实现细节；正式入口是 `ports.runDocumentLint` 与命令 `lint.run` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `runMarkdownLintCommand` | `@md-editor/editor/internals` | lint 实现细节；正式入口是 `ports.runDocumentLint` 与命令 `lint.run` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
-| `setAiSuggestionEffect` | `@md-editor/editor/internals` | AI 建议实现细节；正式入口是 `ports.showSuggestion` 与 `aiSuggestionLabels` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
+| `setSuggestionEffect` | `@md-editor/editor/internals` | 建议实现细节；正式入口是 `ports.showSuggestion` 与 `suggestionLabels` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `setHeading1` | `@md-editor/editor/internals` | 格式化命令的底层实现；正式入口是 `ports.executeFormatting` 或 core 的命令注册表 | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `setHeading2` | `@md-editor/editor/internals` | 格式化命令的底层实现；正式入口是 `ports.executeFormatting` 或 core 的命令注册表 | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `setHeading3` | `@md-editor/editor/internals` | 格式化命令的底层实现；正式入口是 `ports.executeFormatting` 或 core 的命令注册表 | 出现 ≥2 个真实外部需求时提升为语义化正式 API |

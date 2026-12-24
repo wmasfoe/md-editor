@@ -779,6 +779,9 @@ export const en: TranslationSchema = {
       dismiss: "Discard",
       kindFix: "Fix",
       kindStyle: "Style",
+      viewportAbove: "Above editor",
+      viewportBelow: "Below editor",
+      viewportLocate: "Jump",
     },
   },
   commands: {

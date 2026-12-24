@@ -37,10 +37,13 @@ export function WebEditor({
 }: WebEditorProps) {
   const { t } = useTranslation();
 
-  const aiSuggestionLabels = useMemo(
+  const suggestionLabels = useMemo(
     () => ({
       accept: t("editor.suggestion.accept"),
       dismiss: t("editor.suggestion.dismiss"),
+      viewportAbove: t("editor.suggestion.viewportAbove"),
+      viewportBelow: t("editor.suggestion.viewportBelow"),
+      viewportLocate: t("editor.suggestion.viewportLocate"),
     }),
     [t],
   );
@@ -104,7 +107,7 @@ export function WebEditor({
         enableMarkdownLint={Boolean(markdownlint) && settings.enableMarkdownLint}
         markdownlint={markdownlint}
         ariaLabel={t("sidebar.editorAria")}
-        aiSuggestionLabels={aiSuggestionLabels}
+        suggestionLabels={suggestionLabels}
         resolveImageSrc={handleResolveImageSrc}
         onRendererPortsChange={onRendererPortsChange}
         openLinkTarget={(url) => {
