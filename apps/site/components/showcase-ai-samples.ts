@@ -27,6 +27,21 @@ export interface AiShowcaseFlowData {
 
 export type AiShowcaseStage = "grammar" | "continuation";
 
+/**
+ * Shift grammar items that follow an accepted edit so host-side retriggers
+ * keep using coordinates that match the current document.
+ */
+export function remapGrammarItemsAfterEdit(
+  items: readonly AiGrammarItem[],
+  edit: { readonly from: number; readonly to: number; readonly text: string },
+): readonly AiGrammarItem[] {
+  const delta = edit.text.length - (edit.to - edit.from);
+  if (delta === 0) return items;
+  return items.map((item) =>
+    item.from >= edit.to ? { ...item, from: item.from + delta, to: item.to + delta } : item,
+  );
+}
+
 function buildGrammarItems(
   text: string,
   rawItems: readonly { originalText: string; replacement: string; explanation: string }[],

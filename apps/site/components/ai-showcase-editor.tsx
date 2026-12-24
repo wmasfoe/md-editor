@@ -12,7 +12,12 @@ import React, {
 import { createDocumentState, type DocumentState } from "@md-editor/core";
 import { AppEditor, EditorUiProvider } from "@md-editor/app-ui";
 import { type CodeMirrorEditorPorts, type SuggestionAcceptedEvent } from "@md-editor/editor";
-import { SHOWCASE_AI_FLOW_DATA, type AiShowcaseStage } from "./showcase-ai-samples";
+import {
+  SHOWCASE_AI_FLOW_DATA,
+  remapGrammarItemsAfterEdit,
+  type AiGrammarItem,
+  type AiShowcaseStage,
+} from "./showcase-ai-samples";
 import { ShowcaseSuggestionTracker, activeSuggestionItemIds } from "./showcase-suggestion-tracker";
 import type { Locale } from "../lib/i18n/types";
 import { useI18n } from "../lib/i18n/context";
@@ -105,6 +110,9 @@ export const AiShowcaseEditor = forwardRef<AiShowcaseEditorHandle, AiShowcaseEdi
     const continuationIndexRef = useRef(0);
     const isDismissedRef = useRef(false);
     const trackerRef = useRef(new ShowcaseSuggestionTracker());
+    // 已采纳的建议会改变文档长度；宿主持有的候选坐标必须同步平移，
+    // 否则 Esc 后 Tab 重新召回时会用旧坐标写入，产生 "thoughtss" 这类错位。
+    const grammarItemsRef = useRef<readonly AiGrammarItem[]>([]);
 
     const onStateChangeRef = useRef(onStateChange);
     onStateChangeRef.current = onStateChange;
@@ -143,6 +151,7 @@ export const AiShowcaseEditor = forwardRef<AiShowcaseEditorHandle, AiShowcaseEdi
           { kind: "command", commandId: "ai.showcase.phase1" },
         );
 
+        grammarItemsRef.current = activeData.grammarItems;
         trackerRef.current.replace(activeData.grammarItems, (index) => ({
           stage: "grammar",
           index,
@@ -251,6 +260,7 @@ export const AiShowcaseEditor = forwardRef<AiShowcaseEditorHandle, AiShowcaseEdi
 
         const activeData = SHOWCASE_AI_FLOW_DATA[activeLocale];
         if (origin.stage === "grammar") {
+          grammarItemsRef.current = remapGrammarItemsAfterEdit(grammarItemsRef.current, event);
           const nextGrammarIndex = Math.max(grammarIndexRef.current, origin.index + 1);
           grammarIndexRef.current = nextGrammarIndex;
           if (nextGrammarIndex >= activeData.grammarItems.length) {
@@ -308,12 +318,14 @@ export const AiShowcaseEditor = forwardRef<AiShowcaseEditorHandle, AiShowcaseEdi
       const activeData = SHOWCASE_AI_FLOW_DATA[activeLocale];
 
       if (stageRef.current === "grammar") {
-        trackerRef.current.replace(activeData.grammarItems, (index) => ({
+        const grammarItems =
+          grammarItemsRef.current.length > 0 ? grammarItemsRef.current : activeData.grammarItems;
+        trackerRef.current.replace(grammarItems, (index) => ({
           stage: "grammar",
           index,
         }));
         activePorts.showSuggestion({
-          items: activeData.grammarItems,
+          items: grammarItems,
           activeIndex: grammarIndexRef.current,
           labels: suggestionLabels,
         });
