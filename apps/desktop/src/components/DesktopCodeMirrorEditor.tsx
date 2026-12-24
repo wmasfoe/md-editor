@@ -508,6 +508,8 @@ function useAutomaticAiEditing({
 
         const snapshot = runtime.document.getSnapshot();
         const markdown = snapshot.markdown;
+        const initialDocumentGeneration = snapshot.documentGeneration;
+        const initialContentRevision = snapshot.contentRevision;
         const cursorPos = selection.from;
 
         // 获取光标前后的上下文
@@ -571,7 +573,11 @@ function useAutomaticAiEditing({
             },
           );
 
-          if (abortController.signal.aborted) {
+          if (
+            !active ||
+            abortControllerRef.current !== abortController ||
+            abortController.signal.aborted
+          ) {
             return;
           }
 
@@ -583,6 +589,21 @@ function useAutomaticAiEditing({
                 "[AI Cursor Tab] ⚠️ 文档在推理期间已被用户编辑修改 (CAS mismatch)，丢弃过时建议。",
               );
             }
+            return;
+          }
+          if (
+            latestSnap.documentGeneration !== initialDocumentGeneration ||
+            latestSnap.contentRevision !== initialContentRevision ||
+            portsRef.current !== activePorts
+          ) {
+            return;
+          }
+          const currentSelection = activePorts.getSelectionSnapshot();
+          if (
+            currentSelection.clientId !== selection.clientId ||
+            currentSelection.documentGeneration !== selection.documentGeneration ||
+            currentSelection.contentRevision !== selection.contentRevision
+          ) {
             return;
           }
 

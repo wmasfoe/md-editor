@@ -57,6 +57,8 @@ export function UtoolsApp() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [rendererPorts, setRendererPorts] = useState<CodeMirrorEditorPorts | null>(null);
+  const rendererPortsRef = useRef<CodeMirrorEditorPorts | null>(null);
+  rendererPortsRef.current = rendererPorts;
 
   const {
     settings,
@@ -123,9 +125,10 @@ export function UtoolsApp() {
 
   const ai = useUtoolsAi({
     settings,
-    getEditorPorts: () => rendererPorts,
+    getEditorPorts: () => rendererPortsRef.current,
     getMarkdown: () => snapshotRef.current.markdown,
     getEditorMode: () => snapshotRef.current.mode,
+    getDocumentSnapshot: () => docState.getSnapshot(),
     showToast,
     onOpenSettings: handleOpenSettings,
   });

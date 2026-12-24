@@ -7,6 +7,7 @@ import {
   type DocumentState,
 } from "@md-editor/core";
 import {
+  createAiSuggestionRequestController,
   EditorUiProvider,
   AssetPreview,
   useEditorUiState,
@@ -139,6 +140,12 @@ function MainWebEditorApp({
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isCopied, setIsCopied] = useState(false);
   const [ports, setPorts] = useState<CodeMirrorEditorPorts | null>(null);
+  const portsRef = useRef<CodeMirrorEditorPorts | null>(null);
+  portsRef.current = ports;
+  const aiRequestController = useMemo(() => createAiSuggestionRequestController(), []);
+
+  // 卸载时中止并作废当前 AI 请求，避免迟到响应写入已销毁的编辑器。
+  useEffect(() => () => aiRequestController.cancelActive(), [aiRequestController]);
 
   // 文件系统与工作区状态
   const [folder, setFolder] = useState<MarkdownFolder | null>(() =>
@@ -454,10 +461,14 @@ function MainWebEditorApp({
       return;
     }
 
-    const selection = ports.getSelectionSnapshot();
+    const requestDocument = documentState.getSnapshot();
+    const request = aiRequestController.begin(ports, requestDocument);
+    const selection = request.selection;
     const cursorPos = selection.from;
-    const before = currentMarkdown.slice(0, cursorPos);
-    const after = currentMarkdown.slice(cursorPos);
+    const before = requestDocument.markdown.slice(0, cursorPos);
+    const after = requestDocument.markdown.slice(cursorPos);
+    const isCurrent = () =>
+      aiRequestController.isCurrent(request, portsRef.current, documentState.getSnapshot());
 
     showToast(t("toasts.aiThinking"));
 
@@ -468,11 +479,14 @@ function MainWebEditorApp({
           before,
           after,
           selectedText: selection.text,
-          mode,
+          mode: requestDocument.mode,
         },
-        { isGhostText: false },
+        { isGhostText: false, signal: request.signal },
       );
 
+      if (!isCurrent()) {
+        return;
+      }
       if (!result.continuation) {
         showToast(t("toasts.aiNoSuggestion"));
         return;
@@ -495,6 +509,9 @@ function MainWebEditorApp({
       });
       showToast(t("toasts.aiSuggestionGenerated"));
     } catch (err) {
+      if (!isCurrent()) {
+        return;
+      }
       console.error(err);
       showToast(t("toasts.aiRequestFailed"));
     }

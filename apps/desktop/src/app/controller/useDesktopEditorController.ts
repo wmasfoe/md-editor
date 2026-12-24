@@ -42,7 +42,12 @@ import {
   requestCjkTypographyPreview,
 } from "../typography/cjk-typography";
 import { useCjkTypographyStore } from "../stores/cjk-typography-store";
-import { useEditorUiActions, type HostCommandActionHandlers } from "@md-editor/app-ui";
+import {
+  createAiSuggestionRequestController,
+  useEditorUiActions,
+  type AiSuggestionRequest,
+  type HostCommandActionHandlers,
+} from "@md-editor/app-ui";
 import type { InsertBlockInput } from "@md-editor/editor";
 
 import { useConfirmationStore } from "../stores/confirmation-store";
@@ -158,7 +163,23 @@ export function useDesktopEditorController({
     [getRendererPorts, switchDocumentMode],
   );
 
-  const manualAiAbortControllerRef = useRef<AbortController | null>(null);
+  const manualAiRequestController = useMemo(() => createAiSuggestionRequestController(), []);
+
+  // 组件卸载时中止并作废在途的 AI 请求，防止异步响应再向旧编辑器注入建议。
+  useEffect(() => () => manualAiRequestController.cancelActive(), [manualAiRequestController]);
+
+  const isManualAiRequestCurrent = useCallback(
+    (request: AiSuggestionRequest): boolean => {
+      const access = getRendererPorts();
+      const currentPorts = access.status === "available" ? access.ports : null;
+      return manualAiRequestController.isCurrent(
+        request,
+        currentPorts,
+        runtime.document.getSnapshot(),
+      );
+    },
+    [getRendererPorts, manualAiRequestController],
+  );
 
   const toggleSourceMode = useCallback(async (): Promise<boolean> => {
     const currentMode = runtime.document.getSnapshot().mode;
@@ -445,27 +466,26 @@ export function useDesktopEditorController({
           showToast(readiness);
           return false;
         }
-        const selection = portsAccess.ports.getSelectionSnapshot();
-        const markdown = snapshot.markdown;
+        const requestDocument = runtime.document.getSnapshot();
+        const request = manualAiRequestController.begin(portsAccess.ports, requestDocument);
+        const selection = request.selection;
+        const markdown = requestDocument.markdown;
         // 续写插入点始终在选区末尾（无选区时即为光标位置），保证续写内容作为幽灵文本追加渲染
         const insertPosition = selection.to;
         const before = markdown.slice(0, insertPosition);
         const after = markdown.slice(insertPosition);
         const selectedText = selection.text;
 
-        const docKey = snapshot.filePath || "untitled";
+        const docKey = requestDocument.filePath || "untitled";
         const docContext = desktopAiService.documentContext.getOrExtract(docKey, markdown);
-
-        if (manualAiAbortControllerRef.current) {
-          manualAiAbortControllerRef.current.abort();
-        }
-        const controller = new AbortController();
-        manualAiAbortControllerRef.current = controller;
 
         try {
           // 写作偏好：云端首次使用需手动授权；是否附带由服务内闸门决定。
           const profile = getStyleProfileForRequest(settings.ai);
           const requestSettings = await ensureStyleCloudConsent(settings, profile);
+          if (!isManualAiRequestCurrent(request)) {
+            return false;
+          }
           showToast("AI 续写思考中...");
           const suggestion = await desktopAiService.continueWriting(
             requestSettings.ai,
@@ -479,8 +499,12 @@ export function useDesktopEditorController({
               },
               documentContext: docContext,
             },
-            { isGhostText: false, signal: controller.signal, profile },
+            { isGhostText: false, signal: request.signal, profile },
           );
+
+          if (!isManualAiRequestCurrent(request)) {
+            return false;
+          }
 
           if (import.meta.env.DEV) {
             console.debug("[AI Desktop] 手动续写结果 (ai.continueWriting):", suggestion);
@@ -498,7 +522,7 @@ export function useDesktopEditorController({
           showToast("未能生成有效续写建议。");
           return false;
         } catch (error) {
-          if (controller.signal.aborted) {
+          if (!isManualAiRequestCurrent(request)) {
             return false;
           }
           if (import.meta.env.DEV) {
@@ -519,8 +543,10 @@ export function useDesktopEditorController({
           showToast(readiness);
           return false;
         }
-        const selection = portsAccess.ports.getSelectionSnapshot();
-        const markdown = snapshot.markdown;
+        const requestDocument = runtime.document.getSnapshot();
+        const request = manualAiRequestController.begin(portsAccess.ports, requestDocument);
+        const selection = request.selection;
+        const markdown = requestDocument.markdown;
         const cursorAnchor = selection.from;
         let targetFrom = selection.from;
         let targetTo = selection.to;
@@ -540,19 +566,16 @@ export function useDesktopEditorController({
 
         const before = markdown.slice(0, targetFrom);
         const after = markdown.slice(targetTo);
-        const docKey = snapshot.filePath || "untitled";
+        const docKey = requestDocument.filePath || "untitled";
         const docContext = desktopAiService.documentContext.getOrExtract(docKey, markdown);
-
-        if (manualAiAbortControllerRef.current) {
-          manualAiAbortControllerRef.current.abort();
-        }
-        const controller = new AbortController();
-        manualAiAbortControllerRef.current = controller;
 
         try {
           // 与手动续写一致：云端首次使用写作偏好需要授权。
           const gecProfile = getStyleProfileForRequest(settings.ai);
           const gecSettings = await ensureStyleCloudConsent(settings, gecProfile);
+          if (!isManualAiRequestCurrent(request)) {
+            return false;
+          }
           showToast("AI 语法修复分析中...");
           const suggestion = await desktopAiService.fixGrammar(
             gecSettings.ai,
@@ -567,11 +590,15 @@ export function useDesktopEditorController({
               documentContext: docContext,
             },
             {
-              signal: controller.signal,
+              signal: request.signal,
               // 写作偏好：避免把用户习惯判为错误，并给出风格统一建议（闸门在服务内）。
               profile: gecProfile,
             },
           );
+
+          if (!isManualAiRequestCurrent(request)) {
+            return false;
+          }
 
           if (import.meta.env.DEV) {
             console.debug("[AI Manual Fix] 审校结果:", suggestion);
@@ -600,7 +627,7 @@ export function useDesktopEditorController({
           );
           return true;
         } catch (error) {
-          if (controller.signal.aborted) {
+          if (!isManualAiRequestCurrent(request)) {
             return false;
           }
           if (import.meta.env.DEV) {
@@ -680,6 +707,7 @@ export function useDesktopEditorController({
     [
       createNewDocument,
       getRendererPorts,
+      manualAiRequestController,
       openBlockInsertion,
       openAbout,
       openDocument,
@@ -688,6 +716,7 @@ export function useDesktopEditorController({
       openSettings,
       saveDocument,
       settings,
+      isManualAiRequestCurrent,
       showAiRequestError,
       showToast,
       snapshot,
