@@ -10,6 +10,12 @@
  */
 import { expect, test, type Page } from "@playwright/test";
 import { loadDoc, openFullApp, readDoc, setCaret } from "./editor-e2e-helpers";
+import {
+  countClassifiedEvents,
+  createPlayingPauseBoundary,
+  isEffectivePlayingEvent,
+  type PlayingPauseBoundary,
+} from "./operation-feedback-media";
 
 test.describe.configure({ mode: "serial" });
 
@@ -34,6 +40,7 @@ interface ProbeEvent {
   readonly ended: boolean;
   readonly error: number | null;
   readonly src: string;
+  readonly srcAttribute: string | null;
   readonly playbackRate: number;
   readonly currentTime: number;
   readonly readyState: number;
@@ -324,6 +331,7 @@ async function installProbes(page: Page): Promise<void> {
               ended: snap.ended,
               error: snap.error,
               src: requestedSrc || snap.src,
+              srcAttribute: el.getAttribute("src"),
               playbackRate: snap.playbackRate,
               currentTime: snap.currentTime,
               readyState: snap.readyState,
@@ -421,6 +429,14 @@ async function countEvents(
     .length;
 }
 
+function countSoftThumpEvents(
+  events: ProbeEvent[],
+  type: string,
+  boundary: PlayingPauseBoundary,
+): number {
+  return countClassifiedEvents(events, type, "soft-thump", boundary);
+}
+
 function formatRoundDiagnostics(round: PlayRoundDiagnostic): Record<string, unknown> {
   return {
     id: round.id,
@@ -443,6 +459,7 @@ function formatRoundDiagnostics(round: PlayRoundDiagnostic): Record<string, unkn
       volume: event.volume,
       playbackRate: event.playbackRate,
       error: event.error,
+      srcAttribute: event.srcAttribute,
     })),
   };
 }
@@ -452,6 +469,7 @@ function formatProbeDiagnostics(state: ProbeState): string {
     {
       created: state.created,
       rounds: state.rounds.map(formatRoundDiagnostics),
+      pauseSamples: state.pauseSamples,
       stopOnPlayingTrigger: state.stopOnPlayingTrigger,
       stopOnPlayingError: state.stopOnPlayingError,
       recentEvents: state.events.slice(-16),
@@ -885,15 +903,6 @@ test.describe("operation feedback host and real media", () => {
     expect(trigger!.beforeClose.playbackRate).toBeCloseTo(1, 5);
 
     const closeEvents = afterDisable.events.slice(trigger!.eventIndex);
-    const closeTypes = (type: string) =>
-      closeEvents.filter((event) => event.type === type && event.cue === "soft-thump").length;
-    // WebKit can abort the queued pause event when removeAttribute/load follows
-    // immediately; the native pause sample below still proves pause() happened while playing.
-    expect(closeTypes("pause") + closeTypes("emptied")).toBeGreaterThanOrEqual(1);
-    expect(closeTypes("emptied")).toBeGreaterThanOrEqual(1);
-    expect(closeTypes("ended")).toBe(0);
-    expect(closeTypes("play")).toBe(0);
-    expect(closeTypes("error")).toBe(0);
     const interruptedRound = afterDisable.rounds[0];
     expect(afterDisable.rounds, formatProbeDiagnostics(afterDisable)).toHaveLength(1);
     expect(interruptedRound, formatProbeDiagnostics(afterDisable)).toBeDefined();
@@ -913,27 +922,37 @@ test.describe("operation feedback host and real media", () => {
     expect(activePauseSample!.playbackRate).toBeCloseTo(1, 5);
 
     // A WebKit `playing` queued by the first play() can be delivered after the native
-    // pause(). Such an in-flight event is acceptable only when it still belongs to the
-    // same round, arrives after the pause boundary, and sees the media paused/cleared.
-    // Any event with a new round, unpaused media, or usable readyState is real resumption.
+    // pause(). Both close/round counts use the same classifier and real pause boundary:
+    // only a same-round event arriving at/after pause with paused=true, readyState=0,
+    // currentTime=0, cleared `src` attribute and no newer `play` is stale. Any other
+    // playing event is treated as effective resumption and fails the strict counts.
+    const playingBoundary = createPlayingPauseBoundary(
+      afterDisable.events,
+      "soft-thump",
+      interruptedRound!.id,
+      activePauseSample!.at,
+    );
+    const closeTypes = (type: string) => countSoftThumpEvents(closeEvents, type, playingBoundary);
+    // WebKit can abort the queued pause event when removeAttribute/load follows
+    // immediately; the native pause sample below still proves pause() happened while playing.
+    expect(closeTypes("pause") + closeTypes("emptied")).toBeGreaterThanOrEqual(1);
+    expect(closeTypes("emptied")).toBeGreaterThanOrEqual(1);
+    expect(closeTypes("ended")).toBe(0);
+    expect(closeTypes("play")).toBe(0);
+    expect(closeTypes("error")).toBe(0);
+    expect(closeTypes("playing")).toBe(0);
     const closePlayingEvents = closeEvents.filter(
       (event) => event.type === "playing" && event.cue === "soft-thump",
     );
-    const resumedPlayingEvents = closePlayingEvents.filter(
-      (event) =>
-        event.roundId !== interruptedRound!.id ||
-        !event.paused ||
-        event.readyState > 0 ||
-        event.currentTime !== 0 ||
-        event.at < activePauseSample!.at,
+    const effectiveClosePlayingEvents = closePlayingEvents.filter((event) =>
+      isEffectivePlayingEvent(event, playingBoundary),
     );
-    expect(resumedPlayingEvents, formatProbeDiagnostics(afterDisable)).toHaveLength(0);
+    expect(effectiveClosePlayingEvents, formatProbeDiagnostics(afterDisable)).toHaveLength(0);
 
     const roundEvents = afterDisable.events.slice(roundStartIndex);
-    const roundTypes = (type: string) =>
-      roundEvents.filter((event) => event.type === type && event.cue === "soft-thump").length;
+    const roundTypes = (type: string) => countSoftThumpEvents(roundEvents, type, playingBoundary);
     expect(roundTypes("play")).toBe(1);
-    expect(roundTypes("playing")).toBe(1);
+    expect(roundTypes("playing"), formatProbeDiagnostics(afterDisable)).toBe(1);
     expect(roundTypes("ended")).toBe(0);
     expect(roundTypes("error")).toBe(0);
     expect(
@@ -961,18 +980,22 @@ test.describe("operation feedback host and real media", () => {
     await page.waitForTimeout(350);
     const afterEnable = await probe(page);
     const extra = afterEnable.events.slice(afterDisableIndex);
+    const afterEnableBoundary = createPlayingPauseBoundary(
+      afterEnable.events,
+      "soft-thump",
+      interruptedRound!.id,
+      activePauseSample!.at,
+    );
+    expect(countSoftThumpEvents(extra, "play", afterEnableBoundary)).toBe(0);
     expect(
-      extra.filter(
-        (event) =>
-          event.cue === "soft-thump" &&
-          (event.type === "play" || event.type === "playing" || event.type === "ended"),
-      ),
-    ).toHaveLength(0);
+      countSoftThumpEvents(extra, "playing", afterEnableBoundary),
+      formatProbeDiagnostics(afterEnable),
+    ).toBe(0);
+    expect(countSoftThumpEvents(extra, "ended", afterEnableBoundary)).toBe(0);
     expect({
-      play: afterEnable.events.filter((e) => e.type === "play" && e.cue === "soft-thump").length,
-      playing: afterEnable.events.filter((e) => e.type === "playing" && e.cue === "soft-thump")
-        .length,
-      ended: afterEnable.events.filter((e) => e.type === "ended" && e.cue === "soft-thump").length,
+      play: countSoftThumpEvents(afterEnable.events, "play", afterEnableBoundary),
+      playing: countSoftThumpEvents(afterEnable.events, "playing", afterEnableBoundary),
+      ended: countSoftThumpEvents(afterEnable.events, "ended", afterEnableBoundary),
     }).toEqual({ play: basePlay + 1, playing: basePlaying + 1, ended: baseEnded });
     expect(afterEnable.created).toBe(1);
     expect(afterEnable.rounds).toHaveLength(1);
