@@ -328,7 +328,9 @@ describe("generic insertion highlight feedback", () => {
 
   it("styles only background and radius with reduced-motion static fallback", () => {
     expect(EDITOR_STYLE_CSS).toContain(".cm-md-editor.cm-editor .cm-md-insertion-highlight");
-    expect(EDITOR_STYLE_CSS).toContain("animation: md-insertion-highlight-fade 480ms ease-out forwards;");
+    expect(EDITOR_STYLE_CSS).toContain(
+      "animation: md-insertion-highlight-fade 480ms ease-out forwards;",
+    );
     expect(EDITOR_STYLE_CSS).toContain("@keyframes md-insertion-highlight-fade");
     expect(EDITOR_STYLE_CSS).toContain("@media (prefers-reduced-motion: reduce)");
     expect(EDITOR_STYLE_CSS).toContain("animation: none;");
