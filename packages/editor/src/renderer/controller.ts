@@ -237,15 +237,12 @@ export class CodeMirrorRendererController {
     });
     this.#rootExtensions = createRootExtensions({
       language: () => (this.#view ? this.#view.state.field(lintLanguageField) : options.language),
-      suggestionLabels: this.#suggestionLabels,
-      suggestionLabelsCompartment: this.#suggestionLabelsCompartment,
       finishComposition: () => finishComposition(this.#documentProtocolContext()),
       commitIsolatedEdit: (spec) => this.#documentProtocolContext().commitIsolatedEdit(spec),
       editMermaid: () => this.#graphicalCodeEditors.openShortcut(),
       formattingKeymapCompartment: this.#formattingKeymapCompartment,
       editorKeymapCompartment: this.#editorKeymapCompartment,
       handleViewUpdate: (update) => this.#handleViewUpdate(update),
-      markdownLanguageCompartment: this.#markdownLanguageCompartment,
       options: {
         ...options,
         syntaxPluginHostPorts: this.#graphicalCodeEditors.hostPorts(options.syntaxPluginHostPorts),
@@ -253,7 +250,6 @@ export class CodeMirrorRendererController {
       startComposition: () => startComposition(this.#documentProtocolContext()),
       syntaxRegistry: this.#syntaxRegistry,
       syntaxRegistryCompartment: this.#syntaxRegistryCompartment,
-      useNativeCodeLanguages: controllerOptions.useNativeCodeLanguages,
       wysiwygDiagnostics: this.#wysiwygDiagnostics,
     });
 
@@ -543,6 +539,12 @@ export class CodeMirrorRendererController {
       markdownLintEngineCompartment: this.#markdownLint.engineCompartment,
       markdownLintEngine: this.#markdownLint.engine,
       markdownLintEnabled: this.#markdownLint.enabled,
+      markdownLanguageCompartment: this.#markdownLanguageCompartment,
+      syntaxRegistry: this.#syntaxRegistry,
+      useNativeCodeLanguages: this.#controllerOptions.useNativeCodeLanguages,
+      wysiwygDiagnostics: this.#wysiwygDiagnostics,
+      suggestionLabelsCompartment: this.#suggestionLabelsCompartment,
+      suggestionLabels: this.#suggestionLabels,
       mdxMode: currentMdxMode(this.#view, this.#options.mdxMode ?? false),
     });
     return this.#keymapEffects ? state.update({ effects: this.#keymapEffects }).state : state;

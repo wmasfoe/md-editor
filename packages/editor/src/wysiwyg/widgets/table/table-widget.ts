@@ -25,7 +25,7 @@ import {
   prepareCellHistory,
   resetCellHistory,
 } from "./cell-history.ts";
-import { handleTableCellHistoryKey } from "./cell-selection.ts";
+import { handleTableCellHistoryKey, handleTableCellSearchKeymap } from "./cell-selection.ts";
 
 import { handleCellCopy, handleCellPaste } from "./cell-clipboard.ts";
 import { buildTableWidgetSkeleton } from "./dom-build.ts";
@@ -400,6 +400,10 @@ export class TableGridWidget extends WidgetType {
 
     const keydown: EventListener = (event) => {
       const keyEvent = event as KeyboardEvent;
+      // 搜索命令归编辑器 keymap：单元格/菜单聚焦时也按当前绑定派发（含改绑/解绑）。
+      if (handleTableCellSearchKeymap(view, keyEvent)) {
+        return;
+      }
       const cell = cellElementFromEvent(event);
       if (!cell) {
         return;

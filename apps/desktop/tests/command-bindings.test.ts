@@ -253,6 +253,108 @@ describe("createRuntimeKeyboardShortcuts", () => {
     globalThis.window = originalWindow;
   });
 
+  it("leaves editor-owned find/replace to the editor, allows the search panel, and skips settings capture", () => {
+    const originalWindow = globalThis.window;
+    const listeners: Array<(event: KeyboardEvent) => void> = [];
+    (globalThis as unknown as { window: unknown }).window = {
+      addEventListener: (_type: string, listener: (event: KeyboardEvent) => void) => {
+        listeners.push(listener);
+      },
+      removeEventListener: () => {},
+    };
+    const dispatched: string[] = [];
+    const unbind = bindRuntimeKeyboardShortcuts(async (id: string) => {
+      dispatched.push(id);
+    }, createDefaultSettings());
+    expect(listeners).toHaveLength(1);
+    const listener = listeners[0]!;
+
+    const dispatchKey = (overrides: Partial<KeyboardEvent>) => {
+      const preventDefault = vi.fn();
+      listener(createKeyEvent({ ...overrides, preventDefault }));
+      return preventDefault;
+    };
+
+    // 正文（含表格单元格/菜单等 .cm-content 后代）由编辑器 keymap 负责，宿主不抢。
+    const bodyTarget = {
+      tagName: "DIV",
+      isContentEditable: true,
+      closest: (selector: string) => (selector === ".cm-content" ? bodyTarget : null),
+    };
+    for (const key of ["f", "h"]) {
+      const prevented = dispatchKey({
+        key,
+        code: `Key${key.toUpperCase()}`,
+        target: bodyTarget as unknown as EventTarget,
+      });
+      expect(prevented).not.toHaveBeenCalled();
+    }
+    expect(dispatched).toEqual([]);
+
+    // 搜索面板输入框是宿主要接管的例外：find/replace 各派发一次并阻止默认行为。
+    const searchPanelTarget = {
+      tagName: "INPUT",
+      isContentEditable: false,
+      closest: (selector: string) =>
+        selector === ".cm-search-liquid-panel" ? searchPanelTarget : null,
+    };
+    const findPrevented = dispatchKey({
+      key: "f",
+      code: "KeyF",
+      target: searchPanelTarget as unknown as EventTarget,
+    });
+    const replacePrevented = dispatchKey({
+      key: "h",
+      code: "KeyH",
+      target: searchPanelTarget as unknown as EventTarget,
+    });
+    expect(dispatched).toEqual(["editor.find", "editor.replace"]);
+    expect(findPrevented).toHaveBeenCalledTimes(1);
+    expect(replacePrevented).toHaveBeenCalledTimes(1);
+
+    // 面板外的普通输入框不接 find/replace。
+    const plainInputTarget = {
+      tagName: "INPUT",
+      isContentEditable: false,
+      closest: () => null,
+    };
+    const plainPrevented = dispatchKey({
+      key: "f",
+      code: "KeyF",
+      target: plainInputTarget as unknown as EventTarget,
+    });
+    expect(plainPrevented).not.toHaveBeenCalled();
+
+    // 设置页快捷键录制框：宿主必须放行，否则既阻止录制又触发编辑器查找。
+    const settingsCaptureTarget = {
+      tagName: "INPUT",
+      isContentEditable: false,
+      closest: (selector: string) =>
+        selector === '[data-settings-shortcut-input="true"]' ? settingsCaptureTarget : null,
+    };
+    for (const key of ["f", "h"]) {
+      const prevented = dispatchKey({
+        key,
+        code: `Key${key.toUpperCase()}`,
+        target: settingsCaptureTarget as unknown as EventTarget,
+      });
+      expect(prevented).not.toHaveBeenCalled();
+    }
+
+    // IME 组合期不匹配任何运行时快捷键。
+    const composingPrevented = dispatchKey({
+      key: "f",
+      code: "KeyF",
+      isComposing: true,
+      target: searchPanelTarget as unknown as EventTarget,
+    });
+    expect(composingPrevented).not.toHaveBeenCalled();
+
+    expect(dispatched).toEqual(["editor.find", "editor.replace"]);
+    unbind();
+    globalThis.window = originalWindow;
+  });
+
   it("bindRuntimeKeyboardShortcuts 只在快捷键注册变化后重建匹配表，并能识别运行中新增的插件快捷键", () => {
     const originalWindow = globalThis.window;
     const listeners: Array<(event: KeyboardEvent) => void> = [];

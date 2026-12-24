@@ -13,7 +13,8 @@
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test:browser": "playwright test",
-    "test:browser:settings": "playwright test --config playwright.settings.config.ts"
+    "test:browser:settings": "playwright test --config playwright.settings.config.ts",
+    "test:browser:keyboard": "playwright test --config playwright.keyboard.config.ts"
   },
   "dependencies": {
     "@headlessui/react": "catalog:",
