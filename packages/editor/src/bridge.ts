@@ -340,7 +340,11 @@ export function createCodeMirrorEditorBridge(
       releaseReservation(options.document, result.reservation, "composition-deferred");
       const admission = renderer.applyReservedExternalEdit(request);
       if (admission.status === "applied") {
-        throw new Error("Composition admission unexpectedly applied an edit.");
+        // Defensive recovery: composition admission must queue, never apply a write.
+        // If a custom or future renderer breaks that invariant, restore the view to the
+        // core snapshot and settle as reconcile-required instead of throwing at the host.
+        renderer.reconcile(options.document.getSnapshot());
+        return { status: "reconcile-required", operationId };
       }
       return { ...admission, operationId };
     }
@@ -364,19 +368,25 @@ export function createCodeMirrorEditorBridge(
     return { ...rendered, operationId };
   }
 
+  function createQueuedSettlement(
+    operationId: string,
+  ): Promise<CodeMirrorEditorExternalEditSettlement> {
+    return new Promise<CodeMirrorEditorExternalEditSettlement>((resolve) => {
+      queuedSettlements.set(operationId, resolve);
+    });
+  }
+
   function applyExternalEdit(request: ExternalEditRequest): CodeMirrorEditorExternalEditResult {
     const { operationId } = request;
     if (queuedSettlements.has(operationId)) return { status: "reconcile-required", operationId };
     if (!renderer.isComposing) {
       const result = submitExternalEdit(request);
-      if (result.status === "queued-composition") {
-        throw new Error("External edit unexpectedly entered composition.");
-      }
-      return result;
+      if (result.status !== "queued-composition") return result;
+      // Composition can begin between the two synchronous guards. Register the
+      // operation and expose its settlement promise instead of throwing at the host.
+      return { ...result, settled: createQueuedSettlement(operationId) };
     }
-    const settled = new Promise<CodeMirrorEditorExternalEditSettlement>((resolve) => {
-      queuedSettlements.set(operationId, resolve);
-    });
+    const settled = createQueuedSettlement(operationId);
     try {
       const result = submitExternalEdit(request);
       if (result.status === "queued-composition") return { ...result, settled };
