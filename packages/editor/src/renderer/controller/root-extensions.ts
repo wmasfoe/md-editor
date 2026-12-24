@@ -53,6 +53,7 @@ import { createLiquidSearchPanel } from "../../wysiwyg/view/search-panel.ts";
 import { aiSuggestionExtension } from "../../wysiwyg/view/suggestion.ts";
 import {
   aiSuggestionLabelsFacet,
+  type AiSuggestionAcceptedEvent,
   type AiSuggestionLabels,
   aiSuggestionAcceptedAnnotation,
 } from "../../wysiwyg/view/suggestion-model.ts";
@@ -159,14 +160,18 @@ export function createRootExtensions(context: RootExtensionContext): readonly Ex
       },
     ),
     EditorView.updateListener.of((update) => context.handleViewUpdate(update)),
-    // 采纳 AI 建议的事务带有注解；只在宿主订阅时通知，不参与文档同步协议。
+    // 采纳 AI 建议的事务带有注解；只在宿主订阅且事务真正写入文档后通知一次，
+    // 不参与文档同步协议。预览/拒绝/无变化与撤销重做都不会进入该成功回调。
     EditorView.updateListener.of((update) => {
       const notify = context.options.onAiSuggestionAccepted;
       if (!notify) return;
+      let accepted: AiSuggestionAcceptedEvent | null = null;
       for (const transaction of update.transactions) {
-        const accepted = transaction.annotation(aiSuggestionAcceptedAnnotation);
-        if (accepted) notify(accepted);
+        if (!transaction.docChanged) continue;
+        const annotation = transaction.annotation(aiSuggestionAcceptedAnnotation);
+        if (annotation) accepted = annotation;
       }
+      if (accepted) notify(accepted);
     }),
     EditorView.domEventObservers({
       compositionstart: () => context.startComposition(),

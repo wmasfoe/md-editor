@@ -140,4 +140,27 @@ describe("web settings · AI cloud defaults and migration", () => {
     expect(loaded.provider).toBe("anthropic");
     expect(loaded.endpoints.anthropic.apiKey).toBe("sk-ant-test");
   });
+
+  it("操作音效默认关闭、旧配置迁移安全且独立于 AI 持久化", () => {
+    stubStorage();
+    expect(DEFAULT_WEB_SETTINGS.operationSoundEnabled).toBe(false);
+    expect(loadWebSettings().operationSoundEnabled).toBe(false);
+
+    stubStorage(JSON.stringify({ operationSoundEnabled: "true", ai: { cloudEnabled: false } }));
+    expect(loadWebSettings().operationSoundEnabled).toBe(false);
+
+    stubStorage(
+      JSON.stringify({
+        operationSoundEnabled: true,
+        ai: { cloudEnabled: false, enabled: false },
+      }),
+    );
+    const loaded = loadWebSettings();
+    expect(loaded.operationSoundEnabled).toBe(true);
+    expect(loaded.ai.cloudEnabled).toBe(false);
+    expect(loaded.ai.enabled).toBe(false);
+
+    saveWebSettings(loaded);
+    expect(loadWebSettings().operationSoundEnabled).toBe(true);
+  });
 });

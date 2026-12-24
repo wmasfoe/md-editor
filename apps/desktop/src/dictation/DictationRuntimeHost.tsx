@@ -30,6 +30,7 @@ import { DictationGesture } from "./gesture.ts";
 import { DictationPreview } from "./DictationPreview.tsx";
 import { useDictationSelector } from "./use-dictation-selector.ts";
 import { setDictationActive } from "./activity-store.ts";
+import { publishDictationAudioMute } from "../app/sound/dictation-audio-mute";
 import { watchVisibleDialogs } from "./blocking-dialogs.ts";
 import type { DictationBridge, DictationPhase, DictationSystemSettingsTarget } from "./types.ts";
 import { openSettingsTarget } from "../app/settings/settings-target-navigation";
@@ -122,6 +123,8 @@ function DictationRuntime({
         editor,
         uiLocale,
         config,
+        // 听写开始前停余音并跨窗静音，直到麦克风实际停止才解除。
+        onMicrophoneActiveChange: (active) => publishDictationAudioMute(active),
       }),
   );
 
@@ -161,16 +164,24 @@ function DictationRuntime({
     }
   }, [controller]);
 
-  // 回到主窗口 / 重新显示时被动重查一次权限：用户很可能刚去系统设置改完权限回来。
+  // 回到主窗口 / 重新显示时被动重查一次权限，并合并对账错过的原生停止确认。
   useEffect(() => {
+    const reconcile = () => {
+      void controller.reconcileStoppedSessions();
+    };
     const refreshIfNeeded = () => {
+      reconcile();
       if (controller.getState().permissionStatus !== "ready") {
         void controller.refreshPermission(false);
       }
     };
     window.addEventListener("focus", refreshIfNeeded, false);
+    window.addEventListener("pointerdown", reconcile, { capture: true, passive: true });
+    window.addEventListener("keydown", reconcile, { capture: true });
     return () => {
       window.removeEventListener("focus", refreshIfNeeded, false);
+      window.removeEventListener("pointerdown", reconcile, true);
+      window.removeEventListener("keydown", reconcile, true);
     };
   }, [controller]);
 

@@ -62,7 +62,11 @@ import {
   rememberThemeCssFile,
 } from "../settings/theme-css";
 import { formatActionError } from "@md-editor/app-ui";
+import { setOperationSoundEnabled } from "@md-editor/app-ui/sound";
 import { changeLanguage, useTranslation } from "@md-editor/i18n";
+import { publishOperationSoundPreview } from "../settings/operation-sound-preview";
+import { publishActivationHapticPreview } from "../settings/activation-haptic-preview";
+import { setActivationHapticEnabled } from "../haptic/activation-haptic";
 import { useAppSettings } from "../settings-context";
 
 interface UseSettingsControllerOptions {
@@ -127,6 +131,24 @@ export function useSettingsController({
     loadedSettings.language,
   );
   const [errorReportingDraft, setErrorReportingDraft] = useState(loadedSettings.errorReporting);
+  const [operationSoundDraft, setOperationSoundDraftState] = useState(
+    loadedSettings.operationSoundEnabled,
+  );
+  const setOperationSoundDraft = useCallback((enabled: boolean) => {
+    const next = enabled === true;
+    setOperationSoundDraftState(next);
+    // 草稿拨动立即生效并跨窗同步：关闭时所有窗口停尾音并清空待播。
+    publishOperationSoundPreview(next);
+  }, []);
+  const [activationHapticDraft, setActivationHapticDraftState] = useState(
+    loadedSettings.activationHapticEnabled,
+  );
+  const setActivationHapticDraft = useCallback((enabled: boolean) => {
+    const next = enabled === true;
+    setActivationHapticDraftState(next);
+    // 只同步开关预览，不触发任何原生触感；取消时回滚到已持久化值。
+    publishActivationHapticPreview(next);
+  }, []);
   const [settingsErrorMessage, setSettingsErrorMessage] = useState<string | null>(null);
   const [isSavingSettings, setIsSavingSettings] = useState(false);
   const [isLocalModelActionPending, setIsLocalModelActionPending] = useState(false);
@@ -210,6 +232,10 @@ export function useSettingsController({
       setDictationDraft(next.dictation);
       setLanguageDraft(next.language);
       setErrorReportingDraft(next.errorReporting);
+      setOperationSoundDraftState(next.operationSoundEnabled);
+      setOperationSoundEnabled(next.operationSoundEnabled);
+      setActivationHapticDraftState(next.activationHapticEnabled);
+      setActivationHapticEnabled(next.activationHapticEnabled);
     },
     [applyDiskStatusToDraft, resetRuntimeDraftSession, setAiSettingsDraft],
   );
@@ -426,6 +452,9 @@ export function useSettingsController({
     await Promise.all([restoreSavedThemePreview(), restoreSavedEditorPreview()]);
     await changeLanguage(persisted.language);
     await publishAppLanguagePreview(null);
+    // 取消设置时把跨窗实时预览恢复为已持久化值（不补播任何音/不震）。
+    publishOperationSoundPreview(persisted.operationSoundEnabled);
+    publishActivationHapticPreview(persisted.activationHapticEnabled);
     await hideCurrentSettingsWindow();
     setSettingsErrorMessage(null);
     syncDrafts(persisted);
@@ -450,6 +479,8 @@ export function useSettingsController({
     void cancelDraftOwnedRuntimeDownload();
     setSettingsErrorMessage(null);
     syncDrafts(persisted);
+    publishOperationSoundPreview(persisted.operationSoundEnabled);
+    publishActivationHapticPreview(persisted.activationHapticEnabled);
     void changeLanguage(persisted.language);
     void Promise.all([restoreSavedThemePreview(), restoreSavedEditorPreview()]).catch(
       (error: unknown) => {
@@ -544,6 +575,8 @@ export function useSettingsController({
         // 听写草稿只在授权成功后才翻成 `enabled: true`（见 DictationSettingsSection），
         // 因此在 `enablePending` 授权中点保存也不会误存未授权的开启状态。
         dictation: dictationDraft,
+        operationSoundEnabled: operationSoundDraft,
+        activationHapticEnabled: activationHapticDraft,
       };
       await saveAppSettings(nextSettings);
       latestPersistedSettingsRef.current = nextSettings;
@@ -582,6 +615,8 @@ export function useSettingsController({
     loadedSettings.ai,
     loadedSettings.shortcuts,
     mcpBridgeDraft,
+    operationSoundDraft,
+    activationHapticDraft,
     pluginsDraft,
     releaseDraftOwnership,
     requestConfirmation,
@@ -748,6 +783,8 @@ export function useSettingsController({
     dictationDraft,
     languageDraft,
     errorReportingDraft,
+    operationSoundDraft,
+    activationHapticDraft,
     isLocalModelActionPending,
     systemSpecs,
     allModelStatuses,
@@ -776,6 +813,8 @@ export function useSettingsController({
     setDictationDraft,
     setLanguageDraft: changeLanguageDraft,
     setErrorReportingDraft,
+    setOperationSoundDraft,
+    setActivationHapticDraft,
     togglePluginDraft,
     chooseThemeCss,
     clearThemeCss,

@@ -41,7 +41,7 @@ describe("dictation platform gate", () => {
     installDictationTestBridge({
       prepare: async () => "ready",
       start: async () => {},
-      stop: async () => {},
+      stop: async () => true,
     });
     isTauriMock.mockReturnValue(false);
     isMacPlatformMock.mockReturnValue(true);

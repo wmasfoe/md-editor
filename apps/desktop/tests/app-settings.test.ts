@@ -805,3 +805,91 @@ describe("默认快捷键占用守卫（S8）", () => {
     }
   });
 });
+
+describe("operation sound settings", () => {
+  it("defaults off and accepts only boolean true (migration-safe)", () => {
+    expect(createDefaultSettings().operationSoundEnabled).toBe(false);
+    expect(normalizeSettings(undefined).operationSoundEnabled).toBe(false);
+    expect(normalizeSettings({} as never).operationSoundEnabled).toBe(false);
+    expect(normalizeSettings({ operationSoundEnabled: false }).operationSoundEnabled).toBe(false);
+    expect(
+      normalizeSettings({ operationSoundEnabled: "true" as never }).operationSoundEnabled,
+    ).toBe(false);
+    expect(normalizeSettings({ operationSoundEnabled: 1 as never }).operationSoundEnabled).toBe(
+      false,
+    );
+    expect(normalizeSettings({ operationSoundEnabled: true }).operationSoundEnabled).toBe(true);
+  });
+
+  it("persists operationSoundEnabled independently from AI and dictation settings", async () => {
+    const values = new Map<string, string>();
+    vi.stubGlobal("window", new EventTarget());
+    vi.stubGlobal("localStorage", {
+      getItem: vi.fn((key: string) => values.get(key) ?? null),
+      setItem: vi.fn((key: string, value: string) => values.set(key, value)),
+    });
+    const defaults = createDefaultSettings();
+    await saveAppSettings({
+      ...defaults,
+      operationSoundEnabled: true,
+      ai: {
+        ...defaults.ai,
+        cloudEnabled: false,
+        localModel: { ...defaults.ai.localModel, enabled: false },
+      },
+      dictation: { ...defaults.dictation, enabled: false, hapticFeedback: false },
+    });
+    const reloaded = await loadAppSettings();
+    expect(reloaded.operationSoundEnabled).toBe(true);
+    expect(reloaded.ai.cloudEnabled).toBe(false);
+    expect(reloaded.ai.localModel.enabled).toBe(false);
+    expect(reloaded.dictation.enabled).toBe(false);
+    expect(reloaded.dictation.hapticFeedback).toBe(false);
+  });
+});
+
+describe("activation haptic settings", () => {
+  it("defaults off and accepts only boolean true (migration-safe)", () => {
+    expect(createDefaultSettings().activationHapticEnabled).toBe(false);
+    expect(normalizeSettings(undefined).activationHapticEnabled).toBe(false);
+    expect(normalizeSettings({} as never).activationHapticEnabled).toBe(false);
+    expect(normalizeSettings({ activationHapticEnabled: false }).activationHapticEnabled).toBe(
+      false,
+    );
+    expect(
+      normalizeSettings({ activationHapticEnabled: "true" as never }).activationHapticEnabled,
+    ).toBe(false);
+    expect(normalizeSettings({ activationHapticEnabled: 1 as never }).activationHapticEnabled).toBe(
+      false,
+    );
+    expect(normalizeSettings({ activationHapticEnabled: true }).activationHapticEnabled).toBe(true);
+  });
+
+  it("persists activationHapticEnabled independently from operation sound, AI and dictation", async () => {
+    const values = new Map<string, string>();
+    vi.stubGlobal("window", new EventTarget());
+    vi.stubGlobal("localStorage", {
+      getItem: vi.fn((key: string) => values.get(key) ?? null),
+      setItem: vi.fn((key: string, value: string) => values.set(key, value)),
+    });
+    const defaults = createDefaultSettings();
+    await saveAppSettings({
+      ...defaults,
+      activationHapticEnabled: true,
+      operationSoundEnabled: false,
+      ai: {
+        ...defaults.ai,
+        cloudEnabled: false,
+        localModel: { ...defaults.ai.localModel, enabled: false },
+      },
+      dictation: { ...defaults.dictation, enabled: false, hapticFeedback: true },
+    });
+    const reloaded = await loadAppSettings();
+    expect(reloaded.activationHapticEnabled).toBe(true);
+    expect(reloaded.operationSoundEnabled).toBe(false);
+    expect(reloaded.ai.cloudEnabled).toBe(false);
+    expect(reloaded.ai.localModel.enabled).toBe(false);
+    expect(reloaded.dictation.enabled).toBe(false);
+    expect(reloaded.dictation.hapticFeedback).toBe(true);
+  });
+});

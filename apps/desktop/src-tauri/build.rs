@@ -345,6 +345,7 @@ fn compile_macos_haptics_bridge() {
         let mut build = cc::Build::new();
         build.include(&plan.bridge_dir);
         build.file(&plan.source);
+        build.file(&plan.public_source);
         for flag in plan.compile_flags {
             build.flag(flag);
         }

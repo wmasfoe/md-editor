@@ -28,6 +28,12 @@ pub(crate) struct AppSettings {
     /// 这里原样保留，否则保存一次设置就会把用户的开关复位成「关闭」。
     #[serde(default, deserialize_with = "deserialize_object_settings")]
     pub(crate) dictation: Option<Value>,
+    /// AI 操作提示音总开关（默认关闭；独立于 AI 配置与听写触感）。
+    #[serde(default)]
+    pub(crate) operation_sound_enabled: Option<bool>,
+    /// 开启 AI 时的触感反馈开关（默认关闭；仅 macOS 原生桌面）。
+    #[serde(default)]
+    pub(crate) activation_haptic_enabled: Option<bool>,
     pub(crate) language: Option<String>,
 }
 
@@ -248,6 +254,8 @@ fn default_settings() -> AppSettings {
         error_reporting: None,
         mcp_bridge: None,
         dictation: None,
+        operation_sound_enabled: None,
+        activation_haptic_enabled: None,
         language: None,
     }
 }
@@ -374,6 +382,8 @@ mod tests {
                 "locale": "zh-CN",
                 "hapticFeedback": true
             })),
+            operation_sound_enabled: Some(true),
+            activation_haptic_enabled: Some(true),
             language: Some("zh".to_string()),
         };
 
@@ -601,12 +611,48 @@ mod tests {
             error_reporting: None,
             mcp_bridge: None,
             dictation: None,
+            operation_sound_enabled: None,
+            activation_haptic_enabled: None,
             language: None,
         };
 
         write_settings(&path, &settings).unwrap();
         assert_eq!(read_settings(&path), Some(settings));
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn operation_sound_enabled_survives_rust_round_trip() {
+        for value in [true, false] {
+            let raw = format!(r#"{{"operationSoundEnabled":{value}}}"#);
+            let settings: AppSettings = serde_json::from_str(&raw).unwrap();
+            assert_eq!(settings.operation_sound_enabled, Some(value));
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(json["operationSoundEnabled"], value);
+            let again: AppSettings = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&again).unwrap(), json);
+        }
+
+        // 旧配置缺少字段：保持 null，由前端 normalize 回落到默认关闭。
+        let legacy: AppSettings = serde_json::from_str(r#"{"language":"zh"}"#).unwrap();
+        assert!(serde_json::to_value(&legacy).unwrap()["operationSoundEnabled"].is_null());
+    }
+
+    #[test]
+    fn activation_haptic_enabled_survives_rust_round_trip() {
+        for value in [true, false] {
+            let raw = format!(r#"{{"activationHapticEnabled":{value}}}"#);
+            let settings: AppSettings = serde_json::from_str(&raw).unwrap();
+            assert_eq!(settings.activation_haptic_enabled, Some(value));
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(json["activationHapticEnabled"], value);
+            let again: AppSettings = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&again).unwrap(), json);
+        }
+
+        // 旧配置缺少字段：保持 null，由前端 normalize 回落到默认关闭。
+        let legacy: AppSettings = serde_json::from_str(r#"{"language":"zh"}"#).unwrap();
+        assert!(serde_json::to_value(&legacy).unwrap()["activationHapticEnabled"].is_null());
     }
 
     #[test]

@@ -360,6 +360,28 @@ fn recorder() -> (EventSink, Arc<Mutex<Vec<DictationEvent>>>) {
     (sink, events)
 }
 
+fn business_events(events: &Arc<Mutex<Vec<DictationEvent>>>) -> Vec<DictationEvent> {
+    events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|event| !matches!(event, DictationEvent::Stopped { .. }))
+        .cloned()
+        .collect()
+}
+
+fn stopped_session_ids(events: &Arc<Mutex<Vec<DictationEvent>>>) -> Vec<String> {
+    events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|event| match event {
+            DictationEvent::Stopped { session_id } => Some(session_id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Long timeouts for tests that must not race the safety timers.
 fn service(backend: &MockBackend) -> DictationService<MockBackend> {
     DictationService::new(backend.clone(), Timeouts::default())
@@ -893,7 +915,8 @@ fn successful_start_emits_listening_then_partial_then_final() {
         },
     );
 
-    let events = events.lock().unwrap().clone();
+    let raw_events = events.clone();
+    let events = business_events(&raw_events);
     assert_eq!(events[1], DictationEvent::Level { level: 0.42 });
     assert_eq!(
         events[2],
@@ -909,6 +932,7 @@ fn successful_start_emits_listening_then_partial_then_final() {
         }
     );
     assert_eq!(events.len(), 4, "exactly one terminal event");
+    assert_eq!(stopped_session_ids(&raw_events), vec!["s1"]);
     assert_eq!(backend.cancelled().len(), 1, "native cleanup after final");
 }
 
@@ -944,14 +968,15 @@ fn empty_final_is_reported_as_no_speech_not_final() {
             segments: vec![],
         },
     );
-    let events = events.lock().unwrap().clone();
+    let business = business_events(&events);
     assert!(matches!(
-        events.last(),
+        business.last(),
         Some(DictationEvent::Error { code: "noSpeech" })
     ));
-    assert!(!events
+    assert!(!business
         .iter()
         .any(|event| matches!(event, DictationEvent::Final { .. })));
+    assert_eq!(stopped_session_ids(&events), vec!["s1"]);
 }
 
 #[test]
@@ -973,9 +998,15 @@ fn stop_then_final_finishes_session_and_repeated_stop_is_noop() {
     let backend = MockBackend::new();
     let service = service(&backend);
     let events = start_session(&service, "s1");
-    service.stop("s1", "main", false).unwrap();
+    assert!(
+        service.stop("s1", "main", false).unwrap(),
+        "first stop is confirmed once native stop_capture returns"
+    );
     assert_eq!(backend.stopped(), vec![1], "capture stopped immediately");
-    service.stop("s1", "main", false).unwrap();
+    assert!(
+        service.stop("s1", "main", false).unwrap(),
+        "idempotent stop reports the already-confirmed session"
+    );
     assert_eq!(backend.stopped(), vec![1], "second stop must not re-stop");
     backend.emit(
         1,
@@ -988,8 +1019,8 @@ fn stop_then_final_finishes_session_and_repeated_stop_is_noop() {
         events.lock().unwrap().last(),
         Some(DictationEvent::Final { .. })
     ));
-    // Stale stop after completion is a no-op, never touches a new session.
-    service.stop("s1", "main", false).unwrap();
+    // Stale stop after completion is idempotent and never touches a new session.
+    assert!(service.stop("s1", "main", false).unwrap());
     assert_eq!(backend.stopped(), vec![1]);
 }
 
@@ -1014,8 +1045,81 @@ fn cancel_discards_results_and_emits_single_cancelled_error() {
         },
     );
     let events = events.lock().unwrap().clone();
-    assert_eq!(events.len(), 2);
+    assert_eq!(events.len(), 3);
     assert_eq!(events[1], DictationEvent::Error { code: "cancelled" });
+    assert_eq!(
+        events[2],
+        DictationEvent::Stopped {
+            session_id: "s1".to_string()
+        }
+    );
+}
+
+#[test]
+fn confirm_stopped_query_returns_only_confirmed_session_ids() {
+    let backend = MockBackend::new();
+    let service = service(&backend);
+    let first = start_session(&service, "s1");
+    assert!(service
+        .confirm_stopped(&["s1".to_string(), "missing".to_string()])
+        .is_empty());
+    assert!(service.stop("s1", "main", true).unwrap());
+    assert_eq!(
+        service.confirm_stopped(&["missing".to_string(), "s1".to_string()]),
+        vec!["s1".to_string()]
+    );
+
+    let second = start_session(&service, "s2");
+    assert!(service.stop("s2", "main", false).unwrap());
+    assert_eq!(
+        service.confirm_stopped(&[
+            "s1".to_string(),
+            "s2".to_string(),
+            "missing".to_string(),
+            "s1".to_string()
+        ]),
+        vec!["s1".to_string(), "s2".to_string()]
+    );
+    assert_eq!(stopped_session_ids(&first), vec!["s1"]);
+    assert_eq!(stopped_session_ids(&second), vec!["s2"]);
+}
+
+#[test]
+fn concurrent_cancel_stop_emits_single_stopped_after_cleanup_returns() {
+    let backend = MockBackend::new();
+    let service = service(&backend);
+    let events = start_session(&service, "s1");
+    let cancel_gate = backend.install_cancel_gate();
+    let stop_service = service.clone();
+    let (tx, rx) = mpsc::channel();
+    let join = std::thread::spawn(move || {
+        tx.send(stop_service.stop("s1", "main", true)).unwrap();
+    });
+    cancel_gate.wait_entered();
+    assert!(
+        !service.stop("s1", "main", true).unwrap(),
+        "concurrent retry cannot claim cleanup while native cancel is blocked"
+    );
+    assert!(stopped_session_ids(&events).is_empty());
+
+    cancel_gate.release();
+    assert!(rx.recv_timeout(Duration::from_secs(2)).unwrap().unwrap());
+    join.join().expect("stop thread must not panic");
+    wait_until(
+        || stopped_session_ids(&events) == vec!["s1"],
+        "single stopped notification after concurrent cancel cleanup",
+    );
+    assert_eq!(stopped_session_ids(&events), vec!["s1"]);
+    assert_eq!(
+        business_events(&events),
+        vec![
+            DictationEvent::Listening,
+            DictationEvent::Error { code: "cancelled" }
+        ]
+    );
+
+    assert!(service.stop("s1", "main", true).unwrap());
+    assert_eq!(stopped_session_ids(&events), vec!["s1"]);
 }
 
 #[test]
@@ -1023,7 +1127,10 @@ fn stop_for_unknown_session_is_idempotent() {
     let backend = MockBackend::new();
     let service = service(&backend);
     let _events = start_session(&service, "s1");
-    service.stop("other-session", "main", true).unwrap();
+    assert!(
+        !service.stop("other-session", "main", true).unwrap(),
+        "never-seen session ids cannot report native stop confirmation"
+    );
     assert!(backend.cancelled().is_empty());
     assert!(backend.stopped().is_empty());
 }
@@ -1087,10 +1194,12 @@ fn cancel_for_source_only_affects_the_owning_window() {
 
     service.cancel_for_source("main");
     assert_eq!(backend.cancelled(), vec![1]);
-    assert!(matches!(
-        events.lock().unwrap().last(),
-        Some(DictationEvent::Error { code: "cancelled" })
-    ));
+    let business = business_events(&events);
+    assert_eq!(
+        business.last(),
+        Some(&DictationEvent::Error { code: "cancelled" })
+    );
+    assert_eq!(stopped_session_ids(&events), vec!["s1"]);
 }
 
 #[test]
@@ -1103,7 +1212,13 @@ fn start_failure_reports_error_and_releases_state() {
         .start("s1", "main", "en-US", service.focus_epoch("main"), sink)
         .unwrap_err();
     assert_eq!(error, DictationError::MicrophoneDenied);
-    assert!(events.lock().unwrap().is_empty());
+    assert_eq!(
+        *events.lock().unwrap(),
+        vec![DictationEvent::Stopped {
+            session_id: "s1".to_string()
+        }],
+        "failed native startup still confirms no capture remains"
+    );
 
     backend.set_start_error(DictationError::Failed);
     let (sink, _events) = recorder();
@@ -1125,7 +1240,8 @@ fn shutdown_releases_active_session_without_events() {
     let events = start_session(&service, "s1");
     service.shutdown();
     assert_eq!(backend.cancelled(), vec![1]);
-    assert_eq!(events.lock().unwrap().len(), 1, "no event on shutdown");
+    assert_eq!(business_events(&events), vec![DictationEvent::Listening]);
+    assert_eq!(stopped_session_ids(&events), vec!["s1"]);
     backend.emit(
         1,
         NativeEvent::Final {
@@ -1133,7 +1249,8 @@ fn shutdown_releases_active_session_without_events() {
             segments: vec![],
         },
     );
-    assert_eq!(events.lock().unwrap().len(), 1);
+    assert_eq!(business_events(&events), vec![DictationEvent::Listening]);
+    assert_eq!(stopped_session_ids(&events), vec!["s1"]);
 }
 
 #[test]
@@ -1143,19 +1260,21 @@ fn hard_timeout_cancels_and_reports_timeout() {
     let events = start_session(&service, "s1");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     loop {
-        if events.lock().unwrap().len() >= 2 || std::time::Instant::now() > deadline {
+        if events.lock().unwrap().len() >= 3 || std::time::Instant::now() > deadline {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    let events = events.lock().unwrap().clone();
+    let business = business_events(&events);
     assert!(
         matches!(
-            events.last(),
+            business.last(),
             Some(DictationEvent::Error { code: "timeout" })
         ),
-        "unexpected events: {events:?}"
+        "unexpected events: {:?}",
+        events.lock().unwrap()
     );
+    assert_eq!(stopped_session_ids(&events), vec!["s1"]);
     assert_eq!(backend.cancelled(), vec![1], "hard timeout releases native");
 }
 
@@ -1167,19 +1286,26 @@ fn finalization_timeout_fires_when_final_never_arrives() {
     service.stop("s1", "main", false).unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     loop {
-        if events.lock().unwrap().len() >= 2 || std::time::Instant::now() > deadline {
+        let done = events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| matches!(event, DictationEvent::Error { code: "timeout" }));
+        if done || std::time::Instant::now() > deadline {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    let events = events.lock().unwrap().clone();
+    let business = business_events(&events);
     assert!(
         matches!(
-            events.last(),
+            business.last(),
             Some(DictationEvent::Error { code: "timeout" })
         ),
-        "unexpected events: {events:?}"
+        "unexpected events: {:?}",
+        events.lock().unwrap()
     );
+    assert_eq!(stopped_session_ids(&events), vec!["s1"]);
     assert_eq!(backend.cancelled(), vec![1]);
 }
 
@@ -1226,10 +1352,11 @@ fn events_are_delivered_only_to_the_owning_channel() {
     backend.emit(2, NativeEvent::Partial("b".to_string()));
 
     assert_eq!(
-        first.lock().unwrap().len(),
+        business_events(&first).len(),
         3,
-        "first channel only saw its own events"
+        "first channel only saw its own business events"
     );
+    assert_eq!(stopped_session_ids(&first), vec!["s1"]);
     assert_eq!(second.lock().unwrap().len(), 2);
 }
 
@@ -1306,8 +1433,8 @@ fn final_event_carries_pauses_from_native_segments() {
             segments: vec![segment(0, 0.0, 0.5), segment(4, 1.2, 0.4)],
         },
     );
-    let events = events.lock().unwrap().clone();
-    match events.last().unwrap() {
+    let business = business_events(&events);
+    match business.last().unwrap() {
         DictationEvent::Final { pauses, .. } => {
             let pauses = pauses.as_ref().expect("pauses should be present");
             assert_eq!(pauses.len(), 1);
@@ -1316,6 +1443,7 @@ fn final_event_carries_pauses_from_native_segments() {
         }
         other => panic!("expected final, got {other:?}"),
     }
+    assert_eq!(stopped_session_ids(&events), vec!["s1"]);
 }
 
 // ---------------------------------------------------------------------------
@@ -1379,8 +1507,58 @@ fn focus_loss_during_native_startup_cancels_the_session() {
 
     gate.release();
     wait_until(|| backend.cancelled() == vec![1], "late startup cleanup");
+    wait_until(
+        || stopped_session_ids(&events) == vec!["s1"],
+        "stopped notification after late startup cleanup",
+    );
     assert!(backend.stopped().is_empty());
-    assert!(events.lock().unwrap().is_empty());
+    assert!(business_events(&events).is_empty());
+}
+
+#[test]
+fn stop_during_startup_is_unconfirmed_until_pending_stop_completes() {
+    let backend = MockBackend::new();
+    let gate = backend.install_start_gate();
+    let service = service(&backend);
+    let (sink, events) = recorder();
+    let epoch = service.focus_epoch("main");
+    let start_service = service.clone();
+    let (tx, rx) = mpsc::channel();
+    let join = std::thread::spawn(move || {
+        tx.send(start_service.start("s1", "main", "zh-CN", epoch, sink))
+            .unwrap();
+    });
+    gate.wait_entered();
+    assert!(
+        !service.stop("s1", "main", false).unwrap(),
+        "pending startup stop is not yet confirmed"
+    );
+    assert!(
+        !service.stop("s1", "main", false).unwrap(),
+        "duplicate pending stop still must not report confirmation"
+    );
+    gate.release();
+    rx.recv_timeout(Duration::from_secs(2))
+        .expect("start finishes after pending stop")
+        .expect("pending stop is applied before start returns");
+    join.join().expect("start thread must not panic");
+    assert!(
+        service.stop("s1", "main", false).unwrap(),
+        "pending stop_capture completion confirms the session"
+    );
+    assert_eq!(backend.stopped(), vec![1], "stop is not re-issued");
+    assert_eq!(
+        *events.lock().unwrap(),
+        vec![
+            DictationEvent::Listening,
+            DictationEvent::Stopped {
+                session_id: "s1".to_string()
+            }
+        ]
+    );
+    assert!(service.stop("s1", "main", false).unwrap());
+    assert_eq!(backend.stopped(), vec![1]);
+    assert_eq!(stopped_session_ids(&events), vec!["s1"]);
 }
 
 #[test]
@@ -1398,7 +1576,10 @@ fn cancel_during_startup_releases_resources_and_allows_next_session() {
     });
     gate.wait_entered();
     // Dictation activated and deactivated before native startup finished.
-    service.stop("s1", "main", true).unwrap();
+    assert!(
+        !service.stop("s1", "main", true).unwrap(),
+        "startup cancellation cannot claim native cleanup before it runs"
+    );
     // The start caller is released immediately instead of hanging on the
     // blocked native call.
     let result = rx
@@ -1415,7 +1596,16 @@ fn cancel_during_startup_releases_resources_and_allows_next_session() {
 
     gate.release();
     wait_until(|| backend.cancelled() == vec![1], "late startup cleanup");
-    assert!(events.lock().unwrap().is_empty());
+    wait_until(
+        || stopped_session_ids(&events) == vec!["s1"],
+        "late cancel stopped notification",
+    );
+    assert!(business_events(&events).is_empty());
+    assert!(
+        service.stop("s1", "main", true).unwrap(),
+        "late native cleanup completion is observable by idempotent stop"
+    );
+    assert_eq!(stopped_session_ids(&events), vec!["s1"]);
 
     let second = start_session_after_busy_clears(&service, "s2");
     assert_eq!(second.lock().unwrap()[0], DictationEvent::Listening);
@@ -1427,9 +1617,10 @@ fn cancel_during_startup_releases_resources_and_allows_next_session() {
         },
     );
     assert!(matches!(
-        second.lock().unwrap().last(),
+        business_events(&second).last(),
         Some(DictationEvent::Final { .. })
     ));
+    assert_eq!(stopped_session_ids(&second), vec!["s2"]);
 }
 
 #[test]
@@ -1484,7 +1675,11 @@ fn blocked_native_start_times_out_and_cleans_late_success() {
         || backend.cancelled() == vec![1],
         "late native start success cleanup",
     );
-    assert!(events.lock().unwrap().is_empty());
+    wait_until(
+        || stopped_session_ids(&events) == vec!["s1"],
+        "late timed out startup stopped notification",
+    );
+    assert!(business_events(&events).is_empty());
     backend.emit(1, NativeEvent::Partial("stale".to_string()));
     backend.emit(
         1,
@@ -1493,7 +1688,7 @@ fn blocked_native_start_times_out_and_cleans_late_success() {
             segments: vec![],
         },
     );
-    assert!(events.lock().unwrap().is_empty());
+    assert!(business_events(&events).is_empty());
 
     let fresh = start_session_after_busy_clears(&service, "s3");
     assert_eq!(fresh.lock().unwrap()[0], DictationEvent::Listening);
@@ -1507,7 +1702,8 @@ fn blocked_native_start_times_out_and_cleans_late_success() {
             }
         ]
     );
-    assert!(events.lock().unwrap().is_empty());
+    assert_eq!(stopped_session_ids(&events), vec!["s1"]);
+    assert!(business_events(&events).is_empty());
     assert_eq!(backend.cancelled(), vec![1], "late success cleaned once");
 }
 
@@ -1554,13 +1750,18 @@ fn cancel_during_blocked_native_start_rejects_once_and_cleans_late_success() {
         || backend.cancelled() == vec![1],
         "cancelled late native start cleanup",
     );
-    assert!(events.lock().unwrap().is_empty());
+    wait_until(
+        || stopped_session_ids(&events) == vec!["s1"],
+        "cancelled blocked startup stopped notification",
+    );
+    assert!(business_events(&events).is_empty());
 
     let fresh = start_session_after_busy_clears(&service, "s2");
     assert_eq!(fresh.lock().unwrap()[0], DictationEvent::Listening);
     backend.emit(2, NativeEvent::Partial("fresh".to_string()));
     assert_eq!(fresh.lock().unwrap().len(), 2);
-    assert!(events.lock().unwrap().is_empty());
+    assert_eq!(stopped_session_ids(&events), vec!["s1"]);
+    assert!(business_events(&events).is_empty());
 }
 
 #[test]
@@ -1606,7 +1807,11 @@ fn shutdown_during_blocked_native_start_rejects_once_and_cleans_late_success() {
         || backend.cancelled() == vec![1],
         "shutdown late native start cleanup",
     );
-    assert!(events.lock().unwrap().is_empty());
+    wait_until(
+        || stopped_session_ids(&events) == vec!["s1"],
+        "shutdown late cleanup stopped notification",
+    );
+    assert!(business_events(&events).is_empty());
 
     // Shutdown is not a permanent lock-out: subsequent explicit start works
     // once the abandoned native startup has been cleaned up.
@@ -1620,9 +1825,10 @@ fn shutdown_during_blocked_native_start_rejects_once_and_cleans_late_success() {
         },
     );
     assert!(matches!(
-        fresh.lock().unwrap().last(),
+        business_events(&fresh).last(),
         Some(DictationEvent::Final { .. })
     ));
+    assert_eq!(stopped_session_ids(&fresh), vec!["s2"]);
 }
 
 #[test]
@@ -1653,6 +1859,10 @@ fn blocked_native_start_late_error_clears_busy_without_cancel() {
         || backend.start_finished() == 1,
         "late native failure returned",
     );
+    wait_until(
+        || stopped_session_ids(&events) == vec!["s1"],
+        "late failed startup stopped notification",
+    );
     backend.clear_start_error();
 
     // The abandoned native start failed on its own: no handle exists, so no
@@ -1676,7 +1886,8 @@ fn blocked_native_start_late_error_clears_busy_without_cancel() {
             }
         ]
     );
-    assert!(events.lock().unwrap().is_empty());
+    assert_eq!(stopped_session_ids(&events), vec!["s1"]);
+    assert!(business_events(&events).is_empty());
 }
 
 #[test]
@@ -1711,6 +1922,10 @@ fn cancel_before_worker_enters_backend_start_skips_native_start() {
     // Releasing the paused worker runs its pre-start check, skips native start
     // and frees the startup barrier so a fresh session can start.
     gate.release();
+    wait_until(
+        || stopped_session_ids(&events) == vec!["s1"],
+        "expired startup stopped notification",
+    );
     let fresh = start_session_after_busy_clears(&service, "s2");
     assert_eq!(
         backend.start_calls(),
@@ -1728,7 +1943,8 @@ fn cancel_before_worker_enters_backend_start_skips_native_start() {
             }
         ]
     );
-    assert!(events.lock().unwrap().is_empty());
+    assert!(business_events(&events).is_empty());
+    assert_eq!(stopped_session_ids(&events), vec!["s1"]);
 }
 
 #[test]
@@ -1808,11 +2024,11 @@ fn terminal_callback_cleanup_blocks_new_start_until_cancel_returns() {
         "terminal callback cleanup cancel",
     );
     wait_until(
-        || first.lock().unwrap().len() == 2,
-        "final event delivered after cleanup",
+        || stopped_session_ids(&first) == vec!["s1"],
+        "final and stopped event delivered after cleanup",
     );
     assert!(matches!(
-        first.lock().unwrap().last(),
+        business_events(&first).last(),
         Some(DictationEvent::Final { .. })
     ));
 
@@ -1828,11 +2044,12 @@ fn focus_loss_while_capturing_emits_cancelled_and_releases_native() {
     let events = start_session(&service, "s1");
     service.cancel_for_source("main");
     assert_eq!(backend.cancelled(), vec![1]);
-    let events = events.lock().unwrap().clone();
+    let business = business_events(&events);
     assert_eq!(
-        events.last(),
+        business.last(),
         Some(&DictationEvent::Error { code: "cancelled" })
     );
+    assert_eq!(stopped_session_ids(&events), vec!["s1"]);
     // A refocus does not revive the old session; callbacks stay ignored.
     let new_epoch = service.focus_epoch("main");
     let (sink, second) = recorder();
@@ -1949,6 +2166,15 @@ fn event_payload_matches_the_frontend_contract() {
     assert_eq!(
         error,
         serde_json::json!({"type": "error", "code": "noSpeech"})
+    );
+
+    let stopped = serde_json::to_value(DictationEvent::Stopped {
+        session_id: "s1".to_string(),
+    })
+    .unwrap();
+    assert_eq!(
+        stopped,
+        serde_json::json!({"type": "stopped", "sessionId": "s1"})
     );
 }
 
@@ -2790,12 +3016,13 @@ fn native_no_speech_error_is_forwarded_as_no_speech_event() {
     let service = service(&backend);
     let events = start_session(&service, "s1");
     backend.emit(1, NativeEvent::Error(DictationError::from_native_code(7)));
-    let events = events.lock().unwrap().clone();
+    let business = business_events(&events);
     assert_eq!(
-        events.last(),
+        business.last(),
         Some(&DictationEvent::Error { code: "noSpeech" }),
         "native code 7 must reach the frontend as noSpeech"
     );
+    assert_eq!(stopped_session_ids(&events), vec!["s1"]);
 }
 
 #[test]

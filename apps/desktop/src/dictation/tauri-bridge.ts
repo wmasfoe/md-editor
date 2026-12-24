@@ -31,7 +31,16 @@ export function createTauriDictationBridge(): DictationBridge {
       });
     },
     async stop({ sessionId, cancel }) {
-      await invoke<void>("dictation_stop", { sessionId, cancel });
+      const confirmed = await invoke<boolean>("dictation_stop", { sessionId, cancel });
+      return confirmed === true;
+    },
+    async confirmStopped(sessionIds) {
+      const confirmed = await invoke<unknown>("dictation_confirm_stopped", {
+        sessionIds: [...sessionIds],
+      });
+      return Array.isArray(confirmed)
+        ? confirmed.filter((sessionId): sessionId is string => typeof sessionId === "string")
+        : [];
     },
     haptic(pattern) {
       // Fire-and-forget: AppKit ignores unsupported hardware and a missing

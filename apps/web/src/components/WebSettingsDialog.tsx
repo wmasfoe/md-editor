@@ -29,6 +29,7 @@ import { mergedBuiltInKeymaps } from "@md-editor/app-ui";
 import { buildWebShortcutItems } from "../lib/web-settings-shortcuts";
 import { type BuiltInThemeId, type WebSettings } from "../lib/web-settings";
 import { changeLanguage, useTranslation, type LanguageSetting } from "@md-editor/i18n";
+import { playOperationSound, setOperationSoundEnabled } from "@md-editor/app-ui/sound";
 import { resolveActiveColorScheme } from "../lib/theme-manager";
 import { WebAiSettingsPanel } from "./WebAiSettingsPanel";
 
@@ -102,6 +103,13 @@ export function WebSettingsDialog({
         setBeamCancelToken((token) => token + 1);
         return;
       }
+      // Web 仅有一个云端引擎：0 → 1 即首次点亮。先发提示音，不依赖光晕 DOM 是否可测。
+      const firstEngineEnable = !localSettings.ai.cloudEnabled;
+      beamCounterRef.current += 1;
+      const triggerId = `web-ai-cloud-${beamCounterRef.current}`;
+      if (firstEngineEnable) {
+        playOperationSound("soft-thump", { actionId: triggerId });
+      }
       const container = shellHostRef.current?.querySelector<HTMLElement>(
         "section[aria-labelledby='settings-shell-title']",
       );
@@ -111,7 +119,6 @@ export function WebSettingsDialog({
       const originX = anchorRect.left + anchorRect.width / 2 - containerRect.left;
       const originY = anchorRect.top + anchorRect.height / 2 - containerRect.top;
       beamRefractionTargetRef.current = container;
-      beamCounterRef.current += 1;
       setBeamTheme(resolveActiveColorScheme(settings.theme));
       setBeamGeometry({
         left: containerRect.left,
@@ -120,13 +127,13 @@ export function WebSettingsDialog({
         height: containerRect.height,
       });
       setBeamTrigger({
-        id: `web-ai-cloud-${beamCounterRef.current}`,
+        id: triggerId,
         originX,
         originY,
         intensity: "full",
       });
     },
-    [settings.theme],
+    [localSettings.ai.cloudEnabled, settings.theme],
   );
 
   const handleBeamComplete = useCallback((triggerId: string) => {
@@ -137,6 +144,19 @@ export function WebSettingsDialog({
     onSaveSettings(localSettings);
     onClose();
   };
+
+  // 取消/关闭弹窗：把未保存的操作音效预览恢复为已持久化值（不补播任何音）。
+  const handleCancel = useCallback(() => {
+    setLocalSettings(settings);
+    setOperationSoundEnabled(settings.operationSoundEnabled);
+    onClose();
+  }, [onClose, settings]);
+
+  // 重置演示与取消共用草稿回滚：保留演示文档重置，同时不留下未保存音效/设置草稿。
+  const handleReset = useCallback(() => {
+    onReset?.();
+    handleCancel();
+  }, [handleCancel, onReset]);
 
   // 快捷键列表配置（只读速查表）。
   // chord 一律来自「域内表 + 宿主表」合并后的完整表：宿主派发的是其中不归编辑器的那部分，
@@ -183,6 +203,14 @@ export function WebSettingsDialog({
               checked: localSettings.enableMarkdownLint,
               onChange: (checked) =>
                 setLocalSettings((prev) => ({ ...prev, enableMarkdownLint: checked })),
+            }}
+            operationSound={{
+              checked: localSettings.operationSoundEnabled,
+              onChange: (checked) => {
+                // 草稿拨动即时生效（关闭立即停余音并清空待播），取消时在 handleCancel 恢复。
+                setOperationSoundEnabled(checked);
+                setLocalSettings((prev) => ({ ...prev, operationSoundEnabled: checked }));
+              },
             }}
             editorMode={
               onChangeMode
@@ -335,10 +363,7 @@ export function WebSettingsDialog({
                     <button
                       type="button"
                       className="h-8 rounded-lg border border-[var(--theme-danger-text)]/30 bg-[var(--theme-danger-bg)] px-3 text-xs font-medium text-[var(--theme-danger-text)] transition-colors hover:opacity-80"
-                      onClick={() => {
-                        onReset();
-                        onClose();
-                      }}
+                      onClick={handleReset}
                     >
                       <span className="flex items-center gap-1.5">
                         <ArrowPathIcon className="size-3.5" />
@@ -355,11 +380,11 @@ export function WebSettingsDialog({
     ],
     [
       handleCloudEnabledChange,
+      handleReset,
       isCopied,
       localSettings,
       mode,
       onChangeMode,
-      onClose,
       onCopy,
       onExport,
       onReset,
@@ -378,7 +403,7 @@ export function WebSettingsDialog({
           tabs={tabs}
           selectedTabIndex={selectedTabIndex}
           onSelectTab={setSelectedTabIndex}
-          onClose={onClose}
+          onClose={handleCancel}
           onSave={handleSave}
           cancelText={t("common.cancel")}
           saveText={t("common.save")}

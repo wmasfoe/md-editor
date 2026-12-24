@@ -45,6 +45,8 @@ export interface WebSettings {
   readonly ai: WebAiConfig;
   readonly plugins: PluginSettings;
   readonly language: LanguageSetting;
+  /** AI 操作提示音总开关（独立于 AI 配置，默认关闭） */
+  readonly operationSoundEnabled: boolean;
 }
 
 export const PRESET_PROVIDERS = AI_URL_PRESETS;
@@ -62,6 +64,7 @@ export const DEFAULT_WEB_SETTINGS: WebSettings = {
   ai: normalizeAiSettings({}, { allowLocal: false, defaultPresetId: "deepseek" }),
   plugins: DEFAULT_PLUGIN_SETTINGS,
   language: "system",
+  operationSoundEnabled: false,
 };
 
 const STORAGE_KEY = "md-editor:web:settings";
@@ -112,6 +115,8 @@ export function loadWebSettings(): WebSettings {
       }),
       plugins: parsed.plugins ?? DEFAULT_WEB_SETTINGS.plugins,
       language: normalizeLanguageSetting(parsed.language),
+      // 只接受布尔 true；缺失/非法值一律关闭（旧配置迁移安全）。
+      operationSoundEnabled: parsed.operationSoundEnabled === true,
     };
   } catch {
     return DEFAULT_WEB_SETTINGS;

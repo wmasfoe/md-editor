@@ -1,4 +1,5 @@
 #import "ink_haptic.h"
+#import "ink_haptic_public.h"
 
 #import <AppKit/AppKit.h>
 #import <CoreFoundation/CoreFoundation.h>
@@ -64,52 +65,6 @@ const INKHapticPlan *ink_haptic_plan_for_pattern(INKHapticPattern pattern) {
         default:
             return &kGenericPlan;
     }
-}
-
-bool ink_haptic_system_setting_allows(bool has_value, int64_t value) {
-    return !has_value || value != 0;
-}
-
-#pragma mark - System preference gate
-
-static bool ink_haptic_copy_actuate_detents(CFStringRef domain, int64_t *out_value) {
-    CFPropertyListRef value = CFPreferencesCopyAppValue(CFSTR("ActuateDetents"), domain);
-    if (value == NULL) return false;
-
-    bool found = false;
-    CFTypeID type = CFGetTypeID(value);
-    if (type == CFBooleanGetTypeID()) {
-        *out_value = CFBooleanGetValue((CFBooleanRef)value) ? 1 : 0;
-        found = true;
-    } else if (type == CFNumberGetTypeID()) {
-        int64_t parsed = 0;
-        if (CFNumberGetValue((CFNumberRef)value, kCFNumberSInt64Type, &parsed)) {
-            *out_value = parsed;
-            found = true;
-        }
-    }
-    CFRelease(value);
-    return found;
-}
-
-static bool ink_haptic_system_preference_allows_actuation(void) {
-    bool saw_value = false;
-    bool allows = true;
-    int64_t value = 0;
-
-    if (ink_haptic_copy_actuate_detents(CFSTR("com.apple.AppleMultitouchTrackpad"), &value)) {
-        saw_value = true;
-        allows = allows && ink_haptic_system_setting_allows(true, value);
-    }
-    if (ink_haptic_copy_actuate_detents(
-            CFSTR("com.apple.driver.AppleBluetoothMultitouch.trackpad"), &value)) {
-        saw_value = true;
-        allows = allows && ink_haptic_system_setting_allows(true, value);
-    }
-    if (!saw_value) {
-        return ink_haptic_system_setting_allows(false, 0);
-    }
-    return allows;
 }
 
 #pragma mark - Runtime MultitouchSupport loading
@@ -376,7 +331,7 @@ static void ink_haptic_run_actuator_sequence(CFTypeRef actuator, const INKHaptic
 }
 
 void ink_haptic_perform(INKHapticPattern pattern) {
-    if (!ink_haptic_system_preference_allows_actuation()) return;
+    if (!ink_haptic_public_system_preference_allows()) return;
     const INKHapticPlan *plan = ink_haptic_plan_for_pattern(pattern);
     dispatch_async(ink_haptic_serial_queue(), ^{
         ink_haptic_load_multitouch_api();

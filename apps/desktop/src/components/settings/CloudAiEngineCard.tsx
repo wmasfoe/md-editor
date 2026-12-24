@@ -3,7 +3,7 @@
  * @description 云端 AI 引擎卡片：独立开关 + 渐进式披露的协议 / 预设 / 端点 / 连接测试。
  */
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CheckCircleIcon, ExclamationCircleIcon } from "@heroicons/react/24/outline";
 import { useTranslation } from "@md-editor/i18n";
 import {
@@ -30,6 +30,7 @@ import {
 } from "@md-editor/app-ui/settings";
 import { desktopAiService } from "../../app/ai/desktop-ai-service";
 import type { AiEngineToggleSource } from "../../app/ai/ai-settings-beam-types";
+import { createTrustedPointerGestureTracker } from "../../app/haptic/pointer-gesture";
 import {
   providerEndpointPlaceholder,
   providerModelPlaceholder,
@@ -74,6 +75,12 @@ export function CloudAiEngineCard({
   const translate = t as unknown as (key: string, options?: Record<string, unknown>) => string;
   const cardRef = useRef<HTMLElement | null>(null);
   const switchRef = useRef<HTMLSpanElement | null>(null);
+  const pointerGestureRef = useRef(createTrustedPointerGestureTracker());
+  useEffect(() => {
+    const cancelGesture = () => pointerGestureRef.current.cancel();
+    window.addEventListener("blur", cancelGesture);
+    return () => window.removeEventListener("blur", cancelGesture);
+  }, []);
   const [testState, setTestState] = useState<{
     status: "idle" | "testing" | "success" | "error";
     message: string;
@@ -85,10 +92,14 @@ export function CloudAiEngineCard({
     aiSettingsDraft.endpoints[activeProtocol] ?? aiSettingsDraft.endpoints.openai;
 
   const handleToggle = (checked: boolean) => {
+    // 0→1 成功路径才消费可信指针手势；关闭路径只清理残留，不携带 trusted 标记。
+    const trustedPointerClick = checked && pointerGestureRef.current.consume();
+    if (!checked) pointerGestureRef.current.cancel();
     if (onToggleEnabled) {
       onToggleEnabled(checked, {
         switchElement: switchRef.current,
         cardElement: cardRef.current,
+        trustedPointerClick,
       });
       return;
     }
@@ -127,7 +138,27 @@ export function CloudAiEngineCard({
       className={`${settingsCardClassName} relative`}
       aria-labelledby="cloud-ai-engine-title"
     >
-      <label className={`${settingsRowClassName} cursor-pointer`}>
+      <label
+        className={`${settingsRowClassName} cursor-pointer`}
+        onPointerDown={(event) => {
+          const nativeEvent = event.nativeEvent;
+          pointerGestureRef.current.recordPointerDown(
+            nativeEvent.isTrusted,
+            nativeEvent.button,
+            nativeEvent.isPrimary,
+          );
+        }}
+        onClickCapture={(event) => {
+          pointerGestureRef.current.recordClick(
+            event.nativeEvent.isTrusted,
+            event.nativeEvent.detail,
+          );
+        }}
+        onKeyDownCapture={() => pointerGestureRef.current.cancel()}
+        onPointerCancel={() => pointerGestureRef.current.cancel()}
+        onPointerLeave={() => pointerGestureRef.current.cancel()}
+        onBlur={() => pointerGestureRef.current.recordBlur()}
+      >
         <span className="min-w-0 flex-1">
           <span id="cloud-ai-engine-title" className={settingsFieldLabelClassName}>
             {t("settings.ai.cloudTitle")}

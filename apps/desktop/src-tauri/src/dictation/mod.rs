@@ -236,13 +236,26 @@ pub(crate) async fn dictation_stop(
     state: tauri::State<'_, DictationState>,
     session_id: String,
     cancel: bool,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let source_label = require_editor_window(&window)?;
     let service = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || service.stop(&session_id, &source_label, cancel))
         .await
         .map_err(|_| DictationError::Failed.as_str().to_string())?
         .map_err(|error| error.as_str().to_string())
+}
+
+/// Coalesced recovery query: returns which of the requested session ids have
+/// confirmed native cleanup completion. Never starts recording or re-issues a
+/// stop; only the main editor window may query.
+#[tauri::command]
+pub(crate) fn dictation_confirm_stopped(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, DictationState>,
+    session_ids: Vec<String>,
+) -> Result<Vec<String>, String> {
+    require_editor_window(&window)?;
+    Ok(state.inner().confirm_stopped(&session_ids))
 }
 
 /// Opens a whitelisted macOS System Settings pane for a dictation problem.

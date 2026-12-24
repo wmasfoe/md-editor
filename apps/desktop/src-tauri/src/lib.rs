@@ -1,6 +1,7 @@
 use tauri::{Emitter, Manager};
 
 mod about_window;
+mod activation_haptic;
 mod app_menu;
 mod dictation;
 mod document_sync;
@@ -317,10 +318,12 @@ pub fn run() {
             dictation::dictation_prepare,
             dictation::dictation_start,
             dictation::dictation_stop,
+            dictation::dictation_confirm_stopped,
             dictation::dictation_download_resources,
             dictation::dictation_cancel_resource_download,
             dictation::dictation_open_system_settings,
             haptics::trigger_haptic_feedback,
+            activation_haptic::trigger_ai_activation_haptic,
             webview_snapshot::capture_self_webview_snapshot,
             webview_snapshot::ai_beam_dev_trace
         ])

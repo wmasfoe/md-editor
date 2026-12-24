@@ -20,6 +20,15 @@ import type { AiEngineId, AiEngineToggleSource } from "../../../src/app/ai/ai-se
 const beamStub = vi.hoisted(() => ({
   completions: new Map<string, (triggerId: string) => void>(),
 }));
+const soundMock = vi.hoisted(() => ({ play: vi.fn() }));
+const hapticMock = vi.hoisted(() => ({ trigger: vi.fn() }));
+const pointerMock = vi.hoisted(() => ({
+  tracker: {
+    recordClick: vi.fn(),
+    cancel: vi.fn(),
+    consume: vi.fn(() => true),
+  },
+}));
 
 function BeamStub({
   trigger,
@@ -38,6 +47,15 @@ function BeamStub({
 
 vi.mock("@md-editor/app-ui/ai-beam", () => ({
   AiActivationBeamOverlay: BeamStub,
+}));
+vi.mock("@md-editor/app-ui/sound", () => ({
+  playOperationSound: soundMock.play,
+}));
+vi.mock("../../../src/app/haptic/activation-haptic", () => ({
+  triggerActivationHaptic: hapticMock.trigger,
+}));
+vi.mock("../../../src/app/haptic/pointer-gesture", () => ({
+  createTrustedPointerGestureTracker: () => pointerMock.tracker,
 }));
 vi.mock("../../../src/desktop/ai-activation-beam", () => ({
   emitCrossWindowAiBeam: vi.fn(),
@@ -133,6 +151,8 @@ function cardBeam(card: "cloud" | "local"): HTMLElement {
 beforeEach(async () => {
   beamStub.completions.clear();
   noop.mockClear();
+  soundMock.play.mockClear();
+  hapticMock.trigger.mockClear();
   await changeLanguage("zh");
   container = document.createElement("div");
   document.body.append(container);
@@ -203,5 +223,58 @@ describe("AI settings card beam lifecycle", () => {
     renderHarness(true);
     expect(cardBeam("cloud").getAttribute("data-trigger-id")).toBe("");
     expect(cardBeam("local").getAttribute("data-trigger-id")).toBe("");
+  });
+
+  it("does not replay glow, sound, or haptic after closing or leaving and returning to the AI tab", async () => {
+    renderHarness(true);
+    await clickToggle("ai-cloud-toggle");
+
+    const firstSound = soundMock.play.mock.calls[0];
+    expect(firstSound?.[0]).toBe("soft-thump");
+    const firstActionId = (firstSound?.[1] as { actionId?: string } | undefined)?.actionId;
+    expect(firstActionId).toMatch(/^ai-settings-beam-/);
+    expect(hapticMock.trigger).toHaveBeenCalledTimes(1);
+    expect(hapticMock.trigger).toHaveBeenCalledWith({
+      actionId: firstActionId,
+      trustedPointerClick: true,
+    });
+    expect(latestBeam.fullTrigger?.id).toBe(firstActionId);
+    act(() => latestBeam.handleFullComplete(firstActionId!));
+    expect(latestBeam.fullTrigger).toBeNull();
+
+    // 1 → 2 仅卡片呼应，不重播声音或触感；关闭卡片立即清残留。
+    await clickToggle("ai-local-toggle");
+    expect(cardBeam("local").getAttribute("data-trigger-intensity")).toBe("subtle");
+    expect(soundMock.play).toHaveBeenCalledTimes(1);
+    expect(hapticMock.trigger).toHaveBeenCalledTimes(1);
+
+    await clickToggle("ai-local-toggle");
+    expect(cardBeam("local").getAttribute("data-trigger-id")).toBe("");
+    await clickToggle("ai-local-toggle");
+    expect(cardBeam("local").getAttribute("data-trigger-id")).not.toBe("");
+
+    // 切走标签：SettingsDialog 的 handleSelectTab 会清空卡片 trigger，再切回重挂不得补播。
+    act(() => latestBeam.clearCardTriggers());
+    renderHarness(false);
+    renderHarness(true);
+    expect(cardBeam("local").getAttribute("data-trigger-id")).toBe("");
+    expect(cardBeam("cloud").getAttribute("data-trigger-id")).toBe("");
+    expect(latestBeam.fullTrigger).toBeNull();
+    expect(soundMock.play).toHaveBeenCalledTimes(1);
+    expect(hapticMock.trigger).toHaveBeenCalledTimes(1);
+
+    // 关掉全部引擎并关闭/重开设置页：无残留光晕，不补声、不补震。
+    await clickToggle("ai-cloud-toggle");
+    await clickToggle("ai-local-toggle");
+    expect(cardBeam("local").getAttribute("data-trigger-id")).toBe("");
+    expect(cardBeam("cloud").getAttribute("data-trigger-id")).toBe("");
+    act(() => latestBeam.clearCardTriggers());
+    renderHarness(false);
+    renderHarness(true);
+    expect(cardBeam("local").getAttribute("data-trigger-id")).toBe("");
+    expect(cardBeam("cloud").getAttribute("data-trigger-id")).toBe("");
+    expect(latestBeam.fullTrigger).toBeNull();
+    expect(soundMock.play).toHaveBeenCalledTimes(1);
+    expect(hapticMock.trigger).toHaveBeenCalledTimes(1);
   });
 });

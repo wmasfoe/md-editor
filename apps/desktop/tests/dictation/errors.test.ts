@@ -94,5 +94,11 @@ describe("dictation payload normalization", () => {
       type: "error",
       code: "failed",
     });
+    expect(normalizeDictationEvent({ type: "stopped", sessionId: "session-1" })).toEqual({
+      type: "stopped",
+      sessionId: "session-1",
+    });
+    expect(normalizeDictationEvent({ type: "stopped", sessionId: "" })).toBeNull();
+    expect(normalizeDictationEvent({ type: "stopped" })).toBeNull();
   });
 });

@@ -31,7 +31,9 @@ class StubBridge implements DictationBridge {
     return this.prepareImpl();
   }
   async start(): Promise<void> {}
-  async stop(): Promise<void> {}
+  async stop(): Promise<boolean> {
+    return true;
+  }
 }
 
 const editor: DictationEditorAdapter = {

@@ -104,6 +104,10 @@ export function normalizeDictationEvent(raw: unknown): DictationEvent | null {
     }
     case "error":
       return { type: "error", code: normalizeDictationErrorCode(record.code) };
+    case "stopped":
+      return typeof record.sessionId === "string" && record.sessionId.length > 0
+        ? { type: "stopped", sessionId: record.sessionId }
+        : null;
     default:
       return null;
   }

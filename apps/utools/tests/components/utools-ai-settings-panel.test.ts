@@ -10,6 +10,17 @@ import { UtoolsAiSettingsPanel } from "../../src/components/UtoolsAiSettingsPane
 import { DEFAULT_UTOOLS_SETTINGS, type UtoolsSettings } from "../../src/utools/db-storage";
 import { utoolsAiService } from "../../src/utools/ai-service";
 
+const soundMock = vi.hoisted(() => ({
+  play: vi.fn(),
+  setEnabled: vi.fn(),
+}));
+
+vi.mock("@md-editor/app-ui/sound", () => ({
+  playOperationSound: soundMock.play,
+  setOperationSoundEnabled: soundMock.setEnabled,
+  playOperationSoundForAiSuggestion: vi.fn(),
+}));
+
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let root: Root;
@@ -131,6 +142,8 @@ function getCapabilitiesState(): string | undefined {
 }
 
 beforeEach(() => {
+  soundMock.play.mockClear();
+  soundMock.setEnabled.mockClear();
   installFrameScheduler();
   installMediaPreferences();
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null as never);
@@ -169,6 +182,8 @@ describe("uTools AI settings progressive disclosure", () => {
     expect(getPanelState()).toBe("closed");
     expect(getCapabilitiesState()).toBe("closed");
     expect(container.querySelector("[data-ai-beam-state]")).toBeNull();
+    expect(container.querySelector('[data-testid="editor-activation-haptic-switch"]')).toBeNull();
+    expect(container.textContent).not.toContain("开启 AI 时提供触感反馈");
   });
 
   it("开启云端 AI 后平滑展开配置与写作能力，并触发 full 光晕", () => {
@@ -274,5 +289,41 @@ describe("uTools AI settings progressive disclosure", () => {
 
     expect(spy).toHaveBeenCalledTimes(1);
     expect(spy.mock.calls[0]?.[1]).toEqual({ targetOverride: "cloud" });
+  });
+
+  it("操作音效开关与云端 AI 0→1 Soft thump 在 uTools 设置中生效", () => {
+    renderModal();
+    expect(soundMock.play).not.toHaveBeenCalled();
+    const soundSwitch = container.querySelector<HTMLInputElement>(
+      '[data-testid="editor-operation-sound-switch"]',
+    );
+    expect(soundSwitch).not.toBeNull();
+    expect(soundSwitch!.checked).toBe(false);
+    expect(container.textContent).toContain("接受 AI 补全、应用 AI 修复或开启 AI 时播放提示音");
+    act(() => {
+      soundSwitch!.click();
+    });
+    expect(soundMock.setEnabled).toHaveBeenLastCalledWith(true);
+    expect(
+      container.querySelector<HTMLInputElement>('[data-testid="editor-operation-sound-switch"]')!
+        .checked,
+    ).toBe(true);
+
+    selectAiTab();
+    act(() => {
+      getCloudSwitch().click();
+    });
+    expect(soundMock.play).toHaveBeenCalledTimes(1);
+    expect(soundMock.play).toHaveBeenLastCalledWith("soft-thump", {
+      actionId: expect.stringMatching(/^utools-ai-cloud-/),
+    });
+    act(() => {
+      getCloudSwitch().click();
+    });
+    expect(soundMock.play).toHaveBeenCalledTimes(1);
+    act(() => {
+      getCloudSwitch().click();
+    });
+    expect(soundMock.play).toHaveBeenCalledTimes(2);
   });
 });

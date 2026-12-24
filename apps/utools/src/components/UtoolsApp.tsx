@@ -22,6 +22,10 @@ import {
   resolveProseFontStack,
 } from "@md-editor/app-ui";
 import { useMarkdownLintEngine } from "@md-editor/app-ui/markdownlint";
+import {
+  playOperationSoundForAiSuggestion,
+  setOperationSoundEnabled,
+} from "@md-editor/app-ui/sound";
 import { type CodeMirrorEditorPorts } from "@md-editor/editor";
 import { fileAccess } from "../utools/file-access";
 import type { EditorMode } from "../utools/types";
@@ -86,6 +90,11 @@ export function UtoolsApp() {
       }),
     [],
   );
+
+  // 操作音效总开关：随设置（含草稿预览/取消恢复）同步，不在冷启动时播放。
+  useEffect(() => {
+    setOperationSoundEnabled(settings.operationSoundEnabled);
+  }, [settings.operationSoundEnabled]);
 
   const subscribeSnapshot = useCallback(
     (onStoreChange: () => void) => docState.subscribeSnapshot(onStoreChange),
@@ -445,6 +454,7 @@ export function UtoolsApp() {
               plugins={UTOOLS_SYNTAX_PLUGINS}
               className="flex-1 min-h-0 w-full"
               ariaLabel="Inkpoint Markdown 编辑器"
+              onAiSuggestionAccepted={playOperationSoundForAiSuggestion}
               onRendererPortsChange={setRendererPorts}
             />
           </EditorUiProvider>

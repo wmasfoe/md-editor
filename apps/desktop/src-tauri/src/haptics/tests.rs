@@ -130,6 +130,12 @@ fn macos_bridge_plan_links_public_frameworks_explicitly() {
     assert!(plan
         .source
         .ends_with("src/haptics/macos_bridge/ink_haptic.m"));
+    assert!(plan
+        .public_header
+        .ends_with("src/haptics/macos_bridge/ink_haptic_public.h"));
+    assert!(plan
+        .public_source
+        .ends_with("src/haptics/macos_bridge/ink_haptic_public.m"));
     for framework in ["AppKit", "Foundation", "IOKit"] {
         let directive = format!("cargo:rustc-link-lib=framework={framework}");
         assert!(

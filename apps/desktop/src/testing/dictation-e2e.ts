@@ -164,10 +164,16 @@ class DictationE2eBridge implements DictationBridge {
     if (this.#startReject !== null) throw new Error(this.#startReject);
   }
 
-  async stop(input: { sessionId: string; cancel: boolean }): Promise<void> {
+  async stop(input: { sessionId: string; cancel: boolean }): Promise<boolean> {
     this.#calls.stop.push({ ...input });
     await this.#delay(this.#stopDelay);
     if (this.#stopReject !== null) throw new Error(this.#stopReject);
+    return true;
+  }
+
+  async confirmStopped(sessionIds: readonly string[]): Promise<readonly string[]> {
+    void sessionIds;
+    return [];
   }
 
   async downloadResources(input: {

@@ -15,6 +15,8 @@ import type {
   BeamPerfReport,
 } from "@md-editor/app-ui/ai-beam";
 import { isTauri } from "@tauri-apps/api/core";
+import { playOperationSound } from "@md-editor/app-ui/sound";
+import { triggerActivationHaptic } from "../haptic/activation-haptic";
 import {
   emitCrossWindowAiBeam,
   emitCrossWindowAiBeamCancel,
@@ -164,6 +166,16 @@ export function useAiSettingsBeam(input: {
         const origin = measureCenter(source.switchElement, refractionTargetRef.current);
         const emittedAt = Date.now();
         const triggerId = nextTriggerId();
+
+        // 与光晕动作共用 triggerId 去重；只在发起窗、仅 0 → 1 且真正开启时响一次。
+        // 声音与触感不依赖光晕渲染/GPU 抓帧/动画是否可用。
+        playOperationSound("soft-thump", { actionId: triggerId });
+        if (source.trustedPointerClick === true) {
+          triggerActivationHaptic({
+            actionId: triggerId,
+            trustedPointerClick: true,
+          });
+        }
 
         if (surface === "settings-window") {
           emitCrossWindowAiBeam(source.switchElement, "full");

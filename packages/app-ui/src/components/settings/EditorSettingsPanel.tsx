@@ -53,6 +53,19 @@ export interface EditorSettingsPanelProps {
     readonly checked: boolean;
     readonly onChange: (checked: boolean) => void;
   };
+  /** 「操作音效」总开关：独立于 AI 配置与触感，仅一个开关行。 */
+  readonly operationSound: {
+    readonly checked: boolean;
+    readonly onChange: (checked: boolean) => void;
+  };
+  /**
+   * 可选的「开启 AI 时提供触感反馈」独立开关（仅 macOS 原生桌面在受信设置窗口传入）。
+   * Web / uTools / 非 Mac 不传即不渲染，也不引入任何原生依赖。
+   */
+  readonly activationHaptic?: {
+    readonly checked: boolean;
+    readonly onChange: (checked: boolean) => void;
+  };
   /** 可选当前编辑模式切换（如 Web 端传入即展示，未传自动隐藏） */
   readonly editorMode?: {
     readonly mode: "wysiwyg" | "source";
@@ -83,6 +96,8 @@ export function EditorSettingsPanel({
   showLineNumbers,
   showInlineStyleMarkers,
   enableMarkdownLint,
+  operationSound,
+  activationHaptic,
   editorMode,
   assetsDirectory,
   children,
@@ -286,7 +301,50 @@ export function EditorSettingsPanel({
         </div>
       </section>
 
-      {/* 模块 4：图片资源（低频，仅 Desktop 传入） */}
+      {/* 模块 4：操作音效（三端共享；仅一个开关，无子选项/音量栏） */}
+      <section className={settingsModuleClassName} aria-labelledby="editor-sound-title">
+        <h2 id="editor-sound-title" className={settingsSectionTitleClassName}>
+          {t("settings.editor.soundTitle")}
+        </h2>
+        <div className={settingsCardClassName}>
+          <label className={`${settingsRowClassName} cursor-pointer`}>
+            <span className="min-w-0 flex-1">
+              <span className={settingsFieldLabelClassName}>
+                {t("settings.editor.operationSound")}
+              </span>
+              <span className={`block ${settingsRowDescClassName}`}>
+                {t("settings.editor.operationSoundDesc")}
+              </span>
+            </span>
+            <SettingsCheckboxSwitch
+              checked={operationSound.checked}
+              ariaLabel={t("settings.editor.operationSound")}
+              testId="editor-operation-sound-switch"
+              onChange={operationSound.onChange}
+            />
+          </label>
+          {activationHaptic ? (
+            <label className={`${settingsRowClassName} cursor-pointer`}>
+              <span className="min-w-0 flex-1">
+                <span className={settingsFieldLabelClassName}>
+                  {t("settings.editor.activationHaptic")}
+                </span>
+                <span className={`block ${settingsRowDescClassName}`}>
+                  {t("settings.editor.activationHapticDesc")}
+                </span>
+              </span>
+              <SettingsCheckboxSwitch
+                checked={activationHaptic.checked}
+                ariaLabel={t("settings.editor.activationHaptic")}
+                testId="editor-activation-haptic-switch"
+                onChange={activationHaptic.onChange}
+              />
+            </label>
+          ) : null}
+        </div>
+      </section>
+
+      {/* 模块 5：图片资源（低频，仅 Desktop 传入） */}
       {assetsDirectory ? (
         <section className={settingsModuleClassName} aria-labelledby="editor-assets-title">
           <h2 id="editor-assets-title" className={settingsSectionTitleClassName}>

@@ -7,6 +7,7 @@ import {
 } from "@md-editor/app-ui";
 import { useMarkdownLintEngine } from "@md-editor/app-ui/markdownlint";
 import { type CodeMirrorEditorPorts } from "@md-editor/editor";
+import { playOperationSoundForAiSuggestion } from "@md-editor/app-ui/sound";
 import { useTranslation } from "@md-editor/i18n";
 import {
   containerDirectivePlugin,
@@ -105,6 +106,7 @@ export function WebEditor({
         markdownlint={markdownlint}
         ariaLabel={t("sidebar.editorAria")}
         aiSuggestionLabels={aiSuggestionLabels}
+        onAiSuggestionAccepted={playOperationSoundForAiSuggestion}
         resolveImageSrc={handleResolveImageSrc}
         onRendererPortsChange={onRendererPortsChange}
         openLinkTarget={(url) => {

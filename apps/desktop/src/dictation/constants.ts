@@ -10,6 +10,12 @@ export const DICTATION_MAX_HOLD_MS = 55_000;
 export const DICTATION_AUTO_FINAL_TIMEOUT_MS = 6_000;
 /** Safety net for a normal release when the native side never delivers `final`. */
 export const DICTATION_STOP_FINAL_TIMEOUT_MS = 10_000;
+/**
+ * Bounded automatic retry delays after the first stop request: at most three
+ * retries per session (500ms, 1s, 2s). Timers only re-issue idempotent stop
+ * requests; they never release the audio mute gate by themselves.
+ */
+export const DICTATION_MIC_STOP_RETRY_DELAYS_MS = [500, 1_000, 2_000] as const;
 /** Very short, silent taps without any transcript should disappear quietly. */
 export const DICTATION_SHORT_SESSION_MS = 300;
 export const DICTATION_SUCCESS_FADE_MS = 140;

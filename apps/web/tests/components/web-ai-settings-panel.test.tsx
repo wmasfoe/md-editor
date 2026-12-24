@@ -9,6 +9,17 @@ import { WebSettingsDialog } from "../../src/components/WebSettingsDialog";
 import { DEFAULT_WEB_SETTINGS, type WebSettings } from "../../src/lib/web-settings";
 import { webAiService } from "../../src/lib/web-ai-service";
 
+const soundMock = vi.hoisted(() => ({
+  play: vi.fn(),
+  setEnabled: vi.fn(),
+}));
+
+vi.mock("@md-editor/app-ui/sound", () => ({
+  playOperationSound: soundMock.play,
+  setOperationSoundEnabled: soundMock.setEnabled,
+  playOperationSoundForAiSuggestion: vi.fn(),
+}));
+
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let root: Root;
@@ -106,6 +117,8 @@ function getCapabilitiesState(): string | undefined {
 }
 
 beforeEach(() => {
+  soundMock.play.mockClear();
+  soundMock.setEnabled.mockClear();
   installFrameScheduler();
   installMediaPreferences();
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null as never);
@@ -144,6 +157,8 @@ describe("Web AI settings progressive disclosure", () => {
     expect(getPanelState()).toBe("closed");
     expect(getCapabilitiesState()).toBe("closed");
     expect(container.querySelector("[data-ai-beam-state]")).toBeNull();
+    expect(container.querySelector('[data-testid="editor-activation-haptic-switch"]')).toBeNull();
+    expect(container.textContent).not.toContain("开启 AI 时提供触感反馈");
   });
 
   it("开启云端 AI 后平滑展开配置与写作能力，并触发 full 光晕", () => {
@@ -256,5 +271,128 @@ describe("Web AI settings progressive disclosure", () => {
     expect(spy).toHaveBeenCalledTimes(1);
     expect(spy.mock.calls[0]?.[0].cloudEnabled).toBe(true);
     expect(spy.mock.calls[0]?.[1]).toEqual({ targetOverride: "cloud" });
+  });
+
+  it("操作音效默认关闭、草稿拨动即时生效并在取消时恢复为持久化值", () => {
+    renderDialog();
+    expect(soundMock.play).not.toHaveBeenCalled();
+    const switchInput = container.querySelector<HTMLInputElement>(
+      '[data-testid="editor-operation-sound-switch"]',
+    );
+    expect(switchInput).not.toBeNull();
+    expect(switchInput!.checked).toBe(false);
+    expect(container.textContent).toContain("接受 AI 补全、应用 AI 修复或开启 AI 时播放提示音");
+
+    act(() => {
+      switchInput!.click();
+    });
+    expect(soundMock.setEnabled).toHaveBeenLastCalledWith(true);
+    expect(
+      container.querySelector<HTMLInputElement>('[data-testid="editor-operation-sound-switch"]')!
+        .checked,
+    ).toBe(true);
+
+    const cancelButton = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (button) => button.textContent?.trim() === "取消",
+    );
+    expect(cancelButton).toBeTruthy();
+    act(() => {
+      cancelButton!.click();
+    });
+    expect(soundMock.setEnabled).toHaveBeenLastCalledWith(false);
+    expect(
+      container.querySelector<HTMLInputElement>('[data-testid="editor-operation-sound-switch"]')!
+        .checked,
+    ).toBe(false);
+    expect(soundMock.play).not.toHaveBeenCalled();
+  });
+
+  it("重置演示统一回滚未保存音效与设置草稿，重开后回到持久化状态", () => {
+    const onClose = vi.fn();
+    const onReset = vi.fn();
+    const onSaveSettings = vi.fn();
+    const persisted = DEFAULT_WEB_SETTINGS;
+    act(() => {
+      root.render(
+        <WebSettingsDialog
+          open
+          onClose={onClose}
+          settings={persisted}
+          onSaveSettings={onSaveSettings}
+          onReset={onReset}
+        />,
+      );
+    });
+    const soundSwitch = () =>
+      container.querySelector<HTMLInputElement>('[data-testid="editor-operation-sound-switch"]')!;
+    expect(soundSwitch().checked).toBe(false);
+
+    act(() => {
+      soundSwitch().click();
+    });
+    expect(soundMock.setEnabled).toHaveBeenLastCalledWith(true);
+    expect(soundSwitch().checked).toBe(true);
+
+    const selectTab = (prefix: string) => {
+      const tab = [...container.querySelectorAll<HTMLElement>('[role="tab"]')].find((item) =>
+        item.textContent?.trim().startsWith(prefix),
+      );
+      expect(tab, `tab ${prefix}`).toBeTruthy();
+      act(() => tab!.click());
+    };
+    selectTab("通用");
+    const resetButton = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (button) => button.textContent?.trim() === "恢复初始演示内容",
+    );
+    expect(resetButton).toBeTruthy();
+    act(() => {
+      resetButton!.click();
+    });
+    expect(onReset).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onSaveSettings).not.toHaveBeenCalled();
+    expect(soundMock.setEnabled).toHaveBeenLastCalledWith(false);
+    selectTab("编辑器");
+    expect(soundSwitch().checked).toBe(false);
+
+    // 重开弹窗（父级未保存设置）：本地草稿与真实音效开关都回到持久化关闭状态。
+    act(() => root.unmount());
+    root = createRoot(container);
+    act(() => {
+      root.render(
+        <WebSettingsDialog
+          open
+          onClose={vi.fn()}
+          settings={persisted}
+          onSaveSettings={vi.fn()}
+          onReset={vi.fn()}
+        />,
+      );
+    });
+    expect(soundSwitch().checked).toBe(false);
+  });
+
+  it("开启云端 AI 的 0→1 只响一次 Soft thump；关闭与再次开启按新的 0→1 计数", () => {
+    renderDialog();
+    selectAiTab();
+    expect(soundMock.play).not.toHaveBeenCalled();
+
+    act(() => {
+      getCloudSwitch().click();
+    });
+    expect(soundMock.play).toHaveBeenCalledTimes(1);
+    expect(soundMock.play).toHaveBeenLastCalledWith("soft-thump", {
+      actionId: expect.stringMatching(/^web-ai-cloud-/),
+    });
+
+    act(() => {
+      getCloudSwitch().click();
+    });
+    expect(soundMock.play).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      getCloudSwitch().click();
+    });
+    expect(soundMock.play).toHaveBeenCalledTimes(2);
   });
 });

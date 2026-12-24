@@ -42,7 +42,9 @@ export type DictationEvent =
       readonly text: string;
       readonly pauses?: readonly DictationPause[];
     }
-  | { readonly type: "error"; readonly code: string };
+  | { readonly type: "error"; readonly code: string }
+  /** Native cleanup completion for the original session; no UI state transition. */
+  | { readonly type: "stopped"; readonly sessionId: string };
 
 /** Trackpad haptic patterns forwarded to the desktop `trigger_haptic_feedback` command. */
 export type DictationHapticPattern =
@@ -62,7 +64,19 @@ export interface DictationBridge {
     readonly locale: DictationLocale;
     readonly onEvent: (event: DictationEvent) => void;
   }): Promise<void>;
-  stop(input: { readonly sessionId: string; readonly cancel: boolean }): Promise<void>;
+  /**
+   * Requests native stop/cancel and resolves `true` only once native capture
+   * cleanup for this exact session is confirmed complete. `false` means the
+   * request was accepted/no-op while cleanup is pending; it must never be used
+   * as an unmute confirmation.
+   */
+  stop(input: { readonly sessionId: string; readonly cancel: boolean }): Promise<boolean>;
+  /**
+   * Coalesced recovery query: returns the requested session ids whose native
+   * cleanup is confirmed stopped. Never starts or stops capture. Optional so
+   * legacy test bridges remain compatible; production Tauri bridge implements it.
+   */
+  readonly confirmStopped?: (sessionIds: readonly string[]) => Promise<readonly string[]>;
   /**
    * Best-effort trackpad haptic feedback. Optional so existing test bridges and
    * platforms without a haptic implementation degrade to silence; failures
