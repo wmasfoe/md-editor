@@ -3,7 +3,7 @@
  *
  * 覆盖 spec §12 的可自动化部分：
  * 1. 箭头几何：1280×720 / 760×520 × 宣纸 / 炭焙，x=0.5、32×60、箭头盒 32×40、
- *    中心 y = 44 + (视口高−44)/2；触发区 32 × min(240, 正文区 50%)；窄窗静止 0.32、宽窗静止隐藏；
+ *    中心 y = 40 + (视口高−40)/2；触发区 32 × min(240, 正文区 50%)；窄窗静止 0.32、宽窗静止隐藏；
  * 2. 像素采样：窄窗静止态的实际渲染色 = `--theme-muted` 以 32% 合成在画布上；hover 后 = `--theme-title`；
  * 3. 时序：进入 120ms 前不出现；离开 240ms 后才消失；点击展开；聚焦与键盘触发；
  * 4. 顶行四颗按钮同基线（中心差 ≤0.5px）、28×28 槽位未被裁；
@@ -14,6 +14,7 @@
  * 原生窗口层（WKWebView 的交通灯、`prefers-reduced-motion` 的系统开关）不在浏览器 e2e 覆盖范围。
  */
 import { expect, test, type Page } from "@playwright/test";
+import { MAIN_EDITOR_TITLE_BAR_HEIGHT_PX } from "../src/app/window-chrome-metrics";
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { inflateSync } from "node:zlib";
@@ -28,7 +29,7 @@ const TRIGGER = '[data-testid="sidebar-reveal-trigger"]';
 /** 飞行层已下线：这个选择器只用来断言「永远不存在」 */
 const GHOST = '[data-testid="sidebar-flight-ghost"]';
 const COLLAPSE_BUTTON = "[data-sidebar-collapse-button]";
-const TITLE_BAR_HEIGHT = 44;
+const TITLE_BAR_HEIGHT = MAIN_EDITOR_TITLE_BAR_HEIGHT_PX;
 
 /** 视觉盒 / 箭头盒（2× 定稿档），与 `sidebar-reveal-geometry.ts` 的常量一致 */
 const HANDLE_WIDTH = 32;
@@ -207,6 +208,28 @@ test.describe("箭头几何：视口 × 主题", () => {
         await openApp(page, { width: viewport.width, height: viewport.height, theme });
         await settleCollapsedHandle(page);
 
+        // 折叠容器与主顶栏共用 window-chrome-metrics 高度：从主顶栏下缘开始。
+        const chromePosition = await page.evaluate(() => {
+          const bar = document.querySelector<HTMLElement>(
+            "section[aria-label] > div[data-tauri-drag-region]",
+          )!;
+          const reveal = document.querySelector<HTMLElement>(
+            '[data-testid="collapsed-sidebar-reveal"]',
+          )!;
+          const barRect = bar.getBoundingClientRect();
+          const revealRect = reveal.getBoundingClientRect();
+          return {
+            barHeight: barRect.height,
+            barBottom: barRect.bottom,
+            revealTop: revealRect.top,
+          };
+        });
+        expect(chromePosition).toEqual({
+          barHeight: TITLE_BAR_HEIGHT,
+          barBottom: TITLE_BAR_HEIGHT,
+          revealTop: TITLE_BAR_HEIGHT,
+        });
+
         // 静止态：宽窗完全隐藏（opacity 0），窄窗常驻 0.32 且必须完整贴边（不被自己推出窗口）
         const isNarrow = viewport.width < 960;
         const resting = await handleBox(page);
@@ -218,7 +241,7 @@ test.describe("箭头几何：视口 × 主题", () => {
           expect(resting.height).toBe(HANDLE_HEIGHT);
         }
 
-        // 显现态：贴窗口左缘内缩 0.5、32×60、正文区（顶栏 44px 以下）垂直中点
+        // 显现态：贴窗口左缘内缩 0.5、32×60、正文区（顶栏 40px 以下）垂直中点
         await hoverHotZone(page, viewport.height);
         await expect(page.locator(HANDLE)).toHaveAttribute("data-reveal-phase", "reveal", {
           timeout: 1500,
@@ -283,7 +306,7 @@ test.describe("箭头几何：视口 × 主题", () => {
         expect(visual.hidden).toBe("true");
         expect(visual.label).toBeTruthy();
 
-        // 感应触发区：32px 宽、高度取 240 与正文区 50% 的较小值，且整体在顶栏 44px 以下
+        // 感应触发区：32px 宽、高度取 240 与正文区 50% 的较小值，且整体在顶栏 40px 以下
         const trigger = await page.locator(TRIGGER).evaluate((element) => {
           const rect = element.getBoundingClientRect();
           return {
@@ -446,7 +469,7 @@ test.describe("显现 / 消失时序与命中", () => {
     });
   });
 
-  test("隐藏态不拦截指针；显现后可点击面积 32×96，顶栏 44px 内无命中", async ({ page }) => {
+  test("隐藏态不拦截指针；显现后可点击面积 32×96，顶栏 40px 内无命中", async ({ page }) => {
     await openApp(page, { width: 1280, height: 720, theme: "light" });
     await settleCollapsedHandle(page);
 
@@ -1151,6 +1174,9 @@ test.describe("热区不参与命中", () => {
       })
       .toBe(true);
     await expect(page.locator("aside")).toHaveAttribute("aria-hidden", "true");
+    // 点击后指针仍停在热区内；静置满 120ms 会按契约显现把手（CI 慢动作下 mouse.down/up 可能跨过该窗口）。
+    // 先把指针移出热区，再断言点击没有把把手锁在显现态，且离开延迟后回到静止态。
+    await page.mouse.move(900, 300);
     await expect(page.locator(HANDLE)).toHaveAttribute("data-reveal-phase", "hidden", {
       timeout: 3000,
     });

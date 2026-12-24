@@ -35,7 +35,7 @@ export interface ViewerStylePort {
  * 颜色/圆角沿用既有 `--theme-*` 自定义属性（定义在 `:root`，body 级节点可继承），并给出回退值。
  */
 export const VIEWER_CSS = [
-  // 宿主顶栏避让：桌面壳自绘顶栏（44px）会盖在 `position:fixed` 浮层的上缘之上，
+  // 宿主顶栏避让：桌面壳自绘主顶栏（40px）会盖在 `position:fixed` 浮层的上缘之上，
   // 浮层自己的关闭按钮就压在顶栏「更多操作」按钮上（只读体检 #6）。
   // 变量由宿主写在 `document.documentElement` 上（`apps/desktop/src/app/editor-overlay-inset.ts`），
   // 未写入时回退 `0px` ⇒ Web 版行为不变。

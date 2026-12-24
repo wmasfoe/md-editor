@@ -248,7 +248,7 @@ test.describe("#5 窄窗（<960px）抽屉：Esc 关闭、主区 inert、焦点�
   });
 });
 
-test.describe("#6 媒体浮层避让桌面壳 44px 顶栏", () => {
+test.describe("#6 媒体浮层避让桌面壳 40px 主顶栏", () => {
   test.use({ viewport: { width: 1280, height: 800 } });
 
   const PIXEL_PNG =
@@ -288,10 +288,10 @@ test.describe("#6 媒体浮层避让桌面壳 44px 顶栏", () => {
       )}）重叠（#6 回归）`,
     ).toBe(false);
 
-    // 内容上缘同样避让：浮层根的上内边距等于宿主顶栏高度（44px）。
+    // 内容上缘同样避让：浮层根的上内边距等于主编辑窗口顶栏高度（40px）。
     expect(
       await overlay.evaluate((element) => Number.parseFloat(getComputedStyle(element).paddingTop)),
-    ).toBe(44);
+    ).toBe(40);
 
     await page.keyboard.press("Escape");
     await expect(page.locator(".cm-md-media-viewer")).toHaveCount(0);

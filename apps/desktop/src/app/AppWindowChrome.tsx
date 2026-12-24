@@ -11,6 +11,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { cx } from "../lib/cx";
 import { splitFileDisplayName } from "../lib/file-display-name";
 import { TitleBarHintBubble, useTitleBarHint } from "../components/TitleBarHint";
+import { TITLE_BAR_HEIGHT_CLASS, type TitleBarVariant } from "./window-chrome-metrics";
 
 export interface AppToast {
   readonly id: number;
@@ -29,7 +30,7 @@ export function AppTitleBar({
   isDirty = false,
   isVisible,
   titleAlign = "start",
-  titleIcon,
+  variant = "standard",
   className,
 }: {
   readonly leftActions?: ReactNode;
@@ -39,7 +40,8 @@ export function AppTitleBar({
   readonly isDirty?: boolean;
   readonly isVisible: boolean;
   readonly titleAlign?: "start" | "center";
-  readonly titleIcon?: "markdown" | "ink-dot";
+  /** 主编辑窗口用 `main-editor`（40px）；设置 / 关于独立窗口保持 `standard`（44px）。 */
+  readonly variant?: TitleBarVariant;
   readonly className?: string;
 }) {
   if (!isVisible) {
@@ -52,7 +54,8 @@ export function AppTitleBar({
       className={cx(
         // `@container` 让控制区按**标题栏自身**的宽度（而不是窗口宽度）决定紧凑形态：
         // 侧栏展开/收起会让标题栏比窗口窄 272px 左右，用媒体查询会误判可用空间。
-        "@container relative flex h-11 shrink-0 select-none items-center gap-2 bg-[var(--theme-chrome)] text-[13px] text-[var(--theme-title)]",
+        "@container relative flex shrink-0 select-none items-center gap-2 bg-[var(--theme-chrome)] text-[13px] text-[var(--theme-title)]",
+        TITLE_BAR_HEIGHT_CLASS[variant],
         hasWindowControlsInset ? "pl-[76px]" : "pl-3",
         // 右侧留白：有控制区时由控制区自身负责与右边界的内边距；
         // 没有控制区（设置/关于窗口）时保留对称内边距，标题仍然视觉居中。
@@ -72,7 +75,7 @@ export function AppTitleBar({
         </div>
       ) : null}
       {title ? (
-        <TitleBarTitle title={title} isDirty={isDirty} icon={titleIcon} align={titleAlign} />
+        <TitleBarTitle title={title} isDirty={isDirty} align={titleAlign} />
       ) : (
         <div data-tauri-drag-region className="min-w-0 flex-1" />
       )}
@@ -104,12 +107,10 @@ export function AppTitleBar({
 function TitleBarTitle({
   title,
   isDirty,
-  icon,
   align,
 }: {
   readonly title: string;
   readonly isDirty: boolean;
-  readonly icon?: "markdown" | "ink-dot";
   readonly align: "start" | "center";
 }) {
   const baseRef = useRef<HTMLSpanElement>(null);
@@ -132,13 +133,12 @@ function TitleBarTitle({
         align === "center" && "justify-center",
       )}
     >
-      {icon === "ink-dot" ? (
+      {isDirty ? (
         <span
+          data-testid="title-bar-dirty-dot"
           className="size-1.5 shrink-0 rounded-full bg-[var(--theme-primary)]"
           aria-hidden="true"
         />
-      ) : icon === "markdown" ? (
-        <MarkdownTitleIcon />
       ) : null}
       <span
         data-tauri-drag-region
@@ -204,26 +204,6 @@ function useTitleTruncation(ref: RefObject<HTMLElement | null>, title: string): 
   }, [ref, title]);
 
   return isTruncated;
-}
-
-function MarkdownTitleIcon() {
-  return (
-    <svg
-      className="size-[16px] shrink-0 text-[var(--theme-primary)] opacity-85"
-      viewBox="0 0 24 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <rect x="1.75" y="1.75" width="20.5" height="12.5" rx="2" />
-      <path d="M5 11V5l2.5 3L10 5v6" />
-      <path d="M16 5v5.5" />
-      <path d="m13.75 8.5 2.25 2.25 2.25-2.25" />
-    </svg>
-  );
 }
 
 export function startTitleBarDrag(event: MouseEvent<HTMLElement>): void {
