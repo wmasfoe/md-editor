@@ -128,6 +128,11 @@ export interface EditorKeymapHooks {
    *   查不到该 id 即解绑，绝不能再回退成默认 chord（否则"解绑"永远解不掉）。
    */
   readonly toggleSourceKey?: string;
+  /** When provided, these are the authoritative search shortcuts, including empty unbindings. */
+  readonly findKey?: string;
+  readonly replaceKey?: string;
+  readonly openFind?: () => boolean;
+  readonly openReplace?: () => boolean;
 }
 
 /**
@@ -149,9 +154,13 @@ export function createEditorKeymapExtension(hooks: EditorKeymapHooks = {}): Exte
   if (hooks.onToggleSourceMode && toggleSourceKey.trim() !== "") {
     builtIn.push({ key: toggleSourceKey, run: hooks.onToggleSourceMode });
   }
+  if (hooks.findKey && hooks.openFind)
+    builtIn.push({ key: hooks.findKey, run: hooks.openFind, scope: "editor search-panel" });
+  if (hooks.replaceKey && hooks.openReplace)
+    builtIn.push({ key: hooks.replaceKey, run: hooks.openReplace, scope: "editor search-panel" });
   const baseKeymap = keymap.of([
     ...builtIn,
-    ...searchKeymap,
+    ...searchKeymap.filter((binding) => hooks.findKey === undefined || binding.key !== "Mod-f"),
     ...createEditorDefaultKeymapBindings(),
     ...historyKeymap,
   ]);

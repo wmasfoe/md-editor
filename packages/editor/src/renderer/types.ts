@@ -258,7 +258,7 @@ export interface CodeMirrorRenderer {
   openFind(): boolean;
   /** 打开文档内替换面板 */
   openReplace(): boolean;
-  /** 动态更新格式化快捷键映射 */
+  /** Replace the authoritative editor shortcut map, including editor.find and editor.replace. */
   setKeymaps(customKeymaps: ReadonlyMap<string, string>): void;
   /** D-2：切换专注模式，返回切换后状态（供 host 镜像到菜单勾选态） */
   toggleFocusMode(): boolean;

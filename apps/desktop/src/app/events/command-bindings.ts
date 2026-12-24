@@ -89,13 +89,41 @@ export function bindRuntimeKeyboardShortcuts(
       return;
     }
 
+    // 编辑器正文中的编辑命令由 CodeMirror 执行，宿主只处理正文以外的源码切换。
+    const target = event.target as HTMLElement | null;
+    if (
+      target?.closest?.(".cm-content") &&
+      (shortcut.commandId?.startsWith("format.") ||
+        shortcut.commandId === "view.toggleSource" ||
+        shortcut.commandId === "editor.find" ||
+        shortcut.commandId === "editor.replace")
+    ) {
+      return;
+    }
+
+    // Source switching must not capture keystrokes in unrelated text inputs.
+    if (
+      shortcut.commandId === "view.toggleSource" &&
+      isFormattingShortcutBlockedTarget(event.target)
+    ) {
+      return;
+    }
+
+    // Search is scoped to the editor and its own search panel, not other input fields.
+    if (
+      (shortcut.commandId === "editor.find" || shortcut.commandId === "editor.replace") &&
+      isFormattingShortcutBlockedTarget(event.target) &&
+      !target?.closest?.(".cm-search-liquid-panel")
+    ) {
+      return;
+    }
+
     // 格式化快捷键只作用于编辑器正文。设置字段、搜索框、重命名框即使落在
     // `.cm-editor` 内部（搜索面板）也不能被 capture 监听 preventDefault。
     if (shortcut.commandId?.startsWith("format.")) {
       if (isFormattingShortcutBlockedTarget(event.target)) {
         return;
       }
-      const target = event.target as HTMLElement | null;
       const isInsideEditor = Boolean(target?.closest?.(".cm-editor"));
       const isEditorActive = Boolean(
         typeof document !== "undefined" && document.activeElement?.closest?.(".cm-editor"),

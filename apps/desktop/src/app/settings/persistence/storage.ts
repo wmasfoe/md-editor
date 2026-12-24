@@ -219,8 +219,14 @@ export function normalizeSettings(
 ): AppSettings {
   const shortcutOverrides = new Map(
     (input?.shortcuts ?? [])
-      .map((shortcut) => [shortcut.id, normalizeShortcutKey(shortcut.key)] as const)
-      .filter((entry): entry is readonly [string, string] => Boolean(entry[1])),
+      .map(
+        (shortcut) =>
+          [
+            shortcut.id,
+            shortcut.key.trim() === "" ? "" : normalizeShortcutKey(shortcut.key),
+          ] as const,
+      )
+      .filter((entry): entry is readonly [string, string] => entry[1] !== null),
   );
   const assetsDirectory =
     validateAssetsDirectory(input?.assetsDirectory ?? "") ?? DEFAULT_ASSETS_DIRECTORY;

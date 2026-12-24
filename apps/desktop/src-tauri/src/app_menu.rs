@@ -556,10 +556,13 @@ fn check_menu_item(
     accelerator: &str,
     checked: bool,
 ) -> tauri::Result<tauri::menu::CheckMenuItem<tauri::Wry>> {
-    CheckMenuItemBuilder::with_id(id, label)
-        .checked(checked)
-        .accelerator(accelerator)
-        .build(app)
+    let builder = CheckMenuItemBuilder::with_id(id, label).checked(checked);
+    // An explicitly cleared shortcut leaves the menu item available without an accelerator.
+    if accelerator.is_empty() {
+        builder.build(app)
+    } else {
+        builder.accelerator(accelerator).build(app)
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -569,9 +572,12 @@ fn menu_item(
     label: &str,
     accelerator: &str,
 ) -> tauri::Result<tauri::menu::MenuItem<tauri::Wry>> {
-    MenuItemBuilder::with_id(id, label)
-        .accelerator(accelerator)
-        .build(app)
+    let builder = MenuItemBuilder::with_id(id, label);
+    if accelerator.is_empty() {
+        builder.build(app)
+    } else {
+        builder.accelerator(accelerator).build(app)
+    }
 }
 
 #[cfg(target_os = "macos")]

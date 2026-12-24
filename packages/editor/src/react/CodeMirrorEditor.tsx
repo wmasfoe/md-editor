@@ -238,11 +238,11 @@ export function CodeMirrorEditor({
 
   useLayoutEffect(() => {
     bridgeRef.current?.ports.setCodeBlockLineNumbers(codeBlockLineNumbers);
-  }, [codeBlockLineNumbers]);
+  }, [codeBlockLineNumbers, document, hasClipboardWriter, injectStyles, styleNonce]);
 
   useLayoutEffect(() => {
     bridgeRef.current?.ports.setInlineStyleMarkers(showInlineStyleMarkers);
-  }, [showInlineStyleMarkers]);
+  }, [showInlineStyleMarkers, document, hasClipboardWriter, injectStyles, styleNonce]);
 
   // 引擎与开关**一次提交**：分成两个 effect 时，从「有引擎 + 已开启」切到
   // 「无引擎 + 已关闭」会出现「开关 true + 无引擎」的中间态（引擎先撤、开关后关），
@@ -312,7 +312,7 @@ export function CodeMirrorEditor({
       host.inert = false;
       bridge.ports.setHostVisibility(false);
     }
-  }, [hidden]);
+  }, [hidden, document, hasClipboardWriter, injectStyles, styleNonce]);
 
   const hiddenStyle: CSSProperties | undefined = hidden
     ? { visibility: "hidden", pointerEvents: "none" }

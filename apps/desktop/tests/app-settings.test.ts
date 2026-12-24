@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WYSIWYG_FONT_SIZE_MAX, WYSIWYG_FONT_SIZE_MIN } from "@md-editor/app-ui";
+import { validateShortcutDrafts } from "../src/app/controller/settings-controller-helpers";
 import { DEFAULT_SHORTCUT_TEMPLATES } from "../src/app/settings/shortcuts/defaults";
 import {
   createAppThemePreviewSession,
@@ -39,6 +40,29 @@ import {
 describe("app settings", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it("preserves an explicitly cleared shortcut", () => {
+    const settings = normalizeSettings({ shortcuts: [{ id: "view.toggleSource", key: "" }] });
+    expect(settings.shortcuts.find((shortcut) => shortcut.id === "view.toggleSource")?.key).toBe(
+      "",
+    );
+  });
+
+  it("accepts multiple cleared bindings but rejects invalid and duplicate chords", () => {
+    const saved = createDefaultSettings().shortcuts;
+    const validate = (drafts: Record<string, string>) =>
+      validateShortcutDrafts({
+        saved,
+        drafts,
+        translate: (_key, options) => options?.defaultValue ?? "",
+        translateWithOptions: (key) => key,
+      });
+    expect(validate({ "view.toggleSource": "", "format.bold": "" }).ok).toBe(true);
+    expect(validate({ "view.toggleSource": "invalid" }).ok).toBe(false);
+    expect(validate({ "view.toggleSource": "Command+B", "format.bold": "Command+B" }).ok).toBe(
+      false,
+    );
   });
 
   it("keeps the default settings aligned with editable shortcuts", () => {

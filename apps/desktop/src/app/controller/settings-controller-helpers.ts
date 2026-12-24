@@ -19,8 +19,9 @@ export function validateShortcutDrafts(input: {
   const { saved, drafts, translate, translateWithOptions } = input;
   const normalizedShortcuts: ShortcutSetting[] = [];
   for (const shortcut of saved) {
-    const key = normalizeShortcutKey(drafts[shortcut.id] ?? shortcut.key);
-    if (!key) {
+    const draft = drafts[shortcut.id] ?? shortcut.key;
+    const key = draft.trim() === "" ? "" : normalizeShortcutKey(draft);
+    if (key === null) {
       const localizedName = shortcut.commandId
         ? translate(`commands.titles.${shortcut.commandId}`, { defaultValue: shortcut.label })
         : shortcut.label;
@@ -61,6 +62,7 @@ export function isLocalModelDownloadCancel(error: unknown): boolean {
 function findDuplicateShortcut(shortcuts: readonly string[]): string | null {
   const seen = new Set<string>();
   for (const key of shortcuts) {
+    if (!key) continue;
     if (seen.has(key)) return key;
     seen.add(key);
   }

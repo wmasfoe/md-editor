@@ -71,6 +71,7 @@ import {
   runViewMarkdownLint,
   scrollViewToLine,
   applyEditorKeymapOverrides,
+  type editorKeymapOverrideEffects,
   readCurrentMode,
   setViewInlineStyleMarkers,
   setViewCodeBlockLineNumbers,
@@ -149,6 +150,7 @@ export class CodeMirrorRendererController {
   #persistenceStatus: DocumentSnapshot["persistenceStatus"]["kind"];
   #codeBlockLineNumbers = false;
   #inlineStyleMarkers = false;
+  #keymapEffects: ReturnType<typeof editorKeymapOverrideEffects> | undefined;
   readonly #markdownLint: MarkdownLintController;
   #aiSuggestionLabels: AiSuggestionLabels | undefined;
   #compositionActive = false;
@@ -442,12 +444,14 @@ export class CodeMirrorRendererController {
   }
   setKeymaps(customKeymaps: ReadonlyMap<string, string>): void {
     if (this.#destroyed) return;
-    applyEditorKeymapOverrides(
+    this.#keymapEffects = applyEditorKeymapOverrides(
       this.#view,
       [this.#formattingKeymapCompartment, this.#editorKeymapCompartment],
       () => this.executeFormatting("edit.mermaid"),
       this.#options.onToggleSourceMode,
       customKeymaps,
+      () => this.openFind(),
+      () => this.openReplace(),
     );
   }
   dismissSuggestion(): boolean {
@@ -542,7 +546,7 @@ export class CodeMirrorRendererController {
     selection: EditorSelection = EditorSelection.single(0),
   ): EditorState {
     this.#explicitStateCreationCount += 1;
-    return createInitialEditorState({
+    const state = createInitialEditorState({
       snapshot,
       viewAxis: viewAxisAlignment,
       selection,
@@ -556,6 +560,7 @@ export class CodeMirrorRendererController {
       markdownLintEnabled: this.#markdownLint.enabled,
       mdxMode: currentMdxMode(this.#view, this.#options.mdxMode ?? false),
     });
+    return this.#keymapEffects ? state.update({ effects: this.#keymapEffects }).state : state;
   }
 
   #handlingViewUpdate = false;
@@ -589,13 +594,8 @@ export class CodeMirrorRendererController {
     };
   }
 
-  /** 端口协作者（如选区替换 / 排版）装配用的窄上下文：视图 + 文档版本 + 生命周期 + 组合输入态。 */
   portContext(): DocumentProtocolContext {
     return this.#documentProtocolContext();
-  }
-
-  #clampedSelection(documentLength: number): EditorSelection {
-    return clampSelection(this.#view.state.selection, documentLength);
   }
 
   /** Helpers receive only protocol inputs; all mutable storage stays in this controller. */
@@ -608,7 +608,7 @@ export class CodeMirrorRendererController {
       clientId: this.clientId,
       commitIsolatedEdit: (spec) => owner.#commitIsolatedEdit(spec),
       acceptSnapshotBookkeeping: (snapshot) => owner.#acceptSnapshotBookkeeping(snapshot),
-      clampedSelection: (length) => owner.#clampedSelection(length),
+      clampedSelection: (length) => clampSelection(owner.#view.state.selection, length),
       clearPendingProtocolState: () => owner.#clearPendingProtocolState(),
       get compositionActive() {
         return owner.#compositionActive;

@@ -215,6 +215,44 @@ describe("createRuntimeKeyboardShortcuts", () => {
     globalThis.document = originalDocument;
   });
 
+  it("leaves editor-owned keys to the editor and ignores composition", () => {
+    const originalWindow = globalThis.window;
+    let listener!: (event: KeyboardEvent) => void;
+    (globalThis as unknown as { window: unknown }).window = {
+      addEventListener: (_type: string, handler: (event: KeyboardEvent) => void) => {
+        listener = handler;
+      },
+      removeEventListener: () => {},
+    };
+    const dispatched: string[] = [];
+    const unbind = bindRuntimeKeyboardShortcuts(async (id) => {
+      dispatched.push(id);
+    }, createDefaultSettings());
+    const target = { closest: (selector: string) => (selector === ".cm-content" ? {} : null) };
+    const preventDefault = vi.fn();
+    listener(
+      createKeyEvent({
+        key: "b",
+        code: "KeyB",
+        target: target as unknown as EventTarget,
+        preventDefault,
+      }),
+    );
+    listener(
+      createKeyEvent({
+        key: "/",
+        code: "Slash",
+        target: target as unknown as EventTarget,
+        preventDefault,
+      }),
+    );
+    listener(createKeyEvent({ key: "s", code: "KeyS", isComposing: true, preventDefault }));
+    expect(dispatched).toEqual([]);
+    expect(preventDefault).not.toHaveBeenCalled();
+    unbind();
+    globalThis.window = originalWindow;
+  });
+
   it("bindRuntimeKeyboardShortcuts 只在快捷键注册变化后重建匹配表，并能识别运行中新增的插件快捷键", () => {
     const originalWindow = globalThis.window;
     const listeners: Array<(event: KeyboardEvent) => void> = [];

@@ -44,6 +44,7 @@ import { focusModeField, setFocusModeEffect } from "../../wysiwyg/view/focus-mod
 import { revealReplaceInput } from "../../wysiwyg/view/search-panel.ts";
 import {
   createMarkdownFormattingKeymap,
+  normalizeCodeMirrorKey,
   executeFormattingCommand,
 } from "../../wysiwyg/editing/markdown-formatting.ts";
 import { createEditorKeymapExtension } from "./default-keymap-policy.ts";
@@ -376,22 +377,46 @@ export function applyEditorKeymapOverrides(
   editMermaid: () => boolean,
   onToggleSourceMode: (() => boolean) | undefined,
   customKeymaps: ReadonlyMap<string, string>,
-): void {
+  openFind: () => boolean,
+  openReplace: () => boolean,
+) {
+  const effects = editorKeymapOverrideEffects(
+    compartments,
+    editMermaid,
+    onToggleSourceMode,
+    customKeymaps,
+    openFind,
+    openReplace,
+  );
   const cmView = view as unknown as EditorView | null;
-  if (!cmView) return;
-  cmView.dispatch({
-    effects: [
-      compartments[0].reconfigure(createMarkdownFormattingKeymap(customKeymaps)),
-      compartments[1].reconfigure(
-        createEditorKeymapExtension({
-          editMermaid,
-          onToggleSourceMode,
-          // 覆盖表是**权威表**：查不到该 id 就是"用户解绑了"，必须传空串（不回退默认）。
-          toggleSourceKey: customKeymaps.get("view.toggleSource") ?? "",
-        }),
-      ),
-    ],
-  });
+  cmView?.dispatch({ effects });
+  return effects;
+}
+
+/** Reapply the authoritative table when an editor state is rebuilt. */
+export function editorKeymapOverrideEffects(
+  compartments: readonly [formatting: Compartment, editor: Compartment],
+  editMermaid: () => boolean,
+  onToggleSourceMode: (() => boolean) | undefined,
+  customKeymaps: ReadonlyMap<string, string>,
+  openFind: () => boolean,
+  openReplace: () => boolean,
+) {
+  return [
+    compartments[0].reconfigure(createMarkdownFormattingKeymap(customKeymaps)),
+    compartments[1].reconfigure(
+      createEditorKeymapExtension({
+        editMermaid,
+        onToggleSourceMode,
+        // 覆盖表是**权威表**：查不到该 id 就是"用户解绑了"，必须传空串（不回退默认）。
+        toggleSourceKey: normalizeCodeMirrorKey(customKeymaps.get("view.toggleSource") ?? ""),
+        findKey: normalizeCodeMirrorKey(customKeymaps.get("editor.find") ?? ""),
+        replaceKey: normalizeCodeMirrorKey(customKeymaps.get("editor.replace") ?? ""),
+        openFind,
+        openReplace,
+      }),
+    ),
+  ];
 }
 
 /**

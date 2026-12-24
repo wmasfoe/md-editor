@@ -37,6 +37,39 @@ afterEach(async () => {
 });
 
 describe("React editor language changes", () => {
+  it("reapplies display settings when the document recreates the bridge", async () => {
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    const render = (documentState: ReturnType<typeof createDocumentState>, styleNonce = "first") =>
+      act(() =>
+        root!.render(
+          createElement(CodeMirrorEditor, {
+            document: documentState,
+            styleNonce,
+            hidden: true,
+            codeBlockLineNumbers: true,
+            showInlineStyleMarkers: true,
+          }),
+        ),
+      );
+    await render(createDocumentState());
+    bridge.ports.setCodeBlockLineNumbers.mockClear();
+    bridge.ports.setInlineStyleMarkers.mockClear();
+    const replacement = createDocumentState();
+    await render(replacement);
+    expect(bridge.ports.setCodeBlockLineNumbers).toHaveBeenCalledWith(true);
+    expect(bridge.ports.setInlineStyleMarkers).toHaveBeenCalledWith(true);
+    expect(bridge.ports.setHostVisibility).toHaveBeenLastCalledWith(true);
+    bridge.ports.setCodeBlockLineNumbers.mockClear();
+    bridge.ports.setInlineStyleMarkers.mockClear();
+    bridge.ports.setHostVisibility.mockClear();
+    await render(replacement, "second");
+    expect(bridge.ports.setCodeBlockLineNumbers).toHaveBeenCalledWith(true);
+    expect(bridge.ports.setInlineStyleMarkers).toHaveBeenCalledWith(true);
+    expect(bridge.ports.setHostVisibility).toHaveBeenCalledWith(true);
+  });
+
   it.each([false, true])(
     "forwards instance language without remounting with lint enabled=%s",
     async (enabled) => {

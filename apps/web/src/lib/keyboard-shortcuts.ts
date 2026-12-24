@@ -71,6 +71,8 @@ export function handleWebKeyboardEvent(
     target &&
     (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable);
 
+  if (event.isComposing || event.keyCode === 229) return false;
+
   if (event.key === "Escape") {
     handlers.onCloseOverlay();
     return true;
@@ -86,7 +88,11 @@ export function handleWebKeyboardEvent(
     handlers.onSave();
     return true;
   }
-  if (handlers.onExport && matchesRuntimeKeymap(event, WEB_ONLY_SHORTCUTS.exportHtml)) {
+  if (
+    handlers.onExport &&
+    !target?.closest?.(".cm-content") &&
+    matchesRuntimeKeymap(event, WEB_ONLY_SHORTCUTS.exportHtml)
+  ) {
     event.preventDefault?.();
     handlers.onExport();
     return true;

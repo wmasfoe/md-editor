@@ -241,12 +241,16 @@ import type { CodeMirrorEditorPorts } from "@md-editor/editor";
 // `ports` arrives from `onRendererPortsChange` (React) or `bridge.ports` (vanilla).
 declare const ports: CodeMirrorEditorPorts;
 
-const effective = resolveKeymaps(createBuiltInKeymaps(), {
+const effective = new Map(resolveKeymaps(createBuiltInKeymaps(), {
   "format.bold": "Mod-Shift-b",
   "view.toggleSource": null, // unbind Mod-/
-});
+}));
+effective.set("editor.find", "Mod-f");
+effective.set("editor.replace", "Mod-h");
 
 ports.setKeymaps(effective);
+```
+
 ```ts
 import { createBuiltInKeymaps, createKeymapRegistry, resolveKeymaps } from "@md-editor/core";
 import { createCodeMirrorEditorBridge } from "@md-editor/editor";
@@ -261,16 +265,19 @@ const bridge = createCodeMirrorEditorBridge({
 });
 
 const registry = createKeymapRegistry();
-const effective = resolveKeymaps(createBuiltInKeymaps(), {
+const effective = new Map(resolveKeymaps(createBuiltInKeymaps(), {
   "format.bold": "Mod-Shift-b",
   "view.toggleSource": null, // unbind Mod-/
-});
+}));
+effective.set("editor.find", "Mod-f");
+effective.set("editor.replace", "Mod-h");
 
 bridge.ports.setKeymaps(effective);
 bridge.destroy();
 registry.list();
 ```
 
+The map includes `editor.find` and `editor.replace`; omit either to unbind it.
 The map is authoritative: an id that is absent has no chord, and a command's fixed alias follows
 its command (unbind `format.codeBlock` and `Mod-Shift-k` stops working too).
 
