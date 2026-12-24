@@ -113,13 +113,17 @@ export class GraphicalCodeEditorCoordinator {
     };
   }
 
-  #providers() {
+  #findProvider(id: string) {
     const registry = this.#context.registry;
-    return registry.plugins.flatMap((plugin) =>
-      plugin.graphicalEditor
-        ? [{ provider: plugin.graphicalEditor, token: registry.tokenOf(plugin.id) }]
-        : [],
-    );
+    let match: { provider: GraphicalCodeBlockEditorProvider; token: number | undefined } | null =
+      null;
+    for (const plugin of registry.plugins) {
+      const provider = plugin.graphicalEditor;
+      if (!provider || provider.id !== id) continue;
+      if (match) return null;
+      match = { provider, token: registry.tokenOf(plugin.id) };
+    }
+    return match;
   }
 
   /** Route the existing shortcut only when exactly one plugin opts in. */
@@ -139,9 +143,9 @@ export class GraphicalCodeEditorCoordinator {
   /** Resolve every request against the currently registered provider set. */
   open(request: GraphicalCodeBlockEditorRequest): boolean {
     if (!this.#available() || activeDialogs.has(this.#context.parent)) return false;
-    const matches = this.#providers().filter(({ provider }) => provider.id === request.providerId);
-    if (matches.length !== 1) return false;
-    const { provider, token } = matches[0]!;
+    const match = this.#findProvider(request.providerId);
+    if (!match) return false;
+    const { provider, token } = match;
     const view = this.#context.view();
     const target = request.target;
     if (target.kind === "create") {
@@ -208,10 +212,8 @@ export class GraphicalCodeEditorCoordinator {
       parent: this.#context.parent,
       provider,
       isProviderCurrent: () => {
-        const matches = this.#providers().filter((entry) => entry.provider.id === provider.id);
-        return (
-          matches.length === 1 && matches[0]!.provider === provider && matches[0]!.token === token
-        );
+        const current = this.#findProvider(provider.id);
+        return current?.provider === provider && current.token === token;
       },
       translateEditorMessage: this.#context.translateEditorMessage,
       ...targetContext,
