@@ -213,7 +213,7 @@ it("serializes GFM with localized headers and validates dimensions before writin
     });
   }
   expect(ports.insertBlock(table, target).status).toBe("applied");
-  expect(doc.getSnapshot().markdown).toBe("| 标题 \\| A | 備考 |\n| --- | --- |\n|  |  |");
+  expect(doc.getSnapshot().markdown).toBe("| 标题 \\| A | 備考 |\n| --- | --- |\n|     |     |");
   expect(view.state.field(markdownRangeIndexField).byKind("table")).toHaveLength(1);
 });
 

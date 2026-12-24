@@ -21,6 +21,8 @@ export type InsertBlockInput =
   | { readonly kind: "markdown"; readonly markdown: string };
 
 const MAX_TABLE_DIMENSION = 100;
+// Match the desktop table template: empty cells keep a three-space placeholder.
+const EMPTY_TABLE_CELL = "   ";
 
 const UNSPLITTABLE_BLOCKS: ReadonlySet<string> = new Set([
   "deferred-code",
@@ -58,16 +60,16 @@ function renderBlock(block: InsertBlockInput): string | null {
             headers.some((label) => typeof label !== "string")))
       )
         return null;
+      const serializeRow = (cells: readonly string[]): string =>
+        `| ${cells
+          .map((cell) => (cell === "" ? EMPTY_TABLE_CELL : serializeTableRow([cell], false)))
+          .join(" | ")} |`;
       const labels = Array.from({ length: columns }, (_, index) =>
         (headers?.[index] ?? "").replace(/[\r\n]+/gu, " "),
       );
       const delimiter = serializeTableRow(Array<string>(columns).fill("---"), true);
-      const body = serializeTableRow(Array<string>(columns).fill(""), true);
-      return [
-        serializeTableRow(labels, true),
-        delimiter,
-        ...Array<string>(rows - 1).fill(body),
-      ].join("\n");
+      const body = serializeRow(Array<string>(columns).fill(""));
+      return [serializeRow(labels), delimiter, ...Array<string>(rows - 1).fill(body)].join("\n");
     }
     default:
       return null;
