@@ -180,4 +180,49 @@ describe("CommandPalette context and live availability", () => {
       await act(async () => dispose());
     }
   });
+
+  it("does not read document snapshots or recompute commands while closed", async () => {
+    const getCommandContext = vi.fn(actions.getCommandContext);
+    await act(async () => {
+      root.render(
+        createElement(
+          DesktopEditorActionsContext.Provider,
+          { value: actions },
+          createElement(CommandPalette, {
+            open: false,
+            onClose: noop,
+            onRun: noop,
+            getCommandContext,
+          }),
+        ),
+      );
+    });
+    expect(getCommandContext).not.toHaveBeenCalled();
+    expect(document.body.textContent).not.toContain("Insert Table");
+
+    await act(async () => {
+      runtime.document.replaceDocument(
+        { markdown: "closed-probe\n", replaceIntent: "same" },
+        { kind: "command", commandId: "test.closedPaletteRefresh" },
+      );
+    });
+    expect(getCommandContext).not.toHaveBeenCalled();
+
+    await act(async () => {
+      root.render(
+        createElement(
+          DesktopEditorActionsContext.Provider,
+          { value: actions },
+          createElement(CommandPalette, {
+            open: true,
+            onClose: noop,
+            onRun: noop,
+            getCommandContext,
+          }),
+        ),
+      );
+    });
+    expect(getCommandContext).toHaveBeenCalled();
+    expect(document.body.textContent).toContain("Insert Table");
+  });
 });

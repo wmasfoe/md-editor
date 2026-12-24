@@ -42,7 +42,13 @@ interface PaletteItem {
  * 交互:输入框搜索(title + keywords,大小写不敏感)、↑/↓ 导航、Enter 执行、
  * Escape 关闭(HeadlessUI Dialog 内置)、点击执行、空态提示。
  */
-export function CommandPalette({
+export function CommandPalette(props: CommandPaletteProps) {
+  // Closed palettes stay inert: no document subscription, no command availability
+  // recomputation, and no dialog tree mounted until the host opens them.
+  return props.open ? <CommandPaletteContent {...props} /> : null;
+}
+
+function CommandPaletteContent({
   open,
   onClose,
   onRun,
