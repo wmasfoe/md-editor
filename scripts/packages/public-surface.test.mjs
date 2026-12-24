@@ -44,6 +44,18 @@ test("每个公开入口都能被解析", () => {
   assert.deepEqual(problems, [], `入口解析失败：\n${problems.join("\n")}`);
 });
 
+test("@md-editor/editor/react 的显式 type-only 重导出按 type 计", () => {
+  const reactExports = surface["@md-editor/editor/react"];
+  assert.deepEqual(
+    reactExports.find((item) => item.name === "CodeMirrorEditor"),
+    { name: "CodeMirrorEditor", kind: "value" },
+  );
+  assert.deepEqual(
+    reactExports.find((item) => item.name === "CodeMirrorEditorProps"),
+    { name: "CodeMirrorEditorProps", kind: "type" },
+  );
+});
+
 test("入口集合与快照一致（新增/删除子入口必须改快照）", () => {
   const declared = entryIds(Object.fromEntries(listPublicEntries().map((e) => [e.id, true])));
   const recorded = entryIds(snapshot.entries);
