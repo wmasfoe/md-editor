@@ -15,6 +15,7 @@ import { type CodeMirrorEditorPorts, type SuggestionAcceptedEvent } from "@md-ed
 import {
   SHOWCASE_AI_FLOW_DATA,
   remapGrammarItemsAfterEdit,
+  resolveGrammarDismissal,
   type AiGrammarItem,
   type AiShowcaseStage,
 } from "./showcase-ai-samples";
@@ -295,9 +296,15 @@ export const AiShowcaseEditor = forwardRef<AiShowcaseEditorHandle, AiShowcaseEdi
         activePorts.dismissSuggestion();
         const current = activePorts.getSuggestion();
         const activeItems = current ? current.items.slice(current.activeIndex ?? 0) : [];
+        // Rejection never advances the acceptance tracker; it only drops stale ids.
         trackerRef.current.retain(activeSuggestionItemIds(activeItems));
-        if (!current) {
-          isDismissedRef.current = true;
+        const activeData = SHOWCASE_AI_FLOW_DATA[activeLocale];
+        const dismissal = resolveGrammarDismissal(current, activeData.grammarItems.length);
+        grammarIndexRef.current = dismissal.grammarIndex;
+        if (dismissal.enterContinuation) {
+          // Exhausted grammar queue: keep the original showcase handoff into phase 2.
+          startPhase2(activePorts, false);
+        } else {
           emitState();
         }
       } else if (stageRef.current === "continuation") {
@@ -306,7 +313,7 @@ export const AiShowcaseEditor = forwardRef<AiShowcaseEditorHandle, AiShowcaseEdi
         isDismissedRef.current = true;
         emitState();
       }
-    }, [emitState]);
+    }, [activeLocale, emitState, startPhase2]);
 
     // 处理重新获取建议逻辑
     const handleRetrigger = useCallback(() => {

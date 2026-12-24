@@ -12,7 +12,7 @@ function applyGrammarEdit(
 }
 
 describe("English showcase grammar queue alignment", () => {
-  it("recalls thoughts at its shifted offset after accepting demand -> demands, Esc twice and Tab", () => {
+  it("recalls thoughts at its shifted offset after accepting demand -> demands", () => {
     const data = SHOWCASE_AI_FLOW_DATA.en;
     const demandItem = data.grammarItems[0];
     expect(demandItem.originalText).toBe("demand");
@@ -21,8 +21,9 @@ describe("English showcase grammar queue alignment", () => {
     let markdown = applyGrammarEdit(data.initialMarkdown, demandItem);
     const remapped = remapGrammarItemsAfterEdit(data.grammarItems, demandItem);
 
-    // After accepting demand -> demands, dismissing twice clears the queue and
-    // Tab retriggers from grammarIndex 1 using the remapped item coordinates.
+    // After accepting demand -> demands, the remapped queue keeps later items
+    // aligned so a grammar retrigger from index 1 targets the shifted thoughts
+    // range instead of writing over the stale coordinates.
     const recalled = remapped[1];
     expect(recalled.id).toBe(data.grammarItems[1].id);
     expect(recalled.originalText).toBe("thoughts");

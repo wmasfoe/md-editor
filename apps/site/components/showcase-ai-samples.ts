@@ -42,6 +42,31 @@ export function remapGrammarItemsAfterEdit(
   );
 }
 
+export interface GrammarDismissalOutcome {
+  readonly grammarIndex: number;
+  readonly enterContinuation: boolean;
+}
+
+/**
+ * Map the editor's post-dismiss grammar queue back to showcase flow state.
+ * Remaining items keep the host index aligned with the editor's active item;
+ * an exhausted queue marks every grammar item consumed and hands off to phase 2.
+ */
+export function resolveGrammarDismissal(
+  active: { readonly activeIndex?: number } | null | undefined,
+  grammarTotal: number,
+): GrammarDismissalOutcome {
+  if (!active) {
+    return { grammarIndex: grammarTotal, enterContinuation: true };
+  }
+  const activeIndex = active.activeIndex ?? 0;
+  const upperBound = Math.max(0, grammarTotal - 1);
+  return {
+    grammarIndex: Math.min(Math.max(0, activeIndex), upperBound),
+    enterContinuation: false,
+  };
+}
+
 function buildGrammarItems(
   text: string,
   rawItems: readonly { originalText: string; replacement: string; explanation: string }[],
