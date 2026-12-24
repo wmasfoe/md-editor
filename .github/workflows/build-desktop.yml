@@ -231,9 +231,9 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # 这个 web 图表套件只测 `apps/web` 的 Playwright Chromium，自己就按
-  # `navigator.platform` 选修饰键，也没有像素级基准图（截图只做产物），
-  # 留在 ubuntu 既快又不占 macOS 并发槽位（桌面端 E2E 也已迁到 ubuntu，见上）。
+  # 这个 web 浏览器套件只测 `apps/web` 的 Playwright Chromium：Mermaid 图表与
+  # 键盘归属回归自己按 `navigator.platform` 选修饰键，也没有像素级基准图
+  # （截图只做产物），留在 ubuntu 既快又不占 macOS 并发槽位（桌面端 E2E 也已迁到 ubuntu，见上）。
   test-e2e-web-diagram:
     name: Web Diagram E2E
     runs-on: ubuntu-latest
@@ -260,6 +260,20 @@ jobs:
 
       - name: Run web Mermaid diagram tests
         run: pnpm --filter @md-editor/web exec playwright test --config playwright.diagram.config.ts
+
+      # 与上面的 diagram 套件共享本 job 的 Node/pnpm 与 Chromium 安装；键盘配置使用独立
+      # dev server 端口 5189，避免和 diagram 的 5174 或 preview 配置互相复用。
+      - name: Run web keyboard shortcut tests
+        run: pnpm --filter @md-editor/web exec playwright test --config playwright.keyboard.config.ts
+
+      - name: Upload web keyboard test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-keyboard-test-results
+          path: apps/web/test-results
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Upload web Mermaid test results
         if: always()
