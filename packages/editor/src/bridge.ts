@@ -152,6 +152,7 @@ export interface CodeMirrorEditorPorts {
   /** 确认应用：版本/选区/原文任一不符即 `stale`（不改文档），否则单事务写入并可一次撤销。 */
   applyCjkTypographyPlan(plan: CjkTypographyPlan): CjkTypographyApplyResult;
   undo(): boolean;
+  redo(): boolean;
   /** D-3 块操作：上移块 */
   moveBlockUp(): boolean;
   /** D-3 块操作：下移块 */
@@ -554,6 +555,7 @@ export function createCodeMirrorEditorBridge(
     planCjkTypography: () => renderer.planCjkTypography(),
     applyCjkTypographyPlan: (plan: CjkTypographyPlan) => renderer.applyCjkTypographyPlan(plan),
     undo: () => renderer.undo(),
+    redo: () => renderer.redo(),
     focus: () => renderer.focus(),
     setSelection: (from: number, to: number) => renderer.setSelection(from, to),
     scrollToLine: (

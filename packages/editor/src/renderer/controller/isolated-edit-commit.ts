@@ -20,7 +20,7 @@ import {
   type TransactionSpec,
 } from "@codemirror/state";
 import type { DocumentProtocolContext } from "./document-protocol.ts";
-import { rendererTransactionOrigin } from "../../origin.ts";
+import { dispatchReservedTransaction } from "../../origin.ts";
 import { aiSuggestionAcceptedAnnotation } from "../../wysiwyg/view/suggestion-model.ts";
 import type { CodeMirrorRendererOptions } from "../types.ts";
 import { authorizeWysiwygProtectedChange } from "../../wysiwyg/state/change-authorization.ts";
@@ -58,68 +58,60 @@ export function isolatedViewEditTransaction(spec: IsolatedEditSpec): Transaction
   };
 }
 
-export function commitIsolatedViewEdit(
-  context: Pick<
-    DocumentProtocolContext,
-    | "clientId"
-    | "view"
-    | "viewId"
-    | "stateEpochId"
-    | "ledger"
-    | "contentRevision"
-    | "documentGeneration"
-    | "pendingExternalEdit"
-  >,
-  spec: IsolatedEditSpec,
+/** Commit the exact transaction, including CodeMirror's private undo/redo annotations. */
+export function commitViewTransaction(
+  context: DocumentProtocolContext,
+  transaction: Transaction,
   commitLocalEdit: CodeMirrorRendererOptions["commitLocalEdit"],
+): boolean {
+  const start = context.view.state;
+  if (transaction.startState !== start || start.doc.eq(transaction.newDoc)) return false;
+  if (!commitLocalEdit) {
+    context.view.dispatchTransaction(transaction);
+    return context.view.state === transaction.state;
+  }
+
+  const operationId = `${context.clientId}:local:${context.ledger.documentTransactionCount + 1}`;
+  const request = {
+    operationId,
+    expectedGeneration: context.documentGeneration,
+    expectedContentRevision: context.contentRevision,
+  };
+  return commitLocalEdit(request, start.doc.toString(), () => {
+    if (context.view.state !== start) return null;
+    context.pendingExternalEdit = request;
+    let installed = false;
+    try {
+      dispatchReservedTransaction(transaction, operationId, () =>
+        context.view.dispatchTransaction(transaction),
+      );
+      if (context.view.state !== transaction.state) return null;
+      installed = true;
+      return {
+        operationId,
+        markdown: transaction.newDoc.toString(),
+        viewId: context.viewId,
+        stateEpochId: context.stateEpochId,
+        transactionSequence: context.ledger.documentTransactionCount,
+      };
+    } finally {
+      if (!installed) context.pendingExternalEdit = null;
+    }
+  });
+}
+
+export function commitIsolatedViewEdit(
+  context: Pick<DocumentProtocolContext, "view" | "commitViewTransaction">,
+  spec: IsolatedEditSpec,
   onAccepted: CodeMirrorRendererOptions["onAiSuggestionAccepted"],
 ): boolean {
   const start = context.view.state;
-  const edit = isolatedViewEditTransaction(spec);
   const expected = start.changes(spec.changes).apply(start.doc);
   if (start.doc.eq(expected)) return false;
+  const transaction = start.update(isolatedViewEditTransaction(spec));
+  if (!expected.eq(transaction.newDoc) || !context.commitViewTransaction(transaction)) return false;
 
-  let committed: Transaction | undefined;
-  if (commitLocalEdit) {
-    const operationId = `${context.clientId}:local:${context.ledger.documentTransactionCount + 1}`;
-    const request = {
-      operationId,
-      expectedGeneration: context.documentGeneration,
-      expectedContentRevision: context.contentRevision,
-    };
-    const result = commitLocalEdit(request, start.doc.toString(), () => {
-      if (context.view.state !== start) return null;
-      const transaction = start.update(edit, {
-        annotations: rendererTransactionOrigin.of({ kind: "external-edit", operationId }),
-      });
-      if (!expected.eq(transaction.newDoc)) return null;
-      context.pendingExternalEdit = request;
-      try {
-        context.view.dispatchTransaction(transaction);
-        if (context.view.state !== transaction.state) return null;
-        committed = transaction;
-        return {
-          operationId,
-          markdown: transaction.newDoc.toString(),
-          viewId: context.viewId,
-          stateEpochId: context.stateEpochId,
-          transactionSequence: context.ledger.documentTransactionCount,
-        };
-      } finally {
-        if (!committed) context.pendingExternalEdit = null;
-      }
-    });
-    if (!result) return false;
-  } else {
-    // A standalone renderer owns only the view. Its host handles normal local publication.
-    const candidate = start.update(edit);
-    if (!expected.eq(candidate.newDoc)) return false;
-    context.view.dispatchTransaction(candidate);
-    if (context.view.state !== candidate.state) return false;
-    committed = candidate;
-  }
-
-  const accepted = committed?.annotation(aiSuggestionAcceptedAnnotation);
+  const accepted = transaction.annotation(aiSuggestionAcceptedAnnotation);
   if (accepted) {
     try {
       onAccepted?.(accepted);
@@ -127,5 +119,5 @@ export function commitIsolatedViewEdit(
       console.error("[suggestion acceptance callback failed]", error);
     }
   }
-  return committed !== undefined;
+  return true;
 }

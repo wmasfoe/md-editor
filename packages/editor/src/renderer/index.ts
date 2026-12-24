@@ -24,6 +24,7 @@ import { applySelectionReplacement, insertBlock } from "./controller/selection-r
 import type { CjkTypographyPlan } from "../typography/cjk-typography.ts";
 import { applyCjkTypography, planCjkTypography } from "./controller/typography-ports.ts";
 import {
+  executeViewHistory,
   readSelectionClientRect,
   readSelectionRangeCount,
   readSelectionSnapshot,
@@ -139,7 +140,8 @@ function createRendererFacade(controller: CodeMirrorRendererController): CodeMir
     planCjkTypography: () => planCjkTypography(controller.portContext()),
     applyCjkTypographyPlan: (plan: CjkTypographyPlan) =>
       applyCjkTypography(controller.portContext(), plan),
-    undo: () => controller.undo(),
+    undo: () => executeViewHistory(controller.portContext(), "undo"),
+    redo: () => executeViewHistory(controller.portContext(), "redo"),
     get isComposing(): boolean {
       return controller.isComposing;
     },

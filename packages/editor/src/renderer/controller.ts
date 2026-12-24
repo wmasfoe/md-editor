@@ -14,7 +14,7 @@ import { lintLanguageField } from "../lint/markdown-lint-i18n.ts";
  */
 import {
   commitIsolatedViewEdit,
-  type IsolatedEditSpec,
+  commitViewTransaction,
 } from "./controller/isolated-edit-commit.ts";
 import { Compartment, EditorSelection, type EditorState, type Extension } from "@codemirror/state";
 import type { ViewUpdate } from "@codemirror/view";
@@ -80,7 +80,6 @@ import {
   showViewAiSuggestion,
   toggleViewFocusMode,
   toggleViewTypewriterMode,
-  undoViewEdit,
 } from "./controller/view-operations.ts";
 import type {
   CodeBlockLineNumberPortResult,
@@ -239,7 +238,7 @@ export class CodeMirrorRendererController {
       aiSuggestionLabels: this.#aiSuggestionLabels,
       aiSuggestionLabelsCompartment: this.#aiSuggestionLabelsCompartment,
       finishComposition: () => finishComposition(this.#documentProtocolContext()),
-      commitIsolatedEdit: (spec) => this.#commitIsolatedEdit(spec),
+      commitIsolatedEdit: (spec) => this.#documentProtocolContext().commitIsolatedEdit(spec),
       editMermaid: () => this.executeFormatting("edit.mermaid"),
       formattingKeymapCompartment: this.#formattingKeymapCompartment,
       editorKeymapCompartment: this.#editorKeymapCompartment,
@@ -412,17 +411,7 @@ export class CodeMirrorRendererController {
       ),
     );
     if (graphical !== null) return graphical;
-    return executeViewFormatting(this.#view, commandId);
-  }
-
-  #commitIsolatedEdit(spec: IsolatedEditSpec): boolean {
-    if (this.#isGraphicalEditBusy() || this.isComposing || this.#handlingViewUpdate) return false;
-    return commitIsolatedViewEdit(
-      this.#documentProtocolContext(),
-      spec,
-      this.#options.commitLocalEdit,
-      this.#options.onAiSuggestionAccepted,
-    );
+    return executeViewFormatting(this.#documentProtocolContext(), commandId);
   }
 
   #isGraphicalEditBusy(): boolean {
@@ -459,9 +448,6 @@ export class CodeMirrorRendererController {
   }
   getSuggestion(): AiSuggestionValue | null {
     return this.#destroyed ? null : readViewAiSuggestion(this.#view);
-  }
-  undo(): boolean {
-    return !this.#destroyed && !this.isComposing && undoViewEdit(this.#view);
   }
   focus(): void {
     if (!this.#destroyed) this.#view.focus();
@@ -603,10 +589,16 @@ export class CodeMirrorRendererController {
     // Object accessors require a stable lexical owner to read live private state.
     // oxlint-disable-next-line typescript/no-this-alias
     const owner = this;
-    return {
+    const context: DocumentProtocolContext = {
       options: this.#options,
       clientId: this.clientId,
-      commitIsolatedEdit: (spec) => owner.#commitIsolatedEdit(spec),
+      commitIsolatedEdit: (spec) =>
+        commitIsolatedViewEdit(context, spec, owner.#options.onAiSuggestionAccepted),
+      commitViewTransaction: (transaction) =>
+        !owner.#isGraphicalEditBusy() &&
+        !owner.isComposing &&
+        !owner.#handlingViewUpdate &&
+        commitViewTransaction(context, transaction, owner.#options.commitLocalEdit),
       acceptSnapshotBookkeeping: (snapshot) => owner.#acceptSnapshotBookkeeping(snapshot),
       clampedSelection: (length) => clampSelection(owner.#view.state.selection, length),
       clearPendingProtocolState: () => owner.#clearPendingProtocolState(),
@@ -721,6 +713,7 @@ export class CodeMirrorRendererController {
         owner.#visibilityRestoreSequence = value;
       },
     };
+    return context;
   }
 
   #clearPendingProtocolState(): void {

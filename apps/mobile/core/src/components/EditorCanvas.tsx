@@ -9,85 +9,12 @@ import {
   mermaidPlugin,
 } from "@md-editor/syntax-plugins";
 import { bridge, type MarkdownCommand } from "../bridge/index.ts";
+import { applyMobileFormatting } from "../bridge/editor-formatting.ts";
 import { extractOutline } from "../lib/plugin-renderer.ts";
 
 export interface EditorCanvasProps {
   initialContent: string;
   onContentChange: (newContent: string) => void;
-}
-
-/**
- * 针对 Markdown 命令计算更新后的文档文本与新光标位置
- */
-function computeFormattedMarkdown(
-  currentMarkdown: string,
-  from: number,
-  to: number,
-  command: MarkdownCommand,
-): { nextMarkdown: string; newCursor: number } {
-  const selectedText = currentMarkdown.slice(from, to);
-  const before = currentMarkdown.slice(0, from);
-  const after = currentMarkdown.slice(to);
-
-  let replacement = "";
-  let cursorOffset = 0;
-
-  switch (command) {
-    case "bold":
-      replacement = selectedText ? `**${selectedText}**` : "****";
-      cursorOffset = selectedText ? replacement.length : 2;
-      break;
-    case "italic":
-      replacement = selectedText ? `*${selectedText}*` : "**";
-      cursorOffset = selectedText ? replacement.length : 1;
-      break;
-    case "strikethrough":
-      replacement = selectedText ? `~~${selectedText}~~` : "~~~~";
-      cursorOffset = selectedText ? replacement.length : 2;
-      break;
-    case "inlineCode":
-      replacement = selectedText ? `\`${selectedText}\`` : "``";
-      cursorOffset = selectedText ? replacement.length : 1;
-      break;
-    case "h1":
-      replacement = selectedText ? `# ${selectedText}` : "# ";
-      cursorOffset = replacement.length;
-      break;
-    case "h2":
-      replacement = selectedText ? `## ${selectedText}` : "## ";
-      cursorOffset = replacement.length;
-      break;
-    case "h3":
-      replacement = selectedText ? `### ${selectedText}` : "### ";
-      cursorOffset = replacement.length;
-      break;
-    case "bulletList":
-      replacement = selectedText ? `- ${selectedText}` : "- ";
-      cursorOffset = replacement.length;
-      break;
-    case "orderedList":
-      replacement = selectedText ? `1. ${selectedText}` : "1. ";
-      cursorOffset = replacement.length;
-      break;
-    case "taskList":
-      replacement = selectedText ? `- [ ] ${selectedText}` : "- [ ] ";
-      cursorOffset = replacement.length;
-      break;
-    case "quote":
-      replacement = selectedText ? `> ${selectedText}` : "> ";
-      cursorOffset = replacement.length;
-      break;
-    case "codeBlock":
-      replacement = selectedText ? `\n\`\`\`\n${selectedText}\n\`\`\`\n` : "\n```\n\n```\n";
-      cursorOffset = selectedText ? replacement.length : 5;
-      break;
-    default:
-      return { nextMarkdown: currentMarkdown, newCursor: to };
-  }
-
-  const nextMarkdown = `${before}${replacement}${after}`;
-  const newCursor = from + cursorOffset;
-  return { nextMarkdown, newCursor };
 }
 
 export const EditorCanvas: React.FC<EditorCanvasProps> = ({ initialContent, onContentChange }) => {
@@ -179,32 +106,9 @@ export const EditorCanvas: React.FC<EditorCanvasProps> = ({ initialContent, onCo
       "execCommand",
       ({ command }) => {
         const ports = portsRef.current;
-        if (!ports) return;
-        bridge.triggerHaptic("impactLight");
-
-        const sel = ports.getSelectionSnapshot();
-        const snapshot = docState.getSnapshot();
-        const currentMd = snapshot.markdown;
-        const { nextMarkdown, newCursor } = computeFormattedMarkdown(
-          currentMd,
-          sel.from,
-          sel.to,
-          command,
-        );
-
-        if (nextMarkdown !== currentMd) {
-          const result = ports.applyExternalEdit({
-            operationId: `mobile:${command}:${Date.now()}`,
-            markdown: nextMarkdown,
-            expectedGeneration: snapshot.documentGeneration,
-            expectedContentRevision: snapshot.contentRevision,
-            selection: { anchor: newCursor },
-          });
-
-          if (result.status === "applied") {
-            contentRef.current = nextMarkdown;
-            ports.focus();
-          }
+        if (ports && applyMobileFormatting(ports, command)) {
+          bridge.triggerHaptic("impactLight");
+          ports.focus();
         }
       },
     );

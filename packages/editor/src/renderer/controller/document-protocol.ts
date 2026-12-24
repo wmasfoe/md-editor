@@ -58,6 +58,7 @@ export interface DocumentProtocolContext {
   >;
   readonly clientId: string;
   readonly commitIsolatedEdit: (spec: IsolatedEditSpec) => boolean;
+  readonly commitViewTransaction: (transaction: Transaction) => boolean;
   readonly acceptSnapshotBookkeeping: (snapshot: DocumentSnapshot) => void;
   readonly clampedSelection: (length: number) => EditorSelection;
   readonly clearPendingProtocolState: () => void;

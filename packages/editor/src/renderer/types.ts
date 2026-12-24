@@ -298,6 +298,7 @@ export interface CodeMirrorRenderer {
   /** 应用已确认的排版计划；版本/选区/原文任一不符即返回 `stale` 且不改文档。 */
   applyCjkTypographyPlan(plan: CjkTypographyPlan): CjkTypographyApplyResult;
   undo(): boolean;
+  redo(): boolean;
   focus(): void;
   setSelection(from: number, to: number): void;
   scrollToLine(

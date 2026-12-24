@@ -115,6 +115,32 @@ describe("confirmed document edits", () => {
     expect(accepted).toHaveBeenCalledTimes(1);
   });
 
+  it("reports formatting and history only after the actual editor transaction commits", () => {
+    const editor = setup("alpha");
+    const { ports, state, view } = editor;
+    ports.setSelection(0, 5);
+    expect(ports.executeFormatting("format.bold")).toBe(true);
+    expect(state.getSnapshot().markdown).toBe("**alpha**");
+    expect(ports.getSelectionSnapshot()).toMatchObject({ from: 2, to: 7, text: "alpha" });
+
+    const lock = state.reserveExternalEdit(editor.request("hold-format", ""));
+    if (lock.status !== "reserved") throw new Error("Expected a reservation");
+    const before = view.state;
+    expect(ports.executeFormatting("format.bold")).toBe(false);
+    expect(ports.undo()).toBe(false);
+    expect(view.state).toBe(before);
+
+    state.releaseExternalEdit(lock.reservation, "cancelled");
+    expect(ports.executeFormatting("format.bold")).toBe(true);
+    expect(state.getSnapshot().markdown).toBe("alpha");
+    expect(ports.getSelectionSnapshot().text).toBe("alpha");
+    expect(ports.undo()).toBe(true);
+    expect(state.getSnapshot().markdown).toBe("**alpha**");
+    expect(ports.redo()).toBe(true);
+    expect(state.getSnapshot().markdown).toBe("alpha");
+    expect(ports.redo()).toBe(false);
+  });
+
   it("rejects a local edit invoked from a core listener and permits a retry", () => {
     const { ports, state, view } = setup("abc");
     ports.setSelection(0, 3);

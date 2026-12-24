@@ -1,3 +1,4 @@
+import type { DocumentProtocolContext } from "./document-protocol.ts";
 import type { EditorMode } from "@md-editor/core";
 import { markdownLintEngineFacet } from "../../lint/engine.ts";
 import { editorModeField } from "../../mode.ts";
@@ -20,9 +21,10 @@ import {
   Transaction,
   type Compartment,
   type StateEffect,
+  type StateCommand,
 } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { undo } from "@codemirror/commands";
+import { redo, undo } from "@codemirror/commands";
 import { openSearchPanel } from "@codemirror/search";
 import { setDiagnostics } from "@codemirror/lint";
 import { rendererTransactionOrigin } from "../../origin.ts";
@@ -45,7 +47,7 @@ import { revealReplaceInput } from "../../wysiwyg/view/search-panel.ts";
 import {
   createMarkdownFormattingKeymap,
   normalizeCodeMirrorKey,
-  executeFormattingCommand,
+  FORMATTING_COMMAND_MAP,
 } from "../../wysiwyg/editing/markdown-formatting.ts";
 import { createEditorKeymapExtension } from "./default-keymap-policy.ts";
 import {
@@ -157,12 +159,28 @@ export function toggleViewTypewriterMode(view: RendererViewAdapter): boolean {
   return next;
 }
 
-/** Apply undo through the normal renderer transaction pipeline. */
-export function undoViewEdit(view: RendererViewAdapter): boolean {
-  return undo({
-    state: view.state,
-    dispatch: (transaction) => view.dispatchTransaction(transaction),
+type ViewCommandContext = Pick<
+  DocumentProtocolContext,
+  "view" | "commitViewTransaction" | "destroyed"
+>;
+
+function executeViewCommand(context: ViewCommandContext, command: StateCommand): boolean {
+  if (context.destroyed) return false;
+  let committed = false;
+  command({
+    state: context.view.state,
+    dispatch: (transaction) => {
+      committed = context.commitViewTransaction(transaction);
+    },
   });
+  return committed;
+}
+
+export function executeViewHistory(
+  context: ViewCommandContext,
+  direction: "undo" | "redo",
+): boolean {
+  return executeViewCommand(context, direction === "undo" ? undo : redo);
 }
 
 /** 读取主选区快照，保留 anchor/head 的选区方向。 */
@@ -267,13 +285,10 @@ export function flushPendingViewEdits(view: RendererViewAdapter, destroyed: bool
   return view.flushPendingEdits?.() ?? false;
 }
 
-/** 执行 Markdown 常用格式化命令 */
-export function executeViewFormatting(view: RendererViewAdapter, commandId: string): boolean {
-  const cmView = view as unknown as EditorView | null;
-  if (!cmView) {
-    return false;
-  }
-  return executeFormattingCommand(cmView, commandId);
+/** Use the same Markdown command as the keymap, returning its committed result. */
+export function executeViewFormatting(context: ViewCommandContext, commandId: string): boolean {
+  const command = FORMATTING_COMMAND_MAP[commandId];
+  return typeof command === "function" && executeViewCommand(context, command);
 }
 
 /**
