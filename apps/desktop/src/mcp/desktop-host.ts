@@ -252,6 +252,15 @@ export function createDesktopInkpointMcpHost(deps: DesktopInkpointMcpHostDeps): 
           message:
             "The document, revision or original text changed before the user accepted, so the replacement was not applied. Call read_active_selection again.",
         };
+      case "rejected":
+        // `rejected` 是编辑器内部的“提交时撞上另一处文档变更 / 文档状态已变”，
+        // 不是 MCP 语义里的“用户在评审框点了放弃”——不能原样回给客户端，
+        // 更不能落进 default 报成“编辑器不可用”。按 stale 处理：让客户端重新读选区。
+        return {
+          status: "stale",
+          message:
+            "The editor could not commit the replacement because another document mutation was in progress or the document state changed. Call read_active_selection again.",
+        };
       case "composing":
         return {
           status: "composing",

@@ -25,6 +25,8 @@ const TABLE_MARKDOWN = [
 const MOD = process.platform === "darwin" ? "Meta" : "Control";
 const FIND_KEY = `${MOD}+f`;
 const REPLACE_KEY = `${MOD}+h`;
+const TOGGLE_SOURCE_KEY = `${MOD}+/`;
+const TOGGLE_SOURCE_REBOUND_KEY = `${MOD}+F9`;
 
 const panel = (page: Page) => page.locator(".cm-search-liquid-panel");
 const menu = (page: Page) => page.locator(".cm-md-table-widget__menu");
@@ -324,5 +326,122 @@ test.describe("editor widget keymap ownership", () => {
     expect(captured!.defaultPrevented).toBe(false);
     await expect(shell).toBeVisible();
     await expect(panel(page)).toHaveCount(0);
+  });
+
+  test("view.toggleSource 默认绑定：正文、单元格、表格菜单都可切换，单元格未提交输入先提交", async ({
+    page,
+  }) => {
+    await openPage(page);
+    await loadTable(page);
+    const editor = page.locator(".cm-editor");
+
+    await focusBody(page);
+    await page.keyboard.press(TOGGLE_SOURCE_KEY);
+    await expect(editor).toHaveAttribute("data-editor-mode", "source");
+    await page.keyboard.press(TOGGLE_SOURCE_KEY);
+    await expect(editor).toHaveAttribute("data-editor-mode", "wysiwyg");
+    await expect(page.locator(".cm-md-table-widget")).toHaveCount(1);
+
+    await focusCell(page);
+    await page.keyboard.type("x");
+    await expect.poll(() => markdown(page)).toBe(TABLE_MARKDOWN);
+    await page.keyboard.press(TOGGLE_SOURCE_KEY);
+    await expect(editor).toHaveAttribute("data-editor-mode", "source");
+    const flushedMarkdown = TABLE_MARKDOWN.replace("| one | two |", "| onex | two |");
+    await expect.poll(() => markdown(page)).toBe(flushedMarkdown);
+
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.setMode("wysiwyg"));
+    await expect(editor).toHaveAttribute("data-editor-mode", "wysiwyg");
+    await expect(page.locator(".cm-md-table-widget")).toHaveCount(1);
+    await openTableMenuItem(page);
+    await page.keyboard.press(TOGGLE_SOURCE_KEY);
+    await expect(editor).toHaveAttribute("data-editor-mode", "source");
+    await expect.poll(() => markdown(page)).toBe(flushedMarkdown);
+  });
+
+  test("view.toggleSource 改绑：旧键不触发，新键在正文、单元格、表格菜单生效", async ({ page }) => {
+    await page.addInitScript(() => {
+      window.localStorage.setItem(
+        "md-editor-settings",
+        JSON.stringify({
+          language: "en",
+          shortcuts: [{ id: "view.toggleSource", key: "Mod-F9" }],
+        }),
+      );
+    });
+    await openPage(page);
+    await expect(page.locator("html")).toHaveAttribute("lang", "en");
+    await loadTable(page);
+    const editor = page.locator(".cm-editor");
+
+    await focusBody(page);
+    await page.keyboard.press(TOGGLE_SOURCE_KEY);
+    await expect(editor).toHaveAttribute("data-editor-mode", "wysiwyg");
+    await focusCell(page);
+    await page.keyboard.press(TOGGLE_SOURCE_KEY);
+    await expect(editor).toHaveAttribute("data-editor-mode", "wysiwyg");
+    await openTableMenuItem(page);
+    await page.keyboard.press(TOGGLE_SOURCE_KEY);
+    await expect(editor).toHaveAttribute("data-editor-mode", "wysiwyg");
+    await closeTableMenu(page);
+
+    await focusBody(page);
+    await page.keyboard.press(TOGGLE_SOURCE_REBOUND_KEY);
+    await expect(editor).toHaveAttribute("data-editor-mode", "source");
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.setMode("wysiwyg"));
+    await expect(editor).toHaveAttribute("data-editor-mode", "wysiwyg");
+    await expect(page.locator(".cm-md-table-widget")).toHaveCount(1);
+
+    await focusCell(page);
+    await page.keyboard.press(TOGGLE_SOURCE_REBOUND_KEY);
+    await expect(editor).toHaveAttribute("data-editor-mode", "source");
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.setMode("wysiwyg"));
+    await expect(editor).toHaveAttribute("data-editor-mode", "wysiwyg");
+    await expect(page.locator(".cm-md-table-widget")).toHaveCount(1);
+
+    await openTableMenuItem(page);
+    await page.keyboard.press(TOGGLE_SOURCE_REBOUND_KEY);
+    await expect(editor).toHaveAttribute("data-editor-mode", "source");
+    await expect.poll(() => markdown(page)).toBe(TABLE_MARKDOWN);
+  });
+
+  test("view.toggleSource 解绑：正文、单元格、表格菜单按默认键均不切换", async ({ page }) => {
+    await page.addInitScript(() => {
+      window.localStorage.setItem(
+        "md-editor-settings",
+        JSON.stringify({
+          language: "en",
+          shortcuts: [{ id: "view.toggleSource", key: "" }],
+        }),
+      );
+    });
+    await openPage(page);
+    await expect(page.locator("html")).toHaveAttribute("lang", "en");
+    await loadTable(page);
+    const editor = page.locator(".cm-editor");
+
+    await focusBody(page);
+    await page.keyboard.press(TOGGLE_SOURCE_KEY);
+    await expect(editor).toHaveAttribute("data-editor-mode", "wysiwyg");
+    await focusCell(page);
+    await page.keyboard.press(TOGGLE_SOURCE_KEY);
+    await expect(editor).toHaveAttribute("data-editor-mode", "wysiwyg");
+    await openTableMenuItem(page);
+    await page.keyboard.press(TOGGLE_SOURCE_KEY);
+    await expect(editor).toHaveAttribute("data-editor-mode", "wysiwyg");
+    await closeTableMenu(page);
+    await expect.poll(() => markdown(page)).toBe(TABLE_MARKDOWN);
+  });
+
+  test("format.bold 在正文仍生效（Mod+B），不破坏表格文档", async ({ page }) => {
+    await openPage(page);
+    await loadTable(page);
+
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.setSelection(0, 6));
+    await expect(page.locator(".cm-content")).toBeFocused();
+    await page.keyboard.press(`${MOD}+b`);
+    await expect
+      .poll(() => markdown(page))
+      .toBe(TABLE_MARKDOWN.replace("Before table.", "**Before** table."));
   });
 });

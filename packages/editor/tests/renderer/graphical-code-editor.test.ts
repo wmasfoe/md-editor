@@ -7,7 +7,7 @@ import type {
   MarkdownSyntaxPlugin,
   SyntaxPluginHostPorts,
 } from "@md-editor/plugin-sdk/syntax";
-import { syntaxPluginHostPortsFacet } from "@md-editor/plugin-sdk/syntax";
+import { SyntaxPluginRegistry, syntaxPluginHostPortsFacet } from "@md-editor/plugin-sdk/syntax";
 import type { EditorView } from "@codemirror/view";
 import { markdownRangeIndexField } from "../../src/markdown/range-index.ts";
 import { authorizeWysiwygProtectedChange } from "../../src/wysiwyg/state/change-authorization.ts";
@@ -18,7 +18,10 @@ import {
   inspectRendererForTesting,
 } from "../../src/renderer/index.ts";
 import type { CodeMirrorRenderer, RendererViewAdapter } from "../../src/renderer/types.ts";
-import { openGraphicalCodeEditor } from "../../src/renderer/graphical-code-editor.ts";
+import {
+  GraphicalCodeEditorCoordinator,
+  openGraphicalCodeEditor,
+} from "../../src/renderer/graphical-code-editor.ts";
 
 beforeAll(() => {
   if (!Range.prototype.getClientRects) {
@@ -61,6 +64,7 @@ function setup(
   parent.append(focusReturn);
   document.body.append(parent);
   let editorView: EditorView;
+  let adapter!: DomRendererViewAdapter;
   const renderer = createCodeMirrorRendererWithFactory(
     {
       parent,
@@ -75,7 +79,7 @@ function setup(
       onQueuedExternalEditCancelled() {},
     },
     (input) => {
-      const adapter = new DomRendererViewAdapter(input);
+      adapter = new DomRendererViewAdapter(input);
       editorView = adapter.editorView;
       return adapter;
     },
@@ -86,6 +90,7 @@ function setup(
     documentState,
     focusReturn,
     parent,
+    adapter,
     renderer,
     get view() {
       return editorView!;
@@ -208,6 +213,29 @@ async function openThroughRenderer(
 
 function graphicalCreateRequest(providerId: string, diagramType = "flowchart") {
   return { providerId, target: { kind: "create" as const, diagramType, infoString: "custom" } };
+}
+
+function shortcutCoordinatorFor(
+  host: ReturnType<typeof setup>,
+  plugins: readonly MarkdownSyntaxPlugin[],
+) {
+  return new GraphicalCodeEditorCoordinator({
+    view: () => host.adapter,
+    registry: new SyntaxPluginRegistry(plugins),
+    parent: host.parent,
+    getDocumentState: () => {
+      const snapshot = host.documentState.getSnapshot();
+      return {
+        documentGeneration: snapshot.documentGeneration,
+        contentRevision: snapshot.contentRevision,
+        stateRevision: snapshot.stateRevision,
+      };
+    },
+    isBusy: () => host.documentState.isMutationBusy(),
+    isComposing: () => host.renderer.isComposing,
+    isDestroyed: () => false,
+    isDark: () => false,
+  });
 }
 
 describe("graphical code editor", () => {
@@ -1010,5 +1038,77 @@ describe("graphical code editor", () => {
       .find((buttonElement) => buttonElement.textContent === "Apply")!
       .click();
     expect(host.view.hasFocus).toBe(true);
+  });
+
+  describe("openShortcut plugin ownership", () => {
+    it("returns false without opening when no plugin declares a shortcut", () => {
+      const host = setup();
+      const coordinator = shortcutCoordinatorFor(host, []);
+      const openSpy = vi.spyOn(coordinator, "open");
+      try {
+        expect(coordinator.openShortcut()).toBe(false);
+        expect(openSpy).not.toHaveBeenCalled();
+        expect(document.querySelectorAll("dialog")).toHaveLength(0);
+      } finally {
+        coordinator.destroy();
+      }
+    });
+
+    it("opens the sole shortcut plugin with its providerId and language", async () => {
+      const mounted = vi.fn();
+      const graphProvider = { ...provider(mounted), id: "provider.mermaid" };
+      const plugin: MarkdownSyntaxPlugin = {
+        ...graphicalMetadataPlugin(graphProvider),
+        graphicalEditorShortcut: { language: "mermaid" },
+      };
+      const host = setup([plugin]);
+      host.view.dispatch({ selection: { anchor: host.markdown.indexOf("flowchart") } });
+      const coordinator = shortcutCoordinatorFor(host, [plugin]);
+      const openSpy = vi.spyOn(coordinator, "open");
+      try {
+        expect(coordinator.openShortcut()).toBe(true);
+        expect(openSpy).toHaveBeenCalledWith({
+          providerId: "provider.mermaid",
+          target: { kind: "selection", language: "mermaid" },
+        });
+        await vi.waitFor(() => expect(activeDialog()).toBeTruthy());
+        expect(mounted).toHaveBeenCalledTimes(1);
+        [...activeDialog().querySelectorAll<HTMLButtonElement>("button")]
+          .find((candidate) => candidate.textContent === "Cancel")!
+          .click();
+      } finally {
+        coordinator.destroy();
+      }
+    });
+
+    it("rejects multiple shortcut plugins and opens neither", () => {
+      const firstMount = vi.fn();
+      const secondMount = vi.fn();
+      const firstProvider = { ...provider(firstMount), id: "provider.first" };
+      const secondProvider = { ...provider(secondMount), id: "provider.second" };
+      const first: MarkdownSyntaxPlugin = {
+        ...graphicalMetadataPlugin(firstProvider),
+        graphicalEditorShortcut: { language: "mermaid" },
+      };
+      const second: MarkdownSyntaxPlugin = {
+        id: "plugin.second-shortcut",
+        name: "Second shortcut plugin",
+        graphicalEditor: secondProvider,
+        graphicalEditorShortcut: { language: "mermaid" },
+      };
+      const host = setup([first, second]);
+      host.view.dispatch({ selection: { anchor: host.markdown.indexOf("flowchart") } });
+      const coordinator = shortcutCoordinatorFor(host, [first, second]);
+      const openSpy = vi.spyOn(coordinator, "open");
+      try {
+        expect(coordinator.openShortcut()).toBe(false);
+        expect(openSpy).not.toHaveBeenCalled();
+        expect(firstMount).not.toHaveBeenCalled();
+        expect(secondMount).not.toHaveBeenCalled();
+        expect(document.querySelectorAll("dialog")).toHaveLength(0);
+      } finally {
+        coordinator.destroy();
+      }
+    });
   });
 });

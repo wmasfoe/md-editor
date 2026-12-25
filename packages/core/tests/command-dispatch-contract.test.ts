@@ -52,6 +52,40 @@ describe("command dispatch/list contract", () => {
     expect(run).toHaveBeenCalledTimes(1);
   });
 
+  it("requires when to return the boolean true: non-boolean truthy values are unavailable", async () => {
+    const commands = createCommandRegistry();
+    const run = vi.fn();
+    // `1` 与 `"yes"` 都是 truthy，但 `when` 的契约是“返回布尔值 true”。
+    // 若实现退化成 `Boolean(when(ctx))`，这两条会在列表里可见、dispatch 也会跑 `run`。
+    commands.register(
+      command("cmd.number", {
+        placement: ["command-palette"],
+        when: () => 1 as unknown as boolean,
+        run,
+      }),
+    );
+    commands.register(
+      command("cmd.string", {
+        placement: ["command-palette"],
+        when: () => "yes" as unknown as boolean,
+        run,
+      }),
+    );
+    commands.register(
+      command("cmd.true", { placement: ["command-palette"], when: () => true, run }),
+    );
+
+    expect(commands.listAvailable(createContext(), "command-palette").map((c) => c.id)).toEqual([
+      "cmd.true",
+    ]);
+    expect(await commands.dispatch("cmd.number", createContext())).toBe(false);
+    expect(await commands.dispatch("cmd.string", createContext())).toBe(false);
+    expect(run).not.toHaveBeenCalled();
+
+    expect(await commands.dispatch("cmd.true", createContext())).toBe(true);
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
   it("preserves void and async handled semantics while rejecting explicit false", async () => {
     const commands = createCommandRegistry();
     commands.register(command("sync.void", { placement: ["command-palette"] }));

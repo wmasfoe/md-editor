@@ -112,7 +112,9 @@ mod mode_menu_tests {
 #[cfg(test)]
 #[cfg(target_os = "macos")]
 mod menu_accelerator_collision_tests {
-    use super::{menu_accelerator_for_shortcut, MENU_ACCELERATOR_SHORTCUTS};
+    use super::{
+        menu_accelerator_for_shortcut, resolve_menu_accelerator, MENU_ACCELERATOR_SHORTCUTS,
+    };
 
     /// muda 解析时对键名 `to_uppercase()` 后匹配，故归一必须大小写不敏感。
     fn normalize(accelerator: &str) -> String {
@@ -194,6 +196,44 @@ mod menu_accelerator_collision_tests {
         );
     }
 
+    /// 文件三件套必须登记在加速键表内，且默认值与菜单实际使用的转换结果一致。
+    ///
+    /// 曾经的缺陷：`md-editor:new` / `md-editor:open` / `md-editor:save` 的加速键写死在
+    /// `build_app_menu` 里，用户在设置里改绑或解绑后，原生菜单仍显示旧键并继续响应。
+    #[test]
+    fn file_commands_are_registered_with_default_accelerators() {
+        for (id, expected) in [
+            ("file.new", "CmdOrCtrl+N"),
+            ("file.open", "CmdOrCtrl+O"),
+            ("file.save", "CmdOrCtrl+S"),
+        ] {
+            let fallback = MENU_ACCELERATOR_SHORTCUTS
+                .iter()
+                .find(|(candidate, _)| *candidate == id)
+                .map(|(_, fallback)| *fallback)
+                .unwrap_or_else(|| panic!("{id} 必须在菜单加速键表内登记"));
+            assert_eq!(
+                normalize(&menu_accelerator_for_shortcut(fallback)),
+                normalize(expected),
+                "{id} 的默认菜单加速键必须是 {expected}",
+            );
+        }
+    }
+
+    /// 显式解绑（`key: ""`）解析出空串，绝不回落到表内默认值 —— 空串就是「不挂加速键」。
+    #[test]
+    fn explicit_unbind_never_falls_back_to_the_default_accelerator() {
+        assert_eq!(resolve_menu_accelerator(""), "");
+        assert_eq!(resolve_menu_accelerator("   "), "");
+        // 有值时才转换：`Mod` -> `CmdOrCtrl`，`-` -> `+`（大小写原样保留，碰撞判定才归一）。
+        assert_eq!(resolve_menu_accelerator("Mod-Shift-E"), "CmdOrCtrl+Shift+E");
+        // 解绑结果与默认值必须不同：若相同，说明它偷偷回落到了表内默认值。
+        assert_ne!(
+            resolve_menu_accelerator(""),
+            menu_accelerator_for_shortcut("Mod-S"),
+        );
+    }
+
     /// 回归锁：打开文件夹采用 Mod-Alt-O，不能再占用有序列表的 Mod-Shift-O。
     #[test]
     fn open_folder_does_not_collide_with_ordered_list() {
@@ -266,12 +306,17 @@ pub(crate) fn build_app_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri
     };
 
     let file_menu = SubmenuBuilder::new(app, file_title)
-        .item(&menu_item(app, "md-editor:new", new_title, "CmdOrCtrl+N")?)
+        .item(&menu_item(
+            app,
+            "md-editor:new",
+            new_title,
+            &shortcut_accelerator("file.new"),
+        )?)
         .item(&menu_item(
             app,
             "md-editor:open",
             open_title,
-            "CmdOrCtrl+O",
+            &shortcut_accelerator("file.open"),
         )?)
         .items(&[&open_recent_menu])
         .item(&menu_item(
@@ -286,7 +331,7 @@ pub(crate) fn build_app_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri
             app,
             "md-editor:save",
             save_title,
-            "CmdOrCtrl+S",
+            &shortcut_accelerator("file.save"),
         )?)
         .item(&menu_item(
             app,
@@ -586,6 +631,23 @@ fn menu_accelerator_for_shortcut(shortcut: &str) -> String {
     shortcut.replace("Mod", "CmdOrCtrl").replace('-', "+")
 }
 
+/// 把「设置里解析出的键」映射成菜单加速键。
+///
+/// 显式解绑（持久化 `key: ""`，或历史数据里的纯空白串）返回空串：
+/// `menu_item` / `check_menu_item` 见到空串就不挂加速键，**绝不回落到表内默认值**。
+/// 否则用户在设置里解绑 ⌘S 之后，原生菜单仍显示并响应 ⌘S，解绑形同虚设。
+///
+/// 单独成函数是为了让「空串解绑」这条不变量能脱离 app data 目录做单测
+/// （`settings::shortcut_key` 会读磁盘，测试环境里不可控）。
+#[cfg(target_os = "macos")]
+fn resolve_menu_accelerator(configured: &str) -> String {
+    if configured.trim().is_empty() {
+        String::new()
+    } else {
+        menu_accelerator_for_shortcut(configured)
+    }
+}
+
 /// 设置驱动的菜单加速键：`(settings 快捷键 id, 内联默认值)`。
 ///
 /// 仅在 macOS 编译：原生菜单本体（`build_app_menu`）与 `menu_accelerator_for_shortcut`
@@ -603,6 +665,12 @@ fn menu_accelerator_for_shortcut(shortcut: &str) -> String {
 /// 该表由 `menu_accelerator_collision_tests` 锁定两两不同。
 #[cfg(target_os = "macos")]
 const MENU_ACCELERATOR_SHORTCUTS: &[(&str, &str)] = &[
+    // 文件三件套：与前端 `HOST_COMMAND_KEYMAPS` 的 `Mod-n` / `Mod-o` / `Mod-s` 同族。
+    // 写成大写主键是为了与表中既有写法一致；muda 对键名 `to_uppercase()` 后匹配，
+    // 故大小写不构成碰撞差异（见下方碰撞守卫）。
+    ("file.new", "Mod-N"),
+    ("file.open", "Mod-O"),
+    ("file.save", "Mod-S"),
     ("file.saveAs", "Mod-Alt-S"),
     // 打开文件夹不用 Mod-Shift-O：那是有序列表的默认键，OS 级加速键会先抢走按键。
     ("file.openFolder", "Mod-Alt-O"),
@@ -623,5 +691,5 @@ fn shortcut_accelerator(id: &str) -> String {
         .find(|(candidate, _)| *candidate == id)
         .map(|(_, fallback)| *fallback)
         .unwrap_or_else(|| panic!("menu accelerator table is missing shortcut id: {id}"));
-    menu_accelerator_for_shortcut(&settings::shortcut_key(id, fallback))
+    resolve_menu_accelerator(&settings::shortcut_key(id, fallback))
 }

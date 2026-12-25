@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { markdown } from "@codemirror/lang-markdown";
 import { EditorState } from "@codemirror/state";
 import { describe, expect, it } from "vitest";
@@ -189,6 +190,20 @@ describe("mermaidPlugin (@md-editor/syntax-plugins)", () => {
       const result = await renderMermaidSvg("invalid graph syntax %% %%% broken");
       // 语法错误时应返回 error 说明，不抛出异常
       expect(result.error).toBeDefined();
+    });
+
+    it("renders Markdown string labels through marked lexer without errors", async () => {
+      // jsdom 没有 SVG 文本测量接口，Mermaid 布局需要这两个最小读数。
+      const svgPrototype = window.SVGElement.prototype as SVGElement & {
+        getBBox?: () => DOMRect;
+        getComputedTextLength?: () => number;
+      };
+      svgPrototype.getBBox ??= () => ({ x: 0, y: 0, width: 80, height: 24 }) as DOMRect;
+      svgPrototype.getComputedTextLength ??= () => 64;
+      const result = await renderMermaidSvg('graph TD\n  A["`**bold** and *italic*`"] --> B');
+      expect(result.error).toBeUndefined();
+      expect(result.svg).toContain("<svg");
+      expect(result.svg).toMatch(/<svg[\s\S]*<\/svg>/);
     });
 
     it("deduplicates concurrent in-flight requests for the same diagram and theme", async () => {

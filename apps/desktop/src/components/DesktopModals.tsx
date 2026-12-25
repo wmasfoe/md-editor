@@ -45,7 +45,7 @@ const LinkUpdateDialog = lazy(() =>
  * 查询命令当前生效的快捷键:用户在设置里的自定义覆盖优先,其次是内置 keymap。
  * 覆盖项的 id 与内置 keymap id 一致(见 command-bindings.ts),按 keymap id 合并。
  */
-function findCommandShortcut(
+export function findCommandShortcut(
   commandId: string,
   customShortcuts: readonly {
     readonly id: string;
@@ -57,7 +57,12 @@ function findCommandShortcut(
   const custom = customShortcuts.find(
     (shortcut) => shortcut.commandId === commandId || shortcut.id === builtIn?.id,
   );
-  return custom?.key || builtIn?.key || undefined;
+  // 显式解绑（`key: ""` 或纯空白）必须返回 undefined：用 `||` 回落到内置键会让命令面板
+  // 继续显示旧按键，用户以为“解绑没生效”。只有“根本没有覆盖项”才看内置表。
+  if (custom) {
+    return custom.key.trim() || undefined;
+  }
+  return builtIn?.key || undefined;
 }
 
 /**

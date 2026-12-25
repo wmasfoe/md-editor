@@ -126,7 +126,17 @@ export class GraphicalCodeEditorCoordinator {
     return match;
   }
 
-  /** Route the existing shortcut only when exactly one plugin opts in. */
+  /**
+   * Route the editor's existing graphical-edit shortcut (`Mod-Shift-Enter`).
+   *
+   * Exactly **one** plugin may opt in through `graphicalEditorShortcut`. Zero plugins means
+   * the shortcut is unowned and returns `false` so the key falls through to other bindings
+   * (e.g. the paragraph-insert command). Two or more opt-ins are **rejected outright**
+   * (also `false`, and no dialog opens): picking a winner by registration order would
+   * silently route the user's diagram into the wrong editor, which is worse than doing
+   * nothing — the explicit `openGraphicalCodeBlockEditor({ providerId, … })` port stays
+   * available for hosts that know which editor they want.
+   */
   openShortcut(): boolean {
     const candidates = this.#context.registry.plugins.filter(
       (plugin) => plugin.graphicalEditorShortcut && plugin.graphicalEditor,

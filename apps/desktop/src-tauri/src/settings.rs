@@ -223,17 +223,18 @@ pub(crate) fn initial_window_background(
     }
 }
 
+fn resolve_shortcut_key(shortcuts: Option<&[ShortcutSetting]>, id: &str, fallback: &str) -> String {
+    shortcuts
+        .and_then(|shortcuts| shortcuts.iter().find(|shortcut| shortcut.id == id))
+        .map(|shortcut| shortcut.key.clone())
+        .unwrap_or_else(|| fallback.to_string())
+}
+
 #[allow(dead_code)]
 pub(crate) fn shortcut_key(id: &str, fallback: &str) -> String {
     // 原生菜单在 React 外部重建，因此必须读取同一份持久化快捷键配置。
     let settings = load_app_settings();
-
-    settings
-        .shortcuts
-        .as_deref()
-        .and_then(|shortcuts| shortcuts.iter().find(|shortcut| shortcut.id == id))
-        .map(|shortcut| shortcut.key.clone())
-        .unwrap_or_else(|| fallback.to_string())
+    resolve_shortcut_key(settings.shortcuts.as_deref(), id, fallback)
 }
 
 fn default_settings() -> AppSettings {
@@ -380,6 +381,33 @@ mod tests {
         write_settings(&path, &settings).unwrap();
         assert_eq!(read_settings(&path), Some(settings));
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn shortcut_key_preserves_explicit_unbind_and_rebound_keys() {
+        let unbound = vec![ShortcutSetting {
+            id: "file.save".to_string(),
+            key: String::new(),
+        }];
+        assert_eq!(
+            resolve_shortcut_key(Some(&unbound), "file.save", "CmdOrCtrl+S"),
+            "",
+            "显式解绑必须返回空串，原生菜单才不会挂加速键",
+        );
+
+        let rebound = vec![ShortcutSetting {
+            id: "file.save".to_string(),
+            key: "Mod-Shift-S".to_string(),
+        }];
+        assert_eq!(
+            resolve_shortcut_key(Some(&rebound), "file.save", "CmdOrCtrl+S"),
+            "Mod-Shift-S",
+        );
+        assert_eq!(
+            resolve_shortcut_key(None, "file.save", "CmdOrCtrl+S"),
+            "CmdOrCtrl+S",
+            "未配置时回落到内联默认值",
+        );
     }
 
     #[test]

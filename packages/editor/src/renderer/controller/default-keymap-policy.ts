@@ -118,6 +118,11 @@ export interface EditorKeymapHooks {
    *
    * 桥接层总会提供 —— 它同时持有 `DocumentState` 与渲染器，能独立完成两阶段切换，
    * 因此宿主**不需要**再自己绑这个键。
+   *
+   * 该绑定同时登记在 `editor` 与 `table-widget` 两个作用域：表格 widget 的 DOM 腿会
+   * 自行派发后者（见 `wysiwyg/widgets/table/cell-selection.ts`）—— 单元格/菜单被
+   * `ignoreEvent` 排除在 CM6 之外，宿主的 window capture 又把 `.cm-content` 内的
+   * 这个键让渡给编辑器，不补第二个作用域就会两侧都没有主人。
    */
   readonly onToggleSourceMode?: () => boolean;
   /**
@@ -152,7 +157,15 @@ export function createEditorKeymapExtension(hooks: EditorKeymapHooks = {}): Exte
   }
   const toggleSourceKey = hooks.toggleSourceKey ?? TOGGLE_SOURCE_SHORTCUT;
   if (hooks.onToggleSourceMode && toggleSourceKey.trim() !== "") {
-    builtIn.push({ key: toggleSourceKey, run: hooks.onToggleSourceMode });
+    // 双作用域：`editor` 覆盖正文（CM6 keydown 只派发该作用域），`table-widget` 供表格
+    // widget 的 DOM 腿自行派发。**不要**把 `format.*` 也加进第二个作用域：单元格是
+    // contenteditable，按 CM6 文档坐标插入正文标记会破坏表格语法（表格起始 `|` 前
+    // 错位插入 `**`），见 cell-selection.ts 的边界说明与回归测试。
+    builtIn.push({
+      key: toggleSourceKey,
+      run: hooks.onToggleSourceMode,
+      scope: "editor table-widget",
+    });
   }
   if (hooks.findKey && hooks.openFind)
     builtIn.push({ key: hooks.findKey, run: hooks.openFind, scope: "editor search-panel" });

@@ -431,6 +431,30 @@ describe("submit_selection_replacement", () => {
     expect(outcome.status).toBe("composing");
   });
 
+  it("编辑器判定 rejected（提交撞上其它变更）时映射为 stale，不报编辑器不可用", async () => {
+    const harness = createHarness();
+    // `rejected` 与 MCP 语义里的 "rejected"（用户点了放弃）不是一回事：
+    // 它的含义是「提交时另一处文档变更正在进行 / 状态已变」，客户端应当重新读选区。
+    harness.setReplacementResult({ status: "rejected" });
+    const authorizationId = await authorize(harness);
+    const submitting = harness.host.submitReplacement({
+      authorizationId,
+      replacement: "rewritten",
+    });
+    await flush();
+    harness.dialogs.decide("accepted");
+    const outcome = await submitting;
+
+    expect(outcome.status).toBe("stale");
+    expect(outcome.status === "stale" ? outcome.message : "").toContain("read_active_selection");
+    expect(harness.applySelectionReplacement).toHaveBeenCalledTimes(1);
+    // 用户点了「接受」却没落地：必须回到用户眼前，而不是静默。
+    expect(harness.notifyUser).toHaveBeenCalledWith({
+      kind: "replacement-not-applied",
+      reason: "stale",
+    });
+  });
+
   it("客户端等超时后用户才接受：仍然落地（对话框不是假按钮）", async () => {
     const harness = createHarness();
     const authorizationId = await authorize(harness);
