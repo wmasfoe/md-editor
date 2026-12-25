@@ -32,10 +32,11 @@ export interface LinkUpdateClosedDocument {
 }
 
 /**
- * 打开文档的写入结果。
+ * 打开文档的写入结果（**终态**）。
  *
- * 只有 `applied` 表示渲染器接受了这次外部编辑；`stale` / `queued-composition` /
- * `cancelled` 等一律归一为 `skipped`——调用方只需要知道 buffer 有没有被改。
+ * 只有终态 `applied` / `noop` 才是 `applied`；`queued-composition` 不是结论，端口会按同一
+ * `operationId` 等到 `settled` 终态再判定。`stale` / `cancelled` / `reconcile-required`
+ * 等一律归一为 `skipped`——调用方只需要知道 buffer 有没有被改。
  */
 export type LinkUpdateBufferApplyStatus = "applied" | "skipped";
 
@@ -46,7 +47,13 @@ export interface LinkUpdateDocumentPorts {
   readonly writeClosedDocuments: (
     edits: readonly WorkspaceTextEditPayload[],
   ) => Promise<WorkspaceTextEditResult>;
-  readonly applyOpenDocument: (markdown: string) => LinkUpdateBufferApplyStatus;
+  /**
+   * 改写打开文档的 buffer，返回**终态**结果。
+   *
+   * 组合输入期间渲染器会先返回 `queued-composition`：这里用同一 `operationId` 等待
+   * `settled`，调用方（应用 / 撤销）因此只在内容真正落地后才记账。
+   */
+  readonly applyOpenDocument: (markdown: string) => Promise<LinkUpdateBufferApplyStatus>;
   readonly markDocumentsChanged: (paths: readonly string[]) => void;
 }
 
@@ -69,7 +76,8 @@ let nextExternalEditSequence = 1;
  * 创建桌面端默认端口。
  *
  * 读取走 `readWorkspaceMarkdownFile`（工作区范围内、不授予资产目录），写入走原生批量命令，
- * 打开文档写入走 `applyExternalEdit` 并带上当前代际与内容版本。
+ * 打开文档写入走 `applyExternalEdit` 并带上当前代际与内容版本；组合输入排队时等到同一
+ * `operationId` 的 `settled` 终态，绝不把「已排队」当成「已跳过」。
  */
 export function createDesktopLinkUpdatePorts(
   input: DesktopLinkUpdatePortsInput,
@@ -105,17 +113,24 @@ export function createDesktopLinkUpdatePorts(
       if (!root) return Promise.reject(new Error("Workspace is not open."));
       return applyWorkspaceTextEdits(root, edits);
     },
-    applyOpenDocument(markdown) {
+    async applyOpenDocument(markdown) {
       const access = getRendererPorts();
       if (access.status !== "available") return "skipped";
       const snapshot = runtime.document.getSnapshot();
-      const result = access.ports.applyExternalEdit({
-        operationId: `desktop:link-update:${nextExternalEditSequence++}`,
+      const operationId = `desktop:link-update:${nextExternalEditSequence++}`;
+      const submission = access.ports.applyExternalEdit({
+        operationId,
         markdown,
         expectedGeneration: snapshot.documentGeneration,
         expectedContentRevision: snapshot.contentRevision,
         selection: "preserve-offset-clamped",
       });
+      // `queued-composition` 只表示「等组合输入结束」，不是结论：不等待就会在内容稍后落地时
+      // 被误判成 skipped，于是 journal 缺条目、索引也不重扫。按同一 operationId 等真实终态。
+      const result =
+        submission.status === "queued-composition" ? await submission.settled : submission;
+      // 终态必须属于这次提交：别人的成功/失败都不能算到我们头上。
+      if (result.operationId !== operationId) return "skipped";
       return result.status === "applied" || result.status === "noop" ? "applied" : "skipped";
     },
   };

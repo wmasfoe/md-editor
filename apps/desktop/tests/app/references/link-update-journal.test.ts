@@ -112,7 +112,7 @@ function createHarness(options: HarnessOptions): Harness {
       }
       return { applied, failure: null, rollback: null };
     },
-    applyOpenDocument: (markdown) => {
+    applyOpenDocument: async (markdown) => {
       if (!open) return "skipped";
       bufferWrites.push(markdown);
       open.markdown = markdown;

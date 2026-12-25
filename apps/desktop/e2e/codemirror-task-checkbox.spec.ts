@@ -566,7 +566,7 @@ for (const colorScheme of ["light", "dark"] as const) {
         previous,
       );
 
-      // renderer.undo() → controller → undoViewEdit path.
+      // renderer.undo() → controller → executeViewHistory path.
       previous = await expectProtectedHistoryStep(
         page,
         async () => {

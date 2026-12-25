@@ -195,7 +195,7 @@ function createRendererPorts(clientId: string): CodeMirrorEditorPorts {
     recomputeMarkdownLint: vi.fn(() => ({ status: "noop" as const })),
     setHostVisibility: vi.fn(),
     showSuggestion: vi.fn(),
-    setAiSuggestionLabels: vi.fn(),
+    setSuggestionLabels: vi.fn(),
     acceptSuggestion: vi.fn(() => false),
     dismissSuggestion: vi.fn(() => false),
     getSuggestion: vi.fn(() => null),

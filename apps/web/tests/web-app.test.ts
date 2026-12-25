@@ -215,6 +215,27 @@ describe("Web Keyboard Shortcuts System", () => {
       }),
     ).toBe(true);
     expect(onExport).toHaveBeenCalledTimes(1);
+    const editorContent = {
+      closest: (selector: string) => (selector === ".cm-content" ? {} : null),
+    };
+    expect(
+      handleWebKeyboardEvent(
+        createKeyEvent({
+          code: "KeyS",
+          key: "S",
+          shiftKey: true,
+          target: editorContent as unknown as EventTarget,
+        }),
+        { ...handlers, onExport },
+      ),
+    ).toBe(false);
+    expect(
+      handleWebKeyboardEvent(
+        createKeyEvent({ code: "KeyS", key: "S", shiftKey: true, isComposing: true }),
+        { ...handlers, onExport },
+      ),
+    ).toBe(false);
+    expect(onExport).toHaveBeenCalledTimes(1);
   });
 
   it("binds and unbinds listener cleanly using target object", () => {

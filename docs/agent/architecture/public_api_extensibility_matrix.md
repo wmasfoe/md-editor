@@ -11,7 +11,12 @@
 | 改颜色、字体、版心 | `theme` prop → `--theme-*` 变量 | —（主题是创建期配置，不提供运行时改主题端口） | `injectStyles: false` + 自带 CSS |
 | 加语法（数学 / Mermaid / 自定义 callout） | `syntax.plugins` 数组 | `ports.setSyntaxPlugins` / `addSyntaxPlugin(): Disposable` | `createCodeMirrorRenderer` 自行组装 |
 | 加命令、快捷键、命令面板项（含应用自有命令） | `@md-editor/core` 的 command registry（只含域内命令；应用自有命令由应用层注册） | 同左（registry 是数据源）；宿主自己 `commands.register` / `keymaps.register`（`owner` 缺省即 `host`） | 直接调 `ports` |
-| 运行时操作编辑器 | `ports.*` | — | — |
+| 在工具栏、听写或 MCP 修改正文 | `ports.executeFormatting` / `undo`，`ports.getSelectionSnapshot` + `applySelectionReplacement` | 已提交结果供宿主决定聚焦、通知或触感 | — |
+| 由弹窗插入表格或模板 | `ports.getSelectionSnapshot` + `insertBlock` | 宿主在显示 UI 前捕获目标，确认时提供 `table` 或 `markdown` 参数 | — |
+| 创建或编辑围栏中的图形 | `ports.openGraphicalCodeBlockEditor({ providerId, target })`，请求类型由 `@md-editor/plugin-sdk/syntax` 提供 | 宿主选择 provider 与目标；插件提供图种、初始源码和交互；editor 处理会话与正文提交 | — |
+| 调整图形查看器平移范围 | 插件的 `openMediaViewer({ ..., zoomPan: { panMargin } })`，缺省系数为 `0.1` | 宿主可提供自定义 viewer 或复用 `createDefaultSyntaxPluginHostPorts()` | — |
+| 提供行内建议并记录采纳 | `ports.showSuggestion({ items, ... })`、`acceptSuggestion`、`dismissSuggestion` 和 `onSuggestionAccepted` | 用 `id` 关联业务记录，以 `badge` 和 `suggestionLabels` 本地化；普通文档流使用 `DocumentState.subscribeSnapshot` | — |
+| 投递可在 IME 后落地的外部编辑 | `ports.applyExternalEdit` | `queued-composition` 时用 `settled` 或 `onQueuedExternalEditResult` 观察同一 `operationId` 的终态 | — |
 | 接入 Markdown lint | 创建期 `markdownlint={{ lint }}` + `enableMarkdownLint` | `ports.setMarkdownLintEngine(engine)`（引擎晚到时补注，不重建视图） | — |
 | 只做无头渲染（Node / QuickLook） | `@md-editor/compiler` 的 `renderStaticHtml` | — | `compileToTokens` 自行消费 |
 | 跟随磁盘上的外部改动 / 保存保护 | `@md-editor/core`：`decideExternalDiskChange` + `mergeMarkdownVersions`（裁决与行级三向合并，纯函数）+ `diffMarkdownChanges`（把核对结果导成局部改动）+ `DocumentState.reconcileExternalContent`（同一篇文档落地，代际不变、撤销栈保留）+ `SaveOutcome` 的 `conflict` / `version` 字段 | —（宿主自己负责磁盘读取与监听） | 宿主自行实现合并 |
@@ -20,6 +25,10 @@
 
 原则：**同一能力只有一个官方入口 + 一个逃生口**。任何"半公开"（名字泄漏内部实现、语义只在某一条路径成立）的入口都不允许留在正式 API 里。
 
+命令的 `dispatch` 只表示命令是否受理。编辑器写入端口的 `applied` 或建议采纳回调才表示正文已提交。
+迁移表和跨端分工见[编辑器包边界](./editor_package_boundaries.md#0x-迁移)，
+可在浏览器中运行的无 React 命令示例见 [editor 使用指南](../../../packages/editor/USAGE.md#register-a-host-command-without-react)。
+
 ## internals 白名单
 
 登记规则见下节。当前条目：
@@ -27,14 +36,14 @@
 <!-- internals-whitelist:start -->
 | 条目 | 所属入口 | 为什么不是正式 API | 晋级触发条件 |
 | --- | --- | --- | --- |
-| `acceptAiSuggestion` | `@md-editor/editor/internals` | AI 建议实现细节；正式入口是 `ports.showSuggestion` 与 `aiSuggestionLabels` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
-| `aiSuggestionAcceptedAnnotation` | `@md-editor/editor/internals` | AI 建议实现细节；正式入口是 `ports.showSuggestion` 与 `aiSuggestionLabels` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
-| `aiSuggestionExtension` | `@md-editor/editor/internals` | AI 建议实现细节；正式入口是 `ports.showSuggestion` 与 `aiSuggestionLabels` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
-| `aiSuggestionField` | `@md-editor/editor/internals` | AI 建议实现细节；正式入口是 `ports.showSuggestion` 与 `aiSuggestionLabels` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
-| `aiSuggestionLabelsFacet` | `@md-editor/editor/internals` | AI 建议实现细节；正式入口是 `ports.showSuggestion` 与 `aiSuggestionLabels` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
+| `acceptSuggestion` | `@md-editor/editor/internals` | 建议实现细节；正式入口是 `ports.showSuggestion` 与 `suggestionLabels` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
+| `suggestionAcceptedAnnotation` | `@md-editor/editor/internals` | 建议实现细节；正式入口是 `ports.showSuggestion` 与 `suggestionLabels` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
+| `suggestionExtension` | `@md-editor/editor/internals` | 建议实现细节；正式入口是 `ports.showSuggestion` 与 `suggestionLabels` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
+| `suggestionField` | `@md-editor/editor/internals` | 建议实现细节；正式入口是 `ports.showSuggestion` 与 `suggestionLabels` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
+| `suggestionLabelsFacet` | `@md-editor/editor/internals` | 建议实现细节；正式入口是 `ports.showSuggestion` 与 `suggestionLabels` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `CalloutFooterWidget` | `@md-editor/editor/internals` | 渲染器内部 widget；自定义外观走 `syntaxPluginHostPorts.createCalloutHeaderWidget` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `CalloutHeaderWidget` | `@md-editor/editor/internals` | 渲染器内部 widget；自定义外观走 `syntaxPluginHostPorts.createCalloutHeaderWidget` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
-| `clearAiSuggestionEffect` | `@md-editor/editor/internals` | AI 建议实现细节；正式入口是 `ports.showSuggestion` 与 `aiSuggestionLabels` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
+| `clearSuggestionEffect` | `@md-editor/editor/internals` | 建议实现细节；正式入口是 `ports.showSuggestion` 与 `suggestionLabels` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `clearMarkdownLintDiagnostics` | `@md-editor/editor/internals` | lint 实现细节；正式入口是 `ports.runDocumentLint` 与命令 `lint.run` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `closeMediaViewerFor` | `@md-editor/editor/internals` | 媒体查看器实现；正式入口是 `syntaxPluginHostPorts.openMediaViewer` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `collectPreservedNonMarkdownDiagnostics` | `@md-editor/editor/internals` | lint 实现细节；正式入口是 `ports.runDocumentLint` 与命令 `lint.run` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
@@ -45,9 +54,9 @@
 | `createLiquidSearchPanel` | `@md-editor/editor/internals` | 输入辅助/搜索面板实现；命中路径由 ports 与默认扩展组装 | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `createMarkdownFormattingKeymap` | `@md-editor/editor/internals` | 格式化命令的底层实现；正式入口是 `ports.executeFormatting` 或 core 的命令注册表 | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `createRealtimeMarkdownLintExtension` | `@md-editor/editor/internals` | lint 实现细节；正式入口是 `ports.runDocumentLint` 与命令 `lint.run` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
-| `DEFAULT_AI_SUGGESTION_LABELS` | `@md-editor/editor/internals` | AI 建议实现细节；正式入口是 `ports.showSuggestion` 与 `aiSuggestionLabels` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
+| `DEFAULT_SUGGESTION_LABELS` | `@md-editor/editor/internals` | 建议实现细节；正式入口是 `ports.showSuggestion` 与 `suggestionLabels` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `DirectiveHeaderWidget` | `@md-editor/editor/internals` | 渲染器内部 widget；自定义外观走 `syntaxPluginHostPorts.createCalloutHeaderWidget` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
-| `dismissAiSuggestion` | `@md-editor/editor/internals` | AI 建议实现细节；正式入口是 `ports.showSuggestion` 与 `aiSuggestionLabels` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
+| `dismissSuggestion` | `@md-editor/editor/internals` | 建议实现细节；正式入口是 `ports.showSuggestion` 与 `suggestionLabels` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `DocumentSnapshot` | `@md-editor/editor/internals` | `@md-editor/core` 的类型再导出；宿主应直接从 core 导入，避免两处定义漂移 | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `DocumentStateEvent` | `@md-editor/editor/internals` | `@md-editor/core` 的类型再导出；宿主应直接从 core 导入，避免两处定义漂移 | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `EDITOR_STYLE_CSS` | `@md-editor/editor/internals` | 样式接管逃生通道；正式入口是 `theme` 与 `injectStyles:false` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
@@ -56,9 +65,7 @@
 | `ensureStyleElement` | `@md-editor/editor/internals` | 样式接管逃生通道；正式入口是 `theme` 与 `injectStyles:false` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `executeDocumentLint` | `@md-editor/editor/internals` | lint 实现细节；正式入口是 `ports.runDocumentLint` 与命令 `lint.run` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `fixAllMarkdownLintIssues` | `@md-editor/editor/internals` | lint 实现细节；正式入口是 `ports.runDocumentLint` 与命令 `lint.run` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
-| `getSuggestionViewportStatus` | `@md-editor/editor/internals` | AI 建议实现细节；正式入口是 `ports.showSuggestion` 与 `aiSuggestionLabels` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
-| `ImageInsertionInput` | `@md-editor/editor/internals` | 图片插入的实现类型；正式入口是 `ports.prepareImageInsertion` 的结果类型 | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
-| `ImageInsertionOptions` | `@md-editor/editor/internals` | 图片插入的实现类型；正式入口是 `ports.prepareImageInsertion` 的结果类型 | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
+| `getSuggestionViewportStatus` | `@md-editor/editor/internals` | 建议实现细节；正式入口是 `ports.showSuggestion` 与 `suggestionLabels` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `ImagePreviewResolveInput` | `@md-editor/editor/internals` | 图片插入的实现类型；正式入口是 `ports.prepareImageInsertion` 的结果类型 | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `ImagePreviewResolver` | `@md-editor/editor/internals` | 图片插入的实现类型；正式入口是 `ports.prepareImageInsertion` 的结果类型 | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `injectEditorStyles` | `@md-editor/editor/internals` | 样式接管逃生通道；正式入口是 `theme` 与 `injectStyles:false` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
@@ -74,13 +81,12 @@
 | `ModeRequest` | `@md-editor/editor/internals` | `@md-editor/core` 的类型再导出；宿主应直接从 core 导入，避免两处定义漂移 | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `normalizeCodeMirrorKey` | `@md-editor/editor/internals` | 格式化命令的底层实现；正式入口是 `ports.executeFormatting` 或 core 的命令注册表 | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `openMediaViewer` | `@md-editor/editor/internals` | 媒体查看器实现；正式入口是 `syntaxPluginHostPorts.openMediaViewer` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
-| `PreparedImageInsertion` | `@md-editor/editor/internals` | 图片插入的实现类型；正式入口是 `ports.prepareImageInsertion` 的结果类型 | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `RendererExternalEditReceipt` | `@md-editor/editor/internals` | `@md-editor/core` 的类型再导出；宿主应直接从 core 导入，避免两处定义漂移 | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `RendererSyncResult` | `@md-editor/editor/internals` | `@md-editor/core` 的类型再导出；宿主应直接从 core 导入，避免两处定义漂移 | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `runLinkValidation` | `@md-editor/editor/internals` | lint 实现细节；正式入口是 `ports.runDocumentLint` 与命令 `lint.run` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `runMarkdownLint` | `@md-editor/editor/internals` | lint 实现细节；正式入口是 `ports.runDocumentLint` 与命令 `lint.run` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `runMarkdownLintCommand` | `@md-editor/editor/internals` | lint 实现细节；正式入口是 `ports.runDocumentLint` 与命令 `lint.run` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
-| `setAiSuggestionEffect` | `@md-editor/editor/internals` | AI 建议实现细节；正式入口是 `ports.showSuggestion` 与 `aiSuggestionLabels` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
+| `setSuggestionEffect` | `@md-editor/editor/internals` | 建议实现细节；正式入口是 `ports.showSuggestion` 与 `suggestionLabels` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `setHeading1` | `@md-editor/editor/internals` | 格式化命令的底层实现；正式入口是 `ports.executeFormatting` 或 core 的命令注册表 | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `setHeading2` | `@md-editor/editor/internals` | 格式化命令的底层实现；正式入口是 `ports.executeFormatting` 或 core 的命令注册表 | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `setHeading3` | `@md-editor/editor/internals` | 格式化命令的底层实现；正式入口是 `ports.executeFormatting` 或 core 的命令注册表 | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
@@ -115,17 +121,9 @@
 
 `/internals` **只减不增**是默认状态：新增条目必须在 PR 说明里回答"为什么它不能走三条官方通道"。
 
-## 错误契约（临时约定，本段 P6 补全）
+## 处理失败与延后提交
 
-当前公开 API 的失败表现有 5 种并存（返回 `false` + `console.warn` / 抛错 / 静默 / 返回 `status` 联合 / 返回 `string | null`）。**本轮不统一**（见 PRD 的 ADR-Deferred）。
-
-**临时约定**：新增 API 一律**抛错**，不得新增"静默失败"或"返回 `false` 表示失败"的形态。
-
-**迁移触发条件**（满足任一条即启动统一）：
-- 出现第二个公开包需要跨包错误语义（当前只有 `shared.Result` 未被采纳）；
-- 或任一阶段新增的 API 不得不用第二种失败形态来表达同一种失败。
-
-**判据独立性**：4 条验收判据（导出快照 / desktop 零回归 / tarball 验证 / README typecheck）都不依赖错误契约，因此延后不影响本轮结项。
+按使用的入口检查结果。命令 `false` 表示未受理。选区替换和块插入以 `status` 区分已提交、无变化、捕获目标过期、组合输入中等结果。外部编辑排队后以终态为准，同一操作以 `operationId` 识别；显式取消优先于同一次检查发现的版本过期。普通文档订阅可以读到 IME 中间态，采纳和写入成功反馈仍依据实际事务。
 
 ## 同名变量在跨表面的差异（P6 补全）
 
@@ -238,6 +236,10 @@
 
 | 日期 | 入口 | total | values | 新增内容与理由 |
 | --- | --- | --- | --- | --- |
+| 2026-12-24 | `@md-editor/editor` | 67 → 69 | 10 → 8 | 新增表格/Markdown 插入的参数、结果和实例绑定选区；IME 外部编辑终态；图片输入、选项和延后插入函数；lint 配置与状态、行内标记结果和光标矩形；通用建议的输入、条目、文案和回调。移除旧 AI 类型、全局通知、底层 renderer 类型、其外部编辑结果和建议视口枚举。根入口净增 2 个导出且运行时减 2。 |
+| 2026-12-24 | `@md-editor/editor/internals` | 71 → 68 | 58 → 58 | 9 个建议符号改用通用名称，3 个图片插入类型迁入正式入口。 |
+| 2026-12-24 | `@md-editor/editor/react` | 2 → 2 | 2 → 1 | `CodeMirrorEditorProps` 按显式 type-only 导出计数。 |
+| 2026-12-24 | `@md-editor/plugin-sdk/syntax` | 49 → 50 | 10 → 10 | `GraphicalCodeBlockEditorRequest` 是编辑器端口与插件宿主共享的路由输入；其中 `target` 区分记录、选区与创建。 |
 | 2026-11-21 | `@md-editor/shared/mdx`（新增入口） / `@md-editor/plugin-sdk/mdx`（删除入口） | 新入口 7 / 0 | 0 | MDX 组件契约词表迁入 `shared`：`core` 的 `EditorRuntime.mdxComponents` 需要该类型，而 core 不能反向依赖 `plugin-sdk`（会把它及其 CodeMirror/Lezer peer 拖进"只装 core"的消费者）。类型只此一处定义，8 处调用方已全部改导入。 |
 | 2026-11-21 | `@md-editor/shared` | 7 → 11 | 3 → 7 | 标题锚点规范实现（`slugifyHeading` / `headingSlugSource` / `createHeadingSlugAllocator` / `EMPTY_HEADING_SLUG`）。放在 `shared` 而不是 `/internals`：它是 `markdown-fidelity` 与 `compiler` 的共同祖先，必须被两个包**正式引用**，否则又会出现两套实现。 |
 | 2026-11-21 | `@md-editor/editor` | 126 → 132 | 76 → 77 | 官方主题通道：`compileEditorTheme` + `EditorTheme` / `EditorThemeColors` / `EditorThemeTypography` / `EditorThemeGeometry` / `ThemeVariables`。必须留在主入口——主题是使用者会直接写的 API，下沉到 `/internals` 等于让每个宿主自建变量映射。 |
@@ -249,7 +251,7 @@
 | 2026-11-28 | `@md-editor/core` | 108 → 118 | 38 → 41 | 外部磁盘变更的三向裁决与同篇文档核对：`decideExternalDiskChange` / `mergeMarkdownVersions` / `diffMarkdownChanges`（值）与 `DiskDocumentState` / `ExternalDiskDecision` / `ExternalConflictReason` / `ThreeWayMergeResult` / `MarkdownTextChange` / `ReconcileExternalContentInput` / `SaveConflictReason`（类型）。必须留在主入口而不是 `/internals`：这是宿主通用的编辑语义契约（刷新 / 安全合并 / 冲突），任何实现了「打开—保存」的宿主都要用同一份判定，否则 web / uTools / 移动端会各自写一份漂移的实现。磁盘 IO、版本令牌、落盘守卫仍留在宿主层（`packages/file-system` + 各端原生适配器）。 |
 | 2026-12-04 | `@md-editor/editor` | 55 → 57 | 9 → 9 | 本地 MCP 桥的落地契约：`SelectionReplacementRequest` / `SelectionReplacementResult`（均为类型，`CodeMirrorEditorPorts` 上新增 `applySelectionReplacement` 方法）。必须留在主入口：外部接入层（MCP 桥、AI 建议、插件）只应提供「版本 + 范围 + 原文 + 新文本」的意图，由编辑器自己校验过期、处理 IME 组合态并做单事务 + 独立历史落地；下沉到 `/internals` 会让每个接入层各自拼 `view.dispatch`，重新引入「过期写入」与「多步撤销」。版本/范围/原文校验与历史隔离仍留在 `renderer/controller/selection-replacement.ts`。 |
 | 2026-12-04 | `@md-editor/editor` | 55 → 58 | 9 → 9 | 中文排版规范化的端口契约：`CjkTypographyPlan` / `CjkTypographyPlanResult` / `CjkTypographyApplyResult`（均为类型，`CodeMirrorEditorPorts` 上新增 `planCjkTypography` / `applyCjkTypographyPlan` 两个方法）。必须留在主入口：宿主需要「先预览、确认后再单事务落地」的完整契约（计划自带文档版本与原文，过期即拒绝），下沉到 `/internals` 等于让 desktop / web 各自复述过期校验。规则与受保护范围仍在编辑器内部；只导出宿主真正消费的三个类型，`CjkTypographyEdit` / `CjkTypographyRange` 不对外。 |
-| 2026-12-20 | `@md-editor/editor` | 66 → 66 | 10 → 10 | 选区替换请求 `SelectionReplacementRequest` 增加可选的 `highlightInserted`（默认 `false`），供听写宿主请求短暂的视图层落笔淡高亮。导出面数量零变化；高亮由编辑器内部 `dictationLandingHighlight` 状态字段持有，清除交易 `addToHistory(false)`，任何后续 `docChanged` / 销毁立即清理，不进入 Undo 历史。 |
+| 2026-12-20 | `@md-editor/editor` | 66 → 66 | 10 → 10 | 选区替换请求 `SelectionReplacementRequest` 增加可选的 `highlightInserted`（默认 `false`），供宿主请求短暂的视图层插入范围临时高亮。导出面数量零变化；高亮由编辑器内部 `insertionHighlight` 状态字段持有，清除交易 `addToHistory(false)`，任何后续 `docChanged` / 销毁立即清理，不进入 Undo 历史。 |
 | 2026-12-20 | `@md-editor/editor` | 66 → 66 | 10 → 10 | 只读选区元数据端口：`CodeMirrorEditorPorts` 上新增**可选**的 `getSelectionRangeCount` 与 `getSelectionClientRect` 两个方法，用于宿主在“多光标不做整段替换”和“浮层避让插入点”时读取真实编辑器状态，避免宿主自行操作 DOM 光标层或从单选区快照猜测多光标。方法保持可选，已有第三方 ports 实现无需补方法；缺失时调用方安全降级。导出面零变化，不新增类型导出。 |
 | 2026-12-22 | `@md-editor/editor` | 66 → 67 | 10 → 10 | MDX 模式策略公开类型：`MdxModePolicy`（`boolean | "auto"`，类型）。`mdxMode` 创建选项与 `setPortsMdxMode` 扩展接受 `"auto"`，由编辑器按增量组件候选自动启用 MDX 解析；属于宿主可配置项的公开类型扩展，必须留在主入口供 desktop / web / 第三方 React 宿主共用同一契约，故显式抬高 type 预算并登记本行。 |
 | 2026-12-09 | `@md-editor/editor` | 66 → 66 | 10 → 10 | `THEME_VARIABLES` 契约条数 71 → 82（入口导出面零变化）：UI 重设计 Wave 1 已在 `@md-editor/app-ui` 的 6 套内置主题里下发 `--theme-hairline` / `--theme-hairline-soft` / `--theme-code-head` / `--theme-info(-bg)` / `--theme-tip(-bg)` / `--theme-important(-bg)` / `--theme-warning(-bg)` 共 11 个语义令牌，但编辑器侧契约未登记，导致 `style-ownership.test.ts` 的双向断言（用到的必须已登记、登记的必须被使用）无法同时成立。Wave 2 的正文块级样式（提示卡片 / 引用块 / 代码块 / 表格）正是这 11 个令牌的消费者，故本轮补登记；它们属于渲染器样式契约而非入口 API，不得迁入 `/internals`。 |
@@ -308,3 +310,5 @@ markdownlint 离开 app-ui 子入口 → 661 036（`apps/desktop/scripts/bundle-
 后续把 `view.toggleSource` 的内置绑定补上时又新增了 1 个 value 常量 `TOGGLE_SOURCE_SHORTCUT`
 （107 → 108 / 37 → 38），同样零 type 增长。
 `KeymapDescriptor` 从 `index.ts` 移到 `src/keymap.ts` 并由包根再导出，导入路径不变。
+
+公开图片插入的输入、选项和回调类型从 `@md-editor/editor` 主入口获取；它们由宿主直接提供或消费，不再属于 `/internals` 白名单。测试入口的 harness 渲染器类型明确限定测试所需端口，稳定主入口不导出底层渲染器协议。

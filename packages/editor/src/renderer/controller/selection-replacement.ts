@@ -13,13 +13,13 @@
  * 与 `document-protocol.ts` 同一协作者范式：不持有状态，视图与文档版本由 controller 通过
  * 窄 context 提供；落地走 `commitIsolatedViewEdit` 的单事务原语。
  *
- * ## 落笔淡高亮（dictationLandingHighlight）
+ * ## 插入范围临时高亮（insertionHighlight）
  *
- * 可选字段 `highlightInserted` 让听写类写入在正文落笔瞬间获得一次克制的墨色淡出标记。
- * 标记是视图层装饰（`StateField<DecorationSet>` + `StateEffect`），不写入文档，也不进入
- * Undo 历史；清除交易显式标注 `Transaction.addToHistory.of(false)`。任何后续文档变更
- *（继续输入、撤销/重做、新一次写入）都会在同一个 StateField 更新里立即撤掉旧装饰并
- * 取消旧定时器；视图销毁同样立即取消定时器，避免残留与泄漏。
+ * 可选字段 `highlightInserted` 让宿主在替换成功后为非空插入范围请求一次克制的
+ * 临时视图反馈，默认关闭。标记是视图层装饰（`StateField<DecorationSet>` + `StateEffect`），
+ * 不写入文档，也不进入 Undo 历史；清除交易显式标注 `Transaction.addToHistory.of(false)`。
+ * 任何后续文档变更（继续输入、撤销/重做、新一次写入）都会在同一个 StateField 更新里立即
+ * 撤掉旧装饰并取消旧定时器；视图销毁同样立即取消定时器，避免残留与泄漏。
  */
 
 import {
@@ -31,12 +31,22 @@ import {
 } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, type DecorationSet } from "@codemirror/view";
 import type { DocumentProtocolContext } from "./document-protocol.ts";
-import { commitIsolatedViewEdit } from "./isolated-edit-commit.ts";
+import { normalizeLineEndings } from "@md-editor/shared";
+import {
+  planBlockInsertion,
+  type InsertBlockInput,
+} from "../../wysiwyg/editing/block-insertion.ts";
 
 /** 端口只需要协议上下文里的视图、文档版本、生命周期与组合输入态。 */
 export type SelectionReplacementPortContext = Pick<
   DocumentProtocolContext,
-  "view" | "documentGeneration" | "contentRevision" | "destroyed" | "compositionActive"
+  | "view"
+  | "clientId"
+  | "commitIsolatedEdit"
+  | "documentGeneration"
+  | "contentRevision"
+  | "destroyed"
+  | "compositionActive"
 >;
 
 /**
@@ -45,17 +55,27 @@ export type SelectionReplacementPortContext = Pick<
  * `documentGeneration` / `contentRevision` / `from` / `to` / `originalText` 是**授权时的依据**，
  * 缺一不可：只比版本会漏掉「版本同步但范围换了」，只比原文会漏掉「范围外改了文档」。
  */
-export interface SelectionReplacementRequest {
+export interface EditorSelectionSnapshot {
+  readonly clientId: string;
   readonly documentGeneration: number;
   readonly contentRevision: number;
   readonly from: number;
   readonly to: number;
+  readonly text: string;
+  readonly head: number;
+  readonly anchor: number;
+}
+
+export interface SelectionReplacementRequest extends Pick<
+  EditorSelectionSnapshot,
+  "clientId" | "documentGeneration" | "contentRevision" | "from" | "to"
+> {
   /** 授权时该范围里的原文；落地时逐字符比对。 */
   readonly originalText: string;
   /** 用于替换的新文本（可以是空串 = 删除选区）。 */
   readonly replacement: string;
   /**
-   * 落笔后是否对插入的非空区间做一次短暂淡高亮（默认 `false`）。
+   * 替换成功后是否对插入的非空区间做一次短暂高亮（默认 `false`）。
    *
    * 仅作为视图层反馈：不改变文档内容、不新增 Undo 历史条目。
    */
@@ -73,38 +93,50 @@ export type SelectionReplacementResult =
   | { readonly status: "stale"; readonly reason: "document" | "selection" | "original-text" }
   /** 组合输入（IME）进行中：推迟到组合结束后由宿主重试，绝不打断拼音上屏。 */
   | { readonly status: "composing" }
+  | { readonly status: "noop" }
+  | { readonly status: "rejected" }
   | { readonly status: "destroyed" };
 
-/** 正常动效时长；与 `core-css.ts` 的 `ink-dictation-land` 动画时长保持一致。 */
-export const DICTATION_LANDING_HIGHLIGHT_MS = 480;
+export type InsertBlockResult =
+  | SelectionReplacementResult
+  | { readonly status: "invalid-block" }
+  | { readonly status: "unsupported-position" };
+
+type SelectionTarget = Pick<
+  SelectionReplacementRequest,
+  "clientId" | "documentGeneration" | "contentRevision" | "from" | "to" | "originalText"
+>;
+
+/** 正常动效时长；与 `core-css.ts` 的 `md-insertion-highlight-fade` 动画时长保持一致。 */
+export const INSERTION_HIGHLIGHT_MS = 480;
 /** `prefers-reduced-motion: reduce` 下不做渐变动画，仅静态轻显这一段时长。 */
-export const DICTATION_LANDING_HIGHLIGHT_REDUCED_MS = 240;
+export const INSERTION_HIGHLIGHT_REDUCED_MS = 240;
 
-const DICTATION_HIGHLIGHT_CLASS = "cm-dictation-inserted";
-const DICTATION_HIGHLIGHT_ATTR = "data-dictation-inserted";
+const INSERTION_HIGHLIGHT_CLASS = "cm-md-insertion-highlight";
+const INSERTION_HIGHLIGHT_ATTR = "data-insertion-highlight";
 
-interface DictationHighlightPayload {
+interface InsertionHighlightPayload {
   readonly token: object;
   readonly from: number;
   readonly to: number;
 }
 
-interface DictationHighlightSpec extends Record<string, unknown> {
+interface InsertionHighlightSpec extends Record<string, unknown> {
   readonly class: string;
   readonly attributes: Readonly<Record<string, string>>;
-  readonly dictationLandingToken: object;
+  readonly insertionHighlightToken: object;
 }
 
-const setDictationLandingHighlightEffect = StateEffect.define<DictationHighlightPayload>();
-const clearDictationLandingHighlightEffect = StateEffect.define<object>();
+const setInsertionHighlightEffect = StateEffect.define<InsertionHighlightPayload>();
+const clearInsertionHighlightEffect = StateEffect.define<object>();
 
 const activeHighlightTimers = new Map<object, ReturnType<typeof setTimeout>>();
 
 function decorationToken(decorations: DecorationSet): object | null {
   let token: object | null = null;
   decorations.between(0, Number.MAX_SAFE_INTEGER, (_from, _to, value) => {
-    const candidate = (value.spec as { readonly dictationLandingToken?: unknown })
-      .dictationLandingToken;
+    const candidate = (value.spec as { readonly insertionHighlightToken?: unknown })
+      .insertionHighlightToken;
     if (typeof candidate === "object" && candidate !== null) {
       token = candidate;
       return false;
@@ -115,7 +147,7 @@ function decorationToken(decorations: DecorationSet): object | null {
 }
 
 function activeTokenInState(state: EditorState): object | null {
-  const decorations = state.field(dictationLandingHighlightField, false);
+  const decorations = state.field(insertionHighlightField, false);
   return decorations ? decorationToken(decorations) : null;
 }
 
@@ -128,23 +160,23 @@ function cancelHighlightTimer(token: object | null): void {
 }
 
 /**
- * 视图层落笔淡高亮状态。
+ * 视图层插入范围临时高亮状态。
  *
  * 更新优先级：同事务携带显式设置效果（写入交易本身）时建立新装饰；清除效果只撤掉
  * 匹配的 token，迟到的旧清除不会误伤新一次写入；其余任何 `tr.docChanged` 立即清空。
  */
-export const dictationLandingHighlightField = StateField.define<DecorationSet>({
+export const insertionHighlightField = StateField.define<DecorationSet>({
   create() {
     return Decoration.none;
   },
   update(decorations, transaction) {
-    let setValue: DictationHighlightPayload | null = null;
+    let setValue: InsertionHighlightPayload | null = null;
     let clearToken: object | null = null;
     let sawClear = false;
     for (const effect of transaction.effects) {
-      if (effect.is(setDictationLandingHighlightEffect)) {
+      if (effect.is(setInsertionHighlightEffect)) {
         setValue = effect.value;
-      } else if (effect.is(clearDictationLandingHighlightEffect)) {
+      } else if (effect.is(clearInsertionHighlightEffect)) {
         sawClear = true;
         clearToken = effect.value;
       }
@@ -157,10 +189,10 @@ export const dictationLandingHighlightField = StateField.define<DecorationSet>({
       if (from >= to) {
         return Decoration.none;
       }
-      const spec: DictationHighlightSpec = {
-        class: DICTATION_HIGHLIGHT_CLASS,
-        attributes: { [DICTATION_HIGHLIGHT_ATTR]: "true" },
-        dictationLandingToken: setValue.token,
+      const spec: InsertionHighlightSpec = {
+        class: INSERTION_HIGHLIGHT_CLASS,
+        attributes: { [INSERTION_HIGHLIGHT_ATTR]: "true" },
+        insertionHighlightToken: setValue.token,
       };
       return Decoration.set([Decoration.mark(spec).range(from, to)]);
     }
@@ -207,15 +239,13 @@ function prefersReducedMotion(): boolean {
 
 function scheduleHighlightClear(view: RendererView, token: object): void {
   cancelHighlightTimer(token);
-  const delay = prefersReducedMotion()
-    ? DICTATION_LANDING_HIGHLIGHT_REDUCED_MS
-    : DICTATION_LANDING_HIGHLIGHT_MS;
+  const delay = prefersReducedMotion() ? INSERTION_HIGHLIGHT_REDUCED_MS : INSERTION_HIGHLIGHT_MS;
   const handle = globalThis.setTimeout(() => {
     activeHighlightTimers.delete(token);
     try {
       if (activeTokenInState(view.state) !== token) return;
       view.dispatch({
-        effects: clearDictationLandingHighlightEffect.of(token),
+        effects: clearInsertionHighlightEffect.of(token),
         annotations: [Transaction.addToHistory.of(false)],
       });
     } catch {
@@ -227,19 +257,19 @@ function scheduleHighlightClear(view: RendererView, token: object): void {
 
 type RendererView = Pick<SelectionReplacementPortContext["view"], "state" | "dispatch">;
 
-/** 立即取消当前视图状态上残留的落笔高亮定时器（视图销毁时调用）。 */
-export function disposeDictationLandingHighlight(state: EditorState): void {
+/** 立即取消当前视图状态上残留的插入高亮定时器（视图销毁时调用）。 */
+export function disposeInsertionHighlight(state: EditorState): void {
   cancelHighlightTimer(activeTokenInState(state));
 }
 
 /**
- * 落笔高亮扩展：StateField + 视图销毁清理插件。
+ * 插入范围高亮扩展：StateField + 视图销毁清理插件。
  *
  * 有真实 `EditorView` 时由插件 `destroy()` 取消定时器；状态替身视图没有插件生命周期，
- * 由控制器销毁路径显式调用 `disposeDictationLandingHighlight`。
+ * 由控制器销毁路径显式调用 `disposeInsertionHighlight`。
  */
-export const dictationLandingHighlightExtension: Extension = [
-  dictationLandingHighlightField,
+export const insertionHighlightExtension: Extension = [
+  insertionHighlightField,
   ViewPlugin.fromClass(
     class {
       readonly #view: EditorView;
@@ -249,7 +279,7 @@ export const dictationLandingHighlightExtension: Extension = [
       }
 
       destroy(): void {
-        disposeDictationLandingHighlight(this.#view.state);
+        disposeInsertionHighlight(this.#view.state);
       }
     },
   ),
@@ -261,14 +291,15 @@ export const dictationLandingHighlightExtension: Extension = [
  * 顺序刻意如此：先判生命周期（销毁后视图不可用），再判文档版本，最后才读视图文本 ——
  * 前两步失败时不需要触碰视图状态。
  */
-export function applySelectionReplacement(
+function validateSelectionTarget(
   context: SelectionReplacementPortContext,
-  request: SelectionReplacementRequest,
-): SelectionReplacementResult {
+  request: SelectionTarget,
+): Extract<SelectionReplacementResult, { status: "stale" | "composing" | "destroyed" }> | null {
   if (context.destroyed) {
     return { status: "destroyed" };
   }
   if (
+    request.clientId !== context.clientId ||
     request.documentGeneration !== context.documentGeneration ||
     request.contentRevision !== context.contentRevision
   ) {
@@ -291,18 +322,49 @@ export function applySelectionReplacement(
     return { status: "composing" };
   }
 
-  const highlightToken: object | null =
-    request.highlightInserted === true && request.replacement.length > 0 ? {} : null;
-  const insertedTo = request.from + request.replacement.length;
-  commitIsolatedViewEdit(context.view, {
-    changes: { from: request.from, to: request.to, insert: request.replacement },
+  return null;
+}
+
+export function insertBlock(
+  context: SelectionReplacementPortContext,
+  block: InsertBlockInput,
+  snapshot: EditorSelectionSnapshot,
+): InsertBlockResult {
+  if (!snapshot) return { status: "stale", reason: "document" };
+  const invalid = validateSelectionTarget(context, { ...snapshot, originalText: snapshot.text });
+  if (invalid) return invalid;
+  const { from, to, text } = snapshot;
+  const plan = planBlockInsertion(context.view.state, from, to, block);
+  if (plan.status !== "planned") return { status: plan.status };
+  if (plan.insert === text) return { status: "noop" };
+  return context.commitIsolatedEdit({
+    changes: { from, to, insert: plan.insert },
+    userEvent: "edit.insertBlock",
+    selection: { anchor: plan.anchor },
+  })
+    ? { status: "applied", from, to, insertedLength: plan.insert.length }
+    : { status: "rejected" };
+}
+
+export function applySelectionReplacement(
+  context: SelectionReplacementPortContext,
+  request: SelectionReplacementRequest,
+): SelectionReplacementResult {
+  const invalid = validateSelectionTarget(context, request);
+  if (invalid) return invalid;
+  const replacement = normalizeLineEndings(request.replacement);
+  if (replacement === request.originalText) return { status: "noop" };
+  const highlightToken = request.highlightInserted && replacement.length > 0 ? {} : null;
+  const insertedTo = request.from + replacement.length;
+  const committed = context.commitIsolatedEdit({
+    changes: { from: request.from, to: request.to, insert: replacement },
     userEvent: "edit.selectionReplacement",
     selection: { anchor: insertedTo },
     ...(highlightToken === null
       ? {}
       : {
           effects: [
-            setDictationLandingHighlightEffect.of({
+            setInsertionHighlightEffect.of({
               token: highlightToken,
               from: request.from,
               to: insertedTo,
@@ -310,6 +372,7 @@ export function applySelectionReplacement(
           ],
         }),
   });
+  if (!committed) return { status: "rejected" };
   if (highlightToken !== null) {
     scheduleHighlightClear(context.view, highlightToken);
   }
@@ -318,6 +381,6 @@ export function applySelectionReplacement(
     status: "applied",
     from: request.from,
     to: request.to,
-    insertedLength: request.replacement.length,
+    insertedLength: replacement.length,
   };
 }

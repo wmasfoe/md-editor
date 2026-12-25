@@ -54,6 +54,7 @@ vi.mock("../src/app/ai/desktop-ai-service", () => ({
   },
 }));
 vi.mock("../src/app/runtime/editor-runtime", () => ({
+  mdxComponents: { getByComponentName: () => undefined, list: () => [] },
   runtime: {
     document: {
       getSnapshot: () => mocks.snapshot,

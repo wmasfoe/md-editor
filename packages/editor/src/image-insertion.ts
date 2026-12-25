@@ -2,20 +2,17 @@ import type { DocumentState } from "@md-editor/core";
 import type { CodeMirrorEditorExternalEditResult } from "./bridge.ts";
 import type { ExternalEditRequest } from "./renderer/types.ts";
 
-/** @internal */
 export interface ImageInsertionInput {
   readonly src: string;
   readonly alt: string;
 }
 
-/** @internal */
 export interface ImageInsertionOptions {
   readonly layout?: "inline" | "block";
 }
 
 /**
  * Prepared before asynchronous storage; an outdated insertion never overwrites later edits.
- * @internal
  */
 export type PreparedImageInsertion = (
   image: ImageInsertionInput,
@@ -39,7 +36,7 @@ export function prepareImageInsertion(
   const operationId = `image:${nextImageOperation++}`;
   let consumed = false;
   return (image) => {
-    if (consumed) return { status: "cancelled", reason: "superseded" };
+    if (consumed) return { status: "cancelled", operationId, reason: "superseded" };
     consumed = true;
     const current = document.getSnapshot();
     if (
@@ -49,6 +46,7 @@ export function prepareImageInsertion(
     ) {
       return {
         status: "stale",
+        operationId,
         actualGeneration: current.documentGeneration,
         actualContentRevision: current.contentRevision,
       };

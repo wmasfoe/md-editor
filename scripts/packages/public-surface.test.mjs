@@ -27,7 +27,7 @@ const MATRIX_PATH = "docs/agent/architecture/public_api_extensibility_matrix.md"
  * 增减条目必须同时改 matrix 白名单与本表（两者都是人工确认的出口）。
  */
 const INTERNAL_ENTRY_EXPECTATIONS = {
-  "@md-editor/editor/internals": { file: "packages/editor/src/internals.ts", exportCount: 71 },
+  "@md-editor/editor/internals": { file: "packages/editor/src/internals.ts", exportCount: 68 },
   "@md-editor/shared/internals": { file: "packages/shared/src/internals.ts", exportCount: 2 },
 };
 
@@ -42,6 +42,18 @@ const formatList = (list) =>
 
 test("每个公开入口都能被解析", () => {
   assert.deepEqual(problems, [], `入口解析失败：\n${problems.join("\n")}`);
+});
+
+test("@md-editor/editor/react 的显式 type-only 重导出按 type 计", () => {
+  const reactExports = surface["@md-editor/editor/react"];
+  assert.deepEqual(
+    reactExports.find((item) => item.name === "CodeMirrorEditor"),
+    { name: "CodeMirrorEditor", kind: "value" },
+  );
+  assert.deepEqual(
+    reactExports.find((item) => item.name === "CodeMirrorEditorProps"),
+    { name: "CodeMirrorEditorProps", kind: "type" },
+  );
 });
 
 test("入口集合与快照一致（新增/删除子入口必须改快照）", () => {
@@ -222,7 +234,6 @@ test("X-3：/internals 与 /testing 无交集（两套非正式出口不得重�
 });
 
 test("X-2：/internals 的每个导出都带 @internal（ts.createProgram 枚举，非正则代理）", async () => {
-  const fs = await import("node:fs");
   const path = await import("node:path");
   const ts = (await import("typescript")).default;
 
@@ -264,7 +275,6 @@ test("X-2：/internals 的每个导出都带 @internal（ts.createProgram 枚举
       );
     }
 
-    const internalsText = fs.readFileSync(internalsPath, "utf8");
     const missing = [];
     for (const symbol of exported) {
       const resolved =
@@ -274,10 +284,11 @@ test("X-2：/internals 的每个导出都带 @internal（ts.createProgram 枚举
         declaration !== undefined &&
         ts.getJSDocTags(declaration).some((tag) => tag.tagName.getText() === "internal");
       // 外部包类型没有"本仓声明"可挂标记，改在 internals.ts 的导出条目上标注。
-      const markedOnSpecifier = new RegExp(
-        `@internal[\\s\\S]{0,60}?\\b${symbol.getName()}\\b`,
-        "u",
-      ).test(internalsText);
+      const markedOnSpecifier = symbol.declarations?.some(
+        (node) =>
+          ts.isExportSpecifier(node) &&
+          ts.getJSDocTags(node).some((tag) => tag.tagName.getText() === "internal"),
+      );
       if (!markedOnDeclaration && !markedOnSpecifier) missing.push(symbol.getName());
     }
     assert.deepEqual(missing, [], `${entryId} 以下导出缺少 @internal 标注：${missing.join(", ")}`);

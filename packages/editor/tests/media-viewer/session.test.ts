@@ -140,6 +140,39 @@ describe("编辑入口（AC4）", () => {
 });
 
 describe("缩放与平移（AC6 / AC7）", () => {
+  it("按 panMargin 限制拖拽时的最小重叠，默认保持 10%", () => {
+    for (const [panMargin, expectedX] of [
+      [undefined, 900],
+      [0, 1000],
+      [0.1, 900],
+      [0.4, 600],
+      [-0.5, 1500],
+      [-Number.MAX_VALUE, 5000],
+      [5, 0],
+      [Number.MAX_VALUE, 0],
+      [Number.NaN, 900],
+      [Number.POSITIVE_INFINITY, 900],
+      [Number.NEGATIVE_INFINITY, 900],
+    ] as const) {
+      const { session, overlay } = createHarness({
+        zoomPan: panMargin === undefined ? {} : { panMargin },
+      });
+      session.handlePointerDown({ clientX: 0, clientY: 0 });
+      session.handlePointerMove({ clientX: 5000, clientY: 0 });
+      expect(overlay.transforms.at(-1)?.x).toBe(expectedX);
+    }
+  });
+
+  it("每轴按缩放后内容和视口较小尺寸计算余量", () => {
+    const { session, overlay } = createHarness({ zoomPan: { panMargin: 0.2 } });
+    overlay.viewport = { width: 1000, height: 500 };
+    overlay.content = { width: 400, height: 100 };
+    session.handleResize(); // fit width = 2.5; scaled content is 1000 × 250.
+    session.handlePointerDown({ clientX: 0, clientY: 0 });
+    session.handlePointerMove({ clientX: 5000, clientY: 5000 });
+    expect(overlay.transforms.at(-1)).toEqual({ scale: 2.5, x: 800, y: 450 });
+  });
+
   it("滚轮向上缩放：scale 增大且 preventDefault（防页面级缩放）", () => {
     const { session, overlay } = createHarness();
     const prevented = { value: false };

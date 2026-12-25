@@ -1,7 +1,7 @@
-import type { MdxComponentRegistry } from "@md-editor/shared/mdx";
 import type { Disposable } from "@md-editor/shared";
 
 import type { DocumentSnapshot, DocumentState } from "./document-state.ts";
+import type { Unsubscribe } from "./types/snapshot.ts";
 import type { KeymapDescriptor } from "./keymap.ts";
 import { MARKDOWN_FORMATTING_KEYMAPS } from "./keymap.ts";
 
@@ -16,12 +16,22 @@ export * from "./raw-fragments.ts";
 export * from "./session/index.ts";
 export { validateKeymapKey } from "./keymap-validation.ts";
 
+/** 命令处理结果：`false` 表示未处理；`void`/`true` 表示已受理。 */
+type CommandResult = boolean | void | Promise<boolean | void>;
+
 export interface CommandContext {
   readonly document: DocumentState;
   readonly actions?: EditorActionHandlers;
 }
 
-export type CommandHandler = (context: CommandContext) => void | Promise<void>;
+/**
+ * 命令处理器。
+ *
+ * 返回 `false` 表示本次没有处理（例如所需 handler 缺失、当前受限或操作被拒绝）；
+ * 返回 `undefined`/`void` 或 `true` 表示命令已被受理并由处理器处理。
+ * 注意：`handled` 不代表文档事务已经提交或副作用成功。
+ */
+export type CommandHandler = (context: CommandContext) => CommandResult;
 
 /**
  * G007 P3-9:命令的 UI 放置声明(从 registry 统一拉取的入口点)。
@@ -46,15 +56,26 @@ export interface CommandDescriptor {
 export interface CommandRegistry {
   register(command: CommandDescriptor): Disposable;
   unregister(id: string): boolean;
+  /**
+   * 执行精确匹配的命令 id。
+   *
+   * 未注册、`when` 不满足/抛异常、handler 缺失或非法、handler 明确返回 `false` 时返回 `false`；
+   * handler 正常返回（含 `void`/异步 `void`）返回 `true`。返回值只表示命令被受理处理，
+   * 不代表文档事务已经提交。
+   */
   dispatch(id: string, context: CommandContext): Promise<boolean>;
   list(): readonly CommandDescriptor[];
   /** G007:按 UI 放置声明查询(不过滤 when) */
   listByPlacement(placement: CommandPlacement): readonly CommandDescriptor[];
-  /** G007:按 when 过滤 + 分组排序;placement 缺省 = 全部可用命令 */
+  /** G007:按 when + handler 可用性过滤 + 分组排序;placement 缺省 = 全部可用命令 */
   listAvailable(
     context: CommandContext,
     placement?: CommandPlacement,
   ): readonly CommandDescriptor[];
+  /** 注册/注销后的变更通知（版本号见 `version`）。 */
+  subscribe(listener: () => void): Unsubscribe;
+  /** 注册内容版本号；仅在实际注册或注销成功时递增。 */
+  readonly version: number;
 }
 
 export interface KeymapRegistry {
@@ -93,9 +114,10 @@ export interface FeatureRegistry {
 /**
  * 域内内置命令的 id 联合。
  *
- * 只登记 Markdown 编辑领域内的命令：格式化、块操作、查找替换、lint、视图轴、表格、MDX、
+ * 只登记 Markdown 编辑领域内的通用命令：格式化、块操作、查找替换、lint、视图轴、
  * 导出与链接检查。宿主自有命令（新建/打开/保存、设置、关于、侧栏、AI 写作、文档历史）
- * 由应用层注册（见 `@md-editor/app-ui` 的 `host-commands`），core 不认识这些 id ——
+ * 以及产品特定的插入 UI/模板命令（表格、MDX 组件菜单、Mermaid 模板）由应用层注册
+ * （见 `@md-editor/app-ui` 的 `host-commands`），core 不认识这些 id ——
  * 否则任何外部宿主都会被 Inkpoint 的功能清单牵着走。
  */
 export type BuiltInCommandId =
@@ -103,8 +125,6 @@ export type BuiltInCommandId =
   | "file.exportPdf"
   | "edit.copyAsHtml"
   | "file.checkLinks"
-  | "mdx.openComponentMenu"
-  | "table.insert"
   | "edit.cjkTypography"
   | "view.toggleSource"
   | "view.showWysiwyg"
@@ -125,8 +145,6 @@ export type BuiltInCommandId =
   | "format.inlineCode"
   | "format.highlight"
   | "format.codeBlock"
-  | "insert.mermaid.flowchart"
-  | "insert.mermaid.sequence"
   | "format.blockquote"
   | "format.bulletList"
   | "format.orderedList"
@@ -140,43 +158,42 @@ export type BuiltInCommandId =
   | "format.paragraph";
 
 /**
- * 域内命令的动作契约：宿主实现哪些都可以，未实现即由命令注册表降级为 no-op。
+ * 域内命令的动作契约：宿主实现哪些都可以；缺失或非法的事件处理器对应命令视为未处理。
  *
- * 只登记 core 认识的动作。宿主自有命令的动作契约由应用层自己定义
- * （`@md-editor/app-ui` 的 `HostCommandActionHandlers`），core 不做各家功能清单的交集。
+ * 只登记 core 认识的动作。宿主自有命令（含表格/MDX/Mermaid 等产品特定插入 UI）的动作契约
+ * 由应用层自己定义（`@md-editor/app-ui` 的 `HostCommandActionHandlers`），core 不做各家
+ * 功能清单的交集。动作返回 `false` 表示未处理；返回 `void`/`true` 表示已受理（不等于已提交）。
  */
 export interface EditorActionHandlers {
-  readonly exportHtml?: () => void | Promise<void>;
-  readonly exportPdf?: () => void | Promise<void>;
-  readonly copyAsHtml?: () => void | Promise<void>;
-  readonly checkLinks?: () => void | Promise<void>;
-  readonly openMdxComponentMenu?: () => void | Promise<void>;
-  readonly openInsertTableDialog?: () => void | Promise<void>;
+  readonly exportHtml?: () => CommandResult;
+  readonly exportPdf?: () => CommandResult;
+  readonly copyAsHtml?: () => CommandResult;
+  readonly checkLinks?: () => CommandResult;
   /**
    * 打开「中文排版规范化」预览：宿主向编辑器索取计划（含受保护源码范围），
    * 先展示 diff，确认后才单事务落地。
    */
-  readonly openCjkTypography?: () => void | Promise<void>;
-  readonly toggleSourceMode?: () => void | Promise<void>;
-  readonly showWysiwygMode?: () => void | Promise<void>;
+  readonly openCjkTypography?: () => CommandResult;
+  readonly toggleSourceMode?: () => CommandResult;
+  readonly showWysiwygMode?: () => CommandResult;
   /** D-2 专注模式开关（同步切换，菜单勾选态在 host action 里镜像） */
-  readonly toggleFocusMode?: () => void | Promise<void>;
+  readonly toggleFocusMode?: () => CommandResult;
   /** D-2 打字机模式开关 */
-  readonly toggleTypewriterMode?: () => void | Promise<void>;
+  readonly toggleTypewriterMode?: () => CommandResult;
   /** D-3 块操作：上移块（复用 `moveBlock`） */
-  readonly moveBlockUp?: () => void | Promise<void>;
+  readonly moveBlockUp?: () => CommandResult;
   /** D-3 块操作：下移块（复用 `moveBlock`） */
-  readonly moveBlockDown?: () => void | Promise<void>;
+  readonly moveBlockDown?: () => CommandResult;
   /** D-3 块操作：复制块（块 range 复制 + 空行归一） */
-  readonly duplicateBlock?: () => void | Promise<void>;
+  readonly duplicateBlock?: () => CommandResult;
   /** D-3 块操作：删除块（走受保护事务，undo 可恢复） */
-  readonly deleteBlock?: () => void | Promise<void>;
-  readonly runMarkdownLint?: () => void | Promise<void>;
-  readonly fixAllMarkdownLint?: () => void | Promise<void>;
-  readonly clearMarkdownLint?: () => void | Promise<void>;
-  readonly executeFormatting?: (commandId: string) => void | Promise<void>;
-  readonly openFind?: () => void | Promise<void>;
-  readonly openReplace?: () => void | Promise<void>;
+  readonly deleteBlock?: () => CommandResult;
+  readonly runMarkdownLint?: () => CommandResult;
+  readonly fixAllMarkdownLint?: () => CommandResult;
+  readonly clearMarkdownLint?: () => CommandResult;
+  readonly executeFormatting?: (commandId: string) => CommandResult;
+  readonly openFind?: () => CommandResult;
+  readonly openReplace?: () => CommandResult;
 }
 
 export interface EditorRuntime {
@@ -184,13 +201,11 @@ export interface EditorRuntime {
   readonly commands: CommandRegistry;
   readonly keymaps: KeymapRegistry;
   readonly features: FeatureRegistry;
-  readonly mdxComponents: MdxComponentRegistry;
   getSnapshot(): DocumentSnapshot;
 }
 
 export interface EditorRuntimeInput {
   readonly document: DocumentState;
-  readonly mdxComponents: MdxComponentRegistry;
   readonly commands?: CommandRegistry;
   readonly keymaps?: KeymapRegistry;
   readonly features?: FeatureRegistry;
@@ -203,25 +218,77 @@ export interface EditorRuntimeInput {
  */
 const COMMAND_ORDER_COLLATOR = new Intl.Collator("en-US");
 
+function isCommandAvailable(command: CommandDescriptor, context: CommandContext): boolean {
+  // 非法/缺失 handler 与受限的 when 一样按不可用处理，避免列表展示或 dispatch 报成功。
+  if (typeof command.run !== "function") {
+    return false;
+  }
+  if (command.when === undefined) {
+    return true;
+  }
+  if (typeof command.when !== "function") {
+    return false;
+  }
+  try {
+    return command.when(context) === true;
+  } catch {
+    // when 抛异常 = 状态异常,按不可用处理(fail-closed)
+    return false;
+  }
+}
+
 export function createCommandRegistry(): CommandRegistry {
   const commands = new Map<string, CommandDescriptor>();
+  const listeners = new Set<() => void>();
+  let version = 0;
+
+  function notifyChange(): void {
+    version += 1;
+    for (const listener of Array.from(listeners)) {
+      if (!listeners.has(listener)) {
+        continue;
+      }
+      try {
+        listener();
+      } catch {
+        // 通知隔离：订阅者异常不能破坏注册表状态或阻断其他订阅者。
+      }
+    }
+  }
 
   return {
+    get version() {
+      return version;
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
     register(command) {
       if (commands.has(command.id)) {
         throw new Error(`Command already registered: ${command.id}`);
       }
       const registration = { ...command };
       commands.set(command.id, registration);
+      notifyChange();
       // A stale cleanup handle must not remove a later registration with the same ID.
       return {
         dispose() {
-          if (commands.get(command.id) === registration) commands.delete(command.id);
+          if (commands.get(command.id) === registration) {
+            commands.delete(command.id);
+            notifyChange();
+          }
         },
       };
     },
     unregister(id) {
-      return commands.delete(id);
+      const deleted = commands.delete(id);
+      if (deleted) {
+        notifyChange();
+      }
+      return deleted;
     },
     async dispatch(id, context) {
       const command = commands.get(id);
@@ -231,9 +298,14 @@ export function createCommandRegistry(): CommandRegistry {
         console.warn("[Command Dispatch] Command not found:", id);
         return false;
       }
+      if (!isCommandAvailable(command, context)) {
+        return false;
+      }
       // 成功路径不产生任何控制台输出：发布给宿主的库不应污染宿主控制台。
-      await command.run(context);
-      return true;
+      // `false` 是处理器明确声明本次未处理；`void`/`undefined`/`true` 都表示已受理。
+      // 返回值不代表文档事务已经提交。
+      const result = await command.run(context);
+      return result !== false;
     },
     list() {
       return [...commands.values()];
@@ -253,15 +325,7 @@ export function createCommandRegistry(): CommandRegistry {
         } else if ((command.placement?.length ?? 0) === 0) {
           return false;
         }
-        if (command.when === undefined) {
-          return true;
-        }
-        try {
-          return command.when(context);
-        } catch {
-          // when 抛异常 = 状态异常,按不可用处理(fail-closed)
-          return false;
-        }
+        return isCommandAvailable(command, context);
       });
       return Object.freeze(
         [...available].toSorted(
@@ -361,8 +425,9 @@ export function createBuiltInEditorFeature(): FeatureDescriptor {
     id: "editor.built-in",
     title: "Built-in editor commands",
     setup(context) {
-      // 宿主自有命令（新建/打开/保存、文档历史、设置、关于、侧栏、AI 写作）不在这里注册：
-      // 它们属于应用层，见 `@md-editor/app-ui` 的 `host-commands`。
+      // 宿主自有命令（新建/打开/保存、文档历史、设置、关于、侧栏、AI 写作）以及产品特定的
+      // 表格/MDX/Mermaid 插入 UI 不在这里注册：它们属于应用层，见 `@md-editor/app-ui`
+      // 的 `host-commands`。
       registerActionCommand(context.commands, "file.exportHtml", "Export as HTML", "exportHtml", {
         group: "文件",
         keywords: ["导出", "html", "export", "web"],
@@ -384,20 +449,6 @@ export function createBuiltInEditorFeature(): FeatureDescriptor {
           group: "工具",
           keywords: ["链接", "检查", "lint", "link", "check"],
         },
-      );
-      registerActionCommand(
-        context.commands,
-        "mdx.openComponentMenu",
-        "Insert MDX Component",
-        "openMdxComponentMenu",
-        { group: "插入", keywords: ["mdx", "组件", "component"] },
-      );
-      registerActionCommand(
-        context.commands,
-        "table.insert",
-        "Insert Table",
-        "openInsertTableDialog",
-        { group: "插入", keywords: ["表格", "table", "insert"] },
       );
       // 中文排版规范化：只处理选区内的 Han/Latin 间距与常见标点宽度，语法保护归编辑器。
       // 与块操作同一范式：本批**不绑默认快捷键**，只注册命令（命令面板可搜、可自行配置）。
@@ -472,22 +523,6 @@ export function createBuiltInEditorFeature(): FeatureDescriptor {
         commandId: "lint.run",
       });
 
-      // The host forwards creation to the editor, which owns the draft and insertion transaction.
-      for (const [id, title] of [
-        ["insert.mermaid.flowchart", "New Mermaid Flowchart"],
-        ["insert.mermaid.sequence", "New Mermaid Sequence Diagram"],
-      ] as const) {
-        context.commands.register({
-          id,
-          title,
-          placement: ["command-palette"],
-          group: "插入",
-          keywords: ["mermaid", "diagram", "图表", "流程图", "时序图"],
-          run(ctx) {
-            return ctx.actions?.executeFormatting?.(id);
-          },
-        });
-      }
       context.keymaps.register({
         id: "lint.fixAll",
         key: "Shift-Alt-F",
@@ -500,16 +535,6 @@ export function createBuiltInEditorFeature(): FeatureDescriptor {
         commandId: "view.toggleSource",
         // 编辑器内核自己装这个绑定：桥接层同时持有文档状态与渲染器，两阶段切换能自洽完成。
         owner: "editor",
-      });
-      context.keymaps.register({
-        id: "mdx.openComponentMenu",
-        key: "Mod-Shift-M",
-        commandId: "mdx.openComponentMenu",
-      });
-      context.keymaps.register({
-        id: "table.insert",
-        key: "Mod-Alt-T",
-        commandId: "table.insert",
       });
     },
   };
@@ -524,9 +549,15 @@ export function createMarkdownFormattingFeature(): FeatureDescriptor {
         context.commands.register({
           id: descriptor.id,
           title,
+          placement: ["command-palette"],
           group: "格式",
-          run(ctx) {
-            return ctx.actions?.executeFormatting?.(descriptor.id);
+          when: (commandContext) => typeof commandContext.actions?.executeFormatting === "function",
+          run(commandContext) {
+            const handler = commandContext.actions?.executeFormatting;
+            if (typeof handler !== "function") {
+              return false;
+            }
+            return handler(descriptor.id);
           },
         });
         // 描述符已带 owner: "editor"：格式化键位由编辑器内核自己装，宿主不要重复绑。
@@ -544,29 +575,43 @@ export function createEditorSearchFeature(): FeatureDescriptor {
       context.commands.register({
         id: "editor.find",
         title: "Find in Document",
+        placement: ["command-palette"],
         group: "编辑",
-        run(ctx) {
-          return ctx.actions?.openFind?.();
+        when: (commandContext) => typeof commandContext.actions?.openFind === "function",
+        run(commandContext) {
+          const handler = commandContext.actions?.openFind;
+          if (typeof handler !== "function") {
+            return false;
+          }
+          return handler();
         },
       });
       context.keymaps.register({
         id: "editor.find",
         key: "Mod-f",
         commandId: "editor.find",
+        owner: "editor",
       });
 
       context.commands.register({
         id: "editor.replace",
         title: "Replace in Document",
+        placement: ["command-palette"],
         group: "编辑",
-        run(ctx) {
-          return ctx.actions?.openReplace?.();
+        when: (commandContext) => typeof commandContext.actions?.openReplace === "function",
+        run(commandContext) {
+          const handler = commandContext.actions?.openReplace;
+          if (typeof handler !== "function") {
+            return false;
+          }
+          return handler();
         },
       });
       context.keymaps.register({
         id: "editor.replace",
         key: "Mod-h",
         commandId: "editor.replace",
+        owner: "editor",
       });
     },
   };
@@ -651,8 +696,13 @@ function registerActionCommand(
     placement: options.placement ?? ["command-palette"],
     group: options.group,
     keywords: options.keywords,
+    when: (commandContext) => typeof commandContext.actions?.[actionName] === "function",
     async run(context) {
-      await (context.actions?.[actionName] as (() => unknown) | undefined)?.();
+      const handler = context.actions?.[actionName];
+      if (typeof handler !== "function") {
+        return false;
+      }
+      return await (handler as () => CommandResult)();
     },
   });
 }
@@ -670,7 +720,6 @@ export function createEditorRuntime(input: EditorRuntimeInput): EditorRuntime {
     commands,
     keymaps,
     features,
-    mdxComponents: input.mdxComponents,
     getSnapshot() {
       return input.document.getSnapshot();
     },
@@ -680,8 +729,9 @@ export function createEditorRuntime(input: EditorRuntimeInput): EditorRuntime {
 /**
  * **域内**默认键位表（默认 chord + 归属）。
  *
- * 只含 Markdown 编辑领域内的命令（格式化、块操作、查找替换、lint、视图轴、表格、MDX 插入）。
- * 宿主自有命令（新建/打开/保存、设置、关于、侧栏、AI 写作）的 chord 由应用层拥有，
+ * 只含 Markdown 编辑领域内的通用命令（格式化、块操作、查找替换、lint、视图轴、导出与链接检查）。
+ * 宿主自有命令（新建/打开/保存、设置、关于、侧栏、AI 写作、表格/MDX/Mermaid 插入 UI）
+ * 的 chord 由应用层拥有，
  * **不在这张表里** —— 拿它当"完整默认表"去做快捷键速查表会漏掉 ⌘S / ⌘N / ⌘O 等整行。
  * 本仓库三端用的是 `@md-editor/app-ui` 的 `mergedBuiltInKeymaps()`（域内表 + 宿主表）。
  *

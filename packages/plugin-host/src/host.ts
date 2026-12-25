@@ -18,6 +18,7 @@ export interface PluginHostOptions {
   keymaps: Registry<Keymap>;
   editor: {
     getSnapshot: PluginContext["editor"]["getSnapshot"];
+    /** Resolve only after the editor has applied or definitively declined the edit. */
     applyEdit(edit: Edit, signal?: AbortSignal): ReturnType<PluginContext["editor"]["applyEdit"]>;
   };
   dependencies: PluginContext["dependencies"];

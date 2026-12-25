@@ -17,8 +17,7 @@ export function isDesktopDictationBlocked(): boolean {
   if (
     !documentUi.hasActiveDocument ||
     documentUi.openedAsset !== null ||
-    documentUi.isMdxComponentMenuOpen ||
-    documentUi.isInsertTableDialogOpen ||
+    documentUi.pendingBlockInsertion !== null ||
     documentUi.isHistoryDrawerOpen
   ) {
     return true;

@@ -384,9 +384,9 @@ Callout / Directive / 状态提示色必须通过语义变量注入，随纸墨�
   - 执行前读取 macOS「触控板触感反馈」系统偏好（`com.apple.AppleMultitouchTrackpad` 及蓝牙键的 `ActuateDetents`）：键缺省按 macOS 默认开启处理，显式为 `0` 时静默跳过、不绕过系统开关。非 macOS 为安全 no-op。
   - **触发节点与零延迟（克制原则）**：权限已就绪（`ready`）时，在正文长按满 450ms 进入 `#startSession` 的瞬间即刻触发一次 `dictationStart`，不等待原生音频引擎拉起；权限 `unknown` / `checking`（初始探测未完成）时延后到该会话首次 native `listening` 事件再触发，同一会话不重复震动。55 秒自动封顶、非静默取消（`Esc` / 失焦 / 隐藏 / 弹窗 / 文档或选区变化等）、权限/启动/识别/最终超时错误统一触发一次 `dictationInterrupt`，同一次失败不得连震两次；`<300ms` 且无转写的极短静默松手只保留阈值处的起振、不补打断震感。`noSpeech`、正常松手写入完成、`level` 电平刷新、`partial` 增量更新、关闭开关时一律不触发打断/错误震感。
 - **正文落笔淡高亮**：
-  - 听写写入（`applySelectionReplacement` 传入 `highlightInserted: true` 且替换文本非空）瞬间，在插入区间挂上视图层标记 `.cm-dictation-inserted[data-dictation-inserted="true"]`；装饰走 `StateField<DecorationSet>` + `StateEffect`，绝不写入文档或 Undo 历史，`⌘Z` 仍一步完整撤销刚写入的文本。
+  - 听写写入（`applySelectionReplacement` 传入 `highlightInserted: true` 且替换文本非空）瞬间，在插入区间挂上视图层标记 `.cm-md-insertion-highlight[data-insertion-highlight="true"]`；装饰走 `StateField<DecorationSet>` + `StateEffect`，绝不写入文档或 Undo 历史，`⌘Z` 仍一步完整撤销刚写入的文本。
   - 视觉只允许修改 `background-color`（`var(--theme-primary-soft)`）与 `border-radius: 3px`，**严禁修改 `padding`、`border`、`font` 或 `line-height`**，保证零布局抖动、零换行重排。
-  - 正常动效 `@keyframes ink-dictation-land`：`480ms ease-out forwards` 从 `--theme-primary-soft` 平滑淡出至 `transparent`，到时由清除交易（`Transaction.addToHistory.of(false)`）自动撤掉装饰；`@media (prefers-reduced-motion: reduce)` 下取消动画，仅静态轻显 `--theme-primary-soft` `240ms` 后撤掉。
+  - 正常动效 `@keyframes md-insertion-highlight-fade`：`480ms ease-out forwards` 从 `--theme-primary-soft` 平滑淡出至 `transparent`，到时由清除交易（`Transaction.addToHistory.of(false)`）自动撤掉装饰；`@media (prefers-reduced-motion: reduce)` 下取消动画，仅静态轻显 `--theme-primary-soft` `240ms` 后撤掉。
   - 即时打断清理：任何后续 `tr.docChanged`（继续输入、撤销/重做、新一次写入）或视图销毁时立即清除旧高亮并取消旧定时器，绝不残留、不泄漏，也不得让旧定时器误伤新一次高亮。
 
 ---

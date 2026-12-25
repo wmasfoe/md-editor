@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { CjkTypographyEdit, CjkTypographyPlan } from "@md-editor/editor";
+import type { CjkTypographyPlan } from "@md-editor/editor";
 import {
   buildCjkTypographyPreview,
   CJK_TYPOGRAPHY_PREVIEW_CONTEXT_LINES,
@@ -15,6 +15,8 @@ import {
  * 刻意不是 0：预览必须按 `target` 做坐标换算，若实现里混用了文档坐标，这里的用例会全错。
  */
 const TARGET_FROM = 100;
+
+type CjkTypographyEdit = CjkTypographyPlan["edits"][number];
 
 interface PlannedEdit {
   /** 原文内的偏移（0-based，相对选区）。 */

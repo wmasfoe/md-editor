@@ -51,13 +51,13 @@ const noop = () => {};
 
 const actions: DesktopEditorActions = {
   dispatchCommand: asyncNoop,
+  getCommandContext: () => ({ document: undefined as never, actions: {} }),
   openDocumentFromTree: asyncNoop,
   openDocumentAtSourceLine: asyncNoop,
   openRecentFile: asyncNoop,
   openWysiwygLink: asyncNoop,
   runEditorUpdateAction: asyncNoop,
-  insertMdxComponent: noop,
-  insertTable: noop,
+  insertBlock: () => false,
   applyCjkTypography: noop,
   refreshFolderForDocumentPath: asyncNoop,
   openAbout: asyncNoop,

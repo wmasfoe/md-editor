@@ -72,6 +72,8 @@ function flattenedBindings(state: EditorState) {
   return state.facet(keymap).flat();
 }
 
+const findCommand = () => true;
+
 function bindingsForChord(state: EditorState, chord: string) {
   return flattenedBindings(state).filter((binding) => chordsMatch(binding.key, chord));
 }
@@ -117,6 +119,8 @@ function applyKeymaps(overrides: Record<string, string | null>) {
     editorKeymapHooks.onToggleSourceMode,
     // 生产里宿主传的是"全部内建键位 + 用户覆盖"的权威表（含 view.toggleSource）
     resolveKeymaps(createBuiltInKeymaps(), overrides),
+    () => true,
+    () => true,
   );
   return { state };
 }
@@ -245,6 +249,37 @@ describe("格式化键位压过 CodeMirror 默认键位", () => {
     const { state } = applyKeymaps({ "view.toggleSource": "Mod-Shift-p" });
     expect(bindingsForChord(state, "Mod-/")).toHaveLength(0);
     expect(bindingsForChord(state, "Mod-Shift-p")).toHaveLength(1);
+  });
+
+  it("normalizes uppercase custom source keys for CodeMirror", () => {
+    const { state } = applyKeymaps({ "view.toggleSource": "Mod-G" });
+    expect(flattenedBindings(state).some((binding) => binding.key === "Mod-g")).toBe(true);
+  });
+
+  it("replaces the find shortcut and removes it when unbound", () => {
+    const compartment = new Compartment();
+    const state = EditorState.create({
+      extensions: compartment.of(
+        createEditorKeymapExtension({
+          findKey: "Mod-Shift-y",
+          replaceKey: "",
+          openFind: findCommand,
+        }),
+      ),
+    });
+    expect(bindingsForChord(state, "Mod-f")).toHaveLength(0);
+    expect(bindingsForChord(state, "Mod-Shift-y")[0].run).toBe(findCommand);
+    const cleared = state.update({
+      effects: compartment.reconfigure(
+        createEditorKeymapExtension({
+          findKey: "",
+          replaceKey: "",
+          openFind: findCommand,
+        }),
+      ),
+    }).state;
+    expect(bindingsForChord(cleared, "Mod-f")).toHaveLength(0);
+    expect(bindingsForChord(cleared, "Mod-Shift-y")).toHaveLength(0);
   });
 
   it("格式化表不得占用 Tab / Escape / Mod-Enter 这类结构性键位", () => {

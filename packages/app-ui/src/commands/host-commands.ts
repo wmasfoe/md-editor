@@ -3,9 +3,10 @@
  * @description 本应用（Inkpoint）自有的命令清单与默认快捷键。
  *
  * 这些命令的实现依赖操作系统或应用外壳：文件对话框、原生菜单、设置窗口、文档历史抽屉、
- * AI 服务。它们不可能由 `@md-editor/core` 提供，因此**命令 id、默认 chord 与文案一律由应用层拥有**。
+ * AI 服务，以及产品特定的表格/MDX/Mermaid 插入 UI。它们不可能由 `@md-editor/core` 提供，
+ * 因此**命令 id、默认 chord 与文案一律由应用层拥有**。
  *
- * core 只保留 Markdown 编辑领域内的命令（格式化、块操作、查找替换、lint、视图轴、表格、MDX、
+ * core 只保留 Markdown 编辑领域内的通用命令（格式化、块操作、查找替换、lint、视图轴、
  * 导出与链接检查）。这条边界让 core 能被任何宿主复用而不用继承 Inkpoint 的功能清单。
  *
  * ## 处理器怎么到达命令
@@ -27,6 +28,9 @@ import type { FeatureDescriptor, KeymapDescriptor } from "@md-editor/core";
  */
 export const OPEN_FOLDER_SHORTCUT = "Mod-Alt-O";
 
+/** 宿主命令处理结果：`false` 表示未处理；`void`/`true` 表示已受理（不等于已提交）。 */
+type HostCommandResult = boolean | void | Promise<boolean | void>;
+
 /**
  * 宿主命令的动作契约。
  *
@@ -34,18 +38,26 @@ export const OPEN_FOLDER_SHORTCUT = "Mod-Alt-O";
  * 因此外部宿主不必实现它们，也不会被 Inkpoint 的功能清单牵着走。
  */
 export interface HostCommandActionHandlers {
-  readonly newDocument?: () => void | Promise<void>;
-  readonly openDocument?: () => void | Promise<void>;
-  readonly openRecentDocument?: () => void | Promise<void>;
-  readonly openFolder?: () => void | Promise<void>;
-  readonly saveDocument?: () => void | Promise<void>;
-  readonly saveDocumentAs?: () => void | Promise<void>;
-  readonly openDocumentHistory?: () => void | Promise<void>;
-  readonly openSettings?: () => void | Promise<void>;
-  readonly openAbout?: () => void | Promise<void>;
-  readonly toggleSidebarPrimary?: () => void | Promise<void>;
-  readonly continueAiWriting?: () => void | Promise<void>;
-  readonly fixAiGrammar?: () => void | Promise<void>;
+  readonly newDocument?: () => HostCommandResult;
+  readonly openDocument?: () => HostCommandResult;
+  readonly openRecentDocument?: () => HostCommandResult;
+  readonly openFolder?: () => HostCommandResult;
+  readonly saveDocument?: () => HostCommandResult;
+  readonly saveDocumentAs?: () => HostCommandResult;
+  readonly openDocumentHistory?: () => HostCommandResult;
+  readonly openSettings?: () => HostCommandResult;
+  readonly openAbout?: () => HostCommandResult;
+  readonly toggleSidebarPrimary?: () => HostCommandResult;
+  readonly continueAiWriting?: () => HostCommandResult;
+  readonly fixAiGrammar?: () => HostCommandResult;
+  /** 打开表格尺寸对话框（命令 `table.insert`）；实际插入由宿主实现。 */
+  readonly openInsertTableDialog?: () => HostCommandResult;
+  /** 打开 MDX 组件选择菜单（命令 `mdx.openComponentMenu`）。 */
+  readonly openMdxComponentMenu?: () => HostCommandResult;
+  /** 沿用当前 renderer 入口插入 Mermaid 模板（命令 `insert.mermaid.flowchart`）。 */
+  readonly insertMermaidFlowchart?: () => HostCommandResult;
+  /** 沿用当前 renderer 入口插入 Mermaid 模板（命令 `insert.mermaid.sequence`）。 */
+  readonly insertMermaidSequence?: () => HostCommandResult;
 }
 
 /**
@@ -154,13 +166,41 @@ export const HOST_COMMANDS: readonly HostCommandDefinition[] = [
     keywords: ["ai", "修复", "纠错", "语法", "润色", "fix", "grammar"],
     action: "fixAiGrammar",
   },
+  {
+    id: "mdx.openComponentMenu",
+    title: "Insert MDX Component",
+    group: "插入",
+    keywords: ["mdx", "组件", "component"],
+    action: "openMdxComponentMenu",
+  },
+  {
+    id: "table.insert",
+    title: "Insert Table",
+    group: "插入",
+    keywords: ["表格", "table", "insert"],
+    action: "openInsertTableDialog",
+  },
+  {
+    id: "insert.mermaid.flowchart",
+    title: "New Mermaid Flowchart",
+    group: "插入",
+    keywords: ["mermaid", "diagram", "图表", "流程图", "时序图"],
+    action: "insertMermaidFlowchart",
+  },
+  {
+    id: "insert.mermaid.sequence",
+    title: "New Mermaid Sequence Diagram",
+    group: "插入",
+    keywords: ["mermaid", "diagram", "图表", "流程图", "时序图"],
+    action: "insertMermaidSequence",
+  },
 ];
 
 /**
  * 宿主命令的默认快捷键。
  *
- * 只有 9 条有默认 chord：`file.openRecent`、`file.history`、`app.about` 刻意不绑
- * （原 core 清单同样不绑，绑了反而占用冷门功能的通用键位）。
+ * 有默认 chord 的宿主命令包括文件/设置/侧栏/AI、表格/MDX；Mermaid 模板、`file.openRecent`、
+ * `file.history`、`app.about` 刻意不绑（避免占用冷门功能的通用键位）。
  * `owner` 缺省即 `"host"`：宿主安装监听并派发，编辑器一条都不绑，事件自由冒泡。
  */
 export const HOST_COMMAND_KEYMAPS: readonly KeymapDescriptor[] = [
@@ -168,6 +208,9 @@ export const HOST_COMMAND_KEYMAPS: readonly KeymapDescriptor[] = [
   // 派发按 `keymaps.list()` 取第一条命中，所以两份宿主命令被用户改成同一个 chord 时，
   // 赢家取决于这张表的顺序；保持原顺序 = 保持原有行为（例如把 settings.open 改成 Mod-s
   // 的用户，⌘S 仍然打开设置，而不是变成保存）。
+  // 表格/MDX 原本属于 core 内置特性，排在旧宿主键位之前；搬到宿主表时保持这一优先级。
+  { id: "mdx.openComponentMenu", key: "Mod-Shift-M", commandId: "mdx.openComponentMenu" },
+  { id: "table.insert", key: "Mod-Alt-T", commandId: "table.insert" },
   { id: "view.toggleSidebarPrimary", key: "Mod-Shift-B", commandId: "view.toggleSidebarPrimary" },
   { id: "settings.open", key: "Mod-,", commandId: "settings.open" },
   { id: "file.save", key: "Mod-s", commandId: "file.save" },
@@ -189,12 +232,12 @@ export const HOST_COMMAND_KEYMAPS: readonly KeymapDescriptor[] = [
 export function resolveHostCommandAction(
   actions: unknown,
   action: keyof HostCommandActionHandlers,
-): (() => void | Promise<void>) | null {
+): (() => HostCommandResult) | null {
   if (typeof actions !== "object" || actions === null) {
     return null;
   }
   const candidate = (actions as Record<string, unknown>)[action];
-  return typeof candidate === "function" ? (candidate as () => void | Promise<void>) : null;
+  return typeof candidate === "function" ? (candidate as () => HostCommandResult) : null;
 }
 
 /**
@@ -215,8 +258,14 @@ export function createHostCommandsFeature(): FeatureDescriptor {
           placement: ["command-palette"],
           group: command.group,
           keywords: command.keywords,
+          when: (commandContext) =>
+            resolveHostCommandAction(commandContext.actions, command.action) !== null,
           async run(commandContext) {
-            await resolveHostCommandAction(commandContext.actions, command.action)?.();
+            const handler = resolveHostCommandAction(commandContext.actions, command.action);
+            if (!handler) {
+              return false;
+            }
+            return await handler();
           },
         });
       }

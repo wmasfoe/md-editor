@@ -46,9 +46,9 @@ const state = createDocumentState({ markdown: "# Hello Inkpoint" });
 `markdownlint` is an optional peer dependency, so hosts that never enable lint do not
 install it (1.2 MB plus its transitive packages).
 
-## AI suggestions
+## Inline suggestions
 
-The package shows suggestions produced elsewhere: ghost text, multi-line previews, `Tab` to accept, `Esc` to dismiss, and invalidation when the cursor moves. It consumes the plain data that `@md-editor/ai` returns and does not call any model.
+The package presents a queue of suggestions supplied by the host, including ghost text and multi-line previews. Use `Tab` to accept and `Esc` to dismiss. The editor invalidates suggestions when the cursor moves and calls the host after a suggestion changes the document in an accepted transaction. Correlate that callback with the suggestion's `id` to record feedback in the host.
 
 ## Using it
 
@@ -209,8 +209,7 @@ right. Provide any subset on an ancestor element (usually `:root`) to theme it:
 ```
 
 `THEME_VARIABLES` exports the full contract (name, group, purpose) and
-`injectEditorStyles`, `EDITOR_STYLE_CSS`, `EDITOR_STYLE_ELEMENT_ID` are available
-for hosts that want to drive injection themselves. `@md-editor/app-ui`'s
+the `injectStyles` and `styleNonce` bridge options control style injection. `@md-editor/app-ui`'s
 `compileThemeCss()` generates the same variables from a theme configuration.
 
 Scope comes from this package's own classes (`.cm-md-editor`, set via

@@ -160,6 +160,7 @@ export const WYSIWYG_DOMAIN_MEMBERS = {
     "paragraph-separator-projection.ts",
   ],
   editing: [
+    "block-insertion.ts",
     "table-editing.ts",
     "code-block-commands.ts",
     "code-block-indent.ts",

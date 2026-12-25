@@ -15,6 +15,7 @@ import {
 function scope(overrides: Partial<SelectionAuthorizationScope> = {}): SelectionAuthorizationScope {
   return {
     windowLabel: "main",
+    clientId: "editor-test",
     documentId: "file:abc12345",
     documentGeneration: 3,
     contentRevision: 12,

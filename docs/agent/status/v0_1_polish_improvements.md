@@ -1,5 +1,8 @@
 # v0.1 打磨改进记录
 
+> 历史记录。当前最近文件能力位于 [file-system](../../../packages/file-system/src/recent-files.ts)，桌面菜单接线位于 [desktop](../../../apps/desktop/src/app/controller/recent-files-store.ts)。下文旧 Core 路径和命令名仅反映当时的实现。
+
+
 记录日期：2026-06-18
 
 > 状态：迁移前实现记录。本文中的已完成项和当时验证命令保留为事实；Milkdown 专用快捷键和实现说明不再作为 CM6 后续设计依据。

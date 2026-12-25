@@ -17,7 +17,7 @@ import {
   wysiwygProjectionField,
 } from "../../src/wysiwyg/state/projection-field.ts";
 import { wysiwygChangeProtection } from "../../src/wysiwyg/state/change-protection.ts";
-import { aiSuggestionField } from "../../src/wysiwyg/view/suggestion.ts";
+import { suggestionField } from "../../src/wysiwyg/view/suggestion.ts";
 import { readCellEditorContent } from "../../src/wysiwyg/widgets/table/cell-dom.ts";
 import { handleCellPaste } from "../../src/wysiwyg/widgets/table/cell-clipboard.ts";
 import { applyCellHistoryEdit } from "../../src/wysiwyg/widgets/table/cell-history.ts";
@@ -65,7 +65,7 @@ function mountView(doc = DOC): MountedView {
       configureWysiwygProjectionFeatures(["tables"]),
       wysiwygProjectionField,
       wysiwygChangeProtection,
-      aiSuggestionField,
+      suggestionField,
       EditorView.updateListener.of((update) => {
         if (update.docChanged) {
           docChanges.push(update.state.doc.toString());

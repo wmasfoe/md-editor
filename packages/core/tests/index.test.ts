@@ -23,31 +23,22 @@ import {
 } from "../src/index.ts";
 
 describe("core domain feature", () => {
-  it("forwards diagram creation commands to the editor without adding shortcuts", async () => {
+  it("leaves host-owned table/MDX/Mermaid insertion UI out of core", () => {
     const commands = createCommandRegistry();
     const keymaps = createKeymapRegistry();
-    const received: string[] = [];
     createBuiltInEditorFeature().setup({ commands, keymaps });
 
-    for (const id of ["insert.mermaid.flowchart", "insert.mermaid.sequence"]) {
-      expect(
-        commands
-          .listAvailable({ document: createDocumentState(), actions: {} }, "command-palette")
-          .map((command) => command.id),
-      ).toContain(id);
-      expect(
-        await commands.dispatch(id, {
-          document: createDocumentState(),
-          actions: {
-            executeFormatting: (command) => {
-              received.push(command);
-            },
-          },
-        }),
-      ).toBe(true);
-      expect(keymaps.list().some((keymap) => keymap.commandId === id)).toBe(false);
+    const commandIds = commands.list().map((command) => command.id);
+    const keymapCommands = keymaps.list().map((keymap) => keymap.commandId);
+    for (const id of [
+      "mdx.openComponentMenu",
+      "table.insert",
+      "insert.mermaid.flowchart",
+      "insert.mermaid.sequence",
+    ]) {
+      expect(commandIds).not.toContain(id);
+      expect(keymapCommands).not.toContain(id);
     }
-    expect(received).toEqual(["insert.mermaid.flowchart", "insert.mermaid.sequence"]);
   });
 
   it("registers formatting and search commands and keymaps", async () => {
@@ -63,6 +54,21 @@ describe("core domain feature", () => {
     expect(keymaps.list().map((k) => k.id)).toContain("format.strikethrough");
     expect(keymaps.list().map((k) => k.id)).toContain("editor.find");
     expect(keymaps.list().map((k) => k.id)).toContain("editor.replace");
+    expect(
+      commands
+        .listAvailable(
+          {
+            document: createDocumentState(),
+            actions: {
+              executeFormatting: () => true,
+              openFind: () => true,
+              openReplace: () => true,
+            },
+          },
+          "command-palette",
+        )
+        .map((command) => command.id),
+    ).toEqual(expect.arrayContaining(["format.strikethrough", "editor.find", "editor.replace"]));
 
     expect(
       await commands.dispatch("format.strikethrough", {
@@ -99,6 +105,17 @@ describe("core domain feature", () => {
       }),
     ).toBe(true);
     expect(replaceOpened).toBe(true);
+
+    // 缺失 handler 不算已处理，列表也不把该命令当作可用。
+    const withoutActions = {
+      document: createDocumentState(),
+      actions: {},
+    };
+    expect(await commands.dispatch("format.strikethrough", withoutActions)).toBe(false);
+    expect(await commands.dispatch("editor.find", withoutActions)).toBe(false);
+    expect(
+      commands.listAvailable(withoutActions, "command-palette").map((command) => command.id),
+    ).not.toContain("format.strikethrough");
   });
 });
 
@@ -329,14 +346,13 @@ describe("built-in feature registry", () => {
     features.activateAll({ commands, keymaps });
 
     // 域内内置命令清单：宿主自有命令（file.new/open/save、settings.open、app.about、
-    // view.toggleSidebarPrimary、ai.*）已移交应用层，core 不再认识这些 id。
+    // view.toggleSidebarPrimary、ai.*）与产品插入 UI（表格/MDX/Mermaid）已移交应用层，
+    // core 不再认识这些 id。
     expect(commands.list().map((command) => command.id)).toEqual([
       "file.exportHtml",
       "file.exportPdf",
       "edit.copyAsHtml",
       "file.checkLinks",
-      "mdx.openComponentMenu",
-      "table.insert",
       "edit.cjkTypography",
       "view.toggleSource",
       "view.toggleFocusMode",
@@ -345,8 +361,6 @@ describe("built-in feature registry", () => {
       "lint.run",
       "lint.fixAll",
       "lint.clear",
-      "insert.mermaid.flowchart",
-      "insert.mermaid.sequence",
     ]);
     // 守卫：宿主命令的 id 不得回到 core 的内置清单（否则外部宿主会被 Inkpoint 的功能清单牵着走）。
     const hostOwnedIds = [
@@ -368,36 +382,17 @@ describe("built-in feature registry", () => {
       expect(keymaps.list().map((keymap) => keymap.commandId)).not.toContain(id);
     }
     expect(keymaps.list().map((keymap) => `${keymap.key}:${keymap.commandId}`)).toContain(
-      "Mod-Shift-M:mdx.openComponentMenu",
-    );
-    expect(keymaps.list().map((keymap) => `${keymap.key}:${keymap.commandId}`)).toContain(
-      "Mod-Alt-T:table.insert",
-    );
-    expect(keymaps.list().map((keymap) => `${keymap.key}:${keymap.commandId}`)).toContain(
       "Shift-Alt-L:lint.run",
     );
     expect(keymaps.list().map((keymap) => `${keymap.key}:${keymap.commandId}`)).toContain(
       "Shift-Alt-F:lint.fixAll",
     );
-
-    await commands.dispatch("table.insert", {
-      document: createDocumentState(),
-      actions: {
-        openInsertTableDialog: () => {
-          calls.push("insert-table");
-        },
-      },
-    });
-
-    await commands.dispatch("mdx.openComponentMenu", {
-      document: createDocumentState(),
-      actions: {
-        openMdxComponentMenu: () => {
-          calls.push("mdx-menu");
-        },
-      },
-    });
-
-    expect(calls).toEqual(["insert-table", "mdx-menu"]);
+    expect(keymaps.list().map((keymap) => `${keymap.key}:${keymap.commandId}`)).not.toContain(
+      "Mod-Shift-M:mdx.openComponentMenu",
+    );
+    expect(keymaps.list().map((keymap) => `${keymap.key}:${keymap.commandId}`)).not.toContain(
+      "Mod-Alt-T:table.insert",
+    );
+    expect(calls).toEqual([]);
   });
 });

@@ -63,7 +63,7 @@ if-chain、web 设置面板速查表、app-ui 的展示层）。其中 desktop �
    - 其余内建命令的默认键位通过 `createBuiltInKeymaps()` 读取（它把内建 Feature 装进一次性注册表后返回 `list()`）。
 2. **每个 chord 必须声明归属** `KeymapDescriptor.owner`：
    - `"editor"`：编辑器内核自己安装 keydown 监听（CodeMirror keymap），并且**自己完成语义**。
-     目前是 `format.*` 全部命令 + `view.toggleSource`；
+     目前是 `format.*` 全部命令 + `view.toggleSource` + `editor.find`/`editor.replace`（正文由编辑器接管，宿主只处理菜单与编辑区外调用）；
    - 缺省 = `"host"`：宿主安装监听并派发。编辑器**不得**为宿主语义的 chord 安装任何绑定，
      否则宿主在 bubble 阶段监听时会被静默吞掉（历史缺陷：`Mod-/` 被 CodeMirror
      `toggleComment` 吃掉）。

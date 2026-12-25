@@ -67,9 +67,9 @@ describe("S1 capability inventory", () => {
     expect(stale).toEqual([]);
   });
 
-  it("removes baseline formatting no-ops without losing their immutable audit record", () => {
+  it("keeps historical removed format ids audited while active formatting commands stay registered", () => {
     const snapshot = getS1CapabilityInventory();
-    const removedEntries = snapshot.filter((entry) => entry.id.startsWith("format."));
+    const removedEntries = snapshot.filter((entry) => entry.s1Disposition === "removed-disabled");
     expect(removedEntries.map((entry) => entry.id).toSorted()).toEqual(
       [...S1_REMOVED_COMMAND_IDS].toSorted(),
     );
@@ -79,7 +79,12 @@ describe("S1 capability inventory", () => {
           entry.baseline === "silent-noop-blocker" && entry.s1Disposition === "removed-disabled",
       ),
     ).toBe(true);
-    expect(runtime.commands.list().some((command) => command.id.startsWith("format."))).toBe(false);
+    const runtimeIds = new Set(runtime.commands.list().map((command) => command.id));
+    for (const id of S1_REMOVED_COMMAND_IDS) {
+      expect(runtimeIds.has(id), `${id} 不应再注册进 runtime`).toBe(false);
+    }
+    expect(runtimeIds.has("format.bold")).toBe(true);
+    expect(runtimeIds.has("editor.find")).toBe(true);
     expect(Object.isFrozen(snapshot)).toBe(true);
     expect(Object.isFrozen(snapshot[0])).toBe(true);
     expect(snapshot).not.toBe(S1_CAPABILITY_INVENTORY);

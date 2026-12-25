@@ -95,14 +95,14 @@ function documentTitle(snapshot: DocumentSnapshot): string {
 
 function buildScope(
   documentId: string,
-  snapshot: DocumentSnapshot,
-  selection: { readonly from: number; readonly to: number; readonly text: string },
+  selection: ReturnType<CodeMirrorEditorPorts["getSelectionSnapshot"]>,
 ): SelectionAuthorizationScope {
   return {
     windowLabel: MCP_EDITOR_WINDOW_LABEL,
     documentId,
-    documentGeneration: snapshot.documentGeneration,
-    contentRevision: snapshot.contentRevision,
+    clientId: selection.clientId,
+    documentGeneration: selection.documentGeneration,
+    contentRevision: selection.contentRevision,
     from: selection.from,
     to: selection.to,
     originalText: selection.text,
@@ -113,6 +113,7 @@ function sameScope(left: SelectionAuthorizationScope, right: SelectionAuthorizat
   return (
     left.windowLabel === right.windowLabel &&
     left.documentId === right.documentId &&
+    left.clientId === right.clientId &&
     left.documentGeneration === right.documentGeneration &&
     left.contentRevision === right.contentRevision &&
     left.from === right.from &&
@@ -232,6 +233,7 @@ export function createDesktopInkpointMcpHost(deps: DesktopInkpointMcpHostDeps): 
       return editorUnavailable();
     }
     const result = access.ports.applySelectionReplacement({
+      clientId: authorization.clientId,
       documentGeneration: authorization.documentGeneration,
       contentRevision: authorization.contentRevision,
       from: authorization.from,
@@ -242,11 +244,22 @@ export function createDesktopInkpointMcpHost(deps: DesktopInkpointMcpHostDeps): 
     switch (result.status) {
       case "applied":
         return { status: "accepted", message: "accepted" };
+      case "noop":
+        return { status: "no-changes", message: "The replacement leaves the document unchanged." };
       case "stale":
         return {
           status: "stale",
           message:
             "The document, revision or original text changed before the user accepted, so the replacement was not applied. Call read_active_selection again.",
+        };
+      case "rejected":
+        // `rejected` 是编辑器内部的“提交时撞上另一处文档变更 / 文档状态已变”，
+        // 不是 MCP 语义里的“用户在评审框点了放弃”——不能原样回给客户端，
+        // 更不能落进 default 报成“编辑器不可用”。按 stale 处理：让客户端重新读选区。
+        return {
+          status: "stale",
+          message:
+            "The editor could not commit the replacement because another document mutation was in progress or the document state changed. Call read_active_selection again.",
         };
       case "composing":
         return {
@@ -270,7 +283,7 @@ export function createDesktopInkpointMcpHost(deps: DesktopInkpointMcpHostDeps): 
       if (selection.text.length === 0) {
         return noSelection();
       }
-      const requestedScope = buildScope(documentIdFor(snapshot), snapshot, selection);
+      const requestedScope = buildScope(documentIdFor(snapshot), selection);
 
       const opened = deps.dialogs.open<"allowed" | "denied">({
         request: {
@@ -318,11 +331,7 @@ export function createDesktopInkpointMcpHost(deps: DesktopInkpointMcpHostDeps): 
       }
       const approvedSnapshot = deps.getSnapshot();
       const approvedSelection = approvedAccess.ports.getSelectionSnapshot();
-      const approvedScope = buildScope(
-        documentIdFor(approvedSnapshot),
-        approvedSnapshot,
-        approvedSelection,
-      );
+      const approvedScope = buildScope(documentIdFor(approvedSnapshot), approvedSelection);
       if (!sameScope(requestedScope, approvedScope) || approvedSelection.text.length === 0) {
         return staleAfterApproval();
       }
@@ -373,7 +382,7 @@ export function createDesktopInkpointMcpHost(deps: DesktopInkpointMcpHostDeps): 
       // 一个真提议时只能重新走一遍读取审批。
       const snapshot = deps.getSnapshot();
       const selection = access.ports.getSelectionSnapshot();
-      const currentScope = buildScope(documentIdFor(snapshot), snapshot, selection);
+      const currentScope = buildScope(documentIdFor(snapshot), selection);
       const check = deps.authorizations.validate(input.authorizationId, currentScope, now());
       if (!check.ok) {
         return {

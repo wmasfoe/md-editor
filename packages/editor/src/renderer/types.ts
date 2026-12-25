@@ -1,3 +1,4 @@
+import type { InsertBlockInput } from "../wysiwyg/editing/block-insertion.ts";
 /**
  * @file types.ts
  * @description `renderer/` 子模块共享的类型契约（渲染器公开接口、视图适配器协议、测试探针）。
@@ -24,22 +25,24 @@ import type { WysiwygDiagnosticsSnapshot } from "../diagnostics.ts";
 import type {
   EditorMessageTranslator,
   MarkdownSyntaxPlugin,
+  GraphicalCodeBlockEditorRequest,
   SyntaxPluginHostPorts,
 } from "@md-editor/plugin-sdk/syntax";
 import type { Disposable } from "@md-editor/plugin-sdk";
-import type { MdxComponentLookup } from "../wysiwyg/projections/mdx-projection.ts";
+import type { MdxComponentsLookup } from "../wysiwyg/projections/mdx-projection.ts";
 import type { WysiwygProjectionSnapshot } from "../wysiwyg/state/types.ts";
 import type { ImagePreviewResolver } from "../wysiwyg/view/image-resolver.ts";
 import type {
-  AiSuggestionInput,
-  AiSuggestionLabels,
-  AiSuggestionValue,
-  AiSuggestionAcceptedEvent,
+  SuggestionInput,
+  SuggestionLabels,
+  SuggestionAcceptedEvent,
 } from "../wysiwyg/view/suggestion-model.ts";
 import type { DocumentLinterOptions } from "../lint/types.ts";
 import type { MarkdownLintEngine } from "../lint/engine.ts";
 import type { DocumentMetrics } from "../markdown/document-metrics.ts";
 import type {
+  EditorSelectionSnapshot,
+  InsertBlockResult,
   SelectionReplacementRequest,
   SelectionReplacementResult,
 } from "./controller/selection-replacement.ts";
@@ -60,6 +63,15 @@ export interface CodeMirrorRendererOptions {
   readonly initialSnapshot: DocumentSnapshot;
   /** Host mutation-lock probe; used to refuse editor-owned local transactions while reserved. */
   readonly isDocumentBusy?: () => boolean;
+  /** A document-backed host reserves the current revision, installs the edit, then finalizes it. */
+  readonly commitLocalEdit?: (
+    request: Pick<
+      ExternalEditRequest,
+      "operationId" | "expectedGeneration" | "expectedContentRevision"
+    >,
+    originalMarkdown: string,
+    install: () => RendererExternalEditReceipt | null,
+  ) => boolean;
   /**
    * 是否自动注入渲染器自带样式（默认 `true`）。
    *
@@ -77,7 +89,7 @@ export interface CodeMirrorRendererOptions {
   /** MDX 模式策略:显式布尔值按组件解析(默认 false = 纯 Markdown);`"auto"` 按当前文档候选自动启用 */
   readonly mdxMode?: MdxModePolicy;
   /** MDX 组件白名单查找(最小接口,不执行组件代码);缺省 null = 一律占位 */
-  readonly mdxComponents?: MdxComponentLookup;
+  readonly mdxComponents?: MdxComponentsLookup;
   /** 链接打开回调(宿主决策:内部 markdown 文件打开文档,外部链接走系统浏览器) */
   readonly openLinkTarget?: (url: string) => void;
   /**
@@ -119,10 +131,10 @@ export interface CodeMirrorRendererOptions {
   readonly markdownlint?: MarkdownLintEngine;
   /** 可选语法扩展插件列表（纯增量加载，未配置时保持标准 CommonMark/GFM） */
   readonly plugins?: readonly MarkdownSyntaxPlugin[];
-  /** AI 建议徽标国际化文案 */
-  readonly aiSuggestionLabels?: AiSuggestionLabels;
-  /** 用户采纳一项 AI 建议并插入文本后回调（不影响采纳本身） */
-  readonly onAiSuggestionAccepted?: (event: AiSuggestionAcceptedEvent) => void;
+  /** Host-localized suggestion chrome labels. */
+  readonly suggestionLabels?: SuggestionLabels;
+  /** Called once for each accepted suggestion transaction that changed text. */
+  readonly onSuggestionAccepted?: (event: SuggestionAcceptedEvent) => void;
 }
 
 export interface ExternalEditRequest {
@@ -130,6 +142,7 @@ export interface ExternalEditRequest {
   readonly markdown: Markdown;
   readonly expectedGeneration: number;
   readonly expectedContentRevision: number;
+  /** Explicit offsets refer to the resulting LF-normalized Markdown. */
   readonly selection:
     | "preserve-offset-clamped"
     | "start"
@@ -154,6 +167,7 @@ export type ExternalEditResult =
     }
   | {
       readonly status: "cancelled";
+      readonly operationId: string;
       readonly reason: "superseded" | "document-replaced" | "destroyed" | "aborted";
     }
   | { readonly status: "reconcile-required" };
@@ -196,6 +210,14 @@ export interface MarkdownLintTargetState {
 export type MarkdownLintPortResult =
   { readonly status: "applied" } | { readonly status: "noop" } | { readonly status: "destroyed" };
 
+/** Client-space caret rectangle exposed by editor ports. */
+export interface SelectionClientRect {
+  readonly top: number;
+  readonly bottom: number;
+  readonly left: number;
+  readonly right: number;
+}
+
 export interface CodeMirrorRenderer {
   readonly clientId: string;
   sync(event: DocumentStateEvent): RendererSyncResult;
@@ -220,19 +242,12 @@ export interface CodeMirrorRenderer {
   getMarkdownLintState(): MarkdownLintTargetState;
   recomputeMarkdownLint(): MarkdownLintPortResult;
   setLanguage(language: string | undefined): MarkdownLintPortResult;
-  /**
-   * **私有**（包内使用）：重配 MDX 模式配置槽。
-   *
-   * 宿主按当前文档判定 `mdxMode` 策略后调用；只在策略真正变化时生效，
-   * 只发一次纯配置事务（无文档变化、不进历史、不重建视图）。
-   */
-  setMdxMode(enabled: MdxModePolicy): { readonly status: "applied" | "noop" | "destroyed" };
   setHostVisibility(hidden: boolean): void;
-  showSuggestion(suggestion: AiSuggestionInput): void;
-  setAiSuggestionLabels(labels: AiSuggestionLabels): void;
+  showSuggestion(suggestion: SuggestionInput): void;
+  setSuggestionLabels(labels: SuggestionLabels | undefined): void;
   acceptSuggestion(): boolean;
   dismissSuggestion(): boolean;
-  getSuggestion(): AiSuggestionValue | null;
+  getSuggestion(): SuggestionInput | null;
   /** Read cached counters only when the renderer represents this exact snapshot. */
   getDocumentMetrics?(
     snapshot: Pick<DocumentSnapshot, "documentGeneration" | "contentRevision">,
@@ -243,11 +258,12 @@ export interface CodeMirrorRenderer {
   deleteBlock(): boolean;
   /** 执行 Markdown 常用格式化命令 */
   executeFormatting(commandId: string): boolean;
+  openGraphicalCodeBlockEditor(request: GraphicalCodeBlockEditorRequest): boolean;
   /** 打开文档内查找面板 */
   openFind(): boolean;
   /** 打开文档内替换面板 */
   openReplace(): boolean;
-  /** 动态更新格式化快捷键映射 */
+  /** Replace the authoritative editor shortcut map, including editor.find and editor.replace. */
   setKeymaps(customKeymaps: ReadonlyMap<string, string>): void;
   /** D-2：切换专注模式，返回切换后状态（供 host 镜像到菜单勾选态） */
   toggleFocusMode(): boolean;
@@ -255,22 +271,13 @@ export interface CodeMirrorRenderer {
   getViewModeState(): { readonly focus: boolean; readonly typewriter: boolean };
   /** D-2：切换打字机模式，返回切换后状态 */
   toggleTypewriterMode(): boolean;
-  getSelectionSnapshot(): {
-    readonly from: number;
-    readonly to: number;
-    readonly text: string;
-    readonly head: number;
-    readonly anchor: number;
-  };
+  getSelectionSnapshot(): EditorSelectionSnapshot;
+  /** Insert a block at the captured selection, as one undoable edit. */
+  insertBlock(block: InsertBlockInput, snapshot: EditorSelectionSnapshot): InsertBlockResult;
   /** Optional read-only metadata for hosts that guard multi-cursor edits. */
   getSelectionRangeCount?(): number;
   /** Optional read-only caret rect for hosts that position non-blocking overlays. */
-  getSelectionClientRect?(): {
-    readonly top: number;
-    readonly bottom: number;
-    readonly left: number;
-    readonly right: number;
-  } | null;
+  getSelectionClientRect?(): SelectionClientRect | null;
   /**
    * 落地宿主已获用户授权的**选区替换**（AI 建议、外部桥接等）。
    *
@@ -288,6 +295,7 @@ export interface CodeMirrorRenderer {
   /** 应用已确认的排版计划；版本/选区/原文任一不符即返回 `stale` 且不改文档。 */
   applyCjkTypographyPlan(plan: CjkTypographyPlan): CjkTypographyApplyResult;
   undo(): boolean;
+  redo(): boolean;
   focus(): void;
   setSelection(from: number, to: number): void;
   scrollToLine(

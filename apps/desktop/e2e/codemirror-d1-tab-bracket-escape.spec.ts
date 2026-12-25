@@ -125,7 +125,10 @@ test.describe("E10/T20-cell 🔴 PM-4 硬闸门：单元格内跳出先于 flush
     );
     await page.evaluate(
       ({ from, to }) =>
-        window.__CODEMIRROR_EDITOR_E2E__!.showSuggestion({ from, to, text: "AI 续写。" }),
+        window.__CODEMIRROR_EDITOR_E2E__!.showSuggestion({
+          items: [{ id: `e2e-${from}-${to}`, from, to, text: "AI 续写。" }],
+          activeIndex: 0,
+        }),
       snap,
     );
     expect(
@@ -213,7 +216,10 @@ test.describe("E10/T20-cell 🔴 PM-4 硬闸门：单元格内跳出先于 flush
     );
     await page.evaluate(
       ({ from, to }) =>
-        window.__CODEMIRROR_EDITOR_E2E__!.showSuggestion({ from, to, text: "AI 续写。" }),
+        window.__CODEMIRROR_EDITOR_E2E__!.showSuggestion({
+          items: [{ id: `e2e-${from}-${to}`, from, to, text: "AI 续写。" }],
+          activeIndex: 0,
+        }),
       snap,
     );
     expect(
@@ -332,7 +338,10 @@ async function expectAccepted(page: Page, doc: string, cursor: number): Promise<
   await setCaret(page, cursor);
   await page.evaluate(
     (pos) =>
-      window.__CODEMIRROR_EDITOR_E2E__!.showSuggestion({ from: pos, to: pos, text: "AI 续写。" }),
+      window.__CODEMIRROR_EDITOR_E2E__!.showSuggestion({
+        items: [{ id: `e2e-${pos}`, from: pos, to: pos, text: "AI 续写。" }],
+        activeIndex: 0,
+      }),
     cursor,
   );
   expect(

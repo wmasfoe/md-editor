@@ -13,6 +13,11 @@ import { flushActiveTableCell } from "../wysiwyg/widgets/table/index.ts";
 import type { CodeMirrorRendererController } from "./controller.ts";
 import type { CodeMirrorRenderer, RendererViewAdapter, RendererViewFactoryInput } from "./types.ts";
 
+/** Installs the exact transaction whose change set was checked by the caller. */
+export function dispatchViewTransaction(view: EditorView, transaction: Transaction): void {
+  view.dispatch(transaction);
+}
+
 export class DomRendererViewAdapter implements RendererViewAdapter {
   readonly #view: EditorView;
 
@@ -37,7 +42,7 @@ export class DomRendererViewAdapter implements RendererViewAdapter {
   }
 
   dispatchTransaction(transaction: Transaction): void {
-    this.#view.dispatch(transaction);
+    dispatchViewTransaction(this.#view, transaction);
   }
 
   setState(state: EditorState): void {

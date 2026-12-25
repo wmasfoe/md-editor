@@ -11,8 +11,15 @@ import React, {
 } from "react";
 import { createDocumentState, type DocumentState } from "@md-editor/core";
 import { AppEditor, EditorUiProvider } from "@md-editor/app-ui";
-import { type CodeMirrorEditorPorts } from "@md-editor/editor";
-import { SHOWCASE_AI_FLOW_DATA, type AiShowcaseStage } from "./showcase-ai-samples";
+import { type CodeMirrorEditorPorts, type SuggestionAcceptedEvent } from "@md-editor/editor";
+import {
+  SHOWCASE_AI_FLOW_DATA,
+  remapGrammarItemsAfterEdit,
+  resolveGrammarDismissal,
+  type AiGrammarItem,
+  type AiShowcaseStage,
+} from "./showcase-ai-samples";
+import { ShowcaseSuggestionTracker, activeSuggestionItemIds } from "./showcase-suggestion-tracker";
 import type { Locale } from "../lib/i18n/types";
 import { useI18n } from "../lib/i18n/context";
 
@@ -69,12 +76,21 @@ export const AiShowcaseEditor = forwardRef<AiShowcaseEditorHandle, AiShowcaseEdi
     const activeLocale: Locale = locale ?? (isZh ? "zh" : "en");
     const flowData = SHOWCASE_AI_FLOW_DATA[activeLocale];
 
-    const aiSuggestionLabels = useMemo(
+    const suggestionLabels = useMemo(
       () => ({
         accept: t.aiShowcase.acceptButton,
         dismiss: t.aiShowcase.dismissButton,
+        viewportAbove: t.aiShowcase.viewportAbove,
+        viewportBelow: t.aiShowcase.viewportBelow,
+        viewportLocate: t.aiShowcase.viewportLocate,
       }),
-      [t.aiShowcase.acceptButton, t.aiShowcase.dismissButton],
+      [
+        t.aiShowcase.acceptButton,
+        t.aiShowcase.dismissButton,
+        t.aiShowcase.viewportAbove,
+        t.aiShowcase.viewportBelow,
+        t.aiShowcase.viewportLocate,
+      ],
     );
 
     // 纯内存文档状态
@@ -94,6 +110,10 @@ export const AiShowcaseEditor = forwardRef<AiShowcaseEditorHandle, AiShowcaseEdi
     const grammarIndexRef = useRef(0);
     const continuationIndexRef = useRef(0);
     const isDismissedRef = useRef(false);
+    const trackerRef = useRef(new ShowcaseSuggestionTracker());
+    // 已采纳的建议会改变文档长度；宿主持有的候选坐标必须同步平移，
+    // 否则 Esc 后 Tab 重新召回时会用旧坐标写入，产生 "thoughtss" 这类错位。
+    const grammarItemsRef = useRef<readonly AiGrammarItem[]>([]);
 
     const onStateChangeRef = useRef(onStateChange);
     onStateChangeRef.current = onStateChange;
@@ -132,15 +152,46 @@ export const AiShowcaseEditor = forwardRef<AiShowcaseEditorHandle, AiShowcaseEdi
           { kind: "command", commandId: "ai.showcase.phase1" },
         );
 
+        grammarItemsRef.current = activeData.grammarItems;
+        trackerRef.current.replace(activeData.grammarItems, (index) => ({
+          stage: "grammar",
+          index,
+        }));
         activePorts.showSuggestion({
           items: activeData.grammarItems,
           activeIndex: 0,
-          labels: aiSuggestionLabels,
+          labels: suggestionLabels,
         });
 
         emitState();
       },
-      [documentState, activeLocale, aiSuggestionLabels, emitState],
+      [documentState, activeLocale, suggestionLabels, emitState],
+    );
+
+    // 展示指定续写步骤，并把该 id 与当前阶段的关联交给宿主跟踪器。
+    const showContinuationStep = useCallback(
+      (activePorts: CodeMirrorEditorPorts, stepIndex: number) => {
+        const activeData = SHOWCASE_AI_FLOW_DATA[activeLocale];
+        const step = activeData.continuationSteps[stepIndex];
+        if (!step) return false;
+        const currentLen = documentState.getSnapshot().markdown.length;
+        const item = {
+          id: `continuation-${step.stepIndex}`,
+          from: currentLen,
+          to: currentLen,
+          text: step.text,
+        };
+        trackerRef.current.replace([item], () => ({
+          stage: "continuation",
+          index: stepIndex,
+        }));
+        activePorts.showSuggestion({
+          items: [item],
+          activeIndex: 0,
+        });
+        return true;
+      },
+      [documentState, activeLocale],
     );
 
     // 启动 Phase 2 行内灵犀续写（无缝接在当前文档末尾，或以纯续写起手文稿启动）
@@ -168,18 +219,10 @@ export const AiShowcaseEditor = forwardRef<AiShowcaseEditorHandle, AiShowcaseEdi
         // 将光标对齐至文末，确保光标与幽灵文本紧密贴合
         activePorts.setSelection(currentLen, currentLen);
 
-        const firstStep = activeData.continuationSteps[0];
-        if (firstStep) {
-          activePorts.showSuggestion({
-            from: currentLen,
-            to: currentLen,
-            text: firstStep.text,
-          });
-        }
-
+        showContinuationStep(activePorts, 0);
         emitState();
       },
-      [documentState, activeLocale, emitState],
+      [documentState, activeLocale, emitState, showContinuationStep],
     );
 
     // 重置并启动完整两阶段连贯流
@@ -191,66 +234,56 @@ export const AiShowcaseEditor = forwardRef<AiShowcaseEditorHandle, AiShowcaseEdi
       startPhase1(activePorts);
     }, [startPhase1]);
 
-    // 当 ports 挂载就绪或语言切换时，启动流程
+    // 当 ports 挂载就绪或语言切换时，启动流程；卸载或切换时清理宿主关联。
     useEffect(() => {
+      const tracker = trackerRef.current;
       if (!ports) {
+        tracker.clear();
         return;
       }
       resetFlow();
+      return () => {
+        tracker.clear();
+      };
     }, [ports, activeLocale, resetFlow]);
 
-    // 监听文档内容更新，推进两阶段状态机
-    useEffect(() => {
-      const unsubscribe = documentState.subscribeTransitions((event) => {
+    // 只有实际采纳了已登记的 AI 建议才会推进流程；手动输入或其他文档变化不推进。
+    const handleSuggestionAccepted = useCallback(
+      (event: SuggestionAcceptedEvent) => {
         const activePorts = portsRef.current;
-        if (!activePorts) {
-          return;
-        }
-        if (event.transition.kind !== "content") {
-          return;
-        }
+        if (!activePorts) return;
+        const tracker = trackerRef.current;
+        const origin = tracker.take(event.id);
+        const current = activePorts.getSuggestion();
+        const activeItems = current ? current.items.slice(current.activeIndex ?? 0) : [];
+        tracker.retain(activeSuggestionItemIds(activeItems));
+        if (!origin) return;
 
         const activeData = SHOWCASE_AI_FLOW_DATA[activeLocale];
-
-        if (stageRef.current === "grammar") {
-          // 检查当前审校队列
-          const suggestion = activePorts.getSuggestion();
-          if (!suggestion) {
-            // 阶段 1 全部审校完毕！立即在当前文档末尾无缝点亮阶段 2 续写幽灵文本
-            grammarIndexRef.current = activeData.grammarItems.length;
+        if (origin.stage === "grammar") {
+          grammarItemsRef.current = remapGrammarItemsAfterEdit(grammarItemsRef.current, event);
+          const nextGrammarIndex = Math.max(grammarIndexRef.current, origin.index + 1);
+          grammarIndexRef.current = nextGrammarIndex;
+          if (nextGrammarIndex >= activeData.grammarItems.length) {
             startPhase2(activePorts, false);
           } else {
-            grammarIndexRef.current = suggestion.activeIndex;
             emitState();
           }
-        } else if (stageRef.current === "continuation") {
-          // 用户刚刚在续写阶段采纳了一步
-          const nextStepIdx = continuationIndexRef.current + 1;
-          continuationIndexRef.current = nextStepIdx;
-
-          const totalSteps = activeData.continuationSteps.length;
-          if (nextStepIdx < totalSteps) {
-            // 呈现下一步续写
-            const nextStep = activeData.continuationSteps[nextStepIdx];
-            const currentDocLen = documentState.getSnapshot().markdown.length;
-            activePorts.showSuggestion({
-              from: currentDocLen,
-              to: currentDocLen,
-              text: nextStep.text,
-            });
-            emitState();
-          } else {
-            // 全部 3 步续写完成，进入完稿状态
-            stageRef.current = "completed";
-            emitState();
-          }
+          return;
         }
-      });
 
-      return () => {
-        unsubscribe();
-      };
-    }, [documentState, activeLocale, startPhase2, emitState]);
+        const nextStepIndex = origin.index + 1;
+        continuationIndexRef.current = nextStepIndex;
+        if (nextStepIndex < activeData.continuationSteps.length) {
+          showContinuationStep(activePorts, nextStepIndex);
+          emitState();
+        } else {
+          stageRef.current = "completed";
+          emitState();
+        }
+      },
+      [activeLocale, emitState, showContinuationStep, startPhase2],
+    );
 
     // 处理驳回建议逻辑
     const handleDismiss = useCallback(() => {
@@ -261,22 +294,26 @@ export const AiShowcaseEditor = forwardRef<AiShowcaseEditorHandle, AiShowcaseEdi
 
       if (stageRef.current === "grammar") {
         activePorts.dismissSuggestion();
-        const sugg = activePorts.getSuggestion();
+        const current = activePorts.getSuggestion();
+        const activeItems = current ? current.items.slice(current.activeIndex ?? 0) : [];
+        // Rejection never advances the acceptance tracker; it only drops stale ids.
+        trackerRef.current.retain(activeSuggestionItemIds(activeItems));
         const activeData = SHOWCASE_AI_FLOW_DATA[activeLocale];
-        if (!sugg) {
-          // 语法项全部跳过，自动进入续写
-          grammarIndexRef.current = activeData.grammarItems.length;
+        const dismissal = resolveGrammarDismissal(current, activeData.grammarItems.length);
+        grammarIndexRef.current = dismissal.grammarIndex;
+        if (dismissal.enterContinuation) {
+          // Exhausted grammar queue: keep the original showcase handoff into phase 2.
           startPhase2(activePorts, false);
         } else {
-          grammarIndexRef.current = sugg.activeIndex;
           emitState();
         }
       } else if (stageRef.current === "continuation") {
         activePorts.dismissSuggestion();
+        trackerRef.current.clear();
         isDismissedRef.current = true;
         emitState();
       }
-    }, [activeLocale, startPhase2, emitState]);
+    }, [activeLocale, emitState, startPhase2]);
 
     // 处理重新获取建议逻辑
     const handleRetrigger = useCallback(() => {
@@ -288,10 +325,16 @@ export const AiShowcaseEditor = forwardRef<AiShowcaseEditorHandle, AiShowcaseEdi
       const activeData = SHOWCASE_AI_FLOW_DATA[activeLocale];
 
       if (stageRef.current === "grammar") {
+        const grammarItems =
+          grammarItemsRef.current.length > 0 ? grammarItemsRef.current : activeData.grammarItems;
+        trackerRef.current.replace(grammarItems, (index) => ({
+          stage: "grammar",
+          index,
+        }));
         activePorts.showSuggestion({
-          items: activeData.grammarItems,
+          items: grammarItems,
           activeIndex: grammarIndexRef.current,
-          labels: aiSuggestionLabels,
+          labels: suggestionLabels,
         });
         isDismissedRef.current = false;
         emitState();
@@ -299,19 +342,13 @@ export const AiShowcaseEditor = forwardRef<AiShowcaseEditorHandle, AiShowcaseEdi
       } else if (stageRef.current === "continuation") {
         const currentLen = documentState.getSnapshot().markdown.length;
         activePorts.setSelection(currentLen, currentLen);
-        const step = activeData.continuationSteps[continuationIndexRef.current];
-        if (step) {
-          activePorts.showSuggestion({
-            from: currentLen,
-            to: currentLen,
-            text: step.text,
-          });
+        if (showContinuationStep(activePorts, continuationIndexRef.current)) {
+          isDismissedRef.current = false;
+          emitState();
         }
-        isDismissedRef.current = false;
-        emitState();
         activePorts.focus();
       }
-    }, [documentState, activeLocale, aiSuggestionLabels, emitState]);
+    }, [documentState, activeLocale, suggestionLabels, emitState, showContinuationStep]);
 
     // 暴露给父组件的受控操作
     useImperativeHandle(
@@ -385,7 +422,8 @@ export const AiShowcaseEditor = forwardRef<AiShowcaseEditorHandle, AiShowcaseEdi
             theme={{ typography: { fontSize: 17 } }}
             className="site-ai-codemirror text-lg leading-[1.9] sm:text-xl"
             onRendererPortsChange={setPorts}
-            aiSuggestionLabels={aiSuggestionLabels}
+            suggestionLabels={suggestionLabels}
+            onSuggestionAccepted={handleSuggestionAccepted}
           />
         </div>
       </EditorUiProvider>

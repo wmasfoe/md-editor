@@ -16,6 +16,7 @@ import {
   type CodeMirrorEditorExternalEditResult,
   type CodeMirrorEditorPorts,
   type CodeMirrorEditorSyncError,
+  type SuggestionInput,
 } from "@md-editor/editor";
 import { CodeMirrorEditor } from "@md-editor/editor/react";
 import { inspectCodeMirrorEditorForTesting } from "@md-editor/editor/react/testing";
@@ -74,16 +75,10 @@ export interface CodeMirrorEditorHarnessBridge {
   setSelection(from: number, to: number): void;
   /** 当前选区快照(renderer 标准端口) —— M9/T2 表格腿注入建议需要光标坐标 */
   getSelectionSnapshot(): { readonly from: number; readonly to: number; readonly head: number };
-  /** 测试专用：注入 AI 建议(M9/T2 表格腿 E18) */
-  showSuggestion(suggestion: {
-    readonly from: number;
-    readonly to: number;
-    readonly text: string;
-    /** 建议种类：`fix` 显示“修正”，`style` 显示“风格”（E-3） */
-    readonly kind?: "fix" | "style";
-  }): void;
-  /** 测试专用：当前建议项的 kind 列表（E-3 断言徽标种类） */
-  getSuggestionKinds(): readonly (string | undefined)[];
+  /** 测试专用：注入建议队列(M9/T2 表格腿 E18) */
+  showSuggestion(suggestion: SuggestionInput): void;
+  /** 测试专用：当前建议项的宿主展示徽标列表（E-3 断言徽标种类） */
+  getSuggestionBadges(): readonly (string | undefined)[];
   /** 测试专用：读取当前建议状态(断言是否被接受) */
   getSuggestion(): unknown | null;
   /** 测试专用：合成 IME 组合期(E19/表格 DOM 腿 composition 门控) */
@@ -308,22 +303,17 @@ export function installCodeMirrorEditorHarness(
       }
       return access.ports.getSelectionSnapshot();
     },
-    showSuggestion(suggestion: {
-      readonly from: number;
-      readonly to: number;
-      readonly text: string;
-      readonly kind?: "fix" | "style";
-    }) {
+    showSuggestion(suggestion: SuggestionInput) {
       const access = getRendererAccess();
       if (access.status === "available") {
-        access.ports.showSuggestion(suggestion as never);
+        access.ports.showSuggestion(suggestion);
       }
     },
-    getSuggestionKinds() {
+    getSuggestionBadges() {
       const access = getRendererAccess();
       if (access.status !== "available") return [];
       const suggestion = access.ports.getSuggestion();
-      return (suggestion?.items ?? []).map((item) => item.kind);
+      return (suggestion?.items ?? []).map((item) => item.badge);
     },
     getSuggestion() {
       const access = getRendererAccess();

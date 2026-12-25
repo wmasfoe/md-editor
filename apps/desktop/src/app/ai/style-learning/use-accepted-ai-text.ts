@@ -4,7 +4,7 @@
  * 记录用户采纳的 AI 文本（只存句子 hash），学习时跳过这些句子，避免把模型措辞学成用户风格。
  */
 import { useCallback } from "react";
-import type { AiSuggestionAcceptedEvent } from "@md-editor/editor";
+import type { SuggestionAcceptedEvent } from "@md-editor/editor";
 import { runtime } from "../../runtime/editor-runtime";
 import { useAppSettings } from "../../settings-context";
 import { useFileTreeStore } from "../../stores/file-tree-store";
@@ -14,12 +14,12 @@ import { recordAcceptedAiText } from "./style-learning-coordinator";
 import { updateStyleProfile } from "./style-learning-host";
 import { findLinkedWorkspaceProfile, useStyleLearningStore } from "./style-learning-store";
 
-export function useAcceptedAiTextRecorder(): (event: AiSuggestionAcceptedEvent) => void {
+export function useAcceptedAiTextRecorder(): (event: SuggestionAcceptedEvent) => void {
   const { settings } = useAppSettings();
   const enabled = settings.ai.styleLearning.enabled;
 
   return useCallback(
-    (event: AiSuggestionAcceptedEvent) => {
+    (event: SuggestionAcceptedEvent) => {
       if (!enabled) return;
       const rootPath = useFileTreeStore.getState().folder?.rootPath;
       const filePath = runtime.document.getSnapshot().filePath;

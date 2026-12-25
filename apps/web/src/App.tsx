@@ -7,12 +7,14 @@ import {
   type DocumentState,
 } from "@md-editor/core";
 import {
+  createAiSuggestionRequestController,
   EditorUiProvider,
   AssetPreview,
   useEditorUiState,
   useEditorUiActions,
 } from "@md-editor/app-ui";
 import { type CodeMirrorEditorPorts } from "@md-editor/editor";
+import { createMermaidGraphicalEditorRequest } from "@md-editor/syntax-plugins";
 import { configureI18n, useTranslation, changeLanguage } from "@md-editor/i18n";
 import type { MarkdownFileTreeNode, MarkdownFolder } from "@md-editor/file-system";
 import { WebHeader } from "./components/WebHeader";
@@ -42,6 +44,8 @@ import { useImagePaste } from "./lib/use-image-paste";
 // 因此本应用需要 i18n 在切换语言时同步该属性（库默认不碰宿主全局 DOM）。
 // 放在 App 而非入口：入口若静态 import i18n，会把四份语言包拉进启动路径。
 configureI18n({ syncDocumentLang: true });
+
+let webSuggestionSequence = 0;
 
 export function App() {
   const [settings, setSettings] = useState<WebSettings>(() => loadWebSettings());
@@ -136,6 +140,12 @@ function MainWebEditorApp({
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isCopied, setIsCopied] = useState(false);
   const [ports, setPorts] = useState<CodeMirrorEditorPorts | null>(null);
+  const portsRef = useRef<CodeMirrorEditorPorts | null>(null);
+  portsRef.current = ports;
+  const aiRequestController = useMemo(() => createAiSuggestionRequestController(), []);
+
+  // 卸载时中止并作废当前 AI 请求，避免迟到响应写入已销毁的编辑器。
+  useEffect(() => () => aiRequestController.cancelActive(), [aiRequestController]);
 
   // 文件系统与工作区状态
   const [folder, setFolder] = useState<MarkdownFolder | null>(() =>
@@ -451,10 +461,14 @@ function MainWebEditorApp({
       return;
     }
 
-    const selection = ports.getSelectionSnapshot();
+    const requestDocument = documentState.getSnapshot();
+    const request = aiRequestController.begin(ports, requestDocument);
+    const selection = request.selection;
     const cursorPos = selection.from;
-    const before = currentMarkdown.slice(0, cursorPos);
-    const after = currentMarkdown.slice(cursorPos);
+    const before = requestDocument.markdown.slice(0, cursorPos);
+    const after = requestDocument.markdown.slice(cursorPos);
+    const isCurrent = () =>
+      aiRequestController.isCurrent(request, portsRef.current, documentState.getSnapshot());
 
     showToast(t("toasts.aiThinking"));
 
@@ -465,21 +479,29 @@ function MainWebEditorApp({
           before,
           after,
           selectedText: selection.text,
-          mode,
+          mode: requestDocument.mode,
         },
-        { isGhostText: false },
+        { isGhostText: false, signal: request.signal },
       );
 
+      if (!isCurrent()) {
+        return;
+      }
       if (!result.continuation) {
         showToast(t("toasts.aiNoSuggestion"));
         return;
       }
+      webSuggestionSequence += 1;
       ports.showSuggestion({
-        items: [{ from: cursorPos, to: cursorPos, text: result.continuation }],
+        items: [
+          {
+            id: `web-continuation-${webSuggestionSequence}`,
+            from: cursorPos,
+            to: cursorPos,
+            text: result.continuation,
+          },
+        ],
         activeIndex: 0,
-        from: cursorPos,
-        to: cursorPos,
-        text: result.continuation,
         labels: {
           accept: t("editor.suggestion.accept"),
           dismiss: t("editor.suggestion.dismiss"),
@@ -487,6 +509,9 @@ function MainWebEditorApp({
       });
       showToast(t("toasts.aiSuggestionGenerated"));
     } catch (err) {
+      if (!isCurrent()) {
+        return;
+      }
       console.error(err);
       showToast(t("toasts.aiRequestFailed"));
     }
@@ -557,7 +582,8 @@ function MainWebEditorApp({
         onExport={handleExport}
         onInsertDiagram={
           ports && settings.plugins.enabled["markdown.mermaid"] !== false
-            ? (type) => ports.executeFormatting(`insert.mermaid.${type}`)
+            ? (type) =>
+                ports.openGraphicalCodeBlockEditor(createMermaidGraphicalEditorRequest(type))
             : undefined
         }
       />

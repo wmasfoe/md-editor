@@ -10,7 +10,7 @@ const manifest = {
 };
 const pkg = {
   manifest,
-  code: `export default { activate(ctx) { ctx.commands.register({ id: 'test.writer.insert', title: 'Insert', async run() { const s = ctx.editor.getSnapshot(); await ctx.editor.applyEdit({ markdown: s.markdown + (ctx.settings.get().loud ? '\\nLOUD' : '\\nadded'), expectedGeneration: s.documentGeneration, expectedContentRevision: s.contentRevision }); } }); ctx.keymaps.register({ id: 'test.writer.shortcut', key: 'Mod-Shift-Y', commandId: 'test.writer.insert' }); } }`,
+  code: `export default { activate(ctx) { ctx.commands.register({ id: 'test.writer.insert', title: 'Insert', async run() { const s = ctx.editor.getSnapshot(); await ctx.editor.applyEdit({ markdown: s.markdown + (ctx.settings.get().loud ? '\\nLOUD' : '\\nadded'), expectedClientId: s.clientId, expectedGeneration: s.documentGeneration, expectedContentRevision: s.contentRevision }); } }); ctx.keymaps.register({ id: 'test.writer.shortcut', key: 'Mod-Shift-Y', commandId: 'test.writer.insert' }); } }`,
   examples: [{ id: "sample", name: "Sample", markdown: "Hello" }],
   settings: { loud: { type: "boolean", label: "Loud", default: false } },
 };

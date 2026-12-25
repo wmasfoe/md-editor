@@ -29,6 +29,7 @@ function setup(activate: PluginDefinition["activate"]) {
     keymaps: { register },
     editor: {
       getSnapshot: () => ({
+        clientId: "test-editor",
         markdown: "",
         selection: { anchor: 0, head: 0 },
         documentGeneration: 1,
@@ -87,6 +88,7 @@ describe("plugin host", () => {
     expect(
       await context.editor.applyEdit({
         markdown: "x",
+        expectedClientId: "test-editor",
         expectedGeneration: 1,
         expectedContentRevision: 1,
       }),
@@ -198,6 +200,7 @@ describe("plugin host", () => {
       keymaps: { register: () => ({ dispose() {} }) },
       editor: {
         getSnapshot: () => ({
+          clientId: "test-editor",
           markdown: "",
           selection: { anchor: 0, head: 0 },
           documentGeneration: 1,

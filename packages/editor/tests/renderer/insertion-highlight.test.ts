@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 /**
- * @file dictation-landing-highlight.test.ts
- * @description 听写落笔淡高亮契约：只在请求时挂装饰、定时清除、即时打断清理、不污染 Undo。
+ * @file insertion-highlight.test.ts
+ * @description 通用插入范围临时高亮契约：仅在宿主显式请求时挂装饰、定时清除、即时打断清理、不污染 Undo。
  *
- * 用真实 `EditorView`（jsdom）验证 DOM 上的 `cm-dictation-inserted` /
- * `data-dictation-inserted="true"`，并用受控定时器验证 480ms / 减弱动效 240ms 两档时长。
+ * 用真实 `EditorView`（jsdom）验证非听写宿主复用 DOM 上的 `cm-md-insertion-highlight` /
+ * `data-insertion-highlight="true"`，并用受控定时器验证 480ms / 减弱动效 240ms 两档时长。
  */
 import { createDocumentState, synchronizeRendererEvent } from "@md-editor/core";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -14,8 +14,8 @@ import {
 } from "../../src/testing.ts";
 import { DomRendererViewAdapter } from "../../src/renderer/view-adapter.ts";
 import {
-  DICTATION_LANDING_HIGHLIGHT_MS,
-  DICTATION_LANDING_HIGHLIGHT_REDUCED_MS,
+  INSERTION_HIGHLIGHT_MS,
+  INSERTION_HIGHLIGHT_REDUCED_MS,
 } from "../../src/renderer/controller/selection-replacement.ts";
 import { EDITOR_STYLE_CSS } from "../../src/styles/index.ts";
 
@@ -97,6 +97,7 @@ function replace(
 ) {
   const snapshot = env.documentState.getSnapshot();
   return env.renderer.applySelectionReplacement({
+    clientId: env.renderer.clientId,
     documentGeneration: snapshot.documentGeneration,
     contentRevision: snapshot.contentRevision,
     ...request,
@@ -104,10 +105,10 @@ function replace(
 }
 
 const insertedMark = (parent: HTMLElement) =>
-  parent.querySelector<HTMLElement>('[data-dictation-inserted="true"]');
+  parent.querySelector<HTMLElement>('[data-insertion-highlight="true"]');
 
-describe("dictationLandingHighlight", () => {
-  it("marks the inserted range with the ink class and data attribute", () => {
+describe("generic insertion highlight feedback", () => {
+  it("lets a generic non-dictation host opt into the inserted-range highlight", () => {
     const env = mount("alpha beta gamma\n");
     const result = replace(env, {
       from: 6,
@@ -120,8 +121,8 @@ describe("dictationLandingHighlight", () => {
     expect(env.changes.at(-1)).toBe("alpha BETA gamma\n");
     const mark = insertedMark(env.parent);
     expect(mark).not.toBeNull();
-    expect(mark?.classList.contains("cm-dictation-inserted")).toBe(true);
-    expect(mark?.getAttribute("data-dictation-inserted")).toBe("true");
+    expect(mark?.classList.contains("cm-md-insertion-highlight")).toBe(true);
+    expect(mark?.getAttribute("data-insertion-highlight")).toBe("true");
     expect(mark?.textContent).toContain("BETA");
   });
 
@@ -169,7 +170,7 @@ describe("dictationLandingHighlight", () => {
     const depthAfterWrite = env.probe().undoDepth;
     expect(insertedMark(env.parent)).not.toBeNull();
 
-    vi.advanceTimersByTime(DICTATION_LANDING_HIGHLIGHT_MS - 1);
+    vi.advanceTimersByTime(INSERTION_HIGHLIGHT_MS - 1);
     expect(insertedMark(env.parent)).not.toBeNull();
     vi.advanceTimersByTime(1);
     expect(insertedMark(env.parent)).toBeNull();
@@ -198,7 +199,7 @@ describe("dictationLandingHighlight", () => {
     });
     expect(insertedMark(env.parent)).not.toBeNull();
 
-    vi.advanceTimersByTime(DICTATION_LANDING_HIGHLIGHT_REDUCED_MS - 1);
+    vi.advanceTimersByTime(INSERTION_HIGHLIGHT_REDUCED_MS - 1);
     expect(insertedMark(env.parent)).not.toBeNull();
     vi.advanceTimersByTime(1);
     expect(insertedMark(env.parent)).toBeNull();
@@ -224,7 +225,7 @@ describe("dictationLandingHighlight", () => {
     });
     expect(insertedMark(env.parent)).toBeNull();
     // 旧定时器已被取消：继续推进时间也不会产生迟到的清除交易 / 异常。
-    vi.advanceTimersByTime(DICTATION_LANDING_HIGHLIGHT_MS + 100);
+    vi.advanceTimersByTime(INSERTION_HIGHLIGHT_MS + 100);
     expect(insertedMark(env.parent)).toBeNull();
 
     // 新的写入高亮在撤销时立刻清除，且一次撤销完整回退。
@@ -262,10 +263,10 @@ describe("dictationLandingHighlight", () => {
       replacement: "OMEGA",
       highlightInserted: true,
     });
-    const marks = env.parent.querySelectorAll('[data-dictation-inserted="true"]');
+    const marks = env.parent.querySelectorAll('[data-insertion-highlight="true"]');
     expect(marks).toHaveLength(1);
     expect(marks[0]?.textContent).toContain("OMEGA");
-    vi.advanceTimersByTime(DICTATION_LANDING_HIGHLIGHT_MS - 1);
+    vi.advanceTimersByTime(INSERTION_HIGHLIGHT_MS - 1);
     expect(insertedMark(env.parent)).not.toBeNull();
     vi.advanceTimersByTime(1);
     expect(insertedMark(env.parent)).toBeNull();
@@ -284,17 +285,57 @@ describe("dictationLandingHighlight", () => {
     expect(insertedMark(env.parent)).not.toBeNull();
     env.renderer.destroy();
     expect(insertedMark(env.parent)).toBeNull();
-    expect(() => vi.advanceTimersByTime(DICTATION_LANDING_HIGHLIGHT_MS + 100)).not.toThrow();
+    expect(() => vi.advanceTimersByTime(INSERTION_HIGHLIGHT_MS + 100)).not.toThrow();
+  });
+
+  it("keeps concurrent editor instances isolated and only clears the disposed view", () => {
+    vi.useFakeTimers();
+    const first = mount("alpha beta gamma\n");
+    const second = mount("first second third\n");
+    replace(first, {
+      from: 6,
+      to: 10,
+      originalText: "beta",
+      replacement: "BETA",
+      highlightInserted: true,
+    });
+    replace(second, {
+      from: 6,
+      to: 12,
+      originalText: "second",
+      replacement: "SECOND",
+      highlightInserted: true,
+    });
+    expect(first.parent.querySelectorAll('[data-insertion-highlight="true"]')).toHaveLength(1);
+    expect(second.parent.querySelectorAll('[data-insertion-highlight="true"]')).toHaveLength(1);
+
+    // One host's later edit clears only its own mark and timer.
+    first.view().dispatch({
+      changes: { from: 0, to: 0, insert: "X" },
+      selection: { anchor: 1 },
+      userEvent: "input.type",
+    });
+    expect(first.parent.querySelector('[data-insertion-highlight="true"]')).toBeNull();
+    expect(second.parent.querySelector('[data-insertion-highlight="true"]')).not.toBeNull();
+
+    // Destroying one view cancels only its own timer; the other survives until its duration.
+    first.renderer.destroy();
+    vi.advanceTimersByTime(INSERTION_HIGHLIGHT_MS - 1);
+    expect(second.parent.querySelector('[data-insertion-highlight="true"]')).not.toBeNull();
+    vi.advanceTimersByTime(1);
+    expect(second.parent.querySelector('[data-insertion-highlight="true"]')).toBeNull();
   });
 
   it("styles only background and radius with reduced-motion static fallback", () => {
-    expect(EDITOR_STYLE_CSS).toContain(".cm-md-editor.cm-editor .cm-dictation-inserted");
-    expect(EDITOR_STYLE_CSS).toContain("animation: ink-dictation-land 480ms ease-out forwards;");
-    expect(EDITOR_STYLE_CSS).toContain("@keyframes ink-dictation-land");
+    expect(EDITOR_STYLE_CSS).toContain(".cm-md-editor.cm-editor .cm-md-insertion-highlight");
+    expect(EDITOR_STYLE_CSS).toContain(
+      "animation: md-insertion-highlight-fade 480ms ease-out forwards;",
+    );
+    expect(EDITOR_STYLE_CSS).toContain("@keyframes md-insertion-highlight-fade");
     expect(EDITOR_STYLE_CSS).toContain("@media (prefers-reduced-motion: reduce)");
     expect(EDITOR_STYLE_CSS).toContain("animation: none;");
     const rule = EDITOR_STYLE_CSS.match(
-      /\.cm-md-editor\.cm-editor \.cm-dictation-inserted \{([^}]*)\}/u,
+      /\.cm-md-editor\.cm-editor \.cm-md-insertion-highlight \{([^}]*)\}/u,
     )?.[1];
     expect(rule).toBeDefined();
     expect(rule).toContain("background-color:");

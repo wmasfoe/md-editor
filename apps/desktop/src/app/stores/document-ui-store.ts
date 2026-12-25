@@ -1,3 +1,4 @@
+import type { EditorSelectionSnapshot, InsertBlockInput } from "@md-editor/editor";
 import { create } from "zustand";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import type { MarkdownFileTreeNode, RecentFile } from "@md-editor/file-system";
@@ -11,19 +12,21 @@ import { useToastStore } from "./toast-store";
 
 type StoreStateSetter<T> = (value: T | ((prev: T) => T)) => void;
 
+interface PendingBlockInsertion {
+  readonly kind: InsertBlockInput["kind"];
+  readonly target: EditorSelectionSnapshot;
+}
+
 export interface DocumentUiStore {
   hasActiveDocument: boolean;
   openedAsset: OpenedAsset | null;
-  isMdxComponentMenuOpen: boolean;
-  isInsertTableDialogOpen: boolean;
+  pendingBlockInsertion: PendingBlockInsertion | null;
   isHistoryDrawerOpen: boolean;
   pendingDraft: PendingDraftInfo | null;
   setHasActiveDocument: StoreStateSetter<boolean>;
   setOpenedAsset: StoreStateSetter<OpenedAsset | null>;
-  openMdxComponentMenu: () => void;
-  closeMdxComponentMenu: () => void;
-  openInsertTableDialog: () => void;
-  closeInsertTableDialog: () => void;
+  openBlockInsertion: (request: PendingBlockInsertion) => void;
+  closeBlockInsertion: () => void;
   openHistoryDrawer: () => void;
   closeHistoryDrawer: () => void;
   setPendingDraft: (draft: PendingDraftInfo | null) => void;
@@ -37,8 +40,7 @@ export interface DocumentUiStore {
 export const useDocumentUiStore = create<DocumentUiStore>((set, get) => ({
   hasActiveDocument: false,
   openedAsset: null,
-  isMdxComponentMenuOpen: false,
-  isInsertTableDialogOpen: false,
+  pendingBlockInsertion: null,
   isHistoryDrawerOpen: false,
   pendingDraft: null,
   setHasActiveDocument: (value) =>
@@ -49,18 +51,8 @@ export const useDocumentUiStore = create<DocumentUiStore>((set, get) => ({
     set((state) => ({
       openedAsset: typeof value === "function" ? value(state.openedAsset) : value,
     })),
-  openMdxComponentMenu: () => {
-    set({ isMdxComponentMenuOpen: true });
-  },
-  closeMdxComponentMenu: () => {
-    set({ isMdxComponentMenuOpen: false });
-  },
-  openInsertTableDialog: () => {
-    set({ isInsertTableDialogOpen: true });
-  },
-  closeInsertTableDialog: () => {
-    set({ isInsertTableDialogOpen: false });
-  },
+  openBlockInsertion: (request) => set({ pendingBlockInsertion: request }),
+  closeBlockInsertion: () => set({ pendingBlockInsertion: null }),
   openHistoryDrawer: () => {
     set({ isHistoryDrawerOpen: true });
   },

@@ -89,7 +89,7 @@ VMark 的 WYSIWYG 用 Tiptap/ProseMirror、Source 用 CodeMirror 6，是**两个
 > 1. **§4.2「自动配对 + Tab 跳出」**：属主**明确否决「空光标自动补右半括号」**（含 CJK 括号）——原话「这个千万不要做，编辑起来手感很恶心」。这与仓库既有产品决策一致（`wysiwyg/input/smart-pairs.ts` 注释：「空光标状态下不进行任何自动闭合干扰」）。**最终只保留 Tab 跳出**，且其语义改为「光标位于或紧邻括号对/link 节点时移到右边界之后」（**非空对也跳**、嵌套取最内层、link/图片当整体）。CJK 括号**不做自动闭合**，但**参与跳出配对**。
 > 2. **§4.3「行操作」**：裸行语义会破坏 Markdown 结构，已改为**块操作**（复用既有 `block-move.ts`）；且「合并/排序」两项已推迟。
 > 3. **§4.4「无干扰三件套」**：只读模式推迟到 1.5 批；专注/打字机已落地，且实现采用**零 decoration 的 ViewPlugin 变体**（比本文原设想更安全）。
-> 4. **本文遗漏的两个真实缺陷**（已修）：`acceptAiSuggestion` 缺 composing 门控；表格单元格 Tab 在 `flushCellCommit` **之后**才移动焦点（破坏零文本变更契约）。
+> 4. **本文遗漏的两个真实缺陷**（已修）：`acceptSuggestion` 缺 composing 门控；表格单元格 Tab 在 `flushCellCommit` **之后**才移动焦点（破坏零文本变更契约）。
 > 5. **本文夸大的一处复用**：`link-projection.ts` 的 link range **无法**服务表格单元格内 link（`range-index.ts:410-418` 在 table 记录处停止下钻）。
 > 6. **G006 视口过滤在生产是休眠的**（`projection-state.ts:185-197` probe 是有意 no-op），本文第 5 节若引用其性能收益需打折扣。
 

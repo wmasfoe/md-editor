@@ -71,7 +71,7 @@ async function record(
       context.commands.register({ id: context.manifest.id + '.command', title: 'Command', async run() {
         ${updateSettings ? "await context.settings.update({ enabled: true }); await context.settings.update({ enabled: false });" : ""}
         globalThis.pluginObservation = { settings: context.settings.get(), snapshot: context.editor.getSnapshot() };
-        return context.editor.applyEdit({ markdown: 'after', expectedGeneration: 2, expectedContentRevision: 3 });
+        return context.editor.applyEdit({ markdown: 'after', expectedClientId: context.editor.getSnapshot().clientId, expectedGeneration: 2, expectedContentRevision: 3 });
       }});
       context.keymaps.register({ id: context.manifest.id + '.key', key: ${JSON.stringify(key)}, commandId: context.manifest.id + '.command' });
     } }`,
@@ -148,10 +148,19 @@ describe("desktop external plugin lifecycle", () => {
       await record("author.one", false, "Mod-Shift-1"),
       await record("author.two", false, "Mod-Shift-2"),
     ];
+    let pendingSettlement: Promise<{ status: "cancelled" }> | undefined;
     const ports = {
-      getSelectionSnapshot: () => ({ anchor: 1, head: 4 }),
+      clientId: "editor-test",
+      getSelectionSnapshot: () => ({
+        clientId: "editor-test",
+        documentGeneration: 2,
+        contentRevision: 3,
+        anchor: 1,
+        head: 4,
+      }),
       applyExternalEdit: (request: unknown) => {
         edits.push(request);
+        if (pendingSettlement) return { status: "queued-composition", settled: pendingSettlement };
         return { status: "applied" };
       },
     } as unknown as CodeMirrorEditorPorts;
@@ -181,6 +190,7 @@ describe("desktop external plugin lifecycle", () => {
       (globalThis as unknown as { pluginObservation: { snapshot: unknown } }).pluginObservation
         .snapshot,
     ).toEqual({
+      clientId: "editor-test",
       markdown: "before",
       selection: { anchor: 1, head: 4 },
       documentGeneration: 2,
@@ -192,6 +202,22 @@ describe("desktop external plugin lifecycle", () => {
       expectedContentRevision: 3,
       selection: "preserve-offset-clamped",
     });
+    let finish!: (result: { status: "cancelled" }) => void;
+    pendingSettlement = new Promise((resolve) => {
+      finish = resolve;
+    });
+    const completed = vi.fn();
+    const editCount = edits.length;
+    const running = Promise.resolve(state.commands.get("author.two.command")!.run()).then(
+      completed,
+    );
+    await vi.waitFor(() => expect(edits).toHaveLength(editCount + 1));
+    expect(completed).not.toHaveBeenCalled();
+    finish({ status: "cancelled" });
+    await running;
+    expect(completed).toHaveBeenCalledTimes(1);
+    pendingSettlement = undefined;
+
     state.records = (state.records as StoredPlugin[]).map((item) =>
       item.id === "author.one" ? { ...item, enabled: false } : item,
     );

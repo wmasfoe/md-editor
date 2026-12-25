@@ -40,7 +40,7 @@ unsubscribe();
 
 | Field | Type | Notes |
 | --- | --- | --- |
-| `markdown` | `string` | Required. Normalized to `\n` line endings. |
+| `markdown` | `string` | Optional; defaults to `""`. Normalized to `\n` line endings. |
 | `mode` | `"wysiwyg" \| "source"` | Defaults to `"wysiwyg"`. |
 | `filePath` | `string \| null` | Only metadata; core never touches the filesystem. |
 
@@ -125,7 +125,6 @@ features.register(createBuiltInEditorFeature());
 
 const runtime = createEditorRuntime({
   document: createDocumentState({ markdown: "" }),
-  mdxComponents: {} as never, // omit MDX support by passing an empty registry
   features,
 });
 
@@ -136,8 +135,11 @@ for (const command of runtime.commands.list()) {
 
 `runtime.keymaps.list()` returns every built-in shortcut with its `owner`:
 
-- `owner: "editor"` — the editor installs the binding itself (`format.*`, `view.toggleSource`);
+- `owner: "editor"` — the editor installs the binding itself (`format.*`, `editor.find`, `editor.replace`, `view.toggleSource`);
 - anything else (the default) — the host installs it.
+
+Host keydown listeners should install only keymaps that are not editor-owned; otherwise the same
+chord is handled twice. Menus and calls made outside the editor still go through `dispatch`.
 
 Dispatch a command with the actions your platform provides:
 
@@ -156,7 +158,6 @@ features.register(createBuiltInEditorFeature());
 
 const runtime = createEditorRuntime({
   document: createDocumentState({ markdown: "" }),
-  mdxComponents: {} as never,
   features,
 });
 
@@ -170,10 +171,18 @@ void runtime.commands.dispatch("file.exportHtml", {
 });
 ```
 
+`dispatch` checks the same `when` and handler availability as `listAvailable`: unknown ids,
+missing/invalid handlers, unavailable `when`, and handlers explicitly returning `false` resolve to
+`false`; normal void or async void handlers resolve to `true`. A `true` result means the command
+was accepted/handled, not that a document transaction was committed. `runtime.commands.subscribe`
+(and `runtime.commands.version`) keep UI lists in sync when commands are registered/unregistered.
+
 ### Let users remap shortcuts
 
 `resolveKeymaps()` is the only merge rule: `null` or a blank chord means *unbind*, unknown ids are
-ignored. Feed the result to your keydown dispatcher and to the editor's `ports.setKeymaps()`.
+ignored, and ids absent from the overrides keep their defaults. The returned map is complete and
+authoritative for the editor: an id omitted from the effective map is unbound at runtime. Feed the
+result to your keydown dispatcher and to the editor's `ports.setKeymaps()`.
 
 <!-- readme-check -->
 ```ts
@@ -273,6 +282,8 @@ if (reservation.status === "reserved") {
 ```
 
 If you use the editor bridge, `ports.applyExternalEdit(request)` wraps all three steps.
+If it returns `queued-composition`, await its `settled` promise for the final outcome.
+The final result carries the same `operationId` for success, refusal or cancellation.
 
 ### Inject content into a renderer
 
@@ -303,7 +314,7 @@ Everything below is exported from `@md-editor/core`.
 | Export | Purpose |
 | --- | --- |
 | `createDocumentState(input)` | Create the state machine (`markdown`, `mode?`, `filePath?`). |
-| `DocumentState` (type) | `getSnapshot`, `subscribeSnapshot`, `subscribeTransitions`, `applyEditorChange`, `replaceDocument`, `setDocumentPath`, `commitMode`, `reserveExternalEdit`, `finalizeExternalEdit`, `releaseExternalEdit`, `beginSave`, `settleSave`, `isMutationBusy?`. |
+| `DocumentState` (type) | `getSnapshot`, `subscribeSnapshot`, `subscribeTransitions`, `applyEditorChange`, `replaceDocument`, `reconcileExternalContent`, `setDocumentPath`, `commitMode`, `reserveExternalEdit`, `finalizeExternalEdit`, `releaseExternalEdit`, `beginSave`, `settleSave`, `isMutationBusy?`. |
 | `DocumentSnapshot` (type) | Immutable view: `markdown`, `mode`, `filePath`, `documentGeneration`, `stateRevision`, `contentRevision`, dirty flags. |
 | `switchEditorModeSafely(document, mode, options)` | Two-phase mode switch with automatic rollback. |
 | `synchronizeRendererEvent(document, renderer, event)` | Reconcile a renderer with a core transition. |
@@ -312,22 +323,22 @@ Everything below is exported from `@md-editor/core`.
 
 | Export | Purpose |
 | --- | --- |
-| `executeDocumentSave(document, options)` | Runs the checkpoint → write → settle flow. |
-| `markSaved(document, snapshot)` | Mark a snapshot as saved after an external write. |
-| `computeDirtyState(document)` | `dirty` / `savedRevision` helpers for UI badges. |
-| `isDiscardProtectionRequired(document)` | Whether closing would lose unsaved edits. |
-| `resolveReplaceIntent(input)` | Decide create-vs-replace when opening a document. |
+| `executeDocumentSave(document, save, forceDialog?)` | Runs the checkpoint → write → settle flow. |
+| `markSaved(content)` | Mark an `EditorContent` model as saved after an external write. |
+| `computeDirtyState(content)` | Derive dirty state from `rawMarkdown` and `savedRawMarkdown`. |
+| `isDiscardProtectionRequired(snapshot)` | Whether closing would lose unsaved edits or a save still needs verification. |
+| `resolveReplaceIntent(currentFilePath, nextFilePath)` | Decide same-vs-different document when replacing content. |
 | `restoreDraftToDocument`, `revertDocumentToSnapshot` | Draft restore and history revert. |
 
 ### Commands, keymaps, features
 
 | Export | Purpose |
 | --- | --- |
-| `createCommandRegistry()` | `register`, `unregister`, `dispatch`, `list`, `listByPlacement`, `listAvailable`. |
+| `createCommandRegistry()` | `register`, `unregister`, `dispatch` (exact id; `false` = unregistered/unavailable/unhandled), `list`, `listByPlacement`, `listAvailable` (`when` + handler availability), `subscribe`, `version`. |
 | `createKeymapRegistry()` | `register`, `unregister`, `list`, `findConflict`, `version`. |
 | `createFeatureRegistry()` | Group commands + keymaps behind one `setup()` call. |
-| `createEditorRuntime(input)` | Bundles document + commands + keymaps + features + MDX registry. |
-| `createBuiltInEditorFeature()`, `createMarkdownFormattingFeature()`, `createEditorSearchFeature()`, `createBlockCommandsFeature()` | Domain feature descriptors. Host-owned commands (new/open/save, settings, about, sidebar, AI writing) are registered by the application, not here. |
+| `createEditorRuntime(input)` | Bundles document + commands + keymaps + features (no MDX registry; hosts own it). |
+| `createBuiltInEditorFeature()`, `createMarkdownFormattingFeature()`, `createEditorSearchFeature()`, `createBlockCommandsFeature()` | Domain feature descriptors. Host-owned commands (new/open/save, settings, about, sidebar, AI writing, table/MDX/Mermaid insertion) are registered by the application, not here. |
 | `createBuiltInKeymaps()` | Domain default keymap table only (no runtime required). Host-owned chords are not included — see the host-registration example above. |
 | `MARKDOWN_FORMATTING_KEYMAPS` | Formatting defaults (`KeymapDescriptor & { title }`). |
 | `resolveKeymaps(base, overrides)` | Merge defaults with user overrides (`null`/blank = unbind). |
@@ -338,12 +349,12 @@ Everything below is exported from `@md-editor/core`.
 
 | Export | Purpose |
 | --- | --- |
-| `createEditorContent(markdown)`, `serializeEditorContent(content)` | Internal content model ↔ Markdown. |
+| `createEditorContent(input)`, `serializeEditorContent(content)` | Internal content model ↔ Markdown (`input.rawMarkdown` etc.). |
 | `serializeMarkdownDocument(...)`, `serializeWithRawFragments(...)` | Emit Markdown while preserving protected ranges. |
 | `collectRawFragments(markdown)`, `getRawFragmentSaveSource(...)`, `updateRawMarkdown(...)` | Front matter / MDX / HTML protection. |
-| `normalizeMarkdownForComparison(a, b)` | Compare while ignoring line endings and trailing newline. |
+| `normalizeMarkdownForComparison(markdown)` | Normalize for comparison (line endings, trailing whitespace/blank lines). |
 | `parseMarkdownFixture`, `roundTripMarkdownFixture` | Test helpers for Markdown fixtures. |
-| `clampCursorOffset(text, offset)` | Safe cursor math for external edits. |
+| `clampCursorOffset(cursorOffset, markdown)` | Safe cursor math for external edits. |
 | `RawFragmentRangeError`, `externalEditReservationBrand` | Error type and reservation brand. |
 
 ## Related packages

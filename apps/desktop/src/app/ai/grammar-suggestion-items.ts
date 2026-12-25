@@ -1,13 +1,13 @@
 /**
  * @file grammar-suggestion-items.ts
  * @description
- * 把语法与润色修复的结果转换成编辑器建议项（文档绝对坐标）。
+ * Convert grammar/style edit results into generic editor suggestion items.
  *
- * 每个修改都成为一个建议项，`kind` 区分错误修正与写作偏好带来的风格建议，
- * 编辑器据此显示“修正 / 风格”标记，用户可以逐项接受或取消。
+ * The desktop host owns both the opaque item ids and the mapping from model
+ * diff categories to localized display badges.
  */
 import type { AiWritingSuggestion } from "@md-editor/ai";
-import type { AiSuggestionItem } from "@md-editor/editor";
+import type { SuggestionItem } from "@md-editor/editor";
 
 export interface GrammarSuggestionTarget {
   /** 被检查文本在文档中的起点 */
@@ -19,10 +19,19 @@ export interface GrammarSuggestionTarget {
   readonly markdown: string;
 }
 
+export interface GrammarSuggestionOptions {
+  readonly badges?: {
+    readonly fix?: string;
+    readonly style?: string;
+  };
+  readonly createId?: (index: number) => string;
+}
+
 export function toGrammarSuggestionItems(
   suggestion: AiWritingSuggestion,
   target: GrammarSuggestionTarget,
-): AiSuggestionItem[] {
+  options: GrammarSuggestionOptions = {},
+): SuggestionItem[] {
   const edit = suggestion.edit;
   if (!suggestion.hasEdit || !edit) return [];
 
@@ -38,7 +47,8 @@ export function toGrammarSuggestionItems(
         },
       ];
 
-  const items: AiSuggestionItem[] = [];
+  const items: SuggestionItem[] = [];
+  let index = 0;
   for (const diff of diffs) {
     let from: number;
     let to: number;
@@ -57,14 +67,18 @@ export function toGrammarSuggestionItems(
     if (!diff.replacement || diff.original === diff.replacement || current === diff.replacement) {
       continue;
     }
+    const kind = diff.kind;
+    const badge = kind ? options.badges?.[kind] : undefined;
     items.push({
+      id: options.createId?.(index) ?? `grammar-${target.from}-${from}-${to}-${index}`,
       from,
       to,
       text: diff.replacement,
       originalText: diff.original || current,
       explanation: edit.reason,
-      ...(diff.kind ? { kind: diff.kind } : {}),
+      ...(badge ? { badge } : {}),
     });
+    index += 1;
   }
   return items.toSorted((a, b) => a.from - b.from);
 }

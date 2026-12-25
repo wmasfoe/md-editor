@@ -13,13 +13,26 @@ import type {
   ModeReceipt,
   ModeRequest,
 } from "@md-editor/core";
-import type { MarkdownSyntaxPlugin } from "@md-editor/plugin-sdk/syntax";
-import type { AiSuggestionInput, AiSuggestionLabels } from "../wysiwyg/view/suggestion-model.ts";
-import type { SelectionReplacementRequest } from "./controller/selection-replacement.ts";
-import { applySelectionReplacement } from "./controller/selection-replacement.ts";
+import type {
+  GraphicalCodeBlockEditorRequest,
+  MarkdownSyntaxPlugin,
+} from "@md-editor/plugin-sdk/syntax";
+import type { SuggestionInput, SuggestionLabels } from "../wysiwyg/view/suggestion-model.ts";
+import type { InsertBlockInput } from "../wysiwyg/editing/block-insertion.ts";
+import type {
+  EditorSelectionSnapshot,
+  SelectionReplacementRequest,
+} from "./controller/selection-replacement.ts";
+import { applySelectionReplacement, insertBlock } from "./controller/selection-replacement.ts";
 import type { CjkTypographyPlan } from "../typography/cjk-typography.ts";
 import { applyCjkTypography, planCjkTypography } from "./controller/typography-ports.ts";
-import { readSelectionClientRect, readSelectionRangeCount } from "./controller/view-operations.ts";
+import {
+  executeViewHistory,
+  readSelectionClientRect,
+  readSelectionRangeCount,
+  readSelectionSnapshot,
+} from "./controller/view-operations.ts";
+import { getDocumentMetrics } from "./controller/document-protocol.ts";
 import { CodeMirrorRendererController } from "./controller.ts";
 import { DomRendererViewAdapter, controllerByRenderer } from "./view-adapter.ts";
 import type {
@@ -35,6 +48,8 @@ import type {
 } from "./types.ts";
 
 export type {
+  EditorSelectionSnapshot,
+  InsertBlockResult,
   SelectionReplacementRequest,
   SelectionReplacementResult,
 } from "./controller/selection-replacement.ts";
@@ -55,9 +70,11 @@ export type {
   RendererViewFactory,
   RendererViewFactoryInput,
   RendererTestingProbeInternal,
+  SelectionClientRect,
 } from "./types.ts";
 
 function createRendererFacade(controller: CodeMirrorRendererController): CodeMirrorRenderer {
+  const protocol = controller.portContext();
   const renderer: CodeMirrorRenderer = Object.freeze({
     clientId: controller.clientId,
     sync: (event: DocumentStateEvent) => controller.sync(event),
@@ -79,17 +96,18 @@ function createRendererFacade(controller: CodeMirrorRendererController): CodeMir
     },
     recomputeMarkdownLint: () => controller.markdownLintPorts.recompute(),
     setLanguage: (language: string | undefined) => controller.setLanguage(language),
-    // 私有：MDX 模式配置槽重配（供包内 React 层在策略变化时调用）。
-    setMdxMode: (enabled: MdxModePolicy) => controller.setMdxMode(enabled),
     setHostVisibility: (hidden: boolean) => controller.setHostVisibility(hidden),
-    showSuggestion: (suggestion: AiSuggestionInput) => controller.showSuggestion(suggestion),
-    setAiSuggestionLabels: (labels: AiSuggestionLabels) => controller.setAiSuggestionLabels(labels),
+    showSuggestion: (suggestion: SuggestionInput) => controller.showSuggestion(suggestion),
+    setSuggestionLabels: (labels: SuggestionLabels | undefined) =>
+      controller.setSuggestionLabels(labels),
     acceptSuggestion: () => controller.acceptSuggestion(),
     moveBlockUp: () => controller.moveBlockUp(),
     moveBlockDown: () => controller.moveBlockDown(),
     duplicateBlock: () => controller.duplicateBlock(),
     deleteBlock: () => controller.deleteBlock(),
     executeFormatting: (commandId: string) => controller.executeFormatting(commandId),
+    openGraphicalCodeBlockEditor: (request: GraphicalCodeBlockEditorRequest) =>
+      controller.openGraphicalCodeBlockEditor(request),
     openFind: () => controller.openFind(),
     openReplace: () => controller.openReplace(),
     setKeymaps: (customKeymaps: ReadonlyMap<string, string>) =>
@@ -101,22 +119,28 @@ function createRendererFacade(controller: CodeMirrorRendererController): CodeMir
     getSuggestion: () => controller.getSuggestion(),
     getDocumentMetrics: (
       snapshot: Pick<DocumentSnapshot, "documentGeneration" | "contentRevision">,
-    ) => controller.getDocumentMetrics(snapshot),
-    getSelectionSnapshot: () => controller.getSelectionSnapshot(),
-    getSelectionRangeCount: () => {
-      const context = controller.portContext();
-      return context.destroyed ? 0 : readSelectionRangeCount(context.view);
+    ) => getDocumentMetrics(protocol, snapshot),
+    getSelectionSnapshot: () => {
+      return Object.freeze({
+        ...(protocol.destroyed
+          ? { from: 0, to: 0, text: "", head: 0, anchor: 0 }
+          : readSelectionSnapshot(protocol.view)),
+        clientId: protocol.clientId,
+        documentGeneration: protocol.documentGeneration,
+        contentRevision: protocol.contentRevision,
+      });
     },
-    getSelectionClientRect: () => {
-      const context = controller.portContext();
-      return context.destroyed ? null : readSelectionClientRect(context.view);
-    },
+    getSelectionRangeCount: () => (protocol.destroyed ? 0 : readSelectionRangeCount(protocol.view)),
+    getSelectionClientRect: () =>
+      protocol.destroyed ? null : readSelectionClientRect(protocol.view),
+    insertBlock: (block: InsertBlockInput, snapshot: EditorSelectionSnapshot) =>
+      insertBlock(protocol, block, snapshot),
     applySelectionReplacement: (request: SelectionReplacementRequest) =>
-      applySelectionReplacement(controller.portContext(), request),
-    planCjkTypography: () => planCjkTypography(controller.portContext()),
-    applyCjkTypographyPlan: (plan: CjkTypographyPlan) =>
-      applyCjkTypography(controller.portContext(), plan),
-    undo: () => controller.undo(),
+      applySelectionReplacement(protocol, request),
+    planCjkTypography: () => planCjkTypography(protocol),
+    applyCjkTypographyPlan: (plan: CjkTypographyPlan) => applyCjkTypography(protocol, plan),
+    undo: () => executeViewHistory(protocol, "undo"),
+    redo: () => executeViewHistory(protocol, "redo"),
     get isComposing(): boolean {
       return controller.isComposing;
     },
@@ -175,6 +199,13 @@ export function createCodeMirrorRendererWithFactory(
     // 不再往 controllerOptions 里塞第二份，避免两个来源不一致。
     new CodeMirrorRendererController(options, viewFactory, controllerOptions),
   );
+}
+
+/** React coordinates its dynamic MDX policy without exposing it on renderer facades. */
+export function configureRendererMdxMode(renderer: CodeMirrorRenderer, policy: MdxModePolicy) {
+  const controller = controllerByRenderer.get(renderer);
+  if (!controller) throw new Error("Renderer was not created by this package instance.");
+  return controller.setMdxMode(policy);
 }
 
 /** @internal Exported only through `@md-editor/editor/testing`. */

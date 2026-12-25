@@ -11,7 +11,7 @@ import {
   wysiwygProjectionField,
 } from "../../../src/wysiwyg/state/projection-field.ts";
 import { wysiwygChangeProtection } from "../../../src/wysiwyg/state/change-protection.ts";
-import { aiSuggestionField } from "../../../src/wysiwyg/view/suggestion.ts";
+import { suggestionField } from "../../../src/wysiwyg/view/suggestion.ts";
 import { DefaultAtomWidget } from "../../../src/wysiwyg/widgets/default-atom-widget.ts";
 import { FrontmatterHeaderWidget } from "../../../src/wysiwyg/widgets/frontmatter-header-widget.ts";
 import { ImageWidget } from "../../../src/wysiwyg/widgets/image-widget.ts";
@@ -975,7 +975,7 @@ describe("table widget select-all inside a cell", () => {
         configureWysiwygProjectionFeatures(["tables"]),
         wysiwygProjectionField,
         wysiwygChangeProtection,
-        aiSuggestionField,
+        suggestionField,
       ],
     });
     const document = new FakeDocument();

@@ -29,12 +29,10 @@ export function useImagePaste({ ports, showToast }: UseImagePasteOptions) {
 
         const { src } = await webFileSystem.saveAssetImage(bytes, mimeType, file.name);
 
-        const result = insertImage({ src, alt: altText });
-        if (
-          result.status !== "applied" &&
-          result.status !== "noop" &&
-          result.status !== "queued-composition"
-        ) {
+        const submission = insertImage({ src, alt: altText });
+        const result =
+          submission.status === "queued-composition" ? await submission.settled : submission;
+        if (result.status !== "applied" && result.status !== "noop") {
           showToast("文档已变化或编辑器暂不可用，请重新插入图片。");
         }
       } catch (err) {

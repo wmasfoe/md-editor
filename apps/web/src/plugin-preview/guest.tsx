@@ -67,21 +67,28 @@ function Guest({
         getSnapshot() {
           const snapshot = documentState.getSnapshot();
           const selection = ports.current?.getSelectionSnapshot();
+          if (!selection) throw new Error("No editor is open");
           return {
+            clientId: selection.clientId,
             markdown: snapshot.markdown,
-            selection: { anchor: selection?.anchor ?? 0, head: selection?.head ?? 0 },
-            documentGeneration: snapshot.documentGeneration,
-            contentRevision: snapshot.contentRevision,
+            selection: { anchor: selection.anchor, head: selection.head },
+            documentGeneration: selection.documentGeneration,
+            contentRevision: selection.contentRevision,
           };
         },
         async applyEdit(edit, signal) {
-          if (signal?.aborted || !ports.current) return { status: "cancelled" };
-          const result = ports.current.applyExternalEdit({
-            ...edit,
-            selection: edit.selection ?? "preserve-offset-clamped",
+          const current = ports.current;
+          if (signal?.aborted || !current) return { status: "cancelled" };
+          const { expectedClientId, ...request } = edit;
+          if (expectedClientId !== current.clientId) return { status: "stale" };
+          const submission = current.applyExternalEdit({
+            ...request,
+            selection: request.selection ?? "preserve-offset-clamped",
             operationId: `plugin:${++sequence.current}`,
             signal,
           });
+          const result =
+            submission.status === "queued-composition" ? await submission.settled : submission;
           return {
             status:
               result.status === "busy" || result.status === "rejected"

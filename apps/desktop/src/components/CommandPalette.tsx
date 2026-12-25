@@ -1,9 +1,11 @@
 import { Dialog, DialogBackdrop, DialogPanel } from "@headlessui/react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "@md-editor/i18n";
 import { formatKeymapParts } from "@md-editor/app-ui";
-import type { CommandDescriptor } from "@md-editor/core";
+import type { CommandContext, CommandDescriptor } from "@md-editor/core";
 import { runtime } from "../app/runtime/editor-runtime";
+import { useDocumentSnapshot } from "../app/document-store";
+import { useOptionalDesktopEditorActions } from "../app/context/DesktopEditorActionsContext";
 
 export interface CommandPaletteProps {
   /** 面板是否打开(由 Ctrl+K 等快捷键驱动) */
@@ -17,6 +19,11 @@ export interface CommandPaletteProps {
    * 由宿主合并内置 keymap 与用户自定义覆盖后提供;没有快捷键返回 undefined。
    */
   readonly getShortcut?: (commandId: string) => string | undefined;
+  /**
+   * 当前真实命令上下文（document + command actions）；不传时尝试从
+   * DesktopEditorActionsContext 读取，脱离桌面 Provider 时才回退为空 actions。
+   */
+  readonly getCommandContext?: () => CommandContext;
 }
 
 interface PaletteItem {
@@ -35,8 +42,28 @@ interface PaletteItem {
  * 交互:输入框搜索(title + keywords,大小写不敏感)、↑/↓ 导航、Enter 执行、
  * Escape 关闭(HeadlessUI Dialog 内置)、点击执行、空态提示。
  */
-export function CommandPalette({ open, onClose, onRun, getShortcut }: CommandPaletteProps) {
+export function CommandPalette(props: CommandPaletteProps) {
+  // Closed palettes stay inert: no document subscription, no command availability
+  // recomputation, and no dialog tree mounted until the host opens them.
+  return props.open ? <CommandPaletteContent {...props} /> : null;
+}
+
+function CommandPaletteContent({
+  open,
+  onClose,
+  onRun,
+  getShortcut,
+  getCommandContext,
+}: CommandPaletteProps) {
   const { t } = useTranslation();
+  const optionalActions = useOptionalDesktopEditorActions();
+  const resolveCommandContext = getCommandContext ?? optionalActions?.getCommandContext;
+  const registryVersion = useSyncExternalStore(
+    runtime.commands.subscribe,
+    () => runtime.commands.version,
+    () => runtime.commands.version,
+  );
+  const documentSnapshot = useDocumentSnapshot();
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const listRef = useRef<HTMLUListElement | null>(null);
@@ -54,16 +81,20 @@ export function CommandPalette({ open, onClose, onRun, getShortcut }: CommandPal
     return undefined;
   }, [open]);
 
-  // 从 registry 拉取可用命令(placement = command-palette;when 未配置的内置命令默认可用)。
-  // context 只提供 document;actions 由宿主 dispatch 时注入,列表阶段不需要。
-  const allCommands = useMemo(
-    () =>
-      runtime.commands.listAvailable(
-        { document: runtime.document, actions: {} },
-        "command-palette",
-      ),
-    [],
-  );
+  // 从 registry 拉取可用命令(placement = command-palette)。
+  // 列表与派发必须用同一份真实 context 判定 when + handler 可用性；命令注册/卸载、
+  // 文档变化、actions 变化或面板重新打开都会重新求值，避免缓存过期可用性。
+  const allCommands = useMemo(() => {
+    // 这些值只作为刷新触发器：可用性必须直接读取当前的 runtime 文档/注册表，
+    // 但快照、注册表版本、面板打开态或 actions 变化时都必须重新求值。
+    void documentSnapshot;
+    void open;
+    void registryVersion;
+    const context = resolveCommandContext
+      ? resolveCommandContext()
+      : { document: runtime.document, actions: {} };
+    return runtime.commands.listAvailable(context, "command-palette");
+  }, [documentSnapshot, open, registryVersion, resolveCommandContext]);
 
   const getCommandTitle = useCallback(
     (command: CommandDescriptor): string => {

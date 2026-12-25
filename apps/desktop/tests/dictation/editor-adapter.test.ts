@@ -31,7 +31,7 @@ function createPorts(overrides: Partial<DictationEditorPorts> = {}) {
   };
   const ports: DictationEditorPorts = {
     isComposing: () => false,
-    getSelectionSnapshot: () => selection,
+    getSelectionSnapshot: () => ({ ...selection, clientId: "editor-test" }),
     getSelectionRangeCount: () => 1,
     getSelectionClientRect: () => ({ top: 10, bottom: 30, left: 20, right: 21 }),
     applySelectionReplacement: vi.fn(() => ({ status: "applied" as const })),
@@ -249,6 +249,7 @@ describe("dictation editor adapter", () => {
     if (!captured.ok) return;
     expect(env.adapter.commit(captured.target, " written")).toEqual({ status: "applied" });
     expect(replace).toHaveBeenCalledWith({
+      clientId: "editor-test",
       documentGeneration: 1,
       contentRevision: 1,
       from: 5,
@@ -263,6 +264,11 @@ describe("dictation editor adapter", () => {
     expect(env.adapter.commit(captured.target, "x")).toEqual({ status: "stale" });
     replace.mockReturnValueOnce({ status: "composing" } as never);
     expect(env.adapter.commit(captured.target, "x")).toEqual({ status: "composing" });
+    replace.mockReturnValueOnce({ status: "rejected" } as never);
+    expect(env.adapter.commit(captured.target, "x")).toEqual({ status: "failed" });
+    replace.mockReturnValueOnce({ status: "noop" } as never);
+    expect(env.adapter.commit(captured.target, "x")).toEqual({ status: "noop" });
+    expect(focus).toHaveBeenCalledTimes(1);
     replace.mockReturnValueOnce({ status: "destroyed" } as never);
     expect(env.adapter.commit(captured.target, "x")).toEqual({ status: "noEditor" });
     replace.mockImplementationOnce(() => {

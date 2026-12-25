@@ -217,18 +217,30 @@ export { normalizeLanguageSetting };
 export function normalizeSettings(
   input: Partial<PersistedSettings | AppSettings> | null | undefined,
 ): AppSettings {
-  const shortcutOverrides = new Map(
-    (input?.shortcuts ?? [])
-      .map((shortcut) => [shortcut.id, normalizeShortcutKey(shortcut.key)] as const)
-      .filter((entry): entry is readonly [string, string] => Boolean(entry[1])),
-  );
+  const shortcutOverrides = new Map<string, string>();
+  for (const shortcut of input?.shortcuts ?? []) {
+    if (typeof shortcut.key !== "string") {
+      continue;
+    }
+    if (shortcut.key.trim() === "") {
+      // 空串是显式解绑（UI/持久化语义），不能回退为默认快捷键。
+      shortcutOverrides.set(shortcut.id, "");
+      continue;
+    }
+    const normalized = normalizeShortcutKey(shortcut.key);
+    if (normalized !== null) {
+      shortcutOverrides.set(shortcut.id, normalized);
+    }
+  }
   const assetsDirectory =
     validateAssetsDirectory(input?.assetsDirectory ?? "") ?? DEFAULT_ASSETS_DIRECTORY;
 
   return {
     shortcuts: DEFAULT_SHORTCUT_TEMPLATES.map((shortcut) => ({
       ...shortcut,
-      key: shortcutOverrides.get(shortcut.id) ?? shortcut.defaultKey,
+      key: shortcutOverrides.has(shortcut.id)
+        ? (shortcutOverrides.get(shortcut.id) ?? shortcut.defaultKey)
+        : shortcut.defaultKey,
     })),
     assetsDirectory,
     editor: normalizeEditorDisplaySettings(input?.editor),

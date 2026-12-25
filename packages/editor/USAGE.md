@@ -9,7 +9,8 @@ complete export map. For the reference list, jump to [API map](#api-map).
   - [Theme it](#theme-it)
   - [Handle images, links and clipboard](#handle-images-links-and-clipboard)
   - [Turn on Markdown lint](#turn-on-markdown-lint)
-  - [Show AI suggestions](#show-ai-suggestions)
+  - [Show inline suggestions](#show-inline-suggestions)
+  - [Register a host command without React](#register-a-host-command-without-react)
   - [Add syntax plugins](#add-syntax-plugins)
   - [Remap shortcuts](#remap-shortcuts)
   - [Build a toolbar](#build-a-toolbar)
@@ -155,9 +156,9 @@ Set `enableMarkdownLint` without an engine and the editor throws on purpose — 
 diagnostics" would be worse. At runtime you can swap the engine through
 `ports.setMarkdownLintEngine(engine)` (late-loading engines) or toggle with `ports.setMarkdownLint`.
 
-### Show AI suggestions
+### Show inline suggestions
 
-The editor renders suggestions; it never calls a model. You produce the text, then hand it over.
+A spell checker, a glossary or a writing assistant can supply a queue of inline suggestions.
 
 <!-- readme-check -->
 ```ts
@@ -166,25 +167,118 @@ import { createCodeMirrorEditorBridge } from "@md-editor/editor";
 
 const docState = createDocumentState({ markdown: "# Hello\n" });
 const parent = globalThis.document.createElement("div");
+globalThis.document.body.append(parent);
 
 const bridge = createCodeMirrorEditorBridge({
   parent,
   document: docState,
   onSyncError: () => {},
   onQueuedExternalEditResult: () => {},
+  onSuggestionAccepted: ({ id }) => console.log("Accepted", id),
 });
 
 bridge.ports.showSuggestion({
-  from: 8,
-  to: 8,
-  text: " continued by AI",
-  labels: { accept: "Accept", dismiss: "Dismiss" },
+  items: [{ id: "draft-1", from: 0, to: 7, text: "# Welcome", originalText: "# Hello", badge: "Glossary" }],
+  activeIndex: 0,
+  labels: {
+    accept: "Accept",
+    dismiss: "Dismiss",
+    viewportAbove: "Suggestion above",
+    viewportBelow: "Suggestion below",
+    viewportLocate: "Locate",
+  },
 });
 
 bridge.ports.acceptSuggestion(); // or let Tab accept it inside the editor
 ```
 
-`@md-editor/ai` (in this repository) is one producer; anything that can emit `text` works.
+When an accepted transaction changes the document, the editor calls `onSuggestionAccepted` once.
+The host can look up the opaque `id` to record its own feedback. A regular document subscription
+can observe text changes while the user is composing with an IME.
+
+Viewport cue copy is no longer hardcoded in the editor; the host supplies it through
+`suggestionLabels` (`viewportAbove`, `viewportBelow`, `viewportLocate`, plus `accept`/`dismiss` for
+inline badges). The library only falls back to English defaults when a host omits these labels.
+
+### Replace a captured selection or submit an external edit
+
+Capture the selection before asking for confirmation. The editor binds its snapshot to
+the instance and document revision. It can apply that range even if the current caret
+has moved, as long as the captured document and text still match.
+
+```ts
+const selection = ports.getSelectionSnapshot();
+const result = ports.applySelectionReplacement({
+  ...selection,
+  originalText: selection.text,
+  replacement: "New text",
+});
+if (result.status === "applied") ports.focus();
+```
+
+The editor normalizes replacement text to LF before calculating the caret and groups a
+committed replacement into one undo step. An unchanged replacement returns `noop`.
+
+Give each `applyExternalEdit` submission a unique `operationId`. If it returns
+`queued-composition`, await `result.settled` before treating the edit as applied. The
+bridge also calls `onQueuedExternalEditResult` once with the same final result and ID.
+
+### Register a host command without React
+
+Put this code in a browser TypeScript entry using a bundler. The action captures the target before
+opening the host prompt, then confirms the edit using the same snapshot. A toolbar, menu or
+shortcut can call the same registered command.
+
+<!-- readme-check -->
+```ts
+import { createDocumentState, createEditorRuntime } from "@md-editor/core";
+import { createCodeMirrorEditorBridge } from "@md-editor/editor";
+
+export function mount(root: HTMLElement) {
+  const dom = root.ownerDocument;
+  const editor = dom.createElement("div");
+  const button = dom.createElement("button");
+  const result = dom.createElement("output");
+  button.textContent = "Insert table";
+  root.append(button, result, editor);
+
+  const document = createDocumentState({ markdown: "# Notes\n" });
+  const { commands } = createEditorRuntime({ document });
+  const bridge = createCodeMirrorEditorBridge({
+    parent: editor,
+    document,
+    onSyncError: ({ kind }) => console.error(kind),
+    onQueuedExternalEditResult: () => {},
+  });
+  const { ports } = bridge;
+  const registration = commands.register({
+    id: "host.choose-table",
+    title: "Insert table",
+    run() {
+      const target = ports.getSelectionSnapshot();
+      const rows = dom.defaultView?.prompt("Rows including the header", "3");
+      if (rows == null) return;
+      const edit = ports.insertBlock({ kind: "table", rows: Number(rows), columns: 2 }, target);
+      result.value = edit.status;
+      if (edit.status === "applied") ports.focus();
+    },
+  });
+  button.onclick = () => { void commands.dispatch("host.choose-table", { document }); };
+  return () => {
+    registration.dispose();
+    bridge.destroy();
+    button.remove();
+    result.remove();
+    editor.remove();
+  };
+}
+
+mount(document.body);
+```
+
+`dispatch` returns `true` when the command handles the request, including opening a prompt that
+the user later cancels. Read the edit result to decide whether to show success. To insert a template,
+pass `{ kind: "markdown", markdown }` using the same capture and confirm flow.
 
 ### Add syntax plugins
 
@@ -218,12 +312,16 @@ import type { CodeMirrorEditorPorts } from "@md-editor/editor";
 // `ports` arrives from `onRendererPortsChange` (React) or `bridge.ports` (vanilla).
 declare const ports: CodeMirrorEditorPorts;
 
-const effective = resolveKeymaps(createBuiltInKeymaps(), {
+const effective = new Map(resolveKeymaps(createBuiltInKeymaps(), {
   "format.bold": "Mod-Shift-b",
   "view.toggleSource": null, // unbind Mod-/
-});
+}));
+effective.set("editor.find", "Mod-f");
+effective.set("editor.replace", "Mod-h");
 
 ports.setKeymaps(effective);
+```
+
 ```ts
 import { createBuiltInKeymaps, createKeymapRegistry, resolveKeymaps } from "@md-editor/core";
 import { createCodeMirrorEditorBridge } from "@md-editor/editor";
@@ -238,16 +336,19 @@ const bridge = createCodeMirrorEditorBridge({
 });
 
 const registry = createKeymapRegistry();
-const effective = resolveKeymaps(createBuiltInKeymaps(), {
+const effective = new Map(resolveKeymaps(createBuiltInKeymaps(), {
   "format.bold": "Mod-Shift-b",
   "view.toggleSource": null, // unbind Mod-/
-});
+}));
+effective.set("editor.find", "Mod-f");
+effective.set("editor.replace", "Mod-h");
 
 bridge.ports.setKeymaps(effective);
 bridge.destroy();
 registry.list();
 ```
 
+The map includes `editor.find` and `editor.replace`; omit either to unbind it.
 The map is authoritative: an id that is absent has no chord, and a command's fixed alias follows
 its command (unbind `format.codeBlock` and `Mod-Shift-k` stops working too).
 
@@ -260,7 +361,7 @@ Use the ports; do not re-implement editor semantics.
 import { createDocumentState } from "@md-editor/core";
 import { createCodeMirrorEditorBridge } from "@md-editor/editor";
 
-const docState = createDocumentState({ markdown: "- item" });
+const docState = createDocumentState({ markdown: "Draft" });
 const bridge = createCodeMirrorEditorBridge({
   parent: globalThis.document.createElement("div"),
   document: docState,
@@ -269,13 +370,48 @@ const bridge = createCodeMirrorEditorBridge({
 });
 
 const { ports } = bridge;
-ports.executeFormatting("format.bold");
-ports.executeFormatting("insert.table");
+const toggleBold = () => ports.executeFormatting("format.bold");
+const target = ports.getSelectionSnapshot();
+const table = ports.insertBlock({
+  kind: "table",
+  rows: 3, // Includes the header.
+  columns: 2,
+  headers: ["Name", "Notes"], // Optional labels supplied by the host.
+}, target);
+if (table.status === "applied") ports.focus();
 ports.openFind();
 ports.toggleFocusMode();
 console.log(ports.getViewModeState()); // { focus, typewriter }
 bridge.destroy();
 ```
+
+For a dialog, capture the target before opening it and pass that same snapshot on confirmation.
+Use `{ kind: "markdown", markdown }` for templates supplied by the host.
+While composing, `insertBlock` returns `composing` without queuing or moving the selection.
+Retry with the same snapshot if it is still current. Partial selections inside fenced code or
+tables are rejected, and a successful insertion is one undo step.
+
+Graphical code editors are registered by syntax plugins. The host selects a plugin provider and
+the target. The returned boolean reports whether the session started; the provider's draft becomes
+Markdown only after the user applies it and the editor confirms the transaction.
+
+<!-- readme-check -->
+```ts
+import type { CodeMirrorEditorPorts } from "@md-editor/editor";
+import type { GraphicalCodeBlockEditorRequest } from "@md-editor/plugin-sdk/syntax";
+
+export function createDiagram(ports: CodeMirrorEditorPorts) {
+  const request: GraphicalCodeBlockEditorRequest = {
+    providerId: "example.diagram-editor",
+    target: { kind: "create", diagramType: "flow", infoString: "example-diagram" },
+  };
+  return ports.openGraphicalCodeBlockEditor(request);
+}
+```
+
+Use `target: { kind: "record", recordId }` to open a projected block or
+`target: { kind: "selection", language }` to edit the fence at the caret. The provider owns
+its diagram types and initial source. The editor validates the provider and document on Apply.
 
 ## What you get for free
 
@@ -313,7 +449,7 @@ Entry points:
 | `plugins`, `syntaxPluginHostPorts` | Syntax plugins and their host ports. |
 | `mdxMode`, `mdxComponents` | MDX documents and the component allow-list. |
 | `resolveImageSrc`, `openLinkTarget`, `writeClipboardText` | Platform glue. |
-| `aiSuggestionLabels`, `onAiSuggestionAccepted` | AI suggestion chrome. |
+| `suggestionLabels`, `onSuggestionAccepted` | Host-provided suggestion chrome copy (including viewport cue text) and accepted-item callback. |
 | `onSyncError`, `onQueuedExternalEditResult` | Diagnostics: `renderer-sync`, `local-change-rejected`, `mode-switch`. |
 | `onRendererPortsChange` | Access the imperative ports (receives `null` on unmount). |
 | `onCursorLineChange` | Cursor line for status bars and outlines. |
@@ -323,15 +459,16 @@ Entry points:
 | Group | Methods |
 | --- | --- |
 | Mode | `mode.applyMode`, `mode.rollbackMode` |
-| Text & selection | `getSelectionSnapshot`, `setSelection`, `scrollToLine`, `focus`, `undo` |
+| Text & selection | `getSelectionSnapshot`, `setSelection`, `scrollToLine`, `focus`, `undo`, `redo` |
 | Formatting | `executeFormatting(id)` |
-| Blocks | `moveBlockUp`, `moveBlockDown`, `duplicateBlock`, `deleteBlock` |
+| Blocks | `moveBlockUp`, `moveBlockDown`, `duplicateBlock`, `deleteBlock`, `insertBlock(block, snapshot)` |
 | Search | `openFind`, `openReplace` |
 | View | `setCodeBlockLineNumbers`, `setInlineStyleMarkers`, `setHostVisibility`, `toggleFocusMode`, `toggleTypewriterMode`, `getViewModeState` |
 | Keys | `setKeymaps(map)` |
 | Lint | `setMarkdownLint`, `setMarkdownLintEngine`, `configureMarkdownLint`, `getMarkdownLintState`, `recomputeMarkdownLint` |
-| AI | `showSuggestion`, `setAiSuggestionLabels`, `acceptSuggestion`, `dismissSuggestion`, `getSuggestion` |
+| Suggestions | `showSuggestion`, `setSuggestionLabels`, `acceptSuggestion`, `dismissSuggestion`, `getSuggestion` |
 | External edits | `applyExternalEdit`, `prepareImageInsertion` |
+| Graphical code editor | `openGraphicalCodeBlockEditor` |
 | Meta | `clientId`, `setLanguage` |
 
 ### Other exports
@@ -343,7 +480,6 @@ Entry points:
 | `createDefaultSyntaxPluginHostPorts(translate?)` | Serve media viewer / callout widgets without app-ui. |
 | `CODE_BLOCK_LANGUAGES`, `findCodeBlockLanguage(id)` | Language list for selectors. |
 | `calculateDocumentMetrics(snapshot)` | Word/line counts for status bars. |
-| `dispatchEditorUserNotice(...)`, `EDITOR_USER_NOTICE_EVENT` | Toast-like notices from editor internals. |
 
 ## Related packages
 

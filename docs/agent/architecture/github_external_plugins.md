@@ -63,6 +63,7 @@ export default definePlugin({
         const snapshot = context.editor.getSnapshot();
         const result = await context.editor.applyEdit({
           markdown: snapshot.markdown + "\n\n## 本周工作\n",
+          expectedClientId: snapshot.clientId,
           expectedGeneration: snapshot.documentGeneration,
           expectedContentRevision: snapshot.contentRevision,
           selection: "end",

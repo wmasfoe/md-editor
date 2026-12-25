@@ -1,3 +1,5 @@
+import type { RendererTestHarness } from "../../src/testing.ts";
+type TestRenderer = RendererTestHarness["renderer"];
 import { markdown } from "@codemirror/lang-markdown";
 import { EditorSelection, EditorState, type SelectionRange } from "@codemirror/state";
 import { type EditorView } from "@codemirror/view";
@@ -22,7 +24,6 @@ import {
 } from "../../src/wysiwyg/state/projection-field.ts";
 import { collectCalloutBoundaryDeltaIds } from "../../src/wysiwyg/state/ranges.ts";
 import { createRendererTestHarness } from "../../src/testing.ts";
-import { type CodeMirrorRenderer } from "../../src/index.ts";
 
 function createEditorState(doc: string, selection?: EditorSelection): EditorState {
   return EditorState.create({
@@ -235,7 +236,7 @@ describe("GFM Alerts & Callouts (> [!NOTE])", () => {
         mode: "source",
       });
 
-      let rendererRef: CodeMirrorRenderer | null = null;
+      let rendererRef: TestRenderer | null = null;
       const harness = createRendererTestHarness({
         initialSnapshot: docState.getSnapshot(),
         onEditorChange: (change) => {

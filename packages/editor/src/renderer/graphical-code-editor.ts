@@ -1,15 +1,16 @@
-import { isolateHistory } from "@codemirror/commands";
 import { ensureSyntaxTree } from "@codemirror/language";
 import type { EditorState } from "@codemirror/state";
 import type {
   EditorMessageTranslator,
   GraphicalCodeBlockEditorProvider,
+  GraphicalCodeBlockEditorRequest,
   MarkdownGraphicalCodeBlockMetadata,
   MarkdownRangeRecord,
   SyntaxPluginHostPorts,
+  SyntaxPluginRegistry,
 } from "@md-editor/plugin-sdk/syntax";
 import { markdownRangeIndexField } from "../markdown/range-index.ts";
-import { authorizeWysiwygProtectedChange } from "../wysiwyg/state/change-authorization.ts";
+import { isolatedViewEditFacet } from "./controller/isolated-edit-commit.ts";
 import type { RendererViewAdapter } from "./types.ts";
 import { createDefaultSyntaxPluginHostPorts } from "../plugins/syntax-plugin-ports.ts";
 
@@ -38,7 +39,12 @@ export interface GraphicalCodeEditorContext {
   readonly provider: GraphicalCodeBlockEditorProvider;
   readonly translateEditorMessage?: EditorMessageTranslator | undefined;
   readonly recordId?: string;
-  readonly creation?: { readonly anchor: number; readonly initialSource: string };
+  readonly creation?: {
+    readonly anchor: number;
+    readonly initialSource: string;
+    readonly infoString: string;
+  };
+  readonly isProviderCurrent?: () => boolean;
   readonly getDocumentState: () => {
     readonly documentGeneration: number;
     readonly contentRevision: number;
@@ -53,6 +59,7 @@ export interface GraphicalCodeEditorContext {
 
 export interface GraphicalCodeEditorCoordinatorContext {
   readonly view: () => RendererViewAdapter;
+  readonly registry: SyntaxPluginRegistry;
   readonly parent: HTMLElement;
   readonly translateEditorMessage?: EditorMessageTranslator | undefined;
   readonly getDocumentState: GraphicalCodeEditorContext["getDocumentState"];
@@ -80,7 +87,7 @@ export class GraphicalCodeEditorCoordinator {
     return {
       ...createDefaultSyntaxPluginHostPorts(),
       translateEditorMessage: this.#context.translateEditorMessage,
-      openGraphicalCodeBlockEditor: ({ recordId, provider }) => this.openRecord(recordId, provider),
+      openGraphicalCodeBlockEditor: (request) => this.open(request),
       canOpenGraphicalCodeBlockEditor: (state, recordId) => {
         const record = findTarget(state, recordId);
         return !state.readOnly && record !== null && isSupportedFence(record, state);
@@ -106,41 +113,85 @@ export class GraphicalCodeEditorCoordinator {
     };
   }
 
-  executeFormatting(
-    commandId: string,
-    providers: readonly GraphicalCodeBlockEditorProvider[],
-  ): boolean | null {
-    if (commandId === "edit.mermaid") {
-      if (!this.#available()) return false;
-      const view = this.#context.view();
-      const head = view.state.selection.main.head;
-      const record = view.state
-        .field(markdownRangeIndexField)
-        .records.find(
-          ({ nodeName, fullRange }) =>
-            nodeName === "MermaidBlock" && fullRange.from <= head && head <= fullRange.to,
-        );
-      const provider = providers.find(({ id }) => id === "mermaid.graphical.default-layout");
-      if (!record || !provider || !isSupportedFence(record, view.state)) return false;
-      this.openRecord(record.id, provider);
-      return true;
+  #findProvider(id: string) {
+    const registry = this.#context.registry;
+    let match: { provider: GraphicalCodeBlockEditorProvider; token: number | undefined } | null =
+      null;
+    for (const plugin of registry.plugins) {
+      const provider = plugin.graphicalEditor;
+      if (!provider || provider.id !== id) continue;
+      if (match) return null;
+      match = { provider, token: registry.tokenOf(plugin.id) };
     }
-    const match = /^insert\.mermaid\.(flowchart|sequence)$/.exec(commandId);
-    if (!match) return null;
-    const provider = providers.find((candidate) =>
-      candidate.diagramTypes.some(({ id }) => id === match[1]),
-    );
-    const diagram = provider?.diagramTypes.find(({ id }) => id === match[1]);
-    if (!provider || !diagram || !this.#available()) return false;
-    const view = this.#context.view();
-    const anchor = diagramInsertionPoint(view, view.state.selection.main.head);
-    if (anchor === null) return false;
-    void this.#launch(provider, { anchor, initialSource: diagram.initialSource });
-    return true;
+    return match;
   }
 
-  openRecord(recordId: string, provider: GraphicalCodeBlockEditorProvider): void {
-    void this.#launch(provider, { recordId });
+  /**
+   * Route the editor's existing graphical-edit shortcut (`Mod-Shift-Enter`).
+   *
+   * Exactly **one** plugin may opt in through `graphicalEditorShortcut`. Zero plugins means
+   * the shortcut is unowned and returns `false` so the key falls through to other bindings
+   * (e.g. the paragraph-insert command). Two or more opt-ins are **rejected outright**
+   * (also `false`, and no dialog opens): picking a winner by registration order would
+   * silently route the user's diagram into the wrong editor, which is worse than doing
+   * nothing — the explicit `openGraphicalCodeBlockEditor({ providerId, … })` port stays
+   * available for hosts that know which editor they want.
+   */
+  openShortcut(): boolean {
+    const candidates = this.#context.registry.plugins.filter(
+      (plugin) => plugin.graphicalEditorShortcut && plugin.graphicalEditor,
+    );
+    return (
+      candidates.length === 1 &&
+      this.open({
+        providerId: candidates[0]!.graphicalEditor!.id,
+        target: { kind: "selection", language: candidates[0]!.graphicalEditorShortcut!.language },
+      })
+    );
+  }
+
+  /** Resolve every request against the currently registered provider set. */
+  open(request: GraphicalCodeBlockEditorRequest): boolean {
+    if (!this.#available() || activeDialogs.has(this.#context.parent)) return false;
+    const match = this.#findProvider(request.providerId);
+    if (!match) return false;
+    const { provider, token } = match;
+    const view = this.#context.view();
+    const target = request.target;
+    if (target.kind === "create") {
+      const diagram = provider.diagramTypes.find(({ id }) => id === target.diagramType);
+      if (!diagram || /[\r\n`]/.test(target.infoString)) return false;
+      const anchor = diagramInsertionPoint(view, view.state.selection.main.head);
+      if (anchor === null) return false;
+      void this.#launch(provider, token, {
+        anchor,
+        initialSource: diagram.initialSource,
+        infoString: target.infoString,
+      });
+      return true;
+    }
+    const record =
+      target.kind === "record"
+        ? findTarget(view.state, target.recordId)
+        : view.state
+            .field(markdownRangeIndexField)
+            .records.find(
+              (candidate) =>
+                candidate.fullRange.from <= view.state.selection.main.head &&
+                view.state.selection.main.head <= candidate.fullRange.to &&
+                isSupportedFence(candidate, view.state),
+            );
+    const fence = record && graphicalFence(record, view.state);
+    if (
+      !record ||
+      !fence ||
+      (target.kind === "selection" &&
+        target.language !== undefined &&
+        fence.infoString.split(/\s+/, 1)[0]?.toLowerCase() !== target.language.toLowerCase())
+    )
+      return false;
+    void this.#launch(provider, token, { recordId: record.id });
+    return true;
   }
 
   destroy(): void {
@@ -159,8 +210,10 @@ export class GraphicalCodeEditorCoordinator {
 
   #launch(
     provider: GraphicalCodeBlockEditorProvider,
+    token: number | undefined,
     target:
-      { readonly recordId: string } | { readonly anchor: number; readonly initialSource: string },
+      | { readonly recordId: string }
+      | { readonly anchor: number; readonly initialSource: string; readonly infoString: string },
   ): Promise<void> {
     const targetContext =
       "recordId" in target ? { recordId: target.recordId } : { creation: target };
@@ -168,6 +221,10 @@ export class GraphicalCodeEditorCoordinator {
       view: this.#context.view(),
       parent: this.#context.parent,
       provider,
+      isProviderCurrent: () => {
+        const current = this.#findProvider(provider.id);
+        return current?.provider === provider && current.token === token;
+      },
       translateEditorMessage: this.#context.translateEditorMessage,
       ...targetContext,
       getDocumentState: this.#context.getDocumentState,
@@ -297,6 +354,8 @@ export async function openGraphicalCodeEditor(context: GraphicalCodeEditorContex
   const guard = (): string | null => {
     if (!providerReady || providerBusy)
       return text("checking", "The diagram source is still being checked.");
+    if (context.isProviderCurrent && !context.isProviderCurrent())
+      return text("providerUnavailable", "The diagram editor provider is no longer available.");
     if (!isAvailable(context))
       return context.isDestroyed()
         ? text("unavailable", "The editor is no longer available.")
@@ -332,7 +391,7 @@ export async function openGraphicalCodeEditor(context: GraphicalCodeEditorContex
     let insert = draft;
     if (isCreate) {
       from = to = context.creation!.anchor;
-      insert = fitBlockAtAnchor(view, from, makeFencedBlock(draft));
+      insert = fitBlockAtAnchor(view, from, makeFencedBlock(draft, context.creation!.infoString));
     } else {
       const current = findTarget(view.state, context.recordId!)!;
       if (closesFence(initial!, view, draft)) {
@@ -343,14 +402,18 @@ export async function openGraphicalCodeEditor(context: GraphicalCodeEditorContex
         return;
       }
       ({ from, to } = graphicalFence(current, view.state)!.bodyRange);
+      // Some providers include the separator newline in their body range.
+      if (insert && !insert.endsWith("\n") && view.state.doc.sliceString(to - 1, to) === "\n") {
+        insert += "\n";
+      }
     }
-    const before = view.state.doc.toString();
-    view.dispatch({
-      changes: { from, to, insert },
-      annotations: [isolateHistory.of("full"), authorizeWysiwygProtectedChange.of(true)],
-      userEvent: isCreate ? "input.graphical-code-create" : "input.graphical-code-editor",
-    });
-    if (view.state.doc.toString() === before) {
+    const commit = view.state.facet(isolatedViewEditFacet);
+    if (
+      !commit?.({
+        changes: { from, to, insert },
+        userEvent: isCreate ? "input.graphical-code-create" : "input.graphical-code-editor",
+      })
+    ) {
       return failClosed(
         text(
           "applyFailed",
@@ -483,6 +546,7 @@ export async function openGraphicalCodeEditor(context: GraphicalCodeEditorContex
 function isAvailable(context: GraphicalCodeEditorContext): boolean {
   return (
     !context.isDestroyed() &&
+    (context.isProviderCurrent?.() ?? true) &&
     !context.isBusy() &&
     !context.isComposing() &&
     !context.view.state.readOnly
@@ -611,11 +675,11 @@ function closesFence(
   );
 }
 
-function makeFencedBlock(source: string): string {
+function makeFencedBlock(source: string, infoString: string): string {
   const body = source.replace(/\n+$/, "");
   const longestFence = Math.max(0, ...[...body.matchAll(/`+/g)].map(([fence]) => fence.length));
   const fence = "`".repeat(Math.max(3, longestFence + 1));
-  return `${fence}mermaid\n${body}\n${fence}`;
+  return `${fence}${infoString}\n${body}\n${fence}`;
 }
 
 function diagramInsertionPoint(view: RendererViewAdapter, head: number): number | null {
@@ -626,10 +690,14 @@ function diagramInsertionPoint(view: RendererViewAdapter, head: number): number 
   const line = state.doc.lineAt(head);
   if (!block || block.from > line.to || head > block.to) return line.to;
   // At EOF an unclosed fence still owns any appended lines. Insert before it.
-  if (
-    (block.name === "FencedCode" && block.getChildren("CodeMark").length < 2) ||
-    (block.name === "MermaidBlock" && block.getChildren("MermaidMarker").length < 2)
-  ) {
+  const opening = /^ {0,3}(`{3,}|~{3,})/.exec(state.doc.lineAt(block.from).text);
+  const lastLine = state.doc.lineAt(Math.max(block.from, block.to - 1));
+  const marker = opening?.[1];
+  const closed =
+    marker &&
+    lastLine.from !== state.doc.lineAt(block.from).from &&
+    new RegExp(`^ {0,3}${marker[0]}{${marker.length},}[ \\t]*$`).test(lastLine.text);
+  if (marker && !closed) {
     return state.doc.lineAt(block.from).from;
   }
   return state.doc.lineAt(Math.max(block.from, block.to - 1)).to;

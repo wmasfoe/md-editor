@@ -7,7 +7,7 @@ const from = markdown.indexOf("我门");
 const target = { from, to: markdown.length, text: markdown.slice(from), markdown };
 
 describe("grammar suggestion items", () => {
-  it("E-3/U-GEC-2: every diff becomes an item; style suggestions keep their kind", () => {
+  it("maps diffs to generic ids, ranges and host-localized badges", () => {
     const suggestion: AiWritingSuggestion = {
       hasEdit: true,
       edit: {
@@ -35,22 +35,29 @@ describe("grammar suggestion items", () => {
         ],
       },
     };
-    expect(toGrammarSuggestionItems(suggestion, target)).toEqual([
+    expect(
+      toGrammarSuggestionItems(suggestion, target, {
+        badges: { fix: "修正", style: "风格" },
+        createId: (index) => `grammar-${index}`,
+      }),
+    ).toEqual([
       {
+        id: "grammar-0",
         from,
         to: from + 2,
         text: "我们",
         originalText: "我门",
         explanation: undefined,
-        kind: "fix",
+        badge: "修正",
       },
       {
+        id: "grammar-1",
         from: from + 2,
         to: from + 4,
         text: "用 R",
         originalText: "用R",
         explanation: undefined,
-        kind: "style",
+        badge: "风格",
       },
     ]);
   });
@@ -60,8 +67,15 @@ describe("grammar suggestion items", () => {
       hasEdit: true,
       edit: { original: "我门", replacement: "我们", reason: "错别字" },
     };
-    expect(toGrammarSuggestionItems(suggestion, target)).toEqual([
-      { from, to: from + 2, text: "我们", originalText: "我门", explanation: "错别字" },
+    expect(toGrammarSuggestionItems(suggestion, target, { createId: () => "fallback-1" })).toEqual([
+      {
+        id: "fallback-1",
+        from,
+        to: from + 2,
+        text: "我们",
+        originalText: "我门",
+        explanation: "错别字",
+      },
     ]);
   });
 

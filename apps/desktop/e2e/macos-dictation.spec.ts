@@ -1670,9 +1670,9 @@ test.describe("dictation landing highlight", () => {
       const expected = "今天夜色天气很好\n";
       await expect.poll(() => readMarkdown(page)).toBe(expected);
 
-      const highlight = page.locator('[data-dictation-inserted="true"]');
+      const highlight = page.locator('[data-insertion-highlight="true"]');
       await expect(highlight).toHaveCount(1);
-      await expect(highlight).toHaveClass(/cm-dictation-inserted/);
+      await expect(highlight).toHaveClass(/cm-md-insertion-highlight/);
       await expect(highlight).toContainText("夜色");
       // 480ms 淡出后自动移除 DOM 标记。
       await expect(highlight).toHaveCount(0, { timeout: 2_000 });
@@ -1680,7 +1680,7 @@ test.describe("dictation landing highlight", () => {
       // 一次撤销完整回退听写写入，不残留装饰。
       await page.keyboard.press(UNDO_KEY);
       await expect.poll(() => readMarkdown(page)).toBe(initial);
-      expect(await page.locator('[data-dictation-inserted="true"]').count()).toBe(0);
+      expect(await page.locator('[data-insertion-highlight="true"]').count()).toBe(0);
     });
   }
 });

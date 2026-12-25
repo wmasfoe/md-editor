@@ -1,4 +1,12 @@
-import { Prec, StateEffect, StateField, type Extension, type Range } from "@codemirror/state";
+import { dispatchViewTransaction } from "../../renderer/view-adapter.ts";
+import {
+  Prec,
+  StateEffect,
+  StateField,
+  type EditorState,
+  type Extension,
+  type Range,
+} from "@codemirror/state";
 import {
   Decoration,
   EditorView,
@@ -8,19 +16,22 @@ import {
   type PluginValue,
   type DecorationSet,
 } from "@codemirror/view";
-import { isolateHistory } from "@codemirror/commands";
+import { normalizeLineEndings } from "@md-editor/shared";
+import {
+  isolatedViewEditFacet,
+  isolatedViewEditTransaction,
+  type IsolatedEditSpec,
+} from "../../renderer/controller/isolated-edit-commit.ts";
 import { setEditorModeEffect } from "../../mode.ts";
 import { wysiwygProjectionField } from "../state/projection-field.ts";
-import { authorizeWysiwygProtectedChange } from "../state/change-authorization.ts";
 import {
-  DEFAULT_AI_SUGGESTION_LABELS,
-  aiSuggestionAcceptedAnnotation,
-  aiSuggestionLabelsFacet,
-  normalizeAiSuggestionValue,
-  type AiSuggestionInput,
-  type AiSuggestionItem,
-  type AiSuggestionLabels,
-  type AiSuggestionValue,
+  resolveSuggestionLabels,
+  suggestionAcceptedAnnotation,
+  suggestionLabelsFacet,
+  normalizeSuggestionState,
+  type SuggestionInput,
+  type SuggestionItem,
+  type SuggestionState,
 } from "./suggestion-model.ts";
 import { DiffAdditionWidget, GhostTextWidget } from "./suggestion-widgets.ts";
 
@@ -34,7 +45,7 @@ export type SuggestionViewportPosition = "above" | "below" | "visible";
  */
 export function getSuggestionViewportStatus(
   view: EditorView,
-  item: AiSuggestionItem,
+  item: SuggestionItem,
 ): SuggestionViewportPosition {
   const ranges = Array.isArray(view.visibleRanges) ? view.visibleRanges : [];
   if (ranges.length === 0) return "visible";
@@ -66,28 +77,55 @@ export function getSuggestionViewportStatus(
 }
 
 /** @internal */
-export const setAiSuggestionEffect = StateEffect.define<AiSuggestionInput | null>();
+export const setSuggestionEffect = StateEffect.define<SuggestionInput | null>();
 /** @internal */
-export const clearAiSuggestionEffect = StateEffect.define<void>();
-export const markAiSuggestionScrolledEffect = StateEffect.define<boolean>();
+export const clearSuggestionEffect = StateEffect.define<void>();
+/** @internal */
+export const markSuggestionScrolledEffect = StateEffect.define<boolean>();
+
+/**
+ * 展示与采纳共用的公共编辑器校验：
+ * - 位置必须是整数，且满足 0 <= from <= to <= doc.length；
+ * - 提供 originalText 时，文档当前片段必须与其严格一致；
+ * - 合法的文末零宽续写（from === to === doc.length）属于有效目标；
+ * - 越界目标一律判为无效，绝不 clamp 到可写位置后继续写入。
+ */
+function isValidSuggestionTarget(item: SuggestionItem, state: EditorState): boolean {
+  return (
+    Number.isInteger(item.from) &&
+    Number.isInteger(item.to) &&
+    item.from >= 0 &&
+    item.from <= item.to &&
+    item.to <= state.doc.length &&
+    (item.originalText === undefined || state.sliceDoc(item.from, item.to) === item.originalText)
+  );
+}
 
 /** @internal */
-export const aiSuggestionField = StateField.define<AiSuggestionValue | null>({
+export const suggestionField = StateField.define<SuggestionState | null>({
   create() {
     return null;
   },
   update(value, transaction) {
     for (const effect of transaction.effects) {
-      if (effect.is(setAiSuggestionEffect)) {
-        return normalizeAiSuggestionValue(effect.value);
+      if (effect.is(setSuggestionEffect)) {
+        const normalized = normalizeSuggestionState(effect.value);
+        if (!normalized) return null;
+        // Keep processed items and their indices; only pending targets need validation
+        // against the document produced by this transaction.
+        const items = normalized.items.filter(
+          (item, index) =>
+            index < normalized.activeIndex || isValidSuggestionTarget(item, transaction.state),
+        );
+        return items.length > normalized.activeIndex ? { ...normalized, items } : null;
       }
-      if (effect.is(clearAiSuggestionEffect)) {
+      if (effect.is(clearSuggestionEffect)) {
         return null;
       }
       if (effect.is(setEditorModeEffect)) {
         return null;
       }
-      if (effect.is(markAiSuggestionScrolledEffect)) {
+      if (effect.is(markSuggestionScrolledEffect)) {
         if (!value) return null;
         return {
           ...value,
@@ -100,20 +138,15 @@ export const aiSuggestionField = StateField.define<AiSuggestionValue | null>({
       return null;
     }
 
-    // 文档变更时：若是 AI 自身接受事务 (input.ai)，保留并由 effect 控制；若是用户直接打字，则清除建议
+    // Acceptance/dismissal/scroll effects are handled above. Any other document
+    // change is direct user editing and invalidates the pending suggestion.
     if (transaction.docChanged) {
-      if (transaction.isUserEvent("input.ai")) {
-        return value;
-      }
       return null;
     }
 
-    // 光标移动如果离开了所有待处理建议区间且不在触发锚点处，自动清除建议
-    if (
-      transaction.selection &&
-      !transaction.isUserEvent("input.ai") &&
-      !transaction.isUserEvent("select.ai")
-    ) {
+    // Moving the caret outside every remaining suggestion range (and away from
+    // the trigger anchor) dismisses the suggestion automatically.
+    if (transaction.selection) {
       const head = transaction.selection.main.head;
       const remainingItems = value.items.slice(value.activeIndex);
       const isInsideAny = remainingItems.some((item) => {
@@ -132,25 +165,26 @@ export const aiSuggestionField = StateField.define<AiSuggestionValue | null>({
   },
 });
 
-export const aiSuggestionDecorations = StateField.define<DecorationSet>({
+export const suggestionDecorations = StateField.define<DecorationSet>({
   create() {
     return Decoration.none;
   },
   update(decorations, transaction) {
-    const suggestion = transaction.state.field(aiSuggestionField);
+    const suggestion = transaction.state.field(suggestionField);
     if (!suggestion || suggestion.items.length === 0) {
       return Decoration.none;
     }
 
-    const docLen = transaction.state.doc.length;
     const activeIndex = suggestion.activeIndex;
     const currentItem = suggestion.items[activeIndex];
-    if (!currentItem) {
+    // 展示层与采纳层共用同一校验：目标越界或原文不符时不渲染任何装饰，
+    // 绝不以 clamp 后的坐标伪造一处可写位置。
+    if (!currentItem || !isValidSuggestionTarget(currentItem, transaction.state)) {
       return Decoration.none;
     }
 
-    const from = Math.min(Math.max(0, currentItem.from), docLen);
-    const to = Math.min(Math.max(from, currentItem.to), docLen);
+    const from = currentItem.from;
+    const to = currentItem.to;
     const totalRemaining = suggestion.items.length - activeIndex;
 
     // 若修改前后内容完全一致，不渲染无意义的删除/新增标记
@@ -158,11 +192,10 @@ export const aiSuggestionDecorations = StateField.define<DecorationSet>({
       return Decoration.none;
     }
 
-    const facetLabels = transaction.state.facet(aiSuggestionLabelsFacet);
-    const resolvedLabels: Required<AiSuggestionLabels> = {
-      ...facetLabels,
-      ...suggestion.labels,
-    };
+    const resolvedLabels = resolveSuggestionLabels(
+      transaction.state.facet(suggestionLabelsFacet),
+      suggestion.labels,
+    );
 
     const ranges: Range<Decoration>[] = [];
 
@@ -190,7 +223,7 @@ export const aiSuggestionDecorations = StateField.define<DecorationSet>({
       ranges.push(
         Decoration.widget({
           widget: new DiffAdditionWidget(currentItem.text, {
-            kind: currentItem.kind,
+            badge: currentItem.badge,
             isActive: true,
             stepLabel: totalRemaining > 1 ? ` (1/${totalRemaining})` : "",
             labels: resolvedLabels,
@@ -220,24 +253,24 @@ export const aiSuggestionDecorations = StateField.define<DecorationSet>({
  * 因此 IME 组合期间按 Tab 会被 AI 接受抢走，违反 D2 铁律「瞬时模态态 > 结构语义」中的
  * 第 1 步「IME 组合中 → 放行原生」。
  */
-function canAcceptAiSuggestion(view: EditorView): boolean {
+function canAcceptSuggestion(view: EditorView): boolean {
   const projection = view.state.field(wysiwygProjectionField, false);
   return !view.composing && (!projection || projection.compositionGuardRanges.length === 0);
 }
 
 /** @internal */
-export function acceptAiSuggestion(view: EditorView): boolean {
-  if (!canAcceptAiSuggestion(view)) {
+export function acceptSuggestion(view: EditorView): boolean {
+  if (!canAcceptSuggestion(view)) {
     return false;
   }
-  const suggestion = view.state.field(aiSuggestionField);
+  const suggestion = view.state.field(suggestionField);
   if (!suggestion || suggestion.items.length === 0) {
     return false;
   }
 
   const activeIndex = suggestion.activeIndex;
   const currentItem = suggestion.items[activeIndex];
-  if (!currentItem) {
+  if (!currentItem || !isValidSuggestionTarget(currentItem, view.state)) {
     return false;
   }
 
@@ -250,33 +283,32 @@ export function acceptAiSuggestion(view: EditorView): boolean {
     view.dispatch({
       effects: [
         EditorView.scrollIntoView(currentItem.from, { y: "center" }),
-        markAiSuggestionScrolledEffect.of(true),
+        markSuggestionScrolledEffect.of(true),
       ],
-      userEvent: "select.ai",
+      userEvent: "select.suggestion",
     });
     return true;
   }
 
-  const docLen = view.state.doc.length;
-  const from = Math.min(Math.max(0, currentItem.from), docLen);
-  const to = Math.min(Math.max(from, currentItem.to), docLen);
-  const insertText = currentItem.text;
+  const from = currentItem.from;
+  const to = currentItem.to;
+  const insertText = normalizeLineEndings(currentItem.text);
 
   // 防御校验：若在接受时发现文档当前内容与将要插入的文本完全一致（无实质改动），直接推进至下一项或清除
-  if (from < to && view.state.sliceDoc(from, to) === insertText) {
+  if (view.state.sliceDoc(from, to) === insertText) {
     const nextActiveIndex = activeIndex + 1;
     const hasMore = nextActiveIndex < suggestion.items.length;
     view.dispatch({
       effects: hasMore
         ? [
-            setAiSuggestionEffect.of({
+            setSuggestionEffect.of({
               items: suggestion.items,
               activeIndex: nextActiveIndex,
               labels: suggestion.labels,
               cursorAnchor: suggestion.cursorAnchor,
             }),
           ]
-        : [clearAiSuggestionEffect.of(undefined)],
+        : [clearSuggestionEffect.of(undefined)],
     });
     return true;
   }
@@ -285,7 +317,7 @@ export function acceptAiSuggestion(view: EditorView): boolean {
   const replacedText = view.state.sliceDoc(from, to);
 
   // 对队列中后续尚未处理的建议项，按长度差量进行坐标平移映射
-  const nextItems: AiSuggestionItem[] = suggestion.items.map((item, idx) => {
+  const nextItems: SuggestionItem[] = suggestion.items.map((item, idx) => {
     if (idx <= activeIndex) {
       return item;
     }
@@ -305,7 +337,7 @@ export function acceptAiSuggestion(view: EditorView): boolean {
   const effects: StateEffect<unknown>[] = [];
   if (hasMore) {
     effects.push(
-      setAiSuggestionEffect.of({
+      setSuggestionEffect.of({
         items: nextItems,
         activeIndex: nextActiveIndex,
         labels: suggestion.labels,
@@ -313,42 +345,36 @@ export function acceptAiSuggestion(view: EditorView): boolean {
       }),
     );
   } else {
-    effects.push(clearAiSuggestionEffect.of(undefined));
+    effects.push(clearSuggestionEffect.of(undefined));
   }
 
   const nextCursorPos = from + insertText.length;
   const nextTargetItem = hasMore ? nextItems[nextActiveIndex] : null;
 
-  view.dispatch({
+  const edit: IsolatedEditSpec = {
     changes: { from, to, insert: insertText },
-    selection: {
-      anchor: nextTargetItem ? nextTargetItem.from : nextCursorPos,
-    },
+    selection: { anchor: nextTargetItem ? nextTargetItem.from : nextCursorPos },
     effects,
-    // 护栏扫描发现（轮1 concern-4 首跑命中）：与 H2 同类 —— AI 接受的插入若落在
-    // 受保护区（表格单元格/围栏代码/原子）会被 protection 静默拒绝，建议被消费却无落字。
-    // 用户显式接受 = 授权语义，补受保护注解。
-    annotations: [
-      isolateHistory.of("full"),
-      authorizeWysiwygProtectedChange.of(true),
-      // 宿主据此登记采纳的 AI 文本（风格学习排除 AI 措辞），不影响采纳本身。
-      aiSuggestionAcceptedAnnotation.of({
-        from,
-        to,
-        text: insertText,
-        originalText: replacedText,
-        kind: currentItem.kind,
-      }),
-    ],
-    userEvent: "input.ai",
-  });
-
-  return true;
+    annotations: suggestionAcceptedAnnotation.of({
+      id: currentItem.id,
+      from,
+      to,
+      text: insertText,
+      originalText: replacedText,
+    }),
+    userEvent: "input.suggestion",
+  };
+  const commit = view.state.facet(isolatedViewEditFacet);
+  if (commit) return commit(edit);
+  const transaction = view.state.update(isolatedViewEditTransaction(edit));
+  if (transaction.startState.doc.eq(transaction.newDoc)) return false;
+  dispatchViewTransaction(view, transaction);
+  return view.state === transaction.state;
 }
 
 /** @internal */
-export function dismissAiSuggestion(view: EditorView): boolean {
-  const suggestion = view.state.field(aiSuggestionField);
+export function dismissSuggestion(view: EditorView): boolean {
+  const suggestion = view.state.field(suggestionField);
   if (!suggestion || suggestion.items.length === 0) {
     return false;
   }
@@ -364,39 +390,39 @@ export function dismissAiSuggestion(view: EditorView): boolean {
         anchor: nextTargetItem.from,
       },
       effects: [
-        setAiSuggestionEffect.of({
+        setSuggestionEffect.of({
           items: suggestion.items,
           activeIndex: nextActiveIndex,
           labels: suggestion.labels,
           cursorAnchor: suggestion.cursorAnchor,
         }),
       ],
-      userEvent: "input.ai",
+      userEvent: "input.suggestion",
     });
   } else {
     view.dispatch({
-      effects: [clearAiSuggestionEffect.of(undefined)],
-      userEvent: "input.ai",
+      effects: [clearSuggestionEffect.of(undefined)],
+      userEvent: "input.suggestion",
     });
   }
 
   return true;
 }
 
-export const aiSuggestionKeymap = keymap.of([
+export const suggestionKeymap = keymap.of([
   // D-MB：Tab 已收敛到统一 Tab arbiter（tab-arbiter-command.ts，唯一 Prec.highest Tab
   // 绑定）—— 此处不再单独绑 Tab，次序由纯决策函数单一定义（H3 由构造消失）。
   {
     key: "Mod-Enter",
-    run: acceptAiSuggestion,
+    run: acceptSuggestion,
   },
   {
     key: "Escape",
-    run: dismissAiSuggestion,
+    run: dismissSuggestion,
   },
 ]);
 
-export const aiSuggestionTheme = EditorView.baseTheme({
+export const suggestionTheme = EditorView.baseTheme({
   ".cm-md-ai-ghost-text": {
     color: "var(--theme-muted, #8a8a8a)",
     opacity: "0.78",
@@ -505,7 +531,7 @@ export const aiSuggestionTheme = EditorView.baseTheme({
   },
 });
 
-export const aiViewportCuePlugin: ViewPlugin<PluginValue> = ViewPlugin.fromClass(
+export const suggestionViewportCuePlugin: ViewPlugin<PluginValue> = ViewPlugin.fromClass(
   class {
     private readonly dom: HTMLElement;
     private readonly textSpan: HTMLElement;
@@ -534,9 +560,9 @@ export const aiViewportCuePlugin: ViewPlugin<PluginValue> = ViewPlugin.fromClass
         event.preventDefault();
         event.stopPropagation();
         if (event.target === this.closeBtn) {
-          dismissAiSuggestion(this.view);
+          dismissSuggestion(this.view);
         } else {
-          acceptAiSuggestion(this.view);
+          acceptSuggestion(this.view);
         }
       });
 
@@ -573,16 +599,35 @@ export const aiViewportCuePlugin: ViewPlugin<PluginValue> = ViewPlugin.fromClass
     }
 
     private measureStatus(view: EditorView) {
-      const suggestion = view.state.field(aiSuggestionField);
+      const suggestion = view.state.field(suggestionField);
       if (!suggestion || suggestion.items.length === 0) return null;
       const currentItem = suggestion.items[suggestion.activeIndex];
-      if (!currentItem) return null;
+      if (!currentItem || !isValidSuggestionTarget(currentItem, view.state)) return null;
       const status = getSuggestionViewportStatus(view, currentItem);
-      const labels = suggestion.labels ?? DEFAULT_AI_SUGGESTION_LABELS;
-      return { status, tabKey: labels.tabKey ?? "Tab" };
+      const labels = resolveSuggestionLabels(
+        view.state.facet(suggestionLabelsFacet),
+        suggestion.labels,
+      );
+      return {
+        status,
+        tabKey: labels.tabKey,
+        escKey: labels.escKey,
+        viewportAbove: labels.viewportAbove,
+        viewportBelow: labels.viewportBelow,
+        viewportLocate: labels.viewportLocate,
+      };
     }
 
-    private renderCue(measure: { status: SuggestionViewportPosition; tabKey: string } | null) {
+    private renderCue(
+      measure: {
+        status: SuggestionViewportPosition;
+        tabKey: string;
+        escKey: string;
+        viewportAbove: string;
+        viewportBelow: string;
+        viewportLocate: string;
+      } | null,
+    ) {
       if (this.destroyed) return;
       if (!measure || (measure.status !== "above" && measure.status !== "below")) {
         this.dom.style.display = "none";
@@ -591,18 +636,21 @@ export const aiViewportCuePlugin: ViewPlugin<PluginValue> = ViewPlugin.fromClass
       const isAbove = measure.status === "above";
       this.dom.className = `cm-md-ai-viewport-cue cm-md-ai-viewport-cue-${isAbove ? "top" : "bottom"}`;
       this.dom.style.display = "inline-flex";
-      this.textSpan.textContent = isAbove ? "↑ 上方有 AI 建议" : "↓ 下方有 AI 建议";
-      this.tabBadge.textContent = `${measure.tabKey} 定位`;
+      this.textSpan.textContent = `${isAbove ? "↑" : "↓"} ${
+        isAbove ? measure.viewportAbove : measure.viewportBelow
+      }`;
+      this.tabBadge.textContent = `${measure.tabKey} ${measure.viewportLocate}`;
+      this.closeBtn.title = measure.escKey;
     }
   },
 );
 
 /** @internal */
-export const aiSuggestionExtension: Extension[] = [
-  aiSuggestionLabelsFacet.of(DEFAULT_AI_SUGGESTION_LABELS),
-  aiSuggestionField,
-  aiSuggestionDecorations,
-  aiViewportCuePlugin,
-  Prec.highest(aiSuggestionKeymap),
-  aiSuggestionTheme,
+export const suggestionExtension: Extension[] = [
+  suggestionLabelsFacet.of(undefined),
+  suggestionField,
+  suggestionDecorations,
+  suggestionViewportCuePlugin,
+  Prec.highest(suggestionKeymap),
+  suggestionTheme,
 ];

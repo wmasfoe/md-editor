@@ -399,6 +399,17 @@ export function SettingsPage({
             onCaptureShortcut={(id, event) => {
               event.preventDefault();
               event.stopPropagation();
+              // Backspace/Delete clears a binding; an empty draft is persisted as an explicit unbind.
+              if (
+                (event.key === "Backspace" || event.key === "Delete") &&
+                !event.metaKey &&
+                !event.ctrlKey &&
+                !event.altKey &&
+                !event.shiftKey
+              ) {
+                ctrl.captureShortcutDraft(id, "");
+                return;
+              }
               const nextKey = shortcutKeyFromKeyboardEvent(event);
               if (nextKey) {
                 ctrl.captureShortcutDraft(id, nextKey);

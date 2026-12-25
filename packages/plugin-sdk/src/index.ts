@@ -67,20 +67,23 @@ export interface PluginKeymap {
   readonly commandId: string;
 }
 export interface PluginEditorSnapshot {
+  readonly clientId: string;
   readonly markdown: string;
   readonly selection: { readonly anchor: number; readonly head: number };
   readonly documentGeneration: number;
   readonly contentRevision: number;
 }
 export interface PluginEditRequest {
+  /** Editor instance captured together with the expected document version. */
+  readonly expectedClientId: string;
   readonly markdown: string;
   readonly expectedGeneration: number;
   readonly expectedContentRevision: number;
   readonly selection?: "preserve-offset-clamped" | "start" | "end";
 }
+/** Final outcome, including when the editor waits for IME composition to end. */
 export interface PluginEditResult {
-  readonly status:
-    "applied" | "noop" | "queued-composition" | "stale" | "cancelled" | "reconcile-required";
+  readonly status: "applied" | "noop" | "stale" | "cancelled" | "reconcile-required";
 }
 export interface PluginContext {
   readonly manifest: PluginManifest;

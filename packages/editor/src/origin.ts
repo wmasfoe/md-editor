@@ -15,8 +15,24 @@ export type RendererTransactionOrigin =
 
 export const rendererTransactionOrigin = Annotation.define<RendererTransactionOrigin>();
 
+// Keep native history/formatting annotations on the original CodeMirror transaction.
+const reservedOrigins = new WeakMap<Transaction, RendererTransactionOrigin>();
+
+export function dispatchReservedTransaction(
+  transaction: Transaction,
+  operationId: string,
+  dispatch: () => void,
+): void {
+  reservedOrigins.set(transaction, { kind: "external-edit", operationId });
+  try {
+    dispatch();
+  } finally {
+    reservedOrigins.delete(transaction);
+  }
+}
+
 export function readRendererTransactionOrigin(
   transaction: Transaction,
 ): RendererTransactionOrigin | undefined {
-  return transaction.annotation(rendererTransactionOrigin);
+  return reservedOrigins.get(transaction) ?? transaction.annotation(rendererTransactionOrigin);
 }

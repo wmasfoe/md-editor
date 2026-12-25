@@ -133,7 +133,7 @@ export function useDocumentActionsController({
    * 以编程式事务方式将外部 Markdown 文本推送到编辑器中，并保持选区夹紧。
    */
   const applyProgrammaticMarkdown = useCallback(
-    (markdown: string) => {
+    async (markdown: string) => {
       const access = getRendererPorts();
       if (access.status !== "available") {
         showToast(t("toasts.editorNotReady"));
@@ -141,7 +141,7 @@ export function useDocumentActionsController({
       }
 
       const current = runtime.document.getSnapshot();
-      const result = access.ports.applyExternalEdit({
+      const submission = access.ports.applyExternalEdit({
         operationId: createDesktopOperationId("external-edit"),
         markdown,
         expectedGeneration: current.documentGeneration,
@@ -149,18 +149,21 @@ export function useDocumentActionsController({
         selection: "preserve-offset-clamped",
       });
 
+      const queued = submission.status === "queued-composition";
+      const result = queued ? await submission.settled : submission;
       if (
-        result.status === "applied" ||
-        result.status === "noop" ||
-        result.status === "queued-composition"
-      ) {
+        queued &&
+        runtime.document.getSnapshot().documentGeneration !== current.documentGeneration
+      )
+        return;
+      if (result.status === "applied" || result.status === "noop") {
         setHasActiveDocument(true);
         setOpenedAsset(null);
         showToast(null);
         return;
       }
 
-      showToast(t("toasts.editorApplyFailed", { status: result.status }));
+      if (!queued) showToast(t("toasts.editorApplyFailed", { status: result.status }));
     },
     [getRendererPorts, setHasActiveDocument, setOpenedAsset, showToast],
   );

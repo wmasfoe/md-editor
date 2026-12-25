@@ -1,4 +1,3 @@
-import { measureEditorText } from "../markdown/document-metrics.ts";
 import { lintLanguageField } from "../lint/markdown-lint-i18n.ts";
 /**
  * @file controller.ts
@@ -13,6 +12,10 @@ import { lintLanguageField } from "../lint/markdown-lint-i18n.ts";
  *
  * 对外门面（`CodeMirrorRenderer`）由 `renderer/index.ts` 在控制器之后装配，避免 TDZ。
  */
+import {
+  commitIsolatedViewEdit,
+  commitViewTransaction,
+} from "./controller/isolated-edit-commit.ts";
 import { Compartment, EditorSelection, type EditorState, type Extension } from "@codemirror/state";
 import type { ViewUpdate } from "@codemirror/view";
 import { injectEditorStyles } from "../styles/index.ts";
@@ -30,14 +33,16 @@ import type {
 } from "@md-editor/core";
 import { WysiwygDiagnostics } from "../diagnostics.ts";
 import type { RendererTransactionOrigin } from "../origin.ts";
-import type { MarkdownSyntaxPlugin } from "@md-editor/plugin-sdk/syntax";
+import type {
+  GraphicalCodeBlockEditorRequest,
+  MarkdownSyntaxPlugin,
+} from "@md-editor/plugin-sdk/syntax";
 import type { Disposable } from "@md-editor/plugin-sdk";
 import { SyntaxPluginRegistry } from "@md-editor/plugin-sdk/syntax";
 import {
-  aiSuggestionLabelsFacet,
-  type AiSuggestionInput,
-  type AiSuggestionLabels,
-  type AiSuggestionValue,
+  suggestionLabelsFacet,
+  type SuggestionInput,
+  type SuggestionLabels,
 } from "../wysiwyg/view/suggestion-model.ts";
 import {
   dispatchModeChangeWithMemory,
@@ -51,10 +56,10 @@ import {
 import { clampSelection } from "./controller/selection.ts";
 import { TransactionLedger } from "./controller/transaction-ledger.ts";
 import {
-  acceptViewAiSuggestion,
+  acceptViewSuggestion,
   clearViewMarkdownLint,
   deleteViewBlock,
-  dismissViewAiSuggestion,
+  dismissViewSuggestion,
   duplicateViewBlock,
   executeViewFormatting,
   fixAllViewMarkdownLint,
@@ -63,21 +68,20 @@ import {
   moveViewBlockUp,
   openViewFind,
   openViewReplace,
-  readSelectionSnapshot,
-  readViewAiSuggestion,
+  readViewSuggestion,
   readViewModeState,
   runViewMarkdownLint,
   scrollViewToLine,
   applyEditorKeymapOverrides,
+  type editorKeymapOverrideEffects,
   readCurrentMode,
   setViewInlineStyleMarkers,
   setViewCodeBlockLineNumbers,
   setViewSelection,
   setViewLanguage,
-  showViewAiSuggestion,
+  showViewSuggestion,
   toggleViewFocusMode,
   toggleViewTypewriterMode,
-  undoViewEdit,
 } from "./controller/view-operations.ts";
 import type {
   CodeBlockLineNumberPortResult,
@@ -112,8 +116,8 @@ import {
 
 import { createRendererProbe } from "./controller/probe.ts";
 import { setHostVisibility } from "./controller/host-visibility.ts";
-import { disposeDictationLandingHighlight } from "./controller/selection-replacement.ts";
-import { startComposition, finishComposition } from "./controller/composition.ts";
+import { disposeInsertionHighlight } from "./controller/selection-replacement.ts";
+import { ExternalEditSlot, startComposition, finishComposition } from "./controller/composition.ts";
 import {
   executeDocumentLint,
   type DocumentLinterOptions,
@@ -131,7 +135,7 @@ export class CodeMirrorRendererController {
   readonly #modeCompartment = new Compartment();
   readonly #markdownLanguageCompartment = new Compartment();
   readonly #syntaxRegistryCompartment = new Compartment();
-  readonly #aiSuggestionLabelsCompartment = new Compartment();
+  readonly #suggestionLabelsCompartment = new Compartment();
   readonly #formattingKeymapCompartment = new Compartment();
   readonly #editorKeymapCompartment = new Compartment();
   readonly #syntaxRegistry: SyntaxPluginRegistry;
@@ -147,11 +151,14 @@ export class CodeMirrorRendererController {
   #persistenceStatus: DocumentSnapshot["persistenceStatus"]["kind"];
   #codeBlockLineNumbers = false;
   #inlineStyleMarkers = false;
+  #keymapEffects: ReturnType<typeof editorKeymapOverrideEffects> | undefined;
   readonly #markdownLint: MarkdownLintController;
-  #aiSuggestionLabels: AiSuggestionLabels | undefined;
+  #suggestionLabels: SuggestionLabels | undefined;
   #compositionActive = false;
-  #queuedExternalEdit: ExternalEditRequest | null = null;
-  #pendingExternalEdit: ExternalEditRequest | null = null;
+  readonly #queuedExternalEdit = new ExternalEditSlot((id) =>
+    this.#notifyCancellation(id, "aborted"),
+  );
+  #pendingExternalEdit: Pick<ExternalEditRequest, "operationId"> | null = null;
   #pendingModeReceipt: ModeReceipt | null = null;
   #pendingLocalSequences: number[] = [];
   #highestPublishedRendererSequence = 0;
@@ -186,7 +193,7 @@ export class CodeMirrorRendererController {
     this.#stateEpochId = `cm-state-${rendererId}-${this.#stateEpochSequence}`;
     this.#options = options;
     this.#controllerOptions = controllerOptions;
-    this.#aiSuggestionLabels = options.aiSuggestionLabels;
+    this.#suggestionLabels = options.suggestionLabels;
 
     // 渲染器自持样式：默认注入（幂等，按固定 id），宿主零配置即得正确外观。
     if (options.injectStyles !== false)
@@ -203,11 +210,11 @@ export class CodeMirrorRendererController {
       getView: () => this.#view,
       isDestroyed: () => this.#destroyed,
     });
-
     const initialPlugins = options.plugins ?? [];
     this.#syntaxRegistry = new SyntaxPluginRegistry(initialPlugins);
     this.#graphicalCodeEditors = new GraphicalCodeEditorCoordinator({
       view: () => this.#view,
+      registry: this.#syntaxRegistry,
       parent: options.parent,
       translateEditorMessage:
         options.syntaxPluginHostPorts?.translateEditorMessage ?? options.translateEditorMessage,
@@ -230,22 +237,19 @@ export class CodeMirrorRendererController {
     });
     this.#rootExtensions = createRootExtensions({
       language: () => (this.#view ? this.#view.state.field(lintLanguageField) : options.language),
-      aiSuggestionLabels: this.#aiSuggestionLabels,
-      aiSuggestionLabelsCompartment: this.#aiSuggestionLabelsCompartment,
-      finishComposition: () => this.#finishComposition(),
-      editMermaid: () => this.executeFormatting("edit.mermaid"),
+      finishComposition: () => finishComposition(this.#documentProtocolContext()),
+      commitIsolatedEdit: (spec) => this.#documentProtocolContext().commitIsolatedEdit(spec),
+      editMermaid: () => this.#graphicalCodeEditors.openShortcut(),
       formattingKeymapCompartment: this.#formattingKeymapCompartment,
       editorKeymapCompartment: this.#editorKeymapCompartment,
       handleViewUpdate: (update) => this.#handleViewUpdate(update),
-      markdownLanguageCompartment: this.#markdownLanguageCompartment,
       options: {
         ...options,
         syntaxPluginHostPorts: this.#graphicalCodeEditors.hostPorts(options.syntaxPluginHostPorts),
       },
-      startComposition: () => this.#startComposition(),
+      startComposition: () => startComposition(this.#documentProtocolContext()),
       syntaxRegistry: this.#syntaxRegistry,
       syntaxRegistryCompartment: this.#syntaxRegistryCompartment,
-      useNativeCodeLanguages: controllerOptions.useNativeCodeLanguages,
       wysiwygDiagnostics: this.#wysiwygDiagnostics,
     });
 
@@ -254,8 +258,8 @@ export class CodeMirrorRendererController {
     this.#view = viewFactory({
       parent: options.parent,
       state: initialState,
-      onCompositionStart: () => this.#startComposition(),
-      onCompositionEnd: () => this.#finishComposition(),
+      onCompositionStart: () => startComposition(this.#documentProtocolContext()),
+      onCompositionEnd: () => finishComposition(this.#documentProtocolContext()),
     });
   }
 
@@ -285,7 +289,7 @@ export class CodeMirrorRendererController {
       stateReplacementCount: this.#stateReplacementCount,
       highestPublishedRendererSequence: this.#highestPublishedRendererSequence,
       lastAcknowledgedRendererSequence: this.#lastAcknowledgedRendererSequence,
-      queuedExternalEditOperationId: this.#queuedExternalEdit?.operationId ?? null,
+      queuedExternalEditOperationId: this.#queuedExternalEdit.request?.operationId ?? null,
       pendingExternalEditOperationId: this.#pendingExternalEdit?.operationId ?? null,
       pendingModeOperationId: this.#pendingModeReceipt?.operationId ?? null,
       persistenceStatus: this.#persistenceStatus,
@@ -352,20 +356,20 @@ export class CodeMirrorRendererController {
     setHostVisibility(this.#documentProtocolContext(), hidden);
   }
 
-  showSuggestion(suggestion: AiSuggestionInput): void {
-    if (!this.#destroyed) showViewAiSuggestion(this.#view, suggestion);
+  showSuggestion(suggestion: SuggestionInput): void {
+    if (!this.#destroyed) showViewSuggestion(this.#view, suggestion);
   }
 
-  setAiSuggestionLabels(labels: AiSuggestionLabels): void {
+  setSuggestionLabels(labels: SuggestionLabels | undefined): void {
     if (this.#destroyed) return;
-    this.#aiSuggestionLabels = labels;
+    this.#suggestionLabels = labels;
     this.#view.dispatch({
-      effects: this.#aiSuggestionLabelsCompartment.reconfigure(aiSuggestionLabelsFacet.of(labels)),
+      effects: this.#suggestionLabelsCompartment.reconfigure(suggestionLabelsFacet.of(labels)),
     });
   }
 
   acceptSuggestion(): boolean {
-    return !this.#destroyed && acceptViewAiSuggestion(this.#view);
+    return !this.#destroyed && acceptViewSuggestion(this.#view);
   }
 
   moveBlockUp(): boolean {
@@ -398,14 +402,11 @@ export class CodeMirrorRendererController {
 
   executeFormatting(commandId: string): boolean {
     if (this.#destroyed) return false;
-    const graphical = this.#graphicalCodeEditors.executeFormatting(
-      commandId,
-      this.#syntaxRegistry.plugins.flatMap((plugin) =>
-        plugin.graphicalEditor ? [plugin.graphicalEditor] : [],
-      ),
-    );
-    if (graphical !== null) return graphical;
-    return executeViewFormatting(this.#view, commandId);
+    return executeViewFormatting(this.#documentProtocolContext(), commandId);
+  }
+
+  openGraphicalCodeBlockEditor(request: GraphicalCodeBlockEditorRequest): boolean {
+    return this.#graphicalCodeEditors.open(request);
   }
 
   #isGraphicalEditBusy(): boolean {
@@ -413,7 +414,7 @@ export class CodeMirrorRendererController {
       destroyed: this.#destroyed,
       documentBusy: this.#options.isDocumentBusy?.() ?? false,
       hasPendingExternalEdit: this.#pendingExternalEdit !== null,
-      hasQueuedExternalEdit: this.#queuedExternalEdit !== null,
+      hasQueuedExternalEdit: this.#queuedExternalEdit.request !== null,
       hasPendingModeChange: this.#pendingModeReceipt !== null,
       requiresReconcile: this.#lastSyncStatus === "reconcile-required",
     });
@@ -427,38 +428,21 @@ export class CodeMirrorRendererController {
   }
   setKeymaps(customKeymaps: ReadonlyMap<string, string>): void {
     if (this.#destroyed) return;
-    applyEditorKeymapOverrides(
+    this.#keymapEffects = applyEditorKeymapOverrides(
       this.#view,
       [this.#formattingKeymapCompartment, this.#editorKeymapCompartment],
-      () => this.executeFormatting("edit.mermaid"),
+      () => this.#graphicalCodeEditors.openShortcut(),
       this.#options.onToggleSourceMode,
       customKeymaps,
+      () => this.openFind(),
+      () => this.openReplace(),
     );
   }
   dismissSuggestion(): boolean {
-    return !this.#destroyed && dismissViewAiSuggestion(this.#view);
+    return !this.#destroyed && dismissViewSuggestion(this.#view);
   }
-  getSuggestion(): AiSuggestionValue | null {
-    return this.#destroyed ? null : readViewAiSuggestion(this.#view);
-  }
-  getDocumentMetrics(snapshot: Pick<DocumentSnapshot, "documentGeneration" | "contentRevision">) {
-    if (
-      this.#destroyed ||
-      this.#lastSyncStatus === "reconcile-required" ||
-      this.#pendingExternalEdit !== null ||
-      this.isComposing ||
-      this.#documentGeneration !== snapshot.documentGeneration ||
-      this.#contentRevision !== snapshot.contentRevision
-    )
-      return null;
-    return measureEditorText(this.#view.state.doc);
-  }
-  getSelectionSnapshot() {
-    if (this.#destroyed) return { from: 0, to: 0, text: "", head: 0, anchor: 0 };
-    return readSelectionSnapshot(this.#view);
-  }
-  undo(): boolean {
-    return !this.#destroyed && !this.isComposing && undoViewEdit(this.#view);
+  getSuggestion(): SuggestionInput | null {
+    return this.#destroyed ? null : readViewSuggestion(this.#view);
   }
   focus(): void {
     if (!this.#destroyed) this.#view.focus();
@@ -474,10 +458,6 @@ export class CodeMirrorRendererController {
     }
   }
 
-  /**
-   * 滚动到指定行(1-based)并可将光标定位到行首。
-   * line 范围自动按文档总行数钳制。
-   */
   scrollToLine(
     line: number,
     options?: { readonly select?: boolean; readonly focus?: boolean },
@@ -515,8 +495,8 @@ export class CodeMirrorRendererController {
 
   destroy(): void {
     if (this.#destroyed) return;
-    const notifyQueuedCancellation = this.#queuedExternalEdit !== null;
-    this.#queuedExternalEdit = null;
+    const queued = this.#queuedExternalEdit.request;
+    this.#queuedExternalEdit.replace(null);
     this.#compositionActive = false;
     this.#hiddenViewState = null;
     this.#visibilityRestoreSequence += 1;
@@ -524,15 +504,15 @@ export class CodeMirrorRendererController {
     this.#modeCursorPosByMode.clear();
     this.#destroyed = true;
     this.#optionalModules();
-    disposeDictationLandingHighlight(this.#view.state);
+    disposeInsertionHighlight(this.#view.state);
     this.#graphicalCodeEditors.destroy();
     this.#view.destroy();
     this.#viewDestructionCount += 1;
     this.#pendingExternalEdit = null;
     this.#pendingModeReceipt = null;
     this.#pendingLocalSequences = [];
-    if (notifyQueuedCancellation) {
-      this.#notifyCancellation("destroyed");
+    if (queued) {
+      this.#notifyCancellation(queued.operationId, "destroyed");
     }
   }
 
@@ -547,7 +527,7 @@ export class CodeMirrorRendererController {
     selection: EditorSelection = EditorSelection.single(0),
   ): EditorState {
     this.#explicitStateCreationCount += 1;
-    return createInitialEditorState({
+    const state = createInitialEditorState({
       snapshot,
       viewAxis: viewAxisAlignment,
       selection,
@@ -559,12 +539,26 @@ export class CodeMirrorRendererController {
       markdownLintEngineCompartment: this.#markdownLint.engineCompartment,
       markdownLintEngine: this.#markdownLint.engine,
       markdownLintEnabled: this.#markdownLint.enabled,
+      markdownLanguageCompartment: this.#markdownLanguageCompartment,
+      syntaxRegistry: this.#syntaxRegistry,
+      useNativeCodeLanguages: this.#controllerOptions.useNativeCodeLanguages,
+      wysiwygDiagnostics: this.#wysiwygDiagnostics,
+      suggestionLabelsCompartment: this.#suggestionLabelsCompartment,
+      suggestionLabels: this.#suggestionLabels,
       mdxMode: currentMdxMode(this.#view, this.#options.mdxMode ?? false),
     });
+    return this.#keymapEffects ? state.update({ effects: this.#keymapEffects }).state : state;
   }
 
+  #handlingViewUpdate = false;
+
   #handleViewUpdate(update: ViewUpdate): void {
-    handleViewUpdate(this.#documentProtocolContext(), update);
+    this.#handlingViewUpdate = true;
+    try {
+      handleViewUpdate(this.#documentProtocolContext(), update);
+    } finally {
+      this.#handlingViewUpdate = false;
+    }
   }
 
   #performModeChange(mode: EditorMode, origin: RendererTransactionOrigin): void {
@@ -587,13 +581,8 @@ export class CodeMirrorRendererController {
     };
   }
 
-  /** 端口协作者（如选区替换 / 排版）装配用的窄上下文：视图 + 文档版本 + 生命周期 + 组合输入态。 */
   portContext(): DocumentProtocolContext {
     return this.#documentProtocolContext();
-  }
-
-  #clampedSelection(documentLength: number): EditorSelection {
-    return clampSelection(this.#view.state.selection, documentLength);
   }
 
   /** Helpers receive only protocol inputs; all mutable storage stays in this controller. */
@@ -601,11 +590,18 @@ export class CodeMirrorRendererController {
     // Object accessors require a stable lexical owner to read live private state.
     // oxlint-disable-next-line typescript/no-this-alias
     const owner = this;
-    return {
+    const context: DocumentProtocolContext = {
       options: this.#options,
       clientId: this.clientId,
+      commitIsolatedEdit: (spec) =>
+        commitIsolatedViewEdit(context, spec, owner.#options.onSuggestionAccepted),
+      commitViewTransaction: (transaction) =>
+        !owner.#isGraphicalEditBusy() &&
+        !owner.isComposing &&
+        !owner.#handlingViewUpdate &&
+        commitViewTransaction(context, transaction, owner.#options.commitLocalEdit),
       acceptSnapshotBookkeeping: (snapshot) => owner.#acceptSnapshotBookkeeping(snapshot),
-      clampedSelection: (length) => owner.#clampedSelection(length),
+      clampedSelection: (length) => clampSelection(owner.#view.state.selection, length),
       clearPendingProtocolState: () => owner.#clearPendingProtocolState(),
       get compositionActive() {
         return owner.#compositionActive;
@@ -643,6 +639,9 @@ export class CodeMirrorRendererController {
       set lastAcknowledgedRendererSequence(value) {
         owner.#lastAcknowledgedRendererSequence = value;
       },
+      get lastSyncStatus() {
+        return owner.#lastSyncStatus;
+      },
       get lastErrorCode() {
         return owner.#lastErrorCode;
       },
@@ -653,8 +652,7 @@ export class CodeMirrorRendererController {
       modeCompartment: this.#modeCompartment,
       modeCursorPosByMode: this.#modeCursorPosByMode,
       modeScrollTopsByMode: this.#modeScrollTopsByMode,
-      notifyCancellation: (reason) => owner.#notifyCancellation(reason),
-      notifyQueuedCancellation: (reason) => owner.#notifyQueuedCancellation(reason),
+      notifyCancellation: (operationId, reason) => owner.#notifyCancellation(operationId, reason),
       get pendingExternalEdit() {
         return owner.#pendingExternalEdit;
       },
@@ -672,10 +670,10 @@ export class CodeMirrorRendererController {
       },
       performModeChange: (mode, origin) => owner.#performModeChange(mode, origin),
       get queuedExternalEdit() {
-        return owner.#queuedExternalEdit;
+        return owner.#queuedExternalEdit.request;
       },
       set queuedExternalEdit(value) {
-        owner.#queuedExternalEdit = value;
+        owner.#queuedExternalEdit.replace(value);
       },
       reconcileRequired: (revision) => owner.#reconcileRequired(revision),
       get reconcileScrollRestoreSequence() {
@@ -716,6 +714,7 @@ export class CodeMirrorRendererController {
         owner.#visibilityRestoreSequence = value;
       },
     };
+    return context;
   }
 
   #clearPendingProtocolState(): void {
@@ -749,24 +748,15 @@ export class CodeMirrorRendererController {
     return result;
   }
 
-  #notifyQueuedCancellation(reason: ExternalEditCancellationReason): void {
-    if (this.#queuedExternalEdit === null) return;
-    this.#queuedExternalEdit = null;
-    this.#notifyCancellation(reason);
-  }
-
-  #notifyCancellation(reason: ExternalEditCancellationReason): void {
-    notifyExternalEditCancellation(this.#options.onQueuedExternalEditCancelled, reason, () => {
-      this.#lastErrorCode = "QUEUED_CANCELLATION_CALLBACK_FAILED";
-    });
-  }
-
-  #startComposition(): void {
-    startComposition(this.#documentProtocolContext());
-  }
-
-  #finishComposition(): void {
-    finishComposition(this.#documentProtocolContext());
+  #notifyCancellation(operationId: string, reason: ExternalEditCancellationReason): void {
+    notifyExternalEditCancellation(
+      this.#options.onQueuedExternalEditCancelled,
+      operationId,
+      reason,
+      () => {
+        this.#lastErrorCode = "QUEUED_CANCELLATION_CALLBACK_FAILED";
+      },
+    );
   }
 
   addSyntaxPlugin(plugin: MarkdownSyntaxPlugin): Disposable {

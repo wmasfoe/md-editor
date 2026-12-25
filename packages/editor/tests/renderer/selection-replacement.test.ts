@@ -32,6 +32,7 @@ function createHarness(markdown: string): Harness {
 function currentVersions(harness: RendererTestHarness) {
   const probe = harness.probe();
   return {
+    clientId: harness.renderer.clientId,
     documentGeneration: probe.documentGeneration,
     contentRevision: probe.contentRevision,
   };
@@ -59,6 +60,7 @@ describe("applySelectionReplacement", () => {
     const versions = currentVersions(harness);
 
     const result = harness.renderer.applySelectionReplacement({
+      clientId: versions.clientId,
       documentGeneration: versions.documentGeneration,
       contentRevision: versions.contentRevision + 1,
       from: 6,

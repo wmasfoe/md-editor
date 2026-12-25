@@ -74,5 +74,19 @@ verifyDepsBeforeRun: false
 # mermaid 只使用 katex.renderToString(tex, { throwOnError, displayMode, output })，
 # 回归证据：packages/syntax-plugins/tests/katex-mermaid-contract.test.ts 与
 # apps/desktop/e2e/codemirror-mermaid-math.spec.ts。
+#
+# Marked 版本收敛：mermaid 11.x 声明 marked ^16.3.0，其余工作区包已使用 18.0.11，
+# 两个主版本会让桌面端包体重复包含两份 marked（约 40 kB 源码 / gzip 11.5 kB）。
+# mermaid 只调用 marked.lexer，且只消费 text/strong/em/paragraph/space/html/escape 等
+# 标准 token；已核对实际标签样例在 16/18 下对 mermaid 所消费的 token 子集一致
+# （18 仅在 GFM 任务列表的 list_item.tokens 增补 checkbox，mermaid 不消费该子树），
+# 并由现有 mermaid 渲染测试覆盖。
+#
+# CodeMirror 样式辅助收敛：@codemirror/language 与 @codemirror/view 分别带入了
+# style-mod 4.1.3/4.1.4 与 crelt 1.0.6/1.0.7；统一到最新 patch（gzip 约 1.1 kB），
+# 无 API 或行为差异，避免桌面端同一模块打两份。
 overrides:
   "mermaid>katex": "0.18.6"
+  "mermaid>marked": "18.0.11"
+  "style-mod": "4.1.4"
+  crelt: "1.0.7"

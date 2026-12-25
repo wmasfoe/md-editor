@@ -24,27 +24,31 @@ export {
   type CodeMirrorEditorPorts,
   type CodeMirrorEditorSyncError,
   type CodeMirrorEditorExternalEditResult,
+  type CodeMirrorEditorExternalEditSettlement,
   type CodeMirrorEditorClipboardWriter,
   type MdxComponentsLookup,
 } from "./bridge.ts";
 export {
-  type CodeMirrorRenderer,
-  type CodeMirrorRendererOptions,
   type MdxModePolicy,
   type CodeBlockLineNumberPortResult,
   type MarkdownLintPortResult,
   type ExternalEditRequest,
-  type ExternalEditResult,
+  type InlineStyleMarkerPortResult,
+  type MarkdownLintTarget,
+  type MarkdownLintTargetState,
+  type SelectionClientRect,
 } from "./renderer/index.ts";
-export { type SuggestionViewportPosition } from "./wysiwyg/view/suggestion.ts";
 export {
-  type AiSuggestionLabels,
-  type AiSuggestionItem,
-  type AiSuggestionInput,
-  type AiSuggestionValue,
-  type AiSuggestionKind,
-  type AiSuggestionAcceptedEvent,
+  type SuggestionAcceptedEvent,
+  type SuggestionInput,
+  type SuggestionItem,
+  type SuggestionLabels,
 } from "./wysiwyg/view/suggestion-model.ts";
+export type {
+  ImageInsertionInput,
+  ImageInsertionOptions,
+  PreparedImageInsertion,
+} from "./image-insertion.ts";
 export { createDefaultSyntaxPluginHostPorts } from "./plugins/syntax-plugin-ports.ts";
 export {
   THEME_VARIABLES,
@@ -58,11 +62,6 @@ export {
   findCodeBlockLanguage,
   type CodeBlockLanguageLoadObserver,
 } from "./markdown/code-languages.ts";
-export {
-  EDITOR_USER_NOTICE_EVENT,
-  dispatchEditorUserNotice,
-  type EditorUserNoticeDetail,
-} from "./editor-user-notice.ts";
 export {
   type MediaViewerContent,
   type MediaViewerHandle,
@@ -87,7 +86,10 @@ export {
 } from "./theme/index.ts";
 // 选区替换是宿主（AI / 插件 / 外部桥）落地的唯一入口：只暴露「请求 / 结果」契约类型，
 // 版本与原文校验、单事务与独立历史都留在渲染器内部。
+export type { InsertBlockInput } from "./wysiwyg/editing/block-insertion.ts";
 export type {
+  EditorSelectionSnapshot,
+  InsertBlockResult,
   SelectionReplacementRequest,
   SelectionReplacementResult,
 } from "./renderer/controller/selection-replacement.ts";

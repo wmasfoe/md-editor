@@ -12,7 +12,11 @@ describe("SHOWCASE_AI_FLOW_DATA contract", () => {
       expect(data.grammarItems.length).toBeGreaterThanOrEqual(3);
 
       // 验证坐标精确匹配原文，确保 CodeMirror 选区 100% 准确
+      const seenIds = new Set<string>();
       data.grammarItems.forEach((item) => {
+        expect(item.id).toBeTruthy();
+        expect(seenIds.has(item.id)).toBe(false);
+        seenIds.add(item.id);
         expect(item.from).toBeLessThan(item.to);
         expect(item.text).toBeTruthy();
         expect(item.originalText).toBeTruthy();

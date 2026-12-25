@@ -201,6 +201,9 @@ export interface TranslationSchema {
     statusDismissed: string;
     acceptButton: string;
     dismissButton: string;
+    viewportAbove: string;
+    viewportBelow: string;
+    viewportLocate: string;
     retriggerButton: string;
     resetButton: string;
     stepFormat: string;

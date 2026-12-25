@@ -159,6 +159,8 @@ const handle = ports.addSyntaxPlugin(anotherPlugin);
 
 ## 6. Mermaid 图表插件规范 (`mermaidPlugin`)
 
+图形编辑入口通过 `openGraphicalCodeBlockEditor({ providerId, target })` 精确选择当前已注册的 provider。`target` 为 `{ kind: "record", recordId }`、`{ kind: "selection", language? }` 或 `{ kind: "create", diagramType, infoString }`；创建模板由指定 provider 提供，围栏 info string 由调用方提供。返回 `false` 表示请求无法启动，异步检查不支持的源码在会话内说明原因。provider 卸载或被替换后，现有会话不能再提交，即使同一对象随后重新注册。宿主应映射自己的命令 ID；Mermaid 创建请求由 `createMermaidGraphicalEditorRequest` 提供。插件可通过 `graphicalEditorShortcut.language` 参与现有图形编辑快捷键，多个候选时快捷键不作选择。
+
 ### 6.1 语法契约与 AST 拦截
 - **语法范畴**：标准 Fenced Code Block 代码块，以 ` ```mermaid ` 作为开头定界符；
 - **Lezer Block 拦截**：在 `before: "FencedCode"` 位置挂载解析器，仅当代码块 info 标签以 `mermaid` 开头时提升为 `MermaidBlock` 语法树节点；未加载插件或破坏标记时天然保持为普通代码块（`FencedCode`），零破坏、零丢失。
@@ -196,9 +198,8 @@ const handle = ports.addSyntaxPlugin(anotherPlugin);
   2. mermaid 的 SVG 根带 `width="100%"` 与内联 `max-width`，其**布局盒 ≠ `viewBox`**；注入时必须归一化宽高到 `viewBox` 并清掉内联上限，否则 `fit:"width"` 数值上算对、视觉上不铺开（曾实测只到视口宽 19.7%）。
   3. 以上两条只能由 e2e 的 `getBoundingClientRect` 断言守护（node 无 CSS 布局）；**只断言宽度比是无效的**（对 translate 位移盲）。
 - **静态模式（图片路径）单一 sizing 权威**：`zoomPan:false` 时会话**不得**施加任何变换，尺寸完全由 CSS 拥有（`__media--image` 的 `max-width/max-height + object-fit` 加舞台 flex 居中）；两套 sizing 叠加会二次缩放并整体偏移（评审 BLOCK 过一 次）。
-- **画布扩展兼容性（Forward-Compatible Design）**：
-  - 遵循“以 Markdown 文本为 Single Source of Truth”的一贯设计哲学；
-  - 当前 `MermaidBlockWidget` 充当 Display Adapter；未来如引入交互式可视化设计器（拖拽节点、修改连线），将通过统一的 Adapter 接口向底层 CodeMirror 文档写回 DSL 代码，无需变更 AST 节点结构或打破现有契约。
+- **图形编辑**：插件声明 `graphicalEditor` 与图种，按钮用 `providerId` 和 `target` 请求编辑器会话。工具栏编辑已有 block 时传 `record`；宿主插入图表时传 `create`，由 provider 提供初始源码。图形草稿只在确认且校验通过后作为单次 Markdown 编辑提交。
+- **平移限位**：`zoomPan.panMargin` 缺省为 `0.1`。每轴用它乘以视口与缩放后媒体尺寸的较小值，作为拖动到边缘时仍可见的最小距离。有限的 `0` 有效，非有限值回退到默认值。
 
 ---
 

@@ -75,8 +75,13 @@ describe("desktop document controller boundaries", () => {
     }
   });
 
-  it("does not activate deferred formatting or image paste/drop features", () => {
-    expect(runtimeSource).not.toContain("createMarkdownFormatFeature");
+  it("activates core formatting/search features and keeps image paste/drop out of controller", () => {
+    expect(runtimeSource).toContain("createMarkdownFormattingFeature");
+    expect(runtimeSource).toContain("createEditorSearchFeature");
+    expect(runtimeSource).toContain("createHostCommandsFeature");
+    expect(desktopControllerSource).not.toContain("dispatchEditorFormattingCommand");
+    expect(desktopControllerSource).not.toContain('id.startsWith("format.")');
+    expect(desktopControllerSource).not.toContain('id.startsWith("insert.mermaid.")');
     expect(desktopControllerSource).not.toContain("bindPasteImageListener");
     expect(desktopControllerSource).not.toContain("bindDropImageListener");
   });
@@ -129,7 +134,7 @@ describe("desktop document controller boundaries", () => {
     // 所以直接盯依赖表本身 —— 少一项就意味着某个处理器会拿旧设置/旧快照跑。
     const slice = desktopControllerSource.slice(
       desktopControllerSource.indexOf("const commandActions = useMemo"),
-      desktopControllerSource.indexOf("const dispatchCommand = useCallback"),
+      desktopControllerSource.indexOf("const getCommandContext = useCallback"),
     );
     expect(slice, "commandActions 的 useMemo 片段没找到").not.toBe("");
     const deps = slice.slice(slice.lastIndexOf("\n    ["));

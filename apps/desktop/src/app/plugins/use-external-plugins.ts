@@ -69,28 +69,33 @@ export function useExternalPlugins(
           const selection = portsRef.current?.getSelectionSnapshot();
           if (!selection) throw new Error("No editor is open");
           return {
+            clientId: selection.clientId,
             markdown: state.markdown,
             selection: {
               anchor: selection.anchor,
               head: selection.head,
             },
-            documentGeneration: state.documentGeneration,
-            contentRevision: state.contentRevision,
+            documentGeneration: selection.documentGeneration,
+            contentRevision: selection.contentRevision,
           };
         },
         async applyEdit(edit, signal) {
           if (signal?.aborted) return { status: "cancelled" };
-          if (!portsRef.current) return { status: "reconcile-required" };
-          const result = portsRef.current.applyExternalEdit({
-            ...edit,
-            selection: edit.selection ?? "preserve-offset-clamped",
+          const currentPorts = portsRef.current;
+          if (!currentPorts) return { status: "reconcile-required" };
+          const { expectedClientId, ...request } = edit;
+          if (expectedClientId !== currentPorts.clientId) return { status: "stale" };
+          const submission = currentPorts.applyExternalEdit({
+            ...request,
+            selection: request.selection ?? "preserve-offset-clamped",
             operationId: `plugin:${crypto.randomUUID()}`,
             signal,
           });
+          const result =
+            submission.status === "queued-composition" ? await submission.settled : submission;
           switch (result.status) {
             case "applied":
             case "noop":
-            case "queued-composition":
             case "stale":
             case "cancelled":
             case "reconcile-required":

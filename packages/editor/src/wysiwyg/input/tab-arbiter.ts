@@ -4,7 +4,7 @@
  *
  * ## 设计动机（终局 code-review HIGH：T13「数组位置 ≠ 派发顺序」）
  *
- * 此前 Tab 仲裁分散在 4 个独立 keymap：`aiSuggestionKeymap`、`codeBlockKeymap`、
+ * 此前 Tab 仲裁分散在 4 个独立 keymap：`suggestionKeymap`、`codeBlockKeymap`、
  * `bracketEscapeKeymap`、结构化 keymap。注册顺序（`wysiwyg/index.ts` 的数组位置）
  * 被误当派发顺序 —— 实际上 `bracketEscapeKeymap` 未包 `Prec.highest`，而其余三个都是，
  * 于是括号跳出被 `Prec` 排到**最后**，与它自己注释声称的次序正好相反（H3 根因）。
@@ -22,7 +22,7 @@
  *    —— **源码模式下不出场**（S3：编辑轴与视图轴正交，但源码模式不参与括号/链接跳出）
  * 5. 尾部：CM6 → `structured`（表格跳格 / 列表层级），表格 → `table-next-cell`
  *
- * 执行器（acceptAiSuggestion / codeBlockTab / escapeBracket / structuredTab）**保留
+ * 执行器（acceptSuggestion / codeBlockTab / escapeBracket / structuredTab）**保留
  * 自门控**（返回 false 继续）：本函数决定**谁有资格以什么顺序出场**，
  * 执行器决定**自己在当前 state 下是否动作**。两层职责不重叠。
  */

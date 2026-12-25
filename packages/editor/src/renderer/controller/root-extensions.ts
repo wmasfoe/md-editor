@@ -13,7 +13,7 @@ import { EditorView, type ViewUpdate } from "@codemirror/view";
 import { createLintBaseExtensions, createRealtimeMarkdownLintExtension } from "../../lint/index.ts";
 import { markdownLintEngineFacet } from "../../lint/engine.ts";
 import { createEditorKeymapExtension } from "./default-keymap-policy.ts";
-import { dictationLandingHighlightExtension } from "./selection-replacement.ts";
+import { insertionHighlightExtension } from "./selection-replacement.ts";
 
 import type { WysiwygDiagnostics } from "../../diagnostics.ts";
 import { provideWysiwygDiagnostics } from "../../diagnostics.ts";
@@ -50,22 +50,21 @@ import {
   openLinkTargetFacet,
 } from "../../wysiwyg/view/link-interaction.ts";
 import { createLiquidSearchPanel } from "../../wysiwyg/view/search-panel.ts";
-import { aiSuggestionExtension } from "../../wysiwyg/view/suggestion.ts";
+import { suggestionExtension } from "../../wysiwyg/view/suggestion.ts";
 import {
-  aiSuggestionLabelsFacet,
-  type AiSuggestionLabels,
-  aiSuggestionAcceptedAnnotation,
+  suggestionLabelsFacet,
+  type SuggestionLabels,
 } from "../../wysiwyg/view/suggestion-model.ts";
 
 import type { MarkdownLintEngine } from "../../lint/engine.ts";
 import type { CodeMirrorRendererOptions, MdxModePolicy, ViewAxisState } from "../types.ts";
+import { isolatedViewEditFacet, type IsolatedEditSpec } from "./isolated-edit-commit.ts";
 import { mdxModeCompartment } from "./mdx-mode.ts";
 
 /** Constructor-only extension assembly; no controller state is retained here. */
 export interface RootExtensionContext {
   readonly language: () => string | undefined;
-  readonly aiSuggestionLabels: AiSuggestionLabels | undefined;
-  readonly aiSuggestionLabelsCompartment: Compartment;
+  readonly commitIsolatedEdit: (spec: IsolatedEditSpec) => boolean;
   readonly finishComposition: () => void;
   readonly editMermaid: () => boolean;
   readonly formattingKeymapCompartment: Compartment;
@@ -75,18 +74,13 @@ export interface RootExtensionContext {
    */
   readonly editorKeymapCompartment: Compartment;
   readonly handleViewUpdate: (update: ViewUpdate) => void;
-  readonly markdownLanguageCompartment: Compartment;
   readonly options: CodeMirrorRendererOptions;
   readonly startComposition: () => void;
   readonly syntaxRegistry: SyntaxPluginRegistry;
   readonly syntaxRegistryCompartment: Compartment;
-  readonly useNativeCodeLanguages: boolean;
   readonly wysiwygDiagnostics: WysiwygDiagnostics;
 }
 export function createRootExtensions(context: RootExtensionContext): readonly Extension[] {
-  const pluginExtensions = context.syntaxRegistry.getMarkdownExtensions();
-  const markdownExtensions = Object.freeze([...M1_MARKDOWN_EXTENSIONS, ...pluginExtensions]);
-
   return Object.freeze([
     history(),
     lintLanguageField.init(context.language),
@@ -102,14 +96,6 @@ export function createRootExtensions(context: RootExtensionContext): readonly Ex
         // 源码/所见即所得切换：由桥接层实现（owner: "editor"），宿主无需自己绑。
         onToggleSourceMode: context.options.onToggleSourceMode,
       }),
-    ),
-    context.markdownLanguageCompartment.of(
-      context.useNativeCodeLanguages
-        ? createMarkdownLanguageSupport(
-            { extensions: markdownExtensions, addKeymap: false },
-            context.wysiwygDiagnostics,
-          )
-        : markdown({ extensions: markdownExtensions, addKeymap: false }),
     ),
     context.syntaxRegistryCompartment.of(syntaxPluginRegistryFacet.of(context.syntaxRegistry)),
     // 语法插件宿主端口：以 facet 值注入渲染器能力，插件不再 import 渲染器。
@@ -133,11 +119,9 @@ export function createRootExtensions(context: RootExtensionContext): readonly Ex
     linkInteractionExtension,
     blockToolbarExtension,
     codeBlockSelectionExtension,
-    dictationLandingHighlightExtension,
-    aiSuggestionExtension,
-    context.aiSuggestionLabelsCompartment.of(
-      aiSuggestionLabelsFacet.of(context.aiSuggestionLabels),
-    ),
+    insertionHighlightExtension,
+    suggestionExtension,
+    isolatedViewEditFacet.of(context.commitIsolatedEdit),
     createWysiwygProjectionExtensions(
       [
         "inline-styles",
@@ -159,15 +143,6 @@ export function createRootExtensions(context: RootExtensionContext): readonly Ex
       },
     ),
     EditorView.updateListener.of((update) => context.handleViewUpdate(update)),
-    // 采纳 AI 建议的事务带有注解；只在宿主订阅时通知，不参与文档同步协议。
-    EditorView.updateListener.of((update) => {
-      const notify = context.options.onAiSuggestionAccepted;
-      if (!notify) return;
-      for (const transaction of update.transactions) {
-        const accepted = transaction.annotation(aiSuggestionAcceptedAnnotation);
-        if (accepted) notify(accepted);
-      }
-    }),
     EditorView.domEventObservers({
       compositionstart: () => context.startComposition(),
       compositionend: () => {
@@ -193,6 +168,12 @@ export function createInitialEditorState(input: {
   /** 当前引擎（模式切换会重建 state，必须沿用运行期注入的那一个）。 */
   readonly markdownLintEngine: MarkdownLintEngine | undefined;
   readonly markdownLintEnabled: boolean;
+  readonly markdownLanguageCompartment: Compartment;
+  readonly syntaxRegistry: SyntaxPluginRegistry;
+  readonly useNativeCodeLanguages: boolean;
+  readonly wysiwygDiagnostics: WysiwygDiagnostics;
+  readonly suggestionLabelsCompartment: Compartment;
+  readonly suggestionLabels: SuggestionLabels | undefined;
   /**
    * 当前 MDX 模式的目标值。
    *
@@ -203,11 +184,23 @@ export function createInitialEditorState(input: {
    */
   readonly mdxMode: MdxModePolicy;
 }): EditorState {
+  // 这些装配必须按**当前**值随每次 state 重建：rootExtensions 只在构造期创建一次，
+  // 若把语法插件、语言支持或建议标签固化在那里，重建会悄悄回退到构造期快照。
+  const pluginExtensions = input.syntaxRegistry.getMarkdownExtensions();
+  const markdownExtensions = Object.freeze([...M1_MARKDOWN_EXTENSIONS, ...pluginExtensions]);
+  const markdownLanguage = input.useNativeCodeLanguages
+    ? createMarkdownLanguageSupport(
+        { extensions: markdownExtensions, addKeymap: false },
+        input.wysiwygDiagnostics,
+      )
+    : markdown({ extensions: markdownExtensions, addKeymap: false });
   return EditorState.create({
     doc: normalizeLineEndings(input.snapshot.markdown),
     selection: input.selection,
     extensions: [
       ...input.rootExtensions,
+      input.markdownLanguageCompartment.of(markdownLanguage),
+      input.suggestionLabelsCompartment.of(suggestionLabelsFacet.of(input.suggestionLabels)),
       initialCodeBlockLineNumbersFacet.of(input.codeBlockLineNumbers),
       initialInlineStyleMarkersFacet.of(input.inlineStyleMarkers),
       input.modeCompartment.of(createModeExtensions(input.snapshot.mode)),

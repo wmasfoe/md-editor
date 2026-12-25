@@ -8,7 +8,8 @@
  * 3. 语法错别字审校触发逻辑与 Quad-Layer Diff 建议注入。
  */
 
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createAiSuggestionRequestController } from "@md-editor/app-ui";
 import type { CodeMirrorEditorPorts } from "@md-editor/editor";
 import { shouldSkipAutoGec } from "@md-editor/ai";
 import { utoolsAiService } from "./ai-service";
@@ -20,8 +21,18 @@ export interface UseUtoolsAiOptions {
   readonly getEditorPorts: () => CodeMirrorEditorPorts | null;
   readonly getMarkdown: () => string;
   readonly getEditorMode?: () => "wysiwyg" | "source";
+  readonly getDocumentSnapshot?: () => {
+    readonly documentGeneration?: number;
+    readonly contentRevision?: number;
+  } | null;
   readonly showToast: (message: string) => void;
   readonly onOpenSettings: () => void;
+}
+
+let utoolsSuggestionSequence = 0;
+function nextUtoolsSuggestionId(prefix: string): string {
+  utoolsSuggestionSequence += 1;
+  return `utools-${prefix}-${utoolsSuggestionSequence}`;
 }
 
 export function useUtoolsAi({
@@ -29,10 +40,22 @@ export function useUtoolsAi({
   getEditorPorts,
   getMarkdown,
   getEditorMode,
+  getDocumentSnapshot,
   showToast,
   onOpenSettings,
 }: UseUtoolsAiOptions) {
   const [isDisclaimerOpen, setIsDisclaimerOpen] = useState(false);
+  const aiRequestController = useMemo(() => createAiSuggestionRequestController(), []);
+  const getEditorPortsRef = useRef(getEditorPorts);
+  getEditorPortsRef.current = getEditorPorts;
+  const getMarkdownRef = useRef(getMarkdown);
+  getMarkdownRef.current = getMarkdown;
+  const getEditorModeRef = useRef(getEditorMode);
+  getEditorModeRef.current = getEditorMode;
+  const getDocumentSnapshotRef = useRef(getDocumentSnapshot);
+  getDocumentSnapshotRef.current = getDocumentSnapshot;
+
+  useEffect(() => () => aiRequestController.cancelActive(), [aiRequestController]);
   const [pendingAiAction, setPendingAiAction] = useState<"continuation" | "gec" | null>(null);
 
   const openDisclaimer = useCallback(() => {
@@ -58,17 +81,25 @@ export function useUtoolsAi({
       return;
     }
 
-    const ports = getEditorPorts();
+    const ports = getEditorPortsRef.current();
     if (!ports) {
       showToast("编辑器未就绪。");
       return;
     }
 
-    const selection = ports.getSelectionSnapshot();
-    const markdown = getMarkdown();
+    const requestDocument = getDocumentSnapshotRef.current?.() ?? null;
+    const request = aiRequestController.begin(ports, requestDocument);
+    const selection = request.selection;
+    const markdown = getMarkdownRef.current();
     const cursorPos = selection.from;
     const before = markdown.slice(0, cursorPos);
     const after = markdown.slice(cursorPos);
+    const isCurrent = () =>
+      aiRequestController.isCurrent(
+        request,
+        getEditorPortsRef.current(),
+        getDocumentSnapshotRef.current?.() ?? null,
+      );
 
     showToast("AI 续写思考中...");
 
@@ -79,28 +110,38 @@ export function useUtoolsAi({
           before,
           after,
           selectedText: selection.text,
-          mode: getEditorMode ? getEditorMode() : "wysiwyg",
+          mode: getEditorModeRef.current ? getEditorModeRef.current() : "wysiwyg",
         },
-        { isGhostText: false },
+        { isGhostText: false, signal: request.signal },
       );
 
+      if (!isCurrent()) {
+        return;
+      }
       if (!result.continuation) {
         showToast("未能生成有效续写建议。");
         return;
       }
 
       ports.showSuggestion({
-        items: [{ from: cursorPos, to: cursorPos, text: result.continuation }],
+        items: [
+          {
+            id: nextUtoolsSuggestionId("continuation"),
+            from: cursorPos,
+            to: cursorPos,
+            text: result.continuation,
+          },
+        ],
         activeIndex: 0,
-        from: cursorPos,
-        to: cursorPos,
-        text: result.continuation,
       });
     } catch (err) {
+      if (!isCurrent()) {
+        return;
+      }
       console.error(err);
       showToast("AI 请求失败，请检查网络或 API 配置。");
     }
-  }, [settings.ai, getEditorPorts, getMarkdown, showToast, onOpenSettings, getEditorMode]);
+  }, [settings.ai, showToast, onOpenSettings, aiRequestController]);
 
   const triggerGrammarFix = useCallback(async () => {
     if (!hasAcceptedAiDisclaimer()) {
@@ -116,14 +157,14 @@ export function useUtoolsAi({
       return;
     }
 
-    const ports = getEditorPorts();
+    const ports = getEditorPortsRef.current();
     if (!ports) {
       showToast("编辑器未就绪。");
       return;
     }
 
     const selection = ports.getSelectionSnapshot();
-    const markdown = getMarkdown();
+    const markdown = getMarkdownRef.current();
     let targetFrom = selection.from;
     let targetTo = selection.to;
     let selectedText = selection.text;
@@ -149,15 +190,32 @@ export function useUtoolsAi({
       return;
     }
 
+    const requestDocument = getDocumentSnapshotRef.current?.() ?? null;
+    const request = aiRequestController.begin(ports, requestDocument);
+    const isCurrent = () =>
+      aiRequestController.isCurrent(
+        request,
+        getEditorPortsRef.current(),
+        getDocumentSnapshotRef.current?.() ?? null,
+      );
+
     showToast("AI 语法修复分析中...");
 
     try {
-      const result = await utoolsAiService.fixGrammar(settings.ai, {
-        before,
-        after,
-        selectedText: currentLineText,
-        mode: getEditorMode ? getEditorMode() : "wysiwyg",
-      });
+      const result = await utoolsAiService.fixGrammar(
+        settings.ai,
+        {
+          before,
+          after,
+          selectedText: currentLineText,
+          mode: getEditorModeRef.current ? getEditorModeRef.current() : "wysiwyg",
+        },
+        { signal: request.signal },
+      );
+
+      if (!isCurrent()) {
+        return;
+      }
 
       if (!result.hasEdit || !result.edit || !result.edit.replacement) {
         showToast("未发现明显语法、错别字或标点问题。");
@@ -195,6 +253,7 @@ export function useUtoolsAi({
           }
 
           return {
+            id: nextUtoolsSuggestionId("grammar"),
             from: itemFrom,
             to: itemTo,
             text: diff.replacement,
@@ -210,11 +269,6 @@ export function useUtoolsAi({
         ports.showSuggestion({
           items,
           activeIndex: 0,
-          from: items[0].from,
-          to: items[0].to,
-          text: items[0].text,
-          originalText: items[0].originalText,
-          explanation: items[0].explanation,
         });
         showToast(
           items[0].explanation
@@ -225,10 +279,13 @@ export function useUtoolsAi({
         showToast("未发现明显语法、错别字或标点问题。");
       }
     } catch (err) {
+      if (!isCurrent()) {
+        return;
+      }
       console.error(err);
       showToast("AI 请求失败，请检查网络或 API 配置。");
     }
-  }, [settings.ai, getEditorPorts, getMarkdown, showToast, onOpenSettings, getEditorMode]);
+  }, [settings.ai, showToast, onOpenSettings, aiRequestController]);
 
   const handleAcceptDisclaimer = useCallback(() => {
     acceptAiDisclaimer();

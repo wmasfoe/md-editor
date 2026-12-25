@@ -12,6 +12,7 @@ import { classifyDictationContext, readDictationSurroundingText } from "./markdo
 export type DictationHoldSource = "body" | "button";
 
 export interface DictationSelectionSnapshot {
+  readonly clientId: string;
   readonly from: number;
   readonly to: number;
   readonly text: string;
@@ -20,7 +21,7 @@ export interface DictationSelectionSnapshot {
 }
 
 export interface DictationSelectionReplacementResult {
-  readonly status: "applied" | "stale" | "composing" | "destroyed";
+  readonly status: "applied" | "stale" | "composing" | "destroyed" | "rejected" | "noop";
 }
 
 /** Minimal editor surface required by the adapter; real CodeMirror ports satisfy it. */
@@ -30,6 +31,7 @@ export interface DictationEditorPorts {
   readonly getSelectionRangeCount?: () => number;
   readonly getSelectionClientRect?: () => SelectionClientRect | null;
   readonly applySelectionReplacement: (request: {
+    readonly clientId: string;
     readonly documentGeneration: number;
     readonly contentRevision: number;
     readonly from: number;
@@ -44,6 +46,7 @@ export interface DictationEditorPorts {
 export interface DictationEditorTarget {
   /** Identity of the editor instance that captured the range. */
   readonly token: object;
+  readonly clientId: string;
   readonly documentGeneration: number;
   readonly contentRevision: number;
   readonly markdown: string;
@@ -67,7 +70,7 @@ export type DictationCaptureResult =
   | { readonly ok: false; readonly reason: DictationCaptureFailure };
 
 export type DictationCommitResult =
-  | { readonly status: "applied" }
+  | { readonly status: "applied" | "noop" }
   | { readonly status: "stale" | "composing" | "noEditor" | "failed" };
 
 export interface DictationEditorAdapter {
@@ -216,6 +219,7 @@ export function createDesktopDictationEditor(
       ok: true,
       target: {
         token: ports,
+        clientId: selection.clientId,
         documentGeneration: snapshot.documentGeneration,
         contentRevision: snapshot.contentRevision,
         markdown,
@@ -263,6 +267,7 @@ export function createDesktopDictationEditor(
     const ports = target.token as DictationEditorPorts;
     try {
       const result = ports.applySelectionReplacement({
+        clientId: target.clientId,
         documentGeneration: target.documentGeneration,
         contentRevision: target.contentRevision,
         from: target.from,
@@ -277,6 +282,10 @@ export function createDesktopDictationEditor(
           return { status: "applied" };
         case "stale":
           return { status: "stale" };
+        case "noop":
+          return { status: "noop" };
+        case "rejected":
+          return { status: "failed" };
         case "composing":
           return { status: "composing" };
         case "destroyed":

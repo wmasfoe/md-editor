@@ -12,14 +12,14 @@ import {
   type CodeMirrorEditorBridge,
   type MdxComponentsLookup,
   type CodeMirrorEditorClipboardWriter,
-  type CodeMirrorEditorExternalEditResult,
+  type CodeMirrorEditorExternalEditSettlement,
   type CodeMirrorEditorPorts,
   type CodeMirrorEditorSyncError,
   setPortsMdxMode,
 } from "../bridge.ts";
 import type {
-  AiSuggestionAcceptedEvent,
-  AiSuggestionLabels,
+  SuggestionAcceptedEvent,
+  SuggestionLabels,
 } from "../wysiwyg/view/suggestion-model.ts";
 import type { MdxModePolicy } from "../renderer/types.ts";
 import { compileEditorTheme } from "../theme/compile.ts";
@@ -85,12 +85,12 @@ export interface CodeMirrorEditorProps {
   readonly onCursorLineChange?: (line: number) => void;
   /** 声明式语法扩展插件列表（纯增量加载）。 */
   readonly plugins?: readonly MarkdownSyntaxPlugin[];
-  /** AI 建议徽标国际化标签配置 */
-  readonly aiSuggestionLabels?: AiSuggestionLabels;
-  /** 用户采纳一项 AI 建议后回调 */
-  readonly onAiSuggestionAccepted?: (event: AiSuggestionAcceptedEvent) => void;
+  /** Host-localized suggestion chrome labels. */
+  readonly suggestionLabels?: SuggestionLabels;
+  /** Called once for each accepted suggestion transaction that changed text. */
+  readonly onSuggestionAccepted?: (event: SuggestionAcceptedEvent) => void;
   readonly onSyncError?: (error: CodeMirrorEditorSyncError) => void;
-  readonly onQueuedExternalEditResult?: (result: CodeMirrorEditorExternalEditResult) => void;
+  readonly onQueuedExternalEditResult?: (result: CodeMirrorEditorExternalEditSettlement) => void;
   readonly onRendererPortsChange?: (ports: CodeMirrorEditorPorts | null) => void;
 }
 
@@ -118,8 +118,8 @@ export function CodeMirrorEditor({
   openLinkTarget,
   onCursorLineChange,
   plugins,
-  aiSuggestionLabels,
-  onAiSuggestionAccepted,
+  suggestionLabels,
+  onSuggestionAccepted,
   onSyncError,
   onQueuedExternalEditResult,
   onRendererPortsChange,
@@ -139,8 +139,8 @@ export function CodeMirrorEditor({
     openLinkTarget,
     onCursorLineChange,
     plugins,
-    aiSuggestionLabels,
-    onAiSuggestionAccepted,
+    suggestionLabels,
+    onSuggestionAccepted,
     enableMarkdownLint,
     language,
     translateEditorMessage,
@@ -159,8 +159,8 @@ export function CodeMirrorEditor({
     openLinkTarget,
     onCursorLineChange,
     plugins,
-    aiSuggestionLabels,
-    onAiSuggestionAccepted,
+    suggestionLabels,
+    onSuggestionAccepted,
     enableMarkdownLint,
     language,
     translateEditorMessage,
@@ -201,8 +201,8 @@ export function CodeMirrorEditor({
             return writer(text);
           }
         : undefined,
-      onAiSuggestionAccepted(event) {
-        callbacksRef.current.onAiSuggestionAccepted?.(event);
+      onSuggestionAccepted(event) {
+        callbacksRef.current.onSuggestionAccepted?.(event);
       },
       onCursorLineChange(line) {
         callbacksRef.current.onCursorLineChange?.(line);
@@ -218,7 +218,7 @@ export function CodeMirrorEditor({
       mdxComponents: callbacksRef.current.mdxComponents,
       openLinkTarget: callbacksRef.current.openLinkTarget,
       plugins: callbacksRef.current.plugins,
-      aiSuggestionLabels: callbacksRef.current.aiSuggestionLabels,
+      suggestionLabels: callbacksRef.current.suggestionLabels,
       enableMarkdownLint: callbacksRef.current.enableMarkdownLint,
       language: callbacksRef.current.language,
       translateEditorMessage: (key, fallback) =>
@@ -238,11 +238,11 @@ export function CodeMirrorEditor({
 
   useLayoutEffect(() => {
     bridgeRef.current?.ports.setCodeBlockLineNumbers(codeBlockLineNumbers);
-  }, [codeBlockLineNumbers]);
+  }, [codeBlockLineNumbers, document, hasClipboardWriter, injectStyles, styleNonce]);
 
   useLayoutEffect(() => {
     bridgeRef.current?.ports.setInlineStyleMarkers(showInlineStyleMarkers);
-  }, [showInlineStyleMarkers]);
+  }, [showInlineStyleMarkers, document, hasClipboardWriter, injectStyles, styleNonce]);
 
   // 引擎与开关**一次提交**：分成两个 effect 时，从「有引擎 + 已开启」切到
   // 「无引擎 + 已关闭」会出现「开关 true + 无引擎」的中间态（引擎先撤、开关后关），
@@ -252,7 +252,9 @@ export function CodeMirrorEditor({
   // `markdownlint={{ lint }}` 每次宿主渲染都会产生新对象，用对象身份会每次都
   // reconfigure 一次 compartment（开关开着时还会重跑整份 lint）。
   useLayoutEffect(() => {
-    bridgeRef.current?.ports.configureMarkdownLint({
+    const ports = bridgeRef.current?.ports;
+    if (!ports) return;
+    ports.configureMarkdownLint({
       engine: markdownlint,
       enabled: enableMarkdownLint,
     });
@@ -282,10 +284,9 @@ export function CodeMirrorEditor({
   }, [themeSignature]);
 
   useLayoutEffect(() => {
-    if (aiSuggestionLabels) {
-      bridgeRef.current?.ports.setAiSuggestionLabels(aiSuggestionLabels);
-    }
-  }, [aiSuggestionLabels]);
+    // Passing undefined resets the renderer facet to the library defaults.
+    bridgeRef.current?.ports.setSuggestionLabels(suggestionLabels);
+  }, [suggestionLabels]);
 
   useLayoutEffect(() => {
     // 字体、字号、字重、字距、行高或版心变动会改变文本测量和坐标，通知 CodeMirror 丢弃旧测量缓存。
@@ -293,9 +294,9 @@ export function CodeMirrorEditor({
   }, []);
 
   useLayoutEffect(() => {
-    if (plugins !== undefined) {
-      bridgeRef.current?.ports.setSyntaxPlugins(plugins);
-    }
+    // Undefined is the declarative default (empty list); replace only declarative
+    // plugins so imperative addSyntaxPlugin registrations survive framework updates.
+    bridgeRef.current?.ports.setSyntaxPlugins(plugins ?? []);
   }, [plugins]);
 
   useLayoutEffect(() => {
@@ -312,7 +313,7 @@ export function CodeMirrorEditor({
       host.inert = false;
       bridge.ports.setHostVisibility(false);
     }
-  }, [hidden]);
+  }, [hidden, document, hasClipboardWriter, injectStyles, styleNonce]);
 
   const hiddenStyle: CSSProperties | undefined = hidden
     ? { visibility: "hidden", pointerEvents: "none" }

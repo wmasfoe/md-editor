@@ -2,7 +2,7 @@
 
 The editor's domain model: document state, the command and keymap registries, and the editor runtime that ties them together. Its implementation does not import the DOM, CodeMirror or React, so the same code runs in the desktop app, the web playground and the uTools plugin.
 
-It depends only on `@md-editor/shared` — including the shared MDX component vocabulary (`@md-editor/shared/mdx`), so core never has to depend on the plugin SDK. It does not import `@md-editor/ai`. AI results reach it as plain data or command arguments, and network and model handling stay in the AI package. See the [capability boundaries](https://github.com/wmasfoe/md-editor/blob/main/docs/agent/architecture/capability_boundary_design_principles.md).
+It depends only on `@md-editor/shared` for shared Markdown/config primitives, and never depends on the plugin SDK, DOM, CodeMirror, React or `@md-editor/ai`. AI results reach it as plain data or command arguments, and network, model handling and the MDX component registry stay in host/app packages. See the [capability boundaries](https://github.com/wmasfoe/md-editor/blob/main/docs/agent/architecture/capability_boundary_design_principles.md).
 
 > **Using it:** see [`USAGE.md`](./USAGE.md) for a task-oriented guide — minimal setup, common recipes, and the full export map.
 
@@ -66,13 +66,13 @@ commands.register({
 await commands.dispatch("format.bold", { document: doc });
 ```
 
-`list`, `listByPlacement` and `listAvailable` feed the toolbar, the command palette and menus from the same data. A command without `placement` appears in none of them. `when` decides whether a command is available, and a `when` that throws counts as unavailable.
+`list`, `listByPlacement` and `listAvailable` feed the toolbar, the command palette and menus from the same data. A command without `placement` appears in none of them. `listAvailable` and `dispatch` both apply `when` and handler availability: a missing/invalid handler, a `when` that returns false/throws, or a handler that explicitly returns `false` yields `false`; a normal void or async void handler yields `true` (handled). `true` means the command was accepted/handled, **not** that a document transaction was committed. `CommandRegistry.subscribe`/`version` notify host UI when commands are registered or unregistered.
 
 `createKeymapRegistry` binds keys to command ids and reports conflicts with `findConflict`. `validateKeymapKey` checks a key string such as `Mod-Shift-H`.
 
 ## Editor runtime
 
-`createEditorRuntime` combines a document, the command, keymap and feature registries and the MDX component registry. The built-in commands (`createBuiltInEditorFeature`, `createMarkdownFormattingFeature`, `createEditorSearchFeature`, `createBlockCommandsFeature`) cover the Markdown editing domain only: formatting, block moves, find/replace, lint, the source/WYSIWYG and focus/typewriter view axes, tables, MDX insertion, export and link checking. Commands that belong to an application (new/open/save, document history, settings, about, sidebar, AI writing) are registered by that application, so an external host never inherits our feature inventory.
+`createEditorRuntime` combines a document, the command, keymap and feature registries. The built-in commands (`createBuiltInEditorFeature`, `createMarkdownFormattingFeature`, `createEditorSearchFeature`, `createBlockCommandsFeature`) cover generic Markdown editing only: formatting, block moves, find/replace, lint, the source/WYSIWYG and focus/typewriter view axes, export and link checking. Commands that belong to an application or product-specific insertion UI (new/open/save, document history, settings, about, sidebar, AI writing, table/MDX/Mermaid insertion) are registered by the host, so an external host never inherits our feature inventory. The MDX component registry is owned by the desktop/host and passed directly to the editor; core no longer carries it in `EditorRuntime`.
 
 ## Raw fragments
 

@@ -45,13 +45,27 @@ describe("键位归属", () => {
     }
   });
 
-  it("内建表里只有格式化命令 + view.toggleSource 归编辑器，其余归宿主", () => {
+  it("内建表里格式化命令、搜索命令与 view.toggleSource 归编辑器，其余归宿主", () => {
+    const editorOwnedIds = new Set([
+      "format.bold",
+      "format.paragraph",
+      "editor.find",
+      "editor.replace",
+      "view.toggleSource",
+    ]);
     const others = createBuiltInKeymaps().filter(
-      (entry) => !entry.id.startsWith("format.") && entry.id !== "view.toggleSource",
+      (entry) =>
+        !entry.id.startsWith("format.") &&
+        entry.id !== "editor.find" &&
+        entry.id !== "editor.replace" &&
+        entry.id !== "view.toggleSource",
     );
     expect(others.length).toBeGreaterThan(0);
     for (const entry of others) {
       expect(entry.owner, `${entry.id} 不该由编辑器安装绑定`).toBeUndefined();
+    }
+    for (const entry of createBuiltInKeymaps().filter((item) => editorOwnedIds.has(item.id))) {
+      expect(entry.owner, `${entry.id} 应由编辑器安装绑定`).toBe("editor");
     }
   });
 

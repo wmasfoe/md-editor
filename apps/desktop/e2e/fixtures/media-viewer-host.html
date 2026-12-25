@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <title>Media viewer host</title>
+  <main id="root">
+    <button id="open-default" type="button">Default margin</button>
+    <button id="open-custom" type="button">Custom margin</button>
+  </main>
+  <script type="module">
+    import { createDefaultSyntaxPluginHostPorts } from "@md-editor/editor";
+
+    const { openMediaViewer } = createDefaultSyntaxPluginHostPorts();
+    for (const [id, zoomPan] of [
+      ["open-default", {}],
+      ["open-custom", { panMargin: 0.35 }],
+    ]) {
+      const host = document.getElementById(id);
+      host.addEventListener("click", () => {
+        openMediaViewer({
+          document,
+          host,
+          fit: "width",
+          takeFocus: true,
+          zoomPan,
+          content: {
+            kind: "svg",
+            label: "Example drawing",
+            svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200"><rect width="400" height="200" /></svg>',
+          },
+        });
+      });
+    }
+  </script>
+</html>

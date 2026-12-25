@@ -1,3 +1,4 @@
+import type { InsertBlockInput } from "./wysiwyg/editing/block-insertion.ts";
 import type { DocumentMetrics } from "./markdown/document-metrics.ts";
 import {
   switchEditorModeSafely,
@@ -8,8 +9,6 @@ import {
   type EditorMode,
   type ExternalEditFinalizeReceipt,
   type ExternalEditReservationResult,
-  type ModeReceipt,
-  type ModeRequest,
   type ModeRendererPort,
   type ModeSwitchResult,
   type MutationBusyResult,
@@ -18,6 +17,7 @@ import {
 } from "@md-editor/core";
 import {
   createCodeMirrorRenderer,
+  configureRendererMdxMode,
   type CodeMirrorRendererOptions,
   type CodeBlockLineNumberPortResult,
   type InlineStyleMarkerPortResult,
@@ -28,14 +28,16 @@ import {
   type ExternalEditRequest,
   type ExternalEditResult,
   type MdxModePolicy,
+  type SelectionClientRect,
 } from "./renderer/index.ts";
 import type {
-  AiSuggestionInput,
-  AiSuggestionLabels,
-  AiSuggestionValue,
-  AiSuggestionAcceptedEvent,
+  SuggestionInput,
+  SuggestionLabels,
+  SuggestionAcceptedEvent,
 } from "./wysiwyg/view/suggestion-model.ts";
 import type {
+  EditorSelectionSnapshot,
+  InsertBlockResult,
   SelectionReplacementRequest,
   SelectionReplacementResult,
 } from "./renderer/controller/selection-replacement.ts";
@@ -47,6 +49,7 @@ import type {
 import type {
   EditorMessageTranslator,
   MarkdownSyntaxPlugin,
+  GraphicalCodeBlockEditorRequest,
   SyntaxPluginHostPorts,
 } from "@md-editor/plugin-sdk/syntax";
 import type { Disposable } from "@md-editor/plugin-sdk";
@@ -58,15 +61,25 @@ import {
   type ImageInsertionOptions,
   type PreparedImageInsertion,
 } from "./image-insertion.ts";
+import type { MdxComponentsLookup } from "./wysiwyg/projections/mdx-projection.ts";
+export type { MdxComponentsLookup } from "./wysiwyg/projections/mdx-projection.ts";
 
 export type CodeMirrorEditorClipboardWriter = (text: string) => Promise<void>;
 
-export type CodeMirrorEditorExternalEditResult =
+export type CodeMirrorEditorExternalEditSettlement = { readonly operationId: string } & (
   | { readonly status: "applied"; readonly receipt: ExternalEditFinalizeReceipt }
-  | Extract<ExternalEditResult, { readonly status: "queued-composition" | "noop" | "stale" }>
-  | Extract<ExternalEditResult, { readonly status: "cancelled" | "reconcile-required" }>
+  | Exclude<ExternalEditResult, { readonly status: "applied" | "queued-composition" }>
   | MutationBusyResult
-  | MutationRejectedResult;
+  | MutationRejectedResult
+);
+
+export type CodeMirrorEditorExternalEditResult =
+  | CodeMirrorEditorExternalEditSettlement
+  | {
+      readonly status: "queued-composition";
+      readonly operationId: string;
+      readonly settled: Promise<CodeMirrorEditorExternalEditSettlement>;
+    };
 
 export interface CodeMirrorEditorPorts {
   readonly clientId: string;
@@ -77,12 +90,7 @@ export interface CodeMirrorEditorPorts {
   setCodeBlockLineNumbers(enabled: boolean): CodeBlockLineNumberPortResult;
   setInlineStyleMarkers(enabled: boolean): InlineStyleMarkerPortResult;
   setMarkdownLint(enabled: boolean): MarkdownLintPortResult;
-  /**
-   * **原子**提交 `{ engine, enabled }`。
-   *
-   * React 侧用它把"引擎"和"开关"合成一次提交：分成两步时会出现
-   * 「开关 true + 无引擎」的非法中间态。
-   */
+  /** Atomically configure the lint engine and enabled state. */
   configureMarkdownLint(target: MarkdownLintTarget): MarkdownLintPortResult;
   /** 当前 lint 配置快照（测试与宿主自检用）。 */
   getMarkdownLintState(): MarkdownLintTargetState;
@@ -95,23 +103,20 @@ export interface CodeMirrorEditorPorts {
   setMarkdownLintEngine(engine: MarkdownLintEngine | undefined): MarkdownLintPortResult;
   recomputeMarkdownLint(): MarkdownLintPortResult;
   setLanguage(language: string | undefined): MarkdownLintPortResult;
+  /** Coordinate editor visibility and restore its scroll position when shown. */
   setHostVisibility(hidden: boolean): void;
-  showSuggestion(suggestion: AiSuggestionInput): void;
-  setAiSuggestionLabels(labels: AiSuggestionLabels): void;
+  showSuggestion(suggestion: SuggestionInput): void;
+  setSuggestionLabels(labels: SuggestionLabels | undefined): void;
   acceptSuggestion(): boolean;
   dismissSuggestion(): boolean;
-  getSuggestion(): AiSuggestionValue | null;
+  getSuggestion(): SuggestionInput | null;
   /** Read cached counters only when the renderer represents this exact snapshot. */
   getDocumentMetrics?(
     snapshot: Pick<DocumentSnapshot, "documentGeneration" | "contentRevision">,
   ): DocumentMetrics | null;
-  getSelectionSnapshot(): {
-    readonly from: number;
-    readonly to: number;
-    readonly text: string;
-    readonly head: number;
-    readonly anchor: number;
-  };
+  getSelectionSnapshot(): EditorSelectionSnapshot;
+  /** Insert a block at the captured selection, as one undoable edit. */
+  insertBlock(block: InsertBlockInput, snapshot: EditorSelectionSnapshot): InsertBlockResult;
   /**
    * Optional read-only metadata for hosts that guard multi-cursor edits.
    * Existing third-party port objects remain valid without implementing it.
@@ -121,12 +126,7 @@ export interface CodeMirrorEditorPorts {
    * Optional read-only client-space caret rect for overlay positioning;
    * callers must fall back gracefully when a port implementation omits it.
    */
-  getSelectionClientRect?(): {
-    readonly top: number;
-    readonly bottom: number;
-    readonly left: number;
-    readonly right: number;
-  } | null;
+  getSelectionClientRect?(): SelectionClientRect | null;
   /**
    * 落地宿主已获用户授权的选区替换（AI 建议、外部桥接）。
    *
@@ -145,6 +145,7 @@ export interface CodeMirrorEditorPorts {
   /** 确认应用：版本/选区/原文任一不符即 `stale`（不改文档），否则单事务写入并可一次撤销。 */
   applyCjkTypographyPlan(plan: CjkTypographyPlan): CjkTypographyApplyResult;
   undo(): boolean;
+  redo(): boolean;
   /** D-3 块操作：上移块 */
   moveBlockUp(): boolean;
   /** D-3 块操作：下移块 */
@@ -155,6 +156,7 @@ export interface CodeMirrorEditorPorts {
   deleteBlock(): boolean;
   /** 执行 Markdown 常用格式化命令 */
   executeFormatting(commandId: string): boolean;
+  openGraphicalCodeBlockEditor(request: GraphicalCodeBlockEditorRequest): boolean;
   /** 打开文档内查找面板 */
   openFind(): boolean;
   /** 打开文档内替换面板 */
@@ -223,16 +225,6 @@ export type CodeMirrorEditorSyncError =
       readonly result: Extract<ModeSwitchResult, { readonly ok: false }>;
     };
 
-/**
- * MDX 组件白名单最小接口(与 editor 的 MdxComponentLookup 同形状;
- * 不 import plugin-host,遵守包边界)。
- */
-export interface MdxComponentsLookup {
-  getByComponentName(
-    name: string,
-  ): { readonly component: { readonly displayName: string } } | undefined;
-}
-
 export interface CodeMirrorEditorBridgeOptions {
   readonly parent: HTMLElement;
   /**
@@ -268,10 +260,10 @@ export interface CodeMirrorEditorBridgeOptions {
   readonly markdownlint?: MarkdownLintEngine;
   /** 可选语法扩展插件列表（声明式） */
   readonly plugins?: readonly MarkdownSyntaxPlugin[];
-  readonly aiSuggestionLabels?: AiSuggestionLabels;
-  readonly onAiSuggestionAccepted?: (event: AiSuggestionAcceptedEvent) => void;
+  readonly suggestionLabels?: SuggestionLabels;
+  readonly onSuggestionAccepted?: (event: SuggestionAcceptedEvent) => void;
   readonly onSyncError: (error: CodeMirrorEditorSyncError) => void;
-  readonly onQueuedExternalEditResult: (result: CodeMirrorEditorExternalEditResult) => void;
+  readonly onQueuedExternalEditResult: (result: CodeMirrorEditorExternalEditSettlement) => void;
 }
 
 export interface CodeMirrorEditorBridge {
@@ -315,44 +307,91 @@ export function createCodeMirrorEditorBridge(
     }
   };
 
-  const applyExternalEdit = (request: ExternalEditRequest): CodeMirrorEditorExternalEditResult => {
-    const reservationResult = options.document.reserveExternalEdit(request);
-    if (reservationResult.status !== "reserved") {
-      return reservationResult;
-    }
-
-    let rendererResult: ExternalEditResult;
+  const queuedSettlements = new Map<
+    string,
+    (result: CodeMirrorEditorExternalEditSettlement) => void
+  >();
+  const settleQueued = (result: CodeMirrorEditorExternalEditSettlement): void => {
+    const resolve = queuedSettlements.get(result.operationId);
+    if (!resolve) return;
+    queuedSettlements.delete(result.operationId);
+    const settlement = Object.freeze(result);
+    resolve(settlement);
     try {
-      rendererResult = renderer.applyReservedExternalEdit(request);
+      options.onQueuedExternalEditResult(settlement);
     } catch (error) {
-      releaseReservation(options.document, reservationResult.reservation, "renderer-failed");
-      throw error;
-    }
-
-    switch (rendererResult.status) {
-      case "applied":
-        return {
-          status: "applied",
-          receipt: options.document.finalizeExternalEdit(
-            reservationResult.reservation,
-            rendererResult.receipt,
-          ),
-        };
-      case "noop":
-        releaseReservation(options.document, reservationResult.reservation, "renderer-noop");
-        return rendererResult;
-      case "queued-composition":
-        releaseReservation(options.document, reservationResult.reservation, "composition-deferred");
-        return rendererResult;
-      case "cancelled":
-        releaseReservation(options.document, reservationResult.reservation, "cancelled");
-        return rendererResult;
-      case "reconcile-required":
-      case "stale":
-        releaseReservation(options.document, reservationResult.reservation, "renderer-failed");
-        return rendererResult;
+      console.error("[queued external edit callback failed]", error);
     }
   };
+
+  function submitExternalEdit(
+    request: ExternalEditRequest,
+  ):
+    | CodeMirrorEditorExternalEditSettlement
+    | Extract<ExternalEditResult, { status: "queued-composition" }> {
+    const { operationId } = request;
+    if (destroyed) return { status: "cancelled", operationId, reason: "destroyed" };
+    if (request.signal?.aborted) return { status: "cancelled", operationId, reason: "aborted" };
+    const result = options.document.reserveExternalEdit(request);
+    if (result.status !== "reserved") return { ...result, operationId };
+
+    // Queue admission does not mutate core. Release before renderer callbacks can reenter.
+    if (renderer.isComposing) {
+      releaseReservation(options.document, result.reservation, "composition-deferred");
+      const admission = renderer.applyReservedExternalEdit(request);
+      if (admission.status === "applied") {
+        // Defensive recovery: composition admission must queue, never apply a write.
+        // If a custom or future renderer breaks that invariant, restore the view to the
+        // core snapshot and settle as reconcile-required instead of throwing at the host.
+        renderer.reconcile(options.document.getSnapshot());
+        return { status: "reconcile-required", operationId };
+      }
+      return { ...admission, operationId };
+    }
+
+    let rendered: ExternalEditResult;
+    try {
+      rendered = renderer.applyReservedExternalEdit(request);
+    } catch (error) {
+      releaseReservation(options.document, result.reservation, "renderer-failed");
+      throw error;
+    }
+    if (rendered.status === "applied") {
+      const receipt = options.document.finalizeExternalEdit(result.reservation, rendered.receipt);
+      return { status: "applied", operationId, receipt };
+    }
+    releaseReservation(
+      options.document,
+      result.reservation,
+      rendered.status === "noop" ? "renderer-noop" : "renderer-failed",
+    );
+    return { ...rendered, operationId };
+  }
+
+  function createQueuedSettlement(
+    operationId: string,
+  ): Promise<CodeMirrorEditorExternalEditSettlement> {
+    return new Promise<CodeMirrorEditorExternalEditSettlement>((resolve) => {
+      queuedSettlements.set(operationId, resolve);
+    });
+  }
+
+  function applyExternalEdit(request: ExternalEditRequest): CodeMirrorEditorExternalEditResult {
+    const { operationId } = request;
+    if (queuedSettlements.has(operationId)) return { status: "reconcile-required", operationId };
+    // Register before admission: a custom renderer may report readiness synchronously from
+    // inside the call, and settling into a missing resolver would leave the promise pending.
+    const settled = createQueuedSettlement(operationId);
+    try {
+      const result = submitExternalEdit(request);
+      if (result.status === "queued-composition") return { ...result, settled };
+      queuedSettlements.delete(operationId);
+      return result;
+    } catch (error) {
+      queuedSettlements.delete(operationId);
+      throw error;
+    }
+  }
 
   // 内置 view.toggleSource：实现定义在 renderer 创建之后（它需要 renderer 与 mode 端口），
   // 用可回填的引用持有，避免先有鸡还是先有蛋。
@@ -370,6 +409,20 @@ export function createCodeMirrorEditorBridge(
     initialSnapshot: options.document.getSnapshot(),
     // Older custom states remain valid, but cannot authorize guarded graphical edits.
     isDocumentBusy: () => options.document.isMutationBusy?.() ?? true,
+    commitLocalEdit(request, originalMarkdown, install) {
+      if (destroyed || options.document.getSnapshot().markdown !== originalMarkdown) return false;
+      const result = options.document.reserveExternalEdit(request);
+      if (result.status !== "reserved") return false;
+      let receipt: ReturnType<typeof install> = null;
+      try {
+        receipt = install();
+      } finally {
+        if (!receipt) releaseReservation(options.document, result.reservation, "renderer-failed");
+      }
+      if (!receipt) return false;
+      options.document.finalizeExternalEdit(result.reservation, receipt);
+      return true;
+    },
     resolveImagePreview: ({ source }) => options.resolveImageSrc?.(source) ?? source,
     writeClipboardText: options.writeClipboardText ?? defaultWriteClipboardText,
     mdxMode: options.mdxMode ?? false,
@@ -377,8 +430,8 @@ export function createCodeMirrorEditorBridge(
     openLinkTarget: options.openLinkTarget,
     onCursorLineChange: options.onCursorLineChange,
     plugins: options.plugins,
-    aiSuggestionLabels: options.aiSuggestionLabels,
-    onAiSuggestionAccepted: options.onAiSuggestionAccepted,
+    suggestionLabels: options.suggestionLabels,
+    onSuggestionAccepted: options.onSuggestionAccepted,
     enableMarkdownLint: options.enableMarkdownLint,
     onEditorChange(change) {
       const result = options.document.applyEditorChange(change.markdown, change.origin);
@@ -388,10 +441,16 @@ export function createCodeMirrorEditorBridge(
       }
     },
     onQueuedExternalEditReady(request) {
-      options.onQueuedExternalEditResult(applyExternalEdit(request));
+      try {
+        const result = submitExternalEdit(request);
+        if (result.status !== "queued-composition") settleQueued(result);
+      } catch (error) {
+        settleQueued({ status: "reconcile-required", operationId: request.operationId });
+        throw error;
+      }
     },
     onQueuedExternalEditCancelled(result) {
-      options.onQueuedExternalEditResult(result);
+      settleQueued(result);
     },
     // 编辑器自己完成"切换源码/所见即所得"：这是内置键位，宿主不需要再绑 ⌘/。
     onToggleSourceMode: () => toggleSourceMode.current(),
@@ -406,8 +465,8 @@ export function createCodeMirrorEditorBridge(
   });
 
   const mode: ModeRendererPort = Object.freeze({
-    applyMode: (request: ModeRequest) => renderer.applyMode(request),
-    rollbackMode: (receipt: ModeReceipt) => renderer.rollbackMode(receipt),
+    applyMode: renderer.applyMode,
+    rollbackMode: renderer.rollbackMode,
   });
 
   // 两阶段切换：渲染器先应用 → 核心做 CAS 提交 → 失败自动回滚。
@@ -438,66 +497,65 @@ export function createCodeMirrorEditorBridge(
         options.document,
         renderer,
         (request) => {
-          if (destroyed) return { status: "cancelled", reason: "destroyed" };
+          if (destroyed)
+            return { status: "cancelled", operationId: request.operationId, reason: "destroyed" };
           const result = applyExternalEdit(request);
           if (result.status === "applied") renderer.focus();
           return result;
         },
         insertionOptions,
       ),
-    moveBlockUp: () => renderer.moveBlockUp(),
-    moveBlockDown: () => renderer.moveBlockDown(),
-    duplicateBlock: () => renderer.duplicateBlock(),
-    deleteBlock: () => renderer.deleteBlock(),
-    executeFormatting: (commandId: string) => renderer.executeFormatting(commandId),
-    openFind: () => renderer.openFind(),
-    openReplace: () => renderer.openReplace(),
-    setKeymaps: (customKeymaps: ReadonlyMap<string, string>) => renderer.setKeymaps(customKeymaps),
-    toggleFocusMode: () => renderer.toggleFocusMode(),
-    toggleTypewriterMode: () => renderer.toggleTypewriterMode(),
-    getViewModeState: () => renderer.getViewModeState(),
-    setCodeBlockLineNumbers: (enabled: boolean) => renderer.setCodeBlockLineNumbers(enabled),
-    setInlineStyleMarkers: (enabled: boolean) => renderer.setInlineStyleMarkers(enabled),
-    setMarkdownLint: (enabled: boolean) => renderer.setMarkdownLint(enabled),
-    configureMarkdownLint: (target: MarkdownLintTarget) => renderer.configureMarkdownLint(target),
-    getMarkdownLintState: () => renderer.getMarkdownLintState(),
-    setMarkdownLintEngine: (engine: MarkdownLintEngine | undefined) =>
-      renderer.setMarkdownLintEngine(engine),
-    recomputeMarkdownLint: () => renderer.recomputeMarkdownLint(),
-    setLanguage: (language: string | undefined) => renderer.setLanguage(language),
-    setHostVisibility: (hidden: boolean) => renderer.setHostVisibility(hidden),
-    showSuggestion: (suggestion: AiSuggestionInput) => renderer.showSuggestion(suggestion),
-    setAiSuggestionLabels: (labels: AiSuggestionLabels) => renderer.setAiSuggestionLabels(labels),
-    acceptSuggestion: () => renderer.acceptSuggestion(),
-    dismissSuggestion: () => renderer.dismissSuggestion(),
-    getSuggestion: () => renderer.getSuggestion(),
+    // The frozen renderer facade binds its methods to its controller.
+    moveBlockUp: renderer.moveBlockUp,
+    moveBlockDown: renderer.moveBlockDown,
+    duplicateBlock: renderer.duplicateBlock,
+    deleteBlock: renderer.deleteBlock,
+    executeFormatting: renderer.executeFormatting,
+    openGraphicalCodeBlockEditor: renderer.openGraphicalCodeBlockEditor,
+    openFind: renderer.openFind,
+    openReplace: renderer.openReplace,
+    setKeymaps: renderer.setKeymaps,
+    toggleFocusMode: renderer.toggleFocusMode,
+    toggleTypewriterMode: renderer.toggleTypewriterMode,
+    getViewModeState: renderer.getViewModeState,
+    setCodeBlockLineNumbers: renderer.setCodeBlockLineNumbers,
+    setInlineStyleMarkers: renderer.setInlineStyleMarkers,
+    setMarkdownLint: renderer.setMarkdownLint,
+    configureMarkdownLint: renderer.configureMarkdownLint,
+    getMarkdownLintState: renderer.getMarkdownLintState,
+    setMarkdownLintEngine: renderer.setMarkdownLintEngine,
+    recomputeMarkdownLint: renderer.recomputeMarkdownLint,
+    setLanguage: renderer.setLanguage,
+    setHostVisibility: renderer.setHostVisibility,
+    showSuggestion: renderer.showSuggestion,
+    setSuggestionLabels: renderer.setSuggestionLabels,
+    acceptSuggestion: renderer.acceptSuggestion,
+    dismissSuggestion: renderer.dismissSuggestion,
+    getSuggestion: renderer.getSuggestion,
     getDocumentMetrics: (
       snapshot: Pick<DocumentSnapshot, "documentGeneration" | "contentRevision">,
     ) => renderer.getDocumentMetrics?.(snapshot) ?? null,
-    getSelectionSnapshot: () => renderer.getSelectionSnapshot(),
+    getSelectionSnapshot: renderer.getSelectionSnapshot,
+    insertBlock: renderer.insertBlock,
     getSelectionRangeCount: () => renderer.getSelectionRangeCount?.() ?? 1,
     getSelectionClientRect: () => renderer.getSelectionClientRect?.() ?? null,
-    applySelectionReplacement: (request: SelectionReplacementRequest) =>
-      renderer.applySelectionReplacement(request),
-    planCjkTypography: () => renderer.planCjkTypography(),
-    applyCjkTypographyPlan: (plan: CjkTypographyPlan) => renderer.applyCjkTypographyPlan(plan),
-    undo: () => renderer.undo(),
-    focus: () => renderer.focus(),
-    setSelection: (from: number, to: number) => renderer.setSelection(from, to),
-    scrollToLine: (
-      line: number,
-      scrollOptions?: { readonly select?: boolean; readonly focus?: boolean },
-    ) => renderer.scrollToLine(line, scrollOptions),
-    requestMeasure: () => renderer.requestMeasure(),
+    applySelectionReplacement: renderer.applySelectionReplacement,
+    planCjkTypography: renderer.planCjkTypography,
+    applyCjkTypographyPlan: renderer.applyCjkTypographyPlan,
+    undo: renderer.undo,
+    redo: renderer.redo,
+    focus: renderer.focus,
+    setSelection: renderer.setSelection,
+    scrollToLine: renderer.scrollToLine,
+    requestMeasure: renderer.requestMeasure,
     isComposing: () => renderer.isComposing,
-    flushPendingEdits: () => renderer.flushPendingEdits(),
-    setSyntaxPlugins: (plugins: readonly MarkdownSyntaxPlugin[]) =>
-      renderer.setSyntaxPlugins(plugins),
-    addSyntaxPlugin: (plugin: MarkdownSyntaxPlugin) => renderer.addSyntaxPlugin(plugin),
-    runDocumentLint: (opts?: DocumentLinterOptions) => renderer.runDocumentLint(opts),
-    runMarkdownLint: (config?: Record<string, unknown>) => renderer.runMarkdownLintCommand(config),
-    fixAllMarkdownLint: (config?: Record<string, unknown>) => renderer.fixAllMarkdownLint(config),
-    clearMarkdownLint: () => renderer.clearMarkdownLint(),
+    flushPendingEdits: renderer.flushPendingEdits,
+    setSyntaxPlugins: renderer.setSyntaxPlugins,
+    addSyntaxPlugin: renderer.addSyntaxPlugin,
+    runDocumentLint: renderer.runDocumentLint,
+    runMarkdownLint: renderer.runMarkdownLintCommand,
+    fixAllMarkdownLint: renderer.fixAllMarkdownLint,
+    clearMarkdownLint: renderer.clearMarkdownLint,
   });
   rendererByPorts.set(ports, renderer);
 
@@ -508,10 +566,23 @@ export function createCodeMirrorEditorBridge(
         return;
       }
       destroyed = true;
+      // Settle anything still queued so hosts awaiting `settled` never hang after teardown.
+      // Deleting the current entry while iterating a Map's keys is well-defined.
+      for (const operationId of queuedSettlements.keys()) {
+        settleQueued({ status: "cancelled", operationId, reason: "destroyed" });
+      }
       unsubscribeTransitions();
       renderer.destroy();
     },
   });
+}
+
+function requireRendererForPorts(ports: CodeMirrorEditorPorts): CodeMirrorRenderer {
+  const renderer = rendererByPorts.get(ports);
+  if (!renderer) {
+    throw new Error("The editor ports were not created by this package instance.");
+  }
+  return renderer;
 }
 
 /**
@@ -525,14 +596,10 @@ export function setPortsMdxMode(
   ports: CodeMirrorEditorPorts,
   enabled: MdxModePolicy,
 ): { readonly status: "applied" | "noop" | "destroyed" } {
-  return getRendererForTesting(ports).setMdxMode(enabled);
+  return configureRendererMdxMode(requireRendererForPorts(ports), enabled);
 }
 
 /** @internal Used only by the package's testing entrypoint. */
 export function getRendererForTesting(ports: CodeMirrorEditorPorts): CodeMirrorRenderer {
-  const renderer = rendererByPorts.get(ports);
-  if (!renderer) {
-    throw new Error("The editor ports were not created by this package instance.");
-  }
-  return renderer;
+  return requireRendererForPorts(ports);
 }

@@ -1,3 +1,5 @@
+import type { EditorSelectionSnapshot } from "./selection-replacement.ts";
+import type { DocumentProtocolContext } from "./document-protocol.ts";
 import type { EditorMode } from "@md-editor/core";
 import { markdownLintEngineFacet } from "../../lint/engine.ts";
 import { editorModeField } from "../../mode.ts";
@@ -20,22 +22,20 @@ import {
   Transaction,
   type Compartment,
   type StateEffect,
+  type StateCommand,
 } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { undo } from "@codemirror/commands";
+import { redo, undo } from "@codemirror/commands";
 import { openSearchPanel } from "@codemirror/search";
 import { setDiagnostics } from "@codemirror/lint";
 import { rendererTransactionOrigin } from "../../origin.ts";
 import {
-  acceptAiSuggestion,
-  aiSuggestionField,
-  dismissAiSuggestion,
-  setAiSuggestionEffect,
+  acceptSuggestion,
+  suggestionField,
+  dismissSuggestion,
+  setSuggestionEffect,
 } from "../../wysiwyg/view/suggestion.ts";
-import {
-  type AiSuggestionValue,
-  type AiSuggestionInput,
-} from "../../wysiwyg/view/suggestion-model.ts";
+import { toSuggestionInput, type SuggestionInput } from "../../wysiwyg/view/suggestion-model.ts";
 import {
   setTypewriterModeEffect,
   typewriterModeField,
@@ -44,7 +44,8 @@ import { focusModeField, setFocusModeEffect } from "../../wysiwyg/view/focus-mod
 import { revealReplaceInput } from "../../wysiwyg/view/search-panel.ts";
 import {
   createMarkdownFormattingKeymap,
-  executeFormattingCommand,
+  normalizeCodeMirrorKey,
+  FORMATTING_COMMAND_MAP,
 } from "../../wysiwyg/editing/markdown-formatting.ts";
 import { createEditorKeymapExtension } from "./default-keymap-policy.ts";
 import {
@@ -61,6 +62,7 @@ import type {
   InlineStyleMarkerPortResult,
   MarkdownLintPortResult,
   RendererViewAdapter,
+  SelectionClientRect,
 } from "../types.ts";
 
 /**
@@ -156,22 +158,34 @@ export function toggleViewTypewriterMode(view: RendererViewAdapter): boolean {
   return next;
 }
 
-/** Apply undo through the normal renderer transaction pipeline. */
-export function undoViewEdit(view: RendererViewAdapter): boolean {
-  return undo({
-    state: view.state,
-    dispatch: (transaction) => view.dispatchTransaction(transaction),
+type ViewCommandContext = Pick<
+  DocumentProtocolContext,
+  "view" | "commitViewTransaction" | "destroyed"
+>;
+
+function executeViewCommand(context: ViewCommandContext, command: StateCommand): boolean {
+  if (context.destroyed) return false;
+  let committed = false;
+  command({
+    state: context.view.state,
+    dispatch: (transaction) => {
+      committed = context.commitViewTransaction(transaction);
+    },
   });
+  return committed;
+}
+
+export function executeViewHistory(
+  context: ViewCommandContext,
+  direction: "undo" | "redo",
+): boolean {
+  return executeViewCommand(context, direction === "undo" ? undo : redo);
 }
 
 /** 读取主选区快照，保留 anchor/head 的选区方向。 */
-export function readSelectionSnapshot(view: RendererViewAdapter): {
-  readonly from: number;
-  readonly to: number;
-  readonly text: string;
-  readonly head: number;
-  readonly anchor: number;
-} {
+export function readSelectionSnapshot(
+  view: RendererViewAdapter,
+): Pick<EditorSelectionSnapshot, "from" | "to" | "text" | "head" | "anchor"> {
   const selection = view.state.selection.main;
   const text = view.state.doc.sliceString(selection.from, selection.to);
   return {
@@ -195,12 +209,7 @@ export function readSelectionRangeCount(view: RendererViewAdapter): number {
  * 主选区光标头的客户端矩形。只有需要定位浮层时才调用；读取坐标会触发
  * CodeMirror 测量，不能放进选区数量或声级类高频路径。无真实布局时为 null。
  */
-export function readSelectionClientRect(view: RendererViewAdapter): {
-  readonly top: number;
-  readonly bottom: number;
-  readonly left: number;
-  readonly right: number;
-} | null {
+export function readSelectionClientRect(view: RendererViewAdapter): SelectionClientRect | null {
   const coords = view.getCursorCoordinates?.(view.state.selection.main.head);
   if (!coords) return null;
   return { top: coords.top, bottom: coords.bottom, left: coords.left, right: coords.right };
@@ -266,13 +275,10 @@ export function flushPendingViewEdits(view: RendererViewAdapter, destroyed: bool
   return view.flushPendingEdits?.() ?? false;
 }
 
-/** 执行 Markdown 常用格式化命令 */
-export function executeViewFormatting(view: RendererViewAdapter, commandId: string): boolean {
-  const cmView = view as unknown as EditorView | null;
-  if (!cmView) {
-    return false;
-  }
-  return executeFormattingCommand(cmView, commandId);
+/** Use the same Markdown command as the keymap, returning its committed result. */
+export function executeViewFormatting(context: ViewCommandContext, commandId: string): boolean {
+  const command = FORMATTING_COMMAND_MAP[commandId];
+  return typeof command === "function" && executeViewCommand(context, command);
 }
 
 /**
@@ -376,22 +382,46 @@ export function applyEditorKeymapOverrides(
   editMermaid: () => boolean,
   onToggleSourceMode: (() => boolean) | undefined,
   customKeymaps: ReadonlyMap<string, string>,
-): void {
+  openFind: () => boolean,
+  openReplace: () => boolean,
+) {
+  const effects = editorKeymapOverrideEffects(
+    compartments,
+    editMermaid,
+    onToggleSourceMode,
+    customKeymaps,
+    openFind,
+    openReplace,
+  );
   const cmView = view as unknown as EditorView | null;
-  if (!cmView) return;
-  cmView.dispatch({
-    effects: [
-      compartments[0].reconfigure(createMarkdownFormattingKeymap(customKeymaps)),
-      compartments[1].reconfigure(
-        createEditorKeymapExtension({
-          editMermaid,
-          onToggleSourceMode,
-          // 覆盖表是**权威表**：查不到该 id 就是"用户解绑了"，必须传空串（不回退默认）。
-          toggleSourceKey: customKeymaps.get("view.toggleSource") ?? "",
-        }),
-      ),
-    ],
-  });
+  cmView?.dispatch({ effects });
+  return effects;
+}
+
+/** Reapply the authoritative table when an editor state is rebuilt. */
+export function editorKeymapOverrideEffects(
+  compartments: readonly [formatting: Compartment, editor: Compartment],
+  editMermaid: () => boolean,
+  onToggleSourceMode: (() => boolean) | undefined,
+  customKeymaps: ReadonlyMap<string, string>,
+  openFind: () => boolean,
+  openReplace: () => boolean,
+) {
+  return [
+    compartments[0].reconfigure(createMarkdownFormattingKeymap(customKeymaps)),
+    compartments[1].reconfigure(
+      createEditorKeymapExtension({
+        editMermaid,
+        onToggleSourceMode,
+        // 覆盖表是**权威表**：查不到该 id 就是"用户解绑了"，必须传空串（不回退默认）。
+        toggleSourceKey: normalizeCodeMirrorKey(customKeymaps.get("view.toggleSource") ?? ""),
+        findKey: normalizeCodeMirrorKey(customKeymaps.get("editor.find") ?? ""),
+        replaceKey: normalizeCodeMirrorKey(customKeymaps.get("editor.replace") ?? ""),
+        openFind,
+        openReplace,
+      }),
+    ),
+  ];
 }
 
 /**
@@ -431,21 +461,22 @@ export function clearViewMarkdownLint(view: RendererViewAdapter): void {
   clearMarkdownLintCommand(target);
 }
 
-/** 采纳 AI 续写建议 */
-export function acceptViewAiSuggestion(view: RendererViewAdapter): boolean {
+/** Accept the active suggestion. */
+export function acceptViewSuggestion(view: RendererViewAdapter): boolean {
   const cmView = view as unknown as EditorView | null;
-  return Boolean(cmView && acceptAiSuggestion(cmView));
+  return Boolean(cmView && acceptSuggestion(cmView));
 }
 
-/** 放弃 AI 续写建议 */
-export function dismissViewAiSuggestion(view: RendererViewAdapter): boolean {
+/** Dismiss the active suggestion without changing the document. */
+export function dismissViewSuggestion(view: RendererViewAdapter): boolean {
   const cmView = view as unknown as EditorView | null;
-  return Boolean(cmView && dismissAiSuggestion(cmView));
+  return Boolean(cmView && dismissSuggestion(cmView));
 }
 
-/** 读取当前 AI 建议内容 */
-export function readViewAiSuggestion(view: RendererViewAdapter): AiSuggestionValue | null {
-  return view.state.field(aiSuggestionField, false) ?? null;
+/** Read the active suggestion queue in its public shape. */
+export function readViewSuggestion(view: RendererViewAdapter): SuggestionInput | null {
+  const state = view.state.field(suggestionField, false);
+  return state ? toSuggestionInput(state) : null;
 }
 
 /** 重新计算并在视图上派发 Markdown 诊断标记 */
@@ -494,10 +525,7 @@ export function setViewLanguage(
 }
 
 /** Present a suggestion through the same view pipeline as accept/dismiss. */
-export function showViewAiSuggestion(
-  view: RendererViewAdapter,
-  suggestion: AiSuggestionInput,
-): void {
-  view.dispatch({ effects: setAiSuggestionEffect.of(suggestion) });
+export function showViewSuggestion(view: RendererViewAdapter, suggestion: SuggestionInput): void {
+  view.dispatch({ effects: setSuggestionEffect.of(suggestion) });
   view.focus();
 }

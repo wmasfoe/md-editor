@@ -3,7 +3,11 @@ import {
   type DocumentReplaceIntent,
   type EditorMode,
 } from "@md-editor/core";
-import type { CodeMirrorEditorExternalEditResult, CodeMirrorEditorPorts } from "@md-editor/editor";
+import type {
+  CodeMirrorEditorExternalEditResult,
+  CodeMirrorEditorPorts,
+  SuggestionInput,
+} from "@md-editor/editor";
 import { inspectCodeMirrorEditorForTesting } from "@md-editor/editor/react/testing";
 import type { RuntimeFileService } from "@md-editor/file-system";
 import type { UpdateStatus } from "../app/settings/app-settings";
@@ -66,21 +70,12 @@ export interface EditorE2eBridge {
   setAssetPreviewVisible(visible: boolean): void;
   /** 程序化设置编辑器选区(renderer 标准端口,自带焦点;E2E 定位不依赖点击时序) */
   setSelection(from: number, to: number): void;
-  /** 经 renderer.undo() → controller → undoViewEdit 路径执行一次撤销（E2E 集成断言用） */
+  /** 经 renderer.undo() → controller → executeViewHistory 路径执行一次撤销（E2E 集成断言用） */
   undo(): boolean;
-  /** E-3：注入带 kind 的 AI 建议（“修正 / 风格”徽标与接受行为） */
-  showSuggestion(suggestion: {
-    readonly items: ReadonlyArray<{
-      readonly from: number;
-      readonly to: number;
-      readonly text: string;
-      readonly originalText?: string;
-      readonly kind?: "fix" | "style";
-    }>;
-    readonly activeIndex?: number;
-  }): void;
-  /** E-3：当前建议项的 kind 列表 */
-  getSuggestionKinds(): readonly (string | undefined)[];
+  /** 注入建议队列（宿主自管展示文案与来源映射）。 */
+  showSuggestion(suggestion: SuggestionInput): void;
+  /** 当前建议项的宿主展示徽标列表。 */
+  getSuggestionBadges(): readonly (string | undefined)[];
   /**
    * 程序化切换「行内格式标记源码」开关（renderer 标准端口）。
    *
@@ -242,21 +237,12 @@ export function installEditorE2eBridge(_fileService: RuntimeFileService): Editor
       }
       ports.setInlineStyleMarkers(enabled);
     },
-    showSuggestion(suggestion: {
-      readonly items: ReadonlyArray<{
-        readonly from: number;
-        readonly to: number;
-        readonly text: string;
-        readonly originalText?: string;
-        readonly kind?: "fix" | "style";
-      }>;
-      readonly activeIndex?: number;
-    }) {
+    showSuggestion(suggestion: SuggestionInput) {
       if (!ports) throw new Error("Renderer ports are not mounted.");
-      ports.showSuggestion(suggestion as never);
+      ports.showSuggestion(suggestion);
     },
-    getSuggestionKinds() {
-      return (ports?.getSuggestion()?.items ?? []).map((item) => item.kind);
+    getSuggestionBadges() {
+      return (ports?.getSuggestion()?.items ?? []).map((item) => item.badge);
     },
     setSelection(from: number, to: number) {
       if (!ports) {

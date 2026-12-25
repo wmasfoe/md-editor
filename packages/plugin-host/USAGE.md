@@ -58,7 +58,7 @@ The options object is your platform, injected:
 | Option | You provide |
 | --- | --- |
 | `syntax`, `commands`, `keymaps` | Registry-like objects with `register`/`unregister` for the plugin's contributions. |
-| `editor.getSnapshot()` / `editor.applyEdit(edit)` | Reads and writes through your document protocol. |
+| `editor.getSnapshot()` / `editor.applyEdit(edit)` | Reads the document and resolves each edit to its final outcome, including edits deferred during composition. |
 | `dependencies` | The pinned `@codemirror/state`, `@codemirror/view`, `@lezer/markdown`, `@lezer/common` instances. |
 | `settings.get(id)` / `settings.update(id, patch)` | Persistence for plugin settings (sync or async reads). |
 | `styles.mount(id, css)` | Injects a plugin's stylesheet; returns a `Disposable`. |
@@ -100,26 +100,30 @@ export const host = createPluginHost({
       const snapshot = docState.getSnapshot();
       const selection = ports.getSelectionSnapshot();
       return {
+        clientId: selection.clientId,
         markdown: snapshot.markdown,
         selection: { anchor: selection.anchor, head: selection.head },
-        documentGeneration: snapshot.documentGeneration,
-        contentRevision: snapshot.contentRevision,
+        documentGeneration: selection.documentGeneration,
+        contentRevision: selection.contentRevision,
       };
     },
     // Plugins send full Markdown plus the revisions they expect; hand that to the
     // editor's external-edit protocol and translate the result back.
-    applyEdit: async (edit: PluginEditRequest): Promise<PluginEditResult> => {
-      const result = ports.applyExternalEdit({
+    applyEdit: async (edit: PluginEditRequest, signal): Promise<PluginEditResult> => {
+      if (signal?.aborted) return { status: "cancelled" };
+      if (edit.expectedClientId !== ports.clientId) return { status: "stale" };
+      const submission = ports.applyExternalEdit({
         operationId: nextOperationId(),
         markdown: edit.markdown,
         expectedGeneration: edit.expectedGeneration,
         expectedContentRevision: edit.expectedContentRevision,
         selection: edit.selection ?? "preserve-offset-clamped",
+        signal,
       });
+      const result = submission.status === "queued-composition" ? await submission.settled : submission;
       switch (result.status) {
         case "applied":
         case "noop":
-        case "queued-composition":
         case "stale":
         case "cancelled":
         case "reconcile-required":

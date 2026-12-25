@@ -61,15 +61,142 @@ export function listPublicEntries({ root = REPO_ROOT, packages = PUBLIC_PACKAGES
   return entries;
 }
 
-function classifySymbol(checker, symbol) {
-  const resolved = symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
+/**
+ * 沿 re-export / import 别名链找到最终声明符号。
+ * 用 getImmediateAliasedSymbol 逐步前进，避免单次 getAliasedSymbol 在未解析
+ * 别名（例如缺失 --jsx 时的 .tsx 模块）上返回 transient "unknown" 后把
+ * Property 误当成运行时值；循环同时做环保护。
+ */
+function resolveAliasSymbol(checker, symbol) {
+  let current = symbol;
+  const seen = new Set();
+  while (current && (current.flags & ts.SymbolFlags.Alias) !== 0 && !seen.has(current)) {
+    seen.add(current);
+    const next =
+      typeof checker.getImmediateAliasedSymbol === "function"
+        ? checker.getImmediateAliasedSymbol(current)
+        : checker.getAliasedSymbol(current);
+    if (!next || next === current) break;
+    current = next;
+  }
+  return current ?? symbol;
+}
+
+/**
+ * 将模块导出的符号分类为 `value` / `type` / `both`。
+ *
+ * TypeScript 的 `export { type X }` / `export type { X }` / `import type` 链在
+ * `getTypeOnlyAliasDeclaration` 上保留显式 type-only 标记：即使 X 是类/枚举
+ * （目标符号本身是 both），运行时也不会导出它，因此必须按 `type` 计。
+ * 没有显式标记时，使用 SymbolFlags.Value/Type 判断：类与枚举天然同时落在
+ * 两个集合里，保持 `both`，不把类型能力误删。
+ */
+export function classifySymbol(checker, symbol) {
+  if (checker.getTypeOnlyAliasDeclaration?.(symbol)) return "type";
+  const resolved = resolveAliasSymbol(checker, symbol);
   const isValue = (resolved.flags & ts.SymbolFlags.Value) !== 0;
-  const isType =
-    (resolved.flags & (ts.SymbolFlags.Interface | ts.SymbolFlags.TypeAlias)) !== 0 ||
-    (resolved.flags & ts.SymbolFlags.Class) !== 0 ||
-    (resolved.flags & ts.SymbolFlags.Enum) !== 0;
+  const isType = (resolved.flags & ts.SymbolFlags.Type) !== 0;
   if (isValue && isType) return "both";
   return isValue ? "value" : "type";
+}
+
+function collectLocalExportNames(sourceFile) {
+  const names = [];
+  for (const statement of sourceFile.statements) {
+    const modifiers = ts.canHaveModifiers(statement) ? ts.getModifiers(statement) : undefined;
+    const exported = modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword);
+    if (!exported) continue;
+    if (ts.isVariableStatement(statement)) {
+      const collectBindingNames = (name) => {
+        if (ts.isIdentifier(name)) names.push(name.text);
+        else if (ts.isObjectBindingPattern(name) || ts.isArrayBindingPattern(name))
+          for (const element of name.elements)
+            if (ts.isBindingElement(element)) collectBindingNames(element.name);
+      };
+      for (const declaration of statement.declarationList.declarations)
+        collectBindingNames(declaration.name);
+      continue;
+    }
+    const isDefault = modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.DefaultKeyword);
+    if (isDefault) names.push("default");
+    else if (statement.name && ts.isIdentifier(statement.name)) names.push(statement.name.text);
+  }
+  return names;
+}
+
+/**
+ * 记录一个模块直接声明的导出标记：
+ * - `typeOnly`：经显式 `export type` 路径可达（包括 `export type *` 链）；
+ * - `runtime`：存在非 type-only 的导出路径（显式命名导出、`export *` 或本地导出声明）。
+ *
+ * 单独维护的原因是 TypeScript 的 `getExportsOfModule` 对直接 `export type *`
+ * 会返回目标模块的原始符号，丢掉 `getTypeOnlyAliasDeclaration` 能给出的 type-only
+ * 标记；这里按 ExportDeclaration 语法递归补齐。若同名既有 runtime 路径又有
+ * type-only 路径，runtime 优先（例如同时 `export type *` 与 `export *`）。
+ */
+function collectModuleExportMarkers(checker, moduleSymbol, cache, visiting) {
+  if (cache.has(moduleSymbol)) return cache.get(moduleSymbol);
+  if (visiting.has(moduleSymbol)) return { typeOnly: new Set(), runtime: new Set() };
+  visiting.add(moduleSymbol);
+  const markers = { typeOnly: new Set(), runtime: new Set() };
+  const sourceFile = moduleSymbol.declarations?.find(ts.isSourceFile);
+  if (sourceFile) {
+    for (const name of collectLocalExportNames(sourceFile)) markers.runtime.add(name);
+    for (const statement of sourceFile.statements) {
+      if (!ts.isExportDeclaration(statement)) continue;
+      const clause = statement.exportClause;
+      if (clause && ts.isNamedExports(clause)) {
+        for (const element of clause.elements) {
+          const name = element.name.text;
+          if (statement.isTypeOnly || element.isTypeOnly) markers.typeOnly.add(name);
+          else markers.runtime.add(name);
+        }
+        continue;
+      }
+      if (clause && ts.isNamespaceExport(clause)) {
+        if (statement.isTypeOnly) markers.typeOnly.add(clause.name.text);
+        else markers.runtime.add(clause.name.text);
+        continue;
+      }
+      if (!statement.moduleSpecifier) continue;
+      const target = checker.getSymbolAtLocation(statement.moduleSpecifier);
+      if (!target) continue;
+      const targetMarkers = collectModuleExportMarkers(checker, target, cache, visiting);
+      if (statement.isTypeOnly) {
+        // export type * 将目标模块的全部导出（包括值与类/枚举）降为类型路径。
+        for (const symbol of checker.getExportsOfModule(target))
+          markers.typeOnly.add(symbol.getName());
+        for (const name of targetMarkers.runtime) markers.typeOnly.add(name);
+        for (const name of targetMarkers.typeOnly) markers.typeOnly.add(name);
+      } else {
+        for (const name of targetMarkers.runtime) markers.runtime.add(name);
+        for (const name of targetMarkers.typeOnly)
+          if (!targetMarkers.runtime.has(name)) markers.typeOnly.add(name);
+      }
+    }
+  }
+  visiting.delete(moduleSymbol);
+  cache.set(moduleSymbol, markers);
+  return markers;
+}
+
+/**
+ * 收集一个模块符号的公开导出清单（含 type-only 星号重导出补丁），按名称排序。
+ * `cache` 可由调用方跨入口复用，避免重复遍历同一张 module graph。
+ */
+export function collectModuleExports(checker, moduleSymbol, cache = new Map()) {
+  const markers = collectModuleExportMarkers(checker, moduleSymbol, cache, new Set());
+  return checker
+    .getExportsOfModule(moduleSymbol)
+    .map((symbol) => {
+      const name = symbol.getName();
+      const baseKind = classifySymbol(checker, symbol);
+      // 同名既有 runtime 路径又有 type-only 路径时 runtime 优先。
+      const typeOnlyStar =
+        markers.typeOnly.has(name) && !markers.runtime.has(name) && baseKind !== "type";
+      return { name, kind: typeOnlyStar ? "type" : baseKind };
+    })
+    .toSorted((left, right) => left.name.localeCompare(right.name));
 }
 
 /**
@@ -91,6 +218,9 @@ export function collectPublicSurface({
     rootNames: entries.map((entry) => entry.file),
     options: {
       ...baseConfig.options,
+      // 公开入口包含 .tsx（React 适配层）；缺少 --jsx 会让 TypeScript 无法解析
+      // 该模块的别名目标，进而把接口重导出误判为运行时值。
+      jsx: ts.JsxEmit.ReactJSX,
       types: ["node"],
       noEmit: true,
     },
@@ -98,6 +228,7 @@ export function collectPublicSurface({
   const checker = program.getTypeChecker();
   const surface = {};
   const problems = [];
+  const cache = new Map();
 
   for (const entry of entries) {
     const sourceFile = program.getSourceFile(entry.file);
@@ -110,10 +241,7 @@ export function collectPublicSurface({
       problems.push(`${entry.id}: 不是模块（${relative(root, entry.file)}）`);
       continue;
     }
-    const exported = checker
-      .getExportsOfModule(moduleSymbol)
-      .map((symbol) => ({ name: symbol.getName(), kind: classifySymbol(checker, symbol) }))
-      .toSorted((left, right) => left.name.localeCompare(right.name));
+    const exported = collectModuleExports(checker, moduleSymbol, cache);
     surface[entry.id] = exported;
   }
 
