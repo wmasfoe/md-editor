@@ -92,3 +92,31 @@ test("测试夹具、React 适配层、合法 SDK 与注释字符串不误报", 
     [],
   );
 });
+
+test("运行时模块名保留为静态检查边界，同一文件的字面量违规仍被定位", () => {
+  const file = "packages/editor/src/runtime-loaders.ts";
+  const computed = `
+    const name = "@md-editor/app-ui";
+    const v = "~ui/index";
+    export const load = (leaf: string) => import(\`~ui/\${leaf}\`);
+    export const loadLegacy = (leaf: string) => require("~ui/" + leaf);
+    export const fromName = () => import(name);
+    export const fromVariable = () => require(v);
+  `;
+
+  // 最小夹具缺少与依赖无关的结构输入，只核对该生产文件的诊断。
+  const findings = (source) =>
+    check({ [file]: source }).filter((failure) => failure.includes(`${file}:`));
+  assert.deepEqual(findings(computed), []);
+  assert.deepEqual(
+    findings(
+      computed +
+        '\nexport const staticImport = () => import("@md-editor/app-ui");' +
+        "\nexport const staticRequire = () => require(`~ui/index`);",
+    ).map((finding) => finding.replace(/: .* → /u, ": ")),
+    [
+      `[editorIndependence] ${file}: @md-editor/app-ui`,
+      `[editorIndependence] ${file}: ~ui/index (@md-editor/app-ui/index)`,
+    ],
+  );
+});

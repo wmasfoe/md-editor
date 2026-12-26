@@ -19,7 +19,7 @@ const api = `
 `;
 
 // 每次都在不同临时目录构造同名入口，确保路径、私有实现和未引用的声明不会污染快照。
-function fixture(types = model, source = api, second = "") {
+function fixture(types = model, source = api, { second, subpaths = {} } = {}) {
   const root = mkdtempSync(join(tmpdir(), "public-contract-"));
   try {
     mkdirSync(join(root, "src"));
@@ -44,9 +44,15 @@ function fixture(types = model, source = api, second = "") {
     writeFileSync(join(root, "src", "api.ts"), source);
     writeFileSync(join(root, "src", "model.ts"), types);
     if (second) writeFileSync(join(root, "src", "second.ts"), second);
+    const entries = [{ id: "fixture", file }];
+    for (const [subpath, content] of Object.entries(subpaths)) {
+      const subpathFile = join(root, "src", `${subpath}.ts`);
+      writeFileSync(subpathFile, content);
+      entries.push({ id: `fixture/${subpath}`, file: subpathFile });
+    }
     const { surface, contracts, contractOrigins, problems } = collectPublicSurface({
       root,
-      entries: [{ id: "fixture", file }],
+      entries,
       includeContracts: true,
     });
     assert.deepEqual(problems, []);
@@ -88,6 +94,32 @@ test("格式、注释、私有字段与函数体、无关类型、绝对目录�
     JSON.stringify(changed),
     /public-contract-|node_modules|Unrelated|secret|cache/u,
   );
+});
+
+test("/internals 和 /testing 的独有声明由导出面跟踪，变动不影响正式签名", () => {
+  const excluded = fixture(model, api, {
+    subpaths: {
+      internals: "export interface InternalProbe { state: string }",
+      testing: "export interface TestProbe { state: string }",
+    },
+  });
+  const changed = fixture(model, api, {
+    subpaths: {
+      internals: "export interface InternalProbe { state: number }",
+      testing: "export interface NewTestProbe { state: number }",
+    },
+  });
+  assert.deepEqual(excluded.surface, {
+    ...baseline.surface,
+    "fixture/internals": [{ name: "InternalProbe", kind: "type" }],
+    "fixture/testing": [{ name: "TestProbe", kind: "type" }],
+  });
+  assert.deepEqual(changed.surface, {
+    ...excluded.surface,
+    "fixture/testing": [{ name: "NewTestProbe", kind: "type" }],
+  });
+  assert.equal(excluded.contracts, baseline.contracts);
+  assert.equal(changed.contracts, excluded.contracts);
 });
 
 test("重导出的继承、typeof 与 import() 类型引用继续追踪实际成员", () => {
@@ -151,8 +183,8 @@ test("同名引用按规范属性顺序消歧", () => {
     'a: import("./second").Receipt; z: import("./model").Receipt',
   );
   assert.equal(
-    fixture(model, source, second).contracts,
-    fixture(model, reversed, second).contracts,
+    fixture(model, source, { second }).contracts,
+    fixture(model, reversed, { second }).contracts,
   );
 });
 
