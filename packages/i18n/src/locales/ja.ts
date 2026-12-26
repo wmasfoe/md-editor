@@ -783,6 +783,7 @@ export const ja: TranslationSchema = {
       unsupportedChange: "この変更はソースで行ってください。",
     },
     suggestion: {
+      originalTextAria: "置き換えが提案された原文",
       accept: "承認",
       dismiss: "破棄",
       kindFix: "修正",

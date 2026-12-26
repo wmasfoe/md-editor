@@ -776,6 +776,7 @@ export const en: TranslationSchema = {
       unsupportedChange: "This change requires source editing.",
     },
     suggestion: {
+      originalTextAria: "Original text suggested for replacement",
       accept: "Accept",
       dismiss: "Discard",
       kindFix: "Fix",
