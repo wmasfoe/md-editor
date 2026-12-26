@@ -65,11 +65,58 @@ interface ViewerRequest {
 }
 
 interface ViewerLayer extends ViewerRequest {
-  readonly below: WeakSet<Element>;
   resumeOnKey: boolean;
 }
 
 const layers = new WeakMap<Document, ViewerLayer[]>();
+
+// A dialog already open below us can only move above us by opening again.
+// Track new openings so reusing a node starts a fresh modal lifetime.
+function observeCoveringDialogs(doc: Document, viewer: HTMLDialogElement) {
+  const above = new Set<Element>();
+  const Observer = doc.defaultView?.MutationObserver;
+  const observer = Observer && new Observer(update);
+  // Only observe removals while there are covering dialogs to release.
+  function observe() {
+    observer?.observe(doc, {
+      subtree: true,
+      childList: above.size > 0,
+      attributeFilter: ["open"],
+      attributeOldValue: true,
+    });
+  }
+  function update(records: MutationRecord[]) {
+    const wasCovered = above.size > 0;
+    for (const record of records) {
+      // A null old value distinguishes a new opening from rewriting [open].
+      if (record.attributeName !== "open" || record.oldValue !== null) continue;
+      const target = record.target as Element;
+      if (target !== viewer && target.matches("dialog:modal")) above.add(target);
+    }
+    // Removing a dialog or its ancestor can leave [open] intact. Check only
+    // tracked dialogs, including when close and showModal share a batch.
+    for (const modal of above) {
+      if (!modal.isConnected || modal.ownerDocument !== doc || !modal.matches(":modal")) {
+        above.delete(modal);
+      }
+    }
+    const isCovered = above.size > 0;
+    if (wasCovered !== isCovered) observe();
+  }
+  observe();
+  return {
+    covered() {
+      // Host code can dispatch a key before the observer callback runs.
+      const pending = observer?.takeRecords();
+      if (pending?.length) update(pending);
+      return above.size > 0;
+    },
+    dispose() {
+      observer?.disconnect();
+      above.clear();
+    },
+  };
+}
 
 /** A same-host replacement must remember the original opener across teardown. */
 export function viewerOpener(doc: Document, host: HTMLElement): Element | null {
@@ -84,18 +131,19 @@ export function showViewerModal(
 ) {
   const { dialog, host, returnTo } = request;
   const stack = layers.get(doc) ?? [];
-  // Native dialogs already showing when we enter the top layer are below us.
   // Capture the opener's owner before locking the background can blur it.
   const modals = [...doc.querySelectorAll("dialog:modal")];
   const openerModal = modals.findLast((modal) => modal.contains(returnTo));
-  const layer: ViewerLayer = { ...request, below: new WeakSet(modals), resumeOnKey: false };
+  const layer: ViewerLayer = { ...request, resumeOnKey: false };
   layers.set(doc, stack);
   stack.push(layer);
   const unlock = lockBackground(backgroundRoot ?? mountRoot(doc, host), dialog);
+  const covering = observeCoveringDialogs(doc, dialog);
   try {
     dialog.showModal();
   } catch (error) {
     // An inactive document can reject showModal before a session exists.
+    covering.dispose();
     stack.splice(stack.indexOf(layer), 1);
     unlock();
     dialog.remove();
@@ -105,7 +153,9 @@ export function showViewerModal(
   let wasTop = false;
   return {
     owns(event: KeyboardEvent, canResume: boolean) {
-      if (stack.at(-1) !== layer) return false;
+      // WebKit can briefly focus a covered viewer. Check the modal order
+      // before trusting even an event targeted inside this viewer.
+      if (stack.at(-1) !== layer || covering.covered()) return false;
       const target = (event.target as Node | null) ?? doc.activeElement;
       if (dialog.contains(target)) {
         layer.resumeOnKey = false;
@@ -124,16 +174,12 @@ export function showViewerModal(
       ) {
         return false;
       }
-      // WebKit can briefly focus a covered viewer. Check live modal ownership
-      // before attempting focus, including a host opened above the child.
-      for (const modal of doc.querySelectorAll("dialog:modal")) {
-        if (modal !== dialog && !layer.below.has(modal)) return false;
-      }
       if (!dialog.matches(":modal") || !tryFocus(doc, dialog)) return false;
       layer.resumeOnKey = false;
       return true;
     },
     remove() {
+      covering.dispose();
       const index = stack.indexOf(layer);
       const child = stack[index + 1];
       stack.splice(index, 1);
@@ -147,12 +193,7 @@ export function showViewerModal(
       // Teardown skips restoreFocus. Defer recovery until a navigation key,
       // without keeping the destroyed widget or its callback alive.
       const parent = stack.at(-1);
-      if (wasTop && parent) {
-        // An older host dialog can close and reopen above the parent. Its
-        // ownership of the child's opener supersedes the earlier ordering.
-        if (openerModal) parent.below.delete(openerModal);
-        parent.resumeOnKey = true;
-      }
+      if (wasTop && parent) parent.resumeOnKey = true;
     },
     restoreFocus(restore?: () => void) {
       // The session skips this step on teardown. A normal close out of order

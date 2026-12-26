@@ -227,8 +227,21 @@ describe("media viewer modal ownership", () => {
   });
 });
 
-it("a failed native open leaves neither an overlay nor a background lock", () => {
+it("releases modal observers and locks on failed open, teardown and normal close", () => {
   const shared = createFakeDocumentWithRoot();
+  const observers = new Set<unknown>();
+  Object.assign(shared.doc, {
+    defaultView: {
+      MutationObserver: class {
+        observe() {
+          observers.add(this);
+        }
+        disconnect() {
+          observers.delete(this);
+        }
+      },
+    },
+  });
   const create = shared.doc.createElement.bind(shared.doc);
   shared.doc.createElement = (tag) => {
     const node = create(tag);
@@ -241,8 +254,15 @@ it("a failed native open leaves neither an overlay nor a background lock", () =>
   expect(() => openImage(shared)).toThrow("inactive document");
   expect(shared.root.hasAttribute("inert")).toBe(false);
   expect(shared.doc.body.children).toHaveLength(1);
+  expect(observers.size).toBe(0);
   shared.doc.createElement = create;
-  openImage(shared).handle.close();
+  const first = openImage(shared);
+  const second = openImage(shared);
+  expect(observers.size).toBe(2);
+  closeMediaViewerFor(second.host as unknown as HTMLElement);
+  expect(observers.size).toBe(1);
+  first.handle.close();
+  expect(observers.size).toBe(0);
   expect(shared.root.hasAttribute("inert")).toBe(false);
 });
 
