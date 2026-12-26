@@ -157,7 +157,10 @@ test.describe("web settings progressive disclosure", () => {
     await openSettings(page);
     await openTab(page, "快捷键");
 
-    // Web 只有 7 条（≤12）：隐藏空组，文档与视图 + AI 与听写全部展开。
+    await expect(page.locator("[data-shortcut-row='editor.editGraphicalCodeBlock']")).toContainText(
+      "图形化编辑代码块",
+    );
+    // Web 只有 8 条（≤12）：隐藏空组，文档与视图 + AI 与听写全部展开。
     await expect(page.locator("[data-shortcut-group]")).toHaveCount(2);
     await expect(page.locator("[data-shortcut-group='documents']")).toBeVisible();
     await expect(page.locator("[data-shortcut-group='ai']")).toBeVisible();

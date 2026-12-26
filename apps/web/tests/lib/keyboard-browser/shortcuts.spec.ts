@@ -6,6 +6,7 @@ interface Probe {
     replaceDocument(value: object, origin: object): unknown;
   };
   exports: number;
+  select(word: string): void;
   set(overrides: Record<string, string | null>): void;
 }
 
@@ -87,3 +88,47 @@ for (const platform of ["MacIntel", "Linux x86_64", "Win32"]) {
     );
   });
 }
+
+test("graphical editing follows the active fence and keymap through document replacement", async ({
+  page,
+}) => {
+  await page.goto("/playground/tests/lib/keyboard-browser/fixture.html");
+  await page.waitForFunction(() => "probe" in window);
+  const mod = await page.evaluate(() => (/Mac/.test(navigator.platform) ? "Meta" : "Control"));
+  const content = page.locator(".cm-content");
+  const dialog = page.getByRole("dialog");
+  const load = async (word: string, key?: string | null) => {
+    await page.evaluate(
+      (target) => {
+        const probe = (window as unknown as { probe: Probe }).probe;
+        if (target.key !== undefined) probe.set({ "editor.editGraphicalCodeBlock": target.key });
+        const markdown = "~~~ALPHA beta\nfirst\n~~~\n\n~~~Beta alpha\nsecond\n~~~";
+        probe.documentState.replaceDocument(
+          { markdown, savedMarkdown: markdown, mode: "wysiwyg" },
+          { kind: "command", commandId: "file.open" },
+        );
+        probe.select(target.word);
+      },
+      { word, key },
+    );
+    await content.focus();
+  };
+  await load("first");
+  await page.keyboard.press(mod + "+Shift+Enter");
+  await expect(dialog).toContainText("alpha first");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+
+  await load("second", "Mod-Shift-Y");
+  await page.keyboard.press(mod + "+Shift+Enter");
+  await expect(dialog).toHaveCount(0);
+  await page.keyboard.press(mod + "+Shift+y");
+  await expect(dialog).toContainText("beta second");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+
+  await load("first", null);
+  await page.keyboard.press(mod + "+Shift+y");
+  await page.keyboard.press(mod + "+Shift+Enter");
+  await expect(dialog).toHaveCount(0);
+});

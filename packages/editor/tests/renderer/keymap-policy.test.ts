@@ -95,7 +95,7 @@ function upstreamBinding(chord: string) {
 function applyKeymaps(overrides: Record<string, string | null>) {
   const formatting = new Compartment();
   const editorCompartment = new Compartment();
-  const editorKeymapHooks = { editMermaid: () => false, onToggleSourceMode: () => true };
+  const editorKeymapHooks = { editGraphicalCodeBlock: () => false, onToggleSourceMode: () => true };
   let state = EditorState.create({
     doc: "hello",
     extensions: [
@@ -115,7 +115,7 @@ function applyKeymaps(overrides: Record<string, string | null>) {
   applyEditorKeymapOverrides(
     fakeView as unknown as Parameters<typeof applyEditorKeymapOverrides>[0],
     [formatting, editorCompartment],
-    editorKeymapHooks.editMermaid,
+    editorKeymapHooks.editGraphicalCodeBlock,
     editorKeymapHooks.onToggleSourceMode,
     // 生产里宿主传的是"全部内建键位 + 用户覆盖"的权威表（含 view.toggleSource）
     resolveKeymaps(createBuiltInKeymaps(), overrides),
@@ -238,6 +238,21 @@ describe("格式化键位压过 CodeMirror 默认键位", () => {
     expect(afterReconfigure).toHaveLength(2);
     expect(afterReconfigure[0]).not.toBe(upstream);
     expect(afterReconfigure[1]).toBe(upstream);
+  });
+
+  it.each([null, "", "   "])("unbinds the graphical shortcut with %j", (value) => {
+    const { state } = applyKeymaps({ "editor.editGraphicalCodeBlock": value });
+    expect(bindingsForChord(state, "Mod-Shift-Enter")).toHaveLength(0);
+  });
+
+  it("moves graphical editing to the normalized chord without duplicating search bindings", () => {
+    const { state } = applyKeymaps({ "editor.editGraphicalCodeBlock": "Mod-Shift-Y" });
+    expect(bindingsForChord(state, "Mod-Shift-Enter")).toHaveLength(0);
+    expect(bindingsForChord(state, "Mod-Shift-y").map((binding) => binding.key)).toEqual([
+      "Mod-Shift-y",
+    ]);
+    expect(bindingsForChord(state, "Mod-f")).toHaveLength(1);
+    expect(bindingsForChord(state, "Mod-h")).toHaveLength(1);
   });
 
   it("setKeymaps 解绑 view.toggleSource 后 ⌘/ 不再有绑定（覆盖表是权威表）", () => {

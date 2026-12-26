@@ -45,20 +45,27 @@ describe("键位归属", () => {
     }
   });
 
-  it("内建表里格式化命令、搜索命令与 view.toggleSource 归编辑器，其余归宿主", () => {
+  it("registers a single editor-owned graphical shortcut with standard override semantics", () => {
+    const id = "editor.editGraphicalCodeBlock";
+    const defaults = createBuiltInKeymaps();
+    expect(defaults.filter((entry) => entry.id === id)).toEqual([
+      { id, commandId: id, key: "Mod-Shift-Enter", owner: "editor" },
+    ]);
+    expect(resolveKeymaps(defaults, { [id]: "Mod-Shift-Y" }).get(id)).toBe("Mod-Shift-Y");
+    expect(resolveKeymaps(defaults, { [id]: null }).has(id)).toBe(false);
+  });
+
+  it("内建表中的格式化、搜索、图形编辑与源码切换归编辑器，其余归宿主", () => {
     const editorOwnedIds = new Set([
       "format.bold",
       "format.paragraph",
+      "editor.editGraphicalCodeBlock",
       "editor.find",
       "editor.replace",
       "view.toggleSource",
     ]);
     const others = createBuiltInKeymaps().filter(
-      (entry) =>
-        !entry.id.startsWith("format.") &&
-        entry.id !== "editor.find" &&
-        entry.id !== "editor.replace" &&
-        entry.id !== "view.toggleSource",
+      (entry) => !entry.id.startsWith("format.") && !editorOwnedIds.has(entry.id),
     );
     expect(others.length).toBeGreaterThan(0);
     for (const entry of others) {

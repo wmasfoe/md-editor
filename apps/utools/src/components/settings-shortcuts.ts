@@ -4,7 +4,10 @@
  * 与 Desktop / Web 共用四类唯一归类（文档与视图 / 文本格式 / 段落与插入 / AI 与听写），
  * 由共享 ShortcutSettingsPanel 负责分组隐藏、默认展开与搜索。
  */
+import { createBuiltInKeymaps, resolveKeymaps } from "@md-editor/core";
 import type { ShortcutItemData } from "@md-editor/app-ui/settings";
+
+const graphicalKey = resolveKeymaps(createBuiltInKeymaps()).get("editor.editGraphicalCodeBlock")!;
 
 export const UTOOLS_SHORTCUTS: readonly ShortcutItemData[] = [
   // 文档与视图
@@ -29,6 +32,13 @@ export const UTOOLS_SHORTCUTS: readonly ShortcutItemData[] = [
     id: "window.pasteBack",
     label: "贴回原应用",
     key: "⌘ / Ctrl + Enter",
+    group: "documents",
+  },
+  {
+    id: "editor.editGraphicalCodeBlock",
+    commandId: "editor.editGraphicalCodeBlock",
+    label: "图形化编辑代码块",
+    key: graphicalKey.replace("Mod", "⌘ / Ctrl").split("-").join(" + "),
     group: "documents",
   },
   { id: "editor.find", label: "文档内查找", key: "⌘ / Ctrl + F", group: "documents" },

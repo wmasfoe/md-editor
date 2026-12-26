@@ -181,7 +181,7 @@ export class MermaidBlockWidget extends WidgetType {
     const graphicalEditButton = doc.createElement("button");
     graphicalEditButton.type = "button";
     graphicalEditButton.className = "cm-md-mermaid-toolbar__graphical-edit";
-    graphicalEditButton.setAttribute("aria-keyshortcuts", "Control+Shift+Enter Meta+Shift+Enter");
+    // The configurable editor shortcut acts on the selection, not this record-specific button.
     graphicalEditButton.tabIndex = -1;
     graphicalEditButton.disabled = true;
     const canEditFence =

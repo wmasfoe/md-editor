@@ -35,6 +35,15 @@ function defaultKeyOf(id: string): string {
   return normalizeShortcutKey(key) ?? key;
 }
 
+/** Window alias and macOS-only menu accelerators outside the editable settings list.
+ * The menu parity test checks these against MENU_ACCELERATOR_SHORTCUTS in app_menu.rs. */
+export const CONTINUE_WRITING_ALIAS = "Mod-j";
+export const COMMAND_PALETTE_SHORTCUT = "Mod-k";
+export const MAC_MENU_ONLY_SHORTCUTS = [
+  { id: "view.toggleFocusMode", key: "Mod-Alt-f" },
+  { id: "view.toggleTypewriterMode", key: "Mod-Alt-y" },
+] as const;
+
 /**
  * 内置快捷键配置模版列表
  */
@@ -50,6 +59,12 @@ export const DEFAULT_SHORTCUT_TEMPLATES: readonly Omit<ShortcutSetting, "key">[]
     commandId: "editor.replace",
     label: "文档内替换",
     defaultKey: defaultKeyOf("editor.replace"),
+  },
+  {
+    id: "editor.editGraphicalCodeBlock",
+    commandId: "editor.editGraphicalCodeBlock",
+    label: "图形化编辑代码块",
+    defaultKey: defaultKeyOf("editor.editGraphicalCodeBlock"),
   },
   {
     id: "format.bold",

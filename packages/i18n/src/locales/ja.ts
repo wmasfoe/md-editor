@@ -822,6 +822,7 @@ export const ja: TranslationSchema = {
       "view.showGraph": "ドキュメントの関係を表示",
       "ai.continueWriting": "AI 続きの生成",
       "ai.fixGrammar": "AI 文法・校正",
+      "editor.editGraphicalCodeBlock": "コードブロックを図として編集",
       "editor.find": "ドキュメント内を検索",
       "editor.replace": "ドキュメント内を置換",
       "format.bold": "太字 (Bold)",
