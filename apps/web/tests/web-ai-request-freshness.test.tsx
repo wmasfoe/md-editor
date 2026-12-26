@@ -26,28 +26,25 @@ vi.mock("../src/lib/web-ai-service", () => ({
     continueWriting: mocks.continueWriting,
   },
 }));
-vi.mock("../src/lib/web-file-system", () => ({
-  webFileSystem: {
-    getOpenedFolder: () => null,
-    pickDirectory: async () => ({
-      folder: { tree: { kind: "markdown", path: "/notes/doc.md" } },
-      root: { kind: "directory", name: "notes" },
-    }),
-    commitDirectory: vi.fn(),
-    readFile: async (path: string, { root }: { root: object }) => ({
-      content: "before",
-      target: {
-        kind: "tree",
-        path,
-        root,
-        handle: { kind: "file", name: "doc.md", createWritable: mocks.createWritable },
-      },
-    }),
-    onAssetCacheChange: () => () => undefined,
-    onFolderChange: () => () => undefined,
-    resolveImageSrc: () => "",
-  },
-}));
+vi.hoisted(() => {
+  // Mock only the picker so treeTarget and readHandle use the same handle as the save.
+  vi.stubGlobal("showDirectoryPicker", async () => ({
+    kind: "directory",
+    name: "notes",
+    async *entries() {
+      const name = "doc.md";
+      yield [
+        name,
+        {
+          kind: "file",
+          name,
+          getFile: async () => ({ name, text: async () => "before" }),
+          createWritable: mocks.createWritable,
+        },
+      ];
+    },
+  }));
+});
 vi.mock("../src/lib/theme-manager", () => ({ applyDesktopTheme: () => () => undefined }));
 vi.mock("../src/lib/keyboard-shortcuts", () => ({
   bindWebKeyboardShortcuts: (handlers: WebShortcutHandlers) => {
