@@ -94,10 +94,36 @@ export async function loadAppSettings(): Promise<AppSettings> {
   return normalized;
 }
 
-/**
- * 保存全局设置至本地并同步更新原生应用菜单与广播通知
- */
-export async function saveAppSettings(settings: AppSettings): Promise<AppSettings> {
+interface SettingsSaveOptions {
+  /** Return false if the editing session was superseded while the write was pending. */
+  readonly onWritten: (settings: AppSettings, menuError?: string) => boolean;
+}
+
+type SettingsWriteReceipt =
+  | { readonly status: "saved" }
+  | { readonly status: "writeFailed" | "menuRefreshFailed"; readonly message: string };
+
+export class SettingsWriteUnconfirmedError extends Error {}
+
+interface WrittenSettings {
+  readonly settings: AppSettings;
+  readonly menuError?: string;
+}
+
+// Retain the original rejection for existing callers while exposing the successful write.
+const writesBeforeBroadcastRejection = new WeakMap<object, WrittenSettings>();
+
+export function getWrittenSettings(error: unknown): WrittenSettings | undefined {
+  return typeof error === "object" && error !== null
+    ? writesBeforeBroadcastRejection.get(error)
+    : undefined;
+}
+
+/** 保存全局设置至本地并同步更新原生应用菜单与广播通知。 */
+export async function saveAppSettings(
+  settings: AppSettings,
+  options?: SettingsSaveOptions,
+): Promise<AppSettings> {
   const normalized = normalizeSettings(settings);
   const persisted = toPersistedSettings(normalized);
 
@@ -109,13 +135,39 @@ export async function saveAppSettings(settings: AppSettings): Promise<AppSetting
     endpointKeys: Object.keys(normalized.ai.endpoints),
   });
 
+  let menuError: string | undefined;
   if (isTauri()) {
-    await invoke("save_app_settings_and_update_menu", { settings: persisted });
+    let result: SettingsWriteReceipt | null | undefined;
+    try {
+      result = await invoke("save_app_settings_and_update_menu", { settings: persisted });
+    } catch (cause) {
+      throw new SettingsWriteUnconfirmedError(
+        "无法确认设置是否已保存。请重新打开设置以读取磁盘状态。",
+        { cause },
+      );
+    }
+    if (result?.status === "writeFailed") throw new Error(result.message);
+    if (result?.status === "menuRefreshFailed") menuError = result.message;
+    // The previous command returned void on success.
+    if (result && result.status !== "saved" && result.status !== "menuRefreshFailed") {
+      throw new SettingsWriteUnconfirmedError(
+        "无法确认设置是否已保存。请重新打开设置以读取磁盘状态。",
+      );
+    }
   } else {
     localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(persisted));
   }
 
-  await publishAppSettingsChanged(normalized);
+  if (!options && menuError) throw new Error(menuError);
+  if (options && !options.onWritten(normalized, menuError)) return normalized;
+  try {
+    await publishAppSettingsChanged(normalized);
+  } catch (error) {
+    if (typeof error === "object" && error !== null) {
+      writesBeforeBroadcastRejection.set(error, { settings: normalized, menuError });
+    }
+    throw error;
+  }
   return normalized;
 }
 
@@ -299,11 +351,15 @@ function readLocalSettings(): Partial<PersistedSettings> {
   }
 }
 
-async function publishAppSettingsChanged(settings: AppSettings): Promise<void> {
+export async function publishAppSettingsChanged(settings: AppSettings): Promise<void> {
   if (isTauri()) {
     await emit(APP_SETTINGS_CHANGED_EVENT, settings);
     return;
   }
 
   window.dispatchEvent(new CustomEvent(APP_SETTINGS_CHANGED_EVENT, { detail: settings }));
+}
+
+export async function refreshAppSettingsMenu(): Promise<void> {
+  if (isTauri()) await invoke("reapply_app_menu");
 }

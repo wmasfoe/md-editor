@@ -527,26 +527,76 @@ pub(crate) fn update_recent_files_menu(app: tauri::AppHandle) -> Result<(), Stri
     Ok(())
 }
 
+#[derive(Debug, PartialEq, serde::Serialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub(crate) enum SaveSettingsOutcome {
+    WriteFailed { message: String },
+    MenuRefreshFailed { message: String },
+    Saved,
+}
+
+fn save_settings_then_refresh_menu(
+    write: impl FnOnce() -> Result<(), String>,
+    refresh: impl FnOnce() -> Result<(), String>,
+) -> SaveSettingsOutcome {
+    if let Err(message) = write() {
+        return SaveSettingsOutcome::WriteFailed { message };
+    }
+    match refresh() {
+        Ok(()) => SaveSettingsOutcome::Saved,
+        Err(message) => SaveSettingsOutcome::MenuRefreshFailed { message },
+    }
+}
+
 #[tauri::command]
 pub(crate) fn save_app_settings_and_update_menu(
     app: tauri::AppHandle,
     settings: settings::AppSettings,
-) -> Result<(), String> {
-    settings::save_app_settings(settings)?;
+) -> SaveSettingsOutcome {
+    save_settings_then_refresh_menu(
+        || settings::save_app_settings(settings),
+        || reapply_app_menu(app),
+    )
+}
 
-    #[cfg(target_os = "macos")]
-    {
-        let new_menu =
-            build_app_menu(&app).map_err(|error| format!("Failed to build menu: {error}"))?;
+#[cfg(test)]
+mod settings_save_outcome_tests {
+    use super::*;
 
-        app.set_menu(new_menu)
-            .map_err(|error| format!("Failed to set menu: {error}"))?;
+    #[test]
+    fn write_failure_cannot_refresh_the_menu() {
+        let outcome = save_settings_then_refresh_menu(
+            || Err("write denied".into()),
+            || panic!("cannot refresh the menu after a failed write"),
+        );
+        assert_eq!(
+            serde_json::to_value(outcome).unwrap(),
+            serde_json::json!({ "status": "writeFailed", "message": "write denied" }),
+        );
     }
 
-    #[cfg(not(target_os = "macos"))]
-    let _ = app;
-
-    Ok(())
+    #[test]
+    fn reports_menu_failure_after_commit_and_success_after_both_stages() {
+        let written = std::cell::Cell::new(false);
+        let outcome = save_settings_then_refresh_menu(
+            || {
+                written.set(true);
+                Ok(())
+            },
+            || {
+                assert!(written.get());
+                Err("menu unavailable".into())
+            },
+        );
+        assert_eq!(
+            serde_json::to_value(outcome).unwrap(),
+            serde_json::json!({ "status": "menuRefreshFailed", "message": "menu unavailable" }),
+        );
+        assert_eq!(
+            serde_json::to_value(save_settings_then_refresh_menu(|| Ok(()), || Ok(()))).unwrap(),
+            serde_json::json!({ "status": "saved" }),
+        );
+    }
 }
 
 /// D-2：写入 View 菜单勾选态镜像并重建菜单（macOS）。
