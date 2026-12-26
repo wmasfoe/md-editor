@@ -62,6 +62,7 @@ interface ViewerLayer {
   readonly dialog: HTMLDialogElement;
   readonly host: HTMLElement;
   returnTo: Element | null;
+  resumeOnKey?: boolean;
 }
 
 const layers = new WeakMap<Document, ViewerLayer[]>();
@@ -90,12 +91,19 @@ export function showViewerModal(doc: Document, layer: ViewerLayer, backgroundRoo
 
   let wasTop = false;
   return {
-    owns(event: KeyboardEvent) {
-      // Leave a later, unrelated native modal (and its Escape) alone.
-      return (
-        stack.at(-1) === layer &&
-        dialog.contains((event.target as Node | null) ?? doc.activeElement)
-      );
+    owns(event: KeyboardEvent, canResume: boolean) {
+      if (stack.at(-1) !== layer) return false;
+      const target = (event.target as Node | null) ?? doc.activeElement;
+      if (doc.activeElement && doc.activeElement !== doc.body) layer.resumeOnKey = false;
+      if (dialog.contains(target)) return true;
+      if (!layer.resumeOnKey || !canResume || event.defaultPrevented || target !== doc.body) {
+        return false;
+      }
+      // :modal also matches a covered viewer. Only the interactive top layer
+      // can actually take focus, so leave a host dialog's keys alone.
+      if (!dialog.matches(":modal") || !tryFocus(doc, dialog)) return false;
+      layer.resumeOnKey = false;
+      return true;
     },
     remove() {
       const index = stack.indexOf(layer);
@@ -108,11 +116,17 @@ export function showViewerModal(doc: Document, layer: ViewerLayer, backgroundRoo
       // automatic focus restoration of close(), including on widget teardown.
       dialog.remove();
       unlock();
+      // Teardown skips restoreFocus. Defer recovery until a navigation key,
+      // without keeping the destroyed widget or its callback alive.
+      const parent = stack.at(-1);
+      if (wasTop && parent) parent.resumeOnKey = true;
     },
     restoreFocus(restore?: () => void) {
       // The session skips this step on teardown. A normal close out of order
       // must also leave focus with the active layer.
       if (!wasTop) return;
+      const parent = stack.at(-1);
+      if (parent) parent.resumeOnKey = false;
       if (!stack.length && restore) return restore();
       if (tryFocus(doc, layer.returnTo)) return;
       // DOM order does not reflect top-layer order. The browser rejects
