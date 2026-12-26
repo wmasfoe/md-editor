@@ -10,6 +10,7 @@ import type { DocumentState } from "@md-editor/core";
 import {
   createCodeMirrorEditorBridge,
   type CodeMirrorEditorBridge,
+  type CodeMirrorEditorBridgeOptions,
   type MdxComponentsLookup,
   type CodeMirrorEditorClipboardWriter,
   type CodeMirrorEditorExternalEditSettlement,
@@ -30,6 +31,10 @@ import type {
   SyntaxPluginHostPorts,
 } from "@md-editor/plugin-sdk/syntax";
 import type { MarkdownLintEngine } from "../lint/engine.ts";
+import {
+  dynamicEditorMessageTranslator,
+  type EditorMessageTranslationOptions,
+} from "../plugins/editor-messages.ts";
 import "./CodeMirrorEditor.css";
 
 export interface CodeMirrorEditorProps {
@@ -181,21 +186,22 @@ export function CodeMirrorEditor({
       throw new Error("CodeMirrorEditor requires a mounted host element.");
     }
 
-    // The bridge captures its ports once. Resolve both translators at call time so
-    // the existing language transaction sees replacements and removals alike.
-    const hostPorts = callbacksRef.current.syntaxPluginHostPorts;
+    // Resolve the latest props when the existing language transaction renders editor labels.
     const translate: EditorMessageTranslator = (key, fallback) => {
-      const current = callbacksRef.current;
-      const translator =
-        current.syntaxPluginHostPorts?.translateEditorMessage ?? current.translateEditorMessage;
-      return translator?.(key, fallback) ?? fallback;
+      const { syntaxPluginHostPorts: hostPorts, translateEditorMessage: editorTranslate } =
+        callbacksRef.current;
+      const hostTranslate = hostPorts?.translateEditorMessage;
+      return (
+        (hostTranslate
+          ? hostTranslate.call(hostPorts, key, fallback)
+          : editorTranslate?.(key, fallback)) ?? fallback
+      );
     };
-    const bridge = createCodeMirrorEditorBridge({
+    const options: CodeMirrorEditorBridgeOptions & EditorMessageTranslationOptions = {
       parent,
       injectStyles,
       styleNonce,
-      // Omitted ports enable renderer defaults, while an explicit {} disables them.
-      syntaxPluginHostPorts: hostPorts && { ...hostPorts, translateEditorMessage: translate },
+      syntaxPluginHostPorts: callbacksRef.current.syntaxPluginHostPorts,
       focusDimOpacity: callbacksRef.current.focusDimOpacity,
       markdownlint: callbacksRef.current.markdownlint,
       document,
@@ -231,8 +237,9 @@ export function CodeMirrorEditor({
       suggestionLabels: callbacksRef.current.suggestionLabels,
       enableMarkdownLint: callbacksRef.current.enableMarkdownLint,
       language: callbacksRef.current.language,
-      translateEditorMessage: translate,
-    });
+      [dynamicEditorMessageTranslator]: translate,
+    };
+    const bridge = createCodeMirrorEditorBridge(options);
     bridgeRef.current = bridge;
     callbacksRef.current.onRendererPortsChange?.(bridge.ports);
 

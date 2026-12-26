@@ -54,6 +54,10 @@ import type {
 import type { Disposable } from "@md-editor/plugin-sdk";
 import type { MarkdownLintRunResult, MarkdownLintFixAllResult } from "./lint/commands.ts";
 import type { MarkdownLintEngine } from "./lint/engine.ts";
+import {
+  dynamicEditorMessageTranslator,
+  type EditorMessageTranslationOptions,
+} from "./plugins/editor-messages.ts";
 import type { Diagnostic } from "@codemirror/lint";
 import type { DocumentLinterOptions } from "./lint/types.ts";
 import {
@@ -389,7 +393,9 @@ export function createCodeMirrorEditorBridge(
   // 用可回填的引用持有，避免先有鸡还是先有蛋。
   const toggleSourceMode = { current: (): boolean => false };
 
-  const rendererOptions: CodeMirrorRendererOptions = {
+  const translationOptions: CodeMirrorEditorBridgeOptions & EditorMessageTranslationOptions =
+    options;
+  const rendererOptions: CodeMirrorRendererOptions & EditorMessageTranslationOptions = {
     parent: options.parent,
     injectStyles: options.injectStyles,
     styleNonce: options.styleNonce,
@@ -398,6 +404,7 @@ export function createCodeMirrorEditorBridge(
     markdownlint: options.markdownlint,
     language: options.language,
     translateEditorMessage: options.translateEditorMessage,
+    [dynamicEditorMessageTranslator]: translationOptions[dynamicEditorMessageTranslator],
     initialSnapshot: options.document.getSnapshot(),
     // Older custom states remain valid, but cannot authorize guarded graphical edits.
     isDocumentBusy: () => options.document.isMutationBusy?.() ?? true,

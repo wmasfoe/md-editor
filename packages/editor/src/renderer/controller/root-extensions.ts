@@ -33,8 +33,12 @@ import { createModeExtensions, editorModeField } from "../../mode.ts";
 import { normalizeLineEndings } from "@md-editor/shared";
 import type { DocumentSnapshot } from "@md-editor/core";
 
-import type { SyntaxPluginRegistry } from "@md-editor/plugin-sdk/syntax";
-import { createDefaultSyntaxPluginHostPorts } from "../../plugins/syntax-plugin-ports.ts";
+import type {
+  EditorMessageTranslator,
+  SyntaxPluginHostPorts,
+  SyntaxPluginRegistry,
+} from "@md-editor/plugin-sdk/syntax";
+import { editorMessageTranslatorFacet } from "../../plugins/editor-messages.ts";
 import { blockToolbarExtension } from "../../wysiwyg/blocks/block-toolbar.ts";
 import { codeBlockSelectionExtension } from "../../wysiwyg/editing/code-block-selection.ts";
 import { initialCodeBlockLineNumbersFacet } from "../../wysiwyg/projections/code-block-projection.ts";
@@ -76,8 +80,10 @@ export interface RootExtensionContext {
   readonly handleViewUpdate: (update: ViewUpdate) => void;
   readonly options: CodeMirrorRendererOptions;
   readonly startComposition: () => void;
+  readonly syntaxPluginHostPorts: SyntaxPluginHostPorts;
   readonly syntaxRegistry: SyntaxPluginRegistry;
   readonly syntaxRegistryCompartment: Compartment;
+  readonly translateEditorMessage: EditorMessageTranslator | undefined;
   readonly wysiwygDiagnostics: WysiwygDiagnostics;
 }
 export function createRootExtensions(context: RootExtensionContext): readonly Extension[] {
@@ -99,10 +105,8 @@ export function createRootExtensions(context: RootExtensionContext): readonly Ex
     ),
     context.syntaxRegistryCompartment.of(syntaxPluginRegistryFacet.of(context.syntaxRegistry)),
     // 语法插件宿主端口：以 facet 值注入渲染器能力，插件不再 import 渲染器。
-    syntaxPluginHostPortsFacet.of(
-      context.options.syntaxPluginHostPorts ??
-        createDefaultSyntaxPluginHostPorts(context.options.translateEditorMessage),
-    ),
+    syntaxPluginHostPortsFacet.of(context.syntaxPluginHostPorts),
+    editorMessageTranslatorFacet.of(context.translateEditorMessage),
     codeBlockTokenHighlighting,
     provideWysiwygDiagnostics(context.wysiwygDiagnostics),
     context.options.resolveImagePreview

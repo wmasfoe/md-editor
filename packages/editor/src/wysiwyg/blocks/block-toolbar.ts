@@ -7,7 +7,7 @@ import {
   type DecorationSet,
   type ViewUpdate,
 } from "@codemirror/view";
-import { syntaxPluginHostPortsFacet } from "@md-editor/plugin-sdk/syntax";
+import { readEditorMessageTranslator } from "../../plugins/editor-messages.ts";
 import { readBlockRanges, type BlockRange } from "./block-move.ts";
 import { blockWidgetCoveredRanges, projectionStateChanged } from "../state/projection-field.ts";
 import {
@@ -52,9 +52,9 @@ export const DEFAULT_FOLD_TOGGLE_LABELS: FoldToggleLabels = Object.freeze({
   collapse: "Collapse",
 });
 
-/** 从宿主端口 facet 读取 translator；未注入时退回英文。 */
+/** 读取编辑器文案 translator；未注入时退回英文。 */
 function resolveFoldToggleLabels(state: EditorState): FoldToggleLabels {
-  const translate = state.facet(syntaxPluginHostPortsFacet).translateEditorMessage;
+  const translate = readEditorMessageTranslator(state);
   if (!translate) return DEFAULT_FOLD_TOGGLE_LABELS;
   return {
     expand: translate("editor.fold.expand", DEFAULT_FOLD_TOGGLE_LABELS.expand),

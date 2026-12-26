@@ -39,6 +39,7 @@ import type {
 } from "@md-editor/plugin-sdk/syntax";
 import type { Disposable } from "@md-editor/plugin-sdk";
 import { SyntaxPluginRegistry } from "@md-editor/plugin-sdk/syntax";
+import { resolveEditorMessageTranslator } from "../plugins/editor-messages.ts";
 import {
   suggestionLabelsFacet,
   type SuggestionInput,
@@ -214,12 +215,12 @@ export class CodeMirrorRendererController {
     });
     const initialPlugins = options.plugins ?? [];
     this.#syntaxRegistry = new SyntaxPluginRegistry(initialPlugins);
+    const translateEditorMessage = resolveEditorMessageTranslator(options);
     this.#graphicalCodeEditors = new GraphicalCodeEditorCoordinator({
       view: () => this.#view,
       registry: this.#syntaxRegistry,
       parent: options.parent,
-      translateEditorMessage:
-        options.syntaxPluginHostPorts?.translateEditorMessage ?? options.translateEditorMessage,
+      translateEditorMessage,
       getDocumentState: () => ({
         documentGeneration: this.#documentGeneration,
         contentRevision: this.#contentRevision,
@@ -245,13 +246,12 @@ export class CodeMirrorRendererController {
       formattingKeymapCompartment: this.#formattingKeymapCompartment,
       editorKeymapCompartment: this.#editorKeymapCompartment,
       handleViewUpdate: (update) => this.#handleViewUpdate(update),
-      options: {
-        ...options,
-        syntaxPluginHostPorts: this.#graphicalCodeEditors.hostPorts(options.syntaxPluginHostPorts),
-      },
+      options,
       startComposition: () => startComposition(this.#documentProtocolContext()),
+      syntaxPluginHostPorts: this.#graphicalCodeEditors.hostPorts(options.syntaxPluginHostPorts),
       syntaxRegistry: this.#syntaxRegistry,
       syntaxRegistryCompartment: this.#syntaxRegistryCompartment,
+      translateEditorMessage,
       wysiwygDiagnostics: this.#wysiwygDiagnostics,
     });
 

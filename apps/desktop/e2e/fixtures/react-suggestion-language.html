@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <title>React suggestion language</title>
+  <main id="editor"></main>
+  <script type="module">
+    import { Compartment, EditorState, StateEffect } from "@codemirror/state";
+    import { EditorView } from "@codemirror/view";
+    import { createDocumentState } from "@md-editor/core";
+    import { CodeMirrorEditor } from "@md-editor/editor/react";
+    import { createI18nScope } from "@md-editor/i18n";
+    import { createElement } from "react";
+    import { flushSync } from "react-dom";
+    import { createRoot } from "react-dom/client";
+
+    const host = document.getElementById("editor");
+    const root = createRoot(host);
+    const doc = createDocumentState({ markdown: "old text", mode: "wysiwyg" });
+    const i18n = createI18nScope().ensureI18nInitialized("en");
+    const accepted = [];
+    let ports;
+    let connections = 0;
+    function render(language, source) {
+      const t = i18n.getFixedT(language);
+      const translate = (key, fallback) => t(key, { defaultValue: fallback });
+      flushSync(() => {
+        root.render(
+          createElement(CodeMirrorEditor, {
+            document: doc,
+            language,
+            syntaxPluginHostPorts: Object.freeze(
+              source === "plugin" ? { translateEditorMessage: translate } : {},
+            ),
+            translateEditorMessage: source === "editor" ? translate : undefined,
+            onRendererPortsChange(next) {
+              ports = next;
+              if (next) connections++;
+            },
+            onSuggestionAccepted: ({ id }) => accepted.push(id),
+          }),
+        );
+      });
+    }
+    render("zh", "plugin");
+    const content = host.querySelector(".cm-content");
+    const view = EditorView.findFromDOM(content);
+    const readOnly = new Compartment();
+    view.dispatch({ effects: StateEffect.appendConfig.of(readOnly.of([])) });
+    ports.setSelection(8, 8);
+
+    window.suggestionLanguage = {
+      render,
+      setReadOnly(locked) {
+        view.dispatch({ effects: readOnly.reconfigure(EditorState.readOnly.of(locked)) });
+      },
+      showSuggestion() {
+        ports.setSelection(0, 3);
+        ports.showSuggestion({
+          items: [
+            { id: "first", from: 0, to: 3, originalText: "old", text: "new" },
+            { id: "second", from: 4, to: 8, originalText: "text", text: "copy" },
+          ],
+        });
+      },
+      snapshot() {
+        return {
+          accepted,
+          connections,
+          sameView: host.querySelector(".cm-content") === content,
+          markdown: doc.getSnapshot().markdown,
+          queue: ports.getSuggestion(),
+          selection: ports.getSelectionSnapshot(),
+        };
+      },
+      undo: () => ports.undo(),
+      redo: () => ports.redo(),
+    };
+  </script>
+</html>
