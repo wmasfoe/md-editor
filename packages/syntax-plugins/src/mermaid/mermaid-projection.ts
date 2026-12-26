@@ -4,6 +4,7 @@ import {
   syntaxPluginHostPortsFacet,
   syntaxPluginTranslatorFacet,
   type MarkdownRangeRecord,
+  type MediaViewerHandle,
   type SyntaxPluginHostPorts,
 } from "@md-editor/plugin-sdk/syntax";
 import { renderMermaidSvg } from "./mermaid-loader.ts";
@@ -207,6 +208,9 @@ export class MermaidBlockWidget extends WidgetType {
     let inspectionReason: (() => string) | undefined;
     let renderErrorMessage: (() => string) | undefined;
     let disposed = false;
+    // This closure belongs to the DOM, so reprojecting the widget keeps its viewer owner.
+    let closeOwnedViewer: ((replacement?: MediaViewerHandle) => void) | undefined;
+    let openingViewer = false;
 
     const refresh = (): void => {
       const ports = readHostPorts();
@@ -307,6 +311,9 @@ export class MermaidBlockWidget extends WidgetType {
       refresh,
       dispose: () => {
         disposed = true;
+        const close = closeOwnedViewer;
+        closeOwnedViewer = undefined;
+        close?.();
       },
       render: (nextIsDark) => {
         const generation = ++renderState.generation;
@@ -369,23 +376,55 @@ export class MermaidBlockWidget extends WidgetType {
      */
     const openViewer = (): void => {
       const svg = renderedSvgByDom.get(container);
-      if (disposed || !svg?.trim()) {
+      const ports = readHostPorts();
+      if (disposed || openingViewer || !svg?.trim() || !ports.openMediaViewer) {
         return;
       }
-      // CodeMirror can reuse this DOM after reconfiguring the host ports.
-      readHostPorts().openMediaViewer?.({
-        document: doc,
-        host: wrapper,
-        content: { kind: "svg", svg, label: text("diagramLabel", "Mermaid 图表") },
-        // Fit the whole diagram, not just its width. A tall flowchart or a wide
-        // sequence diagram is taller/wider than the viewport, and width-fitting
-        // scaled it to ~4x and pushed most nodes off-screen. Users can still
-        // zoom in with the wheel; the initial view must show the entire graph.
-        fit: "contain",
-        zoomPan: {},
-        takeFocus: true,
-        restoreFocus: () => view.focus(),
-      });
+
+      let handle: MediaViewerHandle | undefined;
+      let closed = false;
+      const close = (replacement?: MediaViewerHandle) => {
+        if (closed) return;
+        closed = true;
+        const opened = handle;
+        handle = undefined;
+        if (opened !== replacement) opened?.close({ restoreFocus: false });
+      };
+
+      openingViewer = true;
+      try {
+        const opened = ports.openMediaViewer({
+          document: doc,
+          host: wrapper,
+          content: { kind: "svg", svg, label: text("diagramLabel", "Mermaid 图表") },
+          // Fit the whole diagram so tall flowcharts and wide sequences stay in view.
+          fit: "contain",
+          zoomPan: {},
+          takeFocus: true,
+          restoreFocus: () => {
+            if (closed) return;
+            closed = true;
+            handle = undefined;
+            if (closeOwnedViewer === close) {
+              closeOwnedViewer = undefined;
+              if (!disposed && !openingViewer) view.focus();
+            }
+          },
+        });
+        if (!closed) handle = opened;
+      } finally {
+        openingViewer = false;
+      }
+
+      if (disposed) {
+        // A host can synchronously unmount the widget while opening its viewer.
+        close();
+        return;
+      }
+      const previous = closeOwnedViewer;
+      closeOwnedViewer = closed ? undefined : close;
+      // Let the opener transfer focus within the modal stack before retiring the old handle.
+      previous?.(handle);
     };
 
     container.addEventListener("click", (event) => {
@@ -446,19 +485,17 @@ export class MermaidBlockWidget extends WidgetType {
     }
     stopObservingDocumentTheme(dom.ownerDocument, dom);
     const renderState = renderStateByWrapper.get(dom);
+    renderStateByWrapper.delete(dom);
     if (renderState) {
       renderState.generation++;
       renderState.dispose();
     }
-    renderStateByWrapper.delete(dom);
-    // 浮层句柄按 host DOM 键控：CM6 复用 DOM 时会丢弃旧实例且不调其 destroy ⇒ 必须按 DOM 关闭
     const view =
       EditorView.findFromDOM(dom) ??
       (typeof dom.closest === "function" && dom.closest(".cm-editor")
         ? EditorView.findFromDOM(dom.closest(".cm-editor") as HTMLElement)
         : null);
     if (view) {
-      view.state.facet(syntaxPluginHostPortsFacet).closeMediaViewerFor?.(dom);
       scheduleHeightMeasure(view, `mermaid-destroy-${this.recordId}`);
     }
   }

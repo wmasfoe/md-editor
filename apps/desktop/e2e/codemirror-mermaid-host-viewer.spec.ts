@@ -1,10 +1,19 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
+
+type ViewerHost = "default" | "empty" | "other";
 
 declare global {
   interface Window {
     mermaidHostViewer: {
       calls: { name: string; kind: string }[];
       replacePorts(kind: "non-enumerable" | "empty"): boolean;
+    };
+    viewerOwnership: {
+      calls: [string, string, boolean?][];
+      mount(id: string, host?: ViewerHost, readOnly?: boolean): void;
+      change(id: string, host: ViewerHost): void;
+      remove(id: string): void;
+      markdown(id: string): string;
     };
   }
 }
@@ -41,3 +50,148 @@ test("Mermaid clicks call the current frozen host viewer once and tolerate its r
   expect(await calls()).toEqual(opened);
   expect(errors).toEqual([]);
 });
+
+const ownershipFixture = "/e2e/fixtures/mermaid-viewer-ownership.html";
+const viewers = (page: Page) => page.locator("dialog.cm-md-media-viewer");
+const diagram = (page: Page, id: string) => page.locator(`#${id} .cm-md-mermaid-container`);
+const content = (page: Page, id: string) => page.locator(`#${id} .cm-content`);
+
+async function openDiagram(page: Page, id: string) {
+  const block = diagram(page, id);
+  await expect(block.locator("svg")).toBeVisible();
+  await block.click();
+  await expect(viewers(page).last()).toBeFocused();
+}
+
+for (const host of ["default", "empty", "other"] as const) {
+  test(`unmount releases the default viewer when the current ports are ${host}`, async ({
+    page,
+  }) => {
+    await page.goto(ownershipFixture);
+    await page.evaluate(() => window.viewerOwnership.mount("old"));
+    await openDiagram(page, "old");
+    await expect(page.locator("#editors")).toHaveAttribute("inert", "");
+
+    await page.evaluate((nextHost) => {
+      if (nextHost !== "default") window.viewerOwnership.change("old", nextHost);
+    }, host);
+    await expect(viewers(page)).toHaveCount(1);
+    await page.evaluate(() => {
+      window.viewerOwnership.remove("old");
+      window.viewerOwnership.mount("new");
+    });
+    await expect(viewers(page)).toHaveCount(0);
+    expect(await page.locator("#editors").getAttribute("inert")).toBeNull();
+    await expect(page.locator("#prelocked")).toHaveAttribute("inert", "");
+    expect(await page.evaluate(() => window.viewerOwnership.calls)).toEqual([]);
+
+    // No Escape is needed between unmount and the first interaction with the new editor.
+    await content(page, "new").locator(".cm-line").first().click();
+    await page.keyboard.type("!");
+    await expect
+      .poll(() => page.evaluate(() => window.viewerOwnership.markdown("new")))
+      .toContain("!");
+    await openDiagram(page, "new");
+    await page.keyboard.press("Escape");
+    await expect(viewers(page)).toHaveCount(0);
+    await expect(content(page, "new")).toBeFocused();
+  });
+}
+
+test("manual dismissal clears ownership and later swaps release the remounted viewer once", async ({
+  page,
+}) => {
+  await page.goto(ownershipFixture);
+  await page.evaluate(() => window.viewerOwnership.mount("old", "other", true));
+  await openDiagram(page, "old");
+  await page.keyboard.press("Escape");
+  await expect(viewers(page)).toHaveCount(0);
+  await expect(content(page, "old")).toBeFocused();
+  await page.evaluate(() => {
+    window.viewerOwnership.change("old", "empty");
+    window.viewerOwnership.remove("old");
+    window.viewerOwnership.mount("old", "other");
+  });
+  expect(await page.evaluate(() => window.viewerOwnership.calls)).toEqual([
+    ["open", "Other viewer"],
+  ]);
+
+  await openDiagram(page, "old");
+  await page.evaluate(() => {
+    for (const host of ["empty", "default", "other", "empty"] as const) {
+      window.viewerOwnership.change("old", host);
+    }
+    window.viewerOwnership.remove("old");
+    window.viewerOwnership.mount("old");
+  });
+  await expect(viewers(page)).toHaveCount(0);
+  expect(await page.evaluate(() => window.viewerOwnership.calls)).toEqual([
+    ["open", "Other viewer"],
+    ["open", "Other viewer"],
+    ["close", "Other viewer", false],
+  ]);
+  await openDiagram(page, "old");
+  await page.keyboard.press("Escape");
+  await expect(viewers(page)).toHaveCount(0);
+});
+
+test("a different opener can replace the viewer for the same diagram without closing the new instance", async ({
+  page,
+}) => {
+  await page.goto(ownershipFixture);
+  await page.evaluate(() => window.viewerOwnership.mount("one"));
+  await openDiagram(page, "one");
+  await page.evaluate(() => window.viewerOwnership.change("one", "other"));
+  // Host activation can be programmatic while the native dialog blocks pointer input behind it.
+  await page
+    .locator("#one .cm-md-mermaid-toolbar__viewer")
+    .evaluate((button: HTMLButtonElement) => button.click());
+  await expect(viewers(page)).toHaveCount(1);
+  await expect(viewers(page)).toHaveAccessibleName("Other viewer");
+  await page.keyboard.press("Escape");
+  await expect(viewers(page)).toHaveCount(0);
+  await expect(content(page, "one")).toBeFocused();
+});
+
+for (const upper of ["editor", "host dialog"] as const) {
+  test(`unmount preserves a covering ${upper} and its keyboard isolation`, async ({ page }) => {
+    await page.goto(ownershipFixture);
+    await page.evaluate(() => {
+      window.viewerOwnership.mount("lower");
+      window.viewerOwnership.mount("upper", "other");
+    });
+    await expect(diagram(page, "upper").locator("svg")).toBeVisible();
+    await openDiagram(page, "lower");
+    if (upper === "editor") {
+      // A host can open the second viewer while native input is isolated to the first.
+      await page
+        .locator("#upper .cm-md-mermaid-toolbar__viewer")
+        .evaluate((button: HTMLButtonElement) => button.click());
+      await expect(viewers(page)).toHaveCount(2);
+    } else {
+      await page.locator("#cover").evaluate((dialog: HTMLDialogElement) => dialog.showModal());
+    }
+    const covering = upper === "editor" ? viewers(page).last() : page.locator("#cover");
+    if (upper === "editor") await page.keyboard.press("Tab");
+    const focus = covering.getByRole("button").first();
+    await expect(focus).toBeFocused();
+    await page.evaluate(() => {
+      window.viewerOwnership.change("lower", "empty");
+      window.viewerOwnership.remove("lower");
+      window.viewerOwnership.mount("new");
+    });
+
+    await expect(viewers(page)).toHaveCount(upper === "editor" ? 1 : 0);
+    await expect(covering).toBeVisible();
+    await expect(focus).toBeFocused();
+    expect(await page.locator("#editors").getAttribute("inert")).toBe(
+      upper === "editor" ? "" : null,
+    );
+    await content(page, "new").evaluate((element: HTMLElement) => element.focus());
+    await expect(focus).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(covering).toBeHidden();
+    expect(await page.locator("#editors").getAttribute("inert")).toBeNull();
+    await expect(page.locator("#prelocked")).toHaveAttribute("inert", "");
+  });
+}
