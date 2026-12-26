@@ -1097,6 +1097,8 @@ export const ja: TranslationSchema = {
       refreshTreeFailed: "ファイルツリーを更新できませんでした",
       openFileFailed: "ファイルを開けませんでした",
       readFileFailed: "ファイルを読み込めませんでした",
+      reopenNewerInput:
+        "現在の編集内容を保持するため、ファイルを開き直しませんでした。もう一度保存するか、現在の文書をエクスポートしてください。",
       kindMdx: "MDX ファイル",
       kindMarkdown: "Markdown ファイル",
       kindImage: "画像ファイル",

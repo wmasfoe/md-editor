@@ -62,22 +62,53 @@ export class WebDocumentSession {
     this.choice++;
   }
 
-  public beginChoice() {
+  private startChoice() {
     const choice = ++this.choice;
     const before = this.document.getSnapshot();
-    return () => {
-      const now = this.document.getSnapshot();
-      return (
-        choice === this.choice &&
-        now.documentGeneration === before.documentGeneration &&
-        now.contentRevision === before.contentRevision
-      );
+    const ownsChoice = (now = this.document.getSnapshot()) =>
+      choice === this.choice && now.documentGeneration === before.documentGeneration;
+    return {
+      ownsChoice,
+      current: () => {
+        const now = this.document.getSnapshot();
+        return ownsChoice(now) && now.contentRevision === before.contentRevision;
+      },
     };
   }
 
-  public async open(request: OpenRequest): Promise<boolean> {
-    const current = this.beginChoice();
-    const started = this.recovery.latest(this.document.getSnapshot());
+  public beginChoice() {
+    return this.startChoice().current;
+  }
+
+  public async open(request: OpenRequest, onNewerInput?: () => void): Promise<boolean> {
+    const { current, ownsChoice } = this.startChoice();
+    const snapshot = this.document.getSnapshot();
+    const started = this.recovery.latest(snapshot);
+    const active =
+      !this.blocked && this.generation === snapshot.documentGeneration
+        ? this.target?.handle
+        : undefined;
+    const notify =
+      active && (request.kind === "single" || (request.kind === "tree" && !request.created))
+        ? onNewerInput
+        : undefined;
+    let selected: FileSystemFileHandleLike | undefined;
+    let validRead: (() => boolean) | undefined;
+    const canReport = () => ownsChoice() && validRead?.() !== false;
+    const reportEditDuringReopen = async (): Promise<false> => {
+      // 当前选择只因编辑过期时，仍需确认选中的是原件。等身份比较返回后再次核对选择。
+      if (
+        notify &&
+        active &&
+        selected &&
+        canReport() &&
+        (await compareEntries(active, selected)) === "same" &&
+        canReport()
+      ) {
+        notify();
+      }
+      return false;
+    };
     try {
       const folder = request.kind === "folder" ? await this.fs.pickDirectory() : null;
       if (!current() || (request.kind === "folder" && !folder)) return false;
@@ -89,8 +120,8 @@ export class WebDocumentSession {
         return true;
       }
 
-      let validRead = current;
       const read = async (handle: FileSystemFileHandleLike) => {
+        selected = handle;
         if (this.mutation && !(await this.mutation.allows(handle))) {
           // 用户已完成选择。明确告知忙碌条目，避免误以为编辑器已经切换到它。
           throw new Error(`${handle.name} · ${t("editor.diagram.readOnly")}`);
@@ -105,7 +136,8 @@ export class WebDocumentSession {
       const opened = tree
         ? { target: tree, ...(await read(tree.handle)) }
         : await this.fs.openSingleFile(read);
-      if (!opened || opened.content === undefined || !current()) return false;
+      if (!current()) return reportEditDuringReopen();
+      if (!opened || opened.content === undefined) return false;
       const { target, content } = opened;
       const same =
         !this.blocked &&
@@ -115,13 +147,17 @@ export class WebDocumentSession {
       const recovery = target.handle
         ? await this.recovery.prepare(target.handle, content, before, opened.raw)
         : null;
-      if (recovery?.newerInput || (same && started && before.contentRevision > started.revision))
+      if (!current()) return reportEditDuringReopen();
+      if (validRead?.() === false) return false;
+      if (recovery?.newerInput || (same && started && before.contentRevision > started.revision)) {
+        notify?.();
         return false;
+      }
       if (created && tree) {
         if (content !== "") throw new Error(t("toasts.externalChangeLoadFailed"));
         await this.fs.verifyCreated(created, tree.handle);
       }
-      if (!current() || !validRead()) return false;
+      if (!current() || validRead?.() === false) return false;
       const leaving = this.document.getSnapshot();
       const result = this.document.replaceDocument(
         {

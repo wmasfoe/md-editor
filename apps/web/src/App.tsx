@@ -246,23 +246,27 @@ function MainWebEditorApp({
     }
   }, [session, showToast, t]);
 
+  const handleReopenBlocked = useCallback(() => {
+    showToast(t("web.header.reopenNewerInput"));
+  }, [showToast, t]);
+
   const handleOpenSingleFile = useCallback(async () => {
     try {
-      if (await session.open({ kind: "single" })) setOpenedAsset(null);
+      if (await session.open({ kind: "single" }, handleReopenBlocked)) setOpenedAsset(null);
     } catch (err: unknown) {
       showToast(getErrorMessage(err) || t("web.header.openFileFailed"));
     }
-  }, [session, showToast, t]);
+  }, [session, handleReopenBlocked, showToast, t]);
 
   const handleOpenFile = useCallback(
     async (path: string) => {
       try {
-        if (await session.open({ kind: "tree", path })) setOpenedAsset(null);
+        if (await session.open({ kind: "tree", path }, handleReopenBlocked)) setOpenedAsset(null);
       } catch (err: unknown) {
         showToast(getErrorMessage(err) || t("web.header.readFileFailed"));
       }
     },
-    [session, showToast, t],
+    [session, handleReopenBlocked, showToast, t],
   );
 
   // 点击打开图片资源预览

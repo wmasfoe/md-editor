@@ -1091,6 +1091,8 @@ export const en: TranslationSchema = {
       refreshTreeFailed: "Could not refresh the file tree",
       openFileFailed: "Could not open the file",
       readFileFailed: "Could not read the file",
+      reopenNewerInput:
+        "Reopening was stopped to keep your newer edits. Try saving again or export the current document.",
       kindMdx: "MDX file",
       kindMarkdown: "Markdown file",
       kindImage: "Image file",

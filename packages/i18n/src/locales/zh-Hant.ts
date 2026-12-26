@@ -1051,6 +1051,7 @@ export const zhHant: TranslationSchema = {
       refreshTreeFailed: "重新整理檔案樹失敗",
       openFileFailed: "開啟檔案失敗",
       readFileFailed: "讀取檔案失敗",
+      reopenNewerInput: "已停止重新開啟，並保留目前較新的編輯。你可以重試儲存，或匯出目前的文件。",
       kindMdx: "MDX 檔案",
       kindMarkdown: "Markdown 檔案",
       kindImage: "圖片檔案",
