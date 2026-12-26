@@ -8,6 +8,17 @@ async function select(page: Page, start: number, end = start) {
   });
 }
 
+async function setReadOnly(page: Page, value: boolean) {
+  const actual = await page.evaluate(
+    async ({ modulePath, readOnly }) => {
+      const fixture = await import(modulePath);
+      return fixture.setReadOnly(readOnly);
+    },
+    { modulePath: "/e2e/fixtures/block-insertion-view.ts", readOnly: value },
+  );
+  expect(actual).toBe(value);
+}
+
 async function openInsertion(page: Page, command: string) {
   await page.evaluate((id) => window.__MD_EDITOR_E2E__!.dispatchCommand(id), command);
   return page.getByRole("dialog");
@@ -103,7 +114,11 @@ for (const command of ["table.insert", "mdx.openComponentMenu"]) {
       original.snapshot.documentGeneration,
     );
     expect(switched.snapshot.markdown).toBe(original.snapshot.markdown);
+    await setReadOnly(page, true);
     await confirm.click();
+    await expect(page.locator('[role="alert"]')).toContainText(
+      "文档已变化，请重新打开插入窗口后重试。",
+    );
     await expect(dialog).toBeVisible();
     const after = await diagnostics();
     expect(after.snapshot).toEqual(switched.snapshot);
@@ -206,4 +221,84 @@ for (const [columns, rows] of [
     await page.keyboard.press(`${MOD_KEY}+z`);
     await expect.poll(() => readDoc(page)).toBe("");
   });
+}
+
+const readOnlyNotice = "文档处于只读状态，无法插入内容。";
+for (const mode of ["source", "wysiwyg"] as const) {
+  for (const insertion of [
+    { name: "插入表格", hotkey: "Alt+t", confirm: "确定", inserted: /^\|/u },
+    { name: "插入 MDX 组件", hotkey: "Shift+m", confirm: "Callout", inserted: /^<Callout /u },
+  ]) {
+    for (const entry of ["menu", "hotkey"] as const) {
+      test(`${entry} blocks read-only ${insertion.name} in ${mode}`, async ({ page }) => {
+        await openFullApp(page);
+        await loadDoc(page, "draft");
+        await page.evaluate((editorMode) => window.__MD_EDITOR_E2E__!.setMode(editorMode), mode);
+        await select(page, 0);
+        await setReadOnly(page, true);
+        const dispatch = async () => {
+          if (entry === "hotkey") {
+            await page.keyboard.press(`${MOD_KEY}+${insertion.hotkey}`);
+          } else {
+            await page.keyboard.press(`${MOD_KEY}+k`);
+            await page.getByRole("textbox", { name: "命令搜索" }).fill(insertion.name);
+            await page.getByRole("button", { name: new RegExp(insertion.name) }).click();
+          }
+        };
+        await dispatch();
+        const dialog = page.getByRole("dialog");
+        const toast = page.locator('[role="alert"]');
+        await expect(toast).toContainText(readOnlyNotice);
+        await expect(dialog).toBeHidden();
+        expect(await readDoc(page)).toBe("draft");
+
+        await setReadOnly(page, false);
+        await select(page, 0, 5);
+        await dispatch();
+        await expect(
+          dialog.getByRole("button", { name: new RegExp("^" + insertion.confirm + "(?: |$)") }),
+        ).toBeVisible();
+        await dialog
+          .getByRole("button", { name: new RegExp("^" + insertion.confirm + "(?: |$)") })
+          .click();
+        await expect(dialog).toBeHidden();
+        await expect.poll(() => readDoc(page)).toMatch(insertion.inserted);
+        await expect(page.locator(".cm-content")).toBeFocused();
+        await page.keyboard.press(`${MOD_KEY}+z`);
+        await expect.poll(() => readDoc(page)).toBe("draft");
+      });
+    }
+
+    test(`open ${insertion.name} checks for a switch to read-only in ${mode}`, async ({ page }) => {
+      await openFullApp(page);
+      await loadDoc(page, "draft");
+      await page.evaluate((editorMode) => window.__MD_EDITOR_E2E__!.setMode(editorMode), mode);
+      await select(page, 1, 4);
+      const state = () =>
+        page.evaluate(() => {
+          const { markdown, undoDepth, redoDepth, selectionRanges } =
+            window.__MD_EDITOR_E2E__!.getDiagnostics().renderer!;
+          return { markdown, undoDepth, redoDepth, selectionRanges };
+        });
+      const before = await state();
+      await page.keyboard.press(`${MOD_KEY}+${insertion.hotkey}`);
+      const dialog = page.getByRole("dialog");
+      await expect(dialog).toBeVisible();
+      await setReadOnly(page, true);
+      if (mode === "source") {
+        await page.keyboard.press("Enter");
+      } else {
+        await dialog
+          .getByRole("button", { name: new RegExp("^" + insertion.confirm + "(?: |$)") })
+          .click();
+      }
+      await expect(page.locator('[role="alert"]')).toContainText(readOnlyNotice);
+      expect(await state()).toEqual(before);
+      await expect(dialog).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(dialog).toBeHidden();
+      await expect(page.locator(".cm-content")).toBeFocused();
+      expect(await state()).toEqual(before);
+    });
+  }
 }

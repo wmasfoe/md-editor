@@ -68,6 +68,7 @@ import { listenUpdateCommands } from "../updates/update-bridge";
 import type { DesktopEditorActions } from "../context/DesktopEditorActionsContext";
 import type { ToastAction } from "../stores/toast-store";
 import { dispatchDiagramCommand } from "./diagram-commands";
+import { getBlockInsertionReadOnlyNotice } from "./block-insertion-feedback";
 
 export interface UseDesktopEditorControllerInput {
   readonly fileService: RuntimeFileService;
@@ -87,7 +88,7 @@ export function useDesktopEditorController({
     applyDownloadedUpdate,
   } = useAppSettings();
   const snapshot = useDocumentSnapshot();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { getRendererPorts, jumpToMarkdownFragment } = useEditorUiActions();
 
   // 用户主动发起的本地推理失败时按结构化错误码处理：缺少/损坏/不兼容运行时引导到 AI 设置页卡片，
@@ -205,13 +206,18 @@ export function useDesktopEditorController({
         return false;
       }
       const { ports } = access;
+      const readOnlyNotice = getBlockInsertionReadOnlyNotice(i18n, ports);
+      if (readOnlyNotice) {
+        showToast(readOnlyNotice);
+        return false;
+      }
       if (!ports.isComposing() && !runtime.document.isMutationBusy?.()) ports.flushPendingEdits();
       useDocumentUiStore
         .getState()
         .openBlockInsertion({ source, target: ports.getSelectionSnapshot() });
       return true;
     },
-    [getRendererPorts, showToast, t],
+    [getRendererPorts, i18n, showToast, t],
   );
 
   const commandActions = useMemo<EditorActionHandlers & Required<HostCommandActionHandlers>>(
@@ -1035,7 +1041,8 @@ export function useDesktopEditorController({
   const insertBlock = useCallback(
     (request: PendingBlockInsertion, markdown: string): boolean => {
       // A reopened dialog may have the same source and even the same selection.
-      if (useDocumentUiStore.getState().pendingBlockInsertion !== request) return false;
+      const { pendingBlockInsertion, blockInsertionSequence } = useDocumentUiStore.getState();
+      if (pendingBlockInsertion !== request) return false;
       if (request.source === "mdx" && (typeof markdown !== "string" || !markdown.trim())) {
         // MDX 组件菜单里没有插入模板的插件仍会传入空片段：保留其专用提示，
         // 不要落到通用的 blockInsertionFailed。
@@ -1048,6 +1055,11 @@ export function useDesktopEditorController({
         return false;
       }
       const { ports } = access;
+      const readOnlyNotice = getBlockInsertionReadOnlyNotice(i18n, ports, request.target);
+      if (readOnlyNotice) {
+        showToast(readOnlyNotice);
+        return false;
+      }
       const result = ports.insertBlock(markdown, request.target);
       switch (result.status) {
         case "applied":
@@ -1056,10 +1068,12 @@ export function useDesktopEditorController({
           showToast(null);
           requestAnimationFrame(() => {
             const current = getRendererPorts();
+            const dialog = useDocumentUiStore.getState();
             if (
               current.status === "available" &&
               current.ports === ports &&
-              useDocumentUiStore.getState().pendingBlockInsertion === null &&
+              dialog.pendingBlockInsertion === null &&
+              dialog.blockInsertionSequence === blockInsertionSequence &&
               ports.getSelectionSnapshot().documentGeneration === request.target.documentGeneration
             ) {
               ports.focus();
@@ -1079,7 +1093,7 @@ export function useDesktopEditorController({
           return false;
       }
     },
-    [getRendererPorts, setHasActiveDocument, setOpenedAsset, showToast, t],
+    [getRendererPorts, i18n, setHasActiveDocument, setOpenedAsset, showToast, t],
   );
 
   // --- applyCjkTypography ---

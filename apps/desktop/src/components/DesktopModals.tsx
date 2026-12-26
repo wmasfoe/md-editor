@@ -138,11 +138,11 @@ export function DesktopModals() {
       const { target } = closing.request;
       if (
         selection.clientId === target.clientId &&
-        selection.documentGeneration === target.documentGeneration &&
-        selection.contentRevision === target.contentRevision
+        selection.documentGeneration === target.documentGeneration
       ) {
         // The modal returns DOM focus. Restore the editor's own DOM selection
-        // before the browser's fallback caret can overwrite it.
+        // before the browser's fallback caret can overwrite it. The live selection
+        // may already have been mapped through a transaction.
         access.ports.focus();
       }
     };
