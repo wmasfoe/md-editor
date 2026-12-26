@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   createDocumentState,
-  executeDocumentSave,
-  resolveReplaceIntent,
+  isDiscardProtectionRequired,
   switchEditorModeSafely,
   type DocumentState,
 } from "@md-editor/core";
@@ -26,7 +25,6 @@ import { WebSettingsDialog } from "./components/WebSettingsDialog";
 import { getShowcaseMarkdown } from "./presets/showcase";
 import { exportMarkdown, copyMarkdown } from "./lib/export-helper";
 import {
-  clearSavedDraft,
   loadSavedDraft,
   loadWebSettings,
   saveDraft,
@@ -37,6 +35,7 @@ import {
 import { webAiService } from "./lib/web-ai-service";
 import { applyDesktopTheme } from "./lib/theme-manager";
 import { bindWebKeyboardShortcuts } from "./lib/keyboard-shortcuts";
+import { WebDocumentSession } from "./lib/web-document-session";
 import { webFileSystem } from "./lib/web-file-system";
 import { useImagePaste } from "./lib/use-image-paste";
 
@@ -110,15 +109,6 @@ interface MainWebEditorAppProps {
   showToast: (msg: string | null) => void;
 }
 
-function findFirstMd(node: MarkdownFileTreeNode): string | null {
-  if (node.kind === "markdown") return node.path;
-  for (const child of node.children || []) {
-    const found = findFirstMd(child);
-    if (found) return found;
-  }
-  return null;
-}
-
 function getErrorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
@@ -148,6 +138,16 @@ function MainWebEditorApp({
   useEffect(() => () => aiRequestController.cancelActive(), [aiRequestController]);
 
   // 文件系统与工作区状态
+  const session = useMemo(
+    () => new WebDocumentSession(documentState, webFileSystem),
+    [documentState],
+  );
+  useEffect(
+    () => () => {
+      session.cancelChoice();
+    },
+    [session],
+  );
   const [folder, setFolder] = useState<MarkdownFolder | null>(() =>
     webFileSystem.getOpenedFolder(),
   );
@@ -167,15 +167,12 @@ function MainWebEditorApp({
       const snap = documentState.getSnapshot();
       setCurrentMarkdown(snap.markdown);
       setMode(snap.mode);
-      setIsDirty(snap.isDirty);
-      if (event.transition.kind === "content") {
-        if (!activeFilePath) {
-          saveDraft(snap.markdown);
-        }
-      }
+      setActiveFilePath(snap.filePath);
+      setIsDirty(isDiscardProtectionRequired(snap));
+      if (event.transition.kind === "content" && !snap.filePath) saveDraft(snap.markdown);
     });
     return () => unsubscribe();
-  }, [documentState, activeFilePath, setCurrentMarkdown]);
+  }, [documentState, setCurrentMarkdown]);
 
   // 监听异步资源图片缓存就绪事件，触发视图与测量刷新
   const [, setAssetRevision] = useState(0);
@@ -227,189 +224,114 @@ function MainWebEditorApp({
     saveWebSettings(nextSettings);
   };
 
-  // 在 MainWebEditorApp 内部：
-  // 打开本地文件夹
   const handleOpenFolder = useCallback(async () => {
     try {
-      const opened = await webFileSystem.openDirectory();
-      if (!opened) return;
-      setFolder(opened);
-      setIsSidebarVisible(true);
-
-      const firstMd = findFirstMd(opened.tree);
-      if (firstMd) {
-        const text = await webFileSystem.readFile(firstMd);
-        documentState.replaceDocument(
-          {
-            markdown: text,
-            savedMarkdown: text,
-            filePath: firstMd,
-            replaceIntent: resolveReplaceIntent(documentState.getSnapshot().filePath, firstMd),
-          },
-          { kind: "command", commandId: "file.openFirst" },
-        );
-        setActiveFilePath(firstMd);
+      if (await session.open({ kind: "folder" })) {
+        setIsSidebarVisible(true);
         setOpenedAsset(null);
       }
     } catch (err: unknown) {
-      console.error(err);
       showToast(getErrorMessage(err) || t("web.header.openFolderFailed"));
     }
-  }, [documentState, showToast, t]);
+  }, [session, showToast, t]);
 
-  // 刷新当前文件夹
   const handleRefreshFolder = useCallback(async () => {
     try {
-      const refreshed = await webFileSystem.refreshDirectory();
-      if (refreshed) {
-        setFolder(refreshed);
-      }
+      await webFileSystem.refreshDirectory(session.beginChoice());
     } catch (err: unknown) {
       showToast(getErrorMessage(err) || t("web.header.refreshTreeFailed"));
     }
-  }, [showToast, t]);
+  }, [session, showToast, t]);
 
-  // 打开单个 Markdown 文件
   const handleOpenSingleFile = useCallback(async () => {
     try {
-      const res = await webFileSystem.openSingleFile();
-      if (!res) return;
-      documentState.replaceDocument(
-        {
-          markdown: res.content,
-          savedMarkdown: res.content,
-          filePath: res.name,
-          replaceIntent: resolveReplaceIntent(documentState.getSnapshot().filePath, res.name),
-        },
-        { kind: "command", commandId: "file.openSingle" },
-      );
-      setActiveFilePath(res.name);
-      setOpenedAsset(null);
+      if (await session.open({ kind: "single" })) setOpenedAsset(null);
     } catch (err: unknown) {
       showToast(getErrorMessage(err) || t("web.header.openFileFailed"));
     }
-  }, [documentState, showToast, t]);
+  }, [session, showToast, t]);
 
-  // 在工作区树中点击打开文件
   const handleOpenFile = useCallback(
     async (path: string) => {
       try {
-        const text = await webFileSystem.readFile(path);
-        documentState.replaceDocument(
-          {
-            markdown: text,
-            savedMarkdown: text,
-            filePath: path,
-            replaceIntent: resolveReplaceIntent(documentState.getSnapshot().filePath, path),
-          },
-          { kind: "command", commandId: "file.openTreeItem" },
-        );
-        setActiveFilePath(path);
-        setOpenedAsset(null);
+        if (await session.open({ kind: "tree", path })) setOpenedAsset(null);
       } catch (err: unknown) {
         showToast(getErrorMessage(err) || t("web.header.readFileFailed"));
       }
     },
-    [documentState, showToast, t],
+    [session, showToast, t],
   );
 
   // 点击打开图片资源预览
-  const handleOpenAsset = useCallback(async (path: string) => {
-    const fileName = path.split("/").pop() || "Image";
-    const assetUrl = await webFileSystem.getAssetUrl(path);
-    setOpenedAsset({
-      name: fileName,
-      url: assetUrl ?? path,
-    });
-  }, []);
+  const handleOpenAsset = useCallback(
+    async (path: string) => {
+      const current = session.beginChoice();
+      const fileName = path.split("/").pop() || "Image";
+      const assetUrl = await webFileSystem.getAssetUrl(path);
+      if (!current()) return;
+      setOpenedAsset({
+        name: fileName,
+        url: assetUrl ?? path,
+      });
+    },
+    [session],
+  );
 
-  // 新建草稿文档
   const handleNewDraft = useCallback(() => {
-    clearSavedDraft();
-    documentState.replaceDocument(
-      {
-        markdown: "# Untitled\n\n",
-        savedMarkdown: "# Untitled\n\n",
-        filePath: null,
-      },
-      { kind: "command", commandId: "file.newDraft" },
-    );
-    setActiveFilePath(null);
-    setOpenedAsset(null);
-  }, [documentState]);
+    if (session.newDraft("# Untitled\n\n", "file.newDraft")) setOpenedAsset(null);
+  }, [session]);
 
-  // 保存文档（有本地文件则原子写盘，无则保存至草稿）
   const handleSave = useCallback(async () => {
-    if (activeFilePath && webFileSystem.hasOpenedFolder()) {
-      try {
-        ports?.flushPendingEdits();
-        const execution = await executeDocumentSave(documentState, async (checkpoint) => {
-          await webFileSystem.writeFile(activeFilePath, checkpoint.markdownLf);
-          return {
-            status: "succeeded",
-            commit: "committed",
-            filePath: activeFilePath,
-            warnings: [],
-          };
-        });
-        if (execution.outcome.status === "indeterminate" || execution.outcome.status === "failed") {
-          showToast(t("toasts.saveFailed", { error: execution.outcome.errorCode }));
-        }
-      } catch (err: unknown) {
-        console.error(err);
-        showToast(t("toasts.saveFailed", { error: getErrorMessage(err) }));
-      }
-    } else {
-      saveDraft(currentMarkdown);
+    try {
+      portsRef.current?.flushPendingEdits();
+      await session.save();
+    } catch (err: unknown) {
+      showToast(t("toasts.saveFailed", { error: getErrorMessage(err) }));
     }
-  }, [activeFilePath, currentMarkdown, documentState, ports, showToast, t]);
+  }, [session, showToast, t]);
 
   // 新建文件或文件夹
   const handleCreateItem = useCallback(
     async (parentPath: string, name: string, kind: "markdown" | "directory") => {
       try {
+        const current = session.beginChoice();
         const newPath = await webFileSystem.createItem(parentPath, name, kind);
-        setFolder(webFileSystem.getOpenedFolder());
-        if (kind === "markdown") {
+        if (kind === "markdown" && current()) {
           await handleOpenFile(newPath);
         }
       } catch (err: unknown) {
         showToast(t("fileTree.errors.createFailed", { error: getErrorMessage(err) }));
       }
     },
-    [handleOpenFile, showToast, t],
+    [session, handleOpenFile, showToast, t],
   );
 
   // 重命名文件或目录
   const handleRenameItem = useCallback(
     async (node: MarkdownFileTreeNode, newName: string) => {
       try {
-        const newPath = await webFileSystem.renameItem(node.path, newName);
-        setFolder(webFileSystem.getOpenedFolder());
-        if (activeFilePath === node.path) {
-          setActiveFilePath(newPath);
-        }
+        await session.rename(node.path, newName);
       } catch (err: unknown) {
         showToast(t("fileTree.errors.renameFailed", { error: getErrorMessage(err) }));
       }
     },
-    [activeFilePath, showToast, t],
+    [session, showToast, t],
   );
 
   // 删除文件或目录
   const handleDeleteItem = useCallback(
     async (node: MarkdownFileTreeNode) => {
       try {
+        const current = session.beginChoice();
         await webFileSystem.deleteItem(node.path);
-        setFolder(webFileSystem.getOpenedFolder());
-        if (activeFilePath === node.path) {
+        if (current() && session.ownsTreePath(node.path)) {
           handleNewDraft();
         }
       } catch (err: unknown) {
         showToast(t("fileTree.errors.deleteFailed", { error: getErrorMessage(err) }));
       }
     },
-    [activeFilePath, handleNewDraft, showToast, t],
+    [session, handleNewDraft, showToast, t],
   );
 
   // 导出 Markdown 文件
@@ -433,19 +355,10 @@ function MainWebEditorApp({
 
   // 重置为默认展示文档
   const handleReset = () => {
-    clearSavedDraft();
-    const showcase = getShowcaseMarkdown(settings.language);
-    documentState.replaceDocument(
-      {
-        markdown: showcase,
-        savedMarkdown: showcase,
-        filePath: null,
-      },
-      { kind: "command", commandId: "web.reset" },
-    );
-    setActiveFilePath(null);
-    setOpenedAsset(null);
-    showToast(t("toasts.demoReset"));
+    if (session.newDraft(getShowcaseMarkdown(settings.language), "web.reset")) {
+      setOpenedAsset(null);
+      showToast(t("toasts.demoReset"));
+    }
   };
 
   // 触发 AI 智能续写

@@ -1,9 +1,21 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { WebFileSystem, isFileSystemAccessSupported } from "../src/lib/web-file-system";
 
 describe("WebFileSystem Adapter", () => {
   it("detects File System Access API support flag", () => {
     expect(typeof isFileSystemAccessSupported).toBe("boolean");
+  });
+
+  it("retains a picked file handle when only the single-file API is available", async () => {
+    const handle = { getFile: async () => ({ name: "solo.md", text: async () => "solo" }) };
+    vi.stubGlobal("window", { showOpenFilePicker: async () => [handle] });
+    try {
+      const opened = await new WebFileSystem().openSingleFile();
+      expect(opened?.target.handle).toBe(handle);
+      expect(opened?.content).toBe("solo");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("starts with no opened directory handle", () => {
