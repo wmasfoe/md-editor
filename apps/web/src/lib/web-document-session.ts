@@ -1,7 +1,10 @@
-import { executeDocumentSave, type DocumentState, type SaveOutcome } from "@md-editor/core";
+import type { DocumentState } from "@md-editor/core";
+import { t } from "@md-editor/i18n";
 import type { MarkdownFileTreeNode } from "@md-editor/file-system";
-import type { FileSystemFileHandleLike, FileSystemHandleLike } from "./web-directory";
-import type { FileTarget, WebFileSystem } from "./web-file-system";
+import type { FileSystemFileHandleLike } from "./web-directory";
+import { WebEntryMutation } from "./web-entry-mutation";
+import { compareEntries, WebFileIO } from "./web-file-io";
+import { readHandle, type FileTarget, type WebFileSystem } from "./web-file-system";
 import { clearSavedDraft, saveDraft } from "./web-settings";
 
 function findFirstMd(node: MarkdownFileTreeNode): string | null {
@@ -13,51 +16,11 @@ function findFirstMd(node: MarkdownFileTreeNode): string | null {
   return null;
 }
 
-// 文件名和根目录的显示路径都不唯一。比较失败时不能继承另一篇文档的选区。
-async function sameEntry(a: FileSystemHandleLike, b: FileSystemHandleLike): Promise<boolean> {
-  if (a === b) return true;
-  try {
-    return (await a.isSameEntry?.(b)) === true;
-  } catch {
-    return false;
-  }
-}
-
 async function sameDocument(a: FileTarget | null, b: FileTarget): Promise<boolean> {
   if (!a?.handle || !b.handle || a.kind !== b.kind) return false;
-  if (a.kind === "tree" && b.kind === "tree" && !(await sameEntry(a.root, b.root))) return false;
-  return sameEntry(a.handle, b.handle);
-}
-
-type WritableTarget = Exclude<FileTarget, { kind: "import" }>;
-
-async function writeCheckpoint(target: WritableTarget, markdown: string): Promise<SaveOutcome> {
-  let stream;
-  try {
-    // createWritable 在用户保存时检查写权限。拒绝时不能改走目录或下载。
-    stream = await target.handle.createWritable();
-    await stream.write(markdown);
-  } catch (error) {
-    if (stream) await stream.abort?.().catch(() => {});
-    if (!stream && error instanceof Error && error.name === "AbortError") {
-      return {
-        status: "cancelled",
-        commit: "not-committed",
-        phase: "dialog",
-        reason: "dialog-cancelled",
-      };
-    }
-    return {
-      status: "failed",
-      commit: "not-committed",
-      phase: "temp-write",
-      errorCode: error instanceof Error ? error.message : String(error),
-    };
-  }
-
-  // close 失败时可能已经提交。让 executeDocumentSave 将异常结算为结果未知。
-  await stream.close();
-  return { status: "succeeded", commit: "committed", filePath: target.path, warnings: [] };
+  if (a.kind === "tree" && b.kind === "tree" && (await compareEntries(a.root, b.root)) !== "same")
+    return false;
+  return (await compareEntries(a.handle, b.handle)) === "same";
 }
 
 type OpenRequest = { kind: "folder" } | { kind: "single" } | { kind: "tree"; path: string };
@@ -67,9 +30,10 @@ export class WebDocumentSession {
   private target: FileTarget | null = null;
   private generation: number;
   private choice = 0;
-  private readonly writes = new Set<{ handle: FileSystemFileHandleLike; done: Promise<void> }>();
-  private moving: FileTarget | null = null;
-  private pendingRename: Extract<FileTarget, { kind: "tree" }> | null = null;
+  private readonly io = new WebFileIO();
+  private mutation: WebEntryMutation | null = null;
+  private blocked = false;
+  private pendingRename: FileTarget | null = null;
 
   constructor(
     private readonly document: DocumentState,
@@ -107,18 +71,29 @@ export class WebDocumentSession {
         this.fs.commitDirectory(folder);
         return true;
       }
-      const opened = path
-        ? await this.fs.readFile(path, folder ?? undefined)
-        : await this.fs.openSingleFile();
-      if (!opened || !current()) return false;
+
+      let validRead = current;
+      const read = async (handle: FileSystemFileHandleLike) => {
+        if (this.mutation && !(await this.mutation.allows(handle))) return null;
+        validRead = await this.io.readGuard(handle, this.target?.handle ?? null);
+        if (!validRead() || !current()) return null;
+        return readHandle(handle);
+      };
+      const tree = path ? this.fs.treeTarget(path, folder ?? undefined) : null;
+      const opened = tree
+        ? { target: tree, content: (await read(tree.handle))?.content }
+        : await this.fs.openSingleFile(read);
+      if (!opened || opened.content === undefined || !current()) return false;
       const { target, content } = opened;
       const same =
+        !this.blocked &&
         this.generation === this.document.getSnapshot().documentGeneration &&
         (await sameDocument(this.target, target));
-      if (!current()) return false;
+      const recovery = target.handle ? await this.io.findRecovery(target.handle) : null;
+      if (!current() || !validRead()) return false;
       const result = this.document.replaceDocument(
         {
-          markdown: content,
+          markdown: recovery?.markdown ?? content,
           savedMarkdown: content,
           filePath: target.path,
           replaceIntent: same ? "same" : "different",
@@ -134,6 +109,7 @@ export class WebDocumentSession {
       );
       if (result.status !== "applied") return false;
       this.pendingRename = null;
+      this.blocked = false;
       this.target = target;
       this.generation = result.snapshot.documentGeneration;
       if (folder) this.fs.commitDirectory(folder);
@@ -152,20 +128,11 @@ export class WebDocumentSession {
     );
     if (result.status !== "applied") return false;
     this.pendingRename = null;
+    this.blocked = false;
     this.target = null;
     this.generation = result.snapshot.documentGeneration;
     clearSavedDraft();
     return true;
-  }
-
-  private async waitForWrites(handle: FileSystemFileHandleLike) {
-    // 只等待已经发起的同一条目写入，避免后发的 close 被先发的旧内容覆盖。
-    // 快照必须在首次 await 前建立，避免迭代集合时等到当前请求本身。
-    await Promise.all(
-      Array.from(this.writes, async (pending) => {
-        if (await sameEntry(handle, pending.handle)) await pending.done;
-      }),
-    );
   }
 
   public async save() {
@@ -173,52 +140,21 @@ export class WebDocumentSession {
     const target = this.target;
     const snapshot = this.document.getSnapshot();
     if (
+      this.blocked ||
       snapshot.documentGeneration !== this.generation ||
       snapshot.filePath !== (target?.path ?? null)
     ) {
-      throw new Error("Document target changed");
+      throw new Error(t("toasts.externalChangeUnreadable"));
     }
     if (!target?.handle) {
       saveDraft(snapshot.markdown);
       return;
     }
-    if (this.moving === target) throw new Error("File rename in progress");
-    // 在首次 await 前绑定当前句柄和 core 检查点；队列只推迟 I/O，不延迟采样正文。
-    const execution = executeDocumentSave(this.document, async (checkpoint) => {
-      if (this.writes.size) await this.waitForWrites(target.handle);
-      return writeCheckpoint(target, checkpoint.markdownLf);
-    });
-    const pending = {
-      handle: target.handle,
-      done: execution.then(
-        () => {},
-        () => {},
-      ),
-    };
-    this.writes.add(pending);
-    try {
-      const { outcome, settlement } = await execution;
-      if (
-        this.target !== target ||
-        settlement.status === "stale-generation" ||
-        settlement.status === "superseded"
-      )
-        return;
-      if (outcome.status === "indeterminate" || outcome.status === "failed")
-        throw new Error(outcome.errorCode);
-      if (settlement.status === "busy" || settlement.status === "rejected")
-        throw new Error(settlement.status);
-    } finally {
-      this.writes.delete(pending);
-    }
-  }
-
-  public ownsTreePath(path: string) {
-    const target = this.target;
-    return (
-      target?.kind === "tree" &&
-      target.root === this.fs.getDirectory()?.root &&
-      (target.path === path || target.path.startsWith(path + "/"))
+    const mutation = this.mutation;
+    return this.io.save(
+      this.document,
+      target,
+      async () => !mutation || mutation.allows(target.handle),
     );
   }
 
@@ -245,37 +181,69 @@ export class WebDocumentSession {
   }
 
   public async rename(path: string, name: string) {
+    const trimmed = name.trim();
+    if (trimmed === path.split("/").pop()) return;
+    if (!trimmed) throw new Error(t("fileTree.errors.nameEmpty"));
+    await this.mutate(path, trimmed);
+  }
+
+  public async delete(path: string) {
+    return this.mutate(path);
+  }
+
+  private async mutate(path: string, newName?: string) {
     this.syncRenamedPath();
-    const target = this.target;
     const directory = this.fs.getDirectory();
-    if (!directory) return;
-    const active = target?.kind === "tree" && this.ownsTreePath(path) ? target : null;
-    if (this.moving) throw new Error("File rename in progress");
+    if (!directory) return false;
+    if (this.mutation) throw new Error(t("toasts.editorNotReady"));
+    const mutation = new WebEntryMutation(directory, path, newName);
+    this.mutation = mutation;
     this.cancelChoice();
-    this.moving = active;
+    const target = this.target;
+    const before = this.document.getSnapshot();
+    const bound = () =>
+      this.target === target &&
+      this.document.getSnapshot().documentGeneration === before.documentGeneration;
+    const current = () =>
+      this.mutation === mutation && directory === this.fs.getDirectory() && bound();
     try {
-      if (active) {
-        await this.waitForWrites(active.handle);
-        const entry = directory.files.get(active.path);
-        if (!entry || !(await sameEntry(active.handle, entry))) throw new Error("File changed");
-        if (this.target !== active || this.fs.getDirectory() !== directory) return;
-      }
-      const renamed = await this.fs.renameItem(path, name);
+      const writes = this.io.waitForWrites((handle) => mutation.allows(handle));
+      const source = target?.handle ? await mutation.sourcePath(target.handle) : null;
+      if (!(await writes) || !current()) throw new Error(t("toasts.externalChangeUnreadable"));
+      await mutation.apply(current, source);
       try {
-        if (active && this.target === active) {
-          // 复制删除后使用实际创建的句柄；移动父目录时子文件仍是原条目。
-          this.pendingRename = {
-            ...active,
-            path: renamed.path + active.path.slice(path.length),
-            handle: renamed.handle ?? active.handle,
-          };
-          this.syncRenamedPath();
+        if (!source || !target?.handle || !bound()) return false;
+        this.blocked = true;
+        if (!newName) {
+          // 删除只结束已确认的绑定，不应清空浏览器中另一份草稿。
+          if (before.contentRevision !== this.document.getSnapshot().contentRevision) return false;
+          const result = this.document.replaceDocument(
+            { markdown: "# Untitled\n\n", filePath: null, replaceIntent: "different" },
+            { kind: "command", commandId: "file.delete" },
+          );
+          if (result.status !== "applied") return false;
+          this.target = null;
+          this.blocked = false;
+          this.generation = result.snapshot.documentGeneration;
+          return true;
         }
+        const moved = await mutation.survivingFile(source);
+        if (!bound()) return false;
+        const pathAfterMove = target.kind === "single" ? moved.path.split("/").pop()! : moved.path;
+        this.pendingRename = {
+          ...target,
+          path: pathAfterMove,
+          handle: moved.handle ?? target.handle,
+        };
+        this.blocked = !moved.handle;
+        this.syncRenamedPath();
+        if (this.blocked) throw new Error(t("toasts.externalChangeUnreadable"));
+        return false;
       } finally {
         if (this.fs.getDirectory()?.root === directory.root) await this.fs.refreshDirectory();
       }
     } finally {
-      this.moving = null;
+      this.mutation = null;
     }
   }
 }
