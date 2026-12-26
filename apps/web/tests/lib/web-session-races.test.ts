@@ -537,3 +537,95 @@ it("distinguishes failed copies with the same name and clears only the confirmed
   expect(a.writes).toEqual([]);
   expect(b.writes).toEqual(["failed B"]);
 });
+
+it("checks for denied permission before creating a copy destination", async () => {
+  const { root, session, tree, files } = await setup();
+  Object.assign(root, { queryPermission: async () => "denied" });
+  await tree();
+  await expect(session.rename("/Root/a.md", "c.md")).rejects.toThrow("c.md");
+  expect([...files.keys()]).toEqual(["a.md", "b.md"]);
+});
+
+it.each(["empty", "changed"])(
+  "preserves a competing %s destination when the stream is denied",
+  async (kind) => {
+    const { root, session, tree, files, a } = await setup();
+    await tree();
+    const original = root.getFileHandle.bind(root);
+    const other = diskFile("");
+    root.getFileHandle = async (name, options) => {
+      if (!options?.create) return original(name);
+      // The non-exclusive create can return someone else's newly created empty file.
+      files.set(name, other);
+      const handle = await original(name);
+      handle.createWritable = async () => {
+        if (kind === "changed") other.text = "external";
+        throw new DOMException("no permission", "NotAllowedError");
+      };
+      return handle;
+    };
+    await expect(session.rename("/Root/a.md", "c.md")).rejects.toThrow(
+      /c\.md.*(remain|残留|残って)/,
+    );
+    expect(files.get("c.md")).toBe(other);
+    expect(other.text).toBe(kind === "empty" ? "" : "external");
+    expect(files.get("a.md")).toBe(a);
+    expect(other.writes).toEqual([]);
+    await expect(session.rename("/Root/a.md", "c.md")).rejects.toThrow(/.+/);
+  },
+);
+
+it("refuses an existing create target and never writes empty bytes, even on fresh creation", async () => {
+  const { fs, tree, edit, state, a, created } = await setup();
+  await tree();
+  edit("keep edit");
+  await expect(fs.createItem("/Root", "a.md", "markdown")).rejects.toThrow(/.+/);
+  expect(a.text).toBe("A");
+  expect(a.writes).toEqual([]);
+  expect(state.getSnapshot()).toMatchObject({ markdown: "keep edit", isDirty: true });
+  await fs.createItem("/Root", "fresh.md", "markdown");
+  expect(created.writes).toEqual([]);
+});
+
+it("does not rebind a deleted editor when the same name is created again", async () => {
+  const { session, root, tree, edit, state, created } = await setup();
+  await tree();
+  const entered = latch();
+  const gate = latch();
+  const remove = root.removeEntry.bind(root);
+  root.removeEntry = async (name) => {
+    entered.resolve();
+    await gate.promise;
+    await remove(name);
+  };
+  const deletion = session.delete("/Root/a.md");
+  await entered.promise;
+  edit("typed during deletion");
+  gate.resolve();
+  await deletion;
+  expect(await session.createItem("/Root", "a.md", "markdown")).toBe(false);
+  await expect(session.save()).rejects.toThrow(/.+/);
+  expect(created.writes).toEqual([]);
+  expect(state.getSnapshot()).toMatchObject({ markdown: "typed during deletion", isDirty: true });
+});
+
+it("preserves changes to a destination made while acquiring the copy stream", async () => {
+  const { root, session, tree, files, a, created } = await setup();
+  await tree();
+  const original = root.getFileHandle.bind(root);
+  root.getFileHandle = async (name, options) => {
+    const handle = await original(name, options);
+    if (options?.create) {
+      const create = handle.createWritable;
+      handle.createWritable = async () => {
+        created.text = "external";
+        return create();
+      };
+    }
+    return handle;
+  };
+  await expect(session.rename("/Root/a.md", "c.md")).rejects.toThrow("c.md");
+  expect(files.get("a.md")).toBe(a);
+  expect(created.text).toBe("external");
+  expect(created.writes).toEqual([]);
+});

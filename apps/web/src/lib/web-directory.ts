@@ -21,6 +21,7 @@ export interface FileSystemFileHandleLike extends FileSystemHandleLike {
 
 export interface FileSystemDirectoryHandleLike extends FileSystemHandleLike {
   readonly kind: "directory";
+  queryPermission?(options: { mode: "readwrite" }): Promise<PermissionState>;
   resolve?(handle: FileSystemHandleLike): Promise<string[] | null>;
   entries(): AsyncIterable<[string, FileSystemHandleLike]>;
   getFileHandle(name: string, options?: { create?: boolean }): Promise<FileSystemFileHandleLike>;
@@ -169,4 +170,26 @@ export async function compareEntries(a: FileSystemHandleLike, b: FileSystemHandl
     // 句柄已失效或浏览器无法比较。
   }
   return "unknown";
+}
+
+// 对支持原生查找的目录同时检查名称别名（大小写、规范化）；其余适配器按枚举结果定位。
+export async function lookupEntry(
+  parent: FileSystemDirectoryHandleLike,
+  name: string,
+): Promise<FileSystemFileHandleLike | FileSystemDirectoryHandleLike | null> {
+  if (parent.getFileHandle) {
+    try {
+      return await parent.getFileHandle(name);
+    } catch (error) {
+      if (
+        !(error instanceof Error || error instanceof DOMException) ||
+        !["NotFoundError", "TypeMismatchError"].includes(error.name)
+      )
+        throw error;
+      if (error.name === "TypeMismatchError") return parent.getDirectoryHandle(name);
+    }
+  }
+  for await (const [key, value] of parent.entries())
+    if (key === name) return value as FileSystemFileHandleLike | FileSystemDirectoryHandleLike;
+  return null;
 }
