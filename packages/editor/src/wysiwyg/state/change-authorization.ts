@@ -1,4 +1,11 @@
 import { Annotation, type EditorState, type StateCommand } from "@codemirror/state";
+import type { Command, EditorView } from "@codemirror/view";
+
+// For shortcuts owned by a write command, consume a read-only refusal so a
+// lower binding cannot edit instead. Navigation keys must still be allowed through.
+export function runEditingShortcut(view: EditorView, command: Command): boolean {
+  return !view.composing && (view.state.readOnly || command(view));
+}
 
 export const authorizeWysiwygProtectedChange = Annotation.define<boolean>();
 

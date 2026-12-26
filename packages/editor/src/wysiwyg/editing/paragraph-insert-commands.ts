@@ -38,7 +38,10 @@ import { keymap } from "@codemirror/view";
 import type { MarkdownRangeRecord } from "@md-editor/plugin-sdk/syntax";
 import { editorModeField } from "../../mode.ts";
 import { isBlankDocumentLine } from "../projections/paragraph-separator-projection.ts";
-import { authorizeWysiwygProtectedChange } from "../state/change-authorization.ts";
+import {
+  authorizeWysiwygProtectedChange,
+  runEditingShortcut,
+} from "../state/change-authorization.ts";
 import { wysiwygProjectionField } from "../state/projection-field.ts";
 import { recordsOnLine } from "./container-exit.ts";
 import {
@@ -397,7 +400,7 @@ function runParagraphInsert(
   direction: Direction,
 ): boolean {
   const { state, dispatch } = target;
-  if (!isEligibleState(state)) {
+  if (state.readOnly || !isEligibleState(state)) {
     return false;
   }
   const plan = planParagraphInsert(state, direction);
@@ -442,11 +445,11 @@ export const paragraphInsertKeymap: Extension = Prec.high(
   keymap.of([
     {
       key: "Mod-Enter",
-      run: (view) => !view.composing && insertParagraphBelow(view),
+      run: (view) => isWysiwygMode(view.state) && runEditingShortcut(view, insertParagraphBelow),
     },
     {
       key: "Mod-Shift-Enter",
-      run: (view) => !view.composing && insertParagraphAbove(view),
+      run: (view) => isWysiwygMode(view.state) && runEditingShortcut(view, insertParagraphAbove),
     },
   ]),
 );

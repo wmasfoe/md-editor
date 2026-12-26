@@ -316,7 +316,7 @@ export function codeBlockEnter(view: EditorView): boolean {
 }
 
 export function codeBlockTab(view: EditorView): boolean {
-  if (!canRunCodeBlockCommand(view)) return false;
+  if (view.state.readOnly || !canRunCodeBlockCommand(view)) return false;
   const unit = view.state.facet(indentUnit);
   const emptyBodies = selectedEmptyFencedCodeBlockBodies(view.state);
   if (emptyBodies) return materializeEmptyFencedBodies(view, emptyBodies, unit);

@@ -37,6 +37,8 @@ export const INDENT_UNIT = "  ";
  * - 不允许 ⇒ **不动文本**，只返回 `true` 消费该按键（fail-closed，且焦点留在编辑器内）。
  */
 function applyIndentTransaction(view: EditorView, spec: TransactionSpec): boolean {
+  // A read-only refusal leaves Tab available for native focus traversal.
+  if (view.state.readOnly) return false;
   const transaction = view.state.update(spec);
   if (!isWysiwygChangeAllowed(transaction)) {
     return true; // 保护层拒绝：只消费按键、不动文本

@@ -79,11 +79,12 @@ export function moveCellFocus(
   wrapper: HTMLElement,
   current: HTMLElement,
   direction: "left" | "right" | "down",
-): void {
+  allowExit = false,
+): boolean {
   const cells = [...wrapper.querySelectorAll<HTMLElement>(".cm-md-table-widget__cell")];
   const index = cells.indexOf(current);
   if (index < 0) {
-    return;
+    return false;
   }
   const colCount = Math.max(1, wrapper.querySelectorAll("thead .cm-md-table-widget__cell").length);
   let nextIndex = index;
@@ -95,11 +96,13 @@ export function moveCellFocus(
     nextIndex = Math.min(cells.length - 1, index + colCount);
   }
   const next = cells[nextIndex];
-  if (next) {
+  if (next && (!allowExit || next !== current)) {
     const editor = next.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor") ?? next;
     editor.focus();
     selectElementContents(editor);
+    return true;
   }
+  return false;
 }
 
 /** 聚焦表格 widget 内指定正文格的编辑器。 */
