@@ -629,3 +629,39 @@ it("preserves changes to a destination made while acquiring the copy stream", as
   expect(created.text).toBe("external");
   expect(created.writes).toEqual([]);
 });
+
+it("reconciles an unverified wrapper with a newer confirmed alias once comparison recovers", async () => {
+  const { a, session, single, edit, state } = await setup();
+  await single();
+  edit("obsolete");
+  a.failure = "denied";
+  await expect(session.save()).rejects.toThrow("a.md");
+  a.comparison = "throws";
+  await single();
+  expect(state.getSnapshot().markdown).toBe("A");
+  edit("confirmed");
+  await session.save();
+  expect(session.recovery.copies()).toHaveLength(1);
+  a.comparison = "normal";
+  a.text = "A";
+  await single();
+  expect(state.getSnapshot()).toMatchObject({ markdown: "A", isDirty: false });
+  expect(session.recovery.copies()).toEqual([]);
+});
+
+it("keeps the old copy if the later confirmation proves to be for a different namesake", async () => {
+  const { a, b, session, single, edit, state } = await setup();
+  await single();
+  edit("still needed");
+  a.failure = "denied";
+  await expect(session.save()).rejects.toThrow("a.md");
+  a.comparison = "throws";
+  await single(b);
+  edit("confirmed B");
+  await session.save();
+  a.comparison = "normal";
+  await single();
+  expect(state.getSnapshot()).toMatchObject({ markdown: "A", isDirty: false });
+  expect(session.recovery.copies()).toMatchObject([{ markdown: "still needed", conflict: true }]);
+  expect(a.writes).toEqual([]);
+});

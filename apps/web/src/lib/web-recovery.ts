@@ -16,6 +16,8 @@ interface Attempt extends RecoveryCopy {
   generation: number;
   revision: number;
   baseline: string;
+  // 只有比此检查点晚、且暂时无法排除同一条目的确认句柄才需延后核验。
+  confirmations?: Set<Handle>;
   destination?: string;
   conflict?: boolean;
 }
@@ -78,6 +80,7 @@ export class WebRecovery {
         } else {
           // 比较暂时不可用时不能让旧检查点在之后重新取得覆盖资格。
           previous.conflict = true;
+          if (confirmed) (previous.confirmations ??= new Set()).add(item.handle);
         }
       }
       if (!confirmed) this.failed.add(item);
@@ -115,7 +118,15 @@ export class WebRecovery {
       latest &&
       latest.generation === current.documentGeneration &&
       current.contentRevision > latest.revision;
-    const verified = latest && content === latest.markdown;
+    let verified = latest && content === latest.markdown;
+    if (latest?.confirmations) {
+      for (const confirmed of latest.confirmations) {
+        if ((await compareEntries(confirmed, handle)) === "same") {
+          verified = true;
+          break;
+        }
+      }
+    }
     const restore =
       latest &&
       !verified &&
@@ -127,7 +138,12 @@ export class WebRecovery {
       markdown: restore ? latest.markdown : content,
       commit: (next: Snapshot) => {
         this.baselines.set(handle, content);
-        for (const item of unknown) item.conflict = true;
+        for (const item of unknown) {
+          item.conflict = true;
+          if (verified && latest.sequence > item.sequence) {
+            (item.confirmations ??= new Set()).add(handle);
+          }
+        }
         for (const item of matches) {
           if (item !== latest || verified) this.failed.delete(item);
           else if (restore) {
