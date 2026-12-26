@@ -23,10 +23,11 @@ interface Attempt extends RecoveryCopy {
   handle: Handle;
   generation: number;
   revision: number;
-  baseline: string;
-  baselineRaw?: Uint8Array;
+  baseline: Uint8Array;
+  submitted?: Uint8Array;
   uncertain?: boolean;
-  sources: readonly WebEntryMutation[];
+  sources: Set<WebEntryMutation>;
+  verifiedSources: Set<WebEntryMutation>;
   status?: "confirmed" | "failed" | "ignored";
   retainOnFailure?: boolean;
   sourceFailure?: SourceCheckFailure;
@@ -39,14 +40,14 @@ interface Refusals {
   sources: Set<WebEntryMutation>;
 }
 
-function sameBytes(a?: Uint8Array, b?: Uint8Array) {
-  return (
-    a === b ||
-    (a !== undefined &&
-      b !== undefined &&
-      a.length === b.length &&
-      a.every((byte, i) => byte === b[i]))
-  );
+const utf8 = new TextEncoder();
+
+function sameBytes(a: Uint8Array, b: Uint8Array) {
+  return a === b || (a.length === b.length && a.every((byte, i) => byte === b[i]));
+}
+
+function fileBytes(content: string, raw?: Uint8Array) {
+  return raw ?? utf8.encode(content);
 }
 
 /** 仅保存本页的未确认版本。脱离原条目的副本只允许手动导出。 */
@@ -56,7 +57,7 @@ export class WebRecovery {
   private readonly pending = new Set<Attempt>();
   private readonly failed = new Set<Attempt>();
   private readonly detached = new Set<RecoveryCopy>();
-  private readonly baselines = new WeakMap<Handle, { text: string; raw?: Uint8Array }>();
+  private readonly baselines = new WeakMap<Handle, Uint8Array>();
   private refusals?: Refusals;
   private sourceConflict?: { handle: Handle; generation: number; failure: SourceCheckFailure };
 
@@ -77,7 +78,6 @@ export class WebRecovery {
   }
 
   private checkpoint(handle: Handle, snapshot: Snapshot): Attempt {
-    const baseline = this.baselines.get(handle);
     return {
       handle,
       sequence: ++this.sequence,
@@ -86,9 +86,9 @@ export class WebRecovery {
       markdown: snapshot.markdown,
       generation: snapshot.documentGeneration,
       revision: snapshot.contentRevision,
-      baseline: baseline?.text ?? snapshot.savedMarkdown,
-      baselineRaw: baseline?.raw,
-      sources: [],
+      baseline: this.baselines.get(handle) ?? utf8.encode(snapshot.savedMarkdown),
+      sources: new Set(),
+      verifiedSources: new Set(),
     };
   }
 
@@ -106,6 +106,10 @@ export class WebRecovery {
       }
     }
     sources.add(source);
+    // 正在等待或暂存的写入也要在 close 前纳入本次拒绝。
+    for (const item of this.pending) {
+      if (item.handle === handle && item.generation === generation) item.sources.add(source);
+    }
   }
 
   private removeSource(item: Attempt, source: WebEntryMutation) {
@@ -120,16 +124,10 @@ export class WebRecovery {
     const item = this.checkpoint(handle, snapshot);
     const refusals = this.refusals;
     if (refusals?.handle === handle && refusals.generation === item.generation) {
-      item.sources = [...refusals.sources];
+      item.sources = new Set(refusals.sources);
     }
     this.pending.add(item);
     return item;
-  }
-
-  private sourceBytes(handle: Handle) {
-    const baseline = this.baselines.get(handle);
-    if (!baseline) return undefined;
-    return baseline.raw ?? new TextEncoder().encode(baseline.text);
   }
 
   public conflictsWith(handle: Handle, generation: number) {
@@ -168,72 +166,75 @@ export class WebRecovery {
     this.publish();
   }
 
-  public beforeWrite(item: Attempt, verifyOriginal?: VerifyOriginal) {
+  public beforeWrite(item: Attempt, markdown: string, verifyOriginal?: VerifyOriginal) {
     // 保存请求可能在排队时已有前一版本成功落盘。
-    const baseline = this.baselines.get(item.handle);
-    if (baseline) {
-      item.baseline = baseline.text;
-      item.baselineRaw = baseline.raw;
-    }
+    const confirmed = this.baselines.get(item.handle);
+    item.baseline = confirmed ?? item.baseline;
+    item.submitted = utf8.encode(markdown);
     const previous = [...this.failed].find(
       (copy) => !copy.conflict && copy.generation === item.generation,
     );
-    if (!previous && !item.sources.length) return;
-    let sources = item.sources;
-    // 恢复后磁盘仍可能变化。仅首次核实结果未知的 close 时允许读回之前的检查点。
-    let unconfirmed = previous?.uncertain ? previous.markdown : undefined;
+    const unconfirmed = previous?.uncertain ? previous.submitted : undefined;
+    let expected = confirmed;
+    let requiresOriginal = false;
+    let requiresSourceBytes = false;
     const stop = (failure: SourceCheckFailure): never => {
       item.sourceFailure = failure;
       item.conflict = true;
       throw sourceConflictError(undefined, failure);
     };
-    return async () => {
-      if (sources.length) {
-        const remaining = [];
-        let unknown = false;
-        for (const source of sources) {
+    return async (phase: "before-stream" | "before-close") => {
+      const checked = new Set<WebEntryMutation>();
+      do {
+        for (const source of item.sources) {
+          if (checked.has(source)) continue;
+          checked.add(source);
           const relation = await source.checkSource(item.handle);
           if (relation === "changed") stop("rebound");
           if (relation === "unverified") stop("unverified");
           if (relation === "different") {
             this.removeSource(item, source);
+            item.sources.delete(source);
             continue;
           }
-          if (relation === "unknown") unknown = true;
-          remaining.push(source);
+          if (relation === "unknown") requiresOriginal = true;
+          requiresSourceBytes = true;
+          item.verifiedSources.add(source);
         }
-        sources = remaining;
-        if (sources.length) {
-          // 候选项的关联不明时，必须独立核实树中原绑定，并按已确认基线验字节。
-          if (unknown) {
-            const original = await verifyOriginal?.();
-            if (original === "different") stop("rebound");
-            if (original !== "same") stop("unverified");
-          }
-          const expected = this.sourceBytes(item.handle) ?? stop("unverified");
+        // 一旦此流依赖独立的原绑定检查，比较恢复也不能撤掉最后一次检查。
+        if (requiresOriginal) {
+          const original = await verifyOriginal?.();
+          if (original === "different") stop("rebound");
+          if (original !== "same") stop("unverified");
+        }
+        if (requiresSourceBytes) {
+          const baseline = (requiresOriginal ? confirmed : expected) ?? stop("unverified");
           const { content, raw } = await readHandle(item.handle).catch(() => stop("unverified"));
-          const bytes = raw ?? new TextEncoder().encode(content);
-          if (!sameBytes(bytes, expected)) {
-            // 上一次 close 的确认可能丢失，仅允许读回该次写入的完整内容。
-            if (unknown || raw || content !== unconfirmed) stop("changed");
-            this.baselines.set(item.handle, { text: content });
-            item.baseline = content;
-            item.baselineRaw = undefined;
+          const bytes = fileBytes(content, raw);
+          if (!sameBytes(bytes, baseline)) {
+            // 只在开流前接受已知的旧提交内容，盘面本身不能提供新基线。
+            if (
+              requiresOriginal ||
+              phase !== "before-stream" ||
+              !unconfirmed ||
+              !sameBytes(bytes, unconfirmed)
+            )
+              stop("changed");
+            expected = unconfirmed;
           }
-          unconfirmed = undefined;
-          return;
+          item.baseline = requiresOriginal ? baseline : (expected ?? baseline);
+        } else if (previous) {
+          const { content, raw } = await readHandle(item.handle);
+          const bytes = fileBytes(content, raw);
+          if (!sameBytes(bytes, item.baseline)) {
+            if (phase !== "before-stream" || !unconfirmed || !sameBytes(bytes, unconfirmed)) {
+              throw new Error(t("externalConflict.title"));
+            }
+            item.baseline = unconfirmed;
+            expected = unconfirmed;
+          }
         }
-      }
-      if (!previous) return;
-      const disk = await (await item.handle.getFile()).text();
-      if (disk !== item.baseline && disk !== unconfirmed)
-        throw new Error(t("externalConflict.title"));
-      unconfirmed = undefined;
-      if (item.baseline !== disk) {
-        item.baseline = disk;
-        item.baselineRaw = undefined;
-        this.baselines.set(item.handle, { text: disk });
-      }
+      } while ([...item.sources].some((source) => !checked.has(source)));
     };
   }
 
@@ -242,14 +243,15 @@ export class WebRecovery {
     item.uncertain = uncertain;
     this.pending.delete(item);
     if (status === "confirmed") {
-      for (const source of item.sources) this.removeSource(item, source);
+      for (const source of item.verifiedSources) this.removeSource(item, source);
     }
-    item.sources = [];
+    item.sources.clear();
+    item.verifiedSources.clear();
     const retain = status !== "confirmed" && item.retainOnFailure;
     if (retain) item.conflict = true;
     if (status === "ignored" && !retain) return;
     if (status === "confirmed") {
-      this.baselines.set(item.handle, { text: item.markdown });
+      if (item.submitted) this.baselines.set(item.handle, item.submitted);
       // 迟到的旧文档回执不能取代当前代次的确认版本。
       if (!this.confirmed || this.confirmed.generation <= item.generation) {
         this.confirmed = { generation: item.generation, revision: item.revision };
@@ -280,12 +282,21 @@ export class WebRecovery {
   public leave(
     snapshot: Snapshot,
     started?: Attempt,
-    reopened?: { handle: Handle; content: string },
+    reopened?: { handle: Handle; content: string; raw?: Uint8Array },
   ) {
     const refusals = this.refusals;
     this.refusals = undefined;
     const conflict = this.sourceConflict;
     this.sourceConflict = undefined;
+    const pending =
+      refusals?.generation === snapshot.documentGeneration
+        ? [...this.pending].filter(
+            (item) =>
+              item.generation === snapshot.documentGeneration && item.handle === refusals.handle,
+          )
+        : [];
+    // 离开已经生效。比较拒绝来源之前，先阻止迟到的失败被重开自动采用。
+    for (const item of pending) item.retainOnFailure = true;
     // 读取另一文件时，打开之初的失败可能已经由同代的新保存结清。
     if (
       this.confirmed?.generation === snapshot.documentGeneration &&
@@ -308,10 +319,6 @@ export class WebRecovery {
       return { copy };
     }
     if (snapshot.isDirty && refusals?.generation === snapshot.documentGeneration) {
-      const pending = [...this.pending].findLast(
-        (item) =>
-          item.generation === snapshot.documentGeneration && item.handle === refusals.handle,
-      );
       return { verify: this.retainRefusedDraft(refusals, snapshot, last, pending, reopened) };
     }
     return {};
@@ -321,8 +328,8 @@ export class WebRecovery {
     { handle, sources }: Refusals,
     snapshot: Snapshot,
     last: Attempt | undefined,
-    pending: Attempt | undefined,
-    reopened?: { handle: Handle; content: string },
+    pending: readonly Attempt[],
+    reopened?: { handle: Handle; content: string; raw?: Uint8Array },
   ) {
     // 只需要判断拒绝是否涉及旧绑定，切换时无需为它重新读盘。
     let related = false;
@@ -335,25 +342,28 @@ export class WebRecovery {
       related = true;
       break;
     }
-    if (!related) return;
+    if (!related) {
+      // 已在比较完成前失败的稿件保持独立，避免旧核验改变已经打开的新会话。
+      for (const item of pending) {
+        if (this.pending.has(item)) item.retainOnFailure = false;
+      }
+      return;
+    }
     if (
-      reopened?.content === snapshot.markdown &&
+      reopened &&
+      sameBytes(fileBytes(reopened.content, reopened.raw), utf8.encode(snapshot.markdown)) &&
       (await compareEntries(handle, reopened.handle)) === "same"
     )
       return;
     if (last?.markdown === snapshot.markdown && last.status === "confirmed") return;
-    if (pending?.markdown === snapshot.markdown) {
-      if (pending.status === "confirmed") return;
-      if (this.pending.has(pending)) {
-        // 已在途的相同正文只在确认失败后进入手动导出列表。
-        pending.retainOnFailure = true;
+    const submitted = pending.at(-1);
+    if (submitted?.markdown === snapshot.markdown) {
+      if (
+        submitted.status === "confirmed" ||
+        this.pending.has(submitted) ||
+        this.failed.has(submitted)
+      )
         return;
-      }
-      if (this.failed.has(pending)) {
-        pending.conflict = true;
-        this.publish();
-        return;
-      }
     }
     const existing = [...this.failed].find(
       (item) =>
@@ -370,6 +380,9 @@ export class WebRecovery {
 
   // 比较期间打开请求可能已被取消。只有 replaceDocument 成功才能结清、迁移或隔离副本。
   public async prepare(handle: Handle, content: string, current: Snapshot, raw?: Uint8Array) {
+    const bytes = fileBytes(content, raw);
+    const isOnDisk = (item: Attempt) =>
+      sameBytes(bytes, item.submitted ?? utf8.encode(item.markdown));
     const matches: Attempt[] = [];
     const unknown: Attempt[] = [];
     for (const item of this.failed) {
@@ -384,22 +397,21 @@ export class WebRecovery {
       latest &&
       latest.generation === current.documentGeneration &&
       current.contentRevision > latest.revision;
-    const verified = latest && content === latest.markdown;
+    const verified = latest && isOnDisk(latest);
     const restore =
       latest &&
       !verified &&
-      latest.baseline === content &&
-      sameBytes(latest.baselineRaw, raw) &&
+      sameBytes(latest.baseline, bytes) &&
       !unknown.some((item) => item.sequence > latest.sequence);
     return {
       newerInput,
       markdown: restore ? latest.markdown : content,
       commit: (next: Snapshot) => {
-        this.baselines.set(handle, { text: content, raw });
+        this.baselines.set(handle, bytes);
         for (const item of unknown) item.conflict = true;
         for (const item of matches) {
           // 独立冲突稿只接受当前有效条目逐字相符的读回证明。
-          if (item.markdown === content) this.failed.delete(item);
+          if (isOnDisk(item)) this.failed.delete(item);
           else if (item === latest && restore) {
             // 可信重开后绑定实际的新包装，后续保存无需再次跨包装推断身份。
             item.uncertain = false;
