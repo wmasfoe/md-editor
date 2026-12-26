@@ -26,6 +26,7 @@ import {
   type ViewerStylePort,
 } from "./styles.ts";
 import { rewriteSvgIds } from "./svg-id.ts";
+import { showViewerModal, viewerOpener } from "./modal.ts";
 import { createMediaViewerRegistry } from "./registry.ts";
 import type { ViewerTransform } from "./zoom-pan.ts";
 
@@ -36,34 +37,6 @@ interface ViewerOptions extends MediaViewerOpenOptions {
 
 /** 模块级 host 键控登记表（唯一所有权来源；生命周期逻辑见 `registry.ts` 的单测）。 */
 const registry = createMediaViewerRegistry<MediaViewerHandle>();
-
-/**
- * 让背景在模态打开期间不可交互（`inert`）：否则按 Tab 会回到编辑器，
- * 其后键入会修改“被模态盖住”的文档，而浮层却声称 `aria-modal`。
- * 本仓已有 inert 先例（CodeMirrorEditor.tsx / AppSidebar.tsx）。
- * 返回恢复函数（幂等：只在本次确实设置过时移除）。
- */
-function inertBackground(
-  doc: Document,
-  overlay: HTMLElement,
-  backgroundRoot?: HTMLElement | undefined,
-): () => void {
-  const appRoot = backgroundRoot ?? doc.getElementById("root") ?? doc.body.firstElementChild;
-  const isElementLike =
-    typeof HTMLElement === "undefined" ? appRoot !== null : appRoot instanceof HTMLElement;
-  if (!appRoot || !isElementLike || appRoot === overlay || appRoot.contains(overlay)) {
-    return () => undefined;
-  }
-  const alreadyInert = appRoot.hasAttribute("inert");
-  if (!alreadyInert) {
-    appRoot.setAttribute("inert", "");
-  }
-  return () => {
-    if (!alreadyInert) {
-      appRoot.removeAttribute("inert");
-    }
-  };
-}
 
 /** 测量浮层可视区域（缓存于 `openMediaViewer`，由 ResizeObserver 刷新）。 */
 function measureRootSize(root: HTMLElement): { readonly width: number; readonly height: number } {
@@ -142,7 +115,7 @@ function normalizeSvgLayoutBox(svg: Element): void {
 }
 
 interface OverlayParts {
-  readonly root: HTMLDivElement;
+  readonly root: HTMLDialogElement;
   readonly stage: HTMLDivElement;
   readonly media: Element;
 }
@@ -156,12 +129,12 @@ function buildOverlay(
 ): OverlayParts {
   const text = (key: string, fallback: string): string =>
     translate?.(`editor.mediaViewer.${key}`, fallback) ?? fallback;
-  const root = doc.createElement("div");
+  const root = doc.createElement("dialog");
   root.className = "cm-md-media-viewer";
   if (zoomPanEnabled) {
     root.classList.add("cm-md-media-viewer--zoom-pan");
   }
-  // dialog 语义（否则"把焦点移进无 role 的 div"本身是新的模态缺口）
+  // 保留现有宿主用来识别查看器的语义属性。
   root.setAttribute("role", "dialog");
   root.setAttribute("aria-modal", "true");
   root.setAttribute("aria-label", content.kind === "svg" ? content.label : content.alt);
@@ -218,15 +191,30 @@ function buildOverlay(
 }
 
 interface KeyboardBinding {
-  readonly native: (event: KeyboardEvent) => void;
   dispose(): void;
 }
 
 function bindDocumentKeyDown(
   doc: Document,
+  modal: ReturnType<typeof showViewerModal>,
+  root: HTMLDialogElement,
   listener: (event: MediaViewerKeyEvent) => unknown,
 ): KeyboardBinding {
   const native = (event: KeyboardEvent): void => {
+    if (!modal.owns(event)) return;
+    if (event.key === "Escape") event.stopImmediatePropagation();
+    if (event.key === "Tab" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      // macOS WebKit may skip buttons during native Tab navigation. Include
+      // both actions explicitly so neither direction can reach browser chrome.
+      const controls = [
+        ...root.querySelectorAll<HTMLElement>("button:enabled, a[href], [tabindex]"),
+      ].filter((node) => node.tabIndex >= 0 && !node.hidden);
+      const index = controls.findIndex((node) => node === doc.activeElement);
+      const next = event.shiftKey ? (index <= 0 ? controls.length - 1 : index - 1) : index + 1;
+      event.preventDefault();
+      (controls[next] ?? controls[0] ?? root).focus({ preventScroll: true });
+      return;
+    }
     listener({
       key: event.key,
       metaKey: event.metaKey,
@@ -238,7 +226,6 @@ function bindDocumentKeyDown(
   // 捕获相：先于 HeadlessUI 的 window 冒泡相门（其判据是 !event.defaultPrevented）
   doc.addEventListener("keydown", native, true);
   return {
-    native,
     dispose: () => doc.removeEventListener("keydown", native, true),
   };
 }
@@ -249,6 +236,7 @@ function bindDocumentKeyDown(
  */
 export function openMediaViewer(options: ViewerOptions): MediaViewerHandle {
   const { document: doc, host } = options;
+  const returnTo = viewerOpener(doc, host);
   // 重复 open 守卫：先关旧句柄（含其浮层 DOM 与 document 级监听），再构建新浮层
   registry.closeFor(host, { restoreFocus: false });
   ensureViewerStyleElement(createStylePort(doc));
@@ -260,6 +248,8 @@ export function openMediaViewer(options: ViewerOptions): MediaViewerHandle {
     options.onRequestEdit,
     options.translate,
   );
+  // showModal 前原生 dialog 不参与布局，缩放基准必须在打开后测量。
+  const modal = showViewerModal(doc, { dialog: root, host, returnTo }, options.backgroundRoot);
   const contentSize = measureIntrinsicSize(media);
   const closeButton = root.querySelector<HTMLButtonElement>(".cm-md-media-viewer__close");
   const editButton = root.querySelector<HTMLButtonElement>(".cm-md-media-viewer__edit");
@@ -270,8 +260,6 @@ export function openMediaViewer(options: ViewerOptions): MediaViewerHandle {
   let keyboard: KeyboardBinding | null = null;
   // 视口尺寸缓存：避免滚动/拖拽时逐帧 `getBoundingClientRect`（由 ResizeObserver 回调刷新）
   let viewportSize = measureRootSize(root);
-  // 模态诚实化：浮层打开期间让背景 inert（否则 Tab 回到编辑器后，键入会改到被盖住的文档）
-  const restoreInert = inertBackground(doc, root, options.backgroundRoot);
   const styledMedia = media as Element & { style: CSSStyleDeclaration };
 
   const session = createMediaViewerSession(
@@ -295,13 +283,12 @@ export function openMediaViewer(options: ViewerOptions): MediaViewerHandle {
         disposeObserver = null;
         keyboard?.dispose();
         keyboard = null;
-        restoreInert();
-        root.remove();
+        modal.remove();
       },
     },
     {
       add: (listener) => {
-        keyboard = bindDocumentKeyDown(doc, listener);
+        keyboard = bindDocumentKeyDown(doc, modal, root, listener);
       },
       remove: () => {
         keyboard?.dispose();
@@ -313,7 +300,7 @@ export function openMediaViewer(options: ViewerOptions): MediaViewerHandle {
       zoomPan: options.zoomPan,
       takeFocus: options.takeFocus,
       onRequestEdit: options.onRequestEdit,
-      restoreFocus: options.restoreFocus,
+      restoreFocus: () => modal.restoreFocus(options.restoreFocus),
       onClose: () => {
         registry.forget(host);
       },
@@ -326,6 +313,12 @@ export function openMediaViewer(options: ViewerOptions): MediaViewerHandle {
   let pointerDownAt: { readonly x: number; readonly y: number } | null = null;
   let pointerMoved = 0;
 
+  // Native dismiss requests (e.g. platform Back) share the same teardown.
+  root.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    session.handle.close();
+  });
+  root.addEventListener("close", () => session.handle.close());
   closeButton?.addEventListener("click", () => session.handle.close({ restoreFocus: true }));
   editButton?.addEventListener("click", () => session.requestEdit());
   root.addEventListener("click", (event) => {
