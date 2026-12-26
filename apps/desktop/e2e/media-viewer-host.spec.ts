@@ -191,7 +191,15 @@ test("Tab returns to the viewer root when every focus request fails", async ({ p
   await expect(viewer).toBeFocused();
 });
 
-for (const scenario of ["single", "mixed", "remove-lower", "remove-opener", "close-dialog"]) {
+for (const scenario of [
+  "single",
+  "mixed",
+  "mixed-button",
+  "remove-lower",
+  "remove-opener",
+  "remove-opener-late-dialog",
+  "close-dialog",
+]) {
   test(`nested viewer restores interactive focus after Escape (${scenario})`, async ({ page }) => {
     await page.goto("/e2e/fixtures/media-viewer-host.html");
     const first = page.locator("#open-default");
@@ -203,13 +211,20 @@ for (const scenario of ["single", "mixed", "remove-lower", "remove-opener", "clo
       await page.keyboard.press("Enter");
       await expect(viewers).toBeFocused();
     }
+    const onButton = scenario === "mixed-button" || scenario === "remove-opener-late-dialog";
+    if (onButton) await page.keyboard.press("Tab");
+    if (scenario === "remove-opener-late-dialog") {
+      // The host's position in the DOM need not match its top-layer position.
+      await native.evaluate((dialog) => document.body.append(dialog));
+    }
     await native.evaluate((dialog: HTMLDialogElement) => dialog.showModal());
     await nested.focus();
     await page.keyboard.press("Enter");
     await expect(viewers.last()).toBeFocused();
     await expect(native).toHaveAttribute("inert", "");
     if (scenario === "remove-lower") await first.dispatchEvent("destroy-viewer", { bubbles: true });
-    if (scenario === "remove-opener") await nested.evaluate((button) => button.remove());
+    const removeOpener = scenario.startsWith("remove-opener");
+    if (removeOpener) await nested.evaluate((button) => button.remove());
     if (scenario === "close-dialog")
       await native.evaluate((dialog: HTMLDialogElement) => dialog.close());
     await page.keyboard.press("Escape");
@@ -220,7 +235,7 @@ for (const scenario of ["single", "mixed", "remove-lower", "remove-opener", "clo
       await expect(viewers).toBeFocused();
     } else {
       await expect(page.locator("#native:modal")).toHaveCount(1);
-      if (scenario === "remove-opener") {
+      if (removeOpener) {
         await expect(native).toBeFocused();
       } else {
         await expect(nested).toBeFocused();
@@ -234,7 +249,7 @@ for (const scenario of ["single", "mixed", "remove-lower", "remove-opener", "clo
     }
     await expect(viewers).toHaveCount(remaining);
     if (remaining) {
-      await expect(viewers).toBeFocused();
+      await expect(onButton ? viewers.locator("button") : viewers).toBeFocused();
       await page.keyboard.press("Escape");
       await expect(first).toBeFocused();
     }
@@ -390,3 +405,95 @@ test("viewer teardown only recovers the surviving top layer and releases the las
   await page.keyboard.press("Escape");
   expect((await readKeys()).escapes).toEqual([false]);
 });
+
+// WebKit can briefly focus a covered viewer if its close button was previously
+// focused. Check the attempt itself, not just where focus eventually settles.
+for (const [start, trigger] of [
+  ["root", "click"],
+  ["button", "click"],
+  ["button", "Enter"],
+  ["button", "reopen"],
+]) {
+  for (const key of ["Escape", "Tab", "Shift+Tab"]) {
+    test(`native modal priority after teardown: ${start}, ${trigger}, ${key}`, async ({ page }) => {
+      await page.goto("/e2e/fixtures/media-viewer-host.html");
+      const readKeys = await observeHostKeys(page);
+      const viewer = page.locator(".cm-md-media-viewer");
+      const native = page.locator("#native");
+      const nested = page.locator("#nested");
+      const first = page.locator("#open-default");
+      if (trigger === "reopen") {
+        // Reuse a host dialog that was below the viewer when it opened.
+        await native.evaluate((dialog: HTMLDialogElement) => dialog.showModal());
+        await first.evaluate((button: HTMLButtonElement) => button.click());
+        await native.evaluate((dialog: HTMLDialogElement) => dialog.close());
+      } else await first.click();
+      if (start === "button") await page.keyboard.press("Tab");
+      await expect(start === "button" ? viewer.locator("button") : viewer).toBeFocused();
+      await native.evaluate((dialog: HTMLDialogElement) => dialog.showModal());
+      if (trigger === "click") await nested.click();
+      else await nested.press("Enter");
+      await expect(viewer).toHaveCount(2);
+      await nested.dispatchEvent("destroy-viewer");
+      await expect(viewer).toHaveCount(1);
+      await expect(page.locator("body")).toBeFocused();
+      await viewer.evaluate((element) => {
+        const focus = element.focus.bind(element);
+        element.focus = (options) => {
+          element.dataset.focusAttempt = "true";
+          focus(options);
+        };
+      });
+      await page.keyboard.press(key);
+      const result = await readKeys();
+      expect(result.trusted).toBe(true);
+      if (key === "Escape") expect(result.escapes).toEqual([false]);
+      else expect(result.prevented).toBe(false);
+      await expect(viewer).toHaveCount(1);
+      expect(await viewer.getAttribute("data-focus-attempt")).toBeNull();
+      await expect(page.locator("#native:modal")).toHaveCount(1);
+    });
+  }
+}
+
+for (const order of ["before", "closed", "removed", "dismissed"]) {
+  test(`native modal priority releases the viewer when the dialog is ${order}`, async ({
+    page,
+  }) => {
+    await page.goto("/e2e/fixtures/media-viewer-host.html");
+    const viewer = page.locator(".cm-md-media-viewer");
+    const native = page.locator("#native");
+    const nested = page.locator("#nested");
+    const showNative = () => native.evaluate((dialog: HTMLDialogElement) => dialog.showModal());
+    const between = order === "closed" || order === "removed";
+    if (order === "before") await showNative();
+    await (order === "before" ? nested : page.locator("#open-default")).click();
+    await page.keyboard.press("Tab");
+    await expect(viewer.locator("button")).toBeFocused();
+    if (between) await showNative();
+    const upper = between ? nested : page.locator("#open-custom");
+    await upper.evaluate((button: HTMLButtonElement) => button.click());
+    await expect(viewer).toHaveCount(2);
+    if (order === "dismissed") await showNative();
+    if (order === "closed") await native.evaluate((dialog: HTMLDialogElement) => dialog.close());
+    await upper.dispatchEvent("destroy-viewer");
+    if (order === "removed") {
+      await native.evaluate((dialog) => dialog.remove());
+      await expect(page.locator("#native")).toHaveCount(0);
+    }
+    await expect(viewer).toHaveCount(1);
+    if (order === "dismissed") {
+      await page.keyboard.press("Escape");
+      await expect(native).not.toHaveAttribute("open");
+      await expect(viewer).toHaveCount(1);
+    }
+    const readKeys = await observeHostKeys(page);
+    await page.keyboard.press("Shift+Tab");
+    expect((await readKeys()).prevented).toBe(true);
+    await expect(viewer.locator("button")).toBeFocused();
+    await page.keyboard.press("Escape");
+    expect((await readKeys()).escapes).toEqual([]);
+    await expect(viewer).toHaveCount(0);
+    if (order === "before") await expect(page.locator("#native:modal")).toHaveCount(1);
+  });
+}

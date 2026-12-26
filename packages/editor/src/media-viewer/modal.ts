@@ -58,11 +58,15 @@ export function tryFocus(doc: Document, element: Element | null): boolean {
   return doc.activeElement === element;
 }
 
-interface ViewerLayer {
+interface ViewerRequest {
   readonly dialog: HTMLDialogElement;
   readonly host: HTMLElement;
   returnTo: Element | null;
-  resumeOnKey?: boolean;
+}
+
+interface ViewerLayer extends ViewerRequest {
+  readonly below: WeakSet<Element>;
+  resumeOnKey: boolean;
 }
 
 const layers = new WeakMap<Document, ViewerLayer[]>();
@@ -73,9 +77,18 @@ export function viewerOpener(doc: Document, host: HTMLElement): Element | null {
   return top?.host === host ? top.returnTo : doc.activeElement;
 }
 
-export function showViewerModal(doc: Document, layer: ViewerLayer, backgroundRoot?: HTMLElement) {
-  const { dialog, host } = layer;
+export function showViewerModal(
+  doc: Document,
+  request: ViewerRequest,
+  backgroundRoot?: HTMLElement,
+) {
+  const { dialog, host, returnTo } = request;
   const stack = layers.get(doc) ?? [];
+  // Native dialogs already showing when we enter the top layer are below us.
+  // Capture the opener's owner before locking the background can blur it.
+  const modals = [...doc.querySelectorAll("dialog:modal")];
+  const openerModal = modals.findLast((modal) => modal.contains(returnTo));
+  const layer: ViewerLayer = { ...request, below: new WeakSet(modals), resumeOnKey: false };
   layers.set(doc, stack);
   stack.push(layer);
   const unlock = lockBackground(backgroundRoot ?? mountRoot(doc, host), dialog);
@@ -94,13 +107,28 @@ export function showViewerModal(doc: Document, layer: ViewerLayer, backgroundRoo
     owns(event: KeyboardEvent, canResume: boolean) {
       if (stack.at(-1) !== layer) return false;
       const target = (event.target as Node | null) ?? doc.activeElement;
-      if (doc.activeElement && doc.activeElement !== doc.body) layer.resumeOnKey = false;
-      if (dialog.contains(target)) return true;
-      if (!layer.resumeOnKey || !canResume || event.defaultPrevented || target !== doc.body) {
+      if (dialog.contains(target)) {
+        layer.resumeOnKey = false;
+        return true;
+      }
+      // Host keys do not cancel recovery. After a host loses its opener and
+      // closes, the next key may still target a control inside the closed
+      // dialog for one frame before the browser resets focus to BODY.
+      const active = doc.activeElement;
+      if (
+        !layer.resumeOnKey ||
+        !canResume ||
+        event.defaultPrevented ||
+        target !== active ||
+        (active !== doc.body && !active?.closest("dialog:not([open])"))
+      ) {
         return false;
       }
-      // :modal also matches a covered viewer. Only the interactive top layer
-      // can actually take focus, so leave a host dialog's keys alone.
+      // WebKit can briefly focus a covered viewer. Check live modal ownership
+      // before attempting focus, including a host opened above the child.
+      for (const modal of doc.querySelectorAll("dialog:modal")) {
+        if (modal !== dialog && !layer.below.has(modal)) return false;
+      }
       if (!dialog.matches(":modal") || !tryFocus(doc, dialog)) return false;
       layer.resumeOnKey = false;
       return true;
@@ -119,7 +147,12 @@ export function showViewerModal(doc: Document, layer: ViewerLayer, backgroundRoo
       // Teardown skips restoreFocus. Defer recovery until a navigation key,
       // without keeping the destroyed widget or its callback alive.
       const parent = stack.at(-1);
-      if (wasTop && parent) parent.resumeOnKey = true;
+      if (wasTop && parent) {
+        // An older host dialog can close and reopen above the parent. Its
+        // ownership of the child's opener supersedes the earlier ordering.
+        if (openerModal) parent.below.delete(openerModal);
+        parent.resumeOnKey = true;
+      }
     },
     restoreFocus(restore?: () => void) {
       // The session skips this step on teardown. A normal close out of order
@@ -129,10 +162,12 @@ export function showViewerModal(doc: Document, layer: ViewerLayer, backgroundRoo
       if (parent) parent.resumeOnKey = false;
       if (!stack.length && restore) return restore();
       if (tryFocus(doc, layer.returnTo)) return;
-      // DOM order does not reflect top-layer order. The browser rejects
-      // focus on covered dialogs, including viewers below a host modal.
-      for (const candidate of doc.querySelectorAll("dialog:modal")) {
-        if (tryFocus(doc, candidate)) return;
+      // A removed opener can leave its host modal intact. Prefer that modal
+      // even if an older viewer appears first in document order.
+      const remaining = [...doc.querySelectorAll("dialog:modal")];
+      if (openerModal && remaining.includes(openerModal) && tryFocus(doc, openerModal)) return;
+      for (const candidate of remaining) {
+        if (candidate !== openerModal && tryFocus(doc, candidate)) return;
       }
     },
   };
