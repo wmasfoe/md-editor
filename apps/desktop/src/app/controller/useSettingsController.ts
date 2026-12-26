@@ -70,6 +70,13 @@ interface UseSettingsControllerOptions {
   readonly surface?: SettingsSurface;
 }
 
+function createDraftPreviewSessions() {
+  return {
+    themePreviewSession: createAppThemePreviewSession(),
+    editorPreviewSession: createAppEditorPreviewSession(),
+  };
+}
+
 export function useSettingsController({
   showToast,
   surface = "main",
@@ -151,8 +158,8 @@ export function useSettingsController({
   useEffect(() => {
     latestPersistedSettingsRef.current = loadedSettings;
   }, [loadedSettings]);
-  const [themePreviewSession] = useState(() => createAppThemePreviewSession());
-  const [editorPreviewSession] = useState(() => createAppEditorPreviewSession());
+  const draftPreviews = useRef<ReturnType<typeof createDraftPreviewSessions> | null>(null);
+  const previewCleanup = useRef<Promise<void> | null>(null);
 
   const localRuntime = useSettingsLocalRuntime({
     showToast: (message) => showToastRef.current(message),
@@ -230,6 +237,7 @@ export function useSettingsController({
     if (!hasLoadedSettings) return;
     if (!hasInitialized.current) {
       hasInitialized.current = true;
+      draftPreviews.current = createDraftPreviewSessions();
       syncDrafts(loadedSettings);
     }
   }, [hasLoadedSettings, loadedSettings, syncDrafts]);
@@ -250,11 +258,14 @@ export function useSettingsController({
     if (surface !== "settings-window") return;
     let disposed = false;
     const stopListening = listenToSettingsWindowShown(() => {
-      if (disposed) return;
+      // 重复通知可能在窗口已显示后送达。只有已结束的会话需要重新读盘。
+      if (disposed || draftPreviews.current) return;
       const isCurrent = resetSession();
-      void loadAppSettings()
-        .then((latest) => {
+      // 在两路旧发布队列都排空后才允许新会话发预览，避免旧消息越过新会话。
+      void Promise.all([loadAppSettings(), previewCleanup.current?.catch(() => undefined)])
+        .then(([latest]) => {
           if (disposed || !isCurrent()) return;
+          draftPreviews.current = createDraftPreviewSessions();
           latestPersistedSettingsRef.current = latest;
           syncDrafts(latest);
           setSettingsErrorMessage(null);
@@ -305,29 +316,25 @@ export function useSettingsController({
 
   // 设置窗口主题草稿实时广播给主窗口预览
   useEffect(() => {
-    if (surface !== "settings-window" || !hasInitialized.current) return;
-    if (suppressedThemeDraftRef.current === themeDraft) {
-      suppressedThemeDraftRef.current = null;
-      return;
-    }
+    const previews = draftPreviews.current;
+    if (surface !== "settings-window" || !hasInitialized.current || !previews) return;
+    if (suppressedThemeDraftRef.current === themeDraft) return;
     suppressedThemeDraftRef.current = null;
-    void themePreviewSession.publish(themeDraft).catch((error: unknown) => {
+    void previews.themePreviewSession.publish(themeDraft).catch((error: unknown) => {
       console.warn("主题预览广播失败", error);
     });
-  }, [surface, themeDraft, themePreviewSession]);
+  }, [surface, themeDraft]);
 
   // 设置窗口编辑器排版与字体草稿实时广播给主窗口预览
   useEffect(() => {
-    if (surface !== "settings-window" || !hasInitialized.current) return;
-    if (suppressedEditorDraftRef.current === editorSettingsDraft) {
-      suppressedEditorDraftRef.current = null;
-      return;
-    }
+    const previews = draftPreviews.current;
+    if (surface !== "settings-window" || !hasInitialized.current || !previews) return;
+    if (suppressedEditorDraftRef.current === editorSettingsDraft) return;
     suppressedEditorDraftRef.current = null;
-    void editorPreviewSession.publish(editorSettingsDraft).catch((error: unknown) => {
+    void previews.editorPreviewSession.publish(editorSettingsDraft).catch((error: unknown) => {
       console.warn("编辑器字体预览广播失败", error);
     });
-  }, [editorPreviewSession, editorSettingsDraft, surface]);
+  }, [editorSettingsDraft, surface]);
 
   // 应用主题 CSS（设置窗口或内嵌设置页打开时应用草稿主题）
   useLayoutEffect(() => {
@@ -401,10 +408,21 @@ export function useSettingsController({
     [surface],
   );
 
-  const clearDraftPreviews = useCallback(
-    () => Promise.all([themePreviewSession.publish(null), editorPreviewSession.publish(null)]),
-    [themePreviewSession, editorPreviewSession],
-  );
+  const clearDraftPreviews = useCallback(async () => {
+    const previews = draftPreviews.current;
+    if (!previews) return previewCleanup.current;
+    // 先摘下旧会话，后续关闭请求只等待同一次清空，草稿更新不能继续向它发布。
+    draftPreviews.current = null;
+    const { themePreviewSession, editorPreviewSession } = previews;
+    previewCleanup.current = Promise.allSettled([
+      themePreviewSession.publish(null),
+      editorPreviewSession.publish(null),
+    ]).then((results) => {
+      const failure = results.find((result) => result.status === "rejected");
+      if (failure) throw failure.reason;
+    });
+    return previewCleanup.current;
+  }, []);
 
   const hideSettingsWindowAfterRollback = useCallback(async () => {
     const isCurrent = resetSession();
@@ -418,12 +436,15 @@ export function useSettingsController({
       if (!isCurrent()) return;
       await publishAppLanguagePreview(null);
       if (!isCurrent()) return;
-      await hideCurrentSettingsWindow();
+      const hidden = await hideCurrentSettingsWindow();
       if (!isCurrent()) return;
+      if (!hidden) draftPreviews.current ??= createDraftPreviewSessions();
       setSettingsErrorMessage(null);
       syncDrafts(persisted);
     } catch (error) {
-      if (isCurrent()) setSettingsErrorMessage(formatActionError(error, "设置窗口关闭失败。"));
+      if (!isCurrent()) return;
+      draftPreviews.current ??= createDraftPreviewSessions();
+      setSettingsErrorMessage(formatActionError(error, "设置窗口关闭失败。"));
     }
   }, [cancelDraftOwnedRuntimeDownload, resetSession, clearDraftPreviews, syncDrafts]);
 
@@ -550,15 +571,20 @@ export function useSettingsController({
           closeEmbeddedSettings: closeEmbedded,
           closeSettingsWindow: hideCurrentSettingsWindow,
           showSavedToast: () => {
-            if (isCurrent()) showToast(t("toasts.settingsSaved", { defaultValue: "设置已保存。" }));
+            if (!isCurrent()) return;
+            draftPreviews.current ??= createDraftPreviewSessions();
+            showToast(t("toasts.settingsSaved", { defaultValue: "设置已保存。" }));
           },
         });
       } catch (error) {
-        if (isCurrent()) setSettingsErrorMessage(formatActionError(error, "设置窗口关闭失败。"));
+        if (!isCurrent()) return;
+        draftPreviews.current ??= createDraftPreviewSessions();
+        setSettingsErrorMessage(formatActionError(error, "设置窗口关闭失败。"));
       }
     } catch (error) {
-      if (isCurrent())
-        setSettingsErrorMessage(error instanceof Error ? error.message : "设置保存失败。");
+      if (!isCurrent()) return;
+      draftPreviews.current ??= createDraftPreviewSessions();
+      setSettingsErrorMessage(error instanceof Error ? error.message : "设置保存失败。");
     } finally {
       finish();
     }

@@ -32,12 +32,6 @@ describe("theme effect cleanup wiring", () => {
     expect(settingsControllerSource).toContain("themePreviewSession.publish(null)");
   });
 
-  it("clears the temporary theme preview after settings are saved", () => {
-    expect(
-      settingsControllerSource.match(/themePreviewSession\.publish\(null\)/gu)?.length,
-    ).toBeGreaterThanOrEqual(2);
-  });
-
   it("waits for loaded settings before initializing the settings-window drafts", () => {
     expect(settingsControllerSource).toContain("if (!hasLoadedSettings) return;");
     expect(settingsWindowAppSource).toContain("hasLoadedSettings ? (");
@@ -57,12 +51,6 @@ describe("theme effect cleanup wiring", () => {
 
   it("clears the temporary editor font preview when settings are cancelled", () => {
     expect(settingsControllerSource).toContain("editorPreviewSession.publish(null)");
-  });
-
-  it("clears the temporary editor font preview after settings are saved", () => {
-    expect(
-      settingsControllerSource.match(/editorPreviewSession\.publish\(null\)/gu)?.length,
-    ).toBeGreaterThanOrEqual(2);
   });
 
   it("coordinates editor font live preview and persisted settings reload in main window", () => {

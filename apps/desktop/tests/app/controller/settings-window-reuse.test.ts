@@ -3,16 +3,19 @@
  * @file settings-window-reuse.test.ts
  * @description 设置窗口热复用（取消回滚→隐藏→再次显示同步最新草稿→保存→隐藏）与原生主题同步契约。
  */
-import { act, createElement } from "react";
+import { act, createElement, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { changeLanguage } from "@md-editor/i18n";
-import type { AppSettings, AppThemeSettings } from "../../../src/app/settings/app-settings";
+import type {
+  AppEditorPreviewEvent,
+  AppSettings,
+  AppThemePreviewEvent,
+} from "../../../src/app/settings/app-settings";
 import type * as AppSettingsModule from "../../../src/app/settings/app-settings";
 
 const pluginStatus = vi.hoisted(() => vi.fn());
 vi.mock("../../../src/app/plugins/storage", () => ({ requestPluginStatus: pluginStatus }));
-const publishedThemes = vi.hoisted(() => [] as Array<AppThemeSettings | null>);
 const savedPayloads = vi.hoisted(() => [] as AppSettings[]);
 const mockHideWindow = vi.hoisted(() => vi.fn(async () => true));
 const mockRevealWindow = vi.hoisted(() => vi.fn(async () => true));
@@ -24,6 +27,9 @@ const mockShowToast = vi.hoisted(() => vi.fn());
 const loadedRef = vi.hoisted(() => ({ current: null as AppSettings | null }));
 const diskSettingsRef = vi.hoisted(() => ({ current: null as AppSettings | null }));
 const shownListeners = vi.hoisted(() => new Set<() => void>());
+const waitForPreviewDelivery = vi.hoisted(() =>
+  vi.fn<(event: AppThemePreviewEvent | AppEditorPreviewEvent) => Promise<void>>(),
+);
 
 vi.mock("../../../src/app/ai/local-ai-model", () => ({
   cancelLocalAiModelDownload: vi.fn(),
@@ -54,18 +60,22 @@ vi.mock("../../../src/app/updates/update-bridge", () => ({
 
 vi.mock("../../../src/app/settings/app-settings", async (importOriginal) => {
   const actual = await importOriginal<typeof AppSettingsModule>();
+  // The simulated transport can hold delivery independently of the receiver's persisted read.
+  const transport =
+    (name: string) => async (event: AppThemePreviewEvent | AppEditorPreviewEvent) => {
+      await waitForPreviewDelivery(event);
+      window.dispatchEvent(new CustomEvent(name, { detail: event }));
+    };
   return {
     ...actual,
-    createAppThemePreviewSession: () => ({
-      sessionId: "test-session",
-      publish: vi.fn(async (theme: AppThemeSettings | null) => {
-        publishedThemes.push(theme);
+    createAppThemePreviewSession: () =>
+      actual.createAppThemePreviewSession({
+        publishEvent: transport(actual.APP_THEME_PREVIEW_CHANGED_EVENT),
       }),
-    }),
-    createAppEditorPreviewSession: () => ({
-      sessionId: "test-editor-session",
-      publish: vi.fn(async () => undefined),
-    }),
+    createAppEditorPreviewSession: () =>
+      actual.createAppEditorPreviewSession({
+        publishEvent: transport(actual.APP_EDITOR_PREVIEW_CHANGED_EVENT),
+      }),
     loadAppSettings: vi.fn(async () => structuredClone(diskSettingsRef.current!)),
     listenToAppSettingsChanged: vi.fn(() => () => {}),
     publishAppLanguagePreview: vi.fn(async () => undefined),
@@ -97,9 +107,13 @@ vi.mock("../../../src/app/settings-context", () => ({
 }));
 
 import {
+  createAppEditorPreviewCoordinator,
+  createAppThemePreviewCoordinator,
   createDefaultSettings,
-  saveAppSettings,
+  listenToAppEditorPreviewChanged,
+  listenToAppThemePreviewChanged,
   loadAppSettings,
+  saveAppSettings,
 } from "../../../src/app/settings/app-settings";
 import { useSettingsController } from "../../../src/app/controller/useSettingsController";
 
@@ -107,15 +121,60 @@ import { useSettingsController } from "../../../src/app/controller/useSettingsCo
 
 let root: Root;
 let container: HTMLDivElement;
+let received: ReturnType<typeof connectPreviewReceiver>;
 
-async function mountController(surface: "settings-window" | "main") {
+function connectPreviewReceiver() {
+  const themes: AppThemePreviewEvent[] = [];
+  const editors: AppEditorPreviewEvent[] = [];
+  const onPreviewTheme = vi.fn();
+  const onPreviewEditor = vi.fn();
+  const loadPersistedSettings = vi.fn(async () => structuredClone(diskSettingsRef.current!));
+  const applyPersisted = vi.fn<(settings: AppSettings) => void>();
+  const theme = createAppThemePreviewCoordinator({
+    loadPersistedSettings,
+    onPersistedSettings: applyPersisted,
+    onPreviewTheme,
+  });
+  const editor = createAppEditorPreviewCoordinator({
+    loadPersistedSettings,
+    onPersistedSettings: applyPersisted,
+    onPreviewEditor,
+  });
+  const stopTheme = listenToAppThemePreviewChanged((event) => {
+    themes.push(event);
+    void theme.handle(event);
+  });
+  const stopEditor = listenToAppEditorPreviewChanged((event) => {
+    editors.push(event);
+    void editor.handle(event);
+  });
+  return {
+    themes,
+    editors,
+    onPreviewTheme,
+    onPreviewEditor,
+    applyPersisted,
+    loadPersistedSettings,
+    theme,
+    editor,
+    dispose() {
+      stopTheme?.();
+      stopEditor?.();
+      theme.dispose();
+      editor.dispose();
+    },
+  };
+}
+
+async function mountController(surface: "settings-window" | "main", { strict = false } = {}) {
   let latest!: ReturnType<typeof useSettingsController>;
   function Harness() {
     latest = useSettingsController({ showToast: mockShowToast, surface });
     return null;
   }
   await act(async () => {
-    root.render(createElement(Harness));
+    const element = createElement(Harness);
+    root.render(strict ? createElement(StrictMode, null, element) : element);
     await Promise.resolve();
   });
   return {
@@ -127,11 +186,12 @@ async function mountController(surface: "settings-window" | "main") {
 
 beforeEach(async () => {
   await changeLanguage("zh");
-  publishedThemes.length = 0;
+  received = connectPreviewReceiver();
+  waitForPreviewDelivery.mockReset().mockResolvedValue(undefined);
   savedPayloads.length = 0;
   pluginStatus.mockReset();
   shownListeners.clear();
-  mockHideWindow.mockClear();
+  mockHideWindow.mockReset().mockResolvedValue(true);
   mockRevealWindow.mockClear();
   revealedThemeSchemes.length = 0;
   mockRevealWindow.mockImplementation(async () => {
@@ -159,6 +219,7 @@ beforeEach(async () => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
+  received.dispose();
 });
 
 const graph = "editor.editGraphicalCodeBlock";
@@ -193,6 +254,283 @@ async function showAgain() {
   });
 }
 
+type SettingsController = Awaited<ReturnType<typeof mountController>>;
+
+async function editPreviews(
+  harness: SettingsController,
+  mode: "dark" | "system",
+  wysiwygFontSize: number,
+) {
+  await act(async () => {
+    harness.ctrl.setThemeDraft((draft) => ({ ...draft, mode }));
+    harness.ctrl.setEditorSettingsDraft((draft) => ({ ...draft, wysiwygFontSize }));
+  });
+}
+
+function expectActivePreviews(mode: "dark" | "system", wysiwygFontSize: number) {
+  expect(received.onPreviewTheme).toHaveBeenLastCalledWith(expect.objectContaining({ mode }));
+  expect(received.onPreviewEditor).toHaveBeenLastCalledWith(
+    expect.objectContaining({ wysiwygFontSize }),
+  );
+}
+
+async function saveWithDeferredWrite(harness: SettingsController) {
+  const themeCount = received.themes.length;
+  const editorCount = received.editors.length;
+  const hideCount = mockHideWindow.mock.calls.length;
+  const write = deferred<AppSettings>();
+  const startWrite = vi.fn((_payload: AppSettings) => write.promise);
+  vi.mocked(saveAppSettings).mockImplementationOnce(startWrite);
+  let saving!: Promise<void>;
+  await act(async () => {
+    saving = harness.ctrl.saveSettings();
+  });
+  expect(startWrite).toHaveBeenCalledOnce();
+  expect(received.themes).toHaveLength(themeCount);
+  expect(received.editors).toHaveLength(editorCount);
+  expect(mockHideWindow).toHaveBeenCalledTimes(hideCount);
+  await act(async () => {
+    const [payload] = startWrite.mock.calls[0]!;
+    diskSettingsRef.current = structuredClone(payload);
+    write.resolve(payload);
+    await saving;
+  });
+}
+
+describe("settings window preview lifecycle", () => {
+  it("clears both previews once when closing embedded settings", async () => {
+    const harness = await mountController("main");
+    await editPreviews(harness, "dark", 21);
+    expect(received.themes).toHaveLength(0);
+    expect(received.editors).toHaveLength(0);
+    await act(async () => harness.ctrl.closeSettings());
+    expect(mockCloseEmbedded).toHaveBeenCalledOnce();
+    expect(received.themes.map(({ theme }) => theme)).toEqual([null]);
+    expect(received.editors.map(({ editor }) => editor)).toEqual([null]);
+    expect(received.onPreviewTheme.mock.calls).toEqual([[null]]);
+    expect(received.onPreviewEditor.mock.calls).toEqual([[null]]);
+  });
+
+  it.each(["save", "cancel", "native close"] as const)(
+    "publishes and clears both previews once per editing session across %s and two reopens",
+    async (exit) => {
+      const harness = await mountController("settings-window", { strict: true });
+      expect(received.themes).toHaveLength(0);
+      expect(received.editors).toHaveLength(0);
+      const themeSessions = new Set<string>();
+      const editorSessions = new Set<string>();
+      const previewsAtHide: Array<readonly [unknown, unknown]> = [];
+      mockHideWindow.mockImplementation(async () => {
+        previewsAtHide.push([
+          received.onPreviewTheme.mock.lastCall?.[0],
+          received.onPreviewEditor.mock.lastCall?.[0],
+        ]);
+        return true;
+      });
+      for (const round of [0, 1, 2]) {
+        const themeCount = received.themes.length;
+        const editorCount = received.editors.length;
+        if (round > 0) await showAgain();
+        expect(received.themes).toHaveLength(themeCount);
+        expect(received.editors).toHaveLength(editorCount);
+        expect(mockRevealWindow).toHaveBeenCalledTimes(round + 1);
+
+        await editPreviews(harness, "dark", 21);
+        expectActivePreviews("dark", 21);
+        // A delayed duplicate show notification must preserve the current drafts and session.
+        await showAgain();
+        expectActivePreviews("dark", 21);
+        expect(harness.ctrl.themeDraft.mode).toBe("dark");
+        expect(harness.ctrl.editorSettingsDraft.wysiwygFontSize).toBe(21);
+        expect(mockRevealWindow).toHaveBeenCalledTimes(round + 1);
+        await editPreviews(harness, "system", 22);
+        expectActivePreviews("system", 22);
+
+        if (exit === "save") {
+          await saveWithDeferredWrite(harness);
+        } else if (exit === "cancel") {
+          await act(async () => harness.ctrl.closeSettings());
+        } else {
+          await act(async () => harness.ctrl.hideSettingsWindowAfterRollback());
+        }
+
+        const themes = received.themes.slice(themeCount);
+        const editors = received.editors.slice(editorCount);
+        expect(themes.map(({ theme }) => theme?.mode ?? null)).toEqual(["dark", "system", null]);
+        expect(editors.map(({ editor }) => editor?.wysiwygFontSize ?? null)).toEqual([
+          21,
+          22,
+          null,
+        ]);
+        expect(themes.map(({ sequence }) => sequence)).toEqual([1, 2, 3]);
+        expect(editors.map(({ sequence }) => sequence)).toEqual([1, 2, 3]);
+        expect(new Set(themes.map(({ sessionId }) => sessionId)).size).toBe(1);
+        expect(new Set(editors.map(({ sessionId }) => sessionId)).size).toBe(1);
+        themeSessions.add(themes[0].sessionId);
+        editorSessions.add(editors[0].sessionId);
+        expect(themeSessions.size).toBe(round + 1);
+        expect(editorSessions.size).toBe(round + 1);
+        expect(mockHideWindow).toHaveBeenCalledTimes(round + 1);
+        expect(previewsAtHide.at(-1)).toEqual([null, null]);
+        expect(received.onPreviewTheme).toHaveBeenLastCalledWith(null);
+        expect(received.onPreviewEditor).toHaveBeenLastCalledWith(null);
+        expect(received.applyPersisted).toHaveBeenLastCalledWith(diskSettingsRef.current);
+      }
+    },
+  );
+
+  it("keeps new previews when an old clear read, old messages and an old save arrive late", async () => {
+    const harness = await mountController("settings-window");
+    await editPreviews(harness, "dark", 21);
+    const staleWrite = deferred<AppSettings>();
+    const write = vi.fn(() => staleWrite.promise);
+    vi.mocked(saveAppSettings).mockImplementationOnce(write);
+    let saving!: Promise<void>;
+    await act(async () => {
+      saving = harness.ctrl.saveSettings();
+    });
+    expect(write).toHaveBeenCalledOnce();
+
+    const staleRead = deferred<AppSettings>();
+    received.loadPersistedSettings
+      .mockReturnValueOnce(staleRead.promise)
+      .mockReturnValueOnce(staleRead.promise);
+    await act(async () => {
+      harness.ctrl.closeSettings();
+      await harness.ctrl.hideSettingsWindowAfterRollback();
+    });
+    expect(mockHideWindow).toHaveBeenCalledOnce();
+    expect(received.themes.map(({ theme }) => theme?.mode ?? null)).toEqual(["dark", null]);
+    expect(received.editors.map(({ editor }) => editor?.wysiwygFontSize ?? null)).toEqual([
+      21,
+      null,
+    ]);
+    expect(received.loadPersistedSettings).toHaveBeenCalledTimes(2);
+    await showAgain();
+    await editPreviews(harness, "system", 22);
+    expectActivePreviews("system", 22);
+
+    const [oldTheme, oldThemeEnd] = received.themes;
+    const [oldEditor, oldEditorEnd] = received.editors;
+    await act(async () => {
+      // Delivery after the new draft is already active includes even a higher old sequence.
+      await received.theme.handle({ ...oldTheme, sequence: oldThemeEnd.sequence + 1 });
+      await received.editor.handle({ ...oldEditor, sequence: oldEditorEnd.sequence + 1 });
+      await received.theme.handle({ ...oldThemeEnd, sequence: oldThemeEnd.sequence + 2 });
+      await received.editor.handle({ ...oldEditorEnd, sequence: oldEditorEnd.sequence + 2 });
+      staleRead.resolve(createDefaultSettings());
+      staleWrite.resolve(createDefaultSettings());
+      await saving;
+    });
+    expectActivePreviews("system", 22);
+    expect(received.onPreviewTheme).toHaveBeenCalledTimes(2);
+    expect(received.onPreviewEditor).toHaveBeenCalledTimes(2);
+    expect(received.applyPersisted).not.toHaveBeenCalled();
+    expect(received.themes).toHaveLength(3);
+    expect(received.editors).toHaveLength(3);
+    expect(mockHideWindow).toHaveBeenCalledOnce();
+    expect(harness.ctrl.settingsErrorMessage).toBeNull();
+
+    await act(async () => harness.ctrl.saveSettings());
+    expect(received.themes.map(({ theme }) => theme?.mode ?? null)).toEqual([
+      "dark",
+      null,
+      "system",
+      null,
+    ]);
+    expect(received.editors.map(({ editor }) => editor?.wysiwygFontSize ?? null)).toEqual([
+      21,
+      null,
+      22,
+      null,
+    ]);
+    expect(received.onPreviewTheme).toHaveBeenLastCalledWith(null);
+    expect(received.onPreviewEditor).toHaveBeenLastCalledWith(null);
+    expect(mockHideWindow).toHaveBeenCalledTimes(2);
+  });
+
+  it("drains both old publication queues before revealing a reopened window", async () => {
+    const harness = await mountController("settings-window");
+    const oldThemePreview = deferred<void>();
+    const oldEditorClear = deferred<void>();
+    waitForPreviewDelivery.mockImplementation((event) => {
+      if ("theme" in event && event.theme !== null) return oldThemePreview.promise;
+      if ("editor" in event && event.editor === null) return oldEditorClear.promise;
+      return Promise.resolve();
+    });
+    await editPreviews(harness, "dark", 21);
+    expect(received.themes).toHaveLength(0);
+    expect(received.editors).toHaveLength(1);
+    // The host reports a hidden window while the previous rollback still awaits delivery.
+    await act(async () => harness.ctrl.closeSettings());
+    await showAgain();
+    expect(mockRevealWindow).toHaveBeenCalledOnce();
+    expect(mockHideWindow).not.toHaveBeenCalled();
+
+    await act(async () => oldThemePreview.resolve());
+    expect(received.themes.map(({ theme }) => theme?.mode ?? null)).toEqual(["dark", null]);
+    expect(received.editors).toHaveLength(1);
+    expect(mockRevealWindow).toHaveBeenCalledOnce();
+
+    await act(async () => oldEditorClear.resolve());
+    expect(mockRevealWindow).toHaveBeenCalledTimes(2);
+    expect(mockHideWindow).not.toHaveBeenCalled();
+    expect(received.editors.map(({ editor }) => editor?.wysiwygFontSize ?? null)).toEqual([
+      21,
+      null,
+    ]);
+
+    await editPreviews(harness, "system", 22);
+    expectActivePreviews("system", 22);
+    await act(async () => harness.ctrl.closeSettings());
+    expect(received.themes.map(({ theme }) => theme?.mode ?? null)).toEqual([
+      "dark",
+      null,
+      "system",
+      null,
+    ]);
+    expect(received.editors.map(({ editor }) => editor?.wysiwygFontSize ?? null)).toEqual([
+      21,
+      null,
+      22,
+      null,
+    ]);
+    expect(mockHideWindow).toHaveBeenCalledOnce();
+  });
+
+  it("retains both active previews and the same sessions when saving fails", async () => {
+    const harness = await mountController("settings-window");
+    await editPreviews(harness, "dark", 21);
+    vi.mocked(saveAppSettings).mockRejectedValueOnce(new Error("write rejected"));
+    await act(async () => harness.ctrl.saveSettings());
+    expect(harness.ctrl.settingsErrorMessage).toBe("write rejected");
+    expect(harness.ctrl.isSavingSettings).toBe(false);
+    expect(mockHideWindow).not.toHaveBeenCalled();
+    expect(received.themes).toHaveLength(1);
+    expect(received.editors).toHaveLength(1);
+    expectActivePreviews("dark", 21);
+
+    await editPreviews(harness, "system", 22);
+    expectActivePreviews("system", 22);
+    await act(async () => harness.ctrl.saveSettings());
+    expect(received.themes.map(({ theme }) => theme?.mode ?? null)).toEqual([
+      "dark",
+      "system",
+      null,
+    ]);
+    expect(received.editors.map(({ editor }) => editor?.wysiwygFontSize ?? null)).toEqual([
+      21,
+      22,
+      null,
+    ]);
+    expect(new Set(received.themes.map(({ sessionId }) => sessionId)).size).toBe(1);
+    expect(new Set(received.editors.map(({ sessionId }) => sessionId)).size).toBe(1);
+    expect(received.onPreviewTheme).toHaveBeenLastCalledWith(null);
+    expect(received.onPreviewEditor).toHaveBeenLastCalledWith(null);
+    expect(mockHideWindow).toHaveBeenCalledOnce();
+  });
+});
+
 describe("settings save lifetime", () => {
   it("keeps a font-only save after cancellation, reuse and a matching stale reply", async () => {
     const harness = await mountController("settings-window");
@@ -218,15 +556,15 @@ describe("settings save lifetime", () => {
   it.each(["native close", "reuse"])("drops late success after %s", async (event) => {
     const harness = await mountController("settings-window");
     const old = startCheck(harness);
-    if (event === "native close")
-      await act(async () => harness.ctrl.hideSettingsWindowAfterRollback());
-    else await showAgain();
+    await act(async () => harness.ctrl.hideSettingsWindowAfterRollback());
+    if (event === "reuse") await showAgain();
     await act(async () => {
       old.resolve(free);
       await old.done;
     });
     expect(savedPayloads).toHaveLength(0);
-    expect(mockHideWindow).toHaveBeenCalledTimes(event === "native close" ? 1 : 0);
+    expect(mockHideWindow).toHaveBeenCalledOnce();
+    expect(mockRevealWindow).toHaveBeenCalledTimes(event === "reuse" ? 2 : 1);
     expect(harness.ctrl.isSavingSettings).toBe(false);
   });
 
@@ -281,6 +619,7 @@ describe("settings save lifetime", () => {
         done = harness.ctrl.saveSettings();
       });
       expect(started).toHaveBeenCalledOnce();
+      await act(async () => harness.ctrl.closeSettings());
       await showAgain();
       const current = startCheck(harness);
       await act(async () => {
@@ -288,7 +627,7 @@ describe("settings save lifetime", () => {
         else write.resolve(createDefaultSettings());
         await done;
       });
-      expect(mockHideWindow).not.toHaveBeenCalled();
+      expect(mockHideWindow).toHaveBeenCalledOnce();
       expect(harness.ctrl.settingsErrorMessage).toBeNull();
       expect(harness.ctrl.isSavingSettings).toBe(true);
       await act(async () => {
@@ -316,9 +655,10 @@ describe("settings save lifetime", () => {
     expect(mockShowToast).not.toHaveBeenCalled();
   });
 
-  it("invalidates a pending check before a slow reuse read and drops superseded reads", async () => {
+  it("drops a cancelled check during a slow reopen and ignores superseded reads", async () => {
     const harness = await mountController("settings-window");
     const old = startCheck(harness);
+    await act(async () => harness.ctrl.closeSettings());
     const read = deferred<AppSettings>();
     vi.mocked(loadAppSettings).mockReturnValueOnce(read.promise);
     await showAgain();
@@ -327,7 +667,7 @@ describe("settings save lifetime", () => {
       await old.done;
     });
     expect(savedPayloads).toHaveLength(0);
-    expect(mockHideWindow).not.toHaveBeenCalled();
+    expect(mockHideWindow).toHaveBeenCalledOnce();
     await showAgain();
     act(() => harness.ctrl.setAssetsDirectoryDraft("latest"));
     await act(async () => read.resolve(createDefaultSettings()));
@@ -385,7 +725,7 @@ describe("useSettingsController hot-reuse lifecycle", () => {
     expect(revealedThemeSchemes).toEqual(["light"]);
 
     // 1. 修改草稿并触发校验错误（尚未保存）
-    act(() => {
+    await act(async () => {
       harness.ctrl.setThemeDraft((prev) => ({ ...prev, mode: "dark" }));
       harness.ctrl.setAssetsDirectoryDraft("/absolute/outside");
     });
@@ -393,7 +733,7 @@ describe("useSettingsController hot-reuse lifecycle", () => {
     expect(harness.ctrl.themeDraft.mode).toBe("dark");
     expect(document.documentElement.dataset.themeScheme).toBe("dark");
     expect(mockSyncNativeWindowTheme).toHaveBeenLastCalledWith("dark");
-    expect(publishedThemes.at(-1)?.mode).toBe("dark");
+    expect(received.themes.at(-1)?.theme?.mode).toBe("dark");
 
     await act(async () => {
       await harness.ctrl.saveSettings();
@@ -402,7 +742,7 @@ describe("useSettingsController hot-reuse lifecycle", () => {
     expect(mockHideWindow).not.toHaveBeenCalled();
 
     // 2. 取消关闭：回滚预览、隐藏窗口，且不得在隐藏后重新广播预览
-    const publishCountBeforeCancel = publishedThemes.length;
+    const publishCountBeforeCancel = received.themes.length;
     await act(async () => {
       harness.ctrl.closeSettings();
       await Promise.resolve();
@@ -410,8 +750,8 @@ describe("useSettingsController hot-reuse lifecycle", () => {
 
     expect(savedPayloads).toHaveLength(0);
     expect(mockHideWindow).toHaveBeenCalledOnce();
-    expect(publishedThemes).toHaveLength(publishCountBeforeCancel + 1);
-    expect(publishedThemes.at(-1)).toBeNull();
+    expect(received.themes).toHaveLength(publishCountBeforeCancel + 1);
+    expect(received.themes.at(-1)?.theme).toBeNull();
     expect(harness.ctrl.themeDraft.mode).toBe("light");
     expect(harness.ctrl.assetsDirectoryDraft).toBe("assets");
     expect(harness.ctrl.settingsErrorMessage).toBeNull();
@@ -430,7 +770,7 @@ describe("useSettingsController hot-reuse lifecycle", () => {
     };
     diskSettingsRef.current = structuredClone(updatedOnDisk);
 
-    const publishCountBeforeReshow = publishedThemes.length;
+    const publishCountBeforeReshow = received.themes.length;
     await act(async () => {
       for (const listener of shownListeners) {
         listener();
@@ -445,7 +785,7 @@ describe("useSettingsController hot-reuse lifecycle", () => {
     expect(mockRevealWindow).toHaveBeenCalledTimes(2);
     expect(revealedThemeSchemes).toEqual(["light", "dark"]);
     expect(document.documentElement.dataset.themeScheme).toBe("dark");
-    expect(publishedThemes).toHaveLength(publishCountBeforeReshow);
+    expect(received.themes).toHaveLength(publishCountBeforeReshow);
     expect(harness.ctrl.assetsDirectoryDraft).toBe("media");
     expect(harness.ctrl.languageDraft).toBe("en");
     expect(harness.ctrl.themeDraft.mode).toBe("dark");
@@ -463,23 +803,23 @@ describe("useSettingsController hot-reuse lifecycle", () => {
     expect(savedPayloads).toHaveLength(1);
     expect(savedPayloads[0]?.assetsDirectory).toBe("images/docs");
     expect(savedPayloads[0]?.theme.mode).toBe("dark");
-    expect(publishedThemes.at(-1)).toBeNull();
+    expect(received.themes.at(-1)?.theme).toBeNull();
     expect(mockHideWindow).toHaveBeenCalledTimes(2);
   });
 
   it("rolls back native window close request by hiding after restoring preview", async () => {
     const harness = await mountController("settings-window");
 
-    act(() => {
+    await act(async () => {
       harness.ctrl.setThemeDraft((prev) => ({ ...prev, mode: "dark" }));
     });
-    expect(publishedThemes.at(-1)?.mode).toBe("dark");
+    expect(received.themes.at(-1)?.theme?.mode).toBe("dark");
 
     await act(async () => {
       await harness.ctrl.hideSettingsWindowAfterRollback();
     });
 
-    expect(publishedThemes.at(-1)).toBeNull();
+    expect(received.themes.at(-1)?.theme).toBeNull();
     expect(mockHideWindow).toHaveBeenCalledOnce();
     expect(harness.ctrl.themeDraft.mode).toBe("light");
   });
@@ -499,7 +839,11 @@ describe("useSettingsController hot-reuse lifecycle", () => {
     expect(mockRevealWindow).toHaveBeenCalledOnce();
     expect(harness.ctrl.themeDraft.mode).toBe("system");
 
-    // 收到新的热复用显示事件后才重新承担一次 reveal。
+    // 重复通知保留活动草稿；实际隐藏并热复用后才重新 reveal。
+    await showAgain();
+    expect(mockRevealWindow).toHaveBeenCalledOnce();
+    expect(harness.ctrl.themeDraft.mode).toBe("system");
+    await act(async () => harness.ctrl.closeSettings());
     await act(async () => {
       for (const listener of shownListeners) {
         listener();
