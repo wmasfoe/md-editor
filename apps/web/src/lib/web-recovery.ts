@@ -26,6 +26,7 @@ interface Attempt extends RecoveryCopy {
 /** 仅保存本页的未确认版本。脱离原条目的副本只允许手动导出。 */
 export class WebRecovery {
   private sequence = 0;
+  private confirmed?: { generation: number; revision: number };
   private readonly pending = new Set<Attempt>();
   private readonly failed = new Set<Attempt>();
   private readonly detached = new Set<RecoveryCopy>();
@@ -85,7 +86,13 @@ export class WebRecovery {
     item.uncertain = uncertain;
     this.pending.delete(item);
     if (status === "ignored") return;
-    if (status === "confirmed") this.baselines.set(item.handle, item.markdown);
+    if (status === "confirmed") {
+      this.baselines.set(item.handle, item.markdown);
+      // 迟到的旧文档回执不能取代当前代次的确认版本。
+      if (!this.confirmed || this.confirmed.generation <= item.generation) {
+        this.confirmed = { generation: item.generation, revision: item.revision };
+      }
+    }
 
     // 只有成功采用过该副本的编辑代次才有权结算它。句柄相等并不代表
     // 用户采用了另一份稿件，更不能保留一个待比较的确认句柄跨越路径复用。
@@ -109,6 +116,12 @@ export class WebRecovery {
   }
 
   public leave(snapshot: Snapshot, started?: Attempt) {
+    // 读取另一文件时，打开之初的失败可能已经由同代的新保存结清。
+    if (
+      this.confirmed?.generation === snapshot.documentGeneration &&
+      this.confirmed.revision === snapshot.contentRevision
+    )
+      return;
     const last = this.latest(snapshot) ?? started;
     if (!last || snapshot.contentRevision <= last.revision || last.markdown === snapshot.markdown)
       return;
