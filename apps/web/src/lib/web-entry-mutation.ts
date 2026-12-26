@@ -10,31 +10,30 @@ import { compareEntries, lookupEntry } from "./web-directory";
 type Entry = FileSystemFileHandleLike | FileSystemDirectoryHandleLike;
 const changed = () => new Error(t("toasts.externalChangeUnreadable"));
 
-// getFileHandle(create) 不提供排他创建证明，失败后不能把其他进程的空文件当成本次残留删除。
-const copyWarning = {
-  en: "A copy may remain. Check the destination and retry with a different name.",
-  zh: "目标位置可能残留副本。请检查后换名重试。",
-  "zh-Hant": "目的地可能殘留副本。請檢查後換名重試。",
-  ja: "コピーが残っている可能性があります。保存先を確認し、別の名前で再試行してください。",
+// 当前 Web 句柄的 move(name) 无法保证不覆盖目标。预查名称也不能消除竞争，
+// 因此在任何目录访问、权限申请或写入前拒绝，绝不通过复制后删除模拟移动。
+const guidance = {
+  en: "The original is unchanged. You can export unsaved edits first. Rename the item in your system file manager, then reopen it.",
+  zh: "原件已保留。未保存的修改可先手动导出。请在系统文件管理器中重命名后重新打开。",
+  "zh-Hant": "已保留原件。未儲存的修改可先手動匯出。請在系統檔案管理員中重新命名後再開啟。",
+  ja: "元の項目はそのままです。未保存の編集内容は先に書き出せます。システムのファイルマネージャーで名前を変更してから開き直してください。",
 };
 
-interface ActiveSource {
-  baseline(): Uint8Array;
-  conflict(): Error;
+export function renameGuidance() {
+  return guidance[getCurrentLocale()];
 }
 
-export function sourceConflictError(name: string) {
+export function sourceConflictError(name?: string) {
   const instructions = {
     en: "Saving is blocked. Export any edits, then reopen the file to review it.",
     zh: "已停止保存。请先导出未保存的修改，再重新打开文件核对。",
     "zh-Hant": "已停止儲存。請先匯出未儲存的修改，再重新開啟檔案核對。",
     ja: "保存を停止しました。変更をエクスポートしてから、ファイルを開き直して確認してください。",
   };
-  return new Error(`${name} · ${t("externalConflict.title")} ${instructions[getCurrentLocale()]}`);
-}
-
-function sameBytes(actual: Uint8Array, expected: Uint8Array) {
-  return actual.length === expected.length && actual.every((byte, i) => byte === expected[i]);
+  const message = [name, t("externalConflict.title"), instructions[getCurrentLocale()]]
+    .filter(Boolean)
+    .join(" · ");
+  return new Error(message);
 }
 
 async function verify(
@@ -55,26 +54,24 @@ async function descendant(parent: FileSystemDirectoryHandleLike, relative: strin
   return entry?.kind === "file" ? entry : null;
 }
 
-/** 一个目录操作的源、后代和目的条目。在做第一次异步检查之前由 session 登记。 */
+/** 显式删除的源和后代。在做第一次异步检查之前由 session 登记。 */
 export class WebEntryMutation {
   private readonly files: Map<string, FileSystemFileHandleLike>;
-  // move 开始之后，旧路径上的别名可能已经不再相等。已确认的绑定必须锁到操作结束。
+  // 删除开始之后，旧路径上的别名可能已经不再相等。已确认的绑定必须锁到操作结束。
   private readonly aliases = new Map<FileSystemFileHandleLike, string>();
   private readonly parent: FileSystemDirectoryHandleLike;
   private readonly source: Entry;
   private readonly name: string;
-  private destination?: FileSystemFileHandleLike;
-  private readonly parentPath: string;
 
   constructor(
     readonly directory: DirectorySnapshot,
     readonly path: string,
     readonly newName?: string,
   ) {
-    this.parentPath = path.slice(0, path.lastIndexOf("/"));
-    this.name = path.slice(this.parentPath.length + 1);
+    const parentPath = path.slice(0, path.lastIndexOf("/"));
+    this.name = path.slice(parentPath.length + 1);
     const source = directory.files.get(path) ?? directory.directories.get(path);
-    const parent = directory.directories.get(this.parentPath);
+    const parent = directory.directories.get(parentPath);
     if (!source || !parent) throw changed();
     this.source = source;
     this.parent = parent;
@@ -112,10 +109,6 @@ export class WebEntryMutation {
   }
 
   public async allows(handle: FileSystemFileHandleLike) {
-    // 复制目标在 getFileHandle 返回前已经可能可见。此时不能仅凭未登记句柄放行。
-    if (this.newName && handle.name === this.newName && !this.destination) return false;
-    if (this.destination && (await compareEntries(handle, this.destination)) !== "different")
-      return false;
     try {
       return !(await this.sourcePath(handle));
     } catch {
@@ -123,16 +116,15 @@ export class WebEntryMutation {
     }
   }
 
-  private async assertAbsent(name: string) {
-    if (await lookupEntry(this.parent, name)) throw new Error(t("fileTree.errors.alreadyExists"));
+  // 拒绝改名不会读写磁盘。之后若用户显式保存，先确认原路径仍属于活动条目。
+  public async matchesSource(handle: FileSystemFileHandleLike) {
+    const activePath = await this.sourcePath(handle);
+    if (!activePath) return false;
+    await this.verifyBinding(activePath);
+    return true;
   }
 
-  public async apply(current: () => boolean, activePath: string | null, active?: ActiveSource) {
-    const check = () => {
-      if (!current()) throw changed();
-    };
-    const name = this.newName;
-    if (name) await this.assertAbsent(name);
+  private async verifyBinding(activePath: string | null) {
     await verify(this.parent, this.name, this.source);
     if (activePath && this.source.kind === "directory") {
       const child = await descendant(this.source, activePath.slice(this.path.length + 1));
@@ -140,125 +132,13 @@ export class WebEntryMutation {
       if (!child || !expected || (await compareEntries(expected, child)) !== "same")
         throw changed();
     }
-    check();
-    if (!name) {
-      await this.parent.removeEntry(this.name, { recursive: this.source.kind === "directory" });
-      return;
-    }
-    if (this.source.move) {
-      await this.source.move(name);
-      return;
-    }
-    if (this.source.kind !== "file") throw new Error(t("web.unsupportedDirRename"));
-    const permission = await this.parent.queryPermission?.({ mode: "readwrite" });
-    if (permission === "denied") throw new Error(`${name} · ${t("editor.diagram.readOnly")}`);
-    const bytes = await (await this.source.getFile()).arrayBuffer();
-    // 以最近一次成功读取或保存的磁盘字节为准，不能用已规范化换行的编辑器正文。
-    if (active && !sameBytes(new Uint8Array(bytes), active.baseline())) throw active.conflict();
-    await this.assertAbsent(name);
-    check();
-    const destination = await this.parent.getFileHandle(name, { create: true });
-    this.destination = destination;
-    try {
-      await this.copyAndRemove(this.source, destination, name, bytes, check, active);
-    } catch (cause) {
-      const reason = cause instanceof Error ? cause.message : String(cause);
-      throw new Error(`${name} · ${copyWarning[getCurrentLocale()]} ${reason}`, { cause });
-    }
   }
 
-  private async copyAndRemove(
-    source: FileSystemFileHandleLike,
-    destination: FileSystemFileHandleLike,
-    name: string,
-    bytes: ArrayBuffer,
-    check: () => void,
-    active?: ActiveSource,
-  ) {
-    const verifySourceBinding = async () => {
-      try {
-        await verify(this.parent, this.name, source);
-      } catch (error) {
-        throw active?.conflict() ?? error;
-      }
-    };
-    const verifyPair = async () => {
-      try {
-        await verify(this.parent, name, destination);
-        if ((await compareEntries(source, destination)) !== "different") throw changed();
-      } finally {
-        // 删除按名称执行，最后复查源绑定。即便目标失效也要保护被替换的活动源。
-        await verifySourceBinding();
-      }
-      check();
-    };
-    const original = new Uint8Array(bytes);
-    const verifyContent = async (entry: FileSystemFileHandleLike, expected: Uint8Array) => {
-      const actual = new Uint8Array(await (await entry.getFile()).arrayBuffer());
-      if (!sameBytes(actual, expected)) throw changed();
-    };
-    const verifySource = async () => {
-      try {
-        await verifyContent(source, original);
-      } catch (error) {
-        throw active?.conflict() ?? error;
-      }
-    };
-    const empty = new Uint8Array();
-    // 非排他创建不能证明空目标的归属。在每个可中止的阶段检查可观察到的变化。
-    await verifyPair();
-    await verifyContent(destination, empty);
-    check();
-    const stream = await destination.createWritable();
-    try {
-      await verifyPair();
-      await verifyContent(destination, empty);
-      check();
-      await stream.write(bytes);
-      // 先完成可能挂起的目录和身份查找，再尽量靠近提交点复读字节。
-      await verifyPair();
-      await verifySource();
-      await verifyContent(destination, empty);
-      // File 快照返回期间，两端的名称都可能已指向其他条目。
-      await verifyPair();
-      check();
-      await stream.close();
-    } catch (error) {
-      await stream.abort?.().catch(() => {});
-      // write 或 close 也可能在外部修改之后直接抛错。
-      if (active) await verifySource();
-      throw error;
-    }
-    // close 与删除不具备原子性。删除前最后检查源，双方任一不符都保留源。
-    try {
-      await verifyPair();
-      await verifyContent(destination, original);
-    } finally {
-      // 即使目标也有冲突，仍需让会话知道源已变化，避免下一次保存覆盖它。
-      await verifySource();
-    }
-    await verifyPair();
-    check();
-    await this.parent.removeEntry(this.name);
-  }
-
-  public async survivingFile(sourcePath: string) {
-    if (!this.newName) throw changed();
-    const relative = sourcePath.slice(this.path.length);
-    const path = this.parentPath + "/" + this.newName + relative;
-    const expected = this.destination ?? this.files.get(sourcePath);
-    try {
-      // 父目录 move 可能使旧子句柄仍指向旧路径，必须从移动后的父目录重新解析。
-      const moved = await lookupEntry(this.parent, this.newName);
-      const entry =
-        moved?.kind === "directory" && (await compareEntries(this.source, moved)) === "same"
-          ? await descendant(moved, relative.slice(1))
-          : moved;
-      if (expected && entry?.kind === "file" && (await compareEntries(expected, entry)) === "same")
-        return { path, handle: entry };
-    } catch {
-      // 已经发生移动，无法确认新句柄时只同步标题并禁止继续使用旧句柄。
-    }
-    return { path, handle: null };
+  public async apply(current: () => boolean, activePath: string | null) {
+    // 即使绕过会话直接传入新名字，也不能落入按名删除的分支。
+    if (this.newName !== undefined) throw new Error(renameGuidance());
+    await this.verifyBinding(activePath);
+    if (!current()) throw changed();
+    await this.parent.removeEntry(this.name, { recursive: this.source.kind === "directory" });
   }
 }

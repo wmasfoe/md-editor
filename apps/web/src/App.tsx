@@ -305,16 +305,16 @@ function MainWebEditorApp({
     [session, showToast, t],
   );
 
-  // 重命名文件或目录
+  // 文件与目录都在菜单入口提示，不让用户先输入无法提交的新名称。
   const handleRenameItem = useCallback(
-    async (node: MarkdownFileTreeNode, newName: string) => {
+    async (node: MarkdownFileTreeNode) => {
       try {
-        await session.rename(node.path, newName);
-      } catch (err: unknown) {
-        showToast(t("fileTree.errors.renameFailed", { error: getErrorMessage(err) }));
+        await session.rename(node.path);
+      } catch (error) {
+        showToast(getErrorMessage(error));
       }
     },
-    [session, showToast, t],
+    [session, showToast],
   );
 
   // 删除文件或目录

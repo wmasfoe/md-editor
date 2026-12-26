@@ -65,7 +65,7 @@ export interface OpenedFile {
 /**
  * 浏览器本地文件系统管理器。
  * 通过 File System Access API 保持对用户本地工作目录句柄的引用，
- * 在前端实现文件树扫描、按需读取、原子写盘、重命名与删除。
+ * 在前端实现文件树扫描、按需读取、写盘与显式删除。
  */
 export class WebFileSystem {
   private directory: DirectorySnapshot | null = null;

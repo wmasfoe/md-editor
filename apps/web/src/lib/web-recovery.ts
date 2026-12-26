@@ -1,6 +1,7 @@
 import type { DocumentState } from "@md-editor/core";
 import { t } from "@md-editor/i18n";
-import type { WebEntryMutation } from "./web-entry-mutation";
+import { sourceConflictError, type WebEntryMutation } from "./web-entry-mutation";
+import { readHandle } from "./web-file-system";
 import { compareEntries, type FileSystemFileHandleLike as Handle } from "./web-directory";
 
 type Snapshot = ReturnType<DocumentState["getSnapshot"]>;
@@ -9,7 +10,6 @@ export interface RecoveryCopy {
   readonly name: string;
   readonly origin: string;
   readonly markdown: string;
-  readonly destination?: string;
   readonly conflict?: boolean;
 }
 
@@ -19,7 +19,7 @@ interface Attempt extends RecoveryCopy {
   revision: number;
   baseline: string;
   uncertain?: boolean;
-  destination?: string;
+  guard?: WebEntryMutation;
   conflict?: boolean;
 }
 
@@ -31,6 +31,7 @@ export class WebRecovery {
   private readonly failed = new Set<Attempt>();
   private readonly detached = new Set<RecoveryCopy>();
   private readonly baselines = new WeakMap<Handle, { text: string; raw?: Uint8Array }>();
+  private guard?: WebEntryMutation;
   private sourceConflict?: { handle: Handle; generation: number };
 
   constructor(private readonly notify?: (copies: RecoveryCopy[]) => void) {}
@@ -45,8 +46,8 @@ export class WebRecovery {
 
   private isolate(item: Attempt) {
     if (!this.failed.delete(item)) return;
-    const { sequence, name, origin, markdown, destination } = item;
-    this.detached.add({ sequence, name, origin, markdown, destination, conflict: true });
+    const { sequence, name, origin, markdown } = item;
+    this.detached.add({ sequence, name, origin, markdown, conflict: true });
   }
 
   private checkpoint(handle: Handle, snapshot: Snapshot): Attempt {
@@ -62,13 +63,19 @@ export class WebRecovery {
     };
   }
 
+  // 每次请求入队时捕获检查。改名前已经在途的保存不得解除之后设置的保护。
+  public guardNextSave(mutation: WebEntryMutation) {
+    this.guard = mutation;
+  }
+
   public begin(handle: Handle, snapshot: Snapshot): Attempt {
     const item = this.checkpoint(handle, snapshot);
+    item.guard = this.guard;
     this.pending.add(item);
     return item;
   }
 
-  public sourceBytes(handle: Handle) {
+  private sourceBytes(handle: Handle) {
     const baseline = this.baselines.get(handle);
     if (!baseline) throw new Error(t("toasts.externalChangeUnreadable"));
     return baseline.raw ?? new TextEncoder().encode(baseline.text);
@@ -79,7 +86,7 @@ export class WebRecovery {
   }
 
   // 冲突只约束已验证的活动绑定。未采用的稿件仍各自保留，显式重开只读磁盘。
-  public protectSource(handle: Handle, snapshot: Snapshot) {
+  public protectSource(handle: Handle, snapshot: Snapshot, attempt?: Attempt) {
     this.sourceConflict = { handle, generation: snapshot.documentGeneration };
     let retained = false;
     for (const item of this.failed) {
@@ -88,7 +95,10 @@ export class WebRecovery {
       if (item.markdown === snapshot.markdown) retained = true;
     }
     if (snapshot.isDirty && !retained) {
-      const copy = this.checkpoint(handle, snapshot);
+      const copy =
+        attempt && attempt.revision === snapshot.contentRevision
+          ? attempt
+          : this.checkpoint(handle, snapshot);
       copy.conflict = true;
       this.failed.add(copy);
       this.publish();
@@ -103,10 +113,34 @@ export class WebRecovery {
     const previous = [...this.failed].find(
       (copy) => !copy.conflict && copy.generation === item.generation,
     );
-    if (!previous) return;
+    if (!previous && !item.guard) return;
     // 恢复后磁盘仍可能变化。仅首次核实结果未知的 close 时允许读回之前的检查点。
-    let unconfirmed = previous.uncertain ? previous.markdown : undefined;
+    let unconfirmed = previous?.uncertain ? previous.markdown : undefined;
     return async () => {
+      if (item.guard) {
+        try {
+          if (await item.guard.matchesSource(item.handle)) {
+            const { content, raw } = await readHandle(item.handle);
+            const bytes = raw ?? new TextEncoder().encode(content);
+            const expected = this.sourceBytes(item.handle);
+            if (
+              bytes.length !== expected.length ||
+              !bytes.every((byte, i) => byte === expected[i])
+            ) {
+              // 上一次 close 的确认可能丢失，仅允许读回该次写入的完整内容。
+              if (raw || content !== unconfirmed) throw new Error(t("externalConflict.title"));
+              this.baselines.set(item.handle, { text: content });
+              item.baseline = content;
+            }
+            unconfirmed = undefined;
+            return;
+          }
+        } catch {
+          item.conflict = true;
+          throw sourceConflictError();
+        }
+      }
+      if (!previous) return;
       const disk = await (await item.handle.getFile()).text();
       if (disk !== item.baseline && disk !== unconfirmed)
         throw new Error(t("externalConflict.title"));
@@ -121,6 +155,8 @@ export class WebRecovery {
   public finish(item: Attempt, status: "confirmed" | "failed" | "ignored", uncertain = false) {
     item.uncertain = uncertain;
     this.pending.delete(item);
+    if (status === "confirmed" && this.guard === item.guard) this.guard = undefined;
+    item.guard = undefined;
     if (status === "ignored") return;
     if (status === "confirmed") {
       this.baselines.set(item.handle, { text: item.markdown });
@@ -152,6 +188,7 @@ export class WebRecovery {
   }
 
   public leave(snapshot: Snapshot, started?: Attempt) {
+    this.guard = undefined;
     if (this.sourceConflict?.generation === snapshot.documentGeneration) {
       const copy = this.protectSource(this.sourceConflict.handle, snapshot);
       this.sourceConflict = undefined;
@@ -171,6 +208,7 @@ export class WebRecovery {
     last.conflict = true;
     const copy: Attempt = {
       ...last,
+      guard: undefined,
       sequence: ++this.sequence,
       revision: snapshot.contentRevision,
       markdown: snapshot.markdown,
@@ -225,36 +263,23 @@ export class WebRecovery {
     };
   }
 
-  public async prepareMutation(mutation: WebEntryMutation) {
-    const affected: { item: Attempt; path: string | null }[] = [];
+  public async prepareDeletion(mutation: WebEntryMutation) {
+    const affected: Attempt[] = [];
     for (const item of this.failed) {
       try {
-        const path = await mutation.sourcePath(item.handle);
-        if (path) affected.push({ item, path });
+        if (await mutation.sourcePath(item.handle)) affected.push(item);
       } catch {
-        affected.push({ item, path: null });
+        // 身份无法核实时也要隔离旧稿，避免同名重建后误恢复。
+        affected.push(item);
       }
     }
-    return async (deleted?: Snapshot) => {
-      // 在磁盘删除成功后才保留该代际的追加输入，副本不再绑定已删除的句柄。
+    return (deleted?: Snapshot) => {
       if (deleted) {
         const copy = this.leave(deleted);
         if (copy) this.isolate(copy);
       }
-      for (const { item, path } of affected) {
-        const moved = path && mutation.newName ? await mutation.survivingFile(path) : null;
-        if (!moved?.handle) this.isolate(item);
-        else {
-          item.handle = moved.handle;
-          item.destination = moved.path;
-        }
-      }
+      for (const item of affected) this.isolate(item);
       this.publish();
     };
-  }
-
-  public moveBaseline(from: Handle, to: Handle) {
-    const baseline = this.baselines.get(from);
-    if (baseline !== undefined) this.baselines.set(to, baseline);
   }
 }

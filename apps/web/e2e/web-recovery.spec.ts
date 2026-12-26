@@ -20,8 +20,8 @@ for (const colorScheme of ["light", "dark"] as const) {
     test(`failed save copy remains accessible in ${colorScheme} at ${width}px`, async ({
       page,
     }, info) => {
-      const moved = width === 1280;
-      await page.setViewportSize({ width, height: moved ? 720 : 520 });
+      const folderOpen = width === 1280;
+      await page.setViewportSize({ width, height: folderOpen ? 720 : 520 });
       await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
       await page.addInitScript(installRaceDisk);
       await page.addInitScript(() => {
@@ -37,7 +37,7 @@ for (const colorScheme of ["light", "dark"] as const) {
       await page.goto(process.env.WEB_SAVE_URL ?? "http://127.0.0.1:52763/playground/");
       const editor = page.locator("main .cm-content");
       await expect(editor).toHaveText("Preserved draft", { timeout: 30000 });
-      if (moved) await page.getByRole("button", { name: "Open Local Folder" }).click();
+      if (folderOpen) await page.getByRole("button", { name: "Open Local Folder" }).click();
       else await page.keyboard.press("ControlOrMeta+o");
       await expect(editor).toHaveText("Original A");
       await editor.focus();
@@ -50,16 +50,22 @@ for (const colorScheme of ["light", "dark"] as const) {
       await page.waitForFunction(() =>
         window.raceDisk.inspect().events.some((e) => e.startsWith("rejected:")),
       );
-      if (moved) {
+      if (folderOpen) {
         const item = page.locator("aside").getByText("a.md", { exact: true });
         await page.locator("aside").getByText("b.md", { exact: true }).click();
         await expect(editor).toHaveText("Original B");
+        const before = await page.evaluate(() => window.raceDisk.inspect());
         await item.click({ button: "right" });
         await page.getByText("Rename", { exact: true }).click();
-        const input = page.locator("aside input");
-        await input.fill("c.md");
-        await input.press("Tab");
-        await page.locator("aside").getByText("c.md", { exact: true }).click();
+        await expect(page.getByRole("status").filter({ hasText: "file manager" })).toBeVisible();
+        await expect(page.locator("aside input")).toHaveCount(0);
+        const after = await page.evaluate(() => window.raceDisk.inspect());
+        expect(after.files).toEqual(before.files);
+        expect(after.events).toEqual(before.events);
+        expect(after.writes).toEqual(before.writes);
+        expect(after.commits).toEqual(before.commits);
+        await expect(editor).toHaveText("Original B");
+        await item.click();
         await expect(editor).toHaveText("Failed 一");
       } else {
         await page.evaluate(() => {
@@ -83,11 +89,11 @@ for (const colorScheme of ["light", "dark"] as const) {
       const region = page.getByRole("region", { name: "Unsaved copies" });
       await expect(region.getByText(/disappear when you reload or close/i)).toBeVisible();
       const group = region.getByRole("group", {
-        name: moved ? "Root/a.md → Root/c.md #1" : "a.md #1",
+        name: folderOpen ? "Root/a.md #1" : "a.md #1",
         exact: true,
       });
       const button = group.getByRole("button", { name: /Export.*a\.md.*#1/ });
-      if (moved) await expect(button).toContainText("c.md");
+      if (folderOpen) await expect(button).toContainText("Root/a.md");
       await expect(button).toBeVisible();
       await page.keyboard.press("Tab");
       await expect(button).toBeFocused();
@@ -120,7 +126,7 @@ for (const colorScheme of ["light", "dark"] as const) {
         "data-exported",
         JSON.stringify(["a.md-recovery-1.md", "Failed 一"]),
       );
-      await expect(editor).toHaveText(moved ? "Failed 一" : "Later edit");
+      await expect(editor).toHaveText(folderOpen ? "Failed 一" : "Later edit");
       await expect(page.getByRole("banner")).toContainText(".md*");
       expect(await page.evaluate(() => window.raceDisk.inspect().writes)).toEqual(before);
       await button.press("Escape");

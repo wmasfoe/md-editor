@@ -253,34 +253,33 @@ it("does not bind a same-path replacement discovered by rescan to the old editor
   folder.entries = directory(replacement).entries;
   await act(async () => sidebar.onRefreshFolder());
   const node = sidebar.folder!.tree.children![0];
-  await act(async () => sidebar.onRenameItem(node, "changed.md"));
+  await act(async () => sidebar.onRenameItem(node));
   await save();
+  expect(move).not.toHaveBeenCalled();
   expect(replacement.commits).toEqual([]);
   expect(original.commits).toEqual(["belongs to A"]);
 });
 
-it("synchronizes the core path before saving a renamed entry and never writes through a rejected path update", async () => {
+it("never attempts a path update or a move on refusal, then saves to the original handle", async () => {
   const a = file("A");
-  Object.assign(a, {
-    move: async (name: string) => {
-      a.name = name;
-    },
+  const move = vi.fn(async (name: string) => {
+    a.name = name;
   });
+  Object.assign(a, { move });
   await openFolder(a);
   await edit("keep this");
-  const pathUpdate = vi
-    .spyOn(state, "setDocumentPath")
-    .mockReturnValueOnce({ status: "busy", activeOperationId: "rename" });
+  const pathUpdate = vi.spyOn(state, "setDocumentPath");
+  const before = state.getSnapshot();
   const node = sidebar.folder!.tree.children![0];
-  await act(async () => sidebar.onRenameItem(node, "changed.md"));
+  await act(async () => sidebar.onRenameItem(node));
   expect(sidebar.activeFilePath).toBe("/Notes/note.md");
+  expect(state.getSnapshot()).toBe(before);
   expect(state.getSnapshot().isDirty).toBe(true);
-  pathUpdate.mockReturnValueOnce({ status: "rejected", reason: "listener-reentrancy" });
-  await save();
   expect(a.commits).toEqual([]);
-  expect(state.getSnapshot().isDirty).toBe(true);
+  expect(move).not.toHaveBeenCalled();
+  expect(pathUpdate).not.toHaveBeenCalled();
   await save();
-  expect(state.getSnapshot()).toMatchObject({ filePath: "/Notes/changed.md", isDirty: false });
+  expect(state.getSnapshot()).toMatchObject({ filePath: "/Notes/note.md", isDirty: false });
   expect(a.commits).toEqual(["keep this"]);
 });
 
