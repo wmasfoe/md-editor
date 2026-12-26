@@ -1,34 +1,11 @@
-import type { MarkdownFileTreeNode, MarkdownFolder } from "@md-editor/file-system";
+import type { MarkdownFolder } from "@md-editor/file-system";
 import { t } from "@md-editor/i18n";
-
-interface FileSystemHandleLike {
-  readonly kind: "file" | "directory";
-  readonly name: string;
-}
-
-interface FileSystemWritableFileStreamLike {
-  write(data: unknown): Promise<void>;
-  close(): Promise<void>;
-}
-
-interface FileSystemFileHandleLike extends FileSystemHandleLike {
-  readonly kind: "file";
-  getFile(): Promise<File>;
-  createWritable(): Promise<FileSystemWritableFileStreamLike>;
-  move?(newName: string): Promise<void>;
-}
-
-interface FileSystemDirectoryHandleLike extends FileSystemHandleLike {
-  readonly kind: "directory";
-  entries(): AsyncIterable<[string, FileSystemHandleLike]>;
-  getFileHandle(name: string, options?: { create?: boolean }): Promise<FileSystemFileHandleLike>;
-  getDirectoryHandle(
-    name: string,
-    options?: { create?: boolean },
-  ): Promise<FileSystemDirectoryHandleLike>;
-  removeEntry(name: string, options?: { recursive?: boolean }): Promise<void>;
-  move?(newName: string): Promise<void>;
-}
+import {
+  scanDirectory,
+  type DirectorySnapshot,
+  type FileSystemDirectoryHandleLike,
+  type FileSystemFileHandleLike,
+} from "./web-directory";
 
 interface WindowWithFileSystemAccess extends Window {
   showDirectoryPicker?(options?: {
@@ -48,37 +25,19 @@ interface WindowWithFileSystemAccess extends Window {
 export const isFileSystemAccessSupported =
   typeof window !== "undefined" && "showDirectoryPicker" in window;
 
-const IGNORED_NAMES = new Set([
-  ".git",
-  ".github",
-  "node_modules",
-  ".vscode",
-  ".idea",
-  ".DS_Store",
-  "dist",
-  "build",
-  ".next",
-  ".vercel",
-  ".turbo",
-]);
+export type FileTarget =
+  | {
+      kind: "tree";
+      path: string;
+      root: FileSystemDirectoryHandleLike;
+      handle: FileSystemFileHandleLike;
+    }
+  | { kind: "single"; path: string; handle: FileSystemFileHandleLike }
+  | { kind: "import"; path: string; handle: null };
 
-const MARKDOWN_EXTENSIONS = new Set([".md", ".markdown", ".mdx"]);
-const ASSET_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico"]);
-
-function getFileExtension(filename: string): string {
-  const dotIndex = filename.lastIndexOf(".");
-  return dotIndex >= 0 ? filename.slice(dotIndex).toLowerCase() : "";
-}
-
-function getFileKind(filename: string): "markdown" | "asset" | "other" {
-  const ext = getFileExtension(filename);
-  if (MARKDOWN_EXTENSIONS.has(ext)) {
-    return "markdown";
-  }
-  if (ASSET_EXTENSIONS.has(ext)) {
-    return "asset";
-  }
-  return "other";
+export interface OpenedFile {
+  target: FileTarget;
+  content: string;
 }
 
 /**
@@ -87,10 +46,8 @@ function getFileKind(filename: string): "markdown" | "asset" | "other" {
  * 在前端实现文件树扫描、按需读取、原子写盘、重命名与删除。
  */
 export class WebFileSystem {
-  private rootHandle: FileSystemDirectoryHandleLike | null = null;
-  private fileHandleMap = new Map<string, FileSystemFileHandleLike>();
-  private dirHandleMap = new Map<string, FileSystemDirectoryHandleLike>();
-  private currentFolder: MarkdownFolder | null = null;
+  private directory: DirectorySnapshot | null = null;
+  private refreshSequence = 0;
 
   // 图片资源同步高速缓存 (多重 Alias -> blob: 或 data: URL)
   private readonly assetUrlCache = new Map<string, string>();
@@ -102,11 +59,11 @@ export class WebFileSystem {
   private readonly folderChangeListeners = new Set<(folder: MarkdownFolder | null) => void>();
 
   public hasOpenedFolder(): boolean {
-    return this.rootHandle !== null;
+    return this.directory !== null;
   }
 
   public getOpenedFolder(): MarkdownFolder | null {
-    return this.currentFolder;
+    return this.directory?.folder ?? null;
   }
 
   /**
@@ -171,10 +128,8 @@ export class WebFileSystem {
    */
   public closeDirectory(): void {
     this.revokeAllAssetUrls();
-    this.rootHandle = null;
-    this.currentFolder = null;
-    this.fileHandleMap.clear();
-    this.dirHandleMap.clear();
+    this.directory = null;
+    this.refreshSequence++;
     this.notifyAssetCacheChanged();
     this.notifyFolderChanged(null);
   }
@@ -182,7 +137,7 @@ export class WebFileSystem {
   /**
    * 弹出系统原生文件夹选择器，获取用户授权并构建文件树结构。
    */
-  public async openDirectory(): Promise<MarkdownFolder | null> {
+  public async pickDirectory(): Promise<DirectorySnapshot | null> {
     if (!isFileSystemAccessSupported) {
       throw new Error(t("web.unsupportedFileSystem"));
     }
@@ -197,9 +152,7 @@ export class WebFileSystem {
         mode: "readwrite",
       });
 
-      this.revokeAllAssetUrls();
-      this.rootHandle = handle;
-      return await this.scanDirectory();
+      return await scanDirectory(handle);
     } catch (err: unknown) {
       if (err instanceof Error && err.name === "AbortError") {
         return null;
@@ -208,105 +161,30 @@ export class WebFileSystem {
     }
   }
 
-  /**
-   * 重新扫描当前打开的根目录并刷新文件树。
-   */
-  public async refreshDirectory(): Promise<MarkdownFolder | null> {
-    if (!this.rootHandle) {
-      return null;
+  /** 仅在调用方确认可以切换工作区后发布候选树和资源。 */
+  public commitDirectory(next: DirectorySnapshot): void {
+    this.refreshSequence++;
+    this.revokeAllAssetUrls();
+    this.directory = next;
+    for (const [path, file] of next.assets) {
+      try {
+        this.registerAssetBlob(path, file);
+      } catch (error) {
+        console.warn("Failed to cache asset URL:", error);
+      }
     }
-    return await this.scanDirectory();
+    next.assets.clear();
+    this.notifyFolderChanged(next.folder);
+    this.notifyAssetCacheChanged();
   }
 
-  /**
-   * 递归扫描目录句柄，构建项目标准的 MarkdownFolder 树形数据。
-   */
-  private async scanDirectory(): Promise<MarkdownFolder> {
-    if (!this.rootHandle) {
-      throw new Error("No directory handle open");
-    }
-
-    this.fileHandleMap.clear();
-    this.dirHandleMap.clear();
-
-    const rootName = this.rootHandle.name;
-    const rootPath = `/${rootName}`;
-    this.dirHandleMap.set(rootPath, this.rootHandle);
-
-    const scanNode = async (
-      dirHandle: FileSystemDirectoryHandleLike,
-      currentPath: string,
-    ): Promise<MarkdownFileTreeNode[]> => {
-      const children: MarkdownFileTreeNode[] = [];
-
-      for await (const [name, handle] of dirHandle.entries()) {
-        if (IGNORED_NAMES.has(name) || name.startsWith(".")) {
-          continue;
-        }
-
-        const childPath = `${currentPath}/${name}`;
-
-        if (handle.kind === "directory") {
-          const subDirHandle = handle as FileSystemDirectoryHandleLike;
-          this.dirHandleMap.set(childPath, subDirHandle);
-          const subChildren = await scanNode(subDirHandle, childPath);
-          children.push({
-            name,
-            path: childPath,
-            kind: "directory",
-            children: subChildren,
-          });
-        } else if (handle.kind === "file") {
-          const kind = getFileKind(name);
-          if (kind !== "other") {
-            const fileHandle = handle as FileSystemFileHandleLike;
-            this.fileHandleMap.set(childPath, fileHandle);
-            children.push({
-              name,
-              path: childPath,
-              kind,
-            });
-
-            // 如果是静态图片资源，预先读取并生成高速 Object URL 缓存
-            if (kind === "asset") {
-              try {
-                const file = await fileHandle.getFile();
-                this.registerAssetBlob(childPath, file);
-              } catch (err) {
-                console.warn("Failed to pre-cache asset blob URL:", err);
-              }
-            }
-          }
-        }
-      }
-
-      // 排序规则：目录在前，文件在后；同级按字母升序排序
-      return children.toSorted((a, b) => {
-        if (a.kind === "directory" && b.kind !== "directory") {
-          return -1;
-        }
-        if (a.kind !== "directory" && b.kind === "directory") {
-          return 1;
-        }
-        return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
-      });
-    };
-
-    const treeChildren = await scanNode(this.rootHandle, rootPath);
-    const folder: MarkdownFolder = {
-      rootPath,
-      rootName,
-      tree: {
-        name: rootName,
-        path: rootPath,
-        kind: "directory",
-        children: treeChildren,
-      },
-    };
-
-    this.currentFolder = folder;
-    this.notifyFolderChanged(folder);
-    return folder;
+  public async refreshDirectory(isCurrent?: () => boolean): Promise<void> {
+    const root = this.directory?.root;
+    if (!root) return;
+    const sequence = ++this.refreshSequence;
+    const next = await scanDirectory(root);
+    if (sequence === this.refreshSequence && (!isCurrent || isCurrent()))
+      this.commitDirectory(next);
   }
 
   /**
@@ -337,7 +215,7 @@ export class WebFileSystem {
     this.assetUrlCache.set(noLeading, url);
     this.assetUrlCache.set(`./${noLeading}`, url);
 
-    const rootPath = this.currentFolder?.rootPath;
+    const rootPath = this.directory?.folder.rootPath;
     if (rootPath) {
       const normalizedRoot = this.normalizePath(rootPath);
       if (normalized.startsWith(normalizedRoot)) {
@@ -432,8 +310,8 @@ export class WebFileSystem {
     }
 
     // 3. 结合工作区根目录解析
-    if (this.currentFolder?.rootPath) {
-      const rootResolved = this.resolvePath(this.currentFolder.rootPath, cleanSrc);
+    if (this.directory?.folder.rootPath) {
+      const rootResolved = this.resolvePath(this.directory.folder.rootPath, cleanSrc);
       const rootHit = this.lookupAssetCache(rootResolved);
       if (rootHit) {
         return rootHit;
@@ -465,10 +343,12 @@ export class WebFileSystem {
       return cached;
     }
 
-    let handle = this.fileHandleMap.get(path);
+    const directory = this.directory;
+    if (!directory) return null;
+    let handle = directory.files.get(path);
     if (!handle) {
       const normalized = this.normalizePath(path);
-      for (const [key, candidate] of this.fileHandleMap.entries()) {
+      for (const [key, candidate] of directory.files.entries()) {
         if (
           this.normalizePath(key) === normalized ||
           key.endsWith(`/${path}`) ||
@@ -483,6 +363,7 @@ export class WebFileSystem {
     if (handle) {
       try {
         const file = await handle.getFile();
+        if (this.directory !== directory) return null;
         return this.registerAssetBlob(path, file);
       } catch (err) {
         console.warn(`Failed to read asset file for ${path}:`, err);
@@ -504,21 +385,22 @@ export class WebFileSystem {
     cleanSrc: string,
     documentPath?: string | null,
   ): Promise<string | null> {
+    const directory = this.directory;
+    if (!directory) return null;
     const candidatePaths: string[] = [];
     if (documentPath) {
       candidatePaths.push(this.resolvePath(this.dirname(documentPath), cleanSrc));
     }
-    if (this.currentFolder?.rootPath) {
-      candidatePaths.push(this.resolvePath(this.currentFolder.rootPath, cleanSrc));
-    }
+    candidatePaths.push(this.resolvePath(directory.folder.rootPath, cleanSrc));
     candidatePaths.push(this.normalizePath(cleanSrc));
     candidatePaths.push(cleanSrc.replace(/^\/+/, ""));
 
     for (const candidate of candidatePaths) {
-      const handle = this.fileHandleMap.get(candidate);
+      const handle = directory.files.get(candidate);
       if (handle) {
         try {
           const file = await handle.getFile();
+          if (this.directory !== directory) return null;
           return this.registerAssetBlob(candidate, file);
         } catch (err) {
           console.warn("Failed to load asset file:", err);
@@ -527,10 +409,11 @@ export class WebFileSystem {
     }
 
     const noLeading = cleanSrc.replace(/^\/+/, "");
-    for (const [key, handle] of this.fileHandleMap.entries()) {
+    for (const [key, handle] of directory.files.entries()) {
       if (key.endsWith(`/${noLeading}`) || key.endsWith(noLeading)) {
         try {
           const file = await handle.getFile();
+          if (this.directory !== directory) return null;
           return this.registerAssetBlob(key, file);
         } catch (err) {
           console.warn("Failed to load asset file by suffix:", err);
@@ -568,29 +451,19 @@ export class WebFileSystem {
     return `/${resolved.join("/")}`;
   }
 
-  /**
-   * 读取指定路径的 Markdown 文件文本内容。
-   */
-  public async readFile(path: string): Promise<string> {
-    const handle = this.fileHandleMap.get(path);
-    if (!handle) {
-      throw new Error(`File not found in opened workspace: ${path}`);
-    }
+  /** 路径只用于在指定的树快照中定位。保存时必须使用此次读取的句柄。 */
+  public async readFile(path: string, directory = this.directory): Promise<OpenedFile> {
+    const handle = directory?.files.get(path);
+    if (!directory || !handle) throw new Error(`File not found in opened workspace: ${path}`);
     const file = await handle.getFile();
-    return await file.text();
+    return {
+      target: { kind: "tree", path, root: directory.root, handle },
+      content: await file.text(),
+    };
   }
 
-  /**
-   * 将 Markdown 文本内容原子写入本地磁盘文件。
-   */
-  public async writeFile(path: string, content: string): Promise<void> {
-    const handle = this.fileHandleMap.get(path);
-    if (!handle) {
-      throw new Error(`File not found for writing: ${path}`);
-    }
-    const writable = await handle.createWritable();
-    await writable.write(content);
-    await writable.close();
+  public getDirectory(): DirectorySnapshot | null {
+    return this.directory;
   }
 
   /**
@@ -601,17 +474,19 @@ export class WebFileSystem {
     name: string,
     kind: "markdown" | "directory",
   ): Promise<string> {
+    const directory = this.directory;
+    if (!directory) throw new Error("No directory handle open");
     let resolvedParent = parentPath;
-    if (!this.dirHandleMap.has(resolvedParent)) {
+    if (!directory.directories.has(resolvedParent)) {
       const lastSlash = resolvedParent.lastIndexOf("/");
       if (lastSlash > 0) {
         resolvedParent = resolvedParent.slice(0, lastSlash);
-      } else if (this.currentFolder?.rootPath) {
-        resolvedParent = this.currentFolder.rootPath;
+      } else {
+        resolvedParent = directory.folder.rootPath;
       }
     }
 
-    const parentHandle = this.dirHandleMap.get(resolvedParent);
+    const parentHandle = directory.directories.get(resolvedParent);
     if (!parentHandle) {
       throw new Error(`Parent directory not found: ${parentPath}`);
     }
@@ -624,23 +499,23 @@ export class WebFileSystem {
       const writable = await fileHandle.createWritable();
       await writable.write("");
       await writable.close();
-      this.fileHandleMap.set(newPath, fileHandle);
     } else {
-      const dirHandle = await parentHandle.getDirectoryHandle(cleanName, { create: true });
-      this.dirHandleMap.set(newPath, dirHandle);
+      await parentHandle.getDirectoryHandle(cleanName, { create: true });
     }
 
-    await this.scanDirectory();
+    if (this.directory?.root === directory.root) await this.refreshDirectory();
     return newPath;
   }
 
   /**
    * 重命名文件或目录。
    */
-  public async renameItem(path: string, newName: string): Promise<string> {
+  public async renameItem(path: string, newName: string) {
+    const directory = this.directory;
+    if (!directory) throw new Error("No directory handle open");
     const lastSlash = path.lastIndexOf("/");
     const parentPath = lastSlash >= 0 ? path.slice(0, lastSlash) : "";
-    const parentHandle = this.dirHandleMap.get(parentPath);
+    const parentHandle = directory.directories.get(parentPath);
     if (!parentHandle) {
       throw new Error(`Parent directory not found for: ${path}`);
     }
@@ -648,7 +523,7 @@ export class WebFileSystem {
     const cleanNewName = newName.trim();
     const newPath = `${parentPath}/${cleanNewName}`;
 
-    const fileHandle = this.fileHandleMap.get(path);
+    let fileHandle = directory.files.get(path);
     if (fileHandle) {
       // Chromium 111+ 支持 move API
       if (typeof fileHandle.move === "function") {
@@ -662,9 +537,10 @@ export class WebFileSystem {
         await writable.close();
         const oldName = path.slice(lastSlash + 1);
         await parentHandle.removeEntry(oldName);
+        fileHandle = newFileHandle;
       }
     } else {
-      const dirHandle = this.dirHandleMap.get(path);
+      const dirHandle = directory.directories.get(path);
       if (!dirHandle) {
         throw new Error(`Item not found for renaming: ${path}`);
       }
@@ -675,44 +551,27 @@ export class WebFileSystem {
       }
     }
 
-    await this.scanDirectory();
-    return newPath;
+    return { path: newPath, handle: fileHandle };
   }
 
   /**
    * 删除文件或目录。
    */
   public async deleteItem(path: string): Promise<void> {
+    const directory = this.directory;
+    if (!directory) throw new Error("No directory handle open");
     const lastSlash = path.lastIndexOf("/");
     const parentPath = lastSlash >= 0 ? path.slice(0, lastSlash) : "";
-    const parentHandle = this.dirHandleMap.get(parentPath);
+    const parentHandle = directory.directories.get(parentPath);
     if (!parentHandle) {
       throw new Error(`Parent directory not found for: ${path}`);
     }
 
     const name = path.slice(lastSlash + 1);
-    const isDir = this.dirHandleMap.has(path);
+    const isDir = directory.directories.has(path);
 
     await parentHandle.removeEntry(name, { recursive: isDir });
-    this.fileHandleMap.delete(path);
-    this.dirHandleMap.delete(path);
-
-    // 清理已缓存的 Object URL
-    const cached = this.assetUrlCache.get(path);
-    if (cached) {
-      if (typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
-        try {
-          URL.revokeObjectURL(cached);
-        } catch {
-          // 忽略
-        }
-      }
-      this.createdObjectUrls.delete(cached);
-      this.assetUrlCache.delete(path);
-      this.notifyAssetCacheChanged();
-    }
-
-    await this.scanDirectory();
+    if (this.directory?.root === directory.root) await this.refreshDirectory();
   }
 
   /**
@@ -736,29 +595,32 @@ export class WebFileSystem {
       : `image_${timestamp}`;
     const fileName = `${baseName}.${ext}`;
 
-    if (this.rootHandle) {
+    const directory = this.directory;
+    if (directory) {
       try {
-        const assetsHandle = await this.rootHandle.getDirectoryHandle("assets", { create: true });
+        const assetsHandle = await directory.root.getDirectoryHandle("assets", { create: true });
         const fileHandle = await assetsHandle.getFileHandle(fileName, { create: true });
         const writable = await fileHandle.createWritable();
         await writable.write(bytes);
         await writable.close();
 
+        if (this.directory?.root !== directory.root)
+          return { src: `./assets/${fileName}`, isLocalDisk: true };
         // 立即创建并注册 Object URL 高速缓存，确保插入 Markdown 后秒级同步渲染
         try {
           const blob = new Blob([bytes as unknown as BlobPart], { type: mimeType });
           const blobUrl = this.registerAssetBlob(`assets/${fileName}`, blob);
           this.cacheAssetUrl(`./assets/${fileName}`, blobUrl);
           this.cacheAssetUrl(fileName, blobUrl);
-          if (this.currentFolder?.rootPath) {
-            this.cacheAssetUrl(`${this.currentFolder.rootPath}/assets/${fileName}`, blobUrl);
+          if (this.directory?.folder.rootPath) {
+            this.cacheAssetUrl(`${directory.folder.rootPath}/assets/${fileName}`, blobUrl);
           }
         } catch (blobErr) {
           console.warn("Failed to create blob URL on saveAssetImage:", blobErr);
         }
 
         // 重新扫描以使文件树更新显示新图片
-        await this.scanDirectory();
+        if (this.directory?.root === directory.root) await this.refreshDirectory();
         return { src: `./assets/${fileName}`, isLocalDisk: true };
       } catch (err) {
         console.warn("Failed to write image to local assets folder, falling back to Base64:", err);
@@ -786,52 +648,56 @@ export class WebFileSystem {
   /**
    * 独立打开单个本地 Markdown 文件的便捷方法。
    */
-  public async openSingleFile(): Promise<{ name: string; content: string } | null> {
-    if (isFileSystemAccessSupported) {
-      const win = window as WindowWithFileSystemAccess;
-      if (win.showOpenFilePicker) {
-        try {
-          const handles = await win.showOpenFilePicker({
-            types: [
-              {
-                description: t("web.markdownDocDescription"),
-                accept: {
-                  "text/markdown": [".md", ".markdown", ".mdx"],
-                  "text/plain": [".txt"],
-                },
+  public async openSingleFile(): Promise<OpenedFile | null> {
+    const win = window as WindowWithFileSystemAccess;
+    if (win.showOpenFilePicker) {
+      try {
+        const handles = await win.showOpenFilePicker({
+          types: [
+            {
+              description: t("web.markdownDocDescription"),
+              accept: {
+                "text/markdown": [".md", ".markdown", ".mdx"],
+                "text/plain": [".txt"],
               },
-            ],
-            multiple: false,
-          });
-          const handle = handles[0];
-          if (!handle) {
-            return null;
-          }
-          const file = await handle.getFile();
-          const content = await file.text();
-          return { name: file.name, content };
-        } catch (err: unknown) {
-          if (err instanceof Error && err.name === "AbortError") {
-            return null;
-          }
-          throw err;
+            },
+          ],
+          multiple: false,
+        });
+        const handle = handles[0];
+        if (!handle) {
+          return null;
         }
+        const file = await handle.getFile();
+        const content = await file.text();
+        return { target: { kind: "single", path: file.name, handle }, content };
+      } catch (err: unknown) {
+        if (err instanceof Error && err.name === "AbortError") {
+          return null;
+        }
+        throw err;
       }
     }
 
     // 传统 <input type="file"> 降级
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       const input = document.createElement("input");
       input.type = "file";
       input.accept = ".md,.markdown,.mdx,.txt";
-      input.addEventListener("change", async () => {
+      input.addEventListener("cancel", () => resolve(null));
+      input.addEventListener("change", () => {
         const file = input.files?.[0];
         if (!file) {
           resolve(null);
           return;
         }
-        const content = await file.text();
-        resolve({ name: file.name, content });
+        void file
+          .text()
+          .then(
+            (content) =>
+              resolve({ target: { kind: "import", path: file.name, handle: null }, content }),
+            reject,
+          );
       });
       input.click();
     });
