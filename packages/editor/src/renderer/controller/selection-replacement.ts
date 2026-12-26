@@ -32,10 +32,7 @@ import {
 import { Decoration, EditorView, ViewPlugin, type DecorationSet } from "@codemirror/view";
 import type { DocumentProtocolContext } from "./document-protocol.ts";
 import { normalizeLineEndings } from "@md-editor/shared";
-import {
-  planBlockInsertion,
-  type InsertBlockInput,
-} from "../../wysiwyg/editing/block-insertion.ts";
+import { planBlockInsertion } from "../../wysiwyg/editing/block-insertion.ts";
 
 /** 端口只需要协议上下文里的视图、文档版本、生命周期与组合输入态。 */
 export type SelectionReplacementPortContext = Pick<
@@ -327,14 +324,14 @@ function validateSelectionTarget(
 
 export function insertBlock(
   context: SelectionReplacementPortContext,
-  block: InsertBlockInput,
+  markdown: string,
   snapshot: EditorSelectionSnapshot,
 ): InsertBlockResult {
   if (!snapshot) return { status: "stale", reason: "document" };
   const invalid = validateSelectionTarget(context, { ...snapshot, originalText: snapshot.text });
   if (invalid) return invalid;
   const { from, to, text } = snapshot;
-  const plan = planBlockInsertion(context.view.state, from, to, block);
+  const plan = planBlockInsertion(context.view.state, from, to, markdown);
   if (plan.status !== "planned") return { status: plan.status };
   if (plan.insert === text) return { status: "noop" };
   return context.commitIsolatedEdit({

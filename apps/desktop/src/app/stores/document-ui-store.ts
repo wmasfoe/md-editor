@@ -1,4 +1,4 @@
-import type { EditorSelectionSnapshot, InsertBlockInput } from "@md-editor/editor";
+import type { EditorSelectionSnapshot } from "@md-editor/editor";
 import { create } from "zustand";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import type { MarkdownFileTreeNode, RecentFile } from "@md-editor/file-system";
@@ -12,8 +12,8 @@ import { useToastStore } from "./toast-store";
 
 type StoreStateSetter<T> = (value: T | ((prev: T) => T)) => void;
 
-interface PendingBlockInsertion {
-  readonly kind: InsertBlockInput["kind"];
+export interface PendingBlockInsertion {
+  readonly source: "table" | "mdx";
   readonly target: EditorSelectionSnapshot;
 }
 
@@ -26,7 +26,7 @@ export interface DocumentUiStore {
   setHasActiveDocument: StoreStateSetter<boolean>;
   setOpenedAsset: StoreStateSetter<OpenedAsset | null>;
   openBlockInsertion: (request: PendingBlockInsertion) => void;
-  closeBlockInsertion: () => void;
+  closeBlockInsertion: (request: PendingBlockInsertion) => void;
   openHistoryDrawer: () => void;
   closeHistoryDrawer: () => void;
   setPendingDraft: (draft: PendingDraftInfo | null) => void;
@@ -52,7 +52,10 @@ export const useDocumentUiStore = create<DocumentUiStore>((set, get) => ({
       openedAsset: typeof value === "function" ? value(state.openedAsset) : value,
     })),
   openBlockInsertion: (request) => set({ pendingBlockInsertion: request }),
-  closeBlockInsertion: () => set({ pendingBlockInsertion: null }),
+  // A delayed close from a cancelled dialog must not dismiss a newer request.
+  closeBlockInsertion: (request) => {
+    if (get().pendingBlockInsertion === request) set({ pendingBlockInsertion: null });
+  },
   openHistoryDrawer: () => {
     set({ isHistoryDrawerOpen: true });
   },

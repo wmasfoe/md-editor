@@ -47,10 +47,9 @@ import {
   type AiSuggestionRequest,
   type HostCommandActionHandlers,
 } from "@md-editor/app-ui";
-import type { InsertBlockInput } from "@md-editor/editor";
 
 import { useConfirmationStore } from "../stores/confirmation-store";
-import { useDocumentUiStore } from "../stores/document-ui-store";
+import { type PendingBlockInsertion, useDocumentUiStore } from "../stores/document-ui-store";
 import { recordModeMenuChecked } from "../stores/mode-menu-store";
 import { useFileActionStore } from "../stores/file-action-store";
 import { useFileTreeStore } from "../stores/file-tree-store";
@@ -199,7 +198,7 @@ export function useDesktopEditorController({
   // 侧栏、AI 写作）走应用层的契约；两份契约在同一份对象上并存。
   // `Required<...>`：接线的宿主必须实现全部宿主动作，命令注册了却没有实现会变成静默 no-op。
   const openBlockInsertion = useCallback(
-    (kind: InsertBlockInput["kind"]) => {
+    (source: PendingBlockInsertion["source"]) => {
       const access = getRendererPorts();
       if (access.status !== "available") {
         showToast(t("toasts.editorNotReady"));
@@ -209,7 +208,7 @@ export function useDesktopEditorController({
       if (!ports.isComposing() && !runtime.document.isMutationBusy?.()) ports.flushPendingEdits();
       useDocumentUiStore
         .getState()
-        .openBlockInsertion({ kind, target: ports.getSelectionSnapshot() });
+        .openBlockInsertion({ source, target: ports.getSelectionSnapshot() });
       return true;
     },
     [getRendererPorts, showToast, t],
@@ -406,7 +405,7 @@ export function useDesktopEditorController({
           showToast("当前暂无可插入的 MDX 组件。");
           return false;
         }
-        return openBlockInsertion("markdown");
+        return openBlockInsertion("mdx");
       },
       insertMermaidFlowchart: () => {
         const access = getRendererPorts();
@@ -1034,10 +1033,10 @@ export function useDesktopEditorController({
   }, [snapshot.documentGeneration, getRendererPorts]);
 
   const insertBlock = useCallback(
-    (block: InsertBlockInput): boolean => {
-      const pending = useDocumentUiStore.getState().pendingBlockInsertion;
-      if (!pending || pending.kind !== block.kind) return false;
-      if (block.kind === "markdown" && block.markdown.trim().length === 0) {
+    (request: PendingBlockInsertion, markdown: string): boolean => {
+      // A reopened dialog may have the same source and even the same selection.
+      if (useDocumentUiStore.getState().pendingBlockInsertion !== request) return false;
+      if (request.source === "mdx" && (typeof markdown !== "string" || !markdown.trim())) {
         // MDX 组件菜单里没有插入模板的插件仍会传入空片段：保留其专用提示，
         // 不要落到通用的 blockInsertionFailed。
         showToast("该 MDX 组件没有可插入模板。");
@@ -1049,7 +1048,7 @@ export function useDesktopEditorController({
         return false;
       }
       const { ports } = access;
-      const result = ports.insertBlock(block, pending.target);
+      const result = ports.insertBlock(markdown, request.target);
       switch (result.status) {
         case "applied":
           setHasActiveDocument(true);
@@ -1061,7 +1060,7 @@ export function useDesktopEditorController({
               current.status === "available" &&
               current.ports === ports &&
               useDocumentUiStore.getState().pendingBlockInsertion === null &&
-              ports.getSelectionSnapshot().documentGeneration === pending.target.documentGeneration
+              ports.getSelectionSnapshot().documentGeneration === request.target.documentGeneration
             ) {
               ports.focus();
             }
