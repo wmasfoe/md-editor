@@ -41,6 +41,7 @@ import { useSettingsEscape } from "../app/controller/useSettingsEscape";
 import { useSettingsController } from "../app/controller/useSettingsController";
 import { useToast } from "../app/controller/useToast";
 import { EditorToast } from "../app/AppWindowChrome";
+import { ShortcutNotices } from "./settings/ShortcutNotices";
 import { ExternalPluginSettings } from "./settings/ExternalPluginSettings";
 import { useAiSettingsBeam } from "../app/ai/use-ai-settings-beam";
 import { useAiBeamIdleMount } from "../app/ai/use-ai-beam-idle-mount";
@@ -392,31 +393,34 @@ export function SettingsPage({
         label: t("settings.tabs.shortcuts"),
         icon: <CommandLineIcon className="size-4 stroke-[1.5]" aria-hidden="true" />,
         panel: (
-          <ShortcutSettingsPanel
-            mode="editable"
-            shortcuts={formattedShortcuts}
-            shortcutDrafts={ctrl.shortcutDrafts}
-            onCaptureShortcut={(id, event) => {
-              event.preventDefault();
-              event.stopPropagation();
-              // Backspace/Delete clears a binding; an empty draft is persisted as an explicit unbind.
-              if (
-                (event.key === "Backspace" || event.key === "Delete") &&
-                !event.metaKey &&
-                !event.ctrlKey &&
-                !event.altKey &&
-                !event.shiftKey
-              ) {
-                ctrl.captureShortcutDraft(id, "");
-                return;
-              }
-              const nextKey = shortcutKeyFromKeyboardEvent(event);
-              if (nextKey) {
-                ctrl.captureShortcutDraft(id, nextKey);
-              }
-            }}
-            onResetShortcut={ctrl.resetShortcutDraft}
-          />
+          <>
+            <ShortcutNotices shortcuts={settings.shortcuts} drafts={ctrl.shortcutDrafts} />
+            <ShortcutSettingsPanel
+              mode="editable"
+              shortcuts={formattedShortcuts}
+              shortcutDrafts={ctrl.shortcutDrafts}
+              onCaptureShortcut={(id, event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                // Backspace/Delete clears a binding; an empty draft is persisted as an explicit unbind.
+                if (
+                  (event.key === "Backspace" || event.key === "Delete") &&
+                  !event.metaKey &&
+                  !event.ctrlKey &&
+                  !event.altKey &&
+                  !event.shiftKey
+                ) {
+                  ctrl.captureShortcutDraft(id, "");
+                  return;
+                }
+                const nextKey = shortcutKeyFromKeyboardEvent(event);
+                if (nextKey) {
+                  ctrl.captureShortcutDraft(id, nextKey);
+                }
+              }}
+              onResetShortcut={ctrl.resetShortcutDraft}
+            />
+          </>
         ),
       },
       {
@@ -467,6 +471,7 @@ export function SettingsPage({
       ctrl,
       dictationSupported,
       formattedShortcuts,
+      settings.shortcuts,
       handleToggleCloudAi,
       handleToggleLocalAi,
       lastCheckedAt,

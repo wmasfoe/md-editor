@@ -381,7 +381,8 @@ export const zhHant: TranslationSchema = {
       ariaShortcut: "{{name}}快捷鍵",
       invalidShortcutFormat:
         "「{{name}}」快捷鍵格式無效，請使用 Command+Shift+B 或 Option+Shift+L 這類組合。",
-      duplicateShortcut: "快捷鍵 {{key}} 被重複使用。",
+      duplicateShortcut: "「{{name}}」的快捷鍵 {{key}} 與「{{owner}}」衝突。",
+      defaultUnavailable: "「{{name}}」未綁定。預設鍵 {{key}} 已由「{{owner}}」使用。",
     },
     ai: { ...settingsAiZhHant },
     plugins: {
@@ -793,6 +794,9 @@ export const zhHant: TranslationSchema = {
       "view.showGraph": "顯示文件關係",
       "ai.continueWriting": "AI 續寫",
       "ai.fixGrammar": "AI 語法與潤色修復",
+      "commandPalette.open": "開啟命令面板",
+      "editor.insertParagraphAbove": "在上方新增段落",
+      "editor.insertParagraphBelow": "在下方新增段落",
       "editor.editGraphicalCodeBlock": "以圖形方式編輯程式碼區塊",
       "editor.find": "文件內尋找",
       "editor.replace": "文件內取代",
