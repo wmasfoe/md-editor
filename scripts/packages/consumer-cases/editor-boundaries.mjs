@@ -8,7 +8,8 @@ export default {
 import {
   createCodeMirrorEditorBridge,
   type CodeMirrorEditorExternalEditSettlement,
-  type InsertBlockInput,
+  type EditorSelectionSnapshot,
+  type InsertBlockResult,
   type SuggestionAcceptedEvent,
 } from "@md-editor/editor";
 
@@ -22,17 +23,19 @@ export function mount(parent: HTMLElement) {
   const bridge = createCodeMirrorEditorBridge({
     parent,
     document,
+    injectStyles: true,
+    styleNonce: "host-nonce",
     suggestionLabels: { accept: "Use alternative" },
     onSyncError(error) { console.error(error.kind); },
     onSuggestionAccepted(event: SuggestionAcceptedEvent) { acceptedIds.add(event.id); },
     onQueuedExternalEditResult(result) { parent.dataset.settledOperation = result.operationId; },
   });
   const { ports } = bridge;
-  const table: InsertBlockInput = { kind: "table", rows: 3, columns: 2, headers: ["Task", "Owner"] };
-  const template: InsertBlockInput = { kind: "markdown", markdown: "> Review before publishing." };
+  const table = ["| Task | Owner |", "| --- | --- |", "|   |   |", "|   |   |"].join("\\n");
+  const template = "> Review before publishing.";
   const prepareBlock = () => {
-    const selection = ports.getSelectionSnapshot();
-    return (block: InsertBlockInput) => ports.insertBlock(block, selection);
+    const selection: EditorSelectionSnapshot = ports.getSelectionSnapshot();
+    return (markdown: string): InsertBlockResult => ports.insertBlock(markdown, selection);
   };
   let confirmTable: (() => ReturnType<typeof ports.insertBlock>) | undefined;
   const registration = runtime.commands.register({
@@ -125,6 +128,8 @@ export function Editor({ onAccept }: { onAccept: (event: SuggestionAcceptedEvent
   const [lastOperation, setLastOperation] = useState("");
   const props = {
     document,
+    injectStyles: true,
+    styleNonce: "host-nonce",
     suggestionLabels: { accept: "Use" },
     onSuggestionAccepted: onAccept,
     onRendererPortsChange(next) { ports.current = next; },
@@ -140,7 +145,13 @@ export function Editor({ onAccept }: { onAccept: (event: SuggestionAcceptedEvent
     editor.showSuggestion({ items: [{ id: "spell", from, to, originalText: text, text: "Review" }] });
   }
 
+  function insert(markdown: string) {
+    const editor = ports.current;
+    if (editor) return editor.insertBlock(markdown, editor.getSelectionSnapshot());
+  }
+
   return <><button onClick={suggest}>Review</button><output>{lastOperation}</output>
+    <button onClick={() => insert("<Note />")}>Insert note</button>
     <CodeMirrorEditor {...props} />
   </>;
 }
