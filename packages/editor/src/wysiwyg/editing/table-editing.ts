@@ -78,6 +78,7 @@ export function commitTableCell(
  * 故 insertAt 处的 rest 由“行尾换行 + 终止空行/正文”组成。
  */
 export function exitTableWithParagraph(view: EditorView, recordId: string): boolean {
+  if (view.state.readOnly) return false;
   const record = view.state.field(markdownRangeIndexField).get(recordId);
   if (!record) {
     return false;

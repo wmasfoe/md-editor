@@ -447,16 +447,17 @@ export class TableGridWidget extends WidgetType {
       if (keyEvent.key === "Enter") {
         keyEvent.preventDefault();
         keyEvent.stopPropagation();
-        flushCellCommit(view, wrapper, cell, currentValue().recordId);
+        if (!view.state.readOnly) flushCellCommit(view, wrapper, cell, currentValue().recordId);
         // 最后一行 Enter：退出表格并在下方新增段落续写正文（不再卡在单元格里）。
         const address = addressFromCell(cell, currentValue().recordId);
         if (
           address?.rowKind === "body" &&
           address.rowIndex === currentValue().bodyRows.length - 1
         ) {
-          exitTableWithParagraph(view, wrapper.dataset.recordId ?? currentValue().recordId);
-          // 恢复编辑器焦点：退出后光标已落在新段落，用户可直接续写正文。
-          view.focus();
+          // Enter and Mod-Enter share this handler. Only move focus after a successful exit.
+          if (exitTableWithParagraph(view, wrapper.dataset.recordId ?? currentValue().recordId)) {
+            view.focus();
+          }
           return;
         }
         moveCellFocus(wrapper, cell, "down");
