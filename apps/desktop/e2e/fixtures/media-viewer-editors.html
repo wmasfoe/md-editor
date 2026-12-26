@@ -7,6 +7,7 @@
     <button id="facet" type="button">Facet</button>
     <button id="standalone" type="button">Standalone</button>
     <button id="explicit" type="button">Explicit background</button>
+    <button id="plugin" type="button">Independent plugin</button>
     <section id="editor"></section>
   </main>
   <section id="other"></section>
@@ -35,6 +36,7 @@
       const view = EditorView.findFromDOM(parent.querySelector(".cm-content"));
       return {
         view,
+        destroy: () => bridge.destroy(),
         snapshot() {
           const { markdown, contentRevision } = core.getSnapshot();
           return {
@@ -51,6 +53,26 @@
       "intro\n\n![Picture](tiny.svg)\n\n```mermaid\ngraph LR\n A --> B\n```",
     );
     const other = mount(document.querySelector("#other"), "other text");
+    // Separate owners let either the real image widget or the plugin disappear first.
+    const plugin = document.getElementById("plugin");
+    const ports = createDefaultSyntaxPluginHostPorts();
+    plugin.addEventListener("click", () => {
+      ports.openMediaViewer({
+        document,
+        host: plugin,
+        content: { kind: "svg", label: "Plugin", svg },
+        fit: "contain",
+        zoomPan: {},
+        takeFocus: true,
+        onRequestEdit() {},
+        restoreFocus() {
+          document.body.dataset.pluginRestored = "true";
+          plugin.focus();
+        },
+      });
+    });
+    plugin.addEventListener("destroy-viewer", () => ports.closeMediaViewerFor(plugin));
+    document.getElementById("editor").addEventListener("destroy-viewer", () => first.destroy());
     // Preserve the real editing selection, just like the widget toolbar.
     for (const id of ["facet", "standalone", "explicit"]) {
       const button = document.getElementById(id);

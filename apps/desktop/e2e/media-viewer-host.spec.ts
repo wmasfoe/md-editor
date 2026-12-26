@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 test("the default and custom pan margins keep different amounts of a drawing visible", async ({
   page,
@@ -241,3 +241,152 @@ for (const scenario of ["single", "mixed", "remove-lower", "remove-opener", "clo
     await expect(page.locator("#root")).not.toHaveAttribute("inert");
   });
 }
+
+// Keep the original event so defaultPrevented is read after dispatch, even if
+// the viewer stops propagation before the simulated host sees the event.
+async function observeHostKeys(page: Page) {
+  const state = await page.evaluateHandle(() => {
+    let last: KeyboardEvent;
+    const escapes: boolean[] = [];
+    window.addEventListener(
+      "keydown",
+      (event) => {
+        last = event;
+      },
+      true,
+    );
+    window.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape") return;
+      escapes.push(event.defaultPrevented);
+      if (!event.defaultPrevented) event.preventDefault();
+    });
+    return () => ({
+      key: last.key,
+      trusted: last.isTrusted,
+      prevented: last.defaultPrevented,
+      escapes,
+    });
+  });
+  return () => state.evaluate((read) => read());
+}
+
+for (const order of ["image-below", "image-above"]) {
+  for (const next of ["Escape", "Tab", "Shift+Tab"]) {
+    test(`viewer teardown recovers ${next} with ${order}`, async ({ page }) => {
+      await page.goto("/e2e/fixtures/media-viewer-editors.html");
+      const readKeys = await observeHostKeys(page);
+      const viewers = page.locator(".cm-md-media-viewer");
+      const image = page.locator(".cm-md-image-widget__viewer");
+      const plugin = page.locator("#plugin");
+      const imageBelow = order === "image-below";
+      await page.locator("#editor .cm-content").focus();
+      if (imageBelow) await page.locator(".cm-md-image-widget").hover();
+      await (imageBelow ? image : plugin).click();
+      await page.keyboard.press("Tab");
+      await expect(viewers.locator(".cm-md-media-viewer__close")).toBeFocused();
+      await (imageBelow ? plugin : image).evaluate((button: HTMLButtonElement) => button.click());
+      await expect(viewers).toHaveCount(2);
+      await expect(viewers.last()).toBeFocused();
+      const owner = imageBelow ? plugin : page.locator("#editor");
+      await owner.dispatchEvent("destroy-viewer");
+      const body = page.locator("body");
+      await expect(body).not.toHaveAttribute("data-plugin-restored");
+      await owner.evaluate((element) => element.remove());
+      await expect(viewers).toHaveCount(1);
+      await expect(body).toBeFocused();
+
+      if (next !== "Escape") {
+        const content = page.locator(".cm-content");
+        const before = await content.allTextContents();
+        await page.keyboard.press("q");
+        expect(await readKeys()).toEqual({
+          key: "q",
+          trusted: true,
+          prevented: false,
+          escapes: [],
+        });
+        await expect(body).toBeFocused();
+        expect(await content.allTextContents()).toEqual(before);
+        const close = viewers.locator(".cm-md-media-viewer__close");
+        const edit = viewers.locator(".cm-md-media-viewer__edit");
+        const other = imageBelow ? close : edit;
+        const targets =
+          next === "Tab" ? [close, other, close, other] : [other, close, other, close];
+        const reverse = next === "Tab" ? "Shift+Tab" : "Tab";
+        for (const [index, target] of targets.entries()) {
+          await page.keyboard.press(index < 2 ? next : reverse);
+          expect(await readKeys()).toEqual({
+            key: "Tab",
+            trusted: true,
+            prevented: true,
+            escapes: [],
+          });
+          await expect(target).toBeFocused();
+        }
+      }
+      await page.keyboard.press("Escape");
+      expect(await readKeys()).toEqual({
+        key: "Escape",
+        trusted: true,
+        prevented: true,
+        escapes: [],
+      });
+      await expect(viewers).toHaveCount(0);
+      await expect(page.locator("#owner")).not.toHaveAttribute("inert");
+      expect(await body.getAttribute("data-plugin-restored")).toBe(imageBelow ? null : "true");
+      await expect(imageBelow ? page.locator("#editor .cm-content") : plugin).toBeFocused();
+    });
+  }
+}
+
+for (const position of ["between", "above"]) {
+  test(`viewer teardown leaves a native dialog ${position} in charge`, async ({ page }) => {
+    await page.goto("/e2e/fixtures/media-viewer-host.html");
+    const readKeys = await observeHostKeys(page);
+    const viewers = page.locator(".cm-md-media-viewer");
+    const native = page.locator("#native");
+    const upper = page.locator(position === "between" ? "#nested" : "#open-custom");
+    await page.locator("#open-default").click();
+    const showHost = () => native.evaluate((dialog: HTMLDialogElement) => dialog.showModal());
+    if (position === "between") await showHost();
+    await upper.evaluate((button: HTMLButtonElement) => button.click());
+    await expect(viewers).toHaveCount(2);
+    if (position === "above") await showHost();
+    await upper.dispatchEvent("destroy-viewer");
+    await expect(viewers).toHaveCount(1);
+    if (position === "above") await expect(page.locator("#nested")).toBeFocused();
+    else await expect(page.locator("body")).toBeFocused();
+    await page.keyboard.press("Escape");
+    expect((await readKeys()).escapes).toEqual([false]);
+    await expect(page.locator("#native:modal")).toHaveCount(1);
+    await page.keyboard.press("Tab");
+    expect((await readKeys()).prevented).toBe(false);
+    await expect(viewers).toHaveCount(1);
+    await expect(viewers).not.toBeFocused();
+  });
+}
+
+test("viewer teardown only recovers the surviving top layer and releases the last listener", async ({
+  page,
+}) => {
+  await page.goto("/e2e/fixtures/media-viewer-host.html");
+  const readKeys = await observeHostKeys(page);
+  const viewers = page.locator(".cm-md-media-viewer");
+  const first = page.locator("#open-default");
+  await first.click();
+  await page.locator("#interactive").evaluate((button: HTMLButtonElement) => button.click());
+  const upper = page.locator("#open-custom");
+  await upper.evaluate((button: HTMLButtonElement) => button.click());
+  await expect(viewers).toHaveCount(3);
+  await upper.dispatchEvent("destroy-viewer");
+  await expect(viewers).toHaveCount(2);
+  await page.keyboard.press("Escape");
+  expect((await readKeys()).escapes).toEqual([]);
+  await expect(viewers).toHaveCount(1);
+  await expect(viewers).toBeFocused();
+  await first.dispatchEvent("destroy-viewer");
+  await expect(viewers).toHaveCount(0);
+  await expect(page.locator("#root")).not.toHaveAttribute("inert");
+  await page.keyboard.press("Escape");
+  expect((await readKeys()).escapes).toEqual([false]);
+});

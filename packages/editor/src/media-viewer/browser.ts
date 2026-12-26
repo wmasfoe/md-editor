@@ -222,9 +222,10 @@ function bindDocumentKeyDown(
   listener: (event: MediaViewerKeyEvent) => unknown,
 ): KeyboardBinding {
   const native = (event: KeyboardEvent): void => {
-    if (!modal.owns(event)) return;
+    const tab = event.key === "Tab" && !event.ctrlKey && !event.metaKey && !event.altKey;
+    if (!modal.owns(event, tab || event.key === "Escape")) return;
     if (event.key === "Escape") event.stopImmediatePropagation();
-    if (event.key === "Tab" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    if (tab) {
       event.preventDefault();
       cycleFocus(root, event.shiftKey);
       return;
