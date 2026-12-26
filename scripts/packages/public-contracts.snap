@@ -1845,6 +1845,8 @@ export declare function resolveCjkFriendlyDelimiterSides(marker: DelimiterMarker
 
 const syntaxPluginHostPortsFacet: import("@codemirror/state").Facet<SyntaxPluginHostPorts, SyntaxPluginHostPorts>;
 
+const syntaxPluginTranslatorFacet: import("@codemirror/state").Facet<EditorMessageTranslator | undefined, EditorMessageTranslator | undefined>;
+
 // @md-editor/shared
 
 export interface Disposable_2 {
