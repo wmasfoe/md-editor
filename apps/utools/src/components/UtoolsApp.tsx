@@ -16,6 +16,7 @@ import {
   AppEditor,
   EditorUiProvider,
   ensureWebFontsForFontStacks,
+  isMacPlatform,
   matchesRuntimeKeymap,
   OPEN_FOLDER_SHORTCUT,
   resolveCodeFontStack,
@@ -339,8 +340,9 @@ export function UtoolsApp() {
         return;
       }
 
-      // 仅贴回速查表里的 Mod-Enter，保留输入法确认和编辑器的 Mod-Shift-Enter 图形编辑。
       if (matchesRuntimeKeymap(e, "Mod-Enter")) {
+        // 共享 Mod 接受 Ctrl 或 Meta。贴回会隐藏窗口，须排除另一平台的键（含两键同按）。
+        if (isMacPlatform() ? e.ctrlKey : e.metaKey) return;
         e.preventDefault();
         e.stopPropagation();
         e.stopImmediatePropagation();
