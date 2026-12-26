@@ -1,4 +1,5 @@
 import type { DocumentState } from "@md-editor/core";
+import { t } from "@md-editor/i18n";
 import type { WebEntryMutation } from "./web-entry-mutation";
 import { compareEntries, type FileSystemFileHandleLike as Handle } from "./web-directory";
 
@@ -17,6 +18,7 @@ interface Attempt extends RecoveryCopy {
   generation: number;
   revision: number;
   baseline: string;
+  uncertain?: boolean;
   destination?: string;
   conflict?: boolean;
 }
@@ -63,9 +65,24 @@ export class WebRecovery {
   public beforeWrite(item: Attempt) {
     // 保存请求可能在排队时已有前一版本成功落盘。
     item.baseline = this.baselines.get(item.handle) ?? item.baseline;
+    const previous = [...this.failed].find(
+      (copy) => !copy.conflict && copy.generation === item.generation,
+    );
+    if (!previous) return;
+    // 恢复后磁盘仍可能变化。仅首次核实结果未知的 close 时允许读回之前的检查点。
+    let unconfirmed = previous.uncertain ? previous.markdown : undefined;
+    return async () => {
+      const disk = await (await item.handle.getFile()).text();
+      if (disk !== item.baseline && disk !== unconfirmed)
+        throw new Error(t("externalConflict.title"));
+      unconfirmed = undefined;
+      item.baseline = disk;
+      this.baselines.set(item.handle, disk);
+    };
   }
 
-  public finish(item: Attempt, status: "confirmed" | "failed" | "ignored") {
+  public finish(item: Attempt, status: "confirmed" | "failed" | "ignored", uncertain = false) {
+    item.uncertain = uncertain;
     this.pending.delete(item);
     if (status === "ignored") return;
     if (status === "confirmed") this.baselines.set(item.handle, item.markdown);
@@ -143,6 +160,7 @@ export class WebRecovery {
           if (item.markdown === content) this.failed.delete(item);
           else if (item === latest && restore) {
             // 可信重开后绑定实际的新包装，后续保存无需再次跨包装推断身份。
+            item.uncertain = false;
             item.handle = handle;
             item.generation = next.documentGeneration;
             item.revision = next.contentRevision;

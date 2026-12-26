@@ -2,6 +2,7 @@ import type { MarkdownFolder } from "@md-editor/file-system";
 import { t } from "@md-editor/i18n";
 import {
   scanDirectory,
+  compareEntries,
   lookupEntry,
   type DirectorySnapshot,
   type FileSystemDirectoryHandleLike,
@@ -39,6 +40,13 @@ export type FileTarget =
 export async function readHandle(handle: FileSystemFileHandleLike) {
   const file = await handle.getFile();
   return { name: file.name, content: await file.text() };
+}
+
+export interface CreatedFile {
+  path: string;
+  handle: FileSystemFileHandleLike;
+  root: FileSystemDirectoryHandleLike;
+  parent: FileSystemDirectoryHandleLike;
 }
 
 export interface OpenedFile {
@@ -478,7 +486,7 @@ export class WebFileSystem {
     parentPath: string,
     name: string,
     kind: "markdown" | "directory",
-  ): Promise<string> {
+  ): Promise<CreatedFile | null> {
     const directory = this.directory;
     if (!directory) throw new Error("No directory handle open");
     let resolvedParent = parentPath;
@@ -498,6 +506,7 @@ export class WebFileSystem {
 
     const cleanName = name.trim();
     const newPath = `${resolvedParent}/${cleanName}`;
+    let created: CreatedFile | null = null;
 
     if (!cleanName) throw new Error(t("fileTree.errors.nameEmpty"));
     if (await lookupEntry(parentHandle, cleanName))
@@ -505,6 +514,7 @@ export class WebFileSystem {
     if (kind === "markdown") {
       // 新建文件本身就是空的。create 也可能取得并发创建的既有条目，绝不打开写流截断。
       const fileHandle = await parentHandle.getFileHandle(cleanName, { create: true });
+      created = { path: newPath, handle: fileHandle, root: directory.root, parent: parentHandle };
       if ((await fileHandle.getFile()).size > 0)
         throw new Error(t("fileTree.errors.alreadyExists"));
     } else {
@@ -512,7 +522,32 @@ export class WebFileSystem {
     }
 
     if (this.directory?.root === directory.root) await this.refreshDirectory();
-    return newPath;
+    return created;
+  }
+
+  // 扫描快照不代表刚创建的条目。读取前与提交正文前均需核对，且不能按路径推断身份。
+  public async verifyCreated(created: CreatedFile, scanned: FileSystemFileHandleLike) {
+    const directory = this.directory;
+    const parent = directory?.directories.get(created.path.slice(0, created.path.lastIndexOf("/")));
+    const changed = () =>
+      new Error(`${created.handle.name} · ${t("toasts.externalChangeLoadFailed")}`);
+    if (
+      !directory ||
+      directory.root !== created.root ||
+      !parent ||
+      directory.files.get(created.path) !== scanned ||
+      (await compareEntries(parent, created.parent)) !== "same" ||
+      (await compareEntries(created.handle, scanned)) !== "same"
+    )
+      throw changed();
+    const current = await lookupEntry(parent, created.handle.name);
+    if (
+      current?.kind !== "file" ||
+      (await compareEntries(created.handle, current)) !== "same" ||
+      (await current.getFile()).size > 0 ||
+      this.directory !== directory
+    )
+      throw changed();
   }
 
   /**

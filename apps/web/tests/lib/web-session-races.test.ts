@@ -775,3 +775,163 @@ it("does not use a deleted B confirmation after A is moved into the old path", a
       session.recovery.copies().some((c) => c.markdown === "recover A"),
   ).toBe(true);
 });
+
+it("opens and saves only the verified new entry", async () => {
+  const { session, tree, edit, created, state, a } = await setup();
+  await tree();
+  edit("dirty A");
+  expect(await session.createItem("/Root", "c.md", "markdown")).toBe(true);
+  expect(state.getSnapshot().filePath).toBe("/Root/c.md");
+  edit("new file");
+  await session.save();
+  expect(created.writes).toEqual(["new file"]);
+  expect(a.writes).toEqual([]);
+});
+
+it.each(["rescan", "unverified", "after-read"] as const)(
+  "checks the actual created file after scan and read (%s)",
+  async (stage) => {
+    const { session, tree, edit, files, created, root, state, a } = await setup();
+    await tree();
+    edit("dirty A");
+    const other = diskFile("unrelated");
+    if (stage === "unverified") created.comparison = "missing";
+    const scan = root.entries.bind(root);
+    root.entries = async function* () {
+      if (stage === "rescan" && files.has("c.md")) files.set("c.md", other);
+      for await (const pair of scan()) {
+        if (stage === "after-read" && pair[0] === "c.md") {
+          const handle = pair[1] as ReturnType<typeof wrapper>;
+          const read = handle.getFile;
+          handle.getFile = async () => {
+            const file = await read();
+            files.set("c.md", other);
+            return file;
+          };
+        }
+        yield pair;
+      }
+    };
+    const create = session.createItem("/Root", "c.md", "markdown");
+    await expect(create).rejects.toThrow(/.+/);
+    expect(state.getSnapshot()).toMatchObject({
+      filePath: "/Root/a.md",
+      markdown: "dirty A",
+      isDirty: true,
+    });
+    await session.save();
+    expect(a.writes).toEqual(["dirty A"]);
+    expect(other.writes).toEqual([]);
+  },
+);
+
+it("checks the recovered baseline again before retrying, without discarding either text", async () => {
+  const { session, single, edit, state, a, tree } = await setup();
+  await single();
+  edit("failed");
+  a.failure = "denied";
+  await expect(session.save()).rejects.toThrow("a.md");
+  await tree("b.md");
+  await single();
+  expect(state.getSnapshot()).toMatchObject({ markdown: "failed", isDirty: true });
+  a.text = "external";
+  await expect(session.save()).rejects.toThrow("a.md");
+  await expect(session.save()).rejects.toThrow("a.md");
+  expect(state.getSnapshot()).toMatchObject({ markdown: "failed", isDirty: true });
+  expect(a.writes).toEqual([]);
+  expect(a.text).toBe("external");
+  await single();
+  expect(state.getSnapshot()).toMatchObject({ markdown: "external", isDirty: false });
+  expect(session.recovery.copies()).toMatchObject([{ markdown: "failed", conflict: true }]);
+});
+
+it.each(["destination", "source", "swapped"] as const)(
+  "aborts before copy close when %s changes during write",
+  async (stage) => {
+    const { session, tree, root, files, created, a } = await setup();
+    await tree();
+    const abort = vi.fn(async () => {});
+    const lookup = root.getFileHandle.bind(root);
+    root.getFileHandle = async (name, options) => {
+      const handle = await lookup(name, options);
+      if (options?.create) {
+        const create = handle.createWritable;
+        handle.createWritable = async () => {
+          const stream = await create();
+          return {
+            ...stream,
+            abort,
+            async write(data) {
+              await stream.write(data);
+              if (stage === "destination") created.text = "external";
+              if (stage === "source") a.text = "source changed";
+              if (stage === "swapped") files.set(name, diskFile(""));
+            },
+          };
+        };
+      }
+      return handle;
+    };
+    await expect(session.rename("/Root/a.md", "c.md")).rejects.toThrow("c.md");
+    expect(abort).toHaveBeenCalledOnce();
+    expect(created.writes).toEqual([]);
+    expect(files.get("a.md")).toBe(a);
+    expect(files.get("c.md")?.text).toBe(stage === "destination" ? "external" : "");
+  },
+);
+
+it("requires matching destination bytes after close before removing the source", async () => {
+  const { session, tree, root, files, created, a } = await setup();
+  await tree();
+  const lookup = root.getFileHandle.bind(root);
+  root.getFileHandle = async (name, options) => {
+    const handle = await lookup(name, options);
+    if (options?.create) {
+      const create = handle.createWritable;
+      handle.createWritable = async () => {
+        const stream = await create();
+        return {
+          ...stream,
+          async close() {
+            await stream.close();
+            created.text = "changed after close";
+          },
+        };
+      };
+    }
+    return handle;
+  };
+  await expect(session.rename("/Root/a.md", "c.md")).rejects.toThrow("c.md");
+  expect(files.get("a.md")).toBe(a);
+  expect(files.get("c.md")?.text).toBe("changed after close");
+});
+
+it("aborts a retry if its recovered baseline changes while writing", async () => {
+  const { session, tree, single, edit, state, a } = await setup();
+  await single();
+  edit("my draft");
+  a.failure = "denied";
+  await expect(session.save()).rejects.toThrow("a.md");
+  await tree("b.md");
+  const reopened = wrapper(a, "a.md");
+  const create = reopened.createWritable;
+  const abort = vi.fn(async () => {});
+  reopened.createWritable = async () => {
+    const stream = await create();
+    return {
+      ...stream,
+      abort,
+      async write(data) {
+        await stream.write(data);
+        a.text = "external change";
+      },
+    };
+  };
+  vi.stubGlobal("window", { showOpenFilePicker: async () => [reopened] });
+  await session.open({ kind: "single" });
+  await expect(session.save()).rejects.toThrow("a.md");
+  expect(abort).toHaveBeenCalledOnce();
+  expect(state.getSnapshot()).toMatchObject({ markdown: "my draft", isDirty: true });
+  expect(a.text).toBe("external change");
+  expect(a.writes).toEqual([]);
+});

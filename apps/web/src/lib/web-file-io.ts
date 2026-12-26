@@ -7,12 +7,18 @@ import type { WebRecovery } from "./web-recovery";
 
 type WritableTarget = Exclude<FileTarget, { kind: "import" }>;
 
-async function writeCheckpoint(target: WritableTarget, markdown: string): Promise<SaveOutcome> {
+async function writeCheckpoint(
+  target: WritableTarget,
+  markdown: string,
+  verify?: () => Promise<void>,
+): Promise<SaveOutcome> {
   let stream;
   try {
     // createWritable 在用户保存时检查写权限。拒绝时不能改走目录或下载。
+    if (verify) await verify();
     stream = await target.handle.createWritable();
     await stream.write(markdown);
+    if (verify) await verify();
   } catch (error) {
     if (stream) await stream.abort?.().catch(() => {});
     if (!stream && error instanceof Error && error.name === "AbortError") {
@@ -91,8 +97,8 @@ export class WebFileIO {
           errorCode: t("toasts.editorNotReady"),
         };
       await earlier;
-      this.recovery.beforeWrite(attempt);
-      return writeCheckpoint(target, checkpoint.markdownLf);
+      const verify = this.recovery.beforeWrite(attempt);
+      return writeCheckpoint(target, checkpoint.markdownLf, verify);
     });
     const done = execution.then(
       ({ outcome, settlement }) => {
@@ -105,6 +111,7 @@ export class WebFileIO {
             : skip || settlement.status === "superseded"
               ? "ignored"
               : "failed",
+          outcome.status === "indeterminate",
         );
         return confirmed || settlement.status === "superseded";
       },
