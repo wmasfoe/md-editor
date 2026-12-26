@@ -4,7 +4,11 @@ import { markdownRangeIndexField } from "../../../markdown/range-index.ts";
 import { selectWysiwygAtom } from "../../blocks/atom-selection.ts";
 import { clearWysiwygAtomSelectionEffect } from "../../state/types.ts";
 import { wysiwygProjectionField } from "../../state/projection-field.ts";
-import { acceptSuggestion, suggestionField } from "../../view/suggestion.ts";
+import {
+  acceptSuggestion,
+  shouldBlockSuggestionKey,
+  suggestionField,
+} from "../../view/suggestion.ts";
 import { dispatchTabActions } from "../../input/tab-arbiter.ts";
 import { escapeBracketInCellDom } from "../cell-caret.ts";
 import type { MarkdownTableCellAlignment } from "@md-editor/plugin-sdk/syntax";
@@ -475,7 +479,7 @@ export class TableGridWidget extends WidgetType {
         // 不得只传 `keyEvent.isComposing`：早退之后它恒为 false，会丢掉
         // `view.composing` / `compositionGuardRanges` 两条闸的信息（信息丢失型 smell）。
         const composing = keyEvent.isComposing || view.composing || compositionGuarded;
-        if (composing) {
+        if (composing || (!keyEvent.shiftKey && shouldBlockSuggestionKey(view))) {
           // 组合期：**阻断我方链**（Tab 不得冒泡进 CM6 keymap，轮1 concern-6 的 dispatch 级契约前置保障），
           // 并**消费该键**（preventDefault）。
           //

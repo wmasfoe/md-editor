@@ -260,7 +260,9 @@ function canAcceptSuggestion(view: EditorView): boolean {
 
 /** @internal */
 export function acceptSuggestion(view: EditorView): boolean {
-  if (!canAcceptSuggestion(view)) {
+  // Reject before revealing an offscreen item or advancing a matching one.
+  // Standalone views also reach this point without a renderer commit facet.
+  if (view.state.readOnly || !canAcceptSuggestion(view)) {
     return false;
   }
   const suggestion = view.state.field(suggestionField);
@@ -409,12 +411,18 @@ export function dismissSuggestion(view: EditorView): boolean {
   return true;
 }
 
+// Consume the shortcut without reporting acceptance. Falling through would
+// indent, insert a paragraph or flush a table cell after the read-only refusal.
+export function shouldBlockSuggestionKey(view: EditorView): boolean {
+  return view.state.readOnly && !!view.state.field(suggestionField, false);
+}
+
 export const suggestionKeymap = keymap.of([
   // D-MB：Tab 已收敛到统一 Tab arbiter（tab-arbiter-command.ts，唯一 Prec.highest Tab
   // 绑定）—— 此处不再单独绑 Tab，次序由纯决策函数单一定义（H3 由构造消失）。
   {
     key: "Mod-Enter",
-    run: acceptSuggestion,
+    run: (view) => shouldBlockSuggestionKey(view) || acceptSuggestion(view),
   },
   {
     key: "Escape",

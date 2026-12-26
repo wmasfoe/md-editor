@@ -7,7 +7,7 @@
  * 2. `authorizeWysiwygProtectedChange`：用户显式确认（排版预览、AI 建议、选区替换）等价于授权，
  *    否则受保护区（表格单元格 / 围栏代码 / 原子控件）会静默拒绝改动，出现「已确认却没落字」。
  *
- * 只做这两件事，规则与是否该落地由调用方判定。
+ * 调用方先校验编辑目标，提交时统一按当前文档状态检查写入权限。
  */
 
 import { isolateHistory } from "@codemirror/commands";
@@ -65,6 +65,9 @@ export function commitViewTransaction(
   commitLocalEdit: CodeMirrorRendererOptions["commitLocalEdit"],
 ): boolean {
   const start = context.view.state;
+  // A target can become read-only while awaiting confirmation. Guard both direct
+  // dispatch and core reservation here. DOM editability alone does not bar commands.
+  if (start.readOnly) return false;
   if (transaction.startState !== start || start.doc.eq(transaction.newDoc)) return false;
   if (!commitLocalEdit) {
     context.view.dispatchTransaction(transaction);

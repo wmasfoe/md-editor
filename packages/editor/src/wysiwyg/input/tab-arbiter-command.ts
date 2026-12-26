@@ -16,7 +16,7 @@ import { keymap, type EditorView } from "@codemirror/view";
 import { codeBlockTab } from "../editing/code-block-commands.ts";
 import { escapeBracket } from "./bracket-escape-command.ts";
 import { structuredTab } from "../editing/markdown-commands.ts";
-import { acceptSuggestion, suggestionField } from "../view/suggestion.ts";
+import { acceptSuggestion, shouldBlockSuggestionKey, suggestionField } from "../view/suggestion.ts";
 import { wysiwygProjectionField } from "../state/projection-field.ts";
 import { editorModeField } from "../../mode.ts";
 import { dispatchTabActions, type TabAction } from "./tab-arbiter.ts";
@@ -76,6 +76,7 @@ function buildTabArbiterContext(view: EditorView): {
  * 不把 Tab 交给浏览器做焦点导航（源码编辑下 Tab 是编辑键）。
  */
 export function runTabArbiter(view: EditorView): boolean {
+  if (shouldBlockSuggestionKey(view)) return true;
   // 轮1 concern-7：迭代/序列归共享 runner；本函数只供给 view 闭包映射
   const context = buildTabArbiterContext(view);
   if (dispatchTabActions(context, executorsFor(view)) === "handled") {
