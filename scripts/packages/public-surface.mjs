@@ -11,6 +11,7 @@ import { readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { CONTRACT_PATH, describeContracts } from "./public-contracts.mjs";
 
 export const REPO_ROOT = fileURLToPath(new URL("../..", import.meta.url));
 
@@ -206,6 +207,7 @@ export function collectModuleExports(checker, moduleSymbol, cache = new Map()) {
 export function collectPublicSurface({
   root = REPO_ROOT,
   entries = listPublicEntries({ root }),
+  includeContracts = false,
 } = {}) {
   const baseConfigPath = join(root, "tsconfig.base.json");
   const baseConfig = ts.parseJsonConfigFileContent(
@@ -221,8 +223,12 @@ export function collectPublicSurface({
       // 公开入口包含 .tsx（React 适配层）；缺少 --jsx 会让 TypeScript 无法解析
       // 该模块的别名目标，进而把接口重导出误判为运行时值。
       jsx: ts.JsxEmit.ReactJSX,
-      types: ["node"],
-      noEmit: true,
+      types: baseConfig.options.types ?? ["node"],
+      noEmit: !includeContracts,
+      declaration: includeContracts,
+      emitDeclarationOnly: includeContracts,
+      removeComments: true,
+      newLine: ts.NewLineKind.LineFeed,
     },
   });
   const checker = program.getTypeChecker();
@@ -245,7 +251,9 @@ export function collectPublicSurface({
     surface[entry.id] = exported;
   }
 
-  return { surface, problems, program, checker };
+  const contracts =
+    includeContracts && !problems.length ? describeContracts(program, entries) : undefined;
+  return { surface, problems, program, checker, contracts };
 }
 
 /** 汇总口径：与 PRD 中"值/类型"计数保持一致。 */
@@ -302,7 +310,7 @@ if (
   fileURLToPath(import.meta.url) === (await import("node:path")).resolve(process.argv[1])
 ) {
   const { writeFileSync } = await import("node:fs");
-  const { surface, problems } = collectPublicSurface();
+  const { surface, problems, contracts } = collectPublicSurface({ includeContracts: true });
   if (problems.length > 0) {
     console.error("入口解析失败：\n" + problems.join("\n"));
     process.exit(1);
@@ -316,6 +324,8 @@ if (
   }
   const snapshot = buildSnapshot(surface, { previous });
   writeFileSync(existingSnapshotPath, `${JSON.stringify(snapshot, null, 2)}\n`);
+  writeFileSync(join(REPO_ROOT, CONTRACT_PATH), contracts);
+  console.log(`写入 ${CONTRACT_PATH}`);
   const summary = summarizeSurface(surface);
   console.log(`写入 ${SNAPSHOT_PATH}`);
   for (const [entryId, counts] of Object.entries(summary))
