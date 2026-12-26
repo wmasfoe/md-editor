@@ -25,6 +25,53 @@ export const REPO_ROOT = fileURLToPath(new URL("../..", import.meta.url));
  * `pattern` 用字符串而非正则，避免转义歧义；`allow` 是相对仓库根的路径前缀。
  */
 export const REMOVED_API = [
+  // 仅登记已删除的名字。仍在其他入口合法使用的类型由打包消费者按导入路径验证。
+  ...[
+    "parseMarkdownFixture",
+    "roundTripMarkdownFixture",
+    "serializeMarkdownDocument",
+    "normalizeMarkdownForComparison",
+    "MarkdownBlockType",
+    "MarkdownBlock",
+    "MarkdownDocument",
+    "MarkdownRoundTripResult",
+  ].map((name) => ({
+    id: `core/${name}`,
+    pattern: name,
+    replacement: "用真实文档快照和保存检查点核对 Markdown",
+    allow: [],
+  })),
+  {
+    id: "core/DocumentState.subscribe",
+    pattern: "document.subscribe(",
+    replacement: "document.subscribeSnapshot",
+    allow: [],
+  },
+  {
+    id: "editor/InsertBlockInput",
+    pattern: "InsertBlockInput",
+    replacement: "ports.insertBlock(markdown, target)",
+    allow: [],
+  },
+  {
+    id: "editor/MarkdownLintDiagnostic",
+    // 避免匹配仍在使用的 clearMarkdownLintDiagnostics 等内部方法。
+    pattern: "`MarkdownLintDiagnostic`",
+    replacement: "MarkdownLintRunResult",
+    allow: [],
+  },
+  {
+    id: "editor/MediaViewerOptions",
+    pattern: "MediaViewerOptions",
+    replacement: "MediaViewerOpenOptions",
+    allow: [],
+  },
+  {
+    id: "editor/react/testing/CodeMirrorEditorTestingProbe",
+    pattern: "CodeMirrorEditorTestingProbe",
+    replacement: "RendererTestingProbe",
+    allow: [],
+  },
   {
     id: "renderer.use",
     pattern: "renderer.use(",
