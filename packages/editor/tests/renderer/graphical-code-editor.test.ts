@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { createDocumentState } from "@md-editor/core";
-import { redo } from "@codemirror/commands";
-import { EditorState, StateEffect } from "@codemirror/state";
+import { redo, undoDepth } from "@codemirror/commands";
+import { Compartment, EditorState, StateEffect } from "@codemirror/state";
 import type {
   GraphicalCodeBlockEditorProvider,
   MarkdownSyntaxPlugin,
@@ -581,6 +581,56 @@ describe("graphical code editor", () => {
       expect(create.view.state.doc.toString()).toBe(markdown);
     }
   });
+
+  it.each(["create", "edit"])(
+    "keeps a %s draft when the document becomes read-only",
+    async (kind) => {
+      let change!: (source: string) => void;
+      const graphProvider = provider((onChange) => {
+        change = onChange;
+      });
+      const host = setup([graphicalMetadataPlugin(graphProvider)]);
+      const request =
+        kind === "create"
+          ? graphicalCreateRequest(graphProvider.id)
+          : {
+              providerId: graphProvider.id,
+              target: {
+                kind: "record" as const,
+                recordId: host.view.state.field(markdownRangeIndexField).byKind("deferred-code")[0]!
+                  .id,
+              },
+            };
+      expect(host.renderer.openGraphicalCodeBlockEditor(request)).toBe(true);
+      await vi.waitFor(() => expect(activeDialog()).toBeTruthy());
+      change("flowchart TD\n  A[updated]");
+      const dialog = activeDialog();
+      const apply = dialog.querySelector<HTMLButtonElement>(
+        ".md-editor-graphical-code-editor__apply",
+      )!;
+      const lock = new Compartment();
+      host.view.dispatch({
+        effects: StateEffect.appendConfig.of(lock.of(EditorState.readOnly.of(true))),
+      });
+      const before = host.view.state;
+      const snapshot = host.documentState.getSnapshot();
+      apply.click();
+      expect(activeDialog()).toBe(dialog);
+      expect(dialog.textContent).toContain("read-only");
+      expect(host.view.state).toBe(before);
+      expect(host.documentState.getSnapshot()).toBe(snapshot);
+      expect(undoDepth(host.view.state)).toBe(0);
+
+      host.view.dispatch({ effects: lock.reconfigure([]) });
+      expect(host.documentState.getSnapshot()).toBe(snapshot);
+      apply.click();
+      expect(dialog.isConnected).toBe(false);
+      expect(host.documentState.getSnapshot().markdown).toContain("A[updated]");
+      expect(host.renderer.undo()).toBe(true);
+      expect(host.view.state.doc.toString()).toBe(host.markdown);
+      expect(host.renderer.undo()).toBe(false);
+    },
+  );
 
   it("keeps create cancellation, read-only, stale, and IME paths write-free", async () => {
     const graphProvider = provider(() => {});

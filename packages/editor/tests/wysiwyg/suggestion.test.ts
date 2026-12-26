@@ -1,4 +1,4 @@
-import { Compartment, EditorSelection, EditorState } from "@codemirror/state";
+import { Compartment, EditorSelection, EditorState, StateEffect } from "@codemirror/state";
 import { history, undo } from "@codemirror/commands";
 import type { EditorView } from "@codemirror/view";
 import { describe, expect, it } from "vitest";
@@ -52,6 +52,20 @@ function queue(
 }
 
 describe("Generic suggestion: Ghost Text Continuation", () => {
+  it("rejects read-only acceptance without a renderer commit facet", () => {
+    const view = createTestView("abc");
+    view.dispatch({
+      effects: [
+        StateEffect.appendConfig.of(EditorState.readOnly.of(true)),
+        setSuggestionEffect.of(queue([item({ from: 0, to: 3, text: "new" })])),
+      ],
+    });
+    const before = view.state;
+    expect(before.field(suggestionField)).not.toBeNull();
+    expect(acceptSuggestion(view)).toBe(false);
+    expect(view.state).toBe(before);
+  });
+
   it("能够设置并在光标处渲染续写幽灵文本", () => {
     const view = createTestView("人工智能正在");
     expect(view.state.field(suggestionField)).toBeNull();
