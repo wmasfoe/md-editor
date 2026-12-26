@@ -136,6 +136,12 @@ describe("@md-editor/i18n", () => {
     expect(jaPaths).toEqual(zhPaths);
   });
 
+  it.each(ALL_LOCALES)("provides a neutral name for the original text in %s", (_, resource) => {
+    const label = resource.editor.suggestion.originalTextAria;
+    expect(label).toMatch(/\S/u);
+    expect(label).not.toMatch(/\bAI\b|人工智能|人工智慧|人工知能/iu);
+  });
+
   it("keeps diagram unsupported copy independent from dictation availability copy", () => {
     expect(zh.editor.diagram.unsupported).toBe("此图表源码不支持图形编辑。");
     expect(zhHant.editor.diagram.unsupported).toBe("此圖表原始碼無法以圖形方式編輯。");

@@ -1,5 +1,6 @@
 import { dispatchViewTransaction } from "../../renderer/view-adapter.ts";
 import {
+  Facet,
   Prec,
   StateEffect,
   StateField,
@@ -16,6 +17,7 @@ import {
   type PluginValue,
   type DecorationSet,
 } from "@codemirror/view";
+import type { EditorMessageTranslator } from "@md-editor/plugin-sdk/syntax";
 import { normalizeLineEndings } from "@md-editor/shared";
 import {
   isolatedViewEditFacet,
@@ -165,6 +167,12 @@ export const suggestionField = StateField.define<SuggestionState | null>({
   },
 });
 
+/** @internal Keep the translator live across language changes without storing copy in the queue. */
+export const suggestionTranslatorFacet = Facet.define<
+  EditorMessageTranslator | undefined,
+  EditorMessageTranslator | undefined
+>({ combine: (values) => values[0] });
+
 export const suggestionDecorations = StateField.define<DecorationSet>({
   create() {
     return Decoration.none;
@@ -213,11 +221,15 @@ export const suggestionDecorations = StateField.define<DecorationSet>({
         );
       }
     } else {
-      // Edit/Rewrite: 单焦点删除线原词 + 绿色新增候选词
+      // A named group exposes both the replacement context and the original text.
+      // Generic spans and the ARIA deletion role prohibit accessible names.
+      const translate = transaction.state.facet(suggestionTranslatorFacet);
+      const fallback = "Original text suggested for replacement";
+      const label = translate?.("editor.suggestion.originalTextAria", fallback);
       ranges.push(
         Decoration.mark({
           class: "cm-md-ai-diff-deleted",
-          attributes: { "aria-label": "AI 建议替换的原内容" },
+          attributes: { role: "group", "aria-label": label?.trim() ? label : fallback },
         }).range(from, to),
       );
       ranges.push(

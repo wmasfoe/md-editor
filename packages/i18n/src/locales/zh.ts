@@ -752,6 +752,7 @@ export const zh = {
       unsupportedChange: "此更改不支持图形编辑",
     },
     suggestion: {
+      originalTextAria: "建议替换的原文",
       accept: "接受",
       dismiss: "取消",
       kindFix: "修正",

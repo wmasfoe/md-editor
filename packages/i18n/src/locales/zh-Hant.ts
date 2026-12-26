@@ -753,6 +753,7 @@ export const zhHant: TranslationSchema = {
       unsupportedChange: "此變更需使用原始碼編輯。",
     },
     suggestion: {
+      originalTextAria: "建議替換的原文",
       accept: "接受",
       dismiss: "取消",
       kindFix: "修正",
