@@ -106,7 +106,7 @@ export class WebFileIO {
       ({ outcome, settlement }) => {
         const current = document.getSnapshot();
         const conflict =
-          attempt.guard && attempt.conflict && current.documentGeneration === attempt.generation;
+          attempt.sourceConflict && current.documentGeneration === attempt.generation;
         if (conflict) this.recovery.protectSource(target.handle, current, attempt);
         const skip = conflict || (outcome.status === "failed" && outcome.phase === "validation");
         const confirmed = outcome.status === "succeeded";

@@ -54,9 +54,10 @@ async function descendant(parent: FileSystemDirectoryHandleLike, relative: strin
   return entry?.kind === "file" ? entry : null;
 }
 
-/** 显式删除的源和后代。在做第一次异步检查之前由 session 登记。 */
+/** 保存拒绝改名的源证据，也用于显式删除时核验绑定。 */
 export class WebEntryMutation {
-  private readonly files: Map<string, FileSystemFileHandleLike>;
+  private readonly files?: ReadonlyMap<string, FileSystemFileHandleLike>;
+  private readonly resolvedFiles = new Map<string, FileSystemFileHandleLike>();
   // 删除开始之后，旧路径上的别名可能已经不再相等。已确认的绑定必须锁到操作结束。
   private readonly aliases = new Map<FileSystemFileHandleLike, string>();
   private readonly parent: FileSystemDirectoryHandleLike;
@@ -64,7 +65,7 @@ export class WebEntryMutation {
   private readonly name: string;
 
   constructor(
-    readonly directory: DirectorySnapshot,
+    directory: DirectorySnapshot,
     readonly path: string,
     readonly newName?: string,
   ) {
@@ -75,31 +76,49 @@ export class WebEntryMutation {
     if (!source || !parent) throw changed();
     this.source = source;
     this.parent = parent;
-    this.files = new Map(
-      Array.from(directory.files).filter(([key]) => key === path || key.startsWith(path + "/")),
+    if (source.kind === "directory") this.files = directory.files;
+  }
+
+  public sameBinding(other: WebEntryMutation) {
+    return (
+      this.parent === other.parent &&
+      this.name === other.name &&
+      this.source === other.source &&
+      this.files === other.files
     );
   }
 
   public async sourcePath(handle: FileSystemFileHandleLike) {
     const locked = this.aliases.get(handle);
     if (locked) return locked;
+    if (this.source.kind === "file") {
+      const relation = await compareEntries(handle, this.source);
+      if (relation === "unknown") throw changed();
+      if (relation === "different") return null;
+      this.aliases.set(handle, this.path);
+      return this.path;
+    }
     let unknown = false;
-    for (const [path, entry] of this.files) {
-      const relation = await compareEntries(handle, entry);
-      if (relation === "same") {
-        this.aliases.set(handle, path);
-        return path;
+    for (const entries of [this.files, this.resolvedFiles]) {
+      if (!entries) continue;
+      for (const [path, entry] of entries) {
+        if (!path.startsWith(this.path + "/")) continue;
+        const relation = await compareEntries(handle, entry);
+        if (relation === "same") {
+          this.aliases.set(handle, path);
+          return path;
+        }
+        if (relation === "unknown") unknown = true;
       }
-      if (relation === "unknown") unknown = true;
     }
     // 通过单文件选择器打开的 .txt 等条目可能没有出现在过滤后的目录树中。
-    if (this.source.kind === "directory" && this.source.resolve) {
+    if (this.source.resolve) {
       const relative = await this.source.resolve(handle);
       if (relative?.length) {
         const path = this.path + "/" + relative.join("/");
-        const previous = this.files.get(path);
+        const previous = this.files?.get(path) ?? this.resolvedFiles.get(path);
         if (previous && (await compareEntries(previous, handle)) !== "same") throw changed();
-        if (!previous) this.files.set(path, handle);
+        if (!previous) this.resolvedFiles.set(path, handle);
         this.aliases.set(handle, path);
         return path;
       }
@@ -128,7 +147,7 @@ export class WebEntryMutation {
     await verify(this.parent, this.name, this.source);
     if (activePath && this.source.kind === "directory") {
       const child = await descendant(this.source, activePath.slice(this.path.length + 1));
-      const expected = this.files.get(activePath);
+      const expected = this.files?.get(activePath) ?? this.resolvedFiles.get(activePath);
       if (!child || !expected || (await compareEntries(expected, child)) !== "same")
         throw changed();
     }

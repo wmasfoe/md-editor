@@ -191,6 +191,7 @@ for (const dirty of [false, true]) {
         window.raceDisk.inspect().files["a.md"].text = "external";
       });
       await refuseRename(page, "a.md");
+      await refuseRename(page, "b.md");
       await page.keyboard.press("ControlOrMeta+s");
       await expect(page.getByRole("status").filter({ hasText: "Saving is blocked" })).toContainText(
         "reopen",
@@ -221,3 +222,30 @@ for (const dirty of [false, true]) {
     },
   );
 }
+
+test("exports only the latest unsaved draft after switching away from a refused rename", async ({
+  page,
+}) => {
+  await edit(page, "first draft");
+  await page.evaluate(() => {
+    window.raceDisk.inspect().files["a.md"].text = "external A";
+  });
+  await refuseRename(page, "a.md");
+  await edit(page, "latest draft");
+  await tree(page, "b.md").click();
+  await expect(editor(page)).toHaveText("Original B");
+  const copies = page.getByRole("button", { name: /Unsaved copies/ });
+  await copies.press("Enter");
+  const exportCopy = page.getByRole("button", { name: /Export copy/ });
+  await expect(exportCopy).toHaveCount(1);
+  expect(await page.locator("body").getAttribute("data-exported")).toBeNull();
+  await exportCopy.press("Enter");
+  await expect(page.locator("body")).toHaveAttribute(
+    "data-exported",
+    JSON.stringify(["a.md-recovery-1.md", "latest draft"]),
+  );
+  await exportCopy.press("Escape");
+  await tree(page, "a.md").click();
+  await expect(editor(page)).toHaveText("external A");
+  expect((await disk(page)).commits).toEqual([]);
+});

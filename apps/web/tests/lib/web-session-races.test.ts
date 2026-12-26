@@ -1058,28 +1058,55 @@ for (const from of ["tree", "single"] as const) {
   }
 }
 
-it.each(["clean", "dirty", "alias", "byte-only"] as const)(
+it.each([
+  "clean",
+  "dirty",
+  "alias",
+  "case alias",
+  "renamed alias",
+  "refreshed alias",
+  "refreshed namesake",
+  "byte-only",
+] as const)(
   "blocks an explicit save after a refused rename with external changes (%s)",
   async (mode) => {
-    const { a, tree, single, session, state, edit, files } = await setup();
-    if (mode === "alias") await single();
+    const { a, b, tree, single, session, state, edit, files, fs } = await setup();
+    if (mode === "case alias") await single(a, "A.md");
+    else if (mode === "renamed alias") await single(a, "prior.md");
+    else if (mode === "alias" || mode === "refreshed namesake") await single();
     else await tree();
     if (mode !== "clean") edit("draft");
     const before = state.getSnapshot();
     a.text = mode === "byte-only" ? "\ufeffA" : "external";
-    await expect(session.rename("/Root/a.md", "c.md")).rejects.toThrow(guidance);
+    if (mode === "refreshed alias") {
+      files.delete("a.md");
+      files.set("moved.md", a);
+      await fs.refreshDirectory();
+    }
+    const name = mode === "refreshed alias" ? "moved.md" : "a.md";
+    const path = "/Root/" + name;
+    await expect(session.rename(path, "c.md")).rejects.toThrow(guidance);
+    let namesakeRefusal: string | void;
+    if (mode === "refreshed namesake") {
+      files.set("a.md", b);
+      await fs.refreshDirectory();
+      namesakeRefusal = await session.rename(path, "c.md").catch((error: Error) => error.message);
+      files.set("a.md", a);
+      await fs.refreshDirectory();
+    }
+    expect(guidance.test(namesakeRefusal ?? "")).toBe(mode === "refreshed namesake");
     expect(state.getSnapshot()).toBe(before);
     const one = session.save();
     edit("latest");
     const two = session.save();
     const results = await Promise.allSettled([one, two]);
     expect(results.some((result) => result.status === "rejected")).toBe(true);
-    await expect(session.save()).rejects.toThrow("a.md");
+    await expect(session.save()).rejects.toThrow(/(?:a|prior|moved)\.md/i);
     expect(a.writes).toEqual([]);
     expect(a.text).toBe(mode === "byte-only" ? "\ufeffA" : "external");
     expect(files.has("c.md")).toBe(false);
     expect(state.getSnapshot()).toMatchObject({ markdown: "latest", isDirty: true });
-    await tree();
+    await tree(name);
     expect(state.getSnapshot()).toMatchObject({
       markdown: mode === "byte-only" ? "A" : "external",
       isDirty: false,
@@ -1122,35 +1149,88 @@ it("aborts an explicit write after refusal if the original changes while writing
   expect(session.recovery.copies()).toMatchObject([{ markdown: "newer", conflict: true }]);
 });
 
-it("retains the guard for an explicit save queued behind a pending successful write", async () => {
-  const { a, tree, session, fs, state, edit } = await setup();
-  await tree();
-  edit("v1");
-  const pending = latch();
-  const entered = latch();
-  const handle = fs.getDirectory()!.files.get("/Root/a.md")!;
-  const create = handle.createWritable.bind(handle);
-  handle.createWritable = async () => {
-    const stream = await create();
-    return {
-      ...stream,
-      async close() {
-        entered.resolve();
-        await pending.promise;
-        await stream.close();
-        a.text = "XX";
-      },
+it.each(["queued", "newer refusal"] as const)(
+  "retains rename protection across an older successful write (%s)",
+  async (mode) => {
+    const { a, tree, session, fs, state, edit } = await setup();
+    await tree();
+    edit("v1");
+    const pending = latch();
+    const entered = latch();
+    const handle = fs.getDirectory()!.files.get("/Root/a.md")!;
+    const create = handle.createWritable.bind(handle);
+    handle.createWritable = async () => {
+      const stream = await create();
+      return {
+        ...stream,
+        async close() {
+          entered.resolve();
+          await pending.promise;
+          await stream.close();
+          a.text = "XX";
+        },
+      };
     };
-  };
-  const one = session.save();
-  await entered.promise;
+    const earlyRefusal =
+      mode === "newer refusal"
+        ? await session.rename("/Root/a.md", "c.md").catch((error: Error) => error.message)
+        : undefined;
+    expect(guidance.test(earlyRefusal ?? "")).toBe(mode === "newer refusal");
+    const one = session.save();
+    await entered.promise;
+    await expect(session.rename("/Root/a.md", "c.md")).rejects.toThrow(guidance);
+    edit("v2");
+    const two = mode === "queued" ? session.save() : null;
+    await expect(session.rename("/Root/b.md", "c.md")).rejects.toThrow(guidance);
+    pending.resolve();
+    await one;
+    await expect(two ?? session.save()).rejects.toThrow("a.md");
+    expect(a.writes).toEqual(["v1"]);
+    expect(a.text).toBe("XX");
+    expect(state.getSnapshot()).toMatchObject({ markdown: "v2", isDirty: true });
+  },
+);
+
+it.each(["success", "failure"] as const)(
+  "preserves a pending departure draft only if confirmation fails (%s)",
+  async (outcome) => {
+    const { a, tree, session, state, edit } = await setup();
+    await tree();
+    edit("submitted");
+    const close = latch();
+    a.close = close.promise;
+    if (outcome === "failure") a.failure = "close";
+    const save = session.save().catch((error) => error);
+    await a.entered.promise;
+    await expect(session.rename("/Root/a.md", "c.md")).rejects.toThrow(guidance);
+    await tree("b.md");
+    edit("new document");
+    expect(session.recovery.copies()).toEqual([]);
+    close.resolve();
+    await save;
+    expect(state.getSnapshot()).toMatchObject({ markdown: "new document", isDirty: true });
+    const succeeded = outcome === "success";
+    const saved = succeeded ? "submitted" : "A";
+    expect(a.text).toBe(saved);
+    expect(session.recovery.copies()).toMatchObject(
+      succeeded ? [] : [{ markdown: "submitted", conflict: true }],
+    );
+    await tree();
+    expect(state.getSnapshot()).toMatchObject({ markdown: saved, isDirty: false });
+  },
+);
+
+it("leaves an unrelated namesake writable and ordinary dirty switches unchanged", async () => {
+  const { a, b, tree, single, session, edit } = await setup();
+  await single(b);
   await expect(session.rename("/Root/a.md", "c.md")).rejects.toThrow(guidance);
-  edit("v2");
-  const two = session.save();
-  pending.resolve();
-  await one;
-  await expect(two).rejects.toThrow("a.md");
-  expect(a.writes).toEqual(["v1"]);
-  expect(a.text).toBe("XX");
-  expect(state.getSnapshot()).toMatchObject({ markdown: "v2", isDirty: true });
+  edit("save B");
+  b.text = "external B";
+  await session.save();
+  expect(b.writes).toEqual(["save B"]);
+  await expect(session.rename("/Root/a.md", "d.md")).rejects.toThrow(guidance);
+  edit("unsaved B");
+  await tree();
+  expect(a.writes).toEqual([]);
+  expect(session.recovery.copies()).toEqual([]);
 });
