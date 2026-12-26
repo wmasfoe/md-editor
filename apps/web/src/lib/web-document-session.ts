@@ -117,6 +117,7 @@ export class WebDocumentSession {
         await this.fs.verifyCreated(created, tree.handle);
       }
       if (!current() || !validRead()) return false;
+      const leaving = this.document.getSnapshot();
       const result = this.document.replaceDocument(
         {
           markdown: recovery?.markdown ?? content,
@@ -134,12 +135,17 @@ export class WebDocumentSession {
         },
       );
       if (result.status !== "applied") return false;
-      this.recovery.leave(before, started);
+      const departure = this.recovery.leave(
+        leaving,
+        started,
+        target.handle ? { handle: target.handle, content } : undefined,
+      );
       recovery?.commit(result.snapshot);
       this.blocked = false;
       this.target = target;
       this.generation = result.snapshot.documentGeneration;
       if (folder) this.fs.commitDirectory(folder);
+      if (departure.verify) await departure.verify;
       return true;
     } catch (error) {
       if (!current()) return false;
@@ -212,15 +218,21 @@ export class WebDocumentSession {
     // 不改变打开代次或干扰在途保存。只在之后的显式保存中检查相关原件。
     const directory = this.fs.getDirectory();
     const target = this.target;
+    const snapshot = this.document.getSnapshot();
     if (
       directory &&
       target?.handle &&
+      !this.blocked &&
+      snapshot.documentGeneration === this.generation &&
+      snapshot.filePath === target.path &&
       (directory.files.has(path) || directory.directories.has(path)) &&
-      (target.kind === "tree"
-        ? target.path === path || target.path.startsWith(path + "/")
-        : target.handle.name === path.split("/").pop() || directory.directories.has(path))
+      directory.directories.has(path.slice(0, path.lastIndexOf("/")))
     ) {
-      this.recovery.guardNextSave(new WebEntryMutation(directory, path, name ?? ""));
+      this.recovery.guardNextSave(
+        target.handle,
+        this.generation,
+        new WebEntryMutation(directory, path, name ?? ""),
+      );
     }
     throw new Error(renameGuidance());
   }
