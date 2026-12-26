@@ -43,6 +43,22 @@ function UseTestController(
 }
 
 describe("uTools document use cases", () => {
+  it("selects the path and text together after flushing manual input", async () => {
+    const flushPendingEdits = vi.fn(() => {
+      document.replaceDocument(
+        { markdown: "new\r\n", filePath: "/new.md", savedMarkdown: "" },
+        { kind: "command", commandId: "file.open" },
+      );
+      return true;
+    });
+    const { document, writeFile, controller } = UseTestController("/old.md", {
+      flushPendingEdits,
+    } as unknown as CodeMirrorEditorPorts);
+    expect(await controller.handleSaveDocument()).toBe(true);
+    expect(writeFile).toHaveBeenCalledOnce();
+    expect(writeFile).toHaveBeenCalledWith("/new.md", "new\n");
+  });
+
   it("keeps the current document when saving before new fails", async () => {
     const { document, writeFile, controller, showToast } = UseTestController();
     writeFile.mockImplementation(() => {

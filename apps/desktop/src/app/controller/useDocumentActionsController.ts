@@ -39,6 +39,7 @@ import { recentFilesStore } from "./recent-files-store";
 import { shouldRefreshFolderAfterSave } from "./save-folder-refresh";
 import {
   createDesktopSavePort,
+  desktopSaveDestination,
   getSaveFeedback,
   resolveSettledBaseline,
   type CommittedSaveRecord,
@@ -351,12 +352,15 @@ export function useDocumentActionsController({
             execution = await executeDocumentSave(
               runtime.document,
               createDesktopSavePort(fileService, {
-                expectedVersionFor,
                 onCommitted: (record) => {
                   committedSavesRef.current.set(record.checkpointId, record);
                 },
               }),
-              forceDialog,
+              desktopSaveDestination(
+                runtime.document.getSnapshot().filePath,
+                forceDialog,
+                expectedVersionFor,
+              ),
             );
           } finally {
             // 保存期间到达的外部变更事件会因为 `save-in-flight` 让路：结算后必须重判一次，

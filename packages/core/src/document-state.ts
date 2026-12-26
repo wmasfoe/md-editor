@@ -401,9 +401,6 @@ export function createDocumentState(
   }
 
   const state: DocumentState & Required<Pick<DocumentState, "isMutationBusy">> = {
-    subscribe(listener) {
-      return state.subscribeSnapshot(listener);
-    },
     subscribeSnapshot(listener) {
       snapshotListeners.add(listener);
       return () => snapshotListeners.delete(listener);

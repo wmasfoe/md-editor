@@ -8,6 +8,31 @@ import {
 } from "../src";
 
 describe("DocumentState", () => {
+  it("keeps snapshot notifications and transitions independent without a subscribe alias", () => {
+    const document = createDocumentState();
+    expect(document).not.toHaveProperty("subscribe");
+    const snapshot = vi.fn(() => document.getSnapshot());
+    const transition = vi.fn();
+    const stopSnapshot = document.subscribeSnapshot(snapshot);
+    const stopTransition = document.subscribeTransitions(transition);
+    const edit = (sequence: number) =>
+      document.applyEditorChange(String(sequence), {
+        kind: "renderer",
+        clientId: "test",
+        sequence,
+      });
+    edit(1);
+    expect(snapshot).toHaveBeenCalledWith();
+    expect(snapshot.mock.results[0]?.value).toBe(transition.mock.calls[0]?.[0].snapshot);
+    expect(transition.mock.calls[0]?.[0].transition.kind).toBe("content");
+    stopSnapshot();
+    edit(2);
+    stopTransition();
+    edit(3);
+    expect(snapshot).toHaveBeenCalledOnce();
+    expect(transition).toHaveBeenCalledTimes(2);
+  });
+
   it("starts clean for a new document", () => {
     const document = createDocumentState({ markdown: "# Draft" });
 

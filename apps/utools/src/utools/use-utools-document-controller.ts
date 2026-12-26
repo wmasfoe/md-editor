@@ -43,20 +43,25 @@ export function useUtoolsDocumentController({
       }
       // Autosave persists the published snapshot without committing an active table/IME edit.
       if (intent === "manual") rendererPorts?.flushPendingEdits();
-      const execution = await executeDocumentSave(docState, (checkpoint) => {
-        const targetPath = fileAccess.saveMarkdown(
-          checkpoint.destination.kind === "current-path" ? checkpoint.destination.path : null,
-          checkpoint.markdownLf,
-        );
-        if (!targetPath)
-          return {
-            status: "cancelled",
-            commit: "not-committed",
-            phase: "dialog",
-            reason: "dialog-cancelled",
-          };
-        return { status: "succeeded", commit: "committed", filePath: targetPath, warnings: [] };
-      });
+      const { filePath } = docState.getSnapshot();
+      const execution = await executeDocumentSave(
+        docState,
+        (checkpoint) => {
+          const targetPath = fileAccess.saveMarkdown(
+            checkpoint.destination.kind === "current-path" ? checkpoint.destination.path : null,
+            checkpoint.markdownLf,
+          );
+          if (!targetPath)
+            return {
+              status: "cancelled",
+              commit: "not-committed",
+              phase: "dialog",
+              reason: "dialog-cancelled",
+            };
+          return { status: "succeeded", commit: "committed", filePath: targetPath, warnings: [] };
+        },
+        filePath ? { kind: "current-path", path: filePath } : { kind: "prompt" },
+      );
       const { outcome, checkpoint } = execution;
       if (outcome.status === "failed" || outcome.status === "indeterminate") {
         if (intent === "manual") showToast(`保存失败或结果无法确认: ${outcome.errorCode}`);

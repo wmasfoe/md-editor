@@ -19,14 +19,23 @@ export interface CommittedSaveRecord {
   readonly markdown: string;
 }
 
+/** 在创建检查点之前绑定路径和磁盘基线，另存为的最终目标由对话框确认。 */
+export function desktopSaveDestination(
+  filePath: string | null,
+  forceDialog: boolean,
+  expectedVersionFor: (filePath: string) => string | undefined,
+): SaveDestination {
+  if (!filePath) return { kind: "prompt" };
+  if (forceDialog) return { kind: "prompt", suggestedPath: filePath };
+  const expectedVersion = expectedVersionFor(filePath);
+  return {
+    kind: "current-path",
+    path: filePath,
+    ...(expectedVersion === undefined ? {} : { expectedVersion }),
+  };
+}
+
 export interface DesktopSavePortOptions {
-  /**
-   * 当前路径保存时交给原生层的期望磁盘版本。
-   *
-   * 原生层会在原子 rename 之前与磁盘现状比对：内容已变或文件消失时返回 `conflict`，
-   * 因此「缓冲区干净时的显式保存」同样受保护，不依赖监听事件是否到达。
-   */
-  readonly expectedVersionFor?: (filePath: string) => string | undefined;
   /**
    * 每次**实际落盘**的保存都回调一次（不论其结算结果是 applied 还是 promoted）。
    *
@@ -41,7 +50,6 @@ export function createDesktopSavePort(
   options: DesktopSavePortOptions = {},
 ): DocumentSavePort {
   return (checkpoint) => {
-    const destination = withExpectedVersion(checkpoint.destination, options.expectedVersionFor);
     let pending;
     try {
       pending = fileService.enqueueSaveJob({
@@ -49,7 +57,7 @@ export function createDesktopSavePort(
         checkpointSequence: checkpoint.sequence,
         documentGeneration: checkpoint.documentGeneration,
         markdownLf: checkpoint.markdownLf,
-        destination,
+        destination: checkpoint.destination,
       });
     } catch (error) {
       // These scheduler checks run before a FIFO slot is acquired or any native write begins.
@@ -75,17 +83,6 @@ export function createDesktopSavePort(
       return outcome;
     });
   };
-}
-
-function withExpectedVersion(
-  destination: SaveDestination,
-  expectedVersionFor: DesktopSavePortOptions["expectedVersionFor"],
-): SaveDestination {
-  if (destination.kind !== "current-path" || expectedVersionFor === undefined) {
-    return destination;
-  }
-  const expectedVersion = expectedVersionFor(destination.path);
-  return expectedVersion === undefined ? destination : { ...destination, expectedVersion };
 }
 
 /**
