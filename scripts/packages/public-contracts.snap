@@ -1,6 +1,6 @@
 // @md-editor/core
 
-export type BuiltInCommandId = "file.exportHtml" | "file.exportPdf" | "edit.copyAsHtml" | "file.checkLinks" | "edit.cjkTypography" | "view.toggleSource" | "view.showWysiwyg" | "view.toggleFocusMode" | "view.toggleTypewriterMode" | "block.moveUp" | "block.moveDown" | "block.duplicate" | "block.delete" | "lint.run" | "lint.fixAll" | "lint.clear" | "editor.find" | "editor.replace" | "format.bold" | "format.italic" | "format.strikethrough" | "format.inlineCode" | "format.highlight" | "format.codeBlock" | "format.blockquote" | "format.bulletList" | "format.orderedList" | "format.taskList" | "format.heading1" | "format.heading2" | "format.heading3" | "format.heading4" | "format.heading5" | "format.heading6" | "format.paragraph";
+export type BuiltInCommandId = "view.toggleSource" | "view.showWysiwyg" | "view.toggleFocusMode" | "view.toggleTypewriterMode" | "block.moveUp" | "block.moveDown" | "block.duplicate" | "block.delete" | "lint.run" | "lint.fixAll" | "lint.clear" | "editor.find" | "editor.replace" | "format.bold" | "format.italic" | "format.strikethrough" | "format.inlineCode" | "format.highlight" | "format.codeBlock" | "format.blockquote" | "format.bulletList" | "format.orderedList" | "format.taskList" | "format.heading1" | "format.heading2" | "format.heading3" | "format.heading4" | "format.heading5" | "format.heading6" | "format.paragraph";
 
 export interface CommandContext {
     readonly document: DocumentState;
@@ -102,7 +102,6 @@ export interface DocumentSnapshot {
 }
 
 export interface DocumentState {
-    subscribe(listener: () => void): Unsubscribe;
     subscribeSnapshot(listener: () => void): Unsubscribe;
     subscribeTransitions(listener: (event: DocumentStateEvent) => void): Unsubscribe;
     getSnapshot(): DocumentSnapshot;
@@ -171,11 +170,6 @@ export type DocumentTransition = {
 };
 
 export interface EditorActionHandlers {
-    readonly exportHtml?: () => CommandResult;
-    readonly exportPdf?: () => CommandResult;
-    readonly copyAsHtml?: () => CommandResult;
-    readonly checkLinks?: () => CommandResult;
-    readonly openCjkTypography?: () => CommandResult;
     readonly toggleSourceMode?: () => CommandResult;
     readonly showWysiwygMode?: () => CommandResult;
     readonly toggleFocusMode?: () => CommandResult;
@@ -303,24 +297,6 @@ export interface KeymapRegistry {
 const MARKDOWN_FORMATTING_KEYMAPS: readonly (KeymapDescriptor & {
     readonly title: string;
 })[];
-
-export interface MarkdownBlock {
-    readonly type: MarkdownBlockType;
-    readonly markdown: string;
-}
-
-export type MarkdownBlockType = "heading" | "paragraph" | "list" | "blockquote" | "image" | "codeFence" | "thematicBreak";
-
-export interface MarkdownDocument {
-    readonly rawMarkdown: string;
-    readonly blocks: readonly MarkdownBlock[];
-}
-
-export interface MarkdownRoundTripResult {
-    readonly document: MarkdownDocument;
-    readonly serializedMarkdown: string;
-    readonly normalizedEqual: boolean;
-}
 
 export interface MarkdownTextChange {
     readonly from: number;
@@ -558,7 +534,7 @@ export type SaveOutcome = {
 };
 
 export interface SaveWarning {
-    readonly code: "asset-directory-registration-failed";
+    readonly code: string;
     readonly message: string;
 }
 
@@ -642,7 +618,7 @@ export declare function decideExternalDiskChange(input: {
 
 export declare function diffMarkdownChanges(base: Markdown, next: Markdown): readonly MarkdownTextChange[];
 
-export declare function executeDocumentSave(document: DocumentState, save: DocumentSavePort, forceDialog?: boolean): Promise<DocumentSaveExecution>;
+export declare function executeDocumentSave(document: DocumentState, save: DocumentSavePort, destination: SaveDestination): Promise<DocumentSaveExecution>;
 
 const externalEditReservationBrand: unique symbol;
 
@@ -658,10 +634,6 @@ export declare function mergeMarkdownVersions(input: {
     readonly theirs: Markdown;
 }): ThreeWayMergeResult;
 
-export declare function normalizeMarkdownForComparison(markdown: string): string;
-
-export declare function parseMarkdownFixture(rawMarkdown: string): MarkdownDocument;
-
 export declare function resolveKeymaps(base: readonly KeymapDescriptor[], overrides?: Readonly<Record<string, string | null>>): ReadonlyMap<string, string>;
 
 export declare function resolveReplaceIntent(currentFilePath: string | null, nextFilePath: string | null): DocumentReplaceIntent;
@@ -672,11 +644,7 @@ export declare function restoreDraftToDocument(documentState: DocumentState, dra
 
 export declare function revertDocumentToSnapshot(documentState: DocumentState, snapshotMarkdown: string): DocumentMutationResult;
 
-export declare function roundTripMarkdownFixture(rawMarkdown: string): MarkdownRoundTripResult;
-
 export declare function serializeEditorContent(content: EditorContent): EditorSerializeResult;
-
-export declare function serializeMarkdownDocument(document: MarkdownDocument): string;
 
 export declare function serializeWithRawFragments(rawMarkdown: string, rawFragments: readonly RawFragment[]): string;
 
@@ -733,12 +701,6 @@ export type CjkTypographyPlanResult = {
 } | {
     readonly status: "composing";
 };
-
-export interface CodeBlockLanguageLoadObserver {
-    recordLanguageLoadAttempt(): void;
-    recordLanguageLoadSuccess(): void;
-    recordLanguageLoadFailure(): void;
-}
 
 export type CodeBlockLineNumberPortResult = {
     readonly status: "applied";
@@ -815,7 +777,7 @@ export interface CodeMirrorEditorPorts {
     getSuggestion(): SuggestionInput | null;
     getDocumentMetrics?(snapshot: Pick<DocumentSnapshot, "documentGeneration" | "contentRevision">): DocumentMetrics | null;
     getSelectionSnapshot(): EditorSelectionSnapshot;
-    insertBlock(block: InsertBlockInput, snapshot: EditorSelectionSnapshot): InsertBlockResult;
+    insertBlock(markdown: string, snapshot: EditorSelectionSnapshot): InsertBlockResult;
     getSelectionRangeCount?(): number;
     getSelectionClientRect?(): SelectionClientRect | null;
     applySelectionReplacement(request: SelectionReplacementRequest): SelectionReplacementResult;
@@ -850,16 +812,8 @@ export interface CodeMirrorEditorPorts {
     setSyntaxPlugins(plugins: readonly MarkdownSyntaxPlugin[]): void;
     addSyntaxPlugin(plugin: MarkdownSyntaxPlugin): Disposable;
     runDocumentLint(options?: DocumentLinterOptions): Promise<readonly import("@codemirror/lint").Diagnostic[]>;
-    runMarkdownLint(config?: Record<string, unknown>): {
-        readonly total: number;
-        readonly errors: number;
-        readonly warnings: number;
-        readonly toggledOff?: boolean;
-    };
-    fixAllMarkdownLint(config?: Record<string, unknown>): {
-        readonly appliedCount: number;
-        readonly remainingCount: number;
-    };
+    runMarkdownLint(config?: Record<string, unknown>): MarkdownLintRunResult;
+    fixAllMarkdownLint(config?: Record<string, unknown>): MarkdownLintFixAllResult;
     clearMarkdownLint(): void;
 }
 
@@ -962,27 +916,12 @@ export interface ImageInsertionOptions {
     readonly layout?: "inline" | "block";
 }
 
-export interface InjectEditorStylesOptions {
-    readonly document?: Document;
-    readonly nonce?: string;
-}
-
 export type InlineStyleMarkerPortResult = {
     readonly status: "applied";
 } | {
     readonly status: "noop";
 } | {
     readonly status: "destroyed";
-};
-
-export type InsertBlockInput = {
-    readonly kind: "table";
-    readonly rows: number;
-    readonly columns: number;
-    readonly headers?: readonly string[];
-} | {
-    readonly kind: "markdown";
-    readonly markdown: string;
 };
 
 export type InsertBlockResult = SelectionReplacementResult | {
@@ -1003,10 +942,6 @@ export interface LinkDiagnosticItem {
 
 export interface LinkLintOptions {
     readonly validateLinks?: (markdown: string) => Promise<readonly LinkDiagnosticItem[]> | readonly LinkDiagnosticItem[];
-}
-
-export interface MarkdownLintDiagnostic extends import("@codemirror/lint").Diagnostic {
-    readonly ruleId?: string;
 }
 
 export interface MarkdownLintEngine {
@@ -1089,40 +1024,6 @@ export interface MdxComponentsLookup {
 
 export type MdxModePolicy = boolean | "auto";
 
-export type MediaViewerContent = {
-    readonly kind: "image";
-    readonly src: string;
-    readonly alt: string;
-} | {
-    readonly kind: "svg";
-    readonly svg: string;
-    readonly label: string;
-};
-
-export interface MediaViewerHandle {
-    close(options?: {
-        readonly restoreFocus?: boolean;
-    }): void;
-}
-
-export interface MediaViewerOptions {
-    readonly document: Document;
-    readonly host: HTMLElement;
-    readonly content: MediaViewerContent;
-    readonly fit: "contain" | "width";
-    readonly zoomPan: false | MediaViewerZoomPan;
-    readonly takeFocus: boolean;
-    readonly backgroundRoot?: HTMLElement | undefined;
-    readonly onRequestEdit?: (() => void) | undefined;
-    readonly restoreFocus?: (() => void) | undefined;
-    readonly translate?: ((key: string, fallback: string) => string) | undefined;
-}
-
-export interface MediaViewerZoomPan {
-    readonly maxScale?: number;
-    readonly panMargin?: number;
-}
-
 export type PreparedImageInsertion = (image: ImageInsertionInput) => CodeMirrorEditorExternalEditResult;
 
 export type ReferenceResolution = "resolved" | "unresolved" | "outside-workspace" | "external" | "self-anchor" | "unsupported";
@@ -1157,17 +1058,6 @@ export type SelectionReplacementResult = {
 } | {
     readonly status: "destroyed";
 };
-
-export interface StyleElementPort {
-    textContent: string | null;
-    setAttribute(name: string, value: string): void;
-}
-
-export interface StyleInjectionPort {
-    getElementById(id: string): StyleElementPort | null;
-    createStyleElement(): StyleElementPort;
-    appendToHead(node: StyleElementPort): void;
-}
 
 export interface SuggestionAcceptedEvent {
     readonly id: string;
@@ -1859,7 +1749,7 @@ export interface MarkdownTableCellRange extends SourceRange_2 {
     readonly alignment: MarkdownTableCellAlignment;
 }
 
-export type MediaViewerContent_2 = {
+export type MediaViewerContent = {
     readonly kind: "image";
     readonly src: string;
     readonly alt: string;
@@ -1869,34 +1759,28 @@ export type MediaViewerContent_2 = {
     readonly label: string;
 };
 
-export { MediaViewerContent_2 as MediaViewerContent };
-
-export interface MediaViewerHandle_2 {
+export interface MediaViewerHandle {
     close(options?: {
         readonly restoreFocus?: boolean;
     }): void;
 }
 
-export { MediaViewerHandle_2 as MediaViewerHandle };
-
 export interface MediaViewerOpenOptions {
     readonly document: Document;
     readonly host: HTMLElement;
-    readonly content: MediaViewerContent_2;
+    readonly content: MediaViewerContent;
     readonly fit: "contain" | "width";
-    readonly zoomPan: false | MediaViewerZoomPan_2;
+    readonly zoomPan: false | MediaViewerZoomPan;
     readonly takeFocus: boolean;
     readonly backgroundRoot?: HTMLElement | undefined;
     readonly onRequestEdit?: (() => void) | undefined;
     readonly restoreFocus?: (() => void) | undefined;
 }
 
-export interface MediaViewerZoomPan_2 {
+export interface MediaViewerZoomPan {
     readonly maxScale?: number;
     readonly panMargin?: number;
 }
-
-export { MediaViewerZoomPan_2 as MediaViewerZoomPan };
 
 export type PluginRegistrationOrigin = "declarative" | "imperative";
 
@@ -1909,7 +1793,7 @@ export { SourceRange_2 as SourceRange };
 
 export interface SyntaxPluginHostPorts {
     readonly translateEditorMessage?: EditorMessageTranslator | undefined;
-    readonly openMediaViewer?: (options: MediaViewerOpenOptions) => MediaViewerHandle_2;
+    readonly openMediaViewer?: (options: MediaViewerOpenOptions) => MediaViewerHandle;
     readonly closeMediaViewerFor?: (host: HTMLElement) => void;
     readonly openGraphicalCodeBlockEditor?: (input: GraphicalCodeBlockEditorRequest) => boolean;
     readonly canOpenGraphicalCodeBlockEditor?: (state: import("@codemirror/state").EditorState, recordId: string) => boolean;
