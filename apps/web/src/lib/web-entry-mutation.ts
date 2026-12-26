@@ -5,7 +5,7 @@ import type {
   FileSystemFileHandleLike,
   FileSystemHandleLike,
 } from "./web-directory";
-import { compareEntries } from "./web-file-io";
+import { compareEntries } from "./web-directory";
 
 type Entry = FileSystemFileHandleLike | FileSystemDirectoryHandleLike;
 const changed = () => new Error(t("toasts.externalChangeUnreadable"));

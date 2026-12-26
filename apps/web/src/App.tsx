@@ -16,6 +16,8 @@ import { type CodeMirrorEditorPorts } from "@md-editor/editor";
 import { createMermaidGraphicalEditorRequest } from "@md-editor/syntax-plugins";
 import { configureI18n, useTranslation, changeLanguage } from "@md-editor/i18n";
 import type { MarkdownFileTreeNode, MarkdownFolder } from "@md-editor/file-system";
+import { WebRecoveryCopies } from "./components/WebRecoveryCopies";
+import type { RecoveryCopy } from "./lib/web-recovery";
 import { WebHeader } from "./components/WebHeader";
 import { WebEditor } from "./components/WebEditor";
 import { WebSidebar } from "./components/WebSidebar";
@@ -138,8 +140,9 @@ function MainWebEditorApp({
   useEffect(() => () => aiRequestController.cancelActive(), [aiRequestController]);
 
   // 文件系统与工作区状态
+  const [copies, setCopies] = useState<RecoveryCopy[]>([]);
   const session = useMemo(
-    () => new WebDocumentSession(documentState, webFileSystem),
+    () => new WebDocumentSession(documentState, webFileSystem, setCopies),
     [documentState],
   );
   useEffect(
@@ -560,9 +563,17 @@ function MainWebEditorApp({
       </div>
 
       {/* 浮动胶囊 Toast 提示 */}
-      {toastMessage && (
-        <div className="pointer-events-none fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-full border border-[var(--theme-border)] bg-[var(--theme-surface)] px-4 py-2 text-xs font-medium text-[var(--theme-title)] shadow-[var(--theme-shadow)] animate-in fade-in slide-in-from-bottom-2">
-          {toastMessage}
+      {(toastMessage || copies.length > 0) && (
+        <div className="pointer-events-none fixed bottom-6 left-1/2 z-50 flex w-max max-w-[calc(100%-2rem)] -translate-x-1/2 flex-col items-center gap-2">
+          {toastMessage && (
+            <div
+              role="status"
+              className="max-w-full rounded-xl bg-[var(--theme-surface)] px-4 py-2 text-xs font-medium text-[var(--theme-title)] shadow-[var(--theme-shadow)] [overflow-wrap:anywhere]"
+            >
+              {toastMessage}
+            </div>
+          )}
+          {copies.length > 0 && <WebRecoveryCopies copies={copies} />}
         </div>
       )}
 
