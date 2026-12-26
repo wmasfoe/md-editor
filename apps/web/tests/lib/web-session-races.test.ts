@@ -115,7 +115,7 @@ async function setup() {
   let sequence = 0;
   const edit = (value: string) =>
     state.applyEditorChange(value, { kind: "renderer", clientId: "test", sequence: ++sequence });
-  return { a, b, files, created, state, session, tree, single, edit, root, fs };
+  return { a, b, files, created, state, session, tree, single, edit, root, fs, picker };
 }
 
 afterEach(() => vi.unstubAllGlobals());
@@ -810,6 +810,80 @@ it("preserves later input on reopen and keeps a failed file on its original path
     savedMarkdown: "A",
     isDirty: true,
   });
+});
+
+it.each([
+  { via: "tree", fault: "denied" },
+  { via: "single", fault: "unknown" },
+] as const)(
+  "reports protected $via reopen after $fault without changing the false result",
+  async ({ via, fault }) => {
+    const { a, edit, picker, session, state, tree, single } = await setup();
+    await (via === "tree" ? tree() : single());
+    edit("submitted");
+    a.failure = fault;
+    await expect(session.save()).rejects.toThrow("a.md");
+    edit("latest local text");
+    const before = state.getSnapshot();
+    const copies = session.recovery.copies();
+    if (via === "single") picker.mockResolvedValueOnce([wrapper(a, "a.md")]);
+    const notify = vi.fn();
+    const request =
+      via === "tree"
+        ? ({ kind: "tree", path: "/Root/a.md" } as const)
+        : ({ kind: "single" } as const);
+    await expect(session.open(request, notify)).resolves.toBe(false);
+    expect(notify).toHaveBeenCalledOnce();
+    expect(state.getSnapshot()).toBe(before);
+    expect(session.recovery.copies()).toEqual(copies);
+    expect(a.writes).toEqual(fault === "unknown" ? ["submitted"] : []);
+  },
+);
+
+it.each(["same entry", "namesake"] as const)(
+  "reports an edit during file selection only for the same entry (%s)",
+  async (relation) => {
+    const { a, b, edit, picker, session, state, single } = await setup();
+    await single();
+    const chosen = Promise.withResolvers<ReturnType<typeof wrapper>[]>();
+    picker.mockReturnValueOnce(chosen.promise);
+    const notify = vi.fn();
+    const opening = session.open({ kind: "single" }, notify);
+    edit("during the picker");
+    chosen.resolve([wrapper(relation === "same entry" ? a : b, "a.md")]);
+    await expect(opening).resolves.toBe(false);
+    expect(notify).toHaveBeenCalledTimes(relation === "same entry" ? 1 : 0);
+    expect(state.getSnapshot()).toMatchObject({ markdown: "during the picker", isDirty: true });
+  },
+);
+
+it("keeps a late recovery comparison and cancellation quiet", async () => {
+  const { a, edit, picker, session, state, tree } = await setup();
+  await tree();
+  edit("failed");
+  a.failure = "denied";
+  await expect(session.save()).rejects.toThrow("a.md");
+  edit("latest A");
+  const entered = latch();
+  const release = latch();
+  const prepare = session.recovery.prepare.bind(session.recovery);
+  vi.spyOn(session.recovery, "prepare").mockImplementationOnce(async (...args) => {
+    const result = await prepare(...args);
+    entered.resolve();
+    await release.promise;
+    return result;
+  });
+  const notify = vi.fn();
+  const reopening = session.open({ kind: "tree", path: "/Root/a.md" }, notify);
+  await entered.promise;
+  await tree("b.md");
+  edit("new B");
+  release.resolve();
+  await expect(reopening).resolves.toBe(false);
+  picker.mockRejectedValueOnce(new DOMException("cancelled", "AbortError"));
+  await expect(session.open({ kind: "single" }, notify)).resolves.toBe(false);
+  expect(notify).not.toHaveBeenCalled();
+  expect(state.getSnapshot()).toMatchObject({ markdown: "new B", isDirty: true });
 });
 
 it("retires every earlier wrapper on a confirmed save during a comparison outage", async () => {

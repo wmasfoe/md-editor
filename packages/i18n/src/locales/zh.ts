@@ -1048,6 +1048,7 @@ export const zh = {
       refreshTreeFailed: "刷新文件树失败",
       openFileFailed: "打开文件失败",
       readFileFailed: "读取文件失败",
+      reopenNewerInput: "已停止重开，当前较新的编辑仍保留。你可以重试保存，或导出当前文档。",
       kindMdx: "MDX 文件",
       kindMarkdown: "Markdown 文件",
       kindImage: "图片文件",
