@@ -2,7 +2,7 @@ import type { DocumentState } from "@md-editor/core";
 import { t } from "@md-editor/i18n";
 import type { MarkdownFileTreeNode } from "@md-editor/file-system";
 import { compareEntries, type FileSystemFileHandleLike } from "./web-directory";
-import { WebEntryMutation } from "./web-entry-mutation";
+import { WebEntryMutation, sourceConflictError } from "./web-entry-mutation";
 import { WebRecovery, type RecoveryCopy } from "./web-recovery";
 import { WebFileIO } from "./web-file-io";
 import {
@@ -99,7 +99,7 @@ export class WebDocumentSession {
       const created = request.kind === "tree" ? request.created : null;
       if (created && tree) await this.fs.verifyCreated(created, tree.handle);
       const opened = tree
-        ? { target: tree, content: (await read(tree.handle))?.content }
+        ? { target: tree, ...(await read(tree.handle)) }
         : await this.fs.openSingleFile(read);
       if (!opened || opened.content === undefined || !current()) return false;
       const { target, content } = opened;
@@ -109,7 +109,7 @@ export class WebDocumentSession {
         (await sameDocument(this.target, target));
       const before = this.document.getSnapshot();
       const recovery = target.handle
-        ? await this.recovery.prepare(target.handle, content, before)
+        ? await this.recovery.prepare(target.handle, content, before, opened.raw)
         : null;
       if (recovery?.newerInput || (same && started && before.contentRevision > started.revision))
         return false;
@@ -180,6 +180,10 @@ export class WebDocumentSession {
     if (!target?.handle) {
       saveDraft(snapshot.markdown);
       return;
+    }
+    if (this.recovery.conflictsWith(target.handle, snapshot.documentGeneration)) {
+      this.recovery.protectSource(target.handle, snapshot);
+      throw sourceConflictError(target.handle.name);
     }
     const mutation = this.mutation;
     return this.io.save(
@@ -257,7 +261,22 @@ export class WebDocumentSession {
         !this.blocked && target?.handle ? await mutation.sourcePath(target.handle) : null;
       if (!(await writes) || !current()) throw new Error(t("toasts.externalChangeUnreadable"));
       const migrate = await this.recovery.prepareMutation(mutation);
-      await mutation.apply(current, source);
+      const active = source && target?.handle;
+      if (active && newName && this.recovery.conflictsWith(active, before.documentGeneration))
+        throw sourceConflictError(active.name);
+      await mutation.apply(
+        current,
+        source,
+        active
+          ? {
+              baseline: () => this.recovery.sourceBytes(active),
+              conflict: () => {
+                if (bound()) this.recovery.protectSource(active, this.document.getSnapshot());
+                return sourceConflictError(active.name);
+              },
+            }
+          : undefined,
+      );
       try {
         await migrate(source && !newName && bound() ? this.document.getSnapshot() : undefined);
         if (!source || !target?.handle || !bound()) return false;

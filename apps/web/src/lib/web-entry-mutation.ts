@@ -18,6 +18,25 @@ const copyWarning = {
   ja: "コピーが残っている可能性があります。保存先を確認し、別の名前で再試行してください。",
 };
 
+interface ActiveSource {
+  baseline(): Uint8Array;
+  conflict(): Error;
+}
+
+export function sourceConflictError(name: string) {
+  const instructions = {
+    en: "Saving is blocked. Export any edits, then reopen the file to review it.",
+    zh: "已停止保存。请先导出未保存的修改，再重新打开文件核对。",
+    "zh-Hant": "已停止儲存。請先匯出未儲存的修改，再重新開啟檔案核對。",
+    ja: "保存を停止しました。変更をエクスポートしてから、ファイルを開き直して確認してください。",
+  };
+  return new Error(`${name} · ${t("externalConflict.title")} ${instructions[getCurrentLocale()]}`);
+}
+
+function sameBytes(actual: Uint8Array, expected: Uint8Array) {
+  return actual.length === expected.length && actual.every((byte, i) => byte === expected[i]);
+}
+
 async function verify(
   parent: FileSystemDirectoryHandleLike,
   name: string,
@@ -108,7 +127,7 @@ export class WebEntryMutation {
     if (await lookupEntry(this.parent, name)) throw new Error(t("fileTree.errors.alreadyExists"));
   }
 
-  public async apply(current: () => boolean, activePath: string | null) {
+  public async apply(current: () => boolean, activePath: string | null, active?: ActiveSource) {
     const check = () => {
       if (!current()) throw changed();
     };
@@ -134,12 +153,14 @@ export class WebEntryMutation {
     const permission = await this.parent.queryPermission?.({ mode: "readwrite" });
     if (permission === "denied") throw new Error(`${name} · ${t("editor.diagram.readOnly")}`);
     const bytes = await (await this.source.getFile()).arrayBuffer();
+    // 以最近一次成功读取或保存的磁盘字节为准，不能用已规范化换行的编辑器正文。
+    if (active && !sameBytes(new Uint8Array(bytes), active.baseline())) throw active.conflict();
     await this.assertAbsent(name);
     check();
     const destination = await this.parent.getFileHandle(name, { create: true });
     this.destination = destination;
     try {
-      await this.copyAndRemove(this.source, destination, name, bytes, check);
+      await this.copyAndRemove(this.source, destination, name, bytes, check, active);
     } catch (cause) {
       const reason = cause instanceof Error ? cause.message : String(cause);
       throw new Error(`${name} · ${copyWarning[getCurrentLocale()]} ${reason}`, { cause });
@@ -152,9 +173,14 @@ export class WebEntryMutation {
     name: string,
     bytes: ArrayBuffer,
     check: () => void,
+    active?: ActiveSource,
   ) {
     const verifyPair = async () => {
-      await verify(this.parent, this.name, source);
+      try {
+        await verify(this.parent, this.name, source);
+      } catch (error) {
+        throw active?.conflict() ?? error;
+      }
       await verify(this.parent, name, destination);
       if ((await compareEntries(source, destination)) !== "different") throw changed();
       check();
@@ -162,8 +188,14 @@ export class WebEntryMutation {
     const original = new Uint8Array(bytes);
     const verifyContent = async (entry: FileSystemFileHandleLike, expected: Uint8Array) => {
       const actual = new Uint8Array(await (await entry.getFile()).arrayBuffer());
-      if (actual.length !== expected.length || actual.some((byte, i) => byte !== expected[i]))
-        throw changed();
+      if (!sameBytes(actual, expected)) throw changed();
+    };
+    const verifySource = async () => {
+      try {
+        await verifyContent(source, original);
+      } catch (error) {
+        throw active?.conflict() ?? error;
+      }
     };
     const empty = new Uint8Array();
     // 非排他创建不能证明空目标的归属。在每个可中止的阶段检查可观察到的变化。
@@ -176,18 +208,27 @@ export class WebEntryMutation {
       await verifyContent(destination, empty);
       check();
       await stream.write(bytes);
-      await verifyContent(source, original);
-      await verifyContent(destination, empty);
+      // 先完成可能挂起的目录和身份查找，再尽量靠近提交点复读字节。
       await verifyPair();
+      await verifySource();
+      await verifyContent(destination, empty);
+      check();
       await stream.close();
     } catch (error) {
       await stream.abort?.().catch(() => {});
+      // write 或 close 也可能在外部修改之后直接抛错。
+      if (active) await verifySource();
       throw error;
     }
-    // close 内部无法插入检查。提交后必须重新核对内容和目录绑定才能删除源。
-    await verifyContent(destination, original);
-    await verifyContent(source, original);
-    await verifyPair();
+    // close 与删除不具备原子性。删除前最后检查源，双方任一不符都保留源。
+    try {
+      await verifyPair();
+      await verifyContent(destination, original);
+    } finally {
+      // 即使目标也有冲突，仍需让会话知道源已变化，避免下一次保存覆盖它。
+      await verifySource();
+    }
+    check();
     await this.parent.removeEntry(this.name);
   }
 

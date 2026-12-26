@@ -39,7 +39,14 @@ export type FileTarget =
 
 export async function readHandle(handle: FileSystemFileHandleLike) {
   const file = await handle.getFile();
-  return { name: file.name, content: await file.text() };
+  const content = await file.text();
+  // File.text 会去掉 BOM，非法 UTF-8 也不能无损回编码。只在这些情况下额外保留原字节。
+  const raw =
+    typeof file.arrayBuffer === "function" &&
+    (content.includes("\ufffd") || file.size !== new TextEncoder().encode(content).length)
+      ? new Uint8Array(await file.arrayBuffer())
+      : undefined;
+  return { name: file.name, content, raw };
 }
 
 export interface CreatedFile {
@@ -52,6 +59,7 @@ export interface CreatedFile {
 export interface OpenedFile {
   target: FileTarget;
   content: string;
+  raw?: Uint8Array;
 }
 
 /**
@@ -627,7 +635,7 @@ export class WebFileSystem {
   public async openSingleFile(
     read: (
       handle: FileSystemFileHandleLike,
-    ) => Promise<{ name: string; content: string } | null> = readHandle,
+    ) => Promise<{ name: string; content: string; raw?: Uint8Array } | null> = readHandle,
   ): Promise<OpenedFile | null> {
     const win = window as WindowWithFileSystemAccess;
     if (win.showOpenFilePicker) {
@@ -650,7 +658,11 @@ export class WebFileSystem {
         }
         const file = await read(handle);
         return (
-          file && { target: { kind: "single", path: file.name, handle }, content: file.content }
+          file && {
+            target: { kind: "single", path: file.name, handle },
+            content: file.content,
+            raw: file.raw,
+          }
         );
       } catch (err: unknown) {
         if (err instanceof Error && err.name === "AbortError") {
