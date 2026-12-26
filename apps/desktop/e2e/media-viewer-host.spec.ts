@@ -583,3 +583,63 @@ for (const [change, key] of [
     expect((await readKeys()).escapes).toEqual(result.escapes);
   });
 }
+
+// beforetoggle runs before the viewer enters the top layer. Keep both opens
+// in one task so the observer must distinguish their order within a batch.
+for (const order of ["beforetoggle", "after"]) {
+  for (const setup of ["first", "reuse-and-teardown"]) {
+    for (const key of ["Escape", "Tab", "Shift+Tab"]) {
+      test(`viewer opening order: ${order}, ${setup}, ${key}`, async ({ page }) => {
+        // Reload the fixture for each host policy. Native dismissal can hide
+        // Escape leaking to a host that leaves the event unconsumed.
+        for (const consume of key === "Escape" ? [true, false] : [true]) {
+          await page.goto("/e2e/fixtures/media-viewer-host.html");
+          const readKeys = await observeHostKeys(page, consume);
+          const viewer = page.locator(".cm-md-media-viewer");
+          const hostAbove = order === "after";
+          const reuse = setup === "reuse-and-teardown";
+          await page.evaluate(
+            (scenario) => {
+              const dialog = document.querySelector<HTMLDialogElement>("#native")!;
+              const openHost = () => {
+                if (dialog.open) dialog.close();
+                dialog.showModal();
+              };
+              if (scenario.reuse) openHost();
+              if (!scenario.hostAbove || scenario.reuse) {
+                document.addEventListener("beforetoggle", openHost, { capture: true, once: true });
+              }
+              document.querySelector<HTMLButtonElement>("#open-default")!.click();
+              if (scenario.hostAbove) openHost();
+            },
+            { hostAbove, reuse },
+          );
+          await expect(hostAbove ? page.locator("#nested") : viewer).toBeFocused();
+          if (reuse) {
+            const upper = page.locator("#open-custom");
+            await upper.evaluate((button: HTMLButtonElement) => button.click());
+            await expect(viewer).toHaveCount(2);
+            await upper.dispatchEvent("destroy-viewer");
+            await expect(page.locator("body")).toBeFocused();
+          }
+          await expect(viewer).toHaveCount(1);
+          await expect(page.locator("#native:modal")).toHaveCount(1);
+          await page.keyboard.press(key);
+          const result = await readKeys();
+          expect(result.trusted).toBe(true);
+          if (key === "Escape") {
+            expect(result.escapes).toEqual(hostAbove ? [false] : []);
+            expect(result.prevented).toBe(!hostAbove || consume);
+            await expect(viewer).toHaveCount(hostAbove ? 1 : 0);
+            await expect(page.locator("#native:modal")).toHaveCount(hostAbove && !consume ? 0 : 1);
+            if (reuse && !hostAbove) await expect(page.locator("#nested")).toBeFocused();
+          } else {
+            expect(result.prevented).toBe(!hostAbove);
+            if (!hostAbove) await expect(viewer.locator("button")).toBeFocused();
+            await expect(page.locator("dialog:modal")).toHaveCount(2);
+          }
+        }
+      });
+    }
+  }
+}
