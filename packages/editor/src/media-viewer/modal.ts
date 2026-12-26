@@ -36,11 +36,26 @@ function lockBackground(background: HTMLElement | null, dialog: HTMLDialogElemen
   };
 }
 
-// Use the element's own realm (including SVG links and iframe hosts).
-function focus(element: Element | null) {
-  if (element && "focus" in element && typeof element.focus === "function") {
-    element.focus({ preventScroll: true });
+// WebKit can focus SVG descendants of display:none groups. Conversely,
+// focus() can silently do nothing when a different native modal is on top.
+export function tryFocus(doc: Document, element: Element | null): boolean {
+  if (
+    !element ||
+    element === doc.body ||
+    element.ownerDocument !== doc ||
+    !("focus" in element) ||
+    typeof element.focus !== "function" ||
+    element.checkVisibility?.({ visibilityProperty: true }) === false
+  ) {
+    return false;
   }
+  // Plugin-provided controls can also reject focus by throwing.
+  try {
+    element.focus({ preventScroll: true });
+  } catch {
+    return false;
+  }
+  return doc.activeElement === element;
 }
 
 interface ViewerLayer {
@@ -73,6 +88,7 @@ export function showViewerModal(doc: Document, layer: ViewerLayer, backgroundRoo
     throw error;
   }
 
+  let wasTop = false;
   return {
     owns(event: KeyboardEvent) {
       // Leave a later, unrelated native modal (and its Escape) alone.
@@ -85,20 +101,25 @@ export function showViewerModal(doc: Document, layer: ViewerLayer, backgroundRoo
       const index = stack.indexOf(layer);
       const child = stack[index + 1];
       stack.splice(index, 1);
-      if (child) child.returnTo = layer.returnTo;
+      wasTop = !child;
+      // A host dialog may sit between two viewers and own the child's opener.
+      if (child && dialog.contains(child.returnTo)) child.returnTo = layer.returnTo;
       // Removing the native modal drops its top-layer membership without the
       // automatic focus restoration of close(), including on widget teardown.
       dialog.remove();
       unlock();
-      const parent = stack.at(-1);
-      if (!child && parent) {
-        focus(parent.dialog.contains(layer.returnTo) ? layer.returnTo : parent.dialog);
-      }
     },
     restoreFocus(restore?: () => void) {
-      if (stack.length) return;
-      if (restore) restore();
-      else focus(layer.returnTo);
+      // The session skips this step on teardown. A normal close out of order
+      // must also leave focus with the active layer.
+      if (!wasTop) return;
+      if (!stack.length && restore) return restore();
+      if (tryFocus(doc, layer.returnTo)) return;
+      // DOM order does not reflect top-layer order. The browser rejects
+      // focus on covered dialogs, including viewers below a host modal.
+      for (const candidate of doc.querySelectorAll("dialog:modal")) {
+        if (tryFocus(doc, candidate)) return;
+      }
     },
   };
 }

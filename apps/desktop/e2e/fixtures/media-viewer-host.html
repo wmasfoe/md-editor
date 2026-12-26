@@ -5,13 +5,50 @@
   <main id="root">
     <button id="open-default" type="button">Default margin</button>
     <button id="open-custom" type="button">Custom margin</button>
+    <button id="interactive" type="button">Interactive drawing</button>
   </main>
+  <dialog id="native">
+    <button id="nested" type="button">Nested drawing</button>
+  </dialog>
   <script type="module">
     import { createDefaultSyntaxPluginHostPorts } from "@md-editor/editor";
 
-    const { openMediaViewer } = createDefaultSyntaxPluginHostPorts();
+    const { openMediaViewer, closeMediaViewerFor } = createDefaultSyntaxPluginHostPorts();
+    const interactive = document.getElementById("interactive");
+    interactive.addEventListener("click", () => {
+      openMediaViewer({
+        document,
+        host: interactive,
+        fit: "contain",
+        takeFocus: true,
+        zoomPan: {},
+        onRequestEdit: () => {
+          interactive.dataset.edited = "true";
+        },
+        content: {
+          kind: "svg",
+          label: "Interactive drawing",
+          svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200">
+            <foreignObject width="80" height="80">
+              <div xmlns="http://www.w3.org/1999/xhtml">
+                <div hidden><button>Hidden</button></div>
+                <div inert><button>Inert</button></div>
+                <button disabled tabindex="0">Disabled</button>
+              </div>
+            </foreignObject>
+            <g display="none"><rect width="20" height="20" tabindex="0"/></g>
+            <rect width="40" height="40" tabindex="0" class="visible"/>
+            <rect width="40" height="40" tabindex="0" class="unfocusable"/>
+          </svg>`,
+        },
+      });
+      // Simulate a visible plugin element that declines a focus request.
+      document.querySelector(".unfocusable").focus = () => {};
+    });
+    document.addEventListener("destroy-viewer", (event) => closeMediaViewerFor(event.target));
     for (const [id, zoomPan] of [
       ["open-default", {}],
+      ["nested", {}],
       ["open-custom", { panMargin: 0.35 }],
     ]) {
       const host = document.getElementById(id);

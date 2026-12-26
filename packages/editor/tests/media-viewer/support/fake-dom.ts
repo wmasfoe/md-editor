@@ -242,6 +242,13 @@ export class FakeDocument {
     return this.byId.get(id) ?? null;
   }
 
+  querySelectorAll(selector: string): FakeElement[] {
+    if (selector !== "dialog:modal") throw new Error(`Unsupported selector: ${selector}`);
+    return this.body.children.filter(
+      (node) => node.tagName === "dialog" && node.hasAttribute("open"),
+    );
+  }
+
   /** 测试辅助：登记一个带 id 的元素（例如 `#root`）。 */
   register(id: string, element: FakeElement): FakeElement {
     element.owner = this;

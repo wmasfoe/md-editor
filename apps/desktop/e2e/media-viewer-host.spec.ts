@@ -136,3 +136,108 @@ test("an explicit background overrides the mount and native focus stays modal", 
     expect(await background.getAttribute("inert")).toBe(initial);
   }
 });
+
+test("Tab skips inaccessible and unfocusable SVG descendants in both directions", async ({
+  page,
+}) => {
+  await page.goto("/e2e/fixtures/media-viewer-host.html");
+  const opener = page.locator("#interactive");
+  await opener.click();
+  const viewer = page.locator(".cm-md-media-viewer");
+  const rect = viewer.locator(".visible");
+  const close = viewer.getByRole("button", { name: "Close" });
+  const edit = viewer.getByRole("button", { name: "Edit source" });
+  await expect(viewer).toBeFocused();
+  for (const target of [rect, close, edit, rect]) {
+    await page.keyboard.press("Tab");
+    await expect(target).toBeFocused();
+  }
+  for (const target of [edit, close, rect, edit]) {
+    await page.keyboard.press("Shift+Tab");
+    await expect(target).toBeFocused();
+  }
+  await page.keyboard.press("Enter");
+  await expect(opener).toHaveAttribute("data-edited", "true");
+  await expect(viewer).toHaveCount(0);
+
+  await opener.click();
+  await rect.evaluate((node) => node.remove());
+  await page.keyboard.press("Tab");
+  await expect(close).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(viewer).toHaveCount(0);
+});
+
+test("Tab returns to the viewer root when every focus request fails", async ({ page }) => {
+  await page.goto("/e2e/fixtures/media-viewer-host.html");
+  await page.locator("#interactive").click();
+  const viewer = page.locator(".cm-md-media-viewer");
+  await viewer.locator(".visible").evaluate((node: SVGElement) => {
+    node.focus();
+    node.tabIndex = -1;
+  });
+  await viewer.locator("button").evaluateAll((buttons) => {
+    for (const button of buttons) button.setAttribute("disabled", "");
+  });
+  const rejecting = viewer.locator(".unfocusable");
+  await rejecting.evaluate((node) => {
+    node.focus = () => {
+      node.dataset.attempts = String(Number(node.dataset.attempts ?? 0) + 1);
+      throw new Error("Focus refused");
+    };
+  });
+  await page.keyboard.press("Shift+Tab");
+  await expect(rejecting).toHaveAttribute("data-attempts", "1");
+  await expect(viewer).toBeFocused();
+});
+
+for (const scenario of ["single", "mixed", "remove-lower", "remove-opener", "close-dialog"]) {
+  test(`nested viewer restores interactive focus after Escape (${scenario})`, async ({ page }) => {
+    await page.goto("/e2e/fixtures/media-viewer-host.html");
+    const first = page.locator("#open-default");
+    const viewers = page.locator(".cm-md-media-viewer");
+    const native = page.locator("#native");
+    const nested = page.locator("#nested");
+    if (scenario !== "single") {
+      await first.focus();
+      await page.keyboard.press("Enter");
+      await expect(viewers).toBeFocused();
+    }
+    await native.evaluate((dialog: HTMLDialogElement) => dialog.showModal());
+    await nested.focus();
+    await page.keyboard.press("Enter");
+    await expect(viewers.last()).toBeFocused();
+    await expect(native).toHaveAttribute("inert", "");
+    if (scenario === "remove-lower") await first.dispatchEvent("destroy-viewer", { bubbles: true });
+    if (scenario === "remove-opener") await nested.evaluate((button) => button.remove());
+    if (scenario === "close-dialog")
+      await native.evaluate((dialog: HTMLDialogElement) => dialog.close());
+    await page.keyboard.press("Escape");
+    const remaining = scenario === "single" || scenario === "remove-lower" ? 0 : 1;
+    await expect(viewers).toHaveCount(remaining);
+    await expect(native).not.toHaveAttribute("inert");
+    if (scenario === "close-dialog") {
+      await expect(viewers).toBeFocused();
+    } else {
+      await expect(page.locator("#native:modal")).toHaveCount(1);
+      if (scenario === "remove-opener") {
+        await expect(native).toBeFocused();
+      } else {
+        await expect(nested).toBeFocused();
+        await page.keyboard.press("Enter");
+        await expect(viewers).toHaveCount(remaining + 1);
+        await page.keyboard.press("Escape");
+        await expect(nested).toBeFocused();
+      }
+      await page.keyboard.press("Escape");
+      await expect(native).not.toHaveAttribute("open");
+    }
+    await expect(viewers).toHaveCount(remaining);
+    if (remaining) {
+      await expect(viewers).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(first).toBeFocused();
+    }
+    await expect(page.locator("#root")).not.toHaveAttribute("inert");
+  });
+}
