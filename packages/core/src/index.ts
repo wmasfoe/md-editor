@@ -131,7 +131,6 @@ export type BuiltInCommandId =
   | "lint.run"
   | "lint.fixAll"
   | "lint.clear"
-  | "editor.editGraphicalCodeBlock"
   | "editor.find"
   | "editor.replace"
   | "format.bold"
@@ -468,7 +467,7 @@ export function createBuiltInEditorFeature(): FeatureDescriptor {
         commandId: "lint.fixAll",
       });
 
-      // Resolve the provider against the active editor selection, never via window dispatch.
+      // A routing ID for the editor keymap only. There is no corresponding core command.
       context.keymaps.register({
         id: "editor.editGraphicalCodeBlock",
         key: "Mod-Shift-Enter",

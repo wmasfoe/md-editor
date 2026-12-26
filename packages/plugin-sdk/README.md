@@ -56,7 +56,7 @@ export default definePlugin({
 | Import | Contents |
 |---|---|
 | `@md-editor/plugin-sdk` | `definePlugin`, `PluginDefinition`, `PluginContext`, manifest/catalog/package types, command/keymap/settings/editor types |
-| `@md-editor/plugin-sdk/syntax` | `MarkdownSyntaxPlugin` and the Markdown range/policy/metadata types for syntax contributions |
+| `@md-editor/plugin-sdk/syntax` | `MarkdownSyntaxPlugin`, Markdown range/policy/metadata types, [graphical shortcut declarations and media viewer options](./USAGE.md#graphical-editing-and-media-previews) |
 | `@md-editor/plugin-sdk/callout` | Callout icons and default titles. Pure data, no CodeMirror. Use this from Node/JSC exporters |
 | `@md-editor/shared/mdx` | MDX component descriptor and registry contract types（放在 shared 是为了让 `core` 保持无头，不反向依赖本 SDK） |
 

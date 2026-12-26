@@ -82,11 +82,14 @@ export class GraphicalCodeEditorCoordinator {
 
   hostPorts(override?: SyntaxPluginHostPorts): SyntaxPluginHostPorts {
     if (override) {
-      return { translateEditorMessage: this.#context.translateEditorMessage, ...override };
+      return {
+        ...override,
+        translateEditorMessage:
+          override.translateEditorMessage ?? this.#context.translateEditorMessage,
+      };
     }
     return {
-      ...createDefaultSyntaxPluginHostPorts(),
-      translateEditorMessage: this.#context.translateEditorMessage,
+      ...createDefaultSyntaxPluginHostPorts(this.#context.translateEditorMessage),
       openGraphicalCodeBlockEditor: (request) => this.open(request),
       canOpenGraphicalCodeBlockEditor: (state, recordId) => {
         const record = findTarget(state, recordId);

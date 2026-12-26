@@ -117,7 +117,7 @@ function resolveLimits(zoomPan: MediaViewerZoomPan): ZoomPanLimits {
  * - `Escape`：**只关浮层**（`preventDefault`，与图片路径迁移前的捕获相实现同构）——HeadlessUI 的
  *   Escape 门是 `!defaultPrevented` 且注册在 window 冒泡相，因此“栈式”在机制上不成立；
  * - `Mod+K`：**互斥**——先关闭自身且**不** `preventDefault`，让桌面命令面板（window 冒泡相、
- *   不检查 `defaultPrevented`）照常打开。命令面板 `z-[70]` 低于浮层 `1000`，因此“面板盖在浮层上”
+ *   忽略已被 preventDefault 的事件）照常打开。命令面板 `z-[70]` 低于浮层 `1000`，因此“面板盖在浮层上”
  *   不可能成立；互斥是唯一自洽语义。
  */
 export function createMediaViewerSession(

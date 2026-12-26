@@ -6,6 +6,7 @@
   <main id="owner">
     <button id="facet" type="button">Facet</button>
     <button id="standalone" type="button">Standalone</button>
+    <button id="explicit" type="button">Explicit background</button>
     <section id="editor"></section>
   </main>
   <section id="other"></section>
@@ -51,7 +52,7 @@
     );
     const other = mount(document.querySelector("#other"), "other text");
     // Preserve the real editing selection, just like the widget toolbar.
-    for (const id of ["facet", "standalone"]) {
+    for (const id of ["facet", "standalone", "explicit"]) {
       const button = document.getElementById(id);
       button.addEventListener("pointerdown", (event) => event.preventDefault());
       button.addEventListener("click", () => {
@@ -63,7 +64,8 @@
           document,
           host: first.view.contentDOM,
           fit: "contain",
-          takeFocus: true,
+          takeFocus: id !== "explicit",
+          backgroundRoot: id === "explicit" ? document.getElementById("other") : undefined,
           zoomPan: {},
           content: { kind: "svg", label: id, svg },
           restoreFocus: () => first.view.focus(),

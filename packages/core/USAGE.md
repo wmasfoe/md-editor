@@ -201,11 +201,13 @@ for (const command of runtime.commands.list()) {
 
 `runtime.keymaps.list()` returns every built-in shortcut with its `owner`:
 
-- `owner: "editor"` — the editor installs the binding itself (`format.*`, `editor.find`, `editor.replace`, `view.toggleSource`);
+- `owner: "editor"` — the editor installs the binding itself (`format.*`, `editor.find`, `editor.replace`, `editor.editGraphicalCodeBlock`, `view.toggleSource`);
 - anything else (the default) — the host installs it.
 
 Host keydown listeners should install only keymaps that are not editor-owned; otherwise the same
-chord is handled twice. Menus and calls made outside the editor still go through `dispatch`.
+chord is handled twice. Use `dispatch` for registered menu commands. The editor-only keymap ID
+`editor.editGraphicalCodeBlock` has no core command. Its default is `Mod-Shift-Enter`.
+For explicit calls, use the [editor port](../editor/USAGE.md#build-a-toolbar).
 
 Register each supported command once. Pass the active document on every dispatch so a tab
 switch cannot leave an export reading the previous document. Dispose registrations on teardown.

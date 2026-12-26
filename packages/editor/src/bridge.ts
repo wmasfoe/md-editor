@@ -161,7 +161,7 @@ export interface CodeMirrorEditorPorts {
   openFind(): boolean;
   /** 打开文档内替换面板 */
   openReplace(): boolean;
-  /** 动态更新格式化快捷键映射 */
+  /** 替换编辑器键位整表（含图形编辑）；缺项即解绑，未调用时沿用默认值。 */
   setKeymaps(customKeymaps: ReadonlyMap<string, string>): void;
   /** D-2 视图模式：切换专注模式，返回切换后状态 */
   toggleFocusMode(): boolean;
