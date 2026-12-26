@@ -175,14 +175,21 @@ export class WebEntryMutation {
     check: () => void,
     active?: ActiveSource,
   ) {
-    const verifyPair = async () => {
+    const verifySourceBinding = async () => {
       try {
         await verify(this.parent, this.name, source);
       } catch (error) {
         throw active?.conflict() ?? error;
       }
-      await verify(this.parent, name, destination);
-      if ((await compareEntries(source, destination)) !== "different") throw changed();
+    };
+    const verifyPair = async () => {
+      try {
+        await verify(this.parent, name, destination);
+        if ((await compareEntries(source, destination)) !== "different") throw changed();
+      } finally {
+        // 删除按名称执行，最后复查源绑定。即便目标失效也要保护被替换的活动源。
+        await verifySourceBinding();
+      }
       check();
     };
     const original = new Uint8Array(bytes);
@@ -212,6 +219,8 @@ export class WebEntryMutation {
       await verifyPair();
       await verifySource();
       await verifyContent(destination, empty);
+      // File 快照返回期间，两端的名称都可能已指向其他条目。
+      await verifyPair();
       check();
       await stream.close();
     } catch (error) {
@@ -228,6 +237,7 @@ export class WebEntryMutation {
       // 即使目标也有冲突，仍需让会话知道源已变化，避免下一次保存覆盖它。
       await verifySource();
     }
+    await verifyPair();
     check();
     await this.parent.removeEntry(this.name);
   }

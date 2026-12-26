@@ -1117,3 +1117,90 @@ it("detects a byte-only change to the active source before creating a copy", asy
   await expect(session.save()).rejects.toThrow("a.md");
   expect(a.writes).toEqual([]);
 });
+
+it.each([
+  ["staged", "a.md", "a.md"],
+  ["staged", "a.md", "c.md"],
+  ["staged", "c.md", "a.md"],
+  ["staged", "c.md", "c.md"],
+  ["committed", "a.md", "a.md"],
+  ["committed", "a.md", "c.md"],
+  ["committed", "c.md", "a.md"],
+  ["committed", "c.md", "c.md"],
+] as const)(
+  "rechecks %s bindings after reading %s when %s is replaced",
+  async (phase, read, replaced) => {
+    const { session, tree, single, edit, state, fs, root, files, created, a } = await setup();
+    await tree();
+    edit("draft");
+    const captured = latch();
+    const resume = latch();
+    const abort = vi.fn(async () => {});
+    const remove = vi.spyOn(root, "removeEntry");
+    const source = fs.getDirectory()!.files.get("/Root/a.md")!;
+    const lookup = root.getFileHandle.bind(root);
+    root.getFileHandle = async (name, options) => {
+      const handle = await lookup(name, options);
+      if (!options?.create) return handle;
+      const entry = read === "a.md" ? source : handle;
+      // Pause an acquired snapshot once, leaving the original handle valid under its new name.
+      const holdSnapshot = () => {
+        const get = entry.getFile.bind(entry);
+        entry.getFile = async () => {
+          entry.getFile = get;
+          const file = await get();
+          const bytes = file.arrayBuffer.bind(file);
+          file.arrayBuffer = async () => {
+            captured.resolve();
+            await resume.promise;
+            return bytes();
+          };
+          return file;
+        };
+      };
+      const open = handle.createWritable;
+      handle.createWritable = async () => {
+        const stream = await open();
+        return {
+          abort,
+          async write(data) {
+            await stream.write(data);
+            if (phase === "staged") holdSnapshot();
+          },
+          async close() {
+            await stream.close();
+            if (phase === "committed") holdSnapshot();
+          },
+        };
+      };
+      return handle;
+    };
+
+    const move = session.rename("/Root/a.md", "c.md");
+    await captured.promise;
+    const replacement = diskFile("unrelated");
+    files.set("archive.md", files.get(replaced)!);
+    files.set(replaced, replacement);
+    edit("latest");
+    resume.resolve();
+    await expect(move).rejects.toThrow("c.md");
+    expect(remove).not.toHaveBeenCalled();
+    expect(abort).toHaveBeenCalledTimes(phase === "staged" ? 1 : 0);
+    expect(created.writes).toEqual(phase === "staged" ? [] : ["A"]);
+    expect(files.get("a.md")).toBe(replaced === "a.md" ? replacement : a);
+    expect(files.get("c.md")).toBe(replaced === "c.md" ? replacement : created);
+    expect(replacement.text).toBe("unrelated");
+    expect(state.getSnapshot()).toMatchObject({
+      filePath: "/Root/a.md",
+      markdown: "latest",
+      isDirty: true,
+    });
+    if (replaced !== "a.md") return;
+    await expect(session.save()).rejects.toThrow("a.md");
+    expect(a.writes).toEqual([]);
+    expect(replacement.writes).toEqual([]);
+    await single(replacement);
+    expect(state.getSnapshot()).toMatchObject({ markdown: "unrelated", isDirty: false });
+    expect(session.recovery.copies()).toMatchObject([{ markdown: "latest", conflict: true }]);
+  },
+);
