@@ -91,7 +91,11 @@ function observeCoveringDialogs(doc: Document, viewer: HTMLDialogElement) {
       // A null old value distinguishes a new opening from rewriting [open].
       if (record.attributeName !== "open" || record.oldValue !== null) continue;
       const target = record.target as Element;
-      if (target !== viewer && target.matches("dialog:modal")) above.add(target);
+      // A host opened in beforetoggle is below the viewer. The viewer's
+      // [open] mutation marks the boundary, even if another dialog opens
+      // above it in the same batch.
+      if (target === viewer) above.clear();
+      else if (target.matches("dialog:modal")) above.add(target);
     }
     // Removing a dialog or its ancestor can leave [open] intact. Check only
     // tracked dialogs, including when close and showModal share a batch.
