@@ -3,7 +3,7 @@ import { t } from "@md-editor/i18n";
 import { compareEntries, type FileSystemFileHandleLike } from "./web-directory";
 import type { FileTarget } from "./web-file-system";
 
-import type { WebRecovery } from "./web-recovery";
+import type { VerifyOriginal, WebRecovery } from "./web-recovery";
 
 type WritableTarget = Exclude<FileTarget, { kind: "import" }>;
 
@@ -84,6 +84,7 @@ export class WebFileIO {
     document: DocumentState,
     target: WritableTarget,
     canWrite: () => Promise<boolean>,
+    verifyOriginal?: VerifyOriginal,
   ) {
     this.sequence++;
     const attempt = this.recovery.begin(target.handle, document.getSnapshot());
@@ -99,15 +100,15 @@ export class WebFileIO {
           phase: "validation",
           errorCode: t("toasts.editorNotReady"),
         };
-      const verify = this.recovery.beforeWrite(attempt);
+      const verify = this.recovery.beforeWrite(attempt, verifyOriginal);
       return writeCheckpoint(target, checkpoint.markdownLf, verify);
     });
     const done = execution.then(
       ({ outcome, settlement }) => {
         const current = document.getSnapshot();
-        const conflict =
-          attempt.sourceConflict && current.documentGeneration === attempt.generation;
-        if (conflict) this.recovery.protectSource(target.handle, current, attempt);
+        const conflict = attempt.sourceFailure && current.documentGeneration === attempt.generation;
+        if (conflict)
+          this.recovery.protectSource(target.handle, current, attempt, attempt.sourceFailure);
         const skip = conflict || (outcome.status === "failed" && outcome.phase === "validation");
         const confirmed = outcome.status === "succeeded";
         this.recovery.finish(

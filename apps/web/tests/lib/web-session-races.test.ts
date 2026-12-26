@@ -1234,3 +1234,118 @@ it("leaves an unrelated namesake writable and ordinary dirty switches unchanged"
   expect(a.writes).toEqual([]);
   expect(session.recovery.copies()).toEqual([]);
 });
+
+it.each([
+  { refusal: "a.md", outcome: "confirm" },
+  { refusal: "b.md", outcome: "confirm" },
+  { refusal: null, outcome: "confirm" },
+  { refusal: "a.md", outcome: "fail" },
+  { refusal: "a.md", outcome: "cancel" },
+] as const)(
+  "retains a newer revision equal to the disk baseline after $outcome and refusal $refusal",
+  async ({ refusal, outcome }) => {
+    const { a, b, edit, fs, session, state, tree } = await setup();
+    await tree();
+    edit("submitted v1");
+    const release = latch();
+    const opening = latch();
+    const handle = fs.getDirectory()!.files.get("/Root/a.md")!;
+    if (outcome === "cancel") {
+      vi.spyOn(handle, "createWritable").mockImplementationOnce(async () => {
+        opening.resolve();
+        await release.promise;
+        throw new DOMException("cancelled", "AbortError");
+      });
+    } else {
+      a.close = release.promise;
+      if (outcome === "fail") a.failure = "close";
+    }
+    const saving = session.save().catch((error: Error) => error.message);
+    await (outcome === "cancel" ? opening.promise : a.entered.promise);
+    edit("A");
+    expect(state.getSnapshot()).toMatchObject({ markdown: "A", isDirty: false });
+    const refused = refusal
+      ? await session.rename("/Root/" + refusal).catch((error: Error) => error.message)
+      : undefined;
+    expect(guidance.test(refused ?? "")).toBe(refusal !== null);
+    try {
+      await tree("b.md");
+      edit("active B");
+    } finally {
+      release.resolve();
+      await saving;
+    }
+    expect(a.writes).toEqual(outcome === "confirm" ? ["submitted v1"] : []);
+    expect(b.writes).toEqual([]);
+    expect(state.getSnapshot()).toMatchObject({ markdown: "active B", isDirty: true });
+    expect(session.recovery.copies().filter((copy) => copy.markdown === "A")).toMatchObject([
+      { markdown: "A", conflict: true },
+    ]);
+  },
+);
+
+it.each([
+  { comparison: "throws", disk: "unchanged", result: "saved" },
+  { comparison: "missing", disk: "unchanged", result: "saved" },
+  { comparison: "throws", disk: "replacement", result: "unverified" },
+  { comparison: "missing", disk: "replacement", result: "unverified" },
+  { comparison: "throws", disk: "changed", result: "changed" },
+  { comparison: "missing", disk: "outage", result: "unverified" },
+] as const)(
+  "requires independent binding and bytes after a $comparison comparison with $disk on disk",
+  async ({ comparison, disk, result }) => {
+    const { a, b, edit, files, fs, session, state, tree } = await setup();
+    await tree();
+    const active = fs.getDirectory()!.files.get("/Root/a.md")!;
+    if (comparison === "missing") Reflect.deleteProperty(active, "isSameEntry");
+    else vi.spyOn(active, "isSameEntry").mockRejectedValue(new Error("old handle unavailable"));
+    if (disk === "replacement") files.set("a.md", diskFile("A"));
+    if (disk === "changed") a.text = "external A";
+    if (disk === "outage") a.comparison = "missing";
+    const stream = vi.spyOn(active, "createWritable");
+    const saveError = /could not be verified|无法核实原文件/i;
+    edit("local A");
+    await expect(session.rename("/Root/b.md")).rejects.toThrow(guidance);
+    const error = await session.save().catch((reason: Error) => reason.message);
+    expect(error).toEqual(
+      {
+        saved: undefined,
+        unverified: expect.stringMatching(saveError),
+        changed: expect.not.stringMatching(saveError),
+      }[result],
+    );
+    const saved = result === "saved";
+    expect(stream).toHaveBeenCalledTimes(saved ? 1 : 0);
+    expect(a.writes).toEqual(saved ? ["local A"] : []);
+    expect(b.writes).toEqual([]);
+    expect(files.get("a.md")!.text).toBe(
+      saved ? "local A" : disk === "changed" ? "external A" : "A",
+    );
+    expect(state.getSnapshot()).toMatchObject({ markdown: "local A", isDirty: !saved });
+    expect(session.recovery.copies()).toMatchObject(
+      saved ? [] : [{ markdown: "local A", conflict: true }],
+    );
+  },
+);
+
+it.each([false, true])(
+  "keeps a prior failed checkpoint eligible for reopen only with the same baseline bytes (changed=%s)",
+  async (byteChange) => {
+    const { a, edit, session, state, tree } = await setup();
+    await tree();
+    edit("failed draft");
+    a.failure = "close";
+    await expect(session.save()).rejects.toThrow("rejected");
+    await expect(session.rename("/Root/a.md")).rejects.toThrow(guidance);
+    await tree("b.md");
+    expect(session.recovery.copies()).toMatchObject([{ markdown: "failed draft" }]);
+    if (byteChange) a.text = "\ufeffA";
+    await tree();
+    expect(state.getSnapshot()).toMatchObject({
+      markdown: byteChange ? "A" : "failed draft",
+      isDirty: !byteChange,
+    });
+    expect(a.writes).toEqual([]);
+    expect(session.recovery.copies()[0].conflict ?? false).toBe(byteChange);
+  },
+);
