@@ -12,6 +12,8 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "@md-editor/i18n";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import type { EditorActionHandlers } from "@md-editor/core";
 import type { CodeMirrorEditorPorts } from "@md-editor/editor";
 import { createRendererTestHarness } from "@md-editor/editor/testing";
 import * as fileSystem from "@md-editor/file-system";
@@ -73,7 +75,7 @@ vi.mock("../../../src/desktop/file-open-events", () => ({
   listenToDesktopFileOpens: () => () => undefined,
 }));
 vi.mock("../../../src/app/updates/update-bridge", () => ({ listenUpdateCommands: vi.fn() }));
-vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => false, invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({ isTauri: vi.fn(() => false), invoke: vi.fn() }));
 // 这两个函数必须是**稳定引用**：每次渲染都返回新对象会让 `commandActions` 的 useMemo
 // 每轮都重算，那样这条用例就测不到「依赖表是否漏项」了。
 const getViewModeState = () => ({ focus: false, typewriter: false });
@@ -125,9 +127,12 @@ import { createDefaultSettings } from "../../../src/app/settings/app-settings";
 import { useDesktopEditorController } from "../../../src/app/controller/useDesktopEditorController";
 import { runtime } from "../../../src/app/runtime/editor-runtime";
 import { useDocumentUiStore } from "../../../src/app/stores/document-ui-store";
+import { EditorToast } from "../../../src/app/AppWindowChrome";
+import { useToast } from "../../../src/app/controller/useToast";
 import { useToastStore } from "../../../src/app/stores/toast-store";
 
 let root: Root;
+let container: HTMLDivElement;
 let controller: ReturnType<typeof useDesktopEditorController> | null = null;
 
 const fileService = {
@@ -140,13 +145,17 @@ const fileService = {
   }),
 } as unknown as RuntimeFileService;
 
-function Probe(): null {
-  controller = useDesktopEditorController({ fileService, showToast: mocks.showToast });
-  return null;
+function Probe({ liveToasts }: { liveToasts: boolean }) {
+  const { toast, showToast } = useToast();
+  controller = useDesktopEditorController({
+    fileService,
+    showToast: liveToasts ? showToast : mocks.showToast,
+  });
+  return liveToasts ? createElement(EditorToast, { toast }) : null;
 }
 
-async function mount(): Promise<void> {
-  await act(async () => root.render(createElement(Probe)));
+async function mount(liveToasts = false): Promise<void> {
+  await act(async () => root.render(createElement(Probe, { liveToasts })));
 }
 
 beforeEach(async () => {
@@ -157,12 +166,14 @@ beforeEach(async () => {
   mocks.exportedMarker = [];
   mocks.settings = createDefaultSettings() as unknown as Record<string, unknown>;
   vi.stubGlobal("matchMedia", () => ({ addEventListener: vi.fn(), removeEventListener: vi.fn() }));
-  root = createRoot(document.createElement("div"));
+  container = document.createElement("div");
+  root = createRoot(container);
   await mount();
 });
 
 afterEach(async () => {
   await act(async () => root.unmount());
+  useToastStore.getState().showToast(null);
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -178,8 +189,10 @@ describe("host command handler freshness", () => {
 
     // 用户在设置里换字体 → 控制器用新的 settings 重建 commandActions
     const nextSettings = createDefaultSettings();
-    nextSettings.editor = { ...nextSettings.editor, proseFontFamily: "serif" };
-    mocks.settings = nextSettings as unknown as Record<string, unknown>;
+    mocks.settings = {
+      ...nextSettings,
+      editor: { ...nextSettings.editor, proseFontFamily: "serif" },
+    };
     await act(async () => {
       await mount();
     });
@@ -192,7 +205,8 @@ describe("host command handler freshness", () => {
   });
 
   it("无渲染器端口时依赖端口的处理器明确返回 false（不假报成功）", async () => {
-    const actions = controller?.getCommandContext().actions;
+    const actions: (EditorActionHandlers & AppUi.HostCommandActionHandlers) | undefined =
+      controller?.getCommandContext().actions;
     expect(actions, "控制器应暴露真实命令上下文").toBeDefined();
     expect(actions?.executeFormatting?.("format.bold")).toBe(false);
     expect(actions?.openFind?.()).toBe(false);
@@ -262,42 +276,113 @@ describe("host command handler freshness", () => {
 });
 
 describe("file.checkLinks", () => {
-  const check = () => controller!.getCommandContext().actions?.checkLinks?.();
+  const markdown = "[target](target.md)";
+  const dispatchCheck = () =>
+    runtime.commands.dispatch("file.checkLinks", controller!.getCommandContext());
+  const messages: string[] = [];
+
+  async function check() {
+    let handled = false;
+    await act(async () => {
+      handled = await dispatchCheck();
+    });
+    return handled;
+  }
+
+  // 同时核对实际渲染文案和所有发出的提示，避免同一批渲染中假成功被后续消息盖掉。
+  function expectToast(message: string | null) {
+    expect(messages).toEqual(message === null ? [] : [message]);
+    expect(container.querySelector('[role="alert"]')?.textContent ?? null).toBe(message);
+  }
+
+  function installRenderer() {
+    const { renderer } = createRendererTestHarness({
+      initialSnapshot: runtime.document.getSnapshot(),
+      markdownlint: { lint: () => ({ content: [] }) },
+      onEditorChange() {},
+      onQueuedExternalEditReady() {},
+      onQueuedExternalEditCancelled() {},
+    });
+    ports = renderer;
+    return renderer;
+  }
 
   beforeEach(async () => {
+    await mount(true);
     await act(async () => {
       runtime.document.replaceDocument(
-        { markdown: "note", savedMarkdown: "note", filePath: "/notes/test.md" },
+        { markdown, savedMarkdown: markdown, filePath: "/notes/test.md" },
         { kind: "command", commandId: "test.open" },
       );
     });
-    mocks.showToast.mockClear();
+    messages.length = 0;
+    return useToastStore.subscribe(({ toast }) => {
+      if (toast) messages.push(toast.message);
+    });
   });
 
-  it("reports a completed clean check", async () => {
-    ports = { getViewModeState, runDocumentLint: async () => [] };
-    expect(await check()).toBe(true);
-    expect(mocks.showToast).toHaveBeenCalledWith(t("toasts.checkLinksPassed"));
-  });
+  it.each([
+    { result: "present", errors: 0, warnings: 0 },
+    { result: "missing", errors: 1, warnings: 0 },
+    { result: "unreadable", errors: 0, warnings: 1 },
+  ])(
+    "renders the actual link check outcome for a $result target",
+    async ({ result, errors, warnings }) => {
+      // 仅替代磁盘探针，保留真实链接提取、诊断投影、命令处理与提示渲染。
+      const renderer = installRenderer();
+      vi.mocked(isTauri).mockReturnValueOnce(true);
+      if (result === "unreadable") vi.mocked(invoke).mockRejectedValueOnce(new Error("denied"));
+      else
+        vi.mocked(invoke).mockResolvedValueOnce({
+          "/notes/target.md": { exists: result === "present", headingLines: null },
+        });
+      try {
+        expect(await check()).toBe(true);
+        expect(invoke).toHaveBeenCalledWith("inspect_markdown_link_targets", {
+          targets: [{ path: "/notes/target.md", includeHeadings: false }],
+          workspaceRoot: null,
+        });
+        expectToast(
+          result === "present"
+            ? t("toasts.checkLinksPassed")
+            : t("toasts.checkLinksFound", { errors, warnings }),
+        );
+      } finally {
+        renderer.destroy();
+      }
+    },
+  );
 
-  it("reports errors and warnings separately", async () => {
-    ports = {
-      getViewModeState,
-      runDocumentLint: async () => [
-        { from: 0, to: 1, severity: "error", message: "broken" },
-        { from: 1, to: 2, severity: "warning", message: "unreadable" },
-      ],
-    };
-    expect(await check()).toBe(true);
-    expect(mocks.showToast).toHaveBeenCalledWith(
-      t("toasts.checkLinksFound", { errors: 1, warnings: 1 }),
+  it("does not show a late clean probe after opening another document", async () => {
+    const renderer = installRenderer();
+    let complete!: () => void;
+    vi.mocked(isTauri).mockReturnValueOnce(true);
+    vi.mocked(invoke).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          complete = () => resolve({ "/notes/target.md": { exists: true, headingLines: null } });
+        }),
     );
+    try {
+      const pending = dispatchCheck();
+      expect(invoke).toHaveBeenCalledOnce();
+      await act(async () => {
+        runtime.document.replaceDocument(
+          { markdown, savedMarkdown: markdown, filePath: "/other/test.md" },
+          { kind: "command", commandId: "test.switchDocument" },
+        );
+        complete();
+        expect(await pending).toBe(false);
+      });
+      expectToast(null);
+    } finally {
+      renderer.destroy();
+    }
   });
 
   it("skips an untitled document when markdown lint is also disabled", async () => {
     const settings = createDefaultSettings();
-    settings.editor = { ...settings.editor, enableMarkdownLint: false };
-    mocks.settings = settings as unknown as Record<string, unknown>;
+    mocks.settings = { ...settings, editor: { ...settings.editor, enableMarkdownLint: false } };
     await act(async () => {
       runtime.document.replaceDocument(
         { markdown: "note", savedMarkdown: "note", filePath: null },
@@ -308,7 +393,7 @@ describe("file.checkLinks", () => {
     ports = { getViewModeState, runDocumentLint };
     expect(await check()).toBe(false);
     expect(runDocumentLint).not.toHaveBeenCalled();
-    expect(mocks.showToast).not.toHaveBeenCalled();
+    expectToast(null);
   });
 
   it("does not start against a renderer that cannot represent the active document", async () => {
@@ -316,12 +401,12 @@ describe("file.checkLinks", () => {
     ports = { getViewModeState, getDocumentMetrics: () => null, runDocumentLint };
     expect(await check()).toBe(false);
     expect(runDocumentLint).not.toHaveBeenCalled();
-    expect(mocks.showToast).not.toHaveBeenCalledWith(t("toasts.checkLinksPassed"));
+    expectToast(t("toasts.editorNotReady"));
   });
 
   it("does not report success when the renderer is unavailable", async () => {
     expect(await check()).toBe(false);
-    expect(mocks.showToast).toHaveBeenCalledWith(t("toasts.editorNotReady"));
+    expectToast(t("toasts.editorNotReady"));
   });
 
   it("reports validation failure through the real renderer and command dispatcher", async () => {
@@ -330,57 +415,55 @@ describe("file.checkLinks", () => {
     const validate = vi
       .spyOn(fileSystem, "validateMarkdownRelativeLinks")
       .mockRejectedValueOnce(error);
-    const { renderer } = createRendererTestHarness({
-      initialSnapshot: runtime.document.getSnapshot(),
-      markdownlint: { lint: () => ({ content: [] }) },
-      onEditorChange() {},
-      onQueuedExternalEditReady() {},
-      onQueuedExternalEditCancelled() {},
-    });
-    ports = renderer;
+    const renderer = installRenderer();
     try {
-      const handled = await runtime.commands.dispatch(
-        "file.checkLinks",
-        controller!.getCommandContext(),
-      );
+      const handled = await check();
       expect(validate).toHaveBeenCalledOnce();
       expect(handled).toBe(false);
       expect(warning).toHaveBeenCalledWith(expect.any(String), error);
-      expect(mocks.showToast).toHaveBeenCalledTimes(1);
-      expect(mocks.showToast).toHaveBeenCalledWith(t("settings.updates.status.error"));
+      expectToast(t("settings.updates.status.error"));
     } finally {
       renderer.destroy();
     }
   });
 
-  it("keeps save successful and quiet when its background check rejects", async () => {
-    await act(async () => {
-      runtime.document.applyEditorChange("edited", {
-        kind: "renderer",
-        clientId: "test",
-        sequence: 1,
+  it.each(["clean", "issues", "failure"])(
+    "keeps save successful and quiet after a background check with %s",
+    async (result) => {
+      await act(async () => {
+        runtime.document.applyEditorChange("edited", {
+          kind: "renderer",
+          clientId: "test",
+          sequence: 1,
+        });
       });
-    });
-    vi.spyOn(fileService, "enqueueSaveJob").mockResolvedValueOnce({
-      status: "succeeded",
-      commit: "committed",
-      filePath: "/notes/test.md",
-      version: "sha256:saved",
-      warnings: [],
-    });
-    const error = new Error("validator unavailable");
-    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const runDocumentLint = vi.fn().mockRejectedValueOnce(error);
-    ports = { getViewModeState, runDocumentLint };
-    await act(async () => {
-      await controller!.getCommandContext().actions?.saveDocument?.();
-    });
-    expect(useToastStore.getState().toast).toBeNull();
-    expect(runDocumentLint).toHaveBeenCalledOnce();
-    expect(warning).toHaveBeenCalledWith(expect.any(String), error);
-    expect(runtime.document.getSnapshot().persistenceStatus.kind).toBe("verified");
-    expect(mocks.showToast).not.toHaveBeenCalled();
-  });
+      vi.spyOn(fileService, "enqueueSaveJob").mockResolvedValueOnce({
+        status: "succeeded",
+        commit: "committed",
+        filePath: "/notes/test.md",
+        version: "sha256:saved",
+        warnings: [],
+      });
+      const error = new Error("validator unavailable");
+      const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const runDocumentLint = vi.fn<CodeMirrorEditorPorts["runDocumentLint"]>();
+      if (result === "failure") runDocumentLint.mockRejectedValueOnce(error);
+      else
+        runDocumentLint.mockResolvedValueOnce(
+          result === "issues" ? [{ from: 0, to: 1, severity: "error", message: "broken" }] : [],
+        );
+
+      ports = { getViewModeState, runDocumentLint };
+      await act(async () => {
+        await controller!.dispatchCommand("file.save");
+      });
+      expect(useToastStore.getState().toast).toBeNull();
+      expect(runDocumentLint).toHaveBeenCalledOnce();
+      expect(warning).toHaveBeenCalledTimes(result === "failure" ? 1 : 0);
+      expect(runtime.document.getSnapshot().persistenceStatus.kind).toBe("verified");
+      expectToast(null);
+    },
+  );
 
   it("stays silent when the check is cancelled", async () => {
     ports = {
@@ -390,7 +473,7 @@ describe("file.checkLinks", () => {
       },
     };
     expect(await check()).toBe(false);
-    expect(mocks.showToast).not.toHaveBeenCalled();
+    expectToast(null);
   });
 
   it.each(["replacement", "edit", "path", "ports", "unmount"])(
@@ -404,11 +487,11 @@ describe("file.checkLinks", () => {
             finish = () => resolve([]);
           }),
       };
-      const pending = check();
+      const pending = dispatchCheck();
       await act(async () => {
         if (reason === "replacement") {
           runtime.document.replaceDocument(
-            { markdown: "note", savedMarkdown: "note", filePath: "/notes/test.md" },
+            { markdown, savedMarkdown: markdown, filePath: "/notes/test.md" },
             { kind: "command", commandId: "test.reopen" },
           );
         } else if (reason === "edit") {
@@ -417,7 +500,7 @@ describe("file.checkLinks", () => {
             clientId: "test",
             sequence: 1,
           });
-          runtime.document.applyEditorChange("note", {
+          runtime.document.applyEditorChange(markdown, {
             kind: "renderer",
             clientId: "test",
             sequence: 2,
@@ -428,6 +511,7 @@ describe("file.checkLinks", () => {
             expectedGeneration: snapshot.documentGeneration,
             expectedStateRevision: snapshot.stateRevision,
             filePath: "/elsewhere/test.md",
+            origin: { kind: "command", commandId: "test.rename" },
           });
         } else if (reason === "ports") {
           ports = { getViewModeState, runDocumentLint: async () => [] };
@@ -435,9 +519,11 @@ describe("file.checkLinks", () => {
           root.render(null);
         }
       });
-      finish();
-      expect(await pending).toBe(false);
-      expect(mocks.showToast).not.toHaveBeenCalled();
+      await act(async () => {
+        finish();
+        expect(await pending).toBe(false);
+      });
+      expectToast(null);
     },
   );
 
@@ -445,7 +531,9 @@ describe("file.checkLinks", () => {
     "ignores an older %s after a newer request completes",
     async (result) => {
       let finish!: () => void;
-      const run = vi.fn<CodeMirrorEditorPorts["runDocumentLint"]>().mockResolvedValue([]);
+      const run = vi
+        .fn<CodeMirrorEditorPorts["runDocumentLint"]>()
+        .mockResolvedValue([{ from: 0, to: 1, severity: "error", message: "newer issue" }]);
       run.mockImplementationOnce(
         () =>
           new Promise((resolve, reject) => {
@@ -453,11 +541,13 @@ describe("file.checkLinks", () => {
           }),
       );
       ports = { getViewModeState, runDocumentLint: run };
-      const pending = check();
+      const pending = dispatchCheck();
       expect(await check()).toBe(true);
-      finish();
-      expect(await pending).toBe(false);
-      expect(mocks.showToast).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        finish();
+        expect(await pending).toBe(false);
+      });
+      expectToast(t("toasts.checkLinksFound", { errors: 1, warnings: 0 }));
     },
   );
 });
