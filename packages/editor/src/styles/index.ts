@@ -62,7 +62,7 @@ export const EDITOR_STYLE_CSS = [
   graphicalCodeEditorCss,
 ].join("\n");
 
-export interface InjectEditorStylesOptions {
+interface InjectEditorStylesOptions {
   /** 目标文档；缺省用全局 `document`（浏览器）。 */
   readonly document?: Document;
   /** CSP nonce，透传给 `<style nonce="...">`。 */
@@ -93,5 +93,4 @@ export function injectEditorStyles(options: InjectEditorStylesOptions = {}): voi
 }
 
 export { ensureStyleElement, createDocumentStylePort } from "./create-style-tag.ts";
-export type { StyleElementPort, StyleInjectionPort } from "./create-style-tag.ts";
 export { THEME_VARIABLES, type ThemeVariableSpec } from "./theme-variables.ts";

@@ -13,12 +13,13 @@
  * - 键盘监听注册在 `document` 的**捕获相**：Escape 只关浮层（HeadlessUI 的 Escape 门是
  *   `!preventedDefault` 且注册在 window 冒泡相 ⇒ "栈式"机制上不成立）；`Mod+K` 关自身但不消费事件。
  */
-import {
-  createMediaViewerSession,
-  type MediaViewerContent,
-  type MediaViewerZoomPan,
-  type MediaViewerKeyEvent,
-} from "./session.ts";
+import type {
+  EditorMessageTranslator,
+  MediaViewerContent,
+  MediaViewerHandle,
+  MediaViewerOpenOptions,
+} from "@md-editor/plugin-sdk/syntax";
+import { createMediaViewerSession, type MediaViewerKeyEvent } from "./session.ts";
 import {
   ensureViewerStyleElement,
   type ViewerStyleElement,
@@ -28,32 +29,9 @@ import { rewriteSvgIds } from "./svg-id.ts";
 import { createMediaViewerRegistry } from "./registry.ts";
 import type { ViewerTransform } from "./zoom-pan.ts";
 
-export interface MediaViewerOptions {
-  readonly document: Document;
-  /** 手柄的 owner 键（widget 的容器 DOM）：`closeMediaViewerFor(host)` 与重复 open 守卫都按它。 */
-  readonly host: HTMLElement;
-  readonly content: MediaViewerContent;
-  /** 初始视图：图表默认 `"width"`（适应宽度），图片沿用 `"contain"`。 */
-  readonly fit: "contain" | "width";
-  readonly zoomPan: false | MediaViewerZoomPan;
-  /** 打开时是否接管焦点（图片与图表均为 true：浮层是模态，不接管会让键入改到背后文档）。 */
-  readonly takeFocus: boolean;
-  /**
-   * 模态期间需要置 `inert` 的背景根（可选）。
-   * 缺省时按宿主约定猜：`#root` → `body.firstElementChild`（desktop/web 宿主用 `#root`）。
-   * 非 `#root` 约定的宿主（utools / 将来移动端）应显式传入，否则模态保证会静默弱化。
-   */
-  readonly backgroundRoot?: HTMLElement | undefined;
-  /** 浮层内「编辑源码」入口；仅图表（svg 内容）传入。 */
-  readonly onRequestEdit?: (() => void) | undefined;
-  /** 关闭后焦点归还（由调用方注入，通常 `() => view.focus()`）。 */
-  readonly restoreFocus?: (() => void) | undefined;
-  /** 浮层内标签的翻译器；缺省英文（库不假设宿主语言）。 */
-  readonly translate?: ((key: string, fallback: string) => string) | undefined;
-}
-
-export interface MediaViewerHandle {
-  close(options?: { readonly restoreFocus?: boolean }): void;
+// 插件请求只包含 SDK 字段。翻译由宿主端口注入，内置查看器也可直接使用。
+interface ViewerOptions extends MediaViewerOpenOptions {
+  readonly translate?: EditorMessageTranslator | undefined;
 }
 
 /** 模块级 host 键控登记表（唯一所有权来源；生命周期逻辑见 `registry.ts` 的单测）。 */
@@ -174,7 +152,7 @@ function buildOverlay(
   content: MediaViewerContent,
   zoomPanEnabled: boolean,
   onEditRequest: (() => void) | undefined,
-  translate: ((key: string, fallback: string) => string) | undefined,
+  translate: EditorMessageTranslator | undefined,
 ): OverlayParts {
   const text = (key: string, fallback: string): string =>
     translate?.(`editor.mediaViewer.${key}`, fallback) ?? fallback;
@@ -269,7 +247,7 @@ function bindDocumentKeyDown(
  * 打开查看器：重复 open 先关旧句柄（防幽灵浮层），并把新句柄登记到 host 名下。
  * @internal
  */
-export function openMediaViewer(options: MediaViewerOptions): MediaViewerHandle {
+export function openMediaViewer(options: ViewerOptions): MediaViewerHandle {
   const { document: doc, host } = options;
   // 重复 open 守卫：先关旧句柄（含其浮层 DOM 与 document 级监听），再构建新浮层
   registry.closeFor(host, { restoreFocus: false });

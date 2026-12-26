@@ -52,24 +52,6 @@ export {
   type ImagePreviewResolver,
 } from "./wysiwyg/view/image-resolver.ts";
 export {
-  /** @internal 外部包类型：本入口同样不承诺稳定 */
-  type DocumentSnapshot,
-  /** @internal 外部包类型：本入口同样不承诺稳定 */
-  type DocumentStateEvent,
-  /** @internal 外部包类型：本入口同样不承诺稳定 */
-  type EditorMode,
-  /** @internal 外部包类型：本入口同样不承诺稳定 */
-  type ModePortResult,
-  /** @internal 外部包类型：本入口同样不承诺稳定 */
-  type ModeReceipt,
-  /** @internal 外部包类型：本入口同样不承诺稳定 */
-  type ModeRequest,
-  /** @internal 外部包类型：本入口同样不承诺稳定 */
-  type RendererExternalEditReceipt,
-  /** @internal 外部包类型：本入口同样不承诺稳定 */
-  type RendererSyncResult,
-} from "@md-editor/core";
-export {
   EDITOR_STYLE_CSS,
   EDITOR_STYLE_ELEMENT_ID,
   createDocumentStylePort,

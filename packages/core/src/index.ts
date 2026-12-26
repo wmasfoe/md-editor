@@ -11,7 +11,6 @@ export * from "./document-save.ts";
 export * from "./external-sync.ts";
 export * from "./document-identity.ts";
 export * from "./keymap.ts";
-export * from "./markdown.ts";
 export * from "./raw-fragments.ts";
 export * from "./session/index.ts";
 export { validateKeymapKey } from "./keymap-validation.ts";
